@@ -72,6 +72,10 @@ type connectionAdmission struct {
 	Limit int
 	// Budget is the store's max_connections.
 	Budget int
+	// Areas is the area logins this admission counts as the instance's own, each at the limit it
+	// will hold. An area login of the instance NOT listed here (its area is disabled, or no longer
+	// area-bound) still exists on the store and is counted as granted, at its existing limit.
+	Areas []areaLimit
 }
 
 // rdbReservedConnections is what the budget keeps back from every instance: the
@@ -228,7 +232,7 @@ func ensureInstanceDatabaseAndAreaLogins(ctx context.Context, q instanceDBQuerie
 // admitted is the admission of an instance's login together with its area logins: the limit
 // admission counts is all of them.
 func admitted(admit connectionAdmission, areas []areaLimit) connectionAdmission {
-	return connectionAdmission{Limit: connectionNeed{Instance: admit.Limit, Areas: areas}.total(), Budget: admit.Budget}
+	return connectionAdmission{Limit: connectionNeed{Instance: admit.Limit, Areas: areas}.total(), Budget: admit.Budget, Areas: areas}
 }
 
 // validateAdmission refuses an instance name that is not one, and a limit or budget that
@@ -320,7 +324,7 @@ func admitInstance(ctx context.Context, q instanceDBQuerier, instance string, ad
 	var unlimited []string
 	var names []string
 	var limits []int32
-	if err := q.QueryRow(ctx, grantedLimitsSQL, instance, areaLoginNames(instance)).Scan(&names, &limits); err != nil {
+	if err := q.QueryRow(ctx, grantedLimitsSQL, instance, areaRoleNames(instance, admit.Areas)).Scan(&names, &limits); err != nil {
 		return fmt.Errorf("reading the connection limits already granted on the relational store: %w", err)
 	}
 	for i, n := range names {
@@ -342,7 +346,9 @@ func admitInstance(ctx context.Context, q instanceDBQuerier, instance string, ad
 	// instances, not logins.
 	others := map[string]bool{}
 	for _, n := range names {
-		others[instanceOfLogin(n)] = true
+		if instanceOfLogin(n) != instance {
+			others[instanceOfLogin(n)] = true
+		}
 	}
 	usable := admit.Budget - rdbReservedConnections
 	if granted+admit.Limit > usable {

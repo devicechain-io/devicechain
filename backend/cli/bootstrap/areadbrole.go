@@ -318,3 +318,12 @@ func instanceOfLogin(name string) string {
 	inst, _, _ := strings.Cut(name, "_")
 	return inst
 }
+
+// areaRoleNames is the login names of the given areas of instance.
+func areaRoleNames(instance string, areas []areaLimit) []string {
+	out := make([]string, 0, len(areas))
+	for _, a := range areas {
+		out = append(out, areaRoleName(instance, a.Area))
+	}
+	return out
+}

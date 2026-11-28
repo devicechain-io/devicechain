@@ -269,10 +269,20 @@ func TestAreaDatabaseSecretThatIsNotUsableIsRefused(t *testing.T) {
 		{"no password", map[string][]byte{secretKeyUsername: []byte(areaRoleName(st.Instance, "automation"))}, "no usable"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			c := fake.NewClientset(&corev1.Secret{
-				ObjectMeta: metav1.ObjectMeta{Name: areaDatabaseSecretName(st.Instance, "automation"), Namespace: ns},
-				Data:       tc.data,
-			})
+			// An owned Secret (minted by dcctl for this instance) whose contents were then changed.
+			c := fake.NewClientset()
+			if _, err := ensureAreaDatabaseSecrets(ctx, c, st, want); err != nil {
+				t.Fatal(err)
+			}
+			settleStringDataLikeAnAPIServer(t, c)
+			s, err := c.CoreV1().Secrets(ns).Get(ctx, areaDatabaseSecretName(st.Instance, "automation"), metav1.GetOptions{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			s.Data = tc.data
+			if _, err := c.CoreV1().Secrets(ns).Update(ctx, s, metav1.UpdateOptions{}); err != nil {
+				t.Fatal(err)
+			}
 			if _, err := ensureAreaDatabaseSecrets(ctx, c, st, want); err == nil || !strings.Contains(err.Error(), tc.says) {
 				t.Fatalf("got %v, want a refusal saying %q", err, tc.says)
 			}
@@ -288,6 +298,52 @@ func TestAreaDatabaseSecretThatIsNotUsableIsRefused(t *testing.T) {
 	if list, _ := c.CoreV1().Secrets(ns).List(ctx, metav1.ListOptions{}); len(list.Items) != 0 {
 		t.Fatal("a failed mint wrote a Secret")
 	}
+}
+
+// 🔴 AN AREA DATABASE SECRET THAT IS NOT THIS INSTANCE'S IS REFUSED BEFORE ITS PASSWORD IS USED: a
+// Secret dcctl did not write, or one a previous generation of the instance wrote, would otherwise
+// have its password set on the login.
+func TestAreaDatabaseSecretThatIsNotThisInstancesIsRefused(t *testing.T) {
+	ctx := context.Background()
+	st := mintState(t)
+	ns := InstanceNamespace(st.Instance)
+	name := areaDatabaseSecretName(st.Instance, "automation")
+	want := []areaLimit{{Area: "automation", Limit: 40}}
+	good := map[string][]byte{
+		secretKeyUsername: []byte(areaRoleName(st.Instance, "automation")),
+		secretKeyPassword: []byte("pw-pw-pw-pw-pw"),
+	}
+
+	t.Run("not written by dcctl", func(t *testing.T) {
+		c := fake.NewClientset(&corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: ns}, Data: good})
+		_, err := ensureAreaDatabaseSecrets(ctx, c, st, want)
+		var foreign *ErrForeignSecret
+		if !errors.As(err, &foreign) {
+			t.Fatalf("a Secret dcctl did not write was accepted: %v", err)
+		}
+	})
+	t.Run("a previous generation's", func(t *testing.T) {
+		c := fake.NewClientset()
+		if _, err := ensureAreaDatabaseSecrets(ctx, c, st, want); err != nil {
+			t.Fatal(err)
+		}
+		settleStringDataLikeAnAPIServer(t, c)
+		s, err := c.CoreV1().Secrets(ns).Get(ctx, name, metav1.GetOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		s.Data = good
+		if _, err := c.CoreV1().Secrets(ns).Update(ctx, s, metav1.UpdateOptions{}); err != nil {
+			t.Fatal(err)
+		}
+		stale := *st
+		stale.InstanceUID = st.InstanceUID + "-recreated"
+		_, err = ensureAreaDatabaseSecrets(ctx, c, &stale, want)
+		var foreign *ErrForeignSecret
+		if !errors.As(err, &foreign) {
+			t.Fatalf("a Secret stamped with another generation's UID was accepted: %v", err)
+		}
+	})
 }
 
 // 🔴 A FAILED MIGRATION JOB IS REPORTED WITH ITS LOG, LIKE THE BROKER ADMINISTRATOR'S, and an
@@ -496,6 +552,32 @@ func TestInstanceDatabaseAdmissionCountsInstanceAndAreaLoginsOnce(t *testing.T) 
 		[]areaLogin{{Area: "z", Password: "pw-z", Limit: 200}})
 	if !errors.Is(err, errNoConnectionBudget) || roleExists(t, q, "ad-b") {
 		t.Fatalf("an area login over the budget was not refused before the instance was created: %v", err)
+	}
+}
+
+// 🔴 AN AREA LOGIN LEFT BEHIND BY A DISABLED AREA STILL HOLDS ITS LIMIT. Admission excludes only the
+// logins it is admitting, so a retained one is counted as granted rather than forgotten.
+func TestInstanceDatabaseAdmissionCountsRetainedAreaLogins(t *testing.T) {
+	ctx := context.Background()
+	p, _ := withProvisionerAndAreaLogins(t, map[string][]string{"rt-a": {"x"}})
+	q := pgxSession{p}
+	// usable = 100 - 20 = 80: the instance login 40 and the area login 40 fill it.
+	both := []areaLogin{{Area: "x", Password: "pw-x", Limit: 40}}
+	if err := ensureInstanceDatabaseAndAreaLogins(ctx, q, "rt-a", "pw", connectionAdmission{Limit: 40, Budget: 100}, both); err != nil {
+		t.Fatal(err)
+	}
+	// The area is no longer enabled: the instance login alone grows 40 -> 60, but the retained
+	// area login still holds 40, so the instance would hold 100 of the 80 usable.
+	grow := connectionAdmission{Limit: 60, Budget: 100}
+	if _, err := checkInstanceAndAreaLoginsResize(ctx, q, "rt-a", grow, nil); !errors.Is(err, errNoConnectionBudget) {
+		t.Fatalf("growing past the budget was admitted because a retained area login was forgotten: %v", err)
+	}
+	// Re-listing the area counts it once, at its limit.
+	if _, err := checkInstanceAndAreaLoginsResize(ctx, q, "rt-a", grow, []areaLimit{{Area: "x", Limit: 40}}); !errors.Is(err, errNoConnectionBudget) {
+		t.Fatalf("100 of 80 was admitted with the area listed: %v", err)
+	}
+	if _, err := checkInstanceAndAreaLoginsResize(ctx, q, "rt-a", connectionAdmission{Limit: 40, Budget: 100}, nil); err != nil {
+		t.Fatalf("a request that fits beside the retained login was refused: %v", err)
 	}
 }
 

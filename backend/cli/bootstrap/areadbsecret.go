@@ -75,6 +75,11 @@ func ensureAreaDatabaseSecrets(ctx context.Context, typed kubernetes.Interface, 
 		s, err := typed.CoreV1().Secrets(ns).Get(ctx, name, metav1.GetOptions{})
 		switch {
 		case err == nil:
+			// 🔴 OWNERSHIP FIRST: the password below re-passwords a login, so a Secret that is not this
+			// instance's (not dcctl's, or a previous generation's) is refused before anything reads it.
+			if reason := foreignReason(readOwnership(s), instanceOwner(st.Instance, st.InstanceUID)); reason != "" {
+				return nil, &ErrForeignSecret{ns, name, reason}
+			}
 			user, pass := string(s.Data[secretKeyUsername]), string(s.Data[secretKeyPassword])
 			if user != role {
 				return nil, fmt.Errorf("Secret %s/%s names the login %q, and area %s of this instance signs in as %q. "+
