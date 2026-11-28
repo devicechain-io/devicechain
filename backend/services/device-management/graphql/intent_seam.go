@@ -13,28 +13,24 @@ import (
 	"github.com/devicechain-io/dc-microservice/auth"
 )
 
-// intentSeamSubject is the one service subject the observation seam answers.
-//
-// What the subject is worth depends on who can mint it. Until the area-bound mint ships (the
-// automation area's own credential, a subject derived by the issuer rather than named by the
-// caller, and an enforced authority ceiling) any holder of the shared service secret can mint a
-// token with this subject, so this guard names the intended caller; it is not by itself a
-// boundary. The seam is read-only either way.
-//
-// TODO(IL-S1): take this from the core/auth area-bound caller list (auth.AreaBoundCallers) once it
-// is on main, instead of repeating the name.
-const intentSeamSubject = "automation"
-
 // intentSeamCaller is the guard every observation-seam query passes before any model call, as
 // user-management guards principalStanding: a service token holding device:read (which also
-// refuses a person and a scoped caller), whose subject is the automation area, and that is not of
+// refuses a person and a scoped caller), whose subject is an area-bound caller, and that is not of
 // agent origin. A token with any other subject is ErrForbidden.
+//
+// The subject check names the seam's intended caller; it is not a boundary. The area's own
+// credential issues a token with this subject, but the shared service secret can still mint any
+// subject, this one included, so any holder of that secret can present it. The seam is read-only and
+// a shared-secret holder can already mint a wildcard subject, so the check narrows who the seam
+// answers by intent rather than by proof. It becomes a boundary only once the shared-secret mint
+// refuses area-bound subjects. The area-bound callers are exactly the automation area today; a test
+// pins that, so adding another area-bound caller has to decide whether the seam answers it too.
 func intentSeamCaller(ctx context.Context) error {
 	if err := auth.AuthorizeService(ctx, auth.DeviceRead); err != nil {
 		return err
 	}
 	claims, ok := auth.ClaimsFromContext(ctx)
-	if !ok || claims.Subject != intentSeamSubject || auth.IsAgentOrigin(claims) {
+	if !ok || !auth.IsAreaBoundCaller(claims.Subject) || auth.IsAgentOrigin(claims) {
 		return auth.ErrForbidden
 	}
 	return nil

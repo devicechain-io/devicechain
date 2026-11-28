@@ -6,6 +6,7 @@ package graphql
 import (
 	"context"
 	"errors"
+	"slices"
 	"testing"
 
 	"github.com/devicechain-io/dc-microservice/auth"
@@ -43,6 +44,7 @@ func TestTheSeamAnswersOnlyTheAutomationService(t *testing.T) {
 		"event-processing":                           {seamClaims("event-processing", auth.TokenTypeService, auth.DeviceRead), false},
 		"a service with no subject":                  {seamClaims("", auth.TokenTypeService, auth.DeviceRead), false},
 		"a near-miss subject":                        {seamClaims("automation ", auth.TokenTypeService, auth.DeviceRead), false},
+		"the area name in another letter case":       {seamClaims("Automation", auth.TokenTypeService, auth.DeviceRead), false},
 	}
 	r := &SchemaResolver{}
 	for name, tc := range cases {
@@ -101,5 +103,15 @@ func TestTheSeamAnswersOnlyTheAutomationService(t *testing.T) {
 	}
 	if err := intentSeamCaller(context.Background()); !errors.Is(err, auth.ErrUnauthenticated) {
 		t.Errorf("no claims = %v; want ErrUnauthenticated", err)
+	}
+}
+
+// The seam answers every area-bound caller, and that list is exactly the automation area. A new
+// area-bound caller fails here until someone decides whether the seam answers it too: the guard
+// takes its subjects from the list, so joining the list would otherwise open the seam to it.
+func TestTheSeamsCallersAreExactlyTheAutomationArea(t *testing.T) {
+	if got := auth.AreaBoundCallerNames(); !slices.Equal(got, []string{"automation"}) {
+		t.Fatalf("area-bound callers = %v; the observation seam answers each of them, so decide whether it "+
+			"should answer the new one before changing this test", got)
 	}
 }
