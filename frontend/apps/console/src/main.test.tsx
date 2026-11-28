@@ -86,3 +86,30 @@ describe('main.tsx first render', () => {
     expect(appText()).toBe('Back');
   });
 });
+
+// main.tsx is the only place the console turns schema negotiation on; every negotiation test calls
+// schemaNegotiationWanted directly, so a start-up that stopped consulting it would pass them all.
+describe('main.tsx schema negotiation', () => {
+  for (const wanted of [true, false]) {
+    it(`${wanted ? 'enables' : 'does not enable'} negotiation when the build environment ${wanted ? 'asks for' : 'does not ask for'} it`, async () => {
+      localStorage.setItem(LOCALE_KEY, 'en');
+      const asked = vi.fn(() => wanted);
+      const enable = vi.fn();
+      vi.doMock('@/lib/schema-negotiation', () => ({ schemaNegotiationWanted: asked }));
+      vi.doMock('@devicechain/client', async (importOriginal) => ({
+        ...(await importOriginal<Record<string, unknown>>()),
+        enableSchemaNegotiation: enable,
+      }));
+      try {
+        await act(async () => {
+          await import('./main');
+        });
+        expect(asked).toHaveBeenCalledWith(import.meta.env);
+        expect(enable).toHaveBeenCalledTimes(wanted ? 1 : 0);
+      } finally {
+        vi.doUnmock('@/lib/schema-negotiation');
+        vi.doUnmock('@devicechain/client');
+      }
+    });
+  }
+});
