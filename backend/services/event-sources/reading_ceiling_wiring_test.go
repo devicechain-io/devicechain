@@ -319,11 +319,15 @@ func TestOneDevicesLargeEventsAreShedAtItsOwnShare(t *testing.T) {
 			lastSeq = pa.Sequence
 		}
 	}
+	// The share is charged on the broker's append time, so the device's timeline starts at its
+	// first append, not when the source starts: the clock the bound below is computed on has to
+	// start before the first publish, or the share the device accrued while its burst was still
+	// being appended is left out of the bound and a slow publish loop admits one event more.
+	started := time.Now()
 	publish("sensor-001", hot)
 	publish("sensor-002", quiet)
 
 	ctx := context.Background()
-	started := time.Now()
 	require.NoError(t, GatewaySource.Initialize(ctx))
 	require.NoError(t, GatewaySource.Start(ctx))
 	t.Cleanup(func() { _ = GatewaySource.Stop(context.Background()) })
@@ -340,7 +344,8 @@ func TestOneDevicesLargeEventsAreShedAtItsOwnShare(t *testing.T) {
 	elapsed := time.Since(started)
 
 	kept := int(b.inboundState(t).Msgs)
-	// The share is half the burst plus half the rate over the run, in full events.
+	// The share is half the burst plus half the rate over the run (first append to settled), in
+	// full events.
 	share := int((float64(config.DefaultIngestBurst)/2 + config.DefaultIngestReadingsPerSecond/2*elapsed.Seconds()) / 256)
 	t.Logf("captured %d, reached inbound-events %d in %v (device share %d events)", hot+quiet, kept, elapsed, share)
 	hotKept := kept - quiet
