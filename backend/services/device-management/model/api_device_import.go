@@ -263,6 +263,9 @@ func validateImportRow(row *DeviceImportRow, mode string) (outcome, code, messag
 	if CredentialType(ctype) == CredentialAccessToken && len(credID) > credential.MaxAccessTokenBytes {
 		return DeviceImportInvalid, limit.Code, fmt.Sprintf("an access token credentialId exceeds the maximum of %d bytes", credential.MaxAccessTokenBytes), nil
 	}
+	if CredentialType(ctype) == CredentialAccessToken && len(credID) < credential.MinAccessTokenBytes {
+		return DeviceImportInvalid, importCodeInvalidValue, ErrAccessTokenTooShort.Error(), nil
+	}
 	if len(row.Token)+len(importCredentialTokenSuffix) > core.MaxTokenLen {
 		return DeviceImportInvalid, limit.Code,
 			fmt.Sprintf("token is too long to derive a credential token (maximum %d characters with a credential)", core.MaxTokenLen-len(importCredentialTokenSuffix)), nil

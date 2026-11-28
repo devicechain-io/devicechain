@@ -126,7 +126,7 @@ func TestCreateX509CredentialRefusals(t *testing.T) {
 		r.CertificatePem = strp(inter.leaf(t, "x").pem())
 	}, isInvalidRefusal)
 	refuse("certificate fields on another type", func(r *DeviceCredentialCreateRequest) {
-		r.CredentialType, r.CredentialId = string(CredentialAccessToken), "tok-1"
+		r.CredentialType, r.CredentialId = string(CredentialAccessToken), "tok-1-0123456789abcdefghij"
 	}, isInvalidRefusal)
 
 	assert.Equal(t, before, count(), "a refused create stored a credential")
@@ -179,9 +179,9 @@ func TestACertificateCredentialNeverAuthenticatesById(t *testing.T) {
 	// The control: an access token on the same device still authenticates, so the refusals above
 	// are the type's and not the fixture's.
 	_, err = f.api.CreateDeviceCredential(f.ctx, &DeviceCredentialCreateRequest{
-		Token: "c-tok", DeviceToken: "dev", CredentialType: string(CredentialAccessToken), CredentialId: "tok-1", Enabled: true})
+		Token: "c-tok-0123456789abcdefghij", DeviceToken: "dev", CredentialType: string(CredentialAccessToken), CredentialId: "tok-1-0123456789abcdefghij", Enabled: true})
 	require.NoError(t, err)
-	d, err = f.api.AuthenticateDevice(f.ctx, &PresentedCredential{CredentialType: string(CredentialAccessToken), CredentialId: "tok-1"}, now)
+	d, err = f.api.AuthenticateDevice(f.ctx, &PresentedCredential{CredentialType: string(CredentialAccessToken), CredentialId: "tok-1-0123456789abcdefghij"}, now)
 	require.NoError(t, err)
 	require.NotNil(t, d)
 }
@@ -223,14 +223,14 @@ func TestUpdateX509CredentialAllowsOnlyWhatIsNotTheCertificate(t *testing.T) {
 
 	// Another credential cannot be turned into one: it would have no certificate.
 	_, err = f.api.CreateDeviceCredential(f.ctx, &DeviceCredentialCreateRequest{
-		Token: "c-tok", DeviceToken: "dev", CredentialType: string(CredentialAccessToken), CredentialId: "tok-1", Enabled: true})
+		Token: "c-tok-0123456789abcdefghij", DeviceToken: "dev", CredentialType: string(CredentialAccessToken), CredentialId: "tok-1-0123456789abcdefghij", Enabled: true})
 	require.NoError(t, err)
 	var to DeviceCredentialUpdateRequest
 	to.CredentialType.Set, to.CredentialType.Value = true, strp(string(CredentialX509Certificate))
 	to.CredentialId.Set, to.CredentialId.Value = true, strp("AA:BB")
-	_, err = f.api.UpdateDeviceCredential(f.ctx, "c-tok", &to)
+	_, err = f.api.UpdateDeviceCredential(f.ctx, "c-tok-0123456789abcdefghij", &to)
 	requireInvalid(t, err, "update to X509")
-	stored, err := f.api.DeviceCredentialByCredentialId(f.ctx, string(CredentialAccessToken), "tok-1")
+	stored, err := f.api.DeviceCredentialByCredentialId(f.ctx, string(CredentialAccessToken), "tok-1-0123456789abcdefghij")
 	require.NoError(t, err)
 	assert.Equal(t, string(CredentialAccessToken), stored.CredentialType, "a refused update changed the type")
 }

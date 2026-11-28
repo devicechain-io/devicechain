@@ -64,7 +64,7 @@ func constantRig(t *testing.T, ctype model.CredentialType) (*resolveRig, func(*e
 	if ctype == model.CredentialMqttBasic {
 		req.CredentialValue = &secret
 	} else {
-		req.CredentialId = "tok-1"
+		req.CredentialId = "tok-1-0123456789abcdefghij"
 	}
 	_, err = rig.api.CreateDeviceCredential(rig.ctx, req)
 	require.NoError(t, err)
@@ -72,7 +72,7 @@ func constantRig(t *testing.T, ctype model.CredentialType) (*resolveRig, func(*e
 		if ctype == model.CredentialMqttBasic {
 			presentSealed(t, rig.ctx, ev, string(ctype), "cred-1", secret)
 		} else {
-			presentSealedToken(t, rig.ctx, ev, string(ctype), "tok-1")
+			presentSealedToken(t, rig.ctx, ev, string(ctype), "tok-1-0123456789abcdefghij")
 		}
 	}
 }

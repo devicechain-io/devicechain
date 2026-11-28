@@ -18,9 +18,9 @@ import (
 // fails as Unauthenticated, in optional mode too: never as an absent credential.
 func TestOnlyATokenSealedForThisTenantAndTypeAuthenticates(t *testing.T) {
 	rig := newCountingResolveRig(t, false, nil)
-	const token = "tok-0123456789abcdef"
+	const token = "tok-0123456789abcdef-0123456789abcdefghij"
 	if _, err := rig.api.CreateDeviceCredential(rig.ctx, &dcmodel.DeviceCredentialCreateRequest{
-		Token: "c-tok", DeviceToken: "dev", CredentialType: string(dcmodel.CredentialAccessToken),
+		Token: "c-tok-0123456789abcdefghij", DeviceToken: "dev", CredentialType: string(dcmodel.CredentialAccessToken),
 		CredentialId: token, Enabled: true,
 	}); err != nil {
 		t.Fatalf("seed credential: %v", err)
@@ -77,9 +77,9 @@ func TestOnlyATokenSealedForThisTenantAndTypeAuthenticates(t *testing.T) {
 // sealed form leaves empty.
 func TestASealedTokenBesideASecretIsRefusedNotPanicked(t *testing.T) {
 	rig := newCountingResolveRig(t, false, nil)
-	const token = "tok-0123456789abcdef"
+	const token = "tok-0123456789abcdef-0123456789abcdefghij"
 	if _, err := rig.api.CreateDeviceCredential(rig.ctx, &dcmodel.DeviceCredentialCreateRequest{
-		Token: "c-tok", DeviceToken: "dev", CredentialType: string(dcmodel.CredentialAccessToken),
+		Token: "c-tok-0123456789abcdefghij", DeviceToken: "dev", CredentialType: string(dcmodel.CredentialAccessToken),
 		CredentialId: token, Enabled: true,
 	}); err != nil {
 		t.Fatalf("seed credential: %v", err)

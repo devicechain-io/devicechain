@@ -39,7 +39,7 @@ func BenchmarkInboundEventCost(b *testing.B) {
 	for _, shape := range []struct{ declared, readings int }{{1, 1}, {21, 1}, {21, 10}} {
 		readings := shape.readings
 		rig := newBenchResolveRig(b, shape.declared-1, nil)
-		token := "tok-bench"
+		token := "tok-bench-0123456789abcdefghij"
 		if _, err := rig.api.CreateDeviceCredential(rig.ctx, &model.DeviceCredentialCreateRequest{
 			Token: "c-1", DeviceToken: "dev", CredentialType: string(model.CredentialAccessToken),
 			CredentialId: token, Enabled: true,

@@ -596,18 +596,18 @@ func TestX509TokenClientsAreUnaffected(t *testing.T) {
 	f.device("sensor-002")
 	stray := newTestCert(t, root, certOpts{cn: "SN-STRAY"})
 	_, err := f.api.CreateDeviceCredential(f.ctx, &model.DeviceCredentialCreateRequest{
-		Token: "tok-1", DeviceToken: "sensor-001", CredentialType: string(model.CredentialAccessToken),
-		CredentialId: "tok-abc-0123456789", Enabled: true})
+		Token: "tok-1-0123456789abcdefghij", DeviceToken: "sensor-001", CredentialType: string(model.CredentialAccessToken),
+		CredentialId: "tok-abc-0123456789-0123456789abcdefghij", Enabled: true})
 	require.NoError(t, err)
 
 	before := f.counts()
-	_, err = f.connect(clientIDOf("sensor-001"), x509Tenant+":tok-abc-0123456789", "")
+	_, err = f.connect(clientIDOf("sensor-001"), x509Tenant+":tok-abc-0123456789-0123456789abcdefghij", "")
 	require.NoError(t, err, "a token client with no certificate must connect exactly as before")
 	for r, v := range before {
 		assert.Equal(t, v, f.count(r), "a token connect moved callout_x509_total{result=%q}", r)
 	}
 
-	_, err = f.connect(clientIDOf("sensor-001")+":b", x509Tenant+":tok-abc-0123456789", "", *presenting(stray))
+	_, err = f.connect(clientIDOf("sensor-001")+":b", x509Tenant+":tok-abc-0123456789-0123456789abcdefghij", "", *presenting(stray))
 	require.NoError(t, err, "a token client that also holds a certificate must still connect on its token")
 	f.moved(before, x509ResultCertIgnored)
 
@@ -621,15 +621,25 @@ func TestX509TokenClientsAreUnaffected(t *testing.T) {
 
 // "@x509" is the certificate path and nothing else: an ACCESS_TOKEN whose value is literally
 // "@x509" does not make a back door around the certificate.
+//
+// A write can no longer set it (it is below the access token minimum), so the row is the
+// one a credential stored before the minimum would be: created with a valid token, then
+// given the digest of "@x509".
 func TestX509UsernameCannotBeUsedAsAToken(t *testing.T) {
 	f := newX509Fixture(t)
 	f.device("sensor-001")
 	_, err := f.api.CreateDeviceCredential(f.ctx, &model.DeviceCredentialCreateRequest{
-		Token: "tok-at", DeviceToken: "sensor-001", CredentialType: string(model.CredentialAccessToken),
+		Token: "tok-at-0123456789abcdefghij", DeviceToken: "sensor-001", CredentialType: string(model.CredentialAccessToken),
 		CredentialId: X509Username, Enabled: true})
-	if err != nil {
-		t.Fatalf("the token grammar refuses %q, so there is nothing to bypass: %v", X509Username, err)
-	}
+	require.ErrorIs(t, err, model.ErrAccessTokenTooShort, "a new access token of %q is refused by the minimum", X509Username)
+	_, err = f.api.CreateDeviceCredential(f.ctx, &model.DeviceCredentialCreateRequest{
+		Token: "tok-at-0123456789abcdefghij", DeviceToken: "sensor-001", CredentialType: string(model.CredentialAccessToken),
+		CredentialId: "placeholder-access-token-0001", Enabled: true})
+	require.NoError(t, err)
+	stored, err := f.api.DeviceSecretKey.AccessTokenDigest(x509Tenant, X509Username)
+	require.NoError(t, err)
+	require.NoError(t, f.api.RDB.DB(f.ctx).Exec("UPDATE device_credentials SET credential_id = ? WHERE token = ?",
+		stored, "tok-at-0123456789abcdefghij").Error)
 	before := f.counts()
 	_, err = f.connect(clientIDOf("sensor-001"), certUser(), "")
 	require.Error(t, err)

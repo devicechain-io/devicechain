@@ -247,10 +247,10 @@ func TestAnAccessTokenConnectReadsTheDatabaseEveryTime(t *testing.T) {
 	ctx := seedBasicCredential(t, r.api)
 	_, err := r.api.CreateDeviceCredential(ctx, &model.DeviceCredentialCreateRequest{
 		Token: "c-2", DeviceToken: "dev", CredentialType: string(model.CredentialAccessToken),
-		CredentialId: "tok-1", Enabled: true,
+		CredentialId: "tok-1-0123456789abcdefghij", Enabled: true,
 	})
 	require.NoError(t, err)
-	token := &model.PresentedCredential{CredentialType: string(model.CredentialAccessToken), CredentialId: "tok-1"}
+	token := &model.PresentedCredential{CredentialType: string(model.CredentialAccessToken), CredentialId: "tok-1-0123456789abcdefghij"}
 	stmts := countCredentialStatements(t, db)
 	now := time.Now()
 

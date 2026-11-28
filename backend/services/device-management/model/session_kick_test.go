@@ -171,14 +171,14 @@ func TestTheConnectLookupsCarryTheCredentialsExpiry(t *testing.T) {
 
 	// An access token takes the other connect path.
 	_, err = api.CreateDeviceCredential(ctx, &DeviceCredentialCreateRequest{
-		Token: "c-2", DeviceToken: "dev", CredentialType: string(CredentialAccessToken), CredentialId: "tok-2", Enabled: true,
+		Token: "c-2", DeviceToken: "dev", CredentialType: string(CredentialAccessToken), CredentialId: "tok-2-0123456789abcdefghij", Enabled: true,
 		ExpiresAt: ptr(exp.Format(time.RFC3339))})
 	require.NoError(t, err)
-	d, err = api.AuthenticateDeviceConnect(ctx, accessToken("tok-2"), time.Now())
+	d, err = api.AuthenticateDeviceConnect(ctx, accessToken("tok-2-0123456789abcdefghij"), time.Now())
 	require.NoError(t, err)
 	require.True(t, exp.Equal(d.ConnectCredentialExpiresAt.Time))
 
-	d, err = api.AuthenticateDevice(ctx, accessToken("tok-2"), time.Now())
+	d, err = api.AuthenticateDevice(ctx, accessToken("tok-2-0123456789abcdefghij"), time.Now())
 	require.NoError(t, err)
 	require.False(t, d.ConnectCredentialExpiresAt.Valid, "the per-event path does not carry it")
 }

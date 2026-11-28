@@ -134,7 +134,9 @@ func storedCredentialId(key *credential.DeviceSecretKey, tenant, ctype, id strin
 // storedCredentialIdForWrite is storedCredentialId for a create or update that sets the id,
 // returning the token as sent as well when it is one, for the one response that shows it.
 // An access token over credential.MaxAccessTokenBytes is refused with LIMIT_EXCEEDED, as
-// the plaintext column refused it before.
+// the plaintext column refused it before, and one under credential.MinAccessTokenBytes with
+// INVALID_VALUE (ErrAccessTokenTooShort). The floor applies only to a write that SETS the id:
+// a token stored before it existed is never refused by a write that leaves the id alone.
 func storedCredentialIdForWrite(key *credential.DeviceSecretKey, tenant, ctype, id string) (stored, issued string, err error) {
 	if !accessTokenCredential(ctype) {
 		return id, "", nil
@@ -145,12 +147,22 @@ func storedCredentialIdForWrite(key *credential.DeviceSecretKey, tenant, ctype, 
 	if id == "" {
 		return "", "", errors.New("an ACCESS_TOKEN credential needs a credentialId")
 	}
+	if len(id) < credential.MinAccessTokenBytes {
+		return "", "", ErrAccessTokenTooShort
+	}
 	stored, err = storedCredentialId(key, tenant, ctype, id)
 	if err != nil {
 		return "", "", err
 	}
 	return stored, id, nil
 }
+
+// ErrAccessTokenTooShort refuses an ACCESS_TOKEN id shorter than
+// credential.MinAccessTokenBytes. It carries extensions.code INVALID_VALUE and names the
+// floor, never the token.
+var ErrAccessTokenTooShort = integrity.NewRefusal(integrity.ClassInvalid,
+	fmt.Sprintf("credentialId must be at least %d bytes for an ACCESS_TOKEN credential (for example a random UUID, or 16 random bytes in base64url)",
+		credential.MinAccessTokenBytes))
 
 // ctxTenant is the tenant of the request context, or an error: a credential lookup is
 // tenant-scoped, and an access token digest is bound to the tenant.
