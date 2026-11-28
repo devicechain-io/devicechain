@@ -65,8 +65,13 @@ func walkValue(v any, n pathNode, known bool, path string, refused *[]string) {
 		walkObject(v, n, path, refused)
 	case []any:
 		for _, elem := range v {
-			if obj, ok := elem.(map[string]any); ok {
-				walkObject(obj, n, path, refused)
+			switch e := elem.(type) {
+			case map[string]any:
+				walkObject(e, n, path, refused)
+			case []any:
+				// An element must be a scalar, null or an object; a nested array is refused
+				// at any depth, by the array's own path.
+				*refused = append(*refused, path)
 			}
 		}
 	}
@@ -83,8 +88,11 @@ func reportAll(v any, path string, refused *[]string) {
 		}
 	case []any:
 		for _, elem := range v {
-			if obj, ok := elem.(map[string]any); ok {
-				reportAll(obj, path, refused)
+			switch e := elem.(type) {
+			case map[string]any:
+				reportAll(e, path, refused)
+			case []any:
+				*refused = append(*refused, path)
 			}
 		}
 	}

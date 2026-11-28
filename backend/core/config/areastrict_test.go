@@ -262,3 +262,29 @@ func TestAreaDocumentAllowsTheSameKeyInDifferentObjects(t *testing.T) {
 		t.Errorf("refused %q", got)
 	}
 }
+
+// An array element that is not a scalar or null is refused at any depth: a nested array has no
+// object to walk, so it must be named by its own path rather than skipped.
+func TestNestedArraysAreRefusedThroughBothAPIs(t *testing.T) {
+	for _, tc := range []struct{ doc, want string }{
+		{`{"persistence":{"rdb":{"configuration":{"hostname":[[{"password":"secret"}]]}}}}`, "persistence.rdb.configuration.hostname"},
+		{`{"persistence":{"rdb":{"configuration":{"hostname":[["x"]]}}}}`, "persistence.rdb.configuration.hostname"},
+		{`{"persistence":{"rdb":{"configuration":{"hostname":["a",[[]]]}}}}`, "persistence.rdb.configuration.hostname"},
+		{`{"infrastructure":{"http":{"trustedProxies":["x",[["y"]]]}}}`, "infrastructure.http.trustedProxies"},
+		{`{"infrastructure":{"bogus":[[1]]}}`, "infrastructure.bogus"},
+		{`{"infrastructure":{"bogus":{"a":[["s"]]}}}`, "infrastructure.bogus.a"},
+	} {
+		got, err := CheckAreaDocument([]byte(tc.doc), "automation", PurposeRuntime)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Join(got, " ") != tc.want {
+			t.Errorf("%s: refused %q, want %q", tc.doc, got, tc.want)
+		}
+		if _, err := AreaBoundInstanceConfiguration([]byte(tc.doc), "automation"); err == nil {
+			t.Errorf("%s: loads as an area-bound document", tc.doc)
+		} else if !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%s: the refusal does not name %s: %v", tc.doc, tc.want, err)
+		}
+	}
+}
