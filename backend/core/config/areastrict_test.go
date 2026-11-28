@@ -4,6 +4,7 @@
 package config
 
 import (
+	"encoding/json"
 	"slices"
 	"strings"
 	"testing"
@@ -190,5 +191,74 @@ func TestAreaBoundLoadStillValidates(t *testing.T) {
 	_, err := AreaBoundInstanceConfiguration([]byte(`{"infrastructure":{"userManagement":{"hostname":"u","port":1}}}`), "automation")
 	if err == nil || !strings.Contains(err.Error(), "infrastructure.nats hostname and port are required") {
 		t.Errorf("err = %v", err)
+	}
+}
+
+// A repeated key is refused, naming its path and no value. The premise is checked first: the
+// strict decode MERGES a repeated object (and reuses a map field), while a walk of the decoded
+// map sees only the last copy, so without this refusal the walk would pass a credential the
+// load then carries.
+func TestAreaDocumentRefusesARepeatedKey(t *testing.T) {
+	rdbRepeated := `{"infrastructure":{"logging":{"level":"info"}},"persistence":{"rdb":{"type":"postgres",` +
+		`"configuration":{"password":"planted-repeat-pw"},"configuration":{"hostname":"pg"}}}}`
+	topRepeated := `{"infrastructure":{"serviceAuth":{"secret":"planted-repeat-secret"}},` +
+		`"persistence":{"rdb":{"type":"postgres","configuration":{"hostname":"pg"}}},"infrastructure":{"logging":{"level":"info"}}}`
+	escapedRepeated := `{"persistence":{"rdb":{"type":"postgres","configuration":{"password":"planted-repeat-pw","passw\u006frd":"x","hostname":"pg"}}}}`
+
+	// Negative control: the hole is real. A plain strict decode loads the hidden credentials.
+	for doc, hidden := range map[string]func(*InstanceConfiguration) bool{
+		rdbRepeated: func(c *InstanceConfiguration) bool {
+			return c.Persistence.Rdb.Configuration["password"] == "planted-repeat-pw"
+		},
+		topRepeated: func(c *InstanceConfiguration) bool {
+			return c.Infrastructure.ServiceAuth.Secret == "planted-repeat-secret"
+		},
+	} {
+		var cfg InstanceConfiguration
+		if err := json.Unmarshal([]byte(doc), &cfg); err != nil {
+			t.Fatal(err)
+		}
+		if !hidden(&cfg) {
+			t.Fatalf("premise: a strict decode of %s does not carry the repeated credential", doc)
+		}
+	}
+
+	for _, tc := range []struct{ doc, path string }{
+		{rdbRepeated, "persistence.rdb.configuration"},
+		{topRepeated, "infrastructure"},
+		{escapedRepeated, "persistence.rdb.configuration.password"},
+	} {
+		_, err := CheckAreaDocument([]byte(tc.doc), "automation", PurposeRuntime)
+		if err == nil {
+			t.Errorf("CheckAreaDocument passes a repeated key: %s", tc.doc)
+			continue
+		}
+		if !strings.Contains(err.Error(), "repeats the key "+tc.path+";") {
+			t.Errorf("the refusal does not name %s: %v", tc.path, err)
+		}
+		if strings.Contains(err.Error(), "planted-repeat") {
+			t.Errorf("the refusal carries a value: %v", err)
+		}
+		if _, err := AreaBoundInstanceConfiguration([]byte(tc.doc), "automation"); err == nil {
+			t.Errorf("a document with a repeated key loads: %s", tc.doc)
+		}
+		if _, err := AreaDocument([]byte(tc.doc), "automation", PurposeRuntime); err == nil {
+			t.Errorf("the reducer accepts a repeated key: %s", tc.doc)
+		}
+	}
+}
+
+// The counterweight: the same key in different objects is not a repeat — sibling objects, and
+// each element of an array of objects.
+func TestAreaDocumentAllowsTheSameKeyInDifferentObjects(t *testing.T) {
+	if _, err := AreaBoundInstanceConfiguration([]byte(richRuntimeDocument), "automation"); err != nil {
+		t.Fatalf("the reduced document (hostname under several objects) is refused: %v", err)
+	}
+	got, err := CheckAreaDocument([]byte(`{"infrastructure":{"x":[{"a":1},{"a":2}]}}`), "automation", PurposeRuntime)
+	if err != nil {
+		t.Fatalf("the same key in two array elements is refused as a repeat: %v", err)
+	}
+	if !slices.Equal(got, []string{"infrastructure.x.a"}) {
+		t.Errorf("refused %q", got)
 	}
 }

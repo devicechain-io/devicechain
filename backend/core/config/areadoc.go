@@ -178,7 +178,70 @@ func decodeAreaDocumentInput(raw []byte) (map[string]any, error) {
 	if len(obj) == 0 {
 		return nil, errors.New("the document is empty")
 	}
+	if path, dup := firstDuplicateKey(raw); dup {
+		return nil, fmt.Errorf("the document repeats the key %s; each key may appear once in an object", path)
+	}
 	return obj, nil
+}
+
+// firstDuplicateKey reports the path of the first key that appears twice in one object of raw,
+// which must already have decoded as one JSON value. A repeated key is refused, not resolved:
+// decoding into a map keeps the last value, while decoding into InstanceConfiguration MERGES
+// repeated objects (and reuses a map field), so a path walk over the map would not see what
+// the strict decode loads. Keys are compared as decoded, so an escaped spelling of a key is
+// the same key. Paths carry no array index, as every other path here.
+func firstDuplicateKey(raw []byte) (string, bool) {
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
+	path, dup, err := scanDuplicateKeys(dec, "")
+	if err != nil {
+		// Unreachable for a document that has already decoded. Fail closed without its text.
+		return "(the document could not be re-read)", true
+	}
+	return path, dup
+}
+
+func scanDuplicateKeys(dec *json.Decoder, path string) (string, bool, error) {
+	tok, err := dec.Token()
+	if err != nil {
+		return "", false, err
+	}
+	delim, ok := tok.(json.Delim)
+	if !ok {
+		return "", false, nil
+	}
+	switch delim {
+	case '{':
+		seen := map[string]struct{}{}
+		for dec.More() {
+			keyTok, err := dec.Token()
+			if err != nil {
+				return "", false, err
+			}
+			key, ok := keyTok.(string)
+			if !ok {
+				return "", false, errors.New("object key is not a string")
+			}
+			keyPath := joinPath(path, key)
+			if _, again := seen[key]; again {
+				return keyPath, true, nil
+			}
+			seen[key] = struct{}{}
+			if p, dup, err := scanDuplicateKeys(dec, keyPath); dup || err != nil {
+				return p, dup, err
+			}
+		}
+	case '[':
+		for dec.More() {
+			if p, dup, err := scanDuplicateKeys(dec, path); dup || err != nil {
+				return p, dup, err
+			}
+		}
+	}
+	if _, err := dec.Token(); err != nil { // the closing delimiter
+		return "", false, err
+	}
+	return "", false, nil
 }
 
 // AreaDocument reduces the instance document doc to the document area mounts for purpose. Its

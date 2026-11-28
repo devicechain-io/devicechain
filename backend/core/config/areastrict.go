@@ -25,8 +25,8 @@ import (
 // objects is walked element by element under the array's own path, without an index.
 //
 // It refuses outright (an error, not a list): an area that is not area-bound, an unknown
-// purpose, and a document that is empty, whitespace, not JSON, not one object, or an object
-// with no keys. LoadConfiguration reads an empty document as "no overrides"; for an area-bound
+// purpose, and a document that is empty, whitespace, not JSON, not one object, an object
+// with no keys, or one that repeats a key within an object (naming the key's path only). LoadConfiguration reads an empty document as "no overrides"; for an area-bound
 // area that would mean starting on defaults from a mount that was supposed to carry the
 // configuration, so it is refused here rather than left to Validate.
 func CheckAreaDocument(raw []byte, area string, purpose Purpose) ([]string, error) {
