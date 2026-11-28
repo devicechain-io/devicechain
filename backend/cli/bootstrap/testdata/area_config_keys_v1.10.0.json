@@ -60,12 +60,15 @@
         "fields": {
           "Callout": {
             "fields": {
+              "ConnectBurstPerDevice": {},
+              "ConnectsPerMinutePerDevice": {},
               "IssuerPinDisabled": {},
               "IssuerPinGatherWindow": {},
               "IssuerPinMinRefresh": {},
               "IssuerPinRefresh": {},
               "JitMaxInFlight": {},
               "JitSourceTrusted": {},
+              "MaxSessionsPerDevice": {},
               "Ocsp": {
                 "fields": {
                   "AllowRequireCurrent": {},
@@ -221,6 +224,11 @@
           "MaxRulesPerTenant": {},
           "OutboundBurst": {},
           "OutboundCallsPerSecond": {},
+          "Preview": {
+            "fields": {
+              "MaxConcurrent": {}
+            }
+          },
           "RdbConfiguration": {
             "fields": {
               "MaxIdleConnections": {},
