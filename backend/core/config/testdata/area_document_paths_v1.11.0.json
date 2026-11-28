@@ -1,0 +1,53 @@
+{
+  "areas": {
+    "automation": {
+      "migrate": [
+        "persistence.rdb.configuration.hostname",
+        "persistence.rdb.configuration.maxConnections",
+        "persistence.rdb.configuration.password",
+        "persistence.rdb.configuration.port",
+        "persistence.rdb.configuration.shards.group",
+        "persistence.rdb.configuration.shards.hostname",
+        "persistence.rdb.configuration.shards.password",
+        "persistence.rdb.configuration.shards.port",
+        "persistence.rdb.configuration.shards.sslMode",
+        "persistence.rdb.configuration.shards.username",
+        "persistence.rdb.configuration.sslMode",
+        "persistence.rdb.configuration.username",
+        "persistence.rdb.type"
+      ],
+      "runtime": [
+        "infrastructure.deviceManagement.hostname",
+        "infrastructure.deviceManagement.port",
+        "infrastructure.graphql.maxSubscriptionMessageBytes",
+        "infrastructure.http.trustedProxies",
+        "infrastructure.logging.level",
+        "infrastructure.metrics.enabled",
+        "infrastructure.nats.hostname",
+        "infrastructure.nats.port",
+        "infrastructure.nats.tls.ca",
+        "infrastructure.nats.tls.enabled",
+        "infrastructure.shutdown.drainSeconds",
+        "infrastructure.shutdown.terminationGracePeriodSeconds",
+        "infrastructure.tokenAudience.areaBaseUrl",
+        "infrastructure.tokenAudience.enforcement",
+        "infrastructure.tokenAudience.externalResources",
+        "infrastructure.tokenAudience.mcpResources",
+        "infrastructure.tokenAudience.unscopedClientCredentials",
+        "infrastructure.tracing.enabled",
+        "infrastructure.tracing.endpoint",
+        "infrastructure.tracing.insecure",
+        "infrastructure.tracing.protocol",
+        "infrastructure.tracing.samplingRatio",
+        "infrastructure.userManagement.hostname",
+        "infrastructure.userManagement.internalPort",
+        "infrastructure.userManagement.port",
+        "persistence.rdb.configuration.hostname",
+        "persistence.rdb.configuration.maxConnections",
+        "persistence.rdb.configuration.port",
+        "persistence.rdb.configuration.sslMode",
+        "persistence.rdb.type"
+      ]
+    }
+  }
+}
