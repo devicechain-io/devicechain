@@ -85,7 +85,11 @@ func prevReleaseFixture(t *testing.T) prevCatalog {
 	t.Helper()
 	files, err := filepath.Glob(filepath.Join("testdata", "prev-release", prevRelease, "*.sql"))
 	require.NoError(t, err)
-	require.Len(t, files, len(areas), "fixture must cover every area")
+	fixtureAreas, err := prevReleaseFixtureAreas(filepath.Join("testdata", "prev-release", prevRelease))
+	require.NoError(t, err)
+	if problems := prevReleaseCoverageProblems(fixtureAreas, areas, areasNewSincePrevRelease); len(problems) > 0 {
+		t.Fatalf("previous-release fixture coverage:\n  %s", strings.Join(problems, "\n  "))
+	}
 	result := prevCatalog{}
 	seen := map[string]bool{}
 	for _, file := range files {
@@ -151,6 +155,9 @@ func prevReleaseFixture(t *testing.T) prevCatalog {
 		require.GreaterOrEqual(t, found, 1, "%s: no tables parsed", file)
 	}
 	for _, a := range areas {
+		if _, isNew := areasNewSincePrevRelease[a.name]; isNew {
+			continue
+		}
 		require.True(t, seen[a.name], "missing fixture for %s", a.name)
 	}
 	require.Contains(t, result[prevTable{"notification-management", "notification_states"}], "cycle_raised_at")
