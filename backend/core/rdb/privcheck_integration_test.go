@@ -676,6 +676,8 @@ func TestVerifyOnlyIssuesNoDDL(t *testing.T) {
 // TestVerifyOnlyFindsSchemaItDoesNotOwn: the schema lookup must not depend on the role's
 // privileges. With USAGE revoked the pod must refuse on privileges (check 8: everything is
 // missing), not report a missing schema — which is what an information_schema lookup reads.
+// The job has run, so the schema carries its grant stamp: missing USAGE here is a revocation,
+// not the ungranted window of a first migration (TestVerifyOnlyWaitsThroughAFirstMigration).
 func TestVerifyOnlyFindsSchemaItDoesNotOwn(t *testing.T) {
 	f := newGrantFixture(t)
 	require.NoError(t, f.migrate(1, fxManifest()))
@@ -690,4 +692,114 @@ func TestVerifyOnlyFindsSchemaItDoesNotOwn(t *testing.T) {
 	assert.NotErrorIs(t, err, rdb.ErrChainNotApplied, "the schema exists; it must be found: %v", err)
 	assert.Equal(t, []int{8}, refusedChecks(t, err), "a role without USAGE is a refusal that says so")
 	assert.Contains(t, err.Error(), "no USAGE on its own schema")
+}
+
+// pausedJob starts a migration job whose second migration blocks until release is called, and
+// returns once that migration has begun: the schema, the core tables, the first migration and
+// the migration table all exist, and the runtime role has been granted nothing — the window
+// every first install and first enable-area passes through. done receives the job's result.
+func (f *grantFixture) pausedJob() (release func(), done <-chan error) {
+	f.t.Helper()
+	started, gate := make(chan struct{}), make(chan struct{})
+	var once sync.Once
+	release = func() { once.Do(func() { close(gate) }) }
+	f.t.Cleanup(release)
+	chain := fxChain(2)
+	second := chain[1].Migrate
+	chain[1] = &gormigrate.Migration{ID: fxMigration2, Migrate: func(tx *gorm.DB) error {
+		close(started)
+		<-gate
+		return second(tx)
+	}}
+	m := f.manager(f.instance, fxInstancePw, rdb.ModeOwner, 2, fxManifest())
+	m.Migrations = chain
+	result := make(chan error, 1)
+	go func() { result <- m.RunMigrate(context.Background()) }()
+	select {
+	case <-started:
+	case err := <-result:
+		f.t.Fatalf("the job finished before its paused migration began: %v", err)
+	case <-time.After(30 * time.Second):
+		f.t.Fatal("the job never reached its paused migration")
+	}
+	return release, result
+}
+
+// startServing starts a verify-only pod in the background with the given wait.
+func (f *grantFixture) startServing(wait time.Duration) <-chan error {
+	m := f.manager(f.role, fxRuntimePw, rdb.ModeVerifyOnly, 2, fxManifest())
+	m.ChainWait = wait
+	result := make(chan error, 1)
+	go func() {
+		err := m.ExecuteInitialize(context.Background())
+		if err == nil {
+			if sqldb, e := m.Database.DB(); e == nil {
+				_ = sqldb.Close()
+			}
+		}
+		result <- err
+	}()
+	return result
+}
+
+// TestVerifyOnlyWaitsThroughAFirstMigration: a pod that overlaps an area's FIRST migration job
+// sees a schema it has no grants on yet. It must wait for the job, not refuse on privileges
+// and not exit on a raw permission error — whether it starts inside the window (the structural
+// pass sees no USAGE) or before the schema exists (the chain poll lands in the window).
+func TestVerifyOnlyWaitsThroughAFirstMigration(t *testing.T) {
+	// Longer than one poll interval, so the pod polls inside the window at least once.
+	const hold = 7 * time.Second
+
+	t.Run("pod starts inside the window", func(t *testing.T) {
+		f := newGrantFixture(t)
+		release, job := f.pausedJob()
+		var usage bool
+		require.NoError(t, f.super.Raw(`SELECT has_schema_privilege(?, ?, 'USAGE')`, f.role, fxArea).Scan(&usage).Error)
+		require.False(t, usage, "premise: mid-chain, the runtime role has no USAGE yet")
+
+		pod := f.startServing(2 * time.Minute)
+		select {
+		case err := <-pod:
+			t.Fatalf("the pod must wait for the job, not return mid-chain: %v", err)
+		case <-time.After(hold):
+		}
+		release()
+		require.NoError(t, <-job)
+		select {
+		case err := <-pod:
+			require.NoError(t, err, "once the job has granted, the pod serves")
+		case <-time.After(time.Minute):
+			t.Fatal("the pod never noticed the finished job")
+		}
+	})
+
+	t.Run("pod starts before the schema exists", func(t *testing.T) {
+		f := newGrantFixture(t)
+		pod := f.startServing(2 * time.Minute)
+		release, job := f.pausedJob()
+		select {
+		case err := <-pod:
+			t.Fatalf("the pod must keep waiting through the ungranted window: %v", err)
+		case <-time.After(hold):
+		}
+		release()
+		require.NoError(t, <-job)
+		select {
+		case err := <-pod:
+			require.NoError(t, err)
+		case <-time.After(time.Minute):
+			t.Fatal("the pod never noticed the finished job")
+		}
+	})
+
+	t.Run("the wait runs out naming the grants", func(t *testing.T) {
+		f := newGrantFixture(t)
+		release, job := f.pausedJob()
+		err := <-f.startServing(time.Second)
+		require.Error(t, err)
+		assert.ErrorIs(t, err, rdb.ErrChainNotApplied, "%v", err)
+		assert.Contains(t, err.Error(), "the runtime grants on schema")
+		release()
+		require.NoError(t, <-job)
+	})
 }

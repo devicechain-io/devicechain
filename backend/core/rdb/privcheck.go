@@ -42,8 +42,8 @@ func (e *PrivilegeRefusals) Checks() []int {
 }
 
 func (e *PrivilegeRefusals) Error() string {
-	lines := []string{fmt.Sprintf("%s: refusing to serve: the database login %q can do more than "+
-		"this area's runtime grants allow (expected login %q):", e.Area, e.Role,
+	lines := []string{fmt.Sprintf("%s: refusing to serve: the database login %q does not hold "+
+		"exactly this area's runtime grants (expected login %q):", e.Area, e.Role,
 		AreaRoleName(e.Instance, e.Area))}
 	for _, r := range e.Refusals {
 		lines = append(lines, "  - "+r.Error())
@@ -242,20 +242,26 @@ func verifyPrivileges(ctx context.Context, db *gorm.DB, area string, manifest []
 	}
 
 	// 8.
+	report := &PrivilegeReport{}
+	cat, err := readAreaCatalog(ctx, db, area, who.Oid)
+	if err != nil {
+		return nil, fmt.Errorf("%s: check 8: %w", area, err)
+	}
 	// Its own schema first: without USAGE the role can do nothing in it, which is a
 	// mis-provisioning to name here rather than a permission error on the first read.
+	//
+	// 🔑 EXCEPT BEFORE THE FIRST JOB HAS GRANTED. On an area's first migration the job creates
+	// the schema at its start and grants USAGE (with the stamp, in one transaction) only at its
+	// end, so a pod that starts in between sees a schema it cannot use. That is "not applied
+	// yet", which the chain wait owns; the structural pass leaves it alone while the schema
+	// carries no grant stamp. The full pass, after the wait, refuses it as before.
 	var ownUsage []bool
 	if err := db.Raw(`SELECT has_schema_privilege(?::oid, oid, 'USAGE') FROM pg_namespace WHERE nspname = ?`,
 		who.Oid, area).Scan(&ownUsage).Error; err != nil {
 		return nil, fmt.Errorf("%s: check 8: %w", area, err)
 	}
-	if len(ownUsage) == 1 && !ownUsage[0] {
+	if len(ownUsage) == 1 && !ownUsage[0] && (withDML || grantsApplied(cat.Stamp)) {
 		refuse(8, "the login has no USAGE on its own schema %q", area)
-	}
-	report := &PrivilegeReport{}
-	cat, err := readAreaCatalog(ctx, db, area, who.Oid)
-	if err != nil {
-		return nil, fmt.Errorf("%s: check 8: %w", area, err)
 	}
 	var dangerous []string
 	for _, k := range sortedKeys(cat.Have) {

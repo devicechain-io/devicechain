@@ -209,8 +209,9 @@ func (rdb *RdbManager) waitChainApplied(ctx context.Context, db *gorm.DB) error 
 }
 
 // chainMissing returns a description of the first thing missing, or "" when the chain is
-// applied. A missing schema or bookkeeping table is "not applied", never a raw SQL error: the
-// catalog is read from pg_class / pg_namespace, which need no privilege.
+// applied. A missing schema, bookkeeping table or not-yet-applied runtime grant is "not
+// applied", never a raw SQL error: the catalog is read from pg_class / pg_namespace and the
+// privilege functions, which need no privilege.
 func chainMissing(ctx context.Context, db *gorm.DB, area string, migrations []*gormigrate.Migration) (string, error) {
 	var schemas int64
 	if err := db.Raw(`SELECT count(*) FROM pg_namespace WHERE nspname = ?`, area).
@@ -235,6 +236,37 @@ func chainMissing(ctx context.Context, db *gorm.DB, area string, migrations []*g
 		if !have[t] {
 			return fmt.Sprintf("table %s.%s", QuoteIdentifier(area), QuoteIdentifier(t)), nil
 		}
+	}
+	// Reading the migration table needs USAGE on the schema and SELECT on the table, and the
+	// job grants both only after its chain, so on an area's first migration the tables above
+	// exist well before this login may read them. Asked from the catalog, which needs no
+	// privilege, so that window is "not applied yet" rather than a permission error.
+	var access struct {
+		Usage bool
+		Read  bool
+		Stamp *string
+	}
+	if err := db.Raw(`SELECT has_schema_privilege(n.oid, 'USAGE') AS usage,
+		has_table_privilege(c.oid, 'SELECT') AS read,
+		obj_description(n.oid, 'pg_namespace') AS stamp
+		FROM pg_namespace n JOIN pg_class c ON c.relnamespace = n.oid
+		WHERE n.nspname = ? AND c.relname = ?`, area, mtable).Scan(&access).Error; err != nil {
+		return "", fmt.Errorf("looking up access to the %q migration table: %w", area, err)
+	}
+	if !access.Usage || !access.Read {
+		stamp := ""
+		if access.Stamp != nil {
+			stamp = *access.Stamp
+		}
+		if !grantsApplied(stamp) {
+			return fmt.Sprintf("the runtime grants on schema %s (the migration job applies them "+
+				"after its chain)", QuoteIdentifier(area)), nil
+		}
+		// A job has granted, and still the login cannot read the table every manifest lists:
+		// something revoked it. That is mis-provisioning, not a job still running.
+		return "", fmt.Errorf("%s: the login cannot read %s.%s although a migration job has "+
+			"applied runtime grants to the schema; something revoked them — run the area's "+
+			"migration job again", area, QuoteIdentifier(area), QuoteIdentifier(mtable))
 	}
 	var ids []string
 	if err := db.Raw(fmt.Sprintf(`SELECT id FROM %s.%s`, QuoteIdentifier(area),

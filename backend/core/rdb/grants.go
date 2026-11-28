@@ -93,6 +93,12 @@ const grantStampPrefix = "devicechain runtime grants digest="
 
 func grantStamp(manifest []Grant) string { return grantStampPrefix + ManifestDigest(manifest) }
 
+// grantsApplied reports whether a schema comment is a migration job's grant stamp: whether
+// ApplyRuntimeGrants has ever committed on the schema. The stamp is written in the same
+// transaction as the role's USAGE, so an unstamped schema is one whose runtime role has never
+// been granted anything by a job.
+func grantsApplied(stamp string) bool { return strings.HasPrefix(stamp, grantStampPrefix) }
+
 // validateManifest refuses a manifest a verify-only area cannot run on. Beyond shape, it requires
 // the three grants every verify-only area needs whatever its own tables are: SELECT on its
 // migration table (to see the chain is applied), INSERT and SELECT with sequences on the audit

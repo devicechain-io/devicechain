@@ -169,3 +169,17 @@ func TestChainNotAppliedIsMatchable(t *testing.T) {
 	assert.ErrorIs(t, err, ErrChainNotApplied)
 	assert.Contains(t, err.Error(), "migration 20261128000001")
 }
+
+// An unstamped schema — no comment, or a comment that is not a job's stamp — is one no
+// migration job has granted on; only a stamp in the job's own form says otherwise.
+func TestGrantsApplied(t *testing.T) {
+	if grantsApplied("") {
+		t.Fatal("no comment is no stamp")
+	}
+	if grantsApplied("an operator's note about this schema") {
+		t.Fatal("a foreign comment is no stamp")
+	}
+	if !grantsApplied(grantStamp(nil)) {
+		t.Fatal("the job's stamp must read as applied")
+	}
+}
