@@ -67,6 +67,7 @@
     "A metric can be declared STRING, so a device can report a mode or a state as text. The reading is stored, kept as the device's last-known value, shown in the console, delivered to dashboards, and returned to AI agents over MCP marked as device data. It is never averaged or charted as a number, and the rule editor warns when a rule names one.",
     "dcctl install has an opt-in terminal UI (--ui=tui) that walks through preflight, the cluster choices and a review you approve before anything is installed, and dcctl setup local (Preview) carries on from it to a first instance. Without --ui, dcctl install prints, prompts and exits exactly as before.",
     "dcctl install --output json reports an install as a stream of JSON events for automation, and dcctl now redacts credentials written into any URL it prints, including the output of the tools it runs.",
-    "The Instance resource is also served as core.devicechain.io/v1 (Preview) beside v1beta1, update artifacts larger than 64 MiB can be stored on S3, and older hour rollups are filled in the background so charts over long ranges read them."
+    "The Instance resource is also served as core.devicechain.io/v1 (Preview) beside v1beta1, update artifacts larger than 64 MiB can be stored on S3, and older hour rollups are filled in the background so charts over long ranges read them.",
+    "Security bounds are tighter, and each is listed under Before you upgrade: a new device access token must be at least 22 characters, each device has MQTT session and connect-rate bounds, GraphQL operations have cost and alias limits, and a password set by accepting an invitation signs in only to the tenants that vouched for it."
   ]
 }
