@@ -62,7 +62,7 @@ func TestImportDevicesOverTheWire(t *testing.T) {
 	vars := map[string]any{"mode": "FACTORY_CREDENTIALS", "dryRun": false, "rows": []any{
 		map[string]any{"token": "d1", "deviceTypeToken": "sensor", "credentialType": "MQTT_BASIC",
 			"credentialId": "u1", "credentialValue": secret},
-		map[string]any{"token": "d2", "deviceTypeToken": "missing", "credentialType": "ACCESS_TOKEN", "credentialId": "t2"},
+		map[string]any{"token": "d2", "deviceTypeToken": "missing", "credentialType": "ACCESS_TOKEN", "credentialId": "t2-0123456789abcdefghij"},
 	}}
 	data, msg := execImport(t, ctx, vars)
 	if msg != "" {

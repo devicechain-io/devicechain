@@ -289,6 +289,46 @@ func runUntilAbandoned(ctx context.Context, budget time.Duration, run func() err
 	}
 }
 
+// errTofuInterruptedUnseen is what a command interrupted at the edge of its run
+// becomes: see tofuCmdErr.
+var errTofuInterruptedUnseen = errors.New(
+	"the OpenTofu command was interrupted, and dcctl could not see how it ended: treat " +
+		"this instance's infrastructure as PARTIALLY APPLIED rather than untouched, and " +
+		"re-run the same command")
+
+// tofuCmdErr makes an error terraform-exec returned safe to print.
+//
+// 🔴 terraform-exec CAN RETURN AN ERROR WHOSE Error() PANICS. When the context is
+// cancelled it wraps whatever the command itself returned in its own context error
+// type, and that inner error is nil in two cases: the cancel landed just after the
+// process started (the start succeeded), or the command was interrupted and still
+// exited 0. Error() then dereferences the nil inner error, and the first thing that
+// prints it — the URL redaction on the way out of every progress command — takes dcctl
+// down with a nil-pointer panic in place of the stop the operator asked for.
+//
+// The type is unexported, so it is recognised by its shape: a context error (errors.Is
+// answers for context.Canceled or DeadlineExceeded) that unwraps to nothing. It becomes
+// errTofuInterruptedUnseen wrapping the context's own error, so errors.Is keeps
+// answering for it. That is read from ctx, not from err: terraform-exec's type answers
+// errors.Is for BOTH context errors whichever one it holds. Neither case says what the
+// command did — in the first dcctl never waited for it at all — so the words claim
+// nothing about it either way.
+func tofuCmdErr(ctx context.Context, err error) error {
+	if err == nil {
+		return nil
+	}
+	u, ok := err.(interface{ Unwrap() error })
+	if !ok || u.Unwrap() != nil ||
+		!(errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)) {
+		return err
+	}
+	cause := ctx.Err()
+	if cause == nil {
+		cause = context.Canceled // the shape only ever comes from a done context
+	}
+	return fmt.Errorf("%w: %w", errTofuInterruptedUnseen, cause)
+}
+
 // streaming runs a progress command with stdout on the terminal, so a long apply is
 // not a silent wait.
 //
@@ -321,7 +361,7 @@ func (t *tofuExec) streaming(ctx context.Context, run func() error) error {
 // streamingTo is streaming with stdout sent to w instead of straight to the terminal.
 func (t *tofuExec) streamingTo(ctx context.Context, w io.Writer, run func() error) error {
 	if _, _, err := t.Version(ctx, false); err != nil {
-		return err
+		return tofuCmdErr(ctx, err)
 	}
 	t.stdout.to(w)
 	// Restored on the way out even when the command below is abandoned, so a read that
@@ -330,7 +370,7 @@ func (t *tofuExec) streamingTo(ctx context.Context, w io.Writer, run func() erro
 	defer t.stdout.to(io.Discard)
 	// runTool is runUntilAbandoned plus the engine run's books on the command: see it
 	// for why an abandoned command keeps a re-run out until it really exits.
-	err := runTool(ctx, t.abandonBudget, tofuGracefulStopBudget, run)
+	err := runTool(ctx, t.abandonBudget, tofuGracefulStopBudget, func() error { return tofuCmdErr(ctx, run()) })
 	if errors.Is(err, errTofuAbandoned) {
 		t.parked = true
 	}
@@ -475,7 +515,7 @@ func (t *tofuExec) Plan(ctx context.Context, opts ...tfexec.PlanOption) (bool, e
 	opts = append(append([]tfexec.PlanOption(nil), opts...), path, kctx)
 	changed, err := t.Terraform.Plan(ctx, opts...)
 	if err != nil {
-		return changed, err
+		return changed, tofuCmdErr(ctx, err)
 	}
 	t.planned = p.identity
 	return changed, nil
@@ -492,7 +532,7 @@ func (t *tofuExec) Import(ctx context.Context, address, id string, opts ...tfexe
 	opts = append(append([]tfexec.ImportOption(nil), opts...), path, kctx)
 	// An import writes state: not the cluster, but not nothing.
 	runFrom(ctx).mayChange()
-	return t.Terraform.Import(ctx, address, id, opts...)
+	return tofuCmdErr(ctx, t.Terraform.Import(ctx, address, id, opts...))
 }
 
 // Destroy streams like every progress command, except the plan's list of output

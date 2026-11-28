@@ -552,8 +552,10 @@ next_value() {
 # ---------------------------------------------------------------------------
 
 mq_dev="conf-mqtt"
-http_dev="conf-http"
-rl_dev="conf-rl"
+# An ACCESS_TOKEN device presents its own token as the credential id, which must be at least 22
+# bytes, so these two device tokens are long enough to be one.
+http_dev="conf-http-access-token-device"
+rl_dev="conf-rl-access-token-device"
 mq_secret="" http_secret="" rl_secret=""
 lw_identity="conf-lwm2m-a"
 lw_tlv_identity="conf-lwm2m-tlv"

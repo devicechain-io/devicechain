@@ -108,8 +108,9 @@ func raisedBy(evs []Event, s string, d Detection, fell time.Time) bool {
 // time seen by the lateness. A RAISED series refuses a reading older than its newest one, by up to
 // the horizon; a reading older still is applied as it would be with no cursor and restarts the
 // cursor (at the raise, if that is newer). An UNRAISED series holds only its last fall, for ten
-// minutes from the frontier at which it fell: a raise decided no earlier than that fall, and not
-// after its emitted stamp, is stamped one microsecond past it. It refuses a match
+// minutes from the frontier at which it fell: a match strictly older than that fall's decision is
+// refused, and a raise decided no earlier than it, and not after its emitted stamp, is stamped one
+// microsecond past it. It refuses a match
 // behind the frontier whose message may be a redelivery (redelivered[i] for the i-th reading; nil
 // means every message may be). It returns the edges, the number of readings refused, and the number
 // of matches behind the frontier that raised because their message reached the stream promptly.
@@ -142,6 +143,10 @@ func refThreshold(evs []Event, redelivered []bool, lateness time.Duration) ([]De
 					continue
 				}
 				prompt++
+			}
+			if m, ok := fell[s]; ok && e.Time.Before(m.decided) {
+				late++ // older than the fall it follows: the newest reading is the non-match
+				continue
 			}
 			stamp := e.Time
 			if m, ok := fell[s]; ok && !e.Time.Before(m.decided) && !e.Time.After(m.at) {
@@ -186,8 +191,9 @@ func refThreshold(evs []Event, redelivered []bool, lateness time.Duration) ([]De
 //   - a series whose newest reading matched, and whose readings all arrived inside the budget,
 //     ends raised — a newer match is never cleared by an older non-match;
 //   - a series whose newest reading did not match ends clear, unless its last edge is a raise by an
-//     older match that arrived inside the budget: the stale re-raise the rule accepts, exactly as
-//     it behaved before the cursor, which the next reading heals.
+//     older match that arrived inside the budget with no held fall newer than it: the stale
+//     re-raise the rule accepts (the non-match reached an unraised series, which keeps no cursor),
+//     exactly as it behaved before the cursor. An older match behind a held fall is refused.
 func TestThresholdUnderReorderMatchesItsSpecification(t *testing.T) {
 	series := []string{"a", "b", "c", "d"}
 	promptTotal := 0 // only the 3 s budget is narrower than the jitter, so only it puts readings behind the frontier
@@ -529,10 +535,9 @@ func TestThresholdRedeliveryBehindTheFrontierIsLate(t *testing.T) {
 // match@10 raises, non-match@80 clears, and then the message carrying match@10 is redelivered. It
 // carries the receipt of its first delivery and is stored again an AckWait later, so it is refused
 // and counted late rather than raising again stamped before the clear. The same reading reaching
-// the platform afresh — a device sending it again — is a new reading as far as the engine can
-// tell: it raises, stamped at 10, as every such reading did before the bound, and the device's next
-// reading heals it. Telling those apart needs the series' own newest time, which an unraised series
-// does not keep.
+// the platform afresh — a device sending it again — is not a redelivery, but it is older than the
+// fall the series still holds, so it is refused and counted late all the same: raised at 10 behind
+// the resolve at 80 it would latch the rule over an alarm the fold keeps cleared.
 func TestThresholdRedeliveredMatchCannotReraiseAfterAClear(t *testing.T) {
 	for _, c := range []struct {
 		name    string
@@ -541,7 +546,7 @@ func TestThresholdRedeliveredMatchCannotReraiseAfterAClear(t *testing.T) {
 		late    uint64
 	}{
 		{"redelivered", Receipt{Received: at(10), Stored: at(80).Add(time.Minute)}, "Raised@10=1 Resolved@80", 1},
-		{"sent again by the device", promptReceipt(at(80).Add(time.Minute)), "Raised@10=1 Resolved@80 Raised@10=1", 0},
+		{"sent again by the device", promptReceipt(at(80).Add(time.Minute)), "Raised@10=1 Resolved@80", 1},
 	} {
 		for _, k := range []int{1, 3} {
 			det := newDet(k, 5*time.Second)
@@ -554,9 +559,9 @@ func TestThresholdRedeliveredMatchCannotReraiseAfterAClear(t *testing.T) {
 			if late := det.DrainLateSamples(); late != c.late {
 				t.Fatalf("%s K=%d: late = %d, want %d", c.name, k, late, c.late)
 			}
-			det.ProcessReceived(4, at(81), promptReceipt(at(81)), []Event{thrEv("d", 81, false, 0)})
-			if got := edges(det.Drain()); c.late == 0 && got != "Resolved@81" {
-				t.Fatalf("%s K=%d: the next reading must heal it, got %q", c.name, k, got)
+			det.ProcessReceived(4, at(81), promptReceipt(at(81)), []Event{thrEv("d", 81, true, 2)})
+			if got := edges(det.Drain()); got != "Raised@81=2" {
+				t.Fatalf("%s K=%d: the next breach must raise, got %q", c.name, k, got)
 			}
 		}
 	}
@@ -566,9 +571,10 @@ func TestThresholdRedeliveredMatchCannotReraiseAfterAClear(t *testing.T) {
 //
 //   - RAISED: match@1, match@3, then non-match@2 is refused — it is older than the newest reading,
 //     which matched — and counted late. Before the cursor it cleared the alarm.
-//   - UNRAISED: match@1, non-match@3, then match@2 inside the budget raises at 2, stamped before the
-//     clear at 3, exactly as before the cursor: an unraised series holds no cursor, and the reading
-//     is not behind the frontier. The next reading heals it.
+//   - UNRAISED: match@1, non-match@3, then match@2 inside the budget is refused and counted late —
+//     it is older than the fall the series still holds. Before, it raised at 2, stamped before the
+//     clear at 3 (mainThreshold still shows that), which the alarm fold ignores, so the rule stayed
+//     raised over a cleared alarm and the next breach raised nothing.
 //
 // A reading AT the cursor's instant is not stale.
 func TestThresholdStaleReadingInsideTheBudget(t *testing.T) {
@@ -586,17 +592,17 @@ func TestThresholdStaleReadingInsideTheBudget(t *testing.T) {
 
 	e = NewEngine([]Rule{thresholdRule}, 5*time.Second)
 	evs = []Event{thrEv("d", 1, true, 1), thrEv("d", 3, false, 0), thrEv("d", 2, true, 2), thrEv("d", 4, false, 0)}
-	if got := edges(feedArrivals(e, evs, []int{0, 1, 2}, 0)); got != "Raised@1=1 Resolved@3 Raised@2=2" {
-		t.Fatalf("unraised: want the in-budget stale re-raise as before the cursor, got %s", got)
+	if got := edges(feedArrivals(e, evs, []int{0, 1, 2}, 0)); got != "Raised@1=1 Resolved@3" {
+		t.Fatalf("unraised: want the match older than the fall refused, got %s", got)
 	}
 	if got := edges(mainThreshold([]Event{evs[0], evs[1], evs[2]})); got != "Raised@1=1 Resolved@3 Raised@2=2" {
 		t.Fatalf("the reference for main disagrees: %s", got)
 	}
-	if late := e.DrainLateSamples(); late != 0 {
-		t.Fatalf("unraised: nothing is late, counted %d", late)
+	if late := e.DrainLateSamples(); late != 1 {
+		t.Fatalf("unraised: the match older than the fall must be counted late, counted %d", late)
 	}
-	if got := edges(feedArrivals(e, evs, []int{3}, 3)); got != "Resolved@4" {
-		t.Fatalf("the next reading heals it: want Resolved@4, got %s", got)
+	if got := edges(feedArrivals(e, evs, []int{3}, 3)); got != "" {
+		t.Fatalf("a non-match on an unraised series does nothing, got %s", got)
 	}
 }
 
@@ -813,10 +819,14 @@ func TestThresholdCursorIsSweptWithTheSeries(t *testing.T) {
 	if _, ok := e.newest[key]; ok {
 		t.Fatal("a descope must take the cursor")
 	}
-	if got := edges(feedArrivals(e, []Event{thrEv("d", 21, true, 7)}, []int{0}, 2)); got != "Resolved@25 Raised@21=7" {
-		t.Fatalf("after a descope a match inside the budget raises afresh; got %s", got)
+	// The descope's resolve is held as the series' last fall, so a match older than it is refused;
+	// one after it raises afresh.
+	if got := edges(feedArrivals(e, []Event{thrEv("d", 21, true, 7)}, []int{0}, 2)); got != "Resolved@25" {
+		t.Fatalf("after a descope a match older than its resolve is refused; got %s", got)
 	}
-	feedArrivals(e, []Event{thrEv("d", 26, true, 8)}, []int{0}, 3)
+	if got := edges(feedArrivals(e, []Event{thrEv("d", 26, true, 8)}, []int{0}, 3)); got != "Raised@26=8" {
+		t.Fatalf("after a descope a match newer than its resolve raises afresh; got %s", got)
+	}
 	e.RemoveRule("r")
 	if _, ok := e.newest[key]; ok {
 		t.Fatal("a rule removal must take the cursor")

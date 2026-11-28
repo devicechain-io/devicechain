@@ -48,7 +48,7 @@ func TestAShortMqttPasswordAnswersInvalidValueOnTheWire(t *testing.T) {
 	}
 	// An ACCESS_TOKEN credential: the floor is the password's, not every credential's.
 	if _, err := api.CreateDeviceCredential(ctx, &model.DeviceCredentialCreateRequest{Token: "tok", DeviceToken: "dev",
-		CredentialType: string(model.CredentialAccessToken), CredentialId: "tok-id", Enabled: true}); err != nil {
+		CredentialType: string(model.CredentialAccessToken), CredentialId: "tok-id-0123456789abcdefghij", Enabled: true}); err != nil {
 		t.Fatal(err)
 	}
 	ctx = withAuthorities(ctx, auth.DeviceWrite, auth.DeviceRead)

@@ -52,7 +52,7 @@ func TestTheMinimumDoesNotReachOtherTypesOrSecretsAlreadyStored(t *testing.T) {
 	api, ctx := resolveFixture(t)
 	short := "tok"
 	_, err := api.CreateDeviceCredential(ctx, &DeviceCredentialCreateRequest{Token: "t-1", DeviceToken: "dev",
-		CredentialType: string(CredentialAccessToken), CredentialId: "tok-1", CredentialValue: &short, Enabled: true})
+		CredentialType: string(CredentialAccessToken), CredentialId: "tok-1-0123456789abcdefghij", CredentialValue: &short, Enabled: true})
 	require.NoError(t, err)
 
 	// A stored short secret, as one written before the floor would be.
@@ -77,13 +77,13 @@ func TestChangingATypeToMqttBasicNeedsAPasswordThatMeetsTheMinimum(t *testing.T)
 	api, ctx := resolveFixture(t)
 	short := "tok"
 	_, err := api.CreateDeviceCredential(ctx, &DeviceCredentialCreateRequest{Token: "t-1", DeviceToken: "dev",
-		CredentialType: string(CredentialAccessToken), CredentialId: "tok-1", CredentialValue: &short, Enabled: true})
+		CredentialType: string(CredentialAccessToken), CredentialId: "tok-1-0123456789abcdefghij", CredentialValue: &short, Enabled: true})
 	require.NoError(t, err)
 	toBasic := func(value dcgraphql.OptionalString) error {
 		// The id is set too: an access token's stored id is a digest, not a username.
 		_, err := api.UpdateDeviceCredential(ctx, "t-1", &DeviceCredentialUpdateRequest{
 			CredentialType: dcgraphql.OptionalStringOf(string(CredentialMqttBasic)),
-			CredentialId:   dcgraphql.OptionalStringOf("tok-1"), CredentialValue: value})
+			CredentialId:   dcgraphql.OptionalStringOf("tok-1-0123456789abcdefghij"), CredentialValue: value})
 		return err
 	}
 
@@ -93,17 +93,17 @@ func TestChangingATypeToMqttBasicNeedsAPasswordThatMeetsTheMinimum(t *testing.T)
 	require.ErrorIs(t, toBasic(dcgraphql.OptionalStringOf("")), ErrCredentialSecretRequiredForType)
 	require.ErrorIs(t, toBasic(dcgraphql.ClearedString()), ErrCredentialSecretRequiredForType)
 	require.ErrorIs(t, toBasic(dcgraphql.OptionalStringOf(short)), ErrCredentialSecretTooShort)
-	_, err = api.AuthenticateDevice(ctx, basic("tok-1", short), time.Now())
+	_, err = api.AuthenticateDevice(ctx, basic("tok-1-0123456789abcdefghij", short), time.Now())
 	require.Error(t, err, "a refused change leaves the credential as it was, and 'tok' never authenticates as a password")
 
 	require.NoError(t, toBasic(dcgraphql.OptionalStringOf("a-long-enough-password")))
-	_, err = api.AuthenticateDevice(ctx, basic("tok-1", "a-long-enough-password"), time.Now())
+	_, err = api.AuthenticateDevice(ctx, basic("tok-1-0123456789abcdefghij", "a-long-enough-password"), time.Now())
 	require.NoError(t, err)
 
 	// A value sent with a type that compares no secret is not kept.
 	_, err = api.UpdateDeviceCredential(ctx, "t-1", &DeviceCredentialUpdateRequest{
 		CredentialType: dcgraphql.OptionalStringOf(string(CredentialAccessToken)),
-		CredentialId:   dcgraphql.OptionalStringOf("tok-1")})
+		CredentialId:   dcgraphql.OptionalStringOf("tok-1-0123456789abcdefghij")})
 	require.NoError(t, err)
 	var digest *string
 	require.NoError(t, api.RDB.Database.Raw("SELECT secret_digest FROM device_credentials WHERE token = ?", "t-1").Scan(&digest).Error)
@@ -117,7 +117,7 @@ func TestACreateOfATypeWithNoSecretStoresNone(t *testing.T) {
 	api, ctx := resolveFixture(t)
 	v := "ignored-value-0123456789"
 	_, err := api.CreateDeviceCredential(ctx, &DeviceCredentialCreateRequest{Token: "t-2", DeviceToken: "dev",
-		CredentialType: string(CredentialAccessToken), CredentialId: "tok-2", CredentialValue: &v, Enabled: true})
+		CredentialType: string(CredentialAccessToken), CredentialId: "tok-2-0123456789abcdefghij", CredentialValue: &v, Enabled: true})
 	require.NoError(t, err)
 	var digest *string
 	require.NoError(t, api.RDB.Database.Raw("SELECT secret_digest FROM device_credentials WHERE token = ?", "t-2").Scan(&digest).Error)

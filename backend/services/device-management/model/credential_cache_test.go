@@ -179,12 +179,12 @@ func TestACachedCredentialExpiresAtItsExpiry(t *testing.T) {
 	expires := f.t0.Add(time.Second).UTC().Format(time.RFC3339)
 	_, err := f.api.CreateDeviceCredential(f.ctx, &DeviceCredentialCreateRequest{
 		Token: "c-4", DeviceToken: "dev", CredentialType: string(CredentialAccessToken),
-		CredentialId: "tok-exp", Enabled: true, ExpiresAt: &expires,
+		CredentialId: "tok-exp-0123456789abcdefghij", Enabled: true, ExpiresAt: &expires,
 	})
 	require.NoError(t, err)
-	f.mustAuthenticate(t, accessToken("tok-exp"), 1, "fill before expiry")
+	f.mustAuthenticate(t, accessToken("tok-exp-0123456789abcdefghij"), 1, "fill before expiry")
 	f.stmts.reset()
-	_, err = f.capi.AuthenticateDevice(f.ctx, accessToken("tok-exp"), f.t0.Add(2*time.Second))
+	_, err = f.capi.AuthenticateDevice(f.ctx, accessToken("tok-exp-0123456789abcdefghij"), f.t0.Add(2*time.Second))
 	require.ErrorIs(t, err, ErrCredentialExpired)
 	require.Zero(t, f.credentialReads(), "the expired credential was not answered from memory")
 }
@@ -293,13 +293,13 @@ func TestTheCacheIsTenantScoped(t *testing.T) {
 	_, err = f.api.CreateDevice(globex, &DeviceCreateRequest{Token: "gdev", DeviceTypeToken: "dt"})
 	require.NoError(t, err)
 	_, err = f.api.CreateDeviceCredential(globex, &DeviceCredentialCreateRequest{
-		Token: "g-1", DeviceToken: "gdev", CredentialType: string(CredentialAccessToken), CredentialId: "tok-1", Enabled: true,
+		Token: "g-1", DeviceToken: "gdev", CredentialType: string(CredentialAccessToken), CredentialId: "tok-1-0123456789abcdefghij", Enabled: true,
 	})
 	require.NoError(t, err)
 
-	require.Equal(t, "dev", f.mustAuthenticate(t, accessToken("tok-1"), 1, "acme fill").Token)
+	require.Equal(t, "dev", f.mustAuthenticate(t, accessToken("tok-1-0123456789abcdefghij"), 1, "acme fill").Token)
 	f.stmts.reset()
-	d, err := f.capi.AuthenticateDevice(globex, accessToken("tok-1"), f.t0)
+	d, err := f.capi.AuthenticateDevice(globex, accessToken("tok-1-0123456789abcdefghij"), f.t0)
 	require.NoError(t, err)
 	require.Equal(t, "gdev", d.Token)
 	require.Equal(t, 1, f.credentialReads(), "globex's check was answered from acme's entry")
@@ -309,13 +309,13 @@ func TestTheCacheIsTenantScoped(t *testing.T) {
 func TestTheSameIdUnderTwoTypesIsTwoEntries(t *testing.T) {
 	f := newCredentialCacheFixture(t)
 	_, err := f.api.CreateDeviceCredential(f.ctx, &DeviceCredentialCreateRequest{
-		Token: "c-x", DeviceToken: "dev2", CredentialType: string(CredentialMqttBasic), CredentialId: "tok-1", CredentialValue: strptr("pw-0123456789abcdef"), Enabled: true,
+		Token: "c-x", DeviceToken: "dev2", CredentialType: string(CredentialMqttBasic), CredentialId: "tok-1-0123456789abcdefghij", CredentialValue: strptr("pw-0123456789abcdef"), Enabled: true,
 	})
 	require.NoError(t, err)
-	require.Equal(t, "dev", f.mustAuthenticate(t, accessToken("tok-1"), 1, "token").Token)
-	cert := &PresentedCredential{CredentialType: string(CredentialMqttBasic), CredentialId: "tok-1", Secret: strptr("pw-0123456789abcdef")}
+	require.Equal(t, "dev", f.mustAuthenticate(t, accessToken("tok-1-0123456789abcdefghij"), 1, "token").Token)
+	cert := &PresentedCredential{CredentialType: string(CredentialMqttBasic), CredentialId: "tok-1-0123456789abcdefghij", Secret: strptr("pw-0123456789abcdef")}
 	require.Equal(t, "dev2", f.mustAuthenticate(t, cert, 1, "certificate").Token)
-	require.Equal(t, "dev", f.mustAuthenticate(t, accessToken("tok-1"), 0, "token again").Token)
+	require.Equal(t, "dev", f.mustAuthenticate(t, accessToken("tok-1-0123456789abcdefghij"), 0, "token again").Token)
 	require.Equal(t, "dev2", f.mustAuthenticate(t, cert, 0, "certificate again").Token)
 }
 
@@ -323,13 +323,13 @@ func TestTheSameIdUnderTwoTypesIsTwoEntries(t *testing.T) {
 // key is a hash.
 func TestTheCacheHoldsNoCredentialIdInTheClear(t *testing.T) {
 	f := newCredentialCacheFixture(t)
-	f.mustAuthenticate(t, accessToken("tok-1"), 1, "fill")
+	f.mustAuthenticate(t, accessToken("tok-1-0123456789abcdefghij"), 1, "fill")
 	require.Equal(t, 1, len(f.cache.byKey))
 	var walk func(v reflect.Value, path string)
 	walk = func(v reflect.Value, path string) {
 		switch v.Kind() {
 		case reflect.String:
-			require.NotEqual(t, "tok-1", v.String(), "%s holds the credential id", path)
+			require.NotEqual(t, "tok-1-0123456789abcdefghij", v.String(), "%s holds the credential id", path)
 		case reflect.Struct:
 			for i := 0; i < v.NumField(); i++ {
 				walk(v.Field(i), path+"."+v.Type().Field(i).Name)

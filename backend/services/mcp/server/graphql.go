@@ -13,6 +13,8 @@ import (
 	"net/http"
 	"strings"
 	"time"
+
+	"github.com/devicechain-io/dc-microservice/httptransport"
 )
 
 // graphqlPort is the shared data-plane port every service serves /graphql on.
@@ -39,11 +41,25 @@ type GraphQLClient struct {
 	baseURL func(area string) string
 }
 
+// graphqlTransport is the one connection pool every GraphQLClient in this process shares.
+// It is httptransport.New, not http.DefaultTransport: the default honours HTTP_PROXY and
+// HTTPS_PROXY from the environment, and every request this client sends carries the
+// caller's bearer token, so a proxy set in the pod's environment would receive that token
+// for every tool call. An in-cluster Service address has no reason to leave the cluster.
+var graphqlTransport = httptransport.New()
+
+// noFollowRedirect refuses to follow a redirect. Go re-sends the Authorization header on
+// a redirect to the same host, so following one would forward the caller's token to
+// whatever path the peer named; a GraphQL endpoint has no reason to redirect, and the
+// 3xx is reported as the non-2xx status it is.
+func noFollowRedirect(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+
 // NewGraphQLClient builds a client that reaches services by in-cluster Service DNS
-// (http://<area>:8080/graphql) — not through the external ingress.
+// (http://<area>:8080/graphql) — not through the external ingress, and never through an
+// environment-configured proxy.
 func NewGraphQLClient() *GraphQLClient {
 	return &GraphQLClient{
-		http:    &http.Client{Timeout: 30 * time.Second},
+		http:    &http.Client{Timeout: 30 * time.Second, Transport: graphqlTransport, CheckRedirect: noFollowRedirect},
 		baseURL: func(area string) string { return fmt.Sprintf("http://%s:%d/graphql", area, graphqlPort) },
 	}
 }
