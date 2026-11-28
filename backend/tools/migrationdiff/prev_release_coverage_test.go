@@ -17,7 +17,7 @@ import (
 // without this entry the fixture-coverage check would refuse it until the next refresh.
 //
 // It is an allowance, not an exemption list, and it is checked in both directions:
-//   - an entry naming an area that is not in areas fails (a typo must not excuse anything);
+//   - an entry naming an area that is not in areas or fleetAreas fails (a typo must not excuse anything);
 //   - an entry for an area whose fixture EXISTS fails ("delete this entry"), so the refresh
 //     that copies the new area's golden into testdata/prev-release cannot leave it behind;
 //   - an entry with an empty reason fails.
@@ -88,7 +88,7 @@ func TestPrevReleaseFixtureCoverage(t *testing.T) {
 	if len(fixtures) == 0 {
 		t.Fatalf("no %s fixtures found; the coverage check would be vacuous", prevReleaseTag)
 	}
-	if p := prevReleaseCoverageProblems(fixtures, areas, areasNewSincePrevRelease); len(p) > 0 {
+	if p := prevReleaseCoverageProblems(fixtures, allAreas(), areasNewSincePrevRelease); len(p) > 0 {
 		t.Fatalf("previous-release fixture coverage:\n  %s", strings.Join(p, "\n  "))
 	}
 }
@@ -154,14 +154,14 @@ func TestPrevReleaseCoverageAllowance(t *testing.T) {
 // cannot be used to switch the previous-release checks off.
 func TestPrevReleaseAllowanceCannotExcuseEveryArea(t *testing.T) {
 	allow := map[string]string{}
-	for _, a := range areas {
+	for _, a := range allAreas() {
 		allow[a.name] = "planted"
 	}
 	fixtures, err := prevReleaseFixtureAreas(filepath.Join("testdata", "prev-release", prevReleaseTag))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if p := prevReleaseCoverageProblems(fixtures, areas, allow); len(p) != len(fixtures) {
+	if p := prevReleaseCoverageProblems(fixtures, allAreas(), allow); len(p) != len(fixtures) {
 		t.Fatalf("planting every area must fail once per existing fixture (%d); got %d: %q", len(fixtures), len(p), p)
 	}
 }
