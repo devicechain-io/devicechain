@@ -274,33 +274,78 @@ func (j *falseZeroJS) ConsumerInfo(stream, name string, opts ...nats.JSOpt) (*na
 }
 
 // drainReader reads one durable and records the store sequence of every message it acked.
+//
+// An AckSync that returns an error has an UNKNOWN outcome, not a failed one: on a replicated
+// durable the reply is sent only once the ack has been applied, so a durable that loses quorum
+// for a moment (a leader move, a restarted server catching up) can apply the ack after the
+// request has timed out. That message is acked and is never delivered again, so a reader that
+// only counts an ack it saw confirmed waits for it forever. The reader keeps such a delivery
+// and acks it again on every pass until a reply comes: an ack of a message that is already
+// acked is applied and answered like any other.
 type drainReader struct {
 	sub  *nats.Subscription
 	read map[uint64]bool
+	// unconfirmed is every delivery whose ack has not been answered yet, by stream sequence.
+	unconfirmed map[uint64]*nats.Msg
+	// ack acks one delivery and waits for the reply; (*nats.Msg).AckSync outside a test of
+	// the reader itself.
+	ack func(*nats.Msg) error
+	// forgetUnconfirmed is the reader before the fix, for the control: a delivery whose ack
+	// went unanswered is dropped rather than acked again.
+	forgetUnconfirmed bool
 }
 
 func newDrainReader(t *testing.T, js nats.JetStreamContext, d MqttFailClosedDurable) *drainReader {
 	t.Helper()
-	sub, err := js.PullSubscribe(d.Filter, d.Name, nats.Bind(MqttMessageStore, d.Name))
+	return newDrainReaderOn(t, js, MqttMessageStore, d.Name, d.Filter)
+}
+
+func newDrainReaderOn(t *testing.T, js nats.JetStreamContext, stream, durable, filter string) *drainReader {
+	t.Helper()
+	sub, err := js.PullSubscribe(filter, durable, nats.Bind(stream, durable))
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = sub.Unsubscribe() })
-	return &drainReader{sub: sub, read: map[uint64]bool{}}
+	return &drainReader{sub: sub, read: map[uint64]bool{}, unconfirmed: map[uint64]*nats.Msg{},
+		ack: func(m *nats.Msg) error { return m.AckSync() }}
 }
 
 // readN acks up to n more messages, waiting at most within.
 func (r *drainReader) readN(n int, within time.Duration) {
 	deadline := time.Now().Add(within)
-	for got := 0; got < n && time.Now().Before(deadline); {
+	got := 0
+	confirm := func(seq uint64, m *nats.Msg) {
+		if r.read[seq] {
+			delete(r.unconfirmed, seq)
+			return
+		}
+		if r.ack(m) != nil {
+			if !r.forgetUnconfirmed {
+				r.unconfirmed[seq] = m
+			}
+			return
+		}
+		delete(r.unconfirmed, seq)
+		r.read[seq] = true
+		got++
+	}
+	for got < n && time.Now().Before(deadline) {
+		for seq, m := range r.unconfirmed {
+			confirm(seq, m)
+		}
+		if got >= n {
+			return
+		}
 		msgs, _ := r.sub.Fetch(min(256, n-got), nats.MaxWait(time.Second))
 		for _, m := range msgs {
 			md, err := m.Metadata()
-			if err != nil || m.AckSync() != nil {
+			if err != nil {
 				continue
 			}
-			if !r.read[md.Sequence.Stream] {
-				r.read[md.Sequence.Stream] = true
-				got++
+			if r.read[md.Sequence.Stream] {
+				_ = r.ack(m) // a redelivery of what is already read: nothing to count
+				continue
 			}
+			confirm(md.Sequence.Stream, m)
 		}
 	}
 }
@@ -321,6 +366,78 @@ func (r *drainReader) unread(acked map[uint64]bool) int {
 		}
 	}
 	return n
+}
+
+// A delivery whose ack was applied but whose reply never came is counted as read. The ack of
+// sequence 2 reaches the server (it is applied: the durable's ack floor passes it and it is
+// never delivered again) and the reader is told it failed, which is what a replicated durable
+// that applies an ack after its request timed out does. The control is the reader before the
+// fix, which drops that delivery: it reads everything else, waits out the ack wait, and still
+// counts one message unread, because nothing will ever deliver it again. That is the one
+// message TestAFinishNeverTrustsAZeroPendingCountOverABacklog once failed on under -race.
+//
+// GUARD: kills a drain reader that counts a message read only on an ack reply it saw.
+func TestADrainReaderCountsAnAckWhoseReplyWasLost(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		preFix bool
+	}{
+		{"control: the unanswered delivery is dropped", true},
+		{"the unanswered delivery is acked again", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := startEmbeddedServer(t)
+			nc, err := nats.Connect(srv.ClientURL())
+			require.NoError(t, err)
+			t.Cleanup(nc.Close)
+			js, err := nc.JetStream(nats.MaxWait(5 * time.Second))
+			require.NoError(t, err)
+			const stream, durable, subject = "drainreader", "drainreader-d", "drainreader.x"
+			_, err = js.AddStream(&nats.StreamConfig{Name: stream, Subjects: []string{subject}})
+			require.NoError(t, err)
+			const ackWait = time.Second
+			_, err = js.AddConsumer(stream, &nats.ConsumerConfig{Durable: durable,
+				AckPolicy: nats.AckExplicitPolicy, AckWait: ackWait})
+			require.NoError(t, err)
+			acked := map[uint64]bool{}
+			for i := 0; i < 3; i++ {
+				pa, err := js.Publish(subject, []byte{byte(i)})
+				require.NoError(t, err)
+				acked[pa.Sequence] = true
+			}
+
+			r := newDrainReaderOn(t, js, stream, durable, subject)
+			r.forgetUnconfirmed = tc.preFix
+			lost := 0
+			r.ack = func(m *nats.Msg) error {
+				md, err := m.Metadata()
+				if err == nil && md.Sequence.Stream == 2 && lost == 0 {
+					lost++
+					// The ack goes to the server and is applied there, as AckSync would send it,
+					// but the client never learns: AckSync after a timeout leaves the message
+					// unmarked, so this does too.
+					if _, err := nc.Request(m.Reply, nil, 5*time.Second); err != nil {
+						return err
+					}
+					return nats.ErrTimeout
+				}
+				return m.AckSync()
+			}
+			r.readAll(acked, 2*ackWait+time.Second)
+			require.Equal(t, 1, lost, "premise: the reply to one ack was lost")
+			ci, err := js.ConsumerInfo(stream, durable)
+			require.NoError(t, err)
+			require.EqualValues(t, 3, ci.AckFloor.Stream, "premise: every ack, the unanswered one too, was applied")
+			require.Zero(t, ci.NumAckPending, "premise: nothing is left to redeliver")
+
+			if tc.preFix {
+				require.Equal(t, 1, r.unread(acked),
+					"control: the reader before the fix counts an applied ack whose reply was lost as unread, forever")
+				return
+			}
+			require.Zero(t, r.unread(acked), "a delivery whose ack reply was lost was never counted read")
+		})
+	}
 }
 
 // preFixDrained is the rule the finish decided "drained" by before it read the store: nothing
