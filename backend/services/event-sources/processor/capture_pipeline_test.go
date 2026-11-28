@@ -408,7 +408,17 @@ func TestStopDrainsThenSettlesEveryPublishBeforeClosing(t *testing.T) {
 	const n, window = 10, 4
 	w := newHeldWriter(window)
 	pc := startPipelineCase(t, w, n, 1, nil)
+	// The case's precondition is that the source holds ALL n messages when Stop begins:
+	// the window full, and the rest taken and queued behind the submitter. The window
+	// filling says nothing about the read loop, which can still be taking the rest; a stop
+	// that cancels it first leaves those untaken, so fewer than n are ever published and
+	// the release loop below waits for a publish that cannot come. Wait for the read loop
+	// to take every message and for the submitter to block on the full window, so the
+	// stop starts from exactly the state the case describes, however loaded the machine.
 	w.waitHeld(t, window)
+	require.Eventually(t, func() bool { return pc.reader.takenCount() == n },
+		10*time.Second, time.Millisecond, "the read loop never took all %d messages", n)
+	w.waitBlocked(t, 1)
 
 	stopped := make(chan struct{})
 	go func() {
@@ -425,11 +435,24 @@ func TestStopDrainsThenSettlesEveryPublishBeforeClosing(t *testing.T) {
 	case <-time.After(50 * time.Millisecond):
 	}
 
-	// Release everything as it arrives; the source hands over the rest as room frees.
-	for released := 0; released < n; released++ {
+	// Release all but the last as they arrive; the source hands over the rest as room frees.
+	for released := 0; released < n-1; released++ {
 		w.waitHeld(t, released+1)
 		w.release(released, nil)
 	}
+	// Every message is now handed over, so the stop reaches Close; with the last publish
+	// still held, Close (and so the stop) must not have returned.
+	w.waitHeld(t, n)
+	require.Eventually(t, func() bool {
+		calls, _, _ := w.snapshot()
+		return countOf(calls, "close") == 1
+	}, 10*time.Second, time.Millisecond, "the stop never closed the writer once every message was handed over")
+	select {
+	case <-stopped:
+		t.Fatal("Stop returned while a publish was still held: it did not wait for Close")
+	case <-time.After(50 * time.Millisecond):
+	}
+	w.release(n-1, nil)
 	select {
 	case <-stopped:
 	case <-time.After(5 * time.Second):
