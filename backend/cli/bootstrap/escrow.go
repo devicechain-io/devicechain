@@ -623,9 +623,22 @@ func WriteEscrow(plan EscrowPlan, rootKeyBase64, instance string, now time.Time)
 	// The mode above is the whole of the file's access everywhere but Windows, where
 	// it is not: there the file would keep its directory's access list. Before any
 	// content is written, so the artifact is never readable more widely than this.
-	if err := restrictToOwner(tmpName); err != nil {
+	//
+	// A volume that keeps no access lists at all (FAT and exFAT, which a removable
+	// drive often is, and some network and FUSE mounts) is told apart from a failure:
+	// no file there has more access control than its mode, so the artifact is written
+	// as it always was on such a volume and the operator is told what that means.
+	// Anything else is a refusal before a byte is written, naming a place that works.
+	if err := restrictToOwner(tmpName); errors.Is(err, errNoAccessLists) {
+		escrowWarn(fmt.Sprintf("the volume holding %s keeps no per-file access lists (FAT, exFAT and some "+
+			"network drives do not), so the escrow artifact can be read by anyone who can read that "+
+			"drive. Keep the drive in your own custody, or move the artifact to an NTFS directory under "+
+			"your user profile.", plan.Path))
+	} else if err != nil {
 		tmp.Close()
-		return fmt.Errorf("securing the escrow artifact: %w", err)
+		return fmt.Errorf("securing the escrow artifact: could not limit %s to your account (%w). "+
+			"Nothing was written; re-run with --escrow-file naming a directory on an NTFS volume "+
+			"under your user profile", plan.Path, err)
 	}
 	if _, err := tmp.Write(encoded); err != nil {
 		tmp.Close()

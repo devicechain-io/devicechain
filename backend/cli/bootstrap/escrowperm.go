@@ -4,8 +4,13 @@
 package bootstrap
 
 import (
+	"errors"
+	"fmt"
 	"io"
 	"os"
+	"syscall"
+
+	"github.com/fatih/color"
 )
 
 // readPassphraseFile reads an escrow passphrase file and, beside its contents, the
@@ -47,3 +52,36 @@ func ReadEscrowPassphraseFile(path string) (raw []byte, warning string, err erro
 // restrictFileToOwner is the platform's answer. A test replaces it to see that it is
 // called, and when.
 var restrictToOwner = restrictFileToOwner
+
+// errNoAccessLists is what restrictFileToOwner wraps when the file lives on a volume
+// that keeps no per-file access lists, so there is nothing to narrow beyond the mode.
+// WriteEscrow warns and writes on it; every other error is a refusal.
+var errNoAccessLists = errors.New("the volume keeps no per-file access lists")
+
+// escrowWarn is where WriteEscrow says what it could not do but did not refuse over.
+// A test replaces it to read the warning.
+var escrowWarn = func(msg string) { fmt.Println(color.YellowString("  warning: %s", msg)) }
+
+// Windows values the classifier below needs, mirrored so it builds and is tested on
+// every platform. escrowperm_windows.go fails to compile if one ever differs from
+// golang.org/x/sys/windows, and CI's windows vet step compiles it.
+const (
+	winFilePersistentACLs = 0x00000008 // FILE_PERSISTENT_ACLS, a GetVolumeInformation flag
+	winErrorInvalidFunc   = 1          // ERROR_INVALID_FUNCTION
+	winErrorNotSupported  = 50         // ERROR_NOT_SUPPORTED
+)
+
+// volumeKeepsNoAccessLists says, from a volume's GetVolumeInformation flags, whether
+// it keeps no per-file access lists (FAT and exFAT report no FILE_PERSISTENT_ACLS).
+func volumeKeepsNoAccessLists(volumeFlags uint32) bool {
+	return volumeFlags&winFilePersistentACLs == 0
+}
+
+// accessListCallUnsupported says whether the access-list call's own refusal means the
+// volume keeps none, for when the volume's flags could not be read to ask it first: a
+// FAT volume answers with ERROR_NOT_SUPPORTED, and some redirectors with
+// ERROR_INVALID_FUNCTION. Any other error, or none, is not this case.
+func accessListCallUnsupported(err error) bool {
+	return errors.Is(err, syscall.Errno(winErrorNotSupported)) ||
+		errors.Is(err, syscall.Errno(winErrorInvalidFunc))
+}

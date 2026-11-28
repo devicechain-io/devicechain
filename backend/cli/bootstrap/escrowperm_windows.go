@@ -8,6 +8,7 @@ package bootstrap
 import (
 	"fmt"
 	"io/fs"
+	"path/filepath"
 
 	"golang.org/x/sys/windows"
 )
@@ -30,7 +31,16 @@ func passphraseFileExposure(string, fs.FileInfo) string { return "" }
 // passphrase offline. It is called on the temporary file BEFORE anything is written
 // to it, and the published artifact is that same file (a hard link, or a rename on
 // the same volume), so it carries this access list from the first byte.
+//
+// A volume that keeps no per-file access lists (FAT, exFAT, some network drives)
+// has nothing to set, and is answered with errNoAccessLists rather than a failure:
+// asked of its flags first when they can be read, and recognised by the call's own
+// refusal when they cannot.
 func restrictFileToOwner(path string) error {
+	flags, flagsKnown := volumeFlags(path)
+	if flagsKnown && volumeKeepsNoAccessLists(flags) {
+		return fmt.Errorf("%w: %s", errNoAccessLists, path)
+	}
 	user, err := windows.GetCurrentProcessToken().GetTokenUser()
 	if err != nil {
 		return fmt.Errorf("reading the current user: %w", err)
@@ -51,7 +61,39 @@ func restrictFileToOwner(path string) error {
 	if err := windows.SetNamedSecurityInfo(path, windows.SE_FILE_OBJECT,
 		windows.DACL_SECURITY_INFORMATION|windows.PROTECTED_DACL_SECURITY_INFORMATION,
 		nil, nil, acl, nil); err != nil {
+		if !flagsKnown && accessListCallUnsupported(err) {
+			return fmt.Errorf("%w: %s (%v)", errNoAccessLists, path, err)
+		}
 		return fmt.Errorf("setting an owner-only access list on %s: %w", path, err)
 	}
 	return nil
 }
+
+// volumeFlags returns the GetVolumeInformation flags of the volume holding path, and
+// whether they could be read at all.
+func volumeFlags(path string) (flags uint32, ok bool) {
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		return 0, false
+	}
+	p, err := windows.UTF16PtrFromString(abs)
+	if err != nil {
+		return 0, false
+	}
+	var root [1024]uint16 // a mount-folder root can be longer than MAX_PATH
+	if err := windows.GetVolumePathName(p, &root[0], uint32(len(root))); err != nil {
+		return 0, false
+	}
+	if err := windows.GetVolumeInformation(&root[0], nil, 0, nil, nil, &flags, nil, 0); err != nil {
+		return 0, false
+	}
+	return flags, true
+}
+
+// The mirrored constants in escrowperm.go must be the Windows ones: each array below
+// has length zero only when its pair is equal, so a difference does not compile.
+var (
+	_ [winFilePersistentACLs ^ windows.FILE_PERSISTENT_ACLS]struct{}          = [0]struct{}{}
+	_ [winErrorInvalidFunc ^ uintptr(windows.ERROR_INVALID_FUNCTION)]struct{} = [0]struct{}{}
+	_ [winErrorNotSupported ^ uintptr(windows.ERROR_NOT_SUPPORTED)]struct{}   = [0]struct{}{}
+)

@@ -53,3 +53,15 @@ func TestEscrowArtifactAccessListIsOwnerOnly(t *testing.T) {
 		t.Errorf("the one entry grants %s, want the current user %s", sid, user.User.Sid)
 	}
 }
+
+// The temporary directory is on a volume that keeps access lists, so the flags must be
+// readable there and say so; otherwise every Windows write would take the warning path.
+func TestATempDirectoryVolumeKeepsAccessLists(t *testing.T) {
+	flags, ok := volumeFlags(t.TempDir())
+	if !ok {
+		t.Fatal("could not read the flags of the temporary directory's volume")
+	}
+	if volumeKeepsNoAccessLists(flags) {
+		t.Errorf("the temporary directory's volume reports no access lists (flags %#x)", flags)
+	}
+}
