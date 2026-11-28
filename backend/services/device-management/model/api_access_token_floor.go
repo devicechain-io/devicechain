@@ -11,16 +11,17 @@ import (
 )
 
 // shortAccessTokenAuthentications counts authentications by an ACCESS_TOKEN shorter than
-// credential.MinAccessTokenBytes. A write can no longer set one, so every count is a token
-// stored before the floor existed. It keeps working; the count and the warning are there so
-// an operator finds and rotates it. Not labelled by tenant or device: the warning names them.
+// credential.MinAccessTokenBytes. A write that chooses a new token can no longer set one, so
+// every count is a token stored before the floor existed or one a device already carried when
+// its factory credentials were imported. It keeps working; the count and the warning are there
+// so an operator finds and rotates it. Not labelled by tenant or device: the warning names them.
 var shortAccessTokenAuthentications = promauto.NewCounter(prometheus.CounterOpts{
 	Name: "device_credential_short_access_token_authentications_total",
 	Help: "Device authentications by an access token shorter than the minimum a credential may be set to; rotate these credentials.",
 })
 
 // accessTokenBelowFloor reports whether a presented access token is shorter than the floor a
-// write holds a new one to.
+// write holds a new one to. It is only a length test: it is not what refuses a write.
 func accessTokenBelowFloor(token string) bool {
 	return len(token) < credential.MinAccessTokenBytes
 }

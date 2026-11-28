@@ -93,23 +93,35 @@ func TestAReplacementWithAShortAccessTokenIsRefused(t *testing.T) {
 	require.GreaterOrEqual(t, len(result.NewCredential.IssuedCredentialId), credential.MinAccessTokenBytes)
 }
 
-// An imported row's access token is held to the same floor as a single create, and refused
-// as that row's INVALID_VALUE before anything is written.
-func TestAnImportedShortAccessTokenIsRefused(t *testing.T) {
-	exact, below := floorTokens()
-	row := func(id string) *DeviceImportRow {
-		ctype := string(CredentialAccessToken)
-		return &DeviceImportRow{Token: "dev-1", DeviceTypeToken: "dt", CredentialType: &ctype, CredentialId: &id}
+// 🔴 AN IMPORTED ACCESS TOKEN IS NOT HELD TO THE FLOOR. An import of factory credentials
+// brings over a token the device already carries, which the operator cannot lengthen without
+// reflashing it, so a short one is CREATED, authenticates and is counted; and a re-run of the
+// same file reports EXISTS, as a re-run of a file imported before the upgrade must. Tested at
+// the import caller, through the write, not only at row validation.
+func TestAnImportedShortAccessTokenIsAcceptedCountedAndReRunsAsExists(t *testing.T) {
+	api, ctx := newImportApi(t)
+	_, below := floorTokens()
+	twenty := "abcdefghij0123456789" // the length some platforms issue
+	rows := func() []*DeviceImportRow {
+		return []*DeviceImportRow{credRow(1, "ACCESS_TOKEN", below, ""), credRow(2, "ACCESS_TOKEN", twenty, "")}
 	}
 
-	outcome, code, message, _ := validateImportRow(row(below), DeviceImportModeCredentials)
-	require.Equal(t, DeviceImportInvalid, outcome)
-	require.Equal(t, importCodeInvalidValue, code)
-	require.Equal(t, ErrAccessTokenTooShort.Error(), message)
+	res := mustImport(t, api, ctx, rows(), DeviceImportModeCredentials, false)
+	require.Equal(t, []string{"CREATED", "CREATED"}, outcomes(res), "%+v", res.Rows)
 
-	outcome, _, message, parsed := validateImportRow(row(exact), DeviceImportModeCredentials)
-	require.Empty(t, outcome, message)
-	require.NotNil(t, parsed)
+	before := testutil.ToFloat64(shortAccessTokenAuthentications)
+	device, err := api.AuthenticateDevice(ctx, accessToken(twenty), time.Now())
+	require.NoError(t, err, "an imported short token authenticates")
+	require.NotNil(t, device)
+	require.Equal(t, before+1, testutil.ToFloat64(shortAccessTokenAuthentications), "and is counted, so it gets rotated")
+
+	res = mustImport(t, api, ctx, rows(), DeviceImportModeCredentials, false)
+	require.Equal(t, []string{"EXISTS", "EXISTS"}, outcomes(res), "a re-run of the same file is safe")
+
+	// The exemption is the import's alone: a single create of the same length is refused.
+	_, err = api.CreateDeviceCredential(ctx, &DeviceCredentialCreateRequest{Token: "single", DeviceToken: "dev-0001",
+		CredentialType: string(CredentialAccessToken), CredentialId: "zyxwvutsrq9876543210", Enabled: true})
+	require.ErrorIs(t, err, ErrAccessTokenTooShort)
 }
 
 // 🔴 A TOKEN STORED BEFORE THE FLOOR KEEPS WORKING, AND IS COUNTED. It authenticates exactly

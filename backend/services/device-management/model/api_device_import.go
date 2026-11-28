@@ -263,9 +263,6 @@ func validateImportRow(row *DeviceImportRow, mode string) (outcome, code, messag
 	if CredentialType(ctype) == CredentialAccessToken && len(credID) > credential.MaxAccessTokenBytes {
 		return DeviceImportInvalid, limit.Code, fmt.Sprintf("an access token credentialId exceeds the maximum of %d bytes", credential.MaxAccessTokenBytes), nil
 	}
-	if CredentialType(ctype) == CredentialAccessToken && len(credID) < credential.MinAccessTokenBytes {
-		return DeviceImportInvalid, importCodeInvalidValue, ErrAccessTokenTooShort.Error(), nil
-	}
 	if len(row.Token)+len(importCredentialTokenSuffix) > core.MaxTokenLen {
 		return DeviceImportInvalid, limit.Code,
 			fmt.Sprintf("token is too long to derive a credential token (maximum %d characters with a credential)", core.MaxTokenLen-len(importCredentialTokenSuffix)), nil
@@ -798,14 +795,18 @@ func (api *Api) createImportedDevice(ctx context.Context, p *importRow, dt *Devi
 			}
 		}
 		if mode == DeviceImportModeCredentials {
-			cred, err := buildDeviceCredential(api.DeviceSecretKey, device, &DeviceCredentialCreateRequest{
+			// An imported access token is one the device already carries (factory credentials
+			// brought over from another platform), so it is not held to the floor a new token
+			// is: refusing it would strand a fielded device. A short one is counted and logged
+			// when it authenticates, like any stored short token, so it gets rotated.
+			cred, err := buildCredential(api.DeviceSecretKey, device, &DeviceCredentialCreateRequest{
 				Token:           p.row.Token + importCredentialTokenSuffix,
 				DeviceToken:     p.row.Token,
 				CredentialType:  p.credType,
 				CredentialId:    p.credID,
 				CredentialValue: p.row.CredentialValue,
 				Enabled:         true,
-			})
+			}, existingAccessToken)
 			if err != nil {
 				return err
 			}
