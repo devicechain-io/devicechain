@@ -130,6 +130,16 @@ CREATE TABLE "device-state".latest_locations (
  occurred_time timestamp with time zone NOT NULL
 )
 WITH (fillfactor='75', autovacuum_vacuum_scale_factor='0', autovacuum_vacuum_threshold='10000', autovacuum_vacuum_cost_limit='2000', autovacuum_analyze_scale_factor='0.02', autovacuum_analyze_threshold='10000');
+CREATE TABLE "device-state".latest_measurement_texts (
+ tenant_id character varying(128) NOT NULL,
+ device_token text NOT NULL,
+ name text NOT NULL,
+ text_digest bytea NOT NULL,
+ text_value text NOT NULL,
+ created_at timestamp with time zone,
+ updated_at timestamp with time zone
+)
+WITH (fillfactor='75', autovacuum_vacuum_scale_factor='0', autovacuum_vacuum_threshold='10000', autovacuum_vacuum_cost_limit='2000', autovacuum_analyze_scale_factor='0.02', autovacuum_analyze_threshold='10000', toast.autovacuum_vacuum_scale_factor='0', toast.autovacuum_vacuum_threshold='1000', toast.autovacuum_vacuum_cost_limit='2000');
 CREATE TABLE "device-state".latest_measurements (
  id bigint NOT NULL,
  created_at timestamp with time zone,
@@ -143,9 +153,10 @@ CREATE TABLE "device-state".latest_measurements (
  occurred_time timestamp with time zone NOT NULL,
  unit text,
  data_type character varying(32),
- text_value text
+ text_value text,
+ text_digest bytea
 )
-WITH (fillfactor='75', autovacuum_vacuum_scale_factor='0', autovacuum_vacuum_threshold='10000', autovacuum_vacuum_cost_limit='2000', autovacuum_analyze_scale_factor='0.02', autovacuum_analyze_threshold='10000');
+WITH (fillfactor='75', autovacuum_vacuum_scale_factor='0', autovacuum_vacuum_threshold='10000', autovacuum_vacuum_cost_limit='2000', autovacuum_analyze_scale_factor='0.02', autovacuum_analyze_threshold='10000', toast.autovacuum_vacuum_scale_factor='0', toast.autovacuum_vacuum_threshold='1000', toast.autovacuum_vacuum_cost_limit='2000');
 CREATE TABLE "device-state".purged_tenants (
  token character varying(128) NOT NULL,
  epoch timestamp with time zone NOT NULL,
@@ -156,3 +167,4 @@ CREATE UNIQUE INDEX idx_device_state_tenant_token ON "device-state".device_state
 CREATE UNIQUE INDEX idx_dropped_measurement_tenant_device_name_reason ON "device-state".dropped_measurements USING btree (tenant_id, device_token, name, reason);
 CREATE UNIQUE INDEX idx_latest_location_tenant_device ON "device-state".latest_locations USING btree (tenant_id, device_token);
 CREATE UNIQUE INDEX idx_latest_measurement_tenant_device_name ON "device-state".latest_measurements USING btree (tenant_id, device_token, name);
+CREATE UNIQUE INDEX idx_latest_measurement_text_tenant_device_name ON "device-state".latest_measurement_texts USING btree (tenant_id, device_token, name);

@@ -169,6 +169,7 @@ var tableSweepExemptions = map[string]string{
 		"The drill sends no telemetry by design, and the load harness owns this with real oracles.",
 	"device-state.latest_locations": "the latest-location projection, written from device traffic. " +
 		"Same owner and same reason as device_states.",
+	"device-state.latest_measurement_texts": "Long latest STRING values, written from device traffic; covered by the device-state projection tests.",
 	"device-state.latest_measurements": "the latest-measurement projection, written from device traffic. " +
 		"Same owner and same reason as device_states.",
 	"device-state.dropped_measurements": "the record of measurement keys the platform discarded at resolution, " +

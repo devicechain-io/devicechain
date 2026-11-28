@@ -5,6 +5,7 @@ package model
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
 	"fmt"
 	"reflect"
@@ -242,16 +243,32 @@ func coalesceLocations(deviceToken string, inputs []LatestLocationInput) *Latest
 }
 
 // upsertLatestMeasurements writes rows — one tenant's, sorted by device token then name,
-// each (device, name) at most once — under latestMeasurementGuard, as one column-array statement.
+// each (device, name) at most once, under latestMeasurementGuard, then writes
+// digest-matched long text in a second column-array statement in the same transaction.
 func upsertLatestMeasurements(tx *gorm.DB, rows []LatestMeasurement) error {
 	if len(rows) == 0 {
 		return nil
 	}
 	now := tx.NowFunc()
+	texts := make([]LatestMeasurementText, 0)
 	for i := range rows {
 		stampLatest(now, &rows[i].CreatedAt, &rows[i].UpdatedAt)
+		rows[i].TextDigest = nil
+		if text := rows[i].TextValue; text != nil && len(*text) > latestTextInlineBytes {
+			digest := sha256.Sum256([]byte(*text))
+			rows[i].TextDigest = digest[:]
+			texts = append(texts, LatestMeasurementText{TenantId: rows[i].TenantId, DeviceToken: rows[i].DeviceToken,
+				Name: rows[i].Name, TextDigest: digest[:], TextValue: *text, CreatedAt: now, UpdatedAt: now})
+			rows[i].TextValue = nil
+		}
 	}
 	_, err := latestMeasurementUpsert.Upsert(tx, pointers(rows))
+	if err != nil || len(texts) == 0 {
+		return err
+	}
+	// Main locks serialize all sibling writers. SourceMatch excludes a digest that
+	// the main monotonic guard refused, retaining the same sorted lock order.
+	_, err = latestTextUpsert.Upsert(tx, pointers(texts))
 	return err
 }
 
