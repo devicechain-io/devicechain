@@ -46,7 +46,7 @@ func restrictFileToOwner(path string) error {
 		return fmt.Errorf("reading the current user: %w", err)
 	}
 	acl, err := windows.ACLFromEntries([]windows.EXPLICIT_ACCESS{{
-		AccessPermissions: windows.GENERIC_ALL,
+		AccessPermissions: fileAllAccess,
 		AccessMode:        windows.SET_ACCESS,
 		Inheritance:       windows.NO_INHERITANCE,
 		Trustee: windows.TRUSTEE{
@@ -68,6 +68,13 @@ func restrictFileToOwner(path string) error {
 	}
 	return nil
 }
+
+// fileAllAccess is FILE_ALL_ACCESS, which golang.org/x/sys/windows does not define:
+// every specific right on a file plus the standard ones. It is spelled out rather than
+// left to GENERIC_ALL so the entry stored on the file is the one a reader of its
+// access list (and TestEscrowArtifactAccessListIsOwnerOnly) sees, whatever the file
+// system does or does not map a generic right to.
+const fileAllAccess windows.ACCESS_MASK = windows.STANDARD_RIGHTS_REQUIRED | windows.SYNCHRONIZE | 0x1FF
 
 // volumeFlags returns the GetVolumeInformation flags of the volume holding path, and
 // whether they could be read at all.

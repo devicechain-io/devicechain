@@ -50,28 +50,90 @@ func TestWriteEscrowRestrictsTheArtifactBeforeWritingIt(t *testing.T) {
 	}
 }
 
-// A file whose access cannot be narrowed is not published: an artifact readable more
-// widely than intended is exactly what the call is there to prevent.
-func TestWriteEscrowFailsWhenTheArtifactCannotBeRestricted(t *testing.T) {
+// At the default path, a file whose access cannot be narrowed is not published: that
+// path is dcctl's own choice, on a volume where the call is expected to work, so a
+// failure there is a fault to stop on. The operator-path test below is its pair: the
+// same failure, one path away, must not refuse.
+func TestWriteEscrowRefusesAtTheDefaultPathWhenTheArtifactCannotBeRestricted(t *testing.T) {
 	orig := restrictToOwner
 	t.Cleanup(func() { restrictToOwner = orig })
 	restrictToOwner = func(string) error { return errors.New("access list refused") }
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home) // os.UserHomeDir on Windows
 
-	dir := t.TempDir()
-	path := filepath.Join(dir, "prod.escrow")
-	err := WriteEscrow(EscrowPlan{Path: path, Passphrase: "pw"}, testRootKey, "prod", time.Now().UTC())
+	path, err := DefaultEscrowPath("prod")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(path, home) {
+		t.Fatalf("the default escrow path %s is not under the test home %s", path, home)
+	}
+	err = WriteEscrow(EscrowPlan{Path: path, Passphrase: "pw"}, testRootKey, "prod", time.Now().UTC())
 	if err == nil {
-		t.Fatal("WriteEscrow published an artifact whose access could not be restricted")
+		t.Fatal("WriteEscrow published an artifact at the default path whose access could not be restricted")
 	}
 	if !strings.Contains(err.Error(), "access list refused") || !strings.Contains(err.Error(), "--escrow-file") {
 		t.Errorf("the refusal does not say why and where to write instead: %v", err)
 	}
-	entries, rerr := os.ReadDir(dir)
+	entries, rerr := os.ReadDir(filepath.Dir(path))
 	if rerr != nil {
 		t.Fatal(rerr)
 	}
 	if len(entries) != 0 {
 		t.Errorf("a refused write left %d files behind", len(entries))
+	}
+}
+
+// At a path the operator named with --escrow-file, the same failure writes the
+// artifact, which still opens, and says what it could not do: refusing would leave
+// the root key with no copy outside the cluster to protect one sealed by its
+// passphrase anyway.
+func TestWriteEscrowWarnsAndWritesAtAnOperatorPathThatCannotBeRestricted(t *testing.T) {
+	origR, origW := restrictToOwner, escrowWarn
+	t.Cleanup(func() { restrictToOwner, escrowWarn = origR, origW })
+	restrictToOwner = func(string) error { return errors.New("access list refused") }
+	var warnings []string
+	escrowWarn = func(msg string) { warnings = append(warnings, msg) }
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+
+	path := filepath.Join(t.TempDir(), "prod.escrow")
+	if err := WriteEscrow(EscrowPlan{Path: path, Passphrase: "pw"}, testRootKey, "prod", time.Now().UTC()); err != nil {
+		t.Fatalf("WriteEscrow refused an operator-chosen path: %v", err)
+	}
+	if err := verifyWrittenArtifact(path, "pw", testRootKey); err != nil {
+		t.Fatalf("the artifact written there does not open: %v", err)
+	}
+	if len(warnings) != 1 || !strings.Contains(warnings[0], path) || !strings.Contains(warnings[0], "access list refused") {
+		t.Fatalf("warnings = %q, want one naming %s and the failure", warnings, path)
+	}
+}
+
+func TestIsDefaultEscrowPath(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	def, err := DefaultEscrowPath("prod")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		path string
+		want bool
+	}{
+		{def, true},
+		{filepath.Join(filepath.Dir(def), ".", filepath.Base(def)), true}, // the same place, spelled differently
+		{filepath.Join(filepath.Dir(def), "other-rootkey"+EscrowFileExt), false},
+		{filepath.Join(t.TempDir(), filepath.Base(def)), false}, // the default's name in another directory
+	} {
+		if got := isDefaultEscrowPath(tc.path, "prod"); got != tc.want {
+			t.Errorf("isDefaultEscrowPath(%s) = %v, want %v", tc.path, got, tc.want)
+		}
+	}
+	if isDefaultEscrowPath(def, "staging") {
+		t.Errorf("%s is the default for prod, not for staging", def)
 	}
 }
 

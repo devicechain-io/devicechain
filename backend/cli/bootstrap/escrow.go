@@ -628,17 +628,32 @@ func WriteEscrow(plan EscrowPlan, rootKeyBase64, instance string, now time.Time)
 	// drive often is, and some network and FUSE mounts) is told apart from a failure:
 	// no file there has more access control than its mode, so the artifact is written
 	// as it always was on such a volume and the operator is told what that means.
-	// Anything else is a refusal before a byte is written, naming a place that works.
+	//
+	// 🔴 ANY OTHER FAILURE REFUSES ONLY AT THE DEFAULT PATH. The default is dcctl's own
+	// choice, an NTFS directory under the user's profile where the call has every
+	// reason to work, so a failure there is a fault to stop on rather than a property
+	// of the place, and the refusal comes before a byte is written. A path the operator
+	// named with --escrow-file is the operator's custody decision, and refusing there
+	// costs more than it protects: the artifact is sealed by its passphrase either way,
+	// while a refused write leaves the root key with no copy outside the cluster (the
+	// upgrade path reports the failure and carries on with none). So it is written,
+	// with a warning that says what it could not do, as a loosely permissioned
+	// passphrase file is used with one.
 	if err := restrictToOwner(tmpName); errors.Is(err, errNoAccessLists) {
 		escrowWarn(fmt.Sprintf("the volume holding %s keeps no per-file access lists (FAT, exFAT and some "+
 			"network drives do not), so the escrow artifact can be read by anyone who can read that "+
 			"drive. Keep the drive in your own custody, or move the artifact to an NTFS directory under "+
 			"your user profile.", plan.Path))
-	} else if err != nil {
+	} else if err != nil && isDefaultEscrowPath(plan.Path, instance) {
 		tmp.Close()
 		return fmt.Errorf("securing the escrow artifact: could not limit %s to your account (%w). "+
 			"Nothing was written; re-run with --escrow-file naming a directory on an NTFS volume "+
 			"under your user profile", plan.Path, err)
+	} else if err != nil {
+		escrowWarn(fmt.Sprintf("could not limit the escrow artifact %s to your account (%v), so it keeps "+
+			"the access list of its directory and anyone who can read that directory can read it. "+
+			"Restrict the directory, or move the artifact to a directory under your user profile.",
+			plan.Path, err))
 	}
 	if _, err := tmp.Write(encoded); err != nil {
 		tmp.Close()

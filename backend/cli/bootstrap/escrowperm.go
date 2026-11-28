@@ -8,6 +8,9 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
 	"syscall"
 
 	"github.com/fatih/color"
@@ -55,8 +58,29 @@ var restrictToOwner = restrictFileToOwner
 
 // errNoAccessLists is what restrictFileToOwner wraps when the file lives on a volume
 // that keeps no per-file access lists, so there is nothing to narrow beyond the mode.
-// WriteEscrow warns and writes on it; every other error is a refusal.
+// WriteEscrow warns and writes on it; any other error refuses the write at the default
+// path and warns elsewhere (see WriteEscrow).
 var errNoAccessLists = errors.New("the volume keeps no per-file access lists")
+
+// isDefaultEscrowPath says whether path is DefaultEscrowPath(instance), the place dcctl
+// chose rather than one the operator named. A default that cannot be resolved (no home
+// directory) matches nothing, so the path is treated as the operator's. Windows paths
+// compare without regard to case, as the file system names them.
+func isDefaultEscrowPath(path, instance string) bool {
+	def, err := DefaultEscrowPath(instance)
+	if err != nil {
+		return false
+	}
+	a, errA := filepath.Abs(path)
+	b, errB := filepath.Abs(def)
+	if errA != nil || errB != nil {
+		return false
+	}
+	if runtime.GOOS == "windows" {
+		return strings.EqualFold(a, b)
+	}
+	return a == b
+}
 
 // escrowWarn is where WriteEscrow says what it could not do but did not refuse over.
 // A test replaces it to read the warning.
