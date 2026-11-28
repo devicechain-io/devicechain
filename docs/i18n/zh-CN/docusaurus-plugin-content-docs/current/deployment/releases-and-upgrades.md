@@ -24,9 +24,9 @@ DeviceChain 以预构建、带版本的容器镜像及 Helm chart 发布。
 
 每个次版本开启一条发布线，其补丁版本属于该发布线。最近三条发布线的完整说明在下方按从新到旧排列。较早的发布线在[较早版本](#older-releases)中保留简短条目。
 
+- **[v1.11](#v1110-upgrade)**: [v1.11.0](#v1110-upgrade)
 - **[v1.10](#v1100-upgrade)**: [v1.10.0](#v1100-upgrade)
 - **[v1.9](#v190-upgrade)**: [v1.9.0](#v190-upgrade)
-- **[v1.8](#v180-upgrade)**: [v1.8.0](#v180-upgrade)
 
 ## 版本模型 {#versioning-model}
 
@@ -520,6 +520,14 @@ dcctl bootstrap local devicechain
 
 最近三条发布线的完整说明按从新到旧排列。同一发布线内，补丁版本的说明位于其所修补版本的说明之前。
 
+### v1.11.0 — 开发中 {#v1110-upgrade}
+
+这些说明针对开发中的版本，会持续补充直到发布。
+
+#### 升级到 v1.11.0 前 {#v1110-before-upgrade}
+
+#### v1.11.0 新增内容 {#v1110-whats-new}
+
 ### v1.10.0 — 设备可接受批量变更，指标可携带文本，安装可以引导完成 {#v1100-upgrade}
 
 `v1.10.0` 是从 `v1.9.x` 就地升级：先为集群执行 `dcctl install`，再为每个实例执行一次 `dcctl upgrade`，详见[滚动升级](#rolling-upgrades)。两条命令都要使用 **v1.10.0 的 `dcctl`**，并配合 OpenTofu 或 Terraform 1.10 及以上版本；除 `--version` 外，还要向 `dcctl install` 提供集群的设置，例如 `--cluster`、`--kube-context`、`--ha`、`--compact` 和 `--database-node-selector`。本版本追加十五个迁移，在各服务首次启动时运行：`device-management` 十个，`update-management` 两个，`device-state`、`event-management` 和 `user-management` 各一个。每个迁移在失败后都可以重新运行。它们创建表、索引、两个函数和一个触发器，并添加可为空或带默认值的列；其中 `user-management` 的迁移还会标记现有账户，详见[升级到 v1.10.0 之前](#v1100-before-upgrade)。本版本新增的配置键均为可选，除非你设置，否则不会出现，因此升级滚动期间，`v1.9.x` 的 Pod 可与 `v1.10.0` 的 Pod 并存运行。升级只能向前：无法降级回 `v1.9.x`。`dcctl upgrade` 会拒绝跳过次版本。如果你来自 `v1.8.x` 或更早版本，请先逐个升级中间的次版本，每个版本都使用其自己的 `dcctl` 和 `--version`，并遵循各自的说明（参见[受支持的升级路径](./versioning-policy.md#upgrade-paths)）。对于 `v1.9.0`，请见 [`v1.9.0` 说明](#v190-upgrade)。
@@ -744,64 +752,15 @@ dcctl upgrade local devicechain --version v1.9.0
 - 每个提案仅面向一个指定设备。人员在控制台中根据设备已发布命令定义的快照批准提案，批准时会重新检查该定义。此即时检查并非跨服务锁：后续远程定义变更仍可能与事务提交并发发生。命令交付截止时间在提出提案时固定：默认一小时，最长 24 小时。
 - 平台默认限制为：每个代理客户端和每个人分别每小时 50 次执行；每个租户 100 个待决提案、每小时 1000 个提案及每小时 200 次执行；试运行（dry run）另有限额，每个代理客户端和每个人每分钟 60 次。已决提案及其请求键保留 30 天，代理的 `requestId` 在此期间会被记住。租户级终止操作会结束待决提案，并取消仍在等待的代理命令（排队、暂缓或停放）；无法撤回已发送的命令。
 
-### v1.8.0 — 维护窗口暂存告警通知，投递可安然度过中断 {#v180-upgrade}
-
-`v1.8.0` 可从 `v1.7.x` 原地升级：先为集群运行 `dcctl install`，再为每个实例运行一次 `dcctl upgrade`，详见[滚动升级](#rolling-upgrades)。**两个命令都使用 v1.8.0 的 `dcctl`**，配合 OpenTofu 或 Terraform 1.10 及以上版本，并向 `dcctl install` 提供集群设置，例如 `--cluster`、`--kube-context`、`--ha`、`--compact` 和 `--database-node-selector`，以及 `--version`。本版本新增六个迁移，在各服务首次启动时执行：`device-management` 两个，`notification-management` 两个，`event-management` 一个，`event-processing` 一个。每个迁移在失败后都可以重新执行。这些迁移创建表并添加可为空的列，也没有新增任何配置项，因此在升级滚动进行期间，`v1.7.x` 的 Pod 可与 `v1.8.0` 的 Pod 并存并继续正常工作。告警抑制要等 `device-management` 和 `notification-management` 都完成滚动部署后才会完全生效，详见[升级到 v1.8.0 前](#v180-before-upgrade)。升级只能向前：无法回退到 `v1.7.x`。若从 `v1.7.0` 升级，`update-management` 还会执行 `v1.7.1` 的迁移，[`v1.7.1` 说明](https://github.com/devicechain-io/devicechain/releases/tag/v1.7.1)同样适用。若从 `v1.6.x` 或更早版本升级，请先逐个升级经过每个中间的次版本（包括 `v1.7.x`），并按各版本的说明使用该版本自己的 `dcctl` 和 `--version`：跳过次版本不是经过测试的路径（参见[支持的升级路径](./versioning-policy.md#upgrade-paths)）。`v1.7.0` 的说明见 [`v1.7.0` 说明](#v170-upgrade)。
-
-```bash
-dcctl install local --version v1.8.0
-dcctl upgrade local devicechain --version v1.8.0 --dry-run
-dcctl upgrade local devicechain --version v1.8.0
-```
-
-适用[版本与升级策略](./versioning-policy.md)。本版本新增受保障的接口，不移除也不弃用任何接口。对没有 `location:read` 的成员隐藏地理围栏衍生告警的通知历史属于策略允许的安全修复；其他新的拒绝和行为变化列在[升级到 v1.8.0 前](#v180-before-upgrade)。Helm 值和实例配置不在兼容性保障范围内。
-
-要点：告警维护窗口可针对设备、设备类型、组、区域、资产、客户或整个租户声明，窗口内触发的告警会标记为已抑制，其通知暂存至窗口结束；控制台可启动和管理维护窗口，MCP 会显示它们。告警状态变更的通知现在与变更本身一起记录，并从该记录发送，直到 broker 接受为止，即使 broker 中断或 `device-management` 重启也是如此；在 broker 不可达时，删除设备和更改授权也会更快返回。使用 NATS 分片组时，捕获的消息会等待分片放置恢复，实时订阅会跟随放置变更，新安装的实例可以对 `resolved-events` 分片。实体删除后才存储的事件不再重新关联到使用相同令牌重新创建的实体。`harborpulse` 模拟器场景现在覆盖出站投递、LoRaWAN、设备群活动、签名更新和一个维护窗口，并由其验证器逐项判定。
-
-新增内容：
-
-- [升级到 v1.8.0 前](#v180-before-upgrade)
-- [v1.8.0 新增内容](#v180-whats-new)
-
-#### 升级到 v1.8.0 前 {#v180-before-upgrade}
-
-- **告警抑制窗口现已可用。** 可为设备、设备类型、组、区域、资产、客户或整个租户声明一次性或周期性窗口。告警仍会触发、记录并显示，同时标记为已抑制；通知暂存至窗口结束，届时若告警仍处于活动状态且尚未确认，则发送通知。小范围设备窗口需要 `alarm:write`；更大范围的窗口还需要 `notification:write`。结束窗口只需要 `alarm:write`。升级期间，窗口内的告警仍可能发送通知；请在 device-management 和 notification-management 均完成滚动部署后再依赖抑制功能。
-- **告警通知在到达 broker 之前，会先排入 `device-management` 的数据库。** 较早的版本不会发送排在那里的内容。如果需要重新运行较早版本的 `device-management`，请先等待所有副本上的 `alarm_events_pending` 指标变为 0；较早版本接管时仍在队列中的内容不会被发送。
-- **本地安装拒绝资源不足的 Docker 引擎。** 创建或复用本地 kind 集群的非紧凑模式 `dcctl install local`，现在会在 Docker 报告少于 4 个 CPU 或不足 7.5 GiB 内存时拒绝继续。内存介于 7.5 GiB 与 8 GiB 之间时仍仅发出警告，因此设置为 8 GB 的 Docker Desktop（报告值略低）不会被拒绝。此前在较小引擎上忽略警告继续安装的运维人员必须增加 Docker 资源，或使用 `--compact`（或 `--size compact`）选择低资源占用预设。紧凑模式安装、`dcctl preflight` 和 `dcctl bootstrap` 仍仅发出警告。
-- **通知历史需要位置权限。** 拥有 `notification:read` 但没有 `location:read` 的成员将无法查看地理围栏衍生告警或位置分类未知告警的通知状态和投递尝试。升级前写入的行和旧版 device-management 副本发出的事件没有分类结果，因此会被隐藏，直到告警通过新版生产者再次改变状态。这些历史查询会向 device-management 验证缓存的分类。如果 device-management 无法访问，或未配置其端点或服务密钥，查询将返回错误。对于 device-management 已不再保存的告警，这些成员无法查看其历史。请为需要此历史的成员授予 `location:read`。发送到管理员所选渠道的通知保持不变。
-- **策略拒绝现在计为 `unwanted`，不再计为 `dropped`。** `resolve`、`device_reports` 和 `update_reports` 处理循环不再把已禁用设备的流量，或超出记录预算而被抑制的解码失败，计为 `result="dropped"`。这类流量现在计为新的 `result="unwanted"`，概览仪表板的失败面板也不再包含它。`dropped` 现在始终表示已放弃处理某条消息。没有指标被重命名。滚动升级期间，仍在运行旧版本的 Pod 会把这类流量计为 `dropped`，直到它们被替换。
-
-#### v1.8.0 新增内容 {#v180-whats-new}
-
-- 控制台现可启动和管理告警维护窗口：设备、区域、组和资产页面提供“开始维护”操作，告警显示“维护中”标签，并在设置中提供“告警维护”页面。
-- MCP 服务器会显示告警是否处于维护窗口内，新增的 `list_suppression_windows` 工具可列出维护窗口。
-- **告警通知在 broker 中断或 `device-management` 重启后不再丢失。** 告警状态变更（由检测触发、升级、清除，或由运维人员确认或清除）现在会与变更本身一起记录，并从该记录发送到 broker，直到 broker 接受为止。以前，在 broker 不可达时或 `device-management` 重启前做出的变更可能已保存，却没有发出任何通知。在 broker 不可达期间，确认或清除告警现在约两秒内即可返回，批量确认也是如此；以前每个告警会使调用挂起约 30 秒。通知会在 broker 恢复后发出。维护窗口抑制在变更发生时判定，而不是在通知最终发出时判定。三个新指标报告积压情况：`alarm_events_pending`、`alarm_event_oldest_age_seconds` 和 `alarm_events_quarantined`。被隔离的事件无法解码或编码，会被保留以供检查并列入死信列表，不会重试。两条新告警会监控这些情况：`AlarmEventQuarantined`（严重）和 `AlarmEventRelayStalled`（某个事件等待超过两分钟并持续五分钟）。`alarm_event_dead_lettered_total` 仍然注册，但不再增长。
-- **系统设置会保留您刚刚保存的内容。** 在**系统设置**页面中，若在列表仍在重新加载时保存或重置某项设置，页面会短暂显示其先前的值；此时所做的编辑基于该旧值，因此下一次保存会悄无声息地撤销第一次保存。现在，保存一旦返回，页面就会显示服务器所存储的值。
-- **系统设置提供简体中文。** 将控制台设置为简体中文后，**系统设置**界面现已翻译，包括令牌掩码、语言、地图和品牌编辑器。其译文此前已存在但从未加载，因此该界面一直显示为英文。
-- **在 `device-management` 无法连接 broker 时，设备删除和权限变更会更快响应。** 以前，当 `device-management` 与 broker 断开时，删除或禁用设备、或更改凭据的调用会被挂起约一分钟，因此位于 ingress 之后的客户端会对一个已经保存的变更收到网关超时。现在，一旦 `device-management` 检测到连接丢失（最多约 40 秒），调用会在几秒内响应；在此之前发起的调用会在检测到连接丢失后响应。删除在保存后即返回 `true`，删除通知会在 broker 恢复可达后发出。如果无法确认设备已打开的 MQTT 会话已结束，调用会返回现有错误（"the change was saved, but the device's live broker sessions could not be confirmed ended ... repeat the operation"）。重复该操作是安全的，平台也会在后台重试。已保存的变更所需的每次缓存刷新现在最多挂起调用两秒，然后在后台完成。
-- **在 `device-management` 无法连接 broker 时，更改设备类型的配置文件或批量创建设备不再长时间挂起。** 这些变更会逐个向检测引擎通告每个受影响的设备，每个设备一条消息。broker 不可达时，每条消息要等待约五秒才失败，因此一个拥有一千台设备的类型会使调用挂起一个多小时。现在，一旦 `device-management` 检测到连接丢失，变更会在第一条消息被拒绝时停止通告并返回。变更本身无论如何都会保存，未被通告的设备会在检测引擎下一次与 `device-management` 比对时被纳入，该比对每五分钟运行一次。
-- **已删除实体的事件保持解除关联。** 在客户、区域、资产、组或设备删除前收到的事件，即使在删除处理完成后才存储，也不会再出现在使用相同令牌重新创建的实体下。
-- **捕获的消息会等待分片放置恢复。** 启用分片组时，如果捕获消息的最后一次投递遇到分片放置不可用，系统现在会保留该消息，并在放置恢复后转发，而不是将其记录为不含载荷的死信。此行为适用于捕获流和 MQTT 消息存储。新增的 `placement_held_messages` 指标显示正在保留的最终投递数量。每个来源的保留数量有上限，且仅持续到本次运行结束；关闭时保留的消息不会被确认，因此耗尽投递次数的消息仍可能被记录。滚动升级无需更改通信协议或配置，旧 pod 保持原有行为。
-- **实时订阅跟随租户放置变更。** 启用分片组后，在租户放置变更之后新建的实时订阅会跟随租户的新分片组。
-- **新安装的实例可以对 `resolved-events` 分片。** 当 `infrastructure.nats.shardGroups.suffixes` 包含 `resolved-events` 时，event-processing 现在为每个分片组运行一个检测工作器，每个工作器有自己的检查点，device-state 读取所有分片组。仅在实例首次安装时支持：在已部署 event-processing 的现有实例上，`dcctl upgrade` 拒绝开始对 `resolved-events` 分片，也拒绝在分片期间更改 `count`；event-processing 在已有检测历史的实例上、在分片组数量或后缀发生变化时、或在启用分片后又关闭时拒绝启动。如果您直接使用 Helm 升级，升级前没有任何检查：请不要将 `resolved-events` 添加到现有实例的配置中。`resolved-events` 分片后请保持租户放置不变。在每个分片组内，检测水位线和定时器的最终确定随该组自身的流量推进。除非您进行配置，分片仍保持关闭。
-- **两条通用警告覆盖所有维护任务和处理循环。** 当某个维护任务在任何副本上都没有在其声明的执行间隔的三倍加五分钟内成功过，或在声明了间隔的副本上从未成功过时，会触发 `PeriodicTaskStalled`。当某个处理循环在过去 15 分钟内放弃了某条消息时，会触发 `ProcessorLoopDropping`；计为 `unwanted` 的策略拒绝不会触发它，device-state 的状态循环仍由 `DeviceStateDroppingEvents` 覆盖。两者都是警告级别，新增的循环无需单独规则即可被覆盖。滚动升级期间，仍在运行旧版本的 Pod 会把已禁用设备的流量计为 `dropped`，因此在仍有已禁用设备持续发送数据的实例上，`ProcessorLoopDropping` 最多可能触发约 15 分钟。
-- **`PeriodicTaskStalled` 不再对完成频率低于轮询频率的健康任务误报。** 汇总尾部清扫任务每五分钟唤醒一次，但有意只大约每小时完成一次清扫，因此该告警会在每次成功约三十分钟后把这个健康任务误判为停滞。此类任务现在会以 `<task>_expected_success_interval_seconds` 声明两次成功之间预期的间隔，告警以该值与轮询间隔中的较大者为准。告警名称、严重级别和十分钟的持续时间均不变，未声明该间隔的任务的判定方式与之前完全相同。
-- **`dcctl broker facts` 列出平台已发布的删除事实。** 删除实体时，`device-management` 会在 broker 上发布删除通知，以便每个持有该实体引用的服务都能移除该引用。`dcctl broker facts <instance>` 以 broker 管理员身份从 broker 读取这些通知。它显示每条通知的存储时间、租户、实体的类型、id 和 token、删除时间以及消息 id，并支持 `--tenant`、`--token` 和 `--since` 过滤条件。无需访问 broker 的磁盘，即可回答"X 的删除是否已发布，何时发布？"。broker 管理员登录仅获得对删除通知的读取权限：新增的访问权限不包含删除、清除或发布消息的权利。实例在使用本版本的 `dcctl` 升级后获得该访问权限。
-- **浏览器 MCP 客户端。** MCP 端点现在响应 CORS 预检请求，并公开会话和身份验证质询响应头，允许浏览器客户端使用 bearer 令牌连接。运维人员无需执行任何操作。
-- **港口场景可以向平台外投递，并解码 LoRaWAN。** `harborpulse` 模拟现在还会在水位计超过严重洪水水位时调用经过签名的紧急 webhook，通过 MQTT 连接器发布洪水通报，针对每个重大或严重告警给值班人员发送邮件，并在无人确认时再次发送，在应急车辆位于洪泛区地理围栏内时触发告警，根据水位和井深计算每台水泵的集水井充满度，并为四个潮位计模拟 LoRaWAN 网络服务器：它们的上行消息经由 ChirpStack 集成到达，并由租户的负载解码器解码，其中一个解码器是有意设置为错误的。`dcctl sim create --manifest harborpulse` 会将租户置于专用的层级 `hp-showcase`，该层级允许计算指标。投递的目标是集群内的接收端，即新的 `scenario-sink`，位于固定的集群地址：要完成投递，实例需要启用 `outbound-connectors` 区域，并在其出站许可中允许该地址。`scenario-verify` 新增九项不变量的判定，其中五项在提供 `--sink` 时读取接收端的记录。请使用本版本的 dcctl 重新创建现有的 `harborpulse` 模拟，因为其记录中缺少新的端点。
-- **港口场景以设备群的方式运行其设备。** `harborpulse` 模拟现在为路灯和水泵打上共享属性，并据此发布四个动态设备组；将集水井提前预警限定于关键水泵；通过两个 SOLAR 活动跟随日出日落，按每盏路灯的安装位置分别规划（日落活动将次日声明为公共假日）；在每个模拟日创建一个将某一码头路灯调暗的 CALENDAR 活动，以及另一个向水泵发送破坏性冲洗命令的活动，并由水泵控制器的维护窗口暂缓该冲洗，直到作业班组的时段开启；同时将其片区建模为资产层级，客户电表位于各自的建筑之下，并通过带类型的 `hp-feeds` 关系将每条馈线连接到其供电的设备。活动和维护窗口按真实时钟运行，因此模拟会在压缩的一天推进时写入当天的 CALENDAR 任务和窗口时段，日照活动则依据平台为每盏路灯规划的内容进行判定。`scenario-verify` 新增八项不变量的判定，模拟器新增八个 `--scenario-defect` 取值，每个用于使其中一项变红。场景的地图坐标现已位于开阔海域，因为虚构的城镇不应与真实城镇重合。
-- **Harborpulse 新增签名更新、受限恢复和实体设备更换演示。** 六台充电器在次日凌晨 02:00 接收合成的 2.4.1 固件，每次最多同时更新两台，其中一台故意验证失败。East Quay 在 21:15 恢复供电时会重试真实的摄取限流拒绝，并保留原始读数。第 0 天 12:30，一个水位计更换实体单元和凭据，同时保留逻辑身份。`scenario-verify` 通过平台回读检查八项新增不变量。`dcctl sim create --manifest harborpulse` 现在默认使用 `hp-governed` 层级（每秒 40 个读数、突发容量 256、每个配置文件一项计算指标）；手动创建的模拟也需要使用相同层级才能获得全部通过的结果。握手新增可选字段 `endpoints.updateMgmtGraphQL`；旧记录会从 `/api/device-management/graphql` 推导该端点，自定义路由必须明确提供。每台充电器在停电期间记录约 90 条数据，不受发送间隔和模拟日长度影响。
-- **Harborpulse 新增共享阈值、LoRaWAN 命令和计算指标回填验证。** 水泵告警使用各设备的共享属性，并验证白天修改阈值后的行为。带类型的水位计命令通过平台的 LPWAN 下行适配器进入场景接收端的 ChirpStack 队列，返回 Class A 确认，并改变已存储读数的采样间隔。回填任务补齐因最初缺少井深常量而缺失的计算指标。三个新不变量均包含故意植入的缺陷和离线对照测试。测试脚本启用下行适配器和回填工作进程；平台的出站地址仍仅允许场景接收端。
-- harborpulse 场景演示告警维护窗口：East Quay 灯具更换驱动器期间，闪烁告警通知被暂存，窗口结束后再发送；North Quay 灯具出现相同闪烁时则立即发送通知。
-- **海滨场景的洪泛区现在名副其实。** 在 `harborpulse` 模拟器中，"East Quay flood plain" 地理围栏和工程车库现在位于 East Quay 后方、路灯的内陆一侧，因此控制台地图显示的位置与场景描述一致。卡车仍在 17:45 进入洪泛区、21:45 离开。现有模拟器会在下次配置时移动这两个地理围栏。3D 场景的布局文件现在还包含场景的计划提示时间、卡车路线和一个外包框，模拟器的 `/status` 会报告 `scenario.layoutDigest`，即其生成的布局的 SHA-256。
-- **海滨场景的 3D 画面（第一个里程碑）。** `demos/harborpulse-unity` 是一个 Unity 6（URP）项目，按场景自身的坐标绘制 `harborpulse` 模拟器的港区；天空中的太阳、月亮、星星和风暴跟随模拟器在 `/status` 上报告的压缩一天变化。港口水面使用自定义着色器，带有 Gerstner 波浪、泡沫和雨滴，每个码头的水位取平台报告的该码头各潮位计读数的中位数。路灯显示平台最后一次收到的每盏灯的状态：亮、灭或沉默。该场景通过 DeviceChain C# SDK 读取平台数据，从不写入。另有明确标注的离线预览，无需实例即可运行。
-- **海滨 3D 场景，第二个里程碑。** `demos/harborpulse-unity` 现在用代码构建码头、泵站（带剖开的湿井）、潮位计、电动汽车充电桩、路灯、建筑和工程卡车，并为港口水面加入调色和平面反射。场景按平台记录的样子展示各项运营：湿井告警原地升级、带平台自身时间戳的水泵启动命令、卡车最后上报的位置、馈线停电及其沉默的设备、同一设备背后被更换的潮位计、路灯检修的抑制窗口，以及充电桩的签名固件推送和每个充电桩的结果。天气、施工队和停电本身作为场景世界绘制，从不显示为平台告警。场景仍然只读。模拟器的 `/status` 现在还会列出故事各阶段及其时间。
-- **并发创建模拟器。** `dcctl sim create` 现在跨进程预留自动分配的控制端口，避免并发创建时选择同一端口。创建失败时会释放预留；没有已保存模拟器的遗留预留会在 24 小时后过期。显式指定的 `--control-addr` 值保持不变。
-- **通过 dcctl 设置 harborpulse 的一天时长。** 运行 `dcctl sim run <name> --day-length 48m`，将一个压缩模拟日延长至 48 分钟。默认值 `0` 保留场景自身的 24 分钟一天；负值会被拒绝，最短一天时长由模拟器校验。
-
 ## 较早版本 {#older-releases}
 
 新增次版本发布线时，最早一条完整记录的发布线会以简短条目移到此处。每个条目链接到该版本文档中的完整说明（保持其发布时的内容），以及其 GitHub 发布页面。所有版本都列在 [GitHub Releases](https://github.com/devicechain-io/devicechain/releases) 上。
+
+### v1.8.0 — 维护窗口暂存告警通知，投递可安然度过中断 {#v180-upgrade}
+
+<a id="v180-before-upgrade"></a><a id="v180-whats-new"></a>
+
+完整说明：[v1.8 文档](/1.8/deployment/releases-and-upgrades#v180-upgrade)。GitHub 发布：[v1.8.0](https://github.com/devicechain-io/devicechain/releases/tag/v1.8.0)。
 
 ### v1.7.0 — 删除会传达到每个服务，会话可安然度过中断 {#v170-upgrade}
 
