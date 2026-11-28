@@ -231,7 +231,7 @@ func TestReplacingAGatewayKeepsItsChildren(t *testing.T) {
 	api, ctx := gatewayFixture(t, "gw", "c")
 	_, err := api.AssignDeviceGateway(ctx, "c", "gw")
 	require.NoError(t, err)
-	seedCredential(t, api, ctx, "gw", "cred-old", "bearer-old", true, nil)
+	seedCredential(t, api, ctx, "gw", "cred-old", "bearer-old-0123456789abcdefghij", true, nil)
 
 	_, err = api.ReplaceDevice(ctx, &DeviceReplaceRequest{DeviceToken: "gw"}, "tester", time.Now())
 	require.NoError(t, err)

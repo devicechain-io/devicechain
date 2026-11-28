@@ -16,7 +16,7 @@ title: 指标参考
 
 前缀：`devicechain_commanddelivery_`。
 
-三条[指令投递告警](./observability.md#command-delivery-alerts)读取 `command_delivery_claims_stranded_total`、`command_delivery_presence_read_errors_total` 和 `batch_refusals_total{bound="reserve"}`。指令投递仪表盘绘制设备群写入计数器以及主要的领取、扣留和在线状态计数器；其余指标可用于临时查询和您自己的面板。其中有几项预期会很繁忙，并不是故障：被拒绝的触发中稳定的 `not_sole` 占比、因扫描与触发竞争而丢失的领取，以及设备离线期间产生的扣留。`command_delivery_responses_refused_total` 预期为零。`command_delivery_stranded_observed_total` 或 `command_response_lost_unsettled_total` 的速率上升，表示指令正在对没有做错任何事的设备超时。（旧名称中重复的 `command_delivery_` 是历史遗留并保持不变，因为重命名序列会破坏所有读取它的仪表盘。）
+三条[指令投递告警](./observability.md#command-delivery-alerts)读取 `command_delivery_claims_stranded_total`、`command_delivery_presence_read_errors_total` 和 `batch_refusals_total{bound="reserve"}`。指令投递仪表盘绘制设备群写入计数器以及主要的领取、扣留和在线状态计数器；其余指标可用于临时查询和你自己的面板。其中有几项预期会很繁忙，并不是故障：被拒绝的触发中稳定的 `not_sole` 占比、因扫描与触发竞争而丢失的领取，以及设备离线期间产生的扣留。`command_delivery_responses_refused_total` 预期为零。`command_delivery_stranded_observed_total` 或 `command_response_lost_unsettled_total` 的速率上升，表示指令正在对没有做错任何事的设备超时。（旧名称中重复的 `command_delivery_` 是历史遗留并保持不变，因为重命名序列会破坏所有读取它的仪表盘。）
 
 | 指标 | 含义 |
 | --- | --- |
@@ -197,6 +197,7 @@ title: 指标参考
 | `react_actions_not_enabled_total{action}` | 被识别但因此部署没有对应接收端而丢弃的 REACT 动作，按动作类型区分：未配置指令投递时的 sendCommand，或未启用出站连接器时的 httpCall/publish。告警接收端总是已接通，因此 raiseAlarm/clearAlarm 不应出现在这里。 |
 | `react_connector_egress_shed_total{action}` | 因超过租户出站速率而在源头被丢弃的连接器分发尝试（`httpCall`、`publish`），按动作类型区分。按尝试计数：重投递可能先被丢弃、后又接纳同一动作，所以这不是被永久丢弃动作的数量。 |
 | `react_command_refused_total{reason,result}` | 规则尝试发送、但在到达 command-delivery 之前被拒绝的命令，按原因区分，`result` 始终为 `"unwanted"`。`command_rate_limited`：租户超过其出站速率。`command_loop`：该规则在一分钟内已向该设备发送 120 条命令。`command_guard_full`：循环防护跟踪的规则与设备组合已达上限。每次拒绝还会在死信预算内记录为原因为 `shed` 的死信。 |
+| `react_command_governance_unresolved_admissions_total{cause}` | 规则发送的命令中，因租户自身上限未知而按平台默认值放行的命令，按原因区分（`pending`、`unreachable`、`unknown-tenant`）。与连接器动作的 `governance_unresolved_admissions_total` 分开计数。没有任何告警读取它：`TenantsMeteredAtPlatformDefault` 只监视 `<area>_governance_unresolved_admissions_total` 序列。 |
 | `react_connector_shed_dead_lettered_total{action}` | 在源头被拒绝（超过租户出站速率的连接器动作，以及因 `react_command_refused_total` 中任一原因被拒绝的命令），并以原因 shed 记录为单独死信的动作，按动作类型区分（`httpCall`、`publish`、`sendCommand`）。 |
 | `react_derived_in_flight` | REACT 已从流中取出但尚未处理完的派生事件：正在等待其设备的工作者，或正在分发。通常最多为 `react_workers`；当有投递等待超过其确认期限时会更多。 |
 | `react_dispatch_lag_seconds` | REACT 分发落后于派生事件流的程度：每个事件从被消息代理存储到开始分发时的时长。这是一次检测的告警、命令和连接器调用在 REACT 上等待的时间。 |

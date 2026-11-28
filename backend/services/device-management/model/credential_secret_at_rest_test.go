@@ -105,12 +105,12 @@ func TestWithNoKeyASecretIsNeitherStoredNorChecked(t *testing.T) {
 	// before, the token was stored as sent.
 	_, err = api.CreateDeviceCredential(ctx, &DeviceCredentialCreateRequest{
 		Token: "c-3", DeviceToken: "dev", CredentialType: string(CredentialAccessToken),
-		CredentialId: "tok-3", Enabled: true,
+		CredentialId: "tok-3-0123456789abcdefghij", Enabled: true,
 	})
 	require.ErrorIs(t, err, errNoDeviceSecretKey)
 	require.NoError(t, api.RDB.DB(ctx).Model(&DeviceCredential{}).Where("token = ?", "c-3").Count(&n).Error)
 	require.Zero(t, n, "a refused access token create wrote a row")
-	_, err = api.AuthenticateDevice(ctx, accessToken("tok-3"), time.Now())
+	_, err = api.AuthenticateDevice(ctx, accessToken("tok-3-0123456789abcdefghij"), time.Now())
 	require.ErrorIs(t, err, errNoDeviceSecretKey, "with no key an access token is not checked against anything")
 }
 

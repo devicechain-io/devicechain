@@ -165,6 +165,6 @@ mutation {
 }
 ```
 
-对于 `ACCESS_TOKEN`，响应中的 `credentialId` 就是你发送的令牌，也是此后任何响应最后一次包含它。令牌最长 256 字节，只以带密钥的摘要保存，因此完全按提交内容逐字节校验。要更换令牌，只用 `credentialId` 调用 `updateDeviceCredential`：旧令牌立即失效，响应中带有新令牌。将现有凭据改为 `ACCESS_TOKEN` 或从 `ACCESS_TOKEN` 改为其他类型时，必须在同一请求中提供 `credentialId`（否则返回 `INVALID_VALUE`），因为保存的 ID 在一种类型下表示令牌，在另一种类型下表示用户名。
+对于 `ACCESS_TOKEN`，响应中的 `credentialId` 就是你发送的令牌，也是此后任何响应最后一次包含它。新令牌至少 22 字节（随机 UUID 即满足要求），最长 256 字节；更短的令牌会以 `INVALID_VALUE` 被拒绝。通过[导入出厂凭据](./importing-devices.md)带入的设备现有令牌不受最小长度限制，但设备连接后请轮换它。令牌只以带密钥的摘要保存，因此完全按提交内容逐字节校验。要更换令牌，只用 `credentialId` 调用 `updateDeviceCredential`：旧令牌立即失效，响应中带有新令牌。将现有凭据改为 `ACCESS_TOKEN` 或从 `ACCESS_TOKEN` 改为其他类型时，必须在同一请求中提供 `credentialId`（否则返回 `INVALID_VALUE`），因为保存的 ID 在一种类型下表示令牌，在另一种类型下表示用户名。
 
 对于 `MQTT_BASIC`，还要传入 `credentialValue: "<password>"`（只写）。密码完全按提交内容校验，包括前后空格，因此必须与设备提交内容逐字节一致；空值表示不保存密码。密码长度必须至少为 16 字节（最多 4096 字节）；更短的密码会被拒绝，并返回 `extensions.code` 为 `INVALID_VALUE` 的错误，注册凭据和修改密码时均如此。在设置此最小长度之前创建的密码在你修改它之前仍然有效。将现有凭据改为 `MQTT_BASIC` 时，必须在同一请求中提供 `credentialValue`。之后要更改，只需用 `credentialValue` 调用 `updateDeviceCredential`：其他字段保持不变，旧密码立即失效。两个调用都不会返回密码。注册凭据和列出设备凭据都需要 `device:write` 权限，参见[读取凭据需要 `device:write`](#reading-a-credential)。

@@ -31,7 +31,7 @@ const (
 func TestATokenSealedInTheTextFormStillAuthenticates(t *testing.T) {
 	rig := newCountingResolveRig(t, false, nil)
 	if _, err := rig.api.CreateDeviceCredential(rig.ctx, &dcmodel.DeviceCredentialCreateRequest{
-		Token: "c-tok", DeviceToken: "dev", CredentialType: string(dcmodel.CredentialAccessToken),
+		Token: "c-tok-0123456789abcdefghij", DeviceToken: "dev", CredentialType: string(dcmodel.CredentialAccessToken),
 		CredentialId: legacyToken, Enabled: true,
 	}); err != nil {
 		t.Fatalf("seed credential: %v", err)
