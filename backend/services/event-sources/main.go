@@ -239,6 +239,12 @@ var (
 	// them apart keeps "received minus rate-limited" meaning what it meant.
 	ReadingLimitedCounter      *prometheus.CounterVec
 	ReadingsRateLimitedCounter *prometheus.CounterVec
+	// DeviceShareLimitedCounter counts captured messages shed at their DEVICE's share of the
+	// tenant's ceiling, by stage (message or reading); DeviceShareUntrackedCounter counts charges
+	// the share could not track because its table was full, which fell through to the tenant
+	// ceiling. Neither carries a tenant or a device label: both are unbounded.
+	DeviceShareLimitedCounter   *prometheus.CounterVec
+	DeviceShareUntrackedCounter *prometheus.CounterVec
 	// TenantGoneCounter counts inbound messages refused because their tenant has been
 	// deleted (ADR-077). Apart from RateLimitedCounter because the two mean opposite
 	// things: a rate shed is a tenant pressing against a ceiling, this is the platform
@@ -418,6 +424,16 @@ func initializeMetrics() {
 		"total_readings_rate_limited",
 		"Count of decoded readings shed at the per-tenant ingest ceiling, by shed class",
 		[]string{"source", "shed_class"})
+	DeviceShareLimitedCounter = Microservice.NewCounterVec(
+		"total_msg_device_share_limited",
+		"Count of captured messages shed because their device exceeded its share of the tenant's ingest ceiling, by stage (message or reading)",
+		// stage only: a device or tenant label would be an unbounded cardinality vector. The
+		// share logs the device it shed, at a bounded rate, for an operator to find it.
+		[]string{"stage"})
+	DeviceShareUntrackedCounter = Microservice.NewCounterVec(
+		"total_device_share_untracked",
+		"Count of captured-message charges admitted past the per-device share because its device table was full; each was still metered against the tenant's ceiling",
+		[]string{"stage"})
 	InvalidEventTimeCounter = Microservice.NewCounterVec(
 		"total_msg_invalid_event_time",
 		"Count of inbound messages refused because a timestamp on them is not an RFC3339 instant or is more than 366 days before the platform received the message",
@@ -1117,6 +1133,7 @@ func buildEventSources(peers *svcclient.Peers) error {
 		readingGate = processor.NewLagCreditReadingGate(LagCredit, readingGate)
 	}
 	ingestGate = processor.RefuseDeletedTenants(tenantGate, legacyGate, onTenantGone)
+	shares := buildDeviceShares(Configuration.IngestRateLimit.DeviceShareFraction())
 
 	for _, source := range Configuration.EventSources {
 		// Create decoder.
@@ -1179,6 +1196,7 @@ func buildEventSources(peers *svcclient.Peers) error {
 				// inbound-events writer once they exist. Sources are built in the
 				// INITIALIZE phase and readers and writers are created in START, so there
 				// is nothing to wire here yet.
+				gateway.UseDeviceShares(shares)
 				GatewaySource = gateway
 				if LagCredit != nil {
 					gateway.UseLagCredit(LagCredit, processor.StreamCapture)
@@ -1194,6 +1212,8 @@ func buildEventSources(peers *svcclient.Peers) error {
 				StoreSource.UsePlacementUnavailableCounter(PlacementUnavailableCounter)
 				wirePlacementHold(StoreSource)
 				StoreSource.UseMessageStore()
+				// The SAME shares: a device publishing on either path spends one allowance.
+				StoreSource.UseDeviceShares(shares)
 				if LagCredit != nil {
 					StoreSource.UseLagCredit(LagCredit, processor.StreamStore)
 				}
@@ -1421,6 +1441,38 @@ func onReadingShed(source, tenant string, readings int) {
 	if log.Debug().Enabled() {
 		log.Debug().Str("source", source).Str("tenant", tenant).Int("readings", readings).
 			Msg("Shed a decoded event exceeding the per-tenant ingest ceiling in readings")
+	}
+}
+
+// buildDeviceShares builds the per-device allowance of the capture path (processor.DeviceShare)
+// at fraction of each tenant's ceiling, on both stages. A fraction of 1 lets a device spend the
+// whole ceiling, so there is nothing to meter and none is built.
+//
+// The share is a fraction of the tenant's BASE ceiling (the backlog limiters', which carry no
+// contention shed): under contention the tenant's live allowance shrinks and the tenant gate sheds
+// it, and a device's share shrinking with it as well would shed the same message twice over.
+func buildDeviceShares(fraction float64) *processor.DeviceShares {
+	if fraction >= 1 {
+		return nil
+	}
+	counted := func(stage string) []processor.DeviceShareOption {
+		if DeviceShareLimitedCounter == nil || DeviceShareUntrackedCounter == nil {
+			return nil // metrics not created (a wiring test that builds no microservice metrics)
+		}
+		limited := DeviceShareLimitedCounter.WithLabelValues(stage)
+		untracked := DeviceShareUntrackedCounter.WithLabelValues(stage)
+		return []processor.DeviceShareOption{
+			processor.WithDeviceShareShed(func(string, string) {
+				limited.Inc()
+				// A captured message was PUBACKed to its device before it was read.
+				countAcknowledgedShed(GatewaySourceId)
+			}),
+			processor.WithDeviceShareUntracked(untracked.Inc),
+		}
+	}
+	return &processor.DeviceShares{
+		Messages: processor.NewDeviceShare(fraction, 1, BacklogRateLimiter.Ceiling, counted("message")...),
+		Readings: processor.NewReadingDeviceShare(fraction, BacklogReadingRateLimiter.Ceiling, counted("reading")...),
 	}
 }
 

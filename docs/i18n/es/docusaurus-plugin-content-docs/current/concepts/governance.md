@@ -105,6 +105,16 @@ No es una garantía en todas las configuraciones:
 - Varios inquilinos juntos sí pueden superar lo que almacena la instalación. Cuando lo hacen, la compuerta de contrapresión compartida rechaza a todos.
 - La ingesta HTTP nombra a su inquilino antes de comprobar ninguna credencial, así que un remitente puede publicar con nombres que no son inquilinos. Cada uno de esos nombres se mide con el valor por defecto de la plataforma por sí mismo, y muchos juntos aún pueden cerrar la compuerta.
 
+### La parte de un dispositivo en el límite {#device-share}
+
+En el broker MQTT y NATS de la plataforma, cada dispositivo queda además sujeto a una parte del límite de su inquilino, de modo que un dispositivo que envía mucho más rápido que los demás no puede agotar toda la asignación y dejar que se descarte el tráfico de los otros dispositivos del inquilino. Por defecto, un dispositivo puede usar la mitad del límite de su inquilino (500 lecturas por segundo, con una ráfaga de 1000, con el valor por defecto de la plataforma). El tráfico que supera la parte de un dispositivo se descarta y se cuenta solo contra ese dispositivo; el resto de los dispositivos del inquilino conserva la otra mitad. Un dispositivo que envía dentro de su parte se mide exactamente igual que antes.
+
+- La parte se aplica a los mensajes antes de decodificarlos y a las lecturas que contienen. Un único mensaje de un dispositivo siempre cabe en su parte cuando ha estado inactivo, por pequeña que sea la parte.
+- Se mide según el momento en que el broker almacenó cada mensaje, como el propio límite del inquilino, por lo que un atraso que un dispositivo envió dentro de su parte se admite por completo cuando se vacía.
+- Cada dispositivo hijo detrás de una pasarela tiene su propia parte.
+- Configura `ingestRateLimit.deviceShare` en la configuración de `event-sources` para cambiar la fracción: cualquier valor mayor que 0 y hasta 1. `1` permite que un solo dispositivo use todo el límite de su inquilino, como antes de que existiera esta parte. Cualquier otro valor detiene el servicio al arrancar.
+- Los mensajes descartados por la parte de un dispositivo se cuentan en `total_msg_device_share_limited`, por etapa (`message` o `reading`). La métrica no nombra el dispositivo; el servicio registra en el log el dispositivo descartado, como mucho una vez cada 10 segundos. Una sola réplica sigue hasta 100.000 dispositivos que consumen su parte a la vez. Más allá de eso, un dispositivo adicional se mide solo contra el límite de su inquilino, y cada uno de esos mensajes se cuenta en `total_device_share_untracked`.
+
 ## Observar la gobernanza {#seeing-it-work}
 
 El volumen descartado se expone como una métrica operativa. Un operador ve a un inquilino que ha alcanzado un techo, o una regla que ha empezado a emitir en exceso, antes de que se convierta en un ticket de soporte. La gobernanza está pensada para mostrarse como presión observable, no como pérdida silenciosa.

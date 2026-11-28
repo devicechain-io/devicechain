@@ -51,6 +51,10 @@ type rawMessage struct {
 	// The reading stage is charged at the same time, so both stages route one message to
 	// the same limiter. Zero on HTTP and external MQTT, which have no backlog.
 	meterAt time.Time
+	// shares is the per-device allowance the source meters this message's device against
+	// (DeviceShares); the reading stage charges the device's share before its tenant's ceiling.
+	// nil on every source but the capture one.
+	shares *DeviceShares
 	// metering is the lag-credited gate's decision for this message (route, stamp, the time of the
 	// message stage), carried so the reading stage follows it; the zero value when the message was not
 	// metered there (legacy mode, HTTP, external MQTT under legacy).
@@ -266,6 +270,9 @@ func (wrk *DecodeWorker) Process() {
 // message stage metered it there (the decision rides in raw.metering, so both stages follow one route),
 // the Readings gate otherwise.
 func (wrk *DecodeWorker) chargeReadings(raw rawMessage, readings int) bool {
+	if !raw.chargeDeviceReadings(readings) {
+		return false
+	}
 	if raw.metering.active() {
 		return raw.metering.readings(wrk.SourceId, raw.tenant, readings)
 	}
@@ -299,4 +306,13 @@ func checkDeviceMatchesTransport(raw rawMessage, event *model.UnresolvedEvent) e
 			event.Device, raw.device)
 	}
 	return nil
+}
+
+// chargeDeviceReadings charges a decoded message's readings to its device's share (DeviceShares),
+// on the broker's append time as the message stage charged it. A redelivery paid on delivery 1.
+func (raw rawMessage) chargeDeviceReadings(readings int) bool {
+	if raw.redelivery {
+		return true
+	}
+	return raw.shares.allowReadings(raw.tenant, raw.device, raw.receivedAt, readings)
 }
