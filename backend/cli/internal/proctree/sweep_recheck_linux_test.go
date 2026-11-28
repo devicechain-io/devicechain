@@ -30,26 +30,48 @@ func pinnedProc(t *testing.T, pid int, reads ...string) (root string, answered f
 	}
 	n := make(chan int, len(reads)+1)
 	done := make(chan struct{})
+	stop := make(chan struct{})
+	// wait polls until cond holds, or reports false once cleanup has begun.
+	wait := func(cond func() bool) bool {
+		for !cond() {
+			select {
+			case <-stop:
+				return false
+			case <-time.After(time.Millisecond):
+			}
+		}
+		return true
+	}
 	go func() {
 		defer close(done)
 		for i, r := range reads {
 			// One write per read: the next is not offered until the reader of the last
 			// has closed it, or that reader would read both. A reader still waiting in
 			// open holds no descriptor yet, so this never waits on the next reader.
-			for heldOpen(fifo) {
-				time.Sleep(time.Millisecond)
+			if !wait(func() bool { return heldOpen(fifo) == 0 }) {
+				return
 			}
 			f, err := os.OpenFile(fifo, os.O_WRONLY, 0)
 			if err != nil {
 				return
 			}
 			_, _ = f.WriteString(r)
+			// The writer's open returns once a reader is inside its own open, before
+			// that reader's descriptor exists. Closing now could let the check above
+			// see the path unheld and append the next answer to this reader's pipe.
+			// The reader reads to EOF, so it holds its descriptor until this close.
+			held := wait(func() bool { return heldOpen(fifo) >= 2 })
 			_ = f.Close()
+			if !held {
+				return
+			}
 			n <- i + 1
 		}
 	}()
 	t.Cleanup(func() {
-		// Release a writer still waiting for a read the sweep never made.
+		close(stop)
+		// Release a writer still waiting for a read the sweep never made, and a reader
+		// still waiting for a writer (a sweep a timed-out test left behind).
 		for {
 			select {
 			case <-done:
@@ -57,6 +79,9 @@ func pinnedProc(t *testing.T, pid int, reads ...string) (root string, answered f
 			default:
 			}
 			if f, err := os.OpenFile(fifo, os.O_RDONLY|syscall.O_NONBLOCK, 0); err == nil {
+				_ = f.Close()
+			}
+			if f, err := os.OpenFile(fifo, os.O_WRONLY|syscall.O_NONBLOCK, 0); err == nil {
 				_ = f.Close()
 			}
 			select {
@@ -82,18 +107,34 @@ func pinnedProc(t *testing.T, pid int, reads ...string) (root string, answered f
 	}
 }
 
-// heldOpen reports whether this process holds a descriptor open on path.
-func heldOpen(path string) bool {
+// heldOpen counts the descriptors this process holds open on path.
+func heldOpen(path string) int {
 	fds, err := os.ReadDir("/proc/self/fd")
 	if err != nil {
-		return false
+		return 0
 	}
+	held := 0
 	for _, fd := range fds {
 		if target, err := os.Readlink("/proc/self/fd/" + fd.Name()); err == nil && target == path {
-			return true
+			held++
 		}
 	}
-	return false
+	return held
+}
+
+// sweepWithin runs the sweep, failing the test rather than hanging the package when a
+// read of the FIFO environ never completes.
+func sweepWithin(t *testing.T, ctx context.Context, m string) bool {
+	t.Helper()
+	ok := make(chan bool, 1)
+	go func() { ok <- sweep(ctx, m) }()
+	select {
+	case v := <-ok:
+		return v
+	case <-time.After(20 * time.Second):
+		t.Fatal("the sweep did not return: a read of the environment never completed")
+		return false
+	}
 }
 
 // startSleeper is a real process of this user, ended at cleanup, and a channel closed when
@@ -125,7 +166,7 @@ func TestASweepNeverSignalsAPidWhoseMarkWentAway(t *testing.T) {
 	withProcRoot(t, root)
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	if !sweep(ctx, testMark) {
+	if !sweepWithin(t, ctx, testMark) {
 		t.Fatal("the sweep reads incomplete")
 	}
 	select {
@@ -146,7 +187,7 @@ func TestASweepSignalsAPidStillMarkedWhenPinned(t *testing.T) {
 	withProcRoot(t, root)
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	if !sweep(ctx, testMark) {
+	if !sweepWithin(t, ctx, testMark) {
 		t.Fatal("the sweep reads incomplete")
 	}
 	select {
