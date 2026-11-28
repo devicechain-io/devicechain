@@ -284,7 +284,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// travels in a header of its own, never as the Content-Type.
 	hdr.Set("Content-Type", downloadContentType)
 	hdr.Set("Content-Disposition", `attachment; filename="`+attachmentName(artifactToken, target.Artifact.Version)+`"`)
-	hdr.Set(MediaTypeHeader, target.Artifact.MediaType)
+	hdr.Set(MediaTypeHeader, servedMediaType(target.Artifact.MediaType))
 	hdr.Set("Content-Length", strconv.FormatInt(length, 10))
 	status := http.StatusOK
 	if partial {
@@ -337,7 +337,10 @@ func setInertHeaders(hdr http.Header) {
 // held to the token grammar) and its version. The version is tenant text, so every byte outside
 // [A-Za-z0-9._-] becomes '_': the result can carry no quote, separator, path or control character,
 // and is plain ASCII. A name that would start with a dot is prefixed, so it is never hidden or
-// relative.
+// relative; trailing dots are dropped, since Windows strips them on save and a name made only of
+// them would otherwise collapse; and a name whose stem is a reserved Windows device name (CON,
+// NUL, COM1 and the rest, with or without an extension) has its stem suffixed with '_', so it
+// saves as a file rather than naming a device.
 func attachmentName(token, version string) string {
 	var b strings.Builder
 	write := func(s string) {
@@ -361,11 +364,45 @@ func attachmentName(token, version string) string {
 	name := b.String()
 	if name == "" || name[0] == '.' {
 		name = "artifact" + name
-		if len(name) > maxAttachmentName {
-			name = name[:maxAttachmentName]
+	}
+	if stem, rest, dotted := strings.Cut(name, "."); reservedDeviceName(stem) {
+		name = stem + "_"
+		if dotted {
+			name += "." + rest
 		}
 	}
-	return name
+	if len(name) > maxAttachmentName {
+		name = name[:maxAttachmentName]
+	}
+	// The name starts with a byte other than '.', so trimming can never empty it.
+	return strings.TrimRight(name, ". ")
+}
+
+// reservedDeviceName reports whether stem names a Windows device, case-insensitively. COM0 and
+// LPT0 are included: current Windows releases reserve them too.
+func reservedDeviceName(stem string) bool {
+	switch strings.ToUpper(stem) {
+	case "CON", "PRN", "AUX", "NUL":
+		return true
+	}
+	if len(stem) == 4 && stem[3] >= '0' && stem[3] <= '9' {
+		switch strings.ToUpper(stem[:3]) {
+		case "COM", "LPT":
+			return true
+		}
+	}
+	return false
+}
+
+// servedMediaType is the value of the media-type header for a stored declared type. Declaration
+// admits only printable ASCII, but an artifact declared before that rule may hold any other text;
+// such a type is answered as application/octet-stream rather than refusing the download or
+// putting bytes outside the header grammar on the wire.
+func servedMediaType(mt string) string {
+	if mt == "" || !model.IsPrintableASCII(mt) {
+		return downloadContentType
+	}
+	return mt
 }
 
 // stream copies exactly length bytes from body to w, re-arming the write deadline on every chunk. It

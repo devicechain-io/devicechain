@@ -254,6 +254,16 @@ func boundedText(field, s string, max int) (string, error) {
 	return s, nil
 }
 
+// IsPrintableASCII reports whether every byte of s is printable ASCII (0x20 to 0x7E).
+func IsPrintableASCII(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] < 0x20 || s[i] > 0x7e {
+			return false
+		}
+	}
+	return true
+}
+
 // NormalizeDigest validates a declared digest and returns it in its stored form.
 func NormalizeDigest(d string) (string, error) {
 	d = strings.ToLower(strings.TrimSpace(d))
@@ -303,6 +313,11 @@ func (api *Api) CreateArtifact(ctx context.Context, req *ArtifactCreateRequest) 
 	if req.MediaType != nil {
 		if mediaType, err = boundedText("mediaType", *req.MediaType, maxMediaTypeLen); err != nil {
 			return nil, err
+		}
+		// It is served back verbatim in a response header, where anything beyond printable
+		// ASCII is outside the grammar.
+		if !IsPrintableASCII(mediaType) {
+			return nil, refuse(CodeInvalidArtifact, "mediaType must be printable ASCII")
 		}
 	}
 	if err := api.checkSize(req.SizeBytes); err != nil {

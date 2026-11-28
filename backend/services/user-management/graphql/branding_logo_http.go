@@ -32,6 +32,10 @@ const ContextBlobKey = gqlcore.ContextKey("blob")
 // cache-busting ?v=) for an object-store-backed logo.
 const brandingLogoPath = "/branding/logo"
 
+// logoContentSecurityPolicy forbids a browser from running or loading anything from a served
+// logo, should it ever render one as a document.
+const logoContentSecurityPolicy = "sandbox; default-src 'none'"
+
 // BrandingLogoHandler serves the tenant branding-logo object-store endpoints. It
 // authenticates every request with a tenant ACCESS token (never a service token):
 // upload additionally requires branding:write; read requires only a valid session
@@ -218,6 +222,11 @@ func (h *BrandingLogoHandler) serveRead(w http.ResponseWriter, r *http.Request) 
 	// privately (it carries a tenant's logo, shown only to that tenant's users).
 	w.Header().Set("Cache-Control", "private, max-age=60")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
+	// The bytes are tenant-uploaded and served on the console's origin. The console fetches
+	// them and shows them as an image, which neither header affects; a browser navigated to
+	// this URL directly is told to save it, and to run nothing should it show it anyway.
+	w.Header().Set("Content-Security-Policy", logoContentSecurityPolicy)
+	w.Header().Set("Content-Disposition", `attachment; filename="logo"`)
 	if _, err := io.Copy(w, rc); err != nil {
 		log.Warn().Err(err).Msg("streaming logo blob failed")
 	}

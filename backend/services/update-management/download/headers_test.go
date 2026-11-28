@@ -135,15 +135,100 @@ func TestAttachmentNameIsSafeASCII(t *testing.T) {
 		{"", ".hidden", "artifact.hidden"},
 		{"", "", "artifact"},
 		{strings.Repeat("a", 200), "1", strings.Repeat("a", maxAttachmentName)},
+		// Trailing dots are dropped (a space cannot survive the byte mapping at all).
+		{"fw-1", "1.2.", "fw-1-1.2"},
+		{"fw-1", "1 ", "fw-1-1_"},
+		{"", "...", "artifact"},
+		{strings.Repeat("a", 125), "..x", strings.Repeat("a", 125) + "-"},
+		// A reserved Windows device stem is suffixed, with or without an extension, in any case.
+		{"con", "", "con_"},
+		{"", "NUL", "NUL_"},
+		{"", "Aux.tar.gz", "Aux_.tar.gz"},
+		{"", "prn.", "prn_"},
+		{"", "COM1.txt", "COM1_.txt"},
+		{"", "lpt9", "lpt9_"},
+		{"", "COM0", "COM0_"},
+		// Not reserved: a longer stem, or a reserved word that is not the stem.
+		{"", "COM10", "COM10"},
+		{"", "CONSOLE.bin", "CONSOLE.bin"},
+		{"fw", "con", "fw-con"},
+		{"", "a.con", "a.con"},
 	}
 	for _, c := range cases {
 		got := attachmentName(c.token, c.version)
 		require.Equal(t, c.want, got, "token %q version %q", c.token, c.version)
 		require.LessOrEqual(t, len(got), maxAttachmentName)
+		require.NotEmpty(t, got)
+		require.False(t, strings.HasSuffix(got, ".") || strings.HasSuffix(got, " "), "trailing dot or space in %q", got)
+		stem, _, _ := strings.Cut(got, ".")
+		require.False(t, reservedDeviceName(stem), "reserved stem in %q", got)
 		for i := 0; i < len(got); i++ {
 			ch := got[i]
 			ok := ch >= 'a' && ch <= 'z' || ch >= 'A' && ch <= 'Z' || ch >= '0' && ch <= '9' || ch == '-' || ch == '_' || ch == '.'
 			require.True(t, ok, "byte %q in %q", ch, got)
 		}
 	}
+}
+
+func TestReservedDeviceName(t *testing.T) {
+	for _, n := range []string{"CON", "con", "Prn", "aux", "NUL", "COM1", "com9", "LPT1", "lpt9", "COM0", "LPT0"} {
+		require.True(t, reservedDeviceName(n), n)
+	}
+	for _, n := range []string{"", "CO", "CONN", "COM", "COM10", "LPTX", "COMA", "NUL_", "XCON"} {
+		require.False(t, reservedDeviceName(n), n)
+	}
+}
+
+// Every refusal answers under the same inert policy, whatever the status: a busy or unconfigured
+// store (503), a retired artifact (410) and an internal failure (500) included.
+func TestEveryRefusalStatusIsInert(t *testing.T) {
+	e := newEnv(t, 4)
+	e.artifact(t, "acme", "fw-1", content(100))
+	e.artifact(t, "acme", "fw-2", content(100))
+	_, minted1 := e.grant(t, "acme", "dev-1", "fw-1")
+	_, minted2 := e.grant(t, "acme", "dev-2", "fw-2")
+
+	// 500: an available artifact whose object reference cannot be parsed.
+	require.NoError(t, e.db.WithContext(ctxOf("acme")).Model(&model.Artifact{}).
+		Where("token = ?", "fw-1").Update("blob_ref", "not a ref").Error)
+	resp, _ := get(t, e.rebase(t, minted1))
+	require.Equal(t, http.StatusInternalServerError, resp.StatusCode)
+	requireInert(t, resp)
+
+	// 503: no object store configured.
+	blobs := e.api.Blobs
+	e.api.Blobs = nil
+	resp, _ = get(t, e.rebase(t, minted2))
+	require.Equal(t, http.StatusServiceUnavailable, resp.StatusCode)
+	requireInert(t, resp)
+	e.api.Blobs = blobs
+
+	// 410: retired.
+	_, err := e.api.RetireArtifact(ctxOf("acme"), "fw-2")
+	require.NoError(t, err)
+	resp, _ = get(t, e.rebase(t, minted2))
+	require.Equal(t, http.StatusGone, resp.StatusCode)
+	requireInert(t, resp)
+}
+
+// An artifact stored before declaration was held to printable ASCII may carry a media type the
+// header grammar does not admit. It still downloads, and the header names the opaque type instead.
+func TestAStoredNonASCIIMediaTypeIsServedAsOctetStream(t *testing.T) {
+	e := newEnv(t, 4)
+	data := content(100)
+	e.artifact(t, "acme", "fw-1", data)
+	_, minted := e.grant(t, "acme", "dev-1", "fw-1")
+	for _, bad := range []string{"text/\u0085plain", "application/x-\u00e9"} {
+		require.NoError(t, e.db.WithContext(ctxOf("acme")).Model(&model.Artifact{}).
+			Where("token = ?", "fw-1").Update("media_type", bad).Error)
+		resp, body := get(t, e.rebase(t, minted))
+		require.Equal(t, http.StatusOK, resp.StatusCode)
+		require.Equal(t, data, body)
+		require.Equal(t, "application/octet-stream", resp.Header.Get(MediaTypeHeader))
+	}
+	require.NoError(t, e.db.WithContext(ctxOf("acme")).Model(&model.Artifact{}).
+		Where("token = ?", "fw-1").Update("media_type", "application/zip").Error)
+	resp, _ := get(t, e.rebase(t, minted))
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	require.Equal(t, "application/zip", resp.Header.Get(MediaTypeHeader))
 }
