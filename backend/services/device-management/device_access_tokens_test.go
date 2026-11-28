@@ -37,12 +37,12 @@ type legacyTokenFixture struct {
 // legacyTokens are the credentials the fixture holds, by credential token: the tenant and
 // the access token as an old pod stored it.
 var legacyTokens = map[string]struct{ tenant, token string }{
-	"a-1":   {"acme", "tok-a1"},
+	"a-1":   {"acme", "tok-a1-0123456789abcdefghij"},
 	"a-2":   {"acme", " tok a2 "},
-	"a-del": {"acme", "tok-deleted"},
-	"b-1":   {"beta", "tok-b1"},
+	"a-del": {"acme", "tok-deleted-0123456789abcdefghij"},
+	"b-1":   {"beta", "tok-b1-0123456789abcdefghij"},
 	// The same token string in two tenants: two rows, two digests, one tenant each.
-	"b-same": {"beta", "tok-a1"},
+	"b-same": {"beta", "tok-a1-0123456789abcdefghij"},
 	// The old column bounded a token in CHARACTERS (256), not bytes, so a stored token can be
 	// longer in bytes than a new one may be set to. It must still convert and authenticate:
 	// a conversion that refused it would stop the service from starting.
@@ -67,7 +67,7 @@ func newLegacyTokenFixture(t *testing.T) legacyTokenFixture {
 	for credToken, c := range legacyTokens {
 		_, err := api.CreateDeviceCredential(f.ctxOf(c.tenant), &model.DeviceCredentialCreateRequest{
 			Token: credToken, DeviceToken: "dev", CredentialType: string(model.CredentialAccessToken),
-			CredentialId: "placeholder-" + credToken, Enabled: true,
+			CredentialId: "placeholder-access-token-" + credToken, Enabled: true,
 		})
 		require.NoError(t, err)
 		require.NoError(t, db.Exec(`UPDATE device_credentials SET credential_id = ? WHERE token = ?`, c.token, credToken).Error)
@@ -155,7 +155,7 @@ func TestTheStartupStepDigestsEveryPlaintextAccessTokenInPlace(t *testing.T) {
 		_, err = f.api.AuthenticateDevice(ctx, accessToken(c.token+"x"), time.Now())
 		require.ErrorIs(t, err, model.ErrCredentialNotResolved, "%s: a wrong token authenticates", credToken)
 	}
-	_, err := f.api.AuthenticateDevice(f.acme, accessToken("tok-deleted"), time.Now())
+	_, err := f.api.AuthenticateDevice(f.acme, accessToken("tok-deleted-0123456789abcdefghij"), time.Now())
 	require.ErrorIs(t, err, model.ErrCredentialNotResolved, "a deleted credential authenticates")
 
 	// Idempotent: the second run finds nothing to do and changes nothing.
@@ -173,7 +173,7 @@ func TestTheStartupStepDoesNotOverwriteAnAccessTokenAnotherReplicaConverted(t *t
 	key := dmtest.DeviceSecretKey()
 	raced := ""
 	digest := func(tenant, token string) (string, error) {
-		if token == "tok-a1" && tenant == "acme" && raced == "" {
+		if token == "tok-a1-0123456789abcdefghij" && tenant == "acme" && raced == "" {
 			d, err := key.AccessTokenDigest(tenant, token)
 			require.NoError(t, err)
 			raced = d
@@ -200,12 +200,12 @@ func TestTheStartupStepCountsAccessTokenDigestsMadeUnderAnotherKey(t *testing.T)
 
 	other, err := credential.DeriveDeviceSecretKey([]byte("a-different-instance-root-key-32"))
 	require.NoError(t, err)
-	foreign, err := other.AccessTokenDigest("beta", "tok-b1")
+	foreign, err := other.AccessTokenDigest("beta", "tok-b1-0123456789abcdefghij")
 	require.NoError(t, err)
 	require.NoError(t, f.db.Exec(`UPDATE device_credentials SET credential_id = ? WHERE token = ?`, foreign, "b-1").Error)
 	n, err = schema.CountForeignAccessTokenDigests(context.Background(), f.db, key.AccessTokenDigestPrefix())
 	require.NoError(t, err)
 	require.Equal(t, int64(1), n)
-	_, err = f.api.AuthenticateDeviceConnect(f.beta, accessToken("tok-b1"), time.Now())
+	_, err = f.api.AuthenticateDeviceConnect(f.beta, accessToken("tok-b1-0123456789abcdefghij"), time.Now())
 	require.ErrorIs(t, err, model.ErrCredentialNotResolved, "a token digested under another key authenticates")
 }

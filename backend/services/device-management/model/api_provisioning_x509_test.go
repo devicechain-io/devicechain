@@ -140,7 +140,7 @@ func TestADeviceEarmarkedForACertificateProfileHasTheDerivedToken(t *testing.T) 
 	assert.Equal(t, DeriveX509DeviceToken("SN-0002"), d.Token)
 
 	before := f.counts().devices
-	_, err = create("my-own-token", strp("SN-0003"), "pp-x")
+	_, err = create("my-own-token-0123456789abcdefghij", strp("SN-0003"), "pp-x")
 	require.ErrorIs(t, err, ErrInvalidEarmark, "a token other than the derived one")
 	assert.Contains(t, err.Error(), DeriveX509DeviceToken("SN-0003"), "the refusal says what the token must be")
 	_, err = create("", nil, "pp-x")
@@ -150,9 +150,9 @@ func TestADeviceEarmarkedForACertificateProfileHasTheDerivedToken(t *testing.T) 
 	assert.Equal(t, before, f.counts().devices, "a refused create stored a device")
 
 	// The control: a secret profile imposes nothing on the token.
-	d, err = create("my-own-token", strp("SN-0003"), "pp-s")
+	d, err = create("my-own-token-0123456789abcdefghij", strp("SN-0003"), "pp-s")
 	require.NoError(t, err)
-	assert.Equal(t, "my-own-token", d.Token)
+	assert.Equal(t, "my-own-token-0123456789abcdefghij", d.Token)
 }
 
 func TestBulkCreateAppliesTheCertificateEarmarkRule(t *testing.T) {

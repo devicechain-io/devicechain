@@ -267,7 +267,7 @@ func TestReviewWholeEventValidation(t *testing.T) {
 			semantic := "urn:humidity"
 			m.SemanticProperty, m.SemanticPointClass = &semantic, &semantic
 		}, false},
-		{"identity", "MODIFIED", func(s *ProfileSnapshot) { s.Metrics[2].Token = "new-token" }, true},
+		{"identity", "MODIFIED", func(s *ProfileSnapshot) { s.Metrics[2].Token = "new-token-0123456789abcdefghij" }, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			base, draft := reviewSnapshot(), reviewSnapshot()

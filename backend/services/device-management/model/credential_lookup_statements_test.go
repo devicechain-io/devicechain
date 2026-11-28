@@ -66,7 +66,7 @@ func (c *stmtCounter) taken() []string {
 }
 
 // credFixture is one device "dev" in tenant acme with an MQTT_BASIC credential "cred-1"
-// storing "s3cret-0123456789" and an ACCESS_TOKEN credential "tok-1", behind the cached decorator the
+// storing "s3cret-0123456789" and an ACCESS_TOKEN credential "tok-1-0123456789abcdefghij", behind the cached decorator the
 // resolver actually holds.
 type credFixture struct {
 	api   *Api
@@ -96,7 +96,7 @@ func seedCredentialFixture(t *testing.T, api *Api, stmts *stmtCounter) credFixtu
 	}
 	if _, err := api.CreateDeviceCredential(ctx, &DeviceCredentialCreateRequest{
 		Token: "c-2", DeviceToken: "dev", CredentialType: string(CredentialAccessToken),
-		CredentialId: "tok-1", Enabled: true,
+		CredentialId: "tok-1-0123456789abcdefghij", Enabled: true,
 	}); err != nil {
 		t.Fatalf("seed access-token credential: %v", err)
 	}
@@ -136,7 +136,7 @@ func TestAuthenticatingACredentialIsOneStatement(t *testing.T) {
 	now := time.Now()
 	for i := 1; i <= 2; i++ {
 		f.stmts.reset()
-		d, err := f.capi.AuthenticateDevice(f.ctx, accessToken("tok-1"), now)
+		d, err := f.capi.AuthenticateDevice(f.ctx, accessToken("tok-1-0123456789abcdefghij"), now)
 		if err != nil || d == nil || d.Token != "dev" {
 			t.Fatalf("call %d: got (%v, %v), want device dev", i, d, err)
 		}
