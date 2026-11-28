@@ -1212,7 +1212,8 @@ func buildEventSources(peers *svcclient.Peers) error {
 				StoreSource.UsePlacementUnavailableCounter(PlacementUnavailableCounter)
 				wirePlacementHold(StoreSource)
 				StoreSource.UseMessageStore()
-				// The SAME shares: a device publishing on either path spends one allowance.
+				// The SAME shares: a device's current traffic on either path spends one allowance, and
+				// each path's backlog is metered on that path's own timeline (see DeviceShare).
 				StoreSource.UseDeviceShares(shares)
 				if LagCredit != nil {
 					StoreSource.UseLagCredit(LagCredit, processor.StreamStore)

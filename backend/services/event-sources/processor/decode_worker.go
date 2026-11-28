@@ -55,6 +55,9 @@ type rawMessage struct {
 	// (DeviceShares); the reading stage charges the device's share before its tenant's ceiling.
 	// nil on every source but the capture one.
 	shares *DeviceShares
+	// stream is the reader stream the message was read from (StreamCapture or StreamStore), whose
+	// backlog buckets the device's share charges an old message to.
+	stream int
 	// metering is the lag-credited gate's decision for this message (route, stamp, the time of the
 	// message stage), carried so the reading stage follows it; the zero value when the message was not
 	// metered there (legacy mode, HTTP, external MQTT under legacy).
@@ -314,5 +317,5 @@ func (raw rawMessage) chargeDeviceReadings(readings int) bool {
 	if raw.redelivery {
 		return true
 	}
-	return raw.shares.allowReadings(raw.tenant, raw.device, raw.receivedAt, readings)
+	return raw.shares.allowReadings(raw.tenant, raw.device, raw.stream, raw.receivedAt, readings)
 }

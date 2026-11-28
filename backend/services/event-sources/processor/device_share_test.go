@@ -37,7 +37,7 @@ func TestOneHotDeviceIsShedAgainstItselfNotItsSiblings(t *testing.T) {
 			share = NewDeviceShare(0.5, 1, ceiling, WithDeviceShareClock(clk.now))
 		}
 		admit := func(device string) bool {
-			return share.AllowN("acme", device, clk.t, 1) && tenant.AllowNAt("acme", time.Time{}, 1)
+			return share.AllowN("acme", device, StreamCapture, clk.t, 1) && tenant.AllowNAt("acme", time.Time{}, 1)
 		}
 		for i := 0; i < 50; i++ {
 			if admit("hot") {
@@ -71,12 +71,12 @@ func TestABacklogWithinTheShareIsAdmittedInFull(t *testing.T) {
 	start := clk.t.Add(-time.Hour)
 	for i := 0; i < 300; i++ {
 		sent := start.Add(time.Duration(i) * 200 * time.Millisecond)
-		require.Truef(t, share.AllowN("acme", "d1", sent, 1), "message %d sent within the share was shed on the drain", i)
+		require.Truef(t, share.AllowN("acme", "d1", StreamCapture, sent, 1), "message %d sent within the share was shed on the drain", i)
 	}
 	// And a device that sent ABOVE its share is shed by the amount it exceeded, on the same timeline.
 	shed := 0
 	for i := 0; i < 300; i++ {
-		if !share.AllowN("acme", "d2", start.Add(time.Duration(i)*100*time.Millisecond), 1) {
+		if !share.AllowN("acme", "d2", StreamCapture, start.Add(time.Duration(i)*100*time.Millisecond), 1) {
 			shed++
 		}
 	}
@@ -90,13 +90,13 @@ func TestAnOlderAppendTimeMintsNothing(t *testing.T) {
 	share := NewDeviceShare(0.5, 1, core.StaticCeiling(10, 10), WithDeviceShareClock(clk.now))
 	at := clk.t.Add(-time.Minute)
 	for i := 0; i < 5; i++ {
-		require.True(t, share.AllowN("acme", "d", at, 1))
+		require.True(t, share.AllowN("acme", "d", StreamCapture, at, 1))
 	}
 	// Ten seconds EARLIER: were the clock to rewind and re-accrue, this would refill.
-	assert.False(t, share.AllowN("acme", "d", at.Add(-10*time.Second), 1))
-	assert.False(t, share.AllowN("acme", "d", at.Add(-time.Hour), 1))
+	assert.False(t, share.AllowN("acme", "d", StreamCapture, at.Add(-10*time.Second), 1))
+	assert.False(t, share.AllowN("acme", "d", StreamCapture, at.Add(-time.Hour), 1))
 	// Back at the latest time: a bucket whose clock had rewound would re-accrue the hour and admit.
-	assert.False(t, share.AllowN("acme", "d", at, 1), "an older append time rewound the bucket's clock and minted tokens")
+	assert.False(t, share.AllowN("acme", "d", StreamCapture, at, 1), "an older append time rewound the bucket's clock and minted tokens")
 }
 
 // The table holds only devices whose bucket is short of full: the sweep drops a refilled bucket,
@@ -107,20 +107,20 @@ func TestTheDeviceTableIsBounded(t *testing.T) {
 	untracked := 0
 	share := NewDeviceShare(0.5, 1, core.StaticCeiling(10, 10), WithDeviceShareClock(clk.now),
 		WithDeviceShareBuckets(2), WithDeviceShareUntracked(func() { untracked++ }))
-	require.True(t, share.AllowN("acme", "a", time.Time{}, 1))
-	require.True(t, share.AllowN("acme", "b", time.Time{}, 1))
+	require.True(t, share.AllowN("acme", "a", StreamCapture, time.Time{}, 1))
+	require.True(t, share.AllowN("acme", "b", StreamCapture, time.Time{}, 1))
 	assert.Equal(t, 2, share.Tracked())
 
 	// The table is full: a third device is admitted, untracked, every time.
 	for i := 0; i < 20; i++ {
-		require.True(t, share.AllowN("acme", "c", time.Time{}, 1))
+		require.True(t, share.AllowN("acme", "c", StreamCapture, time.Time{}, 1))
 	}
 	assert.Equal(t, 20, untracked)
 	assert.Equal(t, 2, share.Tracked())
 
 	// Past the refill time and the sweep interval, both buckets are full again and dropped.
 	clk.t = clk.t.Add(deviceShareSweepInterval + time.Second)
-	require.True(t, share.AllowN("acme", "c", time.Time{}, 1))
+	require.True(t, share.AllowN("acme", "c", StreamCapture, time.Time{}, 1))
 	assert.Equal(t, 1, share.Tracked(), "refilled buckets must be swept, leaving only the device just charged")
 	assert.Equal(t, 20, untracked)
 }
@@ -130,14 +130,14 @@ func TestASweepKeepsABucketStillRefilling(t *testing.T) {
 	clk := newShareClock()
 	share := NewDeviceShare(0.5, 1, core.StaticCeiling(1, 10), WithDeviceShareClock(clk.now))
 	for i := 0; i < 5; i++ {
-		require.True(t, share.AllowN("acme", "d", time.Time{}, 1))
+		require.True(t, share.AllowN("acme", "d", StreamCapture, time.Time{}, 1))
 	}
 	// Five tokens short at half a token a second: ten seconds to refill. Sweep after two.
 	clk.t = clk.t.Add(2 * time.Second)
-	require.True(t, share.AllowN("acme", "other", time.Time{}, 1))
+	require.True(t, share.AllowN("acme", "other", StreamCapture, time.Time{}, 1))
 	assert.Equal(t, 2, share.Tracked())
-	assert.True(t, share.AllowN("acme", "d", time.Time{}, 1))
-	assert.False(t, share.AllowN("acme", "d", time.Time{}, 1), "the bucket kept its deficit across the sweep")
+	assert.True(t, share.AllowN("acme", "d", StreamCapture, time.Time{}, 1))
+	assert.False(t, share.AllowN("acme", "d", StreamCapture, time.Time{}, 1), "the bucket kept its deficit across the sweep")
 }
 
 // The reading share's burst is floored at the most readings one event may carry, so a device's
@@ -145,8 +145,8 @@ func TestASweepKeepsABucketStillRefilling(t *testing.T) {
 func TestAFullEventAlwaysFitsAnIdleReadingShare(t *testing.T) {
 	clk := newShareClock()
 	share := NewReadingDeviceShare(0.1, core.StaticCeiling(100, eventlimit.MaxReadingsPerEvent), WithDeviceShareClock(clk.now))
-	assert.True(t, share.AllowN("acme", "d", time.Time{}, eventlimit.MaxReadingsPerEvent))
-	assert.False(t, share.AllowN("acme", "d", time.Time{}, 1))
+	assert.True(t, share.AllowN("acme", "d", StreamCapture, time.Time{}, eventlimit.MaxReadingsPerEvent))
+	assert.False(t, share.AllowN("acme", "d", StreamCapture, time.Time{}, 1))
 }
 
 // Each shed is reported with its tenant and device; an admitted charge reports nothing. A charge
@@ -156,15 +156,15 @@ func TestAShedChargeIsReportedAndADeviceLessOneIsNotMetered(t *testing.T) {
 	var shed []string
 	share := NewDeviceShare(0.5, 1, core.StaticCeiling(2, 2), WithDeviceShareClock(clk.now),
 		WithDeviceShareShed(func(tenant, device string) { shed = append(shed, tenant+"/"+device) }))
-	assert.True(t, share.AllowN("acme", "d", time.Time{}, 1))
-	assert.False(t, share.AllowN("acme", "d", time.Time{}, 1))
+	assert.True(t, share.AllowN("acme", "d", StreamCapture, time.Time{}, 1))
+	assert.False(t, share.AllowN("acme", "d", StreamCapture, time.Time{}, 1))
 	assert.Equal(t, []string{"acme/d"}, shed)
 	for i := 0; i < 10; i++ {
-		assert.True(t, share.AllowN("acme", "", time.Time{}, 1))
+		assert.True(t, share.AllowN("acme", "", StreamCapture, time.Time{}, 1))
 	}
 	assert.Equal(t, 1, share.Tracked())
 	var none *DeviceShare
-	assert.True(t, none.AllowN("acme", "d", time.Time{}, 1))
+	assert.True(t, none.AllowN("acme", "d", StreamCapture, time.Time{}, 1))
 }
 
 // A fraction outside (0, 1) is a construction error: 1 means no share, which is expressed by
@@ -228,4 +228,138 @@ func TestTheCaptureSourceShedsADeviceOverItsReadingShare(t *testing.T) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	assert.Len(t, h.readingCalls, 1, "a reading charge shed at the device's share never reaches the tenant's reading gate")
+}
+
+// ---- independently drained streams ----
+
+// The capture stream and the message store drain independently, so a device's messages reach the
+// share in append order on each stream but not across them. A backlog the message store drains
+// (sent within the share an hour ago) interleaved with the device's fresh traffic on the capture
+// stream must be admitted in full: a fresh message must not move the mark the store's backlog is
+// charged at. With one mark for both streams, every store message after the first fresh one was
+// charged at now with nothing accrued for its real spacing, and the backlog was shed once the burst
+// was spent.
+func TestFreshCaptureTrafficDoesNotShedACompliantStoreBacklog(t *testing.T) {
+	clk := newShareClock()
+	share := NewDeviceShare(0.5, 1, core.StaticCeiling(10, 10), WithDeviceShareClock(clk.now))
+	start := clk.t.Add(-time.Hour)
+	fresh := 0
+	for i := 0; i < 300; i++ {
+		// Five a second (exactly the share) on the store's timeline.
+		sent := start.Add(time.Duration(i) * 200 * time.Millisecond)
+		require.Truef(t, share.AllowN("acme", "d", StreamStore, sent, 1),
+			"store backlog message %d, sent within the share, was shed after fresh capture traffic", i)
+		if i%60 == 0 {
+			// The device's current traffic on the capture stream, well within its share.
+			require.True(t, share.AllowN("acme", "d", StreamCapture, clk.t, 1), "fresh message %d", fresh)
+			fresh++
+		}
+	}
+	assert.Equal(t, 5, fresh)
+}
+
+// Two backlogs draining at once, one per stream, are each metered on their own timeline: the
+// capture stream's (half an hour old) does not move the mark the store's (an hour old) is charged at.
+func TestTwoBacklogsDrainingAtOnceAreEachAdmittedInFull(t *testing.T) {
+	clk := newShareClock()
+	share := NewDeviceShare(0.5, 1, core.StaticCeiling(10, 10), WithDeviceShareClock(clk.now))
+	storeStart, captureStart := clk.t.Add(-time.Hour), clk.t.Add(-30*time.Minute)
+	for i := 0; i < 300; i++ {
+		step := time.Duration(i) * 200 * time.Millisecond
+		require.Truef(t, share.AllowN("acme", "d", StreamCapture, captureStart.Add(step), 1), "capture backlog message %d", i)
+		require.Truef(t, share.AllowN("acme", "d", StreamStore, storeStart.Add(step), 1), "store backlog message %d", i)
+	}
+}
+
+// The counterweight: separating the streams must not double a device's CURRENT allowance. Fresh
+// traffic is charged on one live bucket whichever stream it is read from, so a device spreading
+// its traffic over both is still held to one share.
+func TestFreshTrafficOnBothStreamsIsHeldToOneShare(t *testing.T) {
+	clk := newShareClock()
+	share := NewDeviceShare(0.5, 1, core.StaticCeiling(10, 10), WithDeviceShareClock(clk.now))
+	admitted := 0
+	for i := 0; i < 20; i++ {
+		stream := StreamCapture
+		if i%2 == 1 {
+			stream = StreamStore
+		}
+		if share.AllowN("acme", "d", stream, clk.t, 1) {
+			admitted++
+		}
+	}
+	assert.Equal(t, 5, admitted, "fresh traffic on two streams must share one burst of five")
+}
+
+// A backlog bucket refills on its stream's append time, so the sweep judges "refilled" on that
+// timeline, not on the wall clock. A drain that pauses while the stream's append time stands still
+// must not drop an exhausted bucket and hand the device a fresh burst; once the stream's append time
+// has moved past the refill time, the bucket is dropped and the table stays bounded.
+func TestAPausedDrainDoesNotRefillAnExhaustedBacklogBucket(t *testing.T) {
+	clk := newShareClock()
+	share := NewDeviceShare(0.5, 1, core.StaticCeiling(10, 10), WithDeviceShareClock(clk.now))
+	dense := clk.t.Add(-time.Hour) // a backlog far above the share: twenty messages in one instant
+	admitted := 0
+	for i := 0; i < 20; i++ {
+		if share.AllowN("acme", "d", StreamStore, dense, 1) {
+			admitted++
+		}
+	}
+	require.Equal(t, 5, admitted, "the share's burst, and no more")
+
+	// The drain pauses for ten seconds of wall time (ten times the refill time); the stream's append
+	// time does not move.
+	clk.t = clk.t.Add(10 * time.Second)
+	assert.False(t, share.AllowN("acme", "d", StreamStore, dense, 1),
+		"a paused drain swept an exhausted backlog bucket on the wall clock and granted a fresh burst")
+	assert.Equal(t, 1, share.Tracked())
+
+	// The stream's append time moves on, past the refill time and the reorder margin (another
+	// device's message), and the next sweep drops the refilled bucket.
+	later := dense.Add(time.Second + deviceShareReorderMargin + time.Second)
+	clk.t = clk.t.Add(deviceShareSweepInterval)
+	require.True(t, share.AllowN("acme", "other", StreamStore, later, 1))
+	assert.Equal(t, 1, share.Tracked(), "a backlog bucket refilled on its stream's timeline must be swept")
+}
+
+// The capture source and the message-store source charge their own streams, at both stages: two
+// backlogs drained at once, one through each source, sharing one DeviceShares, are admitted in full.
+func TestTheCaptureAndStoreSourcesChargeTheirOwnStreams(t *testing.T) {
+	clk := &shareClock{t: time.Now()}
+	shed := 0
+	shares := &DeviceShares{Messages: NewDeviceShare(0.5, 1, core.StaticCeiling(10, 10), WithDeviceShareClock(clk.now),
+		WithDeviceShareShed(func(string, string) { shed++ }))}
+	capture := newCaptureHarnessWith(t, func(s *GatewayJetStreamSource) { s.UseDeviceShares(shares) })
+	store := newCaptureHarnessWith(t, func(s *GatewayJetStreamSource) {
+		s.UseMessageStore()
+		s.UseDeviceShares(shares)
+	})
+	require.Equal(t, StreamCapture, capture.source.shareStream())
+	require.Equal(t, StreamStore, store.source.shareStream())
+	storeStart, captureStart := clk.t.Add(-time.Hour), clk.t.Add(-30*time.Minute)
+	const n = 20
+	for i := 0; i < n; i++ {
+		step := time.Duration(i) * 200 * time.Millisecond
+		capture.source.handle(capturedMsgAt(hotSubject, validEvent, uint64(i+1), captureStart.Add(step), &recordingAck{}))
+		store.source.handle(capturedMsgAt(hotSubject, validEvent, uint64(i+1), storeStart.Add(step), &recordingAck{}))
+	}
+	capture.quiesce(t, n)
+	store.quiesce(t, n)
+	assert.Zero(t, shed, "a backlog within the share was shed because the two sources share a mark")
+}
+
+// The reading stage charges the stream the message was read from (rawMessage.stream), so the two
+// streams' backlogs are kept apart there too.
+func TestTheReadingStageChargesTheMessagesStream(t *testing.T) {
+	clk := newShareClock()
+	m := eventlimit.MaxReadingsPerEvent
+	// A share of one full event a second, with a burst of one full event.
+	shares := &DeviceShares{Readings: NewReadingDeviceShare(0.5, core.StaticCeiling(float64(2*m), 2*m), WithDeviceShareClock(clk.now))}
+	storeStart, captureStart := clk.t.Add(-time.Hour), clk.t.Add(-30*time.Minute)
+	for i := 0; i < 30; i++ {
+		step := time.Duration(i) * time.Second
+		capture := rawMessage{tenant: "acme", device: "d", shares: shares, stream: StreamCapture, receivedAt: captureStart.Add(step)}
+		store := rawMessage{tenant: "acme", device: "d", shares: shares, stream: StreamStore, receivedAt: storeStart.Add(step)}
+		require.Truef(t, capture.chargeDeviceReadings(m), "capture event %d", i)
+		require.Truef(t, store.chargeDeviceReadings(m), "store event %d", i)
+	}
 }

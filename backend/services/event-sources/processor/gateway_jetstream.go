@@ -783,7 +783,8 @@ func (es *GatewayJetStreamSource) handle(msg messaging.Message, recovery ...*fin
 	// over its share is shed against itself and spends none of the allowance the tenant's other
 	// devices share (see DeviceShare). On the broker's append time, the timeline the device sent
 	// on. A redelivery, and a recovery re-run of a held message, paid on its first delivery.
-	if !redelivery && held == nil && !es.shares.allowMessage(tenant, device, msg.AppendTime) {
+	// Each stream has backlog buckets of its own (the two drain independently).
+	if !redelivery && held == nil && !es.shares.allowMessage(tenant, device, es.shareStream(), msg.AppendTime) {
 		es.noticeShed(msg, tenant)
 		ackDrop(msg, "shed at the device's share of the tenant ingest ceiling")
 		return
@@ -869,6 +870,7 @@ func (es *GatewayJetStreamSource) handle(msg messaging.Message, recovery ...*fin
 		payload:    msg.Value,
 		device:     device,
 		shares:     es.shares,
+		stream:     es.shareStream(),
 		dedupID:    dedupID,
 		receivedAt: msg.AppendTime,
 		meterAt:    meterAt,
@@ -914,6 +916,14 @@ func (es *GatewayJetStreamSource) dedupID(tenant string, msg messaging.Message) 
 		return msg.DedupID
 	}
 	return DedupID(tenant, msg.StreamSeq)
+}
+
+// shareStream is the reader stream this source's device-share charges are read from.
+func (es *GatewayJetStreamSource) shareStream() int {
+	if es.fromStore {
+		return StreamStore
+	}
+	return StreamCapture
 }
 
 // UseDeviceShares installs the per-device allowance (see DeviceShare) before Start. nil, the
