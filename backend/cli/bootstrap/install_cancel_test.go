@@ -32,6 +32,7 @@ type cancelHarness struct {
 	done   chan struct{}
 	sum    installflow.Summary
 	err    error
+	stdout *lockedBuffer // the run's console stdout
 }
 
 // startCancelRun runs e. Engine runs that need a responder for a prompt pass one.
@@ -48,6 +49,7 @@ func startCancelRun(t *testing.T, adm *installflow.Admission, e *InstallEngine, 
 	}
 	h.hub = hub
 	var out, errOut lockedBuffer
+	h.stdout = &out
 	go func() {
 		defer close(h.done)
 		h.sum, h.err = hub.Run(h.ctx, e, installflow.Request{Operation: installflow.OperationInstall,
@@ -688,21 +690,22 @@ func TestInstallEngineTheEffectOfARealTofuApply(t *testing.T) {
 	})
 
 	t.Run("abandoned apply holds the re-run out until it exits", func(t *testing.T) {
-		dir := t.TempDir()
-		ready := filepath.Join(dir, "spawned")
 		// `sleep 2 &` inherits the stdout pipe and outlives tofu: terraform-exec cannot
 		// return until it ends, two seconds after the apply began.
-		bin := fakeApplyTofu(t, "sleep 2 & : > "+ready+"; exit 0")
+		//
+		// 🔴 THE CANCEL WAITS FOR THE APPLY'S OWN LINE ON THE CONSOLE, not for a marker
+		// file. A file the child writes can exist before terraform-exec has finished
+		// starting it, and a cancel landing there is answered at once rather than
+		// abandoned. A line on the console has been read off the pipe, which terraform-exec
+		// starts reading only once the start is behind it.
+		bin := fakeApplyTofu(t, "sleep 2 & echo applying-now; exit 0")
 		var adm installflow.Admission
 		h := startCancelRun(t, &adm, &InstallEngine{Provider: &fakeProvider{name: "local"},
 			SkipPreflight: true, Cluster: applyingPrereqs(bin, 50*time.Millisecond, nil)}, nil, nil)
 		deadline := time.Now().Add(15 * time.Second)
-		for {
-			if _, err := os.Stat(ready); err == nil {
-				break
-			}
+		for !strings.Contains(h.stdout.String(), "applying-now") {
 			if time.Now().After(deadline) {
-				t.Fatal("the fake tofu never ran its apply")
+				t.Fatal("the fake tofu's apply never printed")
 			}
 			time.Sleep(5 * time.Millisecond)
 		}
@@ -726,6 +729,98 @@ func TestInstallEngineTheEffectOfARealTofuApply(t *testing.T) {
 		}
 		if _, err := adm.Admit(); err != nil {
 			t.Errorf("not admitted once settled: %v", err)
+		}
+	})
+}
+
+// nilInnerCtxErr has terraform-exec's context-error shape with nothing inside it: its
+// Error() panics, and it answers errors.Is for both context errors whichever it holds,
+// exactly as terraform-exec's does.
+type nilInnerCtxErr struct {
+	err, ctxErr error
+}
+
+func (e nilInnerCtxErr) Error() string { return e.err.Error() }
+func (e nilInnerCtxErr) Unwrap() error { return e.err }
+func (e nilInnerCtxErr) Is(target error) bool {
+	isCtx := func(err error) bool { return err == context.Canceled || err == context.DeadlineExceeded }
+	return isCtx(target) && isCtx(e.ctxErr)
+}
+
+// tofuCmdErr turns only the panicking shape into a printable error that still answers
+// for its context error, and passes every other error through untouched.
+func TestTofuCmdErrMakesTheNilInnerContextErrorPrintable(t *testing.T) {
+	expired, cancelExpired := context.WithDeadline(context.Background(), time.Unix(0, 0))
+	defer cancelExpired()
+	cancelled, cancel := context.WithCancel(context.Background())
+	cancel()
+	for _, ctx := range []context.Context{cancelled, expired} {
+		got := tofuCmdErr(ctx, nilInnerCtxErr{ctxErr: ctx.Err()})
+		if !errors.Is(got, errTofuInterruptedUnseen) || !errors.Is(got, ctx.Err()) {
+			t.Errorf("%v: got %v, want the interrupted-unseen error wrapping it", ctx.Err(), got)
+		}
+		// The context's own error, not whichever one errors.Is answers for first.
+		if !strings.HasSuffix(got.Error(), ctx.Err().Error()) {
+			t.Errorf("%v: got %q, want it to end with the context's own error", ctx.Err(), got)
+		}
+	}
+	inner := errors.New("exit status 1")
+	for _, err := range []error{nil, inner, fmt.Errorf("apply: %w", context.Canceled),
+		nilInnerCtxErr{err: inner, ctxErr: context.Canceled}, nilInnerCtxErr{ctxErr: inner}, context.Canceled} {
+		if got := tofuCmdErr(cancelled, err); got != err {
+			t.Errorf("tofuCmdErr(%v) = %v, want it untouched", err, got)
+		}
+	}
+}
+
+// cancelledAfterStart is a context whose cancel lands in the one window terraform-exec
+// cannot report: its Done channel never closes, so every check made BEFORE a command
+// starts passes, while Err — what terraform-exec reads once the start has returned —
+// already says cancelled. That is the order a real cancel takes when it arrives while
+// the process is being started, made deterministic.
+type cancelledAfterStart struct{ context.Context }
+
+func (cancelledAfterStart) Err() error { return context.Canceled }
+
+// 🔴 A CANCEL THAT LANDS AS TOFU STARTS IS A REPORTED STOP, NOT A PANIC. terraform-exec
+// returns its context error wrapping the start's nil error, and that error's Error()
+// dereferences nil; the URL redaction on the way out of every progress command printed
+// it, and took dcctl down. The version is read first with a live context, so what is
+// tested is the command itself, not the version read in front of it.
+func TestTofuCommandCancelledAsItStartsIsPrintable(t *testing.T) {
+	testKube(t)
+	// Every command is answered as it starts, before terraform-exec waits on it, so what
+	// the fake does with any of them is never seen.
+	bin := fakeApplyTofu(t, "exit 0")
+	dir := filepath.Dir(bin)
+	for name, cmd := range map[string]func(*tofuExec, context.Context) error{
+		"apply":  func(tf *tofuExec, ctx context.Context) error { return tf.Apply(ctx) },
+		"plan":   func(tf *tofuExec, ctx context.Context) error { _, err := tf.Plan(ctx); return err },
+		"import": func(tf *tofuExec, ctx context.Context) error { return tf.Import(ctx, "a.b", "id") },
+	} {
+		t.Run(name, func(t *testing.T) {
+			tf, err := newTofuExec(dir, bin, "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, _, err := tf.Version(context.Background(), false); err != nil {
+				t.Fatal(err)
+			}
+			err = cmd(tf, cancelledAfterStart{context.Background()})
+			if !errors.Is(err, errTofuInterruptedUnseen) || !errors.Is(err, context.Canceled) {
+				t.Fatalf("err = %v, want the interrupted-unseen error, still a context.Canceled", err)
+			}
+		})
+	}
+	// The version read in front of a progress command is a command of its own.
+	t.Run("version read", func(t *testing.T) {
+		tf, err := newTofuExec(dir, bin, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		err = tf.Apply(cancelledAfterStart{context.Background()})
+		if !errors.Is(err, errTofuInterruptedUnseen) {
+			t.Fatalf("err = %v, want the interrupted-unseen error", err)
 		}
 	})
 }
