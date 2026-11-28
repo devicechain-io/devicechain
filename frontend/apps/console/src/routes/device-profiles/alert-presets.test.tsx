@@ -61,6 +61,8 @@ beforeEach(() => {
   authState.authorities = ['notification:write'];
   vi.mocked(listNotificationPolicies).mockResolvedValue([]);
   vi.mocked(listNotificationChannels).mockResolvedValue([]);
+  // A test that declares its own metrics does not leak them into the next one.
+  vi.mocked(listMetricDefinitions).mockImplementation(async () => [{ metricKey: 'temperature' }, { metricKey: 'battery_level' }] as never);
 });
 
 const input = (id: string) => document.getElementById(id) as HTMLInputElement;
@@ -113,6 +115,30 @@ describe('the preset picker', () => {
     // Never a plausible 0; two metrics are declared and none is chosen for the author.
     expect(input('dr-cond-threshold').value).toBe('');
     expect(input('dr-cond-metric').value).toBe('');
+  });
+
+  // A STRING metric is text: a numeric preset on it saves and publishes but never fires, so the
+  // presets are never handed one, not even when it is the only candidate or matches by name.
+  it('Low battery picks the numeric battery metric over a text one that also looks like a battery', async () => {
+    vi.mocked(listMetricDefinitions).mockResolvedValue([
+      { metricKey: 'battery_state', dataType: 'STRING' },
+      { metricKey: 'battery', dataType: 'DOUBLE' },
+    ] as never);
+    await openNew();
+    fireEvent.click(await screen.findByRole('button', { name: 'Low battery' }));
+    await waitFor(() => expect(input('dr-cond-threshold').value).toBe('20'));
+    expect(input('dr-cond-metric').value).toBe('battery');
+  });
+
+  it('Held threshold prefills the one numeric metric, never a text one', async () => {
+    vi.mocked(listMetricDefinitions).mockResolvedValue([
+      { metricKey: 'mode', dataType: 'STRING' },
+      { metricKey: 'temp', dataType: 'DOUBLE' },
+    ] as never);
+    await openNew();
+    fireEvent.click(await screen.findByRole('button', { name: 'Above threshold for a duration' }));
+    await waitFor(() => expect(input('dr-hold').value).toBe('10m'));
+    expect(input('dr-cond-metric').value).toBe('temp');
   });
 
   it('is not offered when editing an existing rule', () => {

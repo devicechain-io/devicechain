@@ -1202,7 +1202,7 @@ func entityGroupFamily() putest.Family[*Api] {
 
 func deviceCredentialFamily() putest.Family[*Api] {
 	const (
-		credentialIdSeed    = "a-minted-bearer"
+		credentialIdSeed    = "a-minted-bearer-0123456789abcdefghij"
 		credentialValueSeed = "s3cret-material-0123"
 		expiresAtSeed       = "2031-03-04T05:06:07Z"
 		metadataSeed        = `{"fleet":"north"}`
@@ -1213,7 +1213,7 @@ func deviceCredentialFamily() putest.Family[*Api] {
 	typeField, idField := putest.PairedWith(
 		putest.RequiredStringField("credentialType", string(CredentialMqttBasic), string(CredentialAccessToken),
 			func(r *DeviceCredentialUpdateRequest) *dcgraphql.OptionalString { return &r.CredentialType }),
-		putest.RequiredStringField("credentialId", credentialIdSeed, "a-rotated-bearer",
+		putest.RequiredStringField("credentialId", credentialIdSeed, "a-rotated-bearer-0123456789abcdefghij",
 			func(r *DeviceCredentialUpdateRequest) *dcgraphql.OptionalString { return &r.CredentialId }),
 	)
 	return putest.Family[*Api]{
@@ -1248,7 +1248,7 @@ func deviceCredentialFamily() putest.Family[*Api] {
 				"credentialType": e.CredentialType,
 				// An access token is stored as its digest, so the id reads as the candidate
 				// token it digests, the way a secret does.
-				"credentialId": credentialIdOf(e, credentialIdSeed, "a-rotated-bearer"),
+				"credentialId": credentialIdOf(e, credentialIdSeed, "a-rotated-bearer-0123456789abcdefghij"),
 				// A type that compares no secret holds none by design (checked in
 				// credential_secret_length_test.go), so the seed stands in for it here and a
 				// change of type is not read as a change of password.

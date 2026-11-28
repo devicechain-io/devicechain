@@ -127,6 +127,32 @@ describe('a command link scrolls to its row', () => {
     expect(scrolled).toEqual([]);
   });
 
+  // The panel instance survives a move from one device's page to another's. The same command link
+  // on device B is a new link: it is looked up again and held to B's ownership, so A's command is
+  // never left pinned on B's page.
+  it("does not carry a linked command over to another device's page", async () => {
+    serve({ page: [row('c-1')], byToken: [row('x', 'SUCCEEDED', 'therm-1')] });
+    // Each device's history is its own: the panel shows a page only once it is the shown device's.
+    const served = gqlMock.getMockImplementation()!;
+    gqlMock.mockImplementation((service: string, document: unknown, vars?: { criteria?: { deviceToken?: string } }) => {
+      const device = vars?.criteria?.deviceToken;
+      if (service === 'command-delivery' && device && String(document).includes('query Commands(')) {
+        const page = [row(`c-${device}`, 'SUCCEEDED', device)];
+        return Promise.resolve({ commands: { results: page, pagination: { pageStart: 1, pageEnd: 1, totalRecords: 41 } } });
+      }
+      return served(service, document, vars);
+    });
+    const view = render(panel('x'));
+    await screen.findByText('cmd-x');
+    expect(lookups()).toHaveLength(1);
+
+    view.rerender(<DeviceCommandsPanel deviceToken="other-device" canIssue={false} canCancel anchorToken="x" />);
+    await screen.findByText('cmd-c-other-device');
+    await screen.findByText(/not in this device's history/);
+    expect(lookups()).toHaveLength(2);
+    expect(screen.queryByText('cmd-x')).toBeNull();
+  });
+
   it('says so when the lookup fails', async () => {
     serve({ page: [row('c-1')], byTokenError: new Error('boom') });
     render(panel('old-9'));

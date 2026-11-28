@@ -255,7 +255,7 @@ func TestImportCreatesTheDeviceAndItsCredentialTogether(t *testing.T) {
 	api, ctx := newImportApi(t)
 	rows := []*DeviceImportRow{
 		credRow(1, "MQTT_BASIC", "user-1", importSecret),
-		credRow(2, "ACCESS_TOKEN", "bearer-2", ""),
+		credRow(2, "ACCESS_TOKEN", "bearer-2-0123456789abcdefghij", ""),
 	}
 	res := mustImport(t, api, ctx, rows, DeviceImportModeCredentials, false)
 	require.Equal(t, []string{"CREATED", "CREATED"}, outcomes(res))
@@ -270,7 +270,7 @@ func TestImportCreatesTheDeviceAndItsCredentialTogether(t *testing.T) {
 	// A re-run is EXISTS without comparing the secret: a different value changes nothing.
 	again := []*DeviceImportRow{
 		credRow(1, "MQTT_BASIC", "user-1", "a-completely-different-secret"),
-		credRow(2, "ACCESS_TOKEN", "bearer-2", ""),
+		credRow(2, "ACCESS_TOKEN", "bearer-2-0123456789abcdefghij", ""),
 	}
 	res = mustImport(t, api, ctx, again, DeviceImportModeCredentials, false)
 	require.Equal(t, []string{"EXISTS", "EXISTS"}, outcomes(res))
@@ -280,22 +280,22 @@ func TestImportCreatesTheDeviceAndItsCredentialTogether(t *testing.T) {
 
 func TestImportCredentialConflictsAndMissingCredential(t *testing.T) {
 	api, ctx := newImportApi(t)
-	mustImport(t, api, ctx, []*DeviceImportRow{credRow(1, "ACCESS_TOKEN", "bearer-1", "")}, DeviceImportModeCredentials, false)
+	mustImport(t, api, ctx, []*DeviceImportRow{credRow(1, "ACCESS_TOKEN", "bearer-1-0123456789abcdefghij", "")}, DeviceImportModeCredentials, false)
 
 	// A new device claiming a credential id another device holds.
-	res := mustImport(t, api, ctx, []*DeviceImportRow{credRow(2, "ACCESS_TOKEN", "bearer-1", "")}, DeviceImportModeCredentials, false)
+	res := mustImport(t, api, ctx, []*DeviceImportRow{credRow(2, "ACCESS_TOKEN", "bearer-1-0123456789abcdefghij", "")}, DeviceImportModeCredentials, false)
 	require.Equal(t, "CONFLICT", res.Rows[0].Outcome)
 	require.EqualValues(t, 1, countOf(t, api, ctx, &Device{}), "the device was not created without its credential")
 
 	// An existing device, with a different credential id than the one it holds.
-	res = mustImport(t, api, ctx, []*DeviceImportRow{credRow(1, "ACCESS_TOKEN", "bearer-other", "")}, DeviceImportModeCredentials, false)
+	res = mustImport(t, api, ctx, []*DeviceImportRow{credRow(1, "ACCESS_TOKEN", "bearer-other-0123456789abcdefghij", "")}, DeviceImportModeCredentials, false)
 	require.Equal(t, "CONFLICT", res.Rows[0].Outcome)
 	require.EqualValues(t, 1, countOf(t, api, ctx, &DeviceCredential{}), "an import never adds a credential to an existing device")
 
 	// An existing device with no credential at all.
 	_, err := api.CreateDevice(ctx, &DeviceCreateRequest{Token: "dev-0003", DeviceTypeToken: "sensor", Name: strp("Device 3")})
 	require.NoError(t, err)
-	res = mustImport(t, api, ctx, []*DeviceImportRow{credRow(3, "ACCESS_TOKEN", "bearer-3", "")}, DeviceImportModeCredentials, false)
+	res = mustImport(t, api, ctx, []*DeviceImportRow{credRow(3, "ACCESS_TOKEN", "bearer-3-0123456789abcdefghij", "")}, DeviceImportModeCredentials, false)
 	require.Equal(t, "CONFLICT", res.Rows[0].Outcome)
 }
 
@@ -304,11 +304,11 @@ func TestImportCredentialConflictsAndMissingCredential(t *testing.T) {
 // authenticates somebody else.
 func TestImportExistingDeviceNamingAnotherDevicesCredentialIsAConflict(t *testing.T) {
 	api, ctx := newImportApi(t)
-	mustImport(t, api, ctx, []*DeviceImportRow{credRow(1, "ACCESS_TOKEN", "bearer-X", "")}, DeviceImportModeCredentials, false)
+	mustImport(t, api, ctx, []*DeviceImportRow{credRow(1, "ACCESS_TOKEN", "bearer-X-0123456789abcdefghij", "")}, DeviceImportModeCredentials, false)
 	_, err := api.CreateDevice(ctx, &DeviceCreateRequest{Token: "dev-0002", DeviceTypeToken: "sensor", Name: strp("Device 2")})
 	require.NoError(t, err)
 
-	res := mustImport(t, api, ctx, []*DeviceImportRow{credRow(2, "ACCESS_TOKEN", "bearer-X", "")}, DeviceImportModeCredentials, false)
+	res := mustImport(t, api, ctx, []*DeviceImportRow{credRow(2, "ACCESS_TOKEN", "bearer-X-0123456789abcdefghij", "")}, DeviceImportModeCredentials, false)
 	require.Equal(t, "CONFLICT", res.Rows[0].Outcome)
 	require.Contains(t, *res.Rows[0].Message, "another device")
 	require.EqualValues(t, 1, countOf(t, api, ctx, &DeviceCredential{}))
@@ -322,10 +322,10 @@ func TestImportCredentialRowsAreAtomic(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, other)
 	_, err = api.CreateDeviceCredential(ctx, &DeviceCredentialCreateRequest{Token: "dev-0001-credential", DeviceToken: "holder",
-		CredentialType: "ACCESS_TOKEN", CredentialId: "unrelated", Enabled: true})
+		CredentialType: "ACCESS_TOKEN", CredentialId: "unrelated-0123456789abcdefghij", Enabled: true})
 	require.NoError(t, err)
 
-	rows := []*DeviceImportRow{credRow(1, "ACCESS_TOKEN", "bearer-1", ""), credRow(2, "ACCESS_TOKEN", "bearer-2", "")}
+	rows := []*DeviceImportRow{credRow(1, "ACCESS_TOKEN", "bearer-1-0123456789abcdefghij", ""), credRow(2, "ACCESS_TOKEN", "bearer-2-0123456789abcdefghij", "")}
 	res := mustImport(t, api, ctx, rows, DeviceImportModeCredentials, false)
 	require.Equal(t, []string{"CONFLICT", "CREATED"}, outcomes(res), "the failed row rolled back whole; its neighbour was untouched")
 	found, err := api.DevicesByToken(ctx, []string{"dev-0001"})
@@ -416,7 +416,7 @@ func TestImportWritesAuditEntries(t *testing.T) {
 	api, ctx := newImportApi(t)
 	require.NoError(t, rdb.RegisterAuditJournal(api.RDB.Database))
 
-	mustImport(t, api, ctx, []*DeviceImportRow{credRow(1, "ACCESS_TOKEN", "bearer-1", "")}, DeviceImportModeCredentials, false)
+	mustImport(t, api, ctx, []*DeviceImportRow{credRow(1, "ACCESS_TOKEN", "bearer-1-0123456789abcdefghij", "")}, DeviceImportModeCredentials, false)
 
 	var rows []rdb.AuditEvent
 	require.NoError(t, api.RDB.DB(ctx).Order("id").Find(&rows).Error)

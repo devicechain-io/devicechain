@@ -60,18 +60,23 @@ import (
 //
 // Neither time is engine state: both are fixed in the stored message, so the decision is the same
 // in the live run, a replay from any checkpoint, and the replay preview, and nothing is held per
-// unraised series. One inside the frontier raises as it always did, so the narrow in-budget stale
-// re-raise (non-match@32 clears, then match@28 arrives within the budget and raises, stamped before
-// the clear) behaves exactly as before; it heals on the series' next reading. A non-matching
-// reading on an unraised series does nothing, as before.
+// unraised series. A non-matching reading on an unraised series does nothing, as before.
+//
+// UNRAISED: THE LAST FALL. An unraised series that fell recently does hold one thing: the fall's
+// memo (Engine.fell), kept for thresholdCursorHorizon from the frontier at which it fell. A match
+// strictly older than that fall's decision (non-match@32 clears, then match@28 arrives within the
+// budget) is stale — the newest reading is the non-match — and is refused and counted late
+// (olderThanFall). It used to raise, stamped before the clear; the alarm fold ignores an edge older
+// than the resolve it holds, so the alarm stayed cleared while the rule stayed raised and absorbed
+// every later breach until a non-match came.
 //
 // What this does not see, deliberately accepted: a reading that reaches the platform afresh is not
 // a redelivery in this sense, whatever its event time — a device that sends an old reading again
 // (an MQTT retransmission after a reconnect, a re-uploaded buffer, an ingest adapter's retry, which
 // is stamped anew), or one whose readings reach the platform out of order. If it is an older match
-// arriving after a newer non-match cleared the alarm, it raises again, stamped before the clear, as
-// every reading did before the frontier bound; the series' next reading heals it. Telling that apart from a lagging device's new reading needs the
-// series' own newest time, which an unraised series does not keep. And a first delivery the
+// arriving after a newer non-match cleared the alarm more than the memo's lifetime ago, it raises
+// again, stamped before the clear, as every reading did before the frontier bound. Inside that
+// lifetime the last fall refuses it (above). And a first delivery the
 // pipeline held for longer than thresholdRedeliveryBudget (a backlog in device-management) is
 // treated as a possible redelivery: a match in it that is also behind the frontier is refused, as
 // every one was before. A raised series answers to its cursor, not to any of this.
@@ -92,6 +97,32 @@ import (
 // newest reading, a stall no longer than the step. Ten minutes is ten AckWait (60 s) redeliveries.
 // The bound reads only the cursor and the reading, so it is deterministic under replay.
 const thresholdCursorHorizon = 10 * time.Minute
+
+// olderThanFall reports whether a reading on an unraised series is strictly older than the
+// decision of the series' last fall, while that fall is still held (Engine.fell, bounded by
+// thresholdCursorHorizon from the frontier at which it fell). Such a match is stale for the
+// same reason an older reading is stale on a raised series: the newest reading the series has
+// shown is the non-match that cleared it. It is also an edge the alarm fold cannot apply — the
+// fold ignores an edge strictly older than the resolve it holds — so latching it would leave the
+// rule raised over a CLEARED alarm, absorbing every later breach until a non-match came. A match
+// at or after the decision is not stale: latch stamps one inside [decision, emitted] just past
+// the emitted fall, so the fold orders it.
+//
+// There is no horizon exemption as there is behind the cursor: whatever the reason the reading
+// is older than the fall, the fold would ignore it, so refusing it is what keeps the two in step.
+// Once the memo has expired the fall is no longer known here and a match is applied as before.
+func (e *Engine) olderThanFall(key SeriesKey, t time.Time) bool {
+	e.pruneFellKey(key)
+	memo, ok := e.fell[key]
+	if !ok {
+		return false
+	}
+	decided := memo.at
+	if !memo.input.IsZero() {
+		decided = memo.input
+	}
+	return t.Before(decided)
+}
 
 // thresholdRedeliveryBudget is how long after the platform received a reading its message may be
 // stored on the resolved stream and still be known not to be a redelivery: half the consumer
@@ -128,6 +159,10 @@ func (e *Engine) applyThreshold(ev Event, r Rule) {
 			return
 		}
 		if e.msgRedelivered && ev.Time.Before(e.msgFloor) {
+			e.lateSamples++
+			return
+		}
+		if e.olderThanFall(ev.Key, ev.Time) {
 			e.lateSamples++
 			return
 		}

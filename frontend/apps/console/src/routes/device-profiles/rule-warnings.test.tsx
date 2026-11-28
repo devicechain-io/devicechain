@@ -274,3 +274,50 @@ describe('a rule that names a STRING metric', () => {
     vi.mocked(listMetricDefinitions).mockResolvedValue([]);
   });
 });
+
+// A preset and a Describe draft both pre-fill the new-rule form; whichever came LAST is what the
+// form shows and saves, and the door the save records follows it. Otherwise the AI draft is
+// silently replaced by the preset (and the save recorded as FORM), or a preset-built rule is
+// recorded as AI-assisted.
+describe('a preset and a Describe draft: the later one wins', () => {
+  const drafted = () =>
+    draftDetectionRuleFromText.mockResolvedValue({ ok: true, definition: fallbackRule, warnings: [], diagnostics: [], unavailable: false });
+  const describe_ = async () => {
+    fireEvent.click(screen.getByRole('radio', { name: 'Describe' }));
+    fireEvent.change(screen.getByRole('textbox'), { target: { value: 'alarm when hot' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Draft rule' }));
+    await waitFor(() => expect((screen.getByPlaceholderText('Overheating') as HTMLInputElement).value).toBe('hot'));
+  };
+  const create = async (token: string) => {
+    fireEvent.change(document.getElementById('dr-token') as HTMLElement, { target: { value: token } });
+    const button = screen.getByRole('button', { name: 'Create detection rule' }) as HTMLButtonElement;
+    await waitFor(() => expect(button.disabled).toBe(false));
+    fireEvent.click(button);
+    await waitFor(() => expect(vi.mocked(createDetectionRule)).toHaveBeenCalledTimes(1));
+    return vi.mocked(createDetectionRule).mock.calls[0][0] as { authoredVia?: string; definition: string };
+  };
+
+  it('a Describe draft replaces a preset that was picked first', async () => {
+    drafted();
+    render(<DetectionRuleAuthoring profileToken="p" onDone={() => {}} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Device silent' }));
+    await waitFor(() => expect((screen.getByPlaceholderText('Overheating') as HTMLInputElement).value).toBe('Device silent'));
+
+    await describe_();
+    const sent = await create('hot-rule');
+    expect(sent).toMatchObject({ authoredVia: 'DESCRIBE' });
+    expect(JSON.parse(sent.definition)).toMatchObject({ name: 'hot', type: 'threshold', when: JSON.parse(fallbackRule).when });
+  });
+
+  it('a preset picked after a Describe draft replaces the draft and saves as FORM', async () => {
+    drafted();
+    render(<DetectionRuleAuthoring profileToken="p" onDone={() => {}} />);
+    await describe_();
+    fireEvent.click(screen.getByRole('button', { name: 'Device silent' }));
+    await waitFor(() => expect((screen.getByPlaceholderText('Overheating') as HTMLInputElement).value).toBe('Device silent'));
+
+    const sent = await create('silent-rule');
+    expect(sent).toMatchObject({ authoredVia: 'FORM' });
+    expect(JSON.parse(sent.definition)).toMatchObject({ type: 'absence', timeout: '15m' });
+  });
+});

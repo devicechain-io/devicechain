@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -168,6 +169,11 @@ func TestHourlyRefreshPolicyConflictLeavesWindowOwed(t *testing.T) {
 			}
 			require.Zero(t, testutil.ToFloat64(s.windows))
 			require.Equal(t, float64(now.Unix()), testutil.ToFloat64(s.completeFrom))
+			if code == "57014" {
+				require.Equal(t, 1.0, testutil.ToFloat64(s.timeouts))
+			} else {
+				require.Zero(t, testutil.ToFloat64(s.timeouts))
+			}
 		})
 	}
 }
@@ -289,4 +295,25 @@ func (l hourlyDeadlineLock) SingletonPassSession(ctx context.Context, key string
 func TestHourlyPassDeadlineIncludesLockAcquisition(t *testing.T) {
 	s := &HourlyBackfiller{rdb: hourlyDeadlineLock{t}}
 	require.ErrorIs(t, s.RunOnce(context.Background()), core.ErrPassSkipped)
+}
+
+func TestHourlyRunOnceDoesNotCancelAdmittedHourAtAcquisitionDeadline(t *testing.T) {
+	db, mock := hourlyMockDB(t)
+	now := time.Now().UTC().Truncate(time.Hour)
+	floor := now.Add(-time.Hour)
+	require.NoError(t, db.Callback().Raw().Before("gorm:raw").Register("check-hour-context", func(tx *gorm.DB) {
+		if strings.HasPrefix(tx.Statement.SQL.String(), "CALL refresh_continuous_aggregate") {
+			_, bounded := tx.Statement.Context.Deadline()
+			require.False(t, bounded, "an admitted atomic hour must outlive the acquisition budget")
+		}
+	}))
+	mock.ExpectQuery(`SELECT complete_from`).WillReturnRows(sqlmock.NewRows([]string{"complete_from", "now"}).AddRow(now, now))
+	mock.ExpectQuery(`SELECT min\(at\)`).WillReturnRows(sqlmock.NewRows([]string{"min"}).AddRow(floor))
+	mock.ExpectExec(`SELECT set_config`).WithArgs("0").WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectExec(`CALL refresh_continuous_aggregate`).WithArgs(rollupViewHourly, floor, now).WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectExec(`UPDATE "event-management".rollup_levels`).WithArgs(floor, now).WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectExec(`RESET statement_timeout`).WillReturnResult(sqlmock.NewResult(0, 1))
+	s := hourlyTask(nil)
+	s.rdb = hourlyCallbackLock{db}
+	require.NoError(t, s.RunOnce(context.Background()))
 }

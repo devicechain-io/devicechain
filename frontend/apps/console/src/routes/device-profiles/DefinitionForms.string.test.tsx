@@ -128,4 +128,30 @@ describe('MetricDefinitionForm: STRING', () => {
     await waitFor(() => expect(saved).toHaveLength(1));
     expect(saved[0]).toMatchObject({ dataType: 'DOUBLE', unit: 'Cel', minValue: -40, maxValue: 85 });
   });
+  // A STRING metric that carries a unit or bounds anyway (declared through the API, or numeric before
+  // it became text) shows none of them, so the author cannot clear them: the save must, or the
+  // stale values go back on every edit. A measured metric's edit names no formula at all.
+  it('saves an edit of a stored STRING metric with no unit, bounds or formula', async () => {
+    const saved = install();
+    const entity = {
+      id: '1',
+      token: 'm',
+      metricKey: 'mode',
+      name: 'Mode',
+      dataType: 'STRING',
+      unit: 'Cel',
+      minValue: 1,
+      maxValue: 9,
+      description: null,
+      calculated: false,
+      expression: null,
+    } as unknown as Parameters<typeof MetricDefinitionForm>[0]['entity'];
+    render(<MetricDefinitionForm profileToken="p" entity={entity} onDone={vi.fn()} />);
+    expect(screen.queryByLabelText('Unit')).toBeNull();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Save changes' }));
+    await waitFor(() => expect(saved).toHaveLength(1));
+    expect(saved[0]).toMatchObject({ dataType: 'STRING', unit: null, minValue: null, maxValue: null });
+    expect(saved[0]).not.toHaveProperty('expression');
+  });
 });

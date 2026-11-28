@@ -435,6 +435,30 @@ A device-management per-device cache is too small for the fleet
 
 **Qué significa y qué hacer.** On ‹pod›, more than 5% of lookups in the ‹cache› cache have pushed another entry out of a full cache for 15m (now ‹value›). The cache is smaller than the set of devices reporting through it, so it is cycling and most lookups go to the key-value bucket. Raise inMemoryCache.perDeviceCacheMiB for device-management, and raise its memory limit with it.
 
+### DeviceMqttConnectRateLimited {#devicemqttconnectratelimited}
+
+**Gravedad:** `warning` · **Grupo de reglas:** `devicechain.device-management`
+
+Devices are being refused for connecting too often
+
+**Qué significa y qué hacer.** For 15m device-management has refused device connects at ‹value›/s because a device connected faster than callout.connectBurstPerDevice and callout.connectsPerMinutePerDevice allow. The debug log of device-management names the tenant and device. Usually it is firmware that reconnects with no backoff, or one credential shared by several clients that keep replacing each other's session. Fix the device; raise the bound only if the devices are right.
+
+### DeviceMqttSessionIndexNearFull {#devicemqttsessionindexnearfull}
+
+**Gravedad:** `warning` · **Grupo de reglas:** `devicechain.device-management`
+
+The bucket recording devices' MQTT client ids is near its ceiling
+
+**Qué significa y qué hacer.** The dc_mqtt_session_discriminators bucket is ‹value› full. It holds one entry per device that has connected with a suffixed client id, and its entries do not expire. Once it is full, every device connecting with a client id it has not used before is refused, on every tenant; devices on their plain client id, and ids already recorded, still connect. An entry is about 200 bytes for a device with one suffixed id and about 1.7 KB at the default of 16, so the default 128 MiB ceiling holds roughly 75k devices that use all 16. Raise instance.config.infrastructure.nats.kvStateMaxBytes, which sizes every state bucket and is applied to this one in place on the next rollout, and make room for it in the broker's file store.
+
+### DeviceMqttSessionStoreUnavailable {#devicemqttsessionstoreunavailable}
+
+**Gravedad:** `warning` · **Grupo de reglas:** `devicechain.device-management`
+
+Devices connecting with a new client id are refused because their session bound cannot be kept
+
+**Qué significa y qué hacer.** For 10m device-management has refused device connects that use a client id the device had not used before (‹value› in the last 10m), because the bound on its sessions could not be kept: the key-value bucket that records each device's client ids could not be read or written in time, or the session of its least recently used id could not be evicted from the broker. Devices on their plain client id, and ids already recorded, still connect. Check the broker's JetStream health and the fill of the dc_mqtt_session_discriminators bucket; the device-management log names the error.
+
 ### DeviceTrustAnchorsExpiringSoon {#devicetrustanchorsexpiringsoon}
 
 **Gravedad:** `warning` · **Grupo de reglas:** `devicechain.device-management`
