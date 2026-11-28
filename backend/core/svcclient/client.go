@@ -153,6 +153,16 @@ type Client struct {
 // gets.
 var sharedTransport = httptransport.New()
 
+// refuseRedirect is the redirect policy of every client this package builds: a 3xx is
+// answered as it stands and never followed. Both requests carry a credential and both
+// are POSTs, and net/http's default policy would re-send a POST body on a 307 or 308 to
+// wherever the Location names. For the mint that body travels with the shared service
+// secret in a custom header, which net/http does NOT strip on a cross-host hop (it
+// strips only Authorization, WWW-Authenticate and Cookie). No in-cluster peer redirects
+// a GraphQL POST or a mint, so a 3xx is a misconfiguration to surface, and it does: as a
+// StatusError, or the mint's own status error, naming the status.
+func refuseRedirect(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+
 // New builds a Client that mints tokens carrying subject (the calling service's
 // name, for audit) and authorities (the least-privilege capabilities its calls
 // need). umCfg locates user-management's mint endpoint; secret is the shared
@@ -166,8 +176,8 @@ var sharedTransport = httptransport.New()
 // rather than retrying the endpoint that would let the caller name any subject and any authority.
 func New(umCfg config.UserManagementConfiguration, secret, subject string, authorities []string, opts ...Option) *Client {
 	c := &Client{
-		http:        &http.Client{Timeout: requestTimeout, Transport: sharedTransport},
-		mintHTTP:    &http.Client{Timeout: requestTimeout, Transport: sharedTransport},
+		http:        &http.Client{Timeout: requestTimeout, Transport: sharedTransport, CheckRedirect: refuseRedirect},
+		mintHTTP:    &http.Client{Timeout: requestTimeout, Transport: sharedTransport, CheckRedirect: refuseRedirect},
 		mintURL:     "http://" + umCfg.InternalAddr() + auth.ServiceTokenPath,
 		secret:      secret,
 		subject:     subject,
@@ -199,7 +209,7 @@ func WithQueryTimeout(d time.Duration) Option {
 		panic(fmt.Sprintf("svcclient: WithQueryTimeout(%v): the timeout must be positive", d))
 	}
 	return func(c *Client) {
-		c.http = &http.Client{Timeout: d, Transport: sharedTransport}
+		c.http = &http.Client{Timeout: d, Transport: sharedTransport, CheckRedirect: refuseRedirect}
 	}
 }
 
