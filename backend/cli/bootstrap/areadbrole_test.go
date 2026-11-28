@@ -1,0 +1,596 @@
+// Copyright The DeviceChain Authors
+// SPDX-License-Identifier: Apache-2.0
+
+package bootstrap
+
+import (
+	"context"
+	"errors"
+	"net/url"
+	"regexp"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/devicechain-io/dc-k8s/functionalarea"
+	pgx "github.com/jackc/pgx/v5"
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/kubernetes/fake"
+)
+
+// The area-bound relational area is not in the catalog until its skeleton lands, so the tests that
+// need one stand device-management in for it: a relational area every profile runs, through the one
+// seam that decides membership (isAreaBound). Nothing outside a test assigns the seam.
+const standInArea = "device-management"
+
+var everyProfile = []functionalarea.Profile{
+	functionalarea.ProfileDefault, functionalarea.ProfileFull,
+	functionalarea.ProfileTelemetry, functionalarea.ProfileIngestOnly,
+}
+
+// legacyInstanceLimit is the instance login's limit as it was before area logins existed: every
+// relational area's pods, at a full pool, mid-rollout.
+func legacyInstanceLimit(t *testing.T, profile functionalarea.Profile) int {
+	t.Helper()
+	areas, err := functionalarea.ResolveEnabled(string(profile), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	n := 0
+	for _, a := range areas {
+		if relationalAreas[a] {
+			n += servicePoolSize * rolloutSurge
+		}
+	}
+	return n
+}
+
+// 🔴🔴 AN INSTANCE THAT RUNS NO AREA-BOUND RELATIONAL AREA KEEPS ITS NUMBERS AND GETS NO NEW
+// OBJECTS: the same limit for its login, nothing more admitted, no area login, no Secret, no
+// Job to report. An upgrade that adds nothing must ask a store at its budget for nothing more.
+//
+// The negative control is the stand-in below it: the same profile with one area made area-bound
+// moves every one of those numbers, so this test can see a change when there is one.
+func TestAnInstanceWithNoAreaBoundRelationalAreaKeepsItsNumbers(t *testing.T) {
+	ctx := context.Background()
+	for _, p := range everyProfile {
+		t.Run(string(p), func(t *testing.T) {
+			st := mintState(t)
+			st.Profile = string(p)
+			need, err := instanceConnectionNeed(st)
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := legacyInstanceLimit(t, p)
+			if need.Instance != want || need.total() != want || len(need.Areas) != 0 {
+				t.Fatalf("profile %s needs %+v (total %d); before area logins it needed %d for the instance's login and nothing else",
+					p, need, need.total(), want)
+			}
+			if got, _ := instanceConnectionLimit(st); got != want {
+				t.Fatalf("instanceConnectionLimit = %d, want %d", got, want)
+			}
+			c := fake.NewClientset()
+			logins, err := ensureAreaDatabaseSecrets(ctx, c, st, need.Areas)
+			if err != nil || logins != nil || len(c.Actions()) != 0 {
+				t.Fatalf("an instance with no area login touched the cluster: logins %v, err %v, actions %v", logins, err, c.Actions())
+			}
+			if jobs := releaseHookJobs(st); len(jobs) != 1 || jobs[0].name != brokerAdminJobName(st.Instance) {
+				t.Fatalf("an instance with no area login reports hook Jobs %v; only the broker administrator's exists", jobs)
+			}
+		})
+	}
+
+	// The control.
+	standInAreaBound(t, standInArea)
+	st := mintState(t)
+	st.Profile = string(functionalarea.ProfileDefault)
+	need, err := instanceConnectionNeed(st)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if need.Instance == legacyInstanceLimit(t, functionalarea.ProfileDefault) || len(need.Areas) != 1 {
+		t.Fatalf("the control did not move: an area-bound relational area left the need at %+v", need)
+	}
+}
+
+// 🔴 THE AREA'S PODS LEAVE THE INSTANCE'S LOGIN FOR THEIR OWN, AND ITS MIGRATION JOB STAYS ON IT.
+func TestAreaLoginComesOutOfTheInstanceBudget(t *testing.T) {
+	standInAreaBound(t, standInArea)
+	st := mintState(t)
+	st.Profile = string(functionalarea.ProfileDefault)
+	need, err := instanceConnectionNeed(st)
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacy := legacyInstanceLimit(t, functionalarea.ProfileDefault)
+	area := servicePoolSize * rolloutSurge
+	if need.Instance != legacy-area+migrateJobConnections {
+		t.Errorf("the instance's login needs %d, want %d (the area's %d moved out, the Job's %d in)",
+			need.Instance, legacy-area+migrateJobConnections, area, migrateJobConnections)
+	}
+	if !slices.Equal(need.Areas, []areaLimit{{Area: standInArea, Limit: area}}) {
+		t.Errorf("the area logins need %v, want %s at %d", need.Areas, standInArea, area)
+	}
+	if need.total() != legacy+migrateJobConnections {
+		t.Errorf("the instance holds %d in all, want %d", need.total(), legacy+migrateJobConnections)
+	}
+
+	// 🔴 A NON-RELATIONAL AREA-BOUND AREA HAS NO DATABASE LOGIN. mcp is area-bound-eligible and opens
+	// no pool, so it adds neither a login nor a Job.
+	standInAreaBound(t, "mcp")
+	st.Profile = string(functionalarea.ProfileFull)
+	need, err = instanceConnectionNeed(st)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(need.Areas) != 0 || need.Instance != legacyInstanceLimit(t, functionalarea.ProfileFull) {
+		t.Errorf("a non-relational area-bound area changed the need: %+v", need)
+	}
+}
+
+// 🔴 A NAME THE SERVER WOULD SHORTEN IS REFUSED, AND NO AREA LOGIN IS EVER AN INSTANCE'S.
+func TestAreaRoleNameIsRefusedRatherThanTruncatedAndIsNoInstanceName(t *testing.T) {
+	longest := strings.Repeat("a", maxInstanceNameLen)
+	if err := validateAreaRoleName(longest, "automation"); err != nil {
+		t.Errorf("the automation login of a %d-character instance does not fit: %v", maxInstanceNameLen, err)
+	}
+	if got := len(areaRoleName(longest, "automation")); got != 61 {
+		t.Errorf("the automation login of a %d-character instance is %d bytes, want 61", maxInstanceNameLen, got)
+	}
+	if err := validateAreaRoleName(longest, "dashboard-management"); err == nil {
+		t.Error("a login name longer than 63 bytes was accepted; PostgreSQL would truncate it")
+	}
+	for _, bad := range []string{"", "x_y", "x\x00"} {
+		if err := validateAreaRoleName("acme", bad); err == nil {
+			t.Errorf("area %q was accepted as a login name part", bad)
+		}
+	}
+	if err := ValidateInstanceName(areaRoleName("acme", "automation")); err == nil {
+		t.Error("an area login's name is a valid instance name, so another instance's login could collide with it")
+	}
+	if instanceOfLogin(areaRoleName("a-b", "x-y")) != "a-b" || instanceOfLogin("a-b") != "a-b" {
+		t.Error("an area login is not counted as its instance's")
+	}
+	// The prefix of one instance is no other instance's.
+	if strings.HasPrefix(areaRoleName("a-b", "x"), areaRolePrefix("a")) {
+		t.Error("instance a's prefix matches an area login of instance a-b")
+	}
+	// The Secret cannot collide with the instance login's.
+	for a := range relationalAreas {
+		if areaDatabaseSecretName("acme", string(a)) == instanceRdbSecretName("acme") {
+			t.Errorf("area %s's database Secret is the instance login's", a)
+		}
+	}
+}
+
+var dnsLabel = regexp.MustCompile(`^[a-z0-9]([-a-z0-9]*[a-z0-9])?$`)
+
+// 🔴 THE MIGRATION JOB'S NAME FITS A LABEL VALUE AT THE LONGEST INSTANCE NAME. The Job controller
+// labels its pods with it, so a name over 63 characters is refused by the API server.
+func TestAreaMigrateJobNameFitsAtTheLongestInstanceName(t *testing.T) {
+	longest := strings.Repeat("a", maxInstanceNameLen)
+	if got := areaMigrateJobName("acme", "automation"); got != "acme-automation-migrate" {
+		t.Errorf("a name that fits was changed: %q", got)
+	}
+	seen := map[string]string{}
+	for _, a := range append([]string{"automation"}, func() []string {
+		var out []string
+		for a := range relationalAreas {
+			out = append(out, string(a))
+		}
+		return out
+	}()...) {
+		name := areaMigrateJobName(longest, a)
+		if len(name) > maxJobNameLen || !dnsLabel.MatchString(name) {
+			t.Errorf("area %s's migration Job at a %d-character instance is %q (%d), not a valid label value",
+				a, maxInstanceNameLen, name, len(name))
+		}
+		if prev, dup := seen[name]; dup {
+			t.Errorf("areas %s and %s share the migration Job name %q", prev, a, name)
+		}
+		seen[name] = a
+	}
+	// Two names that agree for the kept prefix stay two Jobs.
+	if areaMigrateJobName(longest, "automation-one") == areaMigrateJobName(longest, "automation-two") {
+		t.Error("two areas whose names agree for the kept prefix share a migration Job")
+	}
+}
+
+// 🔴 MINTED ONCE, NEVER REPLACED; A RE-MINT CHANGES THE GENERATION, A RE-RUN DOES NOT.
+func TestAreaDatabaseSecretIsMintedOnceAndAReMintChangesItsGeneration(t *testing.T) {
+	ctx := context.Background()
+	st := mintState(t)
+	c := fake.NewClientset()
+	want := []areaLimit{{Area: "automation", Limit: 40}}
+	ns := InstanceNamespace(st.Instance)
+	name := areaDatabaseSecretName(st.Instance, "automation")
+	read := func() *corev1.Secret {
+		t.Helper()
+		s, err := c.CoreV1().Secrets(ns).Get(ctx, name, metav1.GetOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return s
+	}
+
+	first, err := ensureAreaDatabaseSecrets(ctx, c, st, want)
+	if err != nil {
+		t.Fatal(err)
+	}
+	settleStringDataLikeAnAPIServer(t, c)
+	s := read()
+	if string(s.Data[secretKeyUsername]) != areaRoleName(st.Instance, "automation") ||
+		len(first) != 1 || first[0].Password != string(s.Data[secretKeyPassword]) || first[0].Limit != 40 {
+		t.Fatalf("the minted Secret %v does not match the login returned %v", s.Data, first)
+	}
+	gen := s.Annotations[areaDatabaseGenerationAnnotation]
+	if gen == "" {
+		t.Fatal("a mint did not stamp a generation, so the area's pods would not roll onto the new password")
+	}
+
+	again, err := ensureAreaDatabaseSecrets(ctx, c, st, want)
+	if err != nil || again[0].Password != first[0].Password || read().Annotations[areaDatabaseGenerationAnnotation] != gen {
+		t.Fatalf("a re-run replaced the Secret (err %v)", err)
+	}
+
+	if err := c.CoreV1().Secrets(ns).Delete(ctx, name, metav1.DeleteOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	reminted, err := ensureAreaDatabaseSecrets(ctx, c, st, want)
+	if err != nil {
+		t.Fatal(err)
+	}
+	settleStringDataLikeAnAPIServer(t, c)
+	if reminted[0].Password == first[0].Password || read().Annotations[areaDatabaseGenerationAnnotation] == gen {
+		t.Fatal("a re-mint kept the old password or the old generation, so the area's pods would not roll")
+	}
+}
+
+// 🔴 A SECRET THAT NAMES ANOTHER LOGIN, OR HOLDS NO USABLE PASSWORD, IS REFUSED, NOT MINTED OVER.
+func TestAreaDatabaseSecretThatIsNotUsableIsRefused(t *testing.T) {
+	ctx := context.Background()
+	st := mintState(t)
+	ns := InstanceNamespace(st.Instance)
+	want := []areaLimit{{Area: "automation", Limit: 40}}
+	for _, tc := range []struct {
+		name string
+		data map[string][]byte
+		says string
+	}{
+		{"another login", map[string][]byte{secretKeyUsername: []byte(st.Instance), secretKeyPassword: []byte("pw-pw-pw")}, "names the login"},
+		{"no password", map[string][]byte{secretKeyUsername: []byte(areaRoleName(st.Instance, "automation"))}, "no usable"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := fake.NewClientset(&corev1.Secret{
+				ObjectMeta: metav1.ObjectMeta{Name: areaDatabaseSecretName(st.Instance, "automation"), Namespace: ns},
+				Data:       tc.data,
+			})
+			if _, err := ensureAreaDatabaseSecrets(ctx, c, st, want); err == nil || !strings.Contains(err.Error(), tc.says) {
+				t.Fatalf("got %v, want a refusal saying %q", err, tc.says)
+			}
+		})
+	}
+	failing := newAreaDatabasePassword
+	t.Cleanup(func() { newAreaDatabasePassword = failing })
+	newAreaDatabasePassword = func() (string, error) { return "", errors.New("no randomness") }
+	c := fake.NewClientset()
+	if _, err := ensureAreaDatabaseSecrets(ctx, c, st, want); err == nil {
+		t.Fatal("a failed mint was not reported")
+	}
+	if list, _ := c.CoreV1().Secrets(ns).List(ctx, metav1.ListOptions{}); len(list.Items) != 0 {
+		t.Fatal("a failed mint wrote a Secret")
+	}
+}
+
+// 🔴 A FAILED MIGRATION JOB IS REPORTED WITH ITS LOG, LIKE THE BROKER ADMINISTRATOR'S, and an
+// error that names no hook Job is left exactly as it came.
+func TestAFailedAreaMigrationJobIsReportedWithItsLog(t *testing.T) {
+	standInAreaBound(t, standInArea)
+	st := mintState(t)
+	st.Profile = string(functionalarea.ProfileDefault)
+	jobs := releaseHookJobs(st)
+	migrate := areaMigrateJobName(st.Instance, standInArea)
+	if len(jobs) != 2 || jobs[1].name != migrate {
+		t.Fatalf("the release's hook Jobs are %v; the stand-in area's migration Job %q is missing", jobs, migrate)
+	}
+
+	ns := InstanceNamespace(st.Instance)
+	cs := fake.NewClientset(&corev1.Pod{ObjectMeta: metav1.ObjectMeta{
+		Name: migrate + "-x", Namespace: ns, Labels: map[string]string{"job-name": migrate},
+	}})
+	helmSaid := errors.New("pre-upgrade hooks failed: job " + migrate + " failed: BackoffLimitExceeded")
+	got := hookJobFailure(context.Background(), cs, st.Instance, helmSaid, jobs[1])
+	if !errors.Is(got, helmSaid) || !strings.Contains(got.Error(), "migration Job") || !strings.Contains(got.Error(), "fake logs") {
+		t.Fatalf("the failure does not carry Helm's sentence, the Job and its log: %v", got)
+	}
+
+	other := errors.New("timed out waiting for the condition")
+	if got := hookJobsFailure(context.Background(), "", st.Instance, other, jobs); got != other {
+		t.Fatalf("an unrelated failure was rewritten: %v", got)
+	}
+	if got := hookJobsFailure(context.Background(), "", st.Instance, nil, jobs); got != nil {
+		t.Fatalf("no error became %v", got)
+	}
+}
+
+// ---------------------------------------------------------------------------------------------
+// Against a REAL PostgreSQL (DCCTL_TEST_POSTGRES_URL; see instancedb_test.go). Named
+// TestInstanceDatabase* so hack/migration-diff.sh's -run filter selects them.
+// ---------------------------------------------------------------------------------------------
+
+// withProvisionerAndAreaLogins is withProvisioner that also removes the area logins named, which
+// must go after their instance's database (they hold CONNECT on it) and before the provisioner
+// (which administers them).
+func withProvisionerAndAreaLogins(t *testing.T, logins map[string][]string) (*pgx.Conn, *url.URL) {
+	t.Helper()
+	ctx := context.Background()
+	su, _ := superuserConn(t)
+	drop := func() {
+		for inst, areas := range logins {
+			_, _ = su.Exec(ctx, "DROP DATABASE IF EXISTS "+pgx.Identifier{inst}.Sanitize()+" WITH (FORCE)")
+			for _, a := range areas {
+				_, _ = su.Exec(ctx, "DROP ROLE IF EXISTS "+pgx.Identifier{areaRoleName(inst, a)}.Sanitize())
+			}
+			_, _ = su.Exec(ctx, "DROP ROLE IF EXISTS "+pgx.Identifier{inst}.Sanitize())
+		}
+		_, _ = su.Exec(ctx, "DROP ROLE IF EXISTS "+testProvisioner)
+	}
+	drop()
+	t.Cleanup(drop) // registered first, so it runs after withProvisioner's own cleanup
+	instances := make([]string, 0, len(logins))
+	for inst := range logins {
+		instances = append(instances, inst)
+	}
+	return withProvisioner(t, instances...)
+}
+
+func roleExists(t *testing.T, q instanceDBQuerier, role string) bool {
+	t.Helper()
+	var ok bool
+	if err := q.QueryRow(context.Background(), `select exists(select 1 from pg_roles where rolname = $1)`, role).Scan(&ok); err != nil {
+		t.Fatal(err)
+	}
+	return ok
+}
+
+// 🔴🔴 THE AREA LOGIN CONNECTS TO ITS INSTANCE'S DATABASE AND CAN BUILD NOTHING IN IT. The positive
+// half (it connects, with the password given) is what makes the negative half mean anything.
+func TestInstanceDatabaseAreaLoginConnectsAndCanBuildNothing(t *testing.T) {
+	ctx := context.Background()
+	p, base := withProvisionerAndAreaLogins(t, map[string][]string{"ar-a": {"x-y"}, "ar-b": nil})
+	q := pgxSession{p}
+	area := areaLogin{Area: "x-y", Password: "area-pw", Limit: 10}
+	if err := ensureInstanceDatabaseAndAreaLogins(ctx, q, "ar-a", "inst-pw", testAdmission, []areaLogin{area}); err != nil {
+		t.Fatal(err)
+	}
+	if err := ensureInstanceDatabase(ctx, q, "ar-b", "b-pw", testAdmission); err != nil {
+		t.Fatal(err)
+	}
+	role := areaRoleName("ar-a", "x-y")
+	if got := loginLimit(t, q, role); got != 10 {
+		t.Errorf("the area login's limit is %d, want 10", got)
+	}
+
+	c, err := connectAs(t, base, role, "area-pw", "ar-a")
+	if err != nil {
+		t.Fatalf("the area login cannot connect to its instance's database with the password it was given: %v", err)
+	}
+	for _, stmt := range []string{
+		`CREATE SCHEMA s`,
+		`CREATE TEMP TABLE t (id int)`,
+		`CREATE TABLE public.t (id int)`,
+	} {
+		if _, err := c.Exec(ctx, stmt); pgErrorCode(err) != "42501" {
+			t.Errorf("as the area login, %q answered %v, want permission denied", stmt, err)
+		}
+	}
+	c.Close(ctx)
+
+	if c, err := connectAs(t, base, role, "area-pw", "ar-b"); err == nil {
+		c.Close(ctx)
+		t.Fatal("the area login of instance ar-a connected to instance ar-b's database")
+	}
+
+	// A second run is a no-op and keeps it connectable; a new password is re-asserted.
+	area.Password = "area-pw-2"
+	if err := ensureInstanceDatabaseAndAreaLogins(ctx, q, "ar-a", "inst-pw", testAdmission, []areaLogin{area}); err != nil {
+		t.Fatalf("a re-run: %v", err)
+	}
+	if serverChecksPasswords(t, base) {
+		if c, err := connectAs(t, base, role, "area-pw", "ar-a"); err == nil {
+			c.Close(ctx)
+			t.Error("the area login still takes the password it was re-passworded from")
+		}
+	}
+	if c, err := connectAs(t, base, role, "area-pw-2", "ar-a"); err != nil {
+		t.Errorf("the area login does not take the password it was re-passworded to: %v", err)
+	} else {
+		c.Close(ctx)
+	}
+}
+
+// 🔴 A LOGIN BY THE AREA'S NAME THAT IS NOT dcctl'S, OR THAT HOLDS MORE THAN AN AREA'S, IS REFUSED.
+func TestInstanceDatabaseAreaLoginRefusesWhatIsNotDcctls(t *testing.T) {
+	ctx := context.Background()
+	p, _ := withProvisionerAndAreaLogins(t, map[string][]string{"ar-c": {"x"}})
+	q := pgxSession{p}
+	su, _ := superuserConn(t)
+	area := areaLogin{Area: "x", Password: "area-pw", Limit: 10}
+	role := pgx.Identifier{areaRoleName("ar-c", "x")}.Sanitize()
+
+	// A stranger's role of the same name.
+	if _, err := su.Exec(ctx, "CREATE ROLE "+role+" LOGIN CONNECTION LIMIT 5"); err != nil {
+		t.Fatal(err)
+	}
+	err := ensureInstanceDatabaseAndAreaLogins(ctx, q, "ar-c", "pw", testAdmission, []areaLogin{area})
+	if !errors.Is(err, errInstanceDatabaseNotOurs) {
+		t.Fatalf("a role dcctl did not make was taken over: %v", err)
+	}
+	if _, err := su.Exec(ctx, "DROP ROLE "+role); err != nil {
+		t.Fatal(err)
+	}
+	if err := ensureInstanceDatabaseAndAreaLogins(ctx, q, "ar-c", "pw", testAdmission, []areaLogin{area}); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, plant := range []struct{ name, grant, revoke string }{
+		{"REPLICATION", "ALTER ROLE " + role + " REPLICATION", "ALTER ROLE " + role + " NOREPLICATION"},
+		{"BYPASSRLS", "ALTER ROLE " + role + " BYPASSRLS", "ALTER ROLE " + role + " NOBYPASSRLS"},
+		{"a membership", `GRANT "ar-c" TO ` + role, `REVOKE "ar-c" FROM ` + role},
+		{"TEMPORARY", `GRANT TEMPORARY ON DATABASE "ar-c" TO ` + role, `REVOKE TEMPORARY ON DATABASE "ar-c" FROM ` + role},
+	} {
+		if _, err := su.Exec(ctx, plant.grant); err != nil {
+			t.Fatalf("planting %s: %v", plant.name, err)
+		}
+		if err := ensureInstanceDatabaseAndAreaLogins(ctx, q, "ar-c", "pw", testAdmission, []areaLogin{area}); !errors.Is(err, errInstanceDatabaseNotOurs) {
+			t.Errorf("an area login holding %s was handed to services: %v", plant.name, err)
+		}
+		if _, err := su.Exec(ctx, plant.revoke); err != nil {
+			t.Fatalf("removing %s: %v", plant.name, err)
+		}
+	}
+}
+
+// 🔴 A RE-ADMIT OF THE SAME INSTANCE COUNTS ITS AREA LOGINS ONCE, AND ANOTHER INSTANCE COUNTS THEM
+// AS ONE INSTANCE'S.
+func TestInstanceDatabaseAdmissionCountsInstanceAndAreaLoginsOnce(t *testing.T) {
+	ctx := context.Background()
+	p, _ := withProvisionerAndAreaLogins(t, map[string][]string{"ad-a": {"x", "y"}, "ad-b": nil})
+	q := pgxSession{p}
+	// usable = 100 - 20 = 80 = 40 + 20 + 20: exactly full.
+	admit := connectionAdmission{Limit: 40, Budget: 100}
+	areas := []areaLogin{{Area: "x", Password: "pw-x", Limit: 20}, {Area: "y", Password: "pw-y", Limit: 20}}
+	if err := ensureInstanceDatabaseAndAreaLogins(ctx, q, "ad-a", "pw", admit, areas); err != nil {
+		t.Fatal(err)
+	}
+	if err := ensureInstanceDatabaseAndAreaLogins(ctx, q, "ad-a", "pw", admit, areas); err != nil {
+		t.Fatalf("re-admitting the same instance counted its own logins against it: %v", err)
+	}
+	if _, err := checkInstanceAndAreaLoginsResize(ctx, q, "ad-a", admit, limitsOf(areas)); err != nil {
+		t.Fatalf("an upgrade asking for nothing new was refused: %v", err)
+	}
+
+	err := ensureInstanceDatabase(ctx, q, "ad-b", "pw", connectionAdmission{Limit: 1, Budget: 100})
+	if !errors.Is(err, errNoConnectionBudget) {
+		t.Fatalf("a store with no room left admitted another instance: %v", err)
+	}
+	if !strings.Contains(err.Error(), "80 already granted to 1 other instance(s)") {
+		t.Errorf("the refusal counts logins, not instances: %v", err)
+	}
+	// An area login over the budget refuses the instance before anything is created.
+	err = ensureInstanceDatabaseAndAreaLogins(ctx, q, "ad-b", "pw", connectionAdmission{Limit: 1, Budget: 200},
+		[]areaLogin{{Area: "z", Password: "pw-z", Limit: 200}})
+	if !errors.Is(err, errNoConnectionBudget) || roleExists(t, q, "ad-b") {
+		t.Fatalf("an area login over the budget was not refused before the instance was created: %v", err)
+	}
+}
+
+// 🔴 AN UPGRADE CREATES THE AREA LOGIN, ONCE; A RE-RUN CHANGES NOTHING; THE SHRINK LOWERS IT.
+func TestInstanceDatabaseUpgradeCreatesAreaLoginIdempotently(t *testing.T) {
+	ctx := context.Background()
+	p, base := withProvisionerAndAreaLogins(t, map[string][]string{"up-a": {"x"}})
+	q := pgxSession{p}
+	admit := connectionAdmission{Limit: 40, Budget: 200}
+	if err := ensureInstanceDatabase(ctx, q, "up-a", "pw", admit); err != nil {
+		t.Fatal(err)
+	}
+	role := areaRoleName("up-a", "x")
+	want := []areaLogin{{Area: "x", Password: "pw-x", Limit: 30}}
+
+	if _, err := checkInstanceAndAreaLoginsResize(ctx, q, "up-a", admit, limitsOf(want)); err != nil {
+		t.Fatalf("the precheck refused an area login the store has room for: %v", err)
+	}
+	if roleExists(t, q, role) {
+		t.Fatal("the precheck created the area login; it must change nothing")
+	}
+	for run := 1; run <= 2; run++ {
+		have, err := growInstanceAndAreaLogins(ctx, q, "up-a", admit, want)
+		if err != nil || have != 40 {
+			t.Fatalf("grow run %d: have %d, err %v", run, have, err)
+		}
+		if got := loginLimit(t, q, role); got != 30 {
+			t.Fatalf("grow run %d left the area login at %d, want 30", run, got)
+		}
+		if got := loginLimit(t, q, "up-a"); got != 40 {
+			t.Fatalf("grow run %d moved the instance login to %d", run, got)
+		}
+	}
+	if c, err := connectAs(t, base, role, "pw-x", "up-a"); err != nil {
+		t.Fatalf("the area login an upgrade created cannot connect: %v", err)
+	} else {
+		c.Close(ctx)
+	}
+
+	// A release needing less: the grow keeps the larger limit through the rollout; the shrink lowers it.
+	smaller := []areaLogin{{Area: "x", Password: "pw-x", Limit: 10}}
+	if _, err := growInstanceAndAreaLogins(ctx, q, "up-a", admit, smaller); err != nil {
+		t.Fatal(err)
+	}
+	if got := loginLimit(t, q, role); got != 30 {
+		t.Fatalf("the grow lowered the area login to %d before the rollout", got)
+	}
+	if err := shrinkAreaLogins(ctx, q, "up-a", limitsOf(smaller)); err != nil {
+		t.Fatal(err)
+	}
+	if got := loginLimit(t, q, role); got != 10 {
+		t.Fatalf("the shrink left the area login at %d, want 10", got)
+	}
+
+	// A grow the store has no room for is refused, and creates nothing.
+	tight := connectionAdmission{Limit: 40, Budget: 70}
+	if _, err := growInstanceAndAreaLogins(ctx, q, "up-a", tight, []areaLogin{{Area: "x", Password: "pw-x", Limit: 30}}); !errors.Is(err, errNoConnectionBudget) {
+		t.Fatalf("a grow over the budget was not refused: %v", err)
+	}
+	if got := loginLimit(t, q, role); got != 10 {
+		t.Fatalf("a refused grow moved the area login to %d", got)
+	}
+}
+
+// 🔴 DESTROY DROPS EVERY AREA LOGIN, WITH THE DATABASE OR WITHOUT IT.
+func TestInstanceDatabaseDestroyDropsAreaLogins(t *testing.T) {
+	ctx := context.Background()
+	p, _ := withProvisionerAndAreaLogins(t, map[string][]string{"dr-a": {"x", "y"}, "dr-b": {"x"}, "dr-c": {"x"}})
+	q := pgxSession{p}
+	su, _ := superuserConn(t)
+	two := []areaLogin{{Area: "x", Password: "pw-x", Limit: 5}, {Area: "y", Password: "pw-y", Limit: 5}}
+	if err := ensureInstanceDatabaseAndAreaLogins(ctx, q, "dr-a", "pw", testAdmission, two); err != nil {
+		t.Fatal(err)
+	}
+	if err := dropInstanceDatabase(ctx, q, "dr-a"); err != nil {
+		t.Fatalf("destroying an instance with area logins: %v", err)
+	}
+	for _, r := range []string{"dr-a", areaRoleName("dr-a", "x"), areaRoleName("dr-a", "y")} {
+		if roleExists(t, q, r) {
+			t.Errorf("the destroy left role %q", r)
+		}
+	}
+
+	// Interrupted after the database went: the area login is still dropped.
+	if err := ensureInstanceDatabaseAndAreaLogins(ctx, q, "dr-b", "pw", testAdmission, two[:1]); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := su.Exec(ctx, `DROP DATABASE "dr-b" WITH (FORCE)`); err != nil {
+		t.Fatal(err)
+	}
+	if err := dropInstanceDatabase(ctx, q, "dr-b"); err != nil {
+		t.Fatalf("finishing an interrupted destroy: %v", err)
+	}
+	if roleExists(t, q, areaRoleName("dr-b", "x")) {
+		t.Error("finishing an interrupted destroy left the area login")
+	}
+
+	// A role by the prefix that dcctl did not make is refused, not dropped.
+	if err := ensureInstanceDatabase(ctx, q, "dr-c", "pw", testAdmission); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := su.Exec(ctx, `CREATE ROLE "dr-c_x"`); err != nil {
+		t.Fatal(err)
+	}
+	if err := dropInstanceDatabase(ctx, q, "dr-c"); !errors.Is(err, errInstanceDatabaseNotOurs) {
+		t.Fatalf("a role dcctl did not make was dropped or ignored: %v", err)
+	}
+	if !roleExists(t, pgxSession{su}, "dr-c_x") {
+		t.Fatal("a role dcctl did not make was dropped")
+	}
+}

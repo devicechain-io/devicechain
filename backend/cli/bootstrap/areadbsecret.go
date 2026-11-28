@@ -1,0 +1,129 @@
+// Copyright The DeviceChain Authors
+// SPDX-License-Identifier: Apache-2.0
+
+package bootstrap
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"fmt"
+	"time"
+
+	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/kubernetes"
+)
+
+// The password of an area-bound relational area's database login (areadbrole.go), in a Secret
+// of its own: dci-<instance>-rdb-<area>, with the login's username and password.
+//
+// 🔑 MINTED ONCE AND NEVER REPLACED HERE, the way the area's mint credential is
+// (areamintsecret.go). The store keeps only a verifier, so the Secret is the one place the
+// password exists; replacing it would leave every running pod of the area on a password the
+// login no longer takes. What IS re-asserted on every run is the login's verifier, from the
+// Secret: a store restored from a backup taken before a re-mint, or a login re-passworded by
+// hand, is brought back to what the pods hold.
+//
+// 🔴 A RE-MINT MUST ROLL THE AREA'S PODS. A Secret deleted by hand is minted again with a new
+// password, and the login is re-passworded to it; a pod that read the old one at its start keeps
+// it until it restarts. So a mint stamps the Secret with a fresh, non-secret generation
+// (areaDatabaseGenerationAnnotation), and the chart annotates the area's pod template with it,
+// which changes the template and rolls the pods exactly when the password changed.
+
+const (
+	// areaDatabaseGenerationAnnotation is the non-secret stamp a mint writes, changed by every
+	// mint and by nothing else.
+	areaDatabaseGenerationAnnotation = "devicechain.io/rdb-login-generation"
+	// areaDatabaseGenerationBytes is the size of a generation.
+	areaDatabaseGenerationBytes = 8
+)
+
+// areaDatabaseSecretName is the Secret holding an area's database login.
+func areaDatabaseSecretName(instance, area string) string {
+	return "dci-" + instance + "-rdb-" + area
+}
+
+// newAreaDatabasePassword mints a password. A variable only so a test can make a mint fail.
+var newAreaDatabasePassword = mintPassword
+
+// newAreaDatabaseGeneration mints a generation stamp.
+func newAreaDatabaseGeneration() (string, error) {
+	b := make([]byte, areaDatabaseGenerationBytes)
+	if _, err := rand.Read(b); err != nil {
+		return "", fmt.Errorf("minting a login generation: %w", err)
+	}
+	return hex.EncodeToString(b), nil
+}
+
+// ensureAreaDatabaseSecrets makes sure every area login wanted has its Secret, and returns the
+// logins with the passwords their Secrets hold. It writes nothing for an instance that runs no
+// area-bound relational area.
+func ensureAreaDatabaseSecrets(ctx context.Context, typed kubernetes.Interface, st *State, want []areaLimit) ([]areaLogin, error) {
+	if len(want) == 0 {
+		return nil, nil
+	}
+	ns := InstanceNamespace(st.Instance)
+	logins := make([]areaLogin, 0, len(want))
+	for _, a := range want {
+		if err := validateAreaRoleName(st.Instance, a.Area); err != nil {
+			return nil, err
+		}
+		role := areaRoleName(st.Instance, a.Area)
+		name := areaDatabaseSecretName(st.Instance, a.Area)
+		s, err := typed.CoreV1().Secrets(ns).Get(ctx, name, metav1.GetOptions{})
+		switch {
+		case err == nil:
+			user, pass := string(s.Data[secretKeyUsername]), string(s.Data[secretKeyPassword])
+			if user != role {
+				return nil, fmt.Errorf("Secret %s/%s names the login %q, and area %s of this instance signs in as %q. "+
+					"Refusing to re-password a login the Secret does not name: delete the Secret to have dcctl mint "+
+					"a new password, or correct its %q", ns, name, user, a.Area, role, secretKeyUsername)
+			}
+			if _, verr := scramSHA256Verifier(pass); verr != nil {
+				return nil, fmt.Errorf("Secret %s/%s exists but holds no usable %q (%v), so area %s could not sign "+
+					"in to the relational store. Refusing to mint over it: delete the Secret to have dcctl mint a new "+
+					"password", ns, name, secretKeyPassword, verr, a.Area)
+			}
+			logins = append(logins, areaLogin{Area: a.Area, Password: pass, Limit: a.Limit})
+			continue // present: never replaced here
+		case !apierrors.IsNotFound(err):
+			return nil, fmt.Errorf("reading the database login of %s from Secret %s/%s: %w", a.Area, ns, name, err)
+		}
+		pass, err := newAreaDatabasePassword()
+		if err != nil {
+			return nil, err
+		}
+		gen, err := newAreaDatabaseGeneration()
+		if err != nil {
+			return nil, err
+		}
+		if err := writeOwnedSecret(ctx, typed, instanceOwner(st.Instance, st.InstanceUID), ownedSecret{
+			Name:        name,
+			Namespace:   ns,
+			Type:        corev1.SecretTypeOpaque,
+			Labels:      map[string]string{"app.kubernetes.io/component": a.Area},
+			Annotations: map[string]string{areaDatabaseGenerationAnnotation: gen},
+			Data:        map[string]string{secretKeyUsername: role, secretKeyPassword: pass},
+		}, time.Now); err != nil {
+			return nil, err
+		}
+		logins = append(logins, areaLogin{Area: a.Area, Password: pass, Limit: a.Limit})
+	}
+	return logins, nil
+}
+
+// areaDatabaseLogins is ensureAreaDatabaseSecrets on the run's cluster. Indirected so the
+// steps that call it can be driven without one; it is reached only when the instance runs an
+// area-bound relational area, so an instance that runs none opens no client for it.
+var areaDatabaseLogins = func(ctx context.Context, st *State, want []areaLimit) ([]areaLogin, error) {
+	if len(want) == 0 {
+		return nil, nil
+	}
+	_, _, typed, err := kubeClients(st.KubeContext)
+	if err != nil {
+		return nil, fmt.Errorf("connecting to the cluster to read the areas' database logins: %w", err)
+	}
+	return ensureAreaDatabaseSecrets(ctx, typed, st, want)
+}

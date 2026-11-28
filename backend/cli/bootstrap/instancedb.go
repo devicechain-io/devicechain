@@ -99,8 +99,22 @@ var errNoConnectionBudget = errors.New("the relational store has no connection b
 // the store — the limits of the logins the provisioner administers — so it needs no
 // second record, and dropping a login gives its share back.
 func ensureInstanceDatabase(ctx context.Context, q instanceDBQuerier, instance, password string, admit connectionAdmission) error {
+	return ensureInstanceDatabaseAndAreaLogins(ctx, q, instance, password, admit, nil)
+}
+
+// ensureInstanceDatabaseAndAreaLogins is ensureInstanceDatabase that also makes every area
+// login given exist (areadbrole.go), admitting the instance's login and its area logins
+// together: admit.Limit is the instance login's own limit, and what is admitted is it plus
+// every area login's. With no area logins it is exactly ensureInstanceDatabase.
+func ensureInstanceDatabaseAndAreaLogins(ctx context.Context, q instanceDBQuerier, instance, password string,
+	admit connectionAdmission, areas []areaLogin) error {
 	if err := validateAdmission(instance, admit); err != nil {
 		return err
+	}
+	for _, a := range areas {
+		if err := validateAreaRoleName(instance, a.Area); err != nil {
+			return err
+		}
 	}
 	ident := pgx.Identifier{instance}.Sanitize()
 	verifier, err := scramSHA256Verifier(password)
@@ -114,7 +128,7 @@ func ensureInstanceDatabase(ctx context.Context, q instanceDBQuerier, instance, 
 	defer func() {
 		_, _ = q.Exec(context.WithoutCancel(ctx), "select pg_advisory_unlock($1)", int64(instanceAdmissionLock))
 	}()
-	if err := admitInstance(ctx, q, instance, admit); err != nil {
+	if err := admitInstance(ctx, q, instance, admitted(admit, limitsOf(areas))); err != nil {
 		return err
 	}
 
@@ -201,7 +215,20 @@ func ensureInstanceDatabase(ctx context.Context, q instanceDBQuerier, instance, 
 		return fmt.Errorf("database %q is still open to every login on the relational store after "+
 			"revoking PUBLIC's access, so any other instance could connect to it", instance)
 	}
+
+	// THE AREA LOGINS, once the database they are given CONNECT on exists.
+	for _, a := range areas {
+		if err := ensureAreaLogin(ctx, q, instance, a); err != nil {
+			return err
+		}
+	}
 	return nil
+}
+
+// admitted is the admission of an instance's login together with its area logins: the limit
+// admission counts is all of them.
+func admitted(admit connectionAdmission, areas []areaLimit) connectionAdmission {
+	return connectionAdmission{Limit: connectionNeed{Instance: admit.Limit, Areas: areas}.total(), Budget: admit.Budget}
 }
 
 // validateAdmission refuses an instance name that is not one, and a limit or budget that
@@ -220,6 +247,8 @@ func validateAdmission(instance string, admit connectionAdmission) error {
 // instanceLogin is what the store says about the role named after an instance.
 type instanceLogin struct {
 	super, createdb, createrole bool
+	// replication and bypassrls are refused on an area login (refuseIfNotDcctlsAreaLogin).
+	replication, bypassrls bool
 	// admin is whether the provisioner holds ADMIN on it — whether it created it.
 	admin bool
 	// limit is its CONNECTION LIMIT; negative is none.
@@ -228,7 +257,7 @@ type instanceLogin struct {
 
 // instanceLoginSQL reads the role named after an instance, as the provisioner sees it.
 const instanceLoginSQL = `
-		select r.rolsuper, r.rolcreatedb, r.rolcreaterole, r.rolconnlimit,
+		select r.rolsuper, r.rolcreatedb, r.rolcreaterole, r.rolreplication, r.rolbypassrls, r.rolconnlimit,
 		       coalesce((select bool_or(m.admin_option) from pg_auth_members m
 		                 where m.roleid = r.oid and m.member = (select oid from pg_roles where rolname = current_user)), false)
 		from pg_roles r where r.rolname = $1`
@@ -239,7 +268,7 @@ const instanceLoginSQL = `
 func readInstanceLogin(ctx context.Context, q instanceDBQuerier, instance string) (instanceLogin, bool, error) {
 	var l instanceLogin
 	var limit int32
-	err := q.QueryRow(ctx, instanceLoginSQL, instance).Scan(&l.super, &l.createdb, &l.createrole, &limit, &l.admin)
+	err := q.QueryRow(ctx, instanceLoginSQL, instance).Scan(&l.super, &l.createdb, &l.createrole, &l.replication, &l.bypassrls, &limit, &l.admin)
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
 		return instanceLogin{}, false, nil
@@ -270,14 +299,19 @@ func (l instanceLogin) refuseIfNotDcctls(instance string) error {
 	return nil
 }
 
-// grantedLimitsSQL reads the limits of every login the provisioner administers but one.
+// grantedLimitsSQL reads the limits of every login the provisioner administers but the
+// instance's own: its login ($1) and its area logins (named with the prefix $2, areadbrole.go).
+//
+// 🔴 BOTH, OR A RE-ADMIT COUNTS THE INSTANCE TWICE. Excluding only the login would count the
+// instance's area logins as granted to someone else and then admit them again as this
+// instance's need, so an upgrade that adds nothing could be refused.
 const grantedLimitsSQL = `
 		select coalesce(array_agg(rolname order by rolname), '{}'),
 		       coalesce(array_agg(rolconnlimit order by rolname), '{}')
 		from (select r.rolname, r.rolconnlimit from pg_roles r
 		      join pg_auth_members m on m.roleid = r.oid and m.admin_option
 		      where m.member = (select oid from pg_roles where rolname = current_user)
-		        and r.rolcanlogin and r.rolname <> $1) granted`
+		        and r.rolcanlogin and r.rolname <> $1 and not starts_with(r.rolname, $2)) granted`
 
 // admitInstance refuses an instance whose connection limit does not fit in what the
 // store has left.
@@ -286,7 +320,7 @@ func admitInstance(ctx context.Context, q instanceDBQuerier, instance string, ad
 	var unlimited []string
 	var names []string
 	var limits []int32
-	if err := q.QueryRow(ctx, grantedLimitsSQL, instance).Scan(&names, &limits); err != nil {
+	if err := q.QueryRow(ctx, grantedLimitsSQL, instance, areaRolePrefix(instance)).Scan(&names, &limits); err != nil {
 		return fmt.Errorf("reading the connection limits already granted on the relational store: %w", err)
 	}
 	for i, n := range names {
@@ -304,12 +338,18 @@ func admitInstance(ctx context.Context, q instanceDBQuerier, instance string, ad
 			"is left. Recreate them (`dcctl destroy` then `dcctl bootstrap`) first",
 			errNoConnectionBudget, strings.Join(unlimited, ", "))
 	}
+	// An instance with area logins holds more than one login, so "other instance(s)" counts
+	// instances, not logins.
+	others := map[string]bool{}
+	for _, n := range names {
+		others[instanceOfLogin(n)] = true
+	}
 	usable := admit.Budget - rdbReservedConnections
 	if granted+admit.Limit > usable {
 		return fmt.Errorf("%w: instance %q needs %d connections, and the store's budget of %d (less %d "+
 			"reserved) has %d left after the %d already granted to %d other instance(s). Destroy an "+
 			"instance, or raise the budget by re-running `dcctl install` with a larger --max-connections", errNoConnectionBudget, instance, admit.Limit, admit.Budget,
-			rdbReservedConnections, max(usable-granted, 0), granted, len(names))
+			rdbReservedConnections, max(usable-granted, 0), granted, len(others))
 	}
 	return nil
 }
@@ -380,19 +420,27 @@ func dropInstanceDatabase(ctx context.Context, q instanceDBQuerier, instance str
 		}
 	}
 
+	// The instance's area logins, whichever areas made them. After the database, so the CONNECT
+	// they were granted on it has gone with it and nothing in it still names them; and in the
+	// database-already-absent case too, since an interrupted destroy can leave them behind.
+	if err := dropAreaLogins(ctx, q, instance); err != nil {
+		return err
+	}
+
 	// 🔴 VERIFIED, NOT ASSUMED. The statements above can succeed and still leave something
 	// behind — a database recreated by a service mid-drop, a role another grantor still
 	// holds — and a destroy that reports success over a database still sitting in the
 	// shared store is the one outcome this function exists to prevent.
-	var dbLeft, roleLeft bool
+	var dbLeft, roleLeft, areaLeft bool
 	if err := q.QueryRow(ctx, `select exists(select 1 from pg_database where datname = $1),
-	                                  exists(select 1 from pg_roles where rolname = $1)`,
-		instance).Scan(&dbLeft, &roleLeft); err != nil {
+	                                  exists(select 1 from pg_roles where rolname = $1),
+	                                  exists(select 1 from pg_roles where starts_with(rolname, $2))`,
+		instance, areaRolePrefix(instance)).Scan(&dbLeft, &roleLeft, &areaLeft); err != nil {
 		return fmt.Errorf("confirming the database and login for instance %q are gone: %w", instance, err)
 	}
-	if dbLeft || roleLeft {
+	if dbLeft || roleLeft || areaLeft {
 		return fmt.Errorf("after dropping them, the relational store still has database=%t login=%t "+
-			"for instance %q", dbLeft, roleLeft, instance)
+			"area logins=%t for instance %q", dbLeft, roleLeft, areaLeft, instance)
 	}
 	return nil
 }
