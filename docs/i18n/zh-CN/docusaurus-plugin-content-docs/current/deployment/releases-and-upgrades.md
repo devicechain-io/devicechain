@@ -522,7 +522,7 @@ dcctl bootstrap local devicechain
 
 ### v1.10.0 — 设备可接受批量变更，指标可携带文本，安装可以引导完成 {#v1100-upgrade}
 
-`v1.10.0` 是从 `v1.9.x` 就地升级：先为集群执行 `dcctl install`，再为每个实例执行一次 `dcctl upgrade`，详见[滚动升级](#rolling-upgrades)。两条命令都要使用 **v1.10.0 的 `dcctl`**，并配合 OpenTofu 或 Terraform 1.10 及以上版本；除 `--version` 外，还要向 `dcctl install` 提供集群的设置，例如 `--cluster`、`--kube-context`、`--ha`、`--compact` 和 `--database-node-selector`。本版本追加十二个迁移，在各服务首次启动时运行：`device-management` 九个，`device-state` 一个，`event-management` 一个，`update-management` 一个。每个迁移在失败后都可以重新运行。它们创建表、索引、两个函数和一个触发器，并添加可为空或带默认值的列。本版本新增的配置键均为可选，除非你设置，否则不会出现，因此升级滚动期间，`v1.9.x` 的 Pod 可与 `v1.10.0` 的 Pod 并存运行。升级只能向前：无法降级回 `v1.9.x`。`dcctl upgrade` 会拒绝跳过次版本。如果你来自 `v1.8.x` 或更早版本，请先逐个升级中间的次版本，每个版本都使用其自己的 `dcctl` 和 `--version`，并遵循各自的说明（参见[受支持的升级路径](./versioning-policy.md#upgrade-paths)）。对于 `v1.9.0`，请见 [`v1.9.0` 说明](#v190-upgrade)。
+`v1.10.0` 是从 `v1.9.x` 就地升级：先为集群执行 `dcctl install`，再为每个实例执行一次 `dcctl upgrade`，详见[滚动升级](#rolling-upgrades)。两条命令都要使用 **v1.10.0 的 `dcctl`**，并配合 OpenTofu 或 Terraform 1.10 及以上版本；除 `--version` 外，还要向 `dcctl install` 提供集群的设置，例如 `--cluster`、`--kube-context`、`--ha`、`--compact` 和 `--database-node-selector`。本版本追加十五个迁移，在各服务首次启动时运行：`device-management` 十个，`update-management` 两个，`device-state`、`event-management` 和 `user-management` 各一个。每个迁移在失败后都可以重新运行。它们创建表、索引、两个函数和一个触发器，并添加可为空或带默认值的列；其中 `user-management` 的迁移还会标记现有账户，详见[升级到 v1.10.0 之前](#v1100-before-upgrade)。本版本新增的配置键均为可选，除非你设置，否则不会出现，因此升级滚动期间，`v1.9.x` 的 Pod 可与 `v1.10.0` 的 Pod 并存运行。升级只能向前：无法降级回 `v1.9.x`。`dcctl upgrade` 会拒绝跳过次版本。如果你来自 `v1.8.x` 或更早版本，请先逐个升级中间的次版本，每个版本都使用其自己的 `dcctl` 和 `--version`，并遵循各自的说明（参见[受支持的升级路径](./versioning-policy.md#upgrade-paths)）。对于 `v1.9.0`，请见 [`v1.9.0` 说明](#v190-upgrade)。
 
 ```bash
 dcctl install local --version v1.10.0
@@ -530,9 +530,9 @@ dcctl upgrade local devicechain --version v1.10.0 --dry-run
 dcctl upgrade local devicechain --version v1.10.0
 ```
 
-适用[版本与升级策略](./versioning-policy.md)。本版本新增受保障的接口，且不移除任何接口。它弃用了 `fleetOperationReadiness` 及其 `FleetOperationReadiness` 和 `FleetOperationEnforcement` 类型、`dcctl fleet-op readiness`、通知策略的 `deviceTypeToken` 字段，以及嵌入在备份 `endpointUrl` 中的凭据。这些都会继续可用，直到弃用期结束后，在之后的某个主版本中被拒绝。由规则发送的命令现在计入租户的出站速率，回放也按进程设有上限；请在[升级到 v1.10.0 之前](#v1100-before-upgrade)中检查这两项。Helm values 和实例配置不在受保障的兼容范围内。
+适用[版本与升级策略](./versioning-policy.md)。本版本新增受保障的接口，且不移除任何接口。它弃用了 `fleetOperationReadiness` 及其 `FleetOperationReadiness` 和 `FleetOperationEnforcement` 类型、`dcctl fleet-op readiness`、通知策略的 `deviceTypeToken` 字段，以及嵌入在备份 `endpointUrl` 中的凭据。这些都会继续可用，直到弃用期结束后，在之后的某个主版本中被拒绝。由规则发送的命令现在计入租户的出站速率，回放也按进程设有上限；请在[升级到 v1.10.0 之前](#v1100-before-upgrade)中检查这两项。针对设备访问令牌、MQTT 会话与连接、GraphQL 操作和邀请密码的新安全边界会拒绝上一版本接受的部分请求；它们也列在该处。Helm values 和实例配置不在受保障的兼容范围内。
 
-亮点：设备批量变更可在最多 10,000 台设备上设置一个已声明的共享配置键，并且只有设备自己上报后才算完成（预览功能）。指标可以声明为 `STRING`，其文本会显示在设备页面、仪表板中并提供给 AI 代理，但绝不会作为数字绘图。`dcctl install` 和 `dcctl bootstrap` 提供可选的终端界面，在安装任何内容之前需要你批准审核，`dcctl setup local`（预览功能）会继续创建第一个实例。`dcctl install --output json` 以事件流的形式报告安装过程，dcctl 会隐去写在 URL 中的凭据。MCP 服务器提供三项技能，引导助手使用现有工具完成常见的多步骤工作（预览功能）。`Instance` 资源现在也以 `core.devicechain.io/v1` 提供（预览功能），大于 64 MiB 的更新制品可以存储在 S3 上，较早的小时汇总会在后台补全。
+亮点：设备批量变更可在最多 10,000 台设备上设置一个已声明的共享配置键，并且只有设备自己上报后才算完成（预览功能）。指标可以声明为 `STRING`，其文本会显示在设备页面、仪表板中并提供给 AI 代理，但绝不会作为数字绘图。`dcctl install` 和 `dcctl bootstrap` 提供可选的终端界面，在安装任何内容之前需要你批准审核，`dcctl setup local`（预览功能）会继续创建第一个实例。`dcctl install --output json` 以事件流的形式报告安装过程，dcctl 会隐去写在 URL 中的凭据。MCP 服务器提供三项技能，引导助手使用现有工具完成常见的多步骤工作（预览功能）。`Instance` 资源现在也以 `core.devicechain.io/v1` 提供（预览功能），大于 64 MiB 的更新制品可以存储在 S3 上，较早的小时汇总会在后台补全。安全边界更严格：新的设备访问令牌至少需要 22 个字符，每台设备都有 MQTT 会话和连接速率上限，GraphQL 操作有成本和别名上限，通过接受邀请设置的密码只能登录为其担保的租户。
 
 新增内容：
 
@@ -556,6 +556,19 @@ dcctl upgrade local devicechain --version v1.10.0
 - **滚动升级期间**，上一版本的 Pod 对 `STRING` 指标的处理不同，因此请在升级完成之后再声明 `STRING` 指标。尚未升级的 device-management Pod 会把已声明的 `STRING` 值作为 `declared_not_storable` 丢弃；如果一条消息在新旧 device-management Pod 之间被重新投递，其数值读数可能被存储两次，使该消息在小时汇总中的总和与计数翻倍。尚未升级的 device-state Pod 会把看起来像数字的 `STRING` 值（`"12"`）存为数字 12，并让之前的文本留在旁边，直到更新的读数替换该行。尚未升级的 event-processing Pod 会让规则把这样的值当作数字读取。
 - **新建的本地集群只能从本机访问，非终端的文本输出不再打印超级用户密码。** `dcctl install local` 创建的 kind 集群现在将端口 80、443 和 1883-1885 发布在 `127.0.0.1` 上，而不是所有网络接口。如果您需要从其他机器（网络中的设备、手机、另一台电脑）访问本地安装，请使用 `dcctl install local` 或 `dcctl setup local` 的新选项 `--expose-lan` 创建集群。已存在的集群保留其创建时的端口，直到您删除并重新创建它。另外，使用纯文本输出的 `dcctl bootstrap` 现在仅在输出为终端时显示生成的超级用户密码。管道或重定向的输出（例如 CI 日志）会改为指明保存该密码的 Secret；请使用报告中打印的 `kubectl ... get secret` 命令读取。原先从 bootstrap 输出中获取密码的脚本必须改为读取该 Secret。
 - **更新下载始终以附件形式提供。** 制品下载端点现在对所有请求（包括范围请求和 `HEAD` 请求）都返回 `Content-Type: application/octet-stream`、`Content-Disposition: attachment` 以及严格的 `Content-Security-Policy`，无论制品声明的媒体类型是什么。声明的媒体类型在目录和 API 中保持不变，下载响应还会在 `X-DeviceChain-Artifact-Media-Type` 响应头中携带它。若设备客户端此前通过下载的 `Content-Type` 获取制品类型，应改为读取该响应头；只保存字节并校验摘要的客户端无需任何更改。
+- **新的设备访问令牌至少需要 22 个字符。** 创建或更新 `ACCESS_TOKEN` 凭据以及使用指定令牌替换设备时，短于 22 字节的 `credentialId` 现在会以 `INVALID_VALUE` 被拒绝。使用出厂凭据导入设备不受影响：这些是设备已经携带的令牌，因此较短的令牌仍会被导入，重新运行之前的导入文件仍会报告 `EXISTS`。对于随机的 base64url 值，这相当于 128 位；控制台生成的随机 UUID 满足要求。已存储的令牌以及导入的短令牌继续有效，因此升级不会造成中断，但每次使用短于最小长度的令牌进行认证时，都会使 `device_credential_short_access_token_authentications_total` 递增，并记录一条标明租户和凭据的警告。升级前，请检查设置短访问令牌的预配脚本；升级后，请轮换该指标或警告所指出的凭据。
+- **重新运行 bootstrap 需要现有托管文件的口令。** 如果根密钥托管文件已存在，`dcctl bootstrap` 会询问一次写入该文件时使用的口令，并在执行任何集群步骤之前打开文件。通过提示、`--escrow-passphrase-file` 或 `DCCTL_ESCROW_PASSPHRASE` 提供原口令；口令不同或文件损坏都会提前终止运行。要针对运行中的实例检查恢复能力，请使用 `dcctl secrets escrow verify <path> --instance <instance> --open`，并通过口令文件或环境变量提供口令。不加 `--open` 时，验证仍然仅比较明文头部的指纹。kubeconfig 输出脱敏还会覆盖普通插件设置名称下的 URL 密码、JWT 和不透明口令，同时保留普通配置、区域和命名空间名称。
+- **GraphQL 操作有了成本限制。** 每个服务现在会在执行前为每个操作计算成本：每个选择的字段成本为 1，
+  一页结果下的所有内容成本乘以该页的行数。成本超过 100,000 的操作会被拒绝；在同一层级以超过 20
+  个名称（别名）选择同一字段的操作也会被拒绝。控制台、仪表盘应用、SDK、`dcctl` 和 MCP 服务器的请求远低于这两个限制。
+  被拒绝的请求返回 HTTP 200，带一个错误，其 `extensions.code` 为 `QUERY_TOO_COSTLY` 或 `TOO_MANY_ALIASES`，
+  每个服务在 `devicechain_graphql_work_refused_total` 指标中统计拒绝次数。如果你自己的集成被拒绝，
+  请让它请求更小的页，或用 `DC_GRAPHQL_MAX_QUERY_COST` 或 `DC_GRAPHQL_MAX_FIELD_ALIASES` 提高该服务的限制。
+  见[查询成本](../reference/graphql-api.md#query-cost)。
+- **通过接受邀请设置的密码现在只能登录为其担保的租户。** 新用户使用密码接受某个租户的邀请后，该密码可以进入该租户，以及该用户之后用此密码登录并接受其邀请的其他租户。它不再能进入另一个租户以其他方式关联到同一地址的成员身份，例如邀请被撤销后又被手动启用的成员。这些成员身份不会出现在登录的租户列表中，选择时会被拒绝。单点登录不受影响。账户带有这种密码时，运维人员的 `addMembership` 和 `setSystemRoles`（任何角色）会以错误代码 `INVITATION_PASSWORD` 拒绝。用 `setPassword` 设置密码，或用 `clearPassword` 移除密码，即可解除限制，两者随后都能执行。
+- **升级会标记现有账户。** 升级无法区分邀请设置的密码和运维人员设置的密码，因此会标记所有有密码、没有系统角色、并且有邀请或没有任何成员身份的账户。这类账户保留其已接受邀请的所有租户以及升级前运维人员添加的所有成员身份，只失去未经接受邀请就被启用的成员身份。滚动升级期间在上一版本的 Pod 上通过邀请接受的密码不会被标记；如有需要，可在升级完成后用 `setPassword` 重置该账户。
+- **MCP 服务器的内部 GraphQL 调用不再经过环境变量中的代理，也不再跟随重定向。** MCP 服务器对其他功能区 GraphQL 端点的调用携带调用用户的访问令牌，现在会忽略 `HTTP_PROXY`、`HTTPS_PROXY` 和 `NO_PROXY`，直接访问集群内的服务，与平台其他内部客户端的做法一致。这些端点返回的重定向会被报告为调用失败，而不会被跟随。如果你在 MCP 服务器的环境中设置了代理，它将不再作用于这类流量；无需其他改动。
+- **设备现在有按设备计的 MQTT 会话限制。** 设备仍可使用其基本 client id（`{instance}:{tenant}:{device}`）以及附加自身后缀的 id（`{instance}:{tenant}:{device}:{suffix}`）连接。不会因为设备使用的 id 数量而拒绝任何设备。取而代之的是，每台设备最多为 16 个不同的带后缀 id 保留会话。当设备超出该数量、使用新 id 连接时，会先从 broker 中删除它最久未使用的 id 所保存的会话，然后接受新 id。被删除的 id 可以再次连接；删除后它的第一次重连可能会被 broker 拒绝一次，随后设备的正常重试会打开一个新会话。此外，在每个 device-management 副本上，一台设备最多可连续连接 20 次，并以每分钟 60 次的速度恢复。超过该速率的连接会以未授权被拒绝。这些限制是 device-management 配置中的 `callout.maxSessionsPerDevice`、`callout.connectBurstPerDevice` 和 `callout.connectsPerMinutePerDevice`。请在所有 device-management Pod 都运行此版本之后再设置它们，因为旧版 Pod 会拒绝它不认识的配置键。设备在此次升级之前保存的会话不会被计数或删除；broker 自身对已保存会话的计数为 `nats_stream_total_messages{stream_name="$MQTT_sess"}`。升级会新建一个键值 bucket：`dc_mqtt_session_discriminators`，其中只保存带密钥的摘要。被删除的会话记录在 `devicechain_devicemanagement_callout_sessions_evicted_total` 中，拒绝次数记录在 `devicechain_devicemanagement_callout_session_limited_total{reason}` 中。新增告警为 `DeviceMqttConnectRateLimited` 和 `DeviceMqttSessionStoreUnavailable`。
 
 #### v1.10.0 新增内容 {#v1100-whats-new}
 
@@ -600,6 +613,20 @@ dcctl upgrade local devicechain --version v1.10.0
 - **dcctl 输出。** JSON 输出和终端界面会保留 kubeconfig 插件的普通设置，例如 `AWS_PROFILE=default` 和 `AWS_REGION=us-east-1`。根据名称或凭据特征识别出的敏感值仍会被遮蔽。
 - **MCP 构建版本与技能使用情况。** MCP 现在报告其构建版本，并通过 `devicechain_mcp_skill_reads_total{skill,kind}` 统计成功的技能提示和资源读取。标签仅包含内嵌技能名称以及 `prompt` 或 `resource`；升级时无需任何操作。
 - **MCP 技能（预览）。** MCP 服务器现在提供三个技能，即引导助手使用现有工具完成常见多步骤任务的书面流程：`alarm-storm-triage`、`device-anomaly-investigation` 和 `propose-change-for-approval`。它们以提示、`skill://` 资源以及服务器说明的形式提供，对所有调用方相同，且不授予任何权限：每一步都是普通的工具调用。MCP 页面现在还说明，客户端自行注册计划通过 Client ID Metadata Documents 实现，而不是动态客户端注册。
+- **中断安装不再导致 dcctl 崩溃。** 如果在 OpenTofu 命令刚开始时中断 `dcctl install`、`bootstrap`、`upgrade` 或 `destroy`，dcctl 可能会因内部错误而退出，而不是报告已停止。现在它会将该步骤报告为已取消，将基础设施标记为可能已更改，并提示重新运行同一命令。
+- **控制台现在可以再次提升更新发布的批次。** 控制台中针对分阶段更新发布的“提升”操作发送的请求在验证阶段被更新管理 API 拒绝，因此从控制台提升批次每次都会失败。现在该请求可以通过验证并提升批次，接受失败或 UNKNOWN 结果仍需明确的覆盖选项。`promoteUpdateRollout` API 本身没有变化。
+- **DETECT 检查点恢复。** 恢复未保存持续区间的持续时间告警时，现在使用原始触发决策时间，避免在触发时间戳后移一微秒的情况下，条件中断后又产生一次额外告警。清理旧设备状态时也使用该决策时间。仍支持未记录决策时间的旧检查点。
+- **在同一时刻恢复又再次越限的告警会保持活动状态。** 当同一设备的两条读数时间戳相同、第一条使规则恢复而第二条再次越限时，规则会在恢复旧告警的同一时刻触发一条新告警。告警可能最终处于已清除状态，而规则仍认为它处于触发状态，此后的越限都不会再触发告警，直到设备恢复正常。现在，新触发的时间戳比恢复晚一微秒，因此告警保持活动状态，之后的恢复照常将其清除。
+- **更新制品的媒体类型必须为可打印 ASCII。** 声明更新制品时，现在会拒绝包含可打印 ASCII 之外任何字符的 `mediaType`。已以此类媒体类型存储的制品仍可下载，其媒体类型头部显示为 `application/octet-stream`。下载的建议文件名不再以点结尾，也不会使用 Windows 保留设备名（`CON`、`NUL`、`COM1` 等）；租户徽标现在以附件形式提供，并附带严格的内容安全策略。控制台显示徽标的方式与之前完全相同。
+- **重新投递的最终更新报告不再回退设备的已安装版本。** 当完成某次更新的报告被再次投递时，
+  它对已安装版本的修复使用的是服务接收报告的时间，而不是代理（broker）记录该报告的时间；
+  因此在时钟偏快的副本上，它可能压过更新的报告，把较旧的版本显示为已安装。现在，修复使用
+  完成更新的那份报告本身的代理时间。此次升级会在更新尝试表中添加一个可为空的列，无需任何操作。
+- **因缺少配置而关闭的在线状态门现在会持续可见。** 当 command-delivery 在缺少服务密钥或 device-state 端点的情况下启动时，它仍会像以前一样不经在线状态检查就分发所有指令，但启动警告现在会点名每个缺失的键（`infrastructure.serviceAuth.secret`、`infrastructure.deviceState.hostname`、`infrastructure.deviceState.port`），在指令持续未经检查地发出期间，该警告每小时最多重复一次，新增的 `command_delivery_presence_gate_off_dispatches_total` 计数器则记录发出了多少条。配置中两者齐全的实例没有任何变化：该计数器保持为零。如果在线状态门的 `SafetyGateDisabled` 告警正在触发，请设置警告中点名的键并重启 command-delivery。
+- **规则命令的积压现在按其发生时间对照每设备循环限制。** 检测引擎在故障后追赶进度时，其规则发送的命令现在按触发它们的事件到达平台的时间，而不是积压被发送的时间，计入每条规则每台设备每分钟 120 条命令的限制以及各租户在循环防护中的份额。几分钟的正常流量在几秒内发出时，不再以 `command_loop` 或 `command_guard_full` 被拒绝，而真正通过其设备不断循环的规则仍会被切断。积压与实时流量同时发送时，积压仍按当前时间计数，与以前相同。
+- **`dcctl restore` 现在可以恢复对象存储。** `dcctl restore <实例> --from <备份集> --apply --only object-store` 将备份集中的更新制品和品牌图片写入已安装实例的卷（`--blob-directory`，其根目录的可写挂载）或 S3 存储桶。它在读取目标之前验证备份集，并在写入每个对象时再次检查其 SHA-256。除非指定 `--overwrite-target`，否则目标中只要有对象与备份不同或不在备份中就会被拒绝，且绝不删除任何内容。已完全一致的对象不会被改动，因此再次运行同一命令即可完成中途停止的恢复。目标文件系统必须支持硬链接；在 S3 上，超过 5 GiB 的对象会在写入任何内容之前被拒绝。流恢复尚未实现，不带 `--only object-store` 的 `--apply` 会被拒绝。`--plan` 的行为不变。参见[恢复对象存储](disaster-recovery.md#restore-object-store)。
+- **小时汇总历史回填可在高负载下完成。** 在高负载实例上，刷新耗时超过 30 秒的小时会在每次执行时被取消，导致回填停止推进，该小时的小时汇总一直缺失。已开始的小时刷新现在可以超过 30 秒的任务准入预算，完成后工作进程会让出执行机会，再开始下一小时。已完成的小时记录在重启后仍然保留，服务关闭仍会取消正在执行的任务。较慢的小时刷新可能占用共享回填连接和锁超过 30 秒。新增的 `rollup_hour_backfill_slow_windows_total` 和 `rollup_hour_backfill_timeouts_total` 指标以及包含具体时间窗口的日志，可用于发现慢刷新和重复超时。
+- **文本读数大小指南。** 设备指南现在除了说明可接受的 4,096 字节上限外，还说明了高负载实例能够持续承受的文本大小。在每秒 12,000 个事件、约每十个事件带一条文本读数时，每条读数 1 KiB 文本保持在延迟目标之内；每条读数 4 KiB 时，确认延迟上升，最近已知值的写入落后数秒，存储空间增长且不会自行缩小。没有数据丢失。如果你的设备经常上报长文本，请参阅[文本读数](../guides/connecting-a-device.md#text-readings)。
 
 #### 安装和设置的终端界面（可选） {#v1100-install-terminal-ui}
 
