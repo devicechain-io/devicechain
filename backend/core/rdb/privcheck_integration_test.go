@@ -489,6 +489,66 @@ func TestOlderManifestStartsAgainstNewerGrants(t *testing.T) {
 	assert.Equal(t, []int{8}, refusedChecks(t, err))
 }
 
+// TestAnOrdinarySchemaCommentDoesNotRelaxCheck8 is the other half of the foreign-stamp rule: only a
+// well-formed stamp of ANOTHER manifest enables the rolling-upgrade tolerance. An operator's own
+// comment, or a mangled stamp, with a stray row privilege planted, is still refused.
+func TestAnOrdinarySchemaCommentDoesNotRelaxCheck8(t *testing.T) {
+	for name, comment := range map[string]string{
+		"ordinary":  "billing area, owned by the platform team",
+		"malformed": "devicechain runtime grants digest=nothex",
+		"truncated": "devicechain runtime grants digest=abcd",
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newGrantFixture(t)
+			require.NoError(t, f.migrate(2, fxManifest()))
+			_, err := f.serve(2, fxManifest())
+			require.NoError(t, err, "control: verifies clean before the plant")
+
+			fxExec(t, f.super,
+				fmt.Sprintf(`COMMENT ON SCHEMA "fx-area" IS '%s'`, comment),
+				fmt.Sprintf(`GRANT DELETE ON "fx-area".fx_gadgets TO %s`, rdb.QuoteIdentifier(f.role)))
+			_, err = f.serve(2, fxManifest())
+			require.Error(t, err, "a stray grant under a comment that is not a job's stamp must refuse")
+			assert.Equal(t, []int{8}, refusedChecks(t, err))
+			assert.Contains(t, err.Error(), "table fx_gadgets DELETE")
+		})
+	}
+}
+
+// TestAnOlderColumnManifestStartsAgainstANewerTableGrant: a newer job widened UPDATE(name) to the
+// whole table; the older pod's column requirement is met by it and the pod must still start.
+func TestAnOlderColumnManifestStartsAgainstANewerTableGrant(t *testing.T) {
+	f := newGrantFixture(t)
+	newer := fxManifest()
+	for i := range newer {
+		if newer[i].Table == "fx_widgets" {
+			newer[i].Columns = nil
+			newer[i].Privs = append(append([]rdb.Priv{}, newer[i].Privs...), rdb.PrivUpdate)
+		}
+	}
+	require.NoError(t, f.migrate(2, newer))
+	m, err := f.serve(1, fxManifest())
+	require.NoError(t, err, "the older pod's UPDATE(name) is covered by the table-level UPDATE")
+	assert.False(t, m.RuntimeGrantReport().StampMatched)
+}
+
+// TestRunMigrateWithAPoolOfOneDoesNotHang: the lock pins one connection and the chain needs
+// another, so a serving setting of 1 must not size the job's pool.
+func TestRunMigrateWithAPoolOfOneDoesNotHang(t *testing.T) {
+	f := newGrantFixture(t)
+	m := f.manager(f.instance, fxInstancePw, rdb.ModeOwner, 1, fxManifest())
+	m.MicroserviceConfig.MaxOpenConnections = 1
+	m.MicroserviceConfig.MaxIdleConnections = 1
+	result := make(chan error, 1)
+	go func() { result <- m.RunMigrate(context.Background()) }()
+	select {
+	case err := <-result:
+		require.NoError(t, err)
+	case <-time.After(30 * time.Second):
+		t.Fatal("the migration job hung with MaxOpenConnections=1")
+	}
+}
+
 // TestForeignStampStillRefusesTrigger is D-a's second half: the lenient branch accepts row
 // privileges only.
 func TestForeignStampStillRefusesTrigger(t *testing.T) {

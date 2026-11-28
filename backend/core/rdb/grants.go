@@ -99,6 +99,23 @@ func grantStamp(manifest []Grant) string { return grantStampPrefix + ManifestDig
 // been granted anything by a job.
 func grantsApplied(stamp string) bool { return strings.HasPrefix(stamp, grantStampPrefix) }
 
+// foreignGrantStamp reports whether a schema comment is a WELL-FORMED grant stamp of a
+// different manifest: the only state in which a verify-only start tolerates extra row
+// privileges (a newer build's job ran before this pod was replaced). An absent comment, an
+// unrelated one (an operator's description of the schema) and a malformed stamp are not a
+// job's word about the grants, so they are held to exact equality like this build's own.
+func foreignGrantStamp(comment string, manifest []Grant) bool {
+	if comment == grantStamp(manifest) || !strings.HasPrefix(comment, grantStampPrefix) {
+		return false
+	}
+	digest := strings.TrimPrefix(comment, grantStampPrefix)
+	if len(digest) != hex.EncodedLen(sha256.Size) {
+		return false
+	}
+	_, err := hex.DecodeString(digest)
+	return err == nil
+}
+
 // validateManifest refuses a manifest a verify-only area cannot run on. Beyond shape, it requires
 // the three grants every verify-only area needs whatever its own tables are: SELECT on its
 // migration table (to see the chain is applied), INSERT and SELECT with sequences on the audit
@@ -246,7 +263,7 @@ type privilegeDiff struct {
 func diffPrivileges(want, have map[string]bool) privilegeDiff {
 	var d privilegeDiff
 	for _, k := range sortedKeys(want) {
-		if !have[k] {
+		if !have[k] && !tablePrivilegeCovers(k, have) {
 			d.Missing = append(d.Missing, k)
 		}
 	}
@@ -256,6 +273,19 @@ func diffPrivileges(want, have map[string]bool) privilegeDiff {
 		}
 	}
 	return d
+}
+
+// tablePrivilegeCovers reports whether a wanted column key is satisfied by the same privilege
+// held on the whole table. The catalog reader lists a column privilege only where the table
+// privilege is not held, so a newer job that widened a column grant to the table would
+// otherwise leave an older pod's column requirement looking missing though its access grew.
+func tablePrivilegeCovers(key string, have map[string]bool) bool {
+	fields := strings.Fields(key)
+	if len(fields) != 3 || fields[0] != "column" {
+		return false
+	}
+	table, _, ok := strings.Cut(fields[1], ".")
+	return ok && have[tableKey(table, fields[2])]
 }
 
 // areaCatalog is what the catalog says about one area schema for one role.

@@ -273,7 +273,7 @@ func verifyPrivileges(ctx context.Context, db *gorm.DB, area string, manifest []
 		refuse(8, "the login holds privileges no runtime role may hold in %q: %s", area, joinLimited(dangerous, 5))
 	}
 	if withDML {
-		report.StampMatched = cat.Stamp == "" || cat.Stamp == grantStamp(manifest)
+		report.StampMatched = !foreignGrantStamp(cat.Stamp, manifest)
 		d := diffPrivileges(expectedKeys(manifest, cat.Sequences), cat.Have)
 		var extraRow []string
 		for _, k := range d.Extra {

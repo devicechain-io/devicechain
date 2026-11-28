@@ -111,7 +111,9 @@ func (rdb *RdbManager) RunMigrate(ctx context.Context) error {
 	}
 	rdb.Mode = ModeOwner
 	rdb.applyGrantsTo = AreaRoleName(rdb.Microservice.InstanceId, rdb.Microservice.FunctionalArea)
-	if c := rdb.MicroserviceConfig.MaxOpenConnections; c == 0 || c > migratePoolCap {
+	// Exactly two, whatever the serving setting: the advisory lock pins one connection for the
+	// whole job, and a pool of one leaves the chain waiting forever for a second.
+	if c := rdb.MicroserviceConfig.MaxOpenConnections; c != migratePoolCap {
 		rdb.MicroserviceConfig.MaxOpenConnections = migratePoolCap
 	}
 	if c := rdb.MicroserviceConfig.MaxIdleConnections; c == 0 || c > migratePoolCap {
