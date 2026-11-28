@@ -37,6 +37,22 @@ type RdbManager struct {
 	shardHandles map[int]*gorm.DB
 	// openShard opens one shard database; nil means Postgres. A test seam.
 	openShard openShardFunc
+
+	// Mode is what this manager may do to its database (mode.go). The zero value is ModeOwner,
+	// every area's mode before verify-only existed.
+	Mode Mode
+	// RuntimeGrants is the area's runtime grants manifest (grants.go): what its serving role may
+	// do, table by table. Required in ModeVerifyOnly and by RunMigrate; unused otherwise.
+	RuntimeGrants []Grant
+	// ChainWait bounds a verify-only start's wait for the migration chain; zero means
+	// DefaultChainWait.
+	ChainWait time.Duration
+
+	// applyGrantsTo is the runtime role RunMigrate brings to RuntimeGrants inside the migration
+	// lock. Empty on every other path, so an ordinary owner-mode start grants nothing.
+	applyGrantsTo string
+	// grantReport is what a verify-only start's privilege check found.
+	grantReport *PrivilegeReport
 }
 
 // Create a new rdb manager.
@@ -258,6 +274,16 @@ func (rdb *RdbManager) ExecuteInitialize(ctx context.Context) error {
 		return fmt.Errorf("%s migration chain: %w", rdb.Microservice.FunctionalArea, err)
 	}
 
+	// A verify-only area issues no DDL: no schema, no core tables, no chain, no lock. Its
+	// whole start is in initializeVerifyOnly.
+	switch rdb.Mode {
+	case ModeOwner:
+	case ModeVerifyOnly:
+		return rdb.initializeVerifyOnly(ctx)
+	default:
+		return fmt.Errorf("%s: unknown relational mode %v", rdb.Microservice.FunctionalArea, rdb.Mode)
+	}
+
 	// Make sure database exists before interacting with it.
 	if err := rdb.initializePostgres(ctx); err != nil {
 		return err
@@ -315,7 +341,16 @@ func (rdb *RdbManager) ExecuteInitialize(ctx context.Context) error {
 		if err := migrateDB.AutoMigrate(&AuditEvent{}, &PurgedTenant{}); err != nil {
 			return err
 		}
-		return m.Migrate()
+		if err := m.Migrate(); err != nil {
+			return err
+		}
+		// The migration job only (RunMigrate): bring the runtime role to the manifest under the
+		// same lock, after the chain, so the tables it names exist.
+		if rdb.applyGrantsTo != "" {
+			return ApplyRuntimeGrants(ctx, migrateDB, rdb.Microservice.FunctionalArea,
+				rdb.applyGrantsTo, rdb.RuntimeGrants)
+		}
+		return nil
 	}); err != nil {
 		return err
 	}
