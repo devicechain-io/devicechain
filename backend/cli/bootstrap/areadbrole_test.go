@@ -152,9 +152,16 @@ func TestAreaRoleNameIsRefusedRatherThanTruncatedAndIsNoInstanceName(t *testing.
 	if instanceOfLogin(areaRoleName("a-b", "x-y")) != "a-b" || instanceOfLogin("a-b") != "a-b" {
 		t.Error("an area login is not counted as its instance's")
 	}
-	// The prefix of one instance is no other instance's.
-	if strings.HasPrefix(areaRoleName("a-b", "x"), areaRolePrefix("a")) {
-		t.Error("instance a's prefix matches an area login of instance a-b")
+	// One instance's area-login names are no other instance's.
+	if slices.Contains(areaLoginNames("a"), areaRoleName("a-b", "device-management")) {
+		t.Error("instance a's area-login names include an area login of instance a-b")
+	}
+	// Every relational area can have a login, enabled or not, and nothing else is one.
+	if got, want := len(areaLoginNames("acme")), len(relationalAreas); got != want {
+		t.Errorf("instance acme has %d area-login names, want one per relational area (%d)", got, want)
+	}
+	if slices.Contains(areaLoginNames("pg"), "pg_monitor") || slices.Contains(areaLoginNames("dc"), rdbProvisionerUsername) {
+		t.Error("a role that only shares an instance's prefix is named as one of its area logins")
 	}
 	// The Secret cannot collide with the instance login's.
 	for a := range relationalAreas {
@@ -339,9 +346,15 @@ func withProvisionerAndAreaLogins(t *testing.T, logins map[string][]string) (*pg
 	drop()
 	t.Cleanup(drop) // registered first, so it runs after withProvisioner's own cleanup
 	instances := make([]string, 0, len(logins))
-	for inst := range logins {
+	// The tests' areas are not in the catalog, so admission and destroy are told about them.
+	prev := areaLoginAreas
+	areas := prev()
+	for inst, as := range logins {
 		instances = append(instances, inst)
+		areas = append(areas, as...)
 	}
+	t.Cleanup(func() { areaLoginAreas = prev })
+	areaLoginAreas = func() []string { return areas }
 	return withProvisioner(t, instances...)
 }
 
@@ -592,5 +605,59 @@ func TestInstanceDatabaseDestroyDropsAreaLogins(t *testing.T) {
 	}
 	if !roleExists(t, pgxSession{su}, "dr-c_x") {
 		t.Fatal("a role dcctl did not make was dropped")
+	}
+}
+
+// 🔴 A ROLE THAT ONLY SHARES AN INSTANCE'S "<instance>_" PREFIX IS NOT AN AREA LOGIN. "pg", "dc"
+// and "streaming" are valid instance names, and PostgreSQL's pg_* roles, dcctl's dc_provisioner
+// and the operator's streaming_replica start with them. Destroy must neither refuse over them nor
+// drop them, and admission must still count a login the provisioner made that is not an area
+// login. Negative control: the instance's real area login IS dropped beside them.
+func TestInstanceDatabaseRoleSharingThePrefixIsNotAnAreaLogin(t *testing.T) {
+	ctx := context.Background()
+	p, _ := withProvisionerAndAreaLogins(t, map[string][]string{"pg": nil, "dc": {"x"}, "streaming": nil, "pfx": nil})
+	q := pgxSession{p}
+	su, _ := superuserConn(t)
+	_, _ = su.Exec(ctx, `DROP ROLE IF EXISTS "streaming_replica-test", "pfx_other"`)
+	t.Cleanup(func() { _, _ = su.Exec(ctx, `DROP ROLE IF EXISTS "streaming_replica-test", "pfx_other"`) })
+	if _, err := su.Exec(ctx, `CREATE ROLE "streaming_replica-test" LOGIN`); err != nil {
+		t.Fatal(err)
+	}
+
+	// PostgreSQL reserves pg_*, so instance pg can have no area login: refused by dcctl, in words.
+	if err := ensureInstanceDatabaseAndAreaLogins(ctx, q, "pg", "pw", testAdmission,
+		[]areaLogin{{Area: "x", Password: "pw-x", Limit: 5}}); err == nil || !strings.Contains(err.Error(), "reserves") {
+		t.Fatalf("an area login named pg_* was not refused by dcctl: %v", err)
+	}
+	if err := ensureInstanceDatabaseAndAreaLogins(ctx, q, "dc", "pw", testAdmission,
+		[]areaLogin{{Area: "x", Password: "pw-x", Limit: 5}}); err != nil {
+		t.Fatal(err)
+	}
+	for _, inst := range []string{"pg", "streaming"} {
+		if err := ensureInstanceDatabase(ctx, q, inst, "pw", testAdmission); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, inst := range []string{"pg", "dc", "streaming"} {
+		if err := dropInstanceDatabase(ctx, q, inst); err != nil {
+			t.Errorf("destroying instance %q refused over a role that only shares its prefix: %v", inst, err)
+		}
+	}
+	if roleExists(t, q, areaRoleName("dc", "x")) {
+		t.Error("destroying instance dc left its area login")
+	}
+	for _, r := range []string{"pg_monitor", rdbProvisionerUsername, "streaming_replica-test"} {
+		if !roleExists(t, pgxSession{su}, r) {
+			t.Errorf("destroying an instance dropped %q, which is not its area login", r)
+		}
+	}
+
+	// A login the provisioner made that only shares the prefix is still somebody's share of the
+	// budget: usable = 100 - 20 = 80, and 50 of it is taken.
+	if _, err := p.Exec(ctx, `CREATE ROLE "pfx_other" LOGIN CONNECTION LIMIT 50`); err != nil {
+		t.Fatal(err)
+	}
+	if err := ensureInstanceDatabase(ctx, q, "pfx", "pw", connectionAdmission{Limit: 40, Budget: 100}); !errors.Is(err, errNoConnectionBudget) {
+		t.Fatalf("a login that only shares the instance's prefix was not counted against its budget: %v", err)
 	}
 }

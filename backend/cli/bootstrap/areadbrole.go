@@ -6,6 +6,7 @@ package bootstrap
 import (
 	"context"
 	"fmt"
+	"sort"
 	"strings"
 
 	pgx "github.com/jackc/pgx/v5"
@@ -21,11 +22,17 @@ import (
 // the area's pods; dcctl has no session in the instance's database and grants nothing there.
 //
 // 🔑 THE NAME CANNOT BE ANOTHER INSTANCE'S. Instance names are [a-z0-9-] (ValidateInstanceName),
-// so a name with an underscore in it is never an instance's login, and "<instance>_" is a prefix
-// no other instance's area login shares: "a-b_x" does not start with "a_". Admission and destroy
-// both read an instance's area logins by that prefix, so a login left by an area that is no
-// longer enabled is still counted as this instance's and still dropped with it.
+// so a name with an underscore in it is never an instance's login, and "a-b_x" is never an area
+// login of instance "a".
 //
+// 🔴 BUT "<instance>_" IS NOT A PREFIX ONLY AREA LOGINS HAVE. PostgreSQL's own roles start "pg_",
+// dcctl's store roles "dc_" (dc_owner, dc_provisioner), the operator's replication role
+// "streaming_" — and "pg", "dc" and "streaming" are valid instance names. So admission and
+// destroy never read an instance's area logins by prefix: they read exactly the names
+// <instance>_<area> for every relational area (areaLoginNames), enabled or not, so a login left
+// by an area that is no longer enabled is still counted as this instance's and still dropped
+// with it, and a role that merely shares the prefix is neither counted, dropped nor refused.
+
 // 🔴 POSTGRESQL TRUNCATES AN IDENTIFIER LONGER THAN 63 BYTES, SILENTLY. Two areas whose names
 // agree for their first 63 bytes would then be one login. So a name that does not fit is
 // refused, never shortened.
@@ -36,13 +43,40 @@ const maxRoleNameLen = 63
 // areaRoleName is the login an area-bound area's pods sign in as.
 func areaRoleName(instance, area string) string { return instance + "_" + area }
 
-// areaRolePrefix is what every one of an instance's area logins starts with.
-func areaRolePrefix(instance string) string { return instance + "_" }
+// areaLoginAreas is every area that can have a database login: every relational area, whether
+// or not it is area-bound in this release, so a login made while it was is still found. A
+// variable only so a test can stand areas the catalog does not have.
+var areaLoginAreas = func() []string {
+	out := make([]string, 0, len(relationalAreas))
+	for a := range relationalAreas {
+		out = append(out, string(a))
+	}
+	sort.Strings(out)
+	return out
+}
+
+// areaLoginNames is every name an area login of instance can have: what admission excludes as
+// the instance's own, and what destroy drops.
+func areaLoginNames(instance string) []string {
+	areas := areaLoginAreas()
+	out := make([]string, 0, len(areas))
+	for _, a := range areas {
+		out = append(out, areaRoleName(instance, a))
+	}
+	return out
+}
 
 // validateAreaRoleName refuses a login name the server would shorten.
 func validateAreaRoleName(instance, area string) error {
 	if area == "" || strings.ContainsAny(area, "_\x00") {
 		return fmt.Errorf("%q is not an area a database login can be named after", area)
+	}
+	// PostgreSQL reserves every role name beginning "pg_", so instance "pg" can be built but
+	// can have no area login: refused here with what to do, not as the server's SQLSTATE.
+	if strings.HasPrefix(areaRoleName(instance, area), "pg_") {
+		return fmt.Errorf("the database login of area %s of instance %q would be named %q, and PostgreSQL "+
+			"reserves every role name beginning \"pg_\". Choose another instance name", area, instance,
+			areaRoleName(instance, area))
 	}
 	if n := len(areaRoleName(instance, area)); n > maxRoleNameLen {
 		return fmt.Errorf("the database login of area %s of instance %q would be named %q, which is %d "+
@@ -246,22 +280,22 @@ func shrinkAreaLogins(ctx context.Context, q instanceDBQuerier, instance string,
 	return nil
 }
 
-// instanceAreaLoginsSQL lists the roles named with an instance's area-login prefix, and whether
-// the provisioner administers each.
+// instanceAreaLoginsSQL lists the roles that exist by one of an instance's area-login names
+// (areaLoginNames), and whether the provisioner administers each.
 const instanceAreaLoginsSQL = `
 		select r.rolname::text,
 		       coalesce((select bool_or(m.admin_option) from pg_auth_members m
 		                 where m.roleid = r.oid and m.member = (select oid from pg_roles where rolname = current_user)), false)
-		from pg_roles r where starts_with(r.rolname, $1) order by r.rolname`
+		from pg_roles r where r.rolname = any($1::text[]) order by r.rolname`
 
 // dropAreaLogins drops every area login of the instance, whichever areas made them. A role by
-// that prefix that dcctl's provisioner did not create is refused, as the instance's own login
-// is.
+// one of those names that dcctl's provisioner did not create is refused, as the instance's own
+// login is; a role that only shares the "<instance>_" prefix is not looked at.
 func dropAreaLogins(ctx context.Context, q instanceDBQuerier, instance string) error {
 	var names []string
 	var admins []bool
 	if err := q.QueryRow(ctx, `select coalesce(array_agg(name order by name), '{}'), coalesce(array_agg(admin order by name), '{}')
-		from (`+instanceAreaLoginsSQL+`) as l(name, admin)`, areaRolePrefix(instance)).Scan(&names, &admins); err != nil {
+		from (`+instanceAreaLoginsSQL+`) as l(name, admin)`, areaLoginNames(instance)).Scan(&names, &admins); err != nil {
 		return fmt.Errorf("looking up the area database logins of instance %q: %w", instance, err)
 	}
 	for i, name := range names {

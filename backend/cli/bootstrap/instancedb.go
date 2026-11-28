@@ -300,7 +300,7 @@ func (l instanceLogin) refuseIfNotDcctls(instance string) error {
 }
 
 // grantedLimitsSQL reads the limits of every login the provisioner administers but the
-// instance's own: its login ($1) and its area logins (named with the prefix $2, areadbrole.go).
+// instance's own: its login ($1) and its area logins (the names $2, areaLoginNames).
 //
 // 🔴 BOTH, OR A RE-ADMIT COUNTS THE INSTANCE TWICE. Excluding only the login would count the
 // instance's area logins as granted to someone else and then admit them again as this
@@ -311,7 +311,7 @@ const grantedLimitsSQL = `
 		from (select r.rolname, r.rolconnlimit from pg_roles r
 		      join pg_auth_members m on m.roleid = r.oid and m.admin_option
 		      where m.member = (select oid from pg_roles where rolname = current_user)
-		        and r.rolcanlogin and r.rolname <> $1 and not starts_with(r.rolname, $2)) granted`
+		        and r.rolcanlogin and r.rolname <> $1 and r.rolname <> all($2::text[])) granted`
 
 // admitInstance refuses an instance whose connection limit does not fit in what the
 // store has left.
@@ -320,7 +320,7 @@ func admitInstance(ctx context.Context, q instanceDBQuerier, instance string, ad
 	var unlimited []string
 	var names []string
 	var limits []int32
-	if err := q.QueryRow(ctx, grantedLimitsSQL, instance, areaRolePrefix(instance)).Scan(&names, &limits); err != nil {
+	if err := q.QueryRow(ctx, grantedLimitsSQL, instance, areaLoginNames(instance)).Scan(&names, &limits); err != nil {
 		return fmt.Errorf("reading the connection limits already granted on the relational store: %w", err)
 	}
 	for i, n := range names {
@@ -434,8 +434,8 @@ func dropInstanceDatabase(ctx context.Context, q instanceDBQuerier, instance str
 	var dbLeft, roleLeft, areaLeft bool
 	if err := q.QueryRow(ctx, `select exists(select 1 from pg_database where datname = $1),
 	                                  exists(select 1 from pg_roles where rolname = $1),
-	                                  exists(select 1 from pg_roles where starts_with(rolname, $2))`,
-		instance, areaRolePrefix(instance)).Scan(&dbLeft, &roleLeft, &areaLeft); err != nil {
+	                                  exists(select 1 from pg_roles where rolname = any($2::text[]))`,
+		instance, areaLoginNames(instance)).Scan(&dbLeft, &roleLeft, &areaLeft); err != nil {
 		return fmt.Errorf("confirming the database and login for instance %q are gone: %w", instance, err)
 	}
 	if dbLeft || roleLeft || areaLeft {
