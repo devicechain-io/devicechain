@@ -1140,3 +1140,42 @@ tests:
       - eval_time: 40m
         alertname: DeviceMqttSessionStoreUnavailable
         exp_alerts: []
+
+  # The session-discriminator bucket filling: the fullest replica's sample decides (every replica
+  # samples the same bucket), it fires only after its hold, and exactly 80%, a dip back under
+  # the line inside the hold, and another instance's namespace do not.
+  - interval: 1m
+    input_series:
+      - series: 'devicechain_devicemanagement_callout_session_index_fill_ratio{namespace="dci-devicechain", pod="dc-device-management-aaaaa"}'
+        values: '0.5x60'
+      - series: 'devicechain_devicemanagement_callout_session_index_fill_ratio{namespace="dci-devicechain", pod="dc-device-management-bbbbb"}'
+        values: '0.7x4 0.85x60'
+      - series: 'devicechain_devicemanagement_callout_session_index_fill_ratio{namespace="dci-other", pod="dc-device-management-ccccc"}'
+        values: '0.99x60'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: DeviceMqttSessionIndexNearFull
+        exp_alerts: []
+      - eval_time: 18m
+        alertname: DeviceMqttSessionIndexNearFull
+        exp_alerts: []
+      - eval_time: 25m
+        alertname: DeviceMqttSessionIndexNearFull
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              devicechain_instance: devicechain
+            exp_annotations:
+              runbook_url: "https://docs.devicechain.io/deployment/alert-runbook#devicemqttsessionindexnearfull"
+              summary: "The bucket recording devices' MQTT client ids is near its ceiling"
+              description: "The dc_mqtt_session_discriminators bucket is 85% full. It holds one entry per device that has connected with a suffixed client id, and its entries do not expire. Once it is full, every device connecting with a client id it has not used before is refused, on every tenant; devices on their plain client id, and ids already recorded, still connect. An entry is about 200 bytes for a device with one suffixed id and about 1.7 KB at the default of 16, so the default 128 MiB ceiling holds roughly 75k devices that use all 16. Raise instance.config.infrastructure.nats.kvStateMaxBytes, which sizes every state bucket and is applied to this one in place on the next rollout, and make room for it in the broker's file store."
+  - interval: 1m
+    input_series:
+      - series: 'devicechain_devicemanagement_callout_session_index_fill_ratio{namespace="dci-devicechain", pod="dc-device-management-aaaaa"}'
+        values: '0.8x60'
+      - series: 'devicechain_devicemanagement_callout_session_index_fill_ratio{namespace="dci-devicechain", pod="dc-device-management-bbbbb"}'
+        values: '0.9x10 0.6 0.9x50'
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: DeviceMqttSessionIndexNearFull
+        exp_alerts: []

@@ -8,11 +8,14 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/devicechain-io/dc-device-management/config"
 	"github.com/devicechain-io/dc-device-management/processor"
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/nats-io/nats.go/jetstream"
+	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -20,7 +23,31 @@ import (
 type fakeSessionStoreOpener struct{ err error }
 
 func (f fakeSessionStoreOpener) MqttSessionDiscriminatorStore(context.Context) (jetstream.KeyValue, error) {
-	return nil, f.err
+	if f.err != nil {
+		return nil, f.err
+	}
+	return fakeSessionKV{}, nil
+}
+
+// fakeSessionKV is a bucket that only reports its status: a quarter full.
+type fakeSessionKV struct{ jetstream.KeyValue }
+
+func (fakeSessionKV) Status(context.Context) (jetstream.KeyValueStatus, error) {
+	return fakeSessionKVStatus{}, nil
+}
+
+type fakeSessionKVStatus struct{ jetstream.KeyValueStatus }
+
+func (fakeSessionKVStatus) Bytes() uint64 { return 32 << 20 }
+func (fakeSessionKVStatus) Config() jetstream.KeyValueConfig {
+	return jetstream.KeyValueConfig{MaxBytes: 128 << 20}
+}
+
+func newWiringCalloutMetrics() *processor.CalloutMetrics {
+	return &processor.CalloutMetrics{
+		SessionIndexFill:           prometheus.NewGauge(prometheus.GaugeOpts{Name: "fill"}),
+		SessionIndexSampleFailures: prometheus.NewCounter(prometheus.CounterOpts{Name: "failures"}),
+	}
 }
 
 func TestSessionBoundDefaultsAgree(t *testing.T) {
@@ -39,17 +66,28 @@ func TestWireCalloutSessionBounds(t *testing.T) {
 	require.NoError(t, err)
 
 	r := &processor.CalloutResponder{}
-	require.NoError(t, wireCalloutSessionBounds(r, fakeSessionStoreOpener{}, nil, key, cfg))
+	metrics := newWiringCalloutMetrics()
+	sampler, err := wireCalloutSessionBounds(r, fakeSessionStoreOpener{}, nil, key, cfg, metrics, time.Hour)
+	require.NoError(t, err)
 	m, b, p := r.SessionBounds()
 	assert.Equal(t, []int{5, 7, 9}, []int{m, b, p})
+	// The bucket's fill is sampled from the start, on the callout's own series.
+	require.NotNil(t, sampler)
+	require.Eventually(t, func() bool { return testutil.ToFloat64(metrics.SessionIndexFill) == 0.25 },
+		5*time.Second, time.Millisecond)
+	sampler.Stop()
+	assert.Zero(t, testutil.ToFloat64(metrics.SessionIndexSampleFailures))
 
 	r2 := &processor.CalloutResponder{}
-	err = wireCalloutSessionBounds(r2, fakeSessionStoreOpener{err: errors.New("bucket missing")}, nil, key, cfg)
+	sampler, err = wireCalloutSessionBounds(r2, fakeSessionStoreOpener{err: errors.New("bucket missing")}, nil, key, cfg, nil, time.Hour)
 	require.Error(t, err)
+	assert.Nil(t, sampler)
 	assert.Contains(t, err.Error(), "session-discriminator bucket")
 	m, b, p = r2.SessionBounds()
 	assert.Equal(t, []int{0, 0, 0}, []int{m, b, p}, "a failed open must not leave half the bounds attached")
 
 	r3 := &processor.CalloutResponder{}
-	require.Error(t, wireCalloutSessionBounds(r3, fakeSessionStoreOpener{}, nil, nil, cfg))
+	sampler, err = wireCalloutSessionBounds(r3, fakeSessionStoreOpener{}, nil, nil, cfg, nil, time.Hour)
+	require.Error(t, err)
+	assert.Nil(t, sampler)
 }

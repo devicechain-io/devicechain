@@ -259,6 +259,23 @@ spec:
             runbook_url: "https://docs.devicechain.io/deployment/alert-runbook#devicemqttsessionstoreunavailable"
             summary: "Devices connecting with a new client id are refused because their session bound cannot be kept"
             description: "For 10m device-management has refused device connects that use a client id the device had not used before ({{ "{{ $value | humanize }}" }} in the last 10m), because the bound on its sessions could not be kept: the key-value bucket that records each device's client ids could not be read or written in time, or the session of its least recently used id could not be evicted from the broker. Devices on their plain client id, and ids already recorded, still connect. Check the broker's JetStream health and the fill of the dc_mqtt_session_discriminators bucket; the device-management log names the error."
+        # The bucket recording each device's suffixed MQTT client ids is filling. It refuses a write
+        # rather than evicting one, and it does not age out, so once full every device of every
+        # tenant connecting with a client id it has not used before is refused
+        # (DeviceMqttSessionStoreUnavailable), while ids already recorded keep connecting. This is
+        # the warning ahead of that. `max`: every replica samples the same bucket. A replica that
+        # cannot read the bucket keeps its last value and counts the failure, so a sampler that
+        # stopped reading does not clear this alert by reporting an empty bucket.
+        - alert: DeviceMqttSessionIndexNearFull
+          expr: max(devicechain_devicemanagement_callout_session_index_fill_ratio{namespace="{{ $ns }}"}) > 0.8
+          for: 15m
+          labels:
+            severity: warning
+            devicechain_instance: {{ $id }}
+          annotations:
+            runbook_url: "https://docs.devicechain.io/deployment/alert-runbook#devicemqttsessionindexnearfull"
+            summary: "The bucket recording devices' MQTT client ids is near its ceiling"
+            description: "The dc_mqtt_session_discriminators bucket is {{ "{{ $value | humanizePercentage }}" }} full. It holds one entry per device that has connected with a suffixed client id, and its entries do not expire. Once it is full, every device connecting with a client id it has not used before is refused, on every tenant; devices on their plain client id, and ids already recorded, still connect. An entry is about 200 bytes for a device with one suffixed id and about 1.7 KB at the default of 16, so the default 128 MiB ceiling holds roughly 75k devices that use all 16. Raise instance.config.infrastructure.nats.kvStateMaxBytes, which sizes every state bucket and is applied to this one in place on the next rollout, and make room for it in the broker's file store."
         - alert: DeviceX509JitMisconfigured
           expr: sum by (result) (increase(devicechain_devicemanagement_callout_x509_total{result=~"jit_provisioning_misconfigured|jit_credential_type_unsupported|jit_ambiguous",namespace="{{ $ns }}"}[10m])) > 0
           labels:
