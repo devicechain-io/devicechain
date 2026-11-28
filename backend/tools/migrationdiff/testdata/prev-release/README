@@ -4,7 +4,11 @@ the integration tests compare these columns with the CURRENT migrated catalog
 and replay frozen previous-release writers.
 
 Refresh on EVERY release: edit prevRelease, regenerate the directory, re-freeze
-the writer shapes from the tag. Run these Bash commands from the repository root
+the writer shapes from the tag, and EMPTY areasNewSincePrevRelease
+(prev_release_coverage_test.go): an area first shipped after the old prevRelease
+now has a fixture, and an entry whose fixture exists fails. Between refreshes, an
+area added to registry.go with no fixture gets an entry there (area to reason).
+Run these Bash commands from the repository root
 (after editing prevRelease to the previous released minor):
 
     release=$(sed -n 's/^const prevRelease = "\(.*\)"/\1/p' backend/tools/migrationdiff/prev_release_columns_test.go)
