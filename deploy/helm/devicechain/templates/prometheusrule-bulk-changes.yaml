@@ -22,6 +22,14 @@ so a single pod that cannot measure changes nothing. When NO pod can, max() is N
 instance that cannot measure its reconciler lag therefore alerts as lagging rather than reading
 healthy. A plain "X > 900" would drop the NaN and stay silent.
 
+The one NaN that is not a failure: with tenant sharding on, the measurement refuses (it reads the
+home database only, and the tenants in other shard groups would be missing from it), so every pod
+reads NaN for as long as sharding stays on and the arm above would fire forever. Each pod also
+exports _reconciler_lag_measurable, 1 unless its last pass found sharding on, and the reconciler
+arm is dropped only while max() of it is 0, i.e. every pod that exports it agrees. A build that
+does not export it subtracts nothing (an empty right-hand side), so the arm behaves exactly as
+before; the deadline arm is never gated.
+
 The rule waits five minutes. Each pod measures the reconciler lag once a minute (with jitter), and a
 pod reads NaN after one failed measurement or while another pod holds the measurement's lock, so a
 wait of one minute would fire on a single missed pass. Five minutes is five passes of every pod
@@ -81,7 +89,7 @@ spec:
             summary: "Bulk change authority checks are unavailable"
             description: "A running bulk change has been held for five minutes because device-management cannot get a fresh answer from user-management on whether the person it runs for still holds the authority to apply it. Nothing is applied while it is held, and it is not paused. Check that user-management is running and reachable from device-management, and read its logs. Posting resumes on the first fresh answer; there is no way around the check."
         - alert: BulkChangesSettlementLagging
-          expr: (max(devicechain_devicemanagement_bulk_change_deadline_lag_seconds{namespace="{{ $ns }}"}) > 900) or (max(devicechain_devicemanagement_bulk_change_reconciler_lag_seconds{namespace="{{ $ns }}"}) unless max(devicechain_devicemanagement_bulk_change_reconciler_lag_seconds{namespace="{{ $ns }}"}) <= 900)
+          expr: (max(devicechain_devicemanagement_bulk_change_deadline_lag_seconds{namespace="{{ $ns }}"}) > 900) or ((max(devicechain_devicemanagement_bulk_change_reconciler_lag_seconds{namespace="{{ $ns }}"}) unless max(devicechain_devicemanagement_bulk_change_reconciler_lag_seconds{namespace="{{ $ns }}"}) <= 900) unless max(devicechain_devicemanagement_bulk_change_reconciler_lag_measurable{namespace="{{ $ns }}"}) == 0)
           for: 5m
           labels:
             severity: warning

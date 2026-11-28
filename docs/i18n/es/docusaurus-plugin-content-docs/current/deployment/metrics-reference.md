@@ -124,7 +124,8 @@ que un cambio de estado llegó a la base de datos pero no al bus: léelos con `d
 
 Estas series pertenecen a los [cambios masivos](../guides/bulk-changes.md) y solo las registra una
 compilación que los sirve. Todas existen desde el arranque con valor cero, salvo
-`bulk_change_reconciler_lag_seconds`, que empieza en NaN (sin medir) porque cero es su lectura sana.
+`bulk_change_reconciler_lag_seconds`, que empieza en NaN (sin medir) porque cero es su lectura sana, y
+`bulk_change_reconciler_lag_measurable`, que empieza en 1.
 Los indicadores son de toda la instancia y se leen igual en cada réplica, por lo que las alertas los
 leen con `max()`. Las alertas se describen en el
 [manual de alertas](./alert-runbook.md#bulkchangesnotadvancing).
@@ -141,6 +142,7 @@ leen con `max()`. Las alertas se describen en el
 | `bulk_change_oldest_runnable_line_age_seconds` | Indicador. Entre los cambios masivos en ejecución que aún tienen líneas por aplicar y ninguna retención que los bloquee, el mayor tiempo que uno ha pasado sin aplicar una línea, según el reloj de la base de datos; 0 cuando ninguno espera. Lo leen `BulkChangesNotAdvancing` y `BulkChangesStalled`. |
 | `bulk_change_deadline_lag_seconds` | Indicador. Cuánto ha superado su plazo de liquidación la línea aplicada sin liquidar más antigua; 0 cuando ninguna lo ha superado. Lo lee `BulkChangesSettlementLagging`. |
 | `bulk_change_reconciler_lag_seconds` | Indicador. Antigüedad del informe de dispositivo más antiguo que podría liquidar una línea aplicada y aún no lo ha hecho, medida una vez por minuto. NaN hasta que este pod lo ha medido, cuando su última medición falló y mientras otro pod lo mide. Lo lee `BulkChangesSettlementLagging`. |
+| `bulk_change_reconciler_lag_measurable` | Indicador. 1 cuando este pod puede medir `bulk_change_reconciler_lag_seconds`, 0 cuando su última pasada encontró activado el particionado de inquilinos, donde la medición no se toma entre grupos de particiones. Mientras todos los pods leen 0, `BulkChangesSettlementLagging` vigila solo el plazo de liquidación. |
 | `bulk_change_driver_last_pass_timestamp_seconds` | Indicador. Hora Unix de la última pasada completada del conductor de cambios masivos de este pod; 0 hasta la primera. Lo lee `BulkChangesDriverSilent`. |
 | `bulk_change_authority_decisions_total{result}` | Contador. Respuestas de autoridad recientes pedidas para el beneficiario de un cambio masivo: `qualified`, `revoked` (un no definitivo) o `unavailable` (sin respuesta, lo que retiene la operación). |
 | `bulk_change_fence_wait_seconds{action}` | Histograma. Cuánto esperó una transacción de cambio masivo la barrera de su operación, por acción. |

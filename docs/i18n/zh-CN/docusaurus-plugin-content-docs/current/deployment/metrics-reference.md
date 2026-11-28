@@ -93,7 +93,7 @@ title: 指标参考
 
 ### 批量变更 {#bulk-changes}
 
-这些序列属于[批量变更](../guides/bulk-changes.md)，只有提供该功能的构建才会注册。除 `bulk_change_reconciler_lag_seconds` 外，每个序列从启动起即以零存在；该序列以 NaN（未测量）开始，因为零是它的健康读数。这些仪表是整个实例范围的，在每个副本上读数相同，因此告警用 `max()` 读取。告警说明见[告警手册](./alert-runbook.md#bulkchangesnotadvancing)。
+这些序列属于[批量变更](../guides/bulk-changes.md)，只有提供该功能的构建才会注册。除 `bulk_change_reconciler_lag_seconds` 和 `bulk_change_reconciler_lag_measurable` 外，每个序列从启动起即以零存在；前者以 NaN（未测量）开始，因为零是它的健康读数，后者以 1 开始。这些仪表是整个实例范围的，在每个副本上读数相同，因此告警用 `max()` 读取。告警说明见[告警手册](./alert-runbook.md#bulkchangesnotadvancing)。
 
 | 指标 | 含义 |
 | --- | --- |
@@ -107,6 +107,7 @@ title: 指标参考
 | `bulk_change_oldest_runnable_line_age_seconds` | 仪表。在仍有待应用行且没有阻塞性暂挂的运行中批量变更中，最长一次未应用任何行的时间，按数据库时钟计；没有等待时为 0。由 `BulkChangesNotAdvancing` 和 `BulkChangesStalled` 读取。 |
 | `bulk_change_deadline_lag_seconds` | 仪表。最早的未结算已应用行超过其结算期限的时长；没有时为 0。由 `BulkChangesSettlementLagging` 读取。 |
 | `bulk_change_reconciler_lag_seconds` | 仪表。可以结算某个已应用行但尚未结算的最早设备报告的时长，每分钟测量一次。在本 Pod 测量之前、上次测量失败时以及由其他 Pod 测量期间为 NaN。由 `BulkChangesSettlementLagging` 读取。 |
+| `bulk_change_reconciler_lag_measurable` | 仪表。本 Pod 能够测量 `bulk_change_reconciler_lag_seconds` 时为 1；上次测量发现租户分片已启用时为 0，此时测量不会跨分片组进行。所有 Pod 都读数为 0 时，`BulkChangesSettlementLagging` 只关注结算期限。 |
 | `bulk_change_driver_last_pass_timestamp_seconds` | 仪表。本 Pod 的批量变更驱动程序最近一次完成轮次的 Unix 时间；首次轮次前为 0。由 `BulkChangesDriverSilent` 读取。 |
 | `bulk_change_authority_decisions_total{result}` | 计数器。为批量变更的受权方请求的新鲜授权答复：`qualified`、`revoked`（明确拒绝）或 `unavailable`（无答复，这会暂挂该操作）。 |
 | `bulk_change_fence_wait_seconds{action}` | 直方图。批量变更事务等待其操作屏障的时间，按动作。 |
