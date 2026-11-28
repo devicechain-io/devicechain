@@ -13,8 +13,10 @@ import (
 
 const latestTextInlineBytes = 256
 
-// LatestMeasurementText holds a full long STRING value. Obsolete siblings are
-// harmless: readers require the main row's digest. No soft delete or generated id.
+// LatestMeasurementText holds a full long STRING value. In this release it is
+// dual-written beside the inline copy, which readers prefer; it is read only for a
+// row whose inline text is NULL. Obsolete siblings are harmless: readers require
+// the main row's digest. No soft delete or generated id.
 type LatestMeasurementText struct {
 	TenantId    string `gorm:"not null;size:128;uniqueIndex:idx_latest_measurement_text_tenant_device_name,priority:1"`
 	DeviceToken string `gorm:"type:text;not null;uniqueIndex:idx_latest_measurement_text_tenant_device_name,priority:2"`

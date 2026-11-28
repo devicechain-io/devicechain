@@ -177,8 +177,10 @@ type LatestMeasurement struct {
 	// an unchanged v1.9 pod parses a numeric-looking STRING into Value and leaves the old text in
 	// place until a newer pod writes the row again.
 	TextValue *string `gorm:"type:text"`
-	// TextDigest points at the long-text sibling; nil for inline text or numbers.
-	// Old writers leave it untouched, so reads always prefer a non-NULL TextValue.
+	// TextDigest points at the long-text sibling; nil for short text or numbers.
+	// Long text is dual-written (inline TextValue AND the sibling) until a later
+	// release stops writing inline. Old writers leave the digest untouched, so reads
+	// always prefer a non-NULL TextValue and hydrate from the sibling only when it is NULL.
 	TextDigest []byte `gorm:"type:bytea"`
 	Classifier *uint
 	// Unit + DataType are denormalized from the bound metric definition (ADR-016),

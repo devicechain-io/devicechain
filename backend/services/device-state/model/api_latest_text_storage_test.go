@@ -32,6 +32,40 @@ func mustServedReading(t *testing.T, api *Api, ctx context.Context, token, name 
 	return *found
 }
 
+// dropInlineCopies simulates the later contract release's writer, which stops
+// writing long text inline: it clears text_value wherever a digest names a
+// sibling. This release's readers must then serve the text from the sibling.
+func dropInlineCopies(t *testing.T, api *Api, ctx context.Context) {
+	t.Helper()
+	require.NoError(t, api.RDB.DB(ctx).Model(&LatestMeasurement{}).Where("text_digest IS NOT NULL").UpdateColumn("text_value", nil).Error)
+}
+
+// oldPodRead is how a pod that predates the sibling reads a reading: the raw
+// text_value column, with no hydration. During the roll it must see full text.
+func oldPodRead(t *testing.T, api *Api, ctx context.Context, token, name string) *string {
+	t.Helper()
+	var got []*string
+	require.NoError(t, api.RDB.DB(ctx).Model(&LatestMeasurement{}).Where("device_token = ? AND name = ?", token, name).Pluck("text_value", &got).Error)
+	require.Len(t, got, 1)
+	return got[0]
+}
+
+// requireDualWritten asserts a long reading's two copies agree: the inline text,
+// the main row's digest of it, and the sibling's digest and text.
+func requireDualWritten(t *testing.T, api *Api, ctx context.Context, token, name, want string) {
+	t.Helper()
+	var main LatestMeasurement
+	require.NoError(t, api.RDB.DB(ctx).Where("device_token = ? AND name = ?", token, name).Take(&main).Error)
+	require.NotNil(t, main.TextValue, "long text must stay inline while old pods may read it")
+	require.Equal(t, want, *main.TextValue)
+	digest := sha256.Sum256([]byte(want))
+	require.Equal(t, digest[:], main.TextDigest)
+	var sibling LatestMeasurementText
+	require.NoError(t, api.RDB.DB(ctx).Where("device_token = ? AND name = ?", token, name).Take(&sibling).Error)
+	require.Equal(t, digest[:], sibling.TextDigest)
+	require.Equal(t, want, sibling.TextValue)
+}
+
 func TestLatestTextStorageBoundaries(t *testing.T) {
 	latestTextBoundaries(t, newSQLiteProjectionApi(t, "textstorage"))
 }
@@ -81,6 +115,9 @@ func latestTextParentlessDeletion(t *testing.T, api *Api) {
 	got := mustServedReading(t, api, ctx, "parentless", "mode")
 	require.NotNil(t, got.TextValue)
 	require.Equal(t, text, *got.TextValue)
+	// The inline copy hides a lost sibling from every reader today; the contract
+	// release would not. The sibling a retained reading names must survive.
+	requireDualWritten(t, api, ctx, "parentless", "mode", text)
 	_, err = api.ApplyDeviceDeleted(ctx, "parentless", 0, now.Add(time.Hour))
 	require.NoError(t, err)
 	var n int64
@@ -98,6 +135,7 @@ func TestLatestTextHydratesMoreThanOneLookupBatch(t *testing.T) {
 		inputs[i] = LatestMeasurementInput{Name: fmt.Sprintf("mode-%04d", i), TextValue: &text, OccurredTime: time.Now()}
 	}
 	require.NoError(t, api.MergeLatestMeasurements(ctx, "many", inputs))
+	dropInlineCopies(t, api, ctx)
 	rows, err := api.LatestMeasurementsByDeviceToken(ctx, "many")
 	require.NoError(t, err)
 	require.Len(t, rows, len(inputs))
@@ -127,6 +165,7 @@ func latestTextRewrites(t *testing.T, api *Api) {
 		return row
 	}
 	write(text, 0)
+	requireDualWritten(t, api, ctx, "rewrite", "mode", text)
 	first := sibling()
 	write(text, 1)
 	require.Equal(t, first, sibling(), "unchanged digest must not rewrite even updated_at")
@@ -135,10 +174,12 @@ func latestTextRewrites(t *testing.T, api *Api) {
 	second := sibling()
 	require.NotEqual(t, first.TextDigest, second.TextDigest)
 	require.Equal(t, changed, second.TextValue)
+	requireDualWritten(t, api, ctx, "rewrite", "mode", changed)
 	require.True(t, second.CreatedAt.Equal(first.CreatedAt))
 	write(text, 0)
 	require.Equal(t, second, sibling(), "late text cannot replace the accepted digest")
 	require.Equal(t, changed, *mustServedReading(t, api, ctx, "rewrite", "mode").TextValue)
+	requireDualWritten(t, api, ctx, "rewrite", "mode", changed)
 	// Simulate the old writer's update arm: inline text wins over a stale digest.
 	old := strings.Repeat("legacy", 600)
 	require.NoError(t, api.RDB.DB(ctx).Model(&LatestMeasurement{}).Where("device_token = ?", "rewrite").Updates(map[string]any{"text_value": old, "value": nil}).Error)
@@ -150,6 +191,7 @@ func latestTextRewrites(t *testing.T, api *Api) {
 	require.Equal(t, 3.0, got.Value.Float64)
 	write(text, 3)
 	require.Equal(t, text, *mustServedReading(t, api, ctx, "rewrite", "mode").TextValue)
+	requireDualWritten(t, api, ctx, "rewrite", "mode", text)
 	write("short", 4)
 	require.Equal(t, "short", *mustServedReading(t, api, ctx, "rewrite", "mode").TextValue)
 	// Pre-upgrade rows need no digest or backfill, including empty and long text.
@@ -172,6 +214,7 @@ func TestLatestTextTenantDigestAndDeviceDeletion(t *testing.T) {
 	require.Equal(t, strings.Repeat("acme", 100), *mustServedReading(t, api, ctx, "same", "mode").TextValue)
 	// Internal system reads previously returned both tenants' values. Keep their
 	// hydration keys separate even when a device token and name are reused.
+	dropInlineCopies(t, api, core.WithSystemContext(context.Background()))
 	all, err := api.LatestMeasurementsByDeviceToken(core.WithSystemContext(context.Background()), "same")
 	require.NoError(t, err)
 	require.Len(t, all, 2)
@@ -216,13 +259,19 @@ func latestTextBoundaries(t *testing.T, api *Api) {
 			require.False(t, got.Value.Valid)
 			var stored LatestMeasurement
 			require.NoError(t, api.RDB.DB(ctx).Where("device_token = ? AND name = ?", "d1", name).First(&stored).Error)
+			// A pod that predates the sibling reads text_value raw: it must get the
+			// full text at every length while old and new pods overlap.
+			old := oldPodRead(t, api, ctx, "d1", name)
+			require.NotNil(t, old, "an old pod must never read NULL text mid-upgrade")
+			require.Equal(t, text, *old)
+			var siblings int64
+			require.NoError(t, api.RDB.DB(ctx).Model(&LatestMeasurementText{}).Where("device_token = ? AND name = ?", "d1", name).Count(&siblings).Error)
 			if n > 256 {
-				require.Nil(t, stored.TextValue, "long text must leave the hot row")
 				require.Len(t, stored.TextDigest, 32)
-				digest := sha256.Sum256([]byte(text))
-				require.Equal(t, digest[:], stored.TextDigest)
+				requireDualWritten(t, api, ctx, "d1", name, text)
 			} else {
 				require.Empty(t, stored.TextDigest)
+				require.Zero(t, siblings, "short text stays inline only")
 			}
 		})
 	}

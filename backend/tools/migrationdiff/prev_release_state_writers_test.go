@@ -49,11 +49,12 @@ func TestV110LatestTextWriterDuringDigestRollout(t *testing.T) {
 	require.Equal(t, text, row["text_value"])
 	require.Nil(t, row["text_digest"])
 	digest := sha256.Sum256([]byte(text))
-	// A new writer atomically moves the text to its sibling under the main lock.
-	require.NoError(t, tx.Exec(`UPDATE "device-state".latest_measurements SET text_value = NULL, text_digest = ? WHERE tenant_id = ?`, digest[:], tenant).Error)
+	// A new writer DUAL-WRITES under the main lock: the text stays inline and the
+	// digest names a sibling that holds the same text.
+	require.NoError(t, tx.Exec(`UPDATE "device-state".latest_measurements SET text_value = ?, text_digest = ? WHERE tenant_id = ?`, text, digest[:], tenant).Error)
 	require.NoError(t, tx.Exec(`INSERT INTO "device-state".latest_measurement_texts (tenant_id,device_token,name,text_digest,text_value) VALUES (?, 'device', 'mode', ?, ?)`, tenant, digest[:], text).Error)
 	row = prevStateJSON(t, tx, "latest_measurements", tenant)
-	require.Nil(t, row["text_value"], "old SELECT * readers see the documented overlap skew")
+	require.Equal(t, text, row["text_value"], "an old SELECT * reader still gets the full text mid-upgrade")
 	digestJSON := row["text_digest"]
 	value := "3"
 	oldWrite(1, &value, nil)

@@ -63,7 +63,8 @@ func deleteProjectionChildren(tx *gorm.DB, token string, parent bool, cutoff tim
 			q = q.Where("created_at <= ? AND updated_at <= ?", cutoff, cutoff)
 			if _, text := child.(*LatestMeasurementText); text {
 				// Unchanged text keeps its old timestamps even when the main row
-				// advances. Never erase a sibling that a retained long reading uses.
+				// advances. Never erase a sibling that a retained long reading uses —
+				// whether or not that reading still carries its dual-written inline copy.
 				// Lock candidates before checking references in the next statement:
 				// after waiting for a writer, that check must see its committed main
 				// row. A writer waiting on us will insert its sibling after we commit.
@@ -77,7 +78,7 @@ func deleteProjectionChildren(tx *gorm.DB, token string, parent bool, cutoff tim
 					return n, err
 				}
 				retained := tx.Unscoped().Model(&LatestMeasurement{}).Select("name").
-					Where("device_token = ? AND value IS NULL AND text_value IS NULL AND text_digest IS NOT NULL", token)
+					Where("device_token = ? AND value IS NULL AND text_digest IS NOT NULL", token)
 				q = q.Where("name NOT IN (?)", retained)
 			}
 		}

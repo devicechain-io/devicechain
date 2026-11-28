@@ -56,6 +56,9 @@ func TestLatestTextHydrationUsesOneSnapshotOnPostgres(t *testing.T) {
 	write := func(text string, when time.Time) {
 		t.Helper()
 		require.NoError(t, writer.MergeLatestMeasurements(ctx, "snapshot", []LatestMeasurementInput{{Name: "mode", TextValue: &text, OccurredTime: when}}))
+		// Read as the contract release will leave rows (no inline copy), so the
+		// served text can only come from the sibling inside the main read's snapshot.
+		dropInlineCopies(t, writer, ctx)
 	}
 	write(first, at)
 	armed := true
