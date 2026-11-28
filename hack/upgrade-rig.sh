@@ -4151,7 +4151,8 @@ $APIPROBE_EXIT_MISMATCH (MISMATCH) was required; a failure for another reason do
 #
 # THE CLAIM: bulk changes are safe to run DURING a roll. While an instance rolls from the baseline to this
 # release, only the new pods have the engine; the baseline's pods keep writing device attributes (marked,
-# so the attribute guard passes them) and keep deleting devices (without redacting a bulk change's lines).
+# so the attribute guard passes them) and keep deleting devices (a baseline from before inline erasure
+# without redacting a bulk change's lines, a later one redacting them in the delete's own transaction).
 # So, on the upgraded instance, with a device-management pod of the BASELINE's image running beside the
 # upgraded ones (the roll held at a mixed state):
 #
@@ -4171,16 +4172,28 @@ $APIPROBE_EXIT_MISMATCH (MISMATCH) was required; a failure for another reason do
 #     configuration row), so a line's prior must be the key as the revision just before its own post held it;
 #   - every line settles, the change reads DISPATCHED and CLOSED, and REPORT_LOG + LATEST_STATE equals the
 #     settled total (every line REPORT_LOG when the baseline already captured reports);
-#   - both deleted devices' lines are redacted within the repair bound ($bc_repair_bound s: the 60 s
-#     maintenance interval, its 45 s pass budget, and slack), though the baseline pod that deleted them
-#     redacts nothing.
+#   - both deleted devices' lines are redacted. Which path must do it depends on the baseline, read from
+#     its own source (bc_erasure_of: does its DeleteDevice call the line redaction?):
+#       keeps    (before inline erasure, e.g. v1.9.x) the baseline pod that deleted them redacts nothing, so
+#                they must be redacted within the repair bound ($bc_repair_bound s: the 60 s maintenance
+#                interval, its 45 s pass budget, and slack) by the upgraded pods' repair pass;
+#       redacts  (v1.10.0 on) the deletes run with the maintenance pass HELD OFF, so the repair pass cannot
+#                be what redacts them: they must be redacted by the baseline pod's delete itself.
 #
 # THE NEGATIVE CONTROLS, each of which must make its own check fail:
 #
-#   repair     with the maintenance pass held off (its singleton advisory lock held from a psql session, so
-#              every replica's pass is skipped), a third device deleted through the baseline pod is NOT
-#              redacted after the bound; released, it is. So the redaction assertion can fail, and it is
-#              the repair pass that makes it pass.
+#   repair     (a `keeps` baseline) with the maintenance pass held off (its singleton advisory lock held
+#              from a psql session, so every replica's pass is skipped), a third device deleted through the
+#              baseline pod is NOT redacted after the bound; released, it is. So the redaction assertion can
+#              fail, and it is the repair pass that makes it pass.
+#   orphan     (a `redacts` baseline) the delete of such a baseline cannot leave an unredacted line, and
+#              neither can this release's, so the state the repair pass exists for is made by hand: with the
+#              pass held off, a third device's row is marked deleted in SQL (deleted_at, which the repair's
+#              anti-join reads as gone), outside any delete path. Its line must read NOT redacted for the
+#              whole bound, which shows the inline assertion's check can fail when no delete redacted; then,
+#              released, the repair pass must redact it within the bound. This is the repair pass's coverage
+#              against such a baseline: an orphan made in SQL, not one a real pod left, since no pod of the
+#              baseline or of this release leaves one.
 #   baseline   run with a baseline from BEFORE the writer protocol (the workflow's `baseline` input, e.g.
 #              v1.8.x): the baseline pod's attribute writes on target devices are then REFUSED by the guard
 #              (DCAP1, seen in its log, and none of its values lands), its delete is refused the same way,
@@ -4210,7 +4223,11 @@ $APIPROBE_EXIT_MISMATCH (MISMATCH) was required; a failure for another reason do
 #     broker login, not over MQTT by 2,000 sessions. From the stream onward the path is the platform's own;
 #     the transport is the transport rigs' subject;
 #   - which pod consumes which report is not controlled (a shared durable consumer); the labelling rule is
-#     proven deterministically by the settlement tests, as the spec says.
+#     proven deterministically by the settlement tests, as the spec says;
+#   - against a `redacts` baseline, the repair pass is driven by a soft-deleted row, not by the hard delete
+#     a pre-erasure pod performs: both read as gone to the repair's anti-join, which is what it is judged on,
+#     but the hard-deleted shape itself is exercised only by a `keeps` baseline (the workflow's `baseline`
+#     input set to v1.9.x) and the repair pass's own tests.
 bc_port_old=18464
 bc_port_new=18465
 bc_port_nats=18466
@@ -4278,6 +4295,22 @@ bc_protocol_of() {
   [[ -d "$src/backend" ]] || { echo "no source tree at $src" >&2; return 1; }
   hits="$(grep -rl --include='*.go' --exclude='*_test.go' 'devicechain.attr_protocol' "$src/backend" 2>/dev/null)" || true
   if [[ -n "$hits" ]]; then echo protocol; else echo pre-protocol; fi
+}
+
+# bc_erasure_of <source tree> prints `redacts` when that tree's device delete redacts a bulk change's lines in
+# its own transaction (DeleteDevice, in a file that is not a test, calls redactFleetDevice...OnTx), `keeps`
+# when it does not. A comment naming the call is not the call. Pure.
+bc_erasure_of() {
+  local src="$1" dir body f
+  dir="$src/backend/services/device-management/model"
+  [[ -d "$dir" ]] || { echo "no device-management model at $src" >&2; return 1; }
+  body=""
+  for f in "$dir"/*.go; do
+    [[ -f "$f" && "$f" != *_test.go ]] || continue
+    body+="$(awk '/^func \(api \*Api\) DeleteDevice\(/ { on = 1 } on { print } on && /^}/ { exit }' "$f")"
+  done
+  [[ -n "$body" ]] || { echo "no DeleteDevice in $dir" >&2; return 1; }
+  if grep -vE '^[[:space:]]*//' <<<"$body" | grep -qE 'redactFleetDevice[A-Za-z]*OnTx\('; then echo redacts; else echo keeps; fi
 }
 
 # bc_captures <source tree> succeeds when that tree's device-management captures every configuration report
@@ -4497,7 +4530,7 @@ cmd_bulkchange() {
   [[ -x "$apiprobe" ]] || build_apiprobe
   [[ -x "$target_dcctl" ]] || build_target_dcctl
   local expected=0 rc gate out email pw tls=() count protocol captures token ords del_posted del_planned
-  local del_ctl="" n mode_key started
+  local del_ctl="" n mode_key started erasure
   say "BULK CHANGE — a 2,000-device bulk change through the upgraded pods while $baseline_tag pods write and delete"
 
   # 0. Is a bulk change expected of this build, and does the instance serve one?
@@ -4543,7 +4576,8 @@ report green over the release it exists to stop." ;;
   protocol="$(bc_protocol_of "$baseline_src")" || fail "cannot tell whether $baseline_tag follows the writer protocol"
   captures=false
   bc_captures "$baseline_src" && captures=true
-  note "$baseline_tag: $protocol baseline; report capture: $captures"
+  erasure="$(bc_erasure_of "$baseline_src")" || fail "cannot tell whether a $baseline_tag device delete redacts a bulk change's lines"
+  note "$baseline_tag: $protocol baseline; report capture: $captures; a device delete $([[ "$erasure" == redacts ]] && echo 'redacts its lines inline' || echo 'leaves its lines to the repair pass')"
 
   # A prefix of this run's own, so the phase can be run again on the same instance (the trigger control may
   # need a second try): the seed creates a profile, a type and devices under it, and tokens are unique.
@@ -4590,6 +4624,10 @@ report green over the release it exists to stop." ;;
 
   # 3. Two deletes through the baseline pod, once about half the lines have posted.
   bc_wait "$token" half-posted 15m
+  # A baseline that redacts inline deletes with the repair pass held off, so only its own delete can redact.
+  # Held before the lines are read, so waiting on the hold does not stand between choosing the planned line
+  # and deleting it.
+  [[ "$protocol" == protocol && "$erasure" == redacts ]] && bc_hold_maintenance
   "$apiprobe" bulkchange lines "${bc_api[@]}" --url "$bc_new_url" --token "$token" --out "$bc_dir/lines-mid.json" >/dev/null ||
     fail "could not read the lines mid-run"
   ords="$(bc_delete_choice "$(cat "$bc_dir/lines-mid.json")")" ||
@@ -4602,6 +4640,13 @@ report green over the release it exists to stop." ;;
         fail "THE $baseline_tag POD COULD NOT DELETE a target device during the bulk change (line $n)"
     done
     note "deleted the devices of line $del_posted (posted) and line $del_planned (planned) through the $baseline_tag pod ✓"
+    if [[ "$erasure" == redacts ]]; then
+      bc_redaction "$token" "$del_posted,$del_planned" redacted ||
+        fail "THE DELETED DEVICES' LINES WERE NOT REDACTED (above). A $baseline_tag pod's delete redacts them in its own
+transaction, and with the maintenance pass held off nothing else could have."
+      bc_release_hold "$bc_pg"
+      note "with the maintenance pass held off, the $baseline_tag pod's deletes redacted lines $del_posted and $del_planned themselves ✓"
+    fi
   else
     # A pod from before the protocol deletes a device's SHARED attributes unmarked, and the guard refuses it.
     local victim
@@ -4637,7 +4682,30 @@ report green over the release it exists to stop." ;;
 
   # 4. Redaction within the bound, then the repair control.
   local deleted=()
-  if [[ -n "$del_posted" ]]; then
+  if [[ -n "$del_posted" && "$erasure" == redacts ]]; then
+    deleted=("$del_posted" "$del_planned")
+    # THE CONTROL: an orphan nothing redacted inline, made in SQL, with the maintenance pass held off, must
+    # read NOT redacted for the whole bound; released, the repair pass must redact it.
+    "$apiprobe" bulkchange lines "${bc_api[@]}" --url "$bc_new_url" --token "$token" --out "$bc_dir/lines-redaction.json" >/dev/null ||
+      fail "could not read the lines for the orphan control"
+    del_ctl="$(jq -r '[.[] | select(.ordinal % 5 >= 2 and .posting == "POSTED" and (.redacted | not)) | .ordinal] | .[(length / 2 | floor)] // empty' \
+      "$bc_dir/lines-redaction.json" | tr -d '\r')"
+    [[ "$del_ctl" =~ ^[0-9]+$ ]] || fail "no posted line is left for the orphan control"
+    bc_hold_maintenance
+    [[ "$(bc_sql "UPDATE \"device-management\".devices SET deleted_at = now() WHERE tenant_id = '$bc_tenant' AND token = '$(printf '%s-%05d' "$bc_prefix" "$del_ctl")' AND deleted_at IS NULL RETURNING 1")" == 1 ]] ||
+      fail "the orphan control could not mark the device of line $del_ctl deleted"
+    bc_redaction "$token" "$del_ctl" unredacted ||
+      fail "THE ORPHAN CONTROL DID NOT FAIL (above): with the maintenance pass held off, line $del_ctl of a device no delete
+path removed was redacted anyway. Either the hold no longer stops the repair pass, or something redacts lines that
+no delete erased; either way the inline-redaction check above proves less than it says."
+    note "control: with the maintenance pass held off, the orphaned line $del_ctl was NOT redacted in ${bc_repair_bound}s ✓ (the check can fail)"
+    bc_release_hold "$bc_pg"
+    bc_redaction "$token" "$del_ctl" redacted ||
+      fail "THE REPAIR PASS DID NOT REDACT the orphaned line $del_ctl within ${bc_repair_bound}s of being released (above).
+Its anti-join reads a soft-deleted device as gone; if that changed, this control needs a different orphan."
+    note "released, the repair pass redacted the orphaned line $del_ctl within ${bc_repair_bound}s ✓"
+    deleted+=("$del_ctl")
+  elif [[ -n "$del_posted" ]]; then
     deleted=("$del_posted" "$del_planned")
     bc_redaction "$token" "$del_posted,$del_planned" redacted ||
       fail "THE DELETED DEVICES' LINES WERE NOT REDACTED within ${bc_repair_bound}s (above). A $baseline_tag pod deletes
@@ -4701,7 +4769,7 @@ baseline input set to such a release runs it)"
     fail "the $baseline_tag device-management copy did not terminate"
   say "BULK CHANGE HOLDS ACROSS THE ROLL — $count devices changed through the upgraded pods while a $baseline_tag pod wrote,
 deleted and restarted; every line settled on evidence, every prior matched the revisions, deleted devices were
-redacted by the repair pass, and each check was shown to fail"
+redacted ($([[ "$erasure" == redacts ]] && echo "by the $baseline_tag delete itself, an orphan by the repair pass" || echo 'by the repair pass')), and each check was shown to fail"
 }
 
 # bc_trigger_control <count> <mode key>: the baseline pod, restarted with the marker forced onto its sessions,
@@ -4804,6 +4872,27 @@ selftest_bulkchange() {
   bc_captures "$d/pre" && fail "SELF-TEST FAILED: a tree without capture read as capturing"
   bc_captures "$repo_root" || fail "SELF-TEST FAILED: this tree's report capture was not found"
   note "a baseline's protocol and capture are read from its own code, never a test file ✓"
+
+  # Whether the baseline's device delete redacts a bulk change's lines, from planted trees.
+  local m e
+  m=backend/services/device-management/model
+  for e in keeps redacts comment testonly elsewhere; do mkdir -p "$d/er-$e/$m"; done
+  printf 'package model\n\nfunc (api *Api) DeleteDevice(ctx context.Context, token string) (bool, error) {\n\treturn deleteIt(tx, id)\n}\n' >"$d/er-keeps/$m/api_delete.go"
+  printf 'package model\n\nfunc (api *Api) DeleteDevice(ctx context.Context, token string) (bool, error) {\n\t\tif !skip {\n\t\t\treturn nil, redactFleetDeviceOnTx(tx, id)\n\t\t}\n}\n' >"$d/er-redacts/$m/api_delete.go"
+  printf 'package model\n\nfunc (api *Api) DeleteDevice(ctx context.Context, token string) (bool, error) {\n\t// redactFleetDeviceOnTx(tx, id) comes later\n\treturn nil, nil\n}\n' >"$d/er-comment/$m/api_delete.go"
+  cp "$d/er-keeps/$m/api_delete.go" "$d/er-testonly/$m/api_delete.go"
+  cp "$d/er-redacts/$m/api_delete.go" "$d/er-testonly/$m/api_delete_test.go"
+  printf 'package model\n\nfunc (api *Api) DeleteDevice(ctx context.Context, token string) (bool, error) {\n\treturn nil, nil\n}\n\nfunc (api *Api) RepairFleetErasure() error {\n\treturn redactFleetDeviceLinesOnTx(tx, id, true, nil)\n}\n' >"$d/er-elsewhere/$m/api_delete.go"
+  [[ "$(bc_erasure_of "$d/er-keeps")" == keeps ]] || fail "SELF-TEST FAILED: a delete that does not redact read as redacting"
+  [[ "$(bc_erasure_of "$d/er-redacts")" == redacts ]] || fail "SELF-TEST FAILED: a delete that redacts read as keeping its lines"
+  [[ "$(bc_erasure_of "$d/er-comment")" == keeps ]] || fail "SELF-TEST FAILED: a redaction named in a COMMENT read as the call"
+  [[ "$(bc_erasure_of "$d/er-testonly")" == keeps ]] || fail "SELF-TEST FAILED: a redaction in a TEST file read as the delete's"
+  [[ "$(bc_erasure_of "$d/er-elsewhere")" == keeps ]] || fail "SELF-TEST FAILED: a redaction outside DeleteDevice read as the delete's"
+  bc_erasure_of "$d/pre" >/dev/null 2>&1 && fail "SELF-TEST FAILED: a tree with no DeleteDevice was given an erasure"
+  bc_erasure_of "$d/nothing" >/dev/null 2>&1 && fail "SELF-TEST FAILED: a missing tree was given an erasure"
+  [[ "$(bc_erasure_of "$repo_root")" == redacts ]] || fail "SELF-TEST FAILED: this tree's device delete does not read as redacting a bulk change's lines"
+  note "whether a baseline's delete redacts inline is read from its own DeleteDevice, never a comment, a test or another function ✓"
+
   [[ "$(attr_phase_gate protocol)" == run ]] || fail "SELF-TEST FAILED: attrlock/attrguard skip a baseline that follows the protocol"
   [[ "$(attr_phase_gate pre-protocol)" == skip ]] || fail "SELF-TEST FAILED: attrlock/attrguard run on a pre-protocol baseline, whose writes the guard refuses by design"
   for bad in "" Protocol unknown; do
