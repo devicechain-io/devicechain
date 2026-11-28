@@ -784,3 +784,27 @@ func TestAPluginsCredentialIsNeverRedirected(t *testing.T) {
 		t.Error("the API server was never sent the credential")
 	}
 }
+
+// 🔴 A PLUGIN OF AN API VERSION THE CHECKS DO NOT SPEAK IS NEVER RUN, even one that would
+// answer in that same version: authentication reads NOT CHECKED, naming the version as
+// the reason, nothing starts, and no credential is sent.
+func TestAPluginOfAnUnsupportedAPIVersionIsNotRun(t *testing.T) {
+	const alpha = "client.authentication.k8s.io/v1alpha1"
+	srv, api := pluginCluster(t, false)
+	cfg, pidFile := pluginConfig(t, srv.URL, "token",
+		clientcmdapi.ExecEnvVar{Name: "DCCTL_TEST_WANT_API", Value: alpha},
+		clientcmdapi.ExecEnvVar{Name: "DCCTL_TEST_ANSWER_API", Value: alpha})
+	cfg.ExecProvider.APIVersion = alpha
+	cfg.ExecProvider.InteractiveMode = clientcmdapi.NeverExecInteractiveMode
+	run := runWithPlugin(t, cfg, nil)
+	r := authRow(t, run)
+	if r.Verdict != installflow.CheckNotChecked || !strings.Contains(r.Text.String()+" "+r.Fix.String(), "API version") {
+		t.Errorf("authentication reads %s %q (%s)", r.Verdict, r.Text, r.Fix)
+	}
+	if ps := pids(pidFile); len(ps) != 0 {
+		t.Errorf("the plugin was run: %v", ps)
+	}
+	if _, auth := api.snapshot(); len(auth) != 0 {
+		t.Errorf("credentials were sent: %v", auth)
+	}
+}

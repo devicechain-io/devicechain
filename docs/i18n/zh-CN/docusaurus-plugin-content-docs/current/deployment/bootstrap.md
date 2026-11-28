@@ -57,30 +57,30 @@ install 还创建基础数据库身份，用于创建各实例自己的数据库
 
 ### 重新运行安装 {#re-running-install}
 
-在同一集群重跑会收敛：已有内容保持，缺失内容补充，包括备份存储卷保留当前大小，见[备份存储大小](#backup-store-size)。
+对同一个集群重新运行 `install` 会使其收敛：已经就位的内容保持不变，缺失的内容会被补上。这也包括备份存储的卷，它会保留现有大小；参见[备份存储大小](#backup-store-size)。
 
-集群有任何实例时，**拒绝改变设置**，包括 `--ha`、`--compact`、监控、备份、`--backup-snapshot-class` 和数据库放置。各实例按初始化时设置建立，设置变化不会重建它们。异地归档也一样：`--backup-credentials-file` 改端点或事件库桶会被拒绝，因为各事件库继续使用创建时归档目标。
+只要集群上还有任何实例，**更改其设置**（`--ha`、`--compact`、监控、备份、`--backup-snapshot-class`、数据库放置）就会被拒绝。每个实例都是按照初始化时已有的设置构建的，设置改变时不会重建任何实例。异地归档也是如此：`--backup-credentials-file` 指向不同的端点或事件存储桶时同样会被拒绝，因为每个实例的事件存储会继续归档到构建时所用的那个目标。
 
-唯一例外是运行中可提高 `--max-connections`，见[连接预算](#connection-budget)。降低仍拒绝，未指定则保留现值。
+只有一个例外：在实例运行期间，重新运行可以提高 `--max-connections`（参见[连接预算](#connection-budget)）。降低它与其他更改一样会被拒绝。没有传入 `--max-connections` 的重新运行会保留集群现有的预算。
 
-**中途失败同样重跑修复。** 原因修复后运行相同命令。例如对象存储第一次无法拉镜像而启动失败，重跑会删除、重建并等就绪，与首次相同。原因仍在则同样失败。报告安装成功前还检查备份对象存储已完成发布，避免跳过早先失败变更留下的未就绪状态。
+**中途失败的运行也用同样的方式修复。** 排除原因后，再次运行同一条 `dcctl install`。如果备份对象存储第一次未能启动（例如无法拉取其镜像），重新运行会删除它、重新创建它并等待它就绪，与第一次运行完全相同。如果原因仍然存在，重新运行会以同样的方式失败。在报告集群已安装之前，`install` 还会检查备份对象存储是否已完成发布，因此早先失败的更改留下的未就绪存储会被报告出来，而不会被略过。
 
-install 还最多等十五分钟，直到关系数据库所有实例加入；未加入时错误列出数据库和就绪数量。此时安装已记录、集群锁已释放，因此等待期间可以初始化实例。用 `kubectl` 跟踪数据库；重跑同命令也继续等待，但会重新应用前置组件，并在运行期间拒绝 bootstrap。
+`install` 还会最多等待 15 分钟，直到关系数据库的每个实例都已加入；若仍有实例未加入，它会以错误退出，并指出该数据库及其已就绪的实例数。此时安装已经记录，集群锁也已释放，因此在它仍在等待时就可以初始化实例。要跟踪数据库，请用 `kubectl` 观察它；再次运行同一条 `dcctl install` 也会继续等待，但它会重新应用前置组件，并在运行期间拒绝初始化。
 
 ### 安装状态存放位置 {#install-state}
 
-前置组件由 OpenTofu 应用，状态保存在运行安装的机器：`~/.devicechain/clusters/<cluster-uid>/infra`。
+前置组件通过 OpenTofu 应用，其状态保存在运行 `dcctl install` 的机器上，位于 `~/.devicechain/clusters/<cluster-uid>/infra`。
 
-目录按集群身份，即 `kube-system` 命名空间 UID，而非名称索引。同名 kind 删除重建后，context 名相同，却没有旧状态描述的资源。旁边的 `cluster.json` 记录集群名和 context，可用于对应目录：
+该目录以集群的身份（即其 `kube-system` 命名空间的 UID）而不是名称为键。被删除后重新创建的 kind 集群会沿用相同的 context 名称，却不包含旧状态所描述的任何资源。`infra/` 旁边的 `cluster.json` 记录了你所熟知的集群名称和 kube-context，便于你把目录与集群对应起来：
 
 ```bash
 cat ~/.devicechain/clusters/*/cluster.json
 kubectl --context <kube-context> get namespace kube-system -o jsonpath='{.metadata.uid}'
 ```
 
-OpenTofu 提供商固定精确版本。每次运行包括 destroy 都将 `.terraform.lock.hcl` 更新到当前 dcctl 固定版本，因此需要访问提供商注册表或配置的镜像。
+OpenTofu 提供程序被固定为精确版本，每次运行（包括 `dcctl destroy`）都会把该目录中的 `.terraform.lock.hcl` 移到此 dcctl 固定的版本上。因此每次运行都会向提供程序注册表查询有哪些版本，所以该注册表，或你配置的提供程序镜像，必须可以访问。
 
-重跑依赖该状态，所以**只能从持有目录的机器重新安装已安装集群**。其他机器运行时，在应用任何内容前拒绝：
+重新运行依赖这份状态，因此**已安装的集群只能从持有其目录的机器上重新安装**。从另一台机器对它运行 `dcctl install`，会在应用任何内容之前被拒绝：
 
 ```text
 cluster ... is already installed (by dcctl <version>, <time>), but this machine holds no state
@@ -89,9 +89,9 @@ re-applying from empty state would try to create every prerequisite again. Run `
 from the machine that installed it
 ```
 
-空状态会把全部前置组件当新资源，运行中因名字冲突失败，所以拒绝是安全结果。但目录也因此是本页每次重跑，包括提高连接预算的前提。
+从空状态应用会把每个前置组件都规划为新建，并在中途因名称已被占用而失败，因此拒绝才是安全的结果。但这也使该目录成为本页每一次重新运行（包括提高 `--max-connections`）的前提条件。
 
-这是前置组件状态的唯一副本，DeviceChain 备份不包含它。应与安装机器一起保留。交给其他机器时，先复制整个 `~/.devicechain/clusters/<cluster-uid>/`。其中含集群根状态和凭据，按托管密钥目录同样保护。
+该目录是集群前置组件状态的唯一副本，任何 DeviceChain 备份都不包含它。请把它与执行安装的机器一起保管。如果要由另一台机器接手，请先把整个 `~/.devicechain/clusters/<cluster-uid>/` 目录复制过去。其中包含集群根的状态（包括凭据），因此请像对待托管目录那样对待它。
 
 ### TLS、标志与笔记本安装 {#install-tls-and-flags}
 
@@ -112,16 +112,16 @@ curl --cacert instance-ca.pem https://<host>/
 
 ### 移除集群 {#removing-a-cluster}
 
-目前没有卸载前置组件的命令。[`dcctl destroy`](#destroy) 只移除一个实例，保留前置组件。移除 install 创建的本地集群，用 kind：
+目前还没有卸载前置组件的命令。[`dcctl destroy`](#destroy) 只移除一个实例，并保留前置组件。要移除由 `dcctl install` 创建的本地集群，请用 kind 删除它：
 
 ```bash
 kind delete cluster --name devicechain
 docker rm -f kind-registry   # the local image registry, if you used --build
 ```
 
-kind 不知道本地状态目录，因此留下它。下次销毁该集群曾承载的实例时，发现集群已消失，会连同实例本地状态清目录，见[移除实例](#destroy)。也可确认 `cluster.json` 所属集群后手动移除。
+kind 对 `~/.devicechain/clusters/` 一无所知，因此用这种方式删除集群会留下它的目录。之后对记录在该集群上的实例执行 `dcctl destroy` 时，只有在记录的 context 已不再响应的情况下，才会连同该实例自己的本地状态一起删除这个目录，参见[移除实例](#destroy)。你也可以在通过其 `cluster.json` 确认它属于哪个集群之后手动删除它。
 
-保留的托管集群或非 dcctl 创建集群，在最后实例销毁后仍保留前置组件。不支持手动移除，因为含共享关系库及备份、可选集群内备份存储，以及销毁保留或未能清理的实例备份，见[实例备份处理](#destroy-backups)。它们存在期间须保留集群状态目录，因为后续 install 依赖它，见[安装状态](#install-state)。
+对于你保留的集群，例如托管集群或任何不是由 `dcctl install` 创建的集群，最后一个实例被销毁后，前置组件仍会保留。不支持手动移除它们：其中包括共享的关系数据库及其备份、你使用的集群内备份对象存储，以及销毁时保留或未能移除的实例备份（参见[实例备份的处理](#destroy-backups)）。只要它们还在，就请保留 `~/.devicechain/clusters/<cluster-uid>/` 下的集群目录，因为之后在该集群上的每次 `dcctl install` 都依赖它（参见[安装状态存放位置](#install-state)）。
 
 ### 连接预算 {#connection-budget}
 
@@ -914,16 +914,16 @@ dcctl destroy local my-instance
 
 ### 实例备份的处理 {#destroy-backups}
 
-销毁在任何改动前读取并打印事件存储归档路径，待命名空间消失、没有写入者后才删除该路径。只删除该路径，不删除共享关系型备份、其他实例备份或同名实例留下的更早归档。
+销毁在做任何更改之前，先读取实例的事件存储归档到哪个路径并将其打印出来；只有在实例的命名空间消失、不再有任何内容写入该路径之后，才会删除它。它只删除这一个路径，别无其他：不删除共享关系数据库的备份，不删除其他实例的备份，也不删除同一实例名称下留下的更早归档。
 
-- **自行提供对象存储的备份**（`dcctl install --backup-credentials-file`）不删除，它们应比集群存活更久。销毁打印位置，不再需要时自行删除。
-- **`--keep-backups`** 也保留集群内备份。在同集群通过 `dcctl bootstrap --restore-tsdb-from` 重建时使用，否则销毁恰好会删除恢复读取的归档。`dcctl destroy --all` 也支持并对每个实例应用此标志。
-- **卷快照基础备份**（`dcctl install --backup-snapshot-class`）位于实例命名空间，无论是否 `--keep-backups` 都随命名空间删除。恢复不读取它们，`--restore-tsdb-from` 读取标志保留的备份存储。
-- **对象存储不可访问**或无法确定实例路径时，销毁仍完成，但说明留下的内容，结束行不会将实例报告为完全销毁。
+- **你自己提供的对象存储中的备份**（`dcctl install --backup-credentials-file`）从不删除。它们是比集群存在得更久的那一份副本。销毁会打印它们所在的位置；不再需要时请自行删除。
+- **`--keep-backups`** 也会保留集群内的备份。如果你打算在同一集群中用 `dcctl bootstrap --restore-tsdb-from` 从这些备份重建实例，请使用它：不带该标志的销毁恰好会删除恢复所读取的那个归档。`dcctl destroy --all` 也接受 `--keep-backups`，并将其应用于每个实例。
+- 实例事件存储的**卷快照基础备份**（`dcctl install --backup-snapshot-class`）位于其命名空间中，无论是否使用 `--keep-backups`，都会随命名空间一起删除。任何恢复都不读取它们：`--restore-tsdb-from` 读取的是备份存储，而 `--keep-backups` 保留的正是它。
+- **如果无法访问对象存储**，或者销毁无法判断哪个路径属于该实例，销毁仍会完成。它会说明留下了什么，其最后一行也不会把实例报告为已完全销毁。
 
-事件存储删除后中断的销毁，包括删除备份时中断，会记住之前读取的路径，重跑仍会删除备份。
+在事件存储删除之后被中断的销毁（包括在删除备份期间被中断的）会记住它读取到的路径，因此再次运行仍会删除这些备份。
 
-早于本版本的销毁会留下集群内备份，没有组件自动清理。删除本实例备份后，销毁列出桶内疑似同名实例更早归档的路径，但不删除。若保留当前备份（`--keep-backups`、外部存储、无法访问或删除），则不列出旧归档。手动查找及删除可通过端口转发访问对象存储，使用任意 S3 客户端，如 AWS CLI：
+本版本之前的版本会把已销毁实例的备份留在集群内存储中，而且没有任何组件会删除它们。销毁在删除实例自身的备份之后，会列出桶中看起来像是同一实例名称更早归档的路径，并保留它们。如果它保留了实例自身的备份（使用 `--keep-backups`、使用外部存储，或者无法访问存储或无法从中删除），则不会列出任何内容。要手动查找并删除这类归档，请通过端口转发访问存储，并使用任意 S3 客户端，例如 AWS CLI：
 
 ```bash
 kubectl -n dc-system port-forward svc/dc-object-store 9000:9000 &
@@ -935,11 +935,11 @@ aws s3 ls s3://devicechain-tsdb/ --endpoint-url http://127.0.0.1:9000
 aws s3 rm --recursive s3://devicechain-tsdb/<path>/ --endpoint-url http://127.0.0.1:9000
 ```
 
-各运行实例在事件存储指定的路径归档，通过 `kubectl -n dci-<instance> get clusters.postgresql.cnpg.io dc-tsdb -o yaml` 查看 `spec.plugins` 下 `serverName`。只删除没有运行实例使用且无人需要恢复的路径。
+每个运行中的实例都归档到其事件存储所指定的路径下；可用 `kubectl -n dci-<instance> get clusters.postgresql.cnpg.io dc-tsdb -o yaml` 查看（`spec.plugins` 下的 `serverName`）。只删除没有任何运行中实例使用、也不会有人从中恢复的路径。
 
-步骤失败或中断，包括命名空间仍在终止而等待超时，销毁返回错误并保留本地状态；重跑相同命令从中断处继续。
+如果某一步失败或被中断（包括等待超时时命名空间仍在终止），销毁会以错误退出并保留本地状态。再次运行同一命令会从中断处继续。
 
-实例仍运行但本地基础设施状态丢失或位于初始化时的另一机器时，销毁**拒绝**，因为没有状态就不能执行基础设施销毁。`--without-state` 仍按 Helm release、数据库、登录和命名空间删除，并报告跳过基础设施销毁。本地状态早于基础设施拆分为集群与实例部分的实例同样在任何改动前拒绝，需此标志。`dcctl destroy --all` 也支持它。
+如果实例仍在运行，但其本地基础设施状态缺失（已丢失，或实例是从另一台机器初始化的），销毁会**拒绝**，因为没有这份状态就无法执行基础设施销毁。`--without-state` 仍会通过实例的 Helm release、数据库和登录以及命名空间将其移除，并报告已跳过基础设施销毁。本地状态早于基础设施拆分为集群部分和实例部分的实例，也会在任何更改之前以同样的方式被拒绝，同样需要 `--without-state`。`dcctl destroy --all` 接受 `--without-state`。
 
 销毁不删除集群或 `dcctl install` 的前置组件，下一次初始化无需先安装。删除再以同名初始化是重建实例的方法。但早于 `dcctl install` 的实例还需重建集群，见[版本与升级](./releases-and-upgrades.md#pre-declaration-recreate)。
 

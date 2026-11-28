@@ -23,6 +23,14 @@ an area of this instance has no pod available
 
 ## `devicechain.area-mint`
 
+### AreaMintBadCredentialsSustained {#areamintbadcredentialssustained}
+
+**严重程度:** `warning` · **规则组:** `devicechain.area-mint`
+
+Service-token requests keep presenting an area credential that matches no area
+
+**含义与处理方式.** For at least 15 minutes, user-management's area-bound service-token endpoint has been refusing more than 10 requests every ten minutes because the credential presented matches no area-bound area. Nothing was granted. A short burst while a credential is being rotated is expected and does not raise this; a stream this long is either something on the instance's internal network presenting credentials that are not an area's, or a rotation whose two sides never agreed. Check whether an area-bound area's pod is failing to obtain tokens: if it is, its mounted credential and user-management's differ, so compare the Secret dci-&lt;instance&gt;-mint-&lt;area&gt; with what both pods mount, and restart the one that has not refreshed. If every area-bound area is obtaining tokens, the requests come from something else: the endpoint is served only on user-management's internal listener, so the caller is inside the instance's network. Find it and treat it as suspect.
+
 ### AreaMintRefusedForbiddenRequest {#areamintrefusedforbiddenrequest}
 
 **严重程度:** `critical` · **规则组:** `devicechain.area-mint`
@@ -434,6 +442,14 @@ A device-management per-device cache is too small for the fleet
 Devices are being refused for connecting too often
 
 **含义与处理方式.** For 15m device-management has refused device connects at ‹value›/s because a device connected faster than callout.connectBurstPerDevice and callout.connectsPerMinutePerDevice allow. The debug log of device-management names the tenant and device. Usually it is firmware that reconnects with no backoff, or one credential shared by several clients that keep replacing each other's session. Fix the device; raise the bound only if the devices are right.
+
+### DeviceMqttSessionIndexNearFull {#devicemqttsessionindexnearfull}
+
+**严重程度:** `warning` · **规则组:** `devicechain.device-management`
+
+The bucket recording devices' MQTT client ids is near its ceiling
+
+**含义与处理方式.** The dc_mqtt_session_discriminators bucket is ‹value› full. It holds one entry per device that has connected with a suffixed client id, and its entries do not expire. Once it is full, every device connecting with a client id it has not used before is refused, on every tenant; devices on their plain client id, and ids already recorded, still connect. An entry is about 200 bytes for a device with one suffixed id and about 1.7 KB at the default of 16, so the default 128 MiB ceiling holds roughly 75k devices that use all 16. Raise instance.config.infrastructure.nats.kvStateMaxBytes, which sizes every state bucket and is applied to this one in place on the next rollout, and make room for it in the broker's file store.
 
 ### DeviceMqttSessionStoreUnavailable {#devicemqttsessionstoreunavailable}
 

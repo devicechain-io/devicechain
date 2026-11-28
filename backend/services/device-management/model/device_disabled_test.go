@@ -142,13 +142,13 @@ func TestADisabledDeviceIsRefusedThroughEveryLookup(t *testing.T) {
 			return rows[0], nil
 		},
 		"AuthenticateDevice (event, access token)": func() (*Device, error) {
-			return f.api.AuthenticateDevice(f.ctx, accessToken("tok-1"), now)
+			return f.api.AuthenticateDevice(f.ctx, accessToken("tok-1-0123456789abcdefghij"), now)
 		},
 		"CachedApi.AuthenticateDevice (event, access token)": func() (*Device, error) {
-			return f.capi.AuthenticateDevice(f.ctx, accessToken("tok-1"), now)
+			return f.capi.AuthenticateDevice(f.ctx, accessToken("tok-1-0123456789abcdefghij"), now)
 		},
 		"AuthenticateDeviceConnect (connect, access token)": func() (*Device, error) {
-			return f.api.AuthenticateDeviceConnect(f.ctx, accessToken("tok-1"), now)
+			return f.api.AuthenticateDeviceConnect(f.ctx, accessToken("tok-1-0123456789abcdefghij"), now)
 		},
 		"ResolveDeviceCredential (connect, password)": func() (*Device, error) {
 			d, _, err := f.api.ResolveDeviceCredential(f.ctx, &PresentedCredential{

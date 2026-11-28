@@ -60,7 +60,7 @@ func newLegacySecretFixture(t *testing.T) legacySecretFixture {
 		{f.acme, "a-1", "user-a1", string(model.CredentialMqttBasic), "pw-a1"},
 		{f.acme, "a-2", "user-a2", string(model.CredentialMqttBasic), " pw a2 "},
 		{f.acme, "a-del", "user-del", string(model.CredentialMqttBasic), "pw-deleted"},
-		{f.acme, "a-tok", "tok-a", string(model.CredentialAccessToken), "stray-value"},
+		{f.acme, "a-tok-0123456789abcdefghij", "tok-a-0123456789abcdefghij", string(model.CredentialAccessToken), "stray-value"},
 		{f.acme, "a-empty", "user-empty", string(model.CredentialMqttBasic), ""},
 		{f.acme, "a-none", "user-none", string(model.CredentialMqttBasic), nil},
 		{f.beta, "b-1", "user-b1", string(model.CredentialMqttBasic), "pw-b1"},
@@ -92,9 +92,9 @@ func TestTheStartupStepDigestsEveryPlaintextSecretInPlace(t *testing.T) {
 
 	require.NoError(t, digestStoredCredentialSecrets(context.Background(), rdbm, key, dmtest.EnrollmentKeys()))
 
-	tenantOf := map[string]string{"a-1": "acme", "a-2": "acme", "a-del": "acme", "a-tok": "acme", "b-1": "beta"}
+	tenantOf := map[string]string{"a-1": "acme", "a-2": "acme", "a-del": "acme", "a-tok-0123456789abcdefghij": "acme", "b-1": "beta"}
 	for token, secret := range map[string]string{
-		"a-1": "pw-a1", "a-2": " pw a2 ", "a-del": "pw-deleted", "a-tok": "stray-value", "b-1": "pw-b1",
+		"a-1": "pw-a1", "a-2": " pw a2 ", "a-del": "pw-deleted", "a-tok-0123456789abcdefghij": "stray-value", "b-1": "pw-b1",
 	} {
 		require.Nil(t, f.column(t, token, "credential_value"), "%s still holds its plaintext", token)
 		digest, _ := f.column(t, token, "secret_digest").(string)

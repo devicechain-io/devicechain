@@ -199,6 +199,11 @@ type CalloutMetrics struct {
 	// ConnectLimiterSaturated counts connects admitted without a per-device rate bucket because a
 	// replica already holds DefaultConnectLimiterMaxDevices of them (the limiter fails open).
 	ConnectLimiterSaturated prometheus.Counter
+	// SessionIndexFill is how full the session-discriminator bucket is, against its byte ceiling,
+	// at the last sample that could read it; SessionIndexSampleFailures counts the samples that
+	// could not (SessionIndexFillSampler).
+	SessionIndexFill           prometheus.Gauge
+	SessionIndexSampleFailures prometheus.Counter
 }
 
 // NewCalloutMetrics registers the callout's metrics on the microservice.
@@ -219,6 +224,10 @@ func NewCalloutMetrics(ms *core.Microservice) *CalloutMetrics {
 			"Persistent MQTT sessions the auth callout evicted (the device's least recently used client id) to admit a new client id past callout.maxSessionsPerDevice."),
 		ConnectLimiterSaturated: ms.NewCounter("callout_connect_limiter_saturated_total",
 			"Device connects admitted without a per-device connect-rate bucket because the replica's limiter was full (it fails open)."),
+		SessionIndexFill: ms.NewGauge("callout_session_index_fill_ratio",
+			"How full the bucket recording each device's MQTT client ids is, against its byte ceiling, at the last sample that could read it. At 1 a device connecting with a client id it has not used before is refused."),
+		SessionIndexSampleFailures: ms.NewCounter("callout_session_index_sample_failures_total",
+			"Samples of the bucket recording each device's MQTT client ids that could not read how full it is."),
 	}
 }
 

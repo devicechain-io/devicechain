@@ -144,12 +144,12 @@ func TestTheEventLookupResolvesWhatTheFullReadResolves(t *testing.T) {
 		}
 	}
 	soon, past := now.Add(time.Hour), now.Add(-time.Hour)
-	mk("c-3", "tok-2", CredentialAccessToken, true, nil)
-	mk("c-4", "tok-exp", CredentialAccessToken, true, &soon)
-	mk("c-5", "tok-past", CredentialAccessToken, true, &past)
-	mk("c-6", "tok-off", CredentialAccessToken, false, nil)
-	mk("c-7", "tok-gone", CredentialAccessToken, true, nil)
-	mk("c-8", "tok-cross", CredentialAccessToken, true, nil)
+	mk("c-3", "tok-2-0123456789abcdefghij", CredentialAccessToken, true, nil)
+	mk("c-4", "tok-exp-0123456789abcdefghij", CredentialAccessToken, true, &soon)
+	mk("c-5", "tok-past-0123456789abcdefghij", CredentialAccessToken, true, &past)
+	mk("c-6", "tok-off-0123456789abcdefghij", CredentialAccessToken, false, nil)
+	mk("c-7", "tok-gone-0123456789abcdefghij", CredentialAccessToken, true, nil)
+	mk("c-8", "tok-cross-0123456789abcdefghij", CredentialAccessToken, true, nil)
 	mk("c-9", "basic-2", CredentialMqttBasic, true, nil)
 	storeVariableWidthColumns(t, f) // dev: external id, name, description, 64 KiB metadata on both rows
 
@@ -157,7 +157,7 @@ func TestTheEventLookupResolvesWhatTheFullReadResolves(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	mustExec(t, db().Model(&DeviceCredential{}).Where("credential_id = ?", testTokenDigest("acme", "tok-gone")).Update("device_id", gone.ID))
+	mustExec(t, db().Model(&DeviceCredential{}).Where("credential_id = ?", testTokenDigest("acme", "tok-gone-0123456789abcdefghij")).Update("device_id", gone.ID))
 	mustExec(t, db().Delete(&Device{}, gone.ID))
 
 	other := core.WithTenant(context.Background(), "other")
@@ -168,15 +168,15 @@ func TestTheEventLookupResolvesWhatTheFullReadResolves(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	mustExec(t, db().Model(&DeviceCredential{}).Where("credential_id = ?", testTokenDigest("acme", "tok-cross")).Update("device_id", foreign.ID))
+	mustExec(t, db().Model(&DeviceCredential{}).Where("credential_id = ?", testTokenDigest("acme", "tok-cross-0123456789abcdefghij")).Update("device_id", foreign.ID))
 
 	quarantined, err := f.api.CreateDevice(f.ctx, &DeviceCreateRequest{Token: "quarantined", DeviceTypeToken: "dt",
 		Enabled: boolp(false)})
 	if err != nil {
 		t.Fatal(err)
 	}
-	mk("c-10", "tok-quarantined", CredentialAccessToken, true, nil)
-	mustExec(t, db().Model(&DeviceCredential{}).Where("credential_id = ?", testTokenDigest("acme", "tok-quarantined")).Update("device_id", quarantined.ID))
+	mk("c-10", "tok-quarantined-0123456789abcdefghij", CredentialAccessToken, true, nil)
+	mustExec(t, db().Model(&DeviceCredential{}).Where("credential_id = ?", testTokenDigest("acme", "tok-quarantined-0123456789abcdefghij")).Update("device_id", quarantined.ID))
 
 	cases := []struct {
 		name  string
@@ -188,17 +188,17 @@ func TestTheEventLookupResolvesWhatTheFullReadResolves(t *testing.T) {
 		{"basic with external id and metadata", f.ctx, CredentialMqttBasic, "cred-1", "s3cret-0123456789"},
 		{"basic, wrong secret", f.ctx, CredentialMqttBasic, "cred-1", "wrong"},
 		{"basic, bare device", f.ctx, CredentialMqttBasic, "basic-2", "pw-0123456789abcdef-basic-2"},
-		{"access token with external id", f.ctx, CredentialAccessToken, "tok-1", ""},
-		{"access token, bare device", f.ctx, CredentialAccessToken, "tok-2", ""},
-		{"unexpired credential", f.ctx, CredentialAccessToken, "tok-exp", ""},
-		{"expired credential", f.ctx, CredentialAccessToken, "tok-past", ""},
-		{"disabled credential", f.ctx, CredentialAccessToken, "tok-off", ""},
-		{"soft-deleted device", f.ctx, CredentialAccessToken, "tok-gone", ""},
-		{"device in another tenant", f.ctx, CredentialAccessToken, "tok-cross", ""},
-		{"disabled device", f.ctx, CredentialAccessToken, "tok-quarantined", ""},
+		{"access token with external id", f.ctx, CredentialAccessToken, "tok-1-0123456789abcdefghij", ""},
+		{"access token, bare device", f.ctx, CredentialAccessToken, "tok-2-0123456789abcdefghij", ""},
+		{"unexpired credential", f.ctx, CredentialAccessToken, "tok-exp-0123456789abcdefghij", ""},
+		{"expired credential", f.ctx, CredentialAccessToken, "tok-past-0123456789abcdefghij", ""},
+		{"disabled credential", f.ctx, CredentialAccessToken, "tok-off-0123456789abcdefghij", ""},
+		{"soft-deleted device", f.ctx, CredentialAccessToken, "tok-gone-0123456789abcdefghij", ""},
+		{"device in another tenant", f.ctx, CredentialAccessToken, "tok-cross-0123456789abcdefghij", ""},
+		{"disabled device", f.ctx, CredentialAccessToken, "tok-quarantined-0123456789abcdefghij", ""},
 		{"unknown credential", f.ctx, CredentialAccessToken, "nope", ""},
-		{"another tenant's context", other, CredentialAccessToken, "tok-1", ""},
-		{"no tenant in context", context.Background(), CredentialAccessToken, "tok-1", ""},
+		{"another tenant's context", other, CredentialAccessToken, "tok-1-0123456789abcdefghij", ""},
+		{"no tenant in context", context.Background(), CredentialAccessToken, "tok-1-0123456789abcdefghij", ""},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -273,7 +273,7 @@ func TestTheSameCredentialInTwoTenantsResolvesToEachTenantsOwnDevice(t *testing.
 		t.Fatal(err)
 	}
 	if _, err := f.api.CreateDeviceCredential(other, &DeviceCredentialCreateRequest{Token: "oc-1", DeviceToken: "theirs",
-		CredentialType: string(CredentialAccessToken), CredentialId: "tok-1", Enabled: true}); err != nil {
+		CredentialType: string(CredentialAccessToken), CredentialId: "tok-1-0123456789abcdefghij", Enabled: true}); err != nil {
 		t.Fatal(err)
 	}
 	now := time.Now()
@@ -288,7 +288,7 @@ func TestTheSameCredentialInTwoTenantsResolvesToEachTenantsOwnDevice(t *testing.
 		{"other", other, "other", "theirs", theirs.ID},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			p := &PresentedCredential{CredentialType: string(CredentialAccessToken), CredentialId: "tok-1"}
+			p := &PresentedCredential{CredentialType: string(CredentialAccessToken), CredentialId: "tok-1-0123456789abcdefghij"}
 			for _, check := range []func(context.Context, *PresentedCredential, time.Time) (*Device, error){
 				f.api.AuthenticateDevice, f.api.AuthenticateDeviceConnect, f.capi.AuthenticateDevice, f.capi.AuthenticateDevice,
 			} {

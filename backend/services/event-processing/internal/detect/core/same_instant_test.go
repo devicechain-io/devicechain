@@ -134,13 +134,21 @@ func TestRaiseAfterFallKeepsOwnTime(t *testing.T) {
 	}
 }
 
-func TestThresholdStrictlyStaleRaiseKeepsOwnTime(t *testing.T) {
+// A match strictly older than the fall it follows is refused and counted late: a raise stamped
+// behind the resolve@3 is one the alarm fold ignores, so it would latch the rule over a cleared
+// alarm (late_match_fold_test.go).
+func TestThresholdStrictlyStaleMatchAfterFallIsRefused(t *testing.T) {
 	e := NewEngine([]Rule{{ID: "r", Kind: Threshold}}, time.Minute)
 	feedEvent(e, 1, "r", "d", 1, 90, true)
 	feedEvent(e, 2, "r", "d", 3, 70, false)
-	got := feedEvent(e, 3, "r", "d", 2, 95, true)
-	if len(got) != 1 || got[0].Edge != EdgeRaised || !got[0].At.Equal(at(2)) {
-		t.Fatalf("stale raise must remain behind the resolve@3: %+v", got)
+	if got := feedEvent(e, 3, "r", "d", 2, 95, true); len(got) != 0 {
+		t.Fatalf("a match older than the resolve@3 must emit nothing: %+v", got)
+	}
+	if _, ok := e.raised[SeriesKey{Rule: "r", Series: "d"}]; ok {
+		t.Fatal("a match older than the resolve@3 must not latch the rule")
+	}
+	if n := e.DrainLateSamples(); n != 1 {
+		t.Fatalf("the refused match must be counted late, counted %d", n)
 	}
 }
 

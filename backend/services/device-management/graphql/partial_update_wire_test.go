@@ -94,7 +94,7 @@ var partialUpdateMutations = []partialUpdateMutation{
 		// A credential has no name — the entity is identified by its token and resolved
 		// by the id a device presents.
 		selection: "token credentialId",
-		probe:     map[string]any{"credentialId": "a-rotated-bearer"},
+		probe:     map[string]any{"credentialId": "a-rotated-bearer-0123456789abcdefghij"},
 	},
 	{
 		mutation: "updateProvisioningProfile", input: "ProvisioningProfileUpdateRequest",

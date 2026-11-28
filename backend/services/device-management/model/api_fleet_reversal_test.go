@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/core"
+	"github.com/devicechain-io/dc-microservice/ledger"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 )
@@ -165,6 +166,23 @@ func (f *reversalEnv) k(t *testing.T, d *Device) *string {
 
 func revReq(original, token string) *FleetReversalRequest {
 	return &FleetReversalRequest{Original: original, Token: token, Name: "undo " + original}
+}
+
+func TestReversalRejectsASettleDeadlineAboveTheMaximum(t *testing.T) {
+	f := reversalFixture(t, ptr("v0"), false, 1)
+	req := revReq("orig", "undo")
+	req.Safety.SettleDeadlineSeconds = ptr32(int32(ledger.MaxSettleDeadlineSeconds + 1))
+	_, err := f.api.ReverseFleetOperation(f.ctx, req, "creator")
+	requireFleetCode(t, err, FleetCodeInvalidRequest)
+	stored, err := f.api.FleetOperationByToken(f.ctx, req.Token)
+	require.NoError(t, err)
+	require.Nil(t, stored, "invalid safety must not create a reversal header")
+
+	// Exactly the maximum remains valid on the reversal path too.
+	req.Safety.SettleDeadlineSeconds = ptr32(ledger.MaxSettleDeadlineSeconds)
+	op, err := f.api.ReverseFleetOperation(f.ctx, req, "creator")
+	require.NoError(t, err)
+	require.Equal(t, int32(ledger.MaxSettleDeadlineSeconds), op.SettleDeadlineS)
 }
 
 // reverseAndPost creates a reversal, starts it and posts each of its lines once.

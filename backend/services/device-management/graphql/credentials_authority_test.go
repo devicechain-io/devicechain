@@ -350,7 +350,7 @@ func TestCredentialMutationsRequireDeviceWrite(t *testing.T) {
 		Token:          "dozer-02-cred",
 		DeviceToken:    "dozer-01",
 		CredentialType: string(model.CredentialAccessToken),
-		CredentialId:   "a-minted-bearer",
+		CredentialId:   "a-minted-bearer-0123456789abcdefghij",
 	}
 
 	_, err := r.CreateDeviceCredential(ctx, struct {
@@ -365,7 +365,7 @@ func TestCredentialMutationsRequireDeviceWrite(t *testing.T) {
 		Token   string
 		Request model.DeviceCredentialUpdateRequest
 	}{Token: "dozer-01-cred", Request: model.DeviceCredentialUpdateRequest{
-		CredentialId: gqlcore.OptionalStringOf("a-minted-bearer"),
+		CredentialId: gqlcore.OptionalStringOf("a-minted-bearer-0123456789abcdefghij"),
 	}})
 	if err != auth.ErrForbidden {
 		t.Errorf("updateDeviceCredential answered a read-only caller with %v, want ErrForbidden", err)
@@ -392,12 +392,12 @@ func TestDeviceWriteCanMintABearerForAnyDeviceInTheTenant(t *testing.T) {
 		Token:          "dozer-01-cred-2",
 		DeviceToken:    "dozer-01",
 		CredentialType: string(model.CredentialAccessToken),
-		CredentialId:   "a-minted-bearer",
+		CredentialId:   "a-minted-bearer-0123456789abcdefghij",
 	}})
 	if err != nil {
 		t.Fatalf("createDeviceCredential refused a device:write caller: %v", err)
 	}
-	if got := created.CredentialId(); got != "a-minted-bearer" {
+	if got := created.CredentialId(); got != "a-minted-bearer-0123456789abcdefghij" {
 		t.Errorf("credentialId = %q, want the minted bearer", got)
 	}
 }

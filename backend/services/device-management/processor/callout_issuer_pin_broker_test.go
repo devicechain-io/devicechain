@@ -210,10 +210,10 @@ func TestIssuerPinOnARealBroker(t *testing.T) {
 		// unpinned issuer goes through its own credential check, unchanged: a VALID credential
 		// is granted, so the test fails if the pin ever reaches this path.
 		_, err := f.api.CreateDeviceCredential(f.ctx, &model.DeviceCredentialCreateRequest{
-			Token: "tok-pin", DeviceToken: "sensor-001", CredentialType: string(model.CredentialAccessToken),
-			CredentialId: "tok-pin-0123456789", Enabled: true})
+			Token: "tok-pin-0123456789abcdefghij", DeviceToken: "sensor-001", CredentialType: string(model.CredentialAccessToken),
+			CredentialId: "tok-pin-0123456789-0123456789abcdefghij", Enabled: true})
 		require.NoError(t, err)
-		req := testRequestFromClient(t, x509Tenant+":tok-pin-0123456789", "", clientIDOf("sensor-001"))
+		req := testRequestFromClient(t, x509Tenant+":tok-pin-0123456789-0123456789abcdefghij", "", clientIDOf("sensor-001"))
 		before := f.counts()
 		jwtOut, why := f.resp.authorizeRequest(req, true, strangerID)
 		require.Empty(t, why, "a valid token connect from an unpinned issuer was refused: the pin reached a non-certificate path")
