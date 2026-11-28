@@ -289,6 +289,11 @@ type Engine struct {
 	// fell is each series' last falling edge (emitted and decision instants), kept for a bounded
 	// horizon so latch can stamp a same-instant fresh raise strictly after it.
 	fell map[SeriesKey]fallMemo
+	// noSameInstantBump turns off latch's same-instant stamp, restoring the engine as it stood
+	// before that fix. Production never sets it: it exists so the golden audit
+	// (same_instant_golden_audit_test.go) can run the pre-fix engine beside the current one over
+	// the same streams and classify every difference. It is not snapshotted.
+	noSameInstantBump bool
 	// presenceState is the Connectivity kind's per-series ordering cursor (ADR-067 S3b): the
 	// last-applied presence transition (session epoch, time, connected). It is the engine-side
 	// twin of the device-state projection's stored (SessionId, PresenceTime, Active), consulted
@@ -1380,7 +1385,7 @@ func (e *Engine) latch(key SeriesKey, at time.Time) (time.Time, bool) {
 		return at, false
 	}
 	delete(e.raiseInputs, key)
-	if memo, ok := e.fell[key]; ok {
+	if memo, ok := e.fell[key]; ok && !e.noSameInstantBump {
 		decided := memo.at
 		if !memo.input.IsZero() {
 			decided = memo.input
