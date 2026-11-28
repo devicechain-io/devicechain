@@ -77,8 +77,8 @@ type SessionIndexFillSampler struct {
 	// only the sampling goroutine touches them.
 	warned  bool
 	failing bool
-	cancel context.CancelFunc
-	wg     sync.WaitGroup
+	cancel  context.CancelFunc
+	wg      sync.WaitGroup
 }
 
 // StartSessionIndexFillSampler starts sampling store every interval (SessionIndexFillInterval in

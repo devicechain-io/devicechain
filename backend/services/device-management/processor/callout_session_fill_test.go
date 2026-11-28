@@ -20,7 +20,7 @@ import (
 type fillStatus struct {
 	jetstream.KeyValueStatus
 	bytes uint64
-	limit      int64
+	limit int64
 }
 
 func (s fillStatus) Bytes() uint64 { return s.bytes }
@@ -144,6 +144,15 @@ func TestStartSessionIndexFillSamplerSamplesUntilStopped(t *testing.T) {
 
 	var nilSampler *SessionIndexFillSampler
 	nilSampler.Stop() // a nil sampler is a no-op
+}
+
+func TestStartSessionIndexFillSamplerSamplesAtOnce(t *testing.T) {
+	store := &fillStore{results: []fillResult{{status: fillStatus{bytes: 3 << 20, limit: 4 << 20}}}}
+	fill, failures := newFillSeries()
+	// An interval far longer than the test: the value can only come from the sample taken at start.
+	s := StartSessionIndexFillSampler(store, fill, failures, time.Hour)
+	defer s.Stop()
+	require.Eventually(t, func() bool { return testutil.ToFloat64(fill) == 0.75 }, 5*time.Second, time.Millisecond)
 }
 
 func TestSessionIndexFillSamplerNilSeries(t *testing.T) {
