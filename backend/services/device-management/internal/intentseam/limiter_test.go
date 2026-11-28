@@ -10,6 +10,8 @@ import (
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/intent"
+	"github.com/glebarez/sqlite"
+	"gorm.io/gorm"
 )
 
 func isBusy(err error) bool {
@@ -123,5 +125,35 @@ func TestEveryStatementHasItsBudget(t *testing.T) {
 	}
 	if !heavyOp(OpDigest) || !heavyOp(OpIntersect) || heavyOp(OpPage) || heavyOp(OpPreview) {
 		t.Error("the heavy statement classes moved")
+	}
+}
+
+// The budget bounds the whole operation, not each SQL statement: several lookups that each fit
+// inside it but together exceed it end in SEAM_TIMEOUT, never a late answer.
+func TestTheTimeoutBoundsTheWholeOperation(t *testing.T) {
+	db, err := gorm.Open(sqlite.Open("file:seamtimeout?mode=memory&cache=shared"), &gorm.Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := NewWithBudgets(time.Second, map[string]time.Duration{OpPreview: 100 * time.Millisecond}, 0)
+	err = s.Run(context.Background(), db, OpPreview, func(tx *gorm.DB) (bool, error) {
+		for range 6 { // six lookups of ~30ms: each far inside 100ms, together ~180ms
+			time.Sleep(30 * time.Millisecond)
+			if err := tx.Exec("SELECT 1").Error; err != nil {
+				return false, err
+			}
+		}
+		return false, nil
+	})
+	var se *Error
+	if !errors.As(err, &se) || se.Code != CodeSeamTimeout {
+		t.Fatalf("lookups that together exceed the budget = %v; want SEAM_TIMEOUT", err)
+	}
+	// A caller that cancels is not a seam timeout.
+	cctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	err = s.Run(cctx, db, OpPreview, func(tx *gorm.DB) (bool, error) { return false, tx.Exec("SELECT 1").Error })
+	if errors.As(err, &se) && se.Code == CodeSeamTimeout {
+		t.Fatalf("a cancelled caller was reported as SEAM_TIMEOUT")
 	}
 }

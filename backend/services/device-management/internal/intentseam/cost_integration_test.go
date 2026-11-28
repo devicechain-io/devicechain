@@ -728,7 +728,7 @@ func TestCostGateConcurrency(t *testing.T) {
 	if digestTimes[len(digestTimes)-1] > 10*time.Second {
 		f.overBudget(t, "the slowest concurrent digest took %s; the budget is 10s", digestTimes[len(digestTimes)-1])
 	}
-	if during > before*12/10 {
-		t.Logf("the ordinary read's p99 moved from %s to %s (budget: 20%%)", before, during)
+	if readP99Moved(before, during) {
+		f.overBudget(t, "the ordinary read's p99 moved from %s to %s (budget: 20%%)", before, during)
 	}
 }

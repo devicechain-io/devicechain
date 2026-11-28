@@ -194,7 +194,7 @@ func (s *Seam) acquire(ctx context.Context, op string) (func(), error) {
 
 // Run executes fn as one seam statement of kind op: inside a slot, in a read-only REPEATABLE READ
 // transaction (so every query fn makes reads one snapshot), under SET LOCAL statement_timeout. A
-// timeout is a SEAM_TIMEOUT error, never a partial answer. fn reports whether its answer was a
+// timeout (per SQL statement and for the whole operation) is a SEAM_TIMEOUT error, never a partial answer. fn reports whether its answer was a
 // rejection, for the metric. The bulk-change preview runs through Run as well, so it shares the
 // limiter and has its own timeout.
 func (s *Seam) Run(ctx context.Context, db *gorm.DB, op string, fn func(tx *gorm.DB) (rejected bool, err error)) error {
@@ -216,6 +216,12 @@ func (s *Seam) Run(ctx context.Context, db *gorm.DB, op string, fn func(tx *gorm
 	}
 	start := time.Now()
 	var rejected bool
+	// The statement budget is also the operation's: SET LOCAL statement_timeout bounds each SQL
+	// statement alone, so a preview of several lookups, or a wait for a pool connection, could
+	// otherwise run past it. The deadline covers the whole transaction.
+	parent := ctx
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
 	db = db.WithContext(ctx)
 	postgres := db.Dialector.Name() == "postgres"
 	var opts []*sql.TxOptions
@@ -241,7 +247,7 @@ func (s *Seam) Run(ctx context.Context, db *gorm.DB, op string, fn func(tx *gorm
 		return ferr
 	}, opts...)
 	seamDuration.WithLabelValues(op).Observe(time.Since(start).Seconds())
-	if isStatementTimeout(err) {
+	if isStatementTimeout(err) || (err != nil && parent.Err() == nil && errors.Is(ctx.Err(), context.DeadlineExceeded)) {
 		err = seamErr(CodeSeamTimeout, "the %s statement exceeded its %s budget; no partial answer is given", op, timeout)
 	}
 	seamStatements.WithLabelValues(op, resultOf(err, rejected)).Inc()
