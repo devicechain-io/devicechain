@@ -63,6 +63,14 @@ const deviceShareLogEvery = 10 * time.Second
 // metered here and is counted (onUntracked): it falls through to the tenant ceiling, which is
 // exactly the behaviour before this share existed, never to unmetered.
 //
+// # The residual
+//
+// A charge is taken from the device's share BEFORE the tenant's ceiling is asked, and is not
+// returned when the tenant's ceiling then sheds the message. So while its tenant is over its own
+// ceiling a device spends its share on messages that are shed anyway, and may then be shed at its
+// share a little sooner than it would otherwise be. That errs towards shedding the device that is
+// sending, never towards admitting more than either ceiling allows.
+//
 // The share is the fraction of the tenant's ceiling as resolved by ceiling, read on every charge,
 // so a tier change retunes every device's share with no restart.
 type DeviceShare struct {
