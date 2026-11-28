@@ -467,9 +467,12 @@ func pathIsWithin(path, dir string) (bool, error) {
 // asked; nothing replaces the order.
 func resolveEscrowPassphrase(f EscrowFlags, q escrowQuestion) (string, error) {
 	if file := f.PassphraseFile; file != "" {
-		raw, err := os.ReadFile(file)
+		raw, warning, err := readPassphraseFile(file)
 		if err != nil {
 			return "", fmt.Errorf("reading the escrow passphrase file: %w", err)
+		}
+		if warning != "" {
+			f.con.println(color.YellowString("  warning: %s", warning))
 		}
 		// Trailing newlines only: `echo secret > pass.txt` is the normal way this file
 		// gets made, and a passphrase that silently carries a "\n" would open nothing
@@ -614,6 +617,13 @@ func WriteEscrow(plan EscrowPlan, rootKeyBase64, instance string, now time.Time)
 	defer os.Remove(tmpName) // the published artifact is a second name for it, which stays
 
 	if err := tmp.Chmod(escrowFileMode); err != nil {
+		tmp.Close()
+		return fmt.Errorf("securing the escrow artifact: %w", err)
+	}
+	// The mode above is the whole of the file's access everywhere but Windows, where
+	// it is not: there the file would keep its directory's access list. Before any
+	// content is written, so the artifact is never readable more widely than this.
+	if err := restrictToOwner(tmpName); err != nil {
 		tmp.Close()
 		return fmt.Errorf("securing the escrow artifact: %w", err)
 	}

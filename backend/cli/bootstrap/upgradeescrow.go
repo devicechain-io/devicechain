@@ -264,10 +264,13 @@ func writeMissingEscrow(st *State, rootKeyBase64, path string, opts UpgradeOptio
 // An absent passphrase is reported and the upgrade completes.
 func escrowPassphraseWithoutAsking(file string) string {
 	if file != "" {
-		raw, err := os.ReadFile(file)
+		raw, warning, err := readPassphraseFile(file)
 		if err != nil {
 			fmt.Println(color.YellowString("  Could not read the escrow passphrase file: %v", err))
 			return ""
+		}
+		if warning != "" {
+			fmt.Println(color.YellowString("  warning: %s", warning))
 		}
 		// Trailing newlines only, matching the bootstrap path: `echo secret > pass.txt`
 		// is how this file gets made, and a passphrase carrying a "\n" would open
