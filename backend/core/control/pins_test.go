@@ -4,6 +4,7 @@
 package control
 
 import (
+	"go/ast"
 	"go/parser"
 	"go/token"
 	"os"
@@ -45,12 +46,81 @@ func TestIntentClassesAreControlClasses(t *testing.T) {
 		t.Errorf("intent accepts %d of the probed classes, want 2 (SCHEDULE, OPTIMIZATION); "+
 			"a new intent class needs a matching control class and this pin updated", accepted)
 	}
+	// The probes only see spellings this package already knows. A class added to core/intent
+	// under a new spelling is caught by reading intent's own declarations: every constant of
+	// type Class in its sources must be valid there and be a control class.
+	declared := intentClassConstants(t)
+	if len(declared) < 2 {
+		t.Fatalf("found %d Class constants in core/intent's sources (%v); the pin is not reading the package",
+			len(declared), declared)
+	}
+	for _, v := range declared {
+		if !intent.Class(v).Valid() {
+			t.Errorf("core/intent declares Class %q but its Valid rejects it", v)
+		}
+		if !Class(v).Valid() {
+			t.Errorf("core/intent declares Class %q, which is not a control class", v)
+		}
+	}
 	// An intent never carries a protection or manual class.
 	for _, c := range []Class{ClassEmergency, ClassSafety, ClassManual} {
 		if intent.Class(c).Valid() {
 			t.Errorf("intent accepts %s", c)
 		}
 	}
+}
+
+// intentClassConstants returns the value of every constant of type Class declared in core/intent's
+// non-test sources, including one that inherits the type from the spec above it in a const block.
+// A Class constant whose value is not a string literal fails the test rather than being skipped.
+func intentClassConstants(t *testing.T) []string {
+	t.Helper()
+	names, err := filepath.Glob(filepath.Join("..", "intent", "*.go"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var values []string
+	for _, name := range names {
+		if strings.HasSuffix(name, "_test.go") {
+			continue
+		}
+		f, err := parser.ParseFile(token.NewFileSet(), name, nil, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, decl := range f.Decls {
+			gen, ok := decl.(*ast.GenDecl)
+			if !ok || gen.Tok != token.CONST {
+				continue
+			}
+			var typ ast.Expr
+			for _, spec := range gen.Specs {
+				vs := spec.(*ast.ValueSpec)
+				if vs.Type != nil || len(vs.Values) > 0 {
+					typ = vs.Type
+				}
+				id, ok := typ.(*ast.Ident)
+				if !ok || id.Name != "Class" {
+					continue
+				}
+				if len(vs.Values) != len(vs.Names) {
+					t.Fatalf("%s: Class constant %v has no literal value per name; read it by hand", name, vs.Names)
+				}
+				for i, v := range vs.Values {
+					lit, ok := v.(*ast.BasicLit)
+					if !ok || lit.Kind != token.STRING {
+						t.Fatalf("%s: Class constant %s is not a string literal; read it by hand", name, vs.Names[i])
+					}
+					s, err := strconv.Unquote(lit.Value)
+					if err != nil {
+						t.Fatal(err)
+					}
+					values = append(values, s)
+				}
+			}
+		}
+	}
+	return values
 }
 
 // TestIntentDoesNotImportControl pins the direction of the dependency: this package's tests read
