@@ -73,8 +73,13 @@ func EffectiveIntervalSeconds(minIntervalSeconds int64, evaluation time.Duration
 		evaluation = 0
 	}
 	const second = int64(time.Second)
-	scaled := int64(evaluation) * 100 / EvaluationDutyCyclePercent
-	stretched := (scaled + second - 1) / second
+	// 100/percent as a whole factor, so the scaling can be done on the seconds and the remainder
+	// separately: multiplying the nanoseconds first overflows int64 above ~2.9 years of wall time
+	// and wraps to a short delay, the opposite of the bound.
+	const factor = 100 / EvaluationDutyCyclePercent
+	var _ [0]struct{} = [100 % EvaluationDutyCyclePercent]struct{}{} // the percent must divide 100
+	whole, rem := int64(evaluation)/second, int64(evaluation)%second
+	stretched := whole*factor + (rem*factor+second-1)/second
 	return max(minIntervalSeconds, stretched)
 }
 
