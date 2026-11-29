@@ -58,6 +58,7 @@ func TestRenderedOperationsStayOffPublicRoutes(t *testing.T) {
 					"profile":       profile,
 					"ingress":       map[string]interface{}{"enabled": true, "controller": controller},
 					"networkPolicy": map[string]interface{}{"enabled": profile == "full"},
+					"instance":      map[string]interface{}{"areaDatabaseSecrets": namedAreaLoginSecrets("dctest")},
 				})
 				require.NoError(t, err)
 				var docs []map[string]interface{}

@@ -1497,7 +1497,7 @@ update_alerts() { # <helm --set args...> -> number of Update* alerts rendered
   helm template dc "$chart" --set "instance.config.infrastructure.secrets.rootKey=$root_key" "$@" |
     grep -c '^ *- alert: Update' || true
 }
-for want in "default:4:" "full:4:--set profile=full --set ingress.enabled=true --set ingress.host=dc.example.test" "telemetry:0:--set profile=telemetry" "ingest-only:0:--set profile=ingest-only" \
+for want in "default:4:" "full:4:--set profile=full --set instance.areaDatabaseSecrets.automation=dci-devicechain-rdb-automation --set ingress.enabled=true --set ingress.host=dc.example.test" "telemetry:0:--set profile=telemetry" "ingest-only:0:--set profile=ingest-only" \
   "alerts-off:0:--set metrics.alerts=false" "metrics-off:0:--set metrics.enabled=false"; do
   label="${want%%:*}"; rest="${want#*:}"; n="${rest%%:*}"; args="${rest#*:}"
   # shellcheck disable=SC2086 # the --set arguments are deliberately word-split

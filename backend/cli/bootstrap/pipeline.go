@@ -452,6 +452,11 @@ type State struct {
 	// lock because they write nothing.
 	Claim  *Claim
 	Values map[string]string
+
+	// mintedAreaLogins are the areas whose database login this run minted a NEW password for
+	// (ensureAreaDatabaseSecrets): the login was re-passworded before the release, so a release
+	// that then fails must still restart those areas' pods (restartAreasOnNewLogins). Not saved.
+	mintedAreaLogins map[string]bool
 }
 
 // Step is a single named unit of bootstrap work.

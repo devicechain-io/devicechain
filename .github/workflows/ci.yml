@@ -2856,6 +2856,13 @@ jobs:
           # and used to render without a key for exactly that reason; user-management
           # now seals the token-signing key under it, and runs in every profile.
           refuses "no root key, ingest-only" "rootKey is required" --set profile=ingest-only
+          # automation's pods sign in as a database login the release cannot create: an enabled
+          # automation with no Secret named for that login is refused before any hook runs.
+          FULL=(--set "instance.config.infrastructure.secrets.rootKey=$KEY" --set profile=full
+            --set ingress.enabled=true --set ingress.host=localhost --set ingress.tls.enabled=false)
+          refuses "automation without its database login Secret" "instance.areaDatabaseSecrets.automation" "${FULL[@]}"
+          renders "automation with its database login Secret named" "${FULL[@]}" \
+            --set instance.areaDatabaseSecrets.automation=dci-devicechain-rdb-automation
           refuses "external, renamed Secret" "must be named" \
             --set instance.existingSecret=somewhere-else \
             --set instance.existingSecretChecksum="$SUM" \

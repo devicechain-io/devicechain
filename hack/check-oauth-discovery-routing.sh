@@ -56,6 +56,7 @@ FRONT_END="nginx"
 render() {
   helm template "$CHART" \
     --set profile=full \
+    --set instance.areaDatabaseSecrets.automation=dci-devicechain-rdb-automation \
     --set ingress.enabled=true \
     --set "ingress.controller=$FRONT_END" \
     --set ingress.host=iot.example.com \
@@ -680,7 +681,7 @@ issuer_derivation_guards() {
     # from helm would then SIGPIPE helm, which pipefail turns into exit 141.
     local rendered
     rendered="$(helm template "$CHART" \
-        --set ingress.enabled=true --set ingress.host=iot.example.com \
+        --set ingress.enabled=true --set ingress.host=iot.example.com --set instance.areaDatabaseSecrets.automation=dci-devicechain-rdb-automation \
         --set "instance.config.infrastructure.secrets.rootKey=$key" "$@")" || return 1
     python3 -c '
 import json, sys, yaml
@@ -751,7 +752,7 @@ for d in yaml.safe_load_all(sys.stdin):
 # render_no_issuer — the full profile on a TLS ingress with NO issuer set, so mcp and
 # user-management both derive theirs.
 render_no_issuer() {
-  helm template "$CHART" --set profile=full     --set ingress.enabled=true --set ingress.host=iot.example.com --set ingress.tls.enabled=true     --set "instance.config.infrastructure.secrets.rootKey=$(openssl rand -base64 32)"
+  helm template "$CHART" --set profile=full --set instance.areaDatabaseSecrets.automation=dci-devicechain-rdb-automation     --set ingress.enabled=true --set ingress.host=iot.example.com --set ingress.tls.enabled=true     --set "instance.config.infrastructure.secrets.rootKey=$(openssl rand -base64 32)"
 }
 
 self_test_nginx() {

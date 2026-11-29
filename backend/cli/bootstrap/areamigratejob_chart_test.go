@@ -439,3 +439,60 @@ func TestTheLoginGenerationIsReadFromTheAreasSecret(t *testing.T) {
 		t.Fatalf("the default profile read generations %v (%v), actions %v", gens, err, quiet.Actions())
 	}
 }
+
+// renderReleaseErr is renderReleaseOf that returns the render's error instead of failing.
+func renderReleaseErr(t *testing.T, ch *chart.Chart, vals map[string]interface{}) error {
+	t.Helper()
+	inst := action.NewInstall(&action.Configuration{})
+	inst.ReleaseName = "dc-acme"
+	inst.Namespace = "default"
+	inst.DryRun = true
+	inst.ClientOnly = true
+	inst.APIVersions = []string{"monitoring.coreos.com/v1"}
+	_, err := inst.RunWithContext(t.Context(), ch, vals)
+	return err
+}
+
+// 🔴 A RELEASE THAT CANNOT SEE THE AREA'S LOGIN REFUSES TO RENDER. A plain Helm upgrade of an
+// instance that never had the login (one built by v1.10) would otherwise run the migration Job into
+// a login that does not exist and leave the pods waiting on a Secret nobody wrote. So an enabled
+// login area with no instance.areaDatabaseSecrets entry fails the render, naming the value and
+// `dcctl upgrade`. dcctl's own values name the Secret, so a dcctl run renders; an instance that does
+// not run the area needs nothing.
+func TestAReleaseWithoutTheAreasLoginSecretRefusesToRender(t *testing.T) {
+	st := automationChartState(t, string(functionalarea.ProfileFull))
+	vals := helmValues(st)
+	inst := vals["instance"].(map[string]interface{})
+	if got, _ := inst["areaDatabaseSecrets"].(map[string]interface{}); got["automation"] != areaDatabaseSecretName(st.Instance, "automation") {
+		t.Fatalf("dcctl's values name area login Secrets %v, want automation's", got)
+	}
+	if err := renderReleaseErr(t, shippedChart(t), vals); err != nil {
+		t.Fatalf("control: dcctl's own values do not render: %v", err)
+	}
+
+	delete(inst, "areaDatabaseSecrets")
+	err := renderReleaseErr(t, shippedChart(t), vals)
+	if err == nil {
+		t.Fatal("a full release that names no Secret for automation's login rendered")
+	}
+	for _, want := range []string{"instance.areaDatabaseSecrets.automation", "dcctl upgrade", st.Instance + "_automation"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("the refusal does not say %q: %v", want, err)
+		}
+	}
+	if strings.Contains(err.Error(), "ADR") {
+		t.Errorf("the refusal is printed to whoever runs helm, and cites a design record: %v", err)
+	}
+
+	def := helmValues(automationChartState(t, string(functionalarea.ProfileDefault)))
+	delete(def["instance"].(map[string]interface{}), "areaDatabaseSecrets")
+	if err := renderReleaseErr(t, shippedChart(t), def); err != nil {
+		t.Fatalf("an instance without the area is refused for its login: %v", err)
+	}
+}
+
+// namedAreaLoginSecrets is instance.areaDatabaseSecrets as dcctl writes it, for a test that builds
+// its values by hand and renders a profile running a login area: without it the chart refuses.
+func namedAreaLoginSecrets(instance string) map[string]interface{} {
+	return areaDatabaseSecretValues(&State{Instance: instance})
+}

@@ -33,6 +33,13 @@ pod with the area's labels would be selected by the area's Service and its disru
 */}}
 {{- range $area := splitList "," (include "devicechain.areaDatabaseLoginAreas" $root) }}
 {{- if has $area $enabledAreas }}
+{{- /* The area's login and its Secret are created OUTSIDE the release, before it: by dcctl, or by
+whoever manages the instance with Helm alone. The release cannot tell whether they exist, so it
+asks to be told: without a named Secret it refuses here, before any hook runs, rather than letting
+the Job fail on a login that is not there and the pods wait on a Secret that never comes. */}}
+{{- if not (get ($root.Values.instance.areaDatabaseSecrets | default dict) $area) }}
+{{- fail (printf "the %s area is enabled, and instance.areaDatabaseSecrets.%s names no Secret for its database login. Its pods sign in to the relational store as a login of their own (%s_%s), which this release does not create. Run the upgrade with `dcctl upgrade` (or install with `dcctl install`): it creates the login and its Secret and sets this value. To manage the instance with Helm alone, first create the login and a Secret holding its username and password in the instance namespace, then set instance.areaDatabaseSecrets.%s to that Secret's name; or leave %s out of the enabled areas." $area $area $root.Values.instance.id $area $area $area) }}
+{{- end }}
 {{- $jobName := include "devicechain.areaMigrateJobName" (dict "root" $root "area" $area) }}
 {{- $configSecret := include "devicechain.instanceConfigSecret" $root }}
 {{- if not $root.Values.instance.existingSecret }}

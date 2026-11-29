@@ -17,6 +17,7 @@ import (
 	"github.com/devicechain-io/dc-microservice/config"
 	pgx "github.com/jackc/pgx/v5"
 	"helm.sh/helm/v3/pkg/chart"
+	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes/fake"
@@ -962,5 +963,80 @@ func TestInstanceDatabaseRoleSharingThePrefixIsNotAnAreaLogin(t *testing.T) {
 	}
 	if err := ensureInstanceDatabase(ctx, q, "pfx", "pw", connectionAdmission{Limit: 40, Budget: 100}); !errors.Is(err, errNoConnectionBudget) {
 		t.Fatalf("a login that only shares the instance's prefix was not counted against its budget: %v", err)
+	}
+}
+
+// 🔴 A RE-MINT FOLLOWED BY A FAILED RELEASE STILL RESTARTS THE AREA'S PODS. The login was given its
+// new password before the release; a release that then fails never rolls the pods through their
+// generation stamp, so they would keep a password the login no longer takes. dcctl patches the stamp
+// onto the Deployment itself and says so. Controls: a run that minted nothing, and a release that
+// succeeded, touch nothing; a first install (no Deployment yet) is not an error.
+func TestAFailedReleaseAfterAReMintRestartsTheAreasPods(t *testing.T) {
+	ctx := context.Background()
+	standInAreaBound(t, standInArea)
+	st := mintState(t)
+	st.Profile = string(functionalarea.ProfileDefault)
+	need, err := instanceConnectionNeed(st)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ns := InstanceNamespace(st.Instance)
+	dep := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: standInArea, Namespace: ns}}
+	dep.Spec.Template.Annotations = map[string]string{areaDatabaseGenerationAnnotation: "old-generation"}
+	c := fake.NewClientset(dep)
+	failed := errors.New("helm: pre-upgrade hooks failed")
+
+	// The control first: the Secret already exists, so nothing is minted and nothing restarted.
+	if _, err := ensureAreaDatabaseSecrets(ctx, c, st, need.Areas); err != nil {
+		t.Fatal(err)
+	}
+	settleStringDataLikeAnAPIServer(t, c)
+	fresh := mintState(t)
+	fresh.Profile = st.Profile
+	if _, err := ensureAreaDatabaseSecrets(ctx, c, fresh, need.Areas); err != nil {
+		t.Fatal(err)
+	}
+	if got := restartAreasOnNewLogins(ctx, c, fresh, map[string]string{standInArea: "g"}, failed); got != failed {
+		t.Fatalf("a run that minted nothing changed the failure: %v", got)
+	}
+
+	// The re-mint: the Secret is gone, this run mints a new password.
+	if err := c.CoreV1().Secrets(ns).Delete(ctx, areaDatabaseSecretName(st.Instance, standInArea), metav1.DeleteOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	remint := mintState(t)
+	remint.Profile = st.Profile
+	if _, err := ensureAreaDatabaseSecrets(ctx, c, remint, need.Areas); err != nil {
+		t.Fatal(err)
+	}
+	gens, err := areaDatabaseLoginGenerations(ctx, c, remint)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := restartAreasOnNewLogins(ctx, c, remint, gens, nil); got != nil {
+		t.Fatalf("a successful release was reported as %v", got)
+	}
+	if d, _ := c.AppsV1().Deployments(ns).Get(ctx, standInArea, metav1.GetOptions{}); d.Spec.Template.Annotations[areaDatabaseGenerationAnnotation] != "old-generation" {
+		t.Fatal("control: a successful release had its Deployment patched by dcctl; the release rolls it")
+	}
+
+	got := restartAreasOnNewLogins(ctx, c, remint, gens, failed)
+	if !errors.Is(got, failed) || !strings.Contains(got.Error(), "restarted its Deployment") {
+		t.Fatalf("the failure after a re-mint is reported as %v", got)
+	}
+	d, err := c.AppsV1().Deployments(ns).Get(ctx, standInArea, metav1.GetOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if g := d.Spec.Template.Annotations[areaDatabaseGenerationAnnotation]; g != gens[standInArea] || g == "old-generation" {
+		t.Fatalf("the Deployment's pod template carries generation %q, want the new %q", g, gens[standInArea])
+	}
+
+	// A first install: no Deployment to restart, and that is no error of its own.
+	if err := c.AppsV1().Deployments(ns).Delete(ctx, standInArea, metav1.DeleteOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if got := restartAreasOnNewLogins(ctx, c, remint, gens, failed); got != failed {
+		t.Fatalf("with no Deployment the failure became %v", got)
 	}
 }

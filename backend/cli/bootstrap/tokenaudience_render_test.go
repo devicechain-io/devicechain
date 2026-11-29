@@ -32,8 +32,9 @@ func tokenAudienceValues(ingress map[string]interface{}, profile string, mcpReso
 	}
 	vals := map[string]interface{}{
 		"instance": map[string]interface{}{
-			"id":     "dctest",
-			"config": map[string]interface{}{"infrastructure": infra},
+			"id":                  "dctest",
+			"config":              map[string]interface{}{"infrastructure": infra},
+			"areaDatabaseSecrets": namedAreaLoginSecrets("dctest"),
 		},
 	}
 	if ingress != nil {

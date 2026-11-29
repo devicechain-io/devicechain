@@ -250,3 +250,29 @@ func TestIntegrationTheJobRefusesTheRuntimeLogin(t *testing.T) {
 
 	require.NoError(t, migrate(context.Background(), f.asJob(t), f.docPath, f.msDir))
 }
+
+// 🔴 THE JOB REFUSES A LOGIN THAT DOES NOT EXIST, AND SAYS WHAT CREATES IT. An instance upgraded by
+// Helm alone, with nothing that provisioned the area's login, reaches the Job with no login to grant
+// to; the refusal names the login and `dcctl upgrade`, before the chain runs. The control is the same
+// Job once the login exists.
+func TestIntegrationTheJobRefusesAMissingLoginNamingWhatCreatesIt(t *testing.T) {
+	f := newITFixture(t)
+	admin := itOpen(t, f, itEnv("DC_IT_PGUSER", "postgres"), itEnv("DC_IT_PGPASSWORD", "postgres"), "postgres")
+	qi, qr := rdb.QuoteIdentifier(f.instance), rdb.QuoteIdentifier(f.role)
+	require.NoError(t, admin.Exec(fmt.Sprintf(`REVOKE CONNECT ON DATABASE %s FROM %s`, qi, qr)).Error)
+	require.NoError(t, admin.Exec(fmt.Sprintf(`DROP ROLE %s`, qr)).Error)
+
+	err := migrate(context.Background(), f.asJob(t), f.docPath, f.msDir)
+	require.Error(t, err)
+	for _, want := range []string{f.role, "does not exist", "dcctl upgrade"} {
+		require.Containsf(t, err.Error(), want, "the refusal: %v", err)
+	}
+	owner := itOpen(t, f, f.instance, itOwnerPw, f.instance)
+	var applied int64
+	require.NoError(t, owner.Raw(`SELECT count(*) FROM pg_namespace WHERE nspname = ?`, area).Scan(&applied).Error)
+	require.Zero(t, applied, "the Job refused before it migrated anything")
+
+	require.NoError(t, admin.Exec(fmt.Sprintf(`CREATE ROLE %s LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOREPLICATION NOBYPASSRLS PASSWORD '%s'`, qr, itRuntimePw)).Error)
+	require.NoError(t, admin.Exec(fmt.Sprintf(`GRANT CONNECT ON DATABASE %s TO %s`, qi, qr)).Error)
+	require.NoError(t, migrate(context.Background(), f.asJob(t), f.docPath, f.msDir), "control: with the login, the Job runs")
+}
