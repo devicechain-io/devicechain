@@ -37,6 +37,36 @@ func boundState(t *testing.T) *State {
 	return st
 }
 
+// withBrokerAuth gives raw chart values a broker that authenticates (area logins on), as every
+// dcctl-built instance's does, unless they already state one: the chart refuses an area-bound
+// area (automation, which profile full ships) onto a broker that does not.
+func withBrokerAuth(vals map[string]interface{}) map[string]interface{} {
+	inst, _ := vals["instance"].(map[string]interface{})
+	if inst == nil {
+		inst = map[string]interface{}{}
+		vals["instance"] = inst
+	}
+	cfg, _ := inst["config"].(map[string]interface{})
+	if cfg == nil {
+		cfg = map[string]interface{}{}
+		inst["config"] = cfg
+	}
+	infra, _ := cfg["infrastructure"].(map[string]interface{})
+	if infra == nil {
+		infra = map[string]interface{}{}
+		cfg["infrastructure"] = infra
+	}
+	nats, _ := infra["nats"].(map[string]interface{})
+	if nats == nil {
+		nats = map[string]interface{}{}
+		infra["nats"] = nats
+	}
+	if _, ok := nats["auth"]; !ok {
+		nats["auth"] = map[string]interface{}{"areaLogins": true}
+	}
+	return vals
+}
+
 // renderChartDocsE is renderChartDocs that returns the render error rather than failing.
 func renderChartDocsE(t *testing.T, ch *chart.Chart, vals map[string]interface{}) ([]map[string]interface{}, error) {
 	t.Helper()

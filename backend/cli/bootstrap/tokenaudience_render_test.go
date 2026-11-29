@@ -43,6 +43,7 @@ func tokenAudienceValues(ingress map[string]interface{}, profile string, mcpReso
 	if profile != "" {
 		vals["profile"] = profile
 	}
+	withBrokerAuth(vals)
 	if mcpResourceURL != "" {
 		vals["functionalAreas"] = map[string]interface{}{
 			"mcp": map[string]interface{}{"config": map[string]interface{}{"resourceUrl": mcpResourceURL}},
@@ -220,6 +221,8 @@ func TestAuthoredDocumentMustListMcpsResource(t *testing.T) {
 		v := externalValues(digest("a"))
 		v["profile"] = "full"
 		v["ingress"] = tlsIngress("iot.example.com")
+		// Profile full ships automation, whose own reduced document needs its digest stated too.
+		v["instance"].(map[string]interface{})["areaConfigChecksums"] = map[string]interface{}{"automation": digest("b")}
 		return v
 	}
 
