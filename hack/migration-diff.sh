@@ -224,8 +224,30 @@ if [ "$MODE" = "verify" ]; then
   # "absent database ⇒ nothing to erase" conclusion rests on, and one a hand-built
   # pgconn.PgError structurally cannot check. Different module, so a separate invocation.
   echo "==> Running the guest-connection integration suite"
-  ( cd "$ROOT/backend/core" && DC_IT_PGPORT="$HOST_PORT" \
-      go test -tags integration -count=1 -timeout 20m ./rdb/... )
+  rdb_out="$(mktemp)"
+  if ! ( cd "$ROOT/backend/core" && DC_IT_PGPORT="$HOST_PORT" \
+      go test -tags integration -count=1 -timeout 20m -v ./rdb/... >"$rdb_out" 2>&1 ); then
+    cat "$rdb_out"
+    echo "core/rdb's integration suite FAILED" >&2
+    exit 1
+  fi
+  grep -E -- '^(ok|---|FAIL)' "$rdb_out" | grep -v -- '^--- PASS' || true
+  # Tests that exist only from a major onward skip below it, and the go job's integration
+  # (core) leg runs PostgreSQL 16, where hack/silent-skip-allowlist.txt allows their skip on
+  # the promise kept HERE: on a PostgreSQL 17 server they must PASS, not skip and not vanish.
+  rdb_major="$(docker exec "$CONTAINER" psql -U postgres -X -tAc 'SHOW server_version_num' | tr -d '[:space:]')"
+  case "$rdb_major" in
+    ''|*[!0-9]*) echo "could not read the server version from $CONTAINER (got '$rdb_major')" >&2; exit 1 ;;
+  esac
+  if [ "$rdb_major" -ge 170000 ]; then
+    for t in TestVerifyRefusesADefinerLoginTrigger; do
+      if ! grep -q -- "--- PASS: $t (" "$rdb_out"; then
+        echo "core/rdb's integration suite did not PASS $t on PostgreSQL $rdb_major" >&2
+        exit 1
+      fi
+    done
+  fi
+  rm -f "$rdb_out"
 
   # The fleet module's real-Postgres suite (build tag fleetpg). The fleet schema and its
   # writer-exclusion protocol are row locks, triggers, partial indexes and roles, which SQLite
