@@ -52,9 +52,10 @@ func TestDefaultHTTPFillsInWhatACallerLeftUnstated(t *testing.T) {
 	callerTransport := &http.Transport{}
 
 	t.Run("fully stated is passed through untouched", func(t *testing.T) {
-		in := &http.Client{Transport: callerTransport, Timeout: 3 * time.Second}
+		in := &http.Client{Transport: callerTransport, Timeout: 3 * time.Second,
+			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 		if got := defaultHTTP(in); got != in {
-			t.Fatal("a client stating both a transport and a timeout must be used as it stands, " +
+			t.Fatal("a client stating a transport, a timeout and a redirect policy must be used as it stands, " +
 				"so the caller keeps whatever dialer and TLS settings it configured")
 		}
 	})
@@ -73,6 +74,21 @@ func TestDefaultHTTPFillsInWhatACallerLeftUnstated(t *testing.T) {
 			t.Fatalf("timeout = %v, want the caller's 3s kept", got.Timeout)
 		}
 		if in.Transport != nil {
+			t.Fatal("the caller's own client was mutated")
+		}
+	})
+
+	t.Run("no redirect policy gets the same-host policy", func(t *testing.T) {
+		in := &http.Client{Transport: callerTransport, Timeout: 3 * time.Second}
+		got := defaultHTTP(in)
+		if got == in || got.CheckRedirect == nil {
+			t.Fatal("the caller's client was used with no redirect policy, so a login on it follows " +
+				"a 307 to any host with the password in the body")
+		}
+		if got.Transport != callerTransport || got.Timeout != 3*time.Second {
+			t.Fatal("only the unstated redirect policy may be filled in")
+		}
+		if in.CheckRedirect != nil {
 			t.Fatal("the caller's own client was mutated")
 		}
 	})
@@ -129,10 +145,9 @@ func TestSessionHTTPClientWrapsANonDefaultBaseTransport(t *testing.T) {
 // The host pin still holds over the client this change hands the session.
 //
 // The pin's own arms (httpclient_test.go) drive a caller-supplied client that states
-// both a transport and a timeout, which defaultHTTP passes through untouched — so they
-// exercise the path that existed before this change and would not notice it either way.
-// These arms use a caller client with Timeout 0, which is what makes defaultHTTP hand
-// the session a COPY, and so exercise the pin over the client this change constructs.
+// both a transport and a timeout. These arms use a caller client with Timeout 0, so the
+// copy defaultHTTP hands the session also carries the filled-in timeout, and they
+// exercise the pin over that copy.
 //
 // What these arms do NOT cover, stated because it is easy to assume otherwise: the
 // caller here supplies a transport (the fixture's routing dialer), so the Transport

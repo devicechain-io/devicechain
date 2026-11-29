@@ -363,22 +363,48 @@ var sharedTransport = httptransport.New()
 // singleton rather than a fresh client per call because graphqlPost resolves the client
 // on EVERY request: a new one each time would be a new pool each time, so nothing would
 // ever be reused and every request would open a connection.
-var defaultClient = &http.Client{Timeout: requestTimeout, Transport: sharedTransport}
+var defaultClient = &http.Client{Timeout: requestTimeout, Transport: sharedTransport, CheckRedirect: sameHostRedirect}
+
+// sameHostRedirect is the redirect policy filled in on any client that states none. It
+// follows a redirect only while it stays on the hostname the request was first sent to,
+// and caps the chain as net/http's default would.
+//
+// net/http's own policy follows anywhere. It drops Authorization on a hop to another
+// domain, but not on a hop to a subdomain of the original, and on a 307 or 308 it re-sends
+// the POST body wherever the Location names — and the login and refresh bodies here are a
+// password and a refresh token. Staying on the original host keeps the case that does
+// happen working (an ingress answering 308 from http to https on the same name) and
+// refuses the one that hands a credential to a host the caller never chose. It is the
+// same rule TenantSession.HTTPClient pins, applied to the original request's host.
+func sameHostRedirect(req *http.Request, via []*http.Request) error {
+	if len(via) == 0 {
+		return nil
+	}
+	if origin := via[0].URL.Hostname(); !strings.EqualFold(req.URL.Hostname(), origin) {
+		return fmt.Errorf("userclient: refusing to follow a redirect from %s to %s", origin, req.URL.Host)
+	}
+	if len(via) >= maxRedirects {
+		return fmt.Errorf("userclient: stopped after %d redirects", maxRedirects)
+	}
+	return nil
+}
 
 // defaultHTTP returns the client a call should run on: the package default when httpc
 // is nil, otherwise httpc — with a copy taken to fill in anything it left unstated.
 //
-// Both fill-ins close the same kind of hole, where an unset field does not mean "no
+// All three fill-ins close the same kind of hole, where an unset field does not mean "no
 // policy" but "inherit a policy nobody chose". A nil Transport means
 // http.DefaultTransport, with the process-wide proxy and pool above. A zero Timeout
 // means no deadline at all, which the sessions make worse: they renew tokens on a
 // detached context, so a caller that passes a client with Timeout 0 gets a login with
-// neither a deadline nor a cancellation path. The caller's own client is never mutated.
+// neither a deadline nor a cancellation path. A nil CheckRedirect means net/http's
+// follow-anywhere policy; see sameHostRedirect. A caller's own policy, whatever it is, is
+// kept. The caller's own client is never mutated.
 func defaultHTTP(httpc *http.Client) *http.Client {
 	if httpc == nil {
 		return defaultClient
 	}
-	if httpc.Transport != nil && httpc.Timeout != 0 {
+	if httpc.Transport != nil && httpc.Timeout != 0 && httpc.CheckRedirect != nil {
 		return httpc
 	}
 	c := *httpc
@@ -387,6 +413,9 @@ func defaultHTTP(httpc *http.Client) *http.Client {
 	}
 	if c.Timeout == 0 {
 		c.Timeout = requestTimeout
+	}
+	if c.CheckRedirect == nil {
+		c.CheckRedirect = sameHostRedirect
 	}
 	return &c
 }
