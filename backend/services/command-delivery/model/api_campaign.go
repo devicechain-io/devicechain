@@ -17,6 +17,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/devicechain-io/dc-microservice/control"
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/maintwindow"
 	"github.com/devicechain-io/dc-microservice/rdb"
@@ -880,6 +881,7 @@ func (api *Api) materializeCycle(ctx context.Context, c *Campaign, trigger *sche
 			e := CampaignElement{
 				CampaignId: c.ID, Step: i, DeviceToken: device,
 				UpdatedAt: now, Status: string(ElementPending),
+				OriginClass: originClassOf(control.ClassSchedule),
 			}
 			if fire.Skipped != "" {
 				e.Status = string(ElementSkipped)
@@ -1686,7 +1688,9 @@ func (api *Api) dispatchCampaignBatch(ctx context.Context, c *Campaign, step Cam
 	}
 	var refusals []BatchDeviceRefusal
 	acct := batchAccounting{targetKind: requestTargetKindLabel(req)}
-	batch, err := api.decideCommandBatch(ctx, req, &acct, nil, &batchOptions{fence: fence, refusals: &refusals})
+	// SCHEDULE, never a class derived from the context: the scheduler fires on the campaign's
+	// schedule, whoever's pass claimed the elements.
+	batch, err := api.decideCommandBatch(ctx, req, control.ClassSchedule, &acct, nil, &batchOptions{fence: fence, refusals: &refusals})
 	switch {
 	case errors.Is(err, errCampaignGone):
 		// Nothing was written; settle the claims as the delete asked, under the lock as always.

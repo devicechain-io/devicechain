@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/actiongate"
+	"github.com/devicechain-io/dc-microservice/control"
 
 	"github.com/devicechain-io/dc-command-delivery/config"
 	"github.com/devicechain-io/dc-microservice/auth"
@@ -562,6 +563,10 @@ func (api *Api) CreateCommand(ctx context.Context, request *CommandCreateRequest
 		// not name) stays NULL, and an owner-less device is stamped empty — both invisible to
 		// every scoped member, and told apart by whoever reads the row.
 		ScopeAnchors: rdb.Anchors(anchors),
+		// Derived here, after the replay lookup, so a replay returns its first row unchanged.
+		// FromClaims raises a cause to SCHEDULE only for a service token, so a person's
+		// request that reached the model with a cause still records MANUAL.
+		OriginClass: originClassOf(control.FromClaims(callerClaims(ctx), request.Cause != nil)),
 	}
 	if request.DeliveryMode != nil {
 		created.DeliveryMode = sql.NullString{String: strings.TrimSpace(*request.DeliveryMode), Valid: true}

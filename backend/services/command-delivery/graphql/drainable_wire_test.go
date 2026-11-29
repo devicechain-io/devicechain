@@ -56,7 +56,7 @@ func seedDrainRow(t *testing.T, ctx context.Context, api *model.Api, id uint,
 	}
 	cmd.ID = id
 	cmd.Token = antiToken(id)
-	if err := api.RDB.DB(ctx).Create(cmd).Error; err != nil {
+	if err := api.RDB.DB(ctx).Create(withOriginClass(cmd)).Error; err != nil {
 		t.Fatalf("seeding command %d: %v", id, err)
 	}
 }

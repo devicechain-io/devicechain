@@ -298,7 +298,7 @@ func TestCampaignMembershipFailureRecordedOnceForPendingAndRecovered(t *testing.
 	// A due step beyond the previous check forces pending work to share recovery's lookup.
 	pending := &CampaignElement{CampaignId: a.CampaignId, CycleId: a.CycleId, Step: 1,
 		DeviceToken: "a", Status: string(ElementPending), DueAt: now}
-	require.NoError(t, api.RDB.DB(tenantCtx()).Create(pending).Error)
+	require.NoError(t, api.RDB.DB(tenantCtx()).Create(withOriginClass(pending)).Error)
 	r.err = errors.New("shared membership lookup unavailable")
 	pages := r.pages
 	var logs bytes.Buffer

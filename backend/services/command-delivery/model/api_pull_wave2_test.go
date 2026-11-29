@@ -60,7 +60,7 @@ func cancelBatchOf(t *testing.T, api *Api, token string) *CommandBatch {
 	ctx := core.WithTenant(context.Background(), "A")
 	batch := &CommandBatch{Name: "reboot", TargetKind: BatchTargetDeviceList.String()}
 	batch.Token = "b-" + token
-	if err := api.RDB.DB(ctx).Create(batch).Error; err != nil {
+	if err := api.RDB.DB(ctx).Create(withOriginClass(batch)).Error; err != nil {
 		t.Fatal(err)
 	}
 	if err := api.RDB.DB(ctx).Model(&Command{}).Where("token = ?", token).Updates(map[string]any{
