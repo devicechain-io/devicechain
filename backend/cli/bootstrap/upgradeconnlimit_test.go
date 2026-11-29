@@ -252,7 +252,8 @@ func TestAnUpgradeRefusedForANewAreasPoolNamesTheArea(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	withoutAutomation := need - servicePoolSize*rolloutSurge
+	// automation's pods sign in as its own login; only its migration Job joins the instance's.
+	withoutAutomation := need - migrateJobConnections
 	// The login holds exactly what the release before needed, and the store has no room for more.
 	store := &fakeLoginStore{limit: int32(withoutAutomation), others: int32(1000 - withoutAutomation)}
 	upgradeLoginSession = func(_ context.Context, _ *State, fn func(instanceDBQuerier) error) error { return fn(store) }
@@ -262,7 +263,7 @@ func TestAnUpgradeRefusedForANewAreasPoolNamesTheArea(t *testing.T) {
 	if !errors.As(err, &typed) {
 		t.Fatalf("a full instance gaining a pool over budget was not refused: %v", err)
 	}
-	for _, want := range []string{fmt.Sprintf("%d connections, up from %d", need, withoutAutomation), "automation 40", "nothing has been changed"} {
+	for _, want := range []string{fmt.Sprintf("%d connections, up from %d", need, withoutAutomation), "automation 40 (its own login)", "nothing has been changed"} {
 		if !strings.Contains(err.Error(), want) {
 			t.Errorf("the refusal does not say %q: %v", want, err)
 		}

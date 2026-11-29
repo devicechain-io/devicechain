@@ -10,6 +10,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/devicechain-io/dc-automation/config"
 	"github.com/devicechain-io/dc-automation/graphql"
@@ -134,12 +135,27 @@ func wirePeers(ms *core.Microservice, peers *svcclient.Peers, deviceManagement m
 		log.Error().Msg("the tenant lifecycle gate could not be built (the area-bound credential is missing or unusable); " +
 			"the pod stays unready and a restart is needed once the credential is fixed, because the wiring is captured at startup.")
 	}
-	if seam, err := peers.Seam(deviceManagement, auth.DeviceRead); err != nil {
+	if seam, err := deviceManagementPeers(peers).Seam(deviceManagement, auth.DeviceRead); err != nil {
 		log.Warn().Err(err).Msg("device-management is not reachable with an area-bound token; nothing in this release reads it.")
 	} else {
 		w.device = &seam
 	}
 	return w
+}
+
+// deviceManagementQueryTimeout bounds each query the area sends to device-management's intent
+// observation seam.
+//
+// 🔴 IT MUST OUTWAIT THE SEAM'S OWN BUDGET. The seam bounds its slowest operation at 30 s
+// (intentseam.PreviewTimeout) after up to 2 s queued for a place (intentseam.BusyWait): 32 s in all,
+// after which it answers with what happened. The client's default 10 s would cut it off first and
+// turn the seam's typed answer into a transport error. Pinned by
+// TestTheDeviceManagementSeamOutwaitsItsBudget.
+const deviceManagementQueryTimeout = 35 * time.Second
+
+// deviceManagementPeers is peers with the device-management seam's query timeout.
+func deviceManagementPeers(peers *svcclient.Peers) *svcclient.Peers {
+	return peers.With(svcclient.WithQueryTimeout(deviceManagementQueryTimeout))
 }
 
 // afterMicroserviceInitialized builds the service: the relational manager runs the area's chain,

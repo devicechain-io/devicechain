@@ -58,12 +58,16 @@ func areaMintAreas(st *State) ([]string, error) {
 	}
 	var out []string
 	for _, a := range areas {
-		if auth.IsAreaBoundCaller(string(a)) {
+		if isAreaBound(string(a)) {
 			out = append(out, string(a))
 		}
 	}
 	return out, nil
 }
+
+// isAreaBound is auth.IsAreaBoundCaller. A variable only so a test can stand an area the catalog
+// already deploys in for one that is not in it yet; nothing else assigns it.
+var isAreaBound = auth.IsAreaBoundCaller
 
 // newAreaMintCredential returns a fresh credential: 32 random bytes, base64url without padding.
 // A variable only so a test can make a mint fail.

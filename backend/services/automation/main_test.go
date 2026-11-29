@@ -9,8 +9,10 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/devicechain-io/dc-automation/graphql"
+	"github.com/devicechain-io/dc-microservice/auth"
 	mscfg "github.com/devicechain-io/dc-microservice/config"
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/prometheus/client_golang/prometheus"
@@ -94,4 +96,21 @@ func TestWirePeersDefaultsToTheAreasOwnReadiness(t *testing.T) {
 	require.Equal(t, http.StatusServiceUnavailable, code)
 	require.Nil(t, w.lifecycle, "no user-management: no gate, so the plane refuses")
 	require.Nil(t, w.device, "no credential: no device-management seam")
+}
+
+// 🔴 THE DEVICE-MANAGEMENT SEAM CLIENT OUTWAITS THE SEAM'S OWN BUDGET: its slowest operation is
+// bounded at 30 s after up to 2 s queued for a place, so a client that gives up first turns the
+// seam's typed answer into a transport error. The control is the client without the option, on the
+// 10 s default, which would.
+func TestTheDeviceManagementSeamOutwaitsItsBudget(t *testing.T) {
+	const seamBudget = 30*time.Second + 2*time.Second // intentseam.PreviewTimeout + intentseam.BusyWait
+	peers, err := buildPeers(mscfg.InfrastructureConfiguration{}, area)
+	require.NoError(t, err)
+
+	got := deviceManagementPeers(peers).Client(auth.DeviceRead).QueryTimeout()
+	require.Equal(t, 35*time.Second, got)
+	require.Greater(t, got, seamBudget)
+
+	require.LessOrEqual(t, peers.Client(auth.DeviceRead).QueryTimeout(), seamBudget,
+		"control: the default bound would cut the seam off")
 }

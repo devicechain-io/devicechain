@@ -223,6 +223,10 @@ func WithQueryTimeout(d time.Duration) Option {
 	}
 }
 
+// QueryTimeout is the bound on each Query round-trip: the default, or what WithQueryTimeout set.
+// It lets a caller's test pin the timeout its call site depends on.
+func (c *Client) QueryTimeout() time.Duration { return c.http.Timeout }
+
 // Query executes a GraphQL operation against baseURL (a target service's GraphQL
 // endpoint) in the given tenant and decodes the response "data" object into out.
 // It obtains a service token (from cache or a fresh mint), sets it as the bearer,

@@ -19,10 +19,18 @@ import (
 	"k8s.io/client-go/kubernetes/fake"
 )
 
-// The area-bound relational area is not in the catalog until its skeleton lands, so the tests that
-// need one stand device-management in for it: a relational area every profile runs, through the one
-// seam that decides membership (isAreaBound). Nothing outside a test assigns the seam.
+// The one area-bound relational area in the catalog, automation, runs only on the full profile. The
+// tests that need one on EVERY profile, or need an area-bound area that opens no pool, stand an area
+// in for it through the one seam that decides membership (isAreaBound): device-management, a
+// relational area every profile runs, or mcp. Nothing outside a test assigns the seam.
 const standInArea = "device-management"
+
+func standInAreaBound(t *testing.T, area string) {
+	t.Helper()
+	prev := isAreaBound
+	t.Cleanup(func() { isAreaBound = prev })
+	isAreaBound = func(a string) bool { return a == area }
+}
 
 var everyProfile = []functionalarea.Profile{
 	functionalarea.ProfileDefault, functionalarea.ProfileFull,
@@ -55,6 +63,9 @@ func legacyInstanceLimit(t *testing.T, profile functionalarea.Profile) int {
 func TestAnInstanceWithNoAreaBoundRelationalAreaKeepsItsNumbers(t *testing.T) {
 	ctx := context.Background()
 	for _, p := range everyProfile {
+		if runsAreaBoundRelationalArea(t, p) {
+			continue // the full profile runs automation: TestTheFullProfilesAutomationLoginIsItsOwn
+		}
 		t.Run(string(p), func(t *testing.T) {
 			st := mintState(t)
 			st.Profile = string(p)
@@ -91,6 +102,47 @@ func TestAnInstanceWithNoAreaBoundRelationalAreaKeepsItsNumbers(t *testing.T) {
 	}
 	if need.Instance == legacyInstanceLimit(t, functionalarea.ProfileDefault) || len(need.Areas) != 1 {
 		t.Fatalf("the control did not move: an area-bound relational area left the need at %+v", need)
+	}
+}
+
+// runsAreaBoundRelationalArea reports whether profile p runs a relational area the real catalog
+// makes area-bound.
+func runsAreaBoundRelationalArea(t *testing.T, p functionalarea.Profile) bool {
+	t.Helper()
+	areas, err := functionalarea.ResolveEnabled(string(p), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, a := range areas {
+		if relationalAreas[a] && isAreaBound(string(a)) {
+			return true
+		}
+	}
+	return false
+}
+
+// 🔴 THE FULL PROFILE RUNS AUTOMATION, THE CATALOG'S AREA-BOUND RELATIONAL AREA, WITH NO STAND-IN:
+// its pods' pool is its own login's, and only its migration Job's connections stay on the
+// instance's. It is the one profile the test above skips, and the only one.
+func TestTheFullProfilesAutomationLoginIsItsOwn(t *testing.T) {
+	for _, p := range everyProfile {
+		if got, want := runsAreaBoundRelationalArea(t, p), p == functionalarea.ProfileFull; got != want {
+			t.Errorf("profile %s runs an area-bound relational area: %v, want %v", p, got, want)
+		}
+	}
+	st := mintState(t)
+	st.Profile = string(functionalarea.ProfileFull)
+	need, err := instanceConnectionNeed(st)
+	if err != nil {
+		t.Fatal(err)
+	}
+	area := servicePoolSize * rolloutSurge
+	if !slices.Equal(need.Areas, []areaLimit{{Area: "automation", Limit: area}}) {
+		t.Errorf("the full profile's area logins need %v, want automation at %d", need.Areas, area)
+	}
+	legacy := legacyInstanceLimit(t, functionalarea.ProfileFull)
+	if need.Instance != legacy-area+migrateJobConnections {
+		t.Errorf("the instance's login needs %d, want %d", need.Instance, legacy-area+migrateJobConnections)
 	}
 }
 

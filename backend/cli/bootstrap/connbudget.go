@@ -119,7 +119,6 @@ func describeConnectionShares(st *State) string {
 	return ". The need is the relational areas this instance runs, each at a full pool mid-rollout: " + strings.Join(parts, ", ")
 }
 
-
 // areaLimit is one area login's CONNECTION LIMIT.
 type areaLimit struct {
 	Area  string

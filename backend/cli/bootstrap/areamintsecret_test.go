@@ -334,14 +334,13 @@ func TestTheChartMountsAreaMintCredentials(t *testing.T) {
 // A mint Secret left by a previous generation of this instance name is refused, never adopted; one
 // dcctl did not write (the operator's own) is used as it is; this generation's is used.
 func TestAreaMintSecretFromAPreviousGenerationIsRefused(t *testing.T) {
-	standInAreaBound(t, "mcp")
 	ctx := context.Background()
 	st := mintState(t)
 	ns := InstanceNamespace(st.Instance)
 	cred := strings.Repeat("k", 43)
 	secret := func(owner *secretOwner) *corev1.Secret {
 		s := &corev1.Secret{
-			ObjectMeta: metav1.ObjectMeta{Name: areaMintSecretName(st.Instance, "mcp"), Namespace: ns},
+			ObjectMeta: metav1.ObjectMeta{Name: areaMintSecretName(st.Instance, "automation"), Namespace: ns},
 			Data:       map[string][]byte{areaMintCredentialKey: []byte(cred)},
 		}
 		if owner != nil {
@@ -369,13 +368,13 @@ func TestAreaMintSecretFromAPreviousGenerationIsRefused(t *testing.T) {
 				if err == nil {
 					t.Fatal("the Secret was adopted")
 				}
-				if !strings.Contains(err.Error(), areaMintSecretName(st.Instance, "mcp")) {
+				if !strings.Contains(err.Error(), areaMintSecretName(st.Instance, "automation")) {
 					t.Errorf("the refusal does not name the Secret: %v", err)
 				}
 			} else if err != nil {
 				t.Fatalf("a usable Secret was refused: %v", err)
 			}
-			s, _ := c.CoreV1().Secrets(ns).Get(ctx, areaMintSecretName(st.Instance, "mcp"), metav1.GetOptions{})
+			s, _ := c.CoreV1().Secrets(ns).Get(ctx, areaMintSecretName(st.Instance, "automation"), metav1.GetOptions{})
 			if string(s.Data[areaMintCredentialKey]) != cred || len(s.StringData) != 0 {
 				t.Fatal("the Secret was rewritten")
 			}
@@ -386,7 +385,6 @@ func TestAreaMintSecretFromAPreviousGenerationIsRefused(t *testing.T) {
 // Usability is measured after trimming, as both readers measure it: a credential that is only long
 // enough with its surrounding whitespace is refused here rather than failing at every mint.
 func TestAreaMintSecretUsabilityIsMeasuredTrimmed(t *testing.T) {
-	standInAreaBound(t, "mcp")
 	ctx := context.Background()
 	st := mintState(t)
 	ns := InstanceNamespace(st.Instance)
@@ -403,7 +401,7 @@ func TestAreaMintSecretUsabilityIsMeasuredTrimmed(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			c := fake.NewSimpleClientset(&corev1.Secret{
-				ObjectMeta: metav1.ObjectMeta{Name: areaMintSecretName(st.Instance, "mcp"), Namespace: ns},
+				ObjectMeta: metav1.ObjectMeta{Name: areaMintSecretName(st.Instance, "automation"), Namespace: ns},
 				Data:       map[string][]byte{areaMintCredentialKey: []byte(tc.value)},
 			})
 			err := ensureAreaMintSecrets(ctx, c, st)
