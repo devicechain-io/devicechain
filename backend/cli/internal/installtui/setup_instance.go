@@ -367,6 +367,6 @@ func (p *instancePhase) reviewScreen(pending bool) bsScreen {
 	if pending {
 		body = append(body, "", t.paint(roleDim, instReviewPending))
 	}
-	return bsScreen{title: instReviewTitle, body: body, before: true,
+	return bsScreen{title: instReviewTitle, noun: "review", body: body, before: true,
 		keys: []key.Binding{bsKeyNext, bsKeyEnter, bsKeyBack, bsKeyHelp}}
 }

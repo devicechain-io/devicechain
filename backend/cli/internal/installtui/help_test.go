@@ -997,3 +997,17 @@ func TestAKeyDroppedWhileTooSmallStillDisarmsSetupsScreens(t *testing.T) {
 		}
 	})
 }
+
+// The help line names the review screen "review", not "review the instance": a title that is a phrase
+// must not be lowercased into the middle of the sentence.
+func TestHelpLineNamesAPhraseTitledScreenByItsNoun(t *testing.T) {
+	f := &BootstrapFlow{theme: bsTheme{}}
+	got := strings.Join(f.helpScreen(bsScreen{title: instReviewTitle, noun: "review"}).body, " ")
+	if !strings.Contains(got, "Keys on the review screen:") || strings.Contains(got, "review the instance") {
+		t.Fatalf("help line = %q", got)
+	}
+	got = strings.Join(f.helpScreen(bsScreen{title: "Root-key escrow"}).body, " ")
+	if !strings.Contains(got, "Keys on the root-key escrow screen:") {
+		t.Fatalf("help line = %q", got)
+	}
+}
