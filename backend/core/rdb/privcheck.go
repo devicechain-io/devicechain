@@ -16,7 +16,7 @@ import (
 
 // PrivilegeRefusal is one failed startup check of a verify-only area's login.
 type PrivilegeRefusal struct {
-	// Check is the check's number, 1 to 12, as VerifyRuntimePrivileges documents them.
+	// Check is the check's number, 1 to 14, as VerifyRuntimePrivileges documents them.
 	Check  int
 	Detail string
 }
@@ -94,16 +94,28 @@ type PrivilegeReport struct {
 //     later: SET or ALTER SYSTEM ON PARAMETER, grant options included). The manifest grants
 //     none, and one is a change to server behaviour the role was never meant to make —
 //     session_replication_role = replica switches off ordinary triggers and foreign keys.
-//  11. It can execute no SECURITY DEFINER routine in any schema it can use, the system schemas
-//     and extensions' own routines aside. Such a routine runs as its owner, so executing it is
-//     a write with the owner's privileges; the manifest approves none.
+//  11. It can execute no SECURITY DEFINER routine outside the system schemas, whether or not it
+//     has USAGE on the routine's schema: a view it may read calls the routine without naming
+//     the schema. Such a routine runs as its owner, so executing it is a write with the
+//     owner's privileges; the manifest approves none. Trigger functions cannot be called, and
+//     an extension's own routine is let through only while its ACL grants the role and PUBLIC
+//     nothing beyond what the extension installed it with.
 //  12. No default privilege (ALTER DEFAULT PRIVILEGES) grants it or PUBLIC anything on objects
 //     created in its schema — whether set for that schema or, by the schema's owner, for every
 //     schema — and, once a migration job has applied grants, the owner's routines default to
 //     no EXECUTE for PUBLIC. A default privilege is applied the moment a migration creates an
 //     object, while pods already serve and before the job's grants transaction.
+//  13. It holds UPDATE, or anything WITH GRANT OPTION, on no large object (directly or through
+//     PUBLIC), and lo_compat_privileges is off — on, it switches large-object privilege checks
+//     off altogether. Creating a large object needs no privilege at all, so lo_create is outside
+//     what any grant can withhold; one the role creates is an object it owns, which check 4
+//     refuses on its next start.
+//  14. It has no USAGE, plain or WITH GRANT OPTION, on any foreign server or foreign-data
+//     wrapper, directly or through PUBLIC. A server reached through a user mapping — one for
+//     PUBLIC owns nothing of the role's, so check 4 does not see it — runs SQL with the
+//     mapping's credentials.
 //
-// Checks 1-7, 9-12 and the always-refused half of 8 are structural: a start refuses on them at
+// Checks 1-7, 9-14 and the always-refused half of 8 are structural: a start refuses on them at
 // once, before and throughout its wait for the migration job.
 //
 // It guards against mis-provisioning — an operator handing the area a superuser, the database
@@ -115,7 +127,7 @@ func VerifyRuntimePrivileges(ctx context.Context, db *gorm.DB, area string, mani
 	return verifyPrivileges(ctx, db, area, manifest, true)
 }
 
-// verifyPrivileges runs checks 1-7 and 9-12 and, in every case, the always-refused half of check 8;
+// verifyPrivileges runs checks 1-7 and 9-14 and, in every case, the always-refused half of check 8;
 // withDML adds check 8's comparison with the manifest, which needs the chain applied.
 func verifyPrivileges(ctx context.Context, db *gorm.DB, area string, manifest []Grant, withDML bool) (*PrivilegeReport, error) {
 	db = db.WithContext(ctx)
@@ -366,6 +378,26 @@ func verifyPrivileges(ctx context.Context, db *gorm.DB, area string, manifest []
 			"area's migration job, which resets its owner's): %s", area, joinLimited(defaults, 5))
 	}
 
+	// 13.
+	largeObjects, err := heldLargeObjectPrivileges(db, who.Oid)
+	if err != nil {
+		return nil, fmt.Errorf("%s: check 13: %w", area, err)
+	}
+	if len(largeObjects) > 0 {
+		refuse(13, "the login can write large objects or hand their privileges on: %s",
+			joinLimited(largeObjects, 5))
+	}
+
+	// 14.
+	foreignUse, err := heldForeignPrivileges(db, who.Oid)
+	if err != nil {
+		return nil, fmt.Errorf("%s: check 14: %w", area, err)
+	}
+	if len(foreignUse) > 0 {
+		refuse(14, "the login can use foreign servers or foreign-data wrappers, which run SQL with "+
+			"another login's credentials: %s", joinLimited(foreignUse, 5))
+	}
+
 	if len(refused.Refusals) > 0 {
 		sort.SliceStable(refused.Refusals, func(i, j int) bool { return refused.Refusals[i].Check < refused.Refusals[j].Check })
 		return nil, refused
@@ -492,21 +524,37 @@ func heldParameterPrivileges(db *gorm.DB, role uint32) ([]string, error) {
 	return held, nil
 }
 
-// executableDefinerRoutines lists the SECURITY DEFINER routines role can execute, in every schema
-// it has USAGE on outside the system schemas. An extension's own routines are left out: they are
-// installed by whoever may install the extension and are meant to be called by its users, which
-// is not a migration's grant to approve or refuse.
+// executableDefinerRoutines lists the SECURITY DEFINER routines role can execute outside the
+// system schemas.
+//
+// 🔴 SCHEMA USAGE IS NOT ASKED, BECAUSE IT DOES NOT STAND BETWEEN THE ROLE AND THE ROUTINE. A
+// view resolves the routine when it is created; whoever reads the view later needs EXECUTE on the
+// routine and nothing on its schema. Check 7 lets the role SELECT outside its schema, so a view
+// it may read in public, over a definer routine in a schema it cannot use, still runs that
+// routine as its owner.
+//
+// Trigger and event-trigger functions are left out: they cannot be called, only fired, and what
+// fires them is a write the other checks govern. An extension's own routine is left out only
+// while its ACL grants role and PUBLIC no EXECUTE beyond what the extension installed it with
+// (pg_init_privs; no entry there means the built-in default): the extension's author decided who
+// may call it, and a grant added since is someone else's decision this check refuses.
 func executableDefinerRoutines(db *gorm.DB, role uint32) ([]string, error) {
 	var held []string
 	if err := db.Raw(`SELECT format('%I.%I(%s)', n.nspname, p.proname, pg_get_function_identity_arguments(p.oid))
 		FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
+		LEFT JOIN pg_init_privs i ON i.classoid = 'pg_proc'::regclass AND i.objoid = p.oid AND i.objsubid = 0
 		WHERE p.prosecdef
 		  AND n.nspname NOT IN ('pg_catalog', 'information_schema')
 		  AND n.nspname NOT LIKE 'pg\_toast%' AND n.nspname NOT LIKE 'pg\_temp\_%'
-		  AND NOT EXISTS (SELECT 1 FROM pg_depend d WHERE d.classid = 'pg_proc'::regclass
-		                  AND d.objid = p.oid AND d.deptype = 'e')
-		  AND has_schema_privilege(?::oid, n.oid, 'USAGE')
+		  AND p.prorettype NOT IN ('trigger'::regtype, 'event_trigger'::regtype)
 		  AND has_function_privilege(?::oid, p.oid, 'EXECUTE')
+		  AND (NOT EXISTS (SELECT 1 FROM pg_depend d WHERE d.classid = 'pg_proc'::regclass
+		                   AND d.objid = p.oid AND d.deptype = 'e')
+		       OR EXISTS (SELECT 1 FROM aclexplode(coalesce(p.proacl, acldefault('f', p.proowner))) a
+		                  WHERE a.grantee IN (?::oid, 0) AND a.privilege_type = 'EXECUTE'
+		                    AND NOT EXISTS (
+		                      SELECT 1 FROM aclexplode(coalesce(i.initprivs, acldefault('f', p.proowner))) b
+		                      WHERE b.grantee = a.grantee AND b.privilege_type = 'EXECUTE')))
 		ORDER BY 1`, role, role).Scan(&held).Error; err != nil {
 		return nil, err
 	}
@@ -553,4 +601,45 @@ func dangerousDefaultPrivileges(db *gorm.DB, area string, role uint32, applied b
 		return nil, err
 	}
 	return append(held, builtIn...), nil
+}
+
+// heldLargeObjectPrivileges lists the large objects role or PUBLIC may write (UPDATE: lo_put,
+// lo_truncate, lowrite) or holds any privilege on WITH GRANT OPTION, at most 20 of them, and
+// whether lo_compat_privileges switches the checks off. pg_largeobject_metadata is readable by
+// every role; the data in pg_largeobject is not.
+func heldLargeObjectPrivileges(db *gorm.DB, role uint32) ([]string, error) {
+	var held []string
+	if err := db.Raw(`SELECT format('large object %s %s to %s%s', l.oid, a.privilege_type,
+			CASE WHEN a.grantee = 0 THEN 'PUBLIC' ELSE 'the login' END,
+			CASE WHEN a.is_grantable THEN ' WITH GRANT OPTION' ELSE '' END)
+		FROM pg_largeobject_metadata l CROSS JOIN LATERAL aclexplode(l.lomacl) a
+		WHERE a.grantee IN (?::oid, 0) AND (a.privilege_type = 'UPDATE' OR a.is_grantable)
+		ORDER BY l.oid, a.privilege_type LIMIT 20`, role).Scan(&held).Error; err != nil {
+		return nil, err
+	}
+	var compat string
+	if err := db.Raw(`SELECT current_setting('lo_compat_privileges')`).Scan(&compat).Error; err != nil {
+		return nil, err
+	}
+	if compat == "on" {
+		held = append(held, "lo_compat_privileges is on, so no large-object privilege is checked")
+	}
+	return held, nil
+}
+
+// heldForeignPrivileges lists the foreign servers and foreign-data wrappers role can use, or hand
+// on, counting PUBLIC.
+func heldForeignPrivileges(db *gorm.DB, role uint32) ([]string, error) {
+	var held []string
+	if err := db.Raw(`SELECT format('foreign server %I %s', s.srvname, p.priv)
+		FROM pg_foreign_server s CROSS JOIN unnest(ARRAY['USAGE', 'USAGE WITH GRANT OPTION']) AS p(priv)
+		WHERE has_server_privilege(?::oid, s.oid, p.priv)
+		UNION ALL
+		SELECT format('foreign-data wrapper %I %s', w.fdwname, p.priv)
+		FROM pg_foreign_data_wrapper w CROSS JOIN unnest(ARRAY['USAGE', 'USAGE WITH GRANT OPTION']) AS p(priv)
+		WHERE has_foreign_data_wrapper_privilege(?::oid, w.oid, p.priv)
+		ORDER BY 1`, role, role).Scan(&held).Error; err != nil {
+		return nil, err
+	}
+	return held, nil
 }
