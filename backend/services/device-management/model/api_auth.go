@@ -225,6 +225,12 @@ func (api *Api) authenticateCredential(ctx context.Context, presented *Presented
 	if err != nil {
 		return nil, nil, err
 	}
+	if accessTokenCredential(presented.CredentialType) {
+		// A token below the floor a write now holds new ones to was stored before the floor
+		// existed, or imported as a device's existing factory credential. It still
+		// authenticates; it is counted and logged so it gets rotated.
+		noteShortAccessToken(cred, presented.CredentialId)
+	}
 	return cred, device, nil
 }
 

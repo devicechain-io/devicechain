@@ -26,7 +26,7 @@ func TestReplaceDeviceConcurrentOnPostgres(t *testing.T) {
 			ctx, cancel := context.WithTimeout(f.ctx, 45*time.Second)
 			defer cancel()
 			device := seedReplacementDevice(t, f.api, ctx, "replacement-race")
-			seedCredential(t, f.api, ctx, device.Token, "original", "original-bearer", true, nil)
+			seedCredential(t, f.api, ctx, device.Token, "original", "original-bearer-0123456789abcdefghij", true, nil)
 			pool, err := f.mgr.Database.DB()
 			require.NoError(t, err)
 			pool.SetMaxOpenConns(25) // twenty transactions plus the lock observer

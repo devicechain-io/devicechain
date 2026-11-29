@@ -54,8 +54,7 @@ var coreOwnedTables = []string{"audit_events", "purged_tenants"}
 // column (core-owned tables, see coreOwnedTables, are excluded).
 // Fleet is a different instance type and none of its tables is tenant-scoped; a fleet table that
 // later becomes tenant-scoped must fail here until someone decides where it belongs, because the
-// tenant purge, the previous-release fixtures and the state-writer check iterate the tenant areas
-// only and would never see it.
+// tenant purge and the state-writer check iterate the tenant areas only and would never see it.
 func assertNoTenantColumns(ctx context.Context, host string, port int, user, password, db string, schemas []string) error {
 	conn, err := openDatabase(host, port, user, password, db)
 	if err != nil {

@@ -76,11 +76,11 @@ func TestNoColumnOfAnAccessTokenRowHoldsTheToken(t *testing.T) {
 
 	// A rotation is the same: digested, and shown once on its own response.
 	rotated, err := api.UpdateDeviceCredential(ctx, "t-1", &DeviceCredentialUpdateRequest{
-		CredentialId: dcgraphql.OptionalStringOf("rotated-token-0002"),
+		CredentialId: dcgraphql.OptionalStringOf("rotated-token-0002-0123456789abcdefghij"),
 	})
 	require.NoError(t, err)
-	require.Equal(t, "rotated-token-0002", rotated.IssuedCredentialId)
-	requireNoColumnHoldsToken(t, api, "t-1", "rotated-token-0002")
+	require.Equal(t, "rotated-token-0002-0123456789abcdefghij", rotated.IssuedCredentialId)
+	requireNoColumnHoldsToken(t, api, "t-1", "rotated-token-0002-0123456789abcdefghij")
 
 	// An edit that does not name the id keeps the digest and shows nothing.
 	edited, err := api.UpdateDeviceCredential(ctx, "t-1", &DeviceCredentialUpdateRequest{
@@ -88,7 +88,7 @@ func TestNoColumnOfAnAccessTokenRowHoldsTheToken(t *testing.T) {
 	})
 	require.NoError(t, err)
 	require.Empty(t, edited.IssuedCredentialId)
-	requireNoColumnHoldsToken(t, api, "t-1", "rotated-token-0002")
+	requireNoColumnHoldsToken(t, api, "t-1", "rotated-token-0002-0123456789abcdefghij")
 }
 
 // The right token authenticates, and a wrong one does not, on every path that compares an
@@ -102,7 +102,7 @@ func TestAnAccessTokenAuthenticatesOnEveryPathAndAWrongOneDoesNot(t *testing.T) 
 	require.NoError(t, err)
 	_, err = f.api.CreateDevice(other, &DeviceCreateRequest{Token: "theirs", DeviceTypeToken: "dt"})
 	require.NoError(t, err)
-	created := createAccessToken(t, f.api, f.ctx, "t-bearer", bearerToken)
+	created := createAccessToken(t, f.api, f.ctx, "t-bearer-0123456789abcdefghij", bearerToken)
 	now := f.t0
 
 	paths := map[string]func(ctx context.Context, token string) error{
@@ -173,7 +173,7 @@ func TestAnAccessTokenIsNotResolvedAsAPassword(t *testing.T) {
 // that store here, since neither SQLite nor a default Postgres collation can produce one.
 func TestARowTheLookupReturnsForAnotherTokenDoesNotAuthenticate(t *testing.T) {
 	api, ctx := resolveFixture(t)
-	other := createAccessToken(t, api, ctx, "t-other", "another-token-0003")
+	other := createAccessToken(t, api, ctx, "t-other", "another-token-0003-0123456789abcdefghij")
 	var asked string
 	loose := func(_ context.Context, _ string, credentialId string) (*DeviceCredential, error) {
 		asked = credentialId
@@ -184,7 +184,7 @@ func TestARowTheLookupReturnsForAnotherTokenDoesNotAuthenticate(t *testing.T) {
 	require.True(t, credential.IsAccessTokenDigest(asked), "the finder was asked for %q, not a digest", asked)
 
 	// The control: the same finder, presented the row's own token, resolves it.
-	got, err := api.lookupPresentedCredential(ctx, accessToken("another-token-0003"), loose)
+	got, err := api.lookupPresentedCredential(ctx, accessToken("another-token-0003-0123456789abcdefghij"), loose)
 	require.NoError(t, err)
 	require.Equal(t, other.ID, got.ID)
 }
@@ -197,11 +197,11 @@ func TestARotatedAccessTokenReplacesTheOldOne(t *testing.T) {
 	require.NoError(t, err)
 
 	_, err = api.UpdateDeviceCredential(ctx, "t-1", &DeviceCredentialUpdateRequest{
-		CredentialId: dcgraphql.OptionalStringOf("rotated-token-0002")})
+		CredentialId: dcgraphql.OptionalStringOf("rotated-token-0002-0123456789abcdefghij")})
 	require.NoError(t, err)
 	_, err = api.AuthenticateDevice(ctx, accessToken(bearerToken), time.Now())
 	require.ErrorIs(t, err, ErrCredentialNotResolved, "the rotated-away token still authenticates")
-	_, err = api.AuthenticateDeviceConnect(ctx, accessToken("rotated-token-0002"), time.Now())
+	_, err = api.AuthenticateDeviceConnect(ctx, accessToken("rotated-token-0002-0123456789abcdefghij"), time.Now())
 	require.NoError(t, err)
 }
 
@@ -230,9 +230,9 @@ func TestChangingATypeToOrFromAccessTokenNeedsACredentialId(t *testing.T) {
 	// With the id named, both directions work and the id is stored for its new type.
 	_, err = api.UpdateDeviceCredential(ctx, "c-1", &DeviceCredentialUpdateRequest{
 		CredentialType: dcgraphql.OptionalStringOf(string(CredentialAccessToken)),
-		CredentialId:   dcgraphql.OptionalStringOf("was-a-username-0003")})
+		CredentialId:   dcgraphql.OptionalStringOf("was-a-username-0003-0123456789abcdefghij")})
 	require.NoError(t, err)
-	requireNoColumnHoldsToken(t, api, "c-1", "was-a-username-0003")
+	requireNoColumnHoldsToken(t, api, "c-1", "was-a-username-0003-0123456789abcdefghij")
 	_, err = api.UpdateDeviceCredential(ctx, "t-1", &DeviceCredentialUpdateRequest{
 		CredentialType:  dcgraphql.OptionalStringOf(string(CredentialMqttBasic)),
 		CredentialId:    dcgraphql.OptionalStringOf("now-a-username"),
@@ -284,7 +284,7 @@ func TestAnOverlongAccessTokenIsRefused(t *testing.T) {
 // its digest: a hit is keyed by a hash of what the device presented.
 func TestTheCredentialCacheHoldsNoAccessToken(t *testing.T) {
 	f := newCredentialCacheFixture(t)
-	createAccessToken(t, f.api, f.ctx, "t-bearer", bearerToken)
+	createAccessToken(t, f.api, f.ctx, "t-bearer-0123456789abcdefghij", bearerToken)
 	f.mustAuthenticate(t, accessToken(bearerToken), 1, "fill")
 
 	f.cache.mu.Lock()
@@ -312,7 +312,7 @@ func TestWithNoKeyAnAccessTokenIsNeitherStoredNorChecked(t *testing.T) {
 
 	_, err := api.CreateDeviceCredential(ctx, &DeviceCredentialCreateRequest{
 		Token: "t-2", DeviceToken: "dev", CredentialType: string(CredentialAccessToken),
-		CredentialId: "another-token-0004", Enabled: true})
+		CredentialId: "another-token-0004-0123456789abcdefghij", Enabled: true})
 	require.ErrorIs(t, err, errNoDeviceSecretKey)
 	_, err = api.AuthenticateDevice(ctx, accessToken(bearerToken), time.Now())
 	require.ErrorIs(t, err, errNoDeviceSecretKey)

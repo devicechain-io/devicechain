@@ -7,12 +7,65 @@ package model
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"testing"
+	"time"
 
 	"github.com/devicechain-io/dc-microservice/core"
+	"github.com/devicechain-io/dc-microservice/ledger"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 )
+
+func TestCreateAdmissionInstanceRetainedLinesCountsOtherTenantsOnPostgres(t *testing.T) {
+	openTheEngine(t)
+	// Instance quotas need an isolated database, independent of other integration fixtures' history.
+	api := NewApi(driverPGManager(t))
+	ctx := core.WithTenant(context.Background(), "acme")
+	_, err := api.CreateDeviceType(ctx, &DeviceTypeCreateRequest{Token: "sensor"})
+	require.NoError(t, err)
+	_, err = api.CreateDevice(ctx, &DeviceCreateRequest{Token: "d1", DeviceTypeToken: "sensor"})
+	require.NoError(t, err)
+	const tenants = 10
+	perTenant := ledger.InstanceRetainedLines / (tenants * ledger.MaxLinesPerOperation)
+	require.Equal(t, ledger.InstanceRetainedLines, tenants*perTenant*ledger.MaxLinesPerOperation)
+	createdAt := time.Now().Add(-2 * time.Hour)
+	var firstID uint
+	for tenant := 0; tenant < tenants; tenant++ {
+		foreignCtx := core.WithTenant(ctx, fmt.Sprintf("t%d", tenant))
+		rows := make([]FleetOperation, perTenant)
+		for i := range rows {
+			rows[i] = fleetAdmissionHeaderForTest(fmt.Sprintf("retained%d", i), FleetDispatchAborted, createdAt)
+			rows[i].TargetCount = ledger.MaxLinesPerOperation
+			rows[i].PlanDigest = "sha256:retained"
+		}
+		// Retained admission reads headers: no line rows are needed to fill this budget.
+		require.NoError(t, api.RDB.DB(foreignCtx).CreateInBatches(&rows, 100).Error)
+		if tenant == 0 {
+			firstID = rows[0].ID
+		}
+	}
+	var own, lines int64
+	require.NoError(t, api.RDB.DB(ctx).Model(&FleetOperation{}).Count(&own).Error)
+	require.Zero(t, own)
+	require.NoError(t, api.RDB.DB(core.WithSystemContext(ctx)).Model(&FleetOperationLine{}).Count(&lines).Error)
+	require.Zero(t, lines)
+	_, err = api.CreateFleetOperation(ctx, setReq("next", "d1"), "alice")
+	var fe *FleetOperationError
+	require.True(t, errors.As(err, &fe), "%v", err)
+	require.Equal(t, FleetCodeQuotaExceeded, fe.Code)
+	require.Equal(t, "instance.retainedLines", fe.Quota)
+	require.Equal(t, "the instance-wide limit retainedLines is reached; retry later", fe.Message)
+	require.NotRegexp(t, `[0-9]`, fe.Message)
+
+	// Free exactly one retained line in another tenant and the same create is admitted.
+	foreignCtx := core.WithTenant(ctx, "t0")
+	require.NoError(t, api.RDB.DB(foreignCtx).Model(&FleetOperation{ID: firstID}).Update("target_count", ledger.MaxLinesPerOperation-1).Error)
+	op, err := api.CreateFleetOperation(ctx, setReq("next", "d1"), "alice")
+	require.NoError(t, err)
+	require.Equal(t, FleetDispatchReady, op.Dispatch)
+}
 
 // Admission's retained-lines budget is read from the operation headers, and its evidence-open
 // budget along the partial index of exactly the lines it counts: neither reads the settled history.

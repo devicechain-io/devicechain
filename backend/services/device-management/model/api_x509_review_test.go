@@ -45,7 +45,7 @@ func TestMovingACertificateCredentialCountsAgainstTheTargetDevice(t *testing.T) 
 
 	// A credential of another type moves onto a full device freely: the limit is about certificates.
 	_, err = f.api.CreateDeviceCredential(f.ctx, &DeviceCredentialCreateRequest{
-		Token: "tok", DeviceToken: "src", CredentialType: string(CredentialAccessToken), CredentialId: "tok-1", Enabled: true})
+		Token: "tok", DeviceToken: "src", CredentialType: string(CredentialAccessToken), CredentialId: "tok-1-0123456789abcdefghij", Enabled: true})
 	require.NoError(t, err)
 	require.NoError(t, moveCredential(f, "tok", "dev"))
 }

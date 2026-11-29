@@ -22,7 +22,7 @@ import (
 //
 // There is no salt, and that is the cost of looking up by the digest. It is acceptable
 // because an access token is a high-entropy value the platform or the operator generates
-// (a UUID or longer), not a remembered one, and because the key is not in the database:
+// (MinAccessTokenBytes or longer; a UUID qualifies), not a remembered one, and because the key is not in the database:
 // without it a digest cannot be tested against a guess at any speed. Two credentials of
 // one tenant with the same token have the same digest, which is the uniqueness the lookup
 // index already enforces on the id.
@@ -41,6 +41,13 @@ const accessTokenKeyInfo = "devicechain/device-access-token-lookup/v1"
 
 const (
 	accessTokenVersion = "dctk1"
+	// MinAccessTokenBytes is the shortest access token a credential may be SET to: 22 bytes is
+	// 128 bits at base64url's 6 bits a character, the same floor a device's registration
+	// material is held to. Because the digest is unsalted and the token is the lookup key, its
+	// length is the only thing that keeps it from being guessed; a short one is refused where it
+	// is accepted. A token stored before this floor existed keeps authenticating until it is
+	// rotated, and is counted when it does (see the device-management credential lookup).
+	MinAccessTokenBytes = 22
 	// MaxAccessTokenBytes is the longest access token a credential may be SET to: the credential
 	// id column's width. A longer one is refused where it is accepted, not truncated.
 	MaxAccessTokenBytes = 256

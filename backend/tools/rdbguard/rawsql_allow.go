@@ -40,6 +40,11 @@ var rawSQLAllowList = []siteEntry{
 		Why: "cfg.Schema is a *graphql.Schema: these Execs run the probe and its missing twin as GraphQL " +
 			"documents through the service's resolvers, not SQL",
 	},
+	{
+		Path: "backend/core/test/isolationsweep/mutationwalk.go", Func: "MutationWalk", Count: 1,
+		Why: "cfg.Schema is a *graphql.Schema: this Exec runs each mutation as a GraphQL document through the " +
+			"service's resolvers (the write-surface walk), not SQL",
+	},
 
 	// --- ddl-catalog ---
 	{

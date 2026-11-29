@@ -126,6 +126,9 @@ var (
 	CalloutRefusedStoreFull prometheus.Counter
 	// CalloutMetrics are the callout's load series (in flight, refused busy, plaintext requests).
 	CalloutMetrics *processor.CalloutMetrics
+	// SessionIndexFill samples how full the MQTT session-discriminator bucket is, while the
+	// callout's session bounds are on; nil otherwise.
+	SessionIndexFill *processor.SessionIndexFillSampler
 	// IssuerPinMetrics are the issuer pin's series, built once on the initialize path with the
 	// rest (registering on the start path would panic on a second start).
 	IssuerPinMetrics *processor.IssuerPinMetrics
@@ -1513,7 +1516,9 @@ func afterMicroserviceStarted(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
-		if err = wireCalloutSessionBounds(CalloutResponder, NatsManager, evictor, SessionIndexKey, Configuration); err != nil {
+		SessionIndexFill, err = wireCalloutSessionBounds(CalloutResponder, NatsManager, evictor, SessionIndexKey, Configuration,
+			CalloutMetrics, processor.SessionIndexFillInterval)
+		if err != nil {
 			return err
 		}
 		// The OCSP check of a certificate connect, for the anchors that ask for it. Off instance-wide
@@ -1546,6 +1551,7 @@ func beforeMicroserviceStopped(ctx context.Context) error {
 	}
 	IssuerPin.stop()
 	MqttStoreBackoff.Stop()
+	SessionIndexFill.Stop()
 
 	// Stop the ownership drain before the NATS connection drains. What it has not published
 	// stays queued for whichever replica drains next.
