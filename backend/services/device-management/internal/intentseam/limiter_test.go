@@ -10,7 +10,7 @@ import (
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/intent"
-	"github.com/glebarez/sqlite"
+	"github.com/devicechain-io/dc-microservice/rdb/sqlitetest"
 	"gorm.io/gorm"
 )
 
@@ -131,12 +131,9 @@ func TestEveryStatementHasItsBudget(t *testing.T) {
 // The budget bounds the whole operation, not each SQL statement: several lookups that each fit
 // inside it but together exceed it end in SEAM_TIMEOUT, never a late answer.
 func TestTheTimeoutBoundsTheWholeOperation(t *testing.T) {
-	db, err := gorm.Open(sqlite.Open("file:seamtimeout?mode=memory&cache=shared"), &gorm.Config{})
-	if err != nil {
-		t.Fatal(err)
-	}
+	db := sqlitetest.OpenMemory(t, nil)
 	s := NewWithBudgets(time.Second, map[string]time.Duration{OpPreview: 100 * time.Millisecond}, 0)
-	err = s.Run(context.Background(), db, OpPreview, func(tx *gorm.DB) (bool, error) {
+	err := s.Run(context.Background(), db, OpPreview, func(tx *gorm.DB) (bool, error) {
 		for range 6 { // six lookups of ~30ms: each far inside 100ms, together ~180ms
 			time.Sleep(30 * time.Millisecond)
 			if err := tx.Exec("SELECT 1").Error; err != nil {
