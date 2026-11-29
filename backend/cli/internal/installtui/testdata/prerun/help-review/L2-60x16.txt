@@ -10,7 +10,7 @@ q           exit
 ?/F1        help
 Ctrl+C      exit
 
-Approve starts the install of the plan shown, and only once
-... 6 lines below
+Approve asks once more before the install of the plan shown
+... 8 lines below
 ------------------------------------------------------------
 Esc close help - up/down scroll - Ctrl+C exit

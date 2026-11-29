@@ -44,7 +44,7 @@ var clusterFlow = []struct {
 		"testdata/prerun/picker"}},
 	{"advanced drawer", []string{"testdata/prerun/drawer", "testdata/prerun/drawer-compact"}},
 	{"review", []string{"testdata/prerun/review-kind", "testdata/prerun/review-context-template",
-		"testdata/prerun/review-settling"}},
+		"testdata/prerun/review-settling", "testdata/prerun/review-confirm"}},
 	{"progress", []string{"testdata/progress/applying", "testdata/progress/kind-prompt",
 		"testdata/progress/quiet-retry-indeterminate", "testdata/progress/readiness-logs-paused",
 		"testdata/progress/finalizing"}},
@@ -54,6 +54,7 @@ var clusterFlow = []struct {
 	{"help", []string{"result/testdata/help", "testdata/prerun/help-welcome", "testdata/prerun/help-preflight",
 		"testdata/prerun/help-switch", "testdata/prerun/help-choices", "testdata/prerun/help-renaming",
 		"testdata/prerun/help-drawer", "testdata/prerun/help-picker", "testdata/prerun/help-review",
+		"testdata/prerun/help-review-confirm",
 		"testdata/progress/help-applying", "testdata/progress/help-kind-prompt", "testdata/progress/help-verdict"}},
 }
 

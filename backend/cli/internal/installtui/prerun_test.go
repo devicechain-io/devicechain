@@ -272,7 +272,7 @@ func TestAWarningDoesNotBlockContinue(t *testing.T) {
 	if out := press(p, "enter"); out != stay || p.screen != screenChoices {
 		t.Fatalf("Continue gave %v on screen %v, not the cluster choices", out, p.screen)
 	}
-	if out := press(p, "enter", "tab", "enter"); out != proceed {
+	if out := press(p, "enter", "tab", "enter", "y"); out != proceed {
 		t.Fatalf("Continue on the cluster choices gave %v", out)
 	}
 }
@@ -644,6 +644,7 @@ func TestTheRunStartsWithThePlanTheScreensSettled(t *testing.T) {
 	}
 	time.Sleep(100 * time.Millisecond) // the review settles (at once in tests) before it takes a key
 	h.press("\t\r")                    // Tab from Back to Approve
+	h.approveWith(h.out, reviewConfirmTitle)
 	waitFor(t, "the verdict", h.out, screenShows(h.out, "Install succeeded."))
 	h.press("\r")
 	if err := h.result(done); err != nil {
