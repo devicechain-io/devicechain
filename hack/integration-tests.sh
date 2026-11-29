@@ -305,20 +305,20 @@ if [ "$MODE" = "self-test" ]; then
   # one that skipped, and must stay silent when every expected test ran. It reads tests as
   # `package TestName`, attributing each transcript line to the package whose summary closes it.
   ok_p='ok  \texample/p\t0.01s\n'
-  gone=$(printf "=== RUN   TestOne\n--- PASS: TestOne (0.00s)\n=== RUN   TestSkipped\n--- SKIP: TestSkipped (0.00s)\nPASS\n$ok_p" \
+  gone=$(printf "=== RUN   TestOne\n--- PASS: TestOne (0.00s)\n=== RUN   TestSkipped\n--- SKIP: TestSkipped (0.00s)\nPASS\n%b" "$ok_p" \
     | never_started 'example/p TestOne' 'example/p TestMissing' 'example/p TestSkipped' | tr '\n' ';')
   if [ "$gone" != "example/p TestMissing (never started);example/p TestSkipped (skipped);" ]; then
     echo "self-test FAILED: the per-test guard reported [$gone] for a missing and a skipped test"
     exit 1
   fi
   # A reviewed skip is excused, and only the skip: an allowlisted test that never started is not.
-  gone=$(printf "=== RUN   TestOne\n--- PASS: TestOne (0.00s)\n=== RUN   TestSkipped\n--- SKIP: TestSkipped (0.00s)\nPASS\n$ok_p" \
+  gone=$(printf "=== RUN   TestOne\n--- PASS: TestOne (0.00s)\n=== RUN   TestSkipped\n--- SKIP: TestSkipped (0.00s)\nPASS\n%b" "$ok_p" \
     | SKIP_OK='example/p TestSkipped' never_started 'example/p TestOne' 'example/p TestSkipped' | tr '\n' ';')
   if [ -n "$gone" ]; then
     echo "self-test FAILED: the per-test guard reported [$gone] for an allowlisted skip"
     exit 1
   fi
-  gone=$(printf "=== RUN   TestOne\n--- PASS: TestOne (0.00s)\nPASS\n$ok_p" \
+  gone=$(printf "=== RUN   TestOne\n--- PASS: TestOne (0.00s)\nPASS\n%b" "$ok_p" \
     | SKIP_OK='example/p TestMissing' never_started 'example/p TestOne' 'example/p TestMissing' | tr '\n' ';')
   if [ "$gone" != "example/p TestMissing (never started);" ]; then
     echo "self-test FAILED: an allowlisted test that never started was excused: [$gone]"
@@ -359,7 +359,7 @@ if [ "$MODE" = "self-test" ]; then
     echo "self-test FAILED: allowed_skips_here resolved [$ok], want [example.com/m/sub TestListed;]"
     exit 1
   fi
-  quiet=$(printf "=== RUN   TestOne\n--- PASS: TestOne (0.00s)\n=== RUN   TestOneMore\nPASS\n$ok_p" | never_started 'example/p TestOne')
+  quiet=$(printf "=== RUN   TestOne\n--- PASS: TestOne (0.00s)\n=== RUN   TestOneMore\nPASS\n%b" "$ok_p" | never_started 'example/p TestOne')
   if [ -n "$quiet" ]; then
     echo "self-test FAILED: the per-test guard named [$quiet] although every expected test ran"
     exit 1
