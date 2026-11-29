@@ -133,9 +133,11 @@ func (rdb *RdbManager) RunMigrate(ctx context.Context) error {
 //
 //  1. connect (no schema bootstrap, search_path without public, shards refused);
 //  2. the structural privilege checks — a superuser, an owner or a role that can become one is
-//     refused at once, not after a wait;
-//  3. wait, bounded, for the schema, the core tables and every declared migration id;
-//  4. all eight privilege checks, now that the tables the manifest names exist.
+//     refused at once, not after a wait — run as the first step of each poll of
+//  3. a bounded wait for the schema, the core tables, every declared migration id and the job's
+//     grants of this build's manifest, so a dangerous privilege that appears mid-wait is refused
+//     then too, never waited out;
+//  4. all nine privilege checks, now that the tables the manifest names exist.
 func (rdb *RdbManager) initializeVerifyOnly(ctx context.Context) error {
 	area := rdb.Microservice.FunctionalArea
 	if err := validateManifest(area, rdb.RuntimeGrants); err != nil {
@@ -150,10 +152,10 @@ func (rdb *RdbManager) initializeVerifyOnly(ctx context.Context) error {
 		return err
 	}
 	db := rdb.Database.WithContext(ctx)
-	if _, err := verifyPrivileges(ctx, db, area, rdb.RuntimeGrants, false); err != nil {
-		return fail(err)
-	}
-	if err := rdb.waitChainApplied(ctx, db); err != nil {
+	if err := rdb.waitChainApplied(ctx, db, func() error {
+		_, err := verifyPrivileges(ctx, db, area, rdb.RuntimeGrants, false)
+		return err
+	}); err != nil {
 		return fail(err)
 	}
 	report, err := verifyPrivileges(ctx, db, area, rdb.RuntimeGrants, true)
@@ -173,9 +175,18 @@ func (rdb *RdbManager) initializeVerifyOnly(ctx context.Context) error {
 }
 
 // waitChainApplied polls until the schema, the core-owned tables and every migration id this
-// build declares are present, or the wait runs out. Ids the build does not know are tolerated:
-// the database may be ahead of this pod during a rolling upgrade.
-func (rdb *RdbManager) waitChainApplied(ctx context.Context, db *gorm.DB) error {
+// build declares are present and the job's grants of this build's manifest have landed, or the
+// wait runs out. Ids the build does not know are tolerated: the database may be ahead of this pod
+// during a rolling upgrade. structural runs first on every poll and ends the wait with its error.
+//
+// 🔑 THE GRANTS ARE PART OF "APPLIED". On an upgrade the runtime role can already read the
+// migration table, and the job records each migration id as it goes but commits the grants in a
+// transaction of their own after the chain. A pod polling in between sees its whole chain and,
+// without this, would refuse on the very privileges the job is about to grant. So the wait goes
+// on while the schema's stamp is not this build's and the manifest is not yet held. When the
+// wait runs out on the grants alone it returns nil, and the full check that follows refuses,
+// naming what is missing.
+func (rdb *RdbManager) waitChainApplied(ctx context.Context, db *gorm.DB, structural func() error) error {
 	wait := rdb.ChainWait
 	if wait <= 0 {
 		wait = DefaultChainWait
@@ -187,17 +198,32 @@ func (rdb *RdbManager) waitChainApplied(ctx context.Context, db *gorm.DB) error 
 	deadline := time.Now().Add(wait)
 	area := rdb.Microservice.FunctionalArea
 	for {
+		if err := structural(); err != nil {
+			return err
+		}
 		missing, err := chainMissing(ctx, db, area, rdb.Migrations)
 		if err != nil {
 			return err
 		}
+		grantsOnly := false
 		if missing == "" {
-			return nil
+			pending, err := grantsPending(ctx, db, area, rdb.RuntimeGrants)
+			if err != nil {
+				return err
+			}
+			if len(pending) == 0 {
+				return nil
+			}
+			grantsOnly = true
+			missing = fmt.Sprintf("the job's runtime grants of this build (%s)", joinLimited(pending, 3))
 		}
 		notApplied := &ChainNotAppliedError{Area: area, Missing: missing}
 		log.Warn().Str("schema", area).Str("missing", missing).
 			Msg("Waiting for the area's migration job; this pod does not serve until it has run.")
 		if time.Now().Add(interval).After(deadline) {
+			if grantsOnly {
+				return nil
+			}
 			return notApplied
 		}
 		timer := time.NewTimer(interval)
@@ -287,6 +313,26 @@ func chainMissing(ctx context.Context, db *gorm.DB, area string, migrations []*g
 		}
 	}
 	return "", nil
+}
+
+// grantsPending returns the privileges of manifest the runtime role does not hold yet while the
+// schema's stamp is not this build's: the window in which a migration job has recorded its chain
+// but not committed its grants. Under this build's own stamp it returns nothing, since that job
+// has granted this manifest and a privilege missing now was revoked — for the full check to
+// refuse at once rather than wait out.
+func grantsPending(ctx context.Context, db *gorm.DB, area string, manifest []Grant) ([]string, error) {
+	var oid uint32
+	if err := db.Raw(`SELECT oid FROM pg_roles WHERE rolname = current_user`).Scan(&oid).Error; err != nil {
+		return nil, fmt.Errorf("%s: looking up the session's role: %w", area, err)
+	}
+	cat, err := readAreaCatalog(ctx, db, area, oid)
+	if err != nil {
+		return nil, fmt.Errorf("%s: reading the runtime grants: %w", area, err)
+	}
+	if cat.Stamp == grantStamp(manifest) {
+		return nil, nil
+	}
+	return diffPrivileges(expectedKeys(manifest, cat.Sequences), cat.Have).Missing, nil
 }
 
 // auditEventsTable is the unqualified name GORM derives for AuditEvent.

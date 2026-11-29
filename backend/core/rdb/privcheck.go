@@ -16,7 +16,7 @@ import (
 
 // PrivilegeRefusal is one failed startup check of a verify-only area's login.
 type PrivilegeRefusal struct {
-	// Check is the check's number, 1 to 8, as VerifyRuntimePrivileges documents them.
+	// Check is the check's number, 1 to 9, as VerifyRuntimePrivileges documents them.
 	Check  int
 	Detail string
 }
@@ -77,7 +77,8 @@ type PrivilegeReport struct {
 //     schemas — it has no USAGE.
 //  7. On every relation outside its schema and the system schemas it has none of INSERT, UPDATE,
 //     DELETE, TRUNCATE, REFERENCES, TRIGGER (or, from PostgreSQL 17, MAINTAIN), at table or
-//     column level.
+//     column level, and on every sequence there neither USAGE (nextval) nor UPDATE (setval):
+//     both are checked on the sequence alone, so they work by OID without schema USAGE.
 //  8. It has USAGE on its own schema. Inside it, on tables, columns and sequences: TRUNCATE,
 //     REFERENCES, TRIGGER, MAINTAIN and any
 //     sequence privilege but USAGE are refused always. When the schema's grant stamp is this
@@ -86,6 +87,12 @@ type PrivilegeReport struct {
 //     nothing the manifest lists may be missing, and extras must be row-level; they are
 //     reported, not refused, so a pod of the previous release survives the next release's job
 //     (and a helm rollback, which runs no hook).
+//  9. It holds no privilege WITH GRANT OPTION on the database, any schema, relation, column or
+//     sequence — whatever the stamp, and even where the privilege itself is exactly the
+//     manifest's: a grant option lets the role hand the privilege on, to PUBLIC among others.
+//
+// Checks 1-7, 9 and the always-refused half of 8 are structural: a start refuses on them at
+// once, before and throughout its wait for the migration job.
 //
 // It guards against mis-provisioning — an operator handing the area a superuser, the database
 // owner, or a login that can become one. It is not what holds a compromised pod: Postgres is.
@@ -96,7 +103,7 @@ func VerifyRuntimePrivileges(ctx context.Context, db *gorm.DB, area string, mani
 	return verifyPrivileges(ctx, db, area, manifest, true)
 }
 
-// verifyPrivileges runs checks 1-7 and, in every case, the always-refused half of check 8;
+// verifyPrivileges runs checks 1-7 and 9 and, in every case, the always-refused half of check 8;
 // withDML adds check 8's comparison with the manifest, which needs the chain applied.
 func verifyPrivileges(ctx context.Context, db *gorm.DB, area string, manifest []Grant, withDML bool) (*PrivilegeReport, error) {
 	db = db.WithContext(ctx)
@@ -237,6 +244,21 @@ func verifyPrivileges(ctx context.Context, db *gorm.DB, area string, manifest []
 		}
 		outside = append(outside, held...)
 	}
+	// Sequences too. setval needs UPDATE and nextval USAGE on the sequence alone: given its OID,
+	// which pg_class shows anyone, neither looks the schema up, so the schema USAGE check 6
+	// withholds does not stand between the role and another area's keys. SELECT (currval,
+	// last_value) writes nothing and is left alone, like SELECT on a table above.
+	var seqs []string
+	if err := db.Raw(`SELECT format('%I.%I %s', n.nspname, c.relname, p.priv)
+		FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+		CROSS JOIN unnest(ARRAY['USAGE','UPDATE']) AS p(priv)
+		WHERE n.nspname <> ? AND n.nspname NOT IN ('pg_catalog', 'information_schema')
+		  AND n.nspname NOT LIKE 'pg\_toast%' AND n.nspname NOT LIKE 'pg\_temp\_%'
+		  AND c.relkind = 'S' AND has_sequence_privilege(?::oid, c.oid, p.priv)
+		ORDER BY 1`, area, who.Oid).Scan(&seqs).Error; err != nil {
+		return nil, fmt.Errorf("%s: check 7: %w", area, err)
+	}
+	outside = append(outside, seqs...)
 	if len(outside) > 0 {
 		refuse(7, "the login can write or attach to relations outside its schema: %s", joinLimited(outside, 5))
 	}
@@ -292,6 +314,16 @@ func verifyPrivileges(ctx context.Context, db *gorm.DB, area string, manifest []
 		}
 	}
 
+	// 9.
+	options, err := heldGrantOptions(db, who.Oid)
+	if err != nil {
+		return nil, fmt.Errorf("%s: check 9: %w", area, err)
+	}
+	if len(options) > 0 {
+		refuse(9, "the login holds privileges WITH GRANT OPTION, so it can hand them on (to PUBLIC "+
+			"among others): %s", joinLimited(options, 5))
+	}
+
 	if len(refused.Refusals) > 0 {
 		sort.SliceStable(refused.Refusals, func(i, j int) bool { return refused.Refusals[i].Check < refused.Refusals[j].Check })
 		return nil, refused
@@ -332,3 +364,60 @@ func (rdb *RdbManager) registerGrantExtras(n int) {
 
 // RuntimeGrantReport is what the verify-only start found, or nil for an owner-mode manager.
 func (rdb *RdbManager) RuntimeGrantReport() *PrivilegeReport { return rdb.grantReport }
+
+// heldGrantOptions lists every privilege role holds WITH GRANT OPTION on the database, a schema,
+// a relation, a column or a sequence, outside the system schemas. It asks the has_*_privilege
+// functions, so an option held through a role counts as one held directly. Columns are asked
+// only where the column carries its own ACL: a column option with none is the table's, which the
+// relation query already names.
+func heldGrantOptions(db *gorm.DB, role uint32) ([]string, error) {
+	var held []string
+	if err := db.Raw(`
+		SELECT format('database %I %s', d.datname, p.priv)
+		FROM pg_database d CROSS JOIN unnest(ARRAY['CREATE','CONNECT','TEMPORARY']) AS p(priv)
+		WHERE d.datname = current_database()
+		  AND has_database_privilege(?::oid, d.oid, p.priv || ' WITH GRANT OPTION')
+		UNION ALL
+		SELECT format('schema %I %s', n.nspname, p.priv)
+		FROM pg_namespace n CROSS JOIN unnest(ARRAY['USAGE','CREATE']) AS p(priv)
+		WHERE has_schema_privilege(?::oid, n.oid, p.priv || ' WITH GRANT OPTION')
+		UNION ALL
+		SELECT format('table %I.%I %s', n.nspname, c.relname, p.priv)
+		FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+		CROSS JOIN unnest(ARRAY['SELECT','INSERT','UPDATE','DELETE','TRUNCATE','REFERENCES','TRIGGER']) AS p(priv)
+		WHERE c.relkind IN ('r','p','v','m','f')
+		  AND n.nspname NOT IN ('pg_catalog', 'information_schema') AND n.nspname NOT LIKE 'pg\_toast%'
+		  AND has_table_privilege(?::oid, c.oid, p.priv || ' WITH GRANT OPTION')
+		UNION ALL
+		SELECT format('column %I.%I.%I %s', n.nspname, c.relname, a.attname, p.priv)
+		FROM pg_attribute a JOIN pg_class c ON c.oid = a.attrelid JOIN pg_namespace n ON n.oid = c.relnamespace
+		CROSS JOIN unnest(ARRAY['SELECT','INSERT','UPDATE','REFERENCES']) AS p(priv)
+		WHERE a.attnum > 0 AND NOT a.attisdropped AND a.attacl IS NOT NULL
+		  AND n.nspname NOT IN ('pg_catalog', 'information_schema') AND n.nspname NOT LIKE 'pg\_toast%'
+		  AND NOT has_table_privilege(?::oid, c.oid, p.priv || ' WITH GRANT OPTION')
+		  AND has_column_privilege(?::oid, c.oid, a.attnum, p.priv || ' WITH GRANT OPTION')
+		UNION ALL
+		SELECT format('sequence %I.%I %s', n.nspname, c.relname, p.priv)
+		FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+		CROSS JOIN unnest(ARRAY['USAGE','SELECT','UPDATE']) AS p(priv)
+		WHERE c.relkind = 'S'
+		  AND n.nspname NOT IN ('pg_catalog', 'information_schema') AND n.nspname NOT LIKE 'pg\_toast%'
+		  AND has_sequence_privilege(?::oid, c.oid, p.priv || ' WITH GRANT OPTION')
+		ORDER BY 1`, role, role, role, role, role, role).Scan(&held).Error; err != nil {
+		return nil, err
+	}
+	maintain, err := hasMaintainPrivilege(db)
+	if err != nil || !maintain {
+		return held, err
+	}
+	var more []string
+	if err := db.Raw(`SELECT format('table %I.%I MAINTAIN', n.nspname, c.relname)
+		FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+		WHERE c.relkind IN ('r','p','v','m','f')
+		  AND n.nspname NOT IN ('pg_catalog', 'information_schema') AND n.nspname NOT LIKE 'pg\_toast%'
+		  AND has_table_privilege(?::oid, c.oid, 'MAINTAIN WITH GRANT OPTION')
+		ORDER BY 1`, role).Scan(&more).Error; err != nil {
+		return nil, err
+	}
+	return append(held, more...), nil
+}
