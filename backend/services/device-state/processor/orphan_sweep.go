@@ -51,20 +51,29 @@ func (s *OrphanSweep) Sweep(ctx context.Context) error {
 		return err
 	}
 	var deleted, stamped int
+	var texts int64
 	var failed int
 	var lastErr error
 	for _, tenant := range tenants {
-		d, st, e := s.sweepTenant(core.WithTenant(ctx, tenant), tenant)
+		tctx := core.WithTenant(ctx, tenant)
+		d, st, e := s.sweepTenant(tctx, tenant)
 		deleted += d
 		stamped += st
+		if e == nil {
+			// Siblings a pre-sibling pod left behind when it deleted their device have
+			// no parent row for the pages above to find (see ReconcileUnreferencedTexts).
+			var n int64
+			n, e = s.Api.ReconcileUnreferencedTexts(tctx)
+			texts += n
+		}
 		if e != nil {
 			failed++
 			lastErr = e
 			log.Warn().Err(e).Str("tenant", tenant).Msg("Orphan sweep skipped remaining tenant pages")
 		}
 	}
-	if deleted > 0 || stamped > 0 {
-		log.Info().Int("deleted", deleted).Int("stamped", stamped).Msg("Orphan sweep reconciled device states")
+	if deleted > 0 || stamped > 0 || texts > 0 {
+		log.Info().Int("deleted", deleted).Int("stamped", stamped).Int64("texts", texts).Msg("Orphan sweep reconciled device states")
 	}
 	if s.Deleted != nil {
 		s.Deleted.Add(float64(deleted))

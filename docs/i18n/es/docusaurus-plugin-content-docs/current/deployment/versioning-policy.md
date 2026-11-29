@@ -150,7 +150,7 @@ revertir y resolver requieren `device:write` y `fleet:operate`; pausar y abortar
 servicio y los miembros con ámbito limitado.
 
 En **v1.11** las consultas de observación de intenciones de device-management entran en el nivel de
-vista previa: `configurationKeyStateDigest`, `configurationKeyState`, `groupTargetsIntersect`, `previewIntentBulkChange` y `bulkChangeGranteeStanding`, con sus tipos de entrada y de resultado dedicados y sus códigos de rechazo. Son
+vista previa: `configurationKeyStateDigest`, `configurationKeyState`, `groupTargetsIntersect`, `previewIntentBulkChange`, `bulkChangeGranteeStanding` y `intentBulkChangeReadiness`, con sus tipos de entrada y de resultado dedicados y sus códigos de rechazo. Son
 para uso interno del servicio de automatización de la plataforma: cada una responde solo a un token
 de servicio cuyo sujeto es ese servicio, y se rechazan las personas, los miembros con ámbito limitado
 y los agentes. Promoción: **dos versiones menores después de su entrada (predeterminado)**.

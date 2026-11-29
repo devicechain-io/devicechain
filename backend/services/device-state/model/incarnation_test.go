@@ -44,7 +44,8 @@ func TestSweepDeletesLateIncarnationRatherThanAdoptingIt(t *testing.T) {
 		t.Run(fmt.Sprint(liveID), func(t *testing.T) {
 			api := newSQLiteProjectionApi(t, "late-orphan")
 			ctx := core.WithTenant(context.Background(), "a")
-			require.NoError(t, api.MergeProjectionBatch(ctx, []ProjectionUpdate{withIncarnation(deletionUpdate("a", "d", time.Now()), 17)}))
+			require.NoError(t, api.MergeProjectionBatch(ctx, []ProjectionUpdate{withIncarnation(withLongText(deletionUpdate("a", "d", time.Now())), 17)}))
+			requireSiblings(t, api, ctx, "d", 1)
 			var row DeviceState
 			require.NoError(t, api.RDB.DB(ctx).First(&row).Error)
 			deleted, stamped, err := api.ReconcileDeviceState(ctx, row, liveID, row.CreatedAt.Add(-time.Hour))
@@ -62,7 +63,8 @@ func TestOrphanReconcileSkipsAnIncarnationResetAfterScan(t *testing.T) {
 			api := newSQLiteProjectionApi(t, "sweep-reset")
 			ctx := core.WithTenant(context.Background(), "a")
 			at := time.Now().UTC().Add(-time.Hour)
-			require.NoError(t, api.MergeProjectionBatch(ctx, []ProjectionUpdate{withIncarnation(deletionUpdate("a", "d", at), 17)}))
+			require.NoError(t, api.MergeProjectionBatch(ctx, []ProjectionUpdate{withIncarnation(withLongText(deletionUpdate("a", "d", at)), 17)}))
+			requireSiblings(t, api, ctx, "d", 1)
 			var scanned DeviceState
 			require.NoError(t, api.RDB.DB(ctx).First(&scanned).Error)
 			require.Equal(t, eventIncarnation(17), scanned.Incarnation)
@@ -89,7 +91,8 @@ func TestOrphanReconcileDeletesARowTheAuthorityNamesASmallerIdFor(t *testing.T) 
 	api := newSQLiteProjectionApi(t, "sweep-smaller-live-id")
 	ctx := core.WithTenant(context.Background(), "a")
 	at := time.Now().UTC().Add(-time.Hour)
-	require.NoError(t, api.MergeProjectionBatch(ctx, []ProjectionUpdate{withIncarnation(deletionUpdate("a", "d", at), 23)}))
+	require.NoError(t, api.MergeProjectionBatch(ctx, []ProjectionUpdate{withIncarnation(withLongText(deletionUpdate("a", "d", at)), 23)}))
+	requireSiblings(t, api, ctx, "d", 1)
 	var scanned DeviceState
 	require.NoError(t, api.RDB.DB(ctx).First(&scanned).Error)
 	require.Equal(t, eventIncarnation(23), scanned.Incarnation)
@@ -202,7 +205,7 @@ func TestOwnershipIncarnationRules(t *testing.T) {
 			api := newSQLiteProjectionApi(t, "ownership-incarnation")
 			ctx := core.WithTenant(context.Background(), "a")
 			at := time.Now().UTC().Add(-time.Hour)
-			require.NoError(t, api.MergeProjectionBatch(ctx, []ProjectionUpdate{withIncarnation(deletionUpdate("a", "d", at), tc.r)}))
+			require.NoError(t, api.MergeProjectionBatch(ctx, []ProjectionUpdate{withIncarnation(withLongText(deletionUpdate("a", "d", at)), tc.r)}))
 			changedAt := at.Add(time.Minute)
 			if tc.gone {
 				changedAt = at.Add(-time.Hour)
