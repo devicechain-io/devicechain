@@ -149,18 +149,39 @@ func Classify(s Spec, row Row, at time.Time) (Code, error) {
 	return classify(want, row), nil
 }
 
+// Fits reports whether a member whose active profile version declares the configuration key with
+// declaredValueType (nil: does not declare it) can hold s's intended value. It is the first half
+// of Classify's precedence, the half that does not look at the stored row: a member that does
+// not fit is KEY_UNDECLARED or DECLARED_TYPE_MISMATCH whatever it holds, and one that fits is
+// IN_SYNC or DRIFTED. An unset intent fits every member that declares the key. Publish asks it
+// of declaration counts; Diff asks it of every row, through the same function.
+func Fits(s Spec, declaredValueType *string) (bool, error) {
+	want, err := IntendedValue(s, 0, time.Time{})
+	if err != nil {
+		return false, err
+	}
+	return fits(want, declaredValueType), nil
+}
+
+func fits(want Intended, declaredValueType *string) bool {
+	if declaredValueType == nil {
+		return false
+	}
+	return want.Unset || *declaredValueType == want.ValueType
+}
+
 func classify(want Intended, row Row) Code {
-	if row.DeclaredValueType == nil {
-		return CodeKeyUndeclared
+	if !fits(want, row.DeclaredValueType) {
+		if row.DeclaredValueType == nil {
+			return CodeKeyUndeclared
+		}
+		return CodeDeclaredTypeMismatch
 	}
 	if want.Unset {
 		if row.Present {
 			return CodeDrifted
 		}
 		return CodeInSync
-	}
-	if *row.DeclaredValueType != want.ValueType {
-		return CodeDeclaredTypeMismatch
 	}
 	if row.Present && row.ValueType == want.ValueType && row.ValueDigest == want.ValueDigest {
 		return CodeInSync
