@@ -102,6 +102,17 @@ var servedBulkChangeOperations = []string{
 	"reverseBulkChange", "resolveAmbiguousBulkChangeLines",
 }
 
+// intentSeamOperations are the intent observation seam's Query fields. Their types are declared
+// after the bulk-change section marker, and two of them answer bulk-change types, so the schema with
+// bulk changes taken out has none of them either.
+var intentSeamOperations = []string{
+	"configurationKeyStateDigest", "configurationKeyState", "groupTargetsIntersect",
+	"previewIntentBulkChange", "bulkChangeGranteeStanding", "intentBulkChangeReadiness",
+}
+
+// preServeDroppedOperations are the fields preServeSDL takes out.
+var preServeDroppedOperations = append(append([]string{}, servedBulkChangeOperations...), intentSeamOperations...)
+
 const bulkChangeSectionMarker = "\n# Bulk changes (Preview)\n"
 
 func servedSDL(t *testing.T) string {
@@ -129,7 +140,7 @@ func preServeSDL(t *testing.T) string {
 		if field == line || strings.HasPrefix(field, " ") {
 			continue
 		}
-		for _, op := range servedBulkChangeOperations {
+		for _, op := range preServeDroppedOperations {
 			if !strings.HasPrefix(field, op+"(") && !strings.HasPrefix(field, op+":") {
 				continue
 			}
@@ -161,7 +172,7 @@ func preServeSDL(t *testing.T) string {
 		}
 	}
 	out := strings.Join(kept, "\n") + "\n"
-	for _, op := range servedBulkChangeOperations {
+	for _, op := range preServeDroppedOperations {
 		if strings.Contains(out, " "+op+"(") || strings.Contains(out, " "+op+":") {
 			t.Fatalf("the pre-serve schema still declares %s", op)
 		}

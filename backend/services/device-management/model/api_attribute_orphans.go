@@ -78,26 +78,33 @@ func (api *Api) HasOrphanedDeviceAttributes(ctx context.Context) (bool, error) {
 				return err
 			}
 		}
-		var hits []uint
-		if err := tx.Unscoped().Model(&EntityAttribute{}).
-			Where("entity_type = ?", "device").
-			Where("NOT EXISTS (SELECT 1 FROM devices WHERE devices.id = entity_attributes.entity_id)").
-			Limit(1).Pluck("id", &hits).Error; err != nil {
-			return err
-		}
-		if len(hits) != 0 {
-			found = true
-			return nil
-		}
-		if err := tx.Model(&AttributeGeneration{}).
-			Where("NOT EXISTS (SELECT 1 FROM devices WHERE devices.id = entity_attribute_generations.device_id)").
-			Limit(1).Pluck("id", &hits).Error; err != nil {
-			return err
-		}
-		found = len(hits) != 0
-		return nil
+		var err error
+		found, err = hasOrphanedDeviceAttributesOn(tx)
+		return err
 	})
 	return found, err
+}
+
+// hasOrphanedDeviceAttributesOn is HasOrphanedDeviceAttributes's two probes on tx, which bounds
+// them. Both are typed statements, so the tenant callback scopes each to tx's tenant; the intent
+// seam's readiness answer runs them in its own bounded snapshot.
+func hasOrphanedDeviceAttributesOn(tx *gorm.DB) (bool, error) {
+	var hits []uint
+	if err := tx.Unscoped().Model(&EntityAttribute{}).
+		Where("entity_type = ?", "device").
+		Where("NOT EXISTS (SELECT 1 FROM devices WHERE devices.id = entity_attributes.entity_id)").
+		Limit(1).Pluck("id", &hits).Error; err != nil {
+		return false, err
+	}
+	if len(hits) != 0 {
+		return true, nil
+	}
+	if err := tx.Model(&AttributeGeneration{}).
+		Where("NOT EXISTS (SELECT 1 FROM devices WHERE devices.id = entity_attribute_generations.device_id)").
+		Limit(1).Pluck("id", &hits).Error; err != nil {
+		return false, err
+	}
+	return len(hits) != 0, nil
 }
 
 // attributeOrphanSweepLockKey is the fixed session advisory lock that admits ONE replica to a

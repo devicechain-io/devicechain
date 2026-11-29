@@ -412,9 +412,21 @@ func (api *Api) LatestLocationsByDeviceToken(ctx context.Context, deviceTokens [
 // name for a device (name-ordered) — the live "current readings" surface.
 func (api *Api) LatestMeasurementsByDeviceToken(ctx context.Context, deviceToken string) ([]*LatestMeasurement, error) {
 	found := make([]*LatestMeasurement, 0)
-	result := api.RDB.DB(ctx).Where("device_token = ?", deviceToken).Order("name asc").Find(&found)
-	if result.Error != nil {
-		return nil, result.Error
+	db := api.RDB.DB(ctx)
+	var options []*sql.TxOptions
+	if db.Dialector.Name() == "postgres" {
+		options = append(options, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true})
+	}
+	// SQLite's default transaction already keeps a snapshot; its driver may
+	// refuse an explicit isolation level (the same convention as iam.ReadSnapshot).
+	err := db.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Where("device_token = ?", deviceToken).Order("name asc").Find(&found).Error; err != nil {
+			return err
+		}
+		return hydrateLatestText(tx, found, deviceToken)
+	}, options...)
+	if err != nil {
+		return nil, err
 	}
 	return found, nil
 }

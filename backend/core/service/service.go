@@ -130,6 +130,17 @@ type RdbSpec struct {
 
 	// Config is the service's own half of that datastore's configuration.
 	Config mscfg.MicroserviceDatastoreConfiguration
+
+	// Mode is what the serving pods may do to the database; the zero value is rdb.ModeOwner.
+	// An area whose pods hold a role that may only read and write rows says rdb.ModeVerifyOnly
+	// here — in the build, where no configuration can switch it back — and is migrated by its
+	// migration job (RunMigrate) instead of by itself.
+	Mode rdb.Mode
+
+	// RuntimeGrants is the manifest of what the area's serving role may do, table by table.
+	// Required with rdb.ModeVerifyOnly: the serving pods verify against it and the migration
+	// job applies it.
+	RuntimeGrants []rdb.Grant
 }
 
 // NatsSpec is what a service supplies to get a broker manager.
@@ -326,8 +337,7 @@ func (s *Service) initialize(ctx context.Context, initializeRdb func(context.Con
 	}
 
 	if s.spec.Rdb != nil {
-		s.Rdb = rdb.NewRdbManager(s.Microservice, core.NewNoOpLifecycleCallbacks(),
-			s.spec.Rdb.Migrations, s.spec.Rdb.Instance, s.spec.Rdb.Config)
+		s.Rdb = newRdbManager(s.Microservice, s.spec.Rdb)
 		if err := initializeRdb(ctx, s.Rdb); err != nil {
 			return fmt.Errorf("initializing the relational database manager: %w", err)
 		}
@@ -496,4 +506,30 @@ func name(c core.LifecycleComponent) string {
 		return "the probe server"
 	}
 	return "an unknown manager"
+}
+
+// newRdbManager builds the relational manager a spec describes, mode and manifest included.
+// The serving path and RunMigrate share it, so the job migrates exactly the chain and applies
+// exactly the manifest the serving pods verify.
+func newRdbManager(ms *core.Microservice, spec *RdbSpec) *rdb.RdbManager {
+	m := rdb.NewRdbManager(ms, core.NewNoOpLifecycleCallbacks(), spec.Migrations, spec.Instance, spec.Config)
+	m.Mode = spec.Mode
+	m.RuntimeGrants = spec.RuntimeGrants
+	return m
+}
+
+// RunMigrate is the body of an area's `migrate` subcommand: the migration job of an area whose
+// serving pods are verify-only. It migrates the schema, the core tables and the chain as the
+// instance role, brings the area's runtime role to exactly spec.RuntimeGrants under the same
+// migration lock, closes its pool and returns. It builds no broker or GraphQL manager and opens
+// no listener — not even the probes — so it is decided before the microservice is run, the way
+// user-management decides its own subcommands.
+func RunMigrate(ctx context.Context, ms *core.Microservice, spec *RdbSpec) error {
+	if spec == nil {
+		return fmt.Errorf("%s migrate: the service declares no relational database", ms.FunctionalArea)
+	}
+	if err := newRdbManager(ms, spec).RunMigrate(ctx); err != nil {
+		return fmt.Errorf("%s migrate: %w", ms.FunctionalArea, err)
+	}
+	return nil
 }

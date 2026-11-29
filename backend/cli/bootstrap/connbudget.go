@@ -65,9 +65,53 @@ func instanceAreas(st *State) ([]functionalarea.FunctionalArea, error) {
 // goes through the same admission as everything else, so the store's budget refuses it
 // before anything is written.
 func instanceConnectionLimit(st *State) (int, error) {
-	areas, err := instanceAreas(st)
+	need, err := instanceConnectionNeed(st)
 	if err != nil {
 		return 0, err
+	}
+	return need.Instance, nil
+}
+
+// connectionNeed is what an instance's logins need on the shared relational store: the
+// instance's own login, and one login per area-bound relational area (areadbrole.go).
+//
+// 🔴 AN INSTANCE THAT RUNS NO AREA-BOUND RELATIONAL AREA HAS NO AREA LOGINS AND THE SAME
+// Instance NUMBER IT HAD BEFORE AREA LOGINS EXISTED: no Job connections, no new role, no new
+// Secret. An upgrade that adds nothing must not ask a store at its budget for more.
+type connectionNeed struct {
+	// Instance is the instance login's CONNECTION LIMIT.
+	Instance int
+	// Areas is each area-bound relational area's login limit, in the order the run lists
+	// its areas.
+	Areas []areaLimit
+}
+
+// areaLimit is one area login's CONNECTION LIMIT.
+type areaLimit struct {
+	Area  string
+	Limit int
+}
+
+// total is everything the instance holds on the store: what admission counts.
+func (n connectionNeed) total() int {
+	t := n.Instance
+	for _, a := range n.Areas {
+		t += a.Limit
+	}
+	return t
+}
+
+// migrateJobConnections is what an area's migration Job holds while it runs: one session
+// for the advisory lock and the migrations, and one for the pool's second connection. The
+// Job runs only when its area is enabled, so only an enabled area adds it.
+const migrateJobConnections = 2
+
+// instanceConnectionNeed sizes every login of the instance: see instanceConnectionLimit for
+// how one area's share is counted.
+func instanceConnectionNeed(st *State) (connectionNeed, error) {
+	areas, err := instanceAreas(st)
+	if err != nil {
+		return connectionNeed{}, err
 	}
 	// The size preset's replica counts are part of the sizing, under the overlay (size.go
 	// precedence): a perf size runs more device-management pods than the chart default.
@@ -80,11 +124,11 @@ func instanceConnectionLimit(st *State) (int, error) {
 	if len(effective) > 0 {
 		ch, err := loadEmbeddedChart()
 		if err != nil {
-			return 0, fmt.Errorf("loading the chart to size the values overlay's connections: %w", err)
+			return connectionNeed{}, fmt.Errorf("loading the chart to size the values overlay's connections: %w", err)
 		}
 		chartDefaults = ch.Values
 	}
-	n := 0
+	need := connectionNeed{}
 	for _, a := range areas {
 		if !relationalAreas[a] {
 			continue
@@ -94,9 +138,19 @@ func instanceConnectionLimit(st *State) (int, error) {
 			replicas = overlayAreaReplicas(chartDefaults, effective, string(a))
 			pool = overlayAreaPool(effective, string(a))
 		}
-		n += replicas * pool * rolloutSurge
+		n := replicas * pool * rolloutSurge
+		if !isAreaBound(string(a)) {
+			need.Instance += n
+			continue
+		}
+		// An area-bound area's pods sign in as a login of the area's own, so their
+		// connections are that login's limit and not the instance's. The migration Job
+		// that runs before them signs in as the instance's login, which is the one that
+		// owns the schema, so ITS connections are the instance's.
+		need.Instance += migrateJobConnections
+		need.Areas = append(need.Areas, areaLimit{Area: string(a), Limit: n})
 	}
-	return n, nil
+	return need, nil
 }
 
 // overlayAreaReplicas is the replica count the chart renders for area with the overlay over

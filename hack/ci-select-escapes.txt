@@ -70,6 +70,7 @@ backend/core/blob/filesystem.go
 backend/core/blob/filesystem_test.go
 backend/core/config/edge_timeout_lockstep_test.go
 backend/core/config/nats_shard_docs_test.go
+backend/core/control/pins_test.go
 backend/core/core/functionalareas.go
 backend/core/core/functionalareas_test.go
 backend/core/core/hardening_docs_test.go

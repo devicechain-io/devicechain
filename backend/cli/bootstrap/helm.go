@@ -302,12 +302,12 @@ func helmInstall(ctx context.Context, st *State) error {
 			inst.Wait = true
 			inst.Timeout = helmTimeout
 			_, err := inst.RunWithContext(ctx, ch, vals)
-			return brokerAdminFailure(ctx, st.KubeContext, st.Instance, err)
+			return releaseHookFailure(ctx, st, err)
 		} else if err != nil {
 			return err
 		}
 		_, err := newHelmUpgrade(actionConfig, releaseNamespace).RunWithContext(ctx, releaseName, ch, vals)
-		return brokerAdminFailure(ctx, st.KubeContext, st.Instance, err)
+		return releaseHookFailure(ctx, st, err)
 	}
 	// The SECOND phase of the credentials Secrets: only after the release has succeeded is a key or a
 	// Secret the old pods referenced removed (see ownedsecret_phased.go).

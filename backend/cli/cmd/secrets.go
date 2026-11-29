@@ -6,6 +6,7 @@ package cmd
 import (
 	"bytes"
 	"fmt"
+	"io"
 	"os"
 	"strings"
 
@@ -106,7 +107,7 @@ key, usually because the instance was re-bootstrapped or the file belongs to ano
 		}
 		var pass string
 		if escrowVerifyOpen {
-			pass, err = escrowVerificationPassphrase(escrowVerifyPassphraseFile)
+			pass, err = escrowVerificationPassphrase(escrowVerifyPassphraseFile, cmd.ErrOrStderr())
 			if err != nil {
 				return err
 			}
@@ -141,11 +142,14 @@ key, usually because the instance was re-bootstrapped or the file belongs to ano
 // escrowVerificationPassphrase never prompts: an unattended verification must fail
 // when it cannot authenticate the artifact. Read only through the captured secret
 // environment so Kubernetes exec plugins never inherit the passphrase.
-func escrowVerificationPassphrase(file string) (string, error) {
+func escrowVerificationPassphrase(file string, warnings io.Writer) (string, error) {
 	if file != "" {
-		raw, err := os.ReadFile(file)
+		raw, warning, err := bootstrap.ReadEscrowPassphraseFile(file)
 		if err != nil {
 			return "", fmt.Errorf("reading the escrow passphrase file: %w", err)
+		}
+		if warning != "" {
+			fmt.Fprintln(warnings, color.YellowString("warning: %s", warning))
 		}
 		pass := strings.TrimRight(string(raw), "\r\n")
 		if pass == "" {

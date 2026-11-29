@@ -349,6 +349,7 @@ IN_MODULE = {
     ("backend/cli", "internal/installtui/_buildcheck"): "resolves its own module root for the six-target cross-build",
     ("backend/cli", "operator"): "runtime-only repo lookup for --build, not exercised by tests",
     ("backend/core", "blob"): "\"../../../etc/passwd\" is a refused-input fixture",
+    ("backend/core", "control"): "reads ../intent inside backend/core",
     ("backend/core", "httptransport"): "walks its own module",
     ("backend/core", "resolvedevent"): "reads ../presence inside backend/core",
     ("backend/core", "ruletest"): "\"../x\" is a refused-input fixture",

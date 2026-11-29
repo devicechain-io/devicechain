@@ -49,6 +49,20 @@ type Upsert struct {
 	// Where is the caller's guard on the update arm (a monotonic clock, say); "" for none.
 	// It is rendered `(<Where>) AND t.tenant_id = $1`, so it cannot widen the tenant term.
 	Where Fragment
+	// Source admits an incoming row only when a tenant-matched row of Model has
+	// equal values for Columns. The caller must hold that source row's lock until
+	// this write commits. This supports digest-linked siblings without admitting
+	// a reading the main upsert refused. No caller SQL is accepted here.
+	// Source writes lock in conflict-key order (byte order for text); callers
+	// coordinating other tables must use that same order.
+	Source *SourceMatch
+}
+
+// SourceMatch compares named columns to an existing model. Tenant equality is
+// mandatory and added by the builder. Columns names the other matched columns.
+type SourceMatch struct {
+	Model   any
+	Columns []string
 }
 
 // NewColumnUpsert describes the column-array UPSERT of the model R: the statement
@@ -77,6 +91,11 @@ type Upsert struct {
 // declares the table is loaded, not on the first batch.
 func NewColumnUpsert[R any](tenant func(*R) *string, conflict []string, up Upsert, columns ...Column[R]) *ColumnTable[R] {
 	up.Set = slices.Clone(up.Set)
+	if up.Source != nil {
+		source := *up.Source
+		source.Columns = slices.Clone(source.Columns)
+		up.Source = &source
+	}
 	var refs []string
 	for _, a := range up.Set {
 		r, err := validateFragment("SET "+a.Column, string(a.Expr), true)

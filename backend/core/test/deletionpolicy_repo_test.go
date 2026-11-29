@@ -27,6 +27,8 @@ var repositoryDeletionPolicies = map[string]deletionPolicy{
 		deletionHistory, "Failing uplink input is frozen with CreatedAt and profile/version for decoder replay, not used as current device state. StoreDecoderSample keeps only 20 samples per profile; profile deletion cascades them."},
 	"backend/services/device-state/model/dropped_measurements.go:DroppedMeasurement": {
 		deletionPurge, "processor/deletion_processor.go -> ApplyDeviceDeleted deletes the device's drop rows with its live view; a higher-incarnation update resets them (projection_merge foldIncarnations); the orphan sweep removes rows of devices that no longer exist."},
+	"backend/services/device-state/model/latest_text_storage.go:LatestMeasurementText": {
+		deletionPurge, "The long-text sibling of LatestMeasurement is deleted with it: ApplyDeviceDeleted, a higher-incarnation reset in the merge and the orphan sweep all delete the device's sibling rows beside its readings. A parentless deletion keeps a sibling a retained reading still names by digest; the tenant purge erases the rest."},
 	"backend/services/device-state/model/model.go:DeviceState": {
 		deletionPurge, "ApplyDeviceDeleted (entity-deleted consumer) hard-deletes the row when its incarnation or creation time belongs to the deleted device; the merge drops lower-incarnation updates and resets on a higher one; the orphan sweep deletes rows of missing or different devices."},
 	"backend/services/device-state/model/model.go:LatestLocation": {

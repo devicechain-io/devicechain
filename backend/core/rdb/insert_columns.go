@@ -802,6 +802,55 @@ func (t *ColumnTable[R]) build(db *gorm.DB, stmt *gorm.Statement) (*columnPlan[R
 			" WHERE " + guard
 	}
 
+	var sourceWhere, sourceOrder string
+	if up != nil && up.Source != nil {
+		parent := &gorm.Statement{DB: db}
+		if err := parent.Parse(up.Source.Model); err != nil {
+			return nil, refuse("source model: %v", err)
+		}
+		pf := schemaTenantField(parent.Schema)
+		if pf == nil {
+			return nil, refuse("source model has no tenant column")
+		}
+		tenantMatch := "p." + q(pf.DBName) + " = u." + q(tenantField.DBName)
+		terms := []string{tenantMatch}
+		if len(up.Source.Columns) == 0 {
+			return nil, refuse("source match has no columns")
+		}
+		for _, name := range up.Source.Columns {
+			f := parent.Schema.LookUpField(name)
+			if _, ok := index[name]; !ok || f == nil || f.DBName != name {
+				return nil, refuse("source match column %q must exist in both models and the input", name)
+			}
+			match := "p." + q(name) + " = u." + q(name)
+			terms = append(terms, match)
+		}
+		sourceWhere = "EXISTS (SELECT 1 FROM " + q(parent.Schema.Table) + " AS p WHERE " + strings.Join(terms, " AND ") + ")"
+		// A source semijoin may reorder the incoming rows. Make the conflict-key
+		// lock order explicit, using byte order for text like Go's sorted keys.
+		// This also coordinates with cleanup of siblings whose main row is gone.
+		order := make([]string, 0, len(t.conflict))
+		for _, name := range t.conflict {
+			expr := "u." + q(name)
+			textKey := name == tenantField.DBName
+			if !textKey {
+				i, ok := index[name]
+				if !ok {
+					return nil, refuse("source conflict column %q is not in the input", name)
+				}
+				textKey = cols[i].pgType == "text"
+			}
+			if textKey {
+				if dialect == "postgres" {
+					expr += ` COLLATE "C"`
+				} else {
+					expr += " COLLATE BINARY"
+				}
+			}
+			order = append(order, expr+" ASC")
+		}
+		sourceOrder = " ORDER BY " + strings.Join(order, ", ")
+	}
 	p := &columnPlan[R]{cols: cols, mustSet: mustSet}
 	switch dialect {
 	case "postgres":
@@ -827,12 +876,20 @@ func (t *ColumnTable[R]) build(db *gorm.DB, stmt *gorm.Statement) (*columnPlan[R
 			}
 		}
 		p.unnest = insert + " SELECT $1::text, " + strings.Join(unnests, ", ") + tail
+		if sourceWhere != "" {
+			p.unnest = "WITH u (" + strings.Join(names, ",") + ") AS (SELECT $1::text, " + strings.Join(unnests, ", ") + ") " +
+				insert + " SELECT u.* FROM u WHERE " + sourceWhere + sourceOrder + tail
+		}
 		if up == nil {
 			p.unnestPlain = insert + " SELECT $1::text, " + strings.Join(unnests, ", ")
 		}
 	case "sqlite":
 		p.head = insert + " VALUES "
 		p.tail = tail
+		if sourceWhere != "" {
+			p.head = "WITH u (" + strings.Join(names, ",") + ") AS (VALUES "
+			p.tail = ") " + insert + " SELECT u.* FROM u WHERE " + sourceWhere + sourceOrder + tail
+		}
 		p.group = "(" + strings.TrimSuffix(strings.Repeat("?,", len(names)), ",") + ")"
 	default:
 		return nil, refuse("dialect %q is not rendered; only postgres and sqlite are", dialect)
