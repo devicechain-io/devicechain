@@ -144,6 +144,16 @@ func TestStructLiteralMicroserviceMethods(t *testing.T) {
 				assert.Contains(t, err.Error(), "/nonexistent/dc-area-config/literal-area")
 			}
 		}},
+		// The migration Job's load: safe, and refused here before anything is read, since a
+		// struct literal names no valid instance and no area with a migration Job. The error
+		// is asserted rather than discarded, so a version that loaded on regardless fails.
+		{name: "PrepareMigrate", call: func(t *testing.T, ms *Microservice) {
+			assert.Error(t, ms.PrepareMigrate(), "a struct literal is no area's migration Job")
+		}},
+		{name: "PrepareMigrateFrom", call: func(t *testing.T, ms *Microservice) {
+			assert.Error(t, ms.PrepareMigrateFrom("/nonexistent/dc-instance-config", "/nonexistent/dc-area-config"),
+				"a struct literal is no area's migration Job")
+		}},
 		{name: "ExecuteInitialize", call: func(t *testing.T, ms *Microservice) { _ = ms.ExecuteInitialize(ctx) }},
 		{name: "ExecuteStart", call: func(t *testing.T, ms *Microservice) { assert.NoError(t, ms.ExecuteStart(ctx)) }},
 		{name: "ExecuteStop", call: func(t *testing.T, ms *Microservice) { assert.NoError(t, ms.ExecuteStop(ctx)) }},

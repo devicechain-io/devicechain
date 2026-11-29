@@ -51,7 +51,7 @@ const (
 //	  MetricsRegisterer, MetricsHandler, UseMetricsRegistry, NewCounter, NewCounterVec, NewGauge,
 //	  NewGaugeVec, NewScrapedGaugeVec, NewHistogramVec, NewProcessorMetrics, NewPeriodicTaskMetrics, LoadInstanceConfiguration,
 //	  LoadInstanceConfigurationFrom, LoadMicroserviceConfiguration,
-//	  LoadMicroserviceConfigurationFrom, ExecuteInitialize,
+//	  LoadMicroserviceConfigurationFrom, PrepareMigrate, PrepareMigrateFrom, ExecuteInitialize,
 //	  ExecuteStart, ExecuteStop, ExecuteTerminate, InitializeAndStart, Run, ShutDownNow,
 //	  FailNow.
 //
@@ -69,7 +69,9 @@ const (
 //	  mount point, which is the only part of that pair a test can supply. Its no-argument
 //	  sibling is equally safe and, off a pod, simply reports that /etc/dci-config/instance
 //	  is not there. LoadMicroserviceConfigurationFrom is the same seam for the per-area
-//	  document. One thing a successful instance load does that is NOT confined to the
+//	  document. PrepareMigrate and PrepareMigrateFrom, the migration Job's load, refuse a struct
+//	  literal with no valid instance id or no area holding a database login before reading
+//	  anything, and are otherwise the same load with the same seam. One thing a successful instance load does that is NOT confined to the
 //	  struct: it sets the process-wide zerolog level from the document, exactly as it
 //	  does on a constructed Microservice, so a test that loads one is changing the level
 //	  for everything logged after it.
