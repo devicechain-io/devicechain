@@ -1,0 +1,64 @@
+{
+  "rejectedObservationDigests": [
+    {"code": "TARGET_TOO_LARGE", "digest": "sha256:ae979101acaef5150dc600da62fdd019de17a25d77f94a03c65603b4046713a3"},
+    {"code": "NOT_FOUND", "digest": "sha256:2d9380627e38d5b1fc72b191f5d25f41da3185b2f54843a4892e7e6fbb8ef44e"},
+    {"code": "GROUP_NOT_VERSIONED", "digest": "sha256:f5305598cf9cb62dc7dd6e30cd8bf2beac0956884b05f23e5dfc969a46157924"},
+    {"code": "PROFILE_VERSION_MISSING", "digest": "sha256:edb81ee4ee59b69845f89cb9822bc0801db70a82cadb7c4d107eea58a024e6dc"},
+    {"code": "A", "digest": "sha256:09458c1fb6891cb1f9165f43c8bf5b17ca96877f626f8c15f784dd5a2008dac7"},
+    {"code": "ABCDEFGHIJKLMNOPQRSTUVWXYZ_0123456789_ABCDEFGHIJ", "digest": "sha256:db8014958f33d0623c67e04073822b7db77da34eb807576de99532a5803e0e32"}
+  ],
+  "invalidRejectionCodes": [
+    "",
+    "target_too_large",
+    "TARGET TOO LARGE",
+    "TARGET_REJECTED:NOT_FOUND",
+    "ABCDEFGHIJKLMNOPQRSTUVWXYZ_0123456789_ABCDEFGHIJK",
+    "NOT_FOUND\n"
+  ],
+  "backoff": [
+    {"step": 0, "seconds": 30},
+    {"step": 1, "seconds": 60},
+    {"step": 2, "seconds": 120},
+    {"step": 3, "seconds": 240},
+    {"step": 4, "seconds": 480},
+    {"step": 5, "seconds": 600},
+    {"step": 6, "seconds": 600},
+    {"step": 31, "seconds": 600},
+    {"step": 2147483647, "seconds": 600}
+  ],
+  "memberSets": [
+    {"name": "empty", "ids": [], "hex": "0100"},
+    {"name": "one", "ids": [1], "hex": "010101"},
+    {"name": "contiguous", "ids": [1, 2, 3], "hex": "0103010101"},
+    {"name": "two-byte delta", "ids": [100, 300], "hex": "010264c801"},
+    {"name": "varint boundaries", "ids": [5, 133, 16517], "hex": "0103058001808001"},
+    {"name": "largest device id", "ids": [9223372036854775807], "hex": "0101ffffffffffffffff7f"}
+  ],
+  "malformedMemberSets": [
+    {"name": "no bytes", "hex": ""},
+    {"name": "unknown version", "hex": "0200"},
+    {"name": "no count", "hex": "01"},
+    {"name": "count without members", "hex": "0101"},
+    {"name": "count larger than the members", "hex": "010201"},
+    {"name": "count over the cap", "hex": "01a18d06"},
+    {"name": "trailing byte", "hex": "01010100"},
+    {"name": "trailing byte after empty", "hex": "010000"},
+    {"name": "zero first id", "hex": "010100"},
+    {"name": "repeated id", "hex": "01020100"},
+    {"name": "overlong count", "hex": "01810001"},
+    {"name": "overlong id", "hex": "01018000"},
+    {"name": "truncated varint", "hex": "010180"},
+    {"name": "id past int64", "hex": "0101ffffffffffffffff8001"},
+    {"name": "varint past uint64", "hex": "0101ffffffffffffffffff02"},
+    {"name": "sum past int64", "hex": "0102ffffffffffffffff7f01"}
+  ],
+  "joinedLeft": [
+    {"prev": [], "cur": [], "joined": 0, "left": 0},
+    {"prev": [], "cur": [1, 2], "joined": 2, "left": 0},
+    {"prev": [1, 2], "cur": [], "joined": 0, "left": 2},
+    {"prev": [1, 2, 3], "cur": [1, 2, 3], "joined": 0, "left": 0},
+    {"prev": [1, 2, 3], "cur": [2, 3, 4], "joined": 1, "left": 1},
+    {"prev": [1, 3, 5], "cur": [2, 4], "joined": 2, "left": 3},
+    {"prev": [10, 20], "cur": [1, 2, 3, 10, 20, 30], "joined": 4, "left": 0}
+  ]
+}

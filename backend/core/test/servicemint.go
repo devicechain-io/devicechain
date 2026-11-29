@@ -8,6 +8,7 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"go/types"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -73,6 +74,10 @@ func serviceMintSitesUnder(root string, forwarders map[string]mintForwarder) ([]
 	if len(authorities) == 0 {
 		return nil, fmt.Errorf("no Authority constants found")
 	}
+	areaBound, err := areaBoundCallersUnder(fset, root)
+	if err != nil {
+		return nil, err
+	}
 	var sites []serviceMintSite
 	areas := map[string]string{}
 	deadletterAliases, deadletterCalls := 0, 0
@@ -100,6 +105,38 @@ func serviceMintSitesUnder(root string, forwarders map[string]mintForwarder) ([]
 		}
 		rel = filepath.ToSlash(rel)
 		deadletter := strings.HasPrefix(rel, "backend/core/deadletter/")
+		// An area-bound service names itself with the exact literal of its directory, never with
+		// .FunctionalArea: its token subject is fixed at compile time, so no configuration can
+		// spell it another way. Every other service keeps the .FunctionalArea rule.
+		boundArea := ""
+		if parts := strings.Split(rel, "/"); len(parts) > 3 && parts[1] == "services" && areaBound[parts[2]] {
+			boundArea = parts[2]
+		}
+		boundSubject := func(expr ast.Expr) (string, bool) {
+			if value, ok := mintLiteral(expr); ok && value == boundArea {
+				return value, true
+			}
+			got := "nothing"
+			if expr != nil {
+				got = types.ExprString(expr)
+			}
+			return fmt.Sprintf("area-bound subject must be the literal %q (got %s)", boundArea, got), false
+		}
+		peersSubject := func(call *ast.CallExpr) (string, bool) {
+			if boundArea != "" {
+				var arg ast.Expr
+				if len(call.Args) == 2 {
+					arg = call.Args[1]
+				}
+				return boundSubject(arg)
+			}
+			if len(call.Args) == 2 {
+				if area, ok := call.Args[1].(*ast.SelectorExpr); ok && area.Sel.Name == "FunctionalArea" {
+					return "", true
+				}
+			}
+			return "NewPeers subject must end in .FunctionalArea", false
+		}
 		imports := map[string]string{}
 		for _, imp := range f.Imports {
 			p, _ := strconv.Unquote(imp.Path.Value)
@@ -164,8 +201,7 @@ func serviceMintSitesUnder(root string, forwarders map[string]mintForwarder) ([]
 				}
 				valid := peerExpr(assign.Rhs[0])
 				if call, ok := assign.Rhs[0].(*ast.CallExpr); ok && qualified(call.Fun) == "svcclient.NewPeers" && len(call.Args) == 2 {
-					area, ok := call.Args[1].(*ast.SelectorExpr)
-					valid = ok && area.Sel.Name == "FunctionalArea"
+					_, valid = peersSubject(call)
 				}
 				if id, ok := assign.Lhs[0].(*ast.Ident); ok && valid {
 					peerVars[id.Name] = true
@@ -268,14 +304,8 @@ func serviceMintSitesUnder(root string, forwarders map[string]mintForwarder) ([]
 				}
 				q := qualified(call.Fun)
 				if q == "svcclient.NewPeers" {
-					valid := false
-					if len(call.Args) == 2 {
-						if area, ok := call.Args[1].(*ast.SelectorExpr); ok {
-							valid = area.Sel.Name == "FunctionalArea"
-						}
-					}
-					if !valid {
-						sites = append(sites, serviceMintSite{File: rel, Func: fn, Unresolved: "NewPeers subject must end in .FunctionalArea"})
+					if problem, valid := peersSubject(call); !valid {
+						sites = append(sites, serviceMintSite{File: rel, Func: fn, Unresolved: problem})
 					}
 				}
 				forward, forwarded := forwarders[q]
@@ -300,6 +330,16 @@ func serviceMintSitesUnder(root string, forwarders map[string]mintForwarder) ([]
 						site.Caller = parts[2]
 					} else {
 						site.Unresolved = "non-literal subject"
+					}
+				} else if boundArea != "" {
+					var arg ast.Expr
+					if subject < len(call.Args) {
+						arg = call.Args[subject]
+					}
+					if caller, ok := boundSubject(arg); ok {
+						site.Caller = caller
+					} else {
+						site.Unresolved = caller
 					}
 				} else if subject >= len(call.Args) {
 					site.Unresolved = "missing subject"
@@ -377,6 +417,56 @@ func serviceMintSitesUnder(root string, forwarders map[string]mintForwarder) ([]
 		}
 	}
 	return sites, nil
+}
+
+// areaBoundCallersUnder reads auth's closed area-bound list from source, as the Authority vocabulary
+// is read, because core/test cannot import auth (auth's own tests import core/test). The repository
+// test holds the parse to auth.AreaBoundCallerNames. A missing, renamed or unreadable list is an
+// error rather than an empty set, which would turn the literal rule off without a word.
+func areaBoundCallersUnder(fset *token.FileSet, root string) (map[string]bool, error) {
+	f, err := parser.ParseFile(fset, filepath.Join(root, "backend/core/auth/area_service_token.go"), nil, parser.SkipObjectResolution)
+	if err != nil {
+		return nil, err
+	}
+	for _, decl := range f.Decls {
+		gen, ok := decl.(*ast.GenDecl)
+		if !ok || gen.Tok != token.VAR {
+			continue
+		}
+		for _, spec := range gen.Specs {
+			v := spec.(*ast.ValueSpec)
+			if len(v.Names) != 1 || v.Names[0].Name != "areaBoundCallers" {
+				continue
+			}
+			if len(v.Values) != 1 {
+				return nil, fmt.Errorf("areaBoundCallers is not initialized by a single map literal")
+			}
+			lit, ok := v.Values[0].(*ast.CompositeLit)
+			if !ok {
+				return nil, fmt.Errorf("areaBoundCallers is not initialized by a map literal")
+			}
+			if _, ok := lit.Type.(*ast.MapType); !ok {
+				return nil, fmt.Errorf("areaBoundCallers is not initialized by a map literal")
+			}
+			names := map[string]bool{}
+			for _, elt := range lit.Elts {
+				kv, ok := elt.(*ast.KeyValueExpr)
+				if !ok {
+					return nil, fmt.Errorf("areaBoundCallers has an entry that is not key: value")
+				}
+				name, ok := mintLiteral(kv.Key)
+				if !ok {
+					return nil, fmt.Errorf("areaBoundCallers has a key that is not a string literal: %s", types.ExprString(kv.Key))
+				}
+				names[name] = true
+			}
+			if len(names) == 0 {
+				return nil, fmt.Errorf("areaBoundCallers is empty")
+			}
+			return names, nil
+		}
+	}
+	return nil, fmt.Errorf("no areaBoundCallers list found")
 }
 
 func mintLiteral(expr ast.Expr) (string, bool) {
