@@ -173,7 +173,7 @@ func peakAreaLimits(have []areaLoginHave, want []areaLimit) []areaLimit {
 // ensureAreaLogin makes the area's login exist with exactly the attributes above, the
 // password's verifier and limit, and CONNECT on the instance's database, then reads every one
 // of those back. The instance's database must exist. Safe to run again: a re-run changes only
-// the verifier and the limit.
+// the verifier and the limit, and restores LOGIN if something outside dcctl removed it.
 func ensureAreaLogin(ctx context.Context, q instanceDBQuerier, instance string, l areaLogin) error {
 	if err := validateAreaRoleName(instance, l.Area); err != nil {
 		return err
@@ -205,7 +205,11 @@ func ensureAreaLogin(ctx context.Context, q instanceDBQuerier, instance string, 
 		if err := login.refuseIfNotDcctlsAreaLogin(role); err != nil {
 			return err
 		}
-		if _, err := q.Exec(ctx, fmt.Sprintf("ALTER ROLE %s NOINHERIT CONNECTION LIMIT %d PASSWORD '%s'",
+		// 🔴 LOGIN, SAID AGAIN. A login switched to NOLOGIN outside dcctl keeps its admin
+		// membership and its attributes, so nothing above refuses it — and a password set on a
+		// role that cannot log in is a login the area's pods are handed and cannot use. The
+		// convergence restores it rather than reporting success over it.
+		if _, err := q.Exec(ctx, fmt.Sprintf("ALTER ROLE %s LOGIN NOINHERIT CONNECTION LIMIT %d PASSWORD '%s'",
 			ident, l.Limit, verifier)); err != nil {
 			return fmt.Errorf("setting the password of the database login of area %s of instance %q: %w",
 				l.Area, instance, err)
