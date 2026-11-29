@@ -389,16 +389,29 @@ func sameHostRedirect(req *http.Request, via []*http.Request) error {
 	if origin := via[0].URL.Hostname(); !strings.EqualFold(req.URL.Hostname(), origin) {
 		return fmt.Errorf("userclient: refusing to follow a redirect from %s to %s", origin, req.URL.Host)
 	}
-	if !strings.EqualFold(req.URL.Scheme, "https") {
-		for _, prev := range via {
-			if strings.EqualFold(prev.URL.Scheme, "https") {
-				return fmt.Errorf("userclient: refusing to follow a redirect from %s to %s: it leaves TLS",
-					prev.URL.Redacted(), req.URL.Redacted())
-			}
-		}
+	if err := refuseTLSDowngrade(req, via); err != nil {
+		return err
 	}
 	if len(via) >= maxRedirects {
 		return fmt.Errorf("userclient: stopped after %d redirects", maxRedirects)
+	}
+	return nil
+}
+
+// refuseTLSDowngrade refuses a redirect to a non-TLS URL once any earlier request in the
+// chain used TLS, so a chain that reached TLS at any point never leaves it. An upgrade,
+// http to https, passes. It is the TLS half of both redirect policies in this package:
+// sameHostRedirect, which guards the sign-in and refresh bodies, and the policy
+// TenantSession.HTTPClient installs, which guards the bearer its transport attaches.
+func refuseTLSDowngrade(req *http.Request, via []*http.Request) error {
+	if strings.EqualFold(req.URL.Scheme, "https") {
+		return nil
+	}
+	for _, prev := range via {
+		if strings.EqualFold(prev.URL.Scheme, "https") {
+			return fmt.Errorf("userclient: refusing to follow a redirect from %s to %s: it leaves TLS",
+				prev.URL.Redacted(), req.URL.Redacted())
+		}
 	}
 	return nil
 }
