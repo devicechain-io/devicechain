@@ -46,6 +46,11 @@ func TestFromClaims(t *testing.T) {
 	accountNoClient := access(auth.ServiceAccountSubject("acct-1"))
 	accountSubjectOnly := access("ada@example.com")
 	accountSubjectOnly.Subject = auth.ServiceAccountSubject("acct-1")
+	// The mirror image: a service-account username over an ordinary subject, with no OAuth
+	// marker. Only the username half of the service-account arm can catch it; without that half
+	// it would fall through to MANUAL.
+	accountUsernameOnly := access(auth.ServiceAccountSubject("acct-1"))
+	accountUsernameOnly.Subject = "ada@example.com"
 	// A service-account subject on a service token is still never SCHEDULE.
 	accountService := service(auth.ServiceAccountSubject("acct-1"))
 
@@ -78,7 +83,8 @@ func TestFromClaims(t *testing.T) {
 		{"agent with a cause", byClientID, true, ClassOptimization},
 		{"agent service token with a cause", agentService, true, ClassOptimization},
 		{"service account", account, false, ClassOptimization},
-		{"service account, username prefix only", accountNoClient, false, ClassOptimization},
+		{"service account, no client_id", accountNoClient, false, ClassOptimization},
+		{"service account, username prefix only", accountUsernameOnly, false, ClassOptimization},
 		{"service account, subject prefix only", accountSubjectOnly, false, ClassOptimization},
 		{"service account on a service token with a cause", accountService, true, ClassOptimization},
 		{"service with a cause", service("event-processing"), true, ClassSchedule},
