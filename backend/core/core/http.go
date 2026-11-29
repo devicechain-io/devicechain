@@ -62,8 +62,11 @@ func (ms *Microservice) NewOpsServer() *HttpServer {
 // /healthz, /readyz, /startupz and /metrics.
 //
 // It is the one definition of a contract the chart depends on: the deployment's
-// liveness probe targets /healthz, its readiness probe /readyz and its startup probe
-// /startupz by name, and the ServiceMonitor scrapes /metrics. A copy that drifts is not a compile error, which is why
+// liveness probe targets /healthz and its readiness probe /readyz by name; its startup
+// probe targets /startupz for an area-bound area (the areas that take readiness holds)
+// and /readyz for every other, because an older image serves no /startupz and must
+// still start on the new pod spec during a rolling upgrade. The ServiceMonitor scrapes
+// /metrics. A copy that drifts is not a compile error, which is why
 // no service registers these itself — the GraphQL manager calls this, and core/service
 // calls it for a service with no GraphQL plane.
 //

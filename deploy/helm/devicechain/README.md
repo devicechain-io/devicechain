@@ -517,8 +517,8 @@ re-opens every private address for every tenant.
   `dci-` here is the object-name prefix these objects have always carried, not the
   namespace prefix; this Secret lives *in* `dci-<id>`, it is not named after it.)
 - `dct-<id>-config` — per-area config mounted at `/etc/dct-config/<area>`.
-- Per enabled area: a `Deployment` (with `/readyz` readiness, `/startupz` startup and
-  `/healthz` liveness probes) and a `Service` on the GraphQL port (plus
+- Per enabled area: a `Deployment` (with `/readyz` readiness + `/healthz`
+  liveness probes) and a `Service` on the GraphQL port (plus
   any `extraPorts` for the area, e.g. event-sources' HTTP ingest on 8081).
 - Optional (`blobStorage.persistence.enabled=true`, filesystem backend): a
   `PersistentVolumeClaim` (`dci-<id>-blob`) mounted into `blobStorage.mountAreas`
@@ -701,7 +701,7 @@ generated from the schema; do not edit it by hand.
 | `podDisruptionBudget.enabled` | boolean | `true` | Render the PodDisruptionBudgets. |
 | `podDisruptionBudget.minAvailable` | integer or string | `""` | Minimum pods that must stay available, as a count or percentage. Leave empty when using maxUnavailable. |
 | `podDisruptionBudget.maxUnavailable` | integer or string | `1` | Maximum pods that may be unavailable, as a count or percentage. Leave empty when using minAvailable. |
-| `startupProbe` | object | - | Startup probe on /startupz, which answers as /readyz does but ignores the readiness holds a service may take, so a hold never restarts a pod. It gives a slow cold start (identity keys, database) up to periodSeconds times failureThreshold to come up before the liveness probe can act. |
+| `startupProbe` | object | - | Startup probe on /readyz, or on /startupz for an area that takes readiness holds (it answers as /readyz does but ignores them, so a hold never restarts a pod). It gives a slow cold start (identity keys, database) up to periodSeconds times failureThreshold to come up before the liveness probe can act. |
 | `startupProbe.periodSeconds` | integer | `5` | Seconds between startup probe attempts. |
 | `startupProbe.failureThreshold` | integer | `30` | Consecutive startup probe failures before the container is restarted. |
 | `livenessProbe` | object | - | Liveness probe on /healthz. Readiness gates Service endpoints on /readyz separately. |

@@ -409,13 +409,16 @@ spec:
           E7: a startupProbe with a generous failureThreshold gives a slow JWKS/DB
           cold start time to come up before liveness can act; liveness keeps a
           raised failureThreshold so a transient blip doesn't kill a healthy pod.
-          The startup probe targets /startupz, which is /readyz without the
-          service's revocable readiness holds: a failed startup probe restarts the
-          container, and a hold must only take the pod out of its endpoints.
+          An area-bound area's startup probe targets /startupz, which is /readyz
+          without the revocable readiness holds such an area takes: a failed startup
+          probe restarts the container, and a hold must only take the pod out of its
+          endpoints. Every other area stays on /readyz, because an older image of it
+          has no /startupz and must still start on this pod spec during a rolling
+          upgrade; it moves once every supported older release serves /startupz.
           */}}
           startupProbe:
             httpGet:
-              path: /startupz
+              path: {{ if has $area $areaBound }}/startupz{{ else }}/readyz{{ end }}
               port: ops
             periodSeconds: {{ $root.Values.startupProbe.periodSeconds }}
             failureThreshold: {{ $root.Values.startupProbe.failureThreshold }}

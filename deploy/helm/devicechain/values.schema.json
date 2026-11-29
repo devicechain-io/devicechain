@@ -639,7 +639,7 @@
           "description": "Consecutive startup probe failures before the container is restarted."
         }
       },
-      "description": "Startup probe on /startupz, which answers as /readyz does but ignores the readiness holds a service may take, so a hold never restarts a pod. It gives a slow cold start (identity keys, database) up to periodSeconds times failureThreshold to come up before the liveness probe can act."
+      "description": "Startup probe on /readyz, or on /startupz for an area that takes readiness holds (it answers as /readyz does but ignores them, so a hold never restarts a pod). It gives a slow cold start (identity keys, database) up to periodSeconds times failureThreshold to come up before the liveness probe can act."
     },
     "livenessProbe": {
       "type": "object",

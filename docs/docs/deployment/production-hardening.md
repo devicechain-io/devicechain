@@ -15,11 +15,11 @@ Each area's pods and Service have two HTTP ports:
 | Port | Name | What it serves | Routed from outside |
 | --- | --- | --- | --- |
 | **8080** | `graphql` | `/graphql`, the area's own HTTP routes, and `/graphiql` when developer tools are enabled | Yes: the chart forwards `/api/<area>/<path>` to `/<path>` |
-| **8083** | `ops` | `/metrics`, `/healthz` and `/readyz` | No: no chart route targets it |
+| **8083** | `ops` | `/metrics`, `/healthz`, `/readyz` and `/startupz` | No: no chart route targets it |
 
 The operational endpoints answer without authentication, which is why they live on a port no
 public route reaches. Through the public prefix route, `/api/<area>/metrics`,
-`/api/<area>/healthz` and `/api/<area>/readyz` return **404**: the API port does not serve those
+`/api/<area>/healthz`, `/api/<area>/readyz` and `/api/<area>/startupz` return **404**: the API port does not serve those
 paths at all. Kubernetes probes and the chart's Prometheus ServiceMonitors use the `ops` port
 directly inside the cluster. See [Observability](./observability.md).
 
@@ -67,10 +67,11 @@ After an install, an upgrade or an edge change, check from outside without crede
 curl -i https://INSTANCE_HOST/api/device-management/metrics
 curl -i https://INSTANCE_HOST/api/device-management/healthz
 curl -i https://INSTANCE_HOST/api/device-management/readyz
+curl -i https://INSTANCE_HOST/api/device-management/startupz
 curl -i https://INSTANCE_HOST/api/device-management/graphiql
 ```
 
-`/metrics`, `/healthz` and `/readyz` must return **404**, or **403** if your own edge also
+`/metrics`, `/healthz`, `/readyz` and `/startupz` must return **404**, or **403** if your own edge also
 blocks them. `/graphiql` must return 404 with developer tools disabled, or 403 with the rule
 above. Repeat for every enabled public area. Confirm sign-in and an authorized GraphQL request
 still work, probes stay healthy, and Prometheus still scrapes the services. Treat any metrics or
