@@ -345,10 +345,9 @@ func TestAnInstancesConnectionLimitCountsItsRelationalAreas(t *testing.T) {
 		// user, device, state, dashboards, commands, notifications, processing, updates.
 		{"no profile is the default", &State{}, 8 * per},
 		{"default", &State{Profile: "default"}, 8 * per},
-		// ...plus ai-inference and outbound-connectors; mcp and the ingests hold none.
-		// automation's pods sign in as its own login, so only its migration Job's
-		// connections are the instance's.
-		{"full", &State{Profile: "full"}, 10*per + migrateJobConnections},
+		// ...plus ai-inference, outbound-connectors and automation (area-bound, but its
+		// pods still sign in as the instance: areaLoginWired); mcp and the ingests hold none.
+		{"full", &State{Profile: "full"}, 11 * per},
 		{"explicit areas win over the profile", &State{Profile: "full",
 			EnabledAreas: []string{"user-management", "event-sources", "event-management", "mcp"}}, 1 * per},
 	} {

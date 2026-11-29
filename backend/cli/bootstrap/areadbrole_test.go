@@ -5,6 +5,7 @@ package bootstrap
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/url"
 	"regexp"
@@ -19,17 +20,19 @@ import (
 	"k8s.io/client-go/kubernetes/fake"
 )
 
-// The one area-bound relational area in the catalog, automation, runs only on the full profile. The
-// tests that need one on EVERY profile, or need an area-bound area that opens no pool, stand an area
-// in for it through the one seam that decides membership (isAreaBound): device-management, a
-// relational area every profile runs, or mcp. Nothing outside a test assigns the seam.
+// The catalog has no area with a database login of its own yet: automation is area-bound but its
+// credential and migration Job are not wired (areaLoginWired). The tests that need one stand an area
+// in for it through the seams that decide membership (isAreaBound, hasAreaLogin): device-management,
+// a relational area every profile runs, or mcp, an area-bound area that opens no pool. Nothing
+// outside a test assigns the seams.
 const standInArea = "device-management"
 
 func standInAreaBound(t *testing.T, area string) {
 	t.Helper()
-	prev := isAreaBound
-	t.Cleanup(func() { isAreaBound = prev })
+	prev, prevLogin := isAreaBound, hasAreaLogin
+	t.Cleanup(func() { isAreaBound, hasAreaLogin = prev, prevLogin })
 	isAreaBound = func(a string) bool { return a == area }
+	hasAreaLogin = func(a string) bool { return a == area }
 }
 
 var everyProfile = []functionalarea.Profile{
@@ -63,9 +66,6 @@ func legacyInstanceLimit(t *testing.T, profile functionalarea.Profile) int {
 func TestAnInstanceWithNoAreaBoundRelationalAreaKeepsItsNumbers(t *testing.T) {
 	ctx := context.Background()
 	for _, p := range everyProfile {
-		if runsAreaBoundRelationalArea(t, p) {
-			continue // the full profile runs automation: TestTheFullProfilesAutomationLoginIsItsOwn
-		}
 		t.Run(string(p), func(t *testing.T) {
 			st := mintState(t)
 			st.Profile = string(p)
@@ -105,30 +105,16 @@ func TestAnInstanceWithNoAreaBoundRelationalAreaKeepsItsNumbers(t *testing.T) {
 	}
 }
 
-// runsAreaBoundRelationalArea reports whether profile p runs a relational area the real catalog
-// makes area-bound.
-func runsAreaBoundRelationalArea(t *testing.T, p functionalarea.Profile) bool {
-	t.Helper()
-	areas, err := functionalarea.ResolveEnabled(string(p), nil)
-	if err != nil {
-		t.Fatal(err)
+// 🔴 AUTOMATION IS AREA-BOUND BUT HAS NO AREA LOGIN YET: its pods load the instance's credential
+// and run their own migrations, so the full profile sizes its pool on the instance's login, with no
+// migration Job and no automation login. The premise is checked first: the area IS area-bound, so
+// this is the split being withheld, not an area the split never applied to.
+func TestAutomationIsSizedOnTheInstanceLoginUntilItsCredentialIsWired(t *testing.T) {
+	if !isAreaBound("automation") {
+		t.Fatal("premise: automation is not area-bound")
 	}
-	for _, a := range areas {
-		if relationalAreas[a] && isAreaBound(string(a)) {
-			return true
-		}
-	}
-	return false
-}
-
-// 🔴 THE FULL PROFILE RUNS AUTOMATION, THE CATALOG'S AREA-BOUND RELATIONAL AREA, WITH NO STAND-IN:
-// its pods' pool is its own login's, and only its migration Job's connections stay on the
-// instance's. It is the one profile the test above skips, and the only one.
-func TestTheFullProfilesAutomationLoginIsItsOwn(t *testing.T) {
-	for _, p := range everyProfile {
-		if got, want := runsAreaBoundRelationalArea(t, p), p == functionalarea.ProfileFull; got != want {
-			t.Errorf("profile %s runs an area-bound relational area: %v, want %v", p, got, want)
-		}
+	if hasAreaLogin("automation") {
+		t.Fatal("automation is sized as an area login, but its pods still sign in as the instance")
 	}
 	st := mintState(t)
 	st.Profile = string(functionalarea.ProfileFull)
@@ -136,13 +122,48 @@ func TestTheFullProfilesAutomationLoginIsItsOwn(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	area := servicePoolSize * rolloutSurge
-	if !slices.Equal(need.Areas, []areaLimit{{Area: "automation", Limit: area}}) {
-		t.Errorf("the full profile's area logins need %v, want automation at %d", need.Areas, area)
+	if len(need.Areas) != 0 {
+		t.Errorf("the full profile requires area logins %v; automation's is not wired yet", need.Areas)
 	}
-	legacy := legacyInstanceLimit(t, functionalarea.ProfileFull)
-	if need.Instance != legacy-area+migrateJobConnections {
-		t.Errorf("the instance's login needs %d, want %d", need.Instance, legacy-area+migrateJobConnections)
+	if want := legacyInstanceLimit(t, functionalarea.ProfileFull); need.Instance != want || need.total() != want {
+		t.Errorf("the full profile needs %+v (total %d), want %d on the instance's login", need, need.total(), want)
+	}
+	if jobs := releaseHookJobs(st); len(jobs) != 1 {
+		t.Errorf("the full profile reports hook Jobs %v; automation's migrations run in its pods", jobs)
+	}
+}
+
+// 🔴 AN AREA IS SIZED AS AN AREA LOGIN EXACTLY WHEN THE CHART WIRES ONE: its pods mount the area's
+// database Secret and its migration Job is rendered. Sized as a login while its pods still read the
+// instance's credential, an exactly-fitting instance is refused for a Job that never runs and the
+// pods draw on an allowance that no longer counts them; wired but not sized, the login is never
+// provisioned. Checked against the full profile's render, for every area-bound relational area.
+func TestAnAreaLoginIsSizedOnlyWhenTheChartWiresIt(t *testing.T) {
+	st := mintState(t)
+	st.Profile = string(functionalarea.ProfileFull)
+	st.ImageRegistry, st.ImageVersion = DefaultImageRegistry, "v0.0.0-test"
+	st.Values["ingressHost"] = "localhost"
+	st.Values["secretsRootKey"] = "MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY="
+	b, err := json.Marshal(renderChartDocs(t, shippedChart(t), helmValues(st)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	rendered := string(b)
+	checked := 0
+	for a := range relationalAreas {
+		if !isAreaBound(string(a)) {
+			continue
+		}
+		checked++
+		wired := strings.Contains(rendered, areaDatabaseSecretName(st.Instance, string(a))) &&
+			strings.Contains(rendered, areaMigrateJobName(st.Instance, string(a)))
+		if got := hasAreaLogin(string(a)); got != wired {
+			t.Errorf("area %s is sized as an area login: %v, but the chart wires its credential and migration Job: %v",
+				a, got, wired)
+		}
+	}
+	if checked == 0 {
+		t.Fatal("no area-bound relational area was checked; the catalog has automation")
 	}
 }
 
