@@ -223,3 +223,103 @@ func TestEscrowTempFileIsOwnerOnlyFromCreation(t *testing.T) {
 		t.Fatal("restrictToOwner was never called, so nothing was checked")
 	}
 }
+
+// A directory named by a UNC path gets the share's descriptor: one protected entry for
+// OWNER RIGHTS, none for the process user, whose SID the server need not hold. The
+// share does not exist and is never contacted: a UNC path is known from its spelling.
+// The local temporary directory is the control, and must get the process user's SID.
+func TestOwnerOnlyDescriptorOnAShareGrantsTheOwnerRights(t *testing.T) {
+	ownerRights, err := windows.CreateWellKnownSid(windows.WinCreatorOwnerRightsSid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	user, err := windows.GetCurrentProcessToken().GetTokenUser()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		dir  string
+		want *windows.SID
+	}{
+		{`\\dcctl-test-no-such-host.invalid\backup`, ownerRights},
+		{t.TempDir(), user.User.Sid},
+	} {
+		sd, err := ownerOnlyDescriptor(tc.dir)
+		if err != nil {
+			t.Fatalf("%s: %v", tc.dir, err)
+		}
+		dacl, _, err := sd.DACL()
+		if err != nil || dacl == nil || dacl.AceCount != 1 {
+			t.Fatalf("%s: the descriptor's access list is not one entry (err %v)", tc.dir, err)
+		}
+		var ace *windows.ACCESS_ALLOWED_ACE
+		if err := windows.GetAce(dacl, 0, &ace); err != nil {
+			t.Fatal(err)
+		}
+		if sid := (*windows.SID)(unsafe.Pointer(&ace.SidStart)); !sid.Equals(tc.want) {
+			t.Errorf("%s: the one entry grants %s, want %s", tc.dir, sid, tc.want)
+		}
+	}
+}
+
+// What the share's descriptor is for, shown on a local volume where it can be: a file
+// created with it is readable after its create handle closes by the account that owns
+// it, whatever that account's SID. The control is a descriptor whose one entry names a
+// SID this process does not hold, as the process user's SID is to a server that
+// authorised another account: that file must NOT reopen, or the test cannot tell a
+// descriptor that follows the owner from one that names an account.
+func TestShareDescriptorReopensForTheOwner(t *testing.T) {
+	dir := t.TempDir()
+	stranger := "S-1-5-21-1111111111-2222222222-3333333333-1001"
+	if err := writeWithDescriptor(t, filepath.Join(dir, "control"), ownerOnlySDDL(false, stranger)); err == nil {
+		t.Fatal("negative control: a file granting only a SID this process does not hold reopened, " +
+			"so reopening proves nothing about whose entry the descriptor carries")
+	}
+	if err := writeWithDescriptor(t, filepath.Join(dir, "artifact"), ownerOnlySDDL(true, stranger)); err != nil {
+		t.Errorf("a file created with the share's descriptor did not reopen for its owner: %v", err)
+	}
+}
+
+// writeWithDescriptor creates name with the descriptor sddl, writes to it through the
+// create handle, closes it, and returns the error of reading it back. It then opens the
+// file's access list back up so the test's directory can be removed.
+func writeWithDescriptor(t *testing.T, name, sddl string) error {
+	t.Helper()
+	sd, err := windows.SecurityDescriptorFromString(sddl)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sa := &windows.SecurityAttributes{SecurityDescriptor: sd}
+	sa.Length = uint32(unsafe.Sizeof(*sa))
+	p, err := windows.UTF16PtrFromString(name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h, err := windows.CreateFile(p, windows.GENERIC_READ|windows.GENERIC_WRITE, 0, sa,
+		windows.CREATE_NEW, windows.FILE_ATTRIBUTE_NORMAL, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := os.NewFile(uintptr(h), name)
+	if _, err := f.Write([]byte("sealed")); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		// The owner keeps the right to change the access list (WRITE_DAC) either way.
+		open, err := windows.SecurityDescriptorFromString("D:(A;;FA;;;WD)")
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		dacl, _, _ := open.DACL()
+		if err := windows.SetNamedSecurityInfo(name, windows.SE_FILE_OBJECT, windows.DACL_SECURITY_INFORMATION,
+			nil, nil, dacl, nil); err != nil {
+			t.Errorf("opening %s back up for removal: %v", name, err)
+		}
+	})
+	_, err = os.ReadFile(name)
+	return err
+}

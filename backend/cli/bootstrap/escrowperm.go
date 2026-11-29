@@ -109,3 +109,62 @@ func accessListCallUnsupported(err error) bool {
 	return errors.Is(err, syscall.Errno(winErrorNotSupported)) ||
 		errors.Is(err, syscall.Errno(winErrorInvalidFunc))
 }
+
+// winDriveRemote is DRIVE_REMOTE, the GetDriveType answer for a drive letter mapped to
+// a network share; mirrored like the constants above.
+const winDriveRemote = 4
+
+// escrowPathIsRemote says whether the absolute Windows path names a file on a network
+// share: a UNC path (\\server\share\..., or its \\?\UNC\ and \\.\UNC\ long forms), or
+// a path on a drive letter that driveType reports as DRIVE_REMOTE. driveType is handed
+// the drive's root ("Z:\") and is asked only for a drive-letter path. Anything else,
+// including a path it cannot parse, is local: the local descriptor is the one that
+// fails closed (see ownerOnlySDDL).
+func escrowPathIsRemote(abs string, driveType func(root string) uint32) bool {
+	p := strings.ReplaceAll(abs, "/", `\`)
+	for _, long := range []string{`\\?\`, `\\.\`} {
+		if strings.HasPrefix(p, long) {
+			rest := p[len(long):]
+			if len(rest) >= 4 && strings.EqualFold(rest[:4], `UNC\`) {
+				return true
+			}
+			p = rest // \\?\C:\... is the drive path it wraps
+			break
+		}
+	}
+	if strings.HasPrefix(p, `\\`) {
+		return true
+	}
+	if len(p) >= 2 && p[1] == ':' && ((p[0] >= 'a' && p[0] <= 'z') || (p[0] >= 'A' && p[0] <= 'Z')) {
+		return driveType(p[:2]+`\`) == winDriveRemote
+	}
+	return false
+}
+
+// ownerOnlySDDL is the protected, owner-only access list the escrow artifact is given,
+// at creation and again by restrictFileToOwner, as SDDL.
+//
+// 🔴 ON A NETWORK SHARE THE PROCESS'S OWN SID IS THE WRONG ONE. The server checks every
+// open against the account the share's session authenticated as, which is the
+// process's account only when the two are the same domain account. A share connected
+// with other credentials (`net use \\nas\backup /user:nas\backup`), or a workgroup
+// machine reached as its same-named local account, authorises a different SID: local
+// account SIDs are per machine. An entry for the client's SID then grants nobody the
+// server knows, so the file the create handle could still write becomes unreadable
+// the moment that handle closes, the verify that reopens it fails, and bootstrap fails
+// with it (upgrade reports it and carries on with no escrow artifact at all).
+//
+// The client cannot name the server's SID before the file exists, but the server
+// knows it: it makes the session's account the new file's owner. So on a share the one
+// entry is for OWNER RIGHTS (S-1-3-4), which an access check applies to whoever owns
+// the object, and the descriptor names no owner, leaving the server to set it. The
+// file is still owner-only from its first byte, for the account the server says owns
+// it. Locally the entry stays the process user's own SID: there the owner can be the
+// Administrators group (an elevated token's default owner), which OWNER RIGHTS would
+// open the artifact to.
+func ownerOnlySDDL(remote bool, userSID string) string {
+	if remote {
+		return "D:P(A;;FA;;;OW)"
+	}
+	return "D:P(A;;FA;;;" + userSID + ")"
+}

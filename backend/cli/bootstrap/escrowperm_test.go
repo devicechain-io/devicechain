@@ -200,3 +200,53 @@ func TestOnlyAnUnsupportedCallMeansNoAccessLists(t *testing.T) {
 		}
 	}
 }
+
+// A network share is told from a local volume by the path alone for a UNC path, in
+// each of its spellings, and by the drive's type for a drive letter; the drive's type
+// is never asked of a UNC path (that would mean a network round trip per write).
+func TestEscrowPathIsRemote(t *testing.T) {
+	const fixed, remote = 3, winDriveRemote
+	for _, tc := range []struct {
+		path  string
+		drive uint32 // what the drive-type probe answers
+		want  bool
+		root  string // the drive root the probe must be asked about, "" for none
+	}{
+		{`\\nas\backup\prod.escrow`, remote, true, ""},
+		{`//nas/backup/prod.escrow`, remote, true, ""},
+		{`\\?\UNC\nas\backup\prod.escrow`, remote, true, ""},
+		{`\\?\unc\nas\backup\prod.escrow`, remote, true, ""},
+		{`\\.\UNC\nas\backup\prod.escrow`, remote, true, ""},
+		{`Z:\backup\prod.escrow`, remote, true, `Z:\`},
+		{`z:\backup\prod.escrow`, remote, true, `z:\`},
+		{`\\?\Z:\backup\prod.escrow`, remote, true, `Z:\`},
+		{`C:\Users\op\.devicechain\prod.escrow`, fixed, false, `C:\`},
+		{`\\?\C:\Users\op\prod.escrow`, fixed, false, `C:\`},
+		{`\nas\backup\prod.escrow`, remote, false, ""}, // rooted on the current drive, not UNC
+		{`relative\prod.escrow`, remote, false, ""},
+		{``, remote, false, ""},
+	} {
+		asked := ""
+		got := escrowPathIsRemote(tc.path, func(root string) uint32 { asked = root; return tc.drive })
+		if got != tc.want {
+			t.Errorf("escrowPathIsRemote(%q) with drive type %d = %v, want %v", tc.path, tc.drive, got, tc.want)
+		}
+		if asked != tc.root {
+			t.Errorf("escrowPathIsRemote(%q) asked the drive type of %q, want %q", tc.path, asked, tc.root)
+		}
+	}
+}
+
+// On a share the access list must name no SID of the client's: the server authorises
+// the share session's account, which need not be the process's, and an entry for the
+// process's SID would lock that account out of the file it just created. Its one entry
+// is for the owner the server assigns. Locally it is the process user's own SID.
+func TestOwnerOnlySDDLOnAShareNamesTheOwnerNotTheClient(t *testing.T) {
+	const client = "S-1-5-21-1111111111-2222222222-3333333333-1001"
+	if got := ownerOnlySDDL(true, client); strings.Contains(got, client) || got != "D:P(A;;FA;;;OW)" {
+		t.Errorf("on a share the descriptor is %q, want the one OWNER RIGHTS entry and no client SID", got)
+	}
+	if got := ownerOnlySDDL(false, client); got != "D:P(A;;FA;;;"+client+")" {
+		t.Errorf("locally the descriptor is %q, want the one entry for the process user %s", got, client)
+	}
+}

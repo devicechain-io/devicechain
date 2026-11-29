@@ -26,8 +26,9 @@ import (
 func passphraseFileExposure(string, fs.FileInfo) string { return "" }
 
 // restrictFileToOwner replaces the access list of the file at path with one that grants
-// the current user, and nobody else, full access, and stops it inheriting anything
-// from its directory.
+// its owner, and nobody else, full access, and stops it inheriting anything from its
+// directory: the current user on a local volume, the account the server made the
+// file's owner on a network share (ownerOnlySDDL says why those differ).
 //
 // 🔴 WITHOUT THIS THE MODE WriteEscrow SETS DOES NOTHING HERE. os.Chmod on Windows
 // toggles only the read-only attribute, so an artifact written to a custom
@@ -46,20 +47,11 @@ func restrictFileToOwner(path string) error {
 	if flagsKnown && volumeKeepsNoAccessLists(flags) {
 		return fmt.Errorf("%w: %s", errNoAccessLists, path)
 	}
-	user, err := windows.GetCurrentProcessToken().GetTokenUser()
+	sd, err := ownerOnlyDescriptor(filepath.Dir(path))
 	if err != nil {
-		return fmt.Errorf("reading the current user: %w", err)
+		return err
 	}
-	acl, err := windows.ACLFromEntries([]windows.EXPLICIT_ACCESS{{
-		AccessPermissions: fileAllAccess,
-		AccessMode:        windows.SET_ACCESS,
-		Inheritance:       windows.NO_INHERITANCE,
-		Trustee: windows.TRUSTEE{
-			TrusteeForm:  windows.TRUSTEE_IS_SID,
-			TrusteeType:  windows.TRUSTEE_IS_USER,
-			TrusteeValue: windows.TrusteeValueFromSID(user.User.Sid),
-		},
-	}}, nil)
+	acl, _, err := sd.DACL()
 	if err != nil {
 		return fmt.Errorf("building an owner-only access list: %w", err)
 	}
@@ -75,10 +67,9 @@ func restrictFileToOwner(path string) error {
 }
 
 // fileAllAccess is FILE_ALL_ACCESS, which golang.org/x/sys/windows does not define:
-// every specific right on a file plus the standard ones. It is spelled out rather than
-// left to GENERIC_ALL so the entry stored on the file is the one a reader of its
-// access list (and TestEscrowArtifactAccessListIsOwnerOnly) sees, whatever the file
-// system does or does not map a generic right to.
+// every specific right on a file plus the standard ones, and what the "FA" right in
+// ownerOnlySDDL stores on the file. It is what a reader of the artifact's access list
+// (TestEscrowArtifactAccessListIsOwnerOnly) must find granted.
 const fileAllAccess windows.ACCESS_MASK = windows.STANDARD_RIGHTS_REQUIRED | windows.SYNCHRONIZE | 0x1FF
 
 // volumeFlags returns the GetVolumeInformation flags of the volume holding path, and
@@ -108,7 +99,52 @@ var (
 	_ [winFilePersistentACLs ^ windows.FILE_PERSISTENT_ACLS]struct{}          = [0]struct{}{}
 	_ [winErrorInvalidFunc ^ uintptr(windows.ERROR_INVALID_FUNCTION)]struct{} = [0]struct{}{}
 	_ [winErrorNotSupported ^ uintptr(windows.ERROR_NOT_SUPPORTED)]struct{}   = [0]struct{}{}
+	_ [winDriveRemote ^ windows.DRIVE_REMOTE]struct{}                         = [0]struct{}{}
 )
+
+// ownerOnlyDescriptor is the owner-only security descriptor for a file created in dir:
+// ownerOnlySDDL, for a share when dir is on one. The directory is resolved through any
+// link first, so a local directory that is a link to a share is judged by the share.
+func ownerOnlyDescriptor(dir string) (*windows.SECURITY_DESCRIPTOR, error) {
+	user, err := windows.GetCurrentProcessToken().GetTokenUser()
+	if err != nil {
+		return nil, fmt.Errorf("reading the current user: %w", err)
+	}
+	sd, err := windows.SecurityDescriptorFromString(ownerOnlySDDL(dirIsRemote(dir), user.User.Sid.String()))
+	if err != nil {
+		return nil, fmt.Errorf("building an owner-only security descriptor: %w", err)
+	}
+	return sd, nil
+}
+
+// dirIsRemote says whether dir is on a network share (escrowPathIsRemote), after
+// resolving it through any link.
+//
+// The path as given is judged first, so a UNC path is known for one without asking the
+// network anything.
+func dirIsRemote(dir string) bool {
+	if abs, err := filepath.Abs(dir); err == nil && escrowPathIsRemote(abs, driveTypeOf) {
+		return true
+	}
+	resolved, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		return false
+	}
+	abs, err := filepath.Abs(resolved)
+	if err != nil {
+		return false
+	}
+	return escrowPathIsRemote(abs, driveTypeOf)
+}
+
+// driveTypeOf is GetDriveType for a drive root such as "Z:\".
+func driveTypeOf(root string) uint32 {
+	p, err := windows.UTF16PtrFromString(root)
+	if err != nil {
+		return windows.DRIVE_UNKNOWN
+	}
+	return windows.GetDriveType(p)
+}
 
 // createEscrowTemp creates the temporary file the artifact is written to with an
 // owner-only, non-inheriting access list supplied at creation. os.CreateTemp would
@@ -117,13 +153,9 @@ var (
 // which a later change to the access list does not revoke. The access list is applied
 // by the create call itself, so no handle exists that it did not govern.
 func createEscrowTemp(dir string) (*os.File, error) {
-	user, err := windows.GetCurrentProcessToken().GetTokenUser()
+	sd, err := ownerOnlyDescriptor(dir)
 	if err != nil {
-		return nil, fmt.Errorf("reading the current user: %w", err)
-	}
-	sd, err := windows.SecurityDescriptorFromString("D:P(A;;FA;;;" + user.User.Sid.String() + ")")
-	if err != nil {
-		return nil, fmt.Errorf("building an owner-only security descriptor: %w", err)
+		return nil, err
 	}
 	sa := &windows.SecurityAttributes{SecurityDescriptor: sd}
 	sa.Length = uint32(unsafe.Sizeof(*sa))
