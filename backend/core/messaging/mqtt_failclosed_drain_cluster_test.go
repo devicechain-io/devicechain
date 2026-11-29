@@ -293,6 +293,10 @@ type drainReader struct {
 	// forgetUnconfirmed is the reader before the fix, for the control: a delivery whose ack
 	// went unanswered is dropped rather than acked again.
 	forgetUnconfirmed bool
+	// maxRetries, when positive, is a reader that acks an unanswered delivery again that many
+	// times and then drops it, for the control of a reader whose retry is bounded.
+	maxRetries int
+	retries    map[uint64]int
 }
 
 func newDrainReader(t *testing.T, js nats.JetStreamContext, d MqttFailClosedDurable) *drainReader {
@@ -305,7 +309,7 @@ func newDrainReaderOn(t *testing.T, js nats.JetStreamContext, stream, durable, f
 	sub, err := js.PullSubscribe(filter, durable, nats.Bind(stream, durable))
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = sub.Unsubscribe() })
-	return &drainReader{sub: sub, read: map[uint64]bool{}, unconfirmed: map[uint64]*nats.Msg{},
+	return &drainReader{sub: sub, read: map[uint64]bool{}, unconfirmed: map[uint64]*nats.Msg{}, retries: map[uint64]int{},
 		ack: func(m *nats.Msg) error { return m.AckSync() }}
 }
 
@@ -318,9 +322,15 @@ func (r *drainReader) readN(n int, within time.Duration) {
 			delete(r.unconfirmed, seq)
 			return
 		}
+		_, retrying := r.unconfirmed[seq]
 		if r.ack(m) != nil {
-			if !r.forgetUnconfirmed {
+			if retrying {
+				r.retries[seq]++
+			}
+			if !r.forgetUnconfirmed && (r.maxRetries == 0 || r.retries[seq] < r.maxRetries) {
 				r.unconfirmed[seq] = m
+			} else {
+				delete(r.unconfirmed, seq)
 			}
 			return
 		}
@@ -376,14 +386,26 @@ func (r *drainReader) unread(acked map[uint64]bool) int {
 // counts one message unread, because nothing will ever deliver it again. That is the one
 // message TestAFinishNeverTrustsAZeroPendingCountOverABacklog once failed on under -race.
 //
-// GUARD: kills a drain reader that counts a message read only on an ack reply it saw.
+// The reply can be lost more than once in a row (a leader that stays unavailable across
+// several of the reader's passes), so the delivery must stay unconfirmed, and be acked again,
+// until a reply finally comes, and be counted exactly once when it does: a reader that retried
+// only once would strand it on the second timeout.
+//
+// GUARD: kills a drain reader that counts a message read only on an ack reply it saw, or that
+// gives up on an unanswered delivery after a bounded number of retries.
 func TestADrainReaderCountsAnAckWhoseReplyWasLost(t *testing.T) {
 	for _, tc := range []struct {
-		name   string
-		preFix bool
+		name     string
+		preFix   bool
+		timeouts int
+		// retries bounds the reader's retries of an unanswered delivery; 0 is unbounded.
+		retries int
 	}{
-		{"control: the unanswered delivery is dropped", true},
-		{"the unanswered delivery is acked again", false},
+		{"control: the unanswered delivery is dropped", true, 1, 0},
+		{"the unanswered delivery is acked again", false, 1, 0},
+		{"control: several consecutive timeouts, the delivery is dropped", true, 3, 0},
+		{"control: several consecutive timeouts, a reader that retries only once", false, 3, 1},
+		{"several consecutive timeouts, the delivery is acked until a reply comes", false, 3, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			srv := startEmbeddedServer(t)
@@ -408,10 +430,21 @@ func TestADrainReaderCountsAnAckWhoseReplyWasLost(t *testing.T) {
 
 			r := newDrainReaderOn(t, js, stream, durable, subject)
 			r.forgetUnconfirmed = tc.preFix
-			lost := 0
+			r.maxRetries = tc.retries
+			control := tc.preFix || tc.retries > 0
+			lost, replied, attempts := 0, 0, 0
 			r.ack = func(m *nats.Msg) error {
 				md, err := m.Metadata()
-				if err == nil && md.Sequence.Stream == 2 && lost == 0 {
+				if err == nil && md.Sequence.Stream == 2 {
+					attempts++
+					// Between the first lost reply and the answer the sequence is
+					// unconfirmed: never read, held for another ack.
+					if lost > 0 && !control {
+						require.False(t, r.read[2], "a sequence whose ack was never answered was counted read")
+						require.Contains(t, r.unconfirmed, uint64(2), "the unanswered delivery was dropped before a reply came")
+					}
+				}
+				if err == nil && md.Sequence.Stream == 2 && lost < tc.timeouts {
 					lost++
 					// The ack goes to the server and is applied there, as AckSync would send it,
 					// but the client never learns: AckSync after a timeout leaves the message
@@ -421,21 +454,34 @@ func TestADrainReaderCountsAnAckWhoseReplyWasLost(t *testing.T) {
 					}
 					return nats.ErrTimeout
 				}
+				if err == nil && md.Sequence.Stream == 2 {
+					replied++
+				}
 				return m.AckSync()
 			}
-			r.readAll(acked, 2*ackWait+time.Second)
-			require.Equal(t, 1, lost, "premise: the reply to one ack was lost")
+			r.readAll(acked, 2*ackWait+time.Second+time.Duration(tc.timeouts)*2*time.Second)
+			wantLost := tc.timeouts
+			if tc.preFix {
+				wantLost = 1 // the reader before the fix never asks again
+			} else if tc.retries > 0 {
+				wantLost = 1 + tc.retries // the first ack, then its bounded retries
+			}
+			require.Equal(t, wantLost, lost, "premise: the replies to the first acks of one delivery were lost")
 			ci, err := js.ConsumerInfo(stream, durable)
 			require.NoError(t, err)
 			require.EqualValues(t, 3, ci.AckFloor.Stream, "premise: every ack, the unanswered one too, was applied")
 			require.Zero(t, ci.NumAckPending, "premise: nothing is left to redeliver")
 
-			if tc.preFix {
+			if control {
 				require.Equal(t, 1, r.unread(acked),
 					"control: the reader before the fix counts an applied ack whose reply was lost as unread, forever")
 				return
 			}
 			require.Zero(t, r.unread(acked), "a delivery whose ack reply was lost was never counted read")
+			require.Equal(t, 1, replied, "the delivery is counted on exactly one answered ack")
+			require.Equal(t, tc.timeouts+1, attempts, "the delivery is acked again on every pass until a reply comes, and no more")
+			require.Empty(t, r.unconfirmed, "an answered delivery is no longer held")
+			require.Len(t, r.read, 3, "every message was counted read exactly once")
 		})
 	}
 }
