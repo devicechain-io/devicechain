@@ -30,6 +30,11 @@ const (
 // runs a long-lived command through Run, waits until the command has reported its pid,
 // then kills itself with SIGKILL, so no deferred cleanup runs.
 func init() {
+	// Pin the main goroutine to the main OS thread. A locked goroutine that exits
+	// retires its thread, except on the main thread, which the runtime keeps. Without
+	// this pin a test's locked goroutine can land on the main thread, and then the
+	// thread-bound control below never sees its thread exit.
+	runtime.LockOSThread()
 	if os.Getenv(helperEnv) != "" {
 		dyingParent()
 	}
