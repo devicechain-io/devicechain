@@ -36,6 +36,7 @@ func writeMintFixture(t *testing.T, root, name, source string) {
 func TestServiceMintFixtureNegativeControls(t *testing.T) {
 	root := t.TempDir()
 	writeDeadletterMintFixture(t, root)
+	writeAreaBoundListFixture(t, root)
 	writeMintFixture(t, root, "backend/core/auth/authority.go", `package auth
 type Authority string
 const (TenantRead Authority = "tenant:read"; DeviceRead Authority = "device:read")`)
@@ -169,6 +170,7 @@ func newAreaMintFixture(t *testing.T) string {
 type Authority string
 const TenantRead Authority = "tenant:read"`)
 	writeDeadletterMintFixture(t, root)
+	writeAreaBoundListFixture(t, root)
 	writeMintFixture(t, root, "backend/services/fixture/area.go", `package fixture
 import service "github.com/devicechain-io/dc-microservice/service"
 var _ = service.NatsSpec{}`)

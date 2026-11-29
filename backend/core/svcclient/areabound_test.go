@@ -253,3 +253,58 @@ func TestAreaBoundCredentialIsNeverEchoed(t *testing.T) {
 		t.Fatalf("err = %v", err)
 	}
 }
+
+// A subject that spells an area-bound name another way (case, surrounding space) is refused in core:
+// the client holds neither the shared secret nor a credential file, never contacts user-management,
+// and its Peers are not ready. Without the refusal "Automation" is an ordinary subject and mints
+// through the shared secret, so an issuer that compares the subject case-sensitively hands out a
+// token named after the area-bound area.
+func TestAreaBoundNearMissNeverMints(t *testing.T) {
+	for _, subject := range []string{"Automation", "AUTOMATION", " automation", "automation\n", "\tAutoMation "} {
+		t.Run(strconv.Quote(subject), func(t *testing.T) {
+			withAreaCredential(t, testAreaCredential)
+			um := newRecordingUM(t, func(string) int { return http.StatusOK })
+			c := New(um.cfg(), "the-shared-secret", subject, []string{string(auth.TenantRead)})
+			if c.secret != "" || c.credentialFile != "" {
+				t.Fatalf("a near-miss client can mint: secret=%t credentialFile=%q", c.secret != "", c.credentialFile)
+			}
+			if strings.HasSuffix(c.mintURL, auth.ServiceTokenPath) {
+				t.Fatalf("a near-miss client points at the shared endpoint: %s", c.mintURL)
+			}
+			err := c.Query(context.Background(), okTarget(t).URL, "tenant-a", "query{x}", nil, nil)
+			if err == nil || !strings.Contains(err.Error(), "is not the area-bound caller \"automation\"") {
+				t.Fatalf("Query err = %v, want the near-miss refusal", err)
+			}
+			if !errors.Is(err, ErrServiceToken) {
+				t.Fatalf("the refusal is not a service-token error: %v", err)
+			}
+			if got := um.requests(); len(got) != 0 {
+				t.Fatalf("user-management was contacted: %+v", got)
+			}
+
+			infra := config.InfrastructureConfiguration{UserManagement: um.cfg()}
+			infra.ServiceAuth.Secret = "the-shared-secret"
+			if err := NewPeers(infra, subject).Ready(); !errors.Is(err, ErrPeerNotConfigured) {
+				t.Fatalf("near-miss Peers Ready() = %v, want not configured", err)
+			}
+		})
+	}
+}
+
+// The counterweight: names that are NOT a near miss keep the shared-secret client exactly as before,
+// so the refusal cannot be passing by refusing everything.
+func TestAreaBoundNearMissLeavesOtherSubjectsAlone(t *testing.T) {
+	um := newRecordingUM(t, func(string) int { return http.StatusOK })
+	for _, subject := range []string{"automations", "auto mation", "device-management", "Device-Management"} {
+		c := New(um.cfg(), "the-shared-secret", subject, []string{string(auth.TenantRead)})
+		if c.refused != nil || c.secret != "the-shared-secret" || c.credentialFile != "" || !strings.HasSuffix(c.mintURL, auth.ServiceTokenPath) {
+			t.Fatalf("%q: a shared-secret client changed: refused=%v mintURL=%s", subject, c.refused, c.mintURL)
+		}
+		if err := c.Query(context.Background(), okTarget(t).URL, "tenant-a", "query{x}", nil, nil); err != nil {
+			t.Fatalf("%q: Query: %v", subject, err)
+		}
+	}
+	if got := um.requests(); len(got) != 4 {
+		t.Fatalf("mint requests = %d, want 4", len(got))
+	}
+}
