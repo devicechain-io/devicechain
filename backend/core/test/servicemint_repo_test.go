@@ -4,6 +4,8 @@
 package test
 
 import (
+	"go/token"
+	"sort"
 	"strings"
 	"testing"
 
@@ -20,6 +22,23 @@ func serviceMintCeiling() map[string][]string {
 		}
 	}
 	return ceiling
+}
+
+// The guard reads the area-bound list from source (core/test cannot import auth); it must read
+// exactly the list auth serves, or the literal rule judges the wrong directories.
+func TestServiceMintAreaBoundListMatchesAuth(t *testing.T) {
+	parsed, err := areaBoundCallersUnder(token.NewFileSet(), workspaceRoot(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := make([]string, 0, len(parsed))
+	for name := range parsed {
+		got = append(got, name)
+	}
+	sort.Strings(got)
+	if want := auth.AreaBoundCallerNames(); strings.Join(got, ",") != strings.Join(want, ",") {
+		t.Fatalf("guard reads area-bound callers %v, auth serves %v", got, want)
+	}
 }
 
 func TestServiceMintsMatchTheCeiling(t *testing.T) {
