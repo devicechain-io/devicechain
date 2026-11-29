@@ -225,6 +225,8 @@ func (s *Seam) Run(ctx context.Context, db *gorm.DB, op string, fn func(tx *gorm
 	// statement alone, so a preview of several lookups, or a wait for a pool connection, could
 	// otherwise run past it. The deadline covers the whole transaction.
 	parent := ctx
+	// budgetEnd is taken before the context's own deadline, so it is never later than it.
+	budgetEnd := time.Now().Add(timeout)
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	db = db.WithContext(ctx)
@@ -252,7 +254,14 @@ func (s *Seam) Run(ctx context.Context, db *gorm.DB, op string, fn func(tx *gorm
 		return ferr
 	}, opts...)
 	seamDuration.WithLabelValues(op).Observe(time.Since(start).Seconds())
-	if isStatementTimeout(err) || (err != nil && parent.Err() == nil && errors.Is(ctx.Err(), context.DeadlineExceeded)) {
+	// A failure once the budget has run out is the budget's, even when ctx.Err() does not say so
+	// yet: the driver hands the context's deadline to the socket, and a socket deadline (a pool
+	// connection being dialled, say) can fire before the context's own timer has marked it done,
+	// so the error arrives as an i/o timeout with ctx.Err() still nil. Comparing the clock with
+	// budgetEnd cannot lose that race; a parent deadline earlier than the budget fires before
+	// budgetEnd, so it is never mistaken for this statement's timeout.
+	overBudget := errors.Is(ctx.Err(), context.DeadlineExceeded) || !time.Now().Before(budgetEnd)
+	if isStatementTimeout(err) || (err != nil && parent.Err() == nil && overBudget) {
 		err = seamErr(CodeSeamTimeout, "the %s statement exceeded its %s budget; no partial answer is given", op, timeout)
 	}
 	seamStatements.WithLabelValues(op, resultOf(err, rejected)).Inc()
