@@ -5,9 +5,14 @@ package bootstrap
 
 import (
 	"context"
+	"crypto/hmac"
+	"crypto/pbkdf2"
+	"crypto/sha256"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"net/url"
+	"strings"
 	"testing"
 
 	pgx "github.com/jackc/pgx/v5"
@@ -39,14 +44,40 @@ func mustNotConnect(t *testing.T, base *url.URL, role, password, database, why s
 	}
 }
 
-// requirePasswordsChecked fails, rather than skips, on a server that accepts any password: every
-// "the old password no longer works" below would then pass for nothing.
-func requirePasswordsChecked(t *testing.T, base *url.URL) {
+// passwordIs reports whether the SCRAM verifier the store holds for role is one of password,
+// read as the superuser from pg_authid. It is what lets a password test see a repair on a server
+// that trusts every TCP connection (the operand image migration-diff also runs against), where
+// a connection succeeds with any password and so proves nothing about which one is set.
+func passwordIs(t *testing.T, su *pgx.Conn, role, password string) bool {
 	t.Helper()
-	if !serverChecksPasswords(t, base) {
-		t.Fatal("the test server accepts any password over TCP, so a password that should fail cannot be seen to; " +
-			"run it against a server with password authentication (hack/migration-diff.sh's)")
+	var v string
+	if err := su.QueryRow(context.Background(), `select coalesce(rolpassword, '') from pg_authid where rolname = $1`, role).Scan(&v); err != nil {
+		t.Fatalf("reading the verifier of %s: %v", role, err)
 	}
+	// SCRAM-SHA-256$<iterations>:<salt>$<StoredKey>:<ServerKey>
+	var iterations int
+	var salt64, keys string
+	head, rest, ok := strings.Cut(strings.TrimPrefix(v, "SCRAM-SHA-256$"), "$")
+	if !ok || !strings.HasPrefix(v, "SCRAM-SHA-256$") {
+		t.Fatalf("%s holds no SCRAM verifier: %q", role, v)
+	}
+	if n, err := fmt.Sscanf(strings.Replace(head, ":", " ", 1), "%d %s", &iterations, &salt64); n != 2 || err != nil {
+		t.Fatalf("%s's verifier head %q does not parse: %v", role, head, err)
+	}
+	keys = rest
+	stored64, _, _ := strings.Cut(keys, ":")
+	salt, err := base64.StdEncoding.DecodeString(salt64)
+	if err != nil {
+		t.Fatal(err)
+	}
+	salted, err := pbkdf2.Key(sha256.New, password, salt, iterations, sha256.Size)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := hmac.New(sha256.New, salted)
+	h.Write([]byte("Client Key"))
+	want := sha256.Sum256(h.Sum(nil))
+	return base64.StdEncoding.EncodeToString(want[:]) == stored64
 }
 
 // 🔴 A LOGIN SWITCHED TO NOLOGIN OUTSIDE dcctl IS RESTORED, NOT RE-PASSWORDED AND REPORTED USABLE.
@@ -142,7 +173,7 @@ func TestInstanceDatabaseUnchangedUpgradeRepairsAReplacedAreaPassword(t *testing
 	ctx := context.Background()
 	p, base := withProvisionerAndAreaLogins(t, map[string][]string{"rp-a": {"x"}})
 	q := pgxSession{p}
-	requirePasswordsChecked(t, base)
+	checked := serverChecksPasswords(t, base)
 	su, _ := superuserConn(t)
 	areas := []areaLogin{{Area: "x", Password: "pw-x", Limit: 30}}
 	if err := ensureInstanceDatabaseAndAreaLogins(ctx, q, "rp-a", "pw", testAdmission, areas); err != nil {
@@ -152,8 +183,13 @@ func TestInstanceDatabaseUnchangedUpgradeRepairsAReplacedAreaPassword(t *testing
 	if _, err := su.Exec(ctx, "ALTER ROLE "+pgx.Identifier{role}.Sanitize()+" PASSWORD 'planted-pw'"); err != nil {
 		t.Fatal(err)
 	}
-	mustConnect(t, base, role, "planted-pw", "rp-a", "the planted password, before the upgrade")
-	mustNotConnect(t, base, role, "pw-x", "rp-a", "the Secret's password, before the upgrade")
+	if !passwordIs(t, su, role, "planted-pw") || passwordIs(t, su, role, "pw-x") {
+		t.Fatal("the planted password did not take")
+	}
+	if checked {
+		mustConnect(t, base, role, "planted-pw", "rp-a", "the planted password, before the upgrade")
+		mustNotConnect(t, base, role, "pw-x", "rp-a", "the Secret's password, before the upgrade")
+	}
 
 	have, err := growInstanceAndAreaLogins(ctx, q, "rp-a", testAdmission, areas)
 	if err != nil || have != testAdmission.Limit {
@@ -162,8 +198,13 @@ func TestInstanceDatabaseUnchangedUpgradeRepairsAReplacedAreaPassword(t *testing
 	if loginLimit(t, q, role) != 30 || loginLimit(t, q, "rp-a") != testAdmission.Limit {
 		t.Fatal("an upgrade asking for nothing new moved a limit")
 	}
+	if !passwordIs(t, su, role, "pw-x") || passwordIs(t, su, role, "planted-pw") {
+		t.Fatal("an upgrade asking for nothing new left the planted password in place of the Secret's")
+	}
 	mustConnect(t, base, role, "pw-x", "rp-a", "the Secret's password, after the upgrade")
-	mustNotConnect(t, base, role, "planted-pw", "rp-a", "the planted password, after the upgrade")
+	if checked {
+		mustNotConnect(t, base, role, "planted-pw", "rp-a", "the planted password, after the upgrade")
+	}
 }
 
 // orchestrationState is an instance running user-management and the stand-in area-bound
@@ -247,7 +288,8 @@ func TestInstanceDatabaseUpgradeBracketGivesAreaLoginsTheirSecretsPasswordsAndSh
 	const inst = "ou-a"
 	p, base := withProvisionerAndAreaLogins(t, map[string][]string{inst: {standInArea}})
 	q := pgxSession{p}
-	requirePasswordsChecked(t, base)
+	checked := serverChecksPasswords(t, base)
+	su, _ := superuserConn(t)
 	c := fake.NewClientset()
 	st := orchestrationState(t, inst, c)
 	restore := upgradeLoginSession
@@ -280,9 +322,14 @@ func TestInstanceDatabaseUpgradeBracketGivesAreaLoginsTheirSecretsPasswordsAndSh
 			} else {
 				c.Close(ctx)
 			}
-			if c, err := connectAs(t, base, role, "old-pw", inst); err == nil {
+			if !passwordIs(t, su, role, pw) || passwordIs(t, su, role, "old-pw") {
+				return errors.New("inside the rollout the area login holds the earlier release's password, not its Secret's")
+			}
+			if c, err := connectAs(t, base, role, "old-pw", inst); checked && err == nil {
 				c.Close(ctx)
 				return errors.New("inside the rollout the area login still takes the earlier release's password")
+			} else if err == nil {
+				c.Close(ctx)
 			}
 			if got := loginLimit(t, q, role); got != 60 {
 				return fmt.Errorf("inside the rollout the area login holds %d; it keeps 60 until the rollout is over", got)
