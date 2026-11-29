@@ -111,7 +111,7 @@ On the platform MQTT and NATS broker, each device is also held to a share of its
 
 - The share applies to messages before they are decoded and to the readings they carry. A device's single message always fits its share when it has been idle, however small the share.
 - It is metered on the time the broker stored each message, like the tenant's own ceiling, so a backlog a device sent within its share is admitted in full when it drains.
-- Each child device behind a gateway has a share of its own.
+- Each child device behind a gateway has a share of its own, counted for that gateway. A replica tracks up to 10,000 of one gateway's children at once; past that, the gateway's further children are metered together on one shared share.
 - Set `ingestRateLimit.deviceShare` in the `event-sources` configuration to change the fraction: any value above 0 and up to 1. `1` lets a single device use its tenant's whole ceiling, as before this share existed. Any other value stops the service at startup.
 - Messages dropped at a device's share are counted on `total_msg_device_share_limited`, by stage (`message` or `reading`). The metric does not name the device; the service logs the device it dropped, at most once every 10 seconds. A single replica tracks up to 100,000 devices drawing on their share at once. Past that, a further device is metered only against its tenant's ceiling, and each such message is counted on `total_device_share_untracked`.
 

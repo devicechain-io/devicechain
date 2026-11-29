@@ -4,6 +4,7 @@
 package processor
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -316,7 +317,7 @@ func TestAPausedDrainDoesNotRefillAnExhaustedBacklogBucket(t *testing.T) {
 	// The stream's append time moves on, past the refill time and the reorder margin (another
 	// device's message), and the next sweep drops the refilled bucket.
 	later := dense.Add(time.Second + deviceShareReorderMargin + time.Second)
-	clk.t = clk.t.Add(deviceShareSweepInterval)
+	clk.t = clk.t.Add(deviceShareBacklogIdle)
 	require.True(t, share.AllowN("acme", "other", StreamStore, later, 1))
 	assert.Equal(t, 1, share.Tracked(), "a backlog bucket refilled on its stream's timeline must be swept")
 }
@@ -366,13 +367,12 @@ func TestTheReadingStageChargesTheMessagesStream(t *testing.T) {
 
 // ---- out-of-order charges and the sweep ----
 
-// The sweep drops a backlog bucket once its stream's NEWEST charge is past the bucket's refill
-// time, but charges complete out of order (concurrent decode workers, a slow plan lookup), so an
-// older charge for an exhausted device may still be in flight when its bucket is dropped. That
-// late charge must not start a fresh backlog burst: were it to, every sweep that raced a delayed
-// message would hand the device another burst on top of its share. It is metered on the device's
-// live bucket instead, so however many sweeps race it, the device is held to its backlog allowance
-// plus its live one.
+// The sweep may not drop a backlog bucket merely because its stream's NEWEST charge is past the
+// bucket's refill time: charges complete out of order (concurrent decode workers, a slow plan
+// lookup), so an older charge for an exhausted device may still be in flight. That late charge must
+// meet the exhausted bucket, not a fresh burst; were it to get one, every sweep that raced a delayed
+// message would hand the device another burst on top of its share. Once the bucket has also gone
+// uncharged for deviceShareBacklogIdle, the sweep does drop it, so the table stays bounded.
 func TestALateChargeAfterASweepGetsNoFreshBacklogBurst(t *testing.T) {
 	clk := newShareClock()
 	// Half a token a second with a burst of five: ten seconds to refill on any timeline.
@@ -388,49 +388,94 @@ func TestALateChargeAfterASweepGetsNoFreshBacklogBurst(t *testing.T) {
 	}
 	charge()
 	require.Equal(t, 5, admitted, "the backlog burst")
-	start := clk.t
-	const cycles = 5
-	for c := 1; c <= cycles; c++ {
+	later := sent
+	for c := 1; c <= 5; c++ {
 		// Another tenant's newer message completes on the same stream, past d's refill time and the
-		// margin, and a sweep runs: d's exhausted backlog bucket is dropped.
+		// margin, and a sweep runs.
 		clk.t = clk.t.Add(deviceShareSweepInterval)
-		later := sent.Add(time.Duration(c) * 15 * time.Second)
+		later = later.Add(15 * time.Second)
 		require.True(t, share.AllowN("other", "x", StreamStore, later, 1))
 		// Then d's delayed messages, sent at the same moment as its exhausted burst, are charged.
 		charge()
 	}
-	elapsed := clk.t.Sub(start).Seconds()
-	bound := 5 + 5 + int(0.5*elapsed) // the backlog burst, the live burst, the live refill
-	assert.LessOrEqualf(t, admitted, bound,
-		"late charges after %d sweeps were admitted %d; the backlog and live allowances allow %d", cycles, admitted, bound)
+	assert.Equal(t, 5, admitted, "a late charge after a sweep was given a fresh backlog burst")
+
+	// The sweep does evict: once d's bucket has gone uncharged for the idle time (and its timeline
+	// has refilled), it is dropped.
+	require.Equal(t, 2, share.Tracked())
+	clk.t = clk.t.Add(deviceShareBacklogIdle)
+	require.True(t, share.AllowN("other", "y", StreamStore, later.Add(15*time.Second), 1))
+	assert.Equal(t, 1, share.Tracked(), "an idle, refilled backlog bucket must be swept")
 }
 
-// The counterweight: a charge at or after the refill time of every bucket the sweep dropped is safe
-// on a fresh backlog bucket (a dropped bucket would have refilled by then), so a compliant backlog
-// that resumes after a sweep is still metered on its own timeline, not on the live bucket.
-func TestABacklogResumingAfterASweepStaysOnItsTimeline(t *testing.T) {
+// Whether a device's late charge is admitted depends on THAT device's bucket alone, never on other
+// devices' progress through the stream. Two sweeps that drop other devices' buckets, and the
+// device's own fresh traffic spending its live burst, must not shed a delayed backlog charge that
+// the device's own backlog bucket has refilled for.
+func TestALateChargeIsJudgedOnItsOwnDevicesBucket(t *testing.T) {
 	clk := newShareClock()
-	share := NewDeviceShare(0.5, 1, core.StaticCeiling(1, 10), WithDeviceShareClock(clk.now))
-	sent := clk.t.Add(-time.Hour)
+	// Five a second with a burst of five.
+	share := NewDeviceShare(0.5, 1, core.StaticCeiling(10, 10), WithDeviceShareClock(clk.now))
+	at := clk.t.Add(-time.Hour)
 	for i := 0; i < 5; i++ {
-		require.True(t, share.AllowN("acme", "d", StreamStore, sent, 1))
+		require.True(t, share.AllowN("acme", "d", StreamStore, at, 1))
 	}
+	// One wall second on, x charges five at T+3s; a sweep runs.
 	clk.t = clk.t.Add(deviceShareSweepInterval)
-	require.True(t, share.AllowN("other", "x", StreamStore, sent.Add(15*time.Second), 1))
-	// d's backlog resumes twelve seconds on, after its refill time: a full burst on the backlog
-	// timeline, then five more at its rate over the next ten seconds of that timeline. On the live
-	// bucket (wall clock standing still) the second five would be shed.
-	resume := sent.Add(12 * time.Second)
-	for i := 0; i < 10; i++ {
-		at := resume
-		if i >= 5 {
-			at = resume.Add(time.Duration(2*(i-4)) * time.Second)
-		}
-		require.Truef(t, share.AllowN("acme", "d", StreamStore, at, 1), "resumed backlog message %d", i)
+	for i := 0; i < 5; i++ {
+		require.True(t, share.AllowN("acme", "x", StreamStore, at.Add(3*time.Second), 1))
 	}
+	// Another second on, y charges at T+5s; a second sweep runs, past x's refill time.
+	clk.t = clk.t.Add(deviceShareSweepInterval)
+	require.True(t, share.AllowN("other", "y", StreamStore, at.Add(5*time.Second), 1))
+	// d spends its live burst on fresh capture traffic.
+	for i := 0; i < 5; i++ {
+		require.True(t, share.AllowN("acme", "d", StreamCapture, clk.t, 1))
+	}
+	// d's delayed store message, stamped T+2s: its own backlog bucket refilled at T+1s.
+	assert.True(t, share.AllowN("acme", "d", StreamStore, at.Add(2*time.Second), 1),
+		"a compliant late charge was shed because of other devices' progress through the stream")
 }
 
 // ---- a gateway's children ----
+
+// A gateway names its children's tokens itself, so it holds at most its cap of shares of its own; a
+// further child is metered on the gateway's one overflow share. One gateway naming many new children
+// therefore neither leaves them unmetered nor fills the table for every other device: another
+// gateway's new child and a new direct device are still tracked and metered.
+func TestAGatewayNamingManyChildrenCannotFillTheTable(t *testing.T) {
+	clk := newShareClock()
+	untracked := 0
+	share := NewDeviceShare(0.5, 1, core.StaticCeiling(2, 2), WithDeviceShareClock(clk.now),
+		WithDeviceShareBuckets(5), WithDeviceShareGatewayChildren(2),
+		WithDeviceShareUntracked(func() { untracked++ }))
+	admitted := 0
+	for i := 0; i < 20; i++ {
+		if share.AllowGatewayN("acme", "g1", fmt.Sprintf("c%d", i), StreamCapture, clk.t, 1) {
+			admitted++
+		}
+	}
+	assert.Equal(t, 3, admitted, "two children's own shares, then one overflow share, each a burst of one")
+	assert.Equal(t, 3, share.Tracked(), "the gateway holds its cap of children plus its overflow share")
+	assert.Zero(t, untracked, "a child past its gateway's cap was left unmetered")
+
+	for _, who := range []func() bool{
+		func() bool { return share.AllowGatewayN("acme", "g2", "c0", StreamCapture, clk.t, 1) },
+		func() bool { return share.AllowN("acme", "direct", StreamCapture, clk.t, 1) },
+	} {
+		require.True(t, who())
+		assert.False(t, who(), "a new device after one gateway's children was not metered")
+	}
+	assert.Zero(t, untracked)
+	assert.Equal(t, 5, share.Tracked())
+
+	// Once the gateway's children's buckets refill and are swept, its cap is free again.
+	clk.t = clk.t.Add(time.Minute)
+	require.True(t, share.AllowGatewayN("acme", "g1", "fresh1", StreamCapture, clk.t, 1))
+	assert.True(t, share.AllowGatewayN("acme", "g1", "fresh2", StreamCapture, clk.t, 1),
+		"a swept child still counted against its gateway's cap")
+	assert.Equal(t, 2, share.Tracked())
+}
 
 // A gateway's child is not verified until after the share has charged, so the share is keyed by the
 // gateway as well: a gateway naming a child token draws only on its own share for that child, never

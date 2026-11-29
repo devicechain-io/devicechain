@@ -111,7 +111,7 @@ En el broker MQTT y NATS de la plataforma, cada dispositivo queda además sujeto
 
 - La parte se aplica a los mensajes antes de decodificarlos y a las lecturas que contienen. Un único mensaje de un dispositivo siempre cabe en su parte cuando ha estado inactivo, por pequeña que sea la parte.
 - Se mide según el momento en que el broker almacenó cada mensaje, como el propio límite del inquilino, por lo que un atraso que un dispositivo envió dentro de su parte se admite por completo cuando se vacía.
-- Cada dispositivo hijo detrás de una pasarela tiene su propia parte.
+- Cada dispositivo hijo detrás de una pasarela tiene su propia parte, contada para esa pasarela. Una réplica sigue hasta 10.000 hijos de una misma pasarela a la vez; por encima de esa cifra, los demás hijos de la pasarela se miden juntos en una única parte compartida.
 - Configura `ingestRateLimit.deviceShare` en la configuración de `event-sources` para cambiar la fracción: cualquier valor mayor que 0 y hasta 1. `1` permite que un solo dispositivo use todo el límite de su inquilino, como antes de que existiera esta parte. Cualquier otro valor detiene el servicio al arrancar.
 - Los mensajes descartados por la parte de un dispositivo se cuentan en `total_msg_device_share_limited`, por etapa (`message` o `reading`). La métrica no nombra el dispositivo; el servicio registra en el log el dispositivo descartado, como mucho una vez cada 10 segundos. Una sola réplica sigue hasta 100.000 dispositivos que consumen su parte a la vez. Más allá de eso, un dispositivo adicional se mide solo contra el límite de su inquilino, y cada uno de esos mensajes se cuenta en `total_device_share_untracked`.
 

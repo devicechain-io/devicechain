@@ -29,10 +29,22 @@ const deviceShareSweepInterval = time.Second
 // deviceShareReorderMargin is how far past a backlog bucket's refill time its stream's append time
 // must be before the sweep drops it. The message stage reads a stream in append order, but the
 // reading stage charges from concurrent decode workers, so a device's next reading charge may carry
-// an append time a little older than the latest one charged on its stream. The margin only keeps
-// such a charge on its backlog bucket; correctness does not rest on it, since a charge later than
-// any margin is metered on the live bucket, never on a fresh burst (see sweptTo).
+// an append time a little older than the latest one charged on its stream.
 const deviceShareReorderMargin = time.Second
+
+// deviceShareBacklogIdle is how long, on the WALL clock, a backlog bucket must go uncharged before
+// the sweep may drop it, on top of having refilled on its own timeline. A stream's newest charge is
+// not a watermark (see DeviceShare), so this is what keeps a device's bucket in place while one of
+// its older charges may still be in flight: a decode worker waiting on a plan lookup or a full
+// queue. It is far above either bound, and it holds only a device that is draining a backlog.
+const deviceShareBacklogIdle = time.Minute
+
+// DefaultDeviceShareGatewayChildren is the most children of ONE gateway a DeviceShare tracks a share
+// of their own for at once. A gateway names its children itself and they are verified only later,
+// so without a cap one gateway naming new tokens could fill the whole table and leave every new
+// device of every tenant metered at its tenant ceiling alone. Past the cap, a further child of that
+// gateway is metered on one overflow share for the gateway, never left unmetered.
+const DefaultDeviceShareGatewayChildren = 10_000
 
 // deviceShareLogEvery is how often, at most, a share logs the device it shed. The metric counts
 // every shed; the log line exists to name one, so an operator can find the device behind a rising
@@ -62,8 +74,11 @@ const deviceShareLogEvery = 10 * time.Second
 // the share of the device of that token wherever it really sends from (directly, or behind another
 // gateway). Keyed by (gateway, child), a gateway draws only on shares in its own namespace, which
 // the broker did authorize; verifying first would put a device-management round trip in front of
-// every gateway message. A message with no device token is not metered here (the tenant ceiling
-// still applies).
+// every gateway message. And because a gateway chooses its children's tokens, the table holds at
+// most maxGatewayChildren shares of its own per gateway; a further child is metered on the gateway's
+// one overflow share (the key with no device), so one gateway can neither fill the table for every
+// other device nor escape its shares by naming new tokens. A message with no device token is not
+// metered here (the tenant ceiling still applies).
 //
 // # The clock
 //
@@ -92,7 +107,8 @@ const deviceShareLogEvery = 10 * time.Second
 // changes nothing (a new bucket starts full), and a device left with no bucket leaves the table.
 // And past maxBuckets a device with no entry is NOT metered here and is counted (onUntracked): it
 // falls through to the tenant ceiling, which is exactly the behaviour before this share existed,
-// never to unmetered.
+// never to unmetered. One gateway holds at most maxGatewayChildren entries for its children (plus
+// its overflow share), so no single publisher can push every other new device to that fallback.
 //
 // 🔴 "Refilled" is judged on the bucket's OWN timeline. A live bucket's is the wall clock. A
 // backlog bucket's is its stream's append time, read as the latest append time charged on that
@@ -102,15 +118,15 @@ const deviceShareLogEvery = 10 * time.Second
 //
 // 🔴 streamAt IS NOT A WATERMARK. It is the newest charge that completed, and charges complete out
 // of order: the reading stage charges from concurrent decode workers, one of which may hold an old
-// message (a plan lookup, a full queue) while the others charge newer ones. So the sweep cannot
-// prove that no charge older than a dropped bucket's refill time is still to come, and correctness
-// does not rest on the margin. The sweep records, per stream, the latest refill time of a backlog
-// bucket it dropped (sweptTo). A charge that would START a backlog bucket at an append time before
-// that may be one a dropped bucket owed, so it is charged on the device's LIVE bucket instead, at
-// now, which the sweep drops only once the wall clock has refilled it. A late charge therefore never
-// gets a fresh backlog burst, and the device stays held to the two allowances described under The
-// clock. A charge at or after sweptTo is safe on a fresh bucket: any bucket the sweep dropped had
-// refilled by then on its own timeline.
+// message (a plan lookup, a full queue) while the others charge newer ones, of other devices and
+// other tenants. So "refilled on its timeline" cannot prove that none of the device's own older
+// charges is still to come, and a bucket dropped on that alone would hand such a late charge a
+// fresh burst. A backlog bucket is therefore also kept until it has gone deviceShareBacklogIdle
+// uncharged on the wall clock, and the decision to drop it reads only that device's bucket, never
+// another device's progress: a late charge within that time meets the bucket exactly as it was.
+// What is left is a charge held in flight for longer than that after the device's latest charge,
+// which meets a fresh bucket: one burst, for a message the platform held, not one a device can
+// cause to be held.
 //
 // # The residual
 //
@@ -128,25 +144,27 @@ type DeviceShare struct {
 	ceiling  core.TenantCeilingResolver
 	now      func() time.Time
 
-	maxBuckets  int
-	onShed      func(tenant, device string)
-	onUntracked func()
+	maxBuckets         int
+	maxGatewayChildren int
+	onShed             func(tenant, device string)
+	onUntracked        func()
 
 	mu      sync.Mutex
 	devices map[deviceShareKey]*deviceShareEntry
+	// children is, per (tenant, gateway), how many of that gateway's children hold an entry of
+	// their own (its overflow entry not counted): what maxGatewayChildren bounds.
+	children map[deviceShareKey]int
 	// streamAt is, per stream, the latest append time charged on it (never ahead of now): the
 	// timeline that stream's backlog buckets refill on, which the sweep reads.
-	streamAt [ingestStreams]time.Time
-	// sweptTo is, per stream, the latest refill time (fullAt) of a backlog bucket the sweep has
-	// dropped: a new backlog bucket started before it may be one the sweep dropped.
-	sweptTo   [ingestStreams]time.Time
+	streamAt  [ingestStreams]time.Time
 	lastSweep time.Time
 	lastLog   time.Time
 	unlogged  int
 }
 
 // deviceShareKey is a share's owner: a device on its own subject (gateway ""), or a child as one
-// gateway names it on its own namespace.
+// gateway names it on its own namespace. A key with a gateway and no device is that gateway's
+// overflow share (see maxGatewayChildren); a device on its own subject always has a token.
 type deviceShareKey struct{ tenant, gateway, device string }
 
 // A device's buckets: its live bucket, then one backlog bucket per stream (1 + the stream).
@@ -168,6 +186,8 @@ type deviceShareBucket struct {
 	tokens float64
 	mark   time.Time
 	fullAt time.Time
+	// chargedAt is the wall time of the bucket's latest charge, admitted or not.
+	chargedAt time.Time
 }
 
 // DeviceShareOption configures a DeviceShare at construction.
@@ -187,6 +207,16 @@ func WithDeviceShareBuckets(n int) DeviceShareOption {
 	return func(s *DeviceShare) {
 		if n > 0 {
 			s.maxBuckets = n
+		}
+	}
+}
+
+// WithDeviceShareGatewayChildren replaces DefaultDeviceShareGatewayChildren. A non-positive value
+// is ignored.
+func WithDeviceShareGatewayChildren(n int) DeviceShareOption {
+	return func(s *DeviceShare) {
+		if n > 0 {
+			s.maxGatewayChildren = n
 		}
 	}
 }
@@ -215,12 +245,14 @@ func NewDeviceShare(fraction float64, minBurst int, resolve core.TenantCeilingRe
 		panic("processor.NewDeviceShare: a ceiling resolver and a fraction in (0, 1) are required")
 	}
 	s := &DeviceShare{
-		fraction:   fraction,
-		minBurst:   float64(max(minBurst, 1)),
-		ceiling:    resolve,
-		now:        time.Now,
-		maxBuckets: DefaultDeviceShareBuckets,
-		devices:    make(map[deviceShareKey]*deviceShareEntry),
+		fraction:           fraction,
+		minBurst:           float64(max(minBurst, 1)),
+		ceiling:            resolve,
+		now:                time.Now,
+		maxBuckets:         DefaultDeviceShareBuckets,
+		maxGatewayChildren: DefaultDeviceShareGatewayChildren,
+		devices:            make(map[deviceShareKey]*deviceShareEntry),
+		children:           make(map[deviceShareKey]int),
 	}
 	for _, opt := range opts {
 		opt(s)
@@ -286,6 +318,12 @@ func (s *DeviceShare) AllowGatewayN(tenant, gateway, device string, stream int, 
 	}
 	key := deviceShareKey{tenant, gateway, device}
 	e := s.devices[key]
+	if e == nil && gateway != "" && s.children[deviceShareKey{tenant: tenant, gateway: gateway}] >= s.maxGatewayChildren {
+		// The gateway already holds its cap of children's shares: this child is metered on the
+		// gateway's overflow share.
+		key = deviceShareKey{tenant: tenant, gateway: gateway}
+		e = s.devices[key]
+	}
 	if e == nil {
 		if len(s.devices) >= s.maxBuckets {
 			s.mu.Unlock()
@@ -296,11 +334,9 @@ func (s *DeviceShare) AllowGatewayN(tenant, gateway, device string, stream int, 
 		}
 		e = &deviceShareEntry{}
 		s.devices[key] = e
-	}
-	if lane != deviceShareLive && !e.lanes[lane].used && at.Before(s.sweptTo[stream]) {
-		// The backlog bucket would start before a refill time the sweep has already dropped, so it
-		// may be the bucket dropped: meter the charge on the live bucket, never on a fresh burst.
-		lane, at = deviceShareLive, now
+		if key.gateway != "" && key.device != "" {
+			s.children[deviceShareKey{tenant: tenant, gateway: gateway}]++
+		}
 	}
 	b := &e.lanes[lane]
 	if !b.used {
@@ -320,6 +356,7 @@ func (s *DeviceShare) AllowGatewayN(tenant, gateway, device string, stream int, 
 		b.tokens -= float64(n)
 	}
 	b.fullAt = b.mark.Add(time.Duration((burst - b.tokens) / rate * float64(time.Second)))
+	b.chargedAt = now
 	var logIt bool
 	var suppressed int
 	if !ok {
@@ -370,12 +407,10 @@ func (s *DeviceShare) sweepLocked(now time.Time) {
 			if lane == deviceShareLive {
 				refilled = !now.Before(b.fullAt)
 			} else {
-				refilled = s.streamAt[lane-1].Sub(b.fullAt) >= deviceShareReorderMargin
+				refilled = s.streamAt[lane-1].Sub(b.fullAt) >= deviceShareReorderMargin &&
+					now.Sub(b.chargedAt) >= deviceShareBacklogIdle
 			}
 			if refilled {
-				if lane != deviceShareLive && b.fullAt.After(s.sweptTo[lane-1]) {
-					s.sweptTo[lane-1] = b.fullAt
-				}
 				*b = deviceShareBucket{}
 			} else {
 				inUse = true
@@ -383,6 +418,14 @@ func (s *DeviceShare) sweepLocked(now time.Time) {
 		}
 		if !inUse {
 			delete(s.devices, k)
+			if k.gateway != "" && k.device != "" {
+				ns := deviceShareKey{tenant: k.tenant, gateway: k.gateway}
+				if s.children[ns] <= 1 {
+					delete(s.children, ns)
+				} else {
+					s.children[ns]--
+				}
+			}
 		}
 	}
 }
