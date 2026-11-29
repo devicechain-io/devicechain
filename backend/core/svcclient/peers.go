@@ -5,6 +5,7 @@ package svcclient
 
 import (
 	"errors"
+	"strconv"
 	"strings"
 
 	"github.com/devicechain-io/dc-microservice/auth"
@@ -94,6 +95,11 @@ func (p *Peers) URL(target config.ServiceEndpoint) (string, error) {
 // that is its OWN mounted credential, and only that: a shared secret in its configuration does not
 // make it ready, and is never used (New discards it for an area-bound subject).
 func (p *Peers) mintReady() error {
+	if _, near := areaBoundNearMiss(p.area); near {
+		// Its clients can never mint (New refuses the subject), so it is not ready, whatever
+		// secret the configuration holds.
+		return MissingError{Key: "functional area " + strconv.Quote(p.area)}
+	}
 	if auth.IsAreaBoundCaller(p.area) {
 		path := auth.AreaMintCredentialFile(areaCredentialDir, p.area)
 		if _, err := readAreaCredential(path); err != nil {
