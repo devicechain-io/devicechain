@@ -84,6 +84,15 @@ func TestStructLiteralMicroserviceMethods(t *testing.T) {
 			ms.MarkNotLive(errors.New("gone"))
 			assert.ErrorContains(t, ms.Live(), "gone")
 		}},
+		// Readiness holds work at their zero value, like the liveness latch.
+		{name: "HoldReadiness", call: func(t *testing.T, ms *Microservice) {
+			ms.HoldReadiness("literal")
+			assert.True(t, ms.readinessHeld())
+		}},
+		{name: "ReleaseReadiness", call: func(t *testing.T, ms *Microservice) {
+			ms.ReleaseReadiness("never-held")
+			assert.False(t, ms.readinessHeld())
+		}},
 		{name: "NewHttpServer", call: func(t *testing.T, ms *Microservice) { assert.NotNil(t, ms.NewHttpServer(0)) }},
 		{name: "NewOpsServer", call: func(t *testing.T, ms *Microservice) {
 			server := ms.NewOpsServer()

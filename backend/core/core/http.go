@@ -89,6 +89,10 @@ func (ms *Microservice) NewOpsServer() *HttpServer {
 // whose broker connection closed during startup would otherwise pass its startup probe
 // and join its Service endpoints mute.
 //
+// /readyz is also 503 while any HoldReadiness hold is set. A hold is revocable and
+// leaves /healthz, the gate and its consumers alone: it pulls the pod from its Service
+// endpoints and nothing else. Its name goes to the log, not to the body.
+//
 // It must be called at most once per mux: ServeMux panics on a duplicate pattern, and
 // that panic is the enforcement — a second caller is a routing mistake, not a runtime
 // condition.
@@ -111,7 +115,7 @@ func (ms *Microservice) RegisterProbes(gate *ReadinessGate) {
 	})
 
 	mux.HandleFunc("/readyz", func(w http.ResponseWriter, _ *http.Request) {
-		if gate != nil && gate.Ready() && !gate.Draining() && ms.Live() == nil {
+		if gate != nil && gate.Ready() && !gate.Draining() && ms.Live() == nil && !ms.readinessHeld() {
 			w.WriteHeader(http.StatusOK)
 			return
 		}
