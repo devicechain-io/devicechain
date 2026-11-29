@@ -6,6 +6,7 @@
 package bootstrap
 
 import (
+	"errors"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -213,7 +214,9 @@ func TestWindowsEscrowOnALoopbackShareGetsTheShareDescriptor(t *testing.T) {
 // fallback as a refused restriction: a volume with no access lists warns and writes, a
 // path the operator named warns and writes with its directory's access list, and the
 // default path refuses and leaves nothing. Where the create call refuses the list but
-// the restriction after it is accepted, the artifact is owner-only and nothing is said.
+// the restriction after it is accepted, the artifact ends owner-only but is still
+// warned about: it was not owner-only from creation, and a reader that opened it in
+// between keeps its handle (TestWindowsEscrowARetainedReaderOutlivesTheRestriction).
 func TestWindowsEscrowCreationRefusalFollowsTheFallback(t *testing.T) {
 	for _, tc := range []struct {
 		name        string
@@ -232,7 +235,7 @@ func TestWindowsEscrowCreationRefusalFollowsTheFallback(t *testing.T) {
 		{name: "refused at the default path", refusal: windows.ERROR_ACCESS_DENIED, flagsKnown: true, defaultPath: true,
 			wantErr: "Nothing was written"},
 		{name: "refused at creation, accepted after", refusal: windows.ERROR_ACCESS_DENIED, flagsKnown: true,
-			restrictOK: true, wantOwner: true},
+			restrictOK: true, wantOwner: true, wantWarn: "before it was restricted"},
 		// At the default path the create call's refusal is itself the fault to stop on:
 		// a restriction accepted afterwards would leave the empty file's first moments
 		// governed by the directory's list, which is what creating it owner-only is for.
@@ -312,6 +315,27 @@ func TestWindowsEscrowCreationRefusalFollowsTheFallback(t *testing.T) {
 // is refused with nothing left behind. The denial is stood in for by reopenEscrowTemp;
 // on a local drive, the control, the reopen is never asked.
 func TestWindowsEscrowShareThatAssignsAnotherOwnerFallsBack(t *testing.T) {
+	// anotherOwner makes every descriptor-carrying create grant only a SID this process
+	// does not hold, which is what the share's OWNER RIGHTS entry grants when the server
+	// made another account the owner. The reopen that detects it is the real one.
+	anotherOwner := func(t *testing.T) {
+		t.Helper()
+		stranger, err := windows.SecurityDescriptorFromString(ownerOnlySDDL(false, strangerSID))
+		if err != nil {
+			t.Fatal(err)
+		}
+		sa := &windows.SecurityAttributes{SecurityDescriptor: stranger}
+		sa.Length = uint32(unsafe.Sizeof(*sa))
+		orig := createFileWithSA
+		t.Cleanup(func() { createFileWithSA = orig })
+		createFileWithSA = func(name *uint16, access, mode uint32, given *windows.SecurityAttributes,
+			disposition, attrs uint32, template windows.Handle) (windows.Handle, error) {
+			if given != nil {
+				given = sa
+			}
+			return orig(name, access, mode, given, disposition, attrs, template)
+		}
+	}
 	denyReopen := func(t *testing.T) *int {
 		t.Helper()
 		orig := reopenEscrowTemp
@@ -325,16 +349,13 @@ func TestWindowsEscrowShareThatAssignsAnotherOwnerFallsBack(t *testing.T) {
 	}
 
 	t.Run("an operator path is written with its directory's access list", func(t *testing.T) {
-		calls := denyReopen(t)
+		anotherOwner(t)
 		warnings := collectWarnings(t)
 		dir := t.TempDir()
 		asRemoteDrive(t, dir)
 		path := filepath.Join(dir, "prod.escrow")
 		if err := WriteEscrow(EscrowPlan{Path: path, Passphrase: "pw"}, testRootKey, "prod", time.Now().UTC()); err != nil {
 			t.Fatalf("WriteEscrow refused an operator path on a share that assigns another owner: %v", err)
-		}
-		if *calls == 0 {
-			t.Fatal("the reopen was never asked, so the share's lock-out was never detected")
 		}
 		if err := verifyWrittenArtifact(path, "pw", testRootKey); err != nil {
 			t.Fatalf("the artifact written does not open: %v", err)
@@ -352,7 +373,7 @@ func TestWindowsEscrowShareThatAssignsAnotherOwnerFallsBack(t *testing.T) {
 	})
 
 	t.Run("the default path is refused", func(t *testing.T) {
-		denyReopen(t)
+		anotherOwner(t)
 		path := testDefaultEscrowPath(t)
 		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 			t.Fatal(err)
@@ -371,15 +392,21 @@ func TestWindowsEscrowShareThatAssignsAnotherOwnerFallsBack(t *testing.T) {
 	// open to its writer until the restriction sets the list, so the lock-out shows
 	// only then: it is asked again after the restriction, before anything is written.
 	t.Run("a lock-out the restriction causes is caught too", func(t *testing.T) {
-		origRe, origR := reopenEscrowTemp, restrictToOwner
-		t.Cleanup(func() { reopenEscrowTemp, restrictToOwner = origRe, origR })
+		stranger, err := windows.SecurityDescriptorFromString(ownerOnlySDDL(false, strangerSID))
+		if err != nil {
+			t.Fatal(err)
+		}
+		strangerACL, _, err := stranger.DACL()
+		if err != nil {
+			t.Fatal(err)
+		}
+		origS := setNamedSecurityInfo
+		t.Cleanup(func() { setNamedSecurityInfo = origS })
 		restricted := false
-		restrictToOwner = func(p string) error { restricted = true; return origR(p) }
-		reopenEscrowTemp = func(name string) error {
-			if !restricted {
-				return origRe(name)
-			}
-			return &fs.PathError{Op: "open", Path: name, Err: windows.ERROR_ACCESS_DENIED}
+		setNamedSecurityInfo = func(name string, ot windows.SE_OBJECT_TYPE, si windows.SECURITY_INFORMATION,
+			owner, group *windows.SID, _ *windows.ACL, sacl *windows.ACL) error {
+			restricted = true
+			return origS(name, ot, si, owner, group, strangerACL, sacl)
 		}
 		warnings := collectWarnings(t)
 		dir := t.TempDir()
@@ -410,6 +437,174 @@ func TestWindowsEscrowShareThatAssignsAnotherOwnerFallsBack(t *testing.T) {
 		}
 		if !isProtected(t, path) {
 			t.Error("the artifact on a local drive is not owner-only")
+		}
+	})
+}
+
+// strangerSID is a SID this process does not hold: an access list granting only it is
+// one that admits another account and not this one.
+const strangerSID = "S-1-5-21-1111111111-2222222222-3333333333-1001"
+
+// openPlain opens path for reading with a plain CreateFile and the share mode given:
+// the open a reader in another process makes, which the access list governs.
+func openPlain(t *testing.T, path string, share uint32) (windows.Handle, error) {
+	t.Helper()
+	p, err := windows.UTF16PtrFromString(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return windows.CreateFile(p, windows.GENERIC_READ, share, nil, windows.OPEN_EXISTING, windows.FILE_ATTRIBUTE_NORMAL, 0)
+}
+
+// The reopen WriteEscrow asks on a share is decided by the file's access list and
+// nothing else: refused for a file granting only another account, admitted for one
+// granting its owner. os.Open would add FILE_FLAG_BACKUP_SEMANTICS, which a token with
+// the backup privilege reads past (CI's elevated runner did, in the descriptor test's
+// control), and the check would then admit the writer to a file it is locked out of.
+func TestWindowsEscrowReopenCheckHonoursTheAccessList(t *testing.T) {
+	dir := t.TempDir()
+	locked := filepath.Join(dir, "locked")
+	writeWithDescriptor(t, locked, ownerOnlySDDL(false, strangerSID))
+	if err := reopenForAccessCheck(locked); !errors.Is(err, fs.ErrPermission) {
+		t.Errorf("the reopen check on a file granting only another account = %v, want a permission error", err)
+	}
+	owned := filepath.Join(dir, "owned")
+	writeWithDescriptor(t, owned, ownerOnlySDDL(true, strangerSID))
+	if err := reopenForAccessCheck(owned); err != nil {
+		t.Errorf("the reopen check on a file granting its owner = %v, want it admitted", err)
+	}
+}
+
+// Why a list applied after creation is warned about even when it is applied: a handle
+// opened before it keeps reading. A reader opens the temporary file between its plain
+// creation (the create call refused the owner-only list) and the restriction, and
+// after WriteEscrow it still reads the whole artifact, even once the published file's
+// list admits nobody and a fresh open is refused.
+func TestWindowsEscrowARetainedReaderOutlivesTheRestriction(t *testing.T) {
+	origC, origR := createFileWithSA, restrictToOwner
+	t.Cleanup(func() { createFileWithSA, restrictToOwner = origC, origR })
+	createFileWithSA = func(name *uint16, access, mode uint32, sa *windows.SecurityAttributes,
+		disposition, attrs uint32, template windows.Handle) (windows.Handle, error) {
+		if sa != nil {
+			return windows.InvalidHandle, windows.ERROR_ACCESS_DENIED
+		}
+		return origC(name, access, mode, sa, disposition, attrs, template)
+	}
+	var reader windows.Handle = windows.InvalidHandle
+	t.Cleanup(func() {
+		if reader != windows.InvalidHandle {
+			windows.CloseHandle(reader)
+		}
+	})
+	restrictToOwner = func(p string) error {
+		h, err := openPlain(t, p, windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE)
+		if err != nil {
+			t.Errorf("the reader could not open the temporary file before its restriction: %v", err)
+		} else {
+			reader = h
+		}
+		return origR(p)
+	}
+	warnings := collectWarnings(t)
+	path := filepath.Join(t.TempDir(), "prod.escrow")
+	if err := WriteEscrow(EscrowPlan{Path: path, Passphrase: "pw"}, testRootKey, "prod", time.Now().UTC()); err != nil {
+		t.Fatal(err)
+	}
+	if reader == windows.InvalidHandle {
+		t.Fatal("no reader was opened, so nothing was shown")
+	}
+	if len(*warnings) != 1 || !strings.Contains((*warnings)[0], "before it was restricted") {
+		t.Errorf("warnings = %q, want the one saying a reader could have opened it before it was restricted", *warnings)
+	}
+	want, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Close the published file to everyone, then read through the retained handle.
+	none, err := windows.SecurityDescriptorFromString("D:P")
+	if err != nil {
+		t.Fatal(err)
+	}
+	empty, _, _ := none.DACL()
+	if err := windows.SetNamedSecurityInfo(path, windows.SE_FILE_OBJECT,
+		windows.DACL_SECURITY_INFORMATION|windows.PROTECTED_DACL_SECURITY_INFORMATION, nil, nil, empty, nil); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		open, _ := windows.SecurityDescriptorFromString("D:(A;;FA;;;WD)")
+		dacl, _, _ := open.DACL()
+		windows.SetNamedSecurityInfo(path, windows.SE_FILE_OBJECT, windows.DACL_SECURITY_INFORMATION, nil, nil, dacl, nil)
+	})
+	if h, err := openPlain(t, path, windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE); err == nil {
+		windows.CloseHandle(h)
+		t.Fatal("control: a fresh open of a file whose list admits nobody succeeded, so it proves nothing about the handle")
+	}
+	got := make([]byte, len(want)+1)
+	var n uint32
+	if err := windows.ReadFile(reader, got, &n, nil); err != nil {
+		t.Fatalf("the retained handle no longer reads: %v", err)
+	}
+	if string(got[:n]) != string(want) {
+		t.Errorf("the retained handle read %d bytes, want the %d-byte artifact", n, len(want))
+	}
+}
+
+// A temporary file another process holds open without FILE_SHARE_DELETE cannot be
+// removed, and it is a second copy of the artifact, so it is reported by name: a
+// warning at a path the operator named, an error at the default path. While it is
+// being written the creating handle's DELETE access keeps such a reader out, so the
+// holder opens it once it is closed, between the verify and the publish, and keeps it
+// across the publish and the cleanup.
+func TestWindowsEscrowATempFileHeldOpenIsReported(t *testing.T) {
+	hold := func(t *testing.T, dir string) *string {
+		t.Helper()
+		t.Cleanup(func() { escrowBeforePublish = nil })
+		var held string
+		escrowBeforePublish = func() {
+			temps, err := filepath.Glob(filepath.Join(dir, ".escrow-*.tmp"))
+			if err != nil || len(temps) != 1 {
+				t.Errorf("want one temporary file in %s before the publish, found %q (%v)", dir, temps, err)
+				return
+			}
+			h, err := openPlain(t, temps[0], windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE)
+			if err != nil {
+				t.Errorf("could not hold the temporary file: %v", err)
+				return
+			}
+			held = temps[0]
+			t.Cleanup(func() { windows.CloseHandle(h) })
+		}
+		return &held
+	}
+
+	t.Run("an operator path warns", func(t *testing.T) {
+		warnings := collectWarnings(t)
+		dir := t.TempDir()
+		held := hold(t, dir)
+		path := filepath.Join(dir, "prod.escrow")
+		if err := WriteEscrow(EscrowPlan{Path: path, Passphrase: "pw"}, testRootKey, "prod", time.Now().UTC()); err != nil {
+			t.Fatalf("WriteEscrow = %v, want the artifact written and the leftover warned about", err)
+		}
+		if *held == "" {
+			t.Fatal("nothing held the temporary file, so nothing was shown")
+		}
+		if len(*warnings) != 1 || !strings.Contains((*warnings)[0], *held) || !strings.Contains((*warnings)[0], "could not be removed") {
+			t.Errorf("warnings = %q, want one naming the leftover %s", *warnings, *held)
+		}
+		if err := verifyWrittenArtifact(path, "pw", testRootKey); err != nil {
+			t.Errorf("the published artifact does not open: %v", err)
+		}
+	})
+
+	t.Run("the default path fails", func(t *testing.T) {
+		path := testDefaultEscrowPath(t)
+		held := hold(t, filepath.Dir(path))
+		err := WriteEscrow(EscrowPlan{Path: path, Passphrase: "pw"}, testRootKey, "prod", time.Now().UTC())
+		if *held == "" {
+			t.Fatal("nothing held the temporary file, so nothing was shown")
+		}
+		if err == nil || !strings.Contains(err.Error(), *held) || !strings.Contains(err.Error(), "could not be removed") {
+			t.Errorf("WriteEscrow = %v, want an error naming the leftover %s", err, *held)
 		}
 	})
 }

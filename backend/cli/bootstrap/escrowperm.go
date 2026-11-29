@@ -95,14 +95,9 @@ var errShareLocksOutWriter = errors.New("the share made another account the owne
 
 // reopenEscrowTemp opens the temporary file at name again and closes it, which is how
 // writeEscrowTemp learns, on a share, whether the owner-only access list still admits
-// this process. A test replaces it to stand in for a share that assigns another owner.
-var reopenEscrowTemp = func(name string) error {
-	f, err := os.Open(name)
-	if err != nil {
-		return err
-	}
-	return f.Close()
-}
+// this process: reopenForAccessCheck, which on Windows is an open the access list
+// governs for every token. A test replaces it to count when it is asked.
+var reopenEscrowTemp = reopenForAccessCheck
 
 // createPlainEscrowTemp creates a temporary file in dir with the platform's ordinary
 // permissions: mode 0600 where the mode is the whole of a file's access, its

@@ -570,7 +570,11 @@ func readHidden(prompt string) (string, error) {
 // publish itself is therefore exclusive (publishEscrowArtifact), so the run that
 // publishes second fails loudly with the same refusal instead of replacing the
 // first run's artifact, the only second copy of a key that is already in use.
-func WriteEscrow(plan EscrowPlan, rootKeyBase64, instance string, now time.Time) error {
+//
+// The temporary files it wrote are removed whatever the outcome, and one that cannot
+// be removed is reported by name (removeEscrowTemps): it is a second copy of the
+// artifact.
+func WriteEscrow(plan EscrowPlan, rootKeyBase64, instance string, now time.Time) (retErr error) {
 	key, err := base64.StdEncoding.DecodeString(rootKeyBase64)
 	if err != nil {
 		return fmt.Errorf("decoding the instance root key: %w", err)
@@ -609,9 +613,12 @@ func WriteEscrow(plan EscrowPlan, rootKeyBase64, instance string, now time.Time)
 	// is fsynced because the whole point of the file is to survive the machine, and
 	// bootstrap goes on to spend ten minutes building a cluster around a key whose
 	// only other copy would otherwise be an unflushed page.
+	// The published artifact is a second name for the temporary file, which stays.
+	var temps []string
+	defer func() { retErr = removeEscrowTemps(temps, plan.Path, instance, retErr) }()
 	tmpName, err := writeEscrowTemp(dir, encoded, plan.Path, instance, true)
 	if tmpName != "" {
-		defer os.Remove(tmpName) // the published artifact is a second name for it, which stays
+		temps = append(temps, tmpName)
 	}
 	// 🔴 A SHARE THAT GIVES THE FILE ANOTHER OWNER. The owner-only list on a share
 	// grants whoever the server makes the file's owner (ownerOnlySDDL), which is the
@@ -635,7 +642,7 @@ func WriteEscrow(plan EscrowPlan, rootKeyBase64, instance string, now time.Time)
 		var plain string
 		plain, err = writeEscrowTemp(dir, encoded, plan.Path, instance, false)
 		if plain != "" {
-			defer os.Remove(plain)
+			temps = append(temps, plain)
 		}
 		tmpName = plain
 	}
@@ -672,6 +679,36 @@ func WriteEscrow(plan EscrowPlan, rootKeyBase64, instance string, now time.Time)
 	}
 	syncDir(dir)
 	return nil
+}
+
+// removeEscrowTemps removes the temporary files WriteEscrow wrote and returns err, the
+// write's own outcome, with any removal failure applied to it.
+//
+// 🔴 A TEMPORARY FILE THAT STAYS IS A SECOND COPY OF THE ARTIFACT. Another process
+// holding it open without FILE_SHARE_DELETE (a reader the directory's access list let
+// in, a scanner, an indexer) makes the removal fail on Windows, and a failure that was
+// dropped would leave the sealed key under a name nobody was told about. So it is
+// reported with the name left behind: at a path the operator named, as a warning (the
+// artifact itself is where it was asked to be, or the write's own error says why not);
+// at the default path, as an error, since that is dcctl's own directory and the
+// operator never chose to keep anything else there.
+func removeEscrowTemps(temps []string, path, instance string, err error) error {
+	var left []string
+	for _, name := range temps {
+		if rerr := os.Remove(name); rerr != nil && !errors.Is(rerr, fs.ErrNotExist) {
+			left = append(left, fmt.Sprintf("%s (%v)", name, rerr))
+		}
+	}
+	if len(left) == 0 {
+		return err
+	}
+	msg := fmt.Sprintf("the temporary escrow file %s could not be removed; it is a copy of the escrow artifact "+
+		"for %s, sealed by the same passphrase. Delete it once nothing holds it open.", strings.Join(left, ", "), path)
+	if isDefaultEscrowPath(path, instance) {
+		return errors.Join(err, errors.New(msg))
+	}
+	escrowWarn(msg)
+	return err
 }
 
 // writeEscrowTemp writes encoded to a new temporary file in dir, flushes and closes it,
@@ -744,15 +781,34 @@ func writeEscrowTemp(dir string, encoded []byte, path, instance string, ownerOnl
 			}
 			return nil
 		}
+		// A file this account is locked out of is removed through the handle that
+		// created it, before anything is written to it.
+		discard := func(err error) (string, error) {
+			if derr := discardEscrowTemp(tmp); derr != nil {
+				return name, fmt.Errorf("%w (and removing %s: %v)", err, name, derr)
+			}
+			return name, err
+		}
 		if err := lockedOut(); err != nil {
-			return fail(err)
+			return discard(err)
 		}
 		if err := restrictToOwner(name); err != nil {
 			if refusal := ownerOnlyFailure(path, instance, err); refusal != nil {
 				return fail(refusal)
 			}
 		} else if err := lockedOut(); err != nil {
-			return fail(err)
+			return discard(err)
+		} else if refused != nil {
+			// 🔴 RESTRICTED AFTERWARDS IS NOT OWNER-ONLY FROM THE START. The file existed
+			// with its directory's access list until the call above, and Windows does not
+			// revoke a handle when the list changes: an account that opened it in between
+			// keeps reading it, including the artifact written next. Nothing here can see
+			// whether that happened, so it is never silent.
+			escrowWarn(fmt.Sprintf("the volume holding %s refused an owner-only access list when the escrow "+
+				"artifact was created (%v), so it was created with the access list of its directory and limited "+
+				"to your account only afterwards. An account that could read that directory could have opened "+
+				"the file in between, before it was restricted, and could keep reading it through that handle. "+
+				"Restrict the directory, or move the artifact to a directory under your user profile.", path, refused))
 		}
 	}
 	if _, err := tmp.Write(encoded); err != nil {

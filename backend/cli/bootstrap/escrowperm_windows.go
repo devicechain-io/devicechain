@@ -149,6 +149,42 @@ func dirIsRemote(dir string) bool {
 	return escrowPathIsRemote(abs, driveTypeProbe)
 }
 
+// reopenForAccessCheck opens the file at name for reading and closes it, with a plain
+// CreateFile that the file's access list decides.
+//
+// 🔴 NOT os.Open. Go opens a file for reading with FILE_FLAG_BACKUP_SEMANTICS (so a
+// directory opens too), and a token with the backup privilege enabled, as an elevated
+// administrator's or a backup service's can be, then reads past the access list. The
+// check would say the writer is admitted by a list that grants only another owner,
+// and the artifact would be written into a file its writer cannot open again. The
+// share mode admits the create handle, which is open for writing.
+func reopenForAccessCheck(name string) error {
+	p, err := windows.UTF16PtrFromString(name)
+	if err != nil {
+		return err
+	}
+	h, err := windows.CreateFile(p, windows.GENERIC_READ,
+		windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE, nil,
+		windows.OPEN_EXISTING, windows.FILE_ATTRIBUTE_NORMAL, 0)
+	if err != nil {
+		return &fs.PathError{Op: "open", Path: name, Err: err}
+	}
+	return windows.CloseHandle(h)
+}
+
+// discardEscrowTemp removes the temporary file f through its own handle, which holds
+// DELETE from its creation (createEscrowTemp), and closes it. By name the delete could
+// be refused by the very access list that made the file useless.
+func discardEscrowTemp(f *os.File) error {
+	info := struct{ DeleteFile uint8 }{1} // FILE_DISPOSITION_INFO
+	err := windows.SetFileInformationByHandle(windows.Handle(f.Fd()), windows.FileDispositionInfo,
+		(*byte)(unsafe.Pointer(&info)), uint32(unsafe.Sizeof(info)))
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	return err
+}
+
 // escrowDirIsRemote is dirIsRemote, for writeEscrowTemp to ask whether the owner-only
 // list it sets can lock this process out (errShareLocksOutWriter).
 func escrowDirIsRemote(dir string) bool { return dirIsRemote(dir) }
@@ -182,7 +218,11 @@ func createEscrowTemp(dir string) (f *os.File, refused error, err error) {
 	}
 	sa := &windows.SecurityAttributes{SecurityDescriptor: sd}
 	sa.Length = uint32(unsafe.Sizeof(*sa))
-	const access = windows.GENERIC_READ | windows.GENERIC_WRITE
+	// DELETE as well, granted to the creator whatever the list says: a file the list
+	// turns out to lock this account out of (errShareLocksOutWriter) is then removed
+	// through this handle (discardEscrowTemp), where a later delete by name would be
+	// refused by that same list and leave it behind.
+	const access = windows.GENERIC_READ | windows.GENERIC_WRITE | windows.DELETE
 	for try := 0; try < 100; try++ {
 		var rnd [8]byte
 		if _, err := rand.Read(rnd[:]); err != nil {
