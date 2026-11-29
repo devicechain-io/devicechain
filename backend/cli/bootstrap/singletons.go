@@ -389,14 +389,15 @@ var precheckSharedStore = func(ctx context.Context, st *State) (instanceStore, e
 	if st.Install == nil {
 		return instanceStore{}, nil
 	}
-	limit, err := instanceConnectionLimit(st)
+	need, err := instanceConnectionNeed(st)
 	if err != nil {
 		return instanceStore{}, fmt.Errorf("sizing this instance's connection limit: %w", err)
 	}
 	rdb := st.Install.Outputs.Rdb
 	var store instanceStore
 	err = withProvisionerSession(ctx, st.KubeContext, rdb, func(q instanceDBQuerier) error {
-		if err := admitInstance(ctx, q, st.Instance, connectionAdmission{Limit: limit, Budget: rdb.MaxConnections}); err != nil {
+		// The instance's login and its area logins, together: what provisionInstanceDatabase admits.
+		if err := admitInstance(ctx, q, st.Instance, connectionAdmission{Limit: need.total(), Budget: rdb.MaxConnections, Areas: need.Areas}); err != nil {
 			return err
 		}
 		store, err = readInstanceStore(ctx, q, st.Instance)

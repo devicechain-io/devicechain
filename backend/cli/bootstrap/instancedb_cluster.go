@@ -96,13 +96,19 @@ var provisionInstanceDatabase = func(ctx context.Context, st *State, rdb Cluster
 	if st.Credentials == nil || st.Credentials.RDBInstancePassword == "" {
 		return errors.New("no password was settled for this instance's own database login")
 	}
-	limit, err := instanceConnectionLimit(st)
+	need, err := instanceConnectionNeed(st)
 	if err != nil {
 		return fmt.Errorf("sizing this instance's connection limit: %w", err)
 	}
-	admit := connectionAdmission{Limit: limit, Budget: rdb.MaxConnections}
+	// The area logins' Secrets before the logins, as the instance login's Secret is written
+	// before it (writeMintedSecrets): a login is given the password its Secret holds.
+	areas, err := areaDatabaseLogins(ctx, st, need.Areas)
+	if err != nil {
+		return err
+	}
+	admit := connectionAdmission{Limit: need.Instance, Budget: rdb.MaxConnections}
 	return withProvisionerSession(ctx, st.KubeContext, rdb, func(q instanceDBQuerier) error {
-		return ensureInstanceDatabase(ctx, q, st.Instance, st.Credentials.RDBInstancePassword, admit)
+		return ensureInstanceDatabaseAndAreaLogins(ctx, q, st.Instance, st.Credentials.RDBInstancePassword, admit, areas)
 	})
 }
 

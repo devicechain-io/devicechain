@@ -92,6 +92,14 @@ func readInstanceLoginLimit(ctx context.Context, q instanceDBQuerier, instance s
 // asks whether the store would admit it — without changing anything. It returns the limit
 // the login holds now.
 func checkInstanceLoginResize(ctx context.Context, q instanceDBQuerier, instance string, admit connectionAdmission) (int, error) {
+	return checkInstanceAndAreaLoginsResize(ctx, q, instance, admit, nil)
+}
+
+// checkInstanceAndAreaLoginsResize is checkInstanceLoginResize over the instance's login and
+// its area logins together (areadbrole.go). An area login that does not exist yet is a grow:
+// it enters the count. With no area logins it is exactly checkInstanceLoginResize.
+func checkInstanceAndAreaLoginsResize(ctx context.Context, q instanceDBQuerier, instance string,
+	admit connectionAdmission, areas []areaLimit) (int, error) {
 	if err := validateAdmission(instance, admit); err != nil {
 		return 0, err
 	}
@@ -99,16 +107,39 @@ func checkInstanceLoginResize(ctx context.Context, q instanceDBQuerier, instance
 	if err != nil {
 		return 0, err
 	}
-	if loginResizeFor(have, admit.Limit) != loginResizeGrow {
+	areaHave, err := readAreaLogins(ctx, q, instance, areas)
+	if err != nil {
+		return have, err
+	}
+	if loginResizeFor(have, admit.Limit) != loginResizeGrow && !areaLoginsGrow(areaHave, areas) {
 		return have, nil
 	}
-	return have, admitInstance(ctx, q, instance, admit)
+	return have, admitInstance(ctx, q, instance, admitted(peakAdmission(have, admit), peakAreaLimits(areaHave, areas)))
+}
+
+// peakAdmission is the instance login's limit while a rollout runs: the larger of what it
+// holds and what this release needs. A login with no limit is counted at the need.
+func peakAdmission(have int, admit connectionAdmission) connectionAdmission {
+	if have > admit.Limit {
+		return connectionAdmission{Limit: have, Budget: admit.Budget}
+	}
+	return admit
 }
 
 // growInstanceLogin raises the login's limit to admit.Limit when it holds less, admitting
 // the larger limit under the same lock bootstrap admits under. It returns the limit the
 // login held before.
 func growInstanceLogin(ctx context.Context, q instanceDBQuerier, instance string, admit connectionAdmission) (int, error) {
+	return growInstanceAndAreaLogins(ctx, q, instance, admit, nil)
+}
+
+// growInstanceAndAreaLogins is growInstanceLogin over the instance's login and its area logins
+// together, under one admission. Every area login is then made to exist at the larger of its
+// limit and its need, with the password its Secret holds (ensureAreaLogin) — on every upgrade,
+// not only on a grow, so a login re-passworded or removed outside dcctl is put back before the
+// rollout. With no area logins it is exactly growInstanceLogin.
+func growInstanceAndAreaLogins(ctx context.Context, q instanceDBQuerier, instance string,
+	admit connectionAdmission, areas []areaLogin) (int, error) {
 	if err := validateAdmission(instance, admit); err != nil {
 		return 0, err
 	}
@@ -124,13 +155,35 @@ func growInstanceLogin(ctx context.Context, q instanceDBQuerier, instance string
 	if err != nil {
 		return 0, err
 	}
-	if loginResizeFor(have, admit.Limit) != loginResizeGrow {
-		return have, nil
-	}
-	if err := admitInstance(ctx, q, instance, admit); err != nil {
+	want := limitsOf(areas)
+	areaHave, err := readAreaLogins(ctx, q, instance, want)
+	if err != nil {
 		return have, err
 	}
-	return have, alterInstanceLoginLimit(ctx, q, instance, admit.Limit)
+	grow := loginResizeFor(have, admit.Limit) == loginResizeGrow
+	if !grow && !areaLoginsGrow(areaHave, want) {
+		return have, ensureAreaLogins(ctx, q, instance, areas, peakAreaLimits(areaHave, want))
+	}
+	if err := admitInstance(ctx, q, instance, admitted(peakAdmission(have, admit), peakAreaLimits(areaHave, want))); err != nil {
+		return have, err
+	}
+	if grow {
+		if err := alterInstanceLoginLimit(ctx, q, instance, admit.Limit); err != nil {
+			return have, err
+		}
+	}
+	return have, ensureAreaLogins(ctx, q, instance, areas, peakAreaLimits(areaHave, want))
+}
+
+// ensureAreaLogins runs ensureAreaLogin for every area login at the limit given for it.
+func ensureAreaLogins(ctx context.Context, q instanceDBQuerier, instance string, areas []areaLogin, limits []areaLimit) error {
+	for i, l := range areas {
+		l.Limit = limits[i].Limit
+		if err := ensureAreaLogin(ctx, q, instance, l); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // shrinkInstanceLogin lowers the login's limit to admit.Limit when it holds more. It returns
@@ -173,13 +226,14 @@ var upgradeLoginSession = func(ctx context.Context, st *State, fn func(instanceD
 	return withProvisionerSession(ctx, st.KubeContext, st.Install.Outputs.Rdb, fn)
 }
 
-// upgradeLoginNeed is how many connections this release needs the instance's login to hold.
-func upgradeLoginNeed(st *State) (int, error) {
-	limit, err := instanceConnectionLimit(st)
+// upgradeLoginNeed is how many connections this release needs the instance's login, and each
+// of its area logins, to hold.
+func upgradeLoginNeed(st *State) (connectionNeed, error) {
+	need, err := instanceConnectionNeed(st)
 	if err != nil {
-		return 0, fmt.Errorf("sizing this instance's connection limit: %w", err)
+		return connectionNeed{}, fmt.Errorf("sizing this instance's connection limit: %w", err)
 	}
-	return limit, nil
+	return need, nil
 }
 
 // upgradeLoginAdmission is limit, admitted against the budget of the store the install
@@ -202,17 +256,22 @@ func upgradeLoginAdmission(st *State, limit int) (connectionAdmission, error) {
 // line. So a rehearsal says what the real run checks, the way the bootstrap's budget
 // check does under --dry-run.
 func precheckUpgradeLogin(ctx context.Context, st *State) error {
-	limit, err := upgradeLoginNeed(st)
+	need, err := upgradeLoginNeed(st)
 	if err != nil {
 		return err
 	}
 	if st.DryRun {
 		wouldDo(fmt.Sprintf("check the instance's database login against this release's need of %d "+
 			"connections, re-sizing it (grow before the rollout, shrink after) and refusing a grow the "+
-			"relational store has no budget for", limit))
+			"relational store has no budget for", need.Instance))
+		for _, a := range need.Areas {
+			wouldDo(fmt.Sprintf("make area %s's database login %s exist with %d connections, minting its "+
+				"Secret %s if it is absent", a.Area, areaRoleName(st.Instance, a.Area), a.Limit,
+				areaDatabaseSecretName(st.Instance, a.Area)))
+		}
 		return nil
 	}
-	admit, err := upgradeLoginAdmission(st, limit)
+	admit, err := upgradeLoginAdmission(st, need.Instance)
 	if err != nil {
 		return err
 	}
@@ -220,7 +279,7 @@ func precheckUpgradeLogin(ctx context.Context, st *State) error {
 	doing("checking the instance's database login against this release's connection need")
 	var have int
 	err = upgradeLoginSession(ctx, st, func(q instanceDBQuerier) (err error) {
-		have, err = checkInstanceLoginResize(ctx, q, st.Instance, admit)
+		have, err = checkInstanceAndAreaLoginsResize(ctx, q, st.Instance, admit, need.Areas)
 		return err
 	})
 	if errors.Is(err, errNoConnectionBudget) {
@@ -238,11 +297,11 @@ func precheckUpgradeLogin(ctx context.Context, st *State) error {
 // Indirected so the rollout's bracket can be driven without a store; the SQL is
 // growInstanceLogin and shrinkInstanceLogin, tested against a real PostgreSQL.
 var resizeUpgradeLogin = func(ctx context.Context, st *State, dir loginResize) error {
-	limit, err := upgradeLoginNeed(st)
+	need, err := upgradeLoginNeed(st)
 	if err != nil {
 		return err
 	}
-	admit, err := upgradeLoginAdmission(st, limit)
+	admit, err := upgradeLoginAdmission(st, need.Instance)
 	if err != nil {
 		return err
 	}
@@ -251,13 +310,23 @@ var resizeUpgradeLogin = func(ctx context.Context, st *State, dir loginResize) e
 		what = "trimming the instance's database login to this release's need"
 	}
 	doing(what)
+	// The area logins' Secrets before the grow, which gives each login its Secret's password.
+	// An instance that runs no area-bound relational area reads none.
+	var areas []areaLogin
+	if dir == loginResizeGrow {
+		if areas, err = areaDatabaseLogins(ctx, st, need.Areas); err != nil {
+			return fail(what, err)
+		}
+	}
 	var have int
 	err = upgradeLoginSession(ctx, st, func(q instanceDBQuerier) (err error) {
 		if dir == loginResizeShrink {
-			have, err = shrinkInstanceLogin(ctx, q, st.Instance, admit)
-		} else {
-			have, err = growInstanceLogin(ctx, q, st.Instance, admit)
+			if have, err = shrinkInstanceLogin(ctx, q, st.Instance, admit); err != nil {
+				return err
+			}
+			return shrinkAreaLogins(ctx, q, st.Instance, need.Areas)
 		}
+		have, err = growInstanceAndAreaLogins(ctx, q, st.Instance, admit, areas)
 		return err
 	})
 	if errors.Is(err, errNoConnectionBudget) {
