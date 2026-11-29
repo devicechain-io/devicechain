@@ -147,6 +147,11 @@ func TestEffectiveIntervalHoldsTheDutyCycle(t *testing.T) {
 		{60, 0, 60},
 		{60, -time.Second, 60},
 		{60, 2 * time.Minute, 1200},
+		// Past ~2.9 years of wall time nanoseconds*100 wraps int64; the delay must keep growing.
+		{60, 100_000_000 * time.Second, 1_000_000_000},
+		{60, 3 * 365 * 24 * time.Hour, 3 * 365 * 24 * 3600 * 10},
+		{60, time.Duration(1<<63 - 1), 92_233_720_369},
+		{60, 100_000_000*time.Second + time.Nanosecond, 1_000_000_001},
 	} {
 		if got := EffectiveIntervalSeconds(tc.interval, tc.took); got != tc.want {
 			t.Errorf("EffectiveIntervalSeconds(%d, %s) = %d, want %d", tc.interval, tc.took, got, tc.want)
