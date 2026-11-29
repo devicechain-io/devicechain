@@ -18,8 +18,10 @@ import (
 	"fmt"
 	"math/big"
 	"net"
+	"os"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -389,23 +391,47 @@ func TestCancellingTheContextEndsAProbeInFlight(t *testing.T) {
 	}
 }
 
+// dialFailure wraps a socket error the way net.Dialer reports one.
+func dialFailure(errno syscall.Errno) error {
+	return &net.OpError{Op: "dial", Net: "tcp", Err: os.NewSyscallError("connect", errno)}
+}
+
 func TestClassifyMapsEachOutcome(t *testing.T) {
+	noServers := nats.ErrNoServers // what nats.go returns once a dial failed
 	cases := []struct {
 		name      string
 		err       error
 		connected bool
+		dialErr   error
 		want      Result
 	}{
 		// nil error is admission, whatever happened to the connection afterwards.
-		{"admitted", nil, true, Open},
-		{"admitted, connection gone", nil, false, Open},
-		{"authorization violation", fmt.Errorf("wrapped: %w", nats.ErrAuthorization), true, Refused},
-		{"no TCP connection", errors.New("dial tcp: connection refused"), false, Unreachable},
-		{"tls wanted, not offered", nats.ErrSecureConnWanted, true, Inconclusive},
-		{"other failure after connect", errors.New("i/o timeout"), true, Inconclusive},
+		{"admitted", nil, true, nil, Open},
+		{"admitted, connection gone", nil, false, nil, Open},
+		{"authorization violation", fmt.Errorf("wrapped: %w", nats.ErrAuthorization), true, nil, Refused},
+
+		// Recognised network denial before any connection: held.
+		{"connection refused", noServers, false, dialFailure(syscall.ECONNREFUSED), Unreachable},
+		{"host unreachable", noServers, false, dialFailure(syscall.EHOSTUNREACH), Unreachable},
+		{"network unreachable", noServers, false, dialFailure(syscall.ENETUNREACH), Unreachable},
+		{"name not found", noServers, false, &net.OpError{Op: "dial", Err: &net.DNSError{Err: "no such host", Name: "nats", IsNotFound: true}}, Unreachable},
+		{"temporary DNS failure", noServers, false, &net.DNSError{Err: "server misbehaving", Name: "nats", IsTemporary: true}, Unreachable},
+		{"dial timeout", noServers, false, &net.OpError{Op: "dial", Err: os.ErrDeadlineExceeded}, Unreachable},
+
+		// A local or unrecognised dial failure says nothing about the network.
+		{"out of file descriptors", noServers, false, dialFailure(syscall.EMFILE), Inconclusive},
+		{"out of buffers", noServers, false, dialFailure(syscall.ENOBUFS), Inconclusive},
+		{"permission denied", noServers, false, dialFailure(syscall.EACCES), Inconclusive},
+		{"other DNS failure", noServers, false, &net.DNSError{Err: "bad response", Name: "nats"}, Inconclusive},
+		{"unrecognised dial error", noServers, false, errors.New("something else"), Inconclusive},
+		{"no dial error recorded", noServers, false, nil, Inconclusive},
+
+		// After a connection: only the broker's refusal is evidence.
+		{"tls wanted, not offered", nats.ErrSecureConnWanted, true, nil, Inconclusive},
+		{"other failure after connect", errors.New("i/o timeout"), true, nil, Inconclusive},
 	}
 	for _, tc := range cases {
-		if got := classify(tc.err, tc.connected); got != tc.want {
+		if got := classify(tc.err, tc.connected, tc.dialErr); got != tc.want {
 			t.Errorf("%s: classify = %q, want %q", tc.name, got, tc.want)
 		}
 	}

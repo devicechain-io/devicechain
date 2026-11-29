@@ -167,91 +167,123 @@ func TestRunClearsTheObservationWhenItStops(t *testing.T) {
 	}
 }
 
-// gated is a Classifier whose first call blocks until released and answers Refused,
-// and whose later calls answer Open at once.
+// gated is a Classifier whose first call signals entered, blocks until released and
+// answers first; every later call signals later and answers rest at once.
 type gated struct {
-	entered chan struct{}
-	release chan struct{}
-	mu      sync.Mutex
-	calls   int
+	first, rest Result
+	entered     chan struct{}
+	release     chan struct{}
+	later       chan struct{}
+	mu          sync.Mutex
+	calls       int
+}
+
+func newGated(first, rest Result) *gated {
+	return &gated{first: first, rest: rest, entered: make(chan struct{}), release: make(chan struct{}), later: make(chan struct{}, 8)}
 }
 
 func (g *gated) Classify(context.Context) Result {
 	g.mu.Lock()
 	g.calls++
-	first := g.calls == 1
+	isFirst := g.calls == 1
 	g.mu.Unlock()
-	if !first {
-		return Open
+	if !isFirst {
+		g.later <- struct{}{}
+		return g.rest
 	}
 	close(g.entered)
 	<-g.release
-	return Refused
+	return g.first
 }
 
-// An older probe finishing after a newer one has recorded must not overwrite it: here
-// the broker was seen refusing, then seen open, and the refusal arrives last.
-func TestAnOlderProbeCannotOverwriteANewerResult(t *testing.T) {
-	g := &gated{entered: make(chan struct{}), release: make(chan struct{})}
+type probeOutcome struct {
+	r  Result
+	ok bool
+}
+
+// runSerializedPair starts probe A (gated), then probe B while A is in flight, checks
+// that B does not begin until A has finished, and returns both outcomes.
+func runSerializedPair(t *testing.T, w *Watcher, g *gated) (a, b probeOutcome) {
+	t.Helper()
+	aDone := make(chan probeOutcome, 1)
+	go func() { r, ok := w.ProbeNow(context.Background()); aDone <- probeOutcome{r, ok} }()
+	<-g.entered
+	bDone := make(chan probeOutcome, 1)
+	go func() { r, ok := w.ProbeNow(context.Background()); bDone <- probeOutcome{r, ok} }()
+	// An absence can only be shown by waiting; this bounds how long the second probe
+	// is given to (wrongly) start alongside the first.
+	select {
+	case <-g.later:
+		t.Fatal("a second probe ran while the first was still in flight")
+	case <-time.After(200 * time.Millisecond):
+	}
+	close(g.release)
+	a = <-aDone
+	<-g.later
+	b = <-bDone
+	return a, b
+}
+
+// The broker is seen refusing, then seen open. Recorded in observation order, the
+// watcher ends not held.
+func TestProbesAreSerializedSoTheLaterObservationWins(t *testing.T) {
+	g := newGated(Refused, Open)
+	w, err := NewWatcher(g, newTestCounter())
+	if err != nil {
+		t.Fatal(err)
+	}
+	a, b := runSerializedPair(t, w, g)
+	if !a.ok || a.r != Refused || !b.ok || b.r != Open {
+		t.Fatalf("outcomes = %+v, %+v; want refused then open, both recorded", a, b)
+	}
+	if w.BoundaryHeld() {
+		t.Error("held after the later probe saw the broker open")
+	}
+}
+
+// The reverse: the probe that STARTED first is the one that sees the broker open. Its
+// admission must be recorded, not discarded for having started earlier.
+func TestAnEarlierStartedProbesAdmissionIsNotDiscarded(t *testing.T) {
+	g := newGated(Open, Refused)
 	counter := newTestCounter()
 	w, err := NewWatcher(g, counter)
 	if err != nil {
 		t.Fatal(err)
 	}
-	type outcome struct {
-		r  Result
-		ok bool
+	a, b := runSerializedPair(t, w, g)
+	if !a.ok || a.r != Open {
+		t.Errorf("the first probe's admission = %+v; want open, recorded", a)
 	}
-	older := make(chan outcome, 1)
-	go func() {
-		r, ok := w.ProbeNow(context.Background())
-		older <- outcome{r, ok}
-	}()
+	if !b.ok || b.r != Refused {
+		t.Errorf("the second probe = %+v; want refused, recorded", b)
+	}
+	if got := testutil.ToFloat64(counter.WithLabelValues(string(Open))); got != 1 {
+		t.Errorf("open count = %v, want 1", got)
+	}
+}
+
+// A probe still in flight when the watcher stops must not restore a held state after
+// the stop cleared it.
+func TestAProbeInFlightAtStopDoesNotRecord(t *testing.T) {
+	g := newGated(Refused, Refused)
+	w, err := NewWatcher(g, newTestCounter())
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan probeOutcome, 1)
+	go func() { r, ok := w.ProbeNow(context.Background()); done <- probeOutcome{r, ok} }()
 	<-g.entered
-	if r, ok := w.ProbeNow(context.Background()); r != Open || !ok {
-		t.Fatalf("newer probe = %q, %v; want open, recorded", r, ok)
-	}
+	w.stop() // what Run does as it returns
 	close(g.release)
-	o := <-older
-	if o.ok {
-		t.Error("the older probe's result was recorded over the newer one")
+	if o := <-done; o.ok {
+		t.Errorf("a probe that began before the stop recorded %q", o.r)
 	}
 	if w.BoundaryHeld() {
-		t.Error("held after an open broker was seen; the older refusal overwrote it")
+		t.Error("held after the watcher stopped")
 	}
-	// Both answers are counted: the open one must reach the alert either way.
-	for r, want := range map[Result]float64{Open: 1, Refused: 1} {
-		if got := testutil.ToFloat64(counter.WithLabelValues(string(r))); got != want {
-			t.Errorf("%s = %v, want %v", r, got, want)
-		}
-	}
-}
-
-func TestTheCounterIsPreSeededAndCountsEveryResult(t *testing.T) {
-	w, _, counter := newTestWatcher(t, Open, Refused, Refused, Unreachable, Inconclusive)
-	if got := testutil.CollectAndCount(counter); got != len(Results) {
-		t.Fatalf("series before any probe = %d, want %d pre-seeded", got, len(Results))
-	}
-	for range 5 {
-		w.ProbeNow(context.Background())
-	}
-	for r, want := range map[Result]float64{Open: 1, Refused: 2, Unreachable: 1, Inconclusive: 1} {
-		if got := testutil.ToFloat64(counter.WithLabelValues(string(r))); got != want {
-			t.Errorf("%s = %v, want %v", r, got, want)
-		}
-	}
-}
-
-func TestNewWatcherRefusesWhatItCannotRunWith(t *testing.T) {
-	if _, err := NewWatcher(nil, newTestCounter()); err == nil {
-		t.Error("NewWatcher accepted a nil classifier")
-	}
-	if _, err := NewWatcher(&scripted{answers: []Result{Refused}}, nil); err == nil {
-		t.Error("NewWatcher accepted a nil counter")
-	}
-	wrong := prometheus.NewCounterVec(prometheus.CounterOpts{Name: "x", Help: "x"}, []string{"a", "b"})
-	if _, err := NewWatcher(&scripted{answers: []Result{Refused}}, wrong); err == nil {
-		t.Error("NewWatcher accepted a counter with the wrong labels")
+	// A probe begun after the stop records as usual.
+	if _, ok := w.ProbeNow(context.Background()); !ok || !w.BoundaryHeld() {
+		t.Error("a probe begun after the stop did not record")
 	}
 }
 

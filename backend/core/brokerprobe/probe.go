@@ -16,13 +16,17 @@
 //
 //   - Refused: the broker said "authorization violation" after CONNECT. The boundary
 //     is held, and this is the answer a correctly configured instance gives.
-//   - Unreachable: no TCP connection could be made — the name did not resolve, the
-//     port refused, there was no route, or the dial ran out of time. The broker never
-//     spoke, so an anonymous client from this pod cannot reach it either; under an
-//     enforcing egress policy this is the steady state, and it holds the boundary.
+//   - Unreachable: the network denied the TCP connection — the name did not resolve,
+//     the port refused, there was no route to the host or network, or the dial ran out
+//     of time. The broker never spoke, so an anonymous client from this pod cannot
+//     reach it either; under an enforcing egress policy this is the steady state, and
+//     it holds the boundary. Only those recognised denials count: a dial that failed
+//     for a local reason (out of file descriptors, out of buffers) or for a reason not
+//     recognised says nothing about the network, and is Inconclusive.
 //   - Open: CONNECT was accepted and PING was answered with PONG. An anonymous client
 //     is in; the boundary is NOT held.
-//   - Inconclusive: a TCP connection was made, and then the exchange failed for any
+//   - Inconclusive: the dial failed for a reason that is not a recognised network
+//     denial, or a TCP connection was made and then the exchange failed for any
 //     reason other than an authorization violation — a TLS mismatch in either
 //     direction, a certificate that does not verify, a failed handshake, any other
 //     -ERR, a broker or callout that never answers. That says nothing about whether
@@ -66,11 +70,11 @@ const (
 	Refused Result = "refused"
 	// Open is CONNECT accepted and PONG received: an anonymous client got in.
 	Open Result = "open"
-	// Unreachable is a failure to make the TCP connection at all: DNS, refused port,
-	// no route, dial timeout.
+	// Unreachable is a recognised network denial of the TCP connection: DNS, refused
+	// port, no route, dial timeout.
 	Unreachable Result = "unreachable"
-	// Inconclusive is every failure after the TCP connection was made, other than an
-	// authorization violation.
+	// Inconclusive is every other failure: an unrecognised or local dial failure, or
+	// anything after the TCP connection was made other than an authorization violation.
 	Inconclusive Result = "inconclusive"
 )
 
@@ -170,26 +174,48 @@ func (p *Probe) Classify(ctx context.Context) Result {
 	if nc != nil {
 		nc.Close()
 	}
-	return classify(err, dialer.connected.Load())
+	return classify(err, dialer.connected.Load(), dialer.failure())
 }
 
-// classify maps what nats.Connect returned, and whether a TCP connection was ever
-// made, to a Result.
+// classify maps what nats.Connect returned, whether a TCP connection was ever made,
+// and the dial's own error when it failed, to a Result. The dial error is kept apart
+// because nats.go replaces a refused connection with "no servers available".
 //
 // A nil error is Open. With reconnect and retry-on-failed-connect both off, nats.go
 // returns nil only after the broker answered PING with PONG, so admission has
 // happened; a connection that closed a moment later does not undo that.
-func classify(err error, connected bool) Result {
+func classify(err error, connected bool, dialErr error) Result {
 	switch {
 	case err == nil:
 		return Open
 	case errors.Is(err, nats.ErrAuthorization):
 		return Refused
-	case !connected:
+	case !connected && networkDenied(dialErr):
 		return Unreachable
 	default:
 		return Inconclusive
 	}
+}
+
+// networkDenied reports whether a dial error is the network refusing the connection,
+// as opposed to this process failing to make one. Anything not recognised is not.
+func networkDenied(err error) bool {
+	if err == nil {
+		return false
+	}
+	var dnsErr *net.DNSError
+	if errors.As(err, &dnsErr) {
+		return dnsErr.IsNotFound || dnsErr.IsTemporary || dnsErr.IsTimeout
+	}
+	for _, errno := range deniedErrnos {
+		if errors.Is(err, errno) {
+			return true
+		}
+	}
+	// A dial that ran out of time. Timeout(), never Temporary(): EMFILE and ENOBUFS
+	// report Temporary, and they are this process's failure, not the network's.
+	var netErr net.Error
+	return errors.As(err, &netErr) && netErr.Timeout()
 }
 
 // boundedDialer dials inside the probe's context and records whether a TCP connection
@@ -199,12 +225,22 @@ func classify(err error, connected bool) Result {
 type boundedDialer struct {
 	ctx       context.Context
 	connected atomic.Bool
+	dialErr   atomic.Pointer[error]
+}
+
+// failure is the dial's error, or nil if it did not fail (or never ran).
+func (d *boundedDialer) failure() error {
+	if e := d.dialErr.Load(); e != nil {
+		return *e
+	}
+	return nil
 }
 
 func (d *boundedDialer) Dial(network, address string) (net.Conn, error) {
 	var dialer net.Dialer
 	conn, err := dialer.DialContext(d.ctx, network, address)
 	if err != nil {
+		d.dialErr.Store(&err)
 		return nil, err
 	}
 	d.connected.Store(true)
