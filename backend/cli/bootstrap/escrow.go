@@ -609,62 +609,38 @@ func WriteEscrow(plan EscrowPlan, rootKeyBase64, instance string, now time.Time)
 	// is fsynced because the whole point of the file is to survive the machine, and
 	// bootstrap goes on to spend ten minutes building a cluster around a key whose
 	// only other copy would otherwise be an unflushed page.
-	tmp, err := createEscrowTemp(dir)
+	tmpName, err := writeEscrowTemp(dir, encoded, plan.Path, instance, true)
+	if tmpName != "" {
+		defer os.Remove(tmpName) // the published artifact is a second name for it, which stays
+	}
+	// 🔴 A SHARE THAT GIVES THE FILE ANOTHER OWNER. The owner-only list on a share
+	// grants whoever the server makes the file's owner (ownerOnlySDDL), which is the
+	// account the share's session authenticated as on Windows servers and on Samba by
+	// default. A Samba share set to `inherit owner = yes` makes the parent directory's
+	// owner the owner instead, and the client cannot learn or name the account the
+	// server authorises before the file exists, so there the owner-only list locks this
+	// account out of what it is writing. That is the same case as any other place the
+	// list cannot be applied, and gets the same answer: refused at the default path,
+	// and at a path the operator named written with its directory's access list and a
+	// warning, rather than leaving the root key with no copy outside the cluster.
+	if errors.Is(err, errShareLocksOutWriter) {
+		if isDefaultEscrowPath(plan.Path, instance) {
+			return ownerOnlyRefusal(plan.Path, err)
+		}
+		escrowWarn(fmt.Sprintf("the network share holding %s made another account the owner of the escrow "+
+			"artifact (a share set to inherit the owner of its directory does), so an access list for its "+
+			"owner would lock your account out of it. It is written with the access list of its directory "+
+			"instead, and anyone who can read that directory can read it. Restrict the directory on the "+
+			"server, or move the artifact to a directory under your user profile.", plan.Path))
+		var plain string
+		plain, err = writeEscrowTemp(dir, encoded, plan.Path, instance, false)
+		if plain != "" {
+			defer os.Remove(plain)
+		}
+		tmpName = plain
+	}
 	if err != nil {
-		return fmt.Errorf("creating the escrow artifact: %w", err)
-	}
-	tmpName := tmp.Name()
-	defer os.Remove(tmpName) // the published artifact is a second name for it, which stays
-
-	if err := tmp.Chmod(escrowFileMode); err != nil {
-		tmp.Close()
-		return fmt.Errorf("securing the escrow artifact: %w", err)
-	}
-	// The mode above is the whole of the file's access everywhere but Windows, where
-	// it is not: there the file would keep its directory's access list. Before any
-	// content is written, so the artifact is never readable more widely than this.
-	//
-	// A volume that keeps no access lists at all (FAT and exFAT, which a removable
-	// drive often is, and some network and FUSE mounts) is told apart from a failure:
-	// no file there has more access control than its mode, so the artifact is written
-	// as it always was on such a volume and the operator is told what that means.
-	//
-	// 🔴 ANY OTHER FAILURE REFUSES ONLY AT THE DEFAULT PATH. The default is dcctl's own
-	// choice, an NTFS directory under the user's profile where the call has every
-	// reason to work, so a failure there is a fault to stop on rather than a property
-	// of the place, and the refusal comes before a byte is written. A path the operator
-	// named with --escrow-file is the operator's custody decision, and refusing there
-	// costs more than it protects: the artifact is sealed by its passphrase either way,
-	// while a refused write leaves the root key with no copy outside the cluster (the
-	// upgrade path reports the failure and carries on with none). So it is written,
-	// with a warning that says what it could not do, as a loosely permissioned
-	// passphrase file is used with one.
-	if err := restrictToOwner(tmpName); errors.Is(err, errNoAccessLists) {
-		escrowWarn(fmt.Sprintf("the volume holding %s keeps no per-file access lists (FAT, exFAT and some "+
-			"network drives do not), so the escrow artifact can be read by anyone who can read that "+
-			"drive. Keep the drive in your own custody, or move the artifact to an NTFS directory under "+
-			"your user profile.", plan.Path))
-	} else if err != nil && isDefaultEscrowPath(plan.Path, instance) {
-		tmp.Close()
-		return fmt.Errorf("securing the escrow artifact: could not limit %s to your account (%w). "+
-			"Nothing was written; re-run with --escrow-file naming a directory on an NTFS volume "+
-			"under your user profile", plan.Path, err)
-	} else if err != nil {
-		escrowWarn(fmt.Sprintf("could not limit the escrow artifact %s to your account (%v), so it keeps "+
-			"the access list of its directory and anyone who can read that directory can read it. "+
-			"Restrict the directory, or move the artifact to a directory under your user profile.",
-			plan.Path, err))
-	}
-	if _, err := tmp.Write(encoded); err != nil {
-		tmp.Close()
-		return fmt.Errorf("writing the escrow artifact: %w", err)
-	}
-	if err := tmp.Sync(); err != nil {
-		tmp.Close()
-		return fmt.Errorf("flushing the escrow artifact: %w", err)
-	}
-	if err := tmp.Close(); err != nil {
-		return fmt.Errorf("writing the escrow artifact: %w", err)
+		return err
 	}
 
 	// Prove the file opens BEFORE publishing it, so a failed check leaves nothing
@@ -696,6 +672,99 @@ func WriteEscrow(plan EscrowPlan, rootKeyBase64, instance string, now time.Time)
 	}
 	syncDir(dir)
 	return nil
+}
+
+// writeEscrowTemp writes encoded to a new temporary file in dir, flushes and closes it,
+// and returns its name. Once the file exists its name is returned with any error too,
+// for the caller to remove. With ownerOnly it is limited to its owner before a byte is
+// written; without it, it keeps its directory's access list (WriteEscrow's fallback on
+// a share that would lock this account out).
+//
+// The mode set below is the whole of the file's access everywhere but Windows, where
+// it is not: there the file would keep its directory's access list, so it is created
+// with an owner-only one (createEscrowTemp) and given it again (restrictToOwner)
+// before any content is written, and the artifact is never readable more widely.
+//
+// A volume that keeps no access lists at all (FAT and exFAT, which a removable drive
+// often is, and some network and FUSE mounts) is told apart from a failure: no file
+// there has more access control than its mode, so the artifact is written as it always
+// was on such a volume and the operator is told what that means.
+//
+// 🔴 ANY OTHER FAILURE REFUSES ONLY AT THE DEFAULT PATH, AT EITHER STEP. The default is
+// dcctl's own choice, an NTFS directory under the user's profile where the call has
+// every reason to work, so a failure there is a fault to stop on rather than a property
+// of the place, and the refusal comes before a byte is written. A path the operator
+// named with --escrow-file is the operator's custody decision, and refusing there costs
+// more than it protects: the artifact is sealed by its passphrase either way, while a
+// refused write leaves the root key with no copy outside the cluster (the upgrade path
+// reports the failure and carries on with none). So it is written, with a warning that
+// says what it could not do, as a loosely permissioned passphrase file is used with
+// one. ownerOnlyFailure is that policy, and it is applied to the create call refusing
+// the owner-only list as well as to the restriction after it: a redirector that creates
+// files but refuses a descriptor supplied with the create would otherwise fail the
+// write before the policy was ever asked.
+func writeEscrowTemp(dir string, encoded []byte, path, instance string, ownerOnly bool) (string, error) {
+	var (
+		tmp     *os.File
+		refused error
+		err     error
+	)
+	if ownerOnly {
+		tmp, refused, err = createEscrowTemp(dir)
+	} else {
+		tmp, err = createPlainEscrowTemp(dir)
+	}
+	if err != nil {
+		return "", fmt.Errorf("creating the escrow artifact: %w", err)
+	}
+	name := tmp.Name()
+	fail := func(err error) (string, error) {
+		tmp.Close()
+		return name, err
+	}
+	if err := tmp.Chmod(escrowFileMode); err != nil {
+		return fail(fmt.Errorf("securing the escrow artifact: %w", err))
+	}
+	if ownerOnly {
+		// The create call refused the owner-only list and the file was created without
+		// it. At the default path that is the refusal; elsewhere the restriction below
+		// is still tried, and its own answer is the one the policy is applied to.
+		if refused != nil && !errors.Is(refused, errNoAccessLists) && isDefaultEscrowPath(path, instance) {
+			return fail(ownerOnlyRefusal(path, refused))
+		}
+		// On a share, whether this process can still open the file is asked after each
+		// step that sets the owner-only list, before anything secret is in it.
+		remote := escrowDirIsRemote(dir)
+		lockedOut := func() error {
+			if !remote {
+				return nil
+			}
+			if err := reopenEscrowTemp(name); errors.Is(err, fs.ErrPermission) {
+				return fmt.Errorf("%w (reopening %s: %v)", errShareLocksOutWriter, name, err)
+			}
+			return nil
+		}
+		if err := lockedOut(); err != nil {
+			return fail(err)
+		}
+		if err := restrictToOwner(name); err != nil {
+			if refusal := ownerOnlyFailure(path, instance, err); refusal != nil {
+				return fail(refusal)
+			}
+		} else if err := lockedOut(); err != nil {
+			return fail(err)
+		}
+	}
+	if _, err := tmp.Write(encoded); err != nil {
+		return fail(fmt.Errorf("writing the escrow artifact: %w", err))
+	}
+	if err := tmp.Sync(); err != nil {
+		return fail(fmt.Errorf("flushing the escrow artifact: %w", err))
+	}
+	if err := tmp.Close(); err != nil {
+		return name, fmt.Errorf("writing the escrow artifact: %w", err)
+	}
+	return name, nil
 }
 
 // escrowBeforePublish, when set, runs between WriteEscrow's verify and its publish:

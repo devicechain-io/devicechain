@@ -86,6 +86,65 @@ func isDefaultEscrowPath(path, instance string) bool {
 // A test replaces it to read the warning.
 var escrowWarn = func(msg string) { fmt.Println(color.YellowString("  warning: %s", msg)) }
 
+// errShareLocksOutWriter is what writeEscrowTemp wraps when a temporary file given the
+// owner-only access list on a network share cannot be opened again by this process:
+// the server made some other account the file's owner, so the one entry, for the
+// owner, grants that account and not the one that wrote it (see ownerOnlySDDL).
+// WriteEscrow then takes the custom-path fallback.
+var errShareLocksOutWriter = errors.New("the share made another account the owner of the files it creates")
+
+// reopenEscrowTemp opens the temporary file at name again and closes it, which is how
+// writeEscrowTemp learns, on a share, whether the owner-only access list still admits
+// this process. A test replaces it to stand in for a share that assigns another owner.
+var reopenEscrowTemp = func(name string) error {
+	f, err := os.Open(name)
+	if err != nil {
+		return err
+	}
+	return f.Close()
+}
+
+// createPlainEscrowTemp creates a temporary file in dir with the platform's ordinary
+// permissions: mode 0600 where the mode is the whole of a file's access, its
+// directory's inherited access list on Windows.
+func createPlainEscrowTemp(dir string) (*os.File, error) {
+	return os.CreateTemp(dir, ".escrow-*.tmp")
+}
+
+// ownerOnlyRefusal is the refusal at the default path when the artifact cannot be
+// limited to its owner: the default is dcctl's own choice, where that is expected to
+// work, so a failure there is a fault to stop on (see WriteEscrow).
+func ownerOnlyRefusal(path string, err error) error {
+	return fmt.Errorf("securing the escrow artifact: could not limit %s to your account (%w). "+
+		"Nothing was written; re-run with --escrow-file naming a directory on an NTFS volume "+
+		"under your user profile", path, err)
+}
+
+// ownerOnlyFailure applies the one fallback policy to err, a failure to limit the
+// artifact at path to its owner, whichever step it came from (the create call refusing
+// the owner-only access list, or the restriction after it): a volume that keeps no
+// access lists warns and writes; any other failure refuses at the default path, and
+// warns and writes at a path the operator named. It returns the refusal, or nil when
+// the write goes on.
+func ownerOnlyFailure(path, instance string, err error) error {
+	switch {
+	case errors.Is(err, errNoAccessLists):
+		escrowWarn(fmt.Sprintf("the volume holding %s keeps no per-file access lists (FAT, exFAT and some "+
+			"network drives do not), so the escrow artifact can be read by anyone who can read that "+
+			"drive. Keep the drive in your own custody, or move the artifact to an NTFS directory under "+
+			"your user profile.", path))
+		return nil
+	case isDefaultEscrowPath(path, instance):
+		return ownerOnlyRefusal(path, err)
+	default:
+		escrowWarn(fmt.Sprintf("could not limit the escrow artifact %s to your account (%v), so it keeps "+
+			"the access list of its directory and anyone who can read that directory can read it. "+
+			"Restrict the directory, or move the artifact to a directory under your user profile.",
+			path, err))
+		return nil
+	}
+}
+
 // Windows values the classifier below needs, mirrored so it builds and is tested on
 // every platform. escrowperm_windows.go fails to compile if one ever differs from
 // golang.org/x/sys/windows, and CI's windows vet step compiles it.
@@ -162,6 +221,13 @@ func escrowPathIsRemote(abs string, driveType func(root string) uint32) bool {
 // it. Locally the entry stays the process user's own SID: there the owner can be the
 // Administrators group (an elevated token's default owner), which OWNER RIGHTS would
 // open the artifact to.
+//
+// 🔴 LIMITATION: A SERVER THAT CHOOSES ANOTHER OWNER. A Samba share set to
+// `inherit owner = yes` makes the parent directory's owner the owner of a new file,
+// so OWNER RIGHTS grants that account, not the one writing. The client cannot detect
+// that before the file exists, so writeEscrowTemp reopens the file on a share after
+// setting the list, and a denial is errShareLocksOutWriter: the custom-path fallback,
+// not a failure (see WriteEscrow).
 func ownerOnlySDDL(remote bool, userSID string) string {
 	if remote {
 		return "D:P(A;;FA;;;OW)"
