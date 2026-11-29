@@ -640,6 +640,69 @@ func denyDeleteChild(t *testing.T, dir string) {
 	})
 }
 
+// withoutBypassPrivileges disables, for the rest of the test, the privileges that let an
+// account past an access list: an elevated administrator's token carries SeRestore and
+// SeBackup, which the file system honours for a plain delete when they are enabled, so
+// a locked-out file would still be deleted by name and the test would prove nothing. A
+// privilege can always be disabled by its holder, and is enabled again afterwards.
+func withoutBypassPrivileges(t *testing.T) {
+	t.Helper()
+	var tok windows.Token
+	if err := windows.OpenProcessToken(windows.CurrentProcess(), windows.TOKEN_ADJUST_PRIVILEGES|windows.TOKEN_QUERY, &tok); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { tok.Close() })
+	for _, name := range []string{"SeRestorePrivilege", "SeBackupPrivilege", "SeTakeOwnershipPrivilege", "SeSecurityPrivilege"} {
+		var luid windows.LUID
+		if err := windows.LookupPrivilegeValue(nil, windows.StringToUTF16Ptr(name), &luid); err != nil {
+			t.Fatal(err)
+		}
+		off := windows.Tokenprivileges{PrivilegeCount: 1}
+		off.Privileges[0] = windows.LUIDAndAttributes{Luid: luid}
+		var prev windows.Tokenprivileges
+		var n uint32
+		// ERROR_NOT_ALL_ASSIGNED means the token never held it, which is the goal.
+		err := windows.AdjustTokenPrivileges(tok, false, &off, uint32(unsafe.Sizeof(prev)), &prev, &n)
+		if err != nil && !errors.Is(err, windows.ERROR_NOT_ALL_ASSIGNED) {
+			t.Fatalf("disabling %s: %v", name, err)
+		}
+		if prev.PrivilegeCount > 0 {
+			t.Cleanup(func() { windows.AdjustTokenPrivileges(tok, false, &prev, 0, nil, nil) })
+		}
+	}
+}
+
+var lookupPrivilegeName = windows.NewLazySystemDLL("advapi32.dll").NewProc("LookupPrivilegeNameW")
+
+// enabledPrivileges names what the process token holds enabled, for a failure message.
+func enabledPrivileges() string {
+	tok := windows.GetCurrentProcessToken()
+	var n uint32
+	windows.GetTokenInformation(tok, windows.TokenPrivileges, nil, 0, &n)
+	if n == 0 {
+		return "unknown"
+	}
+	buf := make([]byte, n)
+	if err := windows.GetTokenInformation(tok, windows.TokenPrivileges, &buf[0], n, &n); err != nil {
+		return "unknown: " + err.Error()
+	}
+	tp := (*windows.Tokenprivileges)(unsafe.Pointer(&buf[0]))
+	privs := unsafe.Slice(&tp.Privileges[0], tp.PrivilegeCount)
+	var on []string
+	for _, p := range privs {
+		if p.Attributes&windows.SE_PRIVILEGE_ENABLED == 0 {
+			continue
+		}
+		var size uint32 = 128
+		name := make([]uint16, size)
+		if r, _, _ := lookupPrivilegeName.Call(0, uintptr(unsafe.Pointer(&p.Luid)),
+			uintptr(unsafe.Pointer(&name[0])), uintptr(unsafe.Pointer(&size))); r != 0 {
+			on = append(on, windows.UTF16ToString(name))
+		}
+	}
+	return strings.Join(on, ",")
+}
+
 // A temporary file this account is locked out of is removed through the handle that
 // created it, which holds DELETE from its creation. The other cleanup tests keep the
 // file in a directory that lets the account delete by name, so a creation access
@@ -653,6 +716,7 @@ func TestWindowsEscrowLockedOutTempFileIsRemovedWithoutDeleteChild(t *testing.T)
 		t.Fatal(err)
 	}
 	denyDeleteChild(t, dir)
+	withoutBypassPrivileges(t)
 
 	// Control: a file locked out the same way (its list grants only a stranger) cannot
 	// be deleted by name in this directory once its handle is closed, so a pass below
@@ -679,7 +743,8 @@ func TestWindowsEscrowLockedOutTempFileIsRemovedWithoutDeleteChild(t *testing.T)
 	// The directory's list is opened again when the test ends, which lets the control
 	// file be removed with the directory.
 	if err := os.Remove(control); err == nil {
-		t.Fatal("control: a file locked out of this account was deleted by name in a directory that denies delete-child, so the test below cannot tell the handle's DELETE from a delete by name")
+		elevated := windows.GetCurrentProcessToken().IsElevated()
+		t.Fatalf("control: a file locked out of this account was deleted by name in a directory that denies delete-child, so the test below cannot tell the handle's DELETE from a delete by name (elevated=%v, privileges enabled: %s)", elevated, enabledPrivileges())
 	} else if !errors.Is(err, fs.ErrPermission) {
 		t.Fatalf("control: deleting by name failed with %v, want access denied", err)
 	}
