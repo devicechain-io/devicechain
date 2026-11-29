@@ -129,6 +129,10 @@ type Client struct {
 	// auth.AreaServiceTokenPath with the credential read from this file, and secret is empty — it
 	// is never sent, whatever the caller passed.
 	credentialFile string
+	// refused is set when the subject is a near miss of an area-bound name (areaBoundNearMiss). Such
+	// a client holds neither the secret nor a credential file and never contacts user-management:
+	// every token request returns this error.
+	refused error
 
 	// group single-flights concurrent mints so a burst of first calls (or a
 	// simultaneous refresh) collapses to one round-trip to user-management.
@@ -177,6 +181,12 @@ func New(umCfg config.UserManagementConfiguration, secret, subject string, autho
 		c.secret = ""
 		c.mintURL = "http://" + umCfg.InternalAddr() + auth.AreaServiceTokenPath
 		c.credentialFile = auth.AreaMintCredentialFile(areaCredentialDir, subject)
+	} else if area, near := areaBoundNearMiss(subject); near {
+		// Neither path: not the shared one (that would mint the misspelled name with the secret),
+		// and not the area-bound one (the credential belongs to the exact name, which is not this).
+		c.secret = ""
+		c.mintURL = "http://" + umCfg.InternalAddr() + auth.AreaServiceTokenPath
+		c.refused = fmt.Errorf("svcclient: subject %q is not the area-bound caller %q; a misspelled area-bound subject never mints", subject, area)
 	}
 	for _, opt := range opts {
 		opt(c)
@@ -374,6 +384,9 @@ func (c *Client) serviceToken(ctx context.Context) (string, error) {
 	c.mu.RUnlock()
 	if tok != "" && time.Now().Before(exp.Add(-refreshSkew)) {
 		return tok, nil
+	}
+	if c.refused != nil {
+		return "", c.refused
 	}
 	if c.credentialFile == "" && c.secret == "" {
 		return "", fmt.Errorf("svcclient: service-to-service auth is not configured (empty service secret)")
