@@ -690,6 +690,57 @@ func TestInstanceDatabaseDestroyDropsAreaLogins(t *testing.T) {
 	}
 }
 
+// 🔴🔴 AN OPEN AREA-LOGIN SESSION DOES NOT BLOCK DESTROY. The drop runs as the instance's login,
+// which may not end another role's session, so without the provisioner ending the area logins'
+// sessions first a single diagnostic connection made every attempt fail with 42501 until the
+// destroy gave up. The connections stay open across the call; the test asserts the database and
+// every login are gone and the sessions were ended, not merely outlived.
+func TestInstanceDatabaseDestroyEndsOpenAreaLoginSessions(t *testing.T) {
+	ctx := context.Background()
+	p, base := withProvisionerAndAreaLogins(t, map[string][]string{"ds-a": {"x", "y"}})
+	q := pgxSession{p}
+	two := []areaLogin{{Area: "x", Password: "pw-x", Limit: 5}, {Area: "y", Password: "pw-y", Limit: 5}}
+	if err := ensureInstanceDatabaseAndAreaLogins(ctx, q, "ds-a", "pw", testAdmission, two); err != nil {
+		t.Fatal(err)
+	}
+	var held []*pgx.Conn
+	for _, a := range two {
+		c, err := connectAs(t, base, areaRoleName("ds-a", a.Area), a.Password, "ds-a")
+		if err != nil {
+			t.Fatalf("connecting as the area login of %s: %v", a.Area, err)
+		}
+		held = append(held, c)
+		defer c.Close(ctx)
+	}
+	// The instance's own login too: FORCE has always ended those, and still must.
+	own, err := connectAs(t, base, "ds-a", "pw", "ds-a")
+	if err != nil {
+		t.Fatalf("connecting as the instance's login: %v", err)
+	}
+	defer own.Close(ctx)
+
+	if err := dropInstanceDatabase(ctx, q, "ds-a"); err != nil {
+		t.Fatalf("destroying an instance with open area-login sessions: %v", err)
+	}
+	var dbLeft bool
+	if err := q.QueryRow(ctx, `select exists(select 1 from pg_database where datname = 'ds-a')`).Scan(&dbLeft); err != nil {
+		t.Fatal(err)
+	}
+	if dbLeft {
+		t.Error("the destroy left the database")
+	}
+	for _, r := range []string{"ds-a", areaRoleName("ds-a", "x"), areaRoleName("ds-a", "y")} {
+		if roleExists(t, q, r) {
+			t.Errorf("the destroy left role %q", r)
+		}
+	}
+	for i, c := range held {
+		if err := c.Ping(ctx); err == nil {
+			t.Errorf("the session of area %s's login is still open after the destroy", two[i].Area)
+		}
+	}
+}
+
 // 🔴 A ROLE THAT ONLY SHARES AN INSTANCE'S "<instance>_" PREFIX IS NOT AN AREA LOGIN. "pg", "dc"
 // and "streaming" are valid instance names, and PostgreSQL's pg_* roles, dcctl's dc_provisioner
 // and the operator's streaming_replica start with them. Destroy must neither refuse over them nor

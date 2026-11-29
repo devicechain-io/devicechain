@@ -386,7 +386,11 @@ func dropInstanceDatabase(ctx context.Context, q instanceDBQuerier, instance str
 	default:
 		// As the owner, for the reason ensureInstanceDatabase revokes as the owner:
 		// ownership does not pass through a membership without INHERIT. FORCE ends the
-		// sessions still open on it, which are all this instance's.
+		// sessions still open on it, which are all this instance's — but only those of its own
+		// login: the area logins' sessions are ended first, by a path allowed to end them.
+		if err := endAreaLoginSessions(ctx, q, instance); err != nil {
+			return err
+		}
 		if _, err := q.Exec(ctx, "SET ROLE "+ident); err != nil {
 			return fmt.Errorf("acting as the login for instance %q: %w", instance, err)
 		}

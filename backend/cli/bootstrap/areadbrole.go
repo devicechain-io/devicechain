@@ -312,6 +312,51 @@ func dropAreaLogins(ctx context.Context, q instanceDBQuerier, instance string) e
 	return nil
 }
 
+// endAreaLoginSessions ends every session an area login of the instance holds on the instance's
+// database, so the drop that follows (run as the instance's login) has only that login's own
+// sessions left to end.
+//
+// 🔴 THE DROP CANNOT DO THIS ITSELF. `DROP DATABASE … WITH (FORCE)` terminates the database's
+// other sessions with the privileges of the CURRENT role, and the instance's login is neither a
+// member of its area logins nor of pg_signal_backend — so one open area-login session (a
+// diagnostic psql, a pod Helm has not finished removing) turned every attempt into 42501 until
+// the destroy gave up. The provisioner ends them instead, as each area login: it grants itself
+// SET on the login (SET without INHERIT, as it does for the instance's login) and a role may
+// always terminate its own sessions. A login the provisioner does not administer is left alone;
+// dropAreaLogins refuses it by name afterwards. An instance with no area login finds nothing.
+func endAreaLoginSessions(ctx context.Context, q instanceDBQuerier, instance string) error {
+	var names []string
+	if err := q.QueryRow(ctx, `select coalesce(array_agg(name order by name), '{}')
+		from (`+instanceAreaLoginsSQL+`) as l(name, admin)
+		where admin and exists(select 1 from pg_stat_activity a where a.datname = $2 and a.usename = name)`,
+		areaLoginNames(instance), instance).Scan(&names); err != nil {
+		return fmt.Errorf("looking up the area database logins with sessions on the database of instance %q: %w", instance, err)
+	}
+	for _, name := range names {
+		ident := pgx.Identifier{name}.Sanitize()
+		if _, err := q.Exec(ctx, fmt.Sprintf("GRANT %s TO CURRENT_USER WITH SET TRUE, INHERIT FALSE", ident)); err != nil {
+			return fmt.Errorf("letting the provisioner act as the area database login %q: %w", name, err)
+		}
+		if _, err := q.Exec(ctx, "SET ROLE "+ident); err != nil {
+			return fmt.Errorf("acting as the area database login %q: %w", name, err)
+		}
+		// pg_terminate_backend with a timeout waits for each session to exit, so the drop does
+		// not find it still dying. One that outlives the wait is the drop's to retry.
+		var ended int
+		termErr := q.QueryRow(ctx, `select count(*) filter (where pg_terminate_backend(pid, 5000))
+			from pg_stat_activity where datname = $1 and usename = current_user and pid <> pg_backend_pid()`,
+			instance).Scan(&ended)
+		if _, err := q.Exec(ctx, "RESET ROLE"); err != nil {
+			return fmt.Errorf("returning to the provisioner after acting as %q: %w", name, err)
+		}
+		if termErr != nil {
+			return fmt.Errorf("ending the sessions of the area database login %q on the database of instance %q: %w",
+				name, instance, termErr)
+		}
+	}
+	return nil
+}
+
 // instanceOfLogin is the instance a login the provisioner administers belongs to: the login
 // itself, or the part before the underscore of an area login.
 func instanceOfLogin(name string) string {

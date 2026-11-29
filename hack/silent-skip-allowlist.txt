@@ -42,6 +42,7 @@ github.com/devicechain-io/dcctl/bootstrap TestInstanceDatabaseAreaLoginConnectsA
 github.com/devicechain-io/dcctl/bootstrap TestInstanceDatabaseAreaLoginRefusesWhatIsNotDcctls # Opt-in DCCTL_TEST_POSTGRES_URL database suite requires a real PostgreSQL server.
 github.com/devicechain-io/dcctl/bootstrap TestInstanceDatabaseAdmissionCountsInstanceAndAreaLoginsOnce # Opt-in DCCTL_TEST_POSTGRES_URL database suite requires a real PostgreSQL server.
 github.com/devicechain-io/dcctl/bootstrap TestInstanceDatabaseAdmissionCountsRetainedAreaLogins # Opt-in DCCTL_TEST_POSTGRES_URL database suite requires a real PostgreSQL server.
+github.com/devicechain-io/dcctl/bootstrap TestInstanceDatabaseDestroyEndsOpenAreaLoginSessions # Opt-in DCCTL_TEST_POSTGRES_URL database suite requires a real PostgreSQL server.
 github.com/devicechain-io/dcctl/bootstrap TestInstanceDatabaseUpgradeCreatesAreaLoginIdempotently # Opt-in DCCTL_TEST_POSTGRES_URL database suite requires a real PostgreSQL server.
 github.com/devicechain-io/dcctl/bootstrap TestInstanceDatabaseDestroyDropsAreaLogins # Opt-in DCCTL_TEST_POSTGRES_URL database suite requires a real PostgreSQL server.
 github.com/devicechain-io/dcctl/bootstrap TestInstanceDatabaseRoleSharingThePrefixIsNotAnAreaLogin # Opt-in DCCTL_TEST_POSTGRES_URL database suite requires a real PostgreSQL server.

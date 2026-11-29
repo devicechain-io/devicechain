@@ -281,6 +281,7 @@ if [ "$MODE" = "verify" ]; then
            TestInstanceDatabaseAdmissionCountsRetainedAreaLogins \
            TestInstanceDatabaseUpgradeCreatesAreaLoginIdempotently \
            TestInstanceDatabaseDestroyDropsAreaLogins \
+           TestInstanceDatabaseDestroyEndsOpenAreaLoginSessions \
            TestInstanceDatabaseRoleSharingThePrefixIsNotAnAreaLogin; do
     if ! grep -q -- "--- PASS: $t" <<<"$dcctl_db_out"; then
       echo "dcctl's per-instance database suite did not run $t" >&2
