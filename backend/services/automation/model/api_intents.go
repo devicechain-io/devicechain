@@ -340,7 +340,9 @@ func recordEvent(tx *gorm.DB, in *Intent, kind, actor string, now time.Time, ver
 // digest in read. Under the tenant lock nothing can have moved them, so a miss means the lock
 // protocol was broken and the write must not land; it is refused CONFLICT.
 func casUpdate(tx *gorm.DB, in *Intent, set map[string]any) error {
-	res := tx.Model(&Intent{}).
+	// The model carries the row's identity, so the audit journal records which intent changed.
+	row := Intent{ID: in.ID, Token: in.Token, TenantId: in.TenantId}
+	res := tx.Model(&row).
 		Where("tenant_id = ? AND id = ? AND epoch = ? AND lifecycle = ? AND draft_digest IS NOT DISTINCT FROM ?",
 			in.TenantId, in.ID, in.Epoch, in.Lifecycle, in.DraftDigest).
 		Updates(set)
