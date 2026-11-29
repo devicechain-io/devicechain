@@ -4178,7 +4178,9 @@ $APIPROBE_EXIT_MISMATCH (MISMATCH) was required; a failure for another reason do
 #                they must be redacted within the repair bound ($bc_repair_bound s: the 60 s maintenance
 #                interval, its 45 s pass budget, and slack) by the upgraded pods' repair pass;
 #       redacts  (v1.10.0 on) the deletes run with the maintenance pass HELD OFF, so the repair pass cannot
-#                be what redacts them: they must be redacted by the baseline pod's delete itself.
+#                be what redacts them: they must be redacted by the baseline pod's delete itself. The hold is
+#                taken before the change starts and kept until that check ends, since waiting for it at
+#                half-way could outlast the posting of every remaining line.
 #
 # THE NEGATIVE CONTROLS, each of which must make its own check fail:
 #
@@ -4494,20 +4496,30 @@ bc_nats_setup() {
 }
 
 # bc_hold_maintenance holds the bulk-change maintenance pass's singleton lock from a psql session, so every
-# replica's pass is skipped, and returns once the session holds it.
+# replica's pass is skipped, and returns once the session holds it. A pass already running keeps the lock for
+# up to its 45 s budget, so this can wait that long: take it before anything that races a clock. The session
+# sleeps for an hour, longer than any hold the phase needs (the first spans the whole posting window);
+# bc_release_hold or bc_cleanup ends it, and bc_hold_held says whether it is still there.
 bc_hold_maintenance() {
-  local key i held
+  local key i
   key="$("$apiprobe" bulkchange lockkey --name "$bc_maint_lock" | tr -d '\r')"
   [[ "$key" =~ ^-?[0-9]+$ ]] || fail "apiprobe printed no lock key for $bc_maint_lock ('$key')"
   kubectl --context "$kube_context" -n dc-system exec -i "$bc_pg" -- env PGAPPNAME="$bc_hold_app" \
-    psql -U postgres -d "$rdb_db" -Atq -c "SELECT pg_advisory_lock($key)" -c "SELECT pg_sleep(900)" >/dev/null 2>&1 &
+    psql -U postgres -d "$rdb_db" -Atq -c "SELECT pg_advisory_lock($key)" -c "SELECT pg_sleep(3600)" >/dev/null 2>&1 &
   bc_pids+=("$!")
   for i in $(seq 1 60); do
-    held="$(bc_sql "SELECT count(*) FROM pg_stat_activity WHERE application_name = '$bc_hold_app' AND query LIKE '%pg_sleep%'")" || held=0
-    [[ "$held" == 1 ]] && return 0
+    bc_hold_held && return 0
     sleep 1
   done
   fail "the maintenance lock ($key) was never taken by the control's session, so the control holds nothing"
+}
+
+# bc_hold_held succeeds while the control's session holds the maintenance lock: the session reaches its
+# sleep only after pg_advisory_lock has returned.
+bc_hold_held() {
+  local held
+  held="$(bc_sql "SELECT count(*) FROM pg_stat_activity WHERE application_name = '$bc_hold_app' AND query LIKE '%pg_sleep%'")" || held=0
+  [[ "$held" == 1 ]]
 }
 
 bc_release_hold() {
@@ -4608,6 +4620,18 @@ report green over the release it exists to stop." ;;
 
   bc_tokens "$count" 5 0 >"$bc_dir/mode-writers"
   bc_tokens "$count" 5 1 >"$bc_dir/warm-writers"
+  # A baseline that redacts inline deletes, in step 3, with the repair pass held off, so only its own delete
+  # can redact. 🔴 The hold is taken HERE, before the change starts, not at half-way: taking it can wait out a
+  # pass already running (up to its 45 s budget), and at 50 posts/s the driver posts the other half of the
+  # lines in about 20 s, so a hold taken at half-way could leave no planned line to delete. Holding it through
+  # posting stalls nothing the phase waits on: the maintenance pass only repairs orphaned lines' redaction and
+  # retires old bulk changes; posting, dispatch, settlement and close belong to the driver and the settlement
+  # tasks, under locks of their own.
+  local held_early=false
+  if [[ "$protocol" == protocol && "$erasure" == redacts ]]; then
+    bc_hold_maintenance
+    held_early=true
+  fi
   token="$bc_prefix-main"
   started="$("$apiprobe" bulkchange start "${bc_api[@]}" --url "$bc_new_url" --bulk "$bc_dir/bulk.json" \
     --token "$token" --value "bulk-$token" --rate 50 --settle-deadline 3600)" ||
@@ -4625,10 +4649,8 @@ report green over the release it exists to stop." ;;
 
   # 3. Two deletes through the baseline pod, once about half the lines have posted.
   bc_wait "$token" half-posted 15m
-  # A baseline that redacts inline deletes with the repair pass held off, so only its own delete can redact.
-  # Held before the lines are read, so waiting on the hold does not stand between choosing the planned line
-  # and deleting it.
-  [[ "$protocol" == protocol && "$erasure" == redacts ]] && bc_hold_maintenance
+  # Nothing waits between choosing the lines and deleting them: a redacts baseline's hold was taken before
+  # the start (above).
   "$apiprobe" bulkchange lines "${bc_api[@]}" --url "$bc_new_url" --token "$token" --out "$bc_dir/lines-mid.json" >/dev/null ||
     fail "could not read the lines mid-run"
   ords="$(bc_delete_choice "$(cat "$bc_dir/lines-mid.json")")" ||
@@ -4642,9 +4664,12 @@ report green over the release it exists to stop." ;;
     done
     note "deleted the devices of line $del_posted (posted) and line $del_planned (planned) through the $baseline_tag pod ✓"
     if [[ "$erasure" == redacts ]]; then
+      [[ "$held_early" == true ]] || fail "a redacts baseline reached its deletes without the maintenance hold"
       bc_redaction "$token" "$del_posted,$del_planned" redacted ||
         fail "THE DELETED DEVICES' LINES WERE NOT REDACTED (above). A $baseline_tag pod's delete redacts them in its own
 transaction, and with the maintenance pass held off nothing else could have."
+      bc_hold_held || fail "the maintenance hold was gone by the end of the inline-redaction check, so the repair pass
+could have redacted those lines and the check above proves nothing"
       bc_release_hold "$bc_pg"
       note "with the maintenance pass held off, the $baseline_tag pod's deletes redacted lines $del_posted and $del_planned themselves ✓"
     fi
