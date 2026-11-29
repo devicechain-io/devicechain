@@ -97,9 +97,12 @@ type PrivilegeReport struct {
 //  11. It can execute no SECURITY DEFINER routine outside the system schemas, whether or not it
 //     has USAGE on the routine's schema: a view it may read calls the routine without naming
 //     the schema. Such a routine runs as its owner, so executing it is a write with the
-//     owner's privileges; the manifest approves none. Trigger functions cannot be called, and
-//     an extension's own routine is let through only while its ACL grants the role and PUBLIC
-//     nothing beyond what the extension installed it with.
+//     owner's privileges; the manifest approves none. Trigger functions cannot be called, so
+//     they are judged by what fires them instead: no SECURITY DEFINER trigger may sit on a
+//     relation the role can write (INSERT, UPDATE, DELETE or TRUNCATE, partitions included),
+//     whatever its EXECUTE grants, since firing checks none. An extension's own routine is let
+//     through, in both halves, only while its ACL grants the role and PUBLIC nothing beyond what
+//     the extension installed it with.
 //  12. No default privilege (ALTER DEFAULT PRIVILEGES) grants it or PUBLIC anything on objects
 //     created in its schema — whether set for that schema or, by the schema's owner, for every
 //     schema — and, once a migration job has applied grants, the owner's routines default to
@@ -367,6 +370,14 @@ func verifyPrivileges(ctx context.Context, db *gorm.DB, area string, manifest []
 		refuse(11, "the login can execute SECURITY DEFINER routines, which run with their owner's "+
 			"privileges: %s", joinLimited(definers, 5))
 	}
+	fired, err := firedDefinerTriggers(db, who.Oid)
+	if err != nil {
+		return nil, fmt.Errorf("%s: check 11: %w", area, err)
+	}
+	if len(fired) > 0 {
+		refuse(11, "the login's writes fire SECURITY DEFINER triggers, which run with their owner's "+
+			"privileges: %s", joinLimited(fired, 5))
+	}
 
 	// 12.
 	defaults, err := dangerousDefaultPrivileges(db, area, who.Oid, grantsApplied(cat.Stamp))
@@ -556,6 +567,46 @@ func executableDefinerRoutines(db *gorm.DB, role uint32) ([]string, error) {
 		                      SELECT 1 FROM aclexplode(coalesce(i.initprivs, acldefault('f', p.proowner))) b
 		                      WHERE b.grantee = a.grantee AND b.privilege_type = 'EXECUTE')))
 		ORDER BY 1`, role, role).Scan(&held).Error; err != nil {
+		return nil, err
+	}
+	return held, nil
+}
+
+// firedDefinerTriggers lists the SECURITY DEFINER trigger functions attached to a relation role
+// can write. A trigger fires on the writer's statement and runs its function as the function's
+// owner, and PostgreSQL checks no EXECUTE privilege when it fires — so revoking EXECUTE does not
+// disarm one, and the role's own manifest-approved INSERT becomes a write with the owner's
+// privileges anywhere the owner reaches. Every trigger counts, enabled or not, row or statement,
+// on a table or a view (INSTEAD OF) — and on a partition or inheritance child of one the role can
+// write, since a write through the parent fires the child's own triggers. An extension's own trigger function is let through on the same terms as in
+// executableDefinerRoutines.
+func firedDefinerTriggers(db *gorm.DB, role uint32) ([]string, error) {
+	var held []string
+	if err := db.Raw(`SELECT DISTINCT format('trigger %I on %I.%I runs %I.%I()', t.tgname, n.nspname, c.relname,
+			pn.nspname, p.proname)
+		FROM pg_trigger t
+		JOIN pg_class c ON c.oid = t.tgrelid JOIN pg_namespace n ON n.oid = c.relnamespace
+		JOIN pg_proc p ON p.oid = t.tgfoid JOIN pg_namespace pn ON pn.oid = p.pronamespace
+		LEFT JOIN pg_init_privs i ON i.classoid = 'pg_proc'::regclass AND i.objoid = p.oid AND i.objsubid = 0
+		WHERE p.prosecdef
+		  AND n.nspname NOT IN ('pg_catalog', 'information_schema')
+		  AND EXISTS (
+		    WITH RECURSIVE reach(relid) AS (
+		      SELECT c.oid
+		      UNION SELECT h.inhparent FROM pg_inherits h JOIN reach r ON h.inhrelid = r.relid)
+		    SELECT 1 FROM reach r
+		    WHERE has_table_privilege(?::oid, r.relid, 'INSERT') OR has_table_privilege(?::oid, r.relid, 'UPDATE')
+		       OR has_table_privilege(?::oid, r.relid, 'DELETE') OR has_table_privilege(?::oid, r.relid, 'TRUNCATE')
+		       OR has_any_column_privilege(?::oid, r.relid, 'INSERT')
+		       OR has_any_column_privilege(?::oid, r.relid, 'UPDATE'))
+		  AND (NOT EXISTS (SELECT 1 FROM pg_depend d WHERE d.classid = 'pg_proc'::regclass
+		                   AND d.objid = p.oid AND d.deptype = 'e')
+		       OR EXISTS (SELECT 1 FROM aclexplode(coalesce(p.proacl, acldefault('f', p.proowner))) a
+		                  WHERE a.grantee IN (?::oid, 0) AND a.privilege_type = 'EXECUTE'
+		                    AND NOT EXISTS (
+		                      SELECT 1 FROM aclexplode(coalesce(i.initprivs, acldefault('f', p.proowner))) b
+		                      WHERE b.grantee = a.grantee AND b.privilege_type = 'EXECUTE')))
+		ORDER BY 1`, role, role, role, role, role, role, role).Scan(&held).Error; err != nil {
 		return nil, err
 	}
 	return held, nil
