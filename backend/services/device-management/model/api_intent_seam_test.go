@@ -154,6 +154,57 @@ func TestGranteeStandingKeepsTheBulkChangeDeadline(t *testing.T) {
 	require.Nil(t, got, "a timeout must be no answer")
 }
 
+// deadlineProbe stands in for a checker that never answers: it records the deadline of the
+// context it is asked under and returns at once, so the test reads the bound the call applied
+// without waiting it out, and a call that applied none fails here rather than hanging the run.
+type deadlineProbe struct {
+	deadline time.Time
+	bounded  bool
+	asked    int
+}
+
+func (p *deadlineProbe) PrincipalStanding(ctx context.Context, _, _ []string) (map[string]bool, error) {
+	p.asked++
+	p.deadline, p.bounded = ctx.Deadline()
+	return nil, errors.New("probe answers nothing")
+}
+
+// The question is bounded by FleetStandingTimeout even when the caller set no deadline at all,
+// and a caller's own shorter deadline still wins. Without the bound a checker that never answers
+// would hold a caller with no deadline forever, which the 50 ms test above cannot see: its own
+// deadline ends the wait whether or not FleetStandingTimeout is applied.
+func TestGranteeStandingBoundsACallerWithNoDeadline(t *testing.T) {
+	api, ctx := fleetFixture(t, 0)
+	_, parentBounded := ctx.Deadline()
+	require.False(t, parentBounded, "the fixture context must carry no deadline for this test to mean anything")
+
+	probe := &deadlineProbe{}
+	api.PrincipalStanding = probe
+	start := time.Now()
+	got, err := api.BulkChangeGranteeStanding(ctx, "alice@example.com")
+	end := time.Now()
+	require.NoError(t, err)
+	require.Nil(t, got)
+	require.Equal(t, 1, probe.asked)
+	require.True(t, probe.bounded, "a caller with no deadline asked the checker with no deadline")
+	// The deadline was set at some instant inside [start, end], so it lies in that window
+	// shifted by FleetStandingTimeout; all three times carry monotonic readings.
+	require.False(t, probe.deadline.After(end.Add(FleetStandingTimeout)),
+		"the checker's deadline is %s after the call returned, past FleetStandingTimeout (%s)", probe.deadline.Sub(end), FleetStandingTimeout)
+	require.False(t, probe.deadline.Before(start.Add(FleetStandingTimeout)),
+		"the checker's deadline is %s after the call began, short of FleetStandingTimeout (%s)", probe.deadline.Sub(start), FleetStandingTimeout)
+
+	short, cancel := context.WithTimeout(ctx, 50*time.Millisecond)
+	defer cancel()
+	parentDeadline, _ := short.Deadline()
+	probe = &deadlineProbe{}
+	api.PrincipalStanding = probe
+	_, err = api.BulkChangeGranteeStanding(short, "alice@example.com")
+	require.NoError(t, err)
+	require.True(t, probe.bounded)
+	require.Equal(t, parentDeadline, probe.deadline, "a shorter caller deadline must not be stretched")
+}
+
 func TestSeamQueriesRefuseWithoutPostgres(t *testing.T) {
 	api, ctx := fleetFixture(t, 1)
 	_, err := api.ConfigurationKeyStateDigest(ctx, IntentSeamTarget{GroupToken: "g", Version: 1}, "dim")
