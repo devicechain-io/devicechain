@@ -123,18 +123,53 @@ gated_files() {
 # names_in prints the top-level Test functions declared in the files given as arguments.
 names_in() { [ $# -eq 0 ] || sed -n 's/^func \(Test[A-Za-z0-9_]*\)(.*\*testing\.T).*/\1/p' "$@" | sort -u; }
 
-# never_started reads a `go test -v` transcript on stdin and the expected test names as arguments,
-# and prints each name that has no `=== RUN` line (never started) or that started and was SKIPPED.
-# A tagged test that skips itself is as unexecuted as one that never started: every integration
-# test here fails, rather than skips, when its server is missing.
+# pairs_in prints `package TestName` for every top-level Test function declared in the files given
+# as arguments (./-relative, run from a module root): a file's package is the module path joined
+# with the file's directory.
+pairs_in() {
+  local module f dir pkg n
+  module=$(sed -n 's/^module[[:space:]]\{1,\}\([^[:space:]]*\).*/\1/p' go.mod | tr -d '\r')
+  [ -n "$module" ] || return 1
+  for f in "$@"; do
+    dir=$(dirname "${f#./}")
+    pkg=$module
+    [ "$dir" = "." ] || pkg="$module/$dir"
+    for n in $(names_in "$f"); do echo "$pkg $n"; done
+  done | sort -u
+}
+
+# by_package reads a `go test -v` transcript on stdin and prefixes every line with the package it
+# belongs to and a tab. go test never interleaves packages: each one's output is printed whole and
+# closed by its summary line (`ok`, `FAIL` or `?`, then the import path). Lines with no summary
+# after them (a truncated transcript) belong to "?", which no expected package matches.
+by_package() {
+  awk '{ buf[n++] = $0 }
+    /^(ok|FAIL|\?)[ \t]+[^ \t]/ { for (i = 0; i < n; i++) print $2 "\t" buf[i]; n = 0 }
+    END { for (i = 0; i < n; i++) print "?\t" buf[i] }'
+}
+
+# never_started reads a `go test -v` transcript on stdin and the expected tests as arguments, each
+# `package TestName`, and prints each one that has no `=== RUN` line IN ITS OWN PACKAGE (never
+# started) or that started there and was SKIPPED. A tagged test that skips itself is as unexecuted
+# as one that never started: every integration test here fails, rather than skips, when its server
+# is missing. Matching by package as well as name keeps a same-named test in another package from
+# standing in for this one.
+#
+# The one exception is a skip REVIEWED in hack/silent-skip-allowlist.txt (the list the go job's
+# silent-skip gate reads, `package TestName # reason`): an opt-in measurement that cannot run on a
+# CI runner skips with its reason rather than passing without measuring anything. SKIP_OK holds
+# the `package TestName` pairs, one per line, that allowed_skips_here resolved for the module
+# being checked; a skipped pair listed there is not reported. It never excuses a test that did not
+# start.
 never_started() {
-  local transcript n
-  transcript=$(cat)
-  for n in "$@"; do
-    if ! grep -qE "^=== RUN +$n\$" <<<"$transcript"; then
-      echo "$n (never started)"
-    elif grep -qE "^--- SKIP: $n " <<<"$transcript"; then
-      echo "$n (skipped)"
+  local transcript e pkg n
+  transcript=$(by_package)
+  for e in "$@"; do
+    pkg=${e%% *} n=${e#* }
+    if ! awk -F'\t' -v p="$pkg" -v n="$n" '$1 == p && $2 ~ ("^=== RUN +" n "$") { found = 1 } END { exit !found }' <<<"$transcript"; then
+      echo "$e (never started)"
+    elif awk -F'\t' -v p="$pkg" -v n="$n" '$1 == p && index($2, "--- SKIP: " n " ") == 1 { found = 1 } END { exit !found }' <<<"$transcript"; then
+      grep -qxF "$e" <<<"${SKIP_OK:-}" || echo "$e (skipped)"
     fi
   done
 }
@@ -189,6 +224,18 @@ failure_evidence() {
   printf '%s\n' "$clean" | failing_test_output | sed -n '1,80p'
   printf '%s\n' "$clean" | grep -E '^--- FAIL|_test\.go:[0-9]+:|^panic|^\s+/.*\.go:[0-9]+' | sed -n '1,60p'
   [ "$recovered" -eq 0 ] || echo "  ($recovered stack(s) of resolver panics graphql-go recovered and logged left out)"
+}
+
+# allowed_skips_here prints the `package TestName` pairs, of the tagged files given as arguments,
+# that the silent-skip allowlist lists exactly and with a reason. Run it from a module root.
+allowed_skips_here() {
+  local pair allow
+  allow=$(tr -d '\r' < "${SKIP_ALLOWLIST:-$root/hack/silent-skip-allowlist.txt}" | awk '!/^[[:space:]]*(#|$)/ {
+      split($0, part, "#"); n = split(part[1], f, " ")
+      if (n == 2 && index($0, "#") && part[2] ~ /[^[:space:]]/) print f[1] " " f[2] }')
+  while IFS= read -r pair; do
+    if [ -n "$pair" ] && grep -qxF "$pair" <<<"$allow"; then echo "$pair"; fi
+  done < <(pairs_in "$@")
 }
 
 # 🔴 ONLY THE PACKAGES THE TAG CHANGES, AND THAT IS NOT A CUT. The tag is a build constraint and
@@ -255,14 +302,64 @@ if [ "$MODE" = "self-test" ]; then
     exit 1
   fi
   # The per-test guard gets the same pair of controls: it must name a test that never started and
-  # one that skipped, and must stay silent when every expected test ran.
-  gone=$(printf '=== RUN   TestOne\n--- PASS: TestOne (0.00s)\n=== RUN   TestSkipped\n--- SKIP: TestSkipped (0.00s)\n' \
-    | never_started TestOne TestMissing TestSkipped | tr '\n' ';')
-  if [ "$gone" != "TestMissing (never started);TestSkipped (skipped);" ]; then
+  # one that skipped, and must stay silent when every expected test ran. It reads tests as
+  # `package TestName`, attributing each transcript line to the package whose summary closes it.
+  ok_p='ok  \texample/p\t0.01s\n'
+  gone=$(printf "=== RUN   TestOne\n--- PASS: TestOne (0.00s)\n=== RUN   TestSkipped\n--- SKIP: TestSkipped (0.00s)\nPASS\n$ok_p" \
+    | never_started 'example/p TestOne' 'example/p TestMissing' 'example/p TestSkipped' | tr '\n' ';')
+  if [ "$gone" != "example/p TestMissing (never started);example/p TestSkipped (skipped);" ]; then
     echo "self-test FAILED: the per-test guard reported [$gone] for a missing and a skipped test"
     exit 1
   fi
-  quiet=$(printf '=== RUN   TestOne\n--- PASS: TestOne (0.00s)\n=== RUN   TestOneMore\n' | never_started TestOne)
+  # A reviewed skip is excused, and only the skip: an allowlisted test that never started is not.
+  gone=$(printf "=== RUN   TestOne\n--- PASS: TestOne (0.00s)\n=== RUN   TestSkipped\n--- SKIP: TestSkipped (0.00s)\nPASS\n$ok_p" \
+    | SKIP_OK='example/p TestSkipped' never_started 'example/p TestOne' 'example/p TestSkipped' | tr '\n' ';')
+  if [ -n "$gone" ]; then
+    echo "self-test FAILED: the per-test guard reported [$gone] for an allowlisted skip"
+    exit 1
+  fi
+  gone=$(printf "=== RUN   TestOne\n--- PASS: TestOne (0.00s)\nPASS\n$ok_p" \
+    | SKIP_OK='example/p TestMissing' never_started 'example/p TestOne' 'example/p TestMissing' | tr '\n' ';')
+  if [ "$gone" != "example/p TestMissing (never started);" ]; then
+    echo "self-test FAILED: an allowlisted test that never started was excused: [$gone]"
+    exit 1
+  fi
+  # Two packages declare the same names. Package a's skip of TestShared is allowlisted and b's is
+  # not; a ran TestRunsInA and b's never started. Each is judged in its own package, so
+  # a's RUN and allowed SKIP lines excuse nothing in b.
+  two=$(printf '=== RUN   TestShared\n--- SKIP: TestShared (0.00s)\n=== RUN   TestRunsInA\n--- PASS: TestRunsInA (0.00s)\nPASS\nok  \texample/a\t0.01s\n=== RUN   TestShared\n--- SKIP: TestShared (0.00s)\nPASS\nok  \texample/b\t0.01s\n')
+  gone=$(printf '%s\n' "$two" | SKIP_OK='example/a TestShared' never_started 'example/a TestShared' 'example/a TestRunsInA' \
+    'example/b TestShared' 'example/b TestRunsInA' | tr '\n' ';')
+  if [ "$gone" != "example/b TestShared (skipped);example/b TestRunsInA (never started);" ]; then
+    echo "self-test FAILED: a same-named test in another package was excused: [$gone]"
+    exit 1
+  fi
+  # A transcript cut off before its package summary proves nothing ran there.
+  gone=$(printf '=== RUN   TestOne\n--- PASS: TestOne (0.00s)\n' | never_started 'example/p TestOne' | tr '\n' ';')
+  if [ "$gone" != "example/p TestOne (never started);" ]; then
+    echo "self-test FAILED: a test with no package summary after it was taken as started: [$gone]"
+    exit 1
+  fi
+  # pairs_in and the allowlist resolve by exact package and name, and an entry without a reason
+  # counts for nothing: only example.com/m/sub TestListed is excused.
+  st=$(mktemp -d) || exit 1
+  mkdir -p "$st/sub"
+  printf 'module example.com/m\n\ngo 1.27\n' > "$st/go.mod"
+  printf 'package sub\n\nfunc TestListed(t *testing.T) {}\nfunc TestNoReason(t *testing.T) {}\nfunc TestOtherPackage(t *testing.T) {}\n' > "$st/sub/a_test.go"
+  printf 'package m\n\nfunc TestRoot(t *testing.T) {}\n' > "$st/b_test.go"
+  printf '# header\nexample.com/m/sub TestListed # opt-in measurement\nexample.com/m/sub TestNoReason\nexample.com/m/sub TestNoReason #  \nexample.com/m TestOtherPackage # wrong package\n' > "$st/allow"
+  pairs=$(cd "$st" && pairs_in ./sub/a_test.go ./b_test.go | tr '\n' ';')
+  ok=$(cd "$st" && SKIP_ALLOWLIST="$st/allow" allowed_skips_here ./sub/a_test.go ./b_test.go | tr '\n' ';')
+  rm -rf "${st:?}"
+  if [ "$pairs" != "example.com/m TestRoot;example.com/m/sub TestListed;example.com/m/sub TestNoReason;example.com/m/sub TestOtherPackage;" ]; then
+    echo "self-test FAILED: pairs_in resolved [$pairs]"
+    exit 1
+  fi
+  if [ "$ok" != "example.com/m/sub TestListed;" ]; then
+    echo "self-test FAILED: allowed_skips_here resolved [$ok], want [example.com/m/sub TestListed;]"
+    exit 1
+  fi
+  quiet=$(printf "=== RUN   TestOne\n--- PASS: TestOne (0.00s)\n=== RUN   TestOneMore\nPASS\n$ok_p" | never_started 'example/p TestOne')
   if [ -n "$quiet" ]; then
     echo "self-test FAILED: the per-test guard named [$quiet] although every expected test ran"
     exit 1
@@ -541,11 +638,16 @@ for m in "${modules[@]}"; do
     printf '%s\n' "$missed" | sed 's/^/            /'
     rc=1
   fi
-  expected=$(cd "$m" && names_in "${files[@]}")
+  if ! expected=$(cd "$m" && pairs_in "${files[@]}"); then
+    echo "  FAILED: $name has no readable module path in go.mod, so its tagged tests cannot be checked"
+    rc=1
+  fi
   if [ -n "$expected" ]; then
     names=()
     while IFS= read -r n; do names+=("$n"); done <<<"$expected"
-    gone=$(printf '%s\n' "$out" | never_started "${names[@]}")
+    skip_ok=$(cd "$m" && allowed_skips_here "${files[@]}")
+    [ -z "$skip_ok" ] || echo "  allowed skips (hack/silent-skip-allowlist.txt): $(tr '\n' ' ' <<<"$skip_ok")"
+    gone=$(printf '%s\n' "$out" | SKIP_OK="$skip_ok" never_started "${names[@]}")
     echo "  tagged tests expected=${#names[@]} not_run=$(printf '%s' "$gone" | grep -c . || true)"
     if [ -n "$gone" ]; then
       echo "  FAILED: $name carries integration-tagged tests that did not execute:"
