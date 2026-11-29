@@ -79,7 +79,7 @@ func newFencedStateProcessor(t *testing.T) (*StateProcessor, *gorm.DB, *rdbtest.
 		t.Fatalf("register erasure fence: %v", err)
 	}
 	if err := db.AutoMigrate(&rdb.PurgedTenant{}, &rdb.AuditEvent{},
-		&model.DeviceState{}, &model.LatestMeasurement{}, &model.LatestLocation{}); err != nil {
+		&model.DeviceState{}, &model.LatestMeasurement{}, &model.LatestMeasurementText{}, &model.LatestLocation{}); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
 	sp := NewStateProcessor(deviceStateMicroservice, nil, core.NewNoOpLifecycleCallbacks(),

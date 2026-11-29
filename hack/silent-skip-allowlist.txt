@@ -38,6 +38,14 @@ github.com/devicechain-io/dcctl/bootstrap TestInstanceDatabaseResizeThroughTheUp
 github.com/devicechain-io/dcctl/bootstrap TestInstanceDatabaseLoginsCannotReachEachOthersDatabases # Opt-in DCCTL_TEST_POSTGRES_URL database suite requires a real PostgreSQL server.
 github.com/devicechain-io/dcctl/bootstrap TestInstanceDatabaseRerunTakesTheNewPassword # Opt-in DCCTL_TEST_POSTGRES_URL database suite requires a real PostgreSQL server.
 github.com/devicechain-io/dcctl/bootstrap TestInstanceDatabaseRefusesADatabaseItDidNotCreate # Opt-in DCCTL_TEST_POSTGRES_URL database suite requires a real PostgreSQL server.
+github.com/devicechain-io/dcctl/bootstrap TestInstanceDatabaseAreaLoginConnectsAndCanBuildNothing # Opt-in DCCTL_TEST_POSTGRES_URL database suite requires a real PostgreSQL server.
+github.com/devicechain-io/dcctl/bootstrap TestInstanceDatabaseAreaLoginRefusesWhatIsNotDcctls # Opt-in DCCTL_TEST_POSTGRES_URL database suite requires a real PostgreSQL server.
+github.com/devicechain-io/dcctl/bootstrap TestInstanceDatabaseAdmissionCountsInstanceAndAreaLoginsOnce # Opt-in DCCTL_TEST_POSTGRES_URL database suite requires a real PostgreSQL server.
+github.com/devicechain-io/dcctl/bootstrap TestInstanceDatabaseAdmissionCountsRetainedAreaLogins # Opt-in DCCTL_TEST_POSTGRES_URL database suite requires a real PostgreSQL server.
+github.com/devicechain-io/dcctl/bootstrap TestInstanceDatabaseDestroyEndsOpenAreaLoginSessions # Opt-in DCCTL_TEST_POSTGRES_URL database suite requires a real PostgreSQL server.
+github.com/devicechain-io/dcctl/bootstrap TestInstanceDatabaseUpgradeCreatesAreaLoginIdempotently # Opt-in DCCTL_TEST_POSTGRES_URL database suite requires a real PostgreSQL server.
+github.com/devicechain-io/dcctl/bootstrap TestInstanceDatabaseDestroyDropsAreaLogins # Opt-in DCCTL_TEST_POSTGRES_URL database suite requires a real PostgreSQL server.
+github.com/devicechain-io/dcctl/bootstrap TestInstanceDatabaseRoleSharingThePrefixIsNotAnAreaLogin # Opt-in DCCTL_TEST_POSTGRES_URL database suite requires a real PostgreSQL server.
 github.com/devicechain-io/dcctl/bootstrap TestInstanceDatabaseRefusesARoleItDidNotCreate # Opt-in DCCTL_TEST_POSTGRES_URL database suite requires a real PostgreSQL server.
 github.com/devicechain-io/dcctl/bootstrap TestInstanceDatabaseDropRemovesBothAndIsIdempotent # Opt-in DCCTL_TEST_POSTGRES_URL database suite requires a real PostgreSQL server.
 github.com/devicechain-io/dcctl/bootstrap TestTheProvisionerStatementConvergesTheRole # Opt-in DCCTL_TEST_POSTGRES_URL database suite requires a real PostgreSQL server.

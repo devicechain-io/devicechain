@@ -467,9 +467,12 @@ func pathIsWithin(path, dir string) (bool, error) {
 // asked; nothing replaces the order.
 func resolveEscrowPassphrase(f EscrowFlags, q escrowQuestion) (string, error) {
 	if file := f.PassphraseFile; file != "" {
-		raw, err := os.ReadFile(file)
+		raw, warning, err := readPassphraseFile(file)
 		if err != nil {
 			return "", fmt.Errorf("reading the escrow passphrase file: %w", err)
+		}
+		if warning != "" {
+			f.con.println(color.YellowString("  warning: %s", warning))
 		}
 		// Trailing newlines only: `echo secret > pass.txt` is the normal way this file
 		// gets made, and a passphrase that silently carries a "\n" would open nothing
@@ -606,7 +609,7 @@ func WriteEscrow(plan EscrowPlan, rootKeyBase64, instance string, now time.Time)
 	// is fsynced because the whole point of the file is to survive the machine, and
 	// bootstrap goes on to spend ten minutes building a cluster around a key whose
 	// only other copy would otherwise be an unflushed page.
-	tmp, err := os.CreateTemp(dir, ".escrow-*.tmp")
+	tmp, err := createEscrowTemp(dir)
 	if err != nil {
 		return fmt.Errorf("creating the escrow artifact: %w", err)
 	}
@@ -616,6 +619,41 @@ func WriteEscrow(plan EscrowPlan, rootKeyBase64, instance string, now time.Time)
 	if err := tmp.Chmod(escrowFileMode); err != nil {
 		tmp.Close()
 		return fmt.Errorf("securing the escrow artifact: %w", err)
+	}
+	// The mode above is the whole of the file's access everywhere but Windows, where
+	// it is not: there the file would keep its directory's access list. Before any
+	// content is written, so the artifact is never readable more widely than this.
+	//
+	// A volume that keeps no access lists at all (FAT and exFAT, which a removable
+	// drive often is, and some network and FUSE mounts) is told apart from a failure:
+	// no file there has more access control than its mode, so the artifact is written
+	// as it always was on such a volume and the operator is told what that means.
+	//
+	// 🔴 ANY OTHER FAILURE REFUSES ONLY AT THE DEFAULT PATH. The default is dcctl's own
+	// choice, an NTFS directory under the user's profile where the call has every
+	// reason to work, so a failure there is a fault to stop on rather than a property
+	// of the place, and the refusal comes before a byte is written. A path the operator
+	// named with --escrow-file is the operator's custody decision, and refusing there
+	// costs more than it protects: the artifact is sealed by its passphrase either way,
+	// while a refused write leaves the root key with no copy outside the cluster (the
+	// upgrade path reports the failure and carries on with none). So it is written,
+	// with a warning that says what it could not do, as a loosely permissioned
+	// passphrase file is used with one.
+	if err := restrictToOwner(tmpName); errors.Is(err, errNoAccessLists) {
+		escrowWarn(fmt.Sprintf("the volume holding %s keeps no per-file access lists (FAT, exFAT and some "+
+			"network drives do not), so the escrow artifact can be read by anyone who can read that "+
+			"drive. Keep the drive in your own custody, or move the artifact to an NTFS directory under "+
+			"your user profile.", plan.Path))
+	} else if err != nil && isDefaultEscrowPath(plan.Path, instance) {
+		tmp.Close()
+		return fmt.Errorf("securing the escrow artifact: could not limit %s to your account (%w). "+
+			"Nothing was written; re-run with --escrow-file naming a directory on an NTFS volume "+
+			"under your user profile", plan.Path, err)
+	} else if err != nil {
+		escrowWarn(fmt.Sprintf("could not limit the escrow artifact %s to your account (%v), so it keeps "+
+			"the access list of its directory and anyone who can read that directory can read it. "+
+			"Restrict the directory, or move the artifact to a directory under your user profile.",
+			plan.Path, err))
 	}
 	if _, err := tmp.Write(encoded); err != nil {
 		tmp.Close()

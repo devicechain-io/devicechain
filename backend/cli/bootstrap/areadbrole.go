@@ -1,0 +1,374 @@
+// Copyright The DeviceChain Authors
+// SPDX-License-Identifier: Apache-2.0
+
+package bootstrap
+
+import (
+	"context"
+	"fmt"
+	"sort"
+	"strings"
+
+	pgx "github.com/jackc/pgx/v5"
+)
+
+// The database login of an AREA-BOUND relational area.
+//
+// An area-bound area (auth.IsAreaBoundCaller) that opens the relational store does not sign in
+// as the instance's login. It signs in as a login of its own, <instance>_<area>, which owns
+// nothing, is a member of nothing, and holds CONNECT on the instance's database and nothing
+// else that dcctl grants. What it may do inside the database is granted by the area's
+// migration Job, which signs in as the instance's login (the schema's owner) and runs before
+// the area's pods; dcctl has no session in the instance's database and grants nothing there.
+//
+// 🔑 THE NAME CANNOT BE ANOTHER INSTANCE'S. Instance names are [a-z0-9-] (ValidateInstanceName),
+// so a name with an underscore in it is never an instance's login, and "a-b_x" is never an area
+// login of instance "a".
+//
+// 🔴 BUT "<instance>_" IS NOT A PREFIX ONLY AREA LOGINS HAVE. PostgreSQL's own roles start "pg_",
+// dcctl's store roles "dc_" (dc_owner, dc_provisioner), the operator's replication role
+// "streaming_" — and "pg", "dc" and "streaming" are valid instance names. So admission and
+// destroy never read an instance's area logins by prefix: they read exactly the names
+// <instance>_<area> for every relational area (areaLoginNames), enabled or not, so a login left
+// by an area that is no longer enabled is still counted as this instance's and still dropped
+// with it, and a role that merely shares the prefix is neither counted, dropped nor refused.
+
+// 🔴 POSTGRESQL TRUNCATES AN IDENTIFIER LONGER THAN 63 BYTES, SILENTLY. Two areas whose names
+// agree for their first 63 bytes would then be one login. So a name that does not fit is
+// refused, never shortened.
+
+// maxRoleNameLen is PostgreSQL's NAMEDATALEN - 1.
+const maxRoleNameLen = 63
+
+// areaRoleName is the login an area-bound area's pods sign in as.
+func areaRoleName(instance, area string) string { return instance + "_" + area }
+
+// areaLoginAreas is every area that can have a database login: every relational area, whether
+// or not it is area-bound in this release, so a login made while it was is still found. A
+// variable only so a test can stand areas the catalog does not have.
+var areaLoginAreas = func() []string {
+	out := make([]string, 0, len(relationalAreas))
+	for a := range relationalAreas {
+		out = append(out, string(a))
+	}
+	sort.Strings(out)
+	return out
+}
+
+// areaLoginNames is every name an area login of instance can have: what admission excludes as
+// the instance's own, and what destroy drops.
+func areaLoginNames(instance string) []string {
+	areas := areaLoginAreas()
+	out := make([]string, 0, len(areas))
+	for _, a := range areas {
+		out = append(out, areaRoleName(instance, a))
+	}
+	return out
+}
+
+// validateAreaRoleName refuses a login name the server would shorten.
+func validateAreaRoleName(instance, area string) error {
+	if area == "" || strings.ContainsAny(area, "_\x00") {
+		return fmt.Errorf("%q is not an area a database login can be named after", area)
+	}
+	// PostgreSQL reserves every role name beginning "pg_", so instance "pg" can be built but
+	// can have no area login: refused here with what to do, not as the server's SQLSTATE.
+	if strings.HasPrefix(areaRoleName(instance, area), "pg_") {
+		return fmt.Errorf("the database login of area %s of instance %q would be named %q, and PostgreSQL "+
+			"reserves every role name beginning \"pg_\". Choose another instance name", area, instance,
+			areaRoleName(instance, area))
+	}
+	if n := len(areaRoleName(instance, area)); n > maxRoleNameLen {
+		return fmt.Errorf("the database login of area %s of instance %q would be named %q, which is %d "+
+			"bytes; PostgreSQL keeps only the first %d, so two logins could become one. Choose a shorter "+
+			"instance name", area, instance, areaRoleName(instance, area), n, maxRoleNameLen)
+	}
+	return nil
+}
+
+// areaLogin is one area login as dcctl provisions it: its limit, and the password its Secret
+// holds.
+type areaLogin struct {
+	Area     string
+	Password string
+	Limit    int
+}
+
+// limitsOf is the limits of logins, for admission.
+func limitsOf(logins []areaLogin) []areaLimit {
+	out := make([]areaLimit, 0, len(logins))
+	for _, l := range logins {
+		out = append(out, areaLimit{Area: l.Area, Limit: l.Limit})
+	}
+	return out
+}
+
+// refuseIfNotDcctlsAreaLogin is refuseIfNotDcctls for an area login, which must not hold
+// REPLICATION or BYPASSRLS either: the first reads every database's WAL, the second walks past
+// every row policy a later area adds.
+func (l instanceLogin) refuseIfNotDcctlsAreaLogin(role string) error {
+	if err := l.refuseIfNotDcctls(role); err != nil {
+		return err
+	}
+	if l.replication || l.bypassrls {
+		return fmt.Errorf("%w: the login %q holds REPLICATION or BYPASSRLS, which an area's login never "+
+			"has. Refusing to hand it to services", errInstanceDatabaseNotOurs, role)
+	}
+	return nil
+}
+
+// areaLoginHave is what the store holds for one area login: found, and its limit.
+type areaLoginHave struct {
+	found bool
+	limit int
+}
+
+// readAreaLogins reads every area login wanted, refusing one dcctl's provisioner did not make.
+// An absent login is not an error: it is one this run creates.
+func readAreaLogins(ctx context.Context, q instanceDBQuerier, instance string, want []areaLimit) ([]areaLoginHave, error) {
+	have := make([]areaLoginHave, len(want))
+	for i, a := range want {
+		if err := validateAreaRoleName(instance, a.Area); err != nil {
+			return nil, err
+		}
+		role := areaRoleName(instance, a.Area)
+		l, found, err := readInstanceLogin(ctx, q, role)
+		if err != nil {
+			return nil, err
+		}
+		if !found {
+			continue
+		}
+		if err := l.refuseIfNotDcctlsAreaLogin(role); err != nil {
+			return nil, err
+		}
+		have[i] = areaLoginHave{found: true, limit: l.limit}
+	}
+	return have, nil
+}
+
+// areaLoginsGrow reports whether any area login has to be created or raised to hold want.
+func areaLoginsGrow(have []areaLoginHave, want []areaLimit) bool {
+	for i := range want {
+		if !have[i].found || loginResizeFor(have[i].limit, want[i].Limit) == loginResizeGrow {
+			return true
+		}
+	}
+	return false
+}
+
+// peakAreaLimits is each area login's limit while a rollout runs: the larger of what it holds
+// and what this release needs, since a login is lowered only after the rollout.
+func peakAreaLimits(have []areaLoginHave, want []areaLimit) []areaLimit {
+	out := make([]areaLimit, len(want))
+	for i, a := range want {
+		out[i] = a
+		if have[i].found && have[i].limit > a.Limit {
+			out[i].Limit = have[i].limit
+		}
+	}
+	return out
+}
+
+// ensureAreaLogin makes the area's login exist with exactly the attributes above, the
+// password's verifier and limit, and CONNECT on the instance's database, then reads every one
+// of those back. The instance's database must exist. Safe to run again: a re-run changes only
+// the verifier and the limit.
+func ensureAreaLogin(ctx context.Context, q instanceDBQuerier, instance string, l areaLogin) error {
+	if err := validateAreaRoleName(instance, l.Area); err != nil {
+		return err
+	}
+	if l.Limit <= 0 {
+		return fmt.Errorf("no connection limit was settled for the database login of area %s of instance "+
+			"%q; an unlimited login could starve every other instance on the store", l.Area, instance)
+	}
+	role := areaRoleName(instance, l.Area)
+	ident := pgx.Identifier{role}.Sanitize()
+	db := pgx.Identifier{instance}.Sanitize()
+	verifier, err := scramSHA256Verifier(l.Password)
+	if err != nil {
+		return err
+	}
+
+	login, found, err := readInstanceLogin(ctx, q, role)
+	switch {
+	case err != nil:
+		return err
+	case !found:
+		// The verifier, never the password: see ensureInstanceDatabase.
+		if _, err := q.Exec(ctx, fmt.Sprintf(
+			"CREATE ROLE %s LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOREPLICATION NOBYPASSRLS CONNECTION LIMIT %d PASSWORD '%s'",
+			ident, l.Limit, verifier)); err != nil {
+			return fmt.Errorf("creating the database login of area %s of instance %q: %w", l.Area, instance, err)
+		}
+	default:
+		if err := login.refuseIfNotDcctlsAreaLogin(role); err != nil {
+			return err
+		}
+		if _, err := q.Exec(ctx, fmt.Sprintf("ALTER ROLE %s NOINHERIT CONNECTION LIMIT %d PASSWORD '%s'",
+			ident, l.Limit, verifier)); err != nil {
+			return fmt.Errorf("setting the password of the database login of area %s of instance %q: %w",
+				l.Area, instance, err)
+		}
+	}
+
+	// 🔴 A MEMBER OF NOTHING. A membership is a privilege the GRANT below cannot see: a login
+	// that is a member of the instance's login would act as the schema's owner. dcctl grants it
+	// none, so any membership is somebody else's, and refused.
+	var memberOf []string
+	if err := q.QueryRow(ctx, `
+		select coalesce(array_agg(g.rolname::text order by g.rolname), '{}')
+		from pg_auth_members m join pg_roles g on g.oid = m.roleid
+		where m.member = (select oid from pg_roles where rolname = $1)`, role).Scan(&memberOf); err != nil {
+		return fmt.Errorf("reading the memberships of the database login %q: %w", role, err)
+	}
+	if len(memberOf) > 0 {
+		return fmt.Errorf("%w: the database login %q is a member of %s, and an area's login is a member of "+
+			"nothing — through a membership it could act as another role. Refusing to hand it to services",
+			errInstanceDatabaseNotOurs, role, strings.Join(memberOf, ", "))
+	}
+
+	// 🔴 AS THE OWNER, for the reason ensureInstanceDatabase revokes as the owner: a GRANT by a
+	// role that holds no grant option is a WARNING, not an error, and grants nothing.
+	if _, err := q.Exec(ctx, "SET ROLE "+db); err != nil {
+		return fmt.Errorf("acting as the login for instance %q: %w", instance, err)
+	}
+	_, grantErr := q.Exec(ctx, fmt.Sprintf("GRANT CONNECT ON DATABASE %s TO %s", db, ident))
+	if _, err := q.Exec(ctx, "RESET ROLE"); err != nil {
+		return fmt.Errorf("returning to the provisioner after acting as %q: %w", instance, err)
+	}
+	if grantErr != nil {
+		return fmt.Errorf("letting the database login of area %s connect to the database of instance %q: %w",
+			l.Area, instance, grantErr)
+	}
+
+	// 🔴 READ BACK, NOT ASSUMED: CONNECT and nothing else on the database.
+	var canConnect, canTemp, canCreate bool
+	if err := q.QueryRow(ctx, `select has_database_privilege($1, $2, 'CONNECT'),
+	                                  has_database_privilege($1, $2, 'TEMPORARY'),
+	                                  has_database_privilege($1, $2, 'CREATE')`,
+		role, instance).Scan(&canConnect, &canTemp, &canCreate); err != nil {
+		return fmt.Errorf("checking what the database login %q holds on database %q: %w", role, instance, err)
+	}
+	if !canConnect {
+		return fmt.Errorf("the database login %q still cannot connect to database %q after it was granted "+
+			"CONNECT, so area %s's services could not start", role, instance, l.Area)
+	}
+	if canTemp || canCreate {
+		return fmt.Errorf("%w: the database login %q holds TEMPORARY=%t CREATE=%t on database %q, and an "+
+			"area's login holds neither. Refusing to hand it to services",
+			errInstanceDatabaseNotOurs, role, canTemp, canCreate, instance)
+	}
+	return nil
+}
+
+// shrinkAreaLogins lowers every area login that holds more than want. No admission and no lock,
+// for the reason shrinkInstanceLogin needs neither.
+func shrinkAreaLogins(ctx context.Context, q instanceDBQuerier, instance string, want []areaLimit) error {
+	have, err := readAreaLogins(ctx, q, instance, want)
+	if err != nil {
+		return err
+	}
+	for i, a := range want {
+		if !have[i].found || loginResizeFor(have[i].limit, a.Limit) != loginResizeShrink {
+			continue
+		}
+		if err := alterInstanceLoginLimit(ctx, q, areaRoleName(instance, a.Area), a.Limit); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// instanceAreaLoginsSQL lists the roles that exist by one of an instance's area-login names
+// (areaLoginNames), and whether the provisioner administers each.
+const instanceAreaLoginsSQL = `
+		select r.rolname::text,
+		       coalesce((select bool_or(m.admin_option) from pg_auth_members m
+		                 where m.roleid = r.oid and m.member = (select oid from pg_roles where rolname = current_user)), false)
+		from pg_roles r where r.rolname = any($1::text[]) order by r.rolname`
+
+// dropAreaLogins drops every area login of the instance, whichever areas made them. A role by
+// one of those names that dcctl's provisioner did not create is refused, as the instance's own
+// login is; a role that only shares the "<instance>_" prefix is not looked at.
+func dropAreaLogins(ctx context.Context, q instanceDBQuerier, instance string) error {
+	var names []string
+	var admins []bool
+	if err := q.QueryRow(ctx, `select coalesce(array_agg(name order by name), '{}'), coalesce(array_agg(admin order by name), '{}')
+		from (`+instanceAreaLoginsSQL+`) as l(name, admin)`, areaLoginNames(instance)).Scan(&names, &admins); err != nil {
+		return fmt.Errorf("looking up the area database logins of instance %q: %w", instance, err)
+	}
+	for i, name := range names {
+		ident := pgx.Identifier{name}.Sanitize()
+		if !admins[i] {
+			return fmt.Errorf("%w: role %q was not created by dcctl's provisioner, so it will not be dropped. "+
+				"If it is an area login of this instance and nothing else uses it, a database superuser can "+
+				"remove it (`DROP ROLE %s`) and the destroy can be run again", errInstanceDatabaseNotOurs, name, ident)
+		}
+		if _, err := q.Exec(ctx, "DROP ROLE "+ident); err != nil {
+			return fmt.Errorf("dropping the area database login %q of instance %q: %w", name, instance, err)
+		}
+	}
+	return nil
+}
+
+// endAreaLoginSessions ends every session an area login of the instance holds on the instance's
+// database, so the drop that follows (run as the instance's login) has only that login's own
+// sessions left to end.
+//
+// 🔴 THE DROP CANNOT DO THIS ITSELF. `DROP DATABASE … WITH (FORCE)` terminates the database's
+// other sessions with the privileges of the CURRENT role, and the instance's login is neither a
+// member of its area logins nor of pg_signal_backend — so one open area-login session (a
+// diagnostic psql, a pod Helm has not finished removing) turned every attempt into 42501 until
+// the destroy gave up. The provisioner ends them instead, as each area login: it grants itself
+// SET on the login (SET without INHERIT, as it does for the instance's login) and a role may
+// always terminate its own sessions. A login the provisioner does not administer is left alone;
+// dropAreaLogins refuses it by name afterwards. An instance with no area login finds nothing.
+func endAreaLoginSessions(ctx context.Context, q instanceDBQuerier, instance string) error {
+	var names []string
+	if err := q.QueryRow(ctx, `select coalesce(array_agg(name order by name), '{}')
+		from (`+instanceAreaLoginsSQL+`) as l(name, admin)
+		where admin and exists(select 1 from pg_stat_activity a where a.datname = $2 and a.usename = name)`,
+		areaLoginNames(instance), instance).Scan(&names); err != nil {
+		return fmt.Errorf("looking up the area database logins with sessions on the database of instance %q: %w", instance, err)
+	}
+	for _, name := range names {
+		ident := pgx.Identifier{name}.Sanitize()
+		if _, err := q.Exec(ctx, fmt.Sprintf("GRANT %s TO CURRENT_USER WITH SET TRUE, INHERIT FALSE", ident)); err != nil {
+			return fmt.Errorf("letting the provisioner act as the area database login %q: %w", name, err)
+		}
+		if _, err := q.Exec(ctx, "SET ROLE "+ident); err != nil {
+			return fmt.Errorf("acting as the area database login %q: %w", name, err)
+		}
+		// pg_terminate_backend with a timeout waits for each session to exit, so the drop does
+		// not find it still dying. One that outlives the wait is the drop's to retry.
+		var ended int
+		termErr := q.QueryRow(ctx, `select count(*) filter (where pg_terminate_backend(pid, 5000))
+			from pg_stat_activity where datname = $1 and usename = current_user and pid <> pg_backend_pid()`,
+			instance).Scan(&ended)
+		if _, err := q.Exec(ctx, "RESET ROLE"); err != nil {
+			return fmt.Errorf("returning to the provisioner after acting as %q: %w", name, err)
+		}
+		if termErr != nil {
+			return fmt.Errorf("ending the sessions of the area database login %q on the database of instance %q: %w",
+				name, instance, termErr)
+		}
+	}
+	return nil
+}
+
+// instanceOfLogin is the instance a login the provisioner administers belongs to: the login
+// itself, or the part before the underscore of an area login.
+func instanceOfLogin(name string) string {
+	inst, _, _ := strings.Cut(name, "_")
+	return inst
+}
+
+// areaRoleNames is the login names of the given areas of instance.
+func areaRoleNames(instance string, areas []areaLimit) []string {
+	out := make([]string, 0, len(areas))
+	for _, a := range areas {
+		out = append(out, areaRoleName(instance, a.Area))
+	}
+	return out
+}

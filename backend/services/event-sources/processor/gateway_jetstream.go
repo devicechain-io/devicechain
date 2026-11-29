@@ -188,6 +188,9 @@ type GatewayJetStreamSource struct {
 	// meter decides, once per message, whether it is metered as live or as backlog (MeterAt).
 	// Required whenever allow is set.
 	meter MeterAt
+	// shares is the per-device allowance metered in front of the tenant's ceiling on both stages
+	// (UseDeviceShares). nil meters no device apart from its tenant.
+	shares *DeviceShares
 
 	// lc, when set (UseLagCredit), meters this source with the lag-credited gate instead of the age
 	// cutoff: the message stage here and the reading stage in the decode worker, which follows the
@@ -774,7 +777,20 @@ func (es *GatewayJetStreamSource) handle(msg messaging.Message, recovery ...*fin
 	var meterAt time.Time
 	var metering ingestMeter
 	redelivery := msg.NumDelivered > 1
+	device := deviceFromSubject(msg.Subject)
+	assertion := assertedByCaptureBroker(msg)
 	settle, shed := es.answers(msg, tenant, es.settler(msg, tenant, held))
+	// The device's own share of its tenant's ceiling, IN FRONT OF the tenant bucket, so a device
+	// over its share is shed against itself and spends none of the allowance the tenant's other
+	// devices share (see DeviceShare). On the broker's append time, the timeline the device sent
+	// on. A redelivery, and a recovery re-run of a held message, paid on its first delivery.
+	// Each stream has backlog buckets of its own (the two drain independently). A gateway's child is
+	// charged to that gateway's share for it: the child is not verified until device-management.
+	if !redelivery && held == nil && !es.shares.allowMessage(tenant, assertion.gateway, device, es.shareStream(), msg.AppendTime) {
+		es.noticeShed(msg, tenant)
+		ackDrop(msg, "shed at the device's share of the tenant ingest ceiling")
+		return
+	}
 	if es.lc != nil {
 		// The lag-credited gate (ingestMetering: lagCredit). The composed gate is asked only for the
 		// refusals in front of the metering (the tenant lifecycle, on every delivery); this source then
@@ -854,14 +870,16 @@ func (es *GatewayJetStreamSource) handle(msg messaging.Message, recovery ...*fin
 		remote:     remote,
 		tenant:     tenant,
 		payload:    msg.Value,
-		device:     deviceFromSubject(msg.Subject),
+		device:     device,
+		shares:     es.shares,
+		stream:     es.shareStream(),
 		dedupID:    dedupID,
 		receivedAt: msg.AppendTime,
 		meterAt:    meterAt,
 		metering:   metering,
 		redelivery: redelivery,
 		origin:     OriginAuthenticated,
-		assertion:  assertedByCaptureBroker(msg),
+		assertion:  assertion,
 		uplink:     isUplink,
 		done:       es.settleAndForget(settle, beatRef),
 		shed:       shed,
@@ -900,6 +918,20 @@ func (es *GatewayJetStreamSource) dedupID(tenant string, msg messaging.Message) 
 		return msg.DedupID
 	}
 	return DedupID(tenant, msg.StreamSeq)
+}
+
+// shareStream is the reader stream this source's device-share charges are read from.
+func (es *GatewayJetStreamSource) shareStream() int {
+	if es.fromStore {
+		return StreamStore
+	}
+	return StreamCapture
+}
+
+// UseDeviceShares installs the per-device allowance (see DeviceShare) before Start. nil, the
+// default, meters each message against its tenant's ceiling alone.
+func (es *GatewayJetStreamSource) UseDeviceShares(shares *DeviceShares) {
+	es.shares = shares
 }
 
 // UsePlacementCheck installs per-tenant placement-only readiness before Start.

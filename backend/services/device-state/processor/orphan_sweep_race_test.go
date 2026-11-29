@@ -51,7 +51,7 @@ func requireProjection(t *testing.T, api *model.Api, ctx context.Context, token 
 func TestOrphanSweepRepairsALateIncarnationWithASmallerLiveId(t *testing.T) {
 	db := sqlitetest.OpenMemory(t, nil)
 	require.NoError(t, rdb.RegisterTenantScoping(db))
-	require.NoError(t, db.AutoMigrate(&model.DeviceState{}, &model.LatestMeasurement{}, &model.LatestLocation{}, &model.DroppedMeasurement{}))
+	require.NoError(t, db.AutoMigrate(&model.DeviceState{}, &model.LatestMeasurement{}, &model.LatestMeasurementText{}, &model.LatestLocation{}, &model.DroppedMeasurement{}))
 	api := model.NewApi(&rdb.RdbManager{Database: db})
 	ctx := core.WithTenant(context.Background(), "a")
 	at := time.Now().UTC().Truncate(time.Millisecond).Add(-time.Hour)
@@ -107,7 +107,7 @@ func TestOrphanSweepStaleAnswerCannotEraseAReplacementIncarnation(t *testing.T) 
 		t.Run(name, func(t *testing.T) {
 			db := sqlitetest.OpenMemory(t, nil)
 			require.NoError(t, rdb.RegisterTenantScoping(db))
-			require.NoError(t, db.AutoMigrate(&model.DeviceState{}, &model.LatestMeasurement{}, &model.LatestLocation{}, &model.DroppedMeasurement{}))
+			require.NoError(t, db.AutoMigrate(&model.DeviceState{}, &model.LatestMeasurement{}, &model.LatestMeasurementText{}, &model.LatestLocation{}, &model.DroppedMeasurement{}))
 			api := model.NewApi(&rdb.RdbManager{Database: db})
 			ctx := core.WithTenant(context.Background(), "a")
 			at := time.Now().UTC().Add(-time.Hour)

@@ -23,6 +23,7 @@ import (
 var bulkChangeSeriesNames = []string{
 	"post_attempts_total", "post_duration_seconds", "pacer_permits_total", "lines_settled_total", "transitions_total",
 	"operations", "holds", "oldest_runnable_line_age_seconds", "deadline_lag_seconds", "reconciler_lag_seconds",
+	"reconciler_lag_measurable",
 	"driver_last_pass_timestamp_seconds", "authority_decisions_total", "fence_wait_seconds", "fence_pending_total",
 	"admission_refusals_total", "redaction_repairs_total", "retention_rows_deleted_total", "activated",
 }
@@ -31,7 +32,7 @@ func gatherBulkChange(t *testing.T, m *BulkChangeMetrics) []*dto.MetricFamily {
 	t.Helper()
 	reg := prometheus.NewRegistry()
 	reg.MustRegister(m.postAttempts, m.postDuration, m.permits, m.settled, m.transitions, m.operations, m.holds,
-		m.oldestRunnable, m.deadlineLag, m.reconcilerLag, m.lastPass, m.authority, m.fenceWait, m.fencePending,
+		m.oldestRunnable, m.deadlineLag, m.reconcilerLag, m.lagMeasurable, m.lastPass, m.authority, m.fenceWait, m.fencePending,
 		m.admission, m.repairs, m.deleted, m.activated)
 	families, err := reg.Gather()
 	require.NoError(t, err)
@@ -77,6 +78,9 @@ func TestBulkChangeMetricsStartAtZeroWithClosedLabels(t *testing.T) {
 			case s.Gauge != nil && name == "devicechain_devicemanagement_bulk_change_reconciler_lag_seconds":
 				// Born not-measured: 0 is its healthy reading (fleet_reconciler_lag.go).
 				require.True(t, math.IsNaN(s.Gauge.GetValue()), name)
+			case s.Gauge != nil && name == "devicechain_devicemanagement_bulk_change_reconciler_lag_measurable":
+				// Born measurable, so a pod that never measures cannot silence the lag alert.
+				require.Equal(t, 1.0, s.Gauge.GetValue(), name)
 			case s.Gauge != nil:
 				require.Zero(t, s.Gauge.GetValue(), name)
 			case s.Histogram != nil:

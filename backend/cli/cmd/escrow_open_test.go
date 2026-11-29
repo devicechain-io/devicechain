@@ -8,6 +8,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -161,7 +162,7 @@ func TestEscrowVerifyOpenRefusesBrokenPassphraseFiles(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		if _, err := escrowVerificationPassphrase(path); err == nil {
+		if _, err := escrowVerificationPassphrase(path, io.Discard); err == nil {
 			t.Fatalf("broken passphrase file (present=%t) fell back to environment", present)
 		}
 	}

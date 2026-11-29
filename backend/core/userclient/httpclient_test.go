@@ -78,9 +78,10 @@ func pinnedFixture(t *testing.T, pinnedH, otherH http.HandlerFunc) *http.Client 
 }
 
 // pinnedFixtureWithTimeout is pinnedFixture with the caller-supplied client's Timeout
-// under the test's control. A zero timeout is not a variation for its own sake: it is
-// the one input that makes defaultHTTP hand the session a COPY of the caller's client
-// rather than the client itself, so it is what exercises the pin over that copy.
+// under the test's control. The fixture's client states no redirect policy, so
+// defaultHTTP always hands the session a COPY of it with the same-host policy filled in;
+// a zero timeout additionally makes that copy carry the package timeout. The pin is
+// HTTPClient's own CheckRedirect either way, built over whichever copy the session holds.
 func pinnedFixtureWithTimeout(t *testing.T, timeout time.Duration, pinnedH, otherH http.HandlerFunc) *http.Client {
 	t.Helper()
 	stub := &authStub{selectExp: farFuture()}

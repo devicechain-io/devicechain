@@ -11,6 +11,10 @@
 #     _deadline_lag_seconds, _reconciler_lag_seconds, _operations{dispatch}, _holds{code} and
 #     _activated -- instance-wide gauges every replica computes from the database, read with
 #     max() (min() for activated);
+#   - devicechain_devicemanagement_bulk_change_reconciler_lag_measurable -- 1 from startup, 0
+#     while tenant sharding is on (the measurement refuses there); matched per pod against
+#     _reconciler_lag_seconds, so only a pod's OWN 0 drops its lag series (a pod with no
+#     measurable series, an older build, keeps its lag series);
 #   - devicechain_devicemanagement_bulk_change_driver_last_pass_timestamp_seconds -- per pod;
 #     the newest pass decides;
 #   - devicechain_devicemanagement_bulk_change_fence_pending_total{action} -- a counter.
@@ -274,7 +278,7 @@ tests:
             exp_annotations:
               runbook_url: "https://docs.devicechain.io/deployment/alert-runbook#bulkchangessettlementlagging"
               summary: "Bulk change settlement is lagging"
-              description: "An applied bulk change line is more than fifteen minutes past its settlement deadline, or a device report that could settle an applied line still without a verdict has waited more than fifteen minutes, or for five minutes no device-management pod has measured how long such reports have waited. A line its deadline already settled as ambiguous is not measured here; a late report still settles it. Check the device-management logs for settlement task errors and failed reconciler lag measurements, and the database for load. Applied lines are not lost while this lags; they settle once the tasks catch up. An applied line is not proof that the device took the change, so read its evidence before resolving it by hand."
+              description: "An applied bulk change line is more than fifteen minutes past its settlement deadline, or, where reconciler lag is measurable, a device report that could settle an applied line still without a verdict has waited more than fifteen minutes, or for five minutes no measurable pod has measured how long such reports have waited. When tenant sharding is on, reconciler lag is not measured across shard groups: pods reporting measurable=0 have settlement-deadline coverage only. Pods without the measurable gauge retain reconciler coverage during rolling upgrades. A line its deadline already settled as ambiguous is not measured here; a late report still settles it. Check the device-management logs for settlement task errors and failed reconciler lag measurements, and the database for load. Applied lines are not lost while this lags; they settle once the tasks catch up. An applied line is not proof that the device took the change, so read its evidence before resolving it by hand."
 
   # The reconciler is over fifteen minutes behind. Fires.
   - interval: 1m
@@ -293,7 +297,7 @@ tests:
             exp_annotations:
               runbook_url: "https://docs.devicechain.io/deployment/alert-runbook#bulkchangessettlementlagging"
               summary: "Bulk change settlement is lagging"
-              description: "An applied bulk change line is more than fifteen minutes past its settlement deadline, or a device report that could settle an applied line still without a verdict has waited more than fifteen minutes, or for five minutes no device-management pod has measured how long such reports have waited. A line its deadline already settled as ambiguous is not measured here; a late report still settles it. Check the device-management logs for settlement task errors and failed reconciler lag measurements, and the database for load. Applied lines are not lost while this lags; they settle once the tasks catch up. An applied line is not proof that the device took the change, so read its evidence before resolving it by hand."
+              description: "An applied bulk change line is more than fifteen minutes past its settlement deadline, or, where reconciler lag is measurable, a device report that could settle an applied line still without a verdict has waited more than fifteen minutes, or for five minutes no measurable pod has measured how long such reports have waited. When tenant sharding is on, reconciler lag is not measured across shard groups: pods reporting measurable=0 have settlement-deadline coverage only. Pods without the measurable gauge retain reconciler coverage during rolling upgrades. A line its deadline already settled as ambiguous is not measured here; a late report still settles it. Check the device-management logs for settlement task errors and failed reconciler lag measurements, and the database for load. Applied lines are not lost while this lags; they settle once the tasks catch up. An applied line is not proof that the device took the change, so read its evidence before resolving it by hand."
 
   # No pod can measure the reconciler lag (every pod reads NaN, not measured). Fires: an
   # instance that cannot measure its lag must not read as one that has none.
@@ -317,7 +321,7 @@ tests:
             exp_annotations:
               runbook_url: "https://docs.devicechain.io/deployment/alert-runbook#bulkchangessettlementlagging"
               summary: "Bulk change settlement is lagging"
-              description: "An applied bulk change line is more than fifteen minutes past its settlement deadline, or a device report that could settle an applied line still without a verdict has waited more than fifteen minutes, or for five minutes no device-management pod has measured how long such reports have waited. A line its deadline already settled as ambiguous is not measured here; a late report still settles it. Check the device-management logs for settlement task errors and failed reconciler lag measurements, and the database for load. Applied lines are not lost while this lags; they settle once the tasks catch up. An applied line is not proof that the device took the change, so read its evidence before resolving it by hand."
+              description: "An applied bulk change line is more than fifteen minutes past its settlement deadline, or, where reconciler lag is measurable, a device report that could settle an applied line still without a verdict has waited more than fifteen minutes, or for five minutes no measurable pod has measured how long such reports have waited. When tenant sharding is on, reconciler lag is not measured across shard groups: pods reporting measurable=0 have settlement-deadline coverage only. Pods without the measurable gauge retain reconciler coverage during rolling upgrades. A line its deadline already settled as ambiguous is not measured here; a late report still settles it. Check the device-management logs for settlement task errors and failed reconciler lag measurements, and the database for load. Applied lines are not lost while this lags; they settle once the tasks catch up. An applied line is not proof that the device took the change, so read its evidence before resolving it by hand."
 
   # One pod cannot measure it; the other measured a healthy lag. Quiet: the measured value is the
   # instance's, and one pod's failure says nothing about the reports.
@@ -353,7 +357,7 @@ tests:
             exp_annotations:
               runbook_url: "https://docs.devicechain.io/deployment/alert-runbook#bulkchangessettlementlagging"
               summary: "Bulk change settlement is lagging"
-              description: "An applied bulk change line is more than fifteen minutes past its settlement deadline, or a device report that could settle an applied line still without a verdict has waited more than fifteen minutes, or for five minutes no device-management pod has measured how long such reports have waited. A line its deadline already settled as ambiguous is not measured here; a late report still settles it. Check the device-management logs for settlement task errors and failed reconciler lag measurements, and the database for load. Applied lines are not lost while this lags; they settle once the tasks catch up. An applied line is not proof that the device took the change, so read its evidence before resolving it by hand."
+              description: "An applied bulk change line is more than fifteen minutes past its settlement deadline, or, where reconciler lag is measurable, a device report that could settle an applied line still without a verdict has waited more than fifteen minutes, or for five minutes no measurable pod has measured how long such reports have waited. When tenant sharding is on, reconciler lag is not measured across shard groups: pods reporting measurable=0 have settlement-deadline coverage only. Pods without the measurable gauge retain reconciler coverage during rolling upgrades. A line its deadline already settled as ambiguous is not measured here; a late report still settles it. Check the device-management logs for settlement task errors and failed reconciler lag measurements, and the database for load. Applied lines are not lost while this lags; they settle once the tasks catch up. An applied line is not proof that the device took the change, so read its evidence before resolving it by hand."
 
   # Every pod misses a few measurements in a row (each reads NaN for three minutes), then measures
   # a healthy lag. Shorter than the rule's five minutes, so quiet: a missed pass or two is not an
@@ -389,6 +393,104 @@ tests:
       - eval_time: 10m
         alertname: BulkChangesSettlementLagging
         exp_alerts: []
+
+  # Tenant sharding is on: every pod's measurement refuses and reads NaN, and every pod reads
+  # _reconciler_lag_measurable 0. Quiet: an instance whose layout the measurement cannot read is not
+  # one whose lag cannot be measured, and NaN here would otherwise fire for as long as sharding is on.
+  - interval: 1m
+    input_series:
+      - series: 'devicechain_devicemanagement_bulk_change_deadline_lag_seconds{namespace="dci-devicechain", pod="dc-device-management-aaaaa"}'
+        values: '0x20'
+      - series: 'devicechain_devicemanagement_bulk_change_reconciler_lag_seconds{namespace="dci-devicechain", pod="dc-device-management-aaaaa"}'
+        values: 'NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN'
+      - series: 'devicechain_devicemanagement_bulk_change_reconciler_lag_seconds{namespace="dci-devicechain", pod="dc-device-management-bbbbb"}'
+        values: 'NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN'
+      - series: 'devicechain_devicemanagement_bulk_change_reconciler_lag_measurable{namespace="dci-devicechain", pod="dc-device-management-aaaaa"}'
+        values: '0x20'
+      - series: 'devicechain_devicemanagement_bulk_change_reconciler_lag_measurable{namespace="dci-devicechain", pod="dc-device-management-bbbbb"}'
+        values: '0x20'
+    alert_rule_test:
+      - eval_time: 7m
+        alertname: BulkChangesSettlementLagging
+        exp_alerts: []
+      - eval_time: 15m
+        alertname: BulkChangesSettlementLagging
+        exp_alerts: []
+
+  # Control for the case above: the same NaN on every pod, but each pod reads measurable 1 (sharding
+  # off). Fires: the gate subtracts only a 0, so a measurement that can run and does not is reported.
+  - interval: 1m
+    input_series:
+      - series: 'devicechain_devicemanagement_bulk_change_deadline_lag_seconds{namespace="dci-devicechain", pod="dc-device-management-aaaaa"}'
+        values: '0x20'
+      - series: 'devicechain_devicemanagement_bulk_change_reconciler_lag_seconds{namespace="dci-devicechain", pod="dc-device-management-aaaaa"}'
+        values: 'NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN'
+      - series: 'devicechain_devicemanagement_bulk_change_reconciler_lag_seconds{namespace="dci-devicechain", pod="dc-device-management-bbbbb"}'
+        values: 'NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN'
+      - series: 'devicechain_devicemanagement_bulk_change_reconciler_lag_measurable{namespace="dci-devicechain", pod="dc-device-management-aaaaa"}'
+        values: '1x20'
+      - series: 'devicechain_devicemanagement_bulk_change_reconciler_lag_measurable{namespace="dci-devicechain", pod="dc-device-management-bbbbb"}'
+        values: '1x20'
+    alert_rule_test:
+      - eval_time: 7m
+        alertname: BulkChangesSettlementLagging
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              devicechain_instance: devicechain
+            exp_annotations:
+              runbook_url: "https://docs.devicechain.io/deployment/alert-runbook#bulkchangessettlementlagging"
+              summary: "Bulk change settlement is lagging"
+              description: "An applied bulk change line is more than fifteen minutes past its settlement deadline, or, where reconciler lag is measurable, a device report that could settle an applied line still without a verdict has waited more than fifteen minutes, or for five minutes no measurable pod has measured how long such reports have waited. When tenant sharding is on, reconciler lag is not measured across shard groups: pods reporting measurable=0 have settlement-deadline coverage only. Pods without the measurable gauge retain reconciler coverage during rolling upgrades. A line its deadline already settled as ambiguous is not measured here; a late report still settles it. Check the device-management logs for settlement task errors and failed reconciler lag measurements, and the database for load. Applied lines are not lost while this lags; they settle once the tasks catch up. An applied line is not proof that the device took the change, so read its evidence before resolving it by hand."
+
+  # Sharding is on, and the deadline pass is over fifteen minutes behind. Fires: the gate drops only
+  # the reconciler arm, never the deadline one.
+  - interval: 1m
+    input_series:
+      - series: 'devicechain_devicemanagement_bulk_change_deadline_lag_seconds{namespace="dci-devicechain", pod="dc-device-management-aaaaa"}'
+        values: '1000x20'
+      - series: 'devicechain_devicemanagement_bulk_change_reconciler_lag_seconds{namespace="dci-devicechain", pod="dc-device-management-aaaaa"}'
+        values: 'NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN'
+      - series: 'devicechain_devicemanagement_bulk_change_reconciler_lag_measurable{namespace="dci-devicechain", pod="dc-device-management-aaaaa"}'
+        values: '0x20'
+    alert_rule_test:
+      - eval_time: 7m
+        alertname: BulkChangesSettlementLagging
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              devicechain_instance: devicechain
+            exp_annotations:
+              runbook_url: "https://docs.devicechain.io/deployment/alert-runbook#bulkchangessettlementlagging"
+              summary: "Bulk change settlement is lagging"
+              description: "An applied bulk change line is more than fifteen minutes past its settlement deadline, or, where reconciler lag is measurable, a device report that could settle an applied line still without a verdict has waited more than fifteen minutes, or for five minutes no measurable pod has measured how long such reports have waited. When tenant sharding is on, reconciler lag is not measured across shard groups: pods reporting measurable=0 have settlement-deadline coverage only. Pods without the measurable gauge retain reconciler coverage during rolling upgrades. A line its deadline already settled as ambiguous is not measured here; a late report still settles it. Check the device-management logs for settlement task errors and failed reconciler lag measurements, and the database for load. Applied lines are not lost while this lags; they settle once the tasks catch up. An applied line is not proof that the device took the change, so read its evidence before resolving it by hand."
+
+  # A rolling upgrade: one pod reads measurable 1 and lags past fifteen minutes, the other found
+  # sharding on (0). Fires: only the sharded pod's own lag series is dropped, so the measuring pod's
+  # lag still reaches max().
+  - interval: 1m
+    input_series:
+      - series: 'devicechain_devicemanagement_bulk_change_deadline_lag_seconds{namespace="dci-devicechain", pod="dc-device-management-aaaaa"}'
+        values: '0x20'
+      - series: 'devicechain_devicemanagement_bulk_change_reconciler_lag_seconds{namespace="dci-devicechain", pod="dc-device-management-aaaaa"}'
+        values: '1000x20'
+      - series: 'devicechain_devicemanagement_bulk_change_reconciler_lag_seconds{namespace="dci-devicechain", pod="dc-device-management-bbbbb"}'
+        values: 'NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN'
+      - series: 'devicechain_devicemanagement_bulk_change_reconciler_lag_measurable{namespace="dci-devicechain", pod="dc-device-management-aaaaa"}'
+        values: '1x20'
+      - series: 'devicechain_devicemanagement_bulk_change_reconciler_lag_measurable{namespace="dci-devicechain", pod="dc-device-management-bbbbb"}'
+        values: '0x20'
+    alert_rule_test:
+      - eval_time: 7m
+        alertname: BulkChangesSettlementLagging
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              devicechain_instance: devicechain
+            exp_annotations:
+              runbook_url: "https://docs.devicechain.io/deployment/alert-runbook#bulkchangessettlementlagging"
+              summary: "Bulk change settlement is lagging"
+              description: "An applied bulk change line is more than fifteen minutes past its settlement deadline, or, where reconciler lag is measurable, a device report that could settle an applied line still without a verdict has waited more than fifteen minutes, or for five minutes no measurable pod has measured how long such reports have waited. When tenant sharding is on, reconciler lag is not measured across shard groups: pods reporting measurable=0 have settlement-deadline coverage only. Pods without the measurable gauge retain reconciler coverage during rolling upgrades. A line its deadline already settled as ambiguous is not measured here; a late report still settles it. Check the device-management logs for settlement task errors and failed reconciler lag measurements, and the database for load. Applied lines are not lost while this lags; they settle once the tasks catch up. An applied line is not proof that the device took the change, so read its evidence before resolving it by hand."
 
   # A control request keeps meeting FENCE_PENDING for twenty minutes: fires once it has lasted ten.
   - interval: 1m
@@ -498,3 +600,86 @@ tests:
       - eval_time: 30m
         alertname: BulkChangesStalled
         exp_alerts: []
+
+  # Rolling upgrade: an OLD unsharded pod has real lag and NO measurable series; a NEW sharded pod reports 0. Fires.
+  - interval: 1m
+    input_series:
+      - series: 'devicechain_devicemanagement_bulk_change_deadline_lag_seconds{namespace="dci-devicechain", pod="old"}'
+        values: '0x20'
+      - series: 'devicechain_devicemanagement_bulk_change_reconciler_lag_seconds{namespace="dci-devicechain", pod="old"}'
+        values: '1000x20'
+      - series: 'devicechain_devicemanagement_bulk_change_reconciler_lag_seconds{namespace="dci-devicechain", pod="new"}'
+        values: 'NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN'
+      - series: 'devicechain_devicemanagement_bulk_change_reconciler_lag_measurable{namespace="dci-devicechain", pod="new"}'
+        values: '0x20'
+    alert_rule_test:
+      - eval_time: 7m
+        alertname: BulkChangesSettlementLagging
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              devicechain_instance: devicechain
+            exp_annotations:
+              runbook_url: "https://docs.devicechain.io/deployment/alert-runbook#bulkchangessettlementlagging"
+              summary: "Bulk change settlement is lagging"
+              description: "An applied bulk change line is more than fifteen minutes past its settlement deadline, or, where reconciler lag is measurable, a device report that could settle an applied line still without a verdict has waited more than fifteen minutes, or for five minutes no measurable pod has measured how long such reports have waited. When tenant sharding is on, reconciler lag is not measured across shard groups: pods reporting measurable=0 have settlement-deadline coverage only. Pods without the measurable gauge retain reconciler coverage during rolling upgrades. A line its deadline already settled as ambiguous is not measured here; a late report still settles it. Check the device-management logs for settlement task errors and failed reconciler lag measurements, and the database for load. Applied lines are not lost while this lags; they settle once the tasks catch up. An applied line is not proof that the device took the change, so read its evidence before resolving it by hand."
+
+  # Old-only deployment: real lag without any measurable series still fires.
+  - interval: 1m
+    input_series:
+      - series: 'devicechain_devicemanagement_bulk_change_deadline_lag_seconds{namespace="dci-devicechain", pod="old"}'
+        values: '0x20'
+      - series: 'devicechain_devicemanagement_bulk_change_reconciler_lag_seconds{namespace="dci-devicechain", pod="old"}'
+        values: '1000x20'
+    alert_rule_test:
+      - eval_time: 7m
+        alertname: BulkChangesSettlementLagging
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              devicechain_instance: devicechain
+            exp_annotations:
+              runbook_url: "https://docs.devicechain.io/deployment/alert-runbook#bulkchangessettlementlagging"
+              summary: "Bulk change settlement is lagging"
+              description: "An applied bulk change line is more than fifteen minutes past its settlement deadline, or, where reconciler lag is measurable, a device report that could settle an applied line still without a verdict has waited more than fifteen minutes, or for five minutes no measurable pod has measured how long such reports have waited. When tenant sharding is on, reconciler lag is not measured across shard groups: pods reporting measurable=0 have settlement-deadline coverage only. Pods without the measurable gauge retain reconciler coverage during rolling upgrades. A line its deadline already settled as ambiguous is not measured here; a late report still settles it. Check the device-management logs for settlement task errors and failed reconciler lag measurements, and the database for load. Applied lines are not lost while this lags; they settle once the tasks catch up. An applied line is not proof that the device took the change, so read its evidence before resolving it by hand."
+
+  # All-sharded deployment: every lag series has its OWN measurable=0; healthy deadlines stay quiet.
+  - interval: 1m
+    input_series:
+      - series: 'devicechain_devicemanagement_bulk_change_deadline_lag_seconds{namespace="dci-devicechain", pod="new-a"}'
+        values: '0x20'
+      - series: 'devicechain_devicemanagement_bulk_change_reconciler_lag_seconds{namespace="dci-devicechain", pod="new-a"}'
+        values: 'NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN'
+      - series: 'devicechain_devicemanagement_bulk_change_reconciler_lag_measurable{namespace="dci-devicechain", pod="new-a"}'
+        values: '0x20'
+      - series: 'devicechain_devicemanagement_bulk_change_reconciler_lag_seconds{namespace="dci-devicechain", pod="new-b"}'
+        values: 'NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN'
+      - series: 'devicechain_devicemanagement_bulk_change_reconciler_lag_measurable{namespace="dci-devicechain", pod="new-b"}'
+        values: '0x20'
+    alert_rule_test:
+      - eval_time: 7m
+        alertname: BulkChangesSettlementLagging
+        exp_alerts: []
+
+  # A sharded pod cannot mask an old pod failing to measure, even if its own stale lag sample is healthy.
+  - interval: 1m
+    input_series:
+      - series: 'devicechain_devicemanagement_bulk_change_deadline_lag_seconds{namespace="dci-devicechain", pod="old"}'
+        values: '0x20'
+      - series: 'devicechain_devicemanagement_bulk_change_reconciler_lag_seconds{namespace="dci-devicechain", pod="old"}'
+        values: 'NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN'
+      - series: 'devicechain_devicemanagement_bulk_change_reconciler_lag_seconds{namespace="dci-devicechain", pod="new"}'
+        values: '3x20'
+      - series: 'devicechain_devicemanagement_bulk_change_reconciler_lag_measurable{namespace="dci-devicechain", pod="new"}'
+        values: '0x20'
+    alert_rule_test:
+      - eval_time: 7m
+        alertname: BulkChangesSettlementLagging
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              devicechain_instance: devicechain
+            exp_annotations:
+              runbook_url: "https://docs.devicechain.io/deployment/alert-runbook#bulkchangessettlementlagging"
+              summary: "Bulk change settlement is lagging"
+              description: "An applied bulk change line is more than fifteen minutes past its settlement deadline, or, where reconciler lag is measurable, a device report that could settle an applied line still without a verdict has waited more than fifteen minutes, or for five minutes no measurable pod has measured how long such reports have waited. When tenant sharding is on, reconciler lag is not measured across shard groups: pods reporting measurable=0 have settlement-deadline coverage only. Pods without the measurable gauge retain reconciler coverage during rolling upgrades. A line its deadline already settled as ambiguous is not measured here; a late report still settles it. Check the device-management logs for settlement task errors and failed reconciler lag measurements, and the database for load. Applied lines are not lost while this lags; they settle once the tasks catch up. An applied line is not proof that the device took the change, so read its evidence before resolving it by hand."

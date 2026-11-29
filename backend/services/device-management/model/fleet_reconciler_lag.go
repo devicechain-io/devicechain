@@ -56,6 +56,15 @@ var fleetReconcilerLagTimeout = 10 * time.Second
 // then has no measurement of its own to publish, and max() across replicas takes the measuring
 // one's. It is the gauge's only writer; the bulk-change-reconciler-lag task is its only caller.
 func (api *Api) MeasureFleetReconcilerLag(ctx context.Context) error {
+	// Whether the lag CAN be measured is published first and on every pass, whatever the pass
+	// then does: it is what lets the alert tell "cannot be measured on this layout" (sharding on,
+	// FleetReconcilerLag refuses, and the NaN below would otherwise fire forever) from "could be
+	// measured and was not" (which must still fire).
+	measurable := 1.0
+	if api.RDB.ShardingEnabled() {
+		measurable = 0
+	}
+	bulkMetrics.lagMeasurable.Set(measurable)
 	ctx, cancel := context.WithTimeout(ctx, fleetReconcilerLagTimeout)
 	defer cancel()
 	var lag time.Duration
@@ -116,7 +125,10 @@ var errFleetReconcilerLagSharded = errors.New("the bulk-change reconciler lag is
 // 🔴 IT READS THE HOME DATABASE, so it refuses to answer once tenant sharding is on: tenants placed
 // in another shard group would be missing from the minimum, and the lag would read healthy for
 // exactly the tenants it cannot see. Answering across shard groups is not built; until it is, the
-// gauge reads NaN there, which the alert reports.
+// gauge reads NaN there, and bulk_change_reconciler_lag_measurable reads 0, which keeps the alert
+// on this gauge quiet rather than firing for as long as sharding is on (the deadline arm of the
+// same alert still watches). Once the measurement reaches across shard groups, the refusal and the
+// 0 go together.
 func (api *Api) FleetReconcilerLag(ctx context.Context) (time.Duration, error) {
 	if api.RDB.ShardingEnabled() {
 		return 0, errFleetReconcilerLagSharded
