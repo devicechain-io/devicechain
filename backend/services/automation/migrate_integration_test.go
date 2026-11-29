@@ -268,9 +268,12 @@ func TestIntegrationTheJobRefusesAMissingLoginNamingWhatCreatesIt(t *testing.T) 
 		require.Containsf(t, err.Error(), want, "the refusal: %v", err)
 	}
 	owner := itOpen(t, f, f.instance, itOwnerPw, f.instance)
+	// The schema itself is created as the connection opens; the refusal comes before the core
+	// tables and the chain, so no migration is recorded.
 	var applied int64
-	require.NoError(t, owner.Raw(`SELECT count(*) FROM pg_namespace WHERE nspname = ?`, area).Scan(&applied).Error)
-	require.Zero(t, applied, "the Job refused before it migrated anything")
+	require.NoError(t, owner.Raw(`SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+		WHERE n.nspname = ? AND c.relname = ?`, area, rdb.MigrationTableName(area)).Scan(&applied).Error)
+	require.Zero(t, applied, "the Job refused before it ran the chain")
 
 	require.NoError(t, admin.Exec(fmt.Sprintf(`CREATE ROLE %s LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOREPLICATION NOBYPASSRLS PASSWORD '%s'`, qr, itRuntimePw)).Error)
 	require.NoError(t, admin.Exec(fmt.Sprintf(`GRANT CONNECT ON DATABASE %s TO %s`, qi, qr)).Error)
