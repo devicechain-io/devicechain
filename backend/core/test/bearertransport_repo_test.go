@@ -189,7 +189,8 @@ func bearerTransportViolations(pkgs map[string]*bearerPackage, exempt map[string
 // A credential header is a Set or Add call whose first argument is the literal
 // "Authorization" (any case), a map or http.Header literal with that key, or a SetBasicAuth
 // call. A refused construction is an http.Client literal with no Transport (or nil), or no
-// CheckRedirect (or nil); and any mention of http.DefaultClient, http.DefaultTransport,
+// CheckRedirect (or nil); a zero-value client made by new(http.Client) or declared by a var
+// of type http.Client with no value; and any mention of http.DefaultClient, http.DefaultTransport,
 // http.ProxyFromEnvironment or the package-level Get/Head/Post/PostForm, all of which run on
 // the process default or the environment's proxy.
 func scanBearerFile(fset *token.FileSet, file *ast.File, name string) (bool, []string) {
@@ -203,6 +204,15 @@ func scanBearerFile(fset *token.FileSet, file *ast.File, name string) (bool, []s
 	ast.Inspect(file, func(n ast.Node) bool {
 		switch n := n.(type) {
 		case *ast.CallExpr:
+			// new(http.Client) is a zero-value client: no Transport and no CheckRedirect,
+			// stated by nobody. Fields assigned to it afterwards are not something this scan
+			// can follow, so the form is refused outright; write the literal instead.
+			if fn, ok := n.Fun.(*ast.Ident); ok && fn.Name == "new" && len(n.Args) == 1 &&
+				isHTTPSelector(n.Args[0], httpNames, "Client") {
+				at(n, "new(http.Client) is a client with no Transport and no CheckRedirect; "+
+					"build it as an http.Client literal that states both")
+				return true
+			}
 			sel, ok := n.Fun.(*ast.SelectorExpr)
 			if !ok {
 				return true
@@ -218,6 +228,13 @@ func scanBearerFile(fset *token.FileSet, file *ast.File, name string) (bool, []s
 		case *ast.KeyValueExpr:
 			if isAuthorizationLiteral(n.Key) {
 				forwards = true
+			}
+		case *ast.ValueSpec:
+			// var c http.Client declares the same zero-value client new(http.Client) returns.
+			// With a value (var c http.Client = x) it is an assignment, judged where x is built.
+			if len(n.Values) == 0 && isHTTPSelector(n.Type, httpNames, "Client") {
+				at(n, "var of type http.Client is a client with no Transport and no CheckRedirect; "+
+					"build it as an http.Client literal that states both")
 			}
 		case *ast.CompositeLit:
 			if !isHTTPSelector(n.Type, httpNames, "Client") {
@@ -323,6 +340,24 @@ func f(r *http.Request) { r.SetBasicAuth("u", "p"); _, _ = http.DefaultClient.Do
 		{"package-level post", `import "net/http"
 var h = http.Header{"Authorization": {"Bearer x"}}
 func f() { _, _ = http.Post("u", "", nil) }`, 1},
+		{"new(http.Client)", `import "net/http"
+func f(r *http.Request) { r.Header.Set("Authorization", "Bearer x"); c := new(http.Client); _, _ = c.Do(r) }`, 1},
+		{"new(http.Client), aliased import", `import nh "net/http"
+func f(r *nh.Request) { r.Header.Set("Authorization", "Bearer x"); c := new(nh.Client); _, _ = c.Do(r) }`, 1},
+		{"var of type http.Client", `import "net/http"
+func f(r *http.Request) { r.Header.Set("Authorization", "Bearer x"); var c http.Client; _, _ = c.Do(r) }`, 1},
+		{"package-level var of type http.Client", `import "net/http"
+var c http.Client
+func f(r *http.Request) { r.Header.Set("Authorization", "Bearer x"); _, _ = c.Do(r) }`, 1},
+		{"var of type http.Client assigned a stated client", `import "net/http"
+var c http.Client = http.Client{Transport: shared, ` + refuse + `}
+func f(r *http.Request) { r.Header.Set("Authorization", "Bearer x"); _, _ = c.Do(r) }`, 0},
+		{"var of pointer type, new of another type", `import "net/http"
+var c *http.Client
+var t = new(http.Transport)
+func f(r *http.Request) { r.Header.Set("Authorization", "Bearer x") }`, 0},
+		{"new(http.Client), no credential", `import "net/http"
+func f(r *http.Request) { c := new(http.Client); _, _ = c.Do(r) }`, 0},
 		{"the fix", `import "net/http"
 func f(r *http.Request) { r.Header.Add("Authorization", "Bearer x") }
 var c = &http.Client{Transport: shared, ` + refuse + `}`, 0},

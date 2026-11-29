@@ -167,23 +167,29 @@ func (retryKillReader) Backlog(context.Context) (uint64, uint64, error) { return
 func TestAgentKillBindFailureDoesNotFailStartupAndRecovers(t *testing.T) {
 	feed := model.NewKillFeed(0, nil)
 	c := NewAgentKillConsumer(&core.Microservice{FunctionalArea: "command-delivery"}, nil, &killAPI{}, feed, nil)
-	var attempts atomic.Int32
+	// Count REFUSALS, not attempts: an attempt is counted before it reads allow, so waiting on
+	// attempts > 0 let the test flip allow while that first attempt was still deciding, the first
+	// bind then succeeded, and no retry ever ran. A refusal is counted only once the attempt has
+	// committed to failing, so the bind that succeeds is necessarily a later one.
+	var refusals, binds atomic.Int32
 	var allow atomic.Bool
 	c.BindReader = func() (messaging.MessageReader, error) {
-		attempts.Add(1)
 		if !allow.Load() {
+			refusals.Add(1)
 			return nil, errors.New("old auth callout refused subscription")
 		}
+		binds.Add(1)
 		return retryKillReader{}, nil
 	}
 	require.NoError(t, c.Initialize(context.Background()))
 	require.NoError(t, c.Start(context.Background()), "a bind refusal must leave the service up")
 	t.Cleanup(func() { require.NoError(t, c.Stop(context.Background())) })
-	require.Eventually(t, func() bool { return attempts.Load() > 0 }, time.Second, 10*time.Millisecond)
+	require.Eventually(t, func() bool { return refusals.Load() > 0 }, time.Second, 10*time.Millisecond)
 	require.False(t, feed.Fresh(feed.Now()), "execution stays FENCE_UNAVAILABLE until bind and caught-up probe")
 	allow.Store(true)
 	require.Eventually(t, func() bool { return feed.Fresh(feed.Now()) }, 4*time.Second, 10*time.Millisecond)
-	require.GreaterOrEqual(t, attempts.Load(), int32(2))
+	require.GreaterOrEqual(t, refusals.Load(), int32(1))
+	require.Equal(t, int32(1), binds.Load(), "the refused bind was retried and the retry bound once")
 }
 
 type recordingDeadWriter struct{ msgs []messaging.Message }

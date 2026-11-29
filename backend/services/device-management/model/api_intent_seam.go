@@ -9,14 +9,17 @@ import (
 	"strings"
 
 	"github.com/devicechain-io/dc-device-management/internal/intentseam"
+	"github.com/devicechain-io/dc-microservice/ledger"
+	"github.com/rs/zerolog/log"
 	"gorm.io/gorm"
 )
 
-// The intent observation seam: five read-only questions the automation area asks about the
+// The intent observation seam: six read-only questions the automation area asks about the
 // fleet, answered here because device-management owns the data. They know nothing about intents
 // and write nothing. The three that read the fleet (digest, page, intersect) are
-// internal/intentseam's; the preview and the standing answer reuse the bulk-change planner and
-// the bulk-change standing check, so what the area is told is what a person would be told.
+// internal/intentseam's; the preview, the standing answer and the readiness answer reuse the
+// bulk-change planner, the bulk-change standing check and the start gate's own checks, so what
+// the area is told is what a person would be told.
 
 // IntentSeamTarget is one frozen version of a dynamic device group.
 type IntentSeamTarget = intentseam.Target
@@ -86,4 +89,70 @@ func (api *Api) BulkChangeGranteeStanding(ctx context.Context, principal string)
 		return nil, nil
 	}
 	return &qualifies, nil
+}
+
+// intentReadinessEnforcementStates reads the enforcing trigger's states for the readiness answer;
+// a variable only so a test on a database with no catalog (the SQLite fixtures) can stand in for
+// the catalog read. The tenant probe is never replaced.
+var intentReadinessEnforcementStates = fleetOperationEnforcementStates
+
+// IntentBulkChangeReadiness answers whether a config.set bulk change could start in the caller's
+// tenant now, by the conditions start and resume check: this build executes config.set, the
+// database enforces the device attribute writer protocol (the enforcing trigger enabled ALWAYS,
+// as bulkChangeReadiness reports ENFORCED), and the tenant has no orphaned device attribute row
+// (the start gate's own probe, scoped to the caller's tenant by the tenant callback).
+//
+// It runs as a seam statement, inside the seam's limiter, read-only, under ReadinessTimeout, so a
+// SEAM_BUSY or SEAM_TIMEOUT refusal is returned as an error, as every seam statement returns it.
+// A nil answer with no error means the facts could not be read (the catalog or the probe
+// failed): there is no answer, and it must never be read as either ready or not ready.
+//
+// It is an observation, not the activation check: start and resume re-check under their own
+// locks, so a stale true admits nothing.
+func (api *Api) IntentBulkChangeReadiness(ctx context.Context) (*bool, error) {
+	if api.IntentSeam == nil {
+		return nil, errors.New("the intent observation seam is not wired")
+	}
+	var answer *bool
+	err := api.IntentSeam.Run(ctx, api.RDB.DB(ctx), intentseam.OpReadiness, func(tx *gorm.DB) (bool, error) {
+		var rerr error
+		answer, rerr = intentBulkChangeReadinessFrom(
+			ledger.Executable(FleetKindConfigSet),
+			func() ([]string, error) { return intentReadinessEnforcementStates(tx) },
+			func() (bool, error) { return hasOrphanedDeviceAttributesOn(tx) },
+		)
+		return false, rerr
+	})
+	if err == nil {
+		return answer, nil
+	}
+	var seamErr *intentseam.Error
+	if errors.As(err, &seamErr) || ctx.Err() != nil {
+		return nil, err
+	}
+	log.Warn().Err(err).Msg("Could not read the facts for the intent bulk-change readiness answer; answering no answer.")
+	return nil, nil
+}
+
+// intentBulkChangeReadinessFrom decides the readiness answer from its three facts, asking for
+// each only when the earlier ones have not already decided it no. An error reading a fact is
+// returned as an error, never as an answer.
+func intentBulkChangeReadinessFrom(executable bool, enforcement func() ([]string, error), orphans func() (bool, error)) (*bool, error) {
+	no := false
+	if !executable {
+		return &no, nil
+	}
+	states, err := enforcement()
+	if err != nil {
+		return nil, err
+	}
+	if fleetOperationEnforcementFromStates(states) != "ENFORCED" {
+		return &no, nil
+	}
+	found, err := orphans()
+	if err != nil {
+		return nil, err
+	}
+	ready := !found
+	return &ready, nil
 }

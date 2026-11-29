@@ -376,12 +376,26 @@ var defaultClient = &http.Client{Timeout: requestTimeout, Transport: sharedTrans
 // happen working (an ingress answering 308 from http to https on the same name) and
 // refuses the one that hands a credential to a host the caller never chose. It is the
 // same rule TenantSession.HTTPClient pins, applied to the original request's host.
+//
+// It also refuses a hop that leaves TLS. The hostname check alone would follow
+// https://host to http://host, and on a 307 or 308 that re-sends the same body in the
+// clear. The rule is checked against every earlier request in the chain, not only the
+// first, so a chain that reached TLS at any point never leaves it. An upgrade, http to
+// https on the same name, is still followed.
 func sameHostRedirect(req *http.Request, via []*http.Request) error {
 	if len(via) == 0 {
 		return nil
 	}
 	if origin := via[0].URL.Hostname(); !strings.EqualFold(req.URL.Hostname(), origin) {
 		return fmt.Errorf("userclient: refusing to follow a redirect from %s to %s", origin, req.URL.Host)
+	}
+	if !strings.EqualFold(req.URL.Scheme, "https") {
+		for _, prev := range via {
+			if strings.EqualFold(prev.URL.Scheme, "https") {
+				return fmt.Errorf("userclient: refusing to follow a redirect from %s to %s: it leaves TLS",
+					prev.URL.Redacted(), req.URL.Redacted())
+			}
+		}
 	}
 	if len(via) >= maxRedirects {
 		return fmt.Errorf("userclient: stopped after %d redirects", maxRedirects)

@@ -67,6 +67,13 @@ const (
 	DefaultIngestReadingsPerSecond = 1000
 	DefaultIngestBurst             = 2000
 
+	// DefaultIngestDeviceShare is the fraction of its tenant's ingest ceiling one device may
+	// spend on the platform-broker capture path when ingestRateLimit.deviceShare is not set
+	// (see IngestRateLimit.DeviceShare). A half keeps the other half of the ceiling for the
+	// rest of the fleet whatever one device does, and is far above what any one device of a
+	// normal fleet sends: at the platform default it is 500 messages a second from ONE device.
+	DefaultIngestDeviceShare = 0.5
+
 	// Broker-presence defaults.
 	//
 	// The reconcile interval is the one with a real trade in it. It is how long a
@@ -126,6 +133,22 @@ type IngestRateLimit struct {
 	// sustained rate applies — it absorbs bursty devices without raising the
 	// sustained ceiling.
 	Burst int
+	// DeviceShare is the fraction of its tenant's ceiling (rate and burst alike) one device may
+	// spend on the platform-broker capture path, metered in front of the tenant's ceiling, so a
+	// single device sending at line rate is shed against itself rather than emptying the
+	// allowance the tenant's other devices share. Absent takes DefaultIngestDeviceShare; 1 lets
+	// a device use the whole ceiling, which is the behaviour before this setting existed.
+	// Validate refuses anything outside (0, 1]. A device's single full event always fits its
+	// share, however small.
+	DeviceShare *float64
+}
+
+// DeviceShareFraction is DeviceShare with the default applied.
+func (r IngestRateLimit) DeviceShareFraction() float64 {
+	if r.DeviceShare == nil {
+		return DefaultIngestDeviceShare
+	}
+	return *r.DeviceShare
 }
 
 // DefaultExternalMqttPublishWindow is how many events one external MQTT source keeps awaiting
@@ -454,6 +477,9 @@ func (c *EventSourcesConfiguration) Validate() error {
 	}
 	if c.IngestRateLimit.Burst < 0 {
 		return fmt.Errorf("ingestRateLimit.burst must be positive (got %d)", c.IngestRateLimit.Burst)
+	}
+	if f := c.IngestRateLimit.DeviceShareFraction(); math.IsNaN(f) || f <= 0 || f > 1 {
+		return fmt.Errorf("ingestRateLimit.deviceShare must be greater than 0 and at most 1 (got %v)", f)
 	}
 	// The shed floor names a level on the ADR-063 ladder (0..3); a value outside it
 	// names no level. Fail the load closed rather than clamp — a floor of 7 is a
