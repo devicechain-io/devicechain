@@ -62,18 +62,20 @@ func TestAnalyticsGrantsNeverTouchTheAreaSchema(t *testing.T) {
 	for _, group := range analyticsGroupRoles() {
 		grants = append(grants, grantStatements(group)...)
 	}
-	// One USAGE grant per group role, plus exactly one SELECT per view. Counted across
-	// ALL groups rather than one, because the views are split between them now: a
-	// per-group count would be satisfied by a view that is granted twice or not at all.
-	if want := len(analyticsViews) + len(analyticsGroupRoles()); len(grants) != want {
-		t.Fatalf("expected one USAGE grant per group role plus one grant per view (%d), got %d",
+	// One USAGE and one reader_tenant() EXECUTE grant per group role, plus exactly one
+	// SELECT per view. Counted across ALL groups rather than one, because the views are split
+	// between them now: a per-group count would be satisfied by a view that is granted twice
+	// or not at all.
+	if want := len(analyticsViews) + 2*len(analyticsGroupRoles()); len(grants) != want {
+		t.Fatalf("expected one USAGE and one EXECUTE grant per group role plus one grant per view (%d), got %d",
 			want, len(grants))
 	}
 	for _, stmt := range grants {
 		if strings.Contains(stmt, AnalyticsAreaSchema) {
 			t.Errorf("a grant names the area schema, which the read role must never reach: %s", stmt)
 		}
-		if !strings.Contains(stmt, "SELECT") && !strings.Contains(stmt, "USAGE") {
+		if !strings.Contains(stmt, "SELECT") && !strings.Contains(stmt, "USAGE") &&
+			!strings.HasPrefix(stmt, fmt.Sprintf("GRANT EXECUTE ON FUNCTION %q.reader_tenant() TO ", AnalyticsSchema)) {
 			t.Errorf("a grant confers something other than read access: %s", stmt)
 		}
 	}
