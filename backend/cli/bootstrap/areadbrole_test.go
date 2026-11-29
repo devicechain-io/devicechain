@@ -233,13 +233,13 @@ func TestAreaMigrateJobNameFitsAtTheLongestInstanceName(t *testing.T) {
 		t.Errorf("a name that fits was changed: %q", got)
 	}
 	seen := map[string]string{}
-	for _, a := range append([]string{"automation"}, func() []string {
+	for _, a := range func() []string {
 		var out []string
 		for a := range relationalAreas {
 			out = append(out, string(a))
 		}
 		return out
-	}()...) {
+	}() {
 		name := areaMigrateJobName(longest, a)
 		if len(name) > maxJobNameLen || !dnsLabel.MatchString(name) {
 			t.Errorf("area %s's migration Job at a %d-character instance is %q (%d), not a valid label value",

@@ -135,7 +135,7 @@ func wirePeers(ms *core.Microservice, peers *svcclient.Peers, deviceManagement m
 		log.Error().Msg("the tenant lifecycle gate could not be built (the area-bound credential is missing or unusable); " +
 			"the pod stays unready and a restart is needed once the credential is fixed, because the wiring is captured at startup.")
 	}
-	if seam, err := deviceManagementPeers(peers).Seam(deviceManagement, auth.DeviceRead); err != nil {
+	if seam, err := peers.With(deviceManagementQuery).Seam(deviceManagement, auth.DeviceRead); err != nil {
 		log.Warn().Err(err).Msg("device-management is not reachable with an area-bound token; nothing in this release reads it.")
 	} else {
 		w.device = &seam
@@ -153,10 +153,10 @@ func wirePeers(ms *core.Microservice, peers *svcclient.Peers, deviceManagement m
 // TestTheDeviceManagementSeamOutwaitsItsBudget.
 const deviceManagementQueryTimeout = 35 * time.Second
 
-// deviceManagementPeers is peers with the device-management seam's query timeout.
-func deviceManagementPeers(peers *svcclient.Peers) *svcclient.Peers {
-	return peers.With(svcclient.WithQueryTimeout(deviceManagementQueryTimeout))
-}
+// deviceManagementQuery is the device-management seam client's query timeout, as an option. The
+// seam is built as peers.With(deviceManagementQuery).Seam(...) in wirePeers, inline, because the
+// mint-site guard in core/test follows With chains and not helper functions.
+var deviceManagementQuery = svcclient.WithQueryTimeout(deviceManagementQueryTimeout)
 
 // afterMicroserviceInitialized builds the service: the relational manager runs the area's chain,
 // and the GraphQL plane serves automationInfo behind the strict lifecycle gate.

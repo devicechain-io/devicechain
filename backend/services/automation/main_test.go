@@ -7,6 +7,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -107,9 +108,15 @@ func TestTheDeviceManagementSeamOutwaitsItsBudget(t *testing.T) {
 	peers, err := buildPeers(mscfg.InfrastructureConfiguration{}, area)
 	require.NoError(t, err)
 
-	got := deviceManagementPeers(peers).Client(auth.DeviceRead).QueryTimeout()
+	got := peers.With(deviceManagementQuery).Client(auth.DeviceRead).QueryTimeout()
 	require.Equal(t, 35*time.Second, got)
 	require.Greater(t, got, seamBudget)
+
+	// The seam wirePeers builds is the one with the option. The scan reads the call site, since
+	// a seam can only be built here with a mounted area credential.
+	src, err := os.ReadFile("main.go")
+	require.NoError(t, err)
+	require.Contains(t, string(src), "peers.With(deviceManagementQuery).Seam(deviceManagement, auth.DeviceRead)")
 
 	require.LessOrEqual(t, peers.Client(auth.DeviceRead).QueryTimeout(), seamBudget,
 		"control: the default bound would cut the seam off")

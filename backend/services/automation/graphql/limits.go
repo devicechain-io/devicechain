@@ -28,6 +28,9 @@ var limitFields = map[string]int64{
 	"maxChunkBytes":                intent.MaxChunkBytes,
 }
 
-// notServedLimits are the core/intent limit constants deliberately not served, each with why. It
-// is empty: every limit the compiler enforces is one a caller can read.
-var notServedLimits = map[string]string{}
+// notServedLimits are the core/intent limit constants deliberately not served, each with why. Every
+// limit an author can meet is served; what is listed here is derived from one that is.
+var notServedLimits = map[string]string{
+	"MaxMemberSetSize": "defined as MaxDevicesPerIntent, which is served: the bound on an encoded " +
+		"member set, which a completed walk can never exceed, not a limit an author meets",
+}
