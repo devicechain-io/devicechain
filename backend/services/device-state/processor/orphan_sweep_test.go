@@ -7,6 +7,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -112,4 +113,56 @@ func TestOrphanSweepMissingAnswerIsAnError(t *testing.T) {
 	var row model.DeviceState
 	require.NoError(t, api.RDB.DB(ctx).First(&row).Error)
 	require.False(t, row.Incarnation.Valid)
+}
+
+// v110DeviceDeletionSQL is SNAPSHOT v1.10.0 ApplyDeviceDeleted with the parent present
+// (backend/services/device-state/model/deletion.go at tag v1.10.0): the parent and the
+// three children that release knew of — not latest_measurement_texts. Never derive it
+// from the live model code.
+var v110DeviceDeletionSQL = []string{
+	`DELETE FROM device_states WHERE device_token = ? AND tenant_id = ?`,
+	`DELETE FROM latest_measurements WHERE device_token = ? AND tenant_id = ?`,
+	`DELETE FROM latest_locations WHERE device_token = ? AND tenant_id = ?`,
+	`DELETE FROM dropped_measurements WHERE device_token = ? AND tenant_id = ?`,
+}
+
+// During the rolling upgrade a new pod writes a device's long text, then an old pod
+// handles the device's deletion. The sweep must find the sibling it left, although the
+// device has no device_states row left to page.
+func TestOrphanSweepRemovesTheSiblingAnOldPodsDeletionLeft(t *testing.T) {
+	db := sqlitetest.OpenMemory(t, nil)
+	require.NoError(t, rdb.RegisterTenantScoping(db))
+	require.NoError(t, db.AutoMigrate(&model.DeviceState{}, &model.LatestMeasurement{}, &model.LatestMeasurementText{}, &model.LatestLocation{}, &model.DroppedMeasurement{}))
+	api := model.NewApi(&rdb.RdbManager{Database: db})
+	ctx := core.WithTenant(context.Background(), "good")
+	at := time.Now().UTC().Add(-time.Hour)
+	text := strings.Repeat("long", 300)
+	for _, token := range []string{"gone", "live"} {
+		require.NoError(t, api.MergeProjectionBatch(ctx, []model.ProjectionUpdate{{Tenant: "good", DeviceToken: token, OccurredAt: at,
+			Measurements: []model.LatestMeasurementInput{{Name: "mode", TextValue: &text, OccurredTime: at}}}}))
+	}
+	siblings := func(token string) int64 {
+		t.Helper()
+		var n int64
+		require.NoError(t, api.RDB.DB(ctx).Model(&model.LatestMeasurementText{}).Where("device_token = ?", token).Count(&n).Error)
+		return n
+	}
+	require.EqualValues(t, 1, siblings("gone"))
+	tx := db.Begin()
+	for _, stmt := range v110DeviceDeletionSQL {
+		require.NoError(t, tx.Exec(stmt, "gone", "good").Error, stmt)
+	}
+	require.NoError(t, tx.Commit().Error)
+	require.EqualValues(t, 1, siblings("gone"), "the v1.10 deletion leaves the sibling")
+
+	fake := &orphanFake{live: map[string]map[string]LiveDevice{"good": {"live": {Token: "live", ID: 23, CreatedAt: at.Add(-24 * time.Hour)}}},
+		failures: map[string]bool{"bad": true}, calls: map[string]int{}}
+	// "bad" has no device rows here, so its failing lookup is never asked.
+	require.NoError(t, (&OrphanSweep{Api: api, Source: fake}).Sweep(context.Background()))
+	require.Zero(t, siblings("gone"))
+	require.EqualValues(t, 1, siblings("live"))
+	rows, err := api.LatestMeasurementsByDeviceToken(ctx, "live")
+	require.NoError(t, err)
+	require.Len(t, rows, 1)
+	require.Equal(t, text, *rows[0].TextValue)
 }
