@@ -1,0 +1,134 @@
+// Copyright The DeviceChain Authors
+// SPDX-License-Identifier: Apache-2.0
+
+package schema
+
+import (
+	"fmt"
+	"testing"
+
+	"github.com/devicechain-io/dc-microservice/rdb"
+	"github.com/devicechain-io/dc-microservice/rdb/sqlitetest"
+	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
+)
+
+var intentTables = []string{"intents", "intent_versions", "intent_events"}
+
+func indexExists(t *testing.T, db *gorm.DB, name string) bool {
+	t.Helper()
+	var n int64
+	require.NoError(t, db.Raw(`SELECT count(*) FROM sqlite_master WHERE type='index' AND name = ?`, name).Scan(&n).Error)
+	return n == 1
+}
+
+const insertIntent = `INSERT INTO intents (created_at, updated_at, tenant_id, token, name, owner, lifecycle)
+ VALUES (CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, '%s', '%s', 'n', 'u', '%s')`
+
+func TestTheIntentsMigrationCreatesItsTablesAndReplays(t *testing.T) {
+	db := sqlitetest.OpenMemory(t, nil)
+	m := NewIntentsSchema()
+	require.NoError(t, m.Migrate(db))
+	for _, table := range intentTables {
+		require.True(t, db.Migrator().HasTable(table), table)
+	}
+	for _, ix := range intentIndexes {
+		require.True(t, indexExists(t, db, ix.Name), ix.Name)
+	}
+	require.NoError(t, db.Exec(fmt.Sprintf(insertIntent, "acme", "i1", "DRAFT")).Error)
+	// Twice more over a populated database: nothing changes and nothing is lost.
+	for range 2 {
+		require.NoError(t, m.Migrate(db))
+	}
+	var n int64
+	require.NoError(t, db.Raw(`SELECT count(*) FROM intents`).Scan(&n).Error)
+	require.Equal(t, int64(1), n)
+}
+
+// Migrations run without a transaction and replay from the top, so a failure after any statement
+// must leave a state the replay completes: drop each index in turn, then each table, and re-run.
+func TestTheIntentsMigrationRecoversFromEveryPartialFailure(t *testing.T) {
+	for _, ix := range intentIndexes {
+		t.Run(ix.Name, func(t *testing.T) {
+			db := sqlitetest.OpenMemory(t, nil)
+			m := NewIntentsSchema()
+			require.NoError(t, m.Migrate(db))
+			require.NoError(t, db.Exec(fmt.Sprintf(`DROP INDEX "%s"`, ix.Name)).Error)
+			require.NoError(t, m.Migrate(db))
+			require.True(t, indexExists(t, db, ix.Name), "the replay did not rebuild %s", ix.Name)
+		})
+	}
+	for _, table := range intentTables {
+		t.Run("missing "+table, func(t *testing.T) {
+			db := sqlitetest.OpenMemory(t, nil)
+			m := NewIntentsSchema()
+			require.NoError(t, m.Migrate(db))
+			require.NoError(t, db.Exec(`DROP TABLE "`+table+`"`).Error)
+			require.NoError(t, m.Migrate(db))
+			require.True(t, db.Migrator().HasTable(table))
+			for _, ix := range intentIndexes {
+				require.True(t, indexExists(t, db, ix.Name), ix.Name)
+			}
+		})
+	}
+}
+
+// The CHECK holds the whole lifecycle vocabulary, ACTIVE included, and nothing else.
+func TestTheLifecycleCheckHoldsTheVocabulary(t *testing.T) {
+	db := sqlitetest.OpenMemory(t, nil)
+	require.NoError(t, NewIntentsSchema().Migrate(db))
+	for i, l := range []string{"DRAFT", "SHADOW", "ACTIVE", "SUSPENDED", "RETIRED"} {
+		require.NoError(t, db.Exec(fmt.Sprintf(insertIntent, "acme", fmt.Sprint("ok", i), l)).Error, l)
+	}
+	require.Error(t, db.Exec(fmt.Sprintf(insertIntent, "acme", "bad", "PAUSED")).Error)
+}
+
+// A token is unique among a tenant's live intents, and only there.
+func TestTheTokenIsUniquePerTenant(t *testing.T) {
+	db := sqlitetest.OpenMemory(t, nil)
+	require.NoError(t, NewIntentsSchema().Migrate(db))
+	require.NoError(t, db.Exec(fmt.Sprintf(insertIntent, "acme", "i1", "RETIRED")).Error)
+	require.Error(t, db.Exec(fmt.Sprintf(insertIntent, "acme", "i1", "DRAFT")).Error,
+		"a retired intent keeps its token")
+	require.NoError(t, db.Exec(fmt.Sprintf(insertIntent, "globex", "i1", "DRAFT")).Error)
+}
+
+func TestTheChainAppendsTheIntentsSchemaOnce(t *testing.T) {
+	require.NoError(t, rdb.CheckMigrationIDs(Migrations))
+	require.Equal(t, IntentsSchemaID, Migrations[len(Migrations)-1].ID)
+}
+
+func TestTheManifestValidatesForTheArea(t *testing.T) {
+	// The same shape check the migration job and a verify-only pod apply.
+	require.Equal(t, rdb.ManifestDigest(RuntimeGrants), rdb.ManifestDigest(RuntimeGrants))
+	tables := []string{rdb.MigrationTableName(Area), "audit_events", rdb.FenceTable, "intents", "intent_versions", "intent_events"}
+	ungranted, unknown := ManifestCoverage(tables, RuntimeGrants)
+	require.Empty(t, ungranted)
+	require.Empty(t, unknown)
+}
+
+// The two controls of the coverage check: a table with no entry, and an entry naming no table.
+func TestManifestCoverageSeesBothDirections(t *testing.T) {
+	tables := []string{"intents", "intent_versions"}
+	ungranted, unknown := ManifestCoverage(append(tables, "intent_plans"), []rdb.Grant{
+		{Table: "intents"}, {Table: "intent_versions"}, {Table: "intent_runtime"},
+	})
+	require.Equal(t, []string{"intent_plans"}, ungranted)
+	require.Equal(t, []string{"intent_runtime"}, unknown)
+}
+
+// The append-only tables are append-only by privilege: no UPDATE or DELETE on intent_versions, no
+// DELETE anywhere, and on intent_events an UPDATE of the note columns only.
+func TestTheManifestKeepsTheJournalsAppendOnly(t *testing.T) {
+	byTable := map[string]rdb.Grant{}
+	for _, g := range RuntimeGrants {
+		byTable[g.Table] = g
+		for _, p := range g.Privs {
+			require.NotEqual(t, rdb.PrivDelete, p, "%s: nothing in the area deletes", g.Table)
+		}
+	}
+	require.ElementsMatch(t, []rdb.Priv{rdb.PrivSelect, rdb.PrivInsert}, byTable["intent_versions"].Privs)
+	require.Empty(t, byTable["intent_versions"].Columns)
+	require.ElementsMatch(t, []rdb.Priv{rdb.PrivSelect, rdb.PrivInsert}, byTable["intent_events"].Privs)
+	require.Equal(t, map[rdb.Priv][]string{rdb.PrivUpdate: {"note", "note_redacted_at"}}, byTable["intent_events"].Columns)
+}

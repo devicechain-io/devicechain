@@ -167,7 +167,7 @@ func TestEveryLimitFieldReadsItsOwnEntry(t *testing.T) {
 	limits, err := newLimitsResolver(sentinels)
 	require.NoError(t, err)
 
-	r := &sentinelRoot{limits: limits}
+	r := &sentinelRoot{SchemaResolver: &SchemaResolver{}, limits: limits}
 	resp := gqlcore.MustParseSchema(SchemaContent, r).Exec(reader("acme", auth.IntentRead), infoQuery, "", nil)
 	require.Empty(t, resp.Errors)
 	var out infoAnswer
@@ -186,8 +186,12 @@ func TestALimitThatCannotBeServedFailsLoudly(t *testing.T) {
 	require.ErrorIs(t, err, errMissingLimit)
 }
 
-// sentinelRoot serves automationInfo over an injected limits resolver.
-type sentinelRoot struct{ limits *LimitsResolver }
+// sentinelRoot serves automationInfo over an injected limits resolver; the rest of the plane is
+// the real root's, so the schema still parses against it.
+type sentinelRoot struct {
+	*SchemaResolver
+	limits *LimitsResolver
+}
 
 func (s *sentinelRoot) AutomationInfo(context.Context) (*AutomationInfoResolver, error) {
 	return &AutomationInfoResolver{compilerBuild: "sentinel", limits: s.limits}, nil

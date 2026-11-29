@@ -16,12 +16,18 @@ const Area = "automation"
 // against this manifest and refuse to serve on anything more. The migration Job (`automation
 // migrate`, as the instance's own login) applies it after the chain.
 //
-// The baseline creates none of the area's own tables, so the manifest is what every verify-only
-// area needs and nothing else:
+// What every verify-only area needs:
 //   - automation_migrations: SELECT, to see the chain is applied;
 //   - audit_events: INSERT and SELECT with its sequence, for the audit journal (the INSERT returns
 //     its key, which reads the row);
 //   - purged_tenants: SELECT, for the erasure fence every tenant-scoped write reads.
+//
+// And the intent tables the intents migration adds:
+//   - intents: SELECT, INSERT, UPDATE. There is no DELETE: no mutation deletes an intent, and a
+//     retired one keeps its token for good.
+//   - intent_versions: SELECT, INSERT. Append-only by privilege, not only by convention.
+//   - intent_events: SELECT, INSERT, and UPDATE of note and note_redacted_at only, so a note can
+//     be redacted while the event itself stays immutable.
 //
 // 🔴 IT GRANTS NO ROUTINE. A verify-only start refuses an executable SECURITY DEFINER routine and the
 // migration Job withdraws PUBLIC EXECUTE in the schema, so a call from a serving pod into a
@@ -39,6 +45,10 @@ var RuntimeGrants = []rdb.Grant{
 	{Table: rdb.MigrationTableName(Area), Privs: []rdb.Priv{rdb.PrivSelect}},
 	{Table: "audit_events", Privs: []rdb.Priv{rdb.PrivInsert, rdb.PrivSelect}, Sequences: true},
 	{Table: rdb.FenceTable, Privs: []rdb.Priv{rdb.PrivSelect}},
+	{Table: "intents", Privs: []rdb.Priv{rdb.PrivSelect, rdb.PrivInsert, rdb.PrivUpdate}, Sequences: true},
+	{Table: "intent_versions", Privs: []rdb.Priv{rdb.PrivSelect, rdb.PrivInsert}, Sequences: true},
+	{Table: "intent_events", Privs: []rdb.Priv{rdb.PrivSelect, rdb.PrivInsert},
+		Columns: map[rdb.Priv][]string{rdb.PrivUpdate: {"note", "note_redacted_at"}}, Sequences: true},
 }
 
 // ManifestCoverage compares the area schema's tables with the manifest in both directions: the
