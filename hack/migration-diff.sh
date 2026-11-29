@@ -278,6 +278,7 @@ if [ "$MODE" = "verify" ]; then
   for t in TestInstanceDatabaseAreaLoginConnectsAndCanBuildNothing \
            TestInstanceDatabaseAreaLoginRefusesWhatIsNotDcctls \
            TestInstanceDatabaseAdmissionCountsInstanceAndAreaLoginsOnce \
+           TestInstanceDatabaseAdmissionCountsRetainedAreaLogins \
            TestInstanceDatabaseUpgradeCreatesAreaLoginIdempotently \
            TestInstanceDatabaseDestroyDropsAreaLogins \
            TestInstanceDatabaseRoleSharingThePrefixIsNotAnAreaLogin; do
