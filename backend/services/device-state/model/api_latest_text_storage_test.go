@@ -37,7 +37,7 @@ func mustServedReading(t *testing.T, api *Api, ctx context.Context, token, name 
 // sibling. This release's readers must then serve the text from the sibling.
 func dropInlineCopies(t *testing.T, api *Api, ctx context.Context) {
 	t.Helper()
-	require.NoError(t, api.RDB.DB(ctx).Model(&LatestMeasurement{}).Where("text_digest IS NOT NULL").UpdateColumn("text_value", nil).Error)
+	require.NoError(t, api.RDB.DB(ctx).Model(&LatestMeasurement{}).Where("length(text_digest) > 0").UpdateColumn("text_value", nil).Error)
 }
 
 // oldPodRead is how a pod that predates the sibling reads a reading: the raw
@@ -204,6 +204,9 @@ func latestTextRewrites(t *testing.T, api *Api) {
 
 func TestLatestTextTenantDigestAndDeviceDeletion(t *testing.T) {
 	api := newSQLiteProjectionApi(t, "tenants")
+	// SQLite compares the stored times as text, so write them in the cutoff's zone: under
+	// a local clock west of UTC every row read as older than the deletion fact below.
+	api.RDB.Database.Config.NowFunc = func() time.Time { return time.Now().UTC() }
 	at := time.Now().UTC()
 	for _, tenant := range []string{"acme", "other"} {
 		ctx := core.WithTenant(context.Background(), tenant)
