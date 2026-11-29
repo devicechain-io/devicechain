@@ -24,7 +24,7 @@ import (
 // It goes through WriteEscrow, the caller, so the access list read back is the one on
 // the PUBLISHED artifact, after the write, the verify and the publish, not only on the
 // temporary file restrictFileToOwner was handed.
-func TestEscrowArtifactAccessListIsOwnerOnly(t *testing.T) {
+func TestWindowsEscrowArtifactAccessListIsOwnerOnly(t *testing.T) {
 	dir := t.TempDir()
 	everyone, err := windows.CreateWellKnownSid(windows.WinWorldSid)
 	if err != nil {
@@ -159,7 +159,7 @@ func hasInheritedEntryFor(t *testing.T, path string, sid *windows.SID) bool {
 
 // The temporary directory is on a volume that keeps access lists, so the flags must be
 // readable there and say so; otherwise every Windows write would take the warning path.
-func TestATempDirectoryVolumeKeepsAccessLists(t *testing.T) {
+func TestWindowsEscrowTempDirectoryVolumeKeepsAccessLists(t *testing.T) {
 	flags, ok := volumeFlags(t.TempDir())
 	if !ok {
 		t.Fatal("could not read the flags of the temporary directory's volume")
@@ -174,7 +174,7 @@ func TestATempDirectoryVolumeKeepsAccessLists(t *testing.T) {
 // window in which another account could open the empty file and keep the handle. The
 // restriction is replaced by a probe that reads the access list as it stands THEN, in a
 // directory that grants Everyone an inheritable entry.
-func TestEscrowTempFileIsOwnerOnlyFromCreation(t *testing.T) {
+func TestWindowsEscrowTempFileIsOwnerOnlyFromCreation(t *testing.T) {
 	dir := t.TempDir()
 	everyone, err := windows.CreateWellKnownSid(windows.WinWorldSid)
 	if err != nil {
@@ -228,7 +228,7 @@ func TestEscrowTempFileIsOwnerOnlyFromCreation(t *testing.T) {
 // OWNER RIGHTS, none for the process user, whose SID the server need not hold. The
 // share does not exist and is never contacted: a UNC path is known from its spelling.
 // The local temporary directory is the control, and must get the process user's SID.
-func TestOwnerOnlyDescriptorOnAShareGrantsTheOwnerRights(t *testing.T) {
+func TestWindowsEscrowDescriptorOnAShareGrantsTheOwnerRights(t *testing.T) {
 	ownerRights, err := windows.CreateWellKnownSid(windows.WinCreatorOwnerRightsSid)
 	if err != nil {
 		t.Fatal(err)
@@ -268,7 +268,7 @@ func TestOwnerOnlyDescriptorOnAShareGrantsTheOwnerRights(t *testing.T) {
 // SID this process does not hold, as the process user's SID is to a server that
 // authorised another account: that file must NOT reopen, or the test cannot tell a
 // descriptor that follows the owner from one that names an account.
-func TestShareDescriptorReopensForTheOwner(t *testing.T) {
+func TestWindowsEscrowShareDescriptorReopensForTheOwner(t *testing.T) {
 	dir := t.TempDir()
 	stranger := "S-1-5-21-1111111111-2222222222-3333333333-1001"
 	if err := writeWithDescriptor(t, filepath.Join(dir, "control"), ownerOnlySDDL(false, stranger)); err == nil {
@@ -320,6 +320,14 @@ func writeWithDescriptor(t *testing.T, name, sddl string) error {
 			t.Errorf("opening %s back up for removal: %v", name, err)
 		}
 	})
-	_, err = os.ReadFile(name)
-	return err
+	// Read back with a plain CreateFile, not os.ReadFile: Go opens a file for reading
+	// with FILE_FLAG_BACKUP_SEMANTICS (so a directory opens too), and a token holding
+	// the backup privilege, as an elevated CI runner's does, then reads past the access
+	// list, which would make the control below reopen whatever it grants.
+	h, err = windows.CreateFile(p, windows.GENERIC_READ, windows.FILE_SHARE_READ, nil,
+		windows.OPEN_EXISTING, windows.FILE_ATTRIBUTE_NORMAL, 0)
+	if err != nil {
+		return err
+	}
+	return windows.CloseHandle(h)
 }

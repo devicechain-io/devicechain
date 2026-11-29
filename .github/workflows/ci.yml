@@ -4066,6 +4066,24 @@ jobs:
           set -o pipefail
           go test -count=1 -p 2 -timeout 20m ./internal/installtui/... ./internal/installflow/... ./internal/installplain ./internal/installchoice ./internal/proctree ./cmd
 
+      # The escrow artifact's Windows access-list tests (bootstrap/escrow*_windows_test.go) run
+      # nowhere else: the Linux legs do not build them and the windows vet only compiles them. They
+      # are run by name, not the whole bootstrap package, because about a dozen of its other tests
+      # assert Unix modes or need docker and fail on a Windows runner. The count is exact, so a test
+      # renamed out of the TestWindowsEscrow prefix, added without raising it, or skipped (the
+      # loopback one needs the drive's administrative share) turns this red instead of passing by
+      # not running.
+      - name: Windows escrow access-list tests ran and passed
+        working-directory: backend/cli
+        run: |
+          out="$RUNNER_TEMP/escrowperm.json"
+          rc=0
+          go test -count=1 -timeout 10m -json -run '^TestWindowsEscrow' ./bootstrap > "$out" || rc=$?
+          if ! ../../hack/check-fleetpg-count.sh TestWindowsEscrow 12 12 < "$out" || [ "$rc" -ne 0 ]; then
+            jq -r 'select(.Action == "output") | .Output' "$out"
+            exit 1
+          fi
+
       - name: ConPTY smoke test ran and passed
         working-directory: backend/cli
         run: |
