@@ -608,3 +608,108 @@ func TestWindowsEscrowATempFileHeldOpenIsReported(t *testing.T) {
 		}
 	})
 }
+
+// denyDeleteChild gives dir an access list that lets this account do everything in it
+// EXCEPT delete a child by name (FILE_DELETE_CHILD), as a share that grants create and
+// write but not delete does, and restores an open list when the test ends so that its
+// temporary directory can be removed.
+func denyDeleteChild(t *testing.T, dir string) {
+	t.Helper()
+	user, err := windows.GetCurrentProcessToken().GetTokenUser()
+	if err != nil {
+		t.Fatal(err)
+	}
+	// 0x40 is FILE_DELETE_CHILD; the SDDL abbreviation "DC" reads as a different right here.
+	sid := user.User.Sid.String()
+	sd, err := windows.SecurityDescriptorFromString("D:P(D;;0x40;;;" + sid + ")(A;;FA;;;" + sid + ")")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dacl, _, err := sd.DACL()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := windows.SetNamedSecurityInfo(dir, windows.SE_FILE_OBJECT,
+		windows.DACL_SECURITY_INFORMATION|windows.PROTECTED_DACL_SECURITY_INFORMATION, nil, nil, dacl, nil); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		open, _ := windows.SecurityDescriptorFromString("D:(A;;FA;;;WD)")
+		d, _, _ := open.DACL()
+		windows.SetNamedSecurityInfo(dir, windows.SE_FILE_OBJECT, windows.DACL_SECURITY_INFORMATION, nil, nil, d, nil)
+	})
+}
+
+// A temporary file this account is locked out of is removed through the handle that
+// created it, which holds DELETE from its creation. The other cleanup tests keep the
+// file in a directory that lets the account delete by name, so a creation access
+// without DELETE would still be cleaned up there and nothing would notice. Here the
+// directory permits creation and denies FILE_DELETE_CHILD, so only the handle's own
+// DELETE can remove the file.
+func TestWindowsEscrowLockedOutTempFileIsRemovedWithoutDeleteChild(t *testing.T) {
+	path := testDefaultEscrowPath(t)
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	denyDeleteChild(t, dir)
+
+	// Control: a file locked out the same way (its list grants only a stranger) cannot
+	// be deleted by name in this directory once its handle is closed, so a pass below
+	// is the creating handle's doing and not a delete by name.
+	stranger, err := windows.SecurityDescriptorFromString(ownerOnlySDDL(false, strangerSID))
+	if err != nil {
+		t.Fatal(err)
+	}
+	sa := &windows.SecurityAttributes{SecurityDescriptor: stranger}
+	sa.Length = uint32(unsafe.Sizeof(*sa))
+	control := filepath.Join(dir, "control.tmp")
+	cp, err := windows.UTF16PtrFromString(control)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h, err := createFileWithSA(cp, windows.GENERIC_READ|windows.GENERIC_WRITE|windows.DELETE, windows.FILE_SHARE_READ,
+		sa, windows.CREATE_NEW, windows.FILE_ATTRIBUTE_NORMAL, 0)
+	if err != nil {
+		t.Fatalf("control: the directory refused the creation it must permit: %v", err)
+	}
+	if err := windows.CloseHandle(h); err != nil {
+		t.Fatal(err)
+	}
+	// The directory's list is opened again when the test ends, which lets the control
+	// file be removed with the directory.
+	if err := os.Remove(control); err == nil {
+		t.Fatal("control: a file locked out of this account was deleted by name in a directory that denies delete-child, so the test below cannot tell the handle's DELETE from a delete by name")
+	} else if !errors.Is(err, fs.ErrPermission) {
+		t.Fatalf("control: deleting by name failed with %v, want access denied", err)
+	}
+
+	// A share that makes another account the owner: every owner-only create grants only
+	// the stranger, and the real reopen finds the account locked out.
+	orig := createFileWithSA
+	t.Cleanup(func() { createFileWithSA = orig })
+	createFileWithSA = func(name *uint16, access, mode uint32, given *windows.SecurityAttributes,
+		disposition, attrs uint32, template windows.Handle) (windows.Handle, error) {
+		if given != nil {
+			given = sa
+		}
+		return orig(name, access, mode, given, disposition, attrs, template)
+	}
+	asRemoteDrive(t, dir)
+	err = WriteEscrow(EscrowPlan{Path: path, Passphrase: "pw"}, testRootKey, "prod", time.Now().UTC())
+	if err == nil || !strings.Contains(err.Error(), "another account the owner") {
+		t.Fatalf("WriteEscrow = %v, want the default path's refusal naming the owner", err)
+	}
+	if strings.Contains(err.Error(), "and removing") {
+		t.Errorf("the lock-out cleanup reported a failed removal: %v", err)
+	}
+	var left []string
+	for _, n := range leftBehind(t, dir) {
+		if n != filepath.Base(control) {
+			left = append(left, n)
+		}
+	}
+	if len(left) != 0 {
+		t.Errorf("a refused write left %q behind in a directory that denies delete-child", left)
+	}
+}
