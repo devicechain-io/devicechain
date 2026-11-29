@@ -46,7 +46,7 @@ var bulkChangeOperations = []string{
 // before bulk changes were served has none of them either.
 var intentSeamOperations = []string{
 	"configurationKeyStateDigest", "configurationKeyState", "groupTargetsIntersect",
-	"previewIntentBulkChange", "bulkChangeGranteeStanding",
+	"previewIntentBulkChange", "bulkChangeGranteeStanding", "intentBulkChangeReadiness",
 }
 
 // unservedDroppedOperations are the fields unservedSDL takes out.

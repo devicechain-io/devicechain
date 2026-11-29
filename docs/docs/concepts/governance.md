@@ -105,6 +105,16 @@ That is not a guarantee in every setup:
 - Tenants together can still exceed what the installation stores. When they do, the shared backpressure gate refuses everyone.
 - HTTP ingest names its tenant before any credential is checked, so a sender can post under names that are not tenants. Each such name is metered at the platform default in its own right, and many of them together can still close the gate.
 
+### One device's share of the ceiling {#device-share}
+
+On the platform MQTT and NATS broker, each device is also held to a share of its tenant's ceiling, so one device sending far faster than the rest cannot use up the whole allowance and leave its tenant's other devices shed. By default a device may use half of its tenant's ceiling (500 readings per second, with a burst of 1000, at the platform default). Traffic above a device's share is dropped and counted against that device only; the rest of the tenant's devices keep the other half. A device sending within its share is metered exactly as before.
+
+- The share applies to messages before they are decoded and to the readings they carry. A device's single message always fits its share when it has been idle, however small the share.
+- It is metered on the time the broker stored each message, like the tenant's own ceiling, so a backlog a device sent within its share is admitted in full when it drains.
+- Each child device behind a gateway has a share of its own, counted for that gateway. A replica tracks up to 10,000 of one gateway's children at once; past that, the gateway's further children are metered together on one shared share.
+- Set `ingestRateLimit.deviceShare` in the `event-sources` configuration to change the fraction: any value above 0 and up to 1. `1` lets a single device use its tenant's whole ceiling, as before this share existed. Any other value stops the service at startup.
+- Messages dropped at a device's share are counted on `total_msg_device_share_limited`, by stage (`message` or `reading`). The metric does not name the device; the service logs the device it dropped, at most once every 10 seconds. A single replica tracks up to 100,000 devices drawing on their share at once. Past that, a further device is metered only against its tenant's ceiling, and each such message is counted on `total_device_share_untracked`.
+
 ## Observing governance {#seeing-it-work}
 
 Shed volume is reported as an operational metric. An operator sees a tenant that has hit a ceiling, or a rule that has started to over-emit, before it becomes a support ticket. Governance is meant to show up as observable pressure, not silent loss.

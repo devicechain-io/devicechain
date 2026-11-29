@@ -6,6 +6,7 @@ package model
 import (
 	"context"
 	"database/sql"
+	"strings"
 	"testing"
 	"time"
 
@@ -28,16 +29,38 @@ func requireLiveCounts(t *testing.T, api *Api, tenant, token string, want int64)
 	ctx := core.WithTenant(context.Background(), tenant)
 	for _, table := range []any{&DeviceState{}, &LatestMeasurement{}, &LatestLocation{}, &DroppedMeasurement{}} {
 		var n int64
-		require.NoError(t, api.RDB.DB(ctx).Unscoped().Model(table).Where("device_token = ?", token).Count(&n).Error)
+		// Whether the device has rows here, not how many: withLongText adds a reading.
+		require.NoError(t, api.RDB.DB(ctx).Unscoped().Model(table).Where("device_token = ?", token).Distinct("device_token").Count(&n).Error)
 		require.Equal(t, want, n, "%T tenant=%s token=%s", table, tenant, token)
 	}
+	// Long-text siblings are counted against the readings that can name them, not against
+	// want: a live device has exactly one per retained long reading (often none), and a
+	// gone one has none at all.
+	var siblings, retained int64
+	require.NoError(t, api.RDB.DB(ctx).Model(&LatestMeasurementText{}).Where("device_token = ?", token).Count(&siblings).Error)
+	require.NoError(t, api.RDB.DB(ctx).Unscoped().Model(&LatestMeasurement{}).
+		Where("device_token = ? AND value IS NULL AND length(text_digest) > 0", token).Count(&retained).Error)
+	if want == 0 {
+		require.Zero(t, siblings, "LatestMeasurementText tenant=%s token=%s", tenant, token)
+	} else {
+		require.Equal(t, retained, siblings, "LatestMeasurementText tenant=%s token=%s", tenant, token)
+	}
+}
+
+// withLongText adds a STRING reading long enough to be stored in a sibling, so a lifecycle
+// test can show the sibling goes with its device.
+func withLongText(u ProjectionUpdate) ProjectionUpdate {
+	text := strings.Repeat("long", 300)
+	u.Measurements = append(append([]LatestMeasurementInput(nil), u.Measurements...),
+		LatestMeasurementInput{Name: "mode", TextValue: &text, OccurredTime: u.OccurredAt})
+	return u
 }
 
 func TestADeletedDevicesLiveStateIsGoneAndAReCreatedDeviceStartsEmpty(t *testing.T) {
 	api := newSQLiteProjectionApi(t, "delete")
 	ctx := core.WithTenant(context.Background(), "a")
 	at := time.Now().UTC().Add(-time.Hour)
-	require.NoError(t, api.MergeProjectionBatch(ctx, []ProjectionUpdate{deletionUpdate("a", "truck-7", at), deletionUpdate("a", "other", at), deletionUpdate("b", "truck-7", at)}))
+	require.NoError(t, api.MergeProjectionBatch(ctx, []ProjectionUpdate{withLongText(deletionUpdate("a", "truck-7", at)), withLongText(deletionUpdate("a", "other", at)), withLongText(deletionUpdate("b", "truck-7", at))}))
 	requireLiveCounts(t, api, "a", "truck-7", 1)
 	// Include a soft-deleted parent: deletion is always unscoped and hard.
 	require.NoError(t, api.RDB.DB(ctx).Where("device_token = ?", "truck-7").Delete(&DeviceState{}).Error)

@@ -7167,6 +7167,14 @@ type Query {
         principal: String!
     ): BulkChangeGranteeStanding!
     """
+    Preview. For platform services only, as configurationKeyStateDigest. Whether a config.set
+    bulk change could start in this tenant now, by the conditions start and resume check: this
+    build executes config.set, the database enforces the device attribute writer protocol, and
+    the tenant has no orphaned device attribute rows. An observation only: start and resume check
+    again. Writes nothing.
+    """
+    intentBulkChangeReadiness: IntentBulkChangeReadiness!
+    """
     Returns the anchors of each named device: one type:token entry per tracked relationship
     from the device, such as customer:acme for a device assigned to that customer. Other
     services stamp a record about a device with these when they write it, which decides
@@ -10521,4 +10529,14 @@ type GroupTargetsIntersection {
 type BulkChangeGranteeStanding {
   """Preview. True or false when answered; null when no answer could be had, which is neither."""
   qualifies: Boolean
+}
+
+"""Preview. Whether a config.set bulk change could start in this tenant now."""
+type IntentBulkChangeReadiness {
+  """
+  Preview. True or false when answered; null when the facts could not be read, which is
+  neither. A statement over its time budget, or one the concurrency limit cannot admit, is
+  refused with SEAM_TIMEOUT or SEAM_BUSY instead.
+  """
+  ready: Boolean
 }
