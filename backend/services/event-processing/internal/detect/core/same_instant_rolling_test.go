@@ -19,8 +19,8 @@ import (
 // A graceful stop checkpoints the raise as well, and acks it, so nothing is replayed: the next
 // message the current pod sees has a NEW sequence. That checkpoint holds the old release's latch
 // at T over its fall at T, which the alarm fold ignores (a resolve wins an equal-time raise), so
-// the alarm is cleared. The current engine restores that latch unraised, so the next match raises,
-// stamped past the fall, and the alarm is active.
+// the alarm is cleared. The current engine recovers that latch on restore (latch_recovery.go): it
+// emits the raise again at T+1us, which the fold applies, and the next match is absorbed by it.
 //
 // The previous release's engine is the current one with noSameInstantBump set; a real v1.9
 // engine was run against the same sequence when this was written and gave the same stamps.
@@ -85,14 +85,14 @@ func TestRollingUpgradeReplayOfSameInstantRaiseReEmitsOnce(t *testing.T) {
 	if e.LastSeq() != 3 {
 		t.Fatalf("setup: the graceful checkpoint must hold sequence 3, holds %d", e.LastSeq())
 	}
-	next := feedEvent(e, 4, "r", "d", 2, 96, true)
-	if len(next) != 1 || next[0].Edge != EdgeRaised || !next[0].At.Equal(at(2).Add(time.Microsecond)) {
-		t.Fatalf("the next match must raise past the fall the old latch could not supersede: %+v", next)
+	recovered := e.Drain()
+	if len(recovered) != 1 || recovered[0].Edge != EdgeRaised || !recovered[0].At.Equal(at(2).Add(time.Microsecond)) {
+		t.Fatalf("the restore must re-emit the raise past the fall the old latch could not supersede: %+v", recovered)
 	}
-	if all := append(append([]Detection(nil), oldEdges...), next...); !foldEdges(all) {
-		t.Fatalf("the alarm must be active after the next match: %s", edges(all))
+	if all := append(append([]Detection(nil), oldEdges...), recovered...); !foldEdges(all) {
+		t.Fatalf("the alarm must be active after the restore: %s", edges(all))
 	}
-	if again := feedEvent(e, 5, "r", "d", 2, 97, true); len(again) != 0 {
-		t.Fatalf("the series is raised now, so a further match is absorbed: %+v", again)
+	if next := feedEvent(e, 4, "r", "d", 2, 96, true); len(next) != 0 {
+		t.Fatalf("the series is raised now, so the next match (sequence 4) is absorbed: %+v", next)
 	}
 }

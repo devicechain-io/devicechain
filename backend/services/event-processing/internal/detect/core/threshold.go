@@ -73,10 +73,10 @@ import (
 // What this does not see, deliberately accepted: a reading that reaches the platform afresh is not
 // a redelivery in this sense, whatever its event time — a device that sends an old reading again
 // (an MQTT retransmission after a reconnect, a re-uploaded buffer, an ingest adapter's retry, which
-// is stamped anew), or one whose readings reach the platform out of order. If it is an older match
-// arriving after a newer non-match cleared the alarm more than the memo's lifetime ago, it raises
-// again, stamped before the clear, as every reading did before the frontier bound. Inside that
-// lifetime the last fall refuses it (above). And a first delivery the
+// is stamped anew), or one whose readings reach the platform out of order. An older match arriving
+// // after a newer non-match cleared the alarm is refused by the last fall instead: here against the
+// fall's decision while its memo is held (above), and in latch against its emitted instant at any
+// age. And a first delivery the
 // pipeline held for longer than thresholdRedeliveryBudget (a backlog in device-management) is
 // treated as a possible redelivery: a match in it that is also behind the frontier is refused, as
 // every one was before. A raised series answers to its cursor, not to any of this.
@@ -110,53 +110,20 @@ const thresholdCursorHorizon = 10 * time.Minute
 //
 // There is no horizon exemption as there is behind the cursor: whatever the reason the reading
 // is older than the fall, the fold would ignore it, so refusing it is what keeps the two in step.
-// Once the memo has expired the fall is no longer known here and a match is applied as before.
+// Once the memo has expired the decision instant is no longer known here, but the emitted one is
+// (Engine.lastFall, kept with no horizon), and latch refuses a raise strictly older than it, of
+// every kind and at any age.
 func (e *Engine) olderThanFall(key SeriesKey, t time.Time) bool {
 	e.pruneFellKey(key)
 	memo, ok := e.fell[key]
 	if !ok {
-		return false
+		return false // latch refuses it against the fall's emitted instant (Engine.lastFall)
 	}
 	decided := memo.at
 	if !memo.input.IsZero() {
 		decided = memo.input
 	}
 	return t.Before(decided)
-}
-
-// latchOverFall reports whether key is latched raised by a raise that cannot supersede the fall
-// still held for it: one at or before that fall's emitted instant. The alarm fold ignores an edge
-// strictly older than the resolve it holds and lets the resolve win an equal-time raise, so the
-// alarm such a raise was emitted for is CLEARED while the latch says raised, and the latch absorbs
-// every later breach until a non-match comes. This engine never latches one (latch stamps a
-// same-instant raise past the fall; olderThanFall refuses an older match), but released engines
-// did and checkpointed it: v1.9.0 latched a same-instant raise at the fall's own instant, and
-// v1.9.0 and v1.10.0 latched a bounded-late match older than the fall. A raise strictly past the
-// fall is the ordinary case, and is not touched.
-func (e *Engine) latchOverFall(key SeriesKey) bool {
-	raisedAt, ok := e.raised[key]
-	if !ok {
-		return false
-	}
-	memo, ok := e.fell[key]
-	return ok && !raisedAt.After(memo.at)
-}
-
-// dropLatchOverFall counts a Threshold latch that cannot supersede its held fall as unraised:
-// the latch, its raise input and its cursor go, and the fall is kept, so the series is exactly an
-// unraised one that fell recently and the next breach raises. No Resolved is owed, because the
-// fold never applied the raise. Restore runs it for every inherited Threshold latch, and the
-// Threshold path runs it before reading the latch, for a rule restored against a registry that did
-// not yet hold it (restore keeps state by rule id whatever the rule set, and the rule is bound
-// afterwards). A fall that has expired is not known here, and the latch is left as it is.
-func (e *Engine) dropLatchOverFall(key SeriesKey) {
-	e.pruneFellKey(key)
-	if !e.latchOverFall(key) {
-		return
-	}
-	delete(e.raised, key)
-	delete(e.raiseInputs, key)
-	delete(e.newest, key)
 }
 
 // thresholdRedeliveryBudget is how long after the platform received a reading its message may be
@@ -184,7 +151,6 @@ func (r Receipt) redelivered() bool {
 // observable; a series that goes fully silent stays raised (see the package note on silence —
 // Absence covers the went-dark case). Stale readings are refused as described above.
 func (e *Engine) applyThreshold(ev Event, r Rule) {
-	e.dropLatchOverFall(ev.Key)
 	_, raised := e.raised[ev.Key]
 	raisedAt := e.raiseInput(ev.Key)
 	if !raised {

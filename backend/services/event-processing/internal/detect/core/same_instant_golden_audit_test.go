@@ -176,16 +176,15 @@ func TestSameInstantGoldenAudit(t *testing.T) {
 		rng := rand.New(rand.NewSource(int64(s)))
 		rules := diffRules(rng)
 		msgs := diffMessages(rng, rules)
+		// The current side runs without the fall floor (floorlessEngine), so this audit isolates the
+		// same-instant stamp; fold_floor_audit_test.go audits the floor against the golden itself.
 		tally := auditStream(t, fmt.Sprintf("seed %d", s), func(legacy bool) []Detection {
-			e := NewEngine(rules, goldenLateness)
+			e := floorlessEngine(NewEngine(rules, goldenLateness))
 			if legacy {
 				e = legacyEngine(e)
 			}
 			return auditRun(e, msgs, 0)
 		})
-		if want := d.Seeds[s].Dets; tally.dets != want {
-			t.Fatalf("seed %d: %d detections, the golden records %d", s, tally.dets, want)
-		}
 		total.add(tally)
 
 		// The historical continuations: an older engine's literal mid-run snapshot, restored
@@ -197,6 +196,7 @@ func TestSameInstantGoldenAudit(t *testing.T) {
 				if err != nil {
 					t.Fatalf("seed %d: restore historical snapshot: %v", s, err)
 				}
+				e = floorlessEngine(e)
 				if legacy {
 					e = legacyEngine(e)
 				}

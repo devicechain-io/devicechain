@@ -114,24 +114,109 @@ func TestThresholdLateMatchClampedFallBound(t *testing.T) {
 	}
 }
 
-// Negative control for the refusal: once the fall's memo has expired (the frontier more than
-// the horizon past the frontier at which it fell) the engine no longer knows the fall, and a
-// match stamped before it is applied as before. This pins that the refusal reads the memo and
-// nothing wider.
+// Once the fall's memo has expired (the frontier more than the horizon past the frontier at which
+// it fell) the fall's DECISION is no longer known, but the fold still holds the resolve, at any
+// age. A match stamped before the fall used to be applied then: it latched Raised@2, which the
+// fold ignores, and every later breach was absorbed for as long as the device stayed in breach.
+// The last emitted fall (Engine.lastFall, kept with no horizon) now refuses it, and the next
+// breach raises. The floorless engine is the negative control: it reproduces the silence.
 func TestThresholdLateMatchAfterMemoExpiry(t *testing.T) {
 	key := SeriesKey{Rule: "r", Series: "d"}
-	e := NewEngine([]Rule{thresholdRule}, 0)
-	evs := []Event{thrEv("d", 1, true, 1), thrEv("d", 3, false, 0)}
-	feedArrivals(e, evs, []int{0, 1}, 0)
-	other := Event{Key: SeriesKey{Rule: "r", Series: "o"}, Time: at(3).Add(thresholdCursorHorizon + time.Second)}
-	e.ProcessResolved(3, other.Time, []Event{other})
-	e.Drain()
-	if _, ok := e.fell[key]; !ok {
-		t.Fatal("setup: pruning is lazy, so the memo must still be held until the key is touched")
+	for _, c := range []struct{ floorless, restart bool }{{false, false}, {false, true}, {true, false}} {
+		floorless := c.floorless
+		t.Run(fmt.Sprintf("floorless=%v/restart=%v", c.floorless, c.restart), func(t *testing.T) {
+			e := NewEngine([]Rule{thresholdRule}, 0)
+			if floorless {
+				e = floorlessEngine(e)
+			}
+			evs := []Event{thrEv("d", 1, true, 1), thrEv("d", 3, false, 0)}
+			all := feedArrivals(e, evs, []int{0, 1}, 0)
+			late := at(3).Add(thresholdCursorHorizon + time.Second)
+			other := Event{Key: SeriesKey{Rule: "r", Series: "o"}, Time: late}
+			e.ProcessResolved(3, other.Time, []Event{other})
+			all = append(all, e.Drain()...)
+			if c.restart {
+				// The checkpoint is taken after the memo expired, so only the lastFall section
+				// carries the fall across the restart.
+				e.pruneFell()
+				data, err := e.Snapshot()
+				if err != nil {
+					t.Fatal(err)
+				}
+				if e, err = Restore([]Rule{thresholdRule}, 0, data); err != nil {
+					t.Fatal(err)
+				}
+			} else if _, ok := e.fell[key]; !ok {
+				t.Fatal("setup: pruning is lazy, so the memo must still be held until the key is touched")
+			}
+			ev := thrEv("d", 2, true, 2)
+			e.ProcessReceived(4, ev.Time, promptReceipt(ev.Time), []Event{ev})
+			old := e.Drain()
+			if _, ok := e.fell[key]; ok {
+				t.Fatal("setup: the memo must have expired by the time the old match is applied")
+			}
+			all = append(all, old...)
+			breach := Event{Key: key, Time: late.Add(time.Minute), Match: true, Value: 9, HasValue: true}
+			e.ProcessReceived(5, breach.Time, promptReceipt(breach.Time), []Event{breach})
+			next := e.Drain()
+			all = append(all, next...)
+			if floorless {
+				if edges(old) != "Raised@2=2" || len(next) != 0 || foldEdges(all) {
+					t.Fatalf("control: the floorless engine must latch the old match and absorb the breach, leaving the alarm cleared: %s", edges(all))
+				}
+				return
+			}
+			if len(old) != 0 {
+				t.Fatalf("a match older than the fall must be refused at any age, got %s", edges(old))
+			}
+			if len(next) != 1 || next[0].Edge != EdgeRaised || !next[0].At.Equal(breach.Time) {
+				t.Fatalf("the next breach must raise, got %s", edges(next))
+			}
+			if !foldEdges(all) {
+				t.Fatalf("the alarm must be active after the breach: %s", edges(all))
+			}
+		})
 	}
-	ev := thrEv("d", 2, true, 2)
-	e.ProcessReceived(4, ev.Time, promptReceipt(ev.Time), []Event{ev})
-	if got := edges(e.Drain()); got != "Raised@2=2" {
-		t.Fatalf("with the memo expired a prompt match is applied as before, got %q", got)
+}
+
+// DeltaRate, in one version, with no upgrade: a non-match at 10 resolves; a matching sample at 8
+// then arrives inside the lateness budget, after a match at 16 that is still held. The pair
+// (2, 8) is final and qualifies, so it raised at 8: a raise the fold ignores, older than the
+// resolve it holds, and the latch absorbed the qualifying pair (8, 16). It is now refused, so the
+// pair at 16 raises and the alarm is active. Floorless, the engine reproduces the silence.
+func TestDeltaRateLateMatchOlderThanFallDoesNotLatch(t *testing.T) {
+	r := Rule{ID: "r", Kind: DeltaRate, Op: GT, Thresh: 30}
+	key := SeriesKey{Rule: "r", Series: "d"}
+	for _, floorless := range []bool{false, true} {
+		t.Run(fmt.Sprintf("floorless=%v", floorless), func(t *testing.T) {
+			e := NewEngine([]Rule{r}, 5*time.Second)
+			if floorless {
+				e = floorlessEngine(e)
+			}
+			var all []Detection
+			for i, x := range []struct {
+				sec   int
+				match bool
+				v     float64
+			}{{1, true, 0}, {2, true, 100}, {10, false, 0}, {16, true, 300}, {8, true, 200}} {
+				e.ProcessEvent(Event{Seq: uint64(i + 1), Key: key, Time: at(x.sec), Match: x.match, Value: x.v, HasValue: true})
+				all = append(all, e.Drain()...)
+			}
+			e.Advance(at(30))
+			all = append(all, e.Drain()...)
+			_, raised := e.raised[key]
+			if floorless {
+				if got := edges(all); got != "Raised@2=100 Resolved@10 Raised@8=100" || !raised || foldEdges(all) {
+					t.Fatalf("control: the floorless engine must latch Raised@8 over the cleared alarm, got %q raised=%v", got, raised)
+				}
+				return
+			}
+			if got := edges(all); got != "Raised@2=100 Resolved@10 Raised@16=100" {
+				t.Fatalf("want the late pair refused and the pair at 16 raised, got %q", got)
+			}
+			if !raised || !foldEdges(all) {
+				t.Fatalf("the rule and the fold must both be active: raised=%v %s", raised, edges(all))
+			}
+		})
 	}
 }
