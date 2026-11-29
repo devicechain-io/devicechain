@@ -902,7 +902,7 @@ func ptr(s string) *string { return &s }
 func TestSeamStatementsRunUnderTheirSettings(t *testing.T) {
 	api := newSeamApi(t)
 	ctx := core.WithTenant(context.Background(), "seam-settings")
-	for op, want := range map[string]string{intentseam.OpDigest: "20s", intentseam.OpPage: "5s", intentseam.OpIntersect: "20s", intentseam.OpPreview: "30s"} {
+	for op, want := range map[string]string{intentseam.OpDigest: "20s", intentseam.OpPage: "5s", intentseam.OpIntersect: "20s", intentseam.OpPreview: "30s", intentseam.OpReadiness: "5s"} {
 		var got struct {
 			Timeout  string
 			PlanMode string

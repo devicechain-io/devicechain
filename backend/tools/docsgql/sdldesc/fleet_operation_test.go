@@ -107,7 +107,7 @@ var servedBulkChangeOperations = []string{
 // bulk changes taken out has none of them either.
 var intentSeamOperations = []string{
 	"configurationKeyStateDigest", "configurationKeyState", "groupTargetsIntersect",
-	"previewIntentBulkChange", "bulkChangeGranteeStanding",
+	"previewIntentBulkChange", "bulkChangeGranteeStanding", "intentBulkChangeReadiness",
 }
 
 // preServeDroppedOperations are the fields preServeSDL takes out.
