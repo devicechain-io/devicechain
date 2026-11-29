@@ -131,3 +131,45 @@ func TestHTTPClientFollowsARedirectThatUpgradesToTLS(t *testing.T) {
 		t.Fatalf("status = %d, bearers at the TLS target = %d; want 200 and 1", resp.StatusCode, bearers.Load())
 	}
 }
+
+// A same-host https to https redirect is followed, with the bearer, to a final target that
+// answers 200: the TLS rule refuses a hop that LEAVES TLS and nothing else. Without this a
+// policy that refused every redirect once the chain used TLS would pass every downgrade test
+// above, which only require an error and an empty sink. Each chain also records that its
+// intermediate hop was reached, so a refusal one hop early is caught.
+func TestHTTPClientFollowsAnHTTPSToHTTPSRedirectWithTheBearer(t *testing.T) {
+	chains := map[string]int{"https to https": 1, "https to https to https": 2}
+	for name, hops := range chains {
+		t.Run(name, func(t *testing.T) {
+			var bearers atomic.Int32
+			target := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if strings.HasPrefix(r.Header.Get("Authorization"), "Bearer access-") {
+					bearers.Add(1)
+				}
+				writeData(w, `{"ok":true}`)
+			}))
+			defer target.Close()
+			var reached atomic.Int32
+			url := target.URL
+			for i := 0; i < hops; i++ {
+				next := url
+				hop := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					reached.Add(1)
+					http.Redirect(w, r, next, http.StatusTemporaryRedirect)
+				}))
+				defer hop.Close()
+				url = hop.URL
+			}
+
+			resp, err := tlsPinnedClient(t).Get(url)
+			if err != nil {
+				t.Fatalf("an https to https redirect on the pinned host must be followed: %v", err)
+			}
+			resp.Body.Close()
+			if resp.StatusCode != http.StatusOK || bearers.Load() != 1 || int(reached.Load()) != hops {
+				t.Fatalf("status = %d, bearers at the final target = %d, hops reached = %d; want 200, 1 and %d",
+					resp.StatusCode, bearers.Load(), reached.Load(), hops)
+			}
+		})
+	}
+}

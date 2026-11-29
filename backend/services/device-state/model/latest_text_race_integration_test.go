@@ -98,7 +98,7 @@ func TestSiblingDeletionsAndALongTextWriterInBothLockOrdersOnPostgres(t *testing
 	}
 	for name, deleter := range deleters {
 		t.Run(name, func(t *testing.T) {
-			t.Run("writer-locks-first", func(t *testing.T) { writerLocksFirst(t, deleter) })
+			t.Run("writer-locks-first", func(t *testing.T) { writerLocksFirst(t, name == "parentless-deletion", deleter) })
 			t.Run("deleter-locks-first", func(t *testing.T) { deleterLocksFirst(t, deleter) })
 		})
 	}
@@ -108,7 +108,7 @@ func TestSiblingDeletionsAndALongTextWriterInBothLockOrdersOnPostgres(t *testing
 // uncommitted, when the deletion arrives. The deletion must not judge the sibling by a
 // snapshot taken before the writer committed (parentless deletion: it waits, then
 // re-checks; reconciliation: it skips the held row).
-func writerLocksFirst(t *testing.T, deleter func(*Api, context.Context, string, time.Time) error) {
+func writerLocksFirst(t *testing.T, mustWait bool, deleter func(*Api, context.Context, string, time.Time) error) {
 	api := newPostgresProjectionApi(t, "textracew")
 	writer := newPostgresReplica(t, api)
 	ctx, cancel := context.WithTimeout(core.WithTenant(context.Background(), "acme"), 30*time.Second)
@@ -134,31 +134,34 @@ func writerLocksFirst(t *testing.T, deleter func(*Api, context.Context, string, 
 	<-held
 	deleted := make(chan error, 1)
 	go func() { deleted <- deleter(api, ctx, "race", base.Add(time.Hour)) }()
-	// The deletion either waits for the writer's sibling lock or (never waiting) skips it.
+	// Each deletion has ONE required behavior while the writer holds the sibling, and the
+	// test fails when it is not observed (never "either"): reconciliation must finish
+	// without waiting (SKIP LOCKED) while the writer is still uncommitted; the parentless
+	// deletion must be seen waiting on the writer's lock and must NOT finish before release.
 	var deleteErr error
-	finished := false
-	deadline := time.Now().Add(15 * time.Second)
-	for !finished && time.Now().Before(deadline) {
-		var n int64
-		require.NoError(t, api.RDB.Database.Raw(`SELECT count(*) FROM pg_stat_activity
-			WHERE datname = current_database() AND wait_event_type = 'Lock'`).Scan(&n).Error)
-		if n > 0 {
-			break
-		}
+	if mustWait {
+		awaitLockWaiter(t, api, deleted)
 		select {
-		case deleteErr = <-deleted:
-			finished = true
-		case <-time.After(20 * time.Millisecond):
+		case err := <-deleted:
+			t.Fatalf("the parentless deletion finished while the writer still held the sibling: %v", err)
+		default:
 		}
-	}
-	close(release)
-	require.NoError(t, <-written)
-	if !finished {
+		close(release)
+		require.NoError(t, <-written)
 		select {
 		case deleteErr = <-deleted:
 		case <-ctx.Done():
 			t.Fatal("the deletion did not complete after the writer committed: possible deadlock")
 		}
+	} else {
+		select {
+		case deleteErr = <-deleted:
+		case <-time.After(10 * time.Second):
+			close(release)
+			t.Fatal("reconciliation did not finish while the writer held the sibling: it waited instead of skipping the held row")
+		}
+		close(release)
+		require.NoError(t, <-written)
 	}
 	require.NoError(t, deleteErr)
 	requireDualWritten(t, api, ctx, "race", "mode", text)
