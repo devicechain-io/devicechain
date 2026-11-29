@@ -56,7 +56,7 @@ func TestServiceHooksStartAndStopEveryResolvedEventsProcessor(t *testing.T) {
 	db := sqlitetest.OpenMemory(t, &gorm.Config{})
 	require.NoError(t, rdb.RegisterTenantScoping(db))
 	require.NoError(t, rdb.RegisterTenantFence(db))
-	require.NoError(t, db.AutoMigrate(&rdb.PurgedTenant{}, &model.DeviceState{}, &model.LatestMeasurement{}))
+	require.NoError(t, db.AutoMigrate(&rdb.PurgedTenant{}, &model.DeviceState{}, &model.LatestMeasurement{}, &model.LatestMeasurementText{}))
 	RdbManager = &rdb.RdbManager{Database: db}
 	Api = model.NewApi(RdbManager)
 	ctx := context.Background()

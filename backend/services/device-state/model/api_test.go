@@ -14,6 +14,7 @@ import (
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/glebarez/sqlite"
 	"gorm.io/gorm"
+	gormlogger "gorm.io/gorm/logger"
 )
 
 // TestIsInactive exercises the pure inactivity predicate (no DB).
@@ -51,7 +52,7 @@ func TestIsInactive(t *testing.T) {
 // Api so the write path can be exercised exactly as production does.
 func newTestApi(t *testing.T) *Api {
 	t.Helper()
-	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{Logger: gormlogger.Discard})
 	if err != nil {
 		t.Fatalf("failed to open sqlite: %v", err)
 	}
@@ -360,7 +361,7 @@ func TestSweepSkipsAsserted(t *testing.T) {
 // leaves them null, and a strictly-newer reading overwrites them.
 func TestMergeLatestMeasurementsBinding(t *testing.T) {
 	api := newTestApi(t)
-	if err := api.RDB.Database.AutoMigrate(&LatestMeasurement{}); err != nil {
+	if err := api.RDB.Database.AutoMigrate(&LatestMeasurement{}, &LatestMeasurementText{}); err != nil {
 		t.Fatalf("migrate latest_measurements: %v", err)
 	}
 	ctx := core.WithTenant(context.Background(), "acme")

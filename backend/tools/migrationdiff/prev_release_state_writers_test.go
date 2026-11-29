@@ -6,6 +6,7 @@
 package main
 
 import (
+	"crypto/sha256"
 	"database/sql"
 	"database/sql/driver"
 	"encoding/json"
@@ -19,6 +20,58 @@ import (
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
+
+// SNAPSHOT v1.10 latestMeasurementUpsert, including text_value and no digest.
+// Frozen from the design's origin/main 45f547bac; never call the live builder here.
+const latestMeasurementUpsertV110SQL = `INSERT INTO "device-state"."latest_measurements" AS t ("tenant_id","created_at","updated_at","device_token","name","value","text_value","classifier","unit","data_type","occurred_time") ` +
+	`SELECT $1::text, unnest($2::timestamptz[]), unnest($3::timestamptz[]), unnest($4::text[]), unnest($5::text[]), unnest($6::text[]::numeric[]), unnest($7::text[]), unnest($8::int8[]), unnest($9::text[]), unnest($10::text[]), unnest($11::timestamptz[]) ` +
+	`ON CONFLICT ("tenant_id","device_token","name") DO UPDATE SET "value" = excluded.value, "text_value" = excluded.text_value, "classifier" = excluded.classifier, "unit" = excluded.unit, "data_type" = excluded.data_type, "occurred_time" = excluded.occurred_time, "updated_at" = excluded.updated_at ` +
+	`WHERE (t.occurred_time < excluded.occurred_time) AND t."tenant_id" = $1::text`
+
+func TestV110LatestTextWriterDuringDigestRollout(t *testing.T) {
+	tx := prevReleaseConn(t).Begin()
+	require.NoError(t, tx.Error)
+	defer tx.Rollback()
+	const tenant = "prev-release-text-digest-writer"
+	for _, table := range []string{"latest_measurement_texts", "latest_measurements"} {
+		require.NoError(t, tx.Exec(fmt.Sprintf(`DELETE FROM "device-state".%s WHERE tenant_id = ?`, table), tenant).Error)
+	}
+	at := time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC)
+	text := strings.Repeat("old", 1000)
+	oldWrite := func(i int, value, textValue *string) {
+		t.Helper()
+		when := at.Add(time.Duration(i) * time.Second)
+		require.NoError(t, tx.Exec(latestMeasurementUpsertV110SQL, tenant, []time.Time{when}, []time.Time{when},
+			[]string{"device"}, []string{"mode"}, []*string{value}, []*string{textValue}, []*int64{nil}, []*string{nil}, []*string{nil}, []time.Time{when}).Error)
+	}
+	oldWrite(0, nil, &text)
+	row := prevStateJSON(t, tx, "latest_measurements", tenant)
+	require.Equal(t, text, row["text_value"])
+	require.Nil(t, row["text_digest"])
+	digest := sha256.Sum256([]byte(text))
+	// A new writer DUAL-WRITES under the main lock: the text stays inline and the
+	// digest names a sibling that holds the same text.
+	require.NoError(t, tx.Exec(`UPDATE "device-state".latest_measurements SET text_value = ?, text_digest = ? WHERE tenant_id = ?`, text, digest[:], tenant).Error)
+	require.NoError(t, tx.Exec(`INSERT INTO "device-state".latest_measurement_texts (tenant_id,device_token,name,text_digest,text_value) VALUES (?, 'device', 'mode', ?, ?)`, tenant, digest[:], text).Error)
+	row = prevStateJSON(t, tx, "latest_measurements", tenant)
+	require.Equal(t, text, row["text_value"], "an old SELECT * reader still gets the full text mid-upgrade")
+	digestJSON := row["text_digest"]
+	value := "3"
+	oldWrite(1, &value, nil)
+	row = prevStateJSON(t, tx, "latest_measurements", tenant)
+	require.Equal(t, float64(3), row["value"])
+	require.Nil(t, row["text_value"])
+	require.Equal(t, digestJSON, row["text_digest"], "old writers never name the digest")
+	text = strings.Repeat("new-old", 500)
+	oldWrite(2, nil, &text)
+	row = prevStateJSON(t, tx, "latest_measurements", tenant)
+	require.Equal(t, text, row["text_value"], "new readers prefer this main text over the stale sibling")
+	require.Nil(t, row["value"])
+	require.Equal(t, digestJSON, row["text_digest"])
+	// A stale old write cannot overwrite the accepted inline value.
+	oldWrite(0, &value, nil)
+	require.Equal(t, text, prevStateJSON(t, tx, "latest_measurements", tenant)["text_value"])
+}
 
 // Source commit: f4dd7015c0b657c06d1adc6afd2b1fbdea05432b (all v1.10.0 citations below).
 // SNAPSHOT v1.10.0:backend/services/notification-management/model/model_state.go NotificationState. The embedded

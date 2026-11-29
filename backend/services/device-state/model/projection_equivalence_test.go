@@ -20,6 +20,7 @@ import (
 	"github.com/devicechain-io/dc-microservice/rdb/sqlitetest"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
+	gormlogger "gorm.io/gorm/logger"
 )
 
 // A BATCH MUST LEAVE WHAT MERGING ITS EVENTS ONE AT A TIME LEAVES. Each case below runs the
@@ -50,11 +51,11 @@ import (
 // signature; here every call is a fresh database whatever it is called.
 func newSQLiteProjectionApi(t *testing.T, _ string) *Api {
 	t.Helper()
-	db := sqlitetest.OpenMemory(t, nil)
+	db := sqlitetest.OpenMemory(t, &gorm.Config{Logger: gormlogger.Discard})
 	if err := rdb.RegisterTenantScoping(db); err != nil {
 		t.Fatalf("register tenant scoping: %v", err)
 	}
-	if err := db.AutoMigrate(&DeviceState{}, &LatestMeasurement{}, &LatestLocation{}, &DroppedMeasurement{}); err != nil {
+	if err := db.AutoMigrate(&DeviceState{}, &LatestMeasurement{}, &LatestMeasurementText{}, &LatestLocation{}, &DroppedMeasurement{}); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
 	return NewApi(&rdb.RdbManager{Database: db})
