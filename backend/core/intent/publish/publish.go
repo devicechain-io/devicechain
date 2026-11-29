@@ -170,8 +170,9 @@ func liveCompetitors(s intent.Spec, selfID int64, candidates []Candidate) ([]com
 //  7. one intersection per competing candidate, ascending by intent id, stopping at the first
 //     that shares a device (OVERLAPPING_INTENT) or cannot be decided.
 //
-// The context's deadline covers every call; once it passes, the next step refuses
-// DEPENDENCY_UNAVAILABLE. Nothing here writes, so every refusal leaves no version and no epoch
+// The context's deadline covers every call and the decision itself: no seam call starts once it
+// has passed, an answer that arrives after it is discarded, and no decision is returned after it;
+// each is DEPENDENCY_UNAVAILABLE. Nothing here writes, so every refusal leaves no version and no epoch
 // bump behind.
 func PhaseA(ctx context.Context, req Request, seam Seam, r Rulings) (Prepared, error) {
 	if _, ok := ctx.Deadline(); !ok {
@@ -193,7 +194,7 @@ func PhaseA(ctx context.Context, req Request, seam Seam, r Rulings) (Prepared, e
 		return Prepared{}, refuse(CodeConflict, "the draft of intent %s changed since it was read; re-read it and publish again", in.Token)
 	}
 	if in.Lifecycle == intent.LifecycleShadow && in.PublishedDigest == digest {
-		return Prepared{Idempotent: true, Spec: spec, SpecDigest: digest}, nil
+		return decided(ctx, Prepared{Idempotent: true, Spec: spec, SpecDigest: digest})
 	}
 	competitors, err := liveCompetitors(spec, in.IntentID, req.Candidates)
 	if err != nil {
@@ -204,9 +205,6 @@ func PhaseA(ctx context.Context, req Request, seam Seam, r Rulings) (Prepared, e
 	}
 
 	self := Target{spec.Target.GroupToken, spec.Target.GroupVersion}
-	if err := ctx.Err(); err != nil {
-		return Prepared{}, unavailable(ctx, "the target digest", err)
-	}
 	answer, err := callSeam(ctx, r.SeamBusyRetries, func() (DigestAnswer, error) {
 		return seam.Digest(ctx, self, spec.Point.ConfigKey)
 	})
@@ -219,9 +217,6 @@ func PhaseA(ctx context.Context, req Request, seam Seam, r Rulings) (Prepared, e
 
 	for _, c := range competitors {
 		what := "the intersection with intent " + c.token
-		if err := ctx.Err(); err != nil {
-			return Prepared{}, unavailable(ctx, what, err)
-		}
 		ia, err := callSeam(ctx, r.SeamBusyRetries, func() (IntersectAnswer, error) {
 			return seam.Intersect(ctx, self, c.target)
 		})
@@ -238,12 +233,22 @@ func PhaseA(ctx context.Context, req Request, seam Seam, r Rulings) (Prepared, e
 			return Prepared{}, e
 		}
 	}
-	return Prepared{
+	return decided(ctx, Prepared{
 		Spec:        spec,
 		SpecDigest:  digest,
 		MemberCount: answer.MemberCount,
 		Candidates:  SnapshotOf(req.Candidates, in.IntentID),
-	}, nil
+	})
+}
+
+// decided is every successful return of PhaseA: a decision reached once the deadline has passed
+// is not one. It is refused DEPENDENCY_UNAVAILABLE with a zero Prepared, the idempotent answer
+// (which asked the seam nothing) included.
+func decided(ctx context.Context, p Prepared) (Prepared, error) {
+	if err := ctx.Err(); err != nil {
+		return Prepared{}, unavailable(ctx, "the publish decision", err)
+	}
+	return p, nil
 }
 
 // judgeIntersect reads one intersection answer: whether the two targets share a device, or the

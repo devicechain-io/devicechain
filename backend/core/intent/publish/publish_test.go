@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"sync/atomic"
 	"testing"
 
 	"github.com/devicechain-io/dc-microservice/intent"
@@ -415,5 +416,76 @@ func TestALateAnswerDecidesNothing(t *testing.T) {
 				t.Fatalf("a late answer produced a decision: %+v", p)
 			}
 		})
+	}
+}
+
+// flipCtx is a context with a deadline whose Err turns to Canceled on a condition the test
+// controls, so a cancellation can land between two checks deterministically.
+type flipCtx struct {
+	context.Context
+	done func() bool
+}
+
+func (c flipCtx) Err() error {
+	if c.done() {
+		return context.Canceled
+	}
+	return nil
+}
+
+// TestCallSeamStartsNoCallPastTheDeadline: a context that is done before an attempt starts no
+// call, the first or a retry. Here it turns done after the first attempt's post-call check (the
+// cancellation lands while the SEAM_BUSY is classified), so the retry must not be made.
+func TestCallSeamStartsNoCallPastTheDeadline(t *testing.T) {
+	base, cancel := deadlineCtx(t)
+	defer cancel()
+	var errs, calls atomic.Int32
+	ctx := flipCtx{base, func() bool { return errs.Add(1) > 2 }} // top, post; done from the next
+	_, err := callSeam(ctx, 5, func() (int, error) {
+		calls.Add(1)
+		return 0, &SeamError{Code: SeamBusy}
+	})
+	if !errors.Is(err, context.Canceled) || calls.Load() != 1 {
+		t.Fatalf("err %v after %d calls; want Canceled after 1", err, calls.Load())
+	}
+	errs.Store(0)
+	calls.Store(0)
+	done := flipCtx{base, func() bool { return true }}
+	if _, err := callSeam(done, 5, func() (int, error) { calls.Add(1); return 1, nil }); !errors.Is(err, context.Canceled) || calls.Load() != 0 {
+		t.Fatalf("a done context: err %v after %d calls; want Canceled after 0", err, calls.Load())
+	}
+}
+
+// TestNoDecisionPastTheDeadline: an idempotent republish asks the seam nothing, and still is not
+// decided once the deadline has passed; and a cancellation that lands after the last seam answer
+// was checked (here: the first context check after the final call's post-call check) turns a
+// would-be publish into DEPENDENCY_UNAVAILABLE.
+func TestNoDecisionPastTheDeadline(t *testing.T) {
+	base, cancel := deadlineCtx(t)
+	defer cancel()
+	req := draftRequest(t, intent.LifecycleShadow)
+	req.Intent.PublishedDigest = req.ExpectedDraftDigest
+	expired := flipCtx{base, func() bool { return true }}
+	p, err := PhaseA(expired, req, nil, DefaultRulings())
+	wantCode(t, err, CodeDependencyUnavailable)
+	if p.Idempotent || p.SpecDigest != "" {
+		t.Fatalf("an expired idempotent republish was decided: %+v", p)
+	}
+
+	f := &fakeSeam{digests: []reply{{digest: accepted(3)}}}
+	var after atomic.Int32
+	ctx := flipCtx{base, func() bool {
+		if len(f.calls) < 2 { // the digest and the one intersection
+			return false
+		}
+		return after.Add(1) > 1 // the final post-call check passes; done from the next check
+	}}
+	p, err = PhaseA(ctx, draftRequest(t, intent.LifecycleDraft, competing(20, "a", intent.LifecycleShadow)), f, DefaultRulings())
+	wantCode(t, err, CodeDependencyUnavailable)
+	if p.SpecDigest != "" || p.Candidates != nil {
+		t.Fatalf("a decision returned past the deadline: %+v", p)
+	}
+	if len(f.calls) != 2 {
+		t.Fatalf("calls %v", f.calls)
 	}
 }

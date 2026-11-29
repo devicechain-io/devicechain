@@ -102,15 +102,18 @@ type Seam interface {
 // waited its own BusyWait for a slot before answering SEAM_BUSY, so that wait is the backoff,
 // and this core reads no clock. SEAM_TIMEOUT and every other error are not retried.
 //
-// An answer, of any kind, that arrives once ctx is done is discarded and ctx's error returned:
-// the deadline bounds the decision, not only the calls, so a late answer can neither publish
-// nor refuse. This is the one place every seam answer passes through, so it is the one check;
-// it also runs before each retry.
+// Every seam call goes through here, so the deadline is checked here, twice per attempt: before
+// the call, so no call (first or retry) starts once ctx is done; and after it, so an answer of
+// any kind that arrives once ctx is done is discarded and ctx's error returned. The deadline
+// bounds the decision, not only the calls: a late answer can neither publish nor refuse.
 func callSeam[T any](ctx context.Context, busyRetries int, call func() (T, error)) (T, error) {
+	var zero T
 	for attempt := 0; ; attempt++ {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return zero, ctxErr
+		}
 		v, err := call()
 		if ctxErr := ctx.Err(); ctxErr != nil {
-			var zero T
 			return zero, ctxErr
 		}
 		if err == nil || seamCode(err) != SeamBusy || attempt >= busyRetries {
