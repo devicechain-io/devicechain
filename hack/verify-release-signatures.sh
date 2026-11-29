@@ -79,7 +79,7 @@ ONLY=()
 # contract test (backend/k8s/functionalarea) fails the build if this array and release.yml
 # disagree. The chart is separate: it is an OCI artifact, not an image.
 RELEASE_IMAGES=(
-  ai-inference command-delivery dashboard-management device-management device-state
+  ai-inference automation command-delivery dashboard-management device-management device-state
   event-management event-processing event-sources lwm2m-ingest mcp
   notification-management outbound-connectors sparkplug-ingest update-management
   user-management

@@ -5,6 +5,8 @@ package bootstrap
 
 import (
 	"fmt"
+	"slices"
+	"sort"
 	"strings"
 
 	"github.com/devicechain-io/dc-k8s/functionalarea"
@@ -27,6 +29,7 @@ var relationalAreas = map[functionalarea.FunctionalArea]bool{
 	functionalarea.OutboundConn:     true,
 	functionalarea.AiInference:      true,
 	functionalarea.UpdateMgmt:       true,
+	functionalarea.Automation:       true,
 }
 
 const (
@@ -84,7 +87,38 @@ type connectionNeed struct {
 	// Areas is each area-bound relational area's login limit, in the order the run lists
 	// its areas.
 	Areas []areaLimit
+	// shares is every relational area's pods at a full pool mid-rollout, whichever login
+	// holds them: what describeConnectionShares itemizes for a refusal.
+	shares []areaLimit
 }
+
+// describeConnectionShares names each relational area the instance runs with the connections it
+// accounts for, largest first, so a refusal says WHERE the need comes from. An upgrade can need more
+// than the release before it only because an area joined the instance or a share grew, and the
+// operator reading the refusal has to be able to see which. An area-bound area's share is held by a
+// login of its own, and says so.
+func describeConnectionShares(st *State) string {
+	need, err := instanceConnectionNeed(st)
+	if err != nil || len(need.shares) == 0 {
+		return ""
+	}
+	shares := slices.Clone(need.shares)
+	sort.SliceStable(shares, func(i, j int) bool {
+		if shares[i].Limit != shares[j].Limit {
+			return shares[i].Limit > shares[j].Limit
+		}
+		return shares[i].Area < shares[j].Area
+	})
+	parts := make([]string, len(shares))
+	for i, s := range shares {
+		parts[i] = fmt.Sprintf("%s %d", s.Area, s.Limit)
+		if isAreaBound(s.Area) {
+			parts[i] += " (its own login)"
+		}
+	}
+	return ". The need is the relational areas this instance runs, each at a full pool mid-rollout: " + strings.Join(parts, ", ")
+}
+
 
 // areaLimit is one area login's CONNECTION LIMIT.
 type areaLimit struct {
@@ -139,6 +173,7 @@ func instanceConnectionNeed(st *State) (connectionNeed, error) {
 			pool = overlayAreaPool(effective, string(a))
 		}
 		n := replicas * pool * rolloutSurge
+		need.shares = append(need.shares, areaLimit{Area: string(a), Limit: n})
 		if !isAreaBound(string(a)) {
 			need.Instance += n
 			continue

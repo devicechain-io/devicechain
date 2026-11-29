@@ -12,6 +12,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/devicechain-io/dc-microservice/auth"
 	"sigs.k8s.io/yaml"
 )
 
@@ -706,6 +707,15 @@ func TestPodObjectReferencesDidNotGainTheNamespacePrefix(t *testing.T) {
 			}
 			add("serviceAccountName", m["serviceAccountName"], "ServiceAccount", "dc-acme")
 			if s, ok := m["secret"].(map[string]interface{}); ok {
+				// An area-bound area's mint credential is a Secret dcctl writes before the release
+				// (ensureAreaMintSecrets), not a chart object; its name is built from the instance id
+				// too, so it is held to that name and to dcctl's, and not looked for in the render.
+				if name, _ := s["secretName"].(string); strings.HasPrefix(name, "dci-acme-mint-") {
+					if area := strings.TrimPrefix(name, "dci-acme-mint-"); name != areaMintSecretName("acme", area) || !auth.IsAreaBoundCaller(area) {
+						t.Errorf("%s %s mounts %q, which is not an area-bound area's mint Secret", doc, path, name)
+					}
+					return
+				}
 				add("secret.secretName", s["secretName"], "Secret", "dci-acme-config")
 			}
 			if c, ok := m["configMap"].(map[string]interface{}); ok {

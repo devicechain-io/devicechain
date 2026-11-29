@@ -56,6 +56,11 @@ backend/
                               use is a (tenant,function)→model assignment falling back to the tenant TIER's default
                               (ADR-065) — server never infers a default, no menu ⇒ no model. Two GraphQL planes:
                               tiny tenant data plane (inferRuleCandidate) + identity-token /admin/graphql
+    automation/               opt-in Preview home of the intent layer: Rdb + GraphQL on core/service, no broker.
+                              Serves automationInfo (core/intent's limits + compiler build, activation not
+                              served) to intent:read behind the STRICT tenant lifecycle gate; mints only
+                              through the area-bound endpoint (subject fixed to the literal "automation",
+                              tenant:read and device:read on separate clients). Shipped by `full`
     mcp/                      opt-in OAuth 2.1 Resource Server exposing read-only tools (devices, state,
                               telemetry, alarms, commands) to AI agents over MCP, fronting per-area GraphQL
                               under the caller's own token — no service token, confused-deputy red line (ADR-047)

@@ -44,6 +44,7 @@ const (
 	SparkplugIngest  FunctionalArea = "sparkplug-ingest"
 	Lwm2mIngest      FunctionalArea = "lwm2m-ingest"
 	UpdateMgmt       FunctionalArea = "update-management"
+	Automation       FunctionalArea = "automation"
 )
 
 // Manifest is a functional area's deployment contract (ADR-022 decision 2): its
@@ -216,6 +217,17 @@ var catalog = map[FunctionalArea]Manifest{
 		HardDeps: []FunctionalArea{DeviceManagement},
 		SoftDeps: []FunctionalArea{UserManagement},
 	},
+	Automation: {
+		// The automation area (Preview): the home of the intent layer. It reads devices and their
+		// configuration from device-management (Hard: an intent targets devices, and an intent area
+		// without the device registry has nothing to observe) and a tenant's standing from
+		// user-management (Soft: without it every read is refused, fail-closed). It opens no
+		// broker connection. It is held back from ProfileDefault while it is a Preview, so a
+		// deployment opts in via ProfileFull or by naming it in enabledFunctionalAreas.
+		Area:     Automation,
+		HardDeps: []FunctionalArea{DeviceManagement},
+		SoftDeps: []FunctionalArea{UserManagement},
+	},
 }
 
 // Profile names a curated, valid enabled set (ADR-022 decision 2). Every profile
@@ -254,7 +266,7 @@ var standardAreas = []FunctionalArea{
 
 var profiles = map[Profile][]FunctionalArea{
 	ProfileDefault: standardAreas,
-	ProfileFull:    append(append([]FunctionalArea{}, standardAreas...), AiInference, OutboundConn, Mcp, SparkplugIngest, Lwm2mIngest),
+	ProfileFull:    append(append([]FunctionalArea{}, standardAreas...), AiInference, OutboundConn, Mcp, SparkplugIngest, Lwm2mIngest, Automation),
 	ProfileTelemetry: {
 		UserManagement, DeviceManagement, EventSources, EventManagement, DeviceState, DashboardMgmt,
 	},

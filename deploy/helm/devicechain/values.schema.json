@@ -35,7 +35,8 @@
           "ai-inference",
           "sparkplug-ingest",
           "lwm2m-ingest",
-          "update-management"
+          "update-management",
+          "automation"
         ]
       },
       "uniqueItems": true,

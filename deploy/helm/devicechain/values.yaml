@@ -8,12 +8,12 @@
 # A named profile: one of "default", "full", "telemetry", "ingest-only".
 #
 #   default  the standard system: the whole device/telemetry/automation platform.
-#   full     everything this build ships — `default` PLUS the five areas held back
-#            from it: ai-inference, outbound-connectors, mcp, sparkplug-ingest and
-#            lwm2m-ingest. Each carries a decision to make deliberately (a paid
-#            provider key, an egress surface, an agent-facing API, or a device
-#            transport that binds its own inbound port), which is why they are not
-#            in `default`. Of these, outbound-connectors and ai-inference own a secret
+#   full     everything this build ships — `default` PLUS the six areas held back
+#            from it: ai-inference, outbound-connectors, mcp, sparkplug-ingest,
+#            lwm2m-ingest and automation. Each carries a decision to make deliberately (a
+#            paid provider key, an egress surface, an agent-facing API, a device
+#            transport that binds its own inbound port, or a Preview), which is why they
+#            are not in `default`. Of these, outbound-connectors and ai-inference own a secret
 #            store and so need infrastructure.secrets.rootKey below — but so does
 #            notification-management, which is in `default`, so every install owes one.
 #
@@ -115,8 +115,8 @@ instance:
   identitySecret: ""
   # Per-area broker logins: a map of area name to the name of the Secret holding THAT area's login
   # (keys `user` and `password`), mounted into that area ALONE as DC_NATS_USER / DC_NATS_PASSWORD.
-  # An area not listed uses `dci-<id>-nats-<area>`, the Secret `dcctl` writes. mcp and ai-inference
-  # never open a broker connection and mount none. Optional at the pod: an instance whose broker has
+  # An area not listed uses `dci-<id>-nats-<area>`, the Secret `dcctl` writes. mcp, ai-inference and
+  # automation never open a broker connection and mount none. Optional at the pod: an instance whose broker has
   # no per-area logins has none, and when the instance configuration says they exist an area
   # refuses to start without its own rather than connect as the shared login.
   natsLoginSecrets: {}
@@ -2528,6 +2528,20 @@ functionalAreas:
     # instance), so every profile but telemetry and ingest-only runs it. It hard-depends on
     # device-management (an update targets devices). It opens a pool on the shared relational
     # store, so it counts toward an instance's connection budget.
+    config: {}
+  automation:
+    # The automation area (Preview): the home of the intent layer. In this release it serves
+    # automationInfo (its limits, its compiler build, and that intents may not act) to a holder of
+    # intent:read, which no role grants by default. OPT-IN: held back from `default` while it is a
+    # Preview, shipped by `full`, or named explicitly (enabledFunctionalAreas: [..., automation]).
+    # It hard-depends on device-management (an intent targets devices) and reads a tenant's
+    # standing from user-management, refusing every request while it cannot confirm it.
+    #
+    # It opens no broker connection. It mints its service tokens with a credential of its own,
+    # in the Secret `dci-<id>-mint-automation` (key `credential`, at least 32 characters), which
+    # dcctl writes; an install that manages its own Secrets must create it (see
+    # instance.areaMintSecrets), or the pod does not start. It opens a pool on the shared
+    # relational store, so it counts toward an instance's connection budget.
     config: {}
   sparkplug-ingest:
     # The Sparkplug ingest service (ADR-069): a stateful Sparkplug B Host Application
