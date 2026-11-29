@@ -845,6 +845,15 @@ func (ms *Microservice) LoadInstanceConfiguration() error {
 // LoadConfiguration itself would pass just as happily with the plain json.Unmarshal this
 // replaced still sitting in the line below.
 func (ms *Microservice) LoadInstanceConfigurationFrom(path string) error {
+	return ms.loadInstanceConfiguration(path, config.PurposeRuntime)
+}
+
+// loadInstanceConfiguration is the one instance-document load, for a serving pod
+// (config.PurposeRuntime) or for an area's migration Job (config.PurposeMigrate). The two differ
+// in ONE step, the area's own database login, and everything else — the strict decode, the log
+// level, the event wire format, the broker login, the audience policy — runs for both, so no
+// purpose may return early on success.
+func (ms *Microservice) loadInstanceConfiguration(path string, purpose config.Purpose) error {
 	raw, err := os.ReadFile(path)
 	if err != nil {
 		return err
@@ -887,6 +896,16 @@ func (ms *Microservice) LoadInstanceConfigurationFrom(path string) error {
 	// is here, with the document, so no connection site has to know the logins were split.
 	if err := cfg.Infrastructure.Nats.Auth.ApplyAreaLogin(os.Getenv(ENV_MS_FUNCTIONAL_AREA), os.Getenv); err != nil {
 		return fmt.Errorf("instance configuration invalid: %w", err)
+	}
+	// A serving pod of an area that holds a database login of its own signs in as that login and
+	// never as the instance's (config.ApplyAreaDatabaseLogin refuses rather than falls back). The
+	// migration Job is the one process that keeps the instance's login, because it owns the schema;
+	// it is never handed the area's login (PrepareMigrate refuses one in its environment), so the
+	// override is not something it could pass through.
+	if purpose == config.PurposeRuntime {
+		if err := ms.applyAreaDatabaseLogin(cfg, os.Getenv); err != nil {
+			return fmt.Errorf("instance configuration invalid: %w", err)
+		}
 	}
 	ms.InstanceConfiguration = *cfg
 	if err := ms.installAudiencePolicy(cfg.Infrastructure.TokenAudience); err != nil {

@@ -10,6 +10,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
+	"os/signal"
+	"syscall"
 	"time"
 
 	"github.com/devicechain-io/dc-automation/config"
@@ -20,6 +23,7 @@ import (
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/governance"
 	gqlcore "github.com/devicechain-io/dc-microservice/graphql"
+	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/devicechain-io/dc-microservice/service"
 	"github.com/devicechain-io/dc-microservice/svcclient"
 	"github.com/rs/zerolog/log"
@@ -48,6 +52,11 @@ var (
 )
 
 func main() {
+	// `automation migrate` is the body of the area's migration Job. It is decided BEFORE the
+	// microservice is built and run, so the Job starts no server, no peer and no listener.
+	if handled, code := runSubcommand(os.Args, runMigrateJob); handled {
+		os.Exit(code)
+	}
 	callbacks := core.LifecycleCallbacks{
 		Initializer: core.LifecycleCallback{
 			Preprocess:  func(context.Context) error { return nil },
@@ -72,12 +81,93 @@ func main() {
 
 // parseConfiguration parses the typed configuration from raw bytes (unknown keys rejected).
 func parseConfiguration() error {
-	cfg := &config.AutomationConfiguration{}
-	if err := core.LoadConfiguration(Microservice.MicroserviceConfigurationRaw, cfg); err != nil {
+	cfg, err := loadConfiguration(Microservice.MicroserviceConfigurationRaw)
+	if err != nil {
 		return err
 	}
 	Configuration = cfg
 	return nil
+}
+
+func loadConfiguration(raw []byte) (*config.AutomationConfiguration, error) {
+	cfg := &config.AutomationConfiguration{}
+	if err := core.LoadConfiguration(raw, cfg); err != nil {
+		return nil, err
+	}
+	return cfg, nil
+}
+
+// rdbSpec is the area's relational store, ONE value for the serving pods and the migration Job, so
+// the Job migrates exactly the chain and applies exactly the manifest the pods verify.
+//
+// 🔴 THE SERVING PODS ARE VERIFY-ONLY, AND THAT IS SAID HERE, IN THE BUILD. They sign in as the
+// area's own login (config.ApplyAreaDatabaseLogin, applied as the document loads), which owns
+// nothing and may only read and write the rows schema.RuntimeGrants names; they issue no DDL and
+// wait, bounded, for the migration Job to have applied this build's chain and grants. No
+// configuration can switch an area back to migrating itself.
+func rdbSpec(ms *core.Microservice, cfg *config.AutomationConfiguration) *service.RdbSpec {
+	return &service.RdbSpec{
+		Migrations:    schema.Migrations,
+		Instance:      ms.InstanceConfiguration.Persistence.Rdb,
+		Config:        cfg.RdbConfiguration,
+		Mode:          rdb.ModeVerifyOnly,
+		RuntimeGrants: schema.RuntimeGrants,
+	}
+}
+
+// migrateSubcommand is the one argument the binary accepts.
+const migrateSubcommand = "migrate"
+
+// runSubcommand runs the subcommand named by args (the process arguments, program name first), if
+// there is one. handled is false for a plain start, which is every serving pod. Any other argument
+// is refused: the chart passes none to a serving pod, so one that arrives is a mis-rendered pod,
+// and starting it as a server would hide that.
+func runSubcommand(args []string, migrate func(context.Context) error) (handled bool, code int) {
+	if len(args) < 2 {
+		return false, 0
+	}
+	if len(args) != 2 || args[1] != migrateSubcommand {
+		fmt.Fprintf(os.Stderr, "automation: unexpected arguments %q; the only subcommand is %q\n",
+			args[1:], migrateSubcommand)
+		return true, 2
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+	if err := migrate(ctx); err != nil {
+		log.Error().Err(err).Msg("The automation migration Job failed; nothing was rolled. It re-applies only what is not applied yet, so run the install or upgrade again once the cause is fixed.")
+		return true, 1
+	}
+	log.Info().Msg("The automation migration Job applied the chain and the runtime grants.")
+	return true, 0
+}
+
+// runMigrateJob is the migration Job in production: the mounted documents, at the chart's paths.
+func runMigrateJob(ctx context.Context) error {
+	ms := core.NewMicroservice(core.NewNoOpLifecycleCallbacks())
+	// NewMicroservice installs the serving shutdown on SIGINT/SIGTERM, which drains a readiness
+	// gate and tears down a lifecycle the Job never started. The Job's own answer to a signal is to
+	// cancel the migration (runSubcommand's context), so the serving handler is withdrawn first.
+	signal.Reset(syscall.SIGINT, syscall.SIGTERM)
+	return migrate(ctx, ms, core.InstanceConfigPath, core.MicroserviceConfigDir)
+}
+
+// migrate is the migration Job's whole body: it refuses to run as any other area, loads the
+// instance document for the migrate purpose (the instance's own login, which owns the schema) and
+// the area's configuration, then migrates the chain and applies RuntimeGrants (service.RunMigrate).
+// Nothing in it builds a peer, a broker connection or a listener.
+func migrate(ctx context.Context, ms *core.Microservice, instancePath, microserviceDir string) error {
+	if ms.FunctionalArea != area {
+		return fmt.Errorf("automation migrate: deployed as functional area %q; this binary migrates only %q",
+			ms.FunctionalArea, area)
+	}
+	if err := ms.PrepareMigrateFrom(instancePath, microserviceDir); err != nil {
+		return fmt.Errorf("automation migrate: %w", err)
+	}
+	cfg, err := loadConfiguration(ms.MicroserviceConfigurationRaw)
+	if err != nil {
+		return fmt.Errorf("automation migrate: %w", err)
+	}
+	return service.RunMigrate(ctx, ms, rdbSpec(ms, cfg))
 }
 
 // buildPeers is the one place this area names itself to svcclient. It refuses, before any client
@@ -173,11 +263,7 @@ func afterMicroserviceInitialized(ctx context.Context) error {
 	var resolver *graphql.SchemaResolver
 	Svc = service.New(Microservice, service.Spec{
 		GovernanceRefreshes: true,
-		Rdb: &service.RdbSpec{
-			Migrations: schema.Migrations,
-			Instance:   Microservice.InstanceConfiguration.Persistence.Rdb,
-			Config:     Configuration.RdbConfiguration,
-		},
+		Rdb:                 rdbSpec(Microservice, Configuration),
 		AfterRdb: func(ctx context.Context, m *service.Managers) error {
 			w := wirePeers(Microservice, peers, infra.DeviceManagement.Endpoint(), Svc.SafetyGates(), nil)
 			DeviceManagement = w.device

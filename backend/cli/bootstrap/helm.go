@@ -285,6 +285,13 @@ func helmInstall(ctx context.Context, st *State) error {
 	if err := ensureAreaMintSecrets(ctx, typed, st); err != nil {
 		return err
 	}
+	// ...and the generation of every area's own database login, minted by provisioning before this:
+	// only the non-secret stamp is a value, and it rolls the area's pods when the password changed.
+	gens, err := areaDatabaseLoginGenerations(ctx, typed, st)
+	if err != nil {
+		return err
+	}
+	withAreaDatabaseLoginGenerations(vals, gens)
 	if err := writeOwnedSecret(ctx, typed, instanceOwner(st.Instance, st.InstanceUID),
 		instanceConfigSecret(st.Instance, doc), time.Now); err != nil {
 		return err

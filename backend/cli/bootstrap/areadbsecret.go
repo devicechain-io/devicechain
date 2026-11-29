@@ -132,3 +132,57 @@ var areaDatabaseLogins = func(ctx context.Context, st *State, want []areaLimit) 
 	}
 	return ensureAreaDatabaseSecrets(ctx, typed, st, want)
 }
+
+// areaDatabaseLoginGenerations reads, from each area login's Secret, the generation its last mint
+// stamped, for the release: the chart writes it onto that area's pod template
+// (instance.areaDatabaseLoginGenerations), so a re-minted password rolls the pods holding the old
+// one. It runs after provisioning has made sure every Secret exists, so a Secret missing here, or
+// one that is not this instance's, or one with no stamp, is refused rather than released without
+// the stamp: the pods would then keep a password the login no longer takes, with nothing to roll
+// them. An instance that runs no area-bound relational area reads nothing.
+func areaDatabaseLoginGenerations(ctx context.Context, typed kubernetes.Interface, st *State) (map[string]string, error) {
+	need, err := instanceConnectionNeed(st)
+	if err != nil {
+		return nil, err
+	}
+	if len(need.Areas) == 0 {
+		return nil, nil
+	}
+	ns := InstanceNamespace(st.Instance)
+	out := make(map[string]string, len(need.Areas))
+	for _, a := range need.Areas {
+		name := areaDatabaseSecretName(st.Instance, a.Area)
+		s, err := typed.CoreV1().Secrets(ns).Get(ctx, name, metav1.GetOptions{})
+		if err != nil {
+			return nil, fmt.Errorf("reading the database login of %s from Secret %s/%s, which provisioning "+
+				"writes before the release: %w", a.Area, ns, name, err)
+		}
+		if reason := foreignReason(readOwnership(s), instanceOwner(st.Instance, st.InstanceUID)); reason != "" {
+			return nil, &ErrForeignSecret{ns, name, reason}
+		}
+		gen := s.Annotations[areaDatabaseGenerationAnnotation]
+		if gen == "" {
+			return nil, fmt.Errorf("Secret %s/%s carries no %s stamp, so a new password could not roll the %s "+
+				"pods. Delete the Secret to have dcctl mint the login again", ns, name, areaDatabaseGenerationAnnotation, a.Area)
+		}
+		out[a.Area] = gen
+	}
+	return out, nil
+}
+
+// withAreaDatabaseLoginGenerations puts the generations into the release values.
+func withAreaDatabaseLoginGenerations(vals map[string]interface{}, gens map[string]string) {
+	if len(gens) == 0 {
+		return
+	}
+	inst, _ := vals["instance"].(map[string]interface{})
+	if inst == nil {
+		inst = map[string]interface{}{}
+		vals["instance"] = inst
+	}
+	m := make(map[string]interface{}, len(gens))
+	for k, v := range gens {
+		m[k] = v
+	}
+	inst["areaDatabaseLoginGenerations"] = m
+}

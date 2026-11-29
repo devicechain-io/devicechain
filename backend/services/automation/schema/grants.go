@@ -1,0 +1,66 @@
+// Copyright The DeviceChain Authors
+// SPDX-License-Identifier: Apache-2.0
+
+package schema
+
+import (
+	"github.com/devicechain-io/dc-microservice/rdb"
+)
+
+// Area is the functional area this chain belongs to; its schema and migration table are named
+// after it.
+const Area = "automation"
+
+// RuntimeGrants is the manifest of what the automation area's serving role may do, table by table
+// (ADR-086 §5). The serving pods sign in as that role and start verify-only: they check the catalog
+// against this manifest and refuse to serve on anything more. The migration Job (`automation
+// migrate`, as the instance's own login) applies it after the chain.
+//
+// The baseline creates none of the area's own tables, so the manifest is what every verify-only
+// area needs and nothing else:
+//   - automation_migrations: SELECT, to see the chain is applied;
+//   - audit_events: INSERT and SELECT with its sequence, for the audit journal (the INSERT returns
+//     its key, which reads the row);
+//   - purged_tenants: SELECT, for the erasure fence every tenant-scoped write reads.
+//
+// 🔴 IT GRANTS NO ROUTINE. A verify-only start refuses an executable SECURITY DEFINER routine and the
+// migration Job withdraws PUBLIC EXECUTE in the schema, so a call from a serving pod into a
+// function of the area's schema fails loudly, by design. The chain creates none today
+// (TestTheMigrationJobGrantsExactlyTheManifest proves it against a real server); one that is ever
+// needed is a design of its own, not an entry here.
+//
+// A table with no entry gets no grant, so the area fails loudly on first use rather than running
+// over-privileged; every migration that adds a table extends this in the same change.
+//
+// 🔴 CHANGING AN EXISTING TABLE'S GRANTS TAKES TWO RELEASES. The migration job of a newer release
+// re-grants while older pods are still running against the same tables, so a release may add a
+// table with its grants, never narrow or widen the grants of one an older pod already uses.
+var RuntimeGrants = []rdb.Grant{
+	{Table: rdb.MigrationTableName(Area), Privs: []rdb.Priv{rdb.PrivSelect}},
+	{Table: "audit_events", Privs: []rdb.Priv{rdb.PrivInsert, rdb.PrivSelect}, Sequences: true},
+	{Table: rdb.FenceTable, Privs: []rdb.Priv{rdb.PrivSelect}},
+}
+
+// ManifestCoverage compares the area schema's tables with the manifest in both directions: the
+// tables no grant names, and the grants that name no table. rdb's own startup check refuses only
+// the second, so a table the chain adds and the manifest forgets would otherwise pass every check
+// and fail at its first use.
+func ManifestCoverage(tables []string, manifest []rdb.Grant) (ungranted, unknown []string) {
+	inCatalog := map[string]bool{}
+	for _, t := range tables {
+		inCatalog[t] = true
+	}
+	granted := map[string]bool{}
+	for _, g := range manifest {
+		granted[g.Table] = true
+		if !inCatalog[g.Table] {
+			unknown = append(unknown, g.Table)
+		}
+	}
+	for _, t := range tables {
+		if !granted[t] {
+			ungranted = append(ungranted, t)
+		}
+	}
+	return ungranted, unknown
+}
