@@ -257,6 +257,51 @@ func TestARefusalCannotLandAfterAPause(t *testing.T) {
 	require.Equal(t, FleetPostingPlanned, e.reload(t).Posting)
 }
 
+func TestARefusalCannotLandAfterAResumeOrHandover(t *testing.T) {
+	for _, handover := range []bool{false, true} {
+		name := "resume with the same grantee"
+		if handover {
+			name = "handover with the current epoch"
+		}
+		t.Run(name, func(t *testing.T) {
+			e := postFixture(t, "v1", false)
+			require.NoError(t, e.api.RDB.DB(e.ctx).Model(&FleetOperation{ID: e.op.ID}).Update("intent", `{"key":"other","valueType":"STRING","value":"x","unset":false}`).Error)
+			_, err := e.api.PauseFleetOperation(e.ctx, e.op.Token, alice.Name)
+			require.NoError(t, err)
+			approver := alice
+			if handover {
+				approver.Name = "bob@example.com"
+			}
+			current, err := e.api.ResumeFleetOperation(e.ctx, e.op.Token, e.op.ContractDigest, nil, approver)
+			require.NoError(t, err)
+			require.Equal(t, FleetDispatchRunning, current.Dispatch)
+			require.Equal(t, e.op.ExecutionEpoch+2, current.ExecutionEpoch)
+			require.Equal(t, approver.Name, current.Grantee)
+			stale := e.lease
+			if handover {
+				// Isolate grantee fencing: the epoch is current, but alice no longer holds the grant.
+				stale.Epoch = current.ExecutionEpoch
+			}
+			decision := fleetDecision{FleetPostingRefused, FleetLineKeyUndeclared, "the key is undeclared"}
+			r, err := e.api.recordFleetRefusal(e.ctx, "acme", e.op.ID, e.line.ID, stale, decision)
+			require.NoError(t, err)
+			require.Equal(t, FleetPostFenceRefused, r.Outcome)
+			require.Equal(t, FleetPostingPlanned, e.reload(t).Posting)
+
+			// A decision under the current epoch and grantee still lands.
+			fresh := e.lease
+			fresh.Epoch, fresh.Grantee = current.ExecutionEpoch, current.Grantee
+			r, err = e.api.recordFleetRefusal(e.ctx, "acme", e.op.ID, e.line.ID, fresh, decision)
+			require.NoError(t, err)
+			require.Equal(t, FleetPostRefused, r.Outcome)
+			line := e.reload(t)
+			require.Equal(t, FleetPostingRefused, line.Posting)
+			require.Equal(t, FleetLineKeyUndeclared, line.Code)
+			require.False(t, line.PostedAt.Valid)
+		})
+	}
+}
+
 func TestADisabledDeviceIsStillWritten(t *testing.T) {
 	e := postFixture(t, "v1", false)
 	require.NoError(t, e.api.RDB.DB(e.ctx).Model(&Device{}).Where("id = ?", e.dev.ID).Update("disabled_at", time.Now()).Error)
