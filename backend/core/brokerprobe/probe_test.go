@@ -62,15 +62,28 @@ type fakeBroker struct {
 	done  chan struct{}
 	// accepted is closed once the client's TCP connection is up.
 	accepted chan struct{}
+	// gotConnect is closed once a CONNECT line has ARRIVED, which is later than accepted: the
+	// client is then waiting on the broker's answer to its handshake.
+	gotConnect  chan struct{}
+	connectOnce sync.Once
+	// infoDelay holds INFO back after the TCP connection is up, and pongDelay holds PONG
+	// back after PING, so a test can spread a probe's phases across its budget.
+	infoDelay, pongDelay time.Duration
 }
 
 func startFakeBroker(t *testing.T, mode fakeMode) *fakeBroker {
+	t.Helper()
+	return startStagedFakeBroker(t, mode, 0, 0)
+}
+
+func startStagedFakeBroker(t *testing.T, mode fakeMode, infoDelay, pongDelay time.Duration) *fakeBroker {
 	t.Helper()
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
-	fb := &fakeBroker{ln: ln, mode: mode, done: make(chan struct{}), accepted: make(chan struct{})}
+	fb := &fakeBroker{ln: ln, mode: mode, done: make(chan struct{}), accepted: make(chan struct{}),
+		gotConnect: make(chan struct{}), infoDelay: infoDelay, pongDelay: pongDelay}
 	if mode == fakeTLS {
 		fb.cert, _ = selfSignedCert(t, "fake-broker")
 	}
@@ -93,6 +106,7 @@ func (fb *fakeBroker) serve() {
 		_, _ = conn.Read(make([]byte, 1))
 		return
 	}
+	time.Sleep(fb.infoDelay)
 	info := map[string]any{
 		"server_id": "fake", "version": "2.10.0", "proto": 1, "max_payload": 1048576,
 		"auth_required": true, "headers": true,
@@ -122,11 +136,15 @@ func (fb *fakeBroker) serve() {
 		fb.mu.Lock()
 		fb.lines = append(fb.lines, line)
 		fb.mu.Unlock()
+		if strings.HasPrefix(line, "CONNECT ") {
+			fb.connectOnce.Do(func() { close(fb.gotConnect) })
+		}
 		if !strings.HasPrefix(line, "PING") {
 			continue
 		}
 		switch fb.mode {
 		case fakeAccept:
+			time.Sleep(fb.pongDelay)
 			_, _ = rw.Write([]byte("PONG\r\n"))
 		case fakeAuthError:
 			_, _ = rw.Write([]byte("-ERR 'Authorization Violation'\r\n"))
@@ -378,16 +396,70 @@ func TestCancellingTheContextEndsAProbeInFlight(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan Result, 1)
 	go func() { done <- p.Classify(ctx) }()
+	// Cancel only once CONNECT has ARRIVED at the broker: the probe is then inside the
+	// handshake wait this test is about, not still dialling or waiting for INFO.
 	select {
-	case <-fb.accepted:
+	case <-fb.gotConnect:
 	case <-time.After(5 * time.Second):
-		t.Fatal("the probe never connected")
+		t.Fatal("the probe never sent CONNECT")
 	}
+	start := time.Now()
 	cancel()
 	select {
-	case <-done:
+	case got := <-done:
+		if got != Inconclusive {
+			t.Errorf("a cancelled probe = %q, want %q", got, Inconclusive)
+		}
+		if took := time.Since(start); took > 2*time.Second {
+			t.Errorf("a cancelled probe took %s to return", took)
+		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("a cancelled probe kept waiting on the broker")
+	}
+}
+
+// One configured timeout bounds the WHOLE probe. The fake would hold a silent connection for
+// ten seconds, so an elapsed-time bound is the only thing that notices a timeout that grew.
+func TestASilentBrokerIsGivenUpOnWithinTheOneTimeout(t *testing.T) {
+	for name, mode := range map[string]fakeMode{"before INFO": fakeSilent, "after CONNECT": fakeSilentAfterConnect} {
+		t.Run(name, func(t *testing.T) {
+			fb := startFakeBroker(t, mode)
+			p := probeFor(t, fb.natsConfig()) // one second
+			start := time.Now()
+			got := p.Classify(context.Background())
+			took := time.Since(start)
+			if got != Inconclusive {
+				t.Errorf("Classify = %q, want %q", got, Inconclusive)
+			}
+			if took < 900*time.Millisecond || took > 1800*time.Millisecond {
+				t.Errorf("a silent broker was given up on after %s, want about the 1s timeout", took)
+			}
+		})
+	}
+}
+
+// The phases share ONE deadline. Here the broker answers every phase, but slowly: INFO after
+// 500ms and PONG 800ms after PING, 1.3s in all against a 1s timeout. nats.go gives each step a
+// fresh timeout of its own, so a probe that leaned on those would wait the 1.4s and read Open;
+// the shared deadline gives up at 1s and reads Inconclusive. Both the answer and the clock
+// are asserted.
+func TestTheProbesPhasesShareOneDeadline(t *testing.T) {
+	fb := startStagedFakeBroker(t, fakeAccept, 700*time.Millisecond, 700*time.Millisecond)
+	p := probeFor(t, fb.natsConfig()) // one second
+	start := time.Now()
+	got := p.Classify(context.Background())
+	took := time.Since(start)
+	if got != Inconclusive {
+		t.Errorf("Classify = %q, want %q: a broker that answered after the whole budget was admitted", got, Inconclusive)
+	}
+	if took > 1300*time.Millisecond {
+		t.Errorf("the probe took %s, more than the 1s budget its phases share", took)
+	}
+	// Control: the same broker inside the budget (200ms + 300ms) is admitted, so the answer above is
+	// the deadline and not a broker the probe cannot read.
+	fast := startStagedFakeBroker(t, fakeAccept, 200*time.Millisecond, 300*time.Millisecond)
+	if got := probeFor(t, fast.natsConfig()).Classify(context.Background()); got != Open {
+		t.Errorf("a staged broker inside the budget = %q, want %q", got, Open)
 	}
 }
 
@@ -526,5 +598,36 @@ func TestNewAcceptsDNSNamesAndIPLiterals(t *testing.T) {
 		if _, err := New(config.NatsConfiguration{Hostname: h, Port: 4222}); err != nil {
 			t.Errorf("New(%q) = %v, want accepted", h, err)
 		}
+	}
+}
+
+// The dialer is the probe's other half of the shared deadline: it dials inside the probe's
+// context, and the context's end closes a connection already made. A loopback dial cannot be
+// slowed from outside, so this drives the dialer directly.
+func TestTheDialerSharesTheProbesContext(t *testing.T) {
+	fb := startFakeBroker(t, fakeSilent)
+	addr := fb.ln.Addr().String()
+
+	// A context that is already over refuses the dial: no fresh budget for the dial phase.
+	expired, cancelExpired := context.WithCancel(context.Background())
+	cancelExpired()
+	if conn, err := (&boundedDialer{ctx: expired}).Dial("tcp", addr); err == nil {
+		_ = conn.Close()
+		t.Fatal("a dial under an expired context succeeded")
+	}
+
+	// A connection made is closed when the context ends, so a later phase cannot outlive it.
+	ctx, cancel := context.WithCancel(context.Background())
+	d := &boundedDialer{ctx: ctx}
+	conn, err := d.Dial("tcp", addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	cancel()
+	_ = conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+	start := time.Now()
+	if _, err := conn.Read(make([]byte, 1)); err == nil || time.Since(start) > 2*time.Second {
+		t.Errorf("the connection outlived its context: read err = %v after %s", err, time.Since(start))
 	}
 }
