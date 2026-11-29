@@ -94,6 +94,10 @@ func TestTheSeamAnswersOnlyTheAutomationService(t *testing.T) {
 				_, err := r.BulkChangeGranteeStanding(ctx, struct{ Principal string }{"alice@example.com"})
 				return err
 			},
+			"intentBulkChangeReadiness": func() error {
+				_, err := r.IntentBulkChangeReadiness(ctx)
+				return err
+			},
 		}
 		for op, call := range calls {
 			if err := call(); err == nil {

@@ -13,7 +13,7 @@ import (
 	gqlerrors "github.com/graph-gophers/graphql-go/errors"
 )
 
-// intentSeamDocuments are the five observation-seam queries as the automation service will send
+// intentSeamDocuments are the six observation-seam queries as the automation service will send
 // them: every field selected, and the variables each takes at the largest value the seam accepts.
 // The client lives in the automation service, which this repository does not build yet, so the
 // repository-wide client-document cost sweep in core/graphql cannot find them; this is that check
@@ -60,6 +60,10 @@ var intentSeamDocuments = map[string]struct {
 		doc:  `query SeamStanding($principal: String!) { bulkChangeGranteeStanding(principal: $principal) { qualifies } }`,
 		vars: map[string]any{"principal": "alice@example.com"},
 	},
+	"intentBulkChangeReadiness": {
+		doc:  `query SeamReadiness { intentBulkChangeReadiness { ready } }`,
+		vars: map[string]any{},
+	},
 }
 
 func seamTokens(n int) []any {
@@ -83,11 +87,11 @@ func refusalCode(err error) string {
 // served schema and within its cost and alias ceilings, judged by the serving path's own check.
 func TestSeamDocumentsAreWithinTheWorkCeilings(t *testing.T) {
 	schema := gqlcore.MustParseSchema(SchemaContent, &SchemaResolver{})
-	if len(intentSeamDocuments) != 5 {
-		t.Fatalf("%d seam documents; the seam serves five queries", len(intentSeamDocuments))
+	if len(intentSeamDocuments) != 6 {
+		t.Fatalf("%d seam documents; the seam serves six queries", len(intentSeamDocuments))
 	}
 	for field, d := range intentSeamDocuments {
-		if !strings.Contains(d.doc, field+"(") {
+		if !strings.Contains(d.doc, field+"(") && !strings.Contains(d.doc, field+" {") {
 			t.Fatalf("%s: the document does not select it", field)
 		}
 		if errs := schema.ValidateWithVariables(d.doc, d.vars); len(errs) > 0 {
