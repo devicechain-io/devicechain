@@ -123,18 +123,53 @@ gated_files() {
 # names_in prints the top-level Test functions declared in the files given as arguments.
 names_in() { [ $# -eq 0 ] || sed -n 's/^func \(Test[A-Za-z0-9_]*\)(.*\*testing\.T).*/\1/p' "$@" | sort -u; }
 
-# never_started reads a `go test -v` transcript on stdin and the expected test names as arguments,
-# and prints each name that has no `=== RUN` line (never started) or that started and was SKIPPED.
-# A tagged test that skips itself is as unexecuted as one that never started: every integration
-# test here fails, rather than skips, when its server is missing.
+# pairs_in prints `package TestName` for every top-level Test function declared in the files given
+# as arguments (./-relative, run from a module root): a file's package is the module path joined
+# with the file's directory.
+pairs_in() {
+  local module f dir pkg n
+  module=$(sed -n 's/^module[[:space:]]\{1,\}\([^[:space:]]*\).*/\1/p' go.mod | tr -d '\r')
+  [ -n "$module" ] || return 1
+  for f in "$@"; do
+    dir=$(dirname "${f#./}")
+    pkg=$module
+    [ "$dir" = "." ] || pkg="$module/$dir"
+    for n in $(names_in "$f"); do echo "$pkg $n"; done
+  done | sort -u
+}
+
+# by_package reads a `go test -v` transcript on stdin and prefixes every line with the package it
+# belongs to and a tab. go test never interleaves packages: each one's output is printed whole and
+# closed by its summary line (`ok`, `FAIL` or `?`, then the import path). Lines with no summary
+# after them (a truncated transcript) belong to "?", which no expected package matches.
+by_package() {
+  awk '{ buf[n++] = $0 }
+    /^(ok|FAIL|\?)[ \t]+[^ \t]/ { for (i = 0; i < n; i++) print $2 "\t" buf[i]; n = 0 }
+    END { for (i = 0; i < n; i++) print "?\t" buf[i] }'
+}
+
+# never_started reads a `go test -v` transcript on stdin and the expected tests as arguments, each
+# `package TestName`, and prints each one that has no `=== RUN` line IN ITS OWN PACKAGE (never
+# started) or that started there and was SKIPPED. A tagged test that skips itself is as unexecuted
+# as one that never started: every integration test here fails, rather than skips, when its server
+# is missing. Matching by package as well as name keeps a same-named test in another package from
+# standing in for this one.
+#
+# The one exception is a skip REVIEWED in hack/silent-skip-allowlist.txt (the list the go job's
+# silent-skip gate reads, `package TestName # reason`): an opt-in measurement that cannot run on a
+# CI runner skips with its reason rather than passing without measuring anything. SKIP_OK holds
+# the `package TestName` pairs, one per line, that allowed_skips_here resolved for the module
+# being checked; a skipped pair listed there is not reported. It never excuses a test that did not
+# start.
 never_started() {
-  local transcript n
-  transcript=$(cat)
-  for n in "$@"; do
-    if ! grep -qE "^=== RUN +$n\$" <<<"$transcript"; then
-      echo "$n (never started)"
-    elif grep -qE "^--- SKIP: $n " <<<"$transcript"; then
-      echo "$n (skipped)"
+  local transcript e pkg n
+  transcript=$(by_package)
+  for e in "$@"; do
+    pkg=${e%% *} n=${e#* }
+    if ! awk -F'\t' -v p="$pkg" -v n="$n" '$1 == p && $2 ~ ("^=== RUN +" n "$") { found = 1 } END { exit !found }' <<<"$transcript"; then
+      echo "$e (never started)"
+    elif awk -F'\t' -v p="$pkg" -v n="$n" '$1 == p && index($2, "--- SKIP: " n " ") == 1 { found = 1 } END { exit !found }' <<<"$transcript"; then
+      grep -qxF "$e" <<<"${SKIP_OK:-}" || echo "$e (skipped)"
     fi
   done
 }
@@ -153,10 +188,14 @@ never_started() {
 recovered_stacks() {
   awk -v mode="$1" -v names="$2" '
     BEGIN { n = split(names, a, " "); for (i = 1; i <= n; i++) failing[a[i]] = 1 }
+    # The test that is running once test n has finished: its parent, or none. A sequential
+    # subtest completing hands the transcript back to its parent, whose later output (and the
+    # logger lines it causes, which do not repeat a `=== NAME` header) still belongs to the parent.
+    function parentof(n,   i) { i = match(n, /\/[^\/]*$/); return i ? substr(n, 1, i - 1) : "" }
     function emit(line) { if (mode == "strip") print line }
     function emit_stack(line) { if (mode == "keep" && (cur in failing)) print line }
     /^=== (RUN|CONT|NAME) / { cur = $3 }
-    /^[[:space:]]*--- (FAIL|PASS|SKIP): / { cur = "" }
+    /^[[:space:]]*--- (FAIL|PASS|SKIP): / { cur = parentof($3) }
     held != "" {
       h = held; held = ""
       if ($0 ~ /^goroutine [0-9]+ \[.*\]:$/) { skip = 1; emit_stack(h); emit_stack($0); next }
@@ -177,27 +216,43 @@ strip_recovered_stacks() { recovered_stacks strip ""; }
 # `=== RUN|CONT|NAME` header (or its `--- FAIL` line, where non -v output lands) to the next
 # header, each stretch introduced by `> <test>`. Under -v that is where the `_test.go:N:`
 # assertion lines are, and they come BEFORE the `--- FAIL` line rather than under it, which is
-# why reading only what follows `--- FAIL` found nothing. A stretch longer than BLOCK_CAP lines
-# keeps its TAIL (the assertion is the last thing a test prints) behind an explicit marker, so a
-# noisy failing test cannot spend its own evidence. Run it on a stripped transcript.
+# why reading only what follows `--- FAIL` found nothing. A stretch longer than BLOCK_HEAD +
+# BLOCK_CAP lines keeps its first BLOCK_HEAD lines and its last BLOCK_CAP, with an explicit
+# marker between: the assertion is usually near one end (before the noise, or last), but a
+# t.Cleanup that logs after a t.Fatal pushes it off the tail and a noisy test pushes it off the
+# head, so neither end alone is enough. Run it on a stripped transcript.
 BLOCK_CAP=${BLOCK_CAP:-25}
+BLOCK_HEAD=${BLOCK_HEAD:-10}
+# head_tail H T copies stdin, but when it is longer than H+T lines keeps the first H and the last T
+# with a marker for what was left out between them.
+head_tail() {
+  awk -v h="$1" -v t="$2" '{ b[NR] = $0 } END {
+    if (NR <= h + t) { for (i = 1; i <= NR; i++) print b[i]; exit }
+    for (i = 1; i <= h; i++) print b[i]
+    print "  ... (" (NR - h - t) " line(s) left out between the first " h " and the last " t ")"
+    for (i = NR - t + 1; i <= NR; i++) print b[i] }'
+}
 failing_test_output() {
   local transcript names
   transcript=$(cat)
   names=$(printf '%s\n' "$transcript" | sed -n 's/^[[:space:]]*--- FAIL: \([^ ]*\) .*/\1/p' | sort -u | tr '\n' ' ')
   [ -n "$names" ] || return 0
-  printf '%s\n' "$transcript" | awk -v names="$names" -v cap="$BLOCK_CAP" '
+  printf '%s\n' "$transcript" | awk -v names="$names" -v cap="$BLOCK_CAP" -v head="$BLOCK_HEAD" '
+    function parentof(n,   i) { i = match(n, /\/[^\/]*$/); return i ? substr(n, 1, i - 1) : "" }
     BEGIN { n = split(names, a, " "); for (i = 1; i <= n; i++) failing[a[i]] = 1 }
     function flush(   from, i) {
       if (cur == "" || len == 0) { len = 0; return }
       print "  > " cur
-      from = 1
-      if (len > cap) { from = len - cap + 1; print "  ... (" (from - 1) " earlier line(s) of " cur " left out; its last " cap " follow)" }
-      for (i = from; i <= len; i++) print buf[i]
+      if (len <= head + cap) { for (i = 1; i <= len; i++) print buf[i] }
+      else {
+        for (i = 1; i <= head; i++) print buf[i]
+        print "  ... (" (len - head - cap) " line(s) of " cur " left out between its first " head " and its last " cap ")"
+        for (i = len - cap + 1; i <= len; i++) print buf[i]
+      }
       len = 0
     }
     /^=== (RUN|CONT|NAME|PAUSE) / { flush(); cur = ($2 != "PAUSE" && ($3 in failing)) ? $3 : ""; next }
-    /^[[:space:]]*--- (FAIL|PASS|SKIP): / { flush(); cur = ($2 == "FAIL:" && ($3 in failing)) ? $3 : "";  next }
+    /^[[:space:]]*--- (FAIL|PASS|SKIP): / { flush(); p = parentof($3); cur = ($2 == "FAIL:" && ($3 in failing)) ? $3 : ((p in failing) ? p : ""); next }
     /^(PASS|FAIL|ok )/ { flush(); cur = ""; next }
     cur != "" { buf[++len] = $0 }
     END { flush() }'
@@ -226,12 +281,24 @@ failure_evidence() {
     printf '%s\n' "$kept" | sed -n '1,60p'
     [ "$(printf '%s\n' "$kept" | wc -l)" -le 60 ] || echo "  (more recovered stack lines of failing tests left out)"
   fi
-  printf '%s\n' "$clean" | grep -E '^--- FAIL|_test\.go:[0-9]+:|^panic|^\s+/.*\.go:[0-9]+' | sed -n '1,60p'
+  printf '%s\n' "$clean" | grep -E '^--- FAIL|_test\.go:[0-9]+:|^panic|^\s+/.*\.go:[0-9]+' | head_tail 20 40
   if [ -n "$kept" ]; then
     recovered=$((recovered - $(printf '%s
 ' "$kept" | grep -cE '^[0-9][0-9][0-9][0-9]/[0-9][0-9]/[0-9][0-9] [0-9][0-9]:[0-9][0-9]:[0-9][0-9](\.[0-9]+)? graphql: panic occurred: ' || true)))
   fi
   [ "$recovered" -le 0 ] || echo "  ($recovered stack(s) of resolver panics graphql-go recovered and logged left out)"
+}
+
+# allowed_skips_here prints the `package TestName` pairs, of the tagged files given as arguments,
+# that the silent-skip allowlist lists exactly and with a reason. Run it from a module root.
+allowed_skips_here() {
+  local pair allow
+  allow=$(tr -d '\r' < "${SKIP_ALLOWLIST:-$root/hack/silent-skip-allowlist.txt}" | awk '!/^[[:space:]]*(#|$)/ {
+      split($0, part, "#"); n = split(part[1], f, " ")
+      if (n == 2 && index($0, "#") && part[2] ~ /[^[:space:]]/) print f[1] " " f[2] }')
+  while IFS= read -r pair; do
+    if [ -n "$pair" ] && grep -qxF "$pair" <<<"$allow"; then echo "$pair"; fi
+  done < <(pairs_in "$@")
 }
 
 # 🔴 ONLY THE PACKAGES THE TAG CHANGES, AND THAT IS NOT A CUT. The tag is a build constraint and
@@ -298,14 +365,64 @@ if [ "$MODE" = "self-test" ]; then
     exit 1
   fi
   # The per-test guard gets the same pair of controls: it must name a test that never started and
-  # one that skipped, and must stay silent when every expected test ran.
-  gone=$(printf '=== RUN   TestOne\n--- PASS: TestOne (0.00s)\n=== RUN   TestSkipped\n--- SKIP: TestSkipped (0.00s)\n' \
-    | never_started TestOne TestMissing TestSkipped | tr '\n' ';')
-  if [ "$gone" != "TestMissing (never started);TestSkipped (skipped);" ]; then
+  # one that skipped, and must stay silent when every expected test ran. It reads tests as
+  # `package TestName`, attributing each transcript line to the package whose summary closes it.
+  ok_p='ok  \texample/p\t0.01s\n'
+  gone=$(printf "=== RUN   TestOne\n--- PASS: TestOne (0.00s)\n=== RUN   TestSkipped\n--- SKIP: TestSkipped (0.00s)\nPASS\n%b" "$ok_p" \
+    | never_started 'example/p TestOne' 'example/p TestMissing' 'example/p TestSkipped' | tr '\n' ';')
+  if [ "$gone" != "example/p TestMissing (never started);example/p TestSkipped (skipped);" ]; then
     echo "self-test FAILED: the per-test guard reported [$gone] for a missing and a skipped test"
     exit 1
   fi
-  quiet=$(printf '=== RUN   TestOne\n--- PASS: TestOne (0.00s)\n=== RUN   TestOneMore\n' | never_started TestOne)
+  # A reviewed skip is excused, and only the skip: an allowlisted test that never started is not.
+  gone=$(printf "=== RUN   TestOne\n--- PASS: TestOne (0.00s)\n=== RUN   TestSkipped\n--- SKIP: TestSkipped (0.00s)\nPASS\n%b" "$ok_p" \
+    | SKIP_OK='example/p TestSkipped' never_started 'example/p TestOne' 'example/p TestSkipped' | tr '\n' ';')
+  if [ -n "$gone" ]; then
+    echo "self-test FAILED: the per-test guard reported [$gone] for an allowlisted skip"
+    exit 1
+  fi
+  gone=$(printf "=== RUN   TestOne\n--- PASS: TestOne (0.00s)\nPASS\n%b" "$ok_p" \
+    | SKIP_OK='example/p TestMissing' never_started 'example/p TestOne' 'example/p TestMissing' | tr '\n' ';')
+  if [ "$gone" != "example/p TestMissing (never started);" ]; then
+    echo "self-test FAILED: an allowlisted test that never started was excused: [$gone]"
+    exit 1
+  fi
+  # Two packages declare the same names. Package a's skip of TestShared is allowlisted and b's is
+  # not; a ran TestRunsInA and b's never started. Each is judged in its own package, so
+  # a's RUN and allowed SKIP lines excuse nothing in b.
+  two=$(printf '=== RUN   TestShared\n--- SKIP: TestShared (0.00s)\n=== RUN   TestRunsInA\n--- PASS: TestRunsInA (0.00s)\nPASS\nok  \texample/a\t0.01s\n=== RUN   TestShared\n--- SKIP: TestShared (0.00s)\nPASS\nok  \texample/b\t0.01s\n')
+  gone=$(printf '%s\n' "$two" | SKIP_OK='example/a TestShared' never_started 'example/a TestShared' 'example/a TestRunsInA' \
+    'example/b TestShared' 'example/b TestRunsInA' | tr '\n' ';')
+  if [ "$gone" != "example/b TestShared (skipped);example/b TestRunsInA (never started);" ]; then
+    echo "self-test FAILED: a same-named test in another package was excused: [$gone]"
+    exit 1
+  fi
+  # A transcript cut off before its package summary proves nothing ran there.
+  gone=$(printf '=== RUN   TestOne\n--- PASS: TestOne (0.00s)\n' | never_started 'example/p TestOne' | tr '\n' ';')
+  if [ "$gone" != "example/p TestOne (never started);" ]; then
+    echo "self-test FAILED: a test with no package summary after it was taken as started: [$gone]"
+    exit 1
+  fi
+  # pairs_in and the allowlist resolve by exact package and name, and an entry without a reason
+  # counts for nothing: only example.com/m/sub TestListed is excused.
+  st=$(mktemp -d) || exit 1
+  mkdir -p "$st/sub"
+  printf 'module example.com/m\n\ngo 1.27\n' > "$st/go.mod"
+  printf 'package sub\n\nfunc TestListed(t *testing.T) {}\nfunc TestNoReason(t *testing.T) {}\nfunc TestOtherPackage(t *testing.T) {}\n' > "$st/sub/a_test.go"
+  printf 'package m\n\nfunc TestRoot(t *testing.T) {}\n' > "$st/b_test.go"
+  printf '# header\nexample.com/m/sub TestListed # opt-in measurement\nexample.com/m/sub TestNoReason\nexample.com/m/sub TestNoReason #  \nexample.com/m TestOtherPackage # wrong package\n' > "$st/allow"
+  pairs=$(cd "$st" && pairs_in ./sub/a_test.go ./b_test.go | tr '\n' ';')
+  ok=$(cd "$st" && SKIP_ALLOWLIST="$st/allow" allowed_skips_here ./sub/a_test.go ./b_test.go | tr '\n' ';')
+  rm -rf "${st:?}"
+  if [ "$pairs" != "example.com/m TestRoot;example.com/m/sub TestListed;example.com/m/sub TestNoReason;example.com/m/sub TestOtherPackage;" ]; then
+    echo "self-test FAILED: pairs_in resolved [$pairs]"
+    exit 1
+  fi
+  if [ "$ok" != "example.com/m/sub TestListed;" ]; then
+    echo "self-test FAILED: allowed_skips_here resolved [$ok], want [example.com/m/sub TestListed;]"
+    exit 1
+  fi
+  quiet=$(printf "=== RUN   TestOne\n--- PASS: TestOne (0.00s)\n=== RUN   TestOneMore\nPASS\n%b" "$ok_p" | never_started 'example/p TestOne')
   if [ -n "$quiet" ]; then
     echo "self-test FAILED: the per-test guard named [$quiet] although every expected test ran"
     exit 1
@@ -436,9 +553,31 @@ if [ "$MODE" = "self-test" ]; then
     printf '    noisy_test.go:999: ASSERTION-SENTINEL want 1 got 2\n--- FAIL: TestNoisy (0.1s)\nFAIL\n')
   ev=$(printf '%s\n' "$noisy" | failure_evidence)
   [[ "$ev" == *"ASSERTION-SENTINEL want 1 got 2"* ]] || { echo "self-test FAILED: a noisy failing test lost its assertion"; exit 1; }
-  [[ "$ev" == *"earlier line(s) of TestNoisy left out"* ]] || { echo "self-test FAILED: the truncation of a noisy failing test is not marked"; exit 1; }
+  [[ "$ev" == *"line(s) of TestNoisy left out"* ]] || { echo "self-test FAILED: the truncation of a noisy failing test is not marked"; exit 1; }
   ev=$(printf '%s\n' "$asserted" | failure_evidence)
-  [[ "$ev" != *"left out; its last"* ]] || { echo "self-test FAILED: a short failing test was marked truncated"; exit 1; }
+  [[ "$ev" != *"left out between its first"* ]] || { echo "self-test FAILED: a short failing test was marked truncated"; exit 1; }
+  # A sequential subtest that finishes hands the transcript back to its parent: a recovered panic
+  # the PARENT then causes is logged before any `=== NAME` line for it, and its stack is kept.
+  parentchild=$( printf '=== RUN   TestParent\n=== RUN   TestParent/child\n--- PASS: TestParent/child (0.00s)\n'; stack /w/dm/model/resolver_parent.go:173
+    printf '    parent_test.go:9: expected response data, got null\n--- FAIL: TestParent (0.02s)\nFAIL\n')
+  ev=$(printf '%s\n' "$parentchild" | failure_evidence)
+  [[ "$ev" == *"resolver_parent.go:173"* ]] || { echo "self-test FAILED: the stack a parent caused after its subtest finished was discarded: [$ev]"; exit 1; }
+  # A passing sibling subtest's stack is still not attributed to the failing parent's output.
+  sibling=$( printf '=== RUN   TestP\n=== RUN   TestP/a\n'; stack /w/dm/model/only_in_a.go:1; printf -- '--- PASS: TestP/a (0.00s)\n'
+    printf '=== RUN   TestOther\n--- FAIL: TestOther (0.00s)\n    other_test.go:2: boom\nFAIL\n')
+  ev=$(printf '%s\n' "$sibling" | failure_evidence)
+  [[ "$ev" != *"only_in_a.go:1"* ]] || { echo "self-test FAILED: a stack of a passing test under a passing parent is shown"; exit 1; }
+  # t.Cleanup logging after a t.Fatal pushes the assertion off the block's tail, and earlier
+  # passing output spends the filtered dump's lines: the head of the block keeps the assertion.
+  cleanup=$( printf '=== RUN   TestPass\n'; for i in $(seq 1 70); do printf '    pass_test.go:%d: passing log %d\n' "$i" "$i"; done
+    printf -- '--- PASS: TestPass (0.1s)\n=== RUN   TestFatal\n    fatal_test.go:5: FATAL-SENTINEL want 1 got 2\n'
+    for i in $(seq 1 90); do printf '    cleanup_test.go:%d: cleanup log %d\n' "$i" "$i"; done
+    printf -- '--- FAIL: TestFatal (0.1s)\nFAIL\n')
+  ev=$(printf '%s\n' "$cleanup" | failure_evidence)
+  [[ "$ev" == *"FATAL-SENTINEL want 1 got 2"* ]] || { echo "self-test FAILED: cleanup logging after the assertion erased it"; exit 1; }
+  [[ "$ev" == *"line(s) of TestFatal left out between its first"* ]] || { echo "self-test FAILED: the middle omission of a failing block is not marked"; exit 1; }
+  [[ "$ev" == *"cleanup_test.go:90: cleanup log 90"* ]] || { echo "self-test FAILED: the tail of a failing block was dropped"; exit 1; }
+  [[ "$ev" == *"left out between the first 20 and the last 40"* ]] || { echo "self-test FAILED: the filtered dump does not mark its omission"; exit 1; }
   echo "self-test passed: no-tests-ran, per-test, plan and package-selection checks and the failure evidence reject bad inputs and accept real coverage"
   exit 0
 fi
@@ -627,11 +766,16 @@ for m in "${modules[@]}"; do
     printf '%s\n' "$missed" | sed 's/^/            /'
     rc=1
   fi
-  expected=$(cd "$m" && names_in "${files[@]}")
+  if ! expected=$(cd "$m" && pairs_in "${files[@]}"); then
+    echo "  FAILED: $name has no readable module path in go.mod, so its tagged tests cannot be checked"
+    rc=1
+  fi
   if [ -n "$expected" ]; then
     names=()
     while IFS= read -r n; do names+=("$n"); done <<<"$expected"
-    gone=$(printf '%s\n' "$out" | never_started "${names[@]}")
+    skip_ok=$(cd "$m" && allowed_skips_here "${files[@]}")
+    [ -z "$skip_ok" ] || echo "  allowed skips (hack/silent-skip-allowlist.txt): $(tr '\n' ' ' <<<"$skip_ok")"
+    gone=$(printf '%s\n' "$out" | SKIP_OK="$skip_ok" never_started "${names[@]}")
     echo "  tagged tests expected=${#names[@]} not_run=$(printf '%s' "$gone" | grep -c . || true)"
     if [ -n "$gone" ]; then
       echo "  FAILED: $name carries integration-tagged tests that did not execute:"

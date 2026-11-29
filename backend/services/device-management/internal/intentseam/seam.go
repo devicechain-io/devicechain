@@ -143,6 +143,16 @@ type Seam struct {
 	// heldHook, when set, runs while a statement holds its slot, before the statement; tests use
 	// it to hold slots open.
 	heldHook func(op string)
+	// now is the clock the statement budget is read against; nil is time.Now. Tests install a
+	// controlled one so the "past the budget, context not yet done" window can be forced.
+	now func() time.Time
+}
+
+func (s *Seam) clock() time.Time {
+	if s.now != nil {
+		return s.now()
+	}
+	return time.Now()
 }
 
 // New returns a Seam with the platform's budgets.
@@ -226,7 +236,7 @@ func (s *Seam) Run(ctx context.Context, db *gorm.DB, op string, fn func(tx *gorm
 	// otherwise run past it. The deadline covers the whole transaction.
 	parent := ctx
 	// budgetEnd is taken before the context's own deadline, so it is never later than it.
-	budgetEnd := time.Now().Add(timeout)
+	budgetEnd := s.clock().Add(timeout)
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	db = db.WithContext(ctx)
@@ -260,7 +270,7 @@ func (s *Seam) Run(ctx context.Context, db *gorm.DB, op string, fn func(tx *gorm
 	// so the error arrives as an i/o timeout with ctx.Err() still nil. Comparing the clock with
 	// budgetEnd cannot lose that race; a parent deadline earlier than the budget fires before
 	// budgetEnd, so it is never mistaken for this statement's timeout.
-	overBudget := errors.Is(ctx.Err(), context.DeadlineExceeded) || !time.Now().Before(budgetEnd)
+	overBudget := errors.Is(ctx.Err(), context.DeadlineExceeded) || !s.clock().Before(budgetEnd)
 	if isStatementTimeout(err) || (err != nil && parent.Err() == nil && overBudget) {
 		err = seamErr(CodeSeamTimeout, "the %s statement exceeded its %s budget; no partial answer is given", op, timeout)
 	}

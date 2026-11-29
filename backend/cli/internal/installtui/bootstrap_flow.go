@@ -343,7 +343,11 @@ func (f *BootstrapFlow) current() bsScreen {
 func (f *BootstrapFlow) helpScreen(under bsScreen) bsScreen {
 	t := f.theme
 	var body []string
-	body = append(body, t.para(rolePlain, "", "Keys on the "+strings.ToLower(under.title)+" screen:", t.contentWidth())...)
+	noun := under.noun
+	if noun == "" {
+		noun = strings.ToLower(under.title)
+	}
+	body = append(body, t.para(rolePlain, "", "Keys on the "+noun+" screen:", t.contentWidth())...)
 	for _, b := range under.keys {
 		h := b.Help()
 		body = append(body, "  "+t.paint(roleLabel, padRight(h.Key, 12))+h.Desc)

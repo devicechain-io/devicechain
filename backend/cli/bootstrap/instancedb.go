@@ -156,7 +156,9 @@ func ensureInstanceDatabaseAndAreaLogins(ctx context.Context, q instanceDBQuerie
 		if err := login.refuseIfNotDcctls(instance); err != nil {
 			return err
 		}
-		if _, err := q.Exec(ctx, fmt.Sprintf("ALTER ROLE %s CONNECTION LIMIT %d PASSWORD '%s'", ident, admit.Limit, verifier)); err != nil {
+		// LOGIN said again, as ensureAreaLogin does: a login switched to NOLOGIN outside dcctl
+		// would otherwise be re-passworded and handed to services that cannot sign in with it.
+		if _, err := q.Exec(ctx, fmt.Sprintf("ALTER ROLE %s LOGIN CONNECTION LIMIT %d PASSWORD '%s'", ident, admit.Limit, verifier)); err != nil {
 			return fmt.Errorf("setting the password of the login for instance %q: %w", instance, err)
 		}
 	}
@@ -257,11 +259,14 @@ type instanceLogin struct {
 	admin bool
 	// limit is its CONNECTION LIMIT; negative is none.
 	limit int
+	// canLogin is rolcanlogin. A login that cannot log in is counted by no admission
+	// (grantedLimitsSQL), so enabling it again is entering the count.
+	canLogin bool
 }
 
 // instanceLoginSQL reads the role named after an instance, as the provisioner sees it.
 const instanceLoginSQL = `
-		select r.rolsuper, r.rolcreatedb, r.rolcreaterole, r.rolreplication, r.rolbypassrls, r.rolconnlimit,
+		select r.rolsuper, r.rolcreatedb, r.rolcreaterole, r.rolreplication, r.rolbypassrls, r.rolconnlimit, r.rolcanlogin,
 		       coalesce((select bool_or(m.admin_option) from pg_auth_members m
 		                 where m.roleid = r.oid and m.member = (select oid from pg_roles where rolname = current_user)), false)
 		from pg_roles r where r.rolname = $1`
@@ -272,7 +277,7 @@ const instanceLoginSQL = `
 func readInstanceLogin(ctx context.Context, q instanceDBQuerier, instance string) (instanceLogin, bool, error) {
 	var l instanceLogin
 	var limit int32
-	err := q.QueryRow(ctx, instanceLoginSQL, instance).Scan(&l.super, &l.createdb, &l.createrole, &l.replication, &l.bypassrls, &limit, &l.admin)
+	err := q.QueryRow(ctx, instanceLoginSQL, instance).Scan(&l.super, &l.createdb, &l.createrole, &l.replication, &l.bypassrls, &limit, &l.canLogin, &l.admin)
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
 		return instanceLogin{}, false, nil

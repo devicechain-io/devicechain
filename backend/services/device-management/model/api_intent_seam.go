@@ -91,16 +91,22 @@ func (api *Api) BulkChangeGranteeStanding(ctx context.Context, principal string)
 	return &qualifies, nil
 }
 
-// intentReadinessEnforcementStates reads the enforcing trigger's states for the readiness answer;
-// a variable only so a test on a database with no catalog (the SQLite fixtures) can stand in for
-// the catalog read. The tenant probe is never replaced.
-var intentReadinessEnforcementStates = fleetOperationEnforcementStates
+// intentReadinessEnforcementStates and intentReadinessProtocolDefaults read the enforcing
+// trigger's states and the marker defaults for the readiness answer; variables only so a test on a
+// database with no catalog (the SQLite fixtures) can stand in for the catalog reads. The tenant
+// probe is never replaced.
+var (
+	intentReadinessEnforcementStates = fleetOperationEnforcementStates
+	intentReadinessProtocolDefaults  = fleetOperationProtocolDefaults
+)
 
 // IntentBulkChangeReadiness answers whether a config.set bulk change could start in the caller's
 // tenant now, by the conditions start and resume check: this build executes config.set, the
 // database enforces the device attribute writer protocol (the enforcing trigger enabled ALWAYS,
-// as bulkChangeReadiness reports ENFORCED), and the tenant has no orphaned device attribute row
-// (the start gate's own probe, scoped to the caller's tenant by the tenant callback).
+// as bulkChangeReadiness reports ENFORCED), no database-level or role-level default sets the
+// writer-protocol marker (read by the activation check's own inspection, which refuses to post while
+// one is set), and the tenant has no orphaned device attribute row (the start gate's own probe,
+// scoped to the caller's tenant by the tenant callback).
 //
 // It runs as a seam statement, inside the seam's limiter, read-only, under ReadinessTimeout, so a
 // SEAM_BUSY or SEAM_TIMEOUT refusal is returned as an error, as every seam statement returns it.
@@ -119,6 +125,7 @@ func (api *Api) IntentBulkChangeReadiness(ctx context.Context) (*bool, error) {
 		answer, rerr = intentBulkChangeReadinessFrom(
 			ledger.Executable(FleetKindConfigSet),
 			func() ([]string, error) { return intentReadinessEnforcementStates(tx) },
+			func() (int64, error) { return intentReadinessProtocolDefaults(tx) },
 			func() (bool, error) { return hasOrphanedDeviceAttributesOn(tx) },
 		)
 		return false, rerr
@@ -134,10 +141,10 @@ func (api *Api) IntentBulkChangeReadiness(ctx context.Context) (*bool, error) {
 	return nil, nil
 }
 
-// intentBulkChangeReadinessFrom decides the readiness answer from its three facts, asking for
+// intentBulkChangeReadinessFrom decides the readiness answer from its four facts, asking for
 // each only when the earlier ones have not already decided it no. An error reading a fact is
 // returned as an error, never as an answer.
-func intentBulkChangeReadinessFrom(executable bool, enforcement func() ([]string, error), orphans func() (bool, error)) (*bool, error) {
+func intentBulkChangeReadinessFrom(executable bool, enforcement func() ([]string, error), defaults func() (int64, error), orphans func() (bool, error)) (*bool, error) {
 	no := false
 	if !executable {
 		return &no, nil
@@ -147,6 +154,15 @@ func intentBulkChangeReadinessFrom(executable bool, enforcement func() ([]string
 		return nil, err
 	}
 	if fleetOperationEnforcementFromStates(states) != "ENFORCED" {
+		return &no, nil
+	}
+	// A marker default leaves the trigger ENFORCED in the catalog and still switches the guard off,
+	// and the activation check refuses on it; readiness must not say yes where activation says no.
+	set, err := defaults()
+	if err != nil {
+		return nil, err
+	}
+	if set > 0 {
 		return &no, nil
 	}
 	found, err := orphans()

@@ -107,10 +107,16 @@ var provisionInstanceDatabase = func(ctx context.Context, st *State, rdb Cluster
 		return err
 	}
 	admit := connectionAdmission{Limit: need.Instance, Budget: rdb.MaxConnections}
-	return withProvisionerSession(ctx, st.KubeContext, rdb, func(q instanceDBQuerier) error {
+	return provisionLoginSession(ctx, st.KubeContext, rdb, func(q instanceDBQuerier) error {
 		return ensureInstanceDatabaseAndAreaLogins(ctx, q, st.Instance, st.Credentials.RDBInstancePassword, admit, areas)
 	})
 }
+
+// provisionLoginSession is withProvisionerSession for provisionInstanceDatabase. Indirected, as
+// upgradeLoginSession is, so the bootstrap's own wiring (the need sized, the area logins' Secrets
+// read, their passwords handed to the SQL) can be driven against a real PostgreSQL without a
+// cluster. Nothing outside a test assigns it.
+var provisionLoginSession = withProvisionerSession
 
 // removeInstanceDatabase drops this instance's database and login, verifying they are
 // gone. Indirected for the same reason as provisionInstanceDatabase.

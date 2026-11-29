@@ -476,7 +476,7 @@ func (v analyticsView) dropViewStmt() string {
 }
 
 // grantStatements returns the privileges one GROUP ROLE must hold: USAGE on the surface
-// schema and SELECT on the views that declare it as their grantee. Nothing else, and
+// schema, EXECUTE on reader_tenant() and SELECT on the views that declare it as their grantee. Nothing else, and
 // specifically nothing on the area schema.
 //
 // 🔴 IT IS FILTERED BY GROUP, AND THAT FILTER IS THE POSITION AUTHORITY. A version of
@@ -492,6 +492,15 @@ func (v analyticsView) dropViewStmt() string {
 func grantStatements(role string) []string {
 	stmts := []string{
 		fmt.Sprintf("GRANT USAGE ON SCHEMA %q TO %q;", AnalyticsSchema, role),
+		// EXECUTE on the tenant function, to both groups and by name. Every view's predicate
+		// calls it, and a function in a view runs with the READER's EXECUTE, not the view
+		// owner's. PostgreSQL gives PUBLIC EXECUTE on a new function by default, which is all
+		// this surface ever relied on — until the owner's default privileges withdraw it (a
+		// verify-only area's migration job does exactly that, for every routine the instance
+		// role creates in the database), after which a recreated function is callable by no
+		// reader and every BI query fails. It returns NULL for anyone who is not a reader, so
+		// the grant widens nothing.
+		fmt.Sprintf("GRANT EXECUTE ON FUNCTION %q.reader_tenant() TO %q;", AnalyticsSchema, role),
 	}
 	for _, v := range analyticsViews {
 		if v.group != role {

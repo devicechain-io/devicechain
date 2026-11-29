@@ -3,7 +3,7 @@
 | -------------------------------------------------------------------------------------------------------------------- |
 | Help                                                                                                                 |
 |                                                                                                                      |
-| Keys on the review the instance screen:                                                                              |
+| Keys on the review screen:                                                                                           |
 |   Tab         next                                                                                                   |
 |   Enter       activate                                                                                               |
 |   Esc         back                                                                                                   |

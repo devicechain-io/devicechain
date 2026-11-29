@@ -475,7 +475,45 @@ func (api *Api) BucketedMeasurements(ctx context.Context, criteria MeasurementAg
 	if err != nil {
 		return nil, boundedReadError(ctx, err, bound)
 	}
-	return numericBucketsOnly(out, criteria.Name)
+	if out, err = numericBucketsOnly(out, criteria.Name); err != nil {
+		return nil, err
+	}
+	if rollup && criteria.Name != nil && len(out) == 0 {
+		text, err := api.namedReadingsAreText(ctx, criteria, incarnation)
+		if err != nil {
+			return nil, boundedReadError(ctx, err, bound)
+		}
+		if text {
+			return nil, &NotAggregatableError{Name: *criteria.Name}
+		}
+	}
+	return out, nil
+}
+
+// namedReadingsAreText answers, for a named rollup read that came back empty, whether the
+// name's readings in range are text. It reads the raw rows, not the rollup.
+//
+// 🔴 WHY THE ROLLUP ALONE IS NOT ENOUGH. Today a STRING reading still lands in the one-minute
+// aggregate as a group whose count is zero and whose sum, min and max are NULL, and that group
+// is what numericBucketsOnly refuses on. Those groups are pure storage cost: one per device x
+// STRING key x minute, measured at a third of the aggregate's rows (and 27% of its bytes) in a
+// fleet that reports two text keys beside four numeric ones. An aggregate that left them out
+// (WHERE value IS NOT NULL) would return NO rows for a text measurement, and without this check
+// a named read would answer "no data" where it answers NOT_AGGREGATABLE today. This makes the
+// refusal independent of whether the aggregate keeps those groups, so a later release can stop
+// keeping them without a served answer moving. Pods from before this check still depend on
+// the groups, which is why the aggregate itself is not changed in the same release.
+//
+// It runs only on an empty named read, so a numeric measurement with data never pays for it,
+// and an empty one is cheap to answer: the range then holds either nothing or text.
+func (api *Api) namedReadingsAreText(ctx context.Context, criteria MeasurementAggregationCriteria,
+	incarnation incarnationBound) (bool, error) {
+	var names []string
+	if err := api.rawMeasurementScope(ctx, criteria, incarnation).
+		Where("value IS NULL").Limit(1).Pluck("name", &names).Error; err != nil {
+		return false, fmt.Errorf("checking for text readings: %w", err)
+	}
+	return len(names) > 0, nil
 }
 
 // distinctMeasurementNames counts the measurement names a read with no name filter will
