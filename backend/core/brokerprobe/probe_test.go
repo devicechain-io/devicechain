@@ -14,6 +14,8 @@ import (
 	"crypto/x509/pkix"
 	"encoding/json"
 	"encoding/pem"
+	"errors"
+	"fmt"
 	"math/big"
 	"net"
 	"strings"
@@ -23,6 +25,7 @@ import (
 
 	"github.com/devicechain-io/dc-microservice/config"
 	natsserver "github.com/nats-io/nats-server/v2/server"
+	"github.com/nats-io/nats.go"
 )
 
 // fakeMode is how the fake broker answers.
@@ -55,6 +58,8 @@ type fakeBroker struct {
 	mu    sync.Mutex
 	lines []string
 	done  chan struct{}
+	// accepted is closed once the client's TCP connection is up.
+	accepted chan struct{}
 }
 
 func startFakeBroker(t *testing.T, mode fakeMode) *fakeBroker {
@@ -63,7 +68,7 @@ func startFakeBroker(t *testing.T, mode fakeMode) *fakeBroker {
 	if err != nil {
 		t.Fatal(err)
 	}
-	fb := &fakeBroker{ln: ln, mode: mode, done: make(chan struct{})}
+	fb := &fakeBroker{ln: ln, mode: mode, done: make(chan struct{}), accepted: make(chan struct{})}
 	if mode == fakeTLS {
 		fb.cert, _ = selfSignedCert(t, "fake-broker")
 	}
@@ -78,6 +83,7 @@ func (fb *fakeBroker) serve() {
 	if err != nil {
 		return
 	}
+	close(fb.accepted)
 	defer conn.Close()
 	_ = conn.SetDeadline(time.Now().Add(10 * time.Second))
 	if fb.mode == fakeSilent {
@@ -207,9 +213,10 @@ func TestProbeClassifiesEachBrokerAnswer(t *testing.T) {
 	}{
 		{"accepts", fakeAccept, Open, true},
 		{"authorization violation", fakeAuthError, Refused, true},
-		{"other -ERR", fakeOtherError, Unreachable, true},
-		{"silent before INFO", fakeSilent, Unreachable, false},
-		{"silent after CONNECT (callout never answers)", fakeSilentAfterConnect, Unreachable, true},
+		// Once the socket is up, anything but the broker's refusal proves nothing.
+		{"other -ERR", fakeOtherError, Inconclusive, true},
+		{"silent before INFO", fakeSilent, Inconclusive, false},
+		{"silent after CONNECT (callout never answers)", fakeSilentAfterConnect, Inconclusive, true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -228,15 +235,17 @@ func TestProbeClassifiesEachBrokerAnswer(t *testing.T) {
 	}
 }
 
-// A TLS failure must be Unreachable, never Refused: only the broker's own
+// A TLS failure must be Inconclusive: neither Refused, since only the broker's own
+// refusal proves the boundary, nor Unreachable, since a client that skipped the
+// certificate check might get in.
 // authorization error proves the boundary.
-func TestProbeClassifiesATLSFailureAsUnreachable(t *testing.T) {
+func TestProbeClassifiesATLSFailureAsInconclusive(t *testing.T) {
 	fb := startFakeBroker(t, fakeTLS)
 	_, otherCA := selfSignedCert(t, "some-other-ca")
 	cfg := fb.natsConfig()
 	cfg.Tls = config.NatsTlsConfiguration{Enabled: true, Ca: string(otherCA)}
-	if got := probeFor(t, cfg).Classify(context.Background()); got != Unreachable {
-		t.Errorf("Classify = %q, want %q", got, Unreachable)
+	if got := probeFor(t, cfg).Classify(context.Background()); got != Inconclusive {
+		t.Errorf("Classify = %q, want %q", got, Inconclusive)
 	}
 	if lines := fb.recorded(t); len(lines) != 0 {
 		t.Errorf("the probe sent %q over a TLS session it should not have trusted", lines)
@@ -310,12 +319,111 @@ func TestProbeIgnoresTheDocumentsBrokerLogin(t *testing.T) {
 	}
 }
 
+// A probe configured for TLS against a broker that offers none, with auth off, is the
+// case where an anonymous plaintext client WOULD get in. It must not read as held.
+func TestProbeWantingTLSFromAPlaintextOpenBrokerIsInconclusive(t *testing.T) {
+	addr := startRealBroker(t, &natsserver.Options{})
+	_, ca := selfSignedCert(t, "unused-ca")
+	cfg := config.NatsConfiguration{
+		Hostname: addr.IP.String(), Port: uint32(addr.Port),
+		Tls: config.NatsTlsConfiguration{Enabled: true, Ca: string(ca)},
+	}
+	if got := probeFor(t, cfg).Classify(context.Background()); got != Inconclusive {
+		t.Errorf("Classify = %q, want %q", got, Inconclusive)
+	}
+}
+
+// An anonymous broker requiring TLS with a certificate the probe does not trust: a
+// client that skipped verification would get in, so this must not read as held.
+func TestProbeDistrustingAnOpenTLSBrokerIsInconclusive(t *testing.T) {
+	cert, _ := selfSignedCert(t, "real-broker")
+	addr := startRealBroker(t, &natsserver.Options{
+		TLS: true, TLSTimeout: 5,
+		TLSConfig: &tls.Config{Certificates: []tls.Certificate{cert}, MinVersion: tls.VersionTLS12},
+	})
+	_, otherCA := selfSignedCert(t, "other-ca")
+	cfg := config.NatsConfiguration{
+		Hostname: addr.IP.String(), Port: uint32(addr.Port),
+		Tls: config.NatsTlsConfiguration{Enabled: true, Ca: string(otherCA)},
+	}
+	if got := probeFor(t, cfg).Classify(context.Background()); got != Inconclusive {
+		t.Errorf("Classify = %q, want %q", got, Inconclusive)
+	}
+}
+
+// A hostname carrying URL user information must be refused at construction, because
+// nats.go would present it as a token. If New ever accepts it, the wire must still
+// carry no credential.
+func TestAHostnameWithUserInformationIsRefusedAndSendsNoToken(t *testing.T) {
+	fb := startFakeBroker(t, fakeAuthError)
+	cfg := fb.natsConfig()
+	cfg.Hostname = "secret@" + cfg.Hostname
+	p, err := New(cfg)
+	if err == nil {
+		p.timeout = time.Second
+		p.Classify(context.Background())
+		assertAnonymousWire(t, fb.recorded(t))
+		t.Fatal("New accepted a hostname with user information")
+	}
+}
+
+// Cancelling the caller's context ends a probe that is waiting on the broker, rather
+// than leaving it to nats.go's own per-step timeout.
+func TestCancellingTheContextEndsAProbeInFlight(t *testing.T) {
+	fb := startFakeBroker(t, fakeSilentAfterConnect)
+	p := probeFor(t, fb.natsConfig())
+	p.timeout = 30 * time.Second
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan Result, 1)
+	go func() { done <- p.Classify(ctx) }()
+	select {
+	case <-fb.accepted:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the probe never connected")
+	}
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("a cancelled probe kept waiting on the broker")
+	}
+}
+
+func TestClassifyMapsEachOutcome(t *testing.T) {
+	cases := []struct {
+		name      string
+		err       error
+		connected bool
+		want      Result
+	}{
+		// nil error is admission, whatever happened to the connection afterwards.
+		{"admitted", nil, true, Open},
+		{"admitted, connection gone", nil, false, Open},
+		{"authorization violation", fmt.Errorf("wrapped: %w", nats.ErrAuthorization), true, Refused},
+		{"no TCP connection", errors.New("dial tcp: connection refused"), false, Unreachable},
+		{"tls wanted, not offered", nats.ErrSecureConnWanted, true, Inconclusive},
+		{"other failure after connect", errors.New("i/o timeout"), true, Inconclusive},
+	}
+	for _, tc := range cases {
+		if got := classify(tc.err, tc.connected); got != tc.want {
+			t.Errorf("%s: classify = %q, want %q", tc.name, got, tc.want)
+		}
+	}
+}
+
 func TestNewRefusesAConfigurationItCannotProbe(t *testing.T) {
 	cases := []struct {
 		name string
 		cfg  config.NatsConfiguration
 	}{
 		{"no hostname", config.NatsConfiguration{Port: 4222}},
+		{"user information", config.NatsConfiguration{Hostname: "secret@nats", Port: 4222}},
+		{"user and password", config.NatsConfiguration{Hostname: "u:p@nats", Port: 4222}},
+		{"a server list", config.NatsConfiguration{Hostname: "nats-a,nats-b", Port: 4222}},
+		{"a URL", config.NatsConfiguration{Hostname: "nats://nats", Port: 4222}},
+		{"a host and port", config.NatsConfiguration{Hostname: "nats:4222", Port: 4222}},
+		{"a path", config.NatsConfiguration{Hostname: "nats/x", Port: 4222}},
+		{"whitespace", config.NatsConfiguration{Hostname: " nats", Port: 4222}},
 		{"no port", config.NatsConfiguration{Hostname: "nats"}},
 		{"port out of range", config.NatsConfiguration{Hostname: "nats", Port: 70000}},
 		{"tls without a ca", config.NatsConfiguration{Hostname: "nats", Port: 4222, Tls: config.NatsTlsConfiguration{Enabled: true}}},
@@ -384,4 +492,13 @@ func selfSignedCert(t *testing.T, cn string) (tls.Certificate, []byte) {
 		t.Fatal(err)
 	}
 	return cert, certPEM
+}
+
+// The hostname check must not refuse what deployments actually use.
+func TestNewAcceptsDNSNamesAndIPLiterals(t *testing.T) {
+	for _, h := range []string{"nats", "dc-nats.dc-system.svc.cluster.local", "127.0.0.1", "::1", "fd00::5"} {
+		if _, err := New(config.NatsConfiguration{Hostname: h, Port: 4222}); err != nil {
+			t.Errorf("New(%q) = %v, want accepted", h, err)
+		}
+	}
 }

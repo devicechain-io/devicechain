@@ -12,20 +12,30 @@
 // question on the wire, with no credential of any kind, and the Watcher keeps the
 // answer fresh.
 //
-// The probe has exactly three answers, and only one of them is a failure:
+// The probe has four answers, and two of them hold the boundary:
 //
 //   - Refused: the broker said "authorization violation" after CONNECT. The boundary
 //     is held, and this is the answer a correctly configured instance gives.
+//   - Unreachable: no TCP connection could be made — the name did not resolve, the
+//     port refused, there was no route, or the dial ran out of time. The broker never
+//     spoke, so an anonymous client from this pod cannot reach it either; under an
+//     enforcing egress policy this is the steady state, and it holds the boundary.
 //   - Open: CONNECT was accepted and PING was answered with PONG. An anonymous client
 //     is in; the boundary is NOT held.
-//   - Unreachable: anything else — a dial or DNS failure, a refused port, a TLS
-//     failure, a timeout, a callout that never answers, any other -ERR. An anonymous
-//     client from this pod cannot use the broker either, so the boundary is held for
-//     now; under an enforcing egress policy this is the steady state.
+//   - Inconclusive: a TCP connection was made, and then the exchange failed for any
+//     reason other than an authorization violation — a TLS mismatch in either
+//     direction, a certificate that does not verify, a failed handshake, any other
+//     -ERR, a broker or callout that never answers. That says nothing about whether
+//     ANOTHER client, with another transport or no certificate check, would get in, so
+//     it does NOT hold the boundary.
 //
-// 🔴 UNREACHABLE IS AN ANSWER, NOT AN ABSTENTION. What "cannot decide" means here is
-// that no answer exists: no probe has completed, the last one is older than three
-// intervals, or the probe panicked. Those are what the Watcher reports as NOT held.
+// 🔴 ONCE THE SOCKET IS UP, ONLY THE BROKER'S OWN REFUSAL IS EVIDENCE. A probe that
+// classed a TLS failure as unreachable would read as held against a broker whose TLS
+// and authentication had both been switched off.
+//
+// Beyond Inconclusive, "cannot decide" means no answer exists: no probe has completed,
+// the last one is older than three intervals, the probe panicked, or it was cut short.
+// The Watcher reports all of those as NOT held.
 //
 // Scope: one endpoint, infrastructure.nats.hostname:port. Shard groups are placement
 // inside one broker cluster today. A second broker endpoint added later must be added
@@ -38,7 +48,10 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/url"
+	"regexp"
 	"strconv"
+	"sync/atomic"
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/config"
@@ -53,15 +66,19 @@ const (
 	Refused Result = "refused"
 	// Open is CONNECT accepted and PONG received: an anonymous client got in.
 	Open Result = "open"
-	// Unreachable is every other outcome, including dial, DNS, TLS and timeout failures.
+	// Unreachable is a failure to make the TCP connection at all: DNS, refused port,
+	// no route, dial timeout.
 	Unreachable Result = "unreachable"
+	// Inconclusive is every failure after the TCP connection was made, other than an
+	// authorization violation.
+	Inconclusive Result = "inconclusive"
 )
 
 // Results are every Result, in the order the metric pre-seeds them.
-var Results = []Result{Open, Refused, Unreachable}
+var Results = []Result{Open, Refused, Unreachable, Inconclusive}
 
-// DefaultTimeout bounds one probe: the dial, the TLS handshake and the wait for the
-// broker's answer to CONNECT.
+// DefaultTimeout bounds one probe as a whole: name resolution, the dial, the TLS
+// handshake and the wait for the broker's answer to CONNECT share this one budget.
 const DefaultTimeout = 3 * time.Second
 
 // connectionName is the client name the probe announces in CONNECT, so a broker
@@ -78,18 +95,37 @@ type Probe struct {
 	timeout time.Duration
 }
 
+// hostnamePattern is a DNS name: dot-separated labels of letters, digits and inner
+// hyphens. An IP literal is checked separately.
+var hostnamePattern = regexp.MustCompile(`^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*\.?$`)
+
+// validHost reports whether h is one IP literal or one DNS name — nothing a URL parser
+// could read as user information, a path, a port or a list of servers.
+func validHost(h string) bool {
+	if net.ParseIP(h) != nil {
+		return true
+	}
+	return len(h) <= 253 && hostnamePattern.MatchString(h)
+}
+
 // New builds a probe for the broker endpoint in cfg, dialling over TLS and verifying
 // the server against cfg's CA when cfg enables TLS.
 //
-// It refuses a configuration it cannot probe faithfully — no hostname, no port, TLS
-// enabled with no usable CA — rather than probing something else: a probe that dialled
-// plaintext because the CA did not parse would be answering a different question.
+// It refuses a configuration it cannot probe faithfully — a hostname that is not one IP
+// literal or DNS name, no port, TLS enabled with no usable CA — rather than probing
+// something else: a probe that dialled plaintext because the CA did not parse would be
+// answering a different question.
 //
-// Nothing in cfg.Auth is read. The probe is anonymous by construction, not by
-// filtering: no user, password, token, JWT, nkey or credentials file is ever set.
+// 🔴 THE HOSTNAME CHECK IS PART OF KEEPING THE PROBE ANONYMOUS. nats.go reads
+// credentials from a URL's user information, so a hostname of "secret@nats" would make
+// the probe present the token "secret". The URL is also built structurally, never by
+// concatenation.
+//
+// Nothing in cfg.Auth is read. No user, password, token, JWT, nkey or credentials file
+// is ever set.
 func New(cfg config.NatsConfiguration) (*Probe, error) {
-	if cfg.Hostname == "" {
-		return nil, errors.New("brokerprobe: infrastructure.nats.hostname is empty")
+	if !validHost(cfg.Hostname) {
+		return nil, fmt.Errorf("brokerprobe: infrastructure.nats.hostname %q is not one IP address or DNS name", cfg.Hostname)
 	}
 	if cfg.Port == 0 || cfg.Port > 65535 {
 		return nil, fmt.Errorf("brokerprobe: infrastructure.nats.port %d is not a TCP port", cfg.Port)
@@ -98,22 +134,25 @@ func New(cfg config.NatsConfiguration) (*Probe, error) {
 	if err != nil {
 		return nil, fmt.Errorf("brokerprobe: %w", err)
 	}
-	p := &Probe{
-		url:     "nats://" + net.JoinHostPort(cfg.Hostname, strconv.FormatUint(uint64(cfg.Port), 10)),
-		timeout: DefaultTimeout,
-	}
-	p.tls = tlsConfig
-	return p, nil
+	endpoint := url.URL{Scheme: "nats", Host: net.JoinHostPort(cfg.Hostname, strconv.FormatUint(uint64(cfg.Port), 10))}
+	return &Probe{url: endpoint.String(), tls: tlsConfig, timeout: DefaultTimeout}, nil
 }
 
 // Classify makes one anonymous connection and returns its classification. The
 // connection is closed as soon as it is classified. It never returns anything outside
-// Results.
+// Results, and it returns within the probe's timeout or when ctx is done, whichever
+// comes first.
 func (p *Probe) Classify(ctx context.Context) Result {
+	ctx, cancel := context.WithTimeout(ctx, p.timeout)
+	defer cancel()
+	dialer := &boundedDialer{ctx: ctx}
 	opts := []nats.Option{
 		nats.Name(connectionName),
 		nats.Timeout(p.timeout),
-		nats.SetCustomDialer(&contextDialer{ctx: ctx, timeout: p.timeout}),
+		nats.SetCustomDialer(dialer),
+		// nats.go otherwise resolves the name itself, before calling the dialer and
+		// outside both the context and the timeout. The dialer resolves it instead.
+		nats.SkipHostLookup(),
 		// One attempt, one endpoint. Without these a classified connection could
 		// linger reconnecting, or wander to a server the first one advertised.
 		nats.NoReconnect(),
@@ -128,39 +167,47 @@ func (p *Probe) Classify(ctx context.Context) Result {
 		opts = append(opts, nats.Secure(p.tls.Clone()))
 	}
 	nc, err := nats.Connect(p.url, opts...)
-	return classify(nc, err)
-}
-
-// classify maps what nats.Connect returned to a Result.
-//
-// Open needs a positive proof — no error AND a connection whose status is CONNECTED —
-// because nats.go can return a nil error before it has connected (with
-// RetryOnFailedConnect). Refused needs the broker's own authorization violation.
-// Everything else is Unreachable.
-func classify(nc *nats.Conn, err error) Result {
 	if nc != nil {
-		defer nc.Close()
+		nc.Close()
 	}
-	if err != nil {
-		if errors.Is(err, nats.ErrAuthorization) {
-			return Refused
-		}
-		return Unreachable
-	}
-	if nc != nil && nc.IsConnected() {
+	return classify(err, dialer.connected.Load())
+}
+
+// classify maps what nats.Connect returned, and whether a TCP connection was ever
+// made, to a Result.
+//
+// A nil error is Open. With reconnect and retry-on-failed-connect both off, nats.go
+// returns nil only after the broker answered PING with PONG, so admission has
+// happened; a connection that closed a moment later does not undo that.
+func classify(err error, connected bool) Result {
+	switch {
+	case err == nil:
 		return Open
+	case errors.Is(err, nats.ErrAuthorization):
+		return Refused
+	case !connected:
+		return Unreachable
+	default:
+		return Inconclusive
 	}
-	return Unreachable
 }
 
-// contextDialer dials with the probe's timeout and the caller's context, so a probe
-// started during shutdown does not hold the shutdown up for a full dial.
-type contextDialer struct {
-	ctx     context.Context
-	timeout time.Duration
+// boundedDialer dials inside the probe's context and records whether a TCP connection
+// was made. Once one is, the context's end closes it: nats.go sets a fresh deadline for
+// each step of the handshake, so without this the steps would not share one budget,
+// and a cancelled probe would keep waiting.
+type boundedDialer struct {
+	ctx       context.Context
+	connected atomic.Bool
 }
 
-func (d *contextDialer) Dial(network, address string) (net.Conn, error) {
-	dialer := net.Dialer{Timeout: d.timeout}
-	return dialer.DialContext(d.ctx, network, address)
+func (d *boundedDialer) Dial(network, address string) (net.Conn, error) {
+	var dialer net.Dialer
+	conn, err := dialer.DialContext(d.ctx, network, address)
+	if err != nil {
+		return nil, err
+	}
+	d.connected.Store(true)
+	context.AfterFunc(d.ctx, func() { _ = conn.Close() })
+	return conn, nil
 }

@@ -48,10 +48,16 @@ type Watcher struct {
 
 	mu sync.Mutex
 	// last is the most recent recorded result; "" means there is none, which is the
-	// state before the first probe and after a probe panicked.
+	// state before the first probe, after a probe panicked or was cut short, and after
+	// Run returned.
 	last Result
 	// at is when last was recorded.
 	at time.Time
+	// started numbers probes in the order they began; recorded is the number of the
+	// probe whose result last holds. A probe that finishes after a later-started one
+	// has recorded is discarded, so an older observation never overwrites a newer one.
+	started  uint64
+	recorded uint64
 }
 
 // NewWatcher builds a watcher over classifier that counts every result on counter.
@@ -82,8 +88,10 @@ func NewWatcher(classifier Classifier, counter *prometheus.CounterVec) (*Watcher
 }
 
 // Run probes once immediately and then every interval until ctx is done. It returns
-// when ctx is done.
+// when ctx is done, and clears the observation as it does: a watcher that has stopped
+// does not vouch for the boundary.
 func (w *Watcher) Run(ctx context.Context) {
+	defer w.clear(0)
 	w.ProbeNow(ctx)
 	ticker := time.NewTicker(w.interval)
 	defer ticker.Stop()
@@ -98,54 +106,86 @@ func (w *Watcher) Run(ctx context.Context) {
 }
 
 // ProbeNow runs one probe, records it, and returns its result. ok is false when no
-// result was recorded: the probe panicked (the panic is recovered, logged, and clears
-// the last result, so the watcher reads as not held), or ctx was done by the time it
-// answered (a probe cut short by shutdown says nothing about the broker).
+// result was recorded:
 //
-// A caller deciding whether to start at all calls this once before Run.
+//   - the probe panicked: the panic is recovered and logged;
+//   - ctx was done by the time it answered: a probe cut short by shutdown says nothing
+//     about the broker;
+//   - a probe that began later had already recorded: the older answer is discarded.
+//
+// The first two also clear the observation, so the watcher reads as not held until a
+// probe completes. A caller deciding whether to start at all calls this once before Run.
 func (w *Watcher) ProbeNow(ctx context.Context) (result Result, ok bool) {
+	w.mu.Lock()
+	w.started++
+	gen := w.started
+	w.mu.Unlock()
 	defer func() {
 		if p := recover(); p != nil {
-			w.mu.Lock()
-			w.last, w.at = "", w.now()
-			w.mu.Unlock()
+			w.clear(gen)
 			log.Error().Interface("panic", p).Msg("The broker probe panicked; the broker boundary now reads as NOT held until a probe completes.")
 			result, ok = "", false
 		}
 	}()
 	r := w.classifier.Classify(ctx)
 	if ctx.Err() != nil {
+		w.clear(gen)
 		return "", false
 	}
-	w.record(r)
-	return r, true
+	return r, w.record(gen, r)
 }
 
-// record stores r and counts it.
-func (w *Watcher) record(r Result) {
+// clear drops the observation. gen is the probe that asked, or 0 for the watcher
+// itself; a clear is never itself overwritten by an older probe finishing later.
+func (w *Watcher) clear(gen uint64) {
 	w.mu.Lock()
-	previous := w.last
-	w.last, w.at = r, w.now()
-	w.mu.Unlock()
-	w.counter.WithLabelValues(string(r)).Inc()
-	if r == Open && previous != Open {
-		log.Error().Msg("The broker accepted an anonymous connection: the broker boundary is NOT held.")
-	} else if r != Open && previous == Open {
-		log.Info().Str("result", string(r)).Msg("The broker no longer accepts an anonymous connection; the broker boundary is held again.")
+	w.last, w.at = "", w.now()
+	if gen > w.recorded {
+		w.recorded = gen
 	}
+	w.mu.Unlock()
+}
+
+// holds reports whether r, when fresh, holds the boundary. It names the two results
+// that do rather than excluding Open, so a result this code does not know does not.
+func holds(r Result) bool {
+	return r == Refused || r == Unreachable
+}
+
+// record counts r and, unless a later-started probe has already recorded, stores it.
+// Every completed answer is counted, superseded or not: an open broker seen once is
+// worth an alert even if a later probe saw it closed first.
+func (w *Watcher) record(gen uint64, r Result) bool {
+	w.counter.WithLabelValues(string(r)).Inc()
+	w.mu.Lock()
+	if gen < w.recorded {
+		w.mu.Unlock()
+		return false
+	}
+	previous := w.last
+	w.last, w.at, w.recorded = r, w.now(), gen
+	w.mu.Unlock()
+	switch {
+	case r == Open && previous != Open:
+		log.Error().Msg("The broker accepted an anonymous connection: the broker boundary is NOT held.")
+	case r == Inconclusive && previous != Inconclusive:
+		log.Warn().Msg("The broker probe connected but could not tell whether an anonymous client would be admitted (TLS or protocol failure); the broker boundary reads as NOT held.")
+	case holds(r) && !holds(previous) && previous != "":
+		log.Info().Str("result", string(r)).Msg("The broker refuses an anonymous connection again; the broker boundary is held.")
+	}
+	return true
 }
 
 // BoundaryHeld reports whether the broker is known to refuse an anonymous client.
 //
 // It is true only when the most recent recorded result is Refused or Unreachable AND
 // it was recorded less than three intervals ago. Before the first probe, after a probe
-// panicked, and once the last result has gone stale, it is false. The check names the
-// two results that hold rather than excluding Open, so a result this code does not
-// know reads as not held.
+// panicked or was cut short, after Run returned, and once the last result has gone
+// stale, it is false.
 func (w *Watcher) BoundaryHeld() bool {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	if w.last != Refused && w.last != Unreachable {
+	if !holds(w.last) {
 		return false
 	}
 	return w.now().Sub(w.at) < staleAfterIntervals*w.interval

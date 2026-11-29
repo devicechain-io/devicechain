@@ -68,11 +68,11 @@ func newTestWatcher(t *testing.T, answers ...Result) (*Watcher, *fakeClock, *pro
 }
 
 func TestBoundaryHeldFollowsTheLastResult(t *testing.T) {
-	w, _, _ := newTestWatcher(t, Refused, Open, Unreachable, Open)
+	w, _, _ := newTestWatcher(t, Refused, Open, Unreachable, Inconclusive, Refused)
 	if w.BoundaryHeld() {
 		t.Fatal("held before any probe; a watcher with no answer must read as not held")
 	}
-	for i, want := range []bool{true, false, true, false} {
+	for i, want := range []bool{true, false, true, false, true} {
 		r, ok := w.ProbeNow(context.Background())
 		if !ok {
 			t.Fatalf("probe %d recorded nothing", i)
@@ -133,17 +133,109 @@ func TestAProbeCutShortByShutdownRecordsNothing(t *testing.T) {
 	if got := testutil.ToFloat64(counter.WithLabelValues(string(Open))); got != 0 {
 		t.Errorf("open count = %v, want 0", got)
 	}
+	if w.BoundaryHeld() {
+		t.Error("held after a probe was cut short; the earlier refused must not survive it")
+	}
+}
+
+func TestRunClearsTheObservationWhenItStops(t *testing.T) {
+	s := signalling{calls: make(chan struct{})}
+	w, err := NewWatcher(s, newTestCounter())
+	if err != nil {
+		t.Fatal(err)
+	}
+	w.interval = 10 * time.Millisecond
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { w.Run(ctx); close(done) }()
+	// The second call begins only after the first answer (refused) was recorded.
+	for range 2 {
+		<-s.calls
+	}
+	if !w.BoundaryHeld() {
+		t.Fatal("not held while Run is probing a refusing broker")
+	}
+	cancel()
+	go func() {
+		for range s.calls {
+		}
+	}()
+	<-done
+	close(s.calls)
+	if w.BoundaryHeld() {
+		t.Error("held after Run returned; a stopped watcher must not vouch for the boundary")
+	}
+}
+
+// gated is a Classifier whose first call blocks until released and answers Refused,
+// and whose later calls answer Open at once.
+type gated struct {
+	entered chan struct{}
+	release chan struct{}
+	mu      sync.Mutex
+	calls   int
+}
+
+func (g *gated) Classify(context.Context) Result {
+	g.mu.Lock()
+	g.calls++
+	first := g.calls == 1
+	g.mu.Unlock()
+	if !first {
+		return Open
+	}
+	close(g.entered)
+	<-g.release
+	return Refused
+}
+
+// An older probe finishing after a newer one has recorded must not overwrite it: here
+// the broker was seen refusing, then seen open, and the refusal arrives last.
+func TestAnOlderProbeCannotOverwriteANewerResult(t *testing.T) {
+	g := &gated{entered: make(chan struct{}), release: make(chan struct{})}
+	counter := newTestCounter()
+	w, err := NewWatcher(g, counter)
+	if err != nil {
+		t.Fatal(err)
+	}
+	type outcome struct {
+		r  Result
+		ok bool
+	}
+	older := make(chan outcome, 1)
+	go func() {
+		r, ok := w.ProbeNow(context.Background())
+		older <- outcome{r, ok}
+	}()
+	<-g.entered
+	if r, ok := w.ProbeNow(context.Background()); r != Open || !ok {
+		t.Fatalf("newer probe = %q, %v; want open, recorded", r, ok)
+	}
+	close(g.release)
+	o := <-older
+	if o.ok {
+		t.Error("the older probe's result was recorded over the newer one")
+	}
+	if w.BoundaryHeld() {
+		t.Error("held after an open broker was seen; the older refusal overwrote it")
+	}
+	// Both answers are counted: the open one must reach the alert either way.
+	for r, want := range map[Result]float64{Open: 1, Refused: 1} {
+		if got := testutil.ToFloat64(counter.WithLabelValues(string(r))); got != want {
+			t.Errorf("%s = %v, want %v", r, got, want)
+		}
+	}
 }
 
 func TestTheCounterIsPreSeededAndCountsEveryResult(t *testing.T) {
-	w, _, counter := newTestWatcher(t, Open, Refused, Refused, Unreachable)
+	w, _, counter := newTestWatcher(t, Open, Refused, Refused, Unreachable, Inconclusive)
 	if got := testutil.CollectAndCount(counter); got != len(Results) {
 		t.Fatalf("series before any probe = %d, want %d pre-seeded", got, len(Results))
 	}
-	for range 4 {
+	for range 5 {
 		w.ProbeNow(context.Background())
 	}
-	for r, want := range map[Result]float64{Open: 1, Refused: 2, Unreachable: 1} {
+	for r, want := range map[Result]float64{Open: 1, Refused: 2, Unreachable: 1, Inconclusive: 1} {
 		if got := testutil.ToFloat64(counter.WithLabelValues(string(r))); got != want {
 			t.Errorf("%s = %v, want %v", r, got, want)
 		}
