@@ -8,6 +8,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	"github.com/devicechain-io/dc-automation/config"
@@ -94,6 +95,22 @@ type wiring struct {
 	device    *svcclient.Seam
 }
 
+// readiness is the condition the pod registers: the area's own condition AND a successful wiring.
+// wirePeers captures its gates once at startup, so a credential repaired after a failed start would
+// turn the probe ready while every request is still refused; holding the pod unready until a
+// restart keeps "ready" meaning "can serve".
+func (w *wiring) readiness(ready func() error) func() error {
+	return func() error {
+		if err := ready(); err != nil {
+			return err
+		}
+		if w.lifecycle == nil {
+			return errors.New("wiring failed at startup; restart required")
+		}
+		return nil
+	}
+}
+
 // wirePeers builds the area's two mint sites and its readiness condition, each token carrying only
 // what its own peer needs:
 //   - tenant:read, to user-management, behind the STRICT lifecycle gate automationInfo passes;
@@ -107,12 +124,15 @@ func wirePeers(ms *core.Microservice, peers *svcclient.Peers, deviceManagement m
 	if ready == nil {
 		ready = peers.Ready
 	}
-	ms.AddReadinessCondition("area-bound mint credential", ready)
-
 	w := &wiring{}
+	ms.AddReadinessCondition("area-bound mint credential", w.readiness(ready))
+
 	deleted, strict := governance.NewTenantLifecycleGatesFor(peers, gates)
 	if strict != nil {
 		w.lifecycle = &graphql.Lifecycle{Strict: strict, Deleted: deleted}
+	} else {
+		log.Error().Msg("the tenant lifecycle gate could not be built (the area-bound credential is missing or unusable); " +
+			"the pod stays unready and a restart is needed once the credential is fixed, because the wiring is captured at startup.")
 	}
 	if seam, err := peers.Seam(deviceManagement, auth.DeviceRead); err != nil {
 		log.Warn().Err(err).Msg("device-management is not reachable with an area-bound token; nothing in this release reads it.")

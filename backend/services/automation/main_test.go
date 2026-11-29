@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/devicechain-io/dc-automation/graphql"
 	mscfg "github.com/devicechain-io/dc-microservice/config"
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/prometheus/client_golang/prometheus"
@@ -61,10 +62,22 @@ func TestWirePeersRegistersTheReadinessCondition(t *testing.T) {
 	require.Equal(t, http.StatusServiceUnavailable, code)
 	require.False(t, strings.Contains(body, "credential"), "the probe body leaks the condition's reason: %q", body)
 
-	ms, readyz = probedService(t)
-	wirePeers(ms, peers, mscfg.ServiceEndpoint{}, nil, func() error { return nil })
-	code, _ = readyz()
-	require.Equal(t, http.StatusOK, code, "control: a passing condition leaves the pod ready")
+	w := &wiring{lifecycle: &graphql.Lifecycle{}}
+	require.NoError(t, w.readiness(func() error { return nil })(), "control: a passing condition on a wired pod is ready")
+}
+
+// A credential that is unusable at startup leaves the gates unbuilt; the condition may later pass
+// (the Secret is repaired and re-projected) but the wiring is captured once, so the pod must stay
+// unready until it restarts rather than report ready while refusing everything.
+func TestWirePeersStaysUnreadyWhenWiringFailed(t *testing.T) {
+	peers, err := buildPeers(mscfg.InfrastructureConfiguration{}, area)
+	require.NoError(t, err)
+
+	ms, readyz := probedService(t)
+	w := wirePeers(ms, peers, mscfg.ServiceEndpoint{}, nil, func() error { return nil })
+	require.Nil(t, w.lifecycle, "premise: wiring failed (no credential mounted)")
+	code, _ := readyz()
+	require.Equal(t, http.StatusServiceUnavailable, code, "the condition passes but the wiring did not")
 }
 
 // With nothing injected the condition is the area's own: no credential is mounted here and no
