@@ -282,7 +282,7 @@ func (u *uplinkRunner) carry(source string, raw rawMessage, mark func(*model.Unr
 		return
 	}
 
-	if !u.readings(source, raw.tenant, raw.meterAt, raw.redelivery, raw.origin, charge) {
+	if !raw.chargeDeviceReadings(charge) || !u.readings(source, raw.tenant, raw.meterAt, raw.redelivery, raw.origin, charge) {
 		u.count(DeviceUplinkRateLimited)
 		if raw.shed != nil {
 			raw.shed()
