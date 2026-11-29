@@ -112,10 +112,18 @@ func (rdb *RdbManager) computePostgresDsn(pg *PostgresConfig) (string, error) {
 	// not exist — so a migration against a fresh database fails with
 	// "relation does not exist". `public` stays on the path so extension functions
 	// installed there (TimescaleDB's create_hypertable, etc.) remain resolvable.
+	//
+	// A verify-only area's path is its schema ALONE: its role can create nothing anywhere, so
+	// there is no extension function it needs from public and no reason to resolve an
+	// unqualified name outside its own schema.
+	searchPath := rdb.Microservice.FunctionalArea + ",public"
+	if rdb.Mode == ModeVerifyOnly {
+		searchPath = rdb.Microservice.FunctionalArea
+	}
 	dsn := postgresKeywordDSN(pg.Username, pg.Password, pg.Hostname, pg.Port,
 		rdb.Microservice.InstanceId, sslMode,
 		map[string]string{
-			"search_path": rdb.Microservice.FunctionalArea + ",public",
+			"search_path": searchPath,
 			// gorm.Open dials as part of opening — it probes the server version — and
 			// takes no context, so this is the ONLY thing bounding that dial. Without it
 			// the retry wrapper around it can spend an unbounded time in one attempt.
@@ -158,14 +166,28 @@ func (rdb *RdbManager) initializePostgres(ctx context.Context) error {
 		return err
 	}
 
+	// Sharded verify-only is not implemented, and a verify-only area that silently opened
+	// shards as an owner would be the opposite of the mode. Refused before any connection.
+	if rdb.Mode == ModeVerifyOnly && len(pgconf.Shards) > 0 {
+		return fmt.Errorf("%s: shard groups are configured, and a verify-only area cannot use "+
+			"them: sharded verify-only is not implemented", rdb.Microservice.FunctionalArea)
+	}
+
 	// Bootstrap the postgres database/schema if needed, retrying so a few seconds
 	// of Postgres lag on a cluster restart degrades into a retry rather than a
 	// crash-loop (A6). bootstrapPostgres only creates what is missing, so a
 	// re-attempt after a partial failure is safe.
-	if err := core.RetryInfraConnect(ctx, "postgres", func(ctx context.Context) error {
-		return rdb.bootstrapPostgres(ctx, pgconf)
-	}); err != nil {
-		return err
+	//
+	// Not in verify-only mode: it is DDL (CREATE SCHEMA), and its existence check reads
+	// information_schema.schemata, which hides schemas the caller has no privilege on — a
+	// role that owns nothing would read its own area's schema as absent and try to create it.
+	// The verify-only start finds the schema in pg_namespace instead.
+	if rdb.Mode != ModeVerifyOnly {
+		if err := core.RetryInfraConnect(ctx, "postgres", func(ctx context.Context) error {
+			return rdb.bootstrapPostgres(ctx, pgconf)
+		}); err != nil {
+			return err
+		}
 	}
 
 	// Connect to database using params from instance configuration (also retried).

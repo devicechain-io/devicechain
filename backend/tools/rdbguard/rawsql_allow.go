@@ -59,6 +59,18 @@ var rawSQLAllowList = []siteEntry{
 		Why: "reads relation sizes from the pg_class catalog for one table name; returns no tenant rows",
 	},
 	{
+		Path: "backend/core/rdb/grants.go", Func: "ApplyRuntimeGrants", Count: 1,
+		Why: "the migration job's REVOKE / GRANT / COMMENT ON SCHEMA statements for an area's runtime role, " +
+			"built from the area schema, the role and the manifest's table and column names, every one " +
+			"quoted with QuoteIdentifier; privilege DDL that reads and writes no row",
+	},
+	{
+		Path: "backend/core/rdb/mode.go", Func: "chainMissing", Count: 1,
+		Why: "reads the ids of the area's gormigrate bookkeeping table, whose schema-qualified name is " +
+			"formatted in with QuoteIdentifier because an identifier cannot be bound; the table has no " +
+			"tenant column",
+	},
+	{
 		Path: "backend/core/rdb/token_index.go", Func: "CreatePartialUniqueIndex", Count: 1,
 		Why: "CREATE UNIQUE INDEX DDL built from a caller-supplied table and index name; touches no rows",
 	},
