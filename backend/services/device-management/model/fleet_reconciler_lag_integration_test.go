@@ -16,6 +16,7 @@ import (
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/ledger"
 	"github.com/devicechain-io/dc-microservice/rdb"
+	"github.com/devicechain-io/dc-microservice/rdb/sqlitetest"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 )
@@ -246,6 +247,38 @@ func TestReconcilerLagSkipsWhileAnotherReplicaMeasuresOnPostgres(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, api.MeasureFleetReconcilerLag(ctx))
 	require.Equal(t, 0.0, reconcilerLag())
+}
+
+// A sharded pod whose pass finds the measurement's lock held by another replica never runs the
+// measurement, so the refusal inside it (errFleetReconcilerLagSharded) is never reached; the pass
+// still has to publish "not measurable" (0), or a pod that was measurable before sharding was
+// turned on keeps reading 1 beside its NaN and stays eligible to raise the lag alert for as long as
+// another replica keeps winning the lock. The first pass, unsharded, is the control that leaves 1.
+func TestReconcilerLagSkippedShardedPassPublishesNotMeasurableOnPostgres(t *testing.T) {
+	freshBulkMetrics(t)
+	api := NewApi(driverPGManager(t))
+	ctx := context.Background()
+	require.NoError(t, api.MeasureFleetReconcilerLag(ctx))
+	require.Equal(t, 1.0, lagMeasurable(), "an unsharded pass publishes measurable")
+	require.Equal(t, 0.0, reconcilerLag())
+
+	require.NoError(t, api.RDB.EnableSharding(everyTenantAtHome{}, map[int]*gorm.DB{1: sqlitetest.OpenDSN(t, sqlitetest.MemoryDSN(t), nil)}))
+	pool, err := api.RDB.Database.DB()
+	require.NoError(t, err)
+	conn, err := pool.Conn(ctx)
+	require.NoError(t, err)
+	defer conn.Close()
+	key := rdb.AdvisoryLockKey(fleetReconcilerLagLockName)
+	_, err = conn.ExecContext(ctx, "SELECT pg_advisory_lock($1)", key)
+	require.NoError(t, err)
+	defer func() {
+		_, err := conn.ExecContext(ctx, "SELECT pg_advisory_unlock($1)", key)
+		require.NoError(t, err)
+	}()
+
+	require.ErrorIs(t, api.MeasureFleetReconcilerLag(ctx), core.ErrPassSkipped, "the pass skips: another replica holds the lock")
+	require.True(t, math.IsNaN(reconcilerLag()), "a skipped pass publishes NaN; got %v", reconcilerLag())
+	require.Equal(t, 0.0, lagMeasurable(), "a skipped sharded pass still publishes not measurable")
 }
 
 // The throughput run's lag bound, on the instance-wide measurement the gauge publishes. The run
