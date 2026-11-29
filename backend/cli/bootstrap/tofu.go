@@ -763,6 +763,12 @@ func infraVarsIn(st *State, rootdir string) []string {
 	// password + seed go into the instance config in helmInstall; nats-server
 	// bcrypt-compares the plaintext, so the broker and clients agree. (tfexec passes
 	// vars as argv, no shell — the hash's `$` is literal.)
+	// The area-bound areas this run deploys, so the instance root refuses them on a broker without
+	// authentication (its precondition beside nats_enable_auth). Outside the block below on
+	// purpose: it is the run WITHOUT broker authentication that the precondition exists for.
+	if v := tofuAreaBoundVar(st); v != "" {
+		vars = append(vars, v)
+	}
 	if pub := st.Values["natsCalloutIssuerPublic"]; pub != "" {
 		vars = append(vars,
 			"nats_enable_auth=true",

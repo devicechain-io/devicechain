@@ -19,6 +19,7 @@ template is skipped.
 path where this Secret is NOT rendered — that is the path it exists for. See
 devicechain.validateInstanceConfigSource. */}}
 {{- include "devicechain.validateInstanceConfigSource" . }}
+{{- include "devicechain.validateAreaConfigSource" . }}
 {{- if not .Values.instance.existingSecret }}
 apiVersion: v1
 kind: Secret
@@ -30,4 +31,28 @@ metadata:
 type: Opaque
 stringData:
   instance: {{ include "devicechain.instanceConfig" . | quote }}
+{{- end }}
+{{- /* Each enabled area-bound area's RUNTIME document, reduced from the one above
+(devicechain.areaDocument), which that area's pods mount in place of it. Its migrate document is not
+rendered here: it carries the database owner's credential and is mounted by the area's migration Job
+alone, which renders its own hook-scoped copy. Under instance.existingSecret whoever supplies the
+instance Secret supplies these too (dcctl writes both). */}}
+{{- if not .Values.instance.existingSecret }}
+{{- $root := . }}
+{{- $enabled := splitList "," (include "devicechain.enabledAreas" .) }}
+{{- range $area := splitList "," (include "devicechain.areaBoundAreas" .) }}
+{{- if has $area $enabled }}
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: {{ include "devicechain.areaConfigSecret" (dict "root" $root "area" $area "purpose" "runtime") }}
+  namespace: {{ include "devicechain.instanceNamespace" $root }}
+  labels:
+    {{- include "devicechain.instanceLabels" $root | nindent 4 }}
+type: Opaque
+stringData:
+  instance: {{ include "devicechain.areaDocument" (dict "root" $root "area" $area "purpose" "runtime") | quote }}
+{{- end }}
+{{- end }}
 {{- end }}

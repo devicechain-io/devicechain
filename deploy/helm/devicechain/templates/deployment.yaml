@@ -187,7 +187,13 @@ spec:
         Secret therefore does not roll pods; restart them, or manage the Secret outside
         the chart. dcctl's own credentials (LwM2M pre-shared keys, Sparkplug broker
         passwords) are not extraSecrets: see credentialsChecksum below. */}}
+        {{- /* An area-bound area mounts its own reduced document, so its pods roll on that document's
+        digest and not the instance document's (devicechain.areaConfigChecksum). */}}
+        {{- if has $area $areaBound }}
+        checksum/instance-secret: {{ include "devicechain.areaConfigChecksum" (dict "root" $root "area" $area) | quote }}
+        {{- else }}
         checksum/instance-secret: {{ include "devicechain.instanceConfigChecksum" $root | quote }}
+        {{- end }}
         checksum/microservice-config: {{ include "devicechain.microserviceConfig" $root | sha256sum }}
         {{- $extraShape := list }}
         {{- range $s := $root.Values.extraSecrets | default list }}
@@ -477,9 +483,18 @@ spec:
               readOnly: true
             {{- end }}
       volumes:
+        {{- /* 🔴 An area-bound area mounts its REDUCED runtime document (devicechain.areaConfigSecret),
+        at the same path, and never the instance document: that one carries every shared credential
+        (the service-auth secret, the root key, the database owner's password, the broker logins).
+        It never mounts the migrate document either, which keeps the owner's credential; only the
+        area's migration Job does. */}}
         - name: instance-config
           secret:
+            {{- if has $area $areaBound }}
+            secretName: {{ include "devicechain.areaConfigSecret" (dict "root" $root "area" $area "purpose" "runtime") }}
+            {{- else }}
             secretName: {{ include "devicechain.instanceConfigSecret" $root }}
+            {{- end }}
         - name: microservice-config
           configMap:
             name: {{ include "devicechain.microserviceConfigMap" $root }}

@@ -125,9 +125,8 @@ instance:
   # endpoint have one; each is mounted into that area ALONE and into user-management, which checks
   # it, at /etc/dci-mint/<area>/credential. An area not listed uses `dci-<id>-mint-<area>`, the
   # Secret `dcctl` writes. The area-bound endpoint enforces the area's authority ceiling on every
-  # token minted through it, and the area's own client never uses the shared service secret. That
-  # is not yet a limit on the area as a whole: until the area is given a restricted instance
-  # document, its pod still mounts the instance document, which carries the shared service secret.
+  # token minted through it, and the area's pod mounts a reduced instance document (below) that
+  # carries no shared credential, the shared service secret included.
   areaMintSecrets: {}
   # Per-area relational-store logins: a map of area name to the name of the Secret holding THAT
   # area's own database login (keys `username` and `password`). Only the areas whose serving pods
@@ -144,6 +143,13 @@ instance:
   # password rolls the pods still holding the old one. `dcctl` sets it from the stamp it writes on
   # the Secret; an install that manages its own Secrets sets it, or restarts the area's pods itself.
   areaDatabaseLoginGenerations: {}
+  # The area-bound areas' reduced instance documents. Each such area (automation) mounts
+  # `dci-<id>-config-<area>` at /etc/dci-config in place of the instance document: the same
+  # document reduced to an allow-list of leaves (devicechain.areaDocumentPaths, held to the Go
+  # reducer byte for byte), so its pod holds no shared credential. With inline config the chart
+  # renders it; under existingSecret whoever writes the instance Secret writes this one too (dcctl
+  # does) and states its sha256 here, per area, for the same reason existingSecretChecksum exists.
+  areaConfigChecksums: {}
   # Instance-wide configuration mounted at /etc/dci-config/instance and read by
   # every service (infrastructure endpoints + persistence). Rendered verbatim as
   # JSON into a Secret; keys are matched case-insensitively to the Go config struct.

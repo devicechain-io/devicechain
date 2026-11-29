@@ -3,8 +3,12 @@
 {{- $np := .Values.networkPolicy -}}
 {{- $infra := $root.Values.instance.config.infrastructure -}}
 {{- $areas := splitList "," (include "devicechain.enabledAreas" .) -}}
-{{- if not (has "outbound-connectors" $areas) -}}
-{{- fail "networkPolicy.enabled is set, but outbound-connectors is not among the enabled functional areas. The policy exists to bound that one service's tenant-configured broker and cloud egress; with the area absent it would select no pods and quietly protect nothing. Enable the area (profile 'full', or --enable-area outbound-connectors), or set networkPolicy.enabled=false." -}}
+{{- $boundOn := list -}}
+{{- range $b := splitList "," (include "devicechain.areaBoundAreas" .) -}}
+{{- if has $b $areas -}}{{- $boundOn = append $boundOn $b -}}{{- end -}}
+{{- end -}}
+{{- if not (or (has "outbound-connectors" $areas) $boundOn) -}}
+{{- fail "networkPolicy.enabled is set, but neither outbound-connectors nor an area-bound area (automation) is among the enabled functional areas. The policy exists to bound those services' egress; with none of them enabled it would select no pods and quietly protect nothing. Enable one (profile 'full', or --enable-area), or set networkPolicy.enabled=false." -}}
 {{- end -}}
 {{/*
   The address space a tenant destination may not reach.
@@ -82,6 +86,7 @@
 {{- if not $np.infrastructureNamespaceSelector -}}
 {{- fail "networkPolicy.enabled is set but networkPolicy.infrastructureNamespaceSelector is empty. That selector is how outbound-connectors is allowed to reach the SHARED RELATIONAL STORE; with it empty the policy would deny it, and a denied connection in Kubernetes BLACKHOLES rather than refusing — the service would hang on every dispatch instead of failing, and its readiness would not tell you why. Set it to the labels on the namespace holding that store, which is the cluster's own namespace rather than this instance's (the one dcctl creates carries devicechain.io/component: infrastructure). The broker is NOT this selector's business: NATS runs in the instance's own namespace and the policy derives that namespace from the broker hostname it is configured with." -}}
 {{- end -}}
+{{- if has "outbound-connectors" $areas }}
 # ---------------------------------------------------------------------------
 # Egress boundary for outbound-connectors (ADR-060, ADR-023).
 #
@@ -286,6 +291,82 @@ spec:
               {{- range $blockedIPv6 }}
               - {{ . | quote }}
               {{- end }}
+{{- end }}
+{{- /*
+  Egress boundary for each enabled AREA-BOUND area (automation).
+
+  Such an area reads its peers over HTTP with an area-bound service token and holds no broker
+  login, so its pods reach exactly: cluster DNS, user-management (the governance read on the
+  public port, the area-bound mint and the JWKS on the internal one), device-management's public
+  port (the seam it reads devices through), and the relational store. 🔴 NO BROKER RULE: the area
+  has no business on the broker, so a policy-enforcing CNI drops its connection there before the
+  broker's own authentication is even asked. Nothing else: no internet, no other area, no
+  in-cluster telemetry collector (state one in networkPolicy.additionalAllowedCidrs if tracing is
+  on).
+
+  Policies union, so this object is the whole of the area's egress only while no other policy
+  selects its pods; the outbound-connectors policy above selects by that area's labels alone, and
+  a chart test holds the complete set of peers every policy selecting the area's pods allows.
+  🔴 The relational-store rule is namespace-wide on the store's port, as the outbound-connectors
+  one is: a second datastore on that port in the infrastructure namespace is reachable too. The
+  area's database login is what keeps it to its own schema there.
+*/}}
+{{- range $area := $boundOn }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ $root.Values.instance.id }}-{{ $area }}-egress
+  namespace: {{ include "devicechain.instanceNamespace" $root }}
+  labels:
+    {{- include "devicechain.areaLabels" (dict "root" $root "area" $area) | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "devicechain.areaLabels" (dict "root" $root "area" $area) | nindent 6 }}
+  policyTypes:
+    - Egress
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              {{- toYaml $np.dnsNamespaceSelector | nindent 14 }}
+      ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              {{- toYaml $np.infrastructureNamespaceSelector | nindent 14 }}
+      ports:
+        - protocol: TCP
+          port: {{ if $np.externalConfigPorts }}{{ $np.externalConfigPorts.rdb }}{{ else }}{{ $root.Values.instance.config.persistence.rdb.configuration.port }}{{ end }}
+    - to:
+        - podSelector:
+            matchLabels:
+              {{- include "devicechain.areaLabels" (dict "root" $root "area" "user-management") | nindent 14 }}
+      ports:
+        - protocol: TCP
+          port: {{ $root.Values.service.port }}
+        - protocol: TCP
+          port: {{ include "devicechain.authInternalPort" $root }}
+    - to:
+        - podSelector:
+            matchLabels:
+              {{- include "devicechain.areaLabels" (dict "root" $root "area" "device-management") | nindent 14 }}
+      ports:
+        - protocol: TCP
+          port: {{ $root.Values.service.port }}
+    {{- with $np.additionalAllowedCidrs }}
+    - to:
+        {{- range . }}
+        - ipBlock:
+            cidr: {{ . | quote }}
+        {{- end }}
+    {{- end }}
+{{- end }}
 {{- /*
   The internal auth listener: who may reach it.
 

@@ -351,6 +351,8 @@ func TestNetworkPolicyNeedsItsPortsRestatedUnderAnExternalSecret(t *testing.T) {
 		v["profile"] = "full"
 		v["ingress"] = map[string]interface{}{"enabled": true, "host": "dc.example.com"}
 		v["networkPolicy"] = map[string]interface{}{"enabled": true}
+		// Profile full ships automation, whose own reduced document needs its digest stated too.
+		v["instance"].(map[string]interface{})["areaConfigChecksums"] = map[string]interface{}{"automation": digest("b")}
 		return v
 	}
 

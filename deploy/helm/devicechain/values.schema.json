@@ -110,7 +110,7 @@
         },
         "areaMintSecrets": {
           "type": "object",
-          "description": "Area-bound mint credentials: a map of area name to the name of the Secret holding that area's service-token mint credential (key `credential`). Only areas that mint through the area-bound endpoint have one; each is mounted into that area ALONE and into user-management, which checks it, at /etc/dci-mint/<area>/credential. An area not listed uses dci-<id>-mint-<area>, the Secret dcctl writes. The area-bound endpoint enforces the area's authority ceiling on every token minted through it, and the area's own client never uses the shared service secret. That is not yet a limit on the area as a whole: until the area is given a restricted instance document, its pod still mounts the instance document, which carries the shared service secret.",
+          "description": "Area-bound mint credentials: a map of area name to the name of the Secret holding that area's service-token mint credential (key `credential`). Only areas that mint through the area-bound endpoint have one; each is mounted into that area ALONE and into user-management, which checks it, at /etc/dci-mint/<area>/credential. An area not listed uses dci-<id>-mint-<area>, the Secret dcctl writes. The area-bound endpoint enforces the area's authority ceiling on every token minted through it, and the area's pod mounts a reduced instance document that carries no shared credential, the shared service secret included.",
           "additionalProperties": {
             "type": "string"
           }
@@ -127,6 +127,14 @@
           "description": "Per-area generation of the area's own database login: a map of area name to a non-secret stamp that changes whenever that login's password does. It is written onto the area's pod template as devicechain.io/rdb-login-generation, so a new password rolls the pods still holding the old one. dcctl sets it from the stamp it writes on the Secret.",
           "additionalProperties": {
             "type": "string"
+          }
+        },
+        "areaConfigChecksums": {
+          "type": "object",
+          "description": "Required under existingSecret for each enabled area-bound area (automation): a map of area name to the sha256 of the `instance` document in that area's own Secret, dci-<id>-config-<area>, as 64 lowercase hex characters. An area-bound area mounts that reduced document in place of the instance document, so its pods hold no shared credential; the chart cannot read the Secret, so this digest is what rolls the area's pods when it changes. dcctl writes both the Secret and this value. Ignored with inline config, where the chart renders the reduced document and hashes it itself.",
+          "additionalProperties": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$"
           }
         },
         "natsLoginSecrets": {
@@ -566,7 +574,7 @@
       "properties": {
         "enabled": {
           "type": "boolean",
-          "description": "Render the egress NetworkPolicy for outbound-connectors. Check that your CNI enforces policy before treating it as a control."
+          "description": "Render the egress NetworkPolicies for outbound-connectors and, when enabled, automation; at least one of the two areas must be enabled. Check that your CNI enforces policy before treating it as a control."
         },
         "infrastructureNamespaceSelector": {
           "type": "object",
@@ -614,7 +622,7 @@
         }
       },
       "additionalProperties": false,
-      "description": "Optional egress NetworkPolicy for outbound-connectors, a network-level second layer over the egress guard every tenant connector already dials through. Off by default. It only has effect on a CNI that enforces NetworkPolicy, and traffic it denies is dropped rather than refused, so a missing peer shows up as timeouts. The blocked address space is fixed in the template; the old blocked-range keys are rejected, and additionalAllowedCidrs is the way to permit a destination."
+      "description": "Optional egress NetworkPolicies for outbound-connectors and, when it is enabled, the automation area (DNS, user-management, device-management and the relational store only, no broker): a network-level second layer over the egress guard every tenant connector already dials through. Off by default. It only has effect on a CNI that enforces NetworkPolicy, and traffic it denies is dropped rather than refused, so a missing peer shows up as timeouts. The blocked address space is fixed in the template; the old blocked-range keys are rejected, and additionalAllowedCidrs is the way to permit a destination."
     },
     "podDisruptionBudget": {
       "type": "object",
