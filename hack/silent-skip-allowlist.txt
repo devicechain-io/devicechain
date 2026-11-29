@@ -46,6 +46,11 @@ github.com/devicechain-io/dcctl/bootstrap TestInstanceDatabaseDestroyEndsOpenAre
 github.com/devicechain-io/dcctl/bootstrap TestInstanceDatabaseUpgradeCreatesAreaLoginIdempotently # Opt-in DCCTL_TEST_POSTGRES_URL database suite requires a real PostgreSQL server.
 github.com/devicechain-io/dcctl/bootstrap TestInstanceDatabaseDestroyDropsAreaLogins # Opt-in DCCTL_TEST_POSTGRES_URL database suite requires a real PostgreSQL server.
 github.com/devicechain-io/dcctl/bootstrap TestInstanceDatabaseRoleSharingThePrefixIsNotAnAreaLogin # Opt-in DCCTL_TEST_POSTGRES_URL database suite requires a real PostgreSQL server.
+github.com/devicechain-io/dcctl/bootstrap TestInstanceDatabaseAreaLoginSwitchedToNologinIsRestored # Opt-in DCCTL_TEST_POSTGRES_URL database suite requires a real PostgreSQL server.
+github.com/devicechain-io/dcctl/bootstrap TestInstanceDatabaseRolloutPeakRefusesAShrinkingInstanceThatAddsAnAreaLogin # Opt-in DCCTL_TEST_POSTGRES_URL database suite requires a real PostgreSQL server.
+github.com/devicechain-io/dcctl/bootstrap TestInstanceDatabaseUnchangedUpgradeRepairsAReplacedAreaPassword # Opt-in DCCTL_TEST_POSTGRES_URL database suite requires a real PostgreSQL server.
+github.com/devicechain-io/dcctl/bootstrap TestInstanceDatabaseBootstrapStepGivesAreaLoginsTheirSecretsPasswords # Opt-in DCCTL_TEST_POSTGRES_URL database suite requires a real PostgreSQL server.
+github.com/devicechain-io/dcctl/bootstrap TestInstanceDatabaseUpgradeBracketGivesAreaLoginsTheirSecretsPasswordsAndShrinksAfter # Opt-in DCCTL_TEST_POSTGRES_URL database suite requires a real PostgreSQL server.
 github.com/devicechain-io/dcctl/bootstrap TestInstanceDatabaseRefusesARoleItDidNotCreate # Opt-in DCCTL_TEST_POSTGRES_URL database suite requires a real PostgreSQL server.
 github.com/devicechain-io/dcctl/bootstrap TestInstanceDatabaseDropRemovesBothAndIsIdempotent # Opt-in DCCTL_TEST_POSTGRES_URL database suite requires a real PostgreSQL server.
 github.com/devicechain-io/dcctl/bootstrap TestTheProvisionerStatementConvergesTheRole # Opt-in DCCTL_TEST_POSTGRES_URL database suite requires a real PostgreSQL server.
