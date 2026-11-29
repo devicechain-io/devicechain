@@ -50,13 +50,12 @@ func CheckFleetOperationActivation(tx *gorm.DB) error {
 		Defaults  int64
 	}
 	// A default for the marker at the database or role level would mark EVERY writer, which is the guard
-	// switched off without touching the trigger or the function.
+	// switched off without touching the trigger or the function. The readiness answer reads the same
+	// expression (fleetOperationProtocolDefaults), so the two cannot disagree about it.
 	if err := tx.Raw(`SELECT current_setting('transaction_isolation') AS isolation,
   EXISTS (SELECT 1`+fleetOperationEnforcementCatalogSQL+`
     AND t.tgenabled = 'A') AS enforced,
-  (SELECT count(*) FROM pg_catalog.pg_db_role_setting s
-WHERE (s.setdatabase = 0 OR s.setdatabase = (SELECT oid FROM pg_catalog.pg_database WHERE datname = current_database()))
-  AND EXISTS (SELECT 1 FROM unnest(s.setconfig) c WHERE c LIKE 'devicechain.attr_protocol=%')) AS defaults`,
+  `+fleetOperationProtocolDefaultsSQL+` AS defaults`,
 		FleetOperationEnforcementFunction, FleetOperationEnforcementFunctionMD5, FleetOperationEnforcementTrigger).Scan(&facts).Error; err != nil {
 		return fmt.Errorf("read the facts for the activation check: %w", err)
 	}
@@ -73,4 +72,26 @@ WHERE (s.setdatabase = 0 OR s.setdatabase = (SELECT oid FROM pg_catalog.pg_datab
 		return fmt.Errorf("%w: a default for devicechain.attr_protocol is set on the database or a role, which marks every writer", ErrFleetOperationNotActivated)
 	}
 	return nil
+}
+
+// fleetOperationProtocolDefaultsSQL counts the database-level and role-level defaults for the
+// writer-protocol marker that apply in this database: a row of pg_db_role_setting for this
+// database or for every database, for any role, that sets devicechain.attr_protocol. Any such
+// default marks every writer it reaches, so the guard is off without a change to the trigger or the
+// function. It is the one inspection of those defaults: the activation check embeds it in its single
+// facts query and the readiness answer runs it through fleetOperationProtocolDefaults, so the
+// observation and the posting-time decision cannot drift apart.
+const fleetOperationProtocolDefaultsSQL = `(SELECT count(*) FROM pg_catalog.pg_db_role_setting s
+WHERE (s.setdatabase = 0 OR s.setdatabase = (SELECT oid FROM pg_catalog.pg_database WHERE datname = current_database()))
+  AND EXISTS (SELECT 1 FROM unnest(s.setconfig) c WHERE c LIKE 'devicechain.attr_protocol=%'))`
+
+// fleetOperationProtocolDefaults reports how many database-level or role-level defaults for the
+// writer-protocol marker apply in this database, by the activation check's own expression. A
+// failed read is returned as an error, never as zero.
+func fleetOperationProtocolDefaults(db *gorm.DB) (int64, error) {
+	var n int64
+	if err := db.Raw(`SELECT ` + fleetOperationProtocolDefaultsSQL).Scan(&n).Error; err != nil {
+		return 0, err
+	}
+	return n, nil
 }
