@@ -28,7 +28,11 @@ import (
 // returns the error: it never runs unconfined. PROC_THREAD_ATTRIBUTE_JOB_LIST would
 // assign the job at creation, but only through a CreateProcess call of Run's own,
 // which would leave os/exec behind. The window that remains: dcctl itself ended
-// between the create and the assignment leaves the command suspended, outside any job.
+// between the create and the assignment leaves the command suspended, outside any job. That leaks a suspended process (it ran no code and
+// spawned nothing) until the machine restarts; closing the window means a hand-rolled CreateProcess with a
+// kill-on-close job supplied through the JOB_LIST attribute, which is deferred as large
+// for a rare leak. Linux has a parent-death signal for the equivalent case (see
+// pdeathsig_linux.go); Windows has no such cover.
 //
 // RunWith is Run with Options (see each; EndTreeOnExit is what Run always does here, and
 // Sweep does nothing, since nothing leaves a job that does not allow breakaway).
