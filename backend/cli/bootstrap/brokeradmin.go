@@ -54,28 +54,88 @@ func brokerAdminJobName(instance string) string { return instance + brokerAdminJ
 // read leaves the error as it was: this is a diagnosis added on top of a failure that is already
 // being reported.
 func brokerAdminFailure(ctx context.Context, kubeContext, instance string, err error) error {
-	if err == nil || !strings.Contains(err.Error(), brokerAdminJobName(instance)) {
-		return err
+	return hookJobsFailure(ctx, kubeContext, instance, err, []hookJob{brokerAdminHookJob(instance)})
+}
+
+// hookJob is one of the chart's pre-install/pre-upgrade hook Jobs, as a failure reports it.
+type hookJob struct {
+	// name is the Job's name, which Helm's sentence for a failed hook carries.
+	name string
+	// what names the Job to an operator.
+	what string
+	// retry is the sentence ending the report: what to run once the cause is fixed.
+	retry string
+}
+
+func brokerAdminHookJob(instance string) hookJob {
+	return hookJob{
+		name:  brokerAdminJobName(instance),
+		what:  "The broker administrator",
+		retry: fmt.Sprintf("Fix what it names and run the upgrade again, or run `dcctl broker reconcile %s` to retry only the reconcile", instance),
 	}
-	_, _, typed, cerr := kubeClients(kubeContext)
-	if cerr != nil {
-		return err
+}
+
+// hookJobsFailure is hookJobFailure on the run's cluster, for the first of jobs that err names.
+// Any other error is returned as it came, and no client is opened for it.
+func hookJobsFailure(ctx context.Context, kubeContext, instance string, err error, jobs []hookJob) error {
+	if err == nil {
+		return nil
 	}
-	logs := jobLogs(ctx, typed, InstanceNamespace(instance), brokerAdminJobName(instance), brokerAdminLogTail)
+	for _, j := range jobs {
+		if !strings.Contains(err.Error(), j.name) {
+			continue
+		}
+		_, _, typed, cerr := kubeClients(kubeContext)
+		if cerr != nil {
+			return err
+		}
+		return hookJobFailure(ctx, typed, instance, err, j)
+	}
+	return err
+}
+
+// hookJobFailure adds a failed hook Job's log to err, or, when there is no log to read, what the
+// cluster said about the Job's pod. A log that cannot be read leaves the error as it was: this is a
+// diagnosis added on top of a failure that is already being reported.
+func hookJobFailure(ctx context.Context, typed kubernetes.Interface, instance string, err error, j hookJob) error {
+	ns := InstanceNamespace(instance)
+	logs := jobLogs(ctx, typed, ns, j.name, brokerAdminLogTail)
 	if logs == "" {
 		// No log is what a pod that never started leaves (its image could not be pulled, it was
 		// never scheduled), and a Job past its deadline has had its pod deleted besides. What
 		// the cluster said about the pod is then the diagnosis.
 		why := ""
-		if w := jobPodWarnings(ctx, typed, InstanceNamespace(instance), brokerAdminJobName(instance)); w != "" {
+		if w := jobPodWarnings(ctx, typed, ns, j.name); w != "" {
 			why = "\n\nWhat the cluster reported about its pod:\n\n" + indent(w)
 		}
-		return fmt.Errorf("%w\n\nThe broker administrator's pod log could not be read (kubectl -n %s logs job/%s)%s",
-			err, InstanceNamespace(instance), brokerAdminJobName(instance), why)
+		return fmt.Errorf("%w\n\n%s's pod log could not be read (kubectl -n %s logs job/%s)%s",
+			err, j.what, ns, j.name, why)
 	}
-	return fmt.Errorf("%w\n\nThe broker administrator (the chart's pre-install/pre-upgrade hook) failed, so nothing "+
-		"was rolled. Its log, last lines:\n\n%s\n\nFix what it names and run the upgrade again, or run "+
-		"`dcctl broker reconcile %s` to retry only the reconcile", err, indent(logs), instance)
+	return fmt.Errorf("%w\n\n%s (the chart's pre-install/pre-upgrade hook) failed, so nothing "+
+		"was rolled. Its log, last lines:\n\n%s\n\n%s", err, j.what, indent(logs), j.retry)
+}
+
+// releaseHookFailure is hookJobsFailure for every hook Job this run's release can hold: the
+// broker administrator's, and the migration Job of every area-bound relational area it runs
+// (areaMigrateHookJob). An instance that runs none of those areas is reported exactly as before.
+func releaseHookFailure(ctx context.Context, st *State, err error) error {
+	if err == nil {
+		return nil
+	}
+	return hookJobsFailure(ctx, st.KubeContext, st.Instance, err, releaseHookJobs(st))
+}
+
+// releaseHookJobs is every hook Job this run's release can hold. An area set that cannot be
+// resolved leaves only the broker administrator's: the run has already failed for a reason of
+// its own, and this only adds a diagnosis to it.
+func releaseHookJobs(st *State) []hookJob {
+	jobs := []hookJob{brokerAdminHookJob(st.Instance)}
+	if need, err := instanceConnectionNeed(st); err == nil {
+		for _, a := range need.Areas {
+			jobs = append(jobs, areaMigrateHookJob(st.Instance, a.Area))
+		}
+	}
+	return jobs
 }
 
 func indent(s string) string {

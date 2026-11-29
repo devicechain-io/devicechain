@@ -273,6 +273,21 @@ if [ "$MODE" = "verify" ]; then
     echo "dcctl's per-instance database suite did not run its isolation test" >&2
     exit 1
   fi
+  # The area logins' own tests ride the same filter by name (TestInstanceDatabase*), so a
+  # rename out of it would skip them everywhere without a SKIP line to catch here.
+  for t in TestInstanceDatabaseAreaLoginConnectsAndCanBuildNothing \
+           TestInstanceDatabaseAreaLoginRefusesWhatIsNotDcctls \
+           TestInstanceDatabaseAdmissionCountsInstanceAndAreaLoginsOnce \
+           TestInstanceDatabaseAdmissionCountsRetainedAreaLogins \
+           TestInstanceDatabaseUpgradeCreatesAreaLoginIdempotently \
+           TestInstanceDatabaseDestroyDropsAreaLogins \
+           TestInstanceDatabaseDestroyEndsOpenAreaLoginSessions \
+           TestInstanceDatabaseRoleSharingThePrefixIsNotAnAreaLogin; do
+    if ! grep -q -- "--- PASS: $t" <<<"$dcctl_db_out"; then
+      echo "dcctl's per-instance database suite did not run $t" >&2
+      exit 1
+    fi
+  done
 fi
 
 echo "==> Done."
