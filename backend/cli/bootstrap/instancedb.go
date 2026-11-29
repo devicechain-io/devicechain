@@ -156,7 +156,9 @@ func ensureInstanceDatabaseAndAreaLogins(ctx context.Context, q instanceDBQuerie
 		if err := login.refuseIfNotDcctls(instance); err != nil {
 			return err
 		}
-		if _, err := q.Exec(ctx, fmt.Sprintf("ALTER ROLE %s CONNECTION LIMIT %d PASSWORD '%s'", ident, admit.Limit, verifier)); err != nil {
+		// LOGIN said again, as ensureAreaLogin does: a login switched to NOLOGIN outside dcctl
+		// would otherwise be re-passworded and handed to services that cannot sign in with it.
+		if _, err := q.Exec(ctx, fmt.Sprintf("ALTER ROLE %s LOGIN CONNECTION LIMIT %d PASSWORD '%s'", ident, admit.Limit, verifier)); err != nil {
 			return fmt.Errorf("setting the password of the login for instance %q: %w", instance, err)
 		}
 	}

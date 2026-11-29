@@ -32,10 +32,27 @@ var clockCalls = map[string]bool{"Now": true, "Since": true, "Until": true, "Sle
 // state other than an errors.New sentinel.
 func impurities(fset *token.FileSet, f *ast.File) []string {
 	var out []string
+	// local maps the name each import is used under in this file to its path, so a selector is
+	// judged by the package it names, not by the identifier spelling: `db "database/sql"` makes
+	// db.Open a database/sql call. A dot import would make sql's (or time's) functions callable
+	// with no selector at all, out of this check's sight, so it is refused outright; a blank
+	// import binds no name.
+	local := map[string]string{}
 	for _, imp := range f.Imports {
 		path, _ := strconv.Unquote(imp.Path.Value)
 		if !allowedImports[path] {
 			out = append(out, fmt.Sprintf("%s: imports %q; core/control is pure", fset.Position(imp.Pos()), path))
+		}
+		name := path[strings.LastIndex(path, "/")+1:]
+		if imp.Name != nil {
+			name = imp.Name.Name
+		}
+		switch name {
+		case ".":
+			out = append(out, fmt.Sprintf("%s: dot import of %q; its uses would carry no selector this guard can judge", fset.Position(imp.Pos()), path))
+		case "_":
+		default:
+			local[name] = path
 		}
 	}
 	ast.Inspect(f, func(n ast.Node) bool {
@@ -47,11 +64,11 @@ func impurities(fset *token.FileSet, f *ast.File) []string {
 		if !ok {
 			return true
 		}
-		switch {
-		case x.Name == "time" && clockCalls[sel.Sel.Name]:
-			out = append(out, fmt.Sprintf("%s: time.%s reads or waits on a clock", fset.Position(sel.Pos()), sel.Sel.Name))
-		case x.Name == "sql" && !sqlUses[sel.Sel.Name]:
-			out = append(out, fmt.Sprintf("%s: sql.%s; database/sql is imported for NullString only", fset.Position(sel.Pos()), sel.Sel.Name))
+		switch path := local[x.Name]; {
+		case path == "time" && clockCalls[sel.Sel.Name]:
+			out = append(out, fmt.Sprintf("%s: %s.%s (time.%s) reads or waits on a clock", fset.Position(sel.Pos()), x.Name, sel.Sel.Name, sel.Sel.Name))
+		case path == "database/sql" && !sqlUses[sel.Sel.Name]:
+			out = append(out, fmt.Sprintf("%s: %s.%s (sql.%s); database/sql is imported for NullString only", fset.Position(sel.Pos()), x.Name, sel.Sel.Name, sel.Sel.Name))
 		}
 		return true
 	})
@@ -158,5 +175,52 @@ func impure() {
 	}
 	if len(got) != 5 {
 		t.Errorf("%d findings, want 5 (the sentinel is allowed): %v", len(got), got)
+	}
+}
+
+// TestPurityGuardResolvesImportNames is the second negative control: the rules follow the package
+// a selector names, not the identifier it is spelled with. An aliased database/sql or time is
+// still caught, a dot import is refused, and an unrelated identifier spelled "sql" or "time" is
+// not a finding.
+func TestPurityGuardResolvesImportNames(t *testing.T) {
+	const planted = `package control
+
+import (
+	db "database/sql"
+	clock "time"
+	. "strings"
+	_ "errors"
+)
+
+type local struct{ Open func() }
+
+func aliased() {
+	_ = clock.Now()
+	_, _ = db.Open("pgx", "")
+	var _ db.NullString
+	sql := local{}
+	sql.Open()
+	_ = ToUpper("x")
+}
+`
+	fset := token.NewFileSet()
+	f, err := parser.ParseFile(fset, "aliased.go", planted, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := impurities(fset, f)
+	for _, want := range []string{`imports "time"`, "clock.Now (time.Now)", "db.Open (sql.Open)", `dot import of "strings"`} {
+		found := false
+		for _, g := range got {
+			if strings.Contains(g, want) {
+				found = true
+			}
+		}
+		if !found {
+			t.Errorf("the guard missed %q; findings: %v", want, got)
+		}
+	}
+	if len(got) != 4 {
+		t.Errorf("%d findings, want 4 (db.NullString and a local named sql are allowed): %v", len(got), got)
 	}
 }

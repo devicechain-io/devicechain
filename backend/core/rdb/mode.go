@@ -137,7 +137,7 @@ func (rdb *RdbManager) RunMigrate(ctx context.Context) error {
 //  3. a bounded wait for the schema, the core tables, every declared migration id and the job's
 //     grants of this build's manifest, so a dangerous privilege that appears mid-wait is refused
 //     then too, never waited out;
-//  4. all twelve privilege checks, now that the tables the manifest names exist.
+//  4. all fourteen privilege checks, now that the tables the manifest names exist.
 func (rdb *RdbManager) initializeVerifyOnly(ctx context.Context) error {
 	area := rdb.Microservice.FunctionalArea
 	if err := validateManifest(area, rdb.RuntimeGrants); err != nil {

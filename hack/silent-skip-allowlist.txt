@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # Exact package and test/subtest names only; every exception needs a reason.
 # Untagged suites include opt-in measurements and parent/child harnesses.
+# hack/integration-tests.sh reads it too: a tagged test that skips fails that job unless its exact pair is listed here.
 github.com/devicechain-io/dc-microservice/config TestFetchHoldBudgetRejectsOverflowBeforeConversion/first_overflowing_millisecond # On 32-bit hosts the fixture value does not fit the platform int.
 github.com/devicechain-io/dc-microservice/config TestFetchHoldBudgetRejectsOverflowBeforeConversion/maximum_int64 # On 32-bit hosts the fixture value does not fit the platform int.
 github.com/devicechain-io/dc-microservice/core TestHttpServerShutdownReleasesThePortEvenBeforeServing # Requires Linux's published ephemeral port range.
@@ -46,6 +47,11 @@ github.com/devicechain-io/dcctl/bootstrap TestInstanceDatabaseDestroyEndsOpenAre
 github.com/devicechain-io/dcctl/bootstrap TestInstanceDatabaseUpgradeCreatesAreaLoginIdempotently # Opt-in DCCTL_TEST_POSTGRES_URL database suite requires a real PostgreSQL server.
 github.com/devicechain-io/dcctl/bootstrap TestInstanceDatabaseDestroyDropsAreaLogins # Opt-in DCCTL_TEST_POSTGRES_URL database suite requires a real PostgreSQL server.
 github.com/devicechain-io/dcctl/bootstrap TestInstanceDatabaseRoleSharingThePrefixIsNotAnAreaLogin # Opt-in DCCTL_TEST_POSTGRES_URL database suite requires a real PostgreSQL server.
+github.com/devicechain-io/dcctl/bootstrap TestInstanceDatabaseAreaLoginSwitchedToNologinIsRestored # Opt-in DCCTL_TEST_POSTGRES_URL database suite requires a real PostgreSQL server.
+github.com/devicechain-io/dcctl/bootstrap TestInstanceDatabaseRolloutPeakRefusesAShrinkingInstanceThatAddsAnAreaLogin # Opt-in DCCTL_TEST_POSTGRES_URL database suite requires a real PostgreSQL server.
+github.com/devicechain-io/dcctl/bootstrap TestInstanceDatabaseUnchangedUpgradeRepairsAReplacedAreaPassword # Opt-in DCCTL_TEST_POSTGRES_URL database suite requires a real PostgreSQL server.
+github.com/devicechain-io/dcctl/bootstrap TestInstanceDatabaseBootstrapStepGivesAreaLoginsTheirSecretsPasswords # Opt-in DCCTL_TEST_POSTGRES_URL database suite requires a real PostgreSQL server.
+github.com/devicechain-io/dcctl/bootstrap TestInstanceDatabaseUpgradeBracketGivesAreaLoginsTheirSecretsPasswordsAndShrinksAfter # Opt-in DCCTL_TEST_POSTGRES_URL database suite requires a real PostgreSQL server.
 github.com/devicechain-io/dcctl/bootstrap TestInstanceDatabaseRefusesARoleItDidNotCreate # Opt-in DCCTL_TEST_POSTGRES_URL database suite requires a real PostgreSQL server.
 github.com/devicechain-io/dcctl/bootstrap TestInstanceDatabaseDropRemovesBothAndIsIdempotent # Opt-in DCCTL_TEST_POSTGRES_URL database suite requires a real PostgreSQL server.
 github.com/devicechain-io/dcctl/bootstrap TestTheProvisionerStatementConvergesTheRole # Opt-in DCCTL_TEST_POSTGRES_URL database suite requires a real PostgreSQL server.
@@ -100,3 +106,4 @@ github.com/devicechain-io/dc-broker/nats-server TestTLSThroughputBench # Opt-in 
 github.com/devicechain-io/dc-device-management/processor TestCalloutThrottlesPasswordConnectsAgainstARealBroker # Timing guard: on a host slower than the backoff delay the connect lands after it and nothing is measured; failing would make the test flaky.
 github.com/devicechain-io/dc-microservice/rdb TestPageSliceTotalsAndEndpointsSaturate # On 32-bit hosts a 3,000,000,000-element slice does not fit the platform int.
 github.com/devicechain-io/dc-event-management/processor TestANewRelationshipRedeliveryIsStoredOnceOnPostgres # Opt-in DC_IT_PGPORT/DC_IT_PGHOST Postgres suite; hack/integration-tests.sh exports both and runs it.
+github.com/devicechain-io/dc-device-management/internal/intentseam TestCostGateConcurrency # Integration-tagged; the concurrency row (ordinary-read p99 under load, SEAM_BUSY) is measured only at full scale with DC_IT_INTENT_COST=1 on a quiet host, never on a shared CI runner.

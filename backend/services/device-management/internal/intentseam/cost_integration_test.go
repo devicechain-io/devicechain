@@ -642,12 +642,17 @@ func TestCostGatePreview(t *testing.T) {
 // Two device-management processes (two seams) under the semaphore's maximum: 4 digests and 4
 // walks in flight, a ninth statement refused SEAM_BUSY, and the latency of an ordinary read
 // recorded before and during. Only at the full scale: the small fixture is too quick to load.
+//
+// 🔴 Without DC_IT_INTENT_COST it SKIPS, never passes: a PASS here would claim the ordinary-read
+// p99 bound was measured when nothing ran. The skip is allowlisted (hack/silent-skip-allowlist.txt)
+// so the integration job states it rather than hiding it, and the measurement is the full-scale
+// cost run's to make.
 func TestCostGateConcurrency(t *testing.T) {
-	f := seedCost(t)
-	if !f.sc.full {
-		t.Log("the concurrency row runs at the full scale (DC_IT_INTENT_COST=1)")
-		return
+	if !costScaleFromEnv(t).full {
+		t.Skip("not measured: the concurrency row (4 digests and 4 walks in flight, SEAM_BUSY, ordinary-read p99) " +
+			"runs only at the full scale; set DC_IT_INTENT_COST=1 on a quiet host")
 	}
+	f := seedCost(t)
 	rep := newCostReport(t)
 	pods := []*model.Api{newSeamApi(t), newSeamApi(t)}
 	read := func(d time.Duration) []time.Duration {
