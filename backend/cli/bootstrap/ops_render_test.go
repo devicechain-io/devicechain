@@ -104,7 +104,7 @@ func TestRenderedOperationsStayOffPublicRoutes(t *testing.T) {
 							routes++
 							require.True(t, publicBackendPort(fmt.Sprint(m["name"]), m["port"], services), "%s routes to %v", name, m["port"])
 						}
-						if kind == "Deployment" && strings.HasSuffix(path, "Probe.httpGet") && (m["path"] == "/healthz" || m["path"] == "/readyz") {
+						if kind == "Deployment" && strings.HasSuffix(path, "Probe.httpGet") && (m["path"] == "/healthz" || m["path"] == "/readyz" || m["path"] == "/startupz") {
 							probes++
 							require.Equal(t, "ops", m["port"], name)
 						}
@@ -142,4 +142,62 @@ func TestRenderedOperationsStayOffPublicRoutes(t *testing.T) {
 			})
 		}
 	}
+}
+
+// Each kubelet probe on an area's container targets its own endpoint. The pairing is
+// not cosmetic: the startup probe restarts the container once its threshold is spent,
+// so it must target /startupz, which ignores the revocable readiness holds that
+// /readyz honours. A startup probe on /readyz would turn a hold taken at boot into a
+// crash loop.
+func TestChartProbesTargetTheirOwnEndpoints(t *testing.T) {
+	want := map[string]string{
+		"startupProbe":   "/startupz",
+		"readinessProbe": "/readyz",
+		"livenessProbe":  "/healthz",
+	}
+	for _, profile := range []string{"default", "full"} {
+		t.Run(profile, func(t *testing.T) {
+			t.Parallel()
+			manifest, err := renderChart(t, map[string]interface{}{
+				"profile": profile,
+				"ingress": map[string]interface{}{"enabled": true, "controller": "nginx"},
+			})
+			require.NoError(t, err)
+			containers := 0
+			for _, raw := range splitManifests(manifest) {
+				var obj map[string]interface{}
+				require.NoError(t, yaml.Unmarshal([]byte(raw), &obj))
+				if obj["kind"] != "Deployment" {
+					continue
+				}
+				name := fmt.Sprint(obj["metadata"].(map[string]interface{})["name"])
+				spec := obj["spec"].(map[string]interface{})["template"].(map[string]interface{})["spec"].(map[string]interface{})
+				for _, rawC := range spec["containers"].([]interface{}) {
+					c := rawC.(map[string]interface{})
+					if !hasOpsPort(c) {
+						continue
+					}
+					containers++
+					for probe, path := range want {
+						p, ok := c[probe].(map[string]interface{})
+						require.True(t, ok, "%s/%s has no %s", name, c["name"], probe)
+						get := p["httpGet"].(map[string]interface{})
+						require.Equal(t, path, get["path"], "%s/%s %s", name, c["name"], probe)
+						require.Equal(t, "ops", get["port"], "%s/%s %s", name, c["name"], probe)
+					}
+				}
+			}
+			require.Positive(t, containers, "no area container with an ops port rendered")
+		})
+	}
+}
+
+func hasOpsPort(c map[string]interface{}) bool {
+	ports, _ := c["ports"].([]interface{})
+	for _, raw := range ports {
+		if p, ok := raw.(map[string]interface{}); ok && p["name"] == "ops" {
+			return true
+		}
+	}
+	return false
 }

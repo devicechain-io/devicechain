@@ -29,7 +29,7 @@ var ProbesPort int32 = core.HttpPort
 var OpsProbesPort int32 = core.OpsPort
 
 // probeServer is the HTTP surface of a Service that has no GraphQL plane: /healthz,
-// /readyz and /metrics on Microservice.OpsMux(), and public routes on Microservice.Mux().
+// /readyz, /startupz and /metrics on Microservice.OpsMux(), and public routes on Microservice.Mux().
 //
 // Every DeviceChain pod needs these. The chart points its liveness, readiness and startup
 // probes at them by name and its ServiceMonitor scrapes /metrics, so a Service is never

@@ -35,7 +35,7 @@
 //
 // # The probe surface
 //
-// Every Service serves /healthz, /readyz and /metrics; the chart probes every pod by those
+// Every Service serves /healthz, /readyz, /startupz and /metrics; the chart probes every pod by those
 // names. A Service with a GraphQL plane serves them from the GraphQL manager's server. One
 // without builds a probes-only server, which takes the OTHER end of the sequence:
 //

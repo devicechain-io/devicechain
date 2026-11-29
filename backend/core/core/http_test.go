@@ -64,6 +64,11 @@ var probeContract = []probeTarget{
 	// window before its restart.
 	{path: "/readyz", whenUnready: 503, whenReady: 200, whenDrained: 503, whenNotLive: 503, whenHeld: 503},
 
+	// Startup is readiness without the readiness holds. The startup probe restarts the
+	// container once its threshold is spent, so it must not fail for a hold: that would
+	// turn a hold taken at boot into a crash loop.
+	{path: "/startupz", whenUnready: 503, whenReady: 200, whenDrained: 503, whenNotLive: 503, whenHeld: 200},
+
 	// Metrics are always scrapable. A scrape that started failing whenever a pod was
 	// draining — or had stopped being live — would blind the dashboards for exactly the
 	// window an operator is watching them.

@@ -58,12 +58,12 @@ func (ms *Microservice) NewOpsServer() *HttpServer {
 	return NewHttpServerForHandler(OpsPort, ms.OpsMux())
 }
 
-// RegisterProbes registers the three routes only on the operations mux:
-// /healthz, /readyz and /metrics.
+// RegisterProbes registers the four routes only on the operations mux:
+// /healthz, /readyz, /startupz and /metrics.
 //
-// It is the one definition of a contract the chart depends on: the deployment's liveness,
-// readiness and startup probes all target /healthz or /readyz by name, and the
-// ServiceMonitor scrapes /metrics. A copy that drifts is not a compile error, which is why
+// It is the one definition of a contract the chart depends on: the deployment's
+// liveness probe targets /healthz, its readiness probe /readyz and its startup probe
+// /startupz by name, and the ServiceMonitor scrapes /metrics. A copy that drifts is not a compile error, which is why
 // no service registers these itself — the GraphQL manager calls this, and core/service
 // calls it for a service with no GraphQL plane.
 //
@@ -93,6 +93,12 @@ func (ms *Microservice) NewOpsServer() *HttpServer {
 // leaves /healthz, the gate and its consumers alone: it pulls the pod from its Service
 // endpoints and nothing else. Its name goes to the log, not to the body.
 //
+// /startupz is /readyz WITHOUT the holds: the gate is open, not draining, and the
+// process is live. 🔴 The startup probe must not read holds. A failed startup probe
+// RESTARTS the container once its failure threshold is spent, so a hold taken before
+// startup succeeded — and taken again on every boot — would become the crash loop a
+// hold exists to avoid.
+//
 // It must be called at most once per mux: ServeMux panics on a duplicate pattern, and
 // that panic is the enforcement — a second caller is a routing mistake, not a runtime
 // condition.
@@ -114,12 +120,24 @@ func (ms *Microservice) RegisterProbes(gate *ReadinessGate) {
 		w.WriteHeader(http.StatusOK)
 	})
 
+	started := func() bool {
+		return gate != nil && gate.Ready() && !gate.Draining() && ms.Live() == nil
+	}
+
 	mux.HandleFunc("/readyz", func(w http.ResponseWriter, _ *http.Request) {
-		if gate != nil && gate.Ready() && !gate.Draining() && ms.Live() == nil && !ms.readinessHeld() {
+		if started() && !ms.readinessHeld() {
 			w.WriteHeader(http.StatusOK)
 			return
 		}
 		http.Error(w, "not ready", http.StatusServiceUnavailable)
+	})
+
+	mux.HandleFunc("/startupz", func(w http.ResponseWriter, _ *http.Request) {
+		if started() {
+			w.WriteHeader(http.StatusOK)
+			return
+		}
+		http.Error(w, "not started", http.StatusServiceUnavailable)
 	})
 }
 
