@@ -25,13 +25,17 @@ const (
 	helperOffEnv = "PROCTREE_PDEATHSIG_OFF"
 )
 
-// TestHelperParentThatDiesAbruptly is not a test: it is the process the tests below
-// start. It runs a long-lived command through Run, waits until the command has
-// reported its pid, then kills itself with SIGKILL, so no deferred cleanup runs.
-func TestHelperParentThatDiesAbruptly(t *testing.T) {
-	if os.Getenv(helperEnv) == "" {
-		t.Skip("helper for the parent-death tests")
+// init turns the test binary into the process the tests below start, before any test
+// runs (a skipped Test function would trip the gate's silent-skip check). The helper
+// runs a long-lived command through Run, waits until the command has reported its pid,
+// then kills itself with SIGKILL, so no deferred cleanup runs.
+func init() {
+	if os.Getenv(helperEnv) != "" {
+		dyingParent()
 	}
+}
+
+func dyingParent() {
 	if os.Getenv(helperOffEnv) != "" {
 		pdeathsigEnabled = false
 	}
@@ -56,7 +60,7 @@ func runDyingParent(t *testing.T, pdeathsigOff bool) int {
 	if err != nil {
 		t.Fatal(err)
 	}
-	h := exec.Command(exe, "-test.run=^TestHelperParentThatDiesAbruptly$")
+	h := exec.Command(exe, "-test.run=^$")
 	h.Env = append(os.Environ(), helperEnv+"=1", helperPIDEnv+"="+pidfile)
 	if pdeathsigOff {
 		h.Env = append(h.Env, helperOffEnv+"=1")
