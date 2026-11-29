@@ -119,7 +119,8 @@ bus: read them with `dcctl dead-letters`.
 
 These series belong to [bulk changes](../guides/bulk-changes.md) and are registered only by a build
 that serves them. Every one exists from start-up at zero, except `bulk_change_reconciler_lag_seconds`,
-which starts as NaN (not measured) because zero is its healthy reading. The gauges are instance-wide
+which starts as NaN (not measured) because zero is its healthy reading, and
+`bulk_change_reconciler_lag_measurable`, which starts at 1. The gauges are instance-wide
 and read the same on every replica, so the alerts read them with `max()`. The alerts are described in
 the [alert runbook](./alert-runbook.md#bulkchangesnotadvancing).
 
@@ -135,6 +136,7 @@ the [alert runbook](./alert-runbook.md#bulkchangesnotadvancing).
 | `bulk_change_oldest_runnable_line_age_seconds` | Gauge. Across running bulk changes that still have lines to apply and no blocking hold, the longest time one has gone without applying a line, on the database clock; 0 when none is waiting. Read by `BulkChangesNotAdvancing` and `BulkChangesStalled`. |
 | `bulk_change_deadline_lag_seconds` | Gauge. How far past its settlement deadline the oldest unsettled applied line is; 0 when none is. Read by `BulkChangesSettlementLagging`. |
 | `bulk_change_reconciler_lag_seconds` | Gauge. Age of the oldest device report that could settle an applied line and has not yet, measured once a minute. NaN until this pod has measured it, when its last measurement failed, and while another pod measures it. Read by `BulkChangesSettlementLagging`. |
+| `bulk_change_reconciler_lag_measurable` | Gauge. 1 when this pod can measure `bulk_change_reconciler_lag_seconds`, 0 when its last pass found tenant sharding on, where the measurement is not taken across shard groups. While every pod reads 0, `BulkChangesSettlementLagging` watches only the settlement deadline. |
 | `bulk_change_driver_last_pass_timestamp_seconds` | Gauge. Unix time of this pod's last completed bulk change driver pass; 0 until the first. Read by `BulkChangesDriverSilent`. |
 | `bulk_change_authority_decisions_total{result}` | Counter. Fresh authority answers asked for a bulk change's grantee: `qualified`, `revoked` (a definite no) or `unavailable` (no answer, which holds the operation). |
 | `bulk_change_fence_wait_seconds{action}` | Histogram. How long a bulk change transaction waited for its operation's fence, by action. |

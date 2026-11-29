@@ -68,7 +68,7 @@ func TestReconcilerLagGaugeHasOneWriterAndOneCaller(t *testing.T) {
 	for _, call := range []string{"initFleetSettlement()", "FleetReconcilerLag.Start(ctx)", "FleetReconcilerLag.Stop(ctx)", "FleetReconcilerLag.Terminate(ctx)"} {
 		require.Contains(t, string(source), call)
 	}
-	writers, callers := map[string]int{}, map[string]int{}
+	writers, measurableWriters, callers := map[string]int{}, map[string]int{}, map[string]int{}
 	fset := token.NewFileSet()
 	require.NoError(t, filepath.WalkDir(".", func(path string, d fs.DirEntry, err error) error {
 		if err != nil || d.IsDir() || !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") {
@@ -92,6 +92,8 @@ func TestReconcilerLagGaugeHasOneWriterAndOneCaller(t *testing.T) {
 				switch sel.Sel.Name {
 				case "reconcilerLag":
 					writers[where]++
+				case "lagMeasurable":
+					measurableWriters[where]++
 				case "MeasureFleetReconcilerLag":
 					callers[where]++
 				}
@@ -102,6 +104,8 @@ func TestReconcilerLagGaugeHasOneWriterAndOneCaller(t *testing.T) {
 	}))
 	require.Equal(t, map[string]int{"model/fleet_metrics.go:NewBulkChangeMetrics": 1, "model/fleet_reconciler_lag.go:MeasureFleetReconcilerLag": 2}, writers,
 		"only the constructor and MeasureFleetReconcilerLag touch the reconciler lag gauge")
+	require.Equal(t, map[string]int{"model/fleet_metrics.go:NewBulkChangeMetrics": 1, "model/fleet_reconciler_lag.go:MeasureFleetReconcilerLag": 1}, measurableWriters,
+		"only the constructor and MeasureFleetReconcilerLag touch the lag-measurable gauge")
 	require.Equal(t, map[string]int{"fleet_settlement.go:initFleetSettlement": 1}, callers,
 		"only the bulk-change-reconciler-lag task measures the reconciler lag")
 }
