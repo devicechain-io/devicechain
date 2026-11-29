@@ -139,6 +139,58 @@ never_started() {
   done
 }
 
+# strip_recovered_stacks drops, from a `go test` transcript on stdin, each goroutine stack that
+# graphql-go's default logger prints for a resolver panic it RECOVERED: the `graphql: panic
+# occurred:` line, the `goroutine N [running]:` dump under it (function and `\t/path.go:N` frame
+# lines) and the `context:` line that closes it. A recovered panic is not a failure (a passing
+# package that drives resolvers into a panic on purpose prints dozens of them, ~20 lines each),
+# and left in, they are what the capped evidence spends its lines on. A stack that is NOT under
+# that logger line, from a test that panicked for real, is kept whole.
+strip_recovered_stacks() {
+  awk '
+    skip && (/^goroutine [0-9]+ \[.*\]:$/ || /^\t/ || /^$/ || /^created by / ||
+             /^\.\.\.[0-9]+ (additional )?frames/ || /^[A-Za-z_][^ \t]*\(.*\)$/) { next }
+    skip && /^context: / { skip = 0; next }
+    { skip = 0 }
+    /graphql: panic occurred: / { skip = 1; next }
+    { print }'
+}
+
+# failing_test_output reads a `go test` transcript on stdin and prints what the FAILING tests
+# themselves printed: each failing test's own stretch of the transcript, from its
+# `=== RUN|CONT|NAME` header (or its `--- FAIL` line, where non -v output lands) to the next
+# header, each stretch introduced by `> <test>`. Under -v that is where the `_test.go:N:`
+# assertion lines are, and they come BEFORE the `--- FAIL` line rather than under it, which is
+# why reading only what follows `--- FAIL` found nothing. Run it on a stripped transcript.
+failing_test_output() {
+  local transcript names
+  transcript=$(cat)
+  names=$(printf '%s\n' "$transcript" | sed -n 's/^[[:space:]]*--- FAIL: \([^ ]*\) .*/\1/p' | sort -u | tr '\n' ' ')
+  [ -n "$names" ] || return 0
+  printf '%s\n' "$transcript" | awk -v names="$names" '
+    BEGIN { n = split(names, a, " "); for (i = 1; i <= n; i++) failing[a[i]] = 1 }
+    /^=== (RUN|CONT|NAME|PAUSE) / { cur = ($2 != "PAUSE" && ($3 in failing)) ? $3 : ""; next }
+    /^[[:space:]]*--- (FAIL|PASS|SKIP): / { cur = ($2 == "FAIL:" && ($3 in failing)) ? $3 : ""; next }
+    /^(PASS|FAIL|ok )/ { cur = ""; next }
+    cur != "" { if (cur != shown) { print "  > " cur; shown = cur } print }'
+}
+
+# failure_evidence reads a `go test -v` transcript on stdin and prints what a red module shows,
+# each part under its own cap so no part can spend another's lines: the `--- FAIL` lines, then
+# what each failing test printed (its assertion lines), then the filtered dump (every
+# `_test.go:N:` line and the frames of a panic that was not recovered). Recovered graphql panic
+# stacks are stripped from all of it first, and counted.
+failure_evidence() {
+  local raw clean recovered
+  raw=$(cat)
+  recovered=$(printf '%s\n' "$raw" | grep -c 'graphql: panic occurred: ' || true)
+  clean=$(printf '%s\n' "$raw" | strip_recovered_stacks)
+  printf '%s\n' "$clean" | grep -E '^\s*--- FAIL' | sed -n '1,40p'
+  printf '%s\n' "$clean" | failing_test_output | sed -n '1,80p'
+  printf '%s\n' "$clean" | grep -E '^--- FAIL|_test\.go:[0-9]+:|^panic|^\s+/.*\.go:[0-9]+' | sed -n '1,60p'
+  [ "$recovered" -eq 0 ] || echo "  ($recovered stack(s) of resolver panics graphql-go recovered and logged left out)"
+}
+
 # 🔴 ONLY THE PACKAGES THE TAG CHANGES, AND THAT IS NOT A CUT. The tag is a build constraint and
 # nothing else: a package whose test binary links no file the tag adds or removes (in itself, its
 # tests, or any package it links) compiles to the SAME binary with `-tags integration` as without
@@ -259,7 +311,49 @@ if [ "$MODE" = "self-test" ]; then
   got=$(tag_changed "$t/off" "$t/off2" "$t/roots")
   [ -z "$got" ] || { echo "self-test FAILED: tag_changed selected [$got] when the tag changes nothing"; rm -rf "$t"; exit 1; }
   rm -rf "$t"
-  echo "self-test passed: no-tests-ran, per-test, plan and package-selection checks reject bad inputs and accept real coverage"
+  # The failure evidence, against a planted transcript in the shape that once hid an assertion: a
+  # PASSING package logging 40 resolver panics graphql-go recovered (each a full goroutine stack,
+  # one frame of it in a _test.go file) and 70 t.Log lines of its own, then a FAILING package whose -v output puts its
+  # assertion line BEFORE its `--- FAIL`.
+  planted=$(
+    printf '=== RUN   TestAutomationWriteWalk\n'
+    for i in $(seq 1 40); do
+      printf '2026/11/29 09:44:00 graphql: panic occurred: runtime error: invalid memory address or nil pointer dereference\n'
+      printf 'goroutine %d [running]:\n' "$((100 + i))"
+      printf 'github.com/graph-gophers/graphql-go/log.(*DefaultLogger).LogPanic(0x0?, {0x2fe5f30, 0x22648e06f710}, {0x2b8dd20, 0x2fe5f30})\n'
+      printf '\t/go/pkg/mod/github.com/graph-gophers/graphql-go@v1.11.1/log/log.go:29 +0x65\n'
+      printf 'github.com/graph-gophers/graphql-go/internal/exec.execFieldSelection.func2.1()\n'
+      printf '\t/go/pkg/mod/github.com/graph-gophers/graphql-go@v1.11.1/internal/exec/exec.go:259 +0x84\n'
+      printf 'panic({0x2d58968?, 0x2fe5f30?})\n\t/usr/local/go/src/runtime/panic.go:859 +0x125\n'
+      printf 'example.com/dm/model.(*Api).CreateArea(0x0, {0x2fe5f30, 0x22648e06f710})\n\t/w/dm/model/api_areas.go:173 +0x58\n'
+      printf 'example.com/dm/graphql.walk(0x22648dcc27b0)\n\t/w/dm/graphql/automation_write_walk_test.go:82 +0x490\n'
+      printf 'created by testing.(*T).Run in goroutine 1\n\t/usr/local/go/src/testing/testing.go:2260 +0x4d4\n\n'
+      printf 'context: context.Background.WithValue(tenant, acme)\n'
+    done
+    for i in $(seq 1 70); do printf '    automation_write_walk_test.go:%d: walked mutation %d\n' "$((90 + i))" "$i"; done
+    printf -- '--- PASS: TestAutomationWriteWalk (3.20s)\nPASS\nok  \texample.com/dm/graphql\t50.017s\n'
+    printf '=== RUN   TestAStatementOverItsTimeoutGivesNoAnswer\n'
+    printf '    seam_integration_test.go:842: a statement over its timeout answered: got 1 row(s), want none\n'
+    printf -- '--- FAIL: TestAStatementOverItsTimeoutGivesNoAnswer (1.47s)\nFAIL\nFAIL\texample.com/dm/internal/intentseam\t23.604s\nFAIL\n'
+  )
+  want='seam_integration_test.go:842: a statement over its timeout answered'
+  # The control: the capped dump this script printed before reproduces the incident on the plant,
+  # spending its 60 lines on recovered frames and never reaching the assertion. Without that, the
+  # check below could pass on a plant too small to hide anything.
+  old=$(printf '%s\n' "$planted" | grep -E '^--- FAIL|_test\.go:[0-9]+:|^panic|^\s+/.*\.go:[0-9]+' | sed -n '1,60p')
+  if [[ "$old" == *"$want"* ]]; then echo "self-test FAILED: the planted transcript does not hide the assertion from the old capped dump"; exit 1; fi
+  ev=$(printf '%s\n' "$planted" | failure_evidence)
+  [[ "$ev" == *"--- FAIL: TestAStatementOverItsTimeoutGivesNoAnswer"* ]] || { echo "self-test FAILED: the evidence does not name the failing test"; exit 1; }
+  [[ "$ev" == *"$want"* ]] || { echo "self-test FAILED: the evidence does not show the failing test's assertion line"; exit 1; }
+  if [[ "$ev" == *"log/log.go:29"* || "$ev" == *"automation_write_walk_test.go:82"* ]]; then
+    echo "self-test FAILED: the evidence still carries frames of a recovered panic"; exit 1
+  fi
+  [[ "$ev" == *"(40 stack(s) of resolver panics"* ]] || { echo "self-test FAILED: the evidence does not count the recovered stacks it left out"; exit 1; }
+  # The counterweight: a test that panicked for real keeps its panic line and its own frames, so the
+  # filter is not simply dropping every stack.
+  ev=$(printf '=== RUN   TestBoom\n--- FAIL: TestBoom (0.00s)\npanic: boom [recovered]\n\tpanic: boom\n\ngoroutine 7 [running]:\ntesting.tRunner.func1.2({0x5a1e20, 0x6b9a10})\n\t/usr/local/go/src/testing/testing.go:1734 +0x21c\nexample.com/x.TestBoom(0xc000102340)\n\t/w/x/boom_test.go:12 +0x25\nFAIL\texample.com/x\t0.011s\n' | failure_evidence)
+  [[ "$ev" == *"panic: boom"* && "$ev" == *"/w/x/boom_test.go:12 +0x25"* ]] || { echo "self-test FAILED: the evidence dropped the stack of a test that panicked for real: [$ev]"; exit 1; }
+  echo "self-test passed: no-tests-ran, per-test, plan and package-selection checks and the failure evidence reject bad inputs and accept real coverage"
   exit 0
 fi
 
@@ -415,19 +509,14 @@ for m in "${modules[@]}"; do
   # say WHY sends its reader to reproduce the run by hand, which is most of what it was for.
   if [ $status -ne 0 ]; then
     echo "  ---- failures in $name ----"
-    # 🔴 THE `--- FAIL` LINES COME FIRST, ON THEIR OWN. The evidence below is capped, and a
-    # PASSING package that logs a recovered panic (graphql-go prints the stack of every
-    # resolver panic it catches, 20 frame lines each) spends the whole cap before the failing
-    # package's output begins — which is how a red integration job once named no test at all.
-    printf '%s\n' "$out" | grep -E '^\s*--- FAIL' | sed -n '1,40p'
-    # Then each failure's OWN message: the indented lines go test prints under a `--- FAIL`
-    # (the t.Error/testify block), without stack frames. The capped dump below still begins with
-    # whatever a passing package printed first, so without this a red job named its failing
-    # test but not why it failed (#1803: TestCalculatedMetricsOnPostgres, message nowhere).
-    printf '%s\n' "$out" | awk '/^[[:space:]]*--- FAIL/ { on = 1; print; next }
-      on && /^[[:space:]]/ && !/^[[:space:]]+\/.*\.go:[0-9]+/ { print; next }
-      { on = 0 }' | sed -n '1,80p'
-    printf '%s\n' "$out" | grep -E '^--- FAIL|_test\.go:[0-9]+:|^panic|^\s+/.*\.go:[0-9]+' | sed -n '1,60p'
+    # 🔴 THE `--- FAIL` LINES COME FIRST, THEN WHAT THE FAILING TESTS PRINTED. The evidence is
+    # capped, and a PASSING package that logs a recovered panic (graphql-go prints the stack of
+    # every resolver panic it catches, ~20 frame lines each) once spent the whole cap before the
+    # failing package's output began: a red job that named its test and then showed 60 lines of
+    # another package's stacks instead of the assertion (#1803 lost a message the same way). So
+    # those stacks are stripped, and each part has its own cap; see failure_evidence.
+    printf '%s
+' "$out" | failure_evidence
   fi
   # 🔴 THE GUARD. A module whose tests all failed to MATCH, or whose build tag was mistyped,
   # exits 0 with "no tests to run" — indistinguishable from a pass in every summary. A module
