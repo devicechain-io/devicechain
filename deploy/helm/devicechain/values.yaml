@@ -1288,7 +1288,7 @@ podDisruptionBudget:
   minAvailable: ""
   maxUnavailable: 1
 
-# E7: startupProbe (on /readyz) gives a slow JWKS/DB cold start up to
+# E7: startupProbe (on /readyz; on /startupz, which ignores readiness holds, for an area-bound area) gives a slow JWKS/DB cold start up to
 # periodSeconds * failureThreshold to come up before liveness can fire; the
 # liveness probe keeps a raised failureThreshold so a transient blip won't kill a
 # healthy pod. Readiness still gates Service endpoints on /readyz.

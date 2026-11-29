@@ -185,6 +185,11 @@ type Microservice struct {
 	// is live, like one built by NewMicroservice.
 	notLive atomic.Pointer[livenessFailure]
 
+	// readinessHolds are the named, revocable holds that keep /readyz at 503 without
+	// touching the readiness gate or liveness. See HoldReadiness. Usable at its zero
+	// value.
+	readinessHolds readinessHolds
+
 	// Observability metrics (E17). nil when the microservice was built without
 	// NewMicroservice (e.g. in unit tests), so every use of THESE THREE is nil-guarded.
 	//

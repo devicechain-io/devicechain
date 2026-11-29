@@ -104,7 +104,7 @@ func TestRenderedOperationsStayOffPublicRoutes(t *testing.T) {
 							routes++
 							require.True(t, publicBackendPort(fmt.Sprint(m["name"]), m["port"], services), "%s routes to %v", name, m["port"])
 						}
-						if kind == "Deployment" && strings.HasSuffix(path, "Probe.httpGet") && (m["path"] == "/healthz" || m["path"] == "/readyz") {
+						if kind == "Deployment" && strings.HasSuffix(path, "Probe.httpGet") && (m["path"] == "/healthz" || m["path"] == "/readyz" || m["path"] == "/startupz") {
 							probes++
 							require.Equal(t, "ops", m["port"], name)
 						}
@@ -142,4 +142,72 @@ func TestRenderedOperationsStayOffPublicRoutes(t *testing.T) {
 			})
 		}
 	}
+}
+
+// Each kubelet probe on an area's container targets its own endpoint.
+//
+// An area-bound area's startup probe targets /startupz, which ignores the revocable
+// readiness holds that /readyz honours: the startup probe restarts the container once
+// its threshold is spent, so on /readyz a hold taken at boot would become a crash loop.
+// Every other area's startup probe stays on /readyz, because an older image of that
+// area serves no /startupz and must still start on this pod spec during a rolling
+// upgrade. No profile deploys an area-bound area yet, so mcp stands in for one.
+func TestChartProbesTargetTheirOwnEndpoints(t *testing.T) {
+	check := func(t *testing.T, docs []map[string]interface{}, bound string) {
+		t.Helper()
+		containers, boundSeen := 0, false
+		for _, obj := range docs {
+			if obj["kind"] != "Deployment" {
+				continue
+			}
+			name := fmt.Sprint(obj["metadata"].(map[string]interface{})["name"])
+			spec := obj["spec"].(map[string]interface{})["template"].(map[string]interface{})["spec"].(map[string]interface{})
+			for _, rawC := range spec["containers"].([]interface{}) {
+				c := rawC.(map[string]interface{})
+				if !hasOpsPort(c) {
+					continue
+				}
+				containers++
+				startup := "/readyz"
+				if name == bound {
+					startup, boundSeen = "/startupz", true
+				}
+				for probe, path := range map[string]string{"startupProbe": startup, "readinessProbe": "/readyz", "livenessProbe": "/healthz"} {
+					p, ok := c[probe].(map[string]interface{})
+					require.True(t, ok, "%s/%s has no %s", name, c["name"], probe)
+					get := p["httpGet"].(map[string]interface{})
+					require.Equal(t, path, get["path"], "%s/%s %s", name, c["name"], probe)
+					require.Equal(t, "ops", get["port"], "%s/%s %s", name, c["name"], probe)
+				}
+			}
+		}
+		require.Positive(t, containers, "no area container with an ops port rendered")
+		if bound != "" {
+			require.True(t, boundSeen, "the control failed: %s was not rendered", bound)
+		}
+	}
+	st := mintState(t)
+	st.ImageRegistry, st.ImageVersion = DefaultImageRegistry, "v0.0.0-test"
+	st.Values["ingressHost"] = "localhost"
+	st.Values["secretsRootKey"] = "MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY="
+	for _, profile := range []string{"default", "full"} {
+		st.Profile = profile
+		t.Run("shipped list/"+profile, func(t *testing.T) {
+			check(t, renderChartDocs(t, chartWithAreaBound(t, "automation"), helmValues(st)), "")
+		})
+	}
+	st.Profile = "full"
+	t.Run("an area-bound stand-in", func(t *testing.T) {
+		check(t, renderChartDocs(t, chartWithAreaBound(t, "mcp"), helmValues(st)), "mcp")
+	})
+}
+
+func hasOpsPort(c map[string]interface{}) bool {
+	ports, _ := c["ports"].([]interface{})
+	for _, raw := range ports {
+		if p, ok := raw.(map[string]interface{}); ok && p["name"] == "ops" {
+			return true
+		}
+	}
+	return false
 }

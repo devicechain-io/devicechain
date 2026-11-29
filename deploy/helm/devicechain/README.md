@@ -656,7 +656,7 @@ generated from the schema; do not edit it by hand.
 | `image.tag` | string | `""` | Image tag for every service. Empty uses the chart's appVersion, which a release sets to the release tag, so a packaged chart deploys the matching images with no override. |
 | `image.pullPolicy` | string | `"IfNotPresent"` | Kubernetes imagePullPolicy applied to every container. |
 | `service` | object | - | The Service exposed for each functional area. |
-| `service.port` | integer | `8080` | Public HTTP port every service listens on. It serves the GraphQL API; /healthz, /readyz and /metrics are on the separate ops port 8083, which no route targets. |
+| `service.port` | integer | `8080` | Public HTTP port every service listens on. It serves the GraphQL API; /healthz, /readyz, /startupz and /metrics are on the separate ops port 8083, which no route targets. |
 | `eventSources` | object | - | Settings that belong to the event-sources area alone. |
 | `eventSources.ingestMetering` | string | `"legacy"` | How event-sources meters a message against its tenant's ingest ceiling. legacy is the gate as it has always run. lagCredit meters fresh traffic at pod time with a measured reader-lag credit, so a short platform stall cannot shed a tenant that stayed within its ceiling, measured per replica from the broker's own delivery metadata. Rendered as the EVENT_SOURCES_INGEST_METERING environment variable, not as an instance configuration key. |
 | `eventEnvelopesEnabled` | boolean | `false` | Restates whether either event-envelope switch is on, for the event-processing memory floor. Under instance.existingSecret the chart cannot read instance.config.infrastructure.messaging.envelopes, so dcctl sets this from the document it wrote. |
@@ -701,7 +701,7 @@ generated from the schema; do not edit it by hand.
 | `podDisruptionBudget.enabled` | boolean | `true` | Render the PodDisruptionBudgets. |
 | `podDisruptionBudget.minAvailable` | integer or string | `""` | Minimum pods that must stay available, as a count or percentage. Leave empty when using maxUnavailable. |
 | `podDisruptionBudget.maxUnavailable` | integer or string | `1` | Maximum pods that may be unavailable, as a count or percentage. Leave empty when using minAvailable. |
-| `startupProbe` | object | - | Startup probe on /readyz. It gives a slow cold start (identity keys, database) up to periodSeconds times failureThreshold to come up before the liveness probe can act. |
+| `startupProbe` | object | - | Startup probe on /readyz, or on /startupz for an area that takes readiness holds (it answers as /readyz does but ignores them, so a hold never restarts a pod). It gives a slow cold start (identity keys, database) up to periodSeconds times failureThreshold to come up before the liveness probe can act. |
 | `startupProbe.periodSeconds` | integer | `5` | Seconds between startup probe attempts. |
 | `startupProbe.failureThreshold` | integer | `30` | Consecutive startup probe failures before the container is restarted. |
 | `livenessProbe` | object | - | Liveness probe on /healthz. Readiness gates Service endpoints on /readyz separately. |

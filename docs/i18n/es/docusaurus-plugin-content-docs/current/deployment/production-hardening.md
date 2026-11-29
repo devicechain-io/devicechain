@@ -16,11 +16,11 @@ Los pods y el Service de cada área tienen dos puertos HTTP:
 | Puerto | Nombre | Qué sirve | Enrutado desde fuera |
 | --- | --- | --- | --- |
 | **8080** | `graphql` | `/graphql`, las rutas HTTP propias del área y `/graphiql` con herramientas de desarrollo habilitadas | Sí: el chart reenvía `/api/<area>/<path>` a `/<path>` |
-| **8083** | `ops` | `/metrics`, `/healthz` y `/readyz` | No: ninguna ruta del chart apunta a él |
+| **8083** | `ops` | `/metrics`, `/healthz`, `/readyz` y `/startupz` | No: ninguna ruta del chart apunta a él |
 
 Los endpoints operativos responden sin autenticación; por eso están en un puerto al que no llega
 ninguna ruta pública. A través de la ruta pública por prefijo, `/api/<area>/metrics`,
-`/api/<area>/healthz` y `/api/<area>/readyz` devuelven **404**: el puerto de la API no sirve
+`/api/<area>/healthz`, `/api/<area>/readyz` y `/api/<area>/startupz` devuelven **404**: el puerto de la API no sirve
 esas rutas. Las sondas de Kubernetes y los ServiceMonitor de Prometheus del chart usan el puerto
 `ops` directamente dentro del clúster. Consulte [Observabilidad](./observability.md).
 
@@ -71,10 +71,11 @@ credenciales:
 curl -i https://INSTANCE_HOST/api/device-management/metrics
 curl -i https://INSTANCE_HOST/api/device-management/healthz
 curl -i https://INSTANCE_HOST/api/device-management/readyz
+curl -i https://INSTANCE_HOST/api/device-management/startupz
 curl -i https://INSTANCE_HOST/api/device-management/graphiql
 ```
 
-`/metrics`, `/healthz` y `/readyz` deben devolver **404**, o **403** si su propio perímetro
+`/metrics`, `/healthz`, `/readyz` y `/startupz` deben devolver **404**, o **403** si su propio perímetro
 también los bloquea. `/graphiql` debe devolver 404 con las herramientas de desarrollo
 deshabilitadas, o 403 con la regla anterior. Repita para cada área pública habilitada. Confirme
 que funcionan el inicio de sesión y una petición GraphQL autorizada, que las sondas siguen sanas y

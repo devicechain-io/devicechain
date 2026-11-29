@@ -369,7 +369,7 @@
           "type": "integer",
           "minimum": 1,
           "maximum": 65535,
-          "description": "Public HTTP port every service listens on. It serves the GraphQL API; /healthz, /readyz and /metrics are on the separate ops port 8083, which no route targets."
+          "description": "Public HTTP port every service listens on. It serves the GraphQL API; /healthz, /readyz, /startupz and /metrics are on the separate ops port 8083, which no route targets."
         }
       },
       "description": "The Service exposed for each functional area."
@@ -639,7 +639,7 @@
           "description": "Consecutive startup probe failures before the container is restarted."
         }
       },
-      "description": "Startup probe on /readyz. It gives a slow cold start (identity keys, database) up to periodSeconds times failureThreshold to come up before the liveness probe can act."
+      "description": "Startup probe on /readyz, or on /startupz for an area that takes readiness holds (it answers as /readyz does but ignores them, so a hold never restarts a pod). It gives a slow cold start (identity keys, database) up to periodSeconds times failureThreshold to come up before the liveness probe can act."
     },
     "livenessProbe": {
       "type": "object",
