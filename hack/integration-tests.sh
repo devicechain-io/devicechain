@@ -139,40 +139,68 @@ never_started() {
   done
 }
 
-# strip_recovered_stacks drops, from a `go test` transcript on stdin, each goroutine stack that
-# graphql-go's default logger prints for a resolver panic it RECOVERED: the `graphql: panic
-# occurred:` line, the `goroutine N [running]:` dump under it (function and `\t/path.go:N` frame
-# lines) and the `context:` line that closes it. A recovered panic is not a failure (a passing
-# package that drives resolvers into a panic on purpose prints dozens of them, ~20 lines each),
-# and left in, they are what the capped evidence spends its lines on. A stack that is NOT under
-# that logger line, from a test that panicked for real, is kept whole.
-strip_recovered_stacks() {
-  awk '
-    skip && (/^goroutine [0-9]+ \[.*\]:$/ || /^\t/ || /^$/ || /^created by / ||
-             /^\.\.\.[0-9]+ (additional )?frames/ || /^[A-Za-z_][^ \t]*\(.*\)$/) { next }
-    skip && /^context: / { skip = 0; next }
+# recovered_stacks reads a `go test` transcript on stdin and handles each goroutine stack that
+# graphql-go's default logger prints for a resolver panic it RECOVERED. MODE is `strip` (print
+# the transcript without those stacks) or `keep` (print ONLY the stacks logged while a test named
+# in NAMES, a space-separated list, was running). A stack is recognised by the logger's REAL
+# shape: a line that starts with the standard log timestamp, then `graphql: panic occurred:`, and
+# whose very next line is a `goroutine N [..]:` header. Anything else that merely contains that
+# text (a test's own `_test.go:12: unexpected error: graphql: panic occurred: ...` assertion, or
+# a logger line with no stack under it) is not a stack and is never dropped. The stack then runs
+# through its function and `\t/path.go:N` frame lines to the `context:` line that closes it. A
+# stack NOT under that logger line, from a test that panicked for real, is kept whole.
+# (Explicit digit classes, not {n}: mawk, which CI's runner may use, has no interval expressions.)
+recovered_stacks() {
+  awk -v mode="$1" -v names="$2" '
+    BEGIN { n = split(names, a, " "); for (i = 1; i <= n; i++) failing[a[i]] = 1 }
+    function emit(line) { if (mode == "strip") print line }
+    function emit_stack(line) { if (mode == "keep" && (cur in failing)) print line }
+    /^=== (RUN|CONT|NAME) / { cur = $3 }
+    /^[[:space:]]*--- (FAIL|PASS|SKIP): / { cur = "" }
+    held != "" {
+      h = held; held = ""
+      if ($0 ~ /^goroutine [0-9]+ \[.*\]:$/) { skip = 1; emit_stack(h); emit_stack($0); next }
+      emit(h)
+    }
+    skip && (/^\t/ || /^$/ || /^created by / ||
+             /^\.\.\.[0-9]+ (additional )?frames/ || /^[A-Za-z_][^ \t]*\(.*\)$/) { emit_stack($0); next }
+    skip && /^context: / { skip = 0; emit_stack($0); next }
     { skip = 0 }
-    /graphql: panic occurred: / { skip = 1; next }
-    { print }'
+    /^[0-9][0-9][0-9][0-9]\/[0-9][0-9]\/[0-9][0-9] [0-9][0-9]:[0-9][0-9]:[0-9][0-9](\.[0-9]+)? graphql: panic occurred: / { held = $0; next }
+    { emit($0) }
+    END { if (held != "") emit(held) }'
 }
+strip_recovered_stacks() { recovered_stacks strip ""; }
 
 # failing_test_output reads a `go test` transcript on stdin and prints what the FAILING tests
 # themselves printed: each failing test's own stretch of the transcript, from its
 # `=== RUN|CONT|NAME` header (or its `--- FAIL` line, where non -v output lands) to the next
 # header, each stretch introduced by `> <test>`. Under -v that is where the `_test.go:N:`
 # assertion lines are, and they come BEFORE the `--- FAIL` line rather than under it, which is
-# why reading only what follows `--- FAIL` found nothing. Run it on a stripped transcript.
+# why reading only what follows `--- FAIL` found nothing. A stretch longer than BLOCK_CAP lines
+# keeps its TAIL (the assertion is the last thing a test prints) behind an explicit marker, so a
+# noisy failing test cannot spend its own evidence. Run it on a stripped transcript.
+BLOCK_CAP=${BLOCK_CAP:-25}
 failing_test_output() {
   local transcript names
   transcript=$(cat)
   names=$(printf '%s\n' "$transcript" | sed -n 's/^[[:space:]]*--- FAIL: \([^ ]*\) .*/\1/p' | sort -u | tr '\n' ' ')
   [ -n "$names" ] || return 0
-  printf '%s\n' "$transcript" | awk -v names="$names" '
+  printf '%s\n' "$transcript" | awk -v names="$names" -v cap="$BLOCK_CAP" '
     BEGIN { n = split(names, a, " "); for (i = 1; i <= n; i++) failing[a[i]] = 1 }
-    /^=== (RUN|CONT|NAME|PAUSE) / { cur = ($2 != "PAUSE" && ($3 in failing)) ? $3 : ""; next }
-    /^[[:space:]]*--- (FAIL|PASS|SKIP): / { cur = ($2 == "FAIL:" && ($3 in failing)) ? $3 : ""; next }
-    /^(PASS|FAIL|ok )/ { cur = ""; next }
-    cur != "" { if (cur != shown) { print "  > " cur; shown = cur } print }'
+    function flush(   from, i) {
+      if (cur == "" || len == 0) { len = 0; return }
+      print "  > " cur
+      from = 1
+      if (len > cap) { from = len - cap + 1; print "  ... (" (from - 1) " earlier line(s) of " cur " left out; its last " cap " follow)" }
+      for (i = from; i <= len; i++) print buf[i]
+      len = 0
+    }
+    /^=== (RUN|CONT|NAME|PAUSE) / { flush(); cur = ($2 != "PAUSE" && ($3 in failing)) ? $3 : ""; next }
+    /^[[:space:]]*--- (FAIL|PASS|SKIP): / { flush(); cur = ($2 == "FAIL:" && ($3 in failing)) ? $3 : "";  next }
+    /^(PASS|FAIL|ok )/ { flush(); cur = ""; next }
+    cur != "" { buf[++len] = $0 }
+    END { flush() }'
 }
 
 # failure_evidence reads a `go test -v` transcript on stdin and prints what a red module shows,
@@ -181,14 +209,29 @@ failing_test_output() {
 # `_test.go:N:` line and the frames of a panic that was not recovered). Recovered graphql panic
 # stacks are stripped from all of it first, and counted.
 failure_evidence() {
-  local raw clean recovered
+  local raw clean recovered names kept
   raw=$(cat)
-  recovered=$(printf '%s\n' "$raw" | grep -c 'graphql: panic occurred: ' || true)
+  recovered=$(printf '%s\n' "$raw" | grep -cE '^[0-9][0-9][0-9][0-9]/[0-9][0-9]/[0-9][0-9] [0-9][0-9]:[0-9][0-9]:[0-9][0-9](\.[0-9]+)? graphql: panic occurred: ' || true)
   clean=$(printf '%s\n' "$raw" | strip_recovered_stacks)
+  names=$(printf '%s\n' "$raw" | sed -n 's/^[[:space:]]*--- FAIL: \([^ ]*\) .*/\1/p' | sort -u | tr '\n' ' ')
   printf '%s\n' "$clean" | grep -E '^\s*--- FAIL' | sed -n '1,40p'
   printf '%s\n' "$clean" | failing_test_output | sed -n '1,80p'
+  # A recovered panic is not by itself a failure, but one logged while a test that FAILED was
+  # running may be why it failed (a resolver panic answers null, the assertion says "got null"),
+  # so those stacks, and only those, are kept, in a section of their own with its own cap.
+  kept=""
+  [ -z "$names" ] || kept=$(printf '%s\n' "$raw" | recovered_stacks keep "$names")
+  if [ -n "$kept" ]; then
+    echo "  (resolver panics graphql-go recovered while a failing test was running:)"
+    printf '%s\n' "$kept" | sed -n '1,60p'
+    [ "$(printf '%s\n' "$kept" | wc -l)" -le 60 ] || echo "  (more recovered stack lines of failing tests left out)"
+  fi
   printf '%s\n' "$clean" | grep -E '^--- FAIL|_test\.go:[0-9]+:|^panic|^\s+/.*\.go:[0-9]+' | sed -n '1,60p'
-  [ "$recovered" -eq 0 ] || echo "  ($recovered stack(s) of resolver panics graphql-go recovered and logged left out)"
+  if [ -n "$kept" ]; then
+    recovered=$((recovered - $(printf '%s
+' "$kept" | grep -cE '^[0-9][0-9][0-9][0-9]/[0-9][0-9]/[0-9][0-9] [0-9][0-9]:[0-9][0-9]:[0-9][0-9](\.[0-9]+)? graphql: panic occurred: ' || true)))
+  fi
+  [ "$recovered" -le 0 ] || echo "  ($recovered stack(s) of resolver panics graphql-go recovered and logged left out)"
 }
 
 # 🔴 ONLY THE PACKAGES THE TAG CHANGES, AND THAT IS NOT A CUT. The tag is a build constraint and
@@ -353,6 +396,49 @@ if [ "$MODE" = "self-test" ]; then
   # filter is not simply dropping every stack.
   ev=$(printf '=== RUN   TestBoom\n--- FAIL: TestBoom (0.00s)\npanic: boom [recovered]\n\tpanic: boom\n\ngoroutine 7 [running]:\ntesting.tRunner.func1.2({0x5a1e20, 0x6b9a10})\n\t/usr/local/go/src/testing/testing.go:1734 +0x21c\nexample.com/x.TestBoom(0xc000102340)\n\t/w/x/boom_test.go:12 +0x25\nFAIL\texample.com/x\t0.011s\n' | failure_evidence)
   [[ "$ev" == *"panic: boom"* && "$ev" == *"/w/x/boom_test.go:12 +0x25"* ]] || { echo "self-test FAILED: the evidence dropped the stack of a test that panicked for real: [$ev]"; exit 1; }
+  # (a) A recovered resolver panic that CAUSES a failure: the stack belongs to a failing test, so
+  # its resolver frame is kept (in its own capped section) while a passing test's identical stack
+  # is still left out.
+  stack() { # stack <resolver frame file:line>
+    printf '2026/11/29 09:44:00 graphql: panic occurred: runtime error: invalid memory address or nil pointer dereference\n'
+    printf 'goroutine 77 [running]:\ngithub.com/graph-gophers/graphql-go/log.(*DefaultLogger).LogPanic(0x0?, {0x1, 0x2}, {0x3, 0x4})\n'
+    printf '\t/go/pkg/mod/github.com/graph-gophers/graphql-go@v1.11.1/log/log.go:29 +0x65\n'
+    printf 'example.com/dm/model.(*Api).Resolve(0x0)\n\t%s +0x58\ncontext: context.Background\n' "$1"
+  }
+  caused=$(
+    printf '=== RUN   TestPassing\n'; stack /w/passing/only_here.go:1
+    printf -- '--- PASS: TestPassing (0.01s)\n=== RUN   TestCaused\n'; stack /w/dm/model/resolver_cause.go:173
+    printf '    caused_test.go:9: expected response data, got null\n--- FAIL: TestCaused (0.02s)\nFAIL\nFAIL\texample.com/dm\t0.5s\n')
+  ev=$(printf '%s\n' "$caused" | failure_evidence)
+  [[ "$ev" == *"resolver_cause.go:173"* ]] || { echo "self-test FAILED: the recovered stack that caused a failure was discarded: [$ev]"; exit 1; }
+  [[ "$ev" == *"expected response data, got null"* ]] || { echo "self-test FAILED: the assertion of a test with a recovered stack was lost"; exit 1; }
+  [[ "$ev" != *"only_here.go:1"* ]] || { echo "self-test FAILED: a passing test's recovered stack is still shown"; exit 1; }
+  # ...and the section is capped: thirty failing-test stacks cannot spend more than its lines.
+  many=$( printf '=== RUN   TestMany\n'; for _ in $(seq 1 30); do stack /w/dm/model/resolver_many.go:5; done; printf '    many_test.go:3: boom\n--- FAIL: TestMany (0.1s)\nFAIL\n')
+  n=$(printf '%s\n' "$many" | failure_evidence | grep -c 'resolver_many.go:5' || true)
+  { [ "$n" -gt 0 ] && [ "$n" -le 15 ]; } || { echo "self-test FAILED: the failing-test stack section holds $n resolver frames (want 1..15, its cap)"; exit 1; }
+  # (b) The matcher is anchored to the logger's real line and the stack shape that follows: an
+  # assertion that merely CONTAINS the text, and a timestamped logger line with no stack under it,
+  # are kept, not stripped.
+  asserted=$(printf '=== RUN   TestErr\n    error_test.go:12: unexpected error: graphql: panic occurred: nil pointer\n--- FAIL: TestErr (0.00s)\nFAIL\n')
+  ev=$(printf '%s\n' "$asserted" | failure_evidence)
+  [[ "$ev" == *"error_test.go:12: unexpected error: graphql: panic occurred: nil pointer"* ]] || { echo "self-test FAILED: an assertion line containing the logger text was stripped: [$ev]"; exit 1; }
+  bare=$(printf '=== RUN   TestBare\n2026/11/29 09:44:00 graphql: panic occurred: no stack follows\n    bare_test.go:3: after\n--- FAIL: TestBare (0.00s)\nFAIL\n')
+  out=$(printf '%s\n' "$bare" | strip_recovered_stacks)
+  [[ "$out" == *"graphql: panic occurred: no stack follows"* && "$out" == *"bare_test.go:3: after"* ]] || { echo "self-test FAILED: a logger line with no stack under it was dropped: [$out]"; exit 1; }
+  # The anchor on its own: an assertion that contains the text and is followed by a REAL panic's
+  # goroutine header (shape alone would take it for a recovered stack) is still kept.
+  hit=$(printf '=== RUN   TestBoth\n    both_test.go:4: got graphql: panic occurred: boom\ngoroutine 7 [running]:\nexample.com/x.TestBoth(0x1)\n\t/w/x/both_test.go:9 +0x25\n--- FAIL: TestBoth (0.00s)\nFAIL\n' | strip_recovered_stacks)
+  [[ "$hit" == *"both_test.go:4: got graphql: panic occurred: boom"* && "$hit" == *"both_test.go:9"* ]] || { echo "self-test FAILED: an unanchored match stripped an assertion line and a real panic's stack: [$hit]"; exit 1; }
+  # (c) A noisy FAILING test: 90 t.Log lines, then the assertion. Its tail survives, behind an
+  # explicit marker, and a short failing test is shown whole with no marker.
+  noisy=$( printf '=== RUN   TestNoisy\n'; for i in $(seq 1 90); do printf '    noisy_test.go:%d: log line %d\n' "$i" "$i"; done
+    printf '    noisy_test.go:999: ASSERTION-SENTINEL want 1 got 2\n--- FAIL: TestNoisy (0.1s)\nFAIL\n')
+  ev=$(printf '%s\n' "$noisy" | failure_evidence)
+  [[ "$ev" == *"ASSERTION-SENTINEL want 1 got 2"* ]] || { echo "self-test FAILED: a noisy failing test lost its assertion"; exit 1; }
+  [[ "$ev" == *"earlier line(s) of TestNoisy left out"* ]] || { echo "self-test FAILED: the truncation of a noisy failing test is not marked"; exit 1; }
+  ev=$(printf '%s\n' "$asserted" | failure_evidence)
+  [[ "$ev" != *"left out; its last"* ]] || { echo "self-test FAILED: a short failing test was marked truncated"; exit 1; }
   echo "self-test passed: no-tests-ran, per-test, plan and package-selection checks and the failure evidence reject bad inputs and accept real coverage"
   exit 0
 fi
