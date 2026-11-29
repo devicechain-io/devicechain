@@ -29,7 +29,9 @@ const deviceShareSweepInterval = time.Second
 // deviceShareReorderMargin is how far past a backlog bucket's refill time its stream's append time
 // must be before the sweep drops it. The message stage reads a stream in append order, but the
 // reading stage charges from concurrent decode workers, so a device's next reading charge may carry
-// an append time a little older than the latest one charged on its stream.
+// an append time a little older than the latest one charged on its stream. The margin only keeps
+// such a charge on its backlog bucket; correctness does not rest on it, since a charge later than
+// any margin is metered on the live bucket, never on a fresh burst (see sweptTo).
 const deviceShareReorderMargin = time.Second
 
 // deviceShareLogEvery is how often, at most, a share logs the device it shed. The metric counts
@@ -50,9 +52,18 @@ const deviceShareLogEvery = 10 * time.Second
 // # The key
 //
 // The device is the token the capture SUBJECT addresses (deviceFromSubject): broker-authorized for
-// a device publishing on its own subject, so a device cannot charge another device's share; for a
-// gateway it is the child the authenticated gateway names, so each child has a share of its own.
-// A message with no device token is not metered here (the tenant ceiling still applies).
+// a device publishing on its own subject, so a device cannot charge another device's share. For a
+// gateway it is the child the authenticated gateway names, so each child has a share of its own,
+// and that share is keyed by the GATEWAY AND the child (AllowGatewayN).
+//
+// 🔴 A GATEWAY'S CHILD IS NOT YET VERIFIED HERE. The broker confines a gateway to its own
+// namespace, but which child tokens it may name is checked later, in device-management, after this
+// share has charged. Keyed by the child alone, one gateway's traffic naming a child would draw on
+// the share of the device of that token wherever it really sends from (directly, or behind another
+// gateway). Keyed by (gateway, child), a gateway draws only on shares in its own namespace, which
+// the broker did authorize; verifying first would put a device-management round trip in front of
+// every gateway message. A message with no device token is not metered here (the tenant ceiling
+// still applies).
 //
 // # The clock
 //
@@ -85,10 +96,21 @@ const deviceShareLogEvery = 10 * time.Second
 //
 // 🔴 "Refilled" is judged on the bucket's OWN timeline. A live bucket's is the wall clock. A
 // backlog bucket's is its stream's append time, read as the latest append time charged on that
-// stream (streamAt): the stream is drained in append order, so nothing older is still to come,
-// less deviceShareReorderMargin. Judged on the wall clock instead, a drain that paused for longer
-// than the refill time would drop an exhausted backlog bucket its own timeline had not refilled,
-// and hand the device a fresh burst for the next stretch of a dense backlog.
+// stream (streamAt) less deviceShareReorderMargin. Judged on the wall clock instead, a drain that
+// paused for longer than the refill time would drop an exhausted backlog bucket its own timeline had
+// not refilled, and hand the device a fresh burst for the next stretch of a dense backlog.
+//
+// 🔴 streamAt IS NOT A WATERMARK. It is the newest charge that completed, and charges complete out
+// of order: the reading stage charges from concurrent decode workers, one of which may hold an old
+// message (a plan lookup, a full queue) while the others charge newer ones. So the sweep cannot
+// prove that no charge older than a dropped bucket's refill time is still to come, and correctness
+// does not rest on the margin. The sweep records, per stream, the latest refill time of a backlog
+// bucket it dropped (sweptTo). A charge that would START a backlog bucket at an append time before
+// that may be one a dropped bucket owed, so it is charged on the device's LIVE bucket instead, at
+// now, which the sweep drops only once the wall clock has refilled it. A late charge therefore never
+// gets a fresh backlog burst, and the device stays held to the two allowances described under The
+// clock. A charge at or after sweptTo is safe on a fresh bucket: any bucket the sweep dropped had
+// refilled by then on its own timeline.
 //
 // # The residual
 //
@@ -114,13 +136,18 @@ type DeviceShare struct {
 	devices map[deviceShareKey]*deviceShareEntry
 	// streamAt is, per stream, the latest append time charged on it (never ahead of now): the
 	// timeline that stream's backlog buckets refill on, which the sweep reads.
-	streamAt  [ingestStreams]time.Time
+	streamAt [ingestStreams]time.Time
+	// sweptTo is, per stream, the latest refill time (fullAt) of a backlog bucket the sweep has
+	// dropped: a new backlog bucket started before it may be one the sweep dropped.
+	sweptTo   [ingestStreams]time.Time
 	lastSweep time.Time
 	lastLog   time.Time
 	unlogged  int
 }
 
-type deviceShareKey struct{ tenant, device string }
+// deviceShareKey is a share's owner: a device on its own subject (gateway ""), or a child as one
+// gateway names it on its own namespace.
+type deviceShareKey struct{ tenant, gateway, device string }
 
 // A device's buckets: its live bucket, then one backlog bucket per stream (1 + the stream).
 const (
@@ -214,6 +241,13 @@ func NewReadingDeviceShare(fraction float64, resolve core.TenantCeilingResolver,
 // admit and charge nothing, as does a tenant whose ceiling admits nothing anywhere (the tenant gate
 // sheds that on its own). A stream that is not a reader stream is a wiring error and panics.
 func (s *DeviceShare) AllowN(tenant, device string, stream int, when time.Time, n int) bool {
+	return s.AllowGatewayN(tenant, "", device, stream, when, n)
+}
+
+// AllowGatewayN is AllowN for a child a gateway names on its own namespace: the share charged is
+// that gateway's child's, never the share of a device of the same token sending directly or behind
+// another gateway. An empty gateway is AllowN.
+func (s *DeviceShare) AllowGatewayN(tenant, gateway, device string, stream int, when time.Time, n int) bool {
 	if s == nil || tenant == "" || device == "" || n <= 0 {
 		return true
 	}
@@ -250,7 +284,7 @@ func (s *DeviceShare) AllowN(tenant, device string, stream int, when time.Time, 
 	if !when.IsZero() && now.Sub(when) > cover {
 		lane, at = 1+stream, when
 	}
-	key := deviceShareKey{tenant, device}
+	key := deviceShareKey{tenant, gateway, device}
 	e := s.devices[key]
 	if e == nil {
 		if len(s.devices) >= s.maxBuckets {
@@ -262,6 +296,11 @@ func (s *DeviceShare) AllowN(tenant, device string, stream int, when time.Time, 
 		}
 		e = &deviceShareEntry{}
 		s.devices[key] = e
+	}
+	if lane != deviceShareLive && !e.lanes[lane].used && at.Before(s.sweptTo[stream]) {
+		// The backlog bucket would start before a refill time the sweep has already dropped, so it
+		// may be the bucket dropped: meter the charge on the live bucket, never on a fresh burst.
+		lane, at = deviceShareLive, now
 	}
 	b := &e.lanes[lane]
 	if !b.used {
@@ -295,7 +334,7 @@ func (s *DeviceShare) AllowN(tenant, device string, stream int, when time.Time, 
 
 	if !ok {
 		if logIt {
-			log.Warn().Str("tenant", tenant).Str("device", device).Int("othersShedSinceLastLine", suppressed).
+			log.Warn().Str("tenant", tenant).Str("gateway", gateway).Str("device", device).Int("othersShedSinceLastLine", suppressed).
 				Float64("shareRatePerSecond", rate).
 				Msg("Shed a device's traffic above its share of the tenant's ingest ceiling; the rest of the tenant's devices are unaffected.")
 		}
@@ -334,6 +373,9 @@ func (s *DeviceShare) sweepLocked(now time.Time) {
 				refilled = s.streamAt[lane-1].Sub(b.fullAt) >= deviceShareReorderMargin
 			}
 			if refilled {
+				if lane != deviceShareLive && b.fullAt.After(s.sweptTo[lane-1]) {
+					s.sweptTo[lane-1] = b.fullAt
+				}
 				*b = deviceShareBucket{}
 			} else {
 				inUse = true
@@ -352,16 +394,16 @@ type DeviceShares struct {
 	Readings *DeviceShare
 }
 
-func (d *DeviceShares) allowMessage(tenant, device string, stream int, when time.Time) bool {
+func (d *DeviceShares) allowMessage(tenant, gateway, device string, stream int, when time.Time) bool {
 	if d == nil {
 		return true
 	}
-	return d.Messages.AllowN(tenant, device, stream, when, 1)
+	return d.Messages.AllowGatewayN(tenant, gateway, device, stream, when, 1)
 }
 
-func (d *DeviceShares) allowReadings(tenant, device string, stream int, when time.Time, readings int) bool {
+func (d *DeviceShares) allowReadings(tenant, gateway, device string, stream int, when time.Time, readings int) bool {
 	if d == nil {
 		return true
 	}
-	return d.Readings.AllowN(tenant, device, stream, when, readings)
+	return d.Readings.AllowGatewayN(tenant, gateway, device, stream, when, readings)
 }

@@ -363,3 +363,115 @@ func TestTheReadingStageChargesTheMessagesStream(t *testing.T) {
 		require.Truef(t, store.chargeDeviceReadings(m), "store event %d", i)
 	}
 }
+
+// ---- out-of-order charges and the sweep ----
+
+// The sweep drops a backlog bucket once its stream's NEWEST charge is past the bucket's refill
+// time, but charges complete out of order (concurrent decode workers, a slow plan lookup), so an
+// older charge for an exhausted device may still be in flight when its bucket is dropped. That
+// late charge must not start a fresh backlog burst: were it to, every sweep that raced a delayed
+// message would hand the device another burst on top of its share. It is metered on the device's
+// live bucket instead, so however many sweeps race it, the device is held to its backlog allowance
+// plus its live one.
+func TestALateChargeAfterASweepGetsNoFreshBacklogBurst(t *testing.T) {
+	clk := newShareClock()
+	// Half a token a second with a burst of five: ten seconds to refill on any timeline.
+	share := NewDeviceShare(0.5, 1, core.StaticCeiling(1, 10), WithDeviceShareClock(clk.now))
+	sent := clk.t.Add(-time.Hour)
+	admitted := 0
+	charge := func() {
+		for i := 0; i < 5; i++ {
+			if share.AllowN("acme", "d", StreamStore, sent, 1) {
+				admitted++
+			}
+		}
+	}
+	charge()
+	require.Equal(t, 5, admitted, "the backlog burst")
+	start := clk.t
+	const cycles = 5
+	for c := 1; c <= cycles; c++ {
+		// Another tenant's newer message completes on the same stream, past d's refill time and the
+		// margin, and a sweep runs: d's exhausted backlog bucket is dropped.
+		clk.t = clk.t.Add(deviceShareSweepInterval)
+		later := sent.Add(time.Duration(c) * 15 * time.Second)
+		require.True(t, share.AllowN("other", "x", StreamStore, later, 1))
+		// Then d's delayed messages, sent at the same moment as its exhausted burst, are charged.
+		charge()
+	}
+	elapsed := clk.t.Sub(start).Seconds()
+	bound := 5 + 5 + int(0.5*elapsed) // the backlog burst, the live burst, the live refill
+	assert.LessOrEqualf(t, admitted, bound,
+		"late charges after %d sweeps were admitted %d; the backlog and live allowances allow %d", cycles, admitted, bound)
+}
+
+// The counterweight: a charge at or after the refill time of every bucket the sweep dropped is safe
+// on a fresh backlog bucket (a dropped bucket would have refilled by then), so a compliant backlog
+// that resumes after a sweep is still metered on its own timeline, not on the live bucket.
+func TestABacklogResumingAfterASweepStaysOnItsTimeline(t *testing.T) {
+	clk := newShareClock()
+	share := NewDeviceShare(0.5, 1, core.StaticCeiling(1, 10), WithDeviceShareClock(clk.now))
+	sent := clk.t.Add(-time.Hour)
+	for i := 0; i < 5; i++ {
+		require.True(t, share.AllowN("acme", "d", StreamStore, sent, 1))
+	}
+	clk.t = clk.t.Add(deviceShareSweepInterval)
+	require.True(t, share.AllowN("other", "x", StreamStore, sent.Add(15*time.Second), 1))
+	// d's backlog resumes twelve seconds on, after its refill time: a full burst on the backlog
+	// timeline, then five more at its rate over the next ten seconds of that timeline. On the live
+	// bucket (wall clock standing still) the second five would be shed.
+	resume := sent.Add(12 * time.Second)
+	for i := 0; i < 10; i++ {
+		at := resume
+		if i >= 5 {
+			at = resume.Add(time.Duration(2*(i-4)) * time.Second)
+		}
+		require.Truef(t, share.AllowN("acme", "d", StreamStore, at, 1), "resumed backlog message %d", i)
+	}
+}
+
+// ---- a gateway's children ----
+
+// A gateway's child is not verified until after the share has charged, so the share is keyed by the
+// gateway as well: a gateway naming a child token draws only on its own share for that child, never
+// on the share of a device of that token sending directly or behind another gateway.
+func TestAGatewayDrawsOnlyOnSharesInItsOwnNamespace(t *testing.T) {
+	clk := newShareClock()
+	share := NewDeviceShare(0.5, 1, core.StaticCeiling(2, 2), WithDeviceShareClock(clk.now))
+	require.True(t, share.AllowGatewayN("acme", "g1", "victim", StreamCapture, clk.t, 1))
+	for i := 0; i < 10; i++ {
+		assert.False(t, share.AllowGatewayN("acme", "g1", "victim", StreamCapture, clk.t, 1), "g1's share for the child is spent")
+	}
+	assert.True(t, share.AllowN("acme", "victim", StreamCapture, clk.t, 1), "the device sending directly kept its share")
+	assert.True(t, share.AllowGatewayN("acme", "g2", "victim", StreamCapture, clk.t, 1), "the child behind another gateway kept its share")
+	assert.Equal(t, 3, share.Tracked())
+}
+
+// The capture source charges a gateway's child to that gateway's share at the message stage, and the
+// reading stage charges the same share (raw.assertion carries the gateway).
+func TestTheCaptureSourceKeysAGatewaysChildByTheGateway(t *testing.T) {
+	shed := 0
+	messages := NewDeviceShare(0.5, 1, core.StaticCeiling(0.002, 2), WithDeviceShareShed(func(string, string) { shed++ }))
+	h := newCaptureHarnessWith(t, func(s *GatewayJetStreamSource) {
+		s.UseDeviceShares(&DeviceShares{Messages: messages})
+	})
+	const viaGateway = "inst-1.acme.gateways.g1.devices.sensor-001.events"
+	acks := []*recordingAck{{}, {}, {}}
+	h.source.handle(capturedMsg(viaGateway, validEvent, 1, 1, acks[0]))
+	h.source.handle(capturedMsg(viaGateway, validEvent, 1, 2, acks[1]))
+	require.Equal(t, 1, shed, "the gateway's second message for the child is over its share")
+	h.source.handle(capturedMsg(hotSubject, validEvent, 1, 3, acks[2]))
+	assert.Equal(t, 1, shed, "the device's own message was shed against a share a gateway spent")
+	for _, a := range acks {
+		require.True(t, a.settled(t))
+	}
+
+	m := eventlimit.MaxReadingsPerEvent
+	readings := &DeviceShares{Readings: NewReadingDeviceShare(0.5, core.StaticCeiling(0.002, 2*m))}
+	gw := rawMessage{tenant: "acme", device: "victim", shares: readings, stream: StreamCapture,
+		assertion: brokerAssertion{asserted: true, gateway: "g1", child: "victim"}}
+	require.True(t, gw.chargeDeviceReadings(m))
+	require.False(t, gw.chargeDeviceReadings(m))
+	direct := rawMessage{tenant: "acme", device: "victim", shares: readings, stream: StreamCapture}
+	assert.True(t, direct.chargeDeviceReadings(m), "the reading stage charged a gateway's child to the device's own share")
+}

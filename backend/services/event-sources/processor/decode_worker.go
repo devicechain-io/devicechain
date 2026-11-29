@@ -312,10 +312,12 @@ func checkDeviceMatchesTransport(raw rawMessage, event *model.UnresolvedEvent) e
 }
 
 // chargeDeviceReadings charges a decoded message's readings to its device's share (DeviceShares),
-// on the broker's append time as the message stage charged it. A redelivery paid on delivery 1.
+// on the broker's append time as the message stage charged it, and to the share the message stage
+// charged: a gateway's child's share is keyed by the gateway too (DeviceShare.AllowGatewayN).
+// A redelivery paid on delivery 1.
 func (raw rawMessage) chargeDeviceReadings(readings int) bool {
 	if raw.redelivery {
 		return true
 	}
-	return raw.shares.allowReadings(raw.tenant, raw.device, raw.stream, raw.receivedAt, readings)
+	return raw.shares.allowReadings(raw.tenant, raw.assertion.gateway, raw.device, raw.stream, raw.receivedAt, readings)
 }

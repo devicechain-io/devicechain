@@ -778,13 +778,15 @@ func (es *GatewayJetStreamSource) handle(msg messaging.Message, recovery ...*fin
 	var metering ingestMeter
 	redelivery := msg.NumDelivered > 1
 	device := deviceFromSubject(msg.Subject)
+	assertion := assertedByCaptureBroker(msg)
 	settle, shed := es.answers(msg, tenant, es.settler(msg, tenant, held))
 	// The device's own share of its tenant's ceiling, IN FRONT OF the tenant bucket, so a device
 	// over its share is shed against itself and spends none of the allowance the tenant's other
 	// devices share (see DeviceShare). On the broker's append time, the timeline the device sent
 	// on. A redelivery, and a recovery re-run of a held message, paid on its first delivery.
-	// Each stream has backlog buckets of its own (the two drain independently).
-	if !redelivery && held == nil && !es.shares.allowMessage(tenant, device, es.shareStream(), msg.AppendTime) {
+	// Each stream has backlog buckets of its own (the two drain independently). A gateway's child is
+	// charged to that gateway's share for it: the child is not verified until device-management.
+	if !redelivery && held == nil && !es.shares.allowMessage(tenant, assertion.gateway, device, es.shareStream(), msg.AppendTime) {
 		es.noticeShed(msg, tenant)
 		ackDrop(msg, "shed at the device's share of the tenant ingest ceiling")
 		return
@@ -877,7 +879,7 @@ func (es *GatewayJetStreamSource) handle(msg messaging.Message, recovery ...*fin
 		metering:   metering,
 		redelivery: redelivery,
 		origin:     OriginAuthenticated,
-		assertion:  assertedByCaptureBroker(msg),
+		assertion:  assertion,
 		uplink:     isUplink,
 		done:       es.settleAndForget(settle, beatRef),
 		shed:       shed,
