@@ -168,3 +168,58 @@ func TestATempDirectoryVolumeKeepsAccessLists(t *testing.T) {
 		t.Errorf("the temporary directory's volume reports no access lists (flags %#x)", flags)
 	}
 }
+
+// The temporary file must already carry the owner-only, non-inheriting access list at
+// the instant restrictToOwner is first handed it: narrowing it only afterwards leaves a
+// window in which another account could open the empty file and keep the handle. The
+// restriction is replaced by a probe that reads the access list as it stands THEN, in a
+// directory that grants Everyone an inheritable entry.
+func TestEscrowTempFileIsOwnerOnlyFromCreation(t *testing.T) {
+	dir := t.TempDir()
+	everyone, err := windows.CreateWellKnownSid(windows.WinWorldSid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	grantInheritableRead(t, dir, everyone)
+
+	user, err := windows.GetCurrentProcessToken().GetTokenUser()
+	if err != nil {
+		t.Fatal(err)
+	}
+	orig := restrictToOwner
+	t.Cleanup(func() { restrictToOwner = orig })
+	probed := false
+	restrictToOwner = func(p string) error {
+		probed = true
+		sd, err := windows.GetNamedSecurityInfo(p, windows.SE_FILE_OBJECT, windows.DACL_SECURITY_INFORMATION)
+		if err != nil {
+			t.Errorf("reading the temporary file's access list: %v", err)
+			return nil
+		}
+		ctl, _, _ := sd.Control()
+		if ctl&windows.SE_DACL_PROTECTED == 0 {
+			t.Error("the temporary file inherits its directory's access list before it is restricted")
+		}
+		dacl, _, err := sd.DACL()
+		if err != nil || dacl == nil || dacl.AceCount != 1 {
+			t.Errorf("the temporary file's access list is not a single entry before it is restricted (err %v)", err)
+			return nil
+		}
+		var ace *windows.ACCESS_ALLOWED_ACE
+		if err := windows.GetAce(dacl, 0, &ace); err != nil {
+			t.Error(err)
+			return nil
+		}
+		if sid := (*windows.SID)(unsafe.Pointer(&ace.SidStart)); !sid.Equals(user.User.Sid) {
+			t.Errorf("the temporary file's one entry grants %s, want the current user", sid)
+		}
+		return nil
+	}
+	path := filepath.Join(dir, "prod.escrow")
+	if err := WriteEscrow(EscrowPlan{Path: path, Passphrase: "pw"}, testRootKey, "prod", time.Now().UTC()); err != nil {
+		t.Fatal(err)
+	}
+	if !probed {
+		t.Fatal("restrictToOwner was never called, so nothing was checked")
+	}
+}

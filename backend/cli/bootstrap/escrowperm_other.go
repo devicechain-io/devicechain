@@ -8,6 +8,7 @@ package bootstrap
 import (
 	"fmt"
 	"io/fs"
+	"os"
 )
 
 // passphraseGroupOtherRead is the group and other read bits: a passphrase file with
@@ -28,3 +29,9 @@ func passphraseFileExposure(path string, info fs.FileInfo) string {
 // restrictFileToOwner is a no-op here: the mode WriteEscrow sets (escrowFileMode) is the
 // whole of a file's access on these platforms.
 func restrictFileToOwner(string) error { return nil }
+
+// createEscrowTemp creates the temporary file the artifact is written to. os.CreateTemp
+// makes it with mode 0600 here, so it is owner-only from the moment it exists.
+func createEscrowTemp(dir string) (*os.File, error) {
+	return os.CreateTemp(dir, ".escrow-*.tmp")
+}

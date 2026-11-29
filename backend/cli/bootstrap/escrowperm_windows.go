@@ -6,9 +6,14 @@
 package bootstrap
 
 import (
+	"crypto/rand"
+	"encoding/hex"
+	"errors"
 	"fmt"
 	"io/fs"
+	"os"
 	"path/filepath"
+	"unsafe"
 
 	"golang.org/x/sys/windows"
 )
@@ -104,3 +109,42 @@ var (
 	_ [winErrorInvalidFunc ^ uintptr(windows.ERROR_INVALID_FUNCTION)]struct{} = [0]struct{}{}
 	_ [winErrorNotSupported ^ uintptr(windows.ERROR_NOT_SUPPORTED)]struct{}   = [0]struct{}{}
 )
+
+// createEscrowTemp creates the temporary file the artifact is written to with an
+// owner-only, non-inheriting access list supplied at creation. os.CreateTemp would
+// give the new file its directory's inherited access list, and narrowing it afterwards
+// leaves a window in which another account can open the empty file and keep a handle,
+// which a later change to the access list does not revoke. The access list is applied
+// by the create call itself, so no handle exists that it did not govern.
+func createEscrowTemp(dir string) (*os.File, error) {
+	user, err := windows.GetCurrentProcessToken().GetTokenUser()
+	if err != nil {
+		return nil, fmt.Errorf("reading the current user: %w", err)
+	}
+	sd, err := windows.SecurityDescriptorFromString("D:P(A;;FA;;;" + user.User.Sid.String() + ")")
+	if err != nil {
+		return nil, fmt.Errorf("building an owner-only security descriptor: %w", err)
+	}
+	sa := &windows.SecurityAttributes{SecurityDescriptor: sd}
+	sa.Length = uint32(unsafe.Sizeof(*sa))
+	for try := 0; try < 100; try++ {
+		var rnd [8]byte
+		if _, err := rand.Read(rnd[:]); err != nil {
+			return nil, err
+		}
+		name := filepath.Join(dir, ".escrow-"+hex.EncodeToString(rnd[:])+".tmp")
+		p, err := windows.UTF16PtrFromString(name)
+		if err != nil {
+			return nil, err
+		}
+		h, err := windows.CreateFile(p, windows.GENERIC_READ|windows.GENERIC_WRITE,
+			windows.FILE_SHARE_READ, sa, windows.CREATE_NEW, windows.FILE_ATTRIBUTE_NORMAL, 0)
+		if err == nil {
+			return os.NewFile(uintptr(h), name), nil
+		}
+		if !errors.Is(err, windows.ERROR_FILE_EXISTS) && !errors.Is(err, windows.ERROR_ALREADY_EXISTS) {
+			return nil, &fs.PathError{Op: "createfile", Path: name, Err: err}
+		}
+	}
+	return nil, fmt.Errorf("could not find an unused temporary name in %s", dir)
+}

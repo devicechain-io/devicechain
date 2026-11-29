@@ -609,7 +609,7 @@ func WriteEscrow(plan EscrowPlan, rootKeyBase64, instance string, now time.Time)
 	// is fsynced because the whole point of the file is to survive the machine, and
 	// bootstrap goes on to spend ten minutes building a cluster around a key whose
 	// only other copy would otherwise be an unflushed page.
-	tmp, err := os.CreateTemp(dir, ".escrow-*.tmp")
+	tmp, err := createEscrowTemp(dir)
 	if err != nil {
 		return fmt.Errorf("creating the escrow artifact: %w", err)
 	}

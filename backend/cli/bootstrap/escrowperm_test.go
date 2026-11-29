@@ -139,23 +139,30 @@ func TestIsDefaultEscrowPath(t *testing.T) {
 
 // A volume with no per-file access lists (a FAT or exFAT removable drive) is where an
 // escrow artifact was always written with its mode alone, so it still is, with a
-// warning that says what that means. The plain refusal above is its negative control:
-// only errNoAccessLists, however wrapped, is let through.
+// warning that says what that means. It runs at the DEFAULT path, where any other
+// restriction failure refuses (the refusal test above is its pair), so only the
+// errNoAccessLists branch can let the write through, and only it says "access lists".
 func TestWriteEscrowWarnsAndWritesOnAVolumeWithNoAccessLists(t *testing.T) {
 	origR, origW := restrictToOwner, escrowWarn
 	t.Cleanup(func() { restrictToOwner, escrowWarn = origR, origW })
 	restrictToOwner = func(p string) error { return fmt.Errorf("%w: %s", errNoAccessLists, p) }
 	var warnings []string
 	escrowWarn = func(msg string) { warnings = append(warnings, msg) }
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
 
-	path := filepath.Join(t.TempDir(), "prod.escrow")
+	path, err := DefaultEscrowPath("prod")
+	if err != nil {
+		t.Fatal(err)
+	}
 	if err := WriteEscrow(EscrowPlan{Path: path, Passphrase: "pw"}, testRootKey, "prod", time.Now().UTC()); err != nil {
-		t.Fatalf("WriteEscrow refused a volume with no access lists: %v", err)
+		t.Fatalf("WriteEscrow refused a default path on a volume with no access lists: %v", err)
 	}
 	if err := verifyWrittenArtifact(path, "pw", testRootKey); err != nil {
 		t.Fatalf("the artifact written there does not open: %v", err)
 	}
-	if len(warnings) != 1 || !strings.Contains(warnings[0], path) || !strings.Contains(warnings[0], "access lists") {
+	if len(warnings) != 1 || !strings.Contains(warnings[0], path) || !strings.Contains(warnings[0], "keeps no per-file access lists") {
 		t.Fatalf("warnings = %q, want one naming %s and its missing access lists", warnings, path)
 	}
 }
