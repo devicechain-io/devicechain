@@ -188,10 +188,14 @@ never_started() {
 recovered_stacks() {
   awk -v mode="$1" -v names="$2" '
     BEGIN { n = split(names, a, " "); for (i = 1; i <= n; i++) failing[a[i]] = 1 }
+    # The test that is running once test n has finished: its parent, or none. A sequential
+    # subtest completing hands the transcript back to its parent, whose later output (and the
+    # logger lines it causes, which do not repeat a `=== NAME` header) still belongs to the parent.
+    function parentof(n,   i) { i = match(n, /\/[^\/]*$/); return i ? substr(n, 1, i - 1) : "" }
     function emit(line) { if (mode == "strip") print line }
     function emit_stack(line) { if (mode == "keep" && (cur in failing)) print line }
     /^=== (RUN|CONT|NAME) / { cur = $3 }
-    /^[[:space:]]*--- (FAIL|PASS|SKIP): / { cur = "" }
+    /^[[:space:]]*--- (FAIL|PASS|SKIP): / { cur = parentof($3) }
     held != "" {
       h = held; held = ""
       if ($0 ~ /^goroutine [0-9]+ \[.*\]:$/) { skip = 1; emit_stack(h); emit_stack($0); next }
@@ -212,27 +216,43 @@ strip_recovered_stacks() { recovered_stacks strip ""; }
 # `=== RUN|CONT|NAME` header (or its `--- FAIL` line, where non -v output lands) to the next
 # header, each stretch introduced by `> <test>`. Under -v that is where the `_test.go:N:`
 # assertion lines are, and they come BEFORE the `--- FAIL` line rather than under it, which is
-# why reading only what follows `--- FAIL` found nothing. A stretch longer than BLOCK_CAP lines
-# keeps its TAIL (the assertion is the last thing a test prints) behind an explicit marker, so a
-# noisy failing test cannot spend its own evidence. Run it on a stripped transcript.
+# why reading only what follows `--- FAIL` found nothing. A stretch longer than BLOCK_HEAD +
+# BLOCK_CAP lines keeps its first BLOCK_HEAD lines and its last BLOCK_CAP, with an explicit
+# marker between: the assertion is usually near one end (before the noise, or last), but a
+# t.Cleanup that logs after a t.Fatal pushes it off the tail and a noisy test pushes it off the
+# head, so neither end alone is enough. Run it on a stripped transcript.
 BLOCK_CAP=${BLOCK_CAP:-25}
+BLOCK_HEAD=${BLOCK_HEAD:-10}
+# head_tail H T copies stdin, but when it is longer than H+T lines keeps the first H and the last T
+# with a marker for what was left out between them.
+head_tail() {
+  awk -v h="$1" -v t="$2" '{ b[NR] = $0 } END {
+    if (NR <= h + t) { for (i = 1; i <= NR; i++) print b[i]; exit }
+    for (i = 1; i <= h; i++) print b[i]
+    print "  ... (" (NR - h - t) " line(s) left out between the first " h " and the last " t ")"
+    for (i = NR - t + 1; i <= NR; i++) print b[i] }'
+}
 failing_test_output() {
   local transcript names
   transcript=$(cat)
   names=$(printf '%s\n' "$transcript" | sed -n 's/^[[:space:]]*--- FAIL: \([^ ]*\) .*/\1/p' | sort -u | tr '\n' ' ')
   [ -n "$names" ] || return 0
-  printf '%s\n' "$transcript" | awk -v names="$names" -v cap="$BLOCK_CAP" '
+  printf '%s\n' "$transcript" | awk -v names="$names" -v cap="$BLOCK_CAP" -v head="$BLOCK_HEAD" '
+    function parentof(n,   i) { i = match(n, /\/[^\/]*$/); return i ? substr(n, 1, i - 1) : "" }
     BEGIN { n = split(names, a, " "); for (i = 1; i <= n; i++) failing[a[i]] = 1 }
     function flush(   from, i) {
       if (cur == "" || len == 0) { len = 0; return }
       print "  > " cur
-      from = 1
-      if (len > cap) { from = len - cap + 1; print "  ... (" (from - 1) " earlier line(s) of " cur " left out; its last " cap " follow)" }
-      for (i = from; i <= len; i++) print buf[i]
+      if (len <= head + cap) { for (i = 1; i <= len; i++) print buf[i] }
+      else {
+        for (i = 1; i <= head; i++) print buf[i]
+        print "  ... (" (len - head - cap) " line(s) of " cur " left out between its first " head " and its last " cap ")"
+        for (i = len - cap + 1; i <= len; i++) print buf[i]
+      }
       len = 0
     }
     /^=== (RUN|CONT|NAME|PAUSE) / { flush(); cur = ($2 != "PAUSE" && ($3 in failing)) ? $3 : ""; next }
-    /^[[:space:]]*--- (FAIL|PASS|SKIP): / { flush(); cur = ($2 == "FAIL:" && ($3 in failing)) ? $3 : "";  next }
+    /^[[:space:]]*--- (FAIL|PASS|SKIP): / { flush(); p = parentof($3); cur = ($2 == "FAIL:" && ($3 in failing)) ? $3 : ((p in failing) ? p : ""); next }
     /^(PASS|FAIL|ok )/ { flush(); cur = ""; next }
     cur != "" { buf[++len] = $0 }
     END { flush() }'
@@ -261,7 +281,7 @@ failure_evidence() {
     printf '%s\n' "$kept" | sed -n '1,60p'
     [ "$(printf '%s\n' "$kept" | wc -l)" -le 60 ] || echo "  (more recovered stack lines of failing tests left out)"
   fi
-  printf '%s\n' "$clean" | grep -E '^--- FAIL|_test\.go:[0-9]+:|^panic|^\s+/.*\.go:[0-9]+' | sed -n '1,60p'
+  printf '%s\n' "$clean" | grep -E '^--- FAIL|_test\.go:[0-9]+:|^panic|^\s+/.*\.go:[0-9]+' | head_tail 20 40
   if [ -n "$kept" ]; then
     recovered=$((recovered - $(printf '%s
 ' "$kept" | grep -cE '^[0-9][0-9][0-9][0-9]/[0-9][0-9]/[0-9][0-9] [0-9][0-9]:[0-9][0-9]:[0-9][0-9](\.[0-9]+)? graphql: panic occurred: ' || true)))
@@ -533,9 +553,31 @@ if [ "$MODE" = "self-test" ]; then
     printf '    noisy_test.go:999: ASSERTION-SENTINEL want 1 got 2\n--- FAIL: TestNoisy (0.1s)\nFAIL\n')
   ev=$(printf '%s\n' "$noisy" | failure_evidence)
   [[ "$ev" == *"ASSERTION-SENTINEL want 1 got 2"* ]] || { echo "self-test FAILED: a noisy failing test lost its assertion"; exit 1; }
-  [[ "$ev" == *"earlier line(s) of TestNoisy left out"* ]] || { echo "self-test FAILED: the truncation of a noisy failing test is not marked"; exit 1; }
+  [[ "$ev" == *"line(s) of TestNoisy left out"* ]] || { echo "self-test FAILED: the truncation of a noisy failing test is not marked"; exit 1; }
   ev=$(printf '%s\n' "$asserted" | failure_evidence)
-  [[ "$ev" != *"left out; its last"* ]] || { echo "self-test FAILED: a short failing test was marked truncated"; exit 1; }
+  [[ "$ev" != *"left out between its first"* ]] || { echo "self-test FAILED: a short failing test was marked truncated"; exit 1; }
+  # A sequential subtest that finishes hands the transcript back to its parent: a recovered panic
+  # the PARENT then causes is logged before any `=== NAME` line for it, and its stack is kept.
+  parentchild=$( printf '=== RUN   TestParent\n=== RUN   TestParent/child\n--- PASS: TestParent/child (0.00s)\n'; stack /w/dm/model/resolver_parent.go:173
+    printf '    parent_test.go:9: expected response data, got null\n--- FAIL: TestParent (0.02s)\nFAIL\n')
+  ev=$(printf '%s\n' "$parentchild" | failure_evidence)
+  [[ "$ev" == *"resolver_parent.go:173"* ]] || { echo "self-test FAILED: the stack a parent caused after its subtest finished was discarded: [$ev]"; exit 1; }
+  # A passing sibling subtest's stack is still not attributed to the failing parent's output.
+  sibling=$( printf '=== RUN   TestP\n=== RUN   TestP/a\n'; stack /w/dm/model/only_in_a.go:1; printf -- '--- PASS: TestP/a (0.00s)\n'
+    printf '=== RUN   TestOther\n--- FAIL: TestOther (0.00s)\n    other_test.go:2: boom\nFAIL\n')
+  ev=$(printf '%s\n' "$sibling" | failure_evidence)
+  [[ "$ev" != *"only_in_a.go:1"* ]] || { echo "self-test FAILED: a stack of a passing test under a passing parent is shown"; exit 1; }
+  # t.Cleanup logging after a t.Fatal pushes the assertion off the block's tail, and earlier
+  # passing output spends the filtered dump's lines: the head of the block keeps the assertion.
+  cleanup=$( printf '=== RUN   TestPass\n'; for i in $(seq 1 70); do printf '    pass_test.go:%d: passing log %d\n' "$i" "$i"; done
+    printf -- '--- PASS: TestPass (0.1s)\n=== RUN   TestFatal\n    fatal_test.go:5: FATAL-SENTINEL want 1 got 2\n'
+    for i in $(seq 1 90); do printf '    cleanup_test.go:%d: cleanup log %d\n' "$i" "$i"; done
+    printf -- '--- FAIL: TestFatal (0.1s)\nFAIL\n')
+  ev=$(printf '%s\n' "$cleanup" | failure_evidence)
+  [[ "$ev" == *"FATAL-SENTINEL want 1 got 2"* ]] || { echo "self-test FAILED: cleanup logging after the assertion erased it"; exit 1; }
+  [[ "$ev" == *"line(s) of TestFatal left out between its first"* ]] || { echo "self-test FAILED: the middle omission of a failing block is not marked"; exit 1; }
+  [[ "$ev" == *"cleanup_test.go:90: cleanup log 90"* ]] || { echo "self-test FAILED: the tail of a failing block was dropped"; exit 1; }
+  [[ "$ev" == *"left out between the first 20 and the last 40"* ]] || { echo "self-test FAILED: the filtered dump does not mark its omission"; exit 1; }
   echo "self-test passed: no-tests-ran, per-test, plan and package-selection checks and the failure evidence reject bad inputs and accept real coverage"
   exit 0
 fi
