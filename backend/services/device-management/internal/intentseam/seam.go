@@ -50,6 +50,9 @@ const (
 	PageTimeout = 5 * time.Second
 	// PreviewTimeout bounds one bulk-change preview.
 	PreviewTimeout = 30 * time.Second
+	// ReadinessTimeout bounds one bulk-change readiness answer: a catalog read and the tenant's
+	// orphaned-attribute probe, the same 5 s bulkChangeReadiness and the start gate give that probe.
+	ReadinessTimeout = 5 * time.Second
 	// MaxConcurrentStatements is the most seam statements one process runs at once, so the
 	// seam never holds more of its database connections than this.
 	MaxConcurrentStatements = 4
@@ -103,6 +106,7 @@ const (
 	OpPage      = "page"
 	OpIntersect = "intersect"
 	OpPreview   = "preview"
+	OpReadiness = "readiness"
 )
 
 var (
@@ -118,7 +122,7 @@ var (
 )
 
 func init() {
-	for _, op := range []string{OpDigest, OpPage, OpIntersect, OpPreview} {
+	for _, op := range []string{OpDigest, OpPage, OpIntersect, OpPreview, OpReadiness} {
 		for _, result := range []string{"ok", "rejected", "timeout", "busy", "error"} {
 			seamStatements.WithLabelValues(op, result).Add(0)
 		}
@@ -149,6 +153,7 @@ func New() *Seam {
 		busyWait: BusyWait,
 		timeouts: map[string]time.Duration{
 			OpDigest: DigestTimeout, OpPage: PageTimeout, OpIntersect: IntersectTimeout, OpPreview: PreviewTimeout,
+			OpReadiness: ReadinessTimeout,
 		},
 		pageBytes:  PageByteBudget,
 		maxMembers: intent.MaxDevicesPerIntent,
@@ -195,8 +200,8 @@ func (s *Seam) acquire(ctx context.Context, op string) (func(), error) {
 // Run executes fn as one seam statement of kind op: inside a slot, in a read-only REPEATABLE READ
 // transaction (so every query fn makes reads one snapshot), under SET LOCAL statement_timeout. A
 // timeout (per SQL statement and for the whole operation) is a SEAM_TIMEOUT error, never a partial answer. fn reports whether its answer was a
-// rejection, for the metric. The bulk-change preview runs through Run as well, so it shares the
-// limiter and has its own timeout.
+// rejection, for the metric. The bulk-change preview and the bulk-change readiness answer run
+// through Run as well, so they share the limiter and each has its own timeout.
 func (s *Seam) Run(ctx context.Context, db *gorm.DB, op string, fn func(tx *gorm.DB) (rejected bool, err error)) error {
 	if s == nil {
 		return errors.New("the intent observation seam is not wired")
