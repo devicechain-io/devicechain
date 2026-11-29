@@ -175,11 +175,13 @@ func TestVerifyRefusesADefinerRoutineInAnotherSchema(t *testing.T) {
 			`$$ UPDATE "device-management".entity_attributes SET value = 'pwned'; SELECT 1 $$`)
 	call := `SELECT fx_tools.fx_escalate()`
 
-	// Control: EXECUTE withheld (the job's routine default) — not callable, no refusal.
+	// EXECUTE withheld (the job's routine default): not callable, and refused all the same — a
+	// definer routine is refused wherever it is and whoever may execute it.
 	err := f.asRole().Exec(call).Error
 	assert.Equal(t, "42501", sqlState(err), "premise: without EXECUTE the role cannot call it: %v", err)
 	_, err = f.serve(1, fxManifest())
-	require.NoError(t, err, "control: a definer routine the role cannot execute is no refusal")
+	require.Error(t, err)
+	assert.Equal(t, []int{11}, refusedChecks(t, err), "%v", err)
 
 	fxExec(t, f.asInstance(), fmt.Sprintf(`GRANT EXECUTE ON FUNCTION fx_tools.fx_escalate() TO %s`, qr))
 	_, err = f.serve(1, fxManifest())
