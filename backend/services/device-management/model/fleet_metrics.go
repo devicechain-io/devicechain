@@ -83,6 +83,7 @@ type BulkChangeMetrics struct {
 	oldestRunnable prometheus.Gauge
 	deadlineLag    prometheus.Gauge
 	reconcilerLag  prometheus.Gauge
+	lagMeasurable  prometheus.Gauge
 	lastPass       prometheus.Gauge
 	authority      *prometheus.CounterVec
 	fenceWait      *prometheus.HistogramVec
@@ -126,6 +127,10 @@ func NewBulkChangeMetrics(f BulkChangeMetricFactory) *BulkChangeMetrics {
 			"Age of the oldest device report that could decide an applied bulk change line with no verdict yet and has "+
 				"not yet, across the instance, on the database clock; measured once a minute. 0 when none is waiting; NaN "+
 				"until this pod has measured it, whenever its last measurement failed, and while another pod measures it."),
+		lagMeasurable: f.NewGauge("bulk_change_reconciler_lag_measurable",
+			"1 when this pod can measure bulk_change_reconciler_lag_seconds on this instance's database layout, 0 when "+
+				"it cannot (tenant sharding is on, and the measurement does not reach across shard groups). The alert on "+
+				"the reconciler lag is silent only while every pod reads 0."),
 		lastPass: f.NewGauge("bulk_change_driver_last_pass_timestamp_seconds",
 			"When this pod's bulk change driver last completed a pass, as a Unix timestamp. 0 until the first pass."),
 		authority: f.NewCounterVec("bulk_change_authority_decisions_total",
@@ -149,6 +154,9 @@ func NewBulkChangeMetrics(f BulkChangeMetricFactory) *BulkChangeMetrics {
 	// The one series not born at zero: 0 is the healthy reading, and nothing has been measured yet.
 	// See fleet_reconciler_lag.go.
 	m.reconcilerLag.Set(math.NaN())
+	// Born measurable: a pod whose measurement never runs must not be the one that silences the
+	// alert on its NaN. Only a measurement pass that finds sharding on writes 0.
+	m.lagMeasurable.Set(1)
 	for _, kind := range bulkChangeKinds {
 		for _, result := range bulkChangePostResults {
 			m.postAttempts.WithLabelValues(kind, result)
