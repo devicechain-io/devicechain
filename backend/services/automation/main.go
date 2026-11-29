@@ -1,0 +1,159 @@
+// Copyright The DeviceChain Authors
+// SPDX-License-Identifier: Apache-2.0
+
+// The automation area (Preview): the home of the intent layer. In this release it is a skeleton on
+// core/service with a relational store and a GraphQL plane and no broker connection. It serves
+// automationInfo, and it holds the two area-bound service tokens its later slices read with.
+package main
+
+import (
+	"context"
+	"fmt"
+
+	"github.com/devicechain-io/dc-automation/config"
+	"github.com/devicechain-io/dc-automation/graphql"
+	"github.com/devicechain-io/dc-automation/schema"
+	"github.com/devicechain-io/dc-microservice/auth"
+	mscfg "github.com/devicechain-io/dc-microservice/config"
+	"github.com/devicechain-io/dc-microservice/core"
+	"github.com/devicechain-io/dc-microservice/governance"
+	gqlcore "github.com/devicechain-io/dc-microservice/graphql"
+	"github.com/devicechain-io/dc-microservice/service"
+	"github.com/devicechain-io/dc-microservice/svcclient"
+	"github.com/rs/zerolog/log"
+)
+
+// area is this service's functional area and the subject of every token it mints.
+//
+// 🔴 IT IS FIXED AT COMPILE TIME, NOT READ FROM CONFIGURATION. automation is an area-bound caller:
+// user-management derives its token subject from the area's own mounted credential, never from
+// what the area says, and the area must name itself the same way. buildPeers refuses to start when
+// the deployed functional area is anything else, and the mint-site guard in core/test refuses a
+// NewPeers subject under this directory that is not the literal "automation".
+const area = "automation"
+
+var (
+	Microservice  *core.Microservice
+	Configuration *config.AutomationConfiguration
+
+	// Svc owns the managers below and the order of all four of their lifecycle phases.
+	Svc *service.Service
+
+	// DeviceManagement is the device:read seam the intent resource and the reconciler read through
+	// in later slices. Nothing in this release calls it; it is built here so the area's mint sites,
+	// and the ceiling entry they are checked against, land together.
+	DeviceManagement *svcclient.Seam
+)
+
+func main() {
+	callbacks := core.LifecycleCallbacks{
+		Initializer: core.LifecycleCallback{
+			Preprocess:  func(context.Context) error { return nil },
+			Postprocess: afterMicroserviceInitialized,
+		},
+		Starter: core.LifecycleCallback{
+			Preprocess:  func(context.Context) error { return nil },
+			Postprocess: func(ctx context.Context) error { return Svc.Start(ctx) },
+		},
+		Stopper: core.LifecycleCallback{
+			Preprocess:  func(ctx context.Context) error { return Svc.Stop(ctx) },
+			Postprocess: func(ctx context.Context) error { return Svc.StopRefreshes(ctx) },
+		},
+		Terminator: core.LifecycleCallback{
+			Preprocess:  func(ctx context.Context) error { return Svc.Terminate(ctx) },
+			Postprocess: func(context.Context) error { return nil },
+		},
+	}
+	Microservice = core.NewMicroservice(callbacks)
+	Microservice.Run()
+}
+
+// parseConfiguration parses the typed configuration from raw bytes (unknown keys rejected).
+func parseConfiguration() error {
+	cfg := &config.AutomationConfiguration{}
+	if err := core.LoadConfiguration(Microservice.MicroserviceConfigurationRaw, cfg); err != nil {
+		return err
+	}
+	Configuration = cfg
+	return nil
+}
+
+// buildPeers is the one place this area names itself to svcclient. It refuses, before any client
+// exists, a deployment whose functional area is not this one: a pod started under another name
+// would otherwise hold this area's credential and present it for that name.
+func buildPeers(infra mscfg.InfrastructureConfiguration, functionalArea string) (*svcclient.Peers, error) {
+	if functionalArea != area {
+		return nil, fmt.Errorf("automation: deployed as functional area %q; this binary serves only %q", functionalArea, area)
+	}
+	return svcclient.NewPeers(infra, "automation"), nil
+}
+
+// wiring is what wirePeers builds.
+type wiring struct {
+	lifecycle *graphql.Lifecycle
+	device    *svcclient.Seam
+}
+
+// wirePeers builds the area's two mint sites and its readiness condition, each token carrying only
+// what its own peer needs:
+//   - tenant:read, to user-management, behind the STRICT lifecycle gate automationInfo passes;
+//   - device:read, to device-management, held for the later slices.
+//
+// ready is the readiness condition; nil selects peers.Ready (the area's own mounted credential and
+// a configured user-management). The pod is not ready without them, but it never depends on a live
+// mint to be ready: a user-management that cannot mint yet leaves the pod serving refusals.
+func wirePeers(ms *core.Microservice, peers *svcclient.Peers, deviceManagement mscfg.ServiceEndpoint,
+	gates *governance.SafetyGates, ready func() error) *wiring {
+	if ready == nil {
+		ready = peers.Ready
+	}
+	ms.AddReadinessCondition("area-bound mint credential", ready)
+
+	w := &wiring{}
+	deleted, strict := governance.NewTenantLifecycleGatesFor(peers, gates)
+	if strict != nil {
+		w.lifecycle = &graphql.Lifecycle{Strict: strict, Deleted: deleted}
+	}
+	if seam, err := peers.Seam(deviceManagement, auth.DeviceRead); err != nil {
+		log.Warn().Err(err).Msg("device-management is not reachable with an area-bound token; nothing in this release reads it.")
+	} else {
+		w.device = &seam
+	}
+	return w
+}
+
+// afterMicroserviceInitialized builds the service: the relational manager runs the area's chain,
+// and the GraphQL plane serves automationInfo behind the strict lifecycle gate.
+func afterMicroserviceInitialized(ctx context.Context) error {
+	if err := parseConfiguration(); err != nil {
+		return err
+	}
+	infra := Microservice.InstanceConfiguration.Infrastructure
+	peers, err := buildPeers(infra, Microservice.FunctionalArea)
+	if err != nil {
+		return err
+	}
+
+	var resolver *graphql.SchemaResolver
+	Svc = service.New(Microservice, service.Spec{
+		GovernanceRefreshes: true,
+		Rdb: &service.RdbSpec{
+			Migrations: schema.Migrations,
+			Instance:   Microservice.InstanceConfiguration.Persistence.Rdb,
+			Config:     Configuration.RdbConfiguration,
+		},
+		AfterRdb: func(ctx context.Context, m *service.Managers) error {
+			w := wirePeers(Microservice, peers, infra.DeviceManagement.Endpoint(), Svc.SafetyGates(), nil)
+			DeviceManagement = w.device
+			resolver = &graphql.SchemaResolver{Lifecycle: w.lifecycle}
+			Microservice.StartInstanceAuthGate(ctx)
+			return nil
+		},
+		GraphQL: &service.GraphQLSpec{
+			Schema:    graphql.SchemaContent,
+			Resolver:  func() interface{} { return resolver },
+			Providers: func() map[gqlcore.ContextKey]interface{} { return map[gqlcore.ContextKey]interface{}{} },
+		},
+	})
+	return Svc.Initialize(ctx)
+}

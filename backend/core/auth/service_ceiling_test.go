@@ -100,6 +100,7 @@ func TestCheckServiceCeiling(t *testing.T) {
 func TestServiceCeilingTableIsPinned(t *testing.T) {
 	want := map[string][]string{
 		"ai-inference":            {"tenant:read"},
+		"automation":              {"device:read", "tenant:read"},
 		"command-delivery":        {"device:read", "location:installed:read", "state:read", "tenant:read"},
 		"dashboard-management":    {"device:read", "tenant:read"},
 		"device-management":       {"device:read", "tenant:read"},

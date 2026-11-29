@@ -1,0 +1,84 @@
+// Copyright The DeviceChain Authors
+// SPDX-License-Identifier: Apache-2.0
+
+package main
+
+import (
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	mscfg "github.com/devicechain-io/dc-microservice/config"
+	"github.com/devicechain-io/dc-microservice/core"
+	"github.com/prometheus/client_golang/prometheus"
+	"github.com/stretchr/testify/require"
+)
+
+// The area names itself once, as the literal, and refuses to start under any other functional
+// area — a near miss, another area's name, or nothing — before any client exists.
+func TestBuildPeersRefusesAnyOtherFunctionalArea(t *testing.T) {
+	for _, deployed := range []string{"Automation", "AUTOMATION", " automation", "automation ", "device-management", ""} {
+		peers, err := buildPeers(mscfg.InfrastructureConfiguration{}, deployed)
+		require.Errorf(t, err, "deployed as %q", deployed)
+		require.Nil(t, peers)
+	}
+	peers, err := buildPeers(mscfg.InfrastructureConfiguration{}, "automation")
+	require.NoError(t, err)
+	require.Equal(t, "automation", peers.Area())
+	require.Equal(t, area, peers.Area())
+}
+
+// probedService is a Microservice with its probes registered behind an OPEN readiness gate, so a
+// 503 from /readyz is a readiness condition's doing and nothing else.
+func probedService(t *testing.T) (*core.Microservice, func() (int, string)) {
+	t.Helper()
+	ms := &core.Microservice{FunctionalArea: area}
+	ms.UseMetricsRegistry(prometheus.NewRegistry())
+	gate := core.NewReadinessGate()
+	gate.MarkReadyWithoutAuthSurface()
+	ms.RegisterProbes(gate)
+	return ms, func() (int, string) {
+		rec := httptest.NewRecorder()
+		ms.OpsMux().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/readyz", nil))
+		return rec.Code, rec.Body.String()
+	}
+}
+
+// The readiness condition wirePeers registers holds the pod out of its Service endpoints while it
+// fails, and the reason stays out of the probe body. The control is the same wiring with a
+// condition that passes.
+func TestWirePeersRegistersTheReadinessCondition(t *testing.T) {
+	peers, err := buildPeers(mscfg.InfrastructureConfiguration{}, area)
+	require.NoError(t, err)
+
+	ms, readyz := probedService(t)
+	wirePeers(ms, peers, mscfg.ServiceEndpoint{}, nil, func() error {
+		return errors.New("/var/run/devicechain/mint/automation/credential: peer not configured")
+	})
+	code, body := readyz()
+	require.Equal(t, http.StatusServiceUnavailable, code)
+	require.False(t, strings.Contains(body, "credential"), "the probe body leaks the condition's reason: %q", body)
+
+	ms, readyz = probedService(t)
+	wirePeers(ms, peers, mscfg.ServiceEndpoint{}, nil, func() error { return nil })
+	code, _ = readyz()
+	require.Equal(t, http.StatusOK, code, "control: a passing condition leaves the pod ready")
+}
+
+// With nothing injected the condition is the area's own: no credential is mounted here and no
+// user-management is configured, so the pod is not ready, and the lifecycle gate is absent, which
+// the plane reads as refuse-everything (graphql.TestTheLifecycleGateFailsClosed).
+func TestWirePeersDefaultsToTheAreasOwnReadiness(t *testing.T) {
+	peers, err := buildPeers(mscfg.InfrastructureConfiguration{}, area)
+	require.NoError(t, err)
+	require.Error(t, peers.Ready(), "premise: no credential is mounted in the test environment")
+
+	ms, readyz := probedService(t)
+	w := wirePeers(ms, peers, mscfg.ServiceEndpoint{}, nil, nil)
+	code, _ := readyz()
+	require.Equal(t, http.StatusServiceUnavailable, code)
+	require.Nil(t, w.lifecycle, "no user-management: no gate, so the plane refuses")
+	require.Nil(t, w.device, "no credential: no device-management seam")
+}
