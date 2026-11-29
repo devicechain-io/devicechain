@@ -107,7 +107,7 @@ func (api *Api) importFacetValue(ctx context.Context, row *FacetValueImportRow, 
 		if err != nil || created == nil || dryRun {
 			return err
 		}
-		receipt, err := api.applyAttributePatchTx(ctx, tx, created.EntityType, created.EntityId, AttributePatch{{Scope: created.Scope, Key: created.AttrKey, ValueType: created.ValueType, Value: &created.Value.String, LastUpdated: created.LastUpdated}})
+		receipt, err := api.applyAttributePatchTx(ctx, tx, created.EntityType, created.EntityId, AttributePatch{{Scope: created.Scope, Key: created.AttrKey, ValueType: created.ValueType, Value: &created.Value.String, LastUpdated: created.LastUpdated}}, attributeStampFor(ctx))
 		if err != nil {
 			return err
 		}

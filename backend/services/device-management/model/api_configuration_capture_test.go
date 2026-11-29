@@ -10,7 +10,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
@@ -117,7 +116,7 @@ func TestConfigurationReportMaintenance(t *testing.T) {
 	dev := seedConfiguredDevice(t, api, ctx, nil)
 	now := time.Now().UTC()
 	for _, tenant := range []string{"acme", "other"} {
-		tenantCtx := core.WithTenant(context.Background(), tenant)
+		tenantCtx := attributeTestTenant(tenant)
 		// Device IDs are global. Keep the other tenant's live row distinct.
 		live := dev.ID
 		if tenant == "other" {
@@ -159,7 +158,7 @@ func TestConfigurationReportMaintenance(t *testing.T) {
 	require.Equal(t, retained+2, testutil.ToFloat64(configurationReportsPruned.WithLabelValues("retention")))
 	for _, tenant := range []string{"acme", "other"} {
 		var rows []DeviceConfigurationReport
-		require.NoError(t, api.RDB.DB(core.WithTenant(context.Background(), tenant)).Find(&rows).Error)
+		require.NoError(t, api.RDB.DB(attributeTestTenant(tenant)).Find(&rows).Error)
 		require.Len(t, rows, 1)
 		require.Equal(t, int64(1), rows[0].Revision)
 	}

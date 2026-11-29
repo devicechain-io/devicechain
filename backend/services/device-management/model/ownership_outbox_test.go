@@ -184,7 +184,7 @@ func TestADeletedDevicesQueuedFactIsDroppedUnpublished(t *testing.T) {
 func TestTheDrainVisitsEachTenantUnderItsOwnTenant(t *testing.T) {
 	api, ctx, pub := ownershipFixture(t)
 	pub.api = nil
-	globex := core.WithTenant(context.Background(), "globex")
+	globex := attributeTestTenant("globex")
 	ids := make([]uint, 0)
 	for _, tok := range []string{"g-1", "g-2", "g-3"} {
 		d := &Device{TokenReference: rdb.TokenReference{Token: tok}}

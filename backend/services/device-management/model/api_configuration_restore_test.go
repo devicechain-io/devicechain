@@ -8,7 +8,6 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/entity"
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"gorm.io/gorm"
@@ -275,7 +274,7 @@ func TestCopyingFromADeviceWithNoRevisionIsNotFound(t *testing.T) {
 // target, is not found, and nothing is read from or written to it.
 func TestCopyingAcrossTenantsIsNotFound(t *testing.T) {
 	api, acme := configTestApi(t)
-	beta := core.WithTenant(context.Background(), "beta")
+	beta := attributeTestTenant("beta")
 	seedDeclaredDevice(t, api, acme, "prof", "dev", restoreDeclaration)
 	seedDeclaredDevice(t, api, beta, "prof", "foreign", restoreDeclaration)
 	setShared(t, api, acme, "dev", "interval", AttributeValueLong, "1")

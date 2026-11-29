@@ -74,7 +74,7 @@ func runBackfill(t *testing.T, db *gorm.DB) error {
 // were already readable, the second half would pass against a fixture that never had the defect.
 func TestBackfillMakesAPreArchiveSnapshotReadableAgain(t *testing.T) {
 	api := newPostgresGeoFenceApi(t)
-	ctx := core.WithTenant(context.Background(), "acme")
+	ctx := attributeTestTenant("acme")
 	db := api.RDB.Database
 
 	seedFenceSetVersionRow(t, db, "acme", 7, legacySnapshotJSON(7, "yard", yardGeometry))
@@ -189,7 +189,7 @@ func TestBackfillIsRerunnable(t *testing.T) {
 // every assertion above, which would all still pass if the migration rewrote everything it saw.
 func TestBackfillLeavesAnAlreadyAddressedSnapshotAlone(t *testing.T) {
 	api := newPostgresGeoFenceApi(t)
-	ctx := core.WithTenant(context.Background(), "acme")
+	ctx := attributeTestTenant("acme")
 	db := api.RDB.Database
 	sys := db.WithContext(core.WithSystemContext(context.Background()))
 
@@ -269,7 +269,7 @@ func TestBackfillRefusesAnEntryItCannotAddress(t *testing.T) {
 // a v0.13.0 binary starts against it.
 func TestTheMigrationChainRepairsAPreArchiveDatabase(t *testing.T) {
 	api := newPostgresGeoFenceApi(t)
-	ctx := core.WithTenant(context.Background(), "acme")
+	ctx := attributeTestTenant("acme")
 	sys := api.RDB.Database.WithContext(core.WithSystemContext(context.Background()))
 
 	// Read the id from the migration rather than writing it out, so renumbering it cannot leave
@@ -365,7 +365,7 @@ func TestBackfillCarriesThroughFieldsItDoesNotRewrite(t *testing.T) {
 // upgrade.
 func TestBackfillArchivesAShapeSharedByTwoVersionsOnce(t *testing.T) {
 	api := newPostgresGeoFenceApi(t)
-	ctx := core.WithTenant(context.Background(), "acme")
+	ctx := attributeTestTenant("acme")
 	db := api.RDB.Database
 	sys := db.WithContext(core.WithSystemContext(context.Background()))
 
