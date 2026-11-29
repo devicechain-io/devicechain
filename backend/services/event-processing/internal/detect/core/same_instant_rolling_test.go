@@ -14,8 +14,13 @@ import (
 // release too), so the pod that takes over replays the rising reading and, being current,
 // stamps the raise T+1us. The two raises differ in their dedup identity (the instant is part of
 // it), so the downstream does not collapse them: the alarm ends active, but a rule's
-// send-command or connector action can fire a second time, once. A graceful stop checkpoints
-// the raise as well, so the replay finds it latched and emits nothing.
+// send-command or connector action can fire a second time, once.
+//
+// A graceful stop checkpoints the raise as well, and acks it, so nothing is replayed: the next
+// message the current pod sees has a NEW sequence. That checkpoint holds the old release's latch
+// at T over its fall at T, which the alarm fold ignores (a resolve wins an equal-time raise), so
+// the alarm is cleared. The current engine restores that latch unraised, so the next match raises,
+// stamped past the fall, and the alarm is active.
 //
 // The previous release's engine is the current one with noSameInstantBump set; a real v1.9
 // engine was run against the same sequence when this was written and gave the same stamps.
@@ -43,6 +48,18 @@ func TestRollingUpgradeReplayOfSameInstantRaiseReEmitsOnce(t *testing.T) {
 		return feedEvent(e, 3, "r", "d", 2, 95, true)
 	}
 
+	// Every edge the old pod published, in order: Raised@T, Resolved@T, Raised@T.
+	var oldEdges []Detection
+	{
+		e := legacyEngine(NewEngine(rules, time.Minute))
+		oldEdges = append(oldEdges, feedEvent(e, 1, "r", "d", 2, 90, true)...)
+		oldEdges = append(oldEdges, feedEvent(e, 2, "r", "d", 2, 70, false)...)
+		oldEdges = append(oldEdges, feedEvent(e, 3, "r", "d", 2, 95, true)...)
+	}
+	if foldEdges(oldEdges) {
+		t.Fatalf("setup: the old pod's own edges must fold to a cleared alarm: %s", edges(oldEdges))
+	}
+
 	// Ungraceful death: the replay is stamped T+1us, which is not the identity already published.
 	got := replay(checkpoint)
 	if len(got) != 1 || got[0].Edge != EdgeRaised || !got[0].At.Equal(at(2).Add(time.Microsecond)) {
@@ -51,13 +68,31 @@ func TestRollingUpgradeReplayOfSameInstantRaiseReEmitsOnce(t *testing.T) {
 	if got[0].At.Equal(published[0].At) {
 		t.Fatal("the re-emission must differ from the published raise, or the downstream collapses it")
 	}
+	if all := append(append([]Detection(nil), oldEdges...), got...); !foldEdges(all) {
+		t.Fatalf("the re-emitted raise must leave the alarm active: %s", edges(all))
+	}
 
-	// Graceful stop: the checkpoint holds the raise, so the replay emits nothing.
+	// Graceful stop: sequence 3 was checkpointed and acked, so the current pod's next message is
+	// sequence 4, a match at the same instant.
 	final, err := old.Snapshot()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := replay(final); len(got) != 0 {
-		t.Fatalf("a checkpoint taken after the raise must absorb the replay: %+v", got)
+	e, err := Restore(rules, time.Minute, final)
+	if err != nil {
+		t.Fatalf("the current engine must start on the old pod's checkpoint: %v", err)
+	}
+	if e.LastSeq() != 3 {
+		t.Fatalf("setup: the graceful checkpoint must hold sequence 3, holds %d", e.LastSeq())
+	}
+	next := feedEvent(e, 4, "r", "d", 2, 96, true)
+	if len(next) != 1 || next[0].Edge != EdgeRaised || !next[0].At.Equal(at(2).Add(time.Microsecond)) {
+		t.Fatalf("the next match must raise past the fall the old latch could not supersede: %+v", next)
+	}
+	if all := append(append([]Detection(nil), oldEdges...), next...); !foldEdges(all) {
+		t.Fatalf("the alarm must be active after the next match: %s", edges(all))
+	}
+	if again := feedEvent(e, 5, "r", "d", 2, 97, true); len(again) != 0 {
+		t.Fatalf("the series is raised now, so a further match is absorbed: %+v", again)
 	}
 }

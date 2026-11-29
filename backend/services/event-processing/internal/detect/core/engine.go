@@ -1763,6 +1763,13 @@ func restoreState(rules []Rule, allowedLateness time.Duration, s snapshot) *Engi
 	}
 	e.restoreRuns(s.Active, s.Breaks) // after the latch: a raise written without its run gets one
 	e.restoreNewest(s.Newest)         // after the windows and the latch: a missing instant is seeded from them
+	// Last, so the cursor restored above goes with the latch: a released engine's Threshold latch
+	// that cannot supersede its held fall is restored unraised (dropLatchOverFall, threshold.go).
+	for key := range e.raised {
+		if r, ok := e.rules[key.Rule]; ok && r.Kind == Threshold {
+			e.dropLatchOverFall(key)
+		}
+	}
 	for _, x := range s.Presence {
 		e.presenceState[SeriesKey{Rule: x.Rule, Series: x.Series}] = presence.Prior{
 			SessionId: x.Session, Time: x.At, HasTime: x.HasTime, Connected: x.Connected,

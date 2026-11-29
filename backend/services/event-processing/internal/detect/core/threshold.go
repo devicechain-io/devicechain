@@ -124,6 +124,41 @@ func (e *Engine) olderThanFall(key SeriesKey, t time.Time) bool {
 	return t.Before(decided)
 }
 
+// latchOverFall reports whether key is latched raised by a raise that cannot supersede the fall
+// still held for it: one at or before that fall's emitted instant. The alarm fold ignores an edge
+// strictly older than the resolve it holds and lets the resolve win an equal-time raise, so the
+// alarm such a raise was emitted for is CLEARED while the latch says raised, and the latch absorbs
+// every later breach until a non-match comes. This engine never latches one (latch stamps a
+// same-instant raise past the fall; olderThanFall refuses an older match), but released engines
+// did and checkpointed it: v1.9.0 latched a same-instant raise at the fall's own instant, and
+// v1.9.0 and v1.10.0 latched a bounded-late match older than the fall. A raise strictly past the
+// fall is the ordinary case, and is not touched.
+func (e *Engine) latchOverFall(key SeriesKey) bool {
+	raisedAt, ok := e.raised[key]
+	if !ok {
+		return false
+	}
+	memo, ok := e.fell[key]
+	return ok && !raisedAt.After(memo.at)
+}
+
+// dropLatchOverFall counts a Threshold latch that cannot supersede its held fall as unraised:
+// the latch, its raise input and its cursor go, and the fall is kept, so the series is exactly an
+// unraised one that fell recently and the next breach raises. No Resolved is owed, because the
+// fold never applied the raise. Restore runs it for every inherited Threshold latch, and the
+// Threshold path runs it before reading the latch, for a rule restored against a registry that did
+// not yet hold it (restore keeps state by rule id whatever the rule set, and the rule is bound
+// afterwards). A fall that has expired is not known here, and the latch is left as it is.
+func (e *Engine) dropLatchOverFall(key SeriesKey) {
+	e.pruneFellKey(key)
+	if !e.latchOverFall(key) {
+		return
+	}
+	delete(e.raised, key)
+	delete(e.raiseInputs, key)
+	delete(e.newest, key)
+}
+
 // thresholdRedeliveryBudget is how long after the platform received a reading its message may be
 // stored on the resolved stream and still be known not to be a redelivery: half the consumer
 // AckWait, the least a redelivery waits. The other half is margin for the clocks involved — the
@@ -149,6 +184,7 @@ func (r Receipt) redelivered() bool {
 // observable; a series that goes fully silent stays raised (see the package note on silence —
 // Absence covers the went-dark case). Stale readings are refused as described above.
 func (e *Engine) applyThreshold(ev Event, r Rule) {
+	e.dropLatchOverFall(ev.Key)
 	_, raised := e.raised[ev.Key]
 	raisedAt := e.raiseInput(ev.Key)
 	if !raised {
