@@ -190,7 +190,7 @@ func bearerTransportViolations(pkgs map[string]*bearerPackage, exempt map[string
 // "Authorization" (any case), a map or http.Header literal with that key, or a SetBasicAuth
 // call. A refused construction is an http.Client literal with no Transport (or nil), or no
 // CheckRedirect (or nil); a zero-value client made by new(http.Client) or declared by a var
-// of type http.Client with no value; and any mention of http.DefaultClient, http.DefaultTransport,
+// of type http.Client with no value, or a struct field of type http.Client; and any mention of http.DefaultClient, http.DefaultTransport,
 // http.ProxyFromEnvironment or the package-level Get/Head/Post/PostForm, all of which run on
 // the process default or the environment's proxy.
 func scanBearerFile(fset *token.FileSet, file *ast.File, name string) (bool, []string) {
@@ -201,6 +201,17 @@ func scanBearerFile(fset *token.FileSet, file *ast.File, name string) (bool, []s
 		pos := fset.Position(n.Pos())
 		offences = append(offences, name+":"+strconv.Itoa(pos.Line)+": "+what)
 	}
+	// structFields is every field that belongs to a struct type, as opposed to a parameter,
+	// result or interface method, which share the *ast.Field node.
+	structFields := map[*ast.Field]bool{}
+	ast.Inspect(file, func(n ast.Node) bool {
+		if st, ok := n.(*ast.StructType); ok && st.Fields != nil {
+			for _, f := range st.Fields.List {
+				structFields[f] = true
+			}
+		}
+		return true
+	})
 	ast.Inspect(file, func(n ast.Node) bool {
 		switch n := n.(type) {
 		case *ast.CallExpr:
@@ -235,6 +246,17 @@ func scanBearerFile(fset *token.FileSet, file *ast.File, name string) (bool, []s
 			if len(n.Values) == 0 && isHTTPSelector(n.Type, httpNames, "Client") {
 				at(n, "var of type http.Client is a client with no Transport and no CheckRedirect; "+
 					"build it as an http.Client literal that states both")
+			}
+		case *ast.Field:
+			// A struct field of type http.Client (named or embedded) is the same zero-value
+			// client again: whatever value holds the struct starts with no Transport and no
+			// CheckRedirect, and where it is later filled in is not something this scan can
+			// follow. A field of type *http.Client is judged where its client is built.
+			// Function parameters and results are fields too, but a value of type http.Client
+			// passed in was built, and judged, elsewhere.
+			if n.Type != nil && isHTTPSelector(n.Type, httpNames, "Client") && structFields[n] {
+				at(n, "struct field of type http.Client is a client with no Transport and no CheckRedirect; "+
+					"make it a *http.Client and build it as an http.Client literal that states both")
 			}
 		case *ast.CompositeLit:
 			if !isHTTPSelector(n.Type, httpNames, "Client") {
@@ -352,6 +374,21 @@ func f(r *http.Request) { r.Header.Set("Authorization", "Bearer x"); _, _ = c.Do
 		{"var of type http.Client assigned a stated client", `import "net/http"
 var c http.Client = http.Client{Transport: shared, ` + refuse + `}
 func f(r *http.Request) { r.Header.Set("Authorization", "Bearer x"); _, _ = c.Do(r) }`, 0},
+		{"struct field of type http.Client", `import "net/http"
+type sender struct{ c http.Client }
+func (s *sender) f(r *http.Request) { r.Header.Set("Authorization", "Bearer x"); _, _ = s.c.Do(r) }`, 1},
+		{"embedded http.Client, aliased import", `import nh "net/http"
+type sender struct {
+	nh.Client
+	name string
+}
+func (s *sender) f(r *nh.Request) { r.Header.Set("Authorization", "Bearer x"); _, _ = s.Do(r) }`, 1},
+		{"struct field of type *http.Client, http.Client parameter", `import "net/http"
+type sender struct{ c *http.Client }
+func use(c http.Client) http.Client { return c }
+func f(r *http.Request) { r.Header.Set("Authorization", "Bearer x") }`, 0},
+		{"struct field of type http.Client, no credential", `import "net/http"
+type sender struct{ c http.Client }`, 0},
 		{"var of pointer type, new of another type", `import "net/http"
 var c *http.Client
 var t = new(http.Transport)
