@@ -320,6 +320,14 @@ func writeWithDescriptor(t *testing.T, name, sddl string) error {
 			t.Errorf("opening %s back up for removal: %v", name, err)
 		}
 	})
-	_, err = os.ReadFile(name)
-	return err
+	// Read back with a plain CreateFile, not os.ReadFile: Go opens a file for reading
+	// with FILE_FLAG_BACKUP_SEMANTICS (so a directory opens too), and a token holding
+	// the backup privilege, as an elevated CI runner's does, then reads past the access
+	// list, which would make the control below reopen whatever it grants.
+	h, err = windows.CreateFile(p, windows.GENERIC_READ, windows.FILE_SHARE_READ, nil,
+		windows.OPEN_EXISTING, windows.FILE_ATTRIBUTE_NORMAL, 0)
+	if err != nil {
+		return err
+	}
+	return windows.CloseHandle(h)
 }
