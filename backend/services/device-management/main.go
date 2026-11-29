@@ -61,6 +61,9 @@ var (
 	// derived from the instance root key in AfterRdb, before anything can store or compare
 	// a secret.
 	DeviceSecretKey *credential.DeviceSecretKey
+	// SessionIndexKey keys the auth callout's per-device MQTT session index, so the bucket holds
+	// only digests. Derived from the instance root key with the device secret key.
+	SessionIndexKey *processor.SessionIndexKey
 
 	// EnrollmentKeys digest and verify provisioning profile secrets and device claim secrets,
 	// each under a key of its own. They are different keys from DeviceSecretKey, derived from
@@ -123,6 +126,9 @@ var (
 	CalloutRefusedStoreFull prometheus.Counter
 	// CalloutMetrics are the callout's load series (in flight, refused busy, plaintext requests).
 	CalloutMetrics *processor.CalloutMetrics
+	// SessionIndexFill samples how full the MQTT session-discriminator bucket is, while the
+	// callout's session bounds are on; nil otherwise.
+	SessionIndexFill *processor.SessionIndexFillSampler
 	// IssuerPinMetrics are the issuer pin's series, built once on the initialize path with the
 	// rest (registering on the start path would panic on a second start).
 	IssuerPinMetrics *processor.IssuerPinMetrics
@@ -1211,6 +1217,9 @@ func afterMicroserviceInitialized(ctx context.Context) error {
 			if SecretTransit, err = deriveSecretTransit(); err != nil {
 				return err
 			}
+			if SessionIndexKey, err = deriveSessionIndexKey(); err != nil {
+				return err
+			}
 			if err = digestStoredCredentialSecrets(ctx, RdbManager, DeviceSecretKey, EnrollmentKeys); err != nil {
 				return err
 			}
@@ -1501,6 +1510,17 @@ func afterMicroserviceStarted(ctx context.Context) error {
 		if err = wireCalloutCertificateRegistration(CalloutResponder, Api, Configuration, infra); err != nil {
 			return err
 		}
+		// The per-device session bounds: a cap on the distinct MQTT client ids one device may
+		// connect with, and a per-device connect rate.
+		evictor, err := messaging.NewMqttSessionEvictor(NatsManager.Conn())
+		if err != nil {
+			return err
+		}
+		SessionIndexFill, err = wireCalloutSessionBounds(CalloutResponder, NatsManager, evictor, SessionIndexKey, Configuration,
+			CalloutMetrics, processor.SessionIndexFillInterval)
+		if err != nil {
+			return err
+		}
 		// The OCSP check of a certificate connect, for the anchors that ask for it. Off instance-wide
 		// unless the fixed configuration turns it on.
 		if err = wireCalloutOcsp(CalloutResponder, OcspMetrics, Configuration, infra); err != nil {
@@ -1531,6 +1551,7 @@ func beforeMicroserviceStopped(ctx context.Context) error {
 	}
 	IssuerPin.stop()
 	MqttStoreBackoff.Stop()
+	SessionIndexFill.Stop()
 
 	// Stop the ownership drain before the NATS connection drains. What it has not published
 	// stays queued for whichever replica drains next.

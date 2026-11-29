@@ -9,6 +9,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"testing"
 
 	"github.com/devicechain-io/dc-microservice/auth"
@@ -155,6 +156,25 @@ func upper(s string) string {
 		}
 	}
 	return string(b)
+}
+
+// The media type is served back in a response header, so only printable ASCII is admitted: a C1
+// control (U+0085), obs-text and DEL are each refused, and an ordinary parameterised type is not.
+func TestMediaTypeMustBePrintableASCII(t *testing.T) {
+	env := newTestEnv(t)
+	ctx := tenantCtx("acme")
+	for i, bad := range []string{"text/\u0085plain", "application/x-\u00e9", "image/png\x7f", "a/b\xff", "text/plain\u2028x"} {
+		r := validRequest(fmt.Sprintf("fw-bad-%d", i), []byte("x"))
+		r.MediaType = &bad
+		_, err := env.api.CreateArtifact(ctx, r)
+		requireRefusal(t, err, CodeInvalidArtifact)
+	}
+	good := `application/vnd.acme+zip; profile="a b"; v=~1`
+	r := validRequest("fw-ok", []byte("x"))
+	r.MediaType = &good
+	a, err := env.api.CreateArtifact(ctx, r)
+	require.NoError(t, err)
+	require.Equal(t, good, a.MediaType)
 }
 
 func TestCreateRefusesInvalidDeclarations(t *testing.T) {

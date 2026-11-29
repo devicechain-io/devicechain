@@ -14,6 +14,7 @@ import (
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/prometheus/client_golang/prometheus"
+	"github.com/rs/zerolog/log"
 	"gorm.io/gorm"
 )
 
@@ -47,6 +48,8 @@ type HourlyBackfiller struct {
 	completeFrom  prometheus.Gauge
 	remaining     prometheus.Gauge
 	windows       prometheus.Counter
+	slowWindows   prometheus.Counter
+	timeouts      prometheus.Counter
 	initProgress  func()
 	// Once migration history is covered, policies and the tail sweep maintain it.
 	// Never rescan source bounds on subsequent passes in this process.
@@ -60,6 +63,10 @@ func NewHourlyBackfiller(ms *core.Microservice, mgr *rdb.RdbManager, retentionDa
 		rdb: mgr, retentionDays: retentionDays, now: time.Now,
 		windows: ms.NewCounter("rollup_hour_backfill_windows_total",
 			"Hour windows refreshed and recorded complete by this replica."),
+		slowWindows: ms.NewCounter("rollup_hour_backfill_slow_windows_total",
+			"Atomic hour refreshes that took at least the admission budget."),
+		timeouts: ms.NewCounter("rollup_hour_backfill_timeouts_total",
+			"Hour refresh timeouts; the affected hour remains owed."),
 	}
 	// A replica that never wins the lock has no observed progress to export.
 	s.initProgress = func() {
@@ -73,11 +80,15 @@ func NewHourlyBackfiller(ms *core.Microservice, mgr *rdb.RdbManager, retentionDa
 	return s
 }
 
-// RunOnce bounds the lock acquisition, catalog reads and all refreshes together.
+// RunOnce bounds connection/lock acquisition. Once admitted, a whole hour must
+// be allowed to finish: Timescale refreshes only complete aggregate buckets, so
+// sub-hour refresh ranges cannot make progress on this one-hour aggregate.
+// The caller still owns cancellation (including service shutdown). The pinned
+// session's acquisition context must not become the refresh execution context.
 func (s *HourlyBackfiller) RunOnce(ctx context.Context) error {
-	ctx, cancel := context.WithTimeout(ctx, hourlyPassBudget)
+	acquireCtx, cancel := context.WithTimeout(ctx, hourlyPassBudget)
 	defer cancel()
-	return s.rdb.SingletonPassSession(ctx, lockName, func(db *gorm.DB) error {
+	return s.rdb.SingletonPassSession(acquireCtx, lockName, func(db *gorm.DB) error {
 		defer func() {
 			cleanup, cancel := context.WithTimeout(context.Background(), time.Second)
 			defer cancel()
@@ -92,7 +103,9 @@ func (s *HourlyBackfiller) RunOnce(ctx context.Context) error {
 
 func (s *HourlyBackfiller) pass(ctx context.Context, progress hourlyProgress) error {
 	deadline := s.now().Add(hourlyPassBudget)
-	marker, floor, databaseNow, err := progress.bounds(ctx)
+	boundsCtx, cancel := context.WithTimeout(ctx, hourlyPassBudget)
+	marker, floor, databaseNow, err := progress.bounds(boundsCtx)
+	cancel()
 	if err != nil {
 		return err
 	}
@@ -115,12 +128,32 @@ func (s *HourlyBackfiller) pass(ctx context.Context, progress hourlyProgress) er
 			break
 		}
 		start := marker.Add(-time.Hour)
-		if err := progress.refresh(ctx, start, marker, left); err != nil {
+		started := s.now()
+		// This is an admission budget, not an execution deadline. One atomic
+		// hour may overrun it, then the loop yields before admitting another.
+		// Zero explicitly disables SQL statement_timeout for that hour.
+		err := progress.refresh(ctx, start, marker, 0)
+		elapsed := s.now().Sub(started)
+		if elapsed >= hourlyPassBudget {
+			if s.slowWindows != nil {
+				s.slowWindows.Inc()
+			}
+			log.Warn().Time("windowStart", start).Time("windowEnd", marker).
+				Dur("duration", elapsed).Msg("Atomic hour rollup refresh exceeded its admission budget; yielding after this hour.")
+		}
+		if err != nil {
 			// The hour policy also refreshes every minute, independently of our
 			// advisory lock. A 55P03 collision leaves this hour owed for next pass.
 			var pgErr *pgconn.PgError
 			if errors.As(err, &pgErr) && pgErr.Code == "55P03" {
 				return core.ErrPassSkipped
+			}
+			if errors.Is(err, context.DeadlineExceeded) || (pgErr != nil && pgErr.Code == "57014") {
+				if s.timeouts != nil {
+					s.timeouts.Inc()
+				}
+				log.Warn().Err(err).Time("windowStart", start).Time("windowEnd", marker).
+					Msg("Hour rollup refresh timed out; this hour remains owed and will be retried.")
 			}
 			return err
 		}
@@ -206,12 +239,18 @@ func (p *hourlyDBProgress) refresh(ctx context.Context, start, end time.Time, bu
 	// Raw retention may already have dropped chunks still represented by retained
 	// minute rows. Refreshing minutes here would DELETE those rows and copy the
 	// hole into hours. The minute policy and tail sweep own minute maintenance.
-	if budget <= 0 {
+	if budget < 0 {
 		return &pgconn.PgError{Code: "57014", Message: "the hour refresh budget was spent"}
 	}
 	db := p.scoped(ctx)
+	// Zero allows the indivisible hour to finish; the caller's context can
+	// still cancel it. Explicitly override any session/database default.
+	timeout := "0"
+	if budget > 0 {
+		timeout = fmt.Sprintf("%d", max(1, budget.Milliseconds()))
+	}
 	if err := db.Exec(`SELECT set_config('statement_timeout', ?, false)`,
-		fmt.Sprintf("%d", max(1, budget.Milliseconds()))).Error; err != nil {
+		timeout).Error; err != nil {
 		return err
 	}
 	return db.Exec(`CALL refresh_continuous_aggregate(?::regclass, ?::timestamptz, ?::timestamptz)`,

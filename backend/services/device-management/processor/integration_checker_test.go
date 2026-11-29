@@ -24,17 +24,17 @@ func TestNewIntegrationCheckerVerifiesOnlyTheIntegrationKey(t *testing.T) {
 
 	principal := credential.Principal{Kind: credential.KindIntegration, ID: "acme:chirp-1", Tenant: "acme"}
 	lookupOf := func(k *credential.DeviceSecretKey) func(context.Context) (string, error) {
-		d, err := k.Digest("acme", "token-1")
+		d, err := k.Digest("acme", "token-1-0123456789abcdefghij")
 		require.NoError(t, err)
 		return func(context.Context) (string, error) { return d, nil }
 	}
 	ctx := context.Background()
 
-	require.NoError(t, checker.Check(ctx, principal, "token-1", lookupOf(keys.Integration)),
+	require.NoError(t, checker.Check(ctx, principal, "token-1-0123456789abcdefghij", lookupOf(keys.Integration)),
 		"the paired positive: a digest under the integration key verifies")
-	require.ErrorIs(t, checker.Check(ctx, principal, "token-2", lookupOf(keys.Integration)), credential.ErrMismatch)
+	require.ErrorIs(t, checker.Check(ctx, principal, "token-2-0123456789abcdefghij", lookupOf(keys.Integration)), credential.ErrMismatch)
 	for name, wrong := range map[string]*credential.DeviceSecretKey{"provisioning": keys.Provisioning, "claim": keys.Claim} {
-		require.ErrorIs(t, checker.Check(ctx, principal, "token-1", lookupOf(wrong)), credential.ErrMismatch,
+		require.ErrorIs(t, checker.Check(ctx, principal, "token-1-0123456789abcdefghij", lookupOf(wrong)), credential.ErrMismatch,
 			"a %s digest authenticated an integration", name)
 	}
 }

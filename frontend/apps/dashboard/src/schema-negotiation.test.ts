@@ -29,6 +29,9 @@ describe('when the dashboard viewer negotiates its schema', () => {
 
   it('can be switched off even in dev', () => {
     expect(schemaNegotiationWanted({ DEV: true, VITE_SCHEMA_NEGOTIATION: 'off' })).toBe(false);
+    // 'false' is the documented alias of 'off', as 'true' is of 'on'.
+    expect(schemaNegotiationWanted({ DEV: true, VITE_SCHEMA_NEGOTIATION: 'false' })).toBe(false);
+    expect(schemaNegotiationWanted({ DEV: true, VITE_SCHEMA_NEGOTIATION: ' FALSE ' })).toBe(false);
   });
 
   it('ignores an unrecognised setting rather than guessing', () => {

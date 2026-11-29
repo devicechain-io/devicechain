@@ -31,6 +31,7 @@ import (
 	"github.com/devicechain-io/dc-update-management/model"
 	"github.com/devicechain-io/dc-update-management/schema"
 	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
 )
 
 // countingStore wraps a real store and counts how artifact bytes were opened, and by how large a
@@ -82,6 +83,7 @@ func (s *countingStore) Open(ctx context.Context, ref blob.Ref) (io.ReadCloser, 
 }
 
 type env struct {
+	db      *gorm.DB
 	api     *model.Api
 	store   *countingStore
 	h       *Handler
@@ -128,7 +130,7 @@ func newEnv(t *testing.T, maxConcurrent int) *env {
 	kp, err := secrets.NewInstanceKeyProvider(bytes.Repeat([]byte{3}, 32))
 	require.NoError(t, err)
 
-	e := &env{store: store, clock: time.Date(2026, 10, 11, 12, 0, 0, 0, time.UTC)}
+	e := &env{db: db, store: store, clock: time.Date(2026, 10, 11, 12, 0, 0, 0, time.UTC)}
 	api := model.NewApi(&rdb.RdbManager{Database: db}, store, model.Limits{
 		MaxArtifactBytes: 64 << 20, MaxTenantArtifactBytes: 256 << 20,
 	})
@@ -473,6 +475,7 @@ func TestARetiredArtifactIsGone(t *testing.T) {
 	require.NoError(t, err)
 	resp, _ := get(t, e.rebase(t, minted))
 	require.Equal(t, http.StatusGone, resp.StatusCode)
+	requireInert(t, resp)
 	require.Zero(t, e.store.opens.Load())
 }
 
@@ -520,6 +523,7 @@ func TestTooManyConcurrentDownloadsAreRefusedBeforeAnyWork(t *testing.T) {
 	opensBefore := e.store.opens.Load()
 	resp, _ := get(t, target)
 	require.Equal(t, http.StatusServiceUnavailable, resp.StatusCode)
+	requireInert(t, resp)
 	require.Equal(t, "5", resp.Header.Get("Retry-After"))
 	require.Equal(t, opensBefore, e.store.opens.Load(), "the refused request did no work")
 

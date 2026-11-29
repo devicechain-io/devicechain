@@ -170,7 +170,10 @@ func TestPlanRefusesWhatItCannotPlanAndNeverTruncates(t *testing.T) {
 			r.Safety.MaxPostsPerSecond = ptr32(ledger.TenantPostsPerSecond + 1)
 		},
 		"deadline too short": func(r *FleetOperationCreateRequest) { r.Safety.SettleDeadlineSeconds = ptr32(1) },
-		"threshold zero":     func(r *FleetOperationCreateRequest) { r.Safety.FailureThreshold = ptr32(0) },
+		"deadline too long": func(r *FleetOperationCreateRequest) {
+			r.Safety.SettleDeadlineSeconds = ptr32(int32(ledger.MaxSettleDeadlineSeconds + 1))
+		},
+		"threshold zero": func(r *FleetOperationCreateRequest) { r.Safety.FailureThreshold = ptr32(0) },
 	} {
 		req := setReq("t", "d1")
 		mutate(req)
@@ -199,6 +202,36 @@ func TestCreateIsRefusedWhileNoEngineCanExecuteTheKind(t *testing.T) {
 	var n int64
 	require.NoError(t, api.RDB.DB(ctx).Model(&FleetOperation{}).Count(&n).Error)
 	require.Zero(t, n, "a refused create writes nothing")
+}
+
+func TestSettleDeadlineBoundsPlanAndCreate(t *testing.T) {
+	openTheEngine(t)
+	for name, seconds := range map[string]int32{
+		"minimum": ledger.MinSettleDeadlineSeconds,
+		"maximum": ledger.MaxSettleDeadlineSeconds,
+	} {
+		t.Run(name, func(t *testing.T) {
+			api, ctx := fleetFixture(t, 1)
+			req := setReq("deadline", "d1")
+			req.Safety.SettleDeadlineSeconds = ptr32(seconds)
+			_, err := api.PlanFleetOperation(ctx, req)
+			require.NoError(t, err)
+			op, err := api.CreateFleetOperation(ctx, req, "alice")
+			require.NoError(t, err)
+			require.Equal(t, seconds, op.SettleDeadlineS)
+			stored, err := api.FleetOperationByToken(ctx, req.Token)
+			require.NoError(t, err)
+			require.NotNil(t, stored)
+			require.Equal(t, seconds, stored.SettleDeadlineS)
+		})
+	}
+	t.Run("above maximum", func(t *testing.T) {
+		api, ctx := fleetFixture(t, 1)
+		req := setReq("deadline", "d1")
+		req.Safety.SettleDeadlineSeconds = ptr32(int32(ledger.MaxSettleDeadlineSeconds + 1))
+		_, err := api.CreateFleetOperation(ctx, req, "alice")
+		requireFleetCode(t, err, FleetCodeInvalidRequest)
+	})
 }
 
 func TestCreateWritesTheHeaderLinesContractAndEventAndIsREADY(t *testing.T) {
@@ -443,6 +476,39 @@ func TestEachCreateBudgetRefusesOnItsOwn(t *testing.T) {
 		_, err := api.CreateFleetOperation(ctx, setReq("next", "d1"), "alice")
 		require.Equal(t, "tenant.createsPerHour", quota(err))
 	})
+	t.Run("creates per day", func(t *testing.T) {
+		for _, tc := range []struct {
+			name    string
+			count   int
+			age     time.Duration
+			refused bool
+		}{
+			{"at limit", ledger.TenantCreatesPerDay, 2 * time.Hour, true},
+			{"one below limit", ledger.TenantCreatesPerDay - 1, 2 * time.Hour, false},
+			{"outside the rolling day", ledger.TenantCreatesPerDay, 25 * time.Hour, false},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				api, ctx := fleetFixture(t, 1)
+				rows := make([]FleetOperation, tc.count)
+				createdAt := time.Now().Add(-tc.age)
+				for i := range rows {
+					// No waiting operations, planned lines, or retained lines can answer instead.
+					rows[i] = fleetAdmissionHeaderForTest(fmt.Sprintf("day%d", i), FleetDispatchAborted, createdAt)
+				}
+				require.NoError(t, api.RDB.DB(ctx).CreateInBatches(&rows, 100).Error)
+				op, err := api.CreateFleetOperation(ctx, setReq("next", "d1"), "alice")
+				if tc.refused {
+					var fe *FleetOperationError
+					require.True(t, errors.As(err, &fe), "%v", err)
+					require.Equal(t, FleetCodeQuotaExceeded, fe.Code)
+					require.Equal(t, "tenant.createsPerDay", fe.Quota)
+					return
+				}
+				require.NoError(t, err)
+				require.Equal(t, FleetDispatchReady, op.Dispatch)
+			})
+		}
+	})
 	t.Run("negative control: neither budget full", func(t *testing.T) {
 		api, ctx := fleetFixture(t, 1)
 		fill(api, ctx)
@@ -450,6 +516,52 @@ func TestEachCreateBudgetRefusesOnItsOwn(t *testing.T) {
 		_, err := api.CreateFleetOperation(ctx, setReq("next", "d1"), "alice")
 		require.NoError(t, err)
 	})
+}
+
+// Direct headers isolate admission predicates without allocating line rows or consuming another budget.
+func fleetAdmissionHeaderForTest(token, dispatch string, createdAt time.Time) FleetOperation {
+	return FleetOperation{
+		Token: token, Name: token, Kind: FleetKindConfigSet, Dispatch: dispatch, Evidence: FleetEvidenceOpen,
+		RequestDigest: "sha256:seed", Intent: "{}", DriverProtocol: 1, TargetKind: fleetTargetKindDeviceList,
+		MaxPostsPerSecond: 1, EffPostsPerSecond: 1, SettleDeadlineS: 60, Initiator: "seed", CreatedAt: createdAt,
+	}
+}
+
+func TestCreateAdmissionInstanceBudgetCountsOtherTenants(t *testing.T) {
+	openTheEngine(t)
+	api, ctx := fleetFixture(t, 1)
+	const tenants, perTenant = 10, 20
+	require.Equal(t, ledger.InstanceUnstartedOperations, tenants*perTenant)
+	createdAt := time.Now().Add(-2 * time.Hour)
+	var firstID uint
+	for tenant := 0; tenant < tenants; tenant++ {
+		foreignCtx := core.WithTenant(ctx, fmt.Sprintf("t%d", tenant))
+		rows := make([]FleetOperation, perTenant)
+		for i := range rows {
+			rows[i] = fleetAdmissionHeaderForTest(fmt.Sprintf("foreign%d", i), FleetDispatchReady, createdAt)
+		}
+		require.NoError(t, api.RDB.DB(foreignCtx).CreateInBatches(&rows, perTenant).Error)
+		if tenant == 0 {
+			firstID = rows[0].ID
+		}
+	}
+	var own int64
+	require.NoError(t, api.RDB.DB(ctx).Model(&FleetOperation{}).Count(&own).Error)
+	require.Zero(t, own, "acme has no operations of its own")
+	_, err := api.CreateFleetOperation(ctx, setReq("next", "d1"), "alice")
+	var fe *FleetOperationError
+	require.True(t, errors.As(err, &fe), "%v", err)
+	require.Equal(t, FleetCodeQuotaExceeded, fe.Code)
+	require.Equal(t, "instance.unstartedOperations", fe.Quota)
+	require.Equal(t, "the instance-wide limit unstartedOperations is reached; retry later", fe.Message)
+	require.NotRegexp(t, `[0-9]`, fe.Message, "instance usage must not disclose other tenants' counts")
+
+	// One foreign header stops waiting: the same fresh-tenant request now fits exactly.
+	foreignCtx := core.WithTenant(ctx, "t0")
+	require.NoError(t, api.RDB.DB(foreignCtx).Model(&FleetOperation{ID: firstID}).Update("dispatch", FleetDispatchAborted).Error)
+	op, err := api.CreateFleetOperation(ctx, setReq("next", "d1"), "alice")
+	require.NoError(t, err)
+	require.Equal(t, FleetDispatchReady, op.Dispatch)
 }
 
 func TestAReplayRacingTheLastSlotIsAnsweredAsAReplayNotRefused(t *testing.T) {

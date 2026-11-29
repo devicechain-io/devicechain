@@ -41,6 +41,24 @@ import (
 // writes instead. Setting both means neither caller has to reach around this
 // function to get a correct row.
 func buildDeviceCredential(key *credential.DeviceSecretKey, device *Device, request *DeviceCredentialCreateRequest) (*DeviceCredential, error) {
+	return buildCredential(key, device, request, newAccessToken)
+}
+
+// accessTokenOrigin says whether the access token a write sets is NEW, chosen now and held to
+// credential.MinAccessTokenBytes, or EXISTING: a token a device already carries, brought over
+// by an import of factory credentials from another platform. An existing token cannot be
+// lengthened by the operator without reflashing the device, so it is not refused over its
+// length; once it authenticates it is counted and logged like any stored short token, so it
+// gets rotated.
+type accessTokenOrigin bool
+
+const (
+	newAccessToken      accessTokenOrigin = false
+	existingAccessToken accessTokenOrigin = true
+)
+
+// buildCredential is buildDeviceCredential with the origin of the access token stated.
+func buildCredential(key *credential.DeviceSecretKey, device *Device, request *DeviceCredentialCreateRequest, origin accessTokenOrigin) (*DeviceCredential, error) {
 	// Validate credential type against the known vocabulary. A certificate credential is built
 	// by createX509Credential, which resolves the trust anchor; this function does no I/O.
 	if CredentialType(request.CredentialType) == CredentialX509Certificate {
@@ -78,7 +96,7 @@ func buildDeviceCredential(key *credential.DeviceSecretKey, device *Device, requ
 	// An ACCESS_TOKEN is stored as its keyed digest, never as the token. The row handed back
 	// carries the token as sent in IssuedCredentialId, once, for the response to the write
 	// that set it.
-	storedId, issued, err := storedCredentialIdForWrite(key, device.TenantId, request.CredentialType, request.CredentialId)
+	storedId, issued, err := storedCredentialIdSetting(key, device.TenantId, request.CredentialType, request.CredentialId, origin)
 	if err != nil {
 		return nil, err
 	}
@@ -134,8 +152,17 @@ func storedCredentialId(key *credential.DeviceSecretKey, tenant, ctype, id strin
 // storedCredentialIdForWrite is storedCredentialId for a create or update that sets the id,
 // returning the token as sent as well when it is one, for the one response that shows it.
 // An access token over credential.MaxAccessTokenBytes is refused with LIMIT_EXCEEDED, as
-// the plaintext column refused it before.
+// the plaintext column refused it before, and one under credential.MinAccessTokenBytes with
+// INVALID_VALUE (ErrAccessTokenTooShort). The floor applies only to a write that SETS the id
+// to a NEW token: a token stored before it existed is never refused by a write that leaves the
+// id alone, and an import of a device's existing token is not held to it (accessTokenOrigin).
 func storedCredentialIdForWrite(key *credential.DeviceSecretKey, tenant, ctype, id string) (stored, issued string, err error) {
+	return storedCredentialIdSetting(key, tenant, ctype, id, newAccessToken)
+}
+
+// storedCredentialIdSetting is storedCredentialIdForWrite with the origin of the access token
+// stated: only a NEW one is held to the floor.
+func storedCredentialIdSetting(key *credential.DeviceSecretKey, tenant, ctype, id string, origin accessTokenOrigin) (stored, issued string, err error) {
 	if !accessTokenCredential(ctype) {
 		return id, "", nil
 	}
@@ -145,12 +172,22 @@ func storedCredentialIdForWrite(key *credential.DeviceSecretKey, tenant, ctype, 
 	if id == "" {
 		return "", "", errors.New("an ACCESS_TOKEN credential needs a credentialId")
 	}
+	if origin == newAccessToken && len(id) < credential.MinAccessTokenBytes {
+		return "", "", ErrAccessTokenTooShort
+	}
 	stored, err = storedCredentialId(key, tenant, ctype, id)
 	if err != nil {
 		return "", "", err
 	}
 	return stored, id, nil
 }
+
+// ErrAccessTokenTooShort refuses an ACCESS_TOKEN id shorter than
+// credential.MinAccessTokenBytes. It carries extensions.code INVALID_VALUE and names the
+// floor, never the token.
+var ErrAccessTokenTooShort = integrity.NewRefusal(integrity.ClassInvalid,
+	fmt.Sprintf("credentialId must be at least %d bytes for an ACCESS_TOKEN credential (for example a random UUID, or 16 random bytes in base64url)",
+		credential.MinAccessTokenBytes))
 
 // ctxTenant is the tenant of the request context, or an error: a credential lookup is
 // tenant-scoped, and an access token digest is bound to the tenant.

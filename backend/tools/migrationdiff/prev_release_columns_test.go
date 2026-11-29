@@ -21,7 +21,11 @@ import (
 	"gorm.io/gorm"
 )
 
-const prevRelease = "v1.9.0"
+const prevRelease = "v1.10.0"
+
+// prevReleaseDatabase is the database the tenant areas are migrated into. A fleet area goes
+// into its own, a.database(prevReleaseDatabase), exactly as `verify` lays them out.
+const prevReleaseDatabase = "dcprevreleasewriters"
 
 var (
 	prevMigrateOnce sync.Once
@@ -30,6 +34,12 @@ var (
 
 // Separate from the purge drill: its rows and triggers must never affect these replays.
 func prevReleaseConn(t *testing.T) *gorm.DB {
+	t.Helper()
+	return prevReleaseConnTo(t, prevReleaseDatabase)
+}
+
+// prevReleaseConnTo opens database once every area's chain, tenant and fleet, is migrated.
+func prevReleaseConnTo(t *testing.T, database string) *gorm.DB {
 	t.Helper()
 	port := 5432
 	if raw := os.Getenv("DC_IT_PGPORT"); raw != "" {
@@ -44,15 +54,15 @@ func prevReleaseConn(t *testing.T) *gorm.DB {
 	// Every area's chain is migrated ONCE per test binary: it is the slowest step here
 	// (well over a minute), and every test in this file reads the same migrated schema.
 	prevMigrateOnce.Do(func() {
-		for _, a := range areas {
-			if err := migrateChain(context.Background(), a, host, port, "postgres", "postgres", "dcprevreleasewriters"); err != nil {
+		for _, a := range allAreas() {
+			if err := migrateChain(context.Background(), a, host, port, "postgres", "postgres", a.database(prevReleaseDatabase)); err != nil {
 				prevMigrateErr = fmt.Errorf("migrating %s: %w", a.name, err)
 				return
 			}
 		}
 	})
 	require.NoError(t, prevMigrateErr)
-	db, err := openDatabase(host, port, "postgres", "postgres", "dcprevreleasewriters")
+	db, err := openDatabase(host, port, "postgres", "postgres", database)
 	require.NoError(t, err)
 	t.Cleanup(func() { closeDatabase(db) })
 	return db
@@ -65,13 +75,15 @@ type prevColumn struct {
 type prevTable struct{ schema, table string }
 type prevCatalog map[prevTable]map[string]prevColumn
 
-var prevTableStart = regexp.MustCompile(`^CREATE TABLE ("(?:[^"]|"")+")\.("(?:[^"]|"")+"|[a-z_][a-z_0-9]*) \($`)
+// pg_dump quotes a schema name only when it must: the tenant areas' hyphenated names
+// are quoted, the fleet schema is not.
+var prevTableStart = regexp.MustCompile(`^CREATE TABLE ("(?:[^"]|"")+"|[a-z_][a-z_0-9]*)\.("(?:[^"]|"")+"|[a-z_][a-z_0-9]*) \($`)
 var prevCollation = regexp.MustCompile(` COLLATE (?:"(?:[^"]|"")+"|[a-z_][a-z_0-9]*)(?:\.(?:"(?:[^"]|"")+"|[a-z_][a-z_0-9]*))?$`)
 var prevColumnLine = regexp.MustCompile(`^\s+("(?:[^"]|"")+"|[a-z_][a-z_0-9]*)\s+(.+)$`)
 
 // This is deliberately an allowlist of pg_dump's type grammar in this release.
 // A new/unrecognized spelling must fail, never be silently mistaken for a column.
-var prevType = regexp.MustCompile(`^(?:bigint|integer|smallint|boolean|bytea|jsonb|date|text|character varying\([0-9]+\)|numeric(?:\([0-9]+,\s*[0-9]+\))?|double precision|timestamp with time zone)(?:\[\])?$`)
+var prevType = regexp.MustCompile(`^(?:bigint|integer|smallint|boolean|bytea|jsonb|date|text|uuid|character varying\([0-9]+\)|numeric(?:\([0-9]+,\s*[0-9]+\))?|double precision|timestamp with time zone)(?:\[\])?$`)
 
 func prevIdent(s string) string {
 	if strings.HasPrefix(s, `"`) {
@@ -85,7 +97,11 @@ func prevReleaseFixture(t *testing.T) prevCatalog {
 	t.Helper()
 	files, err := filepath.Glob(filepath.Join("testdata", "prev-release", prevRelease, "*.sql"))
 	require.NoError(t, err)
-	require.Len(t, files, len(areas), "fixture must cover every area")
+	fixtureAreas, err := prevReleaseFixtureAreas(filepath.Join("testdata", "prev-release", prevRelease))
+	require.NoError(t, err)
+	if problems := prevReleaseCoverageProblems(fixtureAreas, allAreas(), areasNewSincePrevRelease); len(problems) > 0 {
+		t.Fatalf("previous-release fixture coverage:\n  %s", strings.Join(problems, "\n  "))
+	}
 	result := prevCatalog{}
 	seen := map[string]bool{}
 	for _, file := range files {
@@ -150,22 +166,35 @@ func prevReleaseFixture(t *testing.T) prevCatalog {
 		require.False(t, inTable, "%s: unterminated table", file)
 		require.GreaterOrEqual(t, found, 1, "%s: no tables parsed", file)
 	}
-	for _, a := range areas {
+	for _, a := range allAreas() {
+		if _, isNew := areasNewSincePrevRelease[a.name]; isNew {
+			continue
+		}
 		require.True(t, seen[a.name], "missing fixture for %s", a.name)
 	}
 	require.Contains(t, result[prevTable{"notification-management", "notification_states"}], "cycle_raised_at")
+	require.Contains(t, result[prevTable{"fleet", "cloud_identities"}], "cluster_uid")
 	return result
 }
 
 func TestPrevReleaseColumns(t *testing.T) {
 	old := prevReleaseFixture(t)
-	db := prevReleaseConn(t)
+	// Each fixture schema is read from the database its area is migrated into: the fleet
+	// schema lives in a database of its own, so reading it from the tenant one would find
+	// every fleet table "missing".
+	databaseOf := map[string]string{}
+	for _, a := range allAreas() {
+		databaseOf[a.name] = a.database(prevReleaseDatabase)
+	}
 	schemas := map[string]bool{}
 	for key := range old {
 		schemas[key.schema] = true
 	}
 	live := prevCatalog{}
 	for schema := range schemas {
+		database, ok := databaseOf[schema]
+		require.True(t, ok, "fixture schema %s names no area", schema)
+		db := prevReleaseConnTo(t, database)
 		rows, err := db.Raw(`SELECT n.nspname, c.relname, a.attname,
    pg_catalog.format_type(a.atttypid, a.atttypmod), a.attnotnull, a.atthasdef,
    (a.attidentity <> '' OR a.attgenerated <> '')

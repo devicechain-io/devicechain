@@ -74,7 +74,7 @@ func TestRestatingAProvisioningProfileDoesNotRotateItsSecret(t *testing.T) {
 }
 
 func TestRestatingACredentialIdDoesNotRewriteIt(t *testing.T) {
-	const padded = " a-minted-bearer "
+	const padded = " a-minted-bearer-0123456789abcdef "
 	api := newPartialUpdateApi(t, append(append([]any{}, deviceProfileTables...), &DeviceCredential{})...)
 	ctx := partialUpdateCtx()
 	if _, err := api.CreateDeviceType(ctx, &DeviceTypeCreateRequest{Token: "dt"}); err != nil {

@@ -129,7 +129,7 @@ func invalidProvisioning(format string, args ...any) *ProvisioningRefusal {
 // 256 characters. The floor is 128 bits of entropy at the alphabet's 6 bits a character; the
 // ceiling is credential.MaxAccessTokenBytes, the width of the credential id column.
 const (
-	ProvisioningMaterialMin = 22
+	ProvisioningMaterialMin = credential.MinAccessTokenBytes
 	ProvisioningMaterialMax = credential.MaxAccessTokenBytes
 )
 

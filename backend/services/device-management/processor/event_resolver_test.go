@@ -59,7 +59,7 @@ func deviceWithToken(token string) *dmodel.Device {
 func eventWithCredential(t testing.TB, deviceToken string) *esmodel.UnresolvedEvent {
 	ctype := string(dmodel.CredentialAccessToken)
 	e := &esmodel.UnresolvedEvent{Device: deviceToken, EventType: eventtype.Location}
-	presentSealedToken(t, credCtx(), e, ctype, "tok-abc")
+	presentSealedToken(t, credCtx(), e, ctype, "tok-abc-0123456789abcdefghij")
 	return e
 }
 
@@ -869,7 +869,7 @@ func TestEventResolverTestSuite(t *testing.T) {
 // token as present only when it arrives sealed for this tenant and credential type.
 func TestPresentedCredential(t *testing.T) {
 	ctype := string(dmodel.CredentialAccessToken)
-	cid := "tok-abc"
+	cid := "tok-abc-0123456789abcdefghij"
 	empty := ""
 
 	rez := &EventResolver{SecretTransit: testSecretTransit(t)}

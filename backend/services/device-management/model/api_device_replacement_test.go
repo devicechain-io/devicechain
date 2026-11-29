@@ -152,9 +152,9 @@ func TestReplaceDeviceRetiresEveryLiveCredential(t *testing.T) {
 
 	past := time.Now().Add(-1 * time.Hour)
 	future := time.Now().Add(1000 * time.Hour)
-	seedCredential(t, api, ctx, device.Token, "cred-never", "bearer-never", true, nil)
-	seedCredential(t, api, ctx, device.Token, "cred-future", "bearer-future", true, &future)
-	seedCredential(t, api, ctx, device.Token, "cred-expired", "bearer-expired", true, &past)
+	seedCredential(t, api, ctx, device.Token, "cred-never", "bearer-never-0123456789abcdefghij", true, nil)
+	seedCredential(t, api, ctx, device.Token, "cred-future", "bearer-future-0123456789abcdefghij", true, &future)
+	seedCredential(t, api, ctx, device.Token, "cred-expired", "bearer-expired-0123456789abcdefghij", true, &past)
 
 	result, err := api.ReplaceDevice(ctx, &DeviceReplaceRequest{DeviceToken: device.Token},
 		"tech@acme.example", time.Now())
@@ -169,7 +169,7 @@ func TestReplaceDeviceRetiresEveryLiveCredential(t *testing.T) {
 		},
 	}
 	for name, find := range finders {
-		for _, bearer := range []string{"bearer-never", "bearer-future", "bearer-expired"} {
+		for _, bearer := range []string{"bearer-never-0123456789abcdefghij", "bearer-future-0123456789abcdefghij", "bearer-expired-0123456789abcdefghij"} {
 			_, err := find(ctx, string(CredentialAccessToken), bearer)
 			require.ErrorIs(t, err, gorm.ErrRecordNotFound,
 				"%s: retired credential %q still resolves: the outgoing unit can still authenticate", name, bearer)
@@ -228,7 +228,7 @@ func TestReplaceDevicePreservesIdentity(t *testing.T) {
 	})
 	require.NoError(t, err, "seed assignment edge")
 
-	seedCredential(t, api, ctx, device.Token, "cred-old", "bearer-old", true, nil)
+	seedCredential(t, api, ctx, device.Token, "cred-old", "bearer-old-0123456789abcdefghij", true, nil)
 
 	_, err = api.ReplaceDevice(ctx, &DeviceReplaceRequest{DeviceToken: device.Token},
 		"tech@acme.example", time.Now())
@@ -255,7 +255,7 @@ func TestReplaceDevicePreservesIdentity(t *testing.T) {
 func TestReplaceDeviceWritesTheJournalRecord(t *testing.T) {
 	api, ctx := replacementTestApi(t)
 	device := seedReplacementDevice(t, api, ctx, "dozer-01")
-	old := seedCredential(t, api, ctx, device.Token, "cred-old", "bearer-old", true, nil)
+	old := seedCredential(t, api, ctx, device.Token, "cred-old", "bearer-old-0123456789abcdefghij", true, nil)
 
 	reason := "water ingress"
 	unit := "SN-88213"
@@ -332,7 +332,7 @@ func TestDeleteDeviceRemovesItsReplacementJournal(t *testing.T) {
 	api, ctx := replacementTestApi(t)
 	replaced := seedReplacementDevice(t, api, ctx, "dozer-01")
 	control := seedReplacementDevice(t, api, ctx, "dozer-02")
-	seedCredential(t, api, ctx, replaced.Token, "cred-old", "bearer-old", true, nil)
+	seedCredential(t, api, ctx, replaced.Token, "cred-old", "bearer-old-0123456789abcdefghij", true, nil)
 
 	_, err := api.ReplaceDevice(ctx, &DeviceReplaceRequest{DeviceToken: replaced.Token},
 		"tech@acme.example", time.Now())
@@ -404,8 +404,8 @@ func TestRetiredCredentialTokenListIsAlwaysASlice(t *testing.T) {
 func TestReplaceDeviceDoesNotClaimAlreadyDisabledCredentials(t *testing.T) {
 	api, ctx := replacementTestApi(t)
 	device := seedReplacementDevice(t, api, ctx, "dozer-01")
-	seedCredential(t, api, ctx, device.Token, "cred-dead", "bearer-dead", false, nil)
-	live := seedCredential(t, api, ctx, device.Token, "cred-live", "bearer-live", true, nil)
+	seedCredential(t, api, ctx, device.Token, "cred-dead", "bearer-dead-0123456789abcdefghij", false, nil)
+	live := seedCredential(t, api, ctx, device.Token, "cred-live", "bearer-live-0123456789abcdefghij", true, nil)
 
 	result, err := api.ReplaceDevice(ctx, &DeviceReplaceRequest{DeviceToken: device.Token},
 		"tech@acme.example", time.Now())
@@ -421,15 +421,15 @@ func TestReplaceDeviceLeavesOtherDevicesAlone(t *testing.T) {
 	api, ctx := replacementTestApi(t)
 	target := seedReplacementDevice(t, api, ctx, "dozer-01")
 	bystander := seedReplacementDevice(t, api, ctx, "dozer-02")
-	seedCredential(t, api, ctx, target.Token, "cred-target", "bearer-target", true, nil)
-	seedCredential(t, api, ctx, bystander.Token, "cred-bystander", "bearer-bystander", true, nil)
+	seedCredential(t, api, ctx, target.Token, "cred-target", "bearer-target-0123456789abcdefghij", true, nil)
+	seedCredential(t, api, ctx, bystander.Token, "cred-bystander", "bearer-bystander-0123456789abcdefghij", true, nil)
 
 	_, err := api.ReplaceDevice(ctx, &DeviceReplaceRequest{DeviceToken: target.Token},
 		"tech@acme.example", time.Now())
 	require.NoError(t, err, "replace device")
 
 	resolved, err := api.DeviceCredentialByCredentialId(ctx,
-		string(CredentialAccessToken), "bearer-bystander")
+		string(CredentialAccessToken), "bearer-bystander-0123456789abcdefghij")
 	require.NoError(t, err, "a bystander device's credential was retired")
 	require.Equal(t, bystander.ID, resolved.DeviceId, "resolved the wrong device")
 }
@@ -446,16 +446,16 @@ func TestReplaceDeviceLeavesOtherDevicesAlone(t *testing.T) {
 func TestReplaceDeviceRollsBackTheRetirementWhenTheMintFails(t *testing.T) {
 	api, ctx := replacementTestApi(t)
 	device := seedReplacementDevice(t, api, ctx, "dozer-01")
-	seedCredential(t, api, ctx, device.Token, "cred-old", "bearer-old", true, nil)
+	seedCredential(t, api, ctx, device.Token, "cred-old", "bearer-old-0123456789abcdefghij", true, nil)
 
-	colliding := "bearer-old"
+	colliding := "bearer-old-0123456789abcdefghij"
 	_, err := api.ReplaceDevice(ctx, &DeviceReplaceRequest{
 		DeviceToken:  device.Token,
 		CredentialId: &colliding,
 	}, "tech@acme.example", time.Now())
 	require.Error(t, err, "reusing the outgoing unit's credential id was accepted")
 
-	resolved, err := api.DeviceCredentialByCredentialId(ctx, string(CredentialAccessToken), "bearer-old")
+	resolved, err := api.DeviceCredentialByCredentialId(ctx, string(CredentialAccessToken), "bearer-old-0123456789abcdefghij")
 	require.NoError(t, err,
 		"the failed replacement left the device with no live credential: the retirement did not roll back")
 	require.Equal(t, device.ID, resolved.DeviceId, "resolved the wrong device")
@@ -475,7 +475,7 @@ func TestReplaceDeviceRollsBackTheRetirementWhenTheMintFails(t *testing.T) {
 func TestReplaceDeviceRequiresACredentialIdForUnmintableTypes(t *testing.T) {
 	api, ctx := replacementTestApi(t)
 	device := seedReplacementDevice(t, api, ctx, "dozer-01")
-	seedCredential(t, api, ctx, device.Token, "cred-old", "bearer-old", true, nil)
+	seedCredential(t, api, ctx, device.Token, "cred-old", "bearer-old-0123456789abcdefghij", true, nil)
 
 	for _, ctype := range []CredentialType{CredentialMqttBasic} {
 		name := string(ctype)
@@ -487,7 +487,7 @@ func TestReplaceDeviceRequiresACredentialIdForUnmintableTypes(t *testing.T) {
 	}
 
 	// Nothing was retired by the refusals.
-	_, err := api.DeviceCredentialByCredentialId(ctx, string(CredentialAccessToken), "bearer-old")
+	_, err := api.DeviceCredentialByCredentialId(ctx, string(CredentialAccessToken), "bearer-old-0123456789abcdefghij")
 	require.NoError(t, err, "a refused replacement still retired the device's credential")
 
 	// The counterweight: WITH an id, the same type succeeds. A blanket refusal of
@@ -542,7 +542,7 @@ func TestReplaceDeviceRefusesAnUnknownDevice(t *testing.T) {
 func TestSuccessiveReplacementsChainAndReadNewestFirst(t *testing.T) {
 	api, ctx := replacementTestApi(t)
 	device := seedReplacementDevice(t, api, ctx, "dozer-01")
-	seedCredential(t, api, ctx, device.Token, "cred-gen0", "bearer-gen0", true, nil)
+	seedCredential(t, api, ctx, device.Token, "cred-gen0", "bearer-gen0-0123456789abcdefghij", true, nil)
 
 	first, err := api.ReplaceDevice(ctx, &DeviceReplaceRequest{DeviceToken: device.Token},
 		"tech-a@acme.example", time.Date(2026, 3, 1, 0, 0, 0, 0, time.UTC))

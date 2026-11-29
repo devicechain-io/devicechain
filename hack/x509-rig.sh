@@ -189,6 +189,15 @@ ocsp_host_port="${DC_X509_RIG_OCSP_HOST_PORT:-18580}"
 # in-container paths they are given (/work/...) into Windows ones. It is not exported: make and go
 # need the conversion.
 winpath() { if command -v cygpath >/dev/null 2>&1; then cygpath -m "$1"; else printf '%s' "$1"; fi; }
+
+# The device and responder containers run as the HOST user. They share $work with the host through
+# a bind mount, and the simulator writes its X.509 state there (the CA key at 0600 in a 0700 dir,
+# and the manifest the rig reads back with jq). The image's own user is root, so on a Linux host
+# those files came out root-owned: the rig could neither read the manifest nor remove $work. Run
+# as the host user, the simulator keeps the modes it wants and the host owns what it wrote. Docker
+# Desktop on Windows maps a bind mount's ownership itself, so there the image's user is kept.
+container_user=()
+if ! command -v cygpath >/dev/null 2>&1; then container_user=(--user "$(id -u):$(id -g)"); fi
 mkdir -p "$state_dir"
 kubeconfig="$(winpath "$state_dir/kubeconfig")"
 export KUBECONFIG="$kubeconfig"
@@ -663,7 +672,7 @@ start_container() {
     require_rig_container "$device_container"
     dk rm -f "$device_container" >/dev/null
   fi
-  dk run -d --init --name "$device_container" --network kind --add-host "$host:$node_ip" \
+  dk run -d --init --name "$device_container" "${container_user[@]}" --network kind --add-host "$host:$node_ip" \
     --label devicechain.io/x509-rig="$cluster" -v "$(winpath "$work"):/work" \
     --entrypoint /bin/sleep "$device_image" infinity >/dev/null
   cp "$broker_ca" "$work/broker-ca.pem"
@@ -1525,7 +1534,7 @@ ocsp_container_up() {
     require_rig_container "$ocsp_container"
     dk rm -f "$ocsp_container" >/dev/null
   fi
-  dk run -d --init --name "$ocsp_container" --network "$ocsp_net" --ip "$ocsp_ip" -p "127.0.0.1:$ocsp_host_port:8080" \
+  dk run -d --init --name "$ocsp_container" "${container_user[@]}" --network "$ocsp_net" --ip "$ocsp_ip" -p "127.0.0.1:$ocsp_host_port:8080" \
     --label devicechain.io/x509-rig="$cluster" -v "$(winpath "$work"):/work" \
     --entrypoint /bin/sleep "$device_image" infinity >/dev/null
   dk network connect kind "$ocsp_container"
