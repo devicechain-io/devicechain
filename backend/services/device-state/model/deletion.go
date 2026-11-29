@@ -57,10 +57,30 @@ func deleteLiveProjection(tx *gorm.DB, token string, parent bool, cutoff time.Ti
 
 func deleteProjectionChildren(tx *gorm.DB, token string, parent bool, cutoff time.Time) (int64, error) {
 	var n int64
-	for _, child := range []any{&LatestMeasurement{}, &LatestLocation{}, &DroppedMeasurement{}} {
+	for _, child := range []any{&LatestMeasurement{}, &LatestMeasurementText{}, &LatestLocation{}, &DroppedMeasurement{}} {
 		q := tx.Unscoped().Where("device_token = ?", token)
 		if !parent {
 			q = q.Where("created_at <= ? AND updated_at <= ?", cutoff, cutoff)
+			if _, text := child.(*LatestMeasurementText); text {
+				// Unchanged text keeps its old timestamps even when the main row
+				// advances. Never erase a sibling that a retained long reading uses —
+				// whether or not that reading still carries its dual-written inline copy.
+				// Lock candidates before checking references in the next statement:
+				// after waiting for a writer, that check must see its committed main
+				// row. A writer waiting on us will insert its sibling after we commit.
+				order := "tenant_id ASC, name ASC"
+				if tx.Dialector.Name() == "postgres" {
+					order = `tenant_id COLLATE "C" ASC, name COLLATE "C" ASC`
+				}
+				var locked []LatestMeasurementText
+				if err := q.Session(&gorm.Session{}).Select("name").Order(order).
+					Clauses(clause.Locking{Strength: "UPDATE"}).Find(&locked).Error; err != nil {
+					return n, err
+				}
+				retained := tx.Unscoped().Model(&LatestMeasurement{}).Select("name").
+					Where("device_token = ? AND value IS NULL AND text_digest IS NOT NULL", token)
+				q = q.Where("name NOT IN (?)", retained)
+			}
 		}
 		res := q.Delete(child)
 		if res.Error != nil {

@@ -40,7 +40,7 @@ func (f *orphanFake) Devices(ctx context.Context, tenant string, tokens []string
 func TestOrphanSweepDeletesOldIdentitiesAndStampsCurrentOnes(t *testing.T) {
 	db := sqlitetest.OpenMemory(t, nil)
 	require.NoError(t, rdb.RegisterTenantScoping(db))
-	require.NoError(t, db.AutoMigrate(&model.DeviceState{}, &model.LatestMeasurement{}, &model.LatestLocation{}, &model.DroppedMeasurement{}))
+	require.NoError(t, db.AutoMigrate(&model.DeviceState{}, &model.LatestMeasurement{}, &model.LatestMeasurementText{}, &model.LatestLocation{}, &model.DroppedMeasurement{}))
 	api := model.NewApi(&rdb.RdbManager{Database: db})
 	base := time.Now().UTC().Add(-time.Hour)
 	fake := &orphanFake{live: map[string]map[string]LiveDevice{}, failures: map[string]bool{"bad": true}, calls: map[string]int{}}

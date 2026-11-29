@@ -71,6 +71,7 @@ const (
 
 var purgeSeedExemptions = map[string]string{
 	"device-state.dropped_measurements":                          representedTenantPredicate,
+	"device-state.latest_measurement_texts":                      representedTenantPredicate,
 	"device-state.latest_measurements":                           representedTenantPredicate,
 	"device-state.purged_tenants":                                purgeTombstone,
 	"ai-inference.ai_function_assignments":                       representedTenantPredicate,
