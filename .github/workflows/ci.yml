@@ -4079,7 +4079,7 @@ jobs:
           out="$RUNNER_TEMP/escrowperm.json"
           rc=0
           go test -count=1 -timeout 10m -json -run '^TestWindowsEscrow' ./bootstrap > "$out" || rc=$?
-          if ! ../../hack/check-fleetpg-count.sh TestWindowsEscrow 12 12 < "$out" || [ "$rc" -ne 0 ]; then
+          if ! ../../hack/check-fleetpg-count.sh TestWindowsEscrow 13 13 < "$out" || [ "$rc" -ne 0 ]; then
             jq -r 'select(.Action == "output") | .Output' "$out"
             exit 1
           fi
