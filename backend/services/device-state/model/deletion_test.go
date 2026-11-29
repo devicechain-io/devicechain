@@ -56,6 +56,28 @@ func withLongText(u ProjectionUpdate) ProjectionUpdate {
 	return u
 }
 
+// requireLongTextKept asserts a live device kept exactly what withLongText gave it, by NAME:
+// the numeric "temperature" reading and the long "mode" reading, one sibling for "mode" and
+// none for anything else, and (after the inline copy is cleared, as the later contract
+// release's writer would) the full text served from that sibling. Counting survivors against
+// survivors cannot see a deletion that removed both a long reading and its sibling.
+func requireLongTextKept(t *testing.T, api *Api, tenant, token string) {
+	t.Helper()
+	ctx := core.WithTenant(context.Background(), tenant)
+	var names []string
+	require.NoError(t, api.RDB.DB(ctx).Model(&LatestMeasurement{}).Where("device_token = ?", token).Order("name").Pluck("name", &names).Error)
+	require.Equal(t, []string{"mode", "temperature"}, names, "readings of tenant=%s token=%s", tenant, token)
+	var siblings []string
+	require.NoError(t, api.RDB.DB(ctx).Model(&LatestMeasurementText{}).Where("device_token = ?", token).Pluck("name", &siblings).Error)
+	require.Equal(t, []string{"mode"}, siblings, "siblings of tenant=%s token=%s", tenant, token)
+	// Clear only this device's inline copy; the other devices' checks stay independent.
+	require.NoError(t, api.RDB.DB(ctx).Model(&LatestMeasurement{}).
+		Where("device_token = ? AND length(text_digest) > 0", token).UpdateColumn("text_value", nil).Error)
+	got := mustServedReading(t, api, ctx, token, "mode")
+	require.NotNil(t, got.TextValue, "the sibling's text was lost for tenant=%s token=%s", tenant, token)
+	require.Equal(t, strings.Repeat("long", 300), *got.TextValue)
+}
+
 func TestADeletedDevicesLiveStateIsGoneAndAReCreatedDeviceStartsEmpty(t *testing.T) {
 	api := newSQLiteProjectionApi(t, "delete")
 	ctx := core.WithTenant(context.Background(), "a")
@@ -69,7 +91,9 @@ func TestADeletedDevicesLiveStateIsGoneAndAReCreatedDeviceStartsEmpty(t *testing
 	require.True(t, applied)
 	requireLiveCounts(t, api, "a", "truck-7", 0)
 	requireLiveCounts(t, api, "a", "other", 1)
+	requireLongTextKept(t, api, "a", "other")
 	requireLiveCounts(t, api, "b", "truck-7", 1)
+	requireLongTextKept(t, api, "b", "truck-7")
 	applied, err = api.ApplyDeviceDeleted(ctx, "truck-7", 17, time.Now().UTC())
 	require.NoError(t, err)
 	require.False(t, applied)
