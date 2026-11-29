@@ -14,36 +14,42 @@ import (
 	"gorm.io/gorm"
 )
 
-// The readiness answer is true only when all three facts hold, false as soon as one is known not
+// The readiness answer is true only when all four facts hold, false as soon as one is known not
 // to, and no answer when a fact that still matters could not be read. A fact a "no" has already
 // decided is never asked for.
 func TestIntentReadinessDecision(t *testing.T) {
 	readErr := errors.New("read failed")
 	for _, tc := range []struct {
-		name       string
-		executable bool
-		states     []string
-		statesErr  error
-		orphans    bool
-		orphanErr  error
-		want       *bool
-		wantErr    bool
-		askStates  bool
-		askOrphans bool
+		name        string
+		executable  bool
+		states      []string
+		statesErr   error
+		defaults    int64
+		defaultsErr error
+		orphans     bool
+		orphanErr   error
+		want        *bool
+		wantErr     bool
+		askStates   bool
+		askDefaults bool
+		askOrphans  bool
 	}{
-		{name: "everything holds", executable: true, states: []string{"A"}, want: ptrBool(true), askStates: true, askOrphans: true},
+		{name: "everything holds", executable: true, states: []string{"A"}, want: ptrBool(true), askStates: true, askDefaults: true, askOrphans: true},
 		{name: "kind not executable", executable: false, states: []string{"A"}, want: ptrBool(false)},
 		{name: "guard not installed", executable: true, states: nil, want: ptrBool(false), askStates: true},
 		{name: "guard disabled", executable: true, states: []string{"D"}, want: ptrBool(false), askStates: true},
 		{name: "guard enabled only on origin", executable: true, states: []string{"O"}, want: ptrBool(false), askStates: true},
-		{name: "orphans remain", executable: true, states: []string{"A"}, orphans: true, want: ptrBool(false), askStates: true, askOrphans: true},
+		{name: "a marker default is set", executable: true, states: []string{"A"}, defaults: 1, want: ptrBool(false), askStates: true, askDefaults: true},
+		{name: "orphans remain", executable: true, states: []string{"A"}, orphans: true, want: ptrBool(false), askStates: true, askDefaults: true, askOrphans: true},
 		{name: "catalog unreadable", executable: true, statesErr: readErr, wantErr: true, askStates: true},
-		{name: "orphan probe failed", executable: true, states: []string{"A"}, orphanErr: readErr, wantErr: true, askStates: true, askOrphans: true},
+		{name: "marker defaults unreadable", executable: true, states: []string{"A"}, defaultsErr: readErr, wantErr: true, askStates: true, askDefaults: true},
+		{name: "orphan probe failed", executable: true, states: []string{"A"}, orphanErr: readErr, wantErr: true, askStates: true, askDefaults: true, askOrphans: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			var askedStates, askedOrphans bool
+			var askedStates, askedDefaults, askedOrphans bool
 			got, err := intentBulkChangeReadinessFrom(tc.executable,
 				func() ([]string, error) { askedStates = true; return tc.states, tc.statesErr },
+				func() (int64, error) { askedDefaults = true; return tc.defaults, tc.defaultsErr },
 				func() (bool, error) { askedOrphans = true; return tc.orphans, tc.orphanErr })
 			if tc.wantErr {
 				require.Error(t, err)
@@ -53,6 +59,7 @@ func TestIntentReadinessDecision(t *testing.T) {
 				require.Equal(t, tc.want, got)
 			}
 			require.Equal(t, tc.askStates, askedStates, "catalog read")
+			require.Equal(t, tc.askDefaults, askedDefaults, "marker defaults read")
 			require.Equal(t, tc.askOrphans, askedOrphans, "orphan probe")
 		})
 	}
@@ -60,12 +67,16 @@ func TestIntentReadinessDecision(t *testing.T) {
 
 func ptrBool(b bool) *bool { return &b }
 
-// enforcedForTest stands in for the catalog read on SQLite, which has no catalog, and restores it.
+// enforcedForTest stands in for the catalog reads on SQLite, which has no catalog, and restores
+// them: the trigger states given, and no marker default.
 func enforcedForTest(t *testing.T, states []string, err error) {
 	t.Helper()
-	prev := intentReadinessEnforcementStates
+	prevStates, prevDefaults := intentReadinessEnforcementStates, intentReadinessProtocolDefaults
 	intentReadinessEnforcementStates = func(*gorm.DB) ([]string, error) { return states, err }
-	t.Cleanup(func() { intentReadinessEnforcementStates = prev })
+	intentReadinessProtocolDefaults = func(*gorm.DB) (int64, error) { return 0, nil }
+	t.Cleanup(func() {
+		intentReadinessEnforcementStates, intentReadinessProtocolDefaults = prevStates, prevDefaults
+	})
 }
 
 // The orphan probe is the caller's tenant's: an orphan in one tenant makes that tenant not ready
