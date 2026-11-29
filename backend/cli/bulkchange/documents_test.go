@@ -41,6 +41,17 @@ var bulkChangeOperations = []string{
 	"reverseBulkChange", "resolveAmbiguousBulkChangeLines",
 }
 
+// intentSeamOperations are the intent observation seam's Query fields. Their types are declared
+// after the bulk-change section marker, and two of them answer bulk-change types, so a build from
+// before bulk changes were served has none of them either.
+var intentSeamOperations = []string{
+	"configurationKeyStateDigest", "configurationKeyState", "groupTargetsIntersect",
+	"previewIntentBulkChange", "bulkChangeGranteeStanding", "intentBulkChangeReadiness",
+}
+
+// unservedDroppedOperations are the fields unservedSDL takes out.
+var unservedDroppedOperations = append(append([]string{}, bulkChangeOperations...), intentSeamOperations...)
+
 // unservedSDL is the served schema with bulk changes taken out: what a build from before they were
 // served answers (bulkChangeReadiness only). It drops the bulk-change section of type definitions and
 // each operation's field with the description above it, and fails rather than return a schema that
@@ -58,7 +69,7 @@ func unservedSDL(t *testing.T) string {
 		if field == line || strings.HasPrefix(field, " ") {
 			continue
 		}
-		for _, op := range bulkChangeOperations {
+		for _, op := range unservedDroppedOperations {
 			if !strings.HasPrefix(field, op+"(") && !strings.HasPrefix(field, op+":") {
 				continue
 			}
@@ -90,7 +101,7 @@ func unservedSDL(t *testing.T) string {
 		}
 	}
 	out := strings.Join(kept, "\n")
-	for _, op := range bulkChangeOperations {
+	for _, op := range unservedDroppedOperations {
 		if strings.Contains(out, " "+op+"(") || strings.Contains(out, " "+op+":") {
 			t.Fatalf("the unserved schema still declares %s", op)
 		}

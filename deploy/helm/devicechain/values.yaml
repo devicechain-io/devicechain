@@ -1804,6 +1804,9 @@ functionalAreas:
     #     ingestRateLimit:
     #       readingsPerSecond: 1000   # readings/s per tenant, per allowance, per replica
     #       burst: 2000
+    #       deviceShare: 0.5          # the fraction of the tenant's ceiling ONE device may use on the
+    #                                 # platform broker (0 < x <= 1; 1 = no per-device share). Over it,
+    #                                 # the device alone is shed: total_msg_device_share_limited.
     #
     # WHY 1000. A default --ha install on a split cluster (three dedicated 4-vCPU/16 GB
     # database nodes and three 4-vCPU/8 GB service nodes, one event-sources replica)

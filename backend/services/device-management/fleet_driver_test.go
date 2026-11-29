@@ -66,7 +66,7 @@ func TestBulkChangeMetricsRegisterWhenServed(t *testing.T) {
 	initBulkChangeMetrics()
 	families, err := reg.Gather()
 	require.NoError(t, err)
-	require.Len(t, families, 18)
+	require.Len(t, families, 19)
 	for _, f := range families {
 		require.True(t, strings.HasPrefix(f.GetName(), "devicechain_devicemanagement_bulk_change_"), f.GetName())
 	}

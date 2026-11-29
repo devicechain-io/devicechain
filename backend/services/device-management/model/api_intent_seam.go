@@ -1,0 +1,158 @@
+// Copyright The DeviceChain Authors
+// SPDX-License-Identifier: Apache-2.0
+
+package model
+
+import (
+	"context"
+	"errors"
+	"strings"
+
+	"github.com/devicechain-io/dc-device-management/internal/intentseam"
+	"github.com/devicechain-io/dc-microservice/ledger"
+	"github.com/rs/zerolog/log"
+	"gorm.io/gorm"
+)
+
+// The intent observation seam: six read-only questions the automation area asks about the
+// fleet, answered here because device-management owns the data. They know nothing about intents
+// and write nothing. The three that read the fleet (digest, page, intersect) are
+// internal/intentseam's; the preview, the standing answer and the readiness answer reuse the
+// bulk-change planner, the bulk-change standing check and the start gate's own checks, so what
+// the area is told is what a person would be told.
+
+// IntentSeamTarget is one frozen version of a dynamic device group.
+type IntentSeamTarget = intentseam.Target
+
+// ConfigurationKeyStateDigest answers what the members of a frozen group version hold for one
+// configuration key, as one digest and counts.
+func (api *Api) ConfigurationKeyStateDigest(ctx context.Context, t IntentSeamTarget, key string) (*intentseam.DigestAnswer, error) {
+	return api.IntentSeam.Digest(ctx, api.RDB.DB(ctx), t, key)
+}
+
+// ConfigurationKeyState answers one keyset page of the same rows the digest covers.
+func (api *Api) ConfigurationKeyState(ctx context.Context, t IntentSeamTarget, key string, afterID int64, limit int) (*intentseam.PageAnswer, error) {
+	return api.IntentSeam.Page(ctx, api.RDB.DB(ctx), t, key, afterID, limit)
+}
+
+// GroupTargetsIntersect answers whether two frozen targets share a live device.
+func (api *Api) GroupTargetsIntersect(ctx context.Context, a, b IntentSeamTarget) (*intentseam.IntersectAnswer, error) {
+	return api.IntentSeam.Intersect(ctx, api.RDB.DB(ctx), a, b)
+}
+
+// PreviewIntentBulkChange plans the bulk change a set of drifted devices would get, with the
+// code create runs (normalizeFleetRequest + planNormalized), and writes nothing. It inherits
+// every refusal of the normalizer unchanged: an empty list is INVALID_REQUEST, a list over the
+// planner's byte bound INPUT_TOO_LARGE, over its line bound OPERATION_TOO_LARGE. The caller is
+// expected never to earn one; they stay reachable so a later loosening of the planner shows.
+// It runs as a seam statement: inside the seam's limiter, read-only, under PreviewTimeout.
+func (api *Api) PreviewIntentBulkChange(ctx context.Context, kind string, configSet *FleetConfigSetIntent, deviceTokens []string) (*FleetPlan, error) {
+	n, err := normalizeFleetRequest(&FleetOperationCreateRequest{Kind: kind, ConfigSet: configSet, DeviceTokens: deviceTokens})
+	if err != nil {
+		return nil, err
+	}
+	var plan *FleetPlan
+	err = api.IntentSeam.Run(ctx, api.RDB.DB(ctx), intentseam.OpPreview, func(tx *gorm.DB) (bool, error) {
+		var perr error
+		plan, perr = planNormalizedOn(tx, n)
+		return false, perr
+	})
+	if err != nil {
+		return nil, err
+	}
+	return plan, nil
+}
+
+// ErrStandingPrincipalRequired refuses a standing question about nobody.
+var ErrStandingPrincipalRequired = errors.New("a principal is required")
+
+// BulkChangeGranteeStanding answers whether principal could run a bulk change now: whether it
+// still holds device:write and fleet:operate in this tenant, by the same checker and deadline a
+// running bulk change's lease uses. A nil answer means there is no answer (no checker wired, an
+// error, a timeout, or a reply that did not mention the principal), and must never be read as
+// either yes or no.
+func (api *Api) BulkChangeGranteeStanding(ctx context.Context, principal string) (*bool, error) {
+	if strings.TrimSpace(principal) == "" {
+		return nil, ErrStandingPrincipalRequired
+	}
+	if api.PrincipalStanding == nil {
+		return nil, nil
+	}
+	askCtx, cancel := context.WithTimeout(ctx, FleetStandingTimeout)
+	defer cancel()
+	answer, err := api.PrincipalStanding.PrincipalStanding(askCtx, []string{principal}, fleetStandingAuthorities)
+	if err != nil || answer == nil {
+		return nil, nil
+	}
+	qualifies, present := answer[principal]
+	if !present {
+		return nil, nil
+	}
+	return &qualifies, nil
+}
+
+// intentReadinessEnforcementStates reads the enforcing trigger's states for the readiness answer;
+// a variable only so a test on a database with no catalog (the SQLite fixtures) can stand in for
+// the catalog read. The tenant probe is never replaced.
+var intentReadinessEnforcementStates = fleetOperationEnforcementStates
+
+// IntentBulkChangeReadiness answers whether a config.set bulk change could start in the caller's
+// tenant now, by the conditions start and resume check: this build executes config.set, the
+// database enforces the device attribute writer protocol (the enforcing trigger enabled ALWAYS,
+// as bulkChangeReadiness reports ENFORCED), and the tenant has no orphaned device attribute row
+// (the start gate's own probe, scoped to the caller's tenant by the tenant callback).
+//
+// It runs as a seam statement, inside the seam's limiter, read-only, under ReadinessTimeout, so a
+// SEAM_BUSY or SEAM_TIMEOUT refusal is returned as an error, as every seam statement returns it.
+// A nil answer with no error means the facts could not be read (the catalog or the probe
+// failed): there is no answer, and it must never be read as either ready or not ready.
+//
+// It is an observation, not the activation check: start and resume re-check under their own
+// locks, so a stale true admits nothing.
+func (api *Api) IntentBulkChangeReadiness(ctx context.Context) (*bool, error) {
+	if api.IntentSeam == nil {
+		return nil, errors.New("the intent observation seam is not wired")
+	}
+	var answer *bool
+	err := api.IntentSeam.Run(ctx, api.RDB.DB(ctx), intentseam.OpReadiness, func(tx *gorm.DB) (bool, error) {
+		var rerr error
+		answer, rerr = intentBulkChangeReadinessFrom(
+			ledger.Executable(FleetKindConfigSet),
+			func() ([]string, error) { return intentReadinessEnforcementStates(tx) },
+			func() (bool, error) { return hasOrphanedDeviceAttributesOn(tx) },
+		)
+		return false, rerr
+	})
+	if err == nil {
+		return answer, nil
+	}
+	var seamErr *intentseam.Error
+	if errors.As(err, &seamErr) || ctx.Err() != nil {
+		return nil, err
+	}
+	log.Warn().Err(err).Msg("Could not read the facts for the intent bulk-change readiness answer; answering no answer.")
+	return nil, nil
+}
+
+// intentBulkChangeReadinessFrom decides the readiness answer from its three facts, asking for
+// each only when the earlier ones have not already decided it no. An error reading a fact is
+// returned as an error, never as an answer.
+func intentBulkChangeReadinessFrom(executable bool, enforcement func() ([]string, error), orphans func() (bool, error)) (*bool, error) {
+	no := false
+	if !executable {
+		return &no, nil
+	}
+	states, err := enforcement()
+	if err != nil {
+		return nil, err
+	}
+	if fleetOperationEnforcementFromStates(states) != "ENFORCED" {
+		return &no, nil
+	}
+	found, err := orphans()
+	if err != nil {
+		return nil, err
+	}
+	ready := !found
+	return &ready, nil
+}

@@ -51,7 +51,7 @@ func TestADeletionFactOnTheBrokerRemovesTheLiveView(t *testing.T) {
 	OrphanTask = nil
 	db := sqlitetest.OpenMemory(t, nil)
 	require.NoError(t, rdb.RegisterTenantScoping(db))
-	require.NoError(t, db.AutoMigrate(&model.DeviceState{}, &model.LatestMeasurement{}, &model.LatestLocation{}, &model.DroppedMeasurement{}))
+	require.NoError(t, db.AutoMigrate(&model.DeviceState{}, &model.LatestMeasurement{}, &model.LatestMeasurementText{}, &model.LatestLocation{}, &model.DroppedMeasurement{}))
 	Api = model.NewApi(&rdb.RdbManager{Database: db})
 	ctx := core.WithTenant(context.Background(), "tenant-a")
 	_, err := Api.MergeDeviceState(ctx, "truck-7", time.Now(), nil, model.DeviceIdentity{})
@@ -123,7 +123,7 @@ func TestADeletionFactPurgesADeviceInEveryShardGroup(t *testing.T) {
 	db := sqlitetest.OpenMemory(t, &gorm.Config{})
 	require.NoError(t, rdb.RegisterTenantScoping(db))
 	require.NoError(t, rdb.RegisterTenantFence(db))
-	require.NoError(t, db.AutoMigrate(&rdb.PurgedTenant{}, &model.DeviceState{}, &model.LatestMeasurement{},
+	require.NoError(t, db.AutoMigrate(&rdb.PurgedTenant{}, &model.DeviceState{}, &model.LatestMeasurement{}, &model.LatestMeasurementText{},
 		&model.LatestLocation{}, &model.DroppedMeasurement{}))
 	RdbManager = &rdb.RdbManager{Database: db}
 	Api = model.NewApi(RdbManager)

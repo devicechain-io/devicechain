@@ -28,6 +28,8 @@ func freshBulkMetrics(t *testing.T) {
 
 func reconcilerLag() float64 { return testutil.ToFloat64(bulkMetrics.reconcilerLag) }
 
+func lagMeasurable() float64 { return testutil.ToFloat64(bulkMetrics.lagMeasurable) }
+
 // lagLine is one applied line of tenant's own DISPATCHED operation, awaiting evidence at revision 5,
 // targeting a synthetic device (the journal has no device foreign key).
 func lagLine(t *testing.T, api *Api, tenant string, device int64, protocol int32) *FleetOperationLine {
@@ -203,6 +205,22 @@ func TestReconcilerLagRefusesUnderSharding(t *testing.T) {
 	require.NoError(t, api.RDB.EnableSharding(everyTenantAtHome{}, map[int]*gorm.DB{1: sqlitetest.OpenDSN(t, sqlitetest.MemoryDSN(t), nil)}))
 	require.ErrorIs(t, api.MeasureFleetReconcilerLag(ctx), errFleetReconcilerLagSharded)
 	require.True(t, math.IsNaN(reconcilerLag()), "got %v", reconcilerLag())
+}
+
+// The refusal is published as "not measurable" (0), which is what keeps the lag alert from firing
+// for as long as sharding is on; an unsharded pass publishes 1, so a NaN there still fires. The
+// first half is the negative control: the same pod, unsharded, reads 1 after a pass.
+func TestReconcilerLagMeasurableFollowsSharding(t *testing.T) {
+	freshBulkMetrics(t)
+	api, ctx := fleetFixture(t, 1)
+	bulkMetrics.lagMeasurable.Set(0) // a stale 0 an unsharded pass must overwrite
+	require.NoError(t, api.MeasureFleetReconcilerLag(ctx))
+	require.Equal(t, 1.0, lagMeasurable())
+
+	require.NoError(t, api.RDB.EnableSharding(everyTenantAtHome{}, map[int]*gorm.DB{1: sqlitetest.OpenDSN(t, sqlitetest.MemoryDSN(t), nil)}))
+	require.ErrorIs(t, api.MeasureFleetReconcilerLag(ctx), errFleetReconcilerLagSharded)
+	require.Equal(t, 0.0, lagMeasurable())
+	require.True(t, math.IsNaN(reconcilerLag()))
 }
 
 // A line its deadline settled AMBIGUOUS already holds a verdict. It stays awaiting evidence, so a

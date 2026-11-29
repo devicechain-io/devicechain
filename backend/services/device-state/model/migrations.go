@@ -37,5 +37,8 @@ var (
 		NewInactivityAlarmTimeRestoreFinalPassSchema(),
 		NewDeviceStateIncarnationSchema(),
 		NewLatestMeasurementTextValueSchema(),
+		NewLatestMeasurementTextDigestSchema(),
+		NewLatestMeasurementTextsSchema(),
+		NewProjectionTextStorageSchema(),
 	}
 )
