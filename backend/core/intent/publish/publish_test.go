@@ -379,3 +379,41 @@ func TestSnapshot(t *testing.T) {
 		t.Error("the intent itself is part of the snapshot")
 	}
 }
+
+// TestALateAnswerDecidesNothing: an answer that arrives after the deadline is discarded, whether
+// it would publish or refuse, on the digest-only path (no candidates) and on the final
+// intersection. Each is DEPENDENCY_UNAVAILABLE with no decision.
+func TestALateAnswerDecidesNothing(t *testing.T) {
+	cases := []struct {
+		name  string
+		seam  func(cancel func()) *fakeSeam
+		cands []Candidate
+	}{
+		{"accepted digest, no candidates", func(c func()) *fakeSeam {
+			return &fakeSeam{digests: []reply{{digest: accepted(3), hook: c}}}
+		}, nil},
+		{"refusing digest, no candidates", func(c func()) *fakeSeam {
+			return &fakeSeam{digests: []reply{{digest: answerWith(decl("", 3)), hook: c}}}
+		}, nil},
+		{"final intersection disjoint", func(c func()) *fakeSeam {
+			return &fakeSeam{digests: []reply{{digest: accepted(3)}}, intersects: map[string][]reply{
+				"a": {disjoint()}, "b": {{intersect: IntersectAnswer{Intersects: ptr(false)}, hook: c}}}}
+		}, []Candidate{competing(20, "a", intent.LifecycleShadow), competing(30, "b", intent.LifecycleShadow)}},
+		{"final intersection overlapping", func(c func()) *fakeSeam {
+			return &fakeSeam{digests: []reply{{digest: accepted(3)}}, intersects: map[string][]reply{
+				"a": {{intersect: IntersectAnswer{Intersects: ptr(true)}, hook: c}}}}
+		}, []Candidate{competing(20, "a", intent.LifecycleShadow)}},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			ctx, cancel := deadlineCtx(t)
+			defer cancel()
+			f := c.seam(cancel)
+			p, err := PhaseA(ctx, draftRequest(t, intent.LifecycleDraft, c.cands...), f, DefaultRulings())
+			wantCode(t, err, CodeDependencyUnavailable)
+			if p.SpecDigest != "" || p.Candidates != nil {
+				t.Fatalf("a late answer produced a decision: %+v", p)
+			}
+		})
+	}
+}
