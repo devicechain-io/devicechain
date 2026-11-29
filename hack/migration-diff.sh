@@ -240,7 +240,9 @@ if [ "$MODE" = "verify" ]; then
     ''|*[!0-9]*) echo "could not read the server version from $CONTAINER (got '$rdb_major')" >&2; exit 1 ;;
   esac
   if [ "$rdb_major" -ge 170000 ]; then
-    for t in TestVerifyRefusesADefinerLoginTrigger; do
+    # The tests that exist only from PostgreSQL 17; add each new one here.
+    rdb_pg17_only=(TestVerifyRefusesADefinerLoginTrigger)
+    for t in "${rdb_pg17_only[@]}"; do
       if ! grep -q -- "--- PASS: $t (" "$rdb_out"; then
         echo "core/rdb's integration suite did not PASS $t on PostgreSQL $rdb_major" >&2
         exit 1
