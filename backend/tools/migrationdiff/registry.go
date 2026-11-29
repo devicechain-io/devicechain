@@ -80,9 +80,10 @@ var areas = []area{
 }
 
 // fleetAreas are the migration chains of NON-TENANT instance types. They are deliberately a
-// separate list from areas: `verify`, `snapshot` and `replay` visit both, but everything that is
-// about tenant data (the previous-release fixtures, the state-writer check, the tenant-purge
-// coverage and drill) iterates areas only. A fleet table is not tenant-scoped, and adding it to
+// separate list from areas: `verify`, `snapshot` and `replay` visit both, and so does the
+// previous-release column check (from v1.10.0, the first release to ship fleet), but everything
+// that is about tenant data (the state-writer check, the tenant-purge coverage and drill)
+// iterates areas only. A fleet table is not tenant-scoped, and adding it to
 // areas would make each of those fail until someone decided where it belongs, which is the point
 // of keeping it out. runtime asserts no fleet schema holds a tenant_id column.
 var fleetAreas = []area{

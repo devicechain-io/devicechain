@@ -443,6 +443,14 @@ Devices are being refused for connecting too often
 
 **含义与处理方式.** For 15m device-management has refused device connects at ‹value›/s because a device connected faster than callout.connectBurstPerDevice and callout.connectsPerMinutePerDevice allow. The debug log of device-management names the tenant and device. Usually it is firmware that reconnects with no backoff, or one credential shared by several clients that keep replacing each other's session. Fix the device; raise the bound only if the devices are right.
 
+### DeviceMqttSessionIndexNearFull {#devicemqttsessionindexnearfull}
+
+**严重程度:** `warning` · **规则组:** `devicechain.device-management`
+
+The bucket recording devices' MQTT client ids is near its ceiling
+
+**含义与处理方式.** The dc_mqtt_session_discriminators bucket is ‹value› full. It holds one entry per device that has connected with a suffixed client id, and its entries do not expire. Once it is full, every device connecting with a client id it has not used before is refused, on every tenant; devices on their plain client id, and ids already recorded, still connect. An entry is about 200 bytes for a device with one suffixed id and about 1.7 KB at the default of 16, so the default 128 MiB ceiling holds roughly 75k devices that use all 16. Raise instance.config.infrastructure.nats.kvStateMaxBytes, which sizes every state bucket and is applied to this one in place on the next rollout, and make room for it in the broker's file store.
+
 ### DeviceMqttSessionStoreUnavailable {#devicemqttsessionstoreunavailable}
 
 **严重程度:** `warning` · **规则组:** `devicechain.device-management`

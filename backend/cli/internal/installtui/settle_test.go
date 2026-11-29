@@ -58,3 +58,30 @@ func TestAStampAtTheClocksFirstInstantIsNotInTheFuture(t *testing.T) {
 		}
 	}
 }
+
+// 🔴 A VISIT DOES NOT ARM BEFORE IT HAS BEEN ON SCREEN FOR THE SETTLE PERIOD, however
+// long the keyboard has been quiet. The hand-over and the instance review appear on their
+// own, with no key behind them: a keyboard idle since long before must not let an Enter
+// typed as the screen draws act on a screen nobody could have read.
+func TestAVisitDoesNotArmBeforeItHasBeenOnScreenForTheSettlePeriod(t *testing.T) {
+	withSettle(t, 500*time.Millisecond)
+	for _, read := range []bool{false, true} {
+		keys := newFakeKeys()
+		if read {
+			keys.read() // a key long before the visit
+			keys.advance(time.Minute)
+		}
+		g := settleGate{clock: keys.clock}
+		g.enter()
+		keys.advance(100 * time.Millisecond)
+		g.settled(settleMsg{gen: g.gen, token: g.token})
+		if g.armed {
+			t.Fatalf("read=%v: a visit armed 100ms after it began", read)
+		}
+		keys.advance(400 * time.Millisecond) // exactly the settle period since it began
+		g.settled(settleMsg{gen: g.gen, token: g.token})
+		if !g.armed {
+			t.Fatalf("read=%v: a visit on screen for the whole settle period did not arm", read)
+		}
+	}
+}
