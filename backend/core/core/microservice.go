@@ -839,11 +839,16 @@ func (ms *Microservice) LoadInstanceConfigurationFrom(path string) error {
 	if err != nil {
 		return err
 	}
-	cfg := &config.InstanceConfiguration{}
-	if err := LoadConfiguration(raw, cfg); err != nil {
+	area := os.Getenv(ENV_MS_FUNCTIONAL_AREA)
+	cfg, err := ms.decodeInstanceDocument(raw, area)
+	if err != nil {
 		return fmt.Errorf("instance configuration invalid: %w", err)
 	}
 
+	// Everything below runs for BOTH loaders: an area-bound area's reduced document gets the
+	// same log level, event wire format, area login handling and audience policy as the
+	// instance document does, so no branch above may return early on success.
+	//
 	// Apply the configured log level. This is the ONE place a level is applied, so
 	// every service reaches it the same way. It is here rather than in the config
 	// package's Validate because other processes strict-load this document too —
@@ -875,7 +880,7 @@ func (ms *Microservice) LoadInstanceConfigurationFrom(path string) error {
 	}
 	// This area's own broker login replaces the shared one for every connection the process opens. It
 	// is here, with the document, so no connection site has to know the logins were split.
-	if err := cfg.Infrastructure.Nats.Auth.ApplyAreaLogin(os.Getenv(ENV_MS_FUNCTIONAL_AREA), os.Getenv); err != nil {
+	if err := cfg.Infrastructure.Nats.Auth.ApplyAreaLogin(area, os.Getenv); err != nil {
 		return fmt.Errorf("instance configuration invalid: %w", err)
 	}
 	ms.InstanceConfiguration = *cfg
@@ -886,6 +891,42 @@ func (ms *Microservice) LoadInstanceConfigurationFrom(path string) error {
 	log.Info().Str("level", logging.Level).Msg("Log level set from instance configuration")
 	zerolog.SetGlobalLevel(lvl)
 	return nil
+}
+
+// decodeInstanceDocument decodes the mounted document for area, choosing the loader BEFORE any
+// decoding. An area-bound area (auth.IsAreaBoundCaller) is given its own reduced document, never
+// the instance document, so it is loaded by config.AreaBoundInstanceConfiguration, which refuses
+// a document carrying any key outside the area's runtime accept list (a credential above all).
+// Every other area keeps the ordinary strict loader, retirement handling included.
+//
+// A refusal is final. There is deliberately no second attempt through LoadConfiguration, no
+// reduction of a rich document in process, and no other credential source: a pod that was handed
+// the instance document is misdeployed, and starting it anyway would hand an area-bound area the
+// shared credentials it exists not to hold. The serving purpose is always PurposeRuntime; the
+// migrate document carries the database credential and is never a serving pod's.
+//
+// The area comes from DC_MS_FUNCTIONAL_AREA, which NewMicroservice also copies into
+// ms.FunctionalArea. A Microservice built as a struct literal may carry only the field, so either
+// naming an area-bound area selects the area-bound loader, and the two naming different areas is
+// refused rather than resolved in favour of the looser one.
+func (ms *Microservice) decodeInstanceDocument(raw []byte, area string) (*config.InstanceConfiguration, error) {
+	if area != "" && ms.FunctionalArea != "" && area != ms.FunctionalArea &&
+		(auth.IsAreaBoundCaller(area) || auth.IsAreaBoundCaller(ms.FunctionalArea)) {
+		return nil, fmt.Errorf("%s names area %q but this service is %q; an area-bound area's document is not loaded for another area",
+			ENV_MS_FUNCTIONAL_AREA, area, ms.FunctionalArea)
+	}
+	bound := area
+	if !auth.IsAreaBoundCaller(bound) {
+		bound = ms.FunctionalArea
+	}
+	if auth.IsAreaBoundCaller(bound) {
+		return config.AreaBoundInstanceConfiguration(raw, bound)
+	}
+	cfg := &config.InstanceConfiguration{}
+	if err := LoadConfiguration(raw, cfg); err != nil {
+		return nil, err
+	}
+	return cfg, nil
 }
 
 // LoadMicroserviceConfiguration reads this service's configuration from the
