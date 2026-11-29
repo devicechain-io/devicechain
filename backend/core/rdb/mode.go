@@ -137,7 +137,7 @@ func (rdb *RdbManager) RunMigrate(ctx context.Context) error {
 //  3. a bounded wait for the schema, the core tables, every declared migration id and the job's
 //     grants of this build's manifest, so a dangerous privilege that appears mid-wait is refused
 //     then too, never waited out;
-//  4. all nine privilege checks, now that the tables the manifest names exist.
+//  4. all twelve privilege checks, now that the tables the manifest names exist.
 func (rdb *RdbManager) initializeVerifyOnly(ctx context.Context) error {
 	area := rdb.Microservice.FunctionalArea
 	if err := validateManifest(area, rdb.RuntimeGrants); err != nil {
@@ -220,13 +220,21 @@ func (rdb *RdbManager) waitChainApplied(ctx context.Context, db *gorm.DB, struct
 		notApplied := &ChainNotAppliedError{Area: area, Missing: missing}
 		log.Warn().Str("schema", area).Str("missing", missing).
 			Msg("Waiting for the area's migration job; this pod does not serve until it has run.")
-		if time.Now().Add(interval).After(deadline) {
+		// Poll until the real deadline: the last sleep is cut to what remains, so a budget
+		// shorter than the interval (or not a multiple of it) is still waited out, and what
+		// lands inside it is seen by a final poll at the deadline.
+		remaining := time.Until(deadline)
+		if remaining <= 0 {
 			if grantsOnly {
 				return nil
 			}
 			return notApplied
 		}
-		timer := time.NewTimer(interval)
+		sleep := interval
+		if remaining < sleep {
+			sleep = remaining
+		}
+		timer := time.NewTimer(sleep)
 		select {
 		case <-ctx.Done():
 			timer.Stop()

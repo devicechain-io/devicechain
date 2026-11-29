@@ -16,7 +16,7 @@ import (
 
 // PrivilegeRefusal is one failed startup check of a verify-only area's login.
 type PrivilegeRefusal struct {
-	// Check is the check's number, 1 to 9, as VerifyRuntimePrivileges documents them.
+	// Check is the check's number, 1 to 12, as VerifyRuntimePrivileges documents them.
 	Check  int
 	Detail string
 }
@@ -87,11 +87,23 @@ type PrivilegeReport struct {
 //     nothing the manifest lists may be missing, and extras must be row-level; they are
 //     reported, not refused, so a pod of the previous release survives the next release's job
 //     (and a helm rollback, which runs no hook).
-//  9. It holds no privilege WITH GRANT OPTION on the database, any schema, relation, column or
-//     sequence — whatever the stamp, and even where the privilege itself is exactly the
-//     manifest's: a grant option lets the role hand the privilege on, to PUBLIC among others.
+//  9. It holds no privilege WITH GRANT OPTION on the database, any schema, relation, column,
+//     sequence or routine — whatever the stamp, and even where the privilege itself is exactly
+//     the manifest's: a grant option lets the role hand the privilege on, to PUBLIC among others.
+//  10. Neither it nor PUBLIC holds any privilege on a configuration parameter (PostgreSQL 15 and
+//     later: SET or ALTER SYSTEM ON PARAMETER, grant options included). The manifest grants
+//     none, and one is a change to server behaviour the role was never meant to make —
+//     session_replication_role = replica switches off ordinary triggers and foreign keys.
+//  11. It can execute no SECURITY DEFINER routine in any schema it can use, the system schemas
+//     and extensions' own routines aside. Such a routine runs as its owner, so executing it is
+//     a write with the owner's privileges; the manifest approves none.
+//  12. No default privilege (ALTER DEFAULT PRIVILEGES) grants it or PUBLIC anything on objects
+//     created in its schema — whether set for that schema or, by the schema's owner, for every
+//     schema — and, once a migration job has applied grants, the owner's routines default to
+//     no EXECUTE for PUBLIC. A default privilege is applied the moment a migration creates an
+//     object, while pods already serve and before the job's grants transaction.
 //
-// Checks 1-7, 9 and the always-refused half of 8 are structural: a start refuses on them at
+// Checks 1-7, 9-12 and the always-refused half of 8 are structural: a start refuses on them at
 // once, before and throughout its wait for the migration job.
 //
 // It guards against mis-provisioning — an operator handing the area a superuser, the database
@@ -103,7 +115,7 @@ func VerifyRuntimePrivileges(ctx context.Context, db *gorm.DB, area string, mani
 	return verifyPrivileges(ctx, db, area, manifest, true)
 }
 
-// verifyPrivileges runs checks 1-7 and 9 and, in every case, the always-refused half of check 8;
+// verifyPrivileges runs checks 1-7 and 9-12 and, in every case, the always-refused half of check 8;
 // withDML adds check 8's comparison with the manifest, which needs the chain applied.
 func verifyPrivileges(ctx context.Context, db *gorm.DB, area string, manifest []Grant, withDML bool) (*PrivilegeReport, error) {
 	db = db.WithContext(ctx)
@@ -324,6 +336,36 @@ func verifyPrivileges(ctx context.Context, db *gorm.DB, area string, manifest []
 			"among others): %s", joinLimited(options, 5))
 	}
 
+	// 10.
+	params, err := heldParameterPrivileges(db, who.Oid)
+	if err != nil {
+		return nil, fmt.Errorf("%s: check 10: %w", area, err)
+	}
+	if len(params) > 0 {
+		refuse(10, "the login or PUBLIC holds privileges on configuration parameters, which no "+
+			"runtime grant includes: %s", joinLimited(params, 5))
+	}
+
+	// 11.
+	definers, err := executableDefinerRoutines(db, who.Oid)
+	if err != nil {
+		return nil, fmt.Errorf("%s: check 11: %w", area, err)
+	}
+	if len(definers) > 0 {
+		refuse(11, "the login can execute SECURITY DEFINER routines, which run with their owner's "+
+			"privileges: %s", joinLimited(definers, 5))
+	}
+
+	// 12.
+	defaults, err := dangerousDefaultPrivileges(db, area, who.Oid, grantsApplied(cat.Stamp))
+	if err != nil {
+		return nil, fmt.Errorf("%s: check 12: %w", area, err)
+	}
+	if len(defaults) > 0 {
+		refuse(12, "default privileges would grant on objects a migration creates in %q (run the "+
+			"area's migration job, which resets its owner's): %s", area, joinLimited(defaults, 5))
+	}
+
 	if len(refused.Refusals) > 0 {
 		sort.SliceStable(refused.Refusals, func(i, j int) bool { return refused.Refusals[i].Check < refused.Refusals[j].Check })
 		return nil, refused
@@ -366,7 +408,7 @@ func (rdb *RdbManager) registerGrantExtras(n int) {
 func (rdb *RdbManager) RuntimeGrantReport() *PrivilegeReport { return rdb.grantReport }
 
 // heldGrantOptions lists every privilege role holds WITH GRANT OPTION on the database, a schema,
-// a relation, a column or a sequence, outside the system schemas. It asks the has_*_privilege
+// a relation, a column, a sequence or a routine, outside the system schemas. It asks the has_*_privilege
 // functions, so an option held through a role counts as one held directly. Columns are asked
 // only where the column carries its own ACL: a column option with none is the table's, which the
 // relation query already names.
@@ -403,7 +445,12 @@ func heldGrantOptions(db *gorm.DB, role uint32) ([]string, error) {
 		WHERE c.relkind = 'S'
 		  AND n.nspname NOT IN ('pg_catalog', 'information_schema') AND n.nspname NOT LIKE 'pg\_toast%'
 		  AND has_sequence_privilege(?::oid, c.oid, p.priv || ' WITH GRANT OPTION')
-		ORDER BY 1`, role, role, role, role, role, role).Scan(&held).Error; err != nil {
+		UNION ALL
+		SELECT format('routine %I.%I(%s) EXECUTE', n.nspname, p.proname, pg_get_function_identity_arguments(p.oid))
+		FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
+		WHERE n.nspname NOT IN ('pg_catalog', 'information_schema') AND n.nspname NOT LIKE 'pg\_toast%'
+		  AND has_function_privilege(?::oid, p.oid, 'EXECUTE WITH GRANT OPTION')
+		ORDER BY 1`, role, role, role, role, role, role, role).Scan(&held).Error; err != nil {
 		return nil, err
 	}
 	maintain, err := hasMaintainPrivilege(db)
@@ -420,4 +467,90 @@ func heldGrantOptions(db *gorm.DB, role uint32) ([]string, error) {
 		return nil, err
 	}
 	return append(held, more...), nil
+}
+
+// heldParameterPrivileges lists every privilege on a configuration parameter granted to role or
+// to PUBLIC, grant options included. Parameter privileges exist from PostgreSQL 15; an older
+// server has none to hold. A grant reached through another role is check 2's to refuse.
+func heldParameterPrivileges(db *gorm.DB, role uint32) ([]string, error) {
+	var version int
+	if err := db.Raw(`SELECT current_setting('server_version_num')::int`).Scan(&version).Error; err != nil {
+		return nil, fmt.Errorf("reading the server version: %w", err)
+	}
+	if version < 150000 {
+		return nil, nil
+	}
+	var held []string
+	if err := db.Raw(`SELECT format('parameter %s %s to %s%s', p.parname, a.privilege_type,
+			CASE WHEN a.grantee = 0 THEN 'PUBLIC' ELSE 'the login' END,
+			CASE WHEN a.is_grantable THEN ' WITH GRANT OPTION' ELSE '' END)
+		FROM pg_parameter_acl p CROSS JOIN LATERAL aclexplode(p.paracl) a
+		WHERE a.grantee IN (?::oid, 0)
+		ORDER BY 1`, role).Scan(&held).Error; err != nil {
+		return nil, err
+	}
+	return held, nil
+}
+
+// executableDefinerRoutines lists the SECURITY DEFINER routines role can execute, in every schema
+// it has USAGE on outside the system schemas. An extension's own routines are left out: they are
+// installed by whoever may install the extension and are meant to be called by its users, which
+// is not a migration's grant to approve or refuse.
+func executableDefinerRoutines(db *gorm.DB, role uint32) ([]string, error) {
+	var held []string
+	if err := db.Raw(`SELECT format('%I.%I(%s)', n.nspname, p.proname, pg_get_function_identity_arguments(p.oid))
+		FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
+		WHERE p.prosecdef
+		  AND n.nspname NOT IN ('pg_catalog', 'information_schema')
+		  AND n.nspname NOT LIKE 'pg\_toast%' AND n.nspname NOT LIKE 'pg\_temp\_%'
+		  AND NOT EXISTS (SELECT 1 FROM pg_depend d WHERE d.classid = 'pg_proc'::regclass
+		                  AND d.objid = p.oid AND d.deptype = 'e')
+		  AND has_schema_privilege(?::oid, n.oid, 'USAGE')
+		  AND has_function_privilege(?::oid, p.oid, 'EXECUTE')
+		ORDER BY 1`, role, role).Scan(&held).Error; err != nil {
+		return nil, err
+	}
+	return held, nil
+}
+
+// dangerousDefaultPrivileges lists the default privileges that would grant role or PUBLIC anything
+// on an object created in area's schema: those set for the schema itself, by any role, and those
+// the schema's owner set for every schema. Types are left out — USAGE on a type reads and writes
+// nothing, and every type grants it to PUBLIC by default.
+//
+// applied adds the owner's EFFECTIVE routine default: with no default privilege of its own for
+// routines, PostgreSQL gives PUBLIC EXECUTE on every new one, which the migration job withdraws.
+// It is asked only once a job has applied grants, so a pod that starts before an area's first job
+// waits for it rather than refusing.
+func dangerousDefaultPrivileges(db *gorm.DB, area string, role uint32, applied bool) ([]string, error) {
+	var held []string
+	if err := db.Raw(`SELECT format('%s created by %s %s: %s to %s%s',
+			CASE d.defaclobjtype WHEN 'r' THEN 'tables' WHEN 'S' THEN 'sequences' WHEN 'f' THEN 'routines'
+			                     WHEN 'n' THEN 'schemas' ELSE d.defaclobjtype::text END,
+			pg_get_userbyid(d.defaclrole),
+			CASE WHEN d.defaclnamespace = 0 THEN 'in every schema' ELSE format('in %I', s.nspname) END,
+			a.privilege_type,
+			CASE WHEN a.grantee = 0 THEN 'PUBLIC' ELSE 'the login' END,
+			CASE WHEN a.is_grantable THEN ' WITH GRANT OPTION' ELSE '' END)
+		FROM pg_default_acl d CROSS JOIN LATERAL aclexplode(d.defaclacl) a
+		JOIN pg_namespace s ON s.nspname = ?
+		WHERE a.grantee IN (?::oid, 0) AND d.defaclobjtype <> 'T'
+		  AND (d.defaclnamespace = s.oid OR (d.defaclnamespace = 0 AND d.defaclrole = s.nspowner))
+		ORDER BY 1`, area, role).Scan(&held).Error; err != nil {
+		return nil, err
+	}
+	if !applied {
+		return held, nil
+	}
+	var builtIn []string
+	if err := db.Raw(`SELECT format('routines created by %s in every schema: EXECUTE to PUBLIC (the built-in default)',
+			pg_get_userbyid(s.nspowner))
+		FROM pg_namespace s
+		WHERE s.nspname = ?
+		  AND NOT EXISTS (SELECT 1 FROM pg_default_acl d WHERE d.defaclnamespace = 0
+		                  AND d.defaclrole = s.nspowner AND d.defaclobjtype = 'f')`, area).
+		Scan(&builtIn).Error; err != nil {
+		return nil, err
+	}
+	return append(held, builtIn...), nil
 }

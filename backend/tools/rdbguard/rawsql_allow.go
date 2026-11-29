@@ -65,6 +65,12 @@ var rawSQLAllowList = []siteEntry{
 			"quoted with QuoteIdentifier; privilege DDL that reads and writes no row",
 	},
 	{
+		Path: "backend/core/rdb/grants.go", Func: "normalizeDefaultPrivileges", Count: 1,
+		Why: "the migration job's ALTER DEFAULT PRIVILEGES ... REVOKE statements for an area's runtime role, " +
+			"run before its chain, built from the area schema and the role, both quoted with " +
+			"QuoteIdentifier; privilege DDL that reads and writes no row",
+	},
+	{
 		Path: "backend/core/rdb/mode.go", Func: "chainMissing", Count: 1,
 		Why: "reads the ids of the area's gormigrate bookkeeping table, whose schema-qualified name is " +
 			"formatted in with QuoteIdentifier because an identifier cannot be bound; the table has no " +
