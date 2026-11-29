@@ -4301,7 +4301,7 @@ bc_protocol_of() {
 # its own transaction (DeleteDevice, in a file that is not a test, calls redactFleetDevice...OnTx), `keeps`
 # when it does not. A comment naming the call is not the call. Pure.
 bc_erasure_of() {
-  local src="$1" dir body f
+  local src="$1" dir body f code
   dir="$src/backend/services/device-management/model"
   [[ -d "$dir" ]] || { echo "no device-management model at $src" >&2; return 1; }
   body=""
@@ -4310,7 +4310,8 @@ bc_erasure_of() {
     body+="$(awk '/^func \(api \*Api\) DeleteDevice\(/ { on = 1 } on { print } on && /^}/ { exit }' "$f")"
   done
   [[ -n "$body" ]] || { echo "no DeleteDevice in $dir" >&2; return 1; }
-  if grep -vE '^[[:space:]]*//' <<<"$body" | grep -qE 'redactFleetDevice[A-Za-z]*OnTx\('; then echo redacts; else echo keeps; fi
+  code="$(grep -vE '^[[:space:]]*//' <<<"$body" || true)"
+  if grep -qE 'redactFleetDevice[A-Za-z]*OnTx\(' <<<"$code"; then echo redacts; else echo keeps; fi
 }
 
 # bc_captures <source tree> succeeds when that tree's device-management captures every configuration report
