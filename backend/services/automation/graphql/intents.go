@@ -29,17 +29,34 @@ var (
 	publishAlsoNeeds   = []auth.Authority{auth.DeviceRead}
 )
 
+// boundaryRule says whether a mutation needs the broker boundary held.
+type boundaryRule int
+
+const (
+	// boundaryRequired: the mutation creates, changes, publishes or restarts what an intent would
+	// do, so it is refused BOUNDARY_NOT_HELD while the broker boundary is not held.
+	boundaryRequired boundaryRule = iota
+	// stopsOnly: the mutation can only stop an intent (suspend, retire). It stays available while
+	// the boundary is not held, because that is exactly when a person must be able to stop one.
+	stopsOnly
+)
+
 // intentWriter is the guard every mutation passes, in this order, before it reads anything:
 //  1. an unauthenticated request is refused;
 //  2. a member limited to part of the tenant is refused;
 //  3. an agent-origin token, and a service token, are refused AGENT_NOT_PERMITTED;
 //  4. at least one of anyOf, and every one of alsoRequired, is checked;
-//  5. the tenant's lifecycle must be confirmed active (Lifecycle, fail-closed);
-//  6. the plane must hold its intent resource, else DEPENDENCY_UNAVAILABLE.
+//  5. unless rule is stopsOnly, the broker boundary must be held, else BOUNDARY_NOT_HELD;
+//  6. the tenant's lifecycle must be confirmed active (Lifecycle, fail-closed);
+//  7. the plane must hold its intent resource, else DEPENDENCY_UNAVAILABLE.
+//
+// The boundary is read after the authorities, so a caller who may not make the change learns
+// nothing about the instance's broker, and before the lifecycle, so a refused change costs
+// user-management nothing.
 //
 // It returns the tenant and the person's sign-in name, which is what the intent records as its
 // owner, publisher or the actor of a transition.
-func (r *SchemaResolver) intentWriter(ctx context.Context, anyOf []auth.Authority, alsoRequired ...auth.Authority) (*model.Api, string, error) {
+func (r *SchemaResolver) intentWriter(ctx context.Context, rule boundaryRule, anyOf []auth.Authority, alsoRequired ...auth.Authority) (*model.Api, string, error) {
 	claims, ok := auth.ClaimsFromContext(ctx)
 	if !ok || claims == nil {
 		return nil, "", auth.ErrUnauthenticated
@@ -58,6 +75,10 @@ func (r *SchemaResolver) intentWriter(ctx context.Context, anyOf []auth.Authorit
 		if err := auth.Authorize(ctx, a); err != nil {
 			return nil, "", err
 		}
+	}
+	if rule != stopsOnly && !r.boundaryHeld() {
+		return nil, "", &RefusalError{Code: CodeBoundaryNotHeld,
+			Msg: "the automation area cannot show that the message broker refuses an anonymous client, so intents cannot be changed until it can; suspending or retiring an intent is still allowed"}
 	}
 	tenant, ok := core.TenantFromContext(ctx)
 	if !ok || tenant == "" {
@@ -157,7 +178,7 @@ func (r *SchemaResolver) CreateIntent(ctx context.Context, args struct {
 		Spec        string
 	}
 }) (*IntentResolver, error) {
-	api, actor, err := r.intentWriter(ctx, writeAuthorities)
+	api, actor, err := r.intentWriter(ctx, boundaryRequired, writeAuthorities)
 	if err != nil {
 		return nil, err
 	}
@@ -170,7 +191,7 @@ func (r *SchemaResolver) ReplaceIntentDraft(ctx context.Context, args struct {
 	Spec                string
 	ExpectedDraftDigest string
 }) (*IntentResolver, error) {
-	api, actor, err := r.intentWriter(ctx, writeAuthorities)
+	api, actor, err := r.intentWriter(ctx, boundaryRequired, writeAuthorities)
 	if err != nil {
 		return nil, err
 	}
@@ -181,7 +202,7 @@ func (r *SchemaResolver) PublishIntent(ctx context.Context, args struct {
 	Token       string
 	DraftDigest string
 }) (*IntentResolver, error) {
-	api, actor, err := r.intentWriter(ctx, writeAuthorities, publishAlsoNeeds...)
+	api, actor, err := r.intentWriter(ctx, boundaryRequired, writeAuthorities, publishAlsoNeeds...)
 	if err != nil {
 		return nil, err
 	}
@@ -192,7 +213,7 @@ func (r *SchemaResolver) RollbackIntent(ctx context.Context, args struct {
 	Token   string
 	Version int32
 }) (*IntentResolver, error) {
-	api, actor, err := r.intentWriter(ctx, writeAuthorities, publishAlsoNeeds...)
+	api, actor, err := r.intentWriter(ctx, boundaryRequired, writeAuthorities, publishAlsoNeeds...)
 	if err != nil {
 		return nil, err
 	}
@@ -203,7 +224,7 @@ func (r *SchemaResolver) SuspendIntent(ctx context.Context, args struct {
 	Token string
 	Note  *string
 }) (*IntentResolver, error) {
-	api, actor, err := r.intentWriter(ctx, suspendAuthorities)
+	api, actor, err := r.intentWriter(ctx, stopsOnly, suspendAuthorities)
 	if err != nil {
 		return nil, err
 	}
@@ -211,7 +232,7 @@ func (r *SchemaResolver) SuspendIntent(ctx context.Context, args struct {
 }
 
 func (r *SchemaResolver) ResumeIntent(ctx context.Context, args struct{ Token string }) (*IntentResolver, error) {
-	api, actor, err := r.intentWriter(ctx, writeAuthorities)
+	api, actor, err := r.intentWriter(ctx, boundaryRequired, writeAuthorities)
 	if err != nil {
 		return nil, err
 	}
@@ -219,7 +240,7 @@ func (r *SchemaResolver) ResumeIntent(ctx context.Context, args struct{ Token st
 }
 
 func (r *SchemaResolver) RetireIntent(ctx context.Context, args struct{ Token string }) (*IntentResolver, error) {
-	api, actor, err := r.intentWriter(ctx, writeAuthorities)
+	api, actor, err := r.intentWriter(ctx, stopsOnly, writeAuthorities)
 	if err != nil {
 		return nil, err
 	}
