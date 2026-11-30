@@ -115,6 +115,7 @@ func (f *fakeClient) SubscribeMultiple(map[string]byte, mqtt.MessageHandler) mqt
 }
 func (f *fakeClient) Unsubscribe(...string) mqtt.Token        { return fakeToken{} }
 func (f *fakeClient) AddRoute(string, mqtt.MessageHandler)    {}
+func (f *fakeClient) DeleteRoute(string)                      {}
 func (f *fakeClient) OptionsReader() mqtt.ClientOptionsReader { return mqtt.ClientOptionsReader{} }
 
 // TestStateTimestampIsFreshPerSession is the B4 check-that-cannot-fail (and the

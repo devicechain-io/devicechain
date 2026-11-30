@@ -104,6 +104,9 @@ func (f *fakeClient) Unsubscribe(...string) mqtt.Token {
 func (f *fakeClient) AddRoute(string, mqtt.MessageHandler) {
 	panic("fakeClient.AddRoute not implemented")
 }
+func (f *fakeClient) DeleteRoute(string) {
+	panic("fakeClient.DeleteRoute not implemented")
+}
 func (f *fakeClient) OptionsReader() mqtt.ClientOptionsReader {
 	panic("fakeClient.OptionsReader not implemented")
 }
