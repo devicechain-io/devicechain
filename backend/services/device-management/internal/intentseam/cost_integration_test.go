@@ -823,6 +823,6 @@ func TestCostGateConcurrency(t *testing.T) {
 		f.overBudget(t, "the slowest concurrent digest took %s; the budget is 10s", digestTimes[len(digestTimes)-1])
 	}
 	if readP99Moved(before, during) {
-		f.overBudget(t, "the ordinary read's p99 moved from %s to %s (budget: 20%%)", before, during)
+		f.overBudget(t, "the ordinary read's p99 moved from %s to %s (budget: 20%% and %s)", before, during, readP99AbsoluteFloor)
 	}
 }
