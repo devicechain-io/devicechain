@@ -87,7 +87,7 @@ frontend/                     npm workspace (React 19 + Vite + Tailwind + shadcn
                               external embedder with its own login) + packages/{client,dashboards,widgets}
                               (SDK, dashboard runtime + slot/binding-manifest model, ECharts widgets; ADR-039)
 docs/                         Docusaurus site
-hack/                         license headers, dev scripts, and the seven VALIDATION RIGS — `ha-rig.sh`
+hack/                         license headers, dev scripts, and the eight VALIDATION RIGS — `ha-rig.sh`
                               (ADR-020 messaging HA), `dr-rig.sh` (ADR-028 root-key restore),
                               `tofu-rerun-rig.sh` (a failed install recovers on re-run; run it when
                               the kubernetes provider pin moves — needs kind, no DeviceChain images),
@@ -117,7 +117,17 @@ hack/                         license headers, dev scripts, and the seven VALIDA
                               own invariant red (groups, campaigns and the maintenance window among
                               them); its signed webhook, MQTT bulletins and mail go to an
                               in-cluster cmd/scenario-sink the instance's egress allowance admits; run it
-                              whenever the scenario, its rules or the verifier change).
+                              whenever the scenario, its rules or the verifier change)
+                              and `intent-rig.sh` (the automation area's lifecycle on its own kind
+                              cluster: a second enable is a no-op, disable leaves no credential and keeps
+                              the rows, a mint after disable is refused and counted, re-enable brings new
+                              credentials over the same data, a purge reaches a disabled area, and a
+                              restore that lost the login or the Secrets is named and repaired by
+                              `dcctl upgrade`; seventeen planted defects N1-N15 (N6 and N8 in two forms),
+                              each judged by the same function as the clean run, and `selftest` feeds
+                              every judge recorded good and bad evidence with no cluster; run it whenever
+                              area lifecycle, the area-bound mint, the area's role or Secrets, or the
+                              intent lifecycle change, and on every release candidate).
                               All are manual, all need a real cluster, and all carry a NEGATIVE
                               CONTROL: a check is worth nothing until it has been shown to fail
 _legacy/                      archived pre-migration SiteWhere code — NOT in the workspace, not built; do not edit
