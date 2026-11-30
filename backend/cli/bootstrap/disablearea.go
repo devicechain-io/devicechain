@@ -62,8 +62,8 @@ func CheckDisableAreaRequest(area string) (string, error) {
 // An area the profile itself deploys cannot leave through the delta, which records only what
 // was asked for on top of the profile: taking it out would be changing the instance's profile,
 // which is not a day-2 change. It is refused, naming the profile. The delta WITHOUT the area is
-// then validated whole, so an area that needs this one is refused (and named) before the
-// cluster is read beyond the declaration.
+// then validated whole, so a set of areas that cannot be deployed without this one is refused,
+// with the validation's own reason, before the cluster is read beyond the declaration.
 func planAreaRemoval(profile string, delta []string, area string) (newDelta []string, declared bool, err error) {
 	base, err := functionalarea.ResolveEnabled(profile, nil)
 	if err != nil {
@@ -84,7 +84,7 @@ func planAreaRemoval(profile string, delta []string, area string) (newDelta []st
 		newDelta = append(newDelta, a)
 	}
 	if _, err := ResolveEnabledAreas(profile, newDelta); err != nil {
-		return nil, false, fmt.Errorf("%w. An area that needs %s is still enabled; disable it first", err, area)
+		return nil, false, fmt.Errorf("the areas that would be left enabled without %s cannot be deployed: %w", area, err)
 	}
 	return newDelta, declared, nil
 }
@@ -92,10 +92,12 @@ func planAreaRemoval(profile string, delta []string, area string) (newDelta []st
 // applyAreaRemoval settles a disable-area request against the instance's declaration, the way
 // applyAreaChange settles an enable: it takes the area out of st.EnableAreas and records what
 // changed on st.AreaChange, and it makes the same release refusal.
-func applyAreaRemoval(st *State, inst *v1beta1.Instance, area, provider string) error {
-	area, err := CheckDisableAreaRequest(area)
+func applyAreaRemoval(st *State, inst *v1beta1.Instance, requested, provider string) error {
+	// The checked name is a NEW variable: on a refusal it is empty, and the message names what
+	// was asked for.
+	area, err := CheckDisableAreaRequest(requested)
 	if err != nil {
-		return fmt.Errorf("disabling %s on instance %q: %w", area, st.Instance, err)
+		return fmt.Errorf("disabling %q on instance %q: %w", requested, st.Instance, err)
 	}
 	newDelta, declared, err := planAreaRemoval(st.Profile, st.EnableAreas, area)
 	if err != nil {

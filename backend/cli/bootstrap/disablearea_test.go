@@ -17,9 +17,11 @@ import (
 	"github.com/devicechain-io/dc-microservice/auth"
 	"github.com/devicechain-io/dc-microservice/config"
 	pgx "github.com/jackc/pgx/v5"
+	appsv1 "k8s.io/api/apps/v1"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/kubernetes/fake"
 )
 
@@ -86,8 +88,13 @@ func TestOnlyAnAreaBoundAreaCanBeDisabled(t *testing.T) {
 func TestDisableAreaStateRefusesAnAreaThatIsNotAreaBound(t *testing.T) {
 	inst := readyGuide()
 	inst.Spec.ExtraFunctionalAreas = []string{"mcp"}
-	if _, err := disableAreaState(t, inst, "mcp"); err == nil || !strings.Contains(err.Error(), "cannot be disabled") {
+	_, err := disableAreaState(t, inst, "mcp")
+	if err == nil || !strings.Contains(err.Error(), "cannot be disabled") {
 		t.Fatalf("disabling mcp over the State returned %v, want the refusal", err)
+	}
+	// The refusal names what was asked for: the checked name is empty when the check refuses.
+	if !strings.Contains(err.Error(), `disabling "mcp" on instance "guide"`) {
+		t.Errorf("the refusal does not name the area that was asked for: %v", err)
 	}
 }
 
@@ -109,8 +116,13 @@ func TestPlanAreaRemoval(t *testing.T) {
 	}
 	// An area another enabled area needs is refused, naming both.
 	_, _, err = planAreaRemoval("telemetry", []string{"event-processing", "outbound-connectors"}, "event-processing")
-	if err == nil || !strings.Contains(err.Error(), "event-processing") || !strings.Contains(err.Error(), "disable it first") {
-		t.Errorf("removing an area another area needs returned %v, want the dependency refusal", err)
+	if err == nil || !strings.Contains(err.Error(), "without event-processing cannot be deployed") ||
+		!strings.Contains(err.Error(), "outbound-connectors") {
+		t.Errorf("removing an area another area needs returned %v, want the validation's own reason, naming both", err)
+	}
+	// The validation's reason is carried, not replaced with a guess at it.
+	if strings.Contains(err.Error(), "disable it first") {
+		t.Errorf("the refusal still claims to know why the set is invalid: %v", err)
 	}
 }
 
@@ -193,6 +205,23 @@ func TestDisableAreaRefusesAnImageSourceBesideTheArea(t *testing.T) {
 	})
 	if err == nil || !strings.Contains(err.Error(), "disabling an area on instance") {
 		t.Fatalf("an image version beside disable-area returned %v, want the refusal", err)
+	}
+}
+
+// One area change per run: a request to enable and to disable at once is refused before either
+// is settled against the declaration.
+func TestAnEnableBesideADisableIsRefused(t *testing.T) {
+	st := &State{Instance: "guide", Provider: "local", Values: map[string]string{}}
+	err := applyUpgradeDeclaration(st, automationEnabledGuide(dcv1beta1.PhaseReady), UpgradeOptions{
+		Options:     Options{Instance: "guide"},
+		EnableAreas: []string{"mcp"},
+		DisableArea: "automation",
+	})
+	if err == nil || !strings.Contains(err.Error(), "one or the other") {
+		t.Fatalf("enabling mcp and disabling automation in one run returned %v, want the refusal", err)
+	}
+	if st.AreaChange != nil {
+		t.Errorf("a refused request still settled an area change: %+v", st.AreaChange)
 	}
 }
 
@@ -453,13 +482,33 @@ type scriptedTag struct{}
 func (scriptedTag) String() string { return "OK" }
 
 // scriptedDB is an instanceDBQuerier that records every statement and answers reads from a script.
+// execErr, when set, fails the writes it answers an error for (they are still recorded). name
+// and log, when set, also record every write as "name: statement" in a log several sessions
+// share, which is what gives their statements one order. overCtx collects the writes that were
+// run on a context that was already over.
 type scriptedDB struct {
-	stmts []string
-	reads func(sql string) (scriptedRow, bool)
+	stmts   []string
+	reads   func(sql string) (scriptedRow, bool)
+	execErr func(sql string) error
+	name    string
+	log     *[]string
+	overCtx []string
 }
 
-func (s *scriptedDB) Exec(_ context.Context, sql string, _ ...any) (pgconnCommandTag, error) {
-	s.stmts = append(s.stmts, strings.Join(strings.Fields(sql), " "))
+func (s *scriptedDB) Exec(ctx context.Context, sql string, _ ...any) (pgconnCommandTag, error) {
+	stmt := strings.Join(strings.Fields(sql), " ")
+	s.stmts = append(s.stmts, stmt)
+	if s.log != nil {
+		*s.log = append(*s.log, s.name+": "+stmt)
+	}
+	if ctx.Err() != nil {
+		s.overCtx = append(s.overCtx, stmt)
+	}
+	if s.execErr != nil {
+		if err := s.execErr(stmt); err != nil {
+			return nil, err
+		}
+	}
 	return scriptedTag{}, nil
 }
 
@@ -522,36 +571,44 @@ func TestTheGuardedDropWritesNothingForAnAbsentOrForeignLogin(t *testing.T) {
 // area-bound area and nothing else: not the instance's login, not the store's own roles, not a
 // name the server reserves, not an area that is not area-bound.
 func TestTheGuardedDropRefusesEveryRoleThatIsNotTheAreasLogin(t *testing.T) {
-	for _, c := range []struct{ instance, area, why string }{
-		{"guide", "mcp", "an area that is not area-bound"},
-		{"guide", "", "no area"},
-		{"guide", "auto_mation", "an underscore in the area"},
-		{"pg", "automation", "a name PostgreSQL reserves"},
-		{strings.Repeat("a", 60), "automation", "a name PostgreSQL would shorten"},
+	// 63 bytes is the longest name the server keeps whole: "<instance>_automation".
+	longest := strings.Repeat("a", maxRoleNameLen-len("_automation"))
+	for _, c := range []struct{ instance, area, why, says string }{
+		{"guide", "mcp", "an area that is not area-bound", "not an area-bound area"},
+		{"guide", "", "no area", "not an area a database login can be named after"},
+		{"guide", "auto_mation", "an underscore in the area", "not an area a database login can be named after"},
+		{"pg", "automation", "a name PostgreSQL reserves", `reserves every role name beginning "pg_"`},
+		{longest + "a", "automation", "a name PostgreSQL would shorten", "PostgreSQL keeps only the first 63"},
 	} {
 		t.Run(c.why, func(t *testing.T) {
-			db := &scriptedDB{reads: func(string) (scriptedRow, bool) { return loginRow(true), true }}
-			_, err := dropAreaLoginGuarded(t.Context(), db, neverOpened, c.instance, c.area)
-			if err == nil {
-				t.Fatalf("%s/%s was let through", c.instance, c.area)
+			// 🔴 THE NAME ITSELF IS JUDGED, AND BY ITS OWN REASON. Asked through the drop alone, a
+			// name that slipped past its guard would still end in SOME error (a read the script
+			// answers in the wrong shape), and "any error" cannot tell the guard from the accident.
+			role, err := guardedAreaRole(c.instance, c.area)
+			if err == nil || !strings.Contains(err.Error(), c.says) {
+				t.Fatalf("guardedAreaRole(%q, %q) = %q, %v; want a refusal saying %q", c.instance, c.area, role, err, c.says)
 			}
-			if c.area == "mcp" && !strings.Contains(err.Error(), "not an area-bound area") {
-				t.Errorf("the refusal of a login of an area that is not area-bound says %v, want it named as such", err)
+			db := &scriptedDB{reads: func(sql string) (scriptedRow, bool) {
+				t.Errorf("a refused name still read the store: %s", strings.Join(strings.Fields(sql), " "))
+				return scriptedRow{}, false
+			}}
+			_, err = dropAreaLoginGuarded(t.Context(), db, neverOpened, c.instance, c.area)
+			if err == nil || !strings.Contains(err.Error(), c.says) {
+				t.Fatalf("the drop of %s/%s returned %v, want the refusal saying %q", c.instance, c.area, err, c.says)
 			}
-			if w := db.writes(); len(w) != 0 {
-				t.Errorf("a refused role was written to: %v", w)
+			if len(db.stmts) != 0 {
+				t.Errorf("a refused role was read or written to: %v", db.stmts)
 			}
 		})
 	}
-	// The built name is the only one: and it is not one of the store's own.
-	role, err := guardedAreaRole("guide", "automation")
+	// The control: one byte shorter is the area's login, and exactly the name that was built.
+	role, err := guardedAreaRole(longest, "automation")
+	if err != nil || len(role) != maxRoleNameLen || role != longest+"_automation" {
+		t.Fatalf("a %d-byte login name gave %q (err %v), want it accepted whole", maxRoleNameLen, role, err)
+	}
+	role, err = guardedAreaRole("guide", "automation")
 	if err != nil || role != "guide_automation" {
 		t.Fatalf("the area's login is %q (err %v), want guide_automation", role, err)
-	}
-	for _, own := range []string{"guide", rdbProvisionerUsername, rdbOwnerUsername} {
-		if role == own {
-			t.Errorf("the area's login collides with %q", own)
-		}
 	}
 }
 
@@ -636,6 +693,25 @@ func TestCleanupOrderAndWhatARefusalKeeps(t *testing.T) {
 
 // ---- a second disable is a no-op ---------------------------------------------------------------
 
+// atRest is a cluster whose release no longer has the area: user-management is there and mounts
+// only another area's mint credential.
+func atRest(t *testing.T) *fake.Clientset {
+	t.Helper()
+	return fake.NewSimpleClientset(userManagementMounting("mint-mcp"))
+}
+
+func userManagementMounting(volumes ...string) *appsv1.Deployment {
+	d := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: "user-management", Namespace: InstanceNamespace(cleanupInstance)}}
+	for _, v := range volumes {
+		d.Spec.Template.Spec.Volumes = append(d.Spec.Template.Spec.Volumes, corev1.Volume{Name: v})
+	}
+	return d
+}
+
+// settledDeclaration answers the re-read under the lock with a declaration that still says the
+// area is off and the last run ended Ready.
+func settledDeclaration(context.Context) (*dcv1beta1.Instance, error) { return readyGuide(), nil }
+
 // 🔴 SECOND DISABLE = "NOTHING TO DO", AND IT DOES NOTHING: zero cleanup actions, and no claim
 // is held beyond the cleanup it ran. A run that finds leftovers (a disable killed after the
 // release dropped the area) removes them and says so instead.
@@ -651,10 +727,10 @@ func TestASettledDisableIsANoOpOrFinishesTheCleanup(t *testing.T) {
 	take := func(context.Context) (*Claim, error) { return nil, nil }
 
 	t.Run("nothing left", func(t *testing.T) {
-		c := fake.NewSimpleClientset()
+		c := atRest(t)
 		out := captureStdout(t, func() {
-			if err := runSettledAreaRemoval(t.Context(), st, c, take); err != nil {
-				t.Fatal(err)
+			if finished, err := runSettledAreaRemoval(t.Context(), st, c, take, settledDeclaration); err != nil || !finished {
+				t.Fatalf("finished=%v err=%v, want a finished run", finished, err)
 			}
 		})
 		if !strings.Contains(out, "Nothing to do") || strings.Contains(out, "Area disabled") {
@@ -663,11 +739,11 @@ func TestASettledDisableIsANoOpOrFinishesTheCleanup(t *testing.T) {
 	})
 
 	t.Run("a Secret left behind is removed, not skipped", func(t *testing.T) {
-		c := fake.NewSimpleClientset()
+		c := atRest(t)
 		seedOwnedSecret(t, c, areaMintSecretName(cleanupInstance, "automation"), instanceOwner(cleanupInstance, testUID))
 		out := captureStdout(t, func() {
-			if err := runSettledAreaRemoval(t.Context(), st, c, take); err != nil {
-				t.Fatal(err)
+			if finished, err := runSettledAreaRemoval(t.Context(), st, c, take, settledDeclaration); err != nil || !finished {
+				t.Fatalf("finished=%v err=%v, want a finished run", finished, err)
 			}
 		})
 		if len(areaSecretNames(t, c)) != 0 {
@@ -686,13 +762,18 @@ func TestASettledDisableIsANoOpOrFinishesTheCleanup(t *testing.T) {
 			t.Error("a dry run opened a database session")
 			return nil
 		}
-		c := fake.NewSimpleClientset()
+		c := atRest(t)
 		seedAreaSecrets(t, c)
 		before := areaSecretNames(t, c)
 		takes := 0
 		out := captureStdout(t, func() {
-			if err := runSettledAreaRemoval(t.Context(), dry, c, func(context.Context) (*Claim, error) { takes++; return nil, nil }); err != nil {
-				t.Fatal(err)
+			finished, err := runSettledAreaRemoval(t.Context(), dry, c, func(context.Context) (*Claim, error) { takes++; return nil, nil },
+				func(context.Context) (*dcv1beta1.Instance, error) {
+					t.Error("a dry run re-read the declaration under a lock it does not take")
+					return nil, nil
+				})
+			if err != nil || !finished {
+				t.Fatalf("finished=%v err=%v, want a finished rehearsal", finished, err)
 			}
 		})
 		if takes != 0 {
@@ -705,6 +786,134 @@ func TestASettledDisableIsANoOpOrFinishesTheCleanup(t *testing.T) {
 			t.Error("a dry run deleted Secrets")
 		}
 	})
+}
+
+// 🔴🔴 THE DECLARATION IS NOT THE RELEASE. "Not declared, last run Ready" is also what a hand-edited
+// or restored declaration says over a release that still RUNS the area, and the settled path
+// drops the area's login and deletes its four Secrets. So it asks the cluster first, under the
+// lock: while anything of the area is still deployed it removes NOTHING and hands the run to
+// the whole disable, which takes the area out of the release before it removes anything.
+func TestASettledDisableAsksTheClusterBeforeItRemovesAnything(t *testing.T) {
+	ns := InstanceNamespace(cleanupInstance)
+	areaDeployment := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: "automation", Namespace: ns}}
+	areaPod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "automation-7d9-x", Namespace: ns, Labels: map[string]string{
+		"devicechain.io/instance": cleanupInstance, "devicechain.io/functional-area": "automation"}}}
+	otherAreasPod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "mcp-5c4-y", Namespace: ns, Labels: map[string]string{
+		"devicechain.io/instance": cleanupInstance, "devicechain.io/functional-area": "mcp"}}}
+
+	savedLogin := upgradeLoginSession
+	t.Cleanup(func() { upgradeLoginSession = savedLogin })
+
+	for _, c := range []struct {
+		name string
+		objs []runtime.Object
+		says string
+	}{
+		{"its Deployment is still there", []runtime.Object{userManagementMounting(), areaDeployment}, "the Deployment dci-guide/automation"},
+		{"a pod of it is still there", []runtime.Object{userManagementMounting(), areaPod, otherAreasPod}, "1 pod(s) of the area"},
+		{"user-management still mounts its mint credential", []runtime.Object{userManagementMounting("mint-mcp", "mint-automation")},
+			"user-management's mount of the area's mint credential"},
+		{"there is no user-management to read", nil, "no Deployment dci-guide/user-management"},
+	} {
+		for _, dry := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s (dry run %v)", c.name, dry), func(t *testing.T) {
+				st := cleanupState()
+				st.KubeContext, st.Install, st.DryRun = "ctx", &InstallRecord{}, dry
+				st.AreaChange.Settled = true
+				upgradeLoginSession = func(context.Context, *State, func(instanceDBQuerier) error) error {
+					t.Error("the login was reached for an area the cluster still runs")
+					return nil
+				}
+				cs := fake.NewSimpleClientset(c.objs...)
+				seedAreaSecrets(t, cs)
+				before := areaSecretNames(t, cs)
+				var finished bool
+				var err error
+				out := captureStdout(t, func() {
+					finished, err = runSettledAreaRemoval(t.Context(), st, cs,
+						func(context.Context) (*Claim, error) { return nil, nil }, settledDeclaration)
+				})
+				if err != nil || finished {
+					t.Fatalf("finished=%v err=%v, want the run handed on to the whole disable", finished, err)
+				}
+				if after := areaSecretNames(t, cs); !slices.Equal(before, after) {
+					t.Errorf("Secrets of an area the cluster still runs were deleted: %v -> %v", before, after)
+				}
+				if !strings.Contains(out, c.says) || !strings.Contains(out, "Running the whole disable") {
+					t.Errorf("the run does not say what the cluster still has (%q):\n%s", c.says, out)
+				}
+			})
+		}
+	}
+
+	// The control: the same Secrets over a cluster at rest ARE removed.
+	t.Run("and at rest it removes them", func(t *testing.T) {
+		st := cleanupState()
+		st.KubeContext, st.Install = "ctx", &InstallRecord{}
+		st.AreaChange.Settled = true
+		upgradeLoginSession = func(context.Context, *State, func(instanceDBQuerier) error) error { return nil }
+		cs := fake.NewSimpleClientset(userManagementMounting("mint-mcp"), otherAreasPod)
+		seedAreaSecrets(t, cs)
+		captureStdout(t, func() {
+			finished, err := runSettledAreaRemoval(t.Context(), st, cs,
+				func(context.Context) (*Claim, error) { return nil, nil }, settledDeclaration)
+			if err != nil || !finished {
+				t.Fatalf("finished=%v err=%v, want a finished run", finished, err)
+			}
+		})
+		if got, want := areaSecretNames(t, cs), []string{"dci-guide-config", "dci-guide-mint-mcp"}; !slices.Equal(got, want) {
+			t.Errorf("Secrets left %v, want %v", got, want)
+		}
+	})
+}
+
+// 🔴 THE DECLARATION IS READ AGAIN UNDER THE LOCK, and a run that started from one that has since
+// changed (the area enabled again by another operator, a run in flight) removes nothing.
+func TestASettledDisableRefusesADeclarationThatChangedUnderIt(t *testing.T) {
+	savedLogin := upgradeLoginSession
+	t.Cleanup(func() { upgradeLoginSession = savedLogin })
+	upgradeLoginSession = func(context.Context, *State, func(instanceDBQuerier) error) error {
+		t.Error("the login was reached over a declaration that changed")
+		return nil
+	}
+	for _, c := range []struct {
+		name string
+		decl func(context.Context) (*dcv1beta1.Instance, error)
+	}{
+		{"the area is declared again", func(context.Context) (*dcv1beta1.Instance, error) {
+			return automationEnabledGuide(dcv1beta1.PhaseReady), nil
+		}},
+		{"a run is in flight", func(context.Context) (*dcv1beta1.Instance, error) {
+			i := guideDeclaration()
+			setPhase(i, dcv1beta1.PhaseUpgrading)
+			return i, nil
+		}},
+		{"the declaration is gone", func(context.Context) (*dcv1beta1.Instance, error) { return nil, nil }},
+		{"the declaration cannot be read", func(context.Context) (*dcv1beta1.Instance, error) {
+			return nil, errors.New("the API server is away")
+		}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			st := cleanupState()
+			st.KubeContext, st.Install = "ctx", &InstallRecord{}
+			st.AreaChange.Settled = true
+			cs := atRest(t)
+			seedAreaSecrets(t, cs)
+			before := areaSecretNames(t, cs)
+			takes := 0
+			finished, err := runSettledAreaRemoval(t.Context(), st, cs,
+				func(context.Context) (*Claim, error) { takes++; return nil, nil }, c.decl)
+			if err == nil || !finished {
+				t.Fatalf("finished=%v err=%v, want the run refused and over", finished, err)
+			}
+			if takes != 1 {
+				t.Errorf("the declaration was re-read under %d lock(s), want 1", takes)
+			}
+			if after := areaSecretNames(t, cs); !slices.Equal(before, after) {
+				t.Errorf("a refused run deleted Secrets: %v -> %v", before, after)
+			}
+		})
+	}
 }
 
 // The precheck refuses a foreign Secret while the area is still deployed, and a dry run opens no

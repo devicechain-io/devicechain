@@ -1483,8 +1483,10 @@ removes what the release never owned, in this order:
   2. the area's database login. This step is guarded: the login is checked to be the exact
      login dcctl made for this area (named <instance>_<area>, created by dcctl's provisioner,
      with nothing more than the right to connect), it is switched to NOLOGIN, its own sessions
-     are ended, and then — if it owns any object at all — the command refuses, names the
-     objects, and drops nothing. Only a login that owns nothing is dropped;
+     are ended (one that will not end stops the command), and then — if it owns any object
+     at all — the command refuses, names the objects, and drops nothing. Only a login that
+     owns nothing is dropped, after each privilege it was granted in the instance's database
+     has been revoked; no statement the command sends can drop a table;
   3. the area's four Secrets: its mint credential, its database login, and its runtime and
      migration configuration documents. Only a Secret this instance's dcctl wrote is
      deleted; any other is refused.
@@ -1495,14 +1497,19 @@ creates a new login and new credentials, and the same data is there.
 
 A refusal made before the first change (a Secret dcctl did not write, a login that owns
 something) leaves the instance exactly as it was. A refusal made after the area left the
-release leaves it off and everything it held in place; run the command again once the cause
-is dealt with. Asking for an area that is already off, with nothing left behind, changes
-nothing. After a database restore, 'dcctl upgrade' recreates the area's login and Secrets
-if the area is still enabled.
+release leaves it off and everything it held in place, says what the run had already
+changed (the login is NOLOGIN by then, which enabling the area again undoes), and is
+finished by running the command again once the cause is dealt with. So is a run that was
+interrupted. Asking for an area that is already off, with nothing left behind, changes
+nothing: the command first checks that the cluster really no longer runs the area, and if
+it still does, takes it out of the release as an ordinary run would. After a database
+restore, 'dcctl upgrade' recreates the area's login and Secrets if the area is still
+enabled.
 
 It does not move the instance's version. It refuses when this dcctl belongs to a different
 release than the instance's services; upgrade the instance first. An area that is part of the
-profile the instance was bootstrapped with, or that another enabled area needs, is refused.
+profile the instance was bootstrapped with is refused, and so is a removal that would leave
+the enabled areas in a set that cannot be deployed (another enabled area needs this one).
 It needs 'tofu' on PATH and this machine's state for the instance.
 
 ```

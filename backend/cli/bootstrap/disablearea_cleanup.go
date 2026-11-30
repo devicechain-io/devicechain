@@ -8,6 +8,8 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/devicechain-io/dc-k8s/api/v1beta1"
+	"github.com/devicechain-io/dc-k8s/functionalarea"
 	"github.com/devicechain-io/dc-microservice/config"
 	"github.com/fatih/color"
 	corev1 "k8s.io/api/core/v1"
@@ -54,9 +56,9 @@ func areaHookSelector(instance, area string) string {
 // credential (the refusal in ensureAreaMintSecrets invites exactly that), and a Secret left
 // by a previous generation of an instance of the same name is not this one's to remove either:
 // the same test every other dcctl-written credential is held to (foreignReason).
-func presentAreaSecrets(ctx context.Context, typed kubernetes.Interface, st *State, area string) ([]string, error) {
+func presentAreaSecrets(ctx context.Context, typed kubernetes.Interface, st *State, area string) ([]*corev1.Secret, error) {
 	ns := InstanceNamespace(st.Instance)
-	var present []string
+	var present []*corev1.Secret
 	for _, name := range disabledAreaSecretNames(st.Instance, area) {
 		s, err := typed.CoreV1().Secrets(ns).Get(ctx, name, metav1.GetOptions{})
 		switch {
@@ -67,9 +69,9 @@ func presentAreaSecrets(ctx context.Context, typed kubernetes.Interface, st *Sta
 		}
 		if reason := foreignReason(readOwnership(s), instanceOwner(st.Instance, st.InstanceUID)); reason != "" {
 			return nil, fmt.Errorf("Secret %s/%s belongs to area %s, but %s. Refusing to delete a Secret "+
-				"this instance's dcctl did not write; nothing has been deleted", ns, name, area, reason)
+				"this instance's dcctl did not write; no Secret has been deleted", ns, name, area, reason)
 		}
-		present = append(present, name)
+		present = append(present, s)
 	}
 	return present, nil
 }
@@ -133,23 +135,42 @@ func removeFailedAreaHooks(ctx context.Context, typed kubernetes.Interface, inst
 
 // removeAreaSecrets deletes the area's Secrets that exist and returns the action line. Ownership
 // is judged again here, over the whole set, before the first delete: a Secret that appeared or
-// changed hands since the precheck refuses the run with nothing deleted.
+// changed hands since the precheck refuses the run with no Secret deleted.
+//
+// 🔴 EACH DELETE NAMES THE OBJECT THAT WAS JUDGED (its UID and resourceVersion, as preconditions).
+// A delete by name alone removes whatever holds the name when it arrives: a Secret replaced by
+// an operator's own between the read and the delete would be judged as dcctl's and deleted as
+// theirs. The API server refuses the delete instead, and the run stops saying which.
 func removeAreaSecrets(ctx context.Context, typed kubernetes.Interface, st *State, area string) ([]string, error) {
 	present, err := presentAreaSecrets(ctx, typed, st, area)
 	if err != nil {
 		return nil, err
 	}
 	ns := InstanceNamespace(st.Instance)
-	for _, name := range present {
-		err := typed.CoreV1().Secrets(ns).Delete(ctx, name, metav1.DeleteOptions{})
-		if err != nil && !apierrors.IsNotFound(err) {
-			return nil, fmt.Errorf("deleting Secret %s/%s: %w", ns, name, err)
+	var deleted []string
+	said := func() []string {
+		if len(deleted) == 0 {
+			return nil
 		}
+		return []string{"deleted the Secrets " + strings.Join(deleted, ", ")}
 	}
-	if len(present) == 0 {
-		return nil, nil
+	for _, sec := range present {
+		uid, rv := sec.UID, sec.ResourceVersion
+		err := typed.CoreV1().Secrets(ns).Delete(ctx, sec.Name, metav1.DeleteOptions{
+			Preconditions: &metav1.Preconditions{UID: &uid, ResourceVersion: &rv},
+		})
+		switch {
+		case apierrors.IsNotFound(err):
+			continue
+		case apierrors.IsConflict(err):
+			return said(), fmt.Errorf("Secret %s/%s changed after this run read it, so it is not the Secret that was "+
+				"checked to be this instance's and it has not been deleted. Run disable-area again: %w", ns, sec.Name, err)
+		case err != nil:
+			return said(), fmt.Errorf("deleting Secret %s/%s: %w", ns, sec.Name, err)
+		}
+		deleted = append(deleted, sec.Name)
 	}
-	return []string{"deleted the Secrets " + strings.Join(present, ", ")}, nil
+	return said(), nil
 }
 
 // upgradeDatabaseSession opens a session as the provisioner on the named database. Indirected
@@ -227,51 +248,160 @@ func cleanupDisabledArea(ctx context.Context, typed kubernetes.Interface, st *St
 	return actions, err
 }
 
-// runSettledAreaRemoval is a disable-area run over an instance whose release no longer has the
-// area: it re-checks and removes what the area left outside the release, and says "nothing to
-// do" when there is none. No version is recorded and no phase is stamped, so a run that finds
+// removalStopped is the error of a cleanup that stopped part-way, with what it had already done
+// said after it: a run that refuses after it switched a login to NOLOGIN or deleted a failed
+// Job has changed something, and the operator is told exactly what.
+func removalStopped(err error, actions []string) error {
+	if err == nil || len(actions) == 0 {
+		return err
+	}
+	return fmt.Errorf("%w\n  Before it stopped, this run: %s", err, strings.Join(actions, "; "))
+}
+
+// areaRemovalSettled is whether a declaration says the area's removal finished: the area is not
+// declared on top of the profile, and the last run over the instance ended Ready.
+func areaRemovalSettled(inst *v1beta1.Instance, area string) bool {
+	if inst == nil || inst.Annotations[v1beta1.AnnotationPhase] != v1beta1.PhaseReady {
+		return false
+	}
+	for _, a := range inst.Spec.ExtraFunctionalAreas {
+		if strings.TrimSpace(a) == area {
+			return false
+		}
+	}
+	return true
+}
+
+// areaLeftInRelease names what of the area the CLUSTER still runs: its Deployment, any of its
+// pods, and user-management's mount of its mint credential. Empty means the release no longer
+// has the area.
+//
+// 🔴 THE DECLARATION IS NOT THE RELEASE. "Not declared, last run Ready" is what a finished
+// disable leaves, and it is also what a declaration edited by hand, restored from a backup, or
+// written by a run whose Helm step was rolled back leaves over a release that still runs the
+// area. Dropping the login and deleting the Secrets of an area whose pods are running takes a
+// live service's credentials away, so the settled path asks the cluster before it does.
+// A user-management Deployment that cannot be found is not an instance at rest either.
+func areaLeftInRelease(ctx context.Context, typed kubernetes.Interface, instance, area string) ([]string, error) {
+	ns := InstanceNamespace(instance)
+	var left []string
+	switch _, err := typed.AppsV1().Deployments(ns).Get(ctx, area, metav1.GetOptions{}); {
+	case err == nil:
+		left = append(left, fmt.Sprintf("the Deployment %s/%s", ns, area))
+	case !apierrors.IsNotFound(err):
+		return nil, fmt.Errorf("reading the Deployment %s/%s: %w", ns, area, err)
+	}
+	pods, err := typed.CoreV1().Pods(ns).List(ctx, metav1.ListOptions{LabelSelector: fmt.Sprintf(
+		"devicechain.io/instance=%s,devicechain.io/functional-area=%s", instance, area)})
+	if err != nil {
+		return nil, fmt.Errorf("listing the pods of area %s: %w", area, err)
+	}
+	if n := len(pods.Items); n > 0 {
+		left = append(left, fmt.Sprintf("%d pod(s) of the area", n))
+	}
+	um := string(functionalarea.UserManagement)
+	switch d, err := typed.AppsV1().Deployments(ns).Get(ctx, um, metav1.GetOptions{}); {
+	case apierrors.IsNotFound(err):
+		left = append(left, fmt.Sprintf("no Deployment %s/%s to read the mounts of", ns, um))
+	case err != nil:
+		return nil, fmt.Errorf("reading the Deployment %s/%s: %w", ns, um, err)
+	default:
+		for _, v := range d.Spec.Template.Spec.Volumes {
+			if v.Name == "mint-"+area {
+				left = append(left, fmt.Sprintf("%s's mount of the area's mint credential", um))
+			}
+		}
+	}
+	return left, nil
+}
+
+// runSettledAreaRemoval is a disable-area run over an instance whose declaration says the area is
+// already out: it re-checks and removes what the area left outside the release, and says "nothing
+// to do" when there is none. No version is recorded and no phase is stamped, so a run that finds
 // nothing leaves the declaration exactly as it was (the rule the enable-area no-op keeps), and
 // the cluster lock is taken only around the cleanup, since that is the only thing it writes.
-func runSettledAreaRemoval(ctx context.Context, st *State, typed kubernetes.Interface, take func(context.Context) (*Claim, error)) error {
+//
+// 🔴 THE DECLARATION IS BELIEVED ONLY AFTER THE CLUSTER AGREES, UNDER THE LOCK. The declaration
+// this run read was read before the lock, and it is evidence of what was asked for, not of what
+// is running (areaLeftInRelease). So, holding the lock, the declaration is read again (a change
+// since the first read refuses the run, nothing changed) and the cluster is asked whether the
+// area is really gone. If it is not, finished is false: nothing was removed here, and the caller
+// runs the whole disable, which takes the area out of the release before it removes anything.
+func runSettledAreaRemoval(
+	ctx context.Context, st *State, typed kubernetes.Interface,
+	take func(context.Context) (*Claim, error),
+	reread func(context.Context) (*v1beta1.Instance, error),
+) (finished bool, err error) {
 	area := st.AreaChange.Removed
+	disagrees := func(left []string) {
+		out(ctx).printf("  %s the declaration says %s is off, but the cluster still has %s. Running the whole disable.\n",
+			color.YellowString("Note:"), area, strings.Join(left, ", "))
+	}
 	if st.DryRun {
+		left, err := areaLeftInRelease(ctx, typed, st.Instance, area)
+		if err != nil {
+			return true, err
+		}
+		if len(left) > 0 {
+			disagrees(left)
+			return false, nil
+		}
 		present, err := presentAreaSecrets(ctx, typed, st, area)
 		if err != nil {
-			return err
+			return true, err
 		}
 		jobs, pods, err := failedAreaHooks(ctx, typed, st.Instance, area)
 		if err != nil {
-			return err
+			return true, err
 		}
 		wouldDo(fmt.Sprintf("leave the release alone: %s is already out of it", area))
 		wouldDo(fmt.Sprintf("remove what is left of %s outside the release: %d failed migration Job(s), %d pod(s), "+
 			"the database login %s if it exists, and %d of its Secrets", area, len(jobs), len(pods),
 			areaRoleName(st.Instance, area), len(present)))
-		return nil
+		return true, nil
 	}
 	claim, err := take(ctx)
 	if err != nil {
-		return err
+		return true, err
 	}
 	defer giveBackUpgradeClaim(ctx, claim)
 
+	inst, err := reread(ctx)
+	if err != nil {
+		return true, fmt.Errorf("reading the declaration of instance %q again under the cluster lock: %w", st.Instance, err)
+	}
+	if !areaRemovalSettled(inst, area) {
+		return true, fmt.Errorf("the declaration of instance %q changed while this run was starting: it no longer "+
+			"says that %s is off and that the last run ended Ready. Nothing has been changed; run disable-area again",
+			st.Instance, area)
+	}
+	left, err := areaLeftInRelease(ctx, typed, st.Instance, area)
+	if err != nil {
+		return true, err
+	}
+	if len(left) > 0 {
+		disagrees(left)
+		return false, nil
+	}
+
 	actions, err := cleanupDisabledArea(ctx, typed, st)
 	if err != nil {
-		return err
+		return true, removalStopped(err, actions)
 	}
 	if len(actions) == 0 {
 		sayAreaRemovalSettled(out(ctx), area, st.Instance)
-		return nil
+		return true, nil
 	}
 	fmt.Println(color.HiGreenString("\nArea disabled."))
 	sayAreaRemovalDone(out(ctx), st, actions)
-	return nil
+	return true, nil
 }
 
 // beginAreaRemoval is the opening of a disable-area run, up to the first write: it says what was
 // asked, makes the refusals that can be made while the area is still deployed (precheckAreaRemoval),
-// and, when the release no longer has the area, finishes the run itself (runSettledAreaRemoval).
-// finished is true when the run is over and Upgrade should return err.
+// and, when the declaration says the area is already out and the cluster agrees, finishes the run
+// itself (runSettledAreaRemoval). finished is true when the run is over and Upgrade should return
+// err.
 //
 // Its own function so that Upgrade, whose source order the infrastructure and mount gates read,
 // keeps one branch per kind of run, and so that the claim a settled run takes is named here.
@@ -290,9 +420,21 @@ func beginAreaRemoval(ctx context.Context, st *State, typed kubernetes.Interface
 	if !st.AreaChange.Settled {
 		return false, nil
 	}
-	return true, runSettledAreaRemoval(ctx, st, typed, func(ctx context.Context) (*Claim, error) {
-		return takeSettledRemovalClaim(ctx, kubeContext, st.Instance, provider, binding)
-	})
+	finished, err = runSettledAreaRemoval(ctx, st, typed,
+		func(ctx context.Context) (*Claim, error) {
+			return takeSettledRemovalClaim(ctx, kubeContext, st.Instance, provider, binding)
+		},
+		func(ctx context.Context) (*v1beta1.Instance, error) {
+			return readInstanceDeclaration(ctx, kubeContext, st.Instance)
+		})
+	if err != nil {
+		return true, err
+	}
+	if !finished {
+		// The cluster still runs the area: from here this is an ordinary disable.
+		st.AreaChange.Settled = false
+	}
+	return finished, nil
 }
 
 // takeSettledRemovalClaim is the cluster lock a settled disable-area run holds around its cleanup,

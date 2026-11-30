@@ -62,7 +62,8 @@ type UpgradeOptions struct {
 	// area leaves the declaration's delta, the run renders and applies the instance without
 	// it at the version it is already on, and then removes what the area held outside the
 	// release (its database login, its Secrets, retained failed hook Jobs). Its schema and
-	// rows are kept. Never set together with EnableAreas. See applyAreaRemoval.
+	// rows are kept. Set together with EnableAreas it is refused (applyUpgradeDeclaration). See
+	// applyAreaRemoval.
 	DisableArea string
 
 	// AllowEnvelopeDowngrade skips the refusal to move below the first release that reads event
@@ -565,7 +566,7 @@ func Upgrade(ctx context.Context, provider Provider, opts UpgradeOptions) (err e
 		acts, cerr := cleanupDisabledArea(ctx, typed, st)
 		removalActions = acts
 		if cerr != nil {
-			return fail("removing what the area left outside the release", cerr)
+			return fail("removing what the area left outside the release", removalStopped(cerr, acts))
 		}
 		done()
 	}
@@ -671,7 +672,7 @@ func sayUpgradeDryRun(st *State) {
 		a := st.AreaChange.Removed
 		wouldDo("undeploy " + a + " at the version the instance is on, keeping its schema and rows")
 		wouldDo("delete the failed migration Jobs and pods " + a + " left behind, drop its database login " +
-			areaRoleName(st.Instance, a) + " (refused, with nothing dropped, if it owns anything), and delete the Secrets " +
+			areaRoleName(st.Instance, a) + " (refused, with nothing dropped, if it owns anything; switched to NOLOGIN first), and delete the Secrets " +
 			strings.Join(disabledAreaSecretNames(st.Instance, a), ", "))
 	}
 	if !appliesInfrastructure(st) {

@@ -1962,15 +1962,20 @@ dcctl disable-area local my-instance automation
   and migration configuration documents). Only a Secret this instance's `dcctl` wrote is deleted;
   any other is refused.
 - **The database login is dropped only if it owns nothing.** The command checks it is the login
-  dcctl made for the area, ends that login's own sessions, and then, if the login owns any object at
-  all, stops, names the objects and drops nothing. Move or drop those objects yourself and run the
-  command again.
+  dcctl made for the area, switches it so nothing can sign in as it, ends that login's own sessions,
+  and then, if the login owns any object at all, stops, names the objects and drops nothing. Move or
+  drop those objects yourself and run the command again. Otherwise it revokes each privilege the
+  login was granted in the instance's database and drops the login; nothing it does can drop a
+  table.
 - **The area's schema and rows are never touched.** Enabling the area again creates a new login and
   new credentials, and the same data is there. A tenant purge still clears a disabled area's rows.
 - A refusal that can be found beforehand (a Secret dcctl did not write, a login that owns
   something) is made before anything changes. If one is found after the area left the release, the
-  area stays off and what it held stays in place; run the command again once the cause is dealt
-  with. Running it for an area that is already off, with nothing left behind, changes nothing.
+  area stays off and what it held stays in place, and the error says what the run had already
+  changed; run the command again once the cause is dealt with. A run that was interrupted is
+  finished the same way. Running it for an area that is already off, with nothing left behind,
+  changes nothing: the command first checks that the cluster really no longer runs the area, and
+  takes it out of the release if it still does.
 - After a database restore, run `dcctl upgrade`: it creates the area's login and Secrets again if
   the area is still enabled.
 

@@ -2108,17 +2108,21 @@ dcctl disable-area local my-instance automation
   migración). Solo se elimina un Secret que el `dcctl` de esta instancia escribió; cualquier otro
   se rechaza.
 - **El inicio de sesión de base de datos se elimina solo si no posee nada.** El comando comprueba
-  que es el que dcctl creó para el área, cierra las sesiones de ese inicio de sesión y, si posee
-  cualquier objeto, se detiene, nombra los objetos y no elimina nada. Mueve o elimina esos objetos
-  tú mismo y vuelve a ejecutar el comando.
+  que es el que dcctl creó para el área, lo cambia para que nada pueda iniciar sesión con él, cierra
+  las sesiones de ese inicio de sesión y, si posee cualquier objeto, se detiene, nombra los objetos
+  y no elimina nada. Mueve o elimina esos objetos tú mismo y vuelve a ejecutar el comando. En caso
+  contrario revoca cada privilegio que se le concedió en la base de datos de la instancia y elimina
+  el inicio de sesión; nada de lo que hace puede eliminar una tabla.
 - **El esquema y las filas del área nunca se tocan.** Habilitar el área de nuevo crea un inicio de
   sesión y credenciales nuevos, y los mismos datos siguen ahí. Una purga de tenant sigue borrando
   las filas de un área deshabilitada.
 - Un rechazo que se puede detectar de antemano (un Secret que dcctl no escribió, un inicio de
   sesión que posee algo) se hace antes de cambiar nada. Si se detecta después de que el área saliera
-  de la release, el área queda apagada y lo que guardaba permanece; vuelve a ejecutar el comando
-  cuando se resuelva la causa. Ejecutarlo para un área que ya está apagada y no dejó nada no cambia
-  nada.
+  de la release, el área queda apagada y lo que guardaba permanece, y el error indica lo que la
+  ejecución ya había cambiado; vuelve a ejecutar el comando cuando se resuelva la causa. Una
+  ejecución interrumpida se termina de la misma manera. Ejecutarlo para un área que ya está apagada
+  y no dejó nada no cambia nada: el comando comprueba primero que el clúster de verdad ya no
+  ejecuta el área, y la saca de la release si todavía lo hace.
 - Tras una restauración de la base de datos, ejecuta `dcctl upgrade`: vuelve a crear el inicio de
   sesión y los Secrets del área si sigue habilitada.
 

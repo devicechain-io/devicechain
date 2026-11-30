@@ -7,6 +7,7 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"strings"
 
 	dcv1beta1 "github.com/devicechain-io/dc-k8s/api/v1beta1"
 	"github.com/devicechain-io/dc-k8s/functionalarea"
@@ -331,6 +332,13 @@ func applyUpgradeDeclaration(st *State, inst *dcv1beta1.Instance, opts UpgradeOp
 	// The release refusal in applyAreaChange compares this dcctl with the version the run
 	// is about to deploy; an image source supplied beside the areas would make that the
 	// supplied one, and the run a version move under a verb that promises none.
+	// One area change per run. A run that both added and removed areas would settle each
+	// against a declaration the other had already changed, and neither verb can ask for it.
+	if opts.DisableArea != "" && len(opts.EnableAreas) > 0 {
+		return fmt.Errorf("instance %q was asked to enable %s and to disable %s in one run; an area change is one "+
+			"or the other. Run `dcctl enable-area` and `dcctl disable-area` separately",
+			opts.Instance, strings.Join(opts.EnableAreas, ", "), opts.DisableArea)
+	}
 	if opts.areaChangeRequested() && (opts.ImageRegistry != "" || opts.ImageVersion != "") {
 		return fmt.Errorf("%s an area on instance %q keeps the images it runs (%s:%s); "+
 			"moving them is `dcctl upgrade`", opts.areaChangeGerund(), opts.Instance, installflow.RedactURL(inst.Spec.ImageRegistry), inst.Spec.ImageVersion)
