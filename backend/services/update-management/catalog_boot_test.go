@@ -69,7 +69,7 @@ func TestStartsUnderItsDeclaredCatalog(t *testing.T) {
 	Svc = service.New(Microservice, service.Spec{Nats: &service.NatsSpec{OnCreate: createNatsComponents}})
 	ctx := context.Background()
 	require.NoError(t, Svc.Initialize(ctx), "initializing under the catalog")
-	dctest.UseFreeTCPPort(t, &service.ProbesPort)
+	dctest.UseEphemeralTCPPort(t, &service.ProbesPort)
 	NatsManager = Svc.Nats
 	DeadLetters = Svc.DeadLetters
 	t.Cleanup(func() {
