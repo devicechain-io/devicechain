@@ -28,7 +28,7 @@ solo después a una versión posterior. Consulte
 
 Cada versión menor inicia una línea de versiones, y sus versiones de parche pertenecen a esa línea. Las tres líneas más recientes tienen sus notas completas más abajo, de la más nueva a la más antigua. Las líneas anteriores tienen una entrada breve en [Versiones anteriores](#older-releases).
 
-- **[v1.10](#v1100-upgrade)**: [v1.10.0](#v1100-upgrade)
+- **[v1.10](#v1100-upgrade)**: [v1.10.1](#v1101-upgrade) · [v1.10.0](#v1100-upgrade)
 - **[v1.9](#v190-upgrade)**: [v1.9.0](#v190-upgrade)
 - **[v1.8](#v180-upgrade)**: [v1.8.0](#v180-upgrade)
 
@@ -808,6 +808,47 @@ Cuando esté en una versión que registra una declaración, las actualizaciones 
 ## Versiones recientes {#recent-releases}
 
 Las tres líneas de versiones más recientes se documentan completas, de la más nueva a la más antigua. Dentro de una línea, las notas de una versión de parche van antes que las de la versión que corrige.
+
+### v1.10.1 — en desarrollo {#v1101-upgrade}
+
+Estas notas son de la versión en desarrollo y crecen hasta su publicación.
+
+#### Antes de actualizar a v1.10.1 {#v1101-before-upgrade}
+
+- **La acción de una regla puede ejecutarse dos veces por un mismo incumplimiento si un pod de v1.9 o anterior se detiene de forma abrupta durante la actualización.** Desde v1.10.0, cuando una regla se resuelve y vuelve a incumplirse en el mismo instante, el nuevo incumplimiento se marca un microsegundo después de la resolución (véase «An alarm that clears and breaches again at the same instant stays active» en v1.10.0). Un pod de v1.9 o anterior marca ese incumplimiento en el mismo instante que la resolución. Si un pod así publica el incumplimiento y se detiene antes de completar su siguiente punto de control (un pod terminado a la fuerza o el fallo de un nodo, no un reinicio progresivo normal), el pod que toma el relevo lee el punto de control anterior y vuelve a evaluar la misma lectura. Publica el incumplimiento de nuevo, un microsegundo más tarde, de modo que la plataforma no lo reconoce como el ya publicado. La alarma sigue terminando activa y no se pierde ni se duplica ninguna alarma, pero una acción `send-command` o de conector de esa regla se ejecuta una segunda vez para ese único incumplimiento. Los pods de v1.9 y v1.10 leen sin error los puntos de control de los otros, así que nada deja de arrancar. Solo afecta a lecturas que comparten una misma marca de tiempo, con una resolución y un incumplimiento en ese orden. Dejar que los pods DETECT de event-processing se vacíen y se detengan con normalidad durante el despliegue evita esta repetición. Si se pierde un pod durante la actualización, compruebe en los comandos y llamadas de conector de esa regla si hay una repetición. Una parada ordenada no evita la repetición distinta y deliberada que se describe en «Una regla que v1.9 o v1.10 dejó activada sobre una alarma resuelta se repara al reiniciar»: esa procede del punto de control, no de una nueva evaluación.
+- **Una regla que v1.9 o v1.10 dejó activada sobre una alarma resuelta se repara al reiniciar si su punto de control aún registra la resolución. Si no la registra, publique una nueva versión del perfil.** v1.9 y v1.10 podían registrar una regla como activada mientras su alarma estaba resuelta, y la regla ignoraba entonces todos los incumplimientos posteriores hasta que su condición se resolvía y volvía a cumplirse. Ocurría de tres maneras:
+  - v1.9 marcaba un incumplimiento en el mismo instante que la resolución anterior, en cualquier tipo de regla.
+  - v1.9 y v1.10 tomaban como nuevo incumplimiento una lectura atrasada de umbral o de delta, anterior a una resolución.
+  - v1.9 y v1.10 marcaban la desconexión de una regla de conectividad con su propio reloj, aunque ese reloj fuera anterior a la conexión a la que seguía. La desconexión seguía procediendo de una sesión de conexión más reciente.
+
+  Qué ocurre con una regla así tras la actualización:
+  - **Cuando el punto de control aún registra la resolución,** event-processing repara la regla al arrancar desde ese punto de control. Un punto de control registra una resolución durante unos diez minutos de tiempo de evento después de ella, y la reparación funciona sin importar cuánto tiempo hace que se escribió el punto de control.
+    - Un incumplimiento en el mismo instante se publica de nuevo un microsegundo después de la resolución, de modo que la alarma pasa a estar activa. Lo mismo ocurre con una desconexión de conectividad, salvo que el punto de control registre el dispositivo como conectado de nuevo. Si el punto de control no contiene ningún registro de conexión del dispositivo, la desconexión también se publica de nuevo, y la siguiente conexión del dispositivo la resuelve.
+    - Una lectura atrasada se descarta, de modo que el siguiente incumplimiento levanta la alarma.
+  - **Un incumplimiento reparado puede volver a ejecutar su acción.** Una acción `send-command` o de conector de esa regla puede ejecutarse una vez más por el incumplimiento publicado de nuevo. Ocurre aunque todos los pods se hayan detenido de forma ordenada, porque la reparación procede del propio punto de control. También se aplica a un punto de control de v1.10.0 que aún conserve un incumplimiento que activó un pod de v1.9.
+  - **Cuando el punto de control ya no registra la resolución,** la regla no se puede distinguir de una que está activada correctamente, y permanece en silencio hasta que su condición se resuelve y vuelve a cumplirse.
+  - **Durante la actualización progresiva,** un pod de v1.9 o v1.10 todavía puede crear esta situación hasta que se sustituya. Una secuencia no se puede reparar después: un pod antiguo restaura un punto de control escrito por esta versión, no conserva el registro de la última resolución que contiene y luego toma como nuevo incumplimiento una lectura anterior a esa resolución. El punto de control que escribe ya no contiene ninguna prueba de la resolución. Deje que los pods DETECT de event-processing terminen el despliegue antes de buscar alarmas silenciosas.
+  - **Remedio para cualquier regla que permanezca en silencio:** si un dispositivo sigue incumpliendo tras la actualización y su alarma no está activa, publique una nueva versión de su perfil de dispositivo. Las reglas de la nueva versión empiezan sin estado heredado, y el siguiente incumplimiento levanta la alarma.
+
+#### Novedades de v1.10.1 {#v1101-whats-new}
+
+- **Una regla ya no se cuenta como activada por un incumplimiento que su alarma ignora.** Una alarma conserva la resolución más reciente que recibió e ignora un incumplimiento marcado antes de ella, o en el mismo instante. Dos casos hacían que una regla contara un incumplimiento así como activación mientras su alarma seguía resuelta, de modo que la regla ignoraba después todos los incumplimientos posteriores hasta que su condición se resolvía y volvía a cumplirse:
+  - una regla de delta o de tasa tomaba como nuevo incumplimiento una lectura atrasada que cumplía la condición y era anterior a la lectura que la resolvió;
+  - una regla de umbral tomaba como nuevo incumplimiento una lectura atrasada que incumplía el umbral y era anterior a su última resolución, una vez pasados unos diez minutos de tiempo de evento desde esa resolución.
+
+  Ahora un incumplimiento anterior a la última resolución de la regla se descarta y se cuenta como muestra atrasada. Un incumplimiento en el mismo instante que la resolución se marca un microsegundo después de ella. Ambas cosas se cumplen sin importar cuánto tiempo hace de la resolución. Para ello, cada regla conserva la hora de su última resolución para cada dispositivo.
+
+  Una regla de conectividad ordena sus transiciones por sesión de conexión y no por reloj, así que una desconexión de una sesión más reciente nunca se descarta, aunque su reloj sea anterior a la conexión que la precede. En su lugar se marca un microsegundo después de la resolución, y la caída queda alarmada. Antes de esta versión, una desconexión así también dejaba la regla activada sobre una alarma resuelta.
+
+  Las horas de las últimas resoluciones que se conservan se informan en el nuevo indicador `devicechain_eventprocessing_detect_fall_floors`, uno por cada regla y dispositivo que se resolvió. Un dispositivo que sale del alcance de una regla conserva su entrada, salvo con una regla de ausencia. El indicador es de toda la instancia, y en esta versión ningún presupuesto de estado por inquilino cuenta estas entradas.
+- **Una lectura atrasada que incumple el umbral y es anterior a una resolución ya no oculta los
+  incumplimientos posteriores.** Cuando una alarma de umbral se resolvía con una lectura y después
+  llegaba, dentro del margen de retraso, una lectura anterior del mismo dispositivo que incumplía
+  el umbral, la regla volvía a contarse como levantada mientras la alarma seguía resuelta, porque
+  esa activación era anterior a la resolución. Todos los incumplimientos posteriores quedaban
+  absorbidos hasta que el dispositivo se recuperaba. Ahora esa lectura anterior se rechaza y se
+  cuenta como muestra atrasada, como ya ocurría con la alarma levantada, así que el siguiente
+  incumplimiento levanta la alarma.
 
 ### v1.10.0 — los dispositivos reciben cambios masivos, las métricas llevan texto y la instalación puede ser guiada {#v1100-upgrade}
 
