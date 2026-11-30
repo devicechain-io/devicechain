@@ -5,8 +5,13 @@
 # The intent-area LIFECYCLE rig: the automation area is enabled, enabled again, disabled, disabled
 # again, enabled again over its kept data, and brought back after a restore, on a real instance,
 # and every claim about that is judged by the platform's own state (Secrets, the database role, pods,
-# the mint endpoint's counters, the stored rows), with fifteen families of planted defects, each of
-# which must turn its judge red.
+# the mint endpoint's counters, the stored rows), with thirteen planted defects (N1-N9, N14, N15; N10-N13
+# are reserved for S6/S7 and plant nothing yet), each of which must turn its judge red.
+#
+# STATUS. The judges, the tables binding stages to controls, the verdict and the per-expectation control
+# marks are proven by `selftest` (no cluster). The CLUSTER STAGES HAVE NOT YET BEEN RUN: they are written
+# against the contracts of slices that had not merged (see WHAT IS NOT YET BUILT), and every cluster-side
+# assumption in them (flag names, label values, message shapes) is unvalidated until a first real run.
 #
 # WHAT THIS GATES
 #
@@ -30,8 +35,9 @@
 #   hack/intent-rig.sh run       the stages, clean: every judge must be GREEN
 #   hack/intent-rig.sh control   the same walk with a defect planted at each stage: every judge named
 #                                for that defect must go RED (a judge that stays green fails the rig)
-#   hack/intent-rig.sh verdict   refuses unless every stage passed AND every one of its controls went red
-#                                in this session; prints the table
+#   hack/intent-rig.sh verdict   refuses unless every stage passed AND every expectation of every one of its
+#                                controls went red, all recorded at the CURRENT commit (a mark from another
+#                                commit is stale and refused); prints the table
 #   hack/intent-rig.sh all       up, run, control, verdict
 #   hack/intent-rig.sh down      destroy the instance and delete the cluster and dcctl's state for it
 #   hack/intent-rig.sh selftest  NO cluster, no Docker, no Go: each judge is fed a recorded pass and a
@@ -74,20 +80,24 @@
 #                         saved one (separate judges, compared by digest, never printed)
 #                         N6a the saved mint Secret is restored before the re-enable
 #                         N6b the saved rdb Secret is restored before the re-enable
-#   S4b purge while disabled  disable, purge tenant B (which has intents), re-enable: B's intents are
+#   S4b purge while disabled  (B and C are made fresh for each walk) disable, purge tenant B (which has intents), re-enable: B's intents are
 #                         gone and tenant A's intact
 #                         N7  a third tenant is purged instead, so B's rows remain
 #   S5a restore, role lost, Secrets kept  (R1) sessions ended, the login dropped (nothing else), pods
-#                         restarted: no automation pod is Ready and its log names <inst>_automation; then
+#                         deleted (a rollout restart would leave the old pod serving): no automation pod is Ready and its log names <inst>_automation; then
 #                         `dcctl upgrade` recreates the login from the kept Secret and the pods are Ready
 #                         N9  `dcctl upgrade` first: the pods are Ready, so "pods not Ready" must go red
-#   S5b restore, Secrets lost  (R5) the four Secrets and the role are deleted, pods restarted: no pod
+#   S5b restore, Secrets lost  (R5) the four Secrets and the role are deleted, pods deleted: no pod
 #                         started, and a cluster event names the missing Secret; then `dcctl upgrade`:
 #                         each Secret present+stamped (R2a-d), the role (R2e), the area Ready (R3), the
 #                         DRAFT row (R4a), a mint returns a token (R4b), each its own judge
 #                         N8  R2-R4 are judged BEFORE the upgrade: each goes red on its own
 #                         N8b after the upgrade exactly one Secret is deleted (rotating through the four):
 #                             only that Secret's judge goes red, and the stage with it
+#   A control is a SET of expectations (CONTROL_EXPECT below): each is marked on its own, and `verdict`
+#   needs the whole set. Every expectation is preceded by a baseline read that is GREEN on the real
+#   evidence (or by a `need_*` check that the evidence is a real reading), so a red can never be the
+#   absence of a probe's answer.
 #   S6  retire leaves devices alone   (V11-2)   [AWAITS IL-4b + IL-5; skipped by name until then]
 #                         N10 a person sets the pinned key on one remaining member mid-window
 #                         N11 a person runs a one-device bulk change mid-window
@@ -98,13 +108,18 @@
 # WHAT IS NOT YET BUILT WHEN THIS RIG LANDED. The rig is written against the contracts in the build
 # plan, not against code that has merged:
 #   - `dcctl disable-area <provider> <instance> <area>`, its refusal on an owned object, its "Nothing to
-#     do" and its action log (IL-11a): S3, S3b, S3c, S4, S4b, S5. The action-log line shape is the
-#     DC_INTENT_RIG_ACTION_RE below; set it if the command names its actions otherwise.
+#     do" and its action log (IL-11a): S3, S3b, S3c, S4, S4b, S5. NO ACTION-LOG SYNTAX IS SPECIFIED
+#     anywhere yet; this rig ASSUMES one action per line beginning `action:` (DC_INTENT_RIG_ACTION_RE) and
+#     the first disable must report at least one, which shows the pattern reads the command's own output.
+#     That contract has to be agreed with IL-11a before the zero-actions judge means anything.
+#   - the migration hook Job's labels (`devicechain.io/component=area-migrate`, `devicechain.io/instance`)
+#     and name (`<instance>-<area>-migrate`) are taken from the chart; there is no automation-specific label.
 #   - the 401 + bad_credential answer for a deliberately disabled area (IL-11b): S3b.
 #   - the verify-only start naming the login (IL-11c): S5a's "log names the role" judge.
 #   - a SHADOW intent that publishes (IL-4b) and a ticking evaluator (IL-5): S6, S7. They skip BY NAME,
-#     and `verdict` lists the skip; DC_INTENT_RIG_REQUIRE_ALL=1 (the release candidate) turns a skip into
-#     a failure, so a skipped stage can never read as a green one.
+#     and `verdict` lists the skip; DC_INTENT_RIG_REQUIRE_ALL=1 turns a skip into a failure, so a skipped
+#     stage can never read as a green one (until S6/S7 are built that mode can only fail: it is the
+#     release-candidate mode FROM THE SLICE THAT BUILDS THEM, not before).
 #
 # ISOLATION. The cluster has its own kubeconfig under .run/intent-rig and every kubectl, kind and dcctl
 # call names it; this rig never changes another kubeconfig's current context, never touches the shared
@@ -113,7 +128,8 @@
 #
 # Requires: kind, kubectl, docker, jq, curl, openssl, ko, `tofu` OR `terraform`, a Go toolchain. NOT RUN
 # IN CI: it needs a real cluster and builds every image. Run it on dc-drill-vm or a box with the
-# headroom, and on every release candidate. `selftest` needs bash and grep and nothing else.
+# headroom, and on every release candidate once its cluster stages have been proven. `selftest` needs bash,
+# grep, awk, base64, sha256sum and git (git only for the HEAD sha) and nothing else.
 
 # GraphQL documents are single-quoted on purpose: their $variables are GraphQL's, not the shell's.
 # shellcheck disable=SC2016
@@ -176,11 +192,34 @@ declare -A CONTROL_JUDGES=(
   [N15]="j_count_eq"
 )
 
+# The expectations of each control, one mark each (control-<N>-<key>). `verdict` requires ALL of a control's
+# expectations: a control that goes red on its first expectation and stays green on a later one is a rig
+# that cannot fail. N10-N13 are reserved for S6/S7 (skipped by name) and plant nothing yet.
+declare -A CONTROL_EXPECT=(
+  [N1]="rev"
+  [N2]="secret"
+  [N3]="issued"
+  [N4]="counter"
+  [N5]="actions"
+  [N6a]="digest"
+  [N6b]="digest"
+  [N7]="rows"
+  [N8]="r2a r2b r2c r2d r2e r3 r4a r4b"
+  [N8b]="r2a r2b r2c r2d"
+  [N9]="pods"
+  [N10]="reserved"
+  [N11]="reserved"
+  [N12]="reserved"
+  [N13]="reserved"
+  [N14]="refuse survive"
+  [N15]="hook"
+)
+
 # Every judge. `selftest` requires each to have at least one recorded pass and one recorded fail.
 JUDGES=(
   j_rc j_rc_nonzero j_text_has j_same j_differs j_secret_ok j_secret_absent j_role_login j_count_eq
   j_count_ge j_no_volume j_http j_counter_delta j_pods_ready j_pods_unready j_pods_unstarted j_token
-  j_verdict
+  j_marks_current j_verdict
 )
 
 # ---------------------------------------------------------------------------
@@ -330,12 +369,29 @@ j_token() {
   echo "$1: a token was issued"
 }
 
-# j_verdict <passed stages> <red controls> <skipped stages> <require_all 0|1>: the rig refuses a PASS whose
-# controls have not been run. Space-separated lists.
+# j_marks_current <head sha> <lines "mark-name sha", one per line>: marks exist and every one was recorded
+# at THIS commit. A mark from another commit says nothing about this tree.
+j_marks_current() {
+  local head="${1:-}" name sha stale="" n=0
+  [[ -n "$head" && "$head" != unknown ]] || { echo "marks: HEAD is unknown, so no mark can be tied to this commit"; return 1; }
+  while read -r name sha; do
+    [[ -n "$name" ]] || continue
+    n=$((n + 1))
+    [[ "$sha" == "$head" ]] || stale+=" $name($sha)"
+  done <<<"${2:-}"
+  ((n >= 1)) || { echo "marks: none recorded (run 'run' and 'control' first)"; return 1; }
+  [[ -z "$stale" ]] || { echo "marks from another commit than $head:$stale"; return 1; }
+  echo "marks: $n, all recorded at $head"
+}
+
+# j_verdict <passed stages> <red expectations "N:key"> <skipped stages> <require_all 0|1>: the rig refuses a
+# PASS whose controls have not been run. Space-separated lists. A stage may be skipped only if it is an
+# AWAITING stage; a control counts only when EVERY one of its expectations went red.
 j_verdict() {
-  local passed=" ${1:-} " reds=" ${2:-} " skipped=" ${3:-} " require_all="${4:-0}" s c bad="" nskip=0 npass=0
+  local passed=" ${1:-} " reds=" ${2:-} " skipped=" ${3:-} " require_all="${4:-0}" s c k bad="" nskip=0 npass=0
   for s in "${STAGES[@]}"; do
     if [[ "$skipped" == *" $s "* ]]; then
+      if [[ " ${AWAITING_STAGES[*]} " != *" $s "* ]]; then bad+="$s was skipped but is not an awaiting stage; "; continue; fi
       nskip=$((nskip + 1))
       [[ "$require_all" != 1 ]] || bad+="$s skipped (DC_INTENT_RIG_REQUIRE_ALL=1); "
       continue
@@ -343,13 +399,80 @@ j_verdict() {
     if [[ "$passed" != *" $s "* ]]; then bad+="$s did not pass; "; continue; fi
     npass=$((npass + 1))
     for c in ${STAGE_CONTROLS[$s]}; do
-      [[ "$reds" == *" $c "* ]] || bad+="$s: control $c never went red; "
+      [[ -n "${CONTROL_EXPECT[$c]:-}" ]] || { bad+="$s: control $c has no expectations; "; continue; }
+      for k in ${CONTROL_EXPECT[$c]}; do
+        [[ "$reds" == *" $c:$k "* ]] || bad+="$s: control $c expectation $k never went red; "
+      done
     done
   done
   ((npass >= 1)) || bad+="no stage passed; "
   if [[ -n "$bad" ]]; then echo "verdict: ${bad%; }"; return 1; fi
-  echo "verdict: $npass stages passed, every control went red, $nskip skipped"
+  echo "verdict: $npass stages passed, every expectation of every control went red, $nskip skipped"
 }
+
+# ---------------------------------------------------------------------------
+# Plain helpers (no cluster): digests, the verdict marks, the control guards. `selftest` exercises them.
+# ---------------------------------------------------------------------------
+
+# digest_b64 <base64 of a Secret value>: the first 16 hex digits of the SHA-256 of the DECODED bytes (the
+# same bytes `saved_digest` hashes from the saved file). NOTHING for an absent value: the digest of empty
+# input is a perfectly good-looking string, and a judge that compares it reads "a new credential".
+digest_b64() {
+  local out
+  [[ -n "${1:-}" ]] || return 0
+  out="$(printf '%s' "$1" | base64 -d | sha256sum | cut -c1-16)" || return 0
+  printf '%s\n' "$out"
+}
+
+repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+state_dir="${DC_INTENT_RIG_STATE:-$repo_root/.run/intent-rig}"
+marks="$state_dir/marks"
+head_sha="$(git -C "$repo_root" rev-parse --short=10 HEAD 2>/dev/null || echo unknown)"
+control_started=0
+
+# A mark records when and at which commit; it counts only while that commit is still HEAD.
+mark() { mkdir -p "$marks"; printf '%s %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$head_sha" >"$marks/$1"; }
+marked() { [[ -f "$marks/$1" && "$head_sha" != unknown && "$(awk 'NR == 1 { print $2 }' "$marks/$1")" == "$head_sha" ]]; }
+clear_marks() { local p; for p in "$@"; do rm -f "${marks:?}/$p"; done; }
+clear_control_marks() { rm -f "${marks:?}"/control-*; }
+
+# reds_from_marks prints every "N:key" whose expectation mark is current.
+reds_from_marks() {
+  local c k out=""
+  for c in "${!CONTROL_EXPECT[@]}"; do
+    for k in ${CONTROL_EXPECT[$c]}; do
+      if marked "control-$c-$k"; then out+=" $c:$k"; fi
+    done
+  done
+  printf '%s\n' "$out"
+}
+
+# green <label> <judge> <args...>: the judge must be GREEN.
+green() {
+  local label="$1" out
+  shift
+  out="$("$@")" || fail "$label: $out"
+  pass "$label: $out"
+}
+
+# expect_red <Nid> <key> <label> <judge> <args...>: the defect has been planted; the judge must go RED, and
+# the expectation <key> of control <Nid> is marked. A judge that stays green is a rig that cannot fail:
+# that is the finding. The mark is per expectation, so `verdict` can require the whole set.
+expect_red() {
+  local n="$1" key="$2" label="$3" out
+  shift 3
+  [[ " ${CONTROL_EXPECT[$n]:-} " == *" $key "* ]] || fail "rig bug: control $n has no expectation '$key'"
+  if out="$("$@")"; then fail "control $n/$key ($label): the judge stayed GREEN on the planted defect: $out"; fi
+  [[ -n "$out" ]] || fail "control $n/$key ($label): the judge went red but said nothing about why"
+  red "$n/$key: $label: $out"
+  mark "control-$n-$key"
+}
+
+# need_num / need_http / need_eq: the evidence under a control's red must be a REAL reading. A red judge
+# over a probe that never answered has shown nothing, so that is the rig's failure, not a red.
+need_num() { is_num "${2:-}" || fail "control reading '$1' is '${2:-}', not a number: the probe measured nothing, so a red judge would prove nothing"; }
+need_http() { [[ "${2:-}" =~ ^[1-9][0-9]{2}$ ]] || fail "control reading '$1' is '${2:-}', not an HTTP status: the probe did not answer, so a red judge would prove nothing"; }
+need_eq() { [[ "${2:-}" == "${3:-}" && -n "${3:-}" ]] || fail "control reading '$1' is '${2:-}', wanted '${3:-}' as the premise of the planted defect"; }
 
 # ---------------------------------------------------------------------------
 # selftest: NO cluster. Each judge is fed recorded passes and recorded fails.
@@ -452,15 +575,87 @@ selftest_judges() {
   st_fail "200 with no token" j_token "mint after upgrade" 200 '{}'
   st_fail "200 with a stub token" j_token "mint after upgrade" 200 '{"token":"x"}'
 
-  # the verdict
-  local all_stages="S1 S2 S3 S3b S3c S4 S4b S5a S5b S6 S7" all_reds="N1 N2 N14 N15 N3 N4 N5 N6a N6b N7 N9 N8 N8b N10 N11 N12 N13"
-  st_pass "everything passed, every control red" j_verdict "$all_stages" "$all_reds" "" 0
-  st_pass "S6 and S7 skipped by name" j_verdict "S1 S2 S3 S3b S3c S4 S4b S5a S5b" "N1 N2 N14 N15 N3 N4 N5 N6a N6b N7 N9 N8 N8b" "S6 S7" 0
-  st_fail "a skip under REQUIRE_ALL" j_verdict "S1 S2 S3 S3b S3c S4 S4b S5a S5b" "N1 N2 N14 N15 N3 N4 N5 N6a N6b N7 N9 N8 N8b" "S6 S7" 1
-  st_fail "a stage did not pass" j_verdict "S1 S2 S3b S3c S4 S4b S5a S5b S6 S7" "$all_reds" "S3" 1
-  st_fail "a control never ran (N5)" j_verdict "$all_stages" "N1 N2 N14 N15 N3 N4 N6a N6b N7 N9 N8 N8b N10 N11 N12 N13" "" 0
+  # the marks must be from this commit
+  st_pass "every mark from HEAD" j_marks_current abc1234567 $'stage-S1 abc1234567\ncontrol-N1-rev abc1234567'
+  st_fail "a stale control mark" j_marks_current abc1234567 $'stage-S1 abc1234567\ncontrol-N1-rev 0000000000'
+  st_fail "no marks at all" j_marks_current abc1234567 ""
+  st_fail "HEAD unknown" j_marks_current unknown $'stage-S1 unknown'
+  st_fail "HEAD empty" j_marks_current "" $'stage-S1 abc1234567'
+
+  # the verdict: a control counts only when EVERY expectation went red
+  local all_stages="S1 S2 S3 S3b S3c S4 S4b S5a S5b S6 S7" all_reds first_reds
+  all_reds="$(tokens_for N1 N2 N14 N15 N3 N4 N5 N6a N6b N7 N9 N8 N8b N10 N11 N12 N13)"
+  first_reds="$(tokens_for N1 N2 N14 N15 N3 N4 N5 N6a N6b N7 N9 N8 N8b)"
+  st_pass "everything passed, every expectation red" j_verdict "$all_stages" "$all_reds" "" 0
+  st_pass "S6 and S7 skipped by name" j_verdict "S1 S2 S3 S3b S3c S4 S4b S5a S5b" "$first_reds" "S6 S7" 0
+  st_fail "a skip under REQUIRE_ALL" j_verdict "S1 S2 S3 S3b S3c S4 S4b S5a S5b" "$first_reds" "S6 S7" 1
+  st_fail "a stage that is not awaiting was skipped" j_verdict "S1 S2 S3b S3c S4 S4b S5a S5b S6 S7" "$all_reds" "S3" 0
+  st_fail "a stage did not pass" j_verdict "S1 S2 S3b S3c S4 S4b S5a S5b S6 S7" "$all_reds" "" 0
+  st_fail "a control never ran (N5)" j_verdict "$all_stages" "${all_reds/N5:actions/}" "" 0
+  st_fail "N8 went red on all but its last expectation" j_verdict "$all_stages" "${all_reds/N8:r4b/}" "" 0
+  st_fail "N14 went red on one of its two forms" j_verdict "$all_stages" "${all_reds/N14:survive/}" "" 0
+  st_fail "N8b rotated through three Secrets of four" j_verdict "$all_stages" "${all_reds/N8b:r2d/}" "" 0
+  st_fail "a bare control id is not an expectation" j_verdict "$all_stages" "N1 N2 N14 N15 N3 N4 N5 N6a N6b N7 N9 N8 N8b" "" 0
   st_fail "a stage missing from both lists" j_verdict "S1 S2 S3 S3b S3c S4 S4b S5a" "$all_reds" "" 0
   st_fail "nothing ran" j_verdict "" "" "S1 S2 S3 S3b S3c S4 S4b S5a S5b S6 S7" 0
+}
+
+# tokens_for <controls...> prints every "N:key" expectation of those controls.
+tokens_for() {
+  local n k out=""
+  for n in "$@"; do for k in ${CONTROL_EXPECT[$n]}; do out+=" $n:$k"; done; done
+  printf '%s\n' "$out"
+}
+
+# The pure helpers: digests, marks, the control guards.
+selftest_helpers() {
+  local tmp want got saved_marks="$marks" saved_head="$head_sha"
+  tmp="$(mktemp -d "${TMPDIR:-/tmp}/dc-intent-selftest.XXXXXX")"
+  # An absent value has NO digest (the digest of empty input is a real-looking string); a present one is the
+  # digest of the decoded bytes, the same the saved file gets.
+  [[ -z "$(digest_b64 "")" ]] || fail "selftest: digest_b64 of an absent value printed '$(digest_b64 "")'; it must print nothing"
+  [[ -z "$(digest_b64 '***' 2>/dev/null)" ]] || fail "selftest: digest_b64 of undecodable input printed something"
+  want="$(printf 'abc' | sha256sum | cut -c1-16)"
+  got="$(digest_b64 "$(printf 'abc' | base64)")"
+  [[ -n "$got" && "$got" == "$want" ]] || fail "selftest: digest_b64 of 'abc' is '$got', wanted '$want' (the digest of the decoded bytes)"
+  printf 'abc' >"$tmp/saved"
+  [[ "$got" == "$(sha256sum "$tmp/saved" | cut -c1-16)" ]] || fail "selftest: digest_b64 disagrees with the digest of the saved file"
+  [[ "$got" != "$(digest_b64 "$(printf 'abd' | base64)")" ]] || fail "selftest: digest_b64 gave two different values the same digest"
+  st_fail "an absent credential is never 'a new credential'" j_differs "rdb credential" "$want" "$(digest_b64 "")"
+
+  # Per-expectation control marks, at this commit only.
+  marks="$tmp/marks"
+  head_sha=aaaaaaaaaa
+  expect_red N8 r2a "first expectation" j_rc "x" 1 0 >/dev/null
+  marked control-N8-r2a || fail "selftest: expect_red did not mark the expectation that went red"
+  marked control-N8-r4b && fail "selftest: expect_red marked an expectation it was not given"
+  [[ "$(reds_from_marks | xargs)" == "N8:r2a" ]] || fail "selftest: reds_from_marks is '$(reds_from_marks)', wanted only N8:r2a after one expectation of N8"
+  st_fail "N8 with one of its eight expectations marked" j_verdict "S5b" "$(reds_from_marks)" "" 0
+  if (expect_red N8 r2b "a judge that stays green" j_rc "x" 0 0 >/dev/null 2>&1); then fail "selftest: expect_red accepted a judge that stayed GREEN"; fi
+  marked control-N8-r2b && fail "selftest: a green judge left a mark"
+  if (expect_red N8 nokey "an expectation nobody declared" j_rc "x" 1 0 >/dev/null 2>&1); then fail "selftest: expect_red accepted an undeclared expectation"; fi
+  head_sha=bbbbbbbbbb
+  marked control-N8-r2a && fail "selftest: a mark from another commit still counts"
+  [[ -z "$(reds_from_marks | xargs)" ]] || fail "selftest: a stale mark reached reds_from_marks"
+  head_sha=unknown
+  mark control-N8-r2c
+  marked control-N8-r2c && fail "selftest: a mark counts when HEAD is unknown"
+  head_sha=aaaaaaaaaa
+  clear_control_marks
+  [[ -z "$(reds_from_marks | xargs)" ]] || fail "selftest: clear_control_marks left a mark"
+
+  # The control guards: a red over a probe that never answered is the rig's failure.
+  (need_num "count" "" 2>/dev/null) && fail "selftest: need_num accepted an empty reading"
+  need_num "count" 3
+  (need_http "status" "000" 2>/dev/null) && fail "selftest: need_http accepted 000 (no answer)"
+  (need_http "status" "" 2>/dev/null) && fail "selftest: need_http accepted an empty status"
+  need_http "status" 401
+  (need_eq "exists" "" "0" 2>/dev/null) && fail "selftest: need_eq accepted an empty reading"
+  need_eq "exists" 0 0
+
+  marks="$saved_marks"
+  head_sha="$saved_head"
+  rm -rf "${tmp:?}"
 }
 
 # The tables must be consistent: no control without a stage, no stage control without a judge, no judge
@@ -475,11 +670,13 @@ selftest_tables() {
     [[ " $seen " == *" $n "* ]] || fail "selftest: planted defect $n belongs to no stage"
     [[ "$(tr ' ' '\n' <<<"$seen" | grep -cx -- "$n")" == 1 ]] || fail "selftest: planted defect $n belongs to more than one stage"
     [[ -n "${CONTROL_JUDGES[$n]:-}" ]] || fail "selftest: planted defect $n names no judge that must go red"
+    [[ -n "${CONTROL_EXPECT[$n]:-}" ]] || fail "selftest: planted defect $n has no expectations to mark"
     for j in ${CONTROL_JUDGES[$n]}; do
       [[ " ${JUDGES[*]} " == *" $j "* ]] || fail "selftest: $n names $j, which is not a registered judge"
     done
   done
   for n in $seen; do [[ " $want " == *" $n "* ]] || fail "selftest: a stage names the unknown defect $n"; done
+  for n in "${!CONTROL_EXPECT[@]}"; do [[ " $want " == *" $n "* ]] || fail "selftest: CONTROL_EXPECT names the unknown defect $n"; done
   for j in "${JUDGES[@]}"; do
     declare -F "$j" >/dev/null || fail "selftest: registered judge $j is not defined"
     ((${SELFTEST_PASS[$j]:-0} >= 1)) || fail "selftest: judge $j was never fed a recorded PASS"
@@ -505,6 +702,7 @@ selftest_file() {
 cmd_selftest() {
   say "selftest: every judge is fed recorded good and bad evidence; no cluster is touched"
   selftest_judges
+  selftest_helpers
   selftest_tables
   selftest_file
   local j total_p=0 total_f=0
@@ -513,7 +711,7 @@ cmd_selftest() {
     total_f=$((total_f + ${SELFTEST_FAIL[$j]:-0}))
     note "$j: ${SELFTEST_PASS[$j]:-0} recorded pass, ${SELFTEST_FAIL[$j]:-0} recorded fail"
   done
-  pass "selftest: ${#JUDGES[@]} judges, $total_p recorded passes accepted, $total_f recorded fails refused; ${#CONTROL_JUDGES[@]} planted defects each bound to a stage and a registered judge"
+  pass "selftest: ${#JUDGES[@]} judges, $total_p recorded passes accepted, $total_f recorded fails refused; ${#CONTROL_JUDGES[@]} planted defects (13 implemented) each bound to a stage, an expectation set and a registered judge"
 }
 
 if [[ "${1:-}" == selftest ]]; then
@@ -525,29 +723,33 @@ fi
 # Everything below needs a cluster. Nothing above this line does.
 # ===========================================================================
 
-repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cluster="${DC_INTENT_RIG_CLUSTER:-dc-intentrig}"
 kube_context="kind-$cluster"
 instance="${DC_INTENT_RIG_INSTANCE:-intentrig}"
 namespace="dci-$instance"
 host="${DC_INTENT_RIG_HOST:-$instance.devicechain.test}"
 https_port="${DC_INTENT_RIG_HTTPS_PORT:-18643}"
-state_dir="${DC_INTENT_RIG_STATE:-$repo_root/.run/intent-rig}"
 min_free_gb="${DC_INTENT_RIG_MIN_FREE_GB:-60}"
 area=automation
 role="${instance}_${area}"
 tenant_a="${DC_INTENT_RIG_TENANT:-intentrig}"
-tenant_b="${tenant_a}-b"
-tenant_c="${tenant_a}-c"
+# S4b makes its own tenants B (purged) and C (the decoy of N7), unique to each walk: a purged tenant is
+# gone for good, and a second walk (or `control` after `run`) must not meet the first one's leftovers.
+tenant_b=""
+tenant_c=""
 member_role="intent-rig-role"
 um_internal_port="${DC_INTENT_RIG_UM_INTERNAL_PORT:-8082}"
 curl_image="${DC_INTENT_RIG_CURL_IMAGE:-curlimages/curl:8.11.1}"
 require_all="${DC_INTENT_RIG_REQUIRE_ALL:-0}"
-# How disable-area's action log names a cleanup it performed (IL-11a contract). A line matching this,
-# and not "Nothing to do", is one action. The second disable must print none.
-action_re="${DC_INTENT_RIG_ACTION_RE:-(dropp|delet|ended|terminat|removed|revok)}"
-# Labels on the area's retained failed hook Job that disable-area must clean (IL-11a contract).
-hook_job_labels="${DC_INTENT_RIG_HOOK_JOB_LABELS:-app.kubernetes.io/component=automation}"
+# How disable-area's action log names a cleanup it performed. NO SUCH SYNTAX IS SPECIFIED YET (IL-11a):
+# this ASSUMES one action per line, beginning `action:`. A line matching this, and not "Nothing to do", is
+# one action; the first disable must report at least one (so the pattern is shown to read the command's own
+# output) and the second must report none.
+action_re="${DC_INTENT_RIG_ACTION_RE:-^[[:space:]]*action:}"
+# Labels (comma-separated) on the area's migration hook Job, as the chart renders them (area-migrate-job.yaml):
+# the component is the area-migrate one for EVERY area, so the Job is told from another area's by its name
+# `<instance>-<area>-migrate`, which the planted failed hook Job also carries.
+hook_job_labels="${DC_INTENT_RIG_HOOK_JOB_LABELS:-devicechain.io/component=area-migrate,devicechain.io/instance=$instance}"
 exe=""
 case "$(uname -s)" in MINGW* | MSYS* | CYGWIN*) exe=".exe" ;; esac
 dcctl="$repo_root/backend/cli/build/dcctl$exe"
@@ -568,6 +770,8 @@ rig_tmp="$(mktemp -d "${TMPDIR:-/tmp}/dc-intent-rig.XXXXXX")"
 rig_cmd="${1:-?}"
 cleanup() {
   local rc=$?
+  # A control run that did not finish leaves NO control mark behind: a partial set must never read as a pass.
+  if ((rc != 0 && control_started == 1)); then clear_control_marks; fi
   rm -rf "${rig_tmp:?}"
   printf 'intent-rig: %s exited with status %d\n' "$rig_cmd" "$rc" >>"$run_log"
 }
@@ -582,34 +786,6 @@ redact() { sed -u -E 's/^([[:space:]]*password:[[:space:]]*).+$/\1[redacted]/'; 
 if command jq -b -n 1 >/dev/null 2>&1; then jq() { command jq -b "$@"; }; fi
 
 k() { kubectl --kubeconfig "$kubeconfig" --context "$kube_context" "$@"; }
-
-# ---------------------------------------------------------------------------
-# Verdict bookkeeping: stage passes, controls that went red, named skips. A PASS whose controls have
-# not been run is refused by `verdict`.
-# ---------------------------------------------------------------------------
-
-marks="$state_dir/marks"
-mark() { mkdir -p "$marks"; printf '%s %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$(git -C "$repo_root" rev-parse --short=10 HEAD 2>/dev/null || echo unknown)" >"$marks/$1"; }
-marked() { [[ -f "$marks/$1" ]]; }
-clear_marks() { local p; for p in "$@"; do rm -f "${marks:?}/$p"; done; }
-
-# green <label> <judge> <args...>: the judge must be GREEN.
-green() {
-  local label="$1" out
-  shift
-  out="$("$@")" || fail "$label: $out"
-  pass "$label: $out"
-}
-
-# expect_red <Nid> <label> <judge> <args...>: the defect has been planted; the judge must go RED. A judge
-# that stays green is a rig that cannot fail: that is the finding.
-expect_red() {
-  local n="$1" label="$2" out
-  shift 2
-  if out="$("$@")"; then fail "control $n ($label): the judge stayed GREEN on the planted defect: $out"; fi
-  red "$n: $label: $out"
-  mark "control-$n"
-}
 
 # ---------------------------------------------------------------------------
 # up / down
@@ -723,7 +899,7 @@ cmd_down() {
   fi
   remove_cluster_state "$uid"
   rm -rf "${state_dir:?}/saved" "${marks:?}"
-  rm -f "${state_dir:?}/kubeconfig" "${state_dir:?}/image-tag"
+  rm -f "${state_dir:?}/kubeconfig" "${state_dir:?}/image-tag" "${state_dir:?}"/member-* "${state_dir:?}"/tenant-*.done
 }
 
 # ---------------------------------------------------------------------------
@@ -788,42 +964,60 @@ admin_login() {
   [[ -n "$admin_token" && "$admin_token" != null ]] || fail "could not sign in as the superuser"
 }
 
+# gql_idem <gql args...>: like gql, but an "already exists" answer is success, so a make_tenant that died
+# half-way can be run again instead of stranding the rig.
+gql_idem() {
+  local err rc=0
+  err="$(gql "$@" 2>&1 >/dev/null)" || rc=$?
+  ((rc == 0)) && return 0
+  if grep -qiE 'already|exist|duplicate|conflict|unique' <<<"$err"; then note "already in place (${err:0:100})"; return 0; fi
+  echo "${err:0:300}" >&2
+  return 1
+}
+adm_idem() { gql_idem "$um/admin/graphql" "$admin_token" "$@"; }
+
 # make_tenant <token>: a tenant, a role holding only intent:read, intent:write and device:read, and a member
-# who holds only that role. Credentials live in the state directory at 0600.
+# who holds only that role. Credentials live in the state directory at 0600. Every step is idempotent and
+# the member's password is saved BEFORE the identity is created, so a half-done run is simply run again.
 make_tenant() {
-  local t="$1" tier email="intent-rig@$1.test" pw ident tok
+  local t="$1" tier email="intent-rig@$1.test" pw ident tok mf="$state_dir/member-$1"
   tier="$(adm '{tenantTiers{token}}' | jq -r '.tenantTiers[0].token')"
   [[ -n "$tier" && "$tier" != null ]] || fail "the instance has no tenant tier"
-  adm 'mutation($r:AdminTenantCreateRequest!){createTenant(request:$r){token}}' \
-    "$(jq -n --arg t "$t" --arg tier "$tier" '{r:{token:$t,name:"Intent rig",tierToken:$tier}}')" >/dev/null || fail "could not create tenant $t"
-  pw="$(openssl rand -base64 24 | tr -d '/+=')Aa1"
-  adm 'mutation($e:String!,$p:String!){createIdentity(request:{email:$e,password:$p,enabled:true,systemRoles:[]}){email}}' \
-    "$(jq -n --arg e "$email" --arg p "$pw" '{e:$e,p:$p}')" >/dev/null || fail "could not create the member of $t"
+  adm_idem 'mutation($r:AdminTenantCreateRequest!){createTenant(request:$r){token}}' \
+    "$(jq -n --arg t "$t" --arg tier "$tier" '{r:{token:$t,name:"Intent rig",tierToken:$tier}}')" || fail "could not create tenant $t"
+  if [[ -s "$mf" ]]; then
+    pw="$(sed -n 2p "$mf")"
+  else
+    pw="$(openssl rand -base64 24 | tr -d '/+=')Aa1"
+    printf '%s\n%s\n' "$email" "$pw" >"$mf"
+  fi
+  adm_idem 'mutation($e:String!,$p:String!){createIdentity(request:{email:$e,password:$p,enabled:true,systemRoles:[]}){email}}' \
+    "$(jq -n --arg e "$email" --arg p "$pw" '{e:$e,p:$p}')" || fail "could not create the member of $t"
   # The member first holds tenant-admin only to author the role; it is then left holding only the role.
-  adm 'mutation($e:String!,$t:String!){addMembership(email:$e,tenant:$t,roleTokens:["tenant-admin"]){email}}' \
-    "$(jq -n --arg e "$email" --arg t "$t" '{e:$e,t:$t}')" >/dev/null || fail "could not add the membership of $t"
+  adm_idem 'mutation($e:String!,$t:String!){addMembership(email:$e,tenant:$t,roleTokens:["tenant-admin"]){email}}' \
+    "$(jq -n --arg e "$email" --arg t "$t" '{e:$e,t:$t}')" || fail "could not add the membership of $t"
+  adm 'mutation($e:String!,$t:String!,$r:[String!]!){setMembershipRoles(email:$e,tenant:$t,roleTokens:$r){email}}' \
+    "$(jq -n --arg e "$email" --arg t "$t" '{e:$e,t:$t,r:["tenant-admin"]}')" >/dev/null || fail "could not give the member of $t the authoring role"
   ident="$(login "$email" "$pw")"
   tok="$(gql "$um/graphql" - 'mutation($i:String!,$t:String!){selectTenant(identityToken:$i,tenant:$t){accessToken}}' \
     "$(jq -n --arg i "$ident" --arg t "$t" '{i:$i,t:$t}')" | jq -r '.selectTenant.accessToken')"
-  gql "$um/graphql" "$tok" 'mutation($r:TenantRoleCreateRequest!){createTenantRole(request:$r){token}}' \
-    "$(jq -n --arg t "$member_role" '{r:{token:$t,name:"Intent rig",authorities:["intent:read","intent:write","device:read"]}}')" >/dev/null ||
+  [[ -n "$tok" && "$tok" != null ]] || fail "could not enter tenant $t as its member"
+  gql_idem "$um/graphql" "$tok" 'mutation($r:TenantRoleCreateRequest!){createTenantRole(request:$r){token}}' \
+    "$(jq -n --arg t "$member_role" '{r:{token:$t,name:"Intent rig",authorities:["intent:read","intent:write","device:read"]}}')" ||
     fail "could not create the tenant role in $t"
-  adm 'mutation($e:String!,$t:String!,$r:[String!]!){updateMembership(email:$e,tenant:$t,roleTokens:$r){email}}' \
+  adm 'mutation($e:String!,$t:String!,$r:[String!]!){setMembershipRoles(email:$e,tenant:$t,roleTokens:$r){email}}' \
     "$(jq -n --arg e "$email" --arg t "$t" --arg r "$member_role" '{e:$e,t:$t,r:[$r]}')" >/dev/null ||
     fail "could not narrow the member of $t to the intent role"
-  printf '%s\n%s\n' "$email" "$pw" >"$state_dir/member-$t"
+  : >"$state_dir/tenant-$t.done"
 }
 
 setup_tenants() {
   need openssl
   load_ingress_ca
   admin_login
-  say "tenants $tenant_a (the rig's), $tenant_b (purged by S4b), $tenant_c (the decoy of N7)"
-  local t
-  for t in "$tenant_a" "$tenant_b" "$tenant_c"; do
-    if [[ -f "$state_dir/member-$t" ]]; then note "tenant $t already set up"; continue; fi
-    make_tenant "$t"
-  done
+  say "tenant $tenant_a (the rig's); S4b makes its own run-unique tenants B and C"
+  if [[ -f "$state_dir/tenant-$tenant_a.done" ]]; then note "tenant $tenant_a already set up"; return; fi
+  make_tenant "$tenant_a"
 }
 
 # enter <tenant>: a fresh access token for that tenant's member (tokens are short-lived; every stage
@@ -844,8 +1038,12 @@ draft_spec() {
   printf '%s' '{"target":{"groupToken":"intent-rig-group","groupVersion":1},"point":{"configKey":"dim"},"value":{"valueType":"LONG","value":"40"},"class":"SCHEDULE","ceiling":{"maxDevices":100},"reconcile":{"minIntervalSeconds":60,"maxLinesPerReconcile":50,"maxActuationsPerDevicePerDay":4,"manualDwellSeconds":3600}}'
 }
 
-create_draft() { # <tenant> <token>
+create_draft() { # <tenant> <token>: idempotent, so a second walk meets the first one's draft and moves on
   enter "$1"
+  if aq 'query($t:String!){intent(token:$t){lifecycle}}' "$(jq -n --arg t "$2" '{t:$t}')" 2>/dev/null | jq -e '.intent != null' >/dev/null 2>&1; then
+    note "intent $2 already exists in $1"
+    return 0
+  fi
   aq 'mutation($r:IntentCreateRequest!){createIntent(request:$r){token lifecycle}}' \
     "$(jq -n --arg t "$2" --arg s "$(draft_spec)" '{r:{token:$t,name:"Intent rig draft",spec:$s}}')" >/dev/null ||
     fail "createIntent $2 in $1"
@@ -876,8 +1074,10 @@ secret_ev() {
   jq -r '"1|\(.metadata.labels["app.kubernetes.io/component"] // "")|\(.metadata.ownerReferences // [] | length)|\(.metadata.resourceVersion)|\(.metadata.annotations["devicechain.io/rdb-login-generation"] // "")"' <<<"$j"
 }
 ev_field() { cut -d'|' -f"$2" <<<"$1"; }
-secret_digest() { # a digest of one key of a Secret, never the value; empty when absent
-  k -n "$namespace" get secret "$1" --ignore-not-found -o json | jq -r --arg key "$2" 'if . == null or .data == null then "" else (.data[$key] // "") end' | sha256sum | cut -c1-16
+secret_digest() { # a digest of the DECODED value of one key of a Secret, never the value; NOTHING when absent
+  local v
+  v="$(k -n "$namespace" get secret "$1" --ignore-not-found -o json | jq -r --arg key "$2" '(.data // {})[$key] // empty')" || return 0
+  digest_b64 "$v"
 }
 
 mint_key="credential"
@@ -903,16 +1103,20 @@ pods_ev() {
 # pod_words <name prefix> prints what the pods said: previous and current logs, termination messages.
 pod_words() {
   local pod
-  for pod in $(k -n "$namespace" get pods -o json | jq -r --arg p "$1-" '.items[] | select(any(.metadata.ownerReferences[]?; .kind == "ReplicaSet" and (.name | startswith($p)))) | .metadata.name'); do
+  for pod in $(k -n "$namespace" get pods -o json | jq -r --arg p "$1-" '.items[] | select(.metadata.deletionTimestamp == null) | select(any(.metadata.ownerReferences[]?; .kind == "ReplicaSet" and (.name | startswith($p)))) | .metadata.name'); do
     k -n "$namespace" logs "$pod" --all-containers --previous --tail=60 2>/dev/null || true
     k -n "$namespace" logs "$pod" --all-containers --tail=60 2>/dev/null || true
     k -n "$namespace" get pod "$pod" -o json | jq -r '[.status.containerStatuses[]? | (.lastState.terminated.message // empty), (.state.waiting.message // empty)] | .[]'
   done
 }
 
-# pod_events <name prefix> prints the messages of the events of those pods.
+# pod_events <name prefix> prints the messages of the events of the LIVE pods of that prefix, by pod UID: an
+# event about an earlier pod of the same name prefix is not evidence about the pods being judged.
 pod_events() {
-  k -n "$namespace" get events -o json | jq -r --arg p "$1-" '.items[] | select(.involvedObject.kind == "Pod" and (.involvedObject.name | startswith($p))) | .message'
+  local uids
+  uids="$(k -n "$namespace" get pods -o json | jq -r --arg p "$1-" '[.items[] | select(.metadata.deletionTimestamp == null) | select(any(.metadata.ownerReferences[]?; .kind == "ReplicaSet" and (.name | startswith($p)))) | .metadata.uid] | join(",")')"
+  [[ -n "$uids" ]] || return 0
+  k -n "$namespace" get events -o json | jq -r --arg u "$uids" '($u | split(",")) as $ids | .items[] | select(.involvedObject.kind == "Pod" and (.involvedObject.uid as $x | $ids | index($x))) | .message'
 }
 
 # um_volumes prints the volume names of user-management's Deployment spec (the spec the chart applied).
@@ -923,13 +1127,18 @@ um_volumes() {
 workloads_left() { # count of automation Deployments + migration Jobs
   local d j
   d="$(k -n "$namespace" get deploy "$area" --ignore-not-found -o name | wc -l)"
-  j="$(k -n "$namespace" get jobs -o json | jq --arg p "$area" '[.items[] | select(.metadata.name | startswith($p))] | length')"
+  j="$(k -n "$namespace" get jobs -o json | jq --arg a "$area" --arg ia "$instance-$area" '[.items[] | select(.metadata.name | (startswith($a) or startswith($ia)))] | length')"
   echo $((d + j))
 }
 
-hook_jobs_left() {
-  k -n "$namespace" get jobs -l "$hook_job_labels" -o json | jq '[.items[] | select(.status.failed != null and .status.failed > 0)] | length'
+hook_jobs_left() { # failed Jobs of the hook labels (a Failed condition, or a failed pod)
+  k -n "$namespace" get jobs -l "$hook_job_labels" -o json | jq '[.items[] | select((.status.failed // 0) > 0 or any(.status.conditions[]?; .type == "Failed" and .status == "True"))] | length'
 }
+# The wait_for conditions: each RE-READS its evidence on every poll. (A $(...) passed as an argument is
+# evaluated once, before the loop, and the loop then polls a frozen string.)
+hook_job_failed() { [[ "$(hook_jobs_left)" -ge 1 ]]; }
+workloads_gone() { [[ "$(workloads_left)" == 0 ]]; }
+intent_rows_zero() { [[ "$(intent_rows "$1")" == 0 ]]; }
 
 # --- the database -----------------------------------------------------------
 
@@ -1034,7 +1243,8 @@ enable_area() { run_dcctl enable-area local "$instance" "$area" --kube-context "
 disable_area() { run_dcctl disable-area local "$instance" "$area" --kube-context "$kube_context"; }
 upgrade_instance() { run_dcctl upgrade local "$instance" --yes --kube-context "$kube_context" --version "$(image_tag)"; }
 
-cleanup_actions() { # the number of cleanup actions a disable's own output reports
+cleanup_actions() { # the number of cleanup actions a disable's own output reports; NOTHING when it printed nothing
+  [[ -n "$DC_OUT" ]] || return 0
   { grep -iE -- "$action_re" <<<"$DC_OUT" | grep -viE 'nothing to do|nothing was changed' || true; } | wc -l | tr -d ' '
 }
 
@@ -1083,6 +1293,12 @@ judge_enabled_state() { # the S1 / S4 / S5b "area is up" judgements, each its ow
 s1_enable() {
   stage_begin S1 "enable"
   [[ "$mode" == clean ]] || { note "S1 is a precondition stage; it has no control"; return; }
+  if [[ -n "$(k -n "$namespace" get deploy "$area" --ignore-not-found -o name)" ]]; then
+    note "the area is still enabled from an earlier walk; disabling it so this walk starts from absence"
+    disable_area
+    ((DC_RC == 0)) || fail "disable-area exited $DC_RC: ${DC_OUT:0:400}"
+    wait_for 300 "the automation workloads to go" workloads_gone
+  fi
   green "area absent before the first enable" j_count_eq "automation Deployments" "$(k -n "$namespace" get deploy "$area" --ignore-not-found -o name | wc -l | tr -d ' ')" 0
   enable_area
   green "enable-area" j_rc "enable-area" "$DC_RC" 0
@@ -1099,7 +1315,10 @@ s1_enable() {
 
 snapshot_stable() { # helm revision, UIDs, the four resourceVersions, the rdb generation, joined for display
   S_REV="$(helm_revision)"
-  S_UIDS="$(pod_uids "$area")|$(pod_uids user-management)"
+  local a_uids um_uids
+  a_uids="$(pod_uids "$area")"; um_uids="$(pod_uids user-management)"
+  # Both lists or nothing: "|" over two empty lists is a non-empty string that compares equal to itself.
+  if [[ -n "$a_uids" && -n "$um_uids" ]]; then S_UIDS="$a_uids|$um_uids"; else S_UIDS=""; fi
   S_RV=()
   local s
   for s in "${all_secrets[@]}"; do S_RV+=("$(ev_field "$(secret_ev "$s")" 4)"); done
@@ -1118,7 +1337,9 @@ s2_second_enable() {
     else k -n "$inst_ns" annotate instances.core.devicechain.io "$inst_name" core.devicechain.io/phase- >/dev/null; fi
     enable_area
     wait_for 300 "automation Ready" automation_ready
-    expect_red N1 "the Helm revision after a second enable that had to re-apply" j_same "helm revision" "$rev" "$(helm_revision)"
+    green "baseline: the revision read before the re-applying enable is a real reading" j_same "helm revision" "$rev" "$rev"
+    need_num "helm revision after the second enable" "$(helm_revision)"
+    expect_red N1 rev "the Helm revision after a second enable that had to re-apply" j_same "helm revision" "$rev" "$(helm_revision)"
     return
   fi
   snapshot_stable
@@ -1139,46 +1360,61 @@ s2_second_enable() {
 }
 
 create_failed_hook_job() {
-  # A Job that fails at once (activeDeadlineSeconds) from the image automation already runs.
-  local img lbl
+  # A Job that fails at once (activeDeadlineSeconds) from the image automation already runs, carrying the
+  # labels and the NAME of the real migration hook Job (<instance>-<area>-migrate). A completed real one of
+  # that name is replaced: it is a disposable record, and disable must remove it anyway.
+  local img name="$instance-$area-migrate" labels
+  ((${#name} <= 63)) || fail "the hook Job name $name is longer than 63 bytes (the chart shortens it); pick a shorter DC_INTENT_RIG_INSTANCE"
   img="$(k -n "$namespace" get deploy "$area" -o json 2>/dev/null | jq -r '.spec.template.spec.containers[0].image // empty')"
   [[ -n "$img" ]] || img="$(cat "$state_dir/saved/area-image" 2>/dev/null || true)"
   [[ -n "$img" ]] || fail "no automation image known to build a failed hook Job from"
   mkdir -p "$state_dir/saved"; printf '%s\n' "$img" >"$state_dir/saved/area-image"
-  lbl="${hook_job_labels%%=*}"
-  k -n "$namespace" delete job intent-rig-failed-hook --ignore-not-found >/dev/null
-  jq -n --arg img "$img" --arg lk "$lbl" --arg lv "${hook_job_labels#*=}" '{apiVersion:"batch/v1",kind:"Job",metadata:{name:"intent-rig-failed-hook",labels:{($lk):$lv}},spec:{backoffLimit:0,activeDeadlineSeconds:1,template:{metadata:{labels:{($lk):$lv}},spec:{restartPolicy:"Never",containers:[{name:"c",image:$img,command:["sleep","30"]}]}}}}' |
+  labels="$(jq -cn --arg l "$hook_job_labels" '$l | split(",") | map(split("=") | {(.[0]): .[1]}) | add')"
+  k -n "$namespace" delete job "$name" --ignore-not-found >/dev/null
+  jq -n --arg img "$img" --arg name "$name" --argjson labels "$labels" '{apiVersion:"batch/v1",kind:"Job",metadata:{name:$name,labels:$labels},spec:{backoffLimit:0,activeDeadlineSeconds:1,template:{metadata:{labels:$labels},spec:{restartPolicy:"Never",containers:[{name:"c",image:$img,command:["sleep","30"]}]}}}}' |
     k -n "$namespace" apply -f - >/dev/null
-  wait_for 60 "the planted hook Job to fail" test "$(hook_jobs_left)" -ge 1
+  wait_for 60 "the planted hook Job to fail" hook_job_failed
 }
+delete_failed_hook_job() { k -n "$namespace" delete job "$instance-$area-migrate" --ignore-not-found >/dev/null; }
 
 s3_disable() {
   stage_begin S3 "disable"
   local role_t probe
   if [[ "$mode" == control ]]; then
-    # N14a: move the login's ownership away so the guard has nothing to refuse on: disable proceeds,
-    # and "it must refuse" goes red. The area is then enabled again for the rest of the stage.
-    psql_in "$(rdb_db)" "CREATE TABLE IF NOT EXISTS $area.$probe_table (x int); ALTER TABLE $area.$probe_table OWNER TO postgres" >/dev/null
+    # N14 (survive): a table owned by the login makes disable REFUSE (the baseline, green), then the table is
+    # dropped by hand: "the owned table survives" must go red.
+    psql_in "$(rdb_db)" "CREATE TABLE IF NOT EXISTS $area.$probe_table (x int); ALTER TABLE $area.$probe_table OWNER TO \"$role\"" >/dev/null
+    need_eq "the planted owned table exists" "$(probe_exists)" 1
     disable_area
-    expect_red N14 "disable of a login that owns nothing is not a refusal" j_rc_nonzero "disable with the ownership guard unmet" "$DC_RC"
+    green "disable refuses while the login owns a table" j_rc_nonzero "disable with an owned table" "$DC_RC"
+    green "the owned table survived the refusal" j_count_eq "owned table survives" "$(probe_exists)" 1
+    psql_in "$(rdb_db)" "DROP TABLE $area.$probe_table" >/dev/null
+    need_num "owned table count" "$(probe_exists)"
+    expect_red N14 survive "the owned table after a disable that destroyed it" j_count_eq "owned table survives" "$(probe_exists)" 1
+    # N14 (refuse): the table's ownership is moved off the login so the guard has nothing to refuse on:
+    # disable proceeds, and "it must refuse" goes red. The area is then enabled again.
+    psql_in "$(rdb_db)" "CREATE TABLE $area.$probe_table (x int); ALTER TABLE $area.$probe_table OWNER TO postgres" >/dev/null
+    disable_area
+    need_num "disable exit status" "$DC_RC"
+    expect_red N14 refuse "disable of a login that owns nothing is not a refusal" j_rc_nonzero "disable with the ownership guard unmet" "$DC_RC"
     ensure_enabled
     psql_in "$(rdb_db)" "DROP TABLE IF EXISTS $area.$probe_table" >/dev/null
-    # N14b: a refusal is real, then the table is dropped by hand: "the table survives" goes red.
-    psql_in "$(rdb_db)" "CREATE TABLE $area.$probe_table (x int); ALTER TABLE $area.$probe_table OWNER TO \"$role\"" >/dev/null
-    disable_area
-    green "disable refused while the login owns a table" j_rc_nonzero "disable with an owned table" "$DC_RC"
-    psql_in "$(rdb_db)" "DROP TABLE $area.$probe_table" >/dev/null
-    expect_red N14 "the owned table after a disable that destroyed it" j_count_eq "owned table survives" "$(probe_exists)" 1
-    # N15 / N2 are planted after the real disable below.
+    # N15: a failed hook Job is planted again after a real disable that cleaned the first one.
     create_failed_hook_job
+    green "a failed hook Job exists to be cleaned" j_count_ge "failed hook Jobs" "$(hook_jobs_left)" 1
     save_credentials
     disable_area
     ((DC_RC == 0)) || fail "disable-area exited $DC_RC: ${DC_OUT:0:400}"
+    wait_for 300 "the automation workloads to go" workloads_gone
+    green "no failed hook Job after a real disable" j_count_eq "failed hook Jobs left" "$(hook_jobs_left)" 0
     create_failed_hook_job
-    expect_red N15 "a failed hook Job left behind after disable" j_count_eq "failed hook Jobs left" "$(hook_jobs_left)" 0
-    k -n "$namespace" delete job intent-rig-failed-hook --ignore-not-found >/dev/null
+    need_num "failed hook Jobs left" "$(hook_jobs_left)"
+    expect_red N15 hook "a failed hook Job left behind after disable" j_count_eq "failed hook Jobs left" "$(hook_jobs_left)" 0
+    delete_failed_hook_job
+    # N2: the mint Secret is recreated after a real disable that removed it.
+    green "the mint Secret is absent after the real disable" j_secret_absent "$mint_secret" "$(ev_field "$(secret_ev "$mint_secret")" 1)"
     jq 'del(.metadata.resourceVersion, .metadata.uid, .metadata.creationTimestamp, .metadata.managedFields)' "$state_dir/saved/mint-secret.json" | k -n "$namespace" apply -f - >/dev/null
-    expect_red N2 "the mint Secret recreated after disable" j_secret_absent "$mint_secret" "$(ev_field "$(secret_ev "$mint_secret")" 1)"
+    expect_red N2 secret "the mint Secret recreated after disable" j_secret_absent "$mint_secret" "$(ev_field "$(secret_ev "$mint_secret")" 1)"
     k -n "$namespace" delete secret "$mint_secret" --ignore-not-found >/dev/null
     return
   fi
@@ -1196,7 +1432,8 @@ s3_disable() {
   save_credentials
   disable_area
   green "disable-area" j_rc "disable-area" "$DC_RC" 0
-  wait_for 300 "the automation workloads to go" test "$(workloads_left)" = 0
+  green "the first disable reports its cleanup actions (the action pattern reads the command's own output)" j_count_ge "cleanup actions of the first disable" "$(cleanup_actions)" 1
+  wait_for 300 "the automation workloads to go" workloads_gone
   green "no automation Deployment or Job" j_count_eq "automation workloads left" "$(workloads_left)" 0
   green "no failed hook Job" j_count_eq "failed hook Jobs left" "$(hook_jobs_left)" 0
   green "user-management mounts no mint-automation volume" j_no_volume "user-management spec" "$(um_volumes)" "mint-$area"
@@ -1210,30 +1447,35 @@ s3_disable() {
   stage_end S3
 }
 
-# mint_probe_status <credential file> prints "status" and sets MINT_BODY.
-MINT_BODY=""
+# mint_status <credential file> [path] prints the HTTP status; the body goes to a file (a variable set inside
+# the $(...) that captures the status would never reach the caller).
 mint_status() {
-  local out
-  out="$(mint_probe /auth/area-service-token "$1")" || out=""
-  MINT_BODY="$(sed '1d' <<<"$out")"
+  local out path="${2:-/auth/area-service-token}"
+  out="$(mint_probe "$path" "$1")" || out=""
+  sed '1d' <<<"$out" >"$rig_tmp/mint-body"
   head -n1 <<<"$out" | tr -d '\r'
 }
+mint_body() { cat "$rig_tmp/mint-body" 2>/dev/null || true; }
 
 s3b_mint_after_disable() {
   stage_begin S3b "a mint after disable is refused and counted"
   local before after st
   if [[ "$mode" == control ]]; then
-    # N3: the same probe before disable is issued, so "401" goes red. Needs the area enabled with the
-    # credential saved; run against the saved credential on a freshly enabled area.
+    # N3: the same probe BEFORE disable is issued, so "401" goes red. The baseline first: the probe is
+    # ANSWERED and the credential is issued (200); only then is the same reading judged as a refusal.
     ensure_enabled
     save_credentials
     st="$(mint_status "$state_dir/saved/mint")"
-    expect_red N3 "the probe before disable is issued" j_http "mint before disable" "$st" 401
-    # N4: the credential on the SHARED endpoint is 401 and counts nothing.
+    green "the probe is answered and the credential is issued before disable" j_http "mint before disable" "$st" 200
+    expect_red N3 issued "the same probe judged as a refusal" j_http "mint before disable" "$st" 401
+    # N4: the credential on the SHARED endpoint is refused and counts nothing: the judge reads the counter.
     before="$(um_mint_counter other bad_credential)"
-    mint_probe /auth/service-token "$state_dir/saved/mint" >/dev/null || true
+    st="$(mint_status "$state_dir/saved/mint" /auth/service-token)"
     after="$(um_mint_counter other bad_credential)"
-    expect_red N4 "the shared endpoint refuses without moving the counter" j_counter_delta "bad_credential{area=other}" "$before" "$after" 1
+    need_http "the shared endpoint's answer" "$st"
+    need_num "counter before" "$before"
+    need_num "counter after" "$after"
+    expect_red N4 counter "the shared endpoint refuses without moving the counter" j_counter_delta "bad_credential{area=other}" "$before" "$after" 1
     disable_area
     ((DC_RC == 0)) || fail "disable-area exited $DC_RC: ${DC_OUT:0:400}"
     return
@@ -1250,10 +1492,15 @@ s3c_disable_twice() {
   stage_begin S3c "a second disable is a no-op"
   local rev actions s
   if [[ "$mode" == control ]]; then
-    # N5: the role is recreated by hand between the two runs, so the second run must drop it.
+    # N5: the baseline first (a disable that has nothing to do reports ZERO actions), then the role is
+    # recreated by hand, so the next run must drop it and the zero-actions judge goes red.
+    disable_area
+    ((DC_RC == 0)) || fail "disable-area exited $DC_RC: ${DC_OUT:0:400}"
+    green "a disable with nothing to do reports zero cleanup actions" j_count_eq "cleanup actions" "$(cleanup_actions)" 0
     psql_in postgres "CREATE ROLE \"$role\" LOGIN" >/dev/null
     disable_area
-    expect_red N5 "a second disable that had to drop a role" j_count_eq "cleanup actions of the second disable" "$(cleanup_actions)" 0
+    need_num "cleanup actions of the disable that had a role to drop" "$(cleanup_actions)"
+    expect_red N5 actions "a second disable that had to drop a role" j_count_eq "cleanup actions of the second disable" "$(cleanup_actions)" 0
     return
   fi
   rev="$(helm_revision)"
@@ -1281,7 +1528,9 @@ s4_reenable() {
       wait_for 300 "automation Ready" automation_ready
       local key="$mint_key" name="$mint_secret" id=N6a
       if [[ "$which" == rdb ]]; then key="$rdb_key"; name="$rdb_secret"; id=N6b; fi
-      expect_red "$id" "the $which credential restored from the saved Secret" j_differs "$which credential" "$(saved_digest "$which")" "$(secret_digest "$name" "$key")"
+      need_eq "the $which credential Secret is back" "$(ev_field "$(secret_ev "$name")" 1)" 1
+      [[ -n "$(secret_digest "$name" "$key")" ]] || fail "control $id: the $which Secret carries no $key to digest"
+      expect_red "$id" digest "the $which credential restored from the saved Secret" j_differs "$which credential" "$(saved_digest "$which")" "$(secret_digest "$name" "$key")"
       disable_area
       ((DC_RC == 0)) || fail "disable-area exited $DC_RC: ${DC_OUT:0:400}"
     done
@@ -1305,22 +1554,29 @@ purge_tenant() { # <tenant> removes its membership and deletes it, then waits fo
   adm 'mutation($e:String!,$t:String!){removeMembership(email:$e,tenant:$t){email}}' "$(jq -n --arg e "$email" --arg t "$t" '{e:$e,t:$t}')" >/dev/null ||
     fail "could not remove the membership of $t"
   adm 'mutation($t:String!){deleteTenant(token:$t)}' "$(jq -n --arg t "$t" '{t:$t}')" >/dev/null || fail "could not delete tenant $t"
-  wait_for 300 "tenant $t's intents to be purged" test "$(intent_rows "$t")" = 0
+  wait_for 300 "tenant $t's intents to be purged" intent_rows_zero "$t"
 }
 
 s4b_purge_while_disabled() {
   stage_begin S4b "a tenant purge reaches a disabled area's schema"
   # Tenant B and the decoy C each get an intent while the area is up; tenant A keeps its DRAFT.
-  local a_rows
+  local a_rows rid
+  rid="${mode:0:1}$(date -u +%d%H%M%S)"
+  tenant_b="${tenant_a}-b$rid"
+  tenant_c="${tenant_a}-c$rid"
+  make_tenant "$tenant_b"
+  make_tenant "$tenant_c"
   create_draft "$tenant_b" "intent-rig-b"
   create_draft "$tenant_c" "intent-rig-c"
   disable_area
   ((DC_RC == 0)) || fail "disable-area exited $DC_RC: ${DC_OUT:0:400}"
   a_rows="$(intent_rows "$tenant_a")"
+  green "tenant B has intents before any purge" j_count_ge "intent rows of $tenant_b" "$(intent_rows "$tenant_b")" 1
   if [[ "$mode" == control ]]; then
     # N7: a third tenant is purged instead of B, so B's rows remain.
     purge_tenant "$tenant_c"
-    expect_red N7 "tenant B's rows after the wrong tenant was purged" j_count_eq "intent rows of $tenant_b" "$(intent_rows "$tenant_b")" 0
+    need_num "intent rows of $tenant_b" "$(intent_rows "$tenant_b")"
+    expect_red N7 rows "tenant B's rows after the wrong tenant was purged" j_count_eq "intent rows of $tenant_b" "$(intent_rows "$tenant_b")" 0
     ensure_enabled
     return
   fi
@@ -1332,7 +1588,15 @@ s4b_purge_while_disabled() {
   stage_end S4b
 }
 
-restart_area() { k -n "$namespace" rollout restart "deploy/$area" >/dev/null; }
+# restart_area deletes the area's live pods. NOT `rollout restart`: the chart renders RollingUpdate with
+# maxUnavailable 0 / maxSurge 1, so at replicas 1 the old pod keeps serving while the new one cannot become
+# Ready, and every judge below would be reading the surviving old pod.
+restart_area() {
+  local pods pod
+  pods="$(k -n "$namespace" get pods -o json | jq -r --arg p "$area-" '.items[] | select(.metadata.deletionTimestamp == null) | select(any(.metadata.ownerReferences[]?; .kind == "ReplicaSet" and (.name | startswith($p)))) | .metadata.name')"
+  [[ -n "$pods" ]] || fail "no live automation pod to delete"
+  for pod in $pods; do k -n "$namespace" delete pod "$pod" --wait=true >/dev/null; done
+}
 
 end_role_sessions_and_drop() {
   psql_in postgres "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE usename = '$role'" >/dev/null
@@ -1355,7 +1619,9 @@ s5a_role_lost() {
     ((DC_RC == 0)) || fail "dcctl upgrade exited $DC_RC: ${DC_OUT:0:400}"
     wait_for 300 "automation Ready after upgrade" automation_ready
     read -r total ready _ <<<"$(pods_ev "$area")"
-    expect_red N9 "the pods after dcctl upgrade" j_pods_unready "automation pods not Ready" "$total" "$ready" "$(pod_words "$area")" "$role"
+    need_num "automation pods after the upgrade" "$total"
+    need_num "automation pods Ready after the upgrade" "$ready"
+    expect_red N9 pods "the pods after dcctl upgrade" j_pods_unready "automation pods not Ready" "$total" "$ready" "$(pod_words "$area")" "$role"
     return
   fi
   green "no automation pod is Ready and the output names the login (R1)" j_pods_unready "automation pods" "$total" "$ready" "$words" "$role"
@@ -1381,12 +1647,12 @@ judge_repaired() { # R2a-d, R2e, R3, R4a, R4b each their own judge
   mkdir -p "$state_dir/saved"
   k -n "$namespace" get secret "$mint_secret" -o json | jq -r --arg key "$mint_key" '.data[$key] // empty' | base64 -d >"$state_dir/saved/mint-now"
   st="$(mint_status "$state_dir/saved/mint-now")"
-  green "R4b a mint returns a token" j_token "mint" "$st" "$MINT_BODY"
+  green "R4b a mint returns a token" j_token "mint" "$st" "$(mint_body)"
 }
 
 s5b_secrets_lost() {
   stage_begin S5b "restore: the Secrets lost"
-  local total started events s i ev
+  local total started events s i ev st
   for s in "${all_secrets[@]}"; do k -n "$namespace" delete secret "$s" --ignore-not-found >/dev/null; done
   end_role_sessions_and_drop
   restart_area
@@ -1394,16 +1660,28 @@ s5b_secrets_lost() {
   read -r total _ started <<<"$(pods_ev "$area")"
   events="$(pod_events "$area")"
   if [[ "$mode" == control ]]; then
-    # N8: judge R2-R4 BEFORE the upgrade; each goes red on its own.
+    # N8: judge R2-R4 BEFORE the upgrade; each goes red on its own, against a REAL reading of the absence
+    # (the Secret is read as absent, the role counted as zero, the pods counted as not Ready, the mint
+    # actually probed), never against an empty probe.
+    local keys=(r2a r2b r2c r2d) key_i=0
     for s in "${all_secrets[@]}"; do
       ev="$(secret_ev "$s")"
-      expect_red N8 "R2 $s before the upgrade" j_secret_ok "$s" "$(ev_field "$ev" 1)" "$(ev_field "$ev" 2)" "$area" "$(ev_field "$ev" 3)"
+      need_eq "Secret $s is absent" "$(ev_field "$ev" 1)" 0
+      expect_red N8 "${keys[$key_i]}" "R2 $s before the upgrade" j_secret_ok "$s" "$(ev_field "$ev" 1)" "$(ev_field "$ev" 2)" "$area" "$(ev_field "$ev" 3)"
+      key_i=$((key_i + 1))
     done
-    expect_red N8 "R2e role before the upgrade" j_role_login "$role" "$(role_login)"
+    need_eq "roles named $role" "$(role_count)" 0
+    expect_red N8 r2e "R2e role before the upgrade" j_role_login "$role" "$(role_login)"
     read -r total ready _ <<<"$(pods_ev "$area")"
-    expect_red N8 "R3 area Ready before the upgrade" j_pods_ready "$area" "$total" "$ready"
-    expect_red N8 "R4a the DRAFT row before the upgrade (the area cannot answer)" j_same "draft digest" "$(cat "$state_dir/saved/draft-digest")" "$(draft_digest "$tenant_a" intent-rig-draft)"
-    expect_red N8 "R4b a mint before the upgrade (no credential to present)" j_token "mint" "" ""
+    need_num "automation pods" "$total"
+    need_num "automation pods Ready" "$ready"
+    ((total >= 1)) || fail "control N8: no automation pod exists to be not Ready"
+    expect_red N8 r3 "R3 area Ready before the upgrade" j_pods_ready "$area" "$total" "$ready"
+    enter "$tenant_a"
+    expect_red N8 r4a "R4a the DRAFT row before the upgrade (the area cannot answer)" j_same "draft digest" "$(cat "$state_dir/saved/draft-digest")" "$(draft_digest "$tenant_a" intent-rig-draft)"
+    st="$(mint_status "$state_dir/saved/mint")"
+    need_http "the mint answer before the upgrade" "$st"
+    expect_red N8 r4b "R4b a mint before the upgrade (the saved credential is not issued)" j_token "mint" "$st" "$(mint_body)"
     upgrade_instance
     ((DC_RC == 0)) || fail "dcctl upgrade exited $DC_RC: ${DC_OUT:0:400}"
     wait_for 300 "automation Ready after upgrade" automation_ready
@@ -1411,12 +1689,17 @@ s5b_secrets_lost() {
     # goes red, and the stage is red with it (a compound judge must never absorb it).
     i=0
     for s in "${all_secrets[@]}"; do
-      k -n "$namespace" delete secret "$s" --ignore-not-found >/dev/null
       local other bad=0
       for other in "${all_secrets[@]}"; do
         ev="$(secret_ev "$other")"
+        green "baseline: Secret $other is present and stamped" j_secret_ok "$other" "$(ev_field "$ev" 1)" "$(ev_field "$ev" 2)" "$area" "$(ev_field "$ev" 3)"
+      done
+      k -n "$namespace" delete secret "$s" --ignore-not-found >/dev/null
+      for other in "${all_secrets[@]}"; do
+        ev="$(secret_ev "$other")"
         if [[ "$other" == "$s" ]]; then
-          expect_red N8b "only $s is red after deleting exactly it" j_secret_ok "$other" "$(ev_field "$ev" 1)" "$(ev_field "$ev" 2)" "$area" "$(ev_field "$ev" 3)"
+          need_eq "Secret $other is absent after its deletion" "$(ev_field "$ev" 1)" 0
+          expect_red N8b "${keys[$i]}" "only $s is red after deleting exactly it" j_secret_ok "$other" "$(ev_field "$ev" 1)" "$(ev_field "$ev" 2)" "$area" "$(ev_field "$ev" 3)"
         else
           j_secret_ok "$other" "$(ev_field "$ev" 1)" "$(ev_field "$ev" 2)" "$area" "$(ev_field "$ev" 3)" >/dev/null || bad=1
         fi
@@ -1482,8 +1765,8 @@ cmd_run() {
 cmd_control() {
   prepare_session
   mode=control
-  local n
-  for n in $(printf '%s ' "${STAGE_CONTROLS[@]}"); do clear_marks "control-$n"; done
+  clear_control_marks
+  control_started=1
   ensure_enabled
   save_credentials
   s2_second_enable
@@ -1500,16 +1783,21 @@ cmd_control() {
 }
 
 cmd_verdict() {
-  local s c passed="" reds="" skipped=""
+  local s c passed="" reds skipped="" f lines=""
+  for f in "$marks"/*; do
+    [[ -f "$f" ]] || continue
+    lines+="$(basename "$f") $(awk 'NR == 1 { print $2 }' "$f")"$'\n'
+  done
+  reds="$(reds_from_marks)"
   for s in "${STAGES[@]}"; do
     if marked "stage-$s"; then passed+=" $s"; fi
     if marked "skip-$s"; then skipped+=" $s"; fi
-    for c in ${STAGE_CONTROLS[$s]}; do if marked "control-$c"; then reds+=" $c"; fi; done
   done
-  say "VERDICT"
+  say "VERDICT (commit $head_sha)"
   for s in "${STAGES[@]}"; do
     printf '    %-4s %-8s controls: %s\n' "$s" "$({ marked "stage-$s" && echo pass; } || { marked "skip-$s" && echo SKIPPED; } || echo -)" "${STAGE_CONTROLS[$s]:-none}"
   done
+  green "every mark was recorded at this commit" j_marks_current "$head_sha" "$lines"
   green "the rig's own verdict" j_verdict "$passed" "$reds" "$skipped" "$require_all"
 }
 
