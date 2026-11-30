@@ -61,35 +61,44 @@ func TestVerifyRefusesADefinerRoutineReachedThroughAView(t *testing.T) {
 	require.Equal(t, "pwned", sentinel(), "control: reading the view must run the routine as its owner")
 }
 
-// TestVerifyRefusesAnExtensionDefinerRoutineGrantedBeyondItsDefaults: an extension's routines are
-// let through while their ACLs are what the extension installed. dblink_connect_u is SECURITY
-// DEFINER and the extension withholds it from PUBLIC; a grant to the role or PUBLIC added since is
-// refused like any other executable definer routine.
-func TestVerifyRefusesAnExtensionDefinerRoutineGrantedBeyondItsDefaults(t *testing.T) {
-	for _, grantee := range []string{"role", "PUBLIC"} {
-		t.Run(grantee, func(t *testing.T) {
+// TestVerifyRefusesAnExtensionsDefinerRoutinesUnlessApproved: dblink ships two SECURITY DEFINER
+// routines (dblink_connect_u), withheld from PUBLIC. As installed they are refused like any other
+// definer routine — membership in an extension approves nothing — whether or not anyone has
+// granted them on, and an approval by extension, schema and signature lets exactly them through.
+func TestVerifyRefusesAnExtensionsDefinerRoutinesUnlessApproved(t *testing.T) {
+	for _, grantee := range []string{"", "role", "PUBLIC"} {
+		t.Run("granted to "+grantee, func(t *testing.T) {
 			f := newGrantFixture(t)
 			require.NoError(t, f.migrate(1, fxManifest()))
 			f.requireExtension("dblink")
-			_, err := f.serve(1, fxManifest())
-			require.NoError(t, err, "control: the extension as installed is no refusal")
-
-			to := "PUBLIC"
-			if grantee == "role" {
-				to = rdb.QuoteIdentifier(f.role)
+			if grantee != "" {
+				to := "PUBLIC"
+				if grantee == "role" {
+					to = rdb.QuoteIdentifier(f.role)
+				}
+				fxExec(t, f.super, fmt.Sprintf(`GRANT EXECUTE ON FUNCTION public.dblink_connect_u(text) TO %s`, to))
+				var held bool
+				require.NoError(t, f.super.Raw(`SELECT has_function_privilege(?, 'public.dblink_connect_u(text)', 'EXECUTE')`,
+					f.role).Scan(&held).Error)
+				require.True(t, held, "control: the grant must make the routine executable")
 			}
-			fxExec(t, f.super, fmt.Sprintf(`GRANT EXECUTE ON FUNCTION public.dblink_connect_u(text) TO %s`, to))
-			var held bool
-			require.NoError(t, f.super.Raw(`SELECT has_function_privilege(?, 'public.dblink_connect_u(text)', 'EXECUTE')`,
-				f.role).Scan(&held).Error)
-			require.True(t, held, "control: the grant must make the routine executable")
-
-			_, err = f.serve(1, fxManifest())
-			require.Error(t, err)
+			_, err := f.serve(1, fxManifest())
+			require.Error(t, err, "dblink's definer routines must refuse the start")
 			assert.Equal(t, []int{11}, refusedChecks(t, err), "%v", err)
-			assert.Contains(t, err.Error(), "public.dblink_connect_u(text)")
+			assert.Contains(t, err.Error(), "dblink_connect_u(text) (extension dblink)")
+
+			defer rdb.ApproveDefinerRoutinesForTest(dblinkDefiners...)()
+			_, err = f.serve(1, fxManifest())
+			require.NoError(t, err, "approved by name, the extension is no refusal")
 		})
 	}
+}
+
+// dblinkDefiners are the SECURITY DEFINER routines dblink installs, approved where a test needs
+// dblink for something else.
+var dblinkDefiners = []rdb.DefinerApproval{
+	{Extension: "dblink", Schema: "public", Signature: "dblink_connect_u(text)"},
+	{Extension: "dblink", Schema: "public", Signature: "dblink_connect_u(text, text)"},
 }
 
 // TestVerifyAcceptsAStockTimescaleDB: TimescaleDB installs SECURITY DEFINER routines its users
@@ -187,6 +196,7 @@ func TestVerifyRefusesForeignServerUse(t *testing.T) {
 			require.NoError(t, f.migrate(1, fxManifest()))
 			sentinel := f.otherAreaSentinel()
 			f.requireExtension("dblink")
+			defer rdb.ApproveDefinerRoutinesForTest(dblinkDefiners...)()
 			// The server's own address as the test client reaches it, so the loop-back
 			// authenticates with the mapping's password (dblink refuses a non-superuser a
 			// connection that asks for none).

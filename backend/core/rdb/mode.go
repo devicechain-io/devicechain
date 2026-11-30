@@ -69,6 +69,10 @@ const DefaultChainWait = 5 * time.Minute
 // chainPollInterval is how often a verify-only start re-reads the migration table.
 const chainPollInterval = 5 * time.Second
 
+// chainQueryGrace is how long past the wait's deadline its polling queries may still run: enough
+// for the final poll, due at the deadline itself, to answer, and no more.
+const chainQueryGrace = 2 * time.Second
+
 // migratePoolCap is the connection ceiling of a RunMigrate pool: one connection pinned by the
 // session advisory lock, one for the chain and the grants transaction. dcctl budgets exactly
 // this many for the migration job.
@@ -152,8 +156,8 @@ func (rdb *RdbManager) initializeVerifyOnly(ctx context.Context) error {
 		return err
 	}
 	db := rdb.Database.WithContext(ctx)
-	if err := rdb.waitChainApplied(ctx, db, func() error {
-		_, err := verifyPrivileges(ctx, db, area, rdb.RuntimeGrants, false)
+	if err := rdb.waitChainApplied(ctx, db, func(pollCtx context.Context, pdb *gorm.DB) error {
+		_, err := verifyPrivileges(pollCtx, pdb, area, rdb.RuntimeGrants, false)
 		return err
 	}); err != nil {
 		return fail(err)
@@ -186,7 +190,14 @@ func (rdb *RdbManager) initializeVerifyOnly(ctx context.Context) error {
 // on while the schema's stamp is not this build's and the manifest is not yet held. When the
 // wait runs out on the grants alone it returns nil, and the full check that follows refuses,
 // naming what is missing.
-func (rdb *RdbManager) waitChainApplied(ctx context.Context, db *gorm.DB, structural func() error) error {
+//
+// 🔑 THE BUDGET BOUNDS THE QUERIES TOO, NOT ONLY THE SLEEPS. Reading the migration table takes a
+// lock, so a session holding ACCESS EXCLUSIVE on it (a stuck migration, an operator's LOCK TABLE)
+// would otherwise hold a poll past the wait indefinitely — a pod that neither serves nor exits.
+// Every poll runs under the wait's deadline plus chainQueryGrace (the grace lets the final poll,
+// due at the deadline itself, still answer), and a query the deadline cancels ends the wait as
+// "not applied", naming the blocked query.
+func (rdb *RdbManager) waitChainApplied(ctx context.Context, db *gorm.DB, structural func(context.Context, *gorm.DB) error) error {
 	wait := rdb.ChainWait
 	if wait <= 0 {
 		wait = DefaultChainWait
@@ -197,19 +208,31 @@ func (rdb *RdbManager) waitChainApplied(ctx context.Context, db *gorm.DB, struct
 	}
 	deadline := time.Now().Add(wait)
 	area := rdb.Microservice.FunctionalArea
-	for {
-		if err := structural(); err != nil {
-			return err
+	pollCtx, cancel := context.WithDeadline(ctx, deadline.Add(chainQueryGrace))
+	defer cancel()
+	pdb := db.WithContext(pollCtx)
+	// lapsed turns a query the wait's deadline cancelled into "not applied"; any other error,
+	// a refusal among them, is returned as it is.
+	lapsed := func(err error) error {
+		if pollCtx.Err() != nil && ctx.Err() == nil {
+			return &ChainNotAppliedError{Area: area, Missing: fmt.Sprintf("an answer from the database "+
+				"within the wait (a query was still blocked, likely on a lock, when it ran out: %v)", err)}
 		}
-		missing, err := chainMissing(ctx, db, area, rdb.Migrations)
+		return err
+	}
+	for {
+		if err := structural(pollCtx, pdb); err != nil {
+			return lapsed(err)
+		}
+		missing, err := chainMissing(pollCtx, pdb, area, rdb.Migrations)
 		if err != nil {
-			return err
+			return lapsed(err)
 		}
 		grantsOnly := false
 		if missing == "" {
-			pending, err := grantsPending(ctx, db, area, rdb.RuntimeGrants)
+			pending, err := grantsPending(pollCtx, pdb, area, rdb.RuntimeGrants)
 			if err != nil {
-				return err
+				return lapsed(err)
 			}
 			if len(pending) == 0 {
 				return nil
