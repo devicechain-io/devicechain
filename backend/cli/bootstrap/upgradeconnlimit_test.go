@@ -291,6 +291,56 @@ func TestAnUpgradeOverBudgetIsRefusedNamingTheRemedy(t *testing.T) {
 	}
 }
 
+// 🔴 A FULL INSTANCE GAINS THE AUTOMATION AREA ON UPGRADE, AND ITS POOL WITH IT. An instance that
+// fitted its store before can be refused for that alone, and the refusal must say which area the
+// need comes from, or the operator sees a number grow with no cause. The control is the same
+// refusal for an instance that does not run the area: it is refused (the budget is smaller still)
+// and names no automation.
+func TestAnUpgradeRefusedForANewAreasPoolNamesTheArea(t *testing.T) {
+	restore := upgradeLoginSession
+	t.Cleanup(func() { upgradeLoginSession = restore })
+
+	full := &State{Instance: "prod", Profile: "full",
+		Install: &InstallRecord{Outputs: InstallOutputs{Rdb: ClusterRdb{MaxConnections: 1000}}}}
+	need, err := instanceConnectionLimit(full)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// automation's pods still sign in as the instance (areaLoginWired), so its pool is the instance's.
+	withoutAutomation := need - servicePoolSize*rolloutSurge
+	// The login holds exactly what the release before needed, and the store has no room for more.
+	store := &fakeLoginStore{limit: int32(withoutAutomation), others: int32(1000 - withoutAutomation)}
+	upgradeLoginSession = func(_ context.Context, _ *State, fn func(instanceDBQuerier) error) error { return fn(store) }
+
+	captureStdout(t, func() { err = precheckUpgradeLogin(context.Background(), full) })
+	var typed *ErrConnectionBudget
+	if !errors.As(err, &typed) {
+		t.Fatalf("a full instance gaining a pool over budget was not refused: %v", err)
+	}
+	for _, want := range []string{fmt.Sprintf("%d connections, up from %d", need, withoutAutomation), "automation 40", "nothing has been changed"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("the refusal does not say %q: %v", want, err)
+		}
+	}
+	if store.altered() {
+		t.Fatal("the check altered the login")
+	}
+
+	core := &State{Instance: "prod", EnabledAreas: []string{"user-management", "device-management"},
+		Install: &InstallRecord{Outputs: InstallOutputs{Rdb: ClusterRdb{MaxConnections: 150}}}}
+	store = &fakeLoginStore{limit: 40, others: 60}
+	captureStdout(t, func() { err = precheckUpgradeLogin(context.Background(), core) })
+	if !errors.As(err, &typed) {
+		t.Fatalf("control: the smaller refusal was not refused: %v", err)
+	}
+	if strings.Contains(err.Error(), "automation") {
+		t.Fatalf("control: an instance without the area names it: %v", err)
+	}
+	if !strings.Contains(err.Error(), "device-management 40") {
+		t.Fatalf("control: the refusal does not name its own areas: %v", err)
+	}
+}
+
 // resizeCalls swaps resizeUpgradeLogin for a recorder.
 func resizeCalls(t *testing.T, fail map[loginResize]error) *[]string {
 	t.Helper()

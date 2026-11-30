@@ -1,0 +1,72 @@
+# Copyright The DeviceChain Authors
+# SPDX-License-Identifier: Apache-2.0
+
+# The automation data plane (Preview). In this release it serves one read: what the intent layer
+# would enforce, and that it is not yet allowed to act.
+schema {
+    query: Query
+}
+
+"""
+Preview. The platform limits an intent is held to. They are constants of the platform; a tier may
+later lower them, never raise them. Requires intent:read.
+"""
+type AutomationLimits {
+    """Preview. The most intents a tenant may hold that are not retired. Requires intent:read."""
+    maxIntentsPerTenant: Int!
+    """Preview. The most devices one intent may target. Requires intent:read."""
+    maxDevicesPerIntent: Int!
+    """Preview. The shortest interval, in seconds, at which an intent is ever reconciled. Requires intent:read."""
+    minIntervalSeconds: Int!
+    """Preview. The longest reconcile interval, in seconds, an intent may ask for. Requires intent:read."""
+    maxIntervalSeconds: Int!
+    """Preview. The most device lines one reconcile may change. Requires intent:read."""
+    maxLinesPerReconcile: Int!
+    """Preview. The most times one device may be reconciled in a day. Requires intent:read."""
+    maxActuationsPerDevicePerDay: Int!
+    """Preview. The longest manual-change dwell, in seconds, an intent may ask for. Requires intent:read."""
+    maxManualDwellSeconds: Int!
+    """Preview. The largest intent document accepted, in bytes. Requires intent:read."""
+    maxSpecBytes: Int!
+    """Preview. The longest group token, configuration key or device token, in characters. Requires intent:read."""
+    maxTokenLen: Int!
+    """Preview. The largest intended value, in bytes. Requires intent:read."""
+    maxIntentValueBytes: Int!
+    """
+    Preview. The most devices a tenant's intents may observe together, summed over every intent
+    that is observing. Requires intent:read.
+    """
+    maxObservedDevicesPerTenant: Int!
+    """
+    Preview. The largest share of the time, as a whole percent, one intent's evaluations may take;
+    a slow intent is observed less often rather than crowding out others. Requires intent:read.
+    """
+    evaluationDutyCyclePercent: Int!
+    """Preview. The largest batch of device lines one bulk change may carry, in bytes. Requires intent:read."""
+    maxChunkBytes: Int!
+}
+
+"""Preview. What the automation area serves in this release. Requires intent:read."""
+type AutomationInfo {
+    """
+    Preview. Whether an intent may act on devices in this release. False: intents only observe and
+    report what they would change. Requires intent:read.
+    """
+    activationServed: Boolean!
+    """
+    Preview. The build of the intent compiler this area runs. An intent's evaluations are
+    reproducible only against the same build. Requires intent:read.
+    """
+    compilerBuild: String!
+    """Preview. The platform limits an intent is held to. Requires intent:read."""
+    limits: AutomationLimits!
+}
+
+type Query {
+    """
+    Preview. What the automation area serves in this release: whether intents may act, the compiler
+    build and the platform limits. Requires intent:read. Refused to a member limited to part of the
+    tenant, to a service token, and while the tenant's standing cannot be confirmed.
+    """
+    automationInfo: AutomationInfo!
+}

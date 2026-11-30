@@ -32,11 +32,14 @@ type PrivilegeRefusals struct {
 	Refusals []PrivilegeRefusal
 }
 
-// Checks returns the failed checks' numbers, lowest first.
+// Checks returns the failed checks' numbers, lowest first, each once however many refusals it
+// made.
 func (e *PrivilegeRefusals) Checks() []int {
 	out := make([]int, 0, len(e.Refusals))
 	for _, r := range e.Refusals {
-		out = append(out, r.Check)
+		if len(out) == 0 || out[len(out)-1] != r.Check {
+			out = append(out, r.Check)
+		}
 	}
 	return out
 }
@@ -94,17 +97,16 @@ type PrivilegeReport struct {
 //     later: SET or ALTER SYSTEM ON PARAMETER, grant options included). The manifest grants
 //     none, and one is a change to server behaviour the role was never meant to make —
 //     session_replication_role = replica switches off ordinary triggers and foreign keys.
-//  11. It can execute no SECURITY DEFINER routine outside the system schemas, whether or not it
-//     has USAGE on the routine's schema: a view it may read calls the routine without naming
-//     the schema. Such a routine runs as its owner, so executing it is a write with the
-//     owner's privileges; the manifest approves none. An extension's own callable routine is let
-//     through only while its ACL grants the role and PUBLIC nothing beyond what the extension
-//     installed it with. Trigger functions cannot be called, so they are judged by what fires
-//     them instead, whatever their EXECUTE grants, since firing checks none: no SECURITY DEFINER
-//     trigger, extension member or not, may sit on a relation the role's writes reach — directly,
-//     through partitions and inheritance children, through foreign-key referential actions, or
-//     through updatable views — no rule other than SELECT may sit on one, and no enabled event
-//     trigger (DDL or login) may run a SECURITY DEFINER function unless approved by name.
+//  11. No SECURITY DEFINER routine exists in the database unless approved by extension, schema
+//     and signature — the list is empty — whoever may execute it and wherever it is: a view
+//     calls a routine without naming its schema, a trigger fires one without asking for EXECUTE,
+//     and a referential action runs as a table's owner. Beyond that, on what the role's writes
+//     reach — directly, through partitions and inheritance children, through foreign-key
+//     referential actions, or through updatable views — no SECURITY DEFINER trigger and no rule
+//     other than SELECT may sit; on what a referential action reaches, which runs as the table's
+//     owner, no non-internal trigger at all, and no CHECK, DEFAULT, generated, domain or index
+//     expression calling code outside pg_catalog. No enabled event trigger (DDL or login) may
+//     run a SECURITY DEFINER function unless approved by name.
 //  12. No default privilege (ALTER DEFAULT PRIVILEGES) grants it or PUBLIC anything on objects
 //     created in its schema — whether set for that schema or, by the schema's owner, for every
 //     schema — and, once a migration job has applied grants, the owner's routines default to
@@ -364,13 +366,21 @@ func verifyPrivileges(ctx context.Context, db *gorm.DB, area string, manifest []
 	}
 
 	// 11.
-	definers, err := executableDefinerRoutines(db, who.Oid)
+	definers, err := unapprovedDefinerRoutines(db)
 	if err != nil {
 		return nil, fmt.Errorf("%s: check 11: %w", area, err)
 	}
 	if len(definers) > 0 {
-		refuse(11, "the login can execute SECURITY DEFINER routines, which run with their owner's "+
-			"privileges: %s", joinLimited(definers, 5))
+		refuse(11, "SECURITY DEFINER routines exist that no approval names; each runs with its "+
+			"owner's privileges for whoever, or whatever, invokes it: %s", joinLimited(definers, 5))
+	}
+	ownerRun, err := ownerExecutedCode(db, who.Oid)
+	if err != nil {
+		return nil, fmt.Errorf("%s: check 11: %w", area, err)
+	}
+	if len(ownerRun) > 0 {
+		refuse(11, "the login's deletes or updates reach tables through referential actions, which "+
+			"run as the table's owner, and run code there: %s", joinLimited(ownerRun, 5))
 	}
 	fired, err := firedDefinerTriggers(db, who.Oid)
 	if err != nil {
@@ -553,39 +563,61 @@ func heldParameterPrivileges(db *gorm.DB, role uint32) ([]string, error) {
 	return held, nil
 }
 
-// executableDefinerRoutines lists the SECURITY DEFINER routines role can execute outside the
-// system schemas.
+// DefinerApproval names one SECURITY DEFINER routine a verify-only start accepts: the extension
+// it belongs to ("" for none), its schema, and its signature as name(identity arguments), the way
+// pg_get_function_identity_arguments spells them.
+type DefinerApproval struct {
+	Extension string
+	Schema    string
+	Signature string
+}
+
+// approvedDefinerRoutines is the list of SECURITY DEFINER routines a verify-only start accepts.
+// Empty: no area needs one, and a stock TimescaleDB install has none
+// (TestAFreshDatabaseHasNoDefinerRoutine). An entry is a decision made here, by name, with its
+// reason — never one a catalog state can make, which is what the extension exemption it replaces
+// got wrong: ALTER EXTENSION … ADD FUNCTION makes any routine a member and records its current ACL
+// as the initial one.
+var approvedDefinerRoutines = map[DefinerApproval]bool{}
+
+// unapprovedDefinerRoutines lists every SECURITY DEFINER routine in the database that is not
+// approved, wherever it lives and whoever may execute it.
 //
-// 🔴 SCHEMA USAGE IS NOT ASKED, BECAUSE IT DOES NOT STAND BETWEEN THE ROLE AND THE ROUTINE. A
-// view resolves the routine when it is created; whoever reads the view later needs EXECUTE on the
-// routine and nothing on its schema. Check 7 lets the role SELECT outside its schema, so a view
-// it may read in public, over a definer routine in a schema it cannot use, still runs that
-// routine as its owner.
-//
-// Trigger and event-trigger functions are left out: they cannot be called, only fired, and what
-// fires them is a write the other checks govern. An extension's own routine is left out only
-// while its ACL grants role and PUBLIC no EXECUTE beyond what the extension installed it with
-// (pg_init_privs; no entry there means the built-in default): the extension's author decided who
-// may call it, and a grant added since is someone else's decision this check refuses.
-func executableDefinerRoutines(db *gorm.DB, role uint32) ([]string, error) {
-	var held []string
-	if err := db.Raw(`SELECT format('%I.%I(%s)', n.nspname, p.proname, pg_get_function_identity_arguments(p.oid))
+// 🔴 REACHABILITY AND ACLS ARE NOT ASKED, BECAUSE NEITHER BOUNDS WHO RUNS THE ROUTINE. Schema
+// USAGE does not (a view calls it without naming the schema), EXECUTE does not (a trigger fires
+// without asking, and a referential action evaluates a table's expressions as its owner, who may
+// execute anything the owner owns), and extension membership does not (it can be given to any
+// routine after the fact). A routine that runs as someone else is code a verify-only area did not
+// ship; the system schemas hold none.
+func unapprovedDefinerRoutines(db *gorm.DB) ([]string, error) {
+	type row struct {
+		Extension string
+		Schema    string
+		Signature string
+		Label     string
+	}
+	var rows []row
+	if err := db.Raw(`SELECT coalesce((SELECT e.extname FROM pg_depend d JOIN pg_extension e ON e.oid = d.refobjid
+		           WHERE d.classid = 'pg_proc'::regclass AND d.objid = p.oid AND d.deptype = 'e'
+		             AND d.refclassid = 'pg_extension'::regclass LIMIT 1), '') AS extension,
+			n.nspname AS schema,
+			format('%s(%s)', p.proname, pg_get_function_identity_arguments(p.oid)) AS signature,
+			format('%I.%I(%s)', n.nspname, p.proname, pg_get_function_identity_arguments(p.oid)) AS label
 		FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
-		LEFT JOIN pg_init_privs i ON i.classoid = 'pg_proc'::regclass AND i.objoid = p.oid AND i.objsubid = 0
 		WHERE p.prosecdef
-		  AND n.nspname NOT IN ('pg_catalog', 'information_schema')
-		  AND n.nspname NOT LIKE 'pg\_toast%' AND n.nspname NOT LIKE 'pg\_temp\_%'
-		  AND p.prorettype NOT IN ('trigger'::regtype, 'event_trigger'::regtype)
-		  AND has_function_privilege(?::oid, p.oid, 'EXECUTE')
-		  AND (NOT EXISTS (SELECT 1 FROM pg_depend d WHERE d.classid = 'pg_proc'::regclass
-		                   AND d.objid = p.oid AND d.deptype = 'e')
-		       OR EXISTS (SELECT 1 FROM aclexplode(coalesce(p.proacl, acldefault('f', p.proowner))) a
-		                  WHERE a.grantee IN (?::oid, 0) AND a.privilege_type = 'EXECUTE'
-		                    AND NOT EXISTS (
-		                      SELECT 1 FROM aclexplode(coalesce(i.initprivs, acldefault('f', p.proowner))) b
-		                      WHERE b.grantee = a.grantee AND b.privilege_type = 'EXECUTE')))
-		ORDER BY 1`, role, role).Scan(&held).Error; err != nil {
+		ORDER BY 2, 3`).Scan(&rows).Error; err != nil {
 		return nil, err
+	}
+	var held []string
+	for _, r := range rows {
+		if approvedDefinerRoutines[DefinerApproval{Extension: r.Extension, Schema: r.Schema, Signature: r.Signature}] {
+			continue
+		}
+		label := r.Label
+		if r.Extension != "" {
+			label += " (extension " + r.Extension + ")"
+		}
+		held = append(held, label)
 	}
 	return held, nil
 }
@@ -605,20 +637,21 @@ func executableDefinerRoutines(db *gorm.DB, role uint32) ([]string, error) {
 //     a superset of its base relation, which is the direction that fails closed.
 //
 // Each step is taken from every relation already reached, so chains of any of the three, mixed,
-// are followed to the end.
+// are followed to the end. reach.owner is true once a path has passed a referential action:
+// from there on, the writes run as a table owner, not as the role (ownerExecutedCode).
 const reachableWritesCTE = `WITH RECURSIVE
-	edges(src, dst) AS (
-	  SELECT h.inhparent, h.inhrelid FROM pg_inherits h
+	edges(src, dst, fk) AS (
+	  SELECT h.inhparent, h.inhrelid, false FROM pg_inherits h
 	  UNION ALL
-	  SELECT k.confrelid, k.conrelid FROM pg_constraint k
+	  SELECT k.confrelid, k.conrelid, true FROM pg_constraint k
 	  WHERE k.contype = 'f' AND (k.confdeltype IN ('c', 'n', 'd') OR k.confupdtype IN ('c', 'n', 'd'))
 	  UNION ALL
-	  SELECT w.ev_class, d.refobjid FROM pg_rewrite w
+	  SELECT w.ev_class, d.refobjid, false FROM pg_rewrite w
 	  JOIN pg_depend d ON d.classid = 'pg_rewrite'::regclass AND d.objid = w.oid
 	   AND d.refclassid = 'pg_class'::regclass AND d.refobjid <> w.ev_class
 	  WHERE w.rulename = '_RETURN'),
-	reach(relid) AS (
-	  SELECT c.oid FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+	reach(relid, owner) AS (
+	  SELECT c.oid, false FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
 	  WHERE c.relkind IN ('r', 'p', 'v', 'f')
 	    AND n.nspname NOT IN ('pg_catalog', 'information_schema')
 	    AND (has_table_privilege(?::oid, c.oid, 'INSERT') OR has_table_privilege(?::oid, c.oid, 'UPDATE')
@@ -626,7 +659,7 @@ const reachableWritesCTE = `WITH RECURSIVE
 	         OR has_any_column_privilege(?::oid, c.oid, 'INSERT')
 	         OR has_any_column_privilege(?::oid, c.oid, 'UPDATE'))
 	  UNION
-	  SELECT e.dst FROM reach r JOIN edges e ON e.src = r.relid)
+	  SELECT e.dst, r.owner OR e.fk FROM reach r JOIN edges e ON e.src = r.relid)
 `
 
 // firedDefinerTriggers lists the SECURITY DEFINER trigger functions attached to a relation the
@@ -702,6 +735,64 @@ func enabledDefinerEventTriggers(db *gorm.DB) ([]string, error) {
 		if !approvedEventTriggers[r.Name] {
 			held = append(held, r.Label)
 		}
+	}
+	return held, nil
+}
+
+// ownerExecutedCode lists, on every relation a referential action writes (reach.owner), the code
+// that write runs as the table's owner: every trigger that is not internal (the foreign keys' own
+// are), SECURITY INVOKER included, since it is invoked by the owner; and every CHECK, DEFAULT,
+// generated column, domain constraint and index expression that calls a function or operator
+// outside pg_catalog. A referential action plans and executes as the referencing table's owner,
+// so a function the role may not execute is executed all the same.
+//
+// It fails closed on what it cannot read: anything recorded as depending on a routine or operator
+// outside pg_catalog counts, whatever the routine does.
+func ownerExecutedCode(db *gorm.DB, role uint32) ([]string, error) {
+	var held []string
+	if err := db.Raw(reachableWritesCTE+`, owned AS (SELECT DISTINCT relid FROM reach WHERE owner),
+	foreign_code(classid, objid) AS (
+	  SELECT d.classid, d.objid FROM pg_depend d
+	  JOIN pg_proc p ON d.refclassid = 'pg_proc'::regclass AND p.oid = d.refobjid
+	  WHERE p.pronamespace <> 'pg_catalog'::regnamespace
+	  UNION
+	  SELECT d.classid, d.objid FROM pg_depend d
+	  JOIN pg_operator o ON d.refclassid = 'pg_operator'::regclass AND o.oid = d.refobjid
+	  WHERE o.oprnamespace <> 'pg_catalog'::regnamespace),
+	domains(rel, attname, typ) AS (
+	  SELECT a.attrelid, a.attname, a.atttypid FROM pg_attribute a JOIN owned o ON o.relid = a.attrelid
+	  WHERE a.attnum > 0 AND NOT a.attisdropped
+	  UNION
+	  SELECT dm.rel, dm.attname, t.typbasetype FROM domains dm JOIN pg_type t ON t.oid = dm.typ
+	  WHERE t.typtype = 'd')
+	SELECT DISTINCT label FROM (
+	  SELECT format('trigger %I on %I.%I', t.tgname, n.nspname, c.relname) AS label
+	  FROM owned o JOIN pg_trigger t ON t.tgrelid = o.relid AND NOT t.tgisinternal
+	  JOIN pg_class c ON c.oid = o.relid JOIN pg_namespace n ON n.oid = c.relnamespace
+	  UNION ALL
+	  SELECT format('check constraint %I on %I.%I', k.conname, n.nspname, c.relname)
+	  FROM owned o JOIN pg_constraint k ON k.conrelid = o.relid AND k.contype = 'c'
+	  JOIN foreign_code f ON f.classid = 'pg_constraint'::regclass AND f.objid = k.oid
+	  JOIN pg_class c ON c.oid = o.relid JOIN pg_namespace n ON n.oid = c.relnamespace
+	  UNION ALL
+	  SELECT format('default or generated expression of %I.%I.%I', n.nspname, c.relname, a.attname)
+	  FROM owned o JOIN pg_attrdef ad ON ad.adrelid = o.relid
+	  JOIN foreign_code f ON f.classid = 'pg_attrdef'::regclass AND f.objid = ad.oid
+	  JOIN pg_attribute a ON a.attrelid = ad.adrelid AND a.attnum = ad.adnum
+	  JOIN pg_class c ON c.oid = o.relid JOIN pg_namespace n ON n.oid = c.relnamespace
+	  UNION ALL
+	  SELECT format('domain constraint %I on %I.%I.%I', k.conname, n.nspname, c.relname, dm.attname)
+	  FROM domains dm JOIN pg_constraint k ON k.contypid = dm.typ
+	  JOIN foreign_code f ON f.classid = 'pg_constraint'::regclass AND f.objid = k.oid
+	  JOIN pg_class c ON c.oid = dm.rel JOIN pg_namespace n ON n.oid = c.relnamespace
+	  UNION ALL
+	  SELECT format('index expression of %I.%I', n.nspname, ic.relname)
+	  FROM owned o JOIN pg_index x ON x.indrelid = o.relid
+	  JOIN pg_class ic ON ic.oid = x.indexrelid
+	  JOIN foreign_code f ON f.classid = 'pg_class'::regclass AND f.objid = x.indexrelid
+	  JOIN pg_namespace n ON n.oid = ic.relnamespace) found
+	ORDER BY 1`, role, role, role, role, role, role).Scan(&held).Error; err != nil {
+		return nil, err
 	}
 	return held, nil
 }
