@@ -131,7 +131,7 @@ func TestEditsKeepTheCommandLinesExplicitness(t *testing.T) {
 	}
 }
 
-// ðŸ”´ The drawer drops no flag: every flag the command line gave is either on the
+// 🔴 The drawer drops no flag: every flag the command line gave is either on the
 // cluster choices screen, an editor, or carried by name.
 func TestTheDrawerCarriesEveryFlagGiven(t *testing.T) {
 	saveChoiceFlags(t)
