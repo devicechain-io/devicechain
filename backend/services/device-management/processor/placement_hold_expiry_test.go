@@ -75,12 +75,19 @@ func TestTheMaximumAgeRunsFromTheFirstHold(t *testing.T) {
 
 // A source whose outputs are queued or being re-sent is not expired: its re-send is in flight,
 // and the hold stays its heartbeat owner until it settles or is held (idle) again.
+//
+// The age is read from an injected clock, so "past the maximum age" is the test's decision and
+// not a race between a sleep and the poll ticker: the clock is moved well past the age while the
+// re-send is blocked, and the test waits until the loop has completed an expiry poll that read
+// the moved clock before it judges the hold.
 func TestABusyHoldIsNotExpiredUntilIdle(t *testing.T) {
 	sending, release := make(chan struct{}), make(chan struct{})
 	gauge := prometheus.NewGauge(prometheus.GaugeOpts{Name: "held"})
 	fallback := newFallbackCounter()
+	clock := newStepClock(time.Unix(1700000000, 0))
 	h := startPlacementHolds(placementHoldConfig{check: func(string) error { return nil },
-		gauge: gauge, fallback: fallback, beat: time.Millisecond, poll: time.Millisecond, maxAge: 20 * time.Millisecond},
+		gauge: gauge, fallback: fallback, beat: time.Millisecond, poll: time.Millisecond,
+		maxAge: time.Minute, now: clock.now},
 		func(ctx context.Context, _ resolvedItem) bool {
 			close(sending)
 			select {
@@ -93,7 +100,8 @@ func TestABusyHoldIsNotExpiredUntilIdle(t *testing.T) {
 	c := heldCoord(1, &beatAck{})
 	require.True(t, h.hold(c))
 	<-sending
-	time.Sleep(60 * time.Millisecond) // well past the maximum age
+	clock.advance(10 * time.Minute) // well past the maximum age
+	clock.awaitReads(t, 2)          // the second read starts a poll after one that saw the moved clock
 	require.EqualValues(t, 1, testutil.ToFloat64(gauge), "a re-send in flight keeps its hold")
 	require.Zero(t, testutil.ToFloat64(fallback.WithLabelValues(placementFallbackExpired)))
 	close(release)
@@ -101,6 +109,40 @@ func TestABusyHoldIsNotExpiredUntilIdle(t *testing.T) {
 	require.True(t, h.hold(c))
 	require.Eventually(t, func() bool { return testutil.ToFloat64(gauge) == 0 }, 2*time.Second, time.Millisecond)
 	require.EqualValues(t, 1, testutil.ToFloat64(fallback.WithLabelValues(placementFallbackExpired)))
+}
+
+// stepClock is a clock that moves only when the test moves it, and counts its reads so a test can
+// wait for the reader to have seen a move.
+type stepClock struct {
+	at    atomic.Int64 // UnixNano
+	reads atomic.Int64
+	// mark is reads when the clock was last moved.
+	mark atomic.Int64
+}
+
+func newStepClock(start time.Time) *stepClock {
+	c := &stepClock{}
+	c.at.Store(start.UnixNano())
+	return c
+}
+
+// now counts the read BEFORE loading the time, so a read counted after advance returned sees
+// the moved clock.
+func (c *stepClock) now() time.Time {
+	c.reads.Add(1)
+	return time.Unix(0, c.at.Load())
+}
+
+func (c *stepClock) advance(d time.Duration) {
+	c.at.Add(int64(d))
+	c.mark.Store(c.reads.Load())
+}
+
+// awaitReads waits until the clock has been read n times since it was last moved.
+func (c *stepClock) awaitReads(t *testing.T, n int64) {
+	t.Helper()
+	require.Eventually(t, func() bool { return c.reads.Load()-c.mark.Load() >= n }, 5*time.Second, time.Millisecond,
+		"the hold loop did not read the moved clock")
 }
 
 // A full hold counts every source it turns away, by reason.
