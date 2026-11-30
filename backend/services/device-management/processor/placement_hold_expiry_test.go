@@ -84,7 +84,7 @@ func TestABusyHoldIsNotExpiredUntilIdle(t *testing.T) {
 	sending, release := make(chan struct{}), make(chan struct{})
 	gauge := prometheus.NewGauge(prometheus.GaugeOpts{Name: "held"})
 	fallback := newFallbackCounter()
-	clock := newStepClock(time.Unix(1700000000, 0))
+	clock := newHoldClock(time.Unix(1700000000, 0))
 	h := startPlacementHolds(placementHoldConfig{check: func(string) error { return nil },
 		gauge: gauge, fallback: fallback, beat: time.Millisecond, poll: time.Millisecond,
 		maxAge: time.Minute, now: clock.now},
@@ -111,35 +111,35 @@ func TestABusyHoldIsNotExpiredUntilIdle(t *testing.T) {
 	require.EqualValues(t, 1, testutil.ToFloat64(fallback.WithLabelValues(placementFallbackExpired)))
 }
 
-// stepClock is a clock that moves only when the test moves it, and counts its reads so a test can
+// holdClock is a clock that moves only when the test moves it, and counts its reads so a test can
 // wait for the reader to have seen a move.
-type stepClock struct {
+type holdClock struct {
 	at    atomic.Int64 // UnixNano
 	reads atomic.Int64
 	// mark is reads when the clock was last moved.
 	mark atomic.Int64
 }
 
-func newStepClock(start time.Time) *stepClock {
-	c := &stepClock{}
+func newHoldClock(start time.Time) *holdClock {
+	c := &holdClock{}
 	c.at.Store(start.UnixNano())
 	return c
 }
 
 // now counts the read BEFORE loading the time, so a read counted after advance returned sees
 // the moved clock.
-func (c *stepClock) now() time.Time {
+func (c *holdClock) now() time.Time {
 	c.reads.Add(1)
 	return time.Unix(0, c.at.Load())
 }
 
-func (c *stepClock) advance(d time.Duration) {
+func (c *holdClock) advance(d time.Duration) {
 	c.at.Add(int64(d))
 	c.mark.Store(c.reads.Load())
 }
 
 // awaitReads waits until the clock has been read n times since it was last moved.
-func (c *stepClock) awaitReads(t *testing.T, n int64) {
+func (c *holdClock) awaitReads(t *testing.T, n int64) {
 	t.Helper()
 	require.Eventually(t, func() bool { return c.reads.Load()-c.mark.Load() >= n }, 5*time.Second, time.Millisecond,
 		"the hold loop did not read the moved clock")
