@@ -84,6 +84,16 @@
 #                                 redacted by the repair pass; the repair, baseline and trigger controls each
 #                                 fail their check. Skips BY NAME on a build that serves no bulk change and is
 #                                 not expected to; FAILS when DC_EXPECT_BULK_CHANGES=1 or the tree serves them
+#   hack/upgrade-rig.sh automation the automation area is enabled on the upgraded instance while BASELINE pods
+#                                 still serve: its migration finishes before its first pod exists, the
+#                                 baseline pods carry on, a baseline user-management with no credential for
+#                                 the area answers its mint 503 and the area reports DEPENDENCY_UNAVAILABLE,
+#                                 it recovers within two minutes of an upgraded one returning, and a tenant
+#                                 purge by the baseline erases that tenant's intents and nothing else; every
+#                                 judge is shown red against a defect planted on the instance. Skips BY NAME
+#                                 unless DC_EXPECT_AUTOMATION=1, and then `ranwhat` refuses a run that did not
+#                                 do it. Its publish check (D5) is not built: it skips by name on a tree
+#                                 without the publish seam, and on a tree with it the stage ENDS RED naming D5
 #   hack/upgrade-rig.sh all      up, then whichever drill `mode` names
 #   hack/upgrade-rig.sh down      dcctl destroy the instance (with the working tree's
 #                                 dcctl), then delete the cluster, dcctl's local state
@@ -1369,7 +1379,7 @@ cmd_up() {
   chmod 700 "$work"
   # The marker from a previous session must not certify this one. See ran_file. The
   # infrastructure readings taken before the upgrade, likewise: see infra_before_file.
-  rm -f "$ran_file" "$infra_before_file" "$infra_inventory_before" "$cluster_target_file"
+  rm -f "$ran_file" "$infra_before_file" "$infra_inventory_before" "$cluster_target_file" "${work:?}/automation-ran"
   build_apiprobe
   extract_baseline
   build_baseline_dcctl
@@ -4854,6 +4864,1498 @@ see the hazard it exists for."
   note "control: with an unprotected writer, at least one recorded prior is WRONG ✓ (the before-image check can fail, and the guard is what holds it)"
 }
 
+# ---------------------------------------------------------------------------
+# automation — the automation area is enabled on the upgraded instance while pods of
+# the previous release still serve
+# ---------------------------------------------------------------------------
+#
+# THE CLAIM: an instance upgraded WITHOUT the automation area can have it enabled while pods of the
+# release it came from are still serving, and every party behaves: the area's migration finishes before
+# its first serving pod exists, the old pods carry on, an old user-management that holds no credential for
+# the area refuses it a token the documented way and the area says so instead of guessing, the area
+# recovers by itself once an upgraded user-management is back, and a tenant purge run by the OLD
+# user-management erases the tenant's intents and nothing else.
+#
+# "DURING THE ROLL" IS MODELLED, NOT ISSUED. `dcctl enable-area` refuses while the instance's services
+# and the dcctl are on different releases, so the area cannot literally be enabled mid-upgrade. What an
+# operator CAN reach is the state this stage builds: the upgrade is done, the area is enabled, and pods
+# of the previous release are still there. Copies of the baseline's pods are started BEFORE the enable
+# (so their pod spec is the one the upgrade wrote, with no credential for the area mounted), kept through
+# it, and then made the only user-management for the isolation checks.
+#
+# THE D-STAGES, each judged by a plain function of evidence strings (au_j_*), each with a control that
+# must turn that same function red on this instance:
+#
+#   D1   the migration Job completed before the first automation pod was created. Both times are read
+#        from watches opened before the enable starts: Helm deletes the succeeded Job, so afterwards
+#        there is nothing left to read. Controls: a completion time later than the pod's; no record.
+#   D2a  baseline pods started before the enable have no credential mount for the area, and are the
+#        same pods, unrestarted and Ready, after it. Controls: the upgraded user-management's own spec
+#        (it has the mount); the upgraded user-management's pods (the enable rolls them).
+#   D2b  a baseline IMAGE on the pod spec the enable wrote has the mount, starts, stays Ready, and
+#        answers a mint with the status its own source predicts (au_baseline_mint_status). Controls: the
+#        pre-enable spec (no mount); the pre-enable pod (it answers 503). `oldpods` is then run again
+#        with the area on, planted-key control included.
+#   D3   with ONLY the pre-enable baseline user-management serving: the Service routes to those pods
+#        alone, the mint answers 503 (never 404, never 200), automation is restarted and stays started,
+#        and automationInfo is refused DEPENDENCY_UNAVAILABLE. Controls: an upgraded pod (200); a path
+#        nothing serves (404); the Service before the isolation; the answer before the isolation.
+#   D4   the upgraded user-management is restored: automationInfo answers within 120 s, and a restored
+#        pod counted an issued token for the area. Controls: both judged before the restore.
+#   D5   NOT BUILT. It skips by name only on a tree without the publish seam
+#        (services/automation/seamclient): there every publish is refused DEPENDENCY_UNAVAILABLE whoever
+#        answers, so "refused while only the baseline device-management serves" would pass without
+#        measuring anything. On a tree WITH the seam it is judgeable, and the stage ends red (below).
+#   D6   the area's role can log in and its mint Secret and both configuration Secrets are dcctl's; a
+#        tenant holding intents is purged by the BASELINE user-management alone: its intent rows are
+#        gone, another tenant's intent rows and attribute rows are byte-identical, and no bulk change
+#        carries an intent initiator. Controls: D6a judged before the purge; D6b a changed attribute
+#        row; D6c the surviving tenant's intents deleted. D6b and D6c are planted in a transaction that
+#        is read inside and rolled back, and the digest is read again afterwards.
+#   D7   the automation pod's own broker probe counted a FRESH refusal: its refused count, read from the
+#        same pod at the start and the end of a window, rose by at least one. A lifetime count of one
+#        or more is not accepted. Controls: the start value read as the end; another pod read as the end.
+#   D8   `ranwhat` judges the record this stage writes: every D-stage passed or skipped by name, only
+#        D5 skipped, and every control of a passed stage red in the same run.
+#
+# 🔴 THE SKIPPABLE STAGE FAILS, NEVER SKIPS, ONCE THE TREE WIRES WHAT IT JUDGES. au_stage_gate reads the
+# working tree: when the seam client is there, D5 is judgeable, and this stage does not judge it yet. It
+# then says so at the start, runs and judges every other D-stage, and ENDS RED naming D5: the record it
+# writes lists D5 as neither passed nor skipped, which `ranwhat` refuses as well. A check that has become
+# possible is never reported as a named skip.
+#
+# 🔴 THE WHOLE STAGE SKIPS BY NAME UNLESS DC_EXPECT_AUTOMATION=1, and says so in the record. A typo in
+# the variable is refused: it must not read as "not expected".
+#
+# WHAT THIS DOES NOT COVER, said plainly:
+#   - the mixed state is copies of the baseline's Deployments beside the upgraded ones, as in the
+#     attrlock and bulkchange phases, not a paused rollout;
+#   - "automation obtained no token" is read from user-management's answer to the area's own
+#     credential and from the area's refusal, not from inside the automation process;
+#   - automation staying started, the 120 s bound and the intent-initiator count have recorded
+#     fixtures in the selftest and no defect planted on the instance;
+#   - whether a pod lost its role or its Secrets is the intent rig's subject, not this one's.
+au_area="automation"
+au_dir="$work/automation"
+au_record="$work/automation-ran"
+au_port_um=18469
+au_port_mint=18470
+au_recover_limit=120
+au_pre_areas="$oldpod_areas device-management"
+# Every D-stage a run must account for, passed or skipped by name. D8 is the record itself.
+au_stage_list="D1 D2a D2b D3 D4 D5 D6 D7"
+# The only stage that may skip, and only while the tree has not wired what it judges.
+au_skippable="D5"
+# The broker probe runs once a minute; the window allows two and a half of them.
+au_probe_window=150
+au_pids=()
+au_names=()
+au_um_deploy=""
+au_um_replicas=""
+au_passed=""
+au_reds=""
+au_internal_port=""
+au_pg=""
+
+# Every judge. The selftest requires each to have a recorded pass and a recorded fail, and every
+# function named au_j_* to be listed here.
+AU_JUDGES=(
+  au_j_migrated_first au_j_no_area_mount au_j_has_mount au_j_pods_kept au_j_routes_only au_j_http
+  au_j_mint_refused au_j_info_unavailable au_j_info_healthy au_j_started au_j_within au_j_token_issued
+  au_j_secret_stamped au_j_role_login au_j_purged au_j_survivors au_j_sentinel au_j_no_intent_initiator
+  au_j_fresh_refusals au_j_ranwhat
+)
+
+# au_controls_of <D-stage> prints the controls that must have gone red for that stage's pass to count.
+au_controls_of() {
+  case "$1" in
+  D1) echo "D1-late D1-norecord" ;;
+  D2a) echo "D2a-mount D2a-rolled" ;;
+  D2b) echo "D2b-nomount D2b-unmounted" ;;
+  D3) echo "D3-new D3-404 D3-routes D3-healthy" ;;
+  D4) echo "D4-early D4-notoken" ;;
+  D6) echo "D6a D6b D6c D6-secret D6-role" ;;
+  D7) echo "D7-nodelta D7-otherpod" ;;
+  D5) echo "" ;;
+  *) return 1 ;;
+  esac
+}
+
+# au_control_judge <control> prints the judge that control must turn red.
+au_control_judge() {
+  case "$1" in
+  D1-late | D1-norecord) echo au_j_migrated_first ;;
+  D2a-mount) echo au_j_no_area_mount ;;
+  D2a-rolled) echo au_j_pods_kept ;;
+  D2b-nomount) echo au_j_has_mount ;;
+  D2b-unmounted) echo au_j_http ;;
+  D3-new | D3-404) echo au_j_mint_refused ;;
+  D3-routes) echo au_j_routes_only ;;
+  D3-healthy) echo au_j_info_unavailable ;;
+  D4-early) echo au_j_info_healthy ;;
+  D4-notoken) echo au_j_token_issued ;;
+  D6a) echo au_j_purged ;;
+  D6b) echo au_j_sentinel ;;
+  D6c) echo au_j_survivors ;;
+  D6-secret) echo au_j_secret_stamped ;;
+  D6-role) echo au_j_role_login ;;
+  D7-nodelta | D7-otherpod) echo au_j_fresh_refusals ;;
+  *) return 1 ;;
+  esac
+}
+
+# ---- the gates. Pure. ------------------------------------------------------
+
+# au_expected <DC_EXPECT_AUTOMATION value> succeeds when this run must drive the stage, returns 1 when it
+# is not expected, and 2 for anything but empty, 0 or 1: a typo must not read as "not expected".
+au_expected() {
+  case "${1:-}" in
+  1) return 0 ;;
+  "" | 0) return 1 ;;
+  *) return 2 ;;
+  esac
+}
+
+# au_stage_gate <D5> <source tree> prints `skip` while that tree has not wired what the stage judges (for
+# D5, the publish seam client). Once it has, it prints `build` and fails (exit 1): the stage has become
+# judgeable, and a rig that went on skipping it would report a green it did not earn. Exit 2 when the tree
+# cannot be read or the stage has no gate. A test file is not the thing.
+au_stage_gate() {
+  local stage="$1" src="$2" dir hits=""
+  dir="$src/backend/services/automation"
+  [[ -d "$dir" ]] || { echo "no automation service at $src"; return 2; }
+  case "$stage" in
+  D5) hits="$(find "$dir/seamclient" -maxdepth 1 -name '*.go' ! -name '*_test.go' 2>/dev/null | sed -n 1p)" || true ;;
+  *) echo "no gate for stage '$stage'"; return 2 ;;
+  esac
+  if [[ -z "$hits" ]]; then
+    echo skip
+    return 0
+  fi
+  echo build
+  return 1
+}
+
+# au_baseline_mint_status <baseline source tree> prints the HTTP status that baseline's user-management
+# gives the area's own credential WHEN IT HAS THE CREDENTIAL MOUNTED, read from the baseline's own source:
+# `none` when it does not serve the area-bound mint at all, 200 when its service ceiling knows automation,
+# 403 when it serves the mint and its ceiling does not (the credential matches, and the ceiling then
+# refuses a caller it has no entry for). Exit 2 when the tree cannot be read.
+au_baseline_mint_status() {
+  local auth="$1/backend/core/auth"
+  [[ -d "$auth" ]] || { echo "no core/auth at $1" >&2; return 2; }
+  grep -rqsF --include='*.go' --exclude='*_test.go' '"/auth/area-service-token"' "$auth" || { echo none; return 0; }
+  [[ -f "$auth/service_ceiling.go" ]] || { echo "no service ceiling at $1" >&2; return 2; }
+  if awk '/^var serviceCallers = /{ on = 1 } on { print } on && /^}/{ exit }' "$auth/service_ceiling.go" |
+    grep -qE '^[[:space:]]*"automation":'; then
+    echo 200
+  else
+    echo 403
+  fi
+}
+
+# ---- reading the watches and the metrics. Pure: stdin in, one value out. ----
+
+# au_job_completed reads a `kubectl get jobs --watch -o json` stream and prints the earliest completion
+# time of a Job that reached Complete, or nothing. A stream cut off mid-object still yields what came
+# before the cut.
+au_job_completed() {
+  { jq -r 'if .kind == "List" then .items[] else (.object // .) end
+      | select(.kind == "Job")
+      | select(any(.status.conditions[]?; .type == "Complete" and .status == "True"))
+      | .status.completionTime // empty' 2>/dev/null || true; } | tr -d '\r' | sort | sed -n 1p
+}
+
+# au_first_pod reads a `kubectl get pods --watch -o json` stream and prints the earliest creation time
+# of a pod that is not the migration Job's, or nothing.
+au_first_pod() {
+  { jq -r 'if .kind == "List" then .items[] else (.object // .) end
+      | select(.kind == "Pod")
+      | select((.metadata.labels["devicechain.io/component"] // "") != "area-migrate")
+      | .metadata.creationTimestamp // empty' 2>/dev/null || true; } | tr -d '\r' | sort | sed -n 1p
+}
+
+# au_mint_issued <area> reads a /metrics page and prints the issued-token count for that area, summed
+# over every series of area_mint_requests_total that carries both labels. No such series prints 0.
+au_mint_issued() {
+  awk -v a="area=\"$1\"" -v r='result="issued"' '
+    /^#/ { next }
+    index($1, "area_mint_requests_total{") && index($1, a) && index($1, r) { s += $NF }
+    END { printf "%d", s }'
+}
+
+# au_probe_refused reads an automation pod's /metrics page and prints how many anonymous broker probes it
+# counted as refused. It prints NOTHING when the page has no such series: a counter that is not there is
+# not a count of zero.
+au_probe_refused() {
+  awk '/^#/ { next }
+    index($1, "automation_broker_probe_total{") && index($1, "result=\"refused\"") { s += $NF; found = 1 }
+    END { if (found) printf "%d", s }'
+}
+
+# au_record_field <name> <record tail> prints the comma list recorded under name= as words.
+au_record_field() {
+  tr ' ' '\n' <<<"$2" | sed -n "s/^$1=//p" | tr ',' ' '
+}
+
+# ---- THE JUDGES. Plain functions of plain evidence strings: no cluster, no kubectl. Each prints one line
+# and returns 0 (green) or 1 (red). EMPTY evidence is never green: a judge that read nothing has measured
+# nothing. None of them echoes a credential or a token. ---------------------------------------------
+
+au_is_num() { [[ "${1:-}" =~ ^[0-9]+$ ]]; }
+au_is_time() { [[ "${1:-}" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]]; }
+
+# au_j_migrated_first <label> <Job completion time> <first pod creation time>: both were recorded, and
+# the migration completed no later than the pod was created. Kubernetes stamps whole seconds and Helm
+# creates the Deployment only after its hook returns, so the same second is accepted; a later one is not.
+au_j_migrated_first() {
+  au_is_time "${2:-}" || { echo "$1: no migration Job completion was recorded ('${2:-}'); the evidence must exist"; return 1; }
+  au_is_time "${3:-}" || { echo "$1: no automation pod creation was recorded ('${3:-}')"; return 1; }
+  [[ ! "$2" > "$3" ]] || { echo "$1: the migration completed at $2, AFTER the first pod was created at $3"; return 1; }
+  echo "$1: migration complete $2, first pod created $3"
+}
+
+# au_j_no_area_mount <label> <volume names of the pod spec read, one per line>: the spec was read, and no
+# volume is an area's mint credential (mint-<area>).
+au_j_no_area_mount() {
+  local found
+  [[ -n "${2:-}" ]] || { echo "$1: the pod spec listed no volumes at all; it was not read"; return 1; }
+  found="$(grep -E '^mint-' <<<"$2" | tr '\n' ' ' || true)"
+  [[ -z "$found" ]] || { echo "$1: the spec mounts an area credential (${found% })"; return 1; }
+  echo "$1: no area credential is mounted"
+}
+
+# au_j_has_mount <label> <volume names> <volume that must be there>
+au_j_has_mount() {
+  [[ -n "${2:-}" && -n "${3:-}" ]] || { echo "$1: the pod spec listed no volumes at all; it was not read"; return 1; }
+  grep -qxF -- "$3" <<<"$2" || { echo "$1: the spec has no volume '$3'"; return 1; }
+  echo "$1: the spec mounts '$3'"
+}
+
+# au_j_pods_kept <label> <before> <after>: the pods (one `<uid> <restarts> <True|False>` line each) are the
+# same ones, none restarted, and every one is Ready now.
+au_j_pods_kept() {
+  local bad
+  [[ -n "${2:-}" && -n "${3:-}" ]] || { echo "$1: a pod reading is empty; nothing was measured"; return 1; }
+  bad="$(grep -cvE '^[^ ]+ [0-9]+ True$' <<<"$3" || true)"
+  [[ "$bad" == 0 ]] || { echo "$1: $bad pod(s) are not Ready"; return 1; }
+  [[ "$(awk '{ print $1, $2 }' <<<"$2" | sort)" == "$(awk '{ print $1, $2 }' <<<"$3" | sort)" ]] ||
+    { echo "$1: these are not the pods that were running before (replaced or restarted)"; return 1; }
+  echo "$1: $(grep -c . <<<"$3") pod(s), the same ones, none restarted, all Ready"
+}
+
+# au_j_routes_only <label> <the Service's endpoint addresses> <the addresses it must route to>: the two
+# sets are read and equal.
+au_j_routes_only() {
+  local eps want
+  eps="$(tr ' ,' '\n\n' <<<"${2:-}" | { grep . || true; } | sort -u)"
+  want="$(tr ' ,' '\n\n' <<<"${3:-}" | { grep . || true; } | sort -u)"
+  [[ -n "$eps" && -n "$want" ]] || { echo "$1: an address list is empty; nothing was measured"; return 1; }
+  [[ "$eps" == "$want" ]] ||
+    { echo "$1: the Service routes to [$(tr '\n' ' ' <<<"$eps" | sed 's/ $//')], not only to [$(tr '\n' ' ' <<<"$want" | sed 's/ $//')]"; return 1; }
+  echo "$1: the Service routes only to [$(tr '\n' ' ' <<<"$eps" | sed 's/ $//')]"
+}
+
+# au_j_http <label> <got> <want>: an HTTP status was exactly the wanted one. 000 is curl's "no answer".
+au_j_http() {
+  [[ "${2:-}" =~ ^[0-9]{3}$ && "${3:-}" =~ ^[0-9]{3}$ && "${2:-}" != 000 ]] ||
+    { echo "$1: HTTP status '${2:-}' (wanted '${3:-}') is not a status; the probe did not answer"; return 1; }
+  [[ "$2" == "$3" ]] || { echo "$1: HTTP $2, wanted $3"; return 1; }
+  echo "$1: HTTP $2"
+}
+
+# au_j_mint_refused <label> <HTTP status>: a user-management holding no credential for the area answered
+# the area's mint 503. Nothing else is accepted, and the two answers that would be easy to wave through
+# are named: 404 has no explanation on a baseline that serves the mint, and 200 is a token.
+au_j_mint_refused() {
+  case "${2:-}" in
+  503) echo "$1: HTTP 503, what a user-management holding no credential for the area answers" ;;
+  404)
+    echo "$1: HTTP 404, which nothing explains: this baseline serves the mint and answers 503 without a credential"
+    return 1
+    ;;
+  200)
+    echo "$1: HTTP 200, a token was issued: this user-management holds the area's credential"
+    return 1
+    ;;
+  *)
+    if [[ "${2:-}" =~ ^[0-9]{3}$ && "${2:-}" != 000 ]]; then
+      echo "$1: HTTP $2, wanted 503"
+    else
+      echo "$1: '${2:-}' is not an HTTP status; the probe did not answer"
+    fi
+    return 1
+    ;;
+  esac
+}
+
+# au_j_info_unavailable <label> <GraphQL response>: automationInfo was refused, and every error carries
+# the code DEPENDENCY_UNAVAILABLE.
+au_j_info_unavailable() {
+  local codes
+  [[ -n "${2:-}" ]] || { echo "$1: no answer to read"; return 1; }
+  codes="$(jq -r 'if type == "object" then [(.errors // [])[] | .extensions.code // "none"] | unique | join(",") else error("not an object") end' <<<"$2" 2>/dev/null | tr -d '\r')" ||
+    { echo "$1: the answer is not a GraphQL response"; return 1; }
+  [[ -n "$codes" ]] || { echo "$1: automationInfo answered with no error: the tenant's standing was confirmed"; return 1; }
+  [[ "$codes" == DEPENDENCY_UNAVAILABLE ]] || { echo "$1: refused with [$codes], wanted DEPENDENCY_UNAVAILABLE"; return 1; }
+  echo "$1: refused DEPENDENCY_UNAVAILABLE"
+}
+
+# au_j_info_healthy <label> <GraphQL response>: automationInfo answered, with no error and a compiler build.
+au_j_info_healthy() {
+  local build
+  [[ -n "${2:-}" ]] || { echo "$1: no answer to read"; return 1; }
+  build="$(jq -er 'select(type == "object" and ((.errors // []) | length) == 0)
+    | .data.automationInfo.compilerBuild | select(type == "string" and length > 0)' <<<"$2" 2>/dev/null | tr -d '\r')" ||
+    { echo "$1: automationInfo did not answer (an error, or no compiler build)"; return 1; }
+  echo "$1: automationInfo answers (compiler build $build)"
+}
+
+# au_j_started <label> <pods> <pods with a running container> <restarts at start> <restarts at end>:
+# there are pods, every one is running, and none restarted over the window.
+au_j_started() {
+  au_is_num "${2:-}" && au_is_num "${3:-}" && au_is_num "${4:-}" && au_is_num "${5:-}" ||
+    { echo "$1: a pod reading is not a number ('${2:-}' '${3:-}' '${4:-}' '${5:-}')"; return 1; }
+  ((${2} >= 1)) || { echo "$1: no pods exist"; return 1; }
+  [[ "$2" == "$3" ]] || { echo "$1: $3 of $2 pods are running"; return 1; }
+  [[ "$4" == "$5" ]] || { echo "$1: the pods restarted (restart count $4 -> $5)"; return 1; }
+  echo "$1: $3 of $2 pods running, no restart over the window"
+}
+
+# au_j_within <label> <seconds taken> <limit>
+au_j_within() {
+  au_is_num "${2:-}" && au_is_num "${3:-}" || { echo "$1: the time taken '${2:-}' or the limit '${3:-}' is not a number"; return 1; }
+  ((${2} <= ${3})) || { echo "$1: took $2 s, more than the $3 s allowed"; return 1; }
+  echo "$1: took $2 s (limit $3 s)"
+}
+
+# au_j_token_issued <label> <restored pods read> <issued tokens they counted>: at least one restored pod
+# was read, and between them they issued the area a token. The pods did not exist before the restore, so
+# their count is a fresh one.
+au_j_token_issued() {
+  au_is_num "${2:-}" && au_is_num "${3:-}" || { echo "$1: the reading is not a number (pods '${2:-}', issued '${3:-}')"; return 1; }
+  ((${2} >= 1)) || { echo "$1: no restored user-management pod was read"; return 1; }
+  ((${3} >= 1)) || { echo "$1: $2 restored pod(s) issued the area no token"; return 1; }
+  echo "$1: $2 restored pod(s) issued the area $3 token(s)"
+}
+
+# au_j_secret_stamped <name> <exists 0|1> <component label> <area> <owner references>: present, and
+# stamped the way dcctl stamps what it writes.
+au_j_secret_stamped() {
+  [[ "${2:-}" == 1 ]] || { echo "Secret $1: absent"; return 1; }
+  [[ -n "${4:-}" && "${3:-}" == "${4:-}" ]] || { echo "Secret $1: component label '${3:-}' is not '${4:-}'"; return 1; }
+  au_is_num "${5:-}" && ((${5} >= 1)) || { echo "Secret $1: no owner reference (not written by dcctl)"; return 1; }
+  echo "Secret $1: present, component=$3, owned by the instance"
+}
+
+# au_j_role_login <role> <rolcanlogin as psql prints it: t, f, or nothing for no such role>
+au_j_role_login() {
+  case "${2:-}" in
+  t) echo "role $1: exists and can log in" ;;
+  f)
+    echo "role $1: exists but cannot log in"
+    return 1
+    ;;
+  *)
+    echo "role $1: does not exist"
+    return 1
+    ;;
+  esac
+}
+
+# au_j_purged <label> <the tenant's rows before the purge> <its rows now>: it held rows, and none is left.
+au_j_purged() {
+  au_is_num "${2:-}" && au_is_num "${3:-}" || { echo "$1: a row count is not a number (before '${2:-}', now '${3:-}')"; return 1; }
+  ((${2} >= 1)) || { echo "$1: the tenant held no rows before the purge, so none left proves nothing"; return 1; }
+  ((${3} == 0)) || { echo "$1: $3 of $2 row(s) remain"; return 1; }
+  echo "$1: all $2 row(s) are gone"
+}
+
+# au_j_survivors <label> <rows before> <rows now> <digest before> <digest now>: the OTHER tenant held
+# rows, still holds as many, and they are byte-identical.
+au_j_survivors() {
+  au_is_num "${2:-}" && au_is_num "${3:-}" || { echo "$1: a row count is not a number (before '${2:-}', now '${3:-}')"; return 1; }
+  ((${2} >= 1)) || { echo "$1: the surviving tenant held no rows, so nothing could have been lost"; return 1; }
+  [[ "$2" == "$3" ]] || { echo "$1: $3 row(s) where $2 were"; return 1; }
+  [[ "${4:-}" =~ ^[0-9a-f]{32,}$ && "${5:-}" =~ ^[0-9a-f]{32,}$ ]] || { echo "$1: a digest was not read"; return 1; }
+  [[ "$4" == "$5" ]] || { echo "$1: the rows changed (digest ${4:0:12} -> ${5:0:12})"; return 1; }
+  echo "$1: $3 row(s), byte-identical (digest ${5:0:12})"
+}
+
+# au_j_sentinel <label> <rows> <digest before> <digest now>: the rows of another area that the automation
+# area's login must never touch exist and are byte-identical.
+au_j_sentinel() {
+  au_is_num "${2:-}" || { echo "$1: the row count '${2:-}' is not a number"; return 1; }
+  ((${2} >= 1)) || { echo "$1: there is no sentinel row to compare"; return 1; }
+  [[ "${3:-}" =~ ^[0-9a-f]{32}$ && "${4:-}" =~ ^[0-9a-f]{32}$ ]] || { echo "$1: a digest was not read"; return 1; }
+  [[ "$3" == "$4" ]] || { echo "$1: the sentinel changed (digest ${3:0:12} -> ${4:0:12})"; return 1; }
+  echo "$1: $2 sentinel row(s), byte-identical (digest ${4:0:12})"
+}
+
+# au_j_no_intent_initiator <label> <bulk changes whose initiator is an intent>
+au_j_no_intent_initiator() {
+  au_is_num "${2:-}" || { echo "$1: the count '${2:-}' is not a number; the table was not read"; return 1; }
+  ((${2} == 0)) || { echo "$1: $2 bulk change(s) carry an intent initiator"; return 1; }
+  echo "$1: no bulk change carries an intent initiator"
+}
+
+# au_j_fresh_refusals <label> <pod read at the start> <pod read at the end> <refused at the start>
+# <refused at the end>: both readings are of the SAME pod, and its refused count rose by at least one
+# inside the window. A count that was already there proves nothing about now.
+au_j_fresh_refusals() {
+  [[ -n "${2:-}" && -n "${3:-}" ]] || { echo "$1: a reading names no pod"; return 1; }
+  [[ "$2" == "$3" ]] || { echo "$1: the start was read from $2 and the end from $3: not the same pod"; return 1; }
+  au_is_num "${4:-}" && au_is_num "${5:-}" ||
+    { echo "$1: a refused count was not read (start '${4:-}', end '${5:-}'): the pod serves no such counter"; return 1; }
+  ((${5} - ${4} >= 1)) || { echo "$1: the refused count moved by $((${5} - ${4})) in the window (from $4), wanted at least 1"; return 1; }
+  echo "$1: $2 counted $((${5} - ${4})) fresh refusal(s) in the window (from $4 to $5)"
+}
+
+# au_j_ranwhat <expected 0|1> <the record> <this run's baseline tag>: D8. The record is one line,
+# `skipped <tag> not-expected` or `ran <tag> passed=<D,..> skipped=<D,..> reds=<control,..>`. A run that
+# was expected must have RUN; every D-stage must have passed or skipped by name; only the skippable ones
+# may skip; and every control of a passed stage must have gone red in the same run.
+au_j_ranwhat() {
+  local expected="${1:-}" record="${2:-}" tag="${3:-}" verb rtag rest passed skipped reds s c bad=""
+  [[ "$expected" == 0 || "$expected" == 1 ]] || { echo "automation: the expectation '$expected' is neither 0 nor 1"; return 1; }
+  [[ -n "$record" && -n "$tag" ]] || { echo "automation: nothing was recorded: the stage neither ran nor skipped by name"; return 1; }
+  read -r verb rtag rest <<<"$record" || true
+  [[ "$rtag" == "$tag" ]] || { echo "automation: the record is for baseline '$rtag' and this run's is $tag: a marker from another session"; return 1; }
+  case "$verb" in
+  skipped)
+    [[ "$rest" == not-expected ]] || { echo "automation: skipped for a reason this rig does not know ('$rest')"; return 1; }
+    [[ "$expected" == 0 ]] || { echo "automation: SKIPPED, and DC_EXPECT_AUTOMATION=1 says it must run"; return 1; }
+    echo "automation: skipped by name (not expected: DC_EXPECT_AUTOMATION is not 1)"
+    return 0
+    ;;
+  ran) ;;
+  *)
+    echo "automation: the record '$record' is neither a run nor a named skip"
+    return 1
+    ;;
+  esac
+  passed=" $(au_record_field passed "$rest") "
+  skipped=" $(au_record_field skipped "$rest") "
+  reds=" $(au_record_field reds "$rest") "
+  for s in $au_stage_list; do
+    if [[ "$skipped" == *" $s "* ]]; then
+      [[ " $au_skippable " == *" $s "* ]] || bad+="$s was skipped, and it is not a stage that may be; "
+      [[ "$passed" != *" $s "* ]] || bad+="$s is recorded as both passed and skipped; "
+      continue
+    fi
+    if [[ "$passed" != *" $s "* ]]; then
+      bad+="$s neither passed nor skipped by name; "
+      continue
+    fi
+    for c in $(au_controls_of "$s"); do
+      [[ "$reds" == *" $c "* ]] || bad+="$s: control $c never went red; "
+    done
+  done
+  if [[ -n "$bad" ]]; then
+    echo "automation: ${bad%; }"
+    return 1
+  fi
+  echo "automation: ran against $tag; passed:$(sed 's/ $//' <<<"$passed"); skipped by name:$(sed 's/ $//' <<<"$skipped")"
+}
+
+# ---- the SQL the stage reads its verdicts from. Pure. ----------------------
+
+au_intent_rows_sql() { printf "SELECT count(*) FROM %s.intents WHERE tenant_id = '%s'" "$au_area" "$1"; }
+# One tenant's intents and their journal, every column, as one digest.
+au_intent_digest_sql() {
+  printf "SELECT md5(coalesce((SELECT string_agg(i::text, '|' ORDER BY i::text) FROM %s.intents i WHERE i.tenant_id = '%s'), '')) || md5(coalesce((SELECT string_agg(e::text, '|' ORDER BY e::text) FROM %s.intent_events e WHERE e.tenant_id = '%s'), ''))" \
+    "$au_area" "$1" "$au_area" "$1"
+}
+au_sentinel_rows_sql() { printf "SELECT count(*) FROM \"device-management\".entity_attributes WHERE tenant_id = '%s'" "$1"; }
+au_sentinel_digest_sql() {
+  printf "SELECT md5(coalesce((SELECT string_agg(t::text, '|' ORDER BY t::text) FROM \"device-management\".entity_attributes t WHERE t.tenant_id = '%s'), ''))" "$1"
+}
+au_initiator_sql() { printf "SELECT count(*) FROM \"device-management\".fleet_operations WHERE initiator LIKE 'intent:%%'"; }
+# au_planted_sql <statements> <read>: a defect planted in a transaction that is read inside and rolled back.
+# Triggers and foreign keys are off for that transaction only, so the plant is not refused by a guard that
+# has nothing to do with what the control is showing.
+au_planted_sql() {
+  printf "BEGIN; SET LOCAL session_replication_role = replica; %s; %s; ROLLBACK;" "$1" "$2"
+}
+
+# ---- everything below reads or changes the cluster. -------------------------
+
+au_k() { kubectl --context "$kube_context" -n "$(instance_namespace)" "$@"; }
+
+au_cleanup() {
+  local pid
+  for pid in ${au_pids[@]+"${au_pids[@]}"}; do
+    kill "$pid" >/dev/null 2>&1 || true
+  done
+  au_pids=()
+  rm -f "${au_dir:?}/cred.hdr" "${au_dir:?}/auth.hdr"
+  if [[ ${#au_names[@]} -gt 0 ]]; then
+    oldpod_cleanup "${au_names[@]}"
+  fi
+  au_names=()
+  if [[ -n "$au_um_replicas" ]]; then
+    au_k scale deployment "$au_um_deploy" --replicas "$au_um_replicas" >/dev/null 2>&1 ||
+      warn "could not restore deployment $au_um_deploy to $au_um_replicas replica(s); do it by hand"
+    au_um_replicas=""
+  fi
+  return 0
+}
+
+# au_green <D-stage> <judge> <args...>: the judge must be green, or the stage fails with what it said.
+au_green() {
+  local stage="$1" line
+  shift
+  line="$("$@")" || fail "AUTOMATION $stage FAILED — $line"
+  note "$stage: $line ✓"
+}
+
+# au_red <control> <judge> <args...>: the SAME judge, over a planted defect, must be red. A green here
+# means the judge's pass above measured nothing.
+au_red() {
+  local control="$1" line
+  shift
+  if line="$("$@")"; then
+    fail "THE CONTROL $control DID NOT FAIL: $line
+The judge read a planted defect as a pass, so its green in this run says nothing."
+  fi
+  [[ -n "$line" ]] || fail "the control $control went red without saying why"
+  note "control $control: red, as designed — $line"
+  au_reds+="${au_reds:+,}$control"
+}
+
+au_pass() { au_passed+="${au_passed:+,}$1"; }
+
+# au_live_deploy <area> prints the area's own Deployment, never one of this rig's copies.
+au_live_deploy() {
+  au_k get deployments -l "devicechain.io/functional-area=$1,!$oldpod_label" -o jsonpath='{.items[0].metadata.name}' 2>/dev/null || true
+}
+
+au_volumes() {
+  au_k get deployment "$1" -o json | jq -r '.spec.template.spec.volumes[]?.name' | tr -d '\r'
+}
+
+# au_pods_ev <selector> prints one `<uid> <restarts> <True|False>` line per pod that is not terminating.
+au_pods_ev() {
+  au_k get pods -l "$1" -o json | jq -r '[.items[] | select(.metadata.deletionTimestamp == null)
+    | "\(.metadata.uid) \([.status.containerStatuses[]?.restartCount] | add // 0) \(if any(.status.conditions[]?; .type == "Ready" and .status == "True") then "True" else "False" end)"]
+    | sort | .[]' | tr -d '\r'
+}
+
+# au_run_ev <selector> prints `<pods> <pods with a running container> <restarts>`.
+au_run_ev() {
+  au_k get pods -l "$1" -o json | jq -r '[.items[] | select(.metadata.deletionTimestamp == null)] as $p
+    | "\($p | length) \([$p[] | select(any(.status.containerStatuses[]?; .state.running != null))] | length) \([$p[].status.containerStatuses[]?.restartCount] | add // 0)"' | tr -d '\r'
+}
+
+au_pod_names() {
+  au_k get pods -l "$1" -o json | jq -r '.items[] | select(.metadata.deletionTimestamp == null) | .metadata.name' | tr -d '\r'
+}
+
+au_pod_ips() {
+  au_k get pods -l "$1" -o json | jq -r '[.items[] | select(.metadata.deletionTimestamp == null) | .status.podIP // empty] | sort | .[]' | tr -d '\r'
+}
+
+au_endpoint_ips() {
+  au_k get endpointslices -l "kubernetes.io/service-name=$1" -o json |
+    jq -r '[.items[].endpoints[]? | select(.conditions.ready != false) | .addresses[]] | unique | .[]' | tr -d '\r'
+}
+
+# au_secret_ev <name> prints `<exists 0|1>|<component label>|<owner references>`. Never a value.
+au_secret_ev() {
+  local j
+  j="$(au_k get secret "$1" --ignore-not-found -o json)" || fail "could not read Secret $1"
+  if [[ -z "$j" ]]; then
+    echo "0||0"
+    return 0
+  fi
+  jq -r '"1|\(.metadata.labels["app.kubernetes.io/component"] // "")|\(.metadata.ownerReferences // [] | length)"' <<<"$j" | tr -d '\r'
+}
+
+# au_psql <postgres pod> <database> <sql> prints everything psql printed for the batch.
+au_psql() {
+  kubectl --context "$kube_context" -n dc-system exec -i "$1" -- \
+    psql -U postgres -d "$2" -v ON_ERROR_STOP=1 -Atq <<<"$3" | tr -d '\r'
+}
+
+# au_sql <sql> runs one batch against the platform database and prints its LAST line, which is where
+# every batch here puts its answer.
+au_sql() {
+  local out
+  out="$(au_psql "$au_pg" "$rdb_db" "$1")" || fail "psql failed: $1"
+  sed -n '$p' <<<"$out"
+}
+
+# au_save_credential writes the area's own mint credential as a curl header file, mode 0600, removed by
+# au_cleanup. It is read from the Secret dcctl wrote and is never printed.
+au_save_credential() {
+  (
+    umask 077
+    cred="$(au_k get secret "dci-$instance-mint-$au_area" -o jsonpath='{.data.credential}' | base64 -d | tr -d '\r\n')"
+    [[ -n "$cred" ]] || exit 1
+    printf 'X-DC-Area-Credential: %s\n' "$cred" >"$au_dir/cred.hdr"
+  ) || fail "could not read the area's mint credential from Secret dci-$instance-mint-$au_area"
+}
+
+# au_mint_probe <user-management pod> [<path>] sends the area's credential to ONE pod's internal listener
+# and prints only the HTTP status. The body, which is a bearer token when the answer is 200, is discarded.
+au_mint_probe() {
+  local pod="$1" path="${2:-/auth/area-service-token}" pid code i
+  # kubectl itself, not au_k: a backgrounded function is a subshell, and killing it would orphan kubectl.
+  kubectl --context "$kube_context" -n "$(instance_namespace)" port-forward "pod/$pod" "${au_port_mint}:${au_internal_port}" \
+    >"$au_dir/mint-forward.log" 2>&1 &
+  pid=$!
+  for i in $(seq 1 30); do
+    (exec 3<>"/dev/tcp/127.0.0.1/$au_port_mint") 2>/dev/null && break
+    sleep 1
+  done
+  code="$(curl -s -o /dev/null -w '%{http_code}' --max-time 20 -X POST -H @"$au_dir/cred.hdr" \
+    -H 'Content-Type: application/json' -d '{"authorities":["device:read"]}' \
+    "http://127.0.0.1:$au_port_mint$path" 2>/dev/null || true)"
+  kill "$pid" >/dev/null 2>&1 || true
+  wait "$pid" 2>/dev/null || true
+  printf '%s' "$code"
+}
+
+# au_login signs in as the seed's tenant administrator (who holds every tenant authority, intent:read
+# among them) and writes the access token as a curl header file, mode 0600. Neither the password nor a
+# token is ever an argument or a line of output: they travel on stdin and in that file.
+au_login() {
+  local url resp ident tenant curl_tls=()
+  [[ "$api_scheme" != https ]] || curl_tls=(-k)
+  url="$api_scheme://$api_server/api/user-management/graphql"
+  tenant="$(jq -r '.tenant' "$receipt" | tr -d '\r')"
+  resp="$(jq -c '{query: "mutation($e:String!,$p:String!){login(email:$e,password:$p){identityToken}}",
+      variables: {e: .identity.email, p: .identity.password}}' "$receipt" |
+    curl -s ${curl_tls[@]+"${curl_tls[@]}"} --max-time 30 -X POST "$url" -H 'Content-Type: application/json' --data-binary @- 2>/dev/null)" || resp=""
+  ident="$(jq -r '.data.login.identityToken // empty' <<<"$resp" 2>/dev/null | tr -d '\r')" || ident=""
+  [[ -n "$ident" ]] || return 1
+  resp="$(jq -Rc --arg t "$tenant" '{query: "mutation($i:String!,$t:String!){selectTenant(identityToken:$i,tenant:$t){accessToken}}",
+      variables: {i: ., t: $t}}' <<<"$ident" |
+    curl -s ${curl_tls[@]+"${curl_tls[@]}"} --max-time 30 -X POST "$url" -H 'Content-Type: application/json' --data-binary @- 2>/dev/null)" || resp=""
+  (
+    umask 077
+    jq -r '.data.selectTenant.accessToken // empty | "Authorization: Bearer " + .' <<<"$resp" 2>/dev/null | tr -d '\r' >"$au_dir/auth.hdr"
+  ) || return 1
+  [[ -s "$au_dir/auth.hdr" ]]
+}
+
+# au_info asks the automation area for automationInfo through the ingress and prints the GraphQL response
+# (which holds no credential), or nothing when there was none.
+au_info() {
+  local curl_tls=()
+  [[ "$api_scheme" != https ]] || curl_tls=(-k)
+  curl -s ${curl_tls[@]+"${curl_tls[@]}"} --max-time 60 -X POST "$api_scheme://$api_server/api/$au_area/graphql" \
+    -H @"$au_dir/auth.hdr" -H 'Content-Type: application/json' \
+    --data-binary '{"query":"{automationInfo{activationServed compilerBuild}}"}' 2>/dev/null | tr -d '\r' || true
+}
+
+# au_pod_metrics <pod> <its Deployment> prints that pod's /metrics page, read through the API server.
+au_pod_metrics() {
+  local ops
+  ops="$(au_k get deployment "$2" -o json | jq -r '[.spec.template.spec.containers[0].ports[]? | select(.name == "ops")][0].containerPort // empty')" || ops=""
+  [[ -n "$ops" ]] || fail "deployment $2 exposes no ops port to read metrics from"
+  kubectl --context "$kube_context" get --raw "/api/v1/namespaces/$(instance_namespace)/pods/$1:$ops/proxy/metrics" ||
+    fail "could not read the metrics of $1"
+}
+
+# au_issued_since <instant> prints `<pods read> <issued>` over the area's own user-management pods created
+# at or after that instant: how many there are, and how many tokens they issued the automation area.
+au_issued_since() {
+  local since="$1" ops pod body n=0 total=0 v
+  ops="$(au_k get deployment "$au_um_deploy" -o json | jq -r '[.spec.template.spec.containers[0].ports[]? | select(.name == "ops")][0].containerPort // empty')" || ops=""
+  [[ -n "$ops" ]] || fail "user-management exposes no ops port to read its metrics from"
+  for pod in $(au_k get pods -l "devicechain.io/functional-area=user-management,!$oldpod_label" -o json |
+    jq -r --arg s "$since" '.items[] | select(.metadata.deletionTimestamp == null and .metadata.creationTimestamp >= $s and .status.phase == "Running") | .metadata.name' | tr -d '\r'); do
+    body="$(kubectl --context "$kube_context" get --raw "/api/v1/namespaces/$(instance_namespace)/pods/$pod:$ops/proxy/metrics")" ||
+      fail "could not read the metrics of $pod"
+    v="$(au_mint_issued "$au_area" <<<"$body")"
+    total=$((total + v))
+    n=$((n + 1))
+  done
+  echo "$n $total"
+}
+
+# au_scale_um_to_zero leaves the baseline copies as the only user-management. Recorded BEFORE the scale,
+# so a failure from here on restores it (au_cleanup).
+au_scale_um_to_zero() {
+  local left deadline live_sel="devicechain.io/functional-area=user-management,!$oldpod_label"
+  au_um_replicas="$(au_k get deployment "$au_um_deploy" -o json | jq -r '.spec.replicas // 1')" || fail "could not read deployment $au_um_deploy"
+  au_k scale deployment "$au_um_deploy" --replicas 0 >/dev/null || fail "could not scale $au_um_deploy to zero"
+  deadline=$((SECONDS + 180))
+  while :; do
+    left="$(au_k get pods -l "$live_sel" -o name 2>/dev/null)" || left="unreadable"
+    [[ -z "$left" || $SECONDS -ge $deadline ]] && break
+    sleep 3
+  done
+  [[ -z "$left" ]] || fail "the upgraded user-management pods did not stop ($left), so who answers cannot be said"
+}
+
+au_restore_um() {
+  local replicas="$au_um_replicas"
+  [[ -n "$replicas" ]] || return 0
+  au_k scale deployment "$au_um_deploy" --replicas "$replicas" >/dev/null || fail "could not scale $au_um_deploy back to $replicas"
+  au_um_replicas=""
+  au_k rollout status "deployment/$au_um_deploy" --timeout=300s >/dev/null ||
+    fail "user-management did not come back to $replicas replica(s)"
+}
+
+# au_copy <area> <copy name> creates a copy of the area's LIVE Deployment on the baseline's image and
+# waits for it. The spec it copies is the one applied at that moment, which is the point of calling it
+# once before the enable and once after.
+au_copy() {
+  local area="$1" name="$2" deploy json live image
+  deploy="$(au_live_deploy "$area")"
+  [[ -n "$deploy" ]] || fail "this instance runs no $area Deployment"
+  json="$(au_k get deployment "$deploy" -o json)" || fail "could not read deployment $deploy"
+  live="$(jq -r '.spec.template.spec.containers[0].image' <<<"$json")"
+  image="$(oldpod_image "$live" "$baseline_tag")" || fail "cannot derive $baseline_tag's image of $area from '$live'"
+  au_names+=("$name")
+  oldpod_manifest "$json" "$name" "$image" | au_k apply -f - >/dev/null ||
+    fail "could not create the $baseline_tag copy of $area ($image)"
+  oldpod_wait "$name" 300 ||
+    fail "A $baseline_tag POD OF $area DID NOT BECOME READY ($image, deployment $name).
+Read its log with: kubectl --context $kube_context -n $(instance_namespace) logs deployment/$name"
+}
+
+# au_record_write <verb> <rest>
+au_record_write() {
+  printf '%s %s %s\n' "$1" "$baseline_tag" "$2" >"$au_record"
+}
+
+cmd_automation() {
+  need kubectl
+  need jq
+  need curl
+  resolve_baseline_tag
+  local rc gate ns area copy names_pre=() pre_before pre_after um_live_before um_live_after mint_want
+  local job_done pod_born now vols status info_before info_isolated info_after um_svc eps pre_ips
+  local run_before run_after started elapsed restored issued ev name pg_role login
+  local p_total p_run p_restarts s_exists s_comp s_owners
+  local tenant_a tenant_b stamp admin_pw b_before b_now a_rows a_rows_now a_digest a_digest_now
+  local au_deploy probe_pod probe_start probe_end other_pod
+  local s_rows s_digest s_digest_now planted initiators deadline left pid skipped="" unbuilt=""
+  say "AUTOMATION — the automation area is enabled on the upgraded instance while $baseline_tag pods still serve"
+
+  # 0. Is the stage expected of this run?
+  mkdir -p "$work"
+  rm -f "${au_record:?}"
+  rc=0
+  au_expected "${DC_EXPECT_AUTOMATION:-}" || rc=$?
+  case "$rc" in
+  0) ;;
+  1)
+    au_record_write skipped not-expected
+    say "AUTOMATION — SKIPPED BY NAME: nothing expects this run to enable the automation area
+(DC_EXPECT_AUTOMATION is not 1). The stage runs, and fails rather than skips, when it is."
+    return 0
+    ;;
+  *) fail "DC_EXPECT_AUTOMATION is '${DC_EXPECT_AUTOMATION:-}'; it must be empty, 0 or 1" ;;
+  esac
+
+  # The stage that may skip, decided from the working tree and never from a variable.
+  for name in $au_skippable; do
+    rc=0
+    gate="$(au_stage_gate "$name" "$repo_root")" || rc=$?
+    case "$rc:$gate" in
+    0:skip)
+      skipped+="${skipped:+,}$name"
+      note "$name SKIPS BY NAME: the publish seam is not wired in this tree, so every publish is refused whoever answers,
+    and 'refused while only the $baseline_tag device-management serves' would pass without measuring anything"
+      ;;
+    1:build)
+      unbuilt+="${unbuilt:+,}$name"
+      warn "$name IS JUDGEABLE IN THIS TREE AND THIS STAGE DOES NOT JUDGE IT YET (the publish seam client is wired:
+services/automation/seamclient). It is NOT skipped by name. Every other D-stage runs and is judged below, and
+the stage then ends red naming $name."
+      ;;
+    *) fail "could not tell whether $name is judgeable: $gate" ;;
+    esac
+  done
+
+  [[ -s "$receipt" ]] || fail "$receipt is missing; run 'up' and 'upgrade' first"
+  [[ -s "$ran_file" && "$(cat "$ran_file")" == "data $baseline_tag" ]] ||
+    fail "the data drill has not upgraded this instance from $baseline_tag in this session; run 'upgrade' first"
+  load_cluster_target
+  [[ -x "$apiprobe" ]] || build_apiprobe
+  [[ -x "$target_dcctl" ]] || build_target_dcctl
+  mint_want="$(au_baseline_mint_status "$baseline_src")" || fail "cannot read how $baseline_tag's user-management answers the area's mint"
+  [[ "$mint_want" != none ]] || fail "$baseline_tag's user-management does not serve the area-bound mint at all, so the 503 this
+stage requires of it is not its answer. The stage is written for a baseline from v1.10 on (DC_BASELINE_TAG=v1.10.1)."
+  ns="$(instance_namespace)"
+  [[ -z "$(au_live_deploy "$au_area")" ]] ||
+    fail "the automation area is already enabled on this instance, so the enable cannot be watched (D1) and no
+pod can be said to predate it (D2a). Run the stage on an instance upgraded without the area."
+  au_um_deploy="$(au_live_deploy user-management)"
+  [[ -n "$au_um_deploy" ]] || fail "this instance runs no user-management Deployment"
+  au_internal_port="$(au_k get deployment "$au_um_deploy" -o json |
+    jq -r '[.spec.template.spec.containers[0].ports[]? | select(.name == "internal-auth")][0].containerPort // empty')" || au_internal_port=""
+  [[ "$au_internal_port" =~ ^[0-9]+$ ]] || fail "user-management exposes no internal-auth port, so its mint cannot be asked"
+  um_svc="$(au_k get services -l "devicechain.io/functional-area=user-management" -o jsonpath='{.items[0].metadata.name}' 2>/dev/null)" || um_svc=""
+  [[ -n "$um_svc" ]] || fail "this instance has no user-management Service"
+  mkdir -p "$au_dir"
+  chmod 700 "$au_dir"
+  rm -f "${au_dir:?}"/*
+  trap au_cleanup EXIT
+  au_pg="$(pg_pod)"
+
+  # 1. D2a, first half: baseline pods of every area, started BEFORE the enable.
+  for area in $au_pre_areas; do
+    if [[ ! -d "$baseline_src/backend/services/$area" ]]; then
+      note "no pre-enable copy of $area: $baseline_tag does not ship it"
+      continue
+    fi
+    if [[ -z "$(au_live_deploy "$area")" ]]; then
+      note "no pre-enable copy of $area: this instance does not run it"
+      continue
+    fi
+    copy="aupre-$area"
+    au_copy "$area" "$copy"
+    names_pre+=("$copy")
+    vols="$(au_volumes "$copy")" || fail "could not read the pod spec of $copy"
+    au_green D2a au_j_no_area_mount "$copy, started before the enable" "$vols"
+  done
+  [[ " ${names_pre[*]-} " == *" aupre-user-management "* && " ${names_pre[*]-} " == *" aupre-device-management "* ]] ||
+    fail "the pre-enable copies do not include both user-management and device-management, which are the two this stage is about"
+  pre_before=""
+  for copy in "${names_pre[@]}"; do
+    pre_before+="$(au_pods_ev "$oldpod_label=$copy")"$'\n'
+  done
+  pre_before="$(grep . <<<"$pre_before" || true)"
+  um_live_before="$(au_pods_ev "devicechain.io/functional-area=user-management,!$oldpod_label")"
+
+  # 2. D1: enable the area, with watches on its migration Job and its pods open from before the enable.
+  # Helm deletes the succeeded Job, so its completion time is only ever in this stream.
+  kubectl --context "$kube_context" -n "$ns" get jobs -l "devicechain.io/component=area-migrate,devicechain.io/area=$au_area" \
+    --watch -o json >"$au_dir/jobs.watch" 2>/dev/null &
+  au_pids+=("$!")
+  kubectl --context "$kube_context" -n "$ns" get pods -l "devicechain.io/functional-area=$au_area" \
+    --watch -o json >"$au_dir/pods.watch" 2>/dev/null &
+  au_pids+=("$!")
+  sleep 3
+  say "dcctl enable-area → $au_area, beside ${#names_pre[@]} $baseline_tag pod(s)"
+  "$target_dcctl" enable-area local "$instance" "$au_area" ${instance_target[@]+"${instance_target[@]}"} ||
+    fail "dcctl enable-area $au_area FAILED on the upgraded instance (its output is above). This is a finding
+about the release: an operator who upgraded without the area and then asked for it would see exactly this."
+  sleep 2
+  for pid in "${au_pids[@]}"; do
+    kill "$pid" >/dev/null 2>&1 || true
+    wait "$pid" 2>/dev/null || true
+  done
+  au_pids=()
+  wait_for_every_api
+  job_done="$(au_job_completed <"$au_dir/jobs.watch")"
+  pod_born="$(au_first_pod <"$au_dir/pods.watch")"
+  au_green D1 au_j_migrated_first "the $au_area migration" "$job_done" "$pod_born"
+  now="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  au_red D1-late au_j_migrated_first "the $au_area migration, its completion read as now" "$now" "$pod_born"
+  au_red D1-norecord au_j_migrated_first "the $au_area migration, from a watch that saw no Job" "$(au_job_completed </dev/null)" "$pod_born"
+  au_pass D1
+
+  # 3. D2a, second half: the pre-enable pods are the same pods, and Ready.
+  pre_after=""
+  for copy in "${names_pre[@]}"; do
+    pre_after+="$(au_pods_ev "$oldpod_label=$copy")"$'\n'
+  done
+  pre_after="$(grep . <<<"$pre_after" || true)"
+  au_green D2a au_j_pods_kept "the $baseline_tag pods started before the enable" "$pre_before" "$pre_after"
+  um_live_after="$(au_pods_ev "devicechain.io/functional-area=user-management,!$oldpod_label")"
+  au_red D2a-rolled au_j_pods_kept "the upgraded user-management pods, which the enable rolls" "$um_live_before" "$um_live_after"
+  vols="$(au_volumes "$au_um_deploy")" || fail "could not read the pod spec of $au_um_deploy"
+  au_red D2a-mount au_j_no_area_mount "the upgraded user-management, after the enable" "$vols"
+  au_pass D2a
+
+  # 4. D2b: the baseline IMAGE on the spec the enable wrote. This copy has the mount.
+  au_save_credential
+  au_copy user-management aupost-user-management
+  vols="$(au_volumes aupost-user-management)" || fail "could not read the pod spec of aupost-user-management"
+  au_green D2b au_j_has_mount "a $baseline_tag image on the spec the enable wrote" "$vols" "mint-$au_area"
+  au_red D2b-nomount au_j_has_mount "the spec from before the enable" "$(au_volumes aupre-user-management)" "mint-$au_area"
+  name="$(au_pod_names "$oldpod_label=aupost-user-management" | sed -n 1p)"
+  [[ -n "$name" ]] || fail "the $baseline_tag user-management copy on the new spec has no pod"
+  status="$(au_mint_probe "$name")"
+  au_green D2b au_j_http "the mint, asked of a $baseline_tag pod that has the credential (its own source predicts $mint_want)" "$status" "$mint_want"
+  name="$(au_pod_names "$oldpod_label=aupre-user-management" | sed -n 1p)"
+  [[ -n "$name" ]] || fail "the pre-enable user-management copy has no pod"
+  status="$(au_mint_probe "$name")"
+  au_red D2b-unmounted au_j_http "the mint, asked of the pre-enable pod, which has no credential" "$status" "$mint_want"
+  run_before="$(au_pods_ev "$oldpod_label=aupost-user-management")"
+  cmd_oldpods
+  run_after="$(au_pods_ev "$oldpod_label=aupost-user-management")"
+  au_green D2b au_j_pods_kept "the $baseline_tag pod on the new spec, through the old-pod check" "$run_before" "$run_after"
+  oldpod_cleanup aupost-user-management
+  au_k wait --for=delete pod -l "$oldpod_label=aupost-user-management" --timeout=120s >/dev/null 2>&1 ||
+    fail "the $baseline_tag user-management copy on the new spec did not terminate, so D3 would not face the pre-enable pods alone"
+  au_pass D2b
+
+  # 5. D3: only the pre-enable baseline user-management serves.
+  au_login || fail "could not sign in as the seed's tenant administrator"
+  # The ingress may still be admitting the new area's route.
+  deadline=$((SECONDS + 180))
+  while :; do
+    info_before="$(au_info)"
+    au_j_info_healthy probe "$info_before" >/dev/null && break
+    [[ $SECONDS -lt $deadline ]] || break
+    sleep 5
+  done
+  au_green D3 au_j_info_healthy "automationInfo before the isolation (the question can be answered)" "$info_before"
+  name="$(au_pod_names "devicechain.io/functional-area=user-management,!$oldpod_label" | sed -n 1p)"
+  [[ -n "$name" ]] || fail "no upgraded user-management pod is running for the control"
+  status="$(au_mint_probe "$name")"
+  au_red D3-new au_j_mint_refused "the mint, asked of an UPGRADED user-management pod" "$status"
+  pre_ips="$(au_pod_ips "$oldpod_label=aupre-user-management")"
+  eps="$(au_endpoint_ips "$um_svc")"
+  au_red D3-routes au_j_routes_only "user-management, before the isolation" "$eps" "$pre_ips"
+  au_scale_um_to_zero
+  deadline=$((SECONDS + 120))
+  while :; do
+    eps="$(au_endpoint_ips "$um_svc")"
+    [[ "$(sort -u <<<"$eps")" == "$(sort -u <<<"$pre_ips")" || $SECONDS -ge $deadline ]] && break
+    sleep 3
+  done
+  au_green D3 au_j_routes_only "user-management, isolated" "$eps" "$pre_ips"
+  au_green D3 au_j_no_area_mount "the only user-management left" "$(au_volumes aupre-user-management)"
+  # A restart, so the area holds no token from before: the pods are deleted, not rolled, because a roll
+  # keeps the old pod (and the token it holds) until a new one is Ready.
+  au_k delete pod -l "devicechain.io/functional-area=$au_area,!$oldpod_label" --wait=true --timeout=120s >/dev/null ||
+    fail "could not restart the automation pods"
+  deadline=$((SECONDS + 180))
+  while :; do
+    run_before="$(au_run_ev "devicechain.io/functional-area=$au_area,!$oldpod_label")"
+    read -r p_total p_run _ <<<"$run_before" || true
+    [[ ("${p_total:-0}" -ge 1 && "$p_total" == "$p_run") || $SECONDS -ge $deadline ]] && break
+    sleep 3
+  done
+  name="$(au_pod_names "$oldpod_label=aupre-user-management" | sed -n 1p)"
+  status="$(au_mint_probe "$name")"
+  au_green D3 au_j_mint_refused "the mint, asked of the $baseline_tag user-management with the area's own credential" "$status"
+  status="$(au_mint_probe "$name" /auth/area-service-token-nothing-serves)"
+  au_red D3-404 au_j_mint_refused "a path nothing serves" "$status"
+  # The area waits for user-management before it refuses, so the first answer can take its whole budget.
+  deadline=$((SECONDS + 120))
+  while :; do
+    info_isolated="$(au_info)"
+    au_j_info_unavailable probe "$info_isolated" >/dev/null && break
+    [[ $SECONDS -lt $deadline ]] || break
+    sleep 5
+  done
+  au_green D3 au_j_info_unavailable "automationInfo, with only the $baseline_tag user-management serving" "$info_isolated"
+  au_red D3-healthy au_j_info_unavailable "automationInfo as it answered before the isolation" "$info_before"
+  sleep 30
+  run_after="$(au_run_ev "devicechain.io/functional-area=$au_area,!$oldpod_label")"
+  read -r p_total p_run p_restarts <<<"$run_after" || true
+  au_green D3 au_j_started "automation, restarted with no token to be had" "${p_total:-}" "${p_run:-}" "$(awk '{ print $3 }' <<<"$run_before")" "${p_restarts:-}"
+  au_pass D3
+
+  # 6. D4: the upgraded user-management comes back, and the area recovers by itself.
+  au_red D4-early au_j_info_healthy "automationInfo, judged before the restore" "$info_isolated"
+  restored="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  issued="$(au_issued_since "$restored")"
+  au_red D4-notoken au_j_token_issued "the restored user-management, judged before the restore" "${issued% *}" "${issued#* }"
+  au_restore_um
+  started=$SECONDS
+  info_after=""
+  while :; do
+    au_login && info_after="$(au_info)"
+    au_j_info_healthy probe "$info_after" >/dev/null && break
+    [[ $((SECONDS - started)) -lt $((au_recover_limit + 60)) ]] || break
+    sleep 5
+  done
+  elapsed=$((SECONDS - started))
+  au_green D4 au_j_info_healthy "automationInfo, with the upgraded user-management back" "$info_after"
+  au_green D4 au_j_within "the area's recovery" "$elapsed" "$au_recover_limit"
+  issued="$(au_issued_since "$restored")"
+  au_green D4 au_j_token_issued "the restored user-management" "${issued% *}" "${issued#* }"
+  au_pass D4
+
+  # 7. D7: the automation pod's own broker probe counts a fresh refusal inside a window.
+  au_deploy="$(au_live_deploy "$au_area")"
+  [[ -n "$au_deploy" ]] || fail "the automation Deployment is gone"
+  probe_pod="$(au_pod_names "devicechain.io/functional-area=$au_area,!$oldpod_label" | sed -n 1p)"
+  [[ -n "$probe_pod" ]] || fail "no automation pod is running to read the broker probe from"
+  probe_start="$(au_pod_metrics "$probe_pod" "$au_deploy" | au_probe_refused)"
+  probe_end="$probe_start"
+  deadline=$((SECONDS + au_probe_window))
+  while :; do
+    sleep 10
+    probe_end="$(au_pod_metrics "$probe_pod" "$au_deploy" | au_probe_refused)"
+    [[ ("$probe_end" =~ ^[0-9]+$ && "$probe_start" =~ ^[0-9]+$ && "$probe_end" -gt "$probe_start") || $SECONDS -ge $deadline ]] && break
+  done
+  au_green D7 au_j_fresh_refusals "the broker probe of $probe_pod" "$probe_pod" "$probe_pod" "$probe_start" "$probe_end"
+  au_red D7-nodelta au_j_fresh_refusals "the broker probe, its start read as its end" "$probe_pod" "$probe_pod" "$probe_start" "$probe_start"
+  other_pod="$(au_pod_names "devicechain.io/functional-area=user-management,!$oldpod_label" | sed -n 1p)"
+  [[ -n "$other_pod" ]] || fail "no user-management pod is running for the D7 control"
+  au_red D7-otherpod au_j_fresh_refusals "the broker probe, its end read from another pod" "$probe_pod" "$other_pod" "$probe_start" \
+    "$(au_pod_metrics "$other_pod" "$au_um_deploy" | au_probe_refused)"
+  au_pass D7
+
+  # The pre-enable pods are still the same pods, through everything above; then all but user-management
+  # go, which the purge needs.
+  pre_after=""
+  for copy in "${names_pre[@]}"; do
+    pre_after+="$(au_pods_ev "$oldpod_label=$copy")"$'\n'
+  done
+  pre_after="$(grep . <<<"$pre_after" || true)"
+  au_green D2a au_j_pods_kept "the $baseline_tag pods started before the enable, after the isolation and the restore" "$pre_before" "$pre_after"
+  for copy in "${names_pre[@]}"; do
+    [[ "$copy" == aupre-user-management ]] || oldpod_cleanup "$copy"
+  done
+
+  # 8. D6: what the enable left, and a purge run by the baseline user-management alone.
+  for name in "dci-$instance-mint-$au_area" "dci-$instance-config-$au_area" "dci-$instance-config-$au_area-migrate"; do
+    ev="$(au_secret_ev "$name")"
+    IFS='|' read -r s_exists s_comp s_owners <<<"$ev" || true
+    au_green D6 au_j_secret_stamped "$name" "${s_exists:-}" "${s_comp:-}" "$au_area" "${s_owners:-}"
+  done
+  name="dci-$instance-mint-zz-no-such-area"
+  ev="$(au_secret_ev "$name")"
+  IFS='|' read -r s_exists s_comp s_owners <<<"$ev" || true
+  au_red D6-secret au_j_secret_stamped "$name" "${s_exists:-}" "${s_comp:-}" "$au_area" "${s_owners:-}"
+  pg_role="${instance}_${au_area}"
+  login="$(au_psql "$au_pg" postgres "SELECT rolcanlogin::text FROM pg_roles WHERE rolname = '$pg_role'" | sed 's/^true$/t/;s/^false$/f/')" ||
+    fail "could not read the roles of the relational store"
+  au_green D6 au_j_role_login "$pg_role" "$login"
+  login="$(au_psql "$au_pg" postgres "SELECT rolcanlogin::text FROM pg_roles WHERE rolname = '${pg_role}_zz_no_such_role'" | sed 's/^true$/t/;s/^false$/f/')" ||
+    fail "could not read the roles of the relational store"
+  au_red D6-role au_j_role_login "${pg_role}_zz_no_such_role" "$login"
+
+  rdb_db="$(rdb_database "$au_pg" fleet_operation_lines)"
+  stamp="$(date -u +%m%d%H%M%S)"
+  tenant_a="aukeep-$stamp"
+  tenant_b="aupurge-$stamp"
+  admin_pw="$(superuser_password)" || fail "could not settle the superuser password the baseline seeded (see above)"
+  DC_ADMIN_PASSWORD="$admin_pw" "$apiprobe" purgetenant seed --server "$api_server" --scheme "$api_scheme" \
+    --tenant "$tenant_a" --keys 3 --intents 2 --out "$au_dir/tenant-a.json" ||
+    fail "could not seed tenant $tenant_a (the one that must survive) with intents"
+  DC_ADMIN_PASSWORD="$admin_pw" "$apiprobe" purgetenant seed --server "$api_server" --scheme "$api_scheme" \
+    --tenant "$tenant_b" --keys 1 --intents 2 --out "$au_dir/tenant-b.json" ||
+    fail "could not seed tenant $tenant_b (the one to purge) with intents"
+  b_before="$(au_sql "$(au_intent_rows_sql "$tenant_b")")"
+  a_rows="$(au_sql "$(au_intent_rows_sql "$tenant_a")")"
+  a_digest="$(au_sql "$(au_intent_digest_sql "$tenant_a")")"
+  s_rows="$(au_sql "$(au_sentinel_rows_sql "$tenant_a")")"
+  s_digest="$(au_sql "$(au_sentinel_digest_sql "$tenant_a")")"
+  [[ "$b_before" == 2 && "$a_rows" == 2 && "$s_rows" -ge 1 ]] ||
+    fail "the seed did not write what the purge is judged on: $tenant_b holds '$b_before' intent(s), $tenant_a '$a_rows', and $tenant_a '$s_rows' attribute row(s)"
+  # D6a: the purge skipped. Judged before it happens, so the rows are all still there.
+  au_red D6a au_j_purged "$tenant_b's intents, judged with no purge run" "$b_before" "$(au_sql "$(au_intent_rows_sql "$tenant_b")")"
+
+  au_scale_um_to_zero
+  kubectl --context "$kube_context" -n "$ns" port-forward deployment/aupre-user-management "${au_port_um}:8080" \
+    >"$au_dir/um-forward.log" 2>&1 &
+  au_pids+=("$!")
+  attrguard_wait_port "$au_port_um" "$au_dir/um-forward.log"
+  DC_ADMIN_PASSWORD="$admin_pw" "$apiprobe" purgetenant delete --server "$api_server" --scheme "$api_scheme" \
+    --state "$au_dir/tenant-b.json" --user-url "http://127.0.0.1:$au_port_um" ||
+    fail "the $baseline_tag user-management did not accept the delete of tenant $tenant_b"
+  # The coordinator passes once a minute.
+  deadline=$((SECONDS + 300))
+  while :; do
+    b_now="$(au_sql "$(au_intent_rows_sql "$tenant_b")")"
+    [[ "$b_now" == 0 || $SECONDS -ge $deadline ]] && break
+    sleep 10
+  done
+  left="$(au_k get pods -l "devicechain.io/functional-area=user-management,!$oldpod_label" -o name 2>/dev/null)" || left="unreadable"
+  [[ -z "$left" ]] || fail "an upgraded user-management pod came back during the purge ($left), so who erased the rows cannot be said"
+  au_green D6 au_j_purged "$tenant_b's intents, purged by the $baseline_tag user-management alone" "$b_before" "$b_now"
+  a_rows_now="$(au_sql "$(au_intent_rows_sql "$tenant_a")")"
+  a_digest_now="$(au_sql "$(au_intent_digest_sql "$tenant_a")")"
+  au_green D6 au_j_survivors "$tenant_a's intents" "$a_rows" "$a_rows_now" "$a_digest" "$a_digest_now"
+  s_digest_now="$(au_sql "$(au_sentinel_digest_sql "$tenant_a")")"
+  au_green D6 au_j_sentinel "$tenant_a's attribute rows in device-management" "$s_rows" "$s_digest" "$s_digest_now"
+  initiators="$(au_sql "$(au_initiator_sql)")"
+  au_green D6 au_j_no_intent_initiator "the instance's bulk changes" "$initiators"
+
+  # D6b: the sentinel changed. Planted and read in one transaction, rolled back.
+  planted="$(au_sql "$(au_planted_sql \
+    "UPDATE \"device-management\".entity_attributes SET value = value || '-changed' WHERE tenant_id = '$tenant_a'" \
+    "$(au_sentinel_digest_sql "$tenant_a")")")"
+  [[ "$planted" =~ ^[0-9a-f]{32}$ ]] || fail "the D6b control could not plant its change ('$planted'); nothing is shown either way"
+  au_red D6b au_j_sentinel "$tenant_a's attribute rows, one changed" "$s_rows" "$s_digest" "$planted"
+  # D6c: the surviving tenant's intents dropped.
+  planted="$(au_sql "$(au_planted_sql \
+    "DELETE FROM $au_area.intent_events WHERE tenant_id = '$tenant_a'; DELETE FROM $au_area.intents WHERE tenant_id = '$tenant_a'" \
+    "SELECT (SELECT count(*) FROM $au_area.intents WHERE tenant_id = '$tenant_a')::text || ' ' || ($(sed 's/^SELECT //' <<<"$(au_intent_digest_sql "$tenant_a")"))")")"
+  [[ "$planted" =~ ^[0-9]+\ [0-9a-f]{64}$ ]] || fail "the D6c control could not plant its delete ('$planted'); nothing is shown either way"
+  au_red D6c au_j_survivors "$tenant_a's intents, dropped" "$a_rows" "${planted% *}" "$a_digest" "${planted#* }"
+  # Both plants were rolled back: the digests read what they read before.
+  [[ "$(au_sql "$(au_sentinel_digest_sql "$tenant_a")")" == "$s_digest" && "$(au_sql "$(au_intent_digest_sql "$tenant_a")")" == "$a_digest" ]] ||
+    fail "A CONTROL LEFT ITS DEFECT BEHIND: $tenant_a's rows no longer read as they did before the D6b and D6c plants"
+  au_pass D6
+
+  au_cleanup
+  trap - EXIT
+  au_k rollout status "deployment/$au_um_deploy" --timeout=300s >/dev/null ||
+    fail "user-management did not come back after the purge"
+  au_record_write ran "passed=$au_passed skipped=$skipped reds=$au_reds"
+  [[ -z "$unbuilt" ]] || fail "AUTOMATION DID NOT PASS: ${unbuilt//,/ and } IS JUDGEABLE AND NOT JUDGED. Every other D-stage above passed with its
+controls red, and that evidence stands, but the working tree wires the publish seam client, so 'a publish is
+refused DEPENDENCY_UNAVAILABLE while only the $baseline_tag device-management serves, and succeeds once the upgraded
+one is back' can now be measured and this stage does not measure it. Skipping it by name would report a green
+that was not earned. Build D5 into hack/upgrade-rig.sh; until then the record lists it as neither passed nor
+skipped, and 'ranwhat' refuses it."
+  say "AUTOMATION HOLDS — the area was enabled beside $baseline_tag pods: migrated before it served, the old pods
+carried on, an old user-management refused it a token with 503 and it said DEPENDENCY_UNAVAILABLE, it recovered in
+${elapsed}s, its broker probe counted a fresh refusal, and the old user-management's purge erased one tenant's intents
+and nothing else. Every control went red. SKIPPED BY NAME: ${skipped:-nothing} (see above for why). 'ranwhat' judges
+this record."
+}
+
+# cmd_automation_ranwhat is D8: the record the stage wrote is judged, and a run that was expected to
+# enable the area and did not is refused. With no record and nothing expected it says so by name and
+# passes nothing: there is no verdict to give.
+cmd_automation_ranwhat() {
+  resolve_baseline_tag
+  local rc=0 expected=0 record="" line
+  au_expected "${DC_EXPECT_AUTOMATION:-}" || rc=$?
+  case "$rc" in
+  0) expected=1 ;;
+  1) expected=0 ;;
+  *) fail "DC_EXPECT_AUTOMATION is '${DC_EXPECT_AUTOMATION:-}'; it must be empty, 0 or 1" ;;
+  esac
+  [[ ! -s "$au_record" ]] || record="$(cat "$au_record")"
+  if [[ -z "$record" && "$expected" == 0 ]]; then
+    note "automation: the stage was not asked for in this session and nothing expects it (no record, DC_EXPECT_AUTOMATION is not 1)"
+    return 0
+  fi
+  line="$(au_j_ranwhat "$expected" "$record" "$baseline_tag")" || fail "THE AUTOMATION STAGE DID NOT DO WHAT THIS RUN EXPECTS — $line"
+  say "DRILLED: $line"
+}
+
+# ---- the selftest of the stage: no cluster. ---------------------------------
+
+au_st_pass_count=""
+au_st_fail_count=""
+
+# au_st_pass <name> <judge> <args...>: the judge must be GREEN on this recorded input.
+au_st_pass() {
+  local name="$1" fn="$2" out
+  shift 2
+  out="$("$fn" "$@")" || fail "SELF-TEST FAILED: $fn refused the recorded GOOD input '$name': $out"
+  au_st_pass_count+=" $fn"
+}
+
+# au_st_fail <name> <judge> <args...>: the judge must be RED on this recorded input, and say why.
+au_st_fail() {
+  local name="$1" fn="$2" out
+  shift 2
+  if out="$("$fn" "$@")"; then
+    fail "SELF-TEST FAILED: $fn accepted the recorded BAD input '$name': $out"
+  fi
+  [[ -n "$out" ]] || fail "SELF-TEST FAILED: $fn refused '$name' but said nothing about why"
+  au_st_fail_count+=" $fn"
+}
+
+# selftest_automation covers every part of the automation stage that needs no cluster: the gates, the
+# readers of the watch streams and the metrics page, every judge against a recorded pass and recorded
+# fails, the bookkeeping that ties a control to its stage and its judge, and the SQL.
+selftest_automation() {
+  say "SELF-TEST: the automation stage"
+  local d rc out j s c seen fns found
+  d="$(mktemp -d)"
+  au_st_pass_count=""
+  au_st_fail_count=""
+
+  # The expectation.
+  au_expected 1 || fail "SELF-TEST FAILED: DC_EXPECT_AUTOMATION=1 was not an expectation"
+  for out in "" 0; do
+    rc=0; au_expected "$out" || rc=$?
+    [[ "$rc" == 1 ]] || fail "SELF-TEST FAILED: DC_EXPECT_AUTOMATION='$out' did not read as not expected (rc=$rc)"
+  done
+  for out in yes true 2 " 1" 01; do
+    rc=0; au_expected "$out" || rc=$?
+    [[ "$rc" == 2 ]] || fail "SELF-TEST FAILED: DC_EXPECT_AUTOMATION='$out' was not refused (rc=$rc)"
+  done
+  note "the expectation: only DC_EXPECT_AUTOMATION=1 runs the stage, and a typo is refused ✓"
+
+  # The stage gate, against planted trees and this one.
+  mkdir -p "$d/bare/backend/services/automation" "$d/seam/backend/services/automation/seamclient" \
+    "$d/seamtest/backend/services/automation/seamclient"
+  printf 'package main\n' >"$d/bare/backend/services/automation/main.go"
+  printf 'package seamclient\n' >"$d/seam/backend/services/automation/seamclient/client.go"
+  printf 'package seamclient\n' >"$d/seamtest/backend/services/automation/seamclient/client_test.go"
+  [[ "$(au_stage_gate D5 "$d/bare")" == skip ]] || fail "SELF-TEST FAILED: D5 did not skip on a tree with no seam client"
+  rc=0; au_stage_gate D5 "$d/nothing" >/dev/null || rc=$?
+  [[ "$rc" == 2 ]] || fail "SELF-TEST FAILED: D5 was gated on a tree that is not there (rc=$rc)"
+  rc=0; out="$(au_stage_gate D5 "$d/seam")" || rc=$?
+  [[ "$rc" == 1 && "$out" == build ]] || fail "SELF-TEST FAILED: D5 went on skipping on a tree with the seam client (rc=$rc: $out)"
+  [[ "$(au_stage_gate D5 "$d/seamtest")" == skip ]] || fail "SELF-TEST FAILED: a seam client TEST file read as the seam client"
+  for s in D6 D7; do
+    rc=0; au_stage_gate "$s" "$d/bare" >/dev/null || rc=$?
+    [[ "$rc" == 2 ]] || fail "SELF-TEST FAILED: $s, a stage that may not skip, was given a gate (rc=$rc)"
+  done
+  [[ "$au_skippable" == D5 ]] || fail "SELF-TEST FAILED: a stage other than D5 may skip, and only D5 has a gate"
+  rc=0; out="$(au_stage_gate D5 "$repo_root")" || rc=$?
+  [[ "$rc:$out" == 0:skip || "$rc:$out" == 1:build ]] || fail "SELF-TEST FAILED: this tree's D5 gate cannot be read (rc=$rc: $out)"
+  # D7 does not skip, so the counter it reads must be the one this tree's automation service registers.
+  grep -qF 'ms.NewCounterVec(brokerprobe.MetricName' "$repo_root/backend/services/automation/boundary.go" &&
+    grep -qE 'MetricName[[:space:]]*=[[:space:]]*"broker_probe_total"' "$repo_root/backend/core/brokerprobe/watcher.go" &&
+    grep -qE 'Refused Result = "refused"' "$repo_root/backend/core/brokerprobe/probe.go" ||
+    fail "SELF-TEST FAILED: the automation service no longer registers broker_probe_total{result=\"refused\"}, which D7 reads"
+  note "D5 skips only while the tree has no seam client, and then says BUILD; D7 reads the counter this tree registers ✓"
+
+  # What a baseline's user-management answers the area's credential, from its own source.
+  mkdir -p "$d/nomint/backend/core/auth" "$d/m403/backend/core/auth" "$d/m200/backend/core/auth"
+  printf 'package auth\n' >"$d/nomint/backend/core/auth/a.go"
+  printf 'package auth\n\nconst AreaServiceTokenPath = "/auth/area-service-token"\n' >"$d/m403/backend/core/auth/area.go"
+  printf 'package auth\n\nvar serviceCallers = map[string][]Authority{\n\t"ai-inference": {TenantRead},\n}\n\nvar other = map[string]int{\n\t"automation": 1,\n}\n' >"$d/m403/backend/core/auth/service_ceiling.go"
+  cp "$d/m403/backend/core/auth/area.go" "$d/m200/backend/core/auth/area.go"
+  printf 'package auth\n\nvar serviceCallers = map[string][]Authority{\n\t"ai-inference": {TenantRead},\n\t"automation":   {DeviceRead, TenantRead},\n}\n' >"$d/m200/backend/core/auth/service_ceiling.go"
+  [[ "$(au_baseline_mint_status "$d/nomint")" == none ]] || fail "SELF-TEST FAILED: a baseline with no area-bound mint was given a status"
+  [[ "$(au_baseline_mint_status "$d/m403")" == 403 ]] || fail "SELF-TEST FAILED: a baseline whose ceiling does not know automation did not read 403"
+  [[ "$(au_baseline_mint_status "$d/m200")" == 200 ]] || fail "SELF-TEST FAILED: a baseline whose ceiling knows automation did not read 200"
+  rc=0; au_baseline_mint_status "$d/nothing" >/dev/null 2>&1 || rc=$?
+  [[ "$rc" == 2 ]] || fail "SELF-TEST FAILED: a missing tree was given a mint status (rc=$rc)"
+  [[ "$(au_baseline_mint_status "$repo_root")" == 200 ]] || fail "SELF-TEST FAILED: this tree's user-management does not read as issuing the automation area a token"
+  note "what a baseline answers the area's credential is read from its own mint and its own ceiling ✓"
+
+  # The watch readers.
+  local jobs pods
+  jobs='{"kind":"Job","metadata":{"name":"m"},"status":{"active":1}}
+{"kind":"Job","metadata":{"name":"m"},"status":{"completionTime":"2026-11-30T10:00:07Z","conditions":[{"type":"Complete","status":"True"}]}}
+{"kind":"Job","metadata":{"name":"m"},"status":{"completionTime":"2026-11-30T10:00:07Z","conditions":[{"type":"Complete","status":"True"}]},"x":"deleted"}'
+  [[ "$(au_job_completed <<<"$jobs")" == 2026-11-30T10:00:07Z ]] || fail "SELF-TEST FAILED: the Job's completion time was not read from the watch"
+  [[ "$(au_job_completed <<<'{"type":"MODIFIED","object":{"kind":"Job","status":{"completionTime":"2026-11-30T10:00:09Z","conditions":[{"type":"Complete","status":"True"}]}}}')" == 2026-11-30T10:00:09Z ]] ||
+    fail "SELF-TEST FAILED: a watch-event envelope was not read"
+  [[ -z "$(au_job_completed <<<'{"kind":"Job","status":{"failed":1,"conditions":[{"type":"Failed","status":"True"}]}}')" ]] ||
+    fail "SELF-TEST FAILED: a FAILED Job was read as completed"
+  [[ -z "$(au_job_completed <<<'{"kind":"Job","status":{"completionTime":"2026-11-30T10:00:07Z","conditions":[{"type":"Complete","status":"False"}]}}')" ]] ||
+    fail "SELF-TEST FAILED: a Job whose Complete condition is False was read as completed"
+  [[ -z "$(au_job_completed </dev/null)" ]] || fail "SELF-TEST FAILED: an empty watch gave a completion time"
+  [[ "$(au_job_completed <<<"$jobs"$'\n''{"kind":"Job","status":{"compl')" == 2026-11-30T10:00:07Z ]] ||
+    fail "SELF-TEST FAILED: a watch cut off mid-object lost what came before the cut"
+  pods='{"kind":"Pod","metadata":{"name":"automation-migrate-x","creationTimestamp":"2026-11-30T10:00:01Z","labels":{"devicechain.io/component":"area-migrate"}}}
+{"kind":"Pod","metadata":{"name":"automation-b","creationTimestamp":"2026-11-30T10:00:12Z","labels":{}}}
+{"kind":"Pod","metadata":{"name":"automation-a","creationTimestamp":"2026-11-30T10:00:09Z"}}'
+  [[ "$(au_first_pod <<<"$pods")" == 2026-11-30T10:00:09Z ]] || fail "SELF-TEST FAILED: the first serving pod is not the earliest pod that is not the migration's"
+  [[ -z "$(au_first_pod </dev/null)" ]] || fail "SELF-TEST FAILED: an empty watch gave a pod"
+  note "the Job's completion and the first serving pod are read from the watches, never from the migration's own pod ✓"
+
+  # The metrics reader.
+  local metrics
+  metrics='# HELP devicechain_user_management_area_mint_requests_total x
+devicechain_user_management_area_mint_requests_total{area="automation",result="issued"} 3
+devicechain_user_management_area_mint_requests_total{area="automation",result="bad_credential"} 9
+devicechain_user_management_area_mint_requests_total{area="other",result="issued"} 5
+devicechain_other_requests_total{area="automation",result="issued"} 7'
+  [[ "$(au_mint_issued automation <<<"$metrics")" == 3 ]] || fail "SELF-TEST FAILED: the issued count is not the area's own issued series ($(au_mint_issued automation <<<"$metrics"))"
+  [[ "$(au_mint_issued automation <<<'# nothing')" == 0 ]] || fail "SELF-TEST FAILED: a page with no series did not read 0"
+  metrics='# HELP devicechain_automation_broker_probe_total x
+devicechain_automation_broker_probe_total{result="refused"} 4
+devicechain_automation_broker_probe_total{result="open"} 1
+devicechain_other_broker_probe_total{result="refused"} 9'
+  [[ "$(au_probe_refused <<<"$metrics")" == 4 ]] || fail "SELF-TEST FAILED: the refused count is not the automation probe's refused series ($(au_probe_refused <<<"$metrics"))"
+  [[ -z "$(au_probe_refused <<<'devicechain_automation_broker_probe_total{result="open"} 1')" ]] ||
+    fail "SELF-TEST FAILED: a page with no refused series read as a count"
+  [[ -z "$(au_probe_refused <<<'devicechain_user_management_area_mint_requests_total{area="automation",result="issued"} 3')" ]] ||
+    fail "SELF-TEST FAILED: another service's page read as a refused count"
+  note "the issued count is the area's own series of the mint counter, the refused count the automation probe's, and a missing counter is no count ✓"
+
+  # The judges.
+  au_st_pass "migrated first" au_j_migrated_first "migration" 2026-11-30T10:00:07Z 2026-11-30T10:00:09Z
+  au_st_pass "the same second" au_j_migrated_first "migration" 2026-11-30T10:00:09Z 2026-11-30T10:00:09Z
+  au_st_fail "completed after the pod" au_j_migrated_first "migration" 2026-11-30T10:00:10Z 2026-11-30T10:00:09Z
+  au_st_fail "no Job recorded" au_j_migrated_first "migration" "" 2026-11-30T10:00:09Z
+  au_st_fail "no pod recorded" au_j_migrated_first "migration" 2026-11-30T10:00:07Z ""
+  au_st_fail "a time that is not one" au_j_migrated_first "migration" "soon" 2026-11-30T10:00:09Z
+
+  au_st_pass "no credential mounted" au_j_no_area_mount "spec" $'instance-config\nmicroservice-config'
+  au_st_fail "the area's credential mounted" au_j_no_area_mount "spec" $'instance-config\nmint-automation'
+  au_st_fail "spec not read" au_j_no_area_mount "spec" ""
+  au_st_pass "mount present" au_j_has_mount "spec" $'instance-config\nmint-automation' mint-automation
+  au_st_fail "mount absent" au_j_has_mount "spec" $'instance-config\nmicroservice-config' mint-automation
+  au_st_fail "a longer name is not the mount" au_j_has_mount "spec" $'mint-automation-old' mint-automation
+  au_st_fail "spec not read" au_j_has_mount "spec" "" mint-automation
+
+  au_st_pass "the same pods, Ready" au_j_pods_kept "pods" $'u1 0 True\nu2 1 True' $'u2 1 True\nu1 0 True'
+  au_st_fail "a pod was replaced" au_j_pods_kept "pods" $'u1 0 True' $'u9 0 True'
+  au_st_fail "a pod restarted" au_j_pods_kept "pods" $'u1 0 True' $'u1 1 True'
+  au_st_fail "a pod is not Ready" au_j_pods_kept "pods" $'u1 0 True' $'u1 0 False'
+  au_st_fail "a pod went missing" au_j_pods_kept "pods" $'u1 0 True\nu2 0 True' $'u1 0 True'
+  au_st_fail "nothing read" au_j_pods_kept "pods" "" ""
+  au_st_fail "nothing read afterwards" au_j_pods_kept "pods" $'u1 0 True' ""
+
+  au_st_pass "only the baseline pods" au_j_routes_only "service" $'10.0.0.5\n10.0.0.4' "10.0.0.4 10.0.0.5"
+  au_st_fail "an upgraded pod is routed to" au_j_routes_only "service" $'10.0.0.4\n10.0.0.9' "10.0.0.4"
+  au_st_fail "a baseline pod is not routed to" au_j_routes_only "service" "10.0.0.4" $'10.0.0.4\n10.0.0.5'
+  au_st_fail "no endpoints read" au_j_routes_only "service" "" "10.0.0.4"
+  au_st_fail "no pods read" au_j_routes_only "service" "10.0.0.4" ""
+
+  au_st_pass "the predicted status" au_j_http "mint" 403 403
+  au_st_fail "another status" au_j_http "mint" 503 403
+  au_st_fail "no answer" au_j_http "mint" 000 403
+  au_st_fail "no status" au_j_http "mint" "" 403
+
+  au_st_pass "503" au_j_mint_refused "mint" 503
+  au_st_fail "404, unexplained" au_j_mint_refused "mint" 404
+  au_st_fail "200, a token" au_j_mint_refused "mint" 200
+  au_st_fail "401" au_j_mint_refused "mint" 401
+  au_st_fail "no answer" au_j_mint_refused "mint" 000
+  au_st_fail "no status" au_j_mint_refused "mint" ""
+
+  local unavailable healthy
+  unavailable='{"errors":[{"message":"this tenant'"'"'s standing could not be confirmed with user-management in time; try again","path":["automationInfo"],"extensions":{"code":"DEPENDENCY_UNAVAILABLE"}}],"data":null}'
+  healthy='{"data":{"automationInfo":{"activationServed":false,"compilerBuild":"il-2026.11"}}}'
+  au_st_pass "refused DEPENDENCY_UNAVAILABLE" au_j_info_unavailable "info" "$unavailable"
+  au_st_fail "answered" au_j_info_unavailable "info" "$healthy"
+  au_st_fail "refused with another code" au_j_info_unavailable "info" '{"errors":[{"message":"no","extensions":{"code":"FORBIDDEN"}}]}'
+  au_st_fail "refused with no code" au_j_info_unavailable "info" '{"errors":[{"message":"no"}]}'
+  au_st_fail "two different codes" au_j_info_unavailable "info" '{"errors":[{"extensions":{"code":"DEPENDENCY_UNAVAILABLE"}},{"extensions":{"code":"FORBIDDEN"}}]}'
+  au_st_fail "an ingress error page" au_j_info_unavailable "info" '<html>503 Service Temporarily Unavailable</html>'
+  au_st_fail "a JSON string" au_j_info_unavailable "info" '"DEPENDENCY_UNAVAILABLE"'
+  au_st_fail "no answer" au_j_info_unavailable "info" ""
+  au_st_pass "answered" au_j_info_healthy "info" "$healthy"
+  au_st_fail "refused" au_j_info_healthy "info" "$unavailable"
+  au_st_fail "no compiler build" au_j_info_healthy "info" '{"data":{"automationInfo":{"activationServed":false,"compilerBuild":""}}}'
+  au_st_fail "data beside an error" au_j_info_healthy "info" '{"errors":[{"message":"no"}],"data":{"automationInfo":{"compilerBuild":"x"}}}'
+  au_st_fail "an ingress error page" au_j_info_healthy "info" '<html>503</html>'
+  au_st_fail "no answer" au_j_info_healthy "info" ""
+
+  au_st_pass "running, no restart" au_j_started "automation" 2 2 0 0
+  au_st_fail "one not running" au_j_started "automation" 2 1 0 0
+  au_st_fail "restarted" au_j_started "automation" 1 1 0 2
+  au_st_fail "no pods" au_j_started "automation" 0 0 0 0
+  au_st_fail "not read" au_j_started "automation" "" "" "" ""
+
+  au_st_pass "in time" au_j_within "recovery" 45 120
+  au_st_pass "at the limit" au_j_within "recovery" 120 120
+  au_st_fail "late" au_j_within "recovery" 121 120
+  au_st_fail "not measured" au_j_within "recovery" "" 120
+
+  au_st_pass "a token issued" au_j_token_issued "user-management" 2 1
+  au_st_fail "none issued" au_j_token_issued "user-management" 2 0
+  au_st_fail "no restored pod" au_j_token_issued "user-management" 0 0
+  au_st_fail "a count with no pod behind it" au_j_token_issued "user-management" 0 4
+  au_st_fail "not read" au_j_token_issued "user-management" "" ""
+
+  au_st_pass "stamped" au_j_secret_stamped dci-x-mint-automation 1 automation automation 1
+  au_st_fail "absent" au_j_secret_stamped dci-x-mint-automation 0 "" automation 0
+  au_st_fail "no owner" au_j_secret_stamped dci-x-mint-automation 1 automation automation 0
+  au_st_fail "another component" au_j_secret_stamped dci-x-mint-automation 1 other automation 1
+  au_st_fail "not read" au_j_secret_stamped dci-x-mint-automation "" "" automation ""
+  au_st_pass "can log in" au_j_role_login x_automation t
+  au_st_fail "cannot log in" au_j_role_login x_automation f
+  au_st_fail "no such role" au_j_role_login x_automation ""
+
+  au_st_pass "purged" au_j_purged "tenant B" 2 0
+  au_st_fail "the purge was skipped" au_j_purged "tenant B" 2 2
+  au_st_fail "one row left" au_j_purged "tenant B" 2 1
+  au_st_fail "it held nothing to purge" au_j_purged "tenant B" 0 0
+  au_st_fail "not read" au_j_purged "tenant B" 2 ""
+
+  local dg1 dg2
+  dg1="0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+  dg2="0123456789abcdef0123456789abcdefd41d8cd98f00b204e9800998ecf8427e"
+  au_st_pass "byte-identical" au_j_survivors "tenant A" 2 2 "$dg1" "$dg1"
+  au_st_fail "rows dropped" au_j_survivors "tenant A" 2 0 "$dg1" "$dg2"
+  au_st_fail "a row changed" au_j_survivors "tenant A" 2 2 "$dg1" "$dg2"
+  au_st_fail "it held nothing" au_j_survivors "tenant A" 0 0 "$dg1" "$dg1"
+  au_st_fail "digest not read" au_j_survivors "tenant A" 2 2 "$dg1" ""
+  au_st_fail "both digests empty" au_j_survivors "tenant A" 2 2 "" ""
+  au_st_pass "byte-identical" au_j_sentinel "sentinel" 3 "${dg1:0:32}" "${dg1:0:32}"
+  au_st_fail "changed" au_j_sentinel "sentinel" 3 "${dg1:0:32}" "${dg2:32:32}"
+  au_st_fail "no sentinel row" au_j_sentinel "sentinel" 0 "${dg1:0:32}" "${dg1:0:32}"
+  au_st_fail "digest not read" au_j_sentinel "sentinel" 3 "${dg1:0:32}" ""
+  au_st_fail "both digests empty" au_j_sentinel "sentinel" 3 "" ""
+
+  au_st_pass "none" au_j_no_intent_initiator "bulk changes" 0
+  au_st_fail "one" au_j_no_intent_initiator "bulk changes" 1
+  au_st_fail "not read" au_j_no_intent_initiator "bulk changes" ""
+
+  au_st_pass "a fresh refusal" au_j_fresh_refusals "probe" automation-abc automation-abc 4 5
+  au_st_fail "a lifetime count, no delta" au_j_fresh_refusals "probe" automation-abc automation-abc 4 4
+  au_st_fail "the end read from another pod" au_j_fresh_refusals "probe" automation-abc user-management-xyz 4 9
+  au_st_fail "the other pod serves no such counter" au_j_fresh_refusals "probe" automation-abc user-management-xyz 4 ""
+  au_st_fail "the counter fell (a restarted pod)" au_j_fresh_refusals "probe" automation-abc automation-abc 4 0
+  au_st_fail "no counter read" au_j_fresh_refusals "probe" automation-abc automation-abc "" ""
+  au_st_fail "no pod named" au_j_fresh_refusals "probe" "" "" 4 5
+
+  # D8, the record.
+  local reds_all="" good
+  for s in $au_stage_list; do
+    for c in $(au_controls_of "$s"); do reds_all+="${reds_all:+,}$c"; done
+  done
+  good="ran v1.10.1 passed=D1,D2a,D2b,D3,D4,D6,D7 skipped=D5 reds=$reds_all"
+  au_st_pass "ran, D5 skipped by name" au_j_ranwhat 1 "$good" v1.10.1
+  au_st_pass "ran, nothing skipped" au_j_ranwhat 1 "ran v1.10.1 passed=D1,D2a,D2b,D3,D4,D5,D6,D7 skipped= reds=$reds_all" v1.10.1
+  au_st_pass "ran though not expected" au_j_ranwhat 0 "$good" v1.10.1
+  au_st_pass "skipped by name, not expected" au_j_ranwhat 0 "skipped v1.10.1 not-expected" v1.10.1
+  au_st_fail "skipped when expected" au_j_ranwhat 1 "skipped v1.10.1 not-expected" v1.10.1
+  au_st_fail "no record when expected" au_j_ranwhat 1 "" v1.10.1
+  au_st_fail "no record at all" au_j_ranwhat 0 "" v1.10.1
+  au_st_fail "another session's baseline" au_j_ranwhat 1 "$good" v1.9.4
+  au_st_fail "D7, which may not skip, was skipped" au_j_ranwhat 1 "ran v1.10.1 passed=D1,D2a,D2b,D3,D4,D6 skipped=D5,D7 reds=$reds_all" v1.10.1
+  au_st_fail "D6, which may not skip, was skipped" au_j_ranwhat 1 "ran v1.10.1 passed=D1,D2a,D2b,D3,D4,D7 skipped=D5,D6 reds=$reds_all" v1.10.1
+  au_st_fail "D5 judgeable and not judged: in neither list" au_j_ranwhat 1 "ran v1.10.1 passed=D1,D2a,D2b,D3,D4,D6,D7 skipped= reds=$reds_all" v1.10.1
+  au_st_fail "a stage is in neither list" au_j_ranwhat 1 "ran v1.10.1 passed=D1,D2a,D2b,D4,D6,D7 skipped=D5 reds=$reds_all" v1.10.1
+  au_st_fail "a stage both passed and skipped" au_j_ranwhat 1 "ran v1.10.1 passed=D1,D2a,D2b,D3,D4,D5,D6,D7 skipped=D5 reds=$reds_all" v1.10.1
+  au_st_fail "a control never went red" au_j_ranwhat 1 "ran v1.10.1 passed=D1,D2a,D2b,D3,D4,D6,D7 skipped=D5 reds=${reds_all/,D6b/}" v1.10.1
+  au_st_fail "no control went red" au_j_ranwhat 1 "ran v1.10.1 passed=D1,D2a,D2b,D3,D4,D6,D7 skipped=D5 reds=" v1.10.1
+  au_st_fail "a skip with an unknown reason" au_j_ranwhat 0 "skipped v1.10.1 because" v1.10.1
+  au_st_fail "a record that is neither" au_j_ranwhat 1 "maybe v1.10.1" v1.10.1
+  au_st_fail "an expectation that is neither" au_j_ranwhat yes "$good" v1.10.1
+  [[ "${reds_all}" == *D6a* && "${reds_all/,D6b/}" != *D6b* ]] || fail "SELF-TEST FAILED: the D8 fixtures do not hold the controls they claim to remove"
+
+  # The bookkeeping: every stage is accounted for, every control names a registered judge, every
+  # registered judge exists and was fed a recorded pass and a recorded fail, and every au_j_* function is
+  # registered. A judge nobody listed is a judge nobody tested.
+  seen=""
+  for s in $au_stage_list; do
+    out="$(au_controls_of "$s")" || fail "SELF-TEST FAILED: stage $s has no control list"
+    if [[ " $au_skippable " == *" $s "* ]]; then
+      [[ -z "$out" ]] || fail "SELF-TEST FAILED: the skippable stage $s names controls, and nothing runs them"
+      continue
+    fi
+    [[ -n "$out" ]] || fail "SELF-TEST FAILED: stage $s has no control, so its pass could never have failed"
+    for c in $out; do
+      [[ " $seen " != *" $c "* ]] || fail "SELF-TEST FAILED: control $c belongs to more than one stage"
+      seen+=" $c"
+      j="$(au_control_judge "$c")" || fail "SELF-TEST FAILED: control $c names no judge that must go red"
+      [[ " ${AU_JUDGES[*]} " == *" $j "* ]] || fail "SELF-TEST FAILED: control $c names $j, which is not a registered judge"
+    done
+  done
+  for c in D6a D6b D6c; do
+    [[ " $seen " == *" $c "* ]] || fail "SELF-TEST FAILED: the purge control $c is not a control of any stage"
+  done
+  [[ "$(au_control_judge D6a) $(au_control_judge D6b) $(au_control_judge D6c)" == "au_j_purged au_j_sentinel au_j_survivors" ]] ||
+    fail "SELF-TEST FAILED: D6a, D6b and D6c do not each turn a judge of their own red"
+  rc=0; au_controls_of D9 >/dev/null || rc=$?
+  [[ "$rc" == 1 ]] || fail "SELF-TEST FAILED: an unknown stage was given controls"
+  rc=0; au_control_judge D9-x >/dev/null || rc=$?
+  [[ "$rc" == 1 ]] || fail "SELF-TEST FAILED: an unknown control was given a judge"
+  for j in "${AU_JUDGES[@]}"; do
+    declare -F "$j" >/dev/null || fail "SELF-TEST FAILED: registered judge $j is not defined"
+    [[ " $au_st_pass_count " == *" $j "* ]] || fail "SELF-TEST FAILED: judge $j was never fed a recorded PASS"
+    [[ " $au_st_fail_count " == *" $j "* ]] || fail "SELF-TEST FAILED: judge $j was never fed a recorded FAIL"
+  done
+  fns="$(declare -F | awk '$3 ~ /^au_j_/ { print $3 }')"
+  for found in $fns; do
+    [[ " ${AU_JUDGES[*]} " == *" $found "* ]] || fail "SELF-TEST FAILED: $found is a judge that is not in AU_JUDGES"
+  done
+  note "${#AU_JUDGES[@]} judges: $(wc -w <<<"$au_st_pass_count" | tr -d ' ') recorded passes accepted, $(wc -w <<<"$au_st_fail_count" | tr -d ' ') recorded fails refused; $(wc -w <<<"$seen" | tr -d ' ') controls each bound to one stage and one registered judge ✓"
+
+  # The SQL the purge verdicts are read from, and the plant.
+  out="$(au_intent_digest_sql tenant-x)"
+  [[ "$out" == *"FROM automation.intents i WHERE i.tenant_id = 'tenant-x'"* && "$out" == *"FROM automation.intent_events e WHERE e.tenant_id = 'tenant-x'"* ]] ||
+    fail "SELF-TEST FAILED: the survivor digest no longer covers one tenant's intents and their journal"
+  [[ "$(au_intent_rows_sql tenant-x)" == "SELECT count(*) FROM automation.intents WHERE tenant_id = 'tenant-x'" ]] ||
+    fail "SELF-TEST FAILED: the intent row count reads another table or another tenant"
+  [[ "$(au_sentinel_digest_sql tenant-x)" == *'"device-management".entity_attributes t WHERE t.tenant_id = '"'tenant-x'"* &&
+     "$(au_sentinel_rows_sql tenant-x)" == *'"device-management".entity_attributes WHERE tenant_id = '"'tenant-x'"* ]] ||
+    fail "SELF-TEST FAILED: the sentinel is not one tenant's rows of device-management's attribute table"
+  [[ "$(au_initiator_sql)" == *"fleet_operations WHERE initiator LIKE 'intent:%'" ]] ||
+    fail "SELF-TEST FAILED: the initiator count does not read bulk changes whose initiator is an intent"
+  out="$(au_planted_sql "DELETE FROM t" "SELECT 1")"
+  [[ "$out" == "BEGIN; "* && "$out" == *"DELETE FROM t; SELECT 1; ROLLBACK;" ]] ||
+    fail "SELF-TEST FAILED: a planted defect is not read inside its transaction and rolled back"
+  for s in intents intent_events; do
+    grep -qF "return \"$s\"" "$repo_root/backend/services/automation/schema/migration_intents.go" ||
+      fail "SELF-TEST FAILED: the automation area no longer declares the table $s the purge is judged on"
+  done
+  [[ "$au_recover_limit" == 120 ]] || fail "SELF-TEST FAILED: the recovery bound is not the 2 minutes the stage claims"
+  note "the purge is judged on one tenant's intents, their journal and device-management's attribute rows; a plant is rolled back ✓"
+  rm -rf "${d:?}"
+}
+
 # selftest_bulkchange covers the pure halves of the bulkchange phase: the fail-never-skip gate, the
 # expectation (including the build constant it reads from the tree), the baseline's protocol and capture
 # detection, the device selections and the delete choice. Each is handed the input it must refuse as well
@@ -5809,6 +7311,7 @@ commit-ish without the chart, or this check has quietly stopped checking."
   selftest_baseline_writable
   selftest_v19
   selftest_bulkchange
+  selftest_automation
   selftest_drill_reads
 
   say "SELF-TEST PASSED"
@@ -6260,7 +7763,10 @@ up) cmd_up ;;
 upgrade) cmd_upgrade ;;
 logins) cmd_logins ;;
 recreate) cmd_recreate ;;
-ranwhat) cmd_ranwhat ;;
+ranwhat)
+  cmd_ranwhat
+  cmd_automation_ranwhat
+  ;;
 verify) cmd_verify ;;
 readsweep) cmd_readsweep ;;
 tablesweep) cmd_tablesweep ;;
@@ -6274,7 +7780,18 @@ attrlock) cmd_attrlock ;;
 attrguard) cmd_attrguard ;;
 stringmetric) cmd_stringmetric ;;
 bulkchange) cmd_bulkchange ;;
-selftest) selftest ;;
+automation) cmd_automation ;;
+selftest)
+  # `selftest automation` runs the automation stage's part alone; plain `selftest` runs everything.
+  case "${2:-}" in
+  "") selftest ;;
+  automation)
+    selftest_automation
+    say "SELF-TEST PASSED (the automation stage only)"
+    ;;
+  *) fail "unknown selftest part '${2}'; try 'selftest' or 'selftest automation'" ;;
+  esac
+  ;;
 down) cmd_down ;;
 all)
   cmd_up
@@ -6291,6 +7808,9 @@ all)
     # which is why they come last.
     cmd_control_verify
     cmd_ranwhat
+    # The automation stage needs an upgraded instance, so it cannot run here. A run told to expect it
+    # (DC_EXPECT_AUTOMATION=1) is refused rather than left to end green without it.
+    cmd_automation_ranwhat
     say "RECREATE-ONLY, AND THAT IS THE CLAIM THIS RELEASE MAKES: an instance built by
 $baseline_tag cannot be upgraded onto this release, and the command an operator types
 refuses, tells them to destroy and bootstrap, and leaves the instance exactly as it
@@ -6339,7 +7859,12 @@ and event history belongs to the DR drill, not this one."
   cmd_attrguard
   cmd_stringmetric
   cmd_bulkchange
+  # LAST of all: it changes what the instance runs (a new area, a new Helm revision), which every phase
+  # above measured without. Its record is then judged, so a run told to expect it cannot end green
+  # having skipped it.
+  cmd_automation
+  cmd_automation_ranwhat
   say "UPGRADE DRILL COMPLETE — data survived, the operator is in step, and the broker and event store carry this release's settings."
   ;;
-*) fail "unknown command ${1}; try mode | up | upgrade | logins | recreate | ranwhat | verify | readsweep | tablesweep | control | controlverify | operator | infra | oldpods | executor | attrlock | attrguard | stringmetric | bulkchange | all | selftest | down" ;;
+*) fail "unknown command ${1}; try mode | up | upgrade | logins | recreate | ranwhat | verify | readsweep | tablesweep | control | controlverify | operator | infra | oldpods | executor | attrlock | attrguard | stringmetric | bulkchange | automation | all | selftest | down" ;;
 esac
