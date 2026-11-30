@@ -8,6 +8,8 @@ import (
 	"errors"
 	"strings"
 	"testing"
+
+	pgx "github.com/jackc/pgx/v5"
 )
 
 // The upgrade's re-size of an instance's login, against a REAL PostgreSQL — for the reason
@@ -213,4 +215,87 @@ func TestInstanceDatabaseResizeThroughTheUpgradeSteps(t *testing.T) {
 	if err != nil || loginLimit(t, q, "rs-g") != 40 || !strings.Contains(out, "80 → 40 connections") {
 		t.Fatalf("shrinking through the upgrade step: err %v, limit %d, said %q", err, loginLimit(t, q, "rs-g"), out)
 	}
+}
+
+// 🔴 AN UPGRADE GIVES A DISABLED INSTANCE LOGIN ITS LOGIN BACK, UNDER ADMISSION, AT AN UNCHANGED
+// LIMIT. Instance A's owner login holds an authenticated session and is then switched to NOLOGIN
+// outside dcctl: the session goes on working and every new connection is refused — which is what
+// the rollout's new pods would meet. Admission counts A's login only for its one open session, so
+// B is admitted into the rest of A's room. An upgrade of A asking for the limit A already holds
+// must then be refused by the precheck and by the grow, leaving the login disabled; with B gone the
+// precheck admits it and writes nothing, and the grow enables it: a FRESH connection as A works,
+// the old session still does, and the limit is unchanged. Reading only the limit, as the upgrade
+// did, passes the precheck and the grow at once and leaves the login unusable for any new pod.
+func TestInstanceDatabaseUpgradeRestoresADisabledInstanceLoginUnderAdmission(t *testing.T) {
+	ctx := context.Background()
+	p, base := withProvisioner(t, "dl-a", "dl-b")
+	q := pgxSession{p}
+	su, _ := superuserConn(t)
+	// usable = 100: A holds 40; B's 61 fits beside A's one open session, not beside A's 40.
+	const budget = 100 + rdbReservedConnections
+	admitA := connectionAdmission{Limit: 40, Budget: budget}
+	if err := ensureInstanceDatabase(ctx, q, "dl-a", "pw-a", admitA); err != nil {
+		t.Fatal(err)
+	}
+	session, err := connectAs(t, base, "dl-a", "pw-a", "dl-a")
+	if err != nil {
+		t.Fatalf("the owner login could not open a session: %v", err)
+	}
+	t.Cleanup(func() { session.Close(context.Background()) })
+	if _, err := su.Exec(ctx, "ALTER ROLE "+pgx.Identifier{"dl-a"}.Sanitize()+" NOLOGIN"); err != nil {
+		t.Fatal(err)
+	}
+	mustNotConnect(t, base, "dl-a", "pw-a", "dl-a", "NOLOGIN planted, so this test shows nothing")
+	stillWorks := func(step string) {
+		t.Helper()
+		var one int
+		if err := session.QueryRow(ctx, "select 1").Scan(&one); err != nil || one != 1 {
+			t.Fatalf("%s: the session opened before NOLOGIN stopped working (%v)", step, err)
+		}
+	}
+	stillWorks("after NOLOGIN")
+	if err := ensureInstanceDatabase(ctx, q, "dl-b", "pw-b", connectionAdmission{Limit: 61, Budget: budget}); err != nil {
+		t.Fatalf("B was not admitted into the room the disabled login freed, so this test shows nothing: %v", err)
+	}
+
+	unchanged := func(step string) {
+		t.Helper()
+		if canLogin(t, q, "dl-a") {
+			t.Fatalf("the refused %s enabled the disabled owner login past the budget", step)
+		}
+		if got := loginLimit(t, q, "dl-a"); got != 40 {
+			t.Fatalf("the refused %s left the owner login at %d, want 40", step, got)
+		}
+		stillWorks("after the refused " + step)
+	}
+	if _, err := checkInstanceLoginResize(ctx, q, "dl-a", admitA); !errors.Is(err, errNoConnectionBudget) {
+		t.Fatalf("the precheck passed an upgrade whose owner login cannot accept a new connection and has no room to: %v", err)
+	}
+	unchanged("precheck")
+	if _, err := growInstanceLogin(ctx, q, "dl-a", admitA); !errors.Is(err, errNoConnectionBudget) {
+		t.Fatalf("the grow left the upgrade to roll out onto an owner login with no room to be enabled: %v", err)
+	}
+	unchanged("grow")
+
+	// Room again: the precheck admits and writes nothing, and the grow enables the login.
+	if err := dropInstanceDatabase(ctx, q, "dl-b"); err != nil {
+		t.Fatal(err)
+	}
+	if have, err := checkInstanceLoginResize(ctx, q, "dl-a", admitA); err != nil || have != 40 {
+		t.Fatalf("with room again the precheck returned (%d, %v), want (40, nil)", have, err)
+	}
+	if canLogin(t, q, "dl-a") {
+		t.Fatal("the precheck enabled the login; it must write nothing")
+	}
+	if have, err := growInstanceLogin(ctx, q, "dl-a", admitA); err != nil || have != 40 {
+		t.Fatalf("with room again the grow returned (%d, %v), want (40, nil)", have, err)
+	}
+	if !canLogin(t, q, "dl-a") {
+		t.Fatal("the grow at an unchanged limit left the owner login NOLOGIN")
+	}
+	if got := loginLimit(t, q, "dl-a"); got != 40 {
+		t.Fatalf("the grow left the owner login at %d, want its unchanged 40", got)
+	}
+	mustConnect(t, base, "dl-a", "pw-a", "dl-a", "after the upgrade's grow")
+	stillWorks("after the grow")
 }
