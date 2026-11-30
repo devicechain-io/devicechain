@@ -805,6 +805,9 @@ func TestNoAreaBoundAreaRendersAsBefore(t *testing.T) {
 			if _, set := vals["instance"].(map[string]interface{})["areaConfigChecksums"]; set {
 				t.Error("areaConfigChecksums is set")
 			}
+			if _, set := vals["instance"].(map[string]interface{})["areaMigrateConfigChecksums"]; set {
+				t.Error("areaMigrateConfigChecksums is set")
+			}
 			for _, d := range renderChartDocs(t, shippedChart(t), vals) {
 				name := d["metadata"].(map[string]interface{})["name"].(string)
 				if strings.Contains(name, "config-automation") || strings.Contains(name, "automation-egress") {

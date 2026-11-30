@@ -58,6 +58,10 @@ type instanceConfigSecretSet struct {
 	// RuntimeChecksums maps each area-bound area this run deploys to the sha256 of its runtime
 	// document: the value of the chart's instance.areaConfigChecksums.<area>.
 	RuntimeChecksums map[string]string
+	// MigrateChecksums maps the same areas to the sha256 of their migrate document: the value of
+	// instance.areaMigrateConfigChecksums.<area>, without which the chart refuses an external-config
+	// release, since it cannot see that the Job's Secret exists.
+	MigrateChecksums map[string]string
 }
 
 // areaNames returns the area-bound Secret names in the set, the instance document's excluded.
@@ -76,6 +80,7 @@ func prepareInstanceConfigSecrets(st *State, doc []byte) (instanceConfigSecretSe
 	set := instanceConfigSecretSet{
 		Secrets:          []ownedSecret{instanceConfigSecret(st.Instance, doc)},
 		RuntimeChecksums: map[string]string{},
+		MigrateChecksums: map[string]string{},
 	}
 	areas, err := areaMintAreas(st)
 	if err != nil {
@@ -103,6 +108,7 @@ func prepareInstanceConfigSecrets(st *State, doc []byte) (instanceConfigSecretSe
 			areaConfigSecret(st.Instance, area, config.PurposeRuntime, runtime),
 			areaConfigSecret(st.Instance, area, config.PurposeMigrate, migrate))
 		set.RuntimeChecksums[area] = fmt.Sprintf("%x", sha256.Sum256(runtime))
+		set.MigrateChecksums[area] = fmt.Sprintf("%x", sha256.Sum256(migrate))
 	}
 	return set, nil
 }
@@ -147,22 +153,28 @@ func areaConfigSecret(instance, area string, purpose config.Purpose, doc []byte)
 	}
 }
 
-// withAreaConfigChecksums writes instance.areaConfigChecksums into install values: under
-// instance.existingSecret the chart cannot read the area's document, so it cannot hash it.
-func withAreaConfigChecksums(vals map[string]interface{}, sums map[string]string) {
-	if len(sums) == 0 {
-		return
+// withAreaConfigChecksums writes instance.areaConfigChecksums and instance.areaMigrateConfigChecksums
+// into install values: under instance.existingSecret the chart cannot read the areas' documents, so
+// it cannot hash them.
+func withAreaConfigChecksums(vals map[string]interface{}, set instanceConfigSecretSet) {
+	for key, sums := range map[string]map[string]string{
+		"areaConfigChecksums":        set.RuntimeChecksums,
+		"areaMigrateConfigChecksums": set.MigrateChecksums,
+	} {
+		if len(sums) == 0 {
+			continue
+		}
+		inst, _ := vals["instance"].(map[string]interface{})
+		if inst == nil {
+			inst = map[string]interface{}{}
+			vals["instance"] = inst
+		}
+		m := map[string]interface{}{}
+		for area, sum := range sums {
+			m[area] = sum
+		}
+		inst[key] = m
 	}
-	inst, _ := vals["instance"].(map[string]interface{})
-	if inst == nil {
-		inst = map[string]interface{}{}
-		vals["instance"] = inst
-	}
-	m := map[string]interface{}{}
-	for area, sum := range sums {
-		m[area] = sum
-	}
-	inst["areaConfigChecksums"] = m
 }
 
 // refuseAreaBoundWithoutBrokerAuth refuses a run that deploys an area-bound area onto a broker

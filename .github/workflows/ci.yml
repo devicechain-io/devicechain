@@ -3035,6 +3035,15 @@ jobs:
           renders "inline config, ingest-only" --set profile=ingest-only \
             --set "instance.config.infrastructure.secrets.rootKey=$KEY"
           renders "external config" "${EXT[@]}" --set instance.existingSecretChecksum="$SUM"
+          # Under existingSecret the chart cannot create or read automation's migrate document, so the
+          # release must state its digest; without it the render is refused, naming the Secret, rather
+          # than the migration Job waiting on a missing volume. The control states it.
+          XFULL=("${EXT[@]}" --set instance.existingSecretChecksum="$SUM" --set profile=full
+            --set ingress.enabled=true --set ingress.host=localhost --set ingress.tls.enabled=false
+            --set instance.areaDatabaseSecrets.automation=dci-devicechain-rdb-automation
+            --set instance.areaConfigChecksums.automation="$SUM")
+          refuses "external config, automation without its migrate document digest"             "instance.areaMigrateConfigChecksums.automation must be set too" "${XFULL[@]}"
+          renders "external config, automation with its migrate document digest" "${XFULL[@]}"             --set instance.areaMigrateConfigChecksums.automation="$SUM"
 
       - name: cnpg-cluster chart
         # The database-store chart (ADR-020 A2.3). It lives under the OpenTofu

@@ -5,8 +5,10 @@ package bootstrap
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -564,4 +566,93 @@ func TestAReleaseWithoutTheAreasLoginSecretRefusesToRender(t *testing.T) {
 // its values by hand and renders a profile running a login area: without it the chart refuses.
 func namedAreaLoginSecrets(instance string) map[string]interface{} {
 	return areaDatabaseSecretValues(&State{Instance: instance})
+}
+
+// 🔴 A RELEASE UNDER instance.existingSecret STATES THE MIGRATE DOCUMENT IT EXPECTS, OR IS REFUSED.
+// The chart cannot create or read dci-<id>-config-<area>-migrate there (render-time lookup is
+// banned from this chart: what it reads under install is invisible to every render-based gate), so
+// it asks for the document's sha256, instance.areaMigrateConfigChecksums.<area>, as it asks for the
+// runtime document's. A Helm-only upgrade from a release that predates the migrate document has
+// every other prerequisite and not this value, so it is refused at render, naming the Secret to
+// create, rather than leaving the Job waiting on a volume. dcctl sets the value from the bytes it
+// writes; the control is dcctl's values, which render, and stamp the Job's pod with that digest.
+func TestAnExternalConfigReleaseStatesItsMigrateDocument(t *testing.T) {
+	st := boundState(t)
+	dcctl := func(t *testing.T) map[string]interface{} {
+		vals, _, err := releaseValues(t.Context(), shippedChart(t), st, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return vals
+	}
+	migrateName := areaConfigSecretName(st.Instance, "automation", config.PurposeMigrate)
+
+	t.Run("dcctl's values", func(t *testing.T) {
+		vals := dcctl(t)
+		_, doc, err := releaseValues(t.Context(), shippedChart(t), st, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		migrate, err := config.AreaDocument(doc, "automation", config.PurposeMigrate)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := fmt.Sprintf("%x", sha256.Sum256(migrate))
+		job, _ := migrateHookJob(t, renderReleaseOf(t, shippedChart(t), vals), areaMigrateJobName(st.Instance, "automation"))
+		if job == nil {
+			t.Fatal("no migration Job")
+		}
+		if got := job.Spec.Template.Annotations["checksum/instance-secret"]; got != want {
+			t.Errorf("the Job's pod is stamped %q, want the migrate document's digest %s", got, want)
+		}
+	})
+	for name, c := range map[string]struct {
+		set  func(vals map[string]interface{})
+		want string
+	}{
+		"no migrate digest (a Helm-only upgrade from a release before it)": {func(vals map[string]interface{}) {
+			delete(vals["instance"].(map[string]interface{}), "areaMigrateConfigChecksums")
+		}, "instance.areaMigrateConfigChecksums.automation must be set too"},
+		"a malformed migrate digest": {func(vals map[string]interface{}) {
+			vals["instance"].(map[string]interface{})["areaMigrateConfigChecksums"] = map[string]interface{}{"automation": "abc"}
+		}, "automation"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			vals := dcctl(t)
+			c.set(vals)
+			err := renderReleaseErr(t, shippedChart(t), vals)
+			if err == nil || !strings.Contains(err.Error(), c.want) {
+				t.Fatalf("got %v, want a refusal naming %q", err, c.want)
+			}
+			if strings.Contains(c.want, "must be set") && !strings.Contains(err.Error(), migrateName) {
+				t.Errorf("the refusal does not name the Secret to create, %s: %v", migrateName, err)
+			}
+			if strings.Contains(err.Error(), "ADR") {
+				t.Errorf("the refusal cites a decision record: %v", err)
+			}
+		})
+	}
+}
+
+// The Job's volume is OPTIONAL, so a migrate Secret that is missing, or lacks the `instance` key,
+// starts the pod and fails it at once with the service's own message (core.PrepareMigrate names
+// the Secret), instead of a pod pending on its volume until the hook's deadline.
+func TestTheMigrationJobsDocumentVolumeIsOptional(t *testing.T) {
+	vals, _, err := releaseValues(t.Context(), shippedChart(t), boundState(t), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	job, _ := migrateHookJob(t, renderReleaseOf(t, shippedChart(t), vals), areaMigrateJobName("acme", "automation"))
+	if job == nil {
+		t.Fatal("no migration Job")
+	}
+	for _, v := range job.Spec.Template.Spec.Volumes {
+		if v.Name == "instance-config" {
+			if v.Secret == nil || v.Secret.Optional == nil || !*v.Secret.Optional {
+				t.Errorf("the Job's document volume is not optional: %+v", v.Secret)
+			}
+			return
+		}
+	}
+	t.Fatal("the Job mounts no instance-config volume")
 }

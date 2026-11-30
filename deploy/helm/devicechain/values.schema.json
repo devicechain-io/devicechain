@@ -137,6 +137,14 @@
             "pattern": "^[0-9a-f]{64}$"
           }
         },
+        "areaMigrateConfigChecksums": {
+          "type": "object",
+          "description": "Required under existingSecret for each enabled area whose migration Job mounts a reduced document (automation): a map of area name to the sha256 of the `instance` document in dci-<id>-config-<area>-migrate, the instance document reduced to its database configuration, as 64 lowercase hex characters. The chart cannot create or read that Secret, so the release states it; without the value the chart refuses to render, naming the Secret. dcctl writes both the Secret and this value. Ignored with inline config, where the chart renders the document itself.",
+          "additionalProperties": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$"
+          }
+        },
         "natsLoginSecrets": {
           "type": "object",
           "description": "Per-area broker logins: a map of area name to the name of the Secret holding that area's login (keys `user` and `password`), projected into that area ALONE as DC_NATS_USER and DC_NATS_PASSWORD. An area not listed uses dci-<id>-nats-<area>, the Secret dcctl writes. mcp and ai-inference never open a broker connection and mount none. The pod reference is optional, so an instance whose broker has no per-area logins starts; when the instance configuration says they exist, an area refuses to start without its own.",

@@ -220,3 +220,20 @@ func TestAnAreaBoundMigrationJobLoadsItsMigrateDocumentOnly(t *testing.T) {
 		assert.Contains(t, err.Error(), "is not loaded for another area")
 	})
 }
+
+// A migration Job whose document is not mounted (its Secret is missing, or has no `instance` key:
+// the chart mounts the volume optionally, so either leaves the file absent) stops at once, naming
+// the Secret it needed and how it is written, instead of an opaque file error. The control is the
+// same Job with the document there.
+func TestAMigrationJobWithoutItsDocumentNamesTheSecret(t *testing.T) {
+	t.Setenv(ENV_MS_FUNCTIONAL_AREA, "automation")
+	ms := &Microservice{InstanceId: "acme", FunctionalArea: "automation"}
+	missing := filepath.Join(t.TempDir(), "instance")
+	err := ms.PrepareMigrateFrom(missing, microserviceDir(t, "automation", `{}`))
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "dci-acme-config-automation-migrate")
+	assert.Contains(t, err.Error(), "dcctl upgrade")
+
+	require.NoError(t, (&Microservice{InstanceId: "acme", FunctionalArea: "automation"}).
+		PrepareMigrateFrom(instanceDoc(t, migrateDoc(t)), microserviceDir(t, "automation", `{}`)))
+}

@@ -152,8 +152,11 @@ instance:
   # The area's migration Job mounts a second reduction, `dci-<id>-config-<area>-migrate`: the
   # database configuration alone, owner credential included. With inline config the chart renders it
   # as a hook-scoped Secret under that name; under existingSecret it must exist before the install or
-  # upgrade (dcctl writes it); when Helm can read the cluster the chart refuses to render without it.
+  # upgrade (dcctl writes it), and its sha256 stated in areaMigrateConfigChecksums.<area>.
   areaConfigChecksums: {}
+  # The sha256 of each such area's migrate document, required under existingSecret (dcctl sets it):
+  # without it the chart refuses to render and names the Secret to create.
+  areaMigrateConfigChecksums: {}
   # Instance-wide configuration mounted at /etc/dci-config/instance and read by
   # every service (infrastructure endpoints + persistence). Rendered verbatim as
   # JSON into a Secret; keys are matched case-insensitively to the Go config struct.

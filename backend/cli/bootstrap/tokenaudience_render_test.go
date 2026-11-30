@@ -223,6 +223,7 @@ func TestAuthoredDocumentMustListMcpsResource(t *testing.T) {
 		v["ingress"] = tlsIngress("iot.example.com")
 		// Profile full ships automation, whose own reduced document needs its digest stated too.
 		v["instance"].(map[string]interface{})["areaConfigChecksums"] = map[string]interface{}{"automation": digest("b")}
+		v["instance"].(map[string]interface{})["areaMigrateConfigChecksums"] = map[string]interface{}{"automation": digest("m")}
 		return v
 	}
 

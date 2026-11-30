@@ -392,7 +392,7 @@ func releaseValues(ctx context.Context, ch *chart.Chart, st *State, previous map
 	if err != nil {
 		return nil, nil, err
 	}
-	withAreaConfigChecksums(vals, set.RuntimeChecksums)
+	withAreaConfigChecksums(vals, set)
 	// Before helmInstall's config check rather than after it, so what is validated is
 	// what is installed. A carried block that the chart refuses should fail there,
 	// named, and not ten minutes later as a rollout that never became ready.
