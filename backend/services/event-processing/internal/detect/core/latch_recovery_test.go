@@ -538,3 +538,46 @@ func TestConnectivityOfflineCursorIsAlarmed(t *testing.T) {
 		t.Fatal("control: the floorless engine never left an outage unalarmed; the streams do not exercise the floor")
 	}
 }
+
+// A Connectivity checkpoint that went through a binary which predates the presence cursor keeps
+// the latch and the fall memo but not the cursor. A missing cursor is UNKNOWN, not online: the
+// device may still be down and silent, so the latch is repaired (re-emitted past the fall), and the
+// next connect resolves it. Both released shapes, with the cursor stripped.
+func TestConnectivityLatchWithoutCursorIsRepaired(t *testing.T) {
+	key := SeriesKey{Rule: "r", Series: "d"}
+	for _, c := range releasedLatches() {
+		if c.rule.Kind != Connectivity || c.shape == "healthy" {
+			continue
+		}
+		t.Run(c.file(), func(t *testing.T) {
+			var s map[string]json.RawMessage
+			if err := json.Unmarshal(readReleasedLatch(t, c), &s); err != nil {
+				t.Fatal(err)
+			}
+			if _, ok := s["presence"]; !ok {
+				t.Fatal("setup: the fixture must carry a presence cursor to strip")
+			}
+			delete(s, "presence")
+			raw, err := json.Marshal(s)
+			if err != nil {
+				t.Fatal(err)
+			}
+			e := restoreDetector(t, "engine", []Rule{c.rule}, 0, raw).(*Engine)
+			if _, ok := e.presenceState[key]; ok {
+				t.Fatal("setup: the cursor must be gone")
+			}
+			got := e.Drain()
+			all := append(parseEdges(t, c.published), got...)
+			if want := fmt.Sprintf("Raised@%s", c.fall+time.Microsecond); edgesAt(got) != want {
+				t.Fatalf("a cursorless latch must be repaired: want %s, got %q", want, edgesAt(got))
+			}
+			if !foldEdges(all) {
+				t.Fatalf("the alarm must be active: %s", edgesAt(all))
+			}
+			e.ProcessEvent(Event{Seq: 10, Key: key, Time: base.Add(c.fall + time.Minute), Presence: &PresenceEdge{Claim: presence.ClaimConnected, SessionId: 1000}})
+			if got := e.Drain(); len(got) != 1 || got[0].Edge != EdgeResolved {
+				t.Fatalf("a connect must resolve the repaired alarm: %s", edgesAt(got))
+			}
+		})
+	}
+}

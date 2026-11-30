@@ -24,9 +24,9 @@ import "time"
 //   - A kind ordered by its own sequence rather than by event time (orderedBySession:
 //     Connectivity) is not judged by the stamp at all. A disconnect of a newer session at an
 //     earlier wall clock is authoritative, and v1.9.0 and v1.10.0 latched it stamped before the
-//     connect it followed. What the series' own order says is in its presence cursor: offline
-//     means the latch is right, and it is repaired as an EQUAL one is; online means it is not,
-//     and it goes.
+//     connect it followed. What the series' own order says is in its presence cursor: online
+//     means the latch is wrong, and it goes; offline, or no cursor at all (unknown), means it is
+//     repaired as an EQUAL one is, and the next connect resolves it if the device is back.
 //
 // The evidence is the series' last emitted fall: the lastFall section, or for a checkpoint that
 // predates it the fall memo, read before anything prunes it. A released checkpoint whose memo had
@@ -72,7 +72,12 @@ func (e *Engine) recoverLatches(rule func(id string) bool) {
 		stale, older, floor := e.latchOverFall(key)
 		if stale && r.Kind == Connectivity {
 			p, seen := e.presenceState[key]
-			older = !seen || p.Connected // the cursor, not the stamp, says whether it is offline
+			// The cursor, not the stamp, says whether it is offline. Only an authoritative ONLINE
+			// cursor clears the latch: a missing one (a checkpoint that went through a binary which
+			// predates the cursor and kept only the latch) is unknown, and the device may still be
+			// down and silent, so the latch is repaired. A connect or a demotion resolves it as
+			// it resolves any latch whose cursor was lost.
+			older = seen && p.Connected
 		}
 		switch {
 		case !stale:

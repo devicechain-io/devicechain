@@ -69,7 +69,9 @@ func (m *DetectMetrics) ForGroup(group, count int) *DetectMetrics {
 	s.bind("live_keys", "sum", false, func(w *DetectMetrics) *prometheus.Gauge { return &w.liveKeys })
 	s.bind("retained_samples", "sum", false, func(w *DetectMetrics) *prometheus.Gauge { return &w.retainedSamples })
 	s.bind("pending_timers", "sum", false, func(w *DetectMetrics) *prometheus.Gauge { return &w.pendingTimers })
-	s.bind("fall_floors", "sum", false, func(w *DetectMetrics) *prometheus.Gauge { return &w.fallFloors })
+	// fall_floors is newer than grouping and has no group-zero reading to keep: its one gauge is the
+	// instance-wide total across every group, which is what it is documented as.
+	s.bindTotal(func(w *DetectMetrics) *prometheus.Gauge { return &w.fallFloors })
 	s.bind("rules_active", "sum", false, func(w *DetectMetrics) *prometheus.Gauge { return &w.rulesActive })
 	s.bind("tenants_over_rule_budget", "sum", false, func(w *DetectMetrics) *prometheus.Gauge { return &w.tenantsOverRuleBudget })
 	s.bind("tenants_over_live_key_budget", "sum", false, func(w *DetectMetrics) *prometheus.Gauge { return &w.tenantsOverLiveKeyBudget })
@@ -94,6 +96,9 @@ type groupGaugeState struct {
 	series    []prometheus.Gauge
 	aggregate prometheus.Gauge
 	reduce    string
+	// total makes the legacy gauge itself the sum across groups (bindTotal), with no separate
+	// aggregate series.
+	total bool
 }
 
 // groupGauge is a recording handle, not a separately registered collector.
@@ -119,6 +124,14 @@ func (s *groupMetricSet) bind(name, reduce string, labelled bool, field func(*De
 	}
 }
 
+// bindTotal binds a gauge whose one exported series is the sum across every configured group.
+func (s *groupMetricSet) bindTotal(field func(*DetectMetrics) *prometheus.Gauge) {
+	st := &groupGaugeState{values: make([]float64, len(s.workers)), legacy: *field(s.legacy), reduce: "sum", total: true}
+	for g, w := range s.workers {
+		*field(w) = &groupGauge{Gauge: prometheus.NewGauge(prometheus.GaugeOpts{Name: "detect_group_handle", Help: "Unregistered worker reading."}), state: st, group: g}
+	}
+}
+
 func (g *groupGauge) update(v float64, add bool) {
 	s := g.state
 	s.Lock()
@@ -128,13 +141,13 @@ func (g *groupGauge) update(v float64, add bool) {
 	}
 	s.values[g.group] = v
 	g.Gauge.Set(v)
-	if g.group == 0 {
+	if g.group == 0 && !s.total {
 		s.legacy.Set(v)
 	}
 	if len(s.series) != 0 {
 		s.series[g.group].Set(v)
 	}
-	if s.aggregate == nil {
+	if s.aggregate == nil && !s.total {
 		return
 	}
 	total := s.values[0]
@@ -151,6 +164,10 @@ func (g *groupGauge) update(v float64, add bool) {
 				total = n
 			}
 		}
+	}
+	if s.total {
+		s.legacy.Set(total)
+		return
 	}
 	s.aggregate.Set(total)
 }
