@@ -22,9 +22,9 @@ func TestDependencyPins(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := map[string]string{
-		"charm.land/bubbles/v2":                     "v2.2.1",
-		"charm.land/bubbletea/v2":                   "v2.1.1",
-		"charm.land/lipgloss/v2":                    "v2.1.0",
+		"charm.land/bubbles/v2":                     "v2.2.2",
+		"charm.land/bubbletea/v2":                   "v2.2.0",
+		"charm.land/lipgloss/v2":                    "v2.1.1",
 		"github.com/charmbracelet/colorprofile":     "v0.4.3",
 		"github.com/charmbracelet/x/exp/teatest/v2": "v2.0.0-20260311145557-c83711a11ffa",
 		"golang.org/x/term":                         "v0.48.0",
