@@ -43,8 +43,8 @@ type Request struct {
 	Query     string
 	Variables map[string]any
 	Tenant    string
-	// Authorization is the request's Authorization header, as sent.
-	Authorization string
+	// Header is every header the request carried, as sent.
+	Header http.Header
 }
 
 // Field is the top-level field the request selects: configurationKeyStateDigest or
@@ -94,7 +94,7 @@ func (d *DeviceManagement) serve(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	req := Request{Query: body.Query, Variables: body.Variables, Tenant: r.Header.Get(auth.ServiceTenantHeader),
-		Authorization: r.Header.Get("Authorization")}
+		Header: r.Header.Clone()}
 	d.mu.Lock()
 	d.requests = append(d.requests, req)
 	respond := d.respond
