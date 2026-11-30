@@ -37,8 +37,10 @@ func (ms *Microservice) applyAreaDatabaseLogin(cfg *config.InstanceConfiguration
 }
 
 // PrepareMigrate readies ms for an area's `migrate` command, the body of its migration Job: it
-// loads the instance document for config.PurposeMigrate (the instance's own database login, which
-// owns the schema) and this area's own configuration, and nothing else. It builds no manager and
+// loads the mounted document for config.PurposeMigrate (the instance's own database login, which
+// owns the schema) and this area's own configuration, and nothing else. For an area-bound area that
+// document is the area's reduced MIGRATE document, loaded by the area-bound loader for that purpose
+// (decodeInstanceDocument), which refuses the instance document and the runtime one. It builds no manager and
 // opens no listener; service.RunMigrate does the rest.
 //
 // It refuses, before reading anything:

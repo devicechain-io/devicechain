@@ -149,6 +149,10 @@ instance:
   # reducer byte for byte), so its pod holds no shared credential. With inline config the chart
   # renders it; under existingSecret whoever writes the instance Secret writes this one too (dcctl
   # does) and states its sha256 here, per area, for the same reason existingSecretChecksum exists.
+  # The area's migration Job mounts a second reduction, `dci-<id>-config-<area>-migrate`: the
+  # database configuration alone, owner credential included. With inline config the chart renders it
+  # as a hook-scoped Secret under that name; under existingSecret it must exist before the install or
+  # upgrade (dcctl writes it), or the Job cannot start.
   areaConfigChecksums: {}
   # Instance-wide configuration mounted at /etc/dci-config/instance and read by
   # every service (infrastructure endpoints + persistence). Rendered verbatim as

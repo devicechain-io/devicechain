@@ -31,7 +31,8 @@ import (
 //
 // 🔴 BOTH DERIVED DOCUMENTS ARE CHECKED BEFORE ANY SECRET IS WRITTEN. prepareInstanceConfigSecrets
 // reduces, re-checks the reduction against the accept list (an error AND a non-empty refused-path
-// list are both refusals), and load-checks the runtime document the way the area will load it.
+// list are both refusals), and load-checks each document the way the area will load it: the
+// runtime one as its pods do, the migrate one as its migration Job does.
 // A run that cannot produce a document the area accepts stops with nothing written, rather than
 // writing the instance document and then failing on the area's.
 //
@@ -87,12 +88,16 @@ func prepareInstanceConfigSecrets(st *State, doc []byte) (instanceConfigSecretSe
 		}
 		// Loaded the way the area loads it: the accept-list walk, then decode, defaults and
 		// Validate. A runtime document the area would refuse to start on is refused here.
-		if _, err := config.AreaBoundInstanceConfiguration(runtime, area); err != nil {
+		if _, err := config.AreaBoundInstanceConfiguration(runtime, area, config.PurposeRuntime); err != nil {
 			return instanceConfigSecretSet{}, fmt.Errorf("the reduced configuration document for area %s would not load: %w", area, err)
 		}
 		migrate, err := deriveAreaDocument(doc, area, config.PurposeMigrate)
 		if err != nil {
 			return instanceConfigSecretSet{}, err
+		}
+		// ...and the migrate document the way the area's migration Job loads it.
+		if _, err := config.AreaBoundInstanceConfiguration(migrate, area, config.PurposeMigrate); err != nil {
+			return instanceConfigSecretSet{}, fmt.Errorf("the reduced migrate configuration document for area %s would not load: %w", area, err)
 		}
 		set.Secrets = append(set.Secrets,
 			areaConfigSecret(st.Instance, area, config.PurposeRuntime, runtime),

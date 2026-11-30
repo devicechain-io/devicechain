@@ -310,6 +310,10 @@ spec:
   🔴 The relational-store rule is namespace-wide on the store's port, as the outbound-connectors
   one is: a second datastore on that port in the infrastructure namespace is reachable too. The
   area's database login is what keeps it to its own schema there.
+
+  The area's MIGRATION JOB is not selected here: its pod carries the instance's labels and its own
+  component (area-migrate), never the area's, so no policy in this file selects it and it reaches
+  the store it migrates. A policy that ever selects it must admit the store; a chart test holds that.
 */}}
 {{- range $area := $boundOn }}
 ---

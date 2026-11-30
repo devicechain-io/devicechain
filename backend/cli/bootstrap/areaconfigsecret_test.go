@@ -16,6 +16,7 @@ import (
 	"github.com/devicechain-io/dc-microservice/config"
 	"helm.sh/helm/v3/pkg/action"
 	"helm.sh/helm/v3/pkg/chart"
+	"helm.sh/helm/v3/pkg/release"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes/fake"
@@ -373,6 +374,20 @@ func TestPrepareInstanceConfigSecretsRefuses(t *testing.T) {
 			t.Fatalf("prepared: %v", err)
 		}
 	})
+	// The migrate document is load-checked the way the migration Job loads it: one that names no
+	// relational store would leave the Job nothing to migrate with, so nothing is written.
+	t.Run("a migrate document that would not load", func(t *testing.T) {
+		bad := maps.Clone(m)
+		p := maps.Clone(bad["persistence"].(map[string]interface{}))
+		rdb := maps.Clone(p["rdb"].(map[string]interface{}))
+		delete(rdb, "configuration")
+		p["rdb"] = rdb
+		bad["persistence"] = p
+		b, _ := json.Marshal(bad)
+		if _, err := prepareInstanceConfigSecrets(st, b); err == nil || !strings.Contains(err.Error(), "migrate configuration document for area automation would not load") {
+			t.Fatalf("prepared: %v", err)
+		}
+	})
 	t.Run("refused paths with a nil error", func(t *testing.T) {
 		orig := checkAreaDocument
 		t.Cleanup(func() { checkAreaDocument = orig })
@@ -601,6 +616,46 @@ func TestTheChartGuardsTheAreaBoundSource(t *testing.T) {
 		setValue(vals, "blobStorage.mountAreas", []interface{}{"user-management", "automation"})
 		refused(t, vals, "mountAreas")
 	})
+}
+
+// 🔴 NO extraEnv ENTRY MAY SET A DC_RDB_ VARIABLE, in any area, whether a literal or a valueFrom.
+// Those variables are the chart's contract with the service: an area with a database login of its
+// own reads its login from them, projected from its own Secret, and a duplicate name later in the
+// list wins in Kubernetes, so an extraEnv entry would replace the login the chart projects (with the
+// instance's, say). The positive controls: a name that only contains the prefix, and a plain literal,
+// still render.
+func TestNoExtraEnvSetsADatabaseLoginVariable(t *testing.T) {
+	render := func(t *testing.T, area, name string) error {
+		t.Helper()
+		vals := helmValues(boundState(t))
+		setValue(vals, "functionalAreas."+area+".extraEnv", []interface{}{map[string]interface{}{"name": name, "value": "acme"}})
+		_, err := renderChartDocsE(t, shippedChart(t), vals)
+		return err
+	}
+	for _, c := range []struct{ area, name string }{
+		{"automation", "DC_RDB_USER"},
+		{"automation", "DC_RDB_PASSWORD"},
+		{"automation", "DC_RDB_SOMETHING_LATER"},
+		{"device-state", "DC_RDB_PASSWORD"},
+	} {
+		t.Run(c.area+" "+c.name, func(t *testing.T) {
+			err := render(t, c.area, c.name)
+			want := "functionalAreas." + c.area + ".extraEnv"
+			if err == nil || !strings.Contains(err.Error(), want) || !strings.Contains(err.Error(), c.name) {
+				t.Fatalf("got %v, want a refusal naming %s and %s", err, want, c.name)
+			}
+			if strings.Contains(err.Error(), "ADR") {
+				t.Errorf("the message cites a decision record: %v", err)
+			}
+		})
+	}
+	for _, name := range []string{"MY_DC_RDB_USER", "DC_RDBX", "PLAIN"} {
+		t.Run("control "+name, func(t *testing.T) {
+			if err := render(t, "automation", name); err != nil {
+				t.Fatalf("refused: %v", err)
+			}
+		})
+	}
 }
 
 // mountsInstanceConfig reports whether a Deployment is an area's: it mounts the instance-config
@@ -897,5 +952,75 @@ func TestTheAreaBoundEgressIsExactlyItsPeers(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// migrateJobEgressError is nil when the migration Job's pod can reach the relational store under the
+// release's NetworkPolicies: either no Egress policy selects the pod (it is not egress-policed), or
+// the union of those that do admits the store's port in the infrastructure namespace.
+func migrateJobEgressError(t *testing.T, rel *release.Release, instance string, rdbPort int) error {
+	t.Helper()
+	job, _ := migrateHookJob(t, rel, areaMigrateJobName(instance, "automation"))
+	if job == nil {
+		t.Fatal("no migration Job")
+	}
+	labels := map[string]interface{}{}
+	for k, v := range job.Spec.Template.Labels {
+		labels[k] = v
+	}
+	var selecting, peers []string
+	for _, doc := range splitManifests(rel.Manifest) {
+		d := map[string]interface{}{}
+		if err := yaml.Unmarshal([]byte(doc), &d); err != nil || d["kind"] != "NetworkPolicy" || !selects(d, labels) {
+			continue
+		}
+		types, _ := json.Marshal(d["spec"].(map[string]interface{})["policyTypes"])
+		if !strings.Contains(string(types), "Egress") {
+			continue
+		}
+		selecting = append(selecting, d["metadata"].(map[string]interface{})["name"].(string))
+		peers = append(peers, policyPeers(d)...)
+	}
+	if len(selecting) == 0 {
+		return nil
+	}
+	infra := `[{"namespaceSelector":{"matchLabels":{"devicechain.io/component":"infrastructure"}}}]`
+	if slices.Contains(peers, infra+fmt.Sprintf("|TCP/%d", rdbPort)) {
+		return nil
+	}
+	return fmt.Errorf("the migration Job's pod is selected by %v, which admit only\n%s\nand not the relational store on %d",
+		selecting, strings.Join(peers, "\n"), rdbPort)
+}
+
+// 🔴 THE MIGRATION JOB REACHES THE DATABASE IT MIGRATES, with the egress policies on. The Job's pod
+// carries none of the area's labels, so the area's egress policy (and every other) leaves it
+// unselected, and a policy-enforcing CNI does not stop it reaching the store. Whatever the policies
+// become, the store must stay reachable from it. The negative control adds a policy that selects
+// the Job's pod and admits DNS alone, and the check must then fail.
+func TestTheMigrationJobReachesItsDatabaseUnderTheEgressPolicies(t *testing.T) {
+	vals := helmValues(boundState(t))
+	setValue(vals, "networkPolicy.enabled", true)
+	if err := migrateJobEgressError(t, renderReleaseOf(t, shippedChart(t), vals), "acme", 5432); err != nil {
+		t.Error(err)
+	}
+
+	ch := shippedChart(t)
+	ch.Templates = append(ch.Templates, &chart.File{Name: "templates/zz-job-dns-only.yaml", Data: []byte(`apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: zz-job-dns-only
+spec:
+  podSelector:
+    matchLabels:
+      devicechain.io/component: area-migrate
+  policyTypes:
+    - Egress
+  egress:
+    - ports:
+        - protocol: UDP
+          port: 53
+`)})
+	if err := migrateJobEgressError(t, renderReleaseOf(t, ch, vals), "acme", 5432); err == nil {
+		t.Error("negative control: a policy selecting the Job's pod without the store passed the check")
 	}
 }

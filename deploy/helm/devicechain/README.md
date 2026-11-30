@@ -156,7 +156,7 @@ document's author:
 | --- | --- |
 | `instance.existingSecret` must be `dci-<instance.id>-config` | `dcctl` reads the config back by that name to decide whether the instance already exists, and reads a missing Secret as a **fresh install**. Any other name makes the next bootstrap re-run mint a new root key and new database and broker credentials over a live instance. |
 | `instance.existingSecretChecksum` is **required** — the sha256 of the `instance` document | The pod annotation that rolls workloads on a config change normally hashes the document the chart writes. With an external Secret there is none, so the annotation would be a constant and a rotated credential would apply cleanly, restart nothing, and report success. |
-| `instance.areaConfigChecksums.<area>` is **required** for each enabled area-bound area (`automation`), and the Secret `dci-<instance.id>-config-<area>` must exist | An area-bound area mounts that Secret's reduced copy of the instance document, which carries no shared credential, in place of the instance document. The chart cannot render or hash it from an external Secret, so whoever writes the instance Secret writes this one too (`dcctl` does) and states its sha256. |
+| `instance.areaConfigChecksums.<area>` is **required** for each enabled area-bound area (`automation`), and the Secrets `dci-<instance.id>-config-<area>` and `dci-<instance.id>-config-<area>-migrate` must exist | An area-bound area mounts the first Secret's reduced copy of the instance document, which carries no shared credential, in place of the instance document; its migration Job mounts the second, the instance document reduced to the database configuration. The chart cannot render or hash them from an external Secret, so whoever writes the instance Secret writes these too (`dcctl` does) and states the first one's sha256. |
 | `metrics.natsBrokerHost` is required when `metrics.natsPodMonitor` is on | The PodMonitor's target namespace is derived from the broker hostname in the config. The chart would otherwise use its own default and monitor a namespace this instance may not use — collecting nothing, silently. |
 | `networkPolicy.externalConfigPorts` is required when `networkPolicy.enabled` is on | The egress rule's ports come from the config for the same reason. A port that does not match silently blocks the services' own egress, which presents as a broker or database outage. |
 
@@ -546,7 +546,10 @@ re-opens every private address for every tenant.
 - An area's migration Job (when `automation` is enabled): a `Job` named
   `<instance.id>-automation-migrate` (shortened with a digest when that exceeds 63 characters),
   also a `pre-install` and `pre-upgrade` hook, running `automation migrate` signed in as the
-  instance's database login. It applies the area's schema and grants the area's own login,
+  instance's database login. It mounts `dci-<id>-config-automation-migrate`, the instance document
+  reduced to the database configuration, never the instance document itself: with inline config the
+  chart renders it as a hook-scoped Secret, and under `instance.existingSecret` it must exist before
+  the install or upgrade (`dcctl` writes it). It applies the area's schema and grants the area's own login,
   `<id>_automation`, exactly the row privileges the area uses; the area's pods sign in as that
   login (from the Secret `dci-<id>-rdb-automation`, or the one `instance.areaDatabaseSecrets`
   names), issue no schema changes, and refuse to serve until the Job has run. Like the broker
@@ -848,7 +851,7 @@ generated from the schema; do not edit it by hand.
 | `functionalAreas.<area>.extraPorts[].protocol` | string | - | Port protocol; defaults to TCP. lwm2m-ingest sets UDP for its CoAPS port. |
 | `functionalAreas.<area>.credentialsChecksum` | string | - | A stamp, salted per instance and derived from the version of the credentials Secret dcctl writes for this area outside the release (sparkplug-ingest's broker passwords, lwm2m-ingest's pre-shared keys). It is set on the area's pod template so a rotated credential rolls the pods; the credential, or anything computed from it, is never a value. Set by dcctl. |
 | `functionalAreas.<area>.extraEnv` | array | - | Extra container environment variables for this area, passed through verbatim as core-v1 EnvVar entries. Used to project a Secret into an env var — e.g. sparkplug-ingest reads each per-tenant broker password from the env var its source's broker.passwordEnv names, so an operator sets an entry here with valueFrom.secretKeyRef. |
-| `functionalAreas.<area>.extraEnv[].name` | string | - | Environment variable name. |
+| `functionalAreas.<area>.extraEnv[].name` | string | - | Environment variable name. A name starting with DC_RDB_ is refused in every area: those variables carry an area's own database login, which the chart projects from that area's Secret. |
 | `functionalAreas.<area>.extraEnv[].value` | string | - | Literal value. Use valueFrom instead to project a Secret. |
 | `functionalAreas.<area>.extraEnv[].valueFrom` | object | - | Core-v1 EnvVarSource, for example a secretKeyRef. |
 | `functionalAreas.<area>.measuredRequests` | object | - | CPU request: the area's measured use at 6,000 events/s (event-processing: at 6,800), applied over the top-level resources.requests while useMeasuredRequests is true. The area's own resources.requests wins over it. |

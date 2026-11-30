@@ -860,8 +860,8 @@ func (ms *Microservice) loadInstanceConfiguration(path string, purpose config.Pu
 	if err != nil {
 		return err
 	}
-	cfg := &config.InstanceConfiguration{}
-	if err := LoadConfiguration(raw, cfg); err != nil {
+	cfg, err := ms.decodeInstanceDocument(raw, purpose)
+	if err != nil {
 		return fmt.Errorf("instance configuration invalid: %w", err)
 	}
 
@@ -917,6 +917,36 @@ func (ms *Microservice) loadInstanceConfiguration(path string, purpose config.Pu
 	log.Info().Str("level", logging.Level).Msg("Log level set from instance configuration")
 	zerolog.SetGlobalLevel(lvl)
 	return nil
+}
+
+// decodeInstanceDocument decodes the mounted document for purpose, choosing the loader BEFORE any
+// decoding. The migration Job of an area-bound area (auth.IsAreaBoundCaller) is given that area's
+// reduced MIGRATE document, never the instance document: it is loaded by
+// config.AreaBoundInstanceConfiguration for config.PurposeMigrate, which refuses a document carrying
+// any key outside the migrate accept list (an endpoint, a shared credential) and does not ask for the
+// endpoints a serving pod needs. Every other load keeps the ordinary strict loader.
+//
+// A refusal is final: there is no second attempt through LoadConfiguration. The area is
+// ms.FunctionalArea, the one PrepareMigrate admitted; DC_MS_FUNCTIONAL_AREA naming another area is
+// refused rather than resolved, since that disagreement is how one area's Job would load as another.
+// The serving purpose is not switched here.
+func (ms *Microservice) decodeInstanceDocument(raw []byte, purpose config.Purpose) (*config.InstanceConfiguration, error) {
+	if purpose == config.PurposeMigrate {
+		area := ms.FunctionalArea
+		if env := os.Getenv(ENV_MS_FUNCTIONAL_AREA); env != "" && env != area &&
+			(auth.IsAreaBoundCaller(env) || auth.IsAreaBoundCaller(area)) {
+			return nil, fmt.Errorf("%s names area %q but this migration Job is %q's; an area-bound area's "+
+				"migrate document is not loaded for another area", ENV_MS_FUNCTIONAL_AREA, env, area)
+		}
+		if auth.IsAreaBoundCaller(area) {
+			return config.AreaBoundInstanceConfiguration(raw, area, config.PurposeMigrate)
+		}
+	}
+	cfg := &config.InstanceConfiguration{}
+	if err := LoadConfiguration(raw, cfg); err != nil {
+		return nil, err
+	}
+	return cfg, nil
 }
 
 // LoadMicroserviceConfiguration reads this service's configuration from the

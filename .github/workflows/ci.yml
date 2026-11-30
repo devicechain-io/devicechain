@@ -2866,6 +2866,21 @@ jobs:
           refuses "automation without its database login Secret" "instance.areaDatabaseSecrets.automation" "${FULL[@]}"
           renders "automation with its database login Secret named" "${FULL[@]}" \
             --set instance.areaDatabaseSecrets.automation=dci-devicechain-rdb-automation
+          # No extraEnv entry may set a DC_RDB_* variable, in any area: a duplicate name later in the
+          # env list wins, so it would replace the database login the chart projects from the area's
+          # own Secret. The control is the same release with an ordinary extraEnv entry.
+          refuses "an extraEnv entry overriding the area's database login" "extraEnv sets DC_RDB_PASSWORD" "${FULL[@]}" \
+            --set instance.areaDatabaseSecrets.automation=dci-devicechain-rdb-automation \
+            --set 'functionalAreas.automation.extraEnv[0].name=DC_RDB_PASSWORD' \
+            --set 'functionalAreas.automation.extraEnv[0].value=not-its-own'
+          refuses "an extraEnv entry setting DC_RDB_* in an area without a login of its own" "extraEnv sets DC_RDB_USER" \
+            --set "instance.config.infrastructure.secrets.rootKey=$KEY" \
+            --set 'functionalAreas.device-state.extraEnv[0].name=DC_RDB_USER' \
+            --set 'functionalAreas.device-state.extraEnv[0].value=acme'
+          renders "an ordinary extraEnv entry beside automation's database login" "${FULL[@]}" \
+            --set instance.areaDatabaseSecrets.automation=dci-devicechain-rdb-automation \
+            --set 'functionalAreas.automation.extraEnv[0].name=PLAIN' \
+            --set 'functionalAreas.automation.extraEnv[0].value=x'
           refuses "external, renamed Secret" "must be named" \
             --set instance.existingSecret=somewhere-else \
             --set instance.existingSecretChecksum="$SUM" \

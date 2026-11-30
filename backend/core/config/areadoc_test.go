@@ -451,12 +451,12 @@ func TestAnAcceptOnlyKeyLoadsButIsNotEmitted(t *testing.T) {
 	doc := string(withKey)
 
 	// Control 1: not listed anywhere, the loader refuses the document and names the key.
-	if _, err := AreaBoundInstanceConfiguration([]byte(doc), "automation"); err == nil || !strings.Contains(err.Error(), key) {
+	if _, err := AreaBoundInstanceConfiguration([]byte(doc), "automation", PurposeRuntime); err == nil || !strings.Contains(err.Error(), key) {
 		t.Fatalf("an unlisted key: err = %v, want a refusal naming %s", err, key)
 	}
 
 	set(slices.Clone(saved.emit), []string{key})
-	cfg, err := AreaBoundInstanceConfiguration([]byte(doc), "automation")
+	cfg, err := AreaBoundInstanceConfiguration([]byte(doc), "automation", PurposeRuntime)
 	if err != nil {
 		t.Fatalf("the loader refused an acceptOnly key: %v", err)
 	}
@@ -470,7 +470,7 @@ func TestAnAcceptOnlyKeyLoadsButIsNotEmitted(t *testing.T) {
 	if strings.Contains(string(out), "streamReplicas") {
 		t.Errorf("the reduction wrote an acceptOnly key: %s", out)
 	}
-	if _, err := AreaBoundInstanceConfiguration(out, "automation"); err != nil {
+	if _, err := AreaBoundInstanceConfiguration(out, "automation", PurposeRuntime); err != nil {
 		t.Errorf("the reduction is not loadable: %v", err)
 	}
 

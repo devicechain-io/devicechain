@@ -1334,7 +1334,7 @@
                 "name": {
                   "type": "string",
                   "minLength": 1,
-                  "description": "Environment variable name."
+                  "description": "Environment variable name. A name starting with DC_RDB_ is refused in every area: those variables carry an area's own database login, which the chart projects from that area's Secret."
                 },
                 "value": {
                   "type": "string",

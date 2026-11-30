@@ -138,16 +138,20 @@ func hookAnnotations(m map[string]interface{}) map[string]interface{} {
 	return a
 }
 
-// 🔴 THE JOB HAS ITS DOCUMENTS AT HOOK TIME, whichever way the instance document is supplied. With
-// the document inline the chart renders its own Secret only after the hooks, so the Job mounts a
-// hook-scoped copy of its own; under instance.existingSecret (dcctl's way) it mounts that Secret,
-// which exists before the release. The area's own configuration is a release ConfigMap in both, so it
-// always gets a hook-scoped copy. The copies run before the Job (-10) and go when the hooks end; the
-// Job runs after the broker administrator (-5) and is KEPT when it fails, so its log can be read.
+// 🔴 THE JOB HAS ITS DOCUMENTS AT HOOK TIME, whichever way the instance document is supplied, and
+// its instance document is the area's REDUCED MIGRATE document, under ONE name on both paths
+// (devicechain.areaConfigSecret, purpose migrate; areaConfigSecretName in Go). With the document
+// inline the chart renders that reduction as a hook-scoped Secret, since its release Secrets come
+// only after the hooks; under instance.existingSecret (dcctl's way) the Job mounts the Secret dcctl
+// writes under that name before the release. Never the instance document: it carries every shared
+// credential, and the Job needs the database alone. The area's own configuration is a release
+// ConfigMap in both, so it always gets a hook-scoped copy. The copies run before the Job (-10) and go
+// when the hooks end; the Job runs after the broker administrator (-5) and is KEPT when it fails, so
+// its log can be read.
 func TestTheMigrationJobHasItsDocumentsAtHookTime(t *testing.T) {
 	st := automationChartState(t, string(functionalarea.ProfileFull))
 	jobName := areaMigrateJobName(st.Instance, "automation")
-	copyName := "dci-" + st.Instance + "-config-automation-migrate"
+	copyName := areaConfigSecretName(st.Instance, "automation", config.PurposeMigrate)
 	cmName := "dct-" + st.Instance + "-config-automation-migrate"
 
 	check := func(t *testing.T, vals map[string]interface{}, wantInstanceSecret string, wantCopy bool) {
@@ -214,9 +218,28 @@ func TestTheMigrationJobHasItsDocumentsAtHookTime(t *testing.T) {
 			}
 		}
 		if wantCopy {
-			b, _ := json.Marshal(hooks["Secret/"+copyName])
-			if !strings.Contains(string(b), `\"username\":\"`+st.Instance+`\"`) {
-				t.Error("the instance document copy does not carry the instance's own login")
+			sd, _ := hooks["Secret/"+copyName]["stringData"].(map[string]interface{})
+			got, _ := sd["instance"].(string)
+			// The instance document the release renders, reduced by the Go reducer dcctl uses.
+			var instanceDoc string
+			for _, d := range splitManifests(rel.Manifest) {
+				sec := &corev1.Secret{}
+				if err := yaml.Unmarshal([]byte(d), sec); err == nil && sec.Kind == "Secret" && sec.Name == "dci-"+st.Instance+"-config" {
+					instanceDoc = sec.StringData["instance"]
+				}
+			}
+			if instanceDoc == "" {
+				t.Fatal("premise: the release renders the instance document")
+			}
+			want, err := config.AreaDocument([]byte(instanceDoc), "automation", config.PurposeMigrate)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got != string(want) {
+				t.Errorf("the Job's document is\n%s\nwant the migrate reduction of the instance document\n%s", got, want)
+			}
+			if !strings.Contains(got, `"username":"`+st.Instance+`"`) {
+				t.Error("the Job's document does not carry the instance's own login")
 			}
 		}
 	}
@@ -230,11 +253,57 @@ func TestTheMigrationJobHasItsDocumentsAtHookTime(t *testing.T) {
 			t.Fatal(err)
 		}
 		existing, _ := vals["instance"].(map[string]interface{})["existingSecret"].(string)
-		if existing == "" {
-			t.Fatal("premise: dcctl's install values name an existing Secret")
+		if existing == "" || existing == copyName {
+			t.Fatalf("premise: dcctl's install values name an existing instance Secret other than %s: %q", copyName, existing)
 		}
-		check(t, vals, existing, false)
+		check(t, vals, copyName, false)
 	})
+}
+
+// 🔴 THE SECRET THE JOB MOUNTS UNDER instance.existingSecret IS ONE dcctl WRITES. The chart cannot
+// read or create it there, so a name the two spell differently is a Job that waits on a volume
+// forever. dcctl's write set for the instance names it, holding the migrate reduction of the very
+// document it writes as the instance's; the control is that the runtime document is a different
+// Secret with different bytes.
+func TestTheJobsMigrateDocumentIsOneDcctlWrites(t *testing.T) {
+	st := boundState(t)
+	vals, doc, err := releaseValues(t.Context(), shippedChart(t), st, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rel := renderReleaseOf(t, shippedChart(t), vals)
+	job, _ := migrateHookJob(t, rel, areaMigrateJobName(st.Instance, "automation"))
+	if job == nil {
+		t.Fatal("no migration Job")
+	}
+	var mounted string
+	for _, v := range job.Spec.Template.Spec.Volumes {
+		if v.Name == "instance-config" && v.Secret != nil {
+			mounted = v.Secret.SecretName
+		}
+	}
+	set, err := prepareInstanceConfigSecrets(st, doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	written := map[string]string{}
+	for _, s := range set.Secrets {
+		written[s.Name] = s.Data[instanceConfigSecretKey]
+	}
+	got, ok := written[mounted]
+	if !ok {
+		t.Fatalf("the Job mounts %q, which dcctl does not write; it writes %v", mounted, hookNames(written))
+	}
+	want, err := config.AreaDocument(doc, "automation", config.PurposeMigrate)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != string(want) {
+		t.Errorf("%s holds\n%s\nwant the migrate reduction\n%s", mounted, got, want)
+	}
+	if runtime := areaConfigSecretName(st.Instance, "automation", config.PurposeRuntime); runtime == mounted || written[runtime] == got {
+		t.Errorf("control: the runtime document %s is the Job's", runtime)
+	}
 }
 
 func hookNames[V any](m map[string]V) []string {
