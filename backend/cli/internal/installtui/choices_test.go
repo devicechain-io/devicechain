@@ -11,6 +11,8 @@ import (
 	"testing"
 	"time"
 
+	tea "charm.land/bubbletea/v2"
+
 	"github.com/devicechain-io/dcctl/internal/installflow"
 	"github.com/devicechain-io/dcctl/internal/installtui/terminal"
 )
@@ -88,7 +90,7 @@ func failing() *preRunner {
 func choicesWizard(r *replanner) *Wizard {
 	return &Wizard{Facts: preFacts(), Settings: testSettings(Edits{}), Replan: r.replan,
 		Review: testReview(preFacts()), Command: testCommand(preFacts()),
-		Contexts: func() ([]string, error) { return []string{"kind-devicechain", "prod", "staging"}, nil }}
+		Contexts: func(context.Context) ([]string, error) { return []string{"kind-devicechain", "prod", "staging"}, nil }}
 }
 
 // toChoices goes from the welcome screen, through a passing preflight, to the cluster
@@ -428,7 +430,7 @@ func TestTheContextPickerShowsNamesOnly(t *testing.T) {
 	}
 	r := &replanner{runner: func(Edits) installflow.PreflightRunner { return passing() }}
 	w := choicesWizard(r)
-	w.Contexts = func() ([]string, error) {
+	w.Contexts = func(context.Context) ([]string, error) {
 		return []string{"prod", "evil\x1b]0;title\x07name", "tok-" + canary}, nil
 	}
 	p := newPrerun(context.Background(), preCaps(terminal.L4, 120, 40), w, passing(), hub.Redact)
@@ -458,11 +460,11 @@ func TestTheContextPickerShowsNamesOnly(t *testing.T) {
 
 func TestThePickerSaysWhenThereIsNothingToPick(t *testing.T) {
 	for _, c := range []struct {
-		contexts func() ([]string, error)
+		contexts func(context.Context) ([]string, error)
 		want     string
 	}{
-		{func() ([]string, error) { return nil, nil }, pickerEmpty},
-		{func() ([]string, error) { return nil, errors.New("yaml: line 3: bad indentation") },
+		{func(context.Context) ([]string, error) { return nil, nil }, pickerEmpty},
+		{func(context.Context) ([]string, error) { return nil, errors.New("yaml: line 3: bad indentation") },
 			"The kubeconfig could not be read: yaml: line 3: bad indentation"},
 	} {
 		r := &replanner{runner: func(Edits) installflow.PreflightRunner { return passing() }}
@@ -666,5 +668,83 @@ func TestAReplacedPlansBoundChecksEndWithIt(t *testing.T) {
 	p.wait()
 	if unbound.Load() != 0 {
 		t.Fatalf("the screen ran the unbound form %d times", unbound.Load())
+	}
+}
+
+// Loading the picker is a command: keys, including closing it and Exit, keep
+// working while the loader has not answered. Late results cannot reopen it.
+func TestContextPickerLoadsWithoutHoldingInput(t *testing.T) {
+	r := &replanner{runner: func(Edits) installflow.PreflightRunner { return passing() }}
+	w := choicesWizard(r)
+	started, release := make(chan struct{}), make(chan struct{})
+	w.Contexts = func(ctx context.Context) ([]string, error) {
+		close(started)
+		<-release
+		return nil, errors.New("Kubernetes contexts could not be resolved")
+	}
+	p := newTestPrerun(w, failing())
+	toPreflight(t, p)
+	if p.canContinue() {
+		t.Fatal("Continue enabled after failure")
+	}
+	tabTo(t, p, actContext)
+	// Run key handling separately so a synchronous-load mutant fails promptly.
+	opened := make(chan tea.Cmd, 1)
+	go func() { cmd, _ := p.update(keyOf("enter")); opened <- cmd }()
+	var cmd tea.Cmd
+	select {
+	case cmd = <-opened:
+	case <-time.After(250 * time.Millisecond):
+		close(release)
+		<-opened
+		t.Fatal("opening the picker blocked input")
+	}
+	if cmd == nil || p.ch.picker == nil || !p.ch.picker.loading {
+		close(release)
+		t.Fatal("no asynchronous picker load")
+	}
+	done := make(chan tea.Msg, 1)
+	go func() { done <- cmd() }()
+	<-started
+	if !strings.Contains(screenText(p), "Loading Kubernetes contexts") {
+		t.Error("no loading state")
+	}
+	press(p, "esc", "q")
+	if out := press(p, "enter"); out != leave {
+		t.Error("Exit did not respond while loading")
+	}
+	close(release)
+	p.update(<-done)
+	if p.ch.picker != nil {
+		t.Fatal("late result reopened a closed picker")
+	}
+}
+
+func TestUnresolvedPreflightKeepsContinueDisabledUntilRecovery(t *testing.T) {
+	r := &replanner{runner: func(Edits) installflow.PreflightRunner { return passing() }}
+	w := choicesWizard(r)
+	p := newTestPrerun(w, runnerOf(
+		preCheck(installflow.CheckUnknown, "Kubernetes contexts could not be resolved", "restore access then Recheck"),
+		preCheck(installflow.CheckFail, "kubeconfig could not be checked before creating the local cluster", "Recheck")))
+	toPreflight(t, p)
+	if p.canContinue() {
+		t.Fatal("Continue enabled for unresolved local kubeconfig")
+	}
+	tabTo(t, p, actContext)
+	p.contexts = func(context.Context) ([]string, error) {
+		return nil, errors.New("Kubernetes contexts could not be resolved")
+	}
+	press(p, "enter")
+	if !strings.Contains(screenText(p), "could not be resolved") || p.ch.picker.loading {
+		t.Fatal("picker did not finish unresolved")
+	}
+	press(p, "esc")
+	if p.canContinue() {
+		t.Fatal("picker failure enabled Continue")
+	}
+	p.runner = passing()
+	pump(p, p.startChecks())
+	if !p.canContinue() {
+		t.Fatal("Continue did not recover")
 	}
 }

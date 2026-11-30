@@ -808,10 +808,14 @@ func TestCostGateConcurrency(t *testing.T) {
 	if len(digestTimes) == 0 {
 		t.Fatalf("no digest of the dense target was answered (failures: %v)", failures)
 	}
+	walksCompleted, err := completedWalks(walks)
+	if err != nil {
+		t.Errorf("%v (failures: %v)", err, failures)
+	}
 	sort.Slice(digestTimes, func(i, j int) bool { return digestTimes[i] < digestTimes[j] })
 	rep.record(t, "concurrency/2pods", map[string]any{"digestMaxMs": digestTimes[len(digestTimes)-1].Milliseconds(),
 		"readP99BeforeMs": float64(before.Microseconds()) / 1000, "readP99DuringMs": float64(during.Microseconds()) / 1000,
-		"failures": len(failures), "walksCompleted": completedWalks(walks)}, nil)
+		"failures": len(failures), "walksCompleted": walksCompleted}, nil)
 	for _, err := range failures {
 		t.Errorf("a statement failed under concurrency: %v", err)
 	}
@@ -819,6 +823,6 @@ func TestCostGateConcurrency(t *testing.T) {
 		f.overBudget(t, "the slowest concurrent digest took %s; the budget is 10s", digestTimes[len(digestTimes)-1])
 	}
 	if readP99Moved(before, during) {
-		f.overBudget(t, "the ordinary read's p99 moved from %s to %s (budget: 20%%)", before, during)
+		f.overBudget(t, "the ordinary read's p99 moved from %s to %s (budget: 20%% and %s)", before, during, readP99AbsoluteFloor)
 	}
 }

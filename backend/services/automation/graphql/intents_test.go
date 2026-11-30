@@ -95,7 +95,7 @@ var everything = []auth.Authority{auth.IntentWrite, auth.IntentRead, auth.Device
 // (DEPENDENCY_UNAVAILABLE), so the refusals above are the caller's, not the store's.
 func TestEveryMutationRefusesAgentsAndServiceTokens(t *testing.T) {
 	asked := 0
-	r := &SchemaResolver{Lifecycle: &Lifecycle{Strict: func(string) bool { asked++; return false }}}
+	r := &SchemaResolver{Lifecycle: &Lifecycle{Strict: func(string) bool { asked++; return false }}, BoundaryHeld: held}
 	all := []string{string(auth.AuthorityAll)}
 	callers := map[string]context.Context{
 		"oauth client": auth.WithClaims(core.WithTenant(context.Background(), "acme"),
@@ -129,7 +129,7 @@ func TestEveryMutationRefusesAgentsAndServiceTokens(t *testing.T) {
 // for suspend), plus device:read for publish and rollback. A person missing one is FORBIDDEN; a
 // person holding exactly them passes the caller.
 func TestEachMutationNeedsItsAuthorities(t *testing.T) {
-	r := &SchemaResolver{Lifecycle: activeLifecycle()}
+	r := &SchemaResolver{Lifecycle: activeLifecycle(), BoundaryHeld: held}
 	needs := map[string][][]auth.Authority{
 		"createIntent":       {{auth.IntentWrite}},
 		"replaceIntentDraft": {{auth.IntentWrite}},
@@ -185,5 +185,59 @@ func TestTheIntentReadsAreGated(t *testing.T) {
 		require.ErrorIs(t, errs[0], auth.ErrForbidden, "%s without intent:read", name)
 		errs = exec(t, r, person("acme", auth.IntentRead), doc)
 		require.Equal(t, CodeDependencyUnavailable, code(t, errs), "control: %s", name)
+	}
+}
+
+func held() bool    { return true }
+func notHeld() bool { return false }
+
+// stoppingMutations are the mutations that can only stop an intent. They are the ONLY ones served
+// while the broker boundary is not held: a person must be able to stop an intent exactly then.
+var stoppingMutations = map[string]bool{"suspendIntent": true, "retireIntent": true}
+
+// While the broker boundary is not held, every mutation that could lead an intent to act is
+// refused BOUNDARY_NOT_HELD before the lifecycle gate is asked, and the two that only stop an
+// intent pass the caller. A plane built with no watcher (nil) refuses the same way: there is no
+// always-held default. The control: with the boundary held, every mutation passes the caller and
+// meets the missing store, so the refusals are the boundary's.
+func TestTheMutationsThatCouldActRefuseWhileTheBoundaryIsNotHeld(t *testing.T) {
+	for k := range stoppingMutations {
+		require.Contains(t, mutationDocs, k)
+	}
+	for label, boundary := range map[string]func() bool{"not held": notHeld, "no watcher": nil} {
+		asked := 0
+		r := &SchemaResolver{BoundaryHeld: boundary, Lifecycle: &Lifecycle{
+			Strict: func(string) bool { asked++; return false }, Deleted: func(string) bool { return false }}}
+		for name, doc := range mutationDocs {
+			before := asked
+			errs := exec(t, r, person("acme", everything...), doc)
+			if stoppingMutations[name] {
+				require.Equal(t, CodeDependencyUnavailable, code(t, errs), "%s (%s) stops an intent and stays served", name, label)
+				require.Greater(t, asked, before, "%s reached the lifecycle gate", name)
+				continue
+			}
+			require.Equal(t, CodeBoundaryNotHeld, code(t, errs), "%s (%s)", name, label)
+			require.Equal(t, before, asked, "%s (%s) asked user-management before refusing on the boundary", name, label)
+		}
+	}
+
+	r := &SchemaResolver{BoundaryHeld: held, Lifecycle: activeLifecycle()}
+	for name, doc := range mutationDocs {
+		require.Equal(t, CodeDependencyUnavailable, code(t, exec(t, r, person("acme", everything...), doc)), "control: %s", name)
+	}
+}
+
+// The boundary is read only after the caller's authorities: a caller who may not make the change
+// is FORBIDDEN, and learns nothing about the broker. The reads stay served.
+func TestTheBoundaryIsReadAfterTheAuthorities(t *testing.T) {
+	r := &SchemaResolver{BoundaryHeld: notHeld, Lifecycle: activeLifecycle()}
+	for name, doc := range mutationDocs {
+		errs := exec(t, r, person("acme", auth.IntentRead), doc)
+		require.Len(t, errs, 1)
+		require.ErrorIs(t, errs[0], auth.ErrForbidden, name)
+	}
+	for name, doc := range queryDocs {
+		require.Equal(t, CodeDependencyUnavailable, code(t, exec(t, r, person("acme", auth.IntentRead), doc)),
+			"%s is a read and is served whatever the boundary", name)
 	}
 }

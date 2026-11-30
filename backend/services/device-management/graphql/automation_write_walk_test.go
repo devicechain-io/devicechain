@@ -17,9 +17,10 @@ import (
 )
 
 // automationAuthorities is what the automation area's service token carries: it reads
-// devices and the tenant, and changes nothing here. It is written out rather than read
-// from auth.ServiceCeiling because the area is not in that table yet; once it is, this
-// literal must equal ServiceCeiling("automation").
+// devices and the tenant, and changes nothing here. It is written out, as the reviewed
+// value this walk was judged against, and TestTheWalkUsesAutomationsActualCeiling holds it
+// equal to auth.ServiceCeiling("automation"), the table user-management mints from: a
+// ceiling that grows is a token this walk has not judged.
 var automationAuthorities = []auth.Authority{auth.DeviceRead, auth.TenantRead}
 
 // automationReachableWrites is every device-management mutation a service token holding
@@ -109,4 +110,12 @@ func TestAWiderServiceTokenReachesMoreWrites(t *testing.T) {
 	})
 	require.Subset(t, got, append([]string{"setEntityAttribute", "createAlarmSuppressionWindow", "updateAlarmSuppressionWindow",
 		"endAlarmSuppressionWindow"}, automationReachableWrites...))
+}
+
+// The walk is only evidence about the automation area while it walks the area's real
+// token. The ceiling grows by an edit to auth's table; this holds that edit to a re-walk.
+func TestTheWalkUsesAutomationsActualCeiling(t *testing.T) {
+	ceiling, ok := auth.ServiceCeiling("automation")
+	require.True(t, ok, "automation has a service ceiling")
+	require.ElementsMatch(t, ceiling, automationAuthorities)
 }

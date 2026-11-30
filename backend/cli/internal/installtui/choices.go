@@ -73,9 +73,10 @@ type choicesState struct {
 type pickerState struct {
 	// names are the contexts as the kubeconfig spells them: the plan takes the raw
 	// name, the screen draws it sanitised and redacted.
-	names []string
-	focus int
-	err   string
+	names   []string
+	focus   int
+	err     string
+	loading bool
 }
 
 // items is the focus order. Without a replan the fields cannot change, so focus moves
@@ -157,7 +158,7 @@ func (p *prerun) choicesKey(k tea.KeyPressMsg) (tea.Cmd, prerunOutcome) {
 		switch f {
 		case chName:
 			if p.facts.KubeContext != "" {
-				p.openPicker()
+				return p.openPicker(), stay
 			} else {
 				p.refusal = ""
 				p.ch.naming = []rune(p.facts.Cluster)
@@ -184,8 +185,7 @@ func (p *prerun) flip(f chItem) tea.Cmd {
 	case chTarget:
 		if p.facts.KubeContext == "" {
 			// An existing context needs a name: the change is made when one is picked.
-			p.openPicker()
-			return nil
+			return p.openPicker()
 		}
 		cluster := p.facts.Cluster
 		return p.applyEdit(func(e *Edits) { e.Target = &Target{Cluster: cluster} })
@@ -288,22 +288,42 @@ func (p *prerun) drawerKey(k tea.KeyPressMsg) tea.Cmd {
 
 // ---- the context picker ---------------------------------------------------------
 
-func (p *prerun) openPicker() {
+// pickerMsg belongs to one opening; a closed or replaced picker ignores it.
+type pickerMsg struct {
+	picker *pickerState
+	names  []string
+	err    error
+}
+
+func (p *prerun) openPicker() tea.Cmd {
 	if p.contexts == nil || p.replan == nil {
+		return nil
+	}
+	ps := &pickerState{loading: true}
+	p.ch.picker = ps
+	load, ctx := p.contexts, p.ctx
+	return func() tea.Msg {
+		names, err := load(ctx)
+		return pickerMsg{picker: ps, names: names, err: err}
+	}
+}
+
+func (p *prerun) pickerResult(m pickerMsg) {
+	if p.ch.picker != m.picker {
 		return
 	}
-	ps := &pickerState{}
-	names, err := p.contexts()
-	if err != nil {
-		ps.err = p.text(err.Error())
+	ps := m.picker
+	ps.loading = false
+	if m.err != nil {
+		ps.err = p.text(m.err.Error())
+		return
 	}
-	ps.names = names
-	for i, n := range names {
+	ps.names = m.names
+	for i, n := range ps.names {
 		if n == p.facts.KubeContext {
 			ps.focus = i
 		}
 	}
-	p.ch.picker = ps
 }
 
 func (p *prerun) pickerActive() []key.Binding {
@@ -582,6 +602,8 @@ func (p *prerun) pickerLines(w, rows int) []string {
 	var list []string
 	from := -1
 	switch {
+	case ps.loading:
+		list = append(list, "Loading Kubernetes contexts...")
 	case ps.err != "":
 		for _, l := range wrap("The kubeconfig could not be read: "+ps.err, w) {
 			list = append(list, t.Fail.Render(l))

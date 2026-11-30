@@ -9,6 +9,9 @@
 // not hoped for: the first party holds its locks in an open transaction (or is paused by a
 // callback right after its locking read) until the second is seen waiting on a lock.
 //
+// These races explicitly model the earlier dual-writer; v1.11 now writes only
+// inline text. Keep the sibling lifecycle protocol covered for legacy rows and
+// the v1.12 contract writer.
 // Run as projection_integration_test.go describes.
 package model
 
@@ -21,6 +24,7 @@ import (
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/core"
+	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 )
@@ -38,6 +42,7 @@ func seedUnreferencedSibling(t *testing.T, api *Api, ctx context.Context, token,
 	defer func() { api.RDB.Database.Config.NowFunc = clock }()
 	api.RDB.Database.Config.NowFunc = func() time.Time { return base }
 	require.NoError(t, api.MergeLatestMeasurements(ctx, token, []LatestMeasurementInput{{Name: "mode", TextValue: &text, OccurredTime: base}}))
+	seedStoredLongTexts(t, api, ctx)
 	at := base.Add(2 * time.Hour)
 	api.RDB.Database.Config.NowFunc = func() time.Time { return at }
 	require.NoError(t, api.MergeLatestMeasurements(ctx, token, []LatestMeasurementInput{{Name: "mode",
@@ -126,6 +131,7 @@ func writerLocksFirst(t *testing.T, mustWait bool, deleter func(*Api, context.Co
 				close(held)
 				return err
 			}
+			seedStoredLongTexts(t, NewApi(&rdb.RdbManager{Database: tx}), ctx)
 			close(held)
 			<-release
 			return nil
@@ -196,7 +202,13 @@ func deleterLocksFirst(t *testing.T, deleter func(*Api, context.Context, string,
 	}
 	written := make(chan error, 1)
 	go func() {
-		written <- writer.MergeLatestMeasurements(ctx, "race", []LatestMeasurementInput{{Name: "mode", TextValue: &text, OccurredTime: time.Now().UTC()}})
+		written <- writer.RDB.DB(ctx).Transaction(func(tx *gorm.DB) error {
+			if err := upsertLatestMeasurements(tx, coalesceMeasurements("race", []LatestMeasurementInput{{Name: "mode", TextValue: &text, OccurredTime: time.Now().UTC()}})); err != nil {
+				return err
+			}
+			seedStoredLongTexts(t, NewApi(&rdb.RdbManager{Database: tx}), ctx)
+			return nil
+		})
 	}()
 	awaitLockWaiter(t, api, written)
 	close(release)
