@@ -65,15 +65,59 @@ func (w *loadWalk) page(p *intentseam.PageAnswer) error {
 	return nil
 }
 
-// completedWalks is how many whole walks the workers finished, for the report. A walk of the full
-// target can outlast the window, so a worker is not required to finish one; each it finishes is
-// checked by page.
-func completedWalks(walks []*loadWalk) int {
+// completedWalks requires at least one whole, validated walk across all workers. Individual
+// workers may still be partway through a walk when the load window closes.
+func completedWalks(walks []*loadWalk) (int, error) {
 	n := 0
 	for _, w := range walks {
 		n += w.completed
 	}
-	return n
+	if n == 0 {
+		return 0, errors.New("no walk of the whole target completed under concurrency")
+	}
+	return n, nil
+}
+
+func TestConcurrencyLoadRequiresCompletedWalks(t *testing.T) {
+	const want = 3
+	partial := &intentseam.PageAnswer{Rows: []intentseam.Row{{DeviceID: 1}}, NextCursor: 1}
+	last := &intentseam.PageAnswer{Rows: []intentseam.Row{{DeviceID: 2}, {DeviceID: 3}}}
+
+	t.Run("no workers", func(t *testing.T) {
+		_, err := completedWalks(nil)
+		require.Error(t, err)
+	})
+	t.Run("only partial walks", func(t *testing.T) {
+		walks := []*loadWalk{{want: want}, {want: want}}
+		for _, w := range walks {
+			require.NoError(t, w.page(partial))
+		}
+		n, err := completedWalks(walks)
+		require.Zero(t, n)
+		require.Error(t, err, "admitted pages alone do not prove a completed walk")
+	})
+	t.Run("always rejected", func(t *testing.T) {
+		walks := []*loadWalk{{want: want}, {want: want}}
+		for _, w := range walks {
+			require.Error(t, w.page(&intentseam.PageAnswer{Rejection: intentseam.Rejection{
+				Rejected: true, Code: intentseam.CodeTargetTooLarge, Reason: "always reject",
+			}}))
+		}
+		n, err := completedWalks(walks)
+		require.Zero(t, n)
+		require.Error(t, err, "rejecting every call must fail the concurrency gate")
+	})
+	t.Run("completed alongside partial and idle workers", func(t *testing.T) {
+		walks := []*loadWalk{{want: want}, {want: want}, {want: want}}
+		for range 2 {
+			require.NoError(t, walks[0].page(partial))
+			require.NoError(t, walks[0].page(last))
+		}
+		require.NoError(t, walks[1].page(partial))
+		n, err := completedWalks(walks)
+		require.NoError(t, err)
+		require.Equal(t, 2, n)
+	})
 }
 
 func TestConcurrencyLoadChecksRefuseRejectedAnswers(t *testing.T) {

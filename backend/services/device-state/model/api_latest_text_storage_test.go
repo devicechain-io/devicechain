@@ -32,6 +32,42 @@ func mustServedReading(t *testing.T, api *Api, ctx context.Context, token, name 
 	return *found
 }
 
+// seedStoredLongTexts models an earlier v1.11 dual-writer (or the v1.12
+// contract writer before clearing inline text). Only legacy/hydration fixtures
+// call it; ordinary writer tests must not manufacture siblings.
+func seedStoredLongTexts(t *testing.T, api *Api, ctx context.Context) {
+	t.Helper()
+	var rows []LatestMeasurement
+	require.NoError(t, api.RDB.DB(ctx).Where("text_value IS NOT NULL AND length(text_digest) > 0").Find(&rows).Error)
+	byTenant := make(map[string][]*LatestMeasurementText)
+	for _, row := range rows {
+		byTenant[row.TenantId] = append(byTenant[row.TenantId], &LatestMeasurementText{TenantId: row.TenantId, DeviceToken: row.DeviceToken, Name: row.Name,
+			TextDigest: row.TextDigest, TextValue: *row.TextValue, CreatedAt: row.CreatedAt, UpdatedAt: row.UpdatedAt})
+	}
+	for tenant, texts := range byTenant {
+		_, err := latestTextUpsert.Upsert(api.RDB.DB(core.WithTenant(context.Background(), tenant)), texts)
+		require.NoError(t, err)
+	}
+}
+
+var latestTextUpsert = rdb.NewColumnUpsert(func(r *LatestMeasurementText) *string { return &r.TenantId },
+	[]string{"tenant_id", "device_token", "name"}, rdb.Upsert{
+		Set: []rdb.Assignment{
+			rdb.SetTo("text_digest", "excluded.text_digest"),
+			rdb.SetTo("text_value", "excluded.text_value"),
+			rdb.SetTo("updated_at", "excluded.updated_at"),
+		},
+		Where:  "t.text_digest IS DISTINCT FROM excluded.text_digest",
+		Source: &rdb.SourceMatch{Model: &LatestMeasurement{}, Columns: []string{"device_token", "name", "text_digest"}},
+	},
+	rdb.TextColumn("device_token", func(r *LatestMeasurementText) string { return r.DeviceToken }),
+	rdb.TextColumn("name", func(r *LatestMeasurementText) string { return r.Name }),
+	rdb.BytesColumn("text_digest", func(r *LatestMeasurementText) []byte { return r.TextDigest }),
+	rdb.TextColumn("text_value", func(r *LatestMeasurementText) string { return r.TextValue }),
+	rdb.TimeColumn("created_at", func(r *LatestMeasurementText) time.Time { return r.CreatedAt }),
+	rdb.TimeColumn("updated_at", func(r *LatestMeasurementText) time.Time { return r.UpdatedAt }),
+)
+
 // dropInlineCopies simulates the later contract release's writer, which stops
 // writing long text inline: it clears text_value wherever a digest names a
 // sibling. This release's readers must then serve the text from the sibling.
@@ -108,6 +144,7 @@ func latestTextParentlessDeletion(t *testing.T, api *Api) {
 		require.NoError(t, api.MergeLatestMeasurements(ctx, "parentless", []LatestMeasurementInput{{Name: "mode", TextValue: &text, OccurredTime: now}}))
 	}
 	write()
+	seedStoredLongTexts(t, api, ctx)
 	now = at.Add(2 * time.Hour)
 	write() // Main advances; the digest-gated sibling's timestamps stay at 'at'.
 	_, err := api.ApplyDeviceDeleted(ctx, "parentless", 0, at.Add(time.Hour))
@@ -135,6 +172,7 @@ func TestLatestTextHydratesMoreThanOneLookupBatch(t *testing.T) {
 		inputs[i] = LatestMeasurementInput{Name: fmt.Sprintf("mode-%04d", i), TextValue: &text, OccurredTime: time.Now()}
 	}
 	require.NoError(t, api.MergeLatestMeasurements(ctx, "many", inputs))
+	seedStoredLongTexts(t, api, ctx)
 	dropInlineCopies(t, api, ctx)
 	rows, err := api.LatestMeasurementsByDeviceToken(ctx, "many")
 	require.NoError(t, err)
@@ -165,6 +203,7 @@ func latestTextRewrites(t *testing.T, api *Api) {
 		return row
 	}
 	write(text, 0)
+	seedStoredLongTexts(t, api, ctx)
 	requireDualWritten(t, api, ctx, "rewrite", "mode", text)
 	first := sibling()
 	write(text, 1)
@@ -172,14 +211,13 @@ func latestTextRewrites(t *testing.T, api *Api) {
 	changed := strings.Repeat("different", 456)[:4096]
 	write(changed, 2)
 	second := sibling()
-	require.NotEqual(t, first.TextDigest, second.TextDigest)
-	require.Equal(t, changed, second.TextValue)
-	requireDualWritten(t, api, ctx, "rewrite", "mode", changed)
+	require.Equal(t, first, second, "new writes must leave the existing sibling untouched")
+	require.Equal(t, changed, *mustServedReading(t, api, ctx, "rewrite", "mode").TextValue)
 	require.True(t, second.CreatedAt.Equal(first.CreatedAt))
 	write(text, 0)
 	require.Equal(t, second, sibling(), "late text cannot replace the accepted digest")
 	require.Equal(t, changed, *mustServedReading(t, api, ctx, "rewrite", "mode").TextValue)
-	requireDualWritten(t, api, ctx, "rewrite", "mode", changed)
+	require.Equal(t, changed, *oldPodRead(t, api, ctx, "rewrite", "mode"))
 	// Simulate the old writer's update arm: inline text wins over a stale digest.
 	old := strings.Repeat("legacy", 600)
 	require.NoError(t, api.RDB.DB(ctx).Model(&LatestMeasurement{}).Where("device_token = ?", "rewrite").Updates(map[string]any{"text_value": old, "value": nil}).Error)
@@ -217,6 +255,7 @@ func TestLatestTextTenantDigestAndDeviceDeletion(t *testing.T) {
 	require.Equal(t, strings.Repeat("acme", 100), *mustServedReading(t, api, ctx, "same", "mode").TextValue)
 	// Internal system reads previously returned both tenants' values. Keep their
 	// hydration keys separate even when a device token and name are reused.
+	seedStoredLongTexts(t, api, core.WithSystemContext(context.Background()))
 	dropInlineCopies(t, api, core.WithSystemContext(context.Background()))
 	all, err := api.LatestMeasurementsByDeviceToken(core.WithSystemContext(context.Background()), "same")
 	require.NoError(t, err)
@@ -269,13 +308,54 @@ func latestTextBoundaries(t *testing.T, api *Api) {
 			require.Equal(t, text, *old)
 			var siblings int64
 			require.NoError(t, api.RDB.DB(ctx).Model(&LatestMeasurementText{}).Where("device_token = ? AND name = ?", "d1", name).Count(&siblings).Error)
+			require.Zero(t, siblings, "v1.11 writes text inline only")
 			if n > 256 {
 				require.Len(t, stored.TextDigest, 32)
-				requireDualWritten(t, api, ctx, "d1", name, text)
 			} else {
 				require.Empty(t, stored.TextDigest)
 				require.Zero(t, siblings, "short text stays inline only")
 			}
 		})
+	}
+}
+
+// Existing siblings may come from an earlier v1.11 build; neither a changed long
+// reading nor a short replacement may refresh them or let them override inline.
+func TestInlineWriteLeavesStaleSiblingAndServesCurrentText(t *testing.T) {
+	for _, batch := range []bool{false, true} {
+		for _, text := range []string{"short", strings.Repeat("B", 4096)} {
+			t.Run(fmt.Sprintf("batch=%v/bytes=%d", batch, len(text)), func(t *testing.T) {
+				api := newSQLiteProjectionApi(t, "stalesibling")
+				ctx := core.WithTenant(context.Background(), "acme")
+				at := time.Now().UTC()
+				write := func(value string, when time.Time) {
+					t.Helper()
+					inputs := []LatestMeasurementInput{{Name: "mode", TextValue: &value, OccurredTime: when}}
+					if batch {
+						u := data("acme", "d", when)
+						u.Measurements = inputs
+						require.NoError(t, api.MergeProjectionBatch(ctx, []ProjectionUpdate{u}))
+					} else {
+						require.NoError(t, api.MergeLatestMeasurements(ctx, "d", inputs))
+					}
+				}
+				first := strings.Repeat("A", 4096)
+				write(first, at)
+				requireSiblings(t, api, ctx, "d", 0)
+				seedStoredLongTexts(t, api, ctx)
+				var before LatestMeasurementText
+				require.NoError(t, api.RDB.DB(ctx).Take(&before).Error)
+				write(text, at.Add(time.Second))
+				var after LatestMeasurementText
+				require.NoError(t, api.RDB.DB(ctx).Take(&after).Error)
+				require.Equal(t, before, after, "v1.11 must not write an existing sibling either")
+				require.Equal(t, text, *oldPodRead(t, api, ctx, "d", "mode"))
+				require.Equal(t, text, *mustServedReading(t, api, ctx, "d", "mode").TextValue)
+				// Even a stale but matching digest left by a v1.10-shaped writer
+				// cannot override a present inline value.
+				require.NoError(t, api.RDB.DB(ctx).Model(&LatestMeasurement{}).Where("device_token = ?", "d").UpdateColumn("text_digest", before.TextDigest).Error)
+				require.Equal(t, text, *mustServedReading(t, api, ctx, "d", "mode").TextValue)
+			})
+		}
 	}
 }

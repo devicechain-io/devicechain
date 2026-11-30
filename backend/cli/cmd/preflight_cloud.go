@@ -1110,8 +1110,8 @@ func liveCloudProbes(ctx, life context.Context, t cloudTarget) (cloudProbes, err
 	}, releaseKubeLoad)
 }
 
-// kubeLoadSlot is the process-wide capacity-one gate on loading a kubeconfig (see
-// liveCloudProbes). A channel, so the slot is taken with a non-blocking send.
+// kubeLoadSlot is shared by required context lists and advisory config loads. A
+// timed-out worker retains it until its filesystem work actually returns.
 var kubeLoadSlot = make(chan struct{}, 1)
 
 // errKubeLoadBusy is a load refused because an earlier one has not returned.
@@ -1136,19 +1136,10 @@ func (e notRegularFileError) Error() string { return e.path + " is not a regular
 // irregularKubeFile is the first file the context's kubeconfig depends on that exists
 // and is not a regular file, or "". It reads only regular files to find out.
 func irregularKubeFile(kubeContext string) string {
-	irregular := func(path string) bool {
-		if path == "" {
-			return false
-		}
-		fi, err := os.Stat(path)
-		return err == nil && !fi.Mode().IsRegular()
+	if f := irregularKubeconfigFile(); f != "" {
+		return f
 	}
 	rules := clientcmd.NewDefaultClientConfigLoadingRules()
-	for _, path := range rules.GetLoadingPrecedence() {
-		if irregular(path) {
-			return path
-		}
-	}
 	raw, err := rules.Load()
 	if err != nil {
 		return "" // the loader reports it, in its own words
@@ -1169,8 +1160,29 @@ func irregularKubeFile(kubeContext string) string {
 		files = append(files, cl.CertificateAuthority)
 	}
 	for _, f := range files {
-		if irregular(f) {
+		if irregularFile(f) {
 			return f
+		}
+	}
+	return ""
+}
+
+// Variable so tests can model a stat stalled on an unavailable mount.
+var kubeFileStat = os.Stat
+
+func irregularFile(path string) bool {
+	if path == "" {
+		return false
+	}
+	fi, err := kubeFileStat(path)
+	return err == nil && !fi.Mode().IsRegular()
+}
+
+func irregularKubeconfigFile() string {
+	rules := clientcmd.NewDefaultClientConfigLoadingRules()
+	for _, path := range rules.GetLoadingPrecedence() {
+		if irregularFile(path) {
+			return path
 		}
 	}
 	return ""
