@@ -311,7 +311,9 @@ if [ "$MODE" = "verify" ]; then
            TestInstanceDatabaseRolloutPeakRefusesAShrinkingInstanceThatAddsAnAreaLogin \
            TestInstanceDatabaseUnchangedUpgradeRepairsAReplacedAreaPassword \
            TestInstanceDatabaseBootstrapStepGivesAreaLoginsTheirSecretsPasswords \
-           TestInstanceDatabaseUpgradeBracketGivesAreaLoginsTheirSecretsPasswordsAndShrinksAfter; do
+           TestInstanceDatabaseUpgradeBracketGivesAreaLoginsTheirSecretsPasswordsAndShrinksAfter \
+           TestInstanceDatabaseReEnablingADisabledAreaLoginIsAdmittedAsNew \
+           TestInstanceDatabaseARefusedAreaLoginIsNotEnabledOrRePassworded; do
     if ! grep -q -- "--- PASS: $t" <<<"$dcctl_db_out"; then
       echo "dcctl's per-instance database suite did not run $t" >&2
       exit 1

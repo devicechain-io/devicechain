@@ -27,6 +27,7 @@ import (
 	"github.com/devicechain-io/dc-microservice/rdb/rdbtest"
 	gql "github.com/graph-gophers/graphql-go"
 	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
 )
 
 // The six observation-seam queries executed as the automation area executes them: through the
@@ -425,13 +426,23 @@ func TestIntentSeamQueriesExecuteForTheAutomationService(t *testing.T) {
 		require.EqualValues(t, direct.Refused, got.RefusedCount)
 		require.Equal(t, direct.PlanDigest, got.PlanDigest)
 		require.Equal(t, direct.RequestDigest, got.RequestDigest)
+		require.NotEmpty(t, direct.ContractDigest, "the plan carries the contract it was planned under")
+		require.Equal(t, direct.ContractDigest, got.ContractDigest)
 		require.EqualValues(t, len(tokens), got.AdmittedCount+got.RefusedCount)
 		// The planner refuses only a target it cannot find (or a repeat): lamp-6, which declares
 		// nothing, is admitted, and the unknown token is the one refusal.
 		require.EqualValues(t, 3, got.AdmittedCount)
 		require.EqualValues(t, 1, got.RefusedCount)
-		require.Len(t, got.RefusalCounts, 1)
-		require.Equal(t, model.FleetLineTargetNotFound, got.RefusalCounts[0].Code)
+		type refusalCount struct {
+			Code  string
+			Count int32
+		}
+		var served []refusalCount
+		for _, c := range got.RefusalCounts {
+			served = append(served, refusalCount{c.Code, c.Count})
+		}
+		require.Equal(t, []refusalCount{{model.FleetLineTargetNotFound, 1}}, served, "the whole refusal-count collection")
+		require.Equal(t, map[string]int{model.FleetLineTargetNotFound: 1}, direct.RefusalCounts)
 		require.NotEmpty(t, got.PlanDigest)
 	})
 
@@ -447,15 +458,83 @@ func TestIntentSeamQueriesExecuteForTheAutomationService(t *testing.T) {
 		require.NotEmpty(t, errs, "a standing question about nobody answered")
 	})
 
-	t.Run("intentBulkChangeReadiness", func(t *testing.T) {
-		const doc = `query { intentBulkChangeReadiness { ready } }`
-		var out struct {
-			IntentBulkChangeReadiness struct{ Ready *bool }
+	t.Run("bulkChangeGranteeStanding answers the checker's yes and no", func(t *testing.T) {
+		const doc = `query { bulkChangeGranteeStanding(principal: "ada@example.com") { qualifies } }`
+		t.Cleanup(func() { s.api.PrincipalStanding = nil })
+		for _, qualifies := range []bool{true, false} {
+			checker := &fixedStanding{answer: map[string]bool{"ada@example.com": qualifies}}
+			s.api.PrincipalStanding = checker
+			data, errs := s.exec(s.call, doc, nil)
+			require.Empty(t, errs)
+			require.JSONEq(t, fmt.Sprintf(`{"bulkChangeGranteeStanding":{"qualifies":%t}}`, qualifies), string(data))
+			require.Equal(t, []string{"ada@example.com"}, checker.asked, "the checker is asked about the principal named")
 		}
-		s.ok(doc, nil, &out)
-		require.NotNil(t, out.IntentBulkChangeReadiness.Ready, "the migrated chain installs the guard and the tenant has no orphans")
-		require.True(t, *out.IntentBulkChangeReadiness.Ready)
 	})
+
+	t.Run("intentBulkChangeReadiness", func(t *testing.T) {
+		data, errs := s.exec(s.call, readinessDoc, nil)
+		require.Empty(t, errs)
+		require.JSONEq(t, `{"intentBulkChangeReadiness":{"ready":true}}`, string(data),
+			"the migrated chain installs the guard and the tenant has no orphans")
+	})
+}
+
+const readinessDoc = `query { intentBulkChangeReadiness { ready } }`
+
+// fixedStanding is a standing checker that answers a fixed map and records who it was asked about.
+type fixedStanding struct {
+	answer map[string]bool
+	asked  []string
+}
+
+func (f *fixedStanding) PrincipalStanding(_ context.Context, principals, _ []string) (map[string]bool, error) {
+	f.asked = principals
+	return f.answer, nil
+}
+
+// A device deleted by a previous-release pod, which removed the device row without the device's
+// attribute rows, leaves those rows orphaned; the start gate refuses to post over them, so the
+// served readiness answer for that tenant is false while every other tenant stays true. A call
+// whose facts cannot be read (here, one that reached the resolver without a tenant, which the
+// tenant callback refuses on the orphan probe) is null with no error: neither ready nor not.
+func TestIntentReadinessServedAnswersAfterAnOldPodsDelete(t *testing.T) {
+	orphaned, bystander := newSeamExec(t), newSeamExec(t)
+	orphaned.fleet()
+	bystander.fleet()
+	for _, s := range []*seamExec{orphaned, bystander} {
+		data, errs := s.exec(s.call, readinessDoc, nil)
+		require.Empty(t, errs)
+		require.JSONEq(t, `{"intentBulkChangeReadiness":{"ready":true}}`, string(data), "%s before the delete", s.tenant)
+	}
+
+	// The previous release's device delete: the row goes, its attribute rows stay. It is marked as
+	// a protocol writer, as every fixture write in these suites is; it touches only the device row.
+	err := orphaned.api.RDB.Database.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Exec("SELECT set_config('devicechain.attr_protocol', '1', true)").Error; err != nil {
+			return err
+		}
+		return tx.Exec(`DELETE FROM "device-management".devices WHERE tenant_id = ? AND token = ?`, orphaned.tenant, "lamp-1").Error
+	})
+	require.NoError(t, err)
+	var left int64
+	require.NoError(t, orphaned.api.RDB.Database.Raw(`SELECT count(*) FROM "device-management".entity_attributes
+ WHERE tenant_id = ? AND entity_type = 'device' AND NOT EXISTS (SELECT 1 FROM "device-management".devices d WHERE d.id = entity_id)`,
+		orphaned.tenant).Scan(&left).Error)
+	require.Positive(t, left, "the fixture must leave orphaned attribute rows for this test to mean anything")
+
+	data, errs := orphaned.exec(orphaned.call, readinessDoc, nil)
+	require.Empty(t, errs)
+	require.JSONEq(t, `{"intentBulkChangeReadiness":{"ready":false}}`, string(data), "the tenant holding the orphans")
+	data, errs = bystander.exec(bystander.call, readinessDoc, nil)
+	require.Empty(t, errs)
+	require.JSONEq(t, `{"intentBulkChangeReadiness":{"ready":true}}`, string(data), "another tenant is not answered by those orphans")
+
+	claims, ok := auth.ClaimsFromContext(orphaned.call)
+	require.True(t, ok)
+	tenantless := context.WithValue(auth.WithClaims(context.Background(), claims), gqlcore.ContextApiKey, orphaned.api)
+	data, errs = orphaned.exec(tenantless, readinessDoc, nil)
+	require.Empty(t, errs, "facts that cannot be read are no answer, not a refusal")
+	require.JSONEq(t, `{"intentBulkChangeReadiness":{"ready":null}}`, string(data))
 }
 
 // lockDevices takes an ACCESS EXCLUSIVE lock on the devices table in a transaction of its own,
