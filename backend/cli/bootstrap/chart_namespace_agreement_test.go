@@ -137,7 +137,8 @@ func renderNamespaceFixture(t *testing.T) []renderedChartDoc {
 			"cnpgNamespace":     nsTestCNPGNamespace,
 		},
 		"instance": map[string]interface{}{
-			"id": nsTestInstanceID,
+			"areaDatabaseSecrets": namedAreaLoginSecrets(nsTestInstanceID),
+			"id":                  nsTestInstanceID,
 			"config": map[string]interface{}{
 				"infrastructure": map[string]interface{}{
 					// The chart refuses a profile carrying a secret-store area with no

@@ -479,7 +479,8 @@ func TestChartRenderedInstanceConfigLoadsThroughTheServiceLoader(t *testing.T) {
 			"shutdownDrainSeconds":          10,
 			"terminationGracePeriodSeconds": 60,
 			"instance": map[string]interface{}{
-				"id": "dctest",
+				"id":                  "dctest",
+				"areaDatabaseSecrets": namedAreaLoginSecrets("dctest"),
 				"config": map[string]interface{}{
 					"infrastructure": map[string]interface{}{
 						"nats": map[string]interface{}{

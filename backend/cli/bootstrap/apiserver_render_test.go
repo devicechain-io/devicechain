@@ -20,6 +20,7 @@ import (
 	"helm.sh/helm/v3/pkg/chart"
 	"helm.sh/helm/v3/pkg/release"
 	appsv1 "k8s.io/api/apps/v1"
+	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -658,5 +659,32 @@ func TestAnUpgradeLeavesTheChartsPlacementInPlace(t *testing.T) {
 				t.Errorf("after delete and upgrade the server holds\n%+v\nwant the chart's\n%+v", got, want)
 			}
 		})
+	}
+}
+
+// The full profile at the longest instance name dcctl accepts, installed into a real API server with
+// its hooks created as objects: the migration Job's shortened name, its document copies and its pod
+// template are accepted like everything else the chart renders. A render cannot see the server's
+// rules about a Job's name (it becomes a label value) or its pod spec. The Job is read back by the
+// name dcctl looks for when it fails.
+func TestTheLongestInstancesMigrationJobIsAcceptedByAnAPIServer(t *testing.T) {
+	t.Parallel()
+	c, kubeconfig := renderAPIServer(t)
+	instance := strings.Repeat("l", maxInstanceNameLen-3) + "-zz"
+	ch := chartOfItsOwn(t)
+	vals, _, err := releaseValues(t.Context(), ch, profileState(false, false, "full")(instance), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := installProfile(t, helmInto(t, kubeconfig), c, ch, instance, vals); err != nil {
+		t.Fatalf("the API server refused the full install at the longest instance name: %v", err)
+	}
+	name := areaMigrateJobName(instance, "automation")
+	var job batchv1.Job
+	if err := c.Get(t.Context(), client.ObjectKey{Namespace: InstanceNamespace(instance), Name: name}, &job); err != nil {
+		t.Fatalf("reading the migration Job %s back: %v", name, err)
+	}
+	if len(name) > maxJobNameLen || job.Spec.Template.Spec.Containers[0].Args[0] != "migrate" {
+		t.Fatalf("the server holds Job %s (%d bytes) running %v", name, len(name), job.Spec.Template.Spec.Containers[0].Args)
 	}
 }

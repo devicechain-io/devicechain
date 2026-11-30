@@ -285,6 +285,13 @@ func helmInstall(ctx context.Context, st *State) error {
 	if err := ensureAreaMintSecrets(ctx, typed, st); err != nil {
 		return err
 	}
+	// ...and the generation of every area's own database login, minted by provisioning before this:
+	// only the non-secret stamp is a value, and it rolls the area's pods when the password changed.
+	gens, err := areaDatabaseLoginGenerations(ctx, typed, st)
+	if err != nil {
+		return err
+	}
+	withAreaDatabaseLoginGenerations(vals, gens)
 	if err := writeOwnedSecret(ctx, typed, instanceOwner(st.Instance, st.InstanceUID),
 		instanceConfigSecret(st.Instance, doc), time.Now); err != nil {
 		return err
@@ -311,7 +318,10 @@ func helmInstall(ctx context.Context, st *State) error {
 	}
 	// The SECOND phase of the credentials Secrets: only after the release has succeeded is a key or a
 	// Secret the old pods referenced removed (see ownedsecret_phased.go).
-	return finishOwnedSecrets(ctx, release(), []postReleaseStep{spPost, lwPost},
+	// A failed release after this run re-passworded an area's login still restarts that area's pods
+	// onto the new password (restartAreasOnNewLogins).
+	releaseErr := restartAreasOnNewLogins(ctx, typed, st, gens, release())
+	return finishOwnedSecrets(ctx, releaseErr, []postReleaseStep{spPost, lwPost},
 		func(msg string) { out(ctx).println(color.YellowString("warning: " + msg)) })
 }
 
@@ -604,6 +614,12 @@ func helmValues(st *State) map[string]interface{} {
 	}
 	if len(configVals) > 0 {
 		instanceVals["config"] = configVals
+	}
+	// The Secret of every area login this run provisions, named explicitly: the chart refuses to
+	// render an enabled login area without one, because a release cannot see whether the login
+	// exists (a plain Helm upgrade has nothing that creates it).
+	if secrets := areaDatabaseSecretValues(st); len(secrets) > 0 {
+		instanceVals["areaDatabaseSecrets"] = secrets
 	}
 
 	vals := map[string]interface{}{

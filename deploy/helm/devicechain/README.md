@@ -523,8 +523,8 @@ re-opens every private address for every tenant.
 - Optional (`blobStorage.persistence.enabled=true`, filesystem backend): a
   `PersistentVolumeClaim` (`dci-<id>-blob`) mounted into `blobStorage.mountAreas`
   at the store directory.
-- The broker administrator (`brokerAdmin.enabled=true`, on by default): the chart's
-  one **hook**. A `Job` named `<instance.id>-broker-admin` runs as a Helm `pre-install` and
+- The broker administrator (`brokerAdmin.enabled=true`, on by default): a chart
+  **hook**. A `Job` named `<instance.id>-broker-admin` runs as a Helm `pre-install` and
   `pre-upgrade` hook, before any other object of the release is created or changed. It is
   the only workload that creates, updates or deletes the broker's streams and key-value
   buckets, and the only one that mounts the broker-administration login
@@ -536,6 +536,18 @@ re-opens every private address for every tenant.
   `instance.existingSecret`, the instance config Secret). Set `brokerAdmin.enabled=false`
   only if you create and reconcile the streams and buckets yourself with the
   `dc-broker-admin` image (`dc-broker-admin reconcile --areas <area>,...`).
+- An area's migration Job (when `automation` is enabled): a `Job` named
+  `<instance.id>-automation-migrate` (shortened with a digest when that exceeds 63 characters),
+  also a `pre-install` and `pre-upgrade` hook, running `automation migrate` signed in as the
+  instance's database login. It applies the area's schema and grants the area's own login,
+  `<id>_automation`, exactly the row privileges the area uses; the area's pods sign in as that
+  login (from the Secret `dci-<id>-rdb-automation`, or the one `instance.areaDatabaseSecrets`
+  names), issue no schema changes, and refuse to serve until the Job has run. Like the broker
+  administrator's, a failed Job fails the release and is kept for its log. It does not depend on
+  `brokerAdmin.enabled`. Without dcctl, the area's login and its Secret must exist before the
+  install or upgrade, and `instance.areaDatabaseSecrets.automation` must name the Secret: with
+  automation enabled and no Secret named, the chart refuses to render. `dcctl install` and
+  `dcctl upgrade` create both and set the value.
 - The web console (`frontend.enabled=true`, on by default): a static nginx
   `Deployment` + `Service` serving the Vite/React SPA. Disable for
   headless/ingest-only instances.
@@ -614,6 +626,8 @@ generated from the schema; do not edit it by hand.
 | `instance.calloutSecret` | string | `""` | Name of the Secret holding the device auth callout's seeds (keys issuerSeed and xkeySeed), projected into device-management ALONE as DC_CALLOUT_ISSUER_SEED and DC_CALLOUT_XKEY_SEED. Empty means dci-&lt;id&gt;-callout, the Secret dcctl writes. The pod reference is optional, so an instance with no callout starts; when the instance configuration says the broker runs one, device-management refuses to start without the seeds. |
 | `instance.identitySecret` | string | `""` | Name of the Secret holding the password for the broker's identity account (key `password`), projected into user-management ALONE as DC_NATS_IDENTITY_PASSWORD. That account holds the sign-in buckets (refresh tokens, OAuth and single sign-on codes) where no other service login can read or copy them. Empty means dci-&lt;id&gt;-identity, the Secret dcctl writes. The pod reference is optional, so an instance whose broker has no identity account starts; when the instance configuration says the account exists, user-management refuses to start without the password. |
 | `instance.areaMintSecrets` | object | `{}` | Area-bound mint credentials: a map of area name to the name of the Secret holding that area's service-token mint credential (key `credential`). Only areas that mint through the area-bound endpoint have one; each is mounted into that area ALONE and into user-management, which checks it, at /etc/dci-mint/&lt;area&gt;/credential. An area not listed uses dci-&lt;id&gt;-mint-&lt;area&gt;, the Secret dcctl writes. The area-bound endpoint enforces the area's authority ceiling on every token minted through it, and the area's own client never uses the shared service secret. That is not yet a limit on the area as a whole: until the area is given a restricted instance document, its pod still mounts the instance document, which carries the shared service secret. |
+| `instance.areaDatabaseSecrets` | object | `{}` | Per-area relational-store logins: a map of area name to the name of the Secret holding that area's own database login (keys `username` and `password`). Only areas whose serving pods sign in as a login of their own have one (today automation); it is projected into that area's Deployment ALONE as DC_RDB_USER and DC_RDB_PASSWORD, and the pod does not start without it. The login is &lt;id&gt;_&lt;area&gt;, owns nothing and may only read and write rows; the area's schema is migrated by its own migration Job, signed in as the instance's login. An enabled area that is not listed is refused at render, since the release cannot create the login: dcctl writes dci-&lt;id&gt;-rdb-&lt;area&gt; and sets this; without dcctl, create the login and its Secret before the install or upgrade and name the Secret here. |
+| `instance.areaDatabaseLoginGenerations` | object | `{}` | Per-area generation of the area's own database login: a map of area name to a non-secret stamp that changes whenever that login's password does. It is written onto the area's pod template as devicechain.io/rdb-login-generation, so a new password rolls the pods still holding the old one. dcctl sets it from the stamp it writes on the Secret. |
 | `instance.natsLoginSecrets` | object | `{}` | Per-area broker logins: a map of area name to the name of the Secret holding that area's login (keys `user` and `password`), projected into that area ALONE as DC_NATS_USER and DC_NATS_PASSWORD. An area not listed uses dci-&lt;id&gt;-nats-&lt;area&gt;, the Secret dcctl writes. mcp and ai-inference never open a broker connection and mount none. The pod reference is optional, so an instance whose broker has no per-area logins starts; when the instance configuration says they exist, an area refuses to start without its own. |
 | `instance.config` | object | - | The instance configuration document (infrastructure, persistence, per-service settings), written into the dci-&lt;id&gt;-config Secret. The chart validates only the envelope and the few keys named below; each service validates its own part at startup. Under existingSecret this block is not the mounted document, but templates still read its defaults; restate the ports in networkPolicy.externalConfigPorts and the broker host in metrics.natsBrokerHost. |
 | `instance.config.infrastructure` | object | - | Settings shared by every service in the instance: messaging, secrets and the HTTP edge. The chart validates only the keys named below; each service validates the rest at startup. |
@@ -741,6 +755,10 @@ generated from the schema; do not edit it by hand.
 | `brokerAdmin.backoffLimit` | integer | `1` | How many times a failed attempt is retried before the Job, and so the release, fails. |
 | `brokerAdmin.allowCeilingShrink` | boolean | `false` | Let the administrator lower the byte or message ceiling of inbound-events, resolved-events or the device capture stream below what the stream holds. That discards its oldest messages at once, read or not, including replay history and events devices were told were accepted, so it is refused unless this is set. Set it for the one upgrade that deliberately shortens the runway, then unset it. |
 | `brokerAdmin.resources` | object | see values.yaml | Resource requests and limits for the Job's container. |
+| `areaMigration` | object | - | An area's migration Job: the pre-install/pre-upgrade hook that applies the schema of an area whose serving pods sign in as a login of their own (today automation), signed in as the instance's login, and grants that area's login exactly what it may do. Rendered only when such an area is enabled. |
+| `areaMigration.activeDeadlineSeconds` | integer | `540` | How long the whole migration may take, including waiting for the relational store to accept connections. |
+| `areaMigration.backoffLimit` | integer | `1` | How many times a failed attempt is retried before the Job, and so the release, fails. Every attempt re-applies only what is not applied yet. |
+| `areaMigration.resources` | object | see values.yaml | Resource requests and limits for the Job's container. |
 | `frontend` | object | - | The web console workload: a static nginx SPA served at the ingress root. Disable for headless/ingest-only instances. |
 | `frontend.enabled` | boolean | `true` | Deploy the web console. Disable for headless or ingest-only instances. |
 | `frontend.image` | object | - | Console image override. By default the image is &lt;image.registry&gt;/frontend:&lt;image.tag&gt;. |

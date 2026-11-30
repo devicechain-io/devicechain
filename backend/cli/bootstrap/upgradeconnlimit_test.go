@@ -306,8 +306,9 @@ func TestAnUpgradeRefusedForANewAreasPoolNamesTheArea(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// automation's pods still sign in as the instance (areaLoginWired), so its pool is the instance's.
-	withoutAutomation := need - servicePoolSize*rolloutSurge
+	// automation's pool is on its own login (areaLoginWired); the instance's login gains its
+	// migration Job's connections over what the release before needed.
+	withoutAutomation := need - migrateJobConnections
 	// The login holds exactly what the release before needed, and the store has no room for more.
 	store := &fakeLoginStore{limit: int32(withoutAutomation), others: int32(1000 - withoutAutomation)}
 	upgradeLoginSession = func(_ context.Context, _ *State, fn func(instanceDBQuerier) error) error { return fn(store) }

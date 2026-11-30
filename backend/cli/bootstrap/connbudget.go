@@ -190,15 +190,15 @@ func instanceConnectionNeed(st *State) (connectionNeed, error) {
 // areaLoginWired names the area-bound relational areas whose pods sign in with a database login
 // of their own and whose migrations run in an area migration Job, both rendered by the chart.
 //
-// 🔴 AREA-BOUND IS NOT THE SAME AS HAVING AN AREA LOGIN. automation mints its service tokens as an
-// area-bound caller, but its pods still load the instance's database credential from the shared
-// instance document and run their own migrations: the chart mounts no area credential and renders
-// no migration Job for it. Sized as an area login, its pool would be counted on a login nothing
-// signs in as while its pods draw on an instance allowance that no longer counts them, and an
-// instance that fits its store exactly would be refused for a Job that never runs. So an area-bound
-// area is sized on the instance's login until the change that wires its credential and its Job adds
-// it here. TestAnAreaLoginIsSizedOnlyWhenTheChartWiresIt holds this set to the chart.
-var areaLoginWired = map[string]bool{}
+// 🔴 AREA-BOUND IS NOT THE SAME AS HAVING AN AREA LOGIN, and an area joins this set only in the change
+// that makes both halves real at once: its serving pods load the login (config.ApplyAreaDatabaseLogin,
+// refusing the instance's credential) and start verify-only, and the chart projects the login's
+// Secret into them and renders the area's migration Job. Sized as an area login before then, its
+// pool would be counted on a login nothing signs in as while its pods draw on an instance allowance
+// that no longer counts them; wired but left out of here, the login its pods require is never
+// provisioned. TestAnAreaLoginIsSizedOnlyWhenTheChartWiresIt holds this set to the chart, and
+// TestTheAreasWithALoginAreTheServicesThatLoadOne to core's config.AreaDatabaseLoginAreas.
+var areaLoginWired = map[string]bool{"automation": true}
 
 // hasAreaLogin reports whether area's pods sign in as a database login of their own: it is
 // area-bound and its credential and migration Job are wired. A variable only so a test can stand an

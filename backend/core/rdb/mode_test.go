@@ -164,6 +164,15 @@ func TestProvisioningStatementsQuoteAndCarryNoPassword(t *testing.T) {
 	assert.LessOrEqual(t, len(AreaRoleName(strings.Repeat("a", 50), "automation")), 63)
 }
 
+// The login a serving pod is given (config.ApplyAreaDatabaseLogin checks it by this name) is the
+// login the migration Job grants to (AreaRoleName): the two are spelled in two packages, because rdb
+// imports config, and must never disagree.
+func TestTheConfigSpellingOfTheAreaLoginIsRdbs(t *testing.T) {
+	for _, c := range [][2]string{{"acme", "automation"}, {"a-b", "x-y"}, {strings.Repeat("a", 50), "automation"}} {
+		assert.Equal(t, AreaRoleName(c[0], c[1]), config.AreaDatabaseRoleName(c[0], c[1]))
+	}
+}
+
 func TestChainNotAppliedIsMatchable(t *testing.T) {
 	err := error(&ChainNotAppliedError{Area: "fx-area", Missing: "migration 20261128000001"})
 	assert.ErrorIs(t, err, ErrChainNotApplied)

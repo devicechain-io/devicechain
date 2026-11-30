@@ -19,6 +19,9 @@
         }
       },
       "instance": {
+        "areaDatabaseSecrets": {
+          "automation": "dci-dctest-rdb-automation"
+        },
         "config": {
           "infrastructure": {
             "nats": {
@@ -115,6 +118,9 @@
         }
       },
       "instance": {
+        "areaDatabaseSecrets": {
+          "automation": "dci-dctest-rdb-automation"
+        },
         "config": {
           "infrastructure": {
             "nats": {
@@ -188,6 +194,9 @@
         }
       },
       "instance": {
+        "areaDatabaseSecrets": {
+          "automation": "dci-dctest-rdb-automation"
+        },
         "config": {
           "infrastructure": {
             "nats": {
@@ -262,6 +271,9 @@
         }
       },
       "instance": {
+        "areaDatabaseSecrets": {
+          "automation": "dci-dctest-rdb-automation"
+        },
         "config": {
           "infrastructure": {
             "nats": {
@@ -335,6 +347,9 @@
         }
       },
       "instance": {
+        "areaDatabaseSecrets": {
+          "automation": "dci-dctest-rdb-automation"
+        },
         "config": {
           "infrastructure": {
             "nats": {
@@ -408,6 +423,9 @@
         }
       },
       "instance": {
+        "areaDatabaseSecrets": {
+          "automation": "dci-dctest-rdb-automation"
+        },
         "config": {
           "infrastructure": {
             "nats": {
@@ -504,6 +522,9 @@
         }
       },
       "instance": {
+        "areaDatabaseSecrets": {
+          "automation": "dci-dctest-rdb-automation"
+        },
         "config": {
           "infrastructure": {
             "nats": {
@@ -577,6 +598,9 @@
         }
       },
       "instance": {
+        "areaDatabaseSecrets": {
+          "automation": "dci-dctest-rdb-automation"
+        },
         "config": {
           "infrastructure": {
             "nats": {

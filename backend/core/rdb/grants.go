@@ -578,8 +578,10 @@ func runtimeRoleOID(tx *gorm.DB, area, role string) (uint32, error) {
 		if err := tx.Raw(`SELECT current_database()`).Scan(&instance).Error; err != nil {
 			return 0, err
 		}
-		return 0, fmt.Errorf("%s: the runtime role %q does not exist; it is provisioned before the "+
-			"migration job runs:\n%s", area, role, ProvisioningStatements(instance, area))
+		return 0, fmt.Errorf("%s: the area's database login %q does not exist, so the migration job "+
+			"cannot grant it anything and the area's pods could not sign in. It is created before the "+
+			"migration job runs: `dcctl install` and `dcctl upgrade` create it and its Secret; an instance "+
+			"managed without dcctl creates it with:\n%s", area, role, ProvisioningStatements(instance, area))
 	}
 	return oids[0], nil
 }

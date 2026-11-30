@@ -22,7 +22,8 @@ func TestTheProfilerPortIsInNoRoutableObject(t *testing.T) {
 		fa[a] = map[string]interface{}{"profiler": map[string]interface{}{"enabled": true, "blockRate": 10000, "mutexFraction": 5}}
 	}
 	manifest, err := renderChart(t, map[string]interface{}{
-		"profile": "full",
+		"profile":  "full",
+		"instance": map[string]interface{}{"areaDatabaseSecrets": namedAreaLoginSecrets("devicechain")},
 		// full renders mcp, which derives its required URLs from the ingress.
 		"ingress":         map[string]interface{}{"enabled": true, "host": "localhost", "tls": map[string]interface{}{"enabled": false}},
 		"functionalAreas": fa,

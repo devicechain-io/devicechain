@@ -209,7 +209,8 @@ func TestTheRestatedCoordinatesFollowTheDocumentAndNotTheChartDefaults(t *testin
 		"profile": "full",
 		"ingress": map[string]interface{}{"enabled": true, "host": "dc.example.com"},
 		"instance": map[string]interface{}{
-			"id": "dctest",
+			"id":                  "dctest",
+			"areaDatabaseSecrets": namedAreaLoginSecrets("dctest"),
 			"config": map[string]interface{}{
 				"infrastructure": map[string]interface{}{
 					"secrets": map[string]interface{}{

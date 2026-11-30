@@ -313,6 +313,53 @@ backend/cli/bootstrap/areamintsecret.go); TestTheChartMountsAreaMintCredentials 
 {{- get ((.root.Values.instance.areaMintSecrets) | default dict) .area | default (printf "dci-%s-mint-%s" .root.Values.instance.id .area) -}}
 {{- end -}}
 
+{{/*
+devicechain.areaDatabaseLoginAreas — the functional areas whose SERVING pods sign in to the
+relational store as a login of their own (<instance>_<area>), which owns nothing and may only read
+and write rows. Each such area's pods are given that login (DC_RDB_USER / DC_RDB_PASSWORD, from
+devicechain.areaDatabaseSecret) and refuse to start without it, and its schema is migrated by its
+own pre-install/pre-upgrade migration Job (area-migrate-job.yaml), signed in as the instance's
+login. The Go side is config.AreaDatabaseLoginAreas (backend/core/config) and dcctl's
+areaLoginWired; tests render the chart and hold all three together.
+*/}}
+{{- define "devicechain.areaDatabaseLoginAreas" -}}
+automation
+{{- end -}}
+
+{{/*
+The Secret holding one area's OWN relational-store login (keys `username` and `password`),
+projected as DC_RDB_USER / DC_RDB_PASSWORD into that area's Deployment and into nothing else — not
+even the area's migration Job, which signs in as the instance. dcctl writes it under
+dci-<id>-rdb-<area>; instance.areaDatabaseSecrets (area to name) overrides one for an install that
+manages its Secrets itself.
+
+Takes (dict "root" . "area" <area>). The name is spelled in Go too (areaDatabaseSecretName in
+backend/cli/bootstrap/areadbsecret.go); TestTheChartWiresEachLoginAreasDatabaseLogin holds the two
+together.
+*/}}
+{{- define "devicechain.areaDatabaseSecret" -}}
+{{- get ((.root.Values.instance.areaDatabaseSecrets) | default dict) .area | default (printf "dci-%s-rdb-%s" .root.Values.instance.id .area) -}}
+{{- end -}}
+
+{{/*
+The migration Job of one area: <id>-<area>-migrate, or, when that does not fit the 63 bytes a Job
+name may have (the Job controller puts it in a label value), its first 54 bytes, a hyphen and the
+first 8 hex digits of the whole name's SHA-256, so two names that agree for 54 bytes stay two Jobs.
+The rule is spelled in Go too (areaMigrateJobName in backend/cli/bootstrap/areamigratejob.go), which
+is how dcctl finds the Job's log when it fails; a test holds the two together at the longest
+instance name dcctl accepts.
+
+Takes (dict "root" . "area" <area>).
+*/}}
+{{- define "devicechain.areaMigrateJobName" -}}
+{{- $name := printf "%s-%s-migrate" .root.Values.instance.id .area -}}
+{{- if le (len $name) 63 -}}
+{{- $name -}}
+{{- else -}}
+{{- printf "%s-%s" (trunc 54 $name) (sha256sum $name | trunc 8) -}}
+{{- end -}}
+{{- end -}}
+
 {{/* The per-service config ConfigMap name. */}}
 {{- define "devicechain.microserviceConfigMap" -}}
 {{- printf "dct-%s-config" .Values.instance.id -}}

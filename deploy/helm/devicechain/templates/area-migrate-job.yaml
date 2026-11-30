@@ -1,0 +1,151 @@
+{{- $root := . -}}
+{{- $ns := include "devicechain.instanceNamespace" $root -}}
+{{- $enabledAreas := splitList "," (include "devicechain.enabledAreas" $root) -}}
+{{- $migration := $root.Values.areaMigration -}}
+{{- $msConfig := include "devicechain.microserviceConfig" $root | fromYaml -}}
+{{/*
+AN AREA'S MIGRATION JOB: a pre-install and pre-upgrade hook, one per enabled area whose serving
+pods sign in as a login of their own (devicechain.areaDatabaseLoginAreas).
+
+WHY A HOOK, AND WHY BEFORE. Such an area's pods sign in as <instance>_<area>, which owns nothing and
+may only read and write the rows its manifest names. They issue no DDL: they verify the catalog and
+wait, bounded, for this build's chain and grants to be there. Something has to apply them first,
+signed in as the instance's login, which owns the schema, and it has to be done before the new pods
+start verifying. That is a pre-install / pre-upgrade hook: Helm runs it, waits for it, and starts
+nothing else until it has succeeded. A failed Job fails the release, and its pod is kept so the log
+says why (dcctl adds that log to the failure).
+
+WHAT IT MOUNTS. The instance document, for the instance's own database login, and the area's own
+configuration. It is NOT given the area's runtime login: the command refuses to start when it is.
+It runs `<area> migrate`, which builds no server, no peer and no broker connection.
+
+INDEPENDENT OF THE BROKER ADMINISTRATOR. Neither Job needs the other, so this one renders whether or
+not brokerAdmin.enabled is set, and its document copies are its own, under its own names.
+
+THE DOCUMENTS AT HOOK TIME. A pre-install hook runs before the release's own objects exist. Under
+instance.existingSecret (dcctl's way) the instance document is a Secret that is already there, and
+the Job mounts it; otherwise a hook-scoped copy is rendered first (weight -10, deleted when the
+hooks end). The per-service ConfigMap is a release object in every case, so the area's own
+configuration always gets a hook-scoped copy.
+
+NO AREA LABELS. The pod carries the instance's labels and its own component, never the area's: a
+pod with the area's labels would be selected by the area's Service and its disruption budget.
+*/}}
+{{- range $area := splitList "," (include "devicechain.areaDatabaseLoginAreas" $root) }}
+{{- if has $area $enabledAreas }}
+{{- /* The area's login and its Secret are created OUTSIDE the release, before it: by dcctl, or by
+whoever manages the instance with Helm alone. The release cannot tell whether they exist, so it
+asks to be told: without a named Secret it refuses here, before any hook runs, rather than letting
+the Job fail on a login that is not there and the pods wait on a Secret that never comes. */}}
+{{- if not (get ($root.Values.instance.areaDatabaseSecrets | default dict) $area) }}
+{{- fail (printf "the %s area is enabled, and instance.areaDatabaseSecrets.%s names no Secret for its database login. Its pods sign in to the relational store as a login of their own (%s_%s), which this release does not create. Run the upgrade with `dcctl upgrade` (or install with `dcctl install`): it creates the login and its Secret and sets this value. To manage the instance with Helm alone, first create the login and a Secret holding its username and password in the instance namespace, then set instance.areaDatabaseSecrets.%s to that Secret's name; or leave %s out of the enabled areas." $area $area $root.Values.instance.id $area $area $area) }}
+{{- end }}
+{{- $jobName := include "devicechain.areaMigrateJobName" (dict "root" $root "area" $area) }}
+{{- $configSecret := include "devicechain.instanceConfigSecret" $root }}
+{{- if not $root.Values.instance.existingSecret }}
+{{- $configSecret = printf "%s-%s-migrate" $configSecret $area }}
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: {{ $configSecret }}
+  namespace: {{ $ns }}
+  labels:
+    {{- include "devicechain.instanceLabels" $root | nindent 4 }}
+    devicechain.io/component: area-migrate
+    devicechain.io/area: {{ $area | quote }}
+  annotations:
+    "helm.sh/hook": pre-install,pre-upgrade
+    "helm.sh/hook-weight": "-10"
+    "helm.sh/hook-delete-policy": before-hook-creation,hook-succeeded,hook-failed
+type: Opaque
+stringData:
+  instance: {{ include "devicechain.instanceConfig" $root | quote }}
+{{- end }}
+{{- $msConfigMap := printf "%s-%s-migrate" (include "devicechain.microserviceConfigMap" $root) $area }}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ $msConfigMap }}
+  namespace: {{ $ns }}
+  labels:
+    {{- include "devicechain.instanceLabels" $root | nindent 4 }}
+    devicechain.io/component: area-migrate
+    devicechain.io/area: {{ $area | quote }}
+  annotations:
+    "helm.sh/hook": pre-install,pre-upgrade
+    "helm.sh/hook-weight": "-10"
+    "helm.sh/hook-delete-policy": before-hook-creation,hook-succeeded,hook-failed
+data:
+  {{ $area }}: {{ get $msConfig $area | quote }}
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ $jobName }}
+  namespace: {{ $ns }}
+  labels:
+    {{- include "devicechain.instanceLabels" $root | nindent 4 }}
+    devicechain.io/component: area-migrate
+    devicechain.io/area: {{ $area | quote }}
+  annotations:
+    "helm.sh/hook": pre-install,pre-upgrade
+    {{- /* After the broker administrator (-5): neither needs the other, and keeping the order fixed
+    keeps which Job a failed release names predictable. */}}
+    "helm.sh/hook-weight": "-3"
+    {{- /* Kept when it fails, so the pod and its log are there to read; removed when it succeeds. */}}
+    "helm.sh/hook-delete-policy": before-hook-creation,hook-succeeded
+spec:
+  backoffLimit: {{ $migration.backoffLimit }}
+  activeDeadlineSeconds: {{ $migration.activeDeadlineSeconds }}
+  template:
+    metadata:
+      labels:
+        {{- include "devicechain.instanceLabels" $root | nindent 8 }}
+        devicechain.io/component: area-migrate
+        devicechain.io/area: {{ $area | quote }}
+    spec:
+      restartPolicy: Never
+      automountServiceAccountToken: false
+      {{- with $root.Values.podSecurityContext }}
+      securityContext:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      containers:
+        - name: migrate
+          image: {{ include "devicechain.image" (dict "area" $area "root" $root) }}
+          imagePullPolicy: {{ $root.Values.image.pullPolicy }}
+          {{- with $root.Values.securityContext }}
+          securityContext:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          args:
+            - migrate
+          env:
+            - name: DC_INSTANCE_ID
+              value: {{ $root.Values.instance.id | quote }}
+            - name: DC_MICROSERVICE_ID
+              value: {{ $area | quote }}
+            - name: DC_MS_FUNCTIONAL_AREA
+              value: {{ $area | quote }}
+          {{- with $migration.resources }}
+          resources:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          volumeMounts:
+            - name: instance-config
+              mountPath: /etc/dci-config
+              readOnly: true
+            - name: microservice-config
+              mountPath: /etc/dct-config
+              readOnly: true
+      volumes:
+        - name: instance-config
+          secret:
+            secretName: {{ $configSecret | quote }}
+        - name: microservice-config
+          configMap:
+            name: {{ $msConfigMap | quote }}
+{{- end }}
+{{- end }}

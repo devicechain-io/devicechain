@@ -41,8 +41,9 @@ func digest(seed string) string {
 // just fixture noise, kept in one place.
 func externalValues(checksum string) map[string]interface{} {
 	inst := map[string]interface{}{
-		"id":             "dctest",
-		"existingSecret": "dci-dctest-config",
+		"id":                  "dctest",
+		"existingSecret":      "dci-dctest-config",
+		"areaDatabaseSecrets": namedAreaLoginSecrets("dctest"),
 	}
 	if checksum != "" {
 		inst["existingSecretChecksum"] = checksum
