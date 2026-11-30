@@ -419,9 +419,8 @@ func (api *Api) FleetExecutor(ctx context.Context, op *FleetOperation) (string, 
 	if err := db.Where("operation_id = ?", cur.ID).Limit(1).Find(&rt).Error; err != nil {
 		return "", err
 	}
-	var planned []uint
-	if err := db.Model(&FleetOperationLine{}).Where("operation_id = ? AND posting = ?", cur.ID, FleetPostingPlanned).
-		Limit(1).Pluck("id", &planned).Error; err != nil {
+	planned, err := fleetPlannedRemains(db, cur.ID)
+	if err != nil {
 		return "", err
 	}
 	now, err := fleetDBNow(db)
@@ -430,7 +429,7 @@ func (api *Api) FleetExecutor(ctx context.Context, op *FleetOperation) (string, 
 	}
 	facts.Now, facts.DriverSeenAt, facts.HoldCode, facts.HoldSeenAt = now, rt.DriverSeenAt, rt.HoldCode, rt.HoldSeenAt
 	facts.Progressed = fleetLatest(rt.LastProgressAt, cur.StateChangedAt)
-	facts.Planned = len(planned) > 0
+	facts.Planned = planned
 	return fleetExecutorState(facts), nil
 }
 
@@ -519,12 +518,11 @@ func (api *Api) sampleFleetTenant(ctx context.Context, sample *fleetGaugeSample)
 				continue
 			}
 		}
-		var planned []uint
-		if err := db.Model(&FleetOperationLine{}).Where("operation_id = ? AND posting = ?", op.ID, FleetPostingPlanned).
-			Limit(1).Pluck("id", &planned).Error; err != nil {
+		planned, err := fleetPlannedRemains(db, op.ID)
+		if err != nil {
 			return err
 		}
-		if len(planned) == 0 {
+		if !planned {
 			continue
 		}
 		since := fleetLatest(rt.LastProgressAt, op.StateChangedAt)
@@ -534,10 +532,8 @@ func (api *Api) sampleFleetTenant(ctx context.Context, sample *fleetGaugeSample)
 	}
 
 	// The deadline pass settles only lines of operations this release drives.
-	var overdue []time.Time
-	drivable := db.Model(&FleetOperation{}).Scopes(fleetDrivableScope).Select("id")
-	if err := db.Model(&FleetOperationLine{}).Where("posting = ? AND settlement IS NULL AND settle_by < ? AND operation_id IN (?)",
-		FleetPostingPosted, now, drivable).Order("settle_by").Limit(1).Pluck("settle_by", &overdue).Error; err != nil {
+	overdue, err := fleetOverdueSettleBy(db, now)
+	if err != nil {
 		return err
 	}
 	if len(overdue) > 0 {
@@ -572,4 +568,15 @@ func (c fleetRowCounts) add(table string, n int64) {
 	if c != nil && n > 0 {
 		c[table] += n
 	}
+}
+
+// fleetOverdueSettleBy answers the oldest deadline already past among the unsettled POSTED lines of the
+// operations this release drives (at most one). The posting value is the literal predicate of
+// idx_fleet_operation_lines_deadline, for the reason fleetPlannedRemains gives.
+func fleetOverdueSettleBy(db *gorm.DB, now time.Time) ([]time.Time, error) {
+	var overdue []time.Time
+	drivable := db.Model(&FleetOperation{}).Scopes(fleetDrivableScope).Select("id")
+	err := db.Model(&FleetOperationLine{}).Where(fleetPostedPredicate+" AND settlement IS NULL AND settle_by < ? AND operation_id IN (?)",
+		now, drivable).Order("settle_by").Limit(1).Pluck("settle_by", &overdue).Error
+	return overdue, err
 }

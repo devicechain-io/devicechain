@@ -23,6 +23,13 @@ import (
 // the other non-PLANNED states) and "empty" (no lines).
 func plannedProbeFixture(t *testing.T, lines int) (*gorm.DB, map[string]uint) {
 	t.Helper()
+	_, _, db, ids := plannedProbeFixtureOf(t, lines)
+	return db, ids
+}
+
+// plannedProbeFixtureOf is plannedProbeFixture that also hands back the api and the cost fixture.
+func plannedProbeFixtureOf(t *testing.T, lines int) (*Api, *costFixture, *gorm.DB, map[string]uint) {
+	t.Helper()
 	api := NewApi(driverPGManager(t))
 	f := newCostFixture(t, api)
 	// A tenant shaped like a busy one: a history of changes whose lines were all posted, written
@@ -60,7 +67,7 @@ func plannedProbeFixture(t *testing.T, lines int) (*gorm.DB, map[string]uint) {
 		ids[token] = op.ID
 	}
 
-	return db, ids
+	return api, f, db, ids
 }
 
 // The driver asks whether an operation still has PLANNED lines on every pass, every second, on
