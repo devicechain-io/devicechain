@@ -108,12 +108,12 @@
 # WHAT IS NOT YET BUILT WHEN THIS RIG LANDED. The rig is written against the contracts in the build
 # plan, not against code that has merged:
 #   - `dcctl disable-area <provider> <instance> <area>`, its refusal on an owned object, its "Nothing to
-#     do" and its action log (IL-11a): S3, S3b, S3c, S4, S4b, S5. NO ACTION-LOG SYNTAX IS SPECIFIED
-#     anywhere yet; this rig ASSUMES one action per line beginning `action:` (DC_INTENT_RIG_ACTION_RE) and
-#     the first disable must report at least one, which shows the pattern reads the command's own output.
-#     That contract has to be agreed with IL-11a before the zero-actions judge means anything.
-#   - the migration hook Job's labels (`devicechain.io/component=area-migrate`, `devicechain.io/instance`)
-#     and name (`<instance>-<area>-migrate`) are taken from the chart; there is no automation-specific label.
+#     do" and its action log (IL-11a, PR #3400): S3, S3b, S3c, S4, S4b, S5. The action lines are matched
+#     against the verbs in #3400's source at its head 7c5a826c4 (ACTION_RE_DEFAULT); #3400 was still being
+#     fixed, so re-check the pattern when it merges. The first disable must report at least one action,
+#     which shows the pattern reads the command's own output.
+#   - the migration hook Job's labels (component=area-migrate, instance, area) and name
+#     (`<instance>-<area>-migrate`) are taken from the chart and #3400's hook selector.
 #   - the 401 + bad_credential answer for a deliberately disabled area (IL-11b): S3b.
 #   - the verify-only start naming the login (IL-11c): S5a's "log names the role" judge.
 #   - a SHADOW intent that publishes (IL-4b) and a ticking evaluator (IL-5): S6, S7. They skip BY NAME,
@@ -139,13 +139,31 @@ set -euo pipefail
 # Output
 # ---------------------------------------------------------------------------
 
-say() { printf '\n\033[1;36m==> %s\033[0m\n' "$*"; }
-note() { printf '    %s\n' "$*"; }
-pass() { printf '\033[1;32m    PASS %s\033[0m\n' "$*"; }
-red() { printf '\033[1;33m    RED (as designed) %s\033[0m\n' "$*"; }
-warn() { printf '\n\033[1;33mWARN: %s\033[0m\n' "$*" >&2; }
+# NOTHING this rig prints may carry a secret. scrub is the one choke point: every line the rig prints (these
+# six functions), every dcctl output (redact), and the whole run log (the exec below) goes through it. It
+# removes bearer headers, JWT-shaped strings, "password"/"token"/... JSON pairs, password lines, credential
+# headers and any long base64-looking run (a value read from a Secret). The rig also prefers fixed summaries
+# (operation, error codes) to raw response bodies: see gql.
+SCRUB_RULES=(
+  -e 's#([Bb]earer|[Bb]asic)[[:space:]]+[A-Za-z0-9._~+/=-]+#\1 [redacted]#g'
+  -e 's#[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}#[redacted-jwt]#g'
+  -e 's#("(password|passwd|pass|secret|token|accessToken|identityToken|refreshToken|credential|apiKey|api_key|authorization|privateKey)"[[:space:]]*:[[:space:]]*)"[^"]*"#\1"[redacted]"#Ig'
+  -e 's#((password|passwd|pwd|token|apikey|api_key|secret)[[:space:]]*[:=][[:space:]]*)[^[:space:]",}]+#\1[redacted]#Ig'
+  -e 's#((x-dc-area-credential|authorization)[[:space:]]*:[[:space:]]*).+$#\1[redacted]#Ig'
+  -e 's#[A-Za-z0-9+/=]{32,}#[redacted-blob]#g'
+)
+scrub() { sed -u -E "${SCRUB_RULES[@]}"; }
+scrub_str() { printf '%s' "$*" | scrub; }
+# dcctl's output, and anything else piped through here, is scrubbed.
+redact() { scrub; }
+
+say() { printf '\n\033[1;36m==> %s\033[0m\n' "$(scrub_str "$*")"; }
+note() { printf '    %s\n' "$(scrub_str "$*")"; }
+pass() { printf '\033[1;32m    PASS %s\033[0m\n' "$(scrub_str "$*")"; }
+red() { printf '\033[1;33m    RED (as designed) %s\033[0m\n' "$(scrub_str "$*")"; }
+warn() { printf '\n\033[1;33mWARN: %s\033[0m\n' "$(scrub_str "$*")" >&2; }
 fail() {
-  printf '\n\033[1;31mFAIL: %s\033[0m\n' "$*" >&2
+  printf '\n\033[1;31mFAIL: %s\033[0m\n' "$(scrub_str "$*")" >&2
   exit 1
 }
 
@@ -217,7 +235,7 @@ declare -A CONTROL_EXPECT=(
 
 # Every judge. `selftest` requires each to have at least one recorded pass and one recorded fail.
 JUDGES=(
-  j_rc j_rc_nonzero j_text_has j_same j_differs j_secret_ok j_secret_absent j_role_login j_count_eq
+  j_rc j_rc_nonzero j_text_has j_same j_differs j_secret_ok j_secret_absent j_role_login j_login_works j_count_eq
   j_count_ge j_no_volume j_http j_counter_delta j_pods_ready j_pods_unready j_pods_unstarted j_token
   j_marks_current j_verdict
 )
@@ -267,12 +285,21 @@ j_differs() {
   echo "$1: differs from the saved one"
 }
 
-# j_secret_ok <name> <exists 0|1> <component label> <area> <owner references>: present and dcctl-stamped.
+# j_secret_ok <name> <evidence> <area> <instance>: the Secret is present and carries the stamp dcctl itself
+# writes (writeOwnedSecret / setAnnotations in backend/cli/bootstrap/ownedsecret.go): the annotations
+# devicechain.io/managed-by=dcctl, owner-kind=instance, instance=<this instance> and a non-empty
+# instance-uid, and the component label of the area. (These are ANNOTATIONS, and a Secret dcctl writes has
+# no ownerReference.) The evidence is secret_ev's line: exists|component|managed-by|owner-kind|instance|uid|...
 j_secret_ok() {
-  [[ "${2:-}" == 1 ]] || { echo "Secret $1: absent"; return 1; }
-  [[ "${3:-}" == "${4:-}" && -n "${4:-}" ]] || { echo "Secret $1: component label '${3:-}' is not '${4:-}'"; return 1; }
-  is_num "${5:-}" && ((${5} >= 1)) || { echo "Secret $1: no owner reference (not stamped by dcctl)"; return 1; }
-  echo "Secret $1: present, component=$3, owned by the instance"
+  local exists comp managed kind inst uid
+  IFS='|' read -r exists comp managed kind inst uid _ <<<"${2:-}" || true
+  [[ "$exists" == 1 ]] || { echo "Secret $1: absent"; return 1; }
+  [[ -n "${3:-}" && "$comp" == "$3" ]] || { echo "Secret $1: component label '$comp' is not '${3:-}'"; return 1; }
+  [[ "$managed" == dcctl ]] || { echo "Secret $1: managed-by is '$managed', not dcctl (not written by dcctl)"; return 1; }
+  [[ "$kind" == instance ]] || { echo "Secret $1: owner-kind is '$kind', not instance"; return 1; }
+  [[ -n "${4:-}" && "$inst" == "$4" ]] || { echo "Secret $1: it belongs to instance '$inst', not '${4:-}'"; return 1; }
+  [[ -n "$uid" ]] || { echo "Secret $1: no instance-uid stamp"; return 1; }
+  echo "Secret $1: present, component=$comp, stamped by dcctl for instance $inst"
 }
 
 # j_secret_absent <name> <exists 0|1>
@@ -284,13 +311,22 @@ j_secret_absent() {
   esac
 }
 
-# j_role_login <role> <rolcanlogin as psql prints it: t|f|empty for no such role>
+# j_role_login <role> <rolcanlogin as psql prints it: t|f|empty for no such role>: a CATALOG check only
+# (pg_roles.rolcanlogin). That a login WORKS is judged by j_login_works, from a real connection.
 j_role_login() {
   case "${2:-}" in
   t) echo "role $1: exists and can log in" ;;
   f) echo "role $1: exists but cannot log in"; return 1 ;;
   *) echo "role $1: does not exist"; return 1 ;;
   esac
+}
+
+# j_login_works <role> <current_user as a REAL connection with the area credential reported>: the login
+# authenticated and is the role. Nothing reported is a failed login (or a probe that never connected).
+j_login_works() {
+  [[ -n "${2:-}" ]] || { echo "role $1: a real login with its credential did not connect"; return 1; }
+  [[ "$2" == "$1" ]] || { echo "role $1: the connection reported user '$2'"; return 1; }
+  echo "role $1: a real login with its credential connected"
 }
 
 # j_count_eq <label> <got> <want>: a count was exactly the wanted one.
@@ -424,6 +460,31 @@ digest_b64() {
   printf '%s\n' "$out"
 }
 
+# What `dcctl disable-area` prints per cleanup action, from its source (PR #3400, head 7c5a826c4, which was
+# still being fixed when this was written: re-check it when #3400 merges). The closing summary lists each
+# action on its own indented line, beginning with one of these verbs (bootstrap/disablearea_cleanup.go and
+# disablearea_role.go): "deleted the retained failed migration Job ...", "deleted the migration pod ...",
+# "switched the database login ... to NOLOGIN", "ended N session(s) of the database login ...", "removed the
+# privileges the database login ...", "dropped the database login ...", "deleted the Secrets ...". The
+# headings around them ("Disabled:", "Kept:", "Enable it again with:") and the settled line ("Nothing to do:
+# ... Nothing was changed.") are not actions.
+ACTION_RE_DEFAULT='^[[:space:]]+(deleted the |switched the database login |ended [0-9]+ session|removed the privileges |dropped the database login )'
+# gql_error_line <operation> <response json>: the FIXED summary of a GraphQL error response: the operation,
+# the error codes and the scrubbed, truncated message. Never the raw body.
+gql_error_line() {
+  local codes msgs
+  codes="$(jq -r '[.errors[] | (.extensions.code // .extensions.type // "-")] | unique | join(",")' <<<"${2:-}" 2>/dev/null || true)"
+  msgs="$(jq -r '[.errors[] | (.message // "")] | join("; ")' <<<"${2:-}" 2>/dev/null | scrub | cut -c1-200 || true)"
+  echo "gql ${1:-?}: error code(s) [${codes:-?}]: $msgs"
+}
+
+# count_actions <output> <regex>: the number of action lines; NOTHING when there was no output (silence is
+# not evidence of zero actions).
+count_actions() {
+  [[ -n "${1:-}" ]] || return 0
+  { grep -iE -- "${2:-$ACTION_RE_DEFAULT}" <<<"$1" | grep -viE 'nothing to do|nothing was changed' || true; } | wc -l | tr -d ' '
+}
+
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 state_dir="${DC_INTENT_RIG_STATE:-$repo_root/.run/intent-rig}"
 marks="$state_dir/marks"
@@ -521,16 +582,25 @@ selftest_judges() {
   st_fail "no new reading" j_differs "mint credential" "d41d8cd9" ""
 
   # Secrets and the role
-  st_pass "stamped Secret" j_secret_ok "dci-x-mint-automation" 1 automation automation 1
-  st_fail "absent Secret" j_secret_ok "dci-x-mint-automation" 0 "" automation 0
-  st_fail "unstamped Secret (no owner)" j_secret_ok "dci-x-mint-automation" 1 automation automation 0
-  st_fail "wrong component" j_secret_ok "dci-x-mint-automation" 1 other automation 1
+  # the evidence line is exists|component|managed-by|owner-kind|instance|instance-uid|rv|generation
+  st_pass "stamped Secret" j_secret_ok "dci-x-mint-automation" "1|automation|dcctl|instance|x|uid-1|42|" automation x
+  st_fail "absent Secret" j_secret_ok "dci-x-mint-automation" "0|||||||" automation x
+  st_fail "no dcctl stamp at all" j_secret_ok "dci-x-mint-automation" "1|automation||||||" automation x
+  st_fail "a foreign owner reference is no stamp" j_secret_ok "dci-x-mint-automation" "1|automation|helm|instance|x|uid-1|42|" automation x
+  st_fail "a cluster-owned Secret" j_secret_ok "dci-x-mint-automation" "1|automation|dcctl|cluster|||42|" automation x
+  st_fail "another instance's Secret" j_secret_ok "dci-x-mint-automation" "1|automation|dcctl|instance|y|uid-1|42|" automation x
+  st_fail "no instance UID" j_secret_ok "dci-x-mint-automation" "1|automation|dcctl|instance|x||42|" automation x
+  st_fail "wrong component" j_secret_ok "dci-x-mint-automation" "1|other|dcctl|instance|x|uid-1|42|" automation x
+  st_fail "no evidence" j_secret_ok "dci-x-mint-automation" "" automation x
   st_pass "Secret gone" j_secret_absent "dci-x-mint-automation" 0
   st_fail "Secret recreated" j_secret_absent "dci-x-mint-automation" 1
   st_fail "unreadable existence" j_secret_absent "dci-x-mint-automation" ""
   st_pass "role can log in" j_role_login x_automation t
   st_fail "role cannot log in" j_role_login x_automation f
   st_fail "role absent" j_role_login x_automation ""
+  st_pass "a real login connected" j_login_works x_automation x_automation
+  st_fail "a real login did not connect" j_login_works x_automation ""
+  st_fail "connected as another user" j_login_works x_automation postgres
 
   # counts
   st_pass "zero cleanup actions" j_count_eq "cleanup actions" 0 0
@@ -598,6 +668,49 @@ selftest_judges() {
   st_fail "a bare control id is not an expectation" j_verdict "$all_stages" "N1 N2 N14 N15 N3 N4 N5 N6a N6b N7 N9 N8 N8b" "" 0
   st_fail "a stage missing from both lists" j_verdict "S1 S2 S3 S3b S3c S4 S4b S5a" "$all_reds" "" 0
   st_fail "nothing ran" j_verdict "" "" "S1 S2 S3 S3b S3c S4 S4b S5a S5b S6 S7" 0
+}
+
+# The print path never lets a secret through: a JWT-shaped string, a "password" pair, a bearer header and a
+# Secret-sized value go through every print function and the stream filter, and none of them survives.
+selftest_scrub() {
+  local jwt='eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ4eHh4In0.c2lnbmF0dXJlc2lnbmF0dXJl' pw='hunter2hunter2' bearer='zzz.yyy-www' tok='opaque-token-value' blob='QWxhZGRpbjpvcGVuU2VzYW1lQWxhZGRpbjpvcGVuU2VzYW1l' cred='c0ffee77' pw2='plainpw99'
+  local sample out fn leaks s
+  # One secret per line, each reachable by ONE rule only, so removing any rule leaves its line leaking.
+  sample="$(printf '%s
+'     "resp {\"data\":{\"login\":{\"identityToken\":\"$tok\"}},\"password\":\"$pw\"}"     "sent Bearer $bearer"     "token was $jwt"     "got $blob"     "password: $pw2"     "X-DC-Area-Credential: $cred")"
+  for fn in say note pass red warn fail; do
+    out="$( (set +e; "$fn" "$sample") 2>&1 )" || true
+    leaks=""
+    for s in "$jwt" "$pw" "$bearer" "$tok" "$blob" "$cred" "$pw2"; do [[ "$out" != *"$s"* ]] || leaks+=" $s"; done
+    [[ -z "$leaks" ]] || fail "selftest: the print function '$fn' let a secret through:$(printf '%s' "$leaks" | cut -c1-60)..."
+    [[ "$out" == *"redacted"* ]] || fail "selftest: the print function '$fn' printed '${out:0:60}': nothing was redacted"
+  done
+  out="$(printf '%s
+' "$sample" | redact)"
+  leaks=""
+  for s in "$jwt" "$pw" "$bearer" "$tok" "$blob" "$cred" "$pw2"; do [[ "$out" != *"$s"* ]] || leaks+=" x"; done
+  [[ -z "$leaks" ]] || fail "selftest: the stream filter (redact) let a secret through"
+  # What is NOT a secret stays readable, or the evidence lines would be useless.
+  out="$(scrub_str 'Secret dci-x-mint-automation: present; pods unchanged (8f2c1d9e-1111-2222-3333-444455556666)')"
+  [[ "$out" == 'Secret dci-x-mint-automation: present; pods unchanged (8f2c1d9e-1111-2222-3333-444455556666)' ]] || fail "selftest: the scrub damaged an evidence line: $out"
+  # gql reports a FIXED summary, never the raw body (needs jq, which only the cluster stages otherwise use).
+  if command -v jq >/dev/null 2>&1; then
+    out="$(gql_error_line "mutation login" "$(jq -cn --arg m "denied: password: $pw for token=$tok with Bearer $bearer $jwt" '{errors:[{message:$m,extensions:{code:"UNAUTHENTICATED",password:"x"}}],data:null}')")"
+    [[ "$out" == *UNAUTHENTICATED* ]] || fail "selftest: gql's error report lost the error code: $out"
+    [[ "$out" != *"$pw"* && "$out" != *"$tok"* && "$out" != *"$jwt"* ]] || fail "selftest: gql's error report let a secret through: $out"
+  fi
+}
+
+# count_actions on the real shapes of disable-area's output (PR #3400's source).
+selftest_actions() {
+  local first second refused
+  first=$'  Disabled: automation\n    deleted the retained failed migration Job intentrig-automation-migrate\n    switched the database login intentrig_automation to NOLOGIN\n    ended 2 session(s) of the database login intentrig_automation\n    removed the privileges the database login intentrig_automation held in the instance\x27s database\n    dropped the database login intentrig_automation\n    deleted the Secrets dci-intentrig-mint-automation, dci-intentrig-rdb-automation\n  Kept: its schema and rows in the instance\x27s database\n  Enable it again with: dcctl enable-area local intentrig automation'
+  second=$'\nNothing to do: automation is not enabled on instance "intentrig", and nothing it left outside the release is still there. Nothing was changed.'
+  refused=$'the database login "intentrig_automation" owns table automation.rig_owned_probe. An area\x27s login owns nothing'
+  [[ "$(count_actions "$first")" == 6 ]] || fail "selftest: count_actions read '$(count_actions "$first")' actions from a real first disable, wanted 6"
+  [[ "$(count_actions "$second")" == 0 ]] || fail "selftest: count_actions read actions from a settled disable"
+  [[ "$(count_actions "$refused")" == 0 ]] || fail "selftest: count_actions read actions from a refusal"
+  [[ -z "$(count_actions "")" ]] || fail "selftest: count_actions of no output printed a number (silence is not zero actions)"
 }
 
 # tokens_for <controls...> prints every "N:key" expectation of those controls.
@@ -703,6 +816,8 @@ cmd_selftest() {
   say "selftest: every judge is fed recorded good and bad evidence; no cluster is touched"
   selftest_judges
   selftest_helpers
+  selftest_scrub
+  selftest_actions
   selftest_tables
   selftest_file
   local j total_p=0 total_f=0
@@ -741,15 +856,14 @@ member_role="intent-rig-role"
 um_internal_port="${DC_INTENT_RIG_UM_INTERNAL_PORT:-8082}"
 curl_image="${DC_INTENT_RIG_CURL_IMAGE:-curlimages/curl:8.11.1}"
 require_all="${DC_INTENT_RIG_REQUIRE_ALL:-0}"
-# How disable-area's action log names a cleanup it performed. NO SUCH SYNTAX IS SPECIFIED YET (IL-11a):
-# this ASSUMES one action per line, beginning `action:`. A line matching this, and not "Nothing to do", is
-# one action; the first disable must report at least one (so the pattern is shown to read the command's own
-# output) and the second must report none.
-action_re="${DC_INTENT_RIG_ACTION_RE:-^[[:space:]]*action:}"
-# Labels (comma-separated) on the area's migration hook Job, as the chart renders them (area-migrate-job.yaml):
-# the component is the area-migrate one for EVERY area, so the Job is told from another area's by its name
-# `<instance>-<area>-migrate`, which the planted failed hook Job also carries.
-hook_job_labels="${DC_INTENT_RIG_HOOK_JOB_LABELS:-devicechain.io/component=area-migrate,devicechain.io/instance=$instance}"
+# How disable-area's closing summary names a cleanup it performed: the real verbs of PR #3400's source (see
+# ACTION_RE_DEFAULT). A line matching this, and not "Nothing to do", is one action; the first disable must
+# report at least one (so the pattern is shown to read the command's own output) and the second must report none.
+action_re="${DC_INTENT_RIG_ACTION_RE:-$ACTION_RE_DEFAULT}"
+# Labels (comma-separated) on the area's migration hook Job, as the chart renders them and as disable-area
+# selects them (areaHookSelector in PR #3400): instance, component=area-migrate, area. The planted failed hook
+# Job also carries the Job's real name `<instance>-<area>-migrate`.
+hook_job_labels="${DC_INTENT_RIG_HOOK_JOB_LABELS:-devicechain.io/component=area-migrate,devicechain.io/instance=$instance,devicechain.io/area=$area}"
 exe=""
 case "$(uname -s)" in MINGW* | MSYS* | CYGWIN*) exe=".exe" ;; esac
 dcctl="$repo_root/backend/cli/build/dcctl$exe"
@@ -764,7 +878,7 @@ kubeconfig="$(winpath "$state_dir/kubeconfig")"
 export KUBECONFIG="$kubeconfig"
 
 run_log="$state_dir/run-$(date -u +%Y%m%dT%H%M%SZ).log"
-exec > >(tee -a "$run_log") 2>&1
+exec > >(scrub | tee -a "$run_log") 2>&1
 
 rig_tmp="$(mktemp -d "${TMPDIR:-/tmp}/dc-intent-rig.XXXXXX")"
 rig_cmd="${1:-?}"
@@ -779,8 +893,7 @@ trap cleanup EXIT
 
 need() { command -v "$1" >/dev/null 2>&1 || fail "$1 is required but not on PATH"; }
 
-# Nothing this rig prints may carry a password.
-redact() { sed -u -E 's/^([[:space:]]*password:[[:space:]]*).+$/\1[redacted]/'; }
+
 
 # jq on Windows writes CRLF unless told not to.
 if command jq -b -n 1 >/dev/null 2>&1; then jq() { command jq -b "$@"; }; fi
@@ -921,17 +1034,20 @@ curl_api() { curl -sS "${curl_revoke[@]}" --resolve "$host:$https_port:127.0.0.1
 
 # gql <url> <token|-> <query> [variables-json] prints .data; a GraphQL error prints to stderr, returns 1.
 gql() {
-  local url="$1" token="$2" query="$3" vars="${4:-}" body resp auth=()
+  local url="$1" token="$2" query="$3" vars="${4:-}" body resp auth=() op
   [[ -n "$vars" ]] || vars='{}'
   [[ "$token" == "-" ]] || auth=(-H "Authorization: Bearer $token")
   body="$(jq -n --arg q "$query" --argjson v "$vars" '{query: $q, variables: $v}')"
   resp="$(curl_api -X POST "$url" -H 'Content-Type: application/json' "${auth[@]}" --data-binary @- <<<"$body")" || true
+  # What is reported is a FIXED summary: the operation, the response size, the error codes and the
+  # scrubbed, truncated message. Never the raw body (a response can echo a token or a password).
+  op="$(sed -nE 's/^[[:space:]]*(mutation|query)?[^{]*\{[[:space:]]*([A-Za-z_]+).*/\1 \2/p' <<<"$query" | head -n1)"
   if [[ -z "$resp" ]] || ! jq -e . >/dev/null 2>&1 <<<"$resp"; then
-    echo "transport: no GraphQL response from $url: ${resp:0:200}" >&2
+    echo "gql ${op:-?}: no GraphQL response from $url ($(printf '%s' "$resp" | wc -c | tr -d ' ') bytes)" >&2
     return 1
   fi
   if jq -e '.errors' >/dev/null 2>&1 <<<"$resp"; then
-    jq -c '.errors' <<<"$resp" >&2
+    gql_error_line "${op:-?}" "$resp" >&2
     return 1
   fi
   jq -c '.data' <<<"$resp"
@@ -971,7 +1087,7 @@ gql_idem() {
   err="$(gql "$@" 2>&1 >/dev/null)" || rc=$?
   ((rc == 0)) && return 0
   if grep -qiE 'already|exist|duplicate|conflict|unique' <<<"$err"; then note "already in place (${err:0:100})"; return 0; fi
-  echo "${err:0:300}" >&2
+  scrub_str "${err:0:300}" >&2; echo >&2
   return 1
 }
 adm_idem() { gql_idem "$um/admin/graphql" "$admin_token" "$@"; }
@@ -1066,12 +1182,12 @@ cfg_secret="dci-$instance-config-$area"
 cfgm_secret="dci-$instance-config-$area-migrate"
 all_secrets=("$mint_secret" "$rdb_secret" "$cfg_secret" "$cfgm_secret")
 
-# secret_ev <name> prints "exists|component|owners|resourceVersion|generation".
+# secret_ev <name> prints "exists|component|managed-by|owner-kind|instance|instance-uid|resourceVersion|generation".
 secret_ev() {
   local j
   j="$(k -n "$namespace" get secret "$1" --ignore-not-found -o json)" || fail "cannot read Secret $1"
-  if [[ -z "$j" ]]; then echo "0||0||"; return; fi
-  jq -r '"1|\(.metadata.labels["app.kubernetes.io/component"] // "")|\(.metadata.ownerReferences // [] | length)|\(.metadata.resourceVersion)|\(.metadata.annotations["devicechain.io/rdb-login-generation"] // "")"' <<<"$j"
+  if [[ -z "$j" ]]; then echo "0|||||||"; return; fi
+  jq -r '(.metadata.annotations // {}) as $a | (.metadata.labels // {}) as $l | "1|\($l["app.kubernetes.io/component"] // "")|\($a["devicechain.io/managed-by"] // "")|\($a["devicechain.io/owner-kind"] // "")|\($a["devicechain.io/instance"] // "")|\($a["devicechain.io/instance-uid"] // "")|\(.metadata.resourceVersion)|\($a["devicechain.io/rdb-login-generation"] // "")"' <<<"$j"
 }
 ev_field() { cut -d'|' -f"$2" <<<"$1"; }
 secret_digest() { # a digest of the DECODED value of one key of a Secret, never the value; NOTHING when absent
@@ -1170,6 +1286,17 @@ rdb_db() { # the database that holds the area's schema
   echo "$hit"
 }
 role_login() { psql_in postgres "SELECT rolcanlogin::text FROM pg_roles WHERE rolname = '$role'" | sed 's/^true$/t/;s/^false$/f/'; }
+# role_login_as prints current_user as seen by a REAL connection that authenticates with the area's rdb
+# Secret (over TCP from the CNPG primary's own pod, the password on stdin, never in an argument or a log);
+# NOTHING when the login does not work.
+role_login_as() {
+  local pw out
+  find_pg
+  pw="$(k -n "$namespace" get secret "$rdb_secret" -o json | jq -r --arg key "$rdb_key" '.data[$key] // empty' | base64 -d)" || return 0
+  [[ -n "$pw" ]] || return 0
+  out="$(printf '%s\n' "$pw" | k -n "$pg_ns" exec -i "$pg_primary" -c postgres -- sh -c 'read -r PGPASSWORD; export PGPASSWORD; psql -h 127.0.0.1 -U "$1" -d "$2" -Atqc "SELECT current_user"' sh "$role" "$(rdb_db)" 2>/dev/null)" || return 0
+  tr -d '\r' <<<"$out"
+}
 role_count() { psql_in postgres "SELECT count(*) FROM pg_roles WHERE rolname = '$role'"; }
 schema_count() { psql_in "$(rdb_db)" "SELECT count(*) FROM pg_namespace WHERE nspname = '$area'"; }
 intent_rows() { psql_in "$(rdb_db)" "SELECT count(*) FROM $area.intents WHERE tenant_id = '$1'"; }
@@ -1243,10 +1370,7 @@ enable_area() { run_dcctl enable-area local "$instance" "$area" --kube-context "
 disable_area() { run_dcctl disable-area local "$instance" "$area" --kube-context "$kube_context"; }
 upgrade_instance() { run_dcctl upgrade local "$instance" --yes --kube-context "$kube_context" --version "$(image_tag)"; }
 
-cleanup_actions() { # the number of cleanup actions a disable's own output reports; NOTHING when it printed nothing
-  [[ -n "$DC_OUT" ]] || return 0
-  { grep -iE -- "$action_re" <<<"$DC_OUT" | grep -viE 'nothing to do|nothing was changed' || true; } | wc -l | tr -d ' '
-}
+cleanup_actions() { count_actions "$DC_OUT" "$action_re"; }
 
 save_credentials() {
   mkdir -p "$state_dir/saved"
@@ -1283,9 +1407,10 @@ judge_enabled_state() { # the S1 / S4 / S5b "area is up" judgements, each its ow
   local s ev
   for s in "${all_secrets[@]}"; do
     ev="$(secret_ev "$s")"
-    green "Secret $s" j_secret_ok "$s" "$(ev_field "$ev" 1)" "$(ev_field "$ev" 2)" "$area" "$(ev_field "$ev" 3)"
+    green "Secret $s" j_secret_ok "$s" "$ev" "$area" "$instance"
   done
   green "database role" j_role_login "$role" "$(role_login)"
+  green "the login works with the area's own credential" j_login_works "$role" "$(role_login_as)"
   read -r total ready _ <<<"$(pods_ev "$area")"
   green "automation pods" j_pods_ready "$area" "$total" "$ready"
 }
@@ -1321,8 +1446,8 @@ snapshot_stable() { # helm revision, UIDs, the four resourceVersions, the rdb ge
   if [[ -n "$a_uids" && -n "$um_uids" ]]; then S_UIDS="$a_uids|$um_uids"; else S_UIDS=""; fi
   S_RV=()
   local s
-  for s in "${all_secrets[@]}"; do S_RV+=("$(ev_field "$(secret_ev "$s")" 4)"); done
-  S_GEN="$(ev_field "$(secret_ev "$rdb_secret")" 5)"
+  for s in "${all_secrets[@]}"; do S_RV+=("$(ev_field "$(secret_ev "$s")" 7)"); done
+  S_GEN="$(ev_field "$(secret_ev "$rdb_secret")" 8)"
 }
 
 s2_second_enable() {
@@ -1629,6 +1754,7 @@ s5a_role_lost() {
   green "dcctl upgrade" j_rc "dcctl upgrade" "$DC_RC" 0
   wait_for 300 "automation Ready after upgrade" automation_ready
   green "the login is back" j_role_login "$role" "$(role_login)"
+  green "the recreated login works with the kept credential" j_login_works "$role" "$(role_login_as)"
   read -r total ready _ <<<"$(pods_ev "$area")"
   green "automation pods Ready again" j_pods_ready "$area" "$total" "$ready"
   stage_end S5a
@@ -1638,9 +1764,10 @@ judge_repaired() { # R2a-d, R2e, R3, R4a, R4b each their own judge
   local s ev st
   for s in "${all_secrets[@]}"; do
     ev="$(secret_ev "$s")"
-    green "R2 Secret $s" j_secret_ok "$s" "$(ev_field "$ev" 1)" "$(ev_field "$ev" 2)" "$area" "$(ev_field "$ev" 3)"
+    green "R2 Secret $s" j_secret_ok "$s" "$ev" "$area" "$instance"
   done
   green "R2e database role" j_role_login "$role" "$(role_login)"
+  green "R2e the login works with the recreated credential" j_login_works "$role" "$(role_login_as)"
   read -r total ready _ <<<"$(pods_ev "$area")"
   green "R3 area Ready" j_pods_ready "$area" "$total" "$ready"
   green "R4a the DRAFT row" j_same "draft digest" "$(cat "$state_dir/saved/draft-digest")" "$(draft_digest "$tenant_a" intent-rig-draft)"
@@ -1667,7 +1794,7 @@ s5b_secrets_lost() {
     for s in "${all_secrets[@]}"; do
       ev="$(secret_ev "$s")"
       need_eq "Secret $s is absent" "$(ev_field "$ev" 1)" 0
-      expect_red N8 "${keys[$key_i]}" "R2 $s before the upgrade" j_secret_ok "$s" "$(ev_field "$ev" 1)" "$(ev_field "$ev" 2)" "$area" "$(ev_field "$ev" 3)"
+      expect_red N8 "${keys[$key_i]}" "R2 $s before the upgrade" j_secret_ok "$s" "$ev" "$area" "$instance"
       key_i=$((key_i + 1))
     done
     need_eq "roles named $role" "$(role_count)" 0
@@ -1692,16 +1819,16 @@ s5b_secrets_lost() {
       local other bad=0
       for other in "${all_secrets[@]}"; do
         ev="$(secret_ev "$other")"
-        green "baseline: Secret $other is present and stamped" j_secret_ok "$other" "$(ev_field "$ev" 1)" "$(ev_field "$ev" 2)" "$area" "$(ev_field "$ev" 3)"
+        green "baseline: Secret $other is present and stamped" j_secret_ok "$other" "$ev" "$area" "$instance"
       done
       k -n "$namespace" delete secret "$s" --ignore-not-found >/dev/null
       for other in "${all_secrets[@]}"; do
         ev="$(secret_ev "$other")"
         if [[ "$other" == "$s" ]]; then
           need_eq "Secret $other is absent after its deletion" "$(ev_field "$ev" 1)" 0
-          expect_red N8b "${keys[$i]}" "only $s is red after deleting exactly it" j_secret_ok "$other" "$(ev_field "$ev" 1)" "$(ev_field "$ev" 2)" "$area" "$(ev_field "$ev" 3)"
+          expect_red N8b "${keys[$i]}" "only $s is red after deleting exactly it" j_secret_ok "$other" "$ev" "$area" "$instance"
         else
-          j_secret_ok "$other" "$(ev_field "$ev" 1)" "$(ev_field "$ev" 2)" "$area" "$(ev_field "$ev" 3)" >/dev/null || bad=1
+          j_secret_ok "$other" "$ev" "$area" "$instance" >/dev/null || bad=1
         fi
       done
       ((bad == 0)) || fail "N8b: deleting $s turned another Secret's judge red; the judges are not independent"
