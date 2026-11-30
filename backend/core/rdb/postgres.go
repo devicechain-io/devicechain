@@ -5,6 +5,7 @@ package rdb
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
@@ -12,6 +13,7 @@ import (
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/writerbatch"
 	pgx "github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/rs/zerolog"
 	"github.com/rs/zerolog/log"
 	"gorm.io/driver/postgres"
@@ -209,7 +211,7 @@ func (rdb *RdbManager) initializePostgres(ctx context.Context) error {
 			return oerr
 		}
 		db, oerr = gorm.Open(dialector, ownedGormConfig(rdb.Microservice.FunctionalArea))
-		return oerr
+		return rdb.postgresConnectError(pgconf.Username, oerr)
 	}); err != nil {
 		return err
 	}
@@ -238,6 +240,18 @@ func (rdb *RdbManager) initializePostgres(ctx context.Context) error {
 	}
 	rdb.shardHandles = shards
 	return nil
+}
+
+// postgresConnectError makes a refused runtime login actionable even in the retry log.
+// Only authentication failures qualify: an unavailable store is not a missing login.
+func (rdb *RdbManager) postgresConnectError(username string, err error) error {
+	var pgerr *pgconn.PgError
+	if rdb.Mode == ModeVerifyOnly && errors.As(err, &pgerr) &&
+		(pgerr.Code == "28P01" || pgerr.Code == "28000") {
+		return fmt.Errorf("the database login %q was refused (absent or wrong password); "+
+			"`dcctl upgrade` recreates it: %w", username, err)
+	}
+	return err
 }
 
 // registerCallbacks installs, on a service's root handle, every global callback chain the
