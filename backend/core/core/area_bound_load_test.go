@@ -206,7 +206,9 @@ func TestTheAreaBoundLoaderIsChosenByEitherNaming(t *testing.T) {
 		ms := newAreaBoundService(t)
 		err := ms.LoadInstanceConfigurationFrom(instanceDoc(t, reducedAutomationDoc))
 		require.Error(t, err)
-		assert.Contains(t, err.Error(), "names area")
+		// The decode's own refusal, not the database login's (which also refuses a disagreement,
+		// later and for its own reason): the area-bound document is not loaded for another area.
+		assert.Contains(t, err.Error(), "an area-bound area's document is not loaded for another area")
 		assert.Equal(t, config.InstanceConfiguration{}, ms.InstanceConfiguration)
 	})
 }
