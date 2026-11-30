@@ -58,6 +58,7 @@ func TestLatestTextHydrationUsesOneSnapshotOnPostgres(t *testing.T) {
 		require.NoError(t, writer.MergeLatestMeasurements(ctx, "snapshot", []LatestMeasurementInput{{Name: "mode", TextValue: &text, OccurredTime: when}}))
 		// Read as the contract release will leave rows (no inline copy), so the
 		// served text can only come from the sibling inside the main read's snapshot.
+		seedStoredLongTexts(t, writer, ctx)
 		dropInlineCopies(t, writer, ctx)
 	}
 	write(first, at)
@@ -85,6 +86,7 @@ func TestLatestTextSiblingPurgeAndScopeOnPostgres(t *testing.T) {
 	u.Identity.Owners = Owners{Anchors: []string{"customer:acme"}, At: at}
 	u.Measurements = []LatestMeasurementInput{{Name: "mode", TextValue: str(strings.Repeat("s", 4096)), OccurredTime: at}}
 	require.NoError(t, api.MergeProjectionBatch(context.Background(), []ProjectionUpdate{u}))
+	seedStoredLongTexts(t, api, ctx)
 	for _, anchor := range []string{"customer:acme", "customer:other"} {
 		viewer := auth.WithClaims(ctx, &auth.Claims{TokenType: auth.TokenTypeAccess, ScopeAnchors: []string{anchor}})
 		rows, err := api.LatestMeasurementsByDeviceToken(viewer, "secret")
@@ -138,7 +140,7 @@ func TestUnchangedLatestTextDoesNotWriteToastOnPostgres(t *testing.T) {
 		var got struct{ Size, Inserts int64 }
 		require.NoError(t, api.RDB.Database.Raw(`SELECT pg_relation_size(c.reltoastrelid) AS size, COALESCE(s.n_tup_ins,0) AS inserts
 			FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace LEFT JOIN pg_stat_all_tables s ON s.relid=c.reltoastrelid
-			WHERE n.nspname='device-state' AND c.relname='latest_measurement_texts'`).Scan(&got).Error)
+			WHERE n.nspname='device-state' AND c.relname='latest_measurements'`).Scan(&got).Error)
 		return got.Size, got.Inserts
 	}
 	// Pin all operations to one connection so forced statistics flushes cover this writer.

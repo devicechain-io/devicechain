@@ -66,7 +66,7 @@ type prerun struct {
 
 	facts    Facts
 	settings []Setting
-	contexts func() ([]string, error)
+	contexts func(context.Context) ([]string, error)
 	replan   func(Edits) (Replanned, error)
 	// edits are the changes made so far; the plan is the command line's request with
 	// them applied.
@@ -141,6 +141,9 @@ func (p *prerun) tooSmall() bool { return p.width < prerunMinWidth || p.height <
 // never Ctrl+C, which the program's cancel path owns.
 func (p *prerun) update(msg tea.Msg) (tea.Cmd, prerunOutcome) {
 	switch msg := msg.(type) {
+	case pickerMsg:
+		p.pickerResult(msg)
+		return nil, stay
 	case checkMsg:
 		return p.checkResult(msg), stay
 	case settleMsg:

@@ -4,6 +4,7 @@
 package installtui
 
 import (
+	"context"
 	"maps"
 
 	"github.com/devicechain-io/dcctl/internal/installflow"
@@ -21,8 +22,9 @@ type Wizard struct {
 	// it: the few it can edit, and every other flag the command line gave, carried.
 	Settings []Setting
 	// Contexts lists the kubeconfig's context names, read from disk and never from a
-	// cluster. Nil: the screens offer no context picker.
-	Contexts func() ([]string, error)
+	// cluster. It must bound its work and honor cancellation. Nil: the screens offer
+	// no context picker.
+	Contexts func(context.Context) ([]string, error)
 	// Replan resolves the command line's request with edits applied, through the same
 	// resolver the command line uses, and returns the run it becomes. Nil means nothing
 	// can be changed here. A refusal (a combination the command line would refuse too)
