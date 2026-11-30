@@ -345,12 +345,21 @@ func fleetDependencyLines(db *gorm.DB, opID uint) *gorm.DB {
 // entry of idx_fleet_operation_lines_planned. The driver asks on every pass, every second, on every
 // replica, and only ever wanted to know whether the answer is zero: a count read every PLANNED line
 // of the change (all of a fresh 10,000-target one) to learn that, twice a pass.
+//
+// The posting value is spelled into the statement, never bound. pgx runs this as a cached prepared
+// statement, and once Postgres switches it to a generic plan the planner cannot see a bound value,
+// so it cannot prove `posting = $n` implies the partial index's predicate and walks every line of
+// the operation through another index instead: all of them for an operation whose lines were all
+// posted, the case this asks about most.
 func fleetPlannedRemains(db *gorm.DB, opID uint) (bool, error) {
 	var ids []int64
-	err := db.Model(&FleetOperationLine{}).Where("operation_id = ? AND posting = ?", opID, FleetPostingPlanned).
+	err := db.Model(&FleetOperationLine{}).Where("operation_id = ? AND "+fleetPlannedPredicate, opID).
 		Limit(1).Pluck("operation_id", &ids).Error
 	return len(ids) > 0, err
 }
+
+// fleetPlannedPredicate is idx_fleet_operation_lines_planned's own predicate, as a literal.
+const fleetPlannedPredicate = "posting = '" + FleetPostingPlanned + "'"
 
 func isStaleDecision(err error) bool {
 	var fe *FleetOperationError

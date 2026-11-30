@@ -7,25 +7,22 @@ package model
 
 import (
 	"context"
+	"database/sql"
 	"fmt"
 	"strings"
 	"testing"
 
 	"github.com/devicechain-io/dc-microservice/core"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 )
 
-// The driver asks whether an operation still has PLANNED lines on every pass, every second, on
-// every replica. It needs only the answer to "any?", so the probe must stop at the first index
-// entry of idx_fleet_operation_lines_planned however many lines are still to be posted, and read
-// nothing at all for an operation whose lines were all posted.
-//
-// The negative control is the statement the probe replaced: a count over the same predicate, on
-// the same fixture, reads every PLANNED line. It shows the fixture is big enough for the bound to
-// mean something; with the probe reverted to a count, the bound fails.
-func TestFleetPlannedProbeReadsOneIndexEntryOnPostgres(t *testing.T) {
-	const lines = 10000
+// plannedProbeFixture builds the probe's operations and returns a tenant session and their ids by
+// token: "fresh" (every line PLANNED), "posted" (every line POSTED), "others" (every line in one of
+// the other non-PLANNED states) and "empty" (no lines).
+func plannedProbeFixture(t *testing.T, lines int) (*gorm.DB, map[string]uint) {
+	t.Helper()
 	api := NewApi(driverPGManager(t))
 	f := newCostFixture(t, api)
 	// A tenant shaped like a busy one: a history of changes whose lines were all posted, written
@@ -63,6 +60,21 @@ func TestFleetPlannedProbeReadsOneIndexEntryOnPostgres(t *testing.T) {
 		ids[token] = op.ID
 	}
 
+	return db, ids
+}
+
+// The driver asks whether an operation still has PLANNED lines on every pass, every second, on
+// every replica. It needs only the answer to "any?", so the probe must stop at the first index
+// entry of idx_fleet_operation_lines_planned however many lines are still to be posted, and read
+// nothing at all for an operation whose lines were all posted.
+//
+// The negative control is the statement the probe replaced: a count over the same predicate, on
+// the same fixture, reads every PLANNED line. It shows the fixture is big enough for the bound to
+// mean something; with the probe reverted to a count, the bound fails.
+func TestFleetPlannedProbeReadsOneIndexEntryOnPostgres(t *testing.T) {
+	const lines = 10000
+	db, ids := plannedProbeFixture(t, lines)
+
 	for token, want := range map[string]bool{"fresh": true, "posted": false, "others": false, "empty": false} {
 		var remains bool
 		cost := measureCall(t, db, func(s *gorm.DB) error {
@@ -90,4 +102,79 @@ func TestFleetPlannedProbeReadsOneIndexEntryOnPostgres(t *testing.T) {
 	})
 	t.Logf("fresh: the count read %d line rows/index entries, %d buffers, %.3f ms", count.LineRows, count.Buffers, count.Ms)
 	require.GreaterOrEqual(t, count.LineRows, int64(lines/2), "the count reads every PLANNED line: the fixture can tell the probe from a count")
+}
+
+// Production does not run the probe with its arguments inlined, as the test above explains it:
+// pgx sends them as bound parameters of a cached, named prepared statement, and once Postgres
+// switches that statement to a GENERIC plan the planner no longer sees the posting value. A
+// partial index is usable only when the planner can prove the query implies its predicate
+// (posting = 'PLANNED'), and `posting = $3` proves nothing, so a generic plan of a parameterized
+// probe cannot use idx_fleet_operation_lines_planned and walks the operation's lines however many
+// were posted. This prepares the probe's own statement, with its own placeholders, forces the
+// generic plan, and requires the partial index and the one-entry bound on every shape, including
+// an operation whose lines were all POSTED (the one a scan of another index reads end to end).
+func TestFleetPlannedProbeGenericPlanUsesThePartialIndexOnPostgres(t *testing.T) {
+	const lines = 10000
+	db, ids := plannedProbeFixture(t, lines)
+
+	for _, token := range []string{"posted", "others", "fresh", "empty"} {
+		want := token == "fresh"
+		// The statement and arguments the probe hands the driver, placeholders and all.
+		recorder := &plannedProbeRecorder{}
+		session := db.WithContext(db.Statement.Context)
+		recorder.ConnPool, session.Statement.ConnPool = session.Statement.ConnPool, recorder
+		remains, err := fleetPlannedRemains(session, ids[token])
+		require.NoError(t, err)
+		require.Equal(t, want, remains, token)
+		require.Len(t, recorder.calls, 1, token)
+		call := recorder.calls[0]
+		require.Contains(t, call.query, "$1", "%s: the probe binds its arguments", token)
+
+		literals := make([]string, len(call.args))
+		for i, arg := range call.args {
+			if s, ok := arg.(string); ok {
+				literals[i] = "'" + strings.ReplaceAll(s, "'", "''") + "'"
+			} else {
+				literals[i] = fmt.Sprint(arg)
+			}
+		}
+		execute := "EXECUTE fleet_planned_probe(" + strings.Join(literals, ", ") + ")"
+		require.NoError(t, db.Transaction(func(tx *gorm.DB) error {
+			require.NoError(t, tx.Exec("SET LOCAL plan_cache_mode = force_generic_plan").Error)
+			require.NoError(t, tx.Exec("PREPARE fleet_planned_probe AS "+call.query).Error)
+			defer func() { require.NoError(t, tx.Exec("DEALLOCATE fleet_planned_probe").Error) }()
+
+			var got []int64
+			require.NoError(t, tx.Raw(execute).Scan(&got).Error)
+			require.Equal(t, want, len(got) > 0, "%s: the prepared probe answers like the probe", token)
+
+			cost := measure(t, tx, execute)
+			t.Logf("%s: generic plan read %d line rows/index entries, %d buffers, %.3f ms", token, cost.LineRows, cost.Buffers, cost.Ms)
+			var plan string
+			require.NoError(t, tx.Raw("EXPLAIN (FORMAT JSON) "+execute).Row().Scan(&plan))
+			// A generic plan shows the parameters it was planned without; a custom one shows values.
+			assert.Contains(t, plan, "$", "%s: the plan is the generic one: %s", token, plan)
+			assert.Contains(t, plan, `"Index Name": "idx_fleet_operation_lines_planned"`,
+				"%s: the generic plan uses the partial index: %s", token, plan)
+
+			assert.LessOrEqual(t, cost.LineRows, int64(1), "%s: the generic plan stops at the first PLANNED entry", token)
+			return nil
+		}))
+	}
+}
+
+// plannedProbeRecorder passes the probe's query to the database and keeps what was sent.
+type plannedProbeRecorder struct {
+	gorm.ConnPool
+	calls []plannedProbeCall
+}
+
+type plannedProbeCall struct {
+	query string
+	args  []any
+}
+
+func (r *plannedProbeRecorder) QueryContext(ctx context.Context, q string, args ...any) (*sql.Rows, error) {
+	r.calls = append(r.calls, plannedProbeCall{q, args})
+	return r.ConnPool.QueryContext(ctx, q, args...)
 }
