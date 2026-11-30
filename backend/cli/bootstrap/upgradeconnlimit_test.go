@@ -48,8 +48,9 @@ type fakeLoginStore struct {
 	others   int32 // the limits already granted to other logins, as one
 	admitted int   // how many times admission was asked
 	alterErr error // what an ALTER ROLE answers, when set
-	// log is every call, in order: "lock", "unlock", "login", "admission", "alter", or the
-	// statement itself for anything else.
+	noLogin  bool  // the login was switched to NOLOGIN; an ALTER ROLE … LOGIN clears it
+	// log is every call, in order: "lock", "unlock", "login", "admission", "alter", "enable",
+	// or the statement itself for anything else.
 	log []string
 }
 
@@ -75,7 +76,7 @@ func (f *fakeLoginStore) QueryRow(_ context.Context, sql string, _ ...any) pgx.R
 				*dest[i].(*bool) = false
 			}
 			*dest[5].(*int32) = f.limit
-			*dest[6].(*bool) = true
+			*dest[6].(*bool) = !f.noLogin
 			*dest[7].(*bool) = true
 			return nil
 		})
@@ -95,6 +96,11 @@ func (f *fakeLoginStore) Exec(_ context.Context, sql string, args ...any) (pgcon
 	}
 	var name string
 	var limit int32
+	if n, _ := fmt.Sscanf(sql, "ALTER ROLE %s LOGIN CONNECTION LIMIT %d", &name, &limit); n == 2 {
+		f.log = append(f.log, "enable")
+		f.limit, f.noLogin = limit, false
+		return nil, nil
+	}
 	if n, _ := fmt.Sscanf(sql, "ALTER ROLE %s CONNECTION LIMIT %d", &name, &limit); n == 2 {
 		f.log = append(f.log, "alter")
 		if f.alterErr != nil {
@@ -137,6 +143,53 @@ func TestAnUnchangedNeedIsNotAdmittedAgain(t *testing.T) {
 	more.Limit = 41
 	if _, err := checkInstanceLoginResize(ctx, store, "prod", more); !errors.Is(err, errNoConnectionBudget) {
 		t.Fatalf("a grow on an over-granted store was not refused, so the test above proves nothing: %v", err)
+	}
+}
+
+// 🔴 A LOGIN SWITCHED TO NOLOGIN IS A GROW AT AN UNCHANGED LIMIT. Its pooled sessions keep
+// working, but the rollout's new pods cannot connect, so an upgrade that asks for the limit the
+// login already holds must still admit it — on a store whose room is gone, both the check and the
+// grow refuse and nothing is enabled — and, admitted, give it LOGIN back at that limit. The
+// control for "refused" is the same login able to log in, which the over-granted store does not
+// refuse (TestAnUnchangedNeedIsNotAdmittedAgain).
+func TestADisabledLoginAtAnUnchangedLimitIsAdmittedAndEnabled(t *testing.T) {
+	ctx := context.Background()
+	overGranted := connectionAdmission{Limit: 40, Budget: 60} // 40 usable, 40 held elsewhere
+
+	store := &fakeLoginStore{limit: 40, others: 40, noLogin: true}
+	if _, err := checkInstanceLoginResize(ctx, store, "prod", overGranted); !errors.Is(err, errNoConnectionBudget) {
+		t.Fatalf("the check let a disabled login be enabled with no room for it: %v", err)
+	}
+	if _, err := growInstanceLogin(ctx, store, "prod", overGranted); !errors.Is(err, errNoConnectionBudget) {
+		t.Fatalf("the grow let a disabled login be enabled with no room for it: %v", err)
+	}
+	if !store.noLogin || slices.Contains(store.log, "enable") || store.altered() {
+		t.Fatalf("a refused grow changed the disabled login: %s", strings.Join(store.log, ","))
+	}
+
+	store = &fakeLoginStore{limit: 40, others: 0, noLogin: true}
+	if _, err := checkInstanceLoginResize(ctx, store, "prod", overGranted); err != nil || store.admitted != 1 {
+		t.Fatalf("the check over a disabled login with room returned %v after %d admission(s); want nil after 1", err, store.admitted)
+	}
+	store.log = nil
+	if have, err := growInstanceLogin(ctx, store, "prod", overGranted); err != nil || have != 40 {
+		t.Fatalf("an admitted enable returned (%d, %v), want (40, nil)", have, err)
+	}
+	if store.noLogin || store.limit != 40 {
+		t.Fatalf("the admitted grow left the login disabled=%t at %d, want enabled at 40", store.noLogin, store.limit)
+	}
+	if got := strings.Join(store.log, ","); got != "lock,login,admission,enable,unlock" {
+		t.Fatalf("an admitted enable ran %s; want the login read, admission and the LOGIN under the lock", got)
+	}
+
+	// A release that needs less: the login is enabled at what it holds, and only the shrink after
+	// the rollout lowers it — the old release's pods are still running when it is enabled.
+	store = &fakeLoginStore{limit: 60, noLogin: true}
+	if _, err := growInstanceLogin(ctx, store, "prod", connectionAdmission{Limit: 40, Budget: 150}); err != nil {
+		t.Fatal(err)
+	}
+	if store.noLogin || store.limit != 60 {
+		t.Fatalf("enabling a login before a shrinking rollout left it disabled=%t at %d, want enabled at 60", store.noLogin, store.limit)
 	}
 }
 

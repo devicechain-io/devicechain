@@ -62,6 +62,7 @@ github.com/devicechain-io/dcctl/bootstrap TestADropBlockedByASuperuserSessionIsR
 github.com/devicechain-io/dcctl/bootstrap TestInstanceDatabaseAdmitsOnlyWhatTheBudgetHolds # Opt-in DCCTL_TEST_POSTGRES_URL database suite requires a real PostgreSQL server.
 github.com/devicechain-io/dcctl/bootstrap TestInstanceDatabaseRefusesAdmissionBesideAnUnlimitedLogin # Opt-in DCCTL_TEST_POSTGRES_URL database suite requires a real PostgreSQL server.
 github.com/devicechain-io/dcctl/bootstrap TestInstanceDatabaseInstallWaitsForTheStoreToRunWithItsBudget # Opt-in DCCTL_TEST_POSTGRES_URL database suite requires a real PostgreSQL server.
+github.com/devicechain-io/dcctl/bootstrap TestInstanceDatabaseUpgradeRestoresADisabledInstanceLoginUnderAdmission # Opt-in DCCTL_TEST_POSTGRES_URL database suite requires a real PostgreSQL server.
 github.com/devicechain-io/dcctl/bootstrap TestListInstancesReportsTheDestroyMarkerAndWhenItCouldNotBeChecked/a_marker_that_could_not_be_checked # Host permission semantics cannot simulate an unstatable marker (Windows or privileged user).
 github.com/devicechain-io/dcctl/bootstrap TestTofuIsHandedTheFileTheClientReads/instance_apply # Windows cannot execute the POSIX fake tofu.
 github.com/devicechain-io/dcctl/bootstrap TestTofuIsHandedTheFileTheClientReads/instance_apply_on_the_current_context # Windows cannot execute the POSIX fake tofu.
