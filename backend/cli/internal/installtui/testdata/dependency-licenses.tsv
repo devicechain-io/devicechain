@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 module	version	license	file	sha256
 charm.land/bubbles/v2	v2.2.2	MIT	LICENSE	373b3931e66627aadcfebd7771df93f3439203147e587a924508c63e20184d7f
-charm.land/bubbletea/v2	v2.2.0	MIT	LICENSE	373b3931e66627aadcfebd7771df93f3439203147e587a924508c63e20184d7f
+charm.land/bubbletea/v2	v2.1.2	MIT	LICENSE	373b3931e66627aadcfebd7771df93f3439203147e587a924508c63e20184d7f
 charm.land/lipgloss/v2	v2.1.1	MIT	LICENSE	3f531fb89f23b218fbe16b24fb5950418fa1f0046db5cfddb2c1e0d6d39bfcc0
 github.com/MakeNowJust/heredoc	v1.0.0	MIT	LICENSE	3cf06d7751ecd37a2822b9fa6ca09510436c0abbfdf3c6261f59c0f0a7f92fe3
 github.com/atotto/clipboard	v0.1.4	BSD-3-Clause	LICENSE	2c4bac8e2a97180d6e7758c37de85d1cda1859aaf85b56da15d935d2d9a5564f

@@ -44,7 +44,7 @@ executes an in-memory Tea/teatest loop and checks the adopted Bubbles APIs.
 | Module | Selected version | Reviewed terms |
 | --- | --- | --- |
 | `charm.land/bubbles/v2` | `v2.2.2` | MIT |
-| `charm.land/bubbletea/v2` | `v2.2.0` | MIT |
+| `charm.land/bubbletea/v2` | `v2.1.2` | MIT |
 | `charm.land/lipgloss/v2` | `v2.1.1` | MIT |
 | `github.com/MakeNowJust/heredoc` | `v1.0.0` | MIT |
 | `github.com/atotto/clipboard` | `v0.1.4` | BSD-3-Clause |
