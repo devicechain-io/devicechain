@@ -108,6 +108,22 @@ func TestAdmitPinnedClassVectors(t *testing.T) {
 		{"R", "R", "R", "R", "A"},
 		{"R", "R", "R", "R", "R"},
 	}
+	// Equal-class human bulk effects share every purpose except HOLD.
+	bulkShared := [5][5]string{
+		{"A", "A", "A", "A", "A"},
+		{"R", "R", "A", "A", "A"},
+		{"R", "R", "A", "A", "A"},
+		{"R", "R", "R", "R", "A"},
+		{"R", "R", "R", "R", "R"},
+	}
+	// A matching writer is exempt only at or above the claim's class.
+	ownHolder := [5][5]string{
+		{"A", "A", "A", "A", "A"},
+		{"R", "A", "A", "A", "A"},
+		{"R", "R", "A", "A", "A"},
+		{"R", "R", "R", "A", "A"},
+		{"R", "R", "R", "R", "A"},
+	}
 	outcomes := map[string]Outcome{"A": OutcomeAdmitted, "R": OutcomeWouldRefuse, "H": OutcomeManualOverHold}
 	for i, effectClass := range classes {
 		for j, claimClass := range classes {
@@ -121,6 +137,9 @@ func TestAdmitPinnedClassVectors(t *testing.T) {
 						want := outcomes[direct[i][j]]
 						if kind == KindBulk {
 							want = outcomes[bulk[i][j]]
+							if purpose != PurposeHold {
+								want = outcomes[bulkShared[i][j]]
+							}
 						}
 						wantVerdict := Verdict{Outcome: want}
 						if want != OutcomeAdmitted {
@@ -135,9 +154,17 @@ func TestAdmitPinnedClassVectors(t *testing.T) {
 						if got := Admit(effect, []Claim{claim}, now); got != wantVerdict {
 							t.Fatalf("Admit = %+v, want %+v", got, wantVerdict)
 						}
+						effect.Stamp.Writer = "principal:crew"
 						claim.Holder = effect.Stamp.Writer
-						if got := Admit(effect, []Claim{claim}, now); got != (Verdict{Outcome: OutcomeAdmitted}) {
-							t.Fatalf("own holder: %+v", got)
+						wantVerdict = Verdict{Outcome: outcomes[ownHolder[i][j]]}
+						if wantVerdict.Outcome == OutcomeWouldRefuse {
+							wantVerdict.Claim, wantVerdict.Code = claim, CodeControlClaim
+							if purpose == PurposeHold {
+								wantVerdict.Code = CodeControlHold
+							}
+						}
+						if got := Admit(effect, []Claim{claim}, now); got != wantVerdict {
+							t.Fatalf("own holder: %+v, want %+v", got, wantVerdict)
 						}
 					})
 				}
@@ -221,6 +248,19 @@ func TestAdmitDecisiveClaim(t *testing.T) {
 }
 
 func TestAdmitInvalidValuesFailClosed(t *testing.T) {
+	t.Run("empty writer and holder", func(t *testing.T) {
+		now, effect, claim := admissionFixture()
+		effect.Stamp.Writer, claim.Holder = "", ""
+		// Cover both a higher-class claim and an equal-class claim: the latter
+		// isolates the nonempty-writer guard from the holder's class check.
+		for _, class := range []Class{ClassManual, ClassSchedule} {
+			claim.Class = class
+			want := Verdict{Outcome: OutcomeWouldRefuse, Code: CodeControlHold, Claim: claim}
+			if got := Admit(effect, []Claim{claim}, now); got != want {
+				t.Fatalf("empty writer against %s became holder: %+v, want %+v", class, got, want)
+			}
+		}
+	})
 	now, effect, claim := admissionFixture()
 	effect.Stamp.Class = ClassManual
 	for _, kind := range []Kind{"", "direct", "future"} {

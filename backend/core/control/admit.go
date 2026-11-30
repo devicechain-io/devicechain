@@ -96,7 +96,10 @@ func Admit(effect Effect, covering []Claim, now time.Time) Verdict {
 		if !claim.LeaseUntil.After(now) {
 			continue
 		}
-		if effect.Stamp.Writer != "" && claim.Holder == effect.Stamp.Writer {
+		// A missing writer is never the holder. Sharing a person's writer ref
+		// does not exempt a lower-class origin (such as their agent) from a claim.
+		// Invalid claim classes must still fail closed below.
+		if effect.Stamp.Writer != "" && claim.Holder == effect.Stamp.Writer && claim.Class.Valid() && claim.Class.Rank() <= class.Rank() {
 			continue
 		}
 		outcome := OutcomeAdmitted
@@ -108,7 +111,9 @@ func Admit(effect Effect, covering []Claim, now time.Time) Verdict {
 			case ClassManual, ClassEmergency:
 				if effect.Kind == KindDirect {
 					outcome = OutcomeManualOverHold
-				} else {
+				} else if effect.Kind != KindBulk || claim.Purpose == PurposeHold {
+					// Human-class claims are shared among people: only a HOLD
+					// refuses an equal-class bulk effect. Unknown kinds fail closed.
 					outcome = OutcomeWouldRefuse
 				}
 			default:
