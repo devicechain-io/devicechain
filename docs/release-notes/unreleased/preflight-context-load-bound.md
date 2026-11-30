@@ -1,0 +1,15 @@
+---
+section: whats-new
+---
+
+## en
+
+- **Bounded installer context checks.** A kubeconfig on an unavailable mount now leaves a visible unresolved required check instead of keeping preflight running indefinitely. Exit cancels the wait promptly, and Recheck starts no additional load while the original read is still blocked. Once the mount recovers, Recheck can load the contexts again.
+
+## es
+
+- **Comprobaciones de contextos del instalador con espera limitada.** Un kubeconfig en un montaje no disponible ahora deja visible una comprobación obligatoria sin resolver, en lugar de mantener las comprobaciones previas en ejecución indefinidamente. Salir cancela la espera de inmediato, y Recheck no inicia otra carga mientras la lectura original siga bloqueada. Cuando el montaje se recupera, Recheck puede volver a cargar los contextos.
+
+## zh-CN
+
+- **安装程序的上下文检查有了等待上限。** 当 kubeconfig 位于不可用的挂载点上时，预检现在会显示一项未解决的必需检查，而不再无限期地运行。退出会立即取消等待；在原来的读取仍被阻塞时，Recheck 不会再发起新的加载。挂载点恢复后，Recheck 可以重新加载上下文。

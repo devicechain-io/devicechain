@@ -345,7 +345,7 @@ func (p *prerun) startChecks() tea.Cmd {
 	// plan's advisory checks run on the same goroutine, after the checks, under the
 	// same context: a Recheck or a replan cancels them too, and the same join
 	// (p.checks) waits for them.
-	return runChecks(ctx, s.gen, screenRunner(p.runner), screenRunner(p.advisory), p.checks.Done)
+	return runChecks(ctx, s.gen, p.runner, p.advisory, p.checks.Done)
 }
 
 // contextBound is a preflight that can also run with its commands bound to the
@@ -381,24 +381,29 @@ func runChecks(ctx context.Context, gen int, runner, advisory installflow.Prefli
 				return false
 			}
 		}
-		res, err := func() (res installflow.PreflightResult, err error) {
-			defer func() {
-				if r := recover(); r != nil {
-					err = errors.New("the preflight checks stopped unexpectedly")
-				}
-			}()
-			return runner.RunPreflight(ctx, func(o installflow.PreflightObservation) {
-				send(checkMsg{gen: gen, obs: &o})
-			})
-		}()
-		if err == nil && advisory != nil && ctx.Err() == nil {
-			runAdvisory(ctx, advisory, func(o installflow.PreflightObservation) {
-				send(checkMsg{gen: gen, obs: &o})
-			})
-		}
+		res, err := RunPreflightChecks(ctx, runner, advisory, func(o installflow.PreflightObservation) {
+			send(checkMsg{gen: gen, obs: &o})
+		})
 		send(checkMsg{gen: gen, done: true, res: res, err: err})
 	}()
 	return waitCheck(ch)
+}
+
+// RunPreflightChecks runs the screen's required checks, then its advisory checks.
+// Only the required result can gate Continue. It is synchronous so the screen can
+// join it on Exit or Recheck; each runner must bound its own work.
+func RunPreflightChecks(ctx context.Context, runner, advisory installflow.PreflightRunner,
+	observe func(installflow.PreflightObservation)) (res installflow.PreflightResult, err error) {
+	defer func() {
+		if recover() != nil {
+			err = errors.New("the preflight checks stopped unexpectedly")
+		}
+	}()
+	res, err = screenRunner(runner).RunPreflight(ctx, observe)
+	if err == nil && advisory != nil && ctx.Err() == nil {
+		runAdvisory(ctx, screenRunner(advisory), observe)
+	}
+	return res, err
 }
 
 // advisoryStopped is the one row an advisory run that errored or panicked leaves.

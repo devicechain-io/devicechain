@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"os"
@@ -434,9 +435,39 @@ var portInUse = func(port int) bool {
 
 // ---- kube contexts ---------------------------------------------------------
 
+type kubeContexts struct {
+	names   []string
+	current string
+}
+
+// Includes the stat calls: even checking a file's kind can stall on a mount.
+var loadKubeContexts = func() (kubeContexts, error) {
+	if f := irregularKubeconfigFile(); f != "" {
+		return kubeContexts{}, notRegularFileError{path: f}
+	}
+	names, current, err := bootstrap.KubeContexts()
+	return kubeContexts{names: names, current: current}, err
+}
+
+func boundedKubeContexts(ctx context.Context) (kubeContexts, error) {
+	if !acquireKubeLoad() {
+		return kubeContexts{}, errKubeLoadBusy
+	}
+	load := loadKubeContexts
+	return withinUnlaunched(ctx, cloudAPITimeout, func(context.Context) (kubeContexts, error) {
+		defer releaseKubeLoad()
+		return load()
+	}, releaseKubeLoad)
+}
+
 func (d *doctor) checkKubeContexts(selected string) {
 	d.section(installplain.SectionKubeContexts)
-	names, current, err := bootstrap.KubeContexts()
+	ctx := d.ctx
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	contexts, err := boundedKubeContexts(ctx)
+	names, current := contexts.names, contexts.current
 	if err != nil {
 		// 🔴 ONLY dcctl's OWN SENTENCE. client-go's reason for refusing a kubeconfig can
 		// quote the credentials in it, and this line reaches the terminal and the event
@@ -445,7 +476,15 @@ func (d *doctor) checkKubeContexts(selected string) {
 		if bootstrap.IsKubeconfigError(err) {
 			fix = err.Error()
 		}
-		d.warn("unable to load kube contexts", fix)
+		var irregular notRegularFileError
+		switch {
+		case errors.Is(err, errKubeLoadBusy), errors.Is(err, context.DeadlineExceeded), errors.Is(err, context.Canceled), errors.As(err, &irregular):
+			d.unknown("Kubernetes contexts could not be resolved: loading stopped or a previous kubeconfig load is still running",
+				"check that the kubeconfig files are regular files on an available mount, then Recheck")
+			d.warns++
+		default:
+			d.warn("unable to load kube contexts", fix)
+		}
 		if selected != "" {
 			d.fail("--kube-context "+selected+" could not be checked", "fix the kubeconfig error above")
 		}
