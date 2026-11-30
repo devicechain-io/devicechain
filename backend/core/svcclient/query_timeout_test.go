@@ -31,6 +31,14 @@ func TestWithQueryTimeoutMovesOnlyTheQueryBound(t *testing.T) {
 	if c.http.Transport != sharedTransport || c.mintHTTP.Transport != sharedTransport {
 		t.Fatal("a client built with WithQueryTimeout left the shared transport")
 	}
+	if c.QueryTimeout() != 3*time.Minute {
+		t.Fatalf("QueryTimeout() = %v, want 3m", c.QueryTimeout())
+	}
+	plain := New(config.UserManagementConfiguration{Hostname: "user-management", Port: 8080, InternalPort: 8080},
+		"secret", "test", nil)
+	if plain.QueryTimeout() != requestTimeout {
+		t.Fatalf("control: QueryTimeout() = %v without the option, want the default %v", plain.QueryTimeout(), requestTimeout)
+	}
 }
 
 // TestWithQueryTimeoutBoundsTheQuery checks the option by behaviour: a peer slower than

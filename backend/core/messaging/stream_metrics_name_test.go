@@ -50,7 +50,7 @@ func TestExportedMetricNamesMatchTheAlertSelectors(t *testing.T) {
 	for _, area := range []string{
 		"device-management", "user-management", "event-processing", "event-sources",
 		"event-management", "device-state", "command-delivery", "dashboard-management",
-		"notification-management", "outbound-connectors", "ai-inference", "mcp",
+		"notification-management", "outbound-connectors", "ai-inference", "automation", "mcp",
 		"lwm2m-ingest", "sparkplug-ingest", "update-management",
 	} {
 		// A registry per area. A Microservice registers its metrics in a registry it

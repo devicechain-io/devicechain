@@ -284,7 +284,8 @@ func precheckUpgradeLogin(ctx context.Context, st *State) error {
 	})
 	if errors.Is(err, errNoConnectionBudget) {
 		err = fmt.Errorf("this release needs instance %q's database login to hold %d connections, up from %s, "+
-			"and nothing has been changed: %w%s", st.Instance, admit.Limit, describeLoginLimit(have), err, overlayBudgetHint(st))
+			"and nothing has been changed: %w%s%s", st.Instance, admit.Limit, describeLoginLimit(have), err,
+			describeConnectionShares(st), overlayBudgetHint(st))
 	}
 	if err != nil {
 		return fail("checking the instance's database login", asBudgetRefusal(err))
@@ -335,8 +336,8 @@ var resizeUpgradeLogin = func(ctx context.Context, st *State, dir loginResize) e
 		// the operator needs to know it finishes rather than repeats.
 		err = fmt.Errorf("this release needs instance %q's database login to hold %d connections, up from %s, "+
 			"and the room it had when this upgrade started has been taken since. The operator has been "+
-			"upgraded and the instance's services have NOT; make room and re-run `dcctl upgrade` to finish: %w",
-			st.Instance, admit.Limit, describeLoginLimit(have), err)
+			"upgraded and the instance's services have NOT; make room and re-run `dcctl upgrade` to finish: %w%s",
+			st.Instance, admit.Limit, describeLoginLimit(have), err, describeConnectionShares(st))
 	}
 	if err != nil && dir == loginResizeShrink {
 		// 🔴 A FAILED SHRINK WARNS; IT DOES NOT FAIL THE UPGRADE. By now the services are on

@@ -27,7 +27,7 @@ import (
 // and the chart projects into each Deployment only the Secret of that Deployment's area
 // (templates/deployment.yaml). The document carries only the FLAG that the logins exist.
 //
-// ...and mcp and ai-inference mount none, because they never open a broker connection
+// ...and mcp, ai-inference and automation mount none, because they never open a broker connection
 // (config.NatsLoginAreas is the list of those that do).
 //
 // 🔴 EACH LOGIN GETS WHAT THE SHARED ONE HAS, AND NOTHING IS NARROWED HERE. The broker places every

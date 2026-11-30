@@ -46,7 +46,7 @@ const (
 // pinned by TestStructLiteralMicroserviceMethods rather than asserted here:
 //
 //	Safe — they behave as they do on a constructed Microservice:
-//	  Banner, Mux, OpsMux, RegisterProbes, Live, MarkNotLive, NewHttpServer, NewOpsServer,
+//	  Banner, Mux, OpsMux, RegisterProbes, AddReadinessCondition, Live, MarkNotLive, NewHttpServer, NewOpsServer,
 //	  MetricsSubsystem,
 //	  MetricsRegisterer, MetricsHandler, UseMetricsRegistry, NewCounter, NewCounterVec, NewGauge,
 //	  NewGaugeVec, NewScrapedGaugeVec, NewHistogramVec, NewProcessorMetrics, NewPeriodicTaskMetrics, LoadInstanceConfiguration,
@@ -189,6 +189,11 @@ type Microservice struct {
 	// touching the readiness gate or liveness. See HoldReadiness. Usable at its zero
 	// value.
 	readinessHolds readinessHolds
+
+	// readyConditions are the extra conditions /readyz requires beyond the readiness gate (see
+	// AddReadinessCondition). Copy-on-write, so the probe reads them without a lock. Usable at
+	// its zero value: no conditions.
+	readyConditions atomic.Pointer[[]*readinessCondition]
 
 	// Observability metrics (E17). nil when the microservice was built without
 	// NewMicroservice (e.g. in unit tests), so every use of THESE THREE is nil-guarded.

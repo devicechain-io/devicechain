@@ -19,7 +19,8 @@ import (
 // The area-bound mint as main.go wires it: on the internal listener and not the public one, reading
 // the credential from the mounted file, judging with the PRODUCTION ceiling table. None of these
 // requests reaches the issuer (the routes test's Manager is a zero value), which is the point: every
-// one of them must be refused before it.
+// one of them must be refused before it. A request inside automation's ceiling does reach the
+// issuer, so it is tested against a real one, in TestAreaMintProductionCeilingIssuesAutomationsGrant.
 func TestAreaMintIsWiredOnTheInternalListenerWithTheProductionCeiling(t *testing.T) {
 	ms := newUserManagementForRoutes(t, "https://iot.example.com/api/user-management")
 	ms.InstanceConfiguration.Infrastructure.ServiceAuth.Secret = "right-secret"
@@ -68,8 +69,8 @@ func TestAreaMintIsWiredOnTheInternalListenerWithTheProductionCeiling(t *testing
 		{"device:write", auth.AreaCredentialHeader, credential, `{"authorities":["device:write"]}`, http.StatusForbidden},
 		{"the super-authority", auth.AreaCredentialHeader, credential, `{"authorities":["*"]}`, http.StatusForbidden},
 		{"a named subject", auth.AreaCredentialHeader, credential, `{"subject":"lwm2m-ingest","authorities":["device:read"]}`, http.StatusBadRequest},
-		// automation has no ceiling entry until its mint site lands: an empty ceiling.
-		{"device:read before the ceiling entry exists", auth.AreaCredentialHeader, credential, `{"authorities":["device:read"]}`, http.StatusForbidden},
+		// Inside the ceiling on one authority is still over it on the request as a whole.
+		{"tenant:read with device:write", auth.AreaCredentialHeader, credential, `{"authorities":["tenant:read","device:write"]}`, http.StatusForbidden},
 		{"a wrong credential", auth.AreaCredentialHeader, credential + "x", `{"authorities":["device:read"]}`, http.StatusUnauthorized},
 		{"the shared secret instead", auth.ServiceSecretHeader, "right-secret", `{"authorities":["device:read"]}`, http.StatusUnauthorized},
 	} {
@@ -82,6 +83,7 @@ func TestAreaMintIsWiredOnTheInternalListenerWithTheProductionCeiling(t *testing
 	ms.MetricsHandler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/metrics", nil))
 	body := rec.Body.String()
 	require.Contains(t, body, `_area_mint_requests_total{area="automation",result="over_ceiling"} 2`)
+	require.Contains(t, body, `_area_mint_requests_total{area="automation",result="issued"} 0`)
 	require.Contains(t, body, `_area_mint_requests_total{area="automation",result="wildcard"} 1`)
 	require.Contains(t, body, `_area_mint_requests_total{area="automation",result="invalid_request"} 1`)
 	require.Contains(t, body, `_area_mint_requests_total{area="other",result="bad_credential"} 2`)

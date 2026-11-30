@@ -155,7 +155,7 @@ const AuthCalloutRequestSubject = "$SYS.REQ.USER.AUTH"
 
 // AreaPermissions is the broker permission block of one area's login in the platform account.
 //
-// It fails for an area that holds no login (mcp, ai-inference: neither opens a broker
+// It fails for an area that holds no login (mcp, ai-inference, automation: none opens a broker
 // connection) and for an instance id that is not a single subject token, because the instance id
 // is spliced into every subject and stream name below.
 func AreaPermissions(instanceId, area string) (Permissions, error) {
@@ -577,7 +577,7 @@ func ServiceUsers(instanceId string) (map[string]map[string]Permissions, error) 
 
 // ServiceUsersFor is ServiceUsers restricted to the given areas' logins, for an installation that
 // deploys only some areas (`dcctl broker permissions --profile`). An area that holds no login
-// (mcp, ai-inference) is named in the answer by its absence, not refused: a profile lists them.
+// (mcp, ai-inference, automation) is named in the answer by its absence, not refused: a profile lists them.
 func ServiceUsersFor(instanceId string, areas []string) (map[string]map[string]Permissions, error) {
 	if err := checkInstanceToken(instanceId); err != nil {
 		return nil, err

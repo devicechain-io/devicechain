@@ -105,6 +105,13 @@ export const SCHEMAS = [
       + 'repository declares a placeholder field only, because the runtime requires a '
       + 'non-empty type. Telemetry reaches this service over MQTT and NATS, not here.',
   },
+  {
+    source: 'backend/services/automation/graphql/schema.graphql',
+    area: 'automation',
+    publish: false,
+    note: 'Preview. The intent layer: automationInfo only in this release. Not published as a '
+      + 'reference page yet.',
+  },
   { source: 'backend/services/notification-management/graphql/schema.graphql', area: 'notification-management' },
   { source: 'backend/services/outbound-connectors/graphql/schema.graphql', area: 'outbound-connectors' },
   {
