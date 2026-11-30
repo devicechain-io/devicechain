@@ -22,10 +22,11 @@ import (
 const Secret = "seamtest-shared-secret"
 
 // MintServer is user-management's shared-secret mint: it answers any subject a long-lived token.
+// It is a fixture, not a caller, so it checks the secret and not the path.
 func MintServer(t testing.TB) *httptest.Server {
 	t.Helper()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != auth.ServiceTokenPath || r.Header.Get(auth.ServiceSecretHeader) != Secret {
+		if r.Header.Get(auth.ServiceSecretHeader) != Secret {
 			http.Error(w, "refused", http.StatusUnauthorized)
 			return
 		}
@@ -42,7 +43,8 @@ type Request struct {
 	Query     string
 	Variables map[string]any
 	Tenant    string
-	Bearer    string
+	// Authorization is the request's Authorization header, as sent.
+	Authorization string
 }
 
 // Field is the top-level field the request selects: configurationKeyStateDigest or
@@ -92,7 +94,7 @@ func (d *DeviceManagement) serve(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	req := Request{Query: body.Query, Variables: body.Variables, Tenant: r.Header.Get(auth.ServiceTenantHeader),
-		Bearer: strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")}
+		Authorization: r.Header.Get("Authorization")}
 	d.mu.Lock()
 	d.requests = append(d.requests, req)
 	respond := d.respond

@@ -113,7 +113,7 @@ func TestTheClientSendsTheRegisteredDocumentsAndReadsTheAnswers(t *testing.T) {
 	require.Equal(t, docs[1].Text, reqs[1].Query)
 	for _, r := range reqs {
 		require.Equal(t, tenant, r.Tenant)
-		require.Equal(t, "seamtest-seamclient-test", r.Bearer)
+		require.Equal(t, "Bearer seamtest-seamclient-test", r.Authorization)
 	}
 	require.Equal(t, map[string]any{"target": map[string]any{"groupToken": "quay-lamps", "version": float64(3)}, "key": "dim"}, reqs[0].Variables)
 	require.Equal(t, map[string]any{
@@ -335,4 +335,3 @@ func TestTheMetricLabelsAreFixed(t *testing.T) {
 }
 
 func ptr[T any](v T) *T { return &v }
-

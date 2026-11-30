@@ -261,6 +261,8 @@ READERS = [
     ("backend/services/ai-inference", "inference", ["backend/services/user-management/graphql/**"], [], "inference/documents_test.go"),
     # The served limits table is held to core/intent's declared constants, read as source.
     ("backend/services/automation", "graphql", ["backend/core/intent/**"], [], "graphql/limits_test.go:28"),
+    # The intent observation seam documents, validated against the SDL device-management serves.
+    ("backend/services/automation", "seamclient", ["backend/services/device-management/graphql/**"], [], "seamclient/documents_test.go:32"),
     ("backend/services/notification-management", "processor", ["backend/services/device-management/graphql/**"], [], "processor/documents_test.go"),
     # suppression_rolling_matrix_test.go:77 — the served device-management SDL, with alarmSuppressionStatus cut out to model an old server.
     ("backend/services/notification-management", "processor", ["backend/services/device-management/graphql/schema.graphql"], [], "processor/suppression_rolling_matrix_test.go:77"),
