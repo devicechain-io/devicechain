@@ -233,6 +233,11 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				return m, m.beat()
 			}
 		}
+	case pickerMsg:
+		if m.pre != nil && m.prePhase {
+			cmd, _ := m.pre.update(msg)
+			return m, cmd
+		}
 	case checkMsg:
 		if m.pre != nil {
 			// Drained after the run starts too, so the checks' goroutine never blocks.
