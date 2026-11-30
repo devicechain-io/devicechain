@@ -266,7 +266,7 @@ func (p *prerun) preflightKey(k tea.KeyPressMsg) (tea.Cmd, prerunOutcome) {
 				p.refusal = ""
 				s.confirm = true
 			case actContext:
-				p.openPicker()
+				return p.openPicker(), stay
 			case actExit:
 				return nil, leave
 			}

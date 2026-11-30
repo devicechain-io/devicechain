@@ -4,6 +4,7 @@
 package cmd
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -130,7 +131,7 @@ func TestEditsKeepTheCommandLinesExplicitness(t *testing.T) {
 	}
 }
 
-// 🔴 The drawer drops no flag: every flag the command line gave is either on the
+// ðŸ”´ The drawer drops no flag: every flag the command line gave is either on the
 // cluster choices screen, an editor, or carried by name.
 func TestTheDrawerCarriesEveryFlagGiven(t *testing.T) {
 	saveChoiceFlags(t)
@@ -252,7 +253,7 @@ func TestTheContextPickerReadsTheKubeconfig(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("KUBECONFIG", path)
-	names, err := kubeContextNames()
+	names, err := kubeContextNames(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}

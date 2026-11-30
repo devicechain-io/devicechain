@@ -482,6 +482,9 @@ func (d *doctor) checkKubeContexts(selected string) {
 			d.unknown("Kubernetes contexts could not be resolved: loading stopped or a previous kubeconfig load is still running",
 				"check that the kubeconfig files are regular files on an available mount, then Recheck")
 			d.warns++
+			if selected == "" {
+				d.fail("kubeconfig could not be checked before creating the local cluster", "restore access to the kubeconfig, then Recheck")
+			}
 		default:
 			d.warn("unable to load kube contexts", fix)
 		}
