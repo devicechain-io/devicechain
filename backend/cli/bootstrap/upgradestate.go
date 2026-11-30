@@ -331,9 +331,9 @@ func applyUpgradeDeclaration(st *State, inst *dcv1beta1.Instance, opts UpgradeOp
 	// The release refusal in applyAreaChange compares this dcctl with the version the run
 	// is about to deploy; an image source supplied beside the areas would make that the
 	// supplied one, and the run a version move under a verb that promises none.
-	if len(opts.EnableAreas) > 0 && (opts.ImageRegistry != "" || opts.ImageVersion != "") {
-		return fmt.Errorf("enabling an area on instance %q keeps the images it runs (%s:%s); "+
-			"moving them is `dcctl upgrade`", opts.Instance, installflow.RedactURL(inst.Spec.ImageRegistry), inst.Spec.ImageVersion)
+	if opts.areaChangeRequested() && (opts.ImageRegistry != "" || opts.ImageVersion != "") {
+		return fmt.Errorf("%s an area on instance %q keeps the images it runs (%s:%s); "+
+			"moving them is `dcctl upgrade`", opts.areaChangeGerund(), opts.Instance, installflow.RedactURL(inst.Spec.ImageRegistry), inst.Spec.ImageVersion)
 	}
 	if opts.ImageRegistry != "" {
 		st.ImageRegistry = opts.ImageRegistry
@@ -343,7 +343,14 @@ func applyUpgradeDeclaration(st *State, inst *dcv1beta1.Instance, opts UpgradeOp
 	}
 	img, err := resolveUpgradeImageSource(st)
 	if err != nil {
-		if len(opts.EnableAreas) > 0 {
+		if opts.DisableArea != "" {
+			return fmt.Errorf("instance %q runs images tagged %q, which no registry publishes "+
+				"(an instance built with --build). Disabling an area re-applies the instance at the "+
+				"version it runs and builds no image, so it cannot be done here: move the instance onto "+
+				"a published or pushed tag first (`dcctl upgrade %s %s --registry <registry> --version <tag>`)",
+				opts.Instance, st.ImageVersion, inst.Spec.Provider, opts.Instance)
+		}
+		if opts.areaChangeRequested() {
 			// 🔴 NOT THE UPGRADE'S ADVICE. That one says to pass --registry/--version,
 			// which enable-area does not have, and an area on images built from source
 			// would need its own image built — which this verb does not do.
@@ -358,7 +365,7 @@ func applyUpgradeDeclaration(st *State, inst *dcv1beta1.Instance, opts UpgradeOp
 	st.ImageRegistry, st.ImageVersion = img.Registry, img.Version
 	// A dcctl is not pointed at a release that is not its own: that plans its chart around images it
 	// was not built for. See refuseForeignRelease.
-	if len(opts.EnableAreas) == 0 && opts.ImageVersion != "" {
+	if !opts.areaChangeRequested() && opts.ImageVersion != "" {
 		if err := refuseForeignRelease(st.ImageVersion, DefaultImageVersion, st.ImageRegistry); err != nil {
 			return err
 		}
@@ -367,7 +374,7 @@ func applyUpgradeDeclaration(st *State, inst *dcv1beta1.Instance, opts UpgradeOp
 	// dcctl names a release this one was not built for while the cluster's install record (this
 	// dcctl's, or older) cannot satisfy it. Same refusal and remedy as an explicit --version;
 	// a declared version OLDER than this dcctl is the ordinary case (the instance has yet to move).
-	if len(opts.EnableAreas) == 0 && opts.ImageVersion == "" {
+	if !opts.areaChangeRequested() && opts.ImageVersion == "" {
 		if err := judgeForeignRelease(
 			fmt.Sprintf("the version instance %q is declared at (%s)", opts.Instance, st.ImageVersion),
 			st.ImageVersion, DefaultImageVersion, st.ImageRegistry, true); err != nil {
@@ -375,7 +382,7 @@ func applyUpgradeDeclaration(st *State, inst *dcv1beta1.Instance, opts UpgradeOp
 		}
 	}
 
-	if len(opts.EnableAreas) == 0 {
+	if !opts.areaChangeRequested() {
 		if err := refuseADowngrade(opts.Instance, declaredRegistry, declaredVersion, st.ImageRegistry, st.ImageVersion); err != nil {
 			return err
 		}
@@ -392,6 +399,13 @@ func applyUpgradeDeclaration(st *State, inst *dcv1beta1.Instance, opts UpgradeOp
 			return err
 		}
 		if err := applyAreaChange(st, inst, requested, inst.Spec.Provider); err != nil {
+			return err
+		}
+	}
+	// `dcctl disable-area`: the one area leaves the declaration's delta here, for the reason
+	// the requested areas join it above.
+	if opts.DisableArea != "" {
+		if err := applyAreaRemoval(st, inst, opts.DisableArea, inst.Spec.Provider); err != nil {
 			return err
 		}
 	}

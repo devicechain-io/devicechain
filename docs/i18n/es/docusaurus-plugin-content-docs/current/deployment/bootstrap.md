@@ -2083,8 +2083,44 @@ dcctl enable-area local my-instance outbound-connectors
   indicadas con `--lwm2m-identities`; si se añade después, se ejecuta y rechaza
   todos los handshakes.
 
-No hay ningún comando que quite un área. Un área puede guardar datos, y sacarla del despliegue
-dejaría esos datos sin nada que los sirva.
+### Quitar un área de nuevo {#disable-area}
+
+`dcctl disable-area` quita un área de una instancia en marcha **y conserva sus datos**. En esta
+versión funciona con un área ligada a su propio inicio de sesión de base de datos y a su propia
+credencial de emisión: `automation` (una Preview). Cualquier otra área se rechaza, porque un área
+puede guardar datos, y sacarla del despliegue dejaría esos datos sin nada que los sirva.
+
+```bash
+dcctl disable-area local my-instance automation --dry-run
+dcctl disable-area local my-instance automation
+```
+
+- Es [`dcctl upgrade`](./releases-and-upgrades.md) con el área quitada de las áreas registradas de
+  la instancia, en la versión que la instancia ya ejecuta. Se niega cuando tu `dcctl` es de otra
+  versión, y acepta las mismas opciones para llegar al clúster. Un área que el perfil de la
+  instancia despliega (todas las de `full`, por ejemplo), o que otra área habilitada necesita, se
+  rechaza indicando el motivo.
+- El Deployment del área y su Job de migración desaparecen con la release, y user-management deja
+  de montar la credencial del área. Después, en este orden, el comando quita lo que la release nunca
+  poseyó: los Jobs y pods de migración fallidos que se conservaron para leerlos; el inicio de sesión
+  de base de datos del área; y los cuatro Secrets que dcctl escribió para ella (su credencial de
+  emisión, su inicio de sesión de base de datos y sus documentos de configuración de ejecución y de
+  migración). Solo se elimina un Secret que el `dcctl` de esta instancia escribió; cualquier otro
+  se rechaza.
+- **El inicio de sesión de base de datos se elimina solo si no posee nada.** El comando comprueba
+  que es el que dcctl creó para el área, cierra las sesiones de ese inicio de sesión y, si posee
+  cualquier objeto, se detiene, nombra los objetos y no elimina nada. Mueve o elimina esos objetos
+  tú mismo y vuelve a ejecutar el comando.
+- **El esquema y las filas del área nunca se tocan.** Habilitar el área de nuevo crea un inicio de
+  sesión y credenciales nuevos, y los mismos datos siguen ahí. Una purga de tenant sigue borrando
+  las filas de un área deshabilitada.
+- Un rechazo que se puede detectar de antemano (un Secret que dcctl no escribió, un inicio de
+  sesión que posee algo) se hace antes de cambiar nada. Si se detecta después de que el área saliera
+  de la release, el área queda apagada y lo que guardaba permanece; vuelve a ejecutar el comando
+  cuando se resuelva la causa. Ejecutarlo para un área que ya está apagada y no dejó nada no cambia
+  nada.
+- Tras una restauración de la base de datos, ejecuta `dcctl upgrade`: vuelve a crear el inicio de
+  sesión y los Secrets del área si sigue habilitada.
 
 ## Eliminar una instancia {#destroy}
 

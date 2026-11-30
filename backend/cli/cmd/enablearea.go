@@ -59,8 +59,10 @@ model provider registered by an administrator, for example, and automation (a
 Preview) answers only a holder of intent:read, which no role grants by default.
 Enabling the area deploys it; it does not configure it.
 
-There is no command that disables an area. An enabled area may hold data, and
-taking it out of the deployment would leave that data with nothing serving it.`,
+To take an area out again, see 'dcctl disable-area'. It is limited to the areas
+that keep their data in a schema of their own (automation, a Preview); every other
+area stays, because an enabled area may hold data, and taking it out of the
+deployment would leave that data with nothing serving it.`,
 	Example: `  # Add the outbound connectors area to an instance
   dcctl enable-area local devicechain outbound-connectors
 

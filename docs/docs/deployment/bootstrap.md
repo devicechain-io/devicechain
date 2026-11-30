@@ -1938,8 +1938,41 @@ dcctl enable-area local my-instance outbound-connectors
   against the pre-shared keys given with `--lwm2m-identities`; added later, it runs and
   refuses every handshake.
 
-There is no command that removes an area. An area may hold data, and taking it out of the
-deployment would leave that data with nothing serving it.
+### Taking an area out again {#disable-area}
+
+`dcctl disable-area` takes an area out of a running instance **and keeps its data**. In this
+release it works for an area that is bound to its own database login and its own mint credential:
+`automation` (a Preview). Any other area is refused, because an area may hold data, and taking it
+out of the deployment would leave that data with nothing serving it.
+
+```bash
+dcctl disable-area local my-instance automation --dry-run
+dcctl disable-area local my-instance automation
+```
+
+- It is [`dcctl upgrade`](./releases-and-upgrades.md) with the area taken out of the instance's
+  recorded areas, at the version the instance already runs. It refuses when your `dcctl` is from a
+  different release, and it takes the same options for reaching the cluster. An area that the
+  instance's profile deploys (every area on `full`, for example), or that another enabled area
+  needs, is refused, naming why.
+- The area's Deployment and migration Job go with the release, and user-management stops mounting
+  the area's credential. Then, in this order, the command removes what the release never owned:
+  the area's failed migration Jobs and pods that were kept for reading; the area's database login;
+  and the four Secrets dcctl wrote for it (its mint credential, its database login, and its runtime
+  and migration configuration documents). Only a Secret this instance's `dcctl` wrote is deleted;
+  any other is refused.
+- **The database login is dropped only if it owns nothing.** The command checks it is the login
+  dcctl made for the area, ends that login's own sessions, and then, if the login owns any object at
+  all, stops, names the objects and drops nothing. Move or drop those objects yourself and run the
+  command again.
+- **The area's schema and rows are never touched.** Enabling the area again creates a new login and
+  new credentials, and the same data is there. A tenant purge still clears a disabled area's rows.
+- A refusal that can be found beforehand (a Secret dcctl did not write, a login that owns
+  something) is made before anything changes. If one is found after the area left the release, the
+  area stays off and what it held stays in place; run the command again once the cause is dealt
+  with. Running it for an area that is already off, with nothing left behind, changes nothing.
+- After a database restore, run `dcctl upgrade`: it creates the area's login and Secrets again if
+  the area is still enabled.
 
 ## Removing an instance {#destroy}
 

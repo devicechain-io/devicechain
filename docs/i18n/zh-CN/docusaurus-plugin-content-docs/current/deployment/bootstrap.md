@@ -893,7 +893,21 @@ dcctl enable-area local my-instance outbound-connectors
 - 该领域在应用任何内容之前就已记录。如果命令中途停止，该领域仍保持记录：再次运行 `dcctl enable-area`，或下一次 `dcctl upgrade`，都会完成其部署。
 - 启用领域只会部署它，不会配置它。有些领域需要先设置才能发挥作用。`update-management` 将制品保存在[对象存储](#object-store)中，对象存储在初始化时选定，之后无法添加；没有对象存储时，服务会运行但拒绝所有制品，命令会对此给出提示。在并非由 `dcctl` 创建的集群上，访问模式为 `ReadWriteOnce` 的 `filesystem` 存储只能供一个 Pod 使用，因此在 `user-management` 之外添加 `update-management` 会在写入任何内容之前被拒绝。（`default` 配置档已包含 `update-management`；在这类实例上，使用这种存储时它会在没有对象存储的情况下运行并拒绝制品，初始化或升级时会给出提示。）`lwm2m-ingest` 使用通过 `--lwm2m-identities` 提供的预共享密钥认证设备；之后再添加时，它会运行但拒绝所有握手。
 
-没有移除领域的命令。领域可能保存数据，将其从部署中移除会使这些数据无服务可用。
+### 再次移除领域 {#disable-area}
+
+`dcctl disable-area` 从运行中的实例移除一个领域，**并保留其数据**。在此版本中，它适用于绑定了专属数据库登录和专属签发凭据的领域：`automation`（预览功能）。其他任何领域都会被拒绝，因为领域可能保存数据，将其从部署中移除会使这些数据无服务可用。
+
+```bash
+dcctl disable-area local my-instance automation --dry-run
+dcctl disable-area local my-instance automation
+```
+
+- 它等同于 [`dcctl upgrade`](./releases-and-upgrades.md)：从实例已记录的领域中去掉该领域，并使用实例当前运行的版本。当你的 `dcctl` 与实例属于不同发布版本时会拒绝执行，连接集群的选项与升级相同。实例配置档本身部署的领域（例如 `full` 中的所有领域），或被其他已启用领域依赖的领域，会被拒绝并说明原因。
+- 该领域的 Deployment 和迁移 Job 随 release 一起移除，user-management 不再挂载该领域的凭据。之后，命令按以下顺序移除 release 从未拥有的内容：为便于查看而保留的、该领域失败的迁移 Job 和 Pod；该领域的数据库登录；以及 dcctl 为其写入的四个 Secret（签发凭据、数据库登录、运行时配置文档和迁移配置文档）。只有此实例的 `dcctl` 写入的 Secret 才会被删除，其他任何 Secret 都会被拒绝。
+- **只有在数据库登录不拥有任何对象时才会将其删除。** 命令会检查它确实是 dcctl 为该领域创建的登录，结束该登录自己的会话；如果该登录拥有任何对象，命令会停止、列出这些对象，并且不删除任何内容。请自行移动或删除这些对象，然后再次运行命令。
+- **该领域的 schema 和数据行不会被触碰。** 再次启用该领域会创建新的登录和新的凭据，原有数据仍然存在。租户清除仍会清除已停用领域的数据行。
+- 可以事先发现的拒绝情形（dcctl 未写入的 Secret、拥有对象的登录）会在任何更改之前给出。如果在该领域已离开 release 之后才发现，该领域保持关闭，它保存的内容保持原样；排除原因后再次运行命令即可。对已经关闭且没有任何遗留的领域运行该命令，不会改变任何内容。
+- 数据库恢复之后，请运行 `dcctl upgrade`：如果该领域仍处于启用状态，它会重新创建该领域的登录和 Secret。
 
 ## 删除实例 {#destroy}
 

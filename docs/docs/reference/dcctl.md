@@ -26,6 +26,7 @@ dcctl [command]
 * [dcctl dead-letters](#dcctl-dead-letters)	 - Inspect work the platform accepted and then gave up on
 * [dcctl destroy](#dcctl-destroy)	 - Destroy a DeviceChain instance
 * [dcctl device](#dcctl-device)	 - Act as a device
+* [dcctl disable-area](#dcctl-disable-area)	 - Turn off an area-bound functional area on a running instance, keeping its data
 * [dcctl enable-area](#dcctl-enable-area)	 - Turn on a functional area on a running instance
 * [dcctl events](#dcctl-events)	 - Inspect a tenant's events
 * [dcctl executor](#dcctl-executor)	 - Manage the in-cluster executor (Preview)
@@ -1454,6 +1455,82 @@ dcctl device register [flags]
 
 * [dcctl device](#dcctl-device)	 - Act as a device
 
+## dcctl disable-area {#dcctl-disable-area}
+
+Turn off an area-bound functional area on a running instance, keeping its data
+
+### Synopsis
+
+Takes one functional area out of an instance that is already running, and keeps
+its data. In this release it works only for an area that is bound to its own database
+login and its own mint credential — automation (a Preview) — because such an area keeps
+its rows in a schema of its own that nothing else serves, and that a tenant purge still
+clears while the area is off. Any other area is refused, and the refusal says why: an
+enabled area may hold data, and taking it out of the deployment would leave that data with
+nothing serving it.
+
+It takes the area out of the instance's declaration and applies the instance the way
+'dcctl upgrade' does, at the version the instance is already on, which removes the area's
+Deployment and migration Job and user-management's mount of the area's credential. It then
+removes what the release never owned, in this order:
+
+```
+  1. the area's retained failed migration Jobs and their pods;
+  2. the area's database login. This step is guarded: the login is checked to be the exact
+     login dcctl made for this area (named <instance>_<area>, created by dcctl's provisioner,
+     with nothing more than the right to connect), it is switched to NOLOGIN, its own sessions
+     are ended, and then — if it owns any object at all — the command refuses, names the
+     objects, and drops nothing. Only a login that owns nothing is dropped;
+  3. the area's four Secrets: its mint credential, its database login, and its runtime and
+     migration configuration documents. Only a Secret this instance's dcctl wrote is
+     deleted; any other is refused.
+```
+
+The area's schema and rows are never touched. Enabling the area again ('dcctl enable-area')
+creates a new login and new credentials, and the same data is there.
+
+A refusal made before the first change (a Secret dcctl did not write, a login that owns
+something) leaves the instance exactly as it was. A refusal made after the area left the
+release leaves it off and everything it held in place; run the command again once the cause
+is dealt with. Asking for an area that is already off, with nothing left behind, changes
+nothing. After a database restore, 'dcctl upgrade' recreates the area's login and Secrets
+if the area is still enabled.
+
+It does not move the instance's version. It refuses when this dcctl belongs to a different
+release than the instance's services; upgrade the instance first. An area that is part of the
+profile the instance was bootstrapped with, or that another enabled area needs, is refused.
+It needs 'tofu' on PATH and this machine's state for the instance.
+
+```
+dcctl disable-area <provider> <instance> <area> [flags]
+```
+
+### Examples
+
+```
+  # See what would happen first
+  dcctl disable-area local devicechain automation --dry-run
+
+  # Take automation out of an instance, keeping its data
+  dcctl disable-area local devicechain automation
+
+  # name the cluster explicitly; it must be the one recorded at bootstrap
+  dcctl disable-area local prod automation --kube-context prod
+```
+
+### Options
+
+```
+      --dry-run               print what would happen without changing anything
+      --escrow-file string    where this instance's root-key escrow artifact lives (default ~/.devicechain/escrow/<instance>-rootkey.escrow). The run checks it still protects the key the instance is running on
+  -h, --help                  help for disable-area
+      --kube-context string   kube-context to target (default: the cluster recorded at bootstrap; a different context is refused)
+```
+
+### SEE ALSO
+
+* [dcctl](#dcctl)	 - DeviceChain CLI
+
 ## dcctl enable-area {#dcctl-enable-area}
 
 Turn on a functional area on a running instance
@@ -1493,8 +1570,10 @@ model provider registered by an administrator, for example, and automation (a
 Preview) answers only a holder of intent:read, which no role grants by default.
 Enabling the area deploys it; it does not configure it.
 
-There is no command that disables an area. An enabled area may hold data, and
-taking it out of the deployment would leave that data with nothing serving it.
+To take an area out again, see 'dcctl disable-area'. It is limited to the areas
+that keep their data in a schema of their own (automation, a Preview); every other
+area stays, because an enabled area may hold data, and taking it out of the
+deployment would leave that data with nothing serving it.
 
 ```
 dcctl enable-area <provider> <instance> <area> [<area>...] [flags]
