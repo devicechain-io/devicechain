@@ -29,6 +29,9 @@ const (
 	CodeDependencyUnavailable = "DEPENDENCY_UNAVAILABLE"
 	// CodeTenantDeleted: user-management answered that the tenant has been deleted.
 	CodeTenantDeleted = "TENANT_DELETED"
+	// CodeBoundaryNotHeld: this pod cannot show that the broker refuses an anonymous client, so a
+	// mutation that could lead an intent to act is refused (see SchemaResolver.BoundaryHeld).
+	CodeBoundaryNotHeld = "BOUNDARY_NOT_HELD"
 )
 
 // RefusalError is a refusal with a machine-readable code.
@@ -109,6 +112,19 @@ type SchemaResolver struct {
 	Lifecycle *Lifecycle
 	// IntentStore is the intent resource. Nil refuses every intent operation DEPENDENCY_UNAVAILABLE.
 	IntentStore *model.Api
+	// BoundaryHeld reports whether the broker is known to refuse an anonymous client right now
+	// (the area's broker watcher). While it is false, every mutation that could lead an intent to
+	// act is refused BOUNDARY_NOT_HELD; the reads and the two mutations that only stop an intent
+	// (suspend, retire) are not.
+	//
+	// 🔴 NIL IS NOT HELD. A plane built without a watcher cannot show the precondition, so it refuses
+	// rather than assuming it: there is no always-held default.
+	BoundaryHeld func() bool
+}
+
+// boundaryHeld is BoundaryHeld, with nil read as not held.
+func (r *SchemaResolver) boundaryHeld() bool {
+	return r.BoundaryHeld != nil && r.BoundaryHeld()
 }
 
 // intentCaller is the guard every operation on this plane passes, in this order, before it reads
