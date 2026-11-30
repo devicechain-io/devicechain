@@ -22,7 +22,6 @@ import (
 
 	"github.com/devicechain-io/dc-device-management/internal/intentseam"
 	"github.com/devicechain-io/dc-device-management/model"
-	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/intent"
 	"gorm.io/gorm"
 )
@@ -142,7 +141,7 @@ func buildCostFixture(t *testing.T) (*costFixture, error) {
 		stamp := time.Now().UnixNano()
 		f.tenantA, f.tenantB = fmt.Sprintf("cost-a-%d", stamp), fmt.Sprintf("cost-b-%d", stamp)
 	}
-	f.a, f.b = core.WithTenant(context.Background(), f.tenantA), core.WithTenant(context.Background(), f.tenantB)
+	f.a, f.b = fixtureCtx(f.tenantA), fixtureCtx(f.tenantB)
 	if len(found) == 0 {
 		start := time.Now()
 		for _, side := range []struct {
