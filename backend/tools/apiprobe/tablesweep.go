@@ -142,6 +142,10 @@ func reconcileTableCoverage(
 // exemption, and TestEveryExemptionExplainsItself rejects it. The question each answers
 // is: why is it CORRECT for this table to be empty after a tenant has been fully seeded?
 var tableSweepExemptions = map[string]string{
+	"automation.intent_versions": "written only by publishIntent, which the probe does not exercise: " +
+		"a publish asks device-management to observe the intent's target, and the reason is written in " +
+		"publishesNotCovered. The probe's draft intent covers intents and intent_events; the table's " +
+		"tenant column is proved by the purge coverage gate.",
 	"device-management.automation_review_break_glass": "written only by a break-glass rollback, " +
 		"device-type re-point or device move on a protected profile, which requires a person's sign-in " +
 		"with a second factor verified within the policy's step-up age (15 minutes by default). The " +

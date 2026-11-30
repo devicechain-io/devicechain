@@ -507,6 +507,10 @@ func runReadSweep(ctx context.Context, argv []string) error {
 // A new entry is needed only when a door takes an ambiguous token; a door taking
 // `deviceToken`, or one that is an entity's own read-back, needs nothing.
 var sweepTokenArgs = map[string]string{
+	// The by-token intent read (the row reads back through intents(criteria:)) and the
+	// intent's version history, which is empty because the probe never publishes it.
+	"automation.intent.token":         "intent",
+	"automation.intentVersions.token": "intent",
 	// Both protection reads are keyed by the protected profile, including the empty
 	// break-glass ledger. The policy receipt's own key is not a separate resource.
 	"device-management.automationReviewPolicy.profileToken":     "device-profile",
