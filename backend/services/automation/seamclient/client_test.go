@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"strconv"
 	"testing"
 	"time"
@@ -31,6 +32,11 @@ const tenant = "acme"
 func newClient(t *testing.T, dm *seamtest.DeviceManagement) *seamclient.Client {
 	t.Helper()
 	mint := seamtest.MintServer(t)
+	return clientWithMint(t, dm, mint)
+}
+
+func clientWithMint(t *testing.T, dm *seamtest.DeviceManagement, mint *httptest.Server) *seamclient.Client {
+	t.Helper()
 	host, portStr, err := net.SplitHostPort(mint.Listener.Addr().String())
 	require.NoError(t, err)
 	port, err := strconv.Atoi(portStr)
@@ -306,6 +312,70 @@ func TestThePublishDeadlineEndsAHangingCall(t *testing.T) {
 	require.Equal(t, model.CodeDependencyUnavailable, model.CodeOf(err), "%v", err)
 	require.Less(t, time.Since(start), 5*time.Second)
 	require.Equal(t, before+1, counter(seamclient.OpDigest, seamclient.ResultDeadline))
+}
+
+func TestAFailedTokenMintIsNotADeviceManagementCall(t *testing.T) {
+	for _, status := range []int{http.StatusServiceUnavailable, http.StatusNotFound} {
+		t.Run(strconv.Itoa(status), func(t *testing.T) {
+			mint := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.WriteHeader(status)
+			}))
+			t.Cleanup(mint.Close)
+			dm := seamtest.NewDeviceManagement(t, byField(seamtest.Accepted(3, 5), seamtest.Intersects(false)))
+			c := clientWithMint(t, dm, mint)
+			before := make(map[string]float64)
+			for _, result := range seamclient.Results {
+				before[result] = counter(seamclient.OpDigest, result)
+			}
+			_, err := c.Digest(tenantCtx(t), self, "dim")
+			require.ErrorIs(t, err, svcclient.ErrServiceToken)
+			require.ErrorContains(t, err, "user-management service-token mint failed")
+			require.NotContains(t, err.Error(), "device-management")
+			require.Empty(t, dm.Requests())
+			for _, result := range seamclient.Results {
+				require.Equal(t, before[result], counter(seamclient.OpDigest, result), result)
+			}
+			_, err = model.PhaseA(tenantCtx(t), publishRequest(t), c, model.DefaultRulings())
+			require.Equal(t, model.CodeDependencyUnavailable, model.CodeOf(err), "%v", err)
+			require.Empty(t, dm.Requests())
+		})
+	}
+}
+
+func TestCancellationDuringACallIsNotAPublishDeadline(t *testing.T) {
+	started := make(chan struct{})
+	release := make(chan struct{})
+	dm := seamtest.NewDeviceManagement(t, func(seamtest.Request) seamtest.Reply {
+		close(started)
+		<-release
+		return seamtest.Accepted(3, 5)
+	})
+	t.Cleanup(func() { close(release) })
+	c := newClient(t, dm)
+	ctx, cancel := context.WithCancel(tenantCtx(t))
+	defer cancel()
+	beforeDeadline := counter(seamclient.OpDigest, seamclient.ResultDeadline)
+	beforeError := counter(seamclient.OpDigest, seamclient.ResultError)
+	done := make(chan error, 1)
+	go func() {
+		_, err := c.Digest(ctx, self, "dim")
+		done <- err
+	}()
+	select {
+	case <-started:
+	case <-time.After(5 * time.Second):
+		t.Fatal("device-management did not receive the call")
+	}
+	cancel()
+	select {
+	case err := <-done:
+		require.ErrorIs(t, err, context.Canceled)
+	case <-time.After(5 * time.Second):
+		t.Fatal("cancellation did not end the call")
+	}
+	require.Len(t, dm.Requests(), 1)
+	require.Equal(t, beforeDeadline, counter(seamclient.OpDigest, seamclient.ResultDeadline))
+	require.Equal(t, beforeError+1, counter(seamclient.OpDigest, seamclient.ResultError))
 }
 
 // A call with no tenant is refused before it is sent, and a call never sent is not an attempt:
