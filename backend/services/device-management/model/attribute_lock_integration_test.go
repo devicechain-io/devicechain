@@ -16,7 +16,6 @@ import (
 	"time"
 
 	"github.com/devicechain-io/dc-device-management/schema"
-	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/prometheus/client_golang/prometheus/testutil"
 	"gorm.io/gorm"
 )
@@ -24,7 +23,7 @@ import (
 func attributeLockFixture(t *testing.T) (*Api, context.Context, *Device) {
 	t.Helper()
 	api := NewApi(newPostgresRdbManager(t))
-	ctx, cancel := context.WithTimeout(core.WithTenant(context.Background(), fmt.Sprintf("attr%d", time.Now().UnixNano())), 30*time.Second)
+	ctx, cancel := context.WithTimeout(attributeTestTenant(fmt.Sprintf("attr%d", time.Now().UnixNano())), 30*time.Second)
 	t.Cleanup(cancel)
 	return api, ctx, seedConfiguredDevice(t, api, ctx, []ConfigurationKey{{Key: "k", ValueType: "STRING"}})
 }

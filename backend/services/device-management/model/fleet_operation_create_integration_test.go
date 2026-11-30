@@ -12,7 +12,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 )
@@ -22,7 +21,7 @@ func fleetPGFixture(t *testing.T, devices int) (*Api, context.Context, string, [
 	openTheEngine(t)
 	api := NewApi(newPostgresRdbManager(t))
 	tenant := fmt.Sprintf("fleetcreate%d", time.Now().UnixNano())
-	ctx, cancel := context.WithTimeout(core.WithTenant(context.Background(), tenant), 2*time.Minute)
+	ctx, cancel := context.WithTimeout(attributeTestTenant(tenant), 2*time.Minute)
 	t.Cleanup(cancel)
 	_, err := api.CreateDeviceType(ctx, &DeviceTypeCreateRequest{Token: "sensor"})
 	require.NoError(t, err)
