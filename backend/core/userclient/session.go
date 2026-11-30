@@ -170,11 +170,13 @@ func (s *TenantSession) Query(ctx context.Context, baseURL, query string, variab
 // and ignores the port. A request for any other host is sent without the token, so an
 // allowedHost that names no host yields a client that authenticates nothing.
 //
-// Because the comparison is host-only, a same-host redirect that downgrades the scheme —
-// https://api.example.com to http://api.example.com — stays on the pinned host and keeps
-// the bearer. That is again net/http's own rule, but it means pinning a public TLS
-// endpoint accepts a hop to plaintext on that host: pass a base transport that refuses
-// plaintext if that matters to the caller.
+// The host comparison ignores the scheme, so the client also refuses a redirect that
+// leaves TLS: once any request in the chain used https, a hop to a non-https URL is not
+// followed, even on the pinned host, because the transport would otherwise attach the
+// bearer to it in the clear. An upgrade, http to https on the pinned host, is followed.
+// A request the caller itself sends to an http URL on the pinned host does carry the
+// bearer: choosing the scheme of the first request is the caller's decision, not a
+// redirect's.
 func (s *TenantSession) HTTPClient(allowedHost string) *http.Client {
 	host := normalizeHost(allowedHost)
 	return &http.Client{
@@ -183,6 +185,9 @@ func (s *TenantSession) HTTPClient(allowedHost string) *http.Client {
 		CheckRedirect: func(req *http.Request, via []*http.Request) error {
 			if !hostMatches(host, req.URL) {
 				return fmt.Errorf("userclient: refusing to follow a redirect to %s: this client is pinned to %s", req.URL.Host, host)
+			}
+			if err := refuseTLSDowngrade(req, via); err != nil {
+				return err
 			}
 			if len(via) >= maxRedirects {
 				return fmt.Errorf("userclient: stopped after %d redirects", maxRedirects)

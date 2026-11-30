@@ -31,7 +31,30 @@ func passphraseFileExposure(path string, info fs.FileInfo) string {
 func restrictFileToOwner(string) error { return nil }
 
 // createEscrowTemp creates the temporary file the artifact is written to. os.CreateTemp
-// makes it with mode 0600 here, so it is owner-only from the moment it exists.
-func createEscrowTemp(dir string) (*os.File, error) {
-	return os.CreateTemp(dir, ".escrow-*.tmp")
+// makes it with mode 0600 here, so it is owner-only from the moment it exists, and
+// there is no access list for the create call to refuse.
+func createEscrowTemp(dir string) (f *os.File, refused error, err error) {
+	f, err = createPlainEscrowTemp(dir)
+	return f, nil, err
 }
+
+// reopenForAccessCheck opens name for reading and closes it. It is never asked here
+// (escrowDirIsRemote is false), and the mode is the whole of the answer anyway.
+func reopenForAccessCheck(name string) error {
+	f, err := os.Open(name)
+	if err != nil {
+		return err
+	}
+	return f.Close()
+}
+
+// discardEscrowTemp closes and removes the temporary file f. It is only asked of a
+// file a share locked this account out of, which does not happen here.
+func discardEscrowTemp(f *os.File) error {
+	f.Close()
+	return os.Remove(f.Name())
+}
+
+// escrowDirIsRemote is false here: the mode is the whole of a file's access, on a
+// network mount as anywhere else, so nothing about the write depends on it.
+func escrowDirIsRemote(string) bool { return false }

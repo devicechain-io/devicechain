@@ -416,7 +416,7 @@ func fleetEvidenceOpenCount(tx *gorm.DB, op *FleetOperation) (int64, error) {
 		Count(&open).Error; err != nil {
 		return 0, err
 	}
-	err := tx.Model(&FleetOperationLine{}).Where("operation_id = ? AND posting = ?", op.ID, FleetPostingPlanned).Count(&planned).Error
+	err := tx.Model(&FleetOperationLine{}).Where("operation_id = ? AND "+fleetPlannedPredicate, op.ID).Count(&planned).Error
 	return open + planned, err
 }
 
@@ -446,12 +446,21 @@ func (api *Api) AbortFleetOperation(ctx context.Context, token, actor string) (*
 	})
 }
 
+// fleetLockPlannedLines locks the operation's PLANNED lines in the order every line-locking statement
+// uses, and answers their ids. The posting value is the literal predicate for the reason
+// fleetPlannedRemains gives.
+func fleetLockPlannedLines(tx *gorm.DB, opID uint) ([]uint, error) {
+	var ids []uint
+	err := tx.Model(&FleetOperationLine{}).Where("operation_id = ? AND "+fleetPlannedPredicate, opID).
+		Scopes(fleetLineLockOrder).Pluck("id", &ids).Error
+	return ids, err
+}
+
 // fleetAbortChanges cancels the PLANNED lines and returns the header changes of an abort. An
 // operation that ends with nothing applied holds no evidence, so it is closed at once.
 func fleetAbortChanges(tx *gorm.DB, op *FleetOperation, now time.Time, actor, reason, kind string) (map[string]any, *FleetOperationEvent, error) {
-	var ids []uint
-	if err := tx.Model(&FleetOperationLine{}).Where("operation_id = ? AND posting = ?", op.ID, FleetPostingPlanned).
-		Scopes(fleetLineLockOrder).Pluck("id", &ids).Error; err != nil {
+	ids, err := fleetLockPlannedLines(tx, op.ID)
+	if err != nil {
 		return nil, nil, err
 	}
 	if err := tx.Model(&FleetOperationLine{}).Where("id IN ? AND operation_id = ? AND posting = ?", ids, op.ID, FleetPostingPlanned).

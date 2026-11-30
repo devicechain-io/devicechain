@@ -127,6 +127,10 @@ type BulkChangeGranteeStandingResolver struct{ Qualifies_ *bool }
 
 func (r *BulkChangeGranteeStandingResolver) Qualifies() *bool { return r.Qualifies_ }
 
+type IntentBulkChangeReadinessResolver struct{ Ready_ *bool }
+
+func (r *IntentBulkChangeReadinessResolver) Ready() *bool { return r.Ready_ }
+
 func optional(s string) *string {
 	if s == "" {
 		return nil
@@ -222,4 +226,15 @@ func (r *SchemaResolver) BulkChangeGranteeStanding(ctx context.Context, args str
 		return nil, err
 	}
 	return &BulkChangeGranteeStandingResolver{Qualifies_: q}, nil
+}
+
+func (r *SchemaResolver) IntentBulkChangeReadiness(ctx context.Context) (*IntentBulkChangeReadinessResolver, error) {
+	if err := intentSeamCaller(ctx); err != nil {
+		return nil, err
+	}
+	ready, err := r.GetApi(ctx).IntentBulkChangeReadiness(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return &IntentBulkChangeReadinessResolver{Ready_: ready}, nil
 }

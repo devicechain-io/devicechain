@@ -6,6 +6,7 @@ package model
 import (
 	"context"
 	"database/sql"
+	"strings"
 	"testing"
 	"time"
 
@@ -28,16 +29,60 @@ func requireLiveCounts(t *testing.T, api *Api, tenant, token string, want int64)
 	ctx := core.WithTenant(context.Background(), tenant)
 	for _, table := range []any{&DeviceState{}, &LatestMeasurement{}, &LatestLocation{}, &DroppedMeasurement{}} {
 		var n int64
-		require.NoError(t, api.RDB.DB(ctx).Unscoped().Model(table).Where("device_token = ?", token).Count(&n).Error)
+		// Whether the device has rows here, not how many: withLongText adds a reading.
+		require.NoError(t, api.RDB.DB(ctx).Unscoped().Model(table).Where("device_token = ?", token).Distinct("device_token").Count(&n).Error)
 		require.Equal(t, want, n, "%T tenant=%s token=%s", table, tenant, token)
 	}
+	// Long-text siblings are counted against the readings that can name them, not against
+	// want: a live device has exactly one per retained long reading (often none), and a
+	// gone one has none at all.
+	var siblings, retained int64
+	require.NoError(t, api.RDB.DB(ctx).Model(&LatestMeasurementText{}).Where("device_token = ?", token).Count(&siblings).Error)
+	require.NoError(t, api.RDB.DB(ctx).Unscoped().Model(&LatestMeasurement{}).
+		Where("device_token = ? AND value IS NULL AND length(text_digest) > 0", token).Count(&retained).Error)
+	if want == 0 {
+		require.Zero(t, siblings, "LatestMeasurementText tenant=%s token=%s", tenant, token)
+	} else {
+		require.Equal(t, retained, siblings, "LatestMeasurementText tenant=%s token=%s", tenant, token)
+	}
+}
+
+// withLongText adds a STRING reading long enough to be stored in a sibling, so a lifecycle
+// test can show the sibling goes with its device.
+func withLongText(u ProjectionUpdate) ProjectionUpdate {
+	text := strings.Repeat("long", 300)
+	u.Measurements = append(append([]LatestMeasurementInput(nil), u.Measurements...),
+		LatestMeasurementInput{Name: "mode", TextValue: &text, OccurredTime: u.OccurredAt})
+	return u
+}
+
+// requireLongTextKept asserts a live device kept exactly what withLongText gave it, by NAME:
+// the numeric "temperature" reading and the long "mode" reading, one sibling for "mode" and
+// none for anything else, and (after the inline copy is cleared, as the later contract
+// release's writer would) the full text served from that sibling. Counting survivors against
+// survivors cannot see a deletion that removed both a long reading and its sibling.
+func requireLongTextKept(t *testing.T, api *Api, tenant, token string) {
+	t.Helper()
+	ctx := core.WithTenant(context.Background(), tenant)
+	var names []string
+	require.NoError(t, api.RDB.DB(ctx).Model(&LatestMeasurement{}).Where("device_token = ?", token).Order("name").Pluck("name", &names).Error)
+	require.Equal(t, []string{"mode", "temperature"}, names, "readings of tenant=%s token=%s", tenant, token)
+	var siblings []string
+	require.NoError(t, api.RDB.DB(ctx).Model(&LatestMeasurementText{}).Where("device_token = ?", token).Pluck("name", &siblings).Error)
+	require.Equal(t, []string{"mode"}, siblings, "siblings of tenant=%s token=%s", tenant, token)
+	// Clear only this device's inline copy; the other devices' checks stay independent.
+	require.NoError(t, api.RDB.DB(ctx).Model(&LatestMeasurement{}).
+		Where("device_token = ? AND length(text_digest) > 0", token).UpdateColumn("text_value", nil).Error)
+	got := mustServedReading(t, api, ctx, token, "mode")
+	require.NotNil(t, got.TextValue, "the sibling's text was lost for tenant=%s token=%s", tenant, token)
+	require.Equal(t, strings.Repeat("long", 300), *got.TextValue)
 }
 
 func TestADeletedDevicesLiveStateIsGoneAndAReCreatedDeviceStartsEmpty(t *testing.T) {
 	api := newSQLiteProjectionApi(t, "delete")
 	ctx := core.WithTenant(context.Background(), "a")
 	at := time.Now().UTC().Add(-time.Hour)
-	require.NoError(t, api.MergeProjectionBatch(ctx, []ProjectionUpdate{deletionUpdate("a", "truck-7", at), deletionUpdate("a", "other", at), deletionUpdate("b", "truck-7", at)}))
+	require.NoError(t, api.MergeProjectionBatch(ctx, []ProjectionUpdate{withLongText(deletionUpdate("a", "truck-7", at)), withLongText(deletionUpdate("a", "other", at)), withLongText(deletionUpdate("b", "truck-7", at))}))
 	requireLiveCounts(t, api, "a", "truck-7", 1)
 	// Include a soft-deleted parent: deletion is always unscoped and hard.
 	require.NoError(t, api.RDB.DB(ctx).Where("device_token = ?", "truck-7").Delete(&DeviceState{}).Error)
@@ -46,7 +91,9 @@ func TestADeletedDevicesLiveStateIsGoneAndAReCreatedDeviceStartsEmpty(t *testing
 	require.True(t, applied)
 	requireLiveCounts(t, api, "a", "truck-7", 0)
 	requireLiveCounts(t, api, "a", "other", 1)
+	requireLongTextKept(t, api, "a", "other")
 	requireLiveCounts(t, api, "b", "truck-7", 1)
+	requireLongTextKept(t, api, "b", "truck-7")
 	applied, err = api.ApplyDeviceDeleted(ctx, "truck-7", 17, time.Now().UTC())
 	require.NoError(t, err)
 	require.False(t, applied)

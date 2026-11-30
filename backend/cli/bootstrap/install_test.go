@@ -345,9 +345,9 @@ func TestAnInstancesConnectionLimitCountsItsRelationalAreas(t *testing.T) {
 		// user, device, state, dashboards, commands, notifications, processing, updates.
 		{"no profile is the default", &State{}, 8 * per},
 		{"default", &State{Profile: "default"}, 8 * per},
-		// ...plus ai-inference and outbound-connectors; mcp and the
-		// ingests hold none.
-		{"full", &State{Profile: "full"}, 10 * per},
+		// ...plus ai-inference and outbound-connectors, and automation's migration Job: automation's
+		// own pool is on its own login (areaLoginWired); mcp and the ingests hold none.
+		{"full", &State{Profile: "full"}, 10*per + migrateJobConnections},
 		{"explicit areas win over the profile", &State{Profile: "full",
 			EnabledAreas: []string{"user-management", "event-sources", "event-management", "mcp"}}, 1 * per},
 	} {

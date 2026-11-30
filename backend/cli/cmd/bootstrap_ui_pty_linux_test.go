@@ -35,6 +35,16 @@ const bootstrapUIPTYChildEnv = "DCCTL_BOOTSTRAP_UI_PTY_CHILD"
 // never record the passphrase itself, only whether it arrived.
 const bootstrapUIPTYMarkerEnv = "DCCTL_BOOTSTRAP_UI_PTY_MARKER"
 
+// bootstrapUIPTYHoldEnv, when set, names a file the child's first pipeline step waits
+// for before it returns. With the cluster work faked the run takes no time, so the
+// progress screen is otherwise up only between two frames: whether the renderer drew
+// it at all was a race. Held, the run stays on that screen until the test has seen it.
+const bootstrapUIPTYHoldEnv = "DCCTL_BOOTSTRAP_UI_PTY_HOLD"
+
+// bootstrapUIPTYHoldLimit bounds the hold: a test that never releases it fails the run,
+// it does not hang it.
+const bootstrapUIPTYHoldLimit = 30 * time.Second
+
 // TestBootstrapUIPTYChild is dcctl in the child: the bootstrap command, with fakes for the
 // cluster work.
 func TestBootstrapUIPTYChild(t *testing.T) {
@@ -83,7 +93,24 @@ func TestBootstrapUIPTYChild(t *testing.T) {
 		for _, s := range bootstrap.NewDefaultPipeline().Steps {
 			p.Steps = append(p.Steps, bootstrap.Step{Name: s.Name, Run: func(context.Context, *bootstrap.State) error { return nil }})
 		}
-		p.Steps[0].Run = func(context.Context, *bootstrap.State) error { mark("pipeline ran"); return nil }
+		hold := os.Getenv(bootstrapUIPTYHoldEnv)
+		p.Steps[0].Run = func(ctx context.Context, _ *bootstrap.State) error {
+			mark("pipeline ran")
+			if hold == "" {
+				return nil
+			}
+			for deadline := time.Now().Add(bootstrapUIPTYHoldLimit); ; time.Sleep(20 * time.Millisecond) {
+				if _, err := os.Stat(hold); err == nil {
+					return nil
+				}
+				if ctx.Err() != nil {
+					return ctx.Err()
+				}
+				if time.Now().After(deadline) {
+					return fmt.Errorf("the test never released the held run (%s)", hold)
+				}
+			}
+		}
 		return p
 	}
 	rootCmd.SetArgs(args)
@@ -96,6 +123,7 @@ type bootstrapPTYRun struct {
 	m      *os.File
 	cmd    *exec.Cmd
 	marker string
+	hold   string // the file that releases a held run; empty when the run is not held
 	mu     sync.Mutex
 	out    bytes.Buffer
 	exited chan struct{}
@@ -104,11 +132,28 @@ type bootstrapPTYRun struct {
 
 func startBootstrapUIPTY(t *testing.T, args ...string) *bootstrapPTYRun {
 	t.Helper()
+	return startBootstrapUIPTYRun(t, false, args...)
+}
+
+// startBootstrapUIPTYHeld is startBootstrapUIPTY with the run held on its first pipeline
+// step until release is called.
+func startBootstrapUIPTYHeld(t *testing.T, args ...string) *bootstrapPTYRun {
+	t.Helper()
+	return startBootstrapUIPTYRun(t, true, args...)
+}
+
+func startBootstrapUIPTYRun(t *testing.T, held bool, args ...string) *bootstrapPTYRun {
+	t.Helper()
 	m, s := openCmdPTY(t)
-	r := &bootstrapPTYRun{t: t, m: m, marker: filepath.Join(t.TempDir(), "marker"), exited: make(chan struct{})}
+	dir := t.TempDir()
+	r := &bootstrapPTYRun{t: t, m: m, marker: filepath.Join(dir, "marker"), exited: make(chan struct{})}
 	r.cmd = exec.Command(os.Args[0], "-test.run=^TestBootstrapUIPTYChild$", "-test.count=1")
 	r.cmd.Env = []string{bootstrapUIPTYChildEnv + "=1", bootstrapUIPTYMarkerEnv + "=" + r.marker,
 		"PATH=" + os.Getenv("PATH"), "HOME=" + t.TempDir(), "TERM=xterm-256color", "LANG=C.UTF-8"}
+	if held {
+		r.hold = filepath.Join(dir, "release")
+		r.cmd.Env = append(r.cmd.Env, bootstrapUIPTYHoldEnv+"="+r.hold)
+	}
 	for i, a := range args {
 		r.cmd.Env = append(r.cmd.Env, fmt.Sprintf("%s_%d=%s", bootstrapUIPTYChildEnv, i, a))
 	}
@@ -143,6 +188,17 @@ func startBootstrapUIPTY(t *testing.T, args ...string) *bootstrapPTYRun {
 func (r *bootstrapPTYRun) screen() string { r.mu.Lock(); defer r.mu.Unlock(); return r.out.String() }
 
 func (r *bootstrapPTYRun) markers() string { b, _ := os.ReadFile(r.marker); return string(b) }
+
+// release lets a held run's pipeline go on.
+func (r *bootstrapPTYRun) release() {
+	r.t.Helper()
+	if r.hold == "" {
+		r.t.Fatal("release of a run that is not held")
+	}
+	if err := os.WriteFile(r.hold, nil, 0o600); err != nil {
+		r.t.Fatal(err)
+	}
+}
 
 func (r *bootstrapPTYRun) press(s string) {
 	r.t.Helper()
@@ -221,7 +277,7 @@ func settle() { time.Sleep(900 * time.Millisecond) }
 // run, twice, reaches the run exactly, and never appears on the terminal. Exit 0, with the
 // terminal handed back.
 func TestBootstrapUIPTYTheInstanceJourney(t *testing.T) {
-	r := startBootstrapUIPTY(t, "bootstrap", "local", "acme", "--ui=tui", "--skip-preflight")
+	r := startBootstrapUIPTYHeld(t, "bootstrap", "local", "acme", "--ui=tui", "--skip-preflight")
 	r.waitShows("the instance screen", "Choose the instance to create")
 	if !strings.Contains(stripCSI(r.screen()), "(from the command line)") {
 		t.Fatalf("the instance screen is not seeded with the command line's name:\n%q", r.screen())
@@ -239,7 +295,10 @@ func TestBootstrapUIPTYTheInstanceJourney(t *testing.T) {
 		t.Fatalf("a key typed before the review settled started the run: %q; terminal: %q", m, r.screen())
 	}
 	settle()
-	r.press("\t\r") // Back -> Approve
+	r.press("\t\r") // Back -> Approve: it asks once more
+	r.waitShows("the question", "Create this instance now?")
+	settle()
+	r.press("y")
 	r.waitShows("the passphrase form", passphraseFormWords)
 	pass := bootstrapCanaryPassphrase()
 	r.press(pass)
@@ -249,6 +308,11 @@ func TestBootstrapUIPTYTheInstanceJourney(t *testing.T) {
 	r.press(pass)
 	time.Sleep(300 * time.Millisecond)
 	r.press("\r")
+	// The run is held on its first pipeline step: the progress screen is what is up, and
+	// it names the bootstrap, not an install.
+	r.waitUntil("the held pipeline", func() bool { return strings.Contains(r.markers(), "pipeline ran") })
+	r.waitShows("the progress screen", "Creating the instance")
+	r.release()
 	r.waitShows("the escrow receipt", "Root-key escrow written and checked")
 	r.press("\r")
 	r.waitShows("the instance success", "Instance acme is ready.")
@@ -261,9 +325,6 @@ func TestBootstrapUIPTYTheInstanceJourney(t *testing.T) {
 	}
 	out := r.screen()
 	testkit.AssertNoCanary(t, "the terminal", []byte(out))
-	if !strings.Contains(out, "Creating the instance") {
-		t.Errorf("the progress screen never showed the bootstrap's stage table:\n%q", out)
-	}
 	end := strings.LastIndex(out, "dcctl bootstrap: succeeded")
 	if end < 0 {
 		t.Fatalf("no exit summary:\n%q", out)

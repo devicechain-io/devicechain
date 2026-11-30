@@ -8,12 +8,12 @@
 # A named profile: one of "default", "full", "telemetry", "ingest-only".
 #
 #   default  the standard system: the whole device/telemetry/automation platform.
-#   full     everything this build ships — `default` PLUS the five areas held back
-#            from it: ai-inference, outbound-connectors, mcp, sparkplug-ingest and
-#            lwm2m-ingest. Each carries a decision to make deliberately (a paid
-#            provider key, an egress surface, an agent-facing API, or a device
-#            transport that binds its own inbound port), which is why they are not
-#            in `default`. Of these, outbound-connectors and ai-inference own a secret
+#   full     everything this build ships — `default` PLUS the six areas held back
+#            from it: ai-inference, outbound-connectors, mcp, sparkplug-ingest,
+#            lwm2m-ingest and automation. Each carries a decision to make deliberately (a
+#            paid provider key, an egress surface, an agent-facing API, a device
+#            transport that binds its own inbound port, or a Preview), which is why they
+#            are not in `default`. Of these, outbound-connectors and ai-inference own a secret
 #            store and so need infrastructure.secrets.rootKey below — but so does
 #            notification-management, which is in `default`, so every install owes one.
 #
@@ -115,8 +115,8 @@ instance:
   identitySecret: ""
   # Per-area broker logins: a map of area name to the name of the Secret holding THAT area's login
   # (keys `user` and `password`), mounted into that area ALONE as DC_NATS_USER / DC_NATS_PASSWORD.
-  # An area not listed uses `dci-<id>-nats-<area>`, the Secret `dcctl` writes. mcp and ai-inference
-  # never open a broker connection and mount none. Optional at the pod: an instance whose broker has
+  # An area not listed uses `dci-<id>-nats-<area>`, the Secret `dcctl` writes. mcp, ai-inference and
+  # automation never open a broker connection and mount none. Optional at the pod: an instance whose broker has
   # no per-area logins has none, and when the instance configuration says they exist an area
   # refuses to start without its own rather than connect as the shared login.
   natsLoginSecrets: {}
@@ -125,10 +125,38 @@ instance:
   # endpoint have one; each is mounted into that area ALONE and into user-management, which checks
   # it, at /etc/dci-mint/<area>/credential. An area not listed uses `dci-<id>-mint-<area>`, the
   # Secret `dcctl` writes. The area-bound endpoint enforces the area's authority ceiling on every
-  # token minted through it, and the area's own client never uses the shared service secret. That
-  # is not yet a limit on the area as a whole: until the area is given a restricted instance
-  # document, its pod still mounts the instance document, which carries the shared service secret.
+  # token minted through it, and the area's pod mounts a reduced instance document (below) that
+  # carries no shared credential, the shared service secret included.
   areaMintSecrets: {}
+  # Per-area relational-store logins: a map of area name to the name of the Secret holding THAT
+  # area's own database login (keys `username` and `password`). Only the areas whose serving pods
+  # sign in as a login of their own have one (today: automation); it is projected into that area's
+  # Deployment ALONE as DC_RDB_USER and DC_RDB_PASSWORD, and the pod does not start without it. The
+  # login is `<id>_<area>`, may only read and write rows, and owns nothing; the area's schema is
+  # migrated by its own migration Job, signed in as the instance's login. An enabled area that is
+  # not listed is REFUSED at render: the release cannot create the login, so it must be told where
+  # it is. `dcctl` writes `dci-<id>-rdb-<area>` and sets this; without dcctl, create the login and
+  # its Secret before the install or upgrade and name the Secret here.
+  areaDatabaseSecrets: {}
+  # Per-area generation of that login: a map of area name to a non-secret stamp that changes
+  # whenever the login's password does. It is written onto the area's pod template, so a new
+  # password rolls the pods still holding the old one. `dcctl` sets it from the stamp it writes on
+  # the Secret; an install that manages its own Secrets sets it, or restarts the area's pods itself.
+  areaDatabaseLoginGenerations: {}
+  # The area-bound areas' reduced instance documents. Each such area (automation) mounts
+  # `dci-<id>-config-<area>` at /etc/dci-config in place of the instance document: the same
+  # document reduced to an allow-list of leaves (devicechain.areaDocumentPaths, held to the Go
+  # reducer byte for byte), so its pod holds no shared credential. With inline config the chart
+  # renders it; under existingSecret whoever writes the instance Secret writes this one too (dcctl
+  # does) and states its sha256 here, per area, for the same reason existingSecretChecksum exists.
+  # The area's migration Job mounts a second reduction, `dci-<id>-config-<area>-migrate`: the
+  # database configuration alone, owner credential included. With inline config the chart renders it
+  # as a hook-scoped Secret under that name; under existingSecret it must exist before the install or
+  # upgrade (dcctl writes it), and its sha256 stated in areaMigrateConfigChecksums.<area>.
+  areaConfigChecksums: {}
+  # The sha256 of each such area's migrate document, required under existingSecret (dcctl sets it):
+  # without it the chart refuses to render and names the Secret to create.
+  areaMigrateConfigChecksums: {}
   # Instance-wide configuration mounted at /etc/dci-config/instance and read by
   # every service (infrastructure endpoints + persistence). Rendered verbatim as
   # JSON into a Secret; keys are matched case-insensitively to the Go config struct.
@@ -750,6 +778,24 @@ brokerAdmin:
       cpu: 500m
       memory: 256Mi
 
+# An area's migration Job: the pre-install/pre-upgrade hook that applies the schema of an area whose
+# serving pods sign in as a login of their own (today: automation), signed in as the instance's
+# login, and grants that area's login exactly what it may do. Rendered only when such an area is
+# enabled.
+areaMigration:
+  # The whole migration, including waiting for the relational store to accept connections.
+  activeDeadlineSeconds: 540
+  # A failed attempt is retried this many times before the Job (and so the release) fails. Every
+  # attempt re-applies only what is not applied yet.
+  backoffLimit: 1
+  resources:
+    requests:
+      cpu: 50m
+      memory: 64Mi
+    limits:
+      cpu: 500m
+      memory: 256Mi
+
 # The web console (single-page app). Unlike the functional areas this is a static
 # nginx image (frontend/Dockerfile), not a Go service, so it is a standalone
 # workload rather than part of the area machinery. The cluster ingress serves it
@@ -1288,7 +1334,7 @@ podDisruptionBudget:
   minAvailable: ""
   maxUnavailable: 1
 
-# E7: startupProbe (on /readyz) gives a slow JWKS/DB cold start up to
+# E7: startupProbe (on /readyz; on /startupz, which ignores readiness holds, for an area-bound area) gives a slow JWKS/DB cold start up to
 # periodSeconds * failureThreshold to come up before liveness can fire; the
 # liveness probe keeps a raised failureThreshold so a transient blip won't kill a
 # healthy pod. Readiness still gates Service endpoints on /readyz.
@@ -2528,6 +2574,20 @@ functionalAreas:
     # instance), so every profile but telemetry and ingest-only runs it. It hard-depends on
     # device-management (an update targets devices). It opens a pool on the shared relational
     # store, so it counts toward an instance's connection budget.
+    config: {}
+  automation:
+    # The automation area (Preview): the home of the intent layer. In this release it serves
+    # automationInfo (its limits, its compiler build, and that intents may not act) to a holder of
+    # intent:read, which no role grants by default. OPT-IN: held back from `default` while it is a
+    # Preview, shipped by `full`, or named explicitly (enabledFunctionalAreas: [..., automation]).
+    # It hard-depends on device-management (an intent targets devices) and reads a tenant's
+    # standing from user-management, refusing every request while it cannot confirm it.
+    #
+    # It opens no broker connection. It mints its service tokens with a credential of its own,
+    # in the Secret `dci-<id>-mint-automation` (key `credential`, at least 32 characters), which
+    # dcctl writes; an install that manages its own Secrets must create it (see
+    # instance.areaMintSecrets), or the pod does not start. It opens a pool on the shared
+    # relational store, so it counts toward an instance's connection budget.
     config: {}
   sparkplug-ingest:
     # The Sparkplug ingest service (ADR-069): a stateful Sparkplug B Host Application

@@ -73,10 +73,10 @@ import (
 // What this does not see, deliberately accepted: a reading that reaches the platform afresh is not
 // a redelivery in this sense, whatever its event time — a device that sends an old reading again
 // (an MQTT retransmission after a reconnect, a re-uploaded buffer, an ingest adapter's retry, which
-// is stamped anew), or one whose readings reach the platform out of order. If it is an older match
-// arriving after a newer non-match cleared the alarm more than the memo's lifetime ago, it raises
-// again, stamped before the clear, as every reading did before the frontier bound. Inside that
-// lifetime the last fall refuses it (above). And a first delivery the
+// is stamped anew), or one whose readings reach the platform out of order. An older match arriving
+// // after a newer non-match cleared the alarm is refused by the last fall instead: here against the
+// fall's decision while its memo is held (above), and in latch against its emitted instant at any
+// age. And a first delivery the
 // pipeline held for longer than thresholdRedeliveryBudget (a backlog in device-management) is
 // treated as a possible redelivery: a match in it that is also behind the frontier is refused, as
 // every one was before. A raised series answers to its cursor, not to any of this.
@@ -110,12 +110,14 @@ const thresholdCursorHorizon = 10 * time.Minute
 //
 // There is no horizon exemption as there is behind the cursor: whatever the reason the reading
 // is older than the fall, the fold would ignore it, so refusing it is what keeps the two in step.
-// Once the memo has expired the fall is no longer known here and a match is applied as before.
+// Once the memo has expired the decision instant is no longer known here, but the emitted one is
+// (Engine.lastFall, kept with no horizon), and latch refuses a raise strictly older than it, of
+// every kind and at any age.
 func (e *Engine) olderThanFall(key SeriesKey, t time.Time) bool {
 	e.pruneFellKey(key)
 	memo, ok := e.fell[key]
 	if !ok {
-		return false
+		return false // latch refuses it against the fall's emitted instant (Engine.lastFall)
 	}
 	decided := memo.at
 	if !memo.input.IsZero() {

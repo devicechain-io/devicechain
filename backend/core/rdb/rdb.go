@@ -329,6 +329,15 @@ func (rdb *RdbManager) ExecuteInitialize(ctx context.Context) error {
 	// Both need a tie and are self-healing on restart. But a lock that covers all the DDL
 	// but one is not a serialized migration, it is a smaller race.
 	if err := rdb.WithAdvisoryLock(ctx, AdvisoryLockKey(mtable), func() error {
+		// The migration job only (RunMigrate): reset the owner's default privileges first, so
+		// no table or routine the core tables or the chain create is born granting the runtime
+		// role or PUBLIC anything while pods already serve (ApplyRuntimeGrants repeats it after).
+		if rdb.applyGrantsTo != "" {
+			if err := normalizeDefaultPrivileges(ctx, migrateDB, rdb.Microservice.FunctionalArea,
+				rdb.applyGrantsTo); err != nil {
+				return err
+			}
+		}
 		// The audit journal (ADR-019) is core-owned and migrated here rather than via
 		// each service's migration list, so no per-service wiring is required. It must
 		// exist BEFORE the chain runs: a baseline that seeds rows fires the audit

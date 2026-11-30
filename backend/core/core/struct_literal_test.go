@@ -84,6 +84,22 @@ func TestStructLiteralMicroserviceMethods(t *testing.T) {
 			ms.MarkNotLive(errors.New("gone"))
 			assert.ErrorContains(t, ms.Live(), "gone")
 		}},
+		// Readiness holds work at their zero value, like the liveness latch.
+		{name: "HoldReadiness", call: func(t *testing.T, ms *Microservice) {
+			ms.HoldReadiness("literal")
+			assert.True(t, ms.readinessHeld())
+		}},
+		{name: "ReleaseReadiness", call: func(t *testing.T, ms *Microservice) {
+			ms.ReleaseReadiness("never-held")
+			assert.False(t, ms.readinessHeld())
+		}},
+		// Readiness conditions work at their zero value: a struct literal has none, and one
+		// added is evaluated by the probe exactly as on a constructed Microservice.
+		{name: "AddReadinessCondition", call: func(t *testing.T, ms *Microservice) {
+			assert.True(t, ms.readinessConditionsMet())
+			ms.AddReadinessCondition("never", func() error { return errors.New("not yet") })
+			assert.False(t, ms.readinessConditionsMet())
+		}},
 		{name: "NewHttpServer", call: func(t *testing.T, ms *Microservice) { assert.NotNil(t, ms.NewHttpServer(0)) }},
 		{name: "NewOpsServer", call: func(t *testing.T, ms *Microservice) {
 			server := ms.NewOpsServer()
@@ -127,6 +143,16 @@ func TestStructLiteralMicroserviceMethods(t *testing.T) {
 			if assert.Error(t, err, "it must read the directory it was given") {
 				assert.Contains(t, err.Error(), "/nonexistent/dc-area-config/literal-area")
 			}
+		}},
+		// The migration Job's load: safe, and refused here before anything is read, since a
+		// struct literal names no valid instance and no area with a migration Job. The error
+		// is asserted rather than discarded, so a version that loaded on regardless fails.
+		{name: "PrepareMigrate", call: func(t *testing.T, ms *Microservice) {
+			assert.Error(t, ms.PrepareMigrate(), "a struct literal is no area's migration Job")
+		}},
+		{name: "PrepareMigrateFrom", call: func(t *testing.T, ms *Microservice) {
+			assert.Error(t, ms.PrepareMigrateFrom("/nonexistent/dc-instance-config", "/nonexistent/dc-area-config"),
+				"a struct literal is no area's migration Job")
 		}},
 		{name: "ExecuteInitialize", call: func(t *testing.T, ms *Microservice) { _ = ms.ExecuteInitialize(ctx) }},
 		{name: "ExecuteStart", call: func(t *testing.T, ms *Microservice) { assert.NoError(t, ms.ExecuteStart(ctx)) }},

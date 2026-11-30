@@ -41,6 +41,7 @@ const reducedAutomationDoc = `{
 const (
 	plantedDBPassword   = "s3cr3t-db-password-planted"
 	plantedNatsPassword = "s3cr3t-nats-password-planted"
+	plantedAreaPassword = "the-areas-own-login-password"
 )
 
 // richDocs are otherwise-valid instance documents, each carrying one KNOWN credential key: the
@@ -72,9 +73,15 @@ func keepProcessState(t *testing.T) {
 	require.NoError(t, eventtime.SetProducerWireFormat(eventtime.WireLegacy))
 }
 
+// newAreaBoundService is automation's serving pod as the chart starts it: its area, its instance,
+// and its own database login in the environment (DC_RDB_USER / DC_RDB_PASSWORD, which a serving pod
+// of automation must have), so a load that gets past the decode succeeds and one that fails was
+// refused by the decode.
 func newAreaBoundService(t *testing.T) *Microservice {
 	t.Helper()
-	ms := &Microservice{FunctionalArea: areaBoundArea, Readiness: NewReadinessGate()}
+	t.Setenv(config.EnvRdbUser, "acme_"+areaBoundArea)
+	t.Setenv(config.EnvRdbPassword, plantedAreaPassword)
+	ms := &Microservice{InstanceId: "acme", FunctionalArea: areaBoundArea, Readiness: NewReadinessGate()}
 	ms.UseMetricsRegistry(prometheus.NewRegistry())
 	return ms
 }
@@ -109,6 +116,9 @@ func TestAnAreaBoundAreaLoadsItsReducedDocumentAndRunsTheSharedSetup(t *testing.
 	assert.NoError(t, ms.Readiness.AudiencePolicy().Admit(claimsWithAud("https://iot.example.com/api/mcp"), auth.PlaneGraphQL),
 		"the document's audience policy is installed")
 	assert.Empty(t, ms.InstanceConfiguration.Infrastructure.Nats.Auth.Password)
+	// The database login is the area's own, from its environment: the reduced document carries none.
+	assert.Equal(t, "acme_automation", ms.InstanceConfiguration.Persistence.Rdb.Configuration["username"])
+	assert.Equal(t, plantedAreaPassword, ms.InstanceConfiguration.Persistence.Rdb.Configuration["password"])
 }
 
 // 🔴 THE GATE. The instance document, carrying a credential the area must never hold, is refused

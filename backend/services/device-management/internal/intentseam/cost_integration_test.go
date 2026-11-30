@@ -16,6 +16,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -640,14 +641,28 @@ func TestCostGatePreview(t *testing.T) {
 }
 
 // Two device-management processes (two seams) under the semaphore's maximum: 4 digests and 4
-// walks in flight, a ninth statement refused SEAM_BUSY, and the latency of an ordinary read
-// recorded before and during. Only at the full scale: the small fixture is too quick to load.
+// walks in flight, sustained across the whole window in which the latency of an ordinary read is
+// recorded, against the same latency recorded before. Only at the full scale: the small fixture
+// is too quick to load. That each process refuses a ninth statement SEAM_BUSY at that maximum is
+// TestTwoProcessesEachRefuseAStatementPastTheirLimit's, which holds the slots deterministically
+// rather than hoping a statement lands while they are all taken.
+//
+// The window opens only once every worker has had a statement admitted and answered (an entry
+// barrier: a worker that has not yet been admitted may never be, and one that has is looping),
+// and every worker keeps issuing statements until the window has closed. A worker that stopped
+// early, or began nothing inside the window, would leave part of it unloaded, so the test fails
+// if any did.
+//
+// 🔴 Without DC_IT_INTENT_COST it SKIPS, never passes: a PASS here would claim the ordinary-read
+// p99 bound was measured when nothing ran. The skip is allowlisted (hack/silent-skip-allowlist.txt)
+// so the integration job states it rather than hiding it, and the measurement is the full-scale
+// cost run's to make.
 func TestCostGateConcurrency(t *testing.T) {
-	f := seedCost(t)
-	if !f.sc.full {
-		t.Log("the concurrency row runs at the full scale (DC_IT_INTENT_COST=1)")
-		return
+	if !costScaleFromEnv(t).full {
+		t.Skip("not measured: the concurrency row (4 digests and 4 walks in flight, ordinary-read p99) " +
+			"runs only at the full scale; set DC_IT_INTENT_COST=1 on a quiet host")
 	}
+	f := seedCost(t)
 	rep := newCostReport(t)
 	pods := []*model.Api{newSeamApi(t), newSeamApi(t)}
 	read := func(d time.Duration) []time.Duration {
@@ -669,59 +684,134 @@ func TestCostGateConcurrency(t *testing.T) {
 	}
 	before := p99(read(5 * time.Second))
 	dense := model.IntentSeamTarget{GroupToken: "sel-dense", Version: f.versions["dense"]}
+
+	// worker is one statement stream: it answers admitted after its first answered statement,
+	// counts the statements it begins while the window is open, knows whether it is in a statement
+	// now (a digest can outlast the window, so one already running when it opens loads it too),
+	// and notes when it stopped.
+	type worker struct {
+		admitted   chan struct{}
+		once       sync.Once
+		statements atomic.Int64
+		inFlight   atomic.Bool
+		loadedOpen bool
+		stoppedAt  atomic.Int64 // UnixNano; 0 while running
+	}
 	var wg sync.WaitGroup
 	var mu sync.Mutex
 	var digestTimes []time.Duration
 	var failures []error
-	start := make(chan struct{})
+	var windowOpen atomic.Bool
+	stop := make(chan struct{})
+	fail := func(err error) {
+		mu.Lock()
+		failures = append(failures, err)
+		mu.Unlock()
+	}
+	var workers []*worker
+	var walks []*loadWalk // read only after wg.Wait
+	spawn := func(statement func() (busy bool, err error)) {
+		w := &worker{admitted: make(chan struct{})}
+		workers = append(workers, w)
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			defer func() { w.stoppedAt.Store(time.Now().UnixNano()) }()
+			for {
+				select {
+				case <-stop:
+					return
+				default:
+				}
+				w.inFlight.Store(true)
+				if windowOpen.Load() {
+					w.statements.Add(1)
+				}
+				busy, err := statement()
+				w.inFlight.Store(false)
+				if err != nil {
+					fail(err)
+					return
+				}
+				if !busy {
+					w.once.Do(func() { close(w.admitted) })
+				}
+			}
+		}()
+	}
 	for _, pod := range pods {
 		for range 2 {
-			wg.Add(2)
-			go func() {
-				defer wg.Done()
-				<-start
-				took := timed(func() {
-					if _, err := pod.ConfigurationKeyStateDigest(f.a, dense, fillSmall); err != nil {
-						mu.Lock()
-						failures = append(failures, err)
-						mu.Unlock()
-					}
-				})
-				mu.Lock()
-				digestTimes = append(digestTimes, took)
-				mu.Unlock()
-			}()
-			go func() {
-				defer wg.Done()
-				<-start
-				var after int64
-				for {
-					page, err := pod.ConfigurationKeyState(f.a, dense, fillSmall, after, intentseam.MaxPageRows)
-					if err != nil {
-						var se *intentseam.Error
-						if errors.As(err, &se) && se.Code == intentseam.CodeSeamBusy {
-							continue // a walk retries a busy page, as the area does with backoff
-						}
-						mu.Lock()
-						failures = append(failures, err)
-						mu.Unlock()
-						return
-					}
-					if page.NextCursor == 0 {
-						return
-					}
-					after = page.NextCursor
+			// A rejected answer has a nil error and reads no fleet, so it is a failure here, not
+			// load: each digest must be of every dense member, and each walk page an answer.
+			spawn(func() (bool, error) {
+				var d *intentseam.DigestAnswer
+				var err error
+				took := timed(func() { d, err = pod.ConfigurationKeyStateDigest(f.a, dense, fillSmall) })
+				if err == nil {
+					err = checkLoadDigest(d, f.members["dense"])
 				}
-			}()
+				if err == nil {
+					mu.Lock()
+					digestTimes = append(digestTimes, took)
+					mu.Unlock()
+				}
+				return false, err
+			})
+			var after int64
+			walk := &loadWalk{want: f.members["dense"]}
+			walks = append(walks, walk)
+			spawn(func() (bool, error) {
+				page, err := pod.ConfigurationKeyState(f.a, dense, fillSmall, after, intentseam.MaxPageRows)
+				if err != nil {
+					var se *intentseam.Error
+					if errors.As(err, &se) && se.Code == intentseam.CodeSeamBusy {
+						return true, nil // a walk retries a busy page, as the area does with backoff
+					}
+					return false, err
+				}
+				if err := walk.page(page); err != nil {
+					return false, err
+				}
+				after = page.NextCursor // a finished walk starts over at 0
+				return false, nil
+			})
 		}
 	}
-	close(start)
+	barrier := time.After(2 * time.Minute)
+	for i, w := range workers {
+		select {
+		case <-w.admitted:
+		case <-barrier:
+			close(stop)
+			wg.Wait()
+			t.Fatalf("worker %d had no statement admitted within 2m (failures: %v); the window would not be loaded", i, failures)
+		}
+	}
+	windowOpen.Store(true)
+	windowStart := time.Now()
+	for _, w := range workers {
+		w.loadedOpen = w.inFlight.Load()
+	}
 	during := p99(read(5 * time.Second))
+	windowEnd := time.Now()
+	windowOpen.Store(false)
+	close(stop)
 	wg.Wait()
+	for i, w := range workers {
+		if n := w.statements.Load(); n == 0 && !w.loadedOpen {
+			t.Errorf("worker %d began no statement inside the window: it did not load it", i)
+		}
+		if stopped := time.Unix(0, w.stoppedAt.Load()); stopped.Before(windowEnd) {
+			t.Errorf("worker %d stopped %s into a %s window", i, stopped.Sub(windowStart), windowEnd.Sub(windowStart))
+		}
+	}
+	if len(digestTimes) == 0 {
+		t.Fatalf("no digest of the dense target was answered (failures: %v)", failures)
+	}
 	sort.Slice(digestTimes, func(i, j int) bool { return digestTimes[i] < digestTimes[j] })
 	rep.record(t, "concurrency/2pods", map[string]any{"digestMaxMs": digestTimes[len(digestTimes)-1].Milliseconds(),
 		"readP99BeforeMs": float64(before.Microseconds()) / 1000, "readP99DuringMs": float64(during.Microseconds()) / 1000,
-		"failures": len(failures)}, nil)
+		"failures": len(failures), "walksCompleted": completedWalks(walks)}, nil)
 	for _, err := range failures {
 		t.Errorf("a statement failed under concurrency: %v", err)
 	}

@@ -96,7 +96,7 @@ list (not both). An empty selection resolves to `default`.
 | Profile | Functional areas |
 |---|---|
 | `default` | user-management, device-management, event-sources, event-management, device-state, dashboard-management, command-delivery, notification-management, event-processing, update-management |
-| `full` | everything in `default`, plus `ai-inference`, `outbound-connectors`, `mcp`, `sparkplug-ingest`, `lwm2m-ingest` |
+| `full` | everything in `default`, plus `ai-inference`, `outbound-connectors`, `mcp`, `sparkplug-ingest`, `lwm2m-ingest`, `automation` |
 | `telemetry` | user-management, device-management, event-sources, event-management, device-state, dashboard-management |
 | `ingest-only` | user-management, device-management, event-sources |
 
@@ -149,13 +149,14 @@ document Helm was given, not the one in the cluster, so a Secret edited by any o
 route updates the file the pods have mounted and restarts nothing: every process goes
 on serving the config it started with while `kubectl get secret` shows the new one.
 
-Four constraints come with this path, and each exists because the chart stops being the
+Five constraints come with this path, and each exists because the chart stops being the
 document's author:
 
 | Value | Why |
 | --- | --- |
 | `instance.existingSecret` must be `dci-<instance.id>-config` | `dcctl` reads the config back by that name to decide whether the instance already exists, and reads a missing Secret as a **fresh install**. Any other name makes the next bootstrap re-run mint a new root key and new database and broker credentials over a live instance. |
 | `instance.existingSecretChecksum` is **required** — the sha256 of the `instance` document | The pod annotation that rolls workloads on a config change normally hashes the document the chart writes. With an external Secret there is none, so the annotation would be a constant and a rotated credential would apply cleanly, restart nothing, and report success. |
+| `instance.areaConfigChecksums.<area>` is **required** for each enabled area-bound area (`automation`), and the Secrets `dci-<instance.id>-config-<area>` and `dci-<instance.id>-config-<area>-migrate` must exist, with `instance.areaMigrateConfigChecksums.<area>` stating the second one's sha256 | An area-bound area mounts the first Secret's reduced copy of the instance document, which carries no shared credential, in place of the instance document; its migration Job mounts the second, the instance document reduced to the database configuration. The chart cannot render or hash them from an external Secret, so whoever writes the instance Secret writes these too (`dcctl` does) and states the first one's sha256. |
 | `metrics.natsBrokerHost` is required when `metrics.natsPodMonitor` is on | The PodMonitor's target namespace is derived from the broker hostname in the config. The chart would otherwise use its own default and monitor a namespace this instance may not use — collecting nothing, silently. |
 | `networkPolicy.externalConfigPorts` is required when `networkPolicy.enabled` is on | The egress rule's ports come from the config for the same reason. A port that does not match silently blocks the services' own egress, which presents as a broker or database outage. |
 
@@ -422,6 +423,12 @@ for `outbound-connectors` that permits DNS, the platform's own datastores and se
 the public internet — and nothing else. It is defence in depth against a defect in the
 in-process check, not what makes the boundary hold.
 
+With the `automation` area enabled, the same switch also renders an egress `NetworkPolicy` for
+it: cluster DNS, `user-management` (its public and internal ports), `device-management`'s public
+port and the relational store, and nothing else. It has no broker rule and no internet rule,
+because the area talks to the platform over HTTP only. Either area enabled is enough for the
+switch to render; with neither, the chart refuses it.
+
 **It only does anything if your CNI enforces NetworkPolicy.** The object is ordinary
 Kubernetes API and every cluster accepts and stores it, so `kubectl get netpol` shows it
 whether or not anything acts on it. Most production CNIs enforce policy; so does the one
@@ -523,8 +530,8 @@ re-opens every private address for every tenant.
 - Optional (`blobStorage.persistence.enabled=true`, filesystem backend): a
   `PersistentVolumeClaim` (`dci-<id>-blob`) mounted into `blobStorage.mountAreas`
   at the store directory.
-- The broker administrator (`brokerAdmin.enabled=true`, on by default): the chart's
-  one **hook**. A `Job` named `<instance.id>-broker-admin` runs as a Helm `pre-install` and
+- The broker administrator (`brokerAdmin.enabled=true`, on by default): a chart
+  **hook**. A `Job` named `<instance.id>-broker-admin` runs as a Helm `pre-install` and
   `pre-upgrade` hook, before any other object of the release is created or changed. It is
   the only workload that creates, updates or deletes the broker's streams and key-value
   buckets, and the only one that mounts the broker-administration login
@@ -536,11 +543,28 @@ re-opens every private address for every tenant.
   `instance.existingSecret`, the instance config Secret). Set `brokerAdmin.enabled=false`
   only if you create and reconcile the streams and buckets yourself with the
   `dc-broker-admin` image (`dc-broker-admin reconcile --areas <area>,...`).
+- An area's migration Job (when `automation` is enabled): a `Job` named
+  `<instance.id>-automation-migrate` (shortened with a digest when that exceeds 63 characters),
+  also a `pre-install` and `pre-upgrade` hook, running `automation migrate` signed in as the
+  instance's database login. It mounts `dci-<id>-config-automation-migrate`, the instance document
+  reduced to the database configuration, never the instance document itself: with inline config the
+  chart renders it as a hook-scoped Secret, and under `instance.existingSecret` it must exist before
+  the install or upgrade (`dcctl` writes it), with its sha256 in
+  `instance.areaMigrateConfigChecksums.automation`, or the chart refuses to render. A Secret that is
+  missing or has no `instance` key anyway fails the Job at once, naming it. It applies the area's schema and grants the area's own login,
+  `<id>_automation`, exactly the row privileges the area uses; the area's pods sign in as that
+  login (from the Secret `dci-<id>-rdb-automation`, or the one `instance.areaDatabaseSecrets`
+  names), issue no schema changes, and refuse to serve until the Job has run. Like the broker
+  administrator's, a failed Job fails the release and is kept for its log. It does not depend on
+  `brokerAdmin.enabled`. Without dcctl, the area's login and its Secret must exist before the
+  install or upgrade, and `instance.areaDatabaseSecrets.automation` must name the Secret: with
+  automation enabled and no Secret named, the chart refuses to render. `dcctl install` and
+  `dcctl upgrade` create both and set the value.
 - The web console (`frontend.enabled=true`, on by default): a static nginx
   `Deployment` + `Service` serving the Vite/React SPA. Disable for
   headless/ingest-only instances.
 - Optional (`networkPolicy.enabled=true`): an egress `NetworkPolicy` for
-  `outbound-connectors`. Requires a policy-enforcing CNI to do anything; see
+  `outbound-connectors`, and one for `automation` when it is enabled. Requires a policy-enforcing CNI to do anything; see
   "Bounding tenant egress" above.
 - Optional (`ingress.enabled=true`): the instance's routing on one host, in one of two forms
   chosen by `ingress.controller`. `gateway` (the default) renders a Gateway API `Gateway` and
@@ -613,7 +637,11 @@ generated from the schema; do not edit it by hand.
 | `instance.superuserSecret` | string | `""` | Name of the Secret holding the superuser's seed password under key `password`, projected into user-management as DC_SUPERUSER_PASSWORD and read only to seed an empty identity table. Empty means dci-&lt;id&gt;-superuser, the Secret dcctl bootstrap generates per instance. There is no default password: an install made without dcctl must create this Secret before user-management first starts, or it refuses to seed the superuser. |
 | `instance.calloutSecret` | string | `""` | Name of the Secret holding the device auth callout's seeds (keys issuerSeed and xkeySeed), projected into device-management ALONE as DC_CALLOUT_ISSUER_SEED and DC_CALLOUT_XKEY_SEED. Empty means dci-&lt;id&gt;-callout, the Secret dcctl writes. The pod reference is optional, so an instance with no callout starts; when the instance configuration says the broker runs one, device-management refuses to start without the seeds. |
 | `instance.identitySecret` | string | `""` | Name of the Secret holding the password for the broker's identity account (key `password`), projected into user-management ALONE as DC_NATS_IDENTITY_PASSWORD. That account holds the sign-in buckets (refresh tokens, OAuth and single sign-on codes) where no other service login can read or copy them. Empty means dci-&lt;id&gt;-identity, the Secret dcctl writes. The pod reference is optional, so an instance whose broker has no identity account starts; when the instance configuration says the account exists, user-management refuses to start without the password. |
-| `instance.areaMintSecrets` | object | `{}` | Area-bound mint credentials: a map of area name to the name of the Secret holding that area's service-token mint credential (key `credential`). Only areas that mint through the area-bound endpoint have one; each is mounted into that area ALONE and into user-management, which checks it, at /etc/dci-mint/&lt;area&gt;/credential. An area not listed uses dci-&lt;id&gt;-mint-&lt;area&gt;, the Secret dcctl writes. The area-bound endpoint enforces the area's authority ceiling on every token minted through it, and the area's own client never uses the shared service secret. That is not yet a limit on the area as a whole: until the area is given a restricted instance document, its pod still mounts the instance document, which carries the shared service secret. |
+| `instance.areaMintSecrets` | object | `{}` | Area-bound mint credentials: a map of area name to the name of the Secret holding that area's service-token mint credential (key `credential`). Only areas that mint through the area-bound endpoint have one; each is mounted into that area ALONE and into user-management, which checks it, at /etc/dci-mint/&lt;area&gt;/credential. An area not listed uses dci-&lt;id&gt;-mint-&lt;area&gt;, the Secret dcctl writes. The area-bound endpoint enforces the area's authority ceiling on every token minted through it, and the area's pod mounts a reduced instance document that carries no shared credential, the shared service secret included. |
+| `instance.areaDatabaseSecrets` | object | `{}` | Per-area relational-store logins: a map of area name to the name of the Secret holding that area's own database login (keys `username` and `password`). Only areas whose serving pods sign in as a login of their own have one (today automation); it is projected into that area's Deployment ALONE as DC_RDB_USER and DC_RDB_PASSWORD, and the pod does not start without it. The login is &lt;id&gt;_&lt;area&gt;, owns nothing and may only read and write rows; the area's schema is migrated by its own migration Job, signed in as the instance's login. An enabled area that is not listed is refused at render, since the release cannot create the login: dcctl writes dci-&lt;id&gt;-rdb-&lt;area&gt; and sets this; without dcctl, create the login and its Secret before the install or upgrade and name the Secret here. |
+| `instance.areaDatabaseLoginGenerations` | object | `{}` | Per-area generation of the area's own database login: a map of area name to a non-secret stamp that changes whenever that login's password does. It is written onto the area's pod template as devicechain.io/rdb-login-generation, so a new password rolls the pods still holding the old one. dcctl sets it from the stamp it writes on the Secret. |
+| `instance.areaConfigChecksums` | object | `{}` | Required under existingSecret for each enabled area-bound area (automation): a map of area name to the sha256 of the `instance` document in that area's own Secret, dci-&lt;id&gt;-config-&lt;area&gt;, as 64 lowercase hex characters. An area-bound area mounts that reduced document in place of the instance document, so its pods hold no shared credential; the chart cannot read the Secret, so this digest is what rolls the area's pods when it changes. dcctl writes both the Secret and this value. Ignored with inline config, where the chart renders the reduced document and hashes it itself. |
+| `instance.areaMigrateConfigChecksums` | object | `{}` | Required under existingSecret for each enabled area whose migration Job mounts a reduced document (automation): a map of area name to the sha256 of the `instance` document in dci-&lt;id&gt;-config-&lt;area&gt;-migrate, the instance document reduced to its database configuration, as 64 lowercase hex characters. The chart cannot create or read that Secret, so the release states it; without the value the chart refuses to render, naming the Secret. dcctl writes both the Secret and this value. Ignored with inline config, where the chart renders the document itself. |
 | `instance.natsLoginSecrets` | object | `{}` | Per-area broker logins: a map of area name to the name of the Secret holding that area's login (keys `user` and `password`), projected into that area ALONE as DC_NATS_USER and DC_NATS_PASSWORD. An area not listed uses dci-&lt;id&gt;-nats-&lt;area&gt;, the Secret dcctl writes. mcp and ai-inference never open a broker connection and mount none. The pod reference is optional, so an instance whose broker has no per-area logins starts; when the instance configuration says they exist, an area refuses to start without its own. |
 | `instance.config` | object | - | The instance configuration document (infrastructure, persistence, per-service settings), written into the dci-&lt;id&gt;-config Secret. The chart validates only the envelope and the few keys named below; each service validates its own part at startup. Under existingSecret this block is not the mounted document, but templates still read its defaults; restate the ports in networkPolicy.externalConfigPorts and the broker host in metrics.natsBrokerHost. |
 | `instance.config.infrastructure` | object | - | Settings shared by every service in the instance: messaging, secrets and the HTTP edge. The chart validates only the keys named below; each service validates the rest at startup. |
@@ -656,7 +684,7 @@ generated from the schema; do not edit it by hand.
 | `image.tag` | string | `""` | Image tag for every service. Empty uses the chart's appVersion, which a release sets to the release tag, so a packaged chart deploys the matching images with no override. |
 | `image.pullPolicy` | string | `"IfNotPresent"` | Kubernetes imagePullPolicy applied to every container. |
 | `service` | object | - | The Service exposed for each functional area. |
-| `service.port` | integer | `8080` | Public HTTP port every service listens on. It serves the GraphQL API; /healthz, /readyz and /metrics are on the separate ops port 8083, which no route targets. |
+| `service.port` | integer | `8080` | Public HTTP port every service listens on. It serves the GraphQL API; /healthz, /readyz, /startupz and /metrics are on the separate ops port 8083, which no route targets. |
 | `eventSources` | object | - | Settings that belong to the event-sources area alone. |
 | `eventSources.ingestMetering` | string | `"legacy"` | How event-sources meters a message against its tenant's ingest ceiling. legacy is the gate as it has always run. lagCredit meters fresh traffic at pod time with a measured reader-lag credit, so a short platform stall cannot shed a tenant that stayed within its ceiling, measured per replica from the broker's own delivery metadata. Rendered as the EVENT_SOURCES_INGEST_METERING environment variable, not as an instance configuration key. |
 | `eventEnvelopesEnabled` | boolean | `false` | Restates whether either event-envelope switch is on, for the event-processing memory floor. Under instance.existingSecret the chart cannot read instance.config.infrastructure.messaging.envelopes, so dcctl sets this from the document it wrote. |
@@ -689,8 +717,8 @@ generated from the schema; do not edit it by hand.
 | `serviceAccount.name` | string | `""` | ServiceAccount name. Empty uses dc-&lt;instance.id&gt;. |
 | `serviceAccount.annotations` | object | `{}` | Annotations on the ServiceAccount, for an IAM-role-for-service-accounts or workload-identity binding. |
 | `serviceAccount.automountToken` | boolean | `false` | Mount the ServiceAccount API token into the pods. Default false, since the services do not use it. |
-| `networkPolicy` | object | - | Optional egress NetworkPolicy for outbound-connectors, a network-level second layer over the egress guard every tenant connector already dials through. Off by default. It only has effect on a CNI that enforces NetworkPolicy, and traffic it denies is dropped rather than refused, so a missing peer shows up as timeouts. The blocked address space is fixed in the template; the old blocked-range keys are rejected, and additionalAllowedCidrs is the way to permit a destination. |
-| `networkPolicy.enabled` | boolean | `false` | Render the egress NetworkPolicy for outbound-connectors. Check that your CNI enforces policy before treating it as a control. |
+| `networkPolicy` | object | - | Optional egress NetworkPolicies for outbound-connectors and, when it is enabled, the automation area (DNS, user-management, device-management and the relational store only, no broker): a network-level second layer over the egress guard every tenant connector already dials through. Off by default. It only has effect on a CNI that enforces NetworkPolicy, and traffic it denies is dropped rather than refused, so a missing peer shows up as timeouts. The blocked address space is fixed in the template; the old blocked-range keys are rejected, and additionalAllowedCidrs is the way to permit a destination. |
+| `networkPolicy.enabled` | boolean | `false` | Render the egress NetworkPolicies for outbound-connectors and, when enabled, automation; at least one of the two areas must be enabled. Check that your CNI enforces policy before treating it as a control. |
 | `networkPolicy.infrastructureNamespaceSelector` | object | `{"devicechain.io/component":"infrastructure"}` | Labels selecting the namespace that holds NATS and PostgreSQL. The OpenTofu-created infrastructure namespace carries the default pair. If you brought your own, set the labels it actually has; an empty selector is refused at render time. |
 | `networkPolicy.dnsNamespaceSelector` | object | `{"kubernetes.io/metadata.name":"kube-system"}` | Labels selecting the namespace that serves cluster DNS. The default matches kube-system on any cluster that labels namespaces with kubernetes.io/metadata.name (Kubernetes 1.21 and later). |
 | `networkPolicy.additionalAllowedCidrs` | array | `[]` | Extra destinations to permit, as CIDRs. Two reasons to need it: a CNI that evaluates egress before service load-balancing, so Service ClusterIPs match no pod selector and must be allowed by their Service CIDR (kubeadm default 10.96.0.0/12), and a tenant's broker or webhook on a private address such as a peered VPC. Each entry opens that range for every tenant connector, so keep it as narrow as you can. It does not affect mail, which is notification-management's path. |
@@ -701,7 +729,7 @@ generated from the schema; do not edit it by hand.
 | `podDisruptionBudget.enabled` | boolean | `true` | Render the PodDisruptionBudgets. |
 | `podDisruptionBudget.minAvailable` | integer or string | `""` | Minimum pods that must stay available, as a count or percentage. Leave empty when using maxUnavailable. |
 | `podDisruptionBudget.maxUnavailable` | integer or string | `1` | Maximum pods that may be unavailable, as a count or percentage. Leave empty when using minAvailable. |
-| `startupProbe` | object | - | Startup probe on /readyz. It gives a slow cold start (identity keys, database) up to periodSeconds times failureThreshold to come up before the liveness probe can act. |
+| `startupProbe` | object | - | Startup probe on /readyz, or on /startupz for an area that takes readiness holds (it answers as /readyz does but ignores them, so a hold never restarts a pod). It gives a slow cold start (identity keys, database) up to periodSeconds times failureThreshold to come up before the liveness probe can act. |
 | `startupProbe.periodSeconds` | integer | `5` | Seconds between startup probe attempts. |
 | `startupProbe.failureThreshold` | integer | `30` | Consecutive startup probe failures before the container is restarted. |
 | `livenessProbe` | object | - | Liveness probe on /healthz. Readiness gates Service endpoints on /readyz separately. |
@@ -741,6 +769,10 @@ generated from the schema; do not edit it by hand.
 | `brokerAdmin.backoffLimit` | integer | `1` | How many times a failed attempt is retried before the Job, and so the release, fails. |
 | `brokerAdmin.allowCeilingShrink` | boolean | `false` | Let the administrator lower the byte or message ceiling of inbound-events, resolved-events or the device capture stream below what the stream holds. That discards its oldest messages at once, read or not, including replay history and events devices were told were accepted, so it is refused unless this is set. Set it for the one upgrade that deliberately shortens the runway, then unset it. |
 | `brokerAdmin.resources` | object | see values.yaml | Resource requests and limits for the Job's container. |
+| `areaMigration` | object | - | An area's migration Job: the pre-install/pre-upgrade hook that applies the schema of an area whose serving pods sign in as a login of their own (today automation), signed in as the instance's login, and grants that area's login exactly what it may do. Rendered only when such an area is enabled. |
+| `areaMigration.activeDeadlineSeconds` | integer | `540` | How long the whole migration may take, including waiting for the relational store to accept connections. |
+| `areaMigration.backoffLimit` | integer | `1` | How many times a failed attempt is retried before the Job, and so the release, fails. Every attempt re-applies only what is not applied yet. |
+| `areaMigration.resources` | object | see values.yaml | Resource requests and limits for the Job's container. |
 | `frontend` | object | - | The web console workload: a static nginx SPA served at the ingress root. Disable for headless/ingest-only instances. |
 | `frontend.enabled` | boolean | `true` | Deploy the web console. Disable for headless or ingest-only instances. |
 | `frontend.image` | object | - | Console image override. By default the image is &lt;image.registry&gt;/frontend:&lt;image.tag&gt;. |
@@ -822,7 +854,7 @@ generated from the schema; do not edit it by hand.
 | `functionalAreas.<area>.extraPorts[].protocol` | string | - | Port protocol; defaults to TCP. lwm2m-ingest sets UDP for its CoAPS port. |
 | `functionalAreas.<area>.credentialsChecksum` | string | - | A stamp, salted per instance and derived from the version of the credentials Secret dcctl writes for this area outside the release (sparkplug-ingest's broker passwords, lwm2m-ingest's pre-shared keys). It is set on the area's pod template so a rotated credential rolls the pods; the credential, or anything computed from it, is never a value. Set by dcctl. |
 | `functionalAreas.<area>.extraEnv` | array | - | Extra container environment variables for this area, passed through verbatim as core-v1 EnvVar entries. Used to project a Secret into an env var — e.g. sparkplug-ingest reads each per-tenant broker password from the env var its source's broker.passwordEnv names, so an operator sets an entry here with valueFrom.secretKeyRef. |
-| `functionalAreas.<area>.extraEnv[].name` | string | - | Environment variable name. |
+| `functionalAreas.<area>.extraEnv[].name` | string | - | Environment variable name. A name starting with DC_RDB_ is refused in every area: those variables carry an area's own database login, which the chart projects from that area's Secret. |
 | `functionalAreas.<area>.extraEnv[].value` | string | - | Literal value. Use valueFrom instead to project a Secret. |
 | `functionalAreas.<area>.extraEnv[].valueFrom` | object | - | Core-v1 EnvVarSource, for example a secretKeyRef. |
 | `functionalAreas.<area>.measuredRequests` | object | - | CPU request: the area's measured use at 6,000 events/s (event-processing: at 6,800), applied over the top-level resources.requests while useMeasuredRequests is true. The area's own resources.requests wins over it. |

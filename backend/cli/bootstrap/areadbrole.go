@@ -117,10 +117,12 @@ func (l instanceLogin) refuseIfNotDcctlsAreaLogin(role string) error {
 	return nil
 }
 
-// areaLoginHave is what the store holds for one area login: found, and its limit.
+// areaLoginHave is what the store holds for one area login: found, its limit, and whether it can
+// log in.
 type areaLoginHave struct {
-	found bool
-	limit int
+	found    bool
+	limit    int
+	canLogin bool
 }
 
 // readAreaLogins reads every area login wanted, refusing one dcctl's provisioner did not make.
@@ -142,15 +144,23 @@ func readAreaLogins(ctx context.Context, q instanceDBQuerier, instance string, w
 		if err := l.refuseIfNotDcctlsAreaLogin(role); err != nil {
 			return nil, err
 		}
-		have[i] = areaLoginHave{found: true, limit: l.limit}
+		have[i] = areaLoginHave{found: true, limit: l.limit, canLogin: l.canLogin}
 	}
 	return have, nil
 }
 
-// areaLoginsGrow reports whether any area login has to be created or raised to hold want.
+// areaLoginsGrow reports whether any area login has to be created, enabled again or raised to
+// hold want.
+//
+// 🔴 A DISABLED LOGIN IS A GROW. Admission counts a login that cannot log in only for the
+// sessions it still holds (grantedLimitsSQL), so a login switched to NOLOGIN outside dcctl gave
+// back its connections as those drained, and another instance may have been admitted into them
+// since. ensureAreaLogin
+// enables it again, which is entering the count: it is admitted like a login being created,
+// never restored past the budget by an upgrade that changes no limit.
 func areaLoginsGrow(have []areaLoginHave, want []areaLimit) bool {
 	for i := range want {
-		if !have[i].found || loginResizeFor(have[i].limit, want[i].Limit) == loginResizeGrow {
+		if !have[i].found || !have[i].canLogin || loginResizeFor(have[i].limit, want[i].Limit) == loginResizeGrow {
 			return true
 		}
 	}
@@ -173,7 +183,7 @@ func peakAreaLimits(have []areaLoginHave, want []areaLimit) []areaLimit {
 // ensureAreaLogin makes the area's login exist with exactly the attributes above, the
 // password's verifier and limit, and CONNECT on the instance's database, then reads every one
 // of those back. The instance's database must exist. Safe to run again: a re-run changes only
-// the verifier and the limit.
+// the verifier and the limit, and restores LOGIN if something outside dcctl removed it.
 func ensureAreaLogin(ctx context.Context, q instanceDBQuerier, instance string, l areaLogin) error {
 	if err := validateAreaRoleName(instance, l.Area); err != nil {
 		return err
@@ -205,27 +215,24 @@ func ensureAreaLogin(ctx context.Context, q instanceDBQuerier, instance string, 
 		if err := login.refuseIfNotDcctlsAreaLogin(role); err != nil {
 			return err
 		}
-		if _, err := q.Exec(ctx, fmt.Sprintf("ALTER ROLE %s NOINHERIT CONNECTION LIMIT %d PASSWORD '%s'",
+		// 🔴 REFUSED BEFORE IT IS TOUCHED. The ALTER below enables the login and gives it the
+		// Secret's password, so a refusal that came after it would leave a role it refused
+		// usable — one that, through a membership, could act as the schema's owner. What an
+		// existing login holds is read, and refused, first.
+		if err := refuseAreaLoginGrants(ctx, q, role, instance); err != nil {
+			return err
+		}
+		// 🔴 LOGIN, SAID AGAIN. A login switched to NOLOGIN outside dcctl keeps its admin
+		// membership and its attributes, so nothing above refuses it — and a password set on a
+		// role that cannot log in is a login the area's pods are handed and cannot use. The
+		// convergence restores it rather than reporting success over it. A disabled login is
+		// counted for its sessions, never its limit, so the upgrade admits it as new before it
+		// reaches here (areaLoginsGrow).
+		if _, err := q.Exec(ctx, fmt.Sprintf("ALTER ROLE %s LOGIN NOINHERIT CONNECTION LIMIT %d PASSWORD '%s'",
 			ident, l.Limit, verifier)); err != nil {
 			return fmt.Errorf("setting the password of the database login of area %s of instance %q: %w",
 				l.Area, instance, err)
 		}
-	}
-
-	// 🔴 A MEMBER OF NOTHING. A membership is a privilege the GRANT below cannot see: a login
-	// that is a member of the instance's login would act as the schema's owner. dcctl grants it
-	// none, so any membership is somebody else's, and refused.
-	var memberOf []string
-	if err := q.QueryRow(ctx, `
-		select coalesce(array_agg(g.rolname::text order by g.rolname), '{}')
-		from pg_auth_members m join pg_roles g on g.oid = m.roleid
-		where m.member = (select oid from pg_roles where rolname = $1)`, role).Scan(&memberOf); err != nil {
-		return fmt.Errorf("reading the memberships of the database login %q: %w", role, err)
-	}
-	if len(memberOf) > 0 {
-		return fmt.Errorf("%w: the database login %q is a member of %s, and an area's login is a member of "+
-			"nothing — through a membership it could act as another role. Refusing to hand it to services",
-			errInstanceDatabaseNotOurs, role, strings.Join(memberOf, ", "))
 	}
 
 	// 🔴 AS THE OWNER, for the reason ensureInstanceDatabase revokes as the owner: a GRANT by a
@@ -242,17 +249,41 @@ func ensureAreaLogin(ctx context.Context, q instanceDBQuerier, instance string, 
 			l.Area, instance, grantErr)
 	}
 
-	// 🔴 READ BACK, NOT ASSUMED: CONNECT and nothing else on the database.
-	var canConnect, canTemp, canCreate bool
-	if err := q.QueryRow(ctx, `select has_database_privilege($1, $2, 'CONNECT'),
-	                                  has_database_privilege($1, $2, 'TEMPORARY'),
-	                                  has_database_privilege($1, $2, 'CREATE')`,
-		role, instance).Scan(&canConnect, &canTemp, &canCreate); err != nil {
-		return fmt.Errorf("checking what the database login %q holds on database %q: %w", role, instance, err)
+	// 🔴 READ BACK, NOT ASSUMED: CONNECT, and (refuseAreaLoginGrants) nothing else.
+	var canConnect bool
+	if err := q.QueryRow(ctx, `select has_database_privilege($1, $2, 'CONNECT')`, role, instance).Scan(&canConnect); err != nil {
+		return fmt.Errorf("checking whether the database login %q can connect to database %q: %w", role, instance, err)
 	}
 	if !canConnect {
 		return fmt.Errorf("the database login %q still cannot connect to database %q after it was granted "+
 			"CONNECT, so area %s's services could not start", role, instance, l.Area)
+	}
+	return refuseAreaLoginGrants(ctx, q, role, instance)
+}
+
+// refuseAreaLoginGrants refuses an area login that holds what dcctl never grants one: a
+// membership, or TEMPORARY or CREATE on the instance's database.
+func refuseAreaLoginGrants(ctx context.Context, q instanceDBQuerier, role, instance string) error {
+	// 🔴 A MEMBER OF NOTHING. A membership is a privilege the GRANT in ensureAreaLogin cannot
+	// see: a login that is a member of the instance's login would act as the schema's owner.
+	// dcctl grants it none, so any membership is somebody else's, and refused.
+	var memberOf []string
+	if err := q.QueryRow(ctx, `
+		select coalesce(array_agg(g.rolname::text order by g.rolname), '{}')
+		from pg_auth_members m join pg_roles g on g.oid = m.roleid
+		where m.member = (select oid from pg_roles where rolname = $1)`, role).Scan(&memberOf); err != nil {
+		return fmt.Errorf("reading the memberships of the database login %q: %w", role, err)
+	}
+	if len(memberOf) > 0 {
+		return fmt.Errorf("%w: the database login %q is a member of %s, and an area's login is a member of "+
+			"nothing — through a membership it could act as another role. Refusing to hand it to services",
+			errInstanceDatabaseNotOurs, role, strings.Join(memberOf, ", "))
+	}
+	var canTemp, canCreate bool
+	if err := q.QueryRow(ctx, `select has_database_privilege($1, $2, 'TEMPORARY'),
+	                                  has_database_privilege($1, $2, 'CREATE')`,
+		role, instance).Scan(&canTemp, &canCreate); err != nil {
+		return fmt.Errorf("checking what the database login %q holds on database %q: %w", role, instance, err)
 	}
 	if canTemp || canCreate {
 		return fmt.Errorf("%w: the database login %q holds TEMPORARY=%t CREATE=%t on database %q, and an "+

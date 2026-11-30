@@ -82,9 +82,20 @@ const (
 
 	instReviewTitle = "Review the instance"
 	instReviewIntro = "This is the instance the bootstrap will build, as the command line would resolve it. " +
-		"Nothing of it has been created yet. Approve starts it; Back returns to the choices."
+		"Nothing of it has been created yet. Approve asks once more, and y then starts it; Back returns to " +
+		"the choices."
 	instReviewPending = "Approve becomes available once this screen has settled; a key pressed before then does nothing."
 	instReviewBlocked = "Approve is unavailable: this plan could not be built. Go back and change it."
+
+	instConfirmTitle   = "Create this instance now?"
+	instConfirmPrompt  = "Press y to create it. n, Esc or Enter returns to the review; nothing is created."
+	instConfirmPending = "y becomes available once this question has settled; a key pressed before then does nothing."
+)
+
+// The keys of the question the instance review's Approve asks (see confirmKey).
+var (
+	bsKeyYes = key.NewBinding(key.WithKeys("y", "Y"), key.WithHelp("y", "create the instance"))
+	bsKeyNo  = key.NewBinding(key.WithKeys("n", "N", "esc", "enter"), key.WithHelp("n/Esc/Enter", "back to the review"))
 )
 
 // instancePhase is the instance journey's screens around the run.
@@ -97,6 +108,9 @@ type instancePhase struct {
 	// keyboard have both been quiet for the settle period (see settleGate).
 	gate  settleGate
 	focus int
+	// confirming is the question the review's Approve asks before anything is created:
+	// only y answers it, and only once it has settled (see confirmKey).
+	confirming bool
 	// plan is the run the review shows; planErr is why there is none.
 	plan    *BootstrapPlan
 	planErr string
@@ -126,7 +140,7 @@ func (p *instancePhase) start() tea.Cmd {
 // visit shows the hand-over or the review afresh: unarmed, with focus on def, and
 // taking no key until it has settled (see settleGate).
 func (p *instancePhase) visit(stage instStage, def int) tea.Cmd {
-	p.stage, p.focus = stage, def
+	p.stage, p.focus, p.confirming = stage, def, false
 	return p.gate.enter()
 }
 
@@ -224,6 +238,9 @@ func (p *instancePhase) reviewKey(k tea.KeyPressMsg) (tea.Cmd, prerunOutcome) {
 	if ok, cmd := p.gate.admit(); !ok {
 		return cmd, stay // typed before the screen settled: dropped, whatever it was
 	}
+	if p.confirming {
+		return p.confirmKey(k)
+	}
 	switch k.String() {
 	case "tab", "right", "down":
 		p.focus = (p.focus + 1) % 3
@@ -239,8 +256,8 @@ func (p *instancePhase) reviewKey(k tea.KeyPressMsg) (tea.Cmd, prerunOutcome) {
 			p.back()
 		case reviewApprove:
 			if p.canApprove() {
-				p.stage = instRun
-				return nil, proceed
+				p.confirming = true
+				return p.gate.enter(), stay // the question is a new visit: it settles before y counts
 			}
 		case reviewExit:
 			return nil, leave
@@ -249,11 +266,33 @@ func (p *instancePhase) reviewKey(k tea.KeyPressMsg) (tea.Cmd, prerunOutcome) {
 	return nil, stay
 }
 
+// confirmKey answers the question Approve asks: y creates the instance, and n, Esc or
+// Enter returns to the review, which is then a new visit that settles again.
+//
+// 🔴 ONLY A KEY THE QUESTION ALONE INVITES CAN CREATE THE INSTANCE (as on the install
+// review, prerun.confirmKey). The settle gate cannot know what the terminal shows, so a
+// key pressed for the previous frame passes it once the keyboard has been quiet; the
+// approval is therefore told apart by which key it is. y is an action of this question
+// only (the review and the choices' actions never take it), and Enter, Tab, the arrows
+// and Esc, which those frames invite, answer No.
+func (p *instancePhase) confirmKey(k tea.KeyPressMsg) (tea.Cmd, prerunOutcome) {
+	switch {
+	case key.Matches(k, bsKeyYes):
+		if p.canApprove() {
+			p.stage, p.confirming = instRun, false
+			return nil, proceed
+		}
+	case key.Matches(k, bsKeyNo):
+		return p.visit(instReview, reviewBack), stay
+	}
+	return nil, stay
+}
+
 // back returns from the review to the escrow choice, which is where the choices were
 // settled. Nothing is approved; the next review is a new visit that settles again.
 func (p *instancePhase) back() {
 	p.gate.leave()
-	p.stage, p.plan, p.planErr = instChoices, nil, ""
+	p.stage, p.plan, p.planErr, p.confirming = instChoices, nil, "", false
 	p.flow.phase = phaseEscrow
 }
 
@@ -363,10 +402,19 @@ func (p *instancePhase) reviewScreen(pending bool) bsScreen {
 		}
 	}
 	body = append(body, "")
+	if p.confirming {
+		body = append(body, t.paint(roleLabel, instConfirmTitle))
+		body = append(body, t.para(rolePlain, "", instConfirmPrompt, w)...)
+		if pending {
+			body = append(body, "", t.paint(roleDim, instConfirmPending))
+		}
+		return bsScreen{title: instReviewTitle, noun: "review", body: body, before: true,
+			keys: []key.Binding{bsKeyYes, bsKeyNo, bsKeyHelp}}
+	}
 	body = append(body, p.buttons([]string{"Back", "Approve and create the instance", "Exit"})...)
 	if pending {
 		body = append(body, "", t.paint(roleDim, instReviewPending))
 	}
-	return bsScreen{title: instReviewTitle, body: body, before: true,
+	return bsScreen{title: instReviewTitle, noun: "review", body: body, before: true,
 		keys: []key.Binding{bsKeyNext, bsKeyEnter, bsKeyBack, bsKeyHelp}}
 }

@@ -5,6 +5,8 @@ package bootstrap
 
 import (
 	"fmt"
+	"slices"
+	"sort"
 	"strings"
 
 	"github.com/devicechain-io/dc-k8s/functionalarea"
@@ -27,6 +29,7 @@ var relationalAreas = map[functionalarea.FunctionalArea]bool{
 	functionalarea.OutboundConn:     true,
 	functionalarea.AiInference:      true,
 	functionalarea.UpdateMgmt:       true,
+	functionalarea.Automation:       true,
 }
 
 const (
@@ -84,6 +87,36 @@ type connectionNeed struct {
 	// Areas is each area-bound relational area's login limit, in the order the run lists
 	// its areas.
 	Areas []areaLimit
+	// shares is every relational area's pods at a full pool mid-rollout, whichever login
+	// holds them: what describeConnectionShares itemizes for a refusal.
+	shares []areaLimit
+}
+
+// describeConnectionShares names each relational area the instance runs with the connections it
+// accounts for, largest first, so a refusal says WHERE the need comes from. An upgrade can need more
+// than the release before it only because an area joined the instance or a share grew, and the
+// operator reading the refusal has to be able to see which. An area-bound area's share is held by a
+// login of its own, and says so.
+func describeConnectionShares(st *State) string {
+	need, err := instanceConnectionNeed(st)
+	if err != nil || len(need.shares) == 0 {
+		return ""
+	}
+	shares := slices.Clone(need.shares)
+	sort.SliceStable(shares, func(i, j int) bool {
+		if shares[i].Limit != shares[j].Limit {
+			return shares[i].Limit > shares[j].Limit
+		}
+		return shares[i].Area < shares[j].Area
+	})
+	parts := make([]string, len(shares))
+	for i, s := range shares {
+		parts[i] = fmt.Sprintf("%s %d", s.Area, s.Limit)
+		if hasAreaLogin(s.Area) {
+			parts[i] += " (its own login)"
+		}
+	}
+	return ". The need is the relational areas this instance runs, each at a full pool mid-rollout: " + strings.Join(parts, ", ")
 }
 
 // areaLimit is one area login's CONNECTION LIMIT.
@@ -139,7 +172,8 @@ func instanceConnectionNeed(st *State) (connectionNeed, error) {
 			pool = overlayAreaPool(effective, string(a))
 		}
 		n := replicas * pool * rolloutSurge
-		if !isAreaBound(string(a)) {
+		need.shares = append(need.shares, areaLimit{Area: string(a), Limit: n})
+		if !hasAreaLogin(string(a)) {
 			need.Instance += n
 			continue
 		}
@@ -152,6 +186,24 @@ func instanceConnectionNeed(st *State) (connectionNeed, error) {
 	}
 	return need, nil
 }
+
+// areaLoginWired names the area-bound relational areas whose pods sign in with a database login
+// of their own and whose migrations run in an area migration Job, both rendered by the chart.
+//
+// 🔴 AREA-BOUND IS NOT THE SAME AS HAVING AN AREA LOGIN, and an area joins this set only in the change
+// that makes both halves real at once: its serving pods load the login (config.ApplyAreaDatabaseLogin,
+// refusing the instance's credential) and start verify-only, and the chart projects the login's
+// Secret into them and renders the area's migration Job. Sized as an area login before then, its
+// pool would be counted on a login nothing signs in as while its pods draw on an instance allowance
+// that no longer counts them; wired but left out of here, the login its pods require is never
+// provisioned. TestAnAreaLoginIsSizedOnlyWhenTheChartWiresIt holds this set to the chart, and
+// TestTheAreasWithALoginAreTheServicesThatLoadOne to core's config.AreaDatabaseLoginAreas.
+var areaLoginWired = map[string]bool{"automation": true}
+
+// hasAreaLogin reports whether area's pods sign in as a database login of their own: it is
+// area-bound and its credential and migration Job are wired. A variable only so a test can stand an
+// area in; nothing else assigns it.
+var hasAreaLogin = func(area string) bool { return isAreaBound(area) && areaLoginWired[area] }
 
 // overlayAreaReplicas is the replica count the chart renders for area with the overlay over
 // its defaults, mirroring deployment.yaml's `get $areaCfg "replicas" | default

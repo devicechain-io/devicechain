@@ -16,7 +16,7 @@ import (
 
 // PrivilegeRefusal is one failed startup check of a verify-only area's login.
 type PrivilegeRefusal struct {
-	// Check is the check's number, 1 to 9, as VerifyRuntimePrivileges documents them.
+	// Check is the check's number, 1 to 14, as VerifyRuntimePrivileges documents them.
 	Check  int
 	Detail string
 }
@@ -32,11 +32,14 @@ type PrivilegeRefusals struct {
 	Refusals []PrivilegeRefusal
 }
 
-// Checks returns the failed checks' numbers, lowest first.
+// Checks returns the failed checks' numbers, lowest first, each once however many refusals it
+// made.
 func (e *PrivilegeRefusals) Checks() []int {
 	out := make([]int, 0, len(e.Refusals))
 	for _, r := range e.Refusals {
-		out = append(out, r.Check)
+		if len(out) == 0 || out[len(out)-1] != r.Check {
+			out = append(out, r.Check)
+		}
 	}
 	return out
 }
@@ -87,11 +90,39 @@ type PrivilegeReport struct {
 //     nothing the manifest lists may be missing, and extras must be row-level; they are
 //     reported, not refused, so a pod of the previous release survives the next release's job
 //     (and a helm rollback, which runs no hook).
-//  9. It holds no privilege WITH GRANT OPTION on the database, any schema, relation, column or
-//     sequence — whatever the stamp, and even where the privilege itself is exactly the
-//     manifest's: a grant option lets the role hand the privilege on, to PUBLIC among others.
+//  9. It holds no privilege WITH GRANT OPTION on the database, any schema, relation, column,
+//     sequence or routine — whatever the stamp, and even where the privilege itself is exactly
+//     the manifest's: a grant option lets the role hand the privilege on, to PUBLIC among others.
+//  10. Neither it nor PUBLIC holds any privilege on a configuration parameter (PostgreSQL 15 and
+//     later: SET or ALTER SYSTEM ON PARAMETER, grant options included). The manifest grants
+//     none, and one is a change to server behaviour the role was never meant to make —
+//     session_replication_role = replica switches off ordinary triggers and foreign keys.
+//  11. No SECURITY DEFINER routine exists in the database unless approved by extension, schema
+//     and signature — the list is empty — whoever may execute it and wherever it is: a view
+//     calls a routine without naming its schema, a trigger fires one without asking for EXECUTE,
+//     and a referential action runs as a table's owner. Beyond that, on what the role's writes
+//     reach — directly, through partitions and inheritance children, through foreign-key
+//     referential actions, or through updatable views — no SECURITY DEFINER trigger and no rule
+//     other than SELECT may sit; on what a referential action reaches, which runs as the table's
+//     owner, no non-internal trigger at all, and no CHECK, DEFAULT, generated, domain or index
+//     expression calling code outside pg_catalog. No enabled event trigger (DDL or login) may
+//     run a SECURITY DEFINER function unless approved by name.
+//  12. No default privilege (ALTER DEFAULT PRIVILEGES) grants it or PUBLIC anything on objects
+//     created in its schema — whether set for that schema or, by the schema's owner, for every
+//     schema — and, once a migration job has applied grants, the owner's routines default to
+//     no EXECUTE for PUBLIC. A default privilege is applied the moment a migration creates an
+//     object, while pods already serve and before the job's grants transaction.
+//  13. It holds UPDATE, or anything WITH GRANT OPTION, on no large object (directly or through
+//     PUBLIC), and lo_compat_privileges is off — on, it switches large-object privilege checks
+//     off altogether. Creating a large object needs no privilege at all, so lo_create is outside
+//     what any grant can withhold; one the role creates is an object it owns, which check 4
+//     refuses on its next start.
+//  14. It has no USAGE, plain or WITH GRANT OPTION, on any foreign server or foreign-data
+//     wrapper, directly or through PUBLIC. A server reached through a user mapping — one for
+//     PUBLIC owns nothing of the role's, so check 4 does not see it — runs SQL with the
+//     mapping's credentials.
 //
-// Checks 1-7, 9 and the always-refused half of 8 are structural: a start refuses on them at
+// Checks 1-7, 9-14 and the always-refused half of 8 are structural: a start refuses on them at
 // once, before and throughout its wait for the migration job.
 //
 // It guards against mis-provisioning — an operator handing the area a superuser, the database
@@ -103,7 +134,7 @@ func VerifyRuntimePrivileges(ctx context.Context, db *gorm.DB, area string, mani
 	return verifyPrivileges(ctx, db, area, manifest, true)
 }
 
-// verifyPrivileges runs checks 1-7 and 9 and, in every case, the always-refused half of check 8;
+// verifyPrivileges runs checks 1-7 and 9-14 and, in every case, the always-refused half of check 8;
 // withDML adds check 8's comparison with the manifest, which needs the chain applied.
 func verifyPrivileges(ctx context.Context, db *gorm.DB, area string, manifest []Grant, withDML bool) (*PrivilegeReport, error) {
 	db = db.WithContext(ctx)
@@ -324,6 +355,88 @@ func verifyPrivileges(ctx context.Context, db *gorm.DB, area string, manifest []
 			"among others): %s", joinLimited(options, 5))
 	}
 
+	// 10.
+	params, err := heldParameterPrivileges(db, who.Oid)
+	if err != nil {
+		return nil, fmt.Errorf("%s: check 10: %w", area, err)
+	}
+	if len(params) > 0 {
+		refuse(10, "the login or PUBLIC holds privileges on configuration parameters, which no "+
+			"runtime grant includes: %s", joinLimited(params, 5))
+	}
+
+	// 11.
+	definers, err := unapprovedDefinerRoutines(db)
+	if err != nil {
+		return nil, fmt.Errorf("%s: check 11: %w", area, err)
+	}
+	if len(definers) > 0 {
+		refuse(11, "SECURITY DEFINER routines exist that no approval names; each runs with its "+
+			"owner's privileges for whoever, or whatever, invokes it: %s", joinLimited(definers, 5))
+	}
+	ownerRun, err := ownerExecutedCode(db, who.Oid)
+	if err != nil {
+		return nil, fmt.Errorf("%s: check 11: %w", area, err)
+	}
+	if len(ownerRun) > 0 {
+		refuse(11, "the login's deletes or updates reach tables through referential actions, which "+
+			"run as the table's owner, and run code there: %s", joinLimited(ownerRun, 5))
+	}
+	fired, err := firedDefinerTriggers(db, who.Oid)
+	if err != nil {
+		return nil, fmt.Errorf("%s: check 11: %w", area, err)
+	}
+	if len(fired) > 0 {
+		refuse(11, "the login's writes fire SECURITY DEFINER triggers, which run with their owner's "+
+			"privileges: %s", joinLimited(fired, 5))
+	}
+	rules, err := reachedRewriteRules(db, who.Oid)
+	if err != nil {
+		return nil, fmt.Errorf("%s: check 11: %w", area, err)
+	}
+	if len(rules) > 0 {
+		refuse(11, "the login's writes reach rewrite rules, which run other statements with their "+
+			"owner's privileges: %s", joinLimited(rules, 5))
+	}
+	events, err := enabledDefinerEventTriggers(db)
+	if err != nil {
+		return nil, fmt.Errorf("%s: check 11: %w", area, err)
+	}
+	if len(events) > 0 {
+		refuse(11, "enabled event triggers run SECURITY DEFINER functions on what the login does: %s",
+			joinLimited(events, 5))
+	}
+
+	// 12.
+	defaults, err := dangerousDefaultPrivileges(db, area, who.Oid, grantsApplied(cat.Stamp))
+	if err != nil {
+		return nil, fmt.Errorf("%s: check 12: %w", area, err)
+	}
+	if len(defaults) > 0 {
+		refuse(12, "default privileges would grant on objects a migration creates in %q (run the "+
+			"area's migration job, which resets its owner's): %s", area, joinLimited(defaults, 5))
+	}
+
+	// 13.
+	largeObjects, err := heldLargeObjectPrivileges(db, who.Oid)
+	if err != nil {
+		return nil, fmt.Errorf("%s: check 13: %w", area, err)
+	}
+	if len(largeObjects) > 0 {
+		refuse(13, "the login can write large objects or hand their privileges on: %s",
+			joinLimited(largeObjects, 5))
+	}
+
+	// 14.
+	foreignUse, err := heldForeignPrivileges(db, who.Oid)
+	if err != nil {
+		return nil, fmt.Errorf("%s: check 14: %w", area, err)
+	}
+	if len(foreignUse) > 0 {
+		refuse(14, "the login can use foreign servers or foreign-data wrappers, which run SQL with "+
+			"another login's credentials: %s", joinLimited(foreignUse, 5))
+	}
+
 	if len(refused.Refusals) > 0 {
 		sort.SliceStable(refused.Refusals, func(i, j int) bool { return refused.Refusals[i].Check < refused.Refusals[j].Check })
 		return nil, refused
@@ -366,7 +479,7 @@ func (rdb *RdbManager) registerGrantExtras(n int) {
 func (rdb *RdbManager) RuntimeGrantReport() *PrivilegeReport { return rdb.grantReport }
 
 // heldGrantOptions lists every privilege role holds WITH GRANT OPTION on the database, a schema,
-// a relation, a column or a sequence, outside the system schemas. It asks the has_*_privilege
+// a relation, a column, a sequence or a routine, outside the system schemas. It asks the has_*_privilege
 // functions, so an option held through a role counts as one held directly. Columns are asked
 // only where the column carries its own ACL: a column option with none is the table's, which the
 // relation query already names.
@@ -403,7 +516,12 @@ func heldGrantOptions(db *gorm.DB, role uint32) ([]string, error) {
 		WHERE c.relkind = 'S'
 		  AND n.nspname NOT IN ('pg_catalog', 'information_schema') AND n.nspname NOT LIKE 'pg\_toast%'
 		  AND has_sequence_privilege(?::oid, c.oid, p.priv || ' WITH GRANT OPTION')
-		ORDER BY 1`, role, role, role, role, role, role).Scan(&held).Error; err != nil {
+		UNION ALL
+		SELECT format('routine %I.%I(%s) EXECUTE', n.nspname, p.proname, pg_get_function_identity_arguments(p.oid))
+		FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
+		WHERE n.nspname NOT IN ('pg_catalog', 'information_schema') AND n.nspname NOT LIKE 'pg\_toast%'
+		  AND has_function_privilege(?::oid, p.oid, 'EXECUTE WITH GRANT OPTION')
+		ORDER BY 1`, role, role, role, role, role, role, role).Scan(&held).Error; err != nil {
 		return nil, err
 	}
 	maintain, err := hasMaintainPrivilege(db)
@@ -420,4 +538,397 @@ func heldGrantOptions(db *gorm.DB, role uint32) ([]string, error) {
 		return nil, err
 	}
 	return append(held, more...), nil
+}
+
+// heldParameterPrivileges lists every privilege on a configuration parameter granted to role or
+// to PUBLIC, grant options included. Parameter privileges exist from PostgreSQL 15; an older
+// server has none to hold. A grant reached through another role is check 2's to refuse.
+func heldParameterPrivileges(db *gorm.DB, role uint32) ([]string, error) {
+	var version int
+	if err := db.Raw(`SELECT current_setting('server_version_num')::int`).Scan(&version).Error; err != nil {
+		return nil, fmt.Errorf("reading the server version: %w", err)
+	}
+	if version < 150000 {
+		return nil, nil
+	}
+	var held []string
+	if err := db.Raw(`SELECT format('parameter %s %s to %s%s', p.parname, a.privilege_type,
+			CASE WHEN a.grantee = 0 THEN 'PUBLIC' ELSE 'the login' END,
+			CASE WHEN a.is_grantable THEN ' WITH GRANT OPTION' ELSE '' END)
+		FROM pg_parameter_acl p CROSS JOIN LATERAL aclexplode(p.paracl) a
+		WHERE a.grantee IN (?::oid, 0)
+		ORDER BY 1`, role).Scan(&held).Error; err != nil {
+		return nil, err
+	}
+	return held, nil
+}
+
+// DefinerApproval names one SECURITY DEFINER routine a verify-only start accepts: the extension
+// it belongs to ("" for none), its schema, and its signature as name(identity arguments), the way
+// pg_get_function_identity_arguments spells them.
+type DefinerApproval struct {
+	Extension string
+	Schema    string
+	Signature string
+}
+
+// approvedDefinerRoutines is the list of SECURITY DEFINER routines a verify-only start accepts.
+// Empty: no area needs one, and a stock TimescaleDB install has none
+// (TestAFreshDatabaseHasNoDefinerRoutine). An entry is a decision made here, by name, with its
+// reason — never one a catalog state can make, which is what the extension exemption it replaces
+// got wrong: ALTER EXTENSION … ADD FUNCTION makes any routine a member and records its current ACL
+// as the initial one.
+var approvedDefinerRoutines = map[DefinerApproval]bool{}
+
+// unapprovedDefinerRoutines lists every SECURITY DEFINER routine in the database that is not
+// approved, wherever it lives and whoever may execute it.
+//
+// 🔴 REACHABILITY AND ACLS ARE NOT ASKED, BECAUSE NEITHER BOUNDS WHO RUNS THE ROUTINE. Schema
+// USAGE does not (a view calls it without naming the schema), EXECUTE does not (a trigger fires
+// without asking, and a referential action evaluates a table's expressions as its owner, who may
+// execute anything the owner owns), and extension membership does not (it can be given to any
+// routine after the fact). A routine that runs as someone else is code a verify-only area did not
+// ship; the system schemas hold none.
+func unapprovedDefinerRoutines(db *gorm.DB) ([]string, error) {
+	type row struct {
+		Extension string
+		Schema    string
+		Signature string
+		Label     string
+	}
+	var rows []row
+	if err := db.Raw(`SELECT coalesce((SELECT e.extname FROM pg_depend d JOIN pg_extension e ON e.oid = d.refobjid
+		           WHERE d.classid = 'pg_proc'::regclass AND d.objid = p.oid AND d.deptype = 'e'
+		             AND d.refclassid = 'pg_extension'::regclass LIMIT 1), '') AS extension,
+			n.nspname AS schema,
+			format('%s(%s)', p.proname, pg_get_function_identity_arguments(p.oid)) AS signature,
+			format('%I.%I(%s)', n.nspname, p.proname, pg_get_function_identity_arguments(p.oid)) AS label
+		FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
+		WHERE p.prosecdef
+		ORDER BY 2, 3`).Scan(&rows).Error; err != nil {
+		return nil, err
+	}
+	var held []string
+	for _, r := range rows {
+		if approvedDefinerRoutines[DefinerApproval{Extension: r.Extension, Schema: r.Schema, Signature: r.Signature}] {
+			continue
+		}
+		label := r.Label
+		if r.Extension != "" {
+			label += " (extension " + r.Extension + ")"
+		}
+		held = append(held, label)
+	}
+	return held, nil
+}
+
+// reachableWritesCTE is a WITH RECURSIVE prefix defining reach(relid, owner, op, cols): every
+// relation a write the role may make can end up writing, whoever's privileges that onward write
+// runs with, and what that write is. Its one bind parameter is the role, repeated six times.
+//
+//   - The seed: every relation outside the system schemas the role may INSERT, UPDATE, DELETE or
+//     TRUNCATE, at table or column level, counting PUBLIC. Its op is 'any': the role's own writes
+//     are not narrowed to the statements its grants allow.
+//   - Inheritance: a write through a parent reaches its partitions and inheritance children as
+//     the same write, except an UPDATE through a partitioned table: that may move a row between
+//     partitions as a DELETE and an INSERT, so it reaches the partitions as 'any'.
+//   - Referential actions: a foreign key with ON DELETE or ON UPDATE CASCADE, SET NULL or SET
+//     DEFAULT runs its action on the referencing table as THAT table's owner, so a delete or
+//     update that reaches the referenced table reaches it as the write the action makes. ON DELETE
+//     CASCADE deletes ('delete'); ON DELETE SET NULL or SET DEFAULT, and every ON UPDATE action,
+//     updates the referencing columns ('update', cols). An ON DELETE action follows a write that
+//     may delete ('any', 'delete'); an ON UPDATE action follows one that may update a referenced
+//     column ('any', or an 'update' whose cols include one, or any 'update' when a referenced
+//     column is generated: a stored generated column is recomputed when a column it is computed
+//     from is set, and any generated referenced column counts as changed, which fails closed, as
+//     the UPDATE OF match in ownerExecutedCode does). cols is every referencing column even for
+//     SET NULL (col, ...), a superset of what that form sets, which fails closed.
+//   - Views: a write into an automatically updatable view is a write into its base relation, run
+//     with the view owner's privileges. Every relation the view's query depends on is followed —
+//     a superset of its base relation, which is the direction that fails closed.
+//
+// Each step is taken from every relation already reached, so chains of any of the three, mixed,
+// are followed to the end. Columns are carried by NAME: a partition's or inheritance child's
+// attribute numbers need not match its parent's. reach.owner is true once a path has passed a
+// referential action: from there on, the writes run as a table owner, not as the role
+// (ownerExecutedCode), and op is 'delete', 'update' or, after a partitioned update, 'any'.
+const reachableWritesCTE = `WITH RECURSIVE
+	edges(src, dst, fk, srcpart, deltype, updtype, fkcols, refcols, refgen) AS (
+	  SELECT h.inhparent, h.inhrelid, false, pc.relkind = 'p', NULL::"char", NULL::"char", NULL::name[], NULL::name[], false
+	  FROM pg_inherits h JOIN pg_class pc ON pc.oid = h.inhparent
+	  UNION ALL
+	  SELECT k.confrelid, k.conrelid, true, false, k.confdeltype, k.confupdtype,
+	    ARRAY(SELECT a.attname FROM pg_attribute a
+	          WHERE a.attrelid = k.conrelid AND a.attnum = ANY (k.conkey) ORDER BY a.attnum),
+	    ARRAY(SELECT a.attname FROM pg_attribute a
+	          WHERE a.attrelid = k.confrelid AND a.attnum = ANY (k.confkey) ORDER BY a.attnum),
+	    EXISTS (SELECT 1 FROM pg_attribute a
+	            WHERE a.attrelid = k.confrelid AND a.attnum = ANY (k.confkey) AND a.attgenerated <> '')
+	  FROM pg_constraint k
+	  WHERE k.contype = 'f' AND (k.confdeltype IN ('c', 'n', 'd') OR k.confupdtype IN ('c', 'n', 'd'))
+	  UNION ALL
+	  SELECT w.ev_class, d.refobjid, false, false, NULL::"char", NULL::"char", NULL::name[], NULL::name[], false
+	  FROM pg_rewrite w
+	  JOIN pg_depend d ON d.classid = 'pg_rewrite'::regclass AND d.objid = w.oid
+	   AND d.refclassid = 'pg_class'::regclass AND d.refobjid <> w.ev_class
+	  WHERE w.rulename = '_RETURN'),
+	reach(relid, owner, op, cols) AS (
+	  SELECT c.oid, false, 'any'::text, NULL::name[] FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+	  WHERE c.relkind IN ('r', 'p', 'v', 'f')
+	    AND n.nspname NOT IN ('pg_catalog', 'information_schema')
+	    AND (has_table_privilege(?::oid, c.oid, 'INSERT') OR has_table_privilege(?::oid, c.oid, 'UPDATE')
+	         OR has_table_privilege(?::oid, c.oid, 'DELETE') OR has_table_privilege(?::oid, c.oid, 'TRUNCATE')
+	         OR has_any_column_privilege(?::oid, c.oid, 'INSERT')
+	         OR has_any_column_privilege(?::oid, c.oid, 'UPDATE'))
+	  UNION
+	  SELECT e.dst, r.owner OR e.fk, s.op, s.cols
+	  FROM reach r JOIN edges e ON e.src = r.relid
+	  CROSS JOIN LATERAL (
+	    SELECT CASE WHEN r.op = 'update' AND e.srcpart THEN 'any' ELSE r.op END,
+	           CASE WHEN r.op = 'update' AND e.srcpart THEN NULL ELSE r.cols END
+	    WHERE NOT e.fk
+	    UNION ALL
+	    SELECT CASE e.deltype WHEN 'c' THEN 'delete' ELSE 'update' END,
+	           CASE e.deltype WHEN 'c' THEN NULL ELSE e.fkcols END
+	    WHERE e.fk AND e.deltype IN ('c', 'n', 'd') AND r.op IN ('any', 'delete')
+	    UNION ALL
+	    SELECT 'update', e.fkcols
+	    WHERE e.fk AND e.updtype IN ('c', 'n', 'd')
+	      AND (r.op = 'any' OR (r.op = 'update' AND (r.cols && e.refcols OR e.refgen)))) s(op, cols))
+`
+
+// firedDefinerTriggers lists the SECURITY DEFINER trigger functions attached to a relation the
+// role's writes reach (reachableWritesCTE). A trigger fires on the writing statement and runs its
+// function as the function's owner, and PostgreSQL checks no EXECUTE privilege when it fires — so
+// revoking EXECUTE does not disarm one, and the role's own manifest-approved INSERT becomes a write
+// with the owner's privileges anywhere the owner reaches. Every trigger counts, enabled or not,
+// row or statement, INSTEAD OF included.
+//
+// No extension exemption: membership in an extension says who may CALL a routine, not that it was
+// meant to be attached here — ALTER EXTENSION … ADD FUNCTION makes any routine a member and records
+// its current ACL as the initial one, so it proves nothing about an attachment.
+func firedDefinerTriggers(db *gorm.DB, role uint32) ([]string, error) {
+	var held []string
+	if err := db.Raw(reachableWritesCTE+`SELECT DISTINCT format('trigger %I on %I.%I runs %I.%I()', t.tgname,
+			n.nspname, c.relname, pn.nspname, p.proname)
+		FROM reach r
+		JOIN pg_trigger t ON t.tgrelid = r.relid
+		JOIN pg_class c ON c.oid = t.tgrelid JOIN pg_namespace n ON n.oid = c.relnamespace
+		JOIN pg_proc p ON p.oid = t.tgfoid JOIN pg_namespace pn ON pn.oid = p.pronamespace
+		WHERE p.prosecdef
+		ORDER BY 1`, role, role, role, role, role, role).Scan(&held).Error; err != nil {
+		return nil, err
+	}
+	return held, nil
+}
+
+// reachedRewriteRules lists the rules other than SELECT on a relation the role's writes reach. A
+// rule rewrites the role's statement into others that run with the rule owner's privileges, onto
+// relations nothing here can model short of parsing rule bodies, so any such rule is refused
+// outright rather than followed.
+func reachedRewriteRules(db *gorm.DB, role uint32) ([]string, error) {
+	var held []string
+	if err := db.Raw(reachableWritesCTE+`SELECT DISTINCT format('rule %I on %I.%I (%s)', w.rulename,
+			n.nspname, c.relname,
+			CASE w.ev_type WHEN '2' THEN 'UPDATE' WHEN '3' THEN 'INSERT' WHEN '4' THEN 'DELETE'
+			                ELSE w.ev_type::text END)
+		FROM reach r
+		JOIN pg_rewrite w ON w.ev_class = r.relid
+		JOIN pg_class c ON c.oid = w.ev_class JOIN pg_namespace n ON n.oid = c.relnamespace
+		WHERE w.ev_type <> '1'
+		ORDER BY 1`, role, role, role, role, role, role).Scan(&held).Error; err != nil {
+		return nil, err
+	}
+	return held, nil
+}
+
+// approvedEventTriggers names the event triggers whose SECURITY DEFINER function a verify-only
+// start accepts. Empty: none is needed by any area, and an approval is a decision to add here by
+// name, with its reason, not something a catalog state can grant.
+var approvedEventTriggers = map[string]bool{}
+
+// enabledDefinerEventTriggers lists the enabled event triggers — DDL and, from PostgreSQL 17,
+// login — whose function is SECURITY DEFINER and that are not approved. An event trigger fires on
+// what any session does, the role's own denied DDL and harmless GRANTs included, and runs as its
+// function's owner; no privilege of the role's is consulted.
+func enabledDefinerEventTriggers(db *gorm.DB) ([]string, error) {
+	type row struct {
+		Name  string
+		Label string
+	}
+	var rows []row
+	if err := db.Raw(`SELECT e.evtname AS name,
+			format('event trigger %I on %s runs %I.%I()', e.evtname, e.evtevent, n.nspname, p.proname) AS label
+		FROM pg_event_trigger e
+		JOIN pg_proc p ON p.oid = e.evtfoid JOIN pg_namespace n ON n.oid = p.pronamespace
+		WHERE e.evtenabled <> 'D' AND p.prosecdef
+		ORDER BY 2`).Scan(&rows).Error; err != nil {
+		return nil, err
+	}
+	var held []string
+	for _, r := range rows {
+		if !approvedEventTriggers[r.Name] {
+			held = append(held, r.Label)
+		}
+	}
+	return held, nil
+}
+
+// ownerExecutedCode lists, on every relation a referential action writes (reach.owner), the code
+// that write runs as the table's owner: every trigger that is not internal (the foreign keys' own
+// are) and that the write can fire, SECURITY INVOKER included, since it is invoked by the owner;
+// and every CHECK, DEFAULT,
+// generated column, domain constraint and index expression that calls a function or operator
+// outside pg_catalog. A referential action plans and executes as the referencing table's owner,
+// so a function the role may not execute is executed all the same.
+//
+// It fails closed on what it cannot read: anything recorded as depending on a routine or operator
+// outside pg_catalog counts, whatever the routine does.
+//
+// A trigger can fire when the action's write is one of its events (reachableWritesCTE says which
+// write): a delete fires DELETE triggers; an update fires UPDATE triggers with no column list and
+// those whose list names a column the action sets or any generated column (one fires when a column
+// it is computed from is set; any counts, which fails closed); 'any' fires every trigger. Row or statement,
+// BEFORE or AFTER, with a WHEN condition or without: none of those bounds whether a trigger fires,
+// so none is asked. What cannot fire is not refused: an INSERT or TRUNCATE trigger behind a delete
+// or an update, a DELETE trigger behind an update, and an UPDATE OF trigger whose columns the
+// action does not set — the shipped pair is ON DELETE SET NULL on
+// devices.expected_provisioning_profile_id beside BEFORE UPDATE OF device_type_id on devices.
+func ownerExecutedCode(db *gorm.DB, role uint32) ([]string, error) {
+	var held []string
+	if err := db.Raw(reachableWritesCTE+`, owned AS (SELECT DISTINCT relid FROM reach WHERE owner),
+	foreign_code(classid, objid) AS (
+	  SELECT d.classid, d.objid FROM pg_depend d
+	  JOIN pg_proc p ON d.refclassid = 'pg_proc'::regclass AND p.oid = d.refobjid
+	  WHERE p.pronamespace <> 'pg_catalog'::regnamespace
+	  UNION
+	  SELECT d.classid, d.objid FROM pg_depend d
+	  JOIN pg_operator o ON d.refclassid = 'pg_operator'::regclass AND o.oid = d.refobjid
+	  WHERE o.oprnamespace <> 'pg_catalog'::regnamespace),
+	domains(rel, attname, typ) AS (
+	  SELECT a.attrelid, a.attname, a.atttypid FROM pg_attribute a JOIN owned o ON o.relid = a.attrelid
+	  WHERE a.attnum > 0 AND NOT a.attisdropped
+	  UNION
+	  SELECT dm.rel, dm.attname, t.typbasetype FROM domains dm JOIN pg_type t ON t.oid = dm.typ
+	  WHERE t.typtype = 'd')
+	SELECT DISTINCT label FROM (
+	  SELECT format('trigger %I on %I.%I', t.tgname, n.nspname, c.relname) AS label
+	  FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid JOIN pg_namespace n ON n.oid = c.relnamespace
+	  WHERE NOT t.tgisinternal AND EXISTS (
+	    SELECT 1 FROM reach r WHERE r.owner AND r.relid = t.tgrelid AND (
+	      r.op = 'any'
+	      OR (r.op = 'delete' AND t.tgtype::int & 8 <> 0)
+	      OR (r.op = 'update' AND t.tgtype::int & 16 <> 0
+	          AND (cardinality(t.tgattr::int2[]) = 0 OR EXISTS (
+	            SELECT 1 FROM pg_attribute a WHERE a.attrelid = t.tgrelid AND a.attnum = ANY (t.tgattr::int2[])
+	              AND (a.attname = ANY (r.cols) OR a.attgenerated <> ''))))))
+	  UNION ALL
+	  SELECT format('check constraint %I on %I.%I', k.conname, n.nspname, c.relname)
+	  FROM owned o JOIN pg_constraint k ON k.conrelid = o.relid AND k.contype = 'c'
+	  JOIN foreign_code f ON f.classid = 'pg_constraint'::regclass AND f.objid = k.oid
+	  JOIN pg_class c ON c.oid = o.relid JOIN pg_namespace n ON n.oid = c.relnamespace
+	  UNION ALL
+	  SELECT format('default or generated expression of %I.%I.%I', n.nspname, c.relname, a.attname)
+	  FROM owned o JOIN pg_attrdef ad ON ad.adrelid = o.relid
+	  JOIN foreign_code f ON f.classid = 'pg_attrdef'::regclass AND f.objid = ad.oid
+	  JOIN pg_attribute a ON a.attrelid = ad.adrelid AND a.attnum = ad.adnum
+	  JOIN pg_class c ON c.oid = o.relid JOIN pg_namespace n ON n.oid = c.relnamespace
+	  UNION ALL
+	  SELECT format('domain constraint %I on %I.%I.%I', k.conname, n.nspname, c.relname, dm.attname)
+	  FROM domains dm JOIN pg_constraint k ON k.contypid = dm.typ
+	  JOIN foreign_code f ON f.classid = 'pg_constraint'::regclass AND f.objid = k.oid
+	  JOIN pg_class c ON c.oid = dm.rel JOIN pg_namespace n ON n.oid = c.relnamespace
+	  UNION ALL
+	  SELECT format('index expression of %I.%I', n.nspname, ic.relname)
+	  FROM owned o JOIN pg_index x ON x.indrelid = o.relid
+	  JOIN pg_class ic ON ic.oid = x.indexrelid
+	  JOIN foreign_code f ON f.classid = 'pg_class'::regclass AND f.objid = x.indexrelid
+	  JOIN pg_namespace n ON n.oid = ic.relnamespace) found
+	ORDER BY 1`, role, role, role, role, role, role).Scan(&held).Error; err != nil {
+		return nil, err
+	}
+	return held, nil
+}
+
+// dangerousDefaultPrivileges lists the default privileges that would grant role or PUBLIC anything
+// on an object created in area's schema: those set for the schema itself, by any role, and those
+// the schema's owner set for every schema. Types are left out — USAGE on a type reads and writes
+// nothing, and every type grants it to PUBLIC by default.
+//
+// applied adds the owner's EFFECTIVE routine default: with no default privilege of its own for
+// routines, PostgreSQL gives PUBLIC EXECUTE on every new one, which the migration job withdraws.
+// It is asked only once a job has applied grants, so a pod that starts before an area's first job
+// waits for it rather than refusing.
+func dangerousDefaultPrivileges(db *gorm.DB, area string, role uint32, applied bool) ([]string, error) {
+	var held []string
+	if err := db.Raw(`SELECT format('%s created by %s %s: %s to %s%s',
+			CASE d.defaclobjtype WHEN 'r' THEN 'tables' WHEN 'S' THEN 'sequences' WHEN 'f' THEN 'routines'
+			                     WHEN 'n' THEN 'schemas' ELSE d.defaclobjtype::text END,
+			pg_get_userbyid(d.defaclrole),
+			CASE WHEN d.defaclnamespace = 0 THEN 'in every schema' ELSE format('in %I', s.nspname) END,
+			a.privilege_type,
+			CASE WHEN a.grantee = 0 THEN 'PUBLIC' ELSE 'the login' END,
+			CASE WHEN a.is_grantable THEN ' WITH GRANT OPTION' ELSE '' END)
+		FROM pg_default_acl d CROSS JOIN LATERAL aclexplode(d.defaclacl) a
+		JOIN pg_namespace s ON s.nspname = ?
+		WHERE a.grantee IN (?::oid, 0) AND d.defaclobjtype <> 'T'
+		  AND (d.defaclnamespace = s.oid OR (d.defaclnamespace = 0 AND d.defaclrole = s.nspowner))
+		ORDER BY 1`, area, role).Scan(&held).Error; err != nil {
+		return nil, err
+	}
+	if !applied {
+		return held, nil
+	}
+	var builtIn []string
+	if err := db.Raw(`SELECT format('routines created by %s in every schema: EXECUTE to PUBLIC (the built-in default)',
+			pg_get_userbyid(s.nspowner))
+		FROM pg_namespace s
+		WHERE s.nspname = ?
+		  AND NOT EXISTS (SELECT 1 FROM pg_default_acl d WHERE d.defaclnamespace = 0
+		                  AND d.defaclrole = s.nspowner AND d.defaclobjtype = 'f')`, area).
+		Scan(&builtIn).Error; err != nil {
+		return nil, err
+	}
+	return append(held, builtIn...), nil
+}
+
+// heldLargeObjectPrivileges lists the large objects role or PUBLIC may write (UPDATE: lo_put,
+// lo_truncate, lowrite) or holds any privilege on WITH GRANT OPTION, at most 20 of them, and
+// whether lo_compat_privileges switches the checks off. pg_largeobject_metadata is readable by
+// every role; the data in pg_largeobject is not.
+func heldLargeObjectPrivileges(db *gorm.DB, role uint32) ([]string, error) {
+	var held []string
+	if err := db.Raw(`SELECT format('large object %s %s to %s%s', l.oid, a.privilege_type,
+			CASE WHEN a.grantee = 0 THEN 'PUBLIC' ELSE 'the login' END,
+			CASE WHEN a.is_grantable THEN ' WITH GRANT OPTION' ELSE '' END)
+		FROM pg_largeobject_metadata l CROSS JOIN LATERAL aclexplode(l.lomacl) a
+		WHERE a.grantee IN (?::oid, 0) AND (a.privilege_type = 'UPDATE' OR a.is_grantable)
+		ORDER BY l.oid, a.privilege_type LIMIT 20`, role).Scan(&held).Error; err != nil {
+		return nil, err
+	}
+	var compat string
+	if err := db.Raw(`SELECT current_setting('lo_compat_privileges')`).Scan(&compat).Error; err != nil {
+		return nil, err
+	}
+	if compat == "on" {
+		held = append(held, "lo_compat_privileges is on, so no large-object privilege is checked")
+	}
+	return held, nil
+}
+
+// heldForeignPrivileges lists the foreign servers and foreign-data wrappers role can use, or hand
+// on, counting PUBLIC.
+func heldForeignPrivileges(db *gorm.DB, role uint32) ([]string, error) {
+	var held []string
+	if err := db.Raw(`SELECT format('foreign server %I %s', s.srvname, p.priv)
+		FROM pg_foreign_server s CROSS JOIN unnest(ARRAY['USAGE', 'USAGE WITH GRANT OPTION']) AS p(priv)
+		WHERE has_server_privilege(?::oid, s.oid, p.priv)
+		UNION ALL
+		SELECT format('foreign-data wrapper %I %s', w.fdwname, p.priv)
+		FROM pg_foreign_data_wrapper w CROSS JOIN unnest(ARRAY['USAGE', 'USAGE WITH GRANT OPTION']) AS p(priv)
+		WHERE has_foreign_data_wrapper_privilege(?::oid, w.oid, p.priv)
+		ORDER BY 1`, role, role).Scan(&held).Error; err != nil {
+		return nil, err
+	}
+	return held, nil
 }

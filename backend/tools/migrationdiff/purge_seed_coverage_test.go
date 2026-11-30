@@ -54,6 +54,9 @@ func tenantRowCounts() []seededLocation {
 		{"user-management.iam_memberships", `"user-management".iam_memberships`, "tenant_id = ?", 1},
 		{"event-management.measurement_events", `"event-management".measurement_events`, "tenant_id = ?", 3},
 		{"event-management.failed_event_records", `"event-management".failed_event_records`, "tenant_id = ?", 2},
+		{"automation.intents", `automation.intents`, "tenant_id = ?", 1},
+		{"automation.intent_versions", `automation.intent_versions`, "tenant_id = ?", 1},
+		{"automation.intent_events", `automation.intent_events`, "tenant_id = ?", 1},
 	}
 }
 
@@ -83,6 +86,9 @@ var purgeSeedExemptions = map[string]string{
 	"ai-inference.audit_events":                                  sharedJournal,
 	"ai-inference.purged_tenants":                                purgeTombstone,
 	"ai-inference.secrets":                                       representedTenantPredicate,
+	"automation.audit_events":                                    sharedJournal,
+	"automation.automation_migrations":                           migrationTable,
+	"automation.purged_tenants":                                  purgeTombstone,
 	"command-delivery.audit_events":                              sharedJournal,
 	"command-delivery.agent_actuation_fences":                    representedTenantPredicate,
 	"command-delivery.agent_proposals":                           representedTenantPredicate,
@@ -315,7 +321,8 @@ func TestPurgeDrillSeedCoverage(t *testing.T) {
 	if len(files) != len(areas) {
 		t.Fatalf("got %d golden schemas for %d areas", len(files), len(areas))
 	}
-	tableStart := regexp.MustCompile(`(?m)^CREATE TABLE "([^"]+)"\.([a-z_][a-z_0-9]*) \(`)
+	// pg_dump quotes a schema only when it must: "update-management" is quoted, automation is not.
+	tableStart := regexp.MustCompile(`(?m)^CREATE TABLE (?:"([^"]+)"|([a-z_][a-z_0-9]*))\.([a-z_][a-z_0-9]*) \(`)
 	var tables []string
 	seenSchemas := map[string]bool{}
 	for _, file := range files {
@@ -329,7 +336,7 @@ func TestPurgeDrillSeedCoverage(t *testing.T) {
 			t.Fatalf("unrecognized or empty table catalog: %s", file)
 		}
 		for _, m := range matches {
-			tables = append(tables, m[1]+"."+m[2])
+			tables = append(tables, m[1]+m[2]+"."+m[3])
 		}
 	}
 	for _, area := range areas {

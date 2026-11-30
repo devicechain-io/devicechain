@@ -507,6 +507,10 @@ func runReadSweep(ctx context.Context, argv []string) error {
 // A new entry is needed only when a door takes an ambiguous token; a door taking
 // `deviceToken`, or one that is an entity's own read-back, needs nothing.
 var sweepTokenArgs = map[string]string{
+	// The by-token intent read (the row reads back through intents(criteria:)) and the
+	// intent's version history, which is empty because the probe never publishes it.
+	"automation.intent.token":         "intent",
+	"automation.intentVersions.token": "intent",
 	// Both protection reads are keyed by the protected profile, including the empty
 	// break-glass ledger. The policy receipt's own key is not a separate resource.
 	"device-management.automationReviewPolicy.profileToken":     "device-profile",
@@ -711,6 +715,7 @@ var sweepExemptions = map[string]string{
 	"device-management.groupTargetsIntersect":       "answers only a SERVICE token whose subject is the automation service (the intent observation seam); the tenant administrator this probe runs as is refused by design. It holds no row of its own: it reads the devices and group versions the sweep reads through their own doors",
 	"device-management.previewIntentBulkChange":     "answers only a SERVICE token whose subject is the automation service (the intent observation seam); the tenant administrator this probe runs as is refused by design. It holds no row of its own: it runs the planner planBulkChange runs, and writes nothing",
 	"device-management.bulkChangeGranteeStanding":   "answers only a SERVICE token whose subject is the automation service (the intent observation seam); the tenant administrator this probe runs as is refused by design. It holds no row of its own: it asks user-management's principalStanding, which is itself exempt",
+	"device-management.intentBulkChangeReadiness":   "answers only a SERVICE token whose subject is the automation service (the intent observation seam); the tenant administrator this probe runs as is refused by design. It holds no row of its own: it reads the database catalog and the orphaned-attribute probe that bulkChangeReadiness also reports",
 	"user-management.identityMemberships": "takes the IDENTITY token login returns — a credential, not a " +
 		"stored row's token — so the sweep has no value it can defend; me and members are swept",
 	"user-management.member": "addressed by email, and a missing one is a NOT_FOUND error by design; " +

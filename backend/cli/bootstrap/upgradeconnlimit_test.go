@@ -48,8 +48,9 @@ type fakeLoginStore struct {
 	others   int32 // the limits already granted to other logins, as one
 	admitted int   // how many times admission was asked
 	alterErr error // what an ALTER ROLE answers, when set
-	// log is every call, in order: "lock", "unlock", "login", "admission", "alter", or the
-	// statement itself for anything else.
+	noLogin  bool  // the login was switched to NOLOGIN; an ALTER ROLE … LOGIN clears it
+	// log is every call, in order: "lock", "unlock", "login", "admission", "alter", "enable",
+	// or the statement itself for anything else.
 	log []string
 }
 
@@ -70,12 +71,13 @@ func (f *fakeLoginStore) QueryRow(_ context.Context, sql string, _ ...any) pgx.R
 	case instanceLoginSQL:
 		f.log = append(f.log, "login")
 		return fakeRow(func(dest ...any) error {
-			// super, createdb, createrole, replication, bypassrls; limit; admin.
+			// super, createdb, createrole, replication, bypassrls; limit; canLogin, admin.
 			for i := 0; i < 5; i++ {
 				*dest[i].(*bool) = false
 			}
 			*dest[5].(*int32) = f.limit
-			*dest[6].(*bool) = true
+			*dest[6].(*bool) = !f.noLogin
+			*dest[7].(*bool) = true
 			return nil
 		})
 	}
@@ -94,6 +96,11 @@ func (f *fakeLoginStore) Exec(_ context.Context, sql string, args ...any) (pgcon
 	}
 	var name string
 	var limit int32
+	if n, _ := fmt.Sscanf(sql, "ALTER ROLE %s LOGIN CONNECTION LIMIT %d", &name, &limit); n == 2 {
+		f.log = append(f.log, "enable")
+		f.limit, f.noLogin = limit, false
+		return nil, nil
+	}
 	if n, _ := fmt.Sscanf(sql, "ALTER ROLE %s CONNECTION LIMIT %d", &name, &limit); n == 2 {
 		f.log = append(f.log, "alter")
 		if f.alterErr != nil {
@@ -136,6 +143,53 @@ func TestAnUnchangedNeedIsNotAdmittedAgain(t *testing.T) {
 	more.Limit = 41
 	if _, err := checkInstanceLoginResize(ctx, store, "prod", more); !errors.Is(err, errNoConnectionBudget) {
 		t.Fatalf("a grow on an over-granted store was not refused, so the test above proves nothing: %v", err)
+	}
+}
+
+// 🔴 A LOGIN SWITCHED TO NOLOGIN IS A GROW AT AN UNCHANGED LIMIT. Its pooled sessions keep
+// working, but the rollout's new pods cannot connect, so an upgrade that asks for the limit the
+// login already holds must still admit it — on a store whose room is gone, both the check and the
+// grow refuse and nothing is enabled — and, admitted, give it LOGIN back at that limit. The
+// control for "refused" is the same login able to log in, which the over-granted store does not
+// refuse (TestAnUnchangedNeedIsNotAdmittedAgain).
+func TestADisabledLoginAtAnUnchangedLimitIsAdmittedAndEnabled(t *testing.T) {
+	ctx := context.Background()
+	overGranted := connectionAdmission{Limit: 40, Budget: 60} // 40 usable, 40 held elsewhere
+
+	store := &fakeLoginStore{limit: 40, others: 40, noLogin: true}
+	if _, err := checkInstanceLoginResize(ctx, store, "prod", overGranted); !errors.Is(err, errNoConnectionBudget) {
+		t.Fatalf("the check let a disabled login be enabled with no room for it: %v", err)
+	}
+	if _, err := growInstanceLogin(ctx, store, "prod", overGranted); !errors.Is(err, errNoConnectionBudget) {
+		t.Fatalf("the grow let a disabled login be enabled with no room for it: %v", err)
+	}
+	if !store.noLogin || slices.Contains(store.log, "enable") || store.altered() {
+		t.Fatalf("a refused grow changed the disabled login: %s", strings.Join(store.log, ","))
+	}
+
+	store = &fakeLoginStore{limit: 40, others: 0, noLogin: true}
+	if _, err := checkInstanceLoginResize(ctx, store, "prod", overGranted); err != nil || store.admitted != 1 {
+		t.Fatalf("the check over a disabled login with room returned %v after %d admission(s); want nil after 1", err, store.admitted)
+	}
+	store.log = nil
+	if have, err := growInstanceLogin(ctx, store, "prod", overGranted); err != nil || have != 40 {
+		t.Fatalf("an admitted enable returned (%d, %v), want (40, nil)", have, err)
+	}
+	if store.noLogin || store.limit != 40 {
+		t.Fatalf("the admitted grow left the login disabled=%t at %d, want enabled at 40", store.noLogin, store.limit)
+	}
+	if got := strings.Join(store.log, ","); got != "lock,login,admission,enable,unlock" {
+		t.Fatalf("an admitted enable ran %s; want the login read, admission and the LOGIN under the lock", got)
+	}
+
+	// A release that needs less: the login is enabled at what it holds, and only the shrink after
+	// the rollout lowers it — the old release's pods are still running when it is enabled.
+	store = &fakeLoginStore{limit: 60, noLogin: true}
+	if _, err := growInstanceLogin(ctx, store, "prod", connectionAdmission{Limit: 40, Budget: 150}); err != nil {
+		t.Fatal(err)
+	}
+	if store.noLogin || store.limit != 60 {
+		t.Fatalf("enabling a login before a shrinking rollout left it disabled=%t at %d, want enabled at 60", store.noLogin, store.limit)
 	}
 }
 
@@ -234,6 +288,57 @@ func TestAnUpgradeOverBudgetIsRefusedNamingTheRemedy(t *testing.T) {
 	}
 	if store.altered() {
 		t.Fatal("the check altered the login")
+	}
+}
+
+// 🔴 A FULL INSTANCE GAINS THE AUTOMATION AREA ON UPGRADE, AND ITS POOL WITH IT. An instance that
+// fitted its store before can be refused for that alone, and the refusal must say which area the
+// need comes from, or the operator sees a number grow with no cause. The control is the same
+// refusal for an instance that does not run the area: it is refused (the budget is smaller still)
+// and names no automation.
+func TestAnUpgradeRefusedForANewAreasPoolNamesTheArea(t *testing.T) {
+	restore := upgradeLoginSession
+	t.Cleanup(func() { upgradeLoginSession = restore })
+
+	full := &State{Instance: "prod", Profile: "full",
+		Install: &InstallRecord{Outputs: InstallOutputs{Rdb: ClusterRdb{MaxConnections: 1000}}}}
+	need, err := instanceConnectionLimit(full)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// automation's pool is on its own login (areaLoginWired); the instance's login gains its
+	// migration Job's connections over what the release before needed.
+	withoutAutomation := need - migrateJobConnections
+	// The login holds exactly what the release before needed, and the store has no room for more.
+	store := &fakeLoginStore{limit: int32(withoutAutomation), others: int32(1000 - withoutAutomation)}
+	upgradeLoginSession = func(_ context.Context, _ *State, fn func(instanceDBQuerier) error) error { return fn(store) }
+
+	captureStdout(t, func() { err = precheckUpgradeLogin(context.Background(), full) })
+	var typed *ErrConnectionBudget
+	if !errors.As(err, &typed) {
+		t.Fatalf("a full instance gaining a pool over budget was not refused: %v", err)
+	}
+	for _, want := range []string{fmt.Sprintf("%d connections, up from %d", need, withoutAutomation), "automation 40", "nothing has been changed"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("the refusal does not say %q: %v", want, err)
+		}
+	}
+	if store.altered() {
+		t.Fatal("the check altered the login")
+	}
+
+	core := &State{Instance: "prod", EnabledAreas: []string{"user-management", "device-management"},
+		Install: &InstallRecord{Outputs: InstallOutputs{Rdb: ClusterRdb{MaxConnections: 150}}}}
+	store = &fakeLoginStore{limit: 40, others: 60}
+	captureStdout(t, func() { err = precheckUpgradeLogin(context.Background(), core) })
+	if !errors.As(err, &typed) {
+		t.Fatalf("control: the smaller refusal was not refused: %v", err)
+	}
+	if strings.Contains(err.Error(), "automation") {
+		t.Fatalf("control: an instance without the area names it: %v", err)
+	}
+	if !strings.Contains(err.Error(), "device-management 40") {
+		t.Fatalf("control: the refusal does not name its own areas: %v", err)
 	}
 }
 

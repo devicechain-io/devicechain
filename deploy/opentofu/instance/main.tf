@@ -666,3 +666,12 @@ resource "terraform_data" "backup_snapshot_class_guard" {
     }
   }
 }
+
+# An area-bound area (automation) holds no broker login, so it is refused on a broker without
+# authentication, before anything is applied (see the module).
+module "area_bound_guard" {
+  source = "../modules/area-bound-guard"
+
+  area_bound_areas_enabled = var.area_bound_areas_enabled
+  nats_enable_auth         = var.nats_enable_auth
+}

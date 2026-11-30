@@ -22,9 +22,22 @@ func TestDependencyPins(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := map[string]string{
-		"charm.land/bubbles/v2":                     "v2.2.1",
-		"charm.land/bubbletea/v2":                   "v2.1.1",
-		"charm.land/lipgloss/v2":                    "v2.1.0",
+		"charm.land/bubbles/v2": "v2.2.2",
+		// 🔴 HELD AT v2.1.2: v2.1.3 AND v2.2.0 HANG ON EXIT ON UNIX. Both drain terminal
+		// query replies before releasing the terminal (upstream charmbracelet/bubbletea#1894,
+		// "fix: drain terminal query replies before releasing the terminal"): if a query was
+		// sent in the last second, which the startup 2026/2027 mode query makes true of any
+		// run that ends quickly, Run sends a DA1 request and reads the program's input until
+		// the reply arrives or 500ms pass. The timeout only cancels the reader, and
+		// cancelreader cannot interrupt a read of an input that is not a cancelable file.
+		// The stdinGate hands Bubble Tea exactly such a reader on Unix (gatedFile has no
+		// Name, so Bubble Tea is never given a reader it can close: see stopProgram), and
+		// the program's own input loop still holds the gate's read lock. So the drain waits
+		// for a keystroke that may never come: every TestPTY* child stops exiting. No
+		// upstream issue reports it yet. Move this pin only once a release bounds the drain
+		// for any WithInput reader, and the PTY tests pass on Linux.
+		"charm.land/bubbletea/v2":                   "v2.1.2",
+		"charm.land/lipgloss/v2":                    "v2.1.1",
 		"github.com/charmbracelet/colorprofile":     "v0.4.3",
 		"github.com/charmbracelet/x/exp/teatest/v2": "v2.0.0-20260311145557-c83711a11ffa",
 		"golang.org/x/term":                         "v0.48.0",

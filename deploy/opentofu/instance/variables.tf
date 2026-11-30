@@ -276,6 +276,12 @@ variable "nats_enable_auth" {
   default     = false
 }
 
+variable "area_bound_areas_enabled" {
+  description = "The area-bound functional areas this instance deploys (today only automation). Such an area holds no broker login, which keeps it off the broker only while the broker refuses a connection presenting none, so a non-empty list requires nats_enable_auth. dcctl passes it; a root applied by hand must state it for the check to apply."
+  type        = list(string)
+  default     = []
+}
+
 variable "nats_callout_issuer_public" {
   description = "Public account nkey (A...) the auth-callout signs device user JWTs with. Minted by the bring-up; required when nats_enable_auth is true."
   type        = string

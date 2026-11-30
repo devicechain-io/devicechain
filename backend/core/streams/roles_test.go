@@ -110,7 +110,7 @@ func TestRolesMatchKnownUse(t *testing.T) {
 		{"sparkplug-ingest must not write device-commands", Writes(DeviceCommands, "sparkplug-ingest")},
 		{"mcp must not administer any stream", func() bool {
 			for _, s := range All {
-				if Administers(s.Suffix, "mcp") || Administers(s.Suffix, "ai-inference") {
+				if Administers(s.Suffix, "mcp") || Administers(s.Suffix, "ai-inference") || Administers(s.Suffix, "automation") {
 					return true
 				}
 			}

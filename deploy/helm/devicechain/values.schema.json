@@ -35,7 +35,8 @@
           "ai-inference",
           "sparkplug-ingest",
           "lwm2m-ingest",
-          "update-management"
+          "update-management",
+          "automation"
         ]
       },
       "uniqueItems": true,
@@ -109,9 +110,39 @@
         },
         "areaMintSecrets": {
           "type": "object",
-          "description": "Area-bound mint credentials: a map of area name to the name of the Secret holding that area's service-token mint credential (key `credential`). Only areas that mint through the area-bound endpoint have one; each is mounted into that area ALONE and into user-management, which checks it, at /etc/dci-mint/<area>/credential. An area not listed uses dci-<id>-mint-<area>, the Secret dcctl writes. The area-bound endpoint enforces the area's authority ceiling on every token minted through it, and the area's own client never uses the shared service secret. That is not yet a limit on the area as a whole: until the area is given a restricted instance document, its pod still mounts the instance document, which carries the shared service secret.",
+          "description": "Area-bound mint credentials: a map of area name to the name of the Secret holding that area's service-token mint credential (key `credential`). Only areas that mint through the area-bound endpoint have one; each is mounted into that area ALONE and into user-management, which checks it, at /etc/dci-mint/<area>/credential. An area not listed uses dci-<id>-mint-<area>, the Secret dcctl writes. The area-bound endpoint enforces the area's authority ceiling on every token minted through it, and the area's pod mounts a reduced instance document that carries no shared credential, the shared service secret included.",
           "additionalProperties": {
             "type": "string"
+          }
+        },
+        "areaDatabaseSecrets": {
+          "type": "object",
+          "description": "Per-area relational-store logins: a map of area name to the name of the Secret holding that area's own database login (keys `username` and `password`). Only areas whose serving pods sign in as a login of their own have one (today automation); it is projected into that area's Deployment ALONE as DC_RDB_USER and DC_RDB_PASSWORD, and the pod does not start without it. The login is <id>_<area>, owns nothing and may only read and write rows; the area's schema is migrated by its own migration Job, signed in as the instance's login. An enabled area that is not listed is refused at render, since the release cannot create the login: dcctl writes dci-<id>-rdb-<area> and sets this; without dcctl, create the login and its Secret before the install or upgrade and name the Secret here.",
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
+        "areaDatabaseLoginGenerations": {
+          "type": "object",
+          "description": "Per-area generation of the area's own database login: a map of area name to a non-secret stamp that changes whenever that login's password does. It is written onto the area's pod template as devicechain.io/rdb-login-generation, so a new password rolls the pods still holding the old one. dcctl sets it from the stamp it writes on the Secret.",
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
+        "areaConfigChecksums": {
+          "type": "object",
+          "description": "Required under existingSecret for each enabled area-bound area (automation): a map of area name to the sha256 of the `instance` document in that area's own Secret, dci-<id>-config-<area>, as 64 lowercase hex characters. An area-bound area mounts that reduced document in place of the instance document, so its pods hold no shared credential; the chart cannot read the Secret, so this digest is what rolls the area's pods when it changes. dcctl writes both the Secret and this value. Ignored with inline config, where the chart renders the reduced document and hashes it itself.",
+          "additionalProperties": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$"
+          }
+        },
+        "areaMigrateConfigChecksums": {
+          "type": "object",
+          "description": "Required under existingSecret for each enabled area whose migration Job mounts a reduced document (automation): a map of area name to the sha256 of the `instance` document in dci-<id>-config-<area>-migrate, the instance document reduced to its database configuration, as 64 lowercase hex characters. The chart cannot create or read that Secret, so the release states it; without the value the chart refuses to render, naming the Secret. dcctl writes both the Secret and this value. Ignored with inline config, where the chart renders the document itself.",
+          "additionalProperties": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$"
           }
         },
         "natsLoginSecrets": {
@@ -369,7 +400,7 @@
           "type": "integer",
           "minimum": 1,
           "maximum": 65535,
-          "description": "Public HTTP port every service listens on. It serves the GraphQL API; /healthz, /readyz and /metrics are on the separate ops port 8083, which no route targets."
+          "description": "Public HTTP port every service listens on. It serves the GraphQL API; /healthz, /readyz, /startupz and /metrics are on the separate ops port 8083, which no route targets."
         }
       },
       "description": "The Service exposed for each functional area."
@@ -551,7 +582,7 @@
       "properties": {
         "enabled": {
           "type": "boolean",
-          "description": "Render the egress NetworkPolicy for outbound-connectors. Check that your CNI enforces policy before treating it as a control."
+          "description": "Render the egress NetworkPolicies for outbound-connectors and, when enabled, automation; at least one of the two areas must be enabled. Check that your CNI enforces policy before treating it as a control."
         },
         "infrastructureNamespaceSelector": {
           "type": "object",
@@ -599,7 +630,7 @@
         }
       },
       "additionalProperties": false,
-      "description": "Optional egress NetworkPolicy for outbound-connectors, a network-level second layer over the egress guard every tenant connector already dials through. Off by default. It only has effect on a CNI that enforces NetworkPolicy, and traffic it denies is dropped rather than refused, so a missing peer shows up as timeouts. The blocked address space is fixed in the template; the old blocked-range keys are rejected, and additionalAllowedCidrs is the way to permit a destination."
+      "description": "Optional egress NetworkPolicies for outbound-connectors and, when it is enabled, the automation area (DNS, user-management, device-management and the relational store only, no broker): a network-level second layer over the egress guard every tenant connector already dials through. Off by default. It only has effect on a CNI that enforces NetworkPolicy, and traffic it denies is dropped rather than refused, so a missing peer shows up as timeouts. The blocked address space is fixed in the template; the old blocked-range keys are rejected, and additionalAllowedCidrs is the way to permit a destination."
     },
     "podDisruptionBudget": {
       "type": "object",
@@ -639,7 +670,7 @@
           "description": "Consecutive startup probe failures before the container is restarted."
         }
       },
-      "description": "Startup probe on /readyz. It gives a slow cold start (identity keys, database) up to periodSeconds times failureThreshold to come up before the liveness probe can act."
+      "description": "Startup probe on /readyz, or on /startupz for an area that takes readiness holds (it answers as /readyz does but ignores them, so a hold never restarts a pod). It gives a slow cold start (identity keys, database) up to periodSeconds times failureThreshold to come up before the liveness probe can act."
     },
     "livenessProbe": {
       "type": "object",
@@ -818,6 +849,28 @@
         "allowCeilingShrink": {
           "type": "boolean",
           "description": "Let the administrator lower the byte or message ceiling of inbound-events, resolved-events or the device capture stream below what the stream holds. That discards its oldest messages at once, read or not, including replay history and events devices were told were accepted, so it is refused unless this is set. Set it for the one upgrade that deliberately shortens the runway, then unset it."
+        },
+        "resources": {
+          "type": "object",
+          "description": "Resource requests and limits for the Job's container."
+        }
+      }
+    },
+    "areaMigration": {
+      "type": "object",
+      "description": "An area's migration Job: the pre-install/pre-upgrade hook that applies the schema of an area whose serving pods sign in as a login of their own (today automation), signed in as the instance's login, and grants that area's login exactly what it may do. Rendered only when such an area is enabled.",
+      "additionalProperties": false,
+      "properties": {
+        "activeDeadlineSeconds": {
+          "type": "integer",
+          "minimum": 60,
+          "description": "How long the whole migration may take, including waiting for the relational store to accept connections."
+        },
+        "backoffLimit": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 6,
+          "description": "How many times a failed attempt is retried before the Job, and so the release, fails. Every attempt re-applies only what is not applied yet."
         },
         "resources": {
           "type": "object",
@@ -1289,7 +1342,7 @@
                 "name": {
                   "type": "string",
                   "minLength": 1,
-                  "description": "Environment variable name."
+                  "description": "Environment variable name. A name starting with DC_RDB_ is refused in every area: those variables carry an area's own database login, which the chart projects from that area's Secret."
                 },
                 "value": {
                   "type": "string",

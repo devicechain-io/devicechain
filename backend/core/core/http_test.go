@@ -44,6 +44,9 @@ type probeTarget struct {
 	// readiness gate is OPEN and not draining — so a 503 there comes from the liveness
 	// latch and nothing else.
 	whenNotLive int
+	// whenHeld is the answer while a HoldReadiness hold is set, on a pod whose gate is
+	// OPEN, not draining and live — so a 503 there comes from the hold and nothing else.
+	whenHeld int
 }
 
 var probeContract = []probeTarget{
@@ -52,19 +55,24 @@ var probeContract = []probeTarget{
 	// gets killed and restarted into the same wait, which is a crash loop caused by the
 	// probe rather than by the service. It fails only once a component has declared a
 	// state nothing but a restart can clear, and then the kubelet restarts the pod.
-	{path: "/healthz", whenUnready: 200, whenReady: 200, whenDrained: 200, whenNotLive: 503},
+	{path: "/healthz", whenUnready: 200, whenReady: 200, whenDrained: 200, whenNotLive: 503, whenHeld: 200},
 
 	// Readiness gates the data plane on auth being live, and flips back to 503 for the
 	// drain window a SIGTERM opens — that second transition is what lets a terminating
 	// pod leave its Service endpoints before it stops accepting connections. A process
 	// that is not live is not ready either: it must not take traffic for the liveness
 	// window before its restart.
-	{path: "/readyz", whenUnready: 503, whenReady: 200, whenDrained: 503, whenNotLive: 503},
+	{path: "/readyz", whenUnready: 503, whenReady: 200, whenDrained: 503, whenNotLive: 503, whenHeld: 503},
+
+	// Startup is readiness without the readiness holds. The startup probe restarts the
+	// container once its threshold is spent, so it must not fail for a hold: that would
+	// turn a hold taken at boot into a crash loop.
+	{path: "/startupz", whenUnready: 503, whenReady: 200, whenDrained: 503, whenNotLive: 503, whenHeld: 200},
 
 	// Metrics are always scrapable. A scrape that started failing whenever a pod was
 	// draining — or had stopped being live — would blind the dashboards for exactly the
 	// window an operator is watching them.
-	{path: "/metrics", whenUnready: 200, whenReady: 200, whenDrained: 200, whenNotLive: 200},
+	{path: "/metrics", whenUnready: 200, whenReady: 200, whenDrained: 200, whenNotLive: 200, whenHeld: 200},
 }
 
 func TestRegisterProbesServesTheChartsProbeContract(t *testing.T) {

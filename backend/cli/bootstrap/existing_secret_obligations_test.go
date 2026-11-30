@@ -41,8 +41,9 @@ func digest(seed string) string {
 // just fixture noise, kept in one place.
 func externalValues(checksum string) map[string]interface{} {
 	inst := map[string]interface{}{
-		"id":             "dctest",
-		"existingSecret": "dci-dctest-config",
+		"id":                  "dctest",
+		"existingSecret":      "dci-dctest-config",
+		"areaDatabaseSecrets": namedAreaLoginSecrets("dctest"),
 	}
 	if checksum != "" {
 		inst["existingSecretChecksum"] = checksum
@@ -350,6 +351,9 @@ func TestNetworkPolicyNeedsItsPortsRestatedUnderAnExternalSecret(t *testing.T) {
 		v["profile"] = "full"
 		v["ingress"] = map[string]interface{}{"enabled": true, "host": "dc.example.com"}
 		v["networkPolicy"] = map[string]interface{}{"enabled": true}
+		// Profile full ships automation, whose own reduced document needs its digest stated too.
+		v["instance"].(map[string]interface{})["areaConfigChecksums"] = map[string]interface{}{"automation": digest("b")}
+		v["instance"].(map[string]interface{})["areaMigrateConfigChecksums"] = map[string]interface{}{"automation": digest("m")}
 		return v
 	}
 

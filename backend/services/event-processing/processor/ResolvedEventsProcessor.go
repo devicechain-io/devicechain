@@ -3488,6 +3488,10 @@ type stateBudgetStats struct {
 	// because attributing it would mean walking the heap (see core.PendingTimerCount). It has no
 	// per-tenant ceiling for the same reason; it is a gauge an operator watches, not a budget.
 	totalPendingTimers int
+	// totalFallFloors is the retained last-fall instants (core.FallFloorCount): one per series that
+	// has cleared, kept with no horizon so a raise the alarm fold would ignore is never latched. It
+	// is aggregate-only and outside every tenant budget in this release.
+	totalFallFloors    int
 	tenantsOverRules   int
 	tenantsOverKeys    int
 	tenantsOverSamples int
@@ -3550,6 +3554,7 @@ func (rp *ResolvedEventsProcessor) computeStateBudget() stateBudgetStats {
 		totalLiveKeys:        totalLiveKeys,
 		totalRetainedSamples: totalSamples,
 		totalPendingTimers:   rp.engine.PendingTimerCount(),
+		totalFallFloors:      rp.engine.FallFloorCount(),
 	}
 	if rp.cfg.MaxRulesPerTenant > 0 {
 		for tenant, n := range rulesByTenant {

@@ -376,6 +376,12 @@ var defaultClient = &http.Client{Timeout: requestTimeout, Transport: sharedTrans
 // happen working (an ingress answering 308 from http to https on the same name) and
 // refuses the one that hands a credential to a host the caller never chose. It is the
 // same rule TenantSession.HTTPClient pins, applied to the original request's host.
+//
+// It also refuses a hop that leaves TLS. The hostname check alone would follow
+// https://host to http://host, and on a 307 or 308 that re-sends the same body in the
+// clear. The rule is checked against every earlier request in the chain, not only the
+// first, so a chain that reached TLS at any point never leaves it. An upgrade, http to
+// https on the same name, is still followed.
 func sameHostRedirect(req *http.Request, via []*http.Request) error {
 	if len(via) == 0 {
 		return nil
@@ -383,8 +389,29 @@ func sameHostRedirect(req *http.Request, via []*http.Request) error {
 	if origin := via[0].URL.Hostname(); !strings.EqualFold(req.URL.Hostname(), origin) {
 		return fmt.Errorf("userclient: refusing to follow a redirect from %s to %s", origin, req.URL.Host)
 	}
+	if err := refuseTLSDowngrade(req, via); err != nil {
+		return err
+	}
 	if len(via) >= maxRedirects {
 		return fmt.Errorf("userclient: stopped after %d redirects", maxRedirects)
+	}
+	return nil
+}
+
+// refuseTLSDowngrade refuses a redirect to a non-TLS URL once any earlier request in the
+// chain used TLS, so a chain that reached TLS at any point never leaves it. An upgrade,
+// http to https, passes. It is the TLS half of both redirect policies in this package:
+// sameHostRedirect, which guards the sign-in and refresh bodies, and the policy
+// TenantSession.HTTPClient installs, which guards the bearer its transport attaches.
+func refuseTLSDowngrade(req *http.Request, via []*http.Request) error {
+	if strings.EqualFold(req.URL.Scheme, "https") {
+		return nil
+	}
+	for _, prev := range via {
+		if strings.EqualFold(prev.URL.Scheme, "https") {
+			return fmt.Errorf("userclient: refusing to follow a redirect from %s to %s: it leaves TLS",
+				prev.URL.Redacted(), req.URL.Redacted())
+		}
 	}
 	return nil
 }

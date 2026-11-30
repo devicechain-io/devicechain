@@ -79,11 +79,14 @@ func TestDeltaRateRepeatedSameInstantCycles(t *testing.T) {
 	assertStrictEpisodeEdges(t, all)
 }
 
+// The memo's lifetime, read through the bump it drives. The engine here is floorless: with the
+// fall floor (Engine.lastFall) a raise at the fall's instant is stamped past it at any age, which
+// the final assertion pins.
 func TestFallingMemoRetentionAndOrdinaryRaise(t *testing.T) {
 	for _, sweep := range []bool{false, true} {
 		for _, age := range []time.Duration{thresholdCursorHorizon, thresholdCursorHorizon + time.Nanosecond} {
 			r := Rule{ID: "r", Kind: Threshold}
-			e := NewEngine([]Rule{r}, 0)
+			e := floorlessEngine(NewEngine([]Rule{r}, 0))
 			key := SeriesKey{Rule: "r", Series: "d"}
 			e.emit(r, key, at(1))
 			if d := e.Drain(); len(d) != 1 || !d[0].At.Equal(at(1)) {
@@ -117,6 +120,20 @@ func TestFallingMemoRetentionAndOrdinaryRaise(t *testing.T) {
 				t.Fatalf("sweep=%v age=%v: want %v got %+v", sweep, age, want, d)
 			}
 		}
+	}
+	// With the floor, the memo's age does not matter: the raise is stamped past the fall.
+	r := Rule{ID: "r", Kind: Threshold}
+	e := NewEngine([]Rule{r}, 0)
+	key := SeriesKey{Rule: "r", Series: "d"}
+	e.emit(r, key, at(1))
+	e.Advance(at(2))
+	e.resolve(r, key, at(2))
+	e.Advance(at(2).Add(thresholdCursorHorizon + time.Hour))
+	compatBytes(t, e)
+	e.Drain()
+	e.emit(r, key, at(2))
+	if d := e.Drain(); len(d) != 1 || !d[0].At.Equal(at(2).Add(time.Microsecond)) {
+		t.Fatalf("with the floor a same-instant raise is stamped past an expired fall: %+v", d)
 	}
 }
 
@@ -153,7 +170,7 @@ func TestThresholdStrictlyStaleMatchAfterFallIsRefused(t *testing.T) {
 }
 
 // A clamped fall (decided at T, emitted at a later raise) bumps a raise anywhere in
-// [decision, emitted], and not one strictly before the decision.
+// [decision, emitted]; one strictly before the decision is refused (the fold would ignore it).
 func TestClampedFallBumpBounds(t *testing.T) {
 	r := Rule{ID: "r", Kind: Threshold}
 	key := SeriesKey{Rule: "r", Series: "d"}
@@ -162,7 +179,7 @@ func TestClampedFallBumpBounds(t *testing.T) {
 		at   time.Time
 		want time.Time
 	}{
-		{"before-decision", at(2).Add(-time.Nanosecond), at(2).Add(-time.Nanosecond)},
+		{"before-decision", at(2).Add(-time.Nanosecond), time.Time{}}, // older than the fall's decision: refused
 		{"at-decision", at(2), at(3).Add(time.Microsecond)},
 		{"between", at(2).Add(500 * time.Millisecond), at(3).Add(time.Microsecond)},
 		{"at-emitted", at(3), at(3).Add(time.Microsecond)},
@@ -176,7 +193,14 @@ func TestClampedFallBumpBounds(t *testing.T) {
 				t.Fatalf("setup: want a resolve clamped to the raise: %+v", d)
 			}
 			e.emit(r, key, c.at)
-			if d := e.Drain(); len(d) != 1 || !d[0].At.Equal(c.want) {
+			d := e.Drain()
+			if c.want.IsZero() {
+				if len(d) != 0 {
+					t.Fatalf("raise at %v: a raise older than the fall's decision must be refused, got %+v", c.at, d)
+				}
+				return
+			}
+			if len(d) != 1 || !d[0].At.Equal(c.want) {
 				t.Fatalf("raise at %v: want %v, got %+v", c.at, c.want, d)
 			}
 		})
@@ -347,6 +371,7 @@ func TestLaggingFallingMemoRecordingFrontierSurvivesRestore(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		restored = floorlessEngine(restored) // the memo's lifetime, not the floor's
 		restored.Advance(at(10000).Add(age))
 		restored.emit(rules[0], key, at(2))
 		want := at(2)
@@ -363,7 +388,7 @@ func TestLaggingFallingMemoRecordingFrontierSurvivesRestore(t *testing.T) {
 		t.Fatal(err)
 	}
 	old.Fell[0].RecordedFrontier = nil
-	legacy := restoreState(rules, 0, old)
+	legacy := floorlessEngine(restoreState(rules, 0, old))
 	legacy.emit(rules[0], key, at(2))
 	if got := legacy.Drain(); len(got) != 1 || !got[0].At.Equal(at(2)) {
 		t.Fatalf("old memo must expire from its edge time: %+v", got)

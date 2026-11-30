@@ -28,7 +28,7 @@ release. See [The event wire format](#event-wire-format).
 Each minor release starts a release line, and its patch releases belong to that line. The three most recent lines have their full notes below, newest first. Older lines have a short entry under [Older releases](#older-releases).
 
 - **[v1.11](#v1110-upgrade)**: [v1.11.0](#v1110-upgrade)
-- **[v1.10](#v1100-upgrade)**: [v1.10.0](#v1100-upgrade)
+- **[v1.10](#v1100-upgrade)**: [v1.10.1](#v1101-upgrade) · [v1.10.0](#v1100-upgrade)
 - **[v1.9](#v190-upgrade)**: [v1.9.0](#v190-upgrade)
 
 ## Versioning model
@@ -771,6 +771,45 @@ These notes are for the release in development and grow until it ships.
 #### Before you upgrade to v1.11.0 {#v1110-before-upgrade}
 
 #### What is new in v1.11.0 {#v1110-whats-new}
+
+### v1.10.1 — detection rules stay in step with their alarms {#v1101-upgrade}
+
+`v1.10.1` is a patch release of the v1.10 line and an in-place upgrade from `v1.10.0`: `dcctl install` for the cluster, then one `dcctl upgrade` for each instance, as described in [Rolling upgrades](#rolling-upgrades), using **the v1.10.1 `dcctl` for both commands** with the same cluster settings as for v1.10.0. Coming from `v1.9.x`, upgrade directly to `v1.10.1` and follow the [`v1.10.0` notes](#v1100-upgrade) as well as these. The release changes only the detection engine in `event-processing`. It appends no migrations and adds no configuration keys or GraphQL fields. A detection checkpoint written by `v1.10.1` can carry an extra section that `v1.10.0` pods ignore, so both versions run side by side while the upgrade rolls. The upgrade is forward-only.
+
+#### Before you upgrade to v1.10.1 {#v1101-before-upgrade}
+
+- **A rule's action can run twice for one breach if a pod of v1.9 or earlier stops abruptly during the upgrade.** From v1.10.0, when a rule clears and breaches again at the same instant, the new breach is stamped one microsecond after the clear (see "An alarm that clears and breaches again at the same instant stays active" under v1.10.0). A pod of v1.9 or earlier stamps that breach at the same instant as the clear. If such a pod publishes the breach and then stops before it finishes its next checkpoint (a killed pod or a node failure, not a normal rolling restart), the pod that takes over reads the older checkpoint and evaluates the same reading again. It publishes the breach again, one microsecond later, so the platform does not recognise it as the breach already published. The alarm still ends active and no alarm is lost or duplicated, but a `send-command` or connector action on that rule runs a second time for that one breach. Pods of v1.9 and v1.10 read each other's checkpoints without error, so nothing fails to start. Only readings that share one timestamp, with a clear and a breach in that order, are affected. Letting the DETECT pods of event-processing drain and stop normally during the roll prevents this replay. If a pod is lost during the upgrade, check that rule's commands and connector calls for one repeat. A graceful stop does not prevent the separate, deliberate repeat described in "A rule that v1.9 or v1.10 left raised over a cleared alarm is repaired on restart": that one comes from the checkpoint, not from a replay.
+- **A rule that v1.9 or v1.10 left raised over a cleared alarm is repaired on restart when its checkpoint still records the clear. If it does not, publish a new profile version.** v1.9 and v1.10 could record a rule as raised while its alarm was cleared, and the rule then ignored every later breach until its condition cleared and returned. This happened in three ways:
+  - v1.9 stamped a breach at the same instant as the clear before it, for any rule kind.
+  - v1.9 and v1.10 took a late threshold or delta reading, older than a clear, as a new breach.
+  - v1.9 and v1.10 stamped a connectivity rule's disconnect at its own clock even when that clock read earlier than the connect it followed. The disconnect still came from a newer connection session.
+
+  What happens to such a rule after the upgrade:
+  - **When the checkpoint still records the clear,** event-processing repairs the rule as it starts from that checkpoint. A checkpoint records a clear for about ten minutes of event time after it, and the repair works however long ago the checkpoint was written.
+    - A same-instant breach is published again one microsecond after the clear, so the alarm becomes active. So is a connectivity disconnect, unless the checkpoint records the device as connected again. If the checkpoint holds no connection record for the device, the disconnect is published again too, and the device's next connect clears it.
+    - A late reading is discarded, so the next breach raises the alarm.
+  - **A repaired breach can run its action again.** A `send-command` or connector action on that rule can run once more for the republished breach. This happens even when every pod stopped gracefully, because the repair comes from the checkpoint itself. It applies to a v1.10.0 checkpoint as well when that checkpoint still carries a breach a v1.9 pod latched.
+  - **When the checkpoint no longer records the clear,** the rule cannot be told apart from one that is correctly raised, and it stays quiet until its condition clears and returns.
+  - **During the rolling upgrade,** a v1.9 or v1.10 pod can still create this condition until it is replaced. One sequence cannot be repaired afterwards: an old pod restores a checkpoint that this release wrote, does not keep the record of the last clear in it, and then takes a reading older than that clear as a new breach. The checkpoint it writes no longer holds any evidence of the clear. Let the DETECT pods of event-processing finish rolling before you check for quiet alarms.
+  - **Remedy for any rule that stays quiet:** if a device stays in breach after the upgrade and its alarm is not active, publish a new version of its device profile. The new version's rules start with no inherited state, and the next breach raises the alarm.
+
+#### What is new in v1.10.1 {#v1101-whats-new}
+
+- **A rule never counts itself raised on a breach that its alarm ignores.** An alarm keeps the newest clear it received and ignores a breach stamped before it, or at the same instant. Two cases made a rule count such a breach as raised while its alarm stayed cleared, so the rule then ignored every later breach until its condition cleared and returned:
+  - a delta or rate rule took a late matching reading, older than the reading that cleared it, as a new breach;
+  - a threshold rule took a late breaching reading, older than its last clear, as a new breach once more than about ten minutes of event time had passed since that clear.
+
+  A breach older than the rule's last clear is now discarded and counted as a late sample. A breach at the same instant as the clear is stamped one microsecond after it. Both hold however long ago the clear was. Each rule keeps the time of its last clear for each device so that it can do this.
+
+  A connectivity rule orders its edges by connection session rather than by clock, so a disconnect from a newer session is never discarded, even when its clock reads earlier than the connect before it. It is stamped one microsecond after the clear instead, and the outage is alarmed. Before this release such a disconnect also left the rule raised over a cleared alarm.
+
+  The retained times of last clears are reported by the new gauge `devicechain_eventprocessing_detect_fall_floors`, one for each rule and device that has cleared. A device that leaves a rule's scope keeps its entry, except under an absence rule. The gauge is instance-wide, and no tenant state budget counts these entries in this release.
+- **A late breaching reading older than a clear no longer hides later breaches.** When a
+  threshold alarm cleared on a reading and an older breaching reading of the same device arrived
+  afterwards, inside the lateness budget, the rule counted itself raised again while the alarm
+  stayed cleared, because the older raise came before the clear. Every later breach was then
+  absorbed until the device recovered. That older reading is now refused and counted as a late
+  sample, as it already was while the alarm was raised, so the next breach raises the alarm.
 
 ### v1.10.0 — devices take bulk changes, metrics carry text, and install can be guided {#v1100-upgrade}
 

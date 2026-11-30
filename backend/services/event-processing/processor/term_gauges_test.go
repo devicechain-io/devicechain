@@ -26,6 +26,7 @@ func termGauges(m *DetectMetrics) map[string]prometheus.Gauge {
 		"detect_live_keys":                           m.liveKeys,
 		"detect_retained_samples":                    m.retainedSamples,
 		"detect_pending_timers":                      m.pendingTimers,
+		"detect_fall_floors":                         m.fallFloors,
 		"detect_tenants_over_rule_budget":            m.tenantsOverRuleBudget,
 		"detect_tenants_over_live_key_budget":        m.tenantsOverLiveKeyBudget,
 		"detect_tenants_over_retained_sample_budget": m.tenantsOverRetainedSampleBudget,
@@ -55,7 +56,7 @@ func TestAReplicaThatLosesItsTermStopsReportingTheTermsGauges(t *testing.T) {
 	rp.metrics.recordRestore(4.5, 77)
 	rp.metrics.recordCheckpoint(900, 1.5, time.Second, time.Second, 4096, 321)
 	rp.metrics.recordStateBudget(stateBudgetStats{
-		totalLiveKeys: 5000, totalRetainedSamples: 9000, totalPendingTimers: 40,
+		totalLiveKeys: 5000, totalRetainedSamples: 9000, totalPendingTimers: 40, totalFallFloors: 12,
 		tenantsOverRules: 1, tenantsOverKeys: 1, tenantsOverSamples: 1,
 	})
 	gauges := termGauges(rp.metrics)

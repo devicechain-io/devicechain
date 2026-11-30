@@ -156,7 +156,9 @@ func ensureInstanceDatabaseAndAreaLogins(ctx context.Context, q instanceDBQuerie
 		if err := login.refuseIfNotDcctls(instance); err != nil {
 			return err
 		}
-		if _, err := q.Exec(ctx, fmt.Sprintf("ALTER ROLE %s CONNECTION LIMIT %d PASSWORD '%s'", ident, admit.Limit, verifier)); err != nil {
+		// LOGIN said again, as ensureAreaLogin does: a login switched to NOLOGIN outside dcctl
+		// would otherwise be re-passworded and handed to services that cannot sign in with it.
+		if _, err := q.Exec(ctx, fmt.Sprintf("ALTER ROLE %s LOGIN CONNECTION LIMIT %d PASSWORD '%s'", ident, admit.Limit, verifier)); err != nil {
 			return fmt.Errorf("setting the password of the login for instance %q: %w", instance, err)
 		}
 	}
@@ -257,11 +259,15 @@ type instanceLogin struct {
 	admin bool
 	// limit is its CONNECTION LIMIT; negative is none.
 	limit int
+	// canLogin is rolcanlogin. A login that cannot log in is counted by admission only for
+	// the sessions it still holds (grantedLimitsSQL), never for its limit, so enabling it again
+	// is entering the count.
+	canLogin bool
 }
 
 // instanceLoginSQL reads the role named after an instance, as the provisioner sees it.
 const instanceLoginSQL = `
-		select r.rolsuper, r.rolcreatedb, r.rolcreaterole, r.rolreplication, r.rolbypassrls, r.rolconnlimit,
+		select r.rolsuper, r.rolcreatedb, r.rolcreaterole, r.rolreplication, r.rolbypassrls, r.rolconnlimit, r.rolcanlogin,
 		       coalesce((select bool_or(m.admin_option) from pg_auth_members m
 		                 where m.roleid = r.oid and m.member = (select oid from pg_roles where rolname = current_user)), false)
 		from pg_roles r where r.rolname = $1`
@@ -272,7 +278,7 @@ const instanceLoginSQL = `
 func readInstanceLogin(ctx context.Context, q instanceDBQuerier, instance string) (instanceLogin, bool, error) {
 	var l instanceLogin
 	var limit int32
-	err := q.QueryRow(ctx, instanceLoginSQL, instance).Scan(&l.super, &l.createdb, &l.createrole, &l.replication, &l.bypassrls, &limit, &l.admin)
+	err := q.QueryRow(ctx, instanceLoginSQL, instance).Scan(&l.super, &l.createdb, &l.createrole, &l.replication, &l.bypassrls, &limit, &l.canLogin, &l.admin)
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
 		return instanceLogin{}, false, nil
@@ -309,13 +315,24 @@ func (l instanceLogin) refuseIfNotDcctls(instance string) error {
 // 🔴 BOTH, OR A RE-ADMIT COUNTS THE INSTANCE TWICE. Excluding only the login would count the
 // instance's area logins as granted to someone else and then admit them again as this
 // instance's need, so an upgrade that adds nothing could be refused.
+//
+// 🔴 A DISABLED LOGIN STILL HOLDS THE SESSIONS IT HAD. NOLOGIN refuses new connections and
+// ends none, so a login switched to NOLOGIN outside dcctl keeps every pooled connection its
+// pods opened before. Its limit is no longer a ceiling anyone enforces, but those sessions
+// still occupy the server's connections, so it is counted for exactly the sessions
+// pg_stat_activity shows it holding until they drain, and only then for nothing. Counting it as
+// zero at once admitted another instance onto connections that were still in use.
 const grantedLimitsSQL = `
 		select coalesce(array_agg(rolname order by rolname), '{}'),
-		       coalesce(array_agg(rolconnlimit order by rolname), '{}')
-		from (select r.rolname, r.rolconnlimit from pg_roles r
+		       coalesce(array_agg(held order by rolname), '{}')
+		from (select r.rolname,
+		             case when r.rolcanlogin then r.rolconnlimit
+		                  else (select count(*)::int4 from pg_stat_activity a where a.usesysid = r.oid) end as held
+		      from pg_roles r
 		      join pg_auth_members m on m.roleid = r.oid and m.admin_option
 		      where m.member = (select oid from pg_roles where rolname = current_user)
-		        and r.rolcanlogin and r.rolname <> $1 and r.rolname <> all($2::text[])) granted`
+		        and r.rolname <> $1 and r.rolname <> all($2::text[])) granted
+		where held <> 0`
 
 // admitInstance refuses an instance whose connection limit does not fit in what the
 // store has left.

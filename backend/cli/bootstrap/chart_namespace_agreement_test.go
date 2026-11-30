@@ -12,6 +12,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/devicechain-io/dc-microservice/auth"
+	"github.com/devicechain-io/dc-microservice/config"
 	"sigs.k8s.io/yaml"
 )
 
@@ -136,7 +138,8 @@ func renderNamespaceFixture(t *testing.T) []renderedChartDoc {
 			"cnpgNamespace":     nsTestCNPGNamespace,
 		},
 		"instance": map[string]interface{}{
-			"id": nsTestInstanceID,
+			"areaDatabaseSecrets": namedAreaLoginSecrets(nsTestInstanceID),
+			"id":                  nsTestInstanceID,
 			"config": map[string]interface{}{
 				"infrastructure": map[string]interface{}{
 					// The chart refuses a profile carrying a secret-store area with no
@@ -152,6 +155,7 @@ func renderNamespaceFixture(t *testing.T) []renderedChartDoc {
 			},
 		},
 	}
+	withBrokerAuth(vals)
 
 	ch, err := loadEmbeddedChart()
 	if err != nil {
@@ -706,7 +710,23 @@ func TestPodObjectReferencesDidNotGainTheNamespacePrefix(t *testing.T) {
 			}
 			add("serviceAccountName", m["serviceAccountName"], "ServiceAccount", "dc-acme")
 			if s, ok := m["secret"].(map[string]interface{}); ok {
-				add("secret.secretName", s["secretName"], "Secret", "dci-acme-config")
+				// An area-bound area's mint credential is a Secret dcctl writes before the release
+				// (ensureAreaMintSecrets), not a chart object; its name is built from the instance id
+				// too, so it is held to that name and to dcctl's, and not looked for in the render.
+				if name, _ := s["secretName"].(string); strings.HasPrefix(name, "dci-acme-mint-") {
+					if area := strings.TrimPrefix(name, "dci-acme-mint-"); name != areaMintSecretName("acme", area) || !auth.IsAreaBoundCaller(area) {
+						t.Errorf("%s %s mounts %q, which is not an area-bound area's mint Secret", doc, path, name)
+					}
+					return
+				}
+				// An area-bound area mounts its own reduced instance document, built from the id too.
+				want := "dci-acme-config"
+				if name, _ := s["secretName"].(string); strings.HasPrefix(name, "dci-acme-config-") {
+					if area := strings.TrimPrefix(name, "dci-acme-config-"); auth.IsAreaBoundCaller(area) {
+						want = areaConfigSecretName("acme", area, config.PurposeRuntime)
+					}
+				}
+				add("secret.secretName", s["secretName"], "Secret", want)
 			}
 			if c, ok := m["configMap"].(map[string]interface{}); ok {
 				add("configMap.name", c["name"], "ConfigMap", "dct-acme-config")

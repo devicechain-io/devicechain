@@ -8,11 +8,15 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"fmt"
+	"slices"
+	"strings"
 	"time"
 
+	"github.com/devicechain-io/dc-microservice/config"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/kubernetes"
 )
 
@@ -114,6 +118,10 @@ func ensureAreaDatabaseSecrets(ctx context.Context, typed kubernetes.Interface, 
 		}, time.Now); err != nil {
 			return nil, err
 		}
+		if st.mintedAreaLogins == nil {
+			st.mintedAreaLogins = map[string]bool{}
+		}
+		st.mintedAreaLogins[a.Area] = true
 		logins = append(logins, areaLogin{Area: a.Area, Password: pass, Limit: a.Limit})
 	}
 	return logins, nil
@@ -131,4 +139,119 @@ var areaDatabaseLogins = func(ctx context.Context, st *State, want []areaLimit) 
 		return nil, fmt.Errorf("connecting to the cluster to read the areas' database logins: %w", err)
 	}
 	return ensureAreaDatabaseSecrets(ctx, typed, st, want)
+}
+
+// areaDatabaseLoginGenerations reads, from each area login's Secret, the generation its last mint
+// stamped, for the release: the chart writes it onto that area's pod template
+// (instance.areaDatabaseLoginGenerations), so a re-minted password rolls the pods holding the old
+// one. It runs after provisioning has made sure every Secret exists, so a Secret missing here, or
+// one that is not this instance's, or one with no stamp, is refused rather than released without
+// the stamp: the pods would then keep a password the login no longer takes, with nothing to roll
+// them. An instance that runs no area-bound relational area reads nothing.
+func areaDatabaseLoginGenerations(ctx context.Context, typed kubernetes.Interface, st *State) (map[string]string, error) {
+	need, err := instanceConnectionNeed(st)
+	if err != nil {
+		return nil, err
+	}
+	if len(need.Areas) == 0 {
+		return nil, nil
+	}
+	ns := InstanceNamespace(st.Instance)
+	out := make(map[string]string, len(need.Areas))
+	for _, a := range need.Areas {
+		name := areaDatabaseSecretName(st.Instance, a.Area)
+		s, err := typed.CoreV1().Secrets(ns).Get(ctx, name, metav1.GetOptions{})
+		if err != nil {
+			return nil, fmt.Errorf("reading the database login of %s from Secret %s/%s, which provisioning "+
+				"writes before the release: %w", a.Area, ns, name, err)
+		}
+		if reason := foreignReason(readOwnership(s), instanceOwner(st.Instance, st.InstanceUID)); reason != "" {
+			return nil, &ErrForeignSecret{ns, name, reason}
+		}
+		gen := s.Annotations[areaDatabaseGenerationAnnotation]
+		if gen == "" {
+			return nil, fmt.Errorf("Secret %s/%s carries no %s stamp, so a new password could not roll the %s "+
+				"pods. Delete the Secret to have dcctl mint the login again", ns, name, areaDatabaseGenerationAnnotation, a.Area)
+		}
+		out[a.Area] = gen
+	}
+	return out, nil
+}
+
+// withAreaDatabaseLoginGenerations puts the generations into the release values.
+func withAreaDatabaseLoginGenerations(vals map[string]interface{}, gens map[string]string) {
+	if len(gens) == 0 {
+		return
+	}
+	inst, _ := vals["instance"].(map[string]interface{})
+	if inst == nil {
+		inst = map[string]interface{}{}
+		vals["instance"] = inst
+	}
+	m := make(map[string]interface{}, len(gens))
+	for k, v := range gens {
+		m[k] = v
+	}
+	inst["areaDatabaseLoginGenerations"] = m
+}
+
+// areaDatabaseSecretValues names, for instance.areaDatabaseSecrets, the Secret dcctl writes for
+// every area that signs in as a login of its own, whether this instance runs it or not: the chart
+// reads an entry only for an enabled area, and naming all of them keeps a run that enables the area
+// later (or a values overlay that does) from rendering into the refusal for a login dcctl does
+// provision.
+func areaDatabaseSecretValues(st *State) map[string]interface{} {
+	areas := config.AreaDatabaseLoginAreas()
+	out := make(map[string]interface{}, len(areas))
+	for _, a := range areas {
+		out[a] = areaDatabaseSecretName(st.Instance, a)
+	}
+	return out
+}
+
+// restartAreasOnNewLogins is releaseErr, after a FAILED release, with the pods of every area whose
+// login this run re-passworded restarted onto the new password.
+//
+// 🔴 THE LOGIN WAS RE-PASSWORDED BEFORE THE RELEASE, so a release that fails afterwards (a hook Job,
+// a timeout) leaves the area's running pods holding a password the login no longer takes: they keep
+// serving on the connections they have and cannot open another. The release would have rolled them
+// through the generation stamp on their pod template, and it did not get that far. So the stamp is
+// patched onto the Deployment here, which restarts its pods with the Secret's new password, and the
+// error says so. A Deployment that does not exist yet (a first install) has no pods to restart. A
+// release that succeeded is returned untouched: it rolled them itself.
+func restartAreasOnNewLogins(ctx context.Context, typed kubernetes.Interface, st *State, gens map[string]string, releaseErr error) error {
+	if releaseErr == nil || len(st.mintedAreaLogins) == 0 {
+		return releaseErr
+	}
+	ns := InstanceNamespace(st.Instance)
+	areas := make([]string, 0, len(st.mintedAreaLogins))
+	for a := range st.mintedAreaLogins {
+		areas = append(areas, a)
+	}
+	slices.Sort(areas)
+	var notes []string
+	for _, area := range areas {
+		gen := gens[area]
+		if gen == "" {
+			notes = append(notes, fmt.Sprintf("area %s's database login has a new password and no generation was read "+
+				"for it; restart its pods (kubectl -n %s rollout restart deployment/%s)", area, ns, area))
+			continue
+		}
+		patch := fmt.Sprintf(`{"spec":{"template":{"metadata":{"annotations":{%q:%q}}}}}`, areaDatabaseGenerationAnnotation, gen)
+		_, err := typed.AppsV1().Deployments(ns).Patch(ctx, area, types.StrategicMergePatchType, []byte(patch), metav1.PatchOptions{})
+		switch {
+		case apierrors.IsNotFound(err):
+			continue
+		case err != nil:
+			notes = append(notes, fmt.Sprintf("area %s's database login has a new password, and restarting its pods "+
+				"failed (%v); restart them (kubectl -n %s rollout restart deployment/%s)", area, err, ns, area))
+		default:
+			notes = append(notes, fmt.Sprintf("area %s's database login was given a new password before the release "+
+				"failed, so dcctl restarted its Deployment onto it (%s=%s)", area, areaDatabaseGenerationAnnotation, gen))
+		}
+	}
+	if len(notes) == 0 {
+		return releaseErr
+	}
+	return fmt.Errorf("%w\n\n%s", releaseErr, strings.Join(notes, "\n"))
 }

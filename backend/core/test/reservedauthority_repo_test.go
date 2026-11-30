@@ -23,10 +23,11 @@ import (
 // The constant name and the wire spelling are both listed: a resolver may check either.
 //
 // When the consuming feature ships, its entry leaves this table in the same change.
-var reservedAuthorities = []struct{ constant, name string }{
-	{"IntentRead", "intent:read"},
-	{"IntentWrite", "intent:write"},
-}
+//
+// intent:read left it with the automation area, whose automationInfo is its first consumer, and
+// intent:write with the area's intent mutations. Nothing is reserved today; the scan and its
+// control stay for the next authority shipped a minor early.
+var reservedAuthorities = []struct{ constant, name string }{}
 
 const authPackagePath = "github.com/devicechain-io/dc-microservice/auth"
 

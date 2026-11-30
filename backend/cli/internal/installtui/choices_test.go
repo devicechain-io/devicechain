@@ -212,7 +212,7 @@ func TestContinueWaitsForTheChangedPlansChecks(t *testing.T) {
 	if !p.canContinue() {
 		t.Fatalf("the changed plan passed and Continue is unavailable:\n%s", screenText(p))
 	}
-	if out := press(p, "enter", "tab", "enter"); out != proceed {
+	if out := press(p, "enter", "tab", "enter", "y"); out != proceed {
 		t.Fatalf("Continue gave %v", out)
 	}
 }
@@ -564,7 +564,7 @@ func TestChoicesWithoutAReplanAreReadOnly(t *testing.T) {
 	if v := screenText(p); !strings.Contains(v, "(*) Standard") || strings.Contains(v, "Enter to rename") {
 		t.Fatalf("read-only choices:\n%s", v)
 	}
-	if out := press(p, "enter", "tab", "enter"); out != proceed {
+	if out := press(p, "enter", "tab", "enter", "y"); out != proceed {
 		t.Fatalf("Continue gave %v", out)
 	}
 }

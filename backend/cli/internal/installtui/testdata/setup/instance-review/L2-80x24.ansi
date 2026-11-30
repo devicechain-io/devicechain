@@ -3,8 +3,8 @@ DeviceChain - dcctl bootstrap - instance acme - kind-devicechain - v1.11.0
 \x1b[1;34mReview the instance\x1b[m
 
 This is the instance the bootstrap will build, as the command line would
-resolve it. Nothing of it has been created yet. Approve starts it; Back
-returns to the choices.
+resolve it. Nothing of it has been created yet. Approve asks once more, and
+y then starts it; Back returns to the choices.
   \x1b[1mInstance\x1b[m      acme
   \x1b[1mCluster\x1b[m       kind cluster devicechain (Standard footprint, Single),
                 installed by the first stage

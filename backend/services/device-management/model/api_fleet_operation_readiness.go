@@ -5,6 +5,7 @@ package model
 
 import (
 	"context"
+	"slices"
 
 	"github.com/rs/zerolog/log"
 	"gorm.io/gorm"
@@ -19,17 +20,59 @@ func (api *Api) FleetOperationEnforcement(ctx context.Context) string {
 	})
 }
 
-// fleetOperationEnforcementStates returns the tgenabled letter of every trigger on the device
-// attribute table that is the expected enforcing trigger: the reserved name, a BEFORE row trigger
-// on INSERT, UPDATE and DELETE, with no WHEN condition, calling a zero-argument plpgsql function of the
-// reserved name in this area's schema whose body is the one this release ships and which carries no
-// settings of its own (an ALTER FUNCTION ... SET that supplies the marker would silence the guard
-// without changing a byte of the body).
+// fleetOperationEnforcementStates returns the tgenabled letters that decide whether the database
+// enforces the writer protocol. Two triggers make up the guard, and each must be the expected one:
+// the reserved name, a BEFORE row trigger on INSERT, UPDATE and DELETE, with no WHEN condition,
+// calling a zero-argument plpgsql function of the reserved name in this area's schema whose body is
+// the one this release ships and which carries no settings of its own (an ALTER FUNCTION ... SET
+// that supplies the marker would silence the guard without changing a byte of the body). The first
+// refuses an unmarked write; the second refuses a write from a session whose marker was set by a
+// default when the session started, which the first cannot tell from a protocol writer's mark.
+//
+// Both are read in one statement and reduced to one list (fleetOperationGuardStates), so readiness
+// reports ENFORCED only when both are enabled ALWAYS, NOT_INSTALLED when either is missing, and
+// DISABLED otherwise.
 func fleetOperationEnforcementStates(db *gorm.DB) ([]string, error) {
+	var rows []fleetOperationGuardRow
+	err := db.Raw(`SELECT 'protocol' AS guard, t.tgenabled::text AS state`+fleetOperationEnforcementCatalogSQL+`
+UNION ALL
+SELECT 'origin' AS guard, t.tgenabled::text AS state`+fleetOperationEnforcementCatalogSQL,
+		FleetOperationEnforcementFunction, FleetOperationEnforcementFunctionMD5, FleetOperationEnforcementTrigger,
+		FleetOperationOriginFunction, FleetOperationOriginFunctionMD5, FleetOperationOriginTrigger).Scan(&rows).Error
+	if err != nil {
+		return nil, err
+	}
+	return fleetOperationGuardStates(rows), nil
+}
+
+// fleetOperationGuardRow is one trigger of the guard as the catalog read reports it.
+type fleetOperationGuardRow struct {
+	Guard string
+	State string
+}
+
+// fleetOperationGuardStates reduces the two triggers' letters to the list
+// fleetOperationEnforcementFromStates reads: ["A"] when both are enabled ALWAYS, nothing when
+// either is missing, and otherwise the letters that are not ALWAYS.
+func fleetOperationGuardStates(rows []fleetOperationGuardRow) []string {
+	byGuard := map[string][]string{}
+	for _, row := range rows {
+		byGuard[row.Guard] = append(byGuard[row.Guard], row.State)
+	}
+	protocol, origin := byGuard["protocol"], byGuard["origin"]
+	if len(protocol) == 0 || len(origin) == 0 {
+		return nil
+	}
+	if slices.Contains(protocol, "A") && slices.Contains(origin, "A") {
+		return []string{"A"}
+	}
 	var states []string
-	err := db.Raw(`SELECT t.tgenabled::text`+fleetOperationEnforcementCatalogSQL,
-		FleetOperationEnforcementFunction, FleetOperationEnforcementFunctionMD5, FleetOperationEnforcementTrigger).Scan(&states).Error
-	return states, err
+	for _, state := range slices.Concat(protocol, origin) {
+		if state != "A" {
+			states = append(states, state)
+		}
+	}
+	return states
 }
 
 // Shared by readiness and activation so the identity and shape of the guard

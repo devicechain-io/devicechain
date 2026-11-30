@@ -46,6 +46,7 @@ render() {
   # with one. Without it, `full` fails and the failure looks like a chart bug.
   helm template "$CHART" \
     --set "profile=$profile" \
+    --set instance.areaDatabaseSecrets.automation=dci-devicechain-rdb-automation --set instance.config.infrastructure.nats.auth.areaLogins=true \
     --set ingress.enabled=true \
     --set ingress.host=localhost \
     --set ingress.tls.enabled=false \

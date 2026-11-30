@@ -50,6 +50,9 @@ const (
 	PageTimeout = 5 * time.Second
 	// PreviewTimeout bounds one bulk-change preview.
 	PreviewTimeout = 30 * time.Second
+	// ReadinessTimeout bounds one bulk-change readiness answer: a catalog read and the tenant's
+	// orphaned-attribute probe, the same 5 s bulkChangeReadiness and the start gate give that probe.
+	ReadinessTimeout = 5 * time.Second
 	// MaxConcurrentStatements is the most seam statements one process runs at once, so the
 	// seam never holds more of its database connections than this.
 	MaxConcurrentStatements = 4
@@ -103,6 +106,7 @@ const (
 	OpPage      = "page"
 	OpIntersect = "intersect"
 	OpPreview   = "preview"
+	OpReadiness = "readiness"
 )
 
 var (
@@ -118,7 +122,7 @@ var (
 )
 
 func init() {
-	for _, op := range []string{OpDigest, OpPage, OpIntersect, OpPreview} {
+	for _, op := range []string{OpDigest, OpPage, OpIntersect, OpPreview, OpReadiness} {
 		for _, result := range []string{"ok", "rejected", "timeout", "busy", "error"} {
 			seamStatements.WithLabelValues(op, result).Add(0)
 		}
@@ -139,6 +143,16 @@ type Seam struct {
 	// heldHook, when set, runs while a statement holds its slot, before the statement; tests use
 	// it to hold slots open.
 	heldHook func(op string)
+	// now is the clock the statement budget is read against; nil is time.Now. Tests install a
+	// controlled one so the "past the budget, context not yet done" window can be forced.
+	now func() time.Time
+}
+
+func (s *Seam) clock() time.Time {
+	if s.now != nil {
+		return s.now()
+	}
+	return time.Now()
 }
 
 // New returns a Seam with the platform's budgets.
@@ -149,6 +163,7 @@ func New() *Seam {
 		busyWait: BusyWait,
 		timeouts: map[string]time.Duration{
 			OpDigest: DigestTimeout, OpPage: PageTimeout, OpIntersect: IntersectTimeout, OpPreview: PreviewTimeout,
+			OpReadiness: ReadinessTimeout,
 		},
 		pageBytes:  PageByteBudget,
 		maxMembers: intent.MaxDevicesPerIntent,
@@ -195,8 +210,8 @@ func (s *Seam) acquire(ctx context.Context, op string) (func(), error) {
 // Run executes fn as one seam statement of kind op: inside a slot, in a read-only REPEATABLE READ
 // transaction (so every query fn makes reads one snapshot), under SET LOCAL statement_timeout. A
 // timeout (per SQL statement and for the whole operation) is a SEAM_TIMEOUT error, never a partial answer. fn reports whether its answer was a
-// rejection, for the metric. The bulk-change preview runs through Run as well, so it shares the
-// limiter and has its own timeout.
+// rejection, for the metric. The bulk-change preview and the bulk-change readiness answer run
+// through Run as well, so they share the limiter and each has its own timeout.
 func (s *Seam) Run(ctx context.Context, db *gorm.DB, op string, fn func(tx *gorm.DB) (rejected bool, err error)) error {
 	if s == nil {
 		return errors.New("the intent observation seam is not wired")
@@ -220,6 +235,8 @@ func (s *Seam) Run(ctx context.Context, db *gorm.DB, op string, fn func(tx *gorm
 	// statement alone, so a preview of several lookups, or a wait for a pool connection, could
 	// otherwise run past it. The deadline covers the whole transaction.
 	parent := ctx
+	// budgetEnd is taken before the context's own deadline, so it is never later than it.
+	budgetEnd := s.clock().Add(timeout)
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	db = db.WithContext(ctx)
@@ -247,7 +264,14 @@ func (s *Seam) Run(ctx context.Context, db *gorm.DB, op string, fn func(tx *gorm
 		return ferr
 	}, opts...)
 	seamDuration.WithLabelValues(op).Observe(time.Since(start).Seconds())
-	if isStatementTimeout(err) || (err != nil && parent.Err() == nil && errors.Is(ctx.Err(), context.DeadlineExceeded)) {
+	// A failure once the budget has run out is the budget's, even when ctx.Err() does not say so
+	// yet: the driver hands the context's deadline to the socket, and a socket deadline (a pool
+	// connection being dialled, say) can fire before the context's own timer has marked it done,
+	// so the error arrives as an i/o timeout with ctx.Err() still nil. Comparing the clock with
+	// budgetEnd cannot lose that race; a parent deadline earlier than the budget fires before
+	// budgetEnd, so it is never mistaken for this statement's timeout.
+	overBudget := errors.Is(ctx.Err(), context.DeadlineExceeded) || !s.clock().Before(budgetEnd)
+	if isStatementTimeout(err) || (err != nil && parent.Err() == nil && overBudget) {
 		err = seamErr(CodeSeamTimeout, "the %s statement exceeded its %s budget; no partial answer is given", op, timeout)
 	}
 	seamStatements.WithLabelValues(op, resultOf(err, rejected)).Inc()

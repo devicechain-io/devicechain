@@ -694,6 +694,10 @@ func TestVerifyOnlyIssuesNoDDL(t *testing.T) {
 			BEGIN IF session_user = '%s' THEN PERFORM nextval('fx_watch.ddl_count'); END IF; END $$`, f.role),
 		`CREATE EVENT TRIGGER fx_watch_ddl ON ddl_command_start EXECUTE FUNCTION fx_watch.count_ddl()`)
 	t.Cleanup(func() { _ = f.super.Exec(`DROP EVENT TRIGGER IF EXISTS fx_watch_ddl`).Error })
+	// The instrument is itself a SECURITY DEFINER event trigger, which check 11 refuses unless it is
+	// approved by name.
+	t.Cleanup(rdb.ApproveEventTriggersForTest("fx_watch_ddl"))
+	t.Cleanup(rdb.ApproveDefinerRoutinesForTest(rdb.DefinerApproval{Schema: "fx_watch", Signature: "count_ddl()"}))
 	count := func() int64 {
 		var n int64
 		require.NoError(t, f.super.Raw(`SELECT CASE WHEN is_called THEN last_value ELSE 0 END FROM fx_watch.ddl_count`).Scan(&n).Error)

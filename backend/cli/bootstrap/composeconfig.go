@@ -365,29 +365,54 @@ func adoptChartWrittenInstanceConfig(
 	typed kubernetes.Interface,
 	instance, instanceUID, releaseName, releaseNamespace string,
 ) error {
+	return adoptChartWrittenSecret(ctx, typed, instanceConfigSecretName(instance),
+		instance, instanceUID, releaseName, releaseNamespace)
+}
+
+// chartWrittenSecret reports whether Secret ns/name exists, is not yet dcctl's, and is the
+// chart's for this release: the one shape adoptChartWrittenSecret takes over.
+func chartWrittenSecret(ctx context.Context, typed kubernetes.Interface, ns, name, releaseName, releaseNamespace string) (bool, error) {
+	existing, err := typed.CoreV1().Secrets(ns).Get(ctx, name, metav1.GetOptions{})
+	if apierrors.IsNotFound(err) {
+		return false, nil
+	} else if err != nil {
+		return false, fmt.Errorf("reading Secret %s/%s: %w", ns, name, err)
+	}
+	return isChartWritten(existing, releaseName, releaseNamespace), nil
+}
+
+func isChartWritten(existing *corev1.Secret, releaseName, releaseNamespace string) bool {
+	a := existing.GetAnnotations()
+	return a[annotationManagedBy] != managedByDcctl &&
+		existing.GetLabels()[helmManagedByLabel] == helmManagedByValue &&
+		a[helmReleaseNameAnno] == releaseName &&
+		a[helmReleaseNamespaceAnno] == releaseNamespace
+}
+
+// adoptChartWrittenSecret is adoptChartWrittenInstanceConfig for any configuration Secret the
+// chart renders under inline config and dcctl writes: the instance document and each area-bound
+// area's reduced one (areaconfigsecret.go).
+func adoptChartWrittenSecret(
+	ctx context.Context,
+	typed kubernetes.Interface,
+	name, instance, instanceUID, releaseName, releaseNamespace string,
+) error {
 	namespace := InstanceNamespace(instance)
 	api := typed.CoreV1().Secrets(namespace)
-	existing, err := api.Get(ctx, instanceConfigSecretName(instance), metav1.GetOptions{})
+	existing, err := api.Get(ctx, name, metav1.GetOptions{})
 	if apierrors.IsNotFound(err) {
 		// A fresh install. Nothing to take over.
 		return nil
 	} else if err != nil {
-		return fmt.Errorf("reading the existing instance configuration Secret %s/%s: %w",
-			namespace, instanceConfigSecretName(instance), err)
+		return fmt.Errorf("reading the existing configuration Secret %s/%s: %w",
+			namespace, name, err)
 	}
 
-	a := existing.GetAnnotations()
-	if a[annotationManagedBy] == managedByDcctl {
-		// Already ours. writeOwnedSecret does the rest, including refusing a Secret
-		// left behind by a previous instance of this name.
-		return nil
-	}
-	if existing.GetLabels()[helmManagedByLabel] != helmManagedByValue ||
-		a[helmReleaseNameAnno] != releaseName ||
-		a[helmReleaseNamespaceAnno] != releaseNamespace {
-		// Not the chart's, as far as the cluster is concerned. Leave it alone: the
-		// writer's refusal names a real problem and says more about it than anything
-		// this function could add.
+	// Already ours (writeOwnedSecret does the rest, including refusing a Secret left behind by a
+	// previous instance of this name), or not the chart's as far as the cluster is concerned. Left
+	// alone either way: the writer's refusal names a real problem and says more about it than
+	// anything this function could add.
+	if !isChartWritten(existing, releaseName, releaseNamespace) {
 		return nil
 	}
 
@@ -407,7 +432,7 @@ func adoptChartWrittenInstanceConfig(
 	// worse than no line: it invites the reader to believe this function is what keeps
 	// the document alive. instanceConfigSecret is.
 	if _, err := api.Update(ctx, adopted, metav1.UpdateOptions{}); err != nil {
-		return fmt.Errorf("taking over the instance configuration Secret %s/%s from the chart: %w",
+		return fmt.Errorf("taking over the configuration Secret %s/%s from the chart: %w",
 			namespace, existing.Name, err)
 	}
 	return nil

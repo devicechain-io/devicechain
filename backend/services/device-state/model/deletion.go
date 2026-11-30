@@ -77,9 +77,7 @@ func deleteProjectionChildren(tx *gorm.DB, token string, parent bool, cutoff tim
 					Clauses(clause.Locking{Strength: "UPDATE"}).Find(&locked).Error; err != nil {
 					return n, err
 				}
-				retained := tx.Unscoped().Model(&LatestMeasurement{}).Select("name").
-					Where("device_token = ? AND value IS NULL AND text_digest IS NOT NULL", token)
-				q = q.Where("name NOT IN (?)", retained)
+				q = q.Where("name NOT IN (?)", retainedLongTexts(tx, token))
 			}
 		}
 		res := q.Delete(child)
@@ -89,6 +87,88 @@ func deleteProjectionChildren(tx *gorm.DB, token string, parent bool, cutoff tim
 		n += res.RowsAffected
 	}
 	return n, nil
+}
+
+// retainedLongTexts names the readings of token that may be served from a sibling: a
+// STRING reading (value NULL) whose main row carries a digest. Every sibling deletion that
+// can race a writer keeps these. "Carries" is a non-empty digest, the test hydration uses: a
+// short reading's cleared digest is bound as an empty byte string, which SQLite stores as an
+// empty blob rather than NULL.
+func retainedLongTexts(tx *gorm.DB, token string) *gorm.DB {
+	return tx.Unscoped().Model(&LatestMeasurement{}).Select("name").
+		Where("device_token = ? AND value IS NULL AND length(text_digest) > 0", token)
+}
+
+// unreferencedTextBatch is the most siblings one reconciliation transaction locks. It is
+// also the most names one device's delete binds, so it stays within MaxLookupKeys.
+const unreferencedTextBatch = 500
+
+// ReconcileUnreferencedTexts deletes, within the context's tenant, every long-text sibling
+// that no retained reading names (see retainedLongTexts), and reports how many it deleted.
+//
+// It exists for the rolling upgrade. A pod that predates the sibling deletes a device's
+// parent row and every child it knows of, but not latest_measurement_texts, so a sibling a
+// new pod wrote survives the device. The orphan sweep pages device_states, so a sibling
+// whose parent is gone is invisible to it; this pass pages the sibling table instead.
+// A sibling that outlived its reading in any other way (the reading turned numeric under an
+// old writer, a replacement device never reported that name) is just as unservable and goes
+// the same way.
+//
+// It keeps the parentless deletion's two-statement protocol: candidates are locked first,
+// and the reference check is a SEPARATE later statement, so it sees a writer that committed
+// while the lock was being taken (one READ COMMITTED statement would judge every candidate
+// by the snapshot it started with). A writer upserts its main row and then its sibling, so:
+//   - a writer that already holds the sibling: the lock read skips it (SKIP LOCKED), and a
+//     later pass sees the committed reference;
+//   - a writer that reaches the sibling after it is locked waits, and its ON CONFLICT
+//     inserts afresh once this transaction's delete commits; its main row is uncommitted,
+//     so the check here cannot see it and the sibling it is about to rewrite is deleted
+//     harmlessly.
+//
+// The lock read never waits, so this pass cannot be a party to a deadlock with writers or
+// with a device deletion, whatever order they take sibling locks in.
+func (api *Api) ReconcileUnreferencedTexts(ctx context.Context) (int64, error) {
+	var total int64
+	for {
+		var locked, deleted int64
+		err := api.RDB.DB(ctx).Transaction(func(tx *gorm.DB) error {
+			referenced := tx.Unscoped().Model(&LatestMeasurement{}).Select("1").
+				Where("latest_measurements.device_token = latest_measurement_texts.device_token" +
+					" AND latest_measurements.name = latest_measurement_texts.name" +
+					" AND latest_measurements.tenant_id = latest_measurement_texts.tenant_id" +
+					" AND latest_measurements.value IS NULL AND length(latest_measurements.text_digest) > 0")
+			var candidates []LatestMeasurementText
+			if err := tx.Unscoped().Model(&LatestMeasurementText{}).Select("device_token", "name").
+				Where("NOT EXISTS (?)", referenced).Order("device_token ASC, name ASC").Limit(unreferencedTextBatch).
+				Clauses(clause.Locking{Strength: "UPDATE", Options: "SKIP LOCKED"}).Find(&candidates).Error; err != nil {
+				return err
+			}
+			locked = int64(len(candidates))
+			byDevice := map[string][]string{}
+			var order []string
+			for _, c := range candidates {
+				if _, seen := byDevice[c.DeviceToken]; !seen {
+					order = append(order, c.DeviceToken)
+				}
+				byDevice[c.DeviceToken] = append(byDevice[c.DeviceToken], c.Name)
+			}
+			for _, token := range order {
+				res := tx.Unscoped().Where("device_token = ? AND name IN ?", token, byDevice[token]).
+					Where("name NOT IN (?)", retainedLongTexts(tx, token)).Delete(&LatestMeasurementText{})
+				if res.Error != nil {
+					return res.Error
+				}
+				deleted += res.RowsAffected
+			}
+			return nil
+		})
+		total += deleted
+		// Stop on a short batch, or when nothing locked was deletable (every candidate gained
+		// a reference meanwhile): neither can make progress by asking again now.
+		if err != nil || locked < unreferencedTextBatch || deleted == 0 {
+			return total, err
+		}
+	}
 }
 
 // OrphanPage walks all projections, including soft-deleted rows, within the context's tenant.

@@ -3,10 +3,10 @@
 \x1b[1mReview\x1b[m · kind devicechain, Standard, Single
 
 This is the plan the install will run, as the command line
-would resolve it. Nothing has been changed yet. Approve
-starts it; Back returns to the choices, and a change there
-needs its own checks and its own review.
-… 20 lines below
+would resolve it. Nothing has been changed yet. Approve asks
+once more, and y then starts it; Back returns to the
+choices, and a change there needs its own checks and its own
+… 21 lines below
 
 \x1b[38;2;138;166;182mApprove becomes available once this screen has settled; a\x1b[m
 \x1b[38;2;138;166;182mkey pressed before then does nothing.\x1b[m

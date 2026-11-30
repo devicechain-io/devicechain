@@ -65,27 +65,60 @@ func loginResizeFor(have, want int) loginResize {
 	}
 }
 
-// readInstanceLoginLimit reads the CONNECTION LIMIT of the instance's login, refusing a
-// login that is missing or that dcctl's provisioner did not make.
-func readInstanceLoginLimit(ctx context.Context, q instanceDBQuerier, instance string) (int, error) {
+// instanceLoginHave is what the store holds for the instance's login: its CONNECTION LIMIT
+// (negative is none) and whether it can log in.
+type instanceLoginHave struct {
+	limit    int
+	canLogin bool
+}
+
+// grows reports whether the login has to be admitted and written before a rollout that needs
+// want connections: its limit is below want, it has none, or it cannot log in.
+//
+// 🔴 A DISABLED LOGIN IS A GROW, EVEN AT AN UNCHANGED LIMIT. NOLOGIN refuses new connections
+// and ends none, so a login switched to it outside dcctl keeps serving the pooled sessions its
+// pods already hold while every replacement connection — the rollout's new pods first — is
+// refused. Admission counts such a login only for those sessions (grantedLimitsSQL), so the
+// room it held may since have been given to another instance; enabling it again is entering
+// the count, admitted like a login being created, exactly as areaLoginsGrow does for an area
+// login and as bootstrap's convergence does when it says LOGIN again.
+func (h instanceLoginHave) grows(want int) bool {
+	return !h.canLogin || loginResizeFor(h.limit, want) == loginResizeGrow
+}
+
+// readInstanceLoginLimit reads the CONNECTION LIMIT of the instance's login and whether it can
+// log in, refusing a login that is missing or that dcctl's provisioner did not make.
+func readInstanceLoginLimit(ctx context.Context, q instanceDBQuerier, instance string) (instanceLoginHave, error) {
 	login, found, err := readInstanceLogin(ctx, q, instance)
 	switch {
 	case err != nil:
-		return 0, err
+		return instanceLoginHave{}, err
 	case !found:
 		// 🔴 AN INCONSISTENCY, NOT A LOGIN TO CREATE. The upgrade read this login's password
 		// out of its Secret a moment ago, so the instance was given one; the store not
 		// having it means something removed it outside dcctl, or the store was replaced
 		// under a running instance. Creating one here would paper over whichever it was.
-		return 0, fmt.Errorf("%w: instance %q has a database login Secret, but the relational store has no "+
+		return instanceLoginHave{}, fmt.Errorf("%w: instance %q has a database login Secret, but the relational store has no "+
 			"login named %q — the two disagree, so the login was removed outside dcctl or the store was "+
 			"replaced under the instance. Nothing has been changed; find out which before upgrading",
 			errInstanceDatabaseNotOurs, instance, instance)
 	}
 	if err := login.refuseIfNotDcctls(instance); err != nil {
-		return 0, err
+		return instanceLoginHave{}, err
 	}
-	return login.limit, nil
+	return instanceLoginHave{limit: login.limit, canLogin: login.canLogin}, nil
+}
+
+// disabledLoginRefusal says, on a refused admission, that the login being admitted had been
+// switched to NOLOGIN outside dcctl: the limit it is asked to hold may be the one it already
+// has, so "up from" alone would not explain the refusal.
+func disabledLoginRefusal(instance string, h instanceLoginHave, err error) error {
+	if err == nil || h.canLogin {
+		return err
+	}
+	return fmt.Errorf("instance %q's database login was switched to NOLOGIN outside dcctl — its open "+
+		"sessions keep working, but no new connection can be made, so the rollout's pods could not "+
+		"connect — and enabling it again is admitted like a new login: %w", instance, err)
 }
 
 // checkInstanceLoginResize reads the login's limit and, when the release needs more,
@@ -103,18 +136,20 @@ func checkInstanceAndAreaLoginsResize(ctx context.Context, q instanceDBQuerier, 
 	if err := validateAdmission(instance, admit); err != nil {
 		return 0, err
 	}
-	have, err := readInstanceLoginLimit(ctx, q, instance)
+	login, err := readInstanceLoginLimit(ctx, q, instance)
 	if err != nil {
 		return 0, err
 	}
+	have := login.limit
 	areaHave, err := readAreaLogins(ctx, q, instance, areas)
 	if err != nil {
 		return have, err
 	}
-	if loginResizeFor(have, admit.Limit) != loginResizeGrow && !areaLoginsGrow(areaHave, areas) {
+	if !login.grows(admit.Limit) && !areaLoginsGrow(areaHave, areas) {
 		return have, nil
 	}
-	return have, admitInstance(ctx, q, instance, admitted(peakAdmission(have, admit), peakAreaLimits(areaHave, areas)))
+	return have, disabledLoginRefusal(instance, login,
+		admitInstance(ctx, q, instance, admitted(peakAdmission(have, admit), peakAreaLimits(areaHave, areas))))
 }
 
 // peakAdmission is the instance login's limit while a rollout runs: the larger of what it
@@ -151,23 +186,32 @@ func growInstanceAndAreaLogins(ctx context.Context, q instanceDBQuerier, instanc
 	}()
 	// Read under the lock, not carried over from the check: this is the value admission
 	// is decided on.
-	have, err := readInstanceLoginLimit(ctx, q, instance)
+	login, err := readInstanceLoginLimit(ctx, q, instance)
 	if err != nil {
 		return 0, err
 	}
+	have := login.limit
 	want := limitsOf(areas)
 	areaHave, err := readAreaLogins(ctx, q, instance, want)
 	if err != nil {
 		return have, err
 	}
-	grow := loginResizeFor(have, admit.Limit) == loginResizeGrow
+	grow := login.grows(admit.Limit)
 	if !grow && !areaLoginsGrow(areaHave, want) {
 		return have, ensureAreaLogins(ctx, q, instance, areas, peakAreaLimits(areaHave, want))
 	}
-	if err := admitInstance(ctx, q, instance, admitted(peakAdmission(have, admit), peakAreaLimits(areaHave, want))); err != nil {
-		return have, err
+	peak := peakAdmission(have, admit)
+	if err := admitInstance(ctx, q, instance, admitted(peak, peakAreaLimits(areaHave, want))); err != nil {
+		return have, disabledLoginRefusal(instance, login, err)
 	}
-	if grow {
+	switch {
+	case !login.canLogin:
+		// Enabled at the peak it was just admitted at — its own limit when that is the larger,
+		// which the shrink after the rollout brings down — never at less than it holds.
+		if err := enableInstanceLogin(ctx, q, instance, peak.Limit); err != nil {
+			return have, err
+		}
+	case grow:
 		if err := alterInstanceLoginLimit(ctx, q, instance, admit.Limit); err != nil {
 			return have, err
 		}
@@ -199,10 +243,11 @@ func shrinkInstanceLogin(ctx context.Context, q instanceDBQuerier, instance stri
 	if err := validateAdmission(instance, admit); err != nil {
 		return 0, err
 	}
-	have, err := readInstanceLoginLimit(ctx, q, instance)
+	login, err := readInstanceLoginLimit(ctx, q, instance)
 	if err != nil {
 		return 0, err
 	}
+	have := login.limit
 	if loginResizeFor(have, admit.Limit) != loginResizeShrink {
 		return have, nil
 	}
@@ -215,6 +260,17 @@ func alterInstanceLoginLimit(ctx context.Context, q instanceDBQuerier, instance 
 	if _, err := q.Exec(ctx, fmt.Sprintf("ALTER ROLE %s CONNECTION LIMIT %d",
 		pgx.Identifier{instance}.Sanitize(), limit)); err != nil {
 		return fmt.Errorf("setting the connection limit of the login for instance %q: %w", instance, err)
+	}
+	return nil
+}
+
+// enableInstanceLogin gives a login switched to NOLOGIN outside dcctl its LOGIN back, at limit.
+// No PASSWORD, as alterInstanceLoginLimit: NOLOGIN leaves the password the instance's Secret
+// holds in place, and an upgrade reads that password and never writes it.
+func enableInstanceLogin(ctx context.Context, q instanceDBQuerier, instance string, limit int) error {
+	if _, err := q.Exec(ctx, fmt.Sprintf("ALTER ROLE %s LOGIN CONNECTION LIMIT %d",
+		pgx.Identifier{instance}.Sanitize(), limit)); err != nil {
+		return fmt.Errorf("enabling the login for instance %q again: %w", instance, err)
 	}
 	return nil
 }
@@ -284,7 +340,8 @@ func precheckUpgradeLogin(ctx context.Context, st *State) error {
 	})
 	if errors.Is(err, errNoConnectionBudget) {
 		err = fmt.Errorf("this release needs instance %q's database login to hold %d connections, up from %s, "+
-			"and nothing has been changed: %w%s", st.Instance, admit.Limit, describeLoginLimit(have), err, overlayBudgetHint(st))
+			"and nothing has been changed: %w%s%s", st.Instance, admit.Limit, describeLoginLimit(have), err,
+			describeConnectionShares(st), overlayBudgetHint(st))
 	}
 	if err != nil {
 		return fail("checking the instance's database login", asBudgetRefusal(err))
@@ -335,8 +392,8 @@ var resizeUpgradeLogin = func(ctx context.Context, st *State, dir loginResize) e
 		// the operator needs to know it finishes rather than repeats.
 		err = fmt.Errorf("this release needs instance %q's database login to hold %d connections, up from %s, "+
 			"and the room it had when this upgrade started has been taken since. The operator has been "+
-			"upgraded and the instance's services have NOT; make room and re-run `dcctl upgrade` to finish: %w",
-			st.Instance, admit.Limit, describeLoginLimit(have), err)
+			"upgraded and the instance's services have NOT; make room and re-run `dcctl upgrade` to finish: %w%s",
+			st.Instance, admit.Limit, describeLoginLimit(have), err, describeConnectionShares(st))
 	}
 	if err != nil && dir == loginResizeShrink {
 		// 🔴 A FAILED SHRINK WARNS; IT DOES NOT FAIL THE UPGRADE. By now the services are on

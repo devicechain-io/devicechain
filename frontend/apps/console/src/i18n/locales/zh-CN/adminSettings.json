@@ -84,5 +84,7 @@
   "functionalAreaName_lwm2m-ingest": "LwM2M 接入",
   "functionalAreaDescription_lwm2m-ingest": "连接 LwM2M 设备并接收其遥测数据。",
   "functionalAreaName_update-management": "更新管理",
-  "functionalAreaDescription_update-management": "管理更新制品、发布和设备更新进度。"
+  "functionalAreaDescription_update-management": "管理更新制品、发布和设备更新进度。",
+  "functionalAreaName_automation": "自动化（预览）",
+  "functionalAreaDescription_automation": "意图：平台对其施加的限制。预览版；在此版本中，意图不会对设备执行操作。"
 }

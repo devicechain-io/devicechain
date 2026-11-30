@@ -25,7 +25,7 @@ func TestPublicMuxExcludesOperationalEndpoints(t *testing.T) {
 	defer public.Close()
 	ops := httptest.NewServer(ms.OpsMux())
 	defer ops.Close()
-	for _, path := range []string{"/metrics", "/healthz", "/readyz", "/%6detrics", "//metrics"} {
+	for _, path := range []string{"/metrics", "/healthz", "/readyz", "/startupz", "/%6detrics", "//metrics"} {
 		t.Run(path, func(t *testing.T) {
 			// Follow ServeMux's canonical-path redirects as a real scraper does.
 			resp, err := http.Get(public.URL + path)

@@ -307,8 +307,8 @@ assert_guards() {
   _guard_refuses "empty infrastructureNamespaceSelector" \
     "networkPolicy.infrastructureNamespaceSelector is empty" \
     --set 'networkPolicy.infrastructureNamespaceSelector.devicechain\.io/component=null'
-  # With the area absent the policy selects no pods and protects nothing.
-  _guard_refuses "outbound-connectors not enabled" "outbound-connectors is not among the enabled" \
+  # With neither policed area present the policy selects no pods and protects nothing.
+  _guard_refuses "no policed area enabled" "neither outbound-connectors nor an area-bound area" \
     --set 'enabledFunctionalAreas={user-management,device-management}'
   return "$ok"
 }

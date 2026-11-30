@@ -116,6 +116,11 @@ func foreignGrantStamp(comment string, manifest []Grant) bool {
 	return err == nil
 }
 
+// ValidateManifest is the shape check the migration job and a verify-only pod apply to an area's
+// runtime grants before they connect, exported so an area can hold its own manifest to it in a
+// unit test rather than finding out at its first verify-only start.
+func ValidateManifest(area string, manifest []Grant) error { return validateManifest(area, manifest) }
+
 // validateManifest refuses a manifest a verify-only area cannot run on. Beyond shape, it requires
 // the three grants every verify-only area needs whatever its own tables are: SELECT on its
 // migration table (to see the chain is applied), INSERT and SELECT with sequences on the audit
@@ -457,9 +462,12 @@ func checkManifestTables(area string, manifest []Grant, cat *areaCatalog) error 
 // advisory lock; RunMigrate does.
 //
 //  1. Refuse, printing the provisioning statements, if the role does not exist.
-//  2. REVOKE ALL on every table and sequence in the schema, from the role and from PUBLIC
-//     (revoking a table privilege revokes its column privileges too).
-//  3. REVOKE ALL ON SCHEMA from the role and from PUBLIC.
+//  2. REVOKE ALL on every table, sequence and routine in the schema, from the role and from
+//     PUBLIC (revoking a table privilege revokes its column privileges too). A routine is
+//     executable by PUBLIC by default, and a SECURITY DEFINER one runs as its owner; the
+//     manifest grants no routine.
+//  3. REVOKE ALL ON SCHEMA from the role and from PUBLIC, and reset the owner's default
+//     privileges (defaultPrivilegeResets) so no new object grants either anything.
 //  4. REVOKE CREATE ON SCHEMA public FROM PUBLIC (a no-op where the default already withholds it).
 //  5. GRANT USAGE ON SCHEMA to the role.
 //  6. One GRANT per manifest entry: table-level, column-level, and USAGE on owned sequences.
@@ -467,8 +475,10 @@ func checkManifestTables(area string, manifest []Grant, cat *areaCatalog) error 
 //  8. Read back: the role's effective privileges equal the manifest in both directions, and it
 //     holds CREATE on no schema.
 //
-// It never touches default privileges: a table a later migration adds gets no grant until the
-// manifest lists it, which is the direction that fails closed.
+// A table a later migration adds gets no grant until the manifest lists it, which is the
+// direction that fails closed — and the job resets the default privileges BEFORE its chain as
+// well as here, so no default reopens one in the window between a migration creating it and
+// this transaction.
 func ApplyRuntimeGrants(ctx context.Context, db *gorm.DB, area, role string, manifest []Grant) error {
 	if err := validateManifest(area, manifest); err != nil {
 		return err
@@ -476,19 +486,11 @@ func ApplyRuntimeGrants(ctx context.Context, db *gorm.DB, area, role string, man
 	schema := QuoteIdentifier(area)
 	quotedRole := QuoteIdentifier(role)
 	return db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		var oids []uint32
-		if err := tx.Raw(`SELECT oid FROM pg_roles WHERE rolname = ?`, role).Scan(&oids).Error; err != nil {
-			return fmt.Errorf("looking up the runtime role %q: %w", role, err)
+		oid, err := runtimeRoleOID(tx, area, role)
+		if err != nil {
+			return err
 		}
-		if len(oids) != 1 {
-			var instance string
-			if err := tx.Raw(`SELECT current_database()`).Scan(&instance).Error; err != nil {
-				return err
-			}
-			return fmt.Errorf("%s: the runtime role %q does not exist; it is provisioned before the "+
-				"migration job runs:\n%s", area, role, ProvisioningStatements(instance, area))
-		}
-		cat, err := readAreaCatalog(ctx, tx, area, oids[0])
+		cat, err := readAreaCatalog(ctx, tx, area, oid)
 		if err != nil {
 			return err
 		}
@@ -499,6 +501,7 @@ func ApplyRuntimeGrants(ctx context.Context, db *gorm.DB, area, role string, man
 		stmts := []string{
 			fmt.Sprintf(`REVOKE ALL ON ALL TABLES IN SCHEMA %s FROM %s, PUBLIC`, schema, quotedRole),
 			fmt.Sprintf(`REVOKE ALL ON ALL SEQUENCES IN SCHEMA %s FROM %s, PUBLIC`, schema, quotedRole),
+			fmt.Sprintf(`REVOKE ALL ON ALL ROUTINES IN SCHEMA %s FROM %s, PUBLIC`, schema, quotedRole),
 			fmt.Sprintf(`REVOKE ALL ON SCHEMA %s FROM %s, PUBLIC`, schema, quotedRole),
 			`REVOKE CREATE ON SCHEMA public FROM PUBLIC`,
 			fmt.Sprintf(`GRANT USAGE ON SCHEMA %s TO %s`, schema, quotedRole),
@@ -535,6 +538,7 @@ func ApplyRuntimeGrants(ctx context.Context, db *gorm.DB, area, role string, man
 				}
 			}
 		}
+		stmts = append(stmts, defaultPrivilegeResets(schema, quotedRole)...)
 		stmts = append(stmts, fmt.Sprintf(`COMMENT ON SCHEMA %s IS %s`, schema,
 			quoteLiteral(grantStamp(manifest))))
 		for _, s := range stmts {
@@ -543,7 +547,7 @@ func ApplyRuntimeGrants(ctx context.Context, db *gorm.DB, area, role string, man
 			}
 		}
 
-		after, err := readAreaCatalog(ctx, tx, area, oids[0])
+		after, err := readAreaCatalog(ctx, tx, area, oid)
 		if err != nil {
 			return err
 		}
@@ -556,12 +560,70 @@ func ApplyRuntimeGrants(ctx context.Context, db *gorm.DB, area, role string, man
 		}
 		var creatable []string
 		if err := tx.Raw(`SELECT nspname FROM pg_namespace WHERE has_schema_privilege(?::oid, oid, 'CREATE')
-			ORDER BY 1`, oids[0]).Scan(&creatable).Error; err != nil {
+			ORDER BY 1`, oid).Scan(&creatable).Error; err != nil {
 			return fmt.Errorf("reading back schema CREATE for %q: %w", role, err)
 		}
 		if len(creatable) > 0 {
 			return fmt.Errorf("%s: after applying the runtime grants, %q can still create objects in "+
 				"schema(s) %s", area, role, joinLimited(creatable, 8))
+		}
+		return nil
+	})
+}
+
+// runtimeRoleOID looks up the runtime role, refusing — with the statements that provision it —
+// when it does not exist.
+func runtimeRoleOID(tx *gorm.DB, area, role string) (uint32, error) {
+	var oids []uint32
+	if err := tx.Raw(`SELECT oid FROM pg_roles WHERE rolname = ?`, role).Scan(&oids).Error; err != nil {
+		return 0, fmt.Errorf("looking up the runtime role %q: %w", role, err)
+	}
+	if len(oids) != 1 {
+		var instance string
+		if err := tx.Raw(`SELECT current_database()`).Scan(&instance).Error; err != nil {
+			return 0, err
+		}
+		return 0, fmt.Errorf("%s: the area's database login %q does not exist, so the migration job "+
+			"cannot grant it anything and the area's pods could not sign in. It is created before the "+
+			"migration job runs: `dcctl install` and `dcctl upgrade` create it and its Secret; an instance "+
+			"managed without dcctl creates it with:\n%s", area, role, ProvisioningStatements(instance, area))
+	}
+	return oids[0], nil
+}
+
+// defaultPrivilegeResets are the statements that withdraw, from the runtime role and PUBLIC,
+// every default privilege the current role (the schema's owner, as the migration job) holds over
+// what it creates: for every schema, and for the area's schema. A default privilege applies the
+// moment an object is created, so one granting TRUNCATE to PUBLIC would reach a table a migration
+// creates while pods already serve, before the job's grants transaction takes it away.
+//
+// Routines need the every-schema form: PostgreSQL's built-in default gives PUBLIC EXECUTE on a new
+// routine, and a per-schema default can only add to the built-in one, never withdraw from it.
+// Types are left alone: USAGE on a type reads and writes nothing.
+func defaultPrivilegeResets(schema, quotedRole string) []string {
+	out := make([]string, 0, 7)
+	for _, kind := range []string{"TABLES", "SEQUENCES", "ROUTINES", "SCHEMAS"} {
+		out = append(out, fmt.Sprintf(`ALTER DEFAULT PRIVILEGES REVOKE ALL ON %s FROM %s, PUBLIC`, kind, quotedRole))
+	}
+	for _, kind := range []string{"TABLES", "SEQUENCES", "ROUTINES"} {
+		out = append(out, fmt.Sprintf(`ALTER DEFAULT PRIVILEGES IN SCHEMA %s REVOKE ALL ON %s FROM %s, PUBLIC`,
+			schema, kind, quotedRole))
+	}
+	return out
+}
+
+// normalizeDefaultPrivileges runs defaultPrivilegeResets in one transaction. The migration job
+// calls it under the migration lock BEFORE the core tables and the chain, so nothing they create
+// is born with a grant to the runtime role or PUBLIC; ApplyRuntimeGrants repeats it after.
+func normalizeDefaultPrivileges(ctx context.Context, db *gorm.DB, area, role string) error {
+	return db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if _, err := runtimeRoleOID(tx, area, role); err != nil {
+			return err
+		}
+		for _, s := range defaultPrivilegeResets(QuoteIdentifier(area), QuoteIdentifier(role)) {
+			if err := tx.Exec(s).Error; err != nil {
+				return fmt.Errorf("%s: resetting default privileges before migrating (%s): %w", area, s, err)
+			}
 		}
 		return nil
 	})

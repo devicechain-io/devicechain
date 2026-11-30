@@ -69,6 +69,9 @@ func TestTheChartRendersTheBrokerAdminHook(t *testing.T) {
 	var job *batchv1.Job
 	var secrets []*corev1.Secret
 	for _, h := range rel.Hooks {
+		if strings.Contains(h.Manifest, "devicechain.io/component: area-migrate") {
+			continue // the area migration Jobs and their documents: areamigratejob_chart_test.go
+		}
 		switch h.Kind {
 		case "Job":
 			job = &batchv1.Job{}
@@ -82,7 +85,7 @@ func TestTheChartRendersTheBrokerAdminHook(t *testing.T) {
 			}
 			secrets = append(secrets, s)
 		default:
-			t.Errorf("the chart renders a hook of kind %s; the broker administrator's Job (and its document) are the only hooks", h.Kind)
+			t.Errorf("the chart renders a hook of kind %s; besides the area migration Jobs, the broker administrator's Job (and its document) are the only hooks", h.Kind)
 		}
 		events := map[string]bool{}
 		for _, e := range h.Events {

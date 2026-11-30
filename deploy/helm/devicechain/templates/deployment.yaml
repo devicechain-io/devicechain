@@ -23,6 +23,7 @@ ADR-022 review hardening:
 {{- $blobMountAreas := include "devicechain.blobMountAreas" . | fromJsonArray }}
 {{- $enabledAreas := splitList "," (include "devicechain.enabledAreas" .) }}
 {{- $areaBound := splitList "," (include "devicechain.areaBoundAreas" .) }}
+{{- $dbLoginAreas := splitList "," (include "devicechain.areaDatabaseLoginAreas" .) }}
 {{- range $area := $enabledAreas }}
 {{- /* The area-bound mint credentials this Deployment mounts: user-management mounts every
 enabled area-bound area's (it checks them), an area-bound area mounts its own, and no other
@@ -186,7 +187,13 @@ spec:
         Secret therefore does not roll pods; restart them, or manage the Secret outside
         the chart. dcctl's own credentials (LwM2M pre-shared keys, Sparkplug broker
         passwords) are not extraSecrets: see credentialsChecksum below. */}}
+        {{- /* An area-bound area mounts its own reduced document, so its pods roll on that document's
+        digest and not the instance document's (devicechain.areaConfigChecksum). */}}
+        {{- if has $area $areaBound }}
+        checksum/instance-secret: {{ include "devicechain.areaConfigChecksum" (dict "root" $root "area" $area) | quote }}
+        {{- else }}
         checksum/instance-secret: {{ include "devicechain.instanceConfigChecksum" $root | quote }}
+        {{- end }}
         checksum/microservice-config: {{ include "devicechain.microserviceConfig" $root | sha256sum }}
         {{- $extraShape := list }}
         {{- range $s := $root.Values.extraSecrets | default list }}
@@ -199,6 +206,15 @@ spec:
         at container start. The stamp is dcctl's, derived from the Secret's version and salted per
         instance; the Secret's value is never a chart value, nor is anything computed from it. */}}
         checksum/area-credentials: {{ . | quote }}
+        {{- end }}
+        {{- if has $area $dbLoginAreas }}
+        {{- with get (($root.Values.instance.areaDatabaseLoginGenerations) | default dict) $area }}
+        {{/* The area's own database login is read once, at container start, from a Secret that keeps
+        its name when dcctl mints it again. dcctl stamps every mint with a fresh, non-secret
+        generation and passes it here, so a new password rolls the pods that hold the old one. A
+        digest of the instance document cannot see it: the password is not in that document. */}}
+        devicechain.io/rdb-login-generation: {{ . | quote }}
+        {{- end }}
         {{- end }}
         {{- $blobS3Checksum := (($root.Values.blobStorage | default dict).s3 | default dict).credentialsChecksum | default "" }}
         {{- if and $blobS3Checksum (has $area $blobMountAreas) }}
@@ -366,11 +382,35 @@ spec:
                   optional: true
             {{- end }}
             {{- end }}
+            {{- /* This area's OWN relational-store login, from the Secret named for this area alone
+            (devicechain.areaDatabaseSecret), for the areas whose serving pods sign in as a login of
+            their own (devicechain.areaDatabaseLoginAreas). REQUIRED at the pod, unlike the broker
+            login: the service has no other login it is allowed to use (it refuses the instance's),
+            so a pod without its Secret has nothing to start with, and saying so at the pod is
+            clearer than a crash loop. The area's migration Job is never given it. */}}
+            {{- if has $area $dbLoginAreas }}
+            {{- range $env, $key := dict "DC_RDB_USER" "username" "DC_RDB_PASSWORD" "password" }}
+            - name: {{ $env }}
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "devicechain.areaDatabaseSecret" (dict "root" $root "area" $area) | quote }}
+                  key: {{ $key }}
+            {{- end }}
+            {{- end }}
             {{/* Per-area extra environment, passed through verbatim as core-v1
             EnvVar entries. This is how a Secret is projected into an env var:
             sparkplug-ingest reads each per-tenant broker password from the env var
             its source's broker.passwordEnv names (never cleartext in config), so an
             operator adds an entry here with valueFrom.secretKeyRef. */}}
+            {{- /* 🔴 No entry may set a DC_RDB_ variable: those are the chart's contract with the
+            service (an area's own database login, projected above from its own Secret), and a
+            duplicate name later in the list wins, so an entry here would replace that login. Refused
+            for every area, literal or valueFrom alike. */}}
+            {{- range $e := get $areaCfg "extraEnv" | default list }}
+            {{- if hasPrefix "DC_RDB_" (toString (get $e "name")) }}
+            {{- fail (printf "functionalAreas.%s.extraEnv sets %s. Variables named DC_RDB_* carry an area's own database login, which the chart projects from that area's own Secret; an extraEnv entry of the same name would replace it. Remove the entry: to change an area's database login, change the Secret named by instance.areaDatabaseSecrets.%s." $area (toString (get $e "name")) $area) }}
+            {{- end }}
+            {{- end }}
             {{- with get $areaCfg "extraEnv" }}
             {{- toYaml . | nindent 12 }}
             {{- end }}
@@ -409,10 +449,16 @@ spec:
           E7: a startupProbe with a generous failureThreshold gives a slow JWKS/DB
           cold start time to come up before liveness can act; liveness keeps a
           raised failureThreshold so a transient blip doesn't kill a healthy pod.
+          An area-bound area's startup probe targets /startupz, which is /readyz
+          without the revocable readiness holds such an area takes: a failed startup
+          probe restarts the container, and a hold must only take the pod out of its
+          endpoints. Every other area stays on /readyz, because an older image of it
+          has no /startupz and must still start on this pod spec during a rolling
+          upgrade; it moves once every supported older release serves /startupz.
           */}}
           startupProbe:
             httpGet:
-              path: /readyz
+              path: {{ if has $area $areaBound }}/startupz{{ else }}/readyz{{ end }}
               port: ops
             periodSeconds: {{ $root.Values.startupProbe.periodSeconds }}
             failureThreshold: {{ $root.Values.startupProbe.failureThreshold }}
@@ -446,9 +492,18 @@ spec:
               readOnly: true
             {{- end }}
       volumes:
+        {{- /* 🔴 An area-bound area mounts its REDUCED runtime document (devicechain.areaConfigSecret),
+        at the same path, and never the instance document: that one carries every shared credential
+        (the service-auth secret, the root key, the database owner's password, the broker logins).
+        It never mounts the migrate document either, which keeps the owner's credential; only the
+        area's migration Job does. */}}
         - name: instance-config
           secret:
+            {{- if has $area $areaBound }}
+            secretName: {{ include "devicechain.areaConfigSecret" (dict "root" $root "area" $area "purpose" "runtime") }}
+            {{- else }}
             secretName: {{ include "devicechain.instanceConfigSecret" $root }}
+            {{- end }}
         - name: microservice-config
           configMap:
             name: {{ include "devicechain.microserviceConfigMap" $root }}

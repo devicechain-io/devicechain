@@ -46,12 +46,12 @@ const (
 // pinned by TestStructLiteralMicroserviceMethods rather than asserted here:
 //
 //	Safe — they behave as they do on a constructed Microservice:
-//	  Banner, Mux, OpsMux, RegisterProbes, Live, MarkNotLive, NewHttpServer, NewOpsServer,
+//	  Banner, Mux, OpsMux, RegisterProbes, AddReadinessCondition, Live, MarkNotLive, NewHttpServer, NewOpsServer,
 //	  MetricsSubsystem,
 //	  MetricsRegisterer, MetricsHandler, UseMetricsRegistry, NewCounter, NewCounterVec, NewGauge,
 //	  NewGaugeVec, NewScrapedGaugeVec, NewHistogramVec, NewProcessorMetrics, NewPeriodicTaskMetrics, LoadInstanceConfiguration,
 //	  LoadInstanceConfigurationFrom, LoadMicroserviceConfiguration,
-//	  LoadMicroserviceConfigurationFrom, ExecuteInitialize,
+//	  LoadMicroserviceConfigurationFrom, PrepareMigrate, PrepareMigrateFrom, ExecuteInitialize,
 //	  ExecuteStart, ExecuteStop, ExecuteTerminate, InitializeAndStart, Run, ShutDownNow,
 //	  FailNow.
 //
@@ -69,7 +69,9 @@ const (
 //	  mount point, which is the only part of that pair a test can supply. Its no-argument
 //	  sibling is equally safe and, off a pod, simply reports that /etc/dci-config/instance
 //	  is not there. LoadMicroserviceConfigurationFrom is the same seam for the per-area
-//	  document. One thing a successful instance load does that is NOT confined to the
+//	  document. PrepareMigrate and PrepareMigrateFrom, the migration Job's load, refuse a struct
+//	  literal with no valid instance id or no area holding a database login before reading
+//	  anything, and are otherwise the same load with the same seam. One thing a successful instance load does that is NOT confined to the
 //	  struct: it sets the process-wide zerolog level from the document, exactly as it
 //	  does on a constructed Microservice, so a test that loads one is changing the level
 //	  for everything logged after it.
@@ -184,6 +186,16 @@ type Microservice struct {
 	// clear its state. See MarkNotLive. Usable at its zero value, so a struct literal
 	// is live, like one built by NewMicroservice.
 	notLive atomic.Pointer[livenessFailure]
+
+	// readinessHolds are the named, revocable holds that keep /readyz at 503 without
+	// touching the readiness gate or liveness. See HoldReadiness. Usable at its zero
+	// value.
+	readinessHolds readinessHolds
+
+	// readyConditions are the extra conditions /readyz requires beyond the readiness gate (see
+	// AddReadinessCondition). Copy-on-write, so the probe reads them without a lock. Usable at
+	// its zero value: no conditions.
+	readyConditions atomic.Pointer[[]*readinessCondition]
 
 	// Observability metrics (E17). nil when the microservice was built without
 	// NewMicroservice (e.g. in unit tests), so every use of THESE THREE is nil-guarded.
@@ -835,18 +847,26 @@ func (ms *Microservice) LoadInstanceConfiguration() error {
 // LoadConfiguration itself would pass just as happily with the plain json.Unmarshal this
 // replaced still sitting in the line below.
 func (ms *Microservice) LoadInstanceConfigurationFrom(path string) error {
+	return ms.loadInstanceConfiguration(path, config.PurposeRuntime)
+}
+
+// loadInstanceConfiguration is the one instance-document load, for a serving pod
+// (config.PurposeRuntime) or for an area's migration Job (config.PurposeMigrate). The two differ
+// in ONE step, the area's own database login, and everything else — the strict decode, the log
+// level, the event wire format, the broker login, the audience policy — runs for both, so no
+// purpose may return early on success.
+func (ms *Microservice) loadInstanceConfiguration(path string, purpose config.Purpose) error {
 	raw, err := os.ReadFile(path)
 	if err != nil {
 		return err
 	}
-	area := os.Getenv(ENV_MS_FUNCTIONAL_AREA)
-	cfg, err := ms.decodeInstanceDocument(raw, area)
+	cfg, err := ms.decodeInstanceDocument(raw, purpose)
 	if err != nil {
 		return fmt.Errorf("instance configuration invalid: %w", err)
 	}
 
 	// Everything below runs for BOTH loaders: an area-bound area's reduced document gets the
-	// same log level, event wire format, area login handling and audience policy as the
+	// same log level, event wire format, broker and database login handling and audience policy as the
 	// instance document does, so no branch above may return early on success.
 	//
 	// Apply the configured log level. This is the ONE place a level is applied, so
@@ -880,8 +900,18 @@ func (ms *Microservice) LoadInstanceConfigurationFrom(path string) error {
 	}
 	// This area's own broker login replaces the shared one for every connection the process opens. It
 	// is here, with the document, so no connection site has to know the logins were split.
-	if err := cfg.Infrastructure.Nats.Auth.ApplyAreaLogin(area, os.Getenv); err != nil {
+	if err := cfg.Infrastructure.Nats.Auth.ApplyAreaLogin(os.Getenv(ENV_MS_FUNCTIONAL_AREA), os.Getenv); err != nil {
 		return fmt.Errorf("instance configuration invalid: %w", err)
+	}
+	// A serving pod of an area that holds a database login of its own signs in as that login and
+	// never as the instance's (config.ApplyAreaDatabaseLogin refuses rather than falls back). The
+	// migration Job is the one process that keeps the instance's login, because it owns the schema;
+	// it is never handed the area's login (PrepareMigrate refuses one in its environment), so the
+	// override is not something it could pass through.
+	if purpose == config.PurposeRuntime {
+		if err := ms.applyAreaDatabaseLogin(cfg, os.Getenv); err != nil {
+			return fmt.Errorf("instance configuration invalid: %w", err)
+		}
 	}
 	ms.InstanceConfiguration = *cfg
 	if err := ms.installAudiencePolicy(cfg.Infrastructure.TokenAudience); err != nil {
@@ -893,34 +923,49 @@ func (ms *Microservice) LoadInstanceConfigurationFrom(path string) error {
 	return nil
 }
 
-// decodeInstanceDocument decodes the mounted document for area, choosing the loader BEFORE any
-// decoding. An area-bound area (auth.IsAreaBoundCaller) is given its own reduced document, never
-// the instance document, so it is loaded by config.AreaBoundInstanceConfiguration, which refuses
-// a document carrying any key outside the area's runtime accept list (a credential above all).
-// Every other area keeps the ordinary strict loader, retirement handling included.
+// decodeInstanceDocument decodes the mounted document for purpose, choosing the loader BEFORE any
+// decoding. An area-bound area (auth.IsAreaBoundCaller) is never given the instance document: its
+// serving pods mount the area's reduced RUNTIME document and its migration Job the area's reduced
+// MIGRATE document, and both are loaded by config.AreaBoundInstanceConfiguration for that purpose,
+// which refuses a document carrying any key outside the purpose's accept list (a shared credential
+// above all; for migrate, an endpoint too). Every other area keeps the ordinary strict loader,
+// retirement handling included.
 //
 // A refusal is final. There is deliberately no second attempt through LoadConfiguration, no
 // reduction of a rich document in process, and no other credential source: a pod that was handed
 // the instance document is misdeployed, and starting it anyway would hand an area-bound area the
-// shared credentials it exists not to hold. The serving purpose is always PurposeRuntime; the
-// migrate document carries the database credential and is never a serving pod's.
+// shared credentials it exists not to hold. Success returns to loadInstanceConfiguration, which runs
+// the setup every load shares.
 //
-// The area comes from DC_MS_FUNCTIONAL_AREA, which NewMicroservice also copies into
-// ms.FunctionalArea. A Microservice built as a struct literal may carry only the field, so either
-// naming an area-bound area selects the area-bound loader, and the two naming different areas is
-// refused rather than resolved in favour of the looser one.
-func (ms *Microservice) decodeInstanceDocument(raw []byte, area string) (*config.InstanceConfiguration, error) {
-	if area != "" && ms.FunctionalArea != "" && area != ms.FunctionalArea &&
-		(auth.IsAreaBoundCaller(area) || auth.IsAreaBoundCaller(ms.FunctionalArea)) {
-		return nil, fmt.Errorf("%s names area %q but this service is %q; an area-bound area's document is not loaded for another area",
-			ENV_MS_FUNCTIONAL_AREA, area, ms.FunctionalArea)
-	}
-	bound := area
-	if !auth.IsAreaBoundCaller(bound) {
-		bound = ms.FunctionalArea
-	}
-	if auth.IsAreaBoundCaller(bound) {
-		return config.AreaBoundInstanceConfiguration(raw, bound)
+// Which area: for a serving pod, DC_MS_FUNCTIONAL_AREA (as every pod has it) or ms.FunctionalArea
+// (which NewMicroservice copies from it, and a struct-literal Microservice may carry alone); either
+// naming an area-bound area selects the area-bound loader. For the migration Job it is
+// ms.FunctionalArea, the one PrepareMigrate admitted. Either way, the two naming different areas
+// when one is area-bound is refused rather than resolved in favour of the looser loader.
+func (ms *Microservice) decodeInstanceDocument(raw []byte, purpose config.Purpose) (*config.InstanceConfiguration, error) {
+	env := os.Getenv(ENV_MS_FUNCTIONAL_AREA)
+	if purpose == config.PurposeMigrate {
+		area := ms.FunctionalArea
+		if env != "" && env != area && (auth.IsAreaBoundCaller(env) || auth.IsAreaBoundCaller(area)) {
+			return nil, fmt.Errorf("%s names area %q but this migration Job is %q's; an area-bound area's "+
+				"migrate document is not loaded for another area", ENV_MS_FUNCTIONAL_AREA, env, area)
+		}
+		if auth.IsAreaBoundCaller(area) {
+			return config.AreaBoundInstanceConfiguration(raw, area, config.PurposeMigrate)
+		}
+	} else {
+		if env != "" && ms.FunctionalArea != "" && env != ms.FunctionalArea &&
+			(auth.IsAreaBoundCaller(env) || auth.IsAreaBoundCaller(ms.FunctionalArea)) {
+			return nil, fmt.Errorf("%s names area %q but this service is %q; an area-bound area's document "+
+				"is not loaded for another area", ENV_MS_FUNCTIONAL_AREA, env, ms.FunctionalArea)
+		}
+		area := env
+		if !auth.IsAreaBoundCaller(area) {
+			area = ms.FunctionalArea
+		}
+		if auth.IsAreaBoundCaller(area) {
+			return config.AreaBoundInstanceConfiguration(raw, area, purpose)
+		}
 	}
 	cfg := &config.InstanceConfiguration{}
 	if err := LoadConfiguration(raw, cfg); err != nil {

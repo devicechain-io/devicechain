@@ -330,7 +330,7 @@ func fleetReversedLines(db *gorm.DB, lines []FleetOperationLine) (map[uint]bool,
 	for start := 0; start < len(ids); start += rdb.MaxLookupKeys {
 		chunk := ids[start:min(start+rdb.MaxLookupKeys, len(ids))]
 		var contras []FleetOperationLine
-		if err := db.Select("reverses_line_id").Where("posting = ? AND reverses_line_id IN ?", FleetPostingPosted, chunk).Find(&contras).Error; err != nil {
+		if err := db.Select("reverses_line_id").Where(fleetPostedPredicate+" AND reverses_line_id IN ?", chunk).Find(&contras).Error; err != nil {
 			return nil, err
 		}
 		for _, c := range contras {
@@ -550,9 +550,8 @@ func fleetReversalOnTx(tx *gorm.DB, op *FleetOperation, line *FleetOperationLine
 	if !orig.TargetId.Valid || orig.TargetId.Int64 != int64(devID) {
 		return nil, fmt.Errorf("bulk change line %d reverses a line of another device", line.ID)
 	}
-	var winners []FleetOperationLine
-	if err := tx.Select("id", "operation_id", "ordinal").Where("reverses_line_id = ? AND posting = ? AND id <> ?", orig.ID, FleetPostingPosted, line.ID).
-		Limit(1).Find(&winners).Error; err != nil {
+	winners, err := fleetCompetingReversal(tx, orig.ID, line.ID)
+	if err != nil {
 		return nil, err
 	}
 	if len(winners) > 0 {
@@ -750,8 +749,24 @@ func (api *Api) FleetReversalsOf(ctx context.Context, op *FleetOperation) ([]Fle
 
 // FleetLineReversedBy answers the applied reversal line of a line, or nil when nothing restored it.
 func (api *Api) FleetLineReversedBy(ctx context.Context, line *FleetOperationLine) (*FleetOperationLine, error) {
+	return fleetReversingLine(api.RDB.DB(ctx), line.ID)
+}
+
+// fleetCompetingReversal answers the applied reversal of orig other than line, if one exists (at most
+// one). The posting value is the literal predicate of uix_fleet_operation_lines_reverses, for the
+// reason fleetPlannedRemains gives: bound, no generic plan can use that index and an absent match
+// walks the tenant.
+func fleetCompetingReversal(tx *gorm.DB, origID, lineID uint) ([]FleetOperationLine, error) {
+	var winners []FleetOperationLine
+	err := tx.Select("id", "operation_id", "ordinal").Where("reverses_line_id = ? AND "+fleetPostedPredicate+" AND id <> ?", origID, lineID).
+		Limit(1).Find(&winners).Error
+	return winners, err
+}
+
+// fleetReversingLine answers the applied reversal line of a line, or nil.
+func fleetReversingLine(db *gorm.DB, lineID uint) (*FleetOperationLine, error) {
 	var contra FleetOperationLine
-	err := api.RDB.DB(ctx).Where("reverses_line_id = ? AND posting = ?", line.ID, FleetPostingPosted).First(&contra).Error
+	err := db.Where("reverses_line_id = ? AND "+fleetPostedPredicate, lineID).First(&contra).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return nil, nil
 	}

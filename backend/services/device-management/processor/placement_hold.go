@@ -119,6 +119,7 @@ type placementHolds struct {
 	gauge    prometheus.Gauge
 	fallback *prometheus.CounterVec
 	maxAge   time.Duration
+	now      func() time.Time
 	fullLog  logLimiter
 }
 
@@ -131,6 +132,9 @@ type placementHoldConfig struct {
 	fallback   *prometheus.CounterVec // label: reason
 	beat, poll time.Duration
 	maxAge     time.Duration
+	// now is the clock a hold's age is read from (its first hold, and every expiry poll); nil is
+	// time.Now. Tests inject one so an age is decided by the test, not by a race with a sleep.
+	now func() time.Time
 }
 
 // startPlacementHolds starts the hold of one processor run: a loop that beats, expires and polls,
@@ -142,6 +146,10 @@ func startPlacementHolds(cfg placementHoldConfig, send func(ctx context.Context,
 		check: cfg.check, gauge: cfg.gauge, fallback: cfg.fallback, maxAge: cfg.maxAge}
 	if h.maxAge <= 0 {
 		h.maxAge = defaultPlacementHoldMaxAge
+	}
+	h.now = cfg.now
+	if h.now == nil {
+		h.now = time.Now
 	}
 	beat, poll := cfg.beat, cfg.poll
 	if beat <= 0 {
@@ -246,7 +254,7 @@ func (h *placementHolds) hold(c *ackCoord) bool {
 	}
 	e.idle = true
 	if !e.held {
-		e.held, e.since = true, time.Now()
+		e.held, e.since = true, h.now()
 		if h.gauge != nil {
 			h.gauge.Inc()
 		}
@@ -340,7 +348,7 @@ func (h *placementHolds) loop(beat, poll time.Duration) {
 			}
 			h.mu.Unlock()
 		case <-polls.C:
-			h.expire(time.Now())
+			h.expire(h.now())
 			h.mu.Lock()
 			var idle []*ackCoord
 			for c, e := range h.entries {

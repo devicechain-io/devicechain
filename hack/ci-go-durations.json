@@ -33,6 +33,11 @@
       "median_seconds": 76,
       "p90_seconds": 89
     },
+    "backend/services/automation": {
+      "samples": 0,
+      "median_seconds": 76,
+      "p90_seconds": 89
+    },
     "backend/services/command-delivery": {
       "samples": 20,
       "median_seconds": 317,
@@ -242,6 +247,11 @@
     },
     "go (backend/services/ai-inference)": {
       "samples": 20,
+      "median_seconds": 76,
+      "p90_seconds": 89
+    },
+    "go (backend/services/automation)": {
+      "samples": 0,
       "median_seconds": 76,
       "p90_seconds": 89
     },

@@ -54,7 +54,7 @@ inside the cluster only.
   {{- $standard := list "user-management" "device-management" "event-sources" "event-management" "device-state" "dashboard-management" "command-delivery" "notification-management" "event-processing" "update-management" -}}
   {{- $profiles := dict
       "default"     $standard
-      "full"        (concat $standard (list "ai-inference" "outbound-connectors" "mcp" "sparkplug-ingest" "lwm2m-ingest"))
+      "full"        (concat $standard (list "ai-inference" "outbound-connectors" "mcp" "sparkplug-ingest" "lwm2m-ingest" "automation"))
       "telemetry"   (list "user-management" "device-management" "event-sources" "event-management" "device-state" "dashboard-management")
       "ingest-only" (list "user-management" "device-management" "event-sources")
   -}}
@@ -72,8 +72,9 @@ inside the cluster only.
       "sparkplug-ingest"     (list "device-management")
       "lwm2m-ingest"         (list "device-management")
       "update-management"    (list "device-management")
+      "automation"           (list "device-management")
   -}}
-  {{- $known := list "user-management" "device-management" "event-sources" "event-management" "device-state" "dashboard-management" "command-delivery" "notification-management" "event-processing" "outbound-connectors" "mcp" "ai-inference" "sparkplug-ingest" "lwm2m-ingest" "update-management" -}}
+  {{- $known := list "user-management" "device-management" "event-sources" "event-management" "device-state" "dashboard-management" "command-delivery" "notification-management" "event-processing" "outbound-connectors" "mcp" "ai-inference" "sparkplug-ingest" "lwm2m-ingest" "update-management" "automation" -}}
 
   {{- $profile := .Values.profile | default "" -}}
   {{- $explicit := .Values.enabledFunctionalAreas | default (list) -}}
@@ -259,14 +260,15 @@ TestTheChartReadsTheIdentitySecretDcctlWrites holds the two together.
 {{/*
 devicechain.areasWithoutNatsLogin — the functional areas that never open a broker connection, and so
 hold no broker login and mount no login Secret: mcp fronts GraphQL over HTTP under the caller's own
-token, ai-inference calls model providers over HTTP. Every other area mounts exactly its own login.
+token, ai-inference calls model providers over HTTP, automation reads its peers over HTTP with an
+area-bound service token. Every other area mounts exactly its own login.
 
 🔴 A LIST OF EXEMPTIONS, NOT OF GRANTS: an area added to the catalog gets a login by default, and has
 to be named here to be let off. The Go side is config.NatsLoginAreas (backend/core/config); a test
 renders the chart and holds the two together.
 */}}
 {{- define "devicechain.areasWithoutNatsLogin" -}}
-mcp,ai-inference
+mcp,ai-inference,automation
 {{- end -}}
 
 {{/*
@@ -288,11 +290,10 @@ together.
 devicechain.areaBoundAreas — the functional areas that obtain service tokens ONLY through the
 area-bound mint: each presents a credential of its own, the token's subject is that area and nothing
 else, and user-management enforces the area's authority ceiling on every token minted that way.
-🔴 NOT YET A BOUNDARY ON THE AREA: this chart still mounts the full instance document, shared service
-secret included, into every Deployment, these areas among them, so a pod of one could still mint
-through the shared-secret endpoint. That holds until the area-bound areas are given a restricted
-instance document. The Go side is auth.AreaBoundCallers (backend/core/auth); a test holds the two
-together.
+Each of them mounts a REDUCED instance document (devicechain.areaDocument, from
+devicechain.areaConfigSecret) in place of the instance document every other area mounts, so its pod
+holds neither the shared service secret nor any other shared credential. The Go side is
+auth.AreaBoundCallerNames (backend/core/auth); a test holds the two together.
 */}}
 {{- define "devicechain.areaBoundAreas" -}}
 automation
@@ -309,6 +310,273 @@ backend/cli/bootstrap/areamintsecret.go); TestTheChartMountsAreaMintCredentials 
 */}}
 {{- define "devicechain.areaMintSecret" -}}
 {{- get ((.root.Values.instance.areaMintSecrets) | default dict) .area | default (printf "dci-%s-mint-%s" .root.Values.instance.id .area) -}}
+{{- end -}}
+
+{{/*
+devicechain.areaDatabaseLoginAreas — the functional areas whose SERVING pods sign in to the
+relational store as a login of their own (<instance>_<area>), which owns nothing and may only read
+and write rows. Each such area's pods are given that login (DC_RDB_USER / DC_RDB_PASSWORD, from
+devicechain.areaDatabaseSecret) and refuse to start without it, and its schema is migrated by its
+own pre-install/pre-upgrade migration Job (area-migrate-job.yaml), signed in as the instance's
+login. The Go side is config.AreaDatabaseLoginAreas (backend/core/config) and dcctl's
+areaLoginWired; tests render the chart and hold all three together.
+*/}}
+{{- define "devicechain.areaDatabaseLoginAreas" -}}
+automation
+{{- end -}}
+
+{{/*
+The Secret holding one area's OWN relational-store login (keys `username` and `password`),
+projected as DC_RDB_USER / DC_RDB_PASSWORD into that area's Deployment and into nothing else — not
+even the area's migration Job, which signs in as the instance. dcctl writes it under
+dci-<id>-rdb-<area>; instance.areaDatabaseSecrets (area to name) overrides one for an install that
+manages its Secrets itself.
+
+Takes (dict "root" . "area" <area>). The name is spelled in Go too (areaDatabaseSecretName in
+backend/cli/bootstrap/areadbsecret.go); TestTheChartWiresEachLoginAreasDatabaseLogin holds the two
+together.
+*/}}
+{{- define "devicechain.areaDatabaseSecret" -}}
+{{- get ((.root.Values.instance.areaDatabaseSecrets) | default dict) .area | default (printf "dci-%s-rdb-%s" .root.Values.instance.id .area) -}}
+{{- end -}}
+
+{{/*
+The migration Job of one area: <id>-<area>-migrate, or, when that does not fit the 63 bytes a Job
+name may have (the Job controller puts it in a label value), its first 54 bytes, a hyphen and the
+first 8 hex digits of the whole name's SHA-256, so two names that agree for 54 bytes stay two Jobs.
+The rule is spelled in Go too (areaMigrateJobName in backend/cli/bootstrap/areamigratejob.go), which
+is how dcctl finds the Job's log when it fails; a test holds the two together at the longest
+instance name dcctl accepts.
+
+Takes (dict "root" . "area" <area>).
+*/}}
+{{- define "devicechain.areaMigrateJobName" -}}
+{{- $name := printf "%s-%s-migrate" .root.Values.instance.id .area -}}
+{{- if le (len $name) 63 -}}
+{{- $name -}}
+{{- else -}}
+{{- printf "%s-%s" (trunc 54 $name) (sha256sum $name | trunc 8) -}}
+{{- end -}}
+{{- end -}}
+
+{{/*
+devicechain.areaConfigSecret — the Secret holding one area-bound area's REDUCED instance document
+(key `instance`), mounted at /etc/dci-config in place of the instance document. Takes
+(dict "root" . "area" <area> "purpose" "runtime"|"migrate"): runtime is dci-<id>-config-<area>, which
+the area's pods mount; migrate is dci-<id>-config-<area>-migrate, which only the area's migration Job
+mounts (it keeps the database configuration in full, owner credential included), and which no
+Deployment may name. The names are spelled in Go too (areaConfigSecretName in
+backend/cli/bootstrap/areaconfigsecret.go); a test holds the two together.
+*/}}
+{{- define "devicechain.areaConfigSecret" -}}
+{{- if eq .purpose "runtime" -}}
+{{- printf "dci-%s-config-%s" .root.Values.instance.id .area -}}
+{{- else if eq .purpose "migrate" -}}
+{{- printf "dci-%s-config-%s-migrate" .root.Values.instance.id .area -}}
+{{- else -}}
+{{- fail (printf "devicechain.areaConfigSecret: unknown purpose %q" .purpose) -}}
+{{- end -}}
+{{- end -}}
+
+{{/*
+devicechain.areaDocumentPaths — the leaf allow-list of an area-bound area's reduced document, one
+dotted path per line, for purpose "runtime" or "migrate". 🔴 THE SAME LISTS AS
+config.AreaDocumentPaths (backend/core/config/areadoc.go, the emit lists): a test reads this body and
+compares, and a second renders the reduction and compares it byte for byte with the Go reducer's.
+A key added to the instance document reaches an area-bound area only once its path is added in
+both places.
+*/}}
+{{- define "devicechain.areaDocumentPaths" -}}
+{{- if eq . "runtime" -}}
+infrastructure.deviceManagement.hostname
+infrastructure.deviceManagement.port
+infrastructure.graphql.maxSubscriptionMessageBytes
+infrastructure.http.trustedProxies
+infrastructure.logging.level
+infrastructure.metrics.enabled
+infrastructure.nats.hostname
+infrastructure.nats.port
+infrastructure.nats.tls.ca
+infrastructure.nats.tls.enabled
+infrastructure.shutdown.drainSeconds
+infrastructure.shutdown.terminationGracePeriodSeconds
+infrastructure.tokenAudience.areaBaseUrl
+infrastructure.tokenAudience.enforcement
+infrastructure.tokenAudience.externalResources
+infrastructure.tokenAudience.mcpResources
+infrastructure.tokenAudience.unscopedClientCredentials
+infrastructure.tracing.enabled
+infrastructure.tracing.endpoint
+infrastructure.tracing.insecure
+infrastructure.tracing.protocol
+infrastructure.tracing.samplingRatio
+infrastructure.userManagement.hostname
+infrastructure.userManagement.internalPort
+infrastructure.userManagement.port
+persistence.rdb.configuration.hostname
+persistence.rdb.configuration.maxConnections
+persistence.rdb.configuration.port
+persistence.rdb.configuration.sslMode
+persistence.rdb.type
+{{- else if eq . "migrate" -}}
+persistence.rdb.configuration.hostname
+persistence.rdb.configuration.maxConnections
+persistence.rdb.configuration.password
+persistence.rdb.configuration.port
+persistence.rdb.configuration.shards.group
+persistence.rdb.configuration.shards.hostname
+persistence.rdb.configuration.shards.password
+persistence.rdb.configuration.shards.port
+persistence.rdb.configuration.shards.sslMode
+persistence.rdb.configuration.shards.username
+persistence.rdb.configuration.sslMode
+persistence.rdb.configuration.username
+persistence.rdb.type
+{{- else -}}
+{{- fail (printf "devicechain.areaDocumentPaths: unknown purpose %q" .) -}}
+{{- end -}}
+{{- end -}}
+
+{{/*
+devicechain.areaDocument — the reduced instance document of one area-bound area, as JSON. Takes
+(dict "root" . "area" <area> "purpose" "runtime"|"migrate"). The chart's copy of
+config.AreaDocument, held to it byte for byte by a test: the instance document
+(devicechain.instanceConfig) reduced to the leaves devicechain.areaDocumentPaths names, keys sorted,
+written by toJson. Like the Go reducer it FAILS, never drops, on a key that matches an allowed key
+only when case is ignored (the services' decoder would load it), on an object where a leaf is
+expected, and on a result with no keys. Only for inline config: under instance.existingSecret the
+chart cannot read the document, and dcctl (or whoever supplies the Secrets) writes the reduction.
+*/}}
+{{- define "devicechain.areaDocument" -}}
+{{- if not (has .area (splitList "," (include "devicechain.areaBoundAreas" .root))) -}}
+  {{- fail (printf "devicechain.areaDocument: %q is not an area-bound area" .area) -}}
+{{- end -}}
+{{- $tree := dict -}}
+{{- range $p := splitList "\n" (include "devicechain.areaDocumentPaths" .purpose) -}}
+  {{- $n := $tree -}}
+  {{- range $k := splitList "." (trim $p) -}}
+    {{- if not (hasKey $n $k) -}}{{- $_ := set $n $k dict -}}{{- end -}}
+    {{- $n = get $n $k -}}
+  {{- end -}}
+{{- end -}}
+{{- $doc := include "devicechain.instanceConfig" .root | fromJson -}}
+{{- $out := include "devicechain.areaDocumentObject" (dict "in" $doc "tree" $tree "path" "") | fromJson -}}
+{{- if empty $out -}}
+  {{- fail (printf "the reduced configuration document for area %s (%s) has no keys: the instance configuration carries none of the keys the area needs" .area .purpose) -}}
+{{- end -}}
+{{- $out | toJson -}}
+{{- end -}}
+
+{{/* One object of devicechain.areaDocument, as JSON. Takes (dict "in" <object> "tree" <path tree> "path" <dotted path>). */}}
+{{- define "devicechain.areaDocumentObject" -}}
+{{- $tree := .tree -}}
+{{- $path := .path -}}
+{{- $in := .in -}}
+{{- $out := dict -}}
+{{- range $key := keys $in | sortAlpha -}}
+  {{- $kp := $key -}}
+  {{- if $path -}}{{- $kp = printf "%s.%s" $path $key -}}{{- end -}}
+  {{- $v := get $in $key -}}
+  {{- if not (hasKey $tree $key) -}}
+    {{- range $allowed := keys $tree -}}
+      {{- if eq (lower $allowed) (lower $key) -}}
+        {{- fail (printf "the instance configuration key %s matches an allowed key of the area-bound area's document only when case is ignored; keys are matched exactly" $kp) -}}
+      {{- end -}}
+    {{- end -}}
+  {{- else -}}
+    {{- $child := get $tree $key -}}
+    {{- if empty $child -}}
+      {{- if kindIs "map" $v -}}
+        {{- fail (printf "the instance configuration key %s holds an object where a value is expected" $kp) -}}
+      {{- end -}}
+      {{- if kindIs "slice" $v -}}
+        {{- range $e := $v -}}
+          {{- if or (kindIs "map" $e) (kindIs "slice" $e) -}}
+            {{- fail (printf "the instance configuration key %s holds an object where a value is expected" $kp) -}}
+          {{- end -}}
+        {{- end -}}
+      {{- end -}}
+      {{- $_ := set $out $key $v -}}
+    {{- else if kindIs "invalid" $v -}}
+    {{- else if kindIs "map" $v -}}
+      {{- $o := include "devicechain.areaDocumentObject" (dict "in" $v "tree" $child "path" $kp) | fromJson -}}
+      {{- if $o -}}{{- $_ := set $out $key $o -}}{{- end -}}
+    {{- else if kindIs "slice" $v -}}
+      {{- $list := list -}}
+      {{- range $e := $v -}}
+        {{- if not (kindIs "map" $e) -}}
+          {{- fail (printf "the instance configuration key %s holds an array element that is not an object" $kp) -}}
+        {{- end -}}
+        {{- $list = append $list (include "devicechain.areaDocumentObject" (dict "in" $e "tree" $child "path" $kp) | fromJson) -}}
+      {{- end -}}
+      {{- $_ := set $out $key $list -}}
+    {{- else -}}
+      {{- fail (printf "the instance configuration key %s holds a value where an object is expected" $kp) -}}
+    {{- end -}}
+  {{- end -}}
+{{- end -}}
+{{- $out | toJson -}}
+{{- end -}}
+
+{{/*
+devicechain.areaConfigChecksum — the checksum/instance-secret annotation of an area-bound area's pods:
+the sha256 of the runtime document they mount. Takes (dict "root" . "area" <area>). Inline, the
+chart hashes the reduction it renders; under instance.existingSecret it is
+instance.areaConfigChecksums.<area>, required and shape-checked by
+devicechain.validateAreaConfigSource. It is the RUNTIME document's digest and not the instance
+document's: a broker CA change rolls the area, and a change to a credential the area never holds
+(the database owner's password, the shared service secret, the root key) does not.
+*/}}
+{{- define "devicechain.areaConfigChecksum" -}}
+{{- if .root.Values.instance.existingSecret | default "" -}}
+{{- get (.root.Values.instance.areaConfigChecksums | default dict) .area -}}
+{{- else -}}
+{{- include "devicechain.areaDocument" (dict "root" .root "area" .area "purpose" "runtime") | sha256sum -}}
+{{- end -}}
+{{- end -}}
+
+{{/*
+devicechain.validateAreaConfigSource — what an enabled area-bound area needs to render, checked on
+both config paths (it is called beside devicechain.validateInstanceConfigSource, outside the inline
+Secret's block):
+
+  - under instance.existingSecret, instance.areaConfigChecksums.<area>, a sha256 shape-checked as
+    instance.existingSecretChecksum is, for the same reason: it becomes a pod annotation;
+  - inline, a broker that authenticates: an area-bound area holds no broker login, which is a
+    boundary only while the broker refuses a connection that presents none;
+  - on both, nothing in the pod that could hand the area a credential the reduced document withholds:
+    no extraEnv entry with a valueFrom (a secretKeyRef there is how a shared Secret would come back),
+    and no filesystem object-store mount (blobStorage.mountAreas).
+*/}}
+{{- define "devicechain.validateAreaConfigSource" -}}
+{{- $root := . -}}
+{{- $enabled := splitList "," (include "devicechain.enabledAreas" .) -}}
+{{- range $area := splitList "," (include "devicechain.areaBoundAreas" .) -}}
+{{- if has $area $enabled -}}
+  {{- if $root.Values.instance.existingSecret | default "" -}}
+    {{- $sum := get ($root.Values.instance.areaConfigChecksums | default dict) $area | default "" -}}
+    {{- if not $sum -}}
+      {{- fail (printf "instance.existingSecret is set and area %s is enabled, so instance.areaConfigChecksums.%s must be set too: the sha256 of the `instance` document in Secret %s, the reduced configuration the area mounts in place of the instance document. The chart cannot read that Secret, so without the digest a change to it would roll no pods." $area $area (include "devicechain.areaConfigSecret" (dict "root" $root "area" $area "purpose" "runtime"))) -}}
+    {{- end -}}
+    {{- if not (regexMatch "^[0-9a-f]{64}$" $sum) -}}
+      {{- fail (printf "instance.areaConfigChecksums.%s must be a sha256 digest, 64 lowercase hex characters, and is %q. It becomes a pod annotation, so anything else would either render as a constant or corrupt the pod template." $area $sum) -}}
+    {{- end -}}
+  {{- else -}}
+    {{- $auth := ((($root.Values.instance.config | default dict).infrastructure | default dict).nats | default dict).auth | default dict -}}
+    {{- if not (or (get $auth "user") (get $auth "areaLogins") (get $auth "calloutIssuerPublic") (get $auth "calloutIssuerSeed")) -}}
+      {{- fail (printf "area %s is enabled, but instance.config.infrastructure.nats.auth configures no broker authentication. An area-bound area holds no broker login, and that keeps it off the broker only while the broker refuses a connection presenting none. Configure broker authentication (dcctl bootstrap does), or leave %s disabled." $area $area) -}}
+    {{- end -}}
+  {{- end -}}
+  {{- range $e := (get ($root.Values.functionalAreas | default dict) $area | default dict).extraEnv | default list -}}
+    {{- if hasKey $e "valueFrom" -}}
+      {{- fail (printf "functionalAreas.%s.extraEnv entry %q has a valueFrom. Area %s is area-bound: its pod mounts a reduced configuration document so that it holds no shared credential, and a valueFrom (a secretKeyRef in particular) is how one would come back. Give it a literal value, or remove it." $area (toString (get $e "name")) $area) -}}
+    {{- end -}}
+  {{- end -}}
+  {{- if has $area (include "devicechain.blobMountAreas" $root | fromJsonArray) -}}
+    {{- fail (printf "blobStorage.mountAreas names %s, an area-bound area. Its pod holds no shared store or credential; remove it from the list." $area) -}}
+  {{- end -}}
+{{- end -}}
+{{- end -}}
 {{- end -}}
 
 {{/* The per-service config ConfigMap name. */}}
@@ -752,7 +1020,7 @@ audience (every area except mcp), as a JSON array. It mirrors the roster in
 devicechain.enabledAreas (`$known`).
 */}}
 {{- define "devicechain.tokenAudienceAreaNames" -}}
-{{- list "user-management" "device-management" "event-sources" "event-management" "device-state" "dashboard-management" "command-delivery" "notification-management" "event-processing" "outbound-connectors" "ai-inference" "sparkplug-ingest" "lwm2m-ingest" "update-management" | toJson -}}
+{{- list "user-management" "device-management" "event-sources" "event-management" "device-state" "dashboard-management" "command-delivery" "notification-management" "event-processing" "outbound-connectors" "ai-inference" "sparkplug-ingest" "lwm2m-ingest" "update-management" "automation" | toJson -}}
 {{- end -}}
 
 {{/*

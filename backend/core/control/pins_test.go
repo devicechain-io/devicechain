@@ -157,16 +157,24 @@ func TestIntentDoesNotImportControl(t *testing.T) {
 	}
 }
 
-// TestOnlyEventProcessingMayCauseScheduledCommands pins the premise of FromClaims' SCHEDULE arm.
-// A service token with a cause is SCHEDULE because the only service that can issue a command
-// today is event-processing (REACT), whose causes are rules and alarms. A second service gaining
-// command:write in the service-token ceiling would inherit SCHEDULE for every command it sends
-// with a cause, without anyone deciding that.
+// TestServiceTokenCeilingGrantsCommandWriteOnlyToEventProcessing is TABLE-DRIFT DETECTION: it
+// fails when the service-token ceiling table (auth.ServiceCeiling) grants command:write to a
+// second caller. FromClaims stamps a service token with a cause SCHEDULE on the premise that the
+// only service issuing commands today is event-processing (REACT), whose causes are rules and
+// alarms; a ceiling row granting another caller command:write would extend SCHEDULE to it without
+// anyone deciding that.
+//
+// It does NOT show that only event-processing can obtain such a token. The shared-secret mint
+// endpoint observes the ceiling and mints whatever it says, so a secret holder can mint any
+// caller a command:write token, and FromClaims answers SCHEDULE for it.
+// user-management's TestASharedSecretTokenOutsideTheCeilingStillDerivesSchedule
+// (services/user-management/identity/service_token_control_test.go) follows that token from the
+// mint through verification to its class, and is where the boundary is pinned when it is enforced.
 //
 // The expected first newcomer is "automation", the intent-layer area (already an area-bound
 // caller, with no ceiling row yet). When it gains command:write, decide its class in
 // core/control/derive.go and then update this pin (core/control/pins_test.go).
-func TestOnlyEventProcessingMayCauseScheduledCommands(t *testing.T) {
+func TestServiceTokenCeilingGrantsCommandWriteOnlyToEventProcessing(t *testing.T) {
 	names := auth.ServiceCallerNames()
 	if len(names) < 10 {
 		t.Fatalf("the ceiling lists only %d callers; the pin is not reading it", len(names))
@@ -182,7 +190,7 @@ func TestOnlyEventProcessingMayCauseScheduledCommands(t *testing.T) {
 		}
 	}
 	if !slices.Equal(writers, []string{"event-processing"}) {
-		t.Fatalf("callers holding %s in the service-token ceiling: %v, want [event-processing]. "+
+		t.Fatalf("callers holding %s in the service-token ceiling table: %v, want [event-processing]. "+
 			"FromClaims stamps any service token with a cause as SCHEDULE; a new command writer "+
 			"(the expected first is \"automation\") needs its class decided in core/control/derive.go "+
 			"before this pin in core/control/pins_test.go is updated",

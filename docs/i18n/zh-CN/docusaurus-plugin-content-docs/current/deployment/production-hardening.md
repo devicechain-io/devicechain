@@ -14,10 +14,10 @@
 | 端口 | 名称 | 提供的内容 | 是否从外部路由 |
 | --- | --- | --- | --- |
 | **8080** | `graphql` | `/graphql`、该区域自身的 HTTP 路由，以及启用开发工具时的 `/graphiql` | 是：chart 将 `/api/<area>/<path>` 转发到 `/<path>` |
-| **8083** | `ops` | `/metrics`、`/healthz` 和 `/readyz` | 否：没有任何 chart 路由指向它 |
+| **8083** | `ops` | `/metrics`、`/healthz`、`/readyz` 和 `/startupz` | 否：没有任何 chart 路由指向它 |
 
 运维端点无需身份验证即可响应，因此它们位于公共路由无法到达的端口上。通过公共前缀路由访问
-`/api/<area>/metrics`、`/api/<area>/healthz` 和 `/api/<area>/readyz` 会返回 **404**：
+`/api/<area>/metrics`、`/api/<area>/healthz`、`/api/<area>/readyz` 和 `/api/<area>/startupz` 会返回 **404**：
 API 端口根本不提供这些路径。Kubernetes 探针和 chart 的 Prometheus ServiceMonitor 在集群内
 直接使用 `ops` 端口。参见[可观测性](./observability.md)。
 
@@ -59,10 +59,11 @@ location / {
 curl -i https://INSTANCE_HOST/api/device-management/metrics
 curl -i https://INSTANCE_HOST/api/device-management/healthz
 curl -i https://INSTANCE_HOST/api/device-management/readyz
+curl -i https://INSTANCE_HOST/api/device-management/startupz
 curl -i https://INSTANCE_HOST/api/device-management/graphiql
 ```
 
-`/metrics`、`/healthz` 和 `/readyz` 必须返回 **404**；如果自有边缘也阻止它们，则返回 **403**。
+`/metrics`、`/healthz`、`/readyz` 和 `/startupz` 必须返回 **404**；如果自有边缘也阻止它们，则返回 **403**。
 `/graphiql` 在开发工具禁用时必须返回 404，使用上述规则时返回 403。对每个已启用的公共区域重复检查。
 确认登录和已授权的 GraphQL 请求仍然正常，探针保持健康，Prometheus 仍能抓取各服务。
 如果从外部得到任何指标或健康响应，说明边缘路由到了 `ops` 端口。

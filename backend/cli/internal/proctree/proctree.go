@@ -51,14 +51,25 @@ type Options struct {
 	// and before the leader is reaped, so the pgid is still the command's. On Windows the
 	// job is closed when Run returns, which always ends what is left in it.
 	EndTreeOnExit bool
-	// Sweep marks the command's environment with a value of this run's own and, when Run
-	// returns, ends every process still carrying it: a descendant that left the process
-	// group (a setsid of its own) and so escaped the group kill. Linux only (it reads
-	// /proc/<pid>/environ, and signals through a pidfd after checking the mark again, so
-	// a reused pid is never signalled); elsewhere it does nothing. A descendant that both
-	// leaves the group and drops its environment is out of its reach.
+	// Sweep ends, when Run returns, every descendant the command left, including one
+	// that escaped the group kill: a session of its own (setsid), a cleared environment,
+	// a double fork.
+	//
+	// On Linux the command runs under a reaper of its own, a child subreaper that adopts
+	// whatever the tree orphans and ends all of it (reaper_linux.go); its environment is
+	// also marked with a value of this run's own, and every process still carrying the
+	// mark is ended (through a pidfd, after checking the mark again, so a reused pid is
+	// never signalled): what is left if the reaper itself is killed. On Windows the job
+	// object already is the sweep. Anywhere else (macOS) there is no sweep to make, and
+	// RunWith refuses the option with ErrSweepUnsupported, starting nothing, rather than
+	// run the command unswept and report it clean; a caller there decides for itself
+	// whether to run without it (CanSweep).
 	Sweep bool
 }
+
+// ErrSweepUnsupported is RunWith's answer to Options.Sweep where no sweep can be made
+// (CanSweep is false). Nothing was started.
+var ErrSweepUnsupported = errors.New("this platform cannot sweep for the processes a command leaves")
 
 // ErrSweepIncomplete is joined to RunWith's error when the sweep (Options.Sweep) stopped
 // before it had looked at every process: at its budget, or waiting for another sweep.

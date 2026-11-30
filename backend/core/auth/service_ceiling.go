@@ -48,6 +48,7 @@ const UnknownCallerLabel = "other"
 // ServiceCeiling and CheckServiceCeiling.
 var serviceCallers = map[string][]Authority{
 	"ai-inference":            {TenantRead},
+	"automation":              {DeviceRead, TenantRead},
 	"command-delivery":        {DeviceRead, TenantRead, StateRead, LocationInstalledRead},
 	"dashboard-management":    {DeviceRead, TenantRead},
 	"device-management":       {DeviceRead, TenantRead},

@@ -1696,6 +1696,23 @@ func (c *InstanceConfiguration) ApplyDefaults() {
 // against. A misrendered config Secret then surfaces at startup rather than as a
 // confusing downstream connection failure.
 func (c *InstanceConfiguration) Validate() error {
+	return c.validate(true)
+}
+
+// validateMigrate is Validate for an area-bound area's MIGRATE document (PurposeMigrate), which
+// carries the relational store and no endpoint: the migration Job opens no broker connection and
+// calls no peer, so the endpoints Validate requires are not asked of it. Every other check runs, on
+// the defaults, as it does for a serving pod. What it does require is the store itself: a migrate
+// document that names none has nothing to migrate with.
+func (c *InstanceConfiguration) validateMigrate() error {
+	if len(c.Persistence.Rdb.Configuration) == 0 {
+		return fmt.Errorf("the migration document names no relational store (persistence.rdb.configuration is empty)")
+	}
+	return c.validate(false)
+}
+
+// validate is Validate, with the required endpoints asked for only when requireEndpoints is set.
+func (c *InstanceConfiguration) validate(requireEndpoints bool) error {
 	checkPort := func(name string, p uint32) error {
 		if p > 65535 {
 			return fmt.Errorf("%s is %d; must not exceed 65535", name, p)
@@ -1722,10 +1739,10 @@ func (c *InstanceConfiguration) Validate() error {
 	if err := c.Infrastructure.Tracing.Validate(); err != nil {
 		return err
 	}
-	if c.Infrastructure.Nats.Hostname == "" || c.Infrastructure.Nats.Port == 0 {
+	if requireEndpoints && (c.Infrastructure.Nats.Hostname == "" || c.Infrastructure.Nats.Port == 0) {
 		return fmt.Errorf("infrastructure.nats hostname and port are required")
 	}
-	if c.Infrastructure.UserManagement.Hostname == "" || c.Infrastructure.UserManagement.Port == 0 {
+	if requireEndpoints && (c.Infrastructure.UserManagement.Hostname == "" || c.Infrastructure.UserManagement.Port == 0) {
 		return fmt.Errorf("infrastructure.userManagement hostname and port are required")
 	}
 	// A configured secret-store root key must be well-formed so a misrendered key

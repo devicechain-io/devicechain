@@ -19,6 +19,9 @@
         }
       },
       "instance": {
+        "areaDatabaseSecrets": {
+          "automation": "dci-dctest-rdb-automation"
+        },
         "config": {
           "infrastructure": {
             "nats": {
@@ -115,6 +118,9 @@
         }
       },
       "instance": {
+        "areaDatabaseSecrets": {
+          "automation": "dci-dctest-rdb-automation"
+        },
         "config": {
           "infrastructure": {
             "nats": {
@@ -188,6 +194,9 @@
         }
       },
       "instance": {
+        "areaDatabaseSecrets": {
+          "automation": "dci-dctest-rdb-automation"
+        },
         "config": {
           "infrastructure": {
             "nats": {
@@ -262,6 +271,9 @@
         }
       },
       "instance": {
+        "areaDatabaseSecrets": {
+          "automation": "dci-dctest-rdb-automation"
+        },
         "config": {
           "infrastructure": {
             "nats": {
@@ -309,6 +321,7 @@
       "monitoring_unscraped_control_plane=[]",
       "database_node_selector={}",
       "database_tolerations=[]",
+      "area_bound_areas_enabled=[\"automation\"]",
       "nats_enable_auth=true",
       "nats_callout_issuer_public=AtestissuerpublicvaluefortestingONLY",
       "nats_service_password_bcrypt=",
@@ -335,6 +348,9 @@
         }
       },
       "instance": {
+        "areaDatabaseSecrets": {
+          "automation": "dci-dctest-rdb-automation"
+        },
         "config": {
           "infrastructure": {
             "nats": {
@@ -408,6 +424,9 @@
         }
       },
       "instance": {
+        "areaDatabaseSecrets": {
+          "automation": "dci-dctest-rdb-automation"
+        },
         "config": {
           "infrastructure": {
             "nats": {
@@ -504,6 +523,9 @@
         }
       },
       "instance": {
+        "areaDatabaseSecrets": {
+          "automation": "dci-dctest-rdb-automation"
+        },
         "config": {
           "infrastructure": {
             "nats": {
@@ -577,6 +599,9 @@
         }
       },
       "instance": {
+        "areaDatabaseSecrets": {
+          "automation": "dci-dctest-rdb-automation"
+        },
         "config": {
           "infrastructure": {
             "nats": {

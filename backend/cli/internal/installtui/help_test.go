@@ -200,6 +200,7 @@ var helpScenarios = []struct{ name, over string }{
 	{"help-drawer", "drawer"},
 	{"help-picker", "picker"},
 	{"help-review", "review-kind"},
+	{"help-review-confirm", "review-confirm"},
 }
 
 func preScenario(t *testing.T, name string) func(terminal.Capabilities) *prerun {
@@ -395,8 +396,16 @@ func TestHelpKeysRestartTheReviewsSettle(t *testing.T) {
 			deliver(p, tick)
 			at += time.Second
 			read()
-			if _, out := p.update(keyOf("enter")); out != proceed {
-				t.Fatalf("Approve by a quiet user after help: %v", out)
+			ask, out := p.update(keyOf("enter"))
+			if out != stay || !p.rv.confirming {
+				t.Fatalf("Approve by a quiet user after help did not ask first: %v", out)
+			}
+			at += time.Second
+			deliver(p, ask)
+			at += time.Second
+			read()
+			if _, out := p.update(keyOf("y")); out != proceed {
+				t.Fatalf("y by a quiet user after help: %v", out)
 			}
 		})
 	}
@@ -693,6 +702,7 @@ var setupHelpScenes = []struct {
 	{"handover", "?", func(d *instDriver) { d.settle() }},
 	{"instance-choices", "f1", func(d *instDriver) { d.settle(); d.keys("enter") }},
 	{"instance-review", "?", func(d *instDriver) { d.toReview(); d.settle() }},
+	{"instance-review-confirm", "?", func(d *instDriver) { d.toReview(); d.settle(); d.keys("tab", "enter"); d.settle() }},
 }
 
 // 🔴 SETUP'S SCREENS LIST EXACTLY THEIR FOOTER'S KEYS IN HELP, read off the drawn
@@ -807,8 +817,16 @@ func TestHelpKeysRestartTheInstanceReviewsSettle(t *testing.T) {
 			keys.advance(time.Second)
 			read()
 			d.keys("enter")
+			if len(d.chose) != 0 || !d.m.inst.confirming {
+				t.Fatalf("Approve by a quiet user after help did not ask first: chose %d", len(d.chose))
+			}
+			keys.advance(time.Second)
+			d.release()
+			keys.advance(time.Second)
+			read()
+			d.keys("y")
 			if len(d.chose) != 1 {
-				t.Fatalf("Approve by a quiet user after help: chose %d", len(d.chose))
+				t.Fatalf("y by a quiet user after help: chose %d", len(d.chose))
 			}
 		})
 	}
@@ -921,8 +939,15 @@ func TestAKeyDroppedWhileTooSmallStillDisarmsTheReview(t *testing.T) {
 			at += time.Second
 			deliver(p, p.rv.ask())
 			at += time.Second
-			if _, out := p.update(keyOf("enter")); out != proceed {
-				t.Fatalf("Approve by a quiet user: %v", out)
+			ask, out := p.update(keyOf("enter"))
+			if out != stay || !p.rv.confirming {
+				t.Fatalf("Approve by a quiet user did not ask first: %v", out)
+			}
+			at += time.Second
+			deliver(p, ask)
+			at += time.Second
+			if _, out := p.update(keyOf("y")); out != proceed {
+				t.Fatalf("y by a quiet user: %v", out)
 			}
 		})
 	}
@@ -971,8 +996,15 @@ func TestAKeyDroppedWhileTooSmallStillDisarmsSetupsScreens(t *testing.T) {
 			d.release()
 			keys.advance(time.Second)
 			d.keys("enter")
+			if len(d.chose) != 0 || !d.m.inst.confirming {
+				t.Fatalf("Approve by a quiet user did not ask first: chose %d", len(d.chose))
+			}
+			keys.advance(time.Second)
+			d.release()
+			keys.advance(time.Second)
+			d.keys("y")
 			if len(d.chose) != 1 {
-				t.Fatalf("Approve by a quiet user: chose %d", len(d.chose))
+				t.Fatalf("y by a quiet user: chose %d", len(d.chose))
 			}
 		})
 	}
@@ -996,4 +1028,18 @@ func TestAKeyDroppedWhileTooSmallStillDisarmsSetupsScreens(t *testing.T) {
 			t.Fatalf("Enter at once after the size came back left the hand-over: stage %d", d.stage())
 		}
 	})
+}
+
+// The help line names the review screen "review", not "review the instance": a title that is a phrase
+// must not be lowercased into the middle of the sentence.
+func TestHelpLineNamesAPhraseTitledScreenByItsNoun(t *testing.T) {
+	f := &BootstrapFlow{theme: bsTheme{}}
+	got := strings.Join(f.helpScreen(bsScreen{title: instReviewTitle, noun: "review"}).body, " ")
+	if !strings.Contains(got, "Keys on the review screen:") || strings.Contains(got, "review the instance") {
+		t.Fatalf("help line = %q", got)
+	}
+	got = strings.Join(f.helpScreen(bsScreen{title: "Root-key escrow"}).body, " ")
+	if !strings.Contains(got, "Keys on the root-key escrow screen:") {
+		t.Fatalf("help line = %q", got)
+	}
 }

@@ -119,11 +119,11 @@ func (api *Api) DriveFleetOperation(ctx context.Context, token string, caps Flee
 	// Completion comes before every pause: the thresholds and the dependency clock only hold back lines
 	// still to be posted, and a finished operation paused by them could never be resumed (its counts
 	// never fall) nor reach DISPATCHED.
-	var planned int64
-	if err := db.Model(&FleetOperationLine{}).Where("operation_id = ? AND posting = ?", op.ID, FleetPostingPlanned).Count(&planned).Error; err != nil {
+	remains, err := fleetPlannedRemains(db, op.ID)
+	if err != nil {
 		return nil, err
 	}
-	if planned == 0 {
+	if !remains {
 		return api.finishDriven(ctx, res, op)
 	}
 	// A continuous POST_ERROR hold is the first failure time, on the database clock.
@@ -188,9 +188,8 @@ func (api *Api) DriveFleetOperation(ctx context.Context, token string, caps Flee
 	if err != nil {
 		return nil, err
 	}
-	var due []FleetOperationLine
-	if err := db.Select("id", "ordinal").Where("operation_id = ? AND posting = ? AND (next_attempt_at IS NULL OR next_attempt_at <= ?)",
-		op.ID, FleetPostingPlanned, fleetTimestamp(db)).Order("ordinal").Limit(allowed).Find(&due).Error; err != nil {
+	due, err := fleetDueLines(db, op.ID, allowed)
+	if err != nil {
 		return nil, err
 	}
 	if len(due) == 0 {
@@ -301,10 +300,11 @@ posting:
 	}
 	// 6. Completion.
 	if res.Hold == "" && !stop {
-		if err := db.Model(&FleetOperationLine{}).Where("operation_id = ? AND posting = ?", op.ID, FleetPostingPlanned).Count(&planned).Error; err != nil {
+		remains, err := fleetPlannedRemains(db, op.ID)
+		if err != nil {
 			return res, err
 		}
-		if planned == 0 {
+		if !remains {
 			return api.finishDriven(ctx, res, op)
 		}
 	}
@@ -314,6 +314,15 @@ posting:
 		return res, err
 	}
 	return res, nil
+}
+
+// fleetDueLines reads the next lines the driver may post: PLANNED and not backing off, in ordinal order.
+// The posting value is the literal predicate for the reason fleetPlannedRemains gives.
+func fleetDueLines(db *gorm.DB, opID uint, limit int) ([]FleetOperationLine, error) {
+	var due []FleetOperationLine
+	err := db.Select("id", "ordinal").Where("operation_id = ? AND "+fleetPlannedPredicate+" AND (next_attempt_at IS NULL OR next_attempt_at <= ?)",
+		opID, fleetTimestamp(db)).Order("ordinal").Limit(limit).Find(&due).Error
+	return due, err
 }
 
 // holdForUndecidedLines holds a pass under POST_ERROR while any PLANNED line's last attempt failed undecided,
@@ -336,9 +345,34 @@ func (api *Api) holdForUndecidedLines(db *gorm.DB, op *FleetOperation, res *Flee
 // Busy devices are ordinary contention. Undecided errors and retryable dependency failures
 // keep POST_ERROR active even on a pass that only waits for next_attempt_at.
 func fleetDependencyLines(db *gorm.DB, opID uint) *gorm.DB {
-	return db.Model(&FleetOperationLine{}).Where("operation_id = ? AND posting = ? AND attempts > 0 AND last_error_code IN ?",
-		opID, FleetPostingPlanned, []string{FleetHoldPostError, "CONNECTION_LOST", "DEADLOCK", "SERIALIZATION", "LOCK_TIMEOUT", "STATEMENT_TIMEOUT", "POST_DEADLINE", "ATTRIBUTE_ROW_BUSY"})
+	return db.Model(&FleetOperationLine{}).Where("operation_id = ? AND "+fleetPlannedPredicate+" AND attempts > 0 AND last_error_code IN ?",
+		opID, []string{FleetHoldPostError, "CONNECTION_LOST", "DEADLOCK", "SERIALIZATION", "LOCK_TIMEOUT", "STATEMENT_TIMEOUT", "POST_DEADLINE", "ATTRIBUTE_ROW_BUSY"})
 }
+
+// fleetPlannedRemains answers whether any line of the operation is still PLANNED, reading at most one
+// entry of idx_fleet_operation_lines_planned. The driver asks on every pass, every second, on every
+// replica, and only ever wanted to know whether the answer is zero: a count read every PLANNED line
+// of the change (all of a fresh 10,000-target one) to learn that, twice a pass.
+//
+// The posting value is spelled into the statement, never bound. pgx runs this as a cached prepared
+// statement, and once Postgres switches it to a generic plan the planner cannot see a bound value,
+// so it cannot prove `posting = $n` implies the partial index's predicate and walks every line of
+// the operation through another index instead: all of them for an operation whose lines were all
+// posted, the case this asks about most.
+func fleetPlannedRemains(db *gorm.DB, opID uint) (bool, error) {
+	var ids []int64
+	err := db.Model(&FleetOperationLine{}).Where("operation_id = ? AND "+fleetPlannedPredicate, opID).
+		Limit(1).Pluck("operation_id", &ids).Error
+	return len(ids) > 0, err
+}
+
+// fleetPlannedPredicate is idx_fleet_operation_lines_planned's own predicate, as a literal.
+const fleetPlannedPredicate = "posting = '" + FleetPostingPlanned + "'"
+
+// fleetPostedPredicate is the predicate of uix_fleet_operation_lines_reverses and the other POSTED
+// partial indexes, as a literal, for the same reason: a bound posting value cannot be proved to
+// imply it under a generic plan. Use it only where the value is fixed, never for a caller's filter.
+const fleetPostedPredicate = "posting = '" + FleetPostingPosted + "'"
 
 func isStaleDecision(err error) bool {
 	var fe *FleetOperationError
@@ -491,11 +525,11 @@ func (api *Api) finishDriven(ctx context.Context, res *FleetDriveResult, op *Fle
 		if cur.Dispatch != FleetDispatchRunning || cur.ExecutionEpoch != op.ExecutionEpoch {
 			return nil, nil, illegal(cur, "dispatched")
 		}
-		var planned int64
-		if err := tx.Model(&FleetOperationLine{}).Where("operation_id = ? AND posting = ?", cur.ID, FleetPostingPlanned).Count(&planned).Error; err != nil {
+		remains, err := fleetPlannedRemains(tx, cur.ID)
+		if err != nil {
 			return nil, nil, err
 		}
-		if planned > 0 {
+		if remains {
 			return nil, nil, illegal(cur, "dispatched while lines remain")
 		}
 		var posted int64

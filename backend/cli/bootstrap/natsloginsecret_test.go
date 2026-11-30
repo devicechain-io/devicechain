@@ -125,7 +125,7 @@ func TestTheChartMountsEachAreaItsOwnBrokerLogin(t *testing.T) {
 		}
 	}
 
-	exempt := map[string]bool{"mcp": true, "ai-inference": true}
+	exempt := map[string]bool{"mcp": true, "ai-inference": true, "automation": true}
 	deployed := map[string]bool{}
 	for _, d := range renderDocs(t, vals) {
 		b, _ := json.Marshal(d)

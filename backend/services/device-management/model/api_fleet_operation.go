@@ -269,8 +269,8 @@ func (api *Api) fleetAdmit(ctx context.Context, tx *gorm.DB, lines int) error {
 		if err := db.Model(&FleetOperation{}).Select("COALESCE(SUM(target_count), 0) AS n").Where("dispatch = ?", FleetDispatchPlanning).Scan(&planning).Error; err != nil {
 			return err
 		}
-		var unposted int64
-		if err := db.Model(&FleetOperationLine{}).Where("posting = ?", FleetPostingPlanned).Count(&unposted).Error; err != nil {
+		unposted, err := fleetUnpostedLines(db)
+		if err != nil {
 			return err
 		}
 		reserved := planning.N.Int64
@@ -606,4 +606,13 @@ func OpenFleetKindsForTest(executable func(kind string) bool) (restore func()) {
 	prev := fleetKindExecutable
 	fleetKindExecutable = executable
 	return func() { fleetKindExecutable = prev }
+}
+
+// fleetUnpostedLines counts the PLANNED lines in the session's scope: the tenant's, or every tenant's
+// under the system context. The posting value is the literal predicate of
+// idx_fleet_operation_lines_planned, for the reason fleetPlannedRemains gives.
+func fleetUnpostedLines(db *gorm.DB) (int64, error) {
+	var n int64
+	err := db.Model(&FleetOperationLine{}).Where("true AND " + fleetPlannedPredicate).Count(&n).Error
+	return n, err
 }

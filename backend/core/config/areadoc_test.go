@@ -272,14 +272,12 @@ func TestAreaDocumentPathsAreWellFormed(t *testing.T) {
 		if !slices.IsSorted(lists.emit) || len(slices.Compact(slices.Clone(lists.emit))) != len(lists.emit) {
 			t.Errorf("%s emit list is not sorted and unique", purpose)
 		}
-		emit, accept, err := AreaDocumentPaths(purpose)
+		// (That every emitted path is accepted is not asserted here: AreaDocumentPaths builds
+		// accept by appending acceptOnly to emit, so it could not fail. The behaviour is
+		// TestAnAcceptOnlyKeyLoadsButIsNotEmitted.)
+		_, accept, err := AreaDocumentPaths(purpose)
 		if err != nil {
 			t.Fatal(err)
-		}
-		for _, p := range emit {
-			if !slices.Contains(accept, p) {
-				t.Errorf("%s: emitted path %s is not accepted", purpose, p)
-			}
 		}
 		for _, p := range accept {
 			if !pathNamesAField(p) {
@@ -422,4 +420,65 @@ func emitsOutsideSnapshot(t *testing.T, snapshot areaDocumentSnapshot, area stri
 		}
 	}
 	return problems
+}
+
+// The accept-then-emit rollout, end to end: a key held in acceptOnly is ACCEPTED by the loader
+// (a pod of this release must start on the next release's document) but is NOT written by the
+// reduction. Controls: without the key in acceptOnly the loader refuses the very same document,
+// and with it in emit the reduction writes it.
+func TestAnAcceptOnlyKeyLoadsButIsNotEmitted(t *testing.T) {
+	const key = "infrastructure.nats.streamReplicas" // in richInstanceDocument, not in the runtime lists
+	saved := areaDocumentPaths[PurposeRuntime]
+	t.Cleanup(func() { areaDocumentPaths[PurposeRuntime] = saved })
+	set := func(emit, acceptOnly []string) {
+		areaDocumentPaths[PurposeRuntime] = struct{ emit, acceptOnly []string }{emit: emit, acceptOnly: acceptOnly}
+	}
+
+	// The document a next-release writer would produce: today's reduction plus the new key.
+	base, err := AreaDocument([]byte(richInstanceDocument), "automation", PurposeRuntime)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var tree map[string]map[string]map[string]any
+	if err := json.Unmarshal(base, &tree); err != nil {
+		t.Fatal(err)
+	}
+	tree["infrastructure"]["nats"]["streamReplicas"] = 3
+	withKey, err := json.Marshal(tree)
+	if err != nil {
+		t.Fatal(err)
+	}
+	doc := string(withKey)
+
+	// Control 1: not listed anywhere, the loader refuses the document and names the key.
+	if _, err := AreaBoundInstanceConfiguration([]byte(doc), "automation", PurposeRuntime); err == nil || !strings.Contains(err.Error(), key) {
+		t.Fatalf("an unlisted key: err = %v, want a refusal naming %s", err, key)
+	}
+
+	set(slices.Clone(saved.emit), []string{key})
+	cfg, err := AreaBoundInstanceConfiguration([]byte(doc), "automation", PurposeRuntime)
+	if err != nil {
+		t.Fatalf("the loader refused an acceptOnly key: %v", err)
+	}
+	if cfg.Infrastructure.Nats.StreamReplicas != 3 {
+		t.Errorf("the acceptOnly key was accepted but not decoded: streamReplicas = %d", cfg.Infrastructure.Nats.StreamReplicas)
+	}
+	out, err := AreaDocument([]byte(richInstanceDocument), "automation", PurposeRuntime)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(out), "streamReplicas") {
+		t.Errorf("the reduction wrote an acceptOnly key: %s", out)
+	}
+	if _, err := AreaBoundInstanceConfiguration(out, "automation", PurposeRuntime); err != nil {
+		t.Errorf("the reduction is not loadable: %v", err)
+	}
+
+	// Control 2: moved to emit, the same reduction now writes it, so the omission above is the
+	// acceptOnly status and not an accident of the document.
+	set(append(slices.Clone(saved.emit), key), nil)
+	out, err = AreaDocument([]byte(richInstanceDocument), "automation", PurposeRuntime)
+	if err != nil || !strings.Contains(string(out), "streamReplicas") {
+		t.Errorf("an emitted key is missing from the reduction: %s, %v", out, err)
+	}
 }

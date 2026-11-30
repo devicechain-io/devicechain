@@ -84,5 +84,7 @@
   "functionalAreaName_lwm2m-ingest": "Ingesta LwM2M",
   "functionalAreaDescription_lwm2m-ingest": "Conecta dispositivos LwM2M y recibe su telemetría.",
   "functionalAreaName_update-management": "Gestión de actualizaciones",
-  "functionalAreaDescription_update-management": "Gestiona artefactos de actualización, despliegues y el progreso en los dispositivos."
+  "functionalAreaDescription_update-management": "Gestiona artefactos de actualización, despliegues y el progreso en los dispositivos.",
+  "functionalAreaName_automation": "Automatización (vista previa)",
+  "functionalAreaDescription_automation": "Intenciones: los límites de la plataforma que se les aplican. Vista previa; en esta versión las intenciones no actúan sobre los dispositivos."
 }

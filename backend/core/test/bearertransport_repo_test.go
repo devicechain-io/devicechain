@@ -104,11 +104,49 @@ type bearerPackage struct {
 	offences []string
 }
 
+// bearerFile is one parsed source file and its path relative to the scan root.
+type bearerFile struct {
+	rel  string
+	file *ast.File
+}
+
+// httpClientAliases is every package-level type name that is a type ALIAS (`type C = ...`)
+// of http.Client, directly or through another alias, across the files of one package.
+// A defined type (`type C http.Client`, no `=`) is a different type and is not included.
+func httpClientAliases(files []*ast.File) map[string]bool {
+	aliases := map[string]bool{}
+	for changed := true; changed; {
+		changed = false
+		for _, file := range files {
+			httpNames := netHTTPNames(file)
+			for _, decl := range file.Decls {
+				gd, ok := decl.(*ast.GenDecl)
+				if !ok || gd.Tok != token.TYPE {
+					continue
+				}
+				for _, spec := range gd.Specs {
+					ts, ok := spec.(*ast.TypeSpec)
+					if !ok || !ts.Assign.IsValid() || aliases[ts.Name.Name] {
+						continue
+					}
+					if isHTTPSelector(ts.Type, httpNames, "Client") {
+						aliases[ts.Name.Name], changed = true, true
+					} else if id, ok := ts.Type.(*ast.Ident); ok && aliases[id.Name] {
+						aliases[ts.Name.Name], changed = true, true
+					}
+				}
+			}
+		}
+	}
+	return aliases
+}
+
 // scanBearerTree parses every non-test .go file under root, outside bearerScanSkips, and
 // groups the findings by directory (relative to root, forward slashes).
 func scanBearerTree(root string) (map[string]*bearerPackage, error) {
 	fset := token.NewFileSet()
 	pkgs := map[string]*bearerPackage{}
+	parsed := map[string][]bearerFile{}
 	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
@@ -137,17 +175,29 @@ func scanBearerTree(root string) (map[string]*bearerPackage, error) {
 			return err
 		}
 		dir := filepath.ToSlash(filepath.Dir(rel))
-		p := pkgs[dir]
-		if p == nil {
-			p = &bearerPackage{}
-			pkgs[dir] = p
-		}
-		forwards, offences := scanBearerFile(fset, file, rel)
-		p.forwards = p.forwards || forwards
-		p.offences = append(p.offences, offences...)
+		parsed[dir] = append(parsed[dir], bearerFile{rel: rel, file: file})
 		return nil
 	})
-	return pkgs, err
+	if err != nil {
+		return pkgs, err
+	}
+	// A package is judged as a whole: `type Client = http.Client` in one file makes every
+	// `Client` in the package's other files the same zero-value client.
+	for dir, files := range parsed {
+		asts := make([]*ast.File, len(files))
+		for i, f := range files {
+			asts[i] = f.file
+		}
+		aliases := httpClientAliases(asts)
+		p := &bearerPackage{}
+		pkgs[dir] = p
+		for _, f := range files {
+			forwards, offences := scanBearerFile(fset, f.file, f.rel, aliases)
+			p.forwards = p.forwards || forwards
+			p.offences = append(p.offences, offences...)
+		}
+	}
+	return pkgs, nil
 }
 
 // bearerTransportViolations turns the scan into failures: every offence in a forwarding
@@ -189,20 +239,49 @@ func bearerTransportViolations(pkgs map[string]*bearerPackage, exempt map[string
 // A credential header is a Set or Add call whose first argument is the literal
 // "Authorization" (any case), a map or http.Header literal with that key, or a SetBasicAuth
 // call. A refused construction is an http.Client literal with no Transport (or nil), or no
-// CheckRedirect (or nil); and any mention of http.DefaultClient, http.DefaultTransport,
+// CheckRedirect (or nil); a zero-value client made by new(http.Client) or declared by a var
+// of type http.Client with no value, or a struct field of type http.Client (each also by a
+// package-level type alias of it); and any mention of http.DefaultClient, http.DefaultTransport,
 // http.ProxyFromEnvironment or the package-level Get/Head/Post/PostForm, all of which run on
 // the process default or the environment's proxy.
-func scanBearerFile(fset *token.FileSet, file *ast.File, name string) (bool, []string) {
+func scanBearerFile(fset *token.FileSet, file *ast.File, name string, aliases map[string]bool) (bool, []string) {
 	httpNames := netHTTPNames(file)
+	// isClient is http.Client by its selector, or by a type alias of it in this package.
+	isClient := func(e ast.Expr) bool {
+		if id, ok := e.(*ast.Ident); ok && aliases[id.Name] {
+			return true
+		}
+		return isHTTPSelector(e, httpNames, "Client")
+	}
 	forwards := false
 	var offences []string
 	at := func(n ast.Node, what string) {
 		pos := fset.Position(n.Pos())
 		offences = append(offences, name+":"+strconv.Itoa(pos.Line)+": "+what)
 	}
+	// structFields is every field that belongs to a struct type, as opposed to a parameter,
+	// result or interface method, which share the *ast.Field node.
+	structFields := map[*ast.Field]bool{}
+	ast.Inspect(file, func(n ast.Node) bool {
+		if st, ok := n.(*ast.StructType); ok && st.Fields != nil {
+			for _, f := range st.Fields.List {
+				structFields[f] = true
+			}
+		}
+		return true
+	})
 	ast.Inspect(file, func(n ast.Node) bool {
 		switch n := n.(type) {
 		case *ast.CallExpr:
+			// new(http.Client) is a zero-value client: no Transport and no CheckRedirect,
+			// stated by nobody. Fields assigned to it afterwards are not something this scan
+			// can follow, so the form is refused outright; write the literal instead.
+			if fn, ok := n.Fun.(*ast.Ident); ok && fn.Name == "new" && len(n.Args) == 1 &&
+				isClient(n.Args[0]) {
+				at(n, "new(http.Client) is a client with no Transport and no CheckRedirect; "+
+					"build it as an http.Client literal that states both")
+				return true
+			}
 			sel, ok := n.Fun.(*ast.SelectorExpr)
 			if !ok {
 				return true
@@ -219,8 +298,26 @@ func scanBearerFile(fset *token.FileSet, file *ast.File, name string) (bool, []s
 			if isAuthorizationLiteral(n.Key) {
 				forwards = true
 			}
+		case *ast.ValueSpec:
+			// var c http.Client declares the same zero-value client new(http.Client) returns.
+			// With a value (var c http.Client = x) it is an assignment, judged where x is built.
+			if len(n.Values) == 0 && n.Type != nil && isClient(n.Type) {
+				at(n, "var of type http.Client is a client with no Transport and no CheckRedirect; "+
+					"build it as an http.Client literal that states both")
+			}
+		case *ast.Field:
+			// A struct field of type http.Client (named or embedded) is the same zero-value
+			// client again: whatever value holds the struct starts with no Transport and no
+			// CheckRedirect, and where it is later filled in is not something this scan can
+			// follow. A field of type *http.Client is judged where its client is built.
+			// Function parameters and results are fields too, but a value of type http.Client
+			// passed in was built, and judged, elsewhere.
+			if n.Type != nil && isClient(n.Type) && structFields[n] {
+				at(n, "struct field of type http.Client is a client with no Transport and no CheckRedirect; "+
+					"make it a *http.Client and build it as an http.Client literal that states both")
+			}
 		case *ast.CompositeLit:
-			if !isHTTPSelector(n.Type, httpNames, "Client") {
+			if n.Type == nil || !isClient(n.Type) {
 				return true
 			}
 			// Transport: http.DefaultTransport is reported by the selector case.
@@ -323,6 +420,56 @@ func f(r *http.Request) { r.SetBasicAuth("u", "p"); _, _ = http.DefaultClient.Do
 		{"package-level post", `import "net/http"
 var h = http.Header{"Authorization": {"Bearer x"}}
 func f() { _, _ = http.Post("u", "", nil) }`, 1},
+		{"new(http.Client)", `import "net/http"
+func f(r *http.Request) { r.Header.Set("Authorization", "Bearer x"); c := new(http.Client); _, _ = c.Do(r) }`, 1},
+		{"new(http.Client), aliased import", `import nh "net/http"
+func f(r *nh.Request) { r.Header.Set("Authorization", "Bearer x"); c := new(nh.Client); _, _ = c.Do(r) }`, 1},
+		{"var of type http.Client", `import "net/http"
+func f(r *http.Request) { r.Header.Set("Authorization", "Bearer x"); var c http.Client; _, _ = c.Do(r) }`, 1},
+		{"package-level var of type http.Client", `import "net/http"
+var c http.Client
+func f(r *http.Request) { r.Header.Set("Authorization", "Bearer x"); _, _ = c.Do(r) }`, 1},
+		{"var of type http.Client assigned a stated client", `import "net/http"
+var c http.Client = http.Client{Transport: shared, ` + refuse + `}
+func f(r *http.Request) { r.Header.Set("Authorization", "Bearer x"); _, _ = c.Do(r) }`, 0},
+		{"struct field of type http.Client", `import "net/http"
+type sender struct{ c http.Client }
+func (s *sender) f(r *http.Request) { r.Header.Set("Authorization", "Bearer x"); _, _ = s.c.Do(r) }`, 1},
+		{"embedded http.Client, aliased import", `import nh "net/http"
+type sender struct {
+	nh.Client
+	name string
+}
+func (s *sender) f(r *nh.Request) { r.Header.Set("Authorization", "Bearer x"); _, _ = s.Do(r) }`, 1},
+		{"struct field of an alias of http.Client", `import "net/http"
+type Client = http.Client
+type sender struct{ c Client }
+func (s *sender) f(r *http.Request) { r.Header.Set("Authorization", "Bearer x"); _, _ = s.c.Do(r) }`, 1},
+		{"struct field of an alias of an alias of http.Client", `import nh "net/http"
+type Client = nh.Client
+type Inner = Client
+type sender struct{ c Inner }
+func (s *sender) f(r *nh.Request) { r.Header.Set("Authorization", "Bearer x"); _, _ = s.c.Do(r) }`, 1},
+		{"struct field of a defined type of http.Client, alias of another type", `import "net/http"
+type Defined http.Client
+type Other = http.Transport
+type sender struct {
+	d Defined
+	o Other
+}
+func (s *sender) f(r *http.Request) { r.Header.Set("Authorization", "Bearer x") }`, 0},
+		{"struct field of type *http.Client, http.Client parameter", `import "net/http"
+type sender struct{ c *http.Client }
+func use(c http.Client) http.Client { return c }
+func f(r *http.Request) { r.Header.Set("Authorization", "Bearer x") }`, 0},
+		{"struct field of type http.Client, no credential", `import "net/http"
+type sender struct{ c http.Client }`, 0},
+		{"var of pointer type, new of another type", `import "net/http"
+var c *http.Client
+var t = new(http.Transport)
+func f(r *http.Request) { r.Header.Set("Authorization", "Bearer x") }`, 0},
+		{"new(http.Client), no credential", `import "net/http"
+func f(r *http.Request) { c := new(http.Client); _, _ = c.Do(r) }`, 0},
 		{"the fix", `import "net/http"
 func f(r *http.Request) { r.Header.Add("Authorization", "Bearer x") }
 var c = &http.Client{Transport: shared, ` + refuse + `}`, 0},
@@ -382,6 +529,41 @@ var c = &http.Client{}`,
 		failures := bearerTransportViolations(pkgs, nil, t.Logf)
 		if len(failures) != 2 || !strings.HasPrefix(failures[0], "p/client.go:") || !strings.HasPrefix(failures[1], "p/client.go:") {
 			t.Fatalf("want both failures on p/client.go and none on q: %v", failures)
+		}
+	})
+
+	// An alias is package-wide: declared in one file, the field that uses it in another,
+	// the header in a third. A sibling package that has its own, different, `Client` is not
+	// flagged.
+	t.Run("alias declared in another file of the package", func(t *testing.T) {
+		root := t.TempDir()
+		for path, src := range map[string]string{
+			"p/alias.go": `import "net/http"
+type Client = http.Client`,
+			"p/field.go": `type sender struct{ c Client }`,
+			"p/header.go": `import "net/http"
+func f(r *http.Request) { r.Header.Set("Authorization", "Bearer x") }`,
+			"q/own.go": `import "net/http"
+type Client struct{ n int }
+type sender struct{ c Client }
+func f(r *http.Request) { r.Header.Set("Authorization", "Bearer x") }`,
+		} {
+			full := filepath.Join(root, filepath.FromSlash(path))
+			if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			pkg := filepath.Base(filepath.Dir(full))
+			if err := os.WriteFile(full, []byte(header+"package "+pkg+"\n\n"+src+"\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		pkgs, err := scanBearerTree(root)
+		if err != nil {
+			t.Fatal(err)
+		}
+		failures := bearerTransportViolations(pkgs, nil, t.Logf)
+		if len(failures) != 1 || !strings.HasPrefix(failures[0], "p/field.go:") {
+			t.Fatalf("want exactly the field in p/field.go flagged: %v", failures)
 		}
 	})
 

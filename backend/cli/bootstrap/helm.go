@@ -197,6 +197,17 @@ func helmInstall(ctx context.Context, st *State) error {
 	if err := validateRenderedInstanceConfig(ctx, ch, vals, doc); err != nil {
 		return err
 	}
+	// Every configuration Secret this run writes — the instance document and each area-bound area's
+	// reduced documents — derived and checked here, offline, so a document an area would refuse
+	// stops the run before the first write. And an area-bound area is refused onto a broker that
+	// authenticates nobody (see areaconfigsecret.go).
+	if err := refuseAreaBoundWithoutBrokerAuth(st); err != nil {
+		return err
+	}
+	configSecrets, err := prepareInstanceConfigSecrets(st, doc)
+	if err != nil {
+		return err
+	}
 
 	// 🔴 AN INSTANCE BUILT UNDER THE OLD RELEASE NAME CANNOT BE MOVED ONTO THIS ONE, AND
 	// HELM'S OWN REFUSAL IS THE WRONG SENTENCE FOR IT. Without this, a run that reaches
@@ -236,12 +247,21 @@ func helmInstall(ctx context.Context, st *State) error {
 	if err := ensureNamespaceForRelease(ctx, typed, st.Instance, releaseName, releaseNamespace); err != nil {
 		return err
 	}
+	// An area document Secret somebody else wrote is refused here, before the takeover below and
+	// before any credential is written, so the refusal leaves everything as it was.
+	if err := refuseForeignAreaConfigSecrets(ctx, typed, st, configSecrets, releaseName, releaseNamespace); err != nil {
+		return err
+	}
 	// On an instance built before dcctl owned this document, the Secret is there and
 	// the chart wrote it — so the writer below would refuse it as somebody else's.
-	// See adoptChartWrittenInstanceConfig for why that is a takeover and not a guess.
-	if err := adoptChartWrittenInstanceConfig(ctx, typed, st.Instance, st.InstanceUID,
-		releaseName, releaseNamespace); err != nil {
-		return err
+	// See adoptChartWrittenInstanceConfig for why that is a takeover and not a guess. The
+	// area-bound areas' reduced documents, which the chart also renders under inline config, are
+	// taken over the same way.
+	for _, s := range configSecrets.Secrets {
+		if err := adoptChartWrittenSecret(ctx, typed, s.Name, st.Instance, st.InstanceUID,
+			releaseName, releaseNamespace); err != nil {
+			return err
+		}
 	}
 	// The object store's S3 credentials, copied in beside the document. Before the release
 	// for the same reason: the pods project the Secret at container start, and a Secret
@@ -285,8 +305,14 @@ func helmInstall(ctx context.Context, st *State) error {
 	if err := ensureAreaMintSecrets(ctx, typed, st); err != nil {
 		return err
 	}
-	if err := writeOwnedSecret(ctx, typed, instanceOwner(st.Instance, st.InstanceUID),
-		instanceConfigSecret(st.Instance, doc), time.Now); err != nil {
+	// ...and the generation of every area's own database login, minted by provisioning before this:
+	// only the non-secret stamp is a value, and it rolls the area's pods when the password changed.
+	gens, err := areaDatabaseLoginGenerations(ctx, typed, st)
+	if err != nil {
+		return err
+	}
+	withAreaDatabaseLoginGenerations(vals, gens)
+	if err := writeInstanceConfigSecrets(ctx, typed, st, configSecrets); err != nil {
 		return err
 	}
 
@@ -311,7 +337,10 @@ func helmInstall(ctx context.Context, st *State) error {
 	}
 	// The SECOND phase of the credentials Secrets: only after the release has succeeded is a key or a
 	// Secret the old pods referenced removed (see ownedsecret_phased.go).
-	return finishOwnedSecrets(ctx, release(), []postReleaseStep{spPost, lwPost},
+	// A failed release after this run re-passworded an area's login still restarts that area's pods
+	// onto the new password (restartAreasOnNewLogins).
+	releaseErr := restartAreasOnNewLogins(ctx, typed, st, gens, release())
+	return finishOwnedSecrets(ctx, releaseErr, []postReleaseStep{spPost, lwPost},
 		func(msg string) { out(ctx).println(color.YellowString("warning: " + msg)) })
 }
 
@@ -357,6 +386,13 @@ func releaseValues(ctx context.Context, ch *chart.Chart, st *State, previous map
 	if err != nil {
 		return nil, nil, err
 	}
+	// The area-bound areas' runtime-document digests, from the same derivation helmInstall writes
+	// the Secrets from, so the annotation is the digest of the bytes the pods mount.
+	set, err := prepareInstanceConfigSecrets(st, doc)
+	if err != nil {
+		return nil, nil, err
+	}
+	withAreaConfigChecksums(vals, set)
 	// Before helmInstall's config check rather than after it, so what is validated is
 	// what is installed. A carried block that the chart refuses should fail there,
 	// named, and not ten minutes later as a rollout that never became ready.
@@ -604,6 +640,12 @@ func helmValues(st *State) map[string]interface{} {
 	}
 	if len(configVals) > 0 {
 		instanceVals["config"] = configVals
+	}
+	// The Secret of every area login this run provisions, named explicitly: the chart refuses to
+	// render an enabled login area without one, because a release cannot see whether the login
+	// exists (a plain Helm upgrade has nothing that creates it).
+	if secrets := areaDatabaseSecretValues(st); len(secrets) > 0 {
+		instanceVals["areaDatabaseSecrets"] = secrets
 	}
 
 	vals := map[string]interface{}{
