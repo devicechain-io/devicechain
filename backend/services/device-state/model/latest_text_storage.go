@@ -13,9 +13,9 @@ import (
 
 const latestTextInlineBytes = 256
 
-// LatestMeasurementText holds a full long STRING value. In this release it is
-// dual-written beside the inline copy, which readers prefer; it is read only for a
-// row whose inline text is NULL. Obsolete siblings are harmless: readers require
+// LatestMeasurementText holds a full long STRING value. Writers in v1.11 keep
+// text inline; the v1.12 contract writer will populate this table. Readers use it
+// only for a row whose inline text is NULL. Obsolete siblings are harmless: readers require
 // the main row's digest. No soft delete or generated id.
 type LatestMeasurementText struct {
 	TenantId    string `gorm:"not null;size:128;uniqueIndex:idx_latest_measurement_text_tenant_device_name,priority:1"`
@@ -30,24 +30,6 @@ type LatestMeasurementText struct {
 func (LatestMeasurementText) AuditExempt() bool { return true }
 
 func (LatestMeasurementText) ScopedBy() rdb.ScopeRule { return deviceOwners }
-
-var latestTextUpsert = rdb.NewColumnUpsert(func(r *LatestMeasurementText) *string { return &r.TenantId },
-	[]string{"tenant_id", "device_token", "name"}, rdb.Upsert{
-		Set: []rdb.Assignment{
-			rdb.SetTo("text_digest", "excluded.text_digest"),
-			rdb.SetTo("text_value", "excluded.text_value"),
-			rdb.SetTo("updated_at", "excluded.updated_at"),
-		},
-		Where:  "t.text_digest IS DISTINCT FROM excluded.text_digest",
-		Source: &rdb.SourceMatch{Model: &LatestMeasurement{}, Columns: []string{"device_token", "name", "text_digest"}},
-	},
-	rdb.TextColumn("device_token", func(r *LatestMeasurementText) string { return r.DeviceToken }),
-	rdb.TextColumn("name", func(r *LatestMeasurementText) string { return r.Name }),
-	rdb.BytesColumn("text_digest", func(r *LatestMeasurementText) []byte { return r.TextDigest }),
-	rdb.TextColumn("text_value", func(r *LatestMeasurementText) string { return r.TextValue }),
-	rdb.TimeColumn("created_at", func(r *LatestMeasurementText) time.Time { return r.CreatedAt }),
-	rdb.TimeColumn("updated_at", func(r *LatestMeasurementText) time.Time { return r.UpdatedAt }),
-)
 
 // hydrateLatestText is called inside the main read's snapshot. Using two unrelated
 // READ COMMITTED queries could observe the main digest before, and the sibling
