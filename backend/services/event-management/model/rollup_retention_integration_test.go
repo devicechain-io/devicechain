@@ -36,13 +36,19 @@ func rollupRetentionJobs(t *testing.T, sys *gorm.DB) []struct {
 
 func rollupMaterializationTable(t *testing.T, sys *gorm.DB) string {
 	t.Helper()
+	return rollupMaterializationTableOf(t, sys, "measurement_rollups")
+}
+
+// rollupMaterializationTableOf is the materialization hypertable behind one rollup level's view.
+func rollupMaterializationTableOf(t *testing.T, sys *gorm.DB, view string) string {
+	t.Helper()
 	var relation struct {
 		Schema string
 		Name   string
 	}
 	require.NoError(t, sys.Raw(`SELECT materialization_hypertable_schema AS schema,
  materialization_hypertable_name AS name FROM timescaledb_information.continuous_aggregates
- WHERE view_schema = 'event-management' AND view_name = 'measurement_rollups'`).Scan(&relation).Error)
+ WHERE view_schema = 'event-management' AND view_name = ?`, view).Scan(&relation).Error)
 	require.NotEmpty(t, relation.Schema)
 	require.NotEmpty(t, relation.Name)
 	return pgx.Identifier{relation.Schema, relation.Name}.Sanitize()
@@ -178,11 +184,73 @@ func TestIntegrationRollupReadFloorHidesExpiredTextReadings(t *testing.T) {
 	buckets, err := read(now.Add(-45*24*time.Hour), now.Add(-35*24*time.Hour))
 	require.NoError(t, err)
 	assert.Empty(t, buckets)
-	// Control: a text reading inside the floor is still refused.
-	_, err = read(now.Add(-2*time.Hour), now)
+	controls := func(stage string) {
+		t.Helper()
+		var na *NotAggregatableError
+		// Control: a text reading inside the floor is still refused.
+		_, err := read(now.Add(-2*time.Hour), now)
+		require.ErrorAsf(t, err, &na, "%s: the in-floor text reading", stage)
+		// Control: a range spanning both is refused too, since the in-floor reading is text.
+		_, err = read(now.Add(-45*24*time.Hour), now)
+		require.ErrorAsf(t, err, &na, "%s: the range spanning both readings", stage)
+	}
+	controls("with the zero-count text groups in the rollup")
+	// With those groups in the rollup, numericBucketsOnly refuses before the text check runs, so
+	// a text check whose floor also hid the in-floor reading would pass the controls above
+	// unseen. Empty the rollup and repeat them: the text check alone must refuse now.
+	dropRollupTextGroups(t, sys, "mode")
+	controls("with the rollup empty for the name")
+}
+
+// dropRollupTextGroups deletes a name's materialized groups from both rollup levels and requires
+// both views to come back empty for it, as they would from an aggregate that kept no zero-count
+// text groups. A named read of that name is then empty from the rollup, so the text check on the
+// raw rows is what decides between "no data" and NOT_AGGREGATABLE.
+func dropRollupTextGroups(t *testing.T, sys *gorm.DB, name string) {
+	t.Helper()
+	for _, view := range []string{"measurement_rollups", RollupAggregate1h} {
+		require.NoError(t, sys.Exec(`DELETE FROM `+rollupMaterializationTableOf(t, sys, view)+` WHERE name = ?`, name).Error)
+		var left int64
+		require.NoError(t, sys.Table(pgx.Identifier{"event-management", view}.Sanitize()).
+			Where("name = ?", name).Count(&left).Error)
+		require.Zerof(t, left, "%s still serves %q after its materialized groups were deleted", view, name)
+	}
+}
+
+// The text check rounds a mid-minute floor UP to the next minute: a rollup bucket is kept when
+// bucket >= floor, so with the floor at :30 the minute bucket holding a :45 reading is expired
+// and the next minute's is not. The other floor tests truncate now to the minute, so the floor
+// they run under is already on a minute and the rounding is never exercised. The rollup is
+// emptied so the text check, not numericBucketsOnly, answers both reads.
+func TestIntegrationRollupTextCheckRoundsAMidMinuteFloorUp(t *testing.T) {
+	mgr := newPostgresManager(t, freshInstance(t, "itrollupfloorround"))
+	sys := systemDB(mgr)
+	require.Empty(t, rollupRetentionJobs(t, sys))
+	minute := time.Now().UTC().Truncate(time.Minute).Add(-31*24*time.Hour - 2*time.Hour)
+	seedRollupRetentionText(t, sys, "mid-minute", minute.Add(45*time.Second))
+	seedRollupRetentionText(t, sys, "next-minute", minute.Add(time.Minute))
+	refreshRetentionRollup(t, sys)
+	dropRollupTextGroups(t, sys, "mode")
+	api := NewApi(mgr)
+	api.RollupRetentionDays = 31
+	// The floor is now - 31 days: half a minute past the minute the first reading is in.
+	api.now = func() time.Time { return minute.Add(31*24*time.Hour + 30*time.Second) }
+	floor, ok := api.rollupRetentionFloor()
+	require.True(t, ok)
+	require.Equal(t, minute.Add(30*time.Second), floor)
+	dev, name := "meter-1", "mode"
+	ctx := core.WithTenant(context.Background(), "acme")
+	read := func(end time.Time) ([]MeasurementBucket, error) {
+		start := minute.Add(-time.Minute)
+		return api.BucketedMeasurements(ctx, MeasurementAggregationCriteria{DeviceToken: &dev, Name: &name,
+			IntervalSeconds: 60, StartTime: &start, EndTime: &end})
+	}
+	// 12:00:45 is past a 12:00:30 floor, but its minute bucket (12:00) is not: empty.
+	buckets, err := read(minute.Add(59 * time.Second))
+	require.NoError(t, err)
+	assert.Empty(t, buckets)
+	// 12:01:00 is in the first minute at or past the floor: refused.
+	_, err = read(minute.Add(2 * time.Minute))
 	var na *NotAggregatableError
-	require.ErrorAs(t, err, &na)
-	// Control: a range spanning both is refused too, since the in-floor reading is text.
-	_, err = read(now.Add(-45*24*time.Hour), now)
 	require.ErrorAs(t, err, &na)
 }

@@ -54,6 +54,7 @@ github.com/devicechain-io/dcctl/bootstrap TestInstanceDatabaseBootstrapStepGives
 github.com/devicechain-io/dcctl/bootstrap TestInstanceDatabaseUpgradeBracketGivesAreaLoginsTheirSecretsPasswordsAndShrinksAfter # Opt-in DCCTL_TEST_POSTGRES_URL database suite requires a real PostgreSQL server.
 github.com/devicechain-io/dcctl/bootstrap TestInstanceDatabaseReEnablingADisabledAreaLoginIsAdmittedAsNew # Opt-in DCCTL_TEST_POSTGRES_URL database suite requires a real PostgreSQL server.
 github.com/devicechain-io/dcctl/bootstrap TestInstanceDatabaseARefusedAreaLoginIsNotEnabledOrRePassworded # Opt-in DCCTL_TEST_POSTGRES_URL database suite requires a real PostgreSQL server.
+github.com/devicechain-io/dcctl/bootstrap TestInstanceDatabaseADisabledLoginIsCountedForTheSessionsItStillHolds # Opt-in DCCTL_TEST_POSTGRES_URL database suite requires a real PostgreSQL server.
 github.com/devicechain-io/dcctl/bootstrap TestInstanceDatabaseRefusesARoleItDidNotCreate # Opt-in DCCTL_TEST_POSTGRES_URL database suite requires a real PostgreSQL server.
 github.com/devicechain-io/dcctl/bootstrap TestInstanceDatabaseDropRemovesBothAndIsIdempotent # Opt-in DCCTL_TEST_POSTGRES_URL database suite requires a real PostgreSQL server.
 github.com/devicechain-io/dcctl/bootstrap TestTheProvisionerStatementConvergesTheRole # Opt-in DCCTL_TEST_POSTGRES_URL database suite requires a real PostgreSQL server.
@@ -109,3 +110,4 @@ github.com/devicechain-io/dc-device-management/processor TestCalloutThrottlesPas
 github.com/devicechain-io/dc-microservice/rdb TestPageSliceTotalsAndEndpointsSaturate # On 32-bit hosts a 3,000,000,000-element slice does not fit the platform int.
 github.com/devicechain-io/dc-event-management/processor TestANewRelationshipRedeliveryIsStoredOnceOnPostgres # Opt-in DC_IT_PGPORT/DC_IT_PGHOST Postgres suite; hack/integration-tests.sh exports both and runs it.
 github.com/devicechain-io/dc-device-management/internal/intentseam TestCostGateConcurrency # Integration-tagged; the concurrency row (ordinary-read p99 under sustained load) is measured only at full scale with DC_IT_INTENT_COST=1 on a quiet host, never on a shared CI runner.
+github.com/devicechain-io/dc-microservice/rdb TestVerifyRefusesADefinerLoginTrigger # Login event triggers exist from PostgreSQL 17; integration (core) runs PostgreSQL 16, and hack/migration-diff.sh requires this test to PASS on its PostgreSQL 17 leg.

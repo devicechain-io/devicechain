@@ -97,9 +97,14 @@ type PrivilegeReport struct {
 //  11. It can execute no SECURITY DEFINER routine outside the system schemas, whether or not it
 //     has USAGE on the routine's schema: a view it may read calls the routine without naming
 //     the schema. Such a routine runs as its owner, so executing it is a write with the
-//     owner's privileges; the manifest approves none. Trigger functions cannot be called, and
-//     an extension's own routine is let through only while its ACL grants the role and PUBLIC
-//     nothing beyond what the extension installed it with.
+//     owner's privileges; the manifest approves none. An extension's own callable routine is let
+//     through only while its ACL grants the role and PUBLIC nothing beyond what the extension
+//     installed it with. Trigger functions cannot be called, so they are judged by what fires
+//     them instead, whatever their EXECUTE grants, since firing checks none: no SECURITY DEFINER
+//     trigger, extension member or not, may sit on a relation the role's writes reach — directly,
+//     through partitions and inheritance children, through foreign-key referential actions, or
+//     through updatable views — no rule other than SELECT may sit on one, and no enabled event
+//     trigger (DDL or login) may run a SECURITY DEFINER function unless approved by name.
 //  12. No default privilege (ALTER DEFAULT PRIVILEGES) grants it or PUBLIC anything on objects
 //     created in its schema — whether set for that schema or, by the schema's owner, for every
 //     schema — and, once a migration job has applied grants, the owner's routines default to
@@ -367,6 +372,30 @@ func verifyPrivileges(ctx context.Context, db *gorm.DB, area string, manifest []
 		refuse(11, "the login can execute SECURITY DEFINER routines, which run with their owner's "+
 			"privileges: %s", joinLimited(definers, 5))
 	}
+	fired, err := firedDefinerTriggers(db, who.Oid)
+	if err != nil {
+		return nil, fmt.Errorf("%s: check 11: %w", area, err)
+	}
+	if len(fired) > 0 {
+		refuse(11, "the login's writes fire SECURITY DEFINER triggers, which run with their owner's "+
+			"privileges: %s", joinLimited(fired, 5))
+	}
+	rules, err := reachedRewriteRules(db, who.Oid)
+	if err != nil {
+		return nil, fmt.Errorf("%s: check 11: %w", area, err)
+	}
+	if len(rules) > 0 {
+		refuse(11, "the login's writes reach rewrite rules, which run other statements with their "+
+			"owner's privileges: %s", joinLimited(rules, 5))
+	}
+	events, err := enabledDefinerEventTriggers(db)
+	if err != nil {
+		return nil, fmt.Errorf("%s: check 11: %w", area, err)
+	}
+	if len(events) > 0 {
+		refuse(11, "enabled event triggers run SECURITY DEFINER functions on what the login does: %s",
+			joinLimited(events, 5))
+	}
 
 	// 12.
 	defaults, err := dangerousDefaultPrivileges(db, area, who.Oid, grantsApplied(cat.Stamp))
@@ -557,6 +586,122 @@ func executableDefinerRoutines(db *gorm.DB, role uint32) ([]string, error) {
 		                      WHERE b.grantee = a.grantee AND b.privilege_type = 'EXECUTE')))
 		ORDER BY 1`, role, role).Scan(&held).Error; err != nil {
 		return nil, err
+	}
+	return held, nil
+}
+
+// reachableWritesCTE is a WITH RECURSIVE prefix defining reach(relid): every relation a write the
+// role may make can end up writing, whoever's privileges that onward write runs with. Its one
+// bind parameter is the role, repeated six times.
+//
+//   - The seed: every relation outside the system schemas the role may INSERT, UPDATE, DELETE or
+//     TRUNCATE, at table or column level, counting PUBLIC.
+//   - Inheritance: a write through a parent reaches its partitions and inheritance children.
+//   - Referential actions: a foreign key with ON DELETE or ON UPDATE CASCADE, SET NULL or SET
+//     DEFAULT runs its action on the referencing table as THAT table's owner, so a delete or
+//     update the role may make on the referenced table reaches it.
+//   - Views: a write into an automatically updatable view is a write into its base relation, run
+//     with the view owner's privileges. Every relation the view's query depends on is followed —
+//     a superset of its base relation, which is the direction that fails closed.
+//
+// Each step is taken from every relation already reached, so chains of any of the three, mixed,
+// are followed to the end.
+const reachableWritesCTE = `WITH RECURSIVE
+	edges(src, dst) AS (
+	  SELECT h.inhparent, h.inhrelid FROM pg_inherits h
+	  UNION ALL
+	  SELECT k.confrelid, k.conrelid FROM pg_constraint k
+	  WHERE k.contype = 'f' AND (k.confdeltype IN ('c', 'n', 'd') OR k.confupdtype IN ('c', 'n', 'd'))
+	  UNION ALL
+	  SELECT w.ev_class, d.refobjid FROM pg_rewrite w
+	  JOIN pg_depend d ON d.classid = 'pg_rewrite'::regclass AND d.objid = w.oid
+	   AND d.refclassid = 'pg_class'::regclass AND d.refobjid <> w.ev_class
+	  WHERE w.rulename = '_RETURN'),
+	reach(relid) AS (
+	  SELECT c.oid FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+	  WHERE c.relkind IN ('r', 'p', 'v', 'f')
+	    AND n.nspname NOT IN ('pg_catalog', 'information_schema')
+	    AND (has_table_privilege(?::oid, c.oid, 'INSERT') OR has_table_privilege(?::oid, c.oid, 'UPDATE')
+	         OR has_table_privilege(?::oid, c.oid, 'DELETE') OR has_table_privilege(?::oid, c.oid, 'TRUNCATE')
+	         OR has_any_column_privilege(?::oid, c.oid, 'INSERT')
+	         OR has_any_column_privilege(?::oid, c.oid, 'UPDATE'))
+	  UNION
+	  SELECT e.dst FROM reach r JOIN edges e ON e.src = r.relid)
+`
+
+// firedDefinerTriggers lists the SECURITY DEFINER trigger functions attached to a relation the
+// role's writes reach (reachableWritesCTE). A trigger fires on the writing statement and runs its
+// function as the function's owner, and PostgreSQL checks no EXECUTE privilege when it fires — so
+// revoking EXECUTE does not disarm one, and the role's own manifest-approved INSERT becomes a write
+// with the owner's privileges anywhere the owner reaches. Every trigger counts, enabled or not,
+// row or statement, INSTEAD OF included.
+//
+// No extension exemption: membership in an extension says who may CALL a routine, not that it was
+// meant to be attached here — ALTER EXTENSION … ADD FUNCTION makes any routine a member and records
+// its current ACL as the initial one, so it proves nothing about an attachment.
+func firedDefinerTriggers(db *gorm.DB, role uint32) ([]string, error) {
+	var held []string
+	if err := db.Raw(reachableWritesCTE+`SELECT DISTINCT format('trigger %I on %I.%I runs %I.%I()', t.tgname,
+			n.nspname, c.relname, pn.nspname, p.proname)
+		FROM reach r
+		JOIN pg_trigger t ON t.tgrelid = r.relid
+		JOIN pg_class c ON c.oid = t.tgrelid JOIN pg_namespace n ON n.oid = c.relnamespace
+		JOIN pg_proc p ON p.oid = t.tgfoid JOIN pg_namespace pn ON pn.oid = p.pronamespace
+		WHERE p.prosecdef
+		ORDER BY 1`, role, role, role, role, role, role).Scan(&held).Error; err != nil {
+		return nil, err
+	}
+	return held, nil
+}
+
+// reachedRewriteRules lists the rules other than SELECT on a relation the role's writes reach. A
+// rule rewrites the role's statement into others that run with the rule owner's privileges, onto
+// relations nothing here can model short of parsing rule bodies, so any such rule is refused
+// outright rather than followed.
+func reachedRewriteRules(db *gorm.DB, role uint32) ([]string, error) {
+	var held []string
+	if err := db.Raw(reachableWritesCTE+`SELECT DISTINCT format('rule %I on %I.%I (%s)', w.rulename,
+			n.nspname, c.relname,
+			CASE w.ev_type WHEN '2' THEN 'UPDATE' WHEN '3' THEN 'INSERT' WHEN '4' THEN 'DELETE'
+			                ELSE w.ev_type::text END)
+		FROM reach r
+		JOIN pg_rewrite w ON w.ev_class = r.relid
+		JOIN pg_class c ON c.oid = w.ev_class JOIN pg_namespace n ON n.oid = c.relnamespace
+		WHERE w.ev_type <> '1'
+		ORDER BY 1`, role, role, role, role, role, role).Scan(&held).Error; err != nil {
+		return nil, err
+	}
+	return held, nil
+}
+
+// approvedEventTriggers names the event triggers whose SECURITY DEFINER function a verify-only
+// start accepts. Empty: none is needed by any area, and an approval is a decision to add here by
+// name, with its reason, not something a catalog state can grant.
+var approvedEventTriggers = map[string]bool{}
+
+// enabledDefinerEventTriggers lists the enabled event triggers — DDL and, from PostgreSQL 17,
+// login — whose function is SECURITY DEFINER and that are not approved. An event trigger fires on
+// what any session does, the role's own denied DDL and harmless GRANTs included, and runs as its
+// function's owner; no privilege of the role's is consulted.
+func enabledDefinerEventTriggers(db *gorm.DB) ([]string, error) {
+	type row struct {
+		Name  string
+		Label string
+	}
+	var rows []row
+	if err := db.Raw(`SELECT e.evtname AS name,
+			format('event trigger %I on %s runs %I.%I()', e.evtname, e.evtevent, n.nspname, p.proname) AS label
+		FROM pg_event_trigger e
+		JOIN pg_proc p ON p.oid = e.evtfoid JOIN pg_namespace n ON n.oid = p.pronamespace
+		WHERE e.evtenabled <> 'D' AND p.prosecdef
+		ORDER BY 2`).Scan(&rows).Error; err != nil {
+		return nil, err
+	}
+	var held []string
+	for _, r := range rows {
+		if !approvedEventTriggers[r.Name] {
+			held = append(held, r.Label)
+		}
 	}
 	return held, nil
 }
