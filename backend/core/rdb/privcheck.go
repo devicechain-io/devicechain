@@ -622,36 +622,58 @@ func unapprovedDefinerRoutines(db *gorm.DB) ([]string, error) {
 	return held, nil
 }
 
-// reachableWritesCTE is a WITH RECURSIVE prefix defining reach(relid): every relation a write the
-// role may make can end up writing, whoever's privileges that onward write runs with. Its one
-// bind parameter is the role, repeated six times.
+// reachableWritesCTE is a WITH RECURSIVE prefix defining reach(relid, owner, op, cols): every
+// relation a write the role may make can end up writing, whoever's privileges that onward write
+// runs with, and what that write is. Its one bind parameter is the role, repeated six times.
 //
 //   - The seed: every relation outside the system schemas the role may INSERT, UPDATE, DELETE or
-//     TRUNCATE, at table or column level, counting PUBLIC.
-//   - Inheritance: a write through a parent reaches its partitions and inheritance children.
+//     TRUNCATE, at table or column level, counting PUBLIC. Its op is 'any': the role's own writes
+//     are not narrowed to the statements its grants allow.
+//   - Inheritance: a write through a parent reaches its partitions and inheritance children as
+//     the same write, except an UPDATE through a partitioned table: that may move a row between
+//     partitions as a DELETE and an INSERT, so it reaches the partitions as 'any'.
 //   - Referential actions: a foreign key with ON DELETE or ON UPDATE CASCADE, SET NULL or SET
 //     DEFAULT runs its action on the referencing table as THAT table's owner, so a delete or
-//     update the role may make on the referenced table reaches it.
+//     update that reaches the referenced table reaches it as the write the action makes. ON DELETE
+//     CASCADE deletes ('delete'); ON DELETE SET NULL or SET DEFAULT, and every ON UPDATE action,
+//     updates the referencing columns ('update', cols). An ON DELETE action follows a write that
+//     may delete ('any', 'delete'); an ON UPDATE action follows one that may update a referenced
+//     column ('any', or an 'update' whose cols include one, or any 'update' when a referenced
+//     column is generated: a stored generated column is recomputed when a column it is computed
+//     from is set, and any generated referenced column counts as changed, which fails closed, as
+//     the UPDATE OF match in ownerExecutedCode does). cols is every referencing column even for
+//     SET NULL (col, ...), a superset of what that form sets, which fails closed.
 //   - Views: a write into an automatically updatable view is a write into its base relation, run
 //     with the view owner's privileges. Every relation the view's query depends on is followed —
 //     a superset of its base relation, which is the direction that fails closed.
 //
 // Each step is taken from every relation already reached, so chains of any of the three, mixed,
-// are followed to the end. reach.owner is true once a path has passed a referential action:
-// from there on, the writes run as a table owner, not as the role (ownerExecutedCode).
+// are followed to the end. Columns are carried by NAME: a partition's or inheritance child's
+// attribute numbers need not match its parent's. reach.owner is true once a path has passed a
+// referential action: from there on, the writes run as a table owner, not as the role
+// (ownerExecutedCode), and op is 'delete', 'update' or, after a partitioned update, 'any'.
 const reachableWritesCTE = `WITH RECURSIVE
-	edges(src, dst, fk) AS (
-	  SELECT h.inhparent, h.inhrelid, false FROM pg_inherits h
+	edges(src, dst, fk, srcpart, deltype, updtype, fkcols, refcols, refgen) AS (
+	  SELECT h.inhparent, h.inhrelid, false, pc.relkind = 'p', NULL::"char", NULL::"char", NULL::name[], NULL::name[], false
+	  FROM pg_inherits h JOIN pg_class pc ON pc.oid = h.inhparent
 	  UNION ALL
-	  SELECT k.confrelid, k.conrelid, true FROM pg_constraint k
+	  SELECT k.confrelid, k.conrelid, true, false, k.confdeltype, k.confupdtype,
+	    ARRAY(SELECT a.attname FROM pg_attribute a
+	          WHERE a.attrelid = k.conrelid AND a.attnum = ANY (k.conkey) ORDER BY a.attnum),
+	    ARRAY(SELECT a.attname FROM pg_attribute a
+	          WHERE a.attrelid = k.confrelid AND a.attnum = ANY (k.confkey) ORDER BY a.attnum),
+	    EXISTS (SELECT 1 FROM pg_attribute a
+	            WHERE a.attrelid = k.confrelid AND a.attnum = ANY (k.confkey) AND a.attgenerated <> '')
+	  FROM pg_constraint k
 	  WHERE k.contype = 'f' AND (k.confdeltype IN ('c', 'n', 'd') OR k.confupdtype IN ('c', 'n', 'd'))
 	  UNION ALL
-	  SELECT w.ev_class, d.refobjid, false FROM pg_rewrite w
+	  SELECT w.ev_class, d.refobjid, false, false, NULL::"char", NULL::"char", NULL::name[], NULL::name[], false
+	  FROM pg_rewrite w
 	  JOIN pg_depend d ON d.classid = 'pg_rewrite'::regclass AND d.objid = w.oid
 	   AND d.refclassid = 'pg_class'::regclass AND d.refobjid <> w.ev_class
 	  WHERE w.rulename = '_RETURN'),
-	reach(relid, owner) AS (
-	  SELECT c.oid, false FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+	reach(relid, owner, op, cols) AS (
+	  SELECT c.oid, false, 'any'::text, NULL::name[] FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
 	  WHERE c.relkind IN ('r', 'p', 'v', 'f')
 	    AND n.nspname NOT IN ('pg_catalog', 'information_schema')
 	    AND (has_table_privilege(?::oid, c.oid, 'INSERT') OR has_table_privilege(?::oid, c.oid, 'UPDATE')
@@ -659,7 +681,20 @@ const reachableWritesCTE = `WITH RECURSIVE
 	         OR has_any_column_privilege(?::oid, c.oid, 'INSERT')
 	         OR has_any_column_privilege(?::oid, c.oid, 'UPDATE'))
 	  UNION
-	  SELECT e.dst, r.owner OR e.fk FROM reach r JOIN edges e ON e.src = r.relid)
+	  SELECT e.dst, r.owner OR e.fk, s.op, s.cols
+	  FROM reach r JOIN edges e ON e.src = r.relid
+	  CROSS JOIN LATERAL (
+	    SELECT CASE WHEN r.op = 'update' AND e.srcpart THEN 'any' ELSE r.op END,
+	           CASE WHEN r.op = 'update' AND e.srcpart THEN NULL ELSE r.cols END
+	    WHERE NOT e.fk
+	    UNION ALL
+	    SELECT CASE e.deltype WHEN 'c' THEN 'delete' ELSE 'update' END,
+	           CASE e.deltype WHEN 'c' THEN NULL ELSE e.fkcols END
+	    WHERE e.fk AND e.deltype IN ('c', 'n', 'd') AND r.op IN ('any', 'delete')
+	    UNION ALL
+	    SELECT 'update', e.fkcols
+	    WHERE e.fk AND e.updtype IN ('c', 'n', 'd')
+	      AND (r.op = 'any' OR (r.op = 'update' AND (r.cols && e.refcols OR e.refgen)))) s(op, cols))
 `
 
 // firedDefinerTriggers lists the SECURITY DEFINER trigger functions attached to a relation the
@@ -741,13 +776,24 @@ func enabledDefinerEventTriggers(db *gorm.DB) ([]string, error) {
 
 // ownerExecutedCode lists, on every relation a referential action writes (reach.owner), the code
 // that write runs as the table's owner: every trigger that is not internal (the foreign keys' own
-// are), SECURITY INVOKER included, since it is invoked by the owner; and every CHECK, DEFAULT,
+// are) and that the write can fire, SECURITY INVOKER included, since it is invoked by the owner;
+// and every CHECK, DEFAULT,
 // generated column, domain constraint and index expression that calls a function or operator
 // outside pg_catalog. A referential action plans and executes as the referencing table's owner,
 // so a function the role may not execute is executed all the same.
 //
 // It fails closed on what it cannot read: anything recorded as depending on a routine or operator
 // outside pg_catalog counts, whatever the routine does.
+//
+// A trigger can fire when the action's write is one of its events (reachableWritesCTE says which
+// write): a delete fires DELETE triggers; an update fires UPDATE triggers with no column list and
+// those whose list names a column the action sets or any generated column (one fires when a column
+// it is computed from is set; any counts, which fails closed); 'any' fires every trigger. Row or statement,
+// BEFORE or AFTER, with a WHEN condition or without: none of those bounds whether a trigger fires,
+// so none is asked. What cannot fire is not refused: an INSERT or TRUNCATE trigger behind a delete
+// or an update, a DELETE trigger behind an update, and an UPDATE OF trigger whose columns the
+// action does not set — the shipped pair is ON DELETE SET NULL on
+// devices.expected_provisioning_profile_id beside BEFORE UPDATE OF device_type_id on devices.
 func ownerExecutedCode(db *gorm.DB, role uint32) ([]string, error) {
 	var held []string
 	if err := db.Raw(reachableWritesCTE+`, owned AS (SELECT DISTINCT relid FROM reach WHERE owner),
@@ -767,8 +813,15 @@ func ownerExecutedCode(db *gorm.DB, role uint32) ([]string, error) {
 	  WHERE t.typtype = 'd')
 	SELECT DISTINCT label FROM (
 	  SELECT format('trigger %I on %I.%I', t.tgname, n.nspname, c.relname) AS label
-	  FROM owned o JOIN pg_trigger t ON t.tgrelid = o.relid AND NOT t.tgisinternal
-	  JOIN pg_class c ON c.oid = o.relid JOIN pg_namespace n ON n.oid = c.relnamespace
+	  FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid JOIN pg_namespace n ON n.oid = c.relnamespace
+	  WHERE NOT t.tgisinternal AND EXISTS (
+	    SELECT 1 FROM reach r WHERE r.owner AND r.relid = t.tgrelid AND (
+	      r.op = 'any'
+	      OR (r.op = 'delete' AND t.tgtype::int & 8 <> 0)
+	      OR (r.op = 'update' AND t.tgtype::int & 16 <> 0
+	          AND (cardinality(t.tgattr::int2[]) = 0 OR EXISTS (
+	            SELECT 1 FROM pg_attribute a WHERE a.attrelid = t.tgrelid AND a.attnum = ANY (t.tgattr::int2[])
+	              AND (a.attname = ANY (r.cols) OR a.attgenerated <> ''))))))
 	  UNION ALL
 	  SELECT format('check constraint %I on %I.%I', k.conname, n.nspname, c.relname)
 	  FROM owned o JOIN pg_constraint k ON k.conrelid = o.relid AND k.contype = 'c'
