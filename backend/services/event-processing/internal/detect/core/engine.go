@@ -289,11 +289,26 @@ type Engine struct {
 	// fell is each series' last falling edge (emitted and decision instants), kept for a bounded
 	// horizon so latch can stamp a same-instant fresh raise strictly after it.
 	fell map[SeriesKey]fallMemo
+	// lastFall is each series' last EMITTED falling-edge instant, kept with no horizon for as long
+	// as the series has state at all: it is swept with the series (RemoveRule, RemoveMatching,
+	// DropSeries, RemoveExpected) and nowhere else. It is the floor the alarm fold holds: the fold
+	// ignores an edge strictly older than the resolve it stored and lets that resolve win an
+	// equal-time raise, so a raise not strictly after lastFall can never make the alarm active.
+	// latch refuses a raise strictly older than it and stamps one at its instant past it, so the
+	// rule's latch and the alarm fold cannot disagree however long ago the fall was (fell expires;
+	// this does not). Restore also reads it to find a released engine's latch that the fold never
+	// applied (recoverLatches). It is deliberately not counted in LiveKeyCounts: it is one instant
+	// per series that has ever cleared, and counting it would move every tenant's state budget.
+	lastFall map[SeriesKey]time.Time
 	// noSameInstantBump turns off latch's same-instant stamp, restoring the engine as it stood
 	// before that fix. Production never sets it: it exists so the golden audit
 	// (same_instant_golden_audit_test.go) can run the pre-fix engine beside the current one over
 	// the same streams and classify every difference. It is not snapshotted.
 	noSameInstantBump bool
+	// noFallFloor turns off the lastFall floor in latch, restoring the engine as
+	// it stood before it, for the fold-agreement audit (fold_floor_audit_test.go) exactly as
+	// noSameInstantBump serves the same-instant audit. Production never sets it; not snapshotted.
+	noFallFloor bool
 	// presenceState is the Connectivity kind's per-series ordering cursor (ADR-067 S3b): the
 	// last-applied presence transition (session epoch, time, connected). It is the engine-side
 	// twin of the device-state projection's stored (SessionId, PresenceTime, Active), consulted
@@ -376,6 +391,7 @@ func NewEngine(rules []Rule, allowedLateness time.Duration) *Engine {
 		raised:        map[SeriesKey]time.Time{},
 		raiseInputs:   map[SeriesKey]time.Time{},
 		fell:          map[SeriesKey]fallMemo{},
+		lastFall:      map[SeriesKey]time.Time{},
 		presenceState: map[SeriesKey]presence.Prior{},
 	}
 }
@@ -394,11 +410,19 @@ func NewEngine(rules []Rule, allowedLateness time.Duration) *Engine {
 // onto a rule that means something else (false or missed detections). So a changed body first
 // GCs the old rule's state (RemoveRule); the replacement then starts clean. Rule is all
 // comparable fields, so struct inequality is the exact "did the semantics change" test.
+//
+// A rule the engine did not hold may still have restored state: restore keeps state by rule id
+// whatever the rule set, and the processor binds the term's rules after it restores. Its inherited
+// latches are recovered here, as restore recovers the latches of the rules it was given.
 func (e *Engine) UpsertRule(r Rule) {
-	if existing, ok := e.rules[r.ID]; ok && existing != r {
+	existing, known := e.rules[r.ID]
+	if known && existing != r {
 		e.RemoveRule(r.ID) // reused id, different rule: drop the stale rule's keyed state
 	}
 	e.rules[r.ID] = r
+	if !known {
+		e.recoverLatches(func(id string) bool { return id == r.ID })
+	}
 }
 
 // RemoveRule evicts a rule and garbage-collects ALL of its keyed state in place, so the
@@ -460,6 +484,7 @@ func (e *Engine) RemoveMatching(match func(ruleID string) bool) int {
 	n += deleteSeriesKeysMatching(e.raised, match)
 	n += deleteSeriesKeysMatching(e.raiseInputs, match)
 	n += deleteSeriesKeysMatching(e.fell, match)
+	n += deleteSeriesKeysMatching(e.lastFall, match)
 	n += deleteSeriesKeysMatching(e.presenceState, match)
 	n += deleteSeriesKeysMatching(e.pending, match)
 	e.pendHeap.purgeMatching(match) // the heap entry and the map entry are one run; counted once
@@ -543,9 +568,13 @@ func (e *Engine) Descope(ruleID, series string, at time.Time) bool {
 	// would be a nonsensical negative-duration alarm) but always emitted.
 	e.resolveLatched(r, key, at)
 	memo, keep := e.fell[key]
+	floor, keepFloor := e.lastFall[key]
 	dropped := e.dropSeriesKey(key, r.Kind)
 	if keep {
 		e.fell[key] = memo
+	}
+	if keepFloor {
+		e.lastFall[key] = floor // the fold still holds the resolve: a re-scoped series must pass it
 	}
 	return dropped || len(e.out) > before
 }
@@ -630,6 +659,9 @@ func (e *Engine) SeriesKeys() []SeriesKey {
 	for k := range e.fell {
 		add(k)
 	}
+	for k := range e.lastFall {
+		add(k)
+	}
 	for k := range e.presenceState {
 		add(k)
 	}
@@ -674,6 +706,7 @@ func (e *Engine) dropSeriesKey(key SeriesKey, kind RuleKind) bool {
 	n += dropOneKey(e.expected, key)
 	n += dropOneKey(e.newest, key)
 	n += dropOneKey(e.fell, key)
+	n += dropOneKey(e.lastFall, key)
 	n += dropOneKey(e.raiseInputs, key)
 	n += dropOneKey(e.presenceState, key)
 	if e.dropPendingRun(key) {
@@ -838,6 +871,12 @@ func (e *Engine) RetainedSampleCounts() map[string]int {
 // It is an AGGREGATE only — no per-rule or per-tenant breakdown; Len() is O(1).
 func (e *Engine) PendingTimerCount() int { return e.wheel.pq.Len() }
 
+// FallFloorCount returns the number of retained last-fall instants (Engine.lastFall): one per
+// series that has cleared and has not been swept since. They are kept with no horizon, and a
+// descope keeps them, so the count grows with the series a rule has ever cleared; it is not part of
+// LiveKeyCounts, so no tenant budget reads it. It is reported as an instance-wide gauge.
+func (e *Engine) FallFloorCount() int { return len(e.lastFall) }
+
 // SetExpected arms (or refreshes) the dead-man absence timer for a series the runtime resolved
 // from the roster + active-version read-models — the (Absence rule, device) pair a rostered
 // device that has never reported should still be watched on (ADR-051 slice 4c-2b). It is driven
@@ -893,6 +932,7 @@ func (e *Engine) RemoveExpected(key SeriesKey) {
 		delete(e.raiseInputs, key)
 	}
 	delete(e.fell, key)
+	delete(e.lastFall, key)
 }
 
 // ExpectedKeys returns every series currently dead-man-armed (fired or not), so the runtime's
@@ -1395,6 +1435,30 @@ func (e *Engine) latch(key SeriesKey, at time.Time) (time.Time, bool) {
 			at = memo.at.Add(time.Microsecond)
 		}
 	}
+	// The floor the fold holds, whatever the memo's age (Engine.lastFall): a raise not strictly
+	// after the last emitted fall would be ignored by the fold, leaving this latch raised over a
+	// cleared alarm and absorbing every later breach. What reaches here at or before it is a raise
+	// OLDER than the fall's decision (one inside [decision, emitted] was stamped past it above), or,
+	// once the memo has expired and the decision is no longer known, one at or before the emitted
+	// instant. An older one is stale — the fall was decided on newer input — so it is refused and
+	// counted late, as olderThanFall refuses a Threshold match while the memo is held; one AT the
+	// emitted instant is a same-instant raise and is stamped past it.
+	//
+	// Except where the kind's own order, not event time, decides what is newer (orderedBySession):
+	// a Connectivity disconnect of a newer session is authoritative at any wall clock (a failover
+	// reconnect mints its epoch on another host's clock), so an older stamp is not stale. Its raise
+	// is stamped past the floor too, and keeps its own time as its input.
+	if floor, ok := e.lastFall[key]; ok && !e.noSameInstantBump && !e.noFallFloor && !at.After(floor) {
+		if at.Before(floor) && !e.orderedBySession(key) {
+			e.lateSamples++
+			e.dropSpentRun(key) // a Duration hold that fired into the refusal re-arms on its next match
+			return at, false
+		}
+		if _, bumped := e.raiseInputs[key]; !bumped {
+			e.raiseInputs[key] = at
+		}
+		at = floor.Add(time.Microsecond)
+	}
 	e.raised[key] = at
 	return at, true
 }
@@ -1512,6 +1576,7 @@ func (e *Engine) resolveAt(r Rule, key SeriesKey, at time.Time, latched bool) {
 	delete(e.raised, key)
 	delete(e.raiseInputs, key)
 	e.fell[key] = memo
+	e.lastFall[key] = at
 	e.out = append(e.out, e.stamp(Detection{RuleID: r.ID, Series: key.Series, Kind: r.Kind, At: at, Edge: EdgeResolved}))
 }
 
@@ -1533,6 +1598,13 @@ func (e *Engine) ClearRaised(key SeriesKey) {
 	e.pruneFellKey(key) // keep an unexpired prior fall: only the dropped raise was unseen
 	delete(e.raised, key)
 	delete(e.raiseInputs, key)
+	e.dropSpentRun(key)
+}
+
+// dropSpentRun drops a Duration series' open run once its hold has elapsed, so a raise that was
+// not latched (dropped by the runtime, or refused by latch) does not leave a run with no timer
+// that never raises again; dropped, the next match opens a fresh run.
+func (e *Engine) dropSpentRun(key SeriesKey) {
 	st, ok := e.runs[key]
 	if !ok || !st.running {
 		return
@@ -1577,6 +1649,13 @@ type snapFell struct {
 	RecordedFrontier *time.Time `json:"recordedFrontier,omitempty"`
 }
 
+// snapLastFall persists one series' last emitted falling-edge instant (Engine.lastFall).
+type snapLastFall struct {
+	Rule   string    `json:"rule"`
+	Series string    `json:"series"`
+	At     time.Time `json:"at"`
+}
+
 // snapPresence persists one Connectivity ordering cursor (ADR-067 S3b): the last-applied
 // (session, time, connected) for a series. Without it a restart would lose the epoch cursor
 // and treat the next edge as the first transition — the raised latch (snapRaised) still
@@ -1611,7 +1690,11 @@ type snapshot struct {
 	Expected  []snapExpected `json:"expected"`
 	Raised    []snapRaised   `json:"raised"`
 	Fell      []snapFell     `json:"fell,omitempty"`
-	Presence  []snapPresence `json:"presence"`
+	// LastFall is each series' last emitted falling edge (Engine.lastFall), written only where the
+	// fall memo no longer carries it: a series whose memo is held restores its floor from the memo.
+	// Additive: a binary that predates it ignores the section and loses only the floor.
+	LastFall []snapLastFall `json:"lastFall,omitempty"`
+	Presence []snapPresence `json:"presence"`
 	// Pending is the sample-pairing kinds' held samples (reorder.go). A checkpoint written
 	// before it existed restores with none, which is exact: that model held nothing back.
 	Pending []snapPending `json:"pending"`
@@ -1679,6 +1762,16 @@ func (e *Engine) snapshotState() snapshot {
 		fell = append(fell, x)
 	}
 	sort.Slice(fell, func(i, j int) bool { return ruleSeriesLess(fell[i].Rule, fell[i].Series, fell[j].Rule, fell[j].Series) })
+	var lastFall []snapLastFall
+	for k, at := range e.lastFall {
+		if memo, ok := e.fell[k]; ok && memo.at.Equal(at) {
+			continue // restored from the memo
+		}
+		lastFall = append(lastFall, snapLastFall{Rule: k.Rule, Series: k.Series, At: at})
+	}
+	sort.Slice(lastFall, func(i, j int) bool {
+		return ruleSeriesLess(lastFall[i].Rule, lastFall[i].Series, lastFall[j].Rule, lastFall[j].Series)
+	})
 	presenceCursors := make([]snapPresence, 0, len(e.presenceState))
 	for k, p := range e.presenceState {
 		presenceCursors = append(presenceCursors, snapPresence{
@@ -1709,6 +1802,7 @@ func (e *Engine) snapshotState() snapshot {
 		Expected:  expected,
 		Raised:    raised,
 		Fell:      fell,
+		LastFall:  lastFall,
 		Presence:  presenceCursors,
 		Pending:   e.snapshotPending(),
 		Newest:    e.snapshotNewest(),
@@ -1761,6 +1855,16 @@ func restoreState(rules []Rule, allowedLateness time.Duration, s snapshot) *Engi
 		}
 		e.fell[SeriesKey{Rule: x.Rule, Series: x.Series}] = memo
 	}
+	for _, x := range s.LastFall {
+		e.lastFall[SeriesKey{Rule: x.Rule, Series: x.Series}] = x.At
+	}
+	// A memo carries its series' floor; a released checkpoint has no other record of it. Read it
+	// before anything prunes the memo, however old the fall.
+	for key, memo := range e.fell {
+		if floor, ok := e.lastFall[key]; !ok || memo.at.After(floor) {
+			e.lastFall[key] = memo.at
+		}
+	}
 	e.restoreRuns(s.Active, s.Breaks) // after the latch: a raise written without its run gets one
 	e.restoreNewest(s.Newest)         // after the windows and the latch: a missing instant is seeded from them
 	for _, x := range s.Presence {
@@ -1768,5 +1872,9 @@ func restoreState(rules []Rule, allowedLateness time.Duration, s snapshot) *Engi
 			SessionId: x.Session, Time: x.At, HasTime: x.HasTime, Connected: x.Connected,
 		}
 	}
+	// Last, after the presence cursors it reads: a released engine's latch that the alarm fold
+	// never applied (latch_recovery.go). A latch of a rule not in this set waits for UpsertRule,
+	// with its floor.
+	e.recoverLatches(func(id string) bool { _, ok := e.rules[id]; return ok })
 	return e
 }

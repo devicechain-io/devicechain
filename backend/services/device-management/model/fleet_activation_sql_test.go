@@ -78,6 +78,10 @@ func activationCatalogFixture(t *testing.T) *gorm.DB {
 		FleetOperationEnforcementFunction, FleetOperationEnforcementFunctionMD5).Error)
 	require.NoError(t, db.Exec(`INSERT INTO pg_catalog.pg_trigger VALUES (3, 7, ?, 'A', false, 31, NULL)`,
 		FleetOperationEnforcementTrigger).Error)
+	require.NoError(t, db.Exec(`INSERT INTO pg_catalog.pg_proc VALUES (8, 1, ?, 0, ?, NULL, 4)`,
+		FleetOperationOriginFunction, FleetOperationOriginFunctionMD5).Error)
+	require.NoError(t, db.Exec(`INSERT INTO pg_catalog.pg_trigger VALUES (3, 8, ?, 'A', false, 31, NULL)`,
+		FleetOperationOriginTrigger).Error)
 	return db
 }
 
@@ -132,6 +136,16 @@ func TestActivationCatalogRefusals(t *testing.T) {
 		{"missing insert", `UPDATE pg_catalog.pg_trigger SET tgtype = 27`},
 		{"missing delete", `UPDATE pg_catalog.pg_trigger SET tgtype = 23`},
 		{"missing update", `UPDATE pg_catalog.pg_trigger SET tgtype = 15`},
+		// The second guard (the session-origin one) is required with the same shape rules as the first.
+		{"origin guard missing", `DELETE FROM pg_catalog.pg_trigger WHERE tgfoid = 8`},
+		{"origin guard disabled", `UPDATE pg_catalog.pg_trigger SET tgenabled = 'D' WHERE tgfoid = 8`},
+		{"origin guard ordinary enabled", `UPDATE pg_catalog.pg_trigger SET tgenabled = 'O' WHERE tgfoid = 8`},
+		{"origin guard wrong body", `UPDATE pg_catalog.pg_proc SET prosrc = 'wrong hash' WHERE oid = 8`},
+		{"origin guard function setting", `UPDATE pg_catalog.pg_proc SET proconfig = 'devicechain.attr_protocol=1' WHERE oid = 8`},
+		{"origin guard conditional", `UPDATE pg_catalog.pg_trigger SET tgqual = 'false' WHERE tgfoid = 8`},
+		{"origin guard calls the first function", `UPDATE pg_catalog.pg_trigger SET tgfoid = 7 WHERE tgfoid = 8`},
+		{"first guard missing", `DELETE FROM pg_catalog.pg_trigger WHERE tgfoid = 7`},
+		{"first guard disabled", `UPDATE pg_catalog.pg_trigger SET tgenabled = 'D' WHERE tgfoid = 7`},
 		{"database default", `INSERT INTO pg_catalog.pg_db_role_setting VALUES (5, '["other=1","devicechain.attr_protocol=1"]')`},
 		{"role default", `INSERT INTO pg_catalog.pg_db_role_setting VALUES (0, '["devicechain.attr_protocol=0"]')`},
 	} {

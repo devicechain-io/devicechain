@@ -674,7 +674,7 @@ is the usual way to reach it; name the measurements you need instead.
 :::note Runtime state budgets and explicit tier ceilings
 The runtime thresholds for rules, live keys and retained samples raise metrics and logs when exceeded. Live keys and retained samples remain measured only. Device-management separately enforces `rulesPerTenant` at publish and rollback only when the tenant tier sets it explicitly. It counts enabled rules in active snapshots across the tenant; drafts and superseded versions do not count. A change that keeps or reduces the profile's active rule count always succeeds without reading the ceiling, including when the tenant is over budget. A missing or `null` tier value does not enforce the reporting default of 500. During a rolling upgrade, an older user-management schema also means no explicit ceiling. Other lookup failures refuse only changes that add rules. Watch `DetectTenantOverStateBudget` for runtime state pressure.
 
-Watch **all three** memory dimensions. They fail in different directions and none implies the
+Watch **all four** memory dimensions. They fail in different directions and none implies the
 others, so any one of them read alone can look healthy while the engine fills up:
 
 | Metric | Counts | Moves when |
@@ -682,10 +682,15 @@ others, so any one of them read alone can look healthy while the engine fills up
 | `devicechain_eventprocessing_detect_live_keys` | open windows and timers | many devices across many rules |
 | `devicechain_eventprocessing_detect_retained_samples` | readings held inside open windows | one long-window rule on a busy device — **one** live key, hundreds of thousands of readings |
 | `devicechain_eventprocessing_detect_pending_timers` | entries in the timer heap, one per armed silence, session or hold timer | many devices under an absence or session rule — it moves with armed keys, not with how often they report |
+| `devicechain_eventprocessing_detect_fall_floors` | the time of the last clear, one per rule and device that has ever cleared | many devices whose alarms have cleared — it does not shrink when they recover |
 
 The second exists because the first is flat in exactly the case that exhausts memory fastest: one
 long-window rule on one busy device. Only the first two have per-tenant ceilings; the timer heap is reported as an instance-wide
-total, because attributing it to a tenant would mean walking the whole heap on every checkpoint.
+total, because attributing it to a tenant would mean walking the whole heap on every checkpoint. The
+last-clear count is also an instance-wide total with no ceiling: each entry is kept so that a late
+reading older than the clear can never leave a rule raised over a cleared alarm, it is kept when a
+device leaves the scope of any rule but an absence rule, and otherwise only removing the rule or
+deleting the device releases it.
 :::
 
 ### How fast alarms are applied

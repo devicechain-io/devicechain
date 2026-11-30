@@ -142,6 +142,15 @@ func TestDetectGroupMetrics(t *testing.T) {
 			assertMetric(t, reg, "groups_snapshot_bytes", nil, 50)
 			assertMetric(t, reg, "groups_live_keys", nil, 11)
 			assertMetric(t, reg, "groups_loop_heartbeat_timestamp_seconds", nil, 90)
+			// The fall-floor gauge is one instance-wide total: group zero holds none, group one N.
+			a.fallFloors.Set(0)
+			b.fallFloors.Set(100000)
+			assertMetric(t, reg, "fall_floors", nil, 100000)
+			a.fallFloors.Set(5)
+			assertMetric(t, reg, "fall_floors", nil, 100005)
+			if bytes.Contains(metricText(t, reg), []byte("detect_groups_fall_floors")) {
+				t.Fatal("the fall-floor total must be the one documented gauge, not a second series")
+			}
 			assertMetric(t, reg, "events_applied_total", nil, 2)
 			for _, w := range []*DetectMetrics{a, b} {
 				w.bindShards(k)
