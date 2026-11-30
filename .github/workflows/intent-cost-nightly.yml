@@ -1,0 +1,103 @@
+# Copyright The DeviceChain Authors
+# SPDX-License-Identifier: Apache-2.0
+#
+# The device-management intent-seam COST gate, at the design's full scale, nightly.
+#
+# WHY THIS EXISTS
+#
+# backend/services/device-management/internal/intentseam/cost_integration_test.go runs at
+# two scales. On every integration run it uses a small fixture, where the time budgets are
+# only recorded and TestCostGateConcurrency (the ordinary-read p99 under sustained load)
+# SKIPS with a message saying the gate is inactive at that size. The gate proper -- 200,000
+# and 100,000 devices, time budgets asserted, the p99 row measured -- runs only with
+# DC_IT_INTENT_COST=1. Until this workflow, nothing set it, so the gate was never exercised
+# anywhere a regression could surface.
+#
+# WHY NOT ON PULL REQUESTS
+#
+# The full fixture takes far longer than any PR leg, and CI throughput is the bottleneck.
+# A nightly run is the cadence that matches how slowly this cost moves.
+#
+# WHAT A RED RUN MEANS
+#
+# The time budgets are assertions at full scale, on a shared runner rather than the quiet
+# host the design assumes. A single red night with no code change is a noisy runner; the
+# report artifact has every measurement and plan for judging that. It gates nothing.
+name: intent-cost-nightly
+
+on:
+  schedule:
+    # 03:17 UTC daily. Not on the hour: the scheduler queues heavily at :00.
+    - cron: '17 3 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: intent-cost-nightly
+  cancel-in-progress: false
+
+jobs:
+  cost-gate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    services:
+      postgres:
+        # The same pinned image hack/integration-tests.sh starts.
+        image: timescale/timescaledb:latest-pg16@sha256:61f891691050da6032023c01ea885730eeeba06b7c17b403e7d0b9c49c37dfe9
+        env:
+          POSTGRES_PASSWORD: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -h 127.0.0.1 -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+    env:
+      DC_IT_PGHOST: localhost
+      DC_IT_PGPORT: '5432'
+      DC_IT_PGUSER: postgres
+      DC_IT_PGPASSWORD: postgres
+      # Any non-empty value selects the design's fixture (200,000 / 100,000 devices).
+      # DC_IT_INTENT_COST_A is deliberately NOT set: the test's own default IS the full scale.
+      DC_IT_INTENT_COST: '1'
+      DC_IT_INTENT_COST_REPORT: ${{ github.workspace }}/intent-cost-report
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+        with:
+          go-version-file: go.work
+          cache: true
+
+      - name: go mod download
+        run: hack/go-mod-download.sh --workspace
+
+      - name: Create the report directory
+        run: mkdir -p "$DC_IT_INTENT_COST_REPORT"
+
+      # No -run filter beyond the cost tests, and -v so a SKIP is visible: the gate must
+      # have RUN. The step after this one fails if the concurrency row skipped.
+      - name: Cost gate at full scale
+        working-directory: backend/services/device-management
+        run: |
+          set -o pipefail
+          go test -tags integration -count=1 -p 1 -timeout 100m -v \
+            -run 'TestCostGate' ./internal/intentseam/ 2>&1 | tee "$DC_IT_INTENT_COST_REPORT/go-test.log"
+
+      # A SKIP of the p99 row would be a green run that measured nothing.
+      - name: The p99 row must have run
+        run: |
+          log="$DC_IT_INTENT_COST_REPORT/go-test.log"
+          grep -q -- '--- PASS: TestCostGateConcurrency' "$log" || { echo "::error::TestCostGateConcurrency did not pass (skipped or missing); the full-scale gate did not run"; exit 1; }
+
+      - name: Upload the report
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: intent-cost-report
+          path: intent-cost-report
+          if-no-files-found: warn
+          retention-days: 30
