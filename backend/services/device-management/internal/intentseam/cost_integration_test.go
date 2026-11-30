@@ -456,7 +456,8 @@ func TestCostGateDigest(t *testing.T) {
 		// the ratio against 1,024-byte values and the control below measure.
 	}
 	// The negative control: the same statement with the size test removed reads and hashes every
-	// value, and the ratio must then fail.
+	// value, and the ratio must then fail. Only the full-scale control gets a larger budget:
+	// decompressing and hashing up to 100,000 x 64 KiB exceeds the product's 20s limit.
 	q, args, err := intentseam.DigestSQL(f.tenantA, fillMax, f.selectors["dense"])
 	if err != nil {
 		t.Fatal(err)
@@ -466,9 +467,9 @@ func TestCostGateDigest(t *testing.T) {
 		t.Fatalf("the digest statement no longer carries %q", guard)
 	}
 	normal := medianTimed(t, db, f.a, q, args)
-	hashAll := medianTimed(t, db, f.a, strings.Replace(q, guard, "WHEN true THEN", 1), args)
+	hashAll := medianTimedWithSeam(t, db, f.a, strings.Replace(q, guard, "WHEN true THEN", 1), args, hashEveryValueSeam(f.sc.full))
 	rep.record(t, "digest/dense/control-hash-every-value", map[string]any{"normalMs": ms(normal), "hashEveryValueMs": ms(hashAll)}, nil)
-	if float64(hashAll) <= 1.25*float64(normal) {
+	if !hashEveryValueIsSlower(normal, hashAll) {
 		f.overBudget(t, "control: hashing every 64 KiB value took %s against %s; the ratio cannot detect a read", hashAll, normal)
 	}
 }
@@ -503,7 +504,13 @@ func medianRun(t *testing.T, db *gorm.DB, ctx context.Context, tenant, fill, sel
 // and settings) and returns the median.
 func medianTimed(t *testing.T, db *gorm.DB, ctx context.Context, q string, args []any) time.Duration {
 	t.Helper()
-	seam := intentseam.New()
+	return medianTimedWithSeam(t, db, ctx, q, args, intentseam.New())
+}
+
+// medianTimedWithSeam keeps the same five-run measurement for the control, including the
+// read-only transaction and custom plan, but lets it use its own test-only timeout.
+func medianTimedWithSeam(t *testing.T, db *gorm.DB, ctx context.Context, q string, args []any, seam *intentseam.Seam) time.Duration {
+	t.Helper()
 	var runs []time.Duration
 	for range 5 {
 		var took time.Duration
