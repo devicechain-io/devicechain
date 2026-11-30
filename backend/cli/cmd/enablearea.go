@@ -27,8 +27,8 @@ var enableAreaCmd = &cobra.Command{
 	Use:   "enable-area <provider> <instance> <area> [<area>...]",
 	Short: "Turn on a functional area on a running instance",
 	Long: `Deploys one or more functional areas on an instance that is already running —
-for example outbound-connectors, ai-inference or mcp on an
-instance bootstrapped with the default profile. It is the day-2 form of
+for example outbound-connectors, ai-inference, mcp or automation (a Preview) on
+an instance bootstrapped with the default profile. It is the day-2 form of
 'dcctl bootstrap --enable-area'.
 
 The area names are checked against the area catalog before anything touches the
@@ -46,7 +46,8 @@ It does not move the instance's version. It refuses when this dcctl belongs to a
 different release than the instance's services, because it would apply this
 release's chart and infrastructure configuration under the old images; upgrade
 the instance first. It needs 'tofu' on PATH and this
-machine's state for the instance, and it creates no credentials.
+machine's state for the instance. The only credential it creates is an
+area-bound area's own mint credential (automation's), in a Secret of its own.
 
 Asking for an area the instance already runs is not an error. When every area
 named is already declared and the instance's last run ended Ready, nothing is
@@ -54,8 +55,9 @@ changed. When the last run did not end Ready, it applies the instance again,
 which finishes an earlier enable-area that stopped part of the way.
 
 Some areas need configuration before they do useful work — ai-inference needs a
-model provider registered by an administrator, for example. Enabling the area
-deploys it; it does not configure it.
+model provider registered by an administrator, for example, and automation (a
+Preview) answers only a holder of intent:read, which no role grants by default.
+Enabling the area deploys it; it does not configure it.
 
 There is no command that disables an area. An enabled area may hold data, and
 taking it out of the deployment would leave that data with nothing serving it.`,

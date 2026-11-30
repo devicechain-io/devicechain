@@ -4,6 +4,7 @@ go 1.26.6
 
 require (
 	github.com/devicechain-io/dc-ai-inference v0.0.0-00010101000000-000000000000
+	github.com/devicechain-io/dc-automation v0.0.0-00010101000000-000000000000
 	github.com/devicechain-io/dc-command-delivery v0.0.0-00010101000000-000000000000
 	github.com/devicechain-io/dc-dashboard-management v0.0.0-00010101000000-000000000000
 	github.com/devicechain-io/dc-device-management v0.0.1
@@ -109,6 +110,8 @@ replace github.com/devicechain-io/dc-fleet => ../../fleet
 replace github.com/devicechain-io/dc-microservice => ../../core
 
 replace github.com/devicechain-io/dc-ai-inference => ../../services/ai-inference
+
+replace github.com/devicechain-io/dc-automation => ../../services/automation
 
 replace github.com/devicechain-io/dc-command-delivery => ../../services/command-delivery
 

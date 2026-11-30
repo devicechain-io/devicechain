@@ -47,6 +47,7 @@ use (
 	./backend/fleet
 	./backend/k8s
 	./backend/services/ai-inference
+	./backend/services/automation
 	./backend/services/command-delivery
 	./backend/services/dashboard-management
 	./backend/services/device-management

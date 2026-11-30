@@ -25,9 +25,9 @@ const (
 )
 
 // The ceiling the area-bound tests judge against: automation may have device:read and tenant:read,
-// as the design gives it. It stands in for auth.CheckServiceCeiling only because automation's
-// ceiling entry lands with its mint site; TestAreaMintProductionCeilingRefusesAnUnlistedArea covers
-// the production table.
+// as the production table gives it, and so may the fixture's second area "spare", which the
+// production table does not list. TestAreaMintProductionCeilingIssuesAutomationsGrant and
+// TestAreaMintProductionCeilingRefusesAnUnlistedArea cover the production table itself.
 func automationCeiling(subject string, authorities []string) auth.ServiceCeilingResult {
 	res := auth.ServiceCeilingResult{Caller: auth.UnknownCallerLabel, Verdict: auth.CeilingUnknownCaller}
 	if subject != "automation" && subject != "spare" {
@@ -296,6 +296,40 @@ func TestAreaMintFailsClosedOnUnusableConfiguredCredentials(t *testing.T) {
 
 // The production ceiling table is what the endpoint is wired to. An area-bound area with no entry
 // in it (automation, until its mint site lands) has an empty ceiling: everything is refused.
+// automation's entry in the PRODUCTION table: device:read and tenant:read are issued, each alone
+// and together, under the subject "automation"; device:write and the super-authority are not.
+func TestAreaMintProductionCeilingIssuesAutomationsGrant(t *testing.T) {
+	f := newAreaMintFixture(t)
+	f.check = auth.CheckServiceCeiling
+	for i, body := range []string{
+		`{"authorities":["tenant:read"]}`,
+		`{"authorities":["device:read"]}`,
+		`{"authorities":["device:read","tenant:read"]}`,
+	} {
+		rec := f.post(t, automationCredential, body)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("%s: code=%d body=%s", body, rec.Code, rec.Body.String())
+		}
+		if len(f.issued) != i+1 || f.issued[i] != "automation" {
+			t.Fatalf("%s: issued=%v", body, f.issued)
+		}
+	}
+	for _, body := range []string{`{"authorities":["device:write"]}`, `{"authorities":["*"]}`, `{"authorities":["intent:read"]}`} {
+		if rec := f.post(t, automationCredential, body); rec.Code != http.StatusForbidden {
+			t.Fatalf("%s: code=%d, want 403", body, rec.Code)
+		}
+	}
+	if len(f.issued) != 3 {
+		t.Fatalf("a refused request reached the issuer: %v", f.issued)
+	}
+	if got := f.count("automation", AreaMintIssued); got != 3 {
+		t.Fatalf("issued = %v, want 3", got)
+	}
+	if got := f.count("automation", AreaMintOverCeiling); got != 2 {
+		t.Fatalf("over_ceiling = %v, want 2", got)
+	}
+}
+
 func TestAreaMintProductionCeilingRefusesAnUnlistedArea(t *testing.T) {
 	f := newAreaMintFixture(t)
 	f.check = auth.CheckServiceCeiling

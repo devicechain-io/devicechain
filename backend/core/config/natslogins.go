@@ -27,13 +27,14 @@ const NatsAdminPrincipal = streams.BrokerAdmin
 
 // natsLoginExemptAreas are the platform areas that never open a broker connection, so they have
 // no login and mount no Secret. mcp fronts GraphQL over HTTP under the caller's own token;
-// ai-inference calls model providers over HTTP. Neither creates a NatsManager.
+// ai-inference calls model providers over HTTP; automation reads its peers over HTTP with an
+// area-bound service token. None creates a NatsManager.
 //
 // 🔴 THE LIST IS OF EXEMPTIONS, NOT OF GRANTS. A new platform area (streams.PlatformAreas) gets a
 // login, a Secret and a start-time requirement by default, and has to be named here to be let off.
 // The failure that matters is an area that DOES use the broker and was forgotten, and this
 // direction cannot produce one.
-var natsLoginExemptAreas = []string{"mcp", "ai-inference"}
+var natsLoginExemptAreas = []string{"mcp", "ai-inference", "automation"}
 
 // NatsLoginAreas are the areas that hold a broker login of their own, sorted.
 func NatsLoginAreas() []string {
