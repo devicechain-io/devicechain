@@ -63,6 +63,13 @@ func TestVerifyMatchesOwnerExecutedTriggersToTheActionsWrite(t *testing.T) {
 		{"SET NULL beside an UPDATE trigger with no column list, per statement",
 			[]string{setNullChild, fxOn("fx_child", "AFTER UPDATE", "STATEMENT")},
 			[]string{childRow}, "fx_child"},
+		// UPDATE OF a generated column fires when a column it is computed from is set.
+		{"SET NULL beside AFTER UPDATE OF a column generated from the referencing one",
+			[]string{`CREATE TABLE "fx-area".fx_child (id int PRIMARY KEY, kind int, ` +
+				`widget_id bigint REFERENCES "fx-area".fx_widgets (id) ON DELETE SET NULL, ` +
+				`twice bigint GENERATED ALWAYS AS (widget_id * 2) STORED)`,
+				fxOn("fx_child", "AFTER UPDATE OF twice", "ROW")},
+			[]string{childRow}, "fx_child"},
 		{"SET DEFAULT beside BEFORE UPDATE OF the referencing column",
 			[]string{`CREATE TABLE "fx-area".fx_child (id int PRIMARY KEY, kind int, ` +
 				`widget_id bigint REFERENCES "fx-area".fx_widgets (id) ON DELETE SET DEFAULT)`,

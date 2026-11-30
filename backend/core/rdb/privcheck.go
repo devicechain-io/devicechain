@@ -782,7 +782,8 @@ func enabledDefinerEventTriggers(db *gorm.DB) ([]string, error) {
 //
 // A trigger can fire when the action's write is one of its events (reachableWritesCTE says which
 // write): a delete fires DELETE triggers; an update fires UPDATE triggers with no column list and
-// those whose list names a column the action sets; 'any' fires every trigger. Row or statement,
+// those whose list names a column the action sets or any generated column (one fires when a column
+// it is computed from is set; any counts, which fails closed); 'any' fires every trigger. Row or statement,
 // BEFORE or AFTER, with a WHEN condition or without: none of those bounds whether a trigger fires,
 // so none is asked. What cannot fire is not refused: an INSERT or TRUNCATE trigger behind a delete
 // or an update, a DELETE trigger behind an update, and an UPDATE OF trigger whose columns the
@@ -814,8 +815,8 @@ func ownerExecutedCode(db *gorm.DB, role uint32) ([]string, error) {
 	      OR (r.op = 'delete' AND t.tgtype::int & 8 <> 0)
 	      OR (r.op = 'update' AND t.tgtype::int & 16 <> 0
 	          AND (cardinality(t.tgattr::int2[]) = 0 OR EXISTS (
-	            SELECT 1 FROM pg_attribute a WHERE a.attrelid = t.tgrelid
-	              AND a.attnum = ANY (t.tgattr::int2[]) AND a.attname = ANY (r.cols))))))
+	            SELECT 1 FROM pg_attribute a WHERE a.attrelid = t.tgrelid AND a.attnum = ANY (t.tgattr::int2[])
+	              AND (a.attname = ANY (r.cols) OR a.attgenerated <> ''))))))
 	  UNION ALL
 	  SELECT format('check constraint %I on %I.%I', k.conname, n.nspname, c.relname)
 	  FROM owned o JOIN pg_constraint k ON k.conrelid = o.relid AND k.contype = 'c'
