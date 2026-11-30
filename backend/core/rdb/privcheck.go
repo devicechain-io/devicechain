@@ -638,8 +638,11 @@ func unapprovedDefinerRoutines(db *gorm.DB) ([]string, error) {
 //     CASCADE deletes ('delete'); ON DELETE SET NULL or SET DEFAULT, and every ON UPDATE action,
 //     updates the referencing columns ('update', cols). An ON DELETE action follows a write that
 //     may delete ('any', 'delete'); an ON UPDATE action follows one that may update a referenced
-//     column ('any', or an 'update' whose cols include one). cols is every referencing column even
-//     for SET NULL (col, ...), a superset of what that form sets, which fails closed.
+//     column ('any', or an 'update' whose cols include one, or any 'update' when a referenced
+//     column is generated: a stored generated column is recomputed when a column it is computed
+//     from is set, and any generated referenced column counts as changed, which fails closed, as
+//     the UPDATE OF match in ownerExecutedCode does). cols is every referencing column even for
+//     SET NULL (col, ...), a superset of what that form sets, which fails closed.
 //   - Views: a write into an automatically updatable view is a write into its base relation, run
 //     with the view owner's privileges. Every relation the view's query depends on is followed —
 //     a superset of its base relation, which is the direction that fails closed.
@@ -650,19 +653,21 @@ func unapprovedDefinerRoutines(db *gorm.DB) ([]string, error) {
 // referential action: from there on, the writes run as a table owner, not as the role
 // (ownerExecutedCode), and op is 'delete', 'update' or, after a partitioned update, 'any'.
 const reachableWritesCTE = `WITH RECURSIVE
-	edges(src, dst, fk, srcpart, deltype, updtype, fkcols, refcols) AS (
-	  SELECT h.inhparent, h.inhrelid, false, pc.relkind = 'p', NULL::"char", NULL::"char", NULL::name[], NULL::name[]
+	edges(src, dst, fk, srcpart, deltype, updtype, fkcols, refcols, refgen) AS (
+	  SELECT h.inhparent, h.inhrelid, false, pc.relkind = 'p', NULL::"char", NULL::"char", NULL::name[], NULL::name[], false
 	  FROM pg_inherits h JOIN pg_class pc ON pc.oid = h.inhparent
 	  UNION ALL
 	  SELECT k.confrelid, k.conrelid, true, false, k.confdeltype, k.confupdtype,
 	    ARRAY(SELECT a.attname FROM pg_attribute a
 	          WHERE a.attrelid = k.conrelid AND a.attnum = ANY (k.conkey) ORDER BY a.attnum),
 	    ARRAY(SELECT a.attname FROM pg_attribute a
-	          WHERE a.attrelid = k.confrelid AND a.attnum = ANY (k.confkey) ORDER BY a.attnum)
+	          WHERE a.attrelid = k.confrelid AND a.attnum = ANY (k.confkey) ORDER BY a.attnum),
+	    EXISTS (SELECT 1 FROM pg_attribute a
+	            WHERE a.attrelid = k.confrelid AND a.attnum = ANY (k.confkey) AND a.attgenerated <> '')
 	  FROM pg_constraint k
 	  WHERE k.contype = 'f' AND (k.confdeltype IN ('c', 'n', 'd') OR k.confupdtype IN ('c', 'n', 'd'))
 	  UNION ALL
-	  SELECT w.ev_class, d.refobjid, false, false, NULL::"char", NULL::"char", NULL::name[], NULL::name[]
+	  SELECT w.ev_class, d.refobjid, false, false, NULL::"char", NULL::"char", NULL::name[], NULL::name[], false
 	  FROM pg_rewrite w
 	  JOIN pg_depend d ON d.classid = 'pg_rewrite'::regclass AND d.objid = w.oid
 	   AND d.refclassid = 'pg_class'::regclass AND d.refobjid <> w.ev_class
@@ -689,7 +694,7 @@ const reachableWritesCTE = `WITH RECURSIVE
 	    UNION ALL
 	    SELECT 'update', e.fkcols
 	    WHERE e.fk AND e.updtype IN ('c', 'n', 'd')
-	      AND (r.op = 'any' OR (r.op = 'update' AND r.cols && e.refcols))) s(op, cols))
+	      AND (r.op = 'any' OR (r.op = 'update' AND (r.cols && e.refcols OR e.refgen)))) s(op, cols))
 `
 
 // firedDefinerTriggers lists the SECURITY DEFINER trigger functions attached to a relation the

@@ -48,6 +48,9 @@ func TestVerifyMatchesOwnerExecutedTriggersToTheActionsWrite(t *testing.T) {
 	cascadeChild := `CREATE TABLE "fx-area".fx_child (id int PRIMARY KEY, kind int, ` +
 		`widget_id bigint REFERENCES "fx-area".fx_widgets (id) ON DELETE CASCADE)`
 	childRow := `INSERT INTO "fx-area".fx_child (id, kind, widget_id) VALUES (1, 1, 900)`
+	// generatedKeyCase's BEFORE trigger runs inside the action, as the owner, so its control
+	// must see the sentinel written, not merely a permission error.
+	const generatedKeyCase = "SET NULL then ON UPDATE CASCADE from a key generated from the column it sets"
 	cases := []actionCase{
 		// The shipped pair: devices.expected_provisioning_profile_id is ON DELETE SET NULL, and
 		// automation_review_guard_device_update is BEFORE UPDATE OF device_type_id on devices.
@@ -102,6 +105,16 @@ func TestVerifyMatchesOwnerExecutedTriggersToTheActionsWrite(t *testing.T) {
 					`child_widget bigint REFERENCES "fx-area".fx_child (widget_id) ON UPDATE CASCADE)`,
 				fxOn("fx_grand", "BEFORE UPDATE OF child_widget", "ROW")},
 			[]string{childRow, `INSERT INTO "fx-area".fx_grand (id, child_widget) VALUES (1, 900)`}, "fx_grand"},
+		// A key generated from the column the action sets is recomputed with it, and an ON UPDATE
+		// action referencing that key follows it.
+		{generatedKeyCase,
+			[]string{`CREATE TABLE "fx-area".fx_child (id int PRIMARY KEY, kind int, ` +
+				`widget_id bigint REFERENCES "fx-area".fx_widgets (id) ON DELETE SET NULL, ` +
+				`twice bigint GENERATED ALWAYS AS (widget_id * 2) STORED UNIQUE)`,
+				`CREATE TABLE "fx-area".fx_grand (id int PRIMARY KEY, ` +
+					`child_twice bigint REFERENCES "fx-area".fx_child (twice) ON UPDATE CASCADE)`,
+				fxOn("fx_grand", "BEFORE UPDATE", "ROW")},
+			[]string{childRow, `INSERT INTO "fx-area".fx_grand (id, child_twice) VALUES (1, 1800)`}, "fx_grand"},
 		{"SET NULL then an ON UPDATE CASCADE from a column it does not set",
 			[]string{setNullChild,
 				`CREATE TABLE "fx-area".fx_grand (id int PRIMARY KEY, ` +
@@ -161,6 +174,10 @@ func TestVerifyMatchesOwnerExecutedTriggersToTheActionsWrite(t *testing.T) {
 				require.NoError(t, delErr)
 				require.Equal(t, fxSentinelVal, sentinel(),
 					"control: the role's delete must not fire the trigger the start let through")
+			} else if tc.name == generatedKeyCase {
+				require.NoError(t, delErr)
+				require.Equal(t, "pwned", sentinel(),
+					"control: the action's cascade through the generated key must fire the trigger as the owner")
 			} else if delErr != nil {
 				require.ErrorContains(t, delErr, "permission denied for function fx_side",
 					"control: the role's delete must fail only by firing the trigger the start refused")
