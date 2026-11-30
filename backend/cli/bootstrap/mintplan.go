@@ -147,6 +147,16 @@ func certManagerEnabled(st *State) bool {
 	return !(st.Compact && st.NoTLS)
 }
 
+// InstallInstallsCertManager reports whether `dcctl install` run with these flags
+// installs cert-manager: certManagerEnabled as the install reads it. An install never
+// follows the cluster's install record for this (it has none to follow: plansCluster),
+// not even on a re-install, which applies what its flags say; a re-install whose flags
+// differ from the record is refused while instances run (refuseAReinstallThatWouldHurt),
+// never quietly given the record's setting. So the flags are the whole answer.
+func InstallInstallsCertManager(compact, noTLS bool) bool {
+	return certManagerEnabled(&State{Compact: compact, NoTLS: noTLS})
+}
+
 // backupsAreExternal reports whether this run archives to an object store the
 // operator already owns rather than one it stands up.
 //

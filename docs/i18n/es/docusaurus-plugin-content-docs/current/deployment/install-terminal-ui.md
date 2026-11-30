@@ -111,7 +111,8 @@ nunca bloquean Continue.
   suelen hacerlo los contextos de GKE, EKS y AKS) se autentica ejecutando el plugin, como lo haría
   kubectl: nunca de forma interactiva, sin terminal y sin nada en su entrada, durante 10 segundos
   como máximo, y se detiene junto con todo lo que haya iniciado cuando se agota ese tiempo o sales
-  de la pantalla. La credencial que imprime solo se envía al servidor de la API del contexto y nunca
+  de la pantalla (en macOS, un proceso que el plugin inicia en una sesión propia es la excepción:
+  puede seguir en ejecución). La credencial que imprime solo se envía al servidor de la API del contexto y nunca
   se muestra. Un plugin que debe ejecutarse de forma interactiva (`interactiveMode: Always`) no se
   ejecuta y se lee como `NOT CHECKED`; un plugin que no está instalado se lee como `WARN`; uno que
   falla, se cuelga o no imprime una credencial utilizable se lee como `UNKNOWN`. Lo que el plugin

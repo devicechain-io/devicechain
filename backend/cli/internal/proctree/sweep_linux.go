@@ -12,6 +12,10 @@ import (
 	"golang.org/x/sys/unix"
 )
 
+// CanSweep: Options.Sweep is made here (by the command's reaper, reaper_linux.go, and by
+// the mark's sweep below).
+const CanSweep = true
+
 // procRoot is the procfs the sweep reads; a variable only so a test can present many
 // fake processes.
 var procRoot = "/proc"

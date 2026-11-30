@@ -33,7 +33,9 @@ var pdeathsigEnabled = true
 //   - Only the command itself carries the signal. Pdeathsig is cleared across fork,
 //     so a grandchild (what a credential plugin spawned) does NOT inherit it: it is
 //     left running unless the command was killed by something that also ends its
-//     group.
+//     group. A swept run (Options.Sweep) is the exception: its leader is the run's
+//     reaper, whose parent-death signal is SIGTERM instead, on which it ends every
+//     descendant it has (reaper_linux.go).
 //   - The kernel clears it when the command execs a set-uid, set-gid or
 //     file-capability binary, so a privileged command is not covered.
 //   - Linux only. macOS has no equivalent (there a parent killed with no chance to

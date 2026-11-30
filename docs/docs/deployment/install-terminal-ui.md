@@ -103,7 +103,8 @@ they cannot decide reads `UNKNOWN` or `NOT CHECKED`, and they never block Contin
 - **Credential plugins.** A context that gets its credentials from an exec plugin (as GKE, EKS and
   AKS contexts usually do) is authenticated by running the plugin, as kubectl would: never
   interactively, with no terminal and nothing on its input, for at most 10 seconds, and stopped
-  together with everything it started when that time is up or you leave the screen. The credential
+  together with everything it started when that time is up or you leave the screen (on macOS, a
+  process the plugin starts in a session of its own is the exception: it can keep running). The credential
   it prints is sent only to the context's API server, and is never shown. A plugin that must run
   interactively (`interactiveMode: Always`) is not run and reads `NOT CHECKED`; a plugin that is not
   installed reads `WARN`; one that fails, hangs or prints no usable credential reads `UNKNOWN`. What

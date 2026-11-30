@@ -605,3 +605,31 @@ func TestAnInstallOverALiveRelationalStoreWithNoOwnerSecretIsRefused(t *testing.
 		t.Fatalf("an install with no relational store yet was refused: %v", err)
 	}
 }
+
+// 🔴 THE ADVISORY CHECKS ASK WHAT THE INSTALL APPLIES. InstallInstallsCertManager is
+// what the preflight's cert-manager registry row follows; here it is held to what an
+// install of the same flags records and emits. An install's state never carries the
+// cluster's install record (the install owns the cluster: plansCluster), so a re-install
+// applies its flags too, and the flags are the whole answer.
+func TestTheInstallsCertManagerPredicateIsTheInstallsOwn(t *testing.T) {
+	for _, compact := range []bool{false, true} {
+		for _, noTLS := range []bool{false, true} {
+			want := !(compact && noTLS)
+			opts := InstallOptions{Compact: compact}
+			opts.NoTLS = noTLS
+			st := installState(ClusterBinding{}, "kubeconfig", opts)
+			if st.Install != nil {
+				t.Fatal("an install's state follows an install record")
+			}
+			if got := installSettingsFor(st).CertManager; got != want {
+				t.Errorf("compact=%v no-tls=%v: the install records cert-manager=%v, want %v", compact, noTLS, got, want)
+			}
+			if off := slices.Contains(infraVars(st), "enable_cert_manager=false"); off == want {
+				t.Errorf("compact=%v no-tls=%v: the install emits cert-manager off=%v", compact, noTLS, off)
+			}
+			if got := InstallInstallsCertManager(compact, noTLS); got != want {
+				t.Errorf("compact=%v no-tls=%v: the advisory predicate says %v, want %v", compact, noTLS, got, want)
+			}
+		}
+	}
+}
