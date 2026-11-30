@@ -661,8 +661,8 @@ func secretRefs(t *testing.T, d map[string]interface{}) (secrets, configMaps []s
 	return slices.Compact(secrets), slices.Compact(configMaps)
 }
 
-// The automation pod references exactly its runtime document, its mint credential and the
-// microservice ConfigMap; never the instance document, never the migrate document. Every other
+// The automation pod references exactly its runtime document, its mint credential, its own database
+// login and the microservice ConfigMap; never the instance document, never the migrate document. Every other
 // area still mounts the instance document. On both config paths.
 func TestTheAreaBoundPodsMountClosure(t *testing.T) {
 	for name, vals := range map[string]func(t *testing.T) map[string]interface{}{
@@ -720,7 +720,8 @@ func TestTheAreaBoundPodsMountClosure(t *testing.T) {
 					continue
 				}
 				seen = true
-				want := []string{"dci-acme-config-automation", "dci-acme-mint-automation"}
+				want := []string{"dci-acme-config-automation", "dci-acme-mint-automation", areaDatabaseSecretName("acme", "automation")}
+				slices.Sort(want)
 				if !slices.Equal(secrets, want) {
 					t.Errorf("automation references Secrets %v, want exactly %v", secrets, want)
 				}
