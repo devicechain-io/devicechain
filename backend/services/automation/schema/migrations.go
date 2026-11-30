@@ -18,4 +18,5 @@ import (
 // replay from the top after a failure.
 var Migrations = []*gormigrate.Migration{
 	NewBaselineSchema(),
+	NewIntentsSchema(),
 }

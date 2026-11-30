@@ -1436,6 +1436,42 @@ var entities = []entity{
 		},
 	},
 
+	// ---- automation ----------------------------------------------------------
+	{
+		// A DRAFT intent and nothing more: createIntent parses and stores the spec without
+		// calling device-management, so the row writes intents and its CREATE event in
+		// intent_events. Publishing is left out on purpose (publishesNotCovered says why).
+		//
+		// 🔴 READ BACK THROUGH intents(criteria:), NOT intent(token:), for service-account's
+		// reason: the by-token read answers a missing intent with a NOT_FOUND ERROR, which
+		// readRow would report as a schema that moved rather than a row that is gone.
+		//
+		// Only stored fields are selected. draftSpec is the canonical form the server wrote,
+		// draftDigest its digest; epoch moves only on a lifecycle write, which the probe
+		// never makes. The timestamps and stateChanged* are left out like everywhere else.
+		//
+		// A SKIPPABLE LEAF: a baseline from before the automation area served intents does
+		// not declare the request type, so the row is skipped there. It does not Record.
+		Name:      "intent",
+		Area:      "automation",
+		Mutation:  "createIntent",
+		Input:     "IntentCreateRequest!",
+		Read:      "intents",
+		ReadInput: "IntentSearchCriteria!",
+		ReadVars:  map[string]any{"pageNumber": 1, "pageSize": 100, "lifecycle": "DRAFT"},
+		MatchBy:   "token",
+		Requires:  []string{"IntentCreateRequest.spec"},
+		Fields:    "token name description owner lifecycle epoch draftSpec draftDigest publishedVersion",
+		Vars: func(s *state) map[string]any {
+			return map[string]any{"req": map[string]any{
+				"token":       s.tok("intent"),
+				"name":        "apiprobe intent",
+				"description": "A draft that is never published, so it never reaches a device.",
+				"spec":        probeIntentSpec,
+			}}
+		},
+	},
+
 	// ---- update-management -------------------------------------------------
 	{
 		// Depends on: device-profile (the artifact declares which profiles it may be
@@ -1643,6 +1679,14 @@ var entities = []entity{
 	},
 }
 
+// probeIntentSpec is the probe's draft intent spec, a fixed literal so the canonical form the
+// server stores is the same on every run. It names a group the probe never creates, which a
+// draft may: the target is checked only at publish, and the probe does not publish it.
+const probeIntentSpec = `{"target":{"groupToken":"apiprobe-intent-group","groupVersion":1},` +
+	`"point":{"configKey":"apiprobe-intent-key"},"value":{"valueType":"LONG","value":"40"},` +
+	`"class":"SCHEDULE","ceiling":{"maxDevices":10},"reconcile":{"minIntervalSeconds":60,` +
+	`"maxLinesPerReconcile":500,"maxActuationsPerDevicePerDay":4,"manualDwellSeconds":3600}}`
+
 // probeAgentPolicy is the agent policy the probe publishes: actuation disabled and every alarm
 // action refused, which is a tightening and so needs no second factor. A fixed literal, so the
 // stored canonical document is a constant verify can compare.
@@ -1791,13 +1835,13 @@ func otherWrites() int {
 	return len(seen)
 }
 
-const tenantCreateMutations = 36
+const tenantCreateMutations = 37
 
 // tenantPublishMutations is the same claim for publishes, measured the same way by
 // TestThePublishDenominatorMatchesTheSchemas. Separate from the count above because
 // they are separate claims: a table can cover every create and no publish, which is
 // exactly the state this constant was added to end.
-const tenantPublishMutations = 6
+const tenantPublishMutations = 7
 
 // printCoverage prints the tool's coverage CLAIM. Given a baseline it also
 // prints what a seed against that release would SKIP — so the drill's real

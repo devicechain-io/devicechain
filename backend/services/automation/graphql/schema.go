@@ -1,8 +1,8 @@
 // Copyright The DeviceChain Authors
 // SPDX-License-Identifier: Apache-2.0
 
-// Package graphql is the automation data plane (Preview). In this release it serves automationInfo
-// and nothing else: the intent layer's limits, its compiler build, and that it may not act.
+// Package graphql is the automation data plane (Preview): automationInfo (the intent layer's
+// limits, its compiler build, and that it may not act) and the intent resource.
 package graphql
 
 import (
@@ -13,6 +13,7 @@ import (
 	"math"
 	"time"
 
+	"github.com/devicechain-io/dc-automation/model"
 	"github.com/devicechain-io/dc-microservice/auth"
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/intent"
@@ -106,6 +107,8 @@ func (l *Lifecycle) admit(ctx context.Context, tenant string) error {
 // SchemaResolver is the root resolver of the automation data plane.
 type SchemaResolver struct {
 	Lifecycle *Lifecycle
+	// IntentStore is the intent resource. Nil refuses every intent operation DEPENDENCY_UNAVAILABLE.
+	IntentStore *model.Api
 }
 
 // intentCaller is the guard every operation on this plane passes, in this order, before it reads

@@ -24,10 +24,10 @@ import (
 //
 // When the consuming feature ships, its entry leaves this table in the same change.
 //
-// intent:read left it with the automation area, whose automationInfo is its first consumer.
-var reservedAuthorities = []struct{ constant, name string }{
-	{"IntentWrite", "intent:write"},
-}
+// intent:read left it with the automation area, whose automationInfo is its first consumer, and
+// intent:write with the area's intent mutations. Nothing is reserved today; the scan and its
+// control stay for the next authority shipped a minor early.
+var reservedAuthorities = []struct{ constant, name string }{}
 
 const authPackagePath = "github.com/devicechain-io/dc-microservice/auth"
 

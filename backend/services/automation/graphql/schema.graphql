@@ -1,10 +1,11 @@
 # Copyright The DeviceChain Authors
 # SPDX-License-Identifier: Apache-2.0
 
-# The automation data plane (Preview). In this release it serves one read: what the intent layer
-# would enforce, and that it is not yet allowed to act.
+# The automation data plane (Preview): what the intent layer would enforce, and the intent
+# resource itself. An intent observes and reports; nothing in this release lets one act.
 schema {
     query: Query
+    mutation: Mutation
 }
 
 """
@@ -62,6 +63,138 @@ type AutomationInfo {
     limits: AutomationLimits!
 }
 
+"""Preview. Where an intent stands. Requires intent:read."""
+enum IntentLifecycle {
+    """Preview. Being written; observes nothing. Requires intent:read."""
+    DRAFT
+    """Preview. Published: observed and reported on, never acted on. Requires intent:read."""
+    SHADOW
+    """Preview. Acting on devices. No intent can reach it in this release. Requires intent:read."""
+    ACTIVE
+    """Preview. Published, then stopped by a person; resume returns it to SHADOW. Requires intent:read."""
+    SUSPENDED
+    """Preview. Ended for good. Its token is never reused in the tenant. Requires intent:read."""
+    RETIRED
+}
+
+"""
+Preview. A declared outcome: one configuration value a group of devices should hold, observed and
+reported on. Requires intent:read.
+"""
+type Intent {
+    """Preview. The intent's token, unique in the tenant for good. Requires intent:read."""
+    token: String!
+    """Preview. The intent's name. Requires intent:read."""
+    name: String!
+    """Preview. The intent's description, when it has one. Requires intent:read."""
+    description: String
+    """Preview. The sign-in name of the person who created the intent and owns it. Requires intent:read."""
+    owner: String!
+    """Preview. Where the intent stands. Requires intent:read."""
+    lifecycle: IntentLifecycle!
+    """
+    Preview. A counter that moves on every publish, rollback, suspend, resume and retire, and never
+    on a draft edit. Requires intent:read.
+    """
+    epoch: Int!
+    """Preview. The draft spec document, in canonical form. Requires intent:read."""
+    draftSpec: String
+    """
+    Preview. The digest of the draft spec. Pass it back to edit or publish the draft, so that what is
+    published is what was read. Requires intent:read.
+    """
+    draftDigest: String
+    """Preview. The number of the version currently published, when there is one. Requires intent:read."""
+    publishedVersion: Int
+    """Preview. When the intent last entered SHADOW, as an RFC 3339 timestamp. Requires intent:read."""
+    shadowSince: String
+    """Preview. Why the intent is suspended, when it is: MANUAL for a person's request. Requires intent:read."""
+    suspendCode: String
+    """Preview. When the intent was created, as an RFC 3339 timestamp. Requires intent:read."""
+    createdAt: String!
+    """Preview. When the intent last changed, as an RFC 3339 timestamp. Requires intent:read."""
+    updatedAt: String!
+    """Preview. Who last moved the intent's lifecycle. Requires intent:read."""
+    stateChangedBy: String
+    """Preview. When the intent's lifecycle last moved, as an RFC 3339 timestamp. Requires intent:read."""
+    stateChangedAt: String
+}
+
+"""Preview. One published version of an intent, frozen when it was published. Requires intent:read."""
+type IntentVersion {
+    """Preview. The version number, counting from 1. Requires intent:read."""
+    version: Int!
+    """Preview. The spec document as published, in canonical form. Requires intent:read."""
+    spec: String!
+    """Preview. The digest of the published spec. Requires intent:read."""
+    specDigest: String!
+    """Preview. The intent compiler build that published it. Requires intent:read."""
+    compilerBuild: String!
+    """Preview. The sign-in name of the person who published it. Requires intent:read."""
+    publishedBy: String!
+    """Preview. When it was published, as an RFC 3339 timestamp. Requires intent:read."""
+    createdAt: String!
+}
+
+"""Preview. Position of a page within a search's full result set. Requires intent:read."""
+type SearchResultsPagination {
+    """Preview. Position of the first result on this page (1-based). Requires intent:read."""
+    pageStart: Int
+    """Preview. Position of the last result on this page (1-based). Requires intent:read."""
+    pageEnd: Int
+    """Preview. Total number of records matching the search. Requires intent:read."""
+    totalRecords: Int
+}
+
+"""Preview. Criteria for listing intents. Requires intent:read."""
+input IntentSearchCriteria {
+    """Preview. Page to return, starting at 1. Requires intent:read."""
+    pageNumber: Int!
+    """Preview. Records per page. Requires intent:read."""
+    pageSize: Int!
+    """Preview. Only intents in this lifecycle. Requires intent:read."""
+    lifecycle: IntentLifecycle
+}
+
+"""Preview. A page of intents, newest first. Requires intent:read."""
+type IntentSearchResults {
+    """Preview. The intents on this page. Requires intent:read."""
+    results: [Intent!]!
+    """Preview. Where this page sits in the full result set. Requires intent:read."""
+    pagination: SearchResultsPagination!
+}
+
+"""Preview. Criteria for listing an intent's versions. Requires intent:read."""
+input IntentVersionSearchCriteria {
+    """Preview. Page to return, starting at 1. Requires intent:read."""
+    pageNumber: Int!
+    """Preview. Records per page. Requires intent:read."""
+    pageSize: Int!
+}
+
+"""Preview. A page of an intent's versions, newest first. Requires intent:read."""
+type IntentVersionSearchResults {
+    """Preview. The versions on this page. Requires intent:read."""
+    results: [IntentVersion!]!
+    """Preview. Where this page sits in the full result set. Requires intent:read."""
+    pagination: SearchResultsPagination!
+}
+
+"""Preview. A new intent. Requires intent:write."""
+input IntentCreateRequest {
+    """Preview. The intent's token, unique in the tenant for good. Requires intent:write."""
+    token: String!
+    """Preview. The intent's name, 1 to 128 characters. Requires intent:write."""
+    name: String!
+    """Preview. A description, at most 1024 characters. Requires intent:write."""
+    description: String
+    """
+    Preview. The spec document, as JSON. It is checked in full and stored in canonical form.
+    Requires intent:write.
+    """
+    spec: String!
+}
+
 type Query {
     """
     Preview. What the automation area serves in this release: whether intents may act, the compiler
@@ -69,4 +202,106 @@ type Query {
     tenant, to a service token, and while the tenant's standing cannot be confirmed.
     """
     automationInfo: AutomationInfo!
+    """
+    Preview. One intent of the tenant, by token; NOT_FOUND when there is none. Requires intent:read.
+    Refused to a member limited to part of the tenant and to a service token.
+    """
+    intent(
+        """Preview. The intent's token. Requires intent:read."""
+        token: String!
+    ): Intent!
+    """
+    Preview. The tenant's intents, newest first. Requires intent:read. Refused to a member limited to
+    part of the tenant and to a service token.
+    """
+    intents(
+        """Preview. Which page of intents, and which lifecycle. Requires intent:read."""
+        criteria: IntentSearchCriteria!
+    ): IntentSearchResults!
+    """
+    Preview. One intent's published versions, newest first. Requires intent:read. Refused to a member
+    limited to part of the tenant and to a service token.
+    """
+    intentVersions(
+        """Preview. The intent's token. Requires intent:read."""
+        token: String!
+        """Preview. Which page of versions. Requires intent:read."""
+        criteria: IntentVersionSearchCriteria!
+    ): IntentVersionSearchResults!
+}
+
+"""
+Preview. Changes to intents. Every mutation is refused to a member limited to part of the tenant,
+and to an agent or a service token (AGENT_NOT_PERMITTED): an intent is changed by a person acting
+under their own token. Requires intent:write, except where a mutation says otherwise.
+"""
+type Mutation {
+    """
+    Preview. Creates a DRAFT intent owned by the caller. Requires intent:write. A token the tenant has
+    ever used is CONFLICT, and more intents that are not retired than the limit is QUOTA_EXCEEDED.
+    """
+    createIntent(
+        """Preview. The new intent. Requires intent:write."""
+        request: IntentCreateRequest!
+    ): Intent!
+    """
+    Preview. Replaces the draft spec while its digest is still expectedDraftDigest (else CONFLICT). The
+    lifecycle and the published version do not change. Requires intent:write.
+    """
+    replaceIntentDraft(
+        """Preview. The intent's token. Requires intent:write."""
+        token: String!
+        """Preview. The new draft spec document, as JSON. Requires intent:write."""
+        spec: String!
+        """Preview. The draft digest the caller last read. Requires intent:write."""
+        expectedDraftDigest: String!
+    ): Intent!
+    """
+    Preview. Publishes the draft whose digest is draftDigest as a new version, and puts the intent in
+    SHADOW. Refused when another live intent on the same key and class shares a device with the
+    target (OVERLAPPING_INTENT), when the target cannot be observed (TARGET_REJECTED,
+    KEY_UNDECLARED, DECLARED_TYPE_MISMATCH, CEILING_EXCEEDED), over the tenant's observed-devices
+    quota (QUOTA_EXCEEDED), and whenever device-management gives no usable answer
+    (DEPENDENCY_UNAVAILABLE). Publishing the published spec again changes nothing. Requires
+    intent:write and device:read.
+    """
+    publishIntent(
+        """Preview. The intent's token. Requires intent:write and device:read."""
+        token: String!
+        """Preview. The digest of the draft the caller read and means to publish. Requires intent:write and device:read."""
+        draftDigest: String!
+    ): Intent!
+    """
+    Preview. Publishes an earlier version again, as the next version, with the same checks as
+    publishIntent. Allowed from SHADOW only. Requires intent:write and device:read.
+    """
+    rollbackIntent(
+        """Preview. The intent's token. Requires intent:write and device:read."""
+        token: String!
+        """Preview. The number of the version to publish again. Requires intent:write and device:read."""
+        version: Int!
+    ): Intent!
+    """
+    Preview. Suspends a SHADOW intent, recording an optional note. Requires intent:write or
+    alarm:write: stopping needs less than starting.
+    """
+    suspendIntent(
+        """Preview. The intent's token. Requires intent:write or alarm:write."""
+        token: String!
+        """Preview. Why, in at most 1000 bytes. Stored as written, as untrusted text. Requires intent:write or alarm:write."""
+        note: String
+    ): Intent!
+    """Preview. Returns a SUSPENDED intent to SHADOW. Requires intent:write."""
+    resumeIntent(
+        """Preview. The intent's token. Requires intent:write."""
+        token: String!
+    ): Intent!
+    """
+    Preview. Retires an intent for good. There is no delete: a retired intent's token is never
+    reused in the tenant. Requires intent:write.
+    """
+    retireIntent(
+        """Preview. The intent's token. Requires intent:write."""
+        token: String!
+    ): Intent!
 }

@@ -272,9 +272,10 @@ func CheckAreaRequest(areas []string) ([]string, error) {
 }
 
 // automationPreviewNote is said whenever the automation area is added: it is a Preview, and in this
-// release it serves its limits and nothing that acts.
-const automationPreviewNote = "automation is a Preview: in this release it serves its limits (automationInfo, " +
-	"for a holder of intent:read) and nothing that acts on devices. No role grants intent:read by default."
+// release it serves its limits and the intent resource, and nothing that acts.
+const automationPreviewNote = "automation is a Preview: in this release it serves its limits and declared intents " +
+	"(intent:read to read them, intent:write to change them) and nothing that acts on devices. " +
+	"No role grants intent:read or intent:write by default."
 
 // areaChangeNotes are what an operator should know about an added area that the run
 // cannot fix for them. Said, not refused: the area starts and serves what it can, and

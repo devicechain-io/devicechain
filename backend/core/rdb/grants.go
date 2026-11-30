@@ -116,6 +116,11 @@ func foreignGrantStamp(comment string, manifest []Grant) bool {
 	return err == nil
 }
 
+// ValidateManifest is the shape check the migration job and a verify-only pod apply to an area's
+// runtime grants before they connect, exported so an area can hold its own manifest to it in a
+// unit test rather than finding out at its first verify-only start.
+func ValidateManifest(area string, manifest []Grant) error { return validateManifest(area, manifest) }
+
 // validateManifest refuses a manifest a verify-only area cannot run on. Beyond shape, it requires
 // the three grants every verify-only area needs whatever its own tables are: SELECT on its
 // migration table (to see the chain is applied), INSERT and SELECT with sequences on the audit

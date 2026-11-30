@@ -17,6 +17,7 @@ import (
 
 	"github.com/devicechain-io/dc-automation/config"
 	"github.com/devicechain-io/dc-automation/graphql"
+	"github.com/devicechain-io/dc-automation/model"
 	"github.com/devicechain-io/dc-automation/schema"
 	"github.com/devicechain-io/dc-microservice/auth"
 	mscfg "github.com/devicechain-io/dc-microservice/config"
@@ -267,7 +268,9 @@ func afterMicroserviceInitialized(ctx context.Context) error {
 		AfterRdb: func(ctx context.Context, m *service.Managers) error {
 			w := wirePeers(Microservice, peers, infra.DeviceManagement.Endpoint(), Svc.SafetyGates(), nil)
 			DeviceManagement = w.device
-			resolver = &graphql.SchemaResolver{Lifecycle: w.lifecycle}
+			// The intent resource has no seam client yet (IL-4b): every publish and rollback that
+			// needs device-management's answer is refused DEPENDENCY_UNAVAILABLE, loudly.
+			resolver = &graphql.SchemaResolver{Lifecycle: w.lifecycle, IntentStore: model.NewApi(m.Rdb, nil)}
 			Microservice.StartInstanceAuthGate(ctx)
 			return nil
 		},
