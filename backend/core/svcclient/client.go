@@ -115,9 +115,9 @@ func readCapped(body io.Reader) ([]byte, bool, error) {
 // and caches the minted service token across calls. Construct one per calling
 // service and share it.
 type Client struct {
-	// http carries Query; mintHTTP carries the service-token mint. They differ only in
-	// timeout, and only when WithQueryTimeout is given: a peer whose answer is slow by
-	// nature (an inference call) must not stretch the bound on the mint, which goes to
+	// http carries Query; mintHTTP carries the service-token mint. WithQueryTimeout
+	// adjusts the query's overall and response-header timeouts: a peer whose answer
+	// is slow by nature (an inference call) must not stretch the bound on the mint, which goes to
 	// user-management and is shared by every Query.
 	http        *http.Client
 	mintHTTP    *http.Client
@@ -143,8 +143,8 @@ type Client struct {
 	expiresAt time.Time
 }
 
-// sharedTransport is this package's connection pool, shared by every Client in the
-// process. Leaving http.Client.Transport nil would dial through http.DefaultTransport
+// sharedTransport is this package's mint and default-query connection pool, shared
+// across Clients. Leaving http.Client.Transport nil would dial through http.DefaultTransport
 // instead: the environment's proxy settings would apply to the service-token mint and
 // to every bearer-carrying cross-service query, and the pool would be the process-wide
 // one, two idle connections per host, shared with code that has nothing to do with
@@ -156,6 +156,29 @@ type Client struct {
 // The isolation that matters is from the rest of the process, and that is what this
 // gets.
 var sharedTransport = httptransport.New()
+
+// Longer queries share a pool per distinct timeout, without changing the transport
+// used by mints and default clients. Clone preserves the internal routing and pool
+// settings; never mutate a transport that may already be serving requests.
+var (
+	queryTransportMu sync.Mutex
+	queryTransports  = make(map[time.Duration]*http.Transport)
+)
+
+func transportForQuery(d time.Duration) *http.Transport {
+	if d <= sharedTransport.ResponseHeaderTimeout {
+		return sharedTransport
+	}
+	queryTransportMu.Lock()
+	defer queryTransportMu.Unlock()
+	if tr := queryTransports[d]; tr != nil {
+		return tr
+	}
+	tr := sharedTransport.Clone()
+	tr.ResponseHeaderTimeout = d
+	queryTransports[d] = tr
+	return tr
+}
 
 // refuseRedirect is the redirect policy of every client this package builds: a 3xx is
 // answered as it stands and never followed. Both requests carry a credential and both
@@ -210,7 +233,8 @@ type Option func(*Client)
 // WithQueryTimeout bounds each Query round-trip at d instead of the default (10s). It is
 // for a peer that does slow work on purpose and enforces its OWN deadline on it: the
 // caller has to outwait that deadline, or it cuts the peer off before the peer can say
-// what happened. The mint keeps the default bound.
+// what happened. The response-header timeout is raised to at least d as well.
+// The mint keeps the default bounds.
 //
 // A non-positive d panics: http.Client reads a zero Timeout as "no timeout", so
 // passing one through would quietly make the call unbounded.
@@ -219,7 +243,7 @@ func WithQueryTimeout(d time.Duration) Option {
 		panic(fmt.Sprintf("svcclient: WithQueryTimeout(%v): the timeout must be positive", d))
 	}
 	return func(c *Client) {
-		c.http = &http.Client{Timeout: d, Transport: sharedTransport, CheckRedirect: refuseRedirect}
+		c.http = &http.Client{Timeout: d, Transport: transportForQuery(d), CheckRedirect: refuseRedirect}
 	}
 }
 

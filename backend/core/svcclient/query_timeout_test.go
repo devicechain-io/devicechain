@@ -18,7 +18,7 @@ import (
 )
 
 // TestWithQueryTimeoutMovesOnlyTheQueryBound pins the split: the option re-bounds Query
-// and leaves the mint at the default, both still on the package's shared transport.
+// and leaves the mint at the default on the package's original shared transport.
 func TestWithQueryTimeoutMovesOnlyTheQueryBound(t *testing.T) {
 	c := New(config.UserManagementConfiguration{Hostname: "user-management", Port: 8080, InternalPort: 8080},
 		"secret", "test", nil, WithQueryTimeout(3*time.Minute))
@@ -28,8 +28,11 @@ func TestWithQueryTimeoutMovesOnlyTheQueryBound(t *testing.T) {
 	if c.mintHTTP.Timeout != requestTimeout {
 		t.Fatalf("mint timeout = %v, want the default %v", c.mintHTTP.Timeout, requestTimeout)
 	}
-	if c.http.Transport != sharedTransport || c.mintHTTP.Transport != sharedTransport {
-		t.Fatal("a client built with WithQueryTimeout left the shared transport")
+	if c.mintHTTP.Transport != sharedTransport {
+		t.Fatal("WithQueryTimeout changed the mint transport")
+	}
+	if tr := c.http.Transport.(*http.Transport); tr.ResponseHeaderTimeout < c.QueryTimeout() {
+		t.Fatalf("header timeout %v cuts off query timeout %v", tr.ResponseHeaderTimeout, c.QueryTimeout())
 	}
 	if c.QueryTimeout() != 3*time.Minute {
 		t.Fatalf("QueryTimeout() = %v, want 3m", c.QueryTimeout())
