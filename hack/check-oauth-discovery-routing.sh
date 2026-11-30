@@ -543,7 +543,9 @@ else:
                                     f"must never be reachable from the edge.")
 instance_cfg = None
 for d in docs:
-    if d.get("kind") == "Secret" and "instance" in (d.get("stringData") or {}):
+    # The INSTANCE document only: the area-bound areas' reduced copies (dci-<id>-config-<area>, and
+    # the migration Job's -migrate one) carry the same key and are not what the callers dial from.
+    if d.get("kind") == "Secret" and "instance" in (d.get("stringData") or {})             and ((d.get("metadata") or {}).get("name") or "").endswith("-config"):
         try:
             instance_cfg = json.loads(d["stringData"]["instance"])
         except (ValueError, TypeError):
@@ -924,7 +926,7 @@ PYOP
 import json
 touched = False
 for d in docs:
-    if d.get("kind") == "Secret" and "instance" in (d.get("stringData") or {}):
+    if d.get("kind") == "Secret" and "instance" in (d.get("stringData") or {})             and ((d.get("metadata") or {}).get("name") or "").endswith("-config"):
         cfg = json.loads(d["stringData"]["instance"])
         cfg["infrastructure"]["userManagement"]["internalPort"] = cfg["infrastructure"]["userManagement"]["port"]
         d["stringData"]["instance"] = json.dumps(cfg)
