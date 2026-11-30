@@ -2857,9 +2857,12 @@ jobs:
           # now seals the token-signing key under it, and runs in every profile.
           refuses "no root key, ingest-only" "rootKey is required" --set profile=ingest-only
           # automation's pods sign in as a database login the release cannot create: an enabled
-          # automation with no Secret named for that login is refused before any hook runs.
+          # automation with no Secret named for that login is refused before any hook runs. The broker
+          # authenticates, as every dcctl-built instance's does: the chart refuses an area-bound area
+          # onto one that does not, and that refusal would otherwise answer first.
           FULL=(--set "instance.config.infrastructure.secrets.rootKey=$KEY" --set profile=full
-            --set ingress.enabled=true --set ingress.host=localhost --set ingress.tls.enabled=false)
+            --set ingress.enabled=true --set ingress.host=localhost --set ingress.tls.enabled=false
+            --set instance.config.infrastructure.nats.auth.areaLogins=true)
           refuses "automation without its database login Secret" "instance.areaDatabaseSecrets.automation" "${FULL[@]}"
           renders "automation with its database login Secret named" "${FULL[@]}" \
             --set instance.areaDatabaseSecrets.automation=dci-devicechain-rdb-automation
