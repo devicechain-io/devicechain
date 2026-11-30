@@ -6,6 +6,7 @@ package processor
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"sync"
 	"testing"
@@ -48,10 +49,17 @@ type v110Record struct {
 	handedOut  map[string]string // id -> dedup id the frozen reader gave it
 	acked      map[string]bool
 	violations []string
+	// dedups is every dedup id the frozen reader gave an id, one per hand-out.
+	dedups map[string][]string
+	// lose names ids whose every inbound-events PubAck the writer reports lost, after the
+	// publish really landed; lost counts those reports.
+	lose map[string]bool
+	lost map[string]int
 }
 
 func newV110Record() *v110Record {
-	return &v110Record{published: map[string]bool{}, handedOut: map[string]string{}, acked: map[string]bool{}}
+	return &v110Record{published: map[string]bool{}, handedOut: map[string]string{}, acked: map[string]bool{},
+		dedups: map[string][]string{}, lose: map[string]bool{}, lost: map[string]int{}}
 }
 
 func v110AltID(body []byte) string {
@@ -63,8 +71,10 @@ func v110AltID(body []byte) string {
 }
 
 func (r *v110Record) handOut(body []byte, dedup string) {
+	id := v110AltID(body)
 	r.mu.Lock()
-	r.handedOut[v110AltID(body)] = dedup
+	r.handedOut[id] = dedup
+	r.dedups[id] = append(r.dedups[id], dedup)
 	r.mu.Unlock()
 }
 
@@ -97,6 +107,28 @@ func (r *v110Record) forwardedAll(ids []string) bool {
 	return true
 }
 
+// losing reports whether this publish of id is to have its PubAck reported lost, and counts it.
+func (r *v110Record) losing(id string) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.lose[id] {
+		r.lost[id]++
+	}
+	return r.lose[id]
+}
+
+func (r *v110Record) lostCount(id string) int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.lost[id]
+}
+
+func (r *v110Record) dedupsOf(id string) []string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return append([]string(nil), r.dedups[id]...)
+}
+
 func (r *v110Record) ackedBeforePublish() []string {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -111,6 +143,15 @@ type v110Writer struct {
 
 func (w v110Writer) Publish(ctx context.Context, msg messaging.Message, done func(error)) {
 	id := string(msg.Value)
+	if w.rec.losing(id) {
+		w.OrderedWriter.Publish(ctx, msg, func(err error) {
+			if err == nil {
+				err = errors.New("the PubAck was lost")
+			}
+			done(err)
+		})
+		return
+	}
 	w.OrderedWriter.Publish(ctx, msg, func(err error) {
 		if err == nil {
 			w.rec.publishedOK(id)
@@ -360,4 +401,108 @@ func TestAV110ReaderOverlapsTheCurrentFailClosedPod(t *testing.T) {
 		require.Equalf(t, 1, n, "%q reached inbound-events %d times", id, n)
 	}
 	require.Len(t, got, len(acked))
+}
+
+// currentDedups records the dedup id of each message the current pod's store source publishes to
+// inbound-events, and whether that publish was PubAcked.
+type currentDedups struct {
+	messaging.OrderedWriter
+	mu        sync.Mutex
+	dedups    map[string][]string
+	published map[string]bool
+}
+
+func (w *currentDedups) Publish(ctx context.Context, msg messaging.Message, done func(error)) {
+	id := string(msg.Value)
+	w.mu.Lock()
+	w.dedups[id] = append(w.dedups[id], msg.DedupID)
+	w.mu.Unlock()
+	w.OrderedWriter.Publish(ctx, msg, func(err error) {
+		if err == nil {
+			w.mu.Lock()
+			w.published[id] = true
+			w.mu.Unlock()
+		}
+		done(err)
+	})
+}
+
+func (w *currentDedups) of(id string) ([]string, bool) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return append([]string(nil), w.dedups[id]...), w.published[id]
+}
+
+// A REDELIVERY THAT CROSSES THE VERSION LINE IS ONE EVENT.
+//
+// The v1.10 reader forwards a store message to inbound-events, but the PubAck never reaches its
+// source, so the message stays unacknowledged. The v1.10 pod goes (as it does in a rollout), the
+// store redelivers the SAME sequence, and the current reader forwards it again. Inbound-events
+// suppresses the second publish only if both readers named it with the same dedup id: the two
+// builds compute that id independently (the frozen copy of the v1.10 helper and store view beside
+// the current ones), so a drift in its format, in the epoch it is built from or in the tenant it
+// is keyed on passes every same-version redelivery test and lands this one event twice.
+func TestAV110RedeliveryReachesTheCurrentReaderUnderTheSameDedupID(t *testing.T) {
+	srv, err := natsserver.NewServer(&natsserver.Options{Host: "127.0.0.1", Port: -1, JetStream: true,
+		StoreDir: dctest.JetStreamStoreDir(t), ServerName: "fce2e", NoLog: true, NoSigs: true,
+		MQTT: natsserver.MQTTOpts{Host: "127.0.0.1", Port: -1}})
+	require.NoError(t, err)
+	go srv.Start()
+	require.True(t, srv.ReadyForConnections(15*time.Second))
+	t.Cleanup(srv.Shutdown)
+	nc, err := nats.Connect(srv.ClientURL())
+	require.NoError(t, err)
+	t.Cleanup(nc.Close)
+	js, err := nc.JetStream()
+	require.NoError(t, err)
+	mqttURL := fmt.Sprintf("tcp://127.0.0.1:%d", dctest.MQTTPort(t, srv))
+
+	cur := &currentDedups{dedups: map[string][]string{}, published: map[string]bool{}}
+	podA := startE2EPod(t, srv.ClientURL(), "A-on", true, time.Now, func(w messaging.OrderedWriter) messaging.OrderedWriter {
+		cur.OrderedWriter = w
+		return cur
+	})
+	podA.startStore()
+	require.Eventually(t, func() bool { return podA.nmgr.MqttStoreSkipsDirectCopiesForTesting(t) },
+		30*time.Second, 50*time.Millisecond, "the from marks were never recorded")
+	// Only the v1.10 reader reads while the message is first delivered.
+	podA.stopStore()
+
+	const id = "crossver-000"
+	rec := newV110Record()
+	rec.lose[id] = true
+	old := startV110Pod(t, srv.ClientURL(), "O-v110", time.Now, rec)
+	require.True(t, old.reading(), "the v1.10 start-up did not start its store reader on a marked store")
+	dev := connectE2EDevice(t, mqttURL)
+	dev.publishAcked(id)
+	// The v1.10 publish landed; its PubAck was reported lost, so the store copy is unacknowledged.
+	awaitInbound(t, js, map[string]bool{id: true}, 30*time.Second, "the v1.10 forward")
+	require.Eventually(t, func() bool { return rec.lostCount(id) > 0 }, 30*time.Second, 50*time.Millisecond,
+		"the v1.10 writer never reported the lost PubAck")
+	old.stop()
+	frozen := rec.dedupsOf(id)
+	require.NotEmpty(t, frozen, "the v1.10 reader handed the message out with no record")
+	require.NotEmpty(t, frozen[0], "the v1.10 reader named no dedup id")
+	for _, d := range frozen {
+		require.Equal(t, frozen[0], d, "the v1.10 reader named one store sequence with two dedup ids")
+	}
+	_, publishedBefore := cur.of(id)
+	require.False(t, publishedBefore, "the current reader forwarded the message while it was suspended")
+
+	// The current reader takes the redelivery of the same store sequence once its ack wait ends.
+	podA.startStore()
+	require.Eventually(t, func() bool {
+		_, published := cur.of(id)
+		return published
+	}, 30*time.Second, 50*time.Millisecond, "the current reader never forwarded the redelivered message")
+	current, _ := cur.of(id)
+	for _, d := range current {
+		require.Equal(t, frozen[0], d, "the current reader named the redelivery with another dedup id than v1.10 did")
+	}
+	require.Eventually(t, func() bool {
+		ci, err := js.ConsumerInfo(messaging.MqttMessageStore, frozenEventsDurable(e2eInstance))
+		return err == nil && ci.NumPending == 0 && ci.NumAckPending == 0
+	}, 30*time.Second, 50*time.Millisecond, "the redelivered message was never acknowledged")
+	time.Sleep(time.Second)
+	require.Equal(t, map[string]int{id: 1}, inboundCounts(t, js), "inbound-events must hold the event exactly once")
 }
