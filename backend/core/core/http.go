@@ -94,7 +94,9 @@ func (ms *Microservice) NewOpsServer() *HttpServer {
 //
 // /readyz is also 503 while any HoldReadiness hold is set. A hold is revocable and
 // leaves /healthz, the gate and its consumers alone: it pulls the pod from its Service
-// endpoints and nothing else. Its name goes to the log, not to the body.
+// endpoints and nothing else. Its name goes to the log, not to the body. It is 503, too,
+// while any AddReadinessCondition condition fails, which /startupz does not read either, for
+// the same reason as the holds.
 //
 // /startupz is /readyz WITHOUT the holds: the gate is open, not draining, and the
 // process is live. 🔴 The startup probe must not read holds. A failed startup probe
@@ -128,7 +130,7 @@ func (ms *Microservice) RegisterProbes(gate *ReadinessGate) {
 	}
 
 	mux.HandleFunc("/readyz", func(w http.ResponseWriter, _ *http.Request) {
-		if started() && !ms.readinessHeld() {
+		if started() && !ms.readinessHeld() && ms.readinessConditionsMet() {
 			w.WriteHeader(http.StatusOK)
 			return
 		}

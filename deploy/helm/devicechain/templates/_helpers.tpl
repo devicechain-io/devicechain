@@ -54,7 +54,7 @@ inside the cluster only.
   {{- $standard := list "user-management" "device-management" "event-sources" "event-management" "device-state" "dashboard-management" "command-delivery" "notification-management" "event-processing" "update-management" -}}
   {{- $profiles := dict
       "default"     $standard
-      "full"        (concat $standard (list "ai-inference" "outbound-connectors" "mcp" "sparkplug-ingest" "lwm2m-ingest"))
+      "full"        (concat $standard (list "ai-inference" "outbound-connectors" "mcp" "sparkplug-ingest" "lwm2m-ingest" "automation"))
       "telemetry"   (list "user-management" "device-management" "event-sources" "event-management" "device-state" "dashboard-management")
       "ingest-only" (list "user-management" "device-management" "event-sources")
   -}}
@@ -72,8 +72,9 @@ inside the cluster only.
       "sparkplug-ingest"     (list "device-management")
       "lwm2m-ingest"         (list "device-management")
       "update-management"    (list "device-management")
+      "automation"           (list "device-management")
   -}}
-  {{- $known := list "user-management" "device-management" "event-sources" "event-management" "device-state" "dashboard-management" "command-delivery" "notification-management" "event-processing" "outbound-connectors" "mcp" "ai-inference" "sparkplug-ingest" "lwm2m-ingest" "update-management" -}}
+  {{- $known := list "user-management" "device-management" "event-sources" "event-management" "device-state" "dashboard-management" "command-delivery" "notification-management" "event-processing" "outbound-connectors" "mcp" "ai-inference" "sparkplug-ingest" "lwm2m-ingest" "update-management" "automation" -}}
 
   {{- $profile := .Values.profile | default "" -}}
   {{- $explicit := .Values.enabledFunctionalAreas | default (list) -}}
@@ -259,14 +260,15 @@ TestTheChartReadsTheIdentitySecretDcctlWrites holds the two together.
 {{/*
 devicechain.areasWithoutNatsLogin — the functional areas that never open a broker connection, and so
 hold no broker login and mount no login Secret: mcp fronts GraphQL over HTTP under the caller's own
-token, ai-inference calls model providers over HTTP. Every other area mounts exactly its own login.
+token, ai-inference calls model providers over HTTP, automation reads its peers over HTTP with an
+area-bound service token. Every other area mounts exactly its own login.
 
 🔴 A LIST OF EXEMPTIONS, NOT OF GRANTS: an area added to the catalog gets a login by default, and has
 to be named here to be let off. The Go side is config.NatsLoginAreas (backend/core/config); a test
 renders the chart and holds the two together.
 */}}
 {{- define "devicechain.areasWithoutNatsLogin" -}}
-mcp,ai-inference
+mcp,ai-inference,automation
 {{- end -}}
 
 {{/*
@@ -752,7 +754,7 @@ audience (every area except mcp), as a JSON array. It mirrors the roster in
 devicechain.enabledAreas (`$known`).
 */}}
 {{- define "devicechain.tokenAudienceAreaNames" -}}
-{{- list "user-management" "device-management" "event-sources" "event-management" "device-state" "dashboard-management" "command-delivery" "notification-management" "event-processing" "outbound-connectors" "ai-inference" "sparkplug-ingest" "lwm2m-ingest" "update-management" | toJson -}}
+{{- list "user-management" "device-management" "event-sources" "event-management" "device-state" "dashboard-management" "command-delivery" "notification-management" "event-processing" "outbound-connectors" "ai-inference" "sparkplug-ingest" "lwm2m-ingest" "update-management" "automation" | toJson -}}
 {{- end -}}
 
 {{/*

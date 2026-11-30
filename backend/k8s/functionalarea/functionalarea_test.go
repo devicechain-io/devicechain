@@ -190,6 +190,33 @@ func TestUpdateManagementIsInStandardProfile(t *testing.T) {
 	assert.ErrorContains(t, Validate([]FunctionalArea{UserManagement, area}), string(DeviceManagement))
 }
 
+// The automation area is a known, opt-in Preview area: in ProfileFull exactly once, in no other
+// profile, hard-dependent on device-management and soft on user-management.
+//
+// The area is spelled as a literal rather than through its constant on purpose: this test is the
+// failing-first check for the area joining the catalog, and it has to compile -- and fail by
+// value -- against a catalog that does not know it.
+func TestAutomationIsOptInArea(t *testing.T) {
+	area := FunctionalArea("automation")
+	assert.True(t, Known(area), "automation must be a known area")
+	n := 0
+	for _, a := range profiles[ProfileFull] {
+		if a == area {
+			n++
+		}
+	}
+	assert.Equal(t, 1, n, "full must carry automation exactly once")
+	for _, p := range []Profile{ProfileDefault, ProfileTelemetry, ProfileIngestOnly} {
+		assert.NotContains(t, profiles[p], area, "automation must not be in profile %s (it is a Preview, enabled deliberately)", p)
+	}
+	m, ok := ManifestFor(area)
+	assert.True(t, ok)
+	assert.Equal(t, []FunctionalArea{DeviceManagement}, m.HardDeps)
+	assert.Equal(t, []FunctionalArea{UserManagement}, m.SoftDeps)
+	assert.NoError(t, Validate([]FunctionalArea{UserManagement, DeviceManagement, area}))
+	assert.ErrorContains(t, Validate([]FunctionalArea{UserManagement, area}), string(DeviceManagement))
+}
+
 // The minimal valid explicit set is just the two core areas.
 func TestValidateAcceptsCoreOnly(t *testing.T) {
 	err := Validate([]FunctionalArea{UserManagement, DeviceManagement})

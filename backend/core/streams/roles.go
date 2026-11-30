@@ -12,11 +12,11 @@ const BrokerAdmin = "broker-admin"
 
 // PlatformAreas are the functional areas that exist, which is every area a declaration here
 // or in core/kv may name. A name outside it is a typo, and a typo in a role is a grant to
-// nobody that reads as a grant to somebody. mcp and ai-inference are listed although neither
-// opens a stream or a bucket, so that a declaration naming them is a statement about a real
+// nobody that reads as a grant to somebody. mcp, ai-inference and automation are listed although
+// none opens a stream or a bucket, so that a declaration naming them is a statement about a real
 // area and the absence of one is a statement too.
 var PlatformAreas = []string{
-	"ai-inference", "command-delivery", "dashboard-management", "device-management",
+	"ai-inference", "automation", "command-delivery", "dashboard-management", "device-management",
 	"device-state", "event-management", "event-processing", "event-sources",
 	"lwm2m-ingest", "mcp", "notification-management", "outbound-connectors",
 	"sparkplug-ingest", "update-management", "user-management",

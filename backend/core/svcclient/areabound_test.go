@@ -169,6 +169,44 @@ func TestAreaBoundClientAgainstAnOldIssuerGetsNoTokenAndNoFallback(t *testing.T)
 	}
 }
 
+// A v1.10 user-management serves the area-bound endpoint but, when the area's credential was never
+// mounted into it, answers 503 "not configured". That is the status a real rolling upgrade meets, not
+// the 404 of a v1.9 issuer, and it must mean the same thing: no token, nothing cached, and no second
+// attempt at the shared-secret endpoint that would mint anything for the secret.
+func TestAreaBoundClientAgainstAnUnconfiguredIssuerGetsNoTokenAndNoFallback(t *testing.T) {
+	withAreaCredential(t, testAreaCredential)
+	um := newRecordingUM(t, func(path string) int {
+		if path == auth.ServiceTokenPath {
+			return http.StatusOK
+		}
+		return http.StatusServiceUnavailable
+	})
+	c := New(um.cfg(), "the-shared-secret", "automation", []string{string(auth.TenantRead)})
+	target := okTarget(t)
+	for i := 0; i < 3; i++ {
+		err := c.Query(context.Background(), target.URL, "tenant-a", "query{x}", nil, nil)
+		if !errors.Is(err, ErrServiceToken) {
+			t.Fatalf("Query err = %v, want ErrServiceToken", err)
+		}
+		var se *StatusError
+		if !errors.As(err, &se) || se.Status != http.StatusServiceUnavailable {
+			t.Fatalf("the 503 is not carried: %v", err)
+		}
+	}
+	got := um.requests()
+	if len(got) == 0 {
+		t.Fatal("premise: the client never asked the issuer")
+	}
+	for _, r := range got {
+		if r.Path != auth.AreaServiceTokenPath || r.Secret != "" {
+			t.Fatalf("an area-bound client fell back: %+v", r)
+		}
+	}
+	if c.token != "" {
+		t.Fatal("a token was cached")
+	}
+}
+
 // No credential mounted: the client fails closed without contacting user-management at all, and
 // Peers is not ready — a shared secret in the configuration changes neither.
 func TestAreaBoundWithoutCredentialFailsClosed(t *testing.T) {

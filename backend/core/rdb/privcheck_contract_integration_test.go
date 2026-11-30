@@ -162,8 +162,11 @@ func TestVerifyRefusesExecutableSecurityDefinerRoutines(t *testing.T) {
 		err := f.asRole().Exec(call).Error
 		assert.Equal(t, "42501", sqlState(err), "after the job the role must not execute it: %v", err)
 		assert.Equal(t, fxSentinelVal, sentinel())
+		// The job takes EXECUTE away, and the routine still exists: it is refused all the same,
+		// since a trigger or a referential action runs it without asking for EXECUTE.
 		_, err = f.serve(1, fxManifest())
-		require.NoError(t, err, "a routine the role cannot execute is no refusal")
+		require.Error(t, err)
+		assert.Equal(t, []int{11}, refusedChecks(t, err), "%v", err)
 	})
 
 	t.Run("created after the job, PUBLIC gets no EXECUTE", func(t *testing.T) {
@@ -180,7 +183,8 @@ func TestVerifyRefusesExecutableSecurityDefinerRoutines(t *testing.T) {
 		assert.Equal(t, "42501", sqlState(err), "%v", err)
 		assert.Equal(t, fxSentinelVal, sentinel())
 		_, err = f.serve(1, fxManifest())
-		require.NoError(t, err)
+		require.Error(t, err, "a definer routine is refused whatever its ACL")
+		assert.Equal(t, []int{11}, refusedChecks(t, err), "%v", err)
 	})
 
 	t.Run("a routine grant option is refused", func(t *testing.T) {

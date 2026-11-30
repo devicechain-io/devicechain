@@ -5,6 +5,7 @@ package bootstrap
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/url"
 	"regexp"
@@ -19,10 +20,20 @@ import (
 	"k8s.io/client-go/kubernetes/fake"
 )
 
-// The area-bound relational area is not in the catalog until its skeleton lands, so the tests that
-// need one stand device-management in for it: a relational area every profile runs, through the one
-// seam that decides membership (isAreaBound). Nothing outside a test assigns the seam.
+// The catalog has no area with a database login of its own yet: automation is area-bound but its
+// credential and migration Job are not wired (areaLoginWired). The tests that need one stand an area
+// in for it through the seams that decide membership (isAreaBound, hasAreaLogin): device-management,
+// a relational area every profile runs, or mcp, an area-bound area that opens no pool. Nothing
+// outside a test assigns the seams.
 const standInArea = "device-management"
+
+func standInAreaBound(t *testing.T, area string) {
+	t.Helper()
+	prev, prevLogin := isAreaBound, hasAreaLogin
+	t.Cleanup(func() { isAreaBound, hasAreaLogin = prev, prevLogin })
+	isAreaBound = func(a string) bool { return a == area }
+	hasAreaLogin = func(a string) bool { return a == area }
+}
 
 var everyProfile = []functionalarea.Profile{
 	functionalarea.ProfileDefault, functionalarea.ProfileFull,
@@ -91,6 +102,68 @@ func TestAnInstanceWithNoAreaBoundRelationalAreaKeepsItsNumbers(t *testing.T) {
 	}
 	if need.Instance == legacyInstanceLimit(t, functionalarea.ProfileDefault) || len(need.Areas) != 1 {
 		t.Fatalf("the control did not move: an area-bound relational area left the need at %+v", need)
+	}
+}
+
+// 🔴 AUTOMATION IS AREA-BOUND BUT HAS NO AREA LOGIN YET: its pods load the instance's credential
+// and run their own migrations, so the full profile sizes its pool on the instance's login, with no
+// migration Job and no automation login. The premise is checked first: the area IS area-bound, so
+// this is the split being withheld, not an area the split never applied to.
+func TestAutomationIsSizedOnTheInstanceLoginUntilItsCredentialIsWired(t *testing.T) {
+	if !isAreaBound("automation") {
+		t.Fatal("premise: automation is not area-bound")
+	}
+	if hasAreaLogin("automation") {
+		t.Fatal("automation is sized as an area login, but its pods still sign in as the instance")
+	}
+	st := mintState(t)
+	st.Profile = string(functionalarea.ProfileFull)
+	need, err := instanceConnectionNeed(st)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(need.Areas) != 0 {
+		t.Errorf("the full profile requires area logins %v; automation's is not wired yet", need.Areas)
+	}
+	if want := legacyInstanceLimit(t, functionalarea.ProfileFull); need.Instance != want || need.total() != want {
+		t.Errorf("the full profile needs %+v (total %d), want %d on the instance's login", need, need.total(), want)
+	}
+	if jobs := releaseHookJobs(st); len(jobs) != 1 {
+		t.Errorf("the full profile reports hook Jobs %v; automation's migrations run in its pods", jobs)
+	}
+}
+
+// 🔴 AN AREA IS SIZED AS AN AREA LOGIN EXACTLY WHEN THE CHART WIRES ONE: its pods mount the area's
+// database Secret and its migration Job is rendered. Sized as a login while its pods still read the
+// instance's credential, an exactly-fitting instance is refused for a Job that never runs and the
+// pods draw on an allowance that no longer counts them; wired but not sized, the login is never
+// provisioned. Checked against the full profile's render, for every area-bound relational area.
+func TestAnAreaLoginIsSizedOnlyWhenTheChartWiresIt(t *testing.T) {
+	st := mintState(t)
+	st.Profile = string(functionalarea.ProfileFull)
+	st.ImageRegistry, st.ImageVersion = DefaultImageRegistry, "v0.0.0-test"
+	st.Values["ingressHost"] = "localhost"
+	st.Values["secretsRootKey"] = "MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY="
+	b, err := json.Marshal(renderChartDocs(t, shippedChart(t), helmValues(st)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	rendered := string(b)
+	checked := 0
+	for a := range relationalAreas {
+		if !isAreaBound(string(a)) {
+			continue
+		}
+		checked++
+		wired := strings.Contains(rendered, areaDatabaseSecretName(st.Instance, string(a))) &&
+			strings.Contains(rendered, areaMigrateJobName(st.Instance, string(a)))
+		if got := hasAreaLogin(string(a)); got != wired {
+			t.Errorf("area %s is sized as an area login: %v, but the chart wires its credential and migration Job: %v",
+				a, got, wired)
+		}
+	}
+	if checked == 0 {
+		t.Fatal("no area-bound relational area was checked; the catalog has automation")
 	}
 }
 
@@ -181,13 +254,13 @@ func TestAreaMigrateJobNameFitsAtTheLongestInstanceName(t *testing.T) {
 		t.Errorf("a name that fits was changed: %q", got)
 	}
 	seen := map[string]string{}
-	for _, a := range append([]string{"automation"}, func() []string {
+	for _, a := range func() []string {
 		var out []string
 		for a := range relationalAreas {
 			out = append(out, string(a))
 		}
 		return out
-	}()...) {
+	}() {
 		name := areaMigrateJobName(longest, a)
 		if len(name) > maxJobNameLen || !dnsLabel.MatchString(name) {
 			t.Errorf("area %s's migration Job at a %d-character instance is %q (%d), not a valid label value",

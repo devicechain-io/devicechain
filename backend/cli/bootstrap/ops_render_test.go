@@ -10,6 +10,7 @@ import (
 
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/stretchr/testify/require"
+	"helm.sh/helm/v3/pkg/chart"
 	"sigs.k8s.io/yaml"
 )
 
@@ -151,7 +152,8 @@ func TestRenderedOperationsStayOffPublicRoutes(t *testing.T) {
 // its threshold is spent, so on /readyz a hold taken at boot would become a crash loop.
 // Every other area's startup probe stays on /readyz, because an older image of that
 // area serves no /startupz and must still start on this pod spec during a rolling
-// upgrade. No profile deploys an area-bound area yet, so mcp stands in for one.
+// upgrade. The full profile deploys automation, the one area-bound area; mcp stands in for
+// another, so the rule is shown to follow the list and not the area's name.
 func TestChartProbesTargetTheirOwnEndpoints(t *testing.T) {
 	check := func(t *testing.T, docs []map[string]interface{}, bound string) {
 		t.Helper()
@@ -190,16 +192,39 @@ func TestChartProbesTargetTheirOwnEndpoints(t *testing.T) {
 	st.ImageRegistry, st.ImageVersion = DefaultImageRegistry, "v0.0.0-test"
 	st.Values["ingressHost"] = "localhost"
 	st.Values["secretsRootKey"] = "MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY="
-	for _, profile := range []string{"default", "full"} {
+	for profile, bound := range map[string]string{"default": "", "full": "automation"} {
 		st.Profile = profile
 		t.Run("shipped list/"+profile, func(t *testing.T) {
-			check(t, renderChartDocs(t, chartWithAreaBound(t, "automation"), helmValues(st)), "")
+			check(t, renderChartDocs(t, chartWithAreaBound(t, "automation"), helmValues(st)), bound)
 		})
 	}
 	st.Profile = "full"
 	t.Run("an area-bound stand-in", func(t *testing.T) {
 		check(t, renderChartDocs(t, chartWithAreaBound(t, "mcp"), helmValues(st)), "mcp")
 	})
+}
+
+// chartWithAreaBound loads the embedded chart and, for the test, makes devicechain.areaBoundAreas
+// name `area` instead of automation. Everything else is the shipped chart.
+func chartWithAreaBound(t *testing.T, area string) *chart.Chart {
+	t.Helper()
+	ch, err := loadEmbeddedChart()
+	if err != nil {
+		t.Fatal(err)
+	}
+	const define = "{{- define \"devicechain.areaBoundAreas\" -}}\nautomation\n{{- end -}}"
+	for _, f := range ch.Templates {
+		if f.Name != "templates/_helpers.tpl" {
+			continue
+		}
+		if !strings.Contains(string(f.Data), define) {
+			t.Fatal("devicechain.areaBoundAreas is not defined as this test expects; update the test with the helper")
+		}
+		if area != "automation" {
+			f.Data = []byte(strings.Replace(string(f.Data), define, strings.Replace(define, "automation", area, 1), 1))
+		}
+	}
+	return ch
 }
 
 func hasOpsPort(c map[string]interface{}) bool {

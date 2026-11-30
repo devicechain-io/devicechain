@@ -50,9 +50,10 @@ func TestAnAreaWithoutItsLoginDoesNotStartOnTheSharedOne(t *testing.T) {
 		"a refused load must not leave a usable configuration behind")
 }
 
-// ...and the areas that never connect are not held to one: mcp and ai-inference mount no Secret.
+// ...and the areas that never connect are not held to one: mcp, ai-inference and automation mount
+// no Secret.
 func TestAnAreaThatNeverConnectsNeedsNoLogin(t *testing.T) {
-	for _, area := range []string{"mcp", "ai-inference"} {
+	for _, area := range []string{"mcp", "ai-inference", "automation"} {
 		t.Run(area, func(t *testing.T) {
 			t.Setenv(ENV_MS_FUNCTIONAL_AREA, area)
 			t.Setenv(config.EnvNatsUser, "")

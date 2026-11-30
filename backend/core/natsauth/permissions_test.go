@@ -109,7 +109,7 @@ func allAreaPermissions(t *testing.T) map[string]Permissions {
 func TestEveryLoginAreaHasGeneratedPermissionsAndNoOtherDoes(t *testing.T) {
 	all := allAreaPermissions(t)
 	require.Len(t, all, len(config.NatsLoginAreas()))
-	for _, exempt := range []string{"mcp", "ai-inference", "not-an-area"} {
+	for _, exempt := range []string{"mcp", "ai-inference", "automation", "not-an-area"} {
 		_, err := AreaPermissions(permInstance, exempt)
 		require.Error(t, err, "an area with no login must not be given a grant: %s", exempt)
 	}
