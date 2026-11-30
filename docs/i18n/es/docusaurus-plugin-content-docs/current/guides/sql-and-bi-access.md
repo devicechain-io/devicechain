@@ -30,7 +30,7 @@ sobre rangos largos.
 | Vista | Qué contiene |
 | --- | --- |
 | `analytics.events` | El sobre base del evento: dispositivo, tipo, tiempos, origen |
-| `analytics.measurement_events` | Lecturas numéricas con nombre, con unidad y tipo de dato |
+| `analytics.measurement_events` | Lecturas con nombre, con unidad y tipo de dato; el valor está en `value` para los números y en `text_value` para las lecturas `STRING` |
 | `analytics.measurement_rollups` | Suma / mín. / máx. / recuento por minuto, por dispositivo y métrica |
 | `analytics.location_events` | Posiciones — latitud, longitud, elevación, precisión, velocidad y rumbo. Requiere la concesión de posición; consulta [La posición es una concesión aparte](#position-is-a-separate-grant) |
 | `analytics.alert_events` | Alertas reportadas por el dispositivo |
