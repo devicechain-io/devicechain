@@ -608,7 +608,8 @@ func TestThresholdStaleReadingInsideTheBudget(t *testing.T) {
 
 // TestThresholdHoldsStateOnlyForRaisedSeries pins the bounded memory contract: series that
 // never raise hold nothing. Raised alarms hold their latch and optionally a cursor. A cleared
-// alarm retains only a falling-edge memo until its recording frontier passes the retention horizon.
+// alarm retains a falling-edge memo until its recording frontier passes the retention horizon,
+// and the instant of its last fall after that.
 func TestThresholdHoldsStateOnlyForRaisedSeries(t *testing.T) {
 	const n = 2000
 	e := NewEngine([]Rule{thresholdRule}, 5*time.Second)
@@ -671,7 +672,39 @@ func TestThresholdHoldsStateOnlyForRaisedSeries(t *testing.T) {
 	}
 	e.Advance(at(1008))
 	bare.Advance(at(1008))
-	snapEq("every falling memo expired")
+	// Once the memos have expired, each cleared alarm keeps exactly one thing: the instant of its
+	// last fall (Engine.lastFall), which the fold holds at any age. It is not a live key.
+	a, err := e.Snapshot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var expired snapshot
+	if err := json.Unmarshal(a, &expired); err != nil {
+		t.Fatal(err)
+	}
+	if len(expired.LastFall) != 10 || len(expired.Fell) != 0 {
+		t.Fatalf("every falling memo expired: want ten last falls and no memo, got %d and %d", len(expired.LastFall), len(expired.Fell))
+	}
+	for _, x := range expired.LastFall {
+		if !x.At.Equal(at(402)) {
+			t.Fatalf("last fall of %s at %v, want %v", x.Series, x.At, at(402))
+		}
+	}
+	expired.LastFall = nil
+	stripped, err := json.Marshal(expired)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b2, err := bare.Snapshot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(stripped, b2) {
+		t.Fatalf("every falling memo expired: beyond the last falls the checkpoint is %d bytes, an engine with no readings %d", len(stripped), len(b2))
+	}
+	if k := e.LiveKeyCounts()["r"]; k != 0 {
+		t.Fatalf("every falling memo expired: live keys = %d, want 0", k)
+	}
 }
 
 // TestThresholdRaisedCursorHasNoFrontierHorizon: a raised device that has gone quiet refuses an
