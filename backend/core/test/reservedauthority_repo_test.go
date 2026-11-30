@@ -23,8 +23,9 @@ import (
 // The constant name and the wire spelling are both listed: a resolver may check either.
 //
 // When the consuming feature ships, its entry leaves this table in the same change.
+//
+// intent:read left it with the automation area, whose automationInfo is its first consumer.
 var reservedAuthorities = []struct{ constant, name string }{
-	{"IntentRead", "intent:read"},
 	{"IntentWrite", "intent:write"},
 }
 

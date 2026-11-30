@@ -7,6 +7,7 @@ import (
 	gormigrate "github.com/go-gormigrate/gormigrate/v2"
 
 	aiinference "github.com/devicechain-io/dc-ai-inference/schema"
+	automation "github.com/devicechain-io/dc-automation/schema"
 	commanddelivery "github.com/devicechain-io/dc-command-delivery/model"
 	dashboardmanagement "github.com/devicechain-io/dc-dashboard-management/model"
 	devicemanagement "github.com/devicechain-io/dc-device-management/schema"
@@ -62,6 +63,7 @@ func (a area) schemas() []string {
 // reproduces the golden the incremental chain produced.
 var areas = []area{
 	{name: "ai-inference", migrations: aiinference.Migrations},
+	{name: "automation", migrations: automation.Migrations},
 	{name: "command-delivery", migrations: commanddelivery.Migrations},
 	{name: "dashboard-management", migrations: dashboardmanagement.Migrations},
 	{name: "device-management", migrations: devicemanagement.Migrations},

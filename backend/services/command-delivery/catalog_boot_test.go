@@ -75,7 +75,7 @@ func TestStartsUnderItsDeclaredCatalog(t *testing.T) {
 
 	ctx := context.Background()
 	require.NoError(t, Svc.Initialize(ctx), "initialize under the catalog")
-	dctest.UseFreeTCPPort(t, &service.ProbesPort)
+	dctest.UseEphemeralTCPPort(t, &service.ProbesPort)
 	NatsManager = Svc.Nats
 	t.Cleanup(func() {
 		_ = Svc.Stop(ctx)

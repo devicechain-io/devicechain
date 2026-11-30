@@ -93,6 +93,13 @@ func TestStructLiteralMicroserviceMethods(t *testing.T) {
 			ms.ReleaseReadiness("never-held")
 			assert.False(t, ms.readinessHeld())
 		}},
+		// Readiness conditions work at their zero value: a struct literal has none, and one
+		// added is evaluated by the probe exactly as on a constructed Microservice.
+		{name: "AddReadinessCondition", call: func(t *testing.T, ms *Microservice) {
+			assert.True(t, ms.readinessConditionsMet())
+			ms.AddReadinessCondition("never", func() error { return errors.New("not yet") })
+			assert.False(t, ms.readinessConditionsMet())
+		}},
 		{name: "NewHttpServer", call: func(t *testing.T, ms *Microservice) { assert.NotNil(t, ms.NewHttpServer(0)) }},
 		{name: "NewOpsServer", call: func(t *testing.T, ms *Microservice) {
 			server := ms.NewOpsServer()

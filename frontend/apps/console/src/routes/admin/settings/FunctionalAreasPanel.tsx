@@ -15,7 +15,7 @@ export const FUNCTIONAL_AREAS = [
   'user-management', 'device-management', 'event-sources', 'event-management',
   'device-state', 'dashboard-management', 'command-delivery', 'notification-management',
   'event-processing', 'outbound-connectors', 'mcp', 'ai-inference',
-  'sparkplug-ingest', 'lwm2m-ingest', 'update-management',
+  'sparkplug-ingest', 'lwm2m-ingest', 'update-management', 'automation',
 ] as const;
 
 export function FunctionalAreasPanel() {

@@ -19,6 +19,7 @@ user-management
 
 [full]
 ai-inference
+automation
 command-delivery
 dashboard-management
 device-management

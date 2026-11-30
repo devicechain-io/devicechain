@@ -172,6 +172,7 @@ func TestVerifyRefusesAnEnabledDefinerEventTrigger(t *testing.T) {
 
 	t.Run("approved by name", func(t *testing.T) {
 		defer rdb.ApproveEventTriggersForTest("fx_evt")()
+		defer rdb.ApproveDefinerRoutinesForTest(rdb.DefinerApproval{Schema: "public", Signature: "fx_evt()"})()
 		_, err := f.serve(1, fxManifest())
 		require.NoError(t, err, "an approved event trigger is no refusal")
 	})
@@ -181,6 +182,7 @@ func TestVerifyRefusesAnEnabledDefinerEventTrigger(t *testing.T) {
 	require.Equal(t, "pwned", sentinel(), "control: the event trigger must fire on the role's statement")
 
 	fxExec(t, f.super, `ALTER EVENT TRIGGER fx_evt DISABLE`)
+	defer rdb.ApproveDefinerRoutinesForTest(rdb.DefinerApproval{Schema: "public", Signature: "fx_evt()"})()
 	_, err = f.serve(1, fxManifest())
 	require.NoError(t, err, "a disabled event trigger fires on nothing and is no refusal")
 }
@@ -208,47 +210,24 @@ func TestVerifyRefusesADefinerLoginTrigger(t *testing.T) {
 	require.Equal(t, "pwned", sentinel(), "control: the role's own login must run the owner's code")
 }
 
-// TestTheExtensionExemptionCoversACallableRoutineOnly: no stock extension on the test images
-// exercises the exemption (TimescaleDB grants the role no SECURITY DEFINER routine; dblink
-// withholds its one from PUBLIC), so the fixture makes routines extension members, which records
-// their ACL as the extension's initial privileges. A member routine the role may only CALL is let
-// through as installed and refused once granted beyond that. A member trigger function ATTACHED
-// to a table the role writes is refused as installed: membership says who may call a routine,
-// not that it was meant to be attached there.
-func TestTheExtensionExemptionCoversACallableRoutineOnly(t *testing.T) {
+// TestAnApprovedDefinerRoutineIsNotApprovedToBeAttached: an approval says a routine may exist and
+// be called, not that it may be attached where the role writes. An approved SECURITY DEFINER
+// trigger function attached to a table the role writes is still refused.
+func TestAnApprovedDefinerRoutineIsNotApprovedToBeAttached(t *testing.T) {
 	f := newGrantFixture(t)
 	require.NoError(t, f.migrate(1, fxManifest()))
 	fxExec(t, f.super,
-		`CREATE FUNCTION public.fx_ext_definer() RETURNS int LANGUAGE sql SECURITY DEFINER AS 'SELECT 1'`,
-		`ALTER EXTENSION plpgsql ADD FUNCTION public.fx_ext_definer()`)
-	var exec bool
-	require.NoError(t, f.super.Raw(`SELECT has_function_privilege(?, 'public.fx_ext_definer()', 'EXECUTE')`, f.role).
-		Scan(&exec).Error)
-	require.True(t, exec, "premise: the role can execute the extension's SECURITY DEFINER routine")
+		`CREATE FUNCTION public.fx_ext_trigger() RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER AS `+
+			`$$ BEGIN RETURN NEW; END $$`,
+		`ALTER EXTENSION plpgsql ADD FUNCTION public.fx_ext_trigger()`)
+	defer rdb.ApproveDefinerRoutinesForTest(rdb.DefinerApproval{Extension: "plpgsql", Schema: "public", Signature: "fx_ext_trigger()"})()
 	_, err := f.serve(1, fxManifest())
-	require.NoError(t, err, "a callable extension routine as installed must not refuse the start")
+	require.NoError(t, err, "control: the approved routine, unattached, is no refusal")
 
-	t.Run("callable, granted beyond its install ACL", func(t *testing.T) {
-		qr := rdb.QuoteIdentifier(f.role)
-		fxExec(t, f.super, fmt.Sprintf(`GRANT EXECUTE ON FUNCTION public.fx_ext_definer() TO %s`, qr))
-		t.Cleanup(func() {
-			_ = f.super.Exec(fmt.Sprintf(`REVOKE EXECUTE ON FUNCTION public.fx_ext_definer() FROM %s`, qr)).Error
-		})
-		_, err := f.serve(1, fxManifest())
-		require.Error(t, err)
-		assert.Equal(t, []int{11}, refusedChecks(t, err), "%v", err)
-		assert.Contains(t, err.Error(), "public.fx_ext_definer()")
-	})
-
-	t.Run("attached as installed", func(t *testing.T) {
-		fxExec(t, f.super,
-			`CREATE FUNCTION public.fx_ext_trigger() RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER AS `+
-				`$$ BEGIN RETURN NEW; END $$`,
-			`ALTER EXTENSION plpgsql ADD FUNCTION public.fx_ext_trigger()`,
-			`CREATE TRIGGER fx_ext AFTER INSERT ON "fx-area".fx_widgets FOR EACH ROW EXECUTE FUNCTION public.fx_ext_trigger()`)
-		_, err := f.serve(1, fxManifest())
-		require.Error(t, err, "an extension's definer trigger function attached where the role writes must refuse")
-		assert.Equal(t, []int{11}, refusedChecks(t, err), "%v", err)
-		assert.Contains(t, err.Error(), "public.fx_ext_trigger()")
-	})
+	fxExec(t, f.super,
+		`CREATE TRIGGER fx_ext AFTER INSERT ON "fx-area".fx_widgets FOR EACH ROW EXECUTE FUNCTION public.fx_ext_trigger()`)
+	_, err = f.serve(1, fxManifest())
+	require.Error(t, err, "an approved definer trigger function attached where the role writes must refuse")
+	assert.Equal(t, []int{11}, refusedChecks(t, err), "%v", err)
+	assert.Contains(t, err.Error(), "trigger fx_ext on")
 }
