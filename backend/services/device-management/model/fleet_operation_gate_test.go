@@ -97,10 +97,10 @@ func fleetBaselineActivation(tag string) (kinds, trigger bool, err error) {
 // working directory's).
 func fleetBaselineActivationIn(repo, tag string) (kinds, trigger bool, err error) {
 	git := func(args ...string) (string, error) {
-		if repo != "" {
-			args = append([]string{"-C", repo}, args...)
+		if repo == "" {
+			return fleetGit(args...)
 		}
-		return fleetGit(args...)
+		return fleetGitIn(repo, args...)
 	}
 	read := func(dir string) (map[string]string, error) {
 		// Not recursive: subpackages and testdata are not the package.
@@ -118,7 +118,9 @@ func fleetBaselineActivationIn(repo, tag string) (kinds, trigger bool, err error
 		}
 		// One process for every blob: a git per file costs minutes on a slow process spawn.
 		cmd := exec.Command("git", "cat-file", "--batch")
-		cmd.Dir = repo
+		if repo != "" {
+			cmd.Dir, cmd.Env = repo, fleetRepoEnv()
+		}
 		cmd.Stdin = strings.NewReader(request.String())
 		out, err := cmd.Output()
 		if err != nil {
@@ -291,6 +293,29 @@ func fleetGit(args ...string) (string, error) {
 		return "", fmt.Errorf("git %v: %w: %s", args, err, data)
 	}
 	return strings.TrimSpace(string(data)), nil
+}
+
+// fleetGitIn runs git in the repository at repo alone: an inherited GIT_DIR (a containerised gate
+// sets one) or GIT_WORK_TREE would otherwise point it back at the working repository.
+func fleetGitIn(repo string, args ...string) (string, error) {
+	cmd := exec.Command("git", append([]string{"-C", repo}, args...)...)
+	cmd.Env = fleetRepoEnv()
+	data, err := cmd.CombinedOutput()
+	if err != nil {
+		return "", fmt.Errorf("git %v: %w: %s", args, err, data)
+	}
+	return strings.TrimSpace(string(data)), nil
+}
+
+// fleetRepoEnv is the environment without any GIT_ variable.
+func fleetRepoEnv() []string {
+	var env []string
+	for _, kv := range os.Environ() {
+		if !strings.HasPrefix(strings.ToUpper(kv), "GIT_") {
+			env = append(env, kv)
+		}
+	}
+	return env
 }
 
 func fleetEnforcementInSources(sources map[string]string) bool {
@@ -600,7 +625,7 @@ func TestFleetBaselineActivationReadsOnlyThePackages(t *testing.T) {
 	repo := t.TempDir()
 	git := func(args ...string) {
 		t.Helper()
-		if _, err := fleetGit(append([]string{"-C", repo, "-c", "user.name=gate", "-c", "user.email=gate@example.invalid", "-c", "commit.gpgsign=false", "-c", "tag.gpgsign=false"}, args...)...); err != nil {
+		if _, err := fleetGitIn(repo, append([]string{"-c", "user.name=gate", "-c", "user.email=gate@example.invalid", "-c", "commit.gpgsign=false", "-c", "tag.gpgsign=false"}, args...)...); err != nil {
 			t.Fatal(err)
 		}
 	}
