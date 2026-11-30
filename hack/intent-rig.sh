@@ -1024,8 +1024,6 @@ um="$api/api/user-management"
 auto="$api/api/automation"
 ingress_ca=""
 admin_token=""
-member_email="intent-rig@$tenant_a.test"
-member_password=""
 tenant_token=""
 
 curl_revoke=()
