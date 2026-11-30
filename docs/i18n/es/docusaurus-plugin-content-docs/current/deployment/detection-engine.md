@@ -739,7 +739,7 @@ mediciones que necesita.
 :::note Presupuestos del motor y techos explícitos del nivel
 Los umbrales del motor para reglas, claves vivas y muestras retenidas generan métricas y logs al superarse. Las claves vivas y muestras retenidas solo se miden. Device-management aplica `rulesPerTenant` al publicar y revertir solo si el nivel lo fija explícitamente. Cuenta las reglas habilitadas en las instantáneas activas de todo el inquilino; no cuenta borradores ni versiones sustituidas. Mantener o reducir el número de reglas del perfil siempre se permite sin consultar el techo, incluso si se supera. Un valor ausente o `null` no aplica el umbral informativo de 500. Durante una actualización gradual, un esquema antiguo de user-management también significa que no hay techo explícito. Otros fallos de consulta solo rechazan cambios que añaden reglas. Vigila `DetectTenantOverStateBudget` para detectar presión sobre el estado del motor.
 
-Vigila **las tres** dimensiones de memoria. Fallan en direcciones distintas y ninguna implica a las
+Vigila **las cuatro** dimensiones de memoria. Fallan en direcciones distintas y ninguna implica a las
 otras, así que cualquiera de ellas leída por separado puede parecer sana mientras el motor se llena:
 
 | Métrica | Cuenta | Se mueve cuando |
@@ -747,11 +747,16 @@ otras, así que cualquiera de ellas leída por separado puede parecer sana mient
 | `devicechain_eventprocessing_detect_live_keys` | ventanas y temporizadores abiertos | muchos dispositivos repartidos sobre muchas reglas |
 | `devicechain_eventprocessing_detect_retained_samples` | lecturas retenidas dentro de las ventanas abiertas | una regla de ventana larga sobre un dispositivo con mucho tráfico: **una** clave viva y cientos de miles de lecturas |
 | `devicechain_eventprocessing_detect_pending_timers` | entradas en el montículo de temporizadores, una por cada temporizador de silencio, sesión o espera armado | muchos dispositivos bajo una regla de ausencia o de sesión: sigue a las claves armadas, no la frecuencia de los reportes |
+| `devicechain_eventprocessing_detect_fall_floors` | la hora de la última resolución, una por cada regla y dispositivo que alguna vez se resolvió | muchos dispositivos cuyas alarmas se resolvieron: no baja cuando se recuperan |
 
 La segunda existe porque la primera queda plana precisamente en el caso que agota la memoria más
 rápido: una regla de ventana larga sobre un solo dispositivo con mucho tráfico. Solo las dos primeras tienen techos por inquilino; el montículo de
 temporizadores se reporta como un total de toda la instancia, porque atribuirlo a un inquilino
-exigiría recorrerlo entero en cada punto de control.
+exigiría recorrerlo entero en cada punto de control. El recuento de últimas resoluciones también es
+un total de toda la instancia sin techo: cada entrada se conserva para que una lectura atrasada
+anterior a la resolución nunca deje una regla activada sobre una alarma resuelta, se conserva cuando
+un dispositivo sale del alcance de cualquier regla que no sea de ausencia, y por lo demás solo la
+libera eliminar la regla o el dispositivo.
 :::
 
 ### Qué tan rápido se aplican las alarmas {#how-fast-alarms-are-applied}

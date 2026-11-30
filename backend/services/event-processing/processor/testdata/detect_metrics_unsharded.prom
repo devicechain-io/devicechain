@@ -183,6 +183,9 @@ devicechain_eventprocessing_detect_fact_reconcile_repairs_total{projection="attr
 devicechain_eventprocessing_detect_fact_reconcile_repairs_total{projection="profile_active"} 0
 devicechain_eventprocessing_detect_fact_reconcile_repairs_total{projection="roster"} 0
 devicechain_eventprocessing_detect_fact_reconcile_repairs_total{projection="rules"} 0
+# HELP devicechain_eventprocessing_detect_fall_floors Retained last-clear instants: one per rule and device that has cleared, kept without expiry (also across a descope) so a breach older than the clear is never latched. Not counted in any tenant budget.
+# TYPE devicechain_eventprocessing_detect_fall_floors gauge
+devicechain_eventprocessing_detect_fall_floors 0
 # HELP devicechain_eventprocessing_detect_fanout_eval_errors_total Leaf-predicate evaluation errors during fan-out (the sample is skipped for that rule, not fed as a non-match).
 # TYPE devicechain_eventprocessing_detect_fanout_eval_errors_total counter
 devicechain_eventprocessing_detect_fanout_eval_errors_total 0
