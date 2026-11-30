@@ -58,7 +58,13 @@ func TestRenderedOperationsStayOffPublicRoutes(t *testing.T) {
 					"profile":       profile,
 					"ingress":       map[string]interface{}{"enabled": true, "controller": controller},
 					"networkPolicy": map[string]interface{}{"enabled": profile == "full"},
-					"instance":      map[string]interface{}{"areaDatabaseSecrets": namedAreaLoginSecrets("dctest")},
+					"instance": map[string]interface{}{"areaDatabaseSecrets": namedAreaLoginSecrets("dctest"),
+						// A broker that authenticates: the chart refuses automation, which profile full
+						// ships, onto one that does not.
+						"config": map[string]interface{}{"infrastructure": map[string]interface{}{
+							"nats": map[string]interface{}{"auth": map[string]interface{}{"areaLogins": true}},
+						}},
+					},
 				})
 				require.NoError(t, err)
 				var docs []map[string]interface{}
@@ -199,10 +205,6 @@ func TestChartProbesTargetTheirOwnEndpoints(t *testing.T) {
 			check(t, renderChartDocs(t, chartWithAreaBound(t, "automation"), helmValues(st)), bound)
 		})
 	}
-	st.Profile = "full"
-	t.Run("an area-bound stand-in", func(t *testing.T) {
-		check(t, renderChartDocs(t, chartWithAreaBound(t, "mcp"), helmValues(st)), "mcp")
-	})
 }
 
 // chartWithAreaBound loads the embedded chart and, for the test, makes devicechain.areaBoundAreas

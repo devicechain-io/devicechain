@@ -2857,12 +2857,30 @@ jobs:
           # now seals the token-signing key under it, and runs in every profile.
           refuses "no root key, ingest-only" "rootKey is required" --set profile=ingest-only
           # automation's pods sign in as a database login the release cannot create: an enabled
-          # automation with no Secret named for that login is refused before any hook runs.
+          # automation with no Secret named for that login is refused before any hook runs. The broker
+          # authenticates, as every dcctl-built instance's does: the chart refuses an area-bound area
+          # onto one that does not, and that refusal would otherwise answer first.
           FULL=(--set "instance.config.infrastructure.secrets.rootKey=$KEY" --set profile=full
-            --set ingress.enabled=true --set ingress.host=localhost --set ingress.tls.enabled=false)
+            --set ingress.enabled=true --set ingress.host=localhost --set ingress.tls.enabled=false
+            --set instance.config.infrastructure.nats.auth.areaLogins=true)
           refuses "automation without its database login Secret" "instance.areaDatabaseSecrets.automation" "${FULL[@]}"
           renders "automation with its database login Secret named" "${FULL[@]}" \
             --set instance.areaDatabaseSecrets.automation=dci-devicechain-rdb-automation
+          # No extraEnv entry may set a DC_RDB_* variable, in any area: a duplicate name later in the
+          # env list wins, so it would replace the database login the chart projects from the area's
+          # own Secret. The control is the same release with an ordinary extraEnv entry.
+          refuses "an extraEnv entry overriding the area's database login" "extraEnv sets DC_RDB_PASSWORD" "${FULL[@]}" \
+            --set instance.areaDatabaseSecrets.automation=dci-devicechain-rdb-automation \
+            --set 'functionalAreas.automation.extraEnv[0].name=DC_RDB_PASSWORD' \
+            --set 'functionalAreas.automation.extraEnv[0].value=not-its-own'
+          refuses "an extraEnv entry setting DC_RDB_* in an area without a login of its own" "extraEnv sets DC_RDB_USER" \
+            --set "instance.config.infrastructure.secrets.rootKey=$KEY" \
+            --set 'functionalAreas.device-state.extraEnv[0].name=DC_RDB_USER' \
+            --set 'functionalAreas.device-state.extraEnv[0].value=acme'
+          renders "an ordinary extraEnv entry beside automation's database login" "${FULL[@]}" \
+            --set instance.areaDatabaseSecrets.automation=dci-devicechain-rdb-automation \
+            --set 'functionalAreas.automation.extraEnv[0].name=PLAIN' \
+            --set 'functionalAreas.automation.extraEnv[0].value=x'
           refuses "external, renamed Secret" "must be named" \
             --set instance.existingSecret=somewhere-else \
             --set instance.existingSecretChecksum="$SUM" \
@@ -3017,6 +3035,15 @@ jobs:
           renders "inline config, ingest-only" --set profile=ingest-only \
             --set "instance.config.infrastructure.secrets.rootKey=$KEY"
           renders "external config" "${EXT[@]}" --set instance.existingSecretChecksum="$SUM"
+          # Under existingSecret the chart cannot create or read automation's migrate document, so the
+          # release must state its digest; without it the render is refused, naming the Secret, rather
+          # than the migration Job waiting on a missing volume. The control states it.
+          XFULL=("${EXT[@]}" --set instance.existingSecretChecksum="$SUM" --set profile=full
+            --set ingress.enabled=true --set ingress.host=localhost --set ingress.tls.enabled=false
+            --set instance.areaDatabaseSecrets.automation=dci-devicechain-rdb-automation
+            --set instance.areaConfigChecksums.automation="$SUM")
+          refuses "external config, automation without its migrate document digest"             "instance.areaMigrateConfigChecksums.automation must be set too" "${XFULL[@]}"
+          renders "external config, automation with its migrate document digest" "${XFULL[@]}"             --set instance.areaMigrateConfigChecksums.automation="$SUM"
 
       - name: cnpg-cluster chart
         # The database-store chart (ADR-020 A2.3). It lives under the OpenTofu

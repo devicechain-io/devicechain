@@ -40,7 +40,7 @@ func TestEveryProfileReducesToALoadableAreaDocument(t *testing.T) {
 				if err != nil {
 					t.Fatalf("%s: %v", area, err)
 				}
-				cfg, err := config.AreaBoundInstanceConfiguration(runtime, area)
+				cfg, err := config.AreaBoundInstanceConfiguration(runtime, area, config.PurposeRuntime)
 				if err != nil {
 					t.Fatalf("%s: the reduced document does not load: %v", area, err)
 				}

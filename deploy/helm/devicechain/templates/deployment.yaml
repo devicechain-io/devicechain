@@ -187,7 +187,13 @@ spec:
         Secret therefore does not roll pods; restart them, or manage the Secret outside
         the chart. dcctl's own credentials (LwM2M pre-shared keys, Sparkplug broker
         passwords) are not extraSecrets: see credentialsChecksum below. */}}
+        {{- /* An area-bound area mounts its own reduced document, so its pods roll on that document's
+        digest and not the instance document's (devicechain.areaConfigChecksum). */}}
+        {{- if has $area $areaBound }}
+        checksum/instance-secret: {{ include "devicechain.areaConfigChecksum" (dict "root" $root "area" $area) | quote }}
+        {{- else }}
         checksum/instance-secret: {{ include "devicechain.instanceConfigChecksum" $root | quote }}
+        {{- end }}
         checksum/microservice-config: {{ include "devicechain.microserviceConfig" $root | sha256sum }}
         {{- $extraShape := list }}
         {{- range $s := $root.Values.extraSecrets | default list }}
@@ -396,6 +402,15 @@ spec:
             sparkplug-ingest reads each per-tenant broker password from the env var
             its source's broker.passwordEnv names (never cleartext in config), so an
             operator adds an entry here with valueFrom.secretKeyRef. */}}
+            {{- /* 🔴 No entry may set a DC_RDB_ variable: those are the chart's contract with the
+            service (an area's own database login, projected above from its own Secret), and a
+            duplicate name later in the list wins, so an entry here would replace that login. Refused
+            for every area, literal or valueFrom alike. */}}
+            {{- range $e := get $areaCfg "extraEnv" | default list }}
+            {{- if hasPrefix "DC_RDB_" (toString (get $e "name")) }}
+            {{- fail (printf "functionalAreas.%s.extraEnv sets %s. Variables named DC_RDB_* carry an area's own database login, which the chart projects from that area's own Secret; an extraEnv entry of the same name would replace it. Remove the entry: to change an area's database login, change the Secret named by instance.areaDatabaseSecrets.%s." $area (toString (get $e "name")) $area) }}
+            {{- end }}
+            {{- end }}
             {{- with get $areaCfg "extraEnv" }}
             {{- toYaml . | nindent 12 }}
             {{- end }}
@@ -477,9 +492,18 @@ spec:
               readOnly: true
             {{- end }}
       volumes:
+        {{- /* 🔴 An area-bound area mounts its REDUCED runtime document (devicechain.areaConfigSecret),
+        at the same path, and never the instance document: that one carries every shared credential
+        (the service-auth secret, the root key, the database owner's password, the broker logins).
+        It never mounts the migrate document either, which keeps the owner's credential; only the
+        area's migration Job does. */}}
         - name: instance-config
           secret:
+            {{- if has $area $areaBound }}
+            secretName: {{ include "devicechain.areaConfigSecret" (dict "root" $root "area" $area "purpose" "runtime") }}
+            {{- else }}
             secretName: {{ include "devicechain.instanceConfigSecret" $root }}
+            {{- end }}
         - name: microservice-config
           configMap:
             name: {{ include "devicechain.microserviceConfigMap" $root }}

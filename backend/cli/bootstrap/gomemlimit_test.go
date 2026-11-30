@@ -95,6 +95,7 @@ func renderChart(t *testing.T, vals map[string]interface{}) (string, error) {
 	}
 	cfg["infrastructure"] = infra
 	instance["config"] = cfg
+	withBrokerAuth(vals)
 
 	inst := action.NewInstall(&action.Configuration{})
 	inst.ReleaseName = "dc-gomemlimit"

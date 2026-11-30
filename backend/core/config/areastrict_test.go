@@ -13,7 +13,7 @@ import (
 // The instance document mounted on an area-bound area is refused, naming every credential path
 // and none of the credentials.
 func TestAreaBoundLoadRefusesTheInstanceDocument(t *testing.T) {
-	_, err := AreaBoundInstanceConfiguration([]byte(richInstanceDocument), "automation")
+	_, err := AreaBoundInstanceConfiguration([]byte(richInstanceDocument), "automation", PurposeRuntime)
 	if err == nil {
 		t.Fatal("the rich instance document loads as an area-bound document")
 	}
@@ -133,11 +133,11 @@ func TestCheckAreaDocumentReportsWhatIsNestedInAnAcceptedLeaf(t *testing.T) {
 
 func TestAreaBoundLoadRefusesAnEmptyDocument(t *testing.T) {
 	for _, doc := range []string{"", "   ", "\n", "{}", "null"} {
-		if _, err := AreaBoundInstanceConfiguration([]byte(doc), "automation"); err == nil {
+		if _, err := AreaBoundInstanceConfiguration([]byte(doc), "automation", PurposeRuntime); err == nil {
 			t.Errorf("%q loads as an area-bound document", doc)
 		}
 	}
-	if _, err := AreaBoundInstanceConfiguration([]byte(richRuntimeDocument), "device-management"); err == nil {
+	if _, err := AreaBoundInstanceConfiguration([]byte(richRuntimeDocument), "device-management", PurposeRuntime); err == nil {
 		t.Error("a document loads for an area that is not area-bound")
 	}
 }
@@ -149,7 +149,7 @@ func TestAreaBoundLoadAcceptsTheReducedDocument(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cfg, err := AreaBoundInstanceConfiguration(reduced, "automation")
+	cfg, err := AreaBoundInstanceConfiguration(reduced, "automation", PurposeRuntime)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -175,7 +175,7 @@ func TestAreaBoundLoadErrorsCarryNoValue(t *testing.T) {
 		{`{"infrastructure":{"nats":{"hostname":"n","port":1},"userManagement":{"hostname":"u","port":1}}} planted-trailing`, "planted-trailing"},
 		{`{"infrastructure":{"nats":{"hostname":"planted-syntax`, "planted-syntax"},
 	} {
-		_, err := AreaBoundInstanceConfiguration([]byte(tc.doc), "automation")
+		_, err := AreaBoundInstanceConfiguration([]byte(tc.doc), "automation", PurposeRuntime)
 		if err == nil {
 			t.Errorf("%s loads", tc.doc)
 			continue
@@ -188,7 +188,7 @@ func TestAreaBoundLoadErrorsCarryNoValue(t *testing.T) {
 
 func TestAreaBoundLoadStillValidates(t *testing.T) {
 	// Accepted keys only, but the broker endpoint is missing: Validate's refusal, not a pass.
-	_, err := AreaBoundInstanceConfiguration([]byte(`{"infrastructure":{"userManagement":{"hostname":"u","port":1}}}`), "automation")
+	_, err := AreaBoundInstanceConfiguration([]byte(`{"infrastructure":{"userManagement":{"hostname":"u","port":1}}}`), "automation", PurposeRuntime)
 	if err == nil || !strings.Contains(err.Error(), "infrastructure.nats hostname and port are required") {
 		t.Errorf("err = %v", err)
 	}
@@ -239,7 +239,7 @@ func TestAreaDocumentRefusesARepeatedKey(t *testing.T) {
 		if strings.Contains(err.Error(), "planted-repeat") {
 			t.Errorf("the refusal carries a value: %v", err)
 		}
-		if _, err := AreaBoundInstanceConfiguration([]byte(tc.doc), "automation"); err == nil {
+		if _, err := AreaBoundInstanceConfiguration([]byte(tc.doc), "automation", PurposeRuntime); err == nil {
 			t.Errorf("a document with a repeated key loads: %s", tc.doc)
 		}
 		if _, err := AreaDocument([]byte(tc.doc), "automation", PurposeRuntime); err == nil {
@@ -251,7 +251,7 @@ func TestAreaDocumentRefusesARepeatedKey(t *testing.T) {
 // The counterweight: the same key in different objects is not a repeat — sibling objects, and
 // each element of an array of objects.
 func TestAreaDocumentAllowsTheSameKeyInDifferentObjects(t *testing.T) {
-	if _, err := AreaBoundInstanceConfiguration([]byte(richRuntimeDocument), "automation"); err != nil {
+	if _, err := AreaBoundInstanceConfiguration([]byte(richRuntimeDocument), "automation", PurposeRuntime); err != nil {
 		t.Fatalf("the reduced document (hostname under several objects) is refused: %v", err)
 	}
 	got, err := CheckAreaDocument([]byte(`{"infrastructure":{"x":[{"a":1},{"a":2}]}}`), "automation", PurposeRuntime)
@@ -281,10 +281,68 @@ func TestNestedArraysAreRefusedThroughBothAPIs(t *testing.T) {
 		if strings.Join(got, " ") != tc.want {
 			t.Errorf("%s: refused %q, want %q", tc.doc, got, tc.want)
 		}
-		if _, err := AreaBoundInstanceConfiguration([]byte(tc.doc), "automation"); err == nil {
+		if _, err := AreaBoundInstanceConfiguration([]byte(tc.doc), "automation", PurposeRuntime); err == nil {
 			t.Errorf("%s: loads as an area-bound document", tc.doc)
 		} else if !strings.Contains(err.Error(), tc.want) {
 			t.Errorf("%s: the refusal does not name %s: %v", tc.doc, tc.want, err)
 		}
 	}
+}
+
+// 🔴 THE MIGRATION JOB'S DOCUMENT LOADS FOR ITS OWN PURPOSE AND NO OTHER. The migrate reduction
+// carries the database configuration in full, owner credential included, and no endpoint: it
+// loads for PurposeMigrate, keeping that credential, and Validate's endpoint requirement (the
+// broker, user-management), which no migration needs, is not asked of it. The controls are the
+// same bytes loaded for the runtime purpose, refused for the credential they carry, and the
+// runtime and instance documents loaded for the migrate purpose, refused for their endpoints and
+// shared secrets.
+func TestAreaBoundLoadOfTheMigrateDocument(t *testing.T) {
+	migrate, err := AreaDocument([]byte(richInstanceDocument), "automation", PurposeMigrate)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := AreaBoundInstanceConfiguration(migrate, "automation", PurposeMigrate)
+	if err != nil {
+		t.Fatalf("the migrate document does not load for the migrate purpose: %v", err)
+	}
+	if got := cfg.Persistence.Rdb.Configuration["username"]; got != plantedRdbUser {
+		t.Errorf("the migrate load lost the owner's login: username %v", got)
+	}
+	if cfg.Infrastructure.Nats.StreamMaxBytes != DefaultStreamMaxBytes {
+		t.Error("defaults were not applied")
+	}
+
+	// Control: the same bytes, loaded as a serving pod's, are refused for the credential.
+	_, err = AreaBoundInstanceConfiguration(migrate, "automation", PurposeRuntime)
+	if err == nil || !strings.Contains(err.Error(), "persistence.rdb.configuration.password") {
+		t.Errorf("the migrate document loads for the runtime purpose: %v", err)
+	}
+	assertNoPlantedValue(t, "the runtime refusal", errString(err))
+
+	for name, doc := range map[string]string{"the runtime document": richRuntimeDocument, "the instance document": richInstanceDocument} {
+		_, err := AreaBoundInstanceConfiguration([]byte(doc), "automation", PurposeMigrate)
+		if err == nil || !strings.Contains(err.Error(), "infrastructure.") {
+			t.Errorf("%s loads for the migrate purpose: %v", name, err)
+		}
+		assertNoPlantedValue(t, name+"'s refusal", errString(err))
+	}
+}
+
+// A migrate document that names no relational store has nothing to migrate with, and is refused
+// rather than started on defaults. An unknown purpose is refused outright.
+func TestAreaBoundMigrateLoadStillValidates(t *testing.T) {
+	_, err := AreaBoundInstanceConfiguration([]byte(`{"persistence":{"rdb":{"type":"postgres"}}}`), "automation", PurposeMigrate)
+	if err == nil || !strings.Contains(err.Error(), "relational store") {
+		t.Errorf("a migrate document with no store configuration: err = %v", err)
+	}
+	if _, err := AreaBoundInstanceConfiguration([]byte(`{"persistence":{"rdb":{"type":"postgres","configuration":{"hostname":"pg"}}}}`), "automation", "other"); err == nil {
+		t.Error("an unknown purpose loads")
+	}
+}
+
+func errString(err error) string {
+	if err == nil {
+		return ""
+	}
+	return err.Error()
 }

@@ -119,6 +119,16 @@ func microserviceDir(t *testing.T, area, doc string) string {
 	return dir
 }
 
+// migrateDoc is automation's MIGRATE document reduced from storeDoc, as dcctl and the chart write it
+// for the area's migration Job: the relational store in full, owner credential included, and nothing
+// else.
+func migrateDoc(t *testing.T) string {
+	t.Helper()
+	doc, err := config.AreaDocument([]byte(storeDoc), "automation", config.PurposeMigrate)
+	require.NoError(t, err)
+	return string(doc)
+}
+
 // 🔴 THE MIGRATION JOB KEEPS THE INSTANCE'S LOGIN, which owns the schema, and loads the area's own
 // configuration beside it. The control is the serving load of the same document in the same
 // environment, which replaces it.
@@ -126,7 +136,7 @@ func TestTheMigrationJobKeepsTheInstancesLogin(t *testing.T) {
 	t.Setenv(ENV_MS_FUNCTIONAL_AREA, "automation")
 	t.Setenv(ENV_INSTANCE_ID, "acme")
 	ms := &Microservice{InstanceId: "acme", FunctionalArea: "automation"}
-	require.NoError(t, ms.PrepareMigrateFrom(instanceDoc(t, storeDoc), microserviceDir(t, "automation", `{"rdbConfiguration":{}}`)))
+	require.NoError(t, ms.PrepareMigrateFrom(instanceDoc(t, migrateDoc(t)), microserviceDir(t, "automation", `{"rdbConfiguration":{}}`)))
 	user, password := rdbCredential(ms)
 	assert.Equal(t, "acme", user)
 	assert.Equal(t, "the-instance-one", password)
@@ -171,4 +181,59 @@ func TestTheMigrationJobLoadsTheDocumentAsStrictlyAsAServingPod(t *testing.T) {
 	err := ms.PrepareMigrateFrom(instanceDoc(t, bad), microserviceDir(t, "automation", `{}`))
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "persistance")
+}
+
+// 🔴 AN AREA-BOUND AREA'S MIGRATION JOB LOADS ITS MIGRATE DOCUMENT, AND ONLY THAT. The reduced
+// migrate document carries no endpoint, which the instance document's loader would refuse, so the
+// Job's load goes through the area-bound loader for the migrate purpose. The controls: the instance
+// document, which carries the shared credentials, and the serving pod's runtime document are both
+// refused, naming what they carry and never a credential's value.
+func TestAnAreaBoundMigrationJobLoadsItsMigrateDocumentOnly(t *testing.T) {
+	t.Setenv(ENV_MS_FUNCTIONAL_AREA, "automation")
+	ms := &Microservice{InstanceId: "acme", FunctionalArea: "automation"}
+	require.NoError(t, ms.PrepareMigrateFrom(instanceDoc(t, migrateDoc(t)), microserviceDir(t, "automation", `{}`)))
+	user, password := rdbCredential(ms)
+	assert.Equal(t, "acme", user)
+	assert.Equal(t, "the-instance-one", password)
+
+	runtime, err := config.AreaDocument([]byte(storeDoc), "automation", config.PurposeRuntime)
+	require.NoError(t, err)
+	for name, doc := range map[string]string{"the instance document": storeDoc, "the runtime document": string(runtime)} {
+		t.Run(name, func(t *testing.T) {
+			ms := &Microservice{InstanceId: "acme", FunctionalArea: "automation"}
+			err := ms.PrepareMigrateFrom(instanceDoc(t, doc), microserviceDir(t, "automation", `{}`))
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), "infrastructure.")
+			assert.NotContains(t, err.Error(), "the-instance-one")
+			assert.Nil(t, ms.InstanceConfiguration.Persistence.Rdb.Configuration)
+		})
+	}
+	t.Run("the environment names another area", func(t *testing.T) {
+		t.Setenv(ENV_MS_FUNCTIONAL_AREA, "device-state")
+		ms := &Microservice{InstanceId: "acme", FunctionalArea: "automation"}
+		// Both areas' configurations are there, so the refusal is the disagreement and not a
+		// missing file.
+		dir := microserviceDir(t, "automation", `{}`)
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "device-state"), []byte(`{}`), 0o600))
+		err := ms.PrepareMigrateFrom(instanceDoc(t, migrateDoc(t)), dir)
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "is not loaded for another area")
+	})
+}
+
+// A migration Job whose document is not mounted (its Secret is missing, or has no `instance` key:
+// the chart mounts the volume optionally, so either leaves the file absent) stops at once, naming
+// the Secret it needed and how it is written, instead of an opaque file error. The control is the
+// same Job with the document there.
+func TestAMigrationJobWithoutItsDocumentNamesTheSecret(t *testing.T) {
+	t.Setenv(ENV_MS_FUNCTIONAL_AREA, "automation")
+	ms := &Microservice{InstanceId: "acme", FunctionalArea: "automation"}
+	missing := filepath.Join(t.TempDir(), "instance")
+	err := ms.PrepareMigrateFrom(missing, microserviceDir(t, "automation", `{}`))
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "dci-acme-config-automation-migrate")
+	assert.Contains(t, err.Error(), "dcctl upgrade")
+
+	require.NoError(t, (&Microservice{InstanceId: "acme", FunctionalArea: "automation"}).
+		PrepareMigrateFrom(instanceDoc(t, migrateDoc(t)), microserviceDir(t, "automation", `{}`)))
 }

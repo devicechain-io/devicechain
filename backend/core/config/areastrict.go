@@ -101,25 +101,29 @@ func reportAll(v any, path string, refused *[]string) {
 	}
 }
 
-// AreaBoundInstanceConfiguration loads raw as area's runtime document: the load target of an
-// area-bound area, in place of the instance document. It refuses a document carrying any path
-// outside the runtime accept list, naming every such path (CheckAreaDocument), then decodes it
-// strictly into InstanceConfiguration and runs the same ApplyDefaults and Validate every other
-// area runs, so there is one defaulting path.
+// AreaBoundInstanceConfiguration loads raw as area's reduced document for purpose: the load
+// target of an area-bound area, in place of the instance document. PurposeRuntime is a serving
+// pod's; PurposeMigrate is the area's migration Job's, which alone carries the database owner's
+// credential. It refuses a document carrying any path outside that purpose's accept list, naming
+// every such path (CheckAreaDocument), so neither document loads for the other's purpose, then
+// decodes it strictly into InstanceConfiguration and runs the same ApplyDefaults every other area
+// runs, so there is one defaulting path. A runtime document then passes Validate; a migrate
+// document carries no endpoint, so it passes validateMigrate, which is Validate without the
+// required endpoints and with the relational store required instead.
 //
 // No error it returns carries a value from the document: the refusal names paths, and a decode
 // type error is reported by field and type only (encoding/json's own message quotes a number
 // as written). Validate's messages can quote a value, but by then every key present is on the
 // accept list, which holds no credential.
-func AreaBoundInstanceConfiguration(raw []byte, area string) (*InstanceConfiguration, error) {
-	refused, err := CheckAreaDocument(raw, area, PurposeRuntime)
+func AreaBoundInstanceConfiguration(raw []byte, area string, purpose Purpose) (*InstanceConfiguration, error) {
+	refused, err := CheckAreaDocument(raw, area, purpose)
 	if err != nil {
 		return nil, err
 	}
 	if len(refused) > 0 {
-		return nil, fmt.Errorf("area document for %s: the document carries keys an area-bound area must not be given: %s. "+
-			"Mount the area's own reduced document, not the instance configuration; keys are matched exactly, including case",
-			area, strings.Join(refused, ", "))
+		return nil, fmt.Errorf("area document for %s (%s): the document carries keys an area-bound area must not be given: %s. "+
+			"Mount the area's own reduced document for this purpose, not the instance configuration; keys are matched exactly, including case",
+			area, purpose, strings.Join(refused, ", "))
 	}
 	cfg := &InstanceConfiguration{}
 	dec := json.NewDecoder(bytes.NewReader(raw))
@@ -131,7 +135,11 @@ func AreaBoundInstanceConfiguration(raw []byte, area string) (*InstanceConfigura
 		return nil, fmt.Errorf("area document for %s: the document has trailing data after its first JSON value", area)
 	}
 	cfg.ApplyDefaults()
-	if err := cfg.Validate(); err != nil {
+	validate := cfg.Validate
+	if purpose == PurposeMigrate {
+		validate = cfg.validateMigrate
+	}
+	if err := validate(); err != nil {
 		return nil, fmt.Errorf("area document for %s: validation failed: %w", area, err)
 	}
 	return cfg, nil

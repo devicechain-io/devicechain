@@ -5,8 +5,10 @@ package bootstrap
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -138,16 +140,20 @@ func hookAnnotations(m map[string]interface{}) map[string]interface{} {
 	return a
 }
 
-// 🔴 THE JOB HAS ITS DOCUMENTS AT HOOK TIME, whichever way the instance document is supplied. With
-// the document inline the chart renders its own Secret only after the hooks, so the Job mounts a
-// hook-scoped copy of its own; under instance.existingSecret (dcctl's way) it mounts that Secret,
-// which exists before the release. The area's own configuration is a release ConfigMap in both, so it
-// always gets a hook-scoped copy. The copies run before the Job (-10) and go when the hooks end; the
-// Job runs after the broker administrator (-5) and is KEPT when it fails, so its log can be read.
+// 🔴 THE JOB HAS ITS DOCUMENTS AT HOOK TIME, whichever way the instance document is supplied, and
+// its instance document is the area's REDUCED MIGRATE document, under ONE name on both paths
+// (devicechain.areaConfigSecret, purpose migrate; areaConfigSecretName in Go). With the document
+// inline the chart renders that reduction as a hook-scoped Secret, since its release Secrets come
+// only after the hooks; under instance.existingSecret (dcctl's way) the Job mounts the Secret dcctl
+// writes under that name before the release. Never the instance document: it carries every shared
+// credential, and the Job needs the database alone. The area's own configuration is a release
+// ConfigMap in both, so it always gets a hook-scoped copy. The copies run before the Job (-10) and go
+// when the hooks end; the Job runs after the broker administrator (-5) and is KEPT when it fails, so
+// its log can be read.
 func TestTheMigrationJobHasItsDocumentsAtHookTime(t *testing.T) {
 	st := automationChartState(t, string(functionalarea.ProfileFull))
 	jobName := areaMigrateJobName(st.Instance, "automation")
-	copyName := "dci-" + st.Instance + "-config-automation-migrate"
+	copyName := areaConfigSecretName(st.Instance, "automation", config.PurposeMigrate)
 	cmName := "dct-" + st.Instance + "-config-automation-migrate"
 
 	check := func(t *testing.T, vals map[string]interface{}, wantInstanceSecret string, wantCopy bool) {
@@ -214,9 +220,28 @@ func TestTheMigrationJobHasItsDocumentsAtHookTime(t *testing.T) {
 			}
 		}
 		if wantCopy {
-			b, _ := json.Marshal(hooks["Secret/"+copyName])
-			if !strings.Contains(string(b), `\"username\":\"`+st.Instance+`\"`) {
-				t.Error("the instance document copy does not carry the instance's own login")
+			sd, _ := hooks["Secret/"+copyName]["stringData"].(map[string]interface{})
+			got, _ := sd["instance"].(string)
+			// The instance document the release renders, reduced by the Go reducer dcctl uses.
+			var instanceDoc string
+			for _, d := range splitManifests(rel.Manifest) {
+				sec := &corev1.Secret{}
+				if err := yaml.Unmarshal([]byte(d), sec); err == nil && sec.Kind == "Secret" && sec.Name == "dci-"+st.Instance+"-config" {
+					instanceDoc = sec.StringData["instance"]
+				}
+			}
+			if instanceDoc == "" {
+				t.Fatal("premise: the release renders the instance document")
+			}
+			want, err := config.AreaDocument([]byte(instanceDoc), "automation", config.PurposeMigrate)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got != string(want) {
+				t.Errorf("the Job's document is\n%s\nwant the migrate reduction of the instance document\n%s", got, want)
+			}
+			if !strings.Contains(got, `"username":"`+st.Instance+`"`) {
+				t.Error("the Job's document does not carry the instance's own login")
 			}
 		}
 	}
@@ -230,11 +255,57 @@ func TestTheMigrationJobHasItsDocumentsAtHookTime(t *testing.T) {
 			t.Fatal(err)
 		}
 		existing, _ := vals["instance"].(map[string]interface{})["existingSecret"].(string)
-		if existing == "" {
-			t.Fatal("premise: dcctl's install values name an existing Secret")
+		if existing == "" || existing == copyName {
+			t.Fatalf("premise: dcctl's install values name an existing instance Secret other than %s: %q", copyName, existing)
 		}
-		check(t, vals, existing, false)
+		check(t, vals, copyName, false)
 	})
+}
+
+// 🔴 THE SECRET THE JOB MOUNTS UNDER instance.existingSecret IS ONE dcctl WRITES. The chart cannot
+// read or create it there, so a name the two spell differently is a Job that waits on a volume
+// forever. dcctl's write set for the instance names it, holding the migrate reduction of the very
+// document it writes as the instance's; the control is that the runtime document is a different
+// Secret with different bytes.
+func TestTheJobsMigrateDocumentIsOneDcctlWrites(t *testing.T) {
+	st := boundState(t)
+	vals, doc, err := releaseValues(t.Context(), shippedChart(t), st, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rel := renderReleaseOf(t, shippedChart(t), vals)
+	job, _ := migrateHookJob(t, rel, areaMigrateJobName(st.Instance, "automation"))
+	if job == nil {
+		t.Fatal("no migration Job")
+	}
+	var mounted string
+	for _, v := range job.Spec.Template.Spec.Volumes {
+		if v.Name == "instance-config" && v.Secret != nil {
+			mounted = v.Secret.SecretName
+		}
+	}
+	set, err := prepareInstanceConfigSecrets(st, doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	written := map[string]string{}
+	for _, s := range set.Secrets {
+		written[s.Name] = s.Data[instanceConfigSecretKey]
+	}
+	got, ok := written[mounted]
+	if !ok {
+		t.Fatalf("the Job mounts %q, which dcctl does not write; it writes %v", mounted, hookNames(written))
+	}
+	want, err := config.AreaDocument(doc, "automation", config.PurposeMigrate)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != string(want) {
+		t.Errorf("%s holds\n%s\nwant the migrate reduction\n%s", mounted, got, want)
+	}
+	if runtime := areaConfigSecretName(st.Instance, "automation", config.PurposeRuntime); runtime == mounted || written[runtime] == got {
+		t.Errorf("control: the runtime document %s is the Job's", runtime)
+	}
 }
 
 func hookNames[V any](m map[string]V) []string {
@@ -495,4 +566,93 @@ func TestAReleaseWithoutTheAreasLoginSecretRefusesToRender(t *testing.T) {
 // its values by hand and renders a profile running a login area: without it the chart refuses.
 func namedAreaLoginSecrets(instance string) map[string]interface{} {
 	return areaDatabaseSecretValues(&State{Instance: instance})
+}
+
+// 🔴 A RELEASE UNDER instance.existingSecret STATES THE MIGRATE DOCUMENT IT EXPECTS, OR IS REFUSED.
+// The chart cannot create or read dci-<id>-config-<area>-migrate there (render-time lookup is
+// banned from this chart: what it reads under install is invisible to every render-based gate), so
+// it asks for the document's sha256, instance.areaMigrateConfigChecksums.<area>, as it asks for the
+// runtime document's. A Helm-only upgrade from a release that predates the migrate document has
+// every other prerequisite and not this value, so it is refused at render, naming the Secret to
+// create, rather than leaving the Job waiting on a volume. dcctl sets the value from the bytes it
+// writes; the control is dcctl's values, which render, and stamp the Job's pod with that digest.
+func TestAnExternalConfigReleaseStatesItsMigrateDocument(t *testing.T) {
+	st := boundState(t)
+	dcctl := func(t *testing.T) map[string]interface{} {
+		vals, _, err := releaseValues(t.Context(), shippedChart(t), st, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return vals
+	}
+	migrateName := areaConfigSecretName(st.Instance, "automation", config.PurposeMigrate)
+
+	t.Run("dcctl's values", func(t *testing.T) {
+		vals := dcctl(t)
+		_, doc, err := releaseValues(t.Context(), shippedChart(t), st, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		migrate, err := config.AreaDocument(doc, "automation", config.PurposeMigrate)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := fmt.Sprintf("%x", sha256.Sum256(migrate))
+		job, _ := migrateHookJob(t, renderReleaseOf(t, shippedChart(t), vals), areaMigrateJobName(st.Instance, "automation"))
+		if job == nil {
+			t.Fatal("no migration Job")
+		}
+		if got := job.Spec.Template.Annotations["checksum/instance-secret"]; got != want {
+			t.Errorf("the Job's pod is stamped %q, want the migrate document's digest %s", got, want)
+		}
+	})
+	for name, c := range map[string]struct {
+		set  func(vals map[string]interface{})
+		want string
+	}{
+		"no migrate digest (a Helm-only upgrade from a release before it)": {func(vals map[string]interface{}) {
+			delete(vals["instance"].(map[string]interface{}), "areaMigrateConfigChecksums")
+		}, "instance.areaMigrateConfigChecksums.automation must be set too"},
+		"a malformed migrate digest": {func(vals map[string]interface{}) {
+			vals["instance"].(map[string]interface{})["areaMigrateConfigChecksums"] = map[string]interface{}{"automation": "abc"}
+		}, "automation"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			vals := dcctl(t)
+			c.set(vals)
+			err := renderReleaseErr(t, shippedChart(t), vals)
+			if err == nil || !strings.Contains(err.Error(), c.want) {
+				t.Fatalf("got %v, want a refusal naming %q", err, c.want)
+			}
+			if strings.Contains(c.want, "must be set") && !strings.Contains(err.Error(), migrateName) {
+				t.Errorf("the refusal does not name the Secret to create, %s: %v", migrateName, err)
+			}
+			if strings.Contains(err.Error(), "ADR") {
+				t.Errorf("the refusal cites a decision record: %v", err)
+			}
+		})
+	}
+}
+
+// The Job's volume is OPTIONAL, so a migrate Secret that is missing, or lacks the `instance` key,
+// starts the pod and fails it at once with the service's own message (core.PrepareMigrate names
+// the Secret), instead of a pod pending on its volume until the hook's deadline.
+func TestTheMigrationJobsDocumentVolumeIsOptional(t *testing.T) {
+	vals, _, err := releaseValues(t.Context(), shippedChart(t), boundState(t), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	job, _ := migrateHookJob(t, renderReleaseOf(t, shippedChart(t), vals), areaMigrateJobName("acme", "automation"))
+	if job == nil {
+		t.Fatal("no migration Job")
+	}
+	for _, v := range job.Spec.Template.Spec.Volumes {
+		if v.Name == "instance-config" {
+			if v.Secret == nil || v.Secret.Optional == nil || !*v.Secret.Optional {
+				t.Errorf("the Job's document volume is not optional: %+v", v.Secret)
+			}
+			return
+		}
+	}
+	t.Fatal("the Job mounts no instance-config volume")
 }

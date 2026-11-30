@@ -13,6 +13,7 @@ import (
 	"testing"
 
 	"github.com/devicechain-io/dc-microservice/auth"
+	"github.com/devicechain-io/dc-microservice/config"
 	"sigs.k8s.io/yaml"
 )
 
@@ -154,6 +155,7 @@ func renderNamespaceFixture(t *testing.T) []renderedChartDoc {
 			},
 		},
 	}
+	withBrokerAuth(vals)
 
 	ch, err := loadEmbeddedChart()
 	if err != nil {
@@ -717,7 +719,14 @@ func TestPodObjectReferencesDidNotGainTheNamespacePrefix(t *testing.T) {
 					}
 					return
 				}
-				add("secret.secretName", s["secretName"], "Secret", "dci-acme-config")
+				// An area-bound area mounts its own reduced instance document, built from the id too.
+				want := "dci-acme-config"
+				if name, _ := s["secretName"].(string); strings.HasPrefix(name, "dci-acme-config-") {
+					if area := strings.TrimPrefix(name, "dci-acme-config-"); auth.IsAreaBoundCaller(area) {
+						want = areaConfigSecretName("acme", area, config.PurposeRuntime)
+					}
+				}
+				add("secret.secretName", s["secretName"], "Secret", want)
 			}
 			if c, ok := m["configMap"].(map[string]interface{}); ok {
 				add("configMap.name", c["name"], "ConfigMap", "dct-acme-config")

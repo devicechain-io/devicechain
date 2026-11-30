@@ -4,9 +4,12 @@
 package core
 
 import (
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 
+	"github.com/devicechain-io/dc-microservice/auth"
 	"github.com/devicechain-io/dc-microservice/config"
 )
 
@@ -37,8 +40,10 @@ func (ms *Microservice) applyAreaDatabaseLogin(cfg *config.InstanceConfiguration
 }
 
 // PrepareMigrate readies ms for an area's `migrate` command, the body of its migration Job: it
-// loads the instance document for config.PurposeMigrate (the instance's own database login, which
-// owns the schema) and this area's own configuration, and nothing else. It builds no manager and
+// loads the mounted document for config.PurposeMigrate (the instance's own database login, which
+// owns the schema) and this area's own configuration, and nothing else. For an area-bound area that
+// document is the area's reduced MIGRATE document, loaded by the area-bound loader for that purpose
+// (decodeInstanceDocument), which refuses the instance document and the runtime one. It builds no manager and
 // opens no listener; service.RunMigrate does the rest.
 //
 // It refuses, before reading anything:
@@ -69,6 +74,16 @@ func (ms *Microservice) PrepareMigrateFrom(instancePath, microserviceDir string)
 				"own login and must never be given the area's runtime login; the chart renders neither "+
 				"variable for it", name, ms.FunctionalArea)
 		}
+	}
+	// The chart mounts the migrate document's volume OPTIONALLY, so a Secret that is missing, or that
+	// lacks the `instance` key, leaves the file absent and the Job here, rather than a pod pending on
+	// its volume until the hook's deadline. The name is the chart's devicechain.areaConfigSecret
+	// (purpose migrate), which dcctl writes as areaConfigSecretName.
+	if _, err := os.Stat(instancePath); errors.Is(err, fs.ErrNotExist) && auth.IsAreaBoundCaller(ms.FunctionalArea) {
+		return fmt.Errorf("the migration Job of %s has no document at %s: the Secret dci-%s-config-%s-migrate is "+
+			"missing from the instance namespace, or has no `instance` key. It holds the instance document "+
+			"reduced to its database configuration. Run the upgrade with `dcctl upgrade`, which writes it, or "+
+			"create it before the install or upgrade", ms.FunctionalArea, instancePath, ms.InstanceId, ms.FunctionalArea)
 	}
 	if err := ms.loadInstanceConfiguration(instancePath, config.PurposeMigrate); err != nil {
 		return err

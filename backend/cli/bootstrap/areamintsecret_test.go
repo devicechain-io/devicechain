@@ -27,6 +27,10 @@ func mintState(t *testing.T) *State {
 	t.Helper()
 	st := aWritableState()
 	st.Profile = "full"
+	// A broker that authenticates, as every dcctl-built instance's does: the chart refuses an
+	// area-bound area (automation, which profile full ships) onto one that does not.
+	st.Values["natsCalloutIssuerSeed"] = "SAissuerseed"
+	st.Values["natsCalloutIssuerPublic"] = "AISSUERPUBLIC"
 	return st
 }
 

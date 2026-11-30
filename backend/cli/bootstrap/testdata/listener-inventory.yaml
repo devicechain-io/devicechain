@@ -1,0 +1,71 @@
+# Every listener a pod of this instance can route to, how it authenticates the caller, and whether an
+# area-bound area's pods (automation) may reach it.
+#
+# The test that reads this file (TestEveryListenerIsInTheInventory) renders the chart in several
+# shapes and fails on any rendered Service port with no line here, so a new port has to be
+# described before it ships. It also holds the `automation: allowed` lines to exactly the peers the
+# automation egress policy admits, so the inventory and the policy cannot disagree about what the
+# area can reach.
+#
+# `listener` is <Service>/<port name>; `*/<port name>` covers that port on every area's Service.
+# Lines under `infrastructure` are listeners the chart does not render a Service for; they are
+# documentation the test checks for presence only, except where `automation` says allowed.
+services:
+  - listener: user-management/graphql
+    authenticates: bearer JWT (user or service token) verified against the instance JWKS; tenant from the token
+    automation: allowed
+  - listener: user-management/internal-auth
+    authenticates: service-token mint (shared service secret, or an area-bound area's own mint credential) and the JWKS, which is public by design; reachable from this namespace only
+    automation: allowed
+  - listener: device-management/graphql
+    authenticates: bearer JWT verified against the instance JWKS; an area-bound service token is held to its area's authority ceiling
+    automation: allowed
+  - listener: "*/graphql"
+    authenticates: bearer JWT verified against the instance JWKS; tenant from the token
+    automation: denied
+  - listener: "*/ops"
+    authenticates: none (metrics, health and readiness probes); no route targets it
+    automation: denied
+  - listener: event-sources/http-ingest
+    authenticates: device credential (HTTP ingest) or an inbound-integration bearer token
+    automation: denied
+  - listener: lwm2m-ingest/coaps
+    authenticates: DTLS with a per-device pre-shared key
+    automation: denied
+  - listener: frontend/http
+    authenticates: none (static console assets); the console calls the APIs with the user's token
+    automation: denied
+  - listener: "*-mqtt-lb/mqtts"
+    authenticates: broker TLS, then device certificate or device credential through the auth callout
+    automation: denied
+  - listener: "*/<extraPorts>"
+    authenticates: whatever the operator's extraPorts entry serves; outside the chart's contract
+    automation: denied
+infrastructure:
+  - listener: nats/client
+    authenticates: per-area login, the shared service login while it is retained, or the device auth callout; an anonymous connection is refused when broker authentication is on
+    automation: denied
+  - listener: nats/mqtt
+    authenticates: device certificate or device credential through the auth callout
+    automation: denied
+  - listener: nats/monitor
+    authenticates: none (read-only server monitoring)
+    automation: denied
+  - listener: nats/cluster
+    authenticates: cluster routes between the broker's own pods
+    automation: denied
+  - listener: nats/profiling
+    authenticates: none; off unless enabled for a profiling run
+    automation: denied
+  - listener: postgres/rdb
+    authenticates: per-instance (and, once wired, per-area) database login
+    automation: allowed
+  - listener: dns
+    authenticates: none (cluster DNS)
+    automation: allowed
+  - listener: kubernetes/api
+    authenticates: ServiceAccount token; the area pods mount none (automountServiceAccountToken false)
+    automation: denied
+  - listener: node/metadata
+    authenticates: none; refused at the egress policy and in core/egress
+    automation: denied

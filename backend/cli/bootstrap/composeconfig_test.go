@@ -219,6 +219,8 @@ func TestTheRestatedCoordinatesFollowTheDocumentAndNotTheChartDefaults(t *testin
 					"nats": map[string]interface{}{
 						"hostname": "broker.elsewhere",
 						"port":     4333,
+						// Profile full ships automation, which needs a broker that authenticates.
+						"auth": map[string]interface{}{"areaLogins": true},
 					},
 				},
 				"persistence": map[string]interface{}{
@@ -283,6 +285,9 @@ func TestTheRestatedCoordinatesFollowTheDocumentAndNotTheChartDefaults(t *testin
 	// nothing reads.
 	install["networkPolicy"].(map[string]interface{})["enabled"] = true
 	install["metrics"].(map[string]interface{})["enabled"] = false
+	// releaseValues, not installValuesFor, states automation's own document digest.
+	install["instance"].(map[string]interface{})["areaConfigChecksums"] = map[string]interface{}{"automation": digest("automation")}
+	install["instance"].(map[string]interface{})["areaMigrateConfigChecksums"] = map[string]interface{}{"automation": digest("automation-migrate")}
 	manifest, err := renderChartClientSide(t.Context(), ch, install)
 	if err != nil {
 		t.Fatalf("the policy was refused with the ports restated: %v", err)

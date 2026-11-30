@@ -47,7 +47,8 @@ type itFixture struct {
 	port     int
 	instance string
 	role     string
-	docPath  string
+	docPath  string // the serving pods' runtime document
+	jobPath  string // the migration Job's migrate document
 	msDir    string
 }
 
@@ -100,9 +101,11 @@ func newITFixture(t *testing.T) *itFixture {
 		_ = cleanup.Exec(fmt.Sprintf(`DROP ROLE IF EXISTS %s`, qi)).Error
 	})
 
-	// The instance document as the chart mounts it today: the instance's OWN credential.
+	// The instance document, carrying the instance's OWN credential, reduced as dcctl and the chart
+	// reduce it: the serving pods mount the runtime document, the Job the migrate document.
 	dir := t.TempDir()
 	f.docPath = filepath.Join(dir, "instance")
+	f.jobPath = filepath.Join(dir, "instance-migrate")
 	doc := fmt.Sprintf(`{
   "infrastructure": {
     "nats": {"hostname": "dc-nats", "port": 4222},
@@ -111,7 +114,12 @@ func newITFixture(t *testing.T) *itFixture {
   "persistence": {"rdb": {"type": "postgres", "configuration": {"hostname": %q, "port": %d,
     "username": %q, "password": %q, "sslMode": "disable"}}}
 }`, f.host, f.port, instance, itOwnerPw)
-	require.NoError(t, os.WriteFile(f.docPath, []byte(doc), 0o600))
+	runtimeDoc, err := mscfg.AreaDocument([]byte(doc), area, mscfg.PurposeRuntime)
+	require.NoError(t, err)
+	migrateDoc, err := mscfg.AreaDocument([]byte(doc), area, mscfg.PurposeMigrate)
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(f.docPath, runtimeDoc, 0o600))
+	require.NoError(t, os.WriteFile(f.jobPath, migrateDoc, 0o600))
 	f.msDir = filepath.Join(dir, "dct-config")
 	require.NoError(t, os.MkdirAll(f.msDir, 0o700))
 	require.NoError(t, os.WriteFile(filepath.Join(f.msDir, area), []byte(`{}`), 0o600))
@@ -183,7 +191,7 @@ func TestIntegrationTheJobMigratesAndThePodServesAsItsOwnLogin(t *testing.T) {
 	require.Truef(t, errors.Is(err, rdb.ErrChainNotApplied), "before the Job the pod must wait and give up, naming the chain: %v", err)
 
 	// The Job.
-	require.NoError(t, migrate(ctx, f.asJob(t), f.docPath, f.msDir))
+	require.NoError(t, migrate(ctx, f.asJob(t), f.jobPath, f.msDir))
 
 	owner := itOpen(t, f, f.instance, itOwnerPw, f.instance)
 	var tables []string
@@ -214,7 +222,7 @@ func TestIntegrationTheJobMigratesAndThePodServesAsItsOwnLogin(t *testing.T) {
 
 	// A second Job run, as an upgrade that adds nothing would run it, succeeds and changes nothing a
 	// serving pod depends on.
-	require.NoError(t, migrate(ctx, f.asJob(t), f.docPath, f.msDir))
+	require.NoError(t, migrate(ctx, f.asJob(t), f.jobPath, f.msDir))
 	_, err = f.serve(t, f.role, itRuntimePw)
 	require.NoError(t, err)
 }
@@ -224,7 +232,7 @@ func TestIntegrationTheJobMigratesAndThePodServesAsItsOwnLogin(t *testing.T) {
 // connection is opened. The control is the area's real login, which serves.
 func TestIntegrationAServingPodRefusesTheInstancesLogin(t *testing.T) {
 	f := newITFixture(t)
-	require.NoError(t, migrate(context.Background(), f.asJob(t), f.docPath, f.msDir))
+	require.NoError(t, migrate(context.Background(), f.asJob(t), f.jobPath, f.msDir))
 
 	_, err := f.serve(t, f.instance, itOwnerPw)
 	require.Error(t, err)
@@ -244,11 +252,11 @@ func TestIntegrationTheJobRefusesTheRuntimeLogin(t *testing.T) {
 	ms := f.asJob(t)
 	t.Setenv(mscfg.EnvRdbUser, f.role)
 	t.Setenv(mscfg.EnvRdbPassword, itRuntimePw)
-	err := migrate(context.Background(), ms, f.docPath, f.msDir)
+	err := migrate(context.Background(), ms, f.jobPath, f.msDir)
 	require.Error(t, err)
 	require.Contains(t, err.Error(), mscfg.EnvRdbUser)
 
-	require.NoError(t, migrate(context.Background(), f.asJob(t), f.docPath, f.msDir))
+	require.NoError(t, migrate(context.Background(), f.asJob(t), f.jobPath, f.msDir))
 }
 
 // 🔴 THE JOB REFUSES A LOGIN THAT DOES NOT EXIST, AND SAYS WHAT CREATES IT. An instance upgraded by
@@ -262,7 +270,7 @@ func TestIntegrationTheJobRefusesAMissingLoginNamingWhatCreatesIt(t *testing.T) 
 	require.NoError(t, admin.Exec(fmt.Sprintf(`REVOKE CONNECT ON DATABASE %s FROM %s`, qi, qr)).Error)
 	require.NoError(t, admin.Exec(fmt.Sprintf(`DROP ROLE %s`, qr)).Error)
 
-	err := migrate(context.Background(), f.asJob(t), f.docPath, f.msDir)
+	err := migrate(context.Background(), f.asJob(t), f.jobPath, f.msDir)
 	require.Error(t, err)
 	for _, want := range []string{f.role, "does not exist", "dcctl upgrade"} {
 		require.Containsf(t, err.Error(), want, "the refusal: %v", err)
@@ -277,5 +285,5 @@ func TestIntegrationTheJobRefusesAMissingLoginNamingWhatCreatesIt(t *testing.T) 
 
 	require.NoError(t, admin.Exec(fmt.Sprintf(`CREATE ROLE %s LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOREPLICATION NOBYPASSRLS PASSWORD '%s'`, qr, itRuntimePw)).Error)
 	require.NoError(t, admin.Exec(fmt.Sprintf(`GRANT CONNECT ON DATABASE %s TO %s`, qi, qr)).Error)
-	require.NoError(t, migrate(context.Background(), f.asJob(t), f.docPath, f.msDir), "control: with the login, the Job runs")
+	require.NoError(t, migrate(context.Background(), f.asJob(t), f.jobPath, f.msDir), "control: with the login, the Job runs")
 }
