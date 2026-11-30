@@ -809,9 +809,9 @@ Cuando esté en una versión que registra una declaración, las actualizaciones 
 
 Las tres líneas de versiones más recientes se documentan completas, de la más nueva a la más antigua. Dentro de una línea, las notas de una versión de parche van antes que las de la versión que corrige.
 
-### v1.10.1 — en desarrollo {#v1101-upgrade}
+### v1.10.1 — las reglas de detección se mantienen al paso de sus alarmas {#v1101-upgrade}
 
-Estas notas son de la versión en desarrollo y crecen hasta su publicación.
+`v1.10.1` es una versión de parche de la línea v1.10 y una actualización in situ desde `v1.10.0`: `dcctl install` para el clúster y después un `dcctl upgrade` para cada instancia, como se describe en [Actualizaciones graduales](#rolling-upgrades), usando **el `dcctl` de v1.10.1 para ambos comandos** con los mismos ajustes del clúster que para v1.10.0. Si vienes de `v1.9.x`, actualiza directamente a `v1.10.1` y sigue las [notas de `v1.10.0`](#v1100-upgrade) además de estas. La versión solo cambia el motor de detección de `event-processing`. No añade migraciones ni claves de configuración ni campos de GraphQL. Un punto de control de detección escrito por `v1.10.1` puede llevar una sección adicional que los pods de `v1.10.0` ignoran, así que ambas versiones conviven mientras avanza la actualización. La actualización es solo hacia adelante.
 
 #### Antes de actualizar a v1.10.1 {#v1101-before-upgrade}
 

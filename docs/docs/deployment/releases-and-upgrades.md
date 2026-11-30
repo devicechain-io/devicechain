@@ -764,9 +764,9 @@ Once you are on a release that records a declaration, ordinary in-place upgrades
 
 The three most recent release lines are documented in full, newest first. Within a line, a patch release's notes come before those of the release it patches.
 
-### v1.10.1 — in development {#v1101-upgrade}
+### v1.10.1 — detection rules stay in step with their alarms {#v1101-upgrade}
 
-These notes are for the release in development and grow until it ships.
+`v1.10.1` is a patch release of the v1.10 line and an in-place upgrade from `v1.10.0`: `dcctl install` for the cluster, then one `dcctl upgrade` for each instance, as described in [Rolling upgrades](#rolling-upgrades), using **the v1.10.1 `dcctl` for both commands** with the same cluster settings as for v1.10.0. Coming from `v1.9.x`, upgrade directly to `v1.10.1` and follow the [`v1.10.0` notes](#v1100-upgrade) as well as these. The release changes only the detection engine in `event-processing`. It appends no migrations and adds no configuration keys or GraphQL fields. A detection checkpoint written by `v1.10.1` can carry an extra section that `v1.10.0` pods ignore, so both versions run side by side while the upgrade rolls. The upgrade is forward-only.
 
 #### Before you upgrade to v1.10.1 {#v1101-before-upgrade}
 
