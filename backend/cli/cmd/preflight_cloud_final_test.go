@@ -189,6 +189,7 @@ func TestAKubeconfigThatNeverLoadsIsBounded(t *testing.T) {
 	t.Cleanup(func() { loadRestConfig, cloudAPITimeout, probeJoinDelay = oldLoad, oldAPI, oldJoin })
 	cloudAPITimeout, probeJoinDelay = 100*time.Millisecond, 10*time.Millisecond
 	release := make(chan struct{})
+	t.Cleanup(func() { waitKubeLoadIdle(t) }) // runs after the release below: the worker has really exited
 	defer close(release)
 	loadRestConfig = func(string) (*rest.Config, error) {
 		<-release // a read that never returns, and ignores everything
@@ -225,6 +226,7 @@ func TestAnExitDuringAHungKubeconfigLoadEndsTheRunPromptly(t *testing.T) {
 	t.Cleanup(func() { loadRestConfig, cloudAPITimeout, probeJoinDelay = oldLoad, oldAPI, oldJoin })
 	cloudAPITimeout, probeJoinDelay = 20*time.Second, 50*time.Millisecond
 	release := make(chan struct{})
+	t.Cleanup(func() { waitKubeLoadIdle(t) }) // runs after the release below: the worker has really exited
 	defer close(release)
 	loading := make(chan struct{})
 	loadRestConfig = func(string) (*rest.Config, error) {

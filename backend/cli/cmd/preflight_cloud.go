@@ -135,6 +135,10 @@ func cloudDiagnosticsRunner(t cloudTarget, probes cloudProbeFunc) installflow.Pr
 			d.notChecked("the advisory cluster checks did not read "+filepath.Base(irregular.path)+": it is not a regular file",
 				"point the context at regular files, then Recheck")
 			return installflow.PreflightResult{Warns: d.warns}, nil
+		case errors.Is(err, errKubeLoadBusy):
+			d.unknown("the advisory cluster checks did not start: a previous kubeconfig load is still running",
+				"a file the kubeconfig names may be on a stalled mount; wait for it, then Recheck")
+			return installflow.PreflightResult{Warns: d.warns}, nil
 		case err != nil && errors.Is(err, context.DeadlineExceeded):
 			d.unknown("loading --kube-context "+t.KubeContext+" did not finish within "+cloudAPITimeout.String(),
 				"check that the kubeconfig and the files it names can be read, then Recheck")
@@ -708,6 +712,13 @@ func (d *doctor) localBuildRegistry(r cloudRegistry, code int, err error) {
 // that honours its context (every real one does) never outlives the run it belongs
 // to, and one that does not costs at most the deadline plus that delay.
 func within[T any](ctx context.Context, d time.Duration, f func(context.Context) (T, error)) (T, error) {
+	return withinUnlaunched(ctx, d, f, nil)
+}
+
+// withinUnlaunched is within, and calls notLaunched (when non-nil) if it returns
+// before starting f at all, so a caller that handed f something to release when it
+// exits can release it itself on that path, and only on that path.
+func withinUnlaunched[T any](ctx context.Context, d time.Duration, f func(context.Context) (T, error), notLaunched func()) (T, error) {
 	type answer struct {
 		v   T
 		err error
@@ -715,6 +726,9 @@ func within[T any](ctx context.Context, d time.Duration, f func(context.Context)
 	ctx, cancel := context.WithTimeout(ctx, d)
 	defer cancel()
 	if err := ctx.Err(); err != nil { // a spent budget asks nothing
+		if notLaunched != nil {
+			notLaunched()
+		}
 		var zero T
 		return zero, err
 	}
@@ -1050,9 +1064,9 @@ func credentialsOf(cfg *rest.Config) credKind {
 // 🔴 LOADING IS BOUNDED, AND THE BOUND IS ON THE WAIT. What is limited is how long the
 // screen waits: cloudAPITimeout (15s) plus within's bounded join. It does NOT limit the
 // underlying filesystem work: a read that cannot be cancelled may survive the bound, and
-// each Recheck against a stalled mount can leave another goroutine (and the OS thread it
-// blocks) behind until the read returns or dcctl exits, so they accumulate. The screen
-// stays responsive; the leak does not stop.
+// a Recheck against a stalled mount finds the load gate (below) still held and reads
+// UNKNOWN without starting another, so at most one such goroutine (and the OS thread
+// it blocks) is ever left behind, until the read returns or dcctl exits.
 //
 // 🔴 THE LOAD READS ONLY REGULAR FILES. The kubeconfig, and the token,
 // certificate and key files it names, are read with plain file reads nothing can
@@ -1068,10 +1082,19 @@ func credentialsOf(cfg *rest.Config) credKind {
 // Exit, or leave a replaced run loading beside a Recheck's, for the whole of
 // cloudAPITimeout. Bounded by ctx, an Exit costs at most within's join.
 func liveCloudProbes(ctx, life context.Context, t cloudTarget) (cloudProbes, error) {
+	// 🔴 ONE LOAD AT A TIME, FOR THE PROCESS. The slot is taken without waiting, before
+	// any worker or file is touched, and given back only when the load really returns
+	// (the worker's defer, panics included), never when the wait for it gives up. A
+	// Recheck against a read that is still stuck therefore starts nothing: it reads
+	// UNKNOWN at once, and the stuck loads cannot pile up.
+	if !acquireKubeLoad() {
+		return cloudProbes{}, errKubeLoadBusy
+	}
 	// Taken before the bound: a load given up on keeps running, and must not read
 	// anything a later run could change.
 	load := loadRestConfig
-	return within(ctx, cloudAPITimeout, func(context.Context) (cloudProbes, error) {
+	return withinUnlaunched(ctx, cloudAPITimeout, func(context.Context) (cloudProbes, error) {
+		defer releaseKubeLoad()
 		if f := irregularKubeFile(t.KubeContext); f != "" {
 			return cloudProbes{}, notRegularFileError{path: f}
 		}
@@ -1084,8 +1107,26 @@ func liveCloudProbes(ctx, life context.Context, t cloudTarget) (cloudProbes, err
 		}
 		// The connections belong to the run (life), not to this load's deadline.
 		return cloudProbesFrom(life, cfg)
-	})
+	}, releaseKubeLoad)
 }
+
+// kubeLoadSlot is the process-wide capacity-one gate on loading a kubeconfig (see
+// liveCloudProbes). A channel, so the slot is taken with a non-blocking send.
+var kubeLoadSlot = make(chan struct{}, 1)
+
+// errKubeLoadBusy is a load refused because an earlier one has not returned.
+var errKubeLoadBusy = errors.New("a previous kubeconfig load is still running")
+
+func acquireKubeLoad() bool {
+	select {
+	case kubeLoadSlot <- struct{}{}:
+		return true
+	default:
+		return false
+	}
+}
+
+func releaseKubeLoad() { <-kubeLoadSlot }
 
 // notRegularFileError is a file the checks will not read: not a regular file.
 type notRegularFileError struct{ path string }
