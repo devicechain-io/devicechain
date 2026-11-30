@@ -1039,7 +1039,8 @@ gql() {
   resp="$(curl_api -X POST "$url" -H 'Content-Type: application/json' "${auth[@]}" --data-binary @- <<<"$body")" || true
   # What is reported is a FIXED summary: the operation, the response size, the error codes and the
   # scrubbed, truncated message. Never the raw body (a response can echo a token or a password).
-  op="$(sed -nE 's/^[[:space:]]*(mutation|query)?[^{]*\{[[:space:]]*([A-Za-z_]+).*/\1 \2/p' <<<"$query" | head -n1)"
+  op="$(sed -nE 's/^[[:space:]]*(mutation|query)?[^{]*\{[[:space:]]*([A-Za-z_]+).*/\1 \2/p' <<<"$query")"
+  read -r op <<<"$op" || true   # first line only; no pipe into head under pipefail
   if [[ -z "$resp" ]] || ! jq -e . >/dev/null 2>&1 <<<"$resp"; then
     echo "gql ${op:-?}: no GraphQL response from $url ($(printf '%s' "$resp" | wc -c | tr -d ' ') bytes)" >&2
     return 1
