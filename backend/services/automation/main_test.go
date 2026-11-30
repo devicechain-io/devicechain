@@ -58,22 +58,31 @@ func probedService(t *testing.T) (*core.Microservice, func() (int, string)) {
 }
 
 // The readiness condition wirePeers registers holds the pod out of its Service endpoints while it
-// fails, and the reason stays out of the probe body. The control is the same wiring with a
-// condition that passes.
+// fails, and the reason stays out of the probe body. Flipping that same condition makes the
+// registered probe ready, with the independent lifecycle check satisfied throughout.
 func TestWirePeersRegistersTheReadinessCondition(t *testing.T) {
 	peers, err := buildPeers(mscfg.InfrastructureConfiguration{}, area)
 	require.NoError(t, err)
 
 	ms, readyz := probedService(t)
-	wirePeers(ms, peers, mscfg.ServiceEndpoint{}, nil, func() error {
-		return errors.New("/var/run/devicechain/mint/automation/credential: peer not configured")
+	readinessErr := errors.New("/var/run/devicechain/mint/automation/credential: peer not configured")
+	calls := 0
+	w := wirePeers(ms, peers, mscfg.ServiceEndpoint{}, nil, func() error {
+		calls++
+		return readinessErr
 	})
+	// The registered closure captures w, so satisfy the lifecycle check without a mounted
+	// credential or a production injection seam before exercising the real probe.
+	w.lifecycle = &graphql.Lifecycle{}
 	code, body := readyz()
 	require.Equal(t, http.StatusServiceUnavailable, code)
+	require.Equal(t, 1, calls, "the registered probe must evaluate the readiness callback")
 	require.False(t, strings.Contains(body, "credential"), "the probe body leaks the condition's reason: %q", body)
 
-	w := &wiring{lifecycle: &graphql.Lifecycle{}}
-	require.NoError(t, w.readiness(func() error { return nil })(), "control: a passing condition on a wired pod is ready")
+	readinessErr = nil
+	code, _ = readyz()
+	require.Equal(t, http.StatusOK, code, "the same probe must become ready when the callback passes")
+	require.Equal(t, 2, calls, "the registered probe must reevaluate the readiness callback")
 }
 
 // A credential that is unusable at startup leaves the gates unbuilt; the condition may later pass
@@ -91,8 +100,8 @@ func TestWirePeersStaysUnreadyWhenWiringFailed(t *testing.T) {
 }
 
 // With nothing injected the condition is the area's own: no credential is mounted here and no
-// user-management is configured, so the pod is not ready, and the lifecycle gate is absent, which
-// the plane reads as refuse-everything (graphql.TestTheLifecycleGateFailsClosed).
+// user-management is configured. Satisfying the independent lifecycle check must still leave
+// the pod unready because peers.Ready fails.
 func TestWirePeersDefaultsToTheAreasOwnReadiness(t *testing.T) {
 	peers, err := buildPeers(mscfg.InfrastructureConfiguration{}, area)
 	require.NoError(t, err)
@@ -100,9 +109,10 @@ func TestWirePeersDefaultsToTheAreasOwnReadiness(t *testing.T) {
 
 	ms, readyz := probedService(t)
 	w := wirePeers(ms, peers, mscfg.ServiceEndpoint{}, nil, nil)
+	require.Nil(t, w.lifecycle, "premise: no user-management means no lifecycle gate")
+	w.lifecycle = &graphql.Lifecycle{}
 	code, _ := readyz()
-	require.Equal(t, http.StatusServiceUnavailable, code)
-	require.Nil(t, w.lifecycle, "no user-management: no gate, so the plane refuses")
+	require.Equal(t, http.StatusServiceUnavailable, code, "the area's own readiness must fail even with a lifecycle gate")
 	require.Nil(t, w.device, "no credential: no device-management seam")
 }
 
