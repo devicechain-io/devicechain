@@ -111,6 +111,7 @@ func TestInstanceDatabaseARefusedAreaLoginIsNotEnabledOrRePassworded(t *testing.
 	for _, plant := range []struct{ name, grant, revoke string }{
 		{"membership in the owner", `GRANT "rf-a" TO ` + role, `REVOKE "rf-a" FROM ` + role},
 		{"TEMPORARY", `GRANT TEMPORARY ON DATABASE "rf-a" TO ` + role, `REVOKE TEMPORARY ON DATABASE "rf-a" FROM ` + role},
+		{"CREATE", `GRANT CREATE ON DATABASE "rf-a" TO ` + role, `REVOKE CREATE ON DATABASE "rf-a" FROM ` + role},
 	} {
 		for _, run := range []struct {
 			name string
@@ -144,4 +145,57 @@ func TestInstanceDatabaseARefusedAreaLoginIsNotEnabledOrRePassworded(t *testing.
 			}
 		}
 	}
+}
+
+// 🔴 NOLOGIN ENDS NO SESSION, SO A DISABLED LOGIN STILL HOLDS THE CONNECTIONS IT HAD. Instance
+// A's area login opens three sessions, is switched to NOLOGIN, and the sessions go on working.
+// Admission must count those three, not nothing and not the login's limit of 30: with A's own
+// login holding 40 of a usable 100, B needs 58 is refused (40 + 3 + 58) and B needs 57 fits
+// exactly. Counting nothing admits 58 onto connections still in use; counting the limit refuses 57.
+func TestInstanceDatabaseADisabledLoginIsCountedForTheSessionsItStillHolds(t *testing.T) {
+	ctx := context.Background()
+	p, base := withProvisionerAndAreaLogins(t, map[string][]string{"dr-a": {"x"}, "dr-b": nil})
+	q := pgxSession{p}
+	su, _ := superuserConn(t)
+	const budget = 100 + rdbReservedConnections
+	areas := []areaLogin{{Area: "x", Password: "pw-x", Limit: 30}}
+	if err := ensureInstanceDatabaseAndAreaLogins(ctx, q, "dr-a", "pw-a", connectionAdmission{Limit: 40, Budget: budget}, areas); err != nil {
+		t.Fatal(err)
+	}
+	role := areaRoleName("dr-a", "x")
+	var sessions []*pgx.Conn
+	for i := 0; i < 3; i++ {
+		c, err := connectAs(t, base, role, "pw-x", "dr-a")
+		if err != nil {
+			t.Fatalf("the area login could not open session %d: %v", i, err)
+		}
+		t.Cleanup(func() { c.Close(context.Background()) })
+		sessions = append(sessions, c)
+	}
+	if _, err := su.Exec(ctx, "ALTER ROLE "+pgx.Identifier{role}.Sanitize()+" NOLOGIN"); err != nil {
+		t.Fatal(err)
+	}
+	if c, err := connectAs(t, base, role, "pw-x", "dr-a"); err == nil {
+		c.Close(ctx)
+		t.Fatal("the area login still opens new sessions after NOLOGIN, so this test shows nothing")
+	}
+	stillWork := func(step string) {
+		t.Helper()
+		for i, c := range sessions {
+			var one int
+			if err := c.QueryRow(ctx, "select 1").Scan(&one); err != nil || one != 1 {
+				t.Fatalf("%s: session %d opened before NOLOGIN stopped working (%v), so this test shows nothing", step, i, err)
+			}
+		}
+	}
+	stillWork("after NOLOGIN")
+
+	if err := ensureInstanceDatabase(ctx, q, "dr-b", "pw-b", connectionAdmission{Limit: 58, Budget: budget}); !errors.Is(err, errNoConnectionBudget) {
+		t.Fatalf("B was admitted onto connections a disabled login's open sessions still hold: %v", err)
+	}
+	stillWork("after B's refused admission")
+	if err := ensureInstanceDatabase(ctx, q, "dr-b", "pw-b", connectionAdmission{Limit: 57, Budget: budget}); err != nil {
+		t.Fatalf("B was refused room the disabled login does not hold — counted for its limit, not its sessions: %v", err)
+	}
+	stillWork("after B's admission")
 }
