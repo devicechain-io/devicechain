@@ -118,6 +118,33 @@ func storedIdentities(t testing.TB, js nats.JetStreamContext, stream string) (se
 		return err
 	})
 	defer func() { _ = sub.Unsubscribe() }()
+	// A new ephemeral consumer is its own RAFT group: PullSubscribe returning (and the stream
+	// answering info) does not mean the consumer can serve a pull yet, and a Fetch against one
+	// that cannot answers "no responders" at once - no MaxWait can fix that. Wait, bounded by
+	// the same setup deadline, until the consumer answers info and, when the stream is
+	// clustered, has a leader. Only this metadata is retried: never the Fetch below, and never
+	// by recreating the consumer, which would disturb the loss/duplication oracle.
+	var consumerName string
+	retryWhileGroupSettles(t, "resolved readback consumer name", deadline, func(context.Context) error {
+		ci, err := sub.ConsumerInfo()
+		if err == nil {
+			consumerName = ci.Name
+		}
+		return err
+	})
+	// A standalone server reports a Cluster block with no consumer leader at all, so only a
+	// stream with replicas is a clustered one whose consumer must name a leader.
+	clustered := info.Cluster != nil && len(info.Cluster.Replicas) > 0
+	retryWhileGroupSettles(t, "resolved readback consumer leader", deadline, func(ctx context.Context) error {
+		ci, err := js.ConsumerInfo(stream, consumerName, nats.Context(ctx))
+		if err != nil {
+			return err
+		}
+		if clustered && (ci.Cluster == nil || ci.Cluster.Leader == "") {
+			return nats.ErrNoResponders // no leader yet: still settling
+		}
+		return nil
+	})
 	seen = map[identity]int{}
 	count := func(b []byte) {
 		ev, err := resolvedevent.UnmarshalResolvedEvent(b)

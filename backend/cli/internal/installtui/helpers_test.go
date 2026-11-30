@@ -106,6 +106,15 @@ func newHarness(t *testing.T, caps terminal.Capabilities) *harness {
 	return h
 }
 
+// approveWith answers the question Approve asks with y: once question is on screen, and
+// once it has settled, since a y before then does nothing.
+func (h *harness) approveWith(screen *syncBuffer, question string) {
+	h.t.Helper()
+	waitFor(h.t, "the approval question", screen, screenShows(screen, question))
+	time.Sleep(reviewSettle + 100*time.Millisecond)
+	h.press("y")
+}
+
 func (h *harness) press(s string) {
 	h.t.Helper()
 	if _, err := h.keys.Write([]byte(s)); err != nil {

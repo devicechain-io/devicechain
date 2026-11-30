@@ -578,6 +578,29 @@ if [ "$MODE" = "self-test" ]; then
   [[ "$ev" == *"line(s) of TestFatal left out between its first"* ]] || { echo "self-test FAILED: the middle omission of a failing block is not marked"; exit 1; }
   [[ "$ev" == *"cleanup_test.go:90: cleanup log 90"* ]] || { echo "self-test FAILED: the tail of a failing block was dropped"; exit 1; }
   [[ "$ev" == *"left out between the first 20 and the last 40"* ]] || { echo "self-test FAILED: the filtered dump does not mark its omission"; exit 1; }
+  # failing_test_output directly: what a failing PARENT printed after its subtest passed
+  # appears under the parent even when no filtered-dump pattern (`_test.go:N:`, panic, frame)
+  # would catch it, so removing the parent restoration there is not hidden by failure_evidence.
+  parentmsg=$( printf '=== RUN   TestPar\n=== RUN   TestPar/kid\n--- PASS: TestPar/kid (0.00s)\n'
+    printf 'PARENT-ONLY-SENTINEL plain message after the subtest\n--- FAIL: TestPar (0.01s)\nFAIL\n')
+  out=$(printf '%s\n' "$parentmsg" | failing_test_output)
+  [[ "$out" == *"> TestPar"$'\n'*"PARENT-ONLY-SENTINEL plain message after the subtest"* ]] || { echo "self-test FAILED: a parent's own message after a passing subtest is missing under the parent in failing_test_output: [$out]"; exit 1; }
+  # head_tail directly: distinct head and tail sentinels, the omitted middle and exact counts.
+  out=$(seq 1 30 | sed -e '1s/.*/HEAD-SENTINEL/' -e '30s/.*/TAIL-SENTINEL/' -e '15s/.*/MIDDLE-SENTINEL/' | head_tail 3 4)
+  [[ "$out" == *HEAD-SENTINEL* && "$out" == *TAIL-SENTINEL* ]] || { echo "self-test FAILED: head_tail lost its head or tail sentinel: [$out]"; exit 1; }
+  [[ "$out" != *MIDDLE-SENTINEL* ]] || { echo "self-test FAILED: head_tail kept the omitted middle: [$out]"; exit 1; }
+  [[ "$out" == *"(23 line(s) left out between the first 3 and the last 4)"* ]] || { echo "self-test FAILED: head_tail omission count is not exact (30-3-4=23): [$out]"; exit 1; }
+  [ "$(printf '%s\n' "$out" | wc -l)" -eq 8 ] || { echo "self-test FAILED: head_tail kept the wrong number of lines: [$out]"; exit 1; }
+  out=$(seq 1 7 | head_tail 3 4)
+  [[ "$out" != *"left out"* && "$(printf '%s\n' "$out" | wc -l)" -eq 7 ]] || { echo "self-test FAILED: head_tail marked or cut an exactly-fitting input: [$out]"; exit 1; }
+  # failing_test_output's block truncation: its own head and tail, the omitted middle, exact count.
+  blk=$( printf '=== RUN   TestBig\n    big: HEAD-SENTINEL\n'; for i in $(seq 1 20); do printf '    big: mid %d\n' "$i"; done
+    printf '    big: MIDDLE-SENTINEL\n'; for i in $(seq 1 20); do printf '    big: mid2 %d\n' "$i"; done
+    printf '    big: TAIL-SENTINEL\n--- FAIL: TestBig (0.00s)\nFAIL\n')
+  out=$(printf '%s\n' "$blk" | BLOCK_HEAD=3 BLOCK_CAP=4 failing_test_output)
+  [[ "$out" == *"big: HEAD-SENTINEL"* && "$out" == *"big: TAIL-SENTINEL"* ]] || { echo "self-test FAILED: failing_test_output lost its head or tail sentinel: [$out]"; exit 1; }
+  [[ "$out" != *"big: MIDDLE-SENTINEL"* ]] || { echo "self-test FAILED: failing_test_output kept the omitted middle: [$out]"; exit 1; }
+  [[ "$out" == *"(36 line(s) of TestBig left out between its first 3 and its last 4)"* ]] || { echo "self-test FAILED: failing_test_output omission count is not exact (43-3-4=36): [$out]"; exit 1; }
   echo "self-test passed: no-tests-ran, per-test, plan and package-selection checks and the failure evidence reject bad inputs and accept real coverage"
   exit 0
 fi

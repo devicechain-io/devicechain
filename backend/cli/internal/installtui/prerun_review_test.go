@@ -133,6 +133,8 @@ func TestTheActionsAreVisibleAtEveryAcceptedSize(t *testing.T) {
 						want = []string{"Continue", "Advanced", "Preflight", "Exit"}
 					case p.screen == screenWelcome:
 						want = []string{"Continue", "Exit"}
+					case p.screen == screenReview && p.rv.confirming:
+						want = []string{reviewConfirmTitle, "Press y"}
 					case p.screen == screenReview:
 						want = []string{"Back", reviewApproveLabel, "Exit"}
 					case p.pf.confirm:
@@ -282,6 +284,7 @@ func TestTheScreenRunsTheBoundPreflightAndTheRunDoesNot(t *testing.T) {
 	waitFor(t, "the review", h.out, screenShows(h.out, reviewCommandTitle))
 	time.Sleep(100 * time.Millisecond) // the review settles (at once in tests) before it takes a key
 	h.press("\t\r")                    // Tab from Back to Approve
+	h.approveWith(h.out, reviewConfirmTitle)
 	waitFor(t, "the verdict", h.out, screenShows(h.out, "Install succeeded."))
 	h.press("\r")
 	if err := h.result(done); err != nil {

@@ -196,6 +196,11 @@ func TestTheInstanceIsApprovedOnlyOnItsSettledReview(t *testing.T) {
 	}
 	d.settle()
 	d.keys("tab", "enter")
+	if len(d.chose) != 0 || !d.m.inst.confirming {
+		t.Fatalf("Approve did not ask first: chose %d, confirming %v", len(d.chose), d.m.inst.confirming)
+	}
+	d.settle()
+	d.keys("y")
 	if len(d.chose) != 1 || d.chose[0] == nil || d.started != 1 || d.stage() != instRun || d.m.prePhase {
 		t.Fatalf("Approve on the settled review: chose %d, started %d, stage %d", len(d.chose), d.started, d.stage())
 	}
@@ -223,6 +228,8 @@ func TestAnInstancePlanThatCannotBeBuiltCannotBeApproved(t *testing.T) {
 	d.toReview()
 	d.settle()
 	d.keys("tab", "enter")
+	d.settle()
+	d.keys("y")
 	if len(d.chose) != 0 || d.started != 0 {
 		t.Fatalf("an unbuildable plan was approved: chose %d", len(d.chose))
 	}
@@ -277,6 +284,8 @@ func TestTheInstanceRunsSecretQuestionIsAskedOnItsForm(t *testing.T) {
 	d.toReview()
 	d.settle()
 	d.keys("tab", "enter")
+	d.settle()
+	d.keys("y")
 	reply := &secretReply{ch: make(chan installflow.Response, 1)}
 	d.send(SecretQuestion{reply: reply, Question: installflow.Question{ID: "prompt-1", Kind: installflow.PromptSecret,
 		Question: installflow.QuestionEscrowPassphrase, Params: []installflow.Param{{Name: "instance", Value: installflow.Text("acme")}}}})
@@ -310,6 +319,8 @@ func TestAfterASuccessfulInstanceRunItsScreensFollow(t *testing.T) {
 	d.toReview()
 	d.settle()
 	d.keys("tab", "enter")
+	d.settle()
+	d.keys("y")
 	d.send(eventMsg{env: installflow.Envelope{Payload: okBootstrapSummary()}})
 	if d.stage() != instAfter || !strings.Contains(d.screen(), "Escrow receipt") {
 		t.Fatalf("after the run: stage %d:\n%s", d.stage(), d.screen())
@@ -326,6 +337,8 @@ func TestAFailedInstanceRunStaysOnItsVerdict(t *testing.T) {
 	d.toReview()
 	d.settle()
 	d.keys("tab", "enter")
+	d.settle()
+	d.keys("y")
 	failed := cancelled
 	failed.Outcome = installflow.RunFailed
 	d.m.logs = emptyLogs{}
@@ -352,6 +365,12 @@ func TestSetupScreenGoldens(t *testing.T) {
 		{"handover-settling", goodPlan, func(*instDriver) {}},
 		{"handover", goodPlan, func(d *instDriver) { d.settle() }},
 		{"instance-review", goodPlan, func(d *instDriver) { d.toReview(); d.settle() }},
+		{"instance-review-confirm", goodPlan, func(d *instDriver) {
+			d.toReview()
+			d.settle()
+			d.keys("tab", "enter")
+			d.settle()
+		}},
 		{"instance-review-refused", func(BootstrapPlanned) (BootstrapPlan, error) {
 			return BootstrapPlan{}, errors.New(`--size: compact is the cluster's; this instance follows it`)
 		}, func(d *instDriver) { d.toReview(); d.settle() }},
@@ -457,8 +476,15 @@ func TestKeysReadDuringAStallNeverApproveTheInstance(t *testing.T) {
 	d.keys("tab")
 	keys.read()
 	d.keys("enter")
+	if len(d.chose) != 0 || !d.m.inst.confirming {
+		t.Fatalf("a quiet user's Approve did not ask first: chose %d", len(d.chose))
+	}
+	keys.advance(time.Second)
+	d.release()
+	keys.read()
+	d.keys("y")
 	if len(d.chose) != 1 {
-		t.Fatalf("a quiet user's Approve: chose %d", len(d.chose))
+		t.Fatalf("a quiet user's y: chose %d", len(d.chose))
 	}
 }
 

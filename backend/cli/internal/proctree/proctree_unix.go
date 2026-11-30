@@ -55,6 +55,9 @@ func RunWith(ctx context.Context, cmd *exec.Cmd, o Options) (err error) {
 			}()
 		}
 	}
+	// Linux only: the command is killed by the kernel if dcctl dies abruptly. The
+	// goroutine stays locked to its thread until Run is done with the child.
+	defer armParentDeath(cmd)()
 	if err := cmd.Start(); err != nil {
 		return err
 	}

@@ -70,12 +70,13 @@ func (f *fakeLoginStore) QueryRow(_ context.Context, sql string, _ ...any) pgx.R
 	case instanceLoginSQL:
 		f.log = append(f.log, "login")
 		return fakeRow(func(dest ...any) error {
-			// super, createdb, createrole, replication, bypassrls; limit; admin.
+			// super, createdb, createrole, replication, bypassrls; limit; canLogin, admin.
 			for i := 0; i < 5; i++ {
 				*dest[i].(*bool) = false
 			}
 			*dest[5].(*int32) = f.limit
 			*dest[6].(*bool) = true
+			*dest[7].(*bool) = true
 			return nil
 		})
 	}

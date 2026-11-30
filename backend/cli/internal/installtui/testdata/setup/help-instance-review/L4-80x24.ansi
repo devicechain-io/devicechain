@@ -3,7 +3,7 @@
 │ \x1b[2m────────────────────────────────────────────────────────────────────────────\x1b[m │
 │ \x1b[1;38;2;32;140;183mHelp\x1b[m                                                                         │
 │                                                                              │
-│ Keys on the review the instance screen:                                      │
+│ Keys on the review screen:                                                   │
 │   \x1b[1mTab         \x1b[mnext                                                           │
 │   \x1b[1mEnter       \x1b[mactivate                                                       │
 │   \x1b[1mEsc         \x1b[mback                                                           │

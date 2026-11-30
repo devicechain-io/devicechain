@@ -244,7 +244,10 @@ func (t bsTheme) footer(bindings []key.Binding, width int) []string {
 
 // bsScreen is one screen's content before the chrome is drawn around it.
 type bsScreen struct {
-	title  string
+	title string
+	// noun names the screen inside "Keys on the <noun> screen:" when its title is a phrase rather
+	// than a noun ("Review the instance"); empty means the lowercased title.
+	noun   string
 	body   []string
 	keys   []key.Binding
 	before bool // shown before the run: too small a terminal also suggests --ui=plain

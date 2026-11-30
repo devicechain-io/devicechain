@@ -38,6 +38,15 @@ var setupPassphrase = canaryValue("escrow-passphrase")
 // setupSeed is the one-time value the instance-fallback scenario's run discloses.
 var setupSeed = canaryValue("superuser-seed")
 
+// confirm answers the question an Approve asks with y, once it is on the terminal and has
+// settled: a y before then does nothing.
+func (r *ptyRun) confirm(question string) {
+	r.t.Helper()
+	waitFor(r.t, "the approval question", r.out, screenShows(r.out, question))
+	settled()
+	r.press("y")
+}
+
 func startSetupPTYChild(t *testing.T, scenario string) *ptyRun {
 	t.Helper()
 	r := &ptyRun{t: t, pty: openPTY(t), out: &syncBuffer{}, marker: filepath.Join(t.TempDir(), "marker")}
@@ -77,6 +86,7 @@ func (r *ptyRun) throughCluster() {
 	waitFor(r.t, "the cluster review", r.out, screenShows(r.out, reviewCommandTitle))
 	settled()
 	r.press("\t\r") // Back -> Approve
+	r.confirm(reviewConfirmTitle)
 	waitFor(r.t, "the cluster verdict", r.out, screenShows(r.out, "Press Enter to continue."))
 	r.press("\r")
 	waitFor(r.t, "the hand-over", r.out, screenShows(r.out, handoverTitle))
@@ -109,6 +119,7 @@ func TestSetupPTYTheFullFlowSucceeds(t *testing.T) {
 	}
 	settled()
 	r.press("\t\r") // Back -> Approve
+	r.confirm(instConfirmTitle)
 	waitFor(t, "the passphrase form", r.out, func() bool { return strings.Contains(r.markers(), "asked") })
 	time.Sleep(200 * time.Millisecond)
 	r.press(setupPassphrase + "\r")
@@ -151,6 +162,7 @@ func TestSetupPTYAFailedInstanceExitsFour(t *testing.T) {
 	r.toInstanceReview()
 	settled()
 	r.press("\t\r")
+	r.confirm(instConfirmTitle)
 	waitFor(t, "the verdict", r.out, screenShows(r.out, "Bootstrap failed."))
 	r.press("\r")
 	if code := r.wait(); code != SetupExitInstanceFailed {
@@ -171,6 +183,7 @@ func TestSetupPTYAFailedClusterNeverReachesTheInstance(t *testing.T) {
 	waitFor(t, "the cluster review", r.out, screenShows(r.out, reviewCommandTitle))
 	settled()
 	r.press("\t\r")
+	r.confirm(reviewConfirmTitle)
 	waitFor(t, "the cluster verdict", r.out, screenShows(r.out, "Install failed."))
 	r.press("\r")
 	if code := r.wait(); code != SetupExitClusterFailed {
@@ -189,6 +202,7 @@ func TestSetupPTYADoubleCtrlCAfterTheInstanceApprovalExitsFour(t *testing.T) {
 	r.toInstanceReview()
 	settled()
 	r.press("\t\r")
+	r.confirm(instConfirmTitle)
 	waitFor(t, "the instance run", r.out, func() bool { return strings.Contains(r.markers(), "instance ran") })
 	r.press("\x03")
 	waitFor(t, "the cancel", r.out, func() bool { return strings.Contains(r.markers(), "cancelled") })
@@ -209,6 +223,7 @@ func TestSetupPTYCtrlCOnAFailedInstanceVerdictKeepsTheGuidance(t *testing.T) {
 	r.toInstanceReview()
 	settled()
 	r.press("\t\r")
+	r.confirm(instConfirmTitle)
 	waitFor(t, "the verdict", r.out, screenShows(r.out, "Bootstrap failed."))
 	r.press("\x03")
 	if code := r.wait(); code != SetupExitInstanceFailed {
@@ -232,6 +247,7 @@ func TestSetupPTYAFallbackDuringTheInstanceRunStillAsksAndShows(t *testing.T) {
 	r.toInstanceReview()
 	settled()
 	r.press("\t\r")
+	r.confirm(instConfirmTitle)
 	waitFor(t, "the plain passphrase prompt", r.out, screenShows(r.out, "  Passphrase: "))
 	time.Sleep(200 * time.Millisecond)
 	r.press(setupPassphrase + "\r")
@@ -263,6 +279,7 @@ func TestSetupPTYTypedAheadInputIsNotReadAsThePassphrase(t *testing.T) {
 	r.toInstanceReview()
 	settled()
 	r.press("\t\r")
+	r.confirm(instConfirmTitle)
 	waitFor(t, "the hidden read", r.out, func() bool { return strings.Contains(r.markers(), "about to read") })
 	r.press("stale-typeahead\r")
 	waitFor(t, "the discard notice", r.out, screenShows(r.out, "input typed before this question was discarded"))
@@ -305,6 +322,7 @@ func TestSetupPTYCtrlCAfterTheClusterSucceededExitsThree(t *testing.T) {
 	waitFor(t, "the cluster review", r.out, screenShows(r.out, reviewCommandTitle))
 	settled()
 	r.press("\t\r")
+	r.confirm(reviewConfirmTitle)
 	waitFor(t, "the cluster verdict", r.out, screenShows(r.out, "Press Enter to continue."))
 	r.press("\x03")
 	if code := r.wait(); code != SetupExitInstanceNotCreated {
@@ -324,6 +342,7 @@ func TestSetupPTYAnInstancePanicExitsFour(t *testing.T) {
 	r.toInstanceReview()
 	settled()
 	r.press("\t\r")
+	r.confirm(instConfirmTitle)
 	if code := r.wait(); code != SetupExitInstanceFailed {
 		t.Fatalf("exit %d; terminal:\n%q", code, r.out.String())
 	}

@@ -295,7 +295,10 @@ func TestBootstrapUIPTYTheInstanceJourney(t *testing.T) {
 		t.Fatalf("a key typed before the review settled started the run: %q; terminal: %q", m, r.screen())
 	}
 	settle()
-	r.press("\t\r") // Back -> Approve
+	r.press("\t\r") // Back -> Approve: it asks once more
+	r.waitShows("the question", "Create this instance now?")
+	settle()
+	r.press("y")
 	r.waitShows("the passphrase form", passphraseFormWords)
 	pass := bootstrapCanaryPassphrase()
 	r.press(pass)
