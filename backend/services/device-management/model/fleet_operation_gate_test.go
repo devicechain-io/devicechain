@@ -22,7 +22,7 @@ import (
 )
 
 var fleetReleaseVersion = regexp.MustCompile(`^v?([0-9]+)\.([0-9]+)\.([0-9]+)(?:[-+].*)?$`)
-var fleetStableTag = regexp.MustCompile(`^v[0-9]+\.[0-9]+\.[0-9]+$`)
+var fleetStableTag = regexp.MustCompile(`^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$`)
 
 // TestNoExecutableKindWithoutARolledFoundation is conditional: the foundation
 // needs no tags. Scanning every non-test schema source conservatively includes
@@ -79,7 +79,7 @@ func TestNoExecutableKindWithoutARolledFoundation(t *testing.T) {
 		return newestFleetStableTag(withoutFleetTags(tags, self)), nil
 	}, func(tag string) error {
 		var err error
-		baselineCommit, err = fleetResolveBaseline("", tag)
+		baselineCommit, err = fleetResolveBaseline("", tag, strings.TrimSpace(version))
 		if err != nil {
 			return err
 		}
@@ -91,8 +91,12 @@ func TestNoExecutableKindWithoutARolledFoundation(t *testing.T) {
 	}
 }
 
-// Resolve only a tag, peel annotated tags, and pin both probes to a strict ancestor.
-func fleetResolveBaseline(repo, tag string) (string, error) {
+// Resolve only a stable release tag, peel it, and pin both probes to its commit.
+// Releases on maintenance branches need not be ancestors of the build.
+func fleetResolveBaseline(repo, tag, version string) (string, error) {
+	if !fleetStableTag.MatchString(tag) {
+		return "", fmt.Errorf("baseline %q is not a stable release tag", tag)
+	}
 	git := fleetGit
 	if repo != "" {
 		git = func(args ...string) (string, error) { return fleetGitIn(repo, args...) }
@@ -108,10 +112,43 @@ func fleetResolveBaseline(repo, tag string) (string, error) {
 	if commit == head {
 		return "", errors.New("baseline tag points at HEAD")
 	}
-	if _, err := git("merge-base", "--is-ancestor", commit, head); err != nil {
-		return "", err
+	if version == "" {
+		self, err := git("tag", "--points-at", "HEAD")
+		if err != nil {
+			return "", err
+		}
+		version = newestFleetStableTag(self)
+		if version == "" {
+			// Untagged main builds the next minor after the highest known stable
+			// release, including patch tags on divergent maintenance branches.
+			tags, err := git("tag", "-l", "v[0-9]*.[0-9]*.[0-9]*")
+			if err != nil {
+				return "", err
+			}
+			latest := fleetReleaseVersion.FindStringSubmatch(newestFleetStableTag(tags))
+			if latest == nil {
+				return "", errors.New("cannot determine the development version line")
+			}
+			minor, err := strconv.Atoi(latest[2])
+			if err != nil || minor == int(^uint(0)>>1) {
+				return "", errors.New("cannot determine the next minor version")
+			}
+			version = fmt.Sprintf("v%s.%d.0", latest[1], minor+1)
+		}
 	}
-	return commit, nil
+	base, build := fleetReleaseVersion.FindStringSubmatch(tag), fleetReleaseVersion.FindStringSubmatch(version)
+	if build == nil {
+		return "", fmt.Errorf("cannot classify build version %q", version)
+	}
+	for n := 1; n <= 3; n++ {
+		if base[n] != build[n] {
+			if fleetVersionLess(base[n], build[n]) {
+				return commit, nil
+			}
+			break
+		}
+	}
+	return "", fmt.Errorf("baseline %s must be strictly older than build %s", tag, version)
 }
 
 // fleetBaselineActivation reports what activation the release at tag already carried, from the
@@ -913,7 +950,11 @@ func TestFleetBaselineActivationReadsOnlyThePackages(t *testing.T) {
 		}
 	}
 	// A branch with a release-shaped name must never substitute for a missing tag.
-	git("branch", "v1.1.1", "v1.0.0")
+	git("branch", "v1.0.3", "v1.0.0")
+	git("update-ref", "refs/evidence/v1.0.4", "v1.0.0")
+	for _, tag := range []string{"evidence", "v1.0.0-rc.1", "v1.0.0+build", "v01.0.0", "v1.00.0", "v1.0.00", "v1.2.0", "v2.0.0"} {
+		git("tag", tag, "v1.0.0")
+	}
 	git("tag", "-a", "v1.0.1", "v1.0.0", "-m", "annotated baseline")
 	head, err := fleetGitIn(repo, "rev-parse", "HEAD")
 	if err != nil {
@@ -924,26 +965,69 @@ func TestFleetBaselineActivationReadsOnlyThePackages(t *testing.T) {
 	git("tag", "v1.0.2")
 	git("checkout", "-q", "--detach", head)
 	for _, tc := range []struct {
-		tag      string
-		accepted bool
+		tag, version string
+		accepted     bool
 	}{
-		{"v1.0.0", true}, {"v1.0.1", true}, // lightweight and annotated tags
-		{"v1.1.1", false}, // branch only, even though it is an ancestor
-		{"v1.1.0", false}, // genuine tag at HEAD
-		{"v1.0.2", false}, // genuine tag on divergent history
-		{"v9.9.9", false}, // missing ref
+		// lightweight and annotated
+		{"v1.0.0", "v1.1.0", true}, {"v1.0.1", "v1.1.0", true},
+		// branch only
+		{"v1.0.3", "v1.1.0", false},
+		// arbitrary ref
+		{"refs/evidence/v1.0.4", "v1.1.0", false},
+		// real but non-release tag
+		{"evidence", "v1.1.0", false},
+		{"v1.0.0-rc.1", "v1.1.0", false},
+		{"v1.0.0+build", "v1.1.0", false},
+		{"v01.0.0", "v1.1.0", false},
+		{"v1.00.0", "v1.1.0", false},
+		{"v1.0.00", "v1.1.0", false},
+		// genuine tag at HEAD, even with a later target
+		{"v1.1.0", "v1.2.0", false},
+		// divergent maintenance release
+		{"v1.0.2", "v1.1.0", true},
+		// same version, different commit
+		{"v1.0.2", "v1.0.2", false},
+		// later patch
+		{"v1.0.2", "v1.0.1", false},
+		// later minor
+		{"v1.2.0", "v1.1.0", false},
+		// later major
+		{"v2.0.0", "v1.1.0", false},
+		// numeric comparison, candidate target
+		{"v1.0.2", "v1.0.10-rc.1", true},
+		{"v1.0.2", "invalid", false},
+		// missing tag
+		{"v9.9.9", "v1.1.0", false},
+		// exact tag at HEAD supplies the build version
+		{"v1.0.2", "", true},
 	} {
-		t.Run("resolve "+tc.tag, func(t *testing.T) {
-			commit, err := fleetResolveBaseline(repo, tc.tag)
+		t.Run("resolve "+tc.tag+" for "+tc.version, func(t *testing.T) {
+			commit, err := fleetResolveBaseline(repo, tc.tag, tc.version)
 			if (err == nil) != tc.accepted {
 				t.Fatalf("resolved %q: commit=%q err=%v", tc.tag, commit, err)
 			}
 			if tc.accepted {
-				want, err := fleetGitIn(repo, "rev-parse", "refs/tags/v1.0.0^{commit}")
+				want, err := fleetGitIn(repo, "rev-parse", "refs/tags/"+tc.tag+"^{commit}")
 				if err != nil || commit != want {
 					t.Fatalf("not pinned to peeled commit: %q, want %q: %v", commit, want, err)
 				}
 			}
 		})
+	}
+	git("tag", "-d", "v1.1.0")
+	if _, err := fleetResolveBaseline(repo, "v2.0.0", ""); err != nil {
+		t.Fatalf("untagged main did not infer the next minor after the highest known release: %v", err)
+	}
+	if _, err := fleetResolveBaseline(repo, "v1.0.2", ""); err != nil {
+		t.Fatalf("untagged main refused a divergent patch baseline: %v", err)
+	}
+	git("checkout", "-q", "side")
+	git("commit", "-q", "--allow-empty", "-m", "next patch")
+	git("tag", "v1.0.3")
+	if _, err := fleetResolveBaseline(repo, "v1.0.2", ""); err != nil {
+		t.Fatalf("patch-tagged HEAD refused its earlier baseline: %v", err)
+	}
+	if _, err := fleetResolveBaseline(repo, "v1.2.0", ""); err == nil {
+		t.Fatal("patch-tagged HEAD used a later known release as its baseline")
 	}
 }
