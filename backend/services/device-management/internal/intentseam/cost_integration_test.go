@@ -709,6 +709,7 @@ func TestCostGateConcurrency(t *testing.T) {
 		mu.Unlock()
 	}
 	var workers []*worker
+	var walks []*loadWalk // read only after wg.Wait
 	spawn := func(statement func() (busy bool, err error)) {
 		w := &worker{admitted: make(chan struct{})}
 		workers = append(workers, w)
@@ -740,9 +741,15 @@ func TestCostGateConcurrency(t *testing.T) {
 	}
 	for _, pod := range pods {
 		for range 2 {
+			// A rejected answer has a nil error and reads no fleet, so it is a failure here, not
+			// load: each digest must be of every dense member, and each walk page an answer.
 			spawn(func() (bool, error) {
+				var d *intentseam.DigestAnswer
 				var err error
-				took := timed(func() { _, err = pod.ConfigurationKeyStateDigest(f.a, dense, fillSmall) })
+				took := timed(func() { d, err = pod.ConfigurationKeyStateDigest(f.a, dense, fillSmall) })
+				if err == nil {
+					err = checkLoadDigest(d, f.members["dense"])
+				}
 				if err == nil {
 					mu.Lock()
 					digestTimes = append(digestTimes, took)
@@ -751,6 +758,8 @@ func TestCostGateConcurrency(t *testing.T) {
 				return false, err
 			})
 			var after int64
+			walk := &loadWalk{want: f.members["dense"]}
+			walks = append(walks, walk)
 			spawn(func() (bool, error) {
 				page, err := pod.ConfigurationKeyState(f.a, dense, fillSmall, after, intentseam.MaxPageRows)
 				if err != nil {
@@ -758,6 +767,9 @@ func TestCostGateConcurrency(t *testing.T) {
 					if errors.As(err, &se) && se.Code == intentseam.CodeSeamBusy {
 						return true, nil // a walk retries a busy page, as the area does with backoff
 					}
+					return false, err
+				}
+				if err := walk.page(page); err != nil {
 					return false, err
 				}
 				after = page.NextCursor // a finished walk starts over at 0
@@ -793,10 +805,13 @@ func TestCostGateConcurrency(t *testing.T) {
 			t.Errorf("worker %d stopped %s into a %s window", i, stopped.Sub(windowStart), windowEnd.Sub(windowStart))
 		}
 	}
+	if len(digestTimes) == 0 {
+		t.Fatalf("no digest of the dense target was answered (failures: %v)", failures)
+	}
 	sort.Slice(digestTimes, func(i, j int) bool { return digestTimes[i] < digestTimes[j] })
 	rep.record(t, "concurrency/2pods", map[string]any{"digestMaxMs": digestTimes[len(digestTimes)-1].Milliseconds(),
 		"readP99BeforeMs": float64(before.Microseconds()) / 1000, "readP99DuringMs": float64(during.Microseconds()) / 1000,
-		"failures": len(failures)}, nil)
+		"failures": len(failures), "walksCompleted": completedWalks(walks)}, nil)
 	for _, err := range failures {
 		t.Errorf("a statement failed under concurrency: %v", err)
 	}
