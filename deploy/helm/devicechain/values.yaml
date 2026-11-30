@@ -152,7 +152,7 @@ instance:
   # The area's migration Job mounts a second reduction, `dci-<id>-config-<area>-migrate`: the
   # database configuration alone, owner credential included. With inline config the chart renders it
   # as a hook-scoped Secret under that name; under existingSecret it must exist before the install or
-  # upgrade (dcctl writes it), or the Job cannot start.
+  # upgrade (dcctl writes it); when Helm can read the cluster the chart refuses to render without it.
   areaConfigChecksums: {}
   # Instance-wide configuration mounted at /etc/dci-config/instance and read by
   # every service (infrastructure endpoints + persistence). Rendered verbatim as

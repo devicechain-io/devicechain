@@ -47,6 +47,24 @@ the Job fail on a login that is not there and the pods wait on a Secret that nev
 {{- end }}
 {{- $jobName := include "devicechain.areaMigrateJobName" (dict "root" $root "area" $area) }}
 {{- $configSecret := include "devicechain.areaConfigSecret" (dict "root" $root "area" $area "purpose" "migrate") }}
+{{- /* Under instance.existingSecret the chart cannot create the migrate document, and a Job whose
+Secret is missing does not fail: its pod waits on the volume until the hook times out, saying
+nothing. So the chart reads the cluster (lookup) and refuses, naming the Secret. The instance Secret
+is the witness that the cluster is readable at all: under `helm template` or a client-side dry run
+lookup sees nothing, the instance Secret included, and the check is skipped there, as every other
+check of an external Secret is value-only (the checksums above). dcctl writes the Secret before the
+release, so its upgrades pass. */}}
+{{- if $root.Values.instance.existingSecret }}
+{{- if lookup "v1" "Secret" $ns $root.Values.instance.existingSecret }}
+{{- $migrateSecret := lookup "v1" "Secret" $ns $configSecret }}
+{{- if not $migrateSecret }}
+{{- fail (printf "instance.existingSecret is set and the %s area is enabled, so its migration Job mounts the Secret %s, which is not in namespace %s. It holds the instance document reduced to its database configuration (persistence.rdb), under the key `instance`, and the chart cannot create it from an external Secret. Run the upgrade with `dcctl upgrade` (or install with `dcctl install`), which writes it; to manage the instance with Helm alone, create it before the install or upgrade." $area $configSecret $ns) }}
+{{- end }}
+{{- if not (get ($migrateSecret.data | default dict) "instance") }}
+{{- fail (printf "instance.existingSecret is set and the %s area is enabled, so its migration Job mounts the Secret %s in namespace %s, and that Secret has no `instance` key (or it is empty). It must hold the instance document reduced to its database configuration (persistence.rdb) under that key. Run the upgrade with `dcctl upgrade`, which writes it, or correct the Secret." $area $configSecret $ns) }}
+{{- end }}
+{{- end }}
+{{- end }}
 {{- if not $root.Values.instance.existingSecret }}
 ---
 apiVersion: v1

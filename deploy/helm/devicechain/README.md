@@ -549,7 +549,8 @@ re-opens every private address for every tenant.
   instance's database login. It mounts `dci-<id>-config-automation-migrate`, the instance document
   reduced to the database configuration, never the instance document itself: with inline config the
   chart renders it as a hook-scoped Secret, and under `instance.existingSecret` it must exist before
-  the install or upgrade (`dcctl` writes it). It applies the area's schema and grants the area's own login,
+  the install or upgrade (`dcctl` writes it); when Helm can read the cluster the chart refuses to
+  render without it, or without its `instance` key. It applies the area's schema and grants the area's own login,
   `<id>_automation`, exactly the row privileges the area uses; the area's pods sign in as that
   login (from the Secret `dci-<id>-rdb-automation`, or the one `instance.areaDatabaseSecrets`
   names), issue no schema changes, and refuse to serve until the Job has run. Like the broker
