@@ -30,6 +30,7 @@ dcctl [command]
 * [dcctl dead-letters](#dcctl-dead-letters)	 - Inspect work the platform accepted and then gave up on
 * [dcctl destroy](#dcctl-destroy)	 - Destroy a DeviceChain instance
 * [dcctl device](#dcctl-device)	 - Act as a device
+* [dcctl doctor](#dcctl-doctor)	 - Check the automation area's boundary on an instance (Preview)
 * [dcctl enable-area](#dcctl-enable-area)	 - Turn on a functional area on a running instance
 * [dcctl events](#dcctl-events)	 - Inspect a tenant's events
 * [dcctl executor](#dcctl-executor)	 - Manage the in-cluster executor (Preview)
@@ -1457,6 +1458,75 @@ dcctl device register [flags]
 ### SEE ALSO
 
 * [dcctl device](#dcctl-device)	 - Act as a device
+
+## dcctl doctor {#dcctl-doctor}
+
+Check the automation area's boundary on an instance (Preview)
+
+### Synopsis
+
+Preview. Read the automation area's boundary from the cluster and say, check by check, whether
+it holds. The area signs in to the database as a login of its own, mounts a reduced configuration
+document, and holds no broker credential; each of those is a fact about objects the install wrote.
+
+This reads the cluster. It opens no database connection and presents no credential, and its one
+network probe is an anonymous client against the broker, which must be refused.
+
+Each check is pass, fail or unknown:
+
+```
+  db-secret         the area's database Secret exists and names a login of its own, not the instance owner's
+  migration         the migration Job completed (pass) or failed (fail). A successful Job is removed once it
+                    completes, so a missing Job is reported as not-retained and judges nothing
+  privileges        always unknown: a Ready pod proves only that the grant checks passed when it started
+  serving-pods      the serving pods are Ready and take their database login from the area's Secret
+  config-wiring     the pods mount the area's reduced document, never the instance document or the
+                    migrate document
+  config-document   the mounted document passes the area's allow-list and matches the pod template's digest
+  runtime-load      always unknown: what the pods loaded cannot be shown from the cluster
+  broker-anonymous  the broker refuses a client presenting no credential. Only the broker's own refusal
+                    passes; a probe that could not decide is unknown. Only the client listener is probed
+```
+
+An instance that does not declare the area prints one line and exits 0.
+
+Exit status: 0 when every check passes, 1 when any fails, 2 when none fails and some are unknown. A
+healthy instance therefore exits 2 today, by design, and the unknowns are listed rather than assumed.
+A failure to read the cluster is an error, never a verdict. --json prints the report as JSON, the only
+thing written to stdout.
+
+--expect-fail CHECK is the negative control: it exits 0 only when the run exits 1, CHECK is the check
+that failed, and every other check holds its healthy baseline. Another fault elsewhere, or an exit of
+2, does not satisfy it.
+
+```
+dcctl doctor [flags]
+```
+
+### Examples
+
+```
+  # exits 0 when every check passes, 1 when any fails, 2 when none fails and some are unknown
+  dcctl doctor --instance default
+  dcctl doctor --instance default --kube-context prod --json
+  # the negative control: exits 0 only when broker-anonymous alone fails
+  dcctl doctor --instance default --expect-fail broker-anonymous
+```
+
+### Options
+
+```
+      --expect-fail string    the negative control: succeed only when this check alone fails and every other check holds its healthy baseline
+  -h, --help                  help for doctor
+      --instance string       instance id; its objects are read from namespace dci-<instance> (default "default")
+      --json                  print the report as JSON (the only thing written to stdout)
+      --kube-context string   kubeconfig context (default: current context)
+      --timeout duration      bound the whole check (default 2m0s)
+```
+
+### SEE ALSO
+
+* [dcctl](#dcctl)	 - DeviceChain CLI
 
 ## dcctl enable-area {#dcctl-enable-area}
 
