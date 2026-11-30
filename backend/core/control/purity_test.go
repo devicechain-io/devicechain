@@ -24,11 +24,15 @@ var allowedImports = map[string]bool{
 
 var sqlUses = map[string]bool{"NullString": true}
 
+// fmtUses is the part of fmt the package needs: building an error. fmt is also the package that
+// writes to stdout and to any io.Writer, so every other name (Println, Fprintf, ...) is refused.
+var fmtUses = map[string]bool{"Errorf": true}
+
 var clockCalls = map[string]bool{"Now": true, "Since": true, "Until": true, "Sleep": true, "After": true,
 	"AfterFunc": true, "Tick": true, "NewTicker": true, "NewTimer": true}
 
 // impurities lists every way one parsed file breaks the package's purity: an import outside the
-// allow-list, a use of database/sql beyond its types, a clock read, or package-level mutable
+// allow-list, a use of database/sql beyond its types, a use of fmt beyond Errorf, a clock read, or package-level mutable
 // state other than an errors.New sentinel.
 func impurities(fset *token.FileSet, f *ast.File) []string {
 	var out []string
@@ -67,6 +71,8 @@ func impurities(fset *token.FileSet, f *ast.File) []string {
 		switch path := local[x.Name]; {
 		case path == "time" && clockCalls[sel.Sel.Name]:
 			out = append(out, fmt.Sprintf("%s: %s.%s (time.%s) reads or waits on a clock", fset.Position(sel.Pos()), x.Name, sel.Sel.Name, sel.Sel.Name))
+		case path == "fmt" && !fmtUses[sel.Sel.Name]:
+			out = append(out, fmt.Sprintf("%s: %s.%s (fmt.%s); fmt is imported for Errorf only", fset.Position(sel.Pos()), x.Name, sel.Sel.Name, sel.Sel.Name))
 		case path == "database/sql" && !sqlUses[sel.Sel.Name]:
 			out = append(out, fmt.Sprintf("%s: %s.%s (sql.%s); database/sql is imported for NullString only", fset.Position(sel.Pos()), x.Name, sel.Sel.Name, sel.Sel.Name))
 		}
@@ -142,6 +148,7 @@ func TestPurityGuardCatchesAPlantedFile(t *testing.T) {
 import (
 	"database/sql"
 	"errors"
+	"fmt"
 	"os"
 	"time"
 )
@@ -154,6 +161,8 @@ func impure() {
 	_ = time.Now()
 	_, _ = sql.Open("pgx", "")
 	_ = os.Getenv("X")
+	fmt.Println("I/O through an allowed import")
+	_ = fmt.Errorf("Errorf is allowed")
 }
 `
 	fset := token.NewFileSet()
@@ -162,7 +171,7 @@ func impure() {
 		t.Fatal(err)
 	}
 	got := impurities(fset, f)
-	for _, want := range []string{`imports "os"`, `imports "time"`, "time.Now", "sql.Open", "package variable override"} {
+	for _, want := range []string{`imports "os"`, `imports "time"`, "time.Now", "sql.Open", "fmt.Println", "package variable override"} {
 		found := false
 		for _, g := range got {
 			if strings.Contains(g, want) {
@@ -173,8 +182,8 @@ func impure() {
 			t.Errorf("the guard missed %q; findings: %v", want, got)
 		}
 	}
-	if len(got) != 5 {
-		t.Errorf("%d findings, want 5 (the sentinel is allowed): %v", len(got), got)
+	if len(got) != 6 {
+		t.Errorf("%d findings, want 6 (the sentinel is allowed): %v", len(got), got)
 	}
 }
 
@@ -190,6 +199,7 @@ import (
 	clock "time"
 	. "strings"
 	_ "errors"
+	out "fmt"
 )
 
 type local struct{ Open func() }
@@ -201,6 +211,8 @@ func aliased() {
 	sql := local{}
 	sql.Open()
 	_ = ToUpper("x")
+	out.Println("aliased fmt")
+	_ = out.Errorf("allowed")
 }
 `
 	fset := token.NewFileSet()
@@ -209,7 +221,7 @@ func aliased() {
 		t.Fatal(err)
 	}
 	got := impurities(fset, f)
-	for _, want := range []string{`imports "time"`, "clock.Now (time.Now)", "db.Open (sql.Open)", `dot import of "strings"`} {
+	for _, want := range []string{`imports "time"`, "clock.Now (time.Now)", "db.Open (sql.Open)", "out.Println (fmt.Println)", `dot import of "strings"`} {
 		found := false
 		for _, g := range got {
 			if strings.Contains(g, want) {
@@ -220,7 +232,7 @@ func aliased() {
 			t.Errorf("the guard missed %q; findings: %v", want, got)
 		}
 	}
-	if len(got) != 4 {
-		t.Errorf("%d findings, want 4 (db.NullString and a local named sql are allowed): %v", len(got), got)
+	if len(got) != 5 {
+		t.Errorf("%d findings, want 5 (db.NullString and a local named sql are allowed): %v", len(got), got)
 	}
 }

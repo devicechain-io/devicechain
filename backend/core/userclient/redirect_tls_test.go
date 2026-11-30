@@ -5,6 +5,7 @@ package userclient
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -193,5 +194,45 @@ func TestLoginStopsASameHostRedirectLoopAtTheLimit(t *testing.T) {
 				t.Fatalf("the loop received %d request(s), want exactly %d", n, maxRedirects)
 			}
 		})
+	}
+}
+
+// A same-host https to https redirect is followed, and the sign-in body reaches the final
+// target: the TLS rule refuses only a hop that leaves TLS. The downgrade tests above need
+// only an error and an empty sink, so a policy refusing every redirect after TLS would pass
+// them all; this is what fails it.
+func TestLoginFollowsAnHTTPSToHTTPSRedirect(t *testing.T) {
+	for cname, httpc := range downgradeClients(t) {
+		for _, hops := range []int{1, 2} {
+			t.Run(fmt.Sprintf("%s/%d hop(s)", cname, hops), func(t *testing.T) {
+				stub := &authStub{selectExp: farFuture()}
+				target := httptest.NewTLSServer(http.HandlerFunc(stub.handler))
+				defer target.Close()
+				var reached atomic.Int32
+				url := target.URL
+				for i := 0; i < hops; i++ {
+					next := url
+					hop := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+						reached.Add(1)
+						http.Redirect(w, r, next, http.StatusTemporaryRedirect)
+					}))
+					defer hop.Close()
+					url = hop.URL
+				}
+				ia, err := Login(context.Background(), httpc, url, "u@x", "pw")
+				if err != nil {
+					t.Fatalf("Login over an https to https redirect: %v", err)
+				}
+				if ia.IdentityToken != "id-tok" || int(reached.Load()) != hops {
+					t.Fatalf("identity token = %q, hops reached = %d; want the final target's and %d", ia.IdentityToken, reached.Load(), hops)
+				}
+				stub.mu.Lock()
+				logins := stub.logins
+				stub.mu.Unlock()
+				if logins != 1 {
+					t.Fatalf("the final target saw %d login(s), want 1", logins)
+				}
+			})
+		}
 	}
 }

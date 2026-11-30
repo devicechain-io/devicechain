@@ -144,3 +144,45 @@ func TestIntegrationRollupReadFloorHidesExpiredBuckets(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, buckets, 1)
 }
+
+func seedRollupRetentionText(t *testing.T, sys *gorm.DB, id string, occurred time.Time) {
+	t.Helper()
+	require.NoError(t, sys.Exec(`INSERT INTO "event-management".measurement_events
+ (tenant_id, event_id, payload_id, device_token, event_type, occurred_time, name, value, unit, data_type, text_value)
+ VALUES ('acme', sha256(CAST(? AS text)::bytea), sha256(CAST(? AS text)::bytea),
+ 'meter-1', 2, ?, 'mode', NULL, NULL, 'STRING', 'AUTO')`, id, id+"payload", occurred).Error)
+}
+
+// A text reading older than the rollup read floor is still a raw row until retention drops its
+// chunk. The rollup read is empty because of the floor, and the text check that follows an empty
+// named read must honor the same floor: finding the expired row would turn "no data" into
+// NOT_AGGREGATABLE, which is not what the read answered before the text check existed.
+func TestIntegrationRollupReadFloorHidesExpiredTextReadings(t *testing.T) {
+	mgr := newPostgresManager(t, freshInstance(t, "itrollupreadfloortext"))
+	sys := systemDB(mgr)
+	require.Empty(t, rollupRetentionJobs(t, sys))
+	now := time.Now().UTC().Truncate(time.Minute)
+	seedRollupRetentionText(t, sys, "expired-text", now.Add(-40*24*time.Hour))
+	seedRollupRetentionText(t, sys, "recent-text", now.Add(-time.Hour))
+	refreshRetentionRollup(t, sys)
+	api := NewApi(mgr)
+	api.now = func() time.Time { return now }
+	api.RollupRetentionDays = 31
+	dev, name := "meter-1", "mode"
+	ctx := core.WithTenant(context.Background(), "acme")
+	read := func(start, end time.Time) ([]MeasurementBucket, error) {
+		return api.BucketedMeasurements(ctx, MeasurementAggregationCriteria{DeviceToken: &dev, Name: &name,
+			IntervalSeconds: 3600, StartTime: &start, EndTime: &end})
+	}
+	// Only the expired text reading is in range: empty, not a refusal.
+	buckets, err := read(now.Add(-45*24*time.Hour), now.Add(-35*24*time.Hour))
+	require.NoError(t, err)
+	assert.Empty(t, buckets)
+	// Control: a text reading inside the floor is still refused.
+	_, err = read(now.Add(-2*time.Hour), now)
+	var na *NotAggregatableError
+	require.ErrorAs(t, err, &na)
+	// Control: a range spanning both is refused too, since the in-floor reading is text.
+	_, err = read(now.Add(-45*24*time.Hour), now)
+	require.ErrorAs(t, err, &na)
+}
