@@ -287,10 +287,13 @@ func wizardReview(prepared installchoice.Prepared) installtui.Review {
 
 // kubeContextNames is the context picker's list: the kubeconfig's context names, sorted,
 // read from disk without contacting any cluster. Tests replace it.
-var kubeContextNames = func() ([]string, error) {
-	names, _, err := bootstrap.KubeContexts()
-	sort.Strings(names)
-	return names, err
+var kubeContextNames = func(ctx context.Context) ([]string, error) {
+	contexts, err := boundedKubeContexts(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("Kubernetes contexts could not be resolved; check that the kubeconfig files are regular files on an available mount, then try again")
+	}
+	sort.Strings(contexts.names)
+	return contexts.names, nil
 }
 
 // wizardToggles are the drawer's editors: the flags it can change, each a bool whose

@@ -5,6 +5,7 @@ package graphql
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"strings"
@@ -52,6 +53,11 @@ func TestLatestTextStorageThroughGraphQL(t *testing.T) {
 	write := func(t *testing.T, device, text string) {
 		t.Helper()
 		require.NoError(t, api.MergeLatestMeasurements(ctx, device, []model.LatestMeasurementInput{{Name: "mode", TextValue: &text, OccurredTime: time.Now()}}))
+		// Model a v1.12 contract row explicitly; v1.11 does not write siblings.
+		if len(text) > 256 {
+			digest := sha256.Sum256([]byte(text))
+			require.NoError(t, db.WithContext(ctx).Create(&model.LatestMeasurementText{DeviceToken: device, Name: "mode", TextDigest: digest[:], TextValue: text}).Error)
+		}
 		cleared := db.WithContext(ctx).Model(&model.LatestMeasurement{}).Where("device_token = ? AND length(text_digest) > 0", device).
 			UpdateColumn("text_value", nil)
 		require.NoError(t, cleared.Error)
