@@ -41,13 +41,24 @@ func seamCount(op, result string) float64 {
 // budgetEnd can make the failure the budget's.
 func TestAnIOTimeoutAfterTheBudgetIsASeamTimeout(t *testing.T) {
 	ioTimeout := &net.OpError{Op: "read", Net: "tcp", Err: os.ErrDeadlineExceeded}
+	// parentDeadline, when set, gives the caller's context its own deadline (far earlier than
+	// the hour budget); parentRef is that context, for a statement that waits for it to end.
+	var parentDeadline time.Duration
+	var parentRef context.Context
 	run := func(t *testing.T, op string, fn func(clock *stepClock, cancelParent context.CancelFunc) error) (error, func(result string) float64) {
 		t.Helper()
 		db := sqlitetest.OpenMemory(t, nil)
 		clock := &stepClock{t: time.Unix(1_700_000_000, 0)}
 		s := NewWithBudgets(time.Second, map[string]time.Duration{op: time.Hour}, 0)
 		s.now = clock.now
-		parent, cancelParent := context.WithCancel(context.Background())
+		var parent context.Context
+		var cancelParent context.CancelFunc
+		if parentDeadline > 0 {
+			parent, cancelParent = context.WithTimeout(context.Background(), parentDeadline)
+		} else {
+			parent, cancelParent = context.WithCancel(context.Background())
+		}
+		parentRef = parent
 		t.Cleanup(cancelParent)
 		before := map[string]float64{}
 		for _, r := range []string{"ok", "rejected", "timeout", "busy", "error"} {
@@ -80,7 +91,7 @@ func TestAnIOTimeoutAfterTheBudgetIsASeamTimeout(t *testing.T) {
 			c.advance(time.Hour - time.Millisecond)
 			return ioTimeout
 		})
-		if err == nil || isTimeout(err) {
+		if err == nil || isTimeout(err) || !errors.Is(err, ioTimeout) {
 			t.Fatalf("an I/O timeout inside the budget = %v; want the driver's error unchanged", err)
 		}
 		if delta("timeout") != 0 || delta("error") != 1 {
@@ -93,8 +104,28 @@ func TestAnIOTimeoutAfterTheBudgetIsASeamTimeout(t *testing.T) {
 			cancelParent()
 			return ioTimeout
 		})
-		if err == nil || isTimeout(err) {
+		if err == nil || isTimeout(err) || !errors.Is(err, ioTimeout) {
 			t.Fatalf("a failure after the caller cancelled = %v; want it left as the caller's", err)
+		}
+		if delta("timeout") != 0 || delta("error") != 1 {
+			t.Errorf("counters: timeout +%v, error +%v; want +0 and +1", delta("timeout"), delta("error"))
+		}
+	})
+	// The caller's own DEADLINE, earlier than the budget, is the caller's too: even with the
+	// clock past budgetEnd the failure is left as the driver's, not renamed a seam timeout.
+	t.Run("parent deadline earlier than the budget", func(t *testing.T) {
+		parentDeadline = 20 * time.Millisecond
+		t.Cleanup(func() { parentDeadline = 0 })
+		err, delta := run(t, OpPage, func(c *stepClock, _ context.CancelFunc) error {
+			<-parentRef.Done()
+			c.advance(time.Hour + time.Millisecond)
+			return ioTimeout
+		})
+		if !errors.Is(parentRef.Err(), context.DeadlineExceeded) {
+			t.Fatalf("the parent ended with %v; want its deadline", parentRef.Err())
+		}
+		if err == nil || isTimeout(err) || !errors.Is(err, ioTimeout) {
+			t.Fatalf("a failure after the caller's earlier deadline = %v; want the driver's error unchanged", err)
 		}
 		if delta("timeout") != 0 || delta("error") != 1 {
 			t.Errorf("counters: timeout +%v, error +%v; want +0 and +1", delta("timeout"), delta("error"))
