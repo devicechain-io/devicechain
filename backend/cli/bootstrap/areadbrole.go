@@ -152,9 +152,10 @@ func readAreaLogins(ctx context.Context, q instanceDBQuerier, instance string, w
 // areaLoginsGrow reports whether any area login has to be created, enabled again or raised to
 // hold want.
 //
-// 🔴 A DISABLED LOGIN IS A GROW. Admission counts only the logins that can log in
-// (grantedLimitsSQL), so a login switched to NOLOGIN outside dcctl gave its connections back to
-// the store, and another instance may have been admitted into them since. ensureAreaLogin
+// 🔴 A DISABLED LOGIN IS A GROW. Admission counts a login that cannot log in only for the
+// sessions it still holds (grantedLimitsSQL), so a login switched to NOLOGIN outside dcctl gave
+// back its connections as those drained, and another instance may have been admitted into them
+// since. ensureAreaLogin
 // enables it again, which is entering the count: it is admitted like a login being created,
 // never restored past the budget by an upgrade that changes no limit.
 func areaLoginsGrow(have []areaLoginHave, want []areaLimit) bool {
@@ -225,8 +226,8 @@ func ensureAreaLogin(ctx context.Context, q instanceDBQuerier, instance string, 
 		// membership and its attributes, so nothing above refuses it — and a password set on a
 		// role that cannot log in is a login the area's pods are handed and cannot use. The
 		// convergence restores it rather than reporting success over it. A disabled login is
-		// counted by no admission, so the upgrade admits it as new before it reaches here
-		// (areaLoginsGrow).
+		// counted for its sessions, never its limit, so the upgrade admits it as new before it
+		// reaches here (areaLoginsGrow).
 		if _, err := q.Exec(ctx, fmt.Sprintf("ALTER ROLE %s LOGIN NOINHERIT CONNECTION LIMIT %d PASSWORD '%s'",
 			ident, l.Limit, verifier)); err != nil {
 			return fmt.Errorf("setting the password of the database login of area %s of instance %q: %w",

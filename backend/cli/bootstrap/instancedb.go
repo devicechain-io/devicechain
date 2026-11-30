@@ -259,8 +259,9 @@ type instanceLogin struct {
 	admin bool
 	// limit is its CONNECTION LIMIT; negative is none.
 	limit int
-	// canLogin is rolcanlogin. A login that cannot log in is counted by no admission
-	// (grantedLimitsSQL), so enabling it again is entering the count.
+	// canLogin is rolcanlogin. A login that cannot log in is counted by admission only for
+	// the sessions it still holds (grantedLimitsSQL), never for its limit, so enabling it again
+	// is entering the count.
 	canLogin bool
 }
 
@@ -314,13 +315,24 @@ func (l instanceLogin) refuseIfNotDcctls(instance string) error {
 // 🔴 BOTH, OR A RE-ADMIT COUNTS THE INSTANCE TWICE. Excluding only the login would count the
 // instance's area logins as granted to someone else and then admit them again as this
 // instance's need, so an upgrade that adds nothing could be refused.
+//
+// 🔴 A DISABLED LOGIN STILL HOLDS THE SESSIONS IT HAD. NOLOGIN refuses new connections and
+// ends none, so a login switched to NOLOGIN outside dcctl keeps every pooled connection its
+// pods opened before. Its limit is no longer a ceiling anyone enforces, but those sessions
+// still occupy the server's connections, so it is counted for exactly the sessions
+// pg_stat_activity shows it holding until they drain, and only then for nothing. Counting it as
+// zero at once admitted another instance onto connections that were still in use.
 const grantedLimitsSQL = `
 		select coalesce(array_agg(rolname order by rolname), '{}'),
-		       coalesce(array_agg(rolconnlimit order by rolname), '{}')
-		from (select r.rolname, r.rolconnlimit from pg_roles r
+		       coalesce(array_agg(held order by rolname), '{}')
+		from (select r.rolname,
+		             case when r.rolcanlogin then r.rolconnlimit
+		                  else (select count(*)::int4 from pg_stat_activity a where a.usesysid = r.oid) end as held
+		      from pg_roles r
 		      join pg_auth_members m on m.roleid = r.oid and m.admin_option
 		      where m.member = (select oid from pg_roles where rolname = current_user)
-		        and r.rolcanlogin and r.rolname <> $1 and r.rolname <> all($2::text[])) granted`
+		        and r.rolname <> $1 and r.rolname <> all($2::text[])) granted
+		where held <> 0`
 
 // admitInstance refuses an instance whose connection limit does not fit in what the
 // store has left.
