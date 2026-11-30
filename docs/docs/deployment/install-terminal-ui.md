@@ -47,7 +47,8 @@ screens to choose or review, nothing waits for you, and it exits when the instal
 
 ## What does and does not start an install {#what-starts-an-install}
 
-Nothing is installed until you choose **Approve and install** on the review screen. Before then,
+Nothing is installed until you choose **Approve and install** on the review screen and confirm it
+with `y`. Before then,
 the terminal UI only reads: the welcome screen shows the plan, and the preflight checks are the
 same read-only checks the plain install runs.
 
@@ -102,7 +103,8 @@ they cannot decide reads `UNKNOWN` or `NOT CHECKED`, and they never block Contin
 - **Credential plugins.** A context that gets its credentials from an exec plugin (as GKE, EKS and
   AKS contexts usually do) is authenticated by running the plugin, as kubectl would: never
   interactively, with no terminal and nothing on its input, for at most 10 seconds, and stopped
-  together with everything it started when that time is up or you leave the screen. The credential
+  together with everything it started when that time is up or you leave the screen (on macOS, a
+  process the plugin starts in a session of its own is the exception: it can keep running). The credential
   it prints is sent only to the context's API server, and is never shown. A plugin that must run
   interactively (`interactiveMode: Always`) is not run and reads `NOT CHECKED`; a plugin that is not
   installed reads `WARN`; one that fails, hangs or prints no usable credential reads `UNKNOWN`. What
@@ -140,8 +142,11 @@ the non-interactive `dcctl install` command, with `--yes`, that reproduces this 
 credential such as an alert webhook appears in it only as a placeholder, and the command is
 then marked as a template.
 
-The review opens with **Back** focused, and keys typed before it has settled are ignored, so an
-extra Enter can never approve it.
+The review opens with **Back** focused, and keys typed before it has settled are ignored.
+**Approve and install** then asks once more, *Install this plan now?* Only `y` answers yes, and
+only once the question has been on screen for a moment; `n`, Esc or Enter return to the review.
+`y` is not an action on any earlier screen, so an extra Enter, or a key pressed while the terminal was still
+showing an earlier screen, can never approve the install.
 
 ### Progress {#progress}
 
@@ -188,7 +193,7 @@ target and the next command, such as
 | ↑ / ↓ | Choose an option, or move between checks | — |
 | Space | Toggle a choice | — |
 | Enter | Activate the focused action | Activate the focused action on the result screen |
-| `y` / `n` | — | Answer a question the install asks on screen (a progress-only run) |
+| `y` / `n` | Confirm or decline the approval the review asks for | Answer a question the install asks on screen (a progress-only run) |
 | Esc | Back to the previous screen (your changes are kept) | Close help. Never stops the install |
 | `?` / F1 | Help for the screen: its keys and what it does. F1 also works while you type a name | Help, on every screen. It never pauses the install |
 | `l`, PgUp / PgDn, `f` / End | — | Open the log pane, scroll it, follow it |
@@ -261,8 +266,9 @@ With `--ui=tui` on an interactive terminal:
    file or the environment supplies the passphrase, the screen says so and asks nothing.
 3. **Review.** The instance the bootstrap will build, as the command line would resolve it, with
    the equivalent non-interactive command as a template. Every other flag you gave on the command
-   line is listed and carried into the run unchanged. **Approve and create the instance** is the
-   only thing that starts it; like every review, it takes no key until it has settled.
+   line is listed and carried into the run unchanged. **Approve and create the instance**, confirmed
+   with `y`, is the only thing that starts it; like every review, it takes no key until it has
+   settled.
 4. **Progress.** The bootstrap's stages, as the install's progress screen shows them. When the run
    reaches its escrow step, the passphrase is asked for on screen, twice, and nothing you type is
    shown.
@@ -286,18 +292,19 @@ remain the way to script either step.
 It has two stages, each with its own review and its own approval:
 
 1. **The cluster.** The same screens as `dcctl install local --ui=tui`, from the welcome to the
-   review, except that its welcome says the instance follows. **Approve and install** installs
-   the cluster. When it has finished, Enter continues.
+   review, except that its welcome says the instance follows. **Approve and install**, confirmed
+   with `y`, installs the cluster. When it has finished, Enter continues.
 2. **The instance.** A hand-over screen says the cluster is installed and shows the
    `dcctl bootstrap … --ui=tui` command that creates an instance later. **Continue to the instance** leads to
    the instance and root-key escrow choices, then to the instance's own review.
-   **Approve and create the instance** starts the bootstrap. The escrow passphrase is asked for on
+   **Approve and create the instance**, confirmed with `y`, starts the bootstrap. The escrow passphrase is asked for on
    screen when the run reaches its escrow step, and is never shown. After a successful run come the
    escrow receipt, the one-time first-login password and the instance summary.
 
 Nothing of the instance runs without its own approval, and the cluster's approval answers nothing
 the instance run asks. Every screen that leads on (the hand-over and both reviews) takes no key
-until it has been on screen for a moment, so keys typed ahead cannot approve anything.
+until it has been on screen for a moment, so keys typed ahead cannot approve anything, and each
+approval is confirmed with `y`, which is not an action on any earlier screen.
 
 `dcctl setup local` is guided only. It needs stdin, stdout and stderr to be an interactive terminal
 (not CI, not `TERM=dumb`), and it has no `--yes`. Without a terminal it changes nothing and exits 2,

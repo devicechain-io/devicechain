@@ -122,15 +122,15 @@ func TestSnapshotCompatMemoLifecycle(t *testing.T) {
 			case "expected":
 				e.RemoveExpected(key)
 			}
-			if len(e.fell) != 0 || len(e.raiseInputs) != 0 {
-				t.Fatalf("unswept memo/inputs: %v %v", e.fell, e.raiseInputs)
+			if len(e.fell) != 0 || len(e.raiseInputs) != 0 || len(e.lastFall) != 0 {
+				t.Fatalf("unswept memo/inputs/last fall: %v %v %v", e.fell, e.raiseInputs, e.lastFall)
 			}
 		})
 	}
 	t.Run("clear", func(t *testing.T) {
 		e := fresh()
 		e.ClearRaised(key)
-		if len(e.raiseInputs) != 0 || len(e.raised) != 0 || len(e.fell) != 1 {
+		if len(e.raiseInputs) != 0 || len(e.raised) != 0 || len(e.fell) != 1 || len(e.lastFall) != 1 {
 			t.Fatal("clear must keep prior fall only")
 		}
 		if n := e.LiveKeyCounts()["r"]; n != 1 {

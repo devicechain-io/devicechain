@@ -2,8 +2,9 @@
 | \x1b[1mReview\x1b[m - kind devicechain, Standard, Single                                  |
 |                                                                              |
 | This is the plan the install will run, as the command line would resolve it. |
-| Nothing has been changed yet. Approve starts it; Back returns to the         |
-| choices, and a change there needs its own checks and its own review.         |
+| Nothing has been changed yet. Approve asks once more, and y then starts it;  |
+| Back returns to the choices, and a change there needs its own checks and its |
+| own review.                                                                  |
 |                                                                              |
 |   Target       local kind cluster devicechain: created if it does not exist, |
 |                reused if it does                                             |
@@ -14,8 +15,7 @@
 |   Backups      on, to a store the cluster provisions for itself (no off-site |
 |                archive)                                                      |
 |   State        /home/op/.devicechain/clusters/<assigned after                |
-|                identification>/infra                                         |
-| ... 8 lines below                                                            |
+| ... 9 lines below                                                            |
 |                                                                              |
 | > \x1b[7mBack\x1b[m    Approve and install    Exit                                        |
 +------------------------------------------------------------------------------+

@@ -136,6 +136,7 @@ type DetectMetrics struct {
 	liveKeys                        prometheus.Gauge
 	retainedSamples                 prometheus.Gauge
 	pendingTimers                   prometheus.Gauge
+	fallFloors                      prometheus.Gauge
 	tenantsOverRuleBudget           prometheus.Gauge
 	tenantsOverLiveKeyBudget        prometheus.Gauge
 	tenantsOverRetainedSampleBudget prometheus.Gauge
@@ -279,6 +280,7 @@ func newDetectMetrics(ms *core.Microservice) *DetectMetrics {
 		// pair is what a long-window memory overrun actually moves.
 		retainedSamples:                 ms.NewGauge("detect_retained_samples", "Total per-sample records retained by window-shaped rules across all tenants (repeating/sliding-aggregate windows and correlation members)."),
 		pendingTimers:                   ms.NewGauge("detect_pending_timers", "Entries in the timer wheel's pending-deadline heap: one per key with an armed absence, session, duration or held-resolve timer (a deadline reset moves the key's entry)."),
+		fallFloors:                      ms.NewGauge("detect_fall_floors", "Retained last-clear instants: one per rule and device that has cleared, kept without expiry (also across a descope) so a breach older than the clear is never latched. Not counted in any tenant budget."),
 		tenantsOverRetainedSampleBudget: ms.NewGauge("detect_tenants_over_retained_sample_budget", "Tenants currently exceeding the per-tenant retained-sample budget (ADR-023)."),
 
 		factRepairs: ms.NewCounterVec("detect_fact_reconcile_repairs_total",
@@ -471,6 +473,7 @@ func (m *DetectMetrics) recordStateBudget(s stateBudgetStats) {
 	m.liveKeys.Set(float64(s.totalLiveKeys))
 	m.retainedSamples.Set(float64(s.totalRetainedSamples))
 	m.pendingTimers.Set(float64(s.totalPendingTimers))
+	m.fallFloors.Set(float64(s.totalFallFloors))
 	m.tenantsOverRuleBudget.Set(float64(s.tenantsOverRules))
 	m.tenantsOverLiveKeyBudget.Set(float64(s.tenantsOverKeys))
 	m.tenantsOverRetainedSampleBudget.Set(float64(s.tenantsOverSamples))
@@ -1110,7 +1113,7 @@ func (m *DetectMetrics) clearTermGauges() {
 	for _, g := range []prometheus.Gauge{
 		m.consumerPending, m.consumerAckPending, m.watermarkLagSeconds,
 		m.checkpointSeconds, m.snapshotBytes, m.restoreSeconds, m.appliedStreamSeq,
-		m.liveKeys, m.retainedSamples, m.pendingTimers,
+		m.liveKeys, m.retainedSamples, m.pendingTimers, m.fallFloors,
 		m.tenantsOverRuleBudget, m.tenantsOverLiveKeyBudget, m.tenantsOverRetainedSampleBudget,
 	} {
 		g.Set(0)

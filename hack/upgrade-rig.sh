@@ -3930,12 +3930,26 @@ $out"
   [[ "$out" == *"rc=0" ]] || fail "the marked control write failed for another reason:
 $out"
   note "control: the same write, marked, is accepted ✓"
-  out="$(attrguard_sql "$pod" "BEGIN; ALTER TABLE \"device-management\".entity_attributes DISABLE TRIGGER dc_enforce_attr_protocol; $(attrguard_insert_sql "$tenant" "$dev_id" drill-guard-disabled); ROLLBACK;")"
-  attrguard_refused "$out" && fail "THE WRITE WAS REFUSED WITH THE TRIGGER SWITCHED OFF, so the refusal does not come from the trigger:
+  # The table carries TWO guard triggers, and an unmarked write is refused by BOTH (the second, which also refuses a
+  # session whose marker came from a default, answers an unmarked write with the same DCAP1 as the first). So the
+  # control has three arms: with both off the write passes (the refusal is the triggers', nothing else's), and with
+  # either one switched off alone it is still refused, which shows each one refuses the write on its own. Each arm
+  # is its own rolled-back transaction.
+  local guard_attr_table='"device-management".entity_attributes' guard_t1=dc_enforce_attr_protocol guard_t2=dc_enforce_attr_protocol_origin
+  out="$(attrguard_sql "$pod" "BEGIN; ALTER TABLE $guard_attr_table DISABLE TRIGGER $guard_t1; ALTER TABLE $guard_attr_table DISABLE TRIGGER $guard_t2; $(attrguard_insert_sql "$tenant" "$dev_id" drill-guard-disabled); ROLLBACK;")"
+  attrguard_refused "$out" && fail "THE WRITE WAS REFUSED WITH BOTH GUARD TRIGGERS SWITCHED OFF, so the refusal does not come from the triggers:
 $out"
-  [[ "$out" == *"rc=0" ]] || fail "the trigger-off control failed for another reason:
+  [[ "$out" == *"rc=0" ]] || fail "the both-triggers-off control failed for another reason:
 $out"
-  note "control: with the trigger off (rolled back) the unmarked write is accepted, so the refusal is the trigger's ✓"
+  out="$(attrguard_sql "$pod" "BEGIN; ALTER TABLE $guard_attr_table DISABLE TRIGGER $guard_t2; $(attrguard_insert_sql "$tenant" "$dev_id" drill-guard-first-only); ROLLBACK;")"
+  attrguard_refused "$out" ||
+    fail "AN UNMARKED WRITE WAS NOT REFUSED BY $guard_t1 ALONE (the other trigger switched off):
+$out"
+  out="$(attrguard_sql "$pod" "BEGIN; ALTER TABLE $guard_attr_table DISABLE TRIGGER $guard_t1; $(attrguard_insert_sql "$tenant" "$dev_id" drill-guard-second-only); ROLLBACK;")"
+  attrguard_refused "$out" ||
+    fail "AN UNMARKED WRITE WAS NOT REFUSED BY $guard_t2 ALONE (the other trigger switched off):
+$out"
+  note "control: with both triggers off (rolled back) the unmarked write is accepted, and each trigger alone refuses it, so the refusal is theirs ✓"
 
   # 4. A baseline pod's attribute DELETE. Its controls first, while the row is there to refuse a delete of.
   #

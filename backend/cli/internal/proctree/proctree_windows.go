@@ -78,6 +78,11 @@ func RunWith(ctx context.Context, cmd *exec.Cmd, o Options) error {
 	}
 }
 
+// CanSweep: on Windows the job is the sweep. Nothing leaves a job that does not allow
+// breakaway, and closing it ends everything still in it, so Options.Sweep asks for
+// nothing the job does not already do.
+const CanSweep = true
+
 // assignToJob is windows.AssignProcessToJobObject; a variable only so a test can make
 // the assignment fail.
 var assignToJob = windows.AssignProcessToJobObject

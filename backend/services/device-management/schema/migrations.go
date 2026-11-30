@@ -93,5 +93,6 @@ var (
 		NewFleetOperationPurgedLineCountSchema(),
 		NewFleetLineEvidenceOpenIndexSchema(),
 		NewFleetLineEvidenceCloseIndexSchema(),
+		NewAttributeWriterOriginSchema(),
 	}
 )

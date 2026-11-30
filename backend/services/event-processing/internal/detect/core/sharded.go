@@ -290,6 +290,15 @@ func (s *Sharded) HasPendingWork() bool {
 	return false
 }
 
+// FallFloorCount sums the shards' retained last-fall instants.
+func (s *Sharded) FallFloorCount() int {
+	n := 0
+	for _, e := range s.shards {
+		n += e.FallFloorCount()
+	}
+	return n
+}
+
 // PendingTimerCount sums the shards' pending-deadline heaps.
 func (s *Sharded) PendingTimerCount() int {
 	n := 0
@@ -404,6 +413,7 @@ func restoreSharded(k int, salt uint32, rules []Rule, allowedLateness time.Durat
 	splitBy(snap.Expected, k, salt, func(x snapExpected) (string, string) { return x.Rule, x.Series }, func(i int, x snapExpected) { parts[i].Expected = append(parts[i].Expected, x) })
 	splitBy(snap.Raised, k, salt, func(x snapRaised) (string, string) { return x.Rule, x.Series }, func(i int, x snapRaised) { parts[i].Raised = append(parts[i].Raised, x) })
 	splitBy(snap.Fell, k, salt, func(x snapFell) (string, string) { return x.Rule, x.Series }, func(i int, x snapFell) { parts[i].Fell = append(parts[i].Fell, x) })
+	splitBy(snap.LastFall, k, salt, func(x snapLastFall) (string, string) { return x.Rule, x.Series }, func(i int, x snapLastFall) { parts[i].LastFall = append(parts[i].LastFall, x) })
 	splitBy(snap.Presence, k, salt, func(x snapPresence) (string, string) { return x.Rule, x.Series }, func(i int, x snapPresence) { parts[i].Presence = append(parts[i].Presence, x) })
 	splitBy(snap.Pending, k, salt, func(x snapPending) (string, string) { return x.Rule, x.Series }, func(i int, x snapPending) { parts[i].Pending = append(parts[i].Pending, x) })
 	splitBy(snap.Newest, k, salt, func(x snapNewest) (string, string) { return x.Rule, x.Series }, func(i int, x snapNewest) { parts[i].Newest = append(parts[i].Newest, x) })

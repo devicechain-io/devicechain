@@ -4,7 +4,8 @@
 │ Review the instance                                                                              │
 │                                                                                                  │
 │ This is the instance the bootstrap will build, as the command line would resolve it. Nothing of  │
-│ it has been created yet. Approve starts it; Back returns to the choices.                         │
+│ it has been created yet. Approve asks once more, and y then starts it; Back returns to the       │
+│ choices.                                                                                         │
 │                                                                                                  │
 │   Instance      acme                                                                             │
 │   Cluster       kind cluster devicechain (Standard footprint, Single), installed by the first    │

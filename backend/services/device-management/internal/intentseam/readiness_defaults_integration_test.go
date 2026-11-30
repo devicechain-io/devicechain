@@ -72,7 +72,13 @@ func TestReadinessAgreesWithActivationAboutMarkerDefaults(t *testing.T) {
 			}
 
 			exec(t, tc.set)
-			t.Cleanup(func() { _ = db.Exec(tc.reset).Error })
+			// A session the pool opens while the default is set keeps it after the removal, and the
+			// origin guard refuses that session's device SHARED writes until it reconnects: recycle the
+			// pool after the removal, as a pod restart would, so the next subtest writes on fresh sessions.
+			t.Cleanup(func() {
+				_ = db.Exec(tc.reset).Error
+				recyclePool(t, db)
+			})
 			if err := activation(t, api); !errors.Is(err, model.ErrFleetOperationNotActivated) {
 				t.Fatalf("with the default: activation = %v; want not activated", err)
 			}
@@ -81,6 +87,7 @@ func TestReadinessAgreesWithActivationAboutMarkerDefaults(t *testing.T) {
 			}
 
 			exec(t, tc.reset)
+			recyclePool(t, db)
 			if err := activation(t, api); err != nil {
 				t.Fatalf("after removing the default: activation = %v; want activated", err)
 			}

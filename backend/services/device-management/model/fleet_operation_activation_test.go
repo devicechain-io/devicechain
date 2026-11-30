@@ -20,6 +20,9 @@ func TestEnforcementFunctionHashIsPinned(t *testing.T) {
 	sum := md5.Sum([]byte(schema.AttributeWriterProtocolFunctionSource))
 	require.Equal(t, FleetOperationEnforcementFunctionMD5, hex.EncodeToString(sum[:]),
 		"the enforcing function's text changed: it is frozen once shipped; add a new function and migration instead")
+	sum = md5.Sum([]byte(schema.AttributeWriterOriginFunctionSource))
+	require.Equal(t, FleetOperationOriginFunctionMD5, hex.EncodeToString(sum[:]),
+		"the origin guard's text changed: it is frozen once shipped; add a new function and migration instead")
 }
 
 func TestActivationCheckRefusesWithoutAGuardItCanSee(t *testing.T) {
@@ -45,4 +48,20 @@ func TestFleetOperationCatalogDecisionOverFromStates(t *testing.T) {
 	require.Equal(t, "ENFORCED", fleetOperationEnforcementFromStates([]string{"O", "A"}))
 	require.Equal(t, "DISABLED", fleetOperationEnforcementFromStates([]string{"O"}))
 	require.Equal(t, "NOT_INSTALLED", fleetOperationEnforcementFromStates(nil))
+
+	// Readiness reads the guard as a pair: ENFORCED only when both triggers are ALWAYS.
+	guard := func(rows ...string) string {
+		var rs []fleetOperationGuardRow
+		for i := 0; i+1 < len(rows); i += 2 {
+			rs = append(rs, fleetOperationGuardRow{Guard: rows[i], State: rows[i+1]})
+		}
+		return fleetOperationEnforcementFromStates(fleetOperationGuardStates(rs))
+	}
+	require.Equal(t, "ENFORCED", guard("protocol", "A", "origin", "A"))
+	require.Equal(t, "NOT_INSTALLED", guard("protocol", "A"), "the first guard alone is not enforcement")
+	require.Equal(t, "NOT_INSTALLED", guard("origin", "A"))
+	require.Equal(t, "NOT_INSTALLED", guard())
+	require.Equal(t, "DISABLED", guard("protocol", "A", "origin", "O"))
+	require.Equal(t, "DISABLED", guard("protocol", "D", "origin", "A"))
+	require.Equal(t, "DISABLED", guard("protocol", "R", "origin", "D"))
 }

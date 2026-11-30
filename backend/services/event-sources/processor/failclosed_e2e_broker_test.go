@@ -73,6 +73,7 @@ type e2ePod struct {
 	storeReader *messaging.MqttStoreReader
 	watch       *messaging.MqttFailClosedWatch
 	wrap        func(messaging.OrderedWriter) messaging.OrderedWriter
+	frozen      bool
 }
 
 // e2eBuild is the inbound message: the device's alternate id as the body, and the dedup id
@@ -116,6 +117,9 @@ type e2ePodOpts struct {
 	// and its direct copy skipped above the mark, which is the window the settle exists to
 	// close.
 	productionSettle bool
+	// frozenStore leaves the pod's store source to the caller: startStore does nothing, so a test can read
+	// the store with something other than the current reader (failclosed_v110_overlap_test.go).
+	frozenStore bool
 }
 
 func startE2EPodWith(t *testing.T, serverURL, name string, on bool, clock func() time.Time,
@@ -137,7 +141,7 @@ func startE2EPodWith(t *testing.T, serverURL, name string, on bool, clock func()
 	ms.InstanceConfiguration.ApplyDefaults()
 	ms.Readiness.MarkReadyWithoutAuthSurface()
 
-	p := &e2ePod{t: t, name: name, on: on, wrap: wrap}
+	p := &e2ePod{t: t, name: name, on: on, wrap: wrap, frozen: opts.frozenStore}
 	var reader messaging.MessageReader
 	var writer messaging.OrderedWriter
 	p.nmgr = messaging.NewNatsManager(ms, core.NewNoOpLifecycleCallbacks(), func(n *messaging.NatsManager) error {
@@ -200,6 +204,9 @@ func (p *e2ePod) startWatch() {
 }
 
 func (p *e2ePod) startStore() {
+	if p.frozen {
+		return
+	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if p.store != nil {

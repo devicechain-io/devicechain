@@ -136,3 +136,29 @@ func TestComputeStateBudgetSampleAxisIsSilentWithinBudget(t *testing.T) {
 		t.Fatalf("50 samples against a budget of 100 must not be flagged; got %d", s.tenantsOverSamples)
 	}
 }
+
+// The retained last-clear instants are reported, and are outside every tenant budget in this
+// release: a tenant whose alarms have all cleared, long ago, counts no live keys however many
+// floors it holds, and the gauge's total is the floors held.
+func TestComputeStateBudgetReportsFallFloorsOutsideTheBudget(t *testing.T) {
+	rp := newTestProcessor(newTestStore(t), nil, 1)
+	rp.engine = detectcore.NewEngine(rp.registry.Cores(), 0)
+	rp.cfg.MaxLiveKeysPerTenant = 1
+	rp.applyRuleUpdate(ruleUpdate{upserts: []runtime.ScopedRule{scopedCoreThreshold("acme", "p@1", "acme/p@1/r1")}})
+	seq := uint64(0)
+	for _, dev := range []string{"d1", "d2", "d3"} {
+		for _, match := range []bool{true, false} {
+			seq++
+			rp.engine.ProcessEvent(detectcore.Event{Seq: seq, Key: detectcore.SeriesKey{Rule: "acme/p@1/r1", Series: dev}, Time: testBase.Add(time.Duration(seq) * time.Second), Match: match})
+		}
+	}
+	rp.engine.Drain()
+	rp.engine.Advance(testBase.Add(time.Hour)) // the falls' memos expire; their floors do not
+	s := rp.computeStateBudget()
+	if s.totalFallFloors != 3 {
+		t.Fatalf("three cleared devices hold three floors; got %d", s.totalFallFloors)
+	}
+	if s.totalLiveKeys != 0 || s.tenantsOverKeys != 0 {
+		t.Fatalf("the floors must not count toward the live-key budget; got %+v", s)
+	}
+}

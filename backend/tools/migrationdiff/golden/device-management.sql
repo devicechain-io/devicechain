@@ -1,4 +1,5 @@
 $$;
+$$;
 ALTER SEQUENCE "device-management".agent_proposals_id_seq OWNED BY "device-management".agent_proposals.id;
 ALTER SEQUENCE "device-management".alarm_cycle_suppressions_id_seq OWNED BY "device-management".alarm_cycle_suppressions.id;
 ALTER SEQUENCE "device-management".alarm_dispositions_id_seq OWNED BY "device-management".alarm_dispositions.id;
@@ -65,6 +66,7 @@ ALTER SEQUENCE "device-management".provisioning_profiles_id_seq OWNED BY "device
 ALTER SEQUENCE "device-management".semantic_contexts_id_seq OWNED BY "device-management".semantic_contexts.id;
 ALTER SEQUENCE "device-management".static_membership_generations_id_seq OWNED BY "device-management".static_membership_generations.id;
 ALTER TABLE "device-management".entity_attributes ENABLE ALWAYS TRIGGER dc_enforce_attr_protocol;
+ALTER TABLE "device-management".entity_attributes ENABLE ALWAYS TRIGGER dc_enforce_attr_protocol_origin;
 ALTER TABLE ONLY "device-management".agent_actuation_fences
  ADD CONSTRAINT agent_actuation_fences_pkey PRIMARY KEY (tenant_id);
 ALTER TABLE ONLY "device-management".agent_effect_outboxes
@@ -347,10 +349,16 @@ ALTER TABLE ONLY "device-management".static_membership_generations
  ADD CONSTRAINT static_membership_generations_pkey PRIMARY KEY (id);
 ALTER TABLE ONLY "device-management".static_membership_generations ALTER COLUMN id SET DEFAULT nextval('"device-management".static_membership_generations_id_seq'::regclass);
 BEGIN
+ IF TG_OP IN ('INSERT', 'UPDATE') THEN
+ IF NEW.entity_type = 'device' AND NEW.scope = 'SHARED' THEN
+ shared := true;
+BEGIN
  IF TG_TABLE_NAME = 'device_profile_versions' THEN
  IF TG_OP = 'INSERT' THEN
  IF current_setting('transaction_isolation') <> 'read committed' THEN
  RAISE EXCEPTION USING ERRCODE = 'DCR02', MESSAGE = 'PROFILE_PROTECTED: changing device profiles, their versions or bindings requires READ COMMITTED isolation';
+BEGIN
+ started_with := current_setting('devicechain.attr_protocol', true);
 CREATE FUNCTION "device-management".alarm_position_stale() RETURNS trigger
  LANGUAGE plpgsql
  AS $$
@@ -388,6 +396,11 @@ BEGIN
  AND current_setting('devicechain.attr_protocol', true) IS DISTINCT FROM '1' THEN
  RAISE EXCEPTION 'device attribute write without the writer protocol marker'
  USING ERRCODE = 'DCAP1';
+CREATE FUNCTION "device-management".dc_require_attr_protocol_origin() RETURNS trigger
+ LANGUAGE plpgsql
+ AS $$
+DECLARE
+ shared boolean := false;
 CREATE INDEX "idx_device-management_agent_effect_outboxes_created_at" ON "device-management".agent_effect_outboxes USING btree (created_at);
 CREATE INDEX "idx_device-management_agent_proposals_deleted_at" ON "device-management".agent_proposals USING btree (deleted_at);
 CREATE INDEX "idx_device-management_agent_proposals_expires_at" ON "device-management".agent_proposals USING btree (expires_at);
@@ -2168,6 +2181,7 @@ CREATE TRIGGER automation_review_guard_type_update BEFORE UPDATE OF profile_id O
 CREATE TRIGGER automation_review_guard_version_insert BEFORE INSERT ON "device-management".device_profile_versions FOR EACH ROW EXECUTE FUNCTION "device-management".automation_review_guard();
 CREATE TRIGGER automation_review_guard_version_update BEFORE UPDATE ON "device-management".device_profile_versions FOR EACH ROW EXECUTE FUNCTION "device-management".automation_review_guard();
 CREATE TRIGGER dc_enforce_attr_protocol BEFORE INSERT OR DELETE OR UPDATE ON "device-management".entity_attributes FOR EACH ROW EXECUTE FUNCTION "device-management".dc_require_attr_protocol();
+CREATE TRIGGER dc_enforce_attr_protocol_origin BEFORE INSERT OR DELETE OR UPDATE ON "device-management".entity_attributes FOR EACH ROW EXECUTE FUNCTION "device-management".dc_require_attr_protocol_origin();
 CREATE UNIQUE INDEX idx_command_definition_profile_key ON "device-management".command_definitions USING btree (device_profile_id, command_key);
 CREATE UNIQUE INDEX idx_device_claim_device ON "device-management".device_claims USING btree (device_id);
 CREATE UNIQUE INDEX idx_device_credential_lookup ON "device-management".device_credentials USING btree (tenant_id, credential_type, credential_id) WHERE (deleted_at IS NULL);
@@ -2274,8 +2288,20 @@ END IF;
 END IF;
 END IF;
 END IF;
+END IF;
+END IF;
+END IF;
+END IF;
+END IF;
+END IF;
+END IF;
+END IF;
 END LOOP;
 END;
+END;
+END;
+EXCEPTION WHEN SQLSTATE 'DCAP0' THEN
+ NULL;
 FOREACH p IN ARRAY ARRAY[OLD.profile_id, NEW.profile_id] LOOP
  CONTINUE WHEN p IS NULL;
 IF "device-management".automation_review_policy_required(NEW.device_profile_id) AND NOT EXISTS (
@@ -2324,11 +2350,16 @@ IF OLD.snapshot IS DISTINCT FROM NEW.snapshot
  RAISE EXCEPTION USING ERRCODE = 'DCR02', MESSAGE = 'PROFILE_PROTECTED: changing device profiles, their versions or bindings requires READ COMMITTED isolation';
 IF TG_OP = 'DELETE' THEN
  RETURN OLD;
+IF TG_OP = 'DELETE' THEN
+ RETURN OLD;
 IF TG_OP IN ('UPDATE', 'DELETE') THEN
  IF OLD.entity_type = 'device' AND OLD.scope = 'SHARED'
  AND current_setting('devicechain.attr_protocol', true) IS DISTINCT FROM '1' THEN
  RAISE EXCEPTION 'device attribute write without the writer protocol marker'
  USING ERRCODE = 'DCAP1';
+IF TG_OP IN ('UPDATE', 'DELETE') THEN
+ IF OLD.entity_type = 'device' AND OLD.scope = 'SHARED' THEN
+ shared := true;
 IF TG_TABLE_NAME = 'device_profiles' THEN
  IF TG_OP = 'DELETE' THEN
  IF current_setting('transaction_isolation') <> 'read committed' THEN
@@ -2343,9 +2374,19 @@ IF TG_TABLE_NAME = 'devices' THEN
  RAISE EXCEPTION USING ERRCODE = 'DCR02', MESSAGE = 'PROFILE_PROTECTED: changing device profiles, their versions or bindings requires READ COMMITTED isolation';
 IF p IS NOT NULL THEN
  PERFORM 1 FROM "device-management".device_profiles WHERE id = p FOR SHARE;
+IF shared THEN
+ IF current_setting('devicechain.attr_protocol', true) IS DISTINCT FROM '1' THEN
+ RAISE EXCEPTION 'device attribute write without the writer protocol marker'
+ USING ERRCODE = 'DCAP1';
+IF started_with IS NOT DISTINCT FROM '1' THEN
+ RAISE EXCEPTION 'device attribute write from a session that started with the writer protocol marker already set by a default'
+ USING ERRCODE = 'DCAP2',
+ HINT = 'Remove the default for devicechain.attr_protocol, then reconnect the session.';
 PERFORM 1 FROM "device-management".device_profiles WHERE id = NEW.device_profile_id FOR NO KEY UPDATE;
 PERFORM 1 FROM "device-management".device_profiles WHERE id = p FOR SHARE;
 PERFORM 1 FROM "device-management".device_profiles WHERE id IN (OLD.device_profile_id, NEW.device_profile_id) FOR SHARE;
+RAISE EXCEPTION USING ERRCODE = 'DCAP0';
+RETURN NEW;
 RETURN NEW;
 RETURN NEW;
 RETURN NEW;
@@ -2356,3 +2397,4 @@ RETURN NEW;
 RETURN NEW;
 RETURN OLD;
 SELECT t.profile_id INTO p FROM "device-management".device_types t WHERE t.id = OLD.device_type_id;
+started_with text;

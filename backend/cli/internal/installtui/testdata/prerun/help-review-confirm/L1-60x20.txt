@@ -1,0 +1,20 @@
+DeviceChain · dcctl install · kind devicechain dcctl v1.12.0
+────────────────────────────────────────────────────────────
+Help · Review
+
+y            install
+n/Esc/Enter  back to the review
+?/F1         help
+Ctrl+C       exit
+
+Approve asks once more before the install of the plan shown
+starts: y installs it, and n, Esc or Enter returns to the
+review. Approve, and then y, work only once the screen has
+settled: a key pressed before then does nothing. Opening,
+scrolling and closing help are keys too, so the screen
+settles again after help closes. Back returns to the
+choices. Nothing has been changed yet: nothing on these
+screens changes anything until you approve the plan on the
+review. Ctrl+C exits.
+────────────────────────────────────────────────────────────
+Esc close help · Ctrl+C exit
