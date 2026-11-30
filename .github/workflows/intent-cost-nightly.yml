@@ -50,7 +50,10 @@ jobs:
           POSTGRES_PASSWORD: postgres
         ports:
           - 5432:5432
+        # Docker's default 64 MB /dev/shm makes VACUUM ANALYZE of the full-scale fixture fail
+        # ("could not resize shared memory segment"): every subtest then fails fast.
         options: >-
+          --shm-size=2g
           --health-cmd "pg_isready -h 127.0.0.1 -U postgres"
           --health-interval 5s
           --health-timeout 5s
