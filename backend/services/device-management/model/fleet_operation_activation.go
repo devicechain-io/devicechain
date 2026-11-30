@@ -24,10 +24,14 @@ var ErrFleetOperationNotActivated = errors.New("fleet operations are not activat
 // transaction holds the lock nobody can disable the guard until it ends. Reading first and locking
 // second would leave a window in which the answer goes stale before the writes it permits.
 //
-// The catalog must show the expected trigger (name, function name AND body hash, BEFORE ROW on
-// INSERT, UPDATE and DELETE, no WHEN condition) enabled ALWAYS. Anything else, an unreadable
-// catalog included, fails closed. On a database other than PostgreSQL (the SQLite unit fixtures)
-// there is no guard to find and the check refuses.
+// The catalog must show both expected triggers (name, function name AND body hash, BEFORE ROW on
+// INSERT, UPDATE and DELETE, no WHEN condition) enabled ALWAYS: the one that refuses an unmarked
+// write and the one that refuses a write from a session that started with the marker set by a
+// default. Without the second, removing such a default would not end the bypass: PostgreSQL applies
+// defaults when a session starts, so pooled sessions opened under it stay marked, and the catalog
+// inspection below, which sees only the defaults that exist NOW, would answer activated over them.
+// Anything else, an unreadable catalog included, fails closed. On a database other than
+// PostgreSQL (the SQLite unit fixtures) there is no guard to find and the check refuses.
 func CheckFleetOperationActivation(tx *gorm.DB) error {
 	if tx == nil || tx.Statement == nil {
 		return errors.New("the fleet-operation activation check requires a transaction")
@@ -54,9 +58,12 @@ func CheckFleetOperationActivation(tx *gorm.DB) error {
 	// expression (fleetOperationProtocolDefaults), so the two cannot disagree about it.
 	if err := tx.Raw(`SELECT current_setting('transaction_isolation') AS isolation,
   EXISTS (SELECT 1`+fleetOperationEnforcementCatalogSQL+`
+    AND t.tgenabled = 'A')
+  AND EXISTS (SELECT 1`+fleetOperationEnforcementCatalogSQL+`
     AND t.tgenabled = 'A') AS enforced,
   `+fleetOperationProtocolDefaultsSQL+` AS defaults`,
-		FleetOperationEnforcementFunction, FleetOperationEnforcementFunctionMD5, FleetOperationEnforcementTrigger).Scan(&facts).Error; err != nil {
+		FleetOperationEnforcementFunction, FleetOperationEnforcementFunctionMD5, FleetOperationEnforcementTrigger,
+		FleetOperationOriginFunction, FleetOperationOriginFunctionMD5, FleetOperationOriginTrigger).Scan(&facts).Error; err != nil {
 		return fmt.Errorf("read the facts for the activation check: %w", err)
 	}
 	// Under REPEATABLE READ or SERIALIZABLE an earlier statement may already have

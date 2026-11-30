@@ -22,3 +22,15 @@ const (
 // (a hand edit, or a no-op left by someone silencing the trigger) is not enforcement.
 // TestEnforcementFunctionHashIsPinned holds this and the migration's text in step.
 const FleetOperationEnforcementFunctionMD5 = "3eca922a5325ae35a01d0058e9c279a2"
+
+// The second trigger of the guard (schema.NewAttributeWriterOriginSchema): it refuses a device
+// SHARED attribute write from a session whose marker was set by a default when the session started.
+// Readiness and activation require it, with the same shape rules as the first, alongside the first.
+const (
+	FleetOperationOriginFunction = "dc_require_attr_protocol_origin"
+	FleetOperationOriginTrigger  = "dc_enforce_attr_protocol_origin"
+)
+
+// FleetOperationOriginFunctionMD5 is the md5 of the second guard's body as the migration ships it
+// (schema.AttributeWriterOriginFunctionSource). TestEnforcementFunctionHashIsPinned holds the two in step.
+const FleetOperationOriginFunctionMD5 = "9bde8e5ea67def02985748b9f5b6b2dd"
