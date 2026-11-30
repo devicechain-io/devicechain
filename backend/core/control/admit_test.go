@@ -194,6 +194,16 @@ func TestAdmitDecisiveClaim(t *testing.T) {
 			}
 		}
 	}
+	// Acquisition order decides before the token: an earlier claim whose token sorts LAST still
+	// wins, so a token-only ordering cannot pass this.
+	first, later := early, early
+	first.Token, first.AcquiredGeneration = "z", 2
+	later.Token, later.AcquiredGeneration = "a", 10
+	for _, claims := range [][]Claim{{first, later}, {later, first}} {
+		if got := Admit(effect, claims, now); got.Claim != first {
+			t.Errorf("earliest acquisition must decide over token order: %+v", got)
+		}
+	}
 	higher := claim
 	higher.Class, higher.Token = ClassSafety, "higher"
 	for _, claims := range [][]Claim{{early, higher}, {higher, early}} {
