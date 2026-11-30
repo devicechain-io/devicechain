@@ -61,6 +61,7 @@ func TestNoExecutableKindWithoutARolledFoundation(t *testing.T) {
 			version, _ = fleetGit("describe", "--tags", "--exact-match", "HEAD")
 		}
 	}
+	baselineCommit := ""
 	err = checkFleetOperationFoundation(kinds, trigger, strings.TrimSpace(version), func() (string, error) {
 		if tag := strings.TrimSpace(os.Getenv("DC_BASELINE_TAG")); tag != "" {
 			return tag, nil
@@ -77,12 +78,40 @@ func TestNoExecutableKindWithoutARolledFoundation(t *testing.T) {
 		}
 		return newestFleetStableTag(withoutFleetTags(tags, self)), nil
 	}, func(tag string) error {
-		_, err := fleetGit("show", tag+":backend/services/device-management/schema/migration_device_attribute_lock.go")
+		var err error
+		baselineCommit, err = fleetResolveBaseline("", tag)
+		if err != nil {
+			return err
+		}
+		_, err = fleetGit("show", baselineCommit+":backend/services/device-management/schema/migration_device_attribute_lock.go")
 		return err
-	}, fleetBaselineActivation)
+	}, func(string) (bool, bool, error) { return fleetBaselineActivation(baselineCommit) })
 	if err != nil {
 		t.Fatal(err)
 	}
+}
+
+// Resolve only a tag, peel annotated tags, and pin both probes to a strict ancestor.
+func fleetResolveBaseline(repo, tag string) (string, error) {
+	git := fleetGit
+	if repo != "" {
+		git = func(args ...string) (string, error) { return fleetGitIn(repo, args...) }
+	}
+	commit, err := git("rev-parse", "--verify", "refs/tags/"+tag+"^{commit}")
+	if err != nil {
+		return "", err
+	}
+	head, err := git("rev-parse", "--verify", "HEAD^{commit}")
+	if err != nil {
+		return "", err
+	}
+	if commit == head {
+		return "", errors.New("baseline tag points at HEAD")
+	}
+	if _, err := git("merge-base", "--is-ancestor", commit, head); err != nil {
+		return "", err
+	}
+	return commit, nil
 }
 
 // fleetBaselineActivation reports what activation the release at tag already carried, from the
@@ -166,15 +195,15 @@ func fleetBaselineActivationIn(repo, tag string) (kinds, trigger bool, err error
 // live check's conservative text scan: there a stray mention closes the gate, here it would open
 // the patch exception. Only unconstrained, non-test files count, and only as parsed code:
 //   - kinds: an init function that calls Register from the core ledger package;
-//   - trigger: a string literal creating the reserved trigger inside a function that the schema
-//     package's Migrations list calls, so an unregistered migration does not count.
+//   - trigger: the exact installer SQL executed by the returned Migrate callback of a
+//     constructor directly called by Migrations; unknown execution paths do not count.
 //
 // A file that does not parse is an error, never "no evidence" silently mixed with a pass.
 func fleetActivationEvidence(model, schema map[string]string) (kinds, trigger bool, err error) {
 	parse := func(sources map[string]string) ([]*ast.File, error) {
 		var files []*ast.File
 		for name, source := range sources {
-			if strings.HasSuffix(name, "_test.go") || !strings.HasSuffix(name, ".go") {
+			if strings.HasPrefix(filepath.Base(name), "_") || strings.HasPrefix(filepath.Base(name), ".") || strings.HasSuffix(name, "_test.go") || !strings.HasSuffix(name, ".go") {
 				continue
 			}
 			file, err := parser.ParseFile(token.NewFileSet(), name, source, parser.ParseComments)
@@ -230,7 +259,7 @@ func fleetActivationEvidence(model, schema map[string]string) (kinds, trigger bo
 			if !ok || fn.Recv != nil || fn.Name.Name != "init" || fn.Body == nil {
 				continue
 			}
-			ast.Inspect(fn.Body, func(n ast.Node) bool {
+			fleetExecutedStatements(fn.Body, func(n ast.Node) {
 				if call, ok := n.(*ast.CallExpr); ok {
 					if sel, ok := call.Fun.(*ast.SelectorExpr); ok && sel.Sel.Name == "Register" {
 						if id, ok := sel.X.(*ast.Ident); ok && id.Name == ledgerName {
@@ -238,11 +267,9 @@ func fleetActivationEvidence(model, schema map[string]string) (kinds, trigger bo
 						}
 					}
 				}
-				return true
 			})
 		}
 	}
-	creates := "CREATE TRIGGER " + FleetOperationEnforcementTrigger
 	installers := map[string]bool{}
 	for _, file := range schemaFiles {
 		for _, decl := range file.Decls {
@@ -250,14 +277,7 @@ func fleetActivationEvidence(model, schema map[string]string) (kinds, trigger bo
 			if !ok || fn.Recv != nil || fn.Body == nil {
 				continue
 			}
-			ast.Inspect(fn.Body, func(n ast.Node) bool {
-				if lit, ok := n.(*ast.BasicLit); ok && lit.Kind == token.STRING {
-					if text, err := strconv.Unquote(lit.Value); err == nil && strings.Contains(strings.Join(strings.Fields(text), " "), creates) {
-						installers[fn.Name.Name] = true
-					}
-				}
-				return true
-			})
+			installers[fn.Name.Name] = fleetMigrationInstallsTrigger(fn)
 		}
 	}
 	for _, file := range schemaFiles {
@@ -272,19 +292,168 @@ func fleetActivationEvidence(model, schema map[string]string) (kinds, trigger bo
 					if name.Name != "Migrations" || i >= len(value.Values) {
 						continue
 					}
-					ast.Inspect(value.Values[i], func(n ast.Node) bool {
-						if call, ok := n.(*ast.CallExpr); ok {
+					list, ok := value.Values[i].(*ast.CompositeLit)
+					if !ok {
+						continue
+					}
+					for _, element := range list.Elts {
+						if call, ok := element.(*ast.CallExpr); ok && len(call.Args) == 0 {
 							if id, ok := call.Fun.(*ast.Ident); ok && installers[id.Name] {
 								trigger = true
 							}
 						}
-						return true
-					})
+					}
 				}
 			}
 		}
 	}
 	return kinds, trigger, nil
+}
+
+// Only straight-line statements and the initializers of supported error guards
+// prove execution. In particular, walking an expression must not enter a closure.
+// Unknown control flow ends the proof; it never supplies historical evidence.
+func fleetExecutedStatements(body *ast.BlockStmt, visit func(ast.Node)) {
+	inspect := func(n ast.Node) {
+		ast.Inspect(n, func(n ast.Node) bool {
+			if _, closure := n.(*ast.FuncLit); closure {
+				return false
+			}
+			if binary, ok := n.(*ast.BinaryExpr); ok && (binary.Op == token.LAND || binary.Op == token.LOR) {
+				return false
+			}
+			visit(n)
+			return true
+		})
+	}
+	for _, stmt := range body.List {
+		switch s := stmt.(type) {
+		case *ast.AssignStmt, *ast.ExprStmt, *ast.DeclStmt:
+			inspect(s)
+		case *ast.ReturnStmt:
+			inspect(s)
+			return
+		case *ast.IfStmt:
+			if s.Init != nil {
+				inspect(s.Init)
+			}
+			if !fleetMigrationGuard(s) {
+				return
+			}
+		default:
+			return
+		}
+	}
+}
+
+// Recognize the migrations' error-return and PostgreSQL-only guards. No branch
+// body is evidence, and no arbitrary branch can make subsequent SQL reachable.
+func fleetMigrationGuard(s *ast.IfStmt) bool {
+	if s.Else != nil || len(s.Body.List) != 1 {
+		return false
+	}
+	ret, ok := s.Body.List[0].(*ast.ReturnStmt)
+	cond, binary := s.Cond.(*ast.BinaryExpr)
+	if !ok || !binary || cond.Op != token.NEQ || len(ret.Results) != 1 {
+		return false
+	}
+	if id, ok := cond.X.(*ast.Ident); ok && id.Name == "err" {
+		right, ok := cond.Y.(*ast.Ident)
+		result, same := ret.Results[0].(*ast.Ident)
+		return ok && right.Name == "nil" && same && result.Name == "err" && s.Init != nil
+	}
+	// This is the only successful early return supported by the SQL proof.
+	call, ok := cond.X.(*ast.CallExpr)
+	lit, literal := cond.Y.(*ast.BasicLit)
+	result, nilResult := ret.Results[0].(*ast.Ident)
+	if !ok || !literal || lit.Value != `"postgres"` || !nilResult || result.Name != "nil" || s.Init != nil || len(call.Args) != 0 {
+		return false
+	}
+	name, ok := call.Fun.(*ast.SelectorExpr)
+	if !ok || name.Sel.Name != "Name" {
+		return false
+	}
+	dialector, ok := name.X.(*ast.SelectorExpr)
+	if !ok {
+		return false
+	}
+	tx, ok := dialector.X.(*ast.Ident)
+	return ok && dialector.Sel.Name == "Dialector" && tx.Name == "tx"
+}
+
+func fleetMigrationInstallsTrigger(fn *ast.FuncDecl) bool {
+	// A supported constructor returns its own migration directly. Helpers, local
+	// mutations, computed callbacks and alternate return paths are unknown.
+	if len(fn.Body.List) != 1 {
+		return false
+	}
+	ret, ok := fn.Body.List[0].(*ast.ReturnStmt)
+	if !ok || len(ret.Results) != 1 {
+		return false
+	}
+	address, ok := ret.Results[0].(*ast.UnaryExpr)
+	if !ok || address.Op != token.AND {
+		return false
+	}
+	migration, ok := address.X.(*ast.CompositeLit)
+	if !ok {
+		return false
+	}
+	installed := false
+	for _, element := range migration.Elts {
+		field, ok := element.(*ast.KeyValueExpr)
+		if !ok {
+			continue
+		}
+		key, ok := field.Key.(*ast.Ident)
+		if !ok || key.Name != "Migrate" {
+			continue
+		}
+		callback, ok := field.Value.(*ast.FuncLit)
+		if !ok || len(callback.Type.Params.List) != 1 || len(callback.Type.Params.List[0].Names) != 1 || callback.Type.Params.List[0].Names[0].Name != "tx" {
+			continue
+		}
+		fleetExecutedStatements(callback.Body, func(n ast.Node) {
+			call, ok := n.(*ast.CallExpr)
+			if !ok || len(call.Args) != 1 {
+				return
+			}
+			exec, ok := call.Fun.(*ast.SelectorExpr)
+			if !ok || exec.Sel.Name != "Exec" {
+				return
+			}
+			tx, ok := exec.X.(*ast.Ident)
+			if !ok || tx.Name != "tx" {
+				return
+			}
+			lit, ok := call.Args[0].(*ast.BasicLit)
+			if !ok || lit.Kind != token.STRING {
+				return
+			}
+			sql, err := strconv.Unquote(lit.Value)
+			if err == nil && fleetTriggerStatement(sql) {
+				installed = true
+			}
+		})
+	}
+	return installed
+}
+
+// Accept the complete statement, including the exact identifier, table and
+// function. The sole supported DO wrapper is the shipped re-runnable installer;
+// arbitrary SQL (including comments, diagnostic strings and dead SQL branches)
+// is unknown. Whitespace is immaterial in these fixed statements.
+func fleetTriggerStatement(sql string) bool {
+	statement := `CREATE TRIGGER dc_enforce_attr_protocol
+BEFORE INSERT OR UPDATE OR DELETE ON "device-management".entity_attributes
+FOR EACH ROW EXECUTE FUNCTION "device-management".dc_require_attr_protocol();`
+	wrapper := `DO $dcap$ BEGIN IF NOT EXISTS (
+SELECT 1 FROM pg_catalog.pg_trigger
+WHERE tgname = 'dc_enforce_attr_protocol'
+AND tgrelid = '"device-management".entity_attributes'::regclass
+AND NOT tgisinternal ) THEN ` + statement + ` END IF; END $dcap$`
+	normalize := func(s string) string { return strings.Join(strings.Fields(s), " ") }
+	return normalize(sql) == normalize(statement) || normalize(sql) == normalize(wrapper)
 }
 
 func fleetGit(args ...string) (string, error) {
@@ -553,7 +722,7 @@ func TestFleetBaselineActivationProbe(t *testing.T) {
 func TestFleetActivationEvidenceIsCodeNotText(t *testing.T) {
 	const ledgerImport = `import "github.com/devicechain-io/dc-microservice/ledger"` + "\n"
 	register := "package model\n" + ledgerImport + "func init() { if err := ledger.Register(k); err != nil { panic(err) } }\n"
-	install := "package schema\nfunc NewEnforce() int { exec(`CREATE TRIGGER\n  " + FleetOperationEnforcementTrigger + " BEFORE INSERT`); return 0 }\n"
+	install := fleetTestInstaller(fleetTestTriggerSQL)
 	registered := "package schema\nvar (\n\tMigrations = []int{\n\t\tNewBaseline(),\n\t\tNewEnforce(),\n\t}\n)\n"
 	for _, tc := range []struct {
 		name           string
@@ -581,6 +750,78 @@ func TestFleetActivationEvidenceIsCodeNotText(t *testing.T) {
 		if (err != nil) != tc.fails || kinds != tc.kinds || trigger != tc.trigger {
 			t.Errorf("%s: kinds=%v trigger=%v err=%v, want %v %v fails=%v", tc.name, kinds, trigger, err, tc.kinds, tc.trigger, tc.fails)
 		}
+	}
+}
+
+const fleetTestTriggerSQL = `CREATE TRIGGER dc_enforce_attr_protocol
+BEFORE INSERT OR UPDATE OR DELETE ON "device-management".entity_attributes
+FOR EACH ROW EXECUTE FUNCTION "device-management".dc_require_attr_protocol();`
+
+func fleetTestInstaller(sql string) string {
+	return "package schema\nfunc NewEnforce() *gormigrate.Migration { return &gormigrate.Migration{Migrate: func(tx *gorm.DB) error { if err := tx.Exec(" + strconv.Quote(sql) + ").Error; err != nil { return err }; return nil }} }"
+}
+
+func TestFleetActivationRefusesAdversarialEvidence(t *testing.T) {
+	register := "package model\nimport \"github.com/devicechain-io/dc-microservice/ledger\"\nfunc init() { BODY }"
+	for _, body := range []string{
+		"_ = func() { _ = ledger.Register(k) }",
+		"if false { _ = ledger.Register(k) }",
+		"return; _ = ledger.Register(k)",
+		"if enabled { _ = ledger.Register(k) }",
+		"_ = false && ledger.Register(k) == nil",
+	} {
+		t.Run(body, func(t *testing.T) {
+			kinds, _, err := fleetActivationEvidence(map[string]string{"k.go": strings.ReplaceAll(register, "BODY", body)}, nil)
+			if err == nil && kinds {
+				t.Fatal("non-executing registration opened the patch exception")
+			}
+		})
+	}
+	registered := "package schema\nvar Migrations = []*gormigrate.Migration{NewEnforce()}"
+	install := fleetTestInstaller(fleetTestTriggerSQL)
+	for name, source := range map[string]string{
+		"diagnostic":                "package schema\nfunc NewEnforce() *gormigrate.Migration { log.Print(" + strconv.Quote(fleetTestTriggerSQL) + "); return &gormigrate.Migration{Migrate: func(tx *gorm.DB) error { return nil }} }",
+		"diagnostic in callback":    strings.ReplaceAll(install, "tx.Exec", "log.Print"),
+		"different trigger":         fleetTestInstaller(strings.ReplaceAll(fleetTestTriggerSQL, "dc_enforce_attr_protocol", "dc_enforce_attr_protocol_origin")),
+		"SQL diagnostic":            fleetTestInstaller("SELECT 'CREATE TRIGGER dc_enforce_attr_protocol'"),
+		"SQL comment":               fleetTestInstaller("-- " + strings.ReplaceAll(fleetTestTriggerSQL, "\n", " ")),
+		"uncalled callback closure": strings.ReplaceAll(install, "if err :=", "_ = func() { if err :=") + "}",
+		"unreachable SQL":           strings.ReplaceAll(install, "if err :=", "return nil; if err :="),
+		"conditional SQL":           strings.ReplaceAll(install, "if err :=", "if false { if err :=") + "}",
+		"rollback only":             strings.ReplaceAll(install, "Migrate:", "Rollback:"),
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, trigger, err := fleetActivationEvidence(nil, map[string]string{"e.go": source, "migrations.go": registered})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if trigger {
+				t.Fatal("non-installing migration opened the patch exception")
+			}
+		})
+	}
+	for _, prefix := range []string{"_", "."} {
+		t.Run("ignored "+prefix, func(t *testing.T) {
+			kinds, trigger, err := fleetActivationEvidence(
+				map[string]string{prefix + "k.go": strings.ReplaceAll(register, "BODY", "_ = ledger.Register(k)")},
+				map[string]string{prefix + "e.go": install, "migrations.go": registered})
+			if err != nil || kinds || trigger {
+				t.Fatalf("Go-ignored files supplied evidence: %v %v %v", kinds, trigger, err)
+			}
+			// Ignored files must not even be parsed.
+			if _, _, err := fleetActivationEvidence(map[string]string{prefix + "bad.go": "invalid Go"}, nil); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+	// Exercise the actual shipped DO wrapper, not just the direct SQL fixture.
+	data, err := os.ReadFile("../schema/migration_attribute_writer_protocol.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, trigger, err := fleetActivationEvidence(nil, map[string]string{"e.go": string(data), "migrations.go": strings.ReplaceAll(registered, "NewEnforce", "NewAttributeWriterProtocolSchema")})
+	if err != nil || !trigger {
+		t.Fatalf("shipped installer refused: trigger=%v err=%v", trigger, err)
 	}
 }
 
@@ -640,7 +881,7 @@ func TestFleetBaselineActivationReadsOnlyThePackages(t *testing.T) {
 		}
 	}
 	register := "package model\nimport \"github.com/devicechain-io/dc-microservice/ledger\"\nfunc init() { _ = ledger.Register(k) }\n"
-	install := "package schema\nfunc NewEnforce() int { exec(`CREATE TRIGGER " + FleetOperationEnforcementTrigger + "`); return 0 }\n"
+	install := fleetTestInstaller(fleetTestTriggerSQL)
 	git("init", "-q")
 	write("README", "x\n")
 	git("add", "-A")
@@ -670,5 +911,39 @@ func TestFleetBaselineActivationReadsOnlyThePackages(t *testing.T) {
 		if (err != nil) != tc.fails || kinds != tc.kinds || trigger != tc.trigger {
 			t.Errorf("%s: kinds=%v trigger=%v err=%v, want %v %v fails=%v", tc.tag, kinds, trigger, err, tc.kinds, tc.trigger, tc.fails)
 		}
+	}
+	// A branch with a release-shaped name must never substitute for a missing tag.
+	git("branch", "v1.1.1", "v1.0.0")
+	git("tag", "-a", "v1.0.1", "v1.0.0", "-m", "annotated baseline")
+	head, err := fleetGitIn(repo, "rev-parse", "HEAD")
+	if err != nil {
+		t.Fatal(err)
+	}
+	git("checkout", "-q", "-b", "side", "v1.0.0")
+	git("commit", "-q", "--allow-empty", "-m", "divergent release")
+	git("tag", "v1.0.2")
+	git("checkout", "-q", "--detach", head)
+	for _, tc := range []struct {
+		tag      string
+		accepted bool
+	}{
+		{"v1.0.0", true}, {"v1.0.1", true}, // lightweight and annotated tags
+		{"v1.1.1", false}, // branch only, even though it is an ancestor
+		{"v1.1.0", false}, // genuine tag at HEAD
+		{"v1.0.2", false}, // genuine tag on divergent history
+		{"v9.9.9", false}, // missing ref
+	} {
+		t.Run("resolve "+tc.tag, func(t *testing.T) {
+			commit, err := fleetResolveBaseline(repo, tc.tag)
+			if (err == nil) != tc.accepted {
+				t.Fatalf("resolved %q: commit=%q err=%v", tc.tag, commit, err)
+			}
+			if tc.accepted {
+				want, err := fleetGitIn(repo, "rev-parse", "refs/tags/v1.0.0^{commit}")
+				if err != nil || commit != want {
+					t.Fatalf("not pinned to peeled commit: %q, want %q: %v", commit, want, err)
+				}
+			}
+		})
 	}
 }
