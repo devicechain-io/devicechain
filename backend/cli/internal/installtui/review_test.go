@@ -63,6 +63,11 @@ var reviewScenarios = []struct {
 		p.update(keyOf("enter")) // its settle withheld
 		return p
 	}},
+	{"review-confirm", func(c terminal.Capabilities) *prerun {
+		p := goldenReview(c, preFacts(), testReview(preFacts()), testCommand(preFacts()))
+		press(p, "tab", "enter") // Approve: the question, settled
+		return p
+	}},
 }
 
 // withSettle makes the review take d to settle for one test.
@@ -206,8 +211,11 @@ func TestApprovalIsExplicitAndForThisPlan(t *testing.T) {
 	if p.rv.focus != reviewApprove {
 		t.Fatalf("Tab focused %d", p.rv.focus)
 	}
-	if out := press(p, "enter"); out != proceed {
-		t.Fatalf("Approve gave %v", out)
+	if out := press(p, "enter"); out != stay || !p.rv.confirming || p.approval != nil {
+		t.Fatalf("Approve gave %v, confirming %v, approval %v: it must ask first", out, p.rv.confirming, p.approval)
+	}
+	if out := press(p, "y"); out != proceed {
+		t.Fatalf("y to the question gave %v", out)
 	}
 	if c, ok := p.approvedKindCluster(); !ok || c != "devicechain" {
 		t.Fatalf("approved %q %v", c, ok)
@@ -227,7 +235,7 @@ func TestApprovingAContextAnswersNoQuestion(t *testing.T) {
 		t.Fatalf("context review:\n%s", v)
 	}
 	press(p, "tab")
-	if out := press(p, "enter"); out != proceed {
+	if out := press(p, "enter", "y"); out != proceed {
 		t.Fatalf("Approve gave %v", out)
 	}
 	if c, ok := p.approvedKindCluster(); ok {
@@ -251,7 +259,7 @@ func TestAChangeAfterReviewInvalidatesTheApprovalAndThePreflight(t *testing.T) {
 	r := &replanner{runner: func(Edits) installflow.PreflightRunner { return slow }}
 	p := newTestPrerun(choicesWizard(r), passing())
 	toReview(t, p)
-	press(p, "tab", "enter") // approved, as the old plan stood
+	press(p, "tab", "enter", "y") // approved, as the old plan stood
 	if _, ok := p.approvedKindCluster(); !ok {
 		t.Fatal("no approval to invalidate")
 	}
@@ -441,6 +449,7 @@ func TestThroughTheProgramOnlyAnApprovalStartsTheRun(t *testing.T) {
 		t.Fatal("keys typed before the review settled started the run")
 	}
 	h.press("\t\r")
+	h.approveWith(h.out, reviewConfirmTitle)
 	waitFor(t, "the verdict", h.out, screenShows(h.out, "Install succeeded."))
 	if strings.Contains(h.out.String(), "Create it now?") {
 		t.Error("the approved question was asked again")
@@ -483,7 +492,7 @@ func TestTheApprovalAnswersForTheResolvedClusterName(t *testing.T) {
 	w.Facts, w.Review, w.Command = f, testReview(f), testCommand(f)
 	p := newTestPrerun(w, passing())
 	toReview(t, p)
-	press(p, "tab", "enter")
+	press(p, "tab", "enter", "y")
 	c, ok := p.approvedKindCluster()
 	b := &bridge{send: func(tea.Msg) {}, done: make(chan struct{})}
 	b.approve(c)
@@ -557,7 +566,14 @@ func TestKeysReadDuringAStallNeverApproveTheInstall(t *testing.T) {
 		t.Fatal("Tab acted")
 	}
 	keys.read()
-	if _, out := p.update(keyOf("enter")); out != proceed || p.approval == nil {
-		t.Fatalf("Approve by a quiet user: %v", out)
+	ask, out := p.update(keyOf("enter"))
+	if out != stay || !p.rv.confirming || p.rv.armed {
+		t.Fatalf("Approve by a quiet user: %v, confirming %v, armed %v", out, p.rv.confirming, p.rv.armed)
+	}
+	keys.advance(time.Second)
+	p.update(messages(ask)[0])
+	keys.read()
+	if _, out := p.update(keyOf("y")); out != proceed || p.approval == nil {
+		t.Fatalf("y by a quiet user: %v", out)
 	}
 }

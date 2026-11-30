@@ -15,7 +15,7 @@ import (
 const (
 	reviewTitle = "Review"
 	reviewIntro = "This is the plan the install will run, as the command line would resolve it. Nothing has been " +
-		"changed yet. Approve starts it; Back returns to the choices, and a change there needs its own checks " +
+		"changed yet. Approve asks once more, and y then starts it; Back returns to the choices, and a change there needs its own checks " +
 		"and its own review."
 	reviewCommandTitle = "Equivalent command"
 	reviewTemplate     = "template: replace each <...> placeholder with its value before running it"
@@ -26,6 +26,10 @@ const (
 	reviewApproveLabel    = "Approve and install"
 	reviewNotApprovable   = "Approve is unavailable: this plan's checks have not passed. Go back and Recheck."
 	reviewApprovalPending = "Approve becomes available once this screen has settled; a key pressed before then does nothing."
+
+	reviewConfirmTitle   = "Install this plan now?"
+	reviewConfirmPrompt  = "Press y to install it. n, Esc or Enter returns to the review; nothing is installed."
+	reviewConfirmPending = "y becomes available once this question has settled; a key pressed before then does nothing."
 )
 
 // The review screen's actions, in order. Focus starts on Back.
@@ -41,7 +45,10 @@ type reviewState struct {
 	// have both been quiet for the settle period (see settleGate). Nothing left over from
 	// an earlier visit arms a later one.
 	settleGate
-	focus int
+	// confirming is the question Approve asks before anything is installed: only y
+	// answers it, and only once it has settled (see confirmKey).
+	confirming bool
+	focus      int
 	// offset is the first line of the plan shown, when it does not fit.
 	offset int
 }
@@ -60,6 +67,7 @@ type approval struct {
 func (p *prerun) enterReview() tea.Cmd {
 	p.screen = screenReview
 	p.approval = nil
+	p.rv.confirming = false
 	p.rv.focus, p.rv.offset = reviewBack, 0
 	return p.rv.enter()
 }
@@ -69,6 +77,7 @@ func (p *prerun) enterReview() tea.Cmd {
 func (p *prerun) leaveReview() {
 	p.screen = screenChoices
 	p.rv.leave()
+	p.rv.confirming = false
 	p.rv.focus, p.rv.offset = reviewBack, 0
 	p.approval = nil
 }
@@ -79,12 +88,18 @@ func (p *prerun) canApprove() bool { return p.rv.armed && p.canContinue() }
 
 func (p *prerun) reviewActive() []key.Binding {
 	k := p.keys
+	if p.rv.confirming {
+		return []key.Binding{k.approveYes, k.approveNo, k.cancel}
+	}
 	return []key.Binding{k.next, k.enter, k.scroll, k.back, k.exit, k.cancel}
 }
 
 func (p *prerun) reviewKey(k tea.KeyPressMsg) (tea.Cmd, prerunOutcome) {
 	if ok, cmd := p.rv.admit(); !ok {
 		return cmd, stay // typed before the screen settled: dropped, whatever it was
+	}
+	if p.rv.confirming {
+		return p.confirmKey(k)
 	}
 	switch {
 	case key.Matches(k, p.keys.next):
@@ -107,11 +122,40 @@ func (p *prerun) reviewKey(k tea.KeyPressMsg) (tea.Cmd, prerunOutcome) {
 			if !p.canApprove() {
 				return nil, stay
 			}
-			p.approval = &approval{plan: p.plan, kubeContext: p.facts.KubeContext, cluster: p.facts.Cluster}
-			return nil, proceed
+			p.rv.confirming = true
+			return p.rv.enter(), stay // the question is a new visit: it settles before y counts
 		case reviewExit:
 			return nil, leave
 		}
+	}
+	return nil, stay
+}
+
+// confirmKey answers the question Approve asks: y installs the plan, and n, Esc or
+// Enter returns to the review, which is then a new visit that settles again.
+//
+// 🔴 ONLY A KEY THE QUESTION ALONE INVITES CAN INSTALL. The settle gate times keys, but it
+// cannot know what the terminal shows: a key pressed for the previous frame while the
+// terminal still showed it (a stalled terminal; on a Windows console, where the reader
+// cannot stamp, any key after a quiet period) passes it. So the approval is told apart
+// by WHICH key it is, not by when it came: y is an action of this question only (the
+// review that leads to it, and the actions of the screens before that, never take y),
+// and the keys those frames invite (Enter, Tab, the arrows, Esc) answer it No. A key
+// meant for one of them, however late it is handled, therefore never installs; at most
+// it asks the question, or takes it back.
+func (p *prerun) confirmKey(k tea.KeyPressMsg) (tea.Cmd, prerunOutcome) {
+	switch {
+	case key.Matches(k, p.keys.approveYes):
+		if !p.canApprove() {
+			return nil, stay
+		}
+		p.rv.confirming = false
+		p.approval = &approval{plan: p.plan, kubeContext: p.facts.KubeContext, cluster: p.facts.Cluster}
+		return nil, proceed
+	case key.Matches(k, p.keys.approveNo):
+		p.rv.confirming = false
+		p.rv.focus = reviewBack
+		return p.rv.enter(), stay
 	}
 	return nil, stay
 }
@@ -176,6 +220,11 @@ func (p *prerun) reviewLines(w, rows int) []string {
 	}
 
 	tail := []string{""}
+	if p.rv.confirming {
+		tail = append(tail, p.approveQuestion(w)...)
+		room := rows - len(head) - len(tail)
+		return append(append(head, p.reviewWindow(list, room)...), tail...)
+	}
 	switch {
 	case !p.rv.armed:
 		for _, l := range wrap(reviewApprovalPending, w) {
@@ -191,6 +240,24 @@ func (p *prerun) reviewLines(w, rows int) []string {
 
 	room := rows - len(head) - len(tail)
 	return append(append(head, p.reviewWindow(list, room)...), tail...)
+}
+
+// approveQuestion is the question Approve asks, in place of the review's actions.
+func (p *prerun) approveQuestion(w int) []string {
+	t := p.theme
+	out := []string{t.Bold.Render(reviewConfirmTitle)}
+	out = append(out, wrap(reviewConfirmPrompt, w)...)
+	switch {
+	case !p.rv.armed:
+		for _, l := range wrap(reviewConfirmPending, w) {
+			out = append(out, t.Dim.Render(l))
+		}
+	case !p.canContinue():
+		for _, l := range wrap(reviewNotApprovable, w) {
+			out = append(out, t.Fail.Render(l))
+		}
+	}
+	return out
 }
 
 // reviewWindow is room lines of the plan from the scroll offset (see window).

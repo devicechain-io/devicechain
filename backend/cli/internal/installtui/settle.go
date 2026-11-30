@@ -105,6 +105,12 @@ func (c *inputClock) lastInput() (time.Duration, bool) {
 // (Bubble Tea reads the console's records itself), so the screen stamps each key as it
 // handles it: keys typed during a stall count from when the loop handles them, and only
 // condition 1 and the quiet period between handled keys protect the approval there.
+//
+// At the two approvals that residual is closed by WHICH key acts, not by when: Approve
+// only asks a question, a new visit of its own, which only y answers, and y is an action
+// of no frame that leads to it (prerun.confirmKey, instancePhase.confirmKey). A key
+// pressed for the review, however late it is handled, therefore never approves. The hand-over keeps only
+// this gate: its Continue starts nothing.
 type settleGate struct {
 	clock *inputClock
 	// gen counts visits; token counts asks, so a stale settle message arms nothing.
