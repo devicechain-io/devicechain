@@ -100,11 +100,45 @@ func TestTheChainAppendsTheIntentsSchemaOnce(t *testing.T) {
 
 func TestTheManifestValidatesForTheArea(t *testing.T) {
 	// The same shape check the migration job and a verify-only pod apply.
-	require.Equal(t, rdb.ManifestDigest(RuntimeGrants), rdb.ManifestDigest(RuntimeGrants))
+	require.NoError(t, rdb.ValidateManifest(Area, RuntimeGrants))
 	tables := []string{rdb.MigrationTableName(Area), "audit_events", rdb.FenceTable, "intents", "intent_versions", "intent_events"}
 	ungranted, unknown := ManifestCoverage(tables, RuntimeGrants)
 	require.Empty(t, ungranted)
 	require.Empty(t, unknown)
+}
+
+// The negative controls of the validation above: the area's own manifest, broken one way at a
+// time, must be refused, so the check that accepts RuntimeGrants is one that can say no.
+func TestTheManifestValidationRefusesABrokenManifest(t *testing.T) {
+	without := func(table string) []rdb.Grant {
+		var out []rdb.Grant
+		for _, g := range RuntimeGrants {
+			if g.Table != table {
+				out = append(out, g)
+			}
+		}
+		require.Len(t, out, len(RuntimeGrants)-1, "%s is in the manifest", table)
+		return out
+	}
+	with := func(extra rdb.Grant) []rdb.Grant {
+		return append(append([]rdb.Grant{}, RuntimeGrants...), extra)
+	}
+	for name, manifest := range map[string][]rdb.Grant{
+		"empty":                 nil,
+		"no migration table":    without(rdb.MigrationTableName(Area)),
+		"no audit journal":      without("audit_events"),
+		"no erasure fence":      without(rdb.FenceTable),
+		"intents twice":         with(rdb.Grant{Table: "intents", Privs: []rdb.Priv{rdb.PrivSelect}}),
+		"a table with no priv":  with(rdb.Grant{Table: "intent_plans"}),
+		"a column delete":       with(rdb.Grant{Table: "intent_plans", Columns: map[rdb.Priv][]string{rdb.PrivDelete: {"a"}}}),
+		"update table and cols": with(rdb.Grant{Table: "intent_plans", Privs: []rdb.Priv{rdb.PrivUpdate}, Columns: map[rdb.Priv][]string{rdb.PrivUpdate: {"a"}}}),
+	} {
+		t.Run(name, func(t *testing.T) {
+			require.Error(t, rdb.ValidateManifest(Area, manifest))
+		})
+	}
+	// Validated as another area, the manifest names the wrong migration table.
+	require.Error(t, rdb.ValidateManifest("device-management", RuntimeGrants))
 }
 
 // The two controls of the coverage check: a table with no entry, and an entry naming no table.
