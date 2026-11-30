@@ -5046,8 +5046,9 @@ au_baseline_mint_status() {
   [[ -d "$auth" ]] || { echo "no core/auth at $1" >&2; return 2; }
   grep -rqsF --include='*.go' --exclude='*_test.go' '"/auth/area-service-token"' "$auth" || { echo none; return 0; }
   [[ -f "$auth/service_ceiling.go" ]] || { echo "no service ceiling at $1" >&2; return 2; }
-  if awk '/^var serviceCallers = /{ on = 1 } on { print } on && /^}/{ exit }' "$auth/service_ceiling.go" |
-    grep -qE '^[[:space:]]*"automation":'; then
+  local callers
+  callers="$(awk '/^var serviceCallers = /{ on = 1 } on { print } on && /^}/{ exit }' "$auth/service_ceiling.go")"
+  if grep -qE '^[[:space:]]*"automation":' <<<"$callers"; then
     echo 200
   else
     echo 403
@@ -5148,8 +5149,8 @@ au_j_pods_kept() {
 # sets are read and equal.
 au_j_routes_only() {
   local eps want
-  eps="$(tr ' ,' '\n\n' <<<"${2:-}" | { grep . || true; } | sort -u)"
-  want="$(tr ' ,' '\n\n' <<<"${3:-}" | { grep . || true; } | sort -u)"
+  eps="$(tr ' ,' '\n' <<<"${2:-}" | { grep . || true; } | sort -u)"
+  want="$(tr ' ,' '\n' <<<"${3:-}" | { grep . || true; } | sort -u)"
   [[ -n "$eps" && -n "$want" ]] || { echo "$1: an address list is empty; nothing was measured"; return 1; }
   [[ "$eps" == "$want" ]] ||
     { echo "$1: the Service routes to [$(tr '\n' ' ' <<<"$eps" | sed 's/ $//')], not only to [$(tr '\n' ' ' <<<"$want" | sed 's/ $//')]"; return 1; }
