@@ -17,10 +17,16 @@ import "time"
 //     latch is right and only its stamp is not: it is re-stamped one microsecond past the fall,
 //     exactly as this engine stamps it (latch), and the raise is emitted again at that stamp so the
 //     fold applies it. The kind's own state is untouched, so nothing needs re-arming.
-//   - OLDER: v1.9.0 and v1.10.0 latched a bounded-late Threshold match strictly older than the
-//     fall. The newest reading is the non-match that cleared it, so the series is unraised: the
-//     latch goes as a dropped raise does (ClearRaised, which also ends a spent Duration run so the
-//     next match re-arms its hold), and the next breach raises.
+//   - OLDER: v1.9.0 and v1.10.0 latched a bounded-late Threshold or DeltaRate raise strictly
+//     older than the fall. The newest reading is the one that cleared it, so the series is
+//     unraised: the latch goes as a dropped raise does (ClearRaised, which also ends a spent
+//     Duration run so the next match re-arms its hold), and the next breach raises.
+//   - A kind ordered by its own sequence rather than by event time (orderedBySession:
+//     Connectivity) is not judged by the stamp at all. A disconnect of a newer session at an
+//     earlier wall clock is authoritative, and v1.9.0 and v1.10.0 latched it stamped before the
+//     connect it followed. What the series' own order says is in its presence cursor: offline
+//     means the latch is right, and it is repaired as an EQUAL one is; online means it is not,
+//     and it goes.
 //
 // The evidence is the series' last emitted fall: the lastFall section, or for a checkpoint that
 // predates it the fall memo, read before anything prunes it. A released checkpoint whose memo had
@@ -46,6 +52,16 @@ func (e *Engine) latchOverFall(key SeriesKey) (stale bool, older bool, floor tim
 	return true, raisedAt.Before(floor), floor
 }
 
+// orderedBySession reports whether key's rule decides what is newer by its own sequence rather than
+// by event time, so an older stamp is not evidence that a raise is stale: Connectivity, whose
+// presence session epoch orders its edges (presence.Decide). No other kind does: every other raise
+// is a decision on readings already put in event-time order (the cursor, the reorder hold, the
+// trailing window) or a timer deadline the watermark reached.
+func (e *Engine) orderedBySession(key SeriesKey) bool {
+	r, ok := e.rules[key.Rule]
+	return ok && r.Kind == Connectivity
+}
+
 // recoverLatches recovers every latch whose rule the predicate selects (see the file note).
 func (e *Engine) recoverLatches(rule func(id string) bool) {
 	for key := range e.raised {
@@ -54,6 +70,10 @@ func (e *Engine) recoverLatches(rule func(id string) bool) {
 			continue
 		}
 		stale, older, floor := e.latchOverFall(key)
+		if stale && r.Kind == Connectivity {
+			p, seen := e.presenceState[key]
+			older = !seen || p.Connected // the cursor, not the stamp, says whether it is offline
+		}
 		switch {
 		case !stale:
 		case older:

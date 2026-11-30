@@ -320,6 +320,13 @@ func (p *protoSharded) HasPendingWork() bool {
 	}
 	return false
 }
+func (p *protoSharded) FallFloorCount() int {
+	n := 0
+	for _, s := range p.shards {
+		n += s.FallFloorCount()
+	}
+	return n
+}
 func (p *protoSharded) PendingTimerCount() int {
 	n := 0
 	for _, s := range p.shards {

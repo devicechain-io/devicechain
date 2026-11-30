@@ -290,6 +290,15 @@ func (s *Sharded) HasPendingWork() bool {
 	return false
 }
 
+// FallFloorCount sums the shards' retained last-fall instants.
+func (s *Sharded) FallFloorCount() int {
+	n := 0
+	for _, e := range s.shards {
+		n += e.FallFloorCount()
+	}
+	return n
+}
+
 // PendingTimerCount sums the shards' pending-deadline heaps.
 func (s *Sharded) PendingTimerCount() int {
 	n := 0

@@ -6,6 +6,7 @@ package core
 import (
 	"encoding/json"
 	"fmt"
+	"math/rand"
 	"os"
 	"path/filepath"
 	"strings"
@@ -34,6 +35,7 @@ import (
 //	slidingagg-same-instant  [0]   m@1:20 n@10:0 m@10:20
 //	correlation-same-instant [0]   a@1 b@2 a@10 b@10
 //	connectivity-same-instant[0]   disconnect@1 (session 1), connect@5 (2), disconnect@5 (3)
+//	connectivity-late-session[0]   disconnect@10 (session 100), connect@100 (200), disconnect@90 (300)
 
 type releasedLatch struct {
 	version, name string
@@ -42,6 +44,7 @@ type releasedLatch struct {
 	published     string        // the edges the released pod emitted, as edgesAt prints them
 	fall          time.Duration // the fall the latch is measured against, from base
 	shape         string        // "equal", "older" or "healthy"
+	input         time.Duration // a repaired latch's input, when it is not the fall
 }
 
 func (c releasedLatch) file() string { return c.version + "/" + c.name }
@@ -116,6 +119,10 @@ func releasedLatches() []releasedLatch {
 				published: "Raised@1s Resolved@3s Raised@2s", fall: 3 * s, shape: "older"},
 			releasedLatch{version: v, name: "deltarate-late-match.json", rule: latchDeltaRate, lateness: 5 * s,
 				published: "Raised@2s Resolved@10s Raised@8s", fall: 10 * s, shape: "older"},
+			// Older by its stamp, but a newer session: the presence cursor says offline, so it is
+			// repaired as an equal latch is, keeping its own time as the input.
+			releasedLatch{version: v, name: "connectivity-late-session.json", rule: latchConnected,
+				published: "Raised@10s Resolved@1m40s Raised@1m30s", fall: 100 * s, shape: "equal", input: 90 * s},
 		)
 	}
 	return out
@@ -213,7 +220,11 @@ func TestReleasedCheckpointLatchRecovered(t *testing.T) {
 				}
 				switch c.shape {
 				case "equal":
-					if len(re.Raised) != 1 || !re.Raised[0].At.Equal(base.Add(c.fall+time.Microsecond)) || re.Raised[0].Input == nil || !re.Raised[0].Input.Equal(base.Add(c.fall)) {
+					input := c.fall
+					if c.input != 0 {
+						input = c.input
+					}
+					if len(re.Raised) != 1 || !re.Raised[0].At.Equal(base.Add(c.fall+time.Microsecond)) || re.Raised[0].Input == nil || !re.Raised[0].Input.Equal(base.Add(input)) {
 						t.Fatalf("the latch must be kept, stamped past the fall with the fall as its input: %+v", re.Raised)
 					}
 				case "older":
@@ -424,5 +435,106 @@ func TestDescopeKeepsTheFallFloor(t *testing.T) {
 	all = append(all, e.Drain()...)
 	if !foldEdges(all) {
 		t.Fatalf("the next breach must raise: %s", edgesAt(all))
+	}
+}
+
+// Connectivity orders its edges by presence session, not by wall clock: a disconnect of a newer
+// session is authoritative even stamped before the connect it follows (a failover reconnect mints
+// its epoch on another host's clock). Its raise is therefore never refused by the fall floor; it is
+// stamped past it and keeps its own time as its input, so the outage is alarmed. The floorless
+// engine is the control: it latches Raised@90, which the fold ignores.
+func TestConnectivityNewerSessionAtAnOlderClockIsAlarmed(t *testing.T) {
+	key := SeriesKey{Rule: "r", Series: "d"}
+	edge := func(seq uint64, sec int, c presence.Claim, session uint64) Event {
+		return Event{Seq: seq, Key: key, Time: at(sec), Presence: &PresenceEdge{Claim: c, SessionId: session}}
+	}
+	for _, floorless := range []bool{false, true} {
+		t.Run(fmt.Sprintf("floorless=%v", floorless), func(t *testing.T) {
+			e := NewEngine([]Rule{latchConnected}, 0)
+			if floorless {
+				e = floorlessEngine(e)
+			}
+			var all []Detection
+			for _, ev := range []Event{
+				edge(1, 10, presence.ClaimDisconnected, 100),
+				edge(2, 100, presence.ClaimConnected, 200),
+				edge(3, 90, presence.ClaimDisconnected, 300),
+			} {
+				e.ProcessEvent(ev)
+				all = append(all, e.Drain()...)
+			}
+			_, raised := e.raised[key]
+			if floorless {
+				if got := edgesAt(all); got != "Raised@10s Resolved@1m40s Raised@1m30s" || !raised || foldEdges(all) {
+					t.Fatalf("control: the floorless engine must latch Raised@90 over the cleared alarm, got %q", got)
+				}
+				return
+			}
+			if got := edgesAt(all); got != "Raised@10s Resolved@1m40s Raised@1m40.000001s" {
+				t.Fatalf("want the newer session's disconnect raised past the clear, got %q", got)
+			}
+			if !raised || !foldEdges(all) || !e.raiseInputs[key].Equal(at(90)) {
+				t.Fatalf("the outage must be alarmed with its own time as the input: raised=%v input=%v %s", raised, e.raiseInputs[key], edgesAt(all))
+			}
+			e.ProcessEvent(edge(4, 95, presence.ClaimConnected, 400))
+			if got := edgesAt(e.Drain()); got != "Resolved@1m40.000001s" {
+				t.Fatalf("the next connect must resolve the alarm, clamped to its raise, got %q", got)
+			}
+		})
+	}
+}
+
+// The randomized form of the property the fold audit cannot see for Connectivity: a series whose
+// presence cursor says OFFLINE is alarmed. With refused raises the latch and the fold agree (both
+// cleared) while the device is down, so agreement alone proves nothing here; the cursor is the
+// series' own word on the state. Sessions mostly rise, wall clocks jitter both ways, and a stale
+// lower session now and then is dropped by the presence order. The floorless engine is the control.
+func TestConnectivityOfflineCursorIsAlarmed(t *testing.T) {
+	key := SeriesKey{Rule: "r", Series: "d"}
+	check := func(floorless bool, seed int64) (violated bool) {
+		rng := rand.New(rand.NewSource(seed))
+		e := NewEngine([]Rule{latchConnected}, 0)
+		if floorless {
+			e = floorlessEngine(e)
+		}
+		var all []Detection
+		session, clock := uint64(1), 100
+		apply := func(seq uint64, c presence.Claim, s uint64, sec int) {
+			e.ProcessEvent(Event{Seq: seq, Key: key, Time: at(sec), Presence: &PresenceEdge{Claim: c, SessionId: s}})
+			all = append(all, e.Drain()...)
+		}
+		apply(1, presence.ClaimConnected, session, clock)
+		for seq := uint64(2); seq < 200; seq++ {
+			clock += rng.Intn(20) - 8 // a reconnect on another host can read an earlier clock
+			s := session + 1 + uint64(rng.Intn(3))
+			if rng.Intn(10) == 0 {
+				s = session - uint64(rng.Intn(2)) // a stale echo: the order drops it
+			} else {
+				session = s
+			}
+			c := presence.ClaimDisconnected
+			if rng.Intn(2) == 0 {
+				c = presence.ClaimConnected
+			}
+			apply(seq, c, s, clock)
+			p := e.presenceState[key]
+			_, raised := e.raised[key]
+			if offline := !p.Connected; offline != raised || raised != foldEdges(all) {
+				return true
+			}
+		}
+		return false
+	}
+	bad := 0
+	for seed := int64(1); seed <= 200; seed++ {
+		if check(false, seed) {
+			t.Fatalf("seed %d: a device the presence order holds offline is not alarmed, or the latch and the fold disagree", seed)
+		}
+		if check(true, seed) {
+			bad++
+		}
+	}
+	if bad == 0 {
+		t.Fatal("control: the floorless engine never left an outage unalarmed; the streams do not exercise the floor")
 	}
 }

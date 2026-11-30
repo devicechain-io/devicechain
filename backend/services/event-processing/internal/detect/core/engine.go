@@ -871,6 +871,12 @@ func (e *Engine) RetainedSampleCounts() map[string]int {
 // It is an AGGREGATE only — no per-rule or per-tenant breakdown; Len() is O(1).
 func (e *Engine) PendingTimerCount() int { return e.wheel.pq.Len() }
 
+// FallFloorCount returns the number of retained last-fall instants (Engine.lastFall): one per
+// series that has cleared and has not been swept since. They are kept with no horizon, and a
+// descope keeps them, so the count grows with the series a rule has ever cleared; it is not part of
+// LiveKeyCounts, so no tenant budget reads it. It is reported as an instance-wide gauge.
+func (e *Engine) FallFloorCount() int { return len(e.lastFall) }
+
 // SetExpected arms (or refreshes) the dead-man absence timer for a series the runtime resolved
 // from the roster + active-version read-models — the (Absence rule, device) pair a rostered
 // device that has never reported should still be watched on (ADR-051 slice 4c-2b). It is driven
@@ -1437,8 +1443,13 @@ func (e *Engine) latch(key SeriesKey, at time.Time) (time.Time, bool) {
 	// instant. An older one is stale — the fall was decided on newer input — so it is refused and
 	// counted late, as olderThanFall refuses a Threshold match while the memo is held; one AT the
 	// emitted instant is a same-instant raise and is stamped past it.
+	//
+	// Except where the kind's own order, not event time, decides what is newer (orderedBySession):
+	// a Connectivity disconnect of a newer session is authoritative at any wall clock (a failover
+	// reconnect mints its epoch on another host's clock), so an older stamp is not stale. Its raise
+	// is stamped past the floor too, and keeps its own time as its input.
 	if floor, ok := e.lastFall[key]; ok && !e.noSameInstantBump && !e.noFallFloor && !at.After(floor) {
-		if at.Before(floor) {
+		if at.Before(floor) && !e.orderedBySession(key) {
 			e.lateSamples++
 			e.dropSpentRun(key) // a Duration hold that fired into the refusal re-arms on its next match
 			return at, false
@@ -1856,13 +1867,14 @@ func restoreState(rules []Rule, allowedLateness time.Duration, s snapshot) *Engi
 	}
 	e.restoreRuns(s.Active, s.Breaks) // after the latch: a raise written without its run gets one
 	e.restoreNewest(s.Newest)         // after the windows and the latch: a missing instant is seeded from them
-	// Last: a released engine's latch that the alarm fold never applied (latch_recovery.go). A
-	// latch of a rule not in this set waits for UpsertRule, with its floor.
-	e.recoverLatches(func(id string) bool { _, ok := e.rules[id]; return ok })
 	for _, x := range s.Presence {
 		e.presenceState[SeriesKey{Rule: x.Rule, Series: x.Series}] = presence.Prior{
 			SessionId: x.Session, Time: x.At, HasTime: x.HasTime, Connected: x.Connected,
 		}
 	}
+	// Last, after the presence cursors it reads: a released engine's latch that the alarm fold
+	// never applied (latch_recovery.go). A latch of a rule not in this set waits for UpsertRule,
+	// with its floor.
+	e.recoverLatches(func(id string) bool { _, ok := e.rules[id]; return ok })
 	return e
 }

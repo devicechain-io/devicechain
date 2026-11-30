@@ -69,6 +69,7 @@ func (m *DetectMetrics) ForGroup(group, count int) *DetectMetrics {
 	s.bind("live_keys", "sum", false, func(w *DetectMetrics) *prometheus.Gauge { return &w.liveKeys })
 	s.bind("retained_samples", "sum", false, func(w *DetectMetrics) *prometheus.Gauge { return &w.retainedSamples })
 	s.bind("pending_timers", "sum", false, func(w *DetectMetrics) *prometheus.Gauge { return &w.pendingTimers })
+	s.bind("fall_floors", "sum", false, func(w *DetectMetrics) *prometheus.Gauge { return &w.fallFloors })
 	s.bind("rules_active", "sum", false, func(w *DetectMetrics) *prometheus.Gauge { return &w.rulesActive })
 	s.bind("tenants_over_rule_budget", "sum", false, func(w *DetectMetrics) *prometheus.Gauge { return &w.tenantsOverRuleBudget })
 	s.bind("tenants_over_live_key_budget", "sum", false, func(w *DetectMetrics) *prometheus.Gauge { return &w.tenantsOverLiveKeyBudget })
