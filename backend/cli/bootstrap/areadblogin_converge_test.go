@@ -250,6 +250,7 @@ func TestInstanceDatabaseBootstrapStepGivesAreaLoginsTheirSecretsPasswords(t *te
 	const inst = "ob-a"
 	p, base := withProvisionerAndAreaLogins(t, map[string][]string{inst: {standInArea}})
 	q := pgxSession{p}
+	su, _ := superuserConn(t)
 	c := fake.NewClientset()
 	st := orchestrationState(t, inst, c)
 	prev := provisionLoginSession
@@ -273,8 +274,22 @@ func TestInstanceDatabaseBootstrapStepGivesAreaLoginsTheirSecretsPasswords(t *te
 	if got := loginLimit(t, q, inst); got != need.Instance {
 		t.Errorf("the instance's login's limit is %d, want the need's %d", got, need.Instance)
 	}
-	mustConnect(t, base, role, secretPassword(t, c, st, standInArea), inst, "with its Secret's password")
-	mustConnect(t, base, inst, st.Credentials.RDBInstancePassword, inst, "the instance's login")
+	// Each login holds its own Secret's password and not the other's, read from the verifiers: on
+	// a trust-auth server (the operand image) any password connects, so a connection alone would
+	// pass with the wrong one.
+	areaPw, instPw := secretPassword(t, c, st, standInArea), st.Credentials.RDBInstancePassword
+	if !passwordIs(t, su, role, areaPw) || passwordIs(t, su, role, instPw) {
+		t.Fatal("the area login does not hold its own Secret's password")
+	}
+	if !passwordIs(t, su, inst, instPw) || passwordIs(t, su, inst, areaPw) {
+		t.Fatal("the instance's login does not hold its own Secret's password")
+	}
+	mustConnect(t, base, role, areaPw, inst, "with its Secret's password")
+	mustConnect(t, base, inst, instPw, inst, "the instance's login")
+	if serverChecksPasswords(t, base) {
+		mustNotConnect(t, base, role, "certainly-not-its-password", inst, "the area login, with a wrong password")
+		mustNotConnect(t, base, inst, "certainly-not-its-password", inst, "the instance's login, with a wrong password")
+	}
 }
 
 // 🔴 THE UPGRADE'S BRACKET GIVES THE AREA LOGIN ITS SECRET'S PASSWORD BEFORE THE ROLLOUT, AND

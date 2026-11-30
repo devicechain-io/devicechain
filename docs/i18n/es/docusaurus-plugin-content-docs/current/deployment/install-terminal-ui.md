@@ -50,7 +50,8 @@ instalación.
 
 ## Qué inicia una instalación y qué no {#what-starts-an-install}
 
-No se instala nada hasta que eliges **Approve and install** en la pantalla de revisión. Hasta
+No se instala nada hasta que eliges **Approve and install** en la pantalla de revisión y lo
+confirmas con `y`. Hasta
 entonces, la interfaz de terminal solo lee: la pantalla de bienvenida muestra el plan, y las
 comprobaciones previas son las mismas comprobaciones de solo lectura que ejecuta la instalación en
 texto.
@@ -153,7 +154,11 @@ plan. Una credencial como un webhook de alertas solo aparece en él como un marc
 marca entonces como plantilla.
 
 La revisión se abre con **Back** seleccionado, y las teclas pulsadas antes de que se haya
-estabilizado se ignoran, de modo que un Enter de más nunca puede aprobarla.
+estabilizado se ignoran. **Approve and install** pregunta entonces una vez más, *Install this plan
+now?* Solo `y` responde que sí, y solo cuando la pregunta lleva un momento en pantalla; `n`, Esc o
+Enter vuelven a la revisión. `y` no es una acción en ninguna pantalla anterior, así que un Enter de más, o una
+tecla pulsada mientras el terminal aún mostraba una pantalla anterior, nunca puede aprobar la
+instalación.
 
 ### Progreso {#progress}
 
@@ -202,7 +207,7 @@ siguiente comando, por ejemplo
 | ↑ / ↓ | Elegir una opción, o moverse entre comprobaciones | — |
 | Space | Activar o desactivar una opción | — |
 | Enter | Ejecutar la acción seleccionada | Ejecutar la acción seleccionada en la pantalla de resultado |
-| `y` / `n` | — | Responder a una pregunta que la instalación hace en pantalla (una ejecución que solo muestra el progreso) |
+| `y` / `n` | Confirmar o rechazar la aprobación que pide la revisión | Responder a una pregunta que la instalación hace en pantalla (una ejecución que solo muestra el progreso) |
 | Esc | Volver a la pantalla anterior (tus cambios se conservan) | Cerrar la ayuda. Nunca detiene la instalación |
 | `?` / F1 | Ayuda de la pantalla: sus teclas y lo que hace. F1 también funciona mientras escribes un nombre | Ayuda, en todas las pantallas. Nunca pausa la instalación |
 | `l`, PgUp / PgDn, `f` / End | — | Abrir el panel de registro, desplazarlo, seguirlo |
@@ -282,8 +287,8 @@ Con `--ui=tui` en un terminal interactivo:
 3. **Revisión.** La instancia que construirá el bootstrap, tal como la resolvería la línea de
    comandos, con el comando no interactivo equivalente como plantilla. Cualquier otra opción que
    hayas dado en la línea de comandos se lista y se lleva a la ejecución sin cambios.
-   **Aprobar y crear la instancia** es lo único que la inicia; como toda revisión, no acepta teclas
-   hasta haberse asentado.
+   **Aprobar y crear la instancia**, confirmado con `y`, es lo único que la inicia; como toda
+   revisión, no acepta teclas hasta haberse asentado.
 4. **Progreso.** Las etapas del bootstrap, tal como las muestra la pantalla de progreso de la
    instalación. Cuando la ejecución llega a su paso de depósito, la frase de paso se pide en
    pantalla, dos veces, y no se muestra nada de lo que escribes.
@@ -310,11 +315,11 @@ Tiene dos etapas, cada una con su propia revisión y su propia aprobación:
 
 1. **El clúster.** Las mismas pantallas que `dcctl install local --ui=tui`, desde la bienvenida
    hasta la revisión, salvo que su bienvenida indica que después viene la instancia.
-   **Aprobar e instalar** instala el clúster. Cuando termina, Intro continúa.
+   **Aprobar e instalar**, confirmado con `y`, instala el clúster. Cuando termina, Intro continúa.
 2. **La instancia.** Una pantalla de traspaso indica que el clúster está instalado y muestra el
    comando `dcctl bootstrap … --ui=tui` que crea una instancia más adelante. **Continuar con la instancia**
    lleva a las opciones de la instancia y del depósito de la clave raíz, y después a la revisión
-   propia de la instancia. **Aprobar y crear la instancia** inicia el bootstrap. La frase de paso
+   propia de la instancia. **Aprobar y crear la instancia**, confirmado con `y`, inicia el bootstrap. La frase de paso
    del depósito se pide en pantalla cuando la ejecución llega a su paso de depósito, y nunca se
    muestra. Tras una ejecución correcta llegan el comprobante del depósito, la contraseña de primer
    inicio de sesión de un solo uso y el resumen de la instancia.
@@ -322,7 +327,8 @@ Tiene dos etapas, cada una con su propia revisión y su propia aprobación:
 Nada de la instancia se ejecuta sin su propia aprobación, y la aprobación del clúster no responde
 a nada de lo que pregunte la ejecución de la instancia. Cada pantalla que lleva más allá (el
 traspaso y las dos revisiones) no acepta teclas hasta llevar un momento en pantalla, así que las
-teclas escritas por adelantado no pueden aprobar nada.
+teclas escritas por adelantado no pueden aprobar nada, y cada aprobación se confirma con `y`, que no
+es una acción en ninguna pantalla anterior.
 
 `dcctl setup local` es solo guiado. Necesita que stdin, stdout y stderr sean un terminal
 interactivo (no CI, no `TERM=dumb`), y no tiene `--yes`. Sin un terminal no cambia nada y sale con

@@ -395,6 +395,9 @@ func TestARevealPlainOutputCannotShowFailsTheRun(t *testing.T) {
 	waitFor(t, "the instance review", screen, screenShows(screen, "Approve and create the instance"))
 	time.Sleep(700 * time.Millisecond)
 	h.press("\t\r")
+	waitFor(t, "the question", screen, screenShows(screen, instConfirmTitle))
+	time.Sleep(700 * time.Millisecond)
+	h.press("y")
 	select {
 	case <-ran:
 	case <-time.After(15 * time.Second):

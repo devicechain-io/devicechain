@@ -1047,7 +1047,14 @@ func credentialsOf(cfg *rest.Config) credKind {
 // liveCloudProbes are the real windows: the context's API server, this machine's DNS and
 // network.
 //
-// 🔴 LOADING IS BOUNDED AND READS ONLY REGULAR FILES. The kubeconfig, and the token,
+// 🔴 LOADING IS BOUNDED, AND THE BOUND IS ON THE WAIT. What is limited is how long the
+// screen waits: cloudAPITimeout (15s) plus within's bounded join. It does NOT limit the
+// underlying filesystem work: a read that cannot be cancelled may survive the bound, and
+// each Recheck against a stalled mount can leave another goroutine (and the OS thread it
+// blocks) behind until the read returns or dcctl exits, so they accumulate. The screen
+// stays responsive; the leak does not stop.
+//
+// 🔴 THE LOAD READS ONLY REGULAR FILES. The kubeconfig, and the token,
 // certificate and key files it names, are read with plain file reads nothing can
 // cancel: a FIFO nobody writes to, or a stalled network file, would hold the run, and
 // the screen's Exit, for ever. So every file is checked to be a regular file before

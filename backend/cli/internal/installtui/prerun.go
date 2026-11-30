@@ -193,8 +193,8 @@ type prerunKeys struct {
 	confirm, keep                                   key.Binding
 	// The cluster choices, the drawer, the picker and the name editor.
 	nextField, choose, toggle, setting, pick, closeOverlay, apply, erase key.Binding
-	// The review.
-	scroll key.Binding
+	// The review, and the question its Approve asks.
+	scroll, approveYes, approveNo key.Binding
 	// Help: ? or F1 opens it (F1 alone where ? is typed into a name), and it scrolls and
 	// closes with its own keys.
 	help, helpF1, closeHelp, helpScroll key.Binding
@@ -226,7 +226,9 @@ func newPrerunKeys(g result.Glyphs) prerunKeys {
 		apply:        key.NewBinding(key.WithKeys("enter"), key.WithHelp("Enter", "use")),
 		erase:        key.NewBinding(key.WithKeys("backspace"), key.WithHelp("Backspace", "erase")),
 
-		scroll: key.NewBinding(key.WithKeys("up", "down"), key.WithHelp(updown, "scroll")),
+		scroll:     key.NewBinding(key.WithKeys("up", "down"), key.WithHelp(updown, "scroll")),
+		approveYes: key.NewBinding(key.WithKeys("y", "Y"), key.WithHelp("y", "install")),
+		approveNo:  key.NewBinding(key.WithKeys("n", "N", "esc", "enter"), key.WithHelp("n/Esc/Enter", "back to the review")),
 
 		help:       key.NewBinding(key.WithKeys("?", "f1"), key.WithHelp("?/F1", "help")),
 		helpF1:     key.NewBinding(key.WithKeys("f1"), key.WithHelp("F1", "help")),

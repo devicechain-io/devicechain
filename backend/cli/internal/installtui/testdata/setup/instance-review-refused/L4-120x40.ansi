@@ -4,7 +4,7 @@
 │ \x1b[1;38;2;32;140;183mReview the instance\x1b[m                                                                                                  │
 │                                                                                                                      │
 │ This is the instance the bootstrap will build, as the command line would resolve it. Nothing of it has been created  │
-│ yet. Approve starts it; Back returns to the choices.                                                                 │
+│ yet. Approve asks once more, and y then starts it; Back returns to the choices.                                      │
 │                                                                                                                      │
 │ \x1b[1;38;2;224;160;48mApprove is unavailable: this plan could not be built. Go back and change it.\x1b[m                                         │
 │   --size: compact is the cluster's; this instance follows it                                                         │

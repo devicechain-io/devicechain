@@ -508,9 +508,21 @@ func (api *Api) BucketedMeasurements(ctx context.Context, criteria MeasurementAg
 // and an empty one is cheap to answer: the range then holds either nothing or text.
 func (api *Api) namedReadingsAreText(ctx context.Context, criteria MeasurementAggregationCriteria,
 	incarnation incarnationBound) (bool, error) {
+	db := api.rawMeasurementScope(ctx, criteria, incarnation)
+	// The probe honors the rollup read floor: raw rows older than it may still sit in a chunk
+	// retention has not dropped yet, and the rollup read that came back empty was empty because
+	// of the floor. Finding those rows would turn that empty answer into a refusal. A rollup
+	// bucket is kept when bucket >= floor, so only a raw row whose minute bucket is at or past the
+	// floor counts: the floor rounded UP to the base bucket.
+	if floor, ok := api.rollupRetentionFloor(); ok {
+		width := time.Duration(rollupBucketSeconds) * time.Second
+		if t := floor.Truncate(width); t.Before(floor) {
+			floor = t.Add(width)
+		}
+		db = db.Where("occurred_time >= ?", floor)
+	}
 	var names []string
-	if err := api.rawMeasurementScope(ctx, criteria, incarnation).
-		Where("value IS NULL").Limit(1).Pluck("name", &names).Error; err != nil {
+	if err := db.Where("value IS NULL").Limit(1).Pluck("name", &names).Error; err != nil {
 		return false, fmt.Errorf("checking for text readings: %w", err)
 	}
 	return len(names) > 0, nil

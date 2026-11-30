@@ -70,9 +70,10 @@ const (
 		"line is carried as given. Esc returns to the choices. "
 	helpPicker = "Choosing a context makes it the target and runs the checks against it. dcctl never creates " +
 		"or deletes a context's cluster. Esc keeps the target it had. "
-	helpReview = "Approve starts the install of the plan shown, and only once this screen has settled: a key " +
-		"pressed before then does nothing. Opening, scrolling and closing help are keys too, so the screen " +
-		"settles again after help closes. Back returns to the choices. "
+	helpReview = "Approve asks once more before the install of the plan shown starts: y installs it, and n, " +
+		"Esc or Enter returns to the review. Approve, and then y, work only once the screen has settled: a " +
+		"key pressed before then does nothing. Opening, scrolling and closing help are keys too, so the " +
+		"screen settles again after help closes. Back returns to the choices. "
 )
 
 // typingName reports whether the kind cluster's name is being typed, where ? is a
