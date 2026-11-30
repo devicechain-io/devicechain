@@ -10,10 +10,12 @@ import (
 	"os"
 	"os/exec"
 	"os/signal"
+	"runtime"
 	"strconv"
 	"strings"
 	"syscall"
 	"time"
+	"unsafe"
 
 	"golang.org/x/sys/unix"
 )
@@ -45,9 +47,12 @@ import (
 // command could be started, and whether the tree was seen to end. It exits as the command
 // did (the same status, or the same signal), so Cmd.Wait reads what the command did.
 
-// reaperEnv tells a starting dcctl that it is a reaper, and which descriptor it reports
-// on. The reaper drops it from the command's environment.
+// reaperEnv names the descriptor a reaper reports on. The reaper drops it from the
+// command's environment.
 const reaperEnv = "DCCTL_PROCTREE_REAPER"
+
+// reaperArg is the reaper's argv[1]. No dcctl command line starts with it.
+const reaperArg = "--dcctl-internal-proctree-reaper-v1"
 
 // reaperEnabled is a variable only so a test can run the negative control (the same
 // escape with no reaper, which must leave the descendant running).
@@ -57,10 +62,44 @@ var reaperEnabled = true
 // subreaper: the command is not run, since nothing would end what it leaves.
 var errReaperUnavailable = errors.New("the command's reaper could not become a subreaper")
 
+// 🔴 REAPER MODE IS NEVER TAKEN FROM THE ENVIRONMENT ALONE. A variable is inherited by
+// anything, so `DCCTL_PROCTREE_REAPER=3 dcctl install local` must still be an install. A
+// dcctl is a reaper only when its argv[1] is reaperArg AND the variable names a descriptor
+// it inherited that is the write end of a pipe: what wrapInReaper sets up, and what no
+// ordinary invocation has. Anything else drops the variable and runs dcctl as usual.
 func init() {
-	if fd, ok := os.LookupEnv(reaperEnv); ok {
-		os.Exit(reaperMain(fd))
+	v, ok := os.LookupEnv(reaperEnv)
+	if !ok {
+		return
 	}
+	fd, isReaper := reaperDescriptor(os.Args, v)
+	if !isReaper {
+		_ = os.Unsetenv(reaperEnv)
+		return
+	}
+	os.Exit(reaperMain(fd))
+}
+
+// reaperDescriptor reports whether args and the variable's value v start a reaper, and
+// the descriptor it reports on: argv[1] is reaperArg with the command's path and argv
+// after it, and v is a descriptor above stderr that is open, a pipe, and write-only.
+func reaperDescriptor(args []string, v string) (int, bool) {
+	if len(args) < 4 || args[1] != reaperArg {
+		return 0, false
+	}
+	fd, err := strconv.Atoi(v)
+	if err != nil || fd < 3 || strconv.Itoa(fd) != v {
+		return 0, false
+	}
+	var st unix.Stat_t
+	if unix.Fstat(fd, &st) != nil || st.Mode&unix.S_IFMT != unix.S_IFIFO {
+		return 0, false
+	}
+	fl, err := unix.FcntlInt(uintptr(fd), unix.F_GETFL, 0)
+	if err != nil || fl&unix.O_ACCMODE != unix.O_WRONLY {
+		return 0, false
+	}
+	return fd, true
 }
 
 // reaper is RunWith's end of one reaped run.
@@ -101,7 +140,7 @@ func wrapInReaper(cmd *exec.Cmd) (*reaper, error) {
 	cmd.Env = append(kept, reaperEnv+"="+strconv.Itoa(fd))
 	// /proc/self/exe is resolved by the kernel at exec, in dcctl: dcctl's own binary, even
 	// if the file it was started from has since been replaced.
-	cmd.Args = append([]string{"dcctl-proctree-reaper", cmd.Path}, cmd.Args...)
+	cmd.Args = append([]string{"dcctl-proctree-reaper", reaperArg, cmd.Path}, cmd.Args...)
 	cmd.Path = "/proc/self/exe"
 	// dcctl dying asks the reaper to end the tree, rather than killing the reaper and
 	// leaving what it adopted to init. (Kept off when the parent-death signal is.)
@@ -160,14 +199,10 @@ func (rp *reaper) finish() error {
 // stop asks the reaper to end the tree now.
 func (rp *reaper) stop(pid int) { _ = syscall.Kill(pid, syscall.SIGTERM) }
 
-// reaperMain is the reaper: os.Args[1] is the command's path, os.Args[2:] its argv. It
-// returns the reaper's exit status (after a signal the command died of has been raised
-// on the reaper itself, when it can be).
-func reaperMain(fdText string) int {
-	fd, err := strconv.Atoi(fdText)
-	if err != nil || fd < 3 || len(os.Args) < 3 {
-		return 125
-	}
+// reaperMain is the reaper: os.Args[2] is the command's path, os.Args[3:] its argv, and
+// fd the descriptor it reports on (reaperDescriptor). It returns the reaper's exit status;
+// for a command that died of a signal it dies of the same signal instead (raise).
+func reaperMain(fd int) int {
 	syscall.CloseOnExec(fd)
 	report := os.NewFile(uintptr(fd), "proctree-reaper-report")
 	say := func(errno, swept int) {
@@ -189,7 +224,7 @@ func reaperMain(fdText string) int {
 	}
 	// The reaper's main goroutine runs on the main thread (init), which lives as long as
 	// the reaper, so the command's parent-death signal is bound to the reaper's life.
-	pid, err := syscall.ForkExec(os.Args[1], os.Args[2:], &syscall.ProcAttr{
+	pid, err := syscall.ForkExec(os.Args[2], os.Args[3:], &syscall.ProcAttr{
 		Env: os.Environ(), Files: files, Sys: &syscall.SysProcAttr{Pdeathsig: syscall.SIGKILL},
 	})
 	if err != nil {
@@ -200,7 +235,7 @@ func reaperMain(fdText string) int {
 		say(int(errno), 0)
 		return 127
 	}
-	status, ended, swept := reap(pid, term)
+	status, ended, swept := reap(pid, term, newCleanup(), killChildren, wait4Any)
 	if swept {
 		say(0, 1)
 	} else {
@@ -210,18 +245,74 @@ func reaperMain(fdText string) int {
 	case !ended:
 		return 125
 	case status.Signaled():
-		signal.Reset(status.Signal())
-		_ = syscall.Kill(os.Getpid(), status.Signal())
-		return 128 + int(status.Signal())
+		raise(status.Signal()) // does not return
+		return 125
 	default:
 		return status.ExitStatus()
 	}
 }
 
+// raise ends the reaper by sig, as the command was ended, and does not return.
+//
+// 🔴 THE KERNEL'S DEFAULT, NOT GO'S. signal.Reset restores the Go runtime's handling,
+// which turns SIGUSR1 into an exit status and answers SIGQUIT and SIGABRT with a
+// goroutine dump on stderr, the command's stderr. So sig is given SIG_DFL by a raw
+// rt_sigaction (a zeroed sigaction is SIG_DFL with no flags and an empty mask, whatever
+// the architecture's layout), unblocked on this thread, which is locked to it, and sent
+// to this thread alone; its default action ends the process with sig as the cause. Were
+// it ever not to (no signal that ended the command is one the default ignores), the
+// reaper is SIGKILLed: still a signal, never a made-up exit status.
+func raise(sig syscall.Signal) {
+	runtime.LockOSThread()
+	var sa [64]byte
+	_, _, _ = unix.RawSyscall6(unix.SYS_RT_SIGACTION, uintptr(sig), uintptr(unsafe.Pointer(&sa[0])), 0, 8, 0, 0)
+	var set unix.Sigset_t
+	set.Val[(int(sig)-1)/64] |= 1 << ((uint(sig) - 1) % 64)
+	_ = unix.PthreadSigmask(unix.SIG_UNBLOCK, &set, nil)
+	pid, tid := unix.Getpid(), unix.Gettid()
+	_ = unix.Tgkill(pid, tid, sig)
+	for i := 0; i < 200; i++ {
+		_ = unix.Nanosleep(&unix.Timespec{Nsec: 10_000_000}, nil)
+	}
+	_ = unix.Tgkill(pid, tid, unix.SIGKILL)
+	for {
+		_ = unix.Nanosleep(&unix.Timespec{Sec: 1}, nil)
+	}
+}
+
+// cleanup is the reaper's budget for ending the tree. It begins when the command has
+// been reaped (or the reaper is told to stop), and every step of the cleanup checks it,
+// so a large process table or a stream of exits cannot carry the reaper past it.
+type cleanup struct {
+	now      func() time.Time
+	started  bool
+	deadline time.Time
+}
+
+func newCleanup() *cleanup { return &cleanup{now: time.Now} }
+
+// begin starts the budget; later calls do nothing.
+func (c *cleanup) begin() {
+	if !c.started {
+		c.started = true
+		c.deadline = c.now().Add(sweepBudget) // time.Now carries a monotonic reading
+	}
+}
+
+// expired reports whether the budget, once begun, has run out.
+func (c *cleanup) expired() bool { return c.started && !c.now().Before(c.deadline) }
+
+// wait4Any reaps one child of the reaper, if one can be reaped now.
+func wait4Any(ws *syscall.WaitStatus) (int, error) {
+	return syscall.Wait4(-1, ws, syscall.WNOHANG, nil)
+}
+
 // reap waits for the command (pid) to exit or for term, then ends every child the reaper
-// has until it has none, within sweepBudget. It returns the command's status, whether
-// the command was reaped, and whether the reaper was left with no children at all.
-func reap(pid int, term <-chan os.Signal) (status syscall.WaitStatus, ended, swept bool) {
+// has until it has none, within c's budget. It returns the command's status, whether the
+// command was reaped, and whether the reaper was left with no children at all. A budget
+// that runs out at any step (the drain, the scan, a wait for an exit) is incomplete.
+func reap(pid int, term <-chan os.Signal, c *cleanup,
+	kill func(*cleanup) bool, wait4 func(*syscall.WaitStatus) (int, error)) (status syscall.WaitStatus, ended, swept bool) {
 	// The watcher only says that some child can be reaped; it reaps nothing, so every
 	// reap, and every signal, happens in the loop below.
 	waitable := make(chan error)
@@ -240,14 +331,12 @@ func reap(pid int, term <-chan os.Signal) (status syscall.WaitStatus, ended, swe
 			<-next
 		}
 	}()
-	ending := false
-	var deadline <-chan time.Time
-	end := func() {
-		if !ending {
-			ending = true
-			deadline = time.After(sweepBudget)
+	var timeout <-chan time.Time
+	begin := func() {
+		if !c.started {
+			c.begin()
+			timeout = time.After(c.deadline.Sub(c.now()))
 		}
-		killChildren()
 	}
 	for {
 		select {
@@ -256,57 +345,89 @@ func reap(pid int, term <-chan os.Signal) (status syscall.WaitStatus, ended, swe
 				// ECHILD: no child is left, so no descendant is.
 				return status, ended, errors.Is(err, unix.ECHILD)
 			}
-			for {
-				var ws syscall.WaitStatus
-				p, err := syscall.Wait4(-1, &ws, syscall.WNOHANG, nil)
-				if errors.Is(err, syscall.EINTR) {
-					continue
-				}
-				if err != nil || p <= 0 {
-					break
-				}
-				if p == pid {
-					status, ended = ws, true
-				}
+			st, got, ok := drain(pid, c, begin, wait4)
+			if got {
+				status, ended = st, true
 			}
-			if ended || ending {
-				end()
+			if !ok || (c.started && !kill(c)) {
+				return status, ended, false
 			}
 			next <- struct{}{}
 		case <-term:
-			end()
-		case <-deadline:
-			killChildren()
+			begin()
+			if !kill(c) {
+				return status, ended, false
+			}
+		case <-timeout:
 			return status, ended, false
 		}
 	}
 }
 
-// killChildren SIGKILLs every child of the reaper: the processes /proc names with the
-// reaper as their parent. Only the reaper reaps them, and only between calls of this,
-// so each pid read here is still the child's when it is signalled.
-func killChildren() {
-	self := os.Getpid()
-	dir, err := os.Open("/proc")
-	if err != nil {
-		return
-	}
-	defer func() { _ = dir.Close() }()
-	names, _ := dir.Readdirnames(-1)
-	for _, name := range names {
-		pid, err := strconv.Atoi(name)
-		if err != nil || pid == self {
+// drain reaps every child that can be reaped now. Reaping the command (pid) begins the
+// cleanup at once (begin). It returns the command's status if it was reaped, and false
+// if the budget ran out before the drain was done.
+func drain(pid int, c *cleanup, begin func(), wait4 func(*syscall.WaitStatus) (int, error)) (status syscall.WaitStatus, got, ok bool) {
+	for {
+		if c.expired() {
+			return status, got, false
+		}
+		var ws syscall.WaitStatus
+		p, err := wait4(&ws)
+		if errors.Is(err, syscall.EINTR) {
 			continue
 		}
-		if parentOf(pid) == self {
-			_ = syscall.Kill(pid, syscall.SIGKILL)
+		if err != nil || p <= 0 {
+			return status, got, true
+		}
+		if p == pid {
+			status, got = ws, true
+			begin()
 		}
 	}
 }
 
-// parentOf is pid's parent from /proc/<pid>/stat, or 0.
+// procDir is the procfs killChildren scans; a variable only so a test can present a
+// fake one.
+var procDir = "/proc"
+
+// killChildren SIGKILLs every child of the reaper: the processes procfs names with the
+// reaper as their parent. Only the reaper reaps them, and only between calls of this,
+// so each pid read here is still the child's when it is signalled. It returns false if
+// c's budget ran out before the scan was done.
+func killChildren(c *cleanup) bool {
+	self := os.Getpid()
+	dir, err := os.Open(procDir)
+	if err != nil {
+		return false
+	}
+	defer func() { _ = dir.Close() }()
+	for {
+		names, rerr := dir.Readdirnames(64)
+		for _, name := range names {
+			if c.expired() {
+				return false
+			}
+			pid, err := strconv.Atoi(name)
+			if err != nil || pid == self {
+				continue
+			}
+			if parentOf(pid) == self {
+				_ = syscall.Kill(pid, syscall.SIGKILL)
+			}
+		}
+		switch {
+		case rerr == io.EOF:
+			return true
+		case rerr != nil:
+			return false
+		}
+	}
+}
+
+// parentOf is pid's parent from procfs's <pid>/stat, or 0.
 func parentOf(pid int) int {
-	b, err := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/stat")
+	b, err := os.ReadFile(procDir + "/" + strconv.Itoa(pid) + "/stat")
 	if err != nil {
 		return 0
 	}
