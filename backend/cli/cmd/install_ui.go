@@ -516,13 +516,14 @@ func advisoryFor(p installchoice.Prepared) installflow.PreflightRunner {
 // cloudTargetFor is what a plan's advisory checks look at: its cluster, its image
 // registry, and the optional components it installs, as the plan resolved them (Compact
 // leaves monitoring out unless --no-monitoring=false, and cert-manager too unless TLS is
-// kept; the drawer's --no-monitoring and --no-cnpg are explicit). cert-manager follows
-// the same reading as the install's own (no cert-manager only for Compact without TLS).
+// kept; the drawer's --no-monitoring and --no-cnpg are explicit). cert-manager is the
+// install's own predicate (bootstrap.InstallInstallsCertManager), which on a re-install
+// too reads this run's flags, not the cluster's install record.
 func cloudTargetFor(p installchoice.Prepared) cloudTarget {
 	eff := p.Effective
 	opts := p.BootstrapOptions()
 	return cloudTarget{KubeContext: eff.KubeContext, ImageRegistry: opts.ImageRegistry, Build: opts.BuildImages,
-		CertManager: !(eff.Compact && eff.NoTLS), CNPG: !eff.NoCNPG, Monitoring: !eff.NoMonitoring,
+		CertManager: bootstrap.InstallInstallsCertManager(eff.Compact, eff.NoTLS), CNPG: !eff.NoCNPG, Monitoring: !eff.NoMonitoring,
 		RemoveLegacyIngress: eff.RemoveLegacy}
 }
 

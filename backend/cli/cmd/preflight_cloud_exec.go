@@ -37,8 +37,11 @@ import (
 //     Windows, assigned before the plugin runs any code. An Exit or the deadline ends the
 //     whole tree at once, and so does the plugin's own exit (EndTreeOnExit), so a child it
 //     leaves behind (holding its output open, say) neither holds the run nor outlives it;
-//     on Linux a descendant that left the group is found by the run's mark and ended too
-//     (Sweep). The run is joined boundedly (within), so nothing it does holds an Exit past
+//     a descendant that left the group is ended too (Sweep: on Linux the plugin runs
+//     under a subreaper of its own that adopts and ends whatever it leaves, however it
+//     left; on Windows the job holds it). On macOS there is no sweep (proctree.CanSweep
+//     is false), and the plugin runs without one: there, a descendant that starts a
+//     session of its own outlives the run. The run is joined boundedly (within), so nothing it does holds an Exit past
 //     commandWaitDelay.
 //   - 🔴 IT IS NEVER INTERACTIVE. stdin is the null device, the plugin has no controlling
 //     terminal (Unix: a new session; Windows: no console window), KUBERNETES_EXEC_INFO
@@ -229,7 +232,10 @@ func (x execPlugin) runBounded(ctx context.Context) (execResult, error) {
 		defer close(read)
 		_, _ = io.Copy(out, outR)
 	}()
-	runErr := proctree.RunWith(ctx, cmd, proctree.Options{NewSession: true, EndTreeOnExit: true, Sweep: true})
+	// Sweep where it can be made, and knowingly without it where it cannot (macOS): there
+	// RunWith would refuse it, and refusing to run the plugin would leave every managed
+	// cluster's rows NOT CHECKED for a leak only a plugin that daemonizes can cause.
+	runErr := proctree.RunWith(ctx, cmd, proctree.Options{NewSession: true, EndTreeOnExit: true, Sweep: proctree.CanSweep})
 	_ = outW.Close() // the plugin's copies are gone with its tree
 	// A descendant that escaped every end could still hold the pipe: it is given up on
 	// after commandWaitDelay.
