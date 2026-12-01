@@ -62,7 +62,7 @@ func boundedService(t *testing.T) (*core.Microservice, *prometheus.Registry, fun
 }
 
 // 🔴 A BROKER THAT ADMITS THE ANONYMOUS PROBE AT START IS A REFUSAL TO START, and the admission is
-// counted, so the open-broker alert sees it even though no pod ever became ready.
+// counted. Nothing scrapes that count (the pod never serves its metrics): the refusal is the signal.
 func TestTheAreaRefusesToStartOnAnOpenBroker(t *testing.T) {
 	ms, reg, _ := boundedService(t)
 	c := &switchable{result: brokerprobe.Open}
@@ -98,8 +98,8 @@ func TestEveryOtherFirstAnswerStartsTheArea(t *testing.T) {
 }
 
 // The metric is the area's own, devicechain_automation_broker_probe_total, with every result
-// pre-seeded at zero, so each exists from the first scrape (the open-broker alert reads the
-// counter being positive, not increase(): prometheusrule-automation.yaml).
+// pre-seeded at zero, so each exists from the first scrape. No alert reads it for an open broker:
+// a pod that finds the broker open at start refuses to start and is never scraped.
 func TestTheProbeCounterIsTheAreasOwnAndPreSeeded(t *testing.T) {
 	ms, reg, _ := boundedService(t)
 	_, err := newBoundary(context.Background(), ms, &switchable{result: brokerprobe.Refused})
