@@ -58,9 +58,9 @@ func withLongText(u ProjectionUpdate) ProjectionUpdate {
 
 // requireLongTextKept asserts a live device kept exactly what withLongText gave it, by NAME:
 // the numeric "temperature" reading and the long "mode" reading, one sibling for "mode" and
-// none for anything else, and (after the inline copy is cleared, as the later contract
-// release's writer would) the full text served from that sibling. Counting survivors against
-// survivors cannot see a deletion that removed both a long reading and its sibling.
+// none for anything else, and the full text served from that sibling (the writer keeps no
+// inline copy). Counting survivors against survivors cannot see a deletion that removed both
+// a long reading and its sibling.
 func requireLongTextKept(t *testing.T, api *Api, tenant, token string) {
 	t.Helper()
 	ctx := core.WithTenant(context.Background(), tenant)
@@ -70,9 +70,7 @@ func requireLongTextKept(t *testing.T, api *Api, tenant, token string) {
 	var siblings []string
 	require.NoError(t, api.RDB.DB(ctx).Model(&LatestMeasurementText{}).Where("device_token = ?", token).Pluck("name", &siblings).Error)
 	require.Equal(t, []string{"mode"}, siblings, "siblings of tenant=%s token=%s", tenant, token)
-	// Clear only this device's inline copy; the other devices' checks stay independent.
-	require.NoError(t, api.RDB.DB(ctx).Model(&LatestMeasurement{}).
-		Where("device_token = ? AND length(text_digest) > 0", token).UpdateColumn("text_value", nil).Error)
+	requireStoredOffRow(t, api, ctx, token, "mode", strings.Repeat("long", 300))
 	got := mustServedReading(t, api, ctx, token, "mode")
 	require.NotNil(t, got.TextValue, "the sibling's text was lost for tenant=%s token=%s", tenant, token)
 	require.Equal(t, strings.Repeat("long", 300), *got.TextValue)
@@ -83,7 +81,6 @@ func TestADeletedDevicesLiveStateIsGoneAndAReCreatedDeviceStartsEmpty(t *testing
 	ctx := core.WithTenant(context.Background(), "a")
 	at := time.Now().UTC().Add(-time.Hour)
 	require.NoError(t, api.MergeProjectionBatch(ctx, []ProjectionUpdate{withLongText(deletionUpdate("a", "truck-7", at)), withLongText(deletionUpdate("a", "other", at)), withLongText(deletionUpdate("b", "truck-7", at))}))
-	seedStoredLongTexts(t, api, core.WithSystemContext(context.Background()))
 	requireLiveCounts(t, api, "a", "truck-7", 1)
 	// Include a soft-deleted parent: deletion is always unscoped and hard.
 	require.NoError(t, api.RDB.DB(ctx).Where("device_token = ?", "truck-7").Delete(&DeviceState{}).Error)

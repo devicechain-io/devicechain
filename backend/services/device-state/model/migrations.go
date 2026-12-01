@@ -40,5 +40,6 @@ var (
 		NewLatestMeasurementTextDigestSchema(),
 		NewLatestMeasurementTextsSchema(),
 		NewProjectionTextStorageSchema(),
+		NewLatestMeasurementTextInlineStorageSchema(),
 	}
 )

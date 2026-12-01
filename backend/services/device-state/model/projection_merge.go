@@ -5,7 +5,6 @@ package model
 
 import (
 	"context"
-	"crypto/sha256"
 	"database/sql"
 	"fmt"
 	"reflect"
@@ -242,24 +241,50 @@ func coalesceLocations(deviceToken string, inputs []LatestLocationInput) *Latest
 	return row
 }
 
-// upsertLatestMeasurements writes inline text under latestMeasurementGuard.
-// v1.11 keeps the hydration reader for the v1.12 contract writer, but does not
-// write the sibling. Keep the main digest current for hydration and sibling
-// retention during rolling upgrades; numeric and short readings clear it.
+// upsertLatestMeasurements writes rows — one tenant's, sorted by device token then name,
+// each (device, name) at most once — under latestMeasurementGuard, then writes the long text
+// of the readings it accepted to the sibling, in a second column-array statement in the SAME
+// transaction, so no reader ever sees one without the other.
+//
+// Text longer than latestTextInlineBytes is stored OFF-ROW (the contract half of the
+// expand/contract change whose readers shipped a release earlier): the hot row carries the
+// tenant-scoped digest and a NULL text_value, and LatestMeasurementText carries the text.
+// Shorter text stays inline with no digest, and so does a number. A rolling upgrade from the
+// previous release is safe because its pods already hydrate a NULL inline copy from the
+// sibling (hydrateLatestText); the release before that one could not, which is why this
+// writer ships one release after the reader.
+//
+// The sibling statement locks in the main statement's order (byte order of device token,
+// then name), and the main row's lock is held until commit, so every sibling writer of a
+// reading is serialized behind its main row: SourceMatch then admits exactly the digest the
+// main row was left with, and refuses the text of a reading the monotonic guard refused.
 func upsertLatestMeasurements(tx *gorm.DB, rows []LatestMeasurement) error {
 	if len(rows) == 0 {
 		return nil
 	}
+	tenant, ok := core.TenantFromContext(tx.Statement.Context)
+	if !ok {
+		return core.ErrNoTenant
+	}
 	now := tx.NowFunc()
+	texts := make([]LatestMeasurementText, 0)
 	for i := range rows {
 		stampLatest(now, &rows[i].CreatedAt, &rows[i].UpdatedAt)
 		rows[i].TextDigest = nil
 		if text := rows[i].TextValue; text != nil && len(*text) > latestTextInlineBytes {
-			digest := sha256.Sum256([]byte(*text))
-			rows[i].TextDigest = digest[:]
+			digest := latestTextDigest(tenant, *text)
+			rows[i].TextDigest = digest
+			texts = append(texts, LatestMeasurementText{DeviceToken: rows[i].DeviceToken, Name: rows[i].Name,
+				TextDigest: digest, TextValue: *text, CreatedAt: now, UpdatedAt: now})
+			// Off-row: the hot row keeps no copy. Its update arm then leaves a NULL text_value
+			// NULL, so a long reading never puts a TOASTed value on this table.
+			rows[i].TextValue = nil
 		}
 	}
-	_, err := latestMeasurementUpsert.Upsert(tx, pointers(rows))
+	if _, err := latestMeasurementUpsert.Upsert(tx, pointers(rows)); err != nil || len(texts) == 0 {
+		return err
+	}
+	_, err := latestTextUpsert.Upsert(tx, pointers(texts))
 	return err
 }
 

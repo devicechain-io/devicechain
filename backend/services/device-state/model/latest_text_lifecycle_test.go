@@ -63,7 +63,6 @@ func latestTextOldPodDeletion(t *testing.T, api *Api) {
 	require.NoError(t, api.MergeProjectionBatch(context.Background(), []ProjectionUpdate{
 		withLongText(deletionUpdate("acme", "gone", at)), withLongText(deletionUpdate("acme", "kept", at)),
 		withLongText(deletionUpdate("other", "gone", at))}))
-	seedStoredLongTexts(t, api, core.WithSystemContext(context.Background()))
 	requireSiblings(t, api, ctx, "gone", 1)
 
 	v110DeleteDevice(t, api, "acme", "gone")
@@ -83,7 +82,7 @@ func latestTextOldPodDeletion(t *testing.T, api *Api) {
 	// The live device and the other tenant's device of the same token keep their text.
 	requireLiveCounts(t, api, "acme", "kept", 1)
 	requireSiblings(t, api, ctx, "kept", 1)
-	requireDualWritten(t, api, ctx, "kept", "mode", strings.Repeat("long", 300))
+	requireStoredOffRow(t, api, ctx, "kept", "mode", strings.Repeat("long", 300))
 	requireSiblings(t, api, other, "gone", 1)
 	n, err = api.ReconcileUnreferencedTexts(ctx)
 	require.NoError(t, err)
@@ -94,7 +93,7 @@ func TestReconciliationKeepsOnlySiblingsARetainedReadingNames(t *testing.T) {
 	api := newSQLiteProjectionApi(t, "unreferenced")
 	ctx := core.WithTenant(context.Background(), "acme")
 	at := time.Now().UTC().Add(-time.Hour)
-	long := func(c string) *string { s := strings.Repeat(c, 400); return &s }
+	long := func(c string) *string { s := strings.Repeat(c, 1100); return &s }
 	write := func(token, name string, text *string, value float64, when time.Time) {
 		t.Helper()
 		in := LatestMeasurementInput{Name: name, TextValue: text, OccurredTime: when}
@@ -102,7 +101,6 @@ func TestReconciliationKeepsOnlySiblingsARetainedReadingNames(t *testing.T) {
 			in.Value = sql.NullFloat64{Float64: value, Valid: true}
 		}
 		require.NoError(t, api.MergeLatestMeasurements(ctx, token, []LatestMeasurementInput{in}))
-		seedStoredLongTexts(t, api, core.WithSystemContext(context.Background()))
 	}
 	write("d", "kept", long("k"), 0, at)
 	write("d", "numeric", long("n"), 0, at)
@@ -121,25 +119,23 @@ func TestReconciliationKeepsOnlySiblingsARetainedReadingNames(t *testing.T) {
 	require.NoError(t, api.RDB.DB(ctx).Model(&LatestMeasurementText{}).Where("device_token = ?", "d").Pluck("name", &names).Error)
 	require.Equal(t, []string{"kept"}, names)
 	require.EqualValues(t, 3, n)
-	dropInlineCopies(t, api, ctx)
 	require.Equal(t, *long("k"), *mustServedReading(t, api, ctx, "d", "kept").TextValue)
 	require.Equal(t, "tiny", *mustServedReading(t, api, ctx, "d", "short").TextValue)
 	// A writer that brings the long text back writes its sibling afresh.
 	write("d", "numeric", long("n"), 0, at.Add(2*time.Minute))
-	requireDualWritten(t, api, ctx, "d", "numeric", *long("n"))
+	requireStoredOffRow(t, api, ctx, "d", "numeric", *long("n"))
 }
 
 func TestReconciliationWorksThroughMoreThanOneBatch(t *testing.T) {
 	api := newSQLiteProjectionApi(t, "unreferencedbatches")
 	ctx := core.WithTenant(context.Background(), "acme")
-	text := strings.Repeat("x", 300)
+	text := strings.Repeat("x", latestTextInlineBytes+1)
 	count := 2*unreferencedTextBatch + 1
 	inputs := make([]LatestMeasurementInput, count)
 	for i := range inputs {
 		inputs[i] = LatestMeasurementInput{Name: fmt.Sprintf("mode-%04d", i), TextValue: &text, OccurredTime: time.Now()}
 	}
 	require.NoError(t, api.MergeLatestMeasurements(ctx, "many", inputs))
-	seedStoredLongTexts(t, api, core.WithSystemContext(context.Background()))
 	require.NoError(t, api.RDB.DB(ctx).Unscoped().Where("device_token = ?", "many").Delete(&LatestMeasurement{}).Error)
 	n, err := api.ReconcileUnreferencedTexts(ctx)
 	require.NoError(t, err)
@@ -157,11 +153,10 @@ func TestIncarnationResetDiscardsTheOldDevicesLongText(t *testing.T) {
 				ctx := core.WithTenant(context.Background(), "a")
 				at := time.Date(2026, 11, 1, 12, 0, 0, 0, time.UTC)
 				require.NoError(t, api.MergeProjectionBatch(ctx, []ProjectionUpdate{withIncarnation(withLongText(deletionUpdate("a", "d", at)), 17)}))
-				seedStoredLongTexts(t, api, core.WithSystemContext(context.Background()))
 				requireSiblings(t, api, ctx, "d", 1)
 				u := withIncarnation(deletionUpdate("a", "d", at.Add(time.Minute)), 23)
 				u.Measurements[0].Name = "new-reading"
-				newText := strings.Repeat("new", 200)
+				newText := strings.Repeat("new", 400)
 				if replaced {
 					u.Measurements = append(u.Measurements, LatestMeasurementInput{Name: "mode", TextValue: &newText, OccurredTime: u.OccurredAt})
 				}
@@ -169,17 +164,14 @@ func TestIncarnationResetDiscardsTheOldDevicesLongText(t *testing.T) {
 				case "locked":
 					u.Presence = &PresenceTransition{Claim: presence.ClaimDisconnected, SessionId: 1}
 					require.NoError(t, api.MergeProjectionBatch(ctx, []ProjectionUpdate{u}))
-					seedStoredLongTexts(t, api, core.WithSystemContext(context.Background()))
 				case "heartbeat":
 					require.NoError(t, api.MergeProjectionBatch(ctx, []ProjectionUpdate{u}))
-					seedStoredLongTexts(t, api, core.WithSystemContext(context.Background()))
 				case "per-event":
 					u.Identity.Incarnation = u.Incarnation
 					_, err := api.MergeDeviceState(ctx, "d", u.OccurredAt, u.Presence, u.Identity)
 					require.NoError(t, err)
 					if replaced {
 						require.NoError(t, api.MergeLatestMeasurements(ctx, "d", u.Measurements[1:]))
-						seedStoredLongTexts(t, api, core.WithSystemContext(context.Background()))
 					}
 				}
 				var row DeviceState
@@ -196,7 +188,7 @@ func TestIncarnationResetDiscardsTheOldDevicesLongText(t *testing.T) {
 				}
 				require.Len(t, sibling, 1)
 				require.Equal(t, newText, sibling[0].TextValue)
-				requireDualWritten(t, api, ctx, "d", "mode", newText)
+				requireStoredOffRow(t, api, ctx, "d", "mode", newText)
 			})
 		}
 	}

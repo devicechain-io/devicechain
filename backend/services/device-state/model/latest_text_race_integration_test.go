@@ -9,9 +9,10 @@
 // not hoped for: the first party holds its locks in an open transaction (or is paused by a
 // callback right after its locking read) until the second is seen waiting on a lock.
 //
-// These races explicitly model the earlier dual-writer; v1.11 now writes only
-// inline text. Keep the sibling lifecycle protocol covered for legacy rows and
-// the v1.12 contract writer.
+// The writer is the real one, which stores long text off-row with no inline copy, so a
+// deletion that removed a sibling the committed reading names would show as a reading served
+// with no text: the check that the garbage collection never deletes a referenced row under a
+// concurrent write.
 // Run as projection_integration_test.go describes.
 package model
 
@@ -24,7 +25,6 @@ import (
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/core"
-	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 )
@@ -42,7 +42,6 @@ func seedUnreferencedSibling(t *testing.T, api *Api, ctx context.Context, token,
 	defer func() { api.RDB.Database.Config.NowFunc = clock }()
 	api.RDB.Database.Config.NowFunc = func() time.Time { return base }
 	require.NoError(t, api.MergeLatestMeasurements(ctx, token, []LatestMeasurementInput{{Name: "mode", TextValue: &text, OccurredTime: base}}))
-	seedStoredLongTexts(t, api, ctx)
 	at := base.Add(2 * time.Hour)
 	api.RDB.Database.Config.NowFunc = func() time.Time { return at }
 	require.NoError(t, api.MergeLatestMeasurements(ctx, token, []LatestMeasurementInput{{Name: "mode",
@@ -131,7 +130,6 @@ func writerLocksFirst(t *testing.T, mustWait bool, deleter func(*Api, context.Co
 				close(held)
 				return err
 			}
-			seedStoredLongTexts(t, NewApi(&rdb.RdbManager{Database: tx}), ctx)
 			close(held)
 			<-release
 			return nil
@@ -170,8 +168,7 @@ func writerLocksFirst(t *testing.T, mustWait bool, deleter func(*Api, context.Co
 		require.NoError(t, <-written)
 	}
 	require.NoError(t, deleteErr)
-	requireDualWritten(t, api, ctx, "race", "mode", text)
-	dropInlineCopies(t, api, ctx)
+	requireStoredOffRow(t, api, ctx, "race", "mode", text)
 	got := mustServedReading(t, api, ctx, "race", "mode")
 	require.NotNil(t, got.TextValue, "the sibling the committed reading names was deleted")
 	require.Equal(t, text, *got.TextValue)
@@ -206,7 +203,6 @@ func deleterLocksFirst(t *testing.T, deleter func(*Api, context.Context, string,
 			if err := upsertLatestMeasurements(tx, coalesceMeasurements("race", []LatestMeasurementInput{{Name: "mode", TextValue: &text, OccurredTime: time.Now().UTC()}})); err != nil {
 				return err
 			}
-			seedStoredLongTexts(t, NewApi(&rdb.RdbManager{Database: tx}), ctx)
 			return nil
 		})
 	}()
@@ -220,8 +216,7 @@ func deleterLocksFirst(t *testing.T, deleter func(*Api, context.Context, string,
 			t.Fatal("the deletion and the writer did not both complete: possible deadlock")
 		}
 	}
-	requireDualWritten(t, api, ctx, "race", "mode", text)
-	dropInlineCopies(t, api, ctx)
+	requireStoredOffRow(t, api, ctx, "race", "mode", text)
 	got := mustServedReading(t, api, ctx, "race", "mode")
 	require.NotNil(t, got.TextValue)
 	require.Equal(t, text, *got.TextValue)
