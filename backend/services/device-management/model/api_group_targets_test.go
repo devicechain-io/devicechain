@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"testing"
 
-	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/entity"
 	dcgraphql "github.com/devicechain-io/dc-microservice/graphql"
 	"github.com/devicechain-io/dc-microservice/rdb"
@@ -321,7 +320,7 @@ func TestABatchCannotTargetAnotherTenantsGroup(t *testing.T) {
 	seedDeviceWithClimate(t, api, acme, "d1", "arid")
 	seedPublishedDeviceGroup(t, api, acme, "fleet", `attr["climate"] == "arid"`)
 
-	intruder := core.WithTenant(context.Background(), "intruder")
+	intruder := attributeTestTenant("intruder")
 	page, err := api.ResolveDeviceGroupTargets(intruder, "fleet", nil, 0, 100)
 	if err != nil {
 		t.Fatalf("resolve: %v", err)

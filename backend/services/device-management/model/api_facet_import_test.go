@@ -10,7 +10,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 )
@@ -121,7 +120,7 @@ func TestFacetImportTenantIsolationAndAllFamilies(t *testing.T) {
 	got, err := api.ImportFacetValues(ctx, rows, false)
 	require.NoError(t, err)
 	require.Equal(t, []string{"SET", "SET", "SET", "SET"}, facetOutcomes(got))
-	other := core.WithTenant(context.Background(), "other")
+	other := attributeTestTenant("other")
 	got, err = api.ImportFacetValues(other, rows[:1], false)
 	require.NoError(t, err)
 	require.Equal(t, "facet key is not declared for this member family", *got[0].Message,

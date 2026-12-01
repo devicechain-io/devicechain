@@ -15,6 +15,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/devicechain-io/dc-microservice/userclient"
 	"github.com/devicechain-io/dcctl/intent"
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
@@ -185,10 +186,23 @@ func TestIntentCommandFixtures(t *testing.T) {
 		name  string
 		args  []string
 		count bool
+		// A write names the one mutation it sends and the variables it sends with it,
+		// and prints the intent the server returned, as get does.
+		mutation string
+		vars     map[string]any
 	}{
-		{"get", []string{"get", "chosen"}, false},
-		{"list", []string{"list", "--lifecycle", "SHADOW"}, true},
-		{"versions", []string{"versions", "chosen"}, true},
+		{name: "get", args: []string{"get", "chosen"}},
+		{name: "list", args: []string{"list", "--lifecycle", "SHADOW"}, count: true},
+		{name: "versions", args: []string{"versions", "chosen"}, count: true},
+		{name: "create", args: []string{"create", "-f", intentFixtureFile}, mutation: "createIntent",
+			vars: map[string]any{"request": map[string]any{"token": "chosen", "name": "Harbor", "description": "Quay lamps", "spec": intentFixtureSpec}}},
+		{name: "edit", args: []string{"edit", "chosen", "-f", intentFixtureFile}, mutation: "replaceIntentDraft",
+			vars: map[string]any{"token": "chosen", "spec": intentFixtureSpec, "expectedDraftDigest": "server-digest"}},
+		{name: "publish", args: []string{"publish", "chosen"}, mutation: "publishIntent", vars: map[string]any{"token": "chosen", "draftDigest": "server-digest"}},
+		{name: "rollback", args: []string{"rollback", "chosen", "--version", "2"}, mutation: "rollbackIntent", vars: map[string]any{"token": "chosen", "version": 2}},
+		{name: "suspend", args: []string{"suspend", "chosen", "--note", "maintenance"}, mutation: "suspendIntent", vars: map[string]any{"token": "chosen", "note": "maintenance"}},
+		{name: "resume", args: []string{"resume", "chosen"}, mutation: "resumeIntent", vars: map[string]any{"token": "chosen"}},
+		{name: "retire", args: []string{"retire", "chosen"}, mutation: "retireIntent", vars: map[string]any{"token": "chosen"}},
 	}
 	parent, _, err := rootCmd.Find([]string{"intent"})
 	if err != nil || parent.Name() != "intent" {
@@ -228,11 +242,26 @@ func TestIntentCommandFixtures(t *testing.T) {
 		}
 		for _, format := range []string{"table", "json"} {
 			t.Run(f.name+"/"+format, func(t *testing.T) {
+				mutations := 0
 				intentSession = func(*cobra.Command) (intent.Client, string, error) {
 					return intentCommandClient{t: t, query: func(doc string, vars map[string]any) (any, error) {
 						// Every field holds a value of its own, so a field the document
 						// stops selecting changes the output and fails its golden.
 						item := intent.Intent{Token: "chosen", Name: "Harbor", Description: ptrString("Quay lamps"), Owner: "owner", Lifecycle: "SHADOW", Epoch: 2, DraftSpec: ptrString(`{"key":"mode"}`), DraftDigest: ptrString("server-digest"), PublishedVersion: ptrInt(1), ShadowSince: ptrString("since"), SuspendCode: ptrString("MANUAL"), CreatedAt: "now", UpdatedAt: "later", StateChangedBy: ptrString("mover"), StateChangedAt: ptrString("moved")}
+						if f.mutation != "" {
+							// Edit and publish read the intent first; nothing else may be asked.
+							if strings.HasPrefix(doc, "query ") {
+								if (f.name != "edit" && f.name != "publish") || vars["token"] != "chosen" || !strings.Contains(doc, "intent(token:") {
+									t.Fatalf("%s sent an unexpected read: %s", f.name, doc)
+								}
+								return map[string]any{"intent": item}, nil
+							}
+							mutations++
+							if !strings.HasPrefix(doc, "mutation ") || !strings.Contains(doc, " "+f.mutation+"(") || !reflect.DeepEqual(vars, f.vars) {
+								t.Fatalf("%s wiring: %v\n%s", f.name, vars, doc)
+							}
+							return map[string]any{f.mutation: item}, nil
+						}
 						switch f.name {
 						case "get":
 							if vars["token"] != "chosen" || !strings.Contains(doc, "intent(token:") {
@@ -257,7 +286,15 @@ func TestIntentCommandFixtures(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				golden, err := os.ReadFile(filepath.Join("testdata", "intent", f.name+"."+format))
+				name := f.name
+				if f.mutation != "" {
+					// One mutation, and the intent it returned printed as get prints one.
+					name = "get"
+					if mutations != 1 {
+						t.Fatalf("%s sent %d mutations", f.name, mutations)
+					}
+				}
+				golden, err := os.ReadFile(filepath.Join("testdata", "intent", name+"."+format))
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -325,5 +362,162 @@ func TestIntentEndpoint(t *testing.T) {
 	client, endpoint, err := newIntentSession(c)
 	if err != nil || client == nil || endpoint != "https://example.invalid/api/automation/graphql" {
 		t.Fatalf("wrong endpoint %s %v", endpoint, err)
+	}
+}
+
+var intentFixtureFile = filepath.Join("testdata", "intent", "intent.yaml")
+
+// intentFixtureSpec is the spec of intentFixtureFile as it is sent.
+const intentFixtureSpec = `{"ceiling":{"maxDevices":100},"class":"OPTIMIZATION","point":{"configKey":"mode"},"reconcile":{"maxActuationsPerDevicePerDay":4,"maxLinesPerReconcile":50,"minIntervalSeconds":300},"target":{"groupToken":"quay","groupVersion":3},"value":{"value":"eco","valueType":"STRING"}}`
+
+// A file that cannot be sent is refused before signing in, and so is a command
+// missing what it needs: nothing reaches the instance.
+func TestIntentWriteRefusesBeforeSession(t *testing.T) {
+	old := intentSession
+	t.Cleanup(func() { intentSession = old })
+	calls := 0
+	intentSession = func(*cobra.Command) (intent.Client, string, error) {
+		calls++
+		return nil, "", fmt.Errorf("SCOPED_MEMBER_REFUSED")
+	}
+	valid, err := os.ReadFile(intentFixtureFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	write := func(old, new string) string {
+		t.Helper()
+		if !strings.Contains(string(valid), old) {
+			t.Fatalf("fixture does not hold %q", old)
+		}
+		path := filepath.Join(t.TempDir(), "intent.yaml")
+		if err := os.WriteFile(path, []byte(strings.Replace(string(valid), old, new, 1)), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	unknownKey := write("kind: Intent\n", "kind: Intent\nowner: someone\n")
+	for _, tc := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"create", "-f", unknownKey}, `unknown key "owner"`},
+		{[]string{"edit", "chosen", "-f", unknownKey}, `unknown key "owner"`},
+		{[]string{"create", "-f", write("kind: Intent", "kind: Device")}, `kind is "Device"`},
+		{[]string{"create", "-f", write("v1alpha1", "v1")}, `apiVersion is "automation.devicechain.io/v1"`},
+		{[]string{"create", "-f", write("  class: OPTIMIZATION\n", "  class: OPTIMIZATION\n  priority: 1\n")}, "invalid intent spec"},
+		{[]string{"create", "-f", filepath.Join(t.TempDir(), "absent.yaml")}, "absent.yaml"},
+		{[]string{"create"}, `"file" not set`},
+		{[]string{"create", "chosen", "-f", intentFixtureFile}, "unknown command"},
+		{[]string{"edit", "-f", intentFixtureFile}, "accepts 1 arg"},
+		{[]string{"edit", "chosen"}, `"file" not set`},
+		{[]string{"rollback", "chosen"}, `"version" not set`},
+		{[]string{"publish"}, "accepts 1 arg"},
+		{[]string{"suspend"}, "accepts 1 arg"},
+		{[]string{"resume", "a", "b"}, "accepts 1 arg"},
+		{[]string{"retire"}, "accepts 1 arg"},
+		{[]string{"retire", "chosen", "-o", "csv"}, "unknown output format"},
+	} {
+		out, err := executeIntent(t, tc.args...)
+		if err == nil || out != "" || !strings.Contains(err.Error(), tc.want) {
+			t.Fatalf("%v: want %q, got %q / %v", tc.args, tc.want, out, err)
+		}
+	}
+	// A stream the YAML parser splits into more than one document is refused whole, however
+	// the boundary is written: read as one, the second intent would be dropped while
+	// the first was created or edited.
+	other := strings.Replace(string(valid), "token: chosen", "token: other", 1)
+	if other == string(valid) {
+		t.Fatal("fixture token not found")
+	}
+	for name, tc := range map[string]struct{ raw, want string }{
+		"marker then tab":           {string(valid) + "---\t\n" + other, "holds 2 documents"},
+		"CR-only line breaks":       {strings.ReplaceAll(string(valid)+"---\n"+other, "\n", "\r"), "holds 2 documents"},
+		"CRLF line breaks":          {strings.ReplaceAll(string(valid)+"---\n"+other, "\n", "\r\n"), "holds 2 documents"},
+		"document end then another": {string(valid) + "...\n" + other, "did not find expected <document start>"},
+	} {
+		path := filepath.Join(t.TempDir(), "intent.yaml")
+		if err := os.WriteFile(path, []byte(tc.raw), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		for _, args := range [][]string{{"create", "-f", path}, {"edit", "chosen", "-f", path}} {
+			out, err := executeIntent(t, args...)
+			if err == nil || out != "" || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("%s %v: want %q, got %q / %v", name, args[0], tc.want, out, err)
+			}
+		}
+	}
+	if calls != 0 {
+		t.Fatalf("a refused command signed in %d times", calls)
+	}
+	out, err := executeIntent(t, "create", "-f", intentFixtureFile)
+	if out != "" || err == nil || err.Error() != "SCOPED_MEMBER_REFUSED" || calls != 1 {
+		t.Fatalf("refusal changed: %s %v", out, err)
+	}
+}
+
+// A refusal is the command's whole answer: the server's code and words as the error,
+// nothing on stdout, and for a CONFLICT no second attempt.
+func TestIntentWriteRefusalIsPrintedOnce(t *testing.T) {
+	old := intentSession
+	t.Cleanup(func() { intentSession = old })
+	for _, tc := range []struct {
+		code string
+		args []string
+	}{
+		{"CONFLICT", []string{"edit", "chosen", "-f", intentFixtureFile}},
+		{"CONFLICT", []string{"create", "-f", intentFixtureFile}},
+		{"DEPENDENCY_UNAVAILABLE", []string{"publish", "chosen"}},
+		{"DEPENDENCY_UNAVAILABLE", []string{"rollback", "chosen", "--version", "1"}},
+		{"NOT_IN_STATE", []string{"suspend", "chosen"}},
+		{"BOUNDARY_NOT_HELD", []string{"resume", "chosen"}},
+		{"AGENT_NOT_PERMITTED", []string{"retire", "chosen"}},
+	} {
+		t.Run(tc.code+"/"+tc.args[0], func(t *testing.T) {
+			mutations := 0
+			intentSession = func(*cobra.Command) (intent.Client, string, error) {
+				return intentCommandClient{t: t, query: func(doc string, vars map[string]any) (any, error) {
+					if strings.HasPrefix(doc, "query ") {
+						return map[string]any{"intent": intent.Intent{Token: "chosen", Name: "Harbor", Description: ptrString("Quay lamps"), DraftDigest: ptrString("server-digest")}}, nil
+					}
+					mutations++
+					return nil, &userclient.GraphQLError{URL: "automation", Messages: []string{"the server's own words"}, Codes: []string{tc.code}}
+				}}, "automation", nil
+			}
+			out, err := executeIntent(t, tc.args...)
+			if out != "" || err == nil || !strings.HasPrefix(err.Error(), tc.code+": ") || !strings.Contains(err.Error(), "the server's own words") {
+				t.Fatalf("refusal not printed verbatim: %q / %v", out, err)
+			}
+			if mutations != 1 {
+				t.Fatalf("%d mutations sent for one refusal", mutations)
+			}
+		})
+	}
+}
+
+// Publish names the digest the caller read when given one, and never reads to replace it.
+func TestIntentPublishDraftDigest(t *testing.T) {
+	old := intentSession
+	t.Cleanup(func() { intentSession = old })
+	var sent map[string]any
+	draft := ptrString("server-digest")
+	intentSession = func(*cobra.Command) (intent.Client, string, error) {
+		return intentCommandClient{t: t, query: func(doc string, vars map[string]any) (any, error) {
+			if strings.HasPrefix(doc, "query ") {
+				if sent != nil {
+					t.Fatal("read after the mutation")
+				}
+				return map[string]any{"intent": intent.Intent{Token: "chosen", DraftDigest: draft}}, nil
+			}
+			sent = vars
+			return map[string]any{"publishIntent": intent.Intent{Token: "chosen", Lifecycle: "SHADOW"}}, nil
+		}}, "automation", nil
+	}
+	if _, err := executeIntent(t, "publish", "chosen", "--draft-digest", "the-digest-i-read"); err != nil || sent["draftDigest"] != "the-digest-i-read" {
+		t.Fatalf("named digest not sent: %v %v", sent, err)
+	}
+	sent, draft = nil, nil
+	out, err := executeIntent(t, "publish", "chosen")
+	if out != "" || err == nil || !strings.Contains(err.Error(), "no draft digest") || sent != nil {
+		t.Fatalf("publish with no draft digest: %q %v %v", out, err, sent)
 	}
 }

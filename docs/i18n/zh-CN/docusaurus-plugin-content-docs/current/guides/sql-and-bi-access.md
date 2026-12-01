@@ -20,7 +20,7 @@ DeviceChain 将遥测存储在 **TimescaleDB** 中，而 TimescaleDB 就是 Post
 | 视图 | 内容 |
 | --- | --- |
 | `analytics.events` | 基础事件封装：设备、类型、时间、来源 |
-| `analytics.measurement_events` | 具名数值读数，包含单位和数据类型 |
+| `analytics.measurement_events` | 具名读数，包含单位和数据类型；数值在 `value` 中，`STRING` 读数在 `text_value` 中 |
 | `analytics.measurement_rollups` | 每台设备、每项指标的每分钟总和、最小值、最大值、计数 |
 | `analytics.location_events` | 位置：纬度、经度、海拔、精度、速度、航向。需要位置授权，参见[位置需要单独授权](#position-is-a-separate-grant) |
 | `analytics.alert_events` | 设备报告的告警 |

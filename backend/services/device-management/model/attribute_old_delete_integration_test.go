@@ -121,7 +121,7 @@ func TestAttributeOldDeleteT2DeadlockIsResolvedNeverSilent(t *testing.T) {
 	tenant := dev.TenantId
 	// the existing row
 	if err := api.runDeviceAttributeTx(ctx, "set", func(tx *gorm.DB) error {
-		_, err := api.applyAttributePatchTx(ctx, tx, "device", dev.ID, attributeSetPatch("V1"))
+		_, err := api.applyAttributePatchTx(ctx, tx, "device", dev.ID, attributeSetPatch("V1"), testAttributeStamp)
 		return err
 	}); err != nil {
 		t.Fatal(err)

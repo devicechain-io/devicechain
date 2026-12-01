@@ -120,6 +120,14 @@ jobs:
       - name: Release highlights match the tag
         run: hack/check-release-highlights.sh "${GITHUB_REF_NAME}"
 
+      # The frontend's operations were validated (in CI's backend/core go leg) against a
+      # checked-in copy of the previous release's served schemas: what a rolling upgrade to
+      # this release still runs. Refuse a release whose copy is not of ITS baseline, which
+      # would have checked the frontend against the wrong release. The remedy is
+      # `hack/previous-release-sdl.sh` on the release branch, committed, then tag again.
+      - name: Previous-release schema snapshot is this release's baseline
+        run: hack/previous-release-sdl.sh --check --strict
+
       - name: Validate tag is strict semver
         id: semver
         run: |
