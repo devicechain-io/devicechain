@@ -18,12 +18,9 @@ import (
 // refuses a person and a scoped caller), whose subject is an area-bound caller, and that is not of
 // agent origin. A token with any other subject is ErrForbidden.
 //
-// The subject check names the seam's intended caller; it is not a boundary. The area's own
-// credential issues a token with this subject, but the shared service secret can still mint any
-// subject, this one included, so any holder of that secret can present it. The seam is read-only and
-// a shared-secret holder can already mint a wildcard subject, so the check narrows who the seam
-// answers by intent rather than by proof. It becomes a boundary only once the shared-secret mint
-// refuses area-bound subjects. The area-bound callers are exactly the automation area today; a test
+// The subject check is now a boundary: the shared-secret mint refuses area-bound subjects, so
+// the area's own credential must obtain a token with this subject through the area-bound endpoint.
+// The area-bound callers are exactly the automation area today; a test
 // pins that, so adding another area-bound caller has to decide whether the seam answers it too.
 func intentSeamCaller(ctx context.Context) error {
 	if err := auth.AuthorizeService(ctx, auth.DeviceRead); err != nil {
