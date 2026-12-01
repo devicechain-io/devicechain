@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"net/http"
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -772,11 +773,15 @@ func registerServiceTokenHandler() {
 // test can point it at a temporary directory; nothing else assigns it.
 var areaMintCredentialDir = auth.AreaMintCredentialDir
 
-// readAreaMintCredential reads one area's credential from its mounted Secret on every request, so
-// a rotated credential is in force as soon as the kubelet updates the volume. A missing file is
-// that area having no credential (the area is not enabled), which the handler treats as "matches
-// nothing". The value never reaches a log or an error: an error names the path only.
+// readAreaMintCredential checks mount presence separately from credential availability.
+// An optional Secret that has not arrived still has a mount directory; a missing
+// credential inside it is unavailable, never evidence of deliberate disable.
 func readAreaMintCredential(area string) (string, error) {
+	if _, err := os.Stat(filepath.Join(areaMintCredentialDir, area)); os.IsNotExist(err) {
+		return "", identity.ErrAreaMintNotMounted
+	} else if err != nil {
+		return "", err
+	}
 	b, err := os.ReadFile(auth.AreaMintCredentialFile(areaMintCredentialDir, area))
 	if err != nil {
 		return "", err
