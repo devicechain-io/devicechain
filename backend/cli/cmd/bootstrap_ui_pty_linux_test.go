@@ -391,17 +391,22 @@ func TestBootstrapUIPTYProgressOnly(t *testing.T) {
 	}
 }
 
-// 🔴 dcctl bootstrap WITHOUT --ui, ON A REAL TERMINAL, IS THE TERMINAL UI: the instance
-// screens open, and leaving them starts nothing.
-func TestBootstrapPTYWithoutUIOpensTheInstanceScreens(t *testing.T) {
-	r := startBootstrapUIPTY(t, "bootstrap", "local", "acme", "--skip-preflight", "--no-escrow")
-	r.waitShows("the instance screen", "Choose the instance to create")
-	r.press("\x03")
-	if code := r.exitCode(); code != 1 {
+// 🔴 dcctl bootstrap WITHOUT --ui, ON A REAL TERMINAL, IS THE PLAIN OUTPUT PLUS ONE HINT
+// LINE: no instance screen opens, the run goes ahead as it always has, and the person is
+// told about --ui=auto.
+func TestBootstrapPTYWithoutUIStaysPlainAndSuggestsTheTerminalUI(t *testing.T) {
+	r := startBootstrapUIPTYHeld(t, "bootstrap", "local", "acme", "--skip-preflight", "--no-escrow")
+	r.waitUntil("the run to start", func() bool { return strings.Contains(r.markers(), "pipeline ran") })
+	r.release()
+	if code := r.exitCode(); code != 0 {
 		t.Fatalf("exit %d; terminal:\n%q", code, r.screen())
 	}
-	if m := r.markers(); m != "" {
-		t.Fatalf("the run started: %q", m)
+	got := r.screen()
+	if strings.Contains(got, "Choose the instance to create") {
+		t.Fatalf("the default opened the terminal UI:\n%q", got)
+	}
+	if !strings.Contains(got, terminalUIHint) {
+		t.Fatalf("no hint on an interactive default run:\n%q", got)
 	}
 }
 
@@ -466,6 +471,9 @@ func TestBootstrapPTYUnattendedRunsWithoutUIStayPlain(t *testing.T) {
 			}
 			if c.ran != strings.Contains(r.markers(), "pipeline ran") {
 				t.Errorf("the run started: %t, want %t (%q)", !c.ran, c.ran, r.markers())
+			}
+			if strings.Contains(got, "--ui=auto") {
+				t.Errorf("an unattended run printed the terminal UI hint:\n%q", got)
 			}
 			for _, q := range []string{"\x1b]", "\x1b[6n", "\x1b[?", "Choose the instance to create"} {
 				if strings.Contains(got, q) {

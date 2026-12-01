@@ -5,25 +5,22 @@ description: Run dcctl install in a full-screen terminal UI that walks you throu
 
 # Install Terminal UI {#install-terminal-ui}
 
-On an interactive terminal, `dcctl install local` runs the cluster install in a full-screen
-terminal UI. It shows
+`dcctl install local --ui=tui` runs the cluster install in a full-screen terminal UI. It shows
 what the install will do, runs the read-only preflight checks on screen, lets you change the
 cluster choices, and asks you to approve the exact plan before anything is installed. It then
 shows the install's stages as they run and ends with the result and the next command to run.
 
 ```bash
-dcctl install local
-dcctl install local --kube-context prod
+dcctl install local --ui=tui
+dcctl install local --ui=tui --kube-context prod
 ```
 
-The terminal UI is the **default for a person at an interactive terminal**. A run that is not
-one (redirected or piped streams, CI, `--yes`, `--dev`, `--dry-run`) prints, prompts and exits
-exactly as it always has, and `--ui=plain` gives that same text output on a terminal too. It
-installs the same thing either
+The terminal UI is **opt-in** in this release: without `--ui`, `dcctl install` prints, prompts
+and exits exactly as it always has, on a terminal or off one. It installs the same thing either
 way, with the same flags, the same checks and the same exit status; see
 [Install the cluster](./bootstrap.md#install) for what the install does. An instance on the
 cluster has terminal UI of its own: see
-[The instance: `dcctl bootstrap`](#bootstrap-ui).
+[The instance: `dcctl bootstrap --ui=tui`](#bootstrap-ui).
 
 ## When the terminal UI is used {#when-used}
 
@@ -31,11 +28,11 @@ cluster has terminal UI of its own: see
 
 | Value | What you get |
 | --- | --- |
-| `auto` (the default) | The terminal UI on an interactive terminal, and plain output everywhere else, including with `--yes` or `--dev`. |
+| `plain` (the default) | The text output `dcctl install` has always printed. |
 | `tui` | The terminal UI, when stdin, stdout and stderr are all an interactive terminal. Otherwise plain output, unchanged. |
-| `plain` | The text output `dcctl install` has always printed, on a terminal too. |
+| `auto` | The terminal UI on an interactive terminal, and plain output everywhere else, including with `--yes` or `--dev`. |
 
-Whatever `--ui` says, you get plain output, with no escape sequences and no new prompts, when:
+Even with `--ui=tui`, you get plain output, with no escape sequences and no new prompts, when:
 
 - stdin, stdout or stderr is redirected to a file or a pipe;
 - the `CI` environment variable is set;
@@ -43,14 +40,8 @@ Whatever `--ui` says, you get plain output, with no escape sequences and no new 
 - the Windows console cannot process virtual-terminal sequences (legacy console host);
 - you pass `--dry-run`, which always prints today's rehearsal output.
 
-Without `--ui`, a run with `--yes` or `--dev` is plain output as well: it asks nothing of you, so
-it is treated as unattended. With `--ui=tui --yes`, or `--ui=tui --dev`, the terminal UI shows
-**progress only**: there are no
+With `--ui=tui --yes`, or `--ui=tui --dev`, the terminal UI shows **progress only**: there are no
 screens to choose or review, nothing waits for you, and it exits when the install ends.
-
-A script that runs `dcctl install` or `dcctl bootstrap` on a terminal of its own and answers its
-prompts (with `expect`, for example) meets the terminal UI unless it passes `--yes` or
-`--ui=plain`. `--ui=plain` keeps the text prompts exactly as they were.
 
 `--ui=tui` cannot be combined with `--output json`; that is refused before anything runs.
 
@@ -237,9 +228,9 @@ before the install ask you to make the window larger or to use `--ui=plain`; dur
 minimal status block is shown. Resizing the window never cancels or restarts anything.
 
 **For a screen reader, use `--ui=plain`.** The terminal UI redraws the whole screen, which screen
-readers do not follow well, and it is not designed for them. `--ui=plain` is the
+readers do not follow well, and it is not designed for them. `--ui=plain`, the default, is the
 same install as ordinary lines of text and prompts, and it is permanent: it stays available
-whatever the default is.
+whatever the default becomes.
 
 On Windows the terminal UI needs a console that processes virtual-terminal sequences: Windows
 Terminal, or the console host of current Windows 10 and 11, with PowerShell or `cmd`. It needs no
@@ -251,20 +242,20 @@ including Ctrl+C and errors, the console's modes are put back as they were.
 The exit status is the same as the plain install's: 0 when the install succeeded, 1 when it
 failed, was refused, or was stopped. Leaving a screen never changes it.
 
-## The instance: `dcctl bootstrap` {#bootstrap-ui}
+## The instance: `dcctl bootstrap --ui=tui` {#bootstrap-ui}
 
 `dcctl bootstrap` takes the same `--ui` flag as `dcctl install`, with the same three values, the
-same default (`auto`) and the same rules for when the terminal UI is used. Off an interactive
-terminal, under CI, with `TERM=dumb`, with `--yes`, `--dev` or `--dry-run`, or with `--ui=plain`,
-it prints, prompts and exits exactly as it always has. The escrow passphrase is taken from the same sources in the
+same default (`plain`) and the same rules for when the terminal UI is used. Without `--ui`, or
+off an interactive terminal, under CI, with `TERM=dumb` or with `--dry-run`, it prints, prompts
+and exits exactly as it always has. The escrow passphrase is taken from the same sources in the
 same order: `--escrow-passphrase-file`, then `DCCTL_ESCROW_PASSPHRASE`, then you.
 
 ```bash
-dcctl bootstrap local my-instance
-dcctl bootstrap local prod --kube-context prod --host iot.example.com
+dcctl bootstrap local my-instance --ui=tui
+dcctl bootstrap local prod --kube-context prod --host iot.example.com --ui=tui
 ```
 
-On an interactive terminal:
+With `--ui=tui` on an interactive terminal:
 
 1. **Instance choices.** The instance name, host, profile, extra areas, TLS and object store,
    filled in from the command line and marked with the flag that set each one. The cluster's

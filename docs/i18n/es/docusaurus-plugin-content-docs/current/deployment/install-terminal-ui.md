@@ -5,25 +5,23 @@ description: Ejecuta dcctl install en una interfaz de terminal a pantalla comple
 
 # Interfaz de terminal de la instalación {#install-terminal-ui}
 
-En un terminal interactivo, `dcctl install local` ejecuta la instalación del clúster en una
-interfaz de terminal a pantalla completa. Muestra lo que hará la instalación, ejecuta en pantalla las comprobaciones
+`dcctl install local --ui=tui` ejecuta la instalación del clúster en una interfaz de terminal a
+pantalla completa. Muestra lo que hará la instalación, ejecuta en pantalla las comprobaciones
 previas de solo lectura, te permite cambiar las opciones del clúster y te pide que apruebes el
 plan exacto antes de instalar nada. Después muestra las etapas de la instalación mientras se
 ejecutan y termina con el resultado y el siguiente comando que debes ejecutar.
 
 ```bash
-dcctl install local
-dcctl install local --kube-context prod
+dcctl install local --ui=tui
+dcctl install local --ui=tui --kube-context prod
 ```
 
-La interfaz de terminal es el **valor predeterminado para una persona en un terminal
-interactivo**. Una ejecución que no lo es (flujos redirigidos o por tubería, CI, `--yes`, `--dev`,
-`--dry-run`) imprime, pregunta y sale exactamente igual que siempre, y `--ui=plain` da esa misma
-salida de texto también en un terminal. Instala lo mismo en
+La interfaz de terminal es **opcional** en esta versión: sin `--ui`, `dcctl install` imprime,
+pregunta y sale exactamente igual que siempre, en un terminal o fuera de él. Instala lo mismo en
 ambos casos, con las mismas opciones, las mismas comprobaciones y el mismo código de salida;
 consulta [Instalar el clúster](./bootstrap.md#install) para saber qué hace la instalación. Una
 instancia en el clúster tiene su propia interfaz de terminal: consulta
-[La instancia: `dcctl bootstrap`](#bootstrap-ui).
+[La instancia: `dcctl bootstrap --ui=tui`](#bootstrap-ui).
 
 ## Cuándo se usa la interfaz de terminal {#when-used}
 
@@ -31,11 +29,11 @@ instancia en el clúster tiene su propia interfaz de terminal: consulta
 
 | Valor | Qué obtienes |
 | --- | --- |
-| `auto` (el predeterminado) | La interfaz de terminal en un terminal interactivo, y la salida de texto en todos los demás casos, incluidos `--yes` y `--dev`. |
+| `plain` (el predeterminado) | La salida de texto que `dcctl install` ha impreso siempre. |
 | `tui` | La interfaz de terminal, cuando stdin, stdout y stderr son todos un terminal interactivo. En otro caso, la salida de texto, sin cambios. |
-| `plain` | La salida de texto que `dcctl install` ha impreso siempre, también en un terminal. |
+| `auto` | La interfaz de terminal en un terminal interactivo, y la salida de texto en todos los demás casos, incluidos `--yes` y `--dev`. |
 
-Diga lo que diga `--ui`, obtienes la salida de texto, sin secuencias de escape ni preguntas nuevas,
+Incluso con `--ui=tui`, obtienes la salida de texto, sin secuencias de escape ni preguntas nuevas,
 cuando:
 
 - stdin, stdout o stderr están redirigidos a un archivo o a una tubería;
@@ -44,14 +42,9 @@ cuando:
 - la consola de Windows no puede procesar secuencias de terminal virtual (el host de consola antiguo);
 - pasas `--dry-run`, que siempre imprime la salida de ensayo de siempre.
 
-Sin `--ui`, una ejecución con `--yes` o `--dev` también es salida de texto: no te pregunta nada,
-así que se trata como desatendida. Con `--ui=tui --yes`, o `--ui=tui --dev`, la interfaz de terminal **solo muestra el progreso**: no
+Con `--ui=tui --yes`, o `--ui=tui --dev`, la interfaz de terminal **solo muestra el progreso**: no
 hay pantallas para elegir ni para revisar, nada espera por ti, y sale cuando termina la
 instalación.
-
-Un script que ejecuta `dcctl install` o `dcctl bootstrap` en un terminal propio y responde a sus
-preguntas (con `expect`, por ejemplo) se encuentra con la interfaz de terminal salvo que pase
-`--yes` o `--ui=plain`. `--ui=plain` mantiene las preguntas de texto exactamente como eran.
 
 `--ui=tui` no se puede combinar con `--output json`; se rechaza antes de que se ejecute nada.
 
@@ -253,7 +246,7 @@ ventana nunca cancela ni reinicia nada.
 
 **Con un lector de pantalla, usa `--ui=plain`.** La interfaz de terminal vuelve a dibujar toda la
 pantalla, algo que los lectores de pantalla no siguen bien, y no está diseñada para ellos.
-`--ui=plain` es la misma instalación como líneas de texto y preguntas
+`--ui=plain`, el valor predeterminado, es la misma instalación como líneas de texto y preguntas
 normales, y es permanente: seguirá disponible sea cual sea el valor predeterminado.
 
 En Windows, la interfaz de terminal necesita una consola que procese secuencias de terminal
@@ -267,22 +260,21 @@ como estaban.
 El código de salida es el mismo que el de la instalación en texto: 0 si la instalación tuvo éxito, 1
 si falló, se rechazó o se detuvo. Salir de una pantalla nunca lo cambia.
 
-## La instancia: `dcctl bootstrap` {#bootstrap-ui}
+## La instancia: `dcctl bootstrap --ui=tui` {#bootstrap-ui}
 
 `dcctl bootstrap` acepta la misma opción `--ui` que `dcctl install`, con los mismos tres valores,
-el mismo valor predeterminado (`auto`) y las mismas reglas sobre cuándo se usa la interfaz de
-terminal. Fuera de un terminal interactivo, en CI, con `TERM=dumb`, con `--yes`, `--dev` o
-`--dry-run`, o con `--ui=plain`,
+el mismo valor predeterminado (`plain`) y las mismas reglas sobre cuándo se usa la interfaz de
+terminal. Sin `--ui`, o fuera de un terminal interactivo, en CI, con `TERM=dumb` o con `--dry-run`,
 imprime, pregunta y sale exactamente igual que siempre. La frase de paso del depósito se toma de
 las mismas fuentes y en el mismo orden: `--escrow-passphrase-file`, después
 `DCCTL_ESCROW_PASSPHRASE` y después tú.
 
 ```bash
-dcctl bootstrap local my-instance
-dcctl bootstrap local prod --kube-context prod --host iot.example.com
+dcctl bootstrap local my-instance --ui=tui
+dcctl bootstrap local prod --kube-context prod --host iot.example.com --ui=tui
 ```
 
-En un terminal interactivo:
+Con `--ui=tui` en un terminal interactivo:
 
 1. **Opciones de la instancia.** El nombre de la instancia, el host, el perfil, las áreas
    adicionales, TLS y el almacén de objetos, rellenados a partir de la línea de comandos y marcados

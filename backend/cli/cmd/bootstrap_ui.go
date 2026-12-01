@@ -24,8 +24,8 @@ import (
 )
 
 // bootstrapUI is --ui on dcctl bootstrap: the same values, default, help and selection
-// as install's: the terminal UI for a person at an interactive terminal, and for every
-// unattended invocation the output, prompts and exit status dcctl has always had.
+// as install's. Without it every existing invocation prints, prompts and exits exactly
+// as it always has.
 var bootstrapUI string
 
 // bootstrapRunFor builds the run a bootstrap command line describes: bootstrapRun, for

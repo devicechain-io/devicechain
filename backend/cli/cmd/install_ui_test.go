@@ -221,6 +221,22 @@ var attendedRuns = []struct {
 	}},
 }
 
+func unattendedRunsTerminals() []func(*terminal.Inputs) {
+	var out []func(*terminal.Inputs)
+	for _, c := range unattendedRuns {
+		out = append(out, c.terminal)
+	}
+	return out
+}
+
+func attendedRunsTerminals() []func(*terminal.Inputs) {
+	var out []func(*terminal.Inputs)
+	for _, c := range attendedRuns {
+		out = append(out, c.terminal)
+	}
+	return out
+}
+
 // probeOf is a terminal probe that returns an eligible terminal changed by mut, and
 // counts how often it was asked.
 func probeOf(mut func(*terminal.Inputs), asked *int) func() terminal.Inputs {
@@ -234,27 +250,50 @@ func probeOf(mut func(*terminal.Inputs), asked *int) func() terminal.Inputs {
 	}
 }
 
-// 🔴 --ui DEFAULTS TO auto, ON install AND ON bootstrap, and that is the flag's own
-// default: the value a command line without --ui runs with.
-func TestUIDefaultsToAuto(t *testing.T) {
+// 🔴 --ui DEFAULTS TO plain, ON install AND ON bootstrap (v1.11): the flag's own default.
+// The default flips to auto in v2.0 and not before.
+func TestUIDefaultsToPlain(t *testing.T) {
+	if defaultInstallUI != terminal.Plain {
+		t.Fatalf("defaultInstallUI is %q, want plain", defaultInstallUI)
+	}
 	for _, c := range []*cobra.Command{installCmd, bootstrapCmd} {
 		f := c.Flags().Lookup("ui")
-		if f == nil || f.DefValue != string(terminal.Auto) {
-			t.Errorf("dcctl %s: --ui defaults to %v, want auto", c.Name(), f)
+		if f == nil || f.DefValue != string(terminal.Plain) {
+			t.Errorf("dcctl %s: --ui defaults to %v, want plain", c.Name(), f)
 		}
 	}
 }
 
-// 🔴 WITHOUT --ui, install OPENS THE TERMINAL UI FOR A PERSON AT AN INTERACTIVE TERMINAL
-// AND FOR NOBODY ELSE. Every unattended run gets the plain presenter, and one its flags
-// settle never has its terminal looked at.
-func TestInstallWithoutUIIsTheTerminalUIOnlyOnAnInteractiveTerminal(t *testing.T) {
+// 🔴 WITHOUT --ui, install IS PLAIN ON EVERY TERMINAL and never even looks at it.
+func TestInstallWithoutUIIsPlainEverywhere(t *testing.T) {
 	saveUI, saveSplash, saveDev, saveProbe, saveNew := installUI, installNoSplash, installDev, probeInstallTerminal, newInstallTUI
 	t.Cleanup(func() {
 		installUI, installNoSplash, installDev, probeInstallTerminal, newInstallTUI = saveUI, saveSplash, saveDev, saveProbe, saveNew
 	})
 	newInstallTUI = func(c terminal.Capabilities, _ *installtui.Wizard) installPresenter { return fakeTUI{caps: c} }
 	installUI, installNoSplash = installCmd.Flags().Lookup("ui").DefValue, false
+	for _, mut := range append(unattendedRunsTerminals(), attendedRunsTerminals()...) {
+		asked := 0
+		probeInstallTerminal, installDev = probeOf(mut, &asked), false
+		p, err := installPresenterFor(bootstrap.InstallOptions{}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, plain := p.(installplain.Presenter); !plain || asked != 0 {
+			t.Errorf("an install without --ui got %T after %d probe(s), want the plain presenter, unprobed", p, asked)
+		}
+	}
+}
+
+// 🔴 --ui=auto STILL RESOLVES TO PLAIN ON EVERY UNATTENDED PATH, and to the terminal UI
+// only for a person at an interactive terminal.
+func TestExplicitAutoIsTheTerminalUIOnlyOnAnInteractiveTerminal(t *testing.T) {
+	saveUI, saveSplash, saveDev, saveProbe, saveNew := installUI, installNoSplash, installDev, probeInstallTerminal, newInstallTUI
+	t.Cleanup(func() {
+		installUI, installNoSplash, installDev, probeInstallTerminal, newInstallTUI = saveUI, saveSplash, saveDev, saveProbe, saveNew
+	})
+	newInstallTUI = func(c terminal.Capabilities, _ *installtui.Wizard) installPresenter { return fakeTUI{caps: c} }
+	installUI, installNoSplash = "auto", false
 
 	for _, c := range unattendedRuns {
 		asked := 0
@@ -264,7 +303,7 @@ func TestInstallWithoutUIIsTheTerminalUIOnlyOnAnInteractiveTerminal(t *testing.T
 			t.Fatal(err)
 		}
 		if _, plain := p.(installplain.Presenter); !plain {
-			t.Errorf("%s: an unattended install without --ui got %T, want the plain presenter", c.name, p)
+			t.Errorf("%s: an unattended install with --ui=auto got %T, want the plain presenter", c.name, p)
 		}
 		if (asked > 0) != c.probes {
 			t.Errorf("%s: the terminal was probed %d time(s), want probed %t", c.name, asked, c.probes)
@@ -279,8 +318,44 @@ func TestInstallWithoutUIIsTheTerminalUIOnlyOnAnInteractiveTerminal(t *testing.T
 		}
 		f, isTUI := p.(fakeTUI)
 		if !isTUI || !f.caps.TUI || f.caps.ProgressOnly {
-			t.Errorf("%s: an install without --ui at an interactive terminal got %T %+v, want the full terminal UI", c.name, p, f.caps)
+			t.Errorf("%s: --ui=auto at an interactive terminal got %T %+v, want the full terminal UI", c.name, p, f.caps)
 		}
+	}
+}
+
+// 🔴 THE HINT IS PRINTED ONLY ON AN INTERACTIVE RUN THAT TOOK THE DEFAULT --ui, and on
+// stderr: never with --ui given (any value), --yes, --dev, --dry-run, --output json, a
+// redirected stream, CI, or TERM empty or dumb.
+func TestSuggestTerminalUI(t *testing.T) {
+	saveOut, saveStream, saveRestore := terminalUIHintOut, activeInstallStream, restoreProbedConsole
+	t.Cleanup(func() {
+		terminalUIHintOut, activeInstallStream, restoreProbedConsole = saveOut, saveStream, saveRestore
+	})
+	restoreProbedConsole = func() {}
+	run := func(given bool, r installUIRequest, mut func(*terminal.Inputs)) (string, int) {
+		var buf bytes.Buffer
+		terminalUIHintOut = &buf
+		asked := 0
+		suggestTerminalUI(given, r, probeOf(mut, &asked))
+		return buf.String(), asked
+	}
+	for _, c := range attendedRuns {
+		if got, _ := run(false, installUIRequest{}, c.terminal); got != terminalUIHint+"\n" {
+			t.Errorf("%s: interactive default run printed %q, want the hint", c.name, got)
+		}
+	}
+	for _, c := range unattendedRuns {
+		got, _ := run(false, installUIRequest{Yes: c.yes, Dev: c.dev, DryRun: c.dryRun}, c.terminal)
+		if got != "" {
+			t.Errorf("%s: an unattended run printed %q", c.name, got)
+		}
+	}
+	if got, asked := run(true, installUIRequest{}, nil); got != "" || asked != 0 {
+		t.Errorf("--ui given (plain, tui or auto alike): printed %q after %d probe(s)", got, asked)
+	}
+	activeInstallStream = &installStream{}
+	if got, asked := run(false, installUIRequest{}, nil); got != "" || asked != 0 {
+		t.Errorf("--output json: printed %q after %d probe(s)", got, asked)
 	}
 }
 

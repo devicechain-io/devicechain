@@ -214,8 +214,8 @@ flags: 45
 
 --ui
   type: string
-  default: "auto"
-  usage: how the bootstrap presents itself: auto (a full-screen terminal UI when stdin, stdout and stderr are all an interactive terminal, and plain everywhere else, including with --yes or --dev), tui (the terminal UI on an interactive terminal, showing progress only with --yes or --dev; otherwise plain, unchanged), or plain (the text output dcctl has always printed, on a terminal too). --dry-run is always plain
+  default: "plain"
+  usage: how the bootstrap presents itself: plain (the text output dcctl has always printed), tui (a full-screen terminal UI, when stdin, stdout and stderr are all an interactive terminal; otherwise plain, unchanged), or auto (the terminal UI on an interactive terminal, and plain everywhere else, including with --yes or --dev). --dry-run is always plain
 
 --values
   type: stringArray
