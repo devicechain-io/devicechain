@@ -12,7 +12,7 @@
 // applies under its lock. It reads no database, no clock and no configuration. Every input is a
 // parameter, the seam is an interface, and the one deadline is the caller's context. It holds no
 // GraphQL document: the seam client that speaks to device-management, and its document registry,
-// are IL-4b's. It was built and mutation-tested staged under core/intent/publish and moved here
+// are package seamclient's. It was built and mutation-tested staged under core/intent/publish and moved here
 // unchanged.
 //
 // THE STORAGE LAYER (model_intents.go, api_intents.go): the gorm models, and every lifecycle write

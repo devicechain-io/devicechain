@@ -51,8 +51,9 @@ const DefaultLockTimeout = 5 * time.Second
 // serialises nothing a per-key lock would not also have to.
 type Api struct {
 	RDB *rdb.RdbManager
-	// Seam is device-management's observation seam. Nil until the seam client is wired: every
-	// publish and rollback that needs an answer is then refused DEPENDENCY_UNAVAILABLE.
+	// Seam is device-management's observation seam. When it is nil (the pod could not build its
+	// device-management client at startup), every publish and rollback that needs an answer is
+	// refused DEPENDENCY_UNAVAILABLE.
 	Seam Seam
 	// Rulings are the publish core's answers to the open questions (DefaultRulings).
 	Rulings Rulings

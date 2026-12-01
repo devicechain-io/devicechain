@@ -19,7 +19,7 @@ func seedHeld(t *testing.T, api *Api, ctx context.Context, n int) []uint {
 	for i := 0; i < n; i++ {
 		cmd := &Command{DeviceToken: "dev-1", Name: "reboot", Status: CommandHeld.String()}
 		cmd.Token = fmt.Sprintf("held-%04d", i)
-		if err := api.RDB.DB(ctx).Create(cmd).Error; err != nil {
+		if err := api.RDB.DB(ctx).Create(withOriginClass(cmd)).Error; err != nil {
 			t.Fatalf("seed command %d: %v", i, err)
 		}
 		ids = append(ids, cmd.ID)

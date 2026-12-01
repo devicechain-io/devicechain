@@ -19,7 +19,7 @@ func seedBatchWithCommands(t *testing.T, api *Api, ctx context.Context, token st
 	t.Helper()
 	batch := &CommandBatch{Name: "reboot", TargetKind: BatchTargetDeviceList.String()}
 	batch.Token = token
-	if err := api.RDB.DB(ctx).Create(batch).Error; err != nil {
+	if err := api.RDB.DB(ctx).Create(withOriginClass(batch)).Error; err != nil {
 		t.Fatalf("seed batch: %v", err)
 	}
 	for device, status := range statuses {
@@ -31,7 +31,7 @@ func seedBatchWithCommands(t *testing.T, api *Api, ctx context.Context, token st
 			BatchToken:  sql.NullString{String: token, Valid: true},
 		}
 		cmd.Token = "cmd-" + device
-		if err := api.RDB.DB(ctx).Create(cmd).Error; err != nil {
+		if err := api.RDB.DB(ctx).Create(withOriginClass(cmd)).Error; err != nil {
 			t.Fatalf("seed command %s: %v", device, err)
 		}
 	}

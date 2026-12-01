@@ -122,6 +122,10 @@ type CommandBatch struct {
 	// per-device history falls out of joining batches on device_token, so no per-command link
 	// exists. Set only by RetryCommandBatch, inside the creating transaction.
 	RetryOf sql.NullString
+
+	// OriginClass is how the batch arrived (a control.Class), stamped by the creating insert and
+	// copied onto every command it fans out (see Command.OriginClass). NULL is unrecorded.
+	OriginClass sql.NullString `gorm:"size:16"`
 }
 
 // DefaultOrder implements rdb.Sortable. Same reasoning as Command: the batch list is the

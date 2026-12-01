@@ -81,7 +81,7 @@ func TestAgentProposalViewerFiltersPrincipalAndClient(t *testing.T) {
 	require.NoError(t, api.RDB.DB(ctx).AutoMigrate(&model.AgentProposal{}))
 	for _, row := range []struct{ token, client, principal string }{{"own", "agent-a", "alice"}, {"other-client", "agent-b", "alice"}, {"other-person", "agent-a", "bob"}} {
 		p := model.AgentProposal{Record: actiongate.Record{Token: row.token, Kind: "COMMAND_SEND", State: "PROPOSED", Payload: []byte(`{"intent":{"deviceToken":"device","command":"reboot"},"effective":{"cutoff":"2026-11-21T12:00:00Z"}}`), Dependencies: []byte("{}"), TargetSet: []byte(`["device"]`), Approvals: []byte(`[]`), Reasons: []byte(`[]`), ProposerClient: row.client, ProposerSub: row.principal, ExpiresAt: time.Now().Add(time.Hour)}}
-		require.NoError(t, api.RDB.DB(ctx).Create(&p).Error)
+		require.NoError(t, api.RDB.DB(ctx).Create(withOriginClass(&p)).Error)
 	}
 	schema := gql.MustParseSchema(SchemaContent, &SchemaResolver{})
 	agent := auth.WithClaims(ctx, proposalClaims("agent-a", "command:propose"))
@@ -139,12 +139,12 @@ func TestProposalCodedErrorsReachWire(t *testing.T) {
 			now := time.Now().UTC() // SQLite compares stored times as text: write UTC, as production does
 			if code == "ALREADY_ADMITTED" {
 				command := model.Command{TokenReference: rdb.TokenReference{Token: "previously-admitted"}, DeviceToken: "device", Name: "reboot", Status: "QUEUED", ProposalToken: sql.NullString{String: p.Token, Valid: true}}
-				require.NoError(t, api.RDB.DB(ctx).Create(&command).Error)
+				require.NoError(t, api.RDB.DB(ctx).Create(withOriginClass(&command)).Error)
 				require.NoError(t, api.RDB.DB(ctx).Delete(&command).Error)
 			} else {
 				for i := 0; i < model.ExecutionsPerHourPerClient; i++ {
 					row := model.AgentProposal{Record: actiongate.Record{Token: fmt.Sprintf("spent-%d", i), RequestId: fmt.Sprintf("spent-%d", i), Kind: "COMMAND_SEND", State: "EXECUTED", Payload: []byte("{}"), TargetSet: []byte("[]"), Dependencies: []byte("{}"), Approvals: []byte("[]"), Reasons: []byte("[]"), ProposerClient: "agent", ProposerSub: "another-person", ExecutedAt: &now, ExpiresAt: now}}
-					require.NoError(t, api.RDB.DB(ctx).Create(&row).Error)
+					require.NoError(t, api.RDB.DB(ctx).Create(withOriginClass(&row)).Error)
 				}
 			}
 			claims := &auth.Claims{TokenType: auth.TokenTypeAccess, Tenant: "A", Username: "boss", SessionID: auth.SessionID("boss-session"), Authorities: []string{"command:write"}, Amr: auth.AmrPasswordOTP(), MfaTime: jwt.NewNumericDate(now)}

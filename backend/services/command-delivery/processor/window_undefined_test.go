@@ -55,11 +55,11 @@ func TestFailUndefinedWaitingIsConfinedToWindowKeyAndDevice(t *testing.T) {
 	other := &model.Command{DeviceToken: "dev-1", Name: "read", Status: model.CommandQueued.String(),
 		WindowToken: sql.NullString{String: "plant-a", Valid: true}}
 	other.Token = "other-key"
-	require.NoError(t, api.RDB.DB(ctx).Create(other).Error)
+	require.NoError(t, api.RDB.DB(ctx).Create(withOriginClass(other)).Error)
 	elsewhere := &model.Command{DeviceToken: "dev-1", Name: "reboot", Status: model.CommandQueued.String(),
 		WindowToken: sql.NullString{String: "plant-b", Valid: true}}
 	elsewhere.Token = "other-window"
-	require.NoError(t, api.RDB.DB(ctx).Create(elsewhere).Error)
+	require.NoError(t, api.RDB.DB(ctx).Create(withOriginClass(elsewhere)).Error)
 
 	n, err := api.FailUndefinedWaiting(ctx, "plant-a", "reboot", []string{"dev-1"})
 	require.NoError(t, err)
