@@ -99,6 +99,17 @@ func enrollmentReconcileRefs(db *gorm.DB) ([]EntityGroupFacetRef, error) {
 	for _, pin := range pins {
 		pinsByToken[pin.GroupToken] = append(pinsByToken[pin.GroupToken], pin.GroupVersion)
 	}
+	// A held group version is pinned like a rule's, also when a pod that does not count holds
+	// left it no facet rows.
+	held, err := heldGroupScopeRefs(db)
+	if err != nil {
+		return nil, err
+	}
+	for _, ref := range held {
+		if token, version, ok := parseControlGroupScopeRef(ref); ok {
+			pinsByToken[token] = append(pinsByToken[token], version)
+		}
+	}
 	for _, g := range groups {
 		if g.IsAccessScope() && g.ActiveVersion.Valid {
 			refs = append(refs, EntityGroupFacetRef{GroupId: g.ID, SelectorVersion: g.ActiveVersion.Int32, MemberType: g.MemberType, GroupToken: g.Token})
@@ -150,7 +161,12 @@ func enrollmentRegistrationOnTx(tx *gorm.DB, ref EntityGroupFacetRef) (registere
 		return false, false, err
 	}
 	accessPinned = group.IsAccessScope() && group.ActiveVersion.Valid && group.ActiveVersion.Int32 == ref.SelectorVersion
-	return refs > 0 || pins > 0 || accessPinned, accessPinned, nil
+	// An unreleased control claim on the version is a registration too (scopeRefcountOnTx).
+	holds, err := controlHoldReferencesOnTx(tx, group.Token, ref.SelectorVersion)
+	if err != nil {
+		return false, false, err
+	}
+	return refs > 0 || pins > 0 || accessPinned || holds > 0, accessPinned, nil
 }
 
 func (api *Api) reconcileEnrollmentGroup(ctx context.Context, ref EntityGroupFacetRef) (int, int, error) {

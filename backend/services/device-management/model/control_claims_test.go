@@ -617,6 +617,130 @@ func TestRenewingAHoldRematerializesAVersionAnOlderPodTornDown(t *testing.T) {
 	require.True(t, enrolled)
 }
 
+// v110RemoveAccessScope does what a pod of the previous release does when a group stops being an
+// access scope: clear the flag, count the references THAT release knows (live rules and the
+// access scope, never a hold), and tear the version down when it counts none.
+func v110RemoveAccessScope(t *testing.T, api *Api, ctx context.Context, token string, version int32) {
+	t.Helper()
+	require.NoError(t, api.RDB.DB(ctx).Transaction(func(tx *gorm.DB) error {
+		var group EntityGroup
+		if err := tx.Where("token = ?", token).First(&group).Error; err != nil {
+			return err
+		}
+		if err := api.lockMembershipFamily(ctx, tx, group.MemberType); err != nil {
+			return err
+		}
+		if err := tx.Model(&EntityGroup{}).Where("id = ?", group.ID).Update("access_scope_at", nil).Error; err != nil {
+			return err
+		}
+		var n int64
+		if err := tx.Model(&DetectionRuleScopeRef{}).Where("group_token = ? AND group_version = ?", token, version).Count(&n).Error; err != nil {
+			return err
+		}
+		access, err := accessReferenceOnTx(tx, token, version)
+		if err != nil {
+			return err
+		}
+		if access {
+			n++
+		}
+		if n > 0 {
+			return nil
+		}
+		_, _, err = api.deregisterGroupVersionOnTx(ctx, tx, group.ID, version)
+		return err
+	}))
+}
+
+// 🔴 THE ROLLING-UPGRADE WINDOW, AND ITS BOUND. A pod of the previous release removes a held
+// group version's last other reference, counts zero and tears the membership down under a live
+// hold. Reading the claim repairs nothing; the next sweep pass does, without anyone renewing.
+func TestControlSweepRestoresAHeldVersionAnOlderPodTornDown(t *testing.T) {
+	api, ctx, _ := controlFixture(t)
+	_, err := api.SetEntityGroupAccessScope(ctx, "arid", true)
+	require.NoError(t, err)
+	claim, err := api.PlaceControlHold(ctx, groupHold("arid", 1))
+	require.NoError(t, err)
+	other, err := api.PlaceControlHold(ctx, deviceHold("d-humid"))
+	require.NoError(t, err)
+
+	v110RemoveAccessScope(t, api, ctx, "arid", 1)
+	members, enrolled := groupMaterialized(t, api, ctx, "arid", 1)
+	require.Zero(t, members, "the older pod saw no reference it knows and tore the rows down")
+	require.False(t, enrolled)
+
+	// Reads do not repair: this is the window.
+	stored, err := api.ControlClaimByToken(ctx, claim.Token)
+	require.NoError(t, err)
+	require.True(t, stored.LiveAt(controlNow()))
+	_, err = api.ControlClaims(ctx, ControlClaimSearchCriteria{LiveOnly: true})
+	require.NoError(t, err)
+	_, enrolled = groupMaterialized(t, api, ctx, "arid", 1)
+	require.False(t, enrolled)
+
+	generation := controlGeneration(t, api, ctx)
+	n, err := api.SweepExpiredControlClaims(ctx)
+	require.NoError(t, err)
+	require.Zero(t, n, "nothing lapsed; the pass still re-asserts what is held")
+	members, enrolled = groupMaterialized(t, api, ctx, "arid", 1)
+	require.Equal(t, int64(1), members, "one sweep pass restored the held version's members, with no renewal")
+	require.True(t, enrolled)
+	require.Equal(t, generation, controlGeneration(t, api, ctx), "no claim changed, so the generation did not move")
+	for _, token := range []string{claim.Token, other.Token} {
+		stored, err = api.ControlClaimByToken(ctx, token)
+		require.NoError(t, err)
+		require.False(t, stored.ReleasedAt.Valid)
+	}
+
+	// The restored version is maintained again, and a healthy pass changes nothing.
+	setSharedClimate(t, api, ctx, "d-humid", "arid")
+	members, _ = groupMaterialized(t, api, ctx, "arid", 1)
+	require.Equal(t, int64(2), members)
+	n, err = api.SweepExpiredControlClaims(ctx)
+	require.NoError(t, err)
+	require.Zero(t, n)
+	members, _ = groupMaterialized(t, api, ctx, "arid", 1)
+	require.Equal(t, int64(2), members)
+
+	// A released hold is not re-asserted: the pass must not resurrect what nothing references.
+	_, err = api.ReleaseControlHold(ctx, claim.Token)
+	require.NoError(t, err)
+	_, err = api.SweepExpiredControlClaims(ctx)
+	require.NoError(t, err)
+	_, enrolled = groupMaterialized(t, api, ctx, "arid", 1)
+	require.False(t, enrolled)
+}
+
+// The startup enrollment repair counts a hold as a registration, so a held version an older pod
+// left with no rows at all is repaired at the next start as a rule-pinned one is.
+func TestStartupRepairCountsAControlHold(t *testing.T) {
+	api, ctx, _ := controlFixture(t)
+	createDynamicGroup(t, api, ctx, "fresh", `!("retired" in attr)`)
+	_, err := api.PublishEntityGroup(ctx, "fresh", nil, nil, "tester")
+	require.NoError(t, err)
+	_, err = api.PlaceControlHold(ctx, groupHold("fresh", 1))
+	require.NoError(t, err)
+	members, _ := groupMaterialized(t, api, ctx, "fresh", 1)
+	require.Equal(t, int64(2), members)
+	require.NoError(t, api.DeregisterGroupVersionForScoping(ctx, "fresh", 1))
+	members, enrolled := groupMaterialized(t, api, ctx, "fresh", 1)
+	require.Zero(t, members)
+	require.False(t, enrolled)
+
+	require.NoError(t, api.ReconcileMembershipEnrollment(context.Background()))
+	members, enrolled = groupMaterialized(t, api, ctx, "fresh", 1)
+	require.Equal(t, int64(2), members, "the held version's members are back")
+	require.True(t, enrolled)
+
+	// Negative control: with no hold (and no other reference) the repair leaves a version alone.
+	createDynamicGroup(t, api, ctx, "loose", `!("retired" in attr)`)
+	_, err = api.PublishEntityGroup(ctx, "loose", nil, nil, "tester")
+	require.NoError(t, err)
+	require.NoError(t, api.ReconcileMembershipEnrollment(context.Background()))
+	_, enrolled = groupMaterialized(t, api, ctx, "loose", 1)
+	require.False(t, enrolled)
+}
+
 // A group can still be deleted while held (nothing in this build makes a hold a reason to
 // refuse a delete). The claim then no longer resolves: it cannot be renewed, a new hold cannot
 // be placed on the scope, and it can always be released.
@@ -637,6 +761,9 @@ func TestAHoldOnADeletedGroupStaysReleasable(t *testing.T) {
 	require.ErrorIs(t, err, ErrControlScopeUnresolved)
 	_, err = api.PlaceControlHold(ctx, groupHold("arid", 1))
 	require.ErrorIs(t, err, ErrControlScopeUnresolved)
+	n, err := api.SweepExpiredControlClaims(ctx)
+	require.NoError(t, err, "the sweep steps over a held scope that no longer resolves")
+	require.Zero(t, n)
 	generation := controlGeneration(t, api, ctx)
 	released, err := api.ReleaseControlHold(ctx, first.Token)
 	require.NoError(t, err, "a hold whose scope is gone, with another still unreleased on it, is releasable")

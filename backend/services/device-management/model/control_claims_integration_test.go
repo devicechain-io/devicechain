@@ -498,11 +498,25 @@ func TestControlHoldLapsesOnTheDatabaseClockOnPostgres(t *testing.T) {
 }
 
 // Claim changes run beside everything else that takes the membership family: attribute writes
-// that move devices in and out of the held group, single and bulk device creation, access
-// scope registration and teardown, and the sweep. None may deadlock, and the read-model must
-// end exactly as an authoritative rebuild would leave it.
+// that move devices in and out of the held groups, single and bulk device creation, access
+// scope registration and teardown, and the sweep. None may deadlock.
+//
+// 🔴 THE MEMBERSHIP IS JUDGED AS THE WORKERS LEFT IT. One hold on each group stands for the
+// whole run, so the versions stay materialized and nothing rebuilds them; the read-model is
+// captured the moment the workers finish, before any reconcile, and compared with the frozen
+// selector evaluated directly against the devices. A placement or a registration before the
+// capture would rebuild the rows and hide exactly the maintenance this is here to judge.
+// "arid" is joined by attribute writes; "fresh" (no "retired" attribute) by creation.
 func TestControlClaimChangesDoNotDeadlockWithMembershipWritersOnPostgres(t *testing.T) {
 	api, ctx, _ := controlPG(t)
+	createDynamicGroup(t, api, ctx, "fresh", `!("retired" in attr)`)
+	_, err := api.PublishEntityGroup(ctx, "fresh", nil, nil, "tester")
+	require.NoError(t, err)
+	keepArid, err := api.PlaceControlHold(ctx, pgGroupHold("arid", 1))
+	require.NoError(t, err)
+	keepFresh, err := api.PlaceControlHold(ctx, pgGroupHold("fresh", 1))
+	require.NoError(t, err)
+
 	const rounds = 40
 	var mu sync.Mutex
 	var failures []string
@@ -514,6 +528,11 @@ func TestControlClaimChangesDoNotDeadlockWithMembershipWritersOnPostgres(t *test
 		mu.Lock()
 		defer mu.Unlock()
 		failures = append(failures, what+": "+err.Error())
+	}
+	set := func(device, key, value string) error {
+		_, err := api.SetEntityAttribute(ctx, &EntityAttributeSetRequest{EntityType: entity.TypeDevice.String(), Entity: device,
+			Scope: string(AttributeScopeShared), AttrKey: key, ValueType: string(AttributeValueString), Value: &value})
+		return err
 	}
 	var wg sync.WaitGroup
 	worker := func(fn func(i int)) {
@@ -543,15 +562,19 @@ func TestControlClaimChangesDoNotDeadlockWithMembershipWritersOnPostgres(t *test
 			record("device release", err)
 		}
 	})
+	// d-humid ends in "arid" (it started outside it); d-arid leaves "fresh".
 	worker(func(i int) {
-		climate := []string{"arid", "humid"}[i%2]
-		_, err := api.SetEntityAttribute(ctx, &EntityAttributeSetRequest{EntityType: entity.TypeDevice.String(), Entity: "d-humid",
-			Scope: string(AttributeScopeShared), AttrKey: "climate", ValueType: string(AttributeValueString), Value: &climate})
-		record("attribute write", err)
+		record("attribute write", set("d-humid", "climate", []string{"humid", "arid"}[i%2]))
+		record("attribute write", set("d-arid", "retired", "yes"))
 	})
+	// Created devices match "fresh" by creation alone; every other one then joins "arid" by a write.
 	worker(func(i int) {
-		_, err := api.CreateDevice(ctx, &DeviceCreateRequest{Token: fmt.Sprintf("single-%d", i), DeviceTypeToken: "sensor"})
+		token := fmt.Sprintf("single-%d", i)
+		_, err := api.CreateDevice(ctx, &DeviceCreateRequest{Token: token, DeviceTypeToken: "sensor"})
 		record("device create", err)
+		if err == nil && i%2 == 0 {
+			record("attribute write", set(token, "climate", "arid"))
+		}
 	})
 	worker(func(i int) {
 		batch := make([]*DeviceCreateRequest, 0, 3)
@@ -570,31 +593,59 @@ func TestControlClaimChangesDoNotDeadlockWithMembershipWritersOnPostgres(t *test
 		record("sweep", err)
 	})
 	wg.Wait()
-	sort.Strings(failures)
-	require.Empty(t, failures)
 
-	// Settle: no access scope, one hold. The rows must be what a rebuild produces.
-	_, err := api.SetEntityGroupAccessScope(ctx, "arid", false)
-	require.NoError(t, err)
-	final, err := api.PlaceControlHold(ctx, pgGroupHold("arid", 1))
-	require.NoError(t, err)
-	memberIDs := func() []uint {
-		var ids []uint
-		require.NoError(t, api.RDB.DB(ctx).Model(&EntityGroupMembership{}).Where("group_token = ? AND selector_version = ?", "arid", 1).
+	// Captured before anything else runs: what the writers maintained, and nothing a reconcile built.
+	maintained := func(group string) []uint {
+		ids := []uint{}
+		require.NoError(t, api.RDB.DB(ctx).Model(&EntityGroupMembership{}).Where("group_token = ? AND selector_version = ?", group, 1).
 			Order("entity_id").Pluck("entity_id", &ids).Error)
 		return ids
 	}
-	maintained := memberIDs()
-	require.NotEmpty(t, maintained)
-	require.NoError(t, api.RegisterGroupVersionForScoping(ctx, "arid", 1))
-	require.Equal(t, memberIDs(), maintained, "the maintained membership equals an authoritative rebuild")
+	gotArid, gotFresh := maintained("arid"), maintained("fresh")
+	sort.Strings(failures)
+	require.Empty(t, failures)
 
-	_, err = api.ReleaseControlHold(ctx, final.Token)
+	// The independent answer: the frozen selector evaluated against the devices themselves.
+	selected := func(group string) []uint {
+		_, frozen, _, err := api.loadGroupVersionForScoping(ctx, api.RDB.DB(ctx), group, 1)
+		require.NoError(t, err)
+		members, err := api.membersMatchingFrozenOnTx(ctx, api.RDB.DB(ctx), frozen)
+		require.NoError(t, err)
+		ids := []uint{}
+		for _, m := range members {
+			ids = append(ids, m.Id)
+		}
+		return ids
+	}
+	wantArid, wantFresh := selected("arid"), selected("fresh")
+	require.Equal(t, wantArid, gotArid, "attribute writes kept the held version's membership exact")
+	require.Equal(t, wantFresh, gotFresh, "creation and attribute writes kept the held version's membership exact")
+	// The comparison is not vacuous: devices joined both ways, and one left.
+	id := func(token string) uint {
+		var d Device
+		require.NoError(t, api.RDB.DB(ctx).Where("token = ?", token).First(&d).Error)
+		return d.ID
+	}
+	require.GreaterOrEqual(t, len(wantArid), 3, "d-arid, and devices that joined by an attribute write")
+	require.Contains(t, wantArid, id("single-0"), "a created device joined by its attribute")
+	require.GreaterOrEqual(t, len(wantFresh), rounds*4, "every created device matches by creation alone")
+	require.Contains(t, wantFresh, id("bulk-0-0"))
+	require.Contains(t, wantFresh, id("single-1"))
+	require.NotContains(t, wantFresh, id("d-arid"), "a device left the group by an attribute write")
+
+	// With the last references gone, neither version stays materialized.
+	_, err = api.SetEntityGroupAccessScope(ctx, "arid", false)
 	require.NoError(t, err)
+	for _, token := range []string{keepArid.Token, keepFresh.Token} {
+		_, err = api.ReleaseControlHold(ctx, token)
+		require.NoError(t, err)
+	}
 	live, err := api.ControlClaims(ctx, ControlClaimSearchCriteria{LiveOnly: true})
 	require.NoError(t, err)
 	require.Empty(t, live.Results)
-	members, enrolled := groupMaterialized(t, api, ctx, "arid", 1)
-	require.Zero(t, members, "with the last reference released the version is not materialized")
-	require.False(t, enrolled)
+	for _, group := range []string{"arid", "fresh"} {
+		members, enrolled := groupMaterialized(t, api, ctx, group, 1)
+		require.Zero(t, members, "with the last reference released %s is not materialized", group)
+		require.False(t, enrolled)
+	}
 }

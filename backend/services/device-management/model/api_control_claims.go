@@ -662,13 +662,27 @@ func (api *Api) ReleaseControlHold(ctx context.Context, token string) (*ControlC
 	})
 }
 
-// SweepExpiredControlClaims marks up to controlClaimSweepBatch of the tenant's lapsed claims
-// EXPIRED and tears down the membership of each group version whose last reference that
-// removes. It returns how many it marked; a caller with more to do calls again.
+// SweepExpiredControlClaims is the tenant's periodic claims pass. It does two things, in one
+// transaction under the family and claims locks:
 //
-// Marking changes no verdict: a lapsed claim stopped being live when its lease ran out. It
-// exists so the unreleased set, which the live-scope index and the enrollment refcount read,
-// does not keep growing, and so a held group version is let go.
+//  1. It marks up to controlClaimSweepBatch lapsed claims EXPIRED and tears down the membership
+//     of each group version whose last reference that removes. Marking changes no verdict: a
+//     lapsed claim stopped being live when its lease ran out. It keeps the unreleased set, which
+//     the live-scope index and the enrollment refcount read, from growing without bound.
+//  2. It re-asserts the enrollment of every group version an unreleased claim holds, and
+//     rebuilds the membership of each one found torn down.
+//
+// 🔴 WHY 2 EXISTS: A POD OF THE PREVIOUS RELEASE DOES NOT COUNT A HOLD AS A REFERENCE. During a
+// rolling upgrade such a pod that removes a group version's last rule or access reference sees
+// a refcount of zero and deletes the version's membership and reverse index although a hold
+// still stands on it. Nothing a claim READ does repairs that. This pass does, so the damage is
+// bounded: a held version's membership can be missing for at most one sweep interval after an
+// older pod tore it down (and is restored at once by a renewal or a new placement on it).
+// Once no pod of the previous release remains, step 2 finds nothing to do and costs two reads.
+//
+// It returns how many claims it marked EXPIRED; a caller with more lapsed claims to mark calls
+// again. A return of zero does NOT mean the tenant needs no further passes: step 2 has to run
+// on every interval for every tenant with an unreleased group-version claim.
 //
 // ctx names the tenant; the sweep acts as the platform, not as a member.
 func (api *Api) SweepExpiredControlClaims(ctx context.Context) (int, error) {
@@ -682,27 +696,36 @@ func (api *Api) SweepExpiredControlClaims(ctx context.Context) (int, error) {
 			Order("id").Limit(controlClaimSweepBatch).Find(&lapsed).Error; err != nil {
 			return err
 		}
-		if len(lapsed) == 0 {
-			return nil
+		var refs []string
+		if len(lapsed) > 0 {
+			generation, err := bumpControlClaimHeadTx(tx, now)
+			if err != nil {
+				return err
+			}
+			ids := make([]uint, 0, len(lapsed))
+			for _, c := range lapsed {
+				ids = append(ids, c.ID)
+				if c.ScopeKind == string(ControlScopeGroupVersion) && !slices.Contains(refs, c.ScopeRef) {
+					refs = append(refs, c.ScopeRef)
+				}
+			}
+			res := tx.Model(&ControlClaim{}).Where("id IN ? AND released_at IS NULL", ids).Updates(map[string]any{
+				"released_at": now, "release_reason": ControlReleaseExpired, "released_generation": generation})
+			if res.Error != nil {
+				return res.Error
+			}
+			marked = int(res.RowsAffected)
 		}
-		generation, err := bumpControlClaimHeadTx(tx, now)
+		// Re-assert what is still held. No claim row changes here, so the generation does not move.
+		torn, err := tornDownHeldScopesOnTx(tx)
 		if err != nil {
 			return err
 		}
-		ids := make([]uint, 0, len(lapsed))
-		var refs []string
-		for _, c := range lapsed {
-			ids = append(ids, c.ID)
-			if c.ScopeKind == string(ControlScopeGroupVersion) && !slices.Contains(refs, c.ScopeRef) {
-				refs = append(refs, c.ScopeRef)
+		for _, ref := range torn {
+			if !slices.Contains(refs, ref) {
+				refs = append(refs, ref)
 			}
 		}
-		res := tx.Model(&ControlClaim{}).Where("id IN ? AND released_at IS NULL", ids).Updates(map[string]any{
-			"released_at": now, "release_reason": ControlReleaseExpired, "released_generation": generation})
-		if res.Error != nil {
-			return res.Error
-		}
-		marked = int(res.RowsAffected)
 		evictions, changed, err = api.reconcileControlHoldScopesOnTx(tx.Statement.Context, tx, refs)
 		return err
 	})
@@ -711,6 +734,41 @@ func (api *Api) SweepExpiredControlClaims(ctx context.Context) (int, error) {
 	}
 	api.fireScopingEvictions(ctx, evictions, changed)
 	return marked, nil
+}
+
+// heldGroupScopeRefs returns the scope_ref of every group version an unreleased claim holds.
+// The tenant's live claims are bounded (MaxLiveControlClaims), and lapsed ones leave this set
+// as the sweep marks them.
+func heldGroupScopeRefs(db *gorm.DB) ([]string, error) {
+	var refs []string
+	err := db.Model(&ControlClaim{}).Where("scope_kind = ? AND released_at IS NULL", string(ControlScopeGroupVersion)).
+		Distinct().Order("scope_ref").Pluck("scope_ref", &refs).Error
+	return refs, err
+}
+
+// tornDownHeldScopesOnTx returns the held group versions whose reverse index is not there: the
+// ones a pod that does not count holds tore down. Two reads whatever the tenant's size; the
+// rebuild is paid only for a version actually found missing.
+func tornDownHeldScopesOnTx(tx *gorm.DB) ([]string, error) {
+	held, err := heldGroupScopeRefs(tx)
+	if err != nil || len(held) == 0 {
+		return nil, err
+	}
+	var enrolled []EntityGroupFacetRef
+	if err := tx.Model(&EntityGroupFacetRef{}).Distinct("group_token", "selector_version").Find(&enrolled).Error; err != nil {
+		return nil, err
+	}
+	materialized := make(map[string]bool, len(enrolled))
+	for _, e := range enrolled {
+		materialized[controlGroupScopeRef(e.GroupToken, e.SelectorVersion)] = true
+	}
+	var torn []string
+	for _, ref := range held {
+		if !materialized[ref] {
+			torn = append(torn, ref)
+		}
+	}
+	return torn, nil
 }
 
 // ControlClaims lists claims, newest acquisition first. A member with limited access sees the
