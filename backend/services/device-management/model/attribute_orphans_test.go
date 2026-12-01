@@ -21,7 +21,7 @@ func testAttributeOrphanSweep(t *testing.T, api *Api, ctx context.Context, dev *
 	for _, id := range []uint{dev.ID, live.ID} {
 		require.NoError(t, api.runDeviceAttributeTx(ctx, "set", func(tx *gorm.DB) error {
 			value := "kept"
-			_, err := api.applyAttributePatchTx(ctx, tx, "device", id, AttributePatch{{Scope: "SERVER", Key: "orphan", ValueType: "STRING", Value: &value, LastUpdated: time.Now()}})
+			_, err := api.applyAttributePatchTx(ctx, tx, "device", id, AttributePatch{{Scope: "SERVER", Key: "orphan", ValueType: "STRING", Value: &value, LastUpdated: time.Now()}}, testAttributeStamp)
 			return err
 		}))
 	}

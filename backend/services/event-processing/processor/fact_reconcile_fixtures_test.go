@@ -186,7 +186,9 @@ func newDmWorld(t *testing.T) *dmWorld {
 		t.Fatalf("attribute key index: %v", err)
 	}
 	w := &dmWorld{t: t, api: dmmodel.NewApi(&rdb.RdbManager{Database: db}),
-		ctx:   dccore.WithTenant(context.Background(), "acme"),
+		// The fixture writes desired attributes as a signed-in person.
+		ctx: auth.WithClaims(dccore.WithTenant(context.Background(), "acme"),
+			&auth.Claims{TokenType: auth.TokenTypeAccess, Tenant: "acme", Username: "tester"}),
 		rules: &fenceFactWriter{}, roster: &fenceFactWriter{}, attrs: &fenceFactWriter{}}
 	w.api.DetectionRulesPublishedPublisher = dmprocessor.NewDetectionRulesPublishedWriter(w.rules, nil)
 	w.api.DeviceRosterPublisher = dmprocessor.NewDeviceRosterWriter(w.roster, nil)

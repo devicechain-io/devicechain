@@ -68,7 +68,7 @@ func withAuthorities(ctx context.Context, authorities ...auth.Authority) context
 	for _, a := range authorities {
 		strs = append(strs, string(a))
 	}
-	return auth.WithClaims(ctx, &auth.Claims{Authorities: strs})
+	return auth.WithClaims(ctx, &auth.Claims{Authorities: strs, Username: "tester"})
 }
 
 // seedAccessTokenCredential writes one ACCESS_TOKEN credential whose credentialId

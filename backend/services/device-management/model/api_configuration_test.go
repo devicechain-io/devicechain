@@ -15,7 +15,6 @@ import (
 	"testing"
 
 	"github.com/devicechain-io/dc-microservice/auth"
-	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/entity"
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/devicechain-io/dc-microservice/rdb/sqlitetest"
@@ -52,7 +51,7 @@ func configTestApiAt(t *testing.T, dsn string) (*Api, context.Context) {
 	if err := rdb.CreatePartialUniqueIndex(db, &EntityAttribute{}, "uix_entity_attributes_key", "tenant_id", "entity_type", "entity_id", "scope", "attr_key"); err != nil {
 		t.Fatal(err)
 	}
-	return NewApi(&rdb.RdbManager{Database: db}), core.WithTenant(context.Background(), "acme")
+	return NewApi(&rdb.RdbManager{Database: db}), attributeTestTenant("acme")
 }
 
 // seedConfiguredDevice creates profile "prof" publishing the given declaration, a type
@@ -331,7 +330,7 @@ func TestConfigurationReadsAreTenantScoped(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	other := core.WithTenant(context.Background(), "globex")
+	other := attributeTestTenant("globex")
 	if _, err := api.DeviceConfigurationByToken(other, "dev"); !errors.Is(err, gorm.ErrRecordNotFound) {
 		t.Fatalf("other tenant read by token: err = %v, want not found", err)
 	}
@@ -440,8 +439,13 @@ func TestRevisionRecordsTheCallerAsActor(t *testing.T) {
 	seedConfiguredDevice(t, api, ctx, []ConfigurationKey{{Key: "mode", ValueType: "STRING"}})
 	setConfigAttr(t, api, auth.WithClaims(ctx, &auth.Claims{Username: "alice"}), AttributeScopeShared,
 		"mode", AttributeValueString, "eco")
-	setConfigAttr(t, api, auth.WithClaims(ctx, &auth.Claims{Email: "bob@example.com"}), AttributeScopeShared,
+	// A SHARED write records its writer from the username, so the second write names one too; the
+	// actor's fallback to the email is pinned on configurationActor itself below.
+	setConfigAttr(t, api, auth.WithClaims(ctx, &auth.Claims{Username: "bob@example.com"}), AttributeScopeShared,
 		"mode", AttributeValueString, "turbo")
+	if got := configurationActor(auth.WithClaims(ctx, &auth.Claims{Email: "carol@example.com"})); got != "carol@example.com" {
+		t.Fatalf("an email-only token's actor = %q, want its email", got)
+	}
 	page, err := api.DeviceConfigurationRevisions(ctx, "dev", rdb.Pagination{PageNumber: 1, PageSize: 10})
 	if err != nil {
 		t.Fatal(err)

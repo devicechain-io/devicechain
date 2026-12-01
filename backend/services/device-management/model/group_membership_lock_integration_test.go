@@ -12,7 +12,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 )
@@ -22,7 +21,7 @@ type membershipRaceHolder struct{}
 func membershipPostgres(t *testing.T) (*Api, context.Context) {
 	t.Helper()
 	mgr := newPostgresRdbManager(t)
-	ctx, cancel := context.WithTimeout(core.WithTenant(context.Background(), fmt.Sprintf("family-%d", time.Now().UnixNano())), 45*time.Second)
+	ctx, cancel := context.WithTimeout(attributeTestTenant(fmt.Sprintf("family-%d", time.Now().UnixNano())), 45*time.Second)
 	t.Cleanup(cancel)
 	pool, err := mgr.Database.DB()
 	require.NoError(t, err)

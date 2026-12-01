@@ -1665,7 +1665,10 @@ CREATE TABLE "device-management".entity_attribute_generations (
  scope character varying(32) NOT NULL,
  attr_key character varying(256) NOT NULL,
  generation bigint NOT NULL,
- updated_at timestamp with time zone
+ updated_at timestamp with time zone,
+ origin_class character varying(16),
+ origin_writer text,
+ origin_generation bigint
 );
 CREATE TABLE "device-management".entity_attributes (
  id bigint NOT NULL,

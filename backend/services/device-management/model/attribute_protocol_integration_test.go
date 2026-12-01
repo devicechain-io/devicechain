@@ -13,6 +13,7 @@ import (
 
 	"github.com/devicechain-io/dc-device-management/schema"
 	"github.com/devicechain-io/dc-microservice/attrprotocol"
+	"github.com/devicechain-io/dc-microservice/control"
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/tenantpurge"
 	"github.com/stretchr/testify/require"
@@ -30,7 +31,7 @@ func newAttributeProtocolFixture(t *testing.T) attributeProtocolFixture {
 	t.Helper()
 	api := NewApi(newPostgresRdbManager(t))
 	tenant := fmt.Sprintf("protocol%d", time.Now().UnixNano())
-	ctx, cancel := context.WithTimeout(core.WithTenant(context.Background(), tenant), time.Minute)
+	ctx, cancel := context.WithTimeout(attributeTestTenant(tenant), time.Minute)
 	t.Cleanup(cancel)
 	device := seedConfiguredDevice(t, api, ctx, []ConfigurationKey{{Key: "k", ValueType: "STRING"}})
 	f := attributeProtocolFixture{api, ctx, device, tenant}
@@ -100,6 +101,15 @@ func TestAttributeProtocolEveryEntrance(t *testing.T) {
 			protocolSet(t, f, "SHARED", "second")
 			_, err := f.api.RestoreDeviceConfiguration(f.ctx, f.device.Token, 1)
 			require.NoError(t, err)
+			// The Postgres branch of the bump: the conflict arm writes the stamp with its generation.
+			requireOrigin(t, headOf(t, f.api, f.ctx, f.device.ID, "SHARED", "k"), control.ClassManual, "principal:tester")
+		},
+		"fleet line": func(t *testing.T, _ attributeProtocolFixture) {
+			p := newPostPG(t, "v1")
+			r, err := p.api.PostFleetLine(p.ctx, p.op.ID, p.lines[0].ID, p.lease)
+			require.NoError(t, err)
+			require.Equal(t, FleetPosted, r.Outcome)
+			requireOrigin(t, headOf(t, p.api, p.ctx, p.devs[0].ID, "SHARED", "k"), control.ClassManual, "fleetop:"+p.op.Token)
 		},
 		"copy": func(t *testing.T, f attributeProtocolFixture) {
 			protocolSet(t, f, "SHARED", "copy")
@@ -275,7 +285,7 @@ func TestAttributeProtocolMarkerLifetimeSameBackend(t *testing.T) {
 		require.NoError(t, tx.RollbackTo("before_marker").Error)
 		assertAttributeMarker(t, tx, "") // SET LOCAL inside the savepoint is undone.
 		value := "after-savepoint"
-		_, err := f.api.applyAttributePatchTx(f.ctx, tx.Session(&gorm.Session{NewDB: true}), "device", f.device.ID, AttributePatch{{Scope: "SERVER", Key: "savepoint", ValueType: "STRING", Value: &value, LastUpdated: time.Now()}})
+		_, err := f.api.applyAttributePatchTx(f.ctx, tx.Session(&gorm.Session{NewDB: true}), "device", f.device.ID, AttributePatch{{Scope: "SERVER", Key: "savepoint", ValueType: "STRING", Value: &value, LastUpdated: time.Now()}}, testAttributeStamp)
 		require.NoError(t, err, "the owner must reestablish the marker, not trust cached Go state")
 		assertAttributeMarker(t, tx, "1")
 		require.NoError(t, tx.Rollback().Error)

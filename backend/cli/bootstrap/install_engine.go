@@ -65,9 +65,12 @@ func (e *InstallEngine) Run(ctx context.Context, req installflow.Request, rt ins
 	// once the run has started, so the warning is part of it.
 	var uncovered bytes.Buffer
 	registerSecrets(rt.Events, e.Options, &uncovered)
-	registerKubeconfigSecrets(rt.Events, &uncovered)
+	loadErr := registerKubeconfigSecrets(ctx, rt.Events, &uncovered)
 	if err := r.start(installTarget(e.Options)); err != nil {
 		return failedBeforeStart(rt, err)
+	}
+	if loadErr != nil {
+		return r.close(ctx, loadErr)
 	}
 	if uncovered.Len() > 0 {
 		_, _ = r.warnings().Write(uncovered.Bytes())

@@ -39,7 +39,7 @@ func TestAttributeOwnerSQLiteDialectAndReceipt(t *testing.T) {
 		receipt, err = api.applyAttributePatchTx(ctx, tx, "device", dev.ID, AttributePatch{
 			{Scope: "SERVER", Key: "z", ValueType: "STRING", Value: &value, LastUpdated: time.Now()},
 			{Scope: "CLIENT", Key: "a", ValueType: "STRING", Value: &value, LastUpdated: time.Now()},
-		})
+		}, testAttributeStamp)
 		return err
 	})
 	if err != nil {
@@ -50,7 +50,7 @@ func TestAttributeOwnerSQLiteDialectAndReceipt(t *testing.T) {
 	}
 	err = api.runDeviceAttributeTx(ctx, "unset", func(tx *gorm.DB) error {
 		var err error
-		receipt, err = api.applyAttributePatchTx(ctx, tx, "device", dev.ID, AttributePatch{{Scope: "CLIENT", Key: "a", Unset: true}})
+		receipt, err = api.applyAttributePatchTx(ctx, tx, "device", dev.ID, AttributePatch{{Scope: "CLIENT", Key: "a", Unset: true}}, testAttributeStamp)
 		return err
 	})
 	if err != nil {
@@ -90,7 +90,7 @@ func TestAttributeOwnerReportsDuplicates(t *testing.T) {
 		}
 	}
 	err := api.runDeviceAttributeTx(ctx, "unset", func(tx *gorm.DB) error {
-		receipt, err := api.applyAttributePatchTx(ctx, tx, "device", dev.ID, AttributePatch{{Scope: "CLIENT", Key: "k", Unset: true}})
+		receipt, err := api.applyAttributePatchTx(ctx, tx, "device", dev.ID, AttributePatch{{Scope: "CLIENT", Key: "k", Unset: true}}, testAttributeStamp)
 		if err == nil && (!receipt.Duplicates || len(receipt.Changes[0].Before) != 2 || receipt.RowsAffected != 2) {
 			t.Fatalf("duplicates hidden: %+v", receipt)
 		}
