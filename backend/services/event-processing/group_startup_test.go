@@ -96,6 +96,17 @@ func mainGroupStartup(t *testing.T, scenario string) {
 	Configuration.CheckpointEvents, Configuration.CheckpointIntervalSeconds = 1, 1
 	Configuration.WatermarkLatenessSeconds, Configuration.IdleAdvanceGuardSeconds = -1, -1
 	db := sqlitetest.OpenMemory(t, &gorm.Config{Logger: logger.Discard})
+	// 🔴 ONE CONNECTION, because this fixture runs TWO checkpoint writers against it. The
+	// singleton and the g1 worker each commit their own snapshot row, and on Postgres those
+	// are row locks on different rows that never meet. A shared-cache SQLite has no row
+	// locks: two pooled connections that each read inside Save's transaction and then both
+	// write fail one of them with SQLITE_LOCKED ("database is deadlocked"), immediately and
+	// outside any busy timeout. The eviction then, correctly, answers "could not commit", and
+	// the purge assertion below reads a fixture artefact as a refusal. Serializing the pool
+	// gives each writer the uncontended commit it has in production.
+	sqlDB, err := db.DB()
+	require.NoError(t, err)
+	sqlDB.SetMaxOpenConns(1)
 	require.NoError(t, rdb.RegisterTenantScoping(db))
 	require.NoError(t, db.AutoMigrate(&model.DetectSnapshot{}, &model.DetectRule{}, &model.RuleStat{}, &model.DeviceRoster{}, &model.ProfileActive{}, &model.DeviceAttribute{}, &model.DeviceAttributeDeletion{}))
 	require.NoError(t, model.NewDetectStreamTopology().Migrate(db))
