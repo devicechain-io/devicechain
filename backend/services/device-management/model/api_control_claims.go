@@ -1,0 +1,753 @@
+// Copyright The DeviceChain Authors
+// SPDX-License-Identifier: Apache-2.0
+
+package model
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	"github.com/devicechain-io/dc-microservice/auth"
+	"github.com/devicechain-io/dc-microservice/control"
+	"github.com/devicechain-io/dc-microservice/core"
+	"github.com/devicechain-io/dc-microservice/entity"
+	"github.com/devicechain-io/dc-microservice/integrity"
+	"github.com/devicechain-io/dc-microservice/limit"
+	"github.com/devicechain-io/dc-microservice/rdb"
+	"github.com/google/uuid"
+	"gorm.io/datatypes"
+	"gorm.io/gorm"
+)
+
+// This file is the control-claim STORE: placing, renewing, releasing and listing control holds,
+// the tenant's claim generation, and the reference a held group version keeps on its
+// materialized membership. It has no effect-path hook: nothing here is called by a write, a
+// command or a fleet line, and nothing here refuses one.
+//
+// 🔴 LOCK ORDER, BINDING: K_family (the device membership family, exclusive) BEFORE K_claims
+// (the tenant's claims, exclusive), and NO device lock after K_claims. A group-scoped change
+// registers or tears down the group version's membership, which is family work; an effect
+// holds its device and then the family, so a claims-first change would wait on the family
+// while an effect that held it waited behind the claims. runControlClaimTx is the only taker
+// of K_claims and takes both in that order; the family and device lock helpers refuse a
+// transaction that already holds K_claims (controlClaimLockOrderOK).
+
+// The bounds of a control hold. They are constants of this build, not tenant settings.
+const (
+	// MaxControlHoldDuration is the longest a hold may run from its placement. A renewal moves
+	// the expiry within it and never past it.
+	MaxControlHoldDuration = 7 * 24 * time.Hour
+	// MaxLiveControlClaims is the most live claims one tenant may have. A further placement is
+	// refused with LIMIT_EXCEEDED.
+	MaxLiveControlClaims = 1000
+	// MaxControlHoldReasonBytes bounds the required reason.
+	MaxControlHoldReasonBytes = 1024
+	// MaxControlClaimPoints bounds the point patterns of one claim.
+	MaxControlClaimPoints = 64
+	// maxControlPointKeyBytes is the stored bound of an attribute key.
+	maxControlPointKeyBytes = 256
+
+	// controlClaimProtocol is the admission protocol this build's claims need a reader to speak.
+	controlClaimProtocol = 1
+	// controlClaimSweepBatch bounds one sweep transaction.
+	controlClaimSweepBatch = 500
+)
+
+// controlClaimLockTimeout bounds how long a claim change waits for its locks. A variable only so
+// a test that observes a wait can lengthen it.
+var controlClaimLockTimeout = "2s"
+
+var (
+	// ErrInvalidControlHold refuses a hold request this build cannot place as asked.
+	ErrInvalidControlHold = integrity.NewRefusal(integrity.ClassInvalid, "invalid control hold")
+	// ErrControlScopeUnresolved refuses a scope that names nothing a hold can be resolved
+	// against: no such device, or no such published version of a dynamic group of devices.
+	ErrControlScopeUnresolved = integrity.NewRefusal(integrity.ClassReference, "the control hold's scope does not resolve")
+	// ErrControlHoldNotLive refuses renewing a hold that was released or whose lease ran out.
+	ErrControlHoldNotLive = integrity.NewRefusal(integrity.ClassInvalid, "the control hold is no longer live")
+	// ErrControlClaimsBusy is a claim change that could not take its locks in time. Nothing was
+	// written; the caller may retry.
+	ErrControlClaimsBusy = errors.New("control claims are busy; nothing was changed")
+
+	errControlClaimLockOrder = errors.New("lock order: a transaction holding the control claims lock may take no family or device lock")
+)
+
+// ControlScope names what a hold is placed on.
+type ControlScope struct {
+	Kind ControlScopeKind
+	// Token is the device's token (DEVICE) or the group's (GROUP_VERSION).
+	Token string
+	// Version is the published group version (GROUP_VERSION only).
+	Version int32
+}
+
+// ControlHoldPlaceRequest is one hold to place. The holder is the caller.
+type ControlHoldPlaceRequest struct {
+	Scope     ControlScope
+	Points    []control.Point
+	Reason    string
+	ExpiresAt time.Time
+}
+
+// ControlClaimSearchCriteria selects claims. Every facet is optional and they AND together.
+type ControlClaimSearchCriteria struct {
+	rdb.Pagination
+	// Scope restricts to the claims placed on exactly this scope. A scope that does not
+	// resolve finds nothing.
+	Scope *ControlScope
+	// LiveOnly leaves out released claims and claims whose lease has run out.
+	LiveOnly bool
+}
+
+// ControlClaimSearchResults is one page of claims.
+type ControlClaimSearchResults struct {
+	Results    []ControlClaim
+	Pagination rdb.SearchResultsPagination
+}
+
+type controlClaimTxKey struct{}
+
+// controlClaimTxState is what one claim transaction holds. It rides on the transaction's
+// context so the lock helpers can refuse an order the transaction must not take.
+type controlClaimTxState struct {
+	claims   bool
+	families map[string]bool
+}
+
+func controlClaimTxStateOf(tx *gorm.DB) *controlClaimTxState {
+	if tx == nil || tx.Statement == nil || tx.Statement.Context == nil {
+		return nil
+	}
+	state, _ := tx.Statement.Context.Value(controlClaimTxKey{}).(*controlClaimTxState)
+	return state
+}
+
+// controlClaimLockOrderOK is the lock-order rule, asked by the family and device lock helpers
+// before they take anything. family is the member type for a family lock and "" for a device
+// lock. A transaction holding K_claims may re-take a family it already holds (advisory locks
+// are re-entrant, and registration re-locks) and nothing else. It runs on every dialect, so
+// the SQLite unit tests exercise the order although they take no lock.
+func controlClaimLockOrderOK(tx *gorm.DB, family string) error {
+	state := controlClaimTxStateOf(tx)
+	if state == nil {
+		return nil
+	}
+	if state.claims && (family == "" || !state.families[family]) {
+		return errControlClaimLockOrder
+	}
+	if family != "" {
+		state.families[family] = true
+	}
+	return nil
+}
+
+func controlClaimsKey(tenant string) int64 {
+	return rdb.AdvisoryLockKey(tenant + "\x00control-claims\x00")
+}
+
+// lockControlClaims takes K_claims, the tenant's exclusive claims lock, for the transaction.
+// Only runControlClaimTx calls it.
+func lockControlClaims(ctx context.Context, tx *gorm.DB) error {
+	state := controlClaimTxStateOf(tx)
+	if state == nil {
+		return errors.New("the control claims lock requires runControlClaimTx")
+	}
+	tenant, ok := core.TenantFromContext(ctx)
+	if !ok || tenant == "" {
+		return core.ErrNoTenant
+	}
+	if tx.Dialector.Name() == "postgres" {
+		if err := tx.Exec("SELECT pg_advisory_xact_lock(?)", controlClaimsKey(tenant)).Error; err != nil {
+			return err
+		}
+	}
+	state.claims = true
+	return nil
+}
+
+// controlFactContext drops only the caller's limited scope, for the bookkeeping a claim change
+// does on tables a scoped member cannot write itself: the generation head, the live count and
+// the group version's membership. Tenancy, deadlines and the lock-order state are kept. The
+// claim row itself is always written under the caller's own context, so the scope rule
+// decides whether the caller may place or change it.
+func controlFactContext(ctx context.Context) context.Context {
+	return auth.WithClaims(ctx, nil)
+}
+
+// controlClaimNow reads the database's clock on db, in UTC. The read is finished SQL, which the
+// scope callback refuses to a member with limited access because it cannot add a predicate to
+// it; the clock is nobody's data, so it is read as a fact.
+func controlClaimNow(db *gorm.DB) (time.Time, error) {
+	now, err := fleetDBNow(db.WithContext(controlFactContext(db.Statement.Context)))
+	return now.UTC(), err
+}
+
+// runControlClaimTx runs one claim change: K_family first when the change is group-scoped,
+// then K_claims, then fn with the database's clock read after both are held. A lock that
+// cannot be taken in controlClaimLockTimeout fails the change with ErrControlClaimsBusy.
+func (api *Api) runControlClaimTx(ctx context.Context, group bool, fn func(tx *gorm.DB, now time.Time) error) error {
+	state := &controlClaimTxState{families: map[string]bool{}}
+	txCtx := context.WithValue(ctx, controlClaimTxKey{}, state)
+	err := api.RDB.DB(txCtx).Transaction(func(tx *gorm.DB) error {
+		if err := fleetSetLockTimeout(tx, controlClaimLockTimeout); err != nil {
+			return err
+		}
+		if group {
+			if err := api.lockMembershipFamily(txCtx, tx, string(entity.TypeDevice)); err != nil {
+				return err
+			}
+		}
+		if err := lockControlClaims(txCtx, tx); err != nil {
+			return err
+		}
+		now, err := controlClaimNow(tx)
+		if err != nil {
+			return err
+		}
+		return fn(tx, now)
+	})
+	if lockTimedOut(err) {
+		return fmt.Errorf("%w: %v", ErrControlClaimsBusy, err)
+	}
+	return err
+}
+
+// bumpControlClaimHeadTx moves the tenant's claim generation by one and returns the new value,
+// creating the head on the tenant's first claim change. Every change to a claim row calls it
+// in the same transaction, under K_claims, so a reader holding the generation it last saw
+// knows whether any claim has changed since. The update names the generation it read: if the
+// head moved under the lock, the change fails rather than reusing a generation.
+func bumpControlClaimHeadTx(tx *gorm.DB, now time.Time) (int64, error) {
+	if state := controlClaimTxStateOf(tx); state == nil || !state.claims {
+		return 0, errors.New("the control claim generation moves only under the control claims lock")
+	}
+	var heads []ControlClaimHead
+	if err := tx.Limit(1).Find(&heads).Error; err != nil {
+		return 0, err
+	}
+	if len(heads) == 0 {
+		head := ControlClaimHead{Generation: 1, RequiredProtocol: controlClaimProtocol, UpdatedAt: now}
+		return 1, tx.Create(&head).Error
+	}
+	next := heads[0].Generation + 1
+	res := tx.Model(&ControlClaimHead{}).Where("generation = ?", heads[0].Generation).
+		Updates(map[string]any{"generation": next, "updated_at": now})
+	if res.Error != nil {
+		return 0, res.Error
+	}
+	if res.RowsAffected != 1 {
+		return 0, errors.New("the control claim generation moved under the control claims lock")
+	}
+	return next, nil
+}
+
+// ControlClaimGeneration returns the tenant's claim generation, and 0 for a tenant that has
+// never held a claim.
+func (api *Api) ControlClaimGeneration(ctx context.Context) (int64, error) {
+	var heads []ControlClaimHead
+	if err := api.RDB.DB(controlFactContext(ctx)).Limit(1).Find(&heads).Error; err != nil {
+		return 0, err
+	}
+	if len(heads) == 0 {
+		return 0, nil
+	}
+	return heads[0].Generation, nil
+}
+
+// controlHoldActor answers who is acting on a hold: the caller's writer reference and sign-in
+// name. A hold is a person's instrument, so only a person acting under their own first-party
+// sign-in may place, renew or release one. An agent, a service account, a service, or a token
+// that names nobody is refused: an empty writer is never a holder.
+func controlHoldActor(ctx context.Context) (control.Stamp, string, error) {
+	claims, _ := auth.ClaimsFromContext(ctx)
+	stamp := control.Stamp{Class: control.FromClaims(claims, false), Writer: control.WriterFor(claims)}
+	if stamp.Class != control.ClassManual || stamp.Validate() != nil ||
+		!strings.HasPrefix(stamp.Writer, control.WriterPrincipalPrefix) {
+		return control.Stamp{}, "", fmt.Errorf("%w: only a person signed in directly can hold control", ErrInvalidControlHold)
+	}
+	return stamp, claims.Username, nil
+}
+
+// controlPointsDocument validates the requested points and renders their stored form: either
+// the single pattern ALL, or one to MaxControlClaimPoints distinct keys, sorted.
+func controlPointsDocument(points []control.Point) (datatypes.JSON, error) {
+	if len(points) == 0 || len(points) > MaxControlClaimPoints {
+		return nil, fmt.Errorf("%w: a hold names between 1 and %d points", ErrInvalidControlHold, MaxControlClaimPoints)
+	}
+	docs := make([]controlPointDoc, 0, len(points))
+	seen := map[string]bool{}
+	for _, p := range points {
+		if err := p.Validate(); err != nil {
+			return nil, fmt.Errorf("%w: %v", ErrInvalidControlHold, err)
+		}
+		if p.Kind == control.PointAll && len(points) != 1 {
+			return nil, fmt.Errorf("%w: ALL covers every point and is named alone", ErrInvalidControlHold)
+		}
+		if len(p.Name) > maxControlPointKeyBytes || !utf8.ValidString(p.Name) {
+			return nil, fmt.Errorf("%w: a point key is at most %d bytes of UTF-8", ErrInvalidControlHold, maxControlPointKeyBytes)
+		}
+		if seen[p.Name] {
+			return nil, fmt.Errorf("%w: point %q is named twice", ErrInvalidControlHold, p.Name)
+		}
+		seen[p.Name] = true
+		docs = append(docs, controlPointDoc{Kind: string(p.Kind), Name: p.Name})
+	}
+	slices.SortFunc(docs, func(a, b controlPointDoc) int { return strings.Compare(a.Name, b.Name) })
+	out, err := json.Marshal(docs)
+	return datatypes.JSON(out), err
+}
+
+func controlHoldReason(reason string) (string, error) {
+	reason = strings.TrimSpace(reason)
+	if reason == "" || len(reason) > MaxControlHoldReasonBytes || !utf8.ValidString(reason) {
+		return "", fmt.Errorf("%w: a reason of 1 to %d bytes is required", ErrInvalidControlHold, MaxControlHoldReasonBytes)
+	}
+	return reason, nil
+}
+
+// controlLease validates a requested expiry against the database's clock and the latest the
+// hold may run to, and returns it at the stored precision.
+func controlLease(expiresAt, now, maxUntil time.Time) (time.Time, error) {
+	lease := expiresAt.UTC().Truncate(time.Microsecond)
+	if expiresAt.IsZero() || !lease.After(now) {
+		return time.Time{}, fmt.Errorf("%w: the expiry must be in the future", ErrInvalidControlHold)
+	}
+	if lease.After(maxUntil) {
+		return time.Time{}, fmt.Errorf("%w: a hold runs at most %s from its placement", ErrInvalidControlHold, MaxControlHoldDuration)
+	}
+	return lease, nil
+}
+
+// resolvedControlScope is a scope checked against the tenant's data.
+type resolvedControlScope struct {
+	kind       ControlScopeKind
+	ref        string
+	anchors    rdb.Anchors
+	groupToken string
+	version    int32
+}
+
+func (s resolvedControlScope) group() bool { return s.kind == ControlScopeGroupVersion }
+
+// resolveControlScope refuses a scope a hold cannot be resolved against, and returns the stored
+// reference and the anchors to stamp. Only a device and a published version of a dynamic group
+// of devices can be held in this build; every other kind is refused rather than stored for a
+// reader that could not resolve it.
+//
+// The device is read under the CALLER's context, so a member with limited access cannot name
+// a device it cannot see. Its anchors and the group are read as facts.
+func (api *Api) resolveControlScope(ctx context.Context, db *gorm.DB, scope ControlScope) (*resolvedControlScope, error) {
+	switch scope.Kind {
+	case ControlScopeDevice:
+		if scope.Token == "" || scope.Version != 0 {
+			return nil, fmt.Errorf("%w: a device scope names a device token and no version", ErrInvalidControlHold)
+		}
+		var devices []Device
+		if err := db.WithContext(ctx).Select("id").Where("token = ?", scope.Token).Limit(1).Find(&devices).Error; err != nil {
+			return nil, err
+		}
+		if len(devices) == 0 {
+			return nil, fmt.Errorf("%w: device %q", ErrControlScopeUnresolved, scope.Token)
+		}
+		anchors, err := api.deviceScopeAnchors(controlFactContext(ctx), devices[0].ID)
+		if err != nil {
+			return nil, err
+		}
+		return &resolvedControlScope{kind: scope.Kind, ref: controlDeviceScopeRef(devices[0].ID), anchors: anchors}, nil
+	case ControlScopeGroupVersion:
+		if scope.Token == "" || scope.Version < 1 {
+			return nil, fmt.Errorf("%w: a group scope names a group token and a published version", ErrInvalidControlHold)
+		}
+		resolves, err := controlGroupVersionResolves(db.WithContext(controlFactContext(ctx)), scope.Token, scope.Version)
+		if err != nil {
+			return nil, err
+		}
+		if !resolves {
+			return nil, fmt.Errorf("%w: no published version %d of a dynamic group of devices %q",
+				ErrControlScopeUnresolved, scope.Version, scope.Token)
+		}
+		return &resolvedControlScope{kind: scope.Kind, ref: controlGroupScopeRef(scope.Token, scope.Version),
+			anchors: rdb.Anchors{groupAnchor(scope.Token)}, groupToken: scope.Token, version: scope.Version}, nil
+	default:
+		return nil, fmt.Errorf("%w: scope kind %q cannot be held", ErrInvalidControlHold, scope.Kind)
+	}
+}
+
+// controlGroupVersionResolves reports whether token@version is a published version of a
+// dynamic group of devices.
+func controlGroupVersionResolves(db *gorm.DB, token string, version int32) (bool, error) {
+	var groups []EntityGroup
+	if err := db.Where("token = ?", token).Limit(1).Find(&groups).Error; err != nil {
+		return false, err
+	}
+	if len(groups) == 0 || groups[0].MemberType != string(entity.TypeDevice) ||
+		MembershipMode(groups[0].MembershipMode) != MembershipDynamic {
+		return false, nil
+	}
+	var n int64
+	err := db.Model(&EntityGroupVersion{}).Where("entity_group_id = ? AND version = ?", groups[0].ID, version).Count(&n).Error
+	return n > 0, err
+}
+
+// parseControlGroupScopeRef reads a GROUP_VERSION scope_ref back into its token and version.
+func parseControlGroupScopeRef(ref string) (string, int32, bool) {
+	i := strings.LastIndex(ref, "@")
+	if i <= 0 {
+		return "", 0, false
+	}
+	version, err := strconv.ParseInt(ref[i+1:], 10, 32)
+	if err != nil || version < 1 {
+		return "", 0, false
+	}
+	return ref[:i], int32(version), true
+}
+
+// controlHoldReferencesOnTx counts the unreleased claims placed on groupToken@version: the
+// control half of the enrollment refcount (scopeRefcountOnTx). A lapsed claim counts until it
+// is marked EXPIRED, deliberately: the count then changes only in a transaction that also
+// reconciles the enrollment (a release, or the sweep that marks the lapse), so the read-model
+// can never be left materialized by a reference that silently stopped counting.
+func controlHoldReferencesOnTx(tx *gorm.DB, groupToken string, version int32) (int64, error) {
+	var n int64
+	err := tx.WithContext(controlFactContext(tx.Statement.Context)).Model(&ControlClaim{}).
+		Where("scope_kind = ? AND scope_ref = ? AND released_at IS NULL",
+			string(ControlScopeGroupVersion), controlGroupScopeRef(groupToken, version)).
+		Count(&n).Error
+	return n, err
+}
+
+// reconcileControlHoldScopesOnTx brings the membership enrollment of each group-version scope
+// into line after its hold reference changed: materialized while a claim or anything else
+// references it, torn down when the last reference went. A scope whose group or version no
+// longer exists is skipped: its rows went with the group, and a claim on it stays readable as
+// unresolved rather than failing every later change of that claim.
+func (api *Api) reconcileControlHoldScopesOnTx(ctx context.Context, tx *gorm.DB, refs []string) ([]membershipEviction, bool, error) {
+	affected := make([]ruleScope, 0, len(refs))
+	for _, ref := range refs {
+		token, version, ok := parseControlGroupScopeRef(ref)
+		if !ok {
+			return nil, false, fmt.Errorf("control claim scope %q is not a group version", ref)
+		}
+		resolves, err := controlGroupVersionResolves(tx, token, version)
+		if err != nil {
+			return nil, false, err
+		}
+		if resolves && !slices.Contains(affected, ruleScope{Token: token, Version: version}) {
+			affected = append(affected, ruleScope{Token: token, Version: version})
+		}
+	}
+	return api.reconcileEnrollmentOnTx(ctx, tx, affected)
+}
+
+// PlaceControlHold places a control hold on a device or a published group version, held by the
+// caller at class MANUAL until req.ExpiresAt. It returns the stored claim.
+//
+// 🔴 The hold RECORDS. Placing one refuses, delays and cancels nothing in this build.
+//
+// A group-version hold keeps that version's membership materialized (it is a reference in the
+// enrollment refcount), in the same transaction as the claim, so a reader resolving the claim
+// to devices never finds a claim whose members are not there.
+func (api *Api) PlaceControlHold(ctx context.Context, req *ControlHoldPlaceRequest) (*ControlClaim, error) {
+	if req == nil {
+		return nil, fmt.Errorf("%w: no request", ErrInvalidControlHold)
+	}
+	holder, actor, err := controlHoldActor(ctx)
+	if err != nil {
+		return nil, err
+	}
+	points, err := controlPointsDocument(req.Points)
+	if err != nil {
+		return nil, err
+	}
+	reason, err := controlHoldReason(req.Reason)
+	if err != nil {
+		return nil, err
+	}
+	// Before any lock: a request naming nothing fails without queueing on the family.
+	scope, err := api.resolveControlScope(ctx, api.RDB.DB(ctx), req.Scope)
+	if err != nil {
+		return nil, err
+	}
+	var claim *ControlClaim
+	var evictions []membershipEviction
+	var changed bool
+	err = api.runControlClaimTx(ctx, scope.group(), func(tx *gorm.DB, now time.Time) error {
+		factCtx := controlFactContext(tx.Statement.Context)
+		fact := tx.WithContext(factCtx)
+		lease, err := controlLease(req.ExpiresAt, now, now.Add(MaxControlHoldDuration))
+		if err != nil {
+			return err
+		}
+		if scope.group() {
+			// Again under the family lock: the group may have gone while this waited, and a
+			// claim must not be stored against a version registration would then fail on. (A
+			// device's row id is never reused, so a device deleted meanwhile leaves a claim
+			// that resolves to nothing, which is what it would become anyway.)
+			resolves, err := controlGroupVersionResolves(fact, scope.groupToken, scope.version)
+			if err != nil {
+				return err
+			}
+			if !resolves {
+				return fmt.Errorf("%w: %q", ErrControlScopeUnresolved, scope.ref)
+			}
+		}
+		var live int64
+		if err := fact.Model(&ControlClaim{}).Where("released_at IS NULL AND lease_until > ?", now).Count(&live).Error; err != nil {
+			return err
+		}
+		if live >= MaxLiveControlClaims {
+			return limit.Exceeded("live control claims", int(live)+1, MaxLiveControlClaims)
+		}
+		generation, err := bumpControlClaimHeadTx(fact, now)
+		if err != nil {
+			return err
+		}
+		claim = &ControlClaim{
+			Token:      uuid.New().String(),
+			HolderKind: ControlHolderPrincipal, HolderRef: holder.Writer,
+			Purpose: string(control.PurposeHold), Class: string(holder.Class),
+			ScopeKind: string(scope.kind), ScopeRef: scope.ref, Points: points, Reason: reason,
+			AcquiredAt: now, LeaseUntil: lease, MaxUntil: now.Add(MaxControlHoldDuration),
+			AcquiredGeneration: generation, ScopeAnchors: scope.anchors, CreatedBy: actor,
+		}
+		if err := tx.Create(claim).Error; err != nil {
+			return err
+		}
+		if scope.group() {
+			evictions, changed, err = api.reconcileControlHoldScopesOnTx(factCtx, fact, []string{scope.ref})
+		}
+		return err
+	})
+	if err != nil {
+		return nil, err
+	}
+	api.fireScopingEvictions(ctx, evictions, changed)
+	return claim, nil
+}
+
+// controlClaimByToken reads one claim under the caller's context, so a member with limited
+// access finds only a claim in its scope. An unknown token is gorm.ErrRecordNotFound.
+func controlClaimByToken(db *gorm.DB, token string) (*ControlClaim, error) {
+	var claims []ControlClaim
+	if err := db.Where("token = ?", token).Limit(1).Find(&claims).Error; err != nil {
+		return nil, err
+	}
+	if len(claims) == 0 {
+		return nil, fmt.Errorf("%w: control claim %q", gorm.ErrRecordNotFound, token)
+	}
+	return &claims[0], nil
+}
+
+// ControlClaimByToken returns the claim with this token, live or not.
+func (api *Api) ControlClaimByToken(ctx context.Context, token string) (*ControlClaim, error) {
+	return controlClaimByToken(api.RDB.DB(ctx), token)
+}
+
+// changeControlHold is the shared shape of a renewal and a release: read the claim to learn
+// whether it is group-scoped (a claim's scope never changes, and the family lock has to be
+// taken before the claims lock), then re-read it under the locks and apply change. change
+// returns the columns to write, or nil to leave the claim exactly as it is.
+func (api *Api) changeControlHold(ctx context.Context, token string,
+	change func(tx *gorm.DB, claim *ControlClaim, now time.Time) (map[string]any, error)) (*ControlClaim, error) {
+	seen, err := api.ControlClaimByToken(ctx, token)
+	if err != nil {
+		return nil, err
+	}
+	group := seen.ScopeKind == string(ControlScopeGroupVersion)
+	var claim *ControlClaim
+	var evictions []membershipEviction
+	var changed bool
+	err = api.runControlClaimTx(ctx, group, func(tx *gorm.DB, now time.Time) error {
+		factCtx := controlFactContext(tx.Statement.Context)
+		fact := tx.WithContext(factCtx)
+		var err error
+		if claim, err = controlClaimByToken(tx, token); err != nil {
+			return err
+		}
+		if claim.Purpose != string(control.PurposeHold) {
+			return fmt.Errorf("%w: claim %q is not a control hold", ErrInvalidControlHold, token)
+		}
+		updates, err := change(tx, claim, now)
+		if err != nil || updates == nil {
+			return err
+		}
+		generation, err := bumpControlClaimHeadTx(fact, now)
+		if err != nil {
+			return err
+		}
+		if _, releasing := updates["released_at"]; releasing {
+			updates["released_generation"] = generation
+		}
+		res := tx.Model(&ControlClaim{}).Where("id = ? AND released_at IS NULL", claim.ID).Updates(updates)
+		if res.Error != nil {
+			return res.Error
+		}
+		if res.RowsAffected != 1 {
+			return fmt.Errorf("control claim %q changed under the control claims lock", token)
+		}
+		if claim, err = controlClaimByToken(tx, token); err != nil {
+			return err
+		}
+		if group {
+			evictions, changed, err = api.reconcileControlHoldScopesOnTx(factCtx, fact, []string{claim.ScopeRef})
+		}
+		return err
+	})
+	if err != nil {
+		return nil, err
+	}
+	api.fireScopingEvictions(ctx, evictions, changed)
+	return claim, nil
+}
+
+// RenewControlHold moves a live hold's expiry, earlier or later, never past the latest the hold
+// may run to (MaxControlHoldDuration from its placement). A hold that was released or has
+// lapsed is refused with ErrControlHoldNotLive: place a new one. Any person who can see the
+// hold may renew it; who placed it does not matter.
+//
+// Renewing a group-version hold re-materializes the version's membership when it is not there
+// (a pod of the previous release may have torn it down), and is refused with
+// ErrControlScopeUnresolved when the group or the version no longer exists.
+func (api *Api) RenewControlHold(ctx context.Context, token string, expiresAt time.Time) (*ControlClaim, error) {
+	if _, _, err := controlHoldActor(ctx); err != nil {
+		return nil, err
+	}
+	return api.changeControlHold(ctx, token, func(tx *gorm.DB, claim *ControlClaim, now time.Time) (map[string]any, error) {
+		if !claim.LiveAt(now) {
+			return nil, fmt.Errorf("%w: %q", ErrControlHoldNotLive, token)
+		}
+		lease, err := controlLease(expiresAt, now, claim.MaxUntil)
+		if err != nil {
+			return nil, err
+		}
+		if claim.ScopeKind == string(ControlScopeGroupVersion) {
+			groupToken, version, ok := parseControlGroupScopeRef(claim.ScopeRef)
+			resolves := false
+			if ok {
+				if resolves, err = controlGroupVersionResolves(tx.WithContext(controlFactContext(tx.Statement.Context)), groupToken, version); err != nil {
+					return nil, err
+				}
+			}
+			if !resolves {
+				return nil, fmt.Errorf("%w: %q", ErrControlScopeUnresolved, claim.ScopeRef)
+			}
+		}
+		return map[string]any{"lease_until": lease}, nil
+	})
+}
+
+// ReleaseControlHold ends a hold now. Releasing a hold that is already released changes
+// nothing and returns it as it is; releasing one whose lease has run out records the release.
+// Any person who can see the hold may release it; who placed it does not matter.
+//
+// Releasing the last reference to a group version tears its materialized membership down in
+// the same transaction.
+func (api *Api) ReleaseControlHold(ctx context.Context, token string) (*ControlClaim, error) {
+	_, actor, err := controlHoldActor(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return api.changeControlHold(ctx, token, func(_ *gorm.DB, claim *ControlClaim, now time.Time) (map[string]any, error) {
+		if claim.ReleasedAt.Valid {
+			return nil, nil
+		}
+		return map[string]any{"released_at": now, "released_by": actor, "release_reason": ControlReleaseReleased}, nil
+	})
+}
+
+// SweepExpiredControlClaims marks up to controlClaimSweepBatch of the tenant's lapsed claims
+// EXPIRED and tears down the membership of each group version whose last reference that
+// removes. It returns how many it marked; a caller with more to do calls again.
+//
+// Marking changes no verdict: a lapsed claim stopped being live when its lease ran out. It
+// exists so the unreleased set, which the live-scope index and the enrollment refcount read,
+// does not keep growing, and so a held group version is let go.
+//
+// ctx names the tenant; the sweep acts as the platform, not as a member.
+func (api *Api) SweepExpiredControlClaims(ctx context.Context) (int, error) {
+	var marked int
+	var evictions []membershipEviction
+	var changed bool
+	err := api.runControlClaimTx(controlFactContext(ctx), true, func(tx *gorm.DB, now time.Time) error {
+		marked, evictions, changed = 0, nil, false
+		var lapsed []ControlClaim
+		if err := tx.Select("id", "scope_kind", "scope_ref").Where("released_at IS NULL AND lease_until <= ?", now).
+			Order("id").Limit(controlClaimSweepBatch).Find(&lapsed).Error; err != nil {
+			return err
+		}
+		if len(lapsed) == 0 {
+			return nil
+		}
+		generation, err := bumpControlClaimHeadTx(tx, now)
+		if err != nil {
+			return err
+		}
+		ids := make([]uint, 0, len(lapsed))
+		var refs []string
+		for _, c := range lapsed {
+			ids = append(ids, c.ID)
+			if c.ScopeKind == string(ControlScopeGroupVersion) && !slices.Contains(refs, c.ScopeRef) {
+				refs = append(refs, c.ScopeRef)
+			}
+		}
+		res := tx.Model(&ControlClaim{}).Where("id IN ? AND released_at IS NULL", ids).Updates(map[string]any{
+			"released_at": now, "release_reason": ControlReleaseExpired, "released_generation": generation})
+		if res.Error != nil {
+			return res.Error
+		}
+		marked = int(res.RowsAffected)
+		evictions, changed, err = api.reconcileControlHoldScopesOnTx(tx.Statement.Context, tx, refs)
+		return err
+	})
+	if err != nil {
+		return 0, err
+	}
+	api.fireScopingEvictions(ctx, evictions, changed)
+	return marked, nil
+}
+
+// ControlClaims lists claims, newest acquisition first. A member with limited access sees the
+// claims in its scope.
+func (api *Api) ControlClaims(ctx context.Context, criteria ControlClaimSearchCriteria) (*ControlClaimSearchResults, error) {
+	base := api.RDB.DB(ctx)
+	var scopeKind, scopeRef string
+	if criteria.Scope != nil {
+		scope, err := api.resolveControlScope(ctx, base, *criteria.Scope)
+		switch {
+		case errors.Is(err, ErrControlScopeUnresolved):
+			return &ControlClaimSearchResults{Results: []ControlClaim{}}, nil
+		case err != nil:
+			return nil, err
+		}
+		scopeKind, scopeRef = string(scope.kind), scope.ref
+	}
+	var now time.Time
+	if criteria.LiveOnly {
+		var err error
+		if now, err = controlClaimNow(base); err != nil {
+			return nil, err
+		}
+	}
+	results := make([]ControlClaim, 0)
+	db, pag := api.RDB.ListOf(ctx, &ControlClaim{}, func(q *gorm.DB) *gorm.DB {
+		if criteria.Scope != nil {
+			q = q.Where("control_claims.scope_kind = ? AND control_claims.scope_ref = ?", scopeKind, scopeRef)
+		}
+		if criteria.LiveOnly {
+			q = q.Where("control_claims.released_at IS NULL AND control_claims.lease_until > ?", now)
+		}
+		return q
+	}, criteria.Pagination)
+	db.Find(&results)
+	if db.Error != nil {
+		return nil, db.Error
+	}
+	return &ControlClaimSearchResults{Results: results, Pagination: pag}, nil
+}

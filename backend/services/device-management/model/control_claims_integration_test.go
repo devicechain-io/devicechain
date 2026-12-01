@@ -1,0 +1,600 @@
+// Copyright The DeviceChain Authors
+// SPDX-License-Identifier: Apache-2.0
+
+//go:build integration
+
+package model
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"sort"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/devicechain-io/dc-device-management/schema"
+	"github.com/devicechain-io/dc-microservice/auth"
+	"github.com/devicechain-io/dc-microservice/control"
+	"github.com/devicechain-io/dc-microservice/core"
+	"github.com/devicechain-io/dc-microservice/entity"
+	"github.com/devicechain-io/dc-microservice/limit"
+	"github.com/devicechain-io/dc-microservice/rdb"
+	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
+)
+
+// controlPG is the control-claim fixture on a real server, through the real migration chain: a
+// fresh tenant with two devices and the group "arid" (climate == "arid", published at v1,
+// referenced by nothing). d-arid is a member, d-humid is not. The clock is the database's.
+func controlPG(t *testing.T) (*Api, context.Context, string) {
+	t.Helper()
+	api := NewApi(newPostgresRdbManager(t))
+	tenant := fmt.Sprintf("ctl%d", time.Now().UnixNano())
+	ctx, cancel := context.WithTimeout(attributeTestTenant(tenant), 120*time.Second)
+	t.Cleanup(cancel)
+	_, err := api.CreateDeviceType(ctx, &DeviceTypeCreateRequest{Token: "sensor"})
+	require.NoError(t, err)
+	seedDevice(t, api, ctx, "d-arid")
+	seedDevice(t, api, ctx, "d-humid")
+	setSharedClimate(t, api, ctx, "d-arid", "arid")
+	setSharedClimate(t, api, ctx, "d-humid", "humid")
+	publishAridGroup(t, api, ctx, "arid")
+	return api, ctx, tenant
+}
+
+func pgDeviceHold(token string) *ControlHoldPlaceRequest {
+	return &ControlHoldPlaceRequest{Scope: ControlScope{Kind: ControlScopeDevice, Token: token},
+		Points: []control.Point{{Kind: control.PointAll}}, Reason: "pump service", ExpiresAt: time.Now().Add(time.Hour)}
+}
+
+func pgGroupHold(token string, version int32) *ControlHoldPlaceRequest {
+	return &ControlHoldPlaceRequest{Scope: ControlScope{Kind: ControlScopeGroupVersion, Token: token, Version: version},
+		Points: []control.Point{{Kind: control.PointKey, Name: "setpoint"}}, Reason: "site work", ExpiresAt: time.Now().Add(time.Hour)}
+}
+
+// advisoryLocks counts the transaction-level advisory locks on key across every backend.
+func advisoryLocks(t *testing.T, db *gorm.DB, key int64, granted bool) int64 {
+	t.Helper()
+	var n int64
+	require.NoError(t, db.Raw(`SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND objsubid = 1
+		AND classid::bigint = ((?::bigint >> 32) & 4294967295) AND objid::bigint = (?::bigint & 4294967295) AND granted = ?`,
+		key, key, granted).Scan(&n).Error)
+	return n
+}
+
+func deviceFamilyKey(tenant string) int64 {
+	return rdb.AdvisoryLockKey(tenant + "\x00" + string(entity.TypeDevice))
+}
+
+// holdAdvisory takes key in its own transaction and returns the function that lets it go.
+func holdAdvisory(t *testing.T, api *Api, key int64) func() {
+	t.Helper()
+	tx := api.RDB.Database.WithContext(core.WithSystemContext(context.Background())).Begin()
+	require.NoError(t, tx.Error)
+	require.NoError(t, tx.Exec("SELECT pg_advisory_xact_lock(?)", key).Error)
+	var once sync.Once
+	release := func() { once.Do(func() { _ = tx.Rollback().Error }) }
+	t.Cleanup(release)
+	return release
+}
+
+// TestControlClaimTablesOnPostgres runs the appended migration through the real chain and
+// asserts what SQLite cannot: the column types, the partial index, that nothing but tables and
+// indexes was created, and that a second pass over the built schema changes nothing.
+func TestControlClaimTablesOnPostgres(t *testing.T) {
+	api := NewApi(newPostgresRdbManager(t))
+	sys := api.RDB.Database.WithContext(core.WithSystemContext(context.Background()))
+	type column struct {
+		ColumnName, UdtName, IsNullable string
+		CharacterMaximumLength          *int
+		ColumnDefault                   *string
+	}
+	shape := func() map[string]string {
+		var cols []column
+		require.NoError(t, sys.Raw(`SELECT table_name || '.' || column_name AS column_name, udt_name, is_nullable, character_maximum_length, column_default
+			FROM information_schema.columns WHERE table_schema = 'device-management' AND table_name LIKE 'control\_claim%'`).Scan(&cols).Error)
+		out := map[string]string{}
+		for _, c := range cols {
+			desc := c.UdtName
+			if c.CharacterMaximumLength != nil {
+				desc += fmt.Sprintf("(%d)", *c.CharacterMaximumLength)
+			}
+			if c.IsNullable == "NO" {
+				desc += " not null"
+			}
+			if c.ColumnDefault != nil && !strings.HasPrefix(*c.ColumnDefault, "nextval(") {
+				desc += " default " + *c.ColumnDefault
+			}
+			out[c.ColumnName] = desc
+		}
+		return out
+	}
+	want := map[string]string{
+		"control_claims.id": "int8 not null", "control_claims.tenant_id": "varchar(128) not null", "control_claims.token": "varchar(128) not null",
+		"control_claims.holder_kind": "varchar(16) not null", "control_claims.holder_ref": "varchar(512) not null",
+		"control_claims.purpose": "varchar(16) not null", "control_claims.class": "varchar(16) not null",
+		"control_claims.scope_kind": "varchar(16) not null", "control_claims.scope_ref": "varchar(160) not null",
+		"control_claims.points": "jsonb not null", "control_claims.reason": "text not null",
+		"control_claims.acquired_at": "timestamptz not null", "control_claims.lease_until": "timestamptz not null",
+		"control_claims.max_until": "timestamptz not null", "control_claims.acquired_generation": "int8 not null",
+		"control_claims.released_at": "timestamptz", "control_claims.released_by": "varchar(320)",
+		"control_claims.release_reason": "varchar(16)", "control_claims.released_generation": "int8",
+		"control_claims.scope_anchors": "_text", "control_claims.created_by": "varchar(320) not null",
+		"control_claim_heads.tenant_id": "varchar(128) not null", "control_claim_heads.generation": "int8 not null",
+		"control_claim_heads.required_protocol": "int4 not null", "control_claim_heads.updated_at": "timestamptz",
+		"control_claim_events.id": "int8 not null", "control_claim_events.tenant_id": "varchar(128) not null",
+		"control_claim_events.claim_token": "varchar(128) not null default ''::character varying",
+		"control_claim_events.path":        "varchar(32) not null", "control_claim_events.class": "varchar(16) not null",
+		"control_claim_events.outcome": "varchar(24) not null", "control_claim_events.bucket_hour": "timestamptz not null",
+		"control_claim_events.effects": "int8 not null", "control_claim_events.updated_at": "timestamptz",
+	}
+	require.Equal(t, want, shape())
+
+	// The live models declare exactly those columns, type for type. SQLite stores every width
+	// alike, so only here does a model whose size or nullability drifted from the migration show.
+	base := map[string]string{"bigint": "int8", "bigserial": "int8", "integer": "int4", "text": "text", "jsonb": "jsonb",
+		"text[]": "_text", "timestamptz": "timestamptz"}
+	var modelColumns int
+	for _, m := range controlClaimModels {
+		stmt := &gorm.Statement{DB: sys}
+		require.NoError(t, stmt.Parse(m))
+		for _, f := range stmt.Schema.Fields {
+			if f.DBName == "" {
+				continue
+			}
+			modelColumns++
+			name := m.(interface{ TableName() string }).TableName() + "." + f.DBName
+			declared := strings.ToLower(strings.Fields(string(sys.Migrator().FullDataTypeOf(f).SQL))[0])
+			if mapped, ok := base[declared]; ok {
+				declared = mapped
+			}
+			require.True(t, strings.HasPrefix(declared, "varchar(") || base[declared] != "" || declared == "int8" || declared == "int4" || declared == "_text",
+				"%s declares a type this comparison does not know: %s", name, declared)
+			if f.NotNull || f.PrimaryKey {
+				declared += " not null"
+			}
+			built, _, _ := strings.Cut(want[name], " default ")
+			require.Equal(t, built, declared, "%s: the model and the migration disagree", name)
+		}
+	}
+	require.Equal(t, len(want), modelColumns)
+
+	indexes := func() map[string]string {
+		type index struct{ Indexname, Indexdef string }
+		var rows []index
+		require.NoError(t, sys.Raw(`SELECT indexname, indexdef FROM pg_indexes WHERE schemaname = 'device-management' AND tablename LIKE 'control\_claim%'`).Scan(&rows).Error)
+		out := map[string]string{}
+		for _, r := range rows {
+			out[r.Indexname] = r.Indexdef[strings.Index(r.Indexdef, " USING "):]
+		}
+		return out
+	}
+	wantIndexes := map[string]string{
+		"control_claims_pkey":             " USING btree (id)",
+		"uix_control_claims_tenant_token": " USING btree (tenant_id, token)",
+		"idx_control_claims_live_scope":   " USING btree (tenant_id, scope_kind, scope_ref) WHERE (released_at IS NULL)",
+		"control_claim_heads_pkey":        " USING btree (tenant_id)",
+		"control_claim_events_pkey":       " USING btree (id)",
+		"uix_control_claim_events_bucket": " USING btree (tenant_id, claim_token, path, class, outcome, bucket_hour)",
+	}
+	require.Equal(t, wantIndexes, indexes())
+
+	// No trigger, no foreign key, no CHECK: nothing here can refuse or cascade.
+	var triggers, constraints int64
+	require.NoError(t, sys.Raw(`SELECT count(*) FROM pg_trigger g JOIN pg_class c ON c.oid = g.tgrelid JOIN pg_namespace n ON n.oid = c.relnamespace
+		WHERE n.nspname = 'device-management' AND c.relname LIKE 'control\_claim%'`).Scan(&triggers).Error)
+	require.Zero(t, triggers)
+	require.NoError(t, sys.Raw(`SELECT count(*) FROM pg_constraint k JOIN pg_class c ON c.oid = k.conrelid JOIN pg_namespace n ON n.oid = c.relnamespace
+		WHERE n.nspname = 'device-management' AND c.relname LIKE 'control\_claim%' AND k.contype NOT IN ('p', 'u', 'n')`).Scan(&constraints).Error)
+	require.Zero(t, constraints)
+
+	// A replay over the built schema, with rows in it, changes nothing and loses nothing.
+	tenant := fmt.Sprintf("ctlreplay%d", time.Now().UnixNano())
+	ctx := core.WithTenant(context.Background(), tenant)
+	require.NoError(t, api.RDB.DB(ctx).Create(&ControlClaimHead{Generation: 7, RequiredProtocol: 1}).Error)
+	m := schema.NewControlClaimsSchema()
+	require.NoError(t, m.Migrate(sys))
+	require.NoError(t, m.Migrate(sys))
+	require.Equal(t, want, shape())
+	require.Equal(t, wantIndexes, indexes())
+	g, err := api.ControlClaimGeneration(ctx)
+	require.NoError(t, err)
+	require.Equal(t, int64(7), g)
+}
+
+func TestControlHoldRoundTripOnPostgres(t *testing.T) {
+	api, ctx, _ := controlPG(t)
+	before := time.Now().Add(-5 * time.Second)
+	claim, err := api.PlaceControlHold(ctx, pgDeviceHold("d-arid"))
+	require.NoError(t, err)
+	stored, err := api.ControlClaimByToken(ctx, claim.Token)
+	require.NoError(t, err)
+	require.True(t, stored.AcquiredAt.After(before) && stored.AcquiredAt.Before(time.Now().Add(5*time.Second)), "acquired on the database's clock")
+	require.True(t, stored.MaxUntil.Equal(stored.AcquiredAt.Add(MaxControlHoldDuration)))
+	require.True(t, stored.LeaseUntil.Equal(claim.LeaseUntil), "the stored lease is the returned one, to the microsecond")
+	require.JSONEq(t, `[{"kind":"ALL"}]`, string(stored.Points))
+	require.Equal(t, rdb.Anchors{}, stored.ScopeAnchors, "a device nobody owns is stamped with an empty set, never NULL")
+	require.Equal(t, int64(1), stored.AcquiredGeneration)
+
+	group, err := api.PlaceControlHold(ctx, pgGroupHold("arid", 1))
+	require.NoError(t, err)
+	members, enrolled := groupMaterialized(t, api, ctx, "arid", 1)
+	require.Equal(t, int64(1), members)
+	require.True(t, enrolled)
+
+	renewed, err := api.RenewControlHold(ctx, group.Token, time.Now().Add(2*time.Hour))
+	require.NoError(t, err)
+	require.True(t, renewed.LeaseUntil.After(group.LeaseUntil))
+	_, err = api.RenewControlHold(ctx, group.Token, stored.MaxUntil.Add(time.Hour))
+	require.ErrorIs(t, err, ErrInvalidControlHold)
+	released, err := api.ReleaseControlHold(ctx, group.Token)
+	require.NoError(t, err)
+	require.Equal(t, int64(4), released.ReleasedGeneration.Int64)
+	members, enrolled = groupMaterialized(t, api, ctx, "arid", 1)
+	require.Zero(t, members)
+	require.False(t, enrolled)
+
+	live, err := api.ControlClaims(ctx, ControlClaimSearchCriteria{LiveOnly: true})
+	require.NoError(t, err)
+	require.Len(t, live.Results, 1)
+	require.Equal(t, claim.Token, live.Results[0].Token)
+	g, err := api.ControlClaimGeneration(ctx)
+	require.NoError(t, err)
+	require.Equal(t, int64(4), g)
+}
+
+// A member whose access is limited to part of the tenant places, sees, renews and releases the
+// claims of its own scope and no others. The anchor predicate is PostgreSQL's, so this cannot
+// run on SQLite.
+func TestScopedMemberHoldsOnlyInsideItsScopeOnPostgres(t *testing.T) {
+	api, ctx, tenant := controlPG(t)
+	createDynamicGroup(t, api, ctx, "humid", `attr["climate"] == "humid"`)
+	_, err := api.PublishEntityGroup(ctx, "humid", nil, nil, "tester")
+	require.NoError(t, err)
+	member := auth.WithClaims(core.WithTenant(ctx, tenant), &auth.Claims{TokenType: auth.TokenTypeAccess, Tenant: tenant,
+		Username: "member", ScopeAnchors: []string{"group:arid"}})
+
+	mine, err := api.PlaceControlHold(member, pgGroupHold("arid", 1))
+	require.NoError(t, err, "a group in the member's scope")
+	require.Equal(t, "principal:member", mine.HolderRef)
+	members, enrolled := groupMaterialized(t, api, ctx, "arid", 1)
+	require.Equal(t, int64(1), members, "the membership is built for the member's hold although the member cannot write it")
+	require.True(t, enrolled)
+	generation, err := api.ControlClaimGeneration(ctx)
+	require.NoError(t, err)
+	require.Equal(t, int64(1), generation)
+
+	_, err = api.PlaceControlHold(member, pgGroupHold("humid", 1))
+	require.Error(t, err, "a group outside the member's scope")
+	_, err = api.PlaceControlHold(member, pgDeviceHold("d-humid"))
+	require.ErrorIs(t, err, ErrControlScopeUnresolved, "a device the member cannot see does not resolve for it")
+	generation, err = api.ControlClaimGeneration(ctx)
+	require.NoError(t, err)
+	require.Equal(t, int64(1), generation, "a refused placement rolls its generation back with it")
+	_, enrolled = groupMaterialized(t, api, ctx, "humid", 1)
+	require.False(t, enrolled, "and materializes nothing")
+
+	theirs, err := api.PlaceControlHold(ctx, pgDeviceHold("d-humid"))
+	require.NoError(t, err)
+	other, err := api.PlaceControlHold(ctx, pgGroupHold("humid", 1))
+	require.NoError(t, err)
+
+	for _, liveOnly := range []bool{false, true} {
+		seen, err := api.ControlClaims(member, ControlClaimSearchCriteria{LiveOnly: liveOnly})
+		require.NoError(t, err)
+		require.Len(t, seen.Results, 1)
+		require.Equal(t, mine.Token, seen.Results[0].Token)
+	}
+	inScope, err := api.ControlClaims(member, ControlClaimSearchCriteria{Scope: &ControlScope{Kind: ControlScopeGroupVersion, Token: "humid", Version: 1}})
+	require.NoError(t, err)
+	require.Empty(t, inScope.Results, "naming a scope outside its own shows the member nothing")
+	for _, token := range []string{theirs.Token, other.Token} {
+		_, err = api.ControlClaimByToken(member, token)
+		require.ErrorIs(t, err, gorm.ErrRecordNotFound)
+		_, err = api.RenewControlHold(member, token, time.Now().Add(2*time.Hour))
+		require.ErrorIs(t, err, gorm.ErrRecordNotFound)
+		_, err = api.ReleaseControlHold(member, token)
+		require.ErrorIs(t, err, gorm.ErrRecordNotFound)
+	}
+	all, err := api.ControlClaims(ctx, ControlClaimSearchCriteria{LiveOnly: true})
+	require.NoError(t, err)
+	require.Len(t, all.Results, 3, "the member changed nothing outside its scope")
+
+	_, err = api.RenewControlHold(member, mine.Token, time.Now().Add(2*time.Hour))
+	require.NoError(t, err)
+	released, err := api.ReleaseControlHold(member, mine.Token)
+	require.NoError(t, err)
+	require.Equal(t, "member", released.ReleasedBy.String)
+	_, enrolled = groupMaterialized(t, api, ctx, "arid", 1)
+	require.False(t, enrolled)
+
+	// Another tenant sees none of it.
+	elsewhere := attributeTestTenant(tenant + "x")
+	found, err := api.ControlClaims(elsewhere, ControlClaimSearchCriteria{})
+	require.NoError(t, err)
+	require.Empty(t, found.Results)
+	_, err = api.ReleaseControlHold(elsewhere, theirs.Token)
+	require.ErrorIs(t, err, gorm.ErrRecordNotFound)
+}
+
+// The binding lock order, observed in pg_locks: a group-scoped change waits for the device
+// family holding NOTHING of the claims lock, and holds the family while it waits for the
+// claims. A device-scoped change takes no family at all.
+func TestGroupPlacementTakesTheFamilyBeforeTheClaimsOnPostgres(t *testing.T) {
+	api, ctx, tenant := controlPG(t)
+	// Long enough that a slow machine cannot turn an observed wait into a busy refusal.
+	old := controlClaimLockTimeout
+	controlClaimLockTimeout = "60s"
+	t.Cleanup(func() { controlClaimLockTimeout = old })
+	db := api.RDB.Database.WithContext(core.WithSystemContext(context.Background()))
+	family, claims := deviceFamilyKey(tenant), controlClaimsKey(tenant)
+	place := func(req *ControlHoldPlaceRequest) <-chan error {
+		done := make(chan error, 1)
+		go func() {
+			_, err := api.PlaceControlHold(ctx, req)
+			done <- err
+		}()
+		return done
+	}
+
+	// Someone holds the family: the group placement queues on it with no claims lock at all.
+	releaseFamily := holdAdvisory(t, api, family)
+	group := place(pgGroupHold("arid", 1))
+	attributePoll(t, func() (bool, error) { return advisoryLocks(t, db, family, false) == 1, nil })
+	require.Zero(t, advisoryLocks(t, db, claims, true), "the claims lock is not taken before the family")
+	require.Zero(t, advisoryLocks(t, db, claims, false))
+	// A device-scoped placement needs no family, so the held family does not delay it.
+	select {
+	case err := <-place(pgDeviceHold("d-arid")):
+		require.NoError(t, err)
+	case <-time.After(20 * time.Second):
+		t.Fatal("a device-scoped placement waited on the membership family")
+	}
+	releaseFamily()
+	require.NoError(t, <-group)
+
+	// Someone holds the claims: the group placement holds the family while it waits.
+	releaseClaims := holdAdvisory(t, api, claims)
+	group = place(pgGroupHold("arid", 1))
+	attributePoll(t, func() (bool, error) { return advisoryLocks(t, db, claims, false) == 1, nil })
+	require.Equal(t, int64(1), advisoryLocks(t, db, family, true), "it took the family first")
+	require.Zero(t, advisoryLocks(t, db, family, false))
+	releaseClaims()
+	require.NoError(t, <-group)
+
+	g, err := api.ControlClaimGeneration(ctx)
+	require.NoError(t, err)
+	require.Equal(t, int64(3), g)
+}
+
+// A claim change that cannot take its locks fails as busy, having written nothing; it never
+// waits without bound behind another claim change or a membership rebuild.
+func TestControlClaimChangeIsBusyNotStuckOnPostgres(t *testing.T) {
+	api, ctx, tenant := controlPG(t)
+	claim, err := api.PlaceControlHold(ctx, pgDeviceHold("d-arid"))
+	require.NoError(t, err)
+
+	release := holdAdvisory(t, api, controlClaimsKey(tenant))
+	started := time.Now()
+	_, err = api.PlaceControlHold(ctx, pgDeviceHold("d-humid"))
+	require.ErrorIs(t, err, ErrControlClaimsBusy)
+	require.Less(t, time.Since(started), 10*time.Second)
+	_, err = api.ReleaseControlHold(ctx, claim.Token)
+	require.ErrorIs(t, err, ErrControlClaimsBusy)
+	release()
+
+	g, err := api.ControlClaimGeneration(ctx)
+	require.NoError(t, err)
+	require.Equal(t, int64(1), g, "a busy change moved nothing")
+	require.Equal(t, int64(1), countOf(t, api, ctx, &ControlClaim{}))
+	stored, err := api.ControlClaimByToken(ctx, claim.Token)
+	require.NoError(t, err)
+	require.False(t, stored.ReleasedAt.Valid)
+
+	releaseFamily := holdAdvisory(t, api, deviceFamilyKey(tenant))
+	_, err = api.PlaceControlHold(ctx, pgGroupHold("arid", 1))
+	require.ErrorIs(t, err, ErrControlClaimsBusy)
+	releaseFamily()
+	_, err = api.PlaceControlHold(ctx, pgGroupHold("arid", 1))
+	require.NoError(t, err)
+}
+
+// Concurrent placements serialize on the claims lock: each gets its own generation, and the
+// per-tenant bound admits exactly as many as it has room for.
+func TestConcurrentPlacementsAreSerializedOnPostgres(t *testing.T) {
+	api, ctx, _ := controlPG(t)
+	const writers = 12
+	run := func() []error {
+		errs := make([]error, writers)
+		var wg sync.WaitGroup
+		for i := 0; i < writers; i++ {
+			wg.Add(1)
+			go func(i int) {
+				defer wg.Done()
+				_, errs[i] = api.PlaceControlHold(ctx, pgDeviceHold("d-arid"))
+			}(i)
+		}
+		wg.Wait()
+		return errs
+	}
+	for _, err := range run() {
+		require.NoError(t, err)
+	}
+	var generations []int64
+	require.NoError(t, api.RDB.DB(ctx).Model(&ControlClaim{}).Order("acquired_generation").Pluck("acquired_generation", &generations).Error)
+	want := make([]int64, writers)
+	for i := range want {
+		want[i] = int64(i + 1)
+	}
+	require.Equal(t, want, generations, "one generation per placement, none shared and none skipped")
+
+	// Leave room for exactly three more.
+	now, err := fleetDBNow(api.RDB.DB(ctx))
+	require.NoError(t, err)
+	seed := make([]ControlClaim, 0, MaxLiveControlClaims)
+	for i := 0; i < MaxLiveControlClaims-writers-3; i++ {
+		seed = append(seed, ControlClaim{Token: fmt.Sprintf("seed-%d", i), HolderKind: ControlHolderPrincipal, HolderRef: "principal:tester",
+			Purpose: string(control.PurposeHold), Class: string(control.ClassManual), ScopeKind: string(ControlScopeDevice), ScopeRef: "0",
+			Points: []byte(`[{"kind":"ALL"}]`), Reason: "seed", AcquiredAt: now, LeaseUntil: now.Add(time.Hour),
+			MaxUntil: now.Add(MaxControlHoldDuration), AcquiredGeneration: 1, ScopeAnchors: rdb.Anchors{}, CreatedBy: "tester"})
+	}
+	require.NoError(t, api.RDB.DB(ctx).CreateInBatches(seed, 200).Error)
+	admitted, refused := 0, 0
+	for _, err := range run() {
+		var over *limit.Error
+		switch {
+		case err == nil:
+			admitted++
+		case errors.As(err, &over):
+			refused++
+		default:
+			t.Fatalf("unexpected placement error: %v", err)
+		}
+	}
+	require.Equal(t, 3, admitted, "the bound admits exactly the room it has, however many race for it")
+	require.Equal(t, writers-3, refused)
+	live, err := api.ControlClaims(ctx, ControlClaimSearchCriteria{LiveOnly: true})
+	require.NoError(t, err)
+	require.Equal(t, int32(MaxLiveControlClaims), live.Pagination.TotalRecords)
+}
+
+// Expiry on the database's own clock: a lapsed hold stops being live with no write, and the
+// sweep marks it and lets its group version go.
+func TestControlHoldLapsesOnTheDatabaseClockOnPostgres(t *testing.T) {
+	api, ctx, _ := controlPG(t)
+	req := pgGroupHold("arid", 1)
+	req.ExpiresAt = time.Now().Add(1500 * time.Millisecond)
+	claim, err := api.PlaceControlHold(ctx, req)
+	require.NoError(t, err)
+	n, err := api.SweepExpiredControlClaims(ctx)
+	require.NoError(t, err)
+	require.Zero(t, n, "a live hold is not swept")
+
+	attributePoll(t, func() (bool, error) {
+		live, err := api.ControlClaims(ctx, ControlClaimSearchCriteria{LiveOnly: true})
+		return err == nil && len(live.Results) == 0, err
+	})
+	stored, err := api.ControlClaimByToken(ctx, claim.Token)
+	require.NoError(t, err)
+	require.False(t, stored.ReleasedAt.Valid)
+	_, enrolled := groupMaterialized(t, api, ctx, "arid", 1)
+	require.True(t, enrolled)
+	_, err = api.RenewControlHold(ctx, claim.Token, time.Now().Add(time.Hour))
+	require.ErrorIs(t, err, ErrControlHoldNotLive)
+
+	n, err = api.SweepExpiredControlClaims(ctx)
+	require.NoError(t, err)
+	require.Equal(t, 1, n)
+	stored, err = api.ControlClaimByToken(ctx, claim.Token)
+	require.NoError(t, err)
+	require.Equal(t, ControlReleaseExpired, stored.ReleaseReason.String)
+	require.Equal(t, int64(2), stored.ReleasedGeneration.Int64)
+	members, enrolled := groupMaterialized(t, api, ctx, "arid", 1)
+	require.Zero(t, members)
+	require.False(t, enrolled)
+}
+
+// Claim changes run beside everything else that takes the membership family: attribute writes
+// that move devices in and out of the held group, single and bulk device creation, access
+// scope registration and teardown, and the sweep. None may deadlock, and the read-model must
+// end exactly as an authoritative rebuild would leave it.
+func TestControlClaimChangesDoNotDeadlockWithMembershipWritersOnPostgres(t *testing.T) {
+	api, ctx, _ := controlPG(t)
+	const rounds = 40
+	var mu sync.Mutex
+	var failures []string
+	record := func(what string, err error) {
+		var busy *AttributeWriteBusyError
+		if err == nil || errors.Is(err, ErrControlClaimsBusy) || errors.As(err, &busy) {
+			return
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		failures = append(failures, what+": "+err.Error())
+	}
+	var wg sync.WaitGroup
+	worker := func(fn func(i int)) {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for i := 0; i < rounds; i++ {
+				fn(i)
+			}
+		}()
+	}
+	worker(func(int) {
+		claim, err := api.PlaceControlHold(ctx, pgGroupHold("arid", 1))
+		record("group place", err)
+		if err == nil {
+			_, err = api.RenewControlHold(ctx, claim.Token, time.Now().Add(2*time.Hour))
+			record("group renew", err)
+			_, err = api.ReleaseControlHold(ctx, claim.Token)
+			record("group release", err)
+		}
+	})
+	worker(func(int) {
+		claim, err := api.PlaceControlHold(ctx, pgDeviceHold("d-humid"))
+		record("device place", err)
+		if err == nil {
+			_, err = api.ReleaseControlHold(ctx, claim.Token)
+			record("device release", err)
+		}
+	})
+	worker(func(i int) {
+		climate := []string{"arid", "humid"}[i%2]
+		_, err := api.SetEntityAttribute(ctx, &EntityAttributeSetRequest{EntityType: entity.TypeDevice.String(), Entity: "d-humid",
+			Scope: string(AttributeScopeShared), AttrKey: "climate", ValueType: string(AttributeValueString), Value: &climate})
+		record("attribute write", err)
+	})
+	worker(func(i int) {
+		_, err := api.CreateDevice(ctx, &DeviceCreateRequest{Token: fmt.Sprintf("single-%d", i), DeviceTypeToken: "sensor"})
+		record("device create", err)
+	})
+	worker(func(i int) {
+		batch := make([]*DeviceCreateRequest, 0, 3)
+		for j := 0; j < 3; j++ {
+			batch = append(batch, &DeviceCreateRequest{Token: fmt.Sprintf("bulk-%d-%d", i, j), DeviceTypeToken: "sensor"})
+		}
+		_, err := api.CreateDevices(ctx, batch)
+		record("bulk device create", err)
+	})
+	worker(func(i int) {
+		_, err := api.SetEntityGroupAccessScope(ctx, "arid", i%2 == 0)
+		record("access scope", err)
+	})
+	worker(func(int) {
+		_, err := api.SweepExpiredControlClaims(ctx)
+		record("sweep", err)
+	})
+	wg.Wait()
+	sort.Strings(failures)
+	require.Empty(t, failures)
+
+	// Settle: no access scope, one hold. The rows must be what a rebuild produces.
+	_, err := api.SetEntityGroupAccessScope(ctx, "arid", false)
+	require.NoError(t, err)
+	final, err := api.PlaceControlHold(ctx, pgGroupHold("arid", 1))
+	require.NoError(t, err)
+	memberIDs := func() []uint {
+		var ids []uint
+		require.NoError(t, api.RDB.DB(ctx).Model(&EntityGroupMembership{}).Where("group_token = ? AND selector_version = ?", "arid", 1).
+			Order("entity_id").Pluck("entity_id", &ids).Error)
+		return ids
+	}
+	maintained := memberIDs()
+	require.NotEmpty(t, maintained)
+	require.NoError(t, api.RegisterGroupVersionForScoping(ctx, "arid", 1))
+	require.Equal(t, memberIDs(), maintained, "the maintained membership equals an authoritative rebuild")
+
+	_, err = api.ReleaseControlHold(ctx, final.Token)
+	require.NoError(t, err)
+	live, err := api.ControlClaims(ctx, ControlClaimSearchCriteria{LiveOnly: true})
+	require.NoError(t, err)
+	require.Empty(t, live.Results)
+	members, enrolled := groupMaterialized(t, api, ctx, "arid", 1)
+	require.Zero(t, members, "with the last reference released the version is not materialized")
+	require.False(t, enrolled)
+}

@@ -174,6 +174,10 @@ func lockDeviceAttributes(ctx context.Context, tx *gorm.DB, id uint) error {
 	if state == nil {
 		return errors.New("device attribute protocol requires runDeviceAttributeTx")
 	}
+	// No device lock after the control claims lock (api_control_claims.go).
+	if err := controlClaimLockOrderOK(tx, ""); err != nil {
+		return err
+	}
 	if state.locked && state.owner != id {
 		return errors.New("device attribute transaction cannot own two devices")
 	}
@@ -235,6 +239,9 @@ func lockCreatedDeviceForMembership(tx *gorm.DB, id uint) (*gorm.DB, error) {
 	if _, ok := tx.Statement.ConnPool.(gorm.TxCommitter); !ok {
 		return nil, errors.New("new device membership requires a transaction")
 	}
+	if err := controlClaimLockOrderOK(tx, ""); err != nil {
+		return nil, err
+	}
 	if tx.Dialector.Name() == "postgres" {
 		if err := acquireDeviceAttributeLock(tx, id); err != nil {
 			return nil, err
@@ -263,6 +270,9 @@ func tryLockDeviceAttributes(ctx context.Context, tx *gorm.DB, id uint) (bool, e
 	state, _ := tx.Statement.Context.Value(attributeTxContextKey{}).(*attributeTxState)
 	if state == nil {
 		return false, errors.New("device attribute protocol requires runDeviceAttributeTx")
+	}
+	if err := controlClaimLockOrderOK(tx, ""); err != nil {
+		return false, err
 	}
 	if state.locked && state.owner != id {
 		return false, errors.New("device attribute transaction cannot own two devices")
