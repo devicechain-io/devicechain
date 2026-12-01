@@ -4,6 +4,7 @@
 package bootstrap
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"net/url"
@@ -54,9 +55,10 @@ type credential struct {
 // It parses each file on its own, as a plain list, rather than through client-go's
 // loader. A file client-go refuses — two users of the same name is the case that
 // matters — still has its credentials found, which is exactly when they are most
-// likely to be printed. A file that cannot be read or parsed at all contributes
-// nothing; this is the second line, not the first.
-func kubeconfigSecrets(rules *clientcmd.ClientConfigLoadingRules) []credential {
+// likely to be printed. Missing files and files that cannot be parsed contribute
+// nothing; an unresolved read fails closed. Call through kubeSecretLoads.load so
+// filesystem work cannot hold the caller indefinitely.
+func kubeconfigSecrets(rules *clientcmd.ClientConfigLoadingRules) ([]credential, error) {
 	var out []credential
 	add := func(v string, typed bool) {
 		// A setting's name need not say credential: HTTPS_PROXY is a common case.
@@ -69,9 +71,25 @@ func kubeconfigSecrets(rules *clientcmd.ClientConfigLoadingRules) []credential {
 		}
 	}
 	for _, path := range rules.GetLoadingPrecedence() {
-		b, err := os.ReadFile(path)
-		if err != nil {
+		if path == "" {
 			continue
+		}
+		fi, err := os.Stat(path)
+		if os.IsNotExist(err) {
+			continue
+		}
+		if err != nil {
+			return nil, fmt.Errorf("cannot inspect kubeconfig file")
+		}
+		if !fi.Mode().IsRegular() {
+			return nil, fmt.Errorf("kubeconfig is not a regular file")
+		}
+		b, err := os.ReadFile(path)
+		if os.IsNotExist(err) {
+			continue
+		}
+		if err != nil {
+			return nil, fmt.Errorf("cannot read kubeconfig file")
 		}
 		var cfg clientcmdv1.Config
 		if yaml.Unmarshal(b, &cfg) != nil {
@@ -103,7 +121,7 @@ func kubeconfigSecrets(rules *clientcmd.ClientConfigLoadingRules) []credential {
 			}
 		}
 	}
-	return out
+	return out, nil
 }
 
 // execArgSecrets is the credentials among an exec plugin's arguments: the value of
@@ -306,9 +324,14 @@ func strictly(events installflow.Reporter, c credential) error {
 // producer puts a kubeconfig value in an event, and a kubeconfig that cannot be
 // used is reported without client-go's reason. A credential it cannot cover is
 // warned about on w.
-func registerKubeconfigSecrets(events installflow.Reporter, w io.Writer) {
+func registerKubeconfigSecrets(ctx context.Context, events installflow.Reporter, w io.Writer) error {
+	creds, err := kubeSecretLoads.load(ctx, clientcmd.NewDefaultClientConfigLoadingRules())
+	if err != nil {
+		return fmt.Errorf("discovering kubeconfig credentials: %w; set KUBECONFIG to a readable regular file on a responsive filesystem and retry", err)
+	}
 	warnUncovered(w, "kubeconfig credential",
-		registerCredentials(events, kubeconfigSecrets(clientcmd.NewDefaultClientConfigLoadingRules())))
+		registerCredentials(events, creds))
+	return nil
 }
 
 // warnUncovered says that n values of what could not be redacted.
@@ -322,12 +345,12 @@ func warnUncovered(w io.Writer, what string, n int) {
 
 // refreshKubeconfigSecrets registers the kubeconfig's credentials again: the run
 // itself adds some, as creating a kind cluster writes the cluster's client key.
-func (r *installRun) refreshKubeconfigSecrets() {
+func (r *installRun) refreshKubeconfigSecrets(ctx context.Context) error {
 	if r == nil {
-		return
+		return nil
 	}
 	// Nil: anything it cannot cover was warned about when the run started.
-	registerKubeconfigSecrets(r.events, nil)
+	return registerKubeconfigSecrets(ctx, r.events, nil)
 }
 
 // warnings is where the engine says what it could not redact: each line a log.line

@@ -235,6 +235,10 @@ func TestPlanAndCreateOverTheWire(t *testing.T) {
 	require.Nil(t, reads.Missing)
 }
 
+// TestBulkChangeAuthorizationMatrix also carries a recorded consequence: every operation's contract
+// is HUMAN_DIRECT, and a fleet line's write is stamped MANUAL from it (model
+// TestAFleetLineStampsTheOperationsContractNotTheDriver). That is true only because the agent,
+// service-account and service rows below are refused.
 func TestBulkChangeAuthorizationMatrix(t *testing.T) {
 	withEngine(t)
 	type tc struct {
@@ -263,6 +267,14 @@ func TestBulkChangeAuthorizationMatrix(t *testing.T) {
 		{"service token", func() *auth.Claims {
 			c := person(auth.DeviceRead, auth.DeviceWrite, auth.FleetOperate)
 			c.TokenType = auth.TokenTypeService
+			return c
+		}(), false, false, model.FleetCodeAgentNotPermitted},
+		// A tenant service account's token is an access token, refused through the client id
+		// IssueServiceAccountAccess always gives it.
+		{"service account", func() *auth.Claims {
+			c := person(auth.DeviceRead, auth.DeviceWrite, auth.FleetOperate)
+			c.Username = auth.ServiceAccountSubjectPrefix + "robot"
+			c.ClientId = "robot"
 			return c
 		}(), false, false, model.FleetCodeAgentNotPermitted},
 	} {

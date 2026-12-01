@@ -155,6 +155,13 @@ para uso interno del servicio de automatización de la plataforma: cada una resp
 de servicio cuyo sujeto es ese servicio, y se rechazan las personas, los miembros con ámbito limitado
 y los agentes. Promoción: **dos versiones menores después de su entrada (predeterminado)**.
 
+En **v1.11** `dcctl doctor` entra en el nivel de vista previa: el comando, sus opciones (`--instance`,
+`--kube-context`, `--json`, `--expect-fail`, `--timeout`), los identificadores de comprobación que
+imprime (`db-secret`, `migration`, `privileges`, `serving-pods`, `config-wiring`, `config-document`,
+`runtime-load`, `broker-anonymous`), sus estados y sus códigos de salida (0, 1 y 2). No añade ninguna
+interfaz servida de la plataforma: lee el clúster. Promoción: **dos versiones menores después de su
+entrada (predeterminado)**.
+
 En **v1.10** `dcctl setup local` entra en el nivel de vista previa: los comandos `dcctl setup` y
 `dcctl setup local`, sus opciones (`--kube-context`, `--cluster`, `--compact`, `--ha`,
 `--expose-lan`, `--no-splash`), sus pantallas y sus códigos de salida (consulta
@@ -162,7 +169,7 @@ En **v1.10** `dcctl setup local` entra en el nivel de vista previa: los comandos
 después de entrar (predeterminada)**. `dcctl install` y `dcctl bootstrap`, que ejecuta, siguen
 cubiertos y no cambian.
 
-Los comandos `dcctl intent list`, `dcctl intent get` y `dcctl intent versions` se incorporan al nivel Preview con sus opciones y salida. Requieren `intent:read`; se rechazan los miembros con ámbito limitado y los tokens de servicio. Promoción: **dos versiones menores después de incorporarse (predeterminado)**. Consulta [cómo consultar intenciones](../guides/intents.md).
+Los comandos `dcctl intent list`, `dcctl intent get` y `dcctl intent versions` se incorporan al nivel Preview con sus opciones y salida. Requieren `intent:read`; se rechazan los miembros con ámbito limitado y los tokens de servicio. También se incorporan los comandos que cambian una intención, `dcctl intent create`, `edit`, `publish`, `rollback`, `suspend`, `resume` y `retire`, con sus opciones, su salida y el formato del archivo de intención (`apiVersion: automation.devicechain.io/v1alpha1`, `kind: Intent`). Requieren `intent:write`; se rechazan los miembros con ámbito limitado, los agentes y los tokens de servicio. Promoción: **dos versiones menores después de incorporarse (predeterminado)**. Consulta [cómo consultar intenciones](../guides/intents.md).
 
 ## Rutas de actualización admitidas {#upgrade-paths}
 

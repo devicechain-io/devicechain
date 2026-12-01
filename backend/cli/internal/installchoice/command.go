@@ -202,7 +202,7 @@ func secretFlagValue(name, value string) bool {
 // typed, and so may carry a credential in its userinfo, query or fragment.
 func urlValuedFlag(name string) bool {
 	switch name {
-	case "registry", "restore-rdb-from", "restore-tsdb-from":
+	case "registry", "restore-rdb-from", "restore-tsdb-from", "object-store-s3-endpoint":
 		return true
 	}
 	return false
@@ -249,6 +249,18 @@ func DisplayValue(name, value string) (string, bool) {
 		}
 	}
 	return shown, true
+}
+
+// ShownValue is a flag's value as a review or an equivalent command may show it, for
+// any command's flags: DisplayValue's form, with each URL's userinfo, query and
+// fragment masked, or a placeholder when none of it can be shown. A value carrying
+// no credential is returned exactly as given. It is for DISPLAY only: the run is
+// always built from the value as given.
+func ShownValue(name, value string) string {
+	if shown, ok := DisplayValue(name, value); ok {
+		return shown
+	}
+	return privateValue
 }
 
 // displayParsedURLs is value with each URL url.Parse reads in it shown with its

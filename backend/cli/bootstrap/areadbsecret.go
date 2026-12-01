@@ -233,8 +233,9 @@ func restartAreasOnNewLogins(ctx context.Context, typed kubernetes.Interface, st
 	for _, area := range areas {
 		gen := gens[area]
 		if gen == "" {
-			notes = append(notes, fmt.Sprintf("area %s's database login has a new password and no generation was read "+
-				"for it; restart its pods (kubectl -n %s rollout restart deployment/%s)", area, ns, area))
+			notes = append(notes, fmt.Sprintf("this run minted a new password for area %s's database login before "+
+				"the release failed, and no generation was read for it; restart its pods (kubectl -n %s rollout "+
+				"restart deployment/%s)", area, ns, area))
 			continue
 		}
 		patch := fmt.Sprintf(`{"spec":{"template":{"metadata":{"annotations":{%q:%q}}}}}`, areaDatabaseGenerationAnnotation, gen)
@@ -243,11 +244,17 @@ func restartAreasOnNewLogins(ctx context.Context, typed kubernetes.Interface, st
 		case apierrors.IsNotFound(err):
 			continue
 		case err != nil:
-			notes = append(notes, fmt.Sprintf("area %s's database login has a new password, and restarting its pods "+
-				"failed (%v); restart them (kubectl -n %s rollout restart deployment/%s)", area, err, ns, area))
+			notes = append(notes, fmt.Sprintf("this run minted a new password for area %s's database login before "+
+				"the release failed, and patching its Deployment to restart its pods failed (%v); restart them "+
+				"(kubectl -n %s rollout restart deployment/%s)", area, err, ns, area))
 		default:
-			notes = append(notes, fmt.Sprintf("area %s's database login was given a new password before the release "+
-				"failed, so dcctl restarted its Deployment onto it (%s=%s)", area, areaDatabaseGenerationAnnotation, gen))
+			// Says what dcctl did, and no more: the patch was accepted, which starts a rollout; whether
+			// the new pods come up, and whether the login takes the password they bring, is not
+			// something this path waited for or checked.
+			notes = append(notes, fmt.Sprintf("this run minted a new password for area %s's database login before "+
+				"the release failed, so dcctl patched its Deployment's pod template (%s=%s) to restart its pods "+
+				"onto it, and did not wait for them; follow it with kubectl -n %s rollout status deployment/%s",
+				area, areaDatabaseGenerationAnnotation, gen, ns, area))
 		}
 	}
 	if len(notes) == 0 {

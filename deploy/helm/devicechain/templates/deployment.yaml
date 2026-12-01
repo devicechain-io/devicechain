@@ -216,6 +216,16 @@ spec:
         devicechain.io/rdb-login-generation: {{ . | quote }}
         {{- end }}
         {{- end }}
+        {{- range $b := $mintAreas }}
+        {{- with get (($root.Values.instance.areaMintCredentialStamps) | default dict) $b }}
+        {{/* An area-bound area's mint credential is a Secret volume, and a running pod sees a Secret
+        that was re-created or edited only once the kubelet syncs it, minutes later: until then
+        user-management refuses the area's mint and the area refuses tenant work. dcctl stamps the
+        Secret's identity and version (never its value) here, so a new credential rolls both
+        Deployments that mount it and the release waits for them. */}}
+        checksum/area-mint-{{ $b }}: {{ . | quote }}
+        {{- end }}
+        {{- end }}
         {{- $blobS3Checksum := (($root.Values.blobStorage | default dict).s3 | default dict).credentialsChecksum | default "" }}
         {{- if and $blobS3Checksum (has $area $blobMountAreas) }}
         {{/* The s3 credentials are a secretKeyRef, read once at container start, and the
