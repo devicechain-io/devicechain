@@ -172,6 +172,7 @@ func runStorageSuite(t *testing.T, open storageOpener) {
 	t.Run("the compare-and-set refuses a row that moved", func(t *testing.T) { casRefusesAMovedRow(t, open(t)) })
 	runTickSuite(t, open)
 	runEvaluateSuite(t, open)
+	runStatusSuite(t, open)
 }
 
 func lifecycleWalk(t *testing.T, st storage) {
