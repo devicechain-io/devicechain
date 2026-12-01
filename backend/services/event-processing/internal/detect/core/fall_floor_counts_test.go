@@ -4,6 +4,7 @@
 package core
 
 import (
+	"encoding/json"
 	"fmt"
 	"reflect"
 	"strings"
@@ -185,9 +186,22 @@ func TestFallFloorCountsFollowDescopeAndDeletion(t *testing.T) {
 	}
 }
 
+// freshOldMatch delivers, as a message the platform has only just received, a match on key stamped
+// at: Received and Stored are equal and nonzero, so the reading is known not to be a redelivery
+// and an unraised Threshold series does not refuse it for sitting behind the frontier. A device
+// that buffered a reading and sent it late produces exactly this. With the fall memo gone, the
+// last-clear floor is then the only thing between such a match and the latch; a bare ProcessEvent
+// carries no receipt, is treated as a possible redelivery, and never reaches the floor at all.
+func freshOldMatch(d Detector, seq uint64, key SeriesKey, at time.Time) {
+	now := d.Watermark()
+	d.ProcessReceived(seq, at, Receipt{Received: now, Stored: now},
+		[]Event{{Seq: seq, Key: key, Time: at, Match: true}})
+}
+
 // Reading the counts is only a read: the floors it reports are the ones the alarm fold's
 // agreement rests on, and a report must never be the thing that removes one. After any number of
-// reads, a match older than the clear is still refused and the next real breach still raises.
+// reads, a freshly delivered match older than the clear is still refused and the next real breach
+// still raises.
 func TestFallFloorCountsReadDoesNotDropAFloor(t *testing.T) {
 	for _, impl := range floorDetectors {
 		t.Run(impl.name, func(t *testing.T) {
@@ -210,11 +224,19 @@ func TestFallFloorCountsReadDoesNotDropAFloor(t *testing.T) {
 			}
 
 			key := SeriesKey{Rule: "acme/p@1/r1", Series: "d1"}
+			for _, e := range impl.shards(d) {
+				if _, held := e.fell[key]; held {
+					t.Fatal("setup: d1's fall memo must have expired, or the memo refuses the old match and the floor is not what this test reads")
+				}
+			}
+			d.DrainLateSamples()
 			// d1 raised at +1s and cleared at +2s. A match stamped between them is older than the clear.
-			old := Event{Seq: 1000, Key: key, Time: base.Add(1500 * time.Millisecond), Match: true}
-			d.ProcessEvent(old)
+			freshOldMatch(d, 1000, key, base.Add(1500*time.Millisecond))
 			if got := d.Drain(); len(got) != 0 {
 				t.Fatalf("a match older than the clear must still be refused after the counts were read, got %v", got)
+			}
+			if late := d.DrainLateSamples(); late != 1 {
+				t.Fatalf("the refused match is counted late once, got %d", late)
 			}
 			breach := Event{Seq: 1001, Key: key, Time: base.Add(2 * time.Hour), Match: true}
 			d.ProcessEvent(breach)
@@ -222,5 +244,101 @@ func TestFallFloorCountsReadDoesNotDropAFloor(t *testing.T) {
 				t.Fatalf("the next breach must raise, got %v", got)
 			}
 		})
+	}
+}
+
+// The control for the refusal above: the same fleet and the same freshly delivered old match, on
+// an engine with the floor turned off. It must latch the old match, at an instant the alarm fold
+// ignores, and then absorb the breach that follows. If it did not, the old match would be stopped
+// by something ahead of the floor, and the refusal above would say nothing about the floor.
+func TestFreshOldMatchReachesTheFallFloor(t *testing.T) {
+	e := floorlessEngine(NewEngine(floorRules, 0))
+	clearedFleet(e)
+	key := SeriesKey{Rule: "acme/p@1/r1", Series: "d1"}
+	at := base.Add(1500 * time.Millisecond)
+	freshOldMatch(e, 1000, key, at)
+	got := e.Drain()
+	if len(got) != 1 || got[0].Edge != EdgeRaised || !got[0].At.Equal(at) {
+		t.Fatalf("without the floor the old match must latch at its own instant, got %v", got)
+	}
+	e.ProcessEvent(Event{Seq: 1001, Key: key, Time: base.Add(2 * time.Hour), Match: true})
+	if got := e.Drain(); len(got) != 0 {
+		t.Fatalf("without the floor the stale latch absorbs the next breach, got %v", got)
+	}
+
+	// And the receipt is what carries it there: the same match with no receipt is refused as a
+	// possible redelivery before the floor is consulted, floor or no floor.
+	bare := floorlessEngine(NewEngine(floorRules, 0))
+	clearedFleet(bare)
+	bare.ProcessEvent(Event{Seq: 1000, Key: key, Time: at, Match: true})
+	if got := bare.Drain(); len(got) != 0 {
+		t.Fatalf("a receipt-less old match is refused ahead of the floor, got %v", got)
+	}
+}
+
+// throughV1100 is what a v1.10.0 pod does to a checkpoint it restores and then writes again, as
+// far as the floors go: its snapshot type is this one without the lastFall section (the only
+// section added since), so it reads every other section, ignores that one, and its next
+// checkpoint does not carry it. The fall memos it does carry had already expired here.
+func throughV1100(t *testing.T, data []byte) []byte {
+	t.Helper()
+	var sections map[string]json.RawMessage
+	if err := json.Unmarshal(data, &sections); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := sections["lastFall"]; !ok {
+		t.Fatal("setup: the checkpoint carries no lastFall section to lose")
+	}
+	delete(sections, "lastFall")
+	out, err := json.Marshal(sections)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return out
+}
+
+// A KNOWN GAP, written down rather than fixed here. While an instance rolls off v1.10.0, the lead
+// can pass from a pod of this release back to a v1.10.0 pod that has not been replaced yet. That
+// pod restores this release's checkpoint without its floors and writes the next one without them,
+// so the pod of this release that leads afterwards starts with none for any clear whose memo has
+// expired: the count drops, and a freshly delivered match older than such a clear latches at an
+// instant the alarm fold ignores (recoverLatches cannot tell that latch from a healthy one, the
+// evidence being gone). Nothing in this engine can keep a section a released pod rewrites the
+// checkpoint without; the floors have to be stored where a v1.10.0 pod does not write, and merged
+// back at restore. The release notes say what an operator does until then.
+//
+// The first half runs, so the gap stays demonstrated against the real checkpoint format. The
+// second half is what must hold once it is closed.
+func TestFallFloorsAcrossAV1100LeadershipHandoff(t *testing.T) {
+	d := NewEngine(floorRules, 0)
+	clearedFleet(d)
+	data, err := d.Snapshot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, err := Restore(floorRules, 0, throughV1100(t, data))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := r.FallFloorCounts(); len(got) != 0 {
+		t.Fatalf("a checkpoint a v1.10.0 pod rewrote now restores floors (%v): the gap below is closed, "+
+			"so drop the skip and let the rest of this test hold", got)
+	}
+	if got := r.LiveKeyCounts()["globex/p@1/r1"]; got != 1 {
+		t.Fatalf("setup: everything but the floors survives the handoff; the raised series is %d live keys", got)
+	}
+
+	t.Skip("known gap: a v1.10.0 pod that takes the lead back during the roll writes a checkpoint without " +
+		"the last-clear floors; closing it needs the floors stored outside the section that pod rewrites")
+
+	wantFloors(t, r, clearedFleetFloors, "after a v1.10.0 pod held the lead")
+	key := SeriesKey{Rule: "acme/p@1/r1", Series: "d1"}
+	freshOldMatch(r, 1000, key, base.Add(1500*time.Millisecond))
+	if got := r.Drain(); len(got) != 0 {
+		t.Fatalf("a match older than the clear must be refused after the handoff, got %v", got)
+	}
+	r.ProcessEvent(Event{Seq: 1001, Key: key, Time: base.Add(2 * time.Hour), Match: true})
+	if got := r.Drain(); len(got) != 1 || got[0].Edge != EdgeRaised {
+		t.Fatalf("the next breach must raise after the handoff, got %v", got)
 	}
 }

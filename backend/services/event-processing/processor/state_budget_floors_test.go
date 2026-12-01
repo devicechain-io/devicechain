@@ -229,9 +229,20 @@ func TestStateBudgetNeverDropsAFloorToMeetTheBudget(t *testing.T) {
 	}
 
 	key := detectcore.SeriesKey{Rule: "acme/p@1/r1", Series: "d1"}
-	f.rp.engine.ProcessEvent(detectcore.Event{Seq: 1000, Key: key, Time: testBase.Add(1500 * time.Millisecond), Match: true})
+	// The old match arrives as a fresh delivery (Received and Stored equal and nonzero). Without a
+	// receipt the engine treats it as a possible redelivery and refuses it for sitting behind the
+	// frontier, before the floor is consulted; with one, and the fall memo expired, the floor is
+	// the only thing that refuses it.
+	old := testBase.Add(1500 * time.Millisecond)
+	now := f.rp.engine.Watermark()
+	f.rp.engine.DrainLateSamples()
+	f.rp.engine.ProcessReceived(1000, old, detectcore.Receipt{Received: now, Stored: now},
+		[]detectcore.Event{{Seq: 1000, Key: key, Time: old, Match: true}})
 	if got := f.rp.engine.Drain(); len(got) != 0 {
-		t.Fatalf("a match older than the clear must still be refused; got %v", got)
+		t.Fatalf("a freshly delivered match older than the clear must still be refused; got %v", got)
+	}
+	if late := f.rp.engine.DrainLateSamples(); late != 1 {
+		t.Fatalf("the refused match is counted late once; got %d", late)
 	}
 	f.rp.engine.ProcessEvent(detectcore.Event{Seq: 1001, Key: key, Time: testBase.Add(2 * time.Hour), Match: true})
 	if got := f.rp.engine.Drain(); len(got) != 1 || got[0].Edge != detectcore.EdgeRaised {
