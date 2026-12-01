@@ -128,6 +128,9 @@ type fleetSnapshotLimits struct {
 	afterChunk func(stored int) error
 	// afterPurgeChunk runs after each purge chunk that left members behind commits (tests only).
 	afterPurgeChunk func()
+	// stateChunk is how many devices one pass of a fleet state summary reads (tests only; zero
+	// is fleetStateChunk).
+	stateChunk int
 }
 
 func (api *Api) fleetSnapshotLimit() fleetSnapshotLimits {

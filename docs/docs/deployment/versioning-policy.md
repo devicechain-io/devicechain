@@ -158,6 +158,12 @@ types, input and error codes (see
 minors after they joined (default)**. All three require `device:read`; a scoped member is limited
 to a group its access names, and agent and service identities cannot create a snapshot.
 
+In **v1.11** fleet state summaries join the preview tier: the query `fleetStateSummary` with its
+dedicated types, input and enum, and the `dcctl bulk-change state` command with its flags and
+output (see [Fleet state summaries](../reference/graphql-api.md#fleet-state-summaries)). Promotion:
+**two minors after they joined (default)**. The query requires `device:read`; a scoped member is
+counted only the devices it can read.
+
 In **v1.10** `dcctl setup local` joins the preview tier: the `dcctl setup` and `dcctl setup local`
 commands, their flags (`--kube-context`, `--cluster`, `--compact`, `--ha`, `--expose-lan`,
 `--no-splash`), their
