@@ -738,6 +738,34 @@ func (api *Api) SweepExpiredControlClaims(ctx context.Context) (int, error) {
 	return marked, nil
 }
 
+// restoreHeldGroupVersions rebuilds, in full, the membership enrollment of every group version
+// an unreleased claim of the tenant in ctx holds and whose reverse index is missing or holds
+// only the creation marker: the same registration a placement does (reverse index for every
+// selector key, the creation marker, the backfilled members), under the family lock and then
+// the claims lock. It is step 2 of SweepExpiredControlClaims without step 1, for the startup
+// enrollment repair, which must not rebuild a held version by its own marker-only path. It
+// marks nothing and moves no generation. It returns how many held versions it found torn down.
+func (api *Api) restoreHeldGroupVersions(ctx context.Context) (int, error) {
+	var restored int
+	var evictions []membershipEviction
+	var changed bool
+	err := api.runControlClaimTx(controlFactContext(ctx), true, func(tx *gorm.DB, _ time.Time) error {
+		restored, evictions, changed = 0, nil, false
+		torn, err := tornDownHeldScopesOnTx(tx)
+		if err != nil || len(torn) == 0 {
+			return err
+		}
+		restored = len(torn)
+		evictions, changed, err = api.reconcileControlHoldScopesOnTx(tx.Statement.Context, tx, torn)
+		return err
+	})
+	if err != nil {
+		return 0, err
+	}
+	api.fireScopingEvictions(ctx, evictions, changed)
+	return restored, nil
+}
+
 // heldGroupScopeRefs returns the scope_ref of every group version an unreleased claim holds.
 // The tenant's live claims are bounded (MaxLiveControlClaims), and lapsed ones leave this set
 // as the sweep marks them.
@@ -751,13 +779,19 @@ func heldGroupScopeRefs(db *gorm.DB) ([]string, error) {
 // tornDownHeldScopesOnTx returns the held group versions whose reverse index is not there: the
 // ones a pod that does not count holds tore down. Two reads whatever the tenant's size; the
 // rebuild is paid only for a version actually found missing.
+//
+// The creation marker (createEnrollFacetKey) does not count as a reverse index: a version
+// holding only the marker, as an enrollment repair that does not rebuild leaves it, has no row
+// for its selector's attribute keys, so its membership would never move again. Such a version
+// is returned too, and reconcileEnrollmentOnTx (scopeMaterializedOnTx) rebuilds it in full.
 func tornDownHeldScopesOnTx(tx *gorm.DB) ([]string, error) {
 	held, err := heldGroupScopeRefs(tx)
 	if err != nil || len(held) == 0 {
 		return nil, err
 	}
 	var enrolled []EntityGroupFacetRef
-	if err := tx.Model(&EntityGroupFacetRef{}).Distinct("group_token", "selector_version").Find(&enrolled).Error; err != nil {
+	if err := tx.Model(&EntityGroupFacetRef{}).Where("facet_key <> ?", createEnrollFacetKey).
+		Distinct("group_token", "selector_version").Find(&enrolled).Error; err != nil {
 		return nil, err
 	}
 	materialized := make(map[string]bool, len(enrolled))

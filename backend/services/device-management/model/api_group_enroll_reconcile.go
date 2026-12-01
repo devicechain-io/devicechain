@@ -32,10 +32,10 @@ func (api *Api) ReconcileMembershipEnrollment(ctx context.Context) error {
 
 func (api *Api) reconcileMembershipEnrollment(ctx context.Context) error {
 	started := time.Now()
-	var tenantCount, groupCount, sentinels, memberships, attemptedTenants int
+	var tenantCount, groupCount, sentinels, memberships, heldRestored, attemptedTenants int
 	defer func() {
 		log.Info().Int("tenants", tenantCount).Int("groups", groupCount).
-			Int("sentinels_added", sentinels).Int("memberships_added", memberships).
+			Int("sentinels_added", sentinels).Int("memberships_added", memberships).Int("held_versions_restored", heldRestored).
 			Dur("duration", time.Since(started)).Msg("Membership enrollment reconcile finished")
 	}()
 	// System context is only for tenant discovery. Every subsequent query is tenant scoped.
@@ -63,6 +63,13 @@ func (api *Api) reconcileMembershipEnrollment(ctx context.Context) error {
 			continue
 		}
 		attemptedTenants++
+		// Held versions first, by the full registration a placement does. A failure here is
+		// logged and left to the claims sweep, which re-asserts the same thing on its interval.
+		restored, err := api.restoreHeldGroupVersions(tenantCtx)
+		heldRestored += restored
+		if err != nil {
+			log.Error().Err(err).Str("tenant", tenant).Msg("Could not restore held group versions")
+		}
 		for _, ref := range refs {
 			groupCount++
 			addedSentinel, addedMembers, err := api.reconcileEnrollmentGroup(tenantCtx, ref)
@@ -99,17 +106,10 @@ func enrollmentReconcileRefs(db *gorm.DB) ([]EntityGroupFacetRef, error) {
 	for _, pin := range pins {
 		pinsByToken[pin.GroupToken] = append(pinsByToken[pin.GroupToken], pin.GroupVersion)
 	}
-	// A held group version is pinned like a rule's, also when a pod that does not count holds
-	// left it no facet rows.
-	held, err := heldGroupScopeRefs(db)
-	if err != nil {
-		return nil, err
-	}
-	for _, ref := range held {
-		if token, version, ok := parseControlGroupScopeRef(ref); ok {
-			pinsByToken[token] = append(pinsByToken[token], version)
-		}
-	}
+	// A held group version a pod that does not count holds tore down is NOT listed here: this
+	// repair writes only the creation marker and the members, never the reverse index for the
+	// selector's keys, so a version it rebuilt would stop following its members' attributes.
+	// restoreHeldGroupVersions rebuilds those in full first (reconcileMembershipEnrollment).
 	for _, g := range groups {
 		if g.IsAccessScope() && g.ActiveVersion.Valid {
 			refs = append(refs, EntityGroupFacetRef{GroupId: g.ID, SelectorVersion: g.ActiveVersion.Int32, MemberType: g.MemberType, GroupToken: g.Token})
