@@ -141,6 +141,14 @@ var removeInstanceDatabase = func(ctx context.Context, kubeContext, instance str
 // that do not exist yet — so the role is created here instead, as the database
 // superuser over the primary's local socket, and the operator never hears of it.
 func withProvisionerSession(ctx context.Context, kubeContext string, rdb ClusterRdb, fn func(instanceDBQuerier) error) error {
+	return withProvisionerSessionOn(ctx, kubeContext, rdb, "postgres", fn)
+}
+
+// withProvisionerSessionOn is withProvisionerSession on the named database. Every caller but
+// the one-area login drop (disablearea_role.go) stays on "postgres": dcctl has no business in an
+// instance's own database, and that one signs in there only to remove what the area's login
+// was granted inside it.
+func withProvisionerSessionOn(ctx context.Context, kubeContext string, rdb ClusterRdb, database string, fn func(instanceDBQuerier) error) error {
 	c := out(ctx)
 	restCfg, err := RestConfig(kubeContext)
 	if err != nil {
@@ -184,7 +192,7 @@ func withProvisionerSession(ctx context.Context, kubeContext string, rdb Cluster
 		defer stop()
 		connectCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
 		defer cancel()
-		conn, err := pgx.Connect(connectCtx, localPostgresURL(user, pass, local, "postgres"))
+		conn, err := pgx.Connect(connectCtx, localPostgresURL(user, pass, local, database))
 		if err != nil {
 			return notReady("connecting to the relational store as %q: %v", user, err)
 		}

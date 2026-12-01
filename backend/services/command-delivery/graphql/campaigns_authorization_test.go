@@ -54,13 +54,13 @@ func seedCampaignTracking(t *testing.T, ctx context.Context, api *model.Api, tri
 	})
 	require.NoError(t, err)
 	cy := &model.CampaignCycle{CampaignId: c.ID, CycleKey: "cycle", Resolved: 2}
-	require.NoError(t, api.RDB.DB(ctx).Create(cy).Error)
+	require.NoError(t, api.RDB.DB(ctx).Create(withOriginClass(cy)).Error)
 	for _, e := range []model.CampaignElement{
 		{DeviceToken: "light", DueAt: time.Date(2026, 6, 21, 20, 13, 47, 0, time.UTC), Status: string(model.ElementPending)},
 		{DeviceToken: "no-site", DueAt: time.Date(2026, 6, 21, 0, 0, 0, 0, time.UTC), Status: string(model.ElementSkipped), Reason: sql.NullString{String: "NO_SITE", Valid: true}},
 	} {
 		e.CampaignId, e.CycleId = c.ID, cy.ID
-		require.NoError(t, api.RDB.DB(ctx).Create(&e).Error)
+		require.NoError(t, api.RDB.DB(ctx).Create(withOriginClass(&e)).Error)
 	}
 }
 
@@ -142,9 +142,9 @@ func TestFixedCampaignsKeepExistingAuthorityGate(t *testing.T) {
 			var stored model.Campaign
 			require.NoError(t, api.RDB.DB(ctx).Where("token = ?", "campaign").First(&stored).Error)
 			cy := model.CampaignCycle{CampaignId: stored.ID, CycleKey: "cycle"}
-			require.NoError(t, api.RDB.DB(ctx).Create(&cy).Error)
+			require.NoError(t, api.RDB.DB(ctx).Create(withOriginClass(&cy)).Error)
 			e := model.CampaignElement{CampaignId: stored.ID, CycleId: cy.ID, DeviceToken: "light", DueAt: time.Now().UTC().Truncate(time.Second), Status: string(model.ElementPending)}
-			require.NoError(t, api.RDB.DB(ctx).Create(&e).Error)
+			require.NoError(t, api.RDB.DB(ctx).Create(withOriginClass(&e)).Error)
 			data = exec(t, campaignMember(ctx, false, ""), campaignElementsQuery, nil)
 			var out struct {
 				CampaignElements []struct{ DeviceToken string }

@@ -91,7 +91,7 @@ type IntersectAnswer struct {
 }
 
 // Seam is the part of device-management's observation seam publish uses. The real client is
-// IL-4b's; until it exists publish holds a nil Seam and refuses DEPENDENCY_UNAVAILABLE.
+// package seamclient's; a nil Seam (no usable credential at startup) refuses DEPENDENCY_UNAVAILABLE.
 type Seam interface {
 	Digest(ctx context.Context, target Target, key string) (DigestAnswer, error)
 	Intersect(ctx context.Context, a, b Target) (IntersectAnswer, error)

@@ -92,6 +92,8 @@ type BulkChangeMetrics struct {
 	repairs        *prometheus.CounterVec
 	deleted        *prometheus.CounterVec
 	activated      prometheus.Gauge
+
+	intentInitiated prometheus.Gauge
 }
 
 // Posting transactions are bounded at 8 s, fence waits at 15 s.
@@ -115,6 +117,8 @@ func NewBulkChangeMetrics(f BulkChangeMetricFactory) *BulkChangeMetrics {
 				"there is no reason).", []string{"to", "reason"}),
 		operations: f.NewGaugeVec("bulk_change_operations",
 			"Bulk changes this release can drive, by dispatch state, across the instance.", []string{"dispatch"}),
+		intentInitiated: f.NewGauge("bulk_change_intent_initiated",
+			"Stored bulk changes whose initiator starts with intent:, in any dispatch state, across the instance. These must not exist while intents only observe."),
 		holds: f.NewGaugeVec("bulk_change_holds",
 			"Running bulk changes whose hold was reported in the last 60 seconds, by hold code.", []string{"code"}),
 		oldestRunnable: f.NewGauge("bulk_change_oldest_runnable_line_age_seconds",
@@ -446,6 +450,8 @@ type fleetMetricsRefresh struct {
 
 // fleetGaugeSample is one refresh's instance-wide aggregate, applied only when it is complete.
 type fleetGaugeSample struct {
+	intentInitiated float64
+
 	operations     map[string]float64
 	holds          map[string]float64
 	oldestRunnable float64
@@ -480,11 +486,19 @@ func (api *Api) refreshFleetMetrics(ctx context.Context) error {
 	}
 	bulkMetrics.oldestRunnable.Set(sample.oldestRunnable)
 	bulkMetrics.deadlineLag.Set(sample.deadlineLag)
+	bulkMetrics.intentInitiated.Set(sample.intentInitiated)
 	return nil
 }
 
 func (api *Api) sampleFleetTenant(ctx context.Context, sample *fleetGaugeSample) error {
 	db := api.RDB.DB(ctx)
+	// Deliberately independent of dispatch and the driver protocol: even an operation this
+	// release cannot drive violates the observe-only intent boundary.
+	var intentInitiated int64
+	if err := db.Model(&FleetOperation{}).Where("initiator LIKE ?", "intent:%").Count(&intentInitiated).Error; err != nil {
+		return err
+	}
+	sample.intentInitiated += float64(intentInitiated)
 	now, err := fleetDBNow(db)
 	if err != nil {
 		return err

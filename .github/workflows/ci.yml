@@ -19,6 +19,12 @@ on:
     # API when discover runs, not from this event's payload, so a re-run or a late-delivered push
     # run plans for what the pull request is now.
     types: [opened, synchronize, reopened, ready_for_review]
+  # The merge queue: GitHub batches queued pull requests onto a temporary commit of
+  # main plus the batch and requires this workflow's checks on THAT commit before
+  # merging any of them. hack/ci-select.py runs everything off a merge_group, so a
+  # batch gets the full suite once instead of once per pull request.
+  merge_group:
+    types: [checks_requested]
   push:
     branches: [main]
   # Run the full suite on a chosen commit. Pushes to main share ONE queue (see

@@ -27,7 +27,7 @@ func seedHeldRow(t *testing.T, api *model.Api, tenant, token, device string, sta
 		WindowToken:   sql.NullString{String: "plant-a", Valid: true},
 	}
 	cmd.Token = token
-	if err := api.RDB.DB(ctx).Create(cmd).Error; err != nil {
+	if err := api.RDB.DB(ctx).Create(withOriginClass(cmd)).Error; err != nil {
 		t.Fatalf("seed %s: %v", token, err)
 	}
 }

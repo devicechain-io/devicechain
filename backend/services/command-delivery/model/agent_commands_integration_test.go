@@ -279,7 +279,7 @@ func TestPostgresAgentPayloadSurvivesJsonbAndExecutes(t *testing.T) {
 func TestPostgresAgentSoftDeletedAdmissionIsAlreadyAdmitted(t *testing.T) {
 	api, ctx, p := pgAgentSetup(t)
 	prior := &Command{TokenReference: rdb.TokenReference{Token: "earlier-effect"}, DeviceToken: "dev-1", Name: "reboot", Status: CommandCancelled.String(), Outcome: sql.NullString{String: OutcomeNotDelivered.String(), Valid: true}, ProposalToken: sql.NullString{String: p.Token, Valid: true}, CauseKind: sql.NullString{String: CauseKindProposal, Valid: true}}
-	require.NoError(t, api.RDB.DB(ctx).Create(prior).Error)
+	require.NoError(t, api.RDB.DB(ctx).Create(withOriginClass(prior)).Error)
 	require.NoError(t, api.RDB.DB(ctx).Delete(prior).Error)
 	_, err := api.ApproveAgentProposal(ctx, approver("boss", time.Now()), p.Token, p.Digest)
 	require.True(t, actiongate.IsCode(err, "ALREADY_ADMITTED"), "got %v", err)
@@ -301,7 +301,7 @@ func TestPostgresAgentPurge(t *testing.T) {
 		row.TenantScoped = rdb.TenantScoped{}
 		row.State = "EXPIRED"
 		row.CreatedAt, row.UpdatedAt, row.DecidedAt = old, old, &old
-		require.NoError(t, api.RDB.DB(tctx).Create(&row).Error)
+		require.NoError(t, api.RDB.DB(tctx).Create(withOriginClass(&row)).Error)
 	}
 	require.NoError(t, api.RDB.DB(ctx).Model(&AgentProposal{}).Where("token = ?", p.Token).Update("created_at", old).Error)
 	n, err := api.PurgeAgentProposals(context.Background())

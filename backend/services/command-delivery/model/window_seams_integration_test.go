@@ -83,7 +83,7 @@ func pgCommand(t *testing.T, api *Api, ctx context.Context, token, device string
 		cmd.WindowToken = sql.NullString{String: window, Valid: true}
 	}
 	cmd.Token = token
-	require.NoError(t, api.RDB.DB(ctx).Create(cmd).Error)
+	require.NoError(t, api.RDB.DB(ctx).Create(withOriginClass(cmd)).Error)
 	return cmd
 }
 
@@ -243,7 +243,7 @@ func TestPostgresFailUndefinedWaitingFailsOnlyTheNamedWaitingRows(t *testing.T) 
 	otherKey := &Command{DeviceToken: "dev-0", Name: "read", Status: CommandQueued.String(),
 		WindowToken: sql.NullString{String: "plant-a", Valid: true}}
 	otherKey.Token = "u-other-key"
-	require.NoError(t, api.RDB.DB(ctx).Create(otherKey).Error)
+	require.NoError(t, api.RDB.DB(ctx).Create(withOriginClass(otherKey)).Error)
 
 	failed, err := api.FailUndefinedWaiting(ctx, "plant-a", "reboot", []string{"dev-0"})
 	require.NoError(t, err)

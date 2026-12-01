@@ -58,6 +58,14 @@ type UpgradeOptions struct {
 	// applyAreaChange.
 	EnableAreas []string
 
+	// DisableArea, when set, makes this upgrade `dcctl disable-area`: the named area-bound
+	// area leaves the declaration's delta, the run renders and applies the instance without
+	// it at the version it is already on, and then removes what the area held outside the
+	// release (its database login, its Secrets, retained failed hook Jobs). Its schema and
+	// rows are kept. Set together with EnableAreas it is refused (applyUpgradeDeclaration). See
+	// applyAreaRemoval.
+	DisableArea string
+
 	// AllowEnvelopeDowngrade skips the refusal to move below the first release that reads event
 	// envelopes while the streams may hold one. See envelopedowngrade.go.
 	AllowEnvelopeDowngrade bool
@@ -68,6 +76,20 @@ type UpgradeOptions struct {
 	// AlertRouting replaces where the cluster's Alertmanager sends alerts. The zero value
 	// changes nothing. See AlertRoutingRequest.
 	AlertRouting AlertRoutingRequest
+}
+
+// areaChangeRequested is whether this run is `enable-area` or `disable-area`: an upgrade that
+// stays on the declared images and changes the area set.
+func (o UpgradeOptions) areaChangeRequested() bool {
+	return len(o.EnableAreas) > 0 || o.DisableArea != ""
+}
+
+// areaChangeGerund names the verb for a message that has to say which of the two it is.
+func (o UpgradeOptions) areaChangeGerund() string {
+	if o.DisableArea != "" {
+		return "disabling"
+	}
+	return "enabling"
 }
 
 // Upgrade moves a live instance onto a release: its message broker and event store
@@ -171,23 +193,29 @@ func Upgrade(ctx context.Context, provider Provider, opts UpgradeOptions) (err e
 	st.AlertRouting = opts.AlertRouting
 
 	if st.AreaChange != nil {
-		fmt.Println(GreenUnderline(fmt.Sprintf(
-			"\nEnable %s on instance %q, provider %q", strings.Join(st.AreaChange.Requested, ", "),
-			opts.Instance, provider.Name())))
-		fmt.Printf("  %s %s\n", color.WhiteString("Context:"), color.GreenString(kubeContext))
-		sayAreaChange(out(ctx), st)
-		// 🔴 BEFORE THE FIRST WRITE, INCLUDING THE LOCK AND THE PHASE. A run with
-		// nothing to do must leave the declaration exactly as it found it: stamping
-		// Upgrading and then Ready over an instance nothing touched would bump the
-		// provenance annotations and make `last-applied-at` lie.
-		if st.AreaChange.Settled {
-			sayAreaChangeSettled(out(ctx), st.AreaChange, opts.Instance)
-			return nil
-		}
-		// Before the first write, like the budget and the plan below: see
-		// precheckAreaChange for why a refusal found at the Helm step is a permanent one.
-		if err := precheckAreaChange(ctx, st); err != nil {
-			return err
+		if st.AreaChange.Disabling() {
+			if finished, err := beginAreaRemoval(ctx, st, typed, provider, binding, kubeContext); finished || err != nil {
+				return err
+			}
+		} else {
+			fmt.Println(GreenUnderline(fmt.Sprintf(
+				"\nEnable %s on instance %q, provider %q", strings.Join(st.AreaChange.Requested, ", "),
+				opts.Instance, provider.Name())))
+			fmt.Printf("  %s %s\n", color.WhiteString("Context:"), color.GreenString(kubeContext))
+			sayAreaChange(out(ctx), st)
+			// 🔴 BEFORE THE FIRST WRITE, INCLUDING THE LOCK AND THE PHASE. A run with
+			// nothing to do must leave the declaration exactly as it found it: stamping
+			// Upgrading and then Ready over an instance nothing touched would bump the
+			// provenance annotations and make `last-applied-at` lie.
+			if st.AreaChange.Settled {
+				sayAreaChangeSettled(out(ctx), st.AreaChange, opts.Instance)
+				return nil
+			}
+			// Before the first write, like the budget and the plan below: see
+			// precheckAreaChange for why a refusal found at the Helm step is a permanent one.
+			if err := precheckAreaChange(ctx, st); err != nil {
+				return err
+			}
 		}
 	} else {
 		fmt.Println(GreenUnderline(fmt.Sprintf(
@@ -527,6 +555,22 @@ func Upgrade(ctx context.Context, provider Provider, opts UpgradeOptions) (err e
 		return err
 	}
 
+	// 🔴 WHAT THE AREA HELD OUTSIDE THE RELEASE GOES LAST, AFTER ITS PODS ARE GONE. The Deployment
+	// and the migration Job left with the rendering and the services have rolled over, so nothing
+	// signs in as the area's login or reads its Secrets any more. A refusal here (the login owns
+	// something, a Secret is not this instance's) ends the run Failed with the area already off
+	// and everything it holds still in place; the re-run, once the cause is dealt with, finishes.
+	var removalActions []string
+	if st.AreaChange.Disabling() {
+		doing(fmt.Sprintf("removing what %s left outside the release", st.AreaChange.Removed))
+		acts, cerr := cleanupDisabledArea(ctx, typed, st)
+		removalActions = acts
+		if cerr != nil {
+			return fail("removing what the area left outside the release", removalStopped(cerr, acts))
+		}
+		done()
+	}
+
 	// THE BROKER'S LEADERSHIP, EVEN AGAIN, only if the broker's pods were replaced. Last, once nothing is left to roll: a roll leaves the
 	// server restarted last leading nothing, which costs latency on every upgrade that rolls the
 	// broker. Warns and never fails: see brokerbalance.go.
@@ -543,7 +587,10 @@ func Upgrade(ctx context.Context, provider Provider, opts UpgradeOptions) (err e
 		}
 	}
 
-	if st.AreaChange != nil {
+	if st.AreaChange.Disabling() {
+		fmt.Println(color.HiGreenString("\nArea disabled."))
+		sayAreaRemovalDone(out(ctx), st, removalActions)
+	} else if st.AreaChange != nil {
 		fmt.Println(color.HiGreenString("\nAreas enabled."))
 		sayAreaChangeDone(out(ctx), st)
 	} else {
@@ -620,6 +667,13 @@ func sayUpgradeDryRun(st *State) {
 	}
 	if st.AreaChange != nil && len(st.AreaChange.Added) > 0 {
 		wouldDo("deploy " + strings.Join(st.AreaChange.Added, ", ") + " at the version the instance is on")
+	}
+	if st.AreaChange.Disabling() {
+		a := st.AreaChange.Removed
+		wouldDo("undeploy " + a + " at the version the instance is on, keeping its schema and rows")
+		wouldDo("delete the failed migration Jobs and pods " + a + " left behind, drop its database login " +
+			areaRoleName(st.Instance, a) + " (refused, with nothing dropped, if it owns anything; switched to NOLOGIN first), and delete the Secrets " +
+			strings.Join(disabledAreaSecretNames(st.Instance, a), ", "))
 	}
 	if !appliesInfrastructure(st) {
 		wouldDo("leave this instance's message broker and event store as they are (--skip-infrastructure)")
@@ -747,6 +801,9 @@ func recordUpgradedVersion(ctx context.Context, dyn dynamic.Interface, instance 
 		if st.AreaChange != nil && len(st.AreaChange.Added) > 0 {
 			wouldDo(fmt.Sprintf("record %s as enabled in the instance declaration",
 				strings.Join(st.AreaChange.Added, ", ")))
+		}
+		if st.AreaChange.Disabling() {
+			wouldDo(fmt.Sprintf("take %s out of the areas recorded in the instance declaration", st.AreaChange.Removed))
 		}
 		if st.MqttDeviceUplinksChange && st.MqttDeviceUplinks != nil {
 			wouldDo(fmt.Sprintf("record mqttDeviceUplinks=%t in the instance declaration", *st.MqttDeviceUplinks))
