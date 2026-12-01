@@ -83,6 +83,7 @@ func TestADeletedDevicesLiveStateIsGoneAndAReCreatedDeviceStartsEmpty(t *testing
 	ctx := core.WithTenant(context.Background(), "a")
 	at := time.Now().UTC().Add(-time.Hour)
 	require.NoError(t, api.MergeProjectionBatch(ctx, []ProjectionUpdate{withLongText(deletionUpdate("a", "truck-7", at)), withLongText(deletionUpdate("a", "other", at)), withLongText(deletionUpdate("b", "truck-7", at))}))
+	seedStoredLongTexts(t, api, core.WithSystemContext(context.Background()))
 	requireLiveCounts(t, api, "a", "truck-7", 1)
 	// Include a soft-deleted parent: deletion is always unscoped and hard.
 	require.NoError(t, api.RDB.DB(ctx).Where("device_token = ?", "truck-7").Delete(&DeviceState{}).Error)

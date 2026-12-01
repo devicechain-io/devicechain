@@ -119,6 +119,7 @@ backend/k8s/functionalarea/release_contract_test.go
 backend/k8s/functionalarea/release_images_contract_test.go
 backend/services/ai-inference/inference/documents_test.go
 backend/services/automation/graphql/limits_test.go
+backend/services/automation/seamclient/documents_test.go
 backend/services/command-delivery/console_submission_contract_test.go
 backend/services/command-delivery/dashboard_series_test.go
 backend/services/command-delivery/model/authored_sim_command_wire_test.go

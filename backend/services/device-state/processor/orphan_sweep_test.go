@@ -5,6 +5,7 @@ package processor
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
 	"errors"
 	"strings"
@@ -140,6 +141,9 @@ func TestOrphanSweepRemovesTheSiblingAnOldPodsDeletionLeft(t *testing.T) {
 	for _, token := range []string{"gone", "live"} {
 		require.NoError(t, api.MergeProjectionBatch(ctx, []model.ProjectionUpdate{{Tenant: "good", DeviceToken: token, OccurredAt: at,
 			Measurements: []model.LatestMeasurementInput{{Name: "mode", TextValue: &text, OccurredTime: at}}}}))
+		// A sibling left by an earlier v1.11 dual-writer.
+		digest := sha256.Sum256([]byte(text))
+		require.NoError(t, db.WithContext(ctx).Create(&model.LatestMeasurementText{DeviceToken: token, Name: "mode", TextValue: text, TextDigest: digest[:], CreatedAt: at, UpdatedAt: at}).Error)
 	}
 	siblings := func(token string) int64 {
 		t.Helper()

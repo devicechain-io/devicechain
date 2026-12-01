@@ -63,6 +63,7 @@ func latestTextOldPodDeletion(t *testing.T, api *Api) {
 	require.NoError(t, api.MergeProjectionBatch(context.Background(), []ProjectionUpdate{
 		withLongText(deletionUpdate("acme", "gone", at)), withLongText(deletionUpdate("acme", "kept", at)),
 		withLongText(deletionUpdate("other", "gone", at))}))
+	seedStoredLongTexts(t, api, core.WithSystemContext(context.Background()))
 	requireSiblings(t, api, ctx, "gone", 1)
 
 	v110DeleteDevice(t, api, "acme", "gone")
@@ -101,6 +102,7 @@ func TestReconciliationKeepsOnlySiblingsARetainedReadingNames(t *testing.T) {
 			in.Value = sql.NullFloat64{Float64: value, Valid: true}
 		}
 		require.NoError(t, api.MergeLatestMeasurements(ctx, token, []LatestMeasurementInput{in}))
+		seedStoredLongTexts(t, api, core.WithSystemContext(context.Background()))
 	}
 	write("d", "kept", long("k"), 0, at)
 	write("d", "numeric", long("n"), 0, at)
@@ -137,6 +139,7 @@ func TestReconciliationWorksThroughMoreThanOneBatch(t *testing.T) {
 		inputs[i] = LatestMeasurementInput{Name: fmt.Sprintf("mode-%04d", i), TextValue: &text, OccurredTime: time.Now()}
 	}
 	require.NoError(t, api.MergeLatestMeasurements(ctx, "many", inputs))
+	seedStoredLongTexts(t, api, core.WithSystemContext(context.Background()))
 	require.NoError(t, api.RDB.DB(ctx).Unscoped().Where("device_token = ?", "many").Delete(&LatestMeasurement{}).Error)
 	n, err := api.ReconcileUnreferencedTexts(ctx)
 	require.NoError(t, err)
@@ -154,6 +157,7 @@ func TestIncarnationResetDiscardsTheOldDevicesLongText(t *testing.T) {
 				ctx := core.WithTenant(context.Background(), "a")
 				at := time.Date(2026, 11, 1, 12, 0, 0, 0, time.UTC)
 				require.NoError(t, api.MergeProjectionBatch(ctx, []ProjectionUpdate{withIncarnation(withLongText(deletionUpdate("a", "d", at)), 17)}))
+				seedStoredLongTexts(t, api, core.WithSystemContext(context.Background()))
 				requireSiblings(t, api, ctx, "d", 1)
 				u := withIncarnation(deletionUpdate("a", "d", at.Add(time.Minute)), 23)
 				u.Measurements[0].Name = "new-reading"
@@ -165,14 +169,17 @@ func TestIncarnationResetDiscardsTheOldDevicesLongText(t *testing.T) {
 				case "locked":
 					u.Presence = &PresenceTransition{Claim: presence.ClaimDisconnected, SessionId: 1}
 					require.NoError(t, api.MergeProjectionBatch(ctx, []ProjectionUpdate{u}))
+					seedStoredLongTexts(t, api, core.WithSystemContext(context.Background()))
 				case "heartbeat":
 					require.NoError(t, api.MergeProjectionBatch(ctx, []ProjectionUpdate{u}))
+					seedStoredLongTexts(t, api, core.WithSystemContext(context.Background()))
 				case "per-event":
 					u.Identity.Incarnation = u.Incarnation
 					_, err := api.MergeDeviceState(ctx, "d", u.OccurredAt, u.Presence, u.Identity)
 					require.NoError(t, err)
 					if replaced {
 						require.NoError(t, api.MergeLatestMeasurements(ctx, "d", u.Measurements[1:]))
+						seedStoredLongTexts(t, api, core.WithSystemContext(context.Background()))
 					}
 				}
 				var row DeviceState

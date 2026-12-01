@@ -287,7 +287,7 @@ func TestRefusedDevicesAreOfferedOnlyWhenTheirSampleIsComplete(t *testing.T) {
 		Refusals: &refs, RefusalCounts: &cnts,
 	}
 	trunc.Token = "truncated"
-	if err := f.api.RDB.DB(f.ctx).Create(trunc).Error; err != nil {
+	if err := f.api.RDB.DB(f.ctx).Create(withOriginClass(trunc)).Error; err != nil {
 		t.Fatal(err)
 	}
 	_, err = f.api.RetryCommandBatch(f.ctx, &CommandBatchRetryRequest{

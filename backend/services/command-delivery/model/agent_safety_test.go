@@ -72,7 +72,7 @@ func TestCommandProposalCounters(t *testing.T) {
 				}
 				rows = append(rows, row)
 			}
-			require.NoError(t, r.api.RDB.DB(r.ctx).CreateInBatches(rows, 50).Error)
+			require.NoError(t, r.api.RDB.DB(r.ctx).CreateInBatches(withOriginClass(rows), 50).Error)
 			out := r.propose(t, commandReq("over"))
 			require.Equal(t, ProposalStatusRefused, out.Status)
 			require.Nil(t, out.Proposal)
@@ -94,7 +94,7 @@ func TestCommandKillIsDurableAndAgentOnly(t *testing.T) {
 		if status.Terminal() {
 			c.Outcome = sql.NullString{String: OutcomeSucceeded.String(), Valid: true}
 		}
-		require.NoError(t, r.api.RDB.DB(r.ctx).Create(c).Error)
+		require.NoError(t, r.api.RDB.DB(r.ctx).Create(withOriginClass(c)).Error)
 	}
 	_, err := r.api.CreateCommand(r.ctx, &CommandCreateRequest{Token: "ordinary", DeviceToken: "dev-1", Name: "reboot"})
 	require.NoError(t, err)
@@ -352,7 +352,7 @@ func TestCommandStoredJSONPresentationDoesNotChangeDigest(t *testing.T) {
 func TestCommandReplayedKillIsStale(t *testing.T) {
 	agentCommand := func(t *testing.T, r *commandRig, token string) {
 		t.Helper()
-		require.NoError(t, r.api.RDB.DB(r.ctx).Create(&Command{TokenReference: rdb.TokenReference{Token: token}, DeviceToken: "dev-1", Name: "reboot", Status: CommandQueued.String(), ProposalToken: sql.NullString{String: "proposal-" + token, Valid: true}, CauseKind: sql.NullString{String: CauseKindProposal, Valid: true}}).Error)
+		require.NoError(t, r.api.RDB.DB(r.ctx).Create(withOriginClass(&Command{TokenReference: rdb.TokenReference{Token: token}, DeviceToken: "dev-1", Name: "reboot", Status: CommandQueued.String(), ProposalToken: sql.NullString{String: "proposal-" + token, Valid: true}, CauseKind: sql.NullString{String: CauseKindProposal, Valid: true}})).Error)
 	}
 	status := func(t *testing.T, r *commandRig, token string) string {
 		t.Helper()
@@ -437,7 +437,7 @@ func TestCommandPurgeRemovesOnlyOldDecidedProposals(t *testing.T) {
 			decidedAt = &d
 		}
 		row := AgentProposal{Model: gorm.Model{CreatedAt: created, UpdatedAt: created}, Record: actiongate.Record{Token: token, EffectToken: "e-" + token, RequestId: token, Kind: string(actiongate.KindCommandSend), State: state, Payload: datatypes.JSON("{}"), TargetSet: datatypes.JSON("[]"), Dependencies: datatypes.JSON("{}"), Digest: "d", Impact: "NORMAL", TargetCount: 1, ProposerSub: rigAgent.Principal, ProposerClient: rigAgent.Client, Approvals: datatypes.JSON("[]"), Reasons: datatypes.JSON("[]"), ExpiresAt: created, DecidedAt: decidedAt}}
-		require.NoError(t, r.api.RDB.DB(core.WithTenant(r.ctx, tenant)).Create(&row).Error)
+		require.NoError(t, r.api.RDB.DB(core.WithTenant(r.ctx, tenant)).Create(withOriginClass(&row)).Error)
 	}
 	for _, tenant := range []string{"acme", "other"} {
 		for _, state := range []string{"EXECUTED", "REFUSED", "REJECTED", "EXPIRED", "KILLED"} {
@@ -481,12 +481,12 @@ func TestAgentCommandDispatchRefusedWhileKilledOrFeedUnknown(t *testing.T) {
 					c.ProposalToken = sql.NullString{String: "proposal-" + token, Valid: true}
 					c.CauseKind = sql.NullString{String: CauseKindProposal, Valid: true}
 				}
-				require.NoError(t, r.api.RDB.DB(r.ctx).Create(c).Error)
+				require.NoError(t, r.api.RDB.DB(r.ctx).Create(withOriginClass(c)).Error)
 				return c
 			}
 			agent, ordinary := mk("agent", true), mk("ordinary", false)
 			if mode != "fence-missing" {
-				require.NoError(t, r.api.RDB.DB(r.ctx).Create(&AgentActuationFence{Enabled: true, Epoch: 1, UpdatedAt: time.Now().UTC()}).Error)
+				require.NoError(t, r.api.RDB.DB(r.ctx).Create(withOriginClass(&AgentActuationFence{Enabled: true, Epoch: 1, UpdatedAt: time.Now().UTC()})).Error)
 			}
 			switch mode {
 			case "fence-closed":
@@ -585,7 +585,7 @@ func TestBlockedAgentCommandDoesNotStarveOrdinaryOnes(t *testing.T) {
 			c.ProposalToken = sql.NullString{String: "proposal-" + token, Valid: true}
 			c.CauseKind = sql.NullString{String: CauseKindProposal, Valid: true}
 		}
-		require.NoError(t, r.api.RDB.DB(r.ctx).Create(c).Error)
+		require.NoError(t, r.api.RDB.DB(r.ctx).Create(withOriginClass(c)).Error)
 	}
 	mk("older-agent", true)
 	mk("ordinary", false)

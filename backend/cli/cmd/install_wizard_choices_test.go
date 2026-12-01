@@ -4,6 +4,7 @@
 package cmd
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -252,7 +253,7 @@ func TestTheContextPickerReadsTheKubeconfig(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("KUBECONFIG", path)
-	names, err := kubeContextNames()
+	names, err := kubeContextNames(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -201,7 +201,7 @@ func PhaseA(ctx context.Context, req Request, seam Seam, r Rulings) (Prepared, e
 		return Prepared{}, err
 	}
 	if seam == nil {
-		return Prepared{}, refuse(CodeDependencyUnavailable, "this build has no observation seam client; publish is not available")
+		return Prepared{}, refuse(CodeDependencyUnavailable, "this pod has no observation seam client (its device-management credential was unusable at startup); publish is not available")
 	}
 
 	self := Target{spec.Target.GroupToken, spec.Target.GroupVersion}

@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"testing"
 
+	"github.com/devicechain-io/dc-microservice/control"
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/testutil"
@@ -167,7 +168,7 @@ func TestWholeBatchReserveAttributionAtTheCallSite(t *testing.T) {
 			request := &CommandBatchCreateRequest{
 				Token: "push", Name: "reboot", DeviceTokens: devices(tc.count),
 			}
-			_, err := api.decideCommandBatch(ctx, request, &acct, nil, nil)
+			_, err := api.decideCommandBatch(ctx, request, control.ClassManual, &acct, nil, nil)
 			if err == nil {
 				t.Fatalf("a batch of %d against a limit of 80 must be refused", tc.count)
 			}
@@ -339,7 +340,7 @@ func TestPerDeviceReserveAttributionUnderAllowPartial(t *testing.T) {
 	acct := batchAccounting{}
 	created, err := api.decideCommandBatch(ctx, &CommandBatchCreateRequest{
 		Token: "partial-push", Name: "reboot", DeviceTokens: &tokens, AllowPartial: true,
-	}, &acct, nil, nil)
+	}, control.ClassManual, &acct, nil, nil)
 	if err != nil {
 		t.Fatalf("a partial batch must be admitted up to the headroom: %v", err)
 	}
@@ -388,7 +389,7 @@ func TestConflictedCreateCountsAsAReplay(t *testing.T) {
 		winner := &CommandBatch{Name: "reboot", TargetKind: BatchTargetGroup.String()}
 		winner.Token = "contested"
 		winner.TenantId = "A"
-		tx.Session(&gorm.Session{NewDB: true, SkipHooks: true}).Create(winner)
+		tx.Session(&gorm.Session{NewDB: true, SkipHooks: true}).Create(withOriginClass(winner))
 	}
 	if err := db.Callback().Create().Before("gorm:create").Register("test:steal", steal); err != nil {
 		t.Fatalf("register callback: %v", err)
@@ -403,7 +404,7 @@ func TestConflictedCreateCountsAsAReplay(t *testing.T) {
 	tokens := []string{"pump-a", "pump-b"}
 	got, err := api.decideCommandBatch(ctx, &CommandBatchCreateRequest{
 		Token: "contested", Name: "reboot", DeviceTokens: &tokens,
-	}, &acct, nil, nil)
+	}, control.ClassManual, &acct, nil, nil)
 	if err != nil {
 		t.Fatalf("losing the race is not an error: %v", err)
 	}

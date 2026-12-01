@@ -125,7 +125,7 @@ func TestPullLimitAndOtherDevices(t *testing.T) {
 func TestPullHonoursTheDisabledDeviceGate(t *testing.T) {
 	api, ctx := pullApi(t)
 	enqueuePull(t, api, ctx, "gated", nil, nil)
-	if err := api.RDB.DB(ctx).Create(&DeviceGate{TenantId: "A", DeviceToken: "d", Disabled: true}).Error; err != nil {
+	if err := api.RDB.DB(ctx).Create(withOriginClass(&DeviceGate{TenantId: "A", DeviceToken: "d", Disabled: true})).Error; err != nil {
 		t.Fatal(err)
 	}
 	got, err := api.PullCommands(ctx, "d", 0)

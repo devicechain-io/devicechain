@@ -12,6 +12,7 @@ import (
 	"hash/fnv"
 	"time"
 
+	"github.com/devicechain-io/dc-microservice/control"
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"gorm.io/datatypes"
@@ -79,7 +80,7 @@ type BatchEnqueueValidator interface {
 // request for a stated, fixable reason. A plain error means the batch could not be DECIDED.
 func (api *Api) CreateCommandBatch(ctx context.Context, request *CommandBatchCreateRequest) (*CommandBatch, error) {
 	acct := batchAccounting{targetKind: requestTargetKindLabel(request)}
-	created, err := api.decideCommandBatch(ctx, request, &acct, nil, nil)
+	created, err := api.decideCommandBatch(ctx, request, control.FromClaims(callerClaims(ctx), false), &acct, nil, nil)
 	api.recordBatchOutcome(&acct, err)
 	return created, err
 }
@@ -206,7 +207,10 @@ func rejectionCodeOf(err error) (RejectionCode, bool) {
 	return "", false
 }
 
-func (api *Api) decideCommandBatch(ctx context.Context, request *CommandBatchCreateRequest,
+// class is the batch's origin class, a required positional argument so every caller states one:
+// it is stamped on the batch row and on every command the batch writes. A replay returns the
+// first batch, and its class, unchanged.
+func (api *Api) decideCommandBatch(ctx context.Context, request *CommandBatchCreateRequest, class control.Class,
 	acct *batchAccounting, retry *retryPlan, opts *batchOptions) (*CommandBatch, error) {
 	existing, replay, err := api.liveBatchByToken(ctx, request.Token)
 	if err != nil {
@@ -317,6 +321,7 @@ func (api *Api) decideCommandBatch(ctx context.Context, request *CommandBatchCre
 		AllowPartial:   request.AllowPartial,
 		Resolved:       len(targets.deviceTokens),
 		RetryOf:        retryOfValue(retry),
+		OriginClass:    originClassOf(class),
 	}
 
 	// Named `verdict` rather than `rejected` because `rejected` is this package's rejection
@@ -748,6 +753,7 @@ func insertBatchCommands(tx *gorm.DB, batch *CommandBatch, deviceTokens []string
 			ExpiresAt:         expiresAt,
 			BatchId:           sql.NullInt64{Int64: int64(batch.ID), Valid: true},
 			BatchToken:        sql.NullString{String: batch.Token, Valid: true},
+			OriginClass:       batch.OriginClass,
 		}
 		// 🔴 STAMP created_at OURSELVES, ONCE FOR THE WHOLE BATCH. Left to gorm this is
 		// the defect that makes a large batch read back in blocks, newest block first.
