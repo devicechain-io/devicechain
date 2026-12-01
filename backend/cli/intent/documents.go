@@ -1,0 +1,49 @@
+// Copyright The DeviceChain Authors
+// SPDX-License-Identifier: Apache-2.0
+
+package intent
+
+const intentFields = `token name description owner lifecycle epoch draftSpec draftDigest publishedVersion shadowSince suspendCode createdAt updatedAt stateChangedBy stateChangedAt`
+
+const listQuery = `query DCCTLIntents($criteria: IntentSearchCriteria!) {
+ intents(criteria: $criteria) { results { ` + intentFields + ` } pagination { pageStart pageEnd totalRecords } }
+}`
+
+const getQuery = `query DCCTLIntent($token: String!) {
+ intent(token: $token) { ` + intentFields + ` }
+}`
+
+const versionsQuery = `query DCCTLIntentVersions($token: String!, $criteria: IntentVersionSearchCriteria!) {
+ intentVersions(token: $token, criteria: $criteria) {
+  results { version spec specDigest compilerBuild publishedBy createdAt }
+  pagination { pageStart pageEnd totalRecords }
+ }
+}`
+
+const createMutation = `mutation DCCTLCreateIntent($request: IntentCreateRequest!) {
+ createIntent(request: $request) { ` + intentFields + ` }
+}`
+
+const replaceDraftMutation = `mutation DCCTLReplaceIntentDraft($token: String!, $spec: String!, $expectedDraftDigest: String!) {
+ replaceIntentDraft(token: $token, spec: $spec, expectedDraftDigest: $expectedDraftDigest) { ` + intentFields + ` }
+}`
+
+const publishMutation = `mutation DCCTLPublishIntent($token: String!, $draftDigest: String!) {
+ publishIntent(token: $token, draftDigest: $draftDigest) { ` + intentFields + ` }
+}`
+
+const rollbackMutation = `mutation DCCTLRollbackIntent($token: String!, $version: Int!) {
+ rollbackIntent(token: $token, version: $version) { ` + intentFields + ` }
+}`
+
+const suspendMutation = `mutation DCCTLSuspendIntent($token: String!, $note: String) {
+ suspendIntent(token: $token, note: $note) { ` + intentFields + ` }
+}`
+
+const resumeMutation = `mutation DCCTLResumeIntent($token: String!) {
+ resumeIntent(token: $token) { ` + intentFields + ` }
+}`
+
+const retireMutation = `mutation DCCTLRetireIntent($token: String!) {
+ retireIntent(token: $token) { ` + intentFields + ` }
+}`

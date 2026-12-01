@@ -26,12 +26,14 @@ dcctl [command]
 * [dcctl dead-letters](#dcctl-dead-letters)	 - Inspect work the platform accepted and then gave up on
 * [dcctl destroy](#dcctl-destroy)	 - Destroy a DeviceChain instance
 * [dcctl device](#dcctl-device)	 - Act as a device
+* [dcctl disable-area](#dcctl-disable-area)	 - Turn off an area-bound functional area on a running instance, keeping its data
 * [dcctl enable-area](#dcctl-enable-area)	 - Turn on a functional area on a running instance
 * [dcctl events](#dcctl-events)	 - Inspect a tenant's events
 * [dcctl executor](#dcctl-executor)	 - Manage the in-cluster executor (Preview)
 * [dcctl ha](#dcctl-ha)	 - Inspect an instance's high-availability posture
 * [dcctl install](#dcctl-install)	 - Prepare a cluster for DeviceChain instances
 * [dcctl instances](#dcctl-instances)	 - Inspect the DeviceChain instances on this machine
+* [dcctl intent](#dcctl-intent)	 - Preview. Read and change tenant intents
 * [dcctl preflight](#dcctl-preflight)	 - Check local prerequisites for installing a cluster
 * [dcctl presence](#dcctl-presence)	 - Inspect and repair device presence
 * [dcctl product](#dcctl-product)	 - Export, plan and apply a tenant's product as files
@@ -1454,6 +1456,89 @@ dcctl device register [flags]
 
 * [dcctl device](#dcctl-device)	 - Act as a device
 
+## dcctl disable-area {#dcctl-disable-area}
+
+Turn off an area-bound functional area on a running instance, keeping its data
+
+### Synopsis
+
+Takes one functional area out of an instance that is already running, and keeps
+its data. In this release it works only for an area that is bound to its own database
+login and its own mint credential — automation (a Preview) — because such an area keeps
+its rows in a schema of its own that nothing else serves, and that a tenant purge still
+clears while the area is off. Any other area is refused, and the refusal says why: an
+enabled area may hold data, and taking it out of the deployment would leave that data with
+nothing serving it.
+
+It takes the area out of the instance's declaration and applies the instance the way
+'dcctl upgrade' does, at the version the instance is already on, which removes the area's
+Deployment and migration Job and user-management's mount of the area's credential. It then
+removes what the release never owned, in this order:
+
+```
+  1. the area's retained failed migration Jobs and their pods;
+  2. the area's database login. This step is guarded: the login is checked to be the exact
+     login dcctl made for this area (named <instance>_<area>, created by dcctl's provisioner,
+     with nothing more than the right to connect), it is switched to NOLOGIN, its own sessions
+     are ended (one that will not end stops the command), and then — if it owns any object
+     at all — the command refuses, names the objects, and drops nothing. Only a login that
+     owns nothing is dropped, after each privilege it was granted in the instance's database
+     has been revoked; no statement the command sends can drop a table;
+  3. the area's four Secrets: its mint credential, its database login, and its runtime and
+     migration configuration documents. Only a Secret this instance's dcctl wrote is
+     deleted; any other is refused.
+```
+
+The area's schema and rows are never touched. Enabling the area again ('dcctl enable-area')
+creates a new login and new credentials, and the same data is there.
+
+A refusal made before the first change (a Secret dcctl did not write, a login that owns
+something) leaves the instance exactly as it was. A refusal made after the area left the
+release leaves it off and everything it held in place, says what the run had already
+changed (the login is NOLOGIN by then, which enabling the area again undoes), and is
+finished by running the command again once the cause is dealt with. So is a run that was
+interrupted. Asking for an area that is already off, with nothing left behind, changes
+nothing: the command first checks that the cluster really no longer runs the area, and if
+it still does, takes it out of the release as an ordinary run would. After a database
+restore, 'dcctl upgrade' recreates the area's login and Secrets if the area is still
+enabled.
+
+It does not move the instance's version. It refuses when this dcctl belongs to a different
+release than the instance's services; upgrade the instance first. An area that is part of the
+profile the instance was bootstrapped with is refused, and so is a removal that would leave
+the enabled areas in a set that cannot be deployed (another enabled area needs this one).
+It needs 'tofu' on PATH and this machine's state for the instance.
+
+```
+dcctl disable-area <provider> <instance> <area> [flags]
+```
+
+### Examples
+
+```
+  # See what would happen first
+  dcctl disable-area local devicechain automation --dry-run
+
+  # Take automation out of an instance, keeping its data
+  dcctl disable-area local devicechain automation
+
+  # name the cluster explicitly; it must be the one recorded at bootstrap
+  dcctl disable-area local prod automation --kube-context prod
+```
+
+### Options
+
+```
+      --dry-run               print what would happen without changing anything
+      --escrow-file string    where this instance's root-key escrow artifact lives (default ~/.devicechain/escrow/<instance>-rootkey.escrow). The run checks it still protects the key the instance is running on
+  -h, --help                  help for disable-area
+      --kube-context string   kube-context to target (default: the cluster recorded at bootstrap; a different context is refused)
+```
+
+### SEE ALSO
+
+* [dcctl](#dcctl)	 - DeviceChain CLI
+
 ## dcctl enable-area {#dcctl-enable-area}
 
 Turn on a functional area on a running instance
@@ -1493,8 +1578,10 @@ model provider registered by an administrator, for example, and automation (a
 Preview) answers only a holder of intent:read, which no role grants by default.
 Enabling the area deploys it; it does not configure it.
 
-There is no command that disables an area. An enabled area may hold data, and
-taking it out of the deployment would leave that data with nothing serving it.
+To take an area out again, see 'dcctl disable-area'. It is limited to the areas
+that keep their data in a schema of their own (automation, a Preview); every other
+area stays, because an enabled area may hold data, and taking it out of the
+deployment would leave that data with nothing serving it.
 
 ```
 dcctl enable-area <provider> <instance> <area> [<area>...] [flags]
@@ -2299,6 +2386,417 @@ dcctl instances release <instance> [flags]
 ### SEE ALSO
 
 * [dcctl instances](#dcctl-instances)	 - Inspect the DeviceChain instances on this machine
+
+## dcctl intent {#dcctl-intent}
+
+Preview. Read and change tenant intents
+
+### Synopsis
+
+Preview. Read and change tenant intents using your own tenant identity. Reading requires intent:read and changing requires intent:write; scoped members and service tokens are refused. Intents observe the desired record and never act on devices in this release.
+
+### Options
+
+```
+      --email string      Preview. tenant member sign-in identity (required)
+  -h, --help              Preview. help for intents
+  -i, --instance string   Preview. instance id: when --server is not given, the host (and TLS setting, unless --tls is given) the instance was declared with is used, read from its declaration on the cluster
+      --otp string        Preview. one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
+      --password string   Preview. password for the identity (required)
+  -s, --server string     Preview. instance host for platform API calls (default "localhost")
+  -t, --tenant string     Preview. tenant whose intents to read or change (required)
+      --tls               Preview. use https for platform endpoints
+```
+
+### SEE ALSO
+
+* [dcctl](#dcctl)	 - DeviceChain CLI
+* [dcctl intent create](#dcctl-intent-create)	 - Preview. Create a DRAFT intent from a file
+* [dcctl intent edit](#dcctl-intent-edit)	 - Preview. Replace an intent's draft spec from a file
+* [dcctl intent get](#dcctl-intent-get)	 - Preview. Read an intent and its draft spec and digest
+* [dcctl intent list](#dcctl-intent-list)	 - Preview. List every page of tenant intents
+* [dcctl intent publish](#dcctl-intent-publish)	 - Preview. Publish an intent's draft as a new version
+* [dcctl intent resume](#dcctl-intent-resume)	 - Preview. Return a SUSPENDED intent to SHADOW
+* [dcctl intent retire](#dcctl-intent-retire)	 - Preview. Retire an intent for good
+* [dcctl intent rollback](#dcctl-intent-rollback)	 - Preview. Publish an earlier version of an intent again
+* [dcctl intent suspend](#dcctl-intent-suspend)	 - Preview. Suspend a SHADOW intent
+* [dcctl intent versions](#dcctl-intent-versions)	 - Preview. Read every page of an intent's published versions
+
+## dcctl intent create {#dcctl-intent-create}
+
+Preview. Create a DRAFT intent from a file
+
+### Synopsis
+
+Preview. Create a DRAFT intent from a file. Reads the intent file strictly and creates the intent as a DRAFT owned by you. A file with an unknown key, a missing key, another apiVersion or kind, or a spec the platform refuses is rejected before anything is sent. A token the tenant has ever used is refused CONFLICT. Requires intent:write unless stated; scoped members, agents and service tokens are refused.
+
+Use -o table or -o json; the intent is printed as the server returned it. Server refusal codes are preserved. Unsupported instances and clusters still upgrading return an error; retry after the upgrade.
+
+```
+dcctl intent create [flags]
+```
+
+### Options
+
+```
+  -f, --file string     Preview. Intent file, YAML or JSON (required)
+  -o, --output string   Preview. Output format: table or json (default "table")
+```
+
+### Options inherited from parent commands
+
+```
+      --email string      Preview. tenant member sign-in identity (required)
+  -h, --help              Preview. help for intents
+  -i, --instance string   Preview. instance id: when --server is not given, the host (and TLS setting, unless --tls is given) the instance was declared with is used, read from its declaration on the cluster
+      --otp string        Preview. one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
+      --password string   Preview. password for the identity (required)
+  -s, --server string     Preview. instance host for platform API calls (default "localhost")
+  -t, --tenant string     Preview. tenant whose intents to read or change (required)
+      --tls               Preview. use https for platform endpoints
+```
+
+### SEE ALSO
+
+* [dcctl intent](#dcctl-intent)	 - Preview. Read and change tenant intents
+
+## dcctl intent edit {#dcctl-intent-edit}
+
+Preview. Replace an intent's draft spec from a file
+
+### Synopsis
+
+Preview. Replace an intent's draft spec from a file. Reads the intent, then replaces its draft spec with the file's, naming the draft digest it read. If the draft changed in between the server refuses CONFLICT; the command prints that and does not try again. Read the intent again and decide. Only the spec is replaced: a file whose token, name or description differs from the intent's is rejected before anything is changed. Requires intent:write unless stated; scoped members, agents and service tokens are refused.
+
+Use -o table or -o json; the intent is printed as the server returned it. Server refusal codes are preserved. Unsupported instances and clusters still upgrading return an error; retry after the upgrade.
+
+```
+dcctl intent edit TOKEN [flags]
+```
+
+### Options
+
+```
+  -f, --file string     Preview. Intent file, YAML or JSON (required)
+  -o, --output string   Preview. Output format: table or json (default "table")
+```
+
+### Options inherited from parent commands
+
+```
+      --email string      Preview. tenant member sign-in identity (required)
+  -h, --help              Preview. help for intents
+  -i, --instance string   Preview. instance id: when --server is not given, the host (and TLS setting, unless --tls is given) the instance was declared with is used, read from its declaration on the cluster
+      --otp string        Preview. one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
+      --password string   Preview. password for the identity (required)
+  -s, --server string     Preview. instance host for platform API calls (default "localhost")
+  -t, --tenant string     Preview. tenant whose intents to read or change (required)
+      --tls               Preview. use https for platform endpoints
+```
+
+### SEE ALSO
+
+* [dcctl intent](#dcctl-intent)	 - Preview. Read and change tenant intents
+
+## dcctl intent get {#dcctl-intent-get}
+
+Preview. Read an intent and its draft spec and digest
+
+### Synopsis
+
+Preview. Read an intent and its draft spec and digest. Requires intent:read; scoped members and service tokens are refused.
+
+Use -o table or -o json. Unsupported instances and clusters still upgrading return an error; retry after the upgrade. Server refusal codes are preserved. Version numbers and epoch are identifiers, not device counts.
+
+```
+dcctl intent get TOKEN [flags]
+```
+
+### Options
+
+```
+  -o, --output string   Preview. Output format: table or json (default "table")
+```
+
+### Options inherited from parent commands
+
+```
+      --email string      Preview. tenant member sign-in identity (required)
+  -h, --help              Preview. help for intents
+  -i, --instance string   Preview. instance id: when --server is not given, the host (and TLS setting, unless --tls is given) the instance was declared with is used, read from its declaration on the cluster
+      --otp string        Preview. one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
+      --password string   Preview. password for the identity (required)
+  -s, --server string     Preview. instance host for platform API calls (default "localhost")
+  -t, --tenant string     Preview. tenant whose intents to read or change (required)
+      --tls               Preview. use https for platform endpoints
+```
+
+### SEE ALSO
+
+* [dcctl intent](#dcctl-intent)	 - Preview. Read and change tenant intents
+
+## dcctl intent list {#dcctl-intent-list}
+
+Preview. List every page of tenant intents
+
+### Synopsis
+
+Preview. List every page of tenant intents. Requires intent:read; scoped members and service tokens are refused.
+
+Use -o table or -o json. Unsupported instances and clusters still upgrading return an error; retry after the upgrade. Server refusal codes are preserved. Version numbers and epoch are identifiers, not device counts.
+
+```
+dcctl intent list [flags]
+```
+
+### Options
+
+```
+      --lifecycle string   Preview. Filter by DRAFT, SHADOW, ACTIVE, SUSPENDED or RETIRED
+  -o, --output string      Preview. Output format: table or json (default "table")
+```
+
+### Options inherited from parent commands
+
+```
+      --email string      Preview. tenant member sign-in identity (required)
+  -h, --help              Preview. help for intents
+  -i, --instance string   Preview. instance id: when --server is not given, the host (and TLS setting, unless --tls is given) the instance was declared with is used, read from its declaration on the cluster
+      --otp string        Preview. one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
+      --password string   Preview. password for the identity (required)
+  -s, --server string     Preview. instance host for platform API calls (default "localhost")
+  -t, --tenant string     Preview. tenant whose intents to read or change (required)
+      --tls               Preview. use https for platform endpoints
+```
+
+### SEE ALSO
+
+* [dcctl intent](#dcctl-intent)	 - Preview. Read and change tenant intents
+
+## dcctl intent publish {#dcctl-intent-publish}
+
+Preview. Publish an intent's draft as a new version
+
+### Synopsis
+
+Preview. Publish an intent's draft as a new version. Publishes the draft as a new version and puts the intent in SHADOW, where it is observed and reported on. Also requires device:read. With --draft-digest the server publishes only that draft and refuses CONFLICT if the draft is another; without it the command reads the intent and publishes the draft held at that moment. An intent with no draft digest is rejected before anything is sent. Refused DEPENDENCY_UNAVAILABLE whenever the instance cannot check the target. Requires intent:write unless stated; scoped members, agents and service tokens are refused.
+
+Use -o table or -o json; the intent is printed as the server returned it. Server refusal codes are preserved. Unsupported instances and clusters still upgrading return an error; retry after the upgrade.
+
+```
+dcctl intent publish TOKEN [flags]
+```
+
+### Options
+
+```
+      --draft-digest string   Preview. Publish only the draft with this digest, as printed by get, create or edit
+  -o, --output string         Preview. Output format: table or json (default "table")
+```
+
+### Options inherited from parent commands
+
+```
+      --email string      Preview. tenant member sign-in identity (required)
+  -h, --help              Preview. help for intents
+  -i, --instance string   Preview. instance id: when --server is not given, the host (and TLS setting, unless --tls is given) the instance was declared with is used, read from its declaration on the cluster
+      --otp string        Preview. one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
+      --password string   Preview. password for the identity (required)
+  -s, --server string     Preview. instance host for platform API calls (default "localhost")
+  -t, --tenant string     Preview. tenant whose intents to read or change (required)
+      --tls               Preview. use https for platform endpoints
+```
+
+### SEE ALSO
+
+* [dcctl intent](#dcctl-intent)	 - Preview. Read and change tenant intents
+
+## dcctl intent resume {#dcctl-intent-resume}
+
+Preview. Return a SUSPENDED intent to SHADOW
+
+### Synopsis
+
+Preview. Return a SUSPENDED intent to SHADOW. Returns a SUSPENDED intent to SHADOW. Requires intent:write unless stated; scoped members, agents and service tokens are refused.
+
+Use -o table or -o json; the intent is printed as the server returned it. Server refusal codes are preserved. Unsupported instances and clusters still upgrading return an error; retry after the upgrade.
+
+```
+dcctl intent resume TOKEN [flags]
+```
+
+### Options
+
+```
+  -o, --output string   Preview. Output format: table or json (default "table")
+```
+
+### Options inherited from parent commands
+
+```
+      --email string      Preview. tenant member sign-in identity (required)
+  -h, --help              Preview. help for intents
+  -i, --instance string   Preview. instance id: when --server is not given, the host (and TLS setting, unless --tls is given) the instance was declared with is used, read from its declaration on the cluster
+      --otp string        Preview. one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
+      --password string   Preview. password for the identity (required)
+  -s, --server string     Preview. instance host for platform API calls (default "localhost")
+  -t, --tenant string     Preview. tenant whose intents to read or change (required)
+      --tls               Preview. use https for platform endpoints
+```
+
+### SEE ALSO
+
+* [dcctl intent](#dcctl-intent)	 - Preview. Read and change tenant intents
+
+## dcctl intent retire {#dcctl-intent-retire}
+
+Preview. Retire an intent for good
+
+### Synopsis
+
+Preview. Retire an intent for good. Ends an intent for good. There is no delete and no way back: a retired intent's token is never reused in the tenant. Requires intent:write unless stated; scoped members, agents and service tokens are refused.
+
+Use -o table or -o json; the intent is printed as the server returned it. Server refusal codes are preserved. Unsupported instances and clusters still upgrading return an error; retry after the upgrade.
+
+```
+dcctl intent retire TOKEN [flags]
+```
+
+### Options
+
+```
+  -o, --output string   Preview. Output format: table or json (default "table")
+```
+
+### Options inherited from parent commands
+
+```
+      --email string      Preview. tenant member sign-in identity (required)
+  -h, --help              Preview. help for intents
+  -i, --instance string   Preview. instance id: when --server is not given, the host (and TLS setting, unless --tls is given) the instance was declared with is used, read from its declaration on the cluster
+      --otp string        Preview. one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
+      --password string   Preview. password for the identity (required)
+  -s, --server string     Preview. instance host for platform API calls (default "localhost")
+  -t, --tenant string     Preview. tenant whose intents to read or change (required)
+      --tls               Preview. use https for platform endpoints
+```
+
+### SEE ALSO
+
+* [dcctl intent](#dcctl-intent)	 - Preview. Read and change tenant intents
+
+## dcctl intent rollback {#dcctl-intent-rollback}
+
+Preview. Publish an earlier version of an intent again
+
+### Synopsis
+
+Preview. Publish an earlier version of an intent again. Publishes the version named by --version again, as the next version, with the same checks as publish. Also requires device:read. Allowed for a SHADOW intent only. Requires intent:write unless stated; scoped members, agents and service tokens are refused.
+
+Use -o table or -o json; the intent is printed as the server returned it. Server refusal codes are preserved. Unsupported instances and clusters still upgrading return an error; retry after the upgrade.
+
+```
+dcctl intent rollback TOKEN [flags]
+```
+
+### Options
+
+```
+  -o, --output string   Preview. Output format: table or json (default "table")
+      --version int     Preview. Number of the published version to publish again (required)
+```
+
+### Options inherited from parent commands
+
+```
+      --email string      Preview. tenant member sign-in identity (required)
+  -h, --help              Preview. help for intents
+  -i, --instance string   Preview. instance id: when --server is not given, the host (and TLS setting, unless --tls is given) the instance was declared with is used, read from its declaration on the cluster
+      --otp string        Preview. one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
+      --password string   Preview. password for the identity (required)
+  -s, --server string     Preview. instance host for platform API calls (default "localhost")
+  -t, --tenant string     Preview. tenant whose intents to read or change (required)
+      --tls               Preview. use https for platform endpoints
+```
+
+### SEE ALSO
+
+* [dcctl intent](#dcctl-intent)	 - Preview. Read and change tenant intents
+
+## dcctl intent suspend {#dcctl-intent-suspend}
+
+Preview. Suspend a SHADOW intent
+
+### Synopsis
+
+Preview. Suspend a SHADOW intent. Stops a SHADOW intent, recording an optional note. Allowed with alarm:write instead of intent:write: stopping needs less than starting. Requires intent:write unless stated; scoped members, agents and service tokens are refused.
+
+Use -o table or -o json; the intent is printed as the server returned it. Server refusal codes are preserved. Unsupported instances and clusters still upgrading return an error; retry after the upgrade.
+
+```
+dcctl intent suspend TOKEN [flags]
+```
+
+### Options
+
+```
+      --note string     Preview. Why the intent is suspended, in at most 1000 bytes
+  -o, --output string   Preview. Output format: table or json (default "table")
+```
+
+### Options inherited from parent commands
+
+```
+      --email string      Preview. tenant member sign-in identity (required)
+  -h, --help              Preview. help for intents
+  -i, --instance string   Preview. instance id: when --server is not given, the host (and TLS setting, unless --tls is given) the instance was declared with is used, read from its declaration on the cluster
+      --otp string        Preview. one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
+      --password string   Preview. password for the identity (required)
+  -s, --server string     Preview. instance host for platform API calls (default "localhost")
+  -t, --tenant string     Preview. tenant whose intents to read or change (required)
+      --tls               Preview. use https for platform endpoints
+```
+
+### SEE ALSO
+
+* [dcctl intent](#dcctl-intent)	 - Preview. Read and change tenant intents
+
+## dcctl intent versions {#dcctl-intent-versions}
+
+Preview. Read every page of an intent's published versions
+
+### Synopsis
+
+Preview. Read every page of an intent's published versions. Requires intent:read; scoped members and service tokens are refused.
+
+Use -o table or -o json. Unsupported instances and clusters still upgrading return an error; retry after the upgrade. Server refusal codes are preserved. Version numbers and epoch are identifiers, not device counts.
+
+```
+dcctl intent versions TOKEN [flags]
+```
+
+### Options
+
+```
+  -o, --output string   Preview. Output format: table or json (default "table")
+```
+
+### Options inherited from parent commands
+
+```
+      --email string      Preview. tenant member sign-in identity (required)
+  -h, --help              Preview. help for intents
+  -i, --instance string   Preview. instance id: when --server is not given, the host (and TLS setting, unless --tls is given) the instance was declared with is used, read from its declaration on the cluster
+      --otp string        Preview. one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
+      --password string   Preview. password for the identity (required)
+  -s, --server string     Preview. instance host for platform API calls (default "localhost")
+  -t, --tenant string     Preview. tenant whose intents to read or change (required)
+      --tls               Preview. use https for platform endpoints
+```
+
+### SEE ALSO
+
+* [dcctl intent](#dcctl-intent)	 - Preview. Read and change tenant intents
 
 ## dcctl preflight {#dcctl-preflight}
 

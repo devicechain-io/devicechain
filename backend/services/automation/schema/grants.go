@@ -29,6 +29,12 @@ const Area = "automation"
 //   - intent_events: SELECT, INSERT, and UPDATE of note and note_redacted_at only, so a note can
 //     be redacted while the event itself stays immutable.
 //
+// And the reconciler's two tables, which the reconciler migration adds:
+//   - intent_runtime: SELECT, INSERT, UPDATE, DELETE. It is mutable bookkeeping, one row per
+//     intent, and is the only place a claim lives.
+//   - intent_plans: SELECT, INSERT, DELETE. Evidence is append-only: there is NO UPDATE, by
+//     privilege, so a recorded plan cannot be rewritten. DELETE is the prune pass's alone.
+//
 // 🔴 IT GRANTS NO ROUTINE. A verify-only start refuses an executable SECURITY DEFINER routine and the
 // migration Job withdraws PUBLIC EXECUTE in the schema, so a call from a serving pod into a
 // function of the area's schema fails loudly, by design. The chain creates none today
@@ -49,6 +55,8 @@ var RuntimeGrants = []rdb.Grant{
 	{Table: "intent_versions", Privs: []rdb.Priv{rdb.PrivSelect, rdb.PrivInsert}, Sequences: true},
 	{Table: "intent_events", Privs: []rdb.Priv{rdb.PrivSelect, rdb.PrivInsert},
 		Columns: map[rdb.Priv][]string{rdb.PrivUpdate: {"note", "note_redacted_at"}}, Sequences: true},
+	{Table: "intent_runtime", Privs: []rdb.Priv{rdb.PrivSelect, rdb.PrivInsert, rdb.PrivUpdate, rdb.PrivDelete}},
+	{Table: "intent_plans", Privs: []rdb.Priv{rdb.PrivSelect, rdb.PrivInsert, rdb.PrivDelete}, Sequences: true},
 }
 
 // ManifestCoverage compares the area schema's tables with the manifest in both directions: the

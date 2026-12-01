@@ -18,7 +18,10 @@ import (
 // Generation 0 denotes the unversioned surface from releases before v1.10.
 // A later release may widen a view only once every overlapping version knows
 // this protocol; pods predating v1.10 do not consult this generation.
-const AnalyticsSurfaceGeneration = 1
+//
+// Generation 1 is the v1.10 surface. Generation 2 adds text_value to
+// measurement_events; a generation-1 pod finds 2 stored and leaves the view alone.
+const AnalyticsSurfaceGeneration = 2
 
 // withAnalyticsGeneration keeps the comparison, DDL and generation write under
 // the existing analytics advisory lock, so every generation-aware pod serializes
