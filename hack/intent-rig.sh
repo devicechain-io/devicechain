@@ -139,21 +139,17 @@ set -euo pipefail
 # Output
 # ---------------------------------------------------------------------------
 
-# NOTHING this rig prints may carry a secret. scrub is the one choke point: every line the rig prints (these
-# six functions), every dcctl output (redact), and the whole run log (the exec below) goes through it. It
-# removes bearer headers, JWT-shaped strings, "password"/"token"/... JSON pairs, password lines, credential
-# headers and any long base64-looking run (a value read from a Secret). The rig also prefers fixed summaries
-# (operation, error codes) to raw response bodies: see gql.
-SCRUB_RULES=(
-  -e 's#([Bb]earer|[Bb]asic)[[:space:]]+[A-Za-z0-9._~+/=-]+#\1 [redacted]#g'
-  -e 's#[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}#[redacted-jwt]#g'
-  -e 's#("(password|passwd|pass|secret|token|accessToken|identityToken|refreshToken|credential|apiKey|api_key|authorization|privateKey)"[[:space:]]*:[[:space:]]*)"[^"]*"#\1"[redacted]"#Ig'
-  -e 's#((password|passwd|pwd|token|apikey|api_key|secret)[[:space:]]*[:=][[:space:]]*)[^[:space:]",}]+#\1[redacted]#Ig'
-  -e 's#((x-dc-area-credential|authorization)[[:space:]]*:[[:space:]]*).+$#\1[redacted]#Ig'
-  -e 's#[A-Za-z0-9+/=]{32,}#[redacted-blob]#g'
-)
-scrub() { sed -u -E "${SCRUB_RULES[@]}"; }
-scrub_str() { printf '%s' "$*" | scrub; }
+# NOTHING this rig prints may carry a secret. scrub (hack/lib/area-rig.sh) is the one choke point: every
+# line the rig prints (these six functions), every dcctl output (redact), and the whole run log (the exec
+# below) goes through it. The rig also prefers fixed summaries (operation, error codes) to raw response
+# bodies: see gql.
+#
+# The judges of an area's repair, the scrub, and the evidence readers (Secrets, the login, pods, the draft,
+# the mint) live in hack/lib/area-rig.sh, which hack/dr-rig.sh sources too: one copy, so the two rigs cannot
+# judge "repaired" differently.
+repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+# shellcheck source=lib/area-rig.sh
+. "$repo_root/hack/lib/area-rig.sh"
 # dcctl's output, and anything else piped through here, is scrubbed.
 redact() { scrub; }
 
@@ -247,8 +243,6 @@ JUDGES=(
 # readings is the way a broken probe passes (the x509 rig's lesson).
 # ---------------------------------------------------------------------------
 
-is_num() { [[ "${1:-}" =~ ^[0-9]+$ ]]; }
-
 # j_rc <label> <got> <want>: an exit status was exactly the wanted one.
 j_rc() {
   is_num "${2:-}" && is_num "${3:-}" || { echo "$1: exit status '${2:-}' or wanted '${3:-}' is not a number"; return 1; }
@@ -270,36 +264,12 @@ j_text_has() {
   echo "$1: output contains '$3'"
 }
 
-# j_same <label> <before> <after>: two readings are present and identical.
-j_same() {
-  [[ -n "${2:-}" && -n "${3:-}" ]] || { echo "$1: a reading is empty (before='${2:-}' after='${3:-}'); nothing was measured"; return 1; }
-  [[ "$2" == "$3" ]] || { echo "$1: changed ('$2' -> '$3')"; return 1; }
-  echo "$1: unchanged ($2)"
-}
-
 # j_differs <label> <before> <after>: two readings are present and DIFFERENT. The comparator is never
 # flipped to make a control: a defect is planted so that the same inequality goes red (N6a, N6b).
 j_differs() {
   [[ -n "${2:-}" && -n "${3:-}" ]] || { echo "$1: a reading is empty; nothing was measured"; return 1; }
   [[ "$2" != "$3" ]] || { echo "$1: the same value came back"; return 1; }
   echo "$1: differs from the saved one"
-}
-
-# j_secret_ok <name> <evidence> <area> <instance>: the Secret is present and carries the stamp dcctl itself
-# writes (writeOwnedSecret / setAnnotations in backend/cli/bootstrap/ownedsecret.go): the annotations
-# devicechain.io/managed-by=dcctl, owner-kind=instance, instance=<this instance> and a non-empty
-# instance-uid, and the component label of the area. (These are ANNOTATIONS, and a Secret dcctl writes has
-# no ownerReference.) The evidence is secret_ev's line: exists|component|managed-by|owner-kind|instance|uid|...
-j_secret_ok() {
-  local exists comp managed kind inst uid
-  IFS='|' read -r exists comp managed kind inst uid _ <<<"${2:-}" || true
-  [[ "$exists" == 1 ]] || { echo "Secret $1: absent"; return 1; }
-  [[ -n "${3:-}" && "$comp" == "$3" ]] || { echo "Secret $1: component label '$comp' is not '${3:-}'"; return 1; }
-  [[ "$managed" == dcctl ]] || { echo "Secret $1: managed-by is '$managed', not dcctl (not written by dcctl)"; return 1; }
-  [[ "$kind" == instance ]] || { echo "Secret $1: owner-kind is '$kind', not instance"; return 1; }
-  [[ -n "${4:-}" && "$inst" == "$4" ]] || { echo "Secret $1: it belongs to instance '$inst', not '${4:-}'"; return 1; }
-  [[ -n "$uid" ]] || { echo "Secret $1: no instance-uid stamp"; return 1; }
-  echo "Secret $1: present, component=$comp, stamped by dcctl for instance $inst"
 }
 
 # j_secret_absent <name> <exists 0|1>
@@ -309,24 +279,6 @@ j_secret_absent() {
   1) echo "Secret $1: still present"; return 1 ;;
   *) echo "Secret $1: existence reading '${2:-}' is neither 0 nor 1"; return 1 ;;
   esac
-}
-
-# j_role_login <role> <rolcanlogin as psql prints it: t|f|empty for no such role>: a CATALOG check only
-# (pg_roles.rolcanlogin). That a login WORKS is judged by j_login_works, from a real connection.
-j_role_login() {
-  case "${2:-}" in
-  t) echo "role $1: exists and can log in" ;;
-  f) echo "role $1: exists but cannot log in"; return 1 ;;
-  *) echo "role $1: does not exist"; return 1 ;;
-  esac
-}
-
-# j_login_works <role> <current_user as a REAL connection with the area credential reported>: the login
-# authenticated and is the role. Nothing reported is a failed login (or a probe that never connected).
-j_login_works() {
-  [[ -n "${2:-}" ]] || { echo "role $1: a real login with its credential did not connect"; return 1; }
-  [[ "$2" == "$1" ]] || { echo "role $1: the connection reported user '$2'"; return 1; }
-  echo "role $1: a real login with its credential connected"
 }
 
 # j_count_eq <label> <got> <want>: a count was exactly the wanted one.
@@ -366,14 +318,6 @@ j_counter_delta() {
   echo "$1: counter moved by $d"
 }
 
-# j_pods_ready <label> <total> <ready>: there are pods and every one is Ready.
-j_pods_ready() {
-  is_num "${2:-}" && is_num "${3:-}" || { echo "$1: pod counts '${2:-}' '${3:-}' are not numbers"; return 1; }
-  ((${2} >= 1)) || { echo "$1: no pods exist"; return 1; }
-  [[ "$2" == "$3" ]] || { echo "$1: $3 of $2 pods Ready"; return 1; }
-  echo "$1: $3 of $2 pods Ready"
-}
-
 # j_pods_unready <label> <total> <ready> <log text> <role>: pods exist, none is Ready, and what they said
 # (log or termination message) names the missing login.
 j_pods_unready() {
@@ -394,15 +338,6 @@ j_pods_unstarted() {
   [[ -n "${4:-}" && -n "${5:-}" ]] || { echo "$1: no event to read"; return 1; }
   grep -qF -- "$5" <<<"$4" || { echo "$1: no event names '$5'"; return 1; }
   echo "$1: no container started and an event names $5"
-}
-
-# j_token <label> <http status> <body>: a mint answered 200 with a token in its body. The body is never
-# echoed (it is a bearer token).
-j_token() {
-  [[ "${2:-}" == 200 ]] || { echo "$1: HTTP '${2:-}', wanted 200"; return 1; }
-  [[ -n "${3:-}" ]] && grep -qiE '"(access_?)?token"[[:space:]]*:[[:space:]]*"[^"]{8,}' <<<"$3" ||
-    { echo "$1: the body carries no token"; return 1; }
-  echo "$1: a token was issued"
 }
 
 # j_marks_current <head sha> <lines "mark-name sha", one per line>: marks exist and every one was recorded
@@ -450,16 +385,6 @@ j_verdict() {
 # Plain helpers (no cluster): digests, the verdict marks, the control guards. `selftest` exercises them.
 # ---------------------------------------------------------------------------
 
-# digest_b64 <base64 of a Secret value>: the first 16 hex digits of the SHA-256 of the DECODED bytes (the
-# same bytes `saved_digest` hashes from the saved file). NOTHING for an absent value: the digest of empty
-# input is a perfectly good-looking string, and a judge that compares it reads "a new credential".
-digest_b64() {
-  local out
-  [[ -n "${1:-}" ]] || return 0
-  out="$(printf '%s' "$1" | base64 -d | sha256sum | cut -c1-16)" || return 0
-  printf '%s\n' "$out"
-}
-
 # What `dcctl disable-area` prints per cleanup action, from its source (PR #3400, head 7c5a826c4, which was
 # still being fixed when this was written: re-check it when #3400 merges). The closing summary lists each
 # action on its own indented line, beginning with one of these verbs (bootstrap/disablearea_cleanup.go and
@@ -469,14 +394,6 @@ digest_b64() {
 # headings around them ("Disabled:", "Kept:", "Enable it again with:") and the settled line ("Nothing to do:
 # ... Nothing was changed.") are not actions.
 ACTION_RE_DEFAULT='^[[:space:]]+(deleted the |switched the database login |ended [0-9]+ session|removed the privileges |dropped the database login )'
-# gql_error_line <operation> <response json>: the FIXED summary of a GraphQL error response: the operation,
-# the error codes and the scrubbed, truncated message. Never the raw body.
-gql_error_line() {
-  local codes msgs
-  codes="$(jq -r '[.errors[] | (.extensions.code // .extensions.type // "-")] | unique | join(",")' <<<"${2:-}" 2>/dev/null || true)"
-  msgs="$(jq -r '[.errors[] | (.message // "")] | join("; ")' <<<"${2:-}" 2>/dev/null | scrub | cut -c1-200 || true)"
-  echo "gql ${1:-?}: error code(s) [${codes:-?}]: $msgs"
-}
 
 # count_actions <output> <regex>: the number of action lines; NOTHING when there was no output (silence is
 # not evidence of zero actions).
@@ -485,7 +402,6 @@ count_actions() {
   { grep -iE -- "${2:-$ACTION_RE_DEFAULT}" <<<"$1" | grep -viE 'nothing to do|nothing was changed' || true; } | wc -l | tr -d ' '
 }
 
-repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 state_dir="${DC_INTENT_RIG_STATE:-$repo_root/.run/intent-rig}"
 marks="$state_dir/marks"
 head_sha="$(git -C "$repo_root" rev-parse --short=10 HEAD 2>/dev/null || echo unknown)"
@@ -803,6 +719,10 @@ selftest_tables() {
   for s in "${AWAITING_STAGES[@]}"; do
     [[ " ${STAGES[*]} " == *" $s "* ]] || fail "selftest: awaiting stage $s is not a stage"
   done
+  # N8 judges through the shared repair judgements, so each of its expectations must be one of their ids.
+  for n in ${CONTROL_EXPECT[N8]}; do
+    [[ " ${AREA_REPAIR_IDS[*]} " == *" $n "* ]] || fail "selftest: N8 expects '$n', which is not a repair judgement of hack/lib/area-rig.sh"
+  done
 }
 
 # The file itself: LF-only, so a shebang survives a Windows editor.
@@ -820,6 +740,9 @@ cmd_selftest() {
   selftest_actions
   selftest_tables
   selftest_file
+  # The shared repair judgements (hack/lib/area-rig.sh): each recorded defect red on exactly its own id. Called
+  # directly, never inside $(...), where its fail would end only the subshell.
+  area_repair_selftest
   local j total_p=0 total_f=0
   for j in "${JUDGES[@]}"; do
     total_p=$((total_p + ${SELFTEST_PASS[$j]:-0}))
@@ -846,15 +769,18 @@ host="${DC_INTENT_RIG_HOST:-$instance.devicechain.test}"
 https_port="${DC_INTENT_RIG_HTTPS_PORT:-18643}"
 min_free_gb="${DC_INTENT_RIG_MIN_FREE_GB:-60}"
 area=automation
-role="${instance}_${area}"
 tenant_a="${DC_INTENT_RIG_TENANT:-intentrig}"
 # S4b makes its own tenants B (purged) and C (the decoy of N7), unique to each walk: a purged tenant is
 # gone for good, and a second walk (or `control` after `run`) must not meet the first one's leftovers.
 tenant_b=""
 tenant_c=""
+# Read by hack/lib/area-rig.sh (make_tenant, mint_probe), which shellcheck does not follow.
+# shellcheck disable=SC2034
 member_role="intent-rig-role"
+# shellcheck disable=SC2034
 um_internal_port="${DC_INTENT_RIG_UM_INTERNAL_PORT:-8082}"
-curl_image="${DC_INTENT_RIG_CURL_IMAGE:-curlimages/curl:8.10.1@sha256:d9b4541e214bcd85196d6e92e2753ac6d0ea699f0af5741f8c6cccbfcf00ef4b}"
+# shellcheck disable=SC2034
+curl_image="${DC_INTENT_RIG_CURL_IMAGE:-$AREA_RIG_CURL_IMAGE}"
 require_all="${DC_INTENT_RIG_REQUIRE_ALL:-0}"
 # How disable-area's closing summary names a cleanup it performed: the real verbs of PR #3400's source (see
 # ACTION_RE_DEFAULT). A line matching this, and not "Nothing to do", is one action; the first disable must
@@ -1020,44 +946,20 @@ cmd_down() {
 # ---------------------------------------------------------------------------
 
 api="https://$host:$https_port"
+# um, auto and the two tokens are read by the lib's gql / adm / aq / enter.
+# shellcheck disable=SC2034
 um="$api/api/user-management"
+# shellcheck disable=SC2034
 auto="$api/api/automation"
 ingress_ca=""
+# shellcheck disable=SC2034
 admin_token=""
+# shellcheck disable=SC2034
 tenant_token=""
 
 curl_revoke=()
 [[ "$(curl -V 2>/dev/null)" != *[Ss]channel* ]] || curl_revoke=(--ssl-no-revoke)
 curl_api() { curl -sS "${curl_revoke[@]}" --resolve "$host:$https_port:127.0.0.1" --cacert "$(winpath "$ingress_ca")" "$@"; }
-
-# gql <url> <token|-> <query> [variables-json] prints .data; a GraphQL error prints to stderr, returns 1.
-gql() {
-  local url="$1" token="$2" query="$3" vars="${4:-}" body resp auth=() op
-  [[ -n "$vars" ]] || vars='{}'
-  [[ "$token" == "-" ]] || auth=(-H "Authorization: Bearer $token")
-  body="$(jq -n --arg q "$query" --argjson v "$vars" '{query: $q, variables: $v}')"
-  resp="$(curl_api -X POST "$url" -H 'Content-Type: application/json' "${auth[@]}" --data-binary @- <<<"$body")" || true
-  # What is reported is a FIXED summary: the operation, the response size, the error codes and the
-  # scrubbed, truncated message. Never the raw body (a response can echo a token or a password).
-  op="$(sed -nE 's/^[[:space:]]*(mutation|query)?[^{]*\{[[:space:]]*([A-Za-z_]+).*/\1 \2/p' <<<"$query")"
-  read -r op <<<"$op" || true   # first line only; no pipe into head under pipefail
-  if [[ -z "$resp" ]] || ! jq -e . >/dev/null 2>&1 <<<"$resp"; then
-    echo "gql ${op:-?}: no GraphQL response from $url ($(printf '%s' "$resp" | wc -c | tr -d ' ') bytes)" >&2
-    return 1
-  fi
-  if jq -e '.errors' >/dev/null 2>&1 <<<"$resp"; then
-    gql_error_line "${op:-?}" "$resp" >&2
-    return 1
-  fi
-  jq -c '.data' <<<"$resp"
-}
-
-adm() { gql "$um/admin/graphql" "$admin_token" "$@"; }
-aq() { gql "$auto/graphql" "$tenant_token" "$@"; }
-login() {
-  gql "$um/graphql" - 'mutation($e:String!,$p:String!){login(email:$e,password:$p){identityToken}}' \
-    "$(jq -n --arg e "$1" --arg p "$2" '{e:$e,p:$p}')" | jq -r '.login.identityToken'
-}
 
 load_ingress_ca() {
   local secret
@@ -1070,62 +972,6 @@ load_ingress_ca() {
   [[ -s "$ingress_ca" ]] || fail "ingress TLS secret $secret has no ca.crt"
 }
 
-admin_login() {
-  [[ -z "$admin_token" ]] || return 0
-  local pw
-  pw="$(k -n "$namespace" get secret "dci-$instance-superuser" -o jsonpath='{.data.password}' | base64 -d)"
-  [[ -n "$pw" ]] || fail "Secret $namespace/dci-$instance-superuser holds no superuser password"
-  admin_token="$(login "superuser@devicechain.local" "$pw")"
-  [[ -n "$admin_token" && "$admin_token" != null ]] || fail "could not sign in as the superuser"
-}
-
-# gql_idem <gql args...>: like gql, but an "already exists" answer is success, so a make_tenant that died
-# half-way can be run again instead of stranding the rig.
-gql_idem() {
-  local err rc=0
-  err="$(gql "$@" 2>&1 >/dev/null)" || rc=$?
-  ((rc == 0)) && return 0
-  if grep -qiE 'already|exist|duplicate|conflict|unique' <<<"$err"; then note "already in place (${err:0:100})"; return 0; fi
-  scrub_str "${err:0:300}" >&2; echo >&2
-  return 1
-}
-adm_idem() { gql_idem "$um/admin/graphql" "$admin_token" "$@"; }
-
-# make_tenant <token>: a tenant, a role holding only intent:read, intent:write and device:read, and a member
-# who holds only that role. Credentials live in the state directory at 0600. Every step is idempotent and
-# the member's password is saved BEFORE the identity is created, so a half-done run is simply run again.
-make_tenant() {
-  local t="$1" tier email="intent-rig@$1.test" pw ident tok mf="$state_dir/member-$1"
-  tier="$(adm '{tenantTiers{token}}' | jq -r '.tenantTiers[0].token')"
-  [[ -n "$tier" && "$tier" != null ]] || fail "the instance has no tenant tier"
-  adm_idem 'mutation($r:AdminTenantCreateRequest!){createTenant(request:$r){token}}' \
-    "$(jq -n --arg t "$t" --arg tier "$tier" '{r:{token:$t,name:"Intent rig",tierToken:$tier}}')" || fail "could not create tenant $t"
-  if [[ -s "$mf" ]]; then
-    pw="$(sed -n 2p "$mf")"
-  else
-    pw="$(openssl rand -base64 24 | tr -d '/+=')Aa1"
-    printf '%s\n%s\n' "$email" "$pw" >"$mf"
-  fi
-  adm_idem 'mutation($e:String!,$p:String!){createIdentity(request:{email:$e,password:$p,enabled:true,systemRoles:[]}){email}}' \
-    "$(jq -n --arg e "$email" --arg p "$pw" '{e:$e,p:$p}')" || fail "could not create the member of $t"
-  # The member first holds tenant-admin only to author the role; it is then left holding only the role.
-  adm_idem 'mutation($e:String!,$t:String!){addMembership(email:$e,tenant:$t,roleTokens:["tenant-admin"]){email}}' \
-    "$(jq -n --arg e "$email" --arg t "$t" '{e:$e,t:$t}')" || fail "could not add the membership of $t"
-  adm 'mutation($e:String!,$t:String!,$r:[String!]!){setMembershipRoles(email:$e,tenant:$t,roleTokens:$r){email}}' \
-    "$(jq -n --arg e "$email" --arg t "$t" '{e:$e,t:$t,r:["tenant-admin"]}')" >/dev/null || fail "could not give the member of $t the authoring role"
-  ident="$(login "$email" "$pw")"
-  tok="$(gql "$um/graphql" - 'mutation($i:String!,$t:String!){selectTenant(identityToken:$i,tenant:$t){accessToken}}' \
-    "$(jq -n --arg i "$ident" --arg t "$t" '{i:$i,t:$t}')" | jq -r '.selectTenant.accessToken')"
-  [[ -n "$tok" && "$tok" != null ]] || fail "could not enter tenant $t as its member"
-  gql_idem "$um/graphql" "$tok" 'mutation($r:TenantRoleCreateRequest!){createTenantRole(request:$r){token}}' \
-    "$(jq -n --arg t "$member_role" '{r:{token:$t,name:"Intent rig",authorities:["intent:read","intent:write","device:read"]}}')" ||
-    fail "could not create the tenant role in $t"
-  adm 'mutation($e:String!,$t:String!,$r:[String!]!){setMembershipRoles(email:$e,tenant:$t,roleTokens:$r){email}}' \
-    "$(jq -n --arg e "$email" --arg t "$t" --arg r "$member_role" '{e:$e,t:$t,r:[$r]}')" >/dev/null ||
-    fail "could not narrow the member of $t to the intent role"
-  : >"$state_dir/tenant-$t.done"
-}
-
 setup_tenants() {
   need openssl
   load_ingress_ca
@@ -1135,68 +981,14 @@ setup_tenants() {
   make_tenant "$tenant_a"
 }
 
-# enter <tenant>: a fresh access token for that tenant's member (tokens are short-lived; every stage
-# that speaks GraphQL re-enters first).
-enter() {
-  local t="$1" email pw ident
-  [[ -f "$state_dir/member-$t" ]] || fail "no saved member for tenant $t; run 'up'"
-  email="$(sed -n 1p "$state_dir/member-$t")"
-  pw="$(sed -n 2p "$state_dir/member-$t")"
-  ident="$(login "$email" "$pw")"
-  tenant_token="$(gql "$um/graphql" - 'mutation($i:String!,$t:String!){selectTenant(identityToken:$i,tenant:$t){accessToken}}' \
-    "$(jq -n --arg i "$ident" --arg t "$t" '{i:$i,t:$t}')" | jq -r '.selectTenant.accessToken')"
-  [[ -n "$tenant_token" && "$tenant_token" != null ]] || fail "could not enter tenant $t"
-}
-
-# A valid DRAFT spec (the shape core/intent accepts). The group need not exist to hold a draft.
-draft_spec() {
-  printf '%s' '{"target":{"groupToken":"intent-rig-group","groupVersion":1},"point":{"configKey":"dim"},"value":{"valueType":"LONG","value":"40"},"class":"SCHEDULE","ceiling":{"maxDevices":100},"reconcile":{"minIntervalSeconds":60,"maxLinesPerReconcile":50,"maxActuationsPerDevicePerDay":4,"manualDwellSeconds":3600}}'
-}
-
-create_draft() { # <tenant> <token>: idempotent, so a second walk meets the first one's draft and moves on
-  enter "$1"
-  if aq 'query($t:String!){intent(token:$t){lifecycle}}' "$(jq -n --arg t "$2" '{t:$t}')" 2>/dev/null | jq -e '.intent != null' >/dev/null 2>&1; then
-    note "intent $2 already exists in $1"
-    return 0
-  fi
-  aq 'mutation($r:IntentCreateRequest!){createIntent(request:$r){token lifecycle}}' \
-    "$(jq -n --arg t "$2" --arg s "$(draft_spec)" '{r:{token:$t,name:"Intent rig draft",spec:$s}}')" >/dev/null ||
-    fail "createIntent $2 in $1"
-}
-
-# draft_digest <tenant> <token> prints the draft digest, or nothing when the area cannot answer.
-draft_digest() {
-  enter "$1" 2>/dev/null || return 0
-  aq 'query($t:String!){intent(token:$t){lifecycle draftDigest}}' "$(jq -n --arg t "$2" '{t:$t}')" 2>/dev/null |
-    jq -r '.intent | select(.lifecycle == "DRAFT") | .draftDigest // empty' || true
-}
-
 # ---------------------------------------------------------------------------
 # Evidence: functions that read the cluster and print plain values for the judges.
 # ---------------------------------------------------------------------------
 
-mint_secret="dci-$instance-mint-$area"
-rdb_secret="dci-$instance-rdb-$area"
-cfg_secret="dci-$instance-config-$area"
-cfgm_secret="dci-$instance-config-$area-migrate"
-all_secrets=("$mint_secret" "$rdb_secret" "$cfg_secret" "$cfgm_secret")
-
-# secret_ev <name> prints "exists|component|managed-by|owner-kind|instance|instance-uid|resourceVersion|generation".
-secret_ev() {
-  local j
-  j="$(k -n "$namespace" get secret "$1" --ignore-not-found -o json)" || fail "cannot read Secret $1"
-  if [[ -z "$j" ]]; then echo "0|||||||"; return; fi
-  jq -r '(.metadata.annotations // {}) as $a | (.metadata.labels // {}) as $l | "1|\($l["app.kubernetes.io/component"] // "")|\($a["devicechain.io/managed-by"] // "")|\($a["devicechain.io/owner-kind"] // "")|\($a["devicechain.io/instance"] // "")|\($a["devicechain.io/instance-uid"] // "")|\(.metadata.resourceVersion)|\($a["devicechain.io/rdb-login-generation"] // "")"' <<<"$j"
-}
-ev_field() { cut -d'|' -f"$2" <<<"$1"; }
-secret_digest() { # a digest of the DECODED value of one key of a Secret, never the value; NOTHING when absent
-  local v
-  v="$(k -n "$namespace" get secret "$1" --ignore-not-found -o json | jq -r --arg key "$2" '(.data // {})[$key] // empty')" || return 0
-  digest_b64 "$v"
-}
-
-mint_key="credential"
-rdb_key="password"
+# The login, the Secrets and the keys this file uses, declared here and set by area_rig_names (hack/lib/area-rig.sh),
+# so a reader (and shellcheck, which does not follow the source) sees where they come from.
+role="" mint_secret="" rdb_secret="" mint_key="" rdb_key="" all_secrets=()
+area_rig_names
 
 helm_revision() {
   k -n "$namespace" get secret -l owner=helm -o json | jq -r '[.items[].metadata.labels.version | tonumber] | max // empty'
@@ -1206,13 +998,6 @@ helm_revision() {
 pod_uids() {
   k -n "$namespace" get pods -o json | jq -r --arg p "$1-" \
     '[.items[] | select(.metadata.deletionTimestamp == null) | select(any(.metadata.ownerReferences[]?; .kind == "ReplicaSet" and (.name | startswith($p)))) | .metadata.uid] | sort | join(",")'
-}
-
-# pods_ev <name prefix> prints "total ready started".
-pods_ev() {
-  k -n "$namespace" get pods -o json | jq -r --arg p "$1-" '
-    [.items[] | select(.metadata.deletionTimestamp == null) | select(any(.metadata.ownerReferences[]?; .kind == "ReplicaSet" and (.name | startswith($p))))] as $pods |
-    "\($pods | length) \([$pods[] | select(any(.status.conditions[]?; .type == "Ready" and .status == "True"))] | length) \([$pods[].status.containerStatuses[]? | select(.state.running or .lastState.terminated or .started)] | length)"'
 }
 
 # pod_words <name prefix> prints what the pods said: previous and current logs, termination messages.
@@ -1257,46 +1042,6 @@ intent_rows_zero() { [[ "$(intent_rows "$1")" == 0 ]]; }
 
 # --- the database -----------------------------------------------------------
 
-pg_primary=""
-pg_ns=""
-find_pg() {
-  [[ -z "$pg_primary" ]] || return 0
-  local j
-  j="$(k get clusters.postgresql.cnpg.io -A -o json | jq -r '[.items[] | select(.metadata.name == "dc-rdb")][0] // empty | "\(.metadata.namespace) \(.status.currentPrimary)"')"
-  [[ -n "$j" ]] || fail "no CNPG cluster dc-rdb: cannot reach the relational database"
-  pg_ns="${j% *}"
-  pg_primary="${j#* }"
-}
-psql_in() { # <db> <sql>
-  find_pg
-  k -n "$pg_ns" exec "$pg_primary" -c postgres -- psql -U postgres -d "$1" -v ON_ERROR_STOP=1 -Atqc "$2" | tr -d '\r'
-}
-rdb_name=""
-rdb_db() { # the database that holds the area's schema
-  [[ -z "$rdb_name" ]] || { echo "$rdb_name"; return; }
-  find_pg
-  local d hit="" n
-  for d in $(k -n "$pg_ns" exec "$pg_primary" -c postgres -- psql -U postgres -d postgres -Atqc "SELECT datname FROM pg_database WHERE NOT datistemplate AND datname <> 'postgres'" | tr -d '\r'); do
-    n="$(psql_in "$d" "SELECT count(*) FROM pg_namespace WHERE nspname = '$area'")" || continue
-    if [[ "$n" == 1 ]]; then [[ -z "$hit" ]] || fail "more than one database holds the $area schema"; hit="$d"; fi
-  done
-  [[ -n "$hit" ]] || fail "no database holds the $area schema"
-  rdb_name="$hit"
-  echo "$hit"
-}
-role_login() { psql_in postgres "SELECT rolcanlogin::text FROM pg_roles WHERE rolname = '$role'" | sed 's/^true$/t/;s/^false$/f/'; }
-# role_login_as prints current_user as seen by a REAL connection that authenticates with the area's rdb
-# Secret (over TCP from the CNPG primary's own pod, the password on stdin, never in an argument or a log);
-# NOTHING when the login does not work.
-role_login_as() {
-  local pw out
-  find_pg
-  pw="$(k -n "$namespace" get secret "$rdb_secret" -o json | jq -r --arg key "$rdb_key" '.data[$key] // empty' | base64 -d)" || return 0
-  [[ -n "$pw" ]] || return 0
-  out="$(printf '%s\n' "$pw" | k -n "$pg_ns" exec -i "$pg_primary" -c postgres -- sh -c 'read -r PGPASSWORD; export PGPASSWORD; psql -h 127.0.0.1 -U "$1" -d "$2" -Atqc "SELECT current_user"' sh "$role" "$(rdb_db)" 2>/dev/null)" || return 0
-  tr -d '\r' <<<"$out"
-}
-role_count() { psql_in postgres "SELECT count(*) FROM pg_roles WHERE rolname = '$role'"; }
 schema_count() { psql_in "$(rdb_db)" "SELECT count(*) FROM pg_namespace WHERE nspname = '$area'"; }
 intent_rows() { psql_in "$(rdb_db)" "SELECT count(*) FROM $area.intents WHERE tenant_id = '$1'"; }
 probe_table="rig_owned_probe"
@@ -1318,40 +1063,14 @@ um_mint_counter() { # <area label> <result> prints the counter summed over live 
   echo "$total"
 }
 
-# mint_probe <path> <credential file> prints the HTTP status, then the body on the following lines, from a pod
-# IN the cluster (the endpoint is on the internal listener only). The credential goes in on stdin.
-mint_probe() {
-  local path="$1" file="$2"
-  k -n "$namespace" run "intent-rig-curl" --rm -i --quiet --restart=Never --image="$curl_image" --command -- sh -c \
-    'read -r c; curl -s -o /tmp/b -w "%{http_code}\n" -X POST -H "X-DC-Area-Credential: $c" -H "Content-Type: application/json" -d "{\"authorities\":[\"device:read\"]}" "http://user-management.'"$namespace"'.svc:'"$um_internal_port$path"'"; cat /tmp/b' \
-    <"$file" 2>/dev/null
-}
-
 # --- waits and commands -------------------------------------------------------
 
-# wait_for <seconds> <description> <command...>: poll, bounded; a timeout is a FAIL naming what was awaited.
-wait_for() {
-  local secs="$1" what="$2" t=0
-  shift 2
-  until "$@" >/dev/null 2>&1; do
-    t=$((t + 3))
-    ((t <= secs)) || fail "timed out after ${secs}s waiting for $what"
-    sleep 3
-  done
-}
-
-automation_ready() { read -r total ready _ <<<"$(pods_ev "$area")"; [[ "${total:-0}" -ge 1 && "$total" == "$ready" ]]; }
 # pods_settled_unready: every automation pod has crashed at least once or never started (the restart has had
 # its effect), so the not-Ready judgement reads a state, not a clock.
 pods_crashed() {
   k -n "$namespace" get pods -o json | jq -e --arg p "$area-" '
     [.items[] | select(.metadata.deletionTimestamp == null) | select(any(.metadata.ownerReferences[]?; .kind == "ReplicaSet" and (.name | startswith($p))))] as $pods |
     ($pods | length) >= 1 and all($pods[]; any(.status.containerStatuses[]?; (.restartCount // 0) >= 1 or (.state.waiting.reason // "") == "CrashLoopBackOff" or (.state.waiting.reason // "") == "Error"))'
-}
-pods_stuck_creating() {
-  k -n "$namespace" get pods -o json | jq -e --arg p "$area-" '
-    [.items[] | select(.metadata.deletionTimestamp == null) | select(any(.metadata.ownerReferences[]?; .kind == "ReplicaSet" and (.name | startswith($p))))] as $pods |
-    ($pods | length) >= 1 and all($pods[]; (.status.phase == "Pending") and ((.status.containerStatuses // []) | all(.state.waiting.reason == "ContainerCreating" or .state.waiting.reason == "PodInitializing")))'
 }
 
 # run_dcctl <out var prefix> <args...>: runs dcctl, keeps its (redacted) output and exit status.
@@ -1571,16 +1290,6 @@ s3_disable() {
   stage_end S3
 }
 
-# mint_status <credential file> [path] prints the HTTP status; the body goes to a file (a variable set inside
-# the $(...) that captures the status would never reach the caller).
-mint_status() {
-  local out path="${2:-/auth/area-service-token}"
-  out="$(mint_probe "$path" "$1")" || out=""
-  sed '1d' <<<"$out" >"$rig_tmp/mint-body"
-  head -n1 <<<"$out" | tr -d '\r'
-}
-mint_body() { cat "$rig_tmp/mint-body" 2>/dev/null || true; }
-
 s3b_mint_after_disable() {
   stage_begin S3b "a mint after disable is refused and counted"
   local before after st
@@ -1712,22 +1421,6 @@ s4b_purge_while_disabled() {
   stage_end S4b
 }
 
-# restart_area deletes the area's live pods. NOT `rollout restart`: the chart renders RollingUpdate with
-# maxUnavailable 0 / maxSurge 1, so at replicas 1 the old pod keeps serving while the new one cannot become
-# Ready, and every judge below would be reading the surviving old pod.
-restart_area() {
-  local pods pod
-  pods="$(k -n "$namespace" get pods -o json | jq -r --arg p "$area-" '.items[] | select(.metadata.deletionTimestamp == null) | select(any(.metadata.ownerReferences[]?; .kind == "ReplicaSet" and (.name | startswith($p)))) | .metadata.name')"
-  [[ -n "$pods" ]] || fail "no live automation pod to delete"
-  for pod in $pods; do k -n "$namespace" delete pod "$pod" --wait=true >/dev/null; done
-}
-
-end_role_sessions_and_drop() {
-  psql_in postgres "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE usename = '$role'" >/dev/null
-  psql_in "$(rdb_db)" "DROP OWNED BY \"$role\"" >/dev/null
-  psql_in postgres "DROP ROLE \"$role\"" >/dev/null
-}
-
 s5a_role_lost() {
   stage_begin S5a "restore: the login lost, the Secrets kept"
   local total ready words
@@ -1759,21 +1452,12 @@ s5a_role_lost() {
   stage_end S5a
 }
 
-judge_repaired() { # R2a-d, R2e, R3, R4a, R4b each their own judge
-  local s ev st
-  for s in "${all_secrets[@]}"; do
-    ev="$(secret_ev "$s")"
-    green "R2 Secret $s" j_secret_ok "$s" "$ev" "$area" "$instance"
+judge_repaired() { # R2a-d, R2e, R2f, R3, R4a, R4b each their own judge (hack/lib/area-rig.sh)
+  local id
+  area_repair_gather "$tenant_a" intent-rig-draft "$(cat "$state_dir/saved/draft-digest")"
+  for id in "${AREA_REPAIR_IDS[@]}"; do
+    green "$(area_repair_label "$id")" area_repair_judgement "$id"
   done
-  green "R2e database role" j_role_login "$role" "$(role_login)"
-  green "R2e the login works with the recreated credential" j_login_works "$role" "$(role_login_as)"
-  read -r total ready _ <<<"$(pods_ev "$area")"
-  green "R3 area Ready" j_pods_ready "$area" "$total" "$ready"
-  green "R4a the DRAFT row" j_same "draft digest" "$(cat "$state_dir/saved/draft-digest")" "$(draft_digest "$tenant_a" intent-rig-draft)"
-  mkdir -p "$state_dir/saved"
-  k -n "$namespace" get secret "$mint_secret" -o json | jq -r --arg key "$mint_key" '.data[$key] // empty' | base64 -d >"$state_dir/saved/mint-now"
-  st="$(mint_status "$state_dir/saved/mint-now")"
-  green "R4b a mint returns a token" j_token "mint" "$st" "$(mint_body)"
 }
 
 s5b_secrets_lost() {
@@ -1789,25 +1473,17 @@ s5b_secrets_lost() {
     # N8: judge R2-R4 BEFORE the upgrade; each goes red on its own, against a REAL reading of the absence
     # (the Secret is read as absent, the role counted as zero, the pods counted as not Ready, the mint
     # actually probed), never against an empty probe.
-    local keys=(r2a r2b r2c r2d) key_i=0
-    for s in "${all_secrets[@]}"; do
-      ev="$(secret_ev "$s")"
-      need_eq "Secret $s is absent" "$(ev_field "$ev" 1)" 0
-      expect_red N8 "${keys[$key_i]}" "R2 $s before the upgrade" j_secret_ok "$s" "$ev" "$area" "$instance"
-      key_i=$((key_i + 1))
-    done
+    local keys=(r2a r2b r2c r2d) id
+    area_repair_gather "$tenant_a" intent-rig-draft "$(cat "$state_dir/saved/draft-digest")" "$state_dir/saved/mint"
+    for i in 0 1 2 3; do need_eq "Secret ${all_secrets[$i]} is absent" "$(ev_field "${AREA_EV[ev$i]}" 1)" 0; done
     need_eq "roles named $role" "$(role_count)" 0
-    expect_red N8 r2e "R2e role before the upgrade" j_role_login "$role" "$(role_login)"
-    read -r total ready _ <<<"$(pods_ev "$area")"
-    need_num "automation pods" "$total"
-    need_num "automation pods Ready" "$ready"
-    ((total >= 1)) || fail "control N8: no automation pod exists to be not Ready"
-    expect_red N8 r3 "R3 area Ready before the upgrade" j_pods_ready "$area" "$total" "$ready"
-    enter "$tenant_a"
-    expect_red N8 r4a "R4a the DRAFT row before the upgrade (the area cannot answer)" j_same "draft digest" "$(cat "$state_dir/saved/draft-digest")" "$(draft_digest "$tenant_a" intent-rig-draft)"
-    st="$(mint_status "$state_dir/saved/mint")"
-    need_http "the mint answer before the upgrade" "$st"
-    expect_red N8 r4b "R4b a mint before the upgrade (the saved credential is not issued)" j_token "mint" "$st" "$(mint_body)"
+    need_num "automation pods" "${AREA_EV[pods_total]}"
+    need_num "automation pods Ready" "${AREA_EV[pods_ready]}"
+    ((AREA_EV[pods_total] >= 1)) || fail "control N8: no automation pod exists to be not Ready"
+    need_http "the mint answer before the upgrade" "${AREA_EV[mint_status]}"
+    for id in ${CONTROL_EXPECT[N8]}; do
+      expect_red N8 "$id" "$(area_repair_label "$id") before the upgrade" area_repair_judgement "$id"
+    done
     upgrade_instance
     ((DC_RC == 0)) || fail "dcctl upgrade exited $DC_RC: ${DC_OUT:0:400}"
     wait_for 300 "automation Ready after upgrade" automation_ready
