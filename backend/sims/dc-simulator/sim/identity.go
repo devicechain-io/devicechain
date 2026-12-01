@@ -172,6 +172,17 @@ func (l *IdentityLedger) Record(o EmitOutcome, deviceToken, eventType, occurredT
 	}
 }
 
+// Totals returns the emits of every type by outcome, without copying the identities: a
+// soak reads it to check the ledger against its phase accounting. A nil ledger is empty.
+func (l *IdentityLedger) Totals() OutcomeTotals {
+	if l == nil {
+		return OutcomeTotals{}
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.totals
+}
+
 // IdentitySnapshot is a deep copy of a ledger, safe to read after the drive.
 type IdentitySnapshot struct {
 	// Devices holds each device's Measurement identities by outcome.
