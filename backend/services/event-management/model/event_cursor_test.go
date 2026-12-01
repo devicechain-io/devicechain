@@ -108,8 +108,17 @@ func TestEventsCursorDelayedInsert(t *testing.T) {
 			criteria["pageNumber"] = int32(99)
 			seen := pageIDs(first)
 			after := first.EndCursor
+			require.True(t, first.Pagination.HasMore)
+			require.EqualValues(t, 1, first.Pagination.PageStart)
+			require.EqualValues(t, 2, first.Pagination.PageEnd)
+			wantPages := [][]string{{"28", "1e"}, {"14", "0a"}}
 			for i := 0; i < 4; i++ {
 				page := readCursorPage(t, schema, ctx, criteria, after)
+				// Each page is exactly one page size: the lookahead row must not leak.
+				require.Equal(t, wantPages[i], pageIDs(page), "page %d", i+1)
+				require.Equal(t, i == 0, page.Pagination.HasMore, "page %d hasMore", i+1)
+				require.EqualValues(t, 1, page.Pagination.PageStart)
+				require.EqualValues(t, 2, page.Pagination.PageEnd)
 				for _, id := range pageIDs(page) {
 					require.NotContains(t, seen, id, "cursor continuation repeated an ID")
 					seen = append(seen, id)
