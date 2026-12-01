@@ -26,7 +26,7 @@ func testAttributeGenerationProgression(t *testing.T, api *Api, ctx context.Cont
 	} {
 		op.LastUpdated = time.Now()
 		if err := api.runDeviceAttributeTx(ctx, "set", func(tx *gorm.DB) error {
-			receipt, err := api.applyAttributePatchTx(ctx, tx, "device", deviceID, AttributePatch{op})
+			receipt, err := api.applyAttributePatchTx(ctx, tx, "device", deviceID, AttributePatch{op}, testAttributeStamp)
 			if err != nil {
 				return err
 			}
@@ -47,7 +47,7 @@ func testAttributeGenerationProgression(t *testing.T, api *Api, ctx context.Cont
 		}
 	}
 	if err := api.runDeviceAttributeTx(ctx, "unset", func(tx *gorm.DB) error {
-		_, err := api.applyAttributePatchTx(ctx, tx, "device", deviceID, AttributePatch{{Scope: "SERVER", Key: "never-written", Unset: true, SkipUnchanged: true}})
+		_, err := api.applyAttributePatchTx(ctx, tx, "device", deviceID, AttributePatch{{Scope: "SERVER", Key: "never-written", Unset: true, SkipUnchanged: true}}, testAttributeStamp)
 		return err
 	}); err != nil {
 		t.Fatal(err)
@@ -117,7 +117,7 @@ func TestAttributeGenerationFollowsTransactionAndDevice(t *testing.T) {
 	value := "value"
 	patch := AttributePatch{{Scope: "SERVER", Key: "atomic", ValueType: "STRING", Value: &value, LastUpdated: time.Now()}}
 	err := api.runDeviceAttributeTx(ctx, "set", func(tx *gorm.DB) error {
-		if _, err := api.applyAttributePatchTx(ctx, tx, "device", dev.ID, patch); err != nil {
+		if _, err := api.applyAttributePatchTx(ctx, tx, "device", dev.ID, patch, testAttributeStamp); err != nil {
 			return err
 		}
 		return context.Canceled
@@ -134,7 +134,7 @@ func TestAttributeGenerationFollowsTransactionAndDevice(t *testing.T) {
 	}
 	for _, id := range []uint{dev.ID, other.ID} {
 		if err := api.runDeviceAttributeTx(ctx, "set", func(tx *gorm.DB) error {
-			_, err := api.applyAttributePatchTx(ctx, tx, "device", id, patch)
+			_, err := api.applyAttributePatchTx(ctx, tx, "device", id, patch, testAttributeStamp)
 			return err
 		}); err != nil {
 			t.Fatal(err)

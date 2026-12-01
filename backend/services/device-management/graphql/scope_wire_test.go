@@ -154,7 +154,7 @@ func (f scopeFixture) seedPlaces(t *testing.T) {
 // operator is an unscoped caller holding every tenant authority the fixture needs.
 func (f scopeFixture) operator() context.Context {
 	return f.withClaims(&auth.Claims{TokenType: auth.TokenTypeAccess, Tenant: scopeTenant,
-		Authorities: []string{"*"}})
+		Username: "operator", Authorities: []string{"*"}})
 }
 
 // member is a scoped caller: the viewer baseline plus alarm acknowledgement, limited to anchors.

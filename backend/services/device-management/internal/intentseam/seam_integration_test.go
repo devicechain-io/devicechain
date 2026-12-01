@@ -20,6 +20,7 @@ import (
 	"github.com/devicechain-io/dc-device-management/internal/intentseam"
 	"github.com/devicechain-io/dc-device-management/model"
 	"github.com/devicechain-io/dc-device-management/schema"
+	"github.com/devicechain-io/dc-microservice/auth"
 	"github.com/devicechain-io/dc-microservice/config"
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/intent"
@@ -93,7 +94,7 @@ type fleet struct {
 
 func newFleet(t *testing.T, api *model.Api, name string) *fleet {
 	tenant := fmt.Sprintf("%s-%d", name, time.Now().UnixNano())
-	return &fleet{t: t, api: api, ctx: core.WithTenant(context.Background(), tenant), tenant: tenant}
+	return &fleet{t: t, api: api, ctx: fixtureCtx(tenant), tenant: tenant}
 }
 
 func (f *fleet) must(err error, what string) {
@@ -920,4 +921,11 @@ func TestSeamStatementsRunUnderTheirSettings(t *testing.T) {
 			t.Errorf("%s runs under %+v; want timeout %s, force_custom_plan, read only, repeatable read", op, got, want)
 		}
 	}
+}
+
+// fixtureCtx is a tenant context carrying a named human access token, so a fixture's SHARED
+// attribute writes carry a valid MANUAL origin stamp. The seam's own reads are unaffected.
+func fixtureCtx(tenant string) context.Context {
+	return auth.WithClaims(core.WithTenant(context.Background(), tenant),
+		&auth.Claims{TokenType: auth.TokenTypeAccess, Tenant: tenant, Username: "tester"})
 }

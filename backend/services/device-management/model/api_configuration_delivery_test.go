@@ -11,7 +11,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/entity"
 	"github.com/devicechain-io/dc-microservice/rdb/sqlitetest"
 	"gorm.io/gorm"
@@ -292,7 +291,7 @@ func TestReportsAndSyncsAreTenantScoped(t *testing.T) {
 	api, acme := configTestApi(t)
 	seedConfiguredDevice(t, api, acme, []ConfigurationKey{{Key: "mode", ValueType: "STRING"}})
 	rev := mintOne(t, api, acme)
-	other := core.WithTenant(context.Background(), "globex")
+	other := attributeTestTenant("globex")
 
 	if got := refusalReason(api.ApplyDeviceConfigurationReport(other, "dev", rev.Revision, rev.Digest, ConfigurationApplied, nil)); got != ReportRejectedUnknownDevice {
 		t.Fatalf("cross-tenant report: reason %q, want %q", got, ReportRejectedUnknownDevice)

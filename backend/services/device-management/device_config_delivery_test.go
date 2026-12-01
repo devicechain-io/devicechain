@@ -17,6 +17,7 @@ import (
 	dmconfig "github.com/devicechain-io/dc-device-management/config"
 	"github.com/devicechain-io/dc-device-management/model"
 	"github.com/devicechain-io/dc-device-management/processor"
+	"github.com/devicechain-io/dc-microservice/auth"
 	mscfg "github.com/devicechain-io/dc-microservice/config"
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/deadletter"
@@ -134,6 +135,8 @@ func seedConfiguredDevice(t *testing.T, tenant, token string) context.Context {
 
 func setMode(t *testing.T, ctx context.Context, token, value string) {
 	t.Helper()
+	// As a person: a device SHARED write records its writer, so it needs a token naming one.
+	ctx = auth.WithClaims(ctx, &auth.Claims{TokenType: auth.TokenTypeAccess, Username: "operator"})
 	_, err := Api.SetEntityAttribute(ctx, &model.EntityAttributeSetRequest{
 		EntityType: string(entity.TypeDevice), Entity: token, Scope: string(model.AttributeScopeShared),
 		AttrKey: "mode", ValueType: string(model.AttributeValueString), Value: &value,
