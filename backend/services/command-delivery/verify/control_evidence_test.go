@@ -252,6 +252,7 @@ func TestAnAnswerThatCannotBeReadWholeIsNoAnswerAtAll(t *testing.T) {
 		{"no data", 200, `{}`},
 		{"a null answer", 200, `{"data":{"controlAdmission":null}}`},
 		{"no generation", 200, `{"data":{"controlAdmission":{"entries":[{"deviceToken":"d","state":"EVALUATED","outcome":"ADMITTED"}]}}}`},
+		{"a null generation, as a caller that may not see the counter is answered", 200, admissionBody(nil, held)},
 		{"no entries", 200, `{"data":{"controlAdmission":{"claimGeneration":"1"}}}`},
 		{"null entries", 200, `{"data":{"controlAdmission":{"claimGeneration":"1","entries":null}}}`},
 		{"a generation that is not a number", 200, admissionBody("seven", held)},

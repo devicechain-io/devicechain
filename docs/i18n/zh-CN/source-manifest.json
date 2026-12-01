@@ -151,8 +151,8 @@
       "translationSha256": "3327e65e16e6d0c944f10722a594a73862e4b38340f7a1dac4dc438cc094fa04"
     },
     "deployment/metrics-reference.md": {
-      "sourceSha256": "18d52a95197718b813cb993a4f81736231ea0b1da927088b3c4a9e326df53db3",
-      "translationSha256": "4b6305ff993afa918e2a29f06b1fe8ca1aa58ca13050d0b6c844ca9f9ec95ffc"
+      "sourceSha256": "1c1bc7a966b3b152cd72fe7f9cf6c87cb26e712e103afcb91317165a3f83d2dc",
+      "translationSha256": "3549b48d68c49763cad5989f11e99424531ebf40b6658b65bac73c72c19e07ac"
     },
     "deployment/observability.md": {
       "sourceSha256": "50603bc0dc1c8899f26bcf95eb7c1b54f5e33a57777af3217bb442717711af29",
@@ -231,8 +231,8 @@
       "translationSha256": "a8590b415e6fbf7180c2436faff7d27b8c02b5a11a4275c05bcb6438f98412ec"
     },
     "guides/control-holds.md": {
-      "sourceSha256": "8ca29eea8c436bc7a9e1c48ad764daa2eb6e2bba584d578eb4e82f49fdaa2b9c",
-      "translationSha256": "4f1f81e6b0cf7af56a27be6ec5c2b88ac0b344a6893ad736245a63bcf4bf88cc"
+      "sourceSha256": "50d25e0ef91a0cf6d37637b462a4db159524c2e11860d6e79c04ff3f3b05b151",
+      "translationSha256": "384375e5c59efffcf09ce49b837ec1fa806b3cc188faca1679b76d5672498221"
     },
     "guides/device-credentials.md": {
       "sourceSha256": "6ede441808d3660e93fba14b9a15afe02b3c64e23dca147a06347d83f0cc2cd3",
