@@ -660,23 +660,35 @@ type soakSettle struct {
 	reader  identityReader
 	ledger  *sim.IdentityLedger
 	devices []string
-	// state waits for the live device state to reach every device's last accepted event.
-	state func(ctx context.Context, end time.Time) (Invariant, bool, time.Duration, error)
+	// states reads the live device state; clock times the wait against its deadline.
+	states stateReader
+	clock  soakClock
 }
 
 // verdict judges the finished drive, then reconciles every accepted event by identity over
-// the whole drive window, then the final device state, and assembles the report.
+// the whole drive window while it watches the final device state, and assembles the report.
 func (s soakSettle) verdict(ctx context.Context, sched soakSchedule, d soakDrive, safety monitor.Report, p SoakProfile) (*SoakReport, error) {
 	invariants := judgeSoak(sched, d, s.ledger.Totals().Accepted, safety, p.LoadFloor)
+	// The live state is watched from now, ALONGSIDE the storage reconciliation, against the
+	// absolute deadline the invariant advertises: StateTimeout after the drive ended. Waited
+	// for after the identity reads instead, a long reconciliation would either fail a healthy
+	// run (looked at too late) or, given a fresh timeout, pass a state that caught up only
+	// after the deadline.
+	stateCtx, cancelState := context.WithCancel(ctx)
+	defer cancelState()
+	stateDone := make(chan soakStateOutcome, 1)
+	go func() { stateDone <- s.awaitState(stateCtx, d.End, d.End.Add(p.StateTimeout), p.QuiescePoll) }()
+
 	v, err := reconcileDrive(ctx, s.counter, s.reader, s.ledger, s.devices, d.Total, deriveWindow(d.Start, d.End), d.End, p.Profile)
 	if err != nil {
 		return nil, err
 	}
 	invariants = append(invariants, v.Invariants...)
-	inv, caughtUp, lag, err := s.state(ctx, d.End)
-	if err != nil {
-		return nil, err
+	st := <-stateDone
+	if st.err != nil {
+		return nil, st.err
 	}
+	inv, caughtUp, lag := st.inv, st.caughtUp, st.lag
 	invariants = append(invariants, inv)
 	return &SoakReport{
 		Seed:             p.Seed,
@@ -697,6 +709,31 @@ func (s soakSettle) verdict(ctx context.Context, sched soakSchedule, d soakDrive
 		Safety:           safety,
 		Invariants:       invariants,
 	}, nil
+}
+
+// soakStateOutcome is the live-state wait's result, handed back from its goroutine.
+type soakStateOutcome struct {
+	inv      Invariant
+	caughtUp bool
+	lag      time.Duration
+	err      error
+}
+
+// awaitState waits, by deadline, for the live state to reach every device's last accepted
+// event in the ledger.
+func (s soakSettle) awaitState(ctx context.Context, end, deadline time.Time, poll time.Duration) soakStateOutcome {
+	want, unparsed := s.ledger.LatestAccepted()
+	if unparsed > 0 {
+		// The simulator formats every occurredTime itself, so this is a harness defect, and
+		// the ledger cannot say what was accepted.
+		return soakStateOutcome{inv: Invariant{Name: InvStateCaughtUp, Passed: false,
+			Detail: fmt.Sprintf("inconclusive: %d accepted events' times could not be recorded, so the ledger cannot say what the live state should hold", unparsed)}}
+	}
+	res, lag, err := awaitStateBy(ctx, s.states, want, poll, end, deadline, s.clock)
+	if err != nil {
+		return soakStateOutcome{err: fmt.Errorf("live-state read-back: %w", err)}
+	}
+	return soakStateOutcome{inv: StateInvariant(res, lag), caughtUp: res.CaughtUp, lag: lag}
 }
 
 // RunSoak runs the soak profile end to end against the platform the handshake points at:
@@ -787,9 +824,8 @@ func RunSoak(ctx context.Context, hs *sim.Handshake, p SoakProfile) (*SoakReport
 		reader:  &graphqlIdentityReader{session: rt.Session, endpoint: eventEndpoint},
 		ledger:  rt.Identity,
 		devices: deviceTokens(rt.Devices),
-		state: func(ctx context.Context, end time.Time) (Invariant, bool, time.Duration, error) {
-			return awaitLiveState(ctx, rt, hs.Endpoints.DeviceStateGraphQL, end, p.Profile)
-		},
+		states:  &presenceOracle{session: rt.Session, endpoint: hs.Endpoints.DeviceStateGraphQL},
+		clock:   wallClock{},
 	}
 	report, err := settle.verdict(ctx, sched, d, mon.Report(), p)
 	if err != nil {

@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -118,8 +119,74 @@ func soakTestProfile() SoakProfile {
 	}
 }
 
-func caughtUpState(context.Context, time.Time) (Invariant, bool, time.Duration, error) {
-	return Invariant{Name: InvStateCaughtUp, Passed: true, Detail: "caught up"}, true, time.Second, nil
+// lockedClock is a stepped clock the live-state wait and the reconciliation share across
+// goroutines: SleepUntil moves time forward to its target at once.
+type lockedClock struct {
+	mu  sync.Mutex
+	now time.Time
+}
+
+func (c *lockedClock) Now() time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.now
+}
+
+func (c *lockedClock) SleepUntil(ctx context.Context, t time.Time) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	c.advanceTo(t)
+	return nil
+}
+
+func (c *lockedClock) advanceTo(t time.Time) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if t.After(c.now) {
+		c.now = t
+	}
+}
+
+// liveStates is a scripted device-state read: each read takes cost on the clock, and every
+// device reads as caught up once the clock, at the read's end, is at or past caughtUpAt.
+// done is closed by the first read that ends the wait — one that sees the state caught up,
+// or one that ends at or past deadline.
+type liveStates struct {
+	clock      *lockedClock
+	cost       time.Duration
+	caughtUpAt time.Time
+	deadline   time.Time
+	done       chan struct{}
+	once       sync.Once
+}
+
+func (l *liveStates) states(_ context.Context, tokens []string) (map[string]deviceStateObs, error) {
+	l.clock.advanceTo(l.clock.Now().Add(l.cost))
+	now := l.clock.Now()
+	out := map[string]deviceStateObs{}
+	caught := !now.Before(l.caughtUpAt)
+	if caught {
+		for _, tok := range tokens {
+			out[tok] = deviceStateObs{Present: true, LastActivity: now}
+		}
+	}
+	if l.done != nil && (caught || !now.Before(l.deadline)) {
+		l.once.Do(func() { close(l.done) })
+	}
+	return out, nil
+}
+
+// caughtUpStates reads every device as caught up at once.
+func caughtUpStates(start time.Time) (stateReader, soakClock) {
+	c := &lockedClock{now: start}
+	return &liveStates{clock: c, caughtUpAt: start}, c
+}
+
+// settleFor is the verdict's read-backs over a store, with the live state caught up.
+func settleFor(rig *soakRig, d soakDrive, store *storeFake) soakSettle {
+	states, clock := caughtUpStates(d.End)
+	return soakSettle{counter: store, reader: store, ledger: rig.ledger, devices: rig.devices, states: states, clock: clock}
 }
 
 // ---- parsing and validation ---------------------------------------------------------
@@ -367,7 +434,7 @@ func healthySoak(t *testing.T) (soakSchedule, *soakRig, soakDrive) {
 
 func soakVerdict(t *testing.T, sched soakSchedule, rig *soakRig, d soakDrive, store *storeFake, safety monitor.Report) *SoakReport {
 	t.Helper()
-	s := soakSettle{counter: store, reader: store, ledger: rig.ledger, devices: rig.devices, state: caughtUpState}
+	s := settleFor(rig, d, store)
 	rep, err := s.verdict(context.Background(), sched, d, safety, soakTestProfile())
 	if err != nil {
 		t.Fatal(err)
@@ -505,10 +572,9 @@ func TestSoakRecoveryReconciliationIsRequired(t *testing.T) {
 		t.Errorf("a store missing recovery's last event passed:\n%s", rep.Human())
 	}
 	// Final state that never caught up fails it.
+	never := &lockedClock{now: d.End}
 	s := soakSettle{counter: rig.store(), reader: rig.store(), ledger: rig.ledger, devices: rig.devices,
-		state: func(context.Context, time.Time) (Invariant, bool, time.Duration, error) {
-			return Invariant{Name: InvStateCaughtUp, Detail: "behind"}, false, time.Second, nil
-		}}
+		states: &liveStates{clock: never, cost: time.Second, caughtUpAt: d.End.Add(time.Hour)}, clock: never}
 	rep, err := s.verdict(context.Background(), sched, d, cleanSafety(len(rig.tickAt)), soakTestProfile())
 	if err != nil {
 		t.Fatal(err)
@@ -566,7 +632,7 @@ func TestSoakUnderFloorFails(t *testing.T) {
 	// The overall floor: MinAccepted above what the run applied fails load-applied.
 	p := soakTestProfile()
 	p.MinAccepted = 1_000_000
-	s := soakSettle{counter: rig.store(), reader: rig.store(), ledger: rig.ledger, devices: rig.devices, state: caughtUpState}
+	s := settleFor(rig, d, rig.store())
 	rep, err = s.verdict(context.Background(), sched, d, cleanSafety(len(rig.tickAt)), p)
 	if err != nil {
 		t.Fatal(err)
@@ -599,4 +665,121 @@ func TestSoakSafetyIsContinuous(t *testing.T) {
 	if invByName(t, judgeSoak(sched, d, d.Total.Emitted, dropped, 0.95), InvSoakSafety).Passed {
 		t.Error("violations counted past the retained bound passed")
 	}
+}
+
+// ---- refused scenarios and the live-state deadline -------------------------------------
+
+// A scenario whose tick also posts Locations is refused before anything is provisioned:
+// the reconciliation counts Measurements only, so a healthy run would report every
+// Location it accepted as a lost event.
+func TestSoakRefusesAMixedEventScenario(t *testing.T) {
+	for _, id := range []string{"fleetpulse", "harborpulse"} {
+		p := soakTestProfile()
+		p.Manifest = id
+		_, err := p.schedule()
+		if err == nil {
+			t.Errorf("%s: a soak of a scenario that also emits Locations was accepted", id)
+			continue
+		}
+		for _, want := range []string{id, "Measurements only"} {
+			if !strings.Contains(err.Error(), want) {
+				t.Errorf("%s: the refusal %q does not name %q", id, err, want)
+			}
+		}
+		// The L1 run reconciles the same way, and is refused by the same gate.
+		if err := (Profile{Manifest: id}).withDefaults().Validate(); err == nil {
+			t.Errorf("%s: an L1 run of a scenario that also emits Locations was accepted", id)
+		}
+	}
+	// The counterweight: a Measurement-only scenario still validates.
+	if _, err := soakTestProfile().schedule(); err != nil {
+		t.Errorf("devicepulse was refused: %v", err)
+	}
+}
+
+// slowReconcile is a store whose storage reconciliation takes until `until` on the clock:
+// its first count waits (briefly, in real time) for the live-state wait to finish, then
+// moves the clock on — so a verdict that looks at the state only AFTER reconciling looks
+// at it late.
+type slowReconcile struct {
+	*storeFake
+	clock *lockedClock
+	gate  <-chan struct{}
+	until time.Time
+	once  sync.Once
+}
+
+func (s *slowReconcile) Count(ctx context.Context, w Window) (int64, error) {
+	s.once.Do(func() {
+		select {
+		case <-s.gate:
+		case <-time.After(2 * time.Second):
+		}
+		s.clock.advanceTo(s.until)
+	})
+	return s.storeFake.Count(ctx, w)
+}
+
+// The live state is judged against the deadline the invariant advertises — StateTimeout
+// after the DRIVE ended — and is watched while the storage reconciliation runs, not after
+// it. Reconciliation here ends three minutes past that deadline in every case.
+//
+//   - caught up in time (4m27s after the drive): passes, however long reconciliation took;
+//   - caught up late (seen 5m2s after, deadline 5m): fails as LATE — a fresh timeout from
+//     the start of the wait, or a read accepted without asking when it completed, passes it;
+//   - never caught up: fails as BEHIND.
+func TestSoakStateIsJudgedByTheDeadlineAfterTheDrive(t *testing.T) {
+	sched, rig, d := healthySoak(t)
+	p := soakTestProfile()
+	p.StateTimeout = 5 * time.Minute
+	p.QuiescePoll = 0
+	deadline := d.End.Add(p.StateTimeout)
+
+	run := func(t *testing.T, caughtUpAfterDrive time.Duration) Invariant {
+		t.Helper()
+		// The wait starts after the monitor drain: two minutes of the five already gone.
+		clock := &lockedClock{now: d.End.Add(2 * time.Minute)}
+		states := &liveStates{clock: clock, cost: 7 * time.Second, caughtUpAt: d.End.Add(caughtUpAfterDrive),
+			deadline: deadline, done: make(chan struct{})}
+		store := rig.store()
+		slow := &slowReconcile{storeFake: store, clock: clock, gate: states.done, until: d.End.Add(8 * time.Minute)}
+		s := soakSettle{counter: slow, reader: store, ledger: rig.ledger, devices: rig.devices, states: states, clock: clock}
+		rep, err := s.verdict(context.Background(), sched, d, cleanSafety(len(rig.tickAt)), p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !clock.Now().After(deadline) {
+			t.Fatalf("reconciliation ended at %s, not after the deadline: the case proves nothing", clock.Now().Sub(d.End))
+		}
+		inv := invariantByName(rep.Invariants, InvStateCaughtUp)
+		if inv == nil {
+			t.Fatal("no state invariant")
+		}
+		// Every other invariant holds, so the state verdict is the whole verdict.
+		if rep.Passed() != inv.Passed {
+			t.Fatalf("the report passed=%v but the state invariant passed=%v:\n%s", rep.Passed(), inv.Passed, rep.Human())
+		}
+		return *inv
+	}
+
+	t.Run("in time", func(t *testing.T) {
+		if inv := run(t, 4*time.Minute+25*time.Second); !inv.Passed {
+			t.Errorf("a state caught up before the deadline failed because reconciliation outlasted it: %s", inv.Detail)
+		}
+	})
+	t.Run("late", func(t *testing.T) {
+		inv := run(t, 5*time.Minute+time.Second)
+		if inv.Passed {
+			t.Fatalf("a state that caught up only after the deadline passed: %s", inv.Detail)
+		}
+		if !strings.Contains(inv.Detail, "LATE") {
+			t.Errorf("the late state is not reported as late: %s", inv.Detail)
+		}
+	})
+	t.Run("never", func(t *testing.T) {
+		inv := run(t, time.Hour)
+		if inv.Passed || !strings.Contains(inv.Detail, "BEHIND") {
+			t.Errorf("a state that never caught up: %+v", inv)
+		}
+	})
 }

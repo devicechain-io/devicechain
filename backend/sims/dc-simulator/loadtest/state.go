@@ -50,6 +50,9 @@ type StateResult struct {
 	Example string
 	Elapsed time.Duration // from the start of the wait
 	Polls   int
+	// Late is a deadline-bound wait (awaitStateBy) whose every device was caught up only
+	// by a read that completed after the deadline: a fail, named as lateness.
+	Late bool
 }
 
 // AwaitState polls until every device in want has a lastActivityTime at or after
@@ -71,32 +74,10 @@ func AwaitState(ctx context.Context, r stateReader, want map[string]time.Time, p
 	res := StateResult{Devices: len(tokens)}
 	for {
 		res.Polls++
-		behind, example := 0, ""
-		for i := 0; i < len(tokens); i += stateReadChunk {
-			chunk := tokens[i:min(i+stateReadChunk, len(tokens))]
-			obs, err := r.states(ctx, chunk)
-			if err != nil {
-				res.Elapsed = time.Since(start)
-				return res, fmt.Errorf("read the live state: %w", err)
-			}
-			for _, tok := range chunk {
-				o := obs[tok]
-				floor := want[tok].Add(-stateSkewPad)
-				if o.Present && !o.LastActivity.IsZero() && !o.LastActivity.Before(floor) {
-					continue
-				}
-				behind++
-				if example == "" {
-					got := "no device-state row"
-					if o.Present {
-						got = "lastActivityTime " + o.LastActivity.UTC().Format(time.RFC3339Nano)
-						if o.LastActivity.IsZero() {
-							got = "no lastActivityTime"
-						}
-					}
-					example = fmt.Sprintf("%s: last accepted %s, %s", tok, want[tok].UTC().Format(time.RFC3339Nano), got)
-				}
-			}
+		behind, example, err := readBehind(ctx, r, tokens, want)
+		if err != nil {
+			res.Elapsed = time.Since(start)
+			return res, err
 		}
 		res.Behind, res.Example, res.Elapsed = behind, example, time.Since(start)
 		if behind == 0 {
@@ -118,12 +99,100 @@ func AwaitState(ctx context.Context, r stateReader, want map[string]time.Time, p
 	}
 }
 
+// readBehind reads every token's live state once and counts the devices not yet at their
+// last accepted event, naming the first one. A read error is returned, never "caught up".
+func readBehind(ctx context.Context, r stateReader, tokens []string, want map[string]time.Time) (int, string, error) {
+	behind, example := 0, ""
+	for i := 0; i < len(tokens); i += stateReadChunk {
+		chunk := tokens[i:min(i+stateReadChunk, len(tokens))]
+		obs, err := r.states(ctx, chunk)
+		if err != nil {
+			return 0, "", fmt.Errorf("read the live state: %w", err)
+		}
+		for _, tok := range chunk {
+			o := obs[tok]
+			floor := want[tok].Add(-stateSkewPad)
+			if o.Present && !o.LastActivity.IsZero() && !o.LastActivity.Before(floor) {
+				continue
+			}
+			behind++
+			if example == "" {
+				got := "no device-state row"
+				if o.Present {
+					got = "lastActivityTime " + o.LastActivity.UTC().Format(time.RFC3339Nano)
+					if o.LastActivity.IsZero() {
+						got = "no lastActivityTime"
+					}
+				}
+				example = fmt.Sprintf("%s: last accepted %s, %s", tok, want[tok].UTC().Format(time.RFC3339Nano), got)
+			}
+		}
+	}
+	return behind, example, nil
+}
+
+// awaitStateBy is the live-state wait against an ABSOLUTE deadline on clock: every device
+// must be seen at its last accepted event by a read that COMPLETED at or before deadline.
+// A read that finishes after the deadline cannot pass the check, however caught up it
+// reads, and the wait ends after the first such read — so the time the caller took to
+// start waiting (a long identity reconciliation, say) is charged against the deadline,
+// never granted afresh. Lag is the completing read's time measured from end.
+//
+// A soak runs it CONCURRENTLY with its storage reconciliation, from the moment the drive
+// ends, so a healthy run whose identity reads outlast the deadline is still observed in
+// time rather than failed for having been looked at late.
+func awaitStateBy(ctx context.Context, r stateReader, want map[string]time.Time, poll time.Duration,
+	end, deadline time.Time, clock soakClock) (StateResult, time.Duration, error) {
+	if len(want) == 0 {
+		return StateResult{}, 0, fmt.Errorf("no accepted events were recorded, so there is nothing to check the live state against")
+	}
+	tokens := make([]string, 0, len(want))
+	for tok := range want {
+		tokens = append(tokens, tok)
+	}
+	sort.Strings(tokens)
+
+	start := clock.Now()
+	res := StateResult{Devices: len(tokens)}
+	for {
+		res.Polls++
+		behind, example, err := readBehind(ctx, r, tokens, want)
+		at := clock.Now()
+		res.Elapsed = at.Sub(start)
+		if err != nil {
+			return res, at.Sub(end), err
+		}
+		res.Behind, res.Example = behind, example
+		if behind == 0 && !at.After(deadline) {
+			res.CaughtUp = true
+			return res, at.Sub(end), nil
+		}
+		if !at.Before(deadline) {
+			// Out of time: a read completing past the deadline is too late to count.
+			res.Late = behind == 0
+			return res, at.Sub(end), nil
+		}
+		next := at.Add(poll)
+		if next.After(deadline) {
+			next = deadline
+		}
+		if err := clock.SleepUntil(ctx, next); err != nil {
+			return res, at.Sub(end), err
+		}
+	}
+}
+
 // StateInvariant turns the observation into the verdict. lag is how long after the drive
 // ended the check finished.
 func StateInvariant(res StateResult, lag time.Duration) Invariant {
 	if res.CaughtUp {
 		return Invariant{Name: InvStateCaughtUp, Passed: true,
 			Detail: fmt.Sprintf("the live state of all %d devices reached their last accepted event %.0fs after the drive ended",
+				res.Devices, lag.Seconds())}
+	}
+	if res.Late {
+		return Invariant{Name: InvStateCaughtUp, Passed: false,
+			Detail: fmt.Sprintf("LATE: the live state of all %d devices was seen at their last accepted event only %.0fs after the drive ended, past the deadline",
 				res.Devices, lag.Seconds())}
 	}
 	return Invariant{Name: InvStateCaughtUp, Passed: false,
