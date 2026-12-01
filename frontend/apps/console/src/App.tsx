@@ -83,6 +83,8 @@ const RolesPage = lazy(() => import('@/routes/roles/RolesPage'));
 const RoleDetailPage = lazy(() => import('@/routes/roles/RoleDetailPage'));
 const RegistryRoute = lazy(() => import('@/routes/RegistryRoute'));
 const AcceptInvitationPage = lazy(() => import('@/routes/AcceptInvitation'));
+// The API explorer carries graphql-js and its own catalog; it loads on first visit like every page.
+const ExplorerPage = lazy(() => import('@/routes/explorer/ExplorerPage'));
 
 
 function ProtectedRoute() {
@@ -165,6 +167,9 @@ export default function App() {
           <Route path="connectors/:token" element={<AreaGate area={AREA.outboundConnectors}><ConnectorDetailPage /></AreaGate>} />
           <Route path="audit" element={<AuditPage />} />
           <Route path="ingest-failures" element={<IngestFailuresPage />} />
+          {/* Not wrapped in AreaGate: the explorer chooses its area on the page and says there
+              when the chosen one is not deployed. */}
+          <Route path="explorer" element={<ExplorerPage />} />
           <Route path="facets" element={<FacetKeysPage />} />
           <Route path="browse" element={<BrowsePage />} />
           <Route path="branding" element={<BrandingPage />} />

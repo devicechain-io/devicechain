@@ -692,6 +692,12 @@ class Selection:
 FRONTEND_INPUTS = [
     "frontend/**",
     "backend/services/*/graphql/**",
+    # The published-SDL generator, which the console mirrors into src/gql/published-sdl for its
+    # API explorer (apps/console/scripts/published-sdl.mjs); a sanitizer change moves that copy.
+    "docs/scripts/generate-schema.mjs",
+    "docs/scripts/sanitize.mjs",
+    "docs/scripts/gate.mjs",
+    "docs/scripts/schemas.manifest.mjs",
     "backend/services/event-processing/**",
     "backend/services/user-management/settingsdefs/**",  # admin/settings/sections.test.ts:27
     "backend/services/user-management/basemap/**",       # basemap/placeholders.test.ts:50

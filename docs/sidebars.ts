@@ -151,6 +151,7 @@ const sidebars: SidebarsConfig = {
         'user-guide/provisioning-and-trust-anchors',
         'user-guide/inbound-integrations',
         'user-guide/connectors',
+        'user-guide/api-explorer',
         // Organization
         'user-guide/assets-customers-areas',
         'user-guide/geofences',

@@ -48,5 +48,6 @@
   "access": "Acceso",
   "deviceProfilesHint": "reglas, métricas, comandos",
   "notificationChannels": "Canales de notificación",
-  "alarmMaintenance": "Mantenimiento de alarmas"
+  "alarmMaintenance": "Mantenimiento de alarmas",
+  "apiExplorer": "Explorador de API"
 }
