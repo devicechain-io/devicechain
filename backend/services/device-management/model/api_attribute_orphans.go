@@ -70,10 +70,11 @@ func (api *Api) CountOrphanedDeviceAttributes(ctx context.Context) (int64, error
 // deleted_at IS NOT NULL). Asked as one statement over both, no index covers the predicate, and
 // the probe walked every tenant's attribute rows, fetching each heap row to read its tenant.
 func orphanAttributeHalves(tx *gorm.DB) [2]*gorm.DB {
-	orphaned := "NOT EXISTS (SELECT 1 FROM devices WHERE devices.id = entity_attributes.entity_id)"
 	return [2]*gorm.DB{
-		tx.Model(&EntityAttribute{}).Where("entity_type = ?", "device").Where(orphaned),
-		tx.Unscoped().Model(&EntityAttribute{}).Where("entity_type = ?", "device").Where("deleted_at IS NOT NULL").Where(orphaned),
+		tx.Model(&EntityAttribute{}).Where("entity_type = ?", "device").
+			Where("NOT EXISTS (SELECT 1 FROM devices WHERE devices.id = entity_attributes.entity_id)"),
+		tx.Unscoped().Model(&EntityAttribute{}).Where("entity_type = ?", "device").Where("deleted_at IS NOT NULL").
+			Where("NOT EXISTS (SELECT 1 FROM devices WHERE devices.id = entity_attributes.entity_id)"),
 	}
 }
 
