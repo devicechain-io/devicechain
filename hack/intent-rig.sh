@@ -854,7 +854,7 @@ tenant_b=""
 tenant_c=""
 member_role="intent-rig-role"
 um_internal_port="${DC_INTENT_RIG_UM_INTERNAL_PORT:-8082}"
-curl_image="${DC_INTENT_RIG_CURL_IMAGE:-curlimages/curl:8.11.1}"
+curl_image="${DC_INTENT_RIG_CURL_IMAGE:-curlimages/curl:8.10.1@sha256:d9b4541e214bcd85196d6e92e2753ac6d0ea699f0af5741f8c6cccbfcf00ef4b}"
 require_all="${DC_INTENT_RIG_REQUIRE_ALL:-0}"
 # How disable-area's closing summary names a cleanup it performed: the real verbs of PR #3400's source (see
 # ACTION_RE_DEFAULT). A line matching this, and not "Nothing to do", is one action; the first disable must
