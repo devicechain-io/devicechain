@@ -104,6 +104,34 @@ func TestLower_CompoundOrder(t *testing.T) {
 	}
 }
 
+// A member-id floor adds the cursor to every leaf, right after the correlation, with its arg in
+// the same position, negated leaves included. Without a floor the fragment is the golden above.
+func TestLower_MemberIDFloor(t *testing.T) {
+	sel, err := Compile(`attr["climate"] == "arid" || !("coastal" in attr)`, "device")
+	if err != nil {
+		t.Fatalf("compile: %v", err)
+	}
+	p := pgParams()
+	floor := int64(4711)
+	p.MemberIDFloor = &floor
+	frag, args, err := sel.Lower(p)
+	if err != nil {
+		t.Fatalf("lower: %v", err)
+	}
+	const ea = "EXISTS (SELECT 1 FROM entity_attributes ea WHERE ea.tenant_id = ? AND ea.entity_type = ? AND ea.entity_id = devices.id AND ea.entity_id > ? AND ea.scope = ? AND ea.deleted_at IS NULL AND ea.attr_key = ?"
+	wantFrag := "(" + ea + " AND ea.value_type = 'STRING' AND ea.value = ?) OR (NOT " + ea + ")))"
+	if frag != wantFrag {
+		t.Errorf("fragment:\n got: %s\nwant: %s", frag, wantFrag)
+	}
+	want := []any{"acme", "device", floor, "SHARED", "climate", "arid", "acme", "device", floor, "SHARED", "coastal"}
+	if !argsEqual(args, want) {
+		t.Errorf("args:\n got: %#v\nwant: %#v", args, want)
+	}
+	if strings.Count(frag, "?") != len(args) {
+		t.Errorf("%d placeholders for %d args", strings.Count(frag, "?"), len(args))
+	}
+}
+
 func argsEqual(a, b []any) bool {
 	if len(a) != len(b) {
 		return false

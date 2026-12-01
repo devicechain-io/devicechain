@@ -38,6 +38,13 @@ type LowerParams struct {
 	// Postgres, "CAST(col AS REAL)" on sqlite (the oracle). The value_type IN ('LONG',
 	// 'DOUBLE') gate guarantees the cast only ever sees writer-validated numeric text.
 	NumericCast func(col string) string
+	// MemberIDFloor, when set, adds `ea.entity_id > floor` to every EA semi-join. It is for a
+	// keyset page, whose outer member row is bounded by <table>.id > floor: there the conjunct is
+	// implied by the ea.entity_id = <table>.id correlation, so it changes no answer, a negated
+	// leaf's included, and it lets the facet index range-scan from the cursor instead of reading
+	// every member of the facet on every page. 🔴 The caller MUST bound the outer row by the
+	// same floor: without it a NOT EXISTS leaf would admit every member at or below the floor.
+	MemberIDFloor *int64
 }
 
 // lowerCtx threads the params, the accumulating positional args, and the facet-leaf
@@ -169,16 +176,23 @@ func lowerNumericCompare(fn string, args []celast.Expr, lc *lowerCtx) (string, e
 }
 
 // semiJoin builds one EA(k, valPred) EXISTS correlated to the outer member row. The base
-// args (tenant, member type, facet scope, key) are appended in fragment order, then the
-// optional value predicate's own args, so the positional "?" order always matches.
+// args (tenant, member type, the member-id floor when set, facet scope, key) are appended in
+// fragment order, then the optional value predicate's own args, so the positional "?" order
+// always matches.
 func (lc *lowerCtx) semiJoin(key, predSQL string, predArgs []any) string {
 	lc.leaves++
 	lc.keys = append(lc.keys, key)
 	var b strings.Builder
 	b.WriteString("EXISTS (SELECT 1 FROM entity_attributes ea WHERE ea.tenant_id = ? AND ea.entity_type = ? AND ea.entity_id = ")
 	b.WriteString(lc.p.MemberTable)
-	b.WriteString(".id AND ea.scope = ? AND ea.deleted_at IS NULL AND ea.attr_key = ?")
-	lc.args = append(lc.args, lc.p.TenantId, lc.p.MemberType, lc.p.FacetScope, key)
+	b.WriteString(".id")
+	lc.args = append(lc.args, lc.p.TenantId, lc.p.MemberType)
+	if lc.p.MemberIDFloor != nil {
+		b.WriteString(" AND ea.entity_id > ?")
+		lc.args = append(lc.args, *lc.p.MemberIDFloor)
+	}
+	b.WriteString(" AND ea.scope = ? AND ea.deleted_at IS NULL AND ea.attr_key = ?")
+	lc.args = append(lc.args, lc.p.FacetScope, key)
 	if predSQL != "" {
 		b.WriteString(" AND ")
 		b.WriteString(predSQL)

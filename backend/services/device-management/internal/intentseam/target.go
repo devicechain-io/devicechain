@@ -96,10 +96,13 @@ type IntersectAnswer struct {
 	Intersects bool
 }
 
-// frozenTarget is a resolved, lowered target.
+// frozenTarget is a resolved, lowered target. frag is the selector lowered with no member-id
+// floor, the form every statement but the page uses; sel lowers it again for a page's cursor.
 type frozenTarget struct {
-	frag string
-	args []any
+	tenant string
+	sel    *selector.Selector
+	frag   string
+	args   []any
 }
 
 // The two group lookups, each scoped by its own tenant and liveness predicates.
@@ -148,26 +151,37 @@ func resolveTarget(tx *gorm.DB, tenant string, t Target) (*frozenTarget, Rejecti
 		return nil, reject(CodeGroupNotADeviceGroup, "entity group %q version %d collects %s, not devices",
 			t.GroupToken, t.Version, versions[0].MemberType), nil
 	}
-	frag, args, err := lowerFrozen(tenant, versions[0].Selector)
+	frozen, err := lowerFrozen(tenant, versions[0].Selector)
 	if err != nil {
 		return nil, Rejection{}, fmt.Errorf("entity group %q version %d: %w", t.GroupToken, t.Version, err)
 	}
-	return &frozenTarget{frag: frag, args: args}, Rejection{}, nil
+	return frozen, Rejection{}, nil
 }
 
-// lowerFrozen lowers a frozen selector for the devices table. A frozen selector cleared the
-// publish gate, so a failure here is an error, never a rejection.
-func lowerFrozen(tenant, source string) (string, []any, error) {
+// lowerFrozen compiles a frozen selector and lowers it for the devices table. A frozen selector
+// cleared the publish gate, so a failure here is an error, never a rejection.
+func lowerFrozen(tenant, source string) (*frozenTarget, error) {
 	sel, err := selector.Compile(source, deviceMemberType)
 	if err != nil {
-		return "", nil, err
+		return nil, err
 	}
-	return sel.Lower(selector.LowerParams{
-		TenantId:    tenant,
-		MemberType:  deviceMemberType,
-		MemberTable: "devices",
-		FacetScope:  sharedScope,
-		NumericCast: func(col string) string { return col + "::numeric" },
+	t := &frozenTarget{tenant: tenant, sel: sel}
+	if t.frag, t.args, err = t.lower(nil); err != nil {
+		return nil, err
+	}
+	return t, nil
+}
+
+// lower lowers the target's selector, with every facet semi-join bounded below by floor when it
+// is set. Only membersAfterPredicate passes a floor, together with the same bound on the outer row.
+func (t *frozenTarget) lower(floor *int64) (string, []any, error) {
+	return t.sel.Lower(selector.LowerParams{
+		TenantId:      t.tenant,
+		MemberType:    deviceMemberType,
+		MemberTable:   "devices",
+		FacetScope:    sharedScope,
+		NumericCast:   func(col string) string { return col + "::numeric" },
+		MemberIDFloor: floor,
 	})
 }
 
@@ -177,6 +191,29 @@ func lowerFrozen(tenant, source string) (string, []any, error) {
 func memberPredicate(tenant string, t *frozenTarget) (string, []any) {
 	return `FROM devices
 WHERE devices.tenant_id = ? AND devices.deleted_at IS NULL AND (` + t.frag + `)`, append([]any{tenant}, t.args...)
+}
+
+// membersAfterPredicate is memberPredicate for the members after a keyset cursor: the outer row
+// is bounded by devices.id > afterID and the selector is lowered with the same floor, so every
+// facet semi-join carries ea.entity_id > afterID too. The pair is emitted here, from one value,
+// and nowhere else: the inner bound is implied by the outer one through ea.entity_id = devices.id
+// and changes no answer, while without the outer one a negated leaf would admit the members
+// before the cursor.
+//
+// The inner bound is what makes a page cost O(page) rather than O(target). PostgreSQL does not
+// carry an inequality across an equi-join, so with the bound on devices alone the semi-join read
+// every member of the facet value and sorted them, on every page: on the 500,000-device
+// acceptance fixture, 100,000 facet entries for a page of 1,000. With the bound, the facet index
+// (ix_entity_attributes_facet_member, which ends in entity_id) range-scans from the cursor in id
+// order, and the merge with devices stops at the page.
+func membersAfterPredicate(tenant string, t *frozenTarget, afterID int64) (string, []any, error) {
+	frag, fargs, err := t.lower(&afterID)
+	if err != nil {
+		return "", nil, err
+	}
+	args := append([]any{tenant}, fargs...)
+	return `FROM devices
+WHERE devices.tenant_id = ? AND devices.deleted_at IS NULL AND (` + frag + `) AND devices.id > ?`, append(args, afterID), nil
 }
 
 // membersSQL is the membership builder every observation projection starts from: the members
@@ -189,14 +226,21 @@ WHERE devices.tenant_id = ? AND devices.deleted_at IS NULL AND (` + t.frag + `)`
 // a style one: with ORDER BY id LIMIT n the planner may walk the devices primary key of every
 // tenant to stop early, which on the 200,000-device cost fixture read 885,000 other rows for a
 // negated selector.
-func membersSQL(tenant string, t *frozenTarget, afterID int64, limit int, ordered bool) (string, []any) {
-	from, args := memberPredicate(tenant, t)
-	q := `SELECT devices.id, devices.token, devices.device_type_id ` + from + ` AND devices.id > ?`
-	if ordered {
-		q += `
-ORDER BY devices.id`
+//
+// Only the ordered page pushes its cursor into the facet semi-joins (membersAfterPredicate). The
+// digest starts at zero and reads every member anyway, so it keeps the floor-less statement.
+func membersSQL(tenant string, t *frozenTarget, afterID int64, limit int, ordered bool) (string, []any, error) {
+	if !ordered {
+		from, args := memberPredicate(tenant, t)
+		q := `SELECT devices.id, devices.token, devices.device_type_id ` + from + ` AND devices.id > ?`
+		return q + ` LIMIT ?`, append(args, afterID, limit), nil
 	}
-	return q + ` LIMIT ?`, append(args, afterID, limit)
+	from, args, err := membersAfterPredicate(tenant, t, afterID)
+	if err != nil {
+		return "", nil, err
+	}
+	return `SELECT devices.id, devices.token, devices.device_type_id ` + from + `
+ORDER BY devices.id LIMIT ?`, append(args, limit), nil
 }
 
 // observationSQL builds the row set r over the members: the row-preserving chain to the key's
@@ -210,8 +254,11 @@ ORDER BY devices.id`
 // Extension point: a later column of the page (an origin class, a write time) is added to r and
 // to the page projection only. The digest line is fixed by intent.ObservationHasher's format and
 // changes only together with intent.CompilerBuild.
-func observationSQL(tenant, key string, t *frozenTarget, afterID int64, limit int, ordered bool) (string, []any) {
-	members, margs := membersSQL(tenant, t, afterID, limit, ordered)
+func observationSQL(tenant, key string, t *frozenTarget, afterID int64, limit int, ordered bool) (string, []any, error) {
+	members, margs, err := membersSQL(tenant, t, afterID, limit, ordered)
+	if err != nil {
+		return "", nil, err
+	}
 	q := `WITH m AS MATERIALIZED (` + members + `),
 c AS MATERIALIZED (
 SELECT m.id, m.token, dp.active_version, pv.id AS pv_id FROM m
@@ -238,14 +285,17 @@ LEFT JOIN entity_attributes ea ON ea.tenant_id = ? AND ea.deleted_at IS NULL AND
 )
 `
 	args := append(margs, tenant, tenant, tenant, key, tenant, tenant, deviceMemberType, sharedScope, key)
-	return q, args
+	return q, args, nil
 }
 
 // digestSQL projects r to the digest: counts, the declarations, and SHA-256 over the rows in
 // ascending id order in intent.ObservationHasher's line format. The members are bounded at one
 // more than maxMembers, so a larger target is detected without being hashed whole.
-func digestSQL(tenant, key string, t *frozenTarget, maxMembers int) (string, []any) {
-	q, args := observationSQL(tenant, key, t, 0, maxMembers+1, false)
+func digestSQL(tenant, key string, t *frozenTarget, maxMembers int) (string, []any, error) {
+	q, args, err := observationSQL(tenant, key, t, 0, maxMembers+1, false)
+	if err != nil {
+		return "", nil, err
+	}
 	q += `SELECT count(*) AS member_count,
 count(*) FILTER (WHERE r.broken) AS broken_count,
 count(*) FILTER (WHERE r.present) AS present_count,
@@ -253,14 +303,17 @@ count(*) FILTER (WHERE r.value_digest LIKE 'OVERSIZE:%') AS oversize_count,
 'sha256:' || encode(sha256(convert_to(coalesce(string_agg(r.id::text || E'\t' || coalesce(r.declared_value_type, '') || E'\t' || CASE WHEN r.present THEN '1' ELSE '0' END || E'\t' || r.value_type || E'\t' || r.value_digest || E'\n', '' ORDER BY r.id), ''), 'UTF8')), 'hex') AS digest,
 coalesce((SELECT jsonb_agg(jsonb_build_object('t', x.t, 'n', x.n)) FROM (SELECT r2.declared_value_type AS t, count(*) AS n FROM r r2 GROUP BY r2.declared_value_type) x), '[]'::jsonb)::text AS declarations
 FROM r`
-	return q, args
+	return q, args, nil
 }
 
 // pageSQL projects r to one page of rows.
-func pageSQL(tenant, key string, t *frozenTarget, afterID int64, limit int) (string, []any) {
-	q, args := observationSQL(tenant, key, t, afterID, limit, true)
+func pageSQL(tenant, key string, t *frozenTarget, afterID int64, limit int) (string, []any, error) {
+	q, args, err := observationSQL(tenant, key, t, afterID, limit, true)
+	if err != nil {
+		return "", nil, err
+	}
 	q += `SELECT r.id, r.token, r.declared_value_type, r.broken, r.present, r.value_type, r.value_digest FROM r ORDER BY r.id`
-	return q, args
+	return q, args, nil
 }
 
 // intersectSQL asks whether one live device of the tenant satisfies both frozen selectors. Each
@@ -309,7 +362,10 @@ func (s *Seam) Digest(ctx context.Context, db *gorm.DB, t Target, key string) (*
 			out.Rejection = rej
 			return rej.Rejected, err
 		}
-		q, args := digestSQL(tenant, key, frozen, s.maxMembers)
+		q, args, err := digestSQL(tenant, key, frozen, s.maxMembers)
+		if err != nil {
+			return false, err
+		}
 		var row struct {
 			MemberCount   int64
 			BrokenCount   int64
@@ -390,7 +446,10 @@ func (s *Seam) Page(ctx context.Context, db *gorm.DB, t Target, key string, afte
 			out.Rejection = rej
 			return rej.Rejected, err
 		}
-		q, args := pageSQL(tenant, key, frozen, afterID, limit)
+		q, args, err := pageSQL(tenant, key, frozen, afterID, limit)
+		if err != nil {
+			return false, err
+		}
 		var rows []struct {
 			ID                int64
 			Token             string

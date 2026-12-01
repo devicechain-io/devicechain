@@ -29,11 +29,7 @@ func NewWithBudgets(busyWait time.Duration, timeouts map[string]time.Duration, p
 func SetHeldHook(s *Seam, f func(op string)) { s.heldHook = f }
 
 func lowered(tenant, source string) (*frozenTarget, error) {
-	frag, args, err := lowerFrozen(tenant, source)
-	if err != nil {
-		return nil, err
-	}
-	return &frozenTarget{frag: frag, args: args}, nil
+	return lowerFrozen(tenant, source)
 }
 
 // DigestSQL is the digest statement for a selector source.
@@ -42,8 +38,7 @@ func DigestSQL(tenant, key, source string) (string, []any, error) {
 	if err != nil {
 		return "", nil, err
 	}
-	q, args := digestSQL(tenant, key, t, intent.MaxDevicesPerIntent)
-	return q, args, nil
+	return digestSQL(tenant, key, t, intent.MaxDevicesPerIntent)
 }
 
 // PageSQL is the page statement for a selector source.
@@ -52,8 +47,7 @@ func PageSQL(tenant, key, source string, afterID int64, limit int) (string, []an
 	if err != nil {
 		return "", nil, err
 	}
-	q, args := pageSQL(tenant, key, t, afterID, limit)
-	return q, args, nil
+	return pageSQL(tenant, key, t, afterID, limit)
 }
 
 // IntersectSQL is the intersection statement for two selector sources.
