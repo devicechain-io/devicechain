@@ -75,8 +75,10 @@ Which cluster it installs into:
 - **Any provider** — `--kube-context <ctx>` installs into a cluster that already exists.
   `dcctl` never creates or deletes a cluster reached this way.
 
-To be walked through the checks, the choices and a review of the plan on screen before anything is
-installed, run `dcctl install local --ui=tui`; see [Install terminal UI](./install-terminal-ui.md).
+On an interactive terminal, `dcctl install local` walks you through the checks, the choices and a
+review of the plan on screen before anything is installed; see
+[Install terminal UI](./install-terminal-ui.md). With `--yes`, off a terminal, or with `--ui=plain`,
+it prints the text output described here.
 
 ### Re-running install {#re-running-install}
 

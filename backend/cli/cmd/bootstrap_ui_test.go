@@ -182,6 +182,53 @@ func TestRunBootstrapEngineWiresTheSelection(t *testing.T) {
 	}
 }
 
+// 🔴 WITHOUT --ui, bootstrap OPENS THE TERMINAL UI FOR A PERSON AT AN INTERACTIVE
+// TERMINAL AND FOR NOBODY ELSE: install's own table of unattended runs, through
+// bootstrap's own caller and its flag's own default.
+func TestBootstrapWithoutUIIsTheTerminalUIOnlyOnAnInteractiveTerminal(t *testing.T) {
+	saveProbe, saveNew, saveDev := probeInstallTerminal, newBootstrapTUI, bootstrapDev
+	t.Cleanup(func() { probeInstallTerminal, newBootstrapTUI, bootstrapDev = saveProbe, saveNew, saveDev })
+	calls := 0
+	var caps terminal.Capabilities
+	newBootstrapTUI = func(c terminal.Capabilities, scr *installtui.BootstrapScreens) installPresenter {
+		caps = c
+		return &fakeBootstrapTUI{caps: c, scr: scr, calls: &calls}
+	}
+	ui, err := parseInstallUI(bootstrapCmd.Flags().Lookup("ui").DefValue)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stop := errors.New("the plain presenter ran the engine")
+	run := func(yes, dev, dryRun bool, mut func(*terminal.Inputs)) (asked int, err error) {
+		calls, bootstrapDev = 0, dev
+		probeInstallTerminal = probeOf(mut, &asked)
+		e := &bootstrap.BootstrapEngine{Instance: "acme", AssumeYes: yes, DryRun: dryRun, SkipPreflight: true,
+			Escrow: bootstrap.EscrowFlags{NoEscrow: true, DryRun: dryRun},
+			Target: func(context.Context, bootstrap.Console, bootstrap.EscrowPlan) (*bootstrap.State, error) {
+				return nil, stop
+			}}
+		err = runBootstrapEngine(context.Background(), ui, e, nil, func(bool) *installtui.BootstrapScreens {
+			return &installtui.BootstrapScreens{}
+		})
+		return asked, err
+	}
+	for _, c := range unattendedRuns {
+		asked, err := run(c.yes, c.dev, c.dryRun, c.terminal)
+		if calls != 0 || !errors.Is(err, stop) {
+			t.Errorf("%s: an unattended bootstrap without --ui reached the terminal UI, or the plain presenter did not run (%v)", c.name, err)
+		}
+		if (asked > 0) != c.probes {
+			t.Errorf("%s: the terminal was probed %d time(s), want probed %t", c.name, asked, c.probes)
+		}
+	}
+	for _, c := range attendedRuns {
+		if _, err := run(false, false, false, c.terminal); err != nil || calls != 1 || !caps.TUI || caps.ProgressOnly {
+			t.Errorf("%s: a bootstrap without --ui at an interactive terminal: %v, terminal UI ran %d time(s), caps %+v",
+				c.name, err, calls, caps)
+		}
+	}
+}
+
 // The command's terminal UI owns the process's streams and runs the instance screens.
 func TestTheBootstrapTerminalUIOwnsTheProcessStreams(t *testing.T) {
 	scr := &installtui.BootstrapScreens{}

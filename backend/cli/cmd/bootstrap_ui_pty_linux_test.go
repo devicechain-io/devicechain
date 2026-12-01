@@ -21,6 +21,7 @@ import (
 	"github.com/devicechain-io/dcctl/internal/installflow"
 	"github.com/devicechain-io/dcctl/internal/installflow/testkit"
 	"github.com/spf13/cobra"
+	"golang.org/x/sys/unix"
 )
 
 // dcctl bootstrap local acme --ui=tui on a real pseudo-terminal: the real command, its
@@ -121,6 +122,7 @@ func TestBootstrapUIPTYChild(t *testing.T) {
 type bootstrapPTYRun struct {
 	t      *testing.T
 	m      *os.File
+	tty    *os.File // the terminal's own side, as the child holds it
 	cmd    *exec.Cmd
 	marker string
 	hold   string // the file that releases a held run; empty when the run is not held
@@ -144,12 +146,21 @@ func startBootstrapUIPTYHeld(t *testing.T, args ...string) *bootstrapPTYRun {
 
 func startBootstrapUIPTYRun(t *testing.T, held bool, args ...string) *bootstrapPTYRun {
 	t.Helper()
+	return startBootstrapUIPTYEnv(t, held, nil, args...)
+}
+
+// startBootstrapUIPTYEnv is startBootstrapUIPTYRun with env added to the child's
+// environment, after its own (so a TERM given here is the child's TERM).
+func startBootstrapUIPTYEnv(t *testing.T, held bool, env []string, args ...string) *bootstrapPTYRun {
+	t.Helper()
 	m, s := openCmdPTY(t)
 	dir := t.TempDir()
 	r := &bootstrapPTYRun{t: t, m: m, marker: filepath.Join(dir, "marker"), exited: make(chan struct{})}
 	r.cmd = exec.Command(os.Args[0], "-test.run=^TestBootstrapUIPTYChild$", "-test.count=1")
 	r.cmd.Env = []string{bootstrapUIPTYChildEnv + "=1", bootstrapUIPTYMarkerEnv + "=" + r.marker,
 		"PATH=" + os.Getenv("PATH"), "HOME=" + t.TempDir(), "TERM=xterm-256color", "LANG=C.UTF-8"}
+	r.cmd.Env = append(r.cmd.Env, env...)
+	r.tty = s
 	if held {
 		r.hold = filepath.Join(dir, "release")
 		r.cmd.Env = append(r.cmd.Env, bootstrapUIPTYHoldEnv+"="+r.hold)
@@ -377,5 +388,95 @@ func TestBootstrapUIPTYProgressOnly(t *testing.T) {
 	testkit.AssertNoCanary(t, "the terminal", []byte(r.screen()))
 	if !strings.Contains(r.screen(), "dcctl bootstrap: succeeded") {
 		t.Fatalf("no exit summary:\n%q", r.screen())
+	}
+}
+
+// 🔴 dcctl bootstrap WITHOUT --ui, ON A REAL TERMINAL, IS THE TERMINAL UI: the instance
+// screens open, and leaving them starts nothing.
+func TestBootstrapPTYWithoutUIOpensTheInstanceScreens(t *testing.T) {
+	r := startBootstrapUIPTY(t, "bootstrap", "local", "acme", "--skip-preflight", "--no-escrow")
+	r.waitShows("the instance screen", "Choose the instance to create")
+	r.press("\x03")
+	if code := r.exitCode(); code != 1 {
+		t.Fatalf("exit %d; terminal:\n%q", code, r.screen())
+	}
+	if m := r.markers(); m != "" {
+		t.Fatalf("the run started: %q", m)
+	}
+}
+
+// 🔴 AN UNATTENDED BOOTSTRAP WITHOUT --ui, AND --ui=plain, NEVER TOUCH A REAL TERMINAL.
+// Every stream here IS an interactive terminal, so only the run's own flags or its
+// environment make it unattended: it must print as dcctl always has, write no terminal
+// query or mode sequence, and leave the line discipline alone from start to end.
+func TestBootstrapPTYUnattendedRunsWithoutUIStayPlain(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		env  []string
+		args []string
+		ran  bool
+	}{
+		{name: "yes", args: []string{"--yes"}, ran: true},
+		{name: "dry-run", args: []string{"--dry-run"}, ran: true},
+		{name: "CI", env: []string{"CI=true"}, ran: true},
+		{name: "TERM-dumb", env: []string{"TERM=dumb"}, ran: true},
+		{name: "TERM-empty", env: []string{"TERM="}, ran: true},
+		{name: "ui-plain", args: []string{"--ui=plain"}, ran: true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			args := append([]string{"bootstrap", "local", "acme", "--skip-preflight", "--no-escrow"}, c.args...)
+			// The run is held on its first step when it has one, so that the terminal is
+			// watched while dcctl is certainly past its presenter choice.
+			r := startBootstrapUIPTYEnv(t, c.ran, c.env, args...)
+			fd := int(r.tty.Fd())
+			before, err := unix.IoctlGetTermios(fd, unix.TCGETS)
+			if err != nil {
+				t.Fatal(err)
+			}
+			changed := make(chan string, 1)
+			stop, watched := make(chan struct{}), make(chan struct{})
+			go func() {
+				defer close(watched)
+				for {
+					select {
+					case <-stop:
+						return
+					default:
+					}
+					if now, err := unix.IoctlGetTermios(fd, unix.TCGETS); err == nil && now.Lflag != before.Lflag {
+						select {
+						case changed <- fmt.Sprintf("lflag %#x -> %#x", before.Lflag, now.Lflag):
+						default:
+						}
+					}
+					time.Sleep(time.Millisecond)
+				}
+			}()
+			if c.ran {
+				r.waitUntil("the run to start", func() bool { return strings.Contains(r.markers(), "pipeline ran") })
+				r.release()
+			}
+			code := r.exitCode()
+			close(stop)
+			<-watched
+			time.Sleep(50 * time.Millisecond)
+			got := r.screen()
+			if code != 0 {
+				t.Fatalf("exit %d; terminal:\n%q", code, got)
+			}
+			if c.ran != strings.Contains(r.markers(), "pipeline ran") {
+				t.Errorf("the run started: %t, want %t (%q)", !c.ran, c.ran, r.markers())
+			}
+			for _, q := range []string{"\x1b]", "\x1b[6n", "\x1b[?", "Choose the instance to create"} {
+				if strings.Contains(got, q) {
+					t.Errorf("an unattended bootstrap wrote %q to the terminal:\n%q", q, got)
+				}
+			}
+			select {
+			case ch := <-changed:
+				t.Errorf("an unattended bootstrap changed the terminal's modes while it ran: %s", ch)
+			default:
+			}
+		})
 	}
 }

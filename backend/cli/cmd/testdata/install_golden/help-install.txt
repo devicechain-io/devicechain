@@ -1,7 +1,7 @@
 args: install --help
 stdin: ""
 exit: 0
--- stdout (12910 bytes) --
+-- stdout (12970 bytes) --
 Prepares a cluster once, so that any number of instances can be built on it with
 "dcctl bootstrap".
 
@@ -91,7 +91,7 @@ Flags:
       --restore-rdb-from string            disaster recovery: recover the RELATIONAL store from this archive path (the serverName inside the backup bucket, e.g. dc-rdb) instead of initialising an empty database. 🔴 Only takes effect when the store is CREATED — recover by installing into a cluster whose relational store is not there, not by re-running against a live one
       --size string                        cluster size: base (the default) or compact, which is the same as --compact. The perf sizes are chosen per instance with dcctl bootstrap --size
       --skip-preflight                     skip the local-system preflight checks
-      --ui string                          how the install presents itself: plain (the text output dcctl has always printed), tui (a full-screen terminal UI, when stdin, stdout and stderr are all an interactive terminal; otherwise plain, unchanged), or auto (the terminal UI on an interactive terminal, and plain everywhere else, including with --yes or --dev). --dry-run is always plain (default "plain")
+      --ui string                          how the install presents itself: auto (a full-screen terminal UI when stdin, stdout and stderr are all an interactive terminal, and plain everywhere else, including with --yes or --dev), tui (the terminal UI on an interactive terminal, showing progress only with --yes or --dev; otherwise plain, unchanged), or plain (the text output dcctl has always printed, on a terminal too). --dry-run is always plain (default "auto")
       --version string                     install the operator at this released tag (default: the release this dcctl was built for). This is the CLUSTER's version — the instances on it carry their own
   -y, --yes                                assume yes for prompts
 

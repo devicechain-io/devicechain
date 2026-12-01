@@ -5,14 +5,14 @@ description: 在全屏终端界面中运行 dcctl install，在安装任何内�
 
 # 安装终端界面 {#install-terminal-ui}
 
-`dcctl install local --ui=tui` 在全屏终端界面中运行集群安装。它会显示安装将要做什么，在屏幕上运行只读的预检，让你更改集群选项，并在安装任何内容之前请你批准确切的计划。随后它会显示正在运行的各个安装阶段，最后显示结果以及接下来要运行的命令。
+在交互式终端上，`dcctl install local` 会在全屏终端界面中运行集群安装。它会显示安装将要做什么，在屏幕上运行只读的预检，让你更改集群选项，并在安装任何内容之前请你批准确切的计划。随后它会显示正在运行的各个安装阶段，最后显示结果以及接下来要运行的命令。
 
 ```bash
-dcctl install local --ui=tui
-dcctl install local --ui=tui --kube-context prod
+dcctl install local
+dcctl install local --kube-context prod
 ```
 
-在此版本中，终端界面是**可选的**：不加 `--ui` 时，无论是否在终端中运行，`dcctl install` 的输出、提示和退出方式都与以往完全相同。两种方式安装的内容相同，使用相同的参数、相同的检查和相同的退出状态；安装具体做什么，请参见[安装集群](./bootstrap.md#install)。集群上的实例有自己的终端界面：请参见[实例：`dcctl bootstrap --ui=tui`](#bootstrap-ui)。
+终端界面是**有人在交互式终端前操作时的默认方式**。不属于这种情况的运行（流被重定向或通过管道、CI、`--yes`、`--dev`、`--dry-run`）的输出、提示和退出方式都与以往完全相同，而 `--ui=plain` 在终端上也给出同样的文本输出。两种方式安装的内容相同，使用相同的参数、相同的检查和相同的退出状态；安装具体做什么，请参见[安装集群](./bootstrap.md#install)。集群上的实例有自己的终端界面：请参见[实例：`dcctl bootstrap`](#bootstrap-ui)。
 
 ## 何时使用终端界面 {#when-used}
 
@@ -20,11 +20,11 @@ dcctl install local --ui=tui --kube-context prod
 
 | 值 | 效果 |
 | --- | --- |
-| `plain`（默认） | `dcctl install` 一直以来输出的文本。 |
+| `auto`（默认） | 在交互式终端上使用终端界面，在其他所有情况下（包括使用 `--yes` 或 `--dev` 时）使用纯文本输出。 |
 | `tui` | 当 stdin、stdout 和 stderr 都是交互式终端时使用终端界面，否则使用纯文本输出，保持不变。 |
-| `auto` | 在交互式终端上使用终端界面，在其他所有情况下（包括使用 `--yes` 或 `--dev` 时）使用纯文本输出。 |
+| `plain` | `dcctl install` 一直以来输出的文本，在终端上也是如此。 |
 
-即使使用 `--ui=tui`，在以下情况下也会得到纯文本输出，不含转义序列，也不会出现新的提示：
+无论 `--ui` 取什么值，在以下情况下都会得到纯文本输出，不含转义序列，也不会出现新的提示：
 
 - stdin、stdout 或 stderr 被重定向到文件或管道；
 - 设置了 `CI` 环境变量；
@@ -32,7 +32,9 @@ dcctl install local --ui=tui --kube-context prod
 - Windows 控制台无法处理虚拟终端序列（旧版控制台主机）；
 - 传入了 `--dry-run`，它始终输出原有的演练输出。
 
-使用 `--ui=tui --yes` 或 `--ui=tui --dev` 时，终端界面**只显示进度**：没有用于选择或审核的屏幕，不会等待你操作，安装结束后自动退出。
+不加 `--ui` 时，带 `--yes` 或 `--dev` 的运行同样是纯文本输出：它不向你询问任何内容，因此被视为无人值守。使用 `--ui=tui --yes` 或 `--ui=tui --dev` 时，终端界面**只显示进度**：没有用于选择或审核的屏幕，不会等待你操作，安装结束后自动退出。
+
+如果脚本在自己的终端上运行 `dcctl install` 或 `dcctl bootstrap` 并回答其提示（例如使用 `expect`），除非传入 `--yes` 或 `--ui=plain`，否则会遇到终端界面。`--ui=plain` 让文本提示保持原样。
 
 `--ui=tui` 不能与 `--output json` 同时使用；这种组合会在任何操作开始之前被拒绝。
 
@@ -131,7 +133,7 @@ dcctl 退出时会恢复终端并输出一段简短摘要：结果、目标和�
 
 `NO_COLOR` 优先于 `CLICOLOR_FORCE`。通过 SSH 时启动画面为静态。布局会随终端尺寸变化：100×30 及以上为完整布局，80 列及以上为单列布局，60 列及以上为不带外边框的紧凑布局。终端小于 60×16 时，安装之前的屏幕会请你放大窗口或使用 `--ui=plain`；安装期间则显示一个最简状态块。调整窗口大小从不会取消或重新开始任何操作。
 
-**使用屏幕阅读器时，请使用 `--ui=plain`。** 终端界面会重绘整个屏幕，屏幕阅读器难以跟随，它也不是为屏幕阅读器设计的。`--ui=plain`（默认值）以普通文本行和提示的形式执行相同的安装，并且会一直保留：无论以后默认值如何变化，它都可以使用。
+**使用屏幕阅读器时，请使用 `--ui=plain`。** 终端界面会重绘整个屏幕，屏幕阅读器难以跟随，它也不是为屏幕阅读器设计的。`--ui=plain` 以普通文本行和提示的形式执行相同的安装，并且会一直保留：无论默认值是什么，它都可以使用。
 
 在 Windows 上，终端界面需要能处理虚拟终端序列的控制台：Windows Terminal，或当前 Windows 10 和 11 的控制台主机，配合 PowerShell 或 `cmd` 使用。它不需要 Bash、WSL 或其他工具。在旧版控制台上，它会回退到纯文本输出。每次退出时（包括按 Ctrl+C 和出错时），控制台的模式都会恢复原样。
 
@@ -139,16 +141,16 @@ dcctl 退出时会恢复终端并输出一段简短摘要：结果、目标和�
 
 退出状态与纯文本安装相同：安装成功时为 0，安装失败、被拒绝或被停止时为 1。离开某个屏幕从不会改变退出状态。
 
-## 实例：`dcctl bootstrap --ui=tui` {#bootstrap-ui}
+## 实例：`dcctl bootstrap` {#bootstrap-ui}
 
-`dcctl bootstrap` 接受与 `dcctl install` 相同的 `--ui` 标志，取值相同（三个值）、默认值相同（`plain`），何时使用终端界面的规则也相同。不加 `--ui`，或者不在交互式终端中、在 CI 中、`TERM=dumb` 或使用 `--dry-run` 时，它的输出、提示和退出方式与以往完全相同。托管口令的来源和顺序也相同：先是 `--escrow-passphrase-file`，然后是 `DCCTL_ESCROW_PASSPHRASE`，最后是你本人。
+`dcctl bootstrap` 接受与 `dcctl install` 相同的 `--ui` 标志，取值相同（三个值）、默认值相同（`auto`），何时使用终端界面的规则也相同。不在交互式终端中、在 CI 中、`TERM=dumb`、使用 `--yes`、`--dev` 或 `--dry-run`，或者使用 `--ui=plain` 时，它的输出、提示和退出方式与以往完全相同。托管口令的来源和顺序也相同：先是 `--escrow-passphrase-file`，然后是 `DCCTL_ESCROW_PASSPHRASE`，最后是你本人。
 
 ```bash
-dcctl bootstrap local my-instance --ui=tui
-dcctl bootstrap local prod --kube-context prod --host iot.example.com --ui=tui
+dcctl bootstrap local my-instance
+dcctl bootstrap local prod --kube-context prod --host iot.example.com
 ```
 
-在交互式终端上使用 `--ui=tui` 时：
+在交互式终端上：
 
 1. **实例选项。** 实例名称、主机、配置文件、额外的功能区域、TLS 和对象存储，均按命令行预先填写，并标明设置每一项的标志。集群的规模和拓扑不在这里选择：运行开始时从集群读取。
 2. **根密钥托管。** 托管文件写入的位置，或者带有永久丢失警告的 `--no-escrow`。继续之前，会用 bootstrap 自己的规则检查路径：位于实例状态目录（`dcctl destroy` 会删除该目录）之内的路径会被拒绝。如果由文件或环境变量提供口令，屏幕会说明这一点，不会询问任何内容。
