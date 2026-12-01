@@ -36,7 +36,7 @@ type Detector interface {
 	LastSeq() uint64
 	HasPendingWork() bool
 	PendingTimerCount() int
-	FallFloorCount() int
+	FallFloorCounts() map[string]int
 	LiveKeyCounts() map[string]int
 	RetainedSampleCounts() map[string]int
 	ExpectedKeys() []SeriesKey

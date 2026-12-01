@@ -65,6 +65,7 @@ type detectEngine interface {
 	PendingTimerCount() int
 	LiveKeyCounts() map[string]int
 	RetainedSampleCounts() map[string]int
+	FallFloorCounts() map[string]int
 	DrainLateSamples() uint64
 	ExpectedKeys() []SeriesKey
 	HeartbeatAbsenceKeys() []SeriesKey
@@ -597,6 +598,9 @@ func runDifferentialLazy(seed int64, nOps int, ref, other engineBuilder, crash *
 		}
 		if ka, kb := fmt.Sprint(a.RetainedSampleCounts()), fmt.Sprint(b.RetainedSampleCounts()); ka != kb {
 			return fail("RetainedSampleCounts differ:\n    plain:   %s\n    sharded: %s", ka, kb)
+		}
+		if ka, kb := fmt.Sprint(a.FallFloorCounts()), fmt.Sprint(b.FallFloorCounts()); ka != kb {
+			return fail("FallFloorCounts differ:\n    plain:   %s\n    sharded: %s", ka, kb)
 		}
 		if la, lb := a.DrainLateSamples(), b.DrainLateSamples(); la != lb {
 			return fail("DrainLateSamples differ: plain=%d sharded=%d", la, lb)

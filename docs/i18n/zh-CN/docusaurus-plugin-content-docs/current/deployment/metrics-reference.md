@@ -145,6 +145,7 @@ title: 指标参考
 | `detect_derived_events_rejected_total{reason}` | 发布前被丢弃的检测，按原因区分（有界枚举）。 |
 | `detect_events_applied_total` | 送入 DETECT 引擎的已解析事件。 |
 | `detect_fact_persist_retries_total` | 因非终态错误而失败的事实投影写入（规则、名册、属性、删除）的重试。该事实保持未确认，此消费者被阻塞在其后，直到某次重试提交。 |
+| `detect_fall_floors` | 保留的最近恢复时间：每条曾经恢复过的规则与设备组合一个，永不过期，使早于恢复时间的读数永远不会让规则在已清除的告警上保持触发。不计入活动键。 |
 | `detect_fanout_events_total` | 已解析事件扇出产生的逐规则核心事件。 |
 | `detect_fence_archive_skew_total` | 因设备管理不提供清单入口而失败的地理围栏归档读取，它运行的是清单投递之前的构建。该服务前滚后自行修复。 |
 | `detect_fence_geometry_cache_evictions_total` | 为保持在缓存顶点上限之内而丢弃的已编译几何缓存条目。 |
@@ -179,6 +180,7 @@ title: 指标参考
 | `detect_rules_active` | 加载到 DETECT 引擎的规则。 |
 | `detect_stale_absence_dropped_total` | 因设备离开规则范围（已删除、已禁用、重新分型，或规则版本已被取代）而在发布时丢弃的缺席**触发**。当某次触发在同一轮中被丢弃时，与之配对的清除也计入；重新发布时因新版本保留该规则而被扣下的清除同样计入。已离开范围的设备的清除不会被丢弃，因此它此前触发的告警会被清除。 |
 | `detect_superseded_frontier_dropped_total` | 因其档案版本已被取代而在发布时丢弃的、随时间流逝而触发的持续时间、会话和聚合类检测。 |
+| `detect_tenants_over_keyed_state_budget` | 活动键加上保留的最近恢复时间（`detect_fall_floors`）后超过逐租户活动键预算的租户。该值不会低于 `detect_tenants_over_live_key_budget`；两者之差是仅按活动键计算仍在预算之内的租户。仅作报告：不会抑制任何内容，也不会丢弃任何保留的时间。 |
 | `detect_tenants_over_live_key_budget` | 当前超过逐租户活动键预算的租户。 |
 | `detect_tenants_over_retained_sample_budget` | 当前超过逐租户保留样本预算的租户。 |
 | `detect_tenants_over_rule_budget` | 当前超过逐租户规则数预算的租户。 |
