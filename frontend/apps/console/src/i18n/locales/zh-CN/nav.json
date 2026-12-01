@@ -48,5 +48,6 @@
   "access": "访问权限",
   "deviceProfilesHint": "规则、指标、命令",
   "notificationChannels": "通知渠道",
-  "alarmMaintenance": "告警维护"
+  "alarmMaintenance": "告警维护",
+  "eventHistory": "事件历史"
 }

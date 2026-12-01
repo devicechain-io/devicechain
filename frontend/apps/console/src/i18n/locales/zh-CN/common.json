@@ -79,6 +79,7 @@
   "paginationNext": "下一页",
   "paginationNoResults": "没有结果",
   "paginationPrev": "上一页",
+  "paginationRange": "显示第 {{start}}–{{end}} 条",
   "paginationShowing_one": "显示第 {{start}}–{{end}} 条，共 {{count}} 条结果",
   "paginationShowing_other": "显示第 {{start}}–{{end}} 条，共 {{count}} 条结果",
   "rawResponse": "原始响应",

@@ -180,8 +180,8 @@ a filter, such as every device in one region.
 
 ### What a customer user sees {#what-a-customer-user-sees}
 
-A customer user's sidebar holds only **Home**, **Dashboards**, **Alarms** and **Devices**,
-and in those:
+A customer user's sidebar holds only **Home**, **Dashboards**, **Alarms**, **Event history** and
+**Devices**, and in those:
 
 - **Devices** lists the devices assigned to their customers now, and the devices in their groups
   now. A device moved to another customer, or out of the group, leaves their list at once, without
@@ -191,6 +191,8 @@ and in those:
   to one of their customers, or was in one of their groups: a customer that receives a device does
   not see its history from before, and a customer that hands one on keeps the history from while it
   owned it.
+- **Event history** searches the events of those devices under the same rule: only what was
+  recorded while a device belonged to one of their customers, or was in one of their groups.
 - **Alarms** lists the alarms raised on those devices while their customers owned them, or while
   they were in their groups. A customer user can acknowledge and clear them if their role allows.
 - **Dashboards** lists the published dashboards shared with their customers or groups, and opens
