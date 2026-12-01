@@ -1435,6 +1435,11 @@ func afterMicroserviceStarted(ctx context.Context) error {
 	if err = ControlClaimSweep.Start(ctx); err != nil {
 		return err
 	}
+	// Counts what control admission would have said about committed effects. It needs no
+	// configuration, refuses nothing, and a pod of the previous release simply does not run it.
+	if Api != nil {
+		Api.StartControlObservation()
+	}
 	if FleetDriver != nil {
 		if err = FleetDriver.Start(ctx); err != nil {
 			return err
@@ -1604,6 +1609,9 @@ func beforeMicroserviceStopped(ctx context.Context) error {
 	}
 	if err := ControlClaimSweep.Stop(ctx); err != nil {
 		return err
+	}
+	if Api != nil {
+		Api.StopControlObservation(ctx)
 	}
 	if FleetMaintenance != nil {
 		if err := FleetMaintenance.Stop(ctx); err != nil {
