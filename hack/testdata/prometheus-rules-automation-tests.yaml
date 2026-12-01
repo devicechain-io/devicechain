@@ -1,14 +1,16 @@
 # Copyright The DeviceChain Authors
 # SPDX-License-Identifier: Apache-2.0
 #
-# promtool UNIT TESTS for the automation area's alerting rules (the SHADOW intent reconciler).
+# promtool UNIT TESTS for the automation area's alerting rules (the SHADOW intent reconciler and
+# the broker boundary it runs behind).
 #
 # THE SERIES, every one at zero from the automation pod's start:
 #
 #   - devicechain_automation_intent_reconciler_passes_total{outcome} -- the reconciler's passes;
 #     "skipped" is a pass on a pod that does not hold the broker boundary, and nothing else is;
 #   - devicechain_automation_intent_evaluations_total{outcome, code} -- every evaluation a pass
-#     started, by how it ended.
+#     started, by how it ended;
+#   - devicechain_automation_broker_probe_total{result} -- the anonymous broker probe.
 #
 # The quiet cases carry as much weight as the firing ones. Each firing case has a neighbour that
 # differs from it by the one thing the rule is argued on: a skip beside passes that ran, a burst of
@@ -58,7 +60,7 @@ tests:
             exp_annotations:
               runbook_url: "https://docs.devicechain.io/deployment/alert-runbook#intentreconcilerboundarynotheld"
               summary: "An automation pod has stopped evaluating intents because it cannot show the broker refuses anonymous clients"
-              description: "For at least ten minutes every pass of the intent reconciler on dc-automation-aaaaa has been skipped: the pod does not hold the broker boundary, so it claims no intent and asks device-management nothing. The pod is also not ready and refuses intent changes. Read devicechain_automation_broker_probe_total by result on that pod: open means the broker admitted a client that presented nothing, so turn broker authentication on (a pod that finds the broker open when it starts refuses to start at all, and shows as a restarting container, not as this alert); inconclusive means the probe could not tell (usually a TLS mismatch between the pod and the broker), and no movement at all means the probe is not completing. No intent acts on a device in this release, so the effect is that intent status and plans stop being refreshed; evaluation resumes by itself once a probe is refused."
+              description: "For at least ten minutes every pass of the intent reconciler on dc-automation-aaaaa has been skipped: the pod does not hold the broker boundary, so it claims no intent and asks device-management nothing. The pod is also not ready and refuses intent changes. Read devicechain_automation_broker_probe_total by result on that pod: open means the broker admitted a client that presented nothing (AutomationBrokerAcceptedAnonymousClient is raised for it: turn broker authentication on), inconclusive means the probe could not tell (usually a TLS mismatch between the pod and the broker), and no movement at all means the probe is not completing. No intent acts on a device in this release, so the effect is that intent status and plans stop being refreshed; evaluation resumes by itself once a probe is refused."
       - eval_time: 45m
         alertname: IntentReconcilerBoundaryNotHeld
         exp_alerts:
@@ -69,7 +71,7 @@ tests:
             exp_annotations:
               runbook_url: "https://docs.devicechain.io/deployment/alert-runbook#intentreconcilerboundarynotheld"
               summary: "An automation pod has stopped evaluating intents because it cannot show the broker refuses anonymous clients"
-              description: "For at least ten minutes every pass of the intent reconciler on dc-automation-aaaaa has been skipped: the pod does not hold the broker boundary, so it claims no intent and asks device-management nothing. The pod is also not ready and refuses intent changes. Read devicechain_automation_broker_probe_total by result on that pod: open means the broker admitted a client that presented nothing, so turn broker authentication on (a pod that finds the broker open when it starts refuses to start at all, and shows as a restarting container, not as this alert); inconclusive means the probe could not tell (usually a TLS mismatch between the pod and the broker), and no movement at all means the probe is not completing. No intent acts on a device in this release, so the effect is that intent status and plans stop being refreshed; evaluation resumes by itself once a probe is refused."
+              description: "For at least ten minutes every pass of the intent reconciler on dc-automation-aaaaa has been skipped: the pod does not hold the broker boundary, so it claims no intent and asks device-management nothing. The pod is also not ready and refuses intent changes. Read devicechain_automation_broker_probe_total by result on that pod: open means the broker admitted a client that presented nothing (AutomationBrokerAcceptedAnonymousClient is raised for it: turn broker authentication on), inconclusive means the probe could not tell (usually a TLS mismatch between the pod and the broker), and no movement at all means the probe is not completing. No intent acts on a device in this release, so the effect is that intent status and plans stop being refreshed; evaluation resumes by itself once a probe is refused."
 
   # MUST FIRE for a pod that has skipped every pass since it started: it has no pass that ran at
   # all, and its other outcomes sit at the zero they were created at.
@@ -97,7 +99,7 @@ tests:
             exp_annotations:
               runbook_url: "https://docs.devicechain.io/deployment/alert-runbook#intentreconcilerboundarynotheld"
               summary: "An automation pod has stopped evaluating intents because it cannot show the broker refuses anonymous clients"
-              description: "For at least ten minutes every pass of the intent reconciler on dc-automation-aaaaa has been skipped: the pod does not hold the broker boundary, so it claims no intent and asks device-management nothing. The pod is also not ready and refuses intent changes. Read devicechain_automation_broker_probe_total by result on that pod: open means the broker admitted a client that presented nothing, so turn broker authentication on (a pod that finds the broker open when it starts refuses to start at all, and shows as a restarting container, not as this alert); inconclusive means the probe could not tell (usually a TLS mismatch between the pod and the broker), and no movement at all means the probe is not completing. No intent acts on a device in this release, so the effect is that intent status and plans stop being refreshed; evaluation resumes by itself once a probe is refused."
+              description: "For at least ten minutes every pass of the intent reconciler on dc-automation-aaaaa has been skipped: the pod does not hold the broker boundary, so it claims no intent and asks device-management nothing. The pod is also not ready and refuses intent changes. Read devicechain_automation_broker_probe_total by result on that pod: open means the broker admitted a client that presented nothing (AutomationBrokerAcceptedAnonymousClient is raised for it: turn broker authentication on), inconclusive means the probe could not tell (usually a TLS mismatch between the pod and the broker), and no movement at all means the probe is not completing. No intent acts on a device in this release, so the effect is that intent status and plans stop being refreshed; evaluation resumes by itself once a probe is refused."
 
   # MUST NOT FIRE on a pod that skips a pass now and then and runs the rest: a probe that could
   # not tell once. Skips never stop here, and neither do passes that ran, for an hour.
@@ -432,4 +434,204 @@ tests:
         exp_alerts: []
       - eval_time: 78m
         alertname: IntentEvaluationsStalled
+        exp_alerts: []
+
+  # ==================================================================
+  # AutomationBrokerAcceptedAnonymousClient: an admission's value, held over fifteen minutes.
+  # ==================================================================
+
+  # MUST FIRE, AND STAY RAISED, ON A POD THAT REFUSES TO START ON AN OPEN BROKER. This is the series
+  # such a pod actually leaves: each start serves its metrics for about ninety seconds before it
+  # exits, so it is scraped at 1 once or twice, then is gone (a stale marker) for the back-off,
+  # which grows to five minutes. An instant `> 0` would clear at every gap and increase() would read
+  # nothing (every start is first seen already at 1). Raised from the first scrape, through the
+  # longest gaps, until fifteen minutes after the last admission; the broker is closed at about
+  # 36m, and from 41m the pod runs and its open count stays at zero. Pod b never saw it open.
+  - interval: 1m
+    input_series:
+      - series: 'devicechain_automation_broker_probe_total{namespace="dci-devicechain", pod="dc-automation-aaaaa", result="open"}'
+        values: '1 1 stale 1 1 stale _ 1 1 stale _ _ 1 1 stale _ _ _ 1 1 stale _ _ _ _ _ 1 1 stale _ _ _ _ _ 1 1 stale _ _ _ _ 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0'
+      - series: 'devicechain_automation_broker_probe_total{namespace="dci-devicechain", pod="dc-automation-aaaaa", result="refused"}'
+        values: '0 0 stale 0 0 stale _ 0 0 stale _ _ 0 0 stale _ _ _ 0 0 stale _ _ _ _ _ 0 0 stale _ _ _ _ _ 0 0 stale _ _ _ _ 0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29'
+      - series: 'devicechain_automation_broker_probe_total{namespace="dci-devicechain", pod="dc-automation-bbbbb", result="open"}'
+        values: '0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0'
+      - series: 'devicechain_automation_broker_probe_total{namespace="dci-devicechain", pod="dc-automation-bbbbb", result="refused"}'
+        values: '0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40 41 42 43 44 45 46 47 48 49 50 51 52 53 54 55 56 57 58 59 60 61 62 63 64 65 66 67 68 69 70'
+    alert_rule_test:
+      - eval_time: 0m
+        alertname: AutomationBrokerAcceptedAnonymousClient
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              devicechain_instance: devicechain
+              pod: dc-automation-aaaaa
+            exp_annotations:
+              runbook_url: "https://docs.devicechain.io/deployment/alert-runbook#automationbrokeracceptedanonymousclient"
+              summary: "The message broker accepted a connection that presented no credential"
+              description: "The automation pod dc-automation-aaaaa opened a connection to the message broker presenting no credential of any kind, and the broker let it in, within the last fifteen minutes. The automation area holds no broker login and relies on the broker authenticating every client. A pod that finds the broker open when it starts refuses to start: it serves its metrics, not ready, for 90 seconds so this can be seen, then exits and keeps restarting until the broker refuses anonymous clients. A pod that finds it open later stops being ready, refuses intent changes and evaluates nothing. Turn broker authentication on (an auth callout or per-area logins) and check what else connected while it was off. The alert clears fifteen minutes after the last admission was seen; a running pod that saw one keeps it until it is restarted, so restart the automation pods once the broker refuses anonymous clients."
+      - eval_time: 1m
+        alertname: AutomationBrokerAcceptedAnonymousClient
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              devicechain_instance: devicechain
+              pod: dc-automation-aaaaa
+            exp_annotations:
+              runbook_url: "https://docs.devicechain.io/deployment/alert-runbook#automationbrokeracceptedanonymousclient"
+              summary: "The message broker accepted a connection that presented no credential"
+              description: "The automation pod dc-automation-aaaaa opened a connection to the message broker presenting no credential of any kind, and the broker let it in, within the last fifteen minutes. The automation area holds no broker login and relies on the broker authenticating every client. A pod that finds the broker open when it starts refuses to start: it serves its metrics, not ready, for 90 seconds so this can be seen, then exits and keeps restarting until the broker refuses anonymous clients. A pod that finds it open later stops being ready, refuses intent changes and evaluates nothing. Turn broker authentication on (an auth callout or per-area logins) and check what else connected while it was off. The alert clears fifteen minutes after the last admission was seen; a running pod that saw one keeps it until it is restarted, so restart the automation pods once the broker refuses anonymous clients."
+      - eval_time: 2m
+        alertname: AutomationBrokerAcceptedAnonymousClient
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              devicechain_instance: devicechain
+              pod: dc-automation-aaaaa
+            exp_annotations:
+              runbook_url: "https://docs.devicechain.io/deployment/alert-runbook#automationbrokeracceptedanonymousclient"
+              summary: "The message broker accepted a connection that presented no credential"
+              description: "The automation pod dc-automation-aaaaa opened a connection to the message broker presenting no credential of any kind, and the broker let it in, within the last fifteen minutes. The automation area holds no broker login and relies on the broker authenticating every client. A pod that finds the broker open when it starts refuses to start: it serves its metrics, not ready, for 90 seconds so this can be seen, then exits and keeps restarting until the broker refuses anonymous clients. A pod that finds it open later stops being ready, refuses intent changes and evaluates nothing. Turn broker authentication on (an auth callout or per-area logins) and check what else connected while it was off. The alert clears fifteen minutes after the last admission was seen; a running pod that saw one keeps it until it is restarted, so restart the automation pods once the broker refuses anonymous clients."
+      - eval_time: 10m
+        alertname: AutomationBrokerAcceptedAnonymousClient
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              devicechain_instance: devicechain
+              pod: dc-automation-aaaaa
+            exp_annotations:
+              runbook_url: "https://docs.devicechain.io/deployment/alert-runbook#automationbrokeracceptedanonymousclient"
+              summary: "The message broker accepted a connection that presented no credential"
+              description: "The automation pod dc-automation-aaaaa opened a connection to the message broker presenting no credential of any kind, and the broker let it in, within the last fifteen minutes. The automation area holds no broker login and relies on the broker authenticating every client. A pod that finds the broker open when it starts refuses to start: it serves its metrics, not ready, for 90 seconds so this can be seen, then exits and keeps restarting until the broker refuses anonymous clients. A pod that finds it open later stops being ready, refuses intent changes and evaluates nothing. Turn broker authentication on (an auth callout or per-area logins) and check what else connected while it was off. The alert clears fifteen minutes after the last admission was seen; a running pod that saw one keeps it until it is restarted, so restart the automation pods once the broker refuses anonymous clients."
+      - eval_time: 16m
+        alertname: AutomationBrokerAcceptedAnonymousClient
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              devicechain_instance: devicechain
+              pod: dc-automation-aaaaa
+            exp_annotations:
+              runbook_url: "https://docs.devicechain.io/deployment/alert-runbook#automationbrokeracceptedanonymousclient"
+              summary: "The message broker accepted a connection that presented no credential"
+              description: "The automation pod dc-automation-aaaaa opened a connection to the message broker presenting no credential of any kind, and the broker let it in, within the last fifteen minutes. The automation area holds no broker login and relies on the broker authenticating every client. A pod that finds the broker open when it starts refuses to start: it serves its metrics, not ready, for 90 seconds so this can be seen, then exits and keeps restarting until the broker refuses anonymous clients. A pod that finds it open later stops being ready, refuses intent changes and evaluates nothing. Turn broker authentication on (an auth callout or per-area logins) and check what else connected while it was off. The alert clears fifteen minutes after the last admission was seen; a running pod that saw one keeps it until it is restarted, so restart the automation pods once the broker refuses anonymous clients."
+      - eval_time: 23m
+        alertname: AutomationBrokerAcceptedAnonymousClient
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              devicechain_instance: devicechain
+              pod: dc-automation-aaaaa
+            exp_annotations:
+              runbook_url: "https://docs.devicechain.io/deployment/alert-runbook#automationbrokeracceptedanonymousclient"
+              summary: "The message broker accepted a connection that presented no credential"
+              description: "The automation pod dc-automation-aaaaa opened a connection to the message broker presenting no credential of any kind, and the broker let it in, within the last fifteen minutes. The automation area holds no broker login and relies on the broker authenticating every client. A pod that finds the broker open when it starts refuses to start: it serves its metrics, not ready, for 90 seconds so this can be seen, then exits and keeps restarting until the broker refuses anonymous clients. A pod that finds it open later stops being ready, refuses intent changes and evaluates nothing. Turn broker authentication on (an auth callout or per-area logins) and check what else connected while it was off. The alert clears fifteen minutes after the last admission was seen; a running pod that saw one keeps it until it is restarted, so restart the automation pods once the broker refuses anonymous clients."
+      - eval_time: 31m
+        alertname: AutomationBrokerAcceptedAnonymousClient
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              devicechain_instance: devicechain
+              pod: dc-automation-aaaaa
+            exp_annotations:
+              runbook_url: "https://docs.devicechain.io/deployment/alert-runbook#automationbrokeracceptedanonymousclient"
+              summary: "The message broker accepted a connection that presented no credential"
+              description: "The automation pod dc-automation-aaaaa opened a connection to the message broker presenting no credential of any kind, and the broker let it in, within the last fifteen minutes. The automation area holds no broker login and relies on the broker authenticating every client. A pod that finds the broker open when it starts refuses to start: it serves its metrics, not ready, for 90 seconds so this can be seen, then exits and keeps restarting until the broker refuses anonymous clients. A pod that finds it open later stops being ready, refuses intent changes and evaluates nothing. Turn broker authentication on (an auth callout or per-area logins) and check what else connected while it was off. The alert clears fifteen minutes after the last admission was seen; a running pod that saw one keeps it until it is restarted, so restart the automation pods once the broker refuses anonymous clients."
+      - eval_time: 40m
+        alertname: AutomationBrokerAcceptedAnonymousClient
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              devicechain_instance: devicechain
+              pod: dc-automation-aaaaa
+            exp_annotations:
+              runbook_url: "https://docs.devicechain.io/deployment/alert-runbook#automationbrokeracceptedanonymousclient"
+              summary: "The message broker accepted a connection that presented no credential"
+              description: "The automation pod dc-automation-aaaaa opened a connection to the message broker presenting no credential of any kind, and the broker let it in, within the last fifteen minutes. The automation area holds no broker login and relies on the broker authenticating every client. A pod that finds the broker open when it starts refuses to start: it serves its metrics, not ready, for 90 seconds so this can be seen, then exits and keeps restarting until the broker refuses anonymous clients. A pod that finds it open later stops being ready, refuses intent changes and evaluates nothing. Turn broker authentication on (an auth callout or per-area logins) and check what else connected while it was off. The alert clears fifteen minutes after the last admission was seen; a running pod that saw one keeps it until it is restarted, so restart the automation pods once the broker refuses anonymous clients."
+      - eval_time: 49m
+        alertname: AutomationBrokerAcceptedAnonymousClient
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              devicechain_instance: devicechain
+              pod: dc-automation-aaaaa
+            exp_annotations:
+              runbook_url: "https://docs.devicechain.io/deployment/alert-runbook#automationbrokeracceptedanonymousclient"
+              summary: "The message broker accepted a connection that presented no credential"
+              description: "The automation pod dc-automation-aaaaa opened a connection to the message broker presenting no credential of any kind, and the broker let it in, within the last fifteen minutes. The automation area holds no broker login and relies on the broker authenticating every client. A pod that finds the broker open when it starts refuses to start: it serves its metrics, not ready, for 90 seconds so this can be seen, then exits and keeps restarting until the broker refuses anonymous clients. A pod that finds it open later stops being ready, refuses intent changes and evaluates nothing. Turn broker authentication on (an auth callout or per-area logins) and check what else connected while it was off. The alert clears fifteen minutes after the last admission was seen; a running pod that saw one keeps it until it is restarted, so restart the automation pods once the broker refuses anonymous clients."
+      - eval_time: 52m
+        alertname: AutomationBrokerAcceptedAnonymousClient
+        exp_alerts: []
+      - eval_time: 65m
+        alertname: AutomationBrokerAcceptedAnonymousClient
+        exp_alerts: []
+
+  # MUST FIRE on an admission a running pod sees later, at once, and stay raised while that process
+  # lives, an hour on, after the broker was closed again (the next probes are refused). The pod is
+  # restarted at 71m and finds the broker closed: fifteen minutes later the alert has cleared.
+  - interval: 1m
+    input_series:
+      - series: 'devicechain_automation_broker_probe_total{namespace="dci-devicechain", pod="dc-automation-aaaaa", result="open"}'
+        values: '0 0 0 0 0 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0'
+      - series: 'devicechain_automation_broker_probe_total{namespace="dci-devicechain", pod="dc-automation-aaaaa", result="refused"}'
+        values: '0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40 41 42 43 44 45 46 47 48 49 50 51 52 53 54 55 56 57 58 59 60 61 62 63 64 65 66 67 68 69 70 71 72 73 74 75 76 77 78 79 80 81 82 83 84 85 86 87 88 89 90'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: AutomationBrokerAcceptedAnonymousClient
+        exp_alerts: []
+      - eval_time: 6m
+        alertname: AutomationBrokerAcceptedAnonymousClient
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              devicechain_instance: devicechain
+              pod: dc-automation-aaaaa
+            exp_annotations:
+              runbook_url: "https://docs.devicechain.io/deployment/alert-runbook#automationbrokeracceptedanonymousclient"
+              summary: "The message broker accepted a connection that presented no credential"
+              description: "The automation pod dc-automation-aaaaa opened a connection to the message broker presenting no credential of any kind, and the broker let it in, within the last fifteen minutes. The automation area holds no broker login and relies on the broker authenticating every client. A pod that finds the broker open when it starts refuses to start: it serves its metrics, not ready, for 90 seconds so this can be seen, then exits and keeps restarting until the broker refuses anonymous clients. A pod that finds it open later stops being ready, refuses intent changes and evaluates nothing. Turn broker authentication on (an auth callout or per-area logins) and check what else connected while it was off. The alert clears fifteen minutes after the last admission was seen; a running pod that saw one keeps it until it is restarted, so restart the automation pods once the broker refuses anonymous clients."
+      - eval_time: 66m
+        alertname: AutomationBrokerAcceptedAnonymousClient
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              devicechain_instance: devicechain
+              pod: dc-automation-aaaaa
+            exp_annotations:
+              runbook_url: "https://docs.devicechain.io/deployment/alert-runbook#automationbrokeracceptedanonymousclient"
+              summary: "The message broker accepted a connection that presented no credential"
+              description: "The automation pod dc-automation-aaaaa opened a connection to the message broker presenting no credential of any kind, and the broker let it in, within the last fifteen minutes. The automation area holds no broker login and relies on the broker authenticating every client. A pod that finds the broker open when it starts refuses to start: it serves its metrics, not ready, for 90 seconds so this can be seen, then exits and keeps restarting until the broker refuses anonymous clients. A pod that finds it open later stops being ready, refuses intent changes and evaluates nothing. Turn broker authentication on (an auth callout or per-area logins) and check what else connected while it was off. The alert clears fifteen minutes after the last admission was seen; a running pod that saw one keeps it until it is restarted, so restart the automation pods once the broker refuses anonymous clients."
+      - eval_time: 80m
+        alertname: AutomationBrokerAcceptedAnonymousClient
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              devicechain_instance: devicechain
+              pod: dc-automation-aaaaa
+            exp_annotations:
+              runbook_url: "https://docs.devicechain.io/deployment/alert-runbook#automationbrokeracceptedanonymousclient"
+              summary: "The message broker accepted a connection that presented no credential"
+              description: "The automation pod dc-automation-aaaaa opened a connection to the message broker presenting no credential of any kind, and the broker let it in, within the last fifteen minutes. The automation area holds no broker login and relies on the broker authenticating every client. A pod that finds the broker open when it starts refuses to start: it serves its metrics, not ready, for 90 seconds so this can be seen, then exits and keeps restarting until the broker refuses anonymous clients. A pod that finds it open later stops being ready, refuses intent changes and evaluates nothing. Turn broker authentication on (an auth callout or per-area logins) and check what else connected while it was off. The alert clears fifteen minutes after the last admission was seen; a running pod that saw one keeps it until it is restarted, so restart the automation pods once the broker refuses anonymous clients."
+      - eval_time: 88m
+        alertname: AutomationBrokerAcceptedAnonymousClient
+        exp_alerts: []
+
+  # MUST NOT FIRE on a broker that refuses every probe, on probes that could not tell or could
+  # not reach it, or on another instance's open broker.
+  - interval: 1m
+    input_series:
+      - series: 'devicechain_automation_broker_probe_total{namespace="dci-devicechain", pod="dc-automation-aaaaa", result="open"}'
+        values: '0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0'
+      - series: 'devicechain_automation_broker_probe_total{namespace="dci-devicechain", pod="dc-automation-aaaaa", result="refused"}'
+        values: '0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40'
+      - series: 'devicechain_automation_broker_probe_total{namespace="dci-devicechain", pod="dc-automation-aaaaa", result="unreachable"}'
+        values: '0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40'
+      - series: 'devicechain_automation_broker_probe_total{namespace="dci-devicechain", pod="dc-automation-aaaaa", result="inconclusive"}'
+        values: '0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40'
+      - series: 'devicechain_automation_broker_probe_total{namespace="dci-other", pod="dc-automation-ccccc", result="open"}'
+        values: '3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3'
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: AutomationBrokerAcceptedAnonymousClient
+        exp_alerts: []
+      - eval_time: 38m
+        alertname: AutomationBrokerAcceptedAnonymousClient
         exp_alerts: []

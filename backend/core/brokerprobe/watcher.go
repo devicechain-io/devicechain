@@ -77,9 +77,10 @@ type Watcher struct {
 // is then first seen already at 1, with no rise to read. The counter is per process and
 // only ever rises, so `> 0` means "this process saw the broker open at least once".
 //
-// 🔴 AND AN ADMISSION AT START MAY NEVER BE SCRAPED AT ALL. A caller that refuses to start
-// on an open broker (the automation area does) exits before it serves its metrics, so no
-// alert over this counter can report that case. The refusal is the signal there.
+// 🔴 AND AN ADMISSION AT START IS SCRAPED ONLY IF THE CALLER WAITS FOR IT. A caller that
+// refuses to start on an open broker and exits at once takes its metrics with it, so no
+// alert over this counter could report that case. The automation area therefore serves its
+// operations port, not ready, for longer than a scrape interval before it exits.
 //
 // A nil classifier or counter is refused rather than tolerated: a watcher with no
 // probe would answer "not held" forever for a reason nobody could see, and one with no
