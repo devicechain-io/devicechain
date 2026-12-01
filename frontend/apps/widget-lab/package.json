@@ -1,0 +1,40 @@
+{
+  "name": "@devicechain/widget-lab",
+  "private": true,
+  "version": "0.0.1",
+  "type": "module",
+  "description": "A local development bench for a custom widget: it loads the widget through the real registration path (sealed registry, parser, dashboard renderer) and previews its size limits, themes and empty / loading / error / sample-data states.",
+  "scripts": {
+    "predev": "node ../../scripts/build-packages.mjs",
+    "dev": "vite",
+    "prebuild": "node ../../scripts/build-packages.mjs",
+    "build": "tsc --noEmit && vite build",
+    "pretypecheck": "node ../../scripts/build-packages.mjs",
+    "typecheck": "tsc --noEmit",
+    "pretest": "node ../../scripts/build-packages.mjs",
+    "test": "vitest run",
+    "lint": "eslint --config ../../eslint.library.config.js --no-inline-config \"**/*.{ts,tsx}\""
+  },
+  "dependencies": {
+    "@devicechain/client": "0.0.0-dev",
+    "@devicechain/dashboards": "0.0.0-dev",
+    "@devicechain/host-widgets": "0.0.0-dev",
+    "@devicechain/widget-sdk": "0.0.0-dev",
+    "@devicechain/widgets": "0.0.0-dev",
+    "echarts": "^6.0.0",
+    "maplibre-gl": "^6.19.0",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1"
+  },
+  "devDependencies": {
+    "@testing-library/react": "^16.3.3",
+    "@types/node": "^26.6.6",
+    "@types/react": "^19.3.0",
+    "@types/react-dom": "^19.3.0",
+    "@vitejs/plugin-react": "^6.3.0",
+    "jsdom": "^31.0.1",
+    "typescript": "~7.0.2",
+    "vite": "^8.3.8",
+    "vitest": "^5.1.1"
+  }
+}
