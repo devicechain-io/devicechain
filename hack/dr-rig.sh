@@ -849,7 +849,26 @@ area_remove_and_upgrade() {
     --escrow-file "$escrow_file" --version "$(upgrade_version)" ||
     fail "dcctl upgrade exited non-zero over the recovered instance with its $area credentials removed"
   wait_for 300 "$area Ready after the upgrade" automation_ready
+  # The upgrade minted the mint Secret AGAIN, and user-management was not restarted: it reads its mounted
+  # copy on every request, and the kubelet carries a changed Secret volume into a running pod only on its
+  # own sync period (about a minute). Until then the area is Ready but its credential is refused, so its
+  # fail-closed tenant-lifecycle gate refuses tenant work and the DRAFT reads back as nothing. The first
+  # live run judged inside that window and went red on r4a with the row intact. So wait, bounded and timed,
+  # for the credential to be accepted and the area to answer at all; the judgements below still decide
+  # WHAT it answers (the same draft, a token). A window that never closes is still a FAIL.
+  local t0
+  t0="$(date +%s)"
+  wait_for 240 "user-management to accept $area's re-minted credential and $area to answer for its tenant" area_converged
+  note "user-management accepted the re-minted $area credential $(($(date +%s) - t0))s after $area was Ready"
   area_judge_all_green "after dcctl upgrade"
+}
+
+# area_converged: a mint with the credential the area's Secret holds NOW is issued, and the DRAFT reads back
+# as something (whether it is the SAME draft is r4a's to judge).
+area_converged() {
+  secret_value_to "$mint_secret" "$mint_key" "$rig_tmp/mint-converge"
+  [[ -s "$rig_tmp/mint-converge" && "$(mint_status "$rig_tmp/mint-converge")" == 200 ]] || return 1
+  [[ -n "$(draft_digest "$area_tenant" "$area_draft")" ]]
 }
 
 # build_planted_dcctl sets planted_dcctl to a dcctl built from THIS tree with the area repair planted out
