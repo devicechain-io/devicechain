@@ -84,6 +84,7 @@ import (
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/devicechain-io/dc-microservice/rdb/rdbtest"
 	"github.com/devicechain-io/dc-microservice/svcclient"
+	"github.com/rs/zerolog"
 )
 
 // The budget being judged: what the evidence read may add to the p99 of a single enqueue, and to
@@ -499,6 +500,11 @@ func BenchmarkCommandEnqueueControlEvidenceBudget(b *testing.B) {
 	if base == "" {
 		b.Skip("DC_IT_ENQUEUE_BUDGET_DM is not set: run hack/enqueue-budget-measure.sh")
 	}
+	// The evidence read logs every question it could not ask at Debug, and the controls ask
+	// thousands of a peer that is down.
+	previous := zerolog.GlobalLevel()
+	zerolog.SetGlobalLevel(zerolog.InfoLevel)
+	defer zerolog.SetGlobalLevel(previous)
 	h := &ebHarness{tb: b, base: strings.TrimRight(base, "/")}
 	h.get("/fixture", &h.fixture)
 	rounds, blockN := ebEnvInt(b, "DC_EB_ROUNDS", 10), ebEnvInt(b, "DC_EB_BLOCK", 2000)
@@ -629,6 +635,9 @@ func BenchmarkCommandEnqueueControlEvidenceBudget(b *testing.B) {
 	lat, elapsed := h.block(never, quarter, 30, 1, 1, h.single(key))
 	capped.add(lat, elapsed)
 	h.row("device-management +300 ms", quarter.name, &capped)
+	// The last abandoned request is still inside its planted delay; let it end before the
+	// next arm counts what device-management answers.
+	time.Sleep(time.Second)
 	floor := ebArm{name: "on, caller deadline 150 ms", reader: h.reader, deadline: 150 * time.Millisecond, wantAsked: 0}
 	var unasked ebStats
 	lat, elapsed = h.block(never, floor, 1000, 1, 1, h.single(key))
@@ -671,7 +680,9 @@ func BenchmarkCommandEnqueueControlEvidenceBudget(b *testing.B) {
 			by := c.addedByRound(0.99)
 			perRound = fmt.Sprintf("%s / %s / %s", ebMs(by[0]), ebMs(by[len(by)/2]), ebMs(by[len(by)-1]))
 			budget = "p99 +" + ebMs(ebSingleBudget) + " ms"
-			ok = c.added(0.99) <= ebSingleBudget
+			// Both the pooled figure and the middle round must be inside the budget: one bad
+			// evidence-off round can pull the pooled subtraction either way.
+			ok = c.added(0.99) <= ebSingleBudget && by[len(by)/2] <= ebSingleBudget
 		}
 		verdict := "MET"
 		if !ok {

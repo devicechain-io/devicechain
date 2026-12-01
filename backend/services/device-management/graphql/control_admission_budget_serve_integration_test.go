@@ -215,7 +215,10 @@ func BenchmarkServeControlAdmissionForTheEnqueueBudget(t *testing.B) {
 			}
 		}
 		handler.ServeHTTP(w, r)
-		answered.Add(1)
+		// A request its caller gave up on was not answered.
+		if r.Context().Err() == nil {
+			answered.Add(1)
+		}
 	})
 	mux.HandleFunc(auth.ServiceTokenPath, func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get(auth.ServiceSecretHeader) != enqueueBudgetSecret {
