@@ -8,6 +8,24 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+
+	coreintent "github.com/devicechain-io/dc-microservice/intent"
+)
+
+// A page must fit the session's response cap, which truncates a larger body
+// before decoding it: one page too large would fail the listing on every run.
+// The page size is therefore derived from the largest record the platform can
+// hold, not chosen for round trips. JSON string encoding grows a byte to at
+// most six (a \u00XX escape), so a spec is at most 6*MaxSpecBytes and a
+// description, 1024 characters of at most four bytes each, at most 6*1024;
+// recordSlack covers every other field of the record, and envelopeSlack the
+// response envelope and pagination.
+const (
+	responseCap      = 1 << 20 // userclient's cap on one GraphQL response
+	recordSlack      = 16 << 10
+	envelopeSlack    = 4 << 10
+	maxEncodedRecord = 6*coreintent.MaxSpecBytes + 6*1024 + recordSlack
+	pageSize         = (responseCap - envelopeSlack) / maxEncodedRecord
 )
 
 type Intent struct {
@@ -48,7 +66,7 @@ type page[T any] struct {
 func walk[T any](ctx context.Context, a *API, document, token, lifecycle string) ([]T, error) {
 	results := []T{}
 	for number := 1; ; number++ {
-		criteria := map[string]any{"pageNumber": number, "pageSize": 100}
+		criteria := map[string]any{"pageNumber": number, "pageSize": pageSize}
 		if lifecycle != "" {
 			criteria["lifecycle"] = lifecycle
 		}

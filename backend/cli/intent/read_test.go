@@ -115,7 +115,7 @@ func TestWalksEveryPageAndValidatesProductionDocuments(t *testing.T) {
 			}
 			criteria := vars["criteria"].(map[string]any)
 			pages++
-			if criteria["pageNumber"] != pages || criteria["pageSize"] != 100 {
+			if criteria["pageNumber"] != pages || criteria["pageSize"] != pageSize {
 				t.Fatalf("wrong page: %v", criteria)
 			}
 			field := "intents"

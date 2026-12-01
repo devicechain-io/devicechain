@@ -1,15 +1,15 @@
 token:	chosen
 name:	Harbor
-description:	-
+description:	Quay lamps
 owner:	owner
 lifecycle:	SHADOW
 epoch:	2
 draftSpec:	{"key":"mode"}
 draftDigest:	server-digest
 publishedVersion:	1
-shadowSince:	-
-suspendCode:	-
+shadowSince:	since
+suspendCode:	MANUAL
 createdAt:	now
 updatedAt:	later
-stateChangedBy:	-
-stateChangedAt:	-
+stateChangedBy:	mover
+stateChangedAt:	moved

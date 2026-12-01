@@ -4,14 +4,18 @@
 package intent
 
 import (
+	"bytes"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
 
+	coreintent "github.com/devicechain-io/dc-microservice/intent"
 	"github.com/devicechain-io/dc-microservice/userclient"
 )
 
@@ -110,6 +114,155 @@ func TestAuthenticatedDiscoveryAndRollingPods(t *testing.T) {
 			}
 			if redirects != 0 {
 				t.Fatal("discovery followed redirect")
+			}
+		})
+	}
+}
+
+// A listing must survive the largest records the platform can hold. The session
+// truncates a response at its cap before decoding it, so a page that could
+// outgrow the cap would fail the command on every run, with no retry that helps.
+// "valid" serves specs the platform's own parser accepts at their largest;
+// "limit" serves the worst case the size limits allow: a spec of MaxSpecBytes
+// and a description of 1024 characters, every byte one that JSON encodes sixfold.
+func TestListingsOfMaximalRecordsFitTheResponseCap(t *testing.T) {
+	raw, err := os.ReadFile("../../services/automation/graphql/schema.graphql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wide := func(n int) string { return strings.Repeat("<", n) }
+	parsed, err := coreintent.Parse([]byte(`{"target":{"groupToken":"` + strings.Repeat("g", coreintent.MaxTokenLen) + `","groupVersion":2147483647},` +
+		`"point":{"configKey":"` + strings.Repeat("k", coreintent.MaxTokenLen) + `"},` +
+		`"value":{"valueType":"STRING","value":"` + wide(coreintent.MaxIntentValueBytes) + `"},"class":"OPTIMIZATION","ceiling":{"maxDevices":100000},` +
+		`"reconcile":{"minIntervalSeconds":86400,"maxLinesPerReconcile":10000,"maxActuationsPerDevicePerDay":1440,"manualDwellSeconds":86400}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	canonical, err := coreintent.Canonical(parsed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const total = 100
+	text := func(s string) *string { return &s }
+	for _, tc := range []struct {
+		name, spec string
+		// floor is the least the largest page must weigh for the case to mean anything.
+		floor int
+	}{
+		{"valid", string(canonical), 0},
+		{"limit", wide(coreintent.MaxSpecBytes), responseCap / 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			intents := make([]Intent, total)
+			versions := make([]Version, total)
+			for i := range total {
+				version := total - i
+				intents[i] = Intent{
+					Token: fmt.Sprintf("retired-%03d", i), Name: wide(128), Description: text(wide(1024)), Owner: "owner@example.invalid",
+					Lifecycle: "RETIRED", Epoch: 7, DraftSpec: &tc.spec, DraftDigest: text("sha256:" + strings.Repeat("a", 64)), PublishedVersion: &version,
+					ShadowSince: text("2026-01-02T03:04:05Z"), SuspendCode: text("MANUAL"), CreatedAt: "2026-01-02T03:04:05Z", UpdatedAt: "2026-01-02T03:04:05Z",
+					StateChangedBy: text("owner@example.invalid"), StateChangedAt: text("2026-01-02T03:04:05Z"),
+				}
+				versions[i] = Version{Version: version, Spec: tc.spec, SpecDigest: "sha256:" + strings.Repeat("a", 64), CompilerBuild: "compiler-build", PublishedBy: "owner@example.invalid", CreatedAt: "2026-01-02T03:04:05Z"}
+			}
+			pages, largest := 0, 0
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method == http.MethodOptions {
+					_ = json.NewEncoder(w).Encode(map[string]any{"format": 1, "schema": string(raw)})
+					return
+				}
+				var body struct {
+					Query     string
+					Variables struct {
+						Token    string
+						Criteria struct {
+							PageNumber, PageSize int
+							Lifecycle            string
+						}
+					}
+				}
+				if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+					t.Error(err)
+					return
+				}
+				expiry := time.Now().Add(time.Hour).UTC().Format(time.RFC3339)
+				var result any
+				switch {
+				case strings.Contains(body.Query, "login("):
+					result = map[string]any{"login": map[string]any{"identityToken": "fixture-identity", "expiresAt": expiry}}
+				case strings.Contains(body.Query, "selectTenant("):
+					result = map[string]any{"selectTenant": map[string]any{"accessToken": "fixture-access", "expiresAt": expiry}}
+				default:
+					// The server pages exactly as asked: the client alone keeps a page under the cap.
+					c := body.Variables.Criteria
+					if c.PageNumber < 1 || c.PageSize < 1 {
+						t.Errorf("unusable page request: %+v", c)
+						return
+					}
+					start := min((c.PageNumber-1)*c.PageSize, total)
+					end := min(start+c.PageSize, total)
+					meta := map[string]int{"pageStart": start + 1, "pageEnd": end, "totalRecords": total}
+					if body.Variables.Token != "" {
+						result = map[string]any{"intentVersions": map[string]any{"results": versions[start:end], "pagination": meta}}
+					} else {
+						if c.Lifecycle != "RETIRED" {
+							t.Errorf("lifecycle filter lost: %q", c.Lifecycle)
+						}
+						result = map[string]any{"intents": map[string]any{"results": intents[start:end], "pagination": meta}}
+					}
+					pages++
+				}
+				var encoded bytes.Buffer
+				if err := json.NewEncoder(&encoded).Encode(map[string]any{"data": result}); err != nil {
+					t.Error(err)
+					return
+				}
+				largest = max(largest, encoded.Len())
+				_, _ = w.Write(encoded.Bytes())
+			}))
+			defer srv.Close()
+			s := userclient.NewTenantSession(srv.Client(), srv.URL, "fixture", "fixture", "tenant")
+			a := &API{Client: NewClient(s), Endpoint: srv.URL}
+
+			listed, err := a.List(t.Context(), "RETIRED")
+			if err != nil {
+				t.Fatalf("list of %d maximal retired intents failed: %v", total, err)
+			}
+			if !reflect.DeepEqual(listed, intents) {
+				t.Fatalf("list returned %d intents, or changed one; %d were served", len(listed), total)
+			}
+			published, err := a.Versions(t.Context(), "chosen")
+			if err != nil {
+				t.Fatalf("versions of %d maximal specs failed: %v", total, err)
+			}
+			if !reflect.DeepEqual(published, versions) {
+				t.Fatalf("versions returned %d records, or changed one; %d were served", len(published), total)
+			}
+			if pages < 4 {
+				t.Fatalf("%d pages served: the listings did not cross a page boundary", pages)
+			}
+			if largest >= responseCap || largest < tc.floor {
+				t.Fatalf("largest response was %d bytes; want at least %d and under the %d cap", largest, tc.floor, responseCap)
+			}
+
+			// What is printed is the whole listing, not the last page of it.
+			var printed bytes.Buffer
+			if err := Print(&printed, listed, "json"); err != nil {
+				t.Fatal(err)
+			}
+			var out struct {
+				Results      []Intent
+				TotalRecords int
+			}
+			if err := json.Unmarshal(printed.Bytes(), &out); err != nil || out.TotalRecords != total || !reflect.DeepEqual(out.Results, intents) {
+				t.Fatalf("printed listing is incomplete: %d of %d, %v", len(out.Results), total, err)
+			}
+			printed.Reset()
+			if err := Print(&printed, listed, "table"); err != nil {
+				t.Fatal(err)
+			}
+			if rows := strings.Count(printed.String(), "\nretired-"); rows != total || !strings.Contains(printed.String(), fmt.Sprintf("totalRecords: %d\n", total)) {
+				t.Fatalf("table lists %d of %d intents", rows, total)
 			}
 		})
 	}
