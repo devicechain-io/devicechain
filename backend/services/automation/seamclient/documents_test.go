@@ -92,6 +92,20 @@ func TestEverySeamDocumentValidatesAgainstDeviceManagementsTenantSchema(t *testi
 		require.Equal(t, "FieldsOnCorrectTypeRule", errs[0].Rule)
 	})
 
+	// The area's client sends queries and nothing else. The schema's validator would pass a
+	// mutation device-management serves, so it is the document's own shape that refuses one: a
+	// registered document that is not a single named query fails the loop above.
+	t.Run("control: a mutation document is not a seam document", func(t *testing.T) {
+		for _, planted := range []string{
+			`mutation IntentSeamPlanted($token: String!) { cancelBulkChange(token: $token) { token } }`,
+			strings.Replace(readinessQuery, "query IntentSeamReadiness", "mutation IntentSeamReadiness", 1),
+			`{ intentBulkChangeReadiness { ready } }`,
+		} {
+			require.Nil(t, topLevelField.FindStringSubmatch(planted), "%s", planted)
+		}
+		require.NotNil(t, topLevelField.FindStringSubmatch(readinessQuery))
+	})
+
 	// A rejection's reason is words from another service. The four documents an evaluation
 	// sends never select it, so there is nothing to keep; the two that publish sends read it
 	// only to refuse with. And a nullable field the client reads by its key must be selected,
