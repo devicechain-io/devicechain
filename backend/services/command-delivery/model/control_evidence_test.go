@@ -341,7 +341,7 @@ func TestRepeatedDevicesAreAskedAboutOnce(t *testing.T) {
 	f := watchEvidence(t, api, control.CodeControlClaim)
 	ctx := core.WithTenant(context.Background(), "A")
 	got := api.controlEvidenceFor(ctx, evidencePathBatch, []string{"a", "b", "a", "c", "b", "a"}, "reboot",
-		ControlEffect{Class: control.ClassManual, Kind: control.KindBulk})
+		ControlEffect{Class: control.ClassManual, Kind: control.KindBulk}, false)
 	calls := f.asked()
 	require.Len(t, calls, 1)
 	require.Equal(t, []string{"a", "b", "c"}, calls[0].devices)
@@ -691,7 +691,7 @@ func TestTheEvidenceReadEndsWithTheRequest(t *testing.T) {
 	defer cancel()
 	done := make(chan map[string]ControlEvidence, 1)
 	go func() {
-		done <- api.controlEvidenceFor(ctx, evidencePathSingle, []string{"dev-1"}, "reboot", ControlEffect{})
+		done <- api.controlEvidenceFor(ctx, evidencePathSingle, []string{"dev-1"}, "reboot", ControlEffect{}, false)
 	}()
 	select {
 	case <-entered:
@@ -895,13 +895,13 @@ func TestACampaignPassSharesOneEvidenceAllowance(t *testing.T) {
 	require.NotNil(t, shared)
 
 	start := time.Now()
-	require.Empty(t, api.controlEvidenceFor(ctx, evidencePathCampaign, []string{"a"}, "dim", ControlEffect{}))
+	require.Empty(t, api.controlEvidenceFor(ctx, evidencePathCampaign, []string{"a"}, "dim", ControlEffect{}, false))
 	require.Equal(t, 1, reader.asked())
 	require.Less(t, time.Since(start), 900*time.Millisecond, "the read ran to its own deadline, not the pass's allowance")
 	_, _, ask = api.evidenceAllowance(ctx)
 	require.False(t, ask, "the allowance was not drawn down")
 
-	require.Empty(t, api.controlEvidenceFor(ctx, evidencePathCampaign, []string{"b", "c"}, "dim", ControlEffect{}))
+	require.Empty(t, api.controlEvidenceFor(ctx, evidencePathCampaign, []string{"b", "c"}, "dim", ControlEffect{}, false))
 	require.Equal(t, 1, reader.asked(), "a question was asked after the pass's allowance was spent")
 	require.Equal(t, float64(3), counterValue(t, metrics.devices, evidencePathCampaign, evidenceUnavailable))
 
@@ -933,7 +933,7 @@ func TestEvidenceCountsEveryDeviceAskedAboutOnce(t *testing.T) {
 		}, Unavailable: 2}, nil // d and e; f is not found
 	}
 	got := api.controlEvidenceFor(core.WithTenant(context.Background(), "A"), evidencePathBatch,
-		[]string{"a", "b", "c", "d", "e", "f"}, "reboot", ControlEffect{})
+		[]string{"a", "b", "c", "d", "e", "f"}, "reboot", ControlEffect{}, false)
 	require.Len(t, got, 2)
 	require.NotContains(t, got, "unasked")
 	require.Equal(t, float64(2), counterValue(t, metrics.devices, evidencePathBatch, evidenceRecorded))
@@ -945,23 +945,23 @@ func TestEvidenceCountsEveryDeviceAskedAboutOnce(t *testing.T) {
 	api.ControlEvidence = readerFunc(func(context.Context, []string) (ControlEvidenceAnswer, error) {
 		return ControlEvidenceAnswer{Unavailable: 99}, nil
 	})
-	api.controlEvidenceFor(core.WithTenant(context.Background(), "A"), evidencePathSingle, []string{"a"}, "reboot", ControlEffect{})
+	api.controlEvidenceFor(core.WithTenant(context.Background(), "A"), evidencePathSingle, []string{"a"}, "reboot", ControlEffect{}, false)
 	require.Equal(t, float64(1), counterValue(t, over.devices, evidencePathSingle, evidenceUnavailable))
 	require.Equal(t, float64(0), counterValue(t, over.devices, evidencePathSingle, evidenceNotFound))
 }
 
-// TestEveryEvidenceSeriesExistsBeforeTheFirstEnqueue: five paths by three outcomes, at zero.
+// TestEveryEvidenceSeriesExistsBeforeTheFirstEnqueue: five paths by four outcomes, at zero.
 func TestEveryEvidenceSeriesExistsBeforeTheFirstEnqueue(t *testing.T) {
 	m := observableEvidenceMetrics()
 	require.Zero(t, testutil.CollectAndCount(m.devices))
 	m.seedZero()
-	require.Equal(t, 15, testutil.CollectAndCount(m.devices))
+	require.Equal(t, 20, testutil.CollectAndCount(m.devices))
 	for _, path := range []string{"single", "batch", "retry", "campaign", "proposal"} {
-		for _, outcome := range []string{"recorded", "unavailable", "not_found"} {
+		for _, outcome := range []string{"recorded", "unavailable", "not_found", "shortcircuit"} {
 			require.Zero(t, counterValue(t, m.devices, path, outcome))
 		}
 	}
-	require.Equal(t, 15, testutil.CollectAndCount(m.devices), "a label read above created a series seedZero had not")
+	require.Equal(t, 20, testutil.CollectAndCount(m.devices), "a label read above created a series seedZero had not")
 	var none *ControlEvidenceMetrics
 	none.seedZero()
 	none.record("single", "recorded", 1)

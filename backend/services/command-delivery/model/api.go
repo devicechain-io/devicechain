@@ -316,11 +316,22 @@ type Api struct {
 	// read; zero means the package constants. Tests shorten them.
 	controlEvidenceCallTimeout time.Duration
 	controlEvidenceBudget      time.Duration
+	// ControlEvidenceNeverHeldTTL is how long this replica remembers that a tenant had no claim
+	// head and stamps its confirmed devices ADMITTED at generation 0 without asking
+	// (control_evidence_never_held.go). Zero means the package default, which is what production
+	// runs; negative turns the short-circuit off, so that every question is asked. It is not a
+	// configuration key: the measurement harness and tests set it.
+	ControlEvidenceNeverHeldTTL time.Duration
+	// neverHeld is what the short-circuit remembers, and controlEvidenceNow its clock (nil is
+	// time.Now). NewApi makes it; an Api built by literal has none, remembers nothing and so
+	// asks every question.
+	neverHeld          *neverHeldTenants
+	controlEvidenceNow func() time.Time
 }
 
 // NewApi creates a new API instance.
 func NewApi(rdb *rdb.RdbManager) *Api {
-	api := &Api{}
+	api := &Api{neverHeld: &neverHeldTenants{}}
 	api.RDB = rdb
 	return api
 }
@@ -496,6 +507,9 @@ func (api *Api) CreateCommand(ctx context.Context, request *CommandCreateRequest
 	scope, _ := auth.ScopeFromContext(ctx)
 	var anchors []string
 	var incarnation uint64
+	// Whether the gate below answered that the device exists: past it, with a validator wired,
+	// it did. Evidence may be stamped without asking only for such a device.
+	confirmed := api.EnqueueValidator != nil
 	if api.EnqueueValidator != nil {
 		owned, id, err := api.EnqueueValidator.ValidateEnqueue(ctx, request.DeviceToken, request.Name, payloadBytes(request.Payload))
 		anchors = owned
@@ -569,7 +583,7 @@ func (api *Api) CreateCommand(ctx context.Context, request *CommandCreateRequest
 	// transaction below opens, about the same class the row is stamped with. It returns no
 	// error and decides nothing; the answer, or its absence, is copied onto the row.
 	evidence := api.controlEvidenceFor(ctx, evidencePathSingle, []string{request.DeviceToken}, request.Name,
-		ControlEffect{Class: class, Kind: control.KindDirect, Writer: callerWriter(ctx)})
+		ControlEffect{Class: class, Kind: control.KindDirect, Writer: callerWriter(ctx)}, confirmed)
 	created := &Command{
 		TokenReference: rdb.TokenReference{
 			Token: request.Token,

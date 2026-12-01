@@ -294,7 +294,8 @@ func (api *Api) decideCommandBatch(ctx context.Context, request *CommandBatchCre
 	// last check that can refuse, and before the transaction and its advisory lock. It returns no
 	// error and decides nothing; a device with no answer is written with none.
 	evidencePath, effect := batchControlEffect(ctx, api, class, retry, opts)
-	evidence := api.controlEvidenceFor(ctx, evidencePath, admissible, request.Name, effect)
+	// With a validator wired, every admissible device is one it did not refuse: it exists.
+	evidence := api.controlEvidenceFor(ctx, evidencePath, admissible, request.Name, effect, api.BatchValidator != nil)
 
 	// Past the whole-batch check, every refusal here belongs to a batch that is going
 	// ahead without those devices, so each one is a device that will not get the command
