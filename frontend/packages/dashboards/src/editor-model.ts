@@ -28,8 +28,9 @@ import {
   type PlacedGrid,
 } from './grid';
 import { lintLayout, RELATIVE_PROBE_CELLS, type SpanLimits } from './layout-lint';
-import { DEFAULT_CANVAS_DENSITY, DEFAULT_CANVAS_PALETTE } from './types';
+import { DEFAULT_CANVAS_DENSITY, DEFAULT_CANVAS_PALETTE, schemaVersionFor } from './types';
 import type {
+  Canvas,
   CanvasDensity,
   CanvasPalette,
   CanvasGrid,
@@ -269,10 +270,14 @@ export function setCanvasDensity(def: DashboardDefinition, density: CanvasDensit
 }
 
 // setCanvasPalette sets the authored palette. `standard` (the default) is stored as absent so a
-// board nobody re-themed serializes exactly as before.
+// board nobody re-themed serializes exactly as before. The board's format moves with it: any
+// other palette puts it in the palette format, which a release that predates palettes refuses
+// to open rather than opening it and saving the palette away (see PALETTE_SCHEMA_VERSION), and
+// `standard` puts it back in the current one.
 export function setCanvasPalette(def: DashboardDefinition, palette: CanvasPalette): DashboardDefinition {
   const { palette: _prev, ...rest } = def.canvas;
-  return { ...def, canvas: palette === DEFAULT_CANVAS_PALETTE ? rest : { ...rest, palette } };
+  const canvas: Canvas = palette === DEFAULT_CANVAS_PALETTE ? rest : { ...rest, palette };
+  return { ...def, schemaVersion: schemaVersionFor(canvas), canvas };
 }
 
 // updateWidget replaces the widget with the matching id, returning a new definition.

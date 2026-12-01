@@ -1697,6 +1697,12 @@ export type OptionsOf<S> = {
 };
 ```
 
+## `.:PALETTE_SCHEMA_VERSION`
+
+```ts
+export declare const PALETTE_SCHEMA_VERSION = 4;
+```
+
 ## `.:PHONE_MIN_COLUMNS`
 
 ```ts

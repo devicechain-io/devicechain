@@ -8,7 +8,7 @@
 // from live data or the synthetic preview source.
 
 import type { AlarmRow, AlarmTypeTab, WidgetActions } from '@devicechain/dashboards';
-import { Fragment, useEffect, useId, useState, type CSSProperties, type ReactNode } from 'react';
+import { Fragment, useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 
 import {
   type AlarmStreamState,
@@ -54,7 +54,82 @@ const headCell: CSSProperties = {
 // operator reads at a glance, and the text columns wrap instead of pushing the value off the
 // right edge (a phone's single column is ~390 px). Unmeasured (first frame, jsdom) keeps every
 // column on one line.
+//
+// At or above it the width alone decides nothing: whether seven columns fit a half-width card
+// depends on what is in them, so the table measures what its columns ask for and gives up only
+// the ones that do not fit (fitAlarmColumns).
 export const ALARM_TABLE_NARROW_PX = 480;
+
+// The columns a table can do without, in the order it gives them up: the device type first (its
+// tab says it too), then the status (the row's actions and the alarm's presence say most of
+// it), and the time it was raised last, because when an alarm started is the one of the three an
+// operator cannot read anywhere else on the row.
+export const ALARM_OPTIONAL_COLUMNS = ['type', 'status', 'raised'] as const;
+export type AlarmOptionalColumn = (typeof ALARM_OPTIONAL_COLUMNS)[number];
+
+export interface AlarmColumnFit {
+  // The optional columns left out.
+  hidden: readonly AlarmOptionalColumn[];
+  // Even without them the row is wider than the table: the text columns wrap (the narrow
+  // layout), since a cut-off value is worse than a two-line alarm key.
+  wrap: boolean;
+}
+
+const FITS: AlarmColumnFit = { hidden: [], wrap: false };
+
+// A rendered width is a fraction of a pixel; a column set within this of the room it has fits.
+const FIT_SLACK_PX = 0.5;
+
+// fitAlarmColumns decides which optional columns a table `available` px wide can show. `demand`
+// is what the row asks for with every column on one line, and `optional` what each optional
+// column that is present contributes to it. Columns go in ALARM_OPTIONAL_COLUMNS order until the
+// rest fits; nothing is given up that does not have to be.
+export function fitAlarmColumns(
+  available: number,
+  demand: number,
+  optional: Partial<Record<AlarmOptionalColumn, number>>,
+): AlarmColumnFit {
+  const hidden: AlarmOptionalColumn[] = [];
+  let need = demand;
+  for (const column of ALARM_OPTIONAL_COLUMNS) {
+    if (need <= available + FIT_SLACK_PX) break;
+    const width = optional[column];
+    if (width === undefined) continue;
+    hidden.push(column);
+    need -= width;
+  }
+  return { hidden, wrap: need > available + FIT_SLACK_PX };
+}
+
+// Everything on a row that sets a column's width. A change in any of it re-measures the table.
+function rowDemandKey(alarm: AlarmRow): string {
+  return [
+    alarm.token,
+    alarm.severity,
+    alarm.state,
+    alarm.acknowledged,
+    alarm.originatorType,
+    alarm.originatorToken,
+    alarm.deviceType ? (alarm.deviceType.name ?? alarm.deviceType.token) : '',
+    alarm.alarmKey,
+    alarm.lastValue,
+    alarm.raisedTime,
+  ].join('\u0001');
+}
+
+// A counter that moves when a font finishes loading: text measured in the fallback face is not
+// the width it will be drawn at.
+function useFontsLoaded(): number {
+  const [loaded, setLoaded] = useState(0);
+  useEffect(() => {
+    const fonts = typeof document === 'undefined' ? undefined : document.fonts;
+    if (!fonts || typeof fonts.addEventListener !== 'function') return undefined;
+    const bump = () => setLoaded((n) => n + 1);
+    fonts.addEventListener('loadingdone', bump);
+    return () => fonts.removeEventListener('loadingdone', bump);
+  }, []);
+  return loaded;
+}
 
 // A narrow table's text cells: tighter padding, and a long originator or alarm key wraps
 // across lines rather than widening the table past its box. Identifiers break at their
@@ -125,7 +200,9 @@ export function AlarmTable({ widget, data, actions }: WidgetProps<AlarmStreamSta
   const canAct = actions?.can('alarm:write') ?? false;
   const [sizeRef, size] = useElementSize<HTMLDivElement>();
   const severity = useSeverityColors();
-  const narrow = size.width > 0 && size.width < ALARM_TABLE_NARROW_PX;
+  const tableRef = useRef<HTMLTableElement>(null);
+  const fontsLoaded = useFontsLoaded();
+  const tooNarrow = size.width > 0 && size.width < ALARM_TABLE_NARROW_PX;
   // Grouped by device type: a tab strip above the table. `typeTabs` is set only for a table whose
   // descriptor groups, so an ungrouped one runs none of this and renders exactly as it always has.
   const typeTabs = data.typeTabs;
@@ -139,14 +216,59 @@ export function AlarmTable({ widget, data, actions }: WidgetProps<AlarmStreamSta
     if (dropped) selectTab?.(null);
   }, [dropped, selectTab]);
   const idBase = useId();
-  // The type column is redundant inside a type's own tab, and too wide for a phone.
-  const typeColumn = stripShown && selectedType === null && !narrow;
-  const columns = 5 + (narrow ? 0 : 2) + (typeColumn ? 1 : 0) + (canAct ? 1 : 0);
-  const text = narrow ? narrowCell : cell;
   // Round the triggering value to a fixed precision when configured; unset keeps the raw
   // value (formatValue's default), matching the table widget. An alarm's raw lastValue is
   // otherwise a full-width float (e.g. 31.19073834583732).
   const precision = optNumber(widget.options, 'precision');
+  const timeZone = useWidgetTimeZone();
+  // The type column is redundant inside a type's own tab.
+  const typeWanted = stripShown && selectedType === null;
+
+  // Which columns fit. The table is first laid out with every column on one line; if that row is
+  // wider than the table, the columns' own rendered widths (in an overflowing table each is
+  // exactly what its content asks for) say which to give up, and it is drawn again without them
+  // before the browser paints. The decision belongs to one state of the table (`fitKey`: its
+  // width and everything that sets a column's width), so any change measures afresh, with every
+  // column back, rather than judging a new row by the columns an old one left.
+  const fitKey = [
+    size.width,
+    fontsLoaded,
+    canAct,
+    typeWanted,
+    precision,
+    timeZone,
+    loading,
+    ...alarms.map(rowDemandKey),
+  ].join('\u0002');
+  const [measured, setMeasured] = useState<{ key: string; fit: AlarmColumnFit } | null>(null);
+  const fit = measured !== null && measured.key === fitKey ? measured.fit : FITS;
+  useLayoutEffect(() => {
+    // Under the threshold the narrow layout is chosen outright; a decision already made for
+    // this state stands (the table now shows the reduced set, which is not what to measure).
+    if (tooNarrow || (measured !== null && measured.key === fitKey)) return;
+    const box = sizeRef.current;
+    const table = tableRef.current;
+    if (!box || !table) return;
+    const available = box.clientWidth;
+    // Nothing laid out (jsdom, a detached or hidden board): keep every column.
+    if (available <= 0) return;
+    const demand = table.getBoundingClientRect().width;
+    if (demand <= available + FIT_SLACK_PX) return;
+    const optional: Partial<Record<AlarmOptionalColumn, number>> = {};
+    for (const column of ALARM_OPTIONAL_COLUMNS) {
+      const head = table.querySelector(`th[data-column="${column}"]`);
+      if (head) optional[column] = head.getBoundingClientRect().width;
+    }
+    setMeasured({ key: fitKey, fit: fitAlarmColumns(available, demand, optional) });
+  }, [fitKey, measured, tooNarrow, sizeRef]);
+
+  const narrow = tooNarrow || fit.wrap;
+  const shows = (column: AlarmOptionalColumn) => !narrow && !fit.hidden.includes(column);
+  const statusColumn = shows('status');
+  const raisedColumn = shows('raised');
+  const typeColumn = typeWanted && shows('type');
+  const columns = 5 + (statusColumn ? 1 : 0) + (raisedColumn ? 1 : 0) + (typeColumn ? 1 : 0) + (canAct ? 1 : 0);
+  const text = narrow ? narrowCell : cell;
   // Opt-in directional flash on the triggering value, per row (keyed by alarm token).
   const flash = optBoolean(widget.options, 'flashOnChange');
   // Drill: when a `selectionTarget` slot is configured AND the renderer wired a selection
@@ -154,7 +276,6 @@ export function AlarmTable({ widget, data, actions }: WidgetProps<AlarmStreamSta
   // re-points that slot — driving the per-device widgets to the clicked thermostat
   // (ADR-039 selection amendment). Absent either, the originator is plain text.
   const select = useWidgetSelect();
-  const timeZone = useWidgetTimeZone();
   const selectionTarget = optString(widget.options, 'selectionTarget');
   const drillTo = select && selectionTarget ? { select, slot: selectionTarget } : undefined;
 
@@ -178,6 +299,7 @@ export function AlarmTable({ widget, data, actions }: WidgetProps<AlarmStreamSta
             : { role: 'region', 'aria-label': rowStrings.scrollLabel })}
         >
           <table
+            ref={tableRef}
             style={{
               width: '100%',
               borderCollapse: 'collapse',
@@ -192,16 +314,16 @@ export function AlarmTable({ widget, data, actions }: WidgetProps<AlarmStreamSta
                 <th scope="col" style={headCell}>
                   {rowStrings.severity}
                 </th>
-                {narrow ? null : (
-                  <th scope="col" style={headCell}>
+                {statusColumn ? (
+                  <th scope="col" data-column="status" style={headCell}>
                     {rowStrings.status}
                   </th>
-                )}
+                ) : null}
                 <th scope="col" style={headCell}>
                   {rowStrings.originator}
                 </th>
                 {typeColumn ? (
-                  <th scope="col" style={headCell}>
+                  <th scope="col" data-column="type" style={headCell}>
                     {strings.deviceType}
                   </th>
                 ) : null}
@@ -211,11 +333,11 @@ export function AlarmTable({ widget, data, actions }: WidgetProps<AlarmStreamSta
                 <th scope="col" style={{ ...headCell, textAlign: 'right' }}>
                   {rowStrings.value}
                 </th>
-                {narrow ? null : (
-                  <th scope="col" style={headCell}>
+                {raisedColumn ? (
+                  <th scope="col" data-column="raised" style={headCell}>
                     {rowStrings.raised}
                   </th>
-                )}
+                ) : null}
                 {canAct ? (
                   <th scope="col" style={{ ...headCell, textAlign: 'right' }}>
                     {rowStrings.actions}
@@ -245,7 +367,7 @@ export function AlarmTable({ widget, data, actions }: WidgetProps<AlarmStreamSta
                           {strings.severity[alarm.severity] ?? severityLabel(alarm.severity)}
                         </span>
                       </td>
-                      {narrow ? null : <td style={{ ...cell, color: css('muted-foreground') }}>{statusLabel(alarm, rowStrings)}</td>}
+                      {statusColumn ? <td style={{ ...cell, color: css('muted-foreground') }}>{statusLabel(alarm, rowStrings)}</td> : null}
                       <td style={text}>
                         <OriginatorCell alarm={alarm} drillTo={drillTo} strings={rowStrings} />
                       </td>
@@ -265,11 +387,11 @@ export function AlarmTable({ widget, data, actions }: WidgetProps<AlarmStreamSta
                           identity={alarm.token}
                         />
                       </td>
-                      {narrow ? null : (
+                      {raisedColumn ? (
                         <td style={{ ...cell, color: css('muted-foreground') }}>
                           {formatDateTime(alarm.raisedTime, timeZone)}
                         </td>
-                      )}
+                      ) : null}
                       {canAct ? (
                         <td style={{ ...cell, textAlign: 'right' }}>
                           {/* actions is defined whenever canAct is true. */}

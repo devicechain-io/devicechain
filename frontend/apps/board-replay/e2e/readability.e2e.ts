@@ -35,8 +35,6 @@ const SETTLE_FRAMES = 20;
 // RATCHET, not a waiver: a finding not listed fails (a regression), and so does a listed one
 // that no longer occurs at that width in either theme (the fix landed, so the entry goes).
 const KNOWN_FAILURES: ReadonlySet<string> = new Set<string>([
-  // The same table in the widget lab's half-width card, with seven columns: Raised is cut off.
-  'wl-gallery|wl-alarm-table|text-clipped|960',
   // One unbreakable 101-letter word in a half-width label runs out of the card. The stress
   // board carries pathological DATA on purpose; a label that cannot wrap it is the widget's
   // defect, not the board's.
@@ -51,8 +49,10 @@ const keyOf = (board: string, width: number, f: Finding) =>
 const describeFinding = (f: Finding) => `${f.detail} [widget box ${JSON.stringify(f.box)}]`;
 
 // Load a board on the gate page and measure it once it has settled. `palette` draws it in that
-// palette (the gate page's `&palette=`); omitted, the board's own.
-async function measure(page: Page, board: string, width: number, theme: string, ready?: string, palette?: string) {
+// palette (the gate page's `&palette=`); omitted, the board's own. `shot` names the advisory
+// screenshot of a second test that measures a board another test also draws, so the two do not
+// write one file.
+async function measure(page: Page, board: string, width: number, theme: string, ready?: string, palette?: string, shot?: string) {
   await page.setViewportSize({ width, height: HEIGHT });
   await page.goto(`/e2e/page/gate.html?board=${board}&theme=${theme}${palette ? `&palette=${palette}` : ''}`);
   await page.waitForFunction(() => document.documentElement.dataset.gate !== undefined);
@@ -121,7 +121,7 @@ async function measure(page: Page, board: string, width: number, theme: string, 
     await page.evaluate(() => new Promise<void>((done) => requestAnimationFrame(() => requestAnimationFrame(() => done()))));
   }
   await page.screenshot({
-    path: path.join(test.info().project.outputDir, 'readability', `${board.replace('/', '-')}-${width}-${theme}${palette ? `-${palette}` : ''}.png`),
+    path: path.join(test.info().project.outputDir, 'readability', `${board.replace('/', '-')}-${width}-${theme}${palette ? `-${palette}` : ''}${shot ? `-${shot}` : ''}.png`),
   });
   return result;
 }
@@ -340,6 +340,60 @@ for (const width of WIDTHS) {
   });
 }
 
+// ---- The alarm table's columns ---------------------------------------------------------
+//
+// The gallery's alarm table has six columns to show (Status and Raised are the two it can do
+// without) in a card a little over half the board wide. It shows the ones it has room for and no
+// others: nothing it draws may run past its card (a wall display has nobody to scroll it
+// sideways), and it may not hide a column it had room for either, or "fits" would be satisfied
+// by a table with nothing in it.
+
+async function alarmTableColumns(page: Page) {
+  return page.evaluate(() => {
+    const table = document.querySelector<HTMLTableElement>('[data-widget="wl-alarm-table"] table');
+    const box = table?.parentElement;
+    if (!table || !box) return { error: 'no alarm table', headers: [] as string[], optional: [] as string[], overflowPx: 0, cut: [] as string[] };
+    const edge = box.getBoundingClientRect().left + box.clientLeft + box.clientWidth;
+    const heads = [...table.querySelectorAll<HTMLElement>('thead th[scope="col"]')];
+    const cut: string[] = [];
+    for (const cell of table.querySelectorAll<HTMLElement>('th, td')) {
+      const over = cell.getBoundingClientRect().right - edge;
+      if (over > 1) cut.push(`${(cell.textContent ?? '').trim().slice(0, 30)} (+${over.toFixed(1)} px)`);
+    }
+    return {
+      error: undefined as string | undefined,
+      headers: heads.map((th) => (th.textContent ?? '').trim()),
+      optional: heads.flatMap((th) => (th.dataset.column ? [th.dataset.column] : [])),
+      overflowPx: box.scrollWidth - box.clientWidth,
+      cut,
+    };
+  });
+}
+
+for (const theme of THEMES) {
+  test(`the gallery alarm table shows the columns it has room for, and none is cut off (${theme})`, async ({ page }) => {
+    // Half a 960 px board: not every column fits, and whichever are shown are whole.
+    await measure(page, 'sim/wl-gallery', 960, theme, undefined, undefined, 'alarm-table');
+    const half = await alarmTableColumns(page);
+    expect(half.error).toBeUndefined();
+    expect(half.headers, 'the columns an operator reads first are always there').toEqual(
+      expect.arrayContaining(['Severity', 'Originator', 'Alarm', 'Value']),
+    );
+    expect(half.overflowPx, 'the alarm table is wider than its card at 960 px').toBeLessThanOrEqual(1);
+    expect(half.cut, 'alarm table cells cut off at 960 px (Raised included, when it is shown)').toEqual([]);
+    // The reach control: at this width the full set does NOT fit, so a table that still showed
+    // all of it would have passed the two checks above only by being measured wrong.
+    expect(half.optional.length, 'at 960 px the table gave up at least one optional column').toBeLessThan(2);
+
+    // The same card on a 1920 px board has room for all six, so all six are shown, Raised among them.
+    await measure(page, 'sim/wl-gallery', 1920, theme, undefined, undefined, 'alarm-table');
+    const wide = await alarmTableColumns(page);
+    expect(wide.optional.sort(), 'every optional column is shown where there is room').toEqual(['raised', 'status']);
+    expect(wide.overflowPx).toBeLessThanOrEqual(1);
+    expect(wide.cut, 'alarm table cells cut off at 1920 px').toEqual([]);
+  });
+}
+
 // ---- The operator palette ------------------------------------------------------------
 //
 // The widget lab gallery (every built-in widget, the synthetic source's constant readings) in the
@@ -357,10 +411,12 @@ const OPERATOR_HUES = ['sev-critical', 'sev-major', 'sev-minor', 'sev-warning', 
 for (const theme of THEMES) {
   test(`the widget lab gallery in the operator palette reads cleanly and keeps colour for alarms (${theme})`, async ({ page }) => {
     const { findings } = await measure(page, 'sim/wl-gallery', 960, theme, undefined, 'operator');
-    const fresh = findings
-      .map((f) => keyOf('wl-gallery', 960, f))
-      .filter((k) => !KNOWN_FAILURES.has(k));
-    expect(fresh, 'readability findings in the operator palette').toEqual([]);
+    // No known-failure list here: the gallery has none, and nothing in this palette is waived.
+    expect(findings.map((f) => `${keyOf('wl-gallery', 960, f)}: ${f.detail}`), 'readability findings in the operator palette').toEqual([]);
+    const table = await alarmTableColumns(page);
+    expect(table.error).toBeUndefined();
+    expect(table.overflowPx, 'the alarm table is wider than its card').toBeLessThanOrEqual(1);
+    expect(table.cut, 'alarm table cells cut off at the right').toEqual([]);
 
     const report = await page.evaluate((hues) => {
       const board = document.querySelector<HTMLElement>('[data-palette]');
