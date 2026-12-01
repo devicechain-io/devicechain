@@ -63,10 +63,15 @@ func NewAnalyticsSurfaceSchema() *gormigrate.Migration {
 	return &gormigrate.Migration{
 		ID: "20260904000000",
 		Migrate: func(tx *gorm.DB) error {
-			return execAnalyticsSurface(tx)
+			for _, stmt := range analyticsSurfaceMigrationStatements() {
+				if err := tx.Exec(stmt).Error; err != nil {
+					return fmt.Errorf("building the analytics read surface: %w", err)
+				}
+			}
+			return nil
 		},
 		Rollback: func(tx *gorm.DB) error {
-			for _, v := range analyticsViews {
+			for _, v := range analyticsSurfaceMigrationViews {
 				if err := tx.Exec(v.dropViewStmt()).Error; err != nil {
 					return fmt.Errorf("dropping the %s analytics view: %w", v.name, err)
 				}
@@ -80,4 +85,52 @@ func NewAnalyticsSurfaceSchema() *gormigrate.Migration {
 			return tx.Exec(fmt.Sprintf("DROP SCHEMA IF EXISTS %q RESTRICT;", AnalyticsSchema)).Error
 		},
 	}
+}
+
+// analyticsSurfaceMigrationViews is this migration's OWN snapshot of the view
+// projections, as they were when it was written (surface generation 1). It is not
+// analyticsViews: that list is the live surface and has since widened
+// measurement_events with text_value, a column that does not exist yet when this
+// migration runs on a fresh install. Pointing the migration at the live list made
+// a fresh install fail while every existing database applied it cleanly. Later
+// generations are applied by ReconcileAnalyticsSurface under its advisory lock,
+// which is what the generation protocol exists to serialize.
+var analyticsSurfaceMigrationViews = []analyticsView{
+	{name: "events", source: "events", columns: []string{
+		"tenant_id", "event_id", "device_token", "event_type",
+		"occurred_time", "source", "alt_id", "processed_time",
+	}},
+	{name: "location_events", source: "location_events", columns: []string{
+		"tenant_id", "event_id", "payload_id", "device_token", "event_type",
+		"occurred_time", "latitude", "longitude", "elevation",
+		"accuracy", "speed", "heading",
+	}},
+	{name: "measurement_events", source: "measurement_events", columns: []string{
+		"tenant_id", "event_id", "payload_id", "device_token", "event_type",
+		"occurred_time", "name", "value", "classifier", "unit", "data_type",
+	}},
+	{name: "alert_events", source: "alert_events", columns: []string{
+		"tenant_id", "event_id", "payload_id", "device_token", "event_type",
+		"occurred_time", "type", "level", "message", "source",
+	}},
+	{name: "event_anchors", source: "event_anchors", columns: []string{
+		"tenant_id", "event_id", "device_token", "event_type",
+		"occurred_time", "anchor_type", "anchor_token",
+	}},
+	{name: "state_change_events", source: "state_change_events", columns: []string{
+		"tenant_id", "event_id", "device_token", "event_type",
+		"occurred_time", "state", "reason", "session_id",
+	}},
+	{name: "measurement_rollups", source: "measurement_rollups", columns: []string{
+		"tenant_id", "device_token", "event_type", "name", "bucket",
+		"sum_value", "min_value", "max_value", "count_value",
+	}},
+}
+
+func analyticsSurfaceMigrationStatements() []string {
+	stmts := []string{createAnalyticsSchemaStmt(), createReaderTenantFnStmt()}
+	for _, v := range analyticsSurfaceMigrationViews {
+		stmts = append(stmts, v.createViewStmt())
+	}
+	return stmts
 }

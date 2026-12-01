@@ -1,0 +1,207 @@
+// Copyright The DeviceChain Authors
+// SPDX-License-Identifier: Apache-2.0
+
+//go:build integration
+
+// The claim machinery's concurrency, privileges and deletion race against a real PostgreSQL
+// server, AS THE AREA'S RUNTIME ROLE (see storage_integration_test.go for the fixture).
+//
+//	DC_IT_PGPORT=$PORT go test -tags integration -count=1 ./model/ -run 'TestTick' -v
+package model
+
+import (
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/devicechain-io/dc-microservice/intent"
+	"github.com/stretchr/testify/require"
+)
+
+type pgTick struct {
+	f   *pgFixture
+	st  storage
+	api *Api
+}
+
+func newPGTick(t *testing.T) pgTick {
+	f := newPGFixture(t)
+	owner := f.asOwner()
+	st := storage{raw: func(stmt string, args ...any) error { return owner.Exec(stmt, args...).Error }}
+	api := NewApi(f.serve(), newStoreSeam())
+	st.api = func(Seam) *Api { return api }
+	return pgTick{f: f, st: st, api: api}
+}
+
+func countAs(t *testing.T, p pgTick, q string, args ...any) int64 {
+	t.Helper()
+	var n int64
+	require.NoError(t, p.f.asOwner().Raw(q, args...).Scan(&n).Error)
+	return n
+}
+
+// Many pods ask for one due intent at once: exactly one holds it, the generation moved once.
+func TestTickConcurrentAcquiresYieldOneClaim(t *testing.T) {
+	p := newPGTick(t)
+	id := plant(t, p.st, p.api, tenantA, "race", intent.LifecycleShadow)
+	for round := 0; round < 3; round++ {
+		due(t, p.st, id)
+		var claimed, held atomic.Int32
+		var wg sync.WaitGroup
+		start := make(chan struct{})
+		for i := 0; i < 8; i++ {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				<-start
+				_, out, err := p.api.AcquireIntent(tenantCtx(tenantA), tenantA, id, "pass-1")
+				require.NoError(t, err)
+				switch out {
+				case AcquireClaimed:
+					claimed.Add(1)
+				case AcquireHeld:
+					held.Add(1)
+				}
+			}()
+		}
+		close(start)
+		wg.Wait()
+		require.Equal(t, int32(1), claimed.Load(), "round %d", round)
+		require.Equal(t, int32(7), held.Load())
+		require.Equal(t, int64(round+1), runtimeOf(t, p.api, tenantA, id).ClaimGen)
+	}
+}
+
+// Worker 1 is parked inside its completion (after the fence read) while its lease lapses and
+// worker 2 takes over and completes. Worker 1 then resumes: its fencing write matches nothing and
+// the whole transaction rolls back.
+func TestTickAStalledCompletionLosesToItsSuccessor(t *testing.T) {
+	p := newPGTick(t)
+	id := plant(t, p.st, p.api, tenantA, "stall", intent.LifecycleShadow)
+	w1 := mustAcquire(t, p.api, tenantA, id)
+
+	parked, release := make(chan struct{}), make(chan struct{})
+	p.api.tick.afterFence = func(c *Claim) error {
+		if c.Gen == w1.Gen {
+			close(parked)
+			<-release
+		}
+		return nil
+	}
+	errc := make(chan error, 1)
+	go func() {
+		done := recorded(1)
+		done.Events = []CompletionEvent{{Kind: "STATUS", Code: "STALE"}}
+		_, err := p.api.CompleteEvaluation(tenantCtx(tenantA), w1, done)
+		errc <- err
+	}()
+	<-parked
+	due(t, p.st, id)
+	w2 := mustAcquire(t, p.api, tenantA, id)
+	_, err := p.api.CompleteEvaluation(tenantCtx(tenantA), w2, recorded(2))
+	require.NoError(t, err)
+	close(release)
+	require.ErrorIs(t, <-errc, ErrClaimLost)
+
+	plans := plansOf(t, p.api, tenantA, id)
+	require.Len(t, plans, 1)
+	require.Equal(t, digest(2), plans[0].InputsDigest)
+	require.Equal(t, w2.Gen, plans[0].ClaimGen)
+	require.Empty(t, eventsByID(t, p.api, tenantA, id), "the stalled worker's event rolled back with it")
+	require.Equal(t, digest(2), runtimeOf(t, p.api, tenantA, id).LastInputsDigest)
+}
+
+// The deletion race (the erasure fence's window), three cases:
+//
+//   - the fence is planted BEFORE the completion's fence read: nothing is written;
+//   - the fence is planted AFTER it: the plant is not blocked by the parked completion (the fence
+//     read is a plain SELECT), the completion commits, and one sweep of the tenant's rows leaves a
+//     clean residual scan;
+//   - a completion left idle in its transaction is ended by the server and writes nothing.
+func TestTickTheDeletionRace(t *testing.T) {
+	plantFence := func(p pgTick) {
+		require.NoError(t, p.st.raw(`INSERT INTO purged_tenants (token, epoch, planted_at) VALUES (?, now(), now())`, tenantA))
+	}
+	residual := func(p pgTick) int64 {
+		return countAs(t, p, `SELECT (SELECT count(*) FROM intent_runtime WHERE tenant_id = ?) + (SELECT count(*) FROM intent_plans WHERE tenant_id = ?) + (SELECT count(*) FROM intent_events WHERE tenant_id = ?)`, tenantA, tenantA, tenantA)
+	}
+
+	t.Run("planted before the fence read", func(t *testing.T) {
+		p := newPGTick(t)
+		id := plant(t, p.st, p.api, tenantA, "before", intent.LifecycleShadow)
+		c := mustAcquire(t, p.api, tenantA, id)
+		p.api.tick.beforeFence = func(*Claim) error { plantFence(p); return nil }
+		done := recorded(1)
+		done.Events = []CompletionEvent{{Kind: "STATUS", Code: "X"}}
+		_, err := p.api.CompleteEvaluation(tenantCtx(tenantA), c, done)
+		require.Error(t, err)
+		require.Zero(t, countAs(t, p, `SELECT count(*) FROM intent_plans`))
+		require.Zero(t, countAs(t, p, `SELECT count(*) FROM intent_events`))
+	})
+
+	t.Run("planted after the fence read", func(t *testing.T) {
+		p := newPGTick(t)
+		id := plant(t, p.st, p.api, tenantA, "after", intent.LifecycleShadow)
+		c := mustAcquire(t, p.api, tenantA, id)
+		planted := make(chan struct{})
+		p.api.tick.afterFence = func(*Claim) error {
+			// The completion is parked in its transaction; the plant must return regardless.
+			go func() { plantFence(p); close(planted) }()
+			select {
+			case <-planted:
+				return nil
+			case <-time.After(10 * time.Second):
+				t.Error("the plant was blocked by the parked completion")
+				return nil
+			}
+		}
+		done := recorded(1)
+		done.Events = []CompletionEvent{{Kind: "STATUS", Code: "X"}}
+		_, err := p.api.CompleteEvaluation(tenantCtx(tenantA), c, done)
+		require.NoError(t, err, "a completion that read no fence commits after the plant")
+		require.Equal(t, int64(1), countAs(t, p, `SELECT count(*) FROM intent_plans WHERE tenant_id = ?`, tenantA))
+		require.NotZero(t, residual(p))
+
+		// One sweep removes every row the late completion wrote; the residual scan is clean.
+		require.NoError(t, p.st.raw(`DELETE FROM intent_plans WHERE tenant_id = ?`, tenantA))
+		require.NoError(t, p.st.raw(`DELETE FROM intent_events WHERE tenant_id = ?`, tenantA))
+		require.NoError(t, p.st.raw(`DELETE FROM intent_runtime WHERE tenant_id = ?`, tenantA))
+		require.Zero(t, residual(p))
+	})
+
+	t.Run("a stalled completion is ended by the server", func(t *testing.T) {
+		p := newPGTick(t)
+		p.api.CompleteIdleTimeout = time.Second
+		id := plant(t, p.st, p.api, tenantA, "idle", intent.LifecycleShadow)
+		c := mustAcquire(t, p.api, tenantA, id)
+		p.api.tick.afterFence = func(*Claim) error { time.Sleep(3 * time.Second); return nil }
+		done := recorded(1)
+		done.Events = []CompletionEvent{{Kind: "STATUS", Code: "X"}}
+		_, err := p.api.CompleteEvaluation(tenantCtx(tenantA), c, done)
+		require.Error(t, err)
+		require.Zero(t, countAs(t, p, `SELECT count(*) FROM intent_plans`))
+		require.Zero(t, countAs(t, p, `SELECT count(*) FROM intent_events`))
+	})
+}
+
+// The runtime role may delete plans (the prune pass) and runtime rows, and may not rewrite a plan.
+// The control runs the same UPDATE as the owner, where it succeeds: the refusal is the grant's.
+func TestTickTheRuntimeRoleCannotRewriteAPlan(t *testing.T) {
+	p := newPGTick(t)
+	id := plant(t, p.st, p.api, tenantA, "grants", intent.LifecycleShadow)
+	c := mustAcquire(t, p.api, tenantA, id)
+	_, err := p.api.CompleteEvaluation(tenantCtx(tenantA), c, recorded(1))
+	require.NoError(t, err)
+
+	role := p.f.asRole()
+	err = role.Exec(`UPDATE intent_plans SET drift_count = 9`).Error
+	require.Error(t, err)
+	require.Equal(t, "42501", sqlState(err))
+	require.Error(t, role.Exec(`TRUNCATE intent_plans`).Error)
+	require.Error(t, role.Exec(`UPDATE intent_events SET kind = 'X'`).Error)
+
+	require.NoError(t, p.st.raw(`UPDATE intent_plans SET drift_count = 9`), "control: the owner may")
+	require.NoError(t, role.Exec(`DELETE FROM intent_plans WHERE intent_id = ?`, id).Error, "the prune pass may delete")
+	require.NoError(t, role.Exec(`DELETE FROM intent_runtime WHERE intent_id = ?`, id).Error)
+}

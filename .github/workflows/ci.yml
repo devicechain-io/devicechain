@@ -3830,6 +3830,18 @@ jobs:
       - name: Served GraphQL schemas are compatible with the last release
         run: hack/check-graphql-compat.sh
 
+      # The other direction: a frontend operation of this release must work against the LAST
+      # release's services, which a rolling upgrade still runs (the frontend rolls on its own
+      # schedule). backend/core's go leg validates every frontend document against a checked-in
+      # copy of those schemas (client_documents_previous_release_test.go). This proves the copy
+      # IS the release it names, re-derived from the tag; a copy that is no longer this branch's
+      # baseline only warns here, and the release workflow's guard refuses it.
+      - name: Previous-release schema snapshot self-test
+        run: hack/previous-release-sdl.sh --self-test
+
+      - name: Previous-release schema snapshot is the release it names
+        run: hack/previous-release-sdl.sh --check
+
       # The same shape for the surfaces beyond GraphQL. Each self-test plants a break in a
       # copy of the working tree and must see it fail naming the element (and, for the
       # report-only surfaces, see it printed with a zero exit), so each green step after it

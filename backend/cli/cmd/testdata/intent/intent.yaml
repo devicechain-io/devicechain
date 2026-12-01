@@ -1,0 +1,22 @@
+apiVersion: automation.devicechain.io/v1alpha1
+kind: Intent
+metadata:
+  token: chosen
+  name: Harbor
+  description: Quay lamps
+spec:
+  target:
+    groupToken: quay
+    groupVersion: 3
+  point:
+    configKey: mode
+  value:
+    valueType: STRING
+    value: eco
+  class: OPTIMIZATION
+  ceiling:
+    maxDevices: 100
+  reconcile:
+    minIntervalSeconds: 300
+    maxLinesPerReconcile: 50
+    maxActuationsPerDevicePerDay: 4
