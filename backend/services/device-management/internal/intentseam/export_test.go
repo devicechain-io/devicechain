@@ -40,6 +40,11 @@ func Unbound(s *Seam) {
 	s.heavy = make(chan struct{}, 1<<12)
 }
 
+// LiftTotalLimit removes ONLY the shared statement bound, leaving the digest bound as it is. It
+// exists for the total limiter's planted control: non-heavy statements are capped by the shared
+// slots alone, so lifting them must show a peak above MaxConcurrentStatements.
+func LiftTotalLimit(s *Seam) { s.all = make(chan struct{}, 1<<12) }
+
 func lowered(tenant, source string) (*frozenTarget, error) {
 	frag, args, err := lowerFrozen(tenant, source)
 	if err != nil {
