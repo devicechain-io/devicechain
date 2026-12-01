@@ -683,3 +683,56 @@ tests:
               runbook_url: "https://docs.devicechain.io/deployment/alert-runbook#bulkchangessettlementlagging"
               summary: "Bulk change settlement is lagging"
               description: "An applied bulk change line is more than fifteen minutes past its settlement deadline, or, where reconciler lag is measurable, a device report that could settle an applied line still without a verdict has waited more than fifteen minutes, or for five minutes no measurable pod has measured how long such reports have waited. When tenant sharding is on, reconciler lag is not measured across shard groups: pods reporting measurable=0 have settlement-deadline coverage only. Pods without the measurable gauge retain reconciler coverage during rolling upgrades. A line its deadline already settled as ambiguous is not measured here; a late report still settles it. Check the device-management logs for settlement task errors and failed reconciler lag measurements, and the database for load. Applied lines are not lost while this lags; they settle once the tasks catch up. An applied line is not proof that the device took the change, so read its evidence before resolving it by hand."
+
+
+  # One row fires immediately despite a stale zero replica and an older pod exporting nothing.
+  - interval: 1m
+    input_series:
+    - series: devicechain_devicemanagement_bulk_change_intent_initiated{namespace="dci-devicechain",pod="new"}
+      values: 1x2
+    - series: devicechain_devicemanagement_bulk_change_intent_initiated{namespace="dci-devicechain",pod="stale"}
+      values: '0x2'
+    alert_rule_test:
+    - eval_time: 0m
+      alertname: BulkChangesIntentInitiated
+      exp_alerts:
+      - exp_labels:
+          severity: critical
+          devicechain_instance: devicechain
+        exp_annotations:
+          runbook_url: https://docs.devicechain.io/deployment/alert-runbook#bulkchangesintentinitiated
+          summary: An intent initiated a bulk change
+          description: 'A stored bulk change has an intent: initiator. Intents only
+            observe the desired record and must never create bulk changes. Treat the
+            automation pod and whoever created the bulk change as suspect. Inspect the
+            bulk change''s initiator to identify the intent, preserve the bulk change
+            and pod logs, and investigate the creator''s access. Pause any running bulk
+            change involved and disable the automation area until the cause is understood.'
+
+  # Zero is quiet.
+  - interval: 1m
+    input_series:
+    - series: devicechain_devicemanagement_bulk_change_intent_initiated{namespace="dci-devicechain",pod="new"}
+      values: '0x2'
+    alert_rule_test:
+    - eval_time: 0m
+      alertname: BulkChangesIntentInitiated
+      exp_alerts: []
+
+  # Absent on every pod is quiet.
+  - interval: 1m
+    input_series: []
+    alert_rule_test:
+    - eval_time: 0m
+      alertname: BulkChangesIntentInitiated
+      exp_alerts: []
+
+  # Another instance must not trigger this alert.
+  - interval: 1m
+    input_series:
+    - series: devicechain_devicemanagement_bulk_change_intent_initiated{namespace="dci-other",pod="new"}
+      values: 1x2
+    alert_rule_test:
+    - eval_time: 0m
+      alertname: BulkChangesIntentInitiated
+      exp_alerts: []

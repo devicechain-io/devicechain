@@ -49,6 +49,18 @@ var rawSQLAllowList = []siteEntry{
 
 	// --- ddl-catalog ---
 	{
+		Path: "backend/cli/bootstrap/disablearea_role.go", Func: "takeBackDropGrants", Count: 1,
+		Why: "dcctl disable-area's take-back: REVOKE <area login> FROM <instance login>, two identifiers " +
+			"quoted by pgx.Identifier.Sanitize and built only from the validated <instance>_<area> name. A " +
+			"role-membership statement: it touches no table and no tenant row",
+	},
+	{
+		Path: "backend/cli/bootstrap/disablearea_role.go", Func: "revokeAreaLoginPrivileges", Count: 1,
+		Why: "dcctl disable-area's explicit revokes: REVOKE ALL PRIVILEGES ON <kind> <identity> FROM <area login>, " +
+			"one per ACL row read from pg_shdepend via pg_identify_object, an unmapped kind refused by name. A " +
+			"privilege statement on a catalog object: it reads and writes no tenant row",
+	},
+	{
 		Path: "backend/core/test/secretstest/postgres.go", Func: "Stores", Count: 2,
 		Why: "integration-test helper only (build tag integration): CREATE SCHEMA and its cleanup's DROP SCHEMA " +
 			"... CASCADE for a throwaway schema whose name is secrets_it_ plus a nanosecond timestamp, formatted " +

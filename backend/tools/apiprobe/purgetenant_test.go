@@ -18,6 +18,7 @@ import (
 // would otherwise be found on a cluster, an hour into a drill.
 func TestPurgeAndAuthoredViaDocumentsValidateAgainstTheServedSchemas(t *testing.T) {
 	docs := purgeSeedDocs(2)
+	docs = append(docs, purgeIntentDocs(2)...)
 	docs = append(docs, probeDoc{"authoredVia", "device-management", authoredViaQuery, map[string]any{"token": "apiprobe-device-profile"}})
 	docs = append(docs, probeDoc{"attribute delete", "device-management", bcUnsetDoc, map[string]any{
 		"entityType": "device", "entity": "apiprobe-device", "scope": probeAttrScope, "attrKey": "k"}})
@@ -57,6 +58,30 @@ func TestPurgeSeedSetsEveryKeyOnTheSeededDevice(t *testing.T) {
 	if len(keys) != 3 {
 		t.Fatalf("seed sets %d distinct keys for --keys 3, want 3", len(keys))
 	}
+}
+
+// --intents N asks for exactly N DRAFT intents, each under its own token, in the automation area, and
+// none by default: the attrguard phase's purge tenant holds no intent, the automation stage's does.
+func TestPurgeIntentDocsAreDistinctDraftsInTheAutomationArea(t *testing.T) {
+	if n := len(purgeIntentDocs(0)); n != 0 {
+		t.Fatalf("--intents 0 creates %d intents, want none", n)
+	}
+	tokens := map[string]bool{}
+	for _, d := range purgeIntentDocs(3) {
+		if d.area != "automation" || d.doc != purgeCreateIntentMutation {
+			t.Fatalf("%s is sent to %s as %s, want createIntent in automation", d.what, d.area, d.doc)
+		}
+		req := d.vars["req"].(map[string]any)
+		if req["spec"] != probeIntentSpec {
+			t.Fatalf("%s carries a spec other than the one the parser test holds", d.what)
+		}
+		tokens[req["token"].(string)] = true
+	}
+	if len(tokens) != 3 {
+		t.Fatalf("--intents 3 creates %d distinct tokens, want 3", len(tokens))
+	}
+	err := purgeTenantTo(context.Background(), []string{"seed", "--out", t.TempDir() + "/s.json", "--intents", "-1"}, &strings.Builder{})
+	assertCode(t, err, exitSetup)
 }
 
 // delete refuses a state without the tenant or the identity, and seed refuses --keys 0: a purge of a

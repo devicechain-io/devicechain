@@ -270,6 +270,10 @@ var analyticsViews = []analyticsView{
 		columns: []string{
 			"tenant_id", "event_id", "payload_id", "device_token", "event_type",
 			"occurred_time", "name", "value", "classifier", "unit", "data_type",
+			// Generation 2: a STRING reading's value, appended by
+			// NewMeasurementTextValueSchema. Last, because CREATE OR REPLACE VIEW may
+			// only append columns; a generation-1 pod leaves this view alone.
+			"text_value",
 		},
 		group: AnalyticsReaderRole,
 	},

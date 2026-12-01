@@ -412,6 +412,9 @@ func dropInstanceDatabase(ctx context.Context, q instanceDBQuerier, instance str
 			return fmt.Errorf("acting as the login for instance %q: %w", instance, err)
 		}
 		_, dropErr := q.Exec(ctx, fmt.Sprintf("DROP DATABASE %s WITH (FORCE)", ident))
+		if pgErrorCode(dropErr) == "42501" {
+			dropErr = dropInstanceDatabaseWithoutForce(ctx, q, instance, ident)
+		}
 		if _, err := q.Exec(ctx, "RESET ROLE"); err != nil {
 			return fmt.Errorf("returning to the provisioner after acting as %q: %w", instance, err)
 		}
@@ -421,6 +424,8 @@ func dropInstanceDatabase(ctx context.Context, q instanceDBQuerier, instance str
 			// superuser's — and the database operator's metrics exporter connects to every
 			// database as one, briefly, on each scrape. So "permission denied to terminate"
 			// and "being accessed by other users" are retried until the exporter lets go.
+			// (An autovacuum worker, which FORCE may not end either, is ended by the drop
+			// without FORCE that a refused FORCE falls back to, so it is not waited on.)
 			if code := pgErrorCode(dropErr); code == "42501" || code == "55006" {
 				return notReady("dropping the database for instance %q while a session holds it: %v", instance, dropErr)
 			}
@@ -470,6 +475,31 @@ func dropInstanceDatabase(ctx context.Context, q instanceDBQuerier, instance str
 			"area logins=%t for instance %q", dbLeft, roleLeft, areaLeft, instance)
 	}
 	return nil
+}
+
+// dropInstanceDatabaseWithoutForce is the drop for when FORCE was refused permission to end a
+// session, run as the instance's login like the FORCE it follows. It ends the login's own sessions
+// itself, then drops without FORCE.
+//
+// 🔴 AN AUTOVACUUM WORKER IS NOT A SESSION FORCE MAY END, AND IT IS NOT A WAIT EITHER. FORCE
+// terminates every other backend on the database with the current role's privileges, and an
+// autovacuum worker belongs to no role, so a role that is not a superuser is refused for as long
+// as a worker is on the database — with autovacuum on, as it is on every store, that is any
+// moment the launcher picks this database, and on a large one it lasts as long as the vacuum.
+// A plain DROP DATABASE ends autovacuum workers itself, which needs no privilege, and waits
+// briefly for every other backend; one that stays (a superuser's, such as the metrics
+// exporter's, or a session of the login that reconnected after it was ended) is still 55006,
+// which the caller retries. So nothing that was a wait becomes a pass, and nothing loops: this
+// runs once per attempt, and the attempts are bounded by the caller's deadline.
+func dropInstanceDatabaseWithoutForce(ctx context.Context, q instanceDBQuerier, instance, ident string) error {
+	var ended int
+	if err := q.QueryRow(ctx, `select count(*) filter (where pg_terminate_backend(pid, 5000))
+		from pg_stat_activity where datname = $1 and usename = current_user and pid <> pg_backend_pid()`,
+		instance).Scan(&ended); err != nil {
+		return fmt.Errorf("ending the sessions of the login for instance %q on its database: %w", instance, err)
+	}
+	_, err := q.Exec(ctx, "DROP DATABASE "+ident)
+	return err
 }
 
 // pgErrorCode is the SQLSTATE of a PostgreSQL error, or "" for anything else.

@@ -1,0 +1,25 @@
+# Copyright The DeviceChain Authors
+# SPDX-License-Identifier: Apache-2.0
+#
+# Reports the required `cla` check on a merge-queue batch commit.
+#
+# `cla` is a required check, so the merge queue waits for it on every batch. The CLA
+# itself is enforced by cla.yml on each pull request, and the queue admits only pull
+# requests whose required checks passed, so here there is nothing left to check: this
+# job only reports. It lives in its own workflow because a merge_group trigger inside
+# cla.yml (a pull_request_target + issue_comment workflow) failed at startup on every
+# merge-queue run, which left the batch without its `cla` check.
+name: cla-merge-group
+
+on:
+  merge_group:
+    types: [checks_requested]
+
+permissions: {}
+
+jobs:
+  cla:
+    name: cla
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo "Every pull request in this merge-queue batch passed the CLA check before it was queued."
