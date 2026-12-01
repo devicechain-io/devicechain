@@ -188,13 +188,13 @@ func TestScopedCommandsReturnsOnlyAcme(t *testing.T) {
 	// A row from before the stamp: no anchors at all.
 	legacy := &model.Command{DeviceToken: "acme-1", Name: "reboot", Status: model.CommandQueued.String()}
 	legacy.Token = "c-legacy"
-	require.NoError(t, api.RDB.DB(op).Create(legacy).Error)
+	require.NoError(t, api.RDB.DB(op).Create(withOriginClass(legacy)).Error)
 	// Tenant B, with Acme's anchor on it.
 	other := core.WithTenant(context.Background(), "B")
 	foreign := &model.Command{DeviceToken: "acme-1", Name: "reboot", Status: model.CommandQueued.String(),
 		ScopeAnchors: rdb.Anchors{acmeAnchor}}
 	foreign.Token = "c-tenant-b"
-	require.NoError(t, api.RDB.DB(other).Create(foreign).Error)
+	require.NoError(t, api.RDB.DB(other).Create(withOriginClass(foreign)).Error)
 
 	require.Equal(t, []string{"c-acme", "c-globex", "c-legacy", "c-shared"}, listed(t, op),
 		"control: the operator sees every tenant-A command")
@@ -202,10 +202,12 @@ func TestScopedCommandsReturnsOnlyAcme(t *testing.T) {
 	require.Equal(t, []string{"c-globex", "c-shared"}, listed(t, asMember(ctx, globexAnchor)))
 
 	// By token: a token naming someone else's command is not returned at all.
-	res := run(asMember(ctx, acmeAnchor), `query($t: [String!]!) { commandsByToken(tokens: $t) { token } }`,
+	// The origin class is readable by any caller who can read the command, a scoped member
+	// included: it names no principal and no rule.
+	res := run(asMember(ctx, acmeAnchor), `query($t: [String!]!) { commandsByToken(tokens: $t) { token originClass } }`,
 		map[string]any{"t": []any{"c-acme", "c-globex", "c-legacy", "c-tenant-b"}})
 	require.Empty(t, res.Errors)
-	require.JSONEq(t, `{"commandsByToken":[{"token":"c-acme"}]}`, string(res.Data))
+	require.JSONEq(t, `{"commandsByToken":[{"token":"c-acme","originClass":"MANUAL"}]}`, string(res.Data))
 }
 
 // The stamp is the device's anchors as the gate reported them, written once at enqueue.
@@ -316,7 +318,7 @@ func TestScopedDeviceCommandHold(t *testing.T) {
 	require.NotNil(t, enqueueTo(t, op, "s-1", "shared-1").CreateCommand.Command)
 	legacy := &model.Command{DeviceToken: "shared-1", Name: "reboot", Status: model.CommandQueued.String()}
 	legacy.Token = "s-legacy"
-	require.NoError(t, api.RDB.DB(op).Create(legacy).Error)
+	require.NoError(t, api.RDB.DB(op).Create(withOriginClass(legacy)).Error)
 	for _, d := range []string{"shared-1", "globex-1"} {
 		_, err := api.SetDeviceDisabled(op, d, true)
 		require.NoError(t, err)

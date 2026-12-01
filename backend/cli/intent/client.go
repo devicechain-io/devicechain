@@ -1,0 +1,177 @@
+// Copyright The DeviceChain Authors
+// SPDX-License-Identifier: Apache-2.0
+
+package intent
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"strings"
+
+	"github.com/devicechain-io/dc-microservice/userclient"
+	graphql "github.com/graph-gophers/graphql-go"
+)
+
+type Support int
+
+const (
+	Supported Support = iota
+	RouteAbsent
+	FieldAbsent
+)
+
+type Client interface {
+	Query(context.Context, string, string, map[string]any, any) error
+	Probe(context.Context, string, string, map[string]any) (Support, error)
+}
+
+type sessionClient struct{ *userclient.TenantSession }
+
+func NewClient(session *userclient.TenantSession) Client {
+	return &sessionClient{session.WithSchemaNegotiation(nil)}
+}
+
+// Probe samples the authenticated discovery contract, never introspection or a
+// redirected endpoint. Validate the actual operation, including its variables.
+func (c *sessionClient) Probe(ctx context.Context, endpoint, document string, vars map[string]any) (Support, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodOptions, endpoint, nil)
+	if err != nil {
+		return Supported, err
+	}
+	req.Header.Set("Accept", "application/vnd.devicechain.schema+json")
+	httpc := c.HTTPClient(endpoint)
+	httpc.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	resp, err := httpc.Do(req)
+	if err != nil {
+		return Supported, err
+	}
+	defer resp.Body.Close()
+	const limit = 8 << 20
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
+	if err != nil {
+		return Supported, err
+	}
+	if len(raw) > limit {
+		return Supported, errors.New("intent schema discovery response too large")
+	}
+	if resp.StatusCode == http.StatusNotFound {
+		return RouteAbsent, nil
+	}
+	if resp.StatusCode != http.StatusOK {
+		return Supported, &userclient.StatusError{URL: endpoint, StatusCode: resp.StatusCode, Body: strings.TrimSpace(string(raw))}
+	}
+	var manifest struct {
+		Format int
+		Schema string
+	}
+	if err := json.Unmarshal(raw, &manifest); err != nil {
+		return Supported, err
+	}
+	if manifest.Format != 1 || strings.TrimSpace(manifest.Schema) == "" {
+		return Supported, errors.New("invalid intent schema capability manifest")
+	}
+	schema, err := graphql.ParseSchema(manifest.Schema, nil, graphql.UseStringDescriptions())
+	if err != nil {
+		return Supported, err
+	}
+	if len(schema.ValidateWithVariables(document, vars)) > 0 {
+		return FieldAbsent, nil
+	}
+	return Supported, nil
+}
+
+type API struct {
+	Client   Client
+	Endpoint string
+	// A successful contract is evidence for the entire command, including later pages.
+	seen bool
+}
+
+func (a *API) query(ctx context.Context, document string, vars map[string]any, out any) error {
+	last := Supported
+	absent := 0
+	for range 3 {
+		support, err := a.Client.Probe(ctx, a.Endpoint, document, vars)
+		if err != nil {
+			var status *userclient.StatusError
+			if errors.As(err, &status) && (status.StatusCode == 403 || status.StatusCode == 503 || status.StatusCode == 401) {
+				return err
+			}
+			var gql *userclient.GraphQLError
+			if errors.As(err, &gql) {
+				return refusal(err)
+			}
+			return fmt.Errorf("still upgrading; retry (intent support unknown: %w)", err)
+		}
+		last = support
+		if support == Supported {
+			a.seen = true
+		} else {
+			absent++
+		}
+	}
+	if absent > 0 {
+		if a.seen {
+			return errors.New("still upgrading; retry")
+		}
+		if last == RouteAbsent {
+			return errors.New("this instance does not serve intents (automation route absent)")
+		}
+		return errors.New("this instance does not serve intents (intent field absent)")
+	}
+	err := a.Client.Query(ctx, a.Endpoint, document, vars, out)
+	if mismatch(err, a.Endpoint) {
+		return errors.New("still upgrading; retry")
+	}
+	return refusal(err)
+}
+
+// GraphQLError's standard text contains messages only. Keep extension codes
+// visible too: automation puts its machine-readable refusal in extensions.code.
+func refusal(err error) error {
+	var gql *userclient.GraphQLError
+	if !errors.As(err, &gql) {
+		return err
+	}
+	codes := []string{}
+	for _, code := range gql.Codes {
+		if code != "" {
+			codes = append(codes, code)
+		}
+	}
+	if len(codes) == 0 {
+		return err
+	}
+	return fmt.Errorf("%s: %w", strings.Join(codes, "; "), err)
+}
+
+func mismatch(err error, endpoint string) bool {
+	var status *userclient.StatusError
+	if errors.As(err, &status) && status.StatusCode == 404 && status.URL == endpoint {
+		return true
+	}
+	var unsupported *userclient.UnsupportedFeatureError
+	if errors.As(err, &unsupported) {
+		return true
+	}
+	var gql *userclient.GraphQLError
+	if !errors.As(err, &gql) {
+		return false
+	}
+	for _, code := range gql.Codes {
+		if code != "" {
+			return false
+		}
+	}
+	for _, msg := range gql.Messages {
+		m := strings.ToLower(msg)
+		if strings.Contains(m, "cannot query field") || strings.Contains(m, "unknown field") || strings.Contains(m, "has no field") || strings.Contains(m, "unknown type") {
+			return true
+		}
+	}
+	return false
+}

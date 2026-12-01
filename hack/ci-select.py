@@ -166,6 +166,7 @@ READERS = [
     # to the kind node image in hack/fleet-s0/kind.sh.
     ("deploy", ".", [".github/workflows/ci.yml", "hack/fleet-s0/kind.sh"], [], "fleet_premises_test.go:82"),
     ("backend/cli", "failedevents", ["backend/services/event-management/graphql/**"], [], "failedevents/*_test.go"),
+    ("backend/cli", "intent", ["backend/services/automation/graphql/**"], [], "intent/client_test.go, read_test.go: the served automation SDL"),
     ("backend/cli", "sim", ["backend/sims/dc-simulator/sim/handshake.go"], [], "sim/handshake_lockstep_test.go:30"),
     # core/test walks every .go file in the repository (logsink, defaultorder, sharedcache, ...).
     ("backend/core", "test", ["**/*.go", "go.work"], [], "test/*_repo_test.go"),
@@ -261,6 +262,8 @@ READERS = [
     ("backend/services/ai-inference", "inference", ["backend/services/user-management/graphql/**"], [], "inference/documents_test.go"),
     # The served limits table is held to core/intent's declared constants, read as source.
     ("backend/services/automation", "graphql", ["backend/core/intent/**"], [], "graphql/limits_test.go:28"),
+    # The intent observation seam documents, validated against the SDL device-management serves.
+    ("backend/services/automation", "seamclient", ["backend/services/device-management/graphql/**"], [], "seamclient/documents_test.go:32"),
     ("backend/services/notification-management", "processor", ["backend/services/device-management/graphql/**"], [], "processor/documents_test.go"),
     # suppression_rolling_matrix_test.go:77 — the served device-management SDL, with alarmSuppressionStatus cut out to model an old server.
     ("backend/services/notification-management", "processor", ["backend/services/device-management/graphql/schema.graphql"], [], "processor/suppression_rolling_matrix_test.go:77"),

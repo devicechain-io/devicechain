@@ -50,5 +50,6 @@ var (
 		NewCommandCauseSchema(),
 		NewAgentCommandProposalsSchema(),
 		NewAgentProposalDecidedIndexSchema(),
+		NewCommandOriginClassSchema(),
 	}
 )

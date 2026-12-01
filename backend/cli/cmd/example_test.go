@@ -46,6 +46,7 @@ var commandsWithExamples = []string{
 	"dcctl backup inspect",
 	"dcctl restore",
 	"dcctl enable-area",
+	"dcctl disable-area",
 	"dcctl product export",
 	"dcctl product plan",
 	"dcctl product apply",

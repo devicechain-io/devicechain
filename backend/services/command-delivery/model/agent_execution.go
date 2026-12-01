@@ -20,6 +20,7 @@ import (
 	"github.com/devicechain-io/dc-microservice/actiongate"
 	"github.com/devicechain-io/dc-microservice/auth"
 	"github.com/devicechain-io/dc-microservice/conflict"
+	"github.com/devicechain-io/dc-microservice/control"
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/jackc/pgx/v5/pgconn"
 	"gorm.io/datatypes"
@@ -148,7 +149,9 @@ func (api *Api) executeCommandProposalAttempt(ctx context.Context, a actiongate.
 				return err
 			}
 		}
-		created = &Command{TokenReference: rdb.TokenReference{Token: p.EffectToken}, DeviceToken: f.Intent.DeviceToken, Name: f.Intent.Command, DeviceIncarnation: nullableIncarnation(incarnation), ScopeAnchors: rdb.Anchors(target.Anchors), Status: CommandQueued.String(), QueuedTime: api.agentNow(), ExpiresAt: sql.NullTime{Time: cutoff, Valid: true}, CauseKind: sql.NullString{String: CauseKindProposal, Valid: true}, ProposalToken: sql.NullString{String: p.Token, Valid: true}}
+		created = &Command{TokenReference: rdb.TokenReference{Token: p.EffectToken}, DeviceToken: f.Intent.DeviceToken, Name: f.Intent.Command, DeviceIncarnation: nullableIncarnation(incarnation), ScopeAnchors: rdb.Anchors(target.Anchors), Status: CommandQueued.String(), QueuedTime: api.agentNow(), ExpiresAt: sql.NullTime{Time: cutoff, Valid: true}, CauseKind: sql.NullString{String: CauseKindProposal, Valid: true}, ProposalToken: sql.NullString{String: p.Token, Valid: true},
+			// OPTIMIZATION, never derived from the approver: the effect is the agent's proposal.
+			OriginClass: originClassOf(control.ClassOptimization)}
 		if f.Intent.PayloadPresent {
 			payload := datatypes.JSON(append([]byte(nil), f.Intent.Payload...))
 			created.Payload = &payload

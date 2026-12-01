@@ -220,6 +220,20 @@ func sqlState(err error) string {
 	return ""
 }
 
+// A database-only restore can lose cluster roles while mounted credentials survive.
+func TestVerifyOnlyStartAfterRoleLossNamesLoginAndRemedy(t *testing.T) {
+	f := newGrantFixture(t)
+	require.NoError(t, f.migrate(1, fxManifest()))
+	qr := rdb.QuoteIdentifier(f.role)
+	fxExec(t, f.super, `DROP OWNED BY `+qr, `DROP ROLE `+qr)
+	m, err := f.serve(1, fxManifest())
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), fmt.Sprintf("the database login %q was refused (absent or wrong password)", f.role))
+	assert.Contains(t, err.Error(), "`dcctl upgrade` recreates it")
+	assert.Contains(t, []string{"28P01", "28000"}, sqlState(err))
+	assert.Nil(t, m.Database)
+}
+
 // TestTheMigrationJobThenAVerifyOnlyPodServes is the green path every other test plants a
 // violation into: the job migrates and grants, the pod starts as the runtime role, finds
 // itself exactly as granted, and can do its row work.

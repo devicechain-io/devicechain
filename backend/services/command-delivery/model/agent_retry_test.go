@@ -25,7 +25,7 @@ func TestCommandLockedRetryAtCounterCap(t *testing.T) {
 		row.ID = 0
 		row.Token = fmt.Sprintf("open-%d", i)
 		row.RequestId = row.Token
-		require.NoError(t, r.api.RDB.DB(r.ctx).Create(&row).Error)
+		require.NoError(t, r.api.RDB.DB(r.ctx).Create(withOriginClass(&row)).Error)
 	}
 	winner := *template
 	winner.ID = 0
@@ -36,7 +36,7 @@ func TestCommandLockedRetryAtCounterCap(t *testing.T) {
 	require.NoError(t, r.api.RDB.Database.Callback().Query().After("gorm:query").Register(name, func(db *gorm.DB) {
 		if !fired && db.Statement.Table == "agent_proposals" && strings.Contains(db.Statement.SQL.String(), "request_id") {
 			fired = true
-			require.NoError(t, r.api.RDB.DB(r.ctx).Create(&winner).Error)
+			require.NoError(t, r.api.RDB.DB(r.ctx).Create(withOriginClass(&winner)).Error)
 		}
 	}))
 	t.Cleanup(func() { r.api.RDB.Database.Callback().Query().Remove(name) })

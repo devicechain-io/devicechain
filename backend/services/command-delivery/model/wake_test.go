@@ -18,7 +18,7 @@ func heldForDevice(t *testing.T, api *Api, ctx context.Context, device string, n
 	for i := 0; i < n; i++ {
 		cmd := &Command{DeviceToken: device, Name: "reboot", Status: CommandHeld.String()}
 		cmd.Token = fmt.Sprintf("%s-held-%04d", device, i)
-		if err := api.RDB.DB(ctx).Create(cmd).Error; err != nil {
+		if err := api.RDB.DB(ctx).Create(withOriginClass(cmd)).Error; err != nil {
 			t.Fatalf("seed %s/%d: %v", device, i, err)
 		}
 		ids = append(ids, cmd.ID)

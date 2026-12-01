@@ -94,15 +94,15 @@ func TestMembershipSkipUpdateRechecksDueTime(t *testing.T) {
 	setClock(api, now)
 	c := &Campaign{}
 	c.Token = "rescheduled"
-	if err := api.RDB.DB(ctx).Create(c).Error; err != nil {
+	if err := api.RDB.DB(ctx).Create(withOriginClass(c)).Error; err != nil {
 		t.Fatal(err)
 	}
 	cycle := &CampaignCycle{CampaignId: c.ID, CycleKey: "one"}
-	if err := api.RDB.DB(ctx).Create(cycle).Error; err != nil {
+	if err := api.RDB.DB(ctx).Create(withOriginClass(cycle)).Error; err != nil {
 		t.Fatal(err)
 	}
 	e := &CampaignElement{CampaignId: c.ID, CycleId: cycle.ID, DeviceToken: "a", Status: string(ElementPending), DueAt: now}
-	if err := api.RDB.DB(ctx).Create(e).Error; err != nil {
+	if err := api.RDB.DB(ctx).Create(withOriginClass(e)).Error; err != nil {
 		t.Fatal(err)
 	}
 	moved := false
@@ -253,17 +253,17 @@ func TestMembershipRecheckFreshnessAndSharedResolution(t *testing.T) {
 	start := at("2026-06-22T00:00:00Z")
 	c := &Campaign{}
 	c.Token = "freshness"
-	if err := api.RDB.DB(ctx).Create(c).Error; err != nil {
+	if err := api.RDB.DB(ctx).Create(withOriginClass(c)).Error; err != nil {
 		t.Fatal(err)
 	}
 	for _, key := range []string{"one", "two"} {
 		cycle := &CampaignCycle{CampaignId: c.ID, CycleKey: key}
-		if err := api.RDB.DB(ctx).Create(cycle).Error; err != nil {
+		if err := api.RDB.DB(ctx).Create(withOriginClass(cycle)).Error; err != nil {
 			t.Fatal(err)
 		}
 		for i, seconds := range []int{0, 15, 60, 61, 76, 121, 122} {
 			e := &CampaignElement{CampaignId: c.ID, CycleId: cycle.ID, Step: i, DeviceToken: "a", Status: string(ElementPending), DueAt: start.Add(time.Duration(seconds) * time.Second)}
-			if err := api.RDB.DB(ctx).Create(e).Error; err != nil {
+			if err := api.RDB.DB(ctx).Create(withOriginClass(e)).Error; err != nil {
 				t.Fatal(err)
 			}
 		}

@@ -21,7 +21,7 @@ func deletionCommand(t *testing.T, api *Api, ctx context.Context, token string, 
 	c := &Command{Model: gorm.Model{CreatedAt: created}, DeviceToken: "valve-7", Name: "reboot", Status: status.String()}
 	c.Token = token
 	c.Token = token
-	require.NoError(t, api.RDB.DB(ctx).Create(c).Error)
+	require.NoError(t, api.RDB.DB(ctx).Create(withOriginClass(c)).Error)
 	return c
 }
 

@@ -184,6 +184,14 @@ func peakAreaLimits(have []areaLoginHave, want []areaLimit) []areaLimit {
 // password's verifier and limit, and CONNECT on the instance's database, then reads every one
 // of those back. The instance's database must exist. Safe to run again: a re-run changes only
 // the verifier and the limit, and restores LOGIN if something outside dcctl removed it.
+//
+// 🔴 IT ALSO TAKES BACK WHAT A KILLED disable-area LEFT. That run switches the login to NOLOGIN
+// and gives dcctl's provisioner CONNECT on the instance's database for the length of the drop
+// (disablearea_role.go); killed in between, it leaves both, and enabling the area again is the
+// other way out of that state besides running the disable again. So an existing login has any
+// membership the instance's login holds in it revoked before it is enabled, and the provisioner's
+// CONNECT is revoked beside the login's own being granted: dcctl has no session in an instance's
+// database outside that drop, and a login the area's pods are handed is inherited by nothing.
 func ensureAreaLogin(ctx context.Context, q instanceDBQuerier, instance string, l areaLogin) error {
 	if err := validateAreaRoleName(instance, l.Area); err != nil {
 		return err
@@ -222,6 +230,11 @@ func ensureAreaLogin(ctx context.Context, q instanceDBQuerier, instance string, 
 		if err := refuseAreaLoginGrants(ctx, q, role, instance); err != nil {
 			return err
 		}
+		// Before the login is enabled: nothing inherits a login that is about to be handed out.
+		if _, err := q.Exec(ctx, fmt.Sprintf("REVOKE %s FROM %s", ident, db)); err != nil {
+			return fmt.Errorf("taking the membership the login of instance %q holds in the database login of area %s back: %w",
+				instance, l.Area, err)
+		}
 		// 🔴 LOGIN, SAID AGAIN. A login switched to NOLOGIN outside dcctl keeps its admin
 		// membership and its attributes, so nothing above refuses it — and a password set on a
 		// role that cannot log in is a login the area's pods are handed and cannot use. The
@@ -241,8 +254,13 @@ func ensureAreaLogin(ctx context.Context, q instanceDBQuerier, instance string, 
 		return fmt.Errorf("acting as the login for instance %q: %w", instance, err)
 	}
 	_, grantErr := q.Exec(ctx, fmt.Sprintf("GRANT CONNECT ON DATABASE %s TO %s", db, ident))
+	_, revokeErr := q.Exec(ctx, fmt.Sprintf("REVOKE CONNECT ON DATABASE %s FROM %s", db,
+		pgx.Identifier{rdbProvisionerUsername}.Sanitize()))
 	if _, err := q.Exec(ctx, "RESET ROLE"); err != nil {
 		return fmt.Errorf("returning to the provisioner after acting as %q: %w", instance, err)
+	}
+	if revokeErr != nil {
+		return fmt.Errorf("taking the provisioner's CONNECT on the database of instance %q back: %w", instance, revokeErr)
 	}
 	if grantErr != nil {
 		return fmt.Errorf("letting the database login of area %s connect to the database of instance %q: %w",

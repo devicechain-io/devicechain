@@ -152,6 +152,11 @@ type CampaignElement struct {
 	// ClaimedBy is the pass that claimed the element, ClaimedAt when.
 	ClaimedBy sql.NullString
 	ClaimedAt sql.NullTime
+
+	// OriginClass is the element's class (a control.Class): always SCHEDULE for an element this
+	// build plans, since a campaign fires on its schedule and not on anyone's say-so at the time.
+	// NULL is an element planned before the column existed or by a previous-release pod.
+	OriginClass sql.NullString `gorm:"size:16"`
 }
 
 // CampaignStep is one step of a campaign.
