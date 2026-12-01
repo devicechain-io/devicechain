@@ -625,20 +625,28 @@ func wiringProblems(subject string, spec corev1.PodSpec, runtimeName, migrateNam
 		problems = append(problems, fmt.Sprintf("%s mounts %q as its configuration, not %s", subject, got, runtimeName))
 	}
 	// The chart permits only the runtime document, the area's DB login, and its mint credential.
-	// The latter may be overridden by instance.areaMintSecrets; accept its chart-owned volume shape.
+	// The mint Secret's name may be overridden by instance.areaMintSecrets, so it is not known
+	// here, and what is permitted is therefore ONE REFERENCE, not a name: the chart's own
+	// mint volume projecting the credential key alone. An operator-supplied mint Secret may hold
+	// other keys, so the same Secret named by a second volume, by envFrom or by another key is
+	// judged like any other Secret outside the allow-list.
 	allowed := map[string]bool{runtimeName: true}
 	if dbName != "" {
 		allowed[dbName] = true
 	}
-	for _, v := range spec.Volumes {
-		if v.Name == "mint-"+doctorArea && v.Secret != nil && len(v.Secret.Items) == 1 && v.Secret.Items[0].Key == areaMintCredentialKey && v.Secret.Items[0].Path == areaMintCredentialKey {
-			allowed[v.Secret.SecretName] = true
-		}
-	}
 	delete(allowed, instanceName)
 	delete(allowed, migrateName)
+	judged := spec
+	judged.Volumes = nil
+	for _, v := range spec.Volumes {
+		if v.Name == "mint-"+doctorArea && v.Secret != nil && v.Secret.SecretName != instanceName && v.Secret.SecretName != migrateName &&
+			len(v.Secret.Items) == 1 && v.Secret.Items[0].Key == areaMintCredentialKey && v.Secret.Items[0].Path == areaMintCredentialKey {
+			continue
+		}
+		judged.Volumes = append(judged.Volumes, v)
+	}
 	var names []string
-	for name := range secretsReferenced(spec) {
+	for name := range secretsReferenced(judged) {
 		if !allowed[name] {
 			names = append(names, name)
 		}

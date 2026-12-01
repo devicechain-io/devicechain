@@ -716,16 +716,83 @@ func TestDoctorFollowsDeploymentDatabaseSecret(t *testing.T) {
 	}
 }
 
+// The mint Secret's name is the operator's to choose, so what config-wiring permits is the chart's
+// one restricted projection of it, never the name: such a Secret may hold other credentials, and
+// any other reference to it would hand those to the pod.
 func TestDoctorAllowsChartMintSecretOverride(t *testing.T) {
-	w := newDoctorWorld(t)
-	w.deploy.Spec.Template.Spec.Volumes = append(w.deploy.Spec.Template.Spec.Volumes, corev1.Volume{
-		Name: "mint-automation", VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{
-			SecretName: "custom-automation-mint", Items: []corev1.KeyToPath{{Key: "credential", Path: "credential"}},
-		}},
-	})
-	if r := w.run(t); r.Status(CheckConfigWiring) != DoctorPass {
-		t.Fatalf("chart mint Secret override: %s", detail(r, CheckConfigWiring))
+	const mint = "custom-automation-mint"
+	withMint := func(t *testing.T) *doctorWorld {
+		w := newDoctorWorld(t)
+		for _, spec := range []*corev1.PodSpec{&w.deploy.Spec.Template.Spec, &w.pods[0].Spec} {
+			spec.Volumes = append(spec.Volumes, corev1.Volume{
+				Name: "mint-automation", VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{
+					SecretName: mint, Items: []corev1.KeyToPath{{Key: "credential", Path: "credential"}},
+				}},
+			})
+		}
+		return w
 	}
+	t.Run("the restricted volume alone passes", func(t *testing.T) {
+		r := withMint(t).run(t)
+		if r.Status(CheckConfigWiring) != DoctorPass {
+			t.Fatalf("chart mint Secret override: %s", detail(r, CheckConfigWiring))
+		}
+		onlyDiffers(t, r)
+	})
+	ref := corev1.LocalObjectReference{Name: mint}
+	others := []struct {
+		name string
+		add  func(*corev1.PodSpec)
+	}{
+		{"envFrom", func(s *corev1.PodSpec) {
+			s.Containers[0].EnvFrom = []corev1.EnvFromSource{{SecretRef: &corev1.SecretEnvSource{LocalObjectReference: ref}}}
+		}},
+		{"a second, unrestricted volume", func(s *corev1.PodSpec) {
+			s.Volumes = append(s.Volumes, corev1.Volume{Name: "extra", VolumeSource: corev1.VolumeSource{
+				Secret: &corev1.SecretVolumeSource{SecretName: mint}}})
+		}},
+		{"a second volume projecting the same key", func(s *corev1.PodSpec) {
+			s.Volumes = append(s.Volumes, corev1.Volume{Name: "extra", VolumeSource: corev1.VolumeSource{
+				Secret: &corev1.SecretVolumeSource{SecretName: mint, Items: []corev1.KeyToPath{{Key: "credential", Path: "credential"}}}}})
+		}},
+		{"an environment variable from another key", func(s *corev1.PodSpec) {
+			s.Containers[0].Env = append(s.Containers[0].Env, corev1.EnvVar{Name: "EXTRA", ValueFrom: &corev1.EnvVarSource{
+				SecretKeyRef: &corev1.SecretKeySelector{LocalObjectReference: ref, Key: "other"}}})
+		}},
+	}
+	for _, where := range []string{"the pod template", "a running pod"} {
+		for _, tc := range others {
+			t.Run(where+": "+tc.name, func(t *testing.T) {
+				w := withMint(t)
+				if where == "the pod template" {
+					tc.add(&w.deploy.Spec.Template.Spec)
+				} else {
+					tc.add(&w.pods[0].Spec)
+				}
+				r := w.run(t)
+				if r.Status(CheckConfigWiring) != DoctorFail || !strings.Contains(detail(r, CheckConfigWiring), mint) {
+					t.Fatalf("config-wiring = %q (%s)", r.Status(CheckConfigWiring), detail(r, CheckConfigWiring))
+				}
+				onlyDiffers(t, r, CheckConfigWiring)
+			})
+		}
+	}
+	t.Run("the mint volume itself left unrestricted", func(t *testing.T) {
+		w := withMint(t)
+		vols := w.deploy.Spec.Template.Spec.Volumes
+		vols[len(vols)-1].Secret.Items = nil
+		if r := w.run(t); r.Status(CheckConfigWiring) != DoctorFail {
+			t.Fatalf("config-wiring = %q (%s)", r.Status(CheckConfigWiring), detail(r, CheckConfigWiring))
+		}
+	})
+	t.Run("the instance Secret behind the mint volume's shape", func(t *testing.T) {
+		w := withMint(t)
+		vols := w.deploy.Spec.Template.Spec.Volumes
+		vols[len(vols)-1].Secret.SecretName = w.instance.Name
+		if r := w.run(t); r.Status(CheckConfigWiring) != DoctorFail {
+			t.Fatalf("config-wiring = %q (%s)", r.Status(CheckConfigWiring), detail(r, CheckConfigWiring))
+		}
+	})
 }
 
 // A rolling upgrade from a release whose pods mounted the whole instance Secret: the template and
@@ -805,4 +872,51 @@ func TestDoctorConfigWiringReadsTheLivePodsNotOnlyTheTemplate(t *testing.T) {
 			t.Errorf("config-wiring = %q, serving-pods = %q", r.Status(CheckConfigWiring), r.Status(CheckServingPods))
 		}
 	})
+}
+
+// The pod the v1.10 chart ran, as that chart rendered it: the whole instance Secret mounted as the
+// configuration, the mint credential beside it, and no DC_RDB_* variables at all, since the area
+// had no login of its own and read the owner's from the document. While one is still serving
+// beside a correct template and a correct new pod, both checks that describe the running pods
+// fail, and both recover once it is gone.
+func TestDoctorAPodOfThePreviousChartFailsBothPodChecksUntilItIsGone(t *testing.T) {
+	w := newDoctorWorld(t)
+	old := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{Namespace: w.pods[0].Namespace, Name: "automation-v110", Labels: w.pods[0].Labels},
+		Spec: corev1.PodSpec{
+			Containers: []corev1.Container{{Name: doctorArea, Env: []corev1.EnvVar{
+				{Name: "DC_INSTANCE_ID", Value: testInstance},
+				{Name: "DC_MS_FUNCTIONAL_AREA", Value: doctorArea},
+			}}},
+			Volumes: []corev1.Volume{
+				{Name: "instance-config", VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{SecretName: w.instance.Name}}},
+				{Name: "microservice-config", VolumeSource: corev1.VolumeSource{ConfigMap: &corev1.ConfigMapVolumeSource{
+					LocalObjectReference: corev1.LocalObjectReference{Name: "dci-" + testInstance + "-microservices"}}}},
+				{Name: "mint-automation", VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{
+					SecretName: "dci-" + testInstance + "-mint-automation", Items: []corev1.KeyToPath{{Key: "credential", Path: "credential"}}}}},
+			},
+		},
+		Status: corev1.PodStatus{Phase: corev1.PodRunning, Conditions: []corev1.PodCondition{
+			{Type: corev1.PodReady, Status: corev1.ConditionTrue}}},
+	}
+	w.pods = append(w.pods, old)
+	r := w.run(t)
+	for _, id := range []string{CheckServingPods, CheckConfigWiring} {
+		if r.Status(id) != DoctorFail || !strings.Contains(detail(r, id), "pod automation-v110") {
+			t.Errorf("%s = %q (%s)", id, r.Status(id), detail(r, id))
+		}
+	}
+	if d := detail(r, CheckConfigWiring); strings.Contains(d, "the pod template") || strings.Contains(d, "-mint-automation") {
+		t.Errorf("only the old pod's instance Secret is at fault: %s", d)
+	}
+	onlyDiffers(t, r, CheckServingPods, CheckConfigWiring)
+	if r.Exit != 1 {
+		t.Errorf("exit = %d", r.Exit)
+	}
+	w.pods = w.pods[:1]
+	r = w.run(t)
+	onlyDiffers(t, r)
+	if r.Exit != 2 {
+		t.Errorf("exit = %d once the old pod is gone", r.Exit)
+	}
 }
