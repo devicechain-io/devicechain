@@ -18,6 +18,7 @@ import (
 	"github.com/devicechain-io/dc-microservice/config"
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/limit"
+	"github.com/devicechain-io/dc-microservice/occupancy"
 	"github.com/gorilla/websocket"
 	graphql "github.com/graph-gophers/graphql-go"
 	"github.com/rs/zerolog/log"
@@ -33,8 +34,10 @@ const wsSubprotocol = "graphql-transport-ws"
 // subscription operations. It is generous on purpose: the dashboard hub opens one
 // subscription per distinct device on a shared per-area socket, and an anchor-bound
 // widget can expand to a full member page (500 devices), so no first-party client
-// reaches 1000. It is not a per-tenant ceiling across sockets. It is not
-// configurable and not rendered in any config document, so old pods start unchanged.
+// reaches 1000. It is not a per-tenant ceiling across sockets: that is the tenant's
+// allowance (SubscriptionHandler.Occupancy), which a second socket does not raise. It
+// is not configurable and not rendered in any config document, so old pods start
+// unchanged.
 const MaxSubscriptionsPerConnection = 1000
 
 const (
@@ -149,6 +152,18 @@ type SubscriptionHandler struct {
 	// maxOps overrides the operation ceiling for tests; zero uses the fixed default.
 	maxOps int
 
+	// Occupancy is the ledger every subscription of a tenant is counted in, across this
+	// handler's sockets and, when it is built over a shared store, across the replicas
+	// of every area that serves subscriptions. ExecuteInitialize sets it.
+	//
+	// 🔴 ITS ZERO VALUE IS A LEDGER, NOT "NO ALLOWANCE", for the reason MaxMessageBytes
+	// gives: a handler built by a test, or one whose assignment was dropped, counts
+	// inside this process at the platform default rather than not at all (see ledger).
+	Occupancy *occupancy.Ledger
+	// fallback is that process-local ledger, built on first use.
+	fallbackOnce sync.Once
+	fallback     *occupancy.Ledger
+
 	// mu guards conns, the set of connections that have been upgraded and have not
 	// yet finished. It is what makes Shutdown possible at all: net/http's Shutdown
 	// neither closes nor waits for HIJACKED connections, and every WebSocket here is
@@ -206,6 +221,10 @@ func graphqlDispatcher(httpH http.Handler, wsH http.Handler) http.Handler {
 	})
 }
 
+// ServesSubscriptions reports whether the schema has a Subscription root, which is
+// whether a server built over it accepts a WebSocket at all.
+func (s *Schema) ServesSubscriptions() bool { return hasSubscriptionRoot(s) }
+
 // hasSubscriptionRoot reports whether schema defines a Subscription root operation
 // type — the same test graphql-go's Subscribe applies before it will run anything.
 func hasSubscriptionRoot(schema *Schema) bool {
@@ -231,6 +250,15 @@ func (h *SubscriptionHandler) readLimit() int64 {
 		return h.MaxMessageBytes
 	}
 	return config.DefaultGraphQLMaxSubscriptionMessageBytes
+}
+
+// ledger resolves the tenant ledger. See Occupancy for why nil does not mean none.
+func (h *SubscriptionHandler) ledger() *occupancy.Ledger {
+	if h.Occupancy != nil {
+		return h.Occupancy
+	}
+	h.fallbackOnce.Do(func() { h.fallback = NewSubscriptionLedger(nil, 0) })
+	return h.fallback
 }
 
 // operationLimit resolves the per-connection ceiling, including for zero-value handlers.
@@ -369,8 +397,8 @@ type wsConnection struct {
 
 	writeMu sync.Mutex // gorilla permits only one concurrent writer
 
-	mu  sync.Mutex                    // guards ops
-	ops map[string]context.CancelFunc // active operation id -> cancel
+	mu  sync.Mutex      // guards ops
+	ops map[string]wsOp // active operation id -> how to end it
 
 	// closing is set once the server has decided to end the connection, before its
 	// close frame is written; from then on no pump reports `complete` (see terminate).
@@ -387,11 +415,20 @@ type wsConnection struct {
 	done chan struct{}
 }
 
+// wsOp is one active operation: cancel ends its stream, and release gives its place in
+// the tenant's allowance back. release is never nil and counts once however often it is
+// called, which is what lets every path that ends an operation call it without knowing
+// whether another already has.
+type wsOp struct {
+	cancel  context.CancelFunc
+	release func()
+}
+
 func newConnection(conn *websocket.Conn, h *SubscriptionHandler) *wsConnection {
 	return &wsConnection{
 		conn:    conn,
 		handler: h,
-		ops:     make(map[string]context.CancelFunc),
+		ops:     make(map[string]wsOp),
 		done:    make(chan struct{}),
 	}
 }
@@ -636,16 +673,36 @@ func (c *wsConnection) startOperation(authedCtx context.Context, msg wsMessage) 
 		c.writeErrorCode(msg.ID, limit.Exceeded("subscriptions per connection", maxOps+1, maxOps).Error(), limit.Code)
 		return
 	}
+	c.mu.Unlock()
+
+	// 🔴 THE TENANT'S ALLOWANCE, WHICH A SECOND SOCKET DOES NOT RAISE. The check above
+	// counts this connection's operations, so on its own it bounds nothing a client
+	// cannot lift by connecting again. The ledger counts the tenant's subscriptions on
+	// every socket and every serving replica, and it is asked BEFORE Subscribe, so a
+	// refused operation starts no stream.
+	//
+	// c.mu is not held across it: the ledger may make a store round trip, and every
+	// pump on this connection takes c.mu per frame. That is safe because subscribes are
+	// handled one at a time by the read loop, so between the check above and the insert
+	// below this connection's operations can only have gone down.
+	release, refused := c.admit(authedCtx)
+	if refused != nil {
+		c.writeErrorCode(msg.ID, refused.Error(), limit.Code)
+		return
+	}
 	opCtx, cancel := context.WithCancel(authedCtx)
-	c.ops[msg.ID] = cancel
+	c.mu.Lock()
+	c.ops[msg.ID] = wsOp{cancel: cancel, release: release}
 	c.mu.Unlock()
 
 	responses, err := c.handler.Schema.Subscribe(opCtx, payload.Query, payload.OperationName, payload.Variables)
 	if err != nil {
 		// Raised only when the schema offers no subscriptions or has no resolver;
-		// surface it as an operation error and clear the slot.
+		// surface it as an operation error and clear the slot, and the tenant's place
+		// with it: an operation that never started must not go on counting.
 		cancel()
 		c.removeOp(msg.ID)
+		release()
 		c.writeError(msg.ID, err.Error())
 		return
 	}
@@ -656,6 +713,9 @@ func (c *wsConnection) startOperation(authedCtx context.Context, msg wsMessage) 
 		if hook := c.handler.pumpExited; hook != nil {
 			defer hook(msg.ID)
 		}
+		// However the stream ends (its source closing, the client's complete, the
+		// connection going away), its place goes back when its pump has finished.
+		defer release()
 		defer cancel()
 		for resp := range responses {
 			r, ok := resp.(*graphql.Response)
@@ -687,17 +747,43 @@ func (c *wsConnection) startOperation(authedCtx context.Context, msg wsMessage) 
 	}()
 }
 
+// admit takes one place in the connection's tenant's subscription allowance. It
+// returns the function that gives the place back, or the refusal.
+//
+// A connection with no tenant is not counted: there is no tenant to count it against,
+// every tenant-scoped resolver refuses it already, and it stays bounded by the
+// per-connection ceiling. Its release is a no-op, so no caller has to ask which kind of
+// connection it is on.
+func (c *wsConnection) admit(authedCtx context.Context) (func(), *limit.Error) {
+	tenant, ok := core.TenantFromContext(authedCtx)
+	if !ok || tenant == "" {
+		return func() {}, nil
+	}
+	release, err := c.handler.ledger().Admit(authedCtx, tenant)
+	if err != nil {
+		if le, isLimit := limit.As(err); isLimit {
+			return nil, le
+		}
+		// A ledger only ever refuses with a limit; anything else is a defect in one,
+		// and it is answered as a refusal rather than as an uncounted subscription.
+		return nil, limit.Exceeded(subscriptionsPerTenant, 0, 0)
+	}
+	return release, nil
+}
+
 // stopOperation handles a client `complete`: cancel the operation and drop its
-// id so the pump goroutine stays silent and exits.
+// id so the pump goroutine stays silent and exits. The tenant's place goes back here
+// rather than when the pump has unwound, as the connection's own slot does.
 func (c *wsConnection) stopOperation(id string) {
 	c.mu.Lock()
-	cancel, ok := c.ops[id]
+	op, ok := c.ops[id]
 	if ok {
 		delete(c.ops, id)
 	}
 	c.mu.Unlock()
 	if ok {
-		cancel()
+		op.cancel()
+		op.release()
 	}
 }
 

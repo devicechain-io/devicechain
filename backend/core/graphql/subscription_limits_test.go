@@ -368,7 +368,7 @@ func TestClosingConnectionSendsNoComplete(t *testing.T) {
 	// close frame does.
 	c.closing.Store(true)
 	c.mu.Lock()
-	cancel := c.ops["s"]
+	cancel := c.ops["s"].cancel
 	c.mu.Unlock()
 	require.NotNil(t, cancel)
 	cancel()
@@ -407,7 +407,7 @@ func TestOpenConnectionReportsCompleteWhenItsStreamEnds(t *testing.T) {
 	}
 	h.mu.Unlock()
 	c.mu.Lock()
-	cancel := c.ops["s"]
+	cancel := c.ops["s"].cancel
 	c.mu.Unlock()
 	cancel()
 	<-exited

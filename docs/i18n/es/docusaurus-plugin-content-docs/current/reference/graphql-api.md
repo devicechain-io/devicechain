@@ -168,6 +168,22 @@ en la carga de `connection_init`, como `{"Authorization": "Bearer <token>"}` o
   reconecta con un token recién resuelto, vuelve a suscribirse e informa de la reconexión a tu
   receptor como `connected(true)`. El SDK de .NET lanza el cierre desde `SubscribeAsync` como una
   excepción que nombra el código; vuelve a suscribirte para continuar.
+- **Las suscripciones abiertas están limitadas por conexión y por inquilino.** Una conexión lleva
+  como máximo 1000 suscripciones a la vez. Un inquilino puede tener como máximo 20 000 abiertas a la
+  vez, contadas entre todas sus conexiones, todos los servicios que ofrecen suscripciones y todas las
+  réplicas de cada uno. Un operador cambia el número por inquilino para la instancia con
+  `infrastructure.graphql.maxSubscriptionsPerTenant` en la configuración de la instancia; un valor
+  ausente, cero o negativo significa el valor por defecto, y ningún valor desactiva el límite. Un
+  `subscribe` que supera cualquiera de los dos límites recibe un mensaje `error` para esa operación
+  con `extensions.code` `LIMIT_EXCEEDED` y un mensaje que nombra el límite (`subscriptions per
+  connection` o `subscriptions per tenant`). No se inicia ningún flujo, y la conexión y sus demás
+  suscripciones continúan. Un lugar se devuelve cuando el flujo termina, cuando el cliente completa
+  la suscripción o cuando se cierra su conexión. Las suscripciones que mantenía una réplica que se
+  detiene sin cerrarlas dejan de contar en unos 35 segundos. Cada servicio cuenta sus decisiones en la
+  métrica `devicechain_graphql_subscription_admissions_total`, etiquetada con `result="admitted"`,
+  `"refused"` o `"admitted_unshared"`. La última es una suscripción admitida mientras no se podía
+  alcanzar el recuento compartido entre réplicas: hasta que se pueda, cada réplica aplica el número
+  del inquilino a las suscripciones que ella misma mantiene.
 - **Un servicio sin suscripciones rechaza la actualización a WebSocket** con HTTP 400 (`this service
   offers no GraphQL subscriptions`).
 
