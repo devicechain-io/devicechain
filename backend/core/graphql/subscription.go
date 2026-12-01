@@ -177,6 +177,10 @@ type SubscriptionHandler struct {
 	// serves anything: it tells a test that a pump has FINISHED, including any frame
 	// it was going to write, where the alternative is guessing at it with a sleep.
 	pumpExited func(id string)
+	// pumpDraining, when set, is called by each pump once its stream has ended and before
+	// it unregisters its operation. Nil in production; a test blocks in it to hold an old
+	// pump at exactly the point where an id-only removal would take a newer operation's.
+	pumpDraining func(id string)
 }
 
 // NewSubscriptionHandler creates a data-plane subscription handler. It uses the
@@ -397,8 +401,11 @@ type wsConnection struct {
 
 	writeMu sync.Mutex // gorilla permits only one concurrent writer
 
-	mu  sync.Mutex      // guards ops
+	mu  sync.Mutex      // guards ops and nextGen
 	ops map[string]wsOp // active operation id -> how to end it
+	// nextGen numbers every operation this connection registers, so an id a client
+	// reuses names a different operation from the one it named before (see wsOp.gen).
+	nextGen uint64
 
 	// closing is set once the server has decided to end the connection, before its
 	// close frame is written; from then on no pump reports `complete` (see terminate).
@@ -419,9 +426,16 @@ type wsConnection struct {
 // the tenant's allowance back. release is never nil and counts once however often it is
 // called, which is what lets every path that ends an operation call it without knowing
 // whether another already has.
+//
+// gen is the operation's identity on this connection. The id is the CLIENT's name for
+// it, and a client may reuse a name as soon as it has completed the operation that
+// bore it, while that operation's pump is still unwinding. Every lookup and removal a
+// pump makes is conditional on its own gen, so a pump that finishes late can neither
+// forward into, nor unregister, the operation that now holds its id.
 type wsOp struct {
 	cancel  context.CancelFunc
 	release func()
+	gen     uint64
 }
 
 func newConnection(conn *websocket.Conn, h *SubscriptionHandler) *wsConnection {
@@ -692,7 +706,9 @@ func (c *wsConnection) startOperation(authedCtx context.Context, msg wsMessage) 
 	}
 	opCtx, cancel := context.WithCancel(authedCtx)
 	c.mu.Lock()
-	c.ops[msg.ID] = wsOp{cancel: cancel, release: release}
+	c.nextGen++
+	gen := c.nextGen
+	c.ops[msg.ID] = wsOp{cancel: cancel, release: release, gen: gen}
 	c.mu.Unlock()
 
 	responses, err := c.handler.Schema.Subscribe(opCtx, payload.Query, payload.OperationName, payload.Variables)
@@ -701,7 +717,7 @@ func (c *wsConnection) startOperation(authedCtx context.Context, msg wsMessage) 
 		// surface it as an operation error and clear the slot, and the tenant's place
 		// with it: an operation that never started must not go on counting.
 		cancel()
-		c.removeOp(msg.ID)
+		c.removeOp(msg.ID, gen)
 		release()
 		c.writeError(msg.ID, err.Error())
 		return
@@ -722,11 +738,12 @@ func (c *wsConnection) startOperation(authedCtx context.Context, msg wsMessage) 
 			if !ok {
 				continue
 			}
-			// Only forward while this operation is still registered; a client
+			// Only forward while THIS operation is still registered; a client
 			// `complete` cancels opCtx (closing this channel) and removes the id,
-			// after which we must stay silent for it.
-			if !c.opActive(msg.ID) {
-				return
+			// after which we must stay silent for it, even once the client has
+			// reused the id for another operation.
+			if !c.opActive(msg.ID, gen) {
+				break
 			}
 			// The same integrity answer Schema.Exec gives, applied here because a
 			// subscription's responses are typed only on this side of the channel.
@@ -741,7 +758,10 @@ func (c *wsConnection) startOperation(authedCtx context.Context, msg wsMessage) 
 		// dropped the id and must not send complete. Nor when the server is ending the
 		// connection: the close code, not a `complete`, is the peer's answer then
 		// (see terminate). Otherwise signal completion.
-		if c.removeOp(msg.ID) && !c.closing.Load() {
+		if hook := c.handler.pumpDraining; hook != nil {
+			hook(msg.ID)
+		}
+		if c.removeOp(msg.ID, gen) && !c.closing.Load() {
 			c.write(wsMessage{ID: msg.ID, Type: msgComplete})
 		}
 	}()
@@ -774,6 +794,13 @@ func (c *wsConnection) admit(authedCtx context.Context) (func(), *limit.Error) {
 // stopOperation handles a client `complete`: cancel the operation and drop its
 // id so the pump goroutine stays silent and exits. The tenant's place goes back here
 // rather than when the pump has unwound, as the connection's own slot does.
+//
+// 🔴 THIS RELEASE IS NOT A DUPLICATE OF THE PUMP'S, though both run and only the first
+// counts. The client is told its operation is over the moment it sends `complete`, and
+// may subscribe again at once, under the same id or another: a place given back only
+// when the pump has unwound would refuse that subscribe at the allowance for as long as
+// the old stream takes to wind down. TestAReusedOperationIDIsNotUnregisteredByTheOldPump
+// pins it, at an allowance of one.
 func (c *wsConnection) stopOperation(id string) {
 	c.mu.Lock()
 	op, ok := c.ops[id]
@@ -787,20 +814,21 @@ func (c *wsConnection) stopOperation(id string) {
 	}
 }
 
-// opActive reports whether the operation id is still registered.
-func (c *wsConnection) opActive(id string) bool {
+// opActive reports whether the operation registered as gen still holds id.
+func (c *wsConnection) opActive(id string, gen uint64) bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	_, ok := c.ops[id]
-	return ok
+	op, ok := c.ops[id]
+	return ok && op.gen == gen
 }
 
-// removeOp deletes the operation id, returning true if it was still present (so
-// the caller knows whether it, rather than a client complete, owns teardown).
-func (c *wsConnection) removeOp(id string) bool {
+// removeOp deletes id if the operation registered as gen still holds it, returning
+// true if it did (so the caller knows whether it, rather than a client complete, owns
+// teardown). An id that now names a newer operation is left alone: see wsOp.gen.
+func (c *wsConnection) removeOp(id string, gen uint64) bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if _, ok := c.ops[id]; ok {
+	if op, ok := c.ops[id]; ok && op.gen == gen {
 		delete(c.ops, id)
 		return true
 	}

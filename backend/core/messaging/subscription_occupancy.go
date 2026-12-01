@@ -155,7 +155,14 @@ func (s *occupancyStore) Delete(ctx context.Context, key string) error {
 
 // occupancyConflict turns the broker's two ways of saying "somebody else wrote first" into
 // occupancy.ErrConflict: a Create over a live key, and an Update whose expected revision is
-// no longer the key's last (the stream's wrong-last-sequence refusal).
+// no longer the key's last.
+//
+// ONE CHECK RECOGNISES BOTH, and that is the broker's design rather than a coincidence: a
+// Create is an Update expecting revision zero, so both come back as the stream's
+// wrong-last-sequence refusal, and jetstream.ErrKeyExists matches any API error with that
+// code (it compares error codes, not identity). A second test for the code alone was here
+// and could be removed without any test noticing, because it never decided anything.
+// TestSubscriptionOccupancyStoreAgainstTheBroker pins both paths to a real server.
 //
 // 🔴 A CONFLICT MISREAD AS A FAILURE WOULD BE SILENT AND PERMANENT. The ledger retries a
 // conflict and treats anything else as the store being away, so it would fall back to
@@ -167,10 +174,6 @@ func occupancyConflict(err error) error {
 		return nil
 	}
 	if errors.Is(err, jetstream.ErrKeyExists) {
-		return occupancy.ErrConflict
-	}
-	var api *jetstream.APIError
-	if errors.As(err, &api) && api.ErrorCode == jetstream.JSErrCodeStreamWrongLastSequence {
 		return occupancy.ErrConflict
 	}
 	return err

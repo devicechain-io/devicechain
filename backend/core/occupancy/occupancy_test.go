@@ -555,3 +555,96 @@ func documentTotal(t *testing.T, w *world, tenant string) int {
 	}
 	return total
 }
+
+// 🔴 THE RACE TestForgettingATenantDoesNotSplitItsCount IS NAMED FOR, DRIVEN RATHER THAN
+// HOPED FOR. An admission fetches the tenant's entry and is parked before it locks it;
+// the tenant's last holding is released, which forgets the entry; another admission
+// creates the replacement entry and takes the only place; then the parked admission
+// resumes. It holds a pointer to the forgotten entry, which reads zero held. Unless it
+// notices the entry is gone and fetches again, it is admitted too, and the tenant holds
+// two places at an allowance of one.
+func TestAnAdmissionParkedOnAForgottenEntryCountsOnTheReplacement(t *testing.T) {
+	for _, shared := range []bool{false, true} {
+		t.Run(fmt.Sprintf("shared=%v", shared), func(t *testing.T) {
+			w := newWorld()
+			l, c := w.ledger(func(string) int { return 1 }, shared)
+			first := mustAdmit(t, l, "acme")
+
+			parked, resume := make(chan struct{}), make(chan struct{})
+			// Only the first lookup parks. Not a sync.Once: its Do makes every later
+			// caller wait for the first to return, which here is the parked one.
+			var armed atomic.Bool
+			armed.Store(true)
+			occupancy.SetLookedUp(l, func(string) {
+				if armed.CompareAndSwap(true, false) {
+					close(parked)
+					<-resume
+				}
+			})
+			type result struct {
+				release func()
+				err     error
+			}
+			late := make(chan result, 1)
+			go func() {
+				release, err := l.Admit(context.Background(), "acme")
+				late <- result{release, err}
+			}()
+			<-parked
+
+			// The last holding goes; the entry the parked admission holds is forgotten.
+			first()
+			if shared {
+				l.Reconcile(context.Background(), false)
+			}
+			if n := occupancy.TrackedTenants(l); n != 0 {
+				t.Fatalf("the idle tenant was not forgotten (%d tracked), so this test drives nothing", n)
+			}
+			// A fresh admission creates the replacement entry and takes the only place.
+			mustAdmit(t, l, "acme")
+
+			close(resume)
+			var r result
+			select {
+			case r = <-late:
+			case <-time.After(5 * time.Second):
+				t.Fatal("the parked admission never finished")
+			}
+			if r.err == nil {
+				r.release()
+				t.Fatalf("the parked admission counted on the forgotten entry: two places held at an allowance of one")
+			}
+			if _, ok := limit.As(r.err); !ok {
+				t.Fatalf("want a limit refusal, got %v", r.err)
+			}
+			if got := l.Held("acme"); got != 1 {
+				t.Errorf("held %d, want 1", got)
+			}
+			if got := c.outcome(occupancy.Admitted) + c.outcome(occupancy.Unshared); got != 2 {
+				t.Errorf("%d admissions over the test, want 2 (the first and the replacement's)", got)
+			}
+		})
+	}
+}
+
+// Close deletes this replica's liveness key, and that delete is what gives back places
+// that were NEVER released: its lines in the document are still non-zero, so publishing
+// zero is not what frees them here. A peer that last read the key as alive trusts that
+// answer for its trust window and no longer; past it, and well inside the lease, the
+// places are free.
+func TestCloseGivesBackHoldingsThatWereNeverReleased(t *testing.T) {
+	w := newWorld()
+	leaving, _ := w.replica(2)
+	staying, _ := w.replica(2)
+	mustAdmit(t, leaving, "acme")
+	mustAdmit(t, leaving, "acme")
+	mustRefuse(t, staying, "acme")
+	leaving.Close(context.Background())
+	if documentTotal(t, w, "acme") != 2 {
+		t.Fatalf("the document reads %d, want the two unreleased places still written", documentTotal(t, w, "acme"))
+	}
+	// Past the peer-trust window (a sixth of the lease), far short of the lease itself.
+	w.clock.Advance(staying.RecoveryBound() - lease + time.Second)
+	mustAdmit(t, staying, "acme")
+	mustAdmit(t, staying, "acme")
+}

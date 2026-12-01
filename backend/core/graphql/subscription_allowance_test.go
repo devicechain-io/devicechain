@@ -13,6 +13,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -25,6 +26,7 @@ import (
 	"github.com/devicechain-io/dc-microservice/config"
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/kv"
+	"github.com/devicechain-io/dc-microservice/limit"
 	"github.com/devicechain-io/dc-microservice/occupancy"
 	"github.com/devicechain-io/dc-microservice/occupancy/occupancytest"
 )
@@ -505,4 +507,188 @@ func TestTheLedgerLeaseIsTheBucketLifetime(t *testing.T) {
 	b, ok := kv.Lookup(kv.BucketSubscriptionOccupancy)
 	require.True(t, ok)
 	assert.Equal(t, kv.SubscriptionOccupancyTTL, b.TTL)
+}
+
+// 🔴 A CLIENT MAY REUSE AN OPERATION ID THE MOMENT IT HAS COMPLETED THE OPERATION, while
+// that operation's pump is still unwinding. The old pump used to unregister by id alone,
+// so finishing late it took the NEW operation's registration with it: the replacement
+// was told `complete` while its stream ran on, a later client complete could not reach
+// it, and its place in the allowance was given back only when its stream happened to end.
+//
+// Deterministic, not a race to win: the old pump is held at the point where it
+// unregisters, the replacement is subscribed under the same id, and only then is the old
+// pump let go. The allowance is ONE, so the replacement is admitted only because the
+// client's complete gave the old operation's place back at once rather than when its
+// pump unwound.
+func TestAReusedOperationIDIsNotUnregisteredByTheOldPump(t *testing.T) {
+	rig := newAllowanceRig(t)
+	ledger := localLedger(1)
+	h, _, url := rig.replica(ledger)
+	exited := make(chan string, 8)
+	h.pumpExited = func(id string) { exited <- id }
+	draining, letGo := make(chan string, 1), make(chan struct{})
+	// Only the first pump parks. Not a sync.Once: its Do makes every later caller wait
+	// for the first to return, which here is the parked one.
+	var armed atomic.Bool
+	armed.Store(true)
+	h.pumpDraining = func(id string) {
+		if armed.CompareAndSwap(true, false) {
+			draining <- id
+			<-letGo
+		}
+	}
+	conn := rig.dial(url, "acme")
+
+	// readTick reads the next frame and requires it to be a tick for id.
+	readTick := func(id string) {
+		t.Helper()
+		msg := readMsg(t, conn)
+		require.Equal(t, msgNext, msg.Type, "got %s %s for %s", msg.Type, msg.Payload, msg.ID)
+		require.Equal(t, id, msg.ID)
+	}
+
+	writeMsg(t, conn, subscribeMsg("s", "subscription { ticks }", nil))
+	readTick("s")
+	writeMsg(t, conn, wsMessage{ID: "s", Type: msgComplete})
+	select {
+	case id := <-draining:
+		require.Equal(t, "s", id)
+	case <-time.After(5 * time.Second):
+		t.Fatal("the completed operation's pump never reached its teardown")
+	}
+
+	// The old pump is parked holding its own release; the replacement takes the id.
+	writeMsg(t, conn, subscribeMsg("s", "subscription { ticks }", nil))
+	readTick("s")
+	close(letGo)
+	waitCapacityPump(t, exited, "s")
+
+	// The replacement still delivers: no `complete` for it, and more ticks.
+	for i := 0; i < 3; i++ {
+		readTick("s")
+	}
+	require.Equal(t, 1, ledger.Held("acme"))
+
+	// A client complete still reaches it, and its place comes back exactly once.
+	writeMsg(t, conn, wsMessage{ID: "s", Type: msgComplete})
+	waitCapacityPump(t, exited, "s")
+	require.Equal(t, 0, ledger.Held("acme"))
+	// Exactly once: a second release would read -1 here, and admit two at an allowance
+	// of one below.
+	writeMsg(t, conn, subscribeMsg("x1", "subscription { held }", nil))
+	waitHeld(t, ledger, "acme", 1)
+	writeMsg(t, conn, subscribeMsg("x2", "subscription { held }", nil))
+	// A tick the replacement wrote before its complete was handled may still be queued.
+	for {
+		msg := readMsg(t, conn)
+		if msg.Type == msgNext && msg.ID == "s" {
+			continue
+		}
+		require.Equal(t, msgError, msg.Type, "got %s %s for %s", msg.Type, msg.Payload, msg.ID)
+		require.Equal(t, "x2", msg.ID)
+		break
+	}
+	require.Equal(t, 1, ledger.Held("acme"))
+	requireAlive(t, conn)
+}
+
+// countingStore is the in-memory store, counting the writes that keep a replica's count
+// alive: rewrites of liveness keys, and writes of tenant documents.
+type countingStore struct {
+	*occupancytest.Store
+	beats, docWrites atomic.Int64
+}
+
+func (s *countingStore) Put(ctx context.Context, key string, value []byte) error {
+	if strings.HasPrefix(key, "r.") {
+		s.beats.Add(1)
+	}
+	return s.Store.Put(ctx, key, value)
+}
+
+func (s *countingStore) Create(ctx context.Context, key string, value []byte) (uint64, error) {
+	if strings.HasPrefix(key, "t.") {
+		s.docWrites.Add(1)
+	}
+	return s.Store.Create(ctx, key, value)
+}
+
+func (s *countingStore) Update(ctx context.Context, key string, value []byte, rev uint64) (uint64, error) {
+	if strings.HasPrefix(key, "t.") {
+		s.docWrites.Add(1)
+	}
+	return s.Store.Update(ctx, key, value, rev)
+}
+
+// 🔴 THE MANAGER, NOT THE TEST, KEEPS A REPLICA'S PLACES ALIVE. Every other test of the
+// shared count calls Reconcile itself, so a manager that never started the background
+// reconcile passed them all, while in production its subscriptions' lines went unwritten,
+// expired with the lease, and let every other replica admit past the allowance.
+//
+// Driven through the real ExecuteInitialize/Start/Stop over a shared store that expires
+// entries on the wall clock, with a lease short enough to outlive several times in a few
+// seconds. Nothing here calls Reconcile.
+func TestTheManagerKeepsItsSharedPlacesAliveAndGivesThemBackOnStop(t *testing.T) {
+	const lease = 2400 * time.Millisecond
+	rig := newAllowanceRig(t)
+	store := &countingStore{Store: occupancytest.NewStore(occupancytest.WallClock(), lease)}
+
+	ms := &core.Microservice{InstanceId: "test", FunctionalArea: "allowance"}
+	ms.UseMetricsRegistry(prometheus.NewRegistry())
+	ms.InstanceConfiguration.Infrastructure.GraphQL.MaxSubscriptionsPerTenant = 2
+	res := &limitsResolver{entered: make(chan int64, 8)}
+	gql := &GraphQLManager{
+		Microservice:          ms,
+		Schema:                MustParseSchema(limitsSchema, res),
+		Gate:                  rig.gate,
+		Port:                  ephemeralPort,
+		SubscriptionOccupancy: store,
+		subscriptionLease:     lease,
+	}
+	require.NoError(t, gql.ExecuteInitialize(context.Background()))
+	require.NoError(t, gql.ExecuteStart(context.Background()))
+	stopped := false
+	t.Cleanup(func() {
+		if !stopped {
+			_ = gql.ExecuteStop(context.Background())
+		}
+	})
+	require.True(t, gql.subscriptions.Occupancy.Shared(), "the manager did not build its ledger over the store")
+
+	// Another replica of the instance, over the same store and lease.
+	other := occupancy.New(occupancy.Config{
+		What:     subscriptionsPerTenant,
+		Limit:    func(string) int { return 2 },
+		Store:    store,
+		LeaseTTL: lease,
+	})
+
+	url := "ws://" + gql.Server.Addr() + "/graphql"
+	conn := rig.dial(url, "acme")
+	writeMsg(t, conn, subscribeMsg("a", "subscription { held }", nil))
+	waitCapacityEntry(t, res, 1)
+	writeMsg(t, conn, subscribeMsg("b", "subscription { held }", nil))
+	waitCapacityEntry(t, res, 2)
+	beats, docs := store.beats.Load(), store.docWrites.Load()
+
+	// Three leases with nothing but the manager's own loop writing. Unrefreshed, the
+	// liveness key and both lines would be gone after the first.
+	time.Sleep(3 * lease)
+	assert.GreaterOrEqual(t, store.beats.Load()-beats, int64(2),
+		"the liveness key was not rewritten in the background")
+	assert.GreaterOrEqual(t, store.docWrites.Load()-docs, int64(2),
+		"the tenant's lines were not rewritten in the background")
+	_, err := other.Admit(context.Background(), "acme")
+	require.Error(t, err, "another replica admitted past the allowance while both subscriptions were open")
+	_, isLimit := limit.As(err)
+	require.True(t, isLimit, "want a limit refusal, got %v", err)
+	requireAlive(t, conn)
+
+	// An orderly stop gives both places back at once, well inside a lease.
+	require.NoError(t, gql.ExecuteStop(context.Background()))
+	stopped = true
+	for i := 0; i < 2; i++ {
+		_, err := other.Admit(context.Background(), "acme")
+		require.NoError(t, err, "place %d was not given back by the stop", i+1)
+	}
 }

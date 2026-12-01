@@ -25,15 +25,24 @@ var ErrDown = errors.New("occupancytest: store is down")
 
 // Clock is a clock a test moves by hand, safe to share between ledgers and a store.
 type Clock struct {
-	mu  sync.Mutex
-	now time.Time
+	mu   sync.Mutex
+	now  time.Time
+	wall bool
 }
 
 // NewClock starts a clock at an arbitrary fixed instant.
 func NewClock() *Clock { return &Clock{now: time.Unix(1_800_000_000, 0)} }
 
+// WallClock is a clock that reads the real time, for a test that drives a ledger's own
+// background timers (which run on the real clock) and needs the store to expire entries
+// on the same one. It cannot be moved.
+func WallClock() *Clock { return &Clock{wall: true} }
+
 // Now is the current instant.
 func (c *Clock) Now() time.Time {
+	if c.wall {
+		return time.Now()
+	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.now
@@ -41,6 +50,9 @@ func (c *Clock) Now() time.Time {
 
 // Advance moves the clock forward.
 func (c *Clock) Advance(d time.Duration) {
+	if c.wall {
+		panic("occupancytest: a wall clock cannot be advanced")
+	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.now = c.now.Add(d)

@@ -123,6 +123,11 @@ type Ledger struct {
 	beatAt  time.Time       // when this replica's liveness key was last written
 	stop    chan struct{}
 	done    chan struct{}
+
+	// lookedUp, when set, is called by lock between fetching a tenant's entry and locking
+	// it. Nil in production; a test parks an admission there to drive the forget-vs-admit
+	// race deterministically (see export_test.go).
+	lookedUp func(name string)
 }
 
 type tenant struct {
@@ -272,6 +277,13 @@ func (l *Ledger) lock(name string) *tenant {
 			l.tenants[name] = t
 		}
 		l.mu.Unlock()
+		if l.lookedUp != nil {
+			l.lookedUp(name)
+		}
+		// 🔴 THE ENTRY MAY HAVE BEEN FORGOTTEN BETWEEN THE LOOKUP AND THIS LOCK, by the
+		// release of the tenant's last holding. Counting on it then would count the
+		// tenant in two places, this stale entry and the one the next admission creates,
+		// and each would admit up to the allowance.
 		t.mu.Lock()
 		if !t.gone {
 			return t

@@ -4,6 +4,8 @@
 package graphql
 
 import (
+	"time"
+
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promauto"
 
@@ -33,6 +35,15 @@ const subscriptionsPerTenant = "subscriptions per tenant"
 // a function of the tenant on purpose: a tenant tier that carries its own number changes
 // what that function answers and nothing else here.
 func NewSubscriptionLedger(store occupancy.Store, maxPerTenant int) *occupancy.Ledger {
+	return newSubscriptionLedger(store, maxPerTenant, 0)
+}
+
+// newSubscriptionLedger is NewSubscriptionLedger with the lease a test may shorten; zero
+// is the bucket's entry lifetime.
+func newSubscriptionLedger(store occupancy.Store, maxPerTenant int, lease time.Duration) *occupancy.Ledger {
+	if lease <= 0 {
+		lease = kv.SubscriptionOccupancyTTL
+	}
 	if maxPerTenant <= 0 {
 		maxPerTenant = config.DefaultGraphQLMaxSubscriptionsPerTenant
 	}
@@ -40,7 +51,7 @@ func NewSubscriptionLedger(store occupancy.Store, maxPerTenant int) *occupancy.L
 		What:     subscriptionsPerTenant,
 		Limit:    func(string) int { return maxPerTenant },
 		Store:    store,
-		LeaseTTL: kv.SubscriptionOccupancyTTL,
+		LeaseTTL: lease,
 		OnAdmission: func(o occupancy.Outcome) {
 			subscriptionAdmissions.WithLabelValues(string(o)).Inc()
 		},

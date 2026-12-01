@@ -12,3 +12,7 @@ func TrackedTenants(l *Ledger) int {
 
 // TenantKey is the store key of a tenant's document.
 func TenantKey(name string) string { return tenantKey(name) }
+
+// SetLookedUp installs the hook lock calls between fetching a tenant's entry and locking
+// it. Install it before the ledger is shared between goroutines.
+func SetLookedUp(l *Ledger, fn func(name string)) { l.lookedUp = fn }
