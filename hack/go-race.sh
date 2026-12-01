@@ -726,7 +726,7 @@ do_module() {
   #   race: PARTIAL <module> -- go test -race ... <packages> (...)
   #   race: SKIPPED <module> -- pull request: ...
   #
-  # A narrowed scope on any event but a pull request is refused: main's full race is the net
+  # A narrowed scope on any event but a pull request is refused: the merge queue's full race is the net
   # that catches what a pull request's narrowed one did not reach, so it must never narrow.
   local scope="${DC_RACE_SCOPE:-all}"
   case "$scope" in
