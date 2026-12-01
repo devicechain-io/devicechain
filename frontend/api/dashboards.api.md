@@ -392,6 +392,15 @@ export declare const CANVAS_DENSITIES: readonly [
 ];
 ```
 
+## `.:CANVAS_PALETTES`
+
+```ts
+export declare const CANVAS_PALETTES: readonly [
+    'standard',
+    'operator'
+];
+```
+
 ## `.:COMMAND_STATUSES`
 
 ```ts
@@ -420,6 +429,7 @@ export declare const CURRENT_SCHEMA_VERSION = 3;
 export interface Canvas {
     background?: CanvasBackground;
     density?: CanvasDensity;
+    palette?: CanvasPalette;
     grid: CanvasGrid;
     sizing: CanvasSizing;
     breakpoints: Breakpoints;
@@ -459,6 +469,12 @@ export interface CanvasGrid {
         left: GridLength;
     };
 }
+```
+
+## `.:CanvasPalette`
+
+```ts
+export type CanvasPalette = (typeof CANVAS_PALETTES)[number];
 ```
 
 ## `.:CanvasSizing`
@@ -702,6 +718,12 @@ export interface ConstBinding<T> {
 
 ```ts
 export declare const DEFAULT_CANVAS_DENSITY: CanvasDensity;
+```
+
+## `.:DEFAULT_CANVAS_PALETTE`
+
+```ts
+export declare const DEFAULT_CANVAS_PALETTE: CanvasPalette;
 ```
 
 ## `.:DEFAULT_GRID`
@@ -3263,6 +3285,12 @@ export declare function isCancellableCommandStatus(status: string): boolean;
 export declare function isCanvasDensity(value: unknown): value is CanvasDensity;
 ```
 
+## `.:isCanvasPalette`
+
+```ts
+export declare function isCanvasPalette(value: unknown): value is CanvasPalette;
+```
+
 ## `.:isDirty`
 
 ```ts
@@ -3677,6 +3705,12 @@ export declare function setCanvasDensity(def: DashboardDefinition, density: Canv
 
 ```ts
 export declare function setCanvasGrid(def: DashboardDefinition, patch: Partial<CanvasGrid>): DashboardDefinition;
+```
+
+## `.:setCanvasPalette`
+
+```ts
+export declare function setCanvasPalette(def: DashboardDefinition, palette: CanvasPalette): DashboardDefinition;
 ```
 
 ## `.:setCanvasSizing`

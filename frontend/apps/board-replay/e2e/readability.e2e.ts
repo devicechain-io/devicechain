@@ -50,10 +50,11 @@ const keyOf = (board: string, width: number, f: Finding) =>
 
 const describeFinding = (f: Finding) => `${f.detail} [widget box ${JSON.stringify(f.box)}]`;
 
-// Load a board on the gate page and measure it once it has settled.
-async function measure(page: Page, board: string, width: number, theme: string, ready?: string) {
+// Load a board on the gate page and measure it once it has settled. `palette` draws it in that
+// palette (the gate page's `&palette=`); omitted, the board's own.
+async function measure(page: Page, board: string, width: number, theme: string, ready?: string, palette?: string) {
   await page.setViewportSize({ width, height: HEIGHT });
-  await page.goto(`/e2e/page/gate.html?board=${board}&theme=${theme}`);
+  await page.goto(`/e2e/page/gate.html?board=${board}&theme=${theme}${palette ? `&palette=${palette}` : ''}`);
   await page.waitForFunction(() => document.documentElement.dataset.gate !== undefined);
   const state = await page.evaluate(() => ({ ...document.documentElement.dataset }));
   expect(state.gate, `the gate page could not draw ${board}: ${state.gateError}`).toBe('ready');
@@ -120,7 +121,7 @@ async function measure(page: Page, board: string, width: number, theme: string, 
     await page.evaluate(() => new Promise<void>((done) => requestAnimationFrame(() => requestAnimationFrame(() => done()))));
   }
   await page.screenshot({
-    path: path.join(test.info().project.outputDir, 'readability', `${board.replace('/', '-')}-${width}-${theme}.png`),
+    path: path.join(test.info().project.outputDir, 'readability', `${board.replace('/', '-')}-${width}-${theme}${palette ? `-${palette}` : ''}.png`),
   });
   return result;
 }
@@ -336,6 +337,94 @@ for (const width of WIDTHS) {
       // Every finding names its widget's box.
       for (const f of findings) expect(f.box.w * f.box.h, where).toBeGreaterThan(0);
     }
+  });
+}
+
+// ---- The operator palette ------------------------------------------------------------
+//
+// The widget lab gallery (every built-in widget, the synthetic source's constant readings) in the
+// operator palette, light and dark. It must read as cleanly as it does in the standard palette, and
+// what the palette promises is checked in the browser, on the colours actually computed:
+//   - SCOPED: the board carries the palette; <html> and <body> do not, and the page ground keeps
+//     the standard palette's colour;
+//   - NORMAL IS GREY: every piece of HTML text on the board is drawn in an achromatic colour unless
+//     it is one of the severity colours (or `destructive`, the critical hue) the board resolves;
+//   - FOCUS IS VISIBLE: the first control reached with Tab draws the palette's 3 px outline.
+// One width is enough for the colour checks; the per-width layout is the sim-board loop's job.
+
+const OPERATOR_HUES = ['sev-critical', 'sev-major', 'sev-minor', 'sev-warning', 'destructive'];
+
+for (const theme of THEMES) {
+  test(`the widget lab gallery in the operator palette reads cleanly and keeps colour for alarms (${theme})`, async ({ page }) => {
+    const { findings } = await measure(page, 'sim/wl-gallery', 960, theme, undefined, 'operator');
+    const fresh = findings
+      .map((f) => keyOf('wl-gallery', 960, f))
+      .filter((k) => !KNOWN_FAILURES.has(k));
+    expect(fresh, 'readability findings in the operator palette').toEqual([]);
+
+    const report = await page.evaluate((hues) => {
+      const board = document.querySelector<HTMLElement>('[data-palette]');
+      if (!board) return { error: 'no board' };
+      const probe = document.createElement('span');
+      board.appendChild(probe);
+      const rgbOf = (value: string) => {
+        probe.style.color = '';
+        probe.style.color = value;
+        const m = /rgba?\(([\d.]+),\s*([\d.]+),\s*([\d.]+)/.exec(getComputedStyle(probe).color);
+        return m ? [Number(m[1]), Number(m[2]), Number(m[3])] : null;
+      };
+      const parse = (value: string) => {
+        const m = /rgba?\(([\d.]+),\s*([\d.]+),\s*([\d.]+)(?:,\s*([\d.]+))?/.exec(value);
+        return m ? { rgb: [Number(m[1]), Number(m[2]), Number(m[3])], alpha: m[4] === undefined ? 1 : Number(m[4]) } : null;
+      };
+      const boardStyle = getComputedStyle(board);
+      const allowed = hues.map((h) => rgbOf(`hsl(${boardStyle.getPropertyValue(`--${h}`).trim()})`)).filter((c) => c !== null);
+      probe.remove();
+      const chromatic = (c: number[]) => Math.max(...c) - Math.min(...c) > 4;
+      const near = (a: number[], b: number[]) => a.every((v, i) => Math.abs(v - b[i]) <= 3);
+      const offenders: string[] = [];
+      const walker = document.createTreeWalker(board, NodeFilter.SHOW_TEXT);
+      for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+        const el = node.parentElement;
+        if (!el || !node.textContent?.trim() || el.closest('.maplibregl-control-container')) continue;
+        if (el.closest('svg')) continue;
+        const color = parse(getComputedStyle(el).color);
+        if (!color || color.alpha === 0 || !chromatic(color.rgb)) continue;
+        if (allowed.some((a) => near(color.rgb, a))) continue;
+        offenders.push(`${node.textContent.trim().slice(0, 40)} -> ${getComputedStyle(el).color} in ${el.closest('[data-widget]')?.getAttribute('data-widget')}`);
+      }
+      return {
+        boardClass: board.className,
+        htmlClass: document.documentElement.className,
+        bodyClass: document.body.className,
+        boardBg: getComputedStyle(board).backgroundColor,
+        bodyBg: getComputedStyle(document.body).backgroundColor,
+        allowed: allowed.length,
+        offenders,
+      };
+    }, OPERATOR_HUES);
+    expect(report.error).toBeUndefined();
+    expect(report.boardClass).toContain('dc-theme-operator');
+    expect(report.htmlClass ?? '').not.toContain('dc-theme-operator');
+    expect(report.bodyClass ?? '').not.toContain('dc-theme-operator');
+    expect(report.allowed, 'every severity hue resolved on the board').toBe(OPERATOR_HUES.length);
+    expect(report.boardBg, 'the board paints its own ground, not the page').not.toBe(report.bodyBg);
+    expect(report.offenders, 'text in a colour that is not a severity').toEqual([]);
+
+    // Focus: Tab into the board and read the outline the palette draws.
+    let outline: { inBoard: boolean; style: string; width: string } | null = null;
+    for (let i = 0; i < 60 && !outline?.inBoard; i++) {
+      await page.keyboard.press('Tab');
+      outline = await page.evaluate(() => {
+        const el = document.activeElement;
+        const inBoard = !!el && !!el.closest('[data-palette="operator"]') && el !== document.body;
+        const cs = el ? getComputedStyle(el) : null;
+        return { inBoard, style: cs?.outlineStyle ?? '', width: cs?.outlineWidth ?? '' };
+      });
+    }
+    expect(outline?.inBoard, 'Tab reached a control on the board').toBe(true);
+    expect(outline?.style).toBe('solid');
+    expect(outline?.width).toBe('3px');
   });
 }
 

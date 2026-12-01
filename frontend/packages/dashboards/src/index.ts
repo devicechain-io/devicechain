@@ -169,6 +169,12 @@ export {
   isCanvasDensity,
   type CanvasDensity,
 } from './types';
+export {
+  CANVAS_PALETTES,
+  DEFAULT_CANVAS_PALETTE,
+  isCanvasPalette,
+  type CanvasPalette,
+} from './types';
 export { sameLabel } from './same-label';
 
 export { ConnectionTracker, OFFLINE_AFTER_MS, type ConnectionHandle, type HubConnectionState } from './connection';
@@ -267,6 +273,7 @@ export {
   setCanvasGrid,
   setCanvasSizing,
   setCanvasDensity,
+  setCanvasPalette,
   updateWidget,
   addWidget,
   canHostRelative,

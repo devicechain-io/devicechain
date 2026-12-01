@@ -261,6 +261,7 @@ export interface DashboardRendererProps {
     timeZone?: string;
     themeRoot?: Element;
     density?: CanvasDensity;
+    palette?: CanvasPalette;
     timeRange?: TimeRangeState;
 }
 ```

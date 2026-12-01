@@ -22,6 +22,7 @@ import {
   createEntityLister,
   duplicateWidget,
   DEFAULT_CANVAS_DENSITY,
+  DEFAULT_CANVAS_PALETTE,
   effectiveBindings,
   fitToLimits,
   isDirty,
@@ -36,6 +37,7 @@ import {
   serializeWidgetClipboard,
   setCanvasGrid,
   setCanvasDensity,
+  setCanvasPalette,
   setBoardTimeRange,
   setCanvasSizing,
   setSlotScope,
@@ -55,6 +57,7 @@ import {
   TIME_RANGE_PRESETS,
   timeRangeLinkFromSearch,
   type CanvasDensity,
+  type CanvasPalette,
   type CanvasSizing,
   type ConcreteSelector,
   type DashboardDefinition,
@@ -237,6 +240,22 @@ function CanvasSettings({
           ]}
           value={definition.canvas.density ?? DEFAULT_CANVAS_DENSITY}
           onChange={(v) => commit(setCanvasDensity(definition, v as CanvasDensity), 'density')}
+          allowClear={false}
+          className="h-9 w-36"
+        />
+      </div>
+      <div className="flex items-center gap-2">
+        <label className="text-sm text-muted-foreground">{t('workspacePalette')}</label>
+        <Combobox
+          options={[
+            // The values are the CanvasPalette discriminants, not user text.
+            // eslint-disable-next-line i18next/no-literal-string
+            { value: 'standard', label: t('workspacePaletteStandard') },
+            // eslint-disable-next-line i18next/no-literal-string
+            { value: 'operator', label: t('workspacePaletteOperator') },
+          ]}
+          value={definition.canvas.palette ?? DEFAULT_CANVAS_PALETTE}
+          onChange={(v) => commit(setCanvasPalette(definition, v as CanvasPalette), 'palette')}
           allowClear={false}
           className="h-9 w-36"
         />

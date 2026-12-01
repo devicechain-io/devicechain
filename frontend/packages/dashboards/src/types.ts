@@ -531,10 +531,27 @@ export function isCanvasDensity(value: unknown): value is CanvasDensity {
   return typeof value === 'string' && (CANVAS_DENSITIES as readonly string[]).includes(value);
 }
 
+// The colour palette a board is drawn in. `standard` is the host's own tokens (light or dark) and
+// is the default, not written when it is the choice. `operator` is a high-performance operator
+// palette following ISA-101 principles: greys for everything in its normal state, colour kept for
+// the abnormal severities alone, a strong visible focus ring. It is SCOPED to the board (the
+// renderer puts it on the board's own element), so it never restyles the page around it, and it
+// follows the enclosing light/dark choice. A viewer can override it (the /dash app's `?palette=`),
+// so this is the AUTHORED default.
+export const CANVAS_PALETTES = ['standard', 'operator'] as const;
+export type CanvasPalette = (typeof CANVAS_PALETTES)[number];
+export const DEFAULT_CANVAS_PALETTE: CanvasPalette = 'standard';
+
+export function isCanvasPalette(value: unknown): value is CanvasPalette {
+  return typeof value === 'string' && (CANVAS_PALETTES as readonly string[]).includes(value);
+}
+
 export interface Canvas {
   background?: CanvasBackground;
   // Absent = `comfortable`.
   density?: CanvasDensity;
+  // Absent = `standard`.
+  palette?: CanvasPalette;
   grid: CanvasGrid;
   sizing: CanvasSizing;
   breakpoints: Breakpoints;

@@ -28,9 +28,10 @@ import {
   type PlacedGrid,
 } from './grid';
 import { lintLayout, RELATIVE_PROBE_CELLS, type SpanLimits } from './layout-lint';
-import { DEFAULT_CANVAS_DENSITY } from './types';
+import { DEFAULT_CANVAS_DENSITY, DEFAULT_CANVAS_PALETTE } from './types';
 import type {
   CanvasDensity,
+  CanvasPalette,
   CanvasGrid,
   CanvasSizing,
   DashboardDefinition,
@@ -265,6 +266,13 @@ export function setCanvasSizing(def: DashboardDefinition, sizing: CanvasSizing):
 export function setCanvasDensity(def: DashboardDefinition, density: CanvasDensity): DashboardDefinition {
   const { density: _prev, ...rest } = def.canvas;
   return { ...def, canvas: density === DEFAULT_CANVAS_DENSITY ? rest : { ...rest, density } };
+}
+
+// setCanvasPalette sets the authored palette. `standard` (the default) is stored as absent so a
+// board nobody re-themed serializes exactly as before.
+export function setCanvasPalette(def: DashboardDefinition, palette: CanvasPalette): DashboardDefinition {
+  const { palette: _prev, ...rest } = def.canvas;
+  return { ...def, canvas: palette === DEFAULT_CANVAS_PALETTE ? rest : { ...rest, palette } };
 }
 
 // updateWidget replaces the widget with the matching id, returning a new definition.

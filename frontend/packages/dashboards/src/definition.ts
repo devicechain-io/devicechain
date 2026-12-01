@@ -27,6 +27,7 @@ import {
   THEME_COLOR_TOKENS,
   WIDGET_TYPES,
   isCanvasDensity,
+  isCanvasPalette,
   type AnchorTarget,
   type BoardTimeRange,
   type Breakpoints,
@@ -511,6 +512,7 @@ function parseCanvas(raw: unknown): Canvas {
   // An unknown value falls back to the default (absent) rather than failing the parse: a
   // definition written by a newer release still renders.
   if (isCanvasDensity(rec.density)) canvas.density = rec.density;
+  if (isCanvasPalette(rec.palette)) canvas.palette = rec.palette;
   if (isRecord(rec.background)) {
     const { color, imageUrl } = rec.background;
     canvas.background = {
