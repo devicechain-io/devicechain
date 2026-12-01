@@ -61,6 +61,9 @@ type Api struct {
 	LockTimeout time.Duration
 
 	admission Admission
+	// previews is the previews' own per-tenant slot (Preview), apart from admission so that a
+	// read never refuses a publish.
+	previews Admission
 	// betweenPhases runs after Phase A decided and before Phase B opens its transaction. Tests
 	// use it to interleave a competing writer; nil in production.
 	betweenPhases func()
