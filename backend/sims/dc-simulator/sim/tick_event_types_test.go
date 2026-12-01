@@ -8,9 +8,14 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"sort"
+	"strings"
 	"sync"
 	"testing"
+	"time"
+
+	"github.com/devicechain-io/dc-microservice/userclient"
 )
 
 // TickEmitsNonMeasurementEvents is a declaration, and a declaration nobody checks drifts:
@@ -19,20 +24,15 @@ import (
 // here is ticked against a capturing ingress, over its own expanded devices, and the
 // event types that reached the wire must agree with what its manifest declares.
 func TestTickEventTypesMatchTheDeclaration(t *testing.T) {
-	checked, mixed := 0, 0
+	eligible, checked, mixed := 0, 0, 0
 	for _, id := range ManifestIds() {
 		m, _ := ScenarioManifest(id)
 		if m.DevicesPublishTheirOwnTelemetry {
 			continue // Tick emits nothing by design; nothing to compare.
 		}
+		eligible++
 		t.Run(id, func(t *testing.T) {
-			types, partial := tickEventTypes(t, id)
-			if partial && len(types) == 0 {
-				// harborpulse's beats call the platform before anything is emitted, so a bare
-				// ingress sees nothing; its declaration is read from its source (a Location
-				// pass in Tick) rather than from a run.
-				t.Skip("the tick needs a platform session before it emits; not checkable against a bare ingress")
-			}
+			types := tickEventTypes(t, id)
 			if len(types) == 0 {
 				t.Fatalf("one tick posted no events at all, so this check compares nothing")
 			}
@@ -41,20 +41,6 @@ func TestTickEventTypesMatchTheDeclaration(t *testing.T) {
 				if typ != measurementEventType {
 					nonMeasurement = true
 				}
-			}
-			// A tick that needs more than an ingress (harborpulse's beats call the platform's
-			// GraphQL) stops part-way here, so only what it DID post can be held against the
-			// declaration: a non-Measurement seen must be declared; a declaration not seen
-			// is not evidence of anything.
-			if partial {
-				if nonMeasurement && !m.TickEmitsNonMeasurementEvents {
-					t.Errorf("one (partial) tick posted event types %v, but the manifest declares "+
-						"TickEmitsNonMeasurementEvents=false", sortedKeys(types))
-				}
-				if !nonMeasurement {
-					t.Logf("the tick stopped before posting anything but Measurements; only the false direction is checked")
-				}
-				return
 			}
 			if nonMeasurement != m.TickEmitsNonMeasurementEvents {
 				t.Errorf("one tick posted event types %v, but the manifest declares "+
@@ -66,48 +52,80 @@ func TestTickEventTypesMatchTheDeclaration(t *testing.T) {
 			}
 		})
 	}
-	// Negative control: counting only fully-run ticks, with no mixed scenario among them the
-	// declaration would be checked only in its false direction.
-	if checked == 0 || mixed == 0 {
-		t.Fatalf("checked %d scenarios, %d declaring non-Measurement events: the check is vacuous", checked, mixed)
+	// Negative control: with no mixed scenario among them the declaration would be checked
+	// only in its false direction.
+	// Every emitting scenario must have been compared — none dropped out quietly.
+	if checked == 0 || mixed == 0 || checked != eligible {
+		t.Fatalf("checked %d of %d emitting scenarios, %d declaring non-Measurement events: the check is vacuous or incomplete",
+			checked, eligible, mixed)
 	}
 }
 
-// tickEventTypes runs one tick and returns the event types it posted, and whether the tick
-// stopped part-way (a panic for want of a platform session the bare ingress cannot give).
-func tickEventTypes(t *testing.T, id string) (types map[string]int, partial bool) {
+// tickEventTypes runs one whole tick against a fake platform and returns the event types
+// that reached the ingress. The fake is one server playing every endpoint a tick may call:
+// the ingress records each event's type, the user API signs the session in, and every
+// other GraphQL call is answered with empty data. A scenario whose tick also drives the
+// platform (harborpulse's beats, its day's jobs) therefore runs to the end, failing those
+// calls as errors the tick logs, rather than stopping before it emits — so every
+// scenario's declaration is checked against a complete tick. A panic fails the test.
+func tickEventTypes(t *testing.T, id string) map[string]int {
 	t.Helper()
 	driver, err := NewSim(id, 7, Load{})
 	if err != nil {
 		t.Fatal(err)
 	}
 	var mu sync.Mutex
-	types = map[string]int{}
-	rt := fakeIngress(t, 0, func(w http.ResponseWriter, r *http.Request) {
+	types := map[string]int{}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		raw, _ := io.ReadAll(r.Body)
-		var env struct {
-			EventType string `json:"eventType"`
-		}
-		if err := json.Unmarshal(raw, &env); err == nil && env.EventType != "" {
-			mu.Lock()
-			types[env.EventType]++
-			mu.Unlock()
-		}
-		w.WriteHeader(http.StatusAccepted)
-	})
-	rt.Devices = driver.Manifest().Expand(7)
-	func() {
-		defer func() {
-			if r := recover(); r != nil {
-				partial = true
-				t.Logf("the tick stopped part-way: %v", r)
+		if strings.HasSuffix(r.URL.Path, "/events") {
+			var env struct {
+				EventType string `json:"eventType"`
 			}
-		}()
-		_ = driver.Tick(context.Background(), rt)
-	}()
+			if err := json.Unmarshal(raw, &env); err == nil && env.EventType != "" {
+				mu.Lock()
+				types[env.EventType]++
+				mu.Unlock()
+			}
+			w.WriteHeader(http.StatusAccepted)
+			return
+		}
+		var req struct {
+			Query string `json:"query"`
+		}
+		_ = json.Unmarshal(raw, &req)
+		data := map[string]any{}
+		switch {
+		case strings.Contains(req.Query, "login("):
+			data["login"] = map[string]any{"identityToken": "identity"}
+		case strings.Contains(req.Query, "selectTenant("), strings.Contains(req.Query, "refresh("):
+			field := "selectTenant"
+			if strings.Contains(req.Query, "refresh(") {
+				field = "refresh"
+			}
+			data[field] = map[string]any{"accessToken": "access", "refreshToken": "refresh", "expiresAt": "2099-01-01T00:00:00Z"}
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{"data": data})
+	}))
+	t.Cleanup(srv.Close)
+	rt := &Runtime{
+		Tenant: "acme", InstanceId: "sim", HTTPClient: srv.Client(),
+		Devices: driver.Manifest().Expand(7),
+		Endpoints: Endpoints{
+			UserGraphQL: srv.URL, DeviceMgmtGraphQL: srv.URL, DashboardMgmtGraphQL: srv.URL, Ingress: srv.URL,
+			EventMgmtWS: srv.URL, EventProcessingWS: srv.URL, EventProcessingGraphQL: srv.URL,
+			CommandMgmtGraphQL: srv.URL, DeviceStateGraphQL: srv.URL, OutboundConnectorsGraphQL: srv.URL,
+			NotificationMgmtGraphQL: srv.URL, Integrations: srv.URL + "/ingest", UpdateMgmtGraphQL: srv.URL,
+		},
+		Session: userclient.NewTenantSession(srv.Client(), srv.URL, "sim@example.invalid", "pw", "acme"),
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	_ = driver.Tick(ctx, rt)
 	mu.Lock()
 	defer mu.Unlock()
-	return types, partial
+	return types
 }
 
 func sortedKeys(m map[string]int) []string {
