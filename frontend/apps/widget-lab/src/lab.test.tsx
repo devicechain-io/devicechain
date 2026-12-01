@@ -7,6 +7,7 @@
 import { acmeTankWidget } from '@devicechain/host-widgets/fixtures/acme-tank';
 import { defineWidget, type ErasedWidgetDefinition } from '@devicechain/widget-sdk';
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
+import { Component, memo } from 'react';
 import { existsSync, realpathSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -129,6 +130,55 @@ describe('failure containment', () => {
     await settle();
     expect(screen.queryByRole('alert')).toBeNull();
     expect(screen.getAllByTestId(`acme-tank-${LAB_WIDGET_ID}`)).toHaveLength(2);
+  });
+});
+
+// A widget may be a memo, forwardRef or lazy object, or a class: the registry accepts all of them
+// and the host renders them as elements. The lab wraps the selected widget for its error state,
+// and must render each form exactly as the host would, in every state.
+describe('component forms', () => {
+  function formWidget(id: string, component: ErasedWidgetDefinition['implementation']['component']): ErasedWidgetDefinition {
+    return {
+      descriptor: { ...contextProbeWidget.descriptor, id },
+      implementation: { ...contextProbeWidget.implementation, component },
+    } as ErasedWidgetDefinition;
+  }
+
+  const MemoProbe = memo(function MemoProbe() {
+    return <span data-testid="form-probe">memo</span>;
+  });
+
+  class ClassProbe extends Component {
+    render() {
+      return <span data-testid="form-probe">class</span>;
+    }
+  }
+
+  const forms: Array<[string, ErasedWidgetDefinition]> = [
+    ['a memo component', formWidget('lab/memo-probe', MemoProbe as never)],
+    ['a class component', formWidget('lab/class-probe', ClassProbe as never)],
+  ];
+
+  it.each(forms)('renders %s in both panes, and recovers it after the error state', async (_, widget) => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    render(<Lab widgets={[widget]} />);
+    await settle();
+    const expectRendered = () => {
+      for (const pane of ['pane-dark', 'pane-light']) {
+        expect(within(screen.getByTestId(pane)).queryByRole('alert')).toBeNull();
+        expect(within(screen.getByTestId(pane)).getByTestId('form-probe')).toBeTruthy();
+      }
+    };
+    expectRendered();
+
+    fireEvent.change(screen.getByLabelText('State'), { target: { value: 'error' } });
+    await settle();
+    expect(screen.getAllByText(LAB_FAULT_MESSAGE)).toHaveLength(2);
+    expect(screen.queryByTestId('form-probe')).toBeNull();
+
+    fireEvent.change(screen.getByLabelText('State'), { target: { value: 'sample' } });
+    await settle();
+    expectRendered();
   });
 });
 
