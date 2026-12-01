@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/devicechain-io/dc-microservice/auth"
 	"github.com/devicechain-io/dc-microservice/control"
 	"github.com/devicechain-io/dc-microservice/entity"
 	"gorm.io/gorm"
@@ -284,14 +285,24 @@ func controlMaterializedScopes(tx *gorm.DB, groupTokens []string) (map[string]bo
 	return out, nil
 }
 
-// ControlClaimScopeStates says, for each claim by token, whether its scope resolves now: a
-// device claim while its device exists, a group-version claim while that version's membership
-// is materialized. A scope kind this build does not know is UNRESOLVED. It is a read, on the
-// reader's lock-free transaction, and repairs nothing.
+// ControlClaimScopeStates says, for each claim by token, whether its scope resolves now FOR THE
+// CALLER: a device claim while its device exists, a group-version claim while that version's
+// membership is materialized. A scope kind this build does not know is UNRESOLVED. It is a
+// read, on the reader's lock-free transaction, and repairs nothing.
+//
+// 🔴 A claim stays visible to a member with limited access by the anchors stamped at placement,
+// so such a member can still read a claim whose device has since left its part of the tenant.
+// The state must not tell it that device still exists: the device is looked up under the
+// caller's own scope, and one it cannot see is UNRESOLVED exactly as a deleted one. A group
+// version is likewise RESOLVED for a limited member only while the group is one of its anchors.
 func (api *Api) ControlClaimScopeStates(ctx context.Context, claims []ControlClaim) (map[string]ControlScopeState, error) {
 	out := make(map[string]ControlScopeState, len(claims))
 	if len(claims) == 0 {
 		return out, nil
+	}
+	limited, _ := auth.ScopeFromContext(ctx)
+	groupHidden := func(token string) bool {
+		return limited.IsScoped() && !slices.Contains(limited.Anchors(), groupAnchor(token))
 	}
 	err := api.controlReadTx(ctx, func(tx *gorm.DB) error {
 		var deviceIDs []uint
@@ -305,19 +316,23 @@ func (api *Api) ControlClaimScopeStates(ctx context.Context, claims []ControlCla
 					deviceIDs = append(deviceIDs, uint(id))
 				}
 			case ControlScopeGroupVersion:
-				if token, _, ok := parseControlGroupScopeRef(c.ScopeRef); ok && !slices.Contains(tokens, token) {
+				// A group that is not this caller's is never looked up, so its version stays
+				// unresolved, as one that is gone.
+				if token, _, ok := parseControlGroupScopeRef(c.ScopeRef); ok && !groupHidden(token) && !slices.Contains(tokens, token) {
 					tokens = append(tokens, token)
 				}
 			}
 		}
 		devices := map[string]bool{}
 		if len(deviceIDs) > 0 {
-			var ids []uint
-			if err := tx.Model(&Device{}).Where("id IN ?", deviceIDs).Pluck("id", &ids).Error; err != nil {
+			// Under the caller's own context, inside the reader's transaction: the scope rule
+			// decides which of the devices this caller is told exist.
+			var visible []Device
+			if err := tx.WithContext(ctx).Select("id").Where("id IN ?", deviceIDs).Find(&visible).Error; err != nil {
 				return err
 			}
-			for _, id := range ids {
-				devices[controlDeviceScopeRef(id)] = true
+			for _, d := range visible {
+				devices[controlDeviceScopeRef(d.ID)] = true
 			}
 		}
 		materialized := map[string]bool{}

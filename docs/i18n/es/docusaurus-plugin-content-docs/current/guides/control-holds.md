@@ -83,7 +83,7 @@ query {
 
 `controlClaims` lista las reclamaciones de la más reciente a la más antigua y se puede acotar a un `scope`; `controlClaim(token)` lee una, liberada o no, y responde null para un token que no nombra nada que puedas ver. Las reclamaciones nunca se eliminan. `acquiredGeneration` y `releasedGeneration` son cadenas decimales: son contadores de 64 bits que ordenan los cambios de reclamaciones de un inquilino.
 
-El `scopeState` de una reclamación indica si su ámbito se puede resolver a dispositivos en este momento. `RESOLVED` es la respuesta normal. `UNRESOLVED` significa que no se sabe qué dispositivos cubre la reclamación, nunca que no cubre ninguno: una reclamación sobre un dispositivo que ya no existe, o sobre una versión de grupo cuya pertenencia resuelta falta, que la plataforma restaura para una retención activa en aproximadamente un minuto. Leerlo no repara nada.
+El `scopeState` de una reclamación indica si su ámbito se puede resolver a dispositivos en este momento. `RESOLVED` es la respuesta normal. `UNRESOLVED` significa que no se sabe qué dispositivos cubre la reclamación, nunca que no cubre ninguno: una reclamación sobre un dispositivo que ya no existe, o sobre una versión de grupo cuya pertenencia resuelta falta, que la plataforma restaura para una retención activa en aproximadamente un minuto. Leerlo no repara nada. Para un miembro con acceso limitado, un dispositivo o grupo que ya no está dentro de su acceso responde `UNRESOLVED`, exactamente igual que uno que ya no existe.
 
 ## Preguntar qué diría la admisión {#admission}
 
@@ -125,6 +125,8 @@ Requiere `device:read`. `pointKey` es la clave de atributo o la clave de comando
 Solo `EVALUATED` es evidencia. Trata los otros tres estados, y cualquier estado o resultado que no reconozcas, como ausencia de evidencia en cualquier sentido, nunca como una admisión.
 
 `claimToken` solo se comunica a quien podría leer esa reclamación mediante `controlClaim`: es null sin `control:hold`, y null para un miembro con acceso limitado cuando la reclamación queda fuera de él. El resultado y el código se comunican igualmente. Un dispositivo fuera del acceso de un miembro limitado responde `DEVICE_NOT_FOUND`, exactamente igual que uno que no existe.
+
+**Sin `control:hold`, a un miembro con acceso limitado solo se le responde a partir de las reclamaciones dentro de su acceso.** Una reclamación fuera de él, resuelta o no, no interviene en las entradas de ese miembro, exactamente como si nunca se hubiera colocado, y `claimGeneration` es null para ese miembro, porque el contador avanza con cada cambio de reclamación del inquilino. A un servicio de la plataforma y a cualquier llamante con `control:hold` se les responde a partir de todas las reclamaciones del inquilino y siempre reciben `claimGeneration`.
 
 **Cuando la evidencia no se puede leer en absoluto**, toda la solicitud falla con el código de error de GraphQL `CONTROL_ADMISSION_UNAVAILABLE` y sin datos; nunca se sirve como entradas. Trata ese error, y cualquier otro fallo de esta consulta, como ausencia de evidencia, y no dejes que decida si tu propia operación continúa.
 

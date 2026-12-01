@@ -83,7 +83,7 @@ query {
 
 `controlClaims` lists claims newest first and can be narrowed to one `scope`; `controlClaim(token)` reads one, released or not, and answers null for a token that names nothing you can see. Claims are never deleted. `acquiredGeneration` and `releasedGeneration` are decimal strings: they are 64-bit counters that order a tenant's claim changes.
 
-The `scopeState` of a claim says whether its scope can be resolved to devices right now. `RESOLVED` is the normal answer. `UNRESOLVED` means it is not known which devices the claim covers, never that it covers none: a claim on a device whose device is gone, or a claim on a group version whose resolved membership is missing, which the platform restores for a live hold within about a minute. Reading it repairs nothing.
+The `scopeState` of a claim says whether its scope can be resolved to devices right now. `RESOLVED` is the normal answer. `UNRESOLVED` means it is not known which devices the claim covers, never that it covers none: a claim on a device whose device is gone, or a claim on a group version whose resolved membership is missing, which the platform restores for a live hold within about a minute. Reading it repairs nothing. For a member with limited access, a device or group that is no longer inside its access answers `UNRESOLVED`, exactly as one that no longer exists.
 
 ## Ask what admission would say {#admission}
 
@@ -125,6 +125,8 @@ It requires `device:read`. `pointKey` is the attribute key or command key the ef
 Only `EVALUATED` is evidence. Treat the other three states, and any state or outcome you do not recognize, as no evidence either way, never as an admission.
 
 `claimToken` is told only to a caller that could read that claim through `controlClaim`: it is null without `control:hold`, and null for a member with limited access when the claim lies outside it. The outcome and the code are still told. A device outside a limited member's access answers `DEVICE_NOT_FOUND`, exactly as a missing one.
+
+**Without `control:hold`, a member with limited access is answered only from the claims inside its access.** A claim outside it, resolved or not, takes no part in that member's entries, exactly as if it had never been placed, and `claimGeneration` is null for that member, because the counter moves with every claim change in the tenant. A platform service and any caller holding `control:hold` are answered from every claim of the tenant and always get `claimGeneration`.
 
 **When the evidence cannot be read at all**, the whole request fails with the GraphQL error code `CONTROL_ADMISSION_UNAVAILABLE` and no data; it is never served as entries. Treat that error, and any other failure of this query, as no evidence, and do not let it decide whether your own operation proceeds.
 
