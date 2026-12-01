@@ -28,6 +28,18 @@ func NewWithBudgets(busyWait time.Duration, timeouts map[string]time.Duration, p
 // SetHeldHook installs a function that runs while a statement holds its slot.
 func SetHeldHook(s *Seam, f func(op string)) { s.heldHook = f }
 
+// SetReleaseHook installs a function that runs when a statement that held its slot finishes,
+// before the slot is released.
+func SetReleaseHook(s *Seam, f func(op string)) { s.releaseHook = f }
+
+// Unbound removes the per-process statement bound: both semaphores get room for far more
+// statements than any test runs. It exists only for the cost acceptance's planted control, which
+// must show that the bound is what keeps a pod's seam statements at MaxConcurrentStatements.
+func Unbound(s *Seam) {
+	s.all = make(chan struct{}, 1<<12)
+	s.heavy = make(chan struct{}, 1<<12)
+}
+
 func lowered(tenant, source string) (*frozenTarget, error) {
 	frag, args, err := lowerFrozen(tenant, source)
 	if err != nil {
