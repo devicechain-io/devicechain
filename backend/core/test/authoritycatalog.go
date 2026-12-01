@@ -36,6 +36,9 @@ import (
 // Like the other repo guards next door, functions and methods are matched by name: a
 // wrapper method is known by its method name across the workspace.
 
+// authPackagePath is the auth package's import path; the reserved-authority scan uses it too.
+const authPackagePath = "github.com/devicechain-io/dc-microservice/auth"
+
 // authorityCheckSeed is an enforcement function of the auth package: the argument positions
 // that are authorities, and whether every argument from the last of them on is one
 // (variadic).
