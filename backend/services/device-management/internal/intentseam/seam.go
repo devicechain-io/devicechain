@@ -258,6 +258,13 @@ func (s *Seam) Run(ctx context.Context, db *gorm.DB, op string, fn func(tx *gorm
 			if err := tx.Exec("SET LOCAL plan_cache_mode = force_custom_plan").Error; err != nil {
 				return err
 			}
+			// One server process per statement. MaxConcurrentStatements bounds the connections
+			// the seam holds, and a parallel plan would let each of them start more workers
+			// beside it, so the bound would no longer bound the server CPU the seam takes from
+			// the ordinary reads.
+			if err := tx.Exec("SET LOCAL max_parallel_workers_per_gather = 0").Error; err != nil {
+				return err
+			}
 		}
 		var ferr error
 		rejected, ferr = fn(tx)
