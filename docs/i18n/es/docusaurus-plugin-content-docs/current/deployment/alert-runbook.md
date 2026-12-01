@@ -41,14 +41,6 @@ An area-bound area asked for a service token it may never have
 
 ## `devicechain.automation`
 
-### AutomationBrokerAcceptedAnonymousClient {#automationbrokeracceptedanonymousclient}
-
-**Gravedad:** `critical` · **Grupo de reglas:** `devicechain.automation`
-
-The message broker accepted a connection that presented no credential
-
-**Qué significa y qué hacer.** The automation pod ‹pod› opened a connection to the message broker presenting no credential of any kind, and the broker let it in, at least once since the pod started. The automation area holds no broker login and relies on the broker authenticating every client, so while the broker is open the pod is not ready, refuses intent changes and evaluates nothing. Turn broker authentication on (an auth callout or per-area logins) and check what else connected while it was off. This alert stays raised after the broker is closed again, because the admission happened: it clears when the pod is restarted, so restart the automation pods once the broker refuses anonymous clients.
-
 ### IntentEvaluationClaimsLost {#intentevaluationclaimslost}
 
 **Gravedad:** `warning` · **Grupo de reglas:** `devicechain.automation`
@@ -71,7 +63,7 @@ Intent evaluations are failing more often than they complete
 
 An automation pod has stopped evaluating intents because it cannot show the broker refuses anonymous clients
 
-**Qué significa y qué hacer.** For at least ten minutes every pass of the intent reconciler on ‹pod› has been skipped: the pod does not hold the broker boundary, so it claims no intent and asks device-management nothing. The pod is also not ready and refuses intent changes. Read devicechain_automation_broker_probe_total by result on that pod: open means the broker admitted a client that presented nothing (turn broker authentication on), inconclusive means the probe could not tell (usually a TLS mismatch between the pod and the broker), and no movement at all means the probe is not completing. No intent acts on a device in this release, so the effect is that intent status and plans stop being refreshed; evaluation resumes by itself once a probe is refused.
+**Qué significa y qué hacer.** For at least ten minutes every pass of the intent reconciler on ‹pod› has been skipped: the pod does not hold the broker boundary, so it claims no intent and asks device-management nothing. The pod is also not ready and refuses intent changes. Read devicechain_automation_broker_probe_total by result on that pod: open means the broker admitted a client that presented nothing, so turn broker authentication on (a pod that finds the broker open when it starts refuses to start at all, and shows as a restarting container, not as this alert); inconclusive means the probe could not tell (usually a TLS mismatch between the pod and the broker), and no movement at all means the probe is not completing. No intent acts on a device in this release, so the effect is that intent status and plans stop being refreshed; evaluation resumes by itself once a probe is refused.
 
 ## `devicechain.broker`
 
