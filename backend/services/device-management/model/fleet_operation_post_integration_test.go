@@ -13,7 +13,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 )
@@ -34,7 +33,7 @@ func newPostPG(t *testing.T, value string) *postPG {
 	openTheEngine(t)
 	api := NewApi(newPostgresRdbManager(t))
 	tenant := fmt.Sprintf("fleetpost%d", time.Now().UnixNano())
-	ctx, cancel := context.WithTimeout(core.WithTenant(context.Background(), tenant), 3*time.Minute)
+	ctx, cancel := context.WithTimeout(attributeTestTenant(tenant), 3*time.Minute)
 	t.Cleanup(cancel)
 	d1 := seedConfiguredDevice(t, api, ctx, []ConfigurationKey{{Key: "k", ValueType: "STRING"}})
 	d2, err := api.CreateDevice(ctx, &DeviceCreateRequest{Token: "dev2", DeviceTypeToken: "sensor"})
@@ -239,7 +238,7 @@ func TestTwoPostersOnDifferentLinesRunAtTheSameTime(t *testing.T) {
 func TestTheTryLockMarksTheTransactionLikeTheBlockingLock(t *testing.T) {
 	api := NewApi(newPostgresRdbManager(t))
 	tenant := fmt.Sprintf("trylock%d", time.Now().UnixNano())
-	ctx := core.WithTenant(context.Background(), tenant)
+	ctx := attributeTestTenant(tenant)
 	err := api.runDeviceAttributeTx(ctx, "set", func(tx *gorm.DB) error {
 		got, err := tryLockDeviceAttributes(ctx, tx, 777001)
 		require.NoError(t, err)
@@ -263,7 +262,7 @@ func TestThreeDriversOfOneOperationApplyEveryLineOnce(t *testing.T) {
 	openTheEngine(t)
 	api := NewApi(newPostgresRdbManager(t))
 	tenant := fmt.Sprintf("fleetdrive%d", time.Now().UnixNano())
-	ctx, cancel := context.WithTimeout(core.WithTenant(context.Background(), tenant), 3*time.Minute)
+	ctx, cancel := context.WithTimeout(attributeTestTenant(tenant), 3*time.Minute)
 	t.Cleanup(cancel)
 	d0 := seedConfiguredDevice(t, api, ctx, []ConfigurationKey{{Key: "k", ValueType: "STRING"}})
 	tokens := []string{d0.Token}

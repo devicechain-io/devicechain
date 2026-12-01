@@ -39,7 +39,9 @@ func reconcileDoorApi(t *testing.T) *model.Api {
 	}
 
 	api := model.NewApi(&rdb.RdbManager{Database: db})
-	ctx := core.WithTenant(context.Background(), "acme")
+	// Seeded as a person: a device SHARED write records its writer, so it needs a token naming one.
+	ctx := auth.WithClaims(core.WithTenant(context.Background(), "acme"),
+		&auth.Claims{TokenType: auth.TokenTypeAccess, Tenant: "acme", Username: "seeder"})
 
 	_, err = api.CreateDeviceProfile(ctx, &model.DeviceProfileCreateRequest{Token: "prof"})
 	require.NoError(t, err)
