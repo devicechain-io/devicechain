@@ -79,8 +79,14 @@ type Guest struct {
 	instanceConfig     config.DatastoreConfiguration
 	microserviceConfig config.MicroserviceDatastoreConfiguration
 
+	// connectMu serializes Connect and Close, and is held for the whole of a connection
+	// attempt, dial and ping included, which can take as long as the network makes it.
+	// Nothing that must answer promptly may wait on it: the metrics scrape reads the
+	// handle under mu alone, so a stalled attempt cannot hold up the scrape.
+	connectMu sync.Mutex
+
 	// mu guards the fields below, which are written on first use rather than at
-	// startup. Connect may be called from any goroutine that needs the connection.
+	// startup. It is only ever held to read or publish them, never across I/O.
 	mu       sync.Mutex
 	resolved *PostgresConfig
 	database *gorm.DB
@@ -108,15 +114,17 @@ func NewGuest(ms *core.Microservice, name string, icfg config.DatastoreConfigura
 //
 // It makes a single attempt. See the type doc for why the retry belongs to the caller.
 func (g *Guest) Connect(ctx context.Context) error {
+	g.connectMu.Lock()
+	defer g.connectMu.Unlock()
 	g.mu.Lock()
-	defer g.mu.Unlock()
-	if g.database != nil {
+	connected, pg := g.database != nil, g.resolved
+	g.mu.Unlock()
+	if connected {
 		return nil
 	}
-	if g.resolved == nil {
+	if pg == nil {
 		return fmt.Errorf("guest connection %q was not initialized", g.name)
 	}
-	pg := g.resolved
 	dsn, err := g.computeGuestDsn(pg)
 	if err != nil {
 		return err
@@ -167,7 +175,9 @@ func (g *Guest) Connect(ctx context.Context) error {
 	if err := applyPoolSizing(db, g.microserviceConfig, log.Info().Str("guest", g.name)); err != nil {
 		return err
 	}
+	g.mu.Lock()
 	g.database = db
+	g.mu.Unlock()
 	return nil
 }
 
@@ -266,6 +276,8 @@ func (g *Guest) Initialize(context.Context) error {
 // the common case: on every instance where no tenant was ever purged, the connection was
 // resolved and never opened.
 func (g *Guest) Close() error {
+	g.connectMu.Lock()
+	defer g.connectMu.Unlock()
 	g.mu.Lock()
 	db := g.database
 	g.database = nil

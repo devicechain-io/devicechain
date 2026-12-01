@@ -229,6 +229,9 @@ func (g *Guest) registerPoolMetrics() {
 	addPoolSource(g.microservice, fmt.Sprintf(poolSourceGuest, g.name), g.poolsNow)
 }
 
+// poolsNow reads the published handle under mu alone. It must never take connectMu: a
+// connection attempt holds that through dial and ping, and a scrape that waited on it would
+// withhold every other pool's series with it.
 func (g *Guest) poolsNow() []namedPool {
 	g.mu.Lock()
 	db := g.database
