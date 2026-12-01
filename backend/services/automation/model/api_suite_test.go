@@ -173,6 +173,7 @@ func runStorageSuite(t *testing.T, open storageOpener) {
 	t.Run("a preview decides as publish does and writes nothing", func(t *testing.T) { previews(t, open(t)) })
 	runTickSuite(t, open)
 	runEvaluateSuite(t, open)
+	runStatusSuite(t, open)
 }
 
 func lifecycleWalk(t *testing.T, st storage) {

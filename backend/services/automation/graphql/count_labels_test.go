@@ -33,6 +33,8 @@ var numericLabelExemptions = map[string]string{
 	"Intent.epoch":                                  "Lifecycle concurrency counter, not a device count.",
 	"Intent.publishedVersion":                       "Published version identifier.",
 	"IntentVersion.version":                         "Published version identifier.",
+	"IntentPlan.version":                            "Published version identifier.",
+	"IntentStatus.effectiveIntervalSeconds":         "Duration in seconds, not a count.",
 	"SearchResultsPagination.pageStart":             "Position of the first result, not a count.",
 	"SearchResultsPagination.pageEnd":               "Position of the last result, not a count.",
 	"IntentSearchCriteria.pageNumber":               "Requested page position.",
