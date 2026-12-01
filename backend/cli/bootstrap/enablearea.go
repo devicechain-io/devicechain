@@ -36,7 +36,15 @@ type AreaChange struct {
 	// Settled says there is nothing to do: every requested area is already declared,
 	// and the declaration says the last run over it ended Ready. See planAreaChange.
 	Settled bool
+	// Removed is set only by `dcctl disable-area`: the one area this run takes out. Requested
+	// then names it too, Added is empty, and Settled means the declaration no longer carries
+	// the area and its last run ended Ready (what is left to do, if anything, is the cleanup
+	// outside the release). See applyAreaRemoval.
+	Removed string
 }
+
+// Disabling reports whether this is a `dcctl disable-area` run.
+func (c *AreaChange) Disabling() bool { return c != nil && c.Removed != "" }
 
 // normalizeAreaRequest trims the requested names and drops repeats, refusing an empty
 // request or a blank name.
@@ -140,22 +148,8 @@ func applyAreaChange(st *State, inst *dcv1beta1.Instance, requested []string, pr
 		return fmt.Errorf("enabling %s on instance %q: %w", strings.Join(requested, ", "), st.Instance, err)
 	}
 
-	// 🔴 AN EMPTY STAMP IS NOT A SOURCE BUILD. A source build carries "dev"; "" is what a
-	// broken ldflags stamp produces, and reading it as "no release, let it through" would
-	// turn a build defect into a skipped refusal.
-	v := DefaultImageVersion
-	if v == "" {
-		return fmt.Errorf("this dcctl carries no image version at all, so whether it belongs to "+
-			"the release instance %q runs (%q) cannot be judged; enable the area with a released "+
-			"dcctl, or one built from source", st.Instance, st.ImageVersion)
-	}
-	if !IsUnpublishedImageVersion(v) && st.ImageVersion != v {
-		return fmt.Errorf(
-			"instance %q runs release %q and this dcctl is release %q. Enabling an area applies "+
-				"this dcctl's chart and infrastructure configuration, so here it would also move the "+
-				"instance onto %s without moving its services' images. Move the instance first "+
-				"(`dcctl upgrade %s %s --version %s`), or enable the area with the dcctl of release %s",
-			st.Instance, st.ImageVersion, v, v, provider, st.Instance, v, st.ImageVersion)
+	if err := refuseForeignAreaChangeRelease(st, provider, "Enabling an area applies", "enable the area"); err != nil {
+		return err
 	}
 
 	st.EnableAreas = newDelta
@@ -171,6 +165,31 @@ func applyAreaChange(st *State, inst *dcv1beta1.Instance, requested []string, pr
 		// stands over a Ready phase (bootstrapUnfinished).
 		Settled: len(added) == 0 &&
 			inst.Annotations[dcv1beta1.AnnotationPhase] == dcv1beta1.PhaseReady,
+	}
+	return nil
+}
+
+// refuseForeignAreaChangeRelease is the refusal an area change makes over an instance whose
+// images are not this dcctl's release (see applyAreaChange). what and remedy are the two
+// phrases that differ between enabling and disabling: "Enabling an area applies" and "enable
+// the area".
+func refuseForeignAreaChangeRelease(st *State, provider, what, remedy string) error {
+	// 🔴 AN EMPTY STAMP IS NOT A SOURCE BUILD. A source build carries "dev"; "" is what a
+	// broken ldflags stamp produces, and reading it as "no release, let it through" would
+	// turn a build defect into a skipped refusal.
+	v := DefaultImageVersion
+	if v == "" {
+		return fmt.Errorf("this dcctl carries no image version at all, so whether it belongs to "+
+			"the release instance %q runs (%q) cannot be judged; %s with a released "+
+			"dcctl, or one built from source", st.Instance, st.ImageVersion, remedy)
+	}
+	if !IsUnpublishedImageVersion(v) && st.ImageVersion != v {
+		return fmt.Errorf(
+			"instance %q runs release %q and this dcctl is release %q. %s "+
+				"this dcctl's chart and infrastructure configuration, so here it would also move the "+
+				"instance onto %s without moving its services' images. Move the instance first "+
+				"(`dcctl upgrade %s %s --version %s`), or %s with the dcctl of release %s",
+			st.Instance, st.ImageVersion, v, what, v, provider, st.Instance, v, remedy, st.ImageVersion)
 	}
 	return nil
 }
