@@ -349,6 +349,7 @@ READERS = [
 # go.work lookup) but do not, or do so only at run time and never from a test. `check` accepts
 # these without a READERS row; each needs its reason.
 IN_MODULE = {
+    ("backend/services/automation", "model"): "walks ../ (the automation area's own sources) to prove no code writes an acting intent",
     ("backend/services/device-management", "schema"): "parses ../model/api_fleet_settlement.go, a file in its own module",
     ("backend/services/update-management", "download"): "\"../\" strings are filename-sanitiser fixtures (attachmentName), not file reads",
     ("backend/cli", "backup"): "path-traversal fixtures (\"../outside\") and in-module testdata",
