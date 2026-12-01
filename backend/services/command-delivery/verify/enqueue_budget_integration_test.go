@@ -737,6 +737,8 @@ func BenchmarkCommandEnqueueControlEvidenceBudget(b *testing.B) {
 		h.printf("BUDGET MET in every scenario.\n")
 	default:
 		h.printf("BUDGET MISSED in at least one scenario (see the verdict column).\n")
+		// A missed budget fails the run, so the script's exit status is the verdict.
+		b.Errorf("the evidence read costs more than its budget in at least one scenario")
 	}
 
 	report := h.report.String()
