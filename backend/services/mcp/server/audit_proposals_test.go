@@ -151,3 +151,25 @@ func TestLocallyRefusedProposalAuditHasNoPlatformDecision(t *testing.T) {
 	requireRefused(t, res, err)
 	requireProposalAudit(t, onlyAuditLine(t, buf), "", "")
 }
+
+// An incomplete alarm outcome is an unusable answer, not a platform decision: the agent
+// is refused, so the audit line must not claim a verdict (or proposal) for it.
+func TestIncompleteAlarmProposalAuditHasNoPlatformDecision(t *testing.T) {
+	for _, tc := range []struct{ name, response string }{
+		{"stored status without proposal", `{"status":"PENDING_APPROVAL","verdict":"APPROVE"}`},
+		{"existing status without proposal", `{"status":"EXISTING","verdict":"APPROVE"}`},
+		{"null outcome", `null`},
+		{"empty outcome", `{}`},
+		{"refusal without status", `{"verdict":"REFUSE","reasons":["TENANT_ACTUATION_OFF"],"proposal":{"token":"proposal-incomplete"}}`},
+		{"approval without verdict", `{"status":"PENDING_APPROVAL","proposal":{"token":"proposal-incomplete"}}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, url := newRecordingUpstream(t, `{"data":{"proposeAlarmAction":`+tc.response+`}}`)
+			cs, args := proposalAuditSession(t, "propose_alarm_action", url)
+			buf := captureLog(t)
+			res, err := cs.CallTool(context.Background(), &mcp.CallToolParams{Name: "propose_alarm_action", Arguments: args})
+			requireRefused(t, res, err)
+			requireProposalAudit(t, onlyAuditLine(t, buf), "", "")
+		})
+	}
+}
