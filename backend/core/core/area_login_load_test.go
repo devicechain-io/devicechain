@@ -6,6 +6,7 @@ package core
 import (
 	"testing"
 
+	"github.com/devicechain-io/dc-microservice/auth"
 	"github.com/devicechain-io/dc-microservice/config"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -62,8 +63,16 @@ func TestAnAreaThatNeverConnectsNeedsNoLogin(t *testing.T) {
 			t.Setenv(config.EnvRdbUser, config.AreaDatabaseRoleName("acme", area))
 			t.Setenv(config.EnvRdbPassword, "its-own-database-login")
 
+			// An area-bound area (automation) is mounted the instance document reduced for it, and
+			// refuses the instance document itself (area_bound_load_test.go).
+			doc := areaLoginsWithStoreDoc
+			if auth.IsAreaBoundCaller(area) {
+				reduced, err := config.AreaDocument([]byte(doc), area, config.PurposeRuntime)
+				require.NoError(t, err)
+				doc = string(reduced)
+			}
 			ms := &Microservice{InstanceId: "acme"}
-			require.NoError(t, ms.LoadInstanceConfigurationFrom(instanceDoc(t, areaLoginsWithStoreDoc)))
+			require.NoError(t, ms.LoadInstanceConfigurationFrom(instanceDoc(t, doc)))
 		})
 	}
 }

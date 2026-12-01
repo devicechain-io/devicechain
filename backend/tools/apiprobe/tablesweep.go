@@ -142,6 +142,12 @@ func reconcileTableCoverage(
 // exemption, and TestEveryExemptionExplainsItself rejects it. The question each answers
 // is: why is it CORRECT for this table to be empty after a tenant has been fully seeded?
 var tableSweepExemptions = map[string]string{
+	"automation.intent_runtime": "written only by the reconciler tick (acquire, renew, complete), a background " +
+		"pass of the automation pod that no GraphQL operation reaches and the probe does not run; the " +
+		"table's tenant column is proved by the purge coverage gate.",
+	"automation.intent_plans": "written only by the reconciler's completion transaction, which the probe " +
+		"does not run (it records a plan only after an evaluation observes the intent's target through " +
+		"device-management); the table's tenant column is proved by the purge coverage gate.",
 	"automation.intent_versions": "written only by publishIntent, which the probe does not exercise: " +
 		"a publish asks device-management to observe the intent's target, and the reason is written in " +
 		"publishesNotCovered. The probe's draft intent covers intents and intent_events; the table's " +

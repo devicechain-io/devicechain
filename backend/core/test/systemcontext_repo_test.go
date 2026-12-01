@@ -46,6 +46,10 @@ var sanctionedSystemContexts = map[string][]string{
 	"backend/core/secrets/selftest.go":           {"SelfTest"},
 	"backend/core/secrets/store.go":              {"gormStore.ctxDB"},
 	"backend/services/ai-inference/model/api.go": {"Api.AIProviders", "Api.sys"},
+	// The reconciler's candidate read lists (tenant, intent) hints across tenants, one statement,
+	// and returns nothing a caller may act on: every acquire, renew and completion after it runs
+	// under that tenant's own core.WithTenant.
+	"backend/services/automation/model/api_tick.go": {"Api.intentTickCandidates"},
 	"backend/services/command-delivery/processor/CommandDeliveryProcessor.go": {
 		"CommandDeliveryProcessor.deliverPendingCommands", "CommandDeliveryProcessor.sweepLocked",
 		"CommandDeliveryProcessor.failUnacknowledgedPulls",

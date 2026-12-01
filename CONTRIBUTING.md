@@ -278,6 +278,21 @@ break can ship in any release, and that release's highlights must say it breaks.
 a break in a covered interface ships only in a major release; see the
 [versioning policy](docs/docs/deployment/versioning-policy.md).
 
+**The frontend must also work against the last release.** Upgrades roll: old and new pods run
+side by side, and the frontend rolls on its own schedule, so the console of a new release can send
+its operations to a service pod of the last one. A service refuses a document that selects a field
+or passes an argument it does not define, and a variable carrying an input field or an enum value it
+does not define, so an operation that uses something this release added fails until the rollout
+finishes. `backend/core/graphql/client_documents_previous_release_test.go` validates every document
+the frontend sends (the console's generated documents, the dashboard viewer's and the npm
+packages') against the last release's served schemas, checked in under
+`backend/core/graphql/testdata/previous-release`. If your operation fails there, probe for the new
+shape and fall back (the console's pattern is `frontend/apps/console/src/lib/api/rolling-upgrade.ts`:
+try, recognise the refusal, retry without what is new), test the fallback, and add the operation to
+`previousReleaseExemptions` naming the file and the symbol that does it. The test checks that the
+file exists, is not a test, contains the symbol and names the operation, and fails an entry that is
+no longer needed.
+
 ## Changing dcctl, the device contract or the device topics
 
 The same check runs for the other surfaces a deployment is written against. Each compares
@@ -355,6 +370,15 @@ The pull request cannot know which version ships it, so two rules apply at relea
   at each tag, not from a field you fill in) and fails a removal that is outside the window. It is
   report-only while the baseline is below 1.0.0, and enforced from then on. A removal declared on
   another surface is printed as `window-unchecked`: the same rule applies and a reviewer checks it.
+
+- **The previous-release schema snapshot.** The frontend check above reads a copy of the served
+  schemas of the release being upgraded from. It is derived, never edited:
+  `hack/previous-release-sdl.sh` rewrites it from the branch's baseline (or from the tag given), and
+  CI's `api-compat` job re-derives it and fails on any difference. Once a release is tagged, refresh
+  it on the branch that ships next (main after a minor, the release branch before a patch) and
+  commit the result. Pull-request CI only warns while it is stale; the release workflow's first job
+  runs `hack/previous-release-sdl.sh --check --strict` and refuses a release whose snapshot is not
+  of its own baseline.
 
 ## Commit & PR conventions
 

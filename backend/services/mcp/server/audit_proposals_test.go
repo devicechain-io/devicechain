@@ -21,6 +21,7 @@ func TestProposalAuditRecordsPlatformDecision(t *testing.T) {
 			{"accepted", `{"status":"PENDING_APPROVAL","verdict":"APPROVE","proposal":{"token":"proposal-accepted","rationale":"private rationale"}}`, "proposal-accepted", "APPROVE", false},
 			{"refused", `{"status":"REFUSED","verdict":"REFUSE","reasons":["TENANT_ACTUATION_OFF","CLIENT_NOT_ALLOWED"],"proposal":{"token":"proposal-refused","note":"private note"}}`, "proposal-refused", "REFUSE:TENANT_ACTUATION_OFF,CLIENT_NOT_ALLOWED", false},
 			{"counter refusal without storage", `{"status":"REFUSED","verdict":"REFUSE","reasons":["CLIENT_RATE_EXCEEDED"]}`, "", "REFUSE:CLIENT_RATE_EXCEEDED", false},
+			{"approved with reasons", `{"status":"PENDING_APPROVAL","verdict":"APPROVE","reasons":["FLOOR_TWO_PERSON","TENANT_ACTUATION_OFF"],"proposal":{"token":"proposal-reasons"}}`, "proposal-reasons", "APPROVE", false},
 			{"dry run", `{"status":"DRY_RUN","verdict":"APPROVE"}`, "", "APPROVE", false},
 			{"existing", `{"status":"EXISTING","verdict":"APPROVE","proposal":{"token":"proposal-existing"}}`, "proposal-existing", "APPROVE", false},
 			{"policy unavailable", `{"errors":[{"message":"private upstream error","extensions":{"code":"POLICY_UNAVAILABLE"}}]}`, "", "REFUSE:POLICY_UNAVAILABLE", true},
@@ -150,4 +151,24 @@ func TestLocallyRefusedProposalAuditHasNoPlatformDecision(t *testing.T) {
 	res, err := cs.CallTool(context.Background(), &mcp.CallToolParams{Name: "propose_alarm_action", Arguments: proposalArguments()})
 	requireRefused(t, res, err)
 	requireProposalAudit(t, onlyAuditLine(t, buf), "", "")
+}
+
+// An incomplete command outcome is an unusable answer, not a platform decision: the
+// agent is refused, so the audit line must not claim a verdict (or proposal) for it.
+func TestIncompleteCommandProposalAuditHasNoPlatformDecision(t *testing.T) {
+	for _, tc := range []struct{ name, response string }{
+		{"stored status without proposal", `{"status":"PENDING_APPROVAL","verdict":"APPROVE"}`},
+		{"existing status without proposal", `{"status":"EXISTING","verdict":"APPROVE"}`},
+		{"refusal without status", `{"verdict":"REFUSE","reasons":["TENANT_ACTUATION_OFF"],"proposal":{"token":"proposal-incomplete"}}`},
+		{"approval without verdict", `{"status":"PENDING_APPROVAL","proposal":{"token":"proposal-incomplete"}}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, url := newRecordingUpstream(t, `{"data":{"proposeCommand":`+tc.response+`}}`)
+			cs, args := proposalAuditSession(t, "propose_command", url)
+			buf := captureLog(t)
+			res, err := cs.CallTool(context.Background(), &mcp.CallToolParams{Name: "propose_command", Arguments: args})
+			requireRefused(t, res, err)
+			requireProposalAudit(t, onlyAuditLine(t, buf), "", "")
+		})
+	}
 }
