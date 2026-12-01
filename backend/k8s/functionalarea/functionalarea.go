@@ -215,7 +215,7 @@ var catalog = map[FunctionalArea]Manifest{
 		// nothing, so it declares no consumer of its own as a Hard edge.
 		Area:          SparkplugIngest,
 		Serving:       ServingSingle,
-		ServingReason: `sparkplug-ingest owns one Sparkplug Host's session state and publishes STATE on the broker, so a second pod is a second Host. The partition lease makes REPLACEMENT safe, so a rollout is fine — but it cannot warm-standby.`,
+		ServingReason: `sparkplug-ingest owns one Sparkplug Host's session state and publishes STATE on the broker, so a second pod is a second Host. The partition lease makes replacing that one pod safe, but it cannot warm-standby.`,
 		HardDeps:      []FunctionalArea{DeviceManagement},
 		SoftDeps:      []FunctionalArea{UserManagement},
 	},
@@ -233,7 +233,7 @@ var catalog = map[FunctionalArea]Manifest{
 		// consumes nothing, so it declares no consumer of its own as a Hard edge.
 		Area:          Lwm2mIngest,
 		Serving:       ServingSingle,
-		ServingReason: `lwm2m-ingest binds one inbound CoAP/UDP socket, so a second pod silently drops the datagrams the Service sends it. The partition lease makes REPLACEMENT safe, so a rollout is fine — but it cannot warm-standby.`,
+		ServingReason: `lwm2m-ingest binds one inbound CoAP/UDP socket, so a second pod silently drops the datagrams the Service sends it. The partition lease makes replacing that one pod safe, but it cannot warm-standby.`,
 		HardDeps:      []FunctionalArea{DeviceManagement},
 		SoftDeps:      []FunctionalArea{UserManagement},
 	},

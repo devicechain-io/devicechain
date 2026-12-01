@@ -7,6 +7,7 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"path"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -133,7 +134,9 @@ func TestSingleServingTemplateIsGenerated(t *testing.T) {
 // catalog does not) fails by name.
 //
 // strategy is set to RollingUpdate in every case so the separate Recreate guard (a
-// rollout question, not a serving one) cannot answer for this one.
+// rollout question, not a serving one) cannot answer for this one, and the chart-wide
+// maxSurge is 0 so the surge guard (TestTheChartRefusesASurgingRolloutForSingleServingAreas)
+// cannot answer for it either.
 func TestTheChartRefusesReplicasExactlyForSingleServingAreas(t *testing.T) {
 	single, err := SingleServingAreas()
 	if err != nil {
@@ -146,6 +149,7 @@ func TestTheChartRefusesReplicasExactlyForSingleServingAreas(t *testing.T) {
 				vals := fullProfileValues(map[string]interface{}{
 					string(area): map[string]interface{}{"replicas": replicas, "strategy": "RollingUpdate"},
 				})
+				vals["rollingUpdate"] = map[string]interface{}{"maxSurge": 0, "maxUnavailable": 1}
 				manifest, err := renderChart(t, ch, vals)
 				reason, isSingle := single[area]
 				if isSingle && replicas > 1 {
@@ -195,6 +199,148 @@ func TestGlobalReplicasLeavesSingleServingAreasAtOne(t *testing.T) {
 	for area := range single {
 		if got := deploymentReplicas(t, manifest, string(area)); got != 1 {
 			t.Errorf("%s rendered with %d replicas under the global replicas: 2; values.yaml must pin it to 1", area, got)
+		}
+	}
+}
+
+// 🔴 The chart's guard reads the GENERATED helper, not a copy of it. The tests above cannot
+// tell the two apart, because today the helper and a hand-kept dictionary agree entry for
+// entry. So this classifies an area the catalog calls scale-out as single-serving, with a
+// reason nothing else carries, regenerates the helper from that catalog into the loaded
+// chart (in memory only), and requires the render to refuse the area at replicas 2 with
+// that reason. A deployment.yaml that keeps its own dictionary renders it, and fails here.
+func TestTheChartGuardReadsTheGeneratedHelper(t *testing.T) {
+	const area = DeviceState
+	const reason = "device-state sentinel reason 7f3c: only the generated helper carries this sentence."
+	if catalog[area].Serving != ServingScaleOut {
+		t.Fatalf("%s must be ServingScaleOut for this test to classify it single-serving", area)
+	}
+	vals := func() map[string]interface{} {
+		return fullProfileValues(map[string]interface{}{
+			string(area): map[string]interface{}{"replicas": 2, "strategy": "RollingUpdate"},
+		})
+	}
+
+	// The control: unmodified, the area renders at replicas 2, so a refusal below is the
+	// reclassification's doing and nothing else's.
+	if _, err := renderChart(t, loadChart(t), vals()); err != nil {
+		t.Fatalf("%s at replicas 2 was refused by the unmodified chart:\n%v", area, err)
+	}
+
+	saved := catalog[area]
+	m := saved
+	m.Serving, m.ServingReason = ServingSingle, reason
+	catalog[area] = m
+	helper, err := ServingTemplate()
+	catalog[area] = saved
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	ch := loadChart(t)
+	replaced := false
+	for _, f := range ch.Templates {
+		if f.Name == path.Join("templates", path.Base(SingleServingTemplatePath)) {
+			f.Data, replaced = helper, true
+		}
+	}
+	if !replaced {
+		t.Fatalf("the loaded chart has no %s to replace", SingleServingTemplatePath)
+	}
+	_, err = renderChart(t, ch, vals())
+	if err == nil {
+		t.Fatalf("%s, classified single-serving in the chart's helper, still rendered at replicas 2: "+
+			"deployment.yaml is not reading devicechain.singleServingAreas", area)
+	}
+	if !strings.Contains(err.Error(), reason) {
+		t.Fatalf("%s was refused, but not with the reason the generated helper gave it:\n%v", area, err)
+	}
+}
+
+// A single-serving area at replicas 1 is still given two serving pods by a RollingUpdate
+// that surges: the new pod comes up and goes Ready before the old one stops. So for those
+// areas RollingUpdate is refused, with the area's own reason, unless the chart-wide maxSurge
+// is 0; Recreate (what each ships) and a non-surging RollingUpdate render. A scale-out area
+// is the control: a surging RollingUpdate is its default and must keep rendering.
+func TestTheChartRefusesASurgingRolloutForSingleServingAreas(t *testing.T) {
+	single, err := SingleServingAreas()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ch := loadChart(t)
+	type rollout struct {
+		strategy string      // "" leaves the area's shipped strategy
+		surge    interface{} // nil leaves the shipped rollingUpdate (maxSurge 1)
+		refused  bool        // for a single-serving area; a scale-out area always renders
+	}
+	cases := map[string]rollout{
+		"shipped":                      {},
+		"Recreate":                     {strategy: "Recreate", surge: 1},
+		"RollingUpdate, shipped surge": {strategy: "RollingUpdate", refused: true},
+		"RollingUpdate, maxSurge 1":    {strategy: "RollingUpdate", surge: 1, refused: true},
+		"RollingUpdate, maxSurge 25%":  {strategy: "RollingUpdate", surge: "25%", refused: true},
+		"RollingUpdate, maxSurge 0":    {strategy: "RollingUpdate", surge: 0},
+		`RollingUpdate, maxSurge "0"`:  {strategy: "RollingUpdate", surge: "0"},
+		"RollingUpdate, maxSurge 0%":   {strategy: "RollingUpdate", surge: "0%"},
+	}
+	areas := []FunctionalArea{DeviceManagement}
+	for area := range single {
+		areas = append(areas, area)
+	}
+	sortAreas(areas)
+	for _, area := range areas {
+		reason, isSingle := single[area]
+		for name, c := range cases {
+			t.Run(fmt.Sprintf("%s/%s", area, name), func(t *testing.T) {
+				cfg := map[string]interface{}{"replicas": 1}
+				if c.strategy != "" {
+					cfg["strategy"] = c.strategy
+				}
+				vals := fullProfileValues(map[string]interface{}{string(area): cfg})
+				noSurge := false
+				if c.surge != nil {
+					s := fmt.Sprint(c.surge)
+					noSurge = s == "0" || s == "0%"
+					unavailable := 0
+					if noSurge {
+						unavailable = 1 // Kubernetes refuses maxSurge and maxUnavailable both 0
+					}
+					vals["rollingUpdate"] = map[string]interface{}{"maxSurge": c.surge, "maxUnavailable": unavailable}
+				}
+				manifest, err := renderChart(t, ch, vals)
+				if isSingle && c.refused {
+					if err == nil {
+						t.Fatalf("%s rendered a surging RollingUpdate; every rollout would run two serving pods", area)
+					}
+					msg := err.Error()
+					head := fmt.Sprintf("functionalAreas.%s: strategy RollingUpdate with rollingUpdate.maxSurge", area)
+					if !strings.Contains(msg, head) {
+						t.Fatalf("%s was refused, but not by the surge guard:\n%s", area, msg)
+					}
+					if !strings.Contains(msg, reason) {
+						t.Errorf("%s's refusal does not carry its own reason %q:\n%s", area, reason, msg)
+					}
+					for other, otherReason := range single {
+						if other != area && strings.Contains(msg, otherReason) {
+							t.Errorf("%s's refusal carries %s's reason:\n%s", area, other, msg)
+						}
+					}
+					return
+				}
+				if err != nil {
+					t.Fatalf("%s (%s) was refused:\n%v", area, name, err)
+				}
+				d := deployment(t, manifest, string(area))
+				if c.strategy != "" && string(d.Spec.Strategy.Type) != c.strategy {
+					t.Errorf("%s rendered strategy %s, want %s", area, d.Spec.Strategy.Type, c.strategy)
+				}
+				if isSingle && d.Spec.Strategy.Type == appsv1.RollingUpdateDeploymentStrategyType {
+					ru := d.Spec.Strategy.RollingUpdate
+					if !noSurge || ru == nil || ru.MaxSurge == nil || (ru.MaxSurge.String() != "0" && ru.MaxSurge.String() != "0%") {
+						t.Errorf("%s rendered a RollingUpdate that can surge: %+v", area, ru)
+					}
+				}
+			})
 		}
 	}
 }
@@ -253,16 +399,22 @@ func renderChart(t *testing.T, ch *chart.Chart, vals map[string]interface{}) (st
 
 func deploymentReplicas(t *testing.T, manifest, name string) int32 {
 	t.Helper()
+	d := deployment(t, manifest, name)
+	if d.Spec.Replicas == nil {
+		t.Fatalf("Deployment %s has no replicas", name)
+	}
+	return *d.Spec.Replicas
+}
+
+func deployment(t *testing.T, manifest, name string) *appsv1.Deployment {
+	t.Helper()
 	for _, doc := range releaseutil.SplitManifests(manifest) {
 		d := &appsv1.Deployment{}
 		if err := yaml.Unmarshal([]byte(doc), d); err != nil || d.Kind != "Deployment" || d.Name != name {
 			continue
 		}
-		if d.Spec.Replicas == nil {
-			t.Fatalf("Deployment %s has no replicas", name)
-		}
-		return *d.Spec.Replicas
+		return d
 	}
 	t.Fatalf("the render has no Deployment %s", name)
-	return 0
+	return nil
 }

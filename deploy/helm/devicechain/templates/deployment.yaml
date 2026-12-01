@@ -162,6 +162,19 @@ spec:
   {{- if and (hasKey $singleServingAreas $area) (gt $replicas 1) }}
   {{- fail (printf "functionalAreas.%s: this area can only run ONE serving pod, so replicas must be 1 (got %v). It is not a rollout-strategy question: %s" $area $replicas (get $singleServingAreas $area)) }}
   {{- end }}
+  {{- /*
+  The same areas at replicas 1 can still be given TWO serving pods by the rollout itself: a
+  RollingUpdate that surges (the chart-wide rollingUpdate.maxSurge, 1 by default) starts the
+  new pod and waits for it to go Ready BEFORE stopping the old one, so every deploy overlaps
+  them — for mcp, half of every client's requests miss their session for the whole window.
+  Every single-serving area ships Recreate; an override to RollingUpdate is accepted only
+  when it cannot surge (maxSurge 0 or 0%), which stops the old pod before starting the new
+  one. Refused rather than silently rewritten, so what renders is what the operator set.
+  */}}
+  {{- $maxSurge := ($root.Values.rollingUpdate | default dict).maxSurge }}
+  {{- if and (hasKey $singleServingAreas $area) (eq $strategy "RollingUpdate") (not (has (toString $maxSurge) (list "0" "0%"))) }}
+  {{- fail (printf "functionalAreas.%s: strategy RollingUpdate with rollingUpdate.maxSurge %v starts the new pod before the old one stops, so every rollout briefly runs two serving pods of an area that can only run ONE. Use strategy Recreate (what this area ships with), or set rollingUpdate.maxSurge to 0 and rollingUpdate.maxUnavailable to 1 (chart-wide settings) so the old pod stops first. %s" $area $maxSurge (get $singleServingAreas $area)) }}
+  {{- end }}
   {{- if and (eq $strategy "Recreate") (gt $replicas 1) }}
   {{- fail (printf "functionalAreas.%s: strategy Recreate stops every pod before starting any, so replicas above 1 buys nothing during a rollout and leaves the area down for the whole gap — and outside a rollout it is simply N permanent pods. Use replicas:1 with Recreate, or RollingUpdate if this area supports warm standbys (got replicas:%v)." $area $replicas) }}
   {{- end }}

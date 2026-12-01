@@ -384,7 +384,8 @@ Postgres advisory lock so concurrently-rolling replicas don't race on DDL.
 For areas that support multiple replicas, set `functionalAreas.<area>.replicas: 2`
 or more to keep serving through a rollout; a `PodDisruptionBudget` is rendered
 for any area with more than one replica. `mcp`, `sparkplug-ingest` and `lwm2m-ingest`
-are limited to one replica. To give `event-processing` a warm standby, set both
+are limited to one replica, and to a rollout that cannot surge: keep their shipped `Recreate`,
+or pair `RollingUpdate` with `rollingUpdate.maxSurge: 0`. To give `event-processing` a warm standby, set both
 its `replicas: 2` and `strategy: RollingUpdate`; only one replica runs detection.
 Tune rolling updates via `rollingUpdate.maxUnavailable` / `rollingUpdate.maxSurge`.
 
@@ -797,7 +798,7 @@ generated from the schema; do not edit it by hand.
 | `functionalAreas` | object | see values.yaml | Per-functional-area settings, keyed by area name (user-management, device-management, event-sources and so on). Only enabled areas are rendered. Every key an area may set is listed under functionalAreas.&lt;area&gt;. |
 | `functionalAreas.<area>.image` | string | - | Full image reference for this area, overriding &lt;image.registry&gt;/&lt;area&gt;:&lt;image.tag&gt;. |
 | `functionalAreas.<area>.replicas` | integer | - | Replica count for this area, overriding the top-level replicas. |
-| `functionalAreas.<area>.strategy` | string | - | Deployment rollout strategy for this area: RollingUpdate (the default) or Recreate, which stops every old pod before starting a new one. The template refuses Recreate above one replica. event-processing ships with Recreate and is the one stateful single-owner area that may run more than one replica: the extras are warm standbys arbitrated by a partition lease, and running them means setting RollingUpdate as well. sparkplug-ingest, lwm2m-ingest and mcp are held at one serving pod regardless of strategy, because they own a broker session, a UDP socket or in-memory client sessions respectively. |
+| `functionalAreas.<area>.strategy` | string | - | Deployment rollout strategy for this area: RollingUpdate (the default) or Recreate, which stops every old pod before starting a new one. The template refuses Recreate above one replica. event-processing ships with Recreate and is the one stateful single-owner area that may run more than one replica: the extras are warm standbys arbitrated by a partition lease, and running them means setting RollingUpdate as well. sparkplug-ingest, lwm2m-ingest and mcp are held at one serving pod regardless of strategy, because they own a broker session, a UDP socket or in-memory client sessions respectively. For those three the template also refuses RollingUpdate unless rollingUpdate.maxSurge is 0, since a surging rollout briefly runs two serving pods. |
 | `functionalAreas.<area>.resources` | object | - | Container resources for this area, merged key by key over the top-level resources: set only the keys that differ (e.g. limits.cpu). A request above the merged limit is refused at render. |
 | `functionalAreas.<area>.resources.requests` | object | - | Resource requests for this area, merged over the top-level requests. |
 | `functionalAreas.<area>.resources.limits` | object | - | Resource limits for this area, merged over the top-level limits. |
