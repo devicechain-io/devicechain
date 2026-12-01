@@ -162,6 +162,8 @@ En **v1.10** `dcctl setup local` entra en el nivel de vista previa: los comandos
 después de entrar (predeterminada)**. `dcctl install` y `dcctl bootstrap`, que ejecuta, siguen
 cubiertos y no cambian.
 
+Los comandos `dcctl intent list`, `dcctl intent get` y `dcctl intent versions` se incorporan al nivel Preview con sus opciones y salida. Requieren `intent:read`; se rechazan los miembros con ámbito limitado y los tokens de servicio. Promoción: **dos versiones menores después de incorporarse (predeterminado)**. Consulta [cómo consultar intenciones](../guides/intents.md).
+
 ## Rutas de actualización admitidas {#upgrade-paths}
 
 - **Dentro de una versión menor** (`1.4.0` a `1.4.3`) y **a la siguiente versión menor** (`1.4.x` a `1.5.0`) son las rutas admitidas.
