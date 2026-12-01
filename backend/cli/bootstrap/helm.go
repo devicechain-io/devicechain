@@ -301,8 +301,9 @@ func helmInstall(ctx context.Context, st *State) error {
 		return err
 	}
 	// ...and every area-bound area's mint credential, minted when absent and never replaced,
-	// mounted by that area and user-management only.
-	if err := ensureAreaMintSecrets(ctx, typed, st); err != nil {
+	// mounted by that area and user-management only, with the stamp that rolls both onto a
+	// credential this run minted (see areaMintCredentialStamps).
+	if err := prepareAreaMintCredentials(ctx, typed, st, vals); err != nil {
 		return err
 	}
 	// ...and the generation of every area's own database login, minted by provisioning before this:

@@ -129,6 +129,13 @@
             "type": "string"
           }
         },
+        "areaMintCredentialStamps": {
+          "type": "object",
+          "description": "Per-area stamp of each area-bound area's mint credential Secret: a map of area name to a non-secret stamp that changes whenever that Secret is re-created or its value is edited. It is written onto the pod template of every Deployment that mounts the credential (user-management and the area) as checksum/area-mint-<area>, so a new credential rolls the pods still holding the old one. dcctl sets it from the Secret's identity and version.",
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
         "areaConfigChecksums": {
           "type": "object",
           "description": "Required under existingSecret for each enabled area-bound area (automation): a map of area name to the sha256 of the `instance` document in that area's own Secret, dci-<id>-config-<area>, as 64 lowercase hex characters. An area-bound area mounts that reduced document in place of the instance document, so its pods hold no shared credential; the chart cannot read the Secret, so this digest is what rolls the area's pods when it changes. dcctl writes both the Secret and this value. Ignored with inline config, where the chart renders the reduced document and hashes it itself.",
