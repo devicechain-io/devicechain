@@ -27,6 +27,19 @@ type retryCall struct {
 
 type retryWriter struct{ calls chan retryCall }
 
+type retryWriterFunc func(context.Context, []messaging.Message, func(error))
+
+func (f retryWriterFunc) Submit(ctx context.Context, msgs []messaging.Message, done func(error)) {
+	f(ctx, msgs, done)
+}
+
+func freezeRetryClock(b *RetryBuffer) *atomic.Int64 {
+	clock := new(atomic.Int64)
+	clock.Store(time.Now().UnixNano())
+	b.now = func() time.Time { return time.Unix(0, clock.Load()) }
+	return clock
+}
+
 func (w *retryWriter) Submit(ctx context.Context, msgs []messaging.Message, done func(error)) {
 	select {
 	case w.calls <- retryCall{ctx, msgs, done}:
@@ -211,6 +224,7 @@ func TestRetryBufferCancellationAbandonsIncludingInFlight(t *testing.T) {
 	require.NoError(t, b.Enqueue(retryPublication(t, "other", &delivered)))
 	cancel := runRetryBuffer(t, b)
 	inFlight := nextRetry(t, w)
+	otherInFlight := nextRetry(t, w)
 	cancel()
 	require.Eventually(t, func() bool { return b.Snapshot().Abandoned == 2 }, time.Second, time.Millisecond)
 	assert.Zero(t, b.Snapshot().BacklogBytes)
@@ -221,6 +235,7 @@ func TestRetryBufferCancellationAbandonsIncludingInFlight(t *testing.T) {
 	require.ErrorIs(t, b.Enqueue(retryPublication(t, "acme", &delivered)), ErrRetryBufferClosed)
 	// The writer can finish after cancellation. It must not resurrect delivery or block.
 	inFlight.done(nil)
+	otherInFlight.done(nil)
 	assert.Zero(t, delivered.Load())
 	select {
 	case <-inFlight.ctx.Done():
@@ -228,6 +243,183 @@ func TestRetryBufferCancellationAbandonsIncludingInFlight(t *testing.T) {
 		t.Fatal("in-flight publish context was not cancelled")
 	}
 	assert.Empty(t, w.calls, "nothing may be resubmitted after Run returns")
+}
+
+func TestRetryBufferTenantRotationWhenAllReady(t *testing.T) {
+	var delivered atomic.Int64
+	b, calls := testRetryBuffer(t, 1<<22, 1<<21)
+	clock := freezeRetryClock(b)
+	a1 := retryPublication(t, "aaaa", &delivered)
+	a2 := retryPublication(t, "aaaa", &delivered)
+	a2.Messages[0].DedupID += "-second"
+	other := retryPublication(t, "bbbb", &delivered)
+	require.NoError(t, b.Enqueue(a1))
+	require.NoError(t, b.Enqueue(a2))
+	require.NoError(t, b.Enqueue(other))
+	var attempts atomic.Int64
+	b.writer = retryWriterFunc(func(ctx context.Context, msgs []messaging.Message, done func(error)) {
+		calls.Submit(ctx, msgs, done)
+		if attempts.Add(1) == 1 {
+			// Complete synchronously so the failure is processed before choosing
+			// again. A2 and B remain ready at exactly the same injected time.
+			done(errors.New("first tenant failed"))
+		}
+	})
+	runRetryBuffer(t, b)
+	first := nextRetry(t, calls)
+	require.Equal(t, a1.Messages, first.msgs, "oldest ready publication goes first")
+	second := nextRetry(t, calls)
+	require.Equal(t, other.Messages, second.msgs, "rotate tenants even when A has another ready entry")
+	second.done(nil)
+	third := nextRetry(t, calls)
+	require.Equal(t, a2.Messages, third.msgs, "choose the oldest ready entry, skipping A1's backoff")
+	third.done(nil)
+	require.Eventually(t, func() bool { return delivered.Load() == 2 }, time.Second, time.Millisecond)
+	clock.Add(int64(b.opts.RetryInterval))
+	b.signal()
+	fourth := nextRetry(t, calls)
+	require.Equal(t, a1.Messages, fourth.msgs)
+	fourth.done(nil)
+	require.Eventually(t, func() bool { return delivered.Load() == 3 }, time.Second, time.Millisecond)
+}
+
+func TestRetryBufferConstructorUsesStreamWindow(t *testing.T) {
+	w := &retryWriter{calls: make(chan retryCall, 10)}
+	opts := RetryBufferOptions{MaxBytes: 1024, TenantBytes: 512, RetryInterval: time.Second}
+	var ages []time.Duration
+	for _, suffix := range []string{streams.InboundEvents, streams.DeadLetters} {
+		b, err := newRetryBuffer(w, opts, suffix)
+		require.NoError(t, err)
+		window := time.Duration(streams.DuplicateWindowSecondsFor(suffix)) * time.Second
+		require.Equal(t, window/2, b.maxAge, suffix)
+		ages = append(ages, b.maxAge)
+	}
+	require.NotEqual(t, ages[0], ages[1], "the test streams must have different duplicate windows")
+	_, err := newRetryBuffer(w, opts, "undeclared-retry-stream")
+	require.Error(t, err)
+}
+
+func TestRetryBufferLossCallbacksAndQuotaReasons(t *testing.T) {
+	for _, trigger := range []string{"snapshot", "enqueue", "run", "abandoned", "tenant", "total"} {
+		t.Run(trigger, func(t *testing.T) {
+			var delivered atomic.Int64
+			pub := retryPublication(t, "aaaa", &delivered)
+			cost := retryPublicationBytes(pub)
+			maxBytes, tenantBytes := cost*4, cost*2
+			if trigger == "tenant" {
+				tenantBytes = cost
+			} else if trigger == "total" {
+				maxBytes, tenantBytes = cost, cost
+			}
+			b, w := testRetryBuffer(t, maxBytes, tenantBytes)
+			clock := freezeRetryClock(b)
+			type loss struct {
+				reason string
+				err    error
+			}
+			losses := make(chan loss, 10)
+			pub.Dropped = func(reason string, err error) { losses <- loss{reason, err} }
+			require.NoError(t, b.Enqueue(pub))
+			// Admission owns its callbacks as well as message storage.
+			pub.Dropped = func(string, error) { t.Error("callback changed after admission") }
+			wantReason, wantErr := "expired", error(context.DeadlineExceeded)
+			var late *retryCall
+			switch trigger {
+			case "snapshot", "enqueue", "run":
+				clock.Add(int64(b.maxAge))
+				switch trigger {
+				case "snapshot":
+					b.Snapshot()
+				case "enqueue":
+					require.NoError(t, b.Enqueue(retryPublication(t, "bbbb", &delivered)))
+				case "run":
+					runRetryBuffer(t, b)
+				}
+			case "abandoned":
+				cancel := runRetryBuffer(t, b)
+				call := nextRetry(t, w)
+				late = &call
+				cancel()
+				wantReason, wantErr = "abandoned", context.Canceled
+			case "tenant", "total":
+				refused := retryPublication(t, "aaaa", &delivered)
+				refused.Dropped = func(reason string, err error) { losses <- loss{reason, err} }
+				if trigger == "tenant" {
+					wantErr = ErrRetryBufferTenantFull
+				} else {
+					refused.Tenant = "bbbb"
+					wantErr = ErrRetryBufferTotalFull
+				}
+				wantReason = "overflow"
+				err := b.Enqueue(refused)
+				require.ErrorIs(t, err, ErrRetryBufferFull)
+				require.ErrorIs(t, err, wantErr)
+				if trigger == "tenant" {
+					require.NotErrorIs(t, err, ErrRetryBufferTotalFull)
+				} else {
+					require.NotErrorIs(t, err, ErrRetryBufferTenantFull)
+				}
+			}
+			select {
+			case got := <-losses:
+				assert.Equal(t, wantReason, got.reason)
+				assert.ErrorIs(t, got.err, wantErr)
+			case <-time.After(time.Second):
+				t.Fatal("loss callback was not invoked")
+			}
+			if late != nil {
+				late.done(nil)
+			}
+			b.Snapshot()
+			assert.Empty(t, losses, "loss must be reported exactly once")
+			assert.Zero(t, delivered.Load(), "loss is never delivery")
+		})
+	}
+}
+
+func TestRetryBufferLossCallbackCanSnapshot(t *testing.T) {
+	for _, reason := range []string{"expired", "overflow", "abandoned"} {
+		t.Run(reason, func(t *testing.T) {
+			var delivered atomic.Int64
+			pub := retryPublication(t, "aaaa", &delivered)
+			cost := retryPublicationBytes(pub)
+			b, _ := testRetryBuffer(t, cost, cost)
+			clock := freezeRetryClock(b)
+			observed := make(chan RetryBufferSnapshot, 1)
+			pub.Dropped = func(string, error) { observed <- b.Snapshot() }
+			finished := make(chan struct{})
+			go func() {
+				defer close(finished)
+				switch reason {
+				case "expired":
+					_ = b.Enqueue(pub)
+					clock.Add(int64(b.maxAge))
+					b.Snapshot()
+				case "overflow":
+					tooLarge := *pub
+					tooLarge.Messages = append(tooLarge.Messages, pub.Messages...)
+					_ = b.Enqueue(&tooLarge)
+				case "abandoned":
+					_ = b.Enqueue(pub)
+					ctx, cancel := context.WithCancel(context.Background())
+					cancel()
+					_ = b.Run(ctx)
+				}
+			}()
+			select {
+			case <-finished:
+			case <-time.After(time.Second):
+				t.Fatal("loss callback deadlocked calling Snapshot")
+			}
+			select {
+			case snapshot := <-observed:
+				assert.Zero(t, snapshot.BacklogBytes)
+				assert.EqualValues(t, 1, snapshot.Expired+snapshot.Overflow+snapshot.Abandoned)
+			default:
+				t.Fatal("missing reentrant loss callback")
+			}
+		})
+	}
 }
 
 func TestRetryBufferAgeCapDerivedAndEnforced(t *testing.T) {
@@ -268,6 +460,27 @@ func TestRetryBufferInFlightExpiresWithoutAck(t *testing.T) {
 	assert.Zero(t, delivered.Load())
 	assert.Zero(t, b.Snapshot().BacklogBytes)
 	assert.Empty(t, w.calls)
+}
+
+func TestRetryBufferSlowTenantDoesNotBlockOthers(t *testing.T) {
+	var delivered atomic.Int64
+	b, w := testRetryBuffer(t, 1<<22, 1<<21)
+	for i := 0; i < 3; i++ {
+		require.NoError(t, b.Enqueue(retryPublication(t, "aaaa", &delivered)))
+	}
+	require.NoError(t, b.Enqueue(retryPublication(t, "bbbb", &delivered)))
+	runRetryBuffer(t, b)
+	first := nextRetry(t, w)
+	tenant, _ := core.TenantFromContext(first.ctx)
+	require.Equal(t, "aaaa", tenant)
+	// A's writer only calls back when its attempt context ends.
+	go func() { <-first.ctx.Done(); first.done(first.ctx.Err()) }()
+	second := nextRetry(t, w)
+	tenant, _ = core.TenantFromContext(second.ctx)
+	require.Equal(t, "bbbb", tenant, "B must precede any second A attempt")
+	second.done(nil)
+	require.Eventually(t, func() bool { return delivered.Load() == 1 }, time.Second, time.Millisecond)
+	assert.Empty(t, w.calls, "only one attempt per tenant may be in flight")
 }
 
 func TestRetryBufferOwnsBuiltMessageStorage(t *testing.T) {

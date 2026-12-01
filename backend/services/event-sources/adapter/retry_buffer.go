@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"sync"
 	"time"
@@ -21,6 +22,12 @@ var (
 	ErrRetryBufferFull    = errors.New("adapter: retry buffer byte quota exceeded")
 	ErrRetryBufferClosed  = errors.New("adapter: retry buffer closed")
 	ErrRetryBufferRunning = errors.New("adapter: retry buffer already running")
+)
+
+// Both quota refusals wrap ErrRetryBufferFull for callers testing the shared limit.
+var (
+	ErrRetryBufferTenantFull = fmt.Errorf("%w: tenant share", ErrRetryBufferFull)
+	ErrRetryBufferTotalFull  = fmt.Errorf("%w: total cap", ErrRetryBufferFull)
 )
 
 // RetryBufferOptions sets hard byte quotas. TenantBytes is a fixed share: tenants
@@ -53,6 +60,23 @@ type retryEntry struct {
 	next   time.Time
 	active bool
 	cancel context.CancelFunc
+	result chan error
+}
+
+type retryLoss struct {
+	dropped func(string, error)
+	reason  string
+	err     error
+}
+
+// notifyLosses is always called after releasing mu. A callback may inspect the
+// buffer, including expiring other entries through Snapshot or Enqueue.
+func (b *RetryBuffer) notifyLosses(losses []retryLoss) {
+	for _, loss := range losses {
+		if loss.dropped != nil {
+			loss.dropped(loss.reason, loss.err)
+		}
+	}
 }
 
 // RetryBuffer owns built telemetry Publications for one lease/session. Enqueue
@@ -61,14 +85,15 @@ type retryEntry struct {
 // Presence transitions belong outside this age-capped path.
 //
 // Run is the single submitter and must run off the protocol receive goroutine.
-// It retains each entry through Submit until its ack, rotating failed entries to
-// let other tenants progress. Cancellation closes the buffer permanently and
+// It retains each entry through Submit until its ack, selecting tenants round-robin
+// and their oldest ready entry. At most one attempt per tenant is in flight, so a
+// slow acknowledgment cannot block another tenant. Cancellation closes it and
 // abandons/counts all remaining entries, including those in flight. The caller
 // still owns the writer and its lease-release/Settle barrier.
 //
 // Quotas account for retained tenant/subject/key/value/dedup/header bytes, entry
 // and message structs, and a header-map allowance. Allocator overhead and memory
-// captured by the caller's Delivered closure are outside this accounting. Empty
+// captured by the caller's callbacks are outside this accounting. Empty
 // payloads still have a positive cost, bounding entry/message counts as well.
 // No Prometheus collectors are registered by this component.
 type RetryBuffer struct {
@@ -80,6 +105,8 @@ type RetryBuffer struct {
 	mu      sync.Mutex
 	entries []*retryEntry
 	tenant  map[string]int64
+	order   []string
+	pending map[string]*retryEntry
 	stats   RetryBufferSnapshot
 	running bool
 	closed  bool
@@ -91,13 +118,18 @@ type RetryBuffer struct {
 // every attempt also has the entry's original expiry as its context deadline.
 // There is deliberately no caller override that could outlive stream dedup.
 func NewRetryBuffer(writer AsyncEventWriter, opts RetryBufferOptions) (*RetryBuffer, error) {
-	age := time.Duration(streams.DuplicateWindowSecondsFor(streams.InboundEvents)) * time.Second / 2
+	return newRetryBuffer(writer, opts, streams.InboundEvents)
+}
+
+// Keep the suffix internal: callers cannot supply an arbitrary age override.
+func newRetryBuffer(writer AsyncEventWriter, opts RetryBufferOptions, suffix string) (*RetryBuffer, error) {
+	age := time.Duration(streams.DuplicateWindowSecondsFor(suffix)) * time.Second / 2
 	if writer == nil || opts.MaxBytes <= 0 || opts.TenantBytes <= 0 || opts.TenantBytes > opts.MaxBytes ||
 		opts.RetryInterval <= 0 || age <= 0 || opts.RetryInterval >= age {
 		return nil, errors.New("adapter: invalid retry buffer writer, quotas or retry interval")
 	}
 	return &RetryBuffer{writer: writer, opts: opts, maxAge: age, now: time.Now,
-		tenant: make(map[string]int64), wake: make(chan struct{}, 1)}, nil
+		tenant: make(map[string]int64), pending: make(map[string]*retryEntry), wake: make(chan struct{}, 1)}, nil
 }
 
 func retryPublicationBytes(pub *Publication) int64 {
@@ -116,7 +148,7 @@ func retryPublicationBytes(pub *Publication) int64 {
 }
 
 func copyRetryPublication(pub *Publication) Publication {
-	out := Publication{Tenant: strings.Clone(pub.Tenant), Delivered: pub.Delivered,
+	out := Publication{Tenant: strings.Clone(pub.Tenant), Delivered: pub.Delivered, Dropped: pub.Dropped,
 		Messages: make([]messaging.Message, len(pub.Messages))}
 	for i, m := range pub.Messages {
 		m.Subject = strings.Clone(m.Subject)
@@ -151,18 +183,32 @@ func (b *RetryBuffer) Enqueue(pub *Publication) error {
 	}
 	cost := retryPublicationBytes(pub)
 	b.mu.Lock()
-	defer b.mu.Unlock()
+	var losses []retryLoss
+	defer func() {
+		b.mu.Unlock()
+		b.notifyLosses(losses)
+	}()
 	if b.closed {
 		return ErrRetryBufferClosed
 	}
 	now := b.now()
-	b.expireLocked(now)
-	if cost > b.opts.MaxBytes-b.stats.BacklogBytes || cost > b.opts.TenantBytes-b.tenant[pub.Tenant] {
+	losses = b.expireLocked(now)
+	var refusal error
+	if cost > b.opts.MaxBytes-b.stats.BacklogBytes {
+		refusal = ErrRetryBufferTotalFull
+	} else if cost > b.opts.TenantBytes-b.tenant[pub.Tenant] {
+		refusal = ErrRetryBufferTenantFull
+	}
+	if refusal != nil {
 		b.stats.Overflow++
-		return ErrRetryBufferFull
+		losses = append(losses, retryLoss{pub.Dropped, "overflow", refusal})
+		return refusal
 	}
 	e := &retryEntry{pub: copyRetryPublication(pub), bytes: cost, added: now, next: now, active: true}
 	b.entries = append(b.entries, e)
+	if b.tenant[e.pub.Tenant] == 0 {
+		b.order = append(b.order, e.pub.Tenant)
+	}
 	b.tenant[e.pub.Tenant] += cost
 	b.stats.BacklogBytes += cost
 	b.signal()
@@ -192,31 +238,48 @@ func (b *RetryBuffer) removeLocked(e *retryEntry) {
 	b.tenant[e.pub.Tenant] -= e.bytes
 	if b.tenant[e.pub.Tenant] == 0 {
 		delete(b.tenant, e.pub.Tenant)
+		for i, tenant := range b.order {
+			if tenant == e.pub.Tenant {
+				copy(b.order[i:], b.order[i+1:])
+				b.order[len(b.order)-1] = ""
+				b.order = b.order[:len(b.order)-1]
+				break
+			}
+		}
+	}
+	if b.pending[e.pub.Tenant] == e {
+		delete(b.pending, e.pub.Tenant)
 	}
 	if e.cancel != nil {
 		e.cancel()
 	}
 }
 
-func (b *RetryBuffer) expireLocked(now time.Time) {
+func (b *RetryBuffer) expireLocked(now time.Time) []retryLoss {
+	var losses []retryLoss
 	for i := 0; i < len(b.entries); {
 		e := b.entries[i]
 		if now.Sub(e.added) >= b.maxAge {
 			b.removeLocked(e)
 			b.stats.Expired++
+			losses = append(losses, retryLoss{e.pub.Dropped, "expired", context.DeadlineExceeded})
 		} else {
 			i++
 		}
 	}
+	return losses
 }
 
 // Snapshot also discards expired work, so age and backlog remain meaningful even
 // before Run starts. Loss/delivery counters are cumulative for this buffer's life.
 func (b *RetryBuffer) Snapshot() RetryBufferSnapshot {
 	b.mu.Lock()
-	defer b.mu.Unlock()
 	now := b.now()
-	b.expireLocked(now)
+	losses := b.expireLocked(now)
+	defer func() {
+		b.mu.Unlock()
+		b.notifyLosses(losses)
+	}()
 	out := b.stats
 	for _, e := range b.entries {
 		if age := now.Sub(e.added); age > out.OldestAge {
@@ -224,6 +287,23 @@ func (b *RetryBuffer) Snapshot() RetryBufferSnapshot {
 		}
 	}
 	return out
+}
+
+// Entries stay in enqueue order; only tenants rotate after an attempt.
+func (b *RetryBuffer) readyLocked(now time.Time) *retryEntry {
+	for i, tenant := range b.order {
+		if b.pending[tenant] != nil {
+			continue
+		}
+		for _, e := range b.entries {
+			if e.pub.Tenant == tenant && !e.next.After(now) {
+				copy(b.order[i:], b.order[i+1:])
+				b.order[len(b.order)-1] = tenant
+				return e
+			}
+		}
+	}
+	return nil
 }
 
 // Run retries errors (including refusals) until acknowledged, expired or cancelled.
@@ -243,40 +323,54 @@ func (b *RetryBuffer) Run(ctx context.Context) error {
 	b.mu.Unlock()
 	defer func() {
 		b.mu.Lock()
-		defer b.mu.Unlock()
+		var losses []retryLoss
 		b.closed = true
 		for len(b.entries) > 0 {
-			b.removeLocked(b.entries[0])
+			e := b.entries[0]
+			b.removeLocked(e)
 			b.stats.Abandoned++
+			losses = append(losses, retryLoss{e.pub.Dropped, "abandoned", ctx.Err()})
 		}
 		b.entries = nil
+		b.mu.Unlock()
+		b.notifyLosses(losses)
 	}()
 
-	var pending *retryEntry
-	var result chan error
 	for {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
 		b.mu.Lock()
 		now := b.now()
-		b.expireLocked(now)
-		if pending != nil && !pending.active {
-			pending, result = nil, nil
-		}
-		var start *retryEntry
-		var until time.Time
-		for i, e := range b.entries {
-			if pending == nil && !e.next.After(now) {
-				start = e
-				// Move the attempted entry behind other ready work, whether it
-				// succeeds or fails. No entry is retired here.
-				copy(b.entries[i:], b.entries[i+1:])
-				b.entries[len(b.entries)-1] = e
-				break
+		losses := b.expireLocked(now)
+		var delivered []func()
+		// Drain completed attempts before selecting another tenant. The callback
+		// writes to a private buffered channel, so late acknowledgments never block.
+		for i := 0; i < len(b.entries); {
+			pending := b.entries[i]
+			select {
+			case err := <-pending.result:
+				pending.cancel()
+				pending.cancel, pending.result = nil, nil
+				delete(b.pending, pending.pub.Tenant)
+				if ctx.Err() == nil {
+					if err == nil {
+						b.removeLocked(pending)
+						b.stats.Delivered++
+						delivered = append(delivered, pending.pub.Delivered)
+						continue
+					}
+					pending.next = now.Add(b.opts.RetryInterval)
+				}
+			default:
 			}
+			i++
+		}
+		start := b.readyLocked(now)
+		var until time.Time
+		for _, e := range b.entries {
 			due := e.added.Add(b.maxAge)
-			if pending == nil && e.next.Before(due) {
+			if b.pending[e.pub.Tenant] == nil && e.next.Before(due) {
 				due = e.next
 			}
 			if until.IsZero() || due.Before(until) {
@@ -286,14 +380,28 @@ func (b *RetryBuffer) Run(ctx context.Context) error {
 		if start != nil {
 			attemptCtx, cancel := context.WithDeadline(core.WithTenant(ctx, start.pub.Tenant), start.added.Add(b.maxAge))
 			start.cancel = cancel
-			pending = start
-			result = make(chan error, 1)
-			ack := result
+			b.pending[start.pub.Tenant] = start
+			start.result = make(chan error, 1)
+			ack := start.result
 			b.mu.Unlock()
-			b.writer.Submit(attemptCtx, start.pub.Messages, func(err error) { ack <- err })
+			b.notifyLosses(losses)
+			for _, done := range delivered {
+				done()
+			}
+			if ctx.Err() != nil {
+				continue
+			}
+			b.writer.Submit(attemptCtx, start.pub.Messages, func(err error) {
+				ack <- err
+				b.signal()
+			})
 			continue
 		}
 		b.mu.Unlock()
+		b.notifyLosses(losses)
+		for _, done := range delivered {
+			done()
+		}
 		var timer *time.Timer
 		var tick <-chan time.Time
 		if !until.IsZero() {
@@ -304,25 +412,6 @@ func (b *RetryBuffer) Run(ctx context.Context) error {
 		case <-ctx.Done():
 		case <-b.wake:
 		case <-tick:
-		case err := <-result:
-			b.mu.Lock()
-			b.expireLocked(b.now())
-			var delivered func()
-			if ctx.Err() == nil && pending.active {
-				if err == nil {
-					b.removeLocked(pending)
-					b.stats.Delivered++
-					delivered = pending.pub.Delivered
-				} else {
-					pending.cancel()
-					pending.next = b.now().Add(b.opts.RetryInterval)
-				}
-			}
-			pending, result = nil, nil
-			b.mu.Unlock()
-			if delivered != nil {
-				delivered()
-			}
 		}
 		if timer != nil {
 			timer.Stop()
