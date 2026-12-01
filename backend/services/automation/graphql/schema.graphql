@@ -249,7 +249,7 @@ type IntentStatus {
     evaluatedAt: String!
     """
     Preview. When the target was last read in full, as an RFC 3339 timestamp. Older than
-    evaluatedAt while evaluations are failing. Requires intent:read.
+    evaluatedAt while evaluations are failing, and null while plan is. Requires intent:read.
     """
     observedAt: String
     """
@@ -270,8 +270,12 @@ type IntentStatus {
     not known. Requires intent:read.
     """
     bulkChangeReady: Boolean
-    """Preview. The evaluation the status rests on. Requires intent:read."""
-    plan: IntentPlan!
+    """
+    Preview. The evaluation the status rests on. Null when no evaluation has been recorded since
+    the intent was last published, rolled back or resumed; the state is then BLOCKED and the code
+    says why nothing has been read yet. Requires intent:read.
+    """
+    plan: IntentPlan
 }
 
 """Preview. One published version of an intent, frozen when it was published. Requires intent:read."""

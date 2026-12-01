@@ -175,6 +175,14 @@ var rawSQLAllowList = []siteEntry{
 			"(tenant_id, intent_id) and every table reference carries tenant_id in the join; it writes " +
 			"nothing, and each acquire, renew and completion after it re-checks under that tenant's own context",
 	},
+	{
+		Path: "backend/services/automation/model/api_tick.go", Func: "Api.intentPruneCandidates", Count: 1,
+		Why: "the prune pass's cross-tenant candidate read, under a system context declared in " +
+			"core/test/systemcontext_repo_test.go: a row_number() OVER (PARTITION BY tenant_id, intent_id) " +
+			"ranking over intent_plans LEFT JOIN intent_runtime that gorm cannot express. It selects only " +
+			"(tenant_id, intent_id), the join carries tenant_id, and it deletes nothing: every delete after " +
+			"it is typed gorm under that tenant's own context with tenant_id in its predicate",
+	},
 
 	// --- tenant-write ---
 	{

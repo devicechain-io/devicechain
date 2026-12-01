@@ -20,6 +20,7 @@ import (
 func TestReconcileModelsMatchTheMigration(t *testing.T) {
 	migrated := sqlitetest.OpenMemory(t, nil)
 	require.NoError(t, schema.NewIntentReconcileSchema().Migrate(migrated))
+	require.NoError(t, schema.NewIntentStatusEpochSchema().Migrate(migrated))
 	live := sqlitetest.OpenMemory(t, nil)
 	require.NoError(t, live.AutoMigrate(ReconcileModels...))
 

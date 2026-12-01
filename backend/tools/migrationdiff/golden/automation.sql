@@ -147,7 +147,8 @@ CREATE TABLE automation.intent_runtime (
  status_at timestamp with time zone,
  observed_at timestamp with time zone,
  bulk_change_ready boolean,
- bulk_change_ready_checked_at timestamp with time zone
+ bulk_change_ready_checked_at timestamp with time zone,
+ status_epoch bigint
 );
 CREATE TABLE automation.intent_versions (
  id bigint NOT NULL,

@@ -71,6 +71,7 @@ func newStore(t *testing.T) *store {
 	db := partialupdatetest.NewSQLiteDB(t)
 	require.NoError(t, schema.NewIntentsSchema().Migrate(db))
 	require.NoError(t, schema.NewIntentReconcileSchema().Migrate(db))
+	require.NoError(t, schema.NewIntentStatusEpochSchema().Migrate(db))
 	s := &store{t: t, db: db, api: model.NewApi(&rdb.RdbManager{Database: db}, openSeam{})}
 	require.NoError(t, db.Callback().Query().After("gorm:query").Register("test:count_runtime_reads", func(tx *gorm.DB) {
 		if tx.Statement.Table == (model.IntentRuntime{}).TableName() {
@@ -431,4 +432,32 @@ func TestAStatusThatCannotBeReadIsAnErrorOnThatIntentAlone(t *testing.T) {
 	require.ErrorIs(t, err, errStatusUnread)
 	_, err = (*statusBatch)(nil).of(person("acme", auth.IntentRead), good)
 	require.ErrorIs(t, err, errStatusUnread)
+}
+
+// An intent whose first evaluation since it was published could not reach device-management has a
+// status, and it says so: BLOCKED on the dependency, with a null plan, because nothing has been
+// recorded for it to rest on. Null is the plan's own absence, never an empty plan.
+func TestAStatusThatRestsOnNoPlanServesANullPlan(t *testing.T) {
+	s := newStore(t)
+	in := s.published("acme", "lamps")
+	s.evaluated("acme", in, model.Completion{Outcome: intent.OutcomeDependencyFailure, MinIntervalSeconds: 60, Wall: time.Second,
+		Status: string(intent.StateBlocked), StatusCode: intent.StatusDependencyUnavailable})
+
+	var rt model.IntentRuntime
+	require.NoError(t, s.rows("acme").Where("intent_id = ?", in.ID).Take(&rt).Error)
+	require.False(t, rt.LastPlanId.Valid, "premise: no plan was recorded")
+	require.Equal(t, in.Epoch, rt.StatusEpoch.Int64, "premise: the status is stamped with the intent's epoch")
+
+	got := intentOf(s.must("acme", `{ intent(token: "lamps") { `+fullStatus+` } }`), "intent")["status"]
+	require.Equal(t, map[string]any{
+		"shadow": true, "state": "BLOCKED", "code": "DEPENDENCY_UNAVAILABLE", "health": "DEPENDENCY_UNAVAILABLE",
+		"evaluatedAt": rfc3339(rt.StatusAt.Time), "observedAt": nil,
+		"ownerQualifies": nil, "ownerCheckedAt": rfc3339(rt.OwnerCheckedAt.Time),
+		"effectiveIntervalSeconds": nil, "bulkChangeReady": nil,
+		"plan": nil,
+	}, got)
+
+	// A row whose status carries no epoch (a pod of the earlier build wrote it) has no status.
+	require.NoError(t, s.db.Exec(`UPDATE intent_runtime SET status_epoch = NULL WHERE intent_id = ?`, in.ID).Error)
+	require.Nil(t, intentOf(s.must("acme", `{ intent(token: "lamps") { status { state } } }`), "intent")["status"])
 }
