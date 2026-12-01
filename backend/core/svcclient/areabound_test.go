@@ -207,6 +207,66 @@ func TestAreaBoundClientAgainstAnUnconfiguredIssuerGetsNoTokenAndNoFallback(t *t
 	}
 }
 
+// connIndexKey stamps each accepted connection with the order it was accepted in.
+type connIndexKey struct{}
+
+// Mixed versions behind one Service: the first connection the client opens reaches a previous-release
+// pod that answers the area's mint 503, and that pod STAYS up; every connection opened after it reaches
+// an upgraded pod that mints. The same client must recover by itself, which it can only do if a failed
+// mint does not leave it holding the connection to the old pod.
+func TestAreaBoundClientRecoversWhileTheOldIssuerIsStillUp(t *testing.T) {
+	withAreaCredential(t, testAreaCredential)
+	var (
+		mu       sync.Mutex
+		accepted int
+		perConn  = map[int]int{}
+	)
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		idx, _ := r.Context().Value(connIndexKey{}).(int)
+		mu.Lock()
+		perConn[idx]++
+		mu.Unlock()
+		if idx == 1 {
+			http.Error(w, "area credential not configured", http.StatusServiceUnavailable)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(auth.ServiceTokenResponse{Token: "area-token", ExpiresAt: 1 << 40})
+	}))
+	srv.Config.ConnContext = func(ctx context.Context, _ net.Conn) context.Context {
+		mu.Lock()
+		defer mu.Unlock()
+		accepted++
+		return context.WithValue(ctx, connIndexKey{}, accepted)
+	}
+	srv.Start()
+	t.Cleanup(srv.Close)
+	host, portStr, _ := net.SplitHostPort(srv.Listener.Addr().String())
+	port, _ := strconv.Atoi(portStr)
+	c := New(config.UserManagementConfiguration{Hostname: host, Port: uint32(port), InternalPort: uint32(port)},
+		"", "automation", []string{string(auth.DeviceRead)})
+	target := okTarget(t)
+
+	err := c.Query(context.Background(), target.URL, "tenant-a", "query{x}", nil, nil)
+	var se *StatusError
+	if !errors.As(err, &se) || se.Status != http.StatusServiceUnavailable {
+		t.Fatalf("premise: the first mint should meet the old pod's 503, got %v", err)
+	}
+	for i := 0; i < 3; i++ {
+		if err = c.Query(context.Background(), target.URL, "tenant-a", "query{x}", nil, nil); err == nil {
+			break
+		}
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if err != nil {
+		t.Fatalf("the client never recovered while the old pod stayed up: %v (requests per connection %v)", err, perConn)
+	}
+	if perConn[1] != 1 {
+		t.Fatalf("the old pod's connection carried %d mint(s), want 1: it was reused after it refused", perConn[1])
+	}
+}
+
 // No credential mounted: the client fails closed without contacting user-management at all, and
 // Peers is not ready — a shared secret in the configuration changes neither.
 func TestAreaBoundWithoutCredentialFailsClosed(t *testing.T) {

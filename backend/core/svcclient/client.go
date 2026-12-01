@@ -485,6 +485,13 @@ func (c *Client) mint(ctx context.Context) (string, time.Time, error) {
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set(header, credentials)
+	// Every mint goes out on a connection of its own, closed once the answer is read. A pooled one
+	// stays pinned to whichever user-management pod first answered it: during a rolling upgrade that
+	// can be a previous-release pod with no credential for the area, which answers 503 for as long as
+	// it lives, and a retry every few seconds keeps the connection from ever going idle long enough
+	// to be dropped, so the client would never reach the upgraded pods beside it. A mint is rare (once
+	// per token lifetime, or once per retry while refused), so the extra dial costs nothing that matters.
+	req.Close = true
 
 	resp, err := c.mintHTTP.Do(req)
 	if err != nil {
