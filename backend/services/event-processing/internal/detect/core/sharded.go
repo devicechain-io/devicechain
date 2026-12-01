@@ -296,6 +296,20 @@ func (s *Sharded) FallFloorCounts() map[string]int {
 	return s.sumCounts((*Engine).FallFloorCounts)
 }
 
+// FallFloors gathers every shard's retained last-fall instants, in the one order the plain engine
+// returns them in.
+func (s *Sharded) FallFloors() []FallFloor {
+	if len(s.shards) == 1 {
+		return s.shards[0].FallFloors()
+	}
+	var out []FallFloor
+	for _, e := range s.shards {
+		out = append(out, e.FallFloors()...)
+	}
+	sortFallFloors(out)
+	return out
+}
+
 // PendingTimerCount sums the shards' pending-deadline heaps.
 func (s *Sharded) PendingTimerCount() int {
 	n := 0

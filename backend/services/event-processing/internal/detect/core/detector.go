@@ -37,6 +37,7 @@ type Detector interface {
 	HasPendingWork() bool
 	PendingTimerCount() int
 	FallFloorCounts() map[string]int
+	FallFloors() []FallFloor
 	LiveKeyCounts() map[string]int
 	RetainedSampleCounts() map[string]int
 	ExpectedKeys() []SeriesKey

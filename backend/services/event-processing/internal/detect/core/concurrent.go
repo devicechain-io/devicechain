@@ -606,6 +606,11 @@ func (c *ConcurrentSharded) FallFloorCounts() map[string]int {
 	return directResult(c, func() map[string]int { return c.s.FallFloorCounts() })
 }
 
+// FallFloors is Sharded.FallFloors, at a barrier.
+func (c *ConcurrentSharded) FallFloors() []FallFloor {
+	return directResult(c, func() []FallFloor { return c.s.FallFloors() })
+}
+
 // PendingTimerCount is Sharded.PendingTimerCount, at a barrier.
 func (c *ConcurrentSharded) PendingTimerCount() int {
 	return directResult(c, func() int { return c.s.PendingTimerCount() })

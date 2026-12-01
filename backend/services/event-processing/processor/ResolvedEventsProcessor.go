@@ -1651,7 +1651,11 @@ func (rp *ResolvedEventsProcessor) restore(ctx context.Context) error {
 	if err := rp.admitGroupSnapshot(snap.Payload); err != nil {
 		return fmt.Errorf("DETECT snapshot placement for partition %q: %w", rp.partitionID(), err)
 	}
-	engine, err := rp.restoreDetector(snap.Payload)
+	payload, err := rp.adoptStoredFallFloors(ctx, snap)
+	if err != nil {
+		return fmt.Errorf("fold the stored fall floors into the snapshot for partition %q: %w", rp.partitionID(), err)
+	}
+	engine, err := rp.restoreDetector(payload)
 	if err != nil {
 		return fmt.Errorf("restore engine from snapshot for partition %q: %w", rp.partitionID(), err)
 	}
@@ -3203,12 +3207,22 @@ func (rp *ResolvedEventsProcessor) runCheckpoint(ctx context.Context, force bool
 			rp.noteSnapshotFailure()
 			return false
 		}
+		// The floors' own copy, read from the engine the payload was just read from with nothing
+		// applied in between, and committed by the one Save below (see storedFallFloors).
+		floors, err := rp.storedFallFloors()
+		if err != nil {
+			log.Error().Err(err).Msg("Failed to serialize the DETECT fall floors; deferring checkpoint")
+			rp.metrics.recordCheckpointFailure(checkpointStageSerialize)
+			rp.noteSnapshotFailure()
+			return false
+		}
 		wm := rp.engine.Watermark()
 		snap := &model.DetectSnapshot{
 			PartitionId: rp.partitionID(),
 			StreamSeq:   int64(rp.engine.LastSeq()),
 			Watermark:   wm,
 			Payload:     payload,
+			FallFloors:  floors,
 		}
 		saveCtx, saveCancel := context.WithTimeout(ctx, rp.saveTimeout())
 		saveStart := time.Now()

@@ -329,6 +329,14 @@ func (p *protoSharded) FallFloorCounts() map[string]int {
 	}
 	return out
 }
+func (p *protoSharded) FallFloors() []FallFloor {
+	var out []FallFloor
+	for _, s := range p.shards {
+		out = append(out, s.FallFloors()...)
+	}
+	sortFallFloors(out)
+	return out
+}
 func (p *protoSharded) PendingTimerCount() int {
 	n := 0
 	for _, s := range p.shards {
