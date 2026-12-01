@@ -180,7 +180,13 @@ const (
 // without one would quietly put that port on the LAN of every default install. Each
 // mapping must carry exactly the loopback line this swaps.
 func kindClusterConfig(exposeLAN bool) ([]byte, error) {
-	cfg := string(stripClusterName(assets.KindClusterConfig()))
+	return kindClusterConfigFrom(assets.KindClusterConfig(), exposeLAN)
+}
+
+// kindClusterConfigFrom is kindClusterConfig over a given raw config rather than the
+// embedded one, so the refusal can be shown a config the checked-in file never is.
+func kindClusterConfigFrom(raw []byte, exposeLAN bool) ([]byte, error) {
+	cfg := string(stripClusterName(raw))
 	mappings := strings.Count(cfg, "hostPort:")
 	if n := strings.Count(cfg, kindLoopbackListen); n != mappings {
 		return nil, fmt.Errorf("the embedded kind config publishes %d host ports but %d of them carry %s; "+
