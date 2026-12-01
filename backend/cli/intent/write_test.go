@@ -79,7 +79,7 @@ func TestDecodeFileRefuses(t *testing.T) {
 		{"missing spec key", "  class: OPTIMIZATION\n", "", "spec: invalid intent spec"},
 		{"duplicate key", "kind: Intent\n", "kind: Intent\nkind: Intent\n", "not valid"},
 		{"duplicate spec key", "  class: OPTIMIZATION\n", "  class: OPTIMIZATION\n  class: SCHEDULE\n", "not valid"},
-		{"second document", "    maxActuationsPerDevicePerDay: 4\n", "    maxActuationsPerDevicePerDay: 4\n---\napiVersion: automation.devicechain.io/v1alpha1\n", "more than one document"},
+		{"second document", "    maxActuationsPerDevicePerDay: 4\n", "    maxActuationsPerDevicePerDay: 4\n---\napiVersion: automation.devicechain.io/v1alpha1\n", "holds 2 documents"},
 		{"null description", "description: Quay lamps", "description: null", "metadata.description must be a string"},
 		{"numeric name", "name: Harbor mode", "name: 7", "metadata.name must be a string"},
 		{"empty token", "token: harbor-mode", `token: ""`, "must not be empty"},
@@ -99,9 +99,56 @@ func TestDecodeFileRefuses(t *testing.T) {
 	if _, err := DecodeFile([]byte(validFile + strings.Repeat("#", MaxFileBytes))); err == nil || !strings.Contains(err.Error(), "at most") {
 		t.Fatalf("oversize file accepted: %v", err)
 	}
-	// A leading document marker opens the one document; it is not a second.
-	if _, err := DecodeFile([]byte("---\n" + validFile)); err != nil {
+	// A leading document marker opens the one document; it is not a second. Nor is a
+	// closing "..." with nothing after it, and CRLF line breaks are one document too.
+	for _, accepted := range []string{"---\n" + validFile, validFile + "...\n", strings.ReplaceAll(validFile, "\n", "\r\n")} {
+		if _, err := DecodeFile([]byte(accepted)); err != nil {
+			t.Fatalf("%q: %v", accepted, err)
+		}
+	}
+}
+
+// otherValidFile is a second intent, valid on its own, so a stream holding both is
+// refused for holding two and for no other reason.
+var otherValidFile = strings.Replace(validFile, "token: harbor-mode", "token: other-mode", 1)
+
+// multiDocumentFiles are streams that hold more than the one intent, however the
+// boundary is written. Read as one document, each would have its second intent
+// dropped while the first was sent. The parser splits most into documents; a bare
+// document after a "..." end marker it refuses outright, which is a refusal too.
+var multiDocumentFiles = map[string]struct{ raw, want string }{
+	"marker then LF":                   {validFile + "---\n" + otherValidFile, "holds 2 documents; one intent per file"},
+	"marker then tab":                  {validFile + "---\t\n" + otherValidFile, "holds 2 documents; one intent per file"},
+	"marker then tab and comment":      {validFile + "---\t# next\n" + otherValidFile, "holds 2 documents; one intent per file"},
+	"CR-only line breaks":              {strings.ReplaceAll(validFile+"---\n"+otherValidFile, "\n", "\r"), "holds 2 documents; one intent per file"},
+	"CRLF line breaks":                 {strings.ReplaceAll(validFile+"---\n"+otherValidFile, "\n", "\r\n"), "holds 2 documents; one intent per file"},
+	"document end then another":        {validFile + "...\n" + otherValidFile, "intent file is not valid: yaml: line 25: did not find expected <document start>"},
+	"document end then marker":         {validFile + "...\n---\n" + otherValidFile, "holds 2 documents; one intent per file"},
+	"trailing marker, empty document":  {validFile + "---\n", "holds 2 documents; one intent per file"},
+	"empty document before the intent": {"---\n---\n" + validFile, "holds 2 documents; one intent per file"},
+}
+
+func TestDecodeFileRefusesAnythingButOneDocument(t *testing.T) {
+	// Each stream's first document is accepted on its own, so the refusal below is
+	// the stream's and no other's.
+	if _, err := DecodeFile([]byte(otherValidFile)); err != nil {
 		t.Fatal(err)
+	}
+	for name, tc := range multiDocumentFiles {
+		t.Run(name, func(t *testing.T) {
+			file, err := DecodeFile([]byte(tc.raw))
+			if err == nil || file != nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("want %q, got %+v / %v", tc.want, file, err)
+			}
+		})
+	}
+	for name, raw := range map[string]string{"empty": "", "comments only": "# nothing\n", "marker only": "---\n", "null": "~\n"} {
+		t.Run(name, func(t *testing.T) {
+			file, err := DecodeFile([]byte(raw))
+			if err == nil || file != nil || !strings.Contains(err.Error(), "holds no intent") {
+				t.Fatalf("want a no-intent refusal, got %+v / %v", file, err)
+			}
+		})
 	}
 }
 
