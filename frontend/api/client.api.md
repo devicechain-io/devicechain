@@ -12,6 +12,7 @@ export declare const AREAS: readonly [
     'user-management/settings',
     'device-management',
     'event-management',
+    'event-management/admin',
     'event-processing',
     'device-state',
     'command-delivery',

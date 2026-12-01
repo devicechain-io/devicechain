@@ -33,6 +33,7 @@ export const AREAS = [
   'user-management/settings',
   'device-management',
   'event-management',
+  'event-management/admin',
   'event-processing',
   'device-state',
   'command-delivery',

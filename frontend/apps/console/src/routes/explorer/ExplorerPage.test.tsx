@@ -201,11 +201,15 @@ describe('the document goes to the area selected', () => {
 
   it('offers every console area with a published schema, and only those', () => {
     const offered = EXPLORER_AREAS.map((a) => a.area);
-    expect(offered).toContain('device-management');
-    expect(offered).toContain('user-management/admin');
+    // The WHOLE published console-plane set, both ways: an endpoint the client does not know
+    // would otherwise drop out of the picker silently, since the offer is an intersection.
+    expect([...offered].sort()).toEqual(Object.keys(PUBLISHED_SDL).sort());
+    // ...and that index names every schema file this build ships, so neither side is short.
+    const indexed = new Set(Object.values(PUBLISHED_SDL).map((e) => e.path.replace(/[?#].*$/, '').replace(/^.*\//, '')));
+    expect([...indexed].sort()).toEqual(readdirSync(SDL_DIR).sort());
     // update-management is documented in prose only, so nothing could check a document for it.
     expect(offered).not.toContain('update-management');
-    for (const a of offered) expect(PUBLISHED_SDL[a], a).toBeDefined();
+    for (const { area: a, plane } of EXPLORER_AREAS) expect(plane, a).toBe(PUBLISHED_SDL[a].plane);
   });
 
   it('an area this instance did not deploy is named, and nothing is sent', async () => {
@@ -236,6 +240,16 @@ describe('the request carries the session for the area’s plane', () => {
     fireEvent.click(runButton());
     await screen.findByTestId('explorer-result');
     expect(sent.map((s) => [s.url, s.auth])).toEqual([['/api/user-management/settings/graphql', 'Bearer identity-token']]);
+  });
+
+  it('the event-management admin API is reachable, on the identity token', async () => {
+    renderAt('?area=event-management/admin');
+    await waitFor(() => expect(schemaFetches).toContain(schemaUrl('event-management/admin')));
+    await type('{ __typename }');
+    await waitFor(() => expect(runButton().disabled).toBe(false));
+    fireEvent.click(runButton());
+    await screen.findByTestId('explorer-result');
+    expect(sent.map((s) => [s.url, s.auth])).toEqual([['/api/event-management/admin/graphql', 'Bearer identity-token']]);
   });
 });
 

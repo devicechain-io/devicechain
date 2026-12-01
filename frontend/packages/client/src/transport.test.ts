@@ -173,6 +173,7 @@ describe('isIdentityArea', () => {
     const identityAreas: Area[] = [
       'user-management/admin',
       'user-management/settings',
+      'event-management/admin',
       'ai-inference/admin',
     ];
     for (const area of identityAreas) {
