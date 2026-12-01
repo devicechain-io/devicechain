@@ -706,6 +706,9 @@ var sweepExemptions = map[string]string{
 	"device-management.controlClaim": "addressed by a server-generated claim token, and only a person holding " +
 		"control:hold places a claim, which the probe does not seed, so the sweep holds no token it can defend; " +
 		"the claims are swept through controlClaims",
+	"device-management.controlAdmission": "takes the device tokens, a point key and an effect's origin class inside " +
+		"its input, while the planner supplies seeded tokens only to top-level arguments and invents no string; it " +
+		"stores nothing of its own, and the claims it judges are swept through controlClaims",
 	"device-management.automationReview": "addressed by a server-generated review token from a completed " +
 		"recorded-input comparison; the probe seeds neither replay inputs nor review evidence, so it has no token to supply",
 	"device-management.automationReviews": "requires a profile token inside its criteria, while the planner " +

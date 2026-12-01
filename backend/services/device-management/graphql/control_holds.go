@@ -93,6 +93,7 @@ func controlHoldExpiry(value string) (time.Time, error) {
 type ControlClaimResolver struct {
 	M            model.ControlClaim
 	deviceTokens map[uint]string
+	scopeStates  *controlScopeStates
 }
 
 func (r *ControlClaimResolver) Token() string      { return r.M.Token }
@@ -261,9 +262,13 @@ func (r *SchemaResolver) controlClaimResolvers(ctx context.Context, claims []mod
 			tokens[d.ID] = d.Token
 		}
 	}
+	api := r.GetApi(ctx)
+	states := &controlScopeStates{load: func() (map[string]model.ControlScopeState, error) {
+		return api.ControlClaimScopeStates(ctx, claims)
+	}}
 	out := make([]*ControlClaimResolver, 0, len(claims))
 	for _, claim := range claims {
-		out = append(out, &ControlClaimResolver{M: claim, deviceTokens: tokens})
+		out = append(out, &ControlClaimResolver{M: claim, deviceTokens: tokens, scopeStates: states})
 	}
 	return out, nil
 }

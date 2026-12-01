@@ -6908,6 +6908,8 @@ type ControlClaim {
     releasedGeneration: String
     """Preview. The sign-in name of the person who placed the claim."""
     createdBy: String!
+    """Preview. Whether the claim's scope can be resolved to devices right now: RESOLVED or UNRESOLVED. A claim on a device is RESOLVED while that device exists; a claim on a group version is RESOLVED while that version's membership is materialized. UNRESOLVED means it is not known which devices the claim covers, never that it covers none; the platform restores a live hold's membership within about a minute, and reading this field repairs nothing. It describes the scope as it is when read, also for a claim that is no longer live. A later release may add values."""
+    scopeState: String!
 }
 
 """Preview. One page of control claims matching a search."""
@@ -6916,6 +6918,79 @@ type ControlClaimSearchResults {
     results: [ControlClaim!]!
     """Preview. Where this page sits in the full result set."""
     pagination: SearchResultsPagination!
+}
+
+"""Preview. Whether an effect acts on one device directly or is one of a bulk change."""
+enum ControlEffectKind {
+    """Preview. One effect on one device: an attribute write, a single command."""
+    DIRECT
+    """Preview. One effect of a fan-out: a bulk change, a command batch, a campaign."""
+    BULK
+}
+
+"""
+Preview. The effect to judge: where it comes from, not who is asking.
+
+A platform service describes the effect it is about to make and may name any origin class and
+writer. Every other caller (a person, an agent, a service account) is confined to its own origin:
+a `writer` other than its own, or an `originClass` above its own, is refused with INVALID_VALUE.
+"""
+input ControlEffectInput {
+    """Preview. The origin class the effect is stamped with: EMERGENCY, SAFETY, MANUAL, SCHEDULE or OPTIMIZATION. A value this release does not know is judged as OPTIMIZATION, the lowest, and is not an error."""
+    originClass: String!
+    """Preview. Whether the effect is direct or one of a bulk change."""
+    kind: ControlEffectKind!
+    """Preview. The writer reference of whoever or whatever makes the effect: principal:<sign-in name>, service:<subject> or fleetop:<token>. A caller that is not a platform service is always judged as its own writer, and may leave this out. For a platform service, leaving it out means the effect has no known writer, so it is never treated as the holder's own."""
+    writer: String
+}
+
+"""Preview. What to ask control admission about: one effect on one point of each named device."""
+input ControlAdmissionInput {
+    """Preview. The tokens of the devices: 1 to 500, each named once."""
+    deviceTokens: [String!]!
+    """Preview. The key of the point the effect acts on: an attribute key or a command key."""
+    pointKey: String!
+    """Preview. The effect to judge."""
+    effect: ControlEffectInput!
+}
+
+"""
+Preview. What control admission WOULD say about one effect on each of a list of devices, as
+evidence.
+
+Nothing is refused in this release. No answer here stops, delays, cancels or re-routes a write, a
+command or a bulk change, and `enforced: false` says so on every answer. Never treat an entry as a
+refusal: `WOULD_REFUSE` describes what a later release may do, not what this one did.
+
+Every entry was judged against the same observation of the tenant's claims, the one
+`claimGeneration` and `observedAt` describe.
+"""
+type ControlAdmission {
+    """Preview. The claim generation of the tenant at the observation, as a decimal string (a 64-bit counter). "0" for a tenant that has never held a claim."""
+    claimGeneration: String!
+    """Preview. The database clock at the observation, as an RFC 3339 timestamp. Claim expiries were judged against it."""
+    observedAt: String!
+    """Preview. Always false in this release: the answers are evidence and nothing is refused because of them. No setting turns enforcement on."""
+    enforced: Boolean!
+    """Preview. One entry per requested device token, in request order."""
+    entries: [ControlAdmissionEntry!]!
+}
+
+"""
+Preview. What control admission would say about the effect on one device. Evidence only: nothing
+is refused in this release.
+"""
+type ControlAdmissionEntry {
+    """Preview. The device token as requested."""
+    deviceToken: String!
+    """Preview. What kind of answer this is. EVALUATED: the effect was judged and `outcome` says how. DEVICE_NOT_FOUND: no device the caller can see has that token. UNRESOLVED_SCOPE: a live claim naming the point could not be resolved to devices, so whether it covers this device is not known. UNAVAILABLE: a stored claim covering this device could not be read. Only EVALUATED carries an outcome; the other three are no evidence either way, never an admission. A later release may add values: treat one you do not know as no evidence."""
+    state: String!
+    """Preview. The raw answer, set only when state is EVALUATED. ADMITTED: no live claim would refuse the effect (also the answer for a device nothing covers). MANUAL_OVER_HOLD: a person acting directly over another person's hold; not a refusal. WOULD_REFUSE: a live claim would refuse the effect once claims are enforced; in this release the effect still goes ahead. A later release may add values."""
+    outcome: String
+    """Preview. Which refusal it would be: CONTROL_HOLD or CONTROL_CLAIM. Set only when outcome is WOULD_REFUSE."""
+    wouldRefuseCode: String
+    """Preview. The token of the claim that decided a WOULD_REFUSE or MANUAL_OVER_HOLD outcome. Null for every other answer, and null when the caller could not read that claim through controlClaim (no control:hold, or a member with limited access and a claim outside it): the outcome is still told, the claim is not."""
+    claimToken: String
 }
 
 """
@@ -6934,6 +7009,11 @@ type Query {
         """Preview. Paging and filters."""
         criteria: ControlClaimSearchCriteria!
     ): ControlClaimSearchResults!
+    """Preview. What control admission WOULD say about one effect on each named device, as evidence. Nothing is refused in this release: no answer stops, delays or re-routes anything (enforced: false), and a caller must never treat one as a refusal. Read-only: it takes no lock, changes nothing and repairs nothing. Requires device:read; a member with limited access is answered DEVICE_NOT_FOUND for a device outside it, exactly as for a missing one. When the evidence cannot be read at all, the whole request fails with the error code CONTROL_ADMISSION_UNAVAILABLE and no data: treat that, and any other error, as no evidence."""
+    controlAdmission(
+        """Preview. The devices, the point and the effect to ask about."""
+        input: ControlAdmissionInput!
+    ): ControlAdmission!
     """Preview. Report this build's bulk change capabilities and fresh database enforcement and tenant orphan facts. Requires fleet:operate; scoped members are refused. An expensive diagnostic (it counts rows): query it when you need the answer, do not poll it."""
     bulkChangeReadiness: BulkChangeReadiness!
     """Preview. Report this build's bulk change capabilities and fresh database enforcement and tenant orphan facts. Requires fleet:operate; scoped members are refused. An expensive diagnostic (it counts rows): query it when you need the answer, do not poll it."""

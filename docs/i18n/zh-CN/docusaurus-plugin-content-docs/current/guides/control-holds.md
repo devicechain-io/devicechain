@@ -82,3 +82,48 @@ query {
 ```
 
 `controlClaims` 按从新到旧列出声明，并可缩小到某一个 `scope`；`controlClaim(token)` 读取其中一条（无论是否已释放），对于不指向任何你可见对象的令牌返回 null。声明永不删除。`acquiredGeneration` 和 `releasedGeneration` 是十进制字符串：它们是 64 位计数器，用来给租户的声明变更排序。
+
+声明的 `scopeState` 表示它的范围此刻能否解析为设备。`RESOLVED` 是正常的回答。`UNRESOLVED` 表示不知道该声明覆盖哪些设备，绝不表示它不覆盖任何设备：例如设备已不存在的设备声明，或已解析成员关系缺失的组版本声明；对于仍然有效的保持，平台会在大约一分钟内恢复其成员关系。读取该字段不会修复任何东西。
+
+## 询问准入会给出什么结论 {#admission}
+
+`controlAdmission` 回答控制准入对最多 500 台设备中每台设备某个点位上的一个效果**会**给出什么结论。它只是证据：此版本不拒绝任何操作。任何回答都不会阻止、延迟或改道一次写入、一条命令或一次批量变更，`enforced` 始终为 `false`，`WOULD_REFUSE` 描述的是后续版本可能做的事，而不是此版本已做的事。该查询是只读的：不获取任何锁，不更改任何内容，也不修复任何内容。
+
+```graphql
+# schema: device-management
+query {
+  controlAdmission(input: {
+    deviceTokens: ["pump-17", "pump-18"]
+    pointKey: "setpoint"
+    effect: { originClass: "MANUAL", kind: DIRECT }
+  }) {
+    claimGeneration
+    observedAt
+    enforced
+    entries { deviceToken state outcome wouldRefuseCode claimToken }
+  }
+}
+```
+
+它需要 `device:read`。`pointKey` 是该效果所作用的属性键或命令键。
+
+**效果。** `originClass` 为 `EMERGENCY`、`SAFETY`、`MANUAL`、`SCHEDULE` 或 `OPTIMIZATION`；此版本不认识的值按最低的 `OPTIMIZATION` 评估。`kind` 为 `DIRECT` 表示对一台设备的一个效果，为 `BULK` 表示扇出操作中的一个效果。平台服务描述它即将产生的效果，可以指定任意类别和任意 `writer`。其他所有调用方都按自身评估：人员、代理或服务账号如果指定了不是自己的 `writer`，或高于自身的类别，会以 `INVALID_VALUE` 被拒绝。你可以询问如果由你来做会怎样；不能以他人的身份询问。
+
+**回答。** 每个条目都是针对租户声明的同一次观察评估的：`claimGeneration`（十进制字符串；从未持有过声明的租户为 `"0"`）和 `observedAt`，即用来判断到期时间的数据库时钟。每个请求的令牌对应一个条目，顺序与请求一致。
+
+| `state` | 含义 | `outcome` |
+| --- | --- | --- |
+| `EVALUATED` | 已对该效果作出评估。 | `ADMITTED`、`MANUAL_OVER_HOLD` 或 `WOULD_REFUSE` |
+| `DEVICE_NOT_FOUND` | 你可见的设备中没有使用该令牌的设备。 | null |
+| `UNRESOLVED_SCOPE` | 某条指定了该点位的有效声明无法解析为设备，因此不知道它是否覆盖这台设备。 | null |
+| `UNAVAILABLE` | 覆盖这台设备的某条已存储声明无法读取。 | null |
+
+- `ADMITTED`：没有有效声明会拒绝该效果。没有任何声明覆盖的设备也是这个回答。
+- `MANUAL_OVER_HOLD`：某个人直接在另一个人的保持之上操作。这不是拒绝；`claimToken` 指明该保持。
+- `WOULD_REFUSE`：一旦开始强制执行声明，某条有效声明就会拒绝该效果。`wouldRefuseCode` 为 `CONTROL_HOLD` 或 `CONTROL_CLAIM`，`claimToken` 指明该声明。在此版本中，该效果仍会照常进行。
+
+只有 `EVALUATED` 是证据。请把另外三种状态，以及任何你不认识的状态或结果，视为没有任何方向的证据，绝不要视为已准入。
+
+`claimToken` 只会告知能够通过 `controlClaim` 读取该声明的调用方：没有 `control:hold` 时为 null；对于访问受限的成员，当声明在其访问范围之外时也为 null。结果和代码仍会告知。访问受限成员范围之外的设备返回 `DEVICE_NOT_FOUND`，与不存在的设备完全相同。
+
+**当证据完全无法读取时**，整个请求会以 GraphQL 错误代码 `CONTROL_ADMISSION_UNAVAILABLE` 失败，且不返回数据；它绝不会以条目的形式返回。请把该错误以及此查询的任何其他失败视为没有证据，不要让它决定你自己的操作是否继续。

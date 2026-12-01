@@ -82,3 +82,48 @@ query {
 ```
 
 `controlClaims` lista las reclamaciones de la más reciente a la más antigua y se puede acotar a un `scope`; `controlClaim(token)` lee una, liberada o no, y responde null para un token que no nombra nada que puedas ver. Las reclamaciones nunca se eliminan. `acquiredGeneration` y `releasedGeneration` son cadenas decimales: son contadores de 64 bits que ordenan los cambios de reclamaciones de un inquilino.
+
+El `scopeState` de una reclamación indica si su ámbito se puede resolver a dispositivos en este momento. `RESOLVED` es la respuesta normal. `UNRESOLVED` significa que no se sabe qué dispositivos cubre la reclamación, nunca que no cubre ninguno: una reclamación sobre un dispositivo que ya no existe, o sobre una versión de grupo cuya pertenencia resuelta falta, que la plataforma restaura para una retención activa en aproximadamente un minuto. Leerlo no repara nada.
+
+## Preguntar qué diría la admisión {#admission}
+
+`controlAdmission` responde qué **diría** la admisión de control sobre un efecto en un punto de cada uno de hasta 500 dispositivos. Es solo evidencia: en esta versión no se rechaza nada. Ninguna respuesta detiene, retrasa ni redirige una escritura, un comando o un cambio masivo, `enforced` es siempre `false`, y `WOULD_REFUSE` describe lo que una versión posterior puede hacer, no lo que hizo esta. La consulta es de solo lectura: no toma ningún bloqueo, no cambia nada y no repara nada.
+
+```graphql
+# schema: device-management
+query {
+  controlAdmission(input: {
+    deviceTokens: ["pump-17", "pump-18"]
+    pointKey: "setpoint"
+    effect: { originClass: "MANUAL", kind: DIRECT }
+  }) {
+    claimGeneration
+    observedAt
+    enforced
+    entries { deviceToken state outcome wouldRefuseCode claimToken }
+  }
+}
+```
+
+Requiere `device:read`. `pointKey` es la clave de atributo o la clave de comando sobre la que actúa el efecto.
+
+**El efecto.** `originClass` es `EMERGENCY`, `SAFETY`, `MANUAL`, `SCHEDULE` u `OPTIMIZATION`; un valor que esta versión no conoce se evalúa como `OPTIMIZATION`, la más baja. `kind` es `DIRECT` para un efecto sobre un dispositivo y `BULK` para un efecto de una operación en abanico. Un servicio de la plataforma describe el efecto que está a punto de realizar y puede indicar cualquier clase y cualquier `writer`. Todos los demás se evalúan como ellos mismos: una persona, un agente o una cuenta de servicio que indique un `writer` distinto del suyo, o una clase superior a la suya, se rechaza con `INVALID_VALUE`. Puedes preguntar qué pasaría si lo hicieras tú; no puedes preguntar en nombre de otro.
+
+**La respuesta.** Cada entrada se evaluó frente a una única observación de las reclamaciones del inquilino: `claimGeneration` (una cadena decimal; `"0"` para un inquilino que nunca ha tenido una reclamación) y `observedAt`, el reloj de la base de datos con el que se evaluaron los vencimientos. Hay una entrada por cada token solicitado, en el orden de la solicitud.
+
+| `state` | Significado | `outcome` |
+| --- | --- | --- |
+| `EVALUATED` | El efecto se evaluó. | `ADMITTED`, `MANUAL_OVER_HOLD` o `WOULD_REFUSE` |
+| `DEVICE_NOT_FOUND` | Ningún dispositivo que puedas ver tiene ese token. | null |
+| `UNRESOLVED_SCOPE` | Una reclamación activa que nombra el punto no se pudo resolver a dispositivos, por lo que no se sabe si cubre este dispositivo. | null |
+| `UNAVAILABLE` | No se pudo leer una reclamación almacenada que cubre este dispositivo. | null |
+
+- `ADMITTED`: ninguna reclamación activa rechazaría el efecto. También es la respuesta para un dispositivo que nada cubre.
+- `MANUAL_OVER_HOLD`: una persona que actúa directamente sobre la retención de otra persona. No es un rechazo; `claimToken` nombra la retención.
+- `WOULD_REFUSE`: una reclamación activa rechazaría el efecto cuando las reclamaciones se apliquen. `wouldRefuseCode` es `CONTROL_HOLD` o `CONTROL_CLAIM`, y `claimToken` nombra la reclamación. En esta versión el efecto sigue adelante.
+
+Solo `EVALUATED` es evidencia. Trata los otros tres estados, y cualquier estado o resultado que no reconozcas, como ausencia de evidencia en cualquier sentido, nunca como una admisión.
+
+`claimToken` solo se comunica a quien podría leer esa reclamación mediante `controlClaim`: es null sin `control:hold`, y null para un miembro con acceso limitado cuando la reclamación queda fuera de él. El resultado y el código se comunican igualmente. Un dispositivo fuera del acceso de un miembro limitado responde `DEVICE_NOT_FOUND`, exactamente igual que uno que no existe.
+
+**Cuando la evidencia no se puede leer en absoluto**, toda la solicitud falla con el código de error de GraphQL `CONTROL_ADMISSION_UNAVAILABLE` y sin datos; nunca se sirve como entradas. Trata ese error, y cualquier otro fallo de esta consulta, como ausencia de evidencia, y no dejes que decida si tu propia operación continúa.
