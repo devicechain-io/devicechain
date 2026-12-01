@@ -1559,12 +1559,22 @@ Each check is pass, fail or unknown:
   db-secret         the area's database Secret exists and names a login of its own, not the instance owner's
   migration         the migration Job completed (pass) or failed (fail). A successful Job is removed once it
                     completes, so a missing Job is reported as not-retained and judges nothing
-  privileges        always unknown: a Ready pod proves only that the grant checks passed when it started
+  privileges        always unknown, reported as "privileges not re-verified since pod start": a Ready
+                    pod, a completed migration Job and the grant report taken at startup all describe
+                    the moment the pod started, and seeing the grants now takes a database login
   serving-pods      the serving pods are Ready and take their database login from the area's Secret
   config-wiring     the pods mount the area's reduced document, never the instance document or the
                     migrate document
   config-document   the mounted document passes the area's allow-list and matches the pod template's digest
-  runtime-load      always unknown: what the pods loaded cannot be shown from the cluster
+  runtime-load      every pod running now reads its configuration through the area's reduced loader:
+                    the image its container runs is, by digest, the automation image of this dcctl's
+                    own release; the container is started as the area by the image's own entrypoint,
+                    with no volume mounted over the directory its binary is run from;
+                    its mount at /etc/dci-config is the area's document, whole, with nothing mounted
+                    over it; and the document passes the allow-list, carries the digest the pod was
+                    stamped with and has not been written since the pod started. It passes or is
+                    unknown, never fail: a pod of another release, a pod mid-rollout, an image
+                    override, another registry or a locally built image is unknown
   broker-anonymous  the broker refuses a client presenting no credential. Only the broker's own refusal
                     passes; a probe that could not decide is unknown. Only the client listener is probed
 ```
@@ -1572,10 +1582,15 @@ Each check is pass, fail or unknown:
 An existing instance that does not declare the area prints one line and exits 0.
 A missing instance or an instance whose existence cannot be established is an error.
 serving-pods ignores terminating and completed pods and requires at least one Ready serving pod.
-config-wiring reads the pod template and every pod still running, a terminating one included.
+config-wiring and runtime-load read every pod still running, a terminating one included, so neither
+passes during a rolling upgrade until the pods of the previous release are gone. runtime-load
+recognises the image only with the dcctl of the release the instance runs ('dcctl version' prints
+the digest it recognises); a pass shows the loader and the document wired to it, not a record of the
+bytes a process read.
 
-Exit status: 0 when every check passes, 1 when any fails, 2 when none fails and some are unknown. A
-healthy instance therefore exits 2 today, by design, and the unknowns are listed rather than assumed.
+Exit status: 0 when every check passes, 1 when any fails, 2 when none fails and some are unknown.
+privileges is always unknown, so a healthy instance exits 2, by design: the unknowns are listed
+rather than assumed, and no run of this command exits 0 on an instance that declares the area.
 A failure to read the cluster is an error, never a verdict. --json prints the report as JSON, the only
 thing written to stdout.
 
