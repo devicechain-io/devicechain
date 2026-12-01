@@ -1714,6 +1714,7 @@ reconciliador o un planificador. Cada una exporta tres series con el nombre de s
 | event-processing | `detect_tick`, `rule_health_flush`, `rule_stat_sweep`, `shed_summary` |
 | lwm2m-ingest | `tenant_sweep` |
 | sparkplug-ingest | `presence_probe` |
+| automation | `intent_reconciler` |
 
 Tres de ellas solo se ejecutan mientras algo las impulsa: `detect_tick` y `tenant_sweep` de
 lwm2m-ingest en la réplica que tiene el liderazgo, y `presence_probe` una vez por cada sesión

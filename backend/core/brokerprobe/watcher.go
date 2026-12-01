@@ -70,7 +70,14 @@ type Watcher struct {
 
 // NewWatcher builds a watcher over classifier that counts every result on counter.
 // The counter must have exactly the label MetricLabel; every result's series is
-// pre-seeded at zero so an alert on increase() sees the first open.
+// pre-seeded at zero, so each exists from the first scrape.
+//
+// 🔴 THE ALERT ON AN OPEN BROKER READS THE COUNTER BEING POSITIVE, NOT increase(). The zero
+// does not make increase() safe: the probe that finds the broker open is often the first
+// thing a scrape sees of it (the admission came before the pod's first scrape), so the
+// series is first seen already at 1 and increase() has no rise to read. The counter is per
+// process and only ever rises, so `> 0` on result="open" is latched for the life of the
+// process, which is what an admission should be.
 //
 // A nil classifier or counter is refused rather than tolerated: a watcher with no
 // probe would answer "not held" forever for a reason nobody could see, and one with no
