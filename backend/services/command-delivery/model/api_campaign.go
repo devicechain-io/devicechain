@@ -1690,7 +1690,7 @@ func (api *Api) dispatchCampaignBatch(ctx context.Context, c *Campaign, step Cam
 	acct := batchAccounting{targetKind: requestTargetKindLabel(req)}
 	// SCHEDULE, never a class derived from the context: the scheduler fires on the campaign's
 	// schedule, whoever's pass claimed the elements.
-	batch, err := api.decideCommandBatch(ctx, req, control.ClassSchedule, &acct, nil, &batchOptions{fence: fence, refusals: &refusals})
+	batch, err := api.decideCommandBatch(ctx, req, control.ClassSchedule, &acct, nil, &batchOptions{fence: fence, campaign: true, refusals: &refusals})
 	switch {
 	case errors.Is(err, errCampaignGone):
 		// Nothing was written; settle the claims as the delete asked, under the lock as always.
