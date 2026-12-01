@@ -18,7 +18,7 @@ func seedQueued(t *testing.T, api *Api, ctx context.Context, n int) []uint {
 	for i := 0; i < n; i++ {
 		cmd := &Command{DeviceToken: "dev-1", Name: "reboot", Status: CommandQueued.String()}
 		cmd.Token = fmt.Sprintf("cmd-%04d", i)
-		if err := api.RDB.DB(ctx).Create(cmd).Error; err != nil {
+		if err := api.RDB.DB(ctx).Create(withOriginClass(cmd)).Error; err != nil {
 			t.Fatalf("seed command %d: %v", i, err)
 		}
 		ids = append(ids, cmd.ID)
@@ -90,12 +90,12 @@ func TestPendingCommands(t *testing.T) {
 
 		held := &Command{DeviceToken: "dev-1", Name: "reboot", Status: CommandHeld.String()}
 		held.Token = "held-for-absent-device"
-		if err := api.RDB.DB(ctx).Create(held).Error; err != nil {
+		if err := api.RDB.DB(ctx).Create(withOriginClass(held)).Error; err != nil {
 			t.Fatalf("seed held command: %v", err)
 		}
 		sent := &Command{DeviceToken: "dev-1", Name: "reboot", Status: CommandSent.String()}
 		sent.Token = "already-sent"
-		if err := api.RDB.DB(ctx).Create(sent).Error; err != nil {
+		if err := api.RDB.DB(ctx).Create(withOriginClass(sent)).Error; err != nil {
 			t.Fatalf("seed sent command: %v", err)
 		}
 

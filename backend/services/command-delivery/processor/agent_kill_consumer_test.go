@@ -211,14 +211,14 @@ func TestAgentKillPastTheDeliveryCapFencesAgentDispatch(t *testing.T) {
 	feed := model.NewKillFeed(0, nil)
 	feed.Beat(time.Now())
 	api.KillFeed = feed
-	require.NoError(t, api.RDB.DB(ctx).Create(&model.AgentActuationFence{Enabled: true, Epoch: 1, UpdatedAt: time.Now().UTC()}).Error)
+	require.NoError(t, api.RDB.DB(ctx).Create(withOriginClass(&model.AgentActuationFence{Enabled: true, Epoch: 1, UpdatedAt: time.Now().UTC()})).Error)
 	mk := func(token string, agent bool) *model.Command {
 		c := &model.Command{TokenReference: rdb.TokenReference{Token: token}, DeviceToken: "dev-1", Name: "reboot", Status: model.CommandQueued.String(), QueuedTime: time.Now().UTC()}
 		if agent {
 			c.ProposalToken = sql.NullString{String: "proposal-" + token, Valid: true}
 			c.CauseKind = sql.NullString{String: model.CauseKindProposal, Valid: true}
 		}
-		require.NoError(t, api.RDB.DB(ctx).Create(c).Error)
+		require.NoError(t, api.RDB.DB(ctx).Create(withOriginClass(c)).Error)
 		return c
 	}
 	agentCmd, ordinary := mk("agent-cmd", true), mk("ordinary-cmd", false)

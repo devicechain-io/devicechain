@@ -279,6 +279,31 @@ func TestTwoPodsPublishingOverlappingIntentsWriteOneVersion(t *testing.T) {
 	require.Len(t, append(versionsOf(t, podX, tenantA, "x"), versionsOf(t, podX, tenantA, "y")...), 1)
 }
 
+// A candidate that another pod changes while this pod's publish is between its phases moves the
+// candidate group, and Phase B, re-reading it under the tenant lock, refuses CONFLICT with nothing
+// written. Each pod has its own pool and its own admission state, so nothing in memory orders them:
+// only the database does. Asked again, the publish decides over the new group and commits.
+func TestACandidateChangedOnAnotherPodBetweenPhasesIsAConflict(t *testing.T) {
+	f := newPGFixture(t)
+	seam := newStoreSeam()
+	podX, podY := NewApi(f.serve(), seam), NewApi(f.serve(), seam)
+	y := mustPublish(t, podY, tenantA, create(t, podY, tenantA, "y", spec{group: "g-y", value: "41"}))
+	x := create(t, podX, tenantA, "x", spec{group: "g-x", value: "40"})
+
+	podX.betweenPhases = func() {
+		podX.betweenPhases = nil
+		_, err := podY.Suspend(tenantCtx(tenantA), y.Token, nil, person)
+		require.NoError(t, err)
+	}
+	_, err := publish(t, podX, tenantA, x)
+	require.Equal(t, CodeConflict, CodeOf(err), "%v", err)
+	require.Empty(t, versionsOf(t, podX, tenantA, "x"), "nothing written on a conflict")
+	require.Equal(t, x.Epoch, reread(t, podX, tenantA, "x").Epoch, "no epoch bump on a conflict")
+
+	mustPublish(t, podX, tenantA, reread(t, podX, tenantA, "x"))
+	require.Len(t, versionsOf(t, podX, tenantA, "x"), 1)
+}
+
 // holdLock holds an advisory transaction lock, or a table lock, in another session until the
 // returned release is called.
 func holdLock(t *testing.T, db *gorm.DB, stmt string, args ...any) (release func()) {

@@ -29,7 +29,7 @@ func TestCommandSearchFilterBound(t *testing.T) {
 		if seed.status == CommandSuccessful {
 			cmd.Outcome = sql.NullString{String: OutcomeSucceeded.String(), Valid: true}
 		}
-		require.NoError(t, api.RDB.DB(ctx).Create(cmd).Error)
+		require.NoError(t, api.RDB.DB(ctx).Create(withOriginClass(cmd)).Error)
 	}
 
 	// Install after setup, so zero statements means refusal before ANY search SQL.

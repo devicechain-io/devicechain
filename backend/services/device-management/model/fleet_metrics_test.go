@@ -25,7 +25,7 @@ var bulkChangeSeriesNames = []string{
 	"operations", "holds", "oldest_runnable_line_age_seconds", "deadline_lag_seconds", "reconciler_lag_seconds",
 	"reconciler_lag_measurable",
 	"driver_last_pass_timestamp_seconds", "authority_decisions_total", "fence_wait_seconds", "fence_pending_total",
-	"admission_refusals_total", "redaction_repairs_total", "retention_rows_deleted_total", "activated",
+	"admission_refusals_total", "redaction_repairs_total", "retention_rows_deleted_total", "activated", "intent_initiated",
 }
 
 func gatherBulkChange(t *testing.T, m *BulkChangeMetrics) []*dto.MetricFamily {
@@ -33,7 +33,7 @@ func gatherBulkChange(t *testing.T, m *BulkChangeMetrics) []*dto.MetricFamily {
 	reg := prometheus.NewRegistry()
 	reg.MustRegister(m.postAttempts, m.postDuration, m.permits, m.settled, m.transitions, m.operations, m.holds,
 		m.oldestRunnable, m.deadlineLag, m.reconcilerLag, m.lagMeasurable, m.lastPass, m.authority, m.fenceWait, m.fencePending,
-		m.admission, m.repairs, m.deleted, m.activated)
+		m.admission, m.repairs, m.deleted, m.activated, m.intentInitiated)
 	families, err := reg.Gather()
 	require.NoError(t, err)
 	return families

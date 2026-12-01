@@ -142,7 +142,7 @@ type SearchResultsPagination {
     pageStart: Int
     """Preview. Position of the last result on this page (1-based). Requires intent:read."""
     pageEnd: Int
-    """Preview. Total number of records matching the search. Requires intent:read."""
+    """Preview. Total number of records matching the search. Counted from the desired record: the configuration DeviceChain holds for each device, not what the device has reported. Requires intent:read."""
     totalRecords: Int
 }
 

@@ -66,7 +66,7 @@ func sentInsideWindow(t *testing.T, api *Api, ctx context.Context, token string)
 		WindowToken:   sql.NullString{String: "mw", Valid: true},
 	}
 	cmd.Token = token
-	require.NoError(t, api.RDB.DB(ctx).Create(cmd).Error)
+	require.NoError(t, api.RDB.DB(ctx).Create(withOriginClass(cmd)).Error)
 	nonce, claimed, err := api.MarkSent(ctx, cmd.ID)
 	require.NoError(t, err)
 	require.True(t, claimed, "the sweep's claim inside the window")

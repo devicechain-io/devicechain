@@ -24,7 +24,9 @@ import (
 // purge executing under a trigger its own release never installed.
 //
 //	seed    through the instance (the upgraded pods): a tenant with its own administrator, one
-//	        device with no profile, and --keys SHARED attributes on it. Writes --out.
+//	        device with no profile, and --keys SHARED attributes on it. Writes --out. With
+//	        --intents N it also creates N DRAFT intents in the automation area, for the drill's
+//	        automation stage, which purges a tenant that holds intents.
 //	delete  as the superuser, at --user-url when given (the rig points it at the baseline pod): remove
 //	        the administrator's membership, then deleteTenant, which must be accepted.
 //
@@ -36,8 +38,11 @@ const (
 	purgeDeviceToken = "purgedrill-device"
 	purgeKeyPrefix   = "purgedrill-"
 
-	removeMembershipMutation = `mutation($email:String!,$tenant:String!){removeMembership(email:$email,tenant:$tenant){email}}`
-	deleteTenantMutation     = `mutation($token:String!){deleteTenant(token:$token)}`
+	purgeIntentPrefix = "purgedrill-intent-"
+
+	purgeCreateIntentMutation = `mutation($req:IntentCreateRequest!){createIntent(request:$req){token}}`
+	removeMembershipMutation  = `mutation($email:String!,$tenant:String!){removeMembership(email:$email,tenant:$tenant){email}}`
+	deleteTenantMutation      = `mutation($token:String!){deleteTenant(token:$token)}`
 )
 
 // purgeState is what seed hands delete.
@@ -46,6 +51,8 @@ type purgeState struct {
 	Email  string   `json:"email"`
 	Device string   `json:"device"`
 	Keys   []string `json:"keys"`
+	// Intents is the tokens of the DRAFT intents seed created, when asked to.
+	Intents []string `json:"intents,omitempty"`
 }
 
 // purgeSeedDocs are the device-management writes seed makes, in order.
@@ -61,6 +68,18 @@ func purgeSeedDocs(keys int) []probeDoc {
 			map[string]any{"req": map[string]any{
 				"entityType": "device", "entity": purgeDeviceToken, "scope": probeAttrScope,
 				"attrKey": fmt.Sprintf("%s%d", purgeKeyPrefix, i), "valueType": probeValueType, "value": "v"}}})
+	}
+	return docs
+}
+
+// purgeIntentDocs are the automation writes seed makes for --intents: DRAFT intents and nothing
+// more. A draft is stored without asking device-management anything, so it needs no group.
+func purgeIntentDocs(intents int) []probeDoc {
+	docs := make([]probeDoc, 0, intents)
+	for i := 1; i <= intents; i++ {
+		docs = append(docs, probeDoc{fmt.Sprintf("create DRAFT intent %d", i), "automation", purgeCreateIntentMutation,
+			map[string]any{"req": map[string]any{
+				"token": fmt.Sprintf("%s%d", purgeIntentPrefix, i), "name": "purge drill intent", "spec": probeIntentSpec}}})
 	}
 	return docs
 }
@@ -97,9 +116,10 @@ func purgeSeed(ctx context.Context, argv []string, stdout io.Writer) error {
 	var c connection
 	c.bind(fs)
 	var out string
-	var keys int
+	var keys, intents int
 	fs.StringVar(&out, "out", "", "where to write the state delete reads (required)")
 	fs.IntVar(&keys, "keys", 3, "how many SHARED attributes to set on the device")
+	fs.IntVar(&intents, "intents", 0, "how many DRAFT intents to create in the automation area (0: none; the instance must run the area)")
 	if err := fs.Parse(argv); err != nil {
 		return failWith(exitSetup, "%w", err)
 	}
@@ -108,6 +128,9 @@ func purgeSeed(ctx context.Context, argv []string, stdout io.Writer) error {
 	}
 	if keys < 1 {
 		return failWith(exitSetup, "--keys must be at least 1: a purge of a tenant with no attribute rows proves nothing")
+	}
+	if intents < 0 {
+		return failWith(exitSetup, "--intents must not be negative")
 	}
 	session, cred, err := c.provision(ctx)
 	if err != nil {
@@ -122,6 +145,12 @@ func purgeSeed(ctx context.Context, argv []string, stdout io.Writer) error {
 			st.Keys = append(st.Keys, fmt.Sprint(req["attrKey"]))
 		}
 	}
+	for _, d := range purgeIntentDocs(intents) {
+		if err := session.Query(ctx, c.areaURL(d.area), d.doc, d.vars, nil); err != nil {
+			return failWith(exitRefused, "%s in tenant %q: %w", d.what, c.tenant, err)
+		}
+		st.Intents = append(st.Intents, fmt.Sprint(d.vars["req"].(map[string]any)["token"]))
+	}
 	raw, err := json.MarshalIndent(st, "", "  ")
 	if err != nil {
 		return failWith(exitSetup, "marshal the state: %w", err)
@@ -129,7 +158,8 @@ func purgeSeed(ctx context.Context, argv []string, stdout io.Writer) error {
 	if err := os.WriteFile(out, raw, 0o600); err != nil {
 		return failWith(exitSetup, "write %s: %w", out, err)
 	}
-	fmt.Fprintf(stdout, "purgetenant: tenant %q seeded with device %q and %d SHARED attribute(s)\n", st.Tenant, st.Device, len(st.Keys))
+	fmt.Fprintf(stdout, "purgetenant: tenant %q seeded with device %q, %d SHARED attribute(s) and %d DRAFT intent(s)\n",
+		st.Tenant, st.Device, len(st.Keys), len(st.Intents))
 	return nil
 }
 

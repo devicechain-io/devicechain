@@ -3,7 +3,8 @@
 
 // The automation area (Preview): the home of the intent layer. In this release it is a skeleton on
 // core/service with a relational store and a GraphQL plane and no broker connection. It serves
-// automationInfo, and it holds the two area-bound service tokens its later slices read with.
+// automationInfo and the intent resource (Preview), and it holds the two area-bound service tokens
+// it reads user-management and device-management with.
 //
 // Its one contact with the broker is the anonymous boundary probe (boundary.go): the area refuses
 // to start on a broker that admits a client presenting nothing, and later goes unready and refuses
@@ -23,6 +24,7 @@ import (
 	"github.com/devicechain-io/dc-automation/graphql"
 	"github.com/devicechain-io/dc-automation/model"
 	"github.com/devicechain-io/dc-automation/schema"
+	"github.com/devicechain-io/dc-automation/seamclient"
 	"github.com/devicechain-io/dc-microservice/auth"
 	"github.com/devicechain-io/dc-microservice/brokerprobe"
 	mscfg "github.com/devicechain-io/dc-microservice/config"
@@ -55,9 +57,9 @@ var (
 	// is what the intent tick of a later slice reads before each pass.
 	Boundary *boundary
 
-	// DeviceManagement is the device:read seam the intent resource and the reconciler read through
-	// in later slices. Nothing in this release calls it; it is built here so the area's mint sites,
-	// and the ceiling entry they are checked against, land together.
+	// DeviceManagement is the device:read client of device-management's intent observation seam.
+	// Publish and rollback ask it about a target and its overlap candidates (seamclient); nil when
+	// the area-bound credential was unusable at startup, and then both are refused.
 	DeviceManagement *svcclient.Seam
 )
 
@@ -228,7 +230,7 @@ func (w *wiring) readiness(ready func() error) func() error {
 // wirePeers builds the area's two mint sites and its readiness condition, each token carrying only
 // what its own peer needs:
 //   - tenant:read, to user-management, behind the STRICT lifecycle gate automationInfo passes;
-//   - device:read, to device-management, held for the later slices.
+//   - device:read, to device-management, for the intent observation seam publish asks.
 //
 // ready is the readiness condition; nil selects peers.Ready (the area's own mounted credential and
 // a configured user-management). The pod is not ready without them, but it never depends on a live
@@ -249,7 +251,7 @@ func wirePeers(ms *core.Microservice, peers *svcclient.Peers, deviceManagement m
 			"the pod stays unready and a restart is needed once the credential is fixed, because the wiring is captured at startup.")
 	}
 	if seam, err := peers.With(deviceManagementQuery).Seam(deviceManagement, auth.DeviceRead); err != nil {
-		log.Warn().Err(err).Msg("device-management is not reachable with an area-bound token; nothing in this release reads it.")
+		log.Warn().Err(err).Msg("device-management is not reachable with an area-bound token; every intent publish and rollback is refused DEPENDENCY_UNAVAILABLE until a restart with the credential fixed.")
 	} else {
 		w.device = &seam
 	}
@@ -270,6 +272,24 @@ const deviceManagementQueryTimeout = 35 * time.Second
 // seam is built as peers.With(deviceManagementQuery).Seam(...) in wirePeers, inline, because the
 // mint-site guard in core/test follows With chains and not helper functions.
 var deviceManagementQuery = svcclient.WithQueryTimeout(deviceManagementQueryTimeout)
+
+// intentStore is the intent resource this area serves: the relational manager, and
+// device-management's observation seam over the client wirePeers built. It is the ONE place the
+// Api is built for serving, and TestTheServedIntentStoreAsksDeviceManagement drives it over HTTP.
+func intentStore(r *rdb.RdbManager, device *svcclient.Seam) *model.Api {
+	return model.NewApi(r, seamOf(device))
+}
+
+// seamOf is the publish seam over device-management's client, or none.
+//
+// 🔴 NO CLIENT IS AN UNTYPED NIL. A (*seamclient.Client)(nil) in the interface is not nil, so
+// PhaseA would call it instead of refusing; with nil it refuses DEPENDENCY_UNAVAILABLE.
+func seamOf(device *svcclient.Seam) model.Seam {
+	if device == nil || device.Client == nil {
+		return nil
+	}
+	return seamclient.New(*device)
+}
 
 // newResolver is the plane's root resolver: the wiring's lifecycle gate, the intent store, and the
 // boundary's Held as the gate on every mutation that could lead an intent to act.
@@ -305,9 +325,7 @@ func afterMicroserviceInitialized(ctx context.Context) error {
 		AfterRdb: func(ctx context.Context, m *service.Managers) error {
 			w := wirePeers(Microservice, peers, infra.DeviceManagement.Endpoint(), Svc.SafetyGates(), nil)
 			DeviceManagement = w.device
-			// The intent resource has no seam client yet (IL-4b): every publish and rollback that
-			// needs device-management's answer is refused DEPENDENCY_UNAVAILABLE, loudly.
-			resolver = newResolver(w, Boundary, model.NewApi(m.Rdb, nil))
+			resolver = newResolver(w, Boundary, intentStore(m.Rdb, w.device))
 			Microservice.StartInstanceAuthGate(ctx)
 			return nil
 		},

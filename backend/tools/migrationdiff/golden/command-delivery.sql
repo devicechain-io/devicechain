@@ -217,7 +217,8 @@ CREATE TABLE "command-delivery".campaign_elements (
  batch_token character varying(128),
  retry_batch_token character varying(128),
  claimed_by character varying(64),
- claimed_at timestamp with time zone
+ claimed_at timestamp with time zone,
+ origin_class character varying(16)
 );
 CREATE TABLE "command-delivery".campaigns (
  id bigint NOT NULL,
@@ -259,7 +260,8 @@ CREATE TABLE "command-delivery".command_batches (
  cancelled_at timestamp with time zone,
  cancelled_count integer,
  retry_of character varying(128),
- waiting integer
+ waiting integer,
+ origin_class character varying(16)
 );
 CREATE TABLE "command-delivery".command_delivery_migrations (
  id character varying(255) NOT NULL
@@ -304,7 +306,8 @@ CREATE TABLE "command-delivery".commands (
  cause_value double precision,
  cause_alarm_key text,
  cause_position_derived boolean,
- proposal_token character varying(64)
+ proposal_token character varying(64),
+ origin_class character varying(16)
 );
 CREATE TABLE "command-delivery".device_gate_syncs (
  id bigint NOT NULL,
