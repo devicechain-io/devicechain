@@ -320,6 +320,34 @@ if [ "$MODE" = "verify" ]; then
       exit 1
     fi
   done
+  # `dcctl disable-area`'s guarded login drop. This step is the ONLY place these run: what a
+  # REVOKE by the grantor takes with it, what DROP ROLE refuses, and how the server spells an
+  # object's kind are the server's, so without it the drop that must never take a table is
+  # checked against a script of what its author believed. Subtests are named too: a parent
+  # passes when a subtest is renamed out of existence.
+  for t in TestInstanceDatabaseDisableDropsTheAreaLoginAndKeepsTheData \
+           TestInstanceDatabaseDisableRefusesAnAreaLoginThatOwnsATable \
+           TestInstanceDatabaseDisableRefusesALoginThatIsNotDcctlsAreaLogin \
+           TestInstanceDatabaseDisableRefusesALoginThatIsNotDcctlsAreaLogin/not_created_by_the_provisioner \
+           TestInstanceDatabaseDisableRefusesALoginThatIsNotDcctlsAreaLogin/a_member_of_another_role \
+           TestInstanceDatabaseReEnablingAfterADisableBringsTheSameRowsBack \
+           TestInstanceDatabaseDisableCleanupDropsTheLoginThenTheSecrets \
+           TestInstanceDatabaseDisableReportsAGrantMadeByAnotherRole \
+           TestInstanceDatabaseDisableRevokesEveryKindOfGrantItKnows \
+           TestInstanceDatabaseDisableRefusesAPrivilegeItHasNoRevokeFor \
+           TestInstanceDatabaseDisableResumesAfterAKilledRun \
+           TestInstanceDatabaseDisableResumesAfterAKilledRun/killed_before_the_privileges_were_removed \
+           TestInstanceDatabaseDisableResumesAfterAKilledRun/killed_after_the_privileges_were_removed \
+           TestInstanceDatabaseEnableAfterAKilledDisableTakesBackWhatItLeft \
+           TestInstanceDatabaseDisableTakesBackConnectWhenTheRunIsCut \
+           TestInstanceDatabaseDisableTakesBackConnectWhenTheRunIsCut/the_run_is_cancelled_inside_the_drop \
+           TestInstanceDatabaseDisableTakesBackConnectWhenTheRunIsCut/the_session_it_was_given_is_gone; do
+    # Anchored at the end of the name: "--- PASS: TestX" alone is also a prefix of TestX/sub.
+    if ! grep -q -- "--- PASS: $t (" <<<"$dcctl_db_out"; then
+      echo "dcctl's disable-area database suite did not run $t" >&2
+      exit 1
+    fi
+  done
 fi
 
 echo "==> Done."
