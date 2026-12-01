@@ -9,10 +9,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"sort"
 	"strings"
 
 	coreintent "github.com/devicechain-io/dc-microservice/intent"
+	yamlstream "go.yaml.in/yaml/v2"
 	"sigs.k8s.io/yaml"
 )
 
@@ -101,20 +103,33 @@ func DecodeFile(raw []byte) (*File, error) {
 	return file, nil
 }
 
-// oneDocument refuses a second YAML document: the decoder reads only the first, so a
-// file holding two would have the second dropped without a word. A document marker
-// can only stand at the start of a line, where no scalar's content can.
+// oneDocument holds the file to exactly one non-empty YAML document. The strict
+// conversion below reads only the first document of a stream, so a file holding two
+// would have the second dropped without a word. The count is taken by the same YAML
+// parser the conversion runs, never by looking for marker text: the parser decides
+// where a document ends (a marker followed by a tab, a CR-only line break, a "..."
+// end marker), so anything it splits is counted. An empty document is refused too,
+// whether it is the only one or follows a trailing "---": a file is one intent.
 func oneDocument(raw []byte) error {
-	started := false
-	for _, line := range strings.Split(string(raw), "\n") {
-		line = strings.TrimRight(line, "\r")
-		marker := line == "---" || strings.HasPrefix(line, "--- ") || line == "..." || strings.HasPrefix(line, "... ")
-		if marker && started {
-			return errors.New("intent file holds more than one document; one intent per file")
+	decoder := yamlstream.NewDecoder(bytes.NewReader(raw))
+	documents, empty := 0, false
+	for {
+		var document any
+		err := decoder.Decode(&document)
+		if errors.Is(err, io.EOF) {
+			break
 		}
-		if trimmed := strings.TrimSpace(line); !marker && trimmed != "" && !strings.HasPrefix(trimmed, "#") {
-			started = true
+		if err != nil {
+			return fmt.Errorf("intent file is not valid: %w", err)
 		}
+		documents++
+		empty = empty || document == nil
+	}
+	switch {
+	case documents > 1:
+		return fmt.Errorf("intent file holds %d documents; one intent per file", documents)
+	case documents == 0 || empty:
+		return errors.New("intent file holds no intent; one non-empty document per file")
 	}
 	return nil
 }

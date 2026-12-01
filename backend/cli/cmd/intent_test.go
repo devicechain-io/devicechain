@@ -422,6 +422,30 @@ func TestIntentWriteRefusesBeforeSession(t *testing.T) {
 			t.Fatalf("%v: want %q, got %q / %v", tc.args, tc.want, out, err)
 		}
 	}
+	// A stream the YAML parser splits into more than one document is refused whole, however
+	// the boundary is written: read as one, the second intent would be dropped while
+	// the first was created or edited.
+	other := strings.Replace(string(valid), "token: chosen", "token: other", 1)
+	if other == string(valid) {
+		t.Fatal("fixture token not found")
+	}
+	for name, tc := range map[string]struct{ raw, want string }{
+		"marker then tab":           {string(valid) + "---\t\n" + other, "holds 2 documents"},
+		"CR-only line breaks":       {strings.ReplaceAll(string(valid)+"---\n"+other, "\n", "\r"), "holds 2 documents"},
+		"CRLF line breaks":          {strings.ReplaceAll(string(valid)+"---\n"+other, "\n", "\r\n"), "holds 2 documents"},
+		"document end then another": {string(valid) + "...\n" + other, "did not find expected <document start>"},
+	} {
+		path := filepath.Join(t.TempDir(), "intent.yaml")
+		if err := os.WriteFile(path, []byte(tc.raw), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		for _, args := range [][]string{{"create", "-f", path}, {"edit", "chosen", "-f", path}} {
+			out, err := executeIntent(t, args...)
+			if err == nil || out != "" || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("%s %v: want %q, got %q / %v", name, args[0], tc.want, out, err)
+			}
+		}
+	}
 	if calls != 0 {
 		t.Fatalf("a refused command signed in %d times", calls)
 	}
