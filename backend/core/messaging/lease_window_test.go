@@ -52,8 +52,18 @@ type delayedLeaseEntry struct {
 func (e delayedLeaseEntry) Value() []byte    { return e.value }
 func (e delayedLeaseEntry) Revision() uint64 { return e.revision }
 
+// Get answers as the broker does for a key nobody has written yet, which is what
+// Acquire's first read of a free partition sees; afterwards, the entry written.
 func (kv *delayedLeaseKV) Get(_ string) (nats.KeyValueEntry, error) {
+	if kv.holder == nil {
+		return nil, nats.ErrKeyNotFound
+	}
 	return delayedLeaseEntry{value: kv.holder, revision: kv.revision}, nil
+}
+
+// History answers as the broker does for a partition with no release on record.
+func (kv *delayedLeaseKV) History(_ string, _ ...nats.WatchOpt) ([]nats.KeyValueEntry, error) {
+	return nil, nats.ErrKeyNotFound
 }
 
 func TestLeaseWindowStartsAtSuccessfulWriteSend(t *testing.T) {

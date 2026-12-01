@@ -797,6 +797,49 @@ too long. HTTP sheds are answered `429` and retried, so they are not counted her
 
 With `eventSources.ingestMetering: lagCredit`, `devicechain_eventsources_ingest_shed_cause_total{stream,route,cause}` says why each message was shed. A `cause="ceiling"` shed on `route="fresh"` while `ingest_lag_credit_seconds` is high is a tenant that stayed within its ceiling but was shed after a stall larger than the credit, so report it. `cause="contention"` and `cause="hard_drop"` are the overload bands doing what they are configured to do, and `route="backlog"` sheds are a tenant above its ceiling in a drained backlog. `reader_lag_seconds` and `append_skew_seconds` show what each replica measured; a skew that sits at 2 seconds in either direction (`append_skew_clamped_total` rising) means the message broker's clock is further from the pods' clocks than the gate corrects for. The alerts [`IngestShedBeyondLagCredit`](./alert-runbook.md#ingestshedbeyondlagcredit) and [`IngestAppendSkewLarge`](./alert-runbook.md#ingestappendskewlarge) watch these series in this mode; in `legacy` mode the series are empty and neither can fire.
 
+## Partition leases and handovers {#lease-handovers}
+
+Some work runs on one pod at a time: each DETECT group in `event-processing`, the Sparkplug and
+LwM2M adapters, and each external MQTT source. The pod doing it holds a lease on the message
+broker and renews it regularly; the other pods stand by and ask for the lease again on a
+short interval. When the owner stops, a standby takes the lease over. A **clean** handover is one
+where the owner released the lease as it stopped, so the successor starts at once. An **unclean**
+one is where it did not (it crashed, stalled or lost the broker), so the successor first waits for
+the lease to expire, which takes up to 30 seconds.
+
+The *Partition leases and handovers* row of the messaging dashboard shows these series. It keeps
+standby pods asking for a lease another pod holds, which is normal and steady, apart from
+failures. Every series carries a `lease` label: the lease's name, such as `sparkplug`, `lwm2m` or a
+DETECT group, or `event-sources:mqtt` for all external MQTT sources together, so that a source's
+id never becomes a label. A pod creates every series of a lease at 0 the first time it asks for
+that lease.
+
+- **`devicechain_<area>_lease_held{lease}`**: leases of this name the pod holds right now. Sum the
+  pods: a single-owner lease is healthy at 1, and 0 means nobody is doing that work.
+- **`devicechain_<area>_lease_acquisitions_total{lease,handover}`**: times the pod became the
+  owner. `handover="clean"` when the previous owner had released the lease; `handover="unclean"`
+  when no release was on record, which is also what the first owner of a lease ever, or of one
+  idle for longer than 30 seconds, records. A standby being refused is never counted here.
+- **`devicechain_<area>_lease_standby_refusals_total{lease}`**: requests for a lease another pod
+  holds. A steady rate on each standby is the intended posture, not a fault.
+- **`devicechain_<area>_lease_acquire_errors_total{lease}`**: requests for a lease that the
+  message broker failed or did not answer.
+- **`devicechain_<area>_lease_renew_failures_total{lease}`**: renewals that did not land. The
+  owner keeps the lease through them until 30 seconds pass with none landing.
+- **`devicechain_<area>_lease_ownership_lost_total{lease,cause}`**: terms of ownership that ended
+  without the pod releasing the lease. `cause="expired"`: no renewal landed for 30 seconds.
+  `cause="displaced"`: another owner took the lease over while this pod still counted on it.
+- **`devicechain_<area>_lease_releases_total{lease,result}`**: releases by the owner as it
+  stopped. `result="released"` landed and gives the successor a clean handover;
+  `result="unconfirmed"` was not confirmed by the broker, so the lease expires instead;
+  `result="not_held"` found nothing of the pod's left to release.
+
+Ownership changes during a rollout are expected, one or two per lease. Unclean handovers or
+losses with no rollout point at a pod that is stalling or losing the message broker: look at
+[broker connections that died silently](#broker-connection-dead) and at that pod's restarts.
+There is no alert on these series: a lease lost to a broker fault is already covered by the
+broker and replication alerts, and a source nobody reads by `ExternalMqttSourceNotReadByOnePod`.
+
 ## Messages held past their acknowledgement window {#held-past-ack-wait}
 
 The broker gives a service a fixed window to acknowledge each message it hands out. A
