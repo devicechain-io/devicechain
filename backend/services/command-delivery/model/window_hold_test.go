@@ -44,7 +44,7 @@ func seedHoldRow(t *testing.T, api *Api, ctx context.Context, token, device stri
 		WindowToken:   sql.NullString{String: "mw", Valid: true},
 	}
 	cmd.Token = token
-	if err := api.RDB.DB(ctx).Create(cmd).Error; err != nil {
+	if err := api.RDB.DB(ctx).Create(withOriginClass(cmd)).Error; err != nil {
 		t.Fatalf("seed %s: %v", token, err)
 	}
 	return cmd.ID
@@ -614,7 +614,7 @@ func TestWaitingWindowsListsEachTenantWindowPairOnce(t *testing.T) {
 	seedHoldRow(t, api, b, "b-done", "d9", CommandSent, anHourAgo()) // claimed: not waiting
 	plain := &Command{DeviceToken: "d3", Name: "x", Status: CommandQueued.String()}
 	plain.Token = "plain"
-	if err := api.RDB.DB(a).Create(plain).Error; err != nil {
+	if err := api.RDB.DB(a).Create(withOriginClass(plain)).Error; err != nil {
 		t.Fatal(err)
 	}
 

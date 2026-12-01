@@ -28,7 +28,7 @@ func TestCommandSearchTimeRange(t *testing.T) {
 			c.Status = CommandSent.String()
 			c.SentTime = sql.NullTime{Time: *sent, Valid: true}
 		}
-		require.NoError(t, api.RDB.DB(ctx).Create(c).Error)
+		require.NoError(t, api.RDB.DB(ctx).Create(withOriginClass(c)).Error)
 	}
 	ptr := func(v time.Time) *time.Time { return &v }
 

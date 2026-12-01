@@ -77,7 +77,7 @@ func seedDrainable(t *testing.T, api *Api, ctx context.Context, id uint, deviceT
 	}
 	cmd.ID = id
 	cmd.Token = antiToken(id)
-	if err := api.RDB.DB(ctx).Create(cmd).Error; err != nil {
+	if err := api.RDB.DB(ctx).Create(withOriginClass(cmd)).Error; err != nil {
 		t.Fatalf("seeding command %d: %v", id, err)
 	}
 }

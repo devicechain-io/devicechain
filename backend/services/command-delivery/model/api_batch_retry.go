@@ -10,6 +10,8 @@ import (
 	"fmt"
 
 	"gorm.io/gorm"
+
+	"github.com/devicechain-io/dc-microservice/control"
 )
 
 // maxRetriesListed bounds CommandBatch.retries: a batch can be retried by many scripts, and the
@@ -130,7 +132,11 @@ func (api *Api) decideRetry(ctx context.Context, request *CommandBatchRetryReque
 		DeviceTokens: &devices,
 		AllowPartial: request.AllowPartial,
 	}
-	return api.decideCommandBatch(ctx, create, acct, plan, nil)
+	// The retry records the RETRYING caller's class, uncapped by the original's: the caller holds
+	// command:write and could issue the same batch as new, and the stamp records how this effect
+	// arrived. (A cap would also stamp a person's retry of any pre-upgrade batch OPTIMIZATION,
+	// since an unrecorded class parses lowest.)
+	return api.decideCommandBatch(ctx, create, control.FromClaims(callerClaims(ctx), false), acct, plan, nil)
 }
 
 // retryTargetState is one device's standing in the original batch.

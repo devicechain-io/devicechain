@@ -415,7 +415,7 @@ func TestCommandExecutionClientBudget(t *testing.T) {
 		row.ProposerSub = fmt.Sprintf("different-%d", i)
 		row.State = "EXECUTED"
 		row.ExecutedAt = &now
-		require.NoError(t, r.api.RDB.DB(r.ctx).Create(&row).Error)
+		require.NoError(t, r.api.RDB.DB(r.ctx).Create(withOriginClass(&row)).Error)
 	}
 	_, err := r.approve(p)
 	require.True(t, actiongate.IsCode(err, "EXECUTION_RATE_EXCEEDED"), "got %v", err)
@@ -489,7 +489,7 @@ func TestCommandSoftDeletedAdmissionIsAlreadyAdmitted(t *testing.T) {
 	r := newCommandRig(t)
 	p := r.pending(t)
 	prior := &Command{TokenReference: rdb.TokenReference{Token: "earlier-effect"}, DeviceToken: "dev-1", Name: "reboot", Status: CommandCancelled.String(), Outcome: sql.NullString{String: OutcomeNotDelivered.String(), Valid: true}, ProposalToken: sql.NullString{String: p.Token, Valid: true}, CauseKind: sql.NullString{String: CauseKindProposal, Valid: true}}
-	require.NoError(t, r.api.RDB.DB(r.ctx).Create(prior).Error)
+	require.NoError(t, r.api.RDB.DB(r.ctx).Create(withOriginClass(prior)).Error)
 	require.NoError(t, r.api.RDB.DB(r.ctx).Delete(prior).Error)
 	n := &visibleNudger{t: t, r: r, token: p.EffectToken}
 	r.api.Nudger = n

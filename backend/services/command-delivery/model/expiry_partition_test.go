@@ -100,7 +100,7 @@ func TestExpiryPredicatesPartitionEveryRow(t *testing.T) {
 				ExpiresAt:   tc.expiresAt,
 			}
 			cmd.Token = fmt.Sprintf("partition-%02d", i)
-			if err := api.RDB.DB(ctx).Create(cmd).Error; err != nil {
+			if err := api.RDB.DB(ctx).Create(withOriginClass(cmd)).Error; err != nil {
 				t.Fatalf("seeding the row failed: %v", err)
 			}
 

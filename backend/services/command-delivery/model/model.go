@@ -324,6 +324,13 @@ type Command struct {
 	// CausePositionDerived is true when the rule tests geofence containment. NULL is read as
 	// true (withheld from a reader without location:read), failing closed.
 	CausePositionDerived sql.NullBool
+
+	// OriginClass is how the command arrived at the platform (a control.Class), derived from the
+	// verified token by the insert that wrote it and never rewritten (ADR-088 C1). It is RECORDED,
+	// NEVER ENFORCED, and no caller can set it. NULL is a row that predates the column or that a
+	// previous-release pod inserted during a rolling upgrade: read it with control.Parse, which
+	// reports it unrecorded. BeforeCreate refuses an insert that does not carry a valid class.
+	OriginClass sql.NullString `gorm:"size:16"`
 }
 
 // ScopedBy admits members limited to part of the tenant (ADR-081): they read the commands
