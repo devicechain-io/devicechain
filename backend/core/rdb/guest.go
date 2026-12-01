@@ -257,6 +257,8 @@ func (g *Guest) Initialize(context.Context) error {
 	g.mu.Lock()
 	g.resolved = pgconf
 	g.mu.Unlock()
+	// Reports the pool while it is connected and nothing before (pool_metrics.go).
+	g.registerPoolMetrics()
 	return nil
 }
 
