@@ -1,5 +1,6 @@
 {{/*
-Alerting rules for the automation area: the SHADOW intent reconciler.
+Alerting rules for the automation area: the SHADOW intent reconciler and the broker boundary it
+runs behind.
 
 A Prometheus-Operator PrometheusRule CRD, gated on metrics.enabled + metrics.alerts AND on the
 area being part of the instance, as the update-management rules are: automation is opt-in (the
@@ -18,16 +19,11 @@ THE SERIES, every one at zero from the pod's start:
     a pod that does not hold the broker boundary is "skipped", and nothing else is;
   - devicechain_automation_intent_evaluations_total{outcome, code} -- every evaluation a pass
     started, by how it ended;
-None carries a tenant or an intent, so every alert is instance-wide (the first is per pod). The
-generic PeriodicTaskStalled alert (uniform-signals) also covers this task, under
-task="intent_reconciler": it says no pod has completed a pass, and the alerts here say why.
+  - devicechain_automation_broker_probe_total{result} -- the anonymous broker probe.
 
-NO ALERT READS THE BROKER PROBE COUNTER FOR AN OPEN BROKER, ON PURPOSE. A pod whose first probe is
-admitted refuses to start, before it serves the port its metrics are scraped from, so the
-admission that matters most is never scraped and an alert over the counter would be silent for
-it. The refusal is the enforcement and a pod that will not start is the signal: the container
-restart alert reports it and the pod's log says why. A broker opened
-LATER makes the pod unready and skips every pass, which IntentReconcilerBoundaryNotHeld reports.
+None carries a tenant or an intent, so every alert is instance-wide (the first two are per pod).
+The generic PeriodicTaskStalled alert (uniform-signals) also covers this task, under
+task="intent_reconciler": it says no pod has completed a pass, and the alerts here say why.
 
 THRESHOLDS ARE ARGUED, NOT MEASURED. Each is exercised in both directions by
 hack/testdata/prometheus-rules-automation-tests.yaml.
@@ -46,6 +42,34 @@ spec:
   groups:
     - name: devicechain.automation
       rules:
+        # THE BROKER LET AN ANONYMOUS CLIENT IN.
+        #
+        # 🔴 THE ADMISSION THAT MATTERS MOST IS ONE THIS CAN SEE ONLY BECAUSE THE POD WAITS FOR IT.
+        # A pod whose FIRST probe is admitted refuses to start, and it refuses AFTER serving its
+        # operations port, unready, for 90 seconds (longer than a scrape interval, shorter than the
+        # startup probe's budget), so the admission is scraped before the container exits. It then
+        # crash-loops: up for those 90 seconds, down for the kubelet's back-off, which is capped at
+        # five minutes. Between its starts the series is gone, not zero.
+        #
+        # 🔴 SO THE VALUE IS READ OVER A WINDOW, NOT AT AN INSTANT, AND NEVER THROUGH increase().
+        # An instant `> 0` would raise and clear the alert on every restart. increase() reads
+        # nothing at all: each start's series is first seen already at 1, with no rise. The counter
+        # is per process and only ever rises, so its maximum over fifteen minutes (three back-off
+        # caps) holds steady for as long as the pod keeps finding the broker open, and on a pod
+        # that started fine and saw the broker open later it holds for that process's life. It
+        # clears fifteen minutes after the last admission was scraped: the broker has been closed
+        # and the pod has restarted, or has started against it.
+        #
+        # No `for`: one admission is the event. Per pod, so the notification names it.
+        - alert: AutomationBrokerAcceptedAnonymousClient
+          expr: max by (pod) (max_over_time(devicechain_automation_broker_probe_total{namespace="{{ $ns }}", result="open"}[15m])) > 0
+          labels:
+            severity: critical
+            devicechain_instance: {{ $id }}
+          annotations:
+            runbook_url: "https://docs.devicechain.io/deployment/alert-runbook#automationbrokeracceptedanonymousclient"
+            summary: "The message broker accepted a connection that presented no credential"
+            description: "The automation pod {{ "{{ $labels.pod }}" }} opened a connection to the message broker presenting no credential of any kind, and the broker let it in, within the last fifteen minutes. The automation area holds no broker login and relies on the broker authenticating every client. A pod that finds the broker open when it starts refuses to start: it serves its metrics, not ready, for 90 seconds so this can be seen, then exits and keeps restarting until the broker refuses anonymous clients. A pod that finds it open later stops being ready, refuses intent changes and evaluates nothing. Turn broker authentication on (an auth callout or per-area logins) and check what else connected while it was off. The alert clears fifteen minutes after the last admission was seen; a running pod that saw one keeps it until it is restarted, so restart the automation pods once the broker refuses anonymous clients."
         # THE RECONCILER IS NOT RUNNING ON A POD, BECAUSE THE POD DOES NOT HOLD THE BROKER BOUNDARY.
         #
         # A pass begins by asking whether the broker is known, now, to refuse an anonymous client.
@@ -71,7 +95,7 @@ spec:
           annotations:
             runbook_url: "https://docs.devicechain.io/deployment/alert-runbook#intentreconcilerboundarynotheld"
             summary: "An automation pod has stopped evaluating intents because it cannot show the broker refuses anonymous clients"
-            description: "For at least ten minutes every pass of the intent reconciler on {{ "{{ $labels.pod }}" }} has been skipped: the pod does not hold the broker boundary, so it claims no intent and asks device-management nothing. The pod is also not ready and refuses intent changes. Read devicechain_automation_broker_probe_total by result on that pod: open means the broker admitted a client that presented nothing, so turn broker authentication on (a pod that finds the broker open when it starts refuses to start at all, and shows as a restarting container, not as this alert); inconclusive means the probe could not tell (usually a TLS mismatch between the pod and the broker), and no movement at all means the probe is not completing. No intent acts on a device in this release, so the effect is that intent status and plans stop being refreshed; evaluation resumes by itself once a probe is refused."
+            description: "For at least ten minutes every pass of the intent reconciler on {{ "{{ $labels.pod }}" }} has been skipped: the pod does not hold the broker boundary, so it claims no intent and asks device-management nothing. The pod is also not ready and refuses intent changes. Read devicechain_automation_broker_probe_total by result on that pod: open means the broker admitted a client that presented nothing (AutomationBrokerAcceptedAnonymousClient is raised for it: turn broker authentication on), inconclusive means the probe could not tell (usually a TLS mismatch between the pod and the broker), and no movement at all means the probe is not completing. No intent acts on a device in this release, so the effect is that intent status and plans stop being refreshed; evaluation resumes by itself once a probe is refused."
         # EVALUATIONS KEEP LOSING THEIR CLAIM.
         #
         # An evaluation holds a 60-second claim on its intent and renews it every 20 seconds while

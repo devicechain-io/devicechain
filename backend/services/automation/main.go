@@ -8,8 +8,9 @@
 // tokens it reads user-management and device-management with.
 //
 // Its one contact with the broker is the anonymous boundary probe (boundary.go): the area refuses
-// to start on a broker that admits a client presenting nothing, and later goes unready and refuses
-// intent changes while it cannot show the broker refuses one.
+// to start on a broker that admits a client presenting nothing (serving its metrics, unready, long
+// enough for the admission to be scraped first), and later goes unready and refuses intent changes
+// while it cannot show the broker refuses one.
 package main
 
 import (
@@ -332,6 +333,10 @@ func afterMicroserviceInitialized(ctx context.Context) error {
 		return fmt.Errorf("automation: the broker boundary cannot be probed: %w", err)
 	}
 	if Boundary, err = newBoundary(ctx, Microservice, probe); err != nil {
+		if errors.Is(err, errBrokerOpenAtStart) {
+			// Refused, but only after the admission has been served for a scrape (boundary.go).
+			return openBrokerRefusal.refuse(ctx, Microservice)
+		}
 		return err
 	}
 
