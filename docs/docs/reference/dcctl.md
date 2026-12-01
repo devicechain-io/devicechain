@@ -1568,7 +1568,8 @@ Each check is pass, fail or unknown:
   config-document   the mounted document passes the area's allow-list and matches the pod template's digest
   runtime-load      every pod running now reads its configuration through the area's reduced loader:
                     the image its container runs is, by digest, the automation image of this dcctl's
-                    own release; the container is started as the area by the image's own entrypoint;
+                    own release; the container is started as the area by the image's own entrypoint,
+                    with no volume mounted over the directory its binary is run from;
                     its mount at /etc/dci-config is the area's document, whole, with nothing mounted
                     over it; and the document passes the allow-list, carries the digest the pod was
                     stamped with and has not been written since the pod started. It passes or is

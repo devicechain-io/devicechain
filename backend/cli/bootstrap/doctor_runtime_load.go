@@ -28,7 +28,8 @@ import (
 //     which is the one tree dcctl can vouch for: its serving loader selects the reduced loader for
 //     an area-bound area and has no second attempt through the ordinary one.
 //   - STARTED AS THE AREA: the container runs the image's own entrypoint, with the area named
-//     literally in DC_MS_FUNCTIONAL_AREA. The loader is selected by that variable.
+//     literally in DC_MS_FUNCTIONAL_AREA and no volume mounted over the directory that entrypoint
+//     is run from. The loader is selected by that variable.
 //   - WHAT IT IS GIVEN: the container's own mount at the configuration path is the area's runtime
 //     document Secret, whole, with nothing mounted over it.
 //   - WHICH DOCUMENT: that document is one the area's allow-list accepts, its digest is the one the
@@ -60,6 +61,16 @@ const (
 	envFunctionalArea       = "DC_MS_FUNCTIONAL_AREA"
 	podConfigChecksumKey    = "checksum/instance-secret"
 )
+
+// imageEntrypointDir is where every service image keeps the one binary it runs: the images are
+// built by ko, whose entrypoint is /ko-app/<name>, on a static base that holds no other executable.
+const imageEntrypointDir = "/ko-app"
+
+// mountCovers reports whether a volume mounted at the (cleaned) path at can change what is found
+// under dir: it is dir itself, a path inside it, or a directory above it.
+func mountCovers(at, dir string) bool {
+	return at == dir || at == "/" || strings.HasPrefix(at, dir+"/") || strings.HasPrefix(dir, at+"/")
+}
 
 var sha256DigestRE = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
 
@@ -202,6 +213,12 @@ func podLoadGaps(p corev1.Pod, known loaderImage, runtimeName string, doc runtim
 			mounts++
 		case strings.HasPrefix(at, instanceConfigMountPath+"/"):
 			gap("volume %q is mounted at %s, over the configuration document", m.Name, m.MountPath)
+		}
+		// The image digest says what binary the image HOLDS; a volume over the directory it is run
+		// from (or over any directory above it, the root included) can put another one there, so
+		// the digest no longer says what the container executes.
+		if mountCovers(at, imageEntrypointDir) {
+			gap("volume %q is mounted at %s, over the directory the image's binary is run from (%s), so the image digest does not show what the container executes", m.Name, m.MountPath, imageEntrypointDir)
 		}
 	}
 	switch {

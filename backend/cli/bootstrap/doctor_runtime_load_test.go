@@ -57,6 +57,29 @@ func olderPod(p *corev1.Pod, name string) *corev1.Pod {
 	return c
 }
 
+// overlay mounts an emptyDir (as an init container would have filled) into the application
+// container at mountPath. It names no Secret, so config-wiring has nothing to say about it.
+func overlay(p *corev1.Pod, mountPath, subPath string) {
+	p.Spec.Volumes = append(p.Spec.Volumes, corev1.Volume{Name: "overlay", VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}})
+	c := &p.Spec.Containers[0]
+	c.VolumeMounts = append(c.VolumeMounts, corev1.VolumeMount{Name: "overlay", MountPath: mountPath, SubPath: subPath})
+}
+
+// A volume beside the binary's directory, as the chart's own mounts are, does not hold the check
+// back: only a mount that can change what is found under that directory does.
+func TestDoctorRuntimeLoadAllowsMountsThatDoNotCoverTheBinary(t *testing.T) {
+	asRelease(t)
+	w := newDoctorWorld(t)
+	p := w.pods[0]
+	p.Spec.Volumes = append(p.Spec.Volumes, corev1.Volume{Name: "beside", VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}})
+	for _, at := range []string{"/etc/dct-config", "/etc/dci-mint/automation", "/var/lib/blobs", "/ko-app-data", "/ko"} {
+		p.Spec.Containers[0].VolumeMounts = append(p.Spec.Containers[0].VolumeMounts, corev1.VolumeMount{Name: "beside", MountPath: at})
+	}
+	if r := w.run(t); r.Status(CheckRuntimeLoad) != DoctorPass {
+		t.Fatalf("runtime-load = %q (%s)", r.Status(CheckRuntimeLoad), detail(r, CheckRuntimeLoad))
+	}
+}
+
 // The positive baseline. On a release build, with every pod running the release's image as the
 // chart renders it, runtime-load passes; and the run STILL exits 2, because privileges is never
 // decided. Nothing here may be read as a path to exit 0.
@@ -224,6 +247,24 @@ func TestDoctorRuntimeLoadUnknownForAPodThatDoesNotShowIt(t *testing.T) {
 		}},
 		{name: "overridden arguments", says: "command or arguments", plant: func(w *doctorWorld) {
 			w.pods[0].Spec.Containers[0].Args = []string{"migrate"}
+		}},
+
+		// A volume over the binary. The image digest, the command, the area and the configuration are
+		// all as the chart renders them; what the container executes is no longer the image's.
+		{name: "an emptyDir over the directory the binary is run from", says: "does not show what the container executes", plant: func(w *doctorWorld) {
+			overlay(w.pods[0], imageEntrypointDir, "")
+		}},
+		{name: "a volume inside the directory the binary is run from", says: "does not show what the container executes", plant: func(w *doctorWorld) {
+			overlay(w.pods[0], imageEntrypointDir+"/sub", "")
+		}},
+		{name: "a single file mounted over the binary", says: "does not show what the container executes", plant: func(w *doctorWorld) {
+			overlay(w.pods[0], imageEntrypointDir+"/"+doctorArea, doctorArea)
+		}},
+		{name: "a volume over the root", says: "does not show what the container executes", plant: func(w *doctorWorld) {
+			overlay(w.pods[0], "/", "")
+		}},
+		{name: "a volume over the directory spelled another way", says: "does not show what the container executes", plant: func(w *doctorWorld) {
+			overlay(w.pods[0], "/etc/.."+imageEntrypointDir, "")
 		}},
 
 		// The mount. The instance-config volume still names the runtime document in each of these, so
