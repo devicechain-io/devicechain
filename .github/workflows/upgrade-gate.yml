@@ -146,6 +146,13 @@ concurrency:
   # whole kind cluster while it does.
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
+# MERGE-QUEUE RUNNER SWITCH. Every ubuntu-latest job below runs on
+# `vars.MERGE_GROUP_RUNNER` for merge_group events when that repository variable is
+# set (a third-party runner label), and on ubuntu-latest otherwise. Unset = no
+# change: pull_request, push and schedule runs always stay on GitHub-hosted runners,
+# so code from an unreviewed pull request never runs on the external runner. Delete
+# the variable to switch back; no workflow edit is needed either way.
+
 jobs:
   # ---------------------------------------------------------------------------
   # Is the expensive job warranted?
@@ -161,7 +168,7 @@ jobs:
   # that passed. The script fails closed on an empty file list; the step below fails
   # closed on an API error.
   scope:
-    runs-on: ubuntu-latest
+    runs-on: ${{ (github.event_name == 'merge_group' && vars.MERGE_GROUP_RUNNER) || 'ubuntu-latest' }}
     timeout-minutes: 5
     # Granted here rather than at the top of the file, because a job-level block
     # REPLACES the workflow-level one: this is the only job that reads the API, and
@@ -230,7 +237,7 @@ jobs:
   drill:
     needs: scope
     if: needs.scope.outputs.run == 'true'
-    runs-on: ubuntu-latest
+    runs-on: ${{ (github.event_name == 'merge_group' && vars.MERGE_GROUP_RUNNER) || 'ubuntu-latest' }}
     # Two budgets, because the two paths are not the same job. The PULL path does
     # no image build at all -- it is a bring-up, a rollout and two probe runs, and
     # it is the one a release waits on. The --build path additionally ko-builds
@@ -908,7 +915,7 @@ jobs:
     name: upgrade-gate
     if: always()
     needs: [scope, drill]
-    runs-on: ubuntu-latest
+    runs-on: ${{ (github.event_name == 'merge_group' && vars.MERGE_GROUP_RUNNER) || 'ubuntu-latest' }}
     steps:
       # Results arrive through the environment rather than interpolated into the
       # script, so nothing from the workflow context is ever executed as shell.

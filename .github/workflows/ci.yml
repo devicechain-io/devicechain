@@ -70,12 +70,19 @@ concurrency:
   group: ci-${{ github.workflow }}-${{ (github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.ref || github.event_name == 'push' && github.sha || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
+# MERGE-QUEUE RUNNER SWITCH. Every ubuntu-latest job below runs on
+# `vars.MERGE_GROUP_RUNNER` for merge_group events when that repository variable is
+# set (a third-party runner label), and on ubuntu-latest otherwise. Unset = no
+# change: pull_request, push and schedule runs always stay on GitHub-hosted runners,
+# so code from an unreviewed pull request never runs on the external runner. Delete
+# the variable to switch back; no workflow edit is needed either way.
+
 jobs:
   # ---------------------------------------------------------------------------
   # Enumerate services (image-smoke matrix) and Go modules (go matrix).
   # ---------------------------------------------------------------------------
   discover:
-    runs-on: ubuntu-latest
+    runs-on: ${{ (github.event_name == 'merge_group' && vars.MERGE_GROUP_RUNNER) || 'ubuntu-latest' }}
     # A job-level block REPLACES the workflow-level one, so contents: read is restated.
     # pull-requests: read is for the one step that asks whether the pull request is a draft NOW
     # (see "Is the pull request a draft now?" below).
@@ -397,7 +404,7 @@ jobs:
   # reader, the tidy check, Go batching, the integration runner, leg selection, the
   # dependency-review scope) stay in discover, before the plan they guard is used.
   self-tests:
-    runs-on: ubuntu-latest
+    runs-on: ${{ (github.event_name == 'merge_group' && vars.MERGE_GROUP_RUNNER) || 'ubuntu-latest' }}
     steps:
       # 🔴 fetch-depth: 0 — the upgrade-rig self-test below reads the TAG HISTORY.
       # It checks that the rig would refuse to deploy the working tree's chart around
@@ -601,7 +608,7 @@ jobs:
     name: go (${{ matrix.entry.module }}${{ matrix.entry.leg != '' && format(' / {0}', matrix.entry.leg) || '' }})
     needs: discover
     if: needs.discover.outputs.go_legs != '[]'
-    runs-on: ubuntu-latest
+    runs-on: ${{ (github.event_name == 'merge_group' && vars.MERGE_GROUP_RUNNER) || 'ubuntu-latest' }}
     strategy:
       fail-fast: false
       matrix:
@@ -1107,7 +1114,7 @@ jobs:
   # how a deliberate exemption is written.
   # ---------------------------------------------------------------------------
   subscriptions:
-    runs-on: ubuntu-latest
+    runs-on: ${{ (github.event_name == 'merge_group' && vars.MERGE_GROUP_RUNNER) || 'ubuntu-latest' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
@@ -1175,7 +1182,7 @@ jobs:
   # through interface dispatch.
   # ---------------------------------------------------------------------------
   http-routing:
-    runs-on: ubuntu-latest
+    runs-on: ${{ (github.event_name == 'merge_group' && vars.MERGE_GROUP_RUNNER) || 'ubuntu-latest' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
@@ -1275,7 +1282,7 @@ jobs:
   # run so the gate cannot drift from the analyzer it runs.
   # ---------------------------------------------------------------------------
   data-access:
-    runs-on: ubuntu-latest
+    runs-on: ${{ (github.event_name == 'merge_group' && vars.MERGE_GROUP_RUNNER) || 'ubuntu-latest' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
@@ -1447,7 +1454,7 @@ jobs:
   migrations:
     needs: discover
     if: needs.discover.outputs.migrations == 'true'
-    runs-on: ubuntu-latest
+    runs-on: ${{ (github.event_name == 'merge_group' && vars.MERGE_GROUP_RUNNER) || 'ubuntu-latest' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
@@ -1555,7 +1562,7 @@ jobs:
     name: migrations (TimescaleDB next)
     needs: discover
     if: needs.discover.outputs.migrations == 'true'
-    runs-on: ubuntu-latest
+    runs-on: ${{ (github.event_name == 'merge_group' && vars.MERGE_GROUP_RUNNER) || 'ubuntu-latest' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
@@ -1609,7 +1616,7 @@ jobs:
     # The selected legs (all of them off a pull request). Skipped when none are selected, which
     # ci-complete accepts only alongside a successful discover that planned zero.
     if: needs.discover.outputs.integration != '[]'
-    runs-on: ubuntu-latest
+    runs-on: ${{ (github.event_name == 'merge_group' && vars.MERGE_GROUP_RUNNER) || 'ubuntu-latest' }}
     strategy:
       fail-fast: false
       matrix:
@@ -1660,7 +1667,7 @@ jobs:
         run: hack/integration-tests.sh --modules "$LEG_MODULES"
 
   license:
-    runs-on: ubuntu-latest
+    runs-on: ${{ (github.event_name == 'merge_group' && vars.MERGE_GROUP_RUNNER) || 'ubuntu-latest' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
@@ -1739,7 +1746,7 @@ jobs:
   # never. actionlint catches all three statically.
   # ---------------------------------------------------------------------------
   actions:
-    runs-on: ubuntu-latest
+    runs-on: ${{ (github.event_name == 'merge_group' && vars.MERGE_GROUP_RUNNER) || 'ubuntu-latest' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
@@ -1951,7 +1958,7 @@ jobs:
   # Published documentation hygiene.
   # ---------------------------------------------------------------------------
   docs:
-    runs-on: ubuntu-latest
+    runs-on: ${{ (github.event_name == 'merge_group' && vars.MERGE_GROUP_RUNNER) || 'ubuntu-latest' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
@@ -2160,7 +2167,7 @@ jobs:
   frontend:
     needs: discover
     if: needs.discover.outputs.frontend == 'true'
-    runs-on: ubuntu-latest
+    runs-on: ${{ (github.event_name == 'merge_group' && vars.MERGE_GROUP_RUNNER) || 'ubuntu-latest' }}
     defaults:
       run:
         working-directory: frontend
@@ -2339,7 +2346,7 @@ jobs:
   # TreatWarningsAsErrors + IsAotCompatible keep the Unity/IL2CPP guarantee honest.
   # ---------------------------------------------------------------------------
   csharp:
-    runs-on: ubuntu-latest
+    runs-on: ${{ (github.event_name == 'merge_group' && vars.MERGE_GROUP_RUNNER) || 'ubuntu-latest' }}
     defaults:
       run:
         working-directory: sdks/csharp
@@ -2544,7 +2551,7 @@ jobs:
   # license, or GUI. Editor/WebGL runtime behavior is out of scope here (game-ci + a browser smoke).
   # ---------------------------------------------------------------------------
   unity-compile-check:
-    runs-on: ubuntu-latest
+    runs-on: ${{ (github.event_name == 'merge_group' && vars.MERGE_GROUP_RUNNER) || 'ubuntu-latest' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
@@ -2568,7 +2575,7 @@ jobs:
   #     package's Unity host project run in batch mode remains the final check.
   # ---------------------------------------------------------------------------
   sim-traffic:
-    runs-on: ubuntu-latest
+    runs-on: ${{ (github.event_name == 'merge_group' && vars.MERGE_GROUP_RUNNER) || 'ubuntu-latest' }}
     defaults:
       run:
         working-directory: demos/shared/io.devicechain.sim-traffic/Dotnet~
@@ -2623,7 +2630,7 @@ jobs:
   # job runs Unity; the demos' own EditMode suites run in the Editor.
   # ---------------------------------------------------------------------------
   demo-platform:
-    runs-on: ubuntu-latest
+    runs-on: ${{ (github.event_name == 'merge_group' && vars.MERGE_GROUP_RUNNER) || 'ubuntu-latest' }}
     defaults:
       run:
         working-directory: demos/shared/io.devicechain.demo-platform/Dotnet~
@@ -2663,7 +2670,7 @@ jobs:
   # under NUnit. The uGUI views (Runtime/Ugui) need the ugui package and are compiled by Unity.
   # ---------------------------------------------------------------------------
   demo-hud:
-    runs-on: ubuntu-latest
+    runs-on: ${{ (github.event_name == 'merge_group' && vars.MERGE_GROUP_RUNNER) || 'ubuntu-latest' }}
     defaults:
       run:
         working-directory: demos/shared/io.devicechain.demo-hud/Dotnet~
@@ -2699,7 +2706,7 @@ jobs:
   # and net8.0 with warnings as errors, and runs the tests under NUnit. No CI job runs Unity.
   # ---------------------------------------------------------------------------
   towerpulse-model:
-    runs-on: ubuntu-latest
+    runs-on: ${{ (github.event_name == 'merge_group' && vars.MERGE_GROUP_RUNNER) || 'ubuntu-latest' }}
     defaults:
       run:
         working-directory: demos/towerpulse-unity/Dotnet~
@@ -2733,7 +2740,7 @@ jobs:
   # under NUnit. The engine-bound layers are compiled by unity-compile-check; no CI job runs Unity.
   # ---------------------------------------------------------------------------
   harborpulse-model:
-    runs-on: ubuntu-latest
+    runs-on: ${{ (github.event_name == 'merge_group' && vars.MERGE_GROUP_RUNNER) || 'ubuntu-latest' }}
     defaults:
       run:
         working-directory: demos/harborpulse-unity/Dotnet~
@@ -2762,7 +2769,7 @@ jobs:
   # Helm chart: lint and template render.
   # ---------------------------------------------------------------------------
   helm:
-    runs-on: ubuntu-latest
+    runs-on: ${{ (github.event_name == 'merge_group' && vars.MERGE_GROUP_RUNNER) || 'ubuntu-latest' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
@@ -3291,7 +3298,7 @@ jobs:
   # OpenTofu: format, init (no backend), validate.
   # ---------------------------------------------------------------------------
   opentofu:
-    runs-on: ubuntu-latest
+    runs-on: ${{ (github.event_name == 'merge_group' && vars.MERGE_GROUP_RUNNER) || 'ubuntu-latest' }}
     defaults:
       run:
         working-directory: deploy/opentofu
@@ -3561,7 +3568,7 @@ jobs:
     # when none is planned, which ci-complete accepts only alongside a successful discover that
     # planned zero.
     if: needs.discover.outputs.smoke != '[]'
-    runs-on: ubuntu-latest
+    runs-on: ${{ (github.event_name == 'merge_group' && vars.MERGE_GROUP_RUNNER) || 'ubuntu-latest' }}
     strategy:
       fail-fast: false
       matrix:
@@ -3804,7 +3811,7 @@ jobs:
   # deprecated for two minor releases (enforced from 1.0.0).
   # ---------------------------------------------------------------------------
   api-compat:
-    runs-on: ubuntu-latest
+    runs-on: ${{ (github.event_name == 'merge_group' && vars.MERGE_GROUP_RUNNER) || 'ubuntu-latest' }}
     steps:
       # 🔴 fetch-depth: 0 — the baseline is a release TAG. On the default shallow clone
       # no tag is visible and the check (correctly) refuses to compare against nothing.
@@ -3969,7 +3976,7 @@ jobs:
   # against a console.
   # ---------------------------------------------------------------------------
   video-capture:
-    runs-on: ubuntu-latest
+    runs-on: ${{ (github.event_name == 'merge_group' && vars.MERGE_GROUP_RUNNER) || 'ubuntu-latest' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
@@ -4017,7 +4024,7 @@ jobs:
     # Skipped when the diff reaches nothing the runner builds from or runs against (hack/ci-select.py
     # FLEET_RUNNER_INPUTS); ci-complete accepts the skip only with a successful discover that said so.
     if: needs.discover.outputs.fleet_runner == 'true'
-    runs-on: ubuntu-latest
+    runs-on: ${{ (github.event_name == 'merge_group' && vars.MERGE_GROUP_RUNNER) || 'ubuntu-latest' }}
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -4152,7 +4159,7 @@ jobs:
   ci-complete:
     name: ci-complete
     if: always()
-    runs-on: ubuntu-latest
+    runs-on: ${{ (github.event_name == 'merge_group' && vars.MERGE_GROUP_RUNNER) || 'ubuntu-latest' }}
     needs:
       - discover
       - self-tests
