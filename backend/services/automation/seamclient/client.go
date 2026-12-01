@@ -137,8 +137,8 @@ func (c *Client) Intersect(ctx context.Context, a, b model.Target) (model.Inters
 
 // query sends doc once and decodes data[doc.Field] into out, then lets check judge it: present
 // is false when the field is null or absent (including when the response carried no data at
-// all), and check returns whether the answer is a rejection. Every call is one attempt on the
-// metric, counted by its actual outcome.
+// all), and check returns whether the answer is a rejection. Every query sent is one attempt
+// on the metric, counted by its actual outcome; a failed token mint sends no query.
 func (c *Client) query(ctx context.Context, doc Document, vars map[string]any, out any,
 	check func(present bool) (rejected bool, err error)) error {
 	tenant, ok := core.TenantFromContext(ctx)
@@ -149,6 +149,9 @@ func (c *Client) query(ctx context.Context, doc Document, vars map[string]any, o
 	var data map[string]json.RawMessage
 	err := c.q.Query(ctx, c.url, tenant, doc.Text, vars, &data)
 	if err != nil {
+		if errors.Is(err, svcclient.ErrServiceToken) {
+			return fmt.Errorf("user-management service-token mint failed for %s: %w", doc.Field, err)
+		}
 		result, err := classify(ctx, doc, err)
 		observe(doc.Op, result)
 		return err
@@ -180,8 +183,11 @@ func (c *Client) query(ctx context.Context, doc Document, vars map[string]any, o
 // error, so SEAM_BUSY and SEAM_TIMEOUT must be taken from the error's codes before any transport
 // reading, or a busy seam would never be retried and a timeout never named. Neither is an answer.
 func classify(ctx context.Context, doc Document, err error) (string, error) {
-	if ctx.Err() != nil {
+	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
 		return ResultDeadline, err
+	}
+	if errors.Is(ctx.Err(), context.Canceled) {
+		return ResultError, err
 	}
 	var gql *svcclient.GraphQLError
 	if errors.As(err, &gql) {

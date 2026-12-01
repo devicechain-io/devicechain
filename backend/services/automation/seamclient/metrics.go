@@ -34,7 +34,7 @@ const (
 	ResultMalformed = "malformed"
 	// ResultDeadline: the caller's deadline ended the call.
 	ResultDeadline = "deadline"
-	// ResultError: anything else.
+	// ResultError: caller cancellation or anything else.
 	ResultError = "error"
 )
 
@@ -47,7 +47,7 @@ var (
 )
 
 // calls counts ATTEMPTS: every query sent, each retry of a busy one included. It is not a count of
-// publishes, decided or committed.
+// publishes, decided or committed. Failed service-token mints send no query and are not counted.
 var calls = promauto.NewCounterVec(prometheus.CounterOpts{
 	Name: "devicechain_automation_intent_seam_calls_total",
 	Help: "Calls the automation area made to device-management's intent observation seam, by operation and outcome. Each retry is a call.",
