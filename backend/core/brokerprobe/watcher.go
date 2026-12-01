@@ -72,12 +72,14 @@ type Watcher struct {
 // The counter must have exactly the label MetricLabel; every result's series is
 // pre-seeded at zero, so each exists from the first scrape.
 //
-// 🔴 THE ALERT ON AN OPEN BROKER READS THE COUNTER BEING POSITIVE, NOT increase(). The zero
-// does not make increase() safe: the probe that finds the broker open is often the first
-// thing a scrape sees of it (the admission came before the pod's first scrape), so the
-// series is first seen already at 1 and increase() has no rise to read. The counter is per
-// process and only ever rises, so `> 0` on result="open" is latched for the life of the
-// process, which is what an admission should be.
+// 🔴 READ result="open" AS A VALUE, NEVER THROUGH increase(). The zero does not make
+// increase() safe: an admission is often the first thing a scrape sees of the series, which
+// is then first seen already at 1, with no rise to read. The counter is per process and
+// only ever rises, so `> 0` means "this process saw the broker open at least once".
+//
+// 🔴 AND AN ADMISSION AT START MAY NEVER BE SCRAPED AT ALL. A caller that refuses to start
+// on an open broker (the automation area does) exits before it serves its metrics, so no
+// alert over this counter can report that case. The refusal is the signal there.
 //
 // A nil classifier or counter is refused rather than tolerated: a watcher with no
 // probe would answer "not held" forever for a reason nobody could see, and one with no

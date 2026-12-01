@@ -18,10 +18,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/devicechain-io/dc-automation/graphql"
 	"github.com/devicechain-io/dc-automation/model"
 	"github.com/devicechain-io/dc-automation/schema"
 	"github.com/devicechain-io/dc-automation/seamclient/seamtest"
 	"github.com/devicechain-io/dc-microservice/core"
+	gqlcore "github.com/devicechain-io/dc-microservice/graphql"
 	"github.com/devicechain-io/dc-microservice/intent"
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/devicechain-io/dc-microservice/rdb/partialupdatetest"
@@ -338,6 +340,105 @@ func TestStopReportsAnEvaluationThatOutlivesTheBudget(t *testing.T) {
 	err := r.stop(ctx)
 	require.ErrorIs(t, err, context.DeadlineExceeded)
 	require.ErrorContains(t, err, "still running")
+}
+
+// 🔴 THE LIFECYCLE ORDERS THE RECONCILER AGAINST REAL MANAGERS, BOTH WAYS. Driven through the
+// pod's own lifecycle callbacks, over a Service holding a real manager whose start and stop are
+// observed from inside (its lifecycle callbacks):
+//
+//   - at start, no pass has run by the time the managers have finished starting. The manager's
+//     start is held open for many pass intervals, so a reconciler started first would have run;
+//   - at stop, with a real evaluation held mid-flight in its worker, the manager is not stopped
+//     while the worker is still running: the Stopper waits. Once the worker exits the manager is
+//     stopped, and it saw no worker running when it was.
+//
+// The witness is the GraphQL manager: the relational manager cannot be initialized without a
+// database server, and every manager is stopped by the one Svc.Stop this orders against.
+func TestTheLifecycleStopsTheReconcilerBeforeTheManagersAndStartsItAfter(t *testing.T) {
+	saved, savedSvc, savedBoundary, savedReconciler := Microservice, Svc, Boundary, Reconciler
+	t.Cleanup(func() { Microservice, Svc, Boundary, Reconciler = saved, savedSvc, savedBoundary, savedReconciler })
+	rig := newReconcilerRig(t)
+	rig.ms.InstanceId, rig.ms.Readiness = "automation-lifecycle-order", core.NewReadinessGate()
+
+	r, err := buildIntentReconciler(rig.ms, rig.store, rig.device, func() bool { return true }, testInterval)
+	require.NoError(t, err)
+	// The first evaluation is held in its report, which runs in the worker before it lets go.
+	entered, gate := make(chan struct{}), make(chan struct{})
+	var first, released, workerRunning atomic.Bool
+	report := r.reconciler.Report
+	r.reconciler.Report = func(c model.TickCandidate, ev model.Evaluation, err error) {
+		report(c, ev, err)
+		if first.CompareAndSwap(false, true) {
+			workerRunning.Store(true)
+			close(entered)
+			<-gate
+			workerRunning.Store(false)
+		}
+	}
+	release := func() {
+		if released.CompareAndSwap(false, true) {
+			close(gate)
+		}
+	}
+	t.Cleanup(func() { release(); r.reconciler.Wait() })
+
+	total := func() float64 {
+		return rig.passes(t, core.PassComplete) + rig.passes(t, core.PassSkipped) + rig.passes(t, core.PassFailed) +
+			rig.passes(t, core.PassPartial) + rig.passes(t, core.PassCancelled)
+	}
+	var managerStarted, managerStopped, stoppedUnderAWorker atomic.Bool
+	passesWhenStarted := -1.0
+	observed := core.NewNoOpLifecycleCallbacks()
+	observed.Starter.Postprocess = func(context.Context) error {
+		// Still inside the manager's start: long enough for a reconciler already running to pass.
+		time.Sleep(30 * testInterval)
+		passesWhenStarted = total()
+		managerStarted.Store(true)
+		return nil
+	}
+	observed.Stopper.Preprocess = func(context.Context) error {
+		stoppedUnderAWorker.Store(workerRunning.Load())
+		managerStopped.Store(true)
+		return nil
+	}
+	plane := gqlcore.NewGraphQLManager(rig.ms, observed, gqlcore.MustParseSchema(graphql.SchemaContent, &graphql.SchemaResolver{}),
+		map[gqlcore.ContextKey]interface{}{}, rig.ms.Readiness)
+	plane.Port = -1 // an unused port from the operating system
+	require.NoError(t, plane.Initialize(context.Background()))
+	Svc, Reconciler = service.FromManagers(rig.ms, service.Managers{GraphQL: plane}), r
+	cb := lifecycleCallbacks()
+
+	require.NoError(t, cb.Starter.Postprocess(context.Background()))
+	require.True(t, managerStarted.Load(), "premise: the Starter started the manager")
+	require.Zero(t, passesWhenStarted, "a pass ran before the managers had started")
+
+	select {
+	case <-entered:
+	case <-time.After(20 * time.Second):
+		t.Fatal("no evaluation ended")
+	}
+	stopped := make(chan error, 1)
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
+		stopped <- cb.Stopper.Preprocess(ctx)
+	}()
+	select {
+	case err := <-stopped:
+		t.Fatalf("the Stopper returned while an evaluation was still running (err=%v)", err)
+	case <-time.After(300 * time.Millisecond):
+	}
+	require.False(t, managerStopped.Load(), "the managers were stopped under a running evaluation")
+	release()
+	select {
+	case err := <-stopped:
+		require.NoError(t, err)
+	case <-time.After(20 * time.Second):
+		t.Fatal("the Stopper did not return once the evaluation ended")
+	}
+	require.True(t, managerStopped.Load(), "the managers are stopped once the evaluations have ended")
+	require.False(t, stoppedUnderAWorker.Load(), "the manager's stop began while a worker was still running")
+	require.NoError(t, cb.Terminator.Preprocess(context.Background()))
 }
 
 // The serving lifecycle starts the reconciler after the managers and stops it before them, and

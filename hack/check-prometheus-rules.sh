@@ -1533,7 +1533,7 @@ auto_rules="$autowork/rule-automation.yaml"
 chmod 644 "$autowork"/rule-*.yaml
 run_promtool "$auto_rules" || fail "promtool rejected the automation rule group"
 # The floor is this group's own alert count: a file read only in part does not clear it.
-check_always_firing 4 "$auto_rules" || fail "an automation alert can never return nothing or cannot be evaluated, or the check could not run"
+check_always_firing 3 "$auto_rules" || fail "an automation alert can never return nothing or cannot be evaluated, or the check could not run"
 status=0
 run_rule_tests automation "$autowork/t" "$auto_rules" \
   "$repo_root/hack/testdata/prometheus-rules-automation-tests.yaml" || status=$?
@@ -1558,8 +1558,8 @@ automation_alerts() { # <helm --set args...> -> number of alerts in the automati
   fi
   rm -rf "$out"
 }
-for want in "full:4:${full_profile[*]}" "default:0:" "telemetry:0:--set profile=telemetry" \
-  "enabled-area:4:--set enabledFunctionalAreas={user-management,device-management,automation} --set instance.areaDatabaseSecrets.automation=dci-devicechain-rdb-automation --set instance.config.infrastructure.nats.auth.areaLogins=true" \
+for want in "full:3:${full_profile[*]}" "default:0:" "telemetry:0:--set profile=telemetry" \
+  "enabled-area:3:--set enabledFunctionalAreas={user-management,device-management,automation} --set instance.areaDatabaseSecrets.automation=dci-devicechain-rdb-automation --set instance.config.infrastructure.nats.auth.areaLogins=true" \
   "alerts-off:0:${full_profile[*]} --set metrics.alerts=false" "metrics-off:0:${full_profile[*]} --set metrics.enabled=false"; do
   label="${want%%:*}"; rest="${want#*:}"; n="${rest%%:*}"; args="${rest#*:}"
   # shellcheck disable=SC2086 # the --set arguments are deliberately word-split
