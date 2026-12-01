@@ -1490,7 +1490,8 @@ def full_selection(ws, why):
 #     workflow, so the frontend job keeps running.
 # The jobs ci-select does not plan (helm, opentofu, docs, ...) are untouched by this.
 #
-# A full run on a chosen commit is a workflow_dispatch (see ci.yml), which always runs everything.
+# The regular full run on main is the nightly schedule (see ci.yml), which always runs everything,
+# as does a workflow_dispatch, the way to get a full run on a chosen commit.
 # A push to any other ref (none is a trigger today) runs everything: only main's push is known to
 # follow a full merge_group run of the same tree.
 def plan_mode(event, ref):
@@ -2210,7 +2211,7 @@ def self_test():
             expect(s.frontend, "a push to main keeps the frontend job (the npm and Playwright caches are saved only there)")
             expect(s.cache_warm and not s.full and not s.draft, "a push to main is reported as a warm-up, not a full run")
             for ev, ref in [("merge_group", "refs/heads/gh-readonly-queue/main/pr-1-abc"), ("workflow_dispatch", "refs/heads/ci/bisect"),
-                            ("schedule", "refs/heads/main"), ("push", "refs/heads/release-1.0")]:
+                            ("workflow_dispatch", "refs/heads/main"), ("schedule", "refs/heads/main"), ("push", "refs/heads/release-1.0")]:
                 s, go, integ, sk = ev_plan(ev, ref)
                 expect(go == full_go and integ == full_integ and sk == full_smoke == smoke_all
                        and s.full and not s.cache_warm and s.migrations and s.fleet_runner and s.tui_windows and s.frontend and not s.draft,

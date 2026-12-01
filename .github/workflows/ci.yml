@@ -46,6 +46,25 @@ on:
   #   gh workflow run ci.yml --ref ci/<name>
   # A dispatch always selects every job (hack/ci-select.py), like a merge_group.
   workflow_dispatch:
+  # THE NIGHTLY: the regular full run on main. A push to main only warms the caches
+  # (above), so this is what keeps exercising main's head on a schedule: a flaky or
+  # time-dependent test, an expired fixture, or an upstream that moved surfaces here
+  # rather than in the next pull request that happens to touch it. It selects every
+  # job (hack/ci-select.py runs everything off a schedule), has a concurrency group
+  # of its own (run_id) and is never cancelled. 07:17 UTC: off-peak, and off the top
+  # of the hour, when GitHub's scheduler is busiest and delays or drops runs.
+  #   - GitHub runs a schedule ONLY from the default branch's copy of this file, on
+  #     that branch's head; a schedule edited on any other branch does nothing.
+  #   - GitHub DISABLES a schedule after 60 days without repository activity, with
+  #     no failure anywhere: re-enable it under Actions -> ci (or
+  #     `gh workflow enable ci.yml`).
+  # When a nightly fails, or to check it is still running:
+  #   gh run list --workflow ci.yml --event schedule
+  # A nightly failure means main's head is red although its merge_group run was green:
+  # rerun the failed jobs first to tell a flake from a real break, then bisect with a
+  # dispatch (above) across the commits merged since the last green nightly.
+  schedule:
+    - cron: '17 7 * * *'
 
 # Least privilege: validation jobs only need to read the repo.
 permissions:
@@ -65,6 +84,8 @@ permissions:
 #                  for a release branch or tag cannot silently collapse its runs).
 #   dispatch       a group of its own (run_id): a chosen commit is never queued
 #                  behind, or replaced by, the main queue.
+#   schedule       a group of its own (run_id), never cancelled: the nightly full run
+#                  is never queued behind, or replaced by, a cache warm-up.
 #   merge_group    a group of its own (run_id): the queue builds each batch's commit
 #                  in parallel and must not cancel or replace any of them.
 #
@@ -73,8 +94,9 @@ permissions:
 # open PR of runners. It is now a cache warm-up (see the push trigger above), and still a
 # queue: skipping a pending warm-up loses nothing, because the next one saves the caches
 # from a newer tree. Nothing about correctness rides on a push run: every commit on main
-# passed the full suite in its merge_group run, and a break found later is bisected with
-# the workflow_dispatch above.
+# passed the full suite in its merge_group run, the nightly schedule above is the regular
+# full run on main's head, and a break found later is bisected with the workflow_dispatch
+# above.
 #
 # (Before this, push runs were grouped per SHA. Earlier still they were grouped by ref
 # with cancel-in-progress on, so each merge cancelled the RUNNING main run and main
