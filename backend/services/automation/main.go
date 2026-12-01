@@ -1,10 +1,11 @@
 // Copyright The DeviceChain Authors
 // SPDX-License-Identifier: Apache-2.0
 
-// The automation area (Preview): the home of the intent layer. In this release it is a skeleton on
+// The automation area (Preview): the home of the intent layer. In this release it is a service on
 // core/service with a relational store and a GraphQL plane and no broker connection. It serves
-// automationInfo and the intent resource (Preview), and it holds the two area-bound service tokens
-// it reads user-management and device-management with.
+// automationInfo and the intent resource (Preview), runs the SHADOW reconciler that observes
+// published intents and acts on nothing (reconcile.go), and holds the two area-bound service
+// tokens it reads user-management and device-management with.
 //
 // Its one contact with the broker is the anonymous boundary probe (boundary.go): the area refuses
 // to start on a broker that admits a client presenting nothing, and later goes unready and refuses
@@ -54,7 +55,7 @@ var (
 	Svc *service.Service
 
 	// Boundary is the broker precondition on this pod: the watcher of the anonymous probe. Its Held
-	// is what the intent tick of a later slice reads before each pass.
+	// is what the intent reconciler (reconcile.go) reads before each pass and each claim.
 	Boundary *boundary
 
 	// DeviceManagement is the device:read client of device-management's intent observation seam.
@@ -84,11 +85,24 @@ func lifecycleCallbacks() core.LifecycleCallbacks {
 		Starter: core.LifecycleCallback{
 			// The watcher runs before anything serves, so the boundary is being re-checked from
 			// the first request on; the probe at initialization already decided whether to start.
-			Preprocess:  func(context.Context) error { return Boundary.start() },
-			Postprocess: func(ctx context.Context) error { return Svc.Start(ctx) },
+			Preprocess: func(context.Context) error { return Boundary.start() },
+			// The reconciler's passes begin once the managers have started, so the first pass
+			// finds the database serving.
+			Postprocess: func(ctx context.Context) error {
+				if err := Svc.Start(ctx); err != nil {
+					return err
+				}
+				return Reconciler.start(ctx)
+			},
 		},
 		Stopper: core.LifecycleCallback{
-			Preprocess: func(ctx context.Context) error { return Svc.Stop(ctx) },
+			// The reconciler stops first, and is waited for: its evaluations are cancelled and
+			// have let go of the database before the relational manager stops under them. The
+			// managers are stopped whatever the reconciler's stop answered.
+			Preprocess: func(ctx context.Context) error {
+				err := Reconciler.stop(ctx)
+				return errors.Join(err, Svc.Stop(ctx))
+			},
 			// The watcher stops after the plane has, so a request still in flight during the
 			// drain is not refused for a boundary nobody has stopped checking yet.
 			Postprocess: func(ctx context.Context) error {
@@ -98,7 +112,9 @@ func lifecycleCallbacks() core.LifecycleCallbacks {
 			},
 		},
 		Terminator: core.LifecycleCallback{
-			Preprocess:  func(ctx context.Context) error { return Svc.Terminate(ctx) },
+			Preprocess: func(ctx context.Context) error {
+				return errors.Join(Reconciler.terminate(ctx), Svc.Terminate(ctx))
+			},
 			Postprocess: func(context.Context) error { return nil },
 		},
 	}
@@ -297,8 +313,9 @@ func newResolver(w *wiring, b *boundary, store *model.Api) *graphql.SchemaResolv
 	return &graphql.SchemaResolver{Lifecycle: w.lifecycle, IntentStore: store, BoundaryHeld: b.Held}
 }
 
-// afterMicroserviceInitialized builds the service: the relational manager runs the area's chain,
-// and the GraphQL plane serves automationInfo behind the strict lifecycle gate.
+// afterMicroserviceInitialized builds the service: the relational manager verifies the area's
+// chain, the GraphQL plane serves automationInfo and the intent resource behind the strict
+// lifecycle gate, and the SHADOW reconciler is built over the same store (reconcile.go).
 func afterMicroserviceInitialized(ctx context.Context) error {
 	if err := parseConfiguration(); err != nil {
 		return err
@@ -325,7 +342,16 @@ func afterMicroserviceInitialized(ctx context.Context) error {
 		AfterRdb: func(ctx context.Context, m *service.Managers) error {
 			w := wirePeers(Microservice, peers, infra.DeviceManagement.Endpoint(), Svc.SafetyGates(), nil)
 			DeviceManagement = w.device
-			resolver = newResolver(w, Boundary, intentStore(m.Rdb, w.device))
+			store := intentStore(m.Rdb, w.device)
+			resolver = newResolver(w, Boundary, store)
+			// The SHADOW reconciler evaluates the same store the plane serves, behind the same
+			// boundary. With no device-management client it still runs, and every evaluation
+			// completes as a dependency failure.
+			r, err := newIntentReconciler(Microservice, store, w.device, Boundary.Held)
+			if err != nil {
+				return err
+			}
+			Reconciler = r
 			Microservice.StartInstanceAuthGate(ctx)
 			return nil
 		},

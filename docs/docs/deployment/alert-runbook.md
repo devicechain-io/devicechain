@@ -39,6 +39,40 @@ An area-bound area asked for a service token it may never have
 
 **What it means and what to do.** user-management refused a service-token request presented with the mint credential of ‹area›: it asked for an authority outside that area's ceiling, for the super-authority, or to name the token's subject itself. The area is built never to ask for any of these, so either its pod is running code it should not be, or its credential is being used by something else. Nothing was granted. user-management's rate-limited 'area-bound service-token request refused' warning names the area, the result and the authorities asked for. Treat the area's pod as suspect: inspect it, then rotate its credential by deleting the Secret dci-&lt;instance&gt;-mint-&lt;area&gt; and running dcctl upgrade, which mints a new one. Both the area and user-management read the credential from its mounted file on every mint, so the new one is in force once the mounts refresh, without a restart.
 
+## `devicechain.automation`
+
+### AutomationBrokerAcceptedAnonymousClient {#automationbrokeracceptedanonymousclient}
+
+**Severity:** `critical` · **Rule group:** `devicechain.automation`
+
+The message broker accepted a connection that presented no credential
+
+**What it means and what to do.** The automation pod ‹pod› opened a connection to the message broker presenting no credential of any kind, and the broker let it in, at least once since the pod started. The automation area holds no broker login and relies on the broker authenticating every client, so while the broker is open the pod is not ready, refuses intent changes and evaluates nothing. Turn broker authentication on (an auth callout or per-area logins) and check what else connected while it was off. This alert stays raised after the broker is closed again, because the admission happened: it clears when the pod is restarted, so restart the automation pods once the broker refuses anonymous clients.
+
+### IntentEvaluationClaimsLost {#intentevaluationclaimslost}
+
+**Severity:** `warning` · **Rule group:** `devicechain.automation`
+
+Intent evaluations keep losing their claim before they complete
+
+**What it means and what to do.** For at least 15 minutes, intent evaluations have kept ending with their claim lost: another worker took the intent over, or the claim could not be renewed for a whole lease, before the evaluation completed. An evaluation that loses its claim writes nothing, so no record is wrong, but the intents concerned are not being observed and each lost evaluation's calls to device-management were wasted. A single burst during a database failover is expected and does not raise this. Check the automation area's database for slow or failing statements (the renewal is one small update every 20 seconds) and the automation pods' logs, and check that the pods are not being starved of CPU.
+
+### IntentEvaluationsStalled {#intentevaluationsstalled}
+
+**Severity:** `warning` · **Rule group:** `devicechain.automation`
+
+Intent evaluations are failing more often than they complete
+
+**What it means and what to do.** For at least 30 minutes, more intent evaluations have failed than completed over the preceding hour, so the status and plans of published intents are going stale. No intent acts on a device in this release. Read devicechain_automation_intent_evaluations_total by outcome and code to see why: SEAM_NO_ANSWER, SEAM_BUSY and SEAM_TIMEOUT mean device-management is unreachable, overloaded or slow (devicechain_automation_intent_seam_calls_total says which call); SEAM_UNSERVED means a device-management of an earlier release is answering, which ends when its upgrade does; NO_SEAM means the automation pod started without a usable credential for device-management and must be restarted once it is fixed; EVALUATION_DEADLINE means evaluations are running out their four minutes; READINESS_UNKNOWN means device-management could not say whether a bulk change could start in the tenant. The outcome error means the automation area's own database refused a read or a write: the automation log names the tenant and the intent.
+
+### IntentReconcilerBoundaryNotHeld {#intentreconcilerboundarynotheld}
+
+**Severity:** `warning` · **Rule group:** `devicechain.automation`
+
+An automation pod has stopped evaluating intents because it cannot show the broker refuses anonymous clients
+
+**What it means and what to do.** For at least ten minutes every pass of the intent reconciler on ‹pod› has been skipped: the pod does not hold the broker boundary, so it claims no intent and asks device-management nothing. The pod is also not ready and refuses intent changes. Read devicechain_automation_broker_probe_total by result on that pod: open means the broker admitted a client that presented nothing (turn broker authentication on), inconclusive means the probe could not tell (usually a TLS mismatch between the pod and the broker), and no movement at all means the probe is not completing. No intent acts on a device in this release, so the effect is that intent status and plans stop being refreshed; evaluation resumes by itself once a probe is refused.
+
 ## `devicechain.broker`
 
 ### BrokerCertificateExpiringSoon {#brokercertificateexpiringsoon}

@@ -94,6 +94,19 @@ const (
 	DiscardVersionMoved = "TARGET_VERSION_MOVED"
 )
 
+// FailureCodes is every sentinel a dependency failure may be named by, and DiscardCodes every
+// sentinel a discard may be: the closed vocabularies a metric label is drawn from. A sentinel added
+// above and not here would be filed as "other"; TestEverySentinelIsListed refuses that.
+func FailureCodes() []string {
+	return []string{FailNoSeam, FailSeamUnserved, FailPageTooLarge, FailNoAnswer, FailInconsistent,
+		FailUnknownTargetCode, FailReadinessUnknown, FailDeadline, SeamBusy, SeamTimeout}
+}
+
+// DiscardCodes: see FailureCodes.
+func DiscardCodes() []string {
+	return []string{DiscardObservationMoved, DiscardCountMoved, DiscardRejectedMidWalk, DiscardVersionMoved}
+}
+
 // failureCode names a failed seam call. It reads the error's identity and never its text.
 func failureCode(err error) string {
 	switch code := seamCode(err); {

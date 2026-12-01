@@ -45,8 +45,7 @@ func TestTheReadinessCacheAsksOncePerTenantPerLifetime(t *testing.T) {
 	require.Equal(t, ptr(true), ready)
 	require.Equal(t, 2, fl.count(opReadiness))
 
-	// The answer is reused to the end of its lifetime and asked again after it. A false is an
-	// answer and is kept as long.
+	// A true is reused to the end of its ten minutes and asked again after it.
 	fl.set(func(f *fleet) { f.ready = ptr(false) })
 	now = now.Add(ReadinessTTL - time.Second)
 	ready, _ = get(tenantA)
@@ -55,11 +54,29 @@ func TestTheReadinessCacheAsksOncePerTenantPerLifetime(t *testing.T) {
 	ready, code := get(tenantA)
 	require.Equal(t, ptr(false), ready)
 	require.Empty(t, code)
+
+	// 🔴 A FALSE IS KEPT FOR ONE MINUTE, NOT TEN. It is an answer, so it is reused inside its
+	// lifetime; but a tenant activated a moment after it was asked about must stop reading
+	// NOT_ACTIVATED within about a minute, so the false is asked again as soon as that has passed.
+	require.Equal(t, time.Minute, ReadinessFalseTTL)
+	require.Equal(t, 10*time.Minute, ReadinessTTL)
+	require.Equal(t, 30*time.Second, ReadinessUnknownTTL)
 	asked := fl.count(opReadiness)
-	now = now.Add(ReadinessTTL - time.Second)
+	now = now.Add(ReadinessFalseTTL - time.Second)
 	ready, _ = get(tenantA)
 	require.Equal(t, ptr(false), ready)
-	require.Equal(t, asked, fl.count(opReadiness))
+	require.Equal(t, asked, fl.count(opReadiness), "a false is reused inside its lifetime")
+	fl.set(func(f *fleet) { f.ready = ptr(true) })
+	now = now.Add(2 * time.Second)
+	ready, code = get(tenantA)
+	require.Equal(t, ptr(true), ready, "an activated tenant is seen as soon as the false has expired")
+	require.Empty(t, code)
+	require.Equal(t, asked+1, fl.count(opReadiness))
+	// Back to false for what follows, asked afresh.
+	fl.set(func(f *fleet) { f.ready = ptr(false) })
+	now = now.Add(ReadinessTTL + time.Second)
+	ready, _ = get(tenantA)
+	require.Equal(t, ptr(false), ready)
 
 	// The caller's copy is its own: changing it changes nothing kept.
 	*ready = true
@@ -269,4 +286,54 @@ func f(l intent.Lifecycle) bool {
 	}
 	return l == intent.LifecycleActive || mode == intent.ModeActive
 }`))
+}
+
+// 🔴 EVERY SENTINEL IS IN ITS VOCABULARY. FailureCodes and DiscardCodes are what the evaluation
+// counter's code label is created from, at zero, at start; a sentinel declared and not listed
+// would be filed as "other" and the series naming it would never exist. Read from the source: every
+// Fail* constant and both seam refusal codes are failure codes, every Discard* constant is a
+// discard code, the two lists share nothing, and nothing is listed twice.
+func TestEverySentinelIsListed(t *testing.T) {
+	declared := func(file, prefix string) []string {
+		f, err := parser.ParseFile(token.NewFileSet(), file, nil, 0)
+		require.NoError(t, err)
+		var out []string
+		for _, d := range f.Decls {
+			gen, ok := d.(*ast.GenDecl)
+			if !ok || gen.Tok != token.CONST {
+				continue
+			}
+			for _, sp := range gen.Specs {
+				vs := sp.(*ast.ValueSpec)
+				for i, n := range vs.Names {
+					if !strings.HasPrefix(n.Name, prefix) || i >= len(vs.Values) {
+						continue
+					}
+					lit, ok := vs.Values[i].(*ast.BasicLit)
+					require.True(t, ok, "%s is not a string literal", n.Name)
+					out = append(out, strings.Trim(lit.Value, `"`))
+				}
+			}
+		}
+		return out
+	}
+	fails := declared("evaluate.go", "Fail")
+	require.Len(t, fails, 8, "the Fail* sentinels were not read")
+	require.ElementsMatch(t, append(fails, SeamBusy, SeamTimeout), FailureCodes())
+	discards := declared("evaluate.go", "Discard")
+	require.Len(t, discards, 4, "the Discard* sentinels were not read")
+	require.ElementsMatch(t, discards, DiscardCodes())
+	seam := declared("seam.go", "Seam")
+	require.ElementsMatch(t, []string{SeamBusy, SeamTimeout}, seam)
+
+	seen := map[string]bool{}
+	for _, c := range append(FailureCodes(), DiscardCodes()...) {
+		require.False(t, seen[c], "%s is listed twice", c)
+		seen[c] = true
+	}
+	// failureCode answers only from the vocabulary.
+	for _, err := range []error{context.DeadlineExceeded, context.Canceled, &SeamError{Code: SeamBusy}, &SeamError{Code: SeamTimeout},
+		ErrSeamUnserved, ErrSeamPageTooLarge, errors.New("anything else")} {
+		require.Contains(t, FailureCodes(), failureCode(err))
+	}
 }

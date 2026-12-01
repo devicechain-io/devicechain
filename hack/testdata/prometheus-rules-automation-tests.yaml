@@ -1,0 +1,536 @@
+# Copyright The DeviceChain Authors
+# SPDX-License-Identifier: Apache-2.0
+#
+# promtool UNIT TESTS for the automation area's alerting rules (the SHADOW intent reconciler and
+# the broker boundary it runs behind).
+#
+# THE SERIES, every one at zero from the automation pod's start:
+#
+#   - devicechain_automation_intent_reconciler_passes_total{outcome} -- the reconciler's passes;
+#     "skipped" is a pass on a pod that does not hold the broker boundary, and nothing else is;
+#   - devicechain_automation_intent_evaluations_total{outcome, code} -- every evaluation a pass
+#     started, by how it ended;
+#   - devicechain_automation_broker_probe_total{result} -- the anonymous broker probe.
+#
+# The quiet cases carry as much weight as the firing ones. Each firing case has a neighbour that
+# differs from it by the one thing the rule is argued on: a skip beside passes that ran, a burst of
+# lost claims and then none, a failure whose retry succeeded, an install that evaluates nothing.
+# hack/check-prometheus-rules.sh is the only thing that runs these, from a render of the full
+# profile (the area is opt-in); it copies the rendered group in beside this file as
+# rendered-rules.yaml.
+#
+# Generated once from the rule text (the annotations must match it exactly); edit by hand.
+rule_files:
+  - rendered-rules.yaml
+
+evaluation_interval: 1m
+
+tests:
+  # ==================================================================
+  # IntentReconcilerBoundaryNotHeld: every pass of a pod skipped, for long enough.
+  # ==================================================================
+
+  # MUST FIRE, AND NAME THE POD. Pod a runs passes for ten minutes and then loses the boundary:
+  # from then on every pass is skipped. Its last pass that ran leaves the five-minute window at
+  # 15m, and the alert fires ten minutes later. Pod b, beside it, never skips and is not named.
+  - interval: 1m
+    input_series:
+      - series: 'devicechain_automation_intent_reconciler_passes_total{namespace="dci-devicechain", pod="dc-automation-aaaaa", outcome="complete"}'
+        values: '0 4 8 12 16 20 24 28 32 36 40 40 40 40 40 40 40 40 40 40 40 40 40 40 40 40 40 40 40 40 40 40 40 40 40 40 40 40 40 40 40 40 40 40 40 40'
+      - series: 'devicechain_automation_intent_reconciler_passes_total{namespace="dci-devicechain", pod="dc-automation-aaaaa", outcome="skipped"}'
+        values: '0 0 0 0 0 0 0 0 0 0 0 4 8 12 16 20 24 28 32 36 40 44 48 52 56 60 64 68 72 76 80 84 88 92 96 100 104 108 112 116 120 124 128 132 136 140'
+      - series: 'devicechain_automation_intent_reconciler_passes_total{namespace="dci-devicechain", pod="dc-automation-bbbbb", outcome="complete"}'
+        values: '0 4 8 12 16 20 24 28 32 36 40 44 48 52 56 60 64 68 72 76 80 84 88 92 96 100 104 108 112 116 120 124 128 132 136 140 144 148 152 156 160 164 168 172 176 180'
+      - series: 'devicechain_automation_intent_reconciler_passes_total{namespace="dci-devicechain", pod="dc-automation-bbbbb", outcome="skipped"}'
+        values: '0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0'
+    alert_rule_test:
+      - eval_time: 12m
+        alertname: IntentReconcilerBoundaryNotHeld
+        exp_alerts: []
+      - eval_time: 23m
+        alertname: IntentReconcilerBoundaryNotHeld
+        exp_alerts: []
+      - eval_time: 27m
+        alertname: IntentReconcilerBoundaryNotHeld
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              devicechain_instance: devicechain
+              pod: dc-automation-aaaaa
+            exp_annotations:
+              runbook_url: "https://docs.devicechain.io/deployment/alert-runbook#intentreconcilerboundarynotheld"
+              summary: "An automation pod has stopped evaluating intents because it cannot show the broker refuses anonymous clients"
+              description: "For at least ten minutes every pass of the intent reconciler on dc-automation-aaaaa has been skipped: the pod does not hold the broker boundary, so it claims no intent and asks device-management nothing. The pod is also not ready and refuses intent changes. Read devicechain_automation_broker_probe_total by result on that pod: open means the broker admitted a client that presented nothing (turn broker authentication on), inconclusive means the probe could not tell (usually a TLS mismatch between the pod and the broker), and no movement at all means the probe is not completing. No intent acts on a device in this release, so the effect is that intent status and plans stop being refreshed; evaluation resumes by itself once a probe is refused."
+      - eval_time: 45m
+        alertname: IntentReconcilerBoundaryNotHeld
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              devicechain_instance: devicechain
+              pod: dc-automation-aaaaa
+            exp_annotations:
+              runbook_url: "https://docs.devicechain.io/deployment/alert-runbook#intentreconcilerboundarynotheld"
+              summary: "An automation pod has stopped evaluating intents because it cannot show the broker refuses anonymous clients"
+              description: "For at least ten minutes every pass of the intent reconciler on dc-automation-aaaaa has been skipped: the pod does not hold the broker boundary, so it claims no intent and asks device-management nothing. The pod is also not ready and refuses intent changes. Read devicechain_automation_broker_probe_total by result on that pod: open means the broker admitted a client that presented nothing (turn broker authentication on), inconclusive means the probe could not tell (usually a TLS mismatch between the pod and the broker), and no movement at all means the probe is not completing. No intent acts on a device in this release, so the effect is that intent status and plans stop being refreshed; evaluation resumes by itself once a probe is refused."
+
+  # MUST FIRE for a pod that has skipped every pass since it started: it has no pass that ran at
+  # all, and its other outcomes sit at the zero they were created at.
+  - interval: 1m
+    input_series:
+      - series: 'devicechain_automation_intent_reconciler_passes_total{namespace="dci-devicechain", pod="dc-automation-aaaaa", outcome="complete"}'
+        values: '0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0'
+      - series: 'devicechain_automation_intent_reconciler_passes_total{namespace="dci-devicechain", pod="dc-automation-aaaaa", outcome="partial"}'
+        values: '0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0'
+      - series: 'devicechain_automation_intent_reconciler_passes_total{namespace="dci-devicechain", pod="dc-automation-aaaaa", outcome="failed"}'
+        values: '0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0'
+      - series: 'devicechain_automation_intent_reconciler_passes_total{namespace="dci-devicechain", pod="dc-automation-aaaaa", outcome="skipped"}'
+        values: '0 4 8 12 16 20 24 28 32 36 40 44 48 52 56 60 64 68 72 76 80 84 88 92 96 100 104 108 112 116 120'
+    alert_rule_test:
+      - eval_time: 8m
+        alertname: IntentReconcilerBoundaryNotHeld
+        exp_alerts: []
+      - eval_time: 13m
+        alertname: IntentReconcilerBoundaryNotHeld
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              devicechain_instance: devicechain
+              pod: dc-automation-aaaaa
+            exp_annotations:
+              runbook_url: "https://docs.devicechain.io/deployment/alert-runbook#intentreconcilerboundarynotheld"
+              summary: "An automation pod has stopped evaluating intents because it cannot show the broker refuses anonymous clients"
+              description: "For at least ten minutes every pass of the intent reconciler on dc-automation-aaaaa has been skipped: the pod does not hold the broker boundary, so it claims no intent and asks device-management nothing. The pod is also not ready and refuses intent changes. Read devicechain_automation_broker_probe_total by result on that pod: open means the broker admitted a client that presented nothing (turn broker authentication on), inconclusive means the probe could not tell (usually a TLS mismatch between the pod and the broker), and no movement at all means the probe is not completing. No intent acts on a device in this release, so the effect is that intent status and plans stop being refreshed; evaluation resumes by itself once a probe is refused."
+
+  # MUST NOT FIRE on a pod that skips a pass now and then and runs the rest: a probe that could
+  # not tell once. Skips never stop here, and neither do passes that ran, for an hour.
+  - interval: 1m
+    input_series:
+      - series: 'devicechain_automation_intent_reconciler_passes_total{namespace="dci-devicechain", pod="dc-automation-aaaaa", outcome="complete"}'
+        values: '0 3 6 9 12 15 18 21 24 27 30 33 36 39 42 45 48 51 54 57 60 63 66 69 72 75 78 81 84 87 90 93 96 99 102 105 108 111 114 117 120 123 126 129 132 135 138 141 144 147 150 153 156 159 162 165 168 171 174 177 180'
+      - series: 'devicechain_automation_intent_reconciler_passes_total{namespace="dci-devicechain", pod="dc-automation-aaaaa", outcome="skipped"}'
+        values: '0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40 41 42 43 44 45 46 47 48 49 50 51 52 53 54 55 56 57 58 59 60'
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: IntentReconcilerBoundaryNotHeld
+        exp_alerts: []
+      - eval_time: 30m
+        alertname: IntentReconcilerBoundaryNotHeld
+        exp_alerts: []
+      - eval_time: 58m
+        alertname: IntentReconcilerBoundaryNotHeld
+        exp_alerts: []
+
+  # MUST NOT FIRE on a boundary lost for eight minutes and then held again (a broker restart).
+  # Every pass is skipped from 11m to 18m; the passes that ran before it leave the window at 15m
+  # and new ones enter it at 19m, so the condition holds for four minutes, short of the `for`.
+  - interval: 1m
+    input_series:
+      - series: 'devicechain_automation_intent_reconciler_passes_total{namespace="dci-devicechain", pod="dc-automation-aaaaa", outcome="complete"}'
+        values: '0 4 8 12 16 20 24 28 32 36 40 40 40 40 40 40 40 40 40 44 48 52 56 60 64 68 72 76 80 84 88 92 96 100 104 108 112 116 120 124 128 132 136 140 144 148'
+      - series: 'devicechain_automation_intent_reconciler_passes_total{namespace="dci-devicechain", pod="dc-automation-aaaaa", outcome="skipped"}'
+        values: '0 0 0 0 0 0 0 0 0 0 0 4 8 12 16 20 24 28 32 32 32 32 32 32 32 32 32 32 32 32 32 32 32 32 32 32 32 32 32 32 32 32 32 32 32 32'
+    alert_rule_test:
+      - eval_time: 16m
+        alertname: IntentReconcilerBoundaryNotHeld
+        exp_alerts: []
+      - eval_time: 18m
+        alertname: IntentReconcilerBoundaryNotHeld
+        exp_alerts: []
+      - eval_time: 26m
+        alertname: IntentReconcilerBoundaryNotHeld
+        exp_alerts: []
+      - eval_time: 40m
+        alertname: IntentReconcilerBoundaryNotHeld
+        exp_alerts: []
+
+  # MUST NOT FIRE on a healthy pod, on a pod that has made no pass yet, or on another
+  # instance's pod skipping every pass.
+  - interval: 1m
+    input_series:
+      - series: 'devicechain_automation_intent_reconciler_passes_total{namespace="dci-devicechain", pod="dc-automation-aaaaa", outcome="complete"}'
+        values: '0 4 8 12 16 20 24 28 32 36 40 44 48 52 56 60 64 68 72 76 80 84 88 92 96 100 104 108 112 116 120 124 128 132 136 140 144 148 152 156 160'
+      - series: 'devicechain_automation_intent_reconciler_passes_total{namespace="dci-devicechain", pod="dc-automation-aaaaa", outcome="skipped"}'
+        values: '0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0'
+      - series: 'devicechain_automation_intent_reconciler_passes_total{namespace="dci-devicechain", pod="dc-automation-bbbbb", outcome="complete"}'
+        values: '0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0'
+      - series: 'devicechain_automation_intent_reconciler_passes_total{namespace="dci-devicechain", pod="dc-automation-bbbbb", outcome="skipped"}'
+        values: '0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0'
+      - series: 'devicechain_automation_intent_reconciler_passes_total{namespace="dci-other", pod="dc-automation-ccccc", outcome="complete"}'
+        values: '0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0'
+      - series: 'devicechain_automation_intent_reconciler_passes_total{namespace="dci-other", pod="dc-automation-ccccc", outcome="skipped"}'
+        values: '0 4 8 12 16 20 24 28 32 36 40 44 48 52 56 60 64 68 72 76 80 84 88 92 96 100 104 108 112 116 120 124 128 132 136 140 144 148 152 156 160'
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: IntentReconcilerBoundaryNotHeld
+        exp_alerts: []
+      - eval_time: 38m
+        alertname: IntentReconcilerBoundaryNotHeld
+        exp_alerts: []
+
+  # ==================================================================
+  # IntentEvaluationClaimsLost: claims lost steadily, not once.
+  # ==================================================================
+
+  # MUST FIRE on a stream: one evaluation loses its claim every five minutes. The ten-minute
+  # window is never empty from 5m on, and the alert fires fifteen minutes later.
+  - interval: 1m
+    input_series:
+      - series: 'devicechain_automation_intent_evaluations_total{namespace="dci-devicechain", pod="dc-automation-aaaaa", outcome="claim_lost", code="none"}'
+        values: '0 0 0 0 0 1 1 1 1 1 2 2 2 2 2 3 3 3 3 3 4 4 4 4 4 5 5 5 5 5 6 6 6 6 6 7 7 7 7 7 8 8 8 8 8 9'
+    alert_rule_test:
+      - eval_time: 6m
+        alertname: IntentEvaluationClaimsLost
+        exp_alerts: []
+      - eval_time: 18m
+        alertname: IntentEvaluationClaimsLost
+        exp_alerts: []
+      - eval_time: 22m
+        alertname: IntentEvaluationClaimsLost
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              devicechain_instance: devicechain
+            exp_annotations:
+              runbook_url: "https://docs.devicechain.io/deployment/alert-runbook#intentevaluationclaimslost"
+              summary: "Intent evaluations keep losing their claim before they complete"
+              description: "For at least 15 minutes, intent evaluations have kept ending with their claim lost: another worker took the intent over, or the claim could not be renewed for a whole lease, before the evaluation completed. An evaluation that loses its claim writes nothing, so no record is wrong, but the intents concerned are not being observed and each lost evaluation's calls to device-management were wasted. A single burst during a database failover is expected and does not raise this. Check the automation area's database for slow or failing statements (the renewal is one small update every 20 seconds) and the automation pods' logs, and check that the pods are not being starved of CPU."
+      - eval_time: 44m
+        alertname: IntentEvaluationClaimsLost
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              devicechain_instance: devicechain
+            exp_annotations:
+              runbook_url: "https://docs.devicechain.io/deployment/alert-runbook#intentevaluationclaimslost"
+              summary: "Intent evaluations keep losing their claim before they complete"
+              description: "For at least 15 minutes, intent evaluations have kept ending with their claim lost: another worker took the intent over, or the claim could not be renewed for a whole lease, before the evaluation completed. An evaluation that loses its claim writes nothing, so no record is wrong, but the intents concerned are not being observed and each lost evaluation's calls to device-management were wasted. A single burst during a database failover is expected and does not raise this. Check the automation area's database for slow or failing statements (the renewal is one small update every 20 seconds) and the automation pods' logs, and check that the pods are not being starved of CPU."
+
+  # MUST NOT FIRE on one burst: four evaluations in flight lose their claims together at 5m (a
+  # database failover) and none after. The window holds them for ten minutes, short of the `for`.
+  - interval: 1m
+    input_series:
+      - series: 'devicechain_automation_intent_evaluations_total{namespace="dci-devicechain", pod="dc-automation-aaaaa", outcome="claim_lost", code="none"}'
+        values: '0 0 0 0 0 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4'
+    alert_rule_test:
+      - eval_time: 6m
+        alertname: IntentEvaluationClaimsLost
+        exp_alerts: []
+      - eval_time: 14m
+        alertname: IntentEvaluationClaimsLost
+        exp_alerts: []
+      - eval_time: 21m
+        alertname: IntentEvaluationClaimsLost
+        exp_alerts: []
+      - eval_time: 40m
+        alertname: IntentEvaluationClaimsLost
+        exp_alerts: []
+
+  # MUST NOT FIRE on any other way an evaluation ends, however many: a pod stopping is
+  # "cancelled", and failures and completions are the next alert's. Nor on another instance's
+  # lost claims.
+  - interval: 1m
+    input_series:
+      - series: 'devicechain_automation_intent_evaluations_total{namespace="dci-devicechain", pod="dc-automation-aaaaa", outcome="claim_lost", code="none"}'
+        values: '0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0'
+      - series: 'devicechain_automation_intent_evaluations_total{namespace="dci-devicechain", pod="dc-automation-aaaaa", outcome="cancelled", code="none"}'
+        values: '0 2 4 6 8 10 12 14 16 18 20 22 24 26 28 30 32 34 36 38 40 42 44 46 48 50 52 54 56 58 60 62 64 66 68 70 72 74 76 78 80 82 84 86 88 90'
+      - series: 'devicechain_automation_intent_evaluations_total{namespace="dci-devicechain", pod="dc-automation-aaaaa", outcome="dependency_failure", code="SEAM_BUSY"}'
+        values: '0 2 4 6 8 10 12 14 16 18 20 22 24 26 28 30 32 34 36 38 40 42 44 46 48 50 52 54 56 58 60 62 64 66 68 70 72 74 76 78 80 82 84 86 88 90'
+      - series: 'devicechain_automation_intent_evaluations_total{namespace="dci-devicechain", pod="dc-automation-aaaaa", outcome="epoch_moved", code="none"}'
+        values: '0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40 41 42 43 44 45'
+      - series: 'devicechain_automation_intent_evaluations_total{namespace="dci-devicechain", pod="dc-automation-aaaaa", outcome="recorded", code="none"}'
+        values: '0 5 10 15 20 25 30 35 40 45 50 55 60 65 70 75 80 85 90 95 100 105 110 115 120 125 130 135 140 145 150 155 160 165 170 175 180 185 190 195 200 205 210 215 220 225'
+      - series: 'devicechain_automation_intent_evaluations_total{namespace="dci-other", pod="dc-automation-ccccc", outcome="claim_lost", code="none"}'
+        values: '0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40 41 42 43 44 45'
+    alert_rule_test:
+      - eval_time: 25m
+        alertname: IntentEvaluationClaimsLost
+        exp_alerts: []
+      - eval_time: 44m
+        alertname: IntentEvaluationClaimsLost
+        exp_alerts: []
+
+  # ==================================================================
+  # IntentEvaluationsStalled: failures outnumber completions over an hour.
+  # ==================================================================
+
+  # MUST FIRE when device-management stops answering: the only intent fails every ten minutes
+  # (its backoff) from 5m and nothing completes. The completions it had before are flat. Failures
+  # outnumber completions from 5m, and the alert fires thirty minutes later.
+  - interval: 1m
+    input_series:
+      - series: 'devicechain_automation_intent_evaluations_total{namespace="dci-devicechain", pod="dc-automation-aaaaa", outcome="dependency_failure", code="SEAM_NO_ANSWER"}'
+        values: '0 0 0 0 0 1 1 1 1 1 1 1 1 1 1 2 2 2 2 2 2 2 2 2 2 3 3 3 3 3 3 3 3 3 3 4 4 4 4 4 4 4 4 4 4 5 5 5 5 5 5 5 5 5 5 6 6 6 6 6 6'
+      - series: 'devicechain_automation_intent_evaluations_total{namespace="dci-devicechain", pod="dc-automation-aaaaa", outcome="recorded", code="none"}'
+        values: '7 7 7 7 7 7 7 7 7 7 7 7 7 7 7 7 7 7 7 7 7 7 7 7 7 7 7 7 7 7 7 7 7 7 7 7 7 7 7 7 7 7 7 7 7 7 7 7 7 7 7 7 7 7 7 7 7 7 7 7 7'
+      - series: 'devicechain_automation_intent_evaluations_total{namespace="dci-devicechain", pod="dc-automation-aaaaa", outcome="unchanged", code="none"}'
+        values: '300 300 300 300 300 300 300 300 300 300 300 300 300 300 300 300 300 300 300 300 300 300 300 300 300 300 300 300 300 300 300 300 300 300 300 300 300 300 300 300 300 300 300 300 300 300 300 300 300 300 300 300 300 300 300 300 300 300 300 300 300'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: IntentEvaluationsStalled
+        exp_alerts: []
+      - eval_time: 30m
+        alertname: IntentEvaluationsStalled
+        exp_alerts: []
+      - eval_time: 37m
+        alertname: IntentEvaluationsStalled
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              devicechain_instance: devicechain
+            exp_annotations:
+              runbook_url: "https://docs.devicechain.io/deployment/alert-runbook#intentevaluationsstalled"
+              summary: "Intent evaluations are failing more often than they complete"
+              description: "For at least 30 minutes, more intent evaluations have failed than completed over the preceding hour, so the status and plans of published intents are going stale. No intent acts on a device in this release. Read devicechain_automation_intent_evaluations_total by outcome and code to see why: SEAM_NO_ANSWER, SEAM_BUSY and SEAM_TIMEOUT mean device-management is unreachable, overloaded or slow (devicechain_automation_intent_seam_calls_total says which call); SEAM_UNSERVED means a device-management of an earlier release is answering, which ends when its upgrade does; NO_SEAM means the automation pod started without a usable credential for device-management and must be restarted once it is fixed; EVALUATION_DEADLINE means evaluations are running out their four minutes; READINESS_UNKNOWN means device-management could not say whether a bulk change could start in the tenant. The outcome error means the automation area's own database refused a read or a write: the automation log names the tenant and the intent."
+      - eval_time: 60m
+        alertname: IntentEvaluationsStalled
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              devicechain_instance: devicechain
+            exp_annotations:
+              runbook_url: "https://docs.devicechain.io/deployment/alert-runbook#intentevaluationsstalled"
+              summary: "Intent evaluations are failing more often than they complete"
+              description: "For at least 30 minutes, more intent evaluations have failed than completed over the preceding hour, so the status and plans of published intents are going stale. No intent acts on a device in this release. Read devicechain_automation_intent_evaluations_total by outcome and code to see why: SEAM_NO_ANSWER, SEAM_BUSY and SEAM_TIMEOUT mean device-management is unreachable, overloaded or slow (devicechain_automation_intent_seam_calls_total says which call); SEAM_UNSERVED means a device-management of an earlier release is answering, which ends when its upgrade does; NO_SEAM means the automation pod started without a usable credential for device-management and must be restarted once it is fixed; EVALUATION_DEADLINE means evaluations are running out their four minutes; READINESS_UNKNOWN means device-management could not say whether a bulk change could start in the tenant. The outcome error means the automation area's own database refused a read or a write: the automation log names the tenant and the intent."
+
+  # MUST FIRE the same way when the area's own database refuses the evaluations (outcome
+  # "error"), with no dependency failure anywhere.
+  - interval: 1m
+    input_series:
+      - series: 'devicechain_automation_intent_evaluations_total{namespace="dci-devicechain", pod="dc-automation-aaaaa", outcome="error", code="none"}'
+        values: '0 0 0 0 0 1 1 1 1 1 1 1 1 1 1 2 2 2 2 2 2 2 2 2 2 3 3 3 3 3 3 3 3 3 3 4 4 4 4 4 4 4 4 4 4 5 5 5 5 5 5 5 5 5 5 6 6 6 6 6 6'
+      - series: 'devicechain_automation_intent_evaluations_total{namespace="dci-devicechain", pod="dc-automation-aaaaa", outcome="dependency_failure", code="SEAM_NO_ANSWER"}'
+        values: '0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0'
+      - series: 'devicechain_automation_intent_evaluations_total{namespace="dci-devicechain", pod="dc-automation-aaaaa", outcome="recorded", code="none"}'
+        values: '0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0'
+      - series: 'devicechain_automation_intent_evaluations_total{namespace="dci-devicechain", pod="dc-automation-aaaaa", outcome="unchanged", code="none"}'
+        values: '0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0'
+    alert_rule_test:
+      - eval_time: 37m
+        alertname: IntentEvaluationsStalled
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              devicechain_instance: devicechain
+            exp_annotations:
+              runbook_url: "https://docs.devicechain.io/deployment/alert-runbook#intentevaluationsstalled"
+              summary: "Intent evaluations are failing more often than they complete"
+              description: "For at least 30 minutes, more intent evaluations have failed than completed over the preceding hour, so the status and plans of published intents are going stale. No intent acts on a device in this release. Read devicechain_automation_intent_evaluations_total by outcome and code to see why: SEAM_NO_ANSWER, SEAM_BUSY and SEAM_TIMEOUT mean device-management is unreachable, overloaded or slow (devicechain_automation_intent_seam_calls_total says which call); SEAM_UNSERVED means a device-management of an earlier release is answering, which ends when its upgrade does; NO_SEAM means the automation pod started without a usable credential for device-management and must be restarted once it is fixed; EVALUATION_DEADLINE means evaluations are running out their four minutes; READINESS_UNKNOWN means device-management could not say whether a bulk change could start in the tenant. The outcome error means the automation area's own database refused a read or a write: the automation log names the tenant and the intent."
+
+  # MUST NOT FIRE on a working instance that also fails now and then: a busy seam refuses one
+  # evaluation a minute while two a minute find nothing changed. Completions are all "unchanged"
+  # here, which is what a quiet fleet looks like.
+  - interval: 1m
+    input_series:
+      - series: 'devicechain_automation_intent_evaluations_total{namespace="dci-devicechain", pod="dc-automation-aaaaa", outcome="dependency_failure", code="SEAM_BUSY"}'
+        values: '0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40 41 42 43 44 45 46 47 48 49 50 51 52 53 54 55 56 57 58 59 60 61 62 63 64 65 66 67 68 69 70 71 72 73 74 75 76 77 78 79 80 81 82 83 84 85 86 87 88 89 90'
+      - series: 'devicechain_automation_intent_evaluations_total{namespace="dci-devicechain", pod="dc-automation-aaaaa", outcome="recorded", code="none"}'
+        values: '0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0'
+      - series: 'devicechain_automation_intent_evaluations_total{namespace="dci-devicechain", pod="dc-automation-aaaaa", outcome="unchanged", code="none"}'
+        values: '0 2 4 6 8 10 12 14 16 18 20 22 24 26 28 30 32 34 36 38 40 42 44 46 48 50 52 54 56 58 60 62 64 66 68 70 72 74 76 78 80 82 84 86 88 90 92 94 96 98 100 102 104 106 108 110 112 114 116 118 120 122 124 126 128 130 132 134 136 138 140 142 144 146 148 150 152 154 156 158 160 162 164 166 168 170 172 174 176 178 180'
+    alert_rule_test:
+      - eval_time: 45m
+        alertname: IntentEvaluationsStalled
+        exp_alerts: []
+      - eval_time: 88m
+        alertname: IntentEvaluationsStalled
+        exp_alerts: []
+
+  # MUST NOT FIRE on the same instance when its completions are all "recorded": a fleet that
+  # drifts on every evaluation.
+  - interval: 1m
+    input_series:
+      - series: 'devicechain_automation_intent_evaluations_total{namespace="dci-devicechain", pod="dc-automation-aaaaa", outcome="dependency_failure", code="SEAM_BUSY"}'
+        values: '0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40 41 42 43 44 45 46 47 48 49 50 51 52 53 54 55 56 57 58 59 60 61 62 63 64 65 66 67 68 69 70 71 72 73 74 75 76 77 78 79 80 81 82 83 84 85 86 87 88 89 90'
+      - series: 'devicechain_automation_intent_evaluations_total{namespace="dci-devicechain", pod="dc-automation-aaaaa", outcome="recorded", code="none"}'
+        values: '0 2 4 6 8 10 12 14 16 18 20 22 24 26 28 30 32 34 36 38 40 42 44 46 48 50 52 54 56 58 60 62 64 66 68 70 72 74 76 78 80 82 84 86 88 90 92 94 96 98 100 102 104 106 108 110 112 114 116 118 120 122 124 126 128 130 132 134 136 138 140 142 144 146 148 150 152 154 156 158 160 162 164 166 168 170 172 174 176 178 180'
+      - series: 'devicechain_automation_intent_evaluations_total{namespace="dci-devicechain", pod="dc-automation-aaaaa", outcome="unchanged", code="none"}'
+        values: '0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0'
+    alert_rule_test:
+      - eval_time: 45m
+        alertname: IntentEvaluationsStalled
+        exp_alerts: []
+      - eval_time: 88m
+        alertname: IntentEvaluationsStalled
+        exp_alerts: []
+
+  # MUST NOT FIRE on one failure whose retry succeeded: one against one is not "more". The
+  # failure is at 5m and the retry records a plan at 6m.
+  - interval: 1m
+    input_series:
+      - series: 'devicechain_automation_intent_evaluations_total{namespace="dci-devicechain", pod="dc-automation-aaaaa", outcome="dependency_failure", code="SEAM_TIMEOUT"}'
+        values: '0 0 0 0 0 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1'
+      - series: 'devicechain_automation_intent_evaluations_total{namespace="dci-devicechain", pod="dc-automation-aaaaa", outcome="recorded", code="none"}'
+        values: '0 0 0 0 0 0 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1'
+      - series: 'devicechain_automation_intent_evaluations_total{namespace="dci-devicechain", pod="dc-automation-aaaaa", outcome="unchanged", code="none"}'
+        values: '0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0'
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: IntentEvaluationsStalled
+        exp_alerts: []
+      - eval_time: 40m
+        alertname: IntentEvaluationsStalled
+        exp_alerts: []
+      - eval_time: 70m
+        alertname: IntentEvaluationsStalled
+        exp_alerts: []
+
+  # MUST NOT FIRE on a failure that lasted twenty minutes: two failed tries from 5m, then three
+  # completions at 25m. The condition held for twenty minutes, short of the `for`.
+  - interval: 1m
+    input_series:
+      - series: 'devicechain_automation_intent_evaluations_total{namespace="dci-devicechain", pod="dc-automation-aaaaa", outcome="dependency_failure", code="SEAM_NO_ANSWER"}'
+        values: '0 0 0 0 0 1 1 1 1 1 1 1 1 1 1 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2'
+      - series: 'devicechain_automation_intent_evaluations_total{namespace="dci-devicechain", pod="dc-automation-aaaaa", outcome="recorded", code="none"}'
+        values: '0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3'
+      - series: 'devicechain_automation_intent_evaluations_total{namespace="dci-devicechain", pod="dc-automation-aaaaa", outcome="unchanged", code="none"}'
+        values: '0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0'
+    alert_rule_test:
+      - eval_time: 24m
+        alertname: IntentEvaluationsStalled
+        exp_alerts: []
+      - eval_time: 36m
+        alertname: IntentEvaluationsStalled
+        exp_alerts: []
+      - eval_time: 50m
+        alertname: IntentEvaluationsStalled
+        exp_alerts: []
+      - eval_time: 75m
+        alertname: IntentEvaluationsStalled
+        exp_alerts: []
+
+  # MUST NOT FIRE on an install that evaluates nothing (no published intent: every series at
+  # the zero it was created at), nor on evaluations that end any other way: discards are the
+  # fleet moving, lost claims have their own alert, a parked or changed intent and a stopping
+  # pod are not failures. Nor on another instance's failures.
+  - interval: 1m
+    input_series:
+      - series: 'devicechain_automation_intent_evaluations_total{namespace="dci-devicechain", pod="dc-automation-aaaaa", outcome="dependency_failure", code="SEAM_NO_ANSWER"}'
+        values: '0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0'
+      - series: 'devicechain_automation_intent_evaluations_total{namespace="dci-devicechain", pod="dc-automation-aaaaa", outcome="error", code="none"}'
+        values: '0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0'
+      - series: 'devicechain_automation_intent_evaluations_total{namespace="dci-devicechain", pod="dc-automation-aaaaa", outcome="recorded", code="none"}'
+        values: '0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0'
+      - series: 'devicechain_automation_intent_evaluations_total{namespace="dci-devicechain", pod="dc-automation-aaaaa", outcome="unchanged", code="none"}'
+        values: '0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0'
+      - series: 'devicechain_automation_intent_evaluations_total{namespace="dci-devicechain", pod="dc-automation-aaaaa", outcome="discarded", code="OBSERVATION_MOVED"}'
+        values: '0 3 6 9 12 15 18 21 24 27 30 33 36 39 42 45 48 51 54 57 60 63 66 69 72 75 78 81 84 87 90 93 96 99 102 105 108 111 114 117 120 123 126 129 132 135 138 141 144 147 150 153 156 159 162 165 168 171 174 177 180 183 186 189 192 195 198 201 204 207 210 213 216 219 222 225 228 231 234 237 240'
+      - series: 'devicechain_automation_intent_evaluations_total{namespace="dci-devicechain", pod="dc-automation-aaaaa", outcome="claim_lost", code="none"}'
+        values: '0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40 41 42 43 44 45 46 47 48 49 50 51 52 53 54 55 56 57 58 59 60 61 62 63 64 65 66 67 68 69 70 71 72 73 74 75 76 77 78 79 80'
+      - series: 'devicechain_automation_intent_evaluations_total{namespace="dci-devicechain", pod="dc-automation-aaaaa", outcome="parked", code="none"}'
+        values: '0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40 41 42 43 44 45 46 47 48 49 50 51 52 53 54 55 56 57 58 59 60 61 62 63 64 65 66 67 68 69 70 71 72 73 74 75 76 77 78 79 80'
+      - series: 'devicechain_automation_intent_evaluations_total{namespace="dci-devicechain", pod="dc-automation-aaaaa", outcome="epoch_moved", code="none"}'
+        values: '0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40 41 42 43 44 45 46 47 48 49 50 51 52 53 54 55 56 57 58 59 60 61 62 63 64 65 66 67 68 69 70 71 72 73 74 75 76 77 78 79 80'
+      - series: 'devicechain_automation_intent_evaluations_total{namespace="dci-devicechain", pod="dc-automation-aaaaa", outcome="cancelled", code="none"}'
+        values: '0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40 41 42 43 44 45 46 47 48 49 50 51 52 53 54 55 56 57 58 59 60 61 62 63 64 65 66 67 68 69 70 71 72 73 74 75 76 77 78 79 80'
+      - series: 'devicechain_automation_intent_evaluations_total{namespace="dci-other", pod="dc-automation-ccccc", outcome="dependency_failure", code="SEAM_NO_ANSWER"}'
+        values: '0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40 41 42 43 44 45 46 47 48 49 50 51 52 53 54 55 56 57 58 59 60 61 62 63 64 65 66 67 68 69 70 71 72 73 74 75 76 77 78 79 80'
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: IntentEvaluationsStalled
+        exp_alerts: []
+      - eval_time: 40m
+        alertname: IntentEvaluationsStalled
+        exp_alerts: []
+      - eval_time: 78m
+        alertname: IntentEvaluationsStalled
+        exp_alerts: []
+
+  # ==================================================================
+  # AutomationBrokerAcceptedAnonymousClient: latched on the counter being positive.
+  # ==================================================================
+
+  # MUST FIRE ON A SERIES FIRST SEEN ALREADY AT 1. This is the case the rule is written for: the
+  # pod's first scrape comes after the admission, so there is no zero sample and no rise to
+  # read. An increase() over this series is empty for ever; the counter being positive is not.
+  # It is still raised half an hour later, because the admission happened.
+  - interval: 1m
+    input_series:
+      - series: 'devicechain_automation_broker_probe_total{namespace="dci-devicechain", pod="dc-automation-aaaaa", result="open"}'
+        values: '1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1'
+      - series: 'devicechain_automation_broker_probe_total{namespace="dci-devicechain", pod="dc-automation-aaaaa", result="refused"}'
+        values: '0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40'
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: AutomationBrokerAcceptedAnonymousClient
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              devicechain_instance: devicechain
+              pod: dc-automation-aaaaa
+            exp_annotations:
+              runbook_url: "https://docs.devicechain.io/deployment/alert-runbook#automationbrokeracceptedanonymousclient"
+              summary: "The message broker accepted a connection that presented no credential"
+              description: "The automation pod dc-automation-aaaaa opened a connection to the message broker presenting no credential of any kind, and the broker let it in, at least once since the pod started. The automation area holds no broker login and relies on the broker authenticating every client, so while the broker is open the pod is not ready, refuses intent changes and evaluates nothing. Turn broker authentication on (an auth callout or per-area logins) and check what else connected while it was off. This alert stays raised after the broker is closed again, because the admission happened: it clears when the pod is restarted, so restart the automation pods once the broker refuses anonymous clients."
+      - eval_time: 35m
+        alertname: AutomationBrokerAcceptedAnonymousClient
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              devicechain_instance: devicechain
+              pod: dc-automation-aaaaa
+            exp_annotations:
+              runbook_url: "https://docs.devicechain.io/deployment/alert-runbook#automationbrokeracceptedanonymousclient"
+              summary: "The message broker accepted a connection that presented no credential"
+              description: "The automation pod dc-automation-aaaaa opened a connection to the message broker presenting no credential of any kind, and the broker let it in, at least once since the pod started. The automation area holds no broker login and relies on the broker authenticating every client, so while the broker is open the pod is not ready, refuses intent changes and evaluates nothing. Turn broker authentication on (an auth callout or per-area logins) and check what else connected while it was off. This alert stays raised after the broker is closed again, because the admission happened: it clears when the pod is restarted, so restart the automation pods once the broker refuses anonymous clients."
+
+  # MUST FIRE on an admission seen as a rise, at once, and stay raised an hour after the broker
+  # was closed again (the next probes are refused). Pod b saw nothing and is not named.
+  - interval: 1m
+    input_series:
+      - series: 'devicechain_automation_broker_probe_total{namespace="dci-devicechain", pod="dc-automation-aaaaa", result="open"}'
+        values: '0 0 0 0 0 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1'
+      - series: 'devicechain_automation_broker_probe_total{namespace="dci-devicechain", pod="dc-automation-aaaaa", result="refused"}'
+        values: '0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40 41 42 43 44 45 46 47 48 49 50 51 52 53 54 55 56 57 58 59 60 61 62 63 64 65 66 67 68 69 70'
+      - series: 'devicechain_automation_broker_probe_total{namespace="dci-devicechain", pod="dc-automation-bbbbb", result="open"}'
+        values: '0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0'
+      - series: 'devicechain_automation_broker_probe_total{namespace="dci-devicechain", pod="dc-automation-bbbbb", result="refused"}'
+        values: '0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40 41 42 43 44 45 46 47 48 49 50 51 52 53 54 55 56 57 58 59 60 61 62 63 64 65 66 67 68 69 70'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: AutomationBrokerAcceptedAnonymousClient
+        exp_alerts: []
+      - eval_time: 6m
+        alertname: AutomationBrokerAcceptedAnonymousClient
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              devicechain_instance: devicechain
+              pod: dc-automation-aaaaa
+            exp_annotations:
+              runbook_url: "https://docs.devicechain.io/deployment/alert-runbook#automationbrokeracceptedanonymousclient"
+              summary: "The message broker accepted a connection that presented no credential"
+              description: "The automation pod dc-automation-aaaaa opened a connection to the message broker presenting no credential of any kind, and the broker let it in, at least once since the pod started. The automation area holds no broker login and relies on the broker authenticating every client, so while the broker is open the pod is not ready, refuses intent changes and evaluates nothing. Turn broker authentication on (an auth callout or per-area logins) and check what else connected while it was off. This alert stays raised after the broker is closed again, because the admission happened: it clears when the pod is restarted, so restart the automation pods once the broker refuses anonymous clients."
+      - eval_time: 66m
+        alertname: AutomationBrokerAcceptedAnonymousClient
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              devicechain_instance: devicechain
+              pod: dc-automation-aaaaa
+            exp_annotations:
+              runbook_url: "https://docs.devicechain.io/deployment/alert-runbook#automationbrokeracceptedanonymousclient"
+              summary: "The message broker accepted a connection that presented no credential"
+              description: "The automation pod dc-automation-aaaaa opened a connection to the message broker presenting no credential of any kind, and the broker let it in, at least once since the pod started. The automation area holds no broker login and relies on the broker authenticating every client, so while the broker is open the pod is not ready, refuses intent changes and evaluates nothing. Turn broker authentication on (an auth callout or per-area logins) and check what else connected while it was off. This alert stays raised after the broker is closed again, because the admission happened: it clears when the pod is restarted, so restart the automation pods once the broker refuses anonymous clients."
+
+  # MUST NOT FIRE on a broker that refuses every probe, on probes that could not tell or could
+  # not reach it, or on another instance's open broker.
+  - interval: 1m
+    input_series:
+      - series: 'devicechain_automation_broker_probe_total{namespace="dci-devicechain", pod="dc-automation-aaaaa", result="open"}'
+        values: '0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0'
+      - series: 'devicechain_automation_broker_probe_total{namespace="dci-devicechain", pod="dc-automation-aaaaa", result="refused"}'
+        values: '0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40'
+      - series: 'devicechain_automation_broker_probe_total{namespace="dci-devicechain", pod="dc-automation-aaaaa", result="unreachable"}'
+        values: '0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40'
+      - series: 'devicechain_automation_broker_probe_total{namespace="dci-devicechain", pod="dc-automation-aaaaa", result="inconclusive"}'
+        values: '0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40'
+      - series: 'devicechain_automation_broker_probe_total{namespace="dci-other", pod="dc-automation-ccccc", result="open"}'
+        values: '3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3'
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: AutomationBrokerAcceptedAnonymousClient
+        exp_alerts: []
+      - eval_time: 38m
+        alertname: AutomationBrokerAcceptedAnonymousClient
+        exp_alerts: []

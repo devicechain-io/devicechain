@@ -98,7 +98,8 @@ func TestEveryOtherFirstAnswerStartsTheArea(t *testing.T) {
 }
 
 // The metric is the area's own, devicechain_automation_broker_probe_total, with every result
-// pre-seeded at zero so the alert's increase() sees the first open.
+// pre-seeded at zero, so each exists from the first scrape (the open-broker alert reads the
+// counter being positive, not increase(): prometheusrule-automation.yaml).
 func TestTheProbeCounterIsTheAreasOwnAndPreSeeded(t *testing.T) {
 	ms, reg, _ := boundedService(t)
 	_, err := newBoundary(context.Background(), ms, &switchable{result: brokerprobe.Refused})
