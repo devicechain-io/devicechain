@@ -87,6 +87,8 @@ const (
 	controlObservationReadTimeout   = 2 * time.Second
 	controlObservationFlushTimeout  = 5 * time.Second
 	controlObservationFlushRows     = 500
+	// controlObservationStopTimeout bounds a stop whose caller gave no deadline of its own.
+	controlObservationStopTimeout = 10 * time.Second
 )
 
 var (
@@ -126,10 +128,16 @@ type controlObserver struct {
 	buffer       map[controlEventKey]int64
 	firstPending time.Time // when the oldest unflushed count was buffered; zero when none
 	clock        func() time.Time
+	// flushInterval, tick and stopTimeout are the constants of the same names; fields only so a
+	// test of the worker itself need not wait them out. Set once, before the worker starts.
+	flushInterval time.Duration
+	tick          time.Duration
+	stopTimeout   time.Duration
 
 	runMu sync.Mutex
-	stop  chan struct{}
-	done  chan struct{}
+	// stop carries the stopper's context to the worker: its last drain and flush end with it.
+	stop chan context.Context
+	done chan struct{}
 }
 
 func (api *Api) controlObserver() *controlObserver {
@@ -139,6 +147,7 @@ func (api *Api) controlObserver() *controlObserver {
 		o.wake = make(chan struct{}, 1)
 		o.buffer = map[controlEventKey]int64{}
 		o.clock = time.Now
+		o.flushInterval, o.tick, o.stopTimeout = controlObservationFlushInterval, controlObservationTick, controlObservationStopTimeout
 	})
 	return o
 }
@@ -171,7 +180,7 @@ func (api *Api) observeControlEffect(ctx context.Context, path string, deviceID 
 	}
 }
 
-// drainControlObservations judges everything queued, in batches, on the calling goroutine.
+// drainControlObservations judges what is queued now, in batches, on the calling goroutine.
 func (api *Api) drainControlObservations(ctx context.Context) {
 	o := api.controlObserver()
 	o.work.Lock()
@@ -179,24 +188,37 @@ func (api *Api) drainControlObservations(ctx context.Context) {
 	api.drainControlObservationsLocked(ctx)
 }
 
+// drainControlObservationsLocked judges the effects that were queued WHEN IT WAS CALLED, and no
+// more. "Until the queue is empty" is not a bound: while effects keep arriving the queue need
+// never be empty, and whoever waited for that would hold the work lock for good.
 func (api *Api) drainControlObservationsLocked(ctx context.Context) {
-	o := api.controlObserver()
-	for {
-		batch := make([]controlObservedEffect, 0, controlObservationBatch)
-	take:
-		for len(batch) < controlObservationBatch {
-			select {
-			case e := <-o.queue:
-				batch = append(batch, e)
-			default:
-				break take
-			}
-		}
-		if len(batch) == 0 {
+	for remaining := len(api.controlObserver().queue); remaining > 0; {
+		n := api.judgeNextControlBatchLocked(ctx, min(remaining, controlObservationBatch))
+		if n == 0 {
 			return
 		}
+		remaining -= n
+	}
+}
+
+// judgeNextControlBatchLocked takes at most limit queued effects, judges them, and returns how
+// many it took. It never waits for an effect to arrive.
+func (api *Api) judgeNextControlBatchLocked(ctx context.Context, limit int) int {
+	o := api.controlObserver()
+	batch := make([]controlObservedEffect, 0, limit)
+take:
+	for len(batch) < limit {
+		select {
+		case e := <-o.queue:
+			batch = append(batch, e)
+		default:
+			break take
+		}
+	}
+	if len(batch) > 0 {
 		api.judgeControlBatch(ctx, batch)
 	}
+	return len(batch)
 }
 
 // judgeControlBatch reads the coverage once per tenant in the batch and buffers each effect's
@@ -309,7 +331,7 @@ func (api *Api) flushControlObservationsIfDue(ctx context.Context) error {
 	o := api.controlObserver()
 	o.mu.Lock()
 	due := len(o.buffer) >= controlObservationBufferKeys ||
-		(!o.firstPending.IsZero() && o.clock().Sub(o.firstPending) >= controlObservationFlushInterval)
+		(!o.firstPending.IsZero() && o.clock().Sub(o.firstPending) >= o.flushInterval)
 	o.mu.Unlock()
 	if !due {
 		return nil
@@ -388,8 +410,9 @@ func addControlClaimEvents(db *gorm.DB, rows []ControlClaimEvent) error {
 }
 
 // FlushControlObservations is the observer's barrier: it judges every effect observed before
-// the call and writes every buffered count, now, on the calling goroutine. A graceful stop
-// uses it, and so does a test that must not wait out the flush interval.
+// the call and writes every buffered count, now, on the calling goroutine. Effects that arrive
+// while it runs are left for the next pass, so it ends even under continuous traffic. A graceful
+// stop uses it, and so does a test that must not wait out the flush interval.
 func (api *Api) FlushControlObservations(ctx context.Context) error {
 	o := api.controlObserver()
 	o.work.Lock()
@@ -401,6 +424,11 @@ func (api *Api) FlushControlObservations(ctx context.Context) error {
 // StartControlObservation starts the worker that judges queued effects and flushes their counts
 // every controlObservationFlushInterval. It needs no configuration. Starting a started observer
 // does nothing. Until it is started, observed effects wait in the bounded queue.
+//
+// 🔴 THE WORKER TAKES ONE BATCH AT A TIME, and looks at the stop signal and the flush timer
+// between batches. Effects can arrive faster than they are judged for as long as traffic lasts,
+// so a worker that drained "until empty" before looking up would, under exactly the load that
+// makes the counts matter, never flush them and never notice it had been told to stop.
 func (api *Api) StartControlObservation() {
 	o := api.controlObserver()
 	o.runMu.Lock()
@@ -408,35 +436,53 @@ func (api *Api) StartControlObservation() {
 	if o.stop != nil {
 		return
 	}
-	stop, done := make(chan struct{}), make(chan struct{})
+	stop, done := make(chan context.Context, 1), make(chan struct{})
 	o.stop, o.done = stop, done
 	go func() {
 		defer close(done)
 		// The worker's own context: a request's would be cancelled when the request returned.
 		ctx := context.Background()
-		ticker := time.NewTicker(controlObservationTick)
+		ticker := time.NewTicker(o.tick)
 		defer ticker.Stop()
+		last := func(stopCtx context.Context) {
+			if err := api.FlushControlObservations(stopCtx); err != nil {
+				log.Warn().Err(err).Msg("control admission counts were not written at stop and are lost")
+			}
+		}
 		for {
 			select {
+			case stopCtx := <-stop:
+				last(stopCtx)
+				return
+			default:
+			}
+			o.work.Lock()
+			judged := api.judgeNextControlBatchLocked(ctx, controlObservationBatch)
+			o.work.Unlock()
+			if err := api.flushControlObservationsIfDue(ctx); err != nil {
+				log.Warn().Err(err).Msg("control admission counts were not written; they are kept for the next flush")
+			}
+			if judged > 0 {
+				continue // more may be queued; the stop signal and the timer were just looked at
+			}
+			select {
 			case <-o.wake:
-				api.drainControlObservations(ctx)
 			case <-ticker.C:
-				api.drainControlObservations(ctx)
-				if err := api.flushControlObservationsIfDue(ctx); err != nil {
-					log.Warn().Err(err).Msg("control admission counts were not written; they are kept for the next flush")
-				}
-			case <-stop:
-				if err := api.FlushControlObservations(ctx); err != nil {
-					log.Warn().Err(err).Msg("control admission counts were not written at stop and are lost")
-				}
+			case stopCtx := <-stop:
+				last(stopCtx)
 				return
 			}
 		}
 	}()
 }
 
-// StopControlObservation stops the worker after it has judged what is queued and flushed what
-// is buffered, or when ctx ends, whichever is first.
+// StopControlObservation stops the worker. The worker judges what was queued when it saw the
+// stop, flushes what is buffered, and exits; all of that ends when ctx does, and after
+// controlObservationStopTimeout when ctx has no deadline, so a stop never waits without bound.
+// Whatever was not written by then is lost, as it is for a pod that stops abruptly.
+//
+// Call it AFTER everything that commits effects has stopped and BEFORE the database closes: an
+// effect committed after the worker's last flush is queued for nobody.
 func (api *Api) StopControlObservation(ctx context.Context) {
 	o := api.controlObserver()
 	o.runMu.Lock()
@@ -446,7 +492,12 @@ func (api *Api) StopControlObservation(ctx context.Context) {
 	if stop == nil {
 		return
 	}
-	close(stop)
+	if _, bounded := ctx.Deadline(); !bounded {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, o.stopTimeout)
+		defer cancel()
+	}
+	stop <- ctx
 	select {
 	case <-done:
 	case <-ctx.Done():

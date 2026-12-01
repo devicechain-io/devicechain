@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -624,6 +625,125 @@ func TestTheWorkerFlushesAtStop(t *testing.T) {
 	}
 	require.Equal(t, int64(1), n)
 	api.StopControlObservation(stopCtx) // stopping a stopped observer does nothing
+}
+
+// ---- the worker itself, under traffic that never lets its queue empty ----
+
+// keepObserving hands the observer effects on a held device as fast as it can, so the queue is
+// never empty for longer than the worker takes to judge a batch. The returned function ends it.
+func keepObserving(t *testing.T, api *Api, ctx context.Context, device uint) func() {
+	t.Helper()
+	stop, done := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(done)
+		stamp := control.Stamp{Class: control.ClassOptimization, Writer: "service:optimizer"}
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+				api.observeControlEffect(ctx, ControlPathSet, device, []string{"setpoint"}, stamp)
+			}
+		}
+	}()
+	var once sync.Once
+	end := func() {
+		once.Do(func() {
+			close(stop)
+			<-done
+		})
+	}
+	t.Cleanup(end)
+	return end
+}
+
+// workerFixture is a held device and an observer whose worker flushes every 50 ms.
+func workerFixture(t *testing.T) (*Api, context.Context, *ControlClaim, uint) {
+	t.Helper()
+	api, ctx, _ := observationFixture(t)
+	held, err := api.PlaceControlHold(ctx, deviceHold("d-arid"))
+	require.NoError(t, err)
+	o := api.controlObserver()
+	o.flushInterval, o.tick, o.stopTimeout = 50*time.Millisecond, 10*time.Millisecond, 300*time.Millisecond
+	// Registered first, so it runs last: after whatever kept the queue full has ended.
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		api.StopControlObservation(ctx)
+	})
+	return api, ctx, held, controlDeviceID(t, api, ctx, "d-arid")
+}
+
+// The REAL worker loop, not its flush helper: while effects arrive faster than they are judged
+// the queue is never empty, and the counts must still reach the table on the flush timer.
+func TestTheWorkerFlushesOnItsTimerWhileEffectsKeepArriving(t *testing.T) {
+	api, ctx, held, device := workerFixture(t)
+	keepObserving(t, api, ctx, device)
+	api.StartControlObservation()
+
+	flushed := false
+	for deadline := time.Now().Add(15 * time.Second); time.Now().Before(deadline) && !flushed; time.Sleep(20 * time.Millisecond) {
+		var rows int64
+		// A read that collides with the worker's write on this in-memory database is retried.
+		err := api.RDB.DB(controlFactContext(ctx)).Model(&ControlClaimEvent{}).Where("claim_token = ?", held.Token).Count(&rows).Error
+		flushed = err == nil && rows > 0
+	}
+	require.True(t, flushed, "no count was written while effects kept arriving: the worker never reached its flush")
+}
+
+// The REAL worker loop again: told to stop while effects keep arriving, the worker itself ends,
+// well inside the stopper's deadline. A worker that only looked up once its queue was empty
+// would still be running when the deadline let the caller go.
+func TestStoppingTheWorkerEndsItWhileEffectsKeepArriving(t *testing.T) {
+	api, ctx, _, device := workerFixture(t)
+	keepObserving(t, api, ctx, device)
+	api.StartControlObservation()
+	o := api.controlObserver()
+	o.runMu.Lock()
+	done := o.done
+	o.runMu.Unlock()
+	time.Sleep(200 * time.Millisecond) // the worker is busy and the queue is full
+
+	stopCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	begin := time.Now()
+	api.StopControlObservation(stopCtx)
+	require.Less(t, time.Since(begin), 15*time.Second, "the stop ran to its deadline")
+	select {
+	case <-done:
+	default:
+		t.Fatal("the stop returned but the worker is still running")
+	}
+}
+
+// A stop whose caller gave no deadline is bounded all the same: here the worker cannot finish
+// (a pass is stuck), and the stop still returns.
+func TestStoppingTheWorkerNeverWaitsWithoutBound(t *testing.T) {
+	api, ctx, _, device := workerFixture(t)
+	o := api.controlObserver()
+	o.work.Lock() // a pass that does not end
+	api.StartControlObservation()
+	o.runMu.Lock()
+	done := o.done
+	o.runMu.Unlock()
+	api.observeControlEffect(ctx, ControlPathSet, device, []string{"setpoint"}, control.Stamp{Class: control.ClassManual, Writer: "principal:x"})
+
+	returned := make(chan struct{})
+	go func() {
+		defer close(returned)
+		api.StopControlObservation(context.Background())
+	}()
+	select {
+	case <-returned:
+	case <-time.After(15 * time.Second):
+		t.Fatal("a stop with no deadline waited on a worker that could not finish")
+	}
+	o.work.Unlock()
+	select {
+	case <-done:
+	case <-time.After(15 * time.Second):
+		t.Fatal("the worker did not end once its pass did")
+	}
 }
 
 // ---- the observer: every other path that commits an effect ----
