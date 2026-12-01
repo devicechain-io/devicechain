@@ -10,6 +10,9 @@ package cmd
 // Literal local Helm installs must render successfully, entirely offline.
 // Literal GraphQL curl documents are validated against each endpoint schema plane.
 // Literal psql SELECT columns are checked against the frozen analytics projection.
+// kubectl port-forward targets and ports in an instance namespace are resolved against
+// the rendered chart (docs_kubectl_commands_test.go); every other port-forward is listed
+// as not checked, with its reason.
 //
 // WHY A TEST IN THIS PACKAGE. The source of truth for dcctl is the cobra tree, and this
 // is the one place that can ask it directly: rootCmd.Find resolves the command path the
@@ -39,7 +42,7 @@ package cmd
 // syntax and release-history pages are visibly skipped. It never executes SQL.
 // It does not otherwise prove a flag's value parses,
 // that the command succeeds, or that the sentence beside it is true. Every other tool
-// (kubectl, non-GraphQL curl, ...) is counted, not checked, and the count is printed, so the
+// (kubectl other than port-forward, non-GraphQL curl, ...) is counted, not checked, and the count is printed, so the
 // uncovered surface is visible rather than implied:
 //
 //	cd backend/cli && go test ./cmd -run TestPublishedDocsCommandsExist -v -count=1
@@ -775,6 +778,8 @@ type docsScan struct {
 	graphqlSkipped []string
 	graphqlRepo    string
 	graphqlSchemas map[string]docsGraphQLSchema
+	pfChecked      int
+	pfSkipped      []string // where: invocation (reason), for port-forwards not checked
 
 	uncovered map[string]int // first word -> count
 }
@@ -820,6 +825,10 @@ func scanDocsText(root *cobra.Command, file, text string, exists func(string) bo
 							continue
 						}
 						if words[0] == "curl" && s.scanCurlGraphQL(commandWords(shellSegments(cmdline, false, true)[segmentIndex]), where) {
+							continue
+						}
+						if docsPortForward(words) {
+							s.scanPortForward(words, where)
 							continue
 						}
 						if docsHelmInstall(words) || s.goLayout != nil && docsGoRecursiveCommand(words) {
@@ -965,6 +974,12 @@ func checkPublishedDocs(root *cobra.Command, repo string) (problems, report []st
 		total.graphqlChecked += s.graphqlChecked
 		total.graphqlSkipped = append(total.graphqlSkipped, s.graphqlSkipped...)
 		report = append(report, fmt.Sprintf("%s: %d SQL SELECTs checked, %d skipped", tree, s.sqlChecked, len(s.sqlSkipped)))
+		if n := s.pfChecked + len(s.pfSkipped); floors[filepath.FromSlash(tree)] && n < minPortForwardsPerTree {
+			problems = append(problems, fmt.Sprintf("%s: found only %d kubectl port-forwards (floor %d); the extractor is losing blocks", tree, n, minPortForwardsPerTree))
+		}
+		report = append(report, fmt.Sprintf("%s: %d kubectl port-forwards checked, %d not checked", tree, s.pfChecked, len(s.pfSkipped)))
+		total.pfChecked += s.pfChecked
+		total.pfSkipped = append(total.pfSkipped, s.pfSkipped...)
 		total.sqlChecked += s.sqlChecked
 		total.sqlSkipped = append(total.sqlSkipped, s.sqlSkipped...)
 		for k, v := range s.uncovered {
@@ -986,6 +1001,10 @@ func checkPublishedDocs(root *cobra.Command, repo string) (problems, report []st
 		report = append(report, "skipped (SQL SELECT): "+skipped)
 	}
 	report = append(report, fmt.Sprintf("SQL SELECT: %d checked, %d skipped", total.sqlChecked, len(total.sqlSkipped)))
+	for _, skipped := range total.pfSkipped {
+		report = append(report, "not checked (kubectl port-forward): "+skipped)
+	}
+	report = append(report, fmt.Sprintf("kubectl port-forward: %d checked, %d not checked", total.pfChecked, len(total.pfSkipped)))
 	for _, s := range total.goSkipped {
 		report = append(report, "skipped (Go module location): "+s)
 	}
@@ -1072,6 +1091,10 @@ func TestPublishedDocsGateFailsOnAPlantedTree(t *testing.T) {
 	for i := 0; i < minHackPathsPerTree; i++ {
 		page.WriteString("hack/real.sh\n")
 	}
+	// Outside an instance namespace, so the fixture needs no chart: counted, not checked.
+	for i := 0; i < minPortForwardsPerTree; i++ {
+		page.WriteString("kubectl -n monitoring port-forward svc/grafana 3000:80\n")
+	}
 	page.WriteString("```\n")
 	for _, l := range locales {
 		if err := os.MkdirAll(filepath.Join(repo, l), 0o755); err != nil {
@@ -1082,12 +1105,18 @@ func TestPublishedDocsGateFailsOnAPlantedTree(t *testing.T) {
 		}
 	}
 
-	problems, _, err := checkPublishedDocs(rootCmd, repo)
+	problems, report, err := checkPublishedDocs(rootCmd, repo)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(problems) != 0 {
 		t.Fatalf("a clean tree failed: %v", problems)
+	}
+	// What was not checked is reported as not checked, located, and never as checked.
+	if got := strings.Join(report, "\n"); !strings.Contains(got, fmt.Sprintf("kubectl port-forward: 0 checked, %d not checked", 3*minPortForwardsPerTree)) ||
+		!strings.Contains(got, "not checked (kubectl port-forward): docs/i18n/es/docusaurus-plugin-content-docs/current/page.md:") ||
+		!strings.Contains(got, fmt.Sprintf("docs/docs: 0 kubectl port-forwards checked, %d not checked", minPortForwardsPerTree)) {
+		t.Errorf("port-forward counts and not-checked locations missing from report:\n%s", got)
 	}
 
 	graphqlBad := filepath.Join(repo, locales[1], "graphql-bad.md")
@@ -1120,7 +1149,7 @@ func TestPublishedDocsGateFailsOnAPlantedTree(t *testing.T) {
 	if err := os.WriteFile(readme, []byte("```bash\ngo build ./...\ncd \"$module\"\ngo vet ./...\nhelm install dc external/chart\npsql -f query.sql\n```\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	problems, report, err := checkPublishedDocs(rootCmd, repo)
+	problems, report, err = checkPublishedDocs(rootCmd, repo)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1146,8 +1175,9 @@ func TestPublishedDocsGateFailsOnAPlantedTree(t *testing.T) {
 		t.Fatal(err)
 	}
 	problems, _, _ = checkPublishedDocs(rootCmd, repo)
-	if len(problems) != 3 || !strings.Contains(strings.Join(problems, "\n"), "zh-CN/docusaurus-plugin-content-docs/current: found only 0 dcctl") || !strings.Contains(strings.Join(problems, "\n"), "found only 0 GraphQL curl documents") {
-		t.Errorf("an unreadable tree did not trip all three floors: %v", problems)
+	if len(problems) != 4 || !strings.Contains(strings.Join(problems, "\n"), "zh-CN/docusaurus-plugin-content-docs/current: found only 0 dcctl") || !strings.Contains(strings.Join(problems, "\n"), "found only 0 GraphQL curl documents") ||
+		!strings.Contains(strings.Join(problems, "\n"), "zh-CN/docusaurus-plugin-content-docs/current: found only 0 kubectl port-forwards") {
+		t.Errorf("an unreadable tree did not trip all four floors: %v", problems)
 	}
 
 	// A missing translation tree.

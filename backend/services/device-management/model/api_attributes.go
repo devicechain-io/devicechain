@@ -67,7 +67,7 @@ func (api *Api) SetEntityAttribute(ctx context.Context,
 			*created = EntityAttribute{}
 			receipt, err := api.applyAttributePatchTx(ctx, db, request.EntityType, entityId, AttributePatch{{
 				Scope: request.Scope, Key: request.AttrKey, ValueType: request.ValueType, Value: request.Value, LastUpdated: updatedAt,
-			}})
+			}}, attributeStampFor(ctx))
 			if err == nil {
 				*created = *receipt.Changes[0].After
 			}
@@ -306,7 +306,7 @@ func (api *Api) DeleteEntityAttribute(ctx context.Context, entityType string,
 	// runs in a transaction, because it takes the per-device attribute lock first.
 	err = api.runAttributeEntityTx(ctx, entityType, "unset", func(tx *gorm.DB) error {
 		rowsAffected, recomputed, minted = 0, membershipChange{}, nil
-		receipt, err := api.applyAttributePatchTx(ctx, tx, entityType, entityId, AttributePatch{{Scope: scope, Key: attrKey, Unset: true}})
+		receipt, err := api.applyAttributePatchTx(ctx, tx, entityType, entityId, AttributePatch{{Scope: scope, Key: attrKey, Unset: true}}, attributeStampFor(ctx))
 		if err != nil {
 			return err
 		}

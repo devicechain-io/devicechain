@@ -30,7 +30,7 @@ func TestConfigurationCaptureDeleteOnPostgres(t *testing.T) {
 			pool, err := api.RDB.Database.DB()
 			require.NoError(t, err)
 			pool.SetMaxOpenConns(4) // holder, waiter, lock observer, and spare
-			ctx, cancel := context.WithTimeout(core.WithTenant(context.Background(), fmt.Sprintf("cap%d", time.Now().UnixNano())), 20*time.Second)
+			ctx, cancel := context.WithTimeout(attributeTestTenant(fmt.Sprintf("cap%d", time.Now().UnixNano())), 20*time.Second)
 			defer cancel()
 			dev := seedConfiguredDevice(t, api, ctx, []ConfigurationKey{{Key: "mode", ValueType: "STRING"}})
 			rev := mintOne(t, api, ctx)
@@ -151,7 +151,7 @@ func TestConfigurationReportSchemaOnPostgres(t *testing.T) {
 // replicas running the pass at once remove each row once, without errors.
 func TestConfigurationReportMaintenanceOnPostgres(t *testing.T) {
 	api := NewApi(newPostgresRdbManager(t))
-	ctx, cancel := context.WithTimeout(core.WithTenant(context.Background(), fmt.Sprintf("crm%d", time.Now().UnixNano())), 60*time.Second)
+	ctx, cancel := context.WithTimeout(attributeTestTenant(fmt.Sprintf("crm%d", time.Now().UnixNano())), 60*time.Second)
 	defer cancel()
 	dev := seedConfiguredDevice(t, api, ctx, []ConfigurationKey{{Key: "mode", ValueType: "STRING"}})
 	rev := mintOne(t, api, ctx)

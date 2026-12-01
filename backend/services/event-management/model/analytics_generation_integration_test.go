@@ -197,3 +197,63 @@ func TestIntegrationAnalyticsGenerationFailureKeepsAppliedRepairs(t *testing.T) 
 	require.NoError(t, db.Raw(`SELECT generation FROM "event-management".analytics_surface_generation WHERE id = 1`).Scan(&stored).Error)
 	require.Zero(t, stored, "a failed reconciliation must not advertise its generation")
 }
+
+// Generation 2 widens measurement_events with text_value. A STRING reading is
+// visible through the new view, and a generation-1 pod (the v1.10 surface, whose
+// view had no text_value) that boots afterwards leaves the wider view alone.
+func TestIntegrationAnalyticsTextValueGeneration(t *testing.T) {
+	mgr := newPostgresManager(t, "dcanalyticstextvalueit")
+	ctx := context.Background()
+	db := mgr.DB(core.WithSystemContext(ctx))
+	require.Equal(t, 2, AnalyticsSurfaceGeneration, "text_value is generation 2; a later change must keep it")
+	require.NoError(t, db.Exec(`UPDATE "event-management".analytics_surface_generation SET generation = 1 WHERE id = 1`).Error)
+	require.NoError(t, ReconcileAnalyticsSurface(ctx, mgr, newTestAnalyticsMetrics()))
+
+	var stored int
+	require.NoError(t, db.Raw(`SELECT generation FROM "event-management".analytics_surface_generation WHERE id = 1`).Scan(&stored).Error)
+	require.Equal(t, AnalyticsSurfaceGeneration, stored)
+
+	// A real STRING reading, with the tenant the view's predicate selects.
+	require.NoError(t, db.Exec(`DELETE FROM "event-management".measurement_events WHERE tenant_id = 'textvaluetenant'`).Error)
+	require.NoError(t, db.Exec(`INSERT INTO "event-management".measurement_events
+		(tenant_id, event_id, payload_id, device_token, event_type, occurred_time, name, text_value, data_type)
+		VALUES ('textvaluetenant', ?, ?, 'd', 1, now(), 'mode', 'heating', 'STRING')`,
+		[]byte("text-event"), []byte("text-payload")).Error)
+	t.Cleanup(func() {
+		require.NoError(t, db.Exec(`DELETE FROM "event-management".measurement_events WHERE tenant_id = 'textvaluetenant'`).Error)
+	})
+	var cols string
+	require.NoError(t, db.Raw(`SELECT string_agg(attname, ',' ORDER BY attnum) FROM pg_attribute
+		WHERE attrelid = 'analytics.measurement_events'::regclass AND attnum > 0 AND NOT attisdropped`).Scan(&cols).Error)
+	require.True(t, strings.HasSuffix(cols, ",data_type,text_value"), cols)
+
+	// The owner reads through the view with the predicate pinned to the tenant.
+	var seen string
+	require.NoError(t, db.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Exec(`CREATE OR REPLACE FUNCTION analytics.reader_tenant() RETURNS text LANGUAGE sql STABLE AS 'SELECT ''textvaluetenant''::text'`).Error; err != nil {
+			return err
+		}
+		return tx.Raw(`SELECT text_value FROM analytics.measurement_events WHERE name = 'mode'`).Scan(&seen).Error
+	}))
+	require.Equal(t, "heating", seen)
+	// Restore the real function.
+	require.NoError(t, ReconcileAnalyticsSurface(ctx, mgr, newTestAnalyticsMetrics()))
+
+	// A generation-1 pod: its reconcile would rebuild the view without text_value.
+	var before string
+	require.NoError(t, db.Raw(`SELECT pg_get_viewdef('analytics.measurement_events'::regclass)`).Scan(&before).Error)
+	metrics := newTestAnalyticsMetrics()
+	ran := false
+	require.NoError(t, withAnalyticsGeneration(ctx, mgr, 1, metrics, func(db *gorm.DB) error {
+		ran = true
+		return db.Exec(`DROP VIEW analytics.measurement_events`).Error
+	}))
+	require.False(t, ran, "a generation-1 pod must not reconcile a generation-2 surface")
+	var after string
+	require.NoError(t, db.Raw(`SELECT pg_get_viewdef('analytics.measurement_events'::regclass)`).Scan(&after).Error)
+	require.Equal(t, before, after)
+	require.Contains(t, after, "text_value")
+	require.Equal(t, float64(1), testutil.ToFloat64(metrics.NewerSurfaceSkips))
+	require.NoError(t, db.Raw(`SELECT generation FROM "event-management".analytics_surface_generation WHERE id = 1`).Scan(&stored).Error)
+	require.Equal(t, 2, stored)
+}

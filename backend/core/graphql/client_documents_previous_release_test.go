@@ -1,0 +1,435 @@
+// Copyright The DeviceChain Authors
+// SPDX-License-Identifier: Apache-2.0
+
+package graphql
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+	"regexp"
+	"sort"
+	"strings"
+	"testing"
+
+	"github.com/graph-gophers/graphql-go/ast"
+)
+
+// EVERY FRONTEND OPERATION MUST WORK AGAINST THE PREVIOUS RELEASE'S SERVICES, OR SAY HOW
+// IT COPES WHEN IT DOES NOT.
+//
+// An upgrade is in place and rolling: old and new pods run side by side, and the frontend
+// Deployment rolls on its own schedule, so a console of this release can send its
+// operations to a service pod of the last one. graphql-go refuses, before any resolver
+// runs, a document that selects a field or passes an argument the schema does not define,
+// and a variable carrying an input field or an enum value it does not define. An operation
+// that uses what this release added therefore fails until the rollout finishes, and
+// nothing else in CI notices: every other check validates against the CURRENT schemas.
+//
+// So every document the frontend sends (the console's, as codegen writes them out; the
+// dashboard viewer's and the npm packages'; frontendDocuments) is validated against the
+// served schemas of the previous release, checked in under testdata/previous-release by
+// hack/previous-release-sdl.sh, with the serving validator. Its variables are checked too:
+// an input type it declares whose fields or enum values grew since that release can carry
+// something the old pod refuses.
+//
+// An operation that does not pass is allowed only on previousReleaseExemptions, naming
+// the shipped code that probes for the new shape and falls back (the console's pattern is
+// lib/api/rolling-upgrade.ts: try, recognise the refusal, retry without what is new). The
+// entry is checked: the file exists, is not a test, contains the named symbol and names the
+// operation. An entry its operation no longer needs fails too, so the list cannot fill
+// with exemptions kept for nothing.
+//
+// 🔴 IT READS FILES OUTSIDE THIS MODULE, which Go's test cache does not track. Run it
+// with -count=1 (CI does) or a cached PASS survives a frontend edit that must fail.
+
+const previousReleaseDir = "testdata/previous-release"
+
+// previousReleaseExemption is an operation that is refused by the previous release's
+// services, and the code that copes with that. Probe is a repository-relative source file;
+// Symbol an identifier it defines or uses that does the probing or the fallback.
+type previousReleaseExemption struct {
+	Probe, Symbol, Why string
+}
+
+// previousReleaseExemptions are keyed "<document file>#<operation>", the document file
+// as the failure prints it. It is empty against v1.10.1: no frontend operation uses what
+// was added since. Against v1.9.0 it needed exactly the four operations v1.10 added
+// fallbacks for, and an entry reads like this one did:
+//
+//	"frontend/apps/console/src/gql/device-state/graphql.ts#LatestMeasurements": {
+//		Probe:  "frontend/apps/console/src/lib/api/device-state.ts",
+//		Symbol: "TEXT_VALUE_REFUSAL",
+//		Why:    "getLatestMeasurements retries without textValue when an older device-state refuses it",
+//	},
+var previousReleaseExemptions = map[string]previousReleaseExemption{}
+
+// skewSchemas are the served schemas of one release, keyed "<area>/<file>" (the file's
+// base name under backend/services/<area>/graphql).
+type skewSchemas map[string]*Schema
+
+// previousReleaseSchemas parses the checked-in snapshot, as a service parses its schema.
+func previousReleaseSchemas(t *testing.T) (string, skewSchemas) {
+	t.Helper()
+	release, err := os.ReadFile(filepath.Join(previousReleaseDir, "RELEASE"))
+	if err != nil {
+		t.Fatalf("%v: refresh the snapshot with hack/previous-release-sdl.sh", err)
+	}
+	files, err := filepath.Glob(filepath.Join(previousReleaseDir, "*", "*.graphql"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := skewSchemas{}
+	for _, f := range files {
+		sdl, err := os.ReadFile(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		out[filepath.Base(filepath.Dir(f))+"/"+filepath.Base(f)] = MustParseSchema(string(sdl), nil)
+	}
+	// The last release served sixteen schemas; a snapshot with a fraction of them would
+	// pass every operation it cannot find a schema for as "new".
+	if len(out) < 10 {
+		t.Fatalf("the previous-release snapshot holds only %d schemas; refresh it with hack/previous-release-sdl.sh", len(out))
+	}
+	return strings.TrimSpace(string(release)), out
+}
+
+// currentSchemas are servedSchemas, keyed as skewSchemas.
+func currentSchemas(t *testing.T) skewSchemas {
+	t.Helper()
+	out := skewSchemas{}
+	for _, s := range servedSchemas(t) {
+		out[schemaKey(s.path)] = s.schema
+	}
+	return out
+}
+
+// schemaKey is "<area>/<file>" for backend/services/<area>/graphql/<file>.
+func schemaKey(path string) string {
+	path = filepath.ToSlash(path)
+	return filepath.Base(filepath.Dir(filepath.Dir(path))) + "/" + filepath.Base(path)
+}
+
+// codegenTarget reads the console's codegen config: generated directory -> schema key.
+// Each console document is checked against exactly the schema it was generated from.
+var codegenTarget = regexp.MustCompile(`'\./src/gql/([^/']+)/'\s*:\s*\{\s*schema:\s*'[./]*backend/services/([^/']+)/graphql/([^/']+)'`)
+
+func consoleCodegenTargets(t *testing.T) map[string]string {
+	t.Helper()
+	src, err := os.ReadFile(filepath.Join(repoRoot, "frontend", "apps", "console", "codegen.ts"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := map[string]string{}
+	for _, m := range codegenTarget.FindAllStringSubmatch(string(src), -1) {
+		out[m[1]] = m[2] + "/" + m[3]
+	}
+	if len(out) < 10 {
+		t.Fatalf("read only %d generated clients from the console's codegen.ts; the pattern has stopped matching it", len(out))
+	}
+	return out
+}
+
+// skewDocument is one frontend document and the schemas it may be sent to: for a
+// console document, the one it was generated from; for a hand-written one, every
+// current schema it is valid against.
+type skewDocument struct {
+	file, op, text string
+	targets        []string
+}
+
+func (d skewDocument) key() string { return d.file + "#" + d.op }
+
+// variableDefinition is `$name: Type` in an operation's header; a use of a variable is
+// never followed by a colon.
+var variableDefinition = regexp.MustCompile(`\$(\w+)\s*:\s*([\[\]\w!\s]+)`)
+
+// grownInputs lists what an operation's variables may carry that the previous release
+// does not define: an input field or an enum value of a type reachable from a declared
+// variable type. A type the previous release lacks entirely is the validator's to
+// report, so it is not followed.
+func grownInputs(doc string, cur, prev *ast.Schema) []string {
+	var out []string
+	seen := map[string]bool{}
+	var walk func(name string)
+	walk = func(name string) {
+		if seen[name] {
+			return
+		}
+		seen[name] = true
+		switch c := cur.Types[name].(type) {
+		case *ast.InputObject:
+			p, ok := prev.Types[name].(*ast.InputObject)
+			if !ok {
+				return
+			}
+			for _, f := range c.Values {
+				if p.Values.Get(f.Name.Name) == nil {
+					out = append(out, fmt.Sprintf("input field %s.%s is not defined", name, f.Name.Name))
+					continue
+				}
+				walk(namedType(f.Type.String()))
+			}
+		case *ast.EnumTypeDefinition:
+			p, ok := prev.Types[name].(*ast.EnumTypeDefinition)
+			if !ok {
+				return
+			}
+			had := map[string]bool{}
+			for _, v := range p.EnumValuesDefinition {
+				had[v.EnumValue] = true
+			}
+			for _, v := range c.EnumValuesDefinition {
+				if !had[v.EnumValue] {
+					out = append(out, fmt.Sprintf("enum value %s.%s is not defined", name, v.EnumValue))
+				}
+			}
+		}
+	}
+	for _, m := range variableDefinition.FindAllStringSubmatch(doc, -1) {
+		walk(namedType(m[2]))
+	}
+	return out
+}
+
+func namedType(t string) string {
+	return strings.TrimSpace(strings.Map(func(r rune) rune {
+		if r == '[' || r == ']' || r == '!' {
+			return -1
+		}
+		return r
+	}, t))
+}
+
+// skewProblems is why one document would be refused by the previous release's schema
+// key, or nothing.
+func skewProblems(doc, key string, cur, prev skewSchemas) []string {
+	p, ok := prev[key]
+	if !ok {
+		return []string{fmt.Sprintf("%s is not served by the previous release at all", key)}
+	}
+	if errs := validationErrors(p, doc); len(errs) > 0 {
+		return errs
+	}
+	c, ok := cur[key]
+	if !ok {
+		return []string{fmt.Sprintf("%s is not a current served schema", key)}
+	}
+	return grownInputs(doc, c.inner.AST(), p.inner.AST())
+}
+
+// judgeSkew checks every document against the previous release and the exemptions, and
+// returns every failure: an operation refused and not exempted, an exemption whose probe
+// is not there, and an exemption nothing needs.
+func judgeSkew(docs []skewDocument, cur, prev skewSchemas, exemptions map[string]previousReleaseExemption, read func(string) ([]byte, error)) (failures []string, exempted int) {
+	needed := map[string]bool{}
+	for _, d := range docs {
+		// A document is fine if ANY schema it may be sent to accepts it; a console document
+		// has exactly one.
+		var fewest []string
+		ok := false
+		for _, k := range d.targets {
+			probs := skewProblems(d.text, k, cur, prev)
+			if len(probs) == 0 {
+				ok = true
+				break
+			}
+			if fewest == nil || len(probs) < len(fewest) {
+				fewest = probs
+			}
+		}
+		if ok {
+			continue
+		}
+		if _, listed := exemptions[d.key()]; listed {
+			needed[d.key()] = true
+			exempted++
+			continue
+		}
+		failures = append(failures, fmt.Sprintf("%s (%s) is refused by the previous release's %s, so it fails while a rolling upgrade still runs an old pod:\n\t%s\n"+
+			"Probe for the new shape and fall back (see frontend/apps/console/src/lib/api/rolling-upgrade.ts), then add %q to previousReleaseExemptions naming that code.",
+			d.op, d.file, strings.Join(d.targets, " or "), strings.Join(fewest, "\n\t"), d.key()))
+	}
+	keys := make([]string, 0, len(exemptions))
+	for k := range exemptions {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	for _, k := range keys {
+		e := exemptions[k]
+		_, op, _ := strings.Cut(k, "#")
+		if !needed[k] {
+			failures = append(failures, fmt.Sprintf("previousReleaseExemptions lists %s, which the previous release no longer refuses (or no frontend sends): remove the entry", k))
+			continue
+		}
+		if e.Probe == "" || e.Symbol == "" || e.Why == "" {
+			failures = append(failures, fmt.Sprintf("previousReleaseExemptions[%s] must name its Probe file, its Symbol and Why", k))
+			continue
+		}
+		if isTest(e.Probe) {
+			failures = append(failures, fmt.Sprintf("previousReleaseExemptions[%s]: the probe %s is a test; the fallback must be shipped code", k, e.Probe))
+			continue
+		}
+		src, err := read(e.Probe)
+		if err != nil {
+			failures = append(failures, fmt.Sprintf("previousReleaseExemptions[%s]: the probe %s cannot be read: %v", k, e.Probe, err))
+			continue
+		}
+		if !regexp.MustCompile(`\b` + regexp.QuoteMeta(e.Symbol) + `\b`).Match(src) {
+			failures = append(failures, fmt.Sprintf("previousReleaseExemptions[%s]: the probe %s has no %s", k, e.Probe, e.Symbol))
+			continue
+		}
+		if !strings.Contains(string(src), op) {
+			failures = append(failures, fmt.Sprintf("previousReleaseExemptions[%s]: the probe %s never names the operation %s, so it is not the code that sends it", k, e.Probe, op))
+		}
+	}
+	return failures, exempted
+}
+
+// skewDocuments gathers the frontend documents with the schemas each may be sent to.
+func skewDocuments(t *testing.T, cur skewSchemas) (docs []skewDocument, unmatched int) {
+	t.Helper()
+	targets := consoleCodegenTargets(t)
+	keys := make([]string, 0, len(cur))
+	for k := range cur {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	for _, d := range frontendDocuments(t) {
+		file := strings.TrimPrefix(d.where, repoRoot+"/")
+		if _, _, qerr := readDocument(d.text, DefaultGraphQLMaxQueryLength); qerr != nil {
+			continue // a piece a program completes at run time
+		}
+		sd := skewDocument{file: file, op: opName(d.text), text: d.text}
+		if rest, ok := strings.CutPrefix(file, "frontend/apps/console/src/gql/"); ok {
+			dir, _, _ := strings.Cut(rest, "/")
+			k, ok := targets[dir]
+			if !ok {
+				t.Fatalf("%s: generated directory %q has no schema in the console's codegen.ts", file, dir)
+			}
+			sd.targets = []string{k}
+		} else {
+			for _, k := range keys {
+				if len(validationErrors(cur[k], d.text)) == 0 {
+					sd.targets = append(sd.targets, k)
+				}
+			}
+			if len(sd.targets) == 0 {
+				// Valid against no current schema: TestRealClientDocumentsAreWithinTheCostCeiling
+				// fails it; here there is nothing to compare.
+				unmatched++
+				continue
+			}
+		}
+		docs = append(docs, sd)
+	}
+	return docs, unmatched
+}
+
+func TestFrontendOperationsWorkAgainstThePreviousRelease(t *testing.T) {
+	release, prev := previousReleaseSchemas(t)
+	cur := currentSchemas(t)
+	docs, unmatched := skewDocuments(t, cur)
+	console := 0
+	for _, d := range docs {
+		if strings.HasPrefix(d.file, "frontend/apps/console/") {
+			console++
+		}
+	}
+	// Floors: an extraction that quietly found nothing would make this a gate that cannot fail.
+	if console < 300 || len(docs)-console < 20 {
+		t.Fatalf("found %d console and %d other frontend documents; the extraction has stopped finding them", console, len(docs)-console)
+	}
+	failures, exempted := judgeSkew(docs, cur, prev, previousReleaseExemptions, func(p string) ([]byte, error) {
+		return os.ReadFile(filepath.Join(repoRoot, filepath.FromSlash(p)))
+	})
+	for _, f := range failures {
+		t.Error(f)
+	}
+	t.Logf("%d frontend documents (%d console) checked against %s; %d exempted with a probe; %d valid against no current schema",
+		len(docs), console, release, exempted, unmatched)
+}
+
+// The controls: the judgement above, on planted schemas, must fail each way it claims to.
+func TestPreviousReleaseSkewControls(t *testing.T) {
+	const prevSDL = `
+schema { query: Query mutation: Mutation }
+type Query { thing(token: String!): Thing }
+type Mutation { save(request: SaveRequest!): Thing }
+type Thing { token: String! }
+input SaveRequest { token: String! kind: Kind }
+enum Kind { A }
+`
+	const curSDL = `
+schema { query: Query mutation: Mutation }
+type Query { thing(token: String!, deep: Boolean): Thing }
+type Mutation { save(request: SaveRequest!): Thing }
+type Thing { token: String! added: String }
+input SaveRequest { token: String! kind: Kind note: String }
+enum Kind { A B }
+`
+	prev := skewSchemas{"area/schema.graphql": MustParseSchema(prevSDL, nil)}
+	cur := skewSchemas{"area/schema.graphql": MustParseSchema(curSDL, nil)}
+	doc := func(op, text string) skewDocument {
+		return skewDocument{file: "frontend/apps/console/src/gql/area/graphql.ts", op: op, text: text, targets: []string{"area/schema.graphql"}}
+	}
+	probe := map[string][]byte{"frontend/apps/console/src/lib/api/area.ts": []byte("const SAVE_REFUSAL = 1; // SaveThing\n")}
+	read := func(p string) ([]byte, error) {
+		if b, ok := probe[p]; ok {
+			return b, nil
+		}
+		return nil, os.ErrNotExist
+	}
+	plain := doc("Thing", "query Thing($token: String!) { thing(token: $token) { token } }")
+	saveDoc := doc("SaveThing", "mutation SaveThing($request: SaveRequest!) { save(request: $request) { token } }")
+	exempt := previousReleaseExemption{Probe: "frontend/apps/console/src/lib/api/area.ts", Symbol: "SAVE_REFUSAL", Why: "w"}
+
+	cases := []struct {
+		name       string
+		docs       []skewDocument
+		exemptions map[string]previousReleaseExemption
+		want       string // "" = passes
+	}{
+		{"an operation the previous release serves passes", []skewDocument{plain}, nil, ""},
+		{"a field new in this release fails",
+			[]skewDocument{doc("Added", "query Added($token: String!) { thing(token: $token) { token added } }")}, nil, `Cannot query field "added"`},
+		{"an argument new in this release fails",
+			[]skewDocument{doc("Deep", "query Deep($token: String!) { thing(token: $token, deep: true) { token } }")}, nil, `Unknown argument "deep"`},
+		{"a variable whose input type grew fails, naming the field and the enum value",
+			[]skewDocument{saveDoc}, nil, "input field SaveRequest.note is not defined"},
+		{"an operation on a schema the previous release did not serve fails",
+			[]skewDocument{{file: "frontend/x.ts", op: "Thing", text: plain.text, targets: []string{"new-area/schema.graphql"}}}, nil, "not served by the previous release at all"},
+		{"an exemption with its probe passes",
+			[]skewDocument{saveDoc}, map[string]previousReleaseExemption{saveDoc.key(): exempt}, ""},
+		{"an exemption whose probe file is missing fails",
+			[]skewDocument{saveDoc}, map[string]previousReleaseExemption{saveDoc.key(): {Probe: "frontend/apps/console/src/lib/api/gone.ts", Symbol: "SAVE_REFUSAL", Why: "w"}}, "cannot be read"},
+		{"an exemption whose probe lacks the symbol fails",
+			[]skewDocument{saveDoc}, map[string]previousReleaseExemption{saveDoc.key(): {Probe: exempt.Probe, Symbol: "NO_SUCH_FALLBACK", Why: "w"}}, "has no NO_SUCH_FALLBACK"},
+		{"an exemption whose probe is a test fails",
+			[]skewDocument{saveDoc}, map[string]previousReleaseExemption{saveDoc.key(): {Probe: "frontend/apps/console/src/lib/api/area.test.ts", Symbol: "SAVE_REFUSAL", Why: "w"}}, "is a test"},
+		{"an exemption with no reason fails",
+			[]skewDocument{saveDoc}, map[string]previousReleaseExemption{saveDoc.key(): {Probe: exempt.Probe, Symbol: exempt.Symbol}}, "must name"},
+		{"an exemption nothing needs fails",
+			[]skewDocument{plain}, map[string]previousReleaseExemption{plain.key(): exempt}, "no longer refuses"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			failures, _ := judgeSkew(c.docs, cur, prev, c.exemptions, read)
+			got := strings.Join(failures, "\n")
+			if c.want == "" {
+				if got != "" {
+					t.Fatalf("want a pass, got:\n%s", got)
+				}
+				return
+			}
+			if !strings.Contains(got, c.want) {
+				t.Fatalf("want a failure saying %q, got:\n%s", c.want, got)
+			}
+		})
+	}
+	// The enum half of a grown input, on its own.
+	if got := grownInputs(saveDoc.text, cur["area/schema.graphql"].inner.AST(), prev["area/schema.graphql"].inner.AST()); !strings.Contains(strings.Join(got, ";"), "enum value Kind.B is not defined") {
+		t.Fatalf("a grown enum was not reported: %v", got)
+	}
+}

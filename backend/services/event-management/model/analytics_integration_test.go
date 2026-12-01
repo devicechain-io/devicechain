@@ -273,7 +273,7 @@ func TestIntegrationAnalyticsReaderSeesOnlyItsOwnTenant(t *testing.T) {
 	require.NoError(t, sys.Exec(fmt.Sprintf(
 		`CREATE OR REPLACE VIEW %q.%q WITH (security_barrier = true) AS
 		 SELECT tenant_id, event_id, payload_id, device_token, event_type, occurred_time,
-		        name, value, classifier, unit, data_type
+		        name, value, classifier, unit, data_type, text_value
 		 FROM %q.%q`,
 		AnalyticsSchema, probe, AnalyticsAreaSchema, probe)).Error)
 
@@ -685,7 +685,7 @@ func TestIntegrationAnalyticsSurfaceHealsADamagedView(t *testing.T) {
 	require.NoError(t, sys.Exec(fmt.Sprintf(
 		`CREATE OR REPLACE VIEW %q.%q WITH (security_barrier = true) AS
 		 SELECT tenant_id, event_id, payload_id, device_token, event_type, occurred_time,
-		        name, value, classifier, unit, data_type
+		        name, value, classifier, unit, data_type, text_value
 		 FROM %q.%q`,
 		AnalyticsSchema, probe, AnalyticsAreaSchema, probe)).Error)
 	require.Lenf(t, tenantsVisible(t, conn, probe), 2,
@@ -723,7 +723,7 @@ func TestIntegrationAnalyticsSurfaceHealsADamagedView(t *testing.T) {
 	require.NoError(t, sys.Exec(fmt.Sprintf(
 		`CREATE OR REPLACE VIEW %q.%q WITH (security_barrier = true) AS
 		 SELECT tenant_id, event_id, payload_id, device_token, event_type, occurred_time,
-		        name, value, classifier, unit, data_type
+		        name, value, classifier, unit, data_type, text_value
 		 FROM %q.%q WHERE tenant_id = %q.reader_tenant() OR true`,
 		AnalyticsSchema, probe, AnalyticsAreaSchema, probe, AnalyticsSchema)).Error)
 	require.Lenf(t, tenantsVisible(t, conn, probe), 2, "the OR-true damage did not take")

@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/devicechain-io/dc-microservice/auth"
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/stretchr/testify/require"
 )
@@ -27,7 +28,7 @@ func TestMembershipEnrollmentReconcilePostgres(t *testing.T) {
 	var contexts []context.Context
 	var fixtures []enrollmentRepairFixture
 	for i, pin := range []string{"rule", "access"} {
-		ctx := core.WithTenant(base, fmt.Sprintf("enroll-repair-%d-%d", time.Now().UnixNano(), i))
+		ctx := auth.WithClaims(core.WithTenant(base, fmt.Sprintf("enroll-repair-%d-%d", time.Now().UnixNano(), i)), &auth.Claims{TokenType: auth.TokenTypeAccess, Username: "tester"})
 		_, err := api.CreateDeviceType(ctx, &DeviceTypeCreateRequest{Token: "sensor"})
 		require.NoError(t, err)
 		contexts = append(contexts, ctx)

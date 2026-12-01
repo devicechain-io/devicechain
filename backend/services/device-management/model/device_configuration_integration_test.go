@@ -16,14 +16,12 @@
 package model
 
 import (
-	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
 	"testing"
 	"time"
 
-	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/rdb"
 )
 
@@ -31,7 +29,7 @@ import (
 // canonical text: sorted keys, no whitespace, nested JSON canonicalized.
 func TestConfigurationDocumentReadsBackByteForByteOnPostgres(t *testing.T) {
 	api := NewApi(newPostgresRdbManager(t))
-	ctx := core.WithTenant(context.Background(), fmt.Sprintf("cfg%d", time.Now().UnixNano()))
+	ctx := attributeTestTenant(fmt.Sprintf("cfg%d", time.Now().UnixNano()))
 	seedConfiguredDevice(t, api, ctx, []ConfigurationKey{
 		{Key: "zeta", ValueType: "STRING"},
 		{Key: "alpha", ValueType: "JSON"},

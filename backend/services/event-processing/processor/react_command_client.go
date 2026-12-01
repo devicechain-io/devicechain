@@ -12,6 +12,7 @@ import (
 
 	dmcontract "github.com/devicechain-io/dc-device-management/contract"
 	"github.com/devicechain-io/dc-event-processing/internal/react"
+	"github.com/devicechain-io/dc-microservice/control"
 	"github.com/devicechain-io/dc-microservice/svcclient"
 )
 
@@ -67,6 +68,12 @@ var permanentRejectionCodes = map[string]bool{
 	string(dmcontract.RejectWindowAfterExpiry): true,
 	// A raw Factory Reset is refused identically every time; the rule would otherwise retry it.
 	string(dmcontract.RejectCommandDestructiveRefused): true,
+	// A control hold or claim refusal. Nothing emits these yet (admission is inert in this build);
+	// they are recognized ahead of the producer so a future refusal is dropped, not retried to the
+	// poison cap. Both name a standing arbitration over the target, which a byte-identical
+	// redelivery cannot change; the typed constants keep a rename from demoting them to retry.
+	control.CodeControlHold:  true,
+	control.CodeControlClaim: true,
 	// Answered by command-delivery itself, on the request as written.
 	"PAYLOAD_NOT_JSON":   true,
 	"METADATA_NOT_JSON":  true,
