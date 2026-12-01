@@ -882,7 +882,7 @@ UPDATE "event-management".calculated_backfills
 | event-processing | `detect_tick`, `rule_health_flush`, `rule_stat_sweep`, `shed_summary` |
 | lwm2m-ingest | `tenant_sweep` |
 | sparkplug-ingest | `presence_probe` |
-| automation | `intent_reconciler` |
+| automation | `intent_reconciler`, `intent_plan_prune` |
 
 其中三项只在有驱动对象时运行：`detect_tick` 和 lwm2m-ingest 的 `tenant_sweep` 只在持有领导权的副本上运行，`presence_probe` 针对每个已连接的 Sparkplug 会话运行，所有会话共用一个序列。在备用副本上，或 sparkplug-ingest 没有会话时，最近成功时间保持 NaN 或停留在上一任期的值。与 `time()` 比较前，请先跨副本取 `max by (job)`。
 

@@ -55,6 +55,7 @@ func newReconcilerRig(t *testing.T) *reconcilerRig {
 	db := partialupdatetest.NewSQLiteDB(t)
 	require.NoError(t, schema.NewIntentsSchema().Migrate(db))
 	require.NoError(t, schema.NewIntentReconcileSchema().Migrate(db))
+	require.NoError(t, schema.NewIntentStatusEpochSchema().Migrate(db))
 	sqldb, err := db.DB()
 	require.NoError(t, err)
 	// One usable connection, and one held so the shared-cache database outlives a discarded one.
@@ -355,8 +356,10 @@ func TestStopReportsAnEvaluationThatOutlivesTheBudget(t *testing.T) {
 // The witness is the GraphQL manager: the relational manager cannot be initialized without a
 // database server, and every manager is stopped by the one Svc.Stop this orders against.
 func TestTheLifecycleStopsTheReconcilerBeforeTheManagersAndStartsItAfter(t *testing.T) {
-	saved, savedSvc, savedBoundary, savedReconciler := Microservice, Svc, Boundary, Reconciler
-	t.Cleanup(func() { Microservice, Svc, Boundary, Reconciler = saved, savedSvc, savedBoundary, savedReconciler })
+	saved, savedSvc, savedBoundary, savedReconciler, savedPruner := Microservice, Svc, Boundary, Reconciler, Pruner
+	t.Cleanup(func() {
+		Microservice, Svc, Boundary, Reconciler, Pruner = saved, savedSvc, savedBoundary, savedReconciler, savedPruner
+	})
 	rig := newReconcilerRig(t)
 	rig.ms.InstanceId, rig.ms.Readiness = "automation-lifecycle-order", core.NewReadinessGate()
 
@@ -406,6 +409,7 @@ func TestTheLifecycleStopsTheReconcilerBeforeTheManagersAndStartsItAfter(t *test
 	plane.Port = -1 // an unused port from the operating system
 	require.NoError(t, plane.Initialize(context.Background()))
 	Svc, Reconciler = service.FromManagers(rig.ms, service.Managers{GraphQL: plane}), r
+	Pruner = testPruner(t, rig)
 	cb := lifecycleCallbacks()
 
 	require.NoError(t, cb.Starter.Postprocess(context.Background()))
@@ -444,20 +448,22 @@ func TestTheLifecycleStopsTheReconcilerBeforeTheManagersAndStartsItAfter(t *test
 // The serving lifecycle starts the reconciler after the managers and stops it before them, and
 // refuses to start a pod whose initialization built none.
 func TestTheLifecycleRunsTheReconciler(t *testing.T) {
-	saved, savedSvc, savedBoundary, savedReconciler := Microservice, Svc, Boundary, Reconciler
-	t.Cleanup(func() { Microservice, Svc, Boundary, Reconciler = saved, savedSvc, savedBoundary, savedReconciler })
+	saved, savedSvc, savedBoundary, savedReconciler, savedPruner := Microservice, Svc, Boundary, Reconciler, Pruner
+	t.Cleanup(func() {
+		Microservice, Svc, Boundary, Reconciler, Pruner = saved, savedSvc, savedBoundary, savedReconciler, savedPruner
+	})
 	cb := lifecycleCallbacks()
 	rig := newReconcilerRig(t)
 	Svc = service.FromManagers(rig.ms, service.Managers{})
 
-	Reconciler = nil
+	Reconciler, Pruner = nil, nil
 	require.ErrorIs(t, cb.Starter.Postprocess(context.Background()), errNoReconciler)
 	require.NoError(t, cb.Stopper.Preprocess(context.Background()), "stopping a pod with no reconciler is a no-op")
 	require.NoError(t, cb.Terminator.Preprocess(context.Background()))
 
 	r, err := buildIntentReconciler(rig.ms, rig.store, rig.device, func() bool { return true }, testInterval)
 	require.NoError(t, err)
-	Reconciler = r
+	Reconciler, Pruner = r, testPruner(t, rig)
 	interval, ok := series(t, rig.reg, "devicechain_automation_intent_reconciler_pass_interval_seconds", nil)
 	require.True(t, ok)
 	require.True(t, math.IsNaN(interval), "the interval is NaN until the task starts, got %v", interval)

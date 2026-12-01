@@ -24,19 +24,29 @@ import (
 //
 //   - the intent is in a lifecycle the reconciler evaluates;
 //   - its runtime row records a status;
-//   - that row's last plan exists, belongs to the intent, and was recorded in the intent's CURRENT
-//     epoch (every new version is a new epoch, so that is its current version too). A plan row is
-//     written in the same transaction as the status, and no completion of an earlier epoch can
-//     commit once the epoch has moved, so a plan of the current epoch proves the status beside it
-//     is of the current epoch too;
+//   - the row says the status was computed in the intent's CURRENT epoch (status_epoch; every new
+//     version is a new epoch, so that is its current version too). The completion that writes a
+//     status writes its epoch in the same statement, and no completion of an earlier epoch can
+//     commit once the epoch has moved;
 //   - every word of it is one this build knows (the states, the status codes, the six target codes,
-//     the health values).
+//     the health values);
+//   - it rests on a plan of the current epoch, OR it is one of the BLOCKED statuses that are true
+//     with no plan at all (planlessCode).
 //
-// The cost of the third rule is stated, not hidden: an evaluation of a new epoch that could not
-// reach device-management records no plan, so the intent shows no status until one evaluation of
-// that epoch succeeds, where it could have shown BLOCKED. The runtime row does not record which
-// epoch its status belongs to, and without that an old SATISFIED and a new BLOCKED cannot be told
-// apart for an intent with no plan in the epoch.
+// 🔴 A NULL STATUS EPOCH IS UNKNOWN, NEVER CURRENT. The column was added after the table, nullable,
+// so that a pod of the earlier build goes on writing statuses during a rolling upgrade without
+// naming it. Such a row's status may be of any epoch, and it has no status until a pod of this
+// build completes an evaluation of the intent. That holds even when the row's last plan is of the
+// current epoch: the reader has one rule for which epoch a status belongs to, not two.
+//
+// 🔴 A STATUS WITH NO PLAN IS SERVED ONLY WHEN IT NEEDS NONE. An epoch whose first evaluation could
+// not reach device-management has recorded no plan, and its status is BLOCKED
+// (DEPENDENCY_UNAVAILABLE): that is served, with a null plan, because it is true and says why
+// nothing else is known. The same goes for the other statuses an evaluation concludes before any
+// plan exists (the observation would not hold still, the tenant is not activated, the owner's
+// standing). Any other state with no plan of the epoch beside it is a contradiction and is not
+// served. A plan of an EARLIER epoch is never attached to a status: it describes another
+// published version.
 //
 // 🔴 ONLY CODES ARE SERVED. Nothing here reads free text: not a suspend note, not a plan's sample
 // of device tokens, not a digest. The fourth rule is what holds that for the status itself: a
@@ -94,7 +104,9 @@ type ServedStatus struct {
 	EffectiveIntervalSeconds *int32
 	// BulkChangeReady is the latest answer to whether a bulk change could start in the tenant.
 	BulkChangeReady *bool
-	Plan            ServedPlan
+	// Plan is the plan the status rests on; nil when no evaluation of the intent's epoch has
+	// recorded one yet, which only a BLOCKED status that needs no plan can be served with.
+	Plan *ServedPlan
 }
 
 // StatusAnswer is one intent's answer from IntentStatuses: a status, none, or why the stored rows
@@ -123,6 +135,19 @@ func servedCode(code string) bool {
 	}
 	if target, ok := strings.CutPrefix(code, intent.StatusTargetRejectedPrefix); ok {
 		return KnownTargetCode(target)
+	}
+	return false
+}
+
+// planlessCode reports whether a BLOCKED status with code is one an evaluation concludes with no
+// plan to rest on (intent.Status with nil facts): a dependency that did not answer, an observation
+// that would not hold still, a tenant that cannot start a bulk change, or the owner's standing.
+// Every other code is a statement about a target somebody read, and needs the plan that read it.
+func planlessCode(code string) bool {
+	switch code {
+	case intent.StatusDependencyUnavailable, intent.StatusObservationUnstable, intent.StatusNotActivated,
+		intent.StatusOwnerNotQualified, intent.StatusOwnerStandingUnknown:
+		return true
 	}
 	return false
 }
@@ -183,33 +208,66 @@ func (api *Api) IntentStatuses(ctx context.Context, ins []*Intent) (map[uint]Sta
 	}
 	for _, in := range ins {
 		rt := runtimeOf[int64(in.ID)]
-		if rt == nil || !rt.LastPlanId.Valid {
+		if rt == nil {
 			continue
 		}
-		st, err := servedStatus(in, rt, planOf[rt.LastPlanId.Int64])
+		var plan *IntentPlan
+		if rt.LastPlanId.Valid {
+			plan = planOf[rt.LastPlanId.Int64]
+		}
+		st, err := servedStatus(in, rt, plan)
 		out[in.ID] = StatusAnswer{Status: st, Err: err}
 	}
 	return out, nil
 }
 
-// servedStatus applies the file comment's rules to one intent's rows. plan may be nil.
+// servedStatus applies the file comment's rules to one intent's rows. plan is the row at the
+// runtime row's last_plan_id, or nil.
 func servedStatus(in *Intent, rt *IntentRuntime, plan *IntentPlan) (*ServedStatus, error) {
 	switch {
 	case !rt.StatusAt.Valid:
 		return nil, nil
-	case plan == nil, plan.IntentId != int64(in.ID):
+	case !rt.StatusEpoch.Valid:
+		// Written by a pod that does not record the epoch: unknown, and unknown is not current.
 		return nil, nil
-	case plan.Epoch != in.Epoch:
-		// The plan describes another epoch: an earlier published version, or the same one before a
-		// suspend. The status beside it is not this epoch's.
+	case rt.StatusEpoch.Int64 != in.Epoch:
+		// The status is another epoch's: an earlier published version, or the same one before a
+		// suspend.
 		return nil, nil
 	case !servedStates[intent.State(rt.Status)], !servedCode(rt.StatusCode), !servedHealth(intent.Health(rt.Health)):
 		// This is also the row of an evaluation that concluded nothing: its status is "".
 		return nil, nil
-	case plan.TargetRejectedCode != "" && !KnownTargetCode(plan.TargetRejectedCode):
+	}
+	st := &ServedStatus{
+		State: intent.State(rt.Status), Code: rt.StatusCode, Health: intent.Health(rt.Health),
+		EvaluatedAt:     rt.StatusAt.Time,
+		ObservedAt:      optTime(rt.ObservedAt.Time, rt.ObservedAt.Valid),
+		OwnerQualifies:  optBool(rt.OwnerQualifies.Bool, rt.OwnerQualifies.Valid),
+		OwnerCheckedAt:  optTime(rt.OwnerCheckedAt.Time, rt.OwnerCheckedAt.Valid),
+		BulkChangeReady: optBool(rt.BulkChangeReady.Bool, rt.BulkChangeReady.Valid),
+	}
+	// 0 is the stored word for "not stretched", which is an absence, not an interval of zero.
+	if rt.EffectiveIntervalSeconds > 0 {
+		st.EffectiveIntervalSeconds = &rt.EffectiveIntervalSeconds
+	}
+	// The plan the status rests on is the last one only when it is this intent's and this epoch's.
+	if plan != nil && (plan.IntentId != int64(in.ID) || plan.Epoch != in.Epoch) {
+		plan = nil
+	}
+	if plan == nil {
+		mode, err := intent.PlanMode(intent.Lifecycle(in.Lifecycle))
+		if err != nil || st.State != intent.StateBlocked || !planlessCode(st.Code) {
+			return nil, nil
+		}
+		// The epoch has observed nothing in full, and no completed evaluation of it has set a
+		// stretch: what the row keeps of either is an earlier epoch's and is not served.
+		st.Shadow, st.ObservedAt, st.EffectiveIntervalSeconds = mode == intent.ModeShadow, nil, nil
+		return st, nil
+	}
+	if plan.TargetRejectedCode != "" && !KnownTargetCode(plan.TargetRejectedCode) {
 		return nil, nil
 	}
-	sp := ServedPlan{
+	sp := &ServedPlan{
 		Version: plan.Version, EvaluatedAt: plan.EvaluatedAt,
 		TargetRejectedCode: plan.TargetRejectedCode, CeilingExceeded: plan.CeilingExceeded,
 		Joined:            optInt32(plan.JoinedCount.Int32, plan.JoinedCount.Valid),
@@ -234,20 +292,7 @@ func servedStatus(in *Intent, rt *IntentRuntime, plan *IntentPlan) (*ServedStatu
 		}
 		sp.Counts, sp.PlannedLines = &counts, &plan.PlannedLines
 	}
-	st := &ServedStatus{
-		Shadow: plan.Mode == intent.ModeShadow,
-		State:  intent.State(rt.Status), Code: rt.StatusCode, Health: intent.Health(rt.Health),
-		EvaluatedAt:     rt.StatusAt.Time,
-		ObservedAt:      optTime(rt.ObservedAt.Time, rt.ObservedAt.Valid),
-		OwnerQualifies:  optBool(rt.OwnerQualifies.Bool, rt.OwnerQualifies.Valid),
-		OwnerCheckedAt:  optTime(rt.OwnerCheckedAt.Time, rt.OwnerCheckedAt.Valid),
-		BulkChangeReady: optBool(rt.BulkChangeReady.Bool, rt.BulkChangeReady.Valid),
-		Plan:            sp,
-	}
-	// 0 is the stored word for "not stretched", which is an absence, not an interval of zero.
-	if rt.EffectiveIntervalSeconds > 0 {
-		st.EffectiveIntervalSeconds = &rt.EffectiveIntervalSeconds
-	}
+	st.Shadow, st.Plan = plan.Mode == intent.ModeShadow, sp
 	return st, nil
 }
 

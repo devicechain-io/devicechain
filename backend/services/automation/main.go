@@ -93,15 +93,19 @@ func lifecycleCallbacks() core.LifecycleCallbacks {
 				if err := Svc.Start(ctx); err != nil {
 					return err
 				}
-				return Reconciler.start(ctx)
+				if err := Reconciler.start(ctx); err != nil {
+					return err
+				}
+				return Pruner.start(ctx)
 			},
 		},
 		Stopper: core.LifecycleCallback{
 			// The reconciler stops first, and is waited for: its evaluations are cancelled and
 			// have let go of the database before the relational manager stops under them. The
-			// managers are stopped whatever the reconciler's stop answered.
+			// plan prune stops beside it, for the same reason. The managers are stopped whatever
+			// either stop answered.
 			Preprocess: func(ctx context.Context) error {
-				err := Reconciler.stop(ctx)
+				err := errors.Join(Reconciler.stop(ctx), Pruner.stop(ctx))
 				return errors.Join(err, Svc.Stop(ctx))
 			},
 			// The watcher stops after the plane has, so a request still in flight during the
@@ -114,7 +118,7 @@ func lifecycleCallbacks() core.LifecycleCallbacks {
 		},
 		Terminator: core.LifecycleCallback{
 			Preprocess: func(ctx context.Context) error {
-				return errors.Join(Reconciler.terminate(ctx), Svc.Terminate(ctx))
+				return errors.Join(Reconciler.terminate(ctx), Pruner.terminate(ctx), Svc.Terminate(ctx))
 			},
 			Postprocess: func(context.Context) error { return nil },
 		},
@@ -357,6 +361,12 @@ func afterMicroserviceInitialized(ctx context.Context) error {
 				return err
 			}
 			Reconciler = r
+			// The plan prune bounds what the reconciler records, over the same store.
+			pr, err := newIntentPruner(Microservice, store)
+			if err != nil {
+				return err
+			}
+			Pruner = pr
 			Microservice.StartInstanceAuthGate(ctx)
 			return nil
 		},

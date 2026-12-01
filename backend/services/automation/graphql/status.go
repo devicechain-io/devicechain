@@ -110,8 +110,13 @@ func (r *IntentStatusResolver) OwnerCheckedAt() *string {
 }
 func (r *IntentStatusResolver) EffectiveIntervalSeconds() *int32 { return r.m.EffectiveIntervalSeconds }
 func (r *IntentStatusResolver) BulkChangeReady() *bool           { return r.m.BulkChangeReady }
+
+// Plan is nil for a status that rests on no plan: the intent's epoch has recorded none yet.
 func (r *IntentStatusResolver) Plan() *IntentPlanResolver {
-	return &IntentPlanResolver{m: &r.m.Plan}
+	if r.m.Plan == nil {
+		return nil
+	}
+	return &IntentPlanResolver{m: r.m.Plan}
 }
 
 // IntentPlanResolver resolves IntentPlan.

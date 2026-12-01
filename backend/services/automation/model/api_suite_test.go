@@ -101,6 +101,7 @@ func sqliteStorage(t *testing.T) storage {
 	db := partialupdatetest.NewSQLiteDB(t)
 	require.NoError(t, schema.NewIntentsSchema().Migrate(db))
 	require.NoError(t, schema.NewIntentReconcileSchema().Migrate(db))
+	require.NoError(t, schema.NewIntentStatusEpochSchema().Migrate(db))
 	mgr := &rdb.RdbManager{Database: db}
 	return storage{
 		api: func(seam Seam) *Api { return NewApi(mgr, seam) },
@@ -174,6 +175,7 @@ func runStorageSuite(t *testing.T, open storageOpener) {
 	runTickSuite(t, open)
 	runEvaluateSuite(t, open)
 	runStatusSuite(t, open)
+	runPruneSuite(t, open)
 }
 
 func lifecycleWalk(t *testing.T, st storage) {
