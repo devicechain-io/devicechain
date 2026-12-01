@@ -68,6 +68,17 @@ func TestAnIngestDropCountsOnExactlyItsReason(t *testing.T) {
 		c.ingestSamples("g/n", oneSample())
 		expectOnly(t, drops, failures, DropBackpressure, 1)
 	})
+	t.Run("unplaced", func(t *testing.T) {
+		failures, drops := newFailures(), newDrops()
+		refusal := fmt.Errorf("emit: %w", messaging.ErrUnplacedTenant)
+		c := reasonClient(t, &refusingPublisher{err: refusal}, failures, drops)
+		c.Connect()
+		t.Cleanup(c.Stop)
+		c.ingestSamples("g/n", oneSample())
+		// failures=1, backpressure=0, unplaced=1: placement is not a reader being behind.
+		expectOnly(t, drops, failures, DropUnplaced, 1)
+		assert.Equal(t, 0.0, testutil.ToFloat64(drops.WithLabelValues(DropBackpressure)))
+	})
 	t.Run("retry_exhausted", func(t *testing.T) {
 		failures, drops := newFailures(), newDrops()
 		down := errors.New("down")
@@ -125,5 +136,5 @@ func TestAFailedPrepareIsCountedAsRetryExhausted(t *testing.T) {
 }
 
 func TestEveryDropReasonIsListed(t *testing.T) {
-	assert.ElementsMatch(t, []string{"backpressure", "retry_exhausted", "queue_full", "shutdown", "no_publisher"}, DropReasons)
+	assert.ElementsMatch(t, []string{"backpressure", "retry_exhausted", "queue_full", "shutdown", "no_publisher", "unplaced"}, DropReasons)
 }

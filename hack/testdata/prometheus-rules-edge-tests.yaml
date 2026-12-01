@@ -278,6 +278,10 @@ tests:
       - series: 'devicechain_sparkplugingest_ingest_drops_total{namespace="dci-devicechain", pod="pod-a", job="devicechain/sparkplug-ingest", reason="backpressure"}'
         values: '0+1x60'
     alert_rule_test:
+      # Still inside the 15m hold (the climb starts at 1m): quiet. Fails with a shorter `for`.
+      - eval_time: 14m
+        alertname: SparkplugIngestBackpressureDropping
+        exp_alerts: []
       - eval_time: 35m
         alertname: SparkplugIngestBackpressureDropping
         exp_alerts:
@@ -307,6 +311,11 @@ tests:
       - series: 'devicechain_sparkplugingest_ingest_drops_total{namespace="dci-devicechain", pod="pod-a", job="devicechain/sparkplug-ingest", reason="backpressure"}'
         values: '0 0 5x60'
     alert_rule_test:
+      # The burst is inside the window and counted, but has not held 15m: quiet. Fails with no
+      # `for` (fires at once) or a 5m hold.
+      - eval_time: 10m
+        alertname: SparkplugIngestBackpressureDropping
+        exp_alerts: []
       - eval_time: 40m
         alertname: SparkplugIngestBackpressureDropping
         exp_alerts: []

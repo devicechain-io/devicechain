@@ -1384,7 +1384,12 @@ func (c *Client) published(it *publishItem, err error) {
 	}
 	// Not retried within this short budget: backpressure and unavailable placement
 	// need external state to recover. Presence bypasses backpressure but still needs
-	// valid placement.
+	// valid placement. Placement is NOT backpressure: a reader is not behind, so it must
+	// not count on the reason the backpressure alert reads.
+	if errors.Is(err, messaging.ErrUnplacedTenant) {
+		c.drop(it, DropUnplaced, "tenant has no shard-group placement", err)
+		return
+	}
 	if messaging.IsRefusal(err) {
 		c.drop(it, DropBackpressure, "ingest backpressure", err)
 		return

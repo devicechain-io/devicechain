@@ -45,5 +45,6 @@ drops_precreated_test{reason="no_publisher"} 0
 drops_precreated_test{reason="queue_full"} 0
 drops_precreated_test{reason="retry_exhausted"} 0
 drops_precreated_test{reason="shutdown"} 0
+drops_precreated_test{reason="unplaced"} 0
 `)))
 }

@@ -70,11 +70,14 @@ const (
 	DropShutdown = "shutdown"
 	// DropNoPublisher: the client had no publisher to hand the ingest to.
 	DropNoPublisher = "no_publisher"
+	// DropUnplaced: the tenant has no valid shard-group placement, so the publish was refused. Not
+	// retried, and not backpressure: no reader is behind.
+	DropUnplaced = "unplaced"
 )
 
 // DropReasons is every reason an ingest is counted as dropped, for pre-creating the counter's
 // series at zero.
-var DropReasons = []string{DropBackpressure, DropRetryExhausted, DropQueueFull, DropShutdown, DropNoPublisher}
+var DropReasons = []string{DropBackpressure, DropRetryExhausted, DropQueueFull, DropShutdown, DropNoPublisher, DropUnplaced}
 
 // MaxMetricsPerMessage is the most metrics one Sparkplug message may carry and still have its
 // readings taken: 64 events' worth at the platform's per-event bound. A message over it has

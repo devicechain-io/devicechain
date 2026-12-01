@@ -619,7 +619,7 @@ Chart 为 sparkplug-ingest 和 lwm2m-ingest 附带十条告警规则，见[随�
 | `unknown_device_dropped_total` | 关闭自动注册时，无对应设备身份的流量。 |
 | `decode_errors_total` | 格式错误载荷。 |
 | `ingest_failures_total` | 已接受消息的读数，或 birth/death 声明的连接转换被丢弃，以及在线状态协调产生但无法存储的断开批次。读数在平台背压时立即丢弃；其他情况在重试耗尽后（设备管理或代理不可达，或平台代理未确认发布），等待重试的发布队列已满时，或连接关闭期间丢弃。拆分为多事件的消息，其中部分事件可能已存储。clean-session 主机没有重投递，因此这些内容均丢失。供给 `SparkplugIngestDroppingData`。 |
-| `ingest_drops_total` | 按摄取被放弃的原因拆分的 `ingest_failures_total`，原因在 `reason` 中：`backpressure`（平台因某个读取方落后而拒绝；不重试）、`retry_exhausted`（重试预算用尽后 device-management 或平台消息代理仍不可达）、`queue_full`（等待重试的发布队列已满）、`shutdown`（连接或领导任期正在结束）和 `no_publisher`。每次丢弃恰好计入一个原因，并计入保持不变的 `ingest_failures_total`。每个原因自启动起即以 0 导出。供 `SparkplugIngestBackpressureDropping` 使用。 |
+| `ingest_drops_total` | 按摄取被放弃的原因拆分的 `ingest_failures_total`，原因在 `reason` 中：`backpressure`（平台因某个读取方落后而拒绝；不重试）、`retry_exhausted`（重试预算用尽后 device-management 或平台消息代理仍不可达）、`queue_full`（等待重试的发布队列已满）、`shutdown`（连接或领导任期正在结束）、`no_publisher` 和 `unplaced`（租户没有有效的分片组放置；不重试，也不是背压，因此不会触发 `SparkplugIngestBackpressureDropping`）。每次丢弃恰好计入一个原因，并计入保持不变的 `ingest_failures_total`。每个原因自启动起即以 0 导出。供 `SparkplugIngestBackpressureDropping` 使用。 |
 | `ingest_samples_shed_total` | 租户超过接入限额而丢弃的 DATA 读数，表示发送量超过层级允许值。 |
 | `tenant_deleted_dropped_total` | 租户正在删除而拒绝的流量。 |
 | `samples_too_old_dropped_total` | 时间戳早于主机接收时刻超过 366 天的读数，消息其他部分仍存储。超过这么久未变化的指标，每次 birth 都会丢弃；未设时钟、时间接近 1970 的节点全部读数会丢弃。服务警告日志列出设备。 |
