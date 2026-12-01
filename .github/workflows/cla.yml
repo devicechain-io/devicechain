@@ -15,16 +15,14 @@ on:
     types: [created]
   pull_request_target:
     types: [opened, closed, synchronize]
-  # The merge queue's batch commit. `cla` is a required check, so it must report there
-  # too; the signature was already checked on each pull request the queue admitted
-  # (the queue admits only pull requests whose required checks passed). See
-  # cla-merge-group below: it does nothing but report.
-  merge_group:
-    types: [checks_requested]
+  # The merge queue's batch commit is NOT handled here: cla-merge-group.yml reports the
+  # required `cla` check on it. Adding merge_group to this workflow made every
+  # merge-queue run fail at startup ("workflow file issue"), so the batch never got
+  # its `cla` check and the queue stalled.
 
 # Serialize so concurrent signatures don't race on the signatures file.
 concurrency:
-  group: cla-${{ github.event.pull_request.number || github.event.issue.number || github.run_id }}
+  group: cla-${{ github.event.pull_request.number || github.event.issue.number }}
   cancel-in-progress: false
 
 # Read-only by default; the one job that needs write re-grants it below. This
@@ -35,16 +33,6 @@ permissions:
   contents: read
 
 jobs:
-  # Reports the required `cla` check on a merge-queue batch commit. No token, no
-  # permissions, no checkout: the CLA was enforced on every pull request in the batch.
-  cla-merge-group:
-    name: cla
-    if: github.event_name == 'merge_group'
-    runs-on: ubuntu-latest
-    permissions: {}
-    steps:
-      - run: echo "Every pull request in this merge-queue batch passed the CLA check before it was queued."
-
   cla:
     # On the JOB, not the step: a comment that is neither a signature nor "recheck" (every review
     # and discussion comment on every PR and issue) used to start a runner whose only step was then
