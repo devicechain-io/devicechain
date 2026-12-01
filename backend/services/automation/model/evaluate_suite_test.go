@@ -16,6 +16,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -935,19 +936,43 @@ func evalSchedule(t *testing.T, st storage) {
 	require.Equal(t, []any{60.0, int32(0)}, []any{delay(r.runtime()), r.runtime().BackoffStep})
 }
 
-// Every statement an evaluation writes carries tenant_id in its text, beside whatever the tenant
-// scope adds: an automation write is never tenant-blind by construction.
+// Every statement an evaluation writes names its tenant ITSELF: the explicit tenant predicate on an
+// UPDATE or DELETE and the tenant column of an INSERT row are bound to the tenant under evaluation.
+//
+// The automatic tenant scope is taken OFF for the measurement. With it on, the scope callback adds its
+// own tenant predicate to every write, so a statement that dropped its explicit one would still be
+// scoped and the assertion could not tell. Off, a write that does not name its tenant has none, and
+// the assertion reads the BOUND value (never a substring) of that tenant in the statement's variables.
+// The explicit tenant contexts stay, as in production.
 func evalWritesNameTheirTenant(t *testing.T, st storage) {
 	fl := mixedFleet()
 	r := newRig(t, st, fl, "tenant-text", spec{})
 	var mu sync.Mutex
-	var writes []string
+	type write struct {
+		sql  string
+		vars []any
+	}
+	var writes []write
 	capture := func(db *gorm.DB) {
 		mu.Lock()
 		defer mu.Unlock()
-		writes = append(writes, db.Statement.SQL.String())
+		writes = append(writes, write{db.Statement.SQL.String(), append([]any(nil), db.Statement.Vars...)})
 	}
 	cb := r.api.RDB.Database.Callback()
+	// Take the automatic scope off the write paths. Every storage opener hands this test a database
+	// of its own (a named in-memory database, a created Postgres database), so nothing is restored.
+	for _, off := range []struct {
+		name   string
+		get    func(string) func(*gorm.DB)
+		remove func(string) error
+	}{
+		{"dc:tenant_update", cb.Update().Get, cb.Update().Remove},
+		{"dc:tenant_delete", cb.Delete().Get, cb.Delete().Remove},
+		{"dc:tenant_create", cb.Create().Get, cb.Create().Remove},
+	} {
+		require.NotNil(t, off.get(off.name), "the fixture installs %s; without it this test measures nothing", off.name)
+		require.NoError(t, off.remove(off.name))
+	}
 	require.NoError(t, cb.Create().After("gorm:create").Register("il5b:capture-create", capture))
 	require.NoError(t, cb.Update().After("gorm:update").Register("il5b:capture-update", capture))
 	require.NoError(t, cb.Delete().After("gorm:delete").Register("il5b:capture-delete", capture))
@@ -986,22 +1011,68 @@ func evalWritesNameTheirTenant(t *testing.T, st storage) {
 	defer mu.Unlock()
 	seen := map[string]int{}
 	for _, w := range writes {
-		upper := strings.ToUpper(strings.TrimSpace(w))
+		text := strings.TrimSpace(w.sql)
+		upper := strings.ToUpper(text)
 		for _, verb := range []string{"INSERT", "UPDATE", "DELETE"} {
 			if !strings.HasPrefix(upper, verb) {
 				continue
 			}
-			require.Contains(t, w, "tenant_id", "a write with no tenant in its text: %s", w)
 			for _, table := range []string{"intent_runtime", "intent_plans", "intent_events"} {
-				if strings.Contains(w, table) {
+				if strings.Contains(w.sql, table) {
 					seen[verb+" "+table]++
 				}
+			}
+			if verb == "INSERT" {
+				requireInsertNamesTenant(t, w.sql, w.vars)
+			} else {
+				requirePredicateBindsTenant(t, w.sql, w.vars)
 			}
 		}
 	}
 	require.NotZero(t, seen["UPDATE intent_runtime"], "the capture saw the fencing write")
 	require.NotZero(t, seen["INSERT intent_plans"])
 	require.NotZero(t, seen["INSERT intent_events"])
+}
+
+var tenantPredicate = regexp.MustCompile(`["`+"`"+`]?tenant_id["`+"`"+`]? = (\?|\$[0-9]+)`)
+
+// requirePredicateBindsTenant requires the WHERE clause of an UPDATE or DELETE to compare tenant_id
+// with a bound variable equal to tenantA.
+func requirePredicateBindsTenant(t *testing.T, sqlText string, vars []any) {
+	t.Helper()
+	where := strings.Index(strings.ToUpper(sqlText), " WHERE ")
+	require.GreaterOrEqual(t, where, 0, "a write with no WHERE: %s", sqlText)
+	m := tenantPredicate.FindStringSubmatchIndex(sqlText[where:])
+	require.NotNil(t, m, "no tenant_id predicate in the write: %s", sqlText)
+	ph := sqlText[where+m[2] : where+m[3]]
+	idx := strings.Count(sqlText[:where+m[2]], "?")
+	if ph != "?" {
+		n, err := strconv.Atoi(ph[1:])
+		require.NoError(t, err)
+		idx = n - 1
+	}
+	require.Less(t, idx, len(vars), "tenant_id placeholder %s has no bound value: %s", ph, sqlText)
+	require.Equal(t, tenantA, vars[idx], "the tenant predicate is bound to another value: %s", sqlText)
+}
+
+// requireInsertNamesTenant requires every row of an INSERT to carry tenantA in its tenant_id column.
+func requireInsertNamesTenant(t *testing.T, sqlText string, vars []any) {
+	t.Helper()
+	open, closeP := strings.Index(sqlText, "("), strings.Index(sqlText, ")")
+	require.True(t, open >= 0 && closeP > open, "no column list: %s", sqlText)
+	cols := strings.Split(sqlText[open+1:closeP], ",")
+	ti := -1
+	for i, c := range cols {
+		if strings.Trim(strings.TrimSpace(c), "`\"") == "tenant_id" {
+			ti = i
+		}
+	}
+	require.GreaterOrEqual(t, ti, 0, "an INSERT with no tenant_id column: %s", sqlText)
+	require.NotZero(t, len(vars))
+	require.Zero(t, len(vars)%len(cols), "variables do not tile the column list: %s", sqlText)
+	for row := 0; row*len(cols)+ti < len(vars); row++ {
+		require.Equal(t, tenantA, vars[row*len(cols)+ti], "an INSERT row bound to another tenant: %s", sqlText)
+	}
 }
 
 // ---- the reconciler's pass ----
