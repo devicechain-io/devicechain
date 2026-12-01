@@ -585,7 +585,7 @@ func (api *Api) changeControlHold(ctx context.Context, token string,
 		if _, releasing := updates["released_at"]; releasing {
 			updates["released_generation"] = generation
 		}
-		res := tx.Model(&ControlClaim{}).Where("id = ? AND released_at IS NULL", claim.ID).Updates(updates)
+		res := tx.Model(&ControlClaim{ID: claim.ID}).Where("id = ? AND released_at IS NULL", claim.ID).Updates(updates)
 		if res.Error != nil {
 			return res.Error
 		}
