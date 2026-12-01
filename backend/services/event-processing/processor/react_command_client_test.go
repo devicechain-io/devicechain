@@ -20,6 +20,7 @@ import (
 	"github.com/devicechain-io/dc-event-processing/internal/runtime"
 	"github.com/devicechain-io/dc-microservice/auth"
 	"github.com/devicechain-io/dc-microservice/config"
+	"github.com/devicechain-io/dc-microservice/control"
 	"github.com/devicechain-io/dc-microservice/svcclient"
 )
 
@@ -73,6 +74,7 @@ func TestSendClassifiesAPermanentRejection(t *testing.T) {
 		"DEVICE_NOT_FOUND", "COMMAND_NOT_IN_VOCABULARY", "PAYLOAD_SCHEMA_VIOLATION", "DEVICE_DISABLED",
 		"COMMAND_DESTRUCTIVE_REFUSED", "PAYLOAD_NOT_JSON", "METADATA_NOT_JSON", "EXPIRES_AT_INVALID", "TOKEN_IN_USE",
 		"PAYLOAD_TOO_LARGE", "METADATA_TOO_LARGE", "COMMAND_NAME_TOO_LONG", "WINDOW_AFTER_EXPIRY",
+		"CONTROL_HOLD", "CONTROL_CLAIM",
 	} {
 		t.Run(code, func(t *testing.T) {
 			sink, _ := newCommandSink(t, map[string]any{
@@ -89,6 +91,19 @@ func TestSendClassifiesAPermanentRejection(t *testing.T) {
 				t.Fatalf("the code must be relayed for the log/metric, got %q", permanent.Code)
 			}
 		})
+	}
+}
+
+// TestControlRejectionCodesArePinnedToCore pins the wire strings the permanent list recognizes to
+// the literals command-delivery will answer with, so a rename in core cannot silently change them.
+func TestControlRejectionCodesArePinnedToCore(t *testing.T) {
+	if control.CodeControlHold != "CONTROL_HOLD" || control.CodeControlClaim != "CONTROL_CLAIM" {
+		t.Fatalf("core control codes changed: %q %q", control.CodeControlHold, control.CodeControlClaim)
+	}
+	for _, code := range []string{control.CodeControlHold, control.CodeControlClaim} {
+		if !permanentRejectionCodes[code] {
+			t.Errorf("%s missing from permanentRejectionCodes", code)
+		}
 	}
 }
 
