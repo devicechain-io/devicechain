@@ -491,6 +491,34 @@ se construyen sobre esta última.
 | `jetstream_stream_used_bytes{stream}` | Bytes actuales almacenados en disco en un flujo de JetStream. |
 | `jetstream_stream_used_messages{stream}` | Número actual de mensajes en un flujo de JetStream. |
 
+### Grupos de conexiones a la base de datos {#database-pools}
+
+Todo servicio con base de datos relacional exporta estas, con el mismo prefijo `devicechain_<area>_`.
+Se leen del propio grupo de conexiones cada vez que Prometheus recoge las métricas, así que describen el
+grupo en ese momento. La etiqueta `pool` nombra el grupo: `primary` es la base de datos propia del
+servicio, `shard-<n>` una base de datos de fragmento abierta desde la configuración y `guest-<name>` una
+conexión a una base de datos de otro servicio (`guest-tsdb` de user-management, presente desde la primera vez
+que borra la telemetría de un inquilino). Cada réplica informa de sus propios grupos, así que súmelos entre
+réplicas.
+
+La que hay que vigilar es `db_pool_wait_duration_seconds_total`: su tasa es cuántos llamantes, de media,
+esperaban una conexión en lugar de usarla. Una tasa que se mantiene por encima de cero mientras
+`db_pool_in_use_connections` está en `db_pool_max_open_connections` significa que el grupo es demasiado
+pequeño para el trabajo, o que algo retiene conexiones demasiado tiempo. Una subida breve durante una
+ráfaga es normal. No hay alerta sobre estas: cuánta espera es dañina depende del servicio y de la carga,
+así que léalas junto a la latencia del propio servicio.
+
+| Métrica | Significa |
+| --- | --- |
+| `db_pool_max_open_connections{pool}` | Máximo de conexiones que este grupo puede tener abiertas a la vez: el ajuste `maxOpenConnections` del servicio o su valor por defecto. |
+| `db_pool_open_connections{pool}` | Conexiones que el grupo tiene abiertas, en uso y libres juntas. |
+| `db_pool_in_use_connections{pool}` | Conexiones entregadas y aún no devueltas. Igual a `db_pool_max_open_connections` significa que el siguiente llamante espera. |
+| `db_pool_idle_connections{pool}` | Conexiones abiertas sin llamante. |
+| `db_pool_wait_count_total{pool}` | Contador. Veces que un llamante tuvo que esperar una conexión porque el grupo estaba en su límite. |
+| `db_pool_wait_duration_seconds_total{pool}` | Contador. Tiempo total que los llamantes pasaron esperando una conexión. Su tasa es el número medio de llamantes esperando a la vez. |
+| `db_pool_closed_max_idle_total{pool}` | Contador. Conexiones cerradas porque el grupo ya tenía tantas conexiones libres como se le permite. Una tasa constante significa que el límite de libres está por debajo del de abiertas y el grupo vuelve a conectar tras cada ráfaga. |
+| `db_pool_closed_max_lifetime_total{pool}` | Contador. Conexiones cerradas al alcanzar su vida máxima de una hora. Una tasa lenta y constante es normal. |
+
 ### Cliente entre servicios {#cross-service-client}
 
 Todo servicio que llama a otro mediante el cliente compartido exporta una serie más. Es la única de aquí con

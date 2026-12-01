@@ -428,6 +428,29 @@ title: 指标参考
 | `jetstream_stream_used_bytes{stream}` | JetStream 流中当前存储的磁盘字节数。 |
 | `jetstream_stream_used_messages{stream}` | JetStream 流中当前的消息数。 |
 
+### 数据库连接池 {#database-pools}
+
+每个带关系型数据库的服务都导出这些指标，使用相同的 `devicechain_<area>_` 前缀。它们在 Prometheus
+每次抓取时直接从连接池读取，因此描述的是该时刻的连接池。`pool` 标签指明连接池：`primary` 是服务自己的数据库，
+`shard-<n>` 是根据配置打开的分片数据库，`guest-<name>` 是连接到其他服务所拥有数据库的连接（user-management 的
+`guest-tsdb`，从它首次擦除某租户的遥测数据起存在）。每个副本报告自己的连接池，因此请跨副本求和。
+
+需要关注的是 `db_pool_wait_duration_seconds_total`：其速率是平均有多少调用方在等待连接而不是在使用连接。
+若在 `db_pool_in_use_connections` 等于 `db_pool_max_open_connections` 时该速率持续高于零，说明连接池对当前工作而言太小，
+或有某处占用连接过久。突发期间短暂上升是正常的。这些指标没有告警：多少等待算有害取决于服务和负载，
+因此请结合服务自身的延迟一起阅读。
+
+| 指标 | 含义 |
+| --- | --- |
+| `db_pool_max_open_connections{pool}` | 此连接池同时可打开的最大连接数：服务的 `maxOpenConnections` 设置或其默认值。 |
+| `db_pool_open_connections{pool}` | 连接池当前打开的连接数，包括使用中和空闲的。 |
+| `db_pool_in_use_connections{pool}` | 已借出且尚未归还的连接。等于 `db_pool_max_open_connections` 表示下一个调用方需要等待。 |
+| `db_pool_idle_connections{pool}` | 没有调用方的已打开连接。 |
+| `db_pool_wait_count_total{pool}` | 计数器。因连接池已达上限，调用方不得不等待连接的次数。 |
+| `db_pool_wait_duration_seconds_total{pool}` | 计数器。调用方等待连接所花的总时间。其速率是同时等待的平均调用方数。 |
+| `db_pool_closed_max_idle_total{pool}` | 计数器。因连接池已持有允许的最多空闲连接而关闭的连接。持续的速率表示空闲上限低于打开上限，连接池在每次突发后都会重新连接。 |
+| `db_pool_closed_max_lifetime_total{pool}` | 计数器。达到一小时最长存活时间后关闭的连接。缓慢而稳定的速率是正常的。 |
+
 ### 跨服务客户端 {#cross-service-client}
 
 每个通过共享客户端调用其他服务的服务都会多导出一个系列。它是这里唯一带有自己前缀 `devicechain_svcclient_` 的系列，
