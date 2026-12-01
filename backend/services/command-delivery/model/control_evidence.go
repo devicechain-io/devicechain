@@ -6,6 +6,7 @@ package model
 import (
 	"context"
 	"database/sql"
+	"sync"
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
@@ -38,6 +39,12 @@ import (
 //  3. The ask is bounded and takes no lock. It runs before the creating transaction and before
 //     any advisory lock, under a deadline of its own, so a slow device-management costs an
 //     enqueue a bounded wait and never a held lock.
+//  4. The ask never spends the time the enqueue itself needs. It runs on a context DERIVED from
+//     the caller's and discarded afterwards; the insert runs on the caller's own. When the caller
+//     has a deadline the ask may use at most a quarter of what is left of it, and is not made at
+//     all with less than evidenceCallerFloor left (evidenceAllowance). A campaign's firing pass
+//     gives all of its batches ONE small allowance between them (campaignEvidenceBudget), so no
+//     amount of evidence reading can push a later campaign of the pass past its turn.
 
 // MaxControlEvidenceDevices is how many DISTINCT devices one evidence question may name:
 // device-management refuses more.
@@ -51,6 +58,78 @@ const (
 	controlEvidenceCallTimeout = time.Second
 	controlEvidenceBudget      = 5 * time.Second
 )
+
+// What the evidence read leaves of a caller's deadline.
+//
+// evidenceCallerShare: the read may use at most 1/evidenceCallerShare of the caller's remaining
+// time, so at least three quarters of it is left for the transaction that creates the command.
+// A caller with a deadline is typically REACT giving one action its share of a delivery deadline;
+// the insert it must still fit is one short transaction (a ceiling count and one row), or for a
+// batch a chunked insert that takes far longer than any evidence read should.
+//
+// evidenceCallerFloor: with less than this left, no question is asked at all. A quarter of it is
+// 50 ms, about the least a round trip to device-management can usefully be given; below that the
+// read would only spend time the insert needs and come back empty.
+const (
+	evidenceCallerShare = 4
+	evidenceCallerFloor = 200 * time.Millisecond
+)
+
+// campaignEvidenceShare: a tenant's firing pass may spend at most 1/campaignEvidenceShare of its
+// firing budget (campaignTenantBudget) reading evidence, across every batch and token it fires.
+// The firing budget is an admission bound between campaigns, so time spent here is time a later
+// campaign of the same pass may not get; a tenth keeps the worst case (a device-management that
+// never answers) from deferring anything the pass would otherwise have reached.
+const campaignEvidenceShare = 10
+
+// sharedEvidenceBudget is one allowance of wall-clock time drawn on by several evidence reads.
+type sharedEvidenceBudget struct {
+	mu        sync.Mutex
+	remaining time.Duration
+}
+
+func (b *sharedEvidenceBudget) left() time.Duration {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.remaining
+}
+
+func (b *sharedEvidenceBudget) spend(d time.Duration) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.remaining -= d
+}
+
+type sharedEvidenceBudgetKey struct{}
+
+// withCampaignEvidenceBudget gives everything fired under ctx one evidence allowance to share.
+func withCampaignEvidenceBudget(ctx context.Context, firingBudget time.Duration) context.Context {
+	return context.WithValue(ctx, sharedEvidenceBudgetKey{},
+		&sharedEvidenceBudget{remaining: firingBudget / campaignEvidenceShare})
+}
+
+// evidenceAllowance is how long the evidence read for one enqueue may take, and whether it may be
+// made at all. It is the smallest of the package budget, a quarter of the caller's remaining
+// time, and what is left of a shared allowance the context carries.
+func (api *Api) evidenceAllowance(ctx context.Context) (time.Duration, *sharedEvidenceBudget, bool) {
+	allowance := api.evidenceBudget()
+	if deadline, bounded := ctx.Deadline(); bounded {
+		remaining := time.Until(deadline)
+		if remaining < evidenceCallerFloor {
+			return 0, nil, false
+		}
+		allowance = min(allowance, remaining/evidenceCallerShare)
+	}
+	shared, _ := ctx.Value(sharedEvidenceBudgetKey{}).(*sharedEvidenceBudget)
+	if shared != nil {
+		left := shared.left()
+		if left <= 0 {
+			return 0, shared, false
+		}
+		allowance = min(allowance, left)
+	}
+	return allowance, shared, true
+}
 
 // ControlEffect describes the effect the evidence is about. It is the EFFECT's origin, not the
 // origin of whoever is asking: Class is exactly what the command's origin_class records, and
@@ -124,8 +203,20 @@ func (api *Api) controlEvidenceFor(ctx context.Context, path string, deviceToken
 		return nil
 	}
 	distinct := dedupeBatchTokens(deviceTokens)
-	budget, cancel := context.WithTimeout(ctx, api.evidenceBudget())
+	allowance, shared, ask := api.evidenceAllowance(ctx)
+	if !ask {
+		// No time the enqueue can spare: every device is recorded without evidence, unasked.
+		api.ControlEvidenceMetrics.record(path, evidenceUnavailable, len(distinct))
+		return nil
+	}
+	// A context of the read's own, derived from the caller's so that it ends with the request,
+	// and never handed back: the insert that follows runs on the caller's context.
+	budget, cancel := context.WithTimeout(ctx, allowance)
 	defer cancel()
+	if shared != nil {
+		started := time.Now()
+		defer func() { shared.spend(time.Since(started)) }()
+	}
 
 	evidence := make(map[string]ControlEvidence, len(distinct))
 	var recorded, unavailable, notFound int

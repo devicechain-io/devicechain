@@ -7,6 +7,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"go/ast"
 	"go/parser"
 	"go/token"
@@ -22,6 +23,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
 
 	"github.com/devicechain-io/dc-microservice/auth"
 	"github.com/devicechain-io/dc-microservice/control"
@@ -672,24 +674,240 @@ func (f readerFunc) ReadControlEvidence(ctx context.Context, devices []string, _
 
 // TestTheEvidenceReadEndsWithTheRequest: the evidence read gives up when the request does, and
 // answers no evidence rather than an error.
+//
+// The request is cancelled only once the reader is inside its call, and the read must then
+// return far sooner than its own one-second deadline would end it: a read detached from the
+// request would still come back empty, a second later, and must not pass for this.
 func TestTheEvidenceReadEndsWithTheRequest(t *testing.T) {
 	api := newTestApi(t)
+	entered := make(chan struct{})
 	api.ControlEvidence = readerFunc(func(ctx context.Context, _ []string) (ControlEvidenceAnswer, error) {
+		close(entered)
 		<-ctx.Done()
 		return ControlEvidenceAnswer{}, ctx.Err()
 	})
+	require.Equal(t, time.Second, api.evidenceCallTimeout(), "the bound this test must beat")
 	ctx, cancel := context.WithCancel(core.WithTenant(context.Background(), "A"))
+	defer cancel()
 	done := make(chan map[string]ControlEvidence, 1)
 	go func() {
 		done <- api.controlEvidenceFor(ctx, evidencePathSingle, []string{"dev-1"}, "reboot", ControlEffect{})
 	}()
+	select {
+	case <-entered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the reader was never asked")
+	}
+	cancelled := time.Now()
 	cancel()
 	select {
 	case got := <-done:
 		require.Empty(t, got)
+		require.Less(t, time.Since(cancelled), 400*time.Millisecond,
+			"the read ended on its own deadline, not with the request")
 	case <-time.After(5 * time.Second):
 		t.Fatal("the evidence read outlived its request")
 	}
+}
+
+// hangingReader never answers: it returns when its context ends, and counts its calls.
+type hangingReader struct {
+	mu    sync.Mutex
+	calls int
+}
+
+func (h *hangingReader) ReadControlEvidence(ctx context.Context, _ []string, _ string, _ ControlEffect) (ControlEvidenceAnswer, error) {
+	h.mu.Lock()
+	h.calls++
+	h.mu.Unlock()
+	<-ctx.Done()
+	return ControlEvidenceAnswer{}, ctx.Err()
+}
+
+func (h *hangingReader) asked() int {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.calls
+}
+
+// TestEvidenceLeavesTheCallersDeadlineForTheInsert: a caller with 500 ms left and a
+// device-management that never answers. The read may use a quarter of that and no more, the
+// command is then created on the caller's own context with time to spare, and it carries no
+// evidence. Without the reserve the read would run the caller's deadline out and the insert
+// would fail on a cancelled context: an enqueue lost to evidence.
+func TestEvidenceLeavesTheCallersDeadlineForTheInsert(t *testing.T) {
+	t.Run("single", func(t *testing.T) {
+		api := newTestApi(t)
+		reader := &hangingReader{}
+		api.ControlEvidence = reader
+		ctx, cancel := context.WithTimeout(as(core.WithTenant(context.Background(), "A"), personClaims()), 500*time.Millisecond)
+		defer cancel()
+		// The insert must run on the caller's context, deadline and all: never on the shorter
+		// one the evidence read was given.
+		callerDeadline, _ := ctx.Deadline()
+		var insertDeadline time.Time
+		require.NoError(t, api.RDB.Database.Callback().Create().Before("gorm:create").Register("test:insert-context", func(tx *gorm.DB) {
+			if tx.Statement.Table == "commands" {
+				insertDeadline, _ = tx.Statement.Context.Deadline()
+			}
+		}))
+		start := time.Now()
+		created, err := api.CreateCommand(ctx, &CommandCreateRequest{Token: "cmd-1", DeviceToken: "dev-1", Name: "reboot"})
+		require.NoError(t, err, "the evidence read cost the enqueue its deadline")
+		require.Equal(t, callerDeadline, insertDeadline, "the insert ran on a context other than the caller's")
+		require.Equal(t, 1, reader.asked())
+		require.NoError(t, ctx.Err(), "the caller's deadline had passed by the time the command was created")
+		require.Less(t, time.Since(start), 400*time.Millisecond)
+		require.Equal(t, CommandQueued.String(), created.Status)
+		requireNoEvidence(t, created)
+	})
+	t.Run("batch", func(t *testing.T) {
+		api := newBatchTestApi(t)
+		reader := &hangingReader{}
+		api.ControlEvidence = reader
+		ctx, cancel := context.WithTimeout(as(core.WithTenant(context.Background(), "A"), personClaims()), 800*time.Millisecond)
+		defer cancel()
+		batch, err := api.CreateCommandBatch(ctx, batchRequest("push", deviceTokens(3)))
+		require.NoError(t, err, "the evidence read cost the batch its deadline")
+		require.NoError(t, ctx.Err())
+		require.Equal(t, 3, batch.Accepted)
+		for _, c := range commandsOf(t, api, core.WithTenant(context.Background(), "A"), "push") {
+			requireNoEvidence(t, c)
+		}
+	})
+	t.Run("too little time left to ask at all", func(t *testing.T) {
+		api := newTestApi(t)
+		reader := &hangingReader{}
+		api.ControlEvidence = reader
+		metrics := observableEvidenceMetrics()
+		api.ControlEvidenceMetrics = metrics
+		ctx, cancel := context.WithTimeout(as(core.WithTenant(context.Background(), "A"), personClaims()), 150*time.Millisecond)
+		defer cancel()
+		created, err := api.CreateCommand(ctx, &CommandCreateRequest{Token: "cmd-1", DeviceToken: "dev-1", Name: "reboot"})
+		require.NoError(t, err)
+		require.Zero(t, reader.asked(), "a question was asked with less than the floor left")
+		requireNoEvidence(t, created)
+		require.Equal(t, float64(1), counterValue(t, metrics.devices, evidencePathSingle, evidenceUnavailable))
+	})
+	t.Run("the allowance", func(t *testing.T) {
+		api := &Api{}
+		free, _, ask := api.evidenceAllowance(context.Background())
+		require.True(t, ask)
+		require.Equal(t, 5*time.Second, free, "no caller deadline: the package budget")
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		bounded, _, ask := api.evidenceAllowance(ctx)
+		require.True(t, ask)
+		require.LessOrEqual(t, bounded, 500*time.Millisecond, "at most a quarter of what the caller has left")
+		require.Greater(t, bounded, 400*time.Millisecond)
+		long, cancelLong := context.WithTimeout(context.Background(), time.Hour)
+		defer cancelLong()
+		capped, _, _ := api.evidenceAllowance(long)
+		require.Equal(t, 5*time.Second, capped, "a long deadline does not raise the package budget")
+	})
+}
+
+// campaignOutcome is everything a firing pass decided, for comparison between two runs.
+type campaignOutcome struct {
+	elements map[string]string // campaign/device -> status and reason
+	commands int
+}
+
+// TestAHangingDeviceManagementDefersNoCampaign runs the same firing pass twice on a REAL,
+// advancing clock: with no evidence reader, and with one that never answers. Five campaigns are
+// due at once, each a batch of its own, and the tenant's firing budget is three seconds: evidence
+// reads left to their own one-second deadline would spend all of it by the fourth campaign and
+// push the rest to another pass (and, near their lateness limit, to MISSED). The whole pass may spend a tenth of the
+// firing budget on evidence between all its batches, so the outcome is the same as without it:
+// every campaign fires in the one pass, nothing is deferred, nothing is MISSED.
+func TestAHangingDeviceManagementDefersNoCampaign(t *testing.T) {
+	savedBudget := campaignTenantBudget
+	campaignTenantBudget = 3 * time.Second
+	defer func() { campaignTenantBudget = savedBudget }()
+
+	run := func(t *testing.T, reader ControlEvidenceReader) (campaignOutcome, time.Duration) {
+		api := newCampaignTestApi(t)
+		api.ControlEvidence = reader
+		api.GroupTargetResolver = &pagingResolver{members: []string{"a", "b"}}
+		const campaigns = 5
+		for i := 0; i < campaigns; i++ {
+			_, err := api.CreateCampaign(tenantCtx(), cronRequest("nightly-"+string(rune('a'+i)), "0 20 * * *"))
+			require.NoError(t, err)
+		}
+		tick(t, api, at("2026-06-21T22:00:00Z"), "plan")
+		// From here the scheduler's clock advances with the wall clock, so time spent reading
+		// evidence is time the firing budget sees.
+		fire := at("2026-06-22T00:00:30Z")
+		started := time.Now()
+		api.campaignNow = func() time.Time { return fire.Add(time.Since(started)) }
+		require.NoError(t, api.TickCampaigns(context.Background(), fire, "fire"))
+		took := time.Since(started)
+
+		out := campaignOutcome{elements: map[string]string{}}
+		var elements []CampaignElement
+		require.NoError(t, api.RDB.DB(tenantCtx()).Find(&elements).Error)
+		for _, e := range elements {
+			if e.DueAt.After(fire) {
+				continue // the next night's cycle, planned by this same pass and not yet due
+			}
+			out.elements[fmt.Sprintf("%d/%d/%s/%d", e.CampaignId, e.CycleId, e.DeviceToken, e.Step)] = e.Status + ":" + e.Reason.String
+		}
+		var n int64
+		require.NoError(t, api.RDB.DB(tenantCtx()).Model(&Command{}).Count(&n).Error)
+		out.commands = int(n)
+		require.Len(t, out.elements, campaigns*2)
+		return out, took
+	}
+
+	baseline, _ := run(t, nil)
+	require.Equal(t, 10, baseline.commands, "the baseline pass did not fire every campaign: the comparison would prove nothing")
+	for key, status := range baseline.elements {
+		require.NotContainsf(t, status, string(ElementPending), "baseline %s was left for another pass", key)
+	}
+
+	reader := &hangingReader{}
+	hanging, took := run(t, reader)
+	require.Equal(t, baseline, hanging, "a device-management that never answers changed what the pass did")
+	require.GreaterOrEqual(t, reader.asked(), 1, "the reader was never asked: the run proves nothing")
+	require.Less(t, reader.asked(), 5, "every batch got an allowance of its own")
+	require.Less(t, took, campaignTenantBudget, "evidence reading used up the tenant's firing budget")
+
+	var commands int
+	for _, status := range hanging.elements {
+		require.NotContains(t, status, "MISSED")
+		commands++
+	}
+	require.Equal(t, 10, commands)
+}
+
+// TestACampaignPassSharesOneEvidenceAllowance: the allowance is a tenth of the firing budget, it
+// is drawn down by the time each read really took, and once it is spent nothing more is asked.
+func TestACampaignPassSharesOneEvidenceAllowance(t *testing.T) {
+	api := newBatchTestApi(t)
+	reader := &hangingReader{}
+	api.ControlEvidence = reader
+	metrics := observableEvidenceMetrics()
+	api.ControlEvidenceMetrics = metrics
+	ctx := withCampaignEvidenceBudget(core.WithTenant(context.Background(), "A"), time.Second)
+	first, shared, ask := api.evidenceAllowance(ctx)
+	require.True(t, ask)
+	require.Equal(t, 100*time.Millisecond, first)
+	require.NotNil(t, shared)
+
+	start := time.Now()
+	require.Empty(t, api.controlEvidenceFor(ctx, evidencePathCampaign, []string{"a"}, "dim", ControlEffect{}))
+	require.Equal(t, 1, reader.asked())
+	require.Less(t, time.Since(start), 900*time.Millisecond, "the read ran to its own deadline, not the pass's allowance")
+	_, _, ask = api.evidenceAllowance(ctx)
+	require.False(t, ask, "the allowance was not drawn down")
+
+	require.Empty(t, api.controlEvidenceFor(ctx, evidencePathCampaign, []string{"b", "c"}, "dim", ControlEffect{}))
+	require.Equal(t, 1, reader.asked(), "a question was asked after the pass's allowance was spent")
+	require.Equal(t, float64(3), counterValue(t, metrics.devices, evidencePathCampaign, evidenceUnavailable))
+
+	// Another pass starts with a full allowance of its own.
+	_, _, ask = api.evidenceAllowance(withCampaignEvidenceBudget(core.WithTenant(context.Background(), "A"), time.Second))
+	require.True(t, ask)
 }
 
 // observableEvidenceMetrics builds the counter against a vector this test owns, for the reason

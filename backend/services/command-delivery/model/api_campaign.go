@@ -566,6 +566,10 @@ func dedupeStrings(in []string) []string {
 // a handful per campaign.
 func (api *Api) tickTenant(ctx context.Context, now time.Time, pass string) error {
 	deadline := api.campaignClock().Add(campaignTenantBudget)
+	// One evidence allowance for everything this pass fires for the tenant, a fraction of the
+	// firing budget: control-admission evidence must never be why a later campaign of the pass
+	// is deferred. See control_evidence.go.
+	ctx = withCampaignEvidenceBudget(ctx, campaignTenantBudget)
 	db := api.RDB.DB(ctx)
 	var campaigns []*Campaign
 	if err := db.Order("id ASC").Find(&campaigns).Error; err != nil {
