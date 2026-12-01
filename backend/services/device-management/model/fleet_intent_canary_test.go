@@ -50,17 +50,34 @@ func TestBulkChangeIntentCanary(t *testing.T) {
 			require.Empty(t, family.Metric[0].Label)
 		}
 	}
-	// An unreadable tenant must not publish a partial zero and clear the alert.
-	const hook = "test:intent-canary-sample-failure"
-	require.NoError(t, db.Callback().Row().Before("gorm:row").Register(hook, func(tx *gorm.DB) {
-		if tx.Statement.Table == "fleet_operations" {
-			tx.AddError(errors.New("sample unavailable"))
+	// An unreadable tenant must not publish a partial zero and clear the alert. Count runs the
+	// query callbacks into an *int64, so the failure lands on the canary count alone and not on
+	// the dispatch aggregation after it.
+	const hook = "test:intent-canary-count-failure"
+	injected := errors.New("canary count unavailable")
+	failTenant, failures := "", 0
+	require.NoError(t, db.Callback().Query().Before("gorm:query").Register(hook, func(tx *gorm.DB) {
+		_, isCount := tx.Statement.Dest.(*int64)
+		tenant, _ := core.TenantFromContext(tx.Statement.Context)
+		if isCount && tx.Statement.Table == "fleet_operations" && (failTenant == "" || tenant == failTenant) {
+			failures++
+			tx.AddError(injected)
 		}
 	}))
-	t.Cleanup(func() { _ = db.Callback().Row().Remove(hook) })
-	require.Error(t, api.refreshFleetMetrics(ctx))
+	t.Cleanup(func() { _ = db.Callback().Query().Remove(hook) })
+	require.ErrorIs(t, api.refreshFleetMetrics(ctx), injected)
+	require.Equal(t, 1, failures, "the first tenant's canary count fails and stops the refresh")
 	require.Equal(t, 8.0, testutil.ToFloat64(bulkMetrics.intentInitiated))
-	require.NoError(t, db.Callback().Row().Remove(hook))
+	// A later tenant's failure must not publish the earlier tenants' partial sum either.
+	require.NoError(t, db.Model(&FleetOperation{}).Where("initiator LIKE ?", "intent:%").
+		Update("initiator", "person@example.test").Error)
+	failTenant, failures = "globex", 0
+	require.ErrorIs(t, api.refreshFleetMetrics(ctx), injected)
+	require.Equal(t, 1, failures)
+	require.Equal(t, 8.0, testutil.ToFloat64(bulkMetrics.intentInitiated))
+	require.NoError(t, db.Callback().Query().Remove(hook))
+	require.NoError(t, api.refreshFleetMetrics(ctx))
+	require.Equal(t, 1.0, testutil.ToFloat64(bulkMetrics.intentInitiated))
 	for _, tenant := range []string{"acme", "globex"} {
 		require.NoError(t, api.RDB.DB(core.WithTenant(ctx, tenant)).Model(&FleetOperation{}).
 			Where("initiator LIKE ?", "intent:%").Update("initiator", "person@example.test").Error)
