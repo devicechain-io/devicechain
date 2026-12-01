@@ -182,6 +182,9 @@ READERS = [
     # graphql: client_documents_cost_test.go costs every document a first-party client
     # sends against the served SDL: the frontend's TypeScript, the SDKs' C#, every Go
     # source in backend/ (string constants that are documents) and the genqlient files.
+    # client_documents_previous_release_test.go validates the frontend's documents against
+    # the previous release's SDL (its own testdata), reading the console's codegen.ts and
+    # each exemption's probe file, all inside the frontend globs below.
     ("backend/core", "graphql", [
         SDL,
         "frontend/apps/**/*.ts",
@@ -191,7 +194,7 @@ READERS = [
         "sdks/**/*.cs",
         "backend/**/*.go",
         "backend/**/genqlient-*.graphql",
-    ], NONTEST, "graphql/client_documents_cost_test.go:81,280,283,289,303, cost_test.go:421"),
+    ], NONTEST, "graphql/client_documents_cost_test.go, client_documents_previous_release_test.go, cost_test.go:421"),
     ("backend/core", "rdb/partialupdatetest", ["backend/services/*/model/*.go", "backend/services/*/model/*/*.go"], NONTEST, "rdb/partialupdatetest/savescan_test.go:133"),
     ("backend/core", "config", [
         "deploy/opentofu/modules/traefik/main.tf",
