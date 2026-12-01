@@ -305,7 +305,10 @@ type accRun struct {
 	m         accMeasurement
 	busy      int
 	perTenant [2][]time.Duration // changed evaluations
-	evaluated map[*accIntent]int
+	// beforeReadiness is each changed evaluation up to its readiness answer, recorded even when
+	// readiness then fails, so a readiness failure does not hide what the rest of it cost.
+	beforeReadiness []time.Duration
+	evaluated       map[*accIntent]int
 }
 
 func (r *accRun) add(dst *[]time.Duration, d time.Duration) {
@@ -425,6 +428,7 @@ func (r *accRun) evaluate(f *accFixture, api *model.Api, in *accIntent, changed 
 		return
 	}
 	r.add(&r.m.previews, took)
+	r.add(&r.beforeReadiness, time.Since(start))
 	took, err = timedCall(func() error {
 		busy, err := retryBusy(func() error {
 			ready, rerr := api.IntentBulkChangeReadiness(ctx)
@@ -676,7 +680,7 @@ func TestCostAcceptance(t *testing.T) {
 		"devicesPerTenant": p.n, "intents": len(f.intents), "targetSizes": p.sizes, "full": p.full, "plant": plant,
 		"unchangedPhaseMs": unchangedWall.Milliseconds(), "changedPhaseMs": changedWall.Milliseconds(),
 		"digest": stats(run.m.digests), "unchanged": stats(run.m.unchanged), "changed": stats(run.m.changed),
-		"changedTenantA": stats(run.perTenant[0]), "changedTenantB": stats(run.perTenant[1]),
+		"changedBeforeReadiness": stats(run.beforeReadiness), "changedTenantA": stats(run.perTenant[0]), "changedTenantB": stats(run.perTenant[1]),
 		"page": stats(run.m.pages), "walk": stats(run.m.walks), "preview": stats(run.m.previews),
 		"readiness": stats(run.m.readiness), "standing": stats(run.m.standing), "intersect": stats(run.m.intersects),
 		"readBefore": stats(before), "readDuring": stats(during),

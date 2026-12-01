@@ -139,7 +139,9 @@ jobs:
   acceptance:
     if: github.event_name == 'schedule' || inputs.job == 'all' || inputs.job == 'acceptance'
     runs-on: ${{ inputs.runner || 'ubuntu-latest' }}
-    timeout-minutes: 300
+    # Measured on a 14-CPU workstation: the 1,000,000-device fixture seeds in ~8 minutes and the
+    # measured part takes ~2; the fixture is ~6.5 GB. A 4-vCPU runner is expected to take 30-45.
+    timeout-minutes: 150
     services:
       postgres:
         image: timescale/timescaledb:latest-pg16@sha256:61f891691050da6032023c01ea885730eeeba06b7c17b403e7d0b9c49c37dfe9
@@ -181,7 +183,7 @@ jobs:
         working-directory: backend/services/device-management
         run: |
           set -o pipefail
-          go test -tags integration -count=1 -p 1 -timeout 280m -v \
+          go test -tags integration -count=1 -p 1 -timeout 140m -v \
             -run 'TestCostAcceptance$' ./internal/intentseam/ 2>&1 | tee "$DC_IT_INTENT_ACCEPTANCE_REPORT/go-test.log"
 
       # A SKIP would be a green run that measured nothing.
