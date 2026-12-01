@@ -12,32 +12,36 @@ import (
 )
 
 // The manifest names exactly the tables the chain creates: the three core/rdb creates in every
-// area schema and the three the intents migration adds, in both directions. The control adds a
-// table the chain could create: it is reported ungranted, and a grant for a table that does not
-// exist is reported unknown.
+// area schema, the three the intents migration adds and the two the reconciler migration adds, in
+// both directions. The control adds a table the chain could create: it is reported ungranted, and a
+// grant for a table that does not exist is reported unknown.
 func TestTheManifestCoversTheChainExactly(t *testing.T) {
 	chain := []string{rdb.MigrationTableName(Area), "audit_events", rdb.FenceTable,
-		"intents", "intent_versions", "intent_events"}
+		"intents", "intent_versions", "intent_events", "intent_runtime", "intent_plans"}
 	ungranted, unknown := ManifestCoverage(chain, RuntimeGrants)
 	require.Empty(t, ungranted)
 	require.Empty(t, unknown)
 
-	ungranted, _ = ManifestCoverage(append(slices.Clone(chain), "intent_plans"), RuntimeGrants)
-	require.Equal(t, []string{"intent_plans"}, ungranted, "control: a table with no grant is reported")
-	_, unknown = ManifestCoverage(chain[:5], RuntimeGrants)
-	require.Equal(t, []string{"intent_events"}, unknown, "control: a grant naming no table is reported")
+	ungranted, _ = ManifestCoverage(append(slices.Clone(chain), "intent_later"), RuntimeGrants)
+	require.Equal(t, []string{"intent_later"}, ungranted, "control: a table with no grant is reported")
+	_, unknown = ManifestCoverage(chain[:7], RuntimeGrants)
+	require.Equal(t, []string{"intent_plans"}, unknown, "control: a grant naming no table is reported")
 }
 
-// Every grant is a row privilege on a table of the area's own schema, and none is DELETE: nothing
-// a serving pod does removes a row. UPDATE is granted on intents alone, and on intent_events only
-// for its note columns (TestTheManifestKeepsTheJournalsAppendOnly pins those). The migration table
-// is read-only to the runtime role, so it cannot forge an applied chain.
+// Every grant is a row privilege on a table of the area's own schema. DELETE is granted on the
+// reconciler's two tables alone (the runtime row's own lifecycle and the prune pass); nothing else
+// a serving pod does removes a row. UPDATE is granted on intents and intent_runtime as whole rows,
+// never on intent_plans, and on intent_events only for its note columns
+// (TestTheManifestKeepsTheJournalsAppendOnly pins those). The migration table is read-only to the
+// runtime role, so it cannot forge an applied chain.
 func TestTheManifestGrantsOnlyWhatServingNeeds(t *testing.T) {
 	for _, g := range RuntimeGrants {
 		for _, p := range g.Privs {
-			require.NotEqualf(t, rdb.PrivDelete, p, "%s: %v", g.Table, p)
+			if p == rdb.PrivDelete {
+				require.Containsf(t, []string{"intent_runtime", "intent_plans"}, g.Table, "%s: only the reconciler's tables are deleted from", g.Table)
+			}
 			if p == rdb.PrivUpdate {
-				require.Equal(t, "intents", g.Table, "only intents is updated as a whole row")
+				require.Containsf(t, []string{"intents", "intent_runtime"}, g.Table, "%s: only these are updated as a whole row", g.Table)
 			}
 		}
 		if g.Table != "intent_events" {

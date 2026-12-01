@@ -28,7 +28,7 @@ already bucketed, so it is cheap to scan over long ranges.
 | View | What it holds |
 | --- | --- |
 | `analytics.events` | The base event envelope: device, type, times, source |
-| `analytics.measurement_events` | Named numeric readings, with unit and data type |
+| `analytics.measurement_events` | Named readings, with unit and data type; the value is in `value` for numbers and in `text_value` for `STRING` readings |
 | `analytics.measurement_rollups` | Per-minute sum / min / max / count per device and metric |
 | `analytics.location_events` | Positions — latitude, longitude, elevation, accuracy, speed, heading. Requires the position grant; see [Position is a separate grant](#position-is-a-separate-grant) |
 | `analytics.alert_events` | Device-reported alerts |

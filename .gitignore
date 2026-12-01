@@ -113,3 +113,6 @@ frontend/.api-selftest/
 /.harborpulse-rig/
 
 /backend/cli/.gate-git-tags/
+
+# hack/intent-rig.sh: the rig's kubeconfig, saved throwaway credentials and logs (never committed)
+/.run/intent-rig/
