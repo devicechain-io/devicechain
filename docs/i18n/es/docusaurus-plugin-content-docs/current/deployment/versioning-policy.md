@@ -155,6 +155,14 @@ para uso interno del servicio de automatización de la plataforma: cada una resp
 de servicio cuyo sujeto es ese servicio, y se rechazan las personas, los miembros con ámbito limitado
 y los agentes. Promoción: **dos versiones menores después de su entrada (predeterminado)**.
 
+En **v1.11** las instantáneas de destino de flota entran en el nivel de vista previa: las consultas
+`fleetTargetSnapshot` y `fleetTargetSnapshotMembers` y la mutación `createFleetTargetSnapshot`, con
+sus tipos, su entrada y sus códigos de error dedicados (consulta
+[Instantáneas de destino de flota](../reference/graphql-api.md#fleet-target-snapshots)). Promoción:
+**dos versiones menores después de su entrada (predeterminado)**. Las tres requieren `device:read`;
+un miembro con ámbito limitado queda restringido a un grupo que su acceso nombra, y las identidades
+de agente y de servicio no pueden crear una instantánea.
+
 En **v1.10** `dcctl setup local` entra en el nivel de vista previa: los comandos `dcctl setup` y
 `dcctl setup local`, sus opciones (`--kube-context`, `--cluster`, `--compact`, `--ha`,
 `--expose-lan`, `--no-splash`), sus pantallas y sus códigos de salida (consulta

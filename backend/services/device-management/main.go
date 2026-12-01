@@ -1273,6 +1273,9 @@ func afterMicroserviceInitialized(ctx context.Context) error {
 			if err = initFleetExpirySweep(); err != nil {
 				return err
 			}
+			if err = initFleetTargetSnapshotSweep(); err != nil {
+				return err
+			}
 			if err = initFleetDriver(); err != nil {
 				return err
 			}
@@ -1427,6 +1430,11 @@ func afterMicroserviceStarted(ctx context.Context) error {
 	}
 	if err = FleetExpirySweep.Start(ctx); err != nil {
 		return err
+	}
+	if FleetTargetSnapshotSweep != nil {
+		if err = FleetTargetSnapshotSweep.Start(ctx); err != nil {
+			return err
+		}
 	}
 	if FleetDriver != nil {
 		if err = FleetDriver.Start(ctx); err != nil {
@@ -1595,6 +1603,11 @@ func beforeMicroserviceStopped(ctx context.Context) error {
 	if err := FleetExpirySweep.Stop(ctx); err != nil {
 		return err
 	}
+	if FleetTargetSnapshotSweep != nil {
+		if err := FleetTargetSnapshotSweep.Stop(ctx); err != nil {
+			return err
+		}
+	}
 	if FleetMaintenance != nil {
 		if err := FleetMaintenance.Stop(ctx); err != nil {
 			return err
@@ -1700,6 +1713,11 @@ func beforeMicroserviceTerminated(ctx context.Context) error {
 	}
 	if err := FleetExpirySweep.Terminate(ctx); err != nil {
 		return err
+	}
+	if FleetTargetSnapshotSweep != nil {
+		if err := FleetTargetSnapshotSweep.Terminate(ctx); err != nil {
+			return err
+		}
 	}
 	if FleetMaintenance != nil {
 		if err := FleetMaintenance.Terminate(ctx); err != nil {

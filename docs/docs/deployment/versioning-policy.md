@@ -151,6 +151,13 @@ platform's automation service: each answers only a service token whose subject i
 and people, scoped members and agents are refused. Promotion: **two minors after they joined
 (default)**.
 
+In **v1.11** fleet target snapshots join the preview tier: the queries `fleetTargetSnapshot` and
+`fleetTargetSnapshotMembers` and the mutation `createFleetTargetSnapshot`, with their dedicated
+types, input and error codes (see
+[Fleet target snapshots](../reference/graphql-api.md#fleet-target-snapshots)). Promotion: **two
+minors after they joined (default)**. All three require `device:read`; a scoped member is limited
+to a group its access names, and agent and service identities cannot create a snapshot.
+
 In **v1.10** `dcctl setup local` joins the preview tier: the `dcctl setup` and `dcctl setup local`
 commands, their flags (`--kube-context`, `--cluster`, `--compact`, `--ha`, `--expose-lan`,
 `--no-splash`), their
