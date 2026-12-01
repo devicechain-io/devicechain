@@ -93,7 +93,9 @@ type PageAnswer struct {
 // IntersectAnswer reports whether two frozen targets share a live device.
 type IntersectAnswer struct {
 	Rejection
-	Intersects bool
+	Intersects         bool
+	OverlapCount       int64
+	OverlapCountCapped bool
 }
 
 // frozenTarget is a resolved, lowered target.
@@ -266,14 +268,17 @@ func pageSQL(tenant, key string, t *frozenTarget, afterID int64, limit int) (str
 // intersectSQL asks whether one live device of the tenant satisfies both frozen selectors. Each
 // target's members are materialized from the scoped membership predicate before they are
 // compared, so the statement reads each target once, within the tenant, whether or not the two
-// intersect. (A single EXISTS over both selectors lets the planner walk the devices primary key of
+// intersect. The aggregate consumes at most MaxOverlapCount intersection rows;
+// the target scans retain the shipped statement timeout and concurrency budgets.
+// (A single EXISTS over both selectors lets the planner walk the devices primary key of
 // every tenant hoping to stop early, which on two disjoint targets reads the whole table.)
 func intersectSQL(tenant string, a, b *frozenTarget) (string, []any) {
 	fa, aargs := memberPredicate(tenant, a)
 	fb, bargs := memberPredicate(tenant, b)
 	q := `WITH ta AS MATERIALIZED (SELECT devices.id ` + fa + `),
-tb AS MATERIALIZED (SELECT devices.id ` + fb + `)
-SELECT EXISTS (SELECT 1 FROM ta WHERE ta.id IN (SELECT tb.id FROM tb)) AS intersects`
+tb AS MATERIALIZED (SELECT devices.id ` + fb + `),
+overlap AS MATERIALIZED (SELECT ta.id FROM ta WHERE ta.id IN (SELECT tb.id FROM tb) LIMIT ` + fmt.Sprint(MaxOverlapCount) + `)
+SELECT count(*) > 0 AS intersects, count(*) AS overlap_count FROM overlap`
 	return q, append(aargs, bargs...)
 }
 
@@ -450,26 +455,40 @@ func (s *Seam) Intersect(ctx context.Context, db *gorm.DB, a, b Target) (*Inters
 	}
 	out := &IntersectAnswer{}
 	err = s.Run(ctx, db, OpIntersect, func(tx *gorm.DB) (bool, error) {
-		fa, rej, err := resolveTarget(tx, tenant, a)
-		if err != nil || rej.Rejected {
-			out.Rejection = rej
-			return rej.Rejected, err
-		}
-		fb, rej, err := resolveTarget(tx, tenant, b)
-		if err != nil || rej.Rejected {
-			out.Rejection = rej
-			return rej.Rejected, err
-		}
-		q, args := intersectSQL(tenant, fa, fb)
-		var row struct{ Intersects bool }
-		if err := tx.Raw(q, args...).Scan(&row).Error; err != nil {
-			return false, err
-		}
-		out.Intersects = row.Intersects
-		return false, nil
+		var err error
+		out, err = intersectTargets(tx, tenant, a, b)
+		return out.Rejected, err
 	})
 	if err != nil {
 		return nil, err
 	}
+	return out, nil
+}
+
+// intersectTargets resolves both frozen versions and counts their intersection in
+// the caller's snapshot. Run owns the transaction, timeout and statement slot.
+func intersectTargets(tx *gorm.DB, tenant string, a, b Target) (*IntersectAnswer, error) {
+	out := &IntersectAnswer{}
+	fa, rej, err := resolveTarget(tx, tenant, a)
+	if err != nil || rej.Rejected {
+		out.Rejection = rej
+		return out, err
+	}
+	fb, rej, err := resolveTarget(tx, tenant, b)
+	if err != nil || rej.Rejected {
+		out.Rejection = rej
+		return out, err
+	}
+	q, args := intersectSQL(tenant, fa, fb)
+	var row struct {
+		Intersects   bool
+		OverlapCount int64
+	}
+	if err := tx.Raw(q, args...).Scan(&row).Error; err != nil {
+		return out, err
+	}
+	out.Intersects = row.Intersects
+	out.OverlapCount = row.OverlapCount
+	out.OverlapCountCapped = row.OverlapCount >= MaxOverlapCount
 	return out, nil
 }

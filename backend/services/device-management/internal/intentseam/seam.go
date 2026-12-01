@@ -63,6 +63,10 @@ const (
 	BusyWait = 2 * time.Second
 	// MaxPageRows bounds one page.
 	MaxPageRows = 1000
+	// MaxOverlapCount bounds the intersection aggregate. At this value the answer
+	// is a lower bound ("at least"), even if the true size is exactly the cap.
+	// The scan also retains IntersectTimeout and the heavy-statement limiter.
+	MaxOverlapCount = 1000
 	// PageByteBudget bounds one page's rows as they serialize, under svcclient's 1 MiB response
 	// cap with margin. Rows are fixed-size, so a 1,000-row page is about a quarter of it; the
 	// budget ends a page early only if a row ever grows.

@@ -82,12 +82,15 @@ type DigestAnswer struct {
 }
 
 // IntersectAnswer is groupTargetsIntersect's answer. Intersects is nil when the served field is
-// null, which it is when Rejected is true. The seam serves no overlap count.
+// null, which it is when Rejected is true. The optional count and cap flag are
+// both nil on an older seam; a missing size is unknown, never zero.
 type IntersectAnswer struct {
-	Rejected   bool
-	Code       *string
-	Reason     *string
-	Intersects *bool
+	Rejected           bool
+	Code               *string
+	Reason             *string
+	Intersects         *bool
+	OverlapCount       *int64
+	OverlapCountCapped *bool
 }
 
 // Seam is the part of device-management's observation seam publish uses. The real client is

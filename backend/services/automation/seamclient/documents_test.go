@@ -56,12 +56,16 @@ func TestEverySeamDocumentValidatesAgainstDeviceManagementsTenantSchema(t *testi
 	docs := Documents()
 	// Floor: the two queries publish sends are registered, under their operations.
 	byField := map[string]Document{}
+	byText := map[string]bool{}
 	for _, d := range docs {
 		byField[d.Field] = d
+		byText[d.Text] = true
 	}
 	require.Equal(t, OpDigest, byField["configurationKeyStateDigest"].Op)
 	require.Equal(t, OpIntersect, byField["groupTargetsIntersect"].Op)
-	require.Len(t, byField, len(docs), "two documents select one field")
+	require.Len(t, byField, 2, "publish uses digest and intersection")
+	require.Len(t, byText, len(docs), "every registered document has distinct text")
+	require.Len(t, docs, 3, "digest, counted intersection, legacy intersection")
 
 	s := deviceManagementTenantSchema(t)
 	for _, d := range docs {

@@ -38,16 +38,30 @@ const (
     code
     reason
     intersects
+    overlapCount
+    overlapCountCapped
+  }
+}`
+
+	legacyIntersectQuery = `query IntentSeamIntersectLegacy($a: IntentSeamTargetInput!, $b: IntentSeamTargetInput!) {
+  groupTargetsIntersect(a: $a, b: $b) {
+    rejected
+    code
+    reason
+    intersects
   }
 }`
 )
 
 var (
-	digestDocument    = Document{Op: OpDigest, Field: "configurationKeyStateDigest", Text: digestQuery}
-	intersectDocument = Document{Op: OpIntersect, Field: "groupTargetsIntersect", Text: intersectQuery}
+	digestDocument          = Document{Op: OpDigest, Field: "configurationKeyStateDigest", Text: digestQuery}
+	intersectDocument       = Document{Op: OpIntersect, Field: "groupTargetsIntersect", Text: intersectQuery}
+	legacyIntersectDocument = Document{Op: OpIntersect, Field: "groupTargetsIntersect", Text: legacyIntersectQuery}
 )
 
 // Documents is the registry: every document the client sends. The other four seam queries
 // (configurationKeyState, previewIntentBulkChange, bulkChangeGranteeStanding,
 // intentBulkChangeReadiness) join it with the slice that first calls them.
-func Documents() []Document { return []Document{digestDocument, intersectDocument} }
+func Documents() []Document {
+	return []Document{digestDocument, intersectDocument, legacyIntersectDocument}
+}

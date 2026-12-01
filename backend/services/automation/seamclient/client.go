@@ -9,7 +9,8 @@
 // 🔴 IT NEVER TURNS A NON-ANSWER INTO AN ANSWER. A seam refusal, an older device-management that
 // does not serve the seam, a transport failure, a missing or null field: each is an error, and
 // model.PhaseA refuses the publish DEPENDENCY_UNAVAILABLE. Nothing here defaults a count to zero,
-// a rejection to false or an intersection to "disjoint".
+// a rejection to false or an intersection to "disjoint". An older seam's missing
+// optional overlap size is unknown; the existence answer still decides admission.
 package seamclient
 
 import (
@@ -67,10 +68,12 @@ type digestWire struct {
 }
 
 type intersectWire struct {
-	Rejected   *bool   `json:"rejected"`
-	Code       *string `json:"code"`
-	Reason     *string `json:"reason"`
-	Intersects *bool   `json:"intersects"`
+	Rejected           *bool   `json:"rejected"`
+	Code               *string `json:"code"`
+	Reason             *string `json:"reason"`
+	Intersects         *bool   `json:"intersects"`
+	OverlapCount       *int64  `json:"overlapCount"`
+	OverlapCountCapped *bool   `json:"overlapCountCapped"`
 }
 
 // errMalformed is an answer that is missing a field the schema says is never null. It is
@@ -120,19 +123,45 @@ func (c *Client) Digest(ctx context.Context, target model.Target, key string) (m
 // is null; model.PhaseA never reads a nil as "disjoint".
 func (c *Client) Intersect(ctx context.Context, a, b model.Target) (model.IntersectAnswer, error) {
 	var w intersectWire
-	if err := c.query(ctx, intersectDocument, map[string]any{"a": targetVar(a), "b": targetVar(b)}, &w,
-		func(present bool) (bool, error) {
-			if !present {
-				return false, malformed(intersectDocument, "the field is null or absent")
-			}
-			if w.Rejected == nil {
-				return false, malformed(intersectDocument, "rejected is missing")
-			}
-			return *w.Rejected, nil
-		}); err != nil {
+	read := func(doc Document) error {
+		w = intersectWire{}
+		return c.query(ctx, doc, map[string]any{"a": targetVar(a), "b": targetVar(b)}, &w,
+			func(present bool) (bool, error) {
+				if !present {
+					return false, malformed(doc, "the field is null or absent")
+				}
+				if w.Rejected == nil {
+					return false, malformed(doc, "rejected is missing")
+				}
+				return *w.Rejected, nil
+			})
+	}
+	err := read(intersectDocument)
+	// A rolling upgrade can route this request to a schema without the optional
+	// size fields. Retry only that validation refusal, with the shipped document.
+	// No capability is cached: the next request can reach a different pod.
+	if missingOverlapFields(err) && ctx.Err() == nil {
+		err = read(legacyIntersectDocument)
+	}
+	if err != nil {
 		return model.IntersectAnswer{}, err
 	}
-	return model.IntersectAnswer{Rejected: *w.Rejected, Code: w.Code, Reason: w.Reason, Intersects: w.Intersects}, nil
+	return model.IntersectAnswer{Rejected: *w.Rejected, Code: w.Code, Reason: w.Reason, Intersects: w.Intersects,
+		OverlapCount: w.OverlapCount, OverlapCountCapped: w.OverlapCountCapped}, nil
+}
+
+func missingOverlapFields(err error) bool {
+	var gql *svcclient.GraphQLError
+	if !errors.As(err, &gql) || len(gql.Messages) == 0 {
+		return false
+	}
+	for _, m := range gql.Messages {
+		if !strings.HasPrefix(m, `Cannot query field "overlapCount" on type "GroupTargetsIntersection"`) &&
+			!strings.HasPrefix(m, `Cannot query field "overlapCountCapped" on type "GroupTargetsIntersection"`) {
+			return false
+		}
+	}
+	return true
 }
 
 // query sends doc once and decodes data[doc.Field] into out, then lets check judge it: present
