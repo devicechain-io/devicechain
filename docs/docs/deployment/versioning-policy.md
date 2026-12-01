@@ -158,6 +158,8 @@ screens and their exit statuses (see [the guided set-up](./install-terminal-ui.m
 Promotion: **two minors after it joined (default)**. `dcctl install` and `dcctl bootstrap`, which it
 runs, stay covered and are unchanged by it.
 
+The `dcctl intent list`, `dcctl intent get` and `dcctl intent versions` commands join the Preview tier with their flags and output. They require `intent:read`; scoped members and service tokens are refused. Promotion: **two minors after they joined (default)**. See [reading intents](../guides/intents.md).
+
 ## Supported upgrade paths {#upgrade-paths}
 
 - **Within a minor** (`1.4.0` to `1.4.3`) and **to the next minor** (`1.4.x` to `1.5.0`) are the supported paths.
