@@ -57,6 +57,8 @@ func tenantRowCounts() []seededLocation {
 		{"automation.intents", `automation.intents`, "tenant_id = ?", 1},
 		{"automation.intent_versions", `automation.intent_versions`, "tenant_id = ?", 1},
 		{"automation.intent_events", `automation.intent_events`, "tenant_id = ?", 1},
+		{"automation.intent_runtime", `automation.intent_runtime`, "tenant_id = ?", 1},
+		{"automation.intent_plans", `automation.intent_plans`, "tenant_id = ?", 1},
 	}
 }
 

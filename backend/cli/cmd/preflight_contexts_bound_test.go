@@ -303,6 +303,10 @@ func TestBlockedLocalPreflightPickerAndExit(t *testing.T) {
 	send("\r")
 	waitText("Continue (unavailable)", 3*time.Second)
 	waitText("kubeconfig could not be checked", time.Second)
+	// That row shows while the remaining checks still run, and keys typed then do not
+	// carry over: the finished run puts the action focus back on Recheck, by design, so
+	// that a key typed mid-run never acts on the result. Type once the summary is up.
+	waitText("Continue is unavailable while any check fails", time.Second)
 	send("\t\t\r") // Recheck -> footprint -> context picker.
 	waitText("Choose a context", 250*time.Millisecond)
 	waitText("The kubeconfig could not be read: Kubernetes contexts could not be resolved", 250*time.Millisecond)

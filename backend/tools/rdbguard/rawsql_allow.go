@@ -23,6 +23,7 @@ package rdbguard
 //     context after the checks a gorm Create runs; see core/rdb/insert_columns.go.
 //   - metering: the usage rollup, which aggregates every tenant's events into per-tenant rows
 //     under a system context, grouping and keying by tenant_id at every step.
+//   - candidates: the automation reconciler's one cross-tenant READ, which returns hints only.
 var rawSQLAllowList = []siteEntry{
 	// --- not-sql ---
 	{
@@ -47,6 +48,18 @@ var rawSQLAllowList = []siteEntry{
 	},
 
 	// --- ddl-catalog ---
+	{
+		Path: "backend/cli/bootstrap/disablearea_role.go", Func: "takeBackDropGrants", Count: 1,
+		Why: "dcctl disable-area's take-back: REVOKE <area login> FROM <instance login>, two identifiers " +
+			"quoted by pgx.Identifier.Sanitize and built only from the validated <instance>_<area> name. A " +
+			"role-membership statement: it touches no table and no tenant row",
+	},
+	{
+		Path: "backend/cli/bootstrap/disablearea_role.go", Func: "revokeAreaLoginPrivileges", Count: 1,
+		Why: "dcctl disable-area's explicit revokes: REVOKE ALL PRIVILEGES ON <kind> <identity> FROM <area login>, " +
+			"one per ACL row read from pg_shdepend via pg_identify_object, an unmapped kind refused by name. A " +
+			"privilege statement on a catalog object: it reads and writes no tenant row",
+	},
 	{
 		Path: "backend/core/test/secretstest/postgres.go", Func: "Stores", Count: 2,
 		Why: "integration-test helper only (build tag integration): CREATE SCHEMA and its cleanup's DROP SCHEMA " +
@@ -151,6 +164,16 @@ var rawSQLAllowList = []siteEntry{
 			"tenant for days older than a cutoff, on purpose and under a system context: retention by time, " +
 			"not a read or write of any one tenant's data. The predicate is the hour/day alone and is bound; " +
 			"the per-tenant record (tenant_usage_daily) is never touched",
+	},
+
+	// --- candidates ---
+	{
+		Path: "backend/services/automation/model/api_tick.go", Func: "Api.intentTickCandidates", Count: 1,
+		Why: "the reconciler's cross-tenant candidate read, under a system context declared in " +
+			"core/test/systemcontext_repo_test.go: a row_number() OVER (PARTITION BY tenant_id) ranking " +
+			"over intents LEFT JOIN intent_runtime that gorm cannot express. It selects only " +
+			"(tenant_id, intent_id) and every table reference carries tenant_id in the join; it writes " +
+			"nothing, and each acquire, renew and completion after it re-checks under that tenant's own context",
 	},
 
 	// --- tenant-write ---

@@ -95,13 +95,14 @@ func TestTheTokenIsUniquePerTenant(t *testing.T) {
 
 func TestTheChainAppendsTheIntentsSchemaOnce(t *testing.T) {
 	require.NoError(t, rdb.CheckMigrationIDs(Migrations))
-	require.Equal(t, IntentsSchemaID, Migrations[len(Migrations)-1].ID)
+	require.Equal(t, []string{BaselineID, IntentsSchemaID, IntentReconcileSchemaID}, []string{Migrations[0].ID, Migrations[1].ID, Migrations[2].ID})
+	require.Len(t, Migrations, 3)
 }
 
 func TestTheManifestValidatesForTheArea(t *testing.T) {
 	// The same shape check the migration job and a verify-only pod apply.
 	require.NoError(t, rdb.ValidateManifest(Area, RuntimeGrants))
-	tables := []string{rdb.MigrationTableName(Area), "audit_events", rdb.FenceTable, "intents", "intent_versions", "intent_events"}
+	tables := []string{rdb.MigrationTableName(Area), "audit_events", rdb.FenceTable, "intents", "intent_versions", "intent_events", "intent_runtime", "intent_plans"}
 	ungranted, unknown := ManifestCoverage(tables, RuntimeGrants)
 	require.Empty(t, ungranted)
 	require.Empty(t, unknown)
@@ -129,9 +130,9 @@ func TestTheManifestValidationRefusesABrokenManifest(t *testing.T) {
 		"no audit journal":      without("audit_events"),
 		"no erasure fence":      without(rdb.FenceTable),
 		"intents twice":         with(rdb.Grant{Table: "intents", Privs: []rdb.Priv{rdb.PrivSelect}}),
-		"a table with no priv":  with(rdb.Grant{Table: "intent_plans"}),
-		"a column delete":       with(rdb.Grant{Table: "intent_plans", Columns: map[rdb.Priv][]string{rdb.PrivDelete: {"a"}}}),
-		"update table and cols": with(rdb.Grant{Table: "intent_plans", Privs: []rdb.Priv{rdb.PrivUpdate}, Columns: map[rdb.Priv][]string{rdb.PrivUpdate: {"a"}}}),
+		"a table with no priv":  with(rdb.Grant{Table: "intent_later"}),
+		"a column delete":       with(rdb.Grant{Table: "intent_later", Columns: map[rdb.Priv][]string{rdb.PrivDelete: {"a"}}}),
+		"update table and cols": with(rdb.Grant{Table: "intent_later", Privs: []rdb.Priv{rdb.PrivUpdate}, Columns: map[rdb.Priv][]string{rdb.PrivUpdate: {"a"}}}),
 	} {
 		t.Run(name, func(t *testing.T) {
 			require.Error(t, rdb.ValidateManifest(Area, manifest))
@@ -151,16 +152,22 @@ func TestManifestCoverageSeesBothDirections(t *testing.T) {
 	require.Equal(t, []string{"intent_runtime"}, unknown)
 }
 
-// The append-only tables are append-only by privilege: no UPDATE or DELETE on intent_versions, no
-// DELETE anywhere, and on intent_events an UPDATE of the note columns only.
+// The append-only tables are append-only by privilege: no UPDATE or DELETE on intent_versions or
+// intent_events, an UPDATE of the note columns only on intent_events, and no UPDATE of any kind on
+// intent_plans (evidence is never rewritten). DELETE exists on the reconciler's tables alone.
 func TestTheManifestKeepsTheJournalsAppendOnly(t *testing.T) {
 	byTable := map[string]rdb.Grant{}
 	for _, g := range RuntimeGrants {
 		byTable[g.Table] = g
 		for _, p := range g.Privs {
-			require.NotEqual(t, rdb.PrivDelete, p, "%s: nothing in the area deletes", g.Table)
+			if p == rdb.PrivDelete {
+				require.Contains(t, []string{"intent_runtime", "intent_plans"}, g.Table, "only the reconciler deletes")
+			}
 		}
 	}
+	require.ElementsMatch(t, []rdb.Priv{rdb.PrivSelect, rdb.PrivInsert, rdb.PrivDelete}, byTable["intent_plans"].Privs, "no UPDATE: a plan is never rewritten")
+	require.Empty(t, byTable["intent_plans"].Columns)
+	require.ElementsMatch(t, []rdb.Priv{rdb.PrivSelect, rdb.PrivInsert, rdb.PrivUpdate, rdb.PrivDelete}, byTable["intent_runtime"].Privs)
 	require.ElementsMatch(t, []rdb.Priv{rdb.PrivSelect, rdb.PrivInsert}, byTable["intent_versions"].Privs)
 	require.Empty(t, byTable["intent_versions"].Columns)
 	require.ElementsMatch(t, []rdb.Priv{rdb.PrivSelect, rdb.PrivInsert}, byTable["intent_events"].Privs)
