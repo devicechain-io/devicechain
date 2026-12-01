@@ -140,6 +140,13 @@ func MqttSessionDiscriminatorsBucketName(instanceId string) string {
 	return sanitizeName(fmt.Sprintf("%s_%s", instanceId, kv.BucketMqttSessionDiscriminators))
 }
 
+// SubscriptionOccupancyBucketName is the concrete KV bucket counting each tenant's open GraphQL
+// subscriptions (core/occupancy). Instance-prefixed because its keys name tenants and an
+// allowance belongs to one instance, so two instances sharing a broker must not share a count.
+func SubscriptionOccupancyBucketName(instanceId string) string {
+	return sanitizeName(fmt.Sprintf("%s_%s", instanceId, kv.BucketSubscriptionOccupancy))
+}
+
 // PartitionPlacementBucketName is the concrete KV bucket holding an instance's mirrored placement
 // table (core/partition). Instance-prefixed: two instances sharing a broker place their tenants
 // independently, and the vpartition hash itself is keyed by the instance id.
