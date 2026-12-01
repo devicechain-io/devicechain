@@ -1034,7 +1034,7 @@ func evalWritesNameTheirTenant(t *testing.T, st storage) {
 	require.NotZero(t, seen["INSERT intent_events"])
 }
 
-var tenantPredicate = regexp.MustCompile(`["`+"`"+`]?tenant_id["`+"`"+`]? = (\?|\$[0-9]+)`)
+var tenantPredicate = regexp.MustCompile(`[\x60"]?tenant_id[\x60"]? = (\?|\$[0-9]+)`)
 
 // requirePredicateBindsTenant requires the WHERE clause of an UPDATE or DELETE to compare tenant_id
 // with a bound variable equal to tenantA.
