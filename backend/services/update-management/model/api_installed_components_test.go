@@ -418,3 +418,71 @@ func TestADeletionFactNeverTouchesAnotherTenantOrAnUnnamedIncarnation(t *testing
 	require.Empty(t, installed(t, e, "acme", "dev-1"))
 	require.Len(t, installed(t, e, "globex", "dev-1"), 1)
 }
+
+// Only a duplicate of a report that took the attempt to UPDATED repairs the installed version. A
+// redelivered or retransmitted progress report of a current assignment (DOWNLOADED, INSTALLING) is a
+// duplicate too, and must not record the target's version before the device has installed it.
+func TestADuplicateInFlightReportRecordsNothing(t *testing.T) {
+	e := newUpdateEnv(t)
+	e.availableArtifact(t, "acme", "fw-3", "3.1.0", []byte("firmware three"))
+	v, err := e.api.AssignArtifact(tenantCtx("acme"), "dev-1", "fw-3")
+	require.NoError(t, err)
+	for seq, stage := range []ota.ReportStage{ota.StageDownloaded, ota.StageInstalling} {
+		report := progress(v, uint64(seq+1), stage, "b")
+		e.mustApply(t, "acme", "dev-1", report, ota.VerdictApplied)
+		e.advance(time.Minute)
+		e.mustApply(t, "acme", "dev-1", report, ota.VerdictDuplicate)
+		require.Empty(t, installed(t, e, "acme", "dev-1"), "a duplicate %s report recorded the target's version", stage)
+	}
+	// Negative control: the duplicate of the report that reached UPDATED does record it.
+	report := running(v, 3, "b2")
+	e.mustApply(t, "acme", "dev-1", report, ota.VerdictApplied)
+	require.NoError(t, e.api.RDB.DB(tenantCtx("acme")).Where("device_token = ?", "dev-1").Delete(&DeviceInstalledComponent{}).Error)
+	e.mustApply(t, "acme", "dev-1", report, ota.VerdictDuplicate)
+	require.Equal(t, "3.1.0", installed(t, e, "acme", "dev-1")["firmware"].Version)
+}
+
+// A message with no broker append time carries no stamp: the observation falls back to the platform's
+// clock. Stored as the zero time instead, every later unstamped report would carry the same zero
+// time, never be newer than the stored row, and the device's version would never move again.
+func TestAZeroBrokerTimeFallsBackToThePlatformClock(t *testing.T) {
+	e := newUpdateEnv(t)
+	unstamped := WithObservedAt(tenantCtx("acme"), time.Time{})
+	v, err := e.api.ApplyReport(unstamped, "dev-1", inventoryOf("firmware", "1.0.0", ""))
+	require.NoError(t, err)
+	require.Equal(t, VerdictUnknownAssignment, v)
+	got := installed(t, e, "acme", "dev-1")["firmware"]
+	require.True(t, got.ObservedAt.Equal(e.clock), "stored at %v, want the platform clock %v", got.ObservedAt, e.clock)
+
+	e.advance(time.Minute)
+	_, err = e.api.ApplyReport(unstamped, "dev-1", inventoryOf("firmware", "2.0.0", ""))
+	require.NoError(t, err)
+	got = installed(t, e, "acme", "dev-1")["firmware"]
+	require.Equal(t, "2.0.0", got.Version, "a later unstamped report must still move the version")
+	require.True(t, got.ObservedAt.Equal(e.clock))
+}
+
+// A deletion fact names the incarnation deleted, and removes every incarnation up to it: a token
+// re-incarnated without a deletion fact for the old hardware must not keep that hardware's versions
+// listed once the current one is deleted. A later incarnation is not touched.
+func TestADeletionRemovesEveryEarlierIncarnation(t *testing.T) {
+	e := newUpdateEnv(t)
+	ctx := tenantCtx("acme")
+	e.mustApply(t, "acme", "dev-1", inventoryOf("firmware", "1.0.0", ""), VerdictUnknownAssignment)
+	// The same token, new hardware, and no deletion fact for incarnation 1.
+	e.devices.incarnations = map[string]uint64{"acme/dev-1": 3}
+	e.api.disabled.forget("acme/dev-1")
+	e.advance(time.Minute)
+	e.mustApply(t, "acme", "dev-1", inventoryOf("firmware", "2.0.0", ""), VerdictUnknownAssignment)
+	// A row of a later incarnation, as a replica with fresher device facts would write it.
+	require.NoError(t, e.api.recordInstalled(ctx, "dev-1", 4, "firmware", "4.0.0", "", e.clock, InstalledSourceInventory))
+	rows, err := e.api.InstalledComponents(ctx, "dev-1")
+	require.NoError(t, err)
+	require.Len(t, rows, 3)
+
+	require.NoError(t, e.api.DeviceDeleted(ctx, "dev-1", 3, e.clock))
+	rows, err = e.api.InstalledComponents(ctx, "dev-1")
+	require.NoError(t, err)
+	require.Len(t, rows, 1, "incarnations 1 and 3 must both be gone")
+	require.EqualValues(t, 4, rows[0].DeviceIncarnation, "a later incarnation survives")
+}
