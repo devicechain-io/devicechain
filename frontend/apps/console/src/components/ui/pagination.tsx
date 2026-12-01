@@ -13,6 +13,9 @@ interface PaginationProps {
     pageStart: number | null;
     pageEnd: number | null;
     totalRecords: number | null;
+    // A count-free page (no totalRecords) says whether another follows. When the server set
+    // it, it decides Next: a full last page must not offer an empty one after it.
+    hasMore?: boolean | null;
   };
   onPageChange: (n: number) => void;
   className?: string;
@@ -25,13 +28,14 @@ export function Pagination({
   className,
 }: PaginationProps) {
   const { t } = useTranslation('common');
-  const { pageStart, pageEnd, totalRecords } = pagination;
+  const { pageStart, pageEnd, totalRecords, hasMore } = pagination;
 
   const hasResults = pageEnd != null && pageStart != null && pageEnd >= pageStart;
   const prevDisabled = pageNumber <= 1;
   const nextDisabled =
-    !hasResults ||
-    (totalRecords != null && pageEnd != null && pageEnd >= totalRecords);
+    hasMore != null
+      ? !hasMore
+      : !hasResults || (totalRecords != null && pageEnd != null && pageEnd >= totalRecords);
 
   return (
     <div className={cn('flex items-center justify-between gap-4 py-1', className)}>
@@ -40,7 +44,9 @@ export function Pagination({
           ? // `count` drives the i18next plural selection (…_one / …_other) as well
             // as the {{count}} interpolation; {{start}}/{{end}} fill the range.
             t('paginationShowing', { start: pageStart, end: pageEnd, count: totalRecords })
-          : t('paginationNoResults')}
+          : hasResults && hasMore != null
+            ? t('paginationRange', { start: pageStart, end: pageEnd })
+            : t('paginationNoResults')}
       </span>
       <div className="flex items-center gap-2">
         <Button

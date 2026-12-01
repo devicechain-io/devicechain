@@ -316,12 +316,26 @@ las dos condiciones, así que la sección no aparece.
 
 ### Eventos
 
-**Eventos** enumera los 10 eventos más recientes que envió el dispositivo.
+**Eventos** es el historial de eventos almacenados del dispositivo, del más reciente al más
+antiguo, 25 por página. Encima de la tabla puedes acotarlo:
+
+- **Intervalo de tiempo**: la última hora, las últimas 24 horas, 7 días o 30 días, todo, o un
+  intervalo personalizado. Un intervalo personalizado incluye ambos extremos, y su **Hasta** abarca
+  todo el minuto que indica. Las horas están en tu zona horaria.
+- **Tipos de evento**: selecciona uno o más tipos, como **Alerta** o **Ubicación**. **Todos los
+  tipos** borra la selección.
+- **Registrados en**: elige **Activo**, **Área**, **Cliente** o **Grupo** e introduce su token para
+  ver solo los eventos registrados mientras el dispositivo estaba asignado a esa entidad.
+
+Las páginas se leen hasta el momento en que elegiste el intervalo, de modo que los eventos nuevos no
+desplazan las filas mientras paginas. Selecciona **Actualizar** para incluir los que llegaron
+después. Cambiar cualquier filtro vuelve a la primera página.
 
 <GuideShot id="device-detail-events" alt="La pestaña Eventos: una tabla con las columnas Ocurrió, Tipo y Origen. Diez filas muestran el tipo Medición y el origen http1, con las horas ocultas en esta captura. Debajo se lee 'Mostrando los 10 eventos más recientes.'" />
 
 Cada fila muestra cuándo ocurrió el evento, su tipo (por ejemplo, una medición) y el origen por el
-que llegó. Para un historial más largo, usa un panel.
+que llegó. **Supervisión → Historial de eventos** busca de la misma forma en todos los
+dispositivos que puedes leer, con un filtro para un dispositivo.
 
 ### Alarmas {#alarms}
 
