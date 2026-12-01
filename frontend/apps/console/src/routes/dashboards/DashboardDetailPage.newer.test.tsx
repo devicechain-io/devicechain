@@ -7,7 +7,7 @@
 // cannot read, so there is no editor to offer saving it back over the newer one.
 
 import i18n from '@/i18n/config';
-import { CURRENT_SCHEMA_VERSION } from '@devicechain/dashboards';
+import { CURRENT_SCHEMA_VERSION, PALETTE_SCHEMA_VERSION } from '@devicechain/dashboards';
 import { cleanup, render, screen } from '@testing-library/react';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -62,7 +62,7 @@ afterEach(cleanup);
 describe('DashboardDetailPage with a board from a newer version', () => {
   it('refuses it for an author, and never mounts the editor', async () => {
     h.authorities = ['dashboard:read', 'dashboard:write'];
-    vi.mocked(getDashboard).mockResolvedValue(stored(CURRENT_SCHEMA_VERSION + 1));
+    vi.mocked(getDashboard).mockResolvedValue(stored(PALETTE_SCHEMA_VERSION + 1));
     renderPage();
     await screen.findByText(/saved by a newer version of DeviceChain\. Upgrade this console/);
     expect(screen.queryByTestId('workspace')).toBeNull();
@@ -72,7 +72,7 @@ describe('DashboardDetailPage with a board from a newer version', () => {
   it('refuses it for a read-only member, in that member language', async () => {
     await i18n.changeLanguage('es');
     h.authorities = ['dashboard:read'];
-    vi.mocked(getPublishedDashboard).mockResolvedValue({ ...stored(CURRENT_SCHEMA_VERSION + 1), version: 1, publishedAt: '2026-10-10T00:00:00Z' });
+    vi.mocked(getPublishedDashboard).mockResolvedValue({ ...stored(PALETTE_SCHEMA_VERSION + 1), version: 1, publishedAt: '2026-10-10T00:00:00Z' });
     renderPage();
     await screen.findByText(i18n.t('dashboards:schemaTooNew'));
     expect(i18n.t('dashboards:schemaTooNew')).toMatch(/versión más reciente/);

@@ -46,6 +46,15 @@ export function commandStatusColor(status: string): string {
   return STATUS_COLORS[status] ?? UNKNOWN_COLOR;
 }
 
+// commandStatusInk is the colour a command widget draws a status in: the `--dc-command-<status>`
+// custom property when the palette in scope defines one (the operator palette does, keeping
+// colour for the statuses that need attention), else commandStatusColor's fixed colour. Internal:
+// the published commandStatusColor still returns exactly what it always did.
+export function commandStatusInk(status: string): string {
+  const key = Object.prototype.hasOwnProperty.call(STATUS_COLORS, status) ? status.toLowerCase() : 'unknown';
+  return `var(--dc-command-${key}, ${commandStatusColor(status)})`;
+}
+
 // isTerminalStatus reports whether a command has reached a state it can't leave — the
 // widget stops treating it as in-flight.
 //

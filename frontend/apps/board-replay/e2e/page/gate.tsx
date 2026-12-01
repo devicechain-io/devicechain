@@ -7,6 +7,7 @@
 //   gate.html?board=sim/<name>        a board in frontend/testdata/sim-dashboards
 //   gate.html?board=fixture/<name>    a board in e2e/fixtures (the negative control)
 //   &theme=dark                       sets `.dark` on <html>; anything else is light
+//   &palette=operator                 draws the board in the operator palette (its canvas.palette)
 //   &embed=WxH                        draws the board through the replay's embed (EmbedStage):
 //                                     a fixed WxH canvas scaled to fit the viewport
 //   &embed=WxH&reflow=1               the NEGATIVE CONTROL of the embed checks: the same board
@@ -249,7 +250,11 @@ async function main() {
     // Load every weight a widget sets BEFORE the first render, so nothing is measured in a
     // fallback face and then reflowed.
     await Promise.all(['400', '500', '600', '700'].map((w) => document.fonts.load(`${w} 16px "Inter Variable"`)));
-    const prepared = await prepare(params.get('board'), params.get('recording'));
+    let prepared = await prepare(params.get('board'), params.get('recording'));
+    if (params.get('palette') === 'operator') {
+      const { definition } = prepared;
+      prepared = { ...prepared, definition: { ...definition, canvas: { ...definition.canvas, palette: 'operator' } } };
+    }
     let embed: EmbedCase | null = null;
     const e = params.get('embed');
     if (e !== null) {

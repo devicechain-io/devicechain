@@ -109,7 +109,9 @@ cabecera. Para mostrar si llegan los datos en vivo, renderiza `HubConnectionBadg
 `useHubConnectionState(hub)`. Todos proceden de `@devicechain/widgets`. La insignia toma sus textos de
 ti, como `labels`, y la barra también (si no se los pasas, usa inglés), para que ambas sigan el idioma
 de tu aplicación. `density` anula la
-densidad con la que se creó el panel.
+densidad con la que se creó el panel, y `palette` la paleta (`operator` dibuja el panel con la paleta de
+operador, limitada al propio elemento del panel; `@devicechain/widget-sdk` exporta sus tokens como
+`OPERATOR_THEME_TOKENS` y su clase como `OPERATOR_THEME_CLASS` para un host que adapte su propia interfaz).
 
 ```tsx
 const [range, controls] = useBoardTimeRange(definition.timeRange?.defaultSeconds);

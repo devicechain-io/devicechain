@@ -6,7 +6,7 @@
 // A recorded run is pinned to its board by hash, so a board from a newer release can match the
 // recording exactly and still be one this player cannot draw. It is refused in words, not played.
 
-import { CURRENT_SCHEMA_VERSION } from '@devicechain/dashboards';
+import { CURRENT_SCHEMA_VERSION, PALETTE_SCHEMA_VERSION } from '@devicechain/dashboards';
 import { cleanup, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
@@ -23,7 +23,7 @@ import {
   stubFetch,
 } from './testing/harness';
 
-async function newerBoard(version = CURRENT_SCHEMA_VERSION + 1) {
+async function newerBoard(version = PALETTE_SCHEMA_VERSION + 1) {
   const doc = JSON.parse(boardBytes().toString('utf8'));
   doc.schemaVersion = version;
   const bytes = Buffer.from(JSON.stringify(doc));
