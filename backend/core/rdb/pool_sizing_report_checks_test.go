@@ -257,3 +257,29 @@ func TestPoolSizingCellStartable(t *testing.T) {
 	r := psGood("x", psRoleMatrix, psProfileNominal, 4, 1, 8)
 	assert.Contains(t, psFlags(r), "writers >= pool")
 }
+
+func TestPoolSizingRecommendationOnlyNamesAStartablePool(t *testing.T) {
+	// Every cell is lightly loaded and quiet; ten writers on pool 5 or pool 10 would
+	// qualify on their numbers, but a service with those settings refuses to start.
+	cell := func(name string, pool int) psResult {
+		r := psGood(name, psRoleMatrix, psProfileNominal, pool, 1, 8)
+		r.Cell.Writers = 10
+		return r
+	}
+	small, equal, big := cell("nominal/pool5", 5), cell("nominal/pool10", 10), cell("nominal/pool20", 20)
+	require.False(t, small.Cell.startable())
+	require.False(t, equal.Cell.startable())
+	require.True(t, big.Cell.startable())
+	v := psRecommend([]psResult{small, equal, big})
+	require.Len(t, v, 1)
+	assert.Equal(t, 20, v[0].Smallest)
+	// They stay measurement data: considered, and carried.
+	assert.Equal(t, []int{5, 10, 20}, v[0].Considered)
+	assert.Equal(t, []int{5, 10, 20}, v[0].Carried)
+
+	// With no startable pool in the group there is no answer.
+	v = psRecommend([]psResult{small, equal})
+	require.Len(t, v, 1)
+	assert.Zero(t, v[0].Smallest)
+	assert.Contains(t, v[0].Detail, "writers")
+}

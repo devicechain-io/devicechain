@@ -289,7 +289,8 @@ func psTolerance(best time.Duration) time.Duration {
 }
 
 // psRecommend reads the matrix cells only, and of those only the trusted ones. In each
-// group the smallest sufficient pool is the smallest that carried the load, kept callers
+// group the smallest sufficient pool is the smallest startable one (its writers below
+// the pool, which a service checks before it starts) that carried the load, kept callers
 // from queueing for a connection, and held the read tail within psTolerance of the best
 // any pool in the group reached. The queueing is the direct evidence, since it is the
 // pool's own count of callers it held up; the read tail is the cross-check (psInflation
@@ -334,13 +335,19 @@ func psRecommend(results []psResult) []psVerdict {
 			continue
 		}
 		for _, r := range cells {
+			// A cell whose writers reach its pool is measured, and its tail still sets
+			// the best above, but it is never the answer: a service with that pool and
+			// those writers refuses to start (CheckWriterCount).
+			if !r.Cell.startable() {
+				continue
+			}
 			if r.loadMet() && r.waitShare() < psWaitShareQuiet && r.ReadP99 <= psTolerance(bestR) {
 				v.Smallest = r.Cell.Pool
 				break
 			}
 		}
 		if v.Smallest == 0 {
-			v.Detail = "pools carried the load, but none without callers queueing for a connection or a read tail well over the best"
+			v.Detail = "pools carried the load, but none that a service would start with (writers below the pool) without callers queueing for a connection or a read tail well over the best"
 		}
 		out = append(out, v)
 	}
