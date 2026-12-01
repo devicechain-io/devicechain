@@ -148,8 +148,13 @@ func TestAFleetTargetSnapshotOverTheWire(t *testing.T) {
 	}
 }
 
-// TestFleetTargetSnapshotAuthorization: every door needs device:read; an agent may read and may
-// not create; a member limited to a customer cannot name a group.
+// TestFleetTargetSnapshotAuthorization: every door needs device:read; an agent and a platform
+// service may read and may not create.
+//
+// A member limited to part of the tenant is not judged here: every door first reads the snapshot
+// header under the caller's scope, and that predicate is a PostgreSQL array overlap this SQLite
+// fixture cannot evaluate. TestAScopedMemberAndFleetTargetSnapshots, on the real engine, covers
+// what such a member can create and read.
 func TestFleetTargetSnapshotAuthorization(t *testing.T) {
 	request := map[string]any{"request": map[string]any{"token": "snap", "groupToken": "fleet"}}
 	doors := map[string]struct {
@@ -207,14 +212,6 @@ func TestFleetTargetSnapshotAuthorization(t *testing.T) {
 			_, errs := execFleet(t, ctx, doors[name].query, doors[name].vars)
 			require.Empty(t, errs, name)
 		}
-	})
-	t.Run("a member limited to a customer cannot name a group", func(t *testing.T) {
-		scoped := person(auth.DeviceRead)
-		scoped.ScopeAnchors = []string{"customer:acme"}
-		ctx, _ := snapshotWireCtx(t, scoped)
-		_, errs := execFleet(t, ctx, snapshotWireCreate, request)
-		require.Len(t, errs, 1)
-		require.True(t, strings.HasPrefix(errs[0], "GROUP_NOT_FOUND|"), errs[0])
 	})
 }
 

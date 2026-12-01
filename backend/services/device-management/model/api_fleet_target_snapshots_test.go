@@ -13,6 +13,7 @@ import (
 	"github.com/devicechain-io/dc-device-management/schema"
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/entity"
+	dcgraphql "github.com/devicechain-io/dc-microservice/graphql"
 	"github.com/devicechain-io/dc-microservice/rdb/sqlitetest"
 	"github.com/stretchr/testify/require"
 )
@@ -562,4 +563,168 @@ func TestAGroupDeletedMidWalkDoesNotCompleteTheSnapshot(t *testing.T) {
 	row, err := api.fleetSnapshotRow(ctx, "snap")
 	require.NoError(t, err)
 	require.False(t, row.Complete())
+
+	// Unlike a completed snapshot, an incomplete one cannot be finished without its source:
+	// the repeat is refused, and the stored prefix is still not a target set.
+	api.fleetSnapshotLimits = fleetSnapshotLimits{chunk: 2}
+	_, err = api.CreateFleetTargetSnapshot(ctx, &FleetTargetSnapshotRequest{Token: "snap", GroupToken: "fleet"}, "alice")
+	require.Equal(t, string(RejectGroupNotFound), fleetSnapshotCode(t, err))
+	_, err = api.FleetTargetSnapshotMembers(ctx, "snap", 0, 10)
+	require.Equal(t, FleetCodeSnapshotIncomplete, fleetSnapshotCode(t, err))
+}
+
+const humidSelector = `attr["climate"] == "humid"`
+
+// redraftAsHumid points the group's editable DRAFT at the humid devices, a set disjoint from the
+// arid ones its published version selects.
+func redraftAsHumid(t *testing.T, api *Api, ctx context.Context, group string) {
+	t.Helper()
+	_, err := api.UpdateEntityGroup(ctx, group, nil, &EntityGroupUpdateRequest{Selector: dcgraphql.OptionalStringOf(humidSelector)})
+	require.NoError(t, err)
+}
+
+// 🔴 A dynamic group is walked at its PUBLISHED version's frozen selector, never at the draft.
+// Every other dynamic fixture in this file has a draft equal to what it published, so it could
+// not tell the two apart; here the draft selects a disjoint set of devices.
+func TestAFleetTargetSnapshotReadsThePublishedSelectorNotTheDraft(t *testing.T) {
+	api, ctx := newFleetSnapshotTestApi(t)
+	seedAridGroup(t, api, ctx, 3)
+	for i := 1; i <= 2; i++ {
+		seedDeviceWithClimate(t, api, ctx, fmt.Sprintf("h%03d", i), "humid")
+	}
+	redraftAsHumid(t, api, ctx, "arid")
+
+	view, err := api.CreateFleetTargetSnapshot(ctx, &FleetTargetSnapshotRequest{Token: "snap", GroupToken: "arid"}, "alice")
+	require.NoError(t, err)
+	require.Equal(t, int32(1), view.Snapshot.GroupVersion.Int32)
+	require.Equal(t, []string{"d001", "d002", "d003"}, memberTokens(allSnapshotMembers(t, api, ctx, "snap", 10)),
+		"the snapshot followed the mutable draft; it must read the frozen published version")
+}
+
+// 🔴 A version published WHILE a snapshot is being walked does not move it: the walk that died
+// is finished at the version it started on, an explicit request for that version still reads it,
+// and only a new snapshot of "the published version" reads the new one.
+func TestAPublishMidWalkDoesNotMoveASnapshotOffItsVersion(t *testing.T) {
+	api, ctx := newFleetSnapshotTestApi(t)
+	seedAridGroup(t, api, ctx, 5)
+	for i := 1; i <= 3; i++ {
+		seedDeviceWithClimate(t, api, ctx, fmt.Sprintf("h%03d", i), "humid")
+	}
+	died := errors.New("the walker died")
+	api.fleetSnapshotLimits = fleetSnapshotLimits{chunk: 2, afterChunk: func(stored int) error {
+		if stored != 2 {
+			return nil
+		}
+		redraftAsHumid(t, api, ctx, "arid")
+		v2, err := api.PublishEntityGroup(ctx, "arid", nil, nil, "test")
+		require.NoError(t, err)
+		require.Equal(t, int32(2), v2.Version)
+		return died
+	}}
+	req := &FleetTargetSnapshotRequest{Token: "snap", GroupToken: "arid"}
+	_, err := api.CreateFleetTargetSnapshot(ctx, req, "alice")
+	require.ErrorIs(t, err, died)
+
+	arid := []string{"d001", "d002", "d003", "d004", "d005"}
+	api.fleetSnapshotLimits = fleetSnapshotLimits{chunk: 2}
+	view, err := api.CreateFleetTargetSnapshot(ctx, req, "alice")
+	require.NoError(t, err)
+	require.True(t, view.Snapshot.Complete())
+	require.Equal(t, int32(1), view.Snapshot.GroupVersion.Int32, "the interrupted walk stays on the version it started on")
+	require.Equal(t, arid, memberTokens(allSnapshotMembers(t, api, ctx, "snap", 10)))
+
+	one := int32(1)
+	view, err = api.CreateFleetTargetSnapshot(ctx, &FleetTargetSnapshotRequest{Token: "pinned", GroupToken: "arid", GroupVersion: &one}, "alice")
+	require.NoError(t, err)
+	require.Equal(t, int32(1), view.Snapshot.GroupVersion.Int32)
+	require.Equal(t, arid, memberTokens(allSnapshotMembers(t, api, ctx, "pinned", 10)))
+
+	// The control: the version now published is the humid one, and a new snapshot reads it.
+	view, err = api.CreateFleetTargetSnapshot(ctx, &FleetTargetSnapshotRequest{Token: "now", GroupToken: "arid"}, "alice")
+	require.NoError(t, err)
+	require.Equal(t, int32(2), view.Snapshot.GroupVersion.Int32)
+	require.Equal(t, []string{"h001", "h002", "h003"}, memberTokens(allSnapshotMembers(t, api, ctx, "now", 10)))
+}
+
+// seedStaticFleet creates devices d1..dN and a static group "fleet" with one member edge per
+// (edge token, device) pair given.
+func seedStaticFleet(t *testing.T, api *Api, ctx context.Context, devices int, edges [][2]string) {
+	t.Helper()
+	for i := 1; i <= devices; i++ {
+		seedDeviceWithClimate(t, api, ctx, fmt.Sprintf("d%d", i), "")
+	}
+	_, err := api.CreateEntityGroup(ctx, &EntityGroupCreateRequest{Token: "fleet", MemberType: "device"})
+	require.NoError(t, err)
+	reqs := []*EntityRelationshipCreateRequest{}
+	for _, e := range edges {
+		reqs = append(reqs, &EntityRelationshipCreateRequest{Token: e[0], RelationshipType: MembershipRelationshipType,
+			SourceType: string(entity.TypeGroup), Source: "fleet", TargetType: entity.TypeDevice.String(), Target: e[1]})
+	}
+	_, err = api.CreateEntityRelationships(ctx, reqs)
+	require.NoError(t, err)
+}
+
+// 🔴 A snapshot is frozen and outlives its source. A caller whose first answer was lost repeats
+// the create; if the group has been deleted in between, the repeat must still return the
+// completed snapshot, not refuse it for a group the snapshot no longer needs.
+func TestARepeatedCreateReturnsACompletedSnapshotAfterItsGroupIsDeleted(t *testing.T) {
+	api, ctx := newFleetSnapshotTestApi(t)
+	// The group delete clears the group's alarms, which the group fixture has no table for.
+	require.NoError(t, api.RDB.Database.AutoMigrate(&Alarm{}))
+	seedStaticFleet(t, api, ctx, 2, [][2]string{{"e1", "d1"}, {"e2", "d2"}})
+	req := &FleetTargetSnapshotRequest{Token: "snap", GroupToken: "fleet"}
+	first, err := api.CreateFleetTargetSnapshot(ctx, req, "alice")
+	require.NoError(t, err)
+
+	deleted, err := api.DeleteEntityGroup(ctx, "fleet")
+	require.NoError(t, err)
+	require.True(t, deleted)
+
+	again, err := api.CreateFleetTargetSnapshot(ctx, req, "alice")
+	require.NoError(t, err, "the repeat of a completed create must not need the deleted group")
+	require.Equal(t, first.Snapshot.ID, again.Snapshot.ID)
+	require.True(t, again.Snapshot.Complete())
+	require.Equal(t, int32(2), again.DeviceCount)
+	require.Equal(t, []string{"d1", "d2"}, memberTokens(allSnapshotMembers(t, api, ctx, "snap", 10)))
+
+	// It is still the same request that is answered: another source under the token conflicts,
+	// whether or not that source exists.
+	one := int32(1)
+	for name, other := range map[string]*FleetTargetSnapshotRequest{
+		"another group":    {Token: "snap", GroupToken: "elsewhere"},
+		"a pinned version": {Token: "snap", GroupToken: "fleet", GroupVersion: &one},
+	} {
+		_, err = api.CreateFleetTargetSnapshot(ctx, other, "alice")
+		require.Equal(t, FleetCodeConflict, fleetSnapshotCode(t, err), name)
+	}
+	// And a NEW snapshot of the deleted group is refused: there is nothing left to walk.
+	_, err = api.CreateFleetTargetSnapshot(ctx, &FleetTargetSnapshotRequest{Token: "new", GroupToken: "fleet"}, "alice")
+	require.Equal(t, string(RejectGroupNotFound), fleetSnapshotCode(t, err))
+	headers, members := storedSnapshotRows(t, api)
+	require.Equal(t, int64(1), headers)
+	require.Equal(t, int64(2), members)
+}
+
+// 🔴 Nothing makes a (group, device) pair of member edges unique, so a device may be named by
+// several. It is still ONE member: the target resolver and the snapshot walk must each return
+// it once, at every page size, and agree with each other.
+func TestDuplicateMemberEdgesNameADeviceOnce(t *testing.T) {
+	want := []string{"d1", "d3", "d4"}
+	edges := [][2]string{{"e1", "d1"}, {"e1-again", "d1"}, {"e3", "d3"}, {"e3-b", "d3"}, {"e3-c", "d3"}, {"e4", "d4"}}
+	for _, size := range []int{1, 2, 3, 100} {
+		t.Run(fmt.Sprintf("page %d", size), func(t *testing.T) {
+			api, ctx := newFleetSnapshotTestApi(t)
+			seedStaticFleet(t, api, ctx, 5, edges)
+
+			resolved := walkAll(t, api, ctx, "fleet", size)
+			require.Equal(t, want, resolved, "the resolver returned a device once per edge")
+
+			api.fleetSnapshotLimits = fleetSnapshotLimits{chunk: size}
+			view, err := api.CreateFleetTargetSnapshot(ctx, &FleetTargetSnapshotRequest{Token: "snap", GroupToken: "fleet"}, "alice")
+			require.NoError(t, err)
+			require.Equal(t, int32(len(want)), view.DeviceCount)
+			require.Equal(t, resolved, memberTokens(allSnapshotMembers(t, api, ctx, "snap", size)),
+				"the snapshot and the resolver disagree about who is in the group")
+		})
+	}
 }

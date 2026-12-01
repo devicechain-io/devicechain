@@ -239,8 +239,9 @@ func sameNullInt32(a, b sql.NullInt32) bool {
 // whole walk has finished.
 //
 // It is idempotent on the token. The same token with the same source returns the same snapshot
-// and writes nothing when it is complete; when an earlier call died partway it continues that
-// walk from the stored cursor. The same token with another source is a CONFLICT.
+// and writes nothing when it is complete, also after the group it was made from is deleted;
+// when an earlier call died partway it continues that walk from the stored cursor, for which the
+// group must still exist. The same token with another source is a CONFLICT.
 //
 // A refusal carries a stable code: the group codes ResolveDeviceGroupTargets uses,
 // TARGET_TOO_LARGE for a group over the ceiling (nothing is kept), QUOTA_EXCEEDED for a tenant
@@ -270,6 +271,15 @@ func (api *Api) CreateFleetTargetSnapshot(ctx context.Context, req *FleetTargetS
 	requested := sql.NullInt32{}
 	if req.GroupVersion != nil {
 		requested = sql.NullInt32{Int32: *req.GroupVersion, Valid: true}
+	}
+
+	// A repeat of a create that already finished is answered from the snapshot alone, before
+	// the group is looked up. The snapshot is frozen and outlives its source: a caller whose
+	// first answer was lost must get the same snapshot back even if the group has been deleted
+	// since. It is read under the CALLER's context, so a member limited to part of the tenant
+	// is answered only about a snapshot it could read anyway.
+	if done, err := api.completedFleetTargetSnapshot(ctx, token, groupToken, requested); err != nil || done != nil {
+		return done, err
 	}
 
 	group, err := api.fleetSnapshotGroup(ctx, groupToken)
@@ -362,6 +372,25 @@ func (api *Api) CreateFleetTargetSnapshot(ctx context.Context, req *FleetTargetS
 	}
 	if view == nil {
 		return nil, fleetErr(FleetCodeSnapshotNotFound, "target snapshot %q expired before its walk finished", token)
+	}
+	return view, nil
+}
+
+// completedFleetTargetSnapshot answers a repeated create from a live, COMPLETE snapshot the
+// caller can read: the snapshot when the request names the source it was made from, a CONFLICT
+// when it names another, and nil when there is no such snapshot (none, expired, or still being
+// walked, which the caller then continues and for which the source must still exist).
+//
+// The stored source is compared by the group's TOKEN and the version the first request pinned.
+// A deleted group's token is retired, so the token names the same group for as long as the
+// snapshot lives.
+func (api *Api) completedFleetTargetSnapshot(ctx context.Context, token, groupToken string, requested sql.NullInt32) (*FleetTargetSnapshotView, error) {
+	view, err := api.FleetTargetSnapshotByToken(ctx, token)
+	if err != nil || view == nil || !view.Snapshot.Complete() {
+		return nil, err
+	}
+	if view.Snapshot.GroupToken != groupToken || !sameNullInt32(view.Snapshot.RequestedVersion, requested) {
+		return nil, fleetErr(FleetCodeConflict, "snapshot token %q is already used by a different request", token)
 	}
 	return view, nil
 }
@@ -471,8 +500,7 @@ func fleetSnapshotLocked(tx *gorm.DB, snapshotId uint) (*FleetTargetSnapshot, er
 // fleetSnapshotWalked is one page of the walk.
 type fleetSnapshotWalked struct {
 	members []EntityMember
-	// cursor is the row id the next page starts after: the last one WALKED, which for a static
-	// group may be an edge whose device is gone and is therefore not in members.
+	// cursor is the device row id the next page starts after.
 	cursor int64
 	// exhausted says the group has no row after cursor.
 	exhausted bool
@@ -495,34 +523,16 @@ func (api *Api) fleetSnapshotPage(ctx context.Context, tx *gorm.DB, snap *FleetT
 	walked := &fleetSnapshotWalked{cursor: snap.WalkCursor}
 
 	if !snap.GroupVersion.Valid {
-		// A static group: its member edges, by keyset on the member's row id.
-		edges := make([]EntityRelationship, 0, limit)
-		if err := tx.Model(&EntityRelationship{}).
-			// The tenant on BOTH tables: the store adds it to the edge, and nothing adds it to a
-			// table that is only joined.
-			Joins("JOIN entity_relationship_types rt ON rt.id = entity_relationships.relationship_type_id AND rt.tenant_id = entity_relationships.tenant_id").
-			Where("rt.token = ?", MembershipRelationshipType).
-			Where("entity_relationships.source_type = ?", string(entity.TypeGroup)).
-			Where("entity_relationships.source_id = ?", group.ID).
-			Where("entity_relationships.target_type = ?", group.MemberType).
-			Where("entity_relationships.target_id > ?", snap.WalkCursor).
-			Select("target_id").Order("target_id").Limit(limit).Find(&edges).Error; err != nil {
+		// A static group: the distinct devices its member edges name, by keyset on the
+		// device's row id. The identity is the device row's own (see staticGroupDevices).
+		members, err := staticGroupDevices(tx, &group, uint64(snap.WalkCursor), limit)
+		if err != nil {
 			return nil, err
 		}
-		walked.exhausted = len(edges) < limit
-		if len(edges) == 0 {
-			return walked, nil
-		}
-		ids := make([]uint, 0, len(edges))
-		for _, e := range edges {
-			ids = append(ids, e.TargetId)
-		}
-		walked.cursor = int64(ids[len(ids)-1])
-		// The identity is taken from the DEVICE row, not from the edge: an edge names a token
-		// that was copied onto it, and an edge to a device that is gone names nothing.
-		if err := tx.Model(&Device{}).Where("id IN ?", ids).Select("id", "token").Order("id").
-			Find(&walked.members).Error; err != nil {
-			return nil, err
+		walked.members = members
+		walked.exhausted = len(members) < limit
+		if n := len(members); n > 0 {
+			walked.cursor = int64(members[n-1].Id)
 		}
 		return walked, nil
 	}
