@@ -12,6 +12,7 @@ package model
 import (
 	"database/sql"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -456,19 +457,46 @@ func tickOutcomes(t *testing.T, st storage) {
 	require.NoError(t, err)
 	require.False(t, runtimeOf(t, api, tenantA, id).OwnerQualifies.Valid, "an answered null writes NULL")
 
-	// A malformed completion is refused before it touches the database.
+	// A malformed completion is refused before it touches the database. Every case is put by the
+	// live holder of a freshly acquired claim, so nothing but validation stands between it and the
+	// fencing write: the epoch matches and the claim is held. The same claim then completes, which
+	// proves it was live all along.
+	due(t, st, id)
+	c = mustAcquire(t, api, tenantA, id)
+	held := runtimeOf(t, api, tenantA, id)
+	plansBefore, eventsBefore := len(plansOf(t, api, tenantA, id)), len(eventsByID(t, api, tenantA, id))
+	touched := 0
+	api.tick.beforeFence = func(*Claim) error { touched++; return nil }
 	for name, bad := range map[string]Completion{
-		"recorded with no plan":  {Outcome: intent.OutcomeRecorded, MinIntervalSeconds: 60},
-		"unchanged with a plan":  {Outcome: intent.OutcomeUnchanged, MinIntervalSeconds: 60, Plan: &IntentPlan{}},
-		"an unknown outcome":     {Outcome: "WHATEVER", MinIntervalSeconds: 60},
-		"an empty event kind":    {Outcome: intent.OutcomeUnchanged, MinIntervalSeconds: 60, Events: []CompletionEvent{{}}},
-		"a members on dependent": {Outcome: intent.OutcomeDiscarded, MinIntervalSeconds: 60, ReplaceMembers: true},
+		"recorded with no plan":   {Outcome: intent.OutcomeRecorded, MinIntervalSeconds: 60, InputsDigest: digest(9)},
+		"recorded with no digest": {Outcome: intent.OutcomeRecorded, MinIntervalSeconds: 60, Plan: &IntentPlan{Counts: "{}"}},
+		"unchanged with a plan":   {Outcome: intent.OutcomeUnchanged, MinIntervalSeconds: 60, Plan: &IntentPlan{Counts: "{}"}},
+		"unchanged with a digest": {Outcome: intent.OutcomeUnchanged, MinIntervalSeconds: 60, InputsDigest: digest(9)},
+		"an unknown outcome":      {Outcome: "WHATEVER", MinIntervalSeconds: 60},
+		"an empty event kind":     {Outcome: intent.OutcomeUnchanged, MinIntervalSeconds: 60, Events: []CompletionEvent{{Code: "X"}}},
+		"an overlong event kind":  {Outcome: intent.OutcomeUnchanged, MinIntervalSeconds: 60, Events: []CompletionEvent{{Kind: strings.Repeat("K", 33)}}},
+		"an overlong event code":  {Outcome: intent.OutcomeUnchanged, MinIntervalSeconds: 60, Events: []CompletionEvent{{Kind: "STATUS", Code: strings.Repeat("C", 65)}}},
+		"a members on dependent":  {Outcome: intent.OutcomeDiscarded, MinIntervalSeconds: 60, ReplaceMembers: true},
 	} {
-		_, err = api.CompleteEvaluation(ctx, &Claim{TenantID: tenantA, IntentID: id}, bad)
+		_, err = api.CompleteEvaluation(ctx, c, bad)
 		require.Error(t, err, name)
+		require.NotErrorIs(t, err, ErrClaimLost, name)
+		require.Zero(t, touched, "%s: refused before the transaction opened", name)
+		require.Equal(t, held, runtimeOf(t, api, tenantA, id), name)
 	}
-	_, err = api.CompleteEvaluation(ctx, &Claim{TenantID: tenantA, IntentID: id}, Completion{Outcome: intent.OutcomeUnchanged})
+	api.tick.beforeFence = nil
+	// An interval outside the spec's bounds is no delay: refused inside the transaction, which
+	// rolls back and leaves the claim held.
+	_, err = api.CompleteEvaluation(ctx, c, Completion{Outcome: intent.OutcomeUnchanged})
 	require.Error(t, err, "an interval outside the spec's bounds is no delay")
+	require.NotErrorIs(t, err, ErrClaimLost)
+	require.Equal(t, held, runtimeOf(t, api, tenantA, id))
+	require.Len(t, plansOf(t, api, tenantA, id), plansBefore)
+	require.Len(t, eventsByID(t, api, tenantA, id), eventsBefore)
+	// Control: the same claim, well formed, completes.
+	_, err = api.CompleteEvaluation(ctx, c, outcome(intent.OutcomeUnchanged))
+	require.NoError(t, err)
+	require.False(t, runtimeOf(t, api, tenantA, id).ClaimUntil.Valid, "the control consumed the claim")
 }
 
 // A completion consumes the claim: replayed, it matches nothing and moves no counter, for a
