@@ -1610,9 +1610,6 @@ func beforeMicroserviceStopped(ctx context.Context) error {
 	if err := ControlClaimSweep.Stop(ctx); err != nil {
 		return err
 	}
-	if Api != nil {
-		Api.StopControlObservation(ctx)
-	}
 	if FleetMaintenance != nil {
 		if err := FleetMaintenance.Stop(ctx); err != nil {
 			return err
@@ -1677,6 +1674,16 @@ func beforeMicroserviceStopped(ctx context.Context) error {
 	// already shutting down (mirrors the start order). core/service walks them in exactly
 	// that order, for every service.
 	err = Svc.Stop(ctx)
+	// 🔴 THE CONTROL OBSERVER STOPS LAST OF ALL THAT COMMITS, AND BEFORE THE DATABASE CLOSES.
+	// Everything that commits a device effect has stopped by this line: the bulk-change driver,
+	// the inbound consumers, and, inside Svc.Stop, the GraphQL server with its in-flight
+	// mutations. The observer's stop judges what they queued and writes the counts once. Stopped
+	// any earlier, an effect committed afterwards would be queued for nobody and its count
+	// lost on an orderly shutdown. The database is still open: the relational manager's stop
+	// closes nothing, its terminate does. It runs whether or not Svc.Stop failed.
+	if Api != nil {
+		Api.StopControlObservation(ctx)
+	}
 	// Keep placement available to publishes until the service's managers finish stopping.
 	if stopStreamSharding != nil {
 		stopStreamSharding()
