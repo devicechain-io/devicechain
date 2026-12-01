@@ -428,6 +428,11 @@ func controlHoldReferencesOnTx(tx *gorm.DB, groupToken string, version int32) (i
 // references it, torn down when the last reference went. A scope whose group or version no
 // longer exists is skipped: its rows went with the group, and a claim on it stays readable as
 // unresolved rather than failing every later change of that claim.
+//
+// A scope that is also an access scope's published version and is rebuilt (the startup repair
+// and the sweep restore a held version an older pod tore down) changes which devices carry its
+// anchor: each device that gained or lost it is owed its new owners, queued LAST, as
+// rebuildIncompleteEnrollment does. Every caller calls this last in its transaction.
 func (api *Api) reconcileControlHoldScopesOnTx(ctx context.Context, tx *gorm.DB, refs []string) ([]membershipEviction, bool, error) {
 	affected := make([]ruleScope, 0, len(refs))
 	for _, ref := range refs {
@@ -443,7 +448,27 @@ func (api *Api) reconcileControlHoldScopesOnTx(ctx context.Context, tx *gorm.DB,
 			affected = append(affected, ruleScope{Token: token, Version: version})
 		}
 	}
-	return api.reconcileEnrollmentOnTx(ctx, tx, affected)
+	if len(affected) == 0 {
+		return nil, false, nil
+	}
+	// The families first (reconcileEnrollmentOnTx takes the same locks, re-entrantly), so the
+	// access members read before the rebuild are the ones it starts from.
+	if err := api.lockAffectedFamiliesOnTx(ctx, tx, affected); err != nil {
+		return nil, false, err
+	}
+	before, err := api.accessMembersSnapshotOnTx(tx, affected)
+	if err != nil {
+		return nil, false, err
+	}
+	evictions, changed, err := api.reconcileEnrollmentOnTx(ctx, tx, affected)
+	if err != nil {
+		return nil, false, err
+	}
+	// LAST: no more locks after taking ownership outbox row locks.
+	if err := api.queueAccessMembershipChangesOnTx(tx, before); err != nil {
+		return nil, false, err
+	}
+	return evictions, changed, nil
 }
 
 // PlaceControlHold places a control hold on a device or a published group version, held by the

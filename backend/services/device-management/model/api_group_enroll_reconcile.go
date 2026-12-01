@@ -12,7 +12,6 @@ import (
 
 	"github.com/devicechain-io/dc-device-management/internal/selector"
 	"github.com/devicechain-io/dc-microservice/core"
-	"github.com/devicechain-io/dc-microservice/entity"
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/rs/zerolog/log"
 	"gorm.io/gorm"
@@ -218,6 +217,10 @@ func (api *Api) rebuildIncompleteEnrollment(ctx context.Context, ref EntityGroup
 		if err != nil {
 			return err
 		}
+		access, err := api.accessMembersSnapshotOnTx(tx, []ruleScope{{Token: group.Token, Version: ref.SelectorVersion}})
+		if err != nil {
+			return err
+		}
 		if evictIds, err = api.registerGroupVersionOnTx(ctx, tx, group, frozen, keys); err != nil {
 			return err
 		}
@@ -231,13 +234,8 @@ func (api *Api) rebuildIncompleteEnrollment(ctx context.Context, ref EntityGroup
 				added++
 			}
 		}
-		access, err := accessReferenceOnTx(tx, group.Token, ref.SelectorVersion)
-		if err != nil || !access || frozen.MemberType != string(entity.TypeDevice) {
-			return err
-		}
 		// LAST: no more locks after taking ownership outbox row locks.
-		_, err = queueOwnershipOnTx(tx, symmetricDifference(before, after))
-		return err
+		return api.queueAccessMembershipChangesOnTx(tx, access)
 	})
 	if err != nil {
 		return false, 0, err

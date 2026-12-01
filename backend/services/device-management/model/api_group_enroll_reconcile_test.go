@@ -28,9 +28,13 @@ type enrollmentRepairFixture struct {
 //
 // pin names what references the version: "refs" (nothing but its own reverse index), "rule" or
 // "access". "refs" and a pin suffixed "+keys" lose only the creation marker; a bare "rule" or
-// "access" loses the whole reverse index, the selector's "retired" key included.
+// "access" loses the whole reverse index, the selector's "retired" key included. A pin suffixed
+// "+hold" is also held by a live control hold, placed while the version was complete, and loses
+// only its selector key's row: the creation marker stays (the caller sets the control clock).
 func seedEnrollmentRepair(t *testing.T, api *Api, ctx context.Context, pin string) enrollmentRepairFixture {
 	t.Helper()
+	held := strings.HasSuffix(pin, "+hold")
+	pin = strings.TrimSuffix(pin, "+hold")
 	keepKeys := pin == "refs" || strings.HasSuffix(pin, "+keys")
 	pin = strings.TrimSuffix(pin, "+keys")
 	g := createDynamicGroup(t, api, ctx, "fresh", `!("retired" in attr)`)
@@ -44,11 +48,18 @@ func seedEnrollmentRepair(t *testing.T, api *Api, ctx context.Context, pin strin
 	if pin == "rule" {
 		require.NoError(t, api.RDB.DB(ctx).Create(&DetectionRuleScopeRef{DeviceProfileId: g.ID, RuleToken: "r", GroupToken: g.Token, GroupVersion: v.Version}).Error)
 	}
+	if held {
+		_, err = api.PlaceControlHold(ctx, groupHold(g.Token, v.Version))
+		require.NoError(t, err)
+	}
 	d := seedDevice(t, api, ctx, "after-register")
 	require.True(t, isMemberOf(t, api, ctx, "device", d, g.ID, v.Version))
 	require.NoError(t, api.RDB.DB(ctx).Unscoped().Where("group_id = ? AND selector_version = ?", g.ID, v.Version).Delete(&EntityGroupMembership{}).Error)
 	q := api.RDB.DB(ctx).Unscoped().Where("group_id = ? AND selector_version = ?", g.ID, v.Version)
-	if keepKeys {
+	switch {
+	case held:
+		q = q.Where("facet_key = ?", "retired")
+	case keepKeys:
 		q = q.Where("facet_key = ?", createEnrollFacetKey)
 	}
 	require.NoError(t, q.Delete(&EntityGroupFacetRef{}).Error)
@@ -67,7 +78,7 @@ func seedEnrollmentRepair(t *testing.T, api *Api, ctx context.Context, pin strin
 		require.False(t, isMemberOf(t, api, ctx, "device", id, g.ID, v.Version), "negative control: membership is missing before reconcile")
 	}
 	require.NoError(t, api.RDB.DB(ctx).Where("1 = 1").Delete(&PendingOwnershipFact{}).Error)
-	return enrollmentRepairFixture{g, v.Version, []uint{d, raw.ID}, stale, !keepKeys}
+	return enrollmentRepairFixture{g, v.Version, []uint{d, raw.ID}, stale, held || !keepKeys}
 }
 
 func assertEnrollmentRepair(t *testing.T, api *Api, ctx context.Context, f enrollmentRepairFixture) {
@@ -152,6 +163,42 @@ func TestReconcileMembershipEnrollment(t *testing.T) {
 			require.Equal(t, beforeMembers, afterMembers)
 			require.Equal(t, queued, afterQueue, "idempotent: facts are not requeued")
 			assertEnrollmentFollowsRetired(t, api, ctx, f)
+		})
+	}
+}
+
+// An incomplete version that is both an access scope's published version and held is rebuilt
+// by the held-version route: startup restores held versions before the ordinary repair, which
+// then finds the index complete, and the claims sweep restores them on its own. That rebuild
+// owes device-state an ownership fact for every device that gained or lost the anchor, the
+// stale member it drops included, exactly as the ordinary rebuild does.
+func TestHeldAccessScopeRebuildQueuesOwnership(t *testing.T) {
+	for _, repairer := range []string{"startup", "sweep"} {
+		t.Run(repairer, func(t *testing.T) {
+			controlClock(t)
+			api, ctx := newScopingTestApi(t)
+			f := seedEnrollmentRepair(t, api, ctx, "access+hold")
+			require.Equal(t, []string{createEnrollFacetKey}, facetKeysOf(t, api, ctx, f.group.Token, f.version),
+				"negative control: the selector key's row is gone, the marker stays")
+			var pending int64
+			require.NoError(t, api.RDB.DB(ctx).Model(&PendingOwnershipFact{}).Count(&pending).Error)
+			require.Zero(t, pending, "negative control: no ownership fact is pending")
+			if repairer == "sweep" {
+				n, err := api.SweepExpiredControlClaims(ctx)
+				require.NoError(t, err)
+				require.Zero(t, n)
+			} else {
+				require.NoError(t, api.ReconcileMembershipEnrollment(context.Background()))
+			}
+			assertEnrollmentRepair(t, api, ctx, f)
+			var queued []PendingOwnershipFact
+			require.NoError(t, api.RDB.DB(ctx).Order("device_id").Find(&queued).Error)
+			var ids []uint
+			for _, row := range queued {
+				ids = append(ids, row.DeviceId)
+			}
+			require.ElementsMatch(t, append(append([]uint{}, f.missing...), f.stale), ids,
+				"every device that gained or lost the anchor is owed its owners")
 		})
 	}
 }
