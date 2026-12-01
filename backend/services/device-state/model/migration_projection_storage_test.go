@@ -26,11 +26,13 @@ func TestProjectionStorageCoversEveryHotTable(t *testing.T) {
 
 // The migration is appended after the existing chain and never edits it: the inactivity alarm
 // time restore (20261106120000) and its final pass (20261107120000) follow it, then the
-// incarnation and text columns, then the digest, sibling and text storage tuning.
+// incarnation and text columns, then the digest, sibling and text storage tuning, then the
+// sibling's in-heap storage for the off-row writer.
 func TestProjectionStorageMigrationOrderIsPreserved(t *testing.T) {
 	want := []string{
 		"20261104120000", "20261106120000", "20261107120000", "20261115120000",
 		"20261123120000", "20261128120000", "20261128120100", "20261128120200",
+		"20261201120000",
 	}
 	require.GreaterOrEqual(t, len(Migrations), len(want))
 	for i, id := range want {

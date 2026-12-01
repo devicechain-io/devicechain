@@ -106,13 +106,15 @@ const unreferencedTextBatch = 500
 // ReconcileUnreferencedTexts deletes, within the context's tenant, every long-text sibling
 // that no retained reading names (see retainedLongTexts), and reports how many it deleted.
 //
-// It exists for the rolling upgrade. A pod that predates the sibling deletes a device's
-// parent row and every child it knows of, but not latest_measurement_texts, so a sibling a
-// new pod wrote survives the device. The orphan sweep pages device_states, so a sibling
-// whose parent is gone is invisible to it; this pass pages the sibling table instead.
-// A sibling that outlived its reading in any other way (the reading turned numeric under an
-// old writer, a replacement device never reported that name) is just as unservable and goes
-// the same way.
+// It is the sibling table's garbage collection. The writer stores long text off-row and
+// never deletes a sibling itself, so a reading that turns short or numeric leaves its sibling
+// unreferenced, and so does a device deleted by a pod that predates the sibling (it deletes
+// the parent row and every child it knows of, but not latest_measurement_texts). The orphan
+// sweep pages device_states, so a sibling whose parent is gone is invisible to it; this pass
+// pages the sibling table instead. A sibling that outlived its reading in any other way (a
+// replacement device never reported that name) is just as unservable and goes the same way.
+// Each transaction handles at most unreferencedTextBatch siblings, and a pass that finds
+// nothing deletes nothing, so it is bounded per transaction and idempotent.
 //
 // It keeps the parentless deletion's two-statement protocol: candidates are locked first,
 // and the reference check is a SEPARATE later statement, so it sees a writer that committed
