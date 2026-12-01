@@ -678,7 +678,8 @@ func (api *Api) ReleaseControlHold(ctx context.Context, token string) (*ControlC
 // still stands on it. Nothing a claim READ does repairs that. This pass does, so the damage is
 // bounded: a held version's membership can be missing for at most one sweep interval after an
 // older pod tore it down (and is restored at once by a renewal or a new placement on it).
-// Once no pod of the previous release remains, step 2 finds nothing to do and costs two reads.
+// Once no pod of the previous release remains, step 2 finds nothing to do and costs two reads
+// plus one frozen-selector load per held version (tornDownHeldScopesOnTx).
 //
 // It returns how many claims it marked EXPIRED; a caller with more lapsed claims to mark calls
 // again. A return of zero does NOT mean the tenant needs no further passes: step 2 has to run
@@ -717,7 +718,7 @@ func (api *Api) SweepExpiredControlClaims(ctx context.Context) (int, error) {
 			marked = int(res.RowsAffected)
 		}
 		// Re-assert what is still held. No claim row changes here, so the generation does not move.
-		torn, err := tornDownHeldScopesOnTx(tx)
+		torn, err := api.tornDownHeldScopesOnTx(tx.Statement.Context, tx)
 		if err != nil {
 			return err
 		}
@@ -751,7 +752,7 @@ func (api *Api) restoreHeldGroupVersions(ctx context.Context) (int, error) {
 	var changed bool
 	err := api.runControlClaimTx(controlFactContext(ctx), true, func(tx *gorm.DB, _ time.Time) error {
 		restored, evictions, changed = 0, nil, false
-		torn, err := tornDownHeldScopesOnTx(tx)
+		torn, err := api.tornDownHeldScopesOnTx(tx.Statement.Context, tx)
 		if err != nil || len(torn) == 0 {
 			return err
 		}
@@ -776,32 +777,58 @@ func heldGroupScopeRefs(db *gorm.DB) ([]string, error) {
 	return refs, err
 }
 
-// tornDownHeldScopesOnTx returns the held group versions whose reverse index is not there: the
-// ones a pod that does not count holds tore down. Two reads whatever the tenant's size; the
-// rebuild is paid only for a version actually found missing.
+// tornDownHeldScopesOnTx returns the held group versions whose reverse index is not complete:
+// the ones a pod that does not count holds tore down, or left with part of the index. Two reads
+// whatever the tenant's size, then, for each held version that has any index row, its frozen
+// selector (two reads and a compile) to learn which keys it must have; the rebuild is paid only
+// for a version actually found incomplete.
 //
-// The creation marker (createEnrollFacetKey) does not count as a reverse index: a version
+// 🔴 Complete means a row for EVERY key the frozen selector references, as scopeMaterializedOnTx
+// judges it. A row under one key is not enrollment of a selector that references two: attribute
+// maintenance (recomputeMembershipForAttr) finds no row for the other, so a write to it would
+// never move the membership. Nor is the creation marker (createEnrollFacetKey): a version
 // holding only the marker, as an enrollment repair that does not rebuild leaves it, has no row
-// for its selector's attribute keys, so its membership would never move again. Such a version
-// is returned too, and reconcileEnrollmentOnTx (scopeMaterializedOnTx) rebuilds it in full.
-func tornDownHeldScopesOnTx(tx *gorm.DB) ([]string, error) {
+// for any of its selector's keys. Such versions are returned too, and reconcileEnrollmentOnTx
+// (which applies the same scopeMaterializedOnTx judgement) rebuilds them in full.
+func (api *Api) tornDownHeldScopesOnTx(ctx context.Context, tx *gorm.DB) ([]string, error) {
 	held, err := heldGroupScopeRefs(tx)
 	if err != nil || len(held) == 0 {
 		return nil, err
 	}
-	var enrolled []EntityGroupFacetRef
+	var rows []EntityGroupFacetRef
 	if err := tx.Model(&EntityGroupFacetRef{}).Where("facet_key <> ?", createEnrollFacetKey).
-		Distinct("group_token", "selector_version").Find(&enrolled).Error; err != nil {
+		Distinct("group_token", "selector_version", "facet_key").Find(&rows).Error; err != nil {
 		return nil, err
 	}
-	materialized := make(map[string]bool, len(enrolled))
-	for _, e := range enrolled {
-		materialized[controlGroupScopeRef(e.GroupToken, e.SelectorVersion)] = true
+	indexed := make(map[string][]string, len(rows))
+	for _, r := range rows {
+		ref := controlGroupScopeRef(r.GroupToken, r.SelectorVersion)
+		indexed[ref] = append(indexed[ref], r.FacetKey)
 	}
 	var torn []string
 	for _, ref := range held {
-		if !materialized[ref] {
+		have := indexed[ref]
+		if len(have) == 0 {
 			torn = append(torn, ref)
+			continue
+		}
+		token, version, ok := parseControlGroupScopeRef(ref)
+		if !ok {
+			torn = append(torn, ref) // reconcileControlHoldScopesOnTx reports it
+			continue
+		}
+		_, _, want, err := api.loadGroupVersionForScoping(ctx, tx, token, version)
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			continue // the group or version is gone; its teardown removes the rows
+		}
+		if err != nil {
+			return nil, err
+		}
+		for _, key := range want {
+			if key != createEnrollFacetKey && !slices.Contains(have, key) {
+				torn = append(torn, ref)
+				break
+			}
 		}
 	}
 	return torn, nil

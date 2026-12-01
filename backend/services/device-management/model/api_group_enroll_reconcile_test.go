@@ -6,6 +6,7 @@ package model
 import (
 	"context"
 	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/devicechain-io/dc-device-management/internal/selector"
@@ -17,12 +18,21 @@ type enrollmentRepairFixture struct {
 	version int32
 	missing []uint
 	stale   uint
+	// rebuilt: the version lost its whole reverse index, so the repair must rebuild it by a
+	// full registration (which also drops the stale positive) rather than add rows.
+	rebuilt bool
 }
 
 // Build the real registration/create state, then remove precisely what an old pod
 // could have missed. The direct insert represents an entity predating enrollment.
+//
+// pin names what references the version: "refs" (nothing but its own reverse index), "rule" or
+// "access". "refs" and a pin suffixed "+keys" lose only the creation marker; a bare "rule" or
+// "access" loses the whole reverse index, the selector's "retired" key included.
 func seedEnrollmentRepair(t *testing.T, api *Api, ctx context.Context, pin string) enrollmentRepairFixture {
 	t.Helper()
+	keepKeys := pin == "refs" || strings.HasSuffix(pin, "+keys")
+	pin = strings.TrimSuffix(pin, "+keys")
 	g := createDynamicGroup(t, api, ctx, "fresh", `!("retired" in attr)`)
 	v, err := api.PublishEntityGroup(ctx, g.Token, nil, nil, "tester")
 	require.NoError(t, err)
@@ -38,7 +48,7 @@ func seedEnrollmentRepair(t *testing.T, api *Api, ctx context.Context, pin strin
 	require.True(t, isMemberOf(t, api, ctx, "device", d, g.ID, v.Version))
 	require.NoError(t, api.RDB.DB(ctx).Unscoped().Where("group_id = ? AND selector_version = ?", g.ID, v.Version).Delete(&EntityGroupMembership{}).Error)
 	q := api.RDB.DB(ctx).Unscoped().Where("group_id = ? AND selector_version = ?", g.ID, v.Version)
-	if pin == "refs" {
+	if keepKeys {
 		q = q.Where("facet_key = ?", createEnrollFacetKey)
 	}
 	require.NoError(t, q.Delete(&EntityGroupFacetRef{}).Error)
@@ -57,20 +67,36 @@ func seedEnrollmentRepair(t *testing.T, api *Api, ctx context.Context, pin strin
 		require.False(t, isMemberOf(t, api, ctx, "device", id, g.ID, v.Version), "negative control: membership is missing before reconcile")
 	}
 	require.NoError(t, api.RDB.DB(ctx).Where("1 = 1").Delete(&PendingOwnershipFact{}).Error)
-	return enrollmentRepairFixture{g, v.Version, []uint{d, raw.ID}, stale}
+	return enrollmentRepairFixture{g, v.Version, []uint{d, raw.ID}, stale, !keepKeys}
 }
 
 func assertEnrollmentRepair(t *testing.T, api *Api, ctx context.Context, f enrollmentRepairFixture) {
 	t.Helper()
-	for _, id := range append(append([]uint{}, f.missing...), f.stale) {
+	for _, id := range f.missing {
 		require.True(t, isMemberOf(t, api, ctx, "device", id, f.group.ID, f.version))
 	}
-	var markers int64
-	require.NoError(t, api.RDB.DB(ctx).Model(&EntityGroupFacetRef{}).Where("group_id = ? AND selector_version = ? AND facet_key = ?", f.group.ID, f.version, createEnrollFacetKey).Count(&markers).Error)
-	require.EqualValues(t, 1, markers)
+	// The add-only repair preserves the stale positive; a full registration re-tests it.
+	require.Equal(t, !f.rebuilt, isMemberOf(t, api, ctx, "device", f.stale, f.group.ID, f.version))
+	require.Equal(t, []string{createEnrollFacetKey, "retired"}, facetKeysOf(t, api, ctx, f.group.Token, f.version),
+		"the reverse index holds the marker and every selector key")
 	var rows int64
 	require.NoError(t, api.RDB.DB(ctx).Model(&EntityGroupMembership{}).Where("group_id = ? AND selector_version = ?", f.group.ID, f.version).Count(&rows).Error)
-	require.EqualValues(t, 3, rows, "exactly two repairs plus the preserved stale positive")
+	if f.rebuilt {
+		require.EqualValues(t, 2, rows, "exactly the two matching devices")
+	} else {
+		require.EqualValues(t, 3, rows, "exactly two repairs plus the preserved stale positive")
+	}
+}
+
+// assertEnrollmentFollowsRetired moves the selector's key on a repaired member: the version must
+// follow it both ways, which it can only do with a reverse-index row for "retired".
+func assertEnrollmentFollowsRetired(t *testing.T, api *Api, ctx context.Context, f enrollmentRepairFixture) {
+	t.Helper()
+	member := f.missing[0]
+	setSharedAttr(t, api, ctx, "after-register", "retired", "yes")
+	require.False(t, isMemberOf(t, api, ctx, "device", member, f.group.ID, f.version), "a retired member leaves")
+	clearSharedAttr(t, api, ctx, "after-register", "retired")
+	require.True(t, isMemberOf(t, api, ctx, "device", member, f.group.ID, f.version), "an unretired device rejoins")
 }
 
 func TestReconcileMembershipEnrollment(t *testing.T) {
@@ -80,7 +106,7 @@ func TestReconcileMembershipEnrollment(t *testing.T) {
 		_, err := selector.Compile(source, "device")
 		require.Error(t, err)
 	}
-	for _, pin := range []string{"refs", "rule", "access"} {
+	for _, pin := range []string{"refs", "rule", "access", "rule+keys", "access+keys"} {
 		t.Run(pin, func(t *testing.T) {
 			api, ctx := newScopingTestApi(t)
 			f := seedEnrollmentRepair(t, api, ctx, pin)
@@ -88,17 +114,23 @@ func TestReconcileMembershipEnrollment(t *testing.T) {
 			api.CacheEvictor = evictor
 			require.NoError(t, api.ReconcileMembershipEnrollment(context.Background()))
 			assertEnrollmentRepair(t, api, ctx, f)
+			// Whose membership changed: the repaired members, and the stale positive a full
+			// registration dropped.
+			changed := append([]uint{}, f.missing...)
+			if f.rebuilt {
+				changed = append(changed, f.stale)
+			}
 			require.Len(t, evictor.membershipEvicts, 1)
 			require.Equal(t, "device", evictor.membershipEvicts[0].entityType)
-			require.ElementsMatch(t, f.missing, evictor.membershipEvicts[0].entityIds)
+			require.ElementsMatch(t, changed, evictor.membershipEvicts[0].entityIds)
 			var queued []PendingOwnershipFact
 			require.NoError(t, api.RDB.DB(ctx).Order("device_id").Find(&queued).Error)
-			if pin == "access" {
+			if strings.HasPrefix(pin, "access") {
 				var ids []uint
 				for _, row := range queued {
 					ids = append(ids, row.DeviceId)
 				}
-				require.ElementsMatch(t, f.missing, ids)
+				require.ElementsMatch(t, changed, ids, "every device that gained or lost the anchor is owed its owners")
 			} else {
 				require.Empty(t, queued)
 			}
@@ -119,6 +151,7 @@ func TestReconcileMembershipEnrollment(t *testing.T) {
 			require.Equal(t, beforeRefs, afterRefs)
 			require.Equal(t, beforeMembers, afterMembers)
 			require.Equal(t, queued, afterQueue, "idempotent: facts are not requeued")
+			assertEnrollmentFollowsRetired(t, api, ctx, f)
 		})
 	}
 }
@@ -156,7 +189,9 @@ func TestReconcileMembershipEnrollmentPages(t *testing.T) {
 	previous := enrollmentRepairPageSize
 	enrollmentRepairPageSize = 2
 	t.Cleanup(func() { enrollmentRepairPageSize = previous })
-	for _, pin := range []string{"refs", "rule", "access"} {
+	// The paged add-only path: every pin keeps its selector keys (a version that lost them is
+	// rebuilt by one full registration instead, TestReconcileMembershipEnrollment).
+	for _, pin := range []string{"refs", "rule+keys", "access+keys"} {
 		t.Run(pin, func(t *testing.T) {
 			api, ctx := newScopingTestApi(t)
 			f := seedEnrollmentRepair(t, api, ctx, pin)
@@ -209,7 +244,7 @@ func TestReconcileMembershipEnrollmentPages(t *testing.T) {
 			require.EqualValues(t, len(f.missing)+2, count)
 			var facts []PendingOwnershipFact
 			require.NoError(t, api.RDB.DB(ctx).Order("device_id").Find(&facts).Error)
-			if pin == "access" {
+			if strings.HasPrefix(pin, "access") {
 				var queued []uint
 				for _, fact := range facts {
 					queued = append(queued, fact.DeviceId)

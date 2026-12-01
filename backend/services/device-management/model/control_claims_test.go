@@ -866,6 +866,48 @@ func TestStartupRepairRestoresAHeldVersionInFull(t *testing.T) {
 	}
 }
 
+// A held version whose selector references two keys and whose reverse index lost the row of
+// ONE of them is torn down too: a row under the other key is not enrollment. Both repairers
+// rebuild it, and the restored version follows writes to the key whose row was missing.
+func TestRepairRebuildsAHeldVersionMissingOneSelectorKey(t *testing.T) {
+	for _, repairer := range []string{"sweep", "startup"} {
+		for _, missing := range []string{"climate", "retired"} {
+			t.Run(repairer+"/"+missing, func(t *testing.T) {
+				api, ctx, _ := controlFixture(t)
+				createDynamicGroup(t, api, ctx, "dry", `attr["climate"] == "arid" && !("retired" in attr)`)
+				_, err := api.PublishEntityGroup(ctx, "dry", nil, nil, "tester")
+				require.NoError(t, err)
+				_, err = api.PlaceControlHold(ctx, groupHold("dry", 1))
+				require.NoError(t, err)
+				require.Equal(t, []string{"climate", "retired"}, facetKeysOf(t, api, ctx, "dry", 1))
+				require.Equal(t, []string{"d-arid"}, heldMemberTokens(t, api, ctx, "dry", 1))
+				require.NoError(t, api.RDB.DB(ctx).Unscoped().
+					Where("group_token = ? AND selector_version = ? AND facet_key = ?", "dry", 1, missing).
+					Delete(&EntityGroupFacetRef{}).Error)
+				require.NotContains(t, facetKeysOf(t, api, ctx, "dry", 1), missing, "negative control: the key's row is gone")
+
+				if repairer == "sweep" {
+					n, err := api.SweepExpiredControlClaims(ctx)
+					require.NoError(t, err)
+					require.Zero(t, n)
+				} else {
+					require.NoError(t, api.ReconcileMembershipEnrollment(context.Background()))
+				}
+				require.Equal(t, []string{"climate", "retired"}, facetKeysOf(t, api, ctx, "dry", 1), "the missing key's row is back")
+
+				setSharedAttr(t, api, ctx, "d-arid", "retired", "yes")
+				require.Empty(t, heldMemberTokens(t, api, ctx, "dry", 1), "a retired d-arid leaves dry")
+				clearSharedAttr(t, api, ctx, "d-arid", "retired")
+				require.Equal(t, []string{"d-arid"}, heldMemberTokens(t, api, ctx, "dry", 1), "d-arid rejoins dry")
+				setSharedClimate(t, api, ctx, "d-humid", "arid")
+				require.Equal(t, []string{"d-arid", "d-humid"}, heldMemberTokens(t, api, ctx, "dry", 1), "d-humid joins dry")
+				setSharedClimate(t, api, ctx, "d-arid", "humid")
+				require.Equal(t, []string{"d-humid"}, heldMemberTokens(t, api, ctx, "dry", 1), "d-arid leaves dry")
+			})
+		}
+	}
+}
+
 // Negative control: with no hold (and no other reference) the repair leaves a version alone,
 // and a released hold is not restored.
 func TestStartupRepairLeavesAnUnheldVersionAlone(t *testing.T) {
