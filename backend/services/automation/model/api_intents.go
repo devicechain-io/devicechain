@@ -59,11 +59,19 @@ type Api struct {
 	Rulings Rulings
 	// LockTimeout bounds a transaction's lock waits; zero is DefaultLockTimeout.
 	LockTimeout time.Duration
+	// CompleteIdleTimeout is the idle_in_transaction_session_timeout of a completion transaction;
+	// zero is the package constant CompleteIdleTimeout.
+	CompleteIdleTimeout time.Duration
+	// Now stands in for the database clock where there is none (SQLite); nil is the process clock.
+	// On PostgreSQL every claim time is the database's clock_timestamp() and this is unused.
+	Now func() time.Time
 
 	admission Admission
 	// betweenPhases runs after Phase A decided and before Phase B opens its transaction. Tests
 	// use it to interleave a competing writer; nil in production.
 	betweenPhases func()
+	// tick holds the claim machinery's test hooks (api_tick.go); zero in production.
+	tick tickHooks
 }
 
 // NewApi builds the intent resource over a relational manager.
