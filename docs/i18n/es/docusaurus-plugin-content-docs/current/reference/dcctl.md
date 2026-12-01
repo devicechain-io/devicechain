@@ -1488,7 +1488,10 @@ Each check is pass, fail or unknown:
                     passes; a probe that could not decide is unknown. Only the client listener is probed
 ```
 
-An instance that does not declare the area prints one line and exits 0.
+An existing instance that does not declare the area prints one line and exits 0.
+A missing instance or an instance whose existence cannot be established is an error.
+serving-pods ignores terminating and completed pods and requires at least one Ready serving pod.
+config-wiring reads the pod template and every pod still running, a terminating one included.
 
 Exit status: 0 when every check passes, 1 when any fails, 2 when none fails and some are unknown. A
 healthy instance therefore exits 2 today, by design, and the unknowns are listed rather than assumed.

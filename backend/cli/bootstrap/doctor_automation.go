@@ -8,6 +8,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"sort"
 	"strings"
 	"time"
 
@@ -244,7 +245,24 @@ func RunAutomationDoctor(ctx context.Context, opts DoctorOptions) (DoctorReport,
 		}
 		return p.Classify(ctx), nil
 	}
-	return runAutomationDoctor(ctx, typed, probe, opts.InstanceId), nil
+	return checkedAutomationDoctor(ctx, typed, probe, opts.InstanceId)
+}
+
+// checkedAutomationDoctor requires evidence of the selected instance before producing a verdict.
+// A missing namespace can still be proved by its config Secret (including clients with no namespace read).
+func checkedAutomationDoctor(ctx context.Context, typed kubernetes.Interface, probe anonymousProber, instance string) (DoctorReport, error) {
+	ns := InstanceNamespace(instance)
+	_, nsErr := typed.CoreV1().Namespaces().Get(ctx, ns, metav1.GetOptions{})
+	if nsErr != nil {
+		_, secretErr := typed.CoreV1().Secrets(ns).Get(ctx, "dci-"+instance+"-config", metav1.GetOptions{})
+		if secretErr != nil {
+			if apierrors.IsNotFound(nsErr) && apierrors.IsNotFound(secretErr) {
+				return DoctorReport{}, fmt.Errorf("no such instance %q in this context (namespace %s and instance config Secret are absent)", instance, ns)
+			}
+			return DoctorReport{}, fmt.Errorf("could not establish instance %q in this context: namespace: %v; config Secret: %v", instance, nsErr, secretErr)
+		}
+	}
+	return runAutomationDoctor(ctx, typed, probe, instance), nil
 }
 
 // read is one object read: the object, whether it exists, and a read error that is not "absent".
@@ -271,19 +289,29 @@ func runAutomationDoctor(ctx context.Context, typed kubernetes.Interface, probe 
 	ns := InstanceNamespace(instance)
 	rep := DoctorReport{Instance: instance, Group: DoctorGroup, Checks: []DoctorCheck{}}
 
-	dbName := areaDatabaseSecretName(instance, doctorArea)
+	dbName := ""
 	runtimeName := areaConfigSecretName(instance, doctorArea, config.PurposeRuntime)
 	migrateName := areaConfigSecretName(instance, doctorArea, config.PurposeMigrate)
 	instanceSecretName := "dci-" + instance + "-config"
 	jobName := areaMigrateJobName(instance, doctorArea)
 
 	sec := typed.CoreV1().Secrets(ns)
-	dbSecretR := func() read[corev1.Secret] { o, e := sec.Get(ctx, dbName, metav1.GetOptions{}); return get(o, e) }()
 	runtimeSecretR := func() read[corev1.Secret] { o, e := sec.Get(ctx, runtimeName, metav1.GetOptions{}); return get(o, e) }()
 	deployR := func() read[appsv1.Deployment] {
 		o, e := typed.AppsV1().Deployments(ns).Get(ctx, doctorArea, metav1.GetOptions{})
 		return get(o, e)
 	}()
+	if deployR.exists {
+		dbName = deploymentDBSecret(deployR.obj.Spec.Template.Spec, runtimeName, migrateName, instanceSecretName)
+	}
+	// The default Secret is also evidence of a partially removed area, even when no
+	// Deployment remains to establish the serving login's actual Secret name.
+	evidenceName := dbName
+	if evidenceName == "" {
+		evidenceName = areaDatabaseSecretName(instance, doctorArea)
+	}
+	o, e := sec.Get(ctx, evidenceName, metav1.GetOptions{})
+	dbSecretR := get(o, e)
 	jobR := func() read[batchv1.Job] {
 		o, e := typed.BatchV1().Jobs(ns).Get(ctx, jobName, metav1.GetOptions{})
 		return get(o, e)
@@ -313,6 +341,8 @@ func runAutomationDoctor(ctx context.Context, typed kubernetes.Interface, probe 
 
 	// db-secret
 	switch {
+	case dbName == "":
+		add(CheckDBSecret, DoctorUnknown, "the Deployment does not establish a distinct database login Secret")
 	case dbSecretR.err != nil:
 		add(CheckDBSecret, DoctorUnknown, unread("Secret "+dbName, dbSecretR.err))
 	case !dbSecretR.exists:
@@ -345,9 +375,10 @@ func runAutomationDoctor(ctx context.Context, typed kubernetes.Interface, probe 
 		add(CheckServingPods, DoctorFail, fmt.Sprintf("Deployment %s does not exist", doctorArea))
 		add(CheckConfigWiring, DoctorUnknown, fmt.Sprintf("Deployment %s does not exist, so there is no pod template to inspect", doctorArea))
 	default:
-		st, detail := judgeServingPods(ctx, typed, ns, dbName, deployR.obj)
+		pods, podsUnknown := selectedPods(ctx, typed, ns, deployR.obj)
+		st, detail := judgeServingPods(pods, podsUnknown, dbName)
 		add(CheckServingPods, st, detail)
-		st, detail = judgeConfigWiring(deployR.obj, jobR, runtimeName, migrateName, instanceSecretName)
+		st, detail = judgeConfigWiring(deployR.obj, pods, podsUnknown, jobR, runtimeName, migrateName, instanceSecretName, dbName)
 		add(CheckConfigWiring, st, detail)
 	}
 
@@ -431,34 +462,55 @@ func servingPodReady(p corev1.Pod) bool {
 	return false
 }
 
-// judgeServingPods inspects the pods the Deployment's own selector matches: at least one, every one
-// Ready, and each projecting its database login from the area's Secret.
-func judgeServingPods(ctx context.Context, typed kubernetes.Interface, ns, dbName string, d *appsv1.Deployment) (DoctorStatus, string) {
+// selectedPods lists the pods the Deployment's own selector matches. The second result says why
+// they could not be listed, and is "" when they were: the template describes the pods the next
+// rollout will create, and only this list describes the ones running now.
+func selectedPods(ctx context.Context, typed kubernetes.Interface, ns string, d *appsv1.Deployment) ([]corev1.Pod, string) {
 	if d.Spec.Selector == nil || len(d.Spec.Selector.MatchLabels) == 0 {
-		return DoctorUnknown, "the Deployment has no label selector to find its pods by"
+		return nil, "the Deployment has no label selector to find its pods by"
 	}
 	list, err := typed.CoreV1().Pods(ns).List(ctx, metav1.ListOptions{
 		LabelSelector: labels.SelectorFromSet(d.Spec.Selector.MatchLabels).String(),
 	})
 	if err != nil {
-		return DoctorUnknown, "could not list the serving pods: " + err.Error()
+		return nil, "could not list the serving pods: " + err.Error()
 	}
-	if len(list.Items) == 0 {
+	return list.Items, ""
+}
+
+// judgeServingPods inspects the pods the Deployment's own selector matches: at least one, every one
+// non-terminating and non-terminal pod Ready, and each projecting its database login from the area's Secret.
+func judgeServingPods(pods []corev1.Pod, podsUnknown, dbName string) (DoctorStatus, string) {
+	if podsUnknown != "" {
+		return DoctorUnknown, podsUnknown
+	}
+	if len(pods) == 0 {
 		return DoctorFail, "no serving pod exists"
 	}
 	var problems []string
-	for _, p := range list.Items {
+	serving := 0
+	for _, p := range pods {
+		if p.DeletionTimestamp != nil || p.Status.Phase == corev1.PodSucceeded || p.Status.Phase == corev1.PodFailed {
+			continue
+		}
+		serving++
 		if !servingPodReady(p) {
 			problems = append(problems, fmt.Sprintf("pod %s is not Ready", p.Name))
 		}
-		if bad := loginWiringProblem(p.Spec.Containers, dbName); bad != "" {
+		if bad := loginWiringProblem(podContainers(p.Spec), dbName); dbName != "" && bad != "" {
 			problems = append(problems, fmt.Sprintf("pod %s: %s", p.Name, bad))
 		}
+	}
+	if serving == 0 {
+		return DoctorFail, "no serving pod exists"
 	}
 	if len(problems) > 0 {
 		return DoctorFail, strings.Join(problems, "; ")
 	}
-	return DoctorPass, fmt.Sprintf("%d serving pod(s) Ready, each signing in with the login from Secret %s", len(list.Items), dbName)
+	if dbName == "" {
+		return DoctorUnknown, "the Deployment does not establish a distinct database login Secret"
+	}
+	return DoctorPass, fmt.Sprintf("%d serving pod(s) Ready, each signing in with the login from Secret %s", serving, dbName)
 }
 
 // loginWiringProblem returns what is wrong with the DC_RDB_USER / DC_RDB_PASSWORD projection of
@@ -493,6 +545,37 @@ func loginWiringProblem(containers []corev1.Container, dbName string) string {
 	return ""
 }
 
+// podContainers includes every place a pod can carry environment references.
+func podContainers(spec corev1.PodSpec) []corev1.Container {
+	out := append([]corev1.Container{}, spec.Containers...)
+	out = append(out, spec.InitContainers...)
+	for _, c := range spec.EphemeralContainers {
+		out = append(out, corev1.Container{Name: c.Name, Env: c.Env, EnvFrom: c.EnvFrom})
+	}
+	return out
+}
+
+// deploymentDBSecret follows the chart's DC_RDB_USER reference, then checks both login halves.
+// Without an unambiguous distinct reference the database identity is unknown, never guessed.
+func deploymentDBSecret(spec corev1.PodSpec, runtimeName, migrateName, instanceName string) string {
+	name := ""
+	for _, c := range podContainers(spec) {
+		for _, e := range c.Env {
+			if e.Name == config.EnvRdbUser && e.ValueFrom != nil && e.ValueFrom.SecretKeyRef != nil {
+				name = e.ValueFrom.SecretKeyRef.Name
+				break
+			}
+		}
+		if name != "" {
+			break
+		}
+	}
+	if name == "" || name == runtimeName || name == migrateName || name == instanceName || loginWiringProblem(podContainers(spec), name) != "" {
+		return ""
+	}
+	return name
+}
+
 // secretsReferenced is every Secret a pod spec names, by volume or by environment.
 func secretsReferenced(spec corev1.PodSpec) map[string]bool {
 	out := map[string]bool{}
@@ -508,7 +591,7 @@ func secretsReferenced(spec corev1.PodSpec) map[string]bool {
 			}
 		}
 	}
-	for _, c := range spec.Containers {
+	for _, c := range podContainers(spec) {
 		for _, e := range c.EnvFrom {
 			if e.SecretRef != nil {
 				out[e.SecretRef.Name] = true
@@ -533,20 +616,59 @@ func configVolumeSecret(spec corev1.PodSpec) string {
 	return ""
 }
 
-// judgeConfigWiring: the serving pods mount the runtime document and neither the instance document
-// nor the migrate one; the migration Job, when one exists, mounts the migrate document.
-func judgeConfigWiring(d *appsv1.Deployment, job read[batchv1.Job], runtimeName, migrateName, instanceName string) (DoctorStatus, string) {
-	spec := d.Spec.Template.Spec
+// wiringProblems is what one pod spec gets wrong about the area's configuration: it mounts the
+// runtime document as its configuration, and names no Secret outside the runtime document, the
+// area's database login and its mint credential. subject names the spec in each problem.
+func wiringProblems(subject string, spec corev1.PodSpec, runtimeName, migrateName, instanceName, dbName string) []string {
 	var problems []string
 	if got := configVolumeSecret(spec); got != runtimeName {
-		problems = append(problems, fmt.Sprintf("the pod template mounts %q as its configuration, not %s", got, runtimeName))
+		problems = append(problems, fmt.Sprintf("%s mounts %q as its configuration, not %s", subject, got, runtimeName))
 	}
-	refs := secretsReferenced(spec)
-	if refs[instanceName] {
-		problems = append(problems, fmt.Sprintf("the pod template references the instance Secret %s, which carries every shared credential", instanceName))
+	// The chart permits only the runtime document, the area's DB login, and its mint credential.
+	// The latter may be overridden by instance.areaMintSecrets; accept its chart-owned volume shape.
+	allowed := map[string]bool{runtimeName: true}
+	if dbName != "" {
+		allowed[dbName] = true
 	}
-	if refs[migrateName] {
-		problems = append(problems, fmt.Sprintf("the pod template references the migrate Secret %s, which carries the database owner's credential", migrateName))
+	for _, v := range spec.Volumes {
+		if v.Name == "mint-"+doctorArea && v.Secret != nil && len(v.Secret.Items) == 1 && v.Secret.Items[0].Key == areaMintCredentialKey && v.Secret.Items[0].Path == areaMintCredentialKey {
+			allowed[v.Secret.SecretName] = true
+		}
+	}
+	delete(allowed, instanceName)
+	delete(allowed, migrateName)
+	var names []string
+	for name := range secretsReferenced(spec) {
+		if !allowed[name] {
+			names = append(names, name)
+		}
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		problems = append(problems, fmt.Sprintf("%s references Secret %s outside the area's runtime, database and mint allow-list", subject, name))
+	}
+	return problems
+}
+
+// judgeConfigWiring: the pod template AND every pod still running mount the runtime document and
+// neither the instance document nor the migrate one; the migration Job, when one exists, mounts the
+// migrate document. The template alone is not the serving pods: during a rolling upgrade it already
+// describes the new pods while the old ones, which it no longer describes, keep the mounts they
+// started with. A terminating pod is inspected too, since it holds its mounts until it is gone;
+// only a pod whose containers have all stopped (Succeeded or Failed) is skipped.
+func judgeConfigWiring(d *appsv1.Deployment, pods []corev1.Pod, podsUnknown string, job read[batchv1.Job], runtimeName, migrateName, instanceName, dbName string) (DoctorStatus, string) {
+	spec := d.Spec.Template.Spec
+	problems := wiringProblems("the pod template", spec, runtimeName, migrateName, instanceName, dbName)
+	if bad := loginWiringProblem(podContainers(spec), dbName); dbName != "" && bad != "" {
+		problems = append(problems, bad)
+	}
+	live := 0
+	for _, p := range pods {
+		if p.Status.Phase == corev1.PodSucceeded || p.Status.Phase == corev1.PodFailed {
+			continue
+		}
+		live++
+		problems = append(problems, wiringProblems("pod "+p.Name, p.Spec, runtimeName, migrateName, instanceName, dbName)...)
 	}
 	jobNote := "the migration Job is not retained, so its mount is not judged"
 	if job.err != nil {
@@ -565,7 +687,13 @@ func judgeConfigWiring(d *appsv1.Deployment, job read[batchv1.Job], runtimeName,
 	if len(problems) > 0 {
 		return DoctorFail, strings.Join(problems, "; ")
 	}
-	return DoctorPass, fmt.Sprintf("the serving pods mount %s and never the instance or migrate document; %s", runtimeName, jobNote)
+	if dbName == "" {
+		return DoctorUnknown, "the Deployment does not establish a distinct database login Secret"
+	}
+	if podsUnknown != "" {
+		return DoctorUnknown, "the pod template is wired correctly, but the pods running now could not be inspected: " + podsUnknown
+	}
+	return DoctorPass, fmt.Sprintf("the pod template and the %d pod(s) running now mount %s and never the instance or migrate document; %s", live, runtimeName, jobNote)
 }
 
 // judgeConfigDocument: the runtime Secret's document passes the allow-list the pod applies, loads

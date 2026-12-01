@@ -221,7 +221,7 @@ func TestDoctorHealthyInstallBaselineIsPinned(t *testing.T) {
 }
 
 func TestDoctorAnInstanceWithoutTheAreaIsOneLineAndExitZero(t *testing.T) {
-	r := runAutomationDoctor(context.Background(), fake.NewSimpleClientset(), nil, testInstance)
+	r := runAutomationDoctor(context.Background(), fake.NewSimpleClientset(&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: InstanceNamespace(testInstance)}}), nil, testInstance)
 	if r.Applicable || r.Exit != 0 || len(r.Checks) != 0 || !strings.Contains(r.Format(), "does not declare") {
 		t.Fatalf("report = %+v", r)
 	}
@@ -334,20 +334,24 @@ func TestDoctorServingPods(t *testing.T) {
 	cases := []struct {
 		name   string
 		mutate func(*doctorWorld)
+		// also names a second check the same fault legitimately fails.
+		also string
 	}{
-		{"a pod that is not Ready", func(w *doctorWorld) { w.pods[0].Status.Conditions[0].Status = corev1.ConditionFalse }},
-		{"a pod that is not Running", func(w *doctorWorld) { w.pods[0].Status.Phase = corev1.PodPending }},
-		{"no pod at all", func(w *doctorWorld) { w.pods = nil }},
+		{"a pod that is not Ready", func(w *doctorWorld) { w.pods[0].Status.Conditions[0].Status = corev1.ConditionFalse }, ""},
+		{"a pod that is not Running", func(w *doctorWorld) { w.pods[0].Status.Phase = corev1.PodPending }, ""},
+		{"no pod at all", func(w *doctorWorld) { w.pods = nil }, ""},
 		{"a pod whose login comes from another Secret", func(w *doctorWorld) {
 			w.pods[0].Spec.Containers[0].Env[0].ValueFrom.SecretKeyRef.Name = "dci-" + testInstance + "-config"
-		}},
+			// The other Secret here is the instance Secret, and a running pod that names it is
+			// config-wiring's finding as well.
+		}, CheckConfigWiring},
 		{"a pod with only one half of the login", func(w *doctorWorld) {
 			w.pods[0].Spec.Containers[0].Env = w.pods[0].Spec.Containers[0].Env[:1]
-		}},
+		}, ""},
 		{"a pod with a literal login", func(w *doctorWorld) {
 			w.pods[0].Spec.Containers[0].Env[1] = corev1.EnvVar{Name: config.EnvRdbPassword, Value: "x"}
-		}},
-		{"a pod with no login at all", func(w *doctorWorld) { w.pods[0].Spec.Containers[0].Env = nil }},
+		}, ""},
+		{"a pod with no login at all", func(w *doctorWorld) { w.pods[0].Spec.Containers[0].Env = nil }, ""},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -357,7 +361,10 @@ func TestDoctorServingPods(t *testing.T) {
 			if statuses(r)[CheckServingPods] != DoctorFail {
 				t.Errorf("serving-pods = %q (%s)", statuses(r)[CheckServingPods], detail(r, CheckServingPods))
 			}
-			onlyDiffers(t, r, CheckServingPods)
+			if tc.also != "" && statuses(r)[tc.also] != DoctorFail {
+				t.Errorf("%s = %q (%s)", tc.also, statuses(r)[tc.also], detail(r, tc.also))
+			}
+			onlyDiffers(t, r, CheckServingPods, tc.also)
 			if r.Exit != 1 {
 				t.Errorf("exit = %d", r.Exit)
 			}
@@ -586,4 +593,216 @@ func TestValidDoctorCheckID(t *testing.T) {
 	if ValidDoctorCheckID("db-secrets") || ValidDoctorCheckID("") {
 		t.Error("an invalid id was accepted")
 	}
+}
+
+func TestDoctorRequiresInstanceEvidence(t *testing.T) {
+	for _, id := range []string{testInstance, "typo"} {
+		_, err := checkedAutomationDoctor(t.Context(), fake.NewSimpleClientset(), nil, id)
+		if err == nil || !strings.Contains(err.Error(), "no such instance") {
+			t.Fatalf("missing instance must error: %v", err)
+		}
+	}
+	for _, obj := range []runtime.Object{
+		&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: InstanceNamespace(testInstance)}},
+		secretOf(InstanceNamespace(testInstance), "dci-"+testInstance+"-config", nil),
+	} {
+		r, err := checkedAutomationDoctor(t.Context(), fake.NewSimpleClientset(obj), nil, testInstance)
+		if err != nil || r.Applicable || r.Exit != 0 {
+			t.Fatalf("existing instance without area: %+v, %v", r, err)
+		}
+	}
+	c := fake.NewSimpleClientset()
+	c.PrependReactor("get", "*", func(k8stesting.Action) (bool, runtime.Object, error) { return true, nil, errors.New("forbidden") })
+	if _, err := checkedAutomationDoctor(t.Context(), c, nil, testInstance); err == nil {
+		t.Fatal("unreadable instance must error")
+	}
+}
+
+func TestDoctorAllContainerSecretReferences(t *testing.T) {
+	for _, kind := range []string{"container", "init", "ephemeral"} {
+		for _, source := range []string{"env", "envFrom"} {
+			t.Run(kind+source, func(t *testing.T) {
+				w := newDoctorWorld(t)
+				c := corev1.Container{Name: "extra"}
+				ref := corev1.LocalObjectReference{Name: "custom-instance-config"}
+				if source == "env" {
+					c.Env = []corev1.EnvVar{{Name: "EXTRA", ValueFrom: &corev1.EnvVarSource{SecretKeyRef: &corev1.SecretKeySelector{LocalObjectReference: ref, Key: "instance"}}}}
+				} else {
+					c.EnvFrom = []corev1.EnvFromSource{{SecretRef: &corev1.SecretEnvSource{LocalObjectReference: ref}}}
+				}
+				spec := &w.deploy.Spec.Template.Spec
+				switch kind {
+				case "container":
+					spec.Containers = append(spec.Containers, c)
+				case "init":
+					spec.InitContainers = []corev1.Container{c}
+				case "ephemeral":
+					spec.EphemeralContainers = []corev1.EphemeralContainer{{EphemeralContainerCommon: corev1.EphemeralContainerCommon{Name: c.Name, Env: c.Env, EnvFrom: c.EnvFrom}}}
+				}
+				if r := w.run(t); r.Status(CheckConfigWiring) != DoctorFail {
+					t.Fatalf("hidden instance document passed: %s", detail(r, CheckConfigWiring))
+				}
+			})
+		}
+	}
+}
+
+func TestDoctorAuxiliaryContainerLoginWiring(t *testing.T) {
+	for _, kind := range []string{"init", "ephemeral"} {
+		t.Run(kind, func(t *testing.T) {
+			w := newDoctorWorld(t)
+			c := w.pods[0].Spec.Containers[0].DeepCopy()
+			c.Env[1] = corev1.EnvVar{Name: config.EnvRdbPassword, Value: "literal"}
+			if kind == "init" {
+				w.pods[0].Spec.InitContainers = []corev1.Container{*c}
+			} else {
+				w.pods[0].Spec.EphemeralContainers = []corev1.EphemeralContainer{{EphemeralContainerCommon: corev1.EphemeralContainerCommon{Name: "debug", Env: c.Env}}}
+			}
+			if r := w.run(t); r.Status(CheckServingPods) != DoctorFail {
+				t.Fatal("auxiliary login bypassed wiring check")
+			}
+		})
+	}
+}
+
+func TestDoctorIgnoresNonServingPodsButRequiresReadyPod(t *testing.T) {
+	for _, state := range []string{"terminating", "succeeded", "failed"} {
+		t.Run(state, func(t *testing.T) {
+			w := newDoctorWorld(t)
+			stale := w.pods[0].DeepCopy()
+			stale.Name = "old"
+			stale.Spec.Containers[0].Env = nil
+			stale.Status.Conditions = nil
+			switch state {
+			case "terminating":
+				now := metav1.Now()
+				stale.DeletionTimestamp = &now
+				stale.Finalizers = []string{"test"}
+			case "succeeded":
+				stale.Status.Phase = corev1.PodSucceeded
+			case "failed":
+				stale.Status.Phase = corev1.PodFailed
+			}
+			w.pods = append(w.pods, stale)
+			w.probe = brokerprobe.Open
+			r := w.run(t)
+			if held, why := r.ExpectFailHeld(CheckBrokerAnonymous); !held {
+				t.Fatalf("stale pod broke negative control: %s", why)
+			}
+			w.pods = []*corev1.Pod{stale}
+			if r := w.run(t); r.Status(CheckServingPods) != DoctorFail {
+				t.Fatal("no Ready serving pod must fail")
+			}
+		})
+	}
+}
+
+func TestDoctorFollowsDeploymentDatabaseSecret(t *testing.T) {
+	w := newDoctorWorld(t)
+	w.db.Name = "automation-db-login"
+	for _, spec := range []*corev1.PodSpec{&w.deploy.Spec.Template.Spec, &w.pods[0].Spec} {
+		for i := range spec.Containers[0].Env {
+			spec.Containers[0].Env[i].ValueFrom.SecretKeyRef.Name = w.db.Name
+		}
+	}
+	r := w.run(t)
+	onlyDiffers(t, r)
+	if r.Exit != 2 {
+		t.Fatalf("custom database Secret: exit %d", r.Exit)
+	}
+	w.deploy.Spec.Template.Spec.Containers[0].Env[1].ValueFrom.SecretKeyRef.Name = "other"
+	if r := w.run(t); r.Status(CheckDBSecret) != DoctorUnknown {
+		t.Fatal("ambiguous database Secret must be unknown")
+	}
+}
+
+func TestDoctorAllowsChartMintSecretOverride(t *testing.T) {
+	w := newDoctorWorld(t)
+	w.deploy.Spec.Template.Spec.Volumes = append(w.deploy.Spec.Template.Spec.Volumes, corev1.Volume{
+		Name: "mint-automation", VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{
+			SecretName: "custom-automation-mint", Items: []corev1.KeyToPath{{Key: "credential", Path: "credential"}},
+		}},
+	})
+	if r := w.run(t); r.Status(CheckConfigWiring) != DoctorPass {
+		t.Fatalf("chart mint Secret override: %s", detail(r, CheckConfigWiring))
+	}
+}
+
+// A rolling upgrade from a release whose pods mounted the whole instance Secret: the template and
+// the new pod are already correct, and a Ready pod of the old shape is still serving. The template
+// describes the pods to come, not the ones running, so config-wiring must not pass until the old
+// pod is gone.
+func TestDoctorConfigWiringReadsTheLivePodsNotOnlyTheTemplate(t *testing.T) {
+	oldShape := func(w *doctorWorld) *corev1.Pod {
+		old := w.pods[0].DeepCopy()
+		old.Name = "automation-old"
+		old.Spec.Volumes[0].Secret.SecretName = w.instance.Name
+		return old
+	}
+	t.Run("an old pod mounting the instance Secret as its configuration", func(t *testing.T) {
+		w := newDoctorWorld(t)
+		w.pods = append(w.pods, oldShape(w))
+		r := w.run(t)
+		if got := r.Status(CheckConfigWiring); got != DoctorFail {
+			t.Fatalf("config-wiring = %q with an old pod still holding the instance Secret (%s)", got, detail(r, CheckConfigWiring))
+		}
+		if d := detail(r, CheckConfigWiring); !strings.Contains(d, "pod automation-old") || strings.Contains(d, "the pod template") {
+			t.Errorf("the detail must name the pod and not blame the template: %s", d)
+		}
+		// The old pod is Ready and takes the area's login, so nothing else may have caught it.
+		onlyDiffers(t, r, CheckConfigWiring)
+		if r.Exit != 1 {
+			t.Errorf("exit = %d", r.Exit)
+		}
+		// Once the old pod is gone the same world passes: the fixture differs by that pod alone.
+		w.pods = w.pods[:1]
+		if got := w.run(t).Status(CheckConfigWiring); got != DoctorPass {
+			t.Errorf("config-wiring = %q after the old pod is gone", got)
+		}
+	})
+	t.Run("an old pod holding the instance Secret beside the right mount", func(t *testing.T) {
+		w := newDoctorWorld(t)
+		old := w.pods[0].DeepCopy()
+		old.Name = "automation-old"
+		old.Spec.Containers[0].EnvFrom = []corev1.EnvFromSource{{
+			SecretRef: &corev1.SecretEnvSource{LocalObjectReference: corev1.LocalObjectReference{Name: w.instance.Name}}}}
+		w.pods = append(w.pods, old)
+		if r := w.run(t); r.Status(CheckConfigWiring) != DoctorFail {
+			t.Errorf("config-wiring = %q (%s)", r.Status(CheckConfigWiring), detail(r, CheckConfigWiring))
+		}
+	})
+	t.Run("a terminating old pod still holds its mount", func(t *testing.T) {
+		w := newDoctorWorld(t)
+		old := oldShape(w)
+		now := metav1.Now()
+		old.DeletionTimestamp = &now
+		old.Finalizers = []string{"test"}
+		w.pods = append(w.pods, old)
+		if r := w.run(t); r.Status(CheckConfigWiring) != DoctorFail {
+			t.Errorf("config-wiring = %q (%s)", r.Status(CheckConfigWiring), detail(r, CheckConfigWiring))
+		}
+	})
+	t.Run("a pod whose containers have stopped holds nothing", func(t *testing.T) {
+		for _, phase := range []corev1.PodPhase{corev1.PodSucceeded, corev1.PodFailed} {
+			w := newDoctorWorld(t)
+			old := oldShape(w)
+			old.Status.Phase = phase
+			w.pods = append(w.pods, old)
+			if r := w.run(t); r.Status(CheckConfigWiring) != DoctorPass {
+				t.Errorf("%s: config-wiring = %q (%s)", phase, r.Status(CheckConfigWiring), detail(r, CheckConfigWiring))
+			}
+		}
+	})
+	t.Run("pods that cannot be listed are unknown, never a pass", func(t *testing.T) {
+		w := newDoctorWorld(t)
+		r := w.run(t, func(a k8stesting.Action) (bool, runtime.Object, error) {
+			if a.GetVerb() == "list" && a.GetResource().Resource == "pods" {
+				return true, nil, errors.New("forbidden")
+			}
+			return false, nil, nil
+		})
+		if r.Status(CheckConfigWiring) != DoctorUnknown || r.Status(CheckServingPods) != DoctorUnknown {
+			t.Errorf("config-wiring = %q, serving-pods = %q", r.Status(CheckConfigWiring), r.Status(CheckServingPods))
+		}
+	})
 }
