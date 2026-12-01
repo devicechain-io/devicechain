@@ -99,6 +99,14 @@ Bulk change controls keep waiting for posts
 
 **含义与处理方式.** For ten minutes, pause, abort, resume or start requests have kept timing out (FENCE_PENDING) while waiting for in-flight posting to finish. Look for long-running posting transactions and lock waits in the database. Retry the request once the in-flight work drains and confirm the dispatch state afterwards: a FENCE_PENDING answer means the change did not happen.
 
+### BulkChangesIntentInitiated {#bulkchangesintentinitiated}
+
+**严重程度:** `critical` · **规则组:** `devicechain.bulk-changes`
+
+An intent initiated a bulk change
+
+**含义与处理方式.** A stored bulk change has an intent: initiator. Intents only observe the desired record and must never create bulk changes. Treat the automation pod and whoever created the bulk change as suspect. Inspect the bulk change's initiator to identify the intent, preserve the bulk change and pod logs, and investigate the creator's access. Pause any running bulk change involved and disable the automation area until the cause is understood.
+
 ### BulkChangesNotActivated {#bulkchangesnotactivated}
 
 **严重程度:** `critical` · **规则组:** `devicechain.bulk-changes`

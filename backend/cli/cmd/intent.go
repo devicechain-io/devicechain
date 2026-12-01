@@ -1,0 +1,194 @@
+// Copyright The DeviceChain Authors
+// SPDX-License-Identifier: Apache-2.0
+
+package cmd
+
+import (
+	"fmt"
+	"os"
+	"strings"
+
+	"github.com/devicechain-io/dcctl/intent"
+	"github.com/spf13/cobra"
+	"github.com/spf13/pflag"
+)
+
+var intentSession = newIntentSession
+
+func newIntentSession(cmd *cobra.Command) (intent.Client, string, error) {
+	tenant, _ := cmd.Flags().GetString("tenant")
+	email, _ := cmd.Flags().GetString("email")
+	password, _ := cmd.Flags().GetString("password")
+	if strings.TrimSpace(tenant) == "" {
+		return nil, "", fmt.Errorf("--tenant is required: intents are per-tenant, and there is no default")
+	}
+	if strings.TrimSpace(email) == "" || strings.TrimSpace(password) == "" {
+		return nil, "", fmt.Errorf("--email and --password are required: intents are authorized as the signed-in tenant member")
+	}
+	sessions, endpoint, err := tenantSessions(cmd)
+	if err != nil {
+		return nil, "", err
+	}
+	endpoint = strings.TrimSuffix(endpoint, "/api/device-management/graphql") + "/api/automation/graphql"
+	return intent.NewClient(sessions(otpFunc(otpFlag(cmd)))), endpoint, nil
+}
+
+func newIntentCommand() *cobra.Command {
+	parent := &cobra.Command{Use: "intent", Short: "Preview. Read and change tenant intents", Long: "Preview. Read and change tenant intents using your own tenant identity. Reading requires intent:read and changing requires intent:write; scoped members and service tokens are refused. Intents observe the desired record and never act on devices in this release."}
+	flags := parent.PersistentFlags()
+	flags.StringP("tenant", "t", "", "tenant whose intents to read or change (required)")
+	flags.StringP("server", "s", "localhost", "instance host for platform API calls")
+	addInstanceTargetFlags(parent)
+	flags.Bool("tls", false, "use https for platform endpoints")
+	flags.String("email", "", "tenant member sign-in identity (required)")
+	flags.String("password", "", "password for the identity (required)")
+	flags.String("otp", "", otpFlagHelp)
+	flags.BoolP("help", "h", false, "help for intents")
+	flags.VisitAll(func(f *pflag.Flag) { f.Usage = "Preview. " + f.Usage })
+	for _, name := range []string{"list", "get", "versions"} {
+		c := &cobra.Command{Use: name + " TOKEN", Args: cobra.ExactArgs(1), SilenceUsage: true, RunE: runIntentRead}
+		switch name {
+		case "list":
+			c.Use, c.Args = "list", cobra.NoArgs
+			c.Short = "Preview. List every page of tenant intents"
+			c.Flags().String("lifecycle", "", "Preview. Filter by DRAFT, SHADOW, ACTIVE, SUSPENDED or RETIRED")
+		case "get":
+			c.Short = "Preview. Read an intent and its draft spec and digest"
+		case "versions":
+			c.Short = "Preview. Read every page of an intent's published versions"
+		}
+		c.Long = c.Short + ". Requires intent:read; scoped members and service tokens are refused.\n\nUse -o table or -o json. Unsupported instances and clusters still upgrading return an error; retry after the upgrade. Server refusal codes are preserved. Version numbers and epoch are identifiers, not device counts."
+		c.Flags().StringP("output", "o", "table", "Preview. Output format: table or json")
+		parent.AddCommand(c)
+	}
+	addIntentWriteCommands(parent)
+	return parent
+}
+
+// intentWrites are the commands that change an intent. Each sends one mutation and
+// prints the intent as the server returned it; a refusal is printed with the server's
+// code and nothing is retried.
+var intentWrites = []struct{ use, short, long string }{
+	{"create", "Preview. Create a DRAFT intent from a file",
+		"Reads the intent file strictly and creates the intent as a DRAFT owned by you. A file with an unknown key, a missing key, another apiVersion or kind, or a spec the platform refuses is rejected before anything is sent. A token the tenant has ever used is refused CONFLICT."},
+	{"edit TOKEN", "Preview. Replace an intent's draft spec from a file",
+		"Reads the intent, then replaces its draft spec with the file's, naming the draft digest it read. If the draft changed in between the server refuses CONFLICT; the command prints that and does not try again. Read the intent again and decide. Only the spec is replaced: a file whose token, name or description differs from the intent's is rejected before anything is changed."},
+	{"publish TOKEN", "Preview. Publish an intent's draft as a new version",
+		"Publishes the draft as a new version and puts the intent in SHADOW, where it is observed and reported on. Also requires device:read. With --draft-digest the server publishes only that draft and refuses CONFLICT if the draft is another; without it the command reads the intent and publishes the draft held at that moment. An intent with no draft digest is rejected before anything is sent. Refused DEPENDENCY_UNAVAILABLE whenever the instance cannot check the target."},
+	{"rollback TOKEN", "Preview. Publish an earlier version of an intent again",
+		"Publishes the version named by --version again, as the next version, with the same checks as publish. Also requires device:read. Allowed for a SHADOW intent only."},
+	{"suspend TOKEN", "Preview. Suspend a SHADOW intent",
+		"Stops a SHADOW intent, recording an optional note. Allowed with alarm:write instead of intent:write: stopping needs less than starting."},
+	{"resume TOKEN", "Preview. Return a SUSPENDED intent to SHADOW", "Returns a SUSPENDED intent to SHADOW."},
+	{"retire TOKEN", "Preview. Retire an intent for good",
+		"Ends an intent for good. There is no delete and no way back: a retired intent's token is never reused in the tenant."},
+}
+
+func addIntentWriteCommands(parent *cobra.Command) {
+	for _, w := range intentWrites {
+		c := &cobra.Command{Use: w.use, Short: w.short, Args: cobra.ExactArgs(1), SilenceUsage: true, RunE: runIntentWrite}
+		c.Long = w.short + ". " + w.long + " Requires intent:write unless stated; scoped members, agents and service tokens are refused.\n\nUse -o table or -o json; the intent is printed as the server returned it. Server refusal codes are preserved. Unsupported instances and clusters still upgrading return an error; retry after the upgrade."
+		switch c.Name() {
+		case "create":
+			c.Args = cobra.NoArgs
+			fallthrough
+		case "edit":
+			c.Flags().StringP("file", "f", "", "Preview. Intent file, YAML or JSON (required)")
+			_ = c.MarkFlagRequired("file")
+		case "publish":
+			c.Flags().String("draft-digest", "", "Preview. Publish only the draft with this digest, as printed by get, create or edit")
+		case "rollback":
+			c.Flags().Int("version", 0, "Preview. Number of the published version to publish again (required)")
+			_ = c.MarkFlagRequired("version")
+		case "suspend":
+			c.Flags().String("note", "", "Preview. Why the intent is suspended, in at most 1000 bytes")
+		}
+		c.Flags().StringP("output", "o", "table", "Preview. Output format: table or json")
+		parent.AddCommand(c)
+	}
+}
+
+func runIntentWrite(cmd *cobra.Command, args []string) error {
+	format, _ := cmd.Flags().GetString("output")
+	if format != "table" && format != "json" {
+		return fmt.Errorf("unknown output format %q: expected table or json", format)
+	}
+	// The file is read and refused before signing in: a file that cannot be sent
+	// costs no session.
+	var file *intent.File
+	if cmd.Flags().Lookup("file") != nil {
+		path, _ := cmd.Flags().GetString("file")
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		if file, err = intent.DecodeFile(raw); err != nil {
+			return fmt.Errorf("%s: %w", path, err)
+		}
+	}
+	client, endpoint, err := intentSession(cmd)
+	if err != nil {
+		return err
+	}
+	api := &intent.API{Client: client, Endpoint: endpoint}
+	var value *intent.Intent
+	switch cmd.Name() {
+	case "create":
+		value, err = api.Create(cmd.Context(), file)
+	case "edit":
+		value, err = api.Edit(cmd.Context(), args[0], file)
+	case "publish":
+		digest, _ := cmd.Flags().GetString("draft-digest")
+		value, err = api.Publish(cmd.Context(), args[0], digest)
+	case "rollback":
+		version, _ := cmd.Flags().GetInt("version")
+		value, err = api.Rollback(cmd.Context(), args[0], version)
+	case "suspend":
+		var note *string
+		if cmd.Flags().Changed("note") {
+			text, _ := cmd.Flags().GetString("note")
+			note = &text
+		}
+		value, err = api.Suspend(cmd.Context(), args[0], note)
+	case "resume":
+		value, err = api.Resume(cmd.Context(), args[0])
+	case "retire":
+		value, err = api.Retire(cmd.Context(), args[0])
+	default:
+		return fmt.Errorf("unknown intent command %q", cmd.Name())
+	}
+	if err != nil {
+		return err
+	}
+	return intent.Print(cmd.OutOrStdout(), value, format)
+}
+
+func runIntentRead(cmd *cobra.Command, args []string) error {
+	format, _ := cmd.Flags().GetString("output")
+	if format != "table" && format != "json" {
+		return fmt.Errorf("unknown output format %q: expected table or json", format)
+	}
+	client, endpoint, err := intentSession(cmd)
+	if err != nil {
+		return err
+	}
+	api := &intent.API{Client: client, Endpoint: endpoint}
+	var value any
+	switch cmd.Name() {
+	case "list":
+		lifecycle, _ := cmd.Flags().GetString("lifecycle")
+		value, err = api.List(cmd.Context(), lifecycle)
+	case "get":
+		value, err = api.Get(cmd.Context(), args[0])
+	case "versions":
+		value, err = api.Versions(cmd.Context(), args[0])
+	default:
+		return fmt.Errorf("unknown intent command %q", cmd.Name())
+	}
+	if err != nil {
+		return err
+	}
+	return intent.Print(cmd.OutOrStdout(), value, format)
+}
+
+func init() { rootCmd.AddCommand(newIntentCommand()) }

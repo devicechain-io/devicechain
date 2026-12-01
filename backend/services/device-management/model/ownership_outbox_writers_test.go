@@ -97,7 +97,7 @@ func TestTheQueueStatementTakesEachDeviceOnceInAscendingId(t *testing.T) {
 func TestARefusedPublishEndsThePassBeforeTheNextTenant(t *testing.T) {
 	api, ctx, pub := ownershipFixture(t)
 	pub.api = nil
-	globex := core.WithTenant(context.Background(), "globex")
+	globex := attributeTestTenant("globex")
 	d := &Device{TokenReference: rdb.TokenReference{Token: "g-1"}}
 	require.NoError(t, api.RDB.DB(globex).Create(d).Error)
 	require.NoError(t, api.RDB.DB(globex).Transaction(func(tx *gorm.DB) error {

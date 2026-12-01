@@ -224,10 +224,11 @@ const usage = `apiprobe — write one of every creatable entity, then prove it r
         previous-release pod and a current one at the same device. --key writes another
         SHARED key; --delete deletes it instead, and each delete must find the row.
 
-  apiprobe purgetenant seed --tenant <token> --out <file> [--keys N]
+  apiprobe purgetenant seed --tenant <token> --out <file> [--keys N] [--intents N]
   apiprobe purgetenant delete --state <file> [--user-url <base>]
         The attrguard phase's tenant purge. seed: a throwaway tenant with one device and
-        N SHARED attributes, through the instance. delete: as the superuser, at --user-url
+        N SHARED attributes, through the instance; --intents adds that many DRAFT intents
+        in the automation area, for the automation stage. delete: as the superuser, at --user-url
         (user-management's base URL, so one pod) when given, remove the tenant
         administrator's membership and deleteTenant. The rig judges the erasure in SQL.
 

@@ -9,7 +9,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/entity"
 	dcgraphql "github.com/devicechain-io/dc-microservice/graphql"
 	"github.com/devicechain-io/dc-microservice/rdb"
@@ -43,7 +42,7 @@ func newReconcileDoorApi(t *testing.T) (*Api, context.Context, *capturePublished
 	api.DetectionRulesPublishedPublisher = rules
 	api.DeviceRosterPublisher = roster
 	api.DeviceAttributePublisher = attrs
-	return api, core.WithTenant(context.Background(), "acme"), rules, roster, attrs
+	return api, attributeTestTenant("acme"), rules, roster, attrs
 }
 
 // storedActiveSince re-reads a profile's stored activation instant.

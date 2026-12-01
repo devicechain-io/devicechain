@@ -49,6 +49,16 @@ spec:
   groups:
     - name: devicechain.bulk-changes
       rules:
+        - alert: BulkChangesIntentInitiated
+          expr: max(devicechain_devicemanagement_bulk_change_intent_initiated{namespace="{{ $ns }}"}) > 0
+          for: 0m
+          labels:
+            severity: critical
+            devicechain_instance: {{ .Values.instance.id }}
+          annotations:
+            runbook_url: "https://docs.devicechain.io/deployment/alert-runbook#bulkchangesintentinitiated"
+            summary: "An intent initiated a bulk change"
+            description: "A stored bulk change has an intent: initiator. Intents only observe the desired record and must never create bulk changes. Treat the automation pod and whoever created the bulk change as suspect. Inspect the bulk change's initiator to identify the intent, preserve the bulk change and pod logs, and investigate the creator's access. Pause any running bulk change involved and disable the automation area until the cause is understood."
         - alert: BulkChangesNotAdvancing
           expr: max(devicechain_devicemanagement_bulk_change_oldest_runnable_line_age_seconds{namespace="{{ $ns }}"}) > 300
           for: 1m

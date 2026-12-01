@@ -33,6 +33,11 @@ name: dependency-review
 
 on:
   pull_request:
+  # The merge queue's batch commit. `dependency-review` is a required check, so it must
+  # report there too; each pull request in the batch was reviewed before it was queued
+  # (the queue admits only pull requests whose required checks passed).
+  merge_group:
+    types: [checks_requested]
 
 # Least privilege: read the diff and the dependency graph. No comment-summary is
 # requested, so no pull-requests: write is needed.
@@ -45,7 +50,18 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  # Reports the required check on a merge-queue batch commit, which has no pull request
+  # to list files from or to review against.
+  dependency-review-merge-group:
+    name: dependency-review
+    if: github.event_name == 'merge_group'
+    runs-on: ubuntu-latest
+    permissions: {}
+    steps:
+      - run: echo "Every pull request in this merge-queue batch passed dependency review before it was queued."
+
   dependency-review:
+    if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     steps:
       # The scope script is read from the BASE commit, so a pull request cannot narrow the

@@ -377,7 +377,7 @@ func TestTheChangedSinceCheckRunsUnderTheDeviceLock(t *testing.T) {
 		}
 		// An interactive writer commits between the unlocked read and the try-lock. On SQLite the
 		// competing write runs on the poster's own connection; the order of the reads is what is tested.
-		gen, err := bumpAttributeGenerationTx(tx, d.ID, "SHARED", "k")
+		gen, err := bumpAttributeGenerationTx(tx, d.ID, "SHARED", "k", &testAttributeStamp)
 		require.NoError(t, err)
 		require.NotZero(t, gen)
 	}

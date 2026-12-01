@@ -479,3 +479,86 @@ func TestInstanceDatabaseInstallWaitsForTheStoreToRunWithItsBudget(t *testing.T)
 		t.Fatalf("a store still on %d connections was reported ready for %d: %v", running, running+100, err)
 	}
 }
+
+// 🔴 AN AUTOVACUUM WORKER ON THE INSTANCE'S DATABASE DOES NOT STOP A DESTROY. FORCE asks to
+// terminate every other session on the database with the privileges of the current role, and an
+// autovacuum worker belongs to no role, so for a role that is not a superuser FORCE refuses with
+// "permission denied to terminate process" for as long as a worker is there — on a large database,
+// as long as a vacuum takes. A plain DROP DATABASE ends autovacuum workers itself. The worker is
+// made to appear and to stay (a one-second naptime, a table that needs vacuuming and a crawling
+// cost delay), and it is confirmed to be on the database before the drop: without that this test
+// would pass on a server that never started one.
+func TestInstanceDatabaseDropIsNotBlockedByAnAutovacuumWorker(t *testing.T) {
+	ctx := context.Background()
+	p, base := withProvisioner(t, "vac")
+	q := pgxSession{p}
+	su, _ := superuserConn(t)
+	if err := ensureInstanceDatabase(ctx, q, "vac", "pw", testAdmission); err != nil {
+		t.Fatal(err)
+	}
+	var autovacuum string
+	if err := su.QueryRow(ctx, `show autovacuum`).Scan(&autovacuum); err != nil {
+		t.Fatal(err)
+	}
+	if autovacuum != "on" {
+		t.Fatalf("this check needs autovacuum on, as every production store runs; it is %q", autovacuum)
+	}
+	if _, err := su.Exec(ctx, `ALTER SYSTEM SET autovacuum_naptime = '1s'`); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_, _ = su.Exec(ctx, `ALTER SYSTEM RESET autovacuum_naptime`)
+		_, _ = su.Exec(ctx, `select pg_reload_conf()`)
+	})
+	if _, err := su.Exec(ctx, `select pg_reload_conf()`); err != nil {
+		t.Fatal(err)
+	}
+
+	u := *base
+	u.Path = "/vac"
+	in, err := pgx.Connect(ctx, u.String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, s := range []string{
+		`create table crawl (id int, pad text) with (autovacuum_vacuum_threshold = 0,
+			autovacuum_vacuum_scale_factor = 0, autovacuum_analyze_threshold = 0,
+			autovacuum_analyze_scale_factor = 0, autovacuum_vacuum_cost_delay = 100,
+			autovacuum_vacuum_cost_limit = 1)`,
+		`insert into crawl select g, repeat('x', 200) from generate_series(1, 100000) g`,
+		`delete from crawl`,
+	} {
+		if _, err := in.Exec(ctx, s); err != nil {
+			in.Close(ctx)
+			t.Fatal(err)
+		}
+	}
+	in.Close(ctx) // flushes the table's statistics, which is what the launcher reads
+
+	deadline := time.Now().Add(90 * time.Second)
+	for {
+		var workers int
+		if err := su.QueryRow(ctx, `select count(*) from pg_stat_activity
+			where datname = 'vac' and backend_type = 'autovacuum worker'`).Scan(&workers); err != nil {
+			t.Fatal(err)
+		}
+		if workers > 0 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("no autovacuum worker reached the instance's database, so this check examined nothing")
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+
+	if err := dropInstanceDatabase(ctx, q, "vac"); err != nil {
+		t.Fatalf("an autovacuum worker on the instance's database stopped its destroy: %v", err)
+	}
+	var dbLeft bool
+	if err := su.QueryRow(ctx, `select exists(select 1 from pg_database where datname = 'vac')`).Scan(&dbLeft); err != nil {
+		t.Fatal(err)
+	}
+	if dbLeft {
+		t.Error("the destroy reported success and left the database")
+	}
+}
