@@ -151,8 +151,8 @@
       "translationSha256": "207231bcc4412f30c093855dc625a3b7f9d52b15f34fabaabbc28096744b2bae"
     },
     "deployment/metrics-reference.md": {
-      "sourceSha256": "2598b598378b486e80ad75f992c18f1126ab2ab8a9aaf74ee141f1be27ea29cb",
-      "translationSha256": "f8a96fd73d543d56e10c6731961c5a51867994adcd44083193c2f6c5c9bd98c2"
+      "sourceSha256": "d5fc8fc7964481dcc13cc0108bc45d2920f88cb17adfb7e207ef44a0c6d632c0",
+      "translationSha256": "8ddcda1d3d470c2a21792afa1a5456620814a8ce04099659c57205befda78db1"
     },
     "deployment/observability.md": {
       "sourceSha256": "a21ad86f640ac1bb22232faa421e1f826c14918c34be258ac0b86692d035d3a5",

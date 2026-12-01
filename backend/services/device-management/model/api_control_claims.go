@@ -686,11 +686,11 @@ func (api *Api) ReleaseControlHold(ctx context.Context, token string) (*ControlC
 //
 // ctx names the tenant; the sweep acts as the platform, not as a member.
 func (api *Api) SweepExpiredControlClaims(ctx context.Context) (int, error) {
-	var marked int
+	var marked, restored int
 	var evictions []membershipEviction
 	var changed bool
 	err := api.runControlClaimTx(controlFactContext(ctx), true, func(tx *gorm.DB, now time.Time) error {
-		marked, evictions, changed = 0, nil, false
+		marked, restored, evictions, changed = 0, 0, nil, false
 		var lapsed []ControlClaim
 		if err := tx.Select("id", "scope_kind", "scope_ref").Where("released_at IS NULL AND lease_until <= ?", now).
 			Order("id").Limit(controlClaimSweepBatch).Find(&lapsed).Error; err != nil {
@@ -726,12 +726,14 @@ func (api *Api) SweepExpiredControlClaims(ctx context.Context) (int, error) {
 				refs = append(refs, ref)
 			}
 		}
+		restored = len(torn)
 		evictions, changed, err = api.reconcileControlHoldScopesOnTx(tx.Statement.Context, tx, refs)
 		return err
 	})
 	if err != nil {
 		return 0, err
 	}
+	recordControlClaimSweep(marked, restored) // committed work only
 	api.fireScopingEvictions(ctx, evictions, changed)
 	return marked, nil
 }
