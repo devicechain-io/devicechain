@@ -125,7 +125,7 @@ func newModel(caps terminal.Capabilities, intr *interrupter, start func(), logs 
 	o modelOptions) model {
 	theme := newTheme(caps)
 	updown := "↑/↓"
-	if theme.g != unicodeGlyphs {
+	if !theme.unicode() {
 		updown = "up/down"
 	}
 	m := model{caps: caps, intr: intr, start: start, logs: logs, redact: redact, splash: caps.Splash != terminal.NoArt,
