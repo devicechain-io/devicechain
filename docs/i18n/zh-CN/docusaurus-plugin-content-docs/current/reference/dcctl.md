@@ -2333,6 +2333,7 @@ Preview. Read and change tenant intents using your own tenant identity. Reading 
 * [dcctl intent edit](#dcctl-intent-edit)	 - Preview. Replace an intent's draft spec from a file
 * [dcctl intent get](#dcctl-intent-get)	 - Preview. Read an intent and its draft spec and digest
 * [dcctl intent list](#dcctl-intent-list)	 - Preview. List every page of tenant intents
+* [dcctl intent preview](#dcctl-intent-preview)	 - Preview. Show what an intent file's target holds and whether it is eligible to publish
 * [dcctl intent publish](#dcctl-intent-publish)	 - Preview. Publish an intent's draft as a new version
 * [dcctl intent resume](#dcctl-intent-resume)	 - Preview. Return a SUSPENDED intent to SHADOW
 * [dcctl intent retire](#dcctl-intent-retire)	 - Preview. Retire an intent for good
@@ -2472,6 +2473,45 @@ dcctl intent list [flags]
 ```
       --lifecycle string   Preview. Filter by DRAFT, SHADOW, ACTIVE, SUSPENDED or RETIRED
   -o, --output string      Preview. Output format: table or json (default "table")
+```
+
+### Options inherited from parent commands
+
+```
+      --email string      Preview. tenant member sign-in identity (required)
+  -h, --help              Preview. help for intents
+  -i, --instance string   Preview. instance id: when --server is not given, the host (and TLS setting, unless --tls is given) the instance was declared with is used, read from its declaration on the cluster
+      --otp string        Preview. one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
+      --password string   Preview. password for the identity (required)
+  -s, --server string     Preview. instance host for platform API calls (default "localhost")
+  -t, --tenant string     Preview. tenant whose intents to read or change (required)
+      --tls               Preview. use https for platform endpoints
+```
+
+### SEE ALSO
+
+* [dcctl intent](#dcctl-intent)	 - Preview. Read and change tenant intents
+
+## dcctl intent preview {#dcctl-intent-preview}
+
+Preview. Show what an intent file's target holds and whether it is eligible to publish
+
+### Synopsis
+
+Preview. Show what an intent file's target holds and whether it is eligible to publish. Reads the intent file strictly and asks the server what its target holds now: the member count, the members by the value type their profile declares for the key (a 'not declared' row for the rest) and how many hold a value. Nothing is stored. Requires intent:write and device:read; scoped members, agents and service tokens are refused.
+
+The verdict is eligibility to publish, not a promise: it covers the target, the declarations and overlap with other intents, while publishing also checks the observed-devices quota and may still refuse. The answer is a snapshot. A count shown as unknown means the target was not observed; it is never zero. Counts are from the desired record, not from device reports. One preview runs per tenant at a time; a second is refused CONFLICT and may be retried. Use -o table or -o json.
+
+```
+dcctl intent preview [flags]
+```
+
+### Options
+
+```
+  -f, --file string     Preview. Intent file, YAML or JSON (required)
+  -o, --output string   Preview. Output format: table or json (default "table")
+      --token string    Preview. Token of the intent the file is a draft of, so its own published version is not counted as an overlap
 ```
 
 ### Options inherited from parent commands
