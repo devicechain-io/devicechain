@@ -43,16 +43,16 @@
       "translationSha256": "a7874515427db67e167c419946a425f0efc35c3e3f3bc813fb87a12179faffcd"
     },
     "concepts/event-processing.md": {
-      "sourceSha256": "da955313268df5eb93a78715316588ac87abdbda3a7a20125f8398beccf23755",
-      "translationSha256": "8ef46eff02107daaf7084b51017400e64369f06e9425def21d35e1e638c7804a"
+      "sourceSha256": "ff8c1aa3051245d98c4986b232d460d49d1bf563a5477bcb8269b79220d45705",
+      "translationSha256": "c1fff18fecd02d4ba50ad78e571dbea0a3d9ecebb63d739cc4a1bd1a296a8355"
     },
     "concepts/geofencing.md": {
       "sourceSha256": "a6977f892a2f4734e5b9df1753b1c3ddb041243ea92c40097635775c15c3e732",
       "translationSha256": "355a5f4b8baa327b7947d220124b76526b54d1a44222dbe6be14d798b3475b62"
     },
     "concepts/governance.md": {
-      "sourceSha256": "7918b531a9453cd63da30c1eb5873d9d9e38814096599c81eb3ac990fe48ab50",
-      "translationSha256": "cc91cf5df7baea6a7e6af4ad30c6182d8a93e2ae80f68990ce2175d00422501c"
+      "sourceSha256": "aef9f56a469b166feccaaf0137e1e9db9d63030886899a416f1e0591967896cf",
+      "translationSha256": "ddd12f2660c3c81e06ef2e410fe0aff0a443f6a1607f8487cc8bb65aaaac3ed1"
     },
     "concepts/lwm2m.md": {
       "sourceSha256": "72b7ea16f0013bc1688fd081466cc1fa7b9f6588c94f8a316667116f0bbc4dd7",
@@ -67,16 +67,16 @@
       "translationSha256": "535b6ba66fed1ad77c4fafa1fcac7f03924adf35d6b35a5ce5b0641a628e23a3"
     },
     "concepts/object-storage.md": {
-      "sourceSha256": "5d444b1bbc5ca2646f46a828b3b2818b4c3c1b3d4a72e52ab67e63e301453600",
-      "translationSha256": "21d6fdd30dc9342fe702676651df9f1cff7e62ae608de5fec1bdc5d1bdb812cc"
+      "sourceSha256": "656d3ad1aaae43317fbfd1cfff4720d63ec1136b3481172b55fc22d89a4d3d5c",
+      "translationSha256": "40994cae88ee026e55e3248b48b0782388fbeda2f69975d2722910064b253957"
     },
     "concepts/outbound-connectors.md": {
       "sourceSha256": "381d45b83f8ce446fb7a3e63f1fb4ca700ce1ba7bb8d25762fe1828c1b4b05bd",
       "translationSha256": "612dd7c04984c5cebd28707b891797aa62556fe10f047cd5ccd09e57d80ba553"
     },
     "concepts/over-the-air-updates.md": {
-      "sourceSha256": "9809d0dd6a0c83f4b6e9370a7398fcf4b8bd3f8895ed56619b635aebc5ea49c6",
-      "translationSha256": "24441e41782ae09c4f8391b424bbf5788931a8bdcb89bac61e61562e77355977"
+      "sourceSha256": "f50f84beda4c6f4cde5491a2743cfdc992d14323b0f6ecbf574313d1e8a3dbec",
+      "translationSha256": "20154aa6160c0d9f7c8231727d74b2244a6aec4d499ec2b923727585f3638a63"
     },
     "concepts/security-model.md": {
       "sourceSha256": "eb0b1c8ca6bf603f3fb68677b80e272f970718ba2954675cf6c2a6f9a6ce3484",
