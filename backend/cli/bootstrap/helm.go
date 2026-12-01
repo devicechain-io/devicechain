@@ -23,6 +23,7 @@ import (
 	"helm.sh/helm/v3/pkg/cli"
 	"helm.sh/helm/v3/pkg/release"
 	"helm.sh/helm/v3/pkg/storage/driver"
+	"k8s.io/client-go/kubernetes"
 )
 
 // helmChartName is the name the embedded chart declares, and the only way a release in
@@ -263,63 +264,9 @@ func helmInstall(ctx context.Context, st *State) error {
 			return err
 		}
 	}
-	// The object store's S3 credentials, copied in beside the document. Before the release
-	// for the same reason: the pods project the Secret at container start, and a Secret
-	// that arrives after them is a rollout that waits on it.
-	digest, err := syncObjectStoreCredentials(ctx, typed, st)
-	if err != nil {
-		return err
-	}
-	withObjectStoreCredentialsDigest(vals, digest)
-	// The Sparkplug broker passwords, written by dcctl outside the release and named by the
-	// sparkplug-ingest pods' secretKeyRef; only a digest of them, salted per instance, is a value.
-	// Both of these are the FIRST phase only: additive, so the old pods keep every key they name if
-	// the release fails. What removes a key or the Secret runs after the release (finishOwnedSecrets).
-	spDigest, spPost, err := syncSparkplugBrokerSecret(ctx, typed, st)
-	if err != nil {
-		return err
-	}
-	withSparkplugCredentialsChecksum(vals, spDigest)
-	// The LwM2M pre-shared keys, the same way: dcctl's own Secret, written before the release, named
-	// by the lwm2m-ingest pods' secretKeyRef, with only a version stamp as a value. An instance built
-	// when the chart rendered them from the release values has them moved out here, first.
-	lwPost, err := settleLwm2mIdentities(ctx, typed, st, previous, legacyPSKs, vals)
-	if err != nil {
-		return err
-	}
-	// The callout's seeds, before the release and beside the document: only device-management
-	// mounts this Secret, and its pods project it at container start.
-	if err := writeCalloutSecret(ctx, typed, st); err != nil {
-		return err
-	}
-	// ...and the identity-account login, which only user-management mounts.
-	if err := writeIdentitySecret(ctx, typed, st); err != nil {
-		return err
-	}
-	// ...and every area's own broker login, each in a Secret only that area mounts.
-	if err := writeNatsLoginSecrets(ctx, typed, st); err != nil {
-		return err
-	}
-	// ...and every area-bound area's mint credential, minted when absent and never replaced,
-	// mounted by that area and user-management only, with the stamp that rolls both onto a
-	// credential this run minted (see areaMintCredentialStamps).
-	if err := prepareAreaMintCredentials(ctx, typed, st, vals); err != nil {
-		return err
-	}
-	// ...and the generation of every area's own database login, minted by provisioning before this:
-	// only the non-secret stamp is a value, and it rolls the area's pods when the password changed.
-	gens, err := areaDatabaseLoginGenerations(ctx, typed, st)
-	if err != nil {
-		return err
-	}
-	withAreaDatabaseLoginGenerations(vals, gens)
-	if err := writeInstanceConfigSecrets(ctx, typed, st, configSecrets); err != nil {
-		return err
-	}
-
 	// Upgrade if the release already exists, otherwise install — so a re-run is
 	// idempotent.
-	release := func() error {
+	submit := func(ctx context.Context, vals map[string]interface{}) error {
 		hist := action.NewHistory(actionConfig)
 		hist.Max = 1
 		if _, err := hist.Run(releaseName); err == driver.ErrReleaseNotFound {
@@ -336,13 +283,7 @@ func helmInstall(ctx context.Context, st *State) error {
 		_, err := newHelmUpgrade(actionConfig, releaseNamespace).RunWithContext(ctx, releaseName, ch, vals)
 		return releaseHookFailure(ctx, st, err)
 	}
-	// The SECOND phase of the credentials Secrets: only after the release has succeeded is a key or a
-	// Secret the old pods referenced removed (see ownedsecret_phased.go).
-	// A failed release after this run re-passworded an area's login still restarts that area's pods
-	// onto the new password (restartAreasOnNewLogins).
-	releaseErr := restartAreasOnNewLogins(ctx, typed, st, gens, release())
-	return finishOwnedSecrets(ctx, releaseErr, []postReleaseStep{spPost, lwPost},
-		func(msg string) { out(ctx).println(color.YellowString("warning: " + msg)) })
+	return applyRelease(ctx, typed, st, previous, legacyPSKs, configSecrets, vals, submit)
 }
 
 // precheckTokenAudienceRelease reads historical user-supplied values before the upgrade writes.
@@ -1272,4 +1213,86 @@ func ingressValues(st *State) map[string]interface{} {
 		ing["gateway"] = map[string]interface{}{"tlsSecretName": st.GatewayTLSSecret}
 	}
 	return ing
+}
+
+// releaseSubmitter is the Helm half of a release: install or upgrade the chart with these values,
+// waiting as the action does. helmInstall passes the real one; a test passes one that records the
+// values, so what is checked is what the release would have been handed.
+type releaseSubmitter func(ctx context.Context, vals map[string]interface{}) error
+
+// applyRelease is everything helmInstall does from the first credential write to the end of the
+// release: the Secrets the pods mount and the values that stamp them, the release itself (submit),
+// then what follows it. Split out so it can be driven with a fake cluster and a recorded release.
+func applyRelease(ctx context.Context, typed kubernetes.Interface, st *State, previous map[string]interface{},
+	legacyPSKs map[string]string, configSecrets instanceConfigSecretSet, vals map[string]interface{}, submit releaseSubmitter) error {
+	// The object store's S3 credentials, copied in beside the document. Before the release
+	// for the same reason: the pods project the Secret at container start, and a Secret
+	// that arrives after them is a rollout that waits on it.
+	digest, err := syncObjectStoreCredentials(ctx, typed, st)
+	if err != nil {
+		return err
+	}
+	withObjectStoreCredentialsDigest(vals, digest)
+	// The Sparkplug broker passwords, written by dcctl outside the release and named by the
+	// sparkplug-ingest pods' secretKeyRef; only a digest of them, salted per instance, is a value.
+	// Both of these are the FIRST phase only: additive, so the old pods keep every key they name if
+	// the release fails. What removes a key or the Secret runs after the release (finishOwnedSecrets).
+	spDigest, spPost, err := syncSparkplugBrokerSecret(ctx, typed, st)
+	if err != nil {
+		return err
+	}
+	withSparkplugCredentialsChecksum(vals, spDigest)
+	// The LwM2M pre-shared keys, the same way: dcctl's own Secret, written before the release, named
+	// by the lwm2m-ingest pods' secretKeyRef, with only a version stamp as a value. An instance built
+	// when the chart rendered them from the release values has them moved out here, first.
+	lwPost, err := settleLwm2mIdentities(ctx, typed, st, previous, legacyPSKs, vals)
+	if err != nil {
+		return err
+	}
+	// The callout's seeds, before the release and beside the document: only device-management
+	// mounts this Secret, and its pods project it at container start.
+	if err := writeCalloutSecret(ctx, typed, st); err != nil {
+		return err
+	}
+	// ...and the identity-account login, which only user-management mounts.
+	if err := writeIdentitySecret(ctx, typed, st); err != nil {
+		return err
+	}
+	// ...and every area's own broker login, each in a Secret only that area mounts.
+	if err := writeNatsLoginSecrets(ctx, typed, st); err != nil {
+		return err
+	}
+	// ...and every area-bound area's mint credential, minted when absent and never replaced,
+	// mounted by that area and user-management only, with the stamp that rolls both onto a
+	// credential this run minted (see areaMintCredentialStamps).
+	mintStamps, err := prepareAreaMintCredentials(ctx, typed, st, vals)
+	if err != nil {
+		return err
+	}
+	// ...and the generation of every area's own database login, minted by provisioning before this:
+	// only the non-secret stamp is a value, and it rolls the area's pods when the password changed.
+	gens, err := areaDatabaseLoginGenerations(ctx, typed, st)
+	if err != nil {
+		return err
+	}
+	withAreaDatabaseLoginGenerations(vals, gens)
+	if err := writeInstanceConfigSecrets(ctx, typed, st, configSecrets); err != nil {
+		return err
+	}
+
+	// The release's own wait is not proof a re-stamped Deployment finished rolling (see
+	// awaitAreaMintRollouts), so the Deployments whose mint stamp this run changed are watched to
+	// the end, within what is left of the release's time budget.
+	started := time.Now()
+	releaseErr := submit(ctx, vals)
+	if releaseErr == nil {
+		releaseErr = awaitAreaMintRollouts(ctx, typed, st, changedAreaMintStamps(previous, mintStamps), started.Add(helmTimeout))
+	}
+	// The SECOND phase of the credentials Secrets: only after the release has succeeded is a key or a
+	// Secret the old pods referenced removed (see ownedsecret_phased.go).
+	// A failed release after this run re-passworded an area's login still restarts that area's pods
+	// onto the new password (restartAreasOnNewLogins).
+	releaseErr = restartAreasOnNewLogins(ctx, typed, st, gens, releaseErr)
+	return finishOwnedSecrets(ctx, releaseErr, []postReleaseStep{spPost, lwPost},
+		func(msg string) { out(ctx).println(color.YellowString("warning: " + msg)) })
 }

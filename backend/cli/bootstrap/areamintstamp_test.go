@@ -62,7 +62,7 @@ func TestAMintSecretThisRunCreatedChangesTheStampAndNoOtherRunDoes(t *testing.T)
 	c := uidAssigningClientset()
 
 	first := map[string]interface{}{}
-	if err := prepareAreaMintCredentials(ctx, c, st, first); err != nil {
+	if _, err := prepareAreaMintCredentials(ctx, c, st, first); err != nil {
 		t.Fatal(err)
 	}
 	created := mintStampsOf(t, first)["automation"]
@@ -72,7 +72,7 @@ func TestAMintSecretThisRunCreatedChangesTheStampAndNoOtherRunDoes(t *testing.T)
 
 	// Unchanged: a re-run mints nothing, so the release values do not move.
 	again := map[string]interface{}{}
-	if err := prepareAreaMintCredentials(ctx, c, st, again); err != nil {
+	if _, err := prepareAreaMintCredentials(ctx, c, st, again); err != nil {
 		t.Fatal(err)
 	}
 	if got := mintStampsOf(t, again)["automation"]; got != created {
@@ -85,7 +85,7 @@ func TestAMintSecretThisRunCreatedChangesTheStampAndNoOtherRunDoes(t *testing.T)
 		t.Fatal(err)
 	}
 	remint := map[string]interface{}{}
-	if err := prepareAreaMintCredentials(ctx, c, st, remint); err != nil {
+	if _, err := prepareAreaMintCredentials(ctx, c, st, remint); err != nil {
 		t.Fatal(err)
 	}
 	if got := mintStampsOf(t, remint)["automation"]; got == created || got == nil || got == "" {
