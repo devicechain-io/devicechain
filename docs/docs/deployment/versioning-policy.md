@@ -160,6 +160,8 @@ runs, stay covered and are unchanged by it.
 
 The `dcctl intent list`, `dcctl intent get` and `dcctl intent versions` commands join the Preview tier with their flags and output. They require `intent:read`; scoped members and service tokens are refused. Promotion: **two minors after they joined (default)**. See [reading intents](../guides/intents.md).
 
+In **v1.11** control holds join the preview tier: device-management's `controlClaim` and `controlClaims` queries and its `placeControlHold`, `renewControlHold` and `releaseControlHold` mutations, with their dedicated types, inputs and enum values, and the `control:hold` authority that every one of them requires. A hold records and refuses nothing in this release (`enforced` is always false). Only a person signed in directly places, renews or releases one; a scoped member acts on the holds inside its scope. Promotion: **two minors after they joined (default)**. See [control holds](../guides/control-holds.md).
+
 ## Supported upgrade paths {#upgrade-paths}
 
 - **Within a minor** (`1.4.0` to `1.4.3`) and **to the next minor** (`1.4.x` to `1.5.0`) are the supported paths.

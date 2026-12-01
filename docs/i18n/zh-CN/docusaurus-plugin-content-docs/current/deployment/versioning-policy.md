@@ -107,6 +107,8 @@ GraphQL 预览接口包括其专用的输入和结果类型、字段、参数及
 
 `dcctl intent list`、`dcctl intent get` 和 `dcctl intent versions` 命令及其标志和输出加入 Preview 层级。需要 `intent:read`；范围受限的成员和服务令牌会被拒绝。晋升：**加入后两个次要版本（默认）**。参阅[读取意图](../guides/intents.md)。
 
+在 **v1.11** 中，控制保持加入 Preview 层级：device-management 的 `controlClaim` 和 `controlClaims` 查询，以及 `placeControlHold`、`renewControlHold` 和 `releaseControlHold` 变更，连同它们专用的类型、输入和枚举值，以及它们全部需要的 `control:hold` 权限。在此版本中，保持只做记录，不拒绝任何操作（`enforced` 始终为 false）。只有直接登录的人员可以放置、续期或释放保持；范围受限的成员只能操作其范围内的保持。晋升：**加入后两个次要版本（默认）**。参阅[控制保持](../guides/control-holds.md)。
+
 ## 支持的升级路径 {#upgrade-paths}
 
 - **同一次版本内**（`1.4.0` 到 `1.4.3`）以及**升级到下一个次版本**（`1.4.x` 到 `1.5.0`）是支持的路径。按[滚动升级](./releases-and-upgrades.md#rolling-upgrades)所述，先运行 `dcctl install`，再运行 `dcctl upgrade`。

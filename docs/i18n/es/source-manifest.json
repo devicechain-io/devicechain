@@ -230,6 +230,10 @@
       "sourceSha256": "637bed2b00df8a1598d6d91f22b9dca9440ee4adf471fb5e3d550034d9c5e8f0",
       "translationSha256": "3d1c4db86bb776e57b1a3c87d321812b1da1193c9f34ac3c9337da308fae14ad"
     },
+    "guides/control-holds.md": {
+      "sourceSha256": "36639f811d86f04a9b1b2441d97e4de946b187c1d1da5f39cbf11545934d49c4",
+      "translationSha256": "0152a25b4c949a9117dbe4e625c08ffb2759ba2656c7f72783fbb590e6224cab"
+    },
     "guides/device-credentials.md": {
       "sourceSha256": "6ede441808d3660e93fba14b9a15afe02b3c64e23dca147a06347d83f0cc2cd3",
       "translationSha256": "7c7bd1a506813d42046a4a78605aaba01df7d8c7ca0b08ba8b5a9fd33eb5fa03"

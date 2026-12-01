@@ -78,6 +78,7 @@ func catalogBoot(t *testing.T, failStage string) {
 	prevReportMaintenance := ConfigurationReportMaintenance
 	prevOrphanSweep := AttributeOrphanSweep
 	prevFleetExpirySweep := FleetExpirySweep
+	prevControlClaimSweep := ControlClaimSweep
 	prevPeers := servicePeers
 	prevPin := IssuerPin
 	prevKill, prevAccounting, prevAccountant, prevSharding := AgentKillConsumer, DecodeAccounting, DecodeAccountant, stopStreamSharding
@@ -104,6 +105,7 @@ func catalogBoot(t *testing.T, failStage string) {
 		AttributeOrphanSweep = prevOrphanSweep
 		AgentKillConsumer, DecodeAccounting, DecodeAccountant, stopStreamSharding = prevKill, prevAccounting, prevAccountant, prevSharding
 		FleetExpirySweep = prevFleetExpirySweep
+		ControlClaimSweep = prevControlClaimSweep
 	})
 
 	issuer, err := nkeys.CreateAccount()
@@ -201,6 +203,9 @@ func catalogBoot(t *testing.T, failStage string) {
 				return err
 			}
 			if err = initFleetExpirySweep(); err != nil {
+				return err
+			}
+			if err = initControlClaimSweep(); err != nil {
 				return err
 			}
 			if err = initDecodeAccounting(); err != nil {

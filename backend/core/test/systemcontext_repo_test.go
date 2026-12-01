@@ -79,6 +79,8 @@ var sanctionedSystemContexts = map[string][]string{
 	"backend/services/device-management/model/api_configuration_report_maintenance.go": {"Api.configurationReportTenants"},
 	// Expiry discovers at most ten tenant IDs (no row is read); every operation read and transition then uses that tenant's own context.
 	"backend/services/device-management/model/api_fleet_expiry_sweep.go": {"Api.fleetExpiryTenants"},
+	// The lapsed-claim sweep discovers at most ten tenant IDs (no claim is read); each tenant's claims are then marked under that tenant's own core.WithTenant.
+	"backend/services/device-management/model/api_control_claims_sweep.go": {"Api.controlClaimSweepTenants"},
 	// Bulk-change settlement discovers only tenant IDs (no line, report or document is read); every candidate read, decision and evidence close then runs under that tenant's own core.WithTenant.
 	"backend/services/device-management/model/api_fleet_settlement.go": {"Api.settlementTenants", "Api.SweepFleetSettlement"},
 	// The bulk-change reconciler lag gauge is an instance-wide aggregate with no tenant label: one statement takes the oldest waiting report's age across every tenant's awaiting lines, each join bound to the line's own tenant, and returns one number, never row content.

@@ -103,6 +103,7 @@ func TestTheStopperStopsEachManagerExactlyOnce(t *testing.T) {
 	prevReportMaintenance := ConfigurationReportMaintenance
 	prevOrphanSweep := AttributeOrphanSweep
 	prevFleetExpirySweep := FleetExpirySweep
+	prevControlClaimSweep := ControlClaimSweep
 	t.Cleanup(func() {
 		Microservice, GraphQLManager, NatsManager, Svc = prevMs, prevGql, prevNats, prevSvc
 		InboundEventsProcessor, RaiseAlarmConsumer, CalloutResponder, DeviceReportsConsumer = prevIep, prevRac, prevCallout, prevDrc
@@ -113,6 +114,7 @@ func TestTheStopperStopsEachManagerExactlyOnce(t *testing.T) {
 		ConfigurationReportMaintenance = prevReportMaintenance
 		AttributeOrphanSweep = prevOrphanSweep
 		FleetExpirySweep = prevFleetExpirySweep
+		ControlClaimSweep = prevControlClaimSweep
 	})
 
 	area := fmt.Sprintf("device-management-shutdown-%d", time.Now().UnixNano())
@@ -197,6 +199,7 @@ func TestTheStopperStopsEachManagerExactlyOnce(t *testing.T) {
 		func(context.Context) error { return nil }, core.NewNoOpLifecycleCallbacks(), Microservice.NewPeriodicTaskMetrics("device_attribute_orphan_sweep"))
 	require.NoError(t, AttributeOrphanSweep.Initialize(context.Background()))
 	require.NoError(t, initFleetExpirySweep())
+	require.NoError(t, initControlClaimSweep())
 	// And the decode accounting, which the stopper stops and then flushes. A fresh one: an earlier test of
 	// the package may have left the global stopped.
 	prevAccountant, prevAccounting := DecodeAccountant, DecodeAccounting
