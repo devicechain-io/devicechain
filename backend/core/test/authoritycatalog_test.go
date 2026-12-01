@@ -252,6 +252,57 @@ func issue(client func(...auth.Authority)) { client(auth.TenantRead) }
 	}
 }
 
+// A value introduced ONLY by a reassignment (`need = ...` after a bare declaration) is still
+// what the check receives: dropping assignment tracking loses this check altogether.
+func TestAuthorityScanFollowsAReassignment(t *testing.T) {
+	scan := plantedScan(t, map[string]string{"backend/services/svc/r.go": `package main
+
+import (
+	"context"
+
+	"github.com/devicechain-io/dc-microservice/auth"
+)
+
+func later(ctx context.Context) error {
+	var need auth.Authority
+	need = auth.FutureThing
+	return auth.Authorize(ctx, need)
+}
+`})
+	if at := checkedAt(scan, "future:thing"); len(at) != 1 || at[0] != "backend/services/svc/r.go:12" {
+		t.Errorf("future:thing checked at %v; want backend/services/svc/r.go:12 (reached only by reassignment)", at)
+	}
+}
+
+// Every argument of a variadic wrapper's tail reaches the check, not just the first: an
+// undeclared authority handed only as the SECOND variadic argument is still reported.
+func TestAuthorityScanFollowsTheWholeVariadicTail(t *testing.T) {
+	scan := plantedScan(t, map[string]string{"backend/services/svc/r.go": `package main
+
+import (
+	"context"
+
+	"github.com/devicechain-io/dc-microservice/auth"
+)
+
+func anyOfThese(ctx context.Context, these ...auth.Authority) error {
+	return auth.AuthorizeAny(ctx, these...)
+}
+
+func caller(ctx context.Context) error {
+	return anyOfThese(ctx, auth.DeviceRead, auth.Rogue)
+}
+`})
+	if at := checkedAt(scan, "device:read"); len(at) != 1 || at[0] != "backend/services/svc/r.go:14" {
+		t.Errorf("device:read checked at %v; want backend/services/svc/r.go:14", at)
+	}
+	if at := checkedAt(scan, "rogue:act"); len(at) != 1 || at[0] != "backend/services/svc/r.go:14" {
+		t.Errorf("rogue:act (second variadic argument) checked at %v; want backend/services/svc/r.go:14", at)
+	}
+	problems := reconcileAuthorityCatalog(plantedDeclared, scan.Checks, nil)
+	wantProblem(t, problems, "r.go:14", `"rogue:act"`, "not a declared authority")
+}
+
 // A declared authority nothing checks fails unless an exemption with a kind and a reason
 // covers it, and an exemption for an authority that IS checked is stale and fails.
 func TestUncheckedAuthoritiesNeedAReasonedExemption(t *testing.T) {
