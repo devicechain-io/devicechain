@@ -6908,7 +6908,7 @@ type ControlClaim {
     releasedGeneration: String
     """Preview. The sign-in name of the person who placed the claim."""
     createdBy: String!
-    """Preview. Whether the claim's scope can be resolved to devices right now: RESOLVED or UNRESOLVED. A claim on a device is RESOLVED while that device exists; a claim on a group version is RESOLVED while that version's membership is materialized. UNRESOLVED means it is not known which devices the claim covers, never that it covers none; the platform restores a live hold's membership within about a minute, and reading this field repairs nothing. It describes the scope as it is when read, also for a claim that is no longer live. A later release may add values."""
+    """Preview. Whether the claim's scope can be resolved to devices right now: RESOLVED or UNRESOLVED. A claim on a device is RESOLVED while that device exists; a claim on a group version is RESOLVED while that version's membership is materialized. For a member with limited access, a device or group that is no longer inside its access answers UNRESOLVED, exactly as one that no longer exists. UNRESOLVED means it is not known which devices the claim covers, never that it covers none; the platform restores a live hold's membership within about a minute, and reading this field repairs nothing. It describes the scope as it is when read, also for a claim that is no longer live. A later release may add values."""
     scopeState: String!
 }
 
@@ -6964,10 +6964,14 @@ refusal: `WOULD_REFUSE` describes what a later release may do, not what this one
 
 Every entry was judged against the same observation of the tenant's claims, the one
 `claimGeneration` and `observedAt` describe.
+
+A platform service and a caller holding control:hold are answered from every claim of the tenant.
+A member with limited access that does not hold control:hold is answered only from the claims
+inside its access: a claim outside it takes no part in the answer, exactly as if it did not exist.
 """
 type ControlAdmission {
-    """Preview. The claim generation of the tenant at the observation, as a decimal string (a 64-bit counter). "0" for a tenant that has never held a claim."""
-    claimGeneration: String!
+    """Preview. The claim generation of the tenant at the observation, as a decimal string (a 64-bit counter). "0" for a tenant that has never held a claim. Always set for a platform service and for a caller holding control:hold. Null for a member with limited access that does not hold control:hold: the counter moves with every claim change in the tenant, including those outside what the member can see."""
+    claimGeneration: String
     """Preview. The database clock at the observation, as an RFC 3339 timestamp. Claim expiries were judged against it."""
     observedAt: String!
     """Preview. Always false in this release: the answers are evidence and nothing is refused because of them. No setting turns enforcement on."""

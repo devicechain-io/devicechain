@@ -42,9 +42,14 @@ type ControlAdmissionResolver struct {
 }
 
 // ClaimGeneration is served as a decimal string: the generation is a 64-bit counter and a
-// GraphQL Int would lose it.
-func (r *ControlAdmissionResolver) ClaimGeneration() string {
-	return strconv.FormatInt(r.M.Generation, 10)
+// GraphQL Int would lose it. It is null for a caller that is shown only part of the tenant's
+// claims, never "0": that would say the tenant has held no claim.
+func (r *ControlAdmissionResolver) ClaimGeneration() *string {
+	if !r.M.GenerationTold {
+		return nil
+	}
+	generation := strconv.FormatInt(r.M.Generation, 10)
+	return &generation
 }
 
 func (r *ControlAdmissionResolver) ObservedAt() string { return controlTime(r.M.At) }

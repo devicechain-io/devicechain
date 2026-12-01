@@ -91,8 +91,14 @@ type ControlAdmissionRequest struct {
 // ControlAdmissionEvidence is one coherent answer: every entry was judged against the claims
 // as they stood at Generation, on the clock At.
 type ControlAdmissionEvidence struct {
+	// Generation is the tenant's claim generation at the observation. It is meaningful only
+	// when GenerationTold is true.
 	Generation int64
-	At         time.Time
+	// GenerationTold is false for a caller that is shown only part of the tenant's claims: the
+	// generation counts every claim change in the tenant, hidden ones included, so it is
+	// withheld whole rather than served as a number that moves when a hidden claim does.
+	GenerationTold bool
+	At             time.Time
 	// Entries has one element per requested token, in request order.
 	Entries []ControlAdmissionEvidenceEntry
 }
@@ -146,45 +152,96 @@ func controlAdmissionEffect(ctx context.Context, req *ControlAdmissionRequest) (
 	return control.Effect{Stamp: control.Stamp{Class: class, Writer: own}, Kind: req.Kind}, nil
 }
 
-// controlClaimReadableBy answers which of the claims named by tokens the caller could read
-// through the served claim reads. A deciding claim's token is told only to a caller for whom
-// that holds, so a hidden claim is indistinguishable from none (the effect is still reported
-// as one that would be refused):
+// controlAdmissionView is what of the tenant's claims one caller's answer may be made from.
 //
-//   - a platform service: every claim;
-//   - a caller without control:hold: none;
-//   - a member holding control:hold whose access is limited to part of the tenant: the claims
-//     the scope rule shows it, asked of the store under its own context;
-//   - any other holder of control:hold: every claim.
-func (api *Api) controlClaimReadableBy(ctx context.Context, tokens []string) (func(token string) bool, error) {
-	all := func(string) bool { return true }
-	none := func(string) bool { return false }
+//	caller                               judged over        generation   deciding claim's token
+//	a platform service                   every claim        told         told
+//	control:hold, whole tenant           every claim        told         told
+//	control:hold, limited access         every claim        told         told for a claim in its scope
+//	no control:hold, whole tenant        every claim        told         never
+//	no control:hold, limited access      claims in scope    withheld     never
+//
+// The last row is the one that hides: for that caller a claim outside its part of the tenant
+// must be indistinguishable from one that does not exist, so such a claim (resolved or not)
+// takes no part in its entries, and the generation, which every claim change in the tenant
+// moves, is not told at all. A caller holding control:hold is told what admission would say
+// in full, and only the identity of a claim outside its scope is kept from it.
+type controlAdmissionView struct {
+	// everyClaim: every claim of the tenant takes part in the caller's entries.
+	everyClaim bool
+	// tellAll / tellNone decide a deciding claim's token without asking the store; with
+	// neither, a token is told when the scope rule shows the caller that claim.
+	tellAll, tellNone bool
+}
+
+func controlAdmissionViewOf(ctx context.Context) controlAdmissionView {
 	if claims, ok := auth.ClaimsFromContext(ctx); ok && claims.TokenType == auth.TokenTypeService {
-		return all, nil
+		return controlAdmissionView{everyClaim: true, tellAll: true}
 	}
-	scope, err := auth.AuthorizeScoped(ctx, auth.ControlHold)
-	if err != nil {
-		return none, nil
+	limited, _ := auth.ScopeFromContext(ctx)
+	if _, err := auth.AuthorizeScoped(ctx, auth.ControlHold); err != nil {
+		return controlAdmissionView{everyClaim: !limited.IsScoped(), tellNone: true}
 	}
-	if !scope.IsScoped() {
-		return all, nil
-	}
+	return controlAdmissionView{everyClaim: true, tellAll: !limited.IsScoped()}
+}
+
+// controlClaimsInScope answers which of the claims named by tokens the scope rule shows the
+// caller, asked of the store under the caller's own context.
+func (api *Api) controlClaimsInScope(ctx context.Context, tokens []string) (map[string]bool, error) {
+	seen := make(map[string]bool, len(tokens))
 	if len(tokens) == 0 {
-		return none, nil
+		return seen, nil
 	}
 	var visible []string
 	if err := api.RDB.DB(ctx).Model(&ControlClaim{}).Where("token IN ?", tokens).Pluck("token", &visible).Error; err != nil {
 		return nil, err
 	}
-	seen := make(map[string]bool, len(visible))
 	for _, token := range visible {
 		seen[token] = true
 	}
-	return func(token string) bool { return seen[token] }, nil
+	return seen, nil
+}
+
+// controlCoverageInScope drops from the coverage every claim the scope rule does not show the
+// caller, covering and unresolved alike, so what is left is the coverage as it would be were
+// the hidden claims never placed.
+func (api *Api) controlCoverageInScope(ctx context.Context, coverage *ControlCoverage) error {
+	var tokens []string
+	listed := map[string]bool{}
+	for _, d := range coverage.Devices {
+		for _, list := range [][]ControlClaim{d.Claims, d.Unresolved} {
+			for _, c := range list {
+				if !listed[c.Token] {
+					listed[c.Token] = true
+					tokens = append(tokens, c.Token)
+				}
+			}
+		}
+	}
+	inScope, err := api.controlClaimsInScope(ctx, tokens)
+	if err != nil {
+		return err
+	}
+	keep := func(list []ControlClaim) []ControlClaim {
+		var kept []ControlClaim
+		for _, c := range list {
+			if inScope[c.Token] {
+				kept = append(kept, c)
+			}
+		}
+		return kept
+	}
+	for _, d := range coverage.Devices {
+		d.Claims, d.Unresolved = keep(d.Claims), keep(d.Unresolved)
+	}
+	return nil
 }
 
 // ControlAdmissionEvidenceFor answers what control admission would say about the request's
 // effect on each named device. The caller has already been authorized to read devices.
+//
+// What of the tenant's claims the answer is made from depends on the caller: see
+// controlAdmissionView.
 //
 // Devices are resolved under the CALLER's context, so a device outside a limited member's part
 // of the tenant is DEVICE_NOT_FOUND exactly as a missing one. That resolution happens before
@@ -235,7 +292,14 @@ func (api *Api) ControlAdmissionEvidenceFor(ctx context.Context, req *ControlAdm
 		return nil, controlAdmissionUnavailable("coverage", err)
 	}
 
-	out := &ControlAdmissionEvidence{Generation: coverage.Generation, At: coverage.At,
+	view := controlAdmissionViewOf(ctx)
+	if !view.everyClaim {
+		if err := api.controlCoverageInScope(ctx, coverage); err != nil {
+			return nil, controlAdmissionUnavailable("claims in scope", err)
+		}
+	}
+
+	out := &ControlAdmissionEvidence{Generation: coverage.Generation, GenerationTold: view.everyClaim, At: coverage.At,
 		Entries: make([]ControlAdmissionEvidenceEntry, 0, len(req.DeviceTokens))}
 	var deciding []string
 	for _, token := range req.DeviceTokens {
@@ -268,12 +332,17 @@ func (api *Api) ControlAdmissionEvidenceFor(ctx context.Context, req *ControlAdm
 		}
 		out.Entries = append(out.Entries, entry)
 	}
-	readable, err := api.controlClaimReadableBy(ctx, deciding)
-	if err != nil {
-		return nil, controlAdmissionUnavailable("claim visibility", err)
+	if view.tellAll {
+		return out, nil
+	}
+	told := map[string]bool{}
+	if !view.tellNone {
+		if told, err = api.controlClaimsInScope(ctx, deciding); err != nil {
+			return nil, controlAdmissionUnavailable("claim visibility", err)
+		}
 	}
 	for i := range out.Entries {
-		if token := out.Entries[i].ClaimToken; token != "" && !readable(token) {
+		if !told[out.Entries[i].ClaimToken] {
 			out.Entries[i].ClaimToken = ""
 		}
 	}
