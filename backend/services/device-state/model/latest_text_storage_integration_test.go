@@ -206,9 +206,20 @@ func TestUnchangedLatestTextDoesNotWriteToastOnPostgres(t *testing.T) {
 		write := func(i int) {
 			require.NoError(t, api.MergeLatestMeasurements(ctx, "toast", []LatestMeasurementInput{{Name: "mode", TextValue: &text, OccurredTime: at.Add(time.Duration(i) * time.Second)}}))
 		}
+		// Read the sibling with plain SQL: the pinned connection carries the statistics
+		// queries' statement state, which a scoped model read does not survive.
+		sibling := func() (out struct {
+			TextDigest []byte
+			UpdatedAt  time.Time
+		}) {
+			t.Helper()
+			require.NoError(t, db.Raw(`SELECT text_digest, updated_at FROM "device-state".latest_measurement_texts
+				WHERE tenant_id = 'acme' AND device_token = 'toast' AND name = 'mode'`).Scan(&out).Error)
+			require.NotEmpty(t, out.TextDigest)
+			return out
+		}
 		write(0)
-		var before LatestMeasurementText
-		require.NoError(t, db.WithContext(ctx).Take(&before).Error)
+		before := sibling()
 		hotSize, hotInserts := toastStats(t, db, "latest_measurements")
 		textSize, textInserts := toastStats(t, db, "latest_measurement_texts")
 		for i := 1; i <= 100; i++ {
@@ -220,9 +231,9 @@ func TestUnchangedLatestTextDoesNotWriteToastOnPostgres(t *testing.T) {
 		require.Equal(t, hotInserts, afterHotInserts)
 		require.Equal(t, textSize, afterTextSize)
 		require.Equal(t, textInserts, afterTextInserts)
-		var after LatestMeasurementText
-		require.NoError(t, db.WithContext(ctx).Take(&after).Error)
-		require.Equal(t, before, after, "an unchanged text must not rewrite its sibling")
+		after := sibling()
+		require.Equal(t, before.TextDigest, after.TextDigest)
+		require.True(t, before.UpdatedAt.Equal(after.UpdatedAt), "an unchanged text must not rewrite its sibling")
 		return nil
 	}))
 }
