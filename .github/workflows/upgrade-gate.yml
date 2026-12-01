@@ -87,6 +87,11 @@ on:
   pull_request:
     branches: [main]
 
+  # The merge queue's batch commit (main plus the queued pull requests). Not a pull
+  # request, so the scope job runs the drill unconditionally: once per batch.
+  merge_group:
+    types: [checks_requested]
+
   # Manual runs default to --build: the skew-free test of the checked-out tree,
   # which is what a developer wants and what a release must NOT settle for.
   workflow_dispatch:
