@@ -107,6 +107,11 @@ DOCS_DEPLOY = [
     "docs/i18n/*/docusaurus-plugin-content-docs/current/deployment/**",
 ]
 READERS = [
+    # Evaluate the shipped lease queries whenever either the board or its PromQL fixtures change.
+    ("backend/tools/promqlguard", ".", [
+        "deploy/helm/devicechain/dashboards/messaging.json",
+        "hack/testdata/prometheus-dashboard-leases-tests.yaml",
+    ], [], "dashboard_leases_test.go"),
     # tofu_roots_test.go — walks every .tf under deploy/ and compares the roots with what
     # hack/tofu-roots.sh --all prints. plan_fixtures_test.go — scans the sanitized plan-gate
     # fixtures for confidential material.
@@ -1735,8 +1740,8 @@ def self_test():
 
     print("==> repository reader regressions")
     reader_ws = Workspace(
-        ["backend/cli", "backend/services/event-sources", "deploy"],
-        {"backend/cli": {"deploy"}, "backend/services/event-sources": set(), "deploy": set()},
+        ["backend/cli", "backend/services/event-sources", "backend/tools/promqlguard", "deploy"],
+        {"backend/cli": {"deploy"}, "backend/services/event-sources": set(), "backend/tools/promqlguard": set(), "deploy": set()},
     )
     for path, module, pkg in [
         ("deploy/helm/devicechain/templates/mqtt-exposure.yaml", "backend/services/event-sources", "processor"),
@@ -1751,6 +1756,9 @@ def self_test():
                "%s alone plans the %s tests" % (path, pkg))
 
     saved = (READERS, SPLITS)
+    s = select(reader_ws, ["deploy/helm/devicechain/dashboards/messaging.json"])
+    expect(not s.full and "." in s.readers.get("backend/tools/promqlguard", {}),
+           "the messaging dashboard alone selects the lease PromQL evaluations")
     READERS = [
         ("backend/cli", "cmd", ["docs/**"], [], "t"),
         ("backend/tools/tool", ".", ["backend/services/*/graphql/**"], [], "t"),
