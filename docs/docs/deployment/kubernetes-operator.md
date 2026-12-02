@@ -221,10 +221,8 @@ are let through with a note naming the same command rather than refused.
 
 ### Instance status {#instance-status}
 
-The operator is the only writer of an `Instance`'s `status`, and it records what it
-**observed**: it reads the instance's Deployments on every change to the `Instance` or to one of
-them, so the status follows a rollout as it happens. Two other things are on the resource and are
-different in kind:
+The operator writes an `Instance`'s `status` from its Deployments, ReplicaSets and Pods. Watches
+on these workloads let the status follow a rollout as it happens.
 
 | Where | What it says | Who writes it |
 |---|---|---|
@@ -232,19 +230,33 @@ different in kind:
 | annotations (`core.devicechain.io/phase`, `last-applied-by`, `last-applied-at`) | what the last `dcctl` run **intended** or did; the `OPERATION` column | `dcctl` |
 | the `dcctl` Lease in the operator's namespace | who is operating on the cluster **right now** | `dcctl` |
 
-`dcctl` never writes an `Instance`'s `status`, and the operator never reads the annotations: `OPERATION` can say
-`Upgrading` while `READY` says `True`, and both are true.
+`OPERATION` can say `Upgrading` while `READY` says `True`. Workload conditions follow the
+cluster observations. The operator also reads the published certificate dates and alert routing summary.
 
 | Field | Meaning |
 |---|---|
 | `status.observedGeneration` | the spec generation this status was computed from |
-| `status.conditions` | `Ready`, `WorkloadsAvailable`, `RolloutComplete`, `BrokerCertificateValid` (below) |
+| `status.conditions` | `Ready`, `WorkloadsAvailable`, `RolloutComplete`, `BrokerCertificateValid`, `AlertsRouted`, `Progressing`, `Degraded` and `UpgradeInProgress` |
 | `status.version.requested` | `spec.imageVersion` |
-| `status.version.running` | the image tag every area with wanted pods runs; `mixed` (reserved: never a release tag) while areas differ; empty when it cannot be derived |
-| `status.areas[]` | one entry per functional area: `name`, `desiredReplicas`, `readyReplicas`, `availableReplicas`, `updatedReplicas`, and `image` (the full image reference, not a bare tag). The conditions are computed from `availableReplicas` |
+| `status.version.running` | the tag observed in running main containers, `mixed` when several tags are running, or empty when the version is unknown |
+| `status.version.runningVersions` | sorted distinct tags observed in running main containers, including both tags during a rolling upgrade |
+| `status.areas[]` | one row per known functional area. `enabled` reflects the profile and extra areas. `present` reports whether the Deployment exists. `ready` reports whether it wants replicas and all are ready. Each row also reports the replica counts and, when safe to publish, the Deployment image reference. |
+| `status.lastUpgrade` | the most recent observed version transition, with `from`, `to`, `startedAt`, `completedAt` and `result`. Times are observation times. `completedAt` is present for terminal results. |
 
-The status is small and bounded: one entry per functional area, and nothing per tenant or per
-device.
+An enabled area without a Deployment has `enabled: true`, `present: false` and `ready: false`.
+Deployment availability still drives `WorkloadsAvailable`. The `Running` and `Progressing`
+columns are visible with `kubectl get dci`. Read the full status with `kubectl get dci <name> -o yaml`.
+
+`Progressing=True` uses `RolloutInProgress` while workloads converge. False uses
+`RolloutIdle` or `ProgressDeadlineExceeded`. `Degraded=True` reports missing enabled areas
+(`AreaMissing`), unavailable workloads, a stalled rollout, or an expired broker certificate.
+`Degraded=False` uses `NoDegradationObserved`.
+
+`UpgradeInProgress=True` uses `UpgradeObserved` when the operator sees a version rollout.
+Changing `spec.imageVersion` alone leaves the condition False with `NoUpgradeObserved` before
+any observed upgrade. `lastUpgrade.result` is `InProgress`, `Succeeded` once the target is running
+and the rollout converges, or `Failed` if it stalls or returns to the source version. Terminal
+conditions use `UpgradeSucceeded` or `UpgradeFailed`. Both served versions expose these fields.
 
 | Condition | Reason | Status | Meaning |
 |---|---|---|---|

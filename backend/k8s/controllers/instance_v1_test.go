@@ -216,10 +216,13 @@ func statusFixture() dcv1beta1.InstanceStatus {
 			{Type: dcv1beta1.ConditionReady, Status: metav1.ConditionTrue, Reason: "AllGood", Message: "ready", LastTransitionTime: at, ObservedGeneration: 3},
 			{Type: dcv1beta1.ConditionWorkloadsAvailable, Status: metav1.ConditionFalse, Reason: "Starting", Message: "starting", LastTransitionTime: at},
 		},
-		Version: &dcv1beta1.ObservedVersion{Requested: "v1.9.0", Running: dcv1beta1.VersionMixed},
+		Version: &dcv1beta1.ObservedVersion{Requested: "v1.9.0", Running: dcv1beta1.VersionMixed, RunningVersions: []string{"v1.8.0", "v1.9.0"}},
+		LastUpgrade: &dcv1beta1.ObservedUpgrade{
+			From: "v1.8.0", To: "v1.9.0", StartedAt: &at, CompletedAt: &at, Result: "Failed",
+		},
 		Areas: []dcv1beta1.AreaStatus{
-			{Name: "device-management", DesiredReplicas: 2, ReadyReplicas: 2, AvailableReplicas: 2, UpdatedReplicas: 1, Image: "reg/dm:v1.9.0"},
-			{Name: "event-management", DesiredReplicas: 1},
+			{Name: "device-management", Enabled: new(true), Present: new(true), Ready: new(true), DesiredReplicas: 2, ReadyReplicas: 2, AvailableReplicas: 2, UpdatedReplicas: 1, Image: "reg/dm:v1.9.0"},
+			{Name: "event-management", Enabled: new(false), Present: new(false), Ready: new(false)},
 		},
 	}
 }

@@ -33,6 +33,18 @@ func dep(area, image string, desired, replicas, updated, available int32, gen, o
 	}
 }
 
+// These fixtures describe a single tag per area. The fake-client rollout test
+// supplies separate old and new Pods for an area that runs two tags at once.
+func testObservedVersions(ds []appsv1.Deployment) map[string][]string {
+	versions := make(map[string][]string, len(ds))
+	for _, d := range ds {
+		if d.Status.Replicas > 0 {
+			versions[d.Labels[areaLabel]] = []string{imageTag(d.Spec.Template.Spec.Containers[0].Image)}
+		}
+	}
+	return versions
+}
+
 func TestComputeStatusReasons(t *testing.T) {
 	inst := &corev1beta1.Instance{ObjectMeta: metav1.ObjectMeta{Name: "x", Generation: 3}}
 	inst.Spec.ImageVersion = "1.0.0"
@@ -65,7 +77,7 @@ func TestComputeStatusReasons(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			st := computeStatus(inst, c.ds, time.Unix(1_700_000_000, 0))
+			st := computeStatus(inst, c.ds, testObservedVersions(c.ds), time.Unix(1_700_000_000, 0))
 			for typ, want := range map[string]string{
 				corev1beta1.ConditionWorkloadsAvailable: c.available,
 				corev1beta1.ConditionRolloutComplete:    c.rollout,
@@ -105,7 +117,7 @@ func TestImageTag(t *testing.T) {
 	}
 }
 
-func TestInstanceForDeployment(t *testing.T) {
+func TestInstanceForWorkload(t *testing.T) {
 	mk := func(ns string, labels map[string]string) *appsv1.Deployment {
 		return &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Labels: labels}}
 	}
@@ -121,8 +133,8 @@ func TestInstanceForDeployment(t *testing.T) {
 		"no instance label":            {mk("dci-x", map[string]string{areaLabel: "a"}), ""},
 		"the id without the prefix":    {mk("x", both), ""},
 	} {
-		if got := instanceForDeployment(c.d); got != c.want {
-			t.Errorf("%s: instanceForDeployment = %q, want %q", name, got, c.want)
+		if got := instanceForWorkload(c.d); got != c.want {
+			t.Errorf("%s: instanceForWorkload = %q, want %q", name, got, c.want)
 		}
 	}
 }
@@ -131,7 +143,8 @@ func TestMessagesNameWhatIsWrong(t *testing.T) {
 	inst := &corev1beta1.Instance{ObjectMeta: metav1.ObjectMeta{Name: "x", Generation: 1}}
 	inst.Spec.ImageVersion = "1.0.1"
 	msg := func(ds ...appsv1.Deployment) string {
-		return meta.FindStatusCondition(computeStatus(inst, ds, time.Unix(1_700_000_000, 0)).Conditions, corev1beta1.ConditionRolloutComplete).Message
+		status := computeStatus(inst, ds, testObservedVersions(ds), time.Unix(1_700_000_000, 0))
+		return meta.FindStatusCondition(status.Conditions, corev1beta1.ConditionRolloutComplete).Message
 	}
 
 	// A crashed pod after a finished rollout is not "not converged on the template".

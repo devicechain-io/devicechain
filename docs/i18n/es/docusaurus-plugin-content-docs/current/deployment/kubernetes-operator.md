@@ -231,10 +231,8 @@ lugar de rechazarse.
 
 ### Estado de la instancia {#instance-status}
 
-El operador es el único que escribe el `status` de una `Instance`, y registra lo que
-**observó**: lee los Deployments de la instancia en cada cambio de la `Instance` o de alguno de
-ellos, así que el estado sigue un despliegue mientras ocurre. Otras dos cosas del recurso son de
-naturaleza distinta:
+El operador escribe el `status` de una `Instance` a partir de sus Deployments, ReplicaSets y
+Pods. Al observar cambios en estas cargas, el estado sigue el despliegue mientras avanza.
 
 | Dónde | Qué dice | Quién lo escribe |
 |---|---|---|
@@ -242,19 +240,36 @@ naturaleza distinta:
 | anotaciones (`core.devicechain.io/phase`, `last-applied-by`, `last-applied-at`) | lo que la última ejecución de `dcctl` **pretendía** o hizo; la columna `OPERATION` | `dcctl` |
 | el Lease `dcctl` en el espacio de nombres del operador | quién opera sobre el clúster **ahora mismo** | `dcctl` |
 
-`dcctl` nunca escribe el `status` de una `Instance`, y el operador nunca lee las anotaciones: `OPERATION` puede decir
-`Upgrading` mientras `READY` dice `True`, y ambas cosas son ciertas.
+`OPERATION` puede mostrar `Upgrading` mientras `READY` muestra `True`. Las condiciones siguen
+lo observado en el clúster. El operador también lee las fechas de certificado y el resumen de
+enrutamiento de alertas publicados.
 
 | Campo | Significado |
 |---|---|
 | `status.observedGeneration` | la generación de la especificación a partir de la cual se calculó el estado |
-| `status.conditions` | `Ready`, `WorkloadsAvailable`, `RolloutComplete`, `BrokerCertificateValid` (abajo) |
+| `status.conditions` | `Ready`, `WorkloadsAvailable`, `RolloutComplete`, `BrokerCertificateValid`, `AlertsRouted`, `Progressing`, `Degraded` y `UpgradeInProgress` |
 | `status.version.requested` | `spec.imageVersion` |
-| `status.version.running` | la etiqueta de imagen que ejecuta cada área con pods deseados; `mixed` (reservado: nunca es una etiqueta de versión) mientras difieren; vacío si no se puede derivar |
-| `status.areas[]` | una entrada por área funcional: `name`, `desiredReplicas`, `readyReplicas`, `availableReplicas`, `updatedReplicas` e `image` (la referencia completa de la imagen, no solo la etiqueta). Las condiciones se calculan a partir de `availableReplicas` |
+| `status.version.running` | etiqueta observada en los contenedores principales en ejecución, `mixed` si hay varias etiquetas o vacío si se desconoce la versión |
+| `status.version.runningVersions` | etiquetas distintas observadas en los contenedores principales en ejecución, ordenadas e incluidas ambas durante una actualización gradual |
+| `status.areas[]` | una fila por área funcional conocida. `enabled` refleja el perfil y las áreas adicionales. `present` indica si existe el Deployment. `ready` indica que se desean réplicas y que todas están listas. Cada fila incluye los recuentos de réplicas y, cuando es seguro publicarla, la referencia de imagen del Deployment. |
+| `status.lastUpgrade` | última transición de versión observada, con `from`, `to`, `startedAt`, `completedAt` y `result`. Las fechas corresponden a la observación. `completedAt` aparece en los resultados terminales. |
 
-El estado es pequeño y acotado: una entrada por área funcional, y nada por inquilino ni por
-dispositivo.
+Un área habilitada sin Deployment muestra `enabled: true`, `present: false` y `ready: false`.
+La disponibilidad de los Deployments sigue determinando `WorkloadsAvailable`. Consulta las
+columnas `Running` y `Progressing` con `kubectl get dci`, y el estado completo con
+`kubectl get dci <nombre> -o yaml`.
+
+`Progressing=True` usa `RolloutInProgress` mientras convergen las cargas. Cuando es False,
+usa `RolloutIdle` o `ProgressDeadlineExceeded`. `Degraded=True` indica que faltan áreas
+habilitadas (`AreaMissing`), hay cargas no disponibles, el despliegue se ha estancado o ha
+caducado el certificado del broker. `Degraded=False` usa `NoDegradationObserved`.
+
+`UpgradeInProgress=True` usa `UpgradeObserved` cuando el operador observa una transición de
+versión. Antes de observar una actualización, cambiar solo `spec.imageVersion` deja la condición
+en False con `NoUpgradeObserved`. `lastUpgrade.result` es `InProgress`, `Succeeded` cuando se
+ejecuta la versión de destino y converge el despliegue, o `Failed` si se estanca o vuelve a la
+versión de origen. Las condiciones terminales usan `UpgradeSucceeded` o `UpgradeFailed`.
+Ambas versiones servidas exponen estos campos.
 
 | Condición | Motivo (`reason`) | Estado | Significado |
 |---|---|---|---|

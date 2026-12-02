@@ -167,7 +167,8 @@ Install 是集群级请求，禁止提供 `spec.instance` 和 `spec.instanceUID`
 
 ### 实例状态 {#instance-status}
 
-Operator 是 `Instance` 的 `status` 的唯一写入者，记录它**观察到**的内容：`Instance` 或其任一 Deployment 发生变化时，它都会读取该实例的 Deployment，因此状态会随滚动更新实时变化。资源上的另外两样东西性质不同：
+Operator 根据实例的 Deployment、ReplicaSet 和 Pod 写入 `Instance` 的 `status`。
+它会监视这些工作负载的变化，因此状态会随滚动更新而变化。
 
 | 位置 | 含义 | 写入者 |
 |---|---|---|
@@ -175,17 +176,33 @@ Operator 是 `Instance` 的 `status` 的唯一写入者，记录它**观察到**
 | 注解（`core.devicechain.io/phase`、`last-applied-by`、`last-applied-at`） | 上次 `dcctl` 运行**意图**或所做的事；即 `OPERATION` 列 | `dcctl` |
 | Operator 命名空间中的 `dcctl` Lease | **此刻**谁在操作该集群 | `dcctl` |
 
-`dcctl` 从不写入 `Instance` 的 `status`，Operator 也从不读取这些注解：`OPERATION` 可以显示 `Upgrading`，而 `READY` 显示 `True`，两者同时成立。
+`OPERATION` 可以显示 `Upgrading`，同时 `READY` 显示 `True`。工作负载条件来自集群
+观测结果。Operator 也会读取已发布的证书日期和告警路由摘要。
 
 | 字段 | 含义 |
 |---|---|
 | `status.observedGeneration` | 计算此状态所依据的 spec 代数 |
-| `status.conditions` | `Ready`、`WorkloadsAvailable`、`RolloutComplete`、`BrokerCertificateValid`（见下） |
+| `status.conditions` | `Ready`、`WorkloadsAvailable`、`RolloutComplete`、`BrokerCertificateValid`、`AlertsRouted`、`Progressing`、`Degraded` 和 `UpgradeInProgress` |
 | `status.version.requested` | `spec.imageVersion` |
-| `status.version.running` | 所有需要 Pod 的功能域运行的镜像标签；各域不一致时为 `mixed`（保留值：绝不会是发布标签）；无法得出时为空 |
-| `status.areas[]` | 每个功能域一项：`name`、`desiredReplicas`、`readyReplicas`、`availableReplicas`、`updatedReplicas`、`image`（完整镜像引用，而非仅标签）。各条件依据 `availableReplicas` 计算 |
+| `status.version.running` | 从运行中的主容器观测到的镜像标签。有多个标签时为 `mixed`，无法确定版本时为空。 |
+| `status.version.runningVersions` | 运行中的主容器所用的去重、排序后的标签，滚动升级期间会同时列出两个版本 |
+| `status.areas[]` | 每个已知功能域一项。`enabled` 由配置档和额外功能域决定。`present` 表示 Deployment 是否存在。`ready` 表示所需副本数大于零且所有所需副本均已就绪。各项还包含副本数，以及可安全发布的 Deployment 镜像引用。 |
+| `status.lastUpgrade` | 最近观测到的版本变更，包含 `from`、`to`、`startedAt`、`completedAt` 和 `result`。时间为观测时间，`completedAt` 在升级进入终态时提供。 |
 
-状态小而有界：每个功能域一项，没有按租户或按设备的内容。
+已启用但缺少 Deployment 的功能域会显示 `enabled: true`、`present: false` 和 `ready: false`。
+`WorkloadsAvailable` 仍依据 Deployment 的可用性计算。使用 `kubectl get dci` 查看
+`Running` 和 `Progressing` 列，用 `kubectl get dci <名称> -o yaml` 查看完整状态。
+
+工作负载正在收敛时，`Progressing=True` 的原因是 `RolloutInProgress`。为 False 时，
+原因为 `RolloutIdle` 或 `ProgressDeadlineExceeded`。`Degraded=True` 表示缺少已启用的
+功能域（`AreaMissing`）、工作负载不可用、滚动更新停滞或代理证书过期。`Degraded=False`
+的原因为 `NoDegradationObserved`。
+
+Operator 观测到版本滚动更新时，`UpgradeInProgress=True` 的原因是 `UpgradeObserved`。
+在观测到首次升级之前，仅修改 `spec.imageVersion` 时，此条件仍为 False，原因为
+`NoUpgradeObserved`。`lastUpgrade.result` 为 `InProgress`，或者在目标版本运行且
+滚动更新收敛时为 `Succeeded`，在升级停滞或回到原版本时为 `Failed`。终态条件的原因
+为 `UpgradeSucceeded` 或 `UpgradeFailed`。两个服务版本均提供这些字段。
 
 | 条件 | 原因（`reason`） | 状态 | 含义 |
 |---|---|---|---|
