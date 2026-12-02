@@ -904,25 +904,50 @@ func ptr(s string) *string { return &s }
 func TestSeamStatementsRunUnderTheirSettings(t *testing.T) {
 	api := newSeamApi(t)
 	ctx := core.WithTenant(context.Background(), "seam-settings")
-	for op, want := range map[string]string{intentseam.OpDigest: "20s", intentseam.OpPage: "5s", intentseam.OpIntersect: "20s", intentseam.OpPreview: "30s", intentseam.OpReadiness: "5s"} {
-		var got struct {
-			Timeout  string
-			PlanMode string
-			ReadOnly string
-			Iso      string
-			Workers  string
+	err := api.RDB.DB(ctx).Connection(func(conn *gorm.DB) error {
+		var original string
+		if err := conn.Raw("SHOW max_parallel_workers_per_gather").Row().Scan(&original); err != nil {
+			return err
 		}
-		err := api.IntentSeam.Run(ctx, api.RDB.DB(ctx), op, func(tx *gorm.DB) (bool, error) {
-			return false, tx.Raw(`SELECT current_setting('statement_timeout') AS timeout, current_setting('plan_cache_mode') AS plan_mode,
-				current_setting('transaction_read_only') AS read_only, current_setting('transaction_isolation') AS iso,
-				current_setting('max_parallel_workers_per_gather') AS workers`).Scan(&got).Error
-		})
-		if err != nil {
-			t.Fatalf("%s: %v", op, err)
+		defer func() {
+			if err := conn.Exec("SELECT set_config('max_parallel_workers_per_gather', ?, false)", original).Error; err != nil {
+				t.Errorf("restore parallel worker setting: %v", err)
+			}
+		}()
+		if err := conn.Exec("SET max_parallel_workers_per_gather = 2").Error; err != nil {
+			return err
 		}
-		if got.Timeout != want || got.PlanMode != "force_custom_plan" || got.ReadOnly != "on" || got.Iso != "repeatable read" || got.Workers != "0" {
-			t.Errorf("%s runs under %+v; want timeout %s, force_custom_plan, read only, repeatable read, no parallel workers", op, got, want)
+		for op, want := range map[string]string{intentseam.OpDigest: "20s", intentseam.OpPage: "5s", intentseam.OpIntersect: "20s", intentseam.OpPreview: "30s", intentseam.OpReadiness: "5s"} {
+			var baseline string
+			if err := conn.Raw("SHOW max_parallel_workers_per_gather").Row().Scan(&baseline); err != nil {
+				return err
+			}
+			if baseline != "2" {
+				return fmt.Errorf("%s: inherited workers = %s; want nonzero baseline 2", op, baseline)
+			}
+			var got struct {
+				Timeout  string
+				PlanMode string
+				ReadOnly string
+				Iso      string
+				Workers  string
+			}
+			err := api.IntentSeam.Run(ctx, conn, op, func(tx *gorm.DB) (bool, error) {
+				return false, tx.Raw(`SELECT current_setting('statement_timeout') AS timeout, current_setting('plan_cache_mode') AS plan_mode,
+					current_setting('transaction_read_only') AS read_only, current_setting('transaction_isolation') AS iso,
+					current_setting('max_parallel_workers_per_gather') AS workers`).Scan(&got).Error
+			})
+			if err != nil {
+				return fmt.Errorf("%s: %w", op, err)
+			}
+			if got.Timeout != want || got.PlanMode != "force_custom_plan" || got.ReadOnly != "on" || got.Iso != "repeatable read" || got.Workers != "0" {
+				t.Errorf("%s runs under %+v; want timeout %s, force_custom_plan, read only, repeatable read, no parallel workers", op, got, want)
+			}
 		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
 	}
 }
 
