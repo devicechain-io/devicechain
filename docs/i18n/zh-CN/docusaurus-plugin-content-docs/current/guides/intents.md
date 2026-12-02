@@ -49,6 +49,13 @@ dcctl intent versions harbor-mode --server localhost --tenant harbor --email rea
 
 JSON 列表包含 `results`、`totalRecords` 和 `countBasis`；`get` 返回单个意图对象。只有全部分页成功后才打印列表。`this instance does not serve intents` 表示连续的发现样本均未找到自动化路由或所需字段；消息会区分这两种情况。`still upgrading; retry` 表示支持情况混合或未知：请等待后重试。即使旧 Pod 随后响应，也会保留之前的支持证据。这些情况不会被显示为令牌缺失或零结果。实际的 `NOT_FOUND` 拒绝会原样保留。
 
+
+## 预览文档 {#preview-a-document}
+
+GraphQL 查询 `previewIntent` 接收一份意图文档，并答复其目标当前的情况：目标中有多少设备、这些设备按其配置文件为该键声明的值类型的分布，以及有多少设备持有值。配置文件未声明该键的设备计入 `declaredValueType` 为空的一行。它仅通过 GraphQL 提供，不存储任何内容，并且需要同时具备 `intent:write` 和 `device:read`；代理、服务令牌以及仅限租户部分范围的成员会被拒绝。
+
+它的 `eligibility` 为 `ELIGIBLE`，或者发布时针对目标、声明或与其他意图的重叠会给出的拒绝代码。符合条件并不表示该文档一定会发布：该答复是一个快照，而且发布时还会检查租户的被观察设备配额，预览不读取该配额，因此发布仍可能被拒绝。每个租户同一时间只运行一个预览；第二个会以 `CONFLICT` 拒绝，可以重试。答复中的每个计数都来自期望记录。
+
 ## 更改命令 {#change-commands}
 
 更改意图需要 `intent:write`。仅限租户部分范围的成员、代理和服务令牌会被拒绝。`publish` 和 `rollback` 还需要 `device:read`；`suspend` 也可以使用 `alarm:write` 代替 `intent:write`。每个命令只发送一次更改，并按服务器返回的内容打印意图，可使用 `-o table`（默认）或 `-o json`。

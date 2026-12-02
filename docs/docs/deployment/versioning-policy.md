@@ -151,6 +151,11 @@ platform's automation service: each answers only a service token whose subject i
 and people, scoped members and agents are refused. Promotion: **two minors after they joined
 (default)**.
 
+In **v1.11** the automation area's `previewIntent` query joins the preview tier, with its
+`IntentPreview` and `IntentPreviewDeclaration` types and its eligibility codes. It requires
+`intent:write` and `device:read` together; agent and service identities and scoped members are
+refused. Promotion: **two minors after it joined (default)**.
+
 In **v1.11** `dcctl doctor` joins the preview tier: the command, its flags (`--instance`,
 `--kube-context`, `--json`, `--expect-fail`, `--timeout`), the check ids it prints (`db-secret`,
 `migration`, `privileges`, `serving-pods`, `config-wiring`, `config-document`, `runtime-load`,

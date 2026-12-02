@@ -155,6 +155,12 @@ para uso interno del servicio de automatización de la plataforma: cada una resp
 de servicio cuyo sujeto es ese servicio, y se rechazan las personas, los miembros con ámbito limitado
 y los agentes. Promoción: **dos versiones menores después de su entrada (predeterminado)**.
 
+En **v1.11** la consulta `previewIntent` del área de automatización entra en el nivel de vista
+previa, con sus tipos `IntentPreview` e `IntentPreviewDeclaration` y sus códigos de elegibilidad.
+Requiere `intent:write` y `device:read` a la vez; se rechazan las identidades de agente y de
+servicio y los miembros con ámbito limitado. Promoción: **dos versiones menores después de su
+entrada (predeterminado)**.
+
 En **v1.11** `dcctl doctor` entra en el nivel de vista previa: el comando, sus opciones (`--instance`,
 `--kube-context`, `--json`, `--expect-fail`, `--timeout`), los identificadores de comprobación que
 imprime (`db-secret`, `migration`, `privileges`, `serving-pods`, `config-wiring`, `config-document`,
