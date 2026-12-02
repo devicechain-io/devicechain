@@ -186,6 +186,7 @@ está bloqueado dentro de una llamada.
 | `detect_derived_events_rejected_total{reason}` | Detecciones descartadas antes de publicarse, por motivo (enumeración acotada). |
 | `detect_events_applied_total` | Eventos resueltos alimentados al motor DETECT. |
 | `detect_fact_persist_retries_total` | Reintentos de una escritura de proyección de hechos (reglas, censo, atributos, eliminaciones) que falló con un error no terminal. El hecho sigue sin confirmar y este consumidor queda bloqueado tras él hasta que un reintento se confirma. |
+| `detect_fall_floors` | Horas conservadas de las últimas resoluciones: una por cada regla y dispositivo que se resolvió, conservada sin caducidad para que una lectura anterior a la resolución nunca deje una regla activada sobre una alarma resuelta. No se cuentan como claves vivas. |
 | `detect_fanout_events_total` | Eventos núcleo por regla producidos por la expansión de eventos resueltos. |
 | `detect_fence_archive_skew_total` | Lecturas del archivo de geocercas que fallaron porque device-management no sirve las puertas de manifiestos: ejecuta una versión anterior a la entrega de manifiestos. Se repara solo cuando ese servicio avanza de versión. |
 | `detect_fence_geometry_cache_evictions_total` | Entradas de la caché de geometrías compiladas descartadas para mantenerse dentro de la cota de vértices de la caché. |
@@ -220,6 +221,7 @@ está bloqueado dentro de una llamada.
 | `detect_rules_active` | Reglas cargadas en el motor DETECT. |
 | `detect_stale_absence_dropped_total` | **Activaciones** de ausencia descartadas al publicar porque el dispositivo salió del alcance de la regla: se eliminó, se deshabilitó, se cambió de tipo, o la versión de la regla fue reemplazada. También cuenta el cierre emparejado de una activación cuando esa activación se descartó en la misma pasada, y el cierre que una republicación retiene porque la nueva versión conserva la regla. El cierre de un dispositivo que salió del alcance no se descarta, así que la alarma que levantó se cierra. |
 | `detect_superseded_frontier_dropped_total` | Detecciones de los tipos duración, sesión y agregado, que se disparan por el paso del tiempo, descartadas al publicar porque su versión de perfil ha sido reemplazada. |
+| `detect_tenants_over_keyed_state_budget` | Inquilinos cuyas claves vivas más las horas conservadas de las últimas resoluciones (`detect_fall_floors`) superan el presupuesto de claves vivas por inquilino. Nunca es menor que `detect_tenants_over_live_key_budget`; la diferencia son los inquilinos que están dentro del presupuesto solo con sus claves vivas. Solo se informa: no se suprime nada y no se descarta ninguna hora conservada. |
 | `detect_tenants_over_live_key_budget` | Inquilinos que superan actualmente el presupuesto de claves vivas por inquilino. |
 | `detect_tenants_over_retained_sample_budget` | Inquilinos que superan actualmente el presupuesto de muestras retenidas por inquilino. |
 | `detect_tenants_over_rule_budget` | Inquilinos que superan actualmente el presupuesto de número de reglas por inquilino. |

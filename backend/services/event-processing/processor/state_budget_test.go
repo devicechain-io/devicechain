@@ -137,10 +137,11 @@ func TestComputeStateBudgetSampleAxisIsSilentWithinBudget(t *testing.T) {
 	}
 }
 
-// The retained last-clear instants are reported, and are outside every tenant budget in this
-// release: a tenant whose alarms have all cleared, long ago, counts no live keys however many
-// floors it holds, and the gauge's total is the floors held.
-func TestComputeStateBudgetReportsFallFloorsOutsideTheBudget(t *testing.T) {
+// The retained last-clear instants are reported, and are not live keys: a tenant whose alarms
+// have all cleared, long ago, counts no live keys however many floors it holds, so the live-key
+// breach count keeps its meaning. The gauge's total is the floors held, and the tenant is reported
+// by the keyed-state count instead (state_budget_floors_test.go).
+func TestComputeStateBudgetReportsFallFloorsOutsideTheLiveKeyBudget(t *testing.T) {
 	rp := newTestProcessor(newTestStore(t), nil, 1)
 	rp.engine = detectcore.NewEngine(rp.registry.Cores(), 0)
 	rp.cfg.MaxLiveKeysPerTenant = 1
@@ -160,5 +161,8 @@ func TestComputeStateBudgetReportsFallFloorsOutsideTheBudget(t *testing.T) {
 	}
 	if s.totalLiveKeys != 0 || s.tenantsOverKeys != 0 {
 		t.Fatalf("the floors must not count toward the live-key budget; got %+v", s)
+	}
+	if s.tenantsOverKeyedState != 1 {
+		t.Fatalf("3 floors against a budget of 1 must be reported as keyed state; got %+v", s)
 	}
 }
