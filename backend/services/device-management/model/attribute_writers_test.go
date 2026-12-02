@@ -38,6 +38,7 @@ var attributeWriterFrozenMigrations = map[string]bool{
 	"schema/migration_alarm_scope_anchors.go":               true,
 	"schema/migration_alarm_suppression.go":                 true,
 	"schema/migration_anchor_ocsp.go":                       true,
+	"schema/migration_attribute_deleted_entity_index.go":    true,
 	"schema/migration_asset_property_schema.go":             true,
 	"schema/migration_attribute_generations.go":             true,
 	"schema/migration_attribute_writer_origin.go":           true,

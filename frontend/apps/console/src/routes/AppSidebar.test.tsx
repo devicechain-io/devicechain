@@ -385,7 +385,7 @@ describe('section visibility', () => {
     expect(header('Devices')).toBeTruthy();
   });
 
-  // The customer-scoped member: Home, Monitor (Dashboards, Alarms) and Devices (Devices), and nothing else.
+  // The customer-scoped member: Home, Monitor (Dashboards, Alarms, Event history) and Devices (Devices), and nothing else.
   it.each([[['customer:acme']], [['group:north']]])('a scoped member (%j) sees Home, Monitor, Devices and Alarm maintenance', (anchors) => {
     scope.value = anchors;
     renderWith(['*'], '/');
@@ -393,7 +393,7 @@ describe('section visibility', () => {
     expect(sectionHeaders()).toEqual(['Monitor', 'Devices', 'Settings']);
     expect(link('Home')).toBeTruthy();
     const monitor = within(header('Monitor')!.closest('li') as HTMLElement);
-    expect(monitor.getAllByRole('link').map((a) => a.textContent)).toEqual(['Dashboards', 'Alarms']);
+    expect(monitor.getAllByRole('link').map((a) => a.textContent)).toEqual(['Dashboards', 'Alarms', 'Event history']);
     const devices = within(header('Devices')!.closest('li') as HTMLElement);
     expect(devices.getAllByRole('link').map((a) => a.textContent)).toEqual(['Devices']);
     fireEvent.click(header('Settings')!);

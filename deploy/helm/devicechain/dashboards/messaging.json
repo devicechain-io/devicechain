@@ -3941,7 +3941,7 @@
       "id": 103,
       "type": "stat",
       "title": "Leases nobody holds",
-      "description": "Lease families that some pod is asking for and no pod holds right now. For a single-owner lease (sparkplug, lwm2m, a DETECT group) that means the work it guards is not running. Standby pods asking for a lease another pod holds do not count here.",
+      "description": "Counts lease families requested by pods but held by none, only when every relevant replica reports lease metrics and can be scraped. Unknown means reporting or the deployment replica count is incomplete or inconsistent, including during a rolling upgrade. For a single-owner lease, an unheld family means its work is not running.",
       "gridPos": {
         "h": 4,
         "w": 4,
@@ -3959,7 +3959,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "count(sum by (lease) ({__name__=~\"devicechain_[a-z0-9]+_lease_held\", namespace=\"$namespace\"}) == 0) or vector(0)",
+          "expr": "(((count(sum by (lease) (sum by (job, lease) (max by (job, lease, pod) ({__name__=~\"devicechain_[a-z0-9]+_lease_held\", namespace=\"$namespace\"}))) == 0) or vector(0)) and on() count(sum by (job, lease) (max by (job, lease, pod) ({__name__=~\"devicechain_[a-z0-9]+_lease_held\", namespace=\"$namespace\"})))) unless on() (sum by (job, lease) (max by (job, lease, pod) ({__name__=~\"devicechain_[a-z0-9]+_lease_held\", namespace=\"$namespace\"})) unless on (job, lease) (count by (job, lease) (max by (job, lease, pod) ({__name__=~\"devicechain_[a-z0-9]+_lease_held\", namespace=\"$namespace\"} and on (namespace, job, pod) (up{namespace=\"$namespace\"} == 1))) == on (job) group_left() (label_replace(max by (deployment) (kube_deployment_status_replicas{namespace=\"$namespace\"}), \"job\", \"$1\", \"deployment\", \"(.+)\") == on (job) count by (job) (max by (job, pod) (up{namespace=\"$namespace\"})))))) or vector(-1)",
           "legendFormat": "__auto",
           "instant": true
         }
@@ -3974,15 +3974,32 @@
             "mode": "absolute",
             "steps": [
               {
-                "color": "green",
+                "color": "gray",
                 "value": null
+              },
+              {
+                "color": "green",
+                "value": 0
               },
               {
                 "color": "yellow",
                 "value": 1
               }
             ]
-          }
+          },
+          "noValue": "Unknown",
+          "mappings": [
+            {
+              "type": "value",
+              "options": {
+                "-1": {
+                  "text": "Unknown",
+                  "color": "gray",
+                  "index": 0
+                }
+              }
+            }
+          ]
         },
         "overrides": []
       },
@@ -4319,7 +4336,7 @@
       "id": 109,
       "type": "timeseries",
       "title": "Leases held",
-      "description": "Partition leases held, summed over pods. A single-owner lease should sit at 1; 0 means nobody runs it, and an external MQTT source family counts one per source being read.",
+      "description": "Partition leases held, summed over pods. A single-owner lease should be 1; 0 means no owner only when every replica reports this family and can be scraped. Unknown means reporting or the deployment replica count is incomplete or inconsistent, including during rolling upgrades. External MQTT source families count one per source being read.",
       "gridPos": {
         "h": 8,
         "w": 12,
@@ -4337,7 +4354,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "sum by (lease) ({__name__=~\"devicechain_[a-z0-9]+_lease_held\", namespace=\"$namespace\"})",
+          "expr": "((sum by (lease) (sum by (job, lease) (max by (job, lease, pod) ({__name__=~\"devicechain_[a-z0-9]+_lease_held\", namespace=\"$namespace\"}))) unless on (lease) (sum by (job, lease) (max by (job, lease, pod) ({__name__=~\"devicechain_[a-z0-9]+_lease_held\", namespace=\"$namespace\"})) unless on (job, lease) (count by (job, lease) (max by (job, lease, pod) ({__name__=~\"devicechain_[a-z0-9]+_lease_held\", namespace=\"$namespace\"} and on (namespace, job, pod) (up{namespace=\"$namespace\"} == 1))) == on (job) group_left() (label_replace(max by (deployment) (kube_deployment_status_replicas{namespace=\"$namespace\"}), \"job\", \"$1\", \"deployment\", \"(.+)\") == on (job) count by (job) (max by (job, pod) (up{namespace=\"$namespace\"})))))) or on (lease) (sum by (lease) (0 * (sum by (job, lease) (max by (job, lease, pod) ({__name__=~\"devicechain_[a-z0-9]+_lease_held\", namespace=\"$namespace\"})) unless on (job, lease) (count by (job, lease) (max by (job, lease, pod) ({__name__=~\"devicechain_[a-z0-9]+_lease_held\", namespace=\"$namespace\"} and on (namespace, job, pod) (up{namespace=\"$namespace\"} == 1))) == on (job) group_left() (label_replace(max by (deployment) (kube_deployment_status_replicas{namespace=\"$namespace\"}), \"job\", \"$1\", \"deployment\", \"(.+)\") == on (job) count by (job) (max by (job, pod) (up{namespace=\"$namespace\"})))))) - 1)) or on() vector(-1)",
           "legendFormat": "{{lease}}"
         }
       ],
@@ -4345,7 +4362,7 @@
         "defaults": {
           "unit": "short",
           "color": {
-            "mode": "palette-classic"
+            "mode": "thresholds"
           },
           "custom": {
             "drawStyle": "line",
@@ -4356,7 +4373,34 @@
             "stacking": {
               "mode": "none",
               "group": "A"
+            },
+            "gradientMode": "scheme"
+          },
+          "noValue": "Unknown",
+          "mappings": [
+            {
+              "type": "value",
+              "options": {
+                "-1": {
+                  "text": "Unknown",
+                  "color": "gray",
+                  "index": 0
+                }
+              }
             }
+          ],
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "gray",
+                "value": null
+              },
+              {
+                "color": "green",
+                "value": 0
+              }
+            ]
           }
         },
         "overrides": []

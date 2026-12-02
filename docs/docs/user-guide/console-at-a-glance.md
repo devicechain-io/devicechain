@@ -39,7 +39,7 @@ pages. Select a section's heading to open or close it, and select a page inside 
 | Entry | What it holds |
 | --- | --- |
 | **Home** | The home page. |
-| **Monitor** | **Approvals** (preview) for reviewing agent proposals, **Dashboards** built by your team, **Alarms** raised by your rules, **Ingest failures** for refused events, **Notification Policies** for alarm routing and quiet hours, and **Notification Channels** for delivery destinations. |
+| **Monitor** | **Approvals** (preview) for reviewing agent proposals, **Dashboards** built by your team, **Alarms** raised by your rules, **Event history** for searching stored events, **Ingest failures** for refused events, **Notification Policies** for alarm routing and quiet hours, and **Notification Channels** for delivery destinations. |
 | **Devices** | **Devices**, **Device Types**, **Device Profiles** (which hold the profile's rules, metrics and commands), **Device Groups**, **Command Batches**, **Maintenance Windows** and **Updates** (**Artifacts**, **Rollouts** and **Signers** for over-the-air updates). |
 | **Connect** | How devices and other systems reach the tenant: **Provisioning Profiles**, **Trust Anchors**, **Integrations** and **Connectors** (outbound connections to other systems). |
 | **Organization** | **Assets**, **Customers** and **Areas** (including **Geofences**); **Facets**, the keys you use to describe and filter entities; and **Browse**, a query builder for finding entities by their facets. |
@@ -53,7 +53,7 @@ You see only the entries your role allows. If your role cannot read alarms, for 
 and **Settings** sections are mostly for tenant administrators; each entry in them appears according to your own permissions.
 
 If your access is limited to some of the tenant's customers, the sidebar holds only **Home**,
-**Dashboards**, **Alarms** and **Devices**. See
+**Dashboards**, **Alarms**, **Event history** and **Devices**. See
 [What a customer user sees](/user-guide/members-roles-and-customer-users#what-a-customer-user-sees).
 
 Your name and email address sit at the bottom of the sidebar. They open the user menu, which

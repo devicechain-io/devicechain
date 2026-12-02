@@ -48,5 +48,6 @@
   "access": "Zugriff",
   "deviceProfilesHint": "Regeln, Metriken, Befehle",
   "notificationChannels": "Benachrichtigungskanäle",
-  "alarmMaintenance": "Alarmwartung"
+  "alarmMaintenance": "Alarmwartung",
+  "eventHistory": "Ereignisverlauf"
 }

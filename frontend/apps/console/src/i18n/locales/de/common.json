@@ -79,6 +79,7 @@
   "paginationNext": "Weiter",
   "paginationNoResults": "Keine Ergebnisse",
   "paginationPrev": "Zurück",
+  "paginationRange": "{{start}}–{{end}} werden angezeigt",
   "paginationShowing_one": "{{start}}–{{end}} von {{count}} Ergebnis",
   "paginationShowing_other": "{{start}}–{{end}} von {{count}} Ergebnissen",
   "rawResponse": "Rohantwort",

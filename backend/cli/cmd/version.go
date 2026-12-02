@@ -59,6 +59,7 @@ func versionFields(now time.Time) []versionField {
 		{"built", describeBuildDate(buildDate, now)},
 		{"images", bootstrap.DefaultImageVersion},
 		{"broker", describeBrokerDigest(bootstrap.DefaultBrokerImageDigest)},
+		{"automation", describeAutomationDigest(bootstrap.DefaultAutomationImageDigest)},
 		{"go", runtime.Version()},
 		{"platform", runtime.GOOS + "/" + runtime.GOARCH},
 	}
@@ -69,6 +70,16 @@ func versionFields(now time.Time) []versionField {
 func describeBrokerDigest(digest string) string {
 	if strings.TrimSpace(digest) == "" {
 		return "by tag (no digest stamped; not a release build)"
+	}
+	return digest
+}
+
+// describeAutomationDigest renders the automation image digest this binary recognises, which
+// `dcctl doctor` compares the serving pods' running image with. The release verifies this line
+// against the digest its images job pushed, so it is the digest itself, unadorned.
+func describeAutomationDigest(digest string) string {
+	if strings.TrimSpace(digest) == "" {
+		return "not recognised (no digest stamped; not a release build)"
 	}
 	return digest
 }

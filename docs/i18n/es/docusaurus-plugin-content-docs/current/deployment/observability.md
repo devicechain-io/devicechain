@@ -861,7 +861,8 @@ que lo pide.
 - **`devicechain_<area>_lease_releases_total{lease,result}`**: liberaciones del dueño al detenerse.
   `result="released"` se aplicó y da al sucesor un traspaso limpio; `result="unconfirmed"` el bróker
   no la confirmó, así que el lease expira en su lugar; `result="not_held"` no encontró nada del pod
-  que liberar.
+  que liberar; `result="withheld"` fue un dueño de DETECT que se detuvo antes de terminar de esperar a
+  un predecesor no limpio, así que dejó expirar el lease a propósito y el siguiente dueño también espera.
 
 Durante un despliegue se esperan cambios de dueño, uno o dos por lease. Traspasos no limpios o
 pérdidas sin despliegue apuntan a un pod que se atasca o pierde el bróker de mensajería: revisa las

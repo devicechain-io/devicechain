@@ -4,7 +4,32 @@ title: 读取和更改意图
 
 # 读取和更改意图
 
-**Preview.** 使用 `dcctl intent list`、`get TOKEN` 和 `versions TOKEN` 读取意图，使用 `create`、`edit`、`publish`、`rollback`、`suspend`、`resume` 和 `retire` 更改意图。意图通过 GraphQL 和 `dcctl` 管理，仅限命令行（command line only）。这些命令需要启用自动化区域。此版本中的意图只观察并报告将会进行的更改，不会操作设备。
+**Preview.** 使用 `dcctl intent list`、`get TOKEN` 和 `versions TOKEN` 读取意图，使用 `create`、`edit`、`publish`、`rollback`、`suspend`、`resume` 和 `retire` 更改意图。意图通过 GraphQL 和 `dcctl` 管理，仅限命令行（command line only）。这些命令需要启用自动化区域。此版本中的意图只观察并报告将会进行的更改，不会写入设备。要运行它们所在的区域，参见[运行自动化区域](../deployment/automation-area.md)。
+
+## 意图是什么，不是什么 {#what-an-intent-is}
+
+意图声明一个已发布动态设备组的设备应当保持的配置值，例如组 `quay-lamps` 的版本 3 中 `mode` = `eco`。它与规格、已发布版本以及谁更改过它的记录一起存储。
+
+在此版本中，意图：
+
+- 在发布时接受检查，对象是目标设备组，以及同一键和类别上的所有其他有效意图；
+- 发布后以 `SHADOW` 存储，在该状态下会被观察并据此报告；
+- 不会写入设备，不会创建批量变更，也不会到达 `ACTIVE`；`automationInfo` 报告 `activationServed: false`；
+- 由人读取和更改，绝不由代理或服务令牌读取或更改。
+
+其目标是**期望记录**中的设备数量：即 DeviceChain 保存的配置，而不是设备上报的状态。
+
+| 生命周期 | 含义 | 如何进入 |
+| --- | --- | --- |
+| `DRAFT` | 编写中；不观察任何内容。 | `create`；`edit` 更改草稿并保持该状态。 |
+| `SHADOW` | 已发布；被观察并据此报告，不执行。 | `publish`、`rollback`，或从 `SUSPENDED` 执行 `resume`。 |
+| `SUSPENDED` | 由人停止，可附带说明。 | 从 `SHADOW` 执行 `suspend`。 |
+| `RETIRED` | 永久结束；其令牌在租户内绝不会被重用。 | `retire`。 |
+| `ACTIVE` | 将会对设备执行操作。 | 此版本中没有任何意图能到达该状态。 |
+
+`edit` 在 `DRAFT`、`SHADOW` 和 `SUSPENDED` 中均可使用。`publish` 可从 `DRAFT` 和 `SHADOW` 执行，`rollback` 只能从 `SHADOW` 执行，两者在 `SUSPENDED` 状态下都会被拒绝并返回 `NOT_IN_STATE`：请先恢复。`retire` 可从任何尚未处于 `RETIRED` 的状态执行。
+
+通常的流程是：`create`，反复 `edit` 直到草稿正确，`publish`，在维护窗口前后使用 `suspend` 和 `resume`，用 `rollback` 把较早的版本作为下一个版本再次发布，不再需要时 `retire`。
 
 ## 访问权限 {#access}
 
@@ -128,4 +153,4 @@ mutation Publish($token: String!, $digest: String!) {
 到达 `SHADOW` 的意图在此版本中不会对设备执行操作，`lifecycle` 也不会变为 `ACTIVE`。
 
 
-参阅[命令参考](../reference/dcctl.md#dcctl-intent)和 [Preview 策略](../deployment/versioning-policy.md#compatibility-surfaces)。
+关于启用该区域、它的数据库登录和消息代理检查、批量变更告警以及 `dcctl disable-area`，参阅[运行自动化区域](../deployment/automation-area.md)。参阅[命令参考](../reference/dcctl.md#dcctl-intent)和 [Preview 策略](../deployment/versioning-policy.md#compatibility-surfaces)。

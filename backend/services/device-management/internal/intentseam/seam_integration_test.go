@@ -898,8 +898,9 @@ func TestSeamStatementsShareTheLimiter(t *testing.T) {
 
 func ptr(s string) *string { return &s }
 
-// Every seam statement runs with its timeout set and with custom plans forced, in a read-only
-// snapshot: what the statement sees, not what a test of the result could infer.
+// Every seam statement runs with its timeout set, with custom plans forced and with no parallel
+// workers, in a read-only snapshot: what the statement sees, not what a test of the result could
+// infer.
 func TestSeamStatementsRunUnderTheirSettings(t *testing.T) {
 	api := newSeamApi(t)
 	ctx := core.WithTenant(context.Background(), "seam-settings")
@@ -909,16 +910,18 @@ func TestSeamStatementsRunUnderTheirSettings(t *testing.T) {
 			PlanMode string
 			ReadOnly string
 			Iso      string
+			Workers  string
 		}
 		err := api.IntentSeam.Run(ctx, api.RDB.DB(ctx), op, func(tx *gorm.DB) (bool, error) {
 			return false, tx.Raw(`SELECT current_setting('statement_timeout') AS timeout, current_setting('plan_cache_mode') AS plan_mode,
-				current_setting('transaction_read_only') AS read_only, current_setting('transaction_isolation') AS iso`).Scan(&got).Error
+				current_setting('transaction_read_only') AS read_only, current_setting('transaction_isolation') AS iso,
+				current_setting('max_parallel_workers_per_gather') AS workers`).Scan(&got).Error
 		})
 		if err != nil {
 			t.Fatalf("%s: %v", op, err)
 		}
-		if got.Timeout != want || got.PlanMode != "force_custom_plan" || got.ReadOnly != "on" || got.Iso != "repeatable read" {
-			t.Errorf("%s runs under %+v; want timeout %s, force_custom_plan, read only, repeatable read", op, got, want)
+		if got.Timeout != want || got.PlanMode != "force_custom_plan" || got.ReadOnly != "on" || got.Iso != "repeatable read" || got.Workers != "0" {
+			t.Errorf("%s runs under %+v; want timeout %s, force_custom_plan, read only, repeatable read, no parallel workers", op, got, want)
 		}
 	}
 }

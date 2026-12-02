@@ -20,8 +20,9 @@ const (
 	leaseHandoverClean = "clean"
 	// leaseHandoverUnclean: no release was on record. The previous owner's entry
 	// expired underneath it (a crash, a stall, a partition from the broker), or the
-	// partition was never held, or its release is older than one lease TTL. See
-	// PriorOwnerReleasedCleanly, which this reads.
+	// partition was never held, or its release is older than one lease TTL, or the key
+	// moved between the release Acquire read and its write. It is the acquisition's own
+	// verdict (Lease.HandoverClean), so this series and the handover wait never disagree.
 	leaseHandoverUnclean = "unclean"
 
 	// leaseLostExpired: the validity window closed with no renewal landing.
@@ -38,6 +39,9 @@ const (
 	// leaseReleaseUnconfirmed: the broker did not confirm the release; the entry ages
 	// out on its TTL and the successor sees an unclean handover.
 	leaseReleaseUnconfirmed = "unconfirmed"
+	// leaseReleaseWithheld: the owner gave the lease up without releasing it, on purpose
+	// (Lease.Withhold), so its entry ages out and the successor sees an unclean handover.
+	leaseReleaseWithheld = "withheld"
 )
 
 // leaseLabel is the bounded `lease` label for a partition: the partition up to its
@@ -122,7 +126,9 @@ func newLeaseMetrics(ms *core.Microservice) *leaseMetrics {
 			"Releases of a lease this service held. result=released: the release landed and the "+
 				"successor can take over at once; result=not_held: nothing of this service's was left "+
 				"to delete; result=unconfirmed: the broker did not confirm it, so the entry ages out "+
-				"and the successor sees an unclean handover.",
+				"and the successor sees an unclean handover; result=withheld: the owner stopped before "+
+				"its own wait for an unclean predecessor ran out, so it deliberately left the entry to "+
+				"age out and the successor waits too.",
 			[]string{"lease", "result"}),
 		known: make(map[string]struct{}),
 		live:  make(map[*Lease]struct{}),
@@ -161,7 +167,7 @@ func (m *leaseMetrics) see(label string) {
 	for _, c := range []string{leaseLostExpired, leaseLostDisplaced} {
 		m.lost.WithLabelValues(label, c)
 	}
-	for _, r := range []string{leaseReleaseReleased, leaseReleaseNotHeld, leaseReleaseUnconfirmed} {
+	for _, r := range []string{leaseReleaseReleased, leaseReleaseNotHeld, leaseReleaseUnconfirmed, leaseReleaseWithheld} {
 		m.releases.WithLabelValues(label, r)
 	}
 }

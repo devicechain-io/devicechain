@@ -832,7 +832,9 @@ that lease.
 - **`devicechain_<area>_lease_releases_total{lease,result}`**: releases by the owner as it
   stopped. `result="released"` landed and gives the successor a clean handover;
   `result="unconfirmed"` was not confirmed by the broker, so the lease expires instead;
-  `result="not_held"` found nothing of the pod's left to release.
+  `result="not_held"` found nothing of the pod's left to release; `result="withheld"` was a
+  DETECT owner stopping before it had finished waiting out an unclean predecessor, so it left the
+  lease to expire on purpose and the next owner waits too.
 
 Ownership changes during a rollout are expected, one or two per lease. Unclean handovers or
 losses with no rollout point at a pod that is stalling or losing the message broker: look at

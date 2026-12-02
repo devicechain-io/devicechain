@@ -84,3 +84,47 @@ describe.each([
     expect(gqlMock).toHaveBeenCalledTimes(2);
   });
 });
+
+describe('listEvents filters', () => {
+  it('sends every filter given, and none that was not', async () => {
+    const api = await import('./event-management');
+    const page = { results: [], pagination: { totalRecords: null, hasMore: false } };
+    gqlMock.mockResolvedValue({ events: page });
+    await api.listEvents({
+      pageNumber: 3,
+      pageSize: 25,
+      deviceToken: 'dev-1',
+      eventTypes: [1, 3],
+      startTime: '2026-11-30T00:00:00.000Z',
+      endTime: '2026-12-01T00:00:00.000Z',
+      anchor: { type: 'area', token: 'north' },
+    });
+    expect(gqlMock.mock.calls[0][2]).toEqual({
+      criteria: {
+        pageNumber: 3,
+        pageSize: 25,
+        deviceToken: 'dev-1',
+        eventTypes: [1, 3],
+        startTime: '2026-11-30T00:00:00.000Z',
+        endTime: '2026-12-01T00:00:00.000Z',
+        anchor: { type: 'area', token: 'north' },
+        includeTotal: false,
+      },
+    });
+    await api.listEvents({ pageNumber: 1, pageSize: 25, eventTypes: [] });
+    expect(Object.keys((gqlMock.mock.calls[1][2] as { criteria: object }).criteria).sort())
+      .toEqual(['includeTotal', 'pageNumber', 'pageSize']);
+  });
+
+  it('keeps the filters on the legacy document too', async () => {
+    const api = await import('./event-management');
+    const message = 'Cannot query field "hasMore" on type "SearchResultsPagination".';
+    gqlMock.mockRejectedValueOnce(new GraphQLRequestError(message, 200, [{ message }]))
+      .mockResolvedValueOnce({ events: { results: [], pagination: { pageStart: 26, pageEnd: 50, totalRecords: 51 } } });
+    const got = await api.listEvents({ pageNumber: 2, pageSize: 25, eventTypes: [3], anchor: { type: 'group', token: 'g' } });
+    expect(gqlMock.mock.calls[1][2]).toEqual({
+      criteria: { pageNumber: 2, pageSize: 25, eventTypes: [3], anchor: { type: 'group', token: 'g' } },
+    });
+    expect(got.pagination).toMatchObject({ pageStart: 26, pageEnd: 50, hasMore: true });
+  });
+});

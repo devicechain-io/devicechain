@@ -31,12 +31,15 @@ import (
 // opened. This reads those facts and says what each one is. It connects as nobody: it opens no
 // database connection and presents no credential, so it adds no new use of one.
 //
-// 🔴 A CHECK ANSWERS ONLY WHAT IT HAS EVIDENCE FOR. Three of the eight cannot be decided from here
-// today, and each says so rather than passing:
-//   - privileges: a pod's Readiness proves that the area's checks passed when the pod STARTED. The
-//     grants can be revoked afterwards under a Ready pod, so Readiness is never read as a pass.
-//   - runtime-load: the serving pods' loader does not yet apply the area's allow-list to what it
-//     reads, so no object here shows what it actually loaded.
+// 🔴 A CHECK ANSWERS ONLY WHAT IT HAS EVIDENCE FOR, and says so rather than passing when it has
+// none:
+//   - privileges: ALWAYS unknown. A pod's Readiness, a completed migration Job and the grant report
+//     the service takes at startup all describe the moment the pod STARTED; the grants can be
+//     revoked afterwards under a Ready pod. Seeing them now takes a database login, which this
+//     command never uses. So a healthy instance exits 2, and nothing here may promise 0.
+//   - runtime-load: unknown unless every pod running now shows the reduced loader
+//     (doctor_runtime_load.go). A pod of another release, an overridden or locally built image, a
+//     pod mid-rollout: none of them shows it, and none of them is a failure either.
 //   - migration, when the Job is gone: a successful hook Job is deleted by the chart, so a healthy
 //     install has none. That is "not retained", which judges nothing and is never a failure.
 
@@ -65,6 +68,11 @@ const (
 	CheckBrokerAnonymous = "broker-anonymous"
 )
 
+// privilegesNotReverified is the privileges check's whole verdict, in every run. Nothing the
+// cluster holds is fresher than the pod's start: not Readiness, not the migration Job, not the
+// grant report the service takes once at startup.
+const privilegesNotReverified = "privileges not re-verified since pod start: a Ready pod, a completed migration Job and the grant report taken at startup all describe the moment the pod started, and seeing the grants now takes a database login, which this command never uses"
+
 // DoctorGroup is the group's display name.
 const DoctorGroup = "automation boundary"
 
@@ -79,13 +87,15 @@ var DoctorCheckIDs = []string{
 // healthyBaseline is what each check reads on a healthy install. --expect-fail holds every check
 // but the one expected to fail to its baseline, so an unrelated fault cannot satisfy it.
 var healthyBaseline = map[string][]DoctorStatus{
-	CheckDBSecret:        {DoctorPass},
-	CheckMigration:       {DoctorPass, DoctorNotRetained},
-	CheckPrivileges:      {DoctorUnknown},
-	CheckServingPods:     {DoctorPass},
-	CheckConfigWiring:    {DoctorPass},
-	CheckConfigDocument:  {DoctorPass},
-	CheckRuntimeLoad:     {DoctorUnknown},
+	CheckDBSecret:       {DoctorPass},
+	CheckMigration:      {DoctorPass, DoctorNotRetained},
+	CheckPrivileges:     {DoctorUnknown},
+	CheckServingPods:    {DoctorPass},
+	CheckConfigWiring:   {DoctorPass},
+	CheckConfigDocument: {DoctorPass},
+	// Pass needs the release's own image on every pod, so a locally built or mirrored install is
+	// healthy and unknown.
+	CheckRuntimeLoad:     {DoctorPass, DoctorUnknown},
 	CheckBrokerAnonymous: {DoctorPass},
 }
 
@@ -364,9 +374,11 @@ func runAutomationDoctor(ctx context.Context, typed kubernetes.Interface, probe 
 	}
 
 	// privileges
-	add(CheckPrivileges, DoctorUnknown, "not re-verified since pod start: a Ready pod proves only that the grant checks passed when it started")
+	add(CheckPrivileges, DoctorUnknown, privilegesNotReverified)
 
 	// serving-pods and config-wiring
+	var pods []corev1.Pod
+	podsUnknown := ""
 	switch {
 	case deployR.err != nil:
 		add(CheckServingPods, DoctorUnknown, unread("Deployment "+doctorArea, deployR.err))
@@ -375,7 +387,7 @@ func runAutomationDoctor(ctx context.Context, typed kubernetes.Interface, probe 
 		add(CheckServingPods, DoctorFail, fmt.Sprintf("Deployment %s does not exist", doctorArea))
 		add(CheckConfigWiring, DoctorUnknown, fmt.Sprintf("Deployment %s does not exist, so there is no pod template to inspect", doctorArea))
 	default:
-		pods, podsUnknown := selectedPods(ctx, typed, ns, deployR.obj)
+		pods, podsUnknown = selectedPods(ctx, typed, ns, deployR.obj)
 		st, detail := judgeServingPods(pods, podsUnknown, dbName)
 		add(CheckServingPods, st, detail)
 		st, detail = judgeConfigWiring(deployR.obj, pods, podsUnknown, jobR, runtimeName, migrateName, instanceSecretName, dbName)
@@ -400,10 +412,27 @@ func runAutomationDoctor(ctx context.Context, typed kubernetes.Interface, probe 
 	}
 
 	// runtime-load
-	add(CheckRuntimeLoad, DoctorUnknown, "the serving pods' loader does not apply the area's allow-list to what it reads, so what it loaded cannot be shown from here")
+	ev := runtimeLoadEvidence{pods: pods, podsGap: podsUnknown, secretName: runtimeName}
+	ev.known, ev.knownOK = knownLoaderImage()
+	switch {
+	case deployR.err != nil:
+		ev.podsGap = unread("Deployment "+doctorArea, deployR.err)
+	case !deployR.exists:
+		ev.podsGap = fmt.Sprintf("Deployment %s does not exist, so its pods cannot be found", doctorArea)
+	}
+	switch {
+	case runtimeSecretR.err != nil:
+		ev.docGap = unread("Secret "+runtimeName, runtimeSecretR.err)
+	case !runtimeSecretR.exists:
+		ev.docGap = fmt.Sprintf("Secret %s does not exist", runtimeName)
+	default:
+		ev.doc, ev.docGap = readRuntimeDocument(runtimeSecretR.obj)
+	}
+	st, detail := judgeRuntimeLoad(ev)
+	add(CheckRuntimeLoad, st, detail)
 
 	// broker-anonymous
-	st, detail := judgeBroker(ctx, typed, probe, instance)
+	st, detail = judgeBroker(ctx, typed, probe, instance)
 	add(CheckBrokerAnonymous, st, detail)
 
 	rep.Exit = doctorExit(rep.Checks)

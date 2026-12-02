@@ -436,7 +436,7 @@ kubectl -n dci-my-instance patch pvc <claim> -p '{"spec":{"resources":{"requests
 - **`devicechain_<area>_lease_acquire_errors_total{lease}`**：消息代理失败或未响应的租约申请。
 - **`devicechain_<area>_lease_renew_failures_total{lease}`**：未生效的续约。所有者在 30 秒内没有任何续约生效之前仍保留租约。
 - **`devicechain_<area>_lease_ownership_lost_total{lease,cause}`**：未经该 Pod 释放租约而结束的所有权期。`cause="expired"`：30 秒内没有续约生效。`cause="displaced"`：在该 Pod 仍认为自己持有时，其他所有者接管了租约。
-- **`devicechain_<area>_lease_releases_total{lease,result}`**：所有者停止时的释放。`result="released"` 已生效，继任者得到干净交接；`result="unconfirmed"` 未得到代理确认，租约改为自然过期；`result="not_held"` 没有找到该 Pod 可释放的内容。
+- **`devicechain_<area>_lease_releases_total{lease,result}`**：所有者停止时的释放。`result="released"` 已生效，继任者得到干净交接；`result="unconfirmed"` 未得到代理确认，租约改为自然过期；`result="not_held"` 没有找到该 Pod 可释放的内容；`result="withheld"` 表示 DETECT 所有者在等完不干净的前任之前就停止了，因此有意让租约自然过期，下一个所有者同样需要等待。
 
 滚动发布期间出现所有者变更是预期的，每个租约一到两次。没有发布时出现不干净交接或所有权丢失，说明某个 Pod 卡住或与消息代理断开：查看[静默断开的代理连接](#broker-connection-dead)以及该 Pod 的重启情况。这些序列没有告警：代理故障导致的租约丢失已由代理和复制告警覆盖，无人读取的来源由 `ExternalMqttSourceNotReadByOnePod` 覆盖。
 

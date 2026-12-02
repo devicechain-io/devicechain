@@ -788,6 +788,11 @@ kubectl get pods -A -l cnpg.io/cluster -o wide
 
 #### 实测吞吐量 {#measured-throughput}
 
+公布的吞吐量数据以每个文本（`STRING`）读数值不超过 1 KiB（1,024 字节）为前提。
+这是容量规划的适用范围；平台仍接受并存储现有单值上限内的更长文本，该上限保持不变。
+持续发送较大的文本值会减慢 `device-state` 的最新状态投影，降低部署可持续达到的吞吐量。
+请按此类工作负载规划容量，或避免在高频读数中使用长文本。
+
 :::note 以下数据均在故障关闭确认关闭时测得
 下表各行均在[MQTT 故障关闭确认](./observability.md#mqtt-fail-closed)关闭（默认值）的情况下测得。若不启用它，持续的 MQTT 过载一旦超出捕获流的余量，就会丢弃代理已经确认过的最旧事件。这是[已接受的缺口](../concepts/security-model.md#accepted-gaps)之一。在 `dcctl bootstrap` 或 `dcctl upgrade` 上使用 `--mqtt-fail-closed` 可以消除它，代价是摄入上限更低，因此请把实例的规模定在该上限之下。
 :::

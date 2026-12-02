@@ -752,8 +752,13 @@ otras, así que cualquiera de ellas leída por separado puede parecer sana mient
 La segunda existe porque la primera queda plana precisamente en el caso que agota la memoria más
 rápido: una regla de ventana larga sobre un solo dispositivo con mucho tráfico. Solo las dos primeras tienen techos por inquilino; el montículo de
 temporizadores se reporta como un total de toda la instancia, porque atribuirlo a un inquilino
-exigiría recorrerlo entero en cada punto de control. El recuento de últimas resoluciones también es
-un total de toda la instancia sin techo: cada entrada se conserva para que una lectura atrasada
+exigiría recorrerlo entero en cada punto de control. El recuento de últimas resoluciones no tiene
+un techo propio y no se cuenta como claves vivas, pero se atribuye al inquilino que lo conserva:
+`devicechain_eventprocessing_detect_tenants_over_keyed_state_budget` cuenta los inquilinos cuyas
+claves vivas más sus entradas de última resolución superan el umbral de claves vivas, y el registro
+nombra a cada uno de ellos con ambas cifras. Un inquilino cuyas alarmas se resolvieron todas no
+tiene ninguna clave viva, así que este es el único lugar donde aparece. Es un informe y nada más:
+nunca se descarta una entrada para devolver a un inquilino por debajo del umbral. Cada entrada se conserva para que una lectura atrasada
 anterior a la resolución nunca deje una regla activada sobre una alarma resuelta, se conserva cuando
 un dispositivo sale del alcance de cualquier regla que no sea de ausencia, y por lo demás solo la
 libera eliminar la regla o el dispositivo.
