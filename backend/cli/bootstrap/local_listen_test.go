@@ -156,7 +156,7 @@ func TestKindClusterConfigRefusesAMappingWithoutLoopback(t *testing.T) {
 		{"empty", rawKindConfig(kindLoopbackListen, `listenAddress: ""`), "publishes 2 host ports but 1"},
 		{"ipv6 loopback", rawKindConfig(kindLoopbackListen, `listenAddress: "::1"`), "publishes 2 host ports but 1"},
 		{"all bare", rawKindConfig("", ""), "publishes 2 host ports but 0"},
-		{"loopback line with no mapping", append(rawKindConfig(kindLoopbackListen), "# "+kindLoopbackListen+"\n"...), "publishes 1 host ports but 2"},
+		{"commented loopback line cannot make up for a bare mapping", append(rawKindConfig(""), "        # "+kindLoopbackListen+"\n"...), "publishes 1 host ports but 0"},
 	} {
 		for _, exposeLAN := range []bool{false, true} {
 			cfg, err := kindClusterConfigFrom(c.raw, exposeLAN)
@@ -198,6 +198,82 @@ func TestKindClusterConfigAcceptsLoopbackMappingsAndExposesThemAllOnRequest(t *t
 		}
 		if strings.Contains(string(cfg), "name: raw") {
 			t.Errorf("exposeLAN=%v: the cluster name was not stripped", c.exposeLAN)
+		}
+	}
+}
+
+// A comment is not part of what kind reads. A commented-out hostPort is not a mapping (it must
+// not turn a clean config into a refusal), and a commented-out listenAddress satisfies nothing.
+func TestKindClusterConfigJudgesTheParsedMappingsNotTheText(t *testing.T) {
+	loopbackWithCommentedPort := append(rawKindConfig(kindLoopbackListen), "      # - hostPort: 9999\n"...)
+	if _, err := kindClusterConfigFrom(loopbackWithCommentedPort, false); err != nil {
+		t.Errorf("a commented-out mapping made a clean config refuse: %v", err)
+	}
+	withStrayComment := append(rawKindConfig(kindLoopbackListen), "# "+kindLoopbackListen+"\n"...)
+	if _, err := kindClusterConfigFrom(withStrayComment, false); err != nil {
+		t.Errorf("a stray commented line made a clean config refuse: %v", err)
+	}
+	// the commented listenAddress sits inside the mapping that has no real one
+	bare := []byte("apiVersion: kind.x-k8s.io/v1alpha4\nkind: Cluster\nnodes:\n  - role: control-plane\n" +
+		"    extraPortMappings:\n      - containerPort: 80\n        hostPort: 80\n        # " + kindLoopbackListen + "\n")
+	if cfg, err := kindClusterConfigFrom(bare, false); err == nil {
+		t.Errorf("a commented-out listenAddress satisfied the guard, returned\n%s", cfg)
+	}
+	// a hostPort inside a string is not a mapping either
+	inString := []byte("apiVersion: kind.x-k8s.io/v1alpha4\nkind: Cluster\ncontainerdConfigPatches:\n  - |-\n    hostPort: 1\n" +
+		"nodes:\n  - role: control-plane\n    extraPortMappings:\n      - containerPort: 80\n        hostPort: 80\n        " + kindLoopbackListen + "\n")
+	if _, err := kindClusterConfigFrom(inString, false); err != nil {
+		t.Errorf("text inside a string counted as a mapping: %v", err)
+	}
+}
+
+// Every node's mappings are judged, not just the first node's, and --expose-lan moves all of
+// them.
+func TestKindClusterConfigJudgesEveryNode(t *testing.T) {
+	node := func(role, port, listen string) string {
+		s := "  - role: " + role + "\n    extraPortMappings:\n      - containerPort: 80\n        hostPort: " + port + "\n"
+		if listen != "" {
+			s += "        " + listen + "\n"
+		}
+		return s
+	}
+	head := "apiVersion: kind.x-k8s.io/v1alpha4\nkind: Cluster\nnodes:\n"
+	if cfg, err := kindClusterConfigFrom([]byte(head+node("control-plane", "80", kindLoopbackListen)+node("worker", "81", "")), false); err == nil {
+		t.Errorf("a bare mapping on the second node was accepted:\n%s", cfg)
+	}
+	ok := []byte(head + node("control-plane", "80", kindLoopbackListen) + node("worker", "81", kindLoopbackListen))
+	cfg, err := kindClusterConfigFrom(ok, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := listenAddresses(t, cfg)
+	if len(got) != 2 {
+		t.Fatalf("%d host ports published, want 2", len(got))
+	}
+	for port, addr := range got {
+		if addr != "0.0.0.0" {
+			t.Errorf("host port %d is published on %q, want 0.0.0.0", port, addr)
+		}
+	}
+}
+
+// networking.apiServerAddress, when a hand-edited config sets it, must stay loopback.
+func TestKindClusterConfigRefusesANonLoopbackAPIServer(t *testing.T) {
+	with := func(addr string) []byte {
+		return append([]byte("networking:\n  apiServerAddress: "+addr+"\n"), rawKindConfig(kindLoopbackListen)...)
+	}
+	for _, c := range []struct {
+		addr string
+		ok   bool
+	}{{`"0.0.0.0"`, false}, {`"192.168.1.5"`, false}, {`"localhost"`, false}, {`"127.0.0.1"`, true}, {`"::1"`, true}} {
+		for _, exposeLAN := range []bool{false, true} {
+			cfg, err := kindClusterConfigFrom(with(c.addr), exposeLAN)
+			if c.ok && err != nil {
+				t.Errorf("apiServerAddress %s, exposeLAN=%v: refused: %v", c.addr, exposeLAN, err)
+			}
+			if !c.ok && err == nil {
+				t.Errorf("apiServerAddress %s, exposeLAN=%v: accepted, returned\n%s", c.addr, exposeLAN, cfg)
+			}
 		}
 	}
 }
