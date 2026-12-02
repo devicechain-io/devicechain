@@ -129,15 +129,18 @@ hack/                         license headers, dev scripts, and the eight VALIDA
                               the rows, a mint after disable is refused and counted, re-enable brings new
                               credentials over the same data, a purge reaches a disabled area, and a
                               restore that lost the login or the Secrets is named and repaired by
-                              `dcctl upgrade`; thirteen implemented planted defects (N1-N9, N14, N15; N10-N13
-                              are reserved for two stages that skip by name until their slices land), each
-                              judged by the same function as the clean run and each marked per expectation
-                              at the commit it ran on, and `selftest` feeds every judge recorded good and bad
-                              evidence with no cluster. The CLUSTER STAGES HAVE NOT YET BEEN RUN: they are
-                              written against the contracts of slices that had not merged (disable-area, the
-                              disabled-area mint answer), so a first real run is their validation; run it
-                              whenever area lifecycle, the area-bound mint, the area's role or Secrets, or
-                              the intent lifecycle change, and on release candidates once it has been proven).
+                              `dcctl upgrade`; and, since v1.12, that a published intent is evaluated in
+                              SHADOW exactly as a ledger of the planted fleet says (status, plans, STATUS
+                              journal, shadow report), that nothing is actuated (no bulk change, line,
+                              command or desired-record write), that retiring it leaves the devices alone
+                              (S6), and that a disabled area evaluates nothing and ticks again when
+                              re-enabled (S7); twenty-three planted defects (N1-N21), each judged by the
+                              same function as the clean run and each marked per expectation at the commit
+                              it ran on, and `selftest` feeds every judge recorded good and bad evidence
+                              with no cluster. DC_INTENT_RIG_REQUIRE_ALL defaults to 1: a skipped stage
+                              fails the verdict. Run it whenever area lifecycle, the area-bound mint, the
+                              area's role or Secrets, the intent lifecycle or the reconciler change, and on
+                              every release candidate).
                               All are manual, all need a real cluster, and all carry a NEGATIVE
                               CONTROL: a check is worth nothing until it has been shown to fail
 _legacy/                      archived pre-migration SiteWhere code — NOT in the workspace, not built; do not edit

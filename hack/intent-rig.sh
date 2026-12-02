@@ -1113,6 +1113,9 @@ intent_rows_zero() { [[ "$(intent_rows "$1")" == 0 ]]; }
 
 schema_count() { psql_in "$(rdb_db)" "SELECT count(*) FROM pg_namespace WHERE nspname = '$area'"; }
 intent_rows() { psql_in "$(rdb_db)" "SELECT count(*) FROM $area.intents WHERE tenant_id = '$1'"; }
+# draft_rows <tenant> <token>: the stored rows of one intent. S3 counts the DRAFT by its token: S6 and S7
+# leave their retired intents in tenant A, so a count of the tenant's rows is not the DRAFT's.
+draft_rows() { psql_in "$(rdb_db)" "SELECT count(*) FROM $area.intents WHERE tenant_id = '$1' AND token = '$2' AND lifecycle = 'DRAFT'"; }
 probe_table="rig_owned_probe"
 probe_exists() { psql_in "$(rdb_db)" "SELECT count(*) FROM pg_tables WHERE schemaname = '$area' AND tablename = '$probe_table'"; }
 
@@ -1355,7 +1358,7 @@ s3_disable() {
   role_t="$(role_count)"
   green "database role absent" j_count_eq "roles named $role" "$role_t" 0
   green "automation schema kept" j_count_eq "schemas named $area" "$(schema_count)" 1
-  green "the DRAFT row kept" j_count_eq "intent rows of $tenant_a" "$(intent_rows "$tenant_a")" 1
+  green "the DRAFT row kept" j_count_eq "DRAFT rows of intent-rig-draft in $tenant_a" "$(draft_rows "$tenant_a" intent-rig-draft)" 1
   stage_end S3
 }
 
