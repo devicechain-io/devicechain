@@ -510,7 +510,9 @@ func ResizableManifestIds() []string {
 // directly and reconciles what the DRIVER accepted, so a scenario whose devices
 // publish their own telemetry (SimManifest.DevicesPublishTheirOwnTelemetry) applies
 // zero load however it is sized — it holds for the full window and then fails the
-// MinAccepted floor as though its load flags had been lost.
+// MinAccepted floor as though its load flags had been lost. A scenario whose tick also
+// posts non-Measurement events (SimManifest.TickEmitsNonMeasurementEvents) is left out
+// too: the reconciliation counts Measurements only, so it would report those as lost.
 //
 // A SECOND list rather than a narrowing of ResizableManifestIds, because the two
 // answer different questions for different callers and collapsing them would leave
@@ -520,7 +522,7 @@ func ResizableManifestIds() []string {
 func LoadDrivableManifestIds() []string {
 	ids := make([]string, 0, len(Registry))
 	for _, id := range ResizableManifestIds() {
-		if m, _ := ScenarioManifest(id); !m.DevicesPublishTheirOwnTelemetry {
+		if m, _ := ScenarioManifest(id); !m.DevicesPublishTheirOwnTelemetry && !m.TickEmitsNonMeasurementEvents {
 			ids = append(ids, id)
 		}
 	}

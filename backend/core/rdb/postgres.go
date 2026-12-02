@@ -239,6 +239,10 @@ func (rdb *RdbManager) initializePostgres(ctx context.Context) error {
 		return err
 	}
 	rdb.shardHandles = shards
+
+	// Every pool now exists, so report them (pool_metrics.go). After the shards, not before:
+	// the collector reads shardHandles without a lock because nothing writes it after this.
+	rdb.registerPoolMetrics()
 	return nil
 }
 

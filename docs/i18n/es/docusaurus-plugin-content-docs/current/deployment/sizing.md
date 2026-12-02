@@ -16,6 +16,13 @@ los sobres de eventos y la confirmación MQTT a prueba de fallos quedan como los
 independiente de `--ha`, que decide cuántas copias se ejecutan, mientras que el tamaño decide lo
 grande que es cada copia.
 
+Las cifras de rendimiento publicadas suponen valores de texto (`STRING`) de hasta 1 KiB
+(1024 bytes) por lectura. Es una condición de dimensionamiento; la plataforma sigue aceptando y
+almacenando textos más largos dentro del límite por valor existente, que no cambia. El tráfico
+sostenido con textos más grandes ralentiza la proyección del último estado en `device-state` y
+reduce el rendimiento que puede sostener una implementación. Dimensiona para esa carga o evita
+los textos largos en las lecturas de alta frecuencia.
+
 | Tamaño | Para | Estado |
 | --- | --- | --- |
 | `base` | Un portátil o un clúster pequeño. Es el valor por defecto: una instancia que no indica tamaño es `base` y genera exactamente lo que generaba antes de que existieran los tamaños. | El dimensionamiento estándar, descrito en [Dimensionamiento de servicios](./bootstrap.md#service-sizing). |

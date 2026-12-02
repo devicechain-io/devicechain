@@ -84,8 +84,10 @@ func lockSnapshotFloor(tx *gorm.DB, partitionId string) (snapshotFloor, error) {
 // acked events whose effects are then in neither the surviving snapshot nor
 // redeliverable). A stale write is refused with ErrStaleCheckpoint (the caller then leaves
 // its messages unacked and halts the losing writer). State, watermark, and sequence live in
-// one row, so the write is atomic. The lock reads only the compared columns (see
-// lockSnapshotFloor); the payload is written, never read, on this path.
+// one row, so the write is atomic, and so is the stored copy of the fall floors
+// (DetectSnapshot.FallFloors), which is written with the payload or not at all. The lock
+// reads only the compared columns (see lockSnapshotFloor); the payload is written, never
+// read, on this path.
 func (s *SnapshotStore) Save(ctx context.Context, snap *DetectSnapshot) error {
 	return s.rdb.DB(ctx).Transaction(func(tx *gorm.DB) error {
 		existing, err := lockSnapshotFloor(tx, snap.PartitionId)
@@ -120,6 +122,10 @@ func (s *SnapshotStore) Save(ctx context.Context, snap *DetectSnapshot) error {
 				"stream_seq": snap.StreamSeq,
 				"watermark":  snap.Watermark,
 				"payload":    snap.Payload,
+				// In the same statement as the payload, behind the same guards: a writer that is
+				// refused above must not move the floors either, and a writer that commits must
+				// leave the two describing one engine.
+				"fall_floors": snap.FallFloors,
 			}).Error
 	})
 }

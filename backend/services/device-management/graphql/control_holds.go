@@ -233,7 +233,7 @@ func controlClaimDeviceID(claim model.ControlClaim) (uint, bool) {
 	if claim.ScopeKind != string(model.ControlScopeDevice) {
 		return 0, false
 	}
-	id, err := strconv.ParseUint(claim.ScopeRef, 10, 64)
+	id, err := strconv.ParseUint(claim.ScopeRef, 10, strconv.IntSize)
 	if err != nil {
 		return 0, false
 	}

@@ -67,6 +67,9 @@ func (r *MonitorReport) Human() string {
 	for _, v := range r.Safety.Violations {
 		fmt.Fprintf(&b, "  [FAIL] %s (%s) — %s\n", v.Kind, v.DeviceToken, v.Detail)
 	}
+	if r.Safety.ViolationsDropped > 0 {
+		fmt.Fprintf(&b, "  [FAIL] %d further violation(s) counted but not kept\n", r.Safety.ViolationsDropped)
+	}
 	if r.Safety.Observed == 0 {
 		fmt.Fprintf(&b, "  [FAIL] the monitor observed no events — it watched nothing, so it proved nothing\n")
 	}

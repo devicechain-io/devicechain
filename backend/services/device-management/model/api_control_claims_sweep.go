@@ -9,6 +9,8 @@ import (
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/core"
+	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/client_golang/prometheus/promauto"
 )
 
 const (
@@ -17,7 +19,38 @@ const (
 	controlClaimSweepBatchesPerTenant = 4
 	controlClaimSweepPassTimeout      = 45 * time.Second
 	controlClaimSweepLockName         = "device-management-control-claim-sweep"
+
+	// The two kinds of work a claims pass commits, the values of controlClaimsSwept's label.
+	controlClaimSweptExpired  = "expired"
+	controlClaimSweptRestored = "membership_restored"
 )
+
+// controlClaimsSwept counts what the claims pass did, by what it was. The pass itself (ran,
+// skipped, failed, how long) is counted by the periodic task's own series,
+// control_claim_sweep_passes_total. A rising membership_restored says a pod that does not
+// count holds is still tearing held group versions down: during a rolling upgrade from the
+// previous release that is expected, and after it nothing should move it.
+var controlClaimsSwept = promauto.NewCounterVec(prometheus.CounterOpts{
+	Name: "device_control_claims_swept_total",
+	Help: "Work committed by the control-claims pass: lapsed claims marked expired, and held group versions whose torn-down membership was restored.",
+}, []string{"result"})
+
+func init() {
+	// Both series exist at zero from startup, so a rate over them reads zero on a healthy
+	// instance rather than nothing.
+	controlClaimsSwept.WithLabelValues(controlClaimSweptExpired)
+	controlClaimsSwept.WithLabelValues(controlClaimSweptRestored)
+}
+
+// recordControlClaimSweep files what one committed tenant pass did.
+func recordControlClaimSweep(marked, restored int) {
+	if marked > 0 {
+		controlClaimsSwept.WithLabelValues(controlClaimSweptExpired).Add(float64(marked))
+	}
+	if restored > 0 {
+		controlClaimsSwept.WithLabelValues(controlClaimSweptRestored).Add(float64(restored))
+	}
+}
 
 // controlClaimSweepTenants names every tenant the claims pass has work for, and no other:
 //

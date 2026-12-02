@@ -29,6 +29,16 @@ const storeDoc = `{
     "username": "acme", "password": "the-instance-one"}}}
 }`
 
+// runtimeDoc is automation's RUNTIME document reduced from storeDoc, as dcctl and the chart write it
+// for the area's serving pods: the relational store's endpoint and no credential. An area-bound area's
+// serving pod refuses storeDoc itself (area_bound_load_test.go), so its login is exercised on this.
+func runtimeDoc(t *testing.T) string {
+	t.Helper()
+	doc, err := config.AreaDocument([]byte(storeDoc), "automation", config.PurposeRuntime)
+	require.NoError(t, err)
+	return string(doc)
+}
+
 func rdbCredential(ms *Microservice) (user, password any) {
 	c := ms.InstanceConfiguration.Persistence.Rdb.Configuration
 	return c["username"], c["password"]
@@ -47,7 +57,7 @@ func serveAs(t *testing.T, area, user, password string) {
 func TestAServingPodOfALoginAreaSignsInAsItsOwnLogin(t *testing.T) {
 	serveAs(t, "automation", "acme_automation", "its-own")
 	ms := &Microservice{InstanceId: "acme", FunctionalArea: "automation"}
-	require.NoError(t, ms.LoadInstanceConfigurationFrom(instanceDoc(t, storeDoc)))
+	require.NoError(t, ms.LoadInstanceConfigurationFrom(instanceDoc(t, runtimeDoc(t))))
 	user, password := rdbCredential(ms)
 	assert.Equal(t, "acme_automation", user)
 	assert.Equal(t, "its-own", password)
@@ -76,7 +86,7 @@ func TestAServingPodRefusesEveryLoginThatIsNotItsOwn(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			serveAs(t, "automation", c.user, c.password)
 			ms := &Microservice{InstanceId: "acme", FunctionalArea: "automation"}
-			err := ms.LoadInstanceConfigurationFrom(instanceDoc(t, storeDoc))
+			err := ms.LoadInstanceConfigurationFrom(instanceDoc(t, runtimeDoc(t)))
 			require.Error(t, err)
 			assert.Contains(t, err.Error(), c.want)
 			assert.NotContains(t, err.Error(), "its-own", "the password must never be in a refusal")
@@ -93,12 +103,12 @@ func TestTheAreaIsNotTakenFromWhicheverNeedsLess(t *testing.T) {
 	t.Run("struct only", func(t *testing.T) {
 		serveAs(t, "", "", "")
 		ms := &Microservice{InstanceId: "acme", FunctionalArea: "automation"}
-		require.Error(t, ms.LoadInstanceConfigurationFrom(instanceDoc(t, storeDoc)))
+		require.Error(t, ms.LoadInstanceConfigurationFrom(instanceDoc(t, runtimeDoc(t))))
 	})
 	t.Run("disagreeing", func(t *testing.T) {
 		serveAs(t, "device-state", "", "")
 		ms := &Microservice{InstanceId: "acme", FunctionalArea: "automation"}
-		err := ms.LoadInstanceConfigurationFrom(instanceDoc(t, storeDoc))
+		err := ms.LoadInstanceConfigurationFrom(instanceDoc(t, runtimeDoc(t)))
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "device-state")
 	})
@@ -106,7 +116,7 @@ func TestTheAreaIsNotTakenFromWhicheverNeedsLess(t *testing.T) {
 		serveAs(t, "automation", "acme_automation", "its-own")
 		t.Setenv(ENV_INSTANCE_ID, "acme")
 		ms := &Microservice{}
-		require.NoError(t, ms.LoadInstanceConfigurationFrom(instanceDoc(t, storeDoc)))
+		require.NoError(t, ms.LoadInstanceConfigurationFrom(instanceDoc(t, runtimeDoc(t))))
 		user, _ := rdbCredential(ms)
 		assert.Equal(t, "acme_automation", user)
 	})

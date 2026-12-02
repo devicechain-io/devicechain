@@ -164,7 +164,8 @@ func liveCompetitors(s intent.Spec, selfID int64, candidates []Candidate) ([]com
 //  2. the stored draft must parse and validate (INVALID_SPEC), and its digest must be the one
 //     the caller asked to publish (CONFLICT);
 //  3. a SHADOW intent whose draft is its published version is Idempotent, with no seam call;
-//  4. every live candidate's stored spec must validate (STORED_SPEC_INVALID);
+//  4. every live candidate's stored spec must validate (STORED_SPEC_INVALID). This step and the
+//     three after it are observeTarget;
 //  5. with no seam, DEPENDENCY_UNAVAILABLE;
 //  6. one digest call about the intent's own target, judged by judgeDigest;
 //  7. one intersection per competing candidate, ascending by intent id, stopping at the first
@@ -196,12 +197,32 @@ func PhaseA(ctx context.Context, req Request, seam Seam, r Rulings) (Prepared, e
 	if in.Lifecycle == intent.LifecycleShadow && in.PublishedDigest == digest {
 		return decided(ctx, Prepared{Idempotent: true, Spec: spec, SpecDigest: digest})
 	}
-	competitors, err := liveCompetitors(spec, in.IntentID, req.Candidates)
+	answer, err := observeTarget(ctx, spec, in.IntentID, req.Candidates, seam, r)
 	if err != nil {
 		return Prepared{}, err
 	}
+	return decided(ctx, Prepared{
+		Spec:        spec,
+		SpecDigest:  digest,
+		MemberCount: answer.MemberCount,
+		Candidates:  SnapshotOf(req.Candidates, in.IntentID),
+	})
+}
+
+// observeTarget is steps 4 to 7 of PhaseA: what device-management says about spec's target, its
+// declarations and every live intent it would compete with. Publish and the read-only preview
+// both decide through it, so a preview cannot disagree with a publish about the same answers.
+//
+// It returns the digest answer whenever device-management accepted the target and the answer is
+// consistent, also beside a refusal that was decided from it or after it (CEILING_EXCEEDED,
+// the declaration refusals, an overlap). A nil answer means no count may be reported.
+func observeTarget(ctx context.Context, spec intent.Spec, selfID int64, candidates []Candidate, seam Seam, r Rulings) (*DigestAnswer, error) {
+	competitors, err := liveCompetitors(spec, selfID, candidates)
+	if err != nil {
+		return nil, err
+	}
 	if seam == nil {
-		return Prepared{}, refuse(CodeDependencyUnavailable, "this pod has no observation seam client (its device-management credential was unusable at startup); publish is not available")
+		return nil, refuse(CodeDependencyUnavailable, "this pod has no observation seam client (its device-management credential was unusable at startup), so no target can be checked")
 	}
 
 	self := Target{spec.Target.GroupToken, spec.Target.GroupVersion}
@@ -209,10 +230,13 @@ func PhaseA(ctx context.Context, req Request, seam Seam, r Rulings) (Prepared, e
 		return seam.Digest(ctx, self, spec.Point.ConfigKey)
 	})
 	if err != nil {
-		return Prepared{}, unavailable(ctx, "the target digest", err)
+		return nil, unavailable(ctx, "the target digest", err)
 	}
 	if err := judgeDigest(spec, answer, r); err != nil {
-		return Prepared{}, err
+		if !answer.Rejected && checkDigestAnswer(spec, answer) == nil {
+			return &answer, err
+		}
+		return nil, err
 	}
 
 	for _, c := range competitors {
@@ -221,24 +245,19 @@ func PhaseA(ctx context.Context, req Request, seam Seam, r Rulings) (Prepared, e
 			return seam.Intersect(ctx, self, c.target)
 		})
 		if err != nil {
-			return Prepared{}, unavailable(ctx, what, err)
+			return &answer, unavailable(ctx, what, err)
 		}
 		overlaps, err := judgeIntersect(c, ia, r)
 		if err != nil {
-			return Prepared{}, err
+			return &answer, err
 		}
 		if overlaps {
 			e := refuse(CodeOverlappingIntent, "intent %s on the same key and class already targets a device of this group version", c.token)
 			e.OtherIntentToken = c.token
-			return Prepared{}, e
+			return &answer, e
 		}
 	}
-	return decided(ctx, Prepared{
-		Spec:        spec,
-		SpecDigest:  digest,
-		MemberCount: answer.MemberCount,
-		Candidates:  SnapshotOf(req.Candidates, in.IntentID),
-	})
+	return &answer, nil
 }
 
 // decided is every successful return of PhaseA: a decision reached once the deadline has passed

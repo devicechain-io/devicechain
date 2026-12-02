@@ -1021,8 +1021,18 @@ func TestAFailedReleaseAfterAReMintRestartsTheAreasPods(t *testing.T) {
 	}
 
 	got := restartAreasOnNewLogins(ctx, c, remint, gens, failed)
-	if !errors.Is(got, failed) || !strings.Contains(got.Error(), "restarted its Deployment") {
+	if !errors.Is(got, failed) || !strings.Contains(got.Error(), "patched its Deployment's pod template") {
 		t.Fatalf("the failure after a re-mint is reported as %v", got)
+	}
+	// It says what was done and nothing it did not check: the patch starts a rollout, which nothing
+	// here waited for, and the login itself is re-passworded by provisioning, not by this path.
+	for _, claim := range []string{"restarted its Deployment", "was given a new password"} {
+		if strings.Contains(got.Error(), claim) {
+			t.Errorf("the failure claims %q, which this path never verified: %v", claim, got)
+		}
+	}
+	if !strings.Contains(got.Error(), "did not wait") || !strings.Contains(got.Error(), "rollout status deployment/"+standInArea) {
+		t.Errorf("the failure does not say the rollout was left unwatched, or how to follow it: %v", got)
 	}
 	d, err := c.AppsV1().Deployments(ns).Get(ctx, standInArea, metav1.GetOptions{})
 	if err != nil {

@@ -237,16 +237,25 @@ func (api *Api) Events(ctx context.Context, criteria EventSearchCriteria) (*Even
 		return nil, boundedReadError(ctx, err, bound)
 	}
 	results := make([]Event, 0)
-	rows, pag, err := readEventPage(ctx, api.RDB, &Event{}, func(result *gorm.DB) *gorm.DB {
+	filters := func(result *gorm.DB) *gorm.DB {
 		result = commonEventFilters(criteria)(result)
 		result = incarnation.baseEvents(result)
 		return api.eventAnchorFilter(ctx, criteria, result)
-	}, criteria, results)
+	}
+	var pag rdb.SearchResultsPagination
+	if criteria.After != nil {
+		results, pag, err = readCursorEventPage(ctx, api.RDB, filters, criteria)
+	} else {
+		results, pag, err = readEventPage(ctx, api.RDB, &Event{}, filters, criteria, results)
+	}
 	if err != nil {
 		return nil, boundedReadError(ctx, err, bound)
 	}
-	results = rows
-	return &EventSearchResults{Results: results, Pagination: pag}, nil
+	cursor, err := eventEndCursor(results)
+	if err != nil {
+		return nil, err
+	}
+	return &EventSearchResults{Results: results, Pagination: pag, EndCursor: cursor}, nil
 }
 
 // Search for location events that meet criteria.

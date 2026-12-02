@@ -98,7 +98,7 @@ func TestControlClaimsMigrationOwnsItsShapes(t *testing.T) {
 	// The chain ends with this migration, directly after the one it is ordered behind.
 	last := Migrations[len(Migrations)-1]
 	require.Equal(t, NewControlClaimsSchema().ID, last.ID)
-	require.Equal(t, NewAttributeOriginSchema().ID, Migrations[len(Migrations)-2].ID)
+	require.Equal(t, NewAttributeDeletedEntityIndexSchema().ID, Migrations[len(Migrations)-2].ID)
 	require.Less(t, Migrations[len(Migrations)-2].ID, last.ID)
-	require.True(t, strings.HasPrefix(last.ID, "20270105"))
+	require.True(t, strings.HasPrefix(last.ID, "20270107"))
 }

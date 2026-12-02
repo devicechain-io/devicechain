@@ -179,7 +179,7 @@ func (t *Tools) ProposeAlarmAction(ctx context.Context, req *mcp.CallToolRequest
 		input["dryRun"] = *in.DryRun
 	}
 	var resp struct {
-		Outcome struct {
+		Outcome *struct {
 			ProposalOutcome
 			Stored *proposalResponse `json:"proposal"`
 		} `json:"proposeAlarmAction"`
@@ -187,6 +187,14 @@ func (t *Tools) ProposeAlarmAction(ctx context.Context, req *mcp.CallToolRequest
 	if err = t.gql.Query(ctx, proposeAlarmActionMutation, token, map[string]any{"input": input}, &resp); err != nil {
 		recordProposalError(ctx, err)
 		return nil, out, err
+	}
+	if resp.Outcome == nil || resp.Outcome.Status == "" || resp.Outcome.Verdict == "" {
+		return nil, out, invalidProposalInput("alarm proposal response is unavailable or incomplete")
+	}
+	// A stored outcome must carry its stored proposal: PENDING_APPROVAL or EXISTING with no
+	// proposal is an incomplete answer, never a success the agent can act on.
+	if (resp.Outcome.Status == "PENDING_APPROVAL" || resp.Outcome.Status == "EXISTING") && resp.Outcome.Stored == nil {
+		return nil, out, invalidProposalInput("alarm proposal response is unavailable or incomplete")
 	}
 	recordProposalDecision(ctx, resp.Outcome.Stored, resp.Outcome.Verdict, resp.Outcome.Reasons)
 	out = resp.Outcome.ProposalOutcome

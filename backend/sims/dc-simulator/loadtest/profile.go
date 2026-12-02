@@ -183,6 +183,15 @@ func (p Profile) Validate() error {
 			"reporting the scenario that emits nothing by design. Load-drivable scenarios: %v",
 			p.Manifest, sim.LoadDrivableManifestIds())
 	}
+	// Refused for the same reason, before anything is provisioned: the reconciliation
+	// counts and keys Measurements only, while the driver counts every event it posts as
+	// accepted, so a scenario that also posts Locations would report a healthy run as
+	// having lost one event in every few. Per-type reconciliation would lift this.
+	if m, ok := sim.ScenarioManifest(p.Manifest); ok && m.TickEmitsNonMeasurementEvents {
+		return fmt.Errorf("scenario %q emits events other than Measurements each tick, and a load "+
+			"run reconciles Measurements only, so it would report every other accepted event as "+
+			"lost; choose a scenario that emits only Measurements", p.Manifest)
+	}
 	if p.Hold < 0 {
 		return fmt.Errorf("hold %s is negative", p.Hold)
 	}

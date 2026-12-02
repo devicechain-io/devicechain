@@ -60,11 +60,20 @@ const (
 // platform's streams, while still reading as an authoritative wiring map. The
 // stream set has one home now, core/streams; a second enumeration here could only
 // ever drift away from it again.
+//
+// Serving says how many pods of the area may serve at once, and every manifest
+// must state it: there is no default (see Serving). ServingReason is required
+// for a ServingSingle area and forbidden otherwise. It is OPERATOR-FACING prose,
+// printed verbatim by `helm install`/`helm upgrade` when the area's replicas are
+// set above 1 (the chart's guard is generated from it, serving.go), so it must
+// explain THIS area's cause in its own terms and cite no internal reference.
 type Manifest struct {
-	Area     FunctionalArea
-	Core     bool
-	HardDeps []FunctionalArea
-	SoftDeps []FunctionalArea
+	Area          FunctionalArea
+	Core          bool
+	Serving       Serving
+	ServingReason string
+	HardDeps      []FunctionalArea
+	SoftDeps      []FunctionalArea
 }
 
 // catalog is the authoritative manifest set. Inter-area messaging flows on NATS
@@ -75,26 +84,31 @@ type Manifest struct {
 // startup (ADR-022 decision 3), but it is Core so every profile includes it.
 var catalog = map[FunctionalArea]Manifest{
 	UserManagement: {
-		Area: UserManagement,
-		Core: true,
+		Area:    UserManagement,
+		Serving: ServingScaleOut,
+		Core:    true,
 	},
 	DeviceManagement: {
 		Area:     DeviceManagement,
+		Serving:  ServingScaleOut,
 		Core:     true,
 		SoftDeps: []FunctionalArea{UserManagement, EventSources},
 	},
 	EventSources: {
 		Area:     EventSources,
+		Serving:  ServingScaleOut,
 		HardDeps: []FunctionalArea{DeviceManagement},
 		SoftDeps: []FunctionalArea{UserManagement},
 	},
 	EventManagement: {
 		Area:     EventManagement,
+		Serving:  ServingScaleOut,
 		HardDeps: []FunctionalArea{DeviceManagement},
 		SoftDeps: []FunctionalArea{UserManagement},
 	},
 	DeviceState: {
 		Area:     DeviceState,
+		Serving:  ServingScaleOut,
 		HardDeps: []FunctionalArea{DeviceManagement},
 		SoftDeps: []FunctionalArea{UserManagement},
 	},
@@ -104,11 +118,13 @@ var catalog = map[FunctionalArea]Manifest{
 		// event-management by the client Hub — but a dashboard's selectors reference
 		// devices/anchors, so it is functionally dead without device-management.
 		Area:     DashboardMgmt,
+		Serving:  ServingScaleOut,
 		HardDeps: []FunctionalArea{DeviceManagement},
 		SoftDeps: []FunctionalArea{UserManagement},
 	},
 	CommandDelivery: {
 		Area:     CommandDelivery,
+		Serving:  ServingScaleOut,
 		HardDeps: []FunctionalArea{DeviceManagement},
 		SoftDeps: []FunctionalArea{UserManagement},
 	},
@@ -118,6 +134,7 @@ var catalog = map[FunctionalArea]Manifest{
 		// notification channels. Functionally dead without the area producing what it
 		// consumes, so device-management is a Hard dep.
 		Area:     NotificationMgmt,
+		Serving:  ServingScaleOut,
 		HardDeps: []FunctionalArea{DeviceManagement},
 		SoftDeps: []FunctionalArea{UserManagement},
 	},
@@ -126,7 +143,12 @@ var catalog = map[FunctionalArea]Manifest{
 		// resolved-events stream (produced by device-management) that detects
 		// conditions and dispatches actions. Functionally dead without the area
 		// producing what it consumes, so device-management is a Hard dep.
+		//
+		// It is ServingScaleOut although it holds a partition lease: exactly one replica
+		// holds the lease and detects, and the others are correct warm standbys that take
+		// over when it is lost. Holding a lease is not what makes an area single-serving.
 		Area:     EventProcessing,
+		Serving:  ServingScaleOut,
 		HardDeps: []FunctionalArea{DeviceManagement},
 		SoftDeps: []FunctionalArea{UserManagement},
 	},
@@ -140,6 +162,7 @@ var catalog = map[FunctionalArea]Manifest{
 		// connectors open an EGRESS surface, so a deployment opts in deliberately, either
 		// via ProfileFull or by naming it in enabledFunctionalAreas.
 		Area:     OutboundConn,
+		Serving:  ServingScaleOut,
 		HardDeps: []FunctionalArea{EventProcessing},
 		SoftDeps: []FunctionalArea{UserManagement},
 	},
@@ -154,9 +177,15 @@ var catalog = map[FunctionalArea]Manifest{
 		// deployment opts in via ProfileFull or by naming it in enabledFunctionalAreas. Its
 		// required resource + issuer URLs are derived from the ingress by the chart, but a
 		// client can only obtain a token once the OAuth AS it fronts is enabled.
-		Area:     Mcp,
-		HardDeps: []FunctionalArea{DeviceManagement},
-		SoftDeps: []FunctionalArea{UserManagement, EventManagement, DeviceState, CommandDelivery},
+		//
+		// It is ServingSingle for a reason that has nothing to do with leases: it holds
+		// no lease at all, but each client's protocol session lives in the memory of the
+		// pod that created it.
+		Area:          Mcp,
+		Serving:       ServingSingle,
+		ServingReason: `mcp keeps each client's protocol session in memory on the pod that created it. Sessions are not shared between pods and the Service does no session affinity, so with two pods roughly half of every client's requests land on a pod that has never heard of its session id and are answered "session not found" (HTTP 404) — a client that connected successfully then fails partway through, intermittently, with an error that does not mention scaling.`,
+		HardDeps:      []FunctionalArea{DeviceManagement},
+		SoftDeps:      []FunctionalArea{UserManagement, EventManagement, DeviceState, CommandDelivery},
 	},
 	AiInference: {
 		// The ai-inference service (ADR-056): the fail-closed inference seam for NL→rule
@@ -168,6 +197,7 @@ var catalog = map[FunctionalArea]Manifest{
 		// authoring reaches an EXTERNAL provider on a paid key, so a deployment opts in
 		// deliberately, either via ProfileFull or by naming it in enabledFunctionalAreas.
 		Area:     AiInference,
+		Serving:  ServingScaleOut,
 		SoftDeps: []FunctionalArea{UserManagement},
 	},
 	SparkplugIngest: {
@@ -183,9 +213,11 @@ var catalog = map[FunctionalArea]Manifest{
 		// REPLACEMENT safe, not a warm standby correct), shipped by ProfileFull, or
 		// named explicitly in enabledFunctionalAreas. It produces onto inbound-events and consumes
 		// nothing, so it declares no consumer of its own as a Hard edge.
-		Area:     SparkplugIngest,
-		HardDeps: []FunctionalArea{DeviceManagement},
-		SoftDeps: []FunctionalArea{UserManagement},
+		Area:          SparkplugIngest,
+		Serving:       ServingSingle,
+		ServingReason: `sparkplug-ingest owns one Sparkplug Host's session state and publishes STATE on the broker, so a second pod is a second Host. The partition lease makes replacing that one pod safe, but it cannot warm-standby.`,
+		HardDeps:      []FunctionalArea{DeviceManagement},
+		SoftDeps:      []FunctionalArea{UserManagement},
 	},
 	Lwm2mIngest: {
 		// The LwM2M ingest service (ADR-075): a stateful adapter that terminates OMA
@@ -199,9 +231,11 @@ var catalog = map[FunctionalArea]Manifest{
 		// cannot warm-standby; GA is one serving replica). L1 wires the /rd registration +
 		// presence handlers and exposes the device-facing CoAPS/UDP port (5684); it
 		// consumes nothing, so it declares no consumer of its own as a Hard edge.
-		Area:     Lwm2mIngest,
-		HardDeps: []FunctionalArea{DeviceManagement},
-		SoftDeps: []FunctionalArea{UserManagement},
+		Area:          Lwm2mIngest,
+		Serving:       ServingSingle,
+		ServingReason: `lwm2m-ingest binds one inbound CoAP/UDP socket, so a second pod silently drops the datagrams the Service sends it. The partition lease makes replacing that one pod safe, but it cannot warm-standby.`,
+		HardDeps:      []FunctionalArea{DeviceManagement},
+		SoftDeps:      []FunctionalArea{UserManagement},
 	},
 	UpdateMgmt: {
 		// The update-management service: over-the-air update artifacts, their assignment
@@ -214,6 +248,7 @@ var catalog = map[FunctionalArea]Manifest{
 		// where an instance has none it still runs and refuses artifact uploads loudly
 		// (updates.objectStore: none, or no store configured).
 		Area:     UpdateMgmt,
+		Serving:  ServingScaleOut,
 		HardDeps: []FunctionalArea{DeviceManagement},
 		SoftDeps: []FunctionalArea{UserManagement},
 	},
@@ -225,6 +260,7 @@ var catalog = map[FunctionalArea]Manifest{
 		// broker connection. It is held back from ProfileDefault while it is a Preview, so a
 		// deployment opts in via ProfileFull or by naming it in enabledFunctionalAreas.
 		Area:     Automation,
+		Serving:  ServingScaleOut,
 		HardDeps: []FunctionalArea{DeviceManagement},
 		SoftDeps: []FunctionalArea{UserManagement},
 	},

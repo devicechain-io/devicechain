@@ -284,7 +284,8 @@ describe('event history more affordances', () => {
     fireEvent.mouseDown(screen.getByRole('tab', { name: 'Events' }));
     fireEvent.click(screen.getByRole('tab', { name: 'Events' }));
     await screen.findByText('test');
-    const eventsMore = i18n.t('devices:showingRecentEvents');
-    expect(screen.queryByText(eventsMore) !== null).toBe(hasMore);
+    // The Events tab pages its history: Next follows the server's hasMore, whatever the count.
+    const next = screen.getByRole('button', { name: i18n.t('common:paginationNext') }) as HTMLButtonElement;
+    expect(next.disabled).toBe(!hasMore);
   });
 });

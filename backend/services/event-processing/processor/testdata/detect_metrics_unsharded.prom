@@ -183,7 +183,7 @@ devicechain_eventprocessing_detect_fact_reconcile_repairs_total{projection="attr
 devicechain_eventprocessing_detect_fact_reconcile_repairs_total{projection="profile_active"} 0
 devicechain_eventprocessing_detect_fact_reconcile_repairs_total{projection="roster"} 0
 devicechain_eventprocessing_detect_fact_reconcile_repairs_total{projection="rules"} 0
-# HELP devicechain_eventprocessing_detect_fall_floors Retained last-clear instants: one per rule and device that has cleared, kept without expiry (also across a descope) so a breach older than the clear is never latched. Not counted in any tenant budget.
+# HELP devicechain_eventprocessing_detect_fall_floors Retained last-clear instants: one per rule and device that has cleared, kept without expiry (also across a descope) so a breach older than the clear is never latched. Not counted as live keys; detect_tenants_over_keyed_state_budget reports the tenants they take past the live-key budget.
 # TYPE devicechain_eventprocessing_detect_fall_floors gauge
 devicechain_eventprocessing_detect_fall_floors 0
 # HELP devicechain_eventprocessing_detect_fanout_eval_errors_total Leaf-predicate evaluation errors during fan-out (the sample is skipped for that rule, not fed as a non-match).
@@ -374,6 +374,9 @@ devicechain_eventprocessing_detect_stale_absence_dropped_total 0
 # HELP devicechain_eventprocessing_detect_superseded_frontier_dropped_total Non-absence frontier-triggered detections (Duration/Session/Aggregate) dropped at publish because their profile version is superseded (ADR-057 D6).
 # TYPE devicechain_eventprocessing_detect_superseded_frontier_dropped_total counter
 devicechain_eventprocessing_detect_superseded_frontier_dropped_total 0
+# HELP devicechain_eventprocessing_detect_tenants_over_keyed_state_budget Tenants whose live keys plus retained last-clear instants (detect_fall_floors) exceed the per-tenant live-key budget. Never below detect_tenants_over_live_key_budget; the difference is tenants within the budget on live keys alone. Reported only: nothing is suppressed and no retained instant is dropped.
+# TYPE devicechain_eventprocessing_detect_tenants_over_keyed_state_budget gauge
+devicechain_eventprocessing_detect_tenants_over_keyed_state_budget 0
 # HELP devicechain_eventprocessing_detect_tenants_over_live_key_budget Tenants currently exceeding the per-tenant live-key budget (ADR-023).
 # TYPE devicechain_eventprocessing_detect_tenants_over_live_key_budget gauge
 devicechain_eventprocessing_detect_tenants_over_live_key_budget 0

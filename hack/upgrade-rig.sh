@@ -92,7 +92,9 @@
 #                                 purge by the baseline erases that tenant's intents and their journal and
 #                                 nothing else, and a publish is refused DEPENDENCY_UNAVAILABLE while only a
 #                                 baseline device-management serves and answered by the upgraded one once it
-#                                 is back; every judge is shown red against a defect planted on the instance.
+#                                 is back, where a draft aimed at the seed's publishable target goes through
+#                                 and writes exactly one version; every judge is shown red against a defect
+#                                 planted on the instance.
 #                                 Skips BY NAME unless DC_EXPECT_AUTOMATION=1, and then `ranwhat` refuses a
 #                                 run that did not do it. Its publish check (D5) skips by name only on a tree
 #                                 without the publish seam
@@ -4909,9 +4911,18 @@ see the hazard it exists for."
 #        device-management's own reason (the seam answered); with ONLY the pre-enable baseline
 #        device-management serving (it does not serve the seam) it is refused DEPENDENCY_UNAVAILABLE;
 #        and once the upgraded device-management is restored it is answered again, within 120 s, by
-#        the same automation pods, unrestarted. Controls: the Service before the isolation; the
-#        answer before the isolation judged as the isolated one; the isolated answer judged as the
-#        restored one. It skips by name only on a tree without the publish seam
+#        the same automation pods, unrestarted. Beside it, two drafts aimed at the target the seed
+#        leaves publishable (apiprobe intentspec: the seeded dynamic group's version 1 and the key the
+#        seeded profile declares): one at a type no member declares is refused DECLARED_TYPE_MISMATCH
+#        before the isolation, which an EMPTY group would have published, so the target has members
+#        that declare the key; one at the declared type is refused DEPENDENCY_UNAVAILABLE while
+#        isolated and, once restored, PUBLISHED into SHADOW as version 1, writing exactly one
+#        intent_versions row (read in SQL before and after). Controls: the Service before the
+#        isolation; the answer before the isolation judged as the isolated one; the isolated answer
+#        judged as the restored one; the TARGET_REJECTED answer judged as a publish, with its own
+#        (zero) version rows; the publish judged with its row read before as after (no row written);
+#        the publish judged as the mismatch. Every draft is retired at the end (au_cleanup retires
+#        any left by a failure). It skips by name only on a tree without the publish seam
 #        (services/automation/seamclient): there every publish is refused DEPENDENCY_UNAVAILABLE whoever
 #        answers, so the isolation would pass without measuring anything.
 #   D6   the area's role can log in and its mint Secret and both configuration Secrets are dcctl's; a
@@ -4943,10 +4954,10 @@ see the hazard it exists for."
 #     credential and from the area's refusal, not from inside the automation process;
 #   - automation staying started, the 120 s bounds and the intent-initiator count have recorded
 #     fixtures in the selftest and no defect planted on the instance;
-#   - D5 measures that the seam ANSWERED, not a successful publish: a publishable target needs a
-#     published dynamic group, a published profile declaring the key and members to observe, which
-#     nothing in apiprobe seeds yet, so no intent_versions row is written and that table enters only
-#     the survivor digest;
+#   - D5's publish goes through in the seed's tenant, whose target has ONE member: a version written
+#     over a many-member target, an overlap between two live intents and the observed-devices quota
+#     are the automation service's tests, not this stage's; the member is shown by the mismatch
+#     refusal, not counted;
 #   - whether a pod lost its role or its Secrets is the intent rig's subject, not this one's.
 au_area="automation"
 au_dir="$work/automation"
@@ -4963,6 +4974,8 @@ au_skippable="D5"
 au_probe_window=150
 au_pids=()
 au_names=()
+# D5's intents that are not retired yet; au_cleanup retires what a failure leaves here.
+au_open_intents=()
 au_um_deploy=""
 au_um_replicas=""
 au_dm_deploy=""
@@ -4977,7 +4990,7 @@ au_pg=""
 AU_JUDGES=(
   au_j_migrated_first au_j_no_area_mount au_j_has_mount au_j_pods_kept au_j_routes_only au_j_http
   au_j_mint_refused au_j_info_unavailable au_j_info_healthy au_j_started au_j_within au_j_token_issued
-  au_j_publish_unavailable au_j_publish_answered
+  au_j_publish_unavailable au_j_publish_answered au_j_published au_j_publish_refused
   au_j_secret_stamped au_j_role_login au_j_purged au_j_survivors au_j_sentinel au_j_no_intent_initiator
   au_j_fresh_refusals au_j_ranwhat
 )
@@ -4990,7 +5003,7 @@ au_controls_of() {
   D2b) echo "D2b-nomount D2b-unmounted" ;;
   D3) echo "D3-new D3-404 D3-routes D3-healthy" ;;
   D4) echo "D4-early D4-notoken" ;;
-  D5) echo "D5-routes D5-healthy D5-isolated" ;;
+  D5) echo "D5-routes D5-healthy D5-isolated D5-rejected D5-norow D5-mismatch" ;;
   D6) echo "D6a D6b D6c D6d D6-secret D6-role" ;;
   D7) echo "D7-nodelta D7-otherpod" ;;
   *) return 1 ;;
@@ -5013,6 +5026,8 @@ au_control_judge() {
   D5-routes) echo au_j_routes_only ;;
   D5-healthy) echo au_j_publish_unavailable ;;
   D5-isolated) echo au_j_publish_answered ;;
+  D5-rejected | D5-norow) echo au_j_published ;;
+  D5-mismatch) echo au_j_publish_refused ;;
   D6a | D6d) echo au_j_purged ;;
   D6b) echo au_j_sentinel ;;
   D6c) echo au_j_survivors ;;
@@ -5269,6 +5284,62 @@ au_j_publish_answered() {
   esac
 }
 
+# au_j_published <label> <GraphQL response> <intent token> <its version rows before> <its version rows
+# after>: the publish WENT THROUGH: no error, the answer is that intent, in SHADOW at version 1, and the
+# store agrees: the intent had no version row before and has exactly one after. An answer alone is not
+# accepted, and neither is a row count alone.
+au_j_published() {
+  local got
+  [[ -n "${3:-}" ]] || { echo "$1: no intent token to judge the answer against"; return 1; }
+  [[ -n "${2:-}" ]] || { echo "$1: no answer to read"; return 1; }
+  got="$(jq -r --arg t "$3" 'if type != "object" then error("not an object")
+      elif ((.errors // []) | length) > 0 then "REFUSED:" + ([.errors[] | .extensions.code // "none"] | unique | join(","))
+      elif (.data.publishIntent | type) != "object" then "EMPTY"
+      elif .data.publishIntent.token != $t then "TOKEN:\(.data.publishIntent.token)"
+      else "\(.data.publishIntent.lifecycle) \(.data.publishIntent.publishedVersion)" end' <<<"$2" 2>/dev/null | tr -d '\r')" ||
+    { echo "$1: the answer is not a GraphQL response"; return 1; }
+  case "$got" in
+  "SHADOW 1") ;;
+  REFUSED:*)
+    echo "$1: refused [${got#REFUSED:}]: nothing was published"
+    return 1
+    ;;
+  EMPTY)
+    echo "$1: publishIntent answered with no error and no intent"
+    return 1
+    ;;
+  TOKEN:*)
+    echo "$1: the answer is about intent '${got#TOKEN:}', not $3"
+    return 1
+    ;;
+  *)
+    echo "$1: the intent answered '$got' (lifecycle, version), wanted SHADOW at version 1"
+    return 1
+    ;;
+  esac
+  au_is_num "${4:-}" && au_is_num "${5:-}" ||
+    { echo "$1: a version row count is not a number (before '${4:-}', after '${5:-}'); the table was not read"; return 1; }
+  ((${4} == 0)) || { echo "$1: the intent already held $4 version row(s) before this publish"; return 1; }
+  ((${5} == 1)) || { echo "$1: the publish left $5 version row(s) where exactly 1 was wanted"; return 1; }
+  echo "$1: published into SHADOW as version 1, and exactly one intent_versions row was written (0 -> 1)"
+}
+
+# au_j_publish_refused <label> <GraphQL response> <code>: publishIntent was refused with that code and
+# nothing else, and published nothing.
+au_j_publish_refused() {
+  local got
+  [[ -n "${3:-}" ]] || { echo "$1: no code to want"; return 1; }
+  [[ -n "${2:-}" ]] || { echo "$1: no answer to read"; return 1; }
+  got="$(jq -r 'if type != "object" then error("not an object")
+      elif (.data.publishIntent // null) != null then "PUBLISHED"
+      else [(.errors // [])[] | .extensions.code // "none"] | unique | join(",") end' <<<"$2" 2>/dev/null | tr -d '\r')" ||
+    { echo "$1: the answer is not a GraphQL response"; return 1; }
+  [[ "$got" != PUBLISHED ]] || { echo "$1: the publish went through, where $3 was wanted"; return 1; }
+  [[ -n "$got" ]] || { echo "$1: publishIntent answered with no error and no intent"; return 1; }
+  [[ "$got" == "$3" ]] || { echo "$1: refused with [$got], wanted $3"; return 1; }
+  echo "$1: refused $3, and nothing was published"
+}
+
 # au_j_started <label> <pods> <pods with a running container> <restarts at start> <restarts at end>:
 # there are pods, every one is running, and none restarted over the window.
 au_j_started() {
@@ -5431,6 +5502,10 @@ au_intent_digest_sql() {
   printf "SELECT md5(coalesce((SELECT string_agg(i::text, '|' ORDER BY i::text) FROM %s.intents i WHERE i.tenant_id = '%s'), '')) || md5(coalesce((SELECT string_agg(e::text, '|' ORDER BY e::text) FROM %s.intent_events e WHERE e.tenant_id = '%s'), '')) || md5(coalesce((SELECT string_agg(v::text, '|' ORDER BY v::text) FROM %s.intent_versions v WHERE v.tenant_id = '%s'), ''))" \
     "$au_area" "$1" "$au_area" "$1" "$au_area" "$1"
 }
+# au_intent_version_rows_sql <tenant> <intent token>: how many published versions that one intent holds.
+au_intent_version_rows_sql() {
+  printf "SELECT count(*) FROM %s.intent_versions v JOIN %s.intents i ON i.id = v.intent_id AND i.tenant_id = v.tenant_id WHERE i.tenant_id = '%s' AND i.token = '%s'"     "$au_area" "$au_area" "$1" "$2"
+}
 au_sentinel_rows_sql() { printf "SELECT count(*) FROM \"device-management\".entity_attributes WHERE tenant_id = '%s'" "$1"; }
 au_sentinel_digest_sql() {
   printf "SELECT md5(coalesce((SELECT string_agg(t::text, '|' ORDER BY t::text) FROM \"device-management\".entity_attributes t WHERE t.tenant_id = '%s'), ''))" "$1"
@@ -5448,11 +5523,20 @@ au_planted_sql() {
 au_k() { kubectl --context "$kube_context" -n "$(instance_namespace)" "$@"; }
 
 au_cleanup() {
-  local pid
+  local pid token
   for pid in ${au_pids[@]+"${au_pids[@]}"}; do
     kill "$pid" >/dev/null 2>&1 || true
   done
   au_pids=()
+  # D5's drafts, when a failure stopped the stage before it retired them, and FIRST, while whatever
+  # serves at the moment of the failure still does: a retire asks nothing of device-management. A
+  # published one is in SHADOW in the seed's tenant, where a later run would meet it as a live intent
+  # on the same key and class.
+  for token in ${au_open_intents[@]+"${au_open_intents[@]}"}; do
+    [[ -s "$au_dir/auth.hdr" && "$(au_retire "$token")" == RETIRED ]] ||
+      warn "could not retire the D5 intent $token in the seed's tenant; retire it by hand (retireIntent)"
+  done
+  au_open_intents=()
   rm -f "${au_dir:?}/cred.hdr" "${au_dir:?}/auth.hdr"
   if [[ ${#au_names[@]} -gt 0 ]]; then
     oldpod_cleanup "${au_names[@]}"
@@ -5649,6 +5733,32 @@ au_retire() {
     jq -r '.data.retireIntent.lifecycle // empty' 2>/dev/null | tr -d '\r' || true
 }
 
+# au_retire_d5 <token> retires one of D5's intents and forgets it, or fails the stage.
+au_retire_d5() {
+  local t kept=()
+  [[ "$(au_retire "$1")" == RETIRED ]] || fail "could not retire the D5 intent $1, which is left in the seed's tenant"
+  for t in ${au_open_intents[@]+"${au_open_intents[@]}"}; do
+    [[ "$t" == "$1" ]] || kept+=("$t")
+  done
+  au_open_intents=(${kept[@]+"${kept[@]}"})
+}
+
+# au_seed_spec <publishable|mismatched> prints apiprobe's spec aimed at the target the seed left
+# publishable. The rig never spells the seeded group or key itself: apiprobe owns them, and its own
+# test holds the spec to the seed table.
+au_seed_spec() {
+  local out
+  out="$("$apiprobe" intentspec "$1")" || fail "apiprobe could not print the $1 intent spec"
+  jq -e '.target.groupToken | type == "string" and length > 0' <<<"$out" >/dev/null 2>&1 ||
+    fail "apiprobe's $1 intent spec names no target group ('$out')"
+  printf '%s' "$out"
+}
+
+# au_versions <tenant> <intent token> prints how many version rows that intent holds, read in SQL.
+au_versions() {
+  au_sql "$(au_intent_version_rows_sql "$1" "$2")"
+}
+
 # au_pod_metrics <pod> <its Deployment> prints that pod's /metrics page, read through the API server.
 au_pod_metrics() {
   local ops
@@ -5760,6 +5870,8 @@ cmd_automation() {
   local s_rows s_digest s_digest_now planted initiators deadline left pid skipped="" run_d5=0
   local dm_svc dm_pre_ips au_pods_before au_pods_after pub_token pub_digest pub_before pub_isolated pub_after
   local b_ev_before b_ev_now pub_elapsed
+  local ok_token mis_token seed_tenant ok_spec mis_spec ok_digest mis_digest pub_mismatch ok_isolated pub_ok
+  local ok_rows_before ok_rows_after pub_rows
   say "AUTOMATION — the automation area is enabled on the upgraded instance while $baseline_tag pods still serve"
 
   # 0. Is the stage expected of this run?
@@ -6018,14 +6130,37 @@ about the release: an operator who upgraded without the area and then asked for 
 
   # 8. D5: a publish asks device-management through the seam. A draft aimed at a group that does not
   # exist is answered TARGET_REJECTED by a device-management that serves the seam, and refused
-  # DEPENDENCY_UNAVAILABLE by one that does not, which is what the pre-enable baseline copy is.
+  # DEPENDENCY_UNAVAILABLE by one that does not, which is what the pre-enable baseline copy is. Two more
+  # drafts aim at the target the seed left publishable (apiprobe intentspec): one at a type its members
+  # do not declare, which only a target WITH members refuses, and one that must go through once the
+  # upgraded device-management is back, writing exactly one version row.
   if [[ "$run_d5" == 1 ]]; then
     pub_token="audrill-publish-$(date -u +%m%d%H%M%S)"
+    ok_token="$pub_token-seeded"
+    mis_token="$pub_token-mismatched"
     au_login || fail "could not sign in as the seed's tenant administrator"
+    seed_tenant="$(jq -r '.tenant // empty' "$receipt" | tr -d '\r')"
+    [[ -n "$seed_tenant" ]] || fail "$receipt names no tenant, so the D5 version rows cannot be read"
+    rdb_db="$(rdb_database "$au_pg" fleet_operation_lines)"
+    ok_spec="$(au_seed_spec publishable)"
+    mis_spec="$(au_seed_spec mismatched)"
+    [[ -n "$ok_spec" && -n "$mis_spec" ]] || fail "apiprobe printed no spec for the seed's publishable target"
     pub_digest="$(au_create_draft "$pub_token" "$(au_publish_spec "$pub_token-no-such-group")")"
     [[ -n "$pub_digest" ]] || fail "could not create the DRAFT intent $pub_token that D5 publishes"
+    au_open_intents+=("$pub_token")
+    ok_digest="$(au_create_draft "$ok_token" "$ok_spec")"
+    [[ -n "$ok_digest" ]] || fail "could not create the DRAFT intent $ok_token aimed at the seed's publishable target"
+    au_open_intents+=("$ok_token")
+    mis_digest="$(au_create_draft "$mis_token" "$mis_spec")"
+    [[ -n "$mis_digest" ]] || fail "could not create the DRAFT intent $mis_token aimed at the seed's target at an undeclared type"
+    au_open_intents+=("$mis_token")
     pub_before="$(au_publish "$pub_token" "$pub_digest")"
     au_green D5 au_j_publish_answered "the publish, with the upgraded device-management serving" "$pub_before"
+    # Published BEFORE the publishable draft, so no live intent on the same key and class exists to be
+    # intersected with: the refusal is the declaration policy's alone.
+    pub_mismatch="$(au_publish "$mis_token" "$mis_digest")"
+    au_green D5 au_j_publish_refused "the seed's target at a type its members do not declare (an EMPTY group would publish it)" \
+      "$pub_mismatch" DECLARED_TYPE_MISMATCH
     au_pods_before="$(au_pods_ev "devicechain.io/functional-area=$au_area,!$oldpod_label")"
     dm_pre_ips="$(au_pod_ips "$oldpod_label=aupre-device-management")"
     [[ -n "$dm_pre_ips" ]] || fail "the pre-enable device-management copy has no pod to serve the isolation"
@@ -6050,6 +6185,8 @@ about the release: an operator who upgraded without the area and then asked for 
     au_green D5 au_j_publish_unavailable "the publish, with only the $baseline_tag device-management serving" "$pub_isolated"
     au_red D5-healthy au_j_publish_unavailable "the publish as it was answered before the isolation" "$pub_before"
     au_red D5-isolated au_j_publish_answered "the publish, judged while only the $baseline_tag device-management serves" "$pub_isolated"
+    ok_isolated="$(au_publish "$ok_token" "$ok_digest")"
+    au_green D5 au_j_publish_unavailable "the publishable draft, with only the $baseline_tag device-management serving" "$ok_isolated"
     au_restore_dm
     started=$SECONDS
     while :; do
@@ -6061,10 +6198,35 @@ about the release: an operator who upgraded without the area and then asked for 
     pub_elapsed=$((SECONDS - started))
     au_green D5 au_j_publish_answered "the publish, with the upgraded device-management back" "$pub_after"
     au_green D5 au_j_within "the publish's recovery" "$pub_elapsed" "$au_recover_limit"
+    # The publishable draft, now. Its version rows are read before the first attempt (so a row the
+    # isolated attempt wrote is caught) and after the last. A retry is only for DEPENDENCY_UNAVAILABLE,
+    # which writes nothing, and a repeat of a publish that went through is idempotent and writes nothing.
+    ok_rows_before="$(au_versions "$seed_tenant" "$ok_token")"
+    au_is_num "$ok_rows_before" || fail "could not read the version rows of $ok_token ('$ok_rows_before')"
+    deadline=$((SECONDS + 60))
+    while :; do
+      pub_ok="$(au_publish "$ok_token" "$ok_digest")"
+      au_j_publish_refused probe "$pub_ok" DEPENDENCY_UNAVAILABLE >/dev/null || break
+      [[ $SECONDS -lt $deadline ]] || break
+      sleep 5
+    done
+    ok_rows_after="$(au_versions "$seed_tenant" "$ok_token")"
+    au_is_num "$ok_rows_after" || fail "could not read the version rows of $ok_token ('$ok_rows_after')"
+    au_green D5 au_j_published "the publishable draft, with the upgraded device-management back" \
+      "$pub_ok" "$ok_token" "$ok_rows_before" "$ok_rows_after"
+    pub_rows="$(au_versions "$seed_tenant" "$pub_token")"
+    au_is_num "$pub_rows" || fail "could not read the version rows of $pub_token ('$pub_rows')"
+    au_red D5-rejected au_j_published "the TARGET_REJECTED answer, judged as a publish with its own version rows" \
+      "$pub_after" "$pub_token" "$pub_rows" "$pub_rows"
+    au_red D5-norow au_j_published "the publish, its version rows read after it taken as before (no row written)" \
+      "$pub_ok" "$ok_token" "$ok_rows_after" "$ok_rows_after"
+    au_red D5-mismatch au_j_publish_refused "the publish, judged as the mismatch" "$pub_ok" DECLARED_TYPE_MISMATCH
     au_pods_after="$(au_pods_ev "devicechain.io/functional-area=$au_area,!$oldpod_label")"
     au_green D5 au_j_pods_kept "the automation pods, through the isolation and the restore (no restart recovered it)" \
       "$au_pods_before" "$au_pods_after"
-    [[ "$(au_retire "$pub_token")" == RETIRED ]] || fail "could not retire the D5 intent $pub_token, which is left in the seed's tenant"
+    au_retire_d5 "$ok_token"
+    au_retire_d5 "$mis_token"
+    au_retire_d5 "$pub_token"
     au_pass D5
   fi
 
@@ -6182,7 +6344,8 @@ about the release: an operator who upgraded without the area and then asked for 
   au_record_write ran "passed=$au_passed skipped=$skipped reds=$au_reds"
   say "AUTOMATION HOLDS — the area was enabled beside $baseline_tag pods: migrated before it served, the old pods
 carried on, an old user-management refused it a token with 503 and it said DEPENDENCY_UNAVAILABLE, it recovered in
-${elapsed}s, its broker probe counted a fresh refusal, and the old user-management's purge erased one tenant's intents
+${elapsed}s, its broker probe counted a fresh refusal, a publish at the seed's target went through on the upgraded
+device-management and wrote one version (when D5 ran), and the old user-management's purge erased one tenant's intents
 and their journal and nothing else. Every control went red. SKIPPED BY NAME: ${skipped:-nothing} (see above for why). 'ranwhat' judges
 this record."
 }
@@ -6429,6 +6592,36 @@ devicechain_other_broker_probe_total{result="refused"} 9'
   au_st_fail "an ingress error page" au_j_publish_answered "publish" '<html>503</html>'
   au_st_fail "a JSON string" au_j_publish_answered "publish" '"TARGET_REJECTED"'
   au_st_fail "no answer" au_j_publish_answered "publish" ""
+  local pub_mismatch
+  pub_mismatch='{"errors":[{"message":"no member of group apiprobe-entity-group-dynamic version 1 declares the key as LONG","path":["publishIntent"],"extensions":{"code":"DECLARED_TYPE_MISMATCH"}}],"data":null}'
+  au_st_pass "published, 0 -> 1 version rows" au_j_published "publish" "$pub_done" t 0 1
+  au_st_fail "answered TARGET_REJECTED (the D5-rejected control)" au_j_published "publish" "$pub_rejected" t 0 0
+  au_st_fail "refused DEPENDENCY_UNAVAILABLE" au_j_published "publish" "$pub_unavailable" t 0 0
+  au_st_fail "refused DECLARED_TYPE_MISMATCH" au_j_published "publish" "$pub_mismatch" t 0 0
+  au_st_fail "published, and no row written (the D5-norow control)" au_j_published "publish" "$pub_done" t 1 1
+  au_st_fail "published, and the table says nothing" au_j_published "publish" "$pub_done" t 0 0
+  au_st_fail "published, and two rows written" au_j_published "publish" "$pub_done" t 0 2
+  au_st_fail "published over a version that was there" au_j_published "publish" "$pub_done" t 1 2
+  au_st_fail "rows not read" au_j_published "publish" "$pub_done" t "" ""
+  au_st_fail "another intent's answer" au_j_published "publish" "$pub_done" other 0 1
+  au_st_fail "no token to judge against" au_j_published "publish" "$pub_done" "" 0 1
+  au_st_fail "still a draft" au_j_published "publish" '{"data":{"publishIntent":{"token":"t","lifecycle":"DRAFT","publishedVersion":null}}}' t 0 1
+  au_st_fail "a second version" au_j_published "publish" '{"data":{"publishIntent":{"token":"t","lifecycle":"SHADOW","publishedVersion":2}}}' t 0 1
+  au_st_fail "data beside an error" au_j_published "publish" '{"errors":[{"extensions":{"code":"CONFLICT"}}],"data":{"publishIntent":{"token":"t","lifecycle":"SHADOW","publishedVersion":1}}}' t 0 1
+  au_st_fail "no error and no intent" au_j_published "publish" '{"data":{"publishIntent":null}}' t 0 1
+  au_st_fail "an ingress error page" au_j_published "publish" '<html>503</html>' t 0 1
+  au_st_fail "no answer" au_j_published "publish" "" t 0 1
+  au_st_pass "refused DECLARED_TYPE_MISMATCH" au_j_publish_refused "publish" "$pub_mismatch" DECLARED_TYPE_MISMATCH
+  au_st_pass "refused DEPENDENCY_UNAVAILABLE, wanted so" au_j_publish_refused "publish" "$pub_unavailable" DEPENDENCY_UNAVAILABLE
+  au_st_fail "published (the D5-mismatch control)" au_j_publish_refused "publish" "$pub_done" DECLARED_TYPE_MISMATCH
+  au_st_fail "refused KEY_UNDECLARED" au_j_publish_refused "publish" '{"errors":[{"extensions":{"code":"KEY_UNDECLARED"}}],"data":null}' DECLARED_TYPE_MISMATCH
+  au_st_fail "answered TARGET_REJECTED" au_j_publish_refused "publish" "$pub_rejected" DECLARED_TYPE_MISMATCH
+  au_st_fail "two different codes" au_j_publish_refused "publish" '{"errors":[{"extensions":{"code":"DECLARED_TYPE_MISMATCH"}},{"extensions":{"code":"FORBIDDEN"}}]}' DECLARED_TYPE_MISMATCH
+  au_st_fail "refused with no code" au_j_publish_refused "publish" '{"errors":[{"message":"no"}]}' DECLARED_TYPE_MISMATCH
+  au_st_fail "no error and no intent" au_j_publish_refused "publish" '{"data":{"publishIntent":null}}' DECLARED_TYPE_MISMATCH
+  au_st_fail "no code wanted" au_j_publish_refused "publish" "$pub_mismatch" ""
+  au_st_fail "an ingress error page" au_j_publish_refused "publish" '<html>503</html>' DECLARED_TYPE_MISMATCH
+  au_st_fail "no answer" au_j_publish_refused "publish" "" DECLARED_TYPE_MISMATCH
 
   au_st_pass "running, no restart" au_j_started "automation" 2 2 0 0
   au_st_fail "one not running" au_j_started "automation" 2 1 0 0
@@ -6533,13 +6726,15 @@ devicechain_other_broker_probe_total{result="refused"} 9'
       [[ " ${AU_JUDGES[*]} " == *" $j "* ]] || fail "SELF-TEST FAILED: control $c names $j, which is not a registered judge"
     done
   done
-  for c in D6a D6b D6c D6d D5-healthy D5-isolated; do
+  for c in D6a D6b D6c D6d D5-healthy D5-isolated D5-rejected D5-norow D5-mismatch; do
     [[ " $seen " == *" $c "* ]] || fail "SELF-TEST FAILED: the control $c is not a control of any stage"
   done
   [[ "$(au_control_judge D6a) $(au_control_judge D6b) $(au_control_judge D6c) $(au_control_judge D6d)" == "au_j_purged au_j_sentinel au_j_survivors au_j_purged" ]] ||
     fail "SELF-TEST FAILED: D6a, D6b, D6c and D6d do not each turn the judge they plant against red"
   [[ "$(au_control_judge D5-healthy) $(au_control_judge D5-isolated)" == "au_j_publish_unavailable au_j_publish_answered" ]] ||
     fail "SELF-TEST FAILED: D5's controls do not cross its two publish judges"
+  [[ "$(au_control_judge D5-rejected) $(au_control_judge D5-norow) $(au_control_judge D5-mismatch)" == "au_j_published au_j_published au_j_publish_refused" ]] ||
+    fail "SELF-TEST FAILED: D5's seeded-publish controls do not turn the success and the mismatch judges red"
   rc=0; au_controls_of D9 >/dev/null || rc=$?
   [[ "$rc" == 1 ]] || fail "SELF-TEST FAILED: an unknown stage was given controls"
   rc=0; au_control_judge D9-x >/dev/null || rc=$?
@@ -6567,6 +6762,9 @@ devicechain_other_broker_probe_total{result="refused"} 9'
   [[ "$(au_sentinel_digest_sql tenant-x)" == *'"device-management".entity_attributes t WHERE t.tenant_id = '"'tenant-x'"* &&
      "$(au_sentinel_rows_sql tenant-x)" == *'"device-management".entity_attributes WHERE tenant_id = '"'tenant-x'"* ]] ||
     fail "SELF-TEST FAILED: the sentinel is not one tenant's rows of device-management's attribute table"
+  out="$(au_intent_version_rows_sql tenant-x tok-x)"
+  [[ "$out" == "SELECT count(*) FROM automation.intent_versions v JOIN automation.intents i ON i.id = v.intent_id AND i.tenant_id = v.tenant_id WHERE i.tenant_id = 'tenant-x' AND i.token = 'tok-x'" ]] ||
+    fail "SELF-TEST FAILED: the D5 version count does not read one intent's rows of intent_versions in one tenant ($out)"
   [[ "$(au_initiator_sql)" == *"fleet_operations WHERE initiator LIKE 'intent:%'" ]] ||
     fail "SELF-TEST FAILED: the initiator count does not read bulk changes whose initiator is an intent"
   out="$(au_planted_sql "DELETE FROM t" "SELECT 1")"
@@ -6580,6 +6778,14 @@ devicechain_other_broker_probe_total{result="refused"} 9'
   out="$(au_publish_spec grp-x)"
   jq -e '.target.groupToken == "grp-x" and .target.groupVersion == 1 and .point.configKey != "" and .class == "SCHEDULE"' <<<"$out" >/dev/null ||
     fail "SELF-TEST FAILED: the D5 draft spec does not aim at the group it is handed ($out)"
+  # The seeded target's specs are apiprobe's (its test holds them to the seed table); the rig only asks
+  # for them by name, so the subcommand and both kinds must be there.
+  grep -qF 'case "intentspec":' "$repo_root/backend/tools/apiprobe/main.go" &&
+    grep -qE 'intentSpecPublishable[[:space:]]*=[[:space:]]*"publishable"' "$repo_root/backend/tools/apiprobe/intentspec.go" &&
+    grep -qE 'intentSpecMismatched[[:space:]]*=[[:space:]]*"mismatched"' "$repo_root/backend/tools/apiprobe/intentspec.go" ||
+    fail "SELF-TEST FAILED: apiprobe no longer prints the publishable and mismatched intent specs D5 publishes"
+  grep -qF 'CodeDeclaredTypeMismatch = "DECLARED_TYPE_MISMATCH"' "$repo_root/backend/services/automation/model/errors.go" ||
+    fail "SELF-TEST FAILED: the automation service no longer refuses a type its members do not declare DECLARED_TYPE_MISMATCH, which D5 waits for"
   note "the purge is judged on one tenant's intents, their journal and device-management's attribute rows; a plant is rolled back ✓"
   rm -rf "${d:?}"
 }

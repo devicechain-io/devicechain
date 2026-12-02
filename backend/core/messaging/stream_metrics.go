@@ -301,6 +301,10 @@ type streamMetrics struct {
 	publishRefused *prometheus.CounterVec
 	engaged        *engagedCollector
 
+	// leases is the partition-lease ownership and handover instrumentation, shared by
+	// every DistributedLease this manager mints (lease_metrics.go).
+	leases *leaseMetrics
+
 	// The in-process tier in front of each cache (cache_local.go), by the same cache name.
 	// They exist only for a cache whose in-process tier is on: an absent series means the
 	// tier is off, not that nothing was counted. cacheLocalLookups says how many reads never
@@ -507,6 +511,7 @@ func newStreamMetrics(ms *core.Microservice) *streamMetrics {
 			"Messages this service did not publish because the stream was applying backpressure.",
 			[]string{"stream"}),
 		engaged: newEngagedCollector(ms),
+		leases:  newLeaseMetrics(ms),
 		cacheLocalLookups: ms.NewCounterVec("kv_cache_local_lookups_total",
 			"Key-value cache reads answered from process memory (result=hit) or passed on to the bucket "+
 				"(result=miss). A value is kept in memory for up to 5 s, never longer than the cache's TTL.",

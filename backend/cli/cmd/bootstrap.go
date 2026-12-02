@@ -301,6 +301,8 @@ var bootstrapCmd = &cobra.Command{
 		if err != nil {
 			return err
 		}
+		suggestTerminalUI(cmd.Flags().Changed("ui"), installUIRequest{Yes: e.AssumeYes, Dev: bootstrapDev,
+			DryRun: e.DryRun, NoSplash: true}, probeInstallTerminal)
 		return runBootstrapEngine(cmd.Context(), ui, e, preflight, func(progressOnly bool) *installtui.BootstrapScreens {
 			return bootstrapScreensFor(cmd, args, facts, progressOnly)
 		})

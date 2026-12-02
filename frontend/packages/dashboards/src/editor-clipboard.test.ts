@@ -14,7 +14,7 @@ import {
 } from './editor-clipboard';
 import { basePlacement } from './editor-model';
 import { effectiveBindings, resolveWidgetDatasource } from './bindings';
-import { CURRENT_SCHEMA_VERSION, type DashboardDefinition, type GridPlacement, type ResolvedWidgetInstance, type WidgetInstance } from './types';
+import { CURRENT_SCHEMA_VERSION, PALETTE_SCHEMA_VERSION, type DashboardDefinition, type GridPlacement, type ResolvedWidgetInstance, type WidgetInstance } from './types';
 
 const at = (col: number, row: number, cols = 3, rows = 3): GridPlacement => ({ mode: 'grid', col, row, cols, rows });
 
@@ -219,7 +219,7 @@ describe('copy and paste', () => {
     const env = JSON.parse(serializeWidgetClipboard(copyWidget(source(), 'a', on('board-1'))!)) as Record<string, unknown>;
     const definition = env.definition as Record<string, unknown>;
     expect(definition.schemaVersion).toBe(CURRENT_SCHEMA_VERSION);
-    const newer = JSON.stringify({ ...env, definition: { ...definition, schemaVersion: CURRENT_SCHEMA_VERSION + 1 } });
+    const newer = JSON.stringify({ ...env, definition: { ...definition, schemaVersion: PALETTE_SCHEMA_VERSION + 1 } });
     let thrown: unknown;
     try {
       parseWidgetClipboard(newer);
@@ -228,7 +228,7 @@ describe('copy and paste', () => {
     }
     expect(thrown).toBeInstanceOf(DashboardDefinitionError);
     expect((thrown as DashboardDefinitionError).code).toBe('schemaTooNew');
-    expect((thrown as DashboardDefinitionError).found).toBe(CURRENT_SCHEMA_VERSION + 1);
+    expect((thrown as DashboardDefinitionError).found).toBe(PALETTE_SCHEMA_VERSION + 1);
     // The counterweight: the same copy at this build's version still pastes.
     expect(parseWidgetClipboard(JSON.stringify(env))?.clipboard.widgets).toHaveLength(1);
   });

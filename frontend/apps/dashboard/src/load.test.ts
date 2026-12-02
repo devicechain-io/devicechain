@@ -8,7 +8,7 @@ import { readdirSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { CURRENT_SCHEMA_VERSION, effectiveBindings, sameBinding } from '@devicechain/dashboards';
+import { CURRENT_SCHEMA_VERSION, PALETTE_SCHEMA_VERSION, effectiveBindings, sameBinding } from '@devicechain/dashboards';
 import { describe, expect, it } from 'vitest';
 
 import { loadDashboard, MAX_PASTE_BYTES } from './load';
@@ -178,7 +178,7 @@ describe('loadDashboard', () => {
   });
 
   it('refuses a board saved by a newer version with its own code, not a generic parse failure', () => {
-    const newer = JSON.stringify({ schemaVersion: CURRENT_SCHEMA_VERSION + 1, title: 'T', widgets: [] });
+    const newer = JSON.stringify({ schemaVersion: PALETTE_SCHEMA_VERSION + 1, title: 'T', widgets: [] });
     const result = loadDashboard(newer, '');
     expect('error' in result && result.error).toEqual({ code: 'definitionTooNew' });
   });
