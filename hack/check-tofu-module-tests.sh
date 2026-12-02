@@ -113,7 +113,7 @@ for m in "${suites[@]}"; do
     echo '  }'
     echo '}'
   } >"$override"
-  if ! (cd "$work/modules/$m" && "$TF" init -backend=false -input=false >/dev/null &&
+  if ! (cd "$work/modules/$m" && "$repo_root/hack/ci-retry.sh" "$TF" init -backend=false -input=false >/dev/null &&
     "$TF" test -no-color); then
     echo "FAIL: $m" >&2
     rc=1
@@ -142,7 +142,7 @@ if [[ -d "$root_tests" ]]; then
     find "$rwork" -name .terraform.lock.hcl -type f -delete
     mkdir -p "$rwork/$root/tests"
     cp "$d"*.tftest.hcl "$rwork/$root/tests/"
-    if ! (cd "$rwork/$root" && "$TF" init -backend=false -input=false >/dev/null &&
+    if ! (cd "$rwork/$root" && "$repo_root/hack/ci-retry.sh" "$TF" init -backend=false -input=false >/dev/null &&
       "$TF" test -no-color); then
       echo "FAIL: root $root" >&2
       rc=1
