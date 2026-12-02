@@ -113,8 +113,8 @@ func TestReconnectIsLogged(t *testing.T) {
 	//
 	// The first version of this searched the buffer for the port and passed even
 	// with the server field deleted from the handler — because ExecuteInitialize
-	// logs "Verified connectivity to NATS at 'nats://127.0.0.1:<port>'" on the way
-	// in, and that line contains the port too. The assertion was satisfied by a log
+	// logs "Verified connectivity to NATS" with url=nats://127.0.0.1:<port> on the way
+	// in, and that record contains the port too. The assertion was satisfied by a log
 	// written before the thing it was checking had happened. Found by mutation; it
 	// would not have been found any other way.
 	rec := ownLog(logs, nmgr, "Reconnected to NATS")

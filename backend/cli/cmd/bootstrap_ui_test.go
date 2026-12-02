@@ -4,7 +4,6 @@
 package cmd
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"os"
@@ -21,25 +20,26 @@ import (
 
 // bootstrapUIPairs are characterised bootstrap runs repeated with a --ui flag. The child's
 // streams are pipes, as under CI, a script or a redirect, so every one must take the plain
-// path: stdout, stderr and exit status BYTE-IDENTICAL to the same run without the flag,
-// exactly as install's --ui pairs are. Only the recorded argv differs.
+// path with the same stdout and exit status. An explicit TUI request adds one line to
+// stderr once presenter selection is reached, just as on install.
 var bootstrapUIPairs = []struct {
-	base string
-	ui   []string
+	base   string
+	ui     []string
+	reason string
 }{
 	{base: "refuse-unknown-area", ui: []string{"--ui=tui"}},
-	{base: "refuse-instance-name", ui: []string{"--ui", "tui"}},
-	{base: "preflight-small-host", ui: []string{"--ui=tui"}},
+	{base: "refuse-instance-name", ui: []string{"--ui", "tui"}, reason: stdinFallbackReason},
+	{base: "preflight-small-host", ui: []string{"--ui=tui"}, reason: stdinFallbackReason},
 	{base: "preflight-pass", ui: []string{"--ui=auto"}},
 	// The passphrase's sources, in their order, with the terminal UI asked for and no
 	// terminal to give it: a piped stdin is still never read for a passphrase.
-	{base: "escrow-no-source-no-terminal", ui: []string{"--ui=tui"}},
-	{base: "escrow-file", ui: []string{"--ui=tui"}},
+	{base: "escrow-no-source-no-terminal", ui: []string{"--ui=tui"}, reason: stdinFallbackReason},
+	{base: "escrow-file", ui: []string{"--ui=tui"}, reason: stdinFallbackReason},
 	{base: "escrow-file-before-env", ui: []string{"--ui=auto"}},
-	{base: "escrow-env-empty", ui: []string{"--ui=tui"}},
-	{base: "escrow-env", ui: []string{"--ui=tui"}},
-	{base: "escrow-dry-run", ui: []string{"--ui=tui"}},
-	{base: "dev", ui: []string{"--ui=tui"}},
+	{base: "escrow-env-empty", ui: []string{"--ui=tui"}, reason: stdinFallbackReason},
+	{base: "escrow-env", ui: []string{"--ui=tui"}, reason: stdinFallbackReason},
+	{base: "escrow-dry-run", ui: []string{"--ui=tui"}, reason: dryRunFallbackReason},
+	{base: "dev", ui: []string{"--ui=tui"}, reason: stdinFallbackReason},
 	{base: "dev-escrow-kept", ui: []string{"--ui=auto"}},
 	{base: "kube-context-not-found", ui: []string{"--ui=plain"}},
 	{base: "preflight-pass", ui: []string{"--ui=plain"}},
@@ -60,9 +60,7 @@ func bootstrapUIScenarios() []installScenario {
 	return out
 }
 
-// 🔴 --ui=plain IS TODAY'S BOOTSTRAP, BYTE FOR BYTE, and --ui=tui or auto off an
-// interactive terminal is too: no escape sequence, no new prompt, the same exit status.
-func TestBootstrapUIOffATerminalIsByteIdentical(t *testing.T) {
+func TestBootstrapUIOffATerminal(t *testing.T) {
 	derived := bootstrapUIScenarios()
 	if len(derived) != len(bootstrapUIPairs) {
 		t.Fatalf("%d of %d --ui pairs found their base scenario", len(derived), len(bootstrapUIPairs))
@@ -77,14 +75,7 @@ func TestBootstrapUIOffATerminalIsByteIdentical(t *testing.T) {
 					base = b
 				}
 			}
-			got, want := runInstallChild(t, sc), runInstallChild(t, base)
-			if !bytes.Equal(dropArgsLine(t, got), dropArgsLine(t, want)) {
-				t.Fatalf("with %v the bootstrap is not byte-identical to %s:\n--- with --ui ---\n%s\n--- without ---\n%s",
-					pair.ui, pair.base, got, want)
-			}
-			if bytes.Contains(got, []byte("\x1b[?")) {
-				t.Fatalf("a bootstrap off a terminal wrote a terminal mode sequence:\n%q", got)
-			}
+			assertPlainUIFallback(t, sc, base, pair.reason)
 		})
 	}
 }
