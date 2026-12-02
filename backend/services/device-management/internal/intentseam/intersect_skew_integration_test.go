@@ -172,8 +172,11 @@ func TestIntersectSkewAvoidsRepeatedCTEComparisons(t *testing.T) {
 	start := time.Now()
 	api := model.NewApi(intersectSkewManager(t))
 	f := newFleet(t, api, "intersect-skew")
-	p, err := acceptanceProfile(intersectSkewDevices)
-	f.must(err, "acceptance profile")
+	// The design's acceptance shape (4 targets of a fifth of the tenant, 21 of the rest), fixed
+	// here rather than derived from the shipped ceiling: at the launch ceiling the acceptance's
+	// targets are all one size, and the regression needs one target far smaller than the other.
+	p, err := spreadProfile(intersectSkewDevices, 25, 4, intersectSkewDevices/5)
+	f.must(err, "skew profile")
 	f.must(seedAcceptanceTenant(api, f.ctx, f.tenant, p), "seed skew")
 	smallSlot := len(p.sizes) - 1
 	small, large := p.sizes[smallSlot], p.sizes[0]
