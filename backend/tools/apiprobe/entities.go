@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/devicechain-io/dc-microservice/userclient"
 )
@@ -636,6 +637,48 @@ var entities = []entity{
 				"alarmKeys":      []any{"apiprobe-alarm"},
 				"bypassSeverity": "CRITICAL",
 				"metadata":       meta("alarm-suppression-window"),
+			}}
+		},
+	},
+	{
+		// Depends on: device. A control hold on the probe's one device, so the three claim
+		// tables (control_claims, control_claim_events, control_claim_heads) each hold a row
+		// the drill watches across an upgrade: the placement writes the claim, its history
+		// entry and the tenant's claim generation in one transaction. A hold records and
+		// refuses nothing in this release, so holding the device stops none of the drill's
+		// later writes. The probe's tenant administrator satisfies control:hold through its
+		// wildcard role and signs in directly as a person, which is what a hold requires.
+		//
+		// The token is server-generated, so the read-back is the nullable single
+		// controlClaim(token:), addressed by the token the create returned.
+		//
+		// acquiredAt, expiresAt and latestExpiry are not selected: all three are timestamps
+		// the server stores at microsecond precision (see timestampFieldsThatRoundTrip), and
+		// the expiry is computed from the clock when the seed runs. Six days ahead keeps it
+		// inside the seven-day bound with room for clock skew and far beyond any drill, so
+		// the expiry sweep never marks it while a drill is watching; the released* fields,
+		// which that sweep would set, are not selected either.
+		//
+		// A SKIPPABLE LEAF: a baseline that predates holds does not declare placeControlHold,
+		// so the row is skipped there. It does not Record.
+		Name:     "control-hold",
+		Area:     "device-management",
+		Mutation: "placeControlHold",
+		Input:    "ControlHoldPlaceRequest!",
+		Read:     "controlClaim",
+		Single:   true,
+		Fields: "token enforced purpose class holderKind holder scope{kind deviceToken groupToken groupVersion} " +
+			"points{kind key} reason acquiredGeneration createdBy",
+		Vars: func(s *state) map[string]any {
+			return map[string]any{"req": map[string]any{
+				"scope": map[string]any{"kind": "DEVICE", "token": s.tokens["device"]},
+				// Already in the stored (sorted) order, so the create response and the row agree.
+				"points": []any{
+					map[string]any{"kind": "KEY", "key": "apiprobe-mode"},
+					map[string]any{"kind": "KEY", "key": "apiprobe-setpoint"},
+				},
+				"reason":    "apiprobe: supervisor holds the setpoint during commissioning",
+				"expiresAt": time.Now().UTC().Add(6 * 24 * time.Hour).Format(time.RFC3339),
 			}}
 		},
 	},

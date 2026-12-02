@@ -703,9 +703,6 @@ var sweepExemptions = map[string]string{
 	"device-management.agentProposal": "addressed by a server-generated proposal token, and only an AI " +
 		"agent's token can create a proposal, so the sweep holds no token it can defend; the ledger is swept " +
 		"through agentProposals",
-	"device-management.controlClaim": "addressed by a server-generated claim token, and only a person holding " +
-		"control:hold places a claim, which the probe does not seed, so the sweep holds no token it can defend; " +
-		"the claims are swept through controlClaims",
 	"device-management.automationReview": "addressed by a server-generated review token from a completed " +
 		"recorded-input comparison; the probe seeds neither replay inputs nor review evidence, so it has no token to supply",
 	"device-management.automationReviews": "requires a profile token inside its criteria, while the planner " +
