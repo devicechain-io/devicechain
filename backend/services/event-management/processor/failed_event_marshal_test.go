@@ -124,24 +124,27 @@ func TestEncodableFailedEventIsPublishedWithItsPayload(t *testing.T) {
 }
 
 func TestPersistenceFailureProvenance(t *testing.T) {
-	authenticated, unauthenticated := true, false
+	direct, unknown := resolvedevent.PrincipalKind_DEVICE_DIRECT, resolvedevent.PrincipalKind_UNKNOWN
 	for _, tc := range []struct {
-		name   string
-		reason resolvedevent.FailureReason
-		auth   *bool
-		tenant string
-		device string
+		name        string
+		reason      resolvedevent.FailureReason
+		kind        *resolvedevent.PrincipalKind
+		id          string
+		incarnation uint64
+		wantKind    resolvedevent.PrincipalKind
 	}{
-		{"deterministic", resolvedevent.FailureReason_Invalid, &authenticated, "tenant1", "verified"},
-		{"exhausted", resolvedevent.FailureReason_ApiCallFailed, &authenticated, "tenant1", "verified"},
-		{"legacy authentication mode", resolvedevent.FailureReason_ApiCallFailed, &unauthenticated, "", ""},
-		{"older resolved writer", resolvedevent.FailureReason_ApiCallFailed, nil, "", ""},
+		{"deterministic", resolvedevent.FailureReason_Invalid, &direct, "verified", 72, direct},
+		{"exhausted", resolvedevent.FailureReason_ApiCallFailed, &direct, "verified", 72, direct},
+		{"legacy authentication mode", resolvedevent.FailureReason_ApiCallFailed, &unknown, "", 72, unknown},
+		{"missing incarnation", resolvedevent.FailureReason_ApiCallFailed, &direct, "verified", 0, unknown},
+		{"older resolved writer", resolvedevent.FailureReason_ApiCallFailed, nil, "", 72, unknown},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			eproc, writer := newFailedEventProcessor(t)
 			now := time.Now()
 			event := resolvedevent.ResolvedEvent{
-				SourceDeviceToken: "verified", SenderAuthenticated: tc.auth,
+				SourceDeviceToken: "verified", DeviceIncarnation: tc.incarnation,
+				SenderPrincipalKind: tc.kind, SenderPrincipalId: tc.id,
 				OccurredTime: now, ProcessedTime: now, EventType: eventtype.Measurement,
 				Payload: &resolvedevent.ResolvedMeasurementsPayload{},
 			}
@@ -151,24 +154,33 @@ func TestPersistenceFailureProvenance(t *testing.T) {
 			rec, err := ParseFailedRecord(writer.messages[0].Value)
 			require.NoError(t, err)
 			require.EqualValues(t, tc.reason, rec.Reason)
-			if tc.auth == nil {
+			if tc.kind == nil {
 				require.Nil(t, rec.Provenance)
 				return
 			}
 			require.NotNil(t, rec.Provenance)
-			require.Equal(t, *tc.auth, rec.Provenance.Authenticated)
+			require.Equal(t, tc.wantKind, rec.Provenance.PrincipalKind)
 			require.Equal(t, resolvedevent.FailureStage_PERSISTENCE, rec.Provenance.Stage)
-			require.Equal(t, tc.tenant, rec.Provenance.TenantId)
-			require.Equal(t, tc.device, rec.Provenance.DeviceToken)
+			require.Equal(t, "tenant1", rec.Provenance.TenantId)
+			require.Equal(t, "verified", rec.Provenance.TargetDeviceToken)
+			require.Equal(t, tc.incarnation, rec.Provenance.TargetDeviceIncarnation)
+			if tc.wantKind == direct {
+				require.Equal(t, "verified", rec.Provenance.PrincipalId)
+				eligible, reason := resolvedevent.ReplayEligible(rec.Provenance, resolvedevent.ReplayDevice{Token: "verified", Incarnation: 73})
+				require.False(t, eligible)
+				require.Equal(t, resolvedevent.ReplayIncarnationMismatch, reason)
+			} else {
+				require.Empty(t, rec.Provenance.PrincipalId)
+			}
 		})
 	}
 }
 
 func TestUnparseableResolvedPayloadCannotAuthenticateAFailure(t *testing.T) {
 	eproc, writer := newFailedEventProcessor(t)
-	authenticated := true
+	direct := resolvedevent.PrincipalKind_DEVICE_DIRECT
 	body, err := proto.Marshal(&resolvedevent.PResolvedEvent{
-		SourceDeviceToken: "claimed", SenderAuthenticated: &authenticated,
+		SourceDeviceToken: "claimed", SenderPrincipalKind: &direct, SenderPrincipalId: "claimed", DeviceIncarnation: 72,
 	})
 	require.NoError(t, err)
 	_, err = resolvedevent.UnmarshalResolvedEvent(body)
@@ -179,7 +191,7 @@ func TestUnparseableResolvedPayloadCannotAuthenticateAFailure(t *testing.T) {
 	rec, err := ParseFailedRecord(writer.messages[0].Value)
 	require.NoError(t, err)
 	require.NotNil(t, rec.Provenance)
-	require.False(t, rec.Provenance.Authenticated)
-	require.Equal(t, resolvedevent.FailureStage_PRE_AUTH, rec.Provenance.Stage)
-	require.Empty(t, rec.Provenance.DeviceToken)
+	require.Equal(t, resolvedevent.FailureStage_FAILURE_STAGE_UNSPECIFIED, rec.Provenance.Stage)
+	require.Equal(t, resolvedevent.PrincipalKind_UNKNOWN, rec.Provenance.GetPrincipalKind())
+	require.Empty(t, rec.Provenance.TargetDeviceToken)
 }

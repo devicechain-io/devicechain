@@ -17,6 +17,10 @@ package presence
 // consumer.
 type State string
 
+// SparkplugReconcileTimeoutReason identifies a disconnect authored by the host's
+// liveness probe.
+const SparkplugReconcileTimeoutReason = "reconcile-timeout"
+
 const (
 	StateConnected    State = "CONNECTED"
 	StateDisconnected State = "DISCONNECTED"

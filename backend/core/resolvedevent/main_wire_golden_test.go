@@ -99,6 +99,12 @@ func TestResolvedWireMatchesTheBytesWrittenBeforeTheMove(t *testing.T) {
 	got, err := MarshalFailedEvent(&FailedEvent{Reason: 3, Service: "svc", Message: "m", Error: "e", Payload: []byte{1, 2, 3}})
 	require.NoError(t, err)
 	require.Equal(t, failed, got)
+	legacy, err := UnmarshalFailedEvent(failed)
+	require.NoError(t, err)
+	require.Nil(t, legacy.Provenance)
+	eligible, reason := ReplayEligible(legacy.Provenance, ReplayDevice{Token: "dev-001", Incarnation: 1})
+	require.False(t, eligible)
+	require.Equal(t, ReplayUnknownProvenance, reason)
 }
 
 // A gateway token on a resolved event adds exactly one field to the bytes the release before
@@ -132,24 +138,24 @@ func TestGatewayTokenAppendsOneFieldAndNothingElseMoves(t *testing.T) {
 	}
 }
 
-func TestResolvedAuthenticationDistinguishesAbsentFromFalse(t *testing.T) {
+func TestResolvedProvenanceDistinguishesAbsentFromUnknown(t *testing.T) {
 	event := mainWireFixtures()["bare"]
 	for _, format := range []eventtime.WireFormat{eventtime.WireLegacy, eventtime.WireCompact} {
-		event.SenderAuthenticated = nil
+		event.SenderPrincipalKind = nil
 		legacy, err := MarshalResolvedEventAs(event, format)
 		require.NoError(t, err)
 		old, err := UnmarshalResolvedEvent(legacy)
 		require.NoError(t, err)
-		require.Nil(t, old.SenderAuthenticated)
+		require.Nil(t, old.SenderPrincipalKind)
 
-		unauthenticated := false
-		event.SenderAuthenticated = &unauthenticated
+		unknown := PrincipalKind_UNKNOWN
+		event.SenderPrincipalKind = &unknown
 		current, err := MarshalResolvedEventAs(event, format)
 		require.NoError(t, err)
-		require.Equal(t, append(legacy, 0xa8, 0x01, 0x00), current, "field 21 is present even for false")
+		require.Equal(t, append(legacy, 0xb0, 0x01, 0x00), current, "field 22 is present even for UNKNOWN")
 		resolved, err := UnmarshalResolvedEvent(current)
 		require.NoError(t, err)
-		require.NotNil(t, resolved.SenderAuthenticated)
-		require.False(t, *resolved.SenderAuthenticated)
+		require.NotNil(t, resolved.SenderPrincipalKind)
+		require.Equal(t, PrincipalKind_UNKNOWN, *resolved.SenderPrincipalKind)
 	}
 }

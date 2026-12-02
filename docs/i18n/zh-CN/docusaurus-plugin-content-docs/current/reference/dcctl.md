@@ -1750,8 +1750,8 @@ output says so rather than letting a truncated list read as a complete one. The 
 reads at most 31 days back; an older --since is treated as 31 days ago. Durations have no
 day unit, so 31 days is 744h.
 
-With --provenance, show whether the platform authenticated the sender. Older records
-show unknown in the authentication column.
+With --provenance, show the recorded principal kind and target device. Records without
+provenance show unknown.
 
 With --summary, print the count of failures per reason since --since (default 24h), with
 the devices that account for the most of each. Counts include records the platform folded
@@ -1782,7 +1782,7 @@ dcctl events failed [flags]
   -h, --help            help for failed
       --limit int       most records to fetch (default 100)
   -o, --output string   output format: table or json (default "table")
-      --provenance      show the platform's authentication decision for each record
+      --provenance      show the recorded principal kind and target device
       --reason string   only this reason: INVALID, API_CALL_FAILED, DEVICE_NOT_FOUND, UNAUTHENTICATED, DEVICE_DISABLED, NOT_GATEWAY_CHILD, INTEGRATION_ALIAS_MISMATCH, DECODE_FAILED, UNKNOWN (any case; '-' for '_')
       --since string    only records from this RFC3339 time onward, or this long ago (e.g. 2026-09-04T00:00:00Z or 6h); the server reads at most 31 days back
       --summary         count failures per reason instead of listing them (default window 24h)

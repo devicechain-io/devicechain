@@ -730,7 +730,7 @@ type FailedEvent {
     overflow: Boolean!
     """Whether the original event was kept and is still held on the failure stream; see FailedEventPayloadStatus."""
     payloadStatus: FailedEventPayloadStatus!
-    """The platform's authentication decision. Null when provenance is unknown."""
+    """Recorded failure provenance. Null for records without provenance."""
     provenance: FailedEventProvenance
 }
 
@@ -742,20 +742,36 @@ enum FailedEventStage {
     POST_AUTH_DECODE
     """Resolution failed after the platform established the sender's authority."""
     POST_AUTH_RESOLVE
-    """Legacy token-only resolution failed after the device lookup."""
+    """Resolution failed without authenticating a device or delegate."""
     RESOLVE_WITHOUT_AUTH
     """The resolved event reached event persistence."""
     PERSISTENCE
+    """The failure stage is unknown."""
+    UNKNOWN
 }
 
-"""Authentication provenance recorded by the platform for this failure."""
+"""The authority under which the target device was resolved."""
+enum FailedEventPrincipalKind {
+    UNKNOWN
+    DEVICE_DIRECT
+    GATEWAY_DELEGATED
+    INTEGRATION_DELEGATED
+    BROKER_TOPIC_ASSERTED
+    PLATFORM
+}
+
+"""Principal and target recorded by the platform for this failure."""
 type FailedEventProvenance {
-    authenticated: Boolean!
+    principalKind: FailedEventPrincipalKind!
+    """Authenticated device token, gateway token, or integration id, when available."""
+    principalId: String
     stage: FailedEventStage!
-    """The authenticated tenant. Null when authentication was not established."""
+    """The tenant of the resolved target device, when known."""
     tenantId: String
-    """The device resolved under the sender's authority. Null when authentication was not established."""
-    deviceToken: String
+    """The resolved target device token, when known."""
+    targetDeviceToken: String
+    """The resolved target device's incarnation, as a decimal string."""
+    targetDeviceIncarnation: String
 }
 
 """One page of failed-event records."""

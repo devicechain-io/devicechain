@@ -9,21 +9,25 @@ import (
 )
 
 // NewFailedEventProvenanceSchema adds nullable columns so v1.11 can still insert
-// rows and a missing authentication decision remains distinguishable from false.
+// rows and missing provenance remains distinguishable from an explicit unknown.
 func NewFailedEventProvenanceSchema() *gormigrate.Migration {
 	return &gormigrate.Migration{
 		ID: "20261202001612",
 		Migrate: func(tx *gorm.DB) error {
 			return tx.Exec(`ALTER TABLE "event-management".failed_event_records
-				ADD COLUMN IF NOT EXISTS authenticated boolean,
+				ADD COLUMN IF NOT EXISTS principal_kind integer,
+				ADD COLUMN IF NOT EXISTS principal_id varchar(128),
 				ADD COLUMN IF NOT EXISTS failure_stage integer,
-				ADD COLUMN IF NOT EXISTS authenticated_device_token varchar(128)`).Error
+				ADD COLUMN IF NOT EXISTS target_device_token varchar(128),
+				ADD COLUMN IF NOT EXISTS target_device_incarnation bigint`).Error
 		},
 		Rollback: func(tx *gorm.DB) error {
 			return tx.Exec(`ALTER TABLE "event-management".failed_event_records
-				DROP COLUMN IF EXISTS authenticated_device_token,
+				DROP COLUMN IF EXISTS target_device_incarnation,
+				DROP COLUMN IF EXISTS target_device_token,
 				DROP COLUMN IF EXISTS failure_stage,
-				DROP COLUMN IF EXISTS authenticated`).Error
+				DROP COLUMN IF EXISTS principal_id,
+				DROP COLUMN IF EXISTS principal_kind`).Error
 		},
 	}
 }

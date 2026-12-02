@@ -6,6 +6,7 @@ package graphql
 import (
 	"context"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 
@@ -288,36 +289,53 @@ func (r *FailedEventResolver) PayloadStatus() string {
 }
 
 func (r *FailedEventResolver) Provenance() *FailedEventProvenanceResolver {
-	if r.M.Authenticated == nil || r.M.FailureStage == nil {
+	if r.M.PrincipalKind == nil || r.M.FailureStage == nil {
 		return nil
 	}
-	stage := resolvedevent.FailureStage(*r.M.FailureStage)
-	switch stage {
-	case resolvedevent.FailureStage_PRE_AUTH, resolvedevent.FailureStage_POST_AUTH_DECODE,
-		resolvedevent.FailureStage_POST_AUTH_RESOLVE, resolvedevent.FailureStage_RESOLVE_WITHOUT_AUTH,
-		resolvedevent.FailureStage_PERSISTENCE:
-	default:
-		return nil
-	}
-	p := &FailedEventProvenanceResolver{authenticated: *r.M.Authenticated, stage: stage.String()}
-	if p.authenticated {
-		p.tenantID = &r.M.TenantId
-		p.deviceToken = r.M.AuthenticatedDeviceToken
-	}
-	return p
+	return &FailedEventProvenanceResolver{record: &r.M}
 }
 
 type FailedEventProvenanceResolver struct {
-	authenticated bool
-	stage         string
-	tenantID      *string
-	deviceToken   *string
+	record *model.FailedEventRecord
 }
 
-func (r *FailedEventProvenanceResolver) Authenticated() bool  { return r.authenticated }
-func (r *FailedEventProvenanceResolver) Stage() string        { return r.stage }
-func (r *FailedEventProvenanceResolver) TenantID() *string    { return r.tenantID }
-func (r *FailedEventProvenanceResolver) DeviceToken() *string { return r.deviceToken }
+func (r *FailedEventProvenanceResolver) PrincipalKind() string {
+	if name, ok := resolvedevent.PrincipalKind_name[*r.record.PrincipalKind]; ok {
+		return name
+	}
+	return reasonUnknown
+}
+
+func (r *FailedEventProvenanceResolver) Stage() string {
+	switch stage := resolvedevent.FailureStage(*r.record.FailureStage); stage {
+	case resolvedevent.FailureStage_PRE_AUTH, resolvedevent.FailureStage_POST_AUTH_DECODE,
+		resolvedevent.FailureStage_POST_AUTH_RESOLVE, resolvedevent.FailureStage_RESOLVE_WITHOUT_AUTH,
+		resolvedevent.FailureStage_PERSISTENCE:
+		return stage.String()
+	default:
+		return reasonUnknown
+	}
+}
+
+func (r *FailedEventProvenanceResolver) PrincipalID() *string { return r.record.PrincipalId }
+func (r *FailedEventProvenanceResolver) TargetDeviceToken() *string {
+	return r.record.TargetDeviceToken
+}
+
+func (r *FailedEventProvenanceResolver) TargetDeviceIncarnation() *string {
+	if r.record.TargetDeviceIncarnation == nil {
+		return nil
+	}
+	id := strconv.FormatInt(*r.record.TargetDeviceIncarnation, 10)
+	return &id
+}
+
+func (r *FailedEventProvenanceResolver) TenantID() *string {
+	if r.record.TargetDeviceToken == nil {
+		return nil
+	}
+	return &r.record.TenantId
+}
 
 // ID is the row's opaque identity. The record's stream position is not served: it is a position
 // on a stream shared by every tenant.

@@ -93,7 +93,7 @@ func TestFailedEventsProvenanceSelection(t *testing.T) {
 		t.Fatalf("recorded %d calls, want 1", len(r.calls))
 	}
 	list := r.calls[0]
-	const selection = "provenance { authenticated stage tenantId deviceToken }"
+	const selection = "provenance { principalKind principalId stage tenantId targetDeviceToken targetDeviceIncarnation }"
 	if !strings.Contains(list.query, selection) {
 		t.Errorf("failed-event listing is missing the provenance selection")
 	}

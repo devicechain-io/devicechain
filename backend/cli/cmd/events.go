@@ -57,8 +57,8 @@ output says so rather than letting a truncated list read as a complete one. The 
 reads at most 31 days back; an older --since is treated as 31 days ago. Durations have no
 day unit, so 31 days is 744h.
 
-With --provenance, show whether the platform authenticated the sender. Older records
-show unknown in the authentication column.
+With --provenance, show the recorded principal kind and target device. Records without
+provenance show unknown.
 
 With --summary, print the count of failures per reason since --since (default 24h), with
 the devices that account for the most of each. Counts include records the platform folded
@@ -94,7 +94,7 @@ func init() {
 	f.StringVar(&evUntil, "until", "", "only records up to this RFC3339 time, or up to this long ago")
 	f.IntVar(&evLimit, "limit", 100, "most records to fetch")
 	f.BoolVar(&evSummary, "summary", false, "count failures per reason instead of listing them (default window 24h)")
-	f.BoolVar(&evShowProvenance, "provenance", false, "show the platform's authentication decision for each record")
+	f.BoolVar(&evShowProvenance, "provenance", false, "show the recorded principal kind and target device")
 	f.StringVarP(&evOutput, "output", "o", "table", "output format: table or json")
 
 	eventsCmd.AddCommand(eventsFailedCmd)

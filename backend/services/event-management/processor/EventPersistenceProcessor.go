@@ -324,7 +324,8 @@ func (eproc *EventPersistenceProcessor) OnInvalidEvent(err error, msg messaging.
 	}
 	failed := resolvedevent.NewFailedEvent(uint(resolvedevent.FailureReason_Invalid), eproc.Microservice.FunctionalArea,
 		"message could not be parsed", err, msg.Value)
-	failed.Provenance = &resolvedevent.PFailureProvenance{Stage: resolvedevent.FailureStage_PRE_AUTH}
+	// The bytes came from the resolved stream. Upstream authority is unknown.
+	failed.Provenance = &resolvedevent.PFailureProvenance{}
 	eproc.failed <- failedItem{tenant: tenant, event: *failed, correlationId: msg.CorrelationID(),
 		dedupID: msg.MemberDedupID(messaging.DedupKindFailed, tenant)}
 }
@@ -339,17 +340,10 @@ func (eproc *EventPersistenceProcessor) OnFailedEvent(tenant string, reason uint
 	} else {
 		failed := resolvedevent.NewFailedEvent(reason, eproc.Microservice.FunctionalArea,
 			"event could not be processed", perr, bytes)
-		// The resolved stream is written by device-management. Its explicit decision is
-		// required because legacy token-only events could resolve without authentication.
-		if event.SenderAuthenticated != nil {
-			failed.Provenance = &resolvedevent.PFailureProvenance{
-				Authenticated: *event.SenderAuthenticated,
-				Stage:         resolvedevent.FailureStage_PERSISTENCE,
-			}
-			if failed.Provenance.Authenticated {
-				failed.Provenance.TenantId = tenant
-				failed.Provenance.DeviceToken = event.SourceDeviceToken
-			}
+		if event.SenderPrincipalKind != nil {
+			failed.Provenance = &resolvedevent.PFailureProvenance{Stage: resolvedevent.FailureStage_PERSISTENCE}
+			failed.Provenance.BindTarget(*event.SenderPrincipalKind, event.SenderPrincipalId,
+				tenant, event.SourceDeviceToken, event.DeviceIncarnation)
 		}
 		eproc.failed <- failedItem{tenant: tenant, event: *failed, correlationId: correlationId, dedupID: dedupID}
 	}

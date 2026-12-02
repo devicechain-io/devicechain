@@ -8,8 +8,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/devicechain-io/dc-microservice/presence"
-	"github.com/devicechain-io/dc-microservice/resolvedevent"
 	"math"
 	"slices"
 	"strconv"
@@ -28,8 +26,11 @@ import (
 	"github.com/devicechain-io/dc-microservice/eventtime"
 	"github.com/devicechain-io/dc-microservice/eventtype"
 	"github.com/devicechain-io/dc-microservice/messaging"
+	"github.com/devicechain-io/dc-microservice/presence"
 	"github.com/devicechain-io/dc-microservice/proto"
+	"github.com/devicechain-io/dc-microservice/resolvedevent"
 	"github.com/devicechain-io/dc-microservice/storehold"
+	"github.com/devicechain-io/dc-microservice/transport"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/rs/zerolog/log"
 )
@@ -1318,32 +1319,32 @@ func transportAuthenticatedBypass(unrez *esmodel.UnresolvedEvent) bool {
 // When a credential authenticates, the resolved device is authoritative: a
 // self-asserted token naming a different device is rejected so one authenticated
 // device can not impersonate another.
-func (rez *EventResolver) resolveDevice(ctx context.Context, unrez *esmodel.UnresolvedEvent) (*model.Device, bool, uint, error) {
+func (rez *EventResolver) resolveDevice(ctx context.Context, unrez *esmodel.UnresolvedEvent) (*model.Device, resolvedevent.PrincipalKind, uint, error) {
 	if rez.AuthMode != config.AuthModeDisabled {
 		presented, perr := rez.presentedCredential(ctx, unrez)
 		if perr != nil {
-			return nil, false, uint(resolvedevent.FailureReason_Unauthenticated), perr
+			return nil, resolvedevent.PrincipalKind_UNKNOWN, uint(resolvedevent.FailureReason_Unauthenticated), perr
 		}
 		if presented != nil {
 			device, err := rez.Api.AuthenticateDevice(ctx, presented, time.Now())
 			if err != nil {
-				return nil, false, uint(resolvedevent.FailureReason_Unauthenticated), err
+				return nil, resolvedevent.PrincipalKind_UNKNOWN, uint(resolvedevent.FailureReason_Unauthenticated), err
 			}
 			if unrez.Device != "" && unrez.Device != device.Token {
-				return nil, false, uint(resolvedevent.FailureReason_Unauthenticated),
+				return nil, resolvedevent.PrincipalKind_UNKNOWN, uint(resolvedevent.FailureReason_Unauthenticated),
 					fmt.Errorf("event device token %q does not match authenticated device %q", unrez.Device, device.Token)
 			}
-			return device, true, 0, nil
+			return device, resolvedevent.PrincipalKind_DEVICE_DIRECT, 0, nil
 		}
 		if rez.AuthMode == config.AuthModeRequired && !unrez.BrokerAsserted && !transportAuthenticatedBypass(unrez) {
-			return nil, false, uint(resolvedevent.FailureReason_Unauthenticated),
+			return nil, resolvedevent.PrincipalKind_UNKNOWN, uint(resolvedevent.FailureReason_Unauthenticated),
 				errors.New("device authentication required but no credential was presented")
 		}
 	}
 
 	matches, err := rez.Api.DevicesByToken(ctx, []string{unrez.Device})
 	if err != nil {
-		return nil, false, uint(resolvedevent.FailureReason_ApiCallFailed), err
+		return nil, resolvedevent.PrincipalKind_UNKNOWN, uint(resolvedevent.FailureReason_ApiCallFailed), err
 	}
 	if len(matches) == 0 {
 		// A missing token is DevicesByToken returning ([], nil): gorm's Find reports
@@ -1353,10 +1354,42 @@ func (rez *EventResolver) resolveDevice(ctx context.Context, unrez *esmodel.Unre
 		// and the resolver nil-derefs — which JetStream then crash-loops on
 		// redelivery. Returning an error routes it to the designed retry-then-
 		// dead-letter path (Process loop: a not-yet-registered device may appear).
-		return nil, false, uint(resolvedevent.FailureReason_DeviceNotFound),
+		return nil, resolvedevent.PrincipalKind_UNKNOWN, uint(resolvedevent.FailureReason_DeviceNotFound),
 			fmt.Errorf("event device token %q is not registered", unrez.Device)
 	}
-	return matches[0], unrez.BrokerAsserted || transportAuthenticatedBypass(unrez), 0, nil
+	return matches[0], principalFromTransport(unrez), 0, nil
+}
+
+// The transport bypass authorizes ingestion. Authorship depends on the producer and
+// event shape. These stamps are assigned inside the platform's trusted event path.
+func principalFromTransport(unrez *esmodel.UnresolvedEvent) resolvedevent.PrincipalKind {
+	if transportAuthenticatedBypass(unrez) {
+		source := transport.Of(unrez.Source)
+		if unrez.EventType == eventtype.StateChange {
+			if source != transport.Sparkplug {
+				// Native MQTT presence and LwM2M presence are platform reports.
+				return resolvedevent.PrincipalKind_PLATFORM
+			}
+			p, ok := unrez.Payload.(*esmodel.UnresolvedStateChangePayload)
+			if ok && p != nil && (p.State == presence.StateDemoted || p.Reason == presence.SparkplugReconcileTimeoutReason) {
+				// Device-state retains the demoted source's stamp. Sparkplug's host
+				// can also author a synthetic disconnect after a liveness probe.
+				return resolvedevent.PrincipalKind_PLATFORM
+			}
+		}
+		switch source {
+		case transport.Sparkplug:
+			return resolvedevent.PrincipalKind_BROKER_TOPIC_ASSERTED
+		case transport.LwM2M:
+			// The DTLS listener verified the reporting endpoint.
+			return resolvedevent.PrincipalKind_DEVICE_DIRECT
+		}
+		return resolvedevent.PrincipalKind_UNKNOWN
+	}
+	if unrez.BrokerAsserted {
+		return resolvedevent.PrincipalKind_DEVICE_DIRECT
+	}
+	return resolvedevent.PrincipalKind_UNKNOWN
 }
 
 // Execute logic to resolve event.
@@ -1405,10 +1438,11 @@ func (rez *EventResolver) resolveEvent(ctx context.Context, unrez *esmodel.Unres
 		}
 	}
 	var (
-		device        *model.Device
-		authenticated bool
-		reason        uint
-		err           error
+		device      *model.Device
+		kind        resolvedevent.PrincipalKind
+		principalId string
+		reason      uint
+		err         error
 	)
 	switch {
 	// An integration carries its own authority. Authentication and the device's scope and
@@ -1418,13 +1452,17 @@ func (rez *EventResolver) resolveEvent(ctx context.Context, unrez *esmodel.Unres
 		device, auth, reason, err = rez.resolveIntegration(ctx, unrez)
 		if err == nil {
 			ctx = withIntegration(ctx, auth)
-			authenticated = true
+			kind = resolvedevent.PrincipalKind_INTEGRATION_DELEGATED
+			principalId = strconv.FormatUint(uint64(auth.integration.ID), 10)
 		}
 	case unrez.Gateway != "":
 		device, reason, err = rez.resolveGatewayChild(ctx, unrez)
-		authenticated = err == nil
+		kind, principalId = resolvedevent.PrincipalKind_GATEWAY_DELEGATED, unrez.Gateway
 	default:
-		device, authenticated, reason, err = rez.resolveDevice(ctx, unrez)
+		device, kind, reason, err = rez.resolveDevice(ctx, unrez)
+		if kind == resolvedevent.PrincipalKind_DEVICE_DIRECT {
+			principalId = device.Token
+		}
 	}
 	if err != nil {
 		return nil, reason, err
@@ -1471,20 +1509,25 @@ func (rez *EventResolver) resolveEvent(ctx context.Context, unrez *esmodel.Unres
 
 	results, reason, err := rez.HandleEvent(ctx, device, unrez)
 	if err != nil && provenance != nil {
+		tenant, _ := core.TenantFromContext(ctx)
+		provenance.BindTarget(kind, principalId, tenant, device.Token, uint64(device.ID))
 		provenance.Stage = resolvedevent.FailureStage_RESOLVE_WITHOUT_AUTH
-		if authenticated {
-			provenance.Authenticated = true
-			provenance.TenantId, _ = core.TenantFromContext(ctx)
-			provenance.DeviceToken = device.Token
+		switch kind {
+		case resolvedevent.PrincipalKind_DEVICE_DIRECT, resolvedevent.PrincipalKind_GATEWAY_DELEGATED,
+			resolvedevent.PrincipalKind_INTEGRATION_DELEGATED, resolvedevent.PrincipalKind_BROKER_TOPIC_ASSERTED:
 			provenance.Stage = resolvedevent.FailureStage_POST_AUTH_RESOLVE
 			if reason == uint(resolvedevent.FailureReason_DecodeFailed) {
 				provenance.Stage = resolvedevent.FailureStage_POST_AUTH_DECODE
 			}
 		}
 	}
+	if device.ID == 0 || device.Token == "" {
+		kind, principalId = resolvedevent.PrincipalKind_UNKNOWN, ""
+	}
 	for _, result := range results {
 		if result.Resolved != nil {
-			result.Resolved.SenderAuthenticated = &authenticated
+			result.Resolved.SenderPrincipalKind = &kind
+			result.Resolved.SenderPrincipalId = principalId
 			if disabled {
 				result.Resolved.SourceDeviceDisabled = true
 			}
@@ -1588,7 +1631,7 @@ func (rez *EventResolver) Process(ctx context.Context) {
 				if fromUplinkStream(unresolved) {
 					c = withUplinkStream(c)
 				}
-				provenance = &resolvedevent.PFailureProvenance{Authenticated: false, Stage: resolvedevent.FailureStage_PRE_AUTH}
+				provenance = &resolvedevent.PFailureProvenance{Stage: resolvedevent.FailureStage_PRE_AUTH}
 				resolved, reason, rerr = rez.resolveEvent(c, event, provenance)
 				return rerr
 			})

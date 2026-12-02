@@ -229,9 +229,10 @@ func (p *ResolvedStateChangePayload) Claim() (presence.Claim, bool) {
 // The source device is carried as its stable per-tenant token (ADR-044): the
 // numeric row id accompanies it as the incarnation, distinguishing reused tokens.
 type ResolvedEvent struct {
-	// SenderAuthenticated is set by device-management on resolution. Nil means the
-	// producer did not record an authentication decision.
-	SenderAuthenticated *bool
+	// SenderPrincipalKind is set by device-management on resolution. Nil means the
+	// producer did not record provenance.
+	SenderPrincipalKind *PrincipalKind
+	SenderPrincipalId   string
 	Source              string
 	AltId               *string
 	DeviceIncarnation   uint64

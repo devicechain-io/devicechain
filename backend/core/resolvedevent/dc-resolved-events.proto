@@ -153,9 +153,12 @@ message PScopeMembership {
 	// the deleted device's data from its successor's. 0 means unknown (an event resolved before the
 	// field existed), and proto3 omits it from the wire, so such events' bytes are unchanged.
 	uint64 device_incarnation = 20;
-	// Device-management's authentication decision on the trusted resolved stream.
-	// Absence means the writer did not record a decision.
-	optional bool sender_authenticated = 21;
+	// Device-management's principal classification on the trusted resolved stream.
+	// Absence means the writer did not record provenance. The target is the existing
+	// source_device_token and device_incarnation pair above.
+	reserved 21;
+	optional PrincipalKind sender_principal_kind = 22;
+	string sender_principal_id = 23;
 }
 
 /**
@@ -297,11 +300,25 @@ enum FailureStage {
     RESOLVE_WITHOUT_AUTH = 5;
 }
 
+// The authority under which the target device was resolved.
+enum PrincipalKind {
+    UNKNOWN = 0;
+    DEVICE_DIRECT = 1;
+    GATEWAY_DELEGATED = 2;
+    INTEGRATION_DELEGATED = 3;
+    BROKER_TOPIC_ASSERTED = 4;
+    PLATFORM = 5;
+}
+
 message PFailureProvenance {
-    bool authenticated = 1;
+    reserved 1;
     FailureStage stage = 2;
-    // The tenant from the stream context and the device resolved under the sender's
-    // authority. Both are absent when authentication was not established.
+    // Tenant from the trusted stream context when the target is known.
     string tenant_id = 3;
-    string device_token = 4;
+    string target_device_token = 4;
+    uint64 target_device_incarnation = 5;
+    PrincipalKind principal_kind = 6;
+    // Device token, gateway device token, or integration id. Empty when no authenticated
+    // principal identity is available.
+    string principal_id = 7;
 }

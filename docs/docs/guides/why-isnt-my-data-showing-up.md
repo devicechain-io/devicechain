@@ -59,6 +59,8 @@ dcctl events failed --tenant acme --email ops@acme.example --password "$PASSWORD
 
 `--since` and `--until` take an RFC 3339 time or how long ago (`6h`). The platform reads at most 31 days back. A list stops at `--limit` records (100 by default) and says when more matched. `--summary` takes only `--since` (24 hours by default). See the [command reference](../reference/dcctl.md#dcctl-events-failed). The command does not return the original event.
 
+Use `dcctl events failed --provenance` to see the principal kind and target device when that information was recorded. Failures recorded before or during a rolling upgrade may have no provenance. These records show `unknown` and are never eligible for replay.
+
 ## The flood bound {#flood-bound}
 
 A fleet with one wrong credential can be refused thousands of events a second. The list would be useless, and so would the store behind it, if it kept every one. So:

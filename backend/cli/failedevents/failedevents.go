@@ -13,12 +13,15 @@ package failedevents
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"sort"
 	"strings"
 	"text/tabwriter"
 	"time"
+
+	"github.com/devicechain-io/dc-microservice/userclient"
 )
 
 // Client is the one method this package needs of a tenant session, narrowed so the walk
@@ -58,7 +61,7 @@ type Options struct {
 	Device   string
 	Since    *time.Time
 	Until    *time.Time
-	// ShowProvenance requests the authentication decision on servers that expose it.
+	// ShowProvenance requests the principal and target on servers that expose them.
 	ShowProvenance bool
 	// Limit is the most records to fetch; the walk stops there and says so if more exist.
 	Limit int
@@ -96,10 +99,12 @@ type Event struct {
 }
 
 type Provenance struct {
-	Authenticated bool    `json:"authenticated"`
-	Stage         string  `json:"stage"`
-	TenantID      *string `json:"tenantId"`
-	DeviceToken   *string `json:"deviceToken"`
+	PrincipalKind           string  `json:"principalKind"`
+	PrincipalID             *string `json:"principalId"`
+	Stage                   string  `json:"stage"`
+	TenantID                *string `json:"tenantId"`
+	TargetDeviceToken       *string `json:"targetDeviceToken"`
+	TargetDeviceIncarnation *string `json:"targetDeviceIncarnation"`
 }
 
 type listResponse struct {
@@ -123,7 +128,7 @@ const listQueryEnd = `
 }`
 const listQuery = listQueryStart + listQueryEnd
 const listProvenanceQuery = listQueryStart + `
-      provenance { authenticated stage tenantId deviceToken }` + listQueryEnd
+      provenance { principalKind principalId stage tenantId targetDeviceToken targetDeviceIncarnation }` + listQueryEnd
 
 // Listing is what a list run found.
 type Listing struct {
@@ -177,8 +182,15 @@ func List(ctx context.Context, client Client, opts Options) (Listing, error) {
 			criteria["deviceToken"] = opts.Device
 		}
 		var resp listResponse
-		if err := client.Query(ctx, opts.Endpoint, query,
-			map[string]any{"criteria": criteria}, &resp); err != nil {
+		vars := map[string]any{"criteria": criteria}
+		err := client.Query(ctx, opts.Endpoint, query, vars, &resp)
+		if query == listProvenanceQuery && rejectsProvenance(err) {
+			// An older pod may answer any page during a rolling upgrade.
+			query = listQuery
+			resp = listResponse{}
+			err = client.Query(ctx, opts.Endpoint, query, vars, &resp)
+		}
+		if err != nil {
 			return out, fmt.Errorf("reading failed events: %w", err)
 		}
 		page := resp.FailedEvents.Results
@@ -202,6 +214,25 @@ func List(ctx context.Context, client Client, opts Options) (Listing, error) {
 	}
 	out.Truncated = int32(len(out.Events)) < out.Total
 	return out, nil
+}
+
+func rejectsProvenance(err error) bool {
+	const missing = `Cannot query field "provenance" on type "FailedEvent".`
+	var unsupported *userclient.UnsupportedFeatureError
+	if errors.As(err, &unsupported) {
+		// A discovery request can also hit an older pod during the upgrade.
+		return strings.HasPrefix(unsupported.Detail, missing) && !strings.Contains(unsupported.Detail, "; ")
+	}
+	var gql *userclient.GraphQLError
+	if !errors.As(err, &gql) || len(gql.Messages) != 1 {
+		return false
+	}
+	for _, code := range gql.Codes {
+		if code != "" {
+			return false
+		}
+	}
+	return strings.HasPrefix(gql.Messages[0], missing)
 }
 
 // DeviceCount is one device's share of a reason.
@@ -255,7 +286,7 @@ func PrintList(w io.Writer, opts Options, l Listing) {
 	tw := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
 	fmt.Fprint(tw, "WHEN\tREASON\tDEVICE\tSOURCE\tFOLDED\tPAYLOAD\t")
 	if opts.ShowProvenance {
-		fmt.Fprint(tw, "AUTHENTICATION\t")
+		fmt.Fprint(tw, "PRINCIPAL KIND\tTARGET DEVICE\tINCARNATION\t")
 	}
 	fmt.Fprintln(tw, "ERROR")
 	for _, e := range l.Events {
@@ -269,14 +300,19 @@ func PrintList(w io.Writer, opts Options, l Listing) {
 		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%d\t%s\t",
 			e.OccurredTime, e.Reason, device, e.SourceArea, e.Suppressed, e.PayloadStatus)
 		if opts.ShowProvenance {
-			status := "unknown"
-			if e.Provenance != nil {
-				status = "unauthenticated"
-				if e.Provenance.Authenticated {
-					status = "authenticated"
+			kind, target, incarnation := "unknown", "-", "-"
+			if p := e.Provenance; p != nil {
+				if p.PrincipalKind != "" && p.PrincipalKind != "UNKNOWN" {
+					kind = p.PrincipalKind
+				}
+				if p.TargetDeviceToken != nil {
+					target = *p.TargetDeviceToken
+				}
+				if p.TargetDeviceIncarnation != nil {
+					incarnation = *p.TargetDeviceIncarnation
 				}
 			}
-			fmt.Fprintf(tw, "%s\t", status)
+			fmt.Fprintf(tw, "%s\t%s\t%s\t", kind, target, incarnation)
 		}
 		fmt.Fprintln(tw, oneLine(e.Error))
 	}

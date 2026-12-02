@@ -137,9 +137,9 @@ func TestAnUnknownTokenProducesAQueryableRow(t *testing.T) {
 	assert.Equal(t, base, got.OccurredTime.UTC(), "dated by the broker's append time")
 	assert.Equal(t, "device-management", got.SourceArea)
 	assert.Equal(t, "no such device", got.Error)
-	assert.Nil(t, got.Authenticated, "a v1.11-shaped record must retain unknown provenance")
+	assert.Nil(t, got.PrincipalKind, "a v1.11-shaped record must retain unknown provenance")
 	assert.Nil(t, got.FailureStage)
-	assert.Nil(t, got.AuthenticatedDeviceToken)
+	assert.Nil(t, got.TargetDeviceToken)
 	assert.EqualValues(t, 1, testutil.ToFloat64(ix.Metrics.recorded.WithLabelValues("device-management", "device_not_found")))
 
 	// Negative control: a different reason finds nothing, and another tenant finds nothing.
@@ -157,10 +157,12 @@ func TestFailedEventIndexUsesOnlyTheOuterProvenance(t *testing.T) {
 	var envelope resolvedevent.PFailedEvent
 	require.NoError(t, proto.Unmarshal(legacy, &envelope))
 	envelope.Provenance = &resolvedevent.PFailureProvenance{
-		Authenticated: true,
-		Stage:         resolvedevent.FailureStage_POST_AUTH_DECODE,
-		TenantId:      "acme",
-		DeviceToken:   "verified",
+		PrincipalKind:           resolvedevent.PrincipalKind_GATEWAY_DELEGATED,
+		PrincipalId:             "gateway",
+		Stage:                   resolvedevent.FailureStage_POST_AUTH_DECODE,
+		TenantId:                "acme",
+		TargetDeviceToken:       "verified",
+		TargetDeviceIncarnation: 41,
 	}
 	wire, err := proto.Marshal(&envelope)
 	require.NoError(t, err)
@@ -174,15 +176,17 @@ func TestFailedEventIndexUsesOnlyTheOuterProvenance(t *testing.T) {
 
 	rows := rowsFor(t, store, "acme")
 	require.Len(t, rows, 3)
-	require.Nil(t, rows[0].Authenticated, "legacy record")
-	require.Nil(t, rows[1].Authenticated, "mismatched provenance tenant")
-	require.NotNil(t, rows[2].Authenticated)
-	require.True(t, *rows[2].Authenticated)
+	require.Nil(t, rows[0].PrincipalKind, "legacy record")
+	require.Nil(t, rows[1].PrincipalKind, "mismatched provenance tenant")
+	require.NotNil(t, rows[2].PrincipalKind)
+	require.EqualValues(t, resolvedevent.PrincipalKind_GATEWAY_DELEGATED, *rows[2].PrincipalKind)
+	require.Equal(t, "gateway", *rows[2].PrincipalId)
+	require.EqualValues(t, 41, *rows[2].TargetDeviceIncarnation)
 	require.NotNil(t, rows[2].FailureStage)
 	require.EqualValues(t, resolvedevent.FailureStage_POST_AUTH_DECODE, *rows[2].FailureStage)
 	require.Equal(t, "claimed", rows[2].DeviceToken)
-	require.NotNil(t, rows[2].AuthenticatedDeviceToken)
-	require.Equal(t, "verified", *rows[2].AuthenticatedDeviceToken)
+	require.NotNil(t, rows[2].TargetDeviceToken)
+	require.Equal(t, "verified", *rows[2].TargetDeviceToken)
 }
 
 // 🔴 THE FLOOD BOUND. A misconfigured fleet's 1,000 unauthenticated events a second, for a

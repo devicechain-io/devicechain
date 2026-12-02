@@ -128,7 +128,7 @@ func (suite *InboundEventsProcessorTestSuite) TestAnEventDatedBeforeTheAgeLimitI
 	assert.Equal(suite.T(), uint(resolvedevent.FailureReason_Invalid), item.event.Reason)
 	wire, err := resolvedevent.MarshalFailedEvent(&item.event)
 	require.NoError(suite.T(), err)
-	requireFailureProvenance(suite.T(), wire, false, "PRE_AUTH", "", "")
+	requireFailureProvenance(suite.T(), wire, resolvedevent.PrincipalKind_UNKNOWN, "PRE_AUTH", "", "")
 	assert.True(suite.T(), strings.Contains(item.event.Error, "366 days"), "the reason names the limit: %q", item.event.Error)
 	suite.API.AssertNotCalled(suite.T(), "DevicesByToken", mock.Anything, mock.Anything)
 	assert.Equal(suite.T(), 1.0, counterValue(suite, reg, tooOldMetric), "the refusal is counted once")

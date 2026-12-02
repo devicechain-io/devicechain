@@ -6,6 +6,7 @@ package processor
 import (
 	"context"
 	"fmt"
+	"math"
 	"sync"
 	"time"
 
@@ -303,26 +304,56 @@ func indexProvenance(row *model.FailedEventRecord, p *resolvedevent.PFailureProv
 	if p == nil {
 		return
 	}
-	switch p.Stage {
-	case resolvedevent.FailureStage_PRE_AUTH, resolvedevent.FailureStage_RESOLVE_WITHOUT_AUTH:
-		if p.Authenticated {
+	// Only the outer envelope written by the platform supplies provenance. The
+	// subject supplies the row's tenant, even when the envelope is malformed.
+	target, id, incarnation := p.TargetDeviceToken, p.PrincipalId, p.TargetDeviceIncarnation
+	if (p.TenantId != "" || target != "" || incarnation != 0 || id != "") && p.TenantId != tenant {
+		return
+	}
+	if model.SanitizeFailedEventText(target, 128) != target ||
+		model.SanitizeFailedEventText(id, 128) != id || incarnation > math.MaxInt64 ||
+		(incarnation != 0 && target == "") {
+		return
+	}
+	kind := p.PrincipalKind
+	switch kind {
+	case resolvedevent.PrincipalKind_DEVICE_DIRECT, resolvedevent.PrincipalKind_GATEWAY_DELEGATED,
+		resolvedevent.PrincipalKind_INTEGRATION_DELEGATED:
+		if id == "" || incarnation == 0 || (kind == resolvedevent.PrincipalKind_DEVICE_DIRECT && id != target) {
 			return
 		}
-	case resolvedevent.FailureStage_POST_AUTH_DECODE, resolvedevent.FailureStage_POST_AUTH_RESOLVE:
-		if !p.Authenticated {
+	case resolvedevent.PrincipalKind_BROKER_TOPIC_ASSERTED, resolvedevent.PrincipalKind_PLATFORM:
+		if incarnation == 0 || id != "" {
 			return
 		}
-	case resolvedevent.FailureStage_PERSISTENCE:
+	case resolvedevent.PrincipalKind_UNKNOWN:
+		if id != "" {
+			return
+		}
 	default:
 		return
 	}
-	if p.Authenticated {
-		if p.TenantId != tenant || p.DeviceToken == "" || model.SanitizeFailedEventText(p.DeviceToken, 128) != p.DeviceToken {
+	switch p.Stage {
+	case resolvedevent.FailureStage_FAILURE_STAGE_UNSPECIFIED, resolvedevent.FailureStage_PRE_AUTH:
+		if kind != resolvedevent.PrincipalKind_UNKNOWN {
 			return
 		}
-		row.AuthenticatedDeviceToken = &p.DeviceToken
+	case resolvedevent.FailureStage_POST_AUTH_DECODE, resolvedevent.FailureStage_POST_AUTH_RESOLVE,
+		resolvedevent.FailureStage_RESOLVE_WITHOUT_AUTH, resolvedevent.FailureStage_PERSISTENCE:
+	default:
+		return
 	}
-	stage := int32(p.Stage)
-	row.Authenticated = &p.Authenticated
-	row.FailureStage = &stage
+
+	kindCode, stage := int32(kind), int32(p.Stage)
+	row.PrincipalKind, row.FailureStage = &kindCode, &stage
+	if target != "" {
+		row.TargetDeviceToken = &target
+	}
+	if id != "" {
+		row.PrincipalId = &id
+	}
+	if incarnation != 0 {
+		deviceIncarnation := int64(incarnation)
+		row.TargetDeviceIncarnation = &deviceIncarnation
+	}
 }
