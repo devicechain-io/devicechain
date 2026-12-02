@@ -258,7 +258,7 @@ export async function gql<TResult, TVariables>(
 
   const body = (await res.json()) as GraphQLResponse<TResult>;
   if (body.errors && body.errors.length > 0) {
-    throw new GraphQLRequestError(body.errors[0].message, res.status, body.errors);
+    throw new GraphQLRequestError(body.errors[0].message, res.status, body.errors, body.data ?? undefined);
   }
   if (body.data === undefined) {
     throw new GraphQLRequestError('Empty GraphQL response', res.status);

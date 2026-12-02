@@ -147,6 +147,28 @@ describe('HTTP 401 recovery', () => {
   });
 });
 
+describe('a response with data and errors', () => {
+  it('still throws, and the error carries the partial data', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(
+      JSON.stringify({ data: { test: 'ok', other: null }, errors: [{ message: 'other failed' }] }), { status: 200 },
+    )));
+    setAuthTokenGetter(async () => 't');
+    await expect(gql('device-management', document, { id: 'one' })).rejects.toMatchObject({
+      name: 'GraphQLRequestError', message: 'other failed', data: { test: 'ok', other: null },
+    });
+  });
+
+  it('leaves data absent when the response carried only errors', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(
+      JSON.stringify({ data: null, errors: [{ message: 'nope' }] }), { status: 200 },
+    )));
+    setAuthTokenGetter(async () => 't');
+    const err = await gql('device-management', document, { id: 'one' }).catch((e) => e);
+    expect(err).toBeInstanceOf(GraphQLRequestError);
+    expect(err.data).toBeUndefined();
+  });
+});
+
 describe('areaPath', () => {
   it('routes an area to its ingress path', () => {
     expect(areaPath('device-management')).toBe('/api/device-management/graphql');

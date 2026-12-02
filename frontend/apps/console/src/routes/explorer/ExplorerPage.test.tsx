@@ -281,6 +281,23 @@ describe('authorization failures read as a refusal, not an outage', () => {
   });
 });
 
+describe('a partial result keeps its data beside its errors', () => {
+  it('shows the completed field and the failure, from one request', async () => {
+    apiAnswer = () =>
+      json({
+        data: { created: { token: 'new-device' }, other: null },
+        errors: [{ message: 'other failed', path: ['other'] }],
+      });
+    renderAt();
+    await type(VALID);
+    fireEvent.click(runButton());
+    const partial = await screen.findByTestId('explorer-result-partial');
+    expect(partial.textContent).toContain('new-device');
+    expect(screen.getByTestId('explorer-error-failed').textContent).toContain('other failed');
+    expect(sent).toHaveLength(1);
+  });
+});
+
 describe('a locally invalid document is never sent', () => {
   it('neither the button nor the keyboard shortcut dispatches it', async () => {
     renderAt();

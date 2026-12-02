@@ -48,7 +48,7 @@ type SchemaState =
 
 type RunResult =
   | { kind: 'data'; json: string }
-  | { kind: 'forbidden' | 'unauthenticated' | 'unreachable' | 'failed'; status: number; message: string; details?: string };
+  | { kind: 'forbidden' | 'unauthenticated' | 'unreachable' | 'failed'; status: number; message: string; details?: string; partial?: string };
 
 /** How a refused or failed request reads: a permission boundary is not an outage. */
 export function classify(err: unknown): Exclude<RunResult, { kind: 'data' }> {
@@ -56,12 +56,16 @@ export function classify(err: unknown): Exclude<RunResult, { kind: 'data' }> {
   const message = err instanceof Error ? err.message : String(err);
   const details =
     err instanceof GraphQLRequestError && err.errors?.length ? JSON.stringify(err.errors, null, 2) : undefined;
-  if (isForbiddenError(err)) return { kind: 'forbidden', status, message, details };
-  if (status === 401) return { kind: 'unauthenticated', status, message, details };
+  // A response can carry data beside its errors (one field failed, another completed); the
+  // operator must see what succeeded, or may repeat a write that already happened.
+  const partial =
+    err instanceof GraphQLRequestError && err.data !== undefined ? JSON.stringify(err.data, null, 2) : undefined;
+  if (isForbiddenError(err)) return { kind: 'forbidden', status, message, details, partial };
+  if (status === 401) return { kind: 'unauthenticated', status, message, details, partial };
   if (status === 0 || status === 404 || status === 405 || status === 502 || status === 503 || status === 504) {
-    return { kind: 'unreachable', status, message, details };
+    return { kind: 'unreachable', status, message, details, partial };
   }
-  return { kind: 'failed', status, message, details };
+  return { kind: 'failed', status, message, details, partial };
 }
 
 /** The guard every dispatch passes through, whatever triggered it. */
@@ -370,6 +374,16 @@ function ResultView({ result, area }: { result: RunResult | null; area: Area }) 
         <pre className="max-h-64 overflow-auto rounded-md border border-border bg-muted/40 p-3 font-mono text-xs">
           {result.details}
         </pre>
+      )}
+      {result.partial !== undefined && (
+        <FormField label={t('resultLabel')}>
+          <pre
+            data-testid="explorer-result-partial"
+            className="max-h-[32rem] overflow-auto rounded-md border border-border bg-muted/40 p-3 font-mono text-xs"
+          >
+            {result.partial}
+          </pre>
+        </FormField>
       )}
     </div>
   );
