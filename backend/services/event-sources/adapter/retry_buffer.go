@@ -63,6 +63,12 @@ type retryEntry struct {
 	result chan error
 }
 
+type retryAttempt struct {
+	ctx    context.Context
+	entry  *retryEntry
+	result chan error
+}
+
 type retryLoss struct {
 	dropped func(string, error)
 	reason  string
@@ -84,16 +90,19 @@ func (b *RetryBuffer) notifyLosses(losses []retryLoss) {
 // for the writer. Callers must not also publish or count an accepted Publication.
 // Presence transitions belong outside this age-capped path.
 //
-// Run is the single submitter and must run off the protocol receive goroutine.
-// It retains each entry through Submit until its ack, selecting tenants round-robin
-// and their oldest ready entry. At most one attempt per tenant is in flight, so a
-// slow acknowledgment cannot block another tenant. Cancellation closes it and
+// Run schedules a separate, single admission worker and must run off the protocol
+// receive goroutine. It retains each entry through Submit until its ack, selecting
+// tenants round-robin and their oldest ready entry. At most one attempt per tenant
+// is queued or in flight. Attempts reserve bounded admission turns within their
+// entry lifetime, so a blocked admission or dispatch yields to other tenants while
+// Run continues processing acknowledgments and expiry. Cancellation closes it and
 // abandons/counts all remaining entries, including those in flight. The caller
 // still owns the writer and its lease-release/Settle barrier.
 //
-// Quotas account for retained tenant/subject/key/value/dedup/header bytes, entry
-// and message structs, and a header-map allowance. Allocator overhead and memory
-// captured by the caller's callbacks are outside this accounting. Empty
+// Quotas account for retained tenant/subject/key/value/dedup/header bytes, entry,
+// attempt and message structs, in-flight context slots, and a header-map allowance.
+// Allocator overhead and memory captured by the caller's callbacks are outside
+// this accounting. Empty
 // payloads still have a positive cost, bounding entry/message counts as well.
 // No Prometheus collectors are registered by this component.
 type RetryBuffer struct {
@@ -115,7 +124,7 @@ type RetryBuffer struct {
 
 // NewRetryBuffer derives its maximum lifetime from the ACTUAL inbound stream
 // definition. Half the duplicate window leaves margin for a publish in flight;
-// every attempt also has the entry's original expiry as its context deadline.
+// every attempt is also bounded by the entry's original expiry.
 // There is deliberately no caller override that could outlive stream dedup.
 func NewRetryBuffer(writer AsyncEventWriter, opts RetryBufferOptions) (*RetryBuffer, error) {
 	return newRetryBuffer(writer, opts, streams.InboundEvents)
@@ -133,7 +142,8 @@ func newRetryBuffer(writer AsyncEventWriter, opts RetryBufferOptions, suffix str
 }
 
 func retryPublicationBytes(pub *Publication) int64 {
-	n := int64(unsafe.Sizeof(retryEntry{})) + int64(len(pub.Tenant))
+	n := int64(unsafe.Sizeof(retryEntry{})) + int64(unsafe.Sizeof(retryAttempt{})) +
+		int64(unsafe.Sizeof([1]context.Context{})) + int64(len(pub.Tenant))
 	for _, m := range pub.Messages {
 		n += int64(unsafe.Sizeof(m)) + int64(len(m.Subject)) + int64(len(m.Key)) + int64(len(m.Value)) + int64(len(m.DedupID))
 		if m.Headers != nil {
@@ -306,6 +316,53 @@ func (b *RetryBuffer) readyLocked(now time.Time) *retryEntry {
 	return nil
 }
 
+// admit is the writer's single submitter. Each attempt reserves a quarter-lifetime
+// turn after earlier outstanding attempts' deadlines, capped by its own expiry.
+// Bound the publish as well as the handoff: messaging.AsyncWriter has one serial
+// dispatcher, and a multi-message call can hold it after Submit has returned.
+// Its ordered writer reads deadlines (not cancellation) after acquiring capacity.
+// Giving B the SAME deadline as A could repeatedly time B's handoff out just as A
+// releases that dispatcher. Reserving B a later deadline leaves it time to enter.
+// Completed/cancelled attempts release their reservations. Retries keep dedup IDs.
+func (b *RetryBuffer) admit(ctx context.Context, attempts <-chan retryAttempt) {
+	var inFlight []context.Context
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case attempt := <-attempts:
+			ack := attempt.result
+			done := func(err error) {
+				ack <- err
+				b.signal()
+			}
+			if err := attempt.ctx.Err(); err != nil {
+				done(err)
+				continue
+			}
+			notBefore := time.Now()
+			kept := inFlight[:0]
+			for _, pending := range inFlight {
+				if pending.Err() != nil {
+					continue
+				}
+				kept = append(kept, pending)
+				if deadline, _ := pending.Deadline(); deadline.After(notBefore) {
+					notBefore = deadline
+				}
+			}
+			clear(inFlight[len(kept):])
+			inFlight = kept
+			attemptCtx, cancel := context.WithDeadline(attempt.ctx, notBefore.Add(max(time.Nanosecond, b.maxAge/4)))
+			inFlight = append(inFlight, attemptCtx)
+			b.writer.Submit(attemptCtx, attempt.entry.pub.Messages, func(err error) {
+				cancel()
+				done(err)
+			})
+		}
+	}
+}
+
 // Run retries errors (including refusals) until acknowledged, expired or cancelled.
 // The writer must honor AsyncEventWriter's context and exactly-once done contract.
 // Delivered runs on this goroutine, outside the buffer lock, and must be quick.
@@ -321,6 +378,13 @@ func (b *RetryBuffer) Run(ctx context.Context) error {
 	}
 	b.running = true
 	b.mu.Unlock()
+	attempts := make(chan retryAttempt)
+	var queued []retryAttempt
+	workerDone := make(chan struct{})
+	go func() {
+		defer close(workerDone)
+		b.admit(ctx, attempts)
+	}()
 	defer func() {
 		b.mu.Lock()
 		var losses []retryLoss
@@ -333,6 +397,7 @@ func (b *RetryBuffer) Run(ctx context.Context) error {
 		}
 		b.entries = nil
 		b.mu.Unlock()
+		<-workerDone
 		b.notifyLosses(losses)
 	}()
 
@@ -343,6 +408,16 @@ func (b *RetryBuffer) Run(ctx context.Context) error {
 		b.mu.Lock()
 		now := b.now()
 		losses := b.expireLocked(now)
+		// Snapshot/Enqueue may retire an entry while its attempt is queued.
+		// Drop those references before admitting or retaining any more work.
+		kept := queued[:0]
+		for _, attempt := range queued {
+			if attempt.entry.active {
+				kept = append(kept, attempt)
+			}
+		}
+		clear(queued[len(kept):])
+		queued = kept
 		var delivered []func()
 		// Drain completed attempts before selecting another tenant. The callback
 		// writes to a private buffered channel, so late acknowledgments never block.
@@ -391,10 +466,7 @@ func (b *RetryBuffer) Run(ctx context.Context) error {
 			if ctx.Err() != nil {
 				continue
 			}
-			b.writer.Submit(attemptCtx, start.pub.Messages, func(err error) {
-				ack <- err
-				b.signal()
-			})
+			queued = append(queued, retryAttempt{attemptCtx, start, ack})
 			continue
 		}
 		b.mu.Unlock()
@@ -408,10 +480,18 @@ func (b *RetryBuffer) Run(ctx context.Context) error {
 			timer = time.NewTimer(max(time.Duration(0), until.Sub(now)))
 			tick = timer.C
 		}
+		var admission chan<- retryAttempt
+		var next retryAttempt
+		if len(queued) > 0 {
+			admission, next = attempts, queued[0]
+		}
 		select {
 		case <-ctx.Done():
 		case <-b.wake:
 		case <-tick:
+		case admission <- next:
+			queued[0] = retryAttempt{}
+			queued = queued[1:]
 		}
 		if timer != nil {
 			timer.Stop()
