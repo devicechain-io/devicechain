@@ -240,6 +240,13 @@ var tableSweepExemptions = map[string]string{
 		"is empty by construction; seeding a row would assert it rather than the path that writes it. Its " +
 		"tenant column is proved by the purge coverage gate, and the matching, settling and deadline " +
 		"paths by the lpwan package's store, feed and adapter tests.",
+	"device-management.control_claim_events": "aggregated admission evidence: counts of effects checked " +
+		"against a claim, by path, class and outcome, per hour (model_control_claims.go:198-200). The only " +
+		"writer is the admission-evidence recorder on the effect-admission path, which this release does " +
+		"not wire, and a drill that admits no effect against a claim has nothing to count. A placement " +
+		"writes control_claims and control_claim_heads, both seeded (control-hold). The slice that wires " +
+		"the recorder must delete this entry and admit an effect against the seeded hold; the stale " +
+		"bucket fails the drill if it forgets.",
 	"device-management.alarms": "alarm objects are RAISED by the REACT pipeline when a rule fires. " +
 		"Nothing fires in a drill that sends no telemetry, and creating one by hand would assert " +
 		"the row rather than the engine that produces it.",
