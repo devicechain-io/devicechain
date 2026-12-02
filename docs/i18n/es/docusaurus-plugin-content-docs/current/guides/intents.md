@@ -4,7 +4,32 @@ title: Consultar y cambiar intenciones
 
 # Consultar y cambiar intenciones
 
-**Preview.** Consulta intenciones con `dcctl intent list`, `get TOKEN` y `versions TOKEN`, y cámbialas con `create`, `edit`, `publish`, `rollback`, `suspend`, `resume` y `retire`. Las intenciones se gestionan mediante GraphQL y `dcctl`, solo por línea de comandos (command line only). Estos comandos requieren que el área de automatización esté habilitada. Las intenciones observan e informan de lo que cambiarían y nunca actúan sobre dispositivos en esta entrega.
+**Preview.** Consulta intenciones con `dcctl intent list`, `get TOKEN` y `versions TOKEN`, y cámbialas con `create`, `edit`, `publish`, `rollback`, `suspend`, `resume` y `retire`. Las intenciones se gestionan mediante GraphQL y `dcctl`, solo por línea de comandos (command line only). Estos comandos requieren que el área de automatización esté habilitada. Las intenciones observan e informan de lo que cambiarían; en esta entrega no escriben en los dispositivos. Para operar el área en la que viven, consulta [Operar el área de automatización](../deployment/automation-area.md).
+
+## Qué es una intención y qué no es {#what-an-intent-is}
+
+Una intención declara un valor de configuración que deben mantener los dispositivos de un grupo dinámico publicado, por ejemplo `mode` = `eco` para el grupo `quay-lamps` en la versión 3. Se almacena con su especificación, sus versiones publicadas y un registro de quién la cambió.
+
+En esta entrega, una intención:
+
+- se comprueba al publicarla, frente al grupo de destino y frente a cualquier otra intención activa sobre la misma clave y clase;
+- queda almacenada como `SHADOW` tras publicarse, donde se la observa y se informa sobre ella;
+- no escribe en los dispositivos, no crea cambios masivos y no llega a `ACTIVE`; `automationInfo` informa `activationServed: false`;
+- la lee y la cambia una persona, nunca un agente ni un token de servicio.
+
+Su destino es un recuento de dispositivos en el **registro deseado**: la configuración que DeviceChain conserva, no el estado que informa el dispositivo.
+
+| Ciclo de vida | Significado | Cómo se entra |
+| --- | --- | --- |
+| `DRAFT` | En redacción; no observa nada. | `create`; `edit` cambia el borrador y mantiene el estado. |
+| `SHADOW` | Publicada; se observa y se informa, sin actuar. | `publish`, `rollback` o `resume` desde `SUSPENDED`. |
+| `SUSPENDED` | Detenida por una persona, con una nota opcional. | `suspend` desde `SHADOW`. |
+| `RETIRED` | Terminada para siempre; su token nunca se reutiliza en el tenant. | `retire`. |
+| `ACTIVE` | Actuaría sobre los dispositivos. | Ninguna intención puede llegar a ella en esta entrega. |
+
+`edit` se permite en `DRAFT`, `SHADOW` y `SUSPENDED`. `publish` funciona desde `DRAFT` y `SHADOW`, `rollback` solo desde `SHADOW`, y ambos se rechazan con `NOT_IN_STATE` desde `SUSPENDED`: reanuda primero. `retire` funciona desde cualquier estado que no sea ya `RETIRED`.
+
+El camino habitual es `create`, `edit` hasta que el borrador es correcto, `publish`, después `suspend` y `resume` alrededor de las ventanas de mantenimiento, `rollback` para publicar de nuevo una versión anterior como la siguiente, y `retire` cuando ya no se quiere.
 
 ## Acceso {#access}
 
@@ -128,4 +153,4 @@ Dos intenciones activas no pueden mantener la misma clave de configuración con 
 Una intención que llega a `SHADOW` no actúa sobre los dispositivos en esta entrega, y `lifecycle` nunca pasa a `ACTIVE`.
 
 
-Consulta la [referencia de comandos](../reference/dcctl.md#dcctl-intent) y la [política Preview](../deployment/versioning-policy.md#compatibility-surfaces).
+Consulta [Operar el área de automatización](../deployment/automation-area.md) para habilitar el área, su inicio de sesión de base de datos y su comprobación del broker, la alerta de cambios masivos y `dcctl disable-area`. Consulta la [referencia de comandos](../reference/dcctl.md#dcctl-intent) y la [política Preview](../deployment/versioning-policy.md#compatibility-surfaces).
