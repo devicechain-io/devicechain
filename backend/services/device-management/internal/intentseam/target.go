@@ -168,6 +168,7 @@ func lowerFrozen(tenant, source string) (string, []any, error) {
 		MemberTable: "devices",
 		FacetScope:  sharedScope,
 		NumericCast: func(col string) string { return col + "::numeric" },
+		ValueDigest: selector.PostgresValueDigest,
 	})
 }
 

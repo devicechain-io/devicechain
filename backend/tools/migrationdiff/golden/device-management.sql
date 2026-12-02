@@ -589,6 +589,7 @@ CREATE INDEX ix_device_revoked_certificates_fingerprint ON "device-management".d
 CREATE INDEX ix_device_revoked_certificates_list ON "device-management".device_revoked_certificates USING btree (revocation_list_id) WHERE (revocation_list_id IS NOT NULL);
 CREATE INDEX ix_device_revoked_certificates_serial ON "device-management".device_revoked_certificates USING btree (tenant_id, trust_anchor_id, issuer_key, issuer_name, serial) WHERE (serial IS NOT NULL);
 CREATE INDEX ix_devices_list_order ON "device-management".devices USING btree (tenant_id, created_at DESC, token) WHERE (deleted_at IS NULL);
+CREATE INDEX ix_entity_attributes_facet_digest ON "device-management".entity_attributes USING btree (tenant_id, entity_type, scope, attr_key, ((md5((value)::text))::uuid), entity_id) WHERE (deleted_at IS NULL);
 CREATE INDEX ix_entity_attributes_facet_lookup ON "device-management".entity_attributes USING btree (tenant_id, entity_type, scope, attr_key, entity_id) WHERE (deleted_at IS NULL);
 CREATE INDEX ix_entity_attributes_facet_value ON "device-management".entity_attributes USING btree (tenant_id, entity_type, scope, attr_key, value) WHERE (deleted_at IS NULL);
 CREATE INDEX ix_entity_attributes_list_order ON "device-management".entity_attributes USING btree (tenant_id, created_at DESC, id DESC) WHERE (deleted_at IS NULL);
@@ -997,6 +998,7 @@ CREATE SEQUENCE "device-management".static_membership_generations_id_seq
  NO MINVALUE
  NO MAXVALUE
  CACHE 1;
+CREATE STATISTICS "device-management".st_entity_attributes_value_digest (dependencies) ON value, (md5(value::text)::uuid) FROM "device-management".entity_attributes;
 CREATE TABLE "device-management".agent_actuation_fences (
  tenant_id character varying(128) NOT NULL,
  enabled boolean NOT NULL,
