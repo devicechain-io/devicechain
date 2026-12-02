@@ -186,7 +186,7 @@ the non-interactive `dcctl install` command, with `--yes`, that reproduces this 
 credential such as an alert webhook appears in it only as a placeholder, and the command is
 then marked as a template.
 
-![The review screen for an existing cluster: the plan, two warnings, and an equivalent command marked as a template, in which the alert webhook reads "<redacted: supply privately>".](/img/install-terminal-ui/review-template.svg)
+![The review screen for an existing cluster: the plan, two warnings, and an equivalent command marked as a template, in which the alert webhook reads "&lt;redacted: supply privately&gt;".](/img/install-terminal-ui/review-template.svg)
 
 The equivalent command is quoted for the shell you are in: PowerShell on Windows, a POSIX shell
 everywhere else. It never contains `--ui`. It holds the flags you gave and the choices you made on

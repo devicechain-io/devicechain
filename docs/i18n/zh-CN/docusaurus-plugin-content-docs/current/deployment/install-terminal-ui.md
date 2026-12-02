@@ -115,7 +115,7 @@ hint: run with --ui=auto for the terminal UI (--ui=plain keeps this output and s
 
 按命令行的解析方式展示计划：目标及其是新建还是复用、版本和镜像仓库、规模和拓扑、TLS、监控、备份、各项警告，以及集群状态的保存位置。页面还会显示**等效命令**：使用 `--yes`、可重现此计划的非交互式 `dcctl install` 命令。告警 webhook 等凭据在其中只以占位符显示，此时该命令会被标记为模板。
 
-![现有集群的审核屏幕：计划、两项警告，以及标记为模板的等效命令，其中告警 webhook 显示为 "<redacted: supply privately>"。](/img/install-terminal-ui/review-template.svg)
+![现有集群的审核屏幕：计划、两项警告，以及标记为模板的等效命令，其中告警 webhook 显示为 "&lt;redacted: supply privately&gt;"。](/img/install-terminal-ui/review-template.svg)
 
 等效命令会按你所用的 shell 加引号：Windows 上为 PowerShell，其他系统上为 POSIX shell。它从不包含 `--ui`。其中包含你给出的参数和你在屏幕上做出的选择，每一项都写明取值，例如 `--compact=true`，并用 `--yes` 代替你的批准；保留默认值的设置不会出现。运行模板之前，请先把每个 `<...>` 占位符替换为实际值；请以私密方式提供凭据，例如从文件或密钥管理器读取，而不要在会被 shell 历史记录保存的地方直接输入。
 

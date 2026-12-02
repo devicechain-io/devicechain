@@ -201,7 +201,7 @@ seguridad, las advertencias y dónde se guardará el estado del clúster. Tambi�
 plan. Una credencial como un webhook de alertas solo aparece en él como un marcador, y el comando se
 marca entonces como plantilla.
 
-![La pantalla de revisión para un clúster existente: el plan, dos advertencias y un comando equivalente marcado como plantilla, en el que el webhook de alertas se lee "<redacted: supply privately>".](/img/install-terminal-ui/review-template.svg)
+![La pantalla de revisión para un clúster existente: el plan, dos advertencias y un comando equivalente marcado como plantilla, en el que el webhook de alertas se lee "&lt;redacted: supply privately&gt;".](/img/install-terminal-ui/review-template.svg)
 
 El comando equivalente se escribe entre comillas para el shell en el que estás: PowerShell en
 Windows y un shell POSIX en los demás casos. Nunca contiene `--ui`. Incluye las opciones que diste y
