@@ -501,7 +501,7 @@ func TestInstallGoldenChild(t *testing.T) {
 	}
 	var sc *installScenario
 	for _, list := range [][]installScenario{installScenarios, installCheckScenarios, bootstrapScenarios, installUIScenarios(),
-		bootstrapUIScenarios()} {
+		bootstrapUIScenarios(), {jsonTUIRefusalScenario}} {
 		for i := range list {
 			if list[i].name == name {
 				sc = &list[i]

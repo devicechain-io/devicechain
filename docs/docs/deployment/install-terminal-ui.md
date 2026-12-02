@@ -29,16 +29,19 @@ cluster has terminal UI of its own: see
 | Value | What you get |
 | --- | --- |
 | `plain` (the default) | The text output `dcctl install` has always printed. |
-| `tui` | The terminal UI, when stdin, stdout and stderr are all an interactive terminal. Otherwise plain output, unchanged. |
+| `tui` | The terminal UI when available, or plain output with a one-line notice on stderr. |
 | `auto` | The terminal UI on an interactive terminal, and plain output everywhere else, including with `--yes` or `--dev`. |
 
 Even with `--ui=tui`, you get plain output, with no escape sequences and no new prompts, when:
 
 - stdin, stdout or stderr is redirected to a file or a pipe;
-- the `CI` environment variable is set;
-- `TERM` is empty or `dumb` (on Linux and macOS);
+- the `CI` environment variable has a nonempty value;
+- `TERM` is `dumb`, or is empty or unset on Linux and macOS;
 - the Windows console cannot process virtual-terminal sequences (legacy console host);
 - you pass `--dry-run`, which always prints today's rehearsal output.
+
+For an explicit `--ui=tui` request, dcctl prints one line to stderr explaining why it is
+continuing with plain output.
 
 With `--ui=tui --yes`, or `--ui=tui --dev`, the terminal UI shows **progress only**: there are no
 screens to choose or review, nothing waits for you, and it exits when the install ends.
@@ -234,8 +237,9 @@ whatever the default becomes.
 
 On Windows the terminal UI needs a console that processes virtual-terminal sequences: Windows
 Terminal, or the console host of current Windows 10 and 11, with PowerShell or `cmd`. It needs no
-Bash, WSL or other tools. On a legacy console it falls back to plain output. On every exit,
-including Ctrl+C and errors, the console's modes are put back as they were.
+Bash, WSL or other tools. On a legacy console, `--ui=tui` prints one line to stderr about
+missing virtual-terminal support and continues with plain output. On every exit, including
+Ctrl+C and errors, the console's modes are put back as they were.
 
 ## Exit status {#exit-status}
 
