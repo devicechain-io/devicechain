@@ -3,7 +3,7 @@
 
 import { describe, expect, it } from 'vitest';
 
-import { CURRENT_SCHEMA_VERSION, DashboardDefinitionError, parseDashboardDefinition, serializeDefinition } from './index';
+import { CURRENT_SCHEMA_VERSION, PALETTE_SCHEMA_VERSION, DashboardDefinitionError, parseDashboardDefinition, serializeDefinition } from './index';
 
 const doc = (schemaVersion: number) => ({
   schemaVersion,
@@ -29,7 +29,7 @@ function thrownBy(fn: () => unknown): unknown {
 
 describe('a board saved by a newer version', () => {
   it('is refused with the stable code and the version it found', () => {
-    const newer = CURRENT_SCHEMA_VERSION + 1;
+    const newer = PALETTE_SCHEMA_VERSION + 1;
     const e = thrownBy(() => parseDashboardDefinition(doc(newer)));
     // The long-standing class, so a caller that knows nothing of the code still refuses it.
     expect(e).toBeInstanceOf(DashboardDefinitionError);
@@ -39,7 +39,7 @@ describe('a board saved by a newer version', () => {
   });
 
   it('is refused by any version above the current one, a fractional one included', () => {
-    for (const v of [CURRENT_SCHEMA_VERSION + 0.5, CURRENT_SCHEMA_VERSION + 100]) {
+    for (const v of [CURRENT_SCHEMA_VERSION + 0.5, PALETTE_SCHEMA_VERSION + 100]) {
       expect((thrownBy(() => parseDashboardDefinition(doc(v))) as DashboardDefinitionError).code).toBe('schemaTooNew');
     }
   });

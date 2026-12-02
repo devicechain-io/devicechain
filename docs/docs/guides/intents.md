@@ -4,7 +4,32 @@ title: Read and change intents
 
 # Read and change intents
 
-**Preview.** Read intents with `dcctl intent list`, `get TOKEN` and `versions TOKEN`, and change them with `create`, `edit`, `publish`, `rollback`, `suspend`, `resume` and `retire`. Intents are managed through GraphQL and `dcctl`, command line only. These commands require the automation area to be enabled. Intents observe and report what they would change and never act on devices in this release.
+**Preview.** Read intents with `dcctl intent list`, `get TOKEN` and `versions TOKEN`, and change them with `create`, `edit`, `publish`, `rollback`, `suspend`, `resume` and `retire`. Intents are managed through GraphQL and `dcctl`, command line only. These commands require the automation area to be enabled. Intents observe and report what they would change; in this release they do not write to devices. To run the area they live in, see [Running the automation area](../deployment/automation-area.md).
+
+## What an intent is, and is not {#what-an-intent-is}
+
+An intent declares one configuration value that the devices of a published dynamic group should hold, for example `mode` = `eco` for the group `quay-lamps` at version 3. It is stored with the spec, its published versions and a record of who changed it.
+
+In this release an intent:
+
+- is checked when you publish it, against the target group and against every other live intent on the same key and class;
+- is stored as `SHADOW` after publishing, where it is meant to be observed and reported on;
+- does not write to devices, does not create bulk changes, and does not reach `ACTIVE`; `automationInfo` reports `activationServed: false`;
+- is read and changed by a person, never by an agent or a service token.
+
+Its target is a count of devices in the **desired record**: the configuration DeviceChain holds, not the device's reported state.
+
+| Lifecycle | Meaning | How it is entered |
+| --- | --- | --- |
+| `DRAFT` | Being written; observes nothing. | `create`; `edit` changes the draft and keeps the state. |
+| `SHADOW` | Published; observed and reported on, not acted on. | `publish`, `rollback`, or `resume` from `SUSPENDED`. |
+| `SUSPENDED` | Stopped by a person, with an optional note. | `suspend` from `SHADOW`. |
+| `RETIRED` | Ended for good; its token is never reused in the tenant. | `retire`. |
+| `ACTIVE` | Would act on devices. | No intent can reach it in this release. |
+
+`edit` is allowed in `DRAFT`, `SHADOW` and `SUSPENDED`. `publish` works from `DRAFT` and `SHADOW`, `rollback` from `SHADOW` only, and both are refused `NOT_IN_STATE` from `SUSPENDED`: resume first. `retire` works from any state that is not already `RETIRED`.
+
+The usual path is `create`, `edit` until the draft is right, `publish`, then `suspend` and `resume` around maintenance, `rollback` to publish an earlier version again as the next one, and `retire` when it is no longer wanted.
 
 ## Access {#access}
 
@@ -135,4 +160,4 @@ Two live intents may not hold the same configuration key on the same class for a
 An intent that reaches `SHADOW` is not acting on devices in this release, and `lifecycle` never becomes `ACTIVE`.
 
 
-See the [command reference](../reference/dcctl.md#dcctl-intent) and [Preview policy](../deployment/versioning-policy.md#compatibility-surfaces).
+See [Running the automation area](../deployment/automation-area.md) for enabling the area, its database login and broker check, the bulk-change alert, and `dcctl disable-area`. See the [command reference](../reference/dcctl.md#dcctl-intent) and [Preview policy](../deployment/versioning-policy.md#compatibility-surfaces).

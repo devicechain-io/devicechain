@@ -24,6 +24,7 @@
 import { DENSITY_SCALE, SPACE_TOKEN_PX, type CanvasDensity } from '@devicechain/dashboards';
 import type { CSSProperties } from 'react';
 
+import { operatorThemeCss } from './operator-theme';
 import { severityTokenCss } from './severity';
 import { strictCspEnabled } from './strict-csp';
 
@@ -111,4 +112,14 @@ export function WidgetTokenStyles() {
   // (once per distinct CSS per page), so a repeated or discarded render does no harm.
   if (strictCspEnabled() && adoptTokenCss(css)) return <></>;
   return <style data-dc-tokens="">{css}</style>;
+}
+
+// The operator palette's stylesheet (./operator-theme), injected the same way and at the same zero
+// specificity: every rule is keyed on OPERATOR_THEME_CLASS, so it is inert until an element
+// carries that class, and a host rule for the same class wins. The renderer mounts it only for a
+// board drawn in the operator palette.
+export function OperatorThemeStyles() {
+  const css = operatorThemeCss({ hostWins: true });
+  if (strictCspEnabled() && adoptTokenCss(css)) return <></>;
+  return <style data-dc-operator-theme="">{css}</style>;
 }

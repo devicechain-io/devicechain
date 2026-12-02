@@ -290,12 +290,26 @@ shown.
 
 ### Events
 
-**Events** lists the 10 most recent events the device sent.
+**Events** is the device's stored event history, newest first, 25 to a page. Above the table you
+can narrow it:
+
+- **Time range**: the last hour, 24 hours, 7 days or 30 days, all time, or a custom range. A custom
+  range includes both ends, and its **To** covers the whole minute it names. Times are in your time
+  zone.
+- **Event types**: select one or more types, such as **Alert** or **Location**. **All types**
+  clears the selection.
+- **Recorded against**: choose **Asset**, **Area**, **Customer** or **Group** and enter its token to
+  see only the events recorded while the device was assigned to that entity.
+
+Pages are read up to the moment you chose the range, so new events do not shift the rows while you
+page through them. Select **Refresh** to include events that arrived since. Changing any filter
+returns to the first page.
 
 <GuideShot id="device-detail-events" alt="The Events tab: a table with the columns Occurred, Type and Source. Ten rows each show the type Measurement and the source http1, with the times hidden in this screenshot. Below it reads 'Showing the 10 most recent events.'" />
 
 Each row shows when the event occurred, its type (such as **Measurement**) and the source it
-arrived through. For a longer history, use a dashboard.
+arrived through. **Monitor → Event history** searches the same way across every device you
+can read, with a filter for one device.
 
 ### Alarms
 

@@ -36,6 +36,7 @@ import {
   resolvePlacement,
   canHostRelative,
   DEFAULT_CANVAS_DENSITY,
+  DEFAULT_CANVAS_PALETTE,
   deleteWidget,
   formatSpan,
   gutterPx,
@@ -62,7 +63,15 @@ import {
   type WidgetDataSource,
   type WidgetInstance,
 } from '@devicechain/dashboards';
-import { densityScale, tokenStyle, WidgetDensityProvider, WidgetFrameStyleProvider } from '@devicechain/widget-sdk';
+import {
+  densityScale,
+  OPERATOR_THEME_CLASS,
+  OperatorThemeStyles,
+  tokenStyle,
+  WidgetDensityProvider,
+  WidgetFrameStyleProvider,
+  WidgetThemeRootProvider,
+} from '@devicechain/widget-sdk';
 import { ConnectedWidget, WidgetSubjectProvider, resolveWidgets, widgetSubjectLabel } from '@devicechain/widgets';
 import { defaultWidgetRegistry, type EditorWidgetRegistry } from './widgetRegistry';
 import { Button } from '@/components/ui/button';
@@ -245,6 +254,10 @@ export function DashboardCanvas({
   // show at: the frame's header thresholds and every fitted readout depend on it. The gutters
   // and padding scale with it too.
   const scale = densityScale(definition.canvas.density);
+  // The authored palette, applied as the viewer applies it: the operator palette is scoped to the
+  // board element, which is then the widgets' theme root (so a chart resolves its greys there).
+  const operator = definition.canvas.palette === 'operator';
+  const [paletteEl, setPaletteEl] = useState<HTMLDivElement | null>(null);
   const gutter = gutterPx(grid, scale);
   const pad = paddingPx(grid, scale);
   // The live cell at the current canvas width, the same math the viewer's CSS does: the grid's
@@ -657,8 +670,12 @@ export function DashboardCanvas({
         {announcement}
       </div>
       <div
+        ref={setPaletteEl}
         data-density={definition.canvas.density ?? DEFAULT_CANVAS_DENSITY}
+        data-palette={definition.canvas.palette ?? DEFAULT_CANVAS_PALETTE}
+        className={operator ? OPERATOR_THEME_CLASS : undefined}
         style={{
+          ...(operator ? { backgroundColor: 'hsl(var(--background))', color: 'hsl(var(--foreground))' } : {}),
           width: '100%',
           maxWidth,
           // The extra room on top is the editor's, not the board's: it is where the selected
@@ -669,6 +686,8 @@ export function DashboardCanvas({
         }}
       >
         <div ref={contentRef} style={{ position: 'relative', width: '100%', minHeight: contentHeight }}>
+          {operator && <OperatorThemeStyles />}
+          <WidgetThemeRootProvider root={operator ? (paletteEl ?? undefined) : undefined}>
           <WidgetDensityProvider scale={scale}>
             {ghost && (
               <div
@@ -797,6 +816,7 @@ export function DashboardCanvas({
               {guides}
             </svg>
           </WidgetDensityProvider>
+          </WidgetThemeRootProvider>
         </div>
       </div>
     </div>

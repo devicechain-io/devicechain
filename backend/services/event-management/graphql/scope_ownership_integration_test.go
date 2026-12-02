@@ -165,7 +165,7 @@ func TestEventsVisibleForTheOwnershipPeriod(t *testing.T) {
 	// events: the base envelopes, as their occurred times.
 	events := func(ctx context.Context, anchor *EventAnchorInput) []string {
 		t.Helper()
-		found, err := r.Events(ctx, page(anchor))
+		found, err := r.Events(ctx, EventsArgs{Criteria: page(anchor).Criteria})
 		require.NoError(t, err)
 		out := []string{}
 		for _, e := range found.Results() {
@@ -269,7 +269,7 @@ func TestEventsVisibleForTheOwnershipPeriod(t *testing.T) {
 	// by its own anchor still finds its rows (the control that the filter itself works).
 	globexAnchor := &EventAnchorInput{Type: "customer", Token: "globex"}
 	acmeAnchor := &EventAnchorInput{Type: "customer", Token: "acme"}
-	_, err := r.Events(acme, page(globexAnchor))
+	_, err := r.Events(acme, EventsArgs{Criteria: page(globexAnchor).Criteria})
 	assert.ErrorIs(t, err, auth.ErrForbidden, "events: Acme filtering by Globex")
 	_, err = r.MeasurementEvents(acme, page(globexAnchor))
 	assert.ErrorIs(t, err, auth.ErrForbidden, "measurementEvents: Acme filtering by Globex")

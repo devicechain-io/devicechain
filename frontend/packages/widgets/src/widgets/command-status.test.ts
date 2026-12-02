@@ -10,7 +10,9 @@
 import { describe, expect, it } from 'vitest';
 import { COMMAND_STATUSES, isTerminalCommandStatus } from '@devicechain/dashboards';
 
-import { commandStatusColor, commandStatusLabel, isTerminalStatus } from './command-status';
+import { OPERATOR_COMMAND_INK } from '@devicechain/widget-sdk';
+
+import { commandStatusColor, commandStatusInk, commandStatusLabel, isTerminalStatus } from './command-status';
 
 // The fallback in command-status.ts. Duplicated here deliberately: the test needs to know
 // the colour a FORGOTTEN status would render as, which is exactly what must not be
@@ -90,5 +92,33 @@ describe('commandStatusLabel', () => {
     expect(commandStatusLabel('HELD')).toBe('Held');
     expect(commandStatusLabel('PARKED')).toBe('Parked');
     expect(commandStatusLabel('CANCELLED')).toBe('Cancelled');
+  });
+});
+
+// The ink a widget draws a status in: the palette's `--dc-command-<status>` when it defines one,
+// with the fixed colour as the fallback, so the standard palette draws exactly what it always did.
+describe('commandStatusInk', () => {
+  it('falls back to the fixed colour for every status, known or not', () => {
+    for (const status of [...COMMAND_STATUSES, 'SOMETHING_NEW']) {
+      const ink = commandStatusInk(status);
+      expect(ink.endsWith(`, ${commandStatusColor(status)})`), ink).toBe(true);
+    }
+    expect(commandStatusInk('SOMETHING_NEW')).toBe(`var(--dc-command-unknown, ${UNKNOWN_FALLBACK})`);
+  });
+
+  it('names a variable the operator palette defines, for every status the platform emits', () => {
+    for (const status of COMMAND_STATUSES) {
+      const name = /^var\(--dc-command-([a-z]+),/.exec(commandStatusInk(status))?.[1];
+      expect(name, status).toBe(status.toLowerCase());
+      expect(OPERATOR_COMMAND_INK[name!], `operator ink for ${status}`).toBeDefined();
+    }
+    expect(OPERATOR_COMMAND_INK.unknown).toBeDefined();
+  });
+
+  it('keeps a normal outcome grey and a failure a severity in the operator palette', () => {
+    expect(OPERATOR_COMMAND_INK.successful).not.toMatch(/--sev-/);
+    expect(OPERATOR_COMMAND_INK.queued).not.toMatch(/--sev-/);
+    expect(OPERATOR_COMMAND_INK.failed).toBe('hsl(var(--sev-critical))');
+    expect(OPERATOR_COMMAND_INK.held).not.toBe(OPERATOR_COMMAND_INK.parked);
   });
 });

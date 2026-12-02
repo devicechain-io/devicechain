@@ -184,8 +184,8 @@ sus atributos, como todos los dispositivos de una región.
 
 ### Qué ve un usuario de cliente {#what-a-customer-user-sees}
 
-La barra lateral de un usuario de cliente contiene solo **Inicio**, **Paneles**, **Alarmas** y
-**Dispositivos**, y en ellas:
+La barra lateral de un usuario de cliente contiene solo **Inicio**, **Paneles**, **Alarmas**,
+**Historial de eventos** y **Dispositivos**, y en ellas:
 
 - **Dispositivos** lista los dispositivos asignados ahora a sus clientes y los que están ahora en sus
   grupos. Un dispositivo que pasa a otro cliente, o que sale del grupo, sale de su lista de
@@ -195,6 +195,8 @@ La barra lateral de un usuario de cliente contiene solo **Inicio**, **Paneles**,
   registrados mientras el dispositivo pertenecía a uno de sus clientes, o estaba en uno de sus
   grupos: un cliente que recibe un dispositivo no ve su historial anterior, y un cliente que lo cede
   conserva el historial del tiempo en que fue suyo.
+- **Historial de eventos** busca los eventos de esos dispositivos con la misma regla: solo lo
+  registrado mientras un dispositivo pertenecía a uno de sus clientes o estaba en uno de sus grupos.
 - **Alarmas** lista las alarmas generadas en esos dispositivos mientras pertenecían a sus clientes o
   estaban en sus grupos. Un usuario de cliente puede reconocerlas y borrarlas si su rol lo permite.
 - **Paneles** lista los paneles publicados compartidos con sus clientes o grupos y abre su versión
