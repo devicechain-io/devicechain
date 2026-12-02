@@ -40,6 +40,7 @@ toolchain go1.27.4
 
 use (
 	./backend/admin/dc-broker-admin
+	./backend/broker/dc-mqtt5-frontend
 	./backend/broker/dc-nats-server
 	./backend/cli
 	./backend/core
@@ -63,12 +64,12 @@ use (
 	./backend/services/update-management
 	./backend/services/user-management
 	./backend/sims/dc-simulator
-	./backend/spike/mqtt5front
 	./backend/tools/apiprobe
 	./backend/tools/credguard
 	./backend/tools/docsgql
 	./backend/tools/drdrill
 	./backend/tools/migrationdiff
+	./backend/tools/mqtt5bench
 	./backend/tools/muxguard
 	./backend/tools/ocspresponder
 	./backend/tools/phaseguard

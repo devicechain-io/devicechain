@@ -10,11 +10,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/devicechain-io/dc-microservice/natsauth"
-	"github.com/devicechain-io/dc-mqtt5-frontend/frontend"
 	"github.com/eclipse/paho.golang/packets"
 	"github.com/eclipse/paho.golang/paho"
-	"github.com/nats-io/nats.go"
 	"github.com/stretchr/testify/require"
 )
 
@@ -130,27 +127,4 @@ func TestPreviewSubscriptionCap(t *testing.T) {
 	_, err = dev.Unsubscribe(ctx, &paho.Unsubscribe{Topics: []string{"preview/device/sub-0"}})
 	require.NoError(t, err)
 	previewSubscribe(t, dev, previewTopic, 0, false, nil)
-}
-
-func TestPreviewAuthorizationDoorRejectsPlaintextAndOtherPublishers(t *testing.T) {
-	api, _ := newDeviceManagement(t)
-	f := start(t, api)
-	fnc, err := f.broker.FrontendConn()
-	require.NoError(t, err)
-	t.Cleanup(fnc.Close)
-	_, err = fnc.Request(frontend.AuthorizeSubject, []byte("{}"), 200*time.Millisecond)
-	require.ErrorIs(t, err, nats.ErrTimeout)
-
-	denied := make(chan error, 1)
-	svc, err := nats.Connect(f.broker.Server.ClientURL(), nats.UserInfo(natsauth.ServiceUser, f.broker.Creds.ServicePassword),
-		nats.ErrorHandler(func(_ *nats.Conn, _ *nats.Subscription, err error) { denied <- err }))
-	require.NoError(t, err)
-	t.Cleanup(svc.Close)
-	require.NoError(t, svc.Publish(frontend.AuthorizeSubject, []byte("{}")))
-	select {
-	case err := <-denied:
-		require.ErrorContains(t, err, "Permissions Violation")
-	case <-time.After(5 * time.Second):
-		t.Fatal("broker did not reject service publish to the authorizer")
-	}
 }

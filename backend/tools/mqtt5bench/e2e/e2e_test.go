@@ -1,7 +1,7 @@
 // Copyright The DeviceChain Authors
 // SPDX-License-Identifier: Apache-2.0
 
-package frontend_test
+package e2e_test
 
 import (
 	"context"
@@ -15,11 +15,13 @@ import (
 	"github.com/devicechain-io/dc-device-management/model"
 	dmtest "github.com/devicechain-io/dc-device-management/test"
 	dcgraphql "github.com/devicechain-io/dc-microservice/graphql"
+	"github.com/devicechain-io/dc-microservice/messaging"
+	"github.com/devicechain-io/dc-microservice/natsauth"
 	"github.com/devicechain-io/dc-microservice/rdb"
 	putest "github.com/devicechain-io/dc-microservice/rdb/partialupdatetest"
 	dctest "github.com/devicechain-io/dc-microservice/test"
+	"github.com/devicechain-io/dc-mqtt5-bench/rig"
 	"github.com/devicechain-io/dc-mqtt5-frontend/frontend"
-	"github.com/devicechain-io/dc-mqtt5-frontend/rig"
 	"github.com/eclipse/paho.golang/paho"
 	paho3 "github.com/eclipse/paho.mqtt.golang"
 	"github.com/nats-io/nats.go"
@@ -265,4 +267,29 @@ func TestPipelinedPublishesAllAckPromptly(t *testing.T) {
 	}
 	assert.Less(t, time.Since(start), 4*time.Second, "an ack was held to the timeout")
 	assert.Equal(t, before+n, streamCount(t, f.js, f.capture))
+}
+
+// Only the listener's login may publish on the door, and a request that is not sealed to the
+// responder gets no answer.
+func TestAuthorizationDoorRejectsPlaintextAndOtherPublishers(t *testing.T) {
+	api, _ := newDeviceManagement(t)
+	f := start(t, api)
+	fnc, err := f.broker.FrontendConn()
+	require.NoError(t, err)
+	t.Cleanup(fnc.Close)
+	_, err = fnc.Request(messaging.MQTT5AuthorizeSubject(rig.Instance), []byte("{}"), 200*time.Millisecond)
+	require.ErrorIs(t, err, nats.ErrTimeout)
+
+	denied := make(chan error, 1)
+	svc, err := nats.Connect(f.broker.Server.ClientURL(), nats.UserInfo(natsauth.ServiceUser, f.broker.Creds.ServicePassword),
+		nats.ErrorHandler(func(_ *nats.Conn, _ *nats.Subscription, err error) { denied <- err }))
+	require.NoError(t, err)
+	t.Cleanup(svc.Close)
+	require.NoError(t, svc.Publish(messaging.MQTT5AuthorizeSubject(rig.Instance), []byte("{}")))
+	select {
+	case err := <-denied:
+		require.ErrorContains(t, err, "Permissions Violation")
+	case <-time.After(5 * time.Second):
+		t.Fatal("broker did not reject service publish to the authorizer")
+	}
 }

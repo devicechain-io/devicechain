@@ -215,3 +215,10 @@ func (s *Server) unregister(c *conn) {
 func bufioPair(nc net.Conn) (*bufio.Reader, *bufio.Writer) {
 	return bufio.NewReaderSize(nc, 16<<10), bufio.NewWriterSize(nc, 16<<10)
 }
+
+// Connections is how many sockets the replica holds open, authenticated or not.
+func (s *Server) Connections() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return len(s.sockets)
+}

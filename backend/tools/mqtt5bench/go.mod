@@ -1,17 +1,15 @@
-module github.com/devicechain-io/dc-mqtt5-frontend
+module github.com/devicechain-io/dc-mqtt5-bench
 
 go 1.27.0
 
 require (
 	github.com/devicechain-io/dc-device-management v0.0.0-00010101000000-000000000000
 	github.com/devicechain-io/dc-microservice v0.0.1
+	github.com/devicechain-io/dc-mqtt5-frontend v0.0.0-00010101000000-000000000000
 	github.com/eclipse/paho.golang v0.24.0
 	github.com/eclipse/paho.mqtt.golang v1.5.2
-	github.com/nats-io/jwt/v2 v2.8.3
 	github.com/nats-io/nats-server/v2 v2.15.3
 	github.com/nats-io/nats.go v1.56.0
-	github.com/nats-io/nkeys v0.4.17
-	github.com/rs/zerolog v1.35.1
 	github.com/stretchr/testify v1.12.1
 	golang.org/x/crypto v0.59.0
 )
@@ -53,12 +51,15 @@ require (
 	github.com/mattn/go-isatty v0.0.20 // indirect
 	github.com/minio/highwayhash v1.0.4 // indirect
 	github.com/munnerz/goautoneg v0.0.0-20191010083416-a7dc8b61c822 // indirect
+	github.com/nats-io/jwt/v2 v2.8.3 // indirect
+	github.com/nats-io/nkeys v0.4.17 // indirect
 	github.com/nats-io/nuid v1.0.1 // indirect
 	github.com/prometheus/client_golang v1.25.0 // indirect
 	github.com/prometheus/client_model v0.6.3 // indirect
 	github.com/prometheus/common v0.72.0 // indirect
 	github.com/prometheus/procfs v0.22.0 // indirect
 	github.com/remyoudompheng/bigfft v0.0.0-20230129092748-24d4a6f8daec // indirect
+	github.com/rs/zerolog v1.35.1 // indirect
 	github.com/stretchr/objx v0.5.3 // indirect
 	go.opentelemetry.io/auto/sdk v1.2.1 // indirect
 	go.opentelemetry.io/otel v1.47.0 // indirect
@@ -98,3 +99,5 @@ replace github.com/devicechain-io/dc-device-management => ../../services/device-
 replace github.com/devicechain-io/dc-event-sources => ../../services/event-sources
 
 replace github.com/devicechain-io/dc-k8s => ../../k8s
+
+replace github.com/devicechain-io/dc-mqtt5-frontend => ../../broker/dc-mqtt5-frontend

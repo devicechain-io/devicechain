@@ -9,6 +9,7 @@ package rig
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -33,8 +34,10 @@ const Instance = "inst-1"
 
 // FrontendUser is the front end's own broker login: callout-exempt like the service login, but
 // WITHOUT the service login's publish deny on the device namespace — the front end is what asserts
-// device identity now, as the gateway does.
-const FrontendUser = "dc_mqtt5"
+// device identity now, as the gateway does. The rig configures it with the permission block the
+// deployed login carries (natsauth.MQTT5FrontendPermissions), so every test through the rig also
+// proves that block is enough.
+var FrontendUser = natsauth.MQTT5FrontendUser
 
 // Options shape the broker.
 type Options struct {
@@ -82,7 +85,15 @@ func Start(o Options, api model.DeviceManagementApi) (*Broker, error) {
 	if err != nil {
 		return nil, err
 	}
-	deny := `"` + strings.Join(append(natsauth.ServicePublishDeny(), processor.FrontendAuthorizeSubject), `","`) + `"`
+	deny := `"` + strings.Join(append(natsauth.ServicePublishDeny(), messaging.MQTT5AuthorizeSubject(Instance)), `","`) + `"`
+	frontPerms, err := natsauth.MQTT5FrontendPermissions(Instance)
+	if err != nil {
+		return nil, err
+	}
+	frontPermsJSON, err := json.Marshal(frontPerms)
+	if err != nil {
+		return nil, err
+	}
 	conf := filepath.Join(o.Dir, "nats.conf")
 	body := fmt.Sprintf(`
 		host: "127.0.0.1"
@@ -95,7 +106,7 @@ func Start(o Options, api model.DeviceManagementApi) (*Broker, error) {
 		accounts {
 		  APP { jetstream: enabled, users: [
 		    {user: %q, password: %q, permissions: { publish: { deny: [%s] } }},
-		    {user: %q, password: %q}
+		    {user: %q, password: %q, permissions: %s}
 		  ] }
 		  SYS {}
 		}
@@ -105,7 +116,7 @@ func Start(o Options, api model.DeviceManagementApi) (*Broker, error) {
 		}
 	`, o.ClientPort, filepath.Join(o.Dir, "js"), o.MQTTPort,
 		natsauth.ServiceUser, string(svcHash), deny,
-		FrontendUser, string(frontHash),
+		FrontendUser, string(frontHash), frontPermsJSON,
 		creds.IssuerPublic, natsauth.ServiceUser, FrontendUser)
 	if err := os.WriteFile(conf, []byte(body), 0o600); err != nil {
 		return nil, err
@@ -174,12 +185,13 @@ func (b *Broker) CaptureStream(maxBytes int64) (string, error) {
 
 // FrontendConn opens the front end's broker connection.
 func (b *Broker) FrontendConn() (*nats.Conn, error) {
-	return nats.Connect(b.Server.ClientURL(), nats.UserInfo(FrontendUser, b.FrontendPass))
+	return nats.Connect(b.Server.ClientURL(), nats.UserInfo(FrontendUser, b.FrontendPass),
+		nats.CustomInboxPrefix(messaging.InboxPrefix(messaging.MQTT5FrontendPrincipal)))
 }
 
 // Authorizer builds the front-end side of the rig's sealed authorization channel.
 func (b *Broker) Authorizer(nc *nats.Conn) *frontend.CalloutAuthorizer {
-	return &frontend.CalloutAuthorizer{NC: nc, IssuerPublic: b.Creds.IssuerPublic, Account: "APP",
+	return &frontend.CalloutAuthorizer{NC: nc, Instance: Instance, IssuerPublic: b.Creds.IssuerPublic, Account: "APP",
 		Seal: b.frontendSeal, ResponderPublic: b.responderKey}
 }
 

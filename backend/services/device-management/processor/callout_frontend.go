@@ -8,6 +8,7 @@ import (
 	"errors"
 	"strings"
 
+	"github.com/devicechain-io/dc-microservice/messaging"
 	"github.com/devicechain-io/dc-microservice/natsauth"
 	"github.com/nats-io/jwt/v2"
 	"github.com/nats-io/nats.go"
@@ -15,7 +16,8 @@ import (
 	"github.com/rs/zerolog/log"
 )
 
-// FrontendAuthorizeSubject accepts sealed MQTT 5 preview authorization requests.
+// ServeFrontend's door (messaging.MQTT5AuthorizeSubject) accepts sealed MQTT 5 Preview
+// authorization requests.
 //
 // The broker sends its authorization request on $SYS.REQ.USER.AUTH, a subject no client may publish
 // to (TestNoClientInTheCalloutAccountCanPublishARequest), so a separate process cannot reuse that
@@ -28,8 +30,8 @@ import (
 //
 // Broker permissions must restrict publishing here to the front-end login. The responder
 // authenticates each sealed request against the configured front-end curve public key.
-const FrontendAuthorizeSubject = "dc.spike.mqtt5.authorize"
 
+// maxFrontendAuthRequestBytes bounds one sealed request before it is opened.
 const maxFrontendAuthRequestBytes = 1 << 20
 
 // frontendAuthQueue spreads front-end authorization requests across device-management replicas,
@@ -64,7 +66,7 @@ func (c *CalloutResponder) ServeFrontend(seed, frontendPublic string) (*nats.Sub
 	reply := func(msg *nats.Msg, r FrontendAuthReply) {
 		replyFrontend(msg, r, codec, frontendPublic)
 	}
-	return c.conn.QueueSubscribe(FrontendAuthorizeSubject, frontendAuthQueue, func(msg *nats.Msg) {
+	return c.conn.QueueSubscribe(messaging.MQTT5AuthorizeSubject(c.instanceId), frontendAuthQueue, func(msg *nats.Msg) {
 		if msg.Reply == "" || len(msg.Data) > maxFrontendAuthRequestBytes {
 			return
 		}

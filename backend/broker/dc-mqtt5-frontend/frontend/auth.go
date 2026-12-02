@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/devicechain-io/dc-microservice/messaging"
 	"github.com/devicechain-io/dc-microservice/natsauth"
 	"github.com/nats-io/jwt/v2"
 	"github.com/nats-io/nats.go"
@@ -34,10 +35,6 @@ type Authorizer interface {
 	Authorize(ctx context.Context, username string, password []byte, clientID string) (*Grant, error)
 }
 
-// AuthorizeSubject is device-management's front-end authorization door
-// (processor.FrontendAuthorizeSubject). Declared here too: the front end does not import the service.
-const AuthorizeSubject = "dc.spike.mqtt5.authorize"
-
 const maxAuthReplyBytes = 64 << 10
 
 type authRequest struct {
@@ -56,6 +53,7 @@ type authReply struct {
 // callout gets) and verifies the user JWT it returns before trusting a single permission in it.
 type CalloutAuthorizer struct {
 	NC              *nats.Conn
+	Instance        string // the instance whose door (messaging.MQTT5AuthorizeSubject) is asked
 	IssuerPublic    string // the callout issuer account public key (auth_callout.issuer)
 	Account         string // the audience the grant must name ("APP")
 	Seal            *natsauth.XKeyCodec
@@ -86,7 +84,7 @@ func (a *CalloutAuthorizer) Authorize(ctx context.Context, username string, pass
 	if err != nil {
 		return nil, fmt.Errorf("seal authorization request: %w", err)
 	}
-	msg, err := a.NC.RequestWithContext(ctx, AuthorizeSubject, sealed)
+	msg, err := a.NC.RequestWithContext(ctx, messaging.MQTT5AuthorizeSubject(a.Instance), sealed)
 	if err != nil {
 		return nil, fmt.Errorf("authorization request: %w", err)
 	}

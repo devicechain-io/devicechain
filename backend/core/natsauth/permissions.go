@@ -330,6 +330,9 @@ func controlGrant(g *grant, instance, area string) {
 	}
 	if area == calloutArea {
 		g.subscribe(AuthCalloutRequestSubject)
+		// The MQTT 5 Preview listener's door onto the same decision. Subscribing is all the
+		// responder needs: it answers on the requester's reply subject (allow_responses).
+		g.subscribe(messaging.MQTT5AuthorizeSubject(instance))
 	}
 	if area == gatewayNoticeArea {
 		g.publish(messaging.GatewayNoticesWildcard(instance))

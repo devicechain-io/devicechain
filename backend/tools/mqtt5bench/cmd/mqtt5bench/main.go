@@ -29,8 +29,8 @@ import (
 
 	"github.com/devicechain-io/dc-device-management/model"
 	"github.com/devicechain-io/dc-microservice/messaging"
+	"github.com/devicechain-io/dc-mqtt5-bench/rig"
 	"github.com/devicechain-io/dc-mqtt5-frontend/frontend"
-	"github.com/devicechain-io/dc-mqtt5-frontend/rig"
 	"github.com/nats-io/nats.go"
 )
 
