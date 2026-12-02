@@ -56,3 +56,15 @@ func TestVerifiedConnectivityLogsStructuredRedactedURL(t *testing.T) {
 		})
 	}
 }
+
+func TestRedactedNatsURLReportsOnlyTheAddressOfAnUnparseableURL(t *testing.T) {
+	// A '%' that is not a valid escape makes url.Parse fail; the credential must not survive
+	// into the fallback, and the operator still learns which broker it was.
+	got := redactedNatsURL("nats://tenant:s3cr%zzet@broker.internal:4222")
+	if strings.Contains(got, "s3cr") || strings.Contains(got, "tenant") {
+		t.Fatalf("redactedNatsURL leaked userinfo: %q", got)
+	}
+	if got != "broker.internal:4222" {
+		t.Fatalf("redactedNatsURL = %q, want the broker address", got)
+	}
+}
