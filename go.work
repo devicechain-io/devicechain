@@ -63,6 +63,7 @@ use (
 	./backend/services/update-management
 	./backend/services/user-management
 	./backend/sims/dc-simulator
+	./backend/spike/mqtt5front
 	./backend/tools/apiprobe
 	./backend/tools/credguard
 	./backend/tools/docsgql

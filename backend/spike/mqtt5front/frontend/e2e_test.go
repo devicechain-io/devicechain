@@ -1,0 +1,269 @@
+// Copyright The DeviceChain Authors
+// SPDX-License-Identifier: Apache-2.0
+
+package frontend_test
+
+import (
+	"context"
+	"fmt"
+	"net"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/devicechain-io/dc-device-management/model"
+	dmtest "github.com/devicechain-io/dc-device-management/test"
+	"github.com/devicechain-io/dc-mqtt5-frontend/frontend"
+	"github.com/devicechain-io/dc-mqtt5-frontend/rig"
+	dcgraphql "github.com/devicechain-io/dc-microservice/graphql"
+	"github.com/devicechain-io/dc-microservice/rdb"
+	putest "github.com/devicechain-io/dc-microservice/rdb/partialupdatetest"
+	dctest "github.com/devicechain-io/dc-microservice/test"
+	paho3 "github.com/eclipse/paho.mqtt.golang"
+	"github.com/eclipse/paho.golang/paho"
+	"github.com/nats-io/nats.go"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+const token1 = "e2e-access-token-0123456789abcdefghij" // an ACCESS_TOKEN credential id (the bearer)
+
+// newDeviceManagement is the REAL device-management model over SQLite, holding two devices and one
+// access-token credential for sensor-1.
+func newDeviceManagement(t *testing.T) (*model.Api, context.Context) {
+	tables := []any{&model.EntityGroupFacetRef{}, &model.Device{}, &model.DeviceType{}, &model.DeviceProfile{}, &model.DeviceProfileVersion{}, &model.AutomationReviewPolicy{}, &model.AutomationReviewPolicyChange{}, &model.AutomationReviewBreakGlass{},
+		&model.DeviceProfileActivation{}, &model.MetricDefinition{}, &model.CommandDefinition{}, &model.DetectionRule{},
+		&model.DetectionRuleScopeRef{}, &model.ProvisioningProfile{}, &model.DeviceCredential{}, &model.PendingSessionKick{}, &model.PendingRevocationKick{}, &model.PendingRevocationExpansion{}, &model.PendingRevocationExpansionSerial{}}
+	api := model.NewApi(&rdb.RdbManager{Database: putest.NewSQLiteDB(t, tables...)})
+	api.DeviceSecretKey = dmtest.DeviceSecretKey()
+	ctx := putest.TenantContext("acme")()
+	_, err := api.CreateDeviceType(ctx, &model.DeviceTypeCreateRequest{Token: "dt-a"})
+	require.NoError(t, err)
+	for _, d := range []string{"sensor-1", "sensor-2"} {
+		_, err = api.CreateDevice(ctx, &model.DeviceCreateRequest{Token: d, DeviceTypeToken: "dt-a"})
+		require.NoError(t, err)
+	}
+	_, err = api.CreateDeviceCredential(ctx, &model.DeviceCredentialCreateRequest{Token: "cred-1", DeviceToken: "sensor-1",
+		CredentialType: string(model.CredentialAccessToken), CredentialId: token1, Enabled: true})
+	require.NoError(t, err)
+	return api, ctx
+}
+
+type fixture struct {
+	broker  *rig.Broker
+	front   *frontend.Server
+	addr    string
+	capture string
+	js      nats.JetStreamContext
+}
+
+func start(t *testing.T, api model.DeviceManagementApi) *fixture {
+	t.Helper()
+	b, err := rig.Start(rig.Options{Dir: dctest.JetStreamStoreDir(t), MQTTPort: -1, ClientPort: -1}, api)
+	require.NoError(t, err)
+	t.Cleanup(b.Close)
+	capture, err := b.CaptureStream()
+	require.NoError(t, err)
+	fnc, err := b.FrontendConn()
+	require.NoError(t, err)
+	t.Cleanup(fnc.Close)
+	srv, err := frontend.New(frontend.DefaultConfig(), fnc, &frontend.CalloutAuthorizer{NC: fnc,
+		IssuerPublic: b.Creds.IssuerPublic, Account: "APP"})
+	require.NoError(t, err)
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	go func() { _ = srv.Serve(ln) }()
+	t.Cleanup(srv.Close)
+	js, err := b.Service.JetStream()
+	require.NoError(t, err)
+	return &fixture{broker: b, front: srv, addr: ln.Addr().String(), capture: capture, js: js}
+}
+
+// dial5 is an MQTT 5 device (Eclipse Paho's Go client) on addr.
+func dial5(t *testing.T, addr, username, clientID string, onMsg func(*paho.Publish)) (*paho.Client, error) {
+	t.Helper()
+	nc, err := net.DialTimeout("tcp", addr, 5*time.Second)
+	if err != nil {
+		return nil, err
+	}
+	cfg := paho.ClientConfig{Conn: nc}
+	if onMsg != nil {
+		cfg.OnPublishReceived = []func(paho.PublishReceived) (bool, error){func(r paho.PublishReceived) (bool, error) {
+			onMsg(r.Packet)
+			return true, nil
+		}}
+	}
+	c := paho.NewClient(cfg)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	if _, err := c.Connect(ctx, &paho.Connect{ClientID: clientID, KeepAlive: 30, CleanStart: true,
+		Username: username, UsernameFlag: true}); err != nil {
+		_ = nc.Close()
+		return nil, err
+	}
+	t.Cleanup(func() { _ = c.Disconnect(&paho.Disconnect{}) })
+	return c, nil
+}
+
+func publish1(t *testing.T, c *paho.Client, topic, payload string) byte {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	pr, err := c.Publish(ctx, &paho.Publish{QoS: 1, Topic: topic, Payload: []byte(payload)})
+	if pr == nil {
+		require.NoError(t, err, "no PUBACK at all")
+	}
+	return pr.ReasonCode
+}
+
+func streamCount(t *testing.T, js nats.JetStreamContext, stream string) uint64 {
+	t.Helper()
+	si, err := js.StreamInfo(stream)
+	require.NoError(t, err)
+	return si.State.Msgs
+}
+
+// 🔴 END TO END, through the real callout decision over the real device-management model.
+func TestMqtt5FrontEndEndToEnd(t *testing.T) {
+	api, ctx := newDeviceManagement(t)
+	f := start(t, api)
+	user := "acme:" + token1
+	id := rig.ClientID("acme", "sensor-1")
+	events := rig.Instance + "/acme/devices/sensor-1/events"
+
+	var mu sync.Mutex
+	var got []string
+	dev, err := dial5(t, f.addr, user, id, func(p *paho.Publish) {
+		mu.Lock()
+		got = append(got, p.Topic+"="+string(p.Payload))
+		mu.Unlock()
+	})
+	require.NoError(t, err, "the control: a device with its own access token and client id connects over MQTT 5")
+
+	// (b)+(c): the device topic maps to the gateway's subject, and the PUBACK follows the stream's ack.
+	before := streamCount(t, f.js, f.capture)
+	require.Equal(t, byte(0), publish1(t, dev, events, `{"readings":[]}`))
+	require.Equal(t, before+1, streamCount(t, f.js, f.capture), "a successful PUBACK means the capture stream holds it")
+	m, err := f.js.GetLastMsg(f.capture, rig.Instance+".acme.devices.sensor-1.events")
+	require.NoError(t, err)
+	assert.Equal(t, `{"readings":[]}`, string(m.Data))
+
+	// Another device's topic: refused on the wire (0x87), and nothing stored.
+	assert.Equal(t, byte(0x87), publish1(t, dev, rig.Instance+"/acme/devices/sensor-2/events", "x"))
+	assert.Equal(t, before+1, streamCount(t, f.js, f.capture))
+
+	// A granted subject NO stream captures: no durable copy, so no positive PUBACK (0x80).
+	assert.Equal(t, byte(0x80), publish1(t, dev, rig.Instance+"/acme/command-responses/sensor-1", "{}"),
+		"a PUBACK without a durable copy would be a lie")
+
+	// A full discard-new stream: 0x97 Quota exceeded, which tells the device to keep the message.
+	_, err = f.js.AddStream(&nats.StreamConfig{Name: "reports", Subjects: []string{rig.Instance + ".acme.device-reports.>"},
+		MaxMsgs: 1, Discard: nats.DiscardNew, Storage: nats.FileStorage})
+	require.NoError(t, err)
+	reports := rig.Instance + "/acme/device-reports/sensor-1"
+	assert.Equal(t, byte(0), publish1(t, dev, reports, "1"))
+	assert.Equal(t, byte(0x97), publish1(t, dev, reports, "2"))
+
+	// (d) downlink: its own command subject is granted, another device's is not.
+	sctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	sa, err := dev.Subscribe(sctx, &paho.Subscribe{Subscriptions: []paho.SubscribeOptions{
+		{Topic: rig.Instance + "/acme/device-commands/sensor-1", QoS: 1},
+		{Topic: rig.Instance + "/acme/device-commands/sensor-2", QoS: 0},
+	}})
+	if sa == nil {
+		require.NoError(t, err)
+	}
+	require.Equal(t, []byte{1, 0x87}, sa.Reasons)
+	require.NoError(t, f.broker.Service.Publish(rig.Instance+".acme.device-commands.sensor-2", []byte("not yours")))
+	require.NoError(t, f.broker.Service.Publish(rig.Instance+".acme.device-commands.sensor-1", []byte(`{"name":"reboot"}`)))
+	require.Eventually(t, func() bool {
+		mu.Lock()
+		defer mu.Unlock()
+		return len(got) == 1
+	}, 5*time.Second, 20*time.Millisecond)
+	mu.Lock()
+	assert.Equal(t, []string{rig.Instance + `/acme/device-commands/sensor-1={"name":"reboot"}`}, got)
+	mu.Unlock()
+
+	// Refusals, each with the control above: wrong token, wrong client id, and a disabled device
+	// (the decision reads current state, as the broker's callout does).
+	_, err = dial5(t, f.addr, "acme:not-a-token-xxxxxxxxxxxxxxxxxxxxxxxx", id+":x", nil)
+	assert.Error(t, err)
+	_, err = dial5(t, f.addr, user, rig.ClientID("acme", "sensor-2"), nil)
+	assert.Error(t, err)
+	_, err = api.UpdateDevice(ctx, "sensor-1", &model.DeviceUpdateRequest{Enabled: dcgraphql.OptionalBoolOf(false)})
+	require.NoError(t, err)
+	_, err = dial5(t, f.addr, user, id+":again", nil)
+	assert.Error(t, err, "a disabled device connected")
+	_, err = api.UpdateDevice(ctx, "sensor-1", &model.DeviceUpdateRequest{Enabled: dcgraphql.OptionalBoolOf(true)})
+	require.NoError(t, err)
+	_, err = dial5(t, f.addr, user, id+":again", nil)
+	assert.NoError(t, err, "control: re-enabled, it connects")
+}
+
+// The same device on the 3.1.1 gateway, beside it: 3.1.1 works there and MQTT 5 is refused, which
+// is the gap this front end exists to close. And a 3.1.1 client on the front end is told why.
+func TestCoexistenceWithTheNatsGateway(t *testing.T) {
+	api, _ := newDeviceManagement(t)
+	f := start(t, api)
+	port, err := f.broker.MQTTPort()
+	require.NoError(t, err)
+	gw := fmt.Sprintf("127.0.0.1:%d", port)
+	user := "acme:" + token1
+	id := rig.ClientID("acme", "sensor-1")
+
+	o := paho3.NewClientOptions().AddBroker("tcp://" + gw).SetClientID(id + ":v3").SetUsername(user).
+		SetAutoReconnect(false).SetConnectRetry(false)
+	c3 := paho3.NewClient(o)
+	tok := c3.Connect()
+	require.True(t, tok.WaitTimeout(10*time.Second))
+	require.NoError(t, tok.Error(), "control: the same device connects to the 3.1.1 gateway")
+	before := streamCount(t, f.js, f.capture)
+	pt := c3.Publish(rig.Instance+"/acme/devices/sensor-1/events", 1, false, `{"via":"gateway"}`)
+	require.True(t, pt.WaitTimeout(10*time.Second))
+	require.NoError(t, pt.Error())
+	require.Eventually(t, func() bool { return streamCount(t, f.js, f.capture) == before+1 }, 5*time.Second, 20*time.Millisecond,
+		"the gateway's copy and the front end's land in the same capture stream")
+	c3.Disconnect(100)
+
+	_, err = dial5(t, gw, user, id+":v5", nil)
+	require.Error(t, err, "nats-server's gateway speaks 3.1.1 only")
+	t.Logf("MQTT 5 against the NATS gateway: %v", err)
+
+	o2 := paho3.NewClientOptions().AddBroker("tcp://" + f.addr).SetClientID(id + ":v3b").SetUsername(user).
+		SetAutoReconnect(false).SetConnectRetry(false).SetProtocolVersion(4)
+	c := paho3.NewClient(o2)
+	tok = c.Connect()
+	require.True(t, tok.WaitTimeout(10*time.Second))
+	require.Error(t, tok.Error())
+	assert.True(t, strings.Contains(strings.ToLower(tok.Error().Error()), "protocol"), tok.Error().Error())
+}
+
+// Pipelining: many QoS 1 PUBLISHes in flight on one connection, every PUBACK successful and none
+// held to the ack timeout (an ack loop that loses a settled future stalls here for 5 s each).
+func TestPipelinedPublishesAllAckPromptly(t *testing.T) {
+	api, _ := newDeviceManagement(t)
+	f := start(t, api)
+	dev, err := dial5(t, f.addr, "acme:"+token1, rig.ClientID("acme", "sensor-1"), nil)
+	require.NoError(t, err)
+	before := streamCount(t, f.js, f.capture)
+	const n = 500
+	start := time.Now()
+	var wg sync.WaitGroup
+	codes := make([]byte, n)
+	for i := 0; i < n; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			codes[i] = publish1(t, dev, rig.Instance+"/acme/devices/sensor-1/events", fmt.Sprintf(`{"i":%d}`, i))
+		}(i)
+	}
+	wg.Wait()
+	for i, c := range codes {
+		require.Equalf(t, byte(0), c, "publish %d", i)
+	}
+	assert.Less(t, time.Since(start), 4*time.Second, "an ack was held to the timeout")
+	assert.Equal(t, before+n, streamCount(t, f.js, f.capture))
+}
