@@ -54,12 +54,13 @@ A reading from a `STRING` metric is text, so `get_latest_measurements` and `quer
 - `list_intents` returns a page of intents, newest first. Use `lifecycle` to filter by `DRAFT`, `SHADOW`, `ACTIVE`, `SUSPENDED` or `RETIRED`.
 - `get_intent` looks up an intent by `token` and returns its lifecycle, draft details and `publishedVersion`, the current published version number when there is one.
 - `get_intent_versions` returns a page of an intent's published versions by `token`, newest first, with the published specs under `untrusted`.
+- `get_intent_shadow_report` returns the measured window, recorded plans, would-be bulk changes and device lines, refusal counts by code, time in each would-be status, owner-standing changes, and the current uninterrupted time in `SHADOW` when applicable. Its counts come from the desired configuration record. The report describes changes the intent would have made during shadow evaluation.
 
-Pages start at 1 and default to 25 records, with a maximum of 100. The tools report when the automation area is disabled. An administrator must register the MCP client for the `intents` OAuth scope. The client requests `read-only intents`, and the caller needs tenant-wide `intent:read` permission.
+For a shadow report, pass the intent `token` and an inclusive `from` timestamp in RFC 3339. The optional exclusive `to` timestamp uses the same format and must be after `from`. Omit `to` to end at the time of the answer, with `from` before that time. The measured window is bounded by the intent's creation and the time of the answer. Request a shorter window if it contains more than 20,000 recorded status and lifecycle changes.
+
+List pages start at 1 and default to 25 records, with a maximum of 100. The tools report when the automation area is disabled. An administrator must register the MCP client for the `intents` OAuth scope. The client requests `read-only intents`, and the caller needs tenant-wide `intent:read` permission.
 
 If a client automatically requests every advertised scope, add `intents` to its OAuth registration before reauthorizing it.
-
-{/* TODO(get_intent_shadow_report): Add this tool to the list once shadow evaluation and its report are available. */}
 
 There is no generic "run this GraphQL query" tool. Sensitive reads — credentials, the audit trail, notification recipients, provisioning secrets — are deliberately left out of the tool set.
 

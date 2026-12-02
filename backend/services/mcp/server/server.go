@@ -332,6 +332,13 @@ func registerTools(s *mcp.Server, t *Tools) *Catalog {
 		Exposure: ExposureIntents, Scale: ScalePage,
 		Discloses: "a page of the named intent's published configurations, version numbers and publishers",
 	}, t.GetIntentVersions)
+	register(s, c, &mcp.Tool{
+		Name:        "get_intent_shadow_report",
+		Description: "Preview. Read a shadow evaluation report for one automation intent. Pass RFC 3339 timestamps for from (inclusive) and optional to (exclusive). Omit to to end at the time of the answer. Returns would-be changes based on the desired configuration record. Requires the intents OAuth scope and tenant-wide intent:read.",
+	}, ToolRisk{
+		Exposure: ExposureIntents, Scale: ScaleWindow,
+		Discloses: "the named intent's retained shadow evaluation counts, would-be status durations and owner-standing changes over a window of up to 20,000 recorded status and lifecycle changes",
+	}, t.GetIntentShadowReport)
 	return c
 }
 

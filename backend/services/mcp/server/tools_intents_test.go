@@ -96,11 +96,14 @@ func TestIntentToolsExplainWhenAutomationIsNotEnabled(t *testing.T) {
 		return nil, &net.DNSError{Name: req.URL.Hostname(), IsNotFound: true}
 	})
 	cs, _ := servedToolSessionWithScopes(t, gql, "read-only intents", []string{"intent:read"})
-	for _, name := range []string{"list_intents", "get_intent", "get_intent_versions"} {
+	for _, name := range []string{"list_intents", "get_intent", "get_intent_versions", "get_intent_shadow_report"} {
 		t.Run(name, func(t *testing.T) {
 			args := map[string]any{}
 			if name != "list_intents" {
 				args["token"] = "weather"
+			}
+			if name == "get_intent_shadow_report" {
+				args["from"] = "2026-08-01T00:00:00Z"
 			}
 			res, err := cs.CallTool(t.Context(), &mcp.CallToolParams{Name: name, Arguments: args})
 			require.NoError(t, err)
