@@ -148,8 +148,10 @@ func TestRetryBufferOutageRecoveryAndAmbiguousAck(t *testing.T) {
 			}
 			first.done(errors.New("broker unavailable or ack lost"))
 			second := nextRetry(t, w)
-			firstDeadline, _ := first.ctx.Deadline()
-			secondDeadline, _ := second.ctx.Deadline()
+			firstDeadline, firstOK := first.ctx.Deadline()
+			secondDeadline, secondOK := second.ctx.Deadline()
+			require.True(t, firstOK, "first attempt must carry a deadline")
+			require.True(t, secondOK, "retry must carry a deadline")
 			expiry := b.entriesExpiryForTest(pub.Tenant)
 			assert.False(t, firstDeadline.After(expiry), "first attempt must fit the original lifetime")
 			assert.False(t, secondDeadline.After(expiry), "retry must not extend the original lifetime")
@@ -175,6 +177,34 @@ func TestRetryBufferOutageRecoveryAndAmbiguousAck(t *testing.T) {
 			}
 		})
 	}
+}
+
+// An entry with less than a quarter of its lifetime left must have EVERY attempt
+// capped at the original expiry. The quarter-lifetime bound alone would let the
+// attempt outlive the entry, and cancellation alone is not a publish cutoff.
+func TestRetryBufferAttemptsAreCappedAtOriginalExpiry(t *testing.T) {
+	var delivered atomic.Int64
+	b, w := testRetryBuffer(t, 1<<20, 1<<19)
+	b.maxAge = 10 * time.Second
+	// Age the entry to 90% of its lifetime; the clock still tracks real time so
+	// the attempt contexts (which use the real clock) compare against it.
+	b.now = func() time.Time { return time.Now().Add(-9 * time.Second) }
+	pub := retryPublication(t, "acme", &delivered)
+	require.NoError(t, b.Enqueue(pub))
+	expiry := b.entriesExpiryForTest(pub.Tenant)
+	require.Less(t, time.Until(expiry), b.maxAge/4, "less than a quarter of the lifetime must remain")
+	runRetryBuffer(t, b)
+	first := nextRetry(t, w)
+	firstDeadline, ok := first.ctx.Deadline()
+	require.True(t, ok, "first attempt must carry a deadline")
+	assert.False(t, firstDeadline.After(expiry), "first attempt must be capped at the original expiry")
+	first.done(errors.New("broker unavailable"))
+	second := nextRetry(t, w)
+	secondDeadline, ok := second.ctx.Deadline()
+	require.True(t, ok, "retry must carry a deadline")
+	assert.False(t, secondDeadline.After(expiry), "retry must be capped at the original expiry")
+	second.done(nil)
+	require.Eventually(t, func() bool { return delivered.Load() == 1 }, time.Second, time.Millisecond)
 }
 
 func TestRetryBufferByteCapAndTenantFairness(t *testing.T) {
