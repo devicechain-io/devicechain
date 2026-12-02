@@ -83,6 +83,7 @@ export declare class GraphQLRequestError extends Error {
     status: number;
     errors?: GraphQLErrorEntry[] | undefined;
     constructor(message: string, status: number, errors?: GraphQLErrorEntry[] | undefined);
+    data?: unknown;
 }
 ```
 

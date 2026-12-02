@@ -11,16 +11,18 @@ export class GraphQLRequestError extends Error {
     public status: number,
     /** The raw `errors` array from a GraphQL response, when present. */
     public errors?: GraphQLErrorEntry[],
-    /**
-     * The `data` a response carried beside its `errors`: GraphQL allows a partial result, so
-     * one field can fail while another (a completed mutation, say) succeeded. Absent when the
-     * response had no `data`. Callers that only report the failure can ignore it.
-     */
-    public data?: unknown,
   ) {
     super(message);
     this.name = 'GraphQLRequestError';
   }
+
+  /**
+   * The `data` a response carried beside its `errors`: GraphQL allows a partial result, so
+   * one field can fail while another (a completed mutation, say) succeeded. Absent when the
+   * response had no `data`. Callers that only report the failure can ignore it. A property,
+   * not a constructor parameter, so the constructor signature stays exactly as published.
+   */
+  data?: unknown;
 }
 
 /**
