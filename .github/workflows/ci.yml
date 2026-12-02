@@ -25,17 +25,46 @@ on:
   # batch gets the full suite once instead of once per pull request.
   merge_group:
     types: [checks_requested]
+  # A push to main is a CACHE WARM-UP, not a test run. Every commit on main arrives
+  # through the merge queue, and the merge_group run above already ran the full suite on
+  # exactly the tree that lands, so testing it again on the push only takes runners from
+  # the queue and from pull requests. What the push run still does is save the caches
+  # pull requests restore -- a cache saved on a gh-readonly-queue ref is visible to no
+  # pull request, so it has to be saved from main. hack/ci-select.py therefore plans,
+  # on a push to main, only the cache-saving leg of each Go cache group (and the
+  # frontend job, the only saver of the npm and Playwright caches); the jobs it does
+  # not plan run as before. See "CACHE WARM-UP" in hack/ci-select.py.
   push:
     branches: [main]
-  # Run the full suite on a chosen commit. Pushes to main share ONE queue (see
-  # concurrency below), so a main commit merged in a burst may never get a push run
-  # of its own. When a specific commit needs its own green run -- a release tag, or
-  # bisecting a main break across a burst -- dispatch it:
+  # Run the full suite on a chosen commit. A push to main no longer runs it (above), and
+  # pushes to main share ONE queue (see concurrency below), so a main commit merged in a
+  # burst may not even get a warm-up of its own. When a specific commit needs its own
+  # full green run -- a release tag, or bisecting a main break -- dispatch it:
   #   gh workflow run ci.yml --ref vX.Y.Z-rc.N        # a tag
+  #   gh workflow run ci.yml --ref main               # main's current head
   #   git push origin <sha>:refs/heads/ci/<name>      # any other commit, then
   #   gh workflow run ci.yml --ref ci/<name>
-  # A dispatch always selects every job (hack/ci-select.py), like a push.
+  # A dispatch always selects every job (hack/ci-select.py), like a merge_group.
   workflow_dispatch:
+  # THE NIGHTLY: the regular full run on main. A push to main only warms the caches
+  # (above), so this is what keeps exercising main's head on a schedule: a flaky or
+  # time-dependent test, an expired fixture, or an upstream that moved surfaces here
+  # rather than in the next pull request that happens to touch it. It selects every
+  # job (hack/ci-select.py runs everything off a schedule), has a concurrency group
+  # of its own (run_id) and is never cancelled. 07:17 UTC: off-peak, and off the top
+  # of the hour, when GitHub's scheduler is busiest and delays or drops runs.
+  #   - GitHub runs a schedule ONLY from the default branch's copy of this file, on
+  #     that branch's head; a schedule edited on any other branch does nothing.
+  #   - GitHub DISABLES a schedule after 60 days without repository activity, with
+  #     no failure anywhere: re-enable it under Actions -> ci (or
+  #     `gh workflow enable ci.yml`).
+  # When a nightly fails, or to check it is still running:
+  #   gh run list --workflow ci.yml --event schedule
+  # A nightly failure means main's head is red although its merge_group run was green:
+  # rerun the failed jobs first to tell a flake from a real break, then bisect with a
+  # dispatch (above) across the commits merged since the last green nightly.
+  schedule:
+    - cron: '17 7 * * *'
 
 # Least privilege: validation jobs only need to read the repo.
 permissions:
@@ -55,13 +84,19 @@ permissions:
 #                  for a release branch or tag cannot silently collapse its runs).
 #   dispatch       a group of its own (run_id): a chosen commit is never queued
 #                  behind, or replaced by, the main queue.
+#   schedule       a group of its own (run_id), never cancelled: the nightly full run
+#                  is never queued behind, or replaced by, a cache warm-up.
+#   merge_group    a group of its own (run_id): the queue builds each batch's commit
+#                  in parallel and must not cancel or replace any of them.
 #
-# Why main is a queue and not one run per commit: each main run is the FULL suite
-# (~460 job-minutes; ci-select.py selects everything off a pull_request), and a merge
-# burst of 32 PRs once queued 28 of them, starving every open PR of runners. Every PR
-# must already be green to merge, and each main run tests the whole tree up to its
-# commit, so a skipped commit is covered by the next main run; a break found there is
-# bisected with the workflow_dispatch above.
+# Why main is a queue and not one run per commit: a main run used to be the FULL suite
+# (~460 job-minutes), and a merge burst of 32 PRs once queued 28 of them, starving every
+# open PR of runners. It is now a cache warm-up (see the push trigger above), and still a
+# queue: skipping a pending warm-up loses nothing, because the next one saves the caches
+# from a newer tree. Nothing about correctness rides on a push run: every commit on main
+# passed the full suite in its merge_group run, the nightly schedule above is the regular
+# full run on main's head, and a break found later is bisected with the workflow_dispatch
+# above.
 #
 # (Before this, push runs were grouped per SHA. Earlier still they were grouped by ref
 # with cancel-in-progress on, so each merge cancelled the RUNNING main run and main
@@ -88,12 +123,14 @@ jobs:
       go_batches: ${{ steps.mod.outputs.go_batches }}
       # The FULL integration plan, which every leg re-checks against fresh discovery (DC_IT_PLAN).
       integration_all: ${{ steps.integ.outputs.integration }}
-      # What this run executes, from hack/ci-select.py: a subset on a pull request, all of it otherwise.
+      # What this run executes, from hack/ci-select.py: a subset on a pull request, none of it on a
+      # push to main (a cache warm-up), all of it otherwise.
       integration: ${{ steps.select.outputs.integration }}
       go_legs: ${{ steps.select.outputs.go_legs }}
       frontend: ${{ steps.select.outputs.frontend }}
       # Whether the two `migrations` jobs run: true unless no changed file reaches a package
-      # hack/migration-diff.sh compiles (or its operand image). Always true off a pull request.
+      # hack/migration-diff.sh compiles (or its operand image). Always true off a pull request,
+      # except on a push to main (a cache warm-up), where it is always false.
       migrations: ${{ steps.select.outputs.migrations }}
       # Whether the fleet-runner job runs: true unless the diff reaches nothing it builds or runs against.
       fleet_runner: ${{ steps.select.outputs.fleet_runner }}
@@ -102,7 +139,8 @@ jobs:
       # no Go file in backend/cli that only a Windows build compiles.
       tui_windows: ${{ steps.select.outputs.tui_windows }}
       # The image-smoke legs this run executes: the images whose module runs whole (or one of
-      # their image inputs changed), from hack/ci-select.py; every image off a pull request.
+      # their image inputs changed), from hack/ci-select.py; every image off a pull request, except
+      # none on a push to main (a cache warm-up).
       smoke: ${{ steps.select.outputs.smoke }}
       # "true" only for a DRAFT pull request, which plans none of the heavy jobs and whose
       # ci-complete therefore fails. "false" everywhere else; ci-complete refuses any other value.
@@ -327,8 +365,8 @@ jobs:
       # 🔴 AFFECTED-MODULE SELECTION, PULL REQUESTS ONLY. A pull request runs the Go legs of the
       # modules its diff (against the merge base) changes, every module that requires one of them
       # through go.mod, transitively, and the test packages that READ a changed file from outside
-      # their module (hack/ci-select.py's READERS table). Push, merge_group, schedule and dispatch
-      # run everything; so does a change to go.work, go.work.sum, any go.mod or go.sum (the workspace
+      # their module (hack/ci-select.py's READERS table). merge_group, schedule and dispatch run
+      # everything; so does a change to go.work, go.work.sum, any go.mod or go.sum (the workspace
       # resolves one version of each dependency for every module), .github/ or hack/, a file outside
       # every module the tables do not account for, an empty diff, and any failure of the selection
       # itself. The log below names every module skipped and why. `modules` above is still the
@@ -368,8 +406,21 @@ jobs:
           jq -e 'type == "array"' <<<"$smoke" >/dev/null || { echo "::error::smoke plan is '$smoke'"; exit 1; }
           draft="$(jq -r '.draft' <<<"$sel")"
           case "$draft" in true|false) ;; *) echo "::error::draft verdict is '$draft'"; exit 1 ;; esac
-          # A run that is not a pull request must plan every module; the script asserts the same.
-          if [ "$GITHUB_EVENT_NAME" != pull_request ] && { [ "$(jq -r '.full' <<<"$sel")" != true ] || [ "$migrations" != true ] || [ "$fleet_runner" != true ] || [ "$tui_windows" != true ] || [ "$draft" != false ] || [ "$smoke" != "$SMOKE_MODULES" ] \
+          cache_warm="$(jq -r '.cache_warm' <<<"$sel")"
+          case "$cache_warm" in true|false) ;; *) echo "::error::cache_warm verdict is '$cache_warm'"; exit 1 ;; esac
+          # A push to main is a cache warm-up (see the push trigger): it plans only cache-saving Go
+          # legs, at least one, each its module's static leg raced in full, and no integration,
+          # image-smoke, migrations, fleet-runner or tui-windows job. Nothing but a push to main may
+          # be one. Any other run that is not a pull request must plan every module. The script
+          # asserts both; this re-reads its output so that neither rests on the script alone.
+          if [ "$cache_warm" = true ]; then
+            if [ "$GITHUB_EVENT_NAME" != push ] || [ "$GITHUB_REF" != refs/heads/main ] || [ "$(jq -r '.full' <<<"$sel")" != false ] \
+               || [ "$integ" != "[]" ] || [ "$smoke" != "[]" ] || [ "$migrations" != false ] || [ "$fleet_runner" != false ] || [ "$tui_windows" != false ] || [ "$draft" != false ] \
+               || ! jq -e '[.go[] | (.batch // [.])[]] | length > 0 and all(.cache_save == true and .static == true and .race_scope == "all")' <<<"$sel" >/dev/null; then
+              echo "::error::a cache warm-up on a $GITHUB_EVENT_NAME run of $GITHUB_REF planned something other than the cache-saving legs"
+              exit 1
+            fi
+          elif [ "$GITHUB_EVENT_NAME" != pull_request ] && { [ "$(jq -r '.full' <<<"$sel")" != true ] || [ "$migrations" != true ] || [ "$fleet_runner" != true ] || [ "$tui_windows" != true ] || [ "$draft" != false ] || [ "$smoke" != "$SMOKE_MODULES" ] \
              || ! jq -e '[.go[] | (.batch // [.])[]] | all(.race_scope == "all")' <<<"$sel" >/dev/null; }; then
             echo "::error::a $GITHUB_EVENT_NAME run selected a subset"
             exit 1
@@ -593,7 +644,7 @@ jobs:
   # sum, govulncheck), so those run once per module. A leg selected only because its tests read a
   # changed file runs just those packages, with no static checks: its module's code did not change.
   # Small modules are grouped by hack/ci-go-batch.py AFTER selection, using checked-in
-  # successful push timings and the same cache group. go-ci-batch.sh runs every selected
+  # successful full-run timings and the same cache group. go-ci-batch.sh runs every selected
   # member with its original flags and reports failures by module in logs and the summary.
   # Skipped when the plan has no Go legs (a pull request touching nothing Go reads); ci-complete
   # accepts that skip only when discover succeeded and planned zero legs.
@@ -1033,7 +1084,8 @@ jobs:
       # request, and any doubt), `changed` (only `race_pkgs`: the leg's packages holding a changed
       # file, plus the packages directly importing one) or `none`. They print PARTIAL and SKIPPED
       # rather than COVERED, and the check below refuses either on any other event: a race the
-      # narrowed scope does not reach surfaces on main's full run, which must therefore stay full.
+      # narrowed scope does not reach surfaces on the merge queue's full run, which must therefore
+      # stay full (as must a push to main's cache-saving legs: their entries are what PRs restore).
       # The plain `go test` step above is NOT narrowed; it still runs every package of the leg.
       - name: race detector
         if: ${{ !matrix.entry.batch }}
@@ -4192,7 +4244,10 @@ jobs:
       # `migrations` jobs when it succeeded and said `migrations` is false. A skip for
       # any other reason (an upstream failed, the run was cancelled, discover failed
       # and so produced no plan) still blocks: the exception reads the plan, never the
-      # absence of one.
+      # absence of one. A push to main (a cache warm-up) passes through exactly these
+      # exceptions: discover plans its cache-saving Go legs and the frontend job, and
+      # says zero integration and image-smoke legs and migrations, fleet-runner and
+      # tui-windows false; every job it does plan must still succeed.
       #
       # 🔴 AND A DRAFT RUN FAILS, whatever else passed. A draft plans none of the heavy
       # jobs, so every skip above is "planned" — and a green gate on that head would
