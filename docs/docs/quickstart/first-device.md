@@ -113,6 +113,9 @@ about 4 CPU, and a pod that does not fit stays `Pending` until the install times
 with room to spare, leave it out to get monitoring and backups. The choice belongs to the cluster
 and cannot be changed while an instance runs on it. See [`--compact`](../deployment/bootstrap.md#--compact).
 
+To be walked through the checks, the choices and a review of the plan on screen before anything
+changes, add `--ui=tui` to either command. See [Install terminal UI](../deployment/install-terminal-ui.md).
+
 :::tip Keep database backups on a laptop
 If the laptop has room for a 20Gi backup store, install with `--no-tls=false` to keep cert-manager,
 and with it database backups, on a compact cluster:

@@ -127,6 +127,7 @@ describe('the shipped registries carry every namespace', () => {
     deviceProfiles: () => import('@/i18n/lazy/deviceProfiles'),
     identityProviders: () => import('@/i18n/lazy/identityProviders'),
     ingestFailures: () => import('@/i18n/lazy/ingestFailures'),
+    explorer: () => import('@/i18n/lazy/explorer'),
     integrations: () => import('@/i18n/lazy/integrations'),
     updates: () => import('@/i18n/lazy/updates'),
     alarmMaintenance: () => import('@/i18n/lazy/alarmMaintenance'),
