@@ -170,6 +170,7 @@ func runStorageSuite(t *testing.T, open storageOpener) {
 	t.Run("a fenced tenant is refused every mutation", func(t *testing.T) { fenced(t, open(t)) })
 	t.Run("a stored spec this build refuses blocks publish", func(t *testing.T) { storedSpecInvalid(t, open(t)) })
 	t.Run("the compare-and-set refuses a row that moved", func(t *testing.T) { casRefusesAMovedRow(t, open(t)) })
+	t.Run("a preview decides as publish does and writes nothing", func(t *testing.T) { previews(t, open(t)) })
 	runTickSuite(t, open)
 	runEvaluateSuite(t, open)
 }
@@ -440,8 +441,24 @@ func observedQuota(t *testing.T, st storage) {
 	per := int64(intent.MaxDevicesPerIntent)
 	full := int(int64(intent.MaxObservedDevicesPerTenant) / per)
 	var published []*Intent
-	for i := 0; i < full; i++ {
+	for i := 0; i < min(full, intent.MaxIntentsPerTenant); i++ {
 		published = append(published, mustPublish(t, api, tenantA, create(t, api, tenantA, fmt.Sprintf("big-%d", i), big(i))))
+	}
+	if full >= intent.MaxIntentsPerTenant {
+		// The intent count binds first: MaxIntentsPerTenant intents at the per-intent ceiling
+		// observe no more than the tenant's budget (at the launch ceiling, exactly it), so the
+		// observed-devices quota cannot be exceeded through the API; TestObservedDevices checks
+		// its arithmetic. What the API can reach is checked: a full tenant publishes, a republish
+		// is not counted twice (it would be over the budget if it were, whenever the tenant is
+		// exactly at it), and one intent more is refused by the intent count.
+		re, err := api.ReplaceDraft(ctx, published[0].Token, string(doc(spec{key: "big-0", value: "50", maxDevices: per})),
+			published[0].DraftDigest.String, person)
+		require.NoError(t, err)
+		mustPublish(t, api, tenantA, re)
+		_, err = api.Create(ctx, CreateRequest{Token: "big-over", Name: "n", Spec: string(doc(big(full)))}, person)
+		e := wantCode(t, err, CodeQuotaExceeded)
+		require.Equal(t, QuotaIntents, e.Quota)
+		return
 	}
 	over := create(t, api, tenantA, "big-over", big(full))
 	_, err := publish(t, api, tenantA, over)

@@ -125,7 +125,7 @@ func callSeam[T any](ctx context.Context, busyRetries int, call func() (T, error
 // unavailable maps a seam failure, or a done context, to DEPENDENCY_UNAVAILABLE.
 func unavailable(ctx context.Context, what string, err error) *Error {
 	if ctxErr := ctx.Err(); ctxErr != nil {
-		return refuse(CodeDependencyUnavailable, "the publish deadline passed during %s: %v", what, ctxErr)
+		return refuse(CodeDependencyUnavailable, "the deadline passed during %s: %v", what, ctxErr)
 	}
 	e := refuse(CodeDependencyUnavailable, "device-management gave no answer to %s: %v", what, err)
 	e.SeamCode = seamCode(err)

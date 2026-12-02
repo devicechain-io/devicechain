@@ -23,6 +23,7 @@ import dashboards from './dashboards.json';
 import deviceProfiles from './deviceProfiles.json';
 import devices from './devices.json';
 import entities from './entities.json';
+import explorer from './explorer.json';
 import facets from './facets.json';
 import identities from './identities.json';
 import identityProviders from './identityProviders.json';
@@ -65,6 +66,7 @@ export default {
   deviceProfiles,
   devices,
   entities,
+  explorer,
   facets,
   identities,
   identityProviders,

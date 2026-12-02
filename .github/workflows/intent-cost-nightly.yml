@@ -11,7 +11,10 @@
 # SKIPS with a message saying the gate is inactive at that size. The gate proper -- 200,000
 # and 100,000 devices, time budgets asserted, the p99 row measured -- runs only with
 # DC_IT_INTENT_COST=1. Until this workflow, nothing set it, so the gate was never exercised
-# anywhere a regression could surface.
+# anywhere a regression could surface. Its targets are fractions of the 200,000-device tenant
+# (the dense one 100,000 members), measured with the seam's member bound lifted to that size:
+# 100,000 is the per-intent ceiling the platform is to be raised to, while it launches at
+# 10,000, the size the acceptance job below measures.
 #
 # WHY NOT ON PULL REQUESTS
 #
@@ -27,9 +30,10 @@
 # THE ACCEPTANCE JOB
 #
 # The second job runs TestCostAcceptance (acceptance_integration_test.go in the same package):
-# two tenants of 500,000 devices each, 50 intents over them with the largest at the
-# 100,000-device per-intent ceiling, every intent evaluated on two seams while an ordinary
-# device read runs beside them. It writes intent-acceptance-report: results.jsonl (one line
+# two tenants of 500,000 devices each, every device in one intent's target, the largest targets
+# at the per-intent ceiling (at the launch ceiling of 10,000: 50 intents of 10,000 per tenant,
+# 100 in all), every intent evaluated on two seams while an ordinary device read runs beside
+# them. It writes intent-acceptance-report: results.jsonl (one line
 # per measurement, the "acceptance/summary" line holding every number and finding) and the
 # digest plans. Dispatch it alone with `job: acceptance`; `devices_per_tenant` runs the same
 # shape smaller, `plant: budget` or `plant: unbound` runs it with a planted defect (the run

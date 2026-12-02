@@ -25,9 +25,9 @@ import (
 )
 
 // The cost ACCEPTANCE of the observation seam at the shipped limits: two tenants, each holding
-// intent.MaxObservedDevicesPerTenant devices, every device in exactly one of 25 intent targets per
-// tenant (the four largest at intent.MaxDevicesPerIntent), so 50 intents observe 1,000,000
-// devices. TestCostGate* (cost_integration_test.go) measures each statement on one 200,000-device
+// intent.MaxObservedDevicesPerTenant devices, every device in exactly one intent target, the
+// largest at intent.MaxDevicesPerIntent (acceptanceProfile). At the launch ceiling that is 50
+// targets of 10,000 per tenant, so 100 intents observe 1,000,000 devices. TestCostGate* (cost_integration_test.go) measures each statement on one 200,000-device
 // tenant; this measures all of them together, as a reconciler at the ceiling would issue them.
 //
 // DC_IT_INTENT_ACCEPTANCE=1 selects it at the full scale; DC_IT_INTENT_ACCEPTANCE_N=<n> runs the
@@ -41,11 +41,11 @@ import (
 //  1. every intent's UNCHANGED evaluation: standing + digest;
 //  2. every intent's CHANGED evaluation: standing + digest + a walk of every page (re-hashed to
 //     the digest) + a preview of up to intent.MaxLinesPerReconcile of its devices + readiness;
-//  3. quiet: the publish-time overlap check of each tenant's last intent against its 24 others
+//  3. quiet: the publish-time overlap check of each tenant's last intent against its others
 //     (and against itself, which must intersect), and EXPLAIN of a large and a small digest.
 //
 // Asserted at every scale: no statement fails (SEAM_BUSY is retried, as the area does), every
-// digest and walk counts exactly its target, all 50 intents are evaluated, neither process ever
+// digest and walk counts exactly its target, every intent is evaluated, neither process ever
 // holds more than intentseam.MaxConcurrentStatements statements (MaxDigestStatements heavy), and
 // no digest examines more than 4 x its tenant's devices. Asserted at the full scale and recorded
 // below it: the design's time budgets and the ordinary read's p99 (accBudgets).
@@ -95,7 +95,8 @@ func seedAcceptance(t *testing.T, p accProfile) *accFixture {
 		scale text PRIMARY KEY, tenant_a text NOT NULL, tenant_b text NOT NULL)`).Error; err != nil {
 		t.Fatal(err)
 	}
-	key := fmt.Sprintf("acceptance-v1/%d/%d", p.n, accOthers)
+	// The layout is part of the key: a fixture seeded for other target sizes is not this one.
+	key := fmt.Sprintf("acceptance-v1/%d/%d/%dx%d", p.n, accOthers, len(p.sizes), p.sizes[0])
 	var found []struct{ TenantA, TenantB string }
 	if err := db.Raw(`SELECT tenant_a, tenant_b FROM public.intentseam_cost_fixture WHERE scale = ?`, key).Scan(&found).Error; err != nil {
 		t.Fatal(err)
@@ -158,7 +159,7 @@ func gcd(a, b int) int {
 }
 
 // seedAcceptanceTenant writes one tenant set-based (INSERT ... SELECT over generate_series, the
-// cost fixture's bulk path), then creates and publishes its 25 groups through the API.
+// cost fixture's bulk path), then creates and publishes one group per target through the API.
 func seedAcceptanceTenant(api *model.Api, ctx context.Context, tenant string, p accProfile) error {
 	if gcd(accStride, p.n) != 1 {
 		return fmt.Errorf("the stride %d shares a factor with %d; choose another tenant size", accStride, p.n)
@@ -548,7 +549,7 @@ func acceptanceScale(t *testing.T) (accProfile, bool) {
 func TestCostAcceptance(t *testing.T) {
 	p, ok := acceptanceScale(t)
 	if !ok {
-		t.Skip("not measured: the cost acceptance (50 intents at the per-tenant ceiling over two tenants) runs only with " +
+		t.Skip("not measured: the cost acceptance (two tenants at the observed-device ceiling, the largest intents at the per-intent ceiling) runs only with " +
 			accEnv + "=1 (or " + accNEnv + "=<devices per tenant>); the nightly intent-cost job sets it")
 	}
 	plant := os.Getenv(accPlantEnv)

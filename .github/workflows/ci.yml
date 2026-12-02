@@ -2289,9 +2289,12 @@ jobs:
       - name: Codegen drift check
         run: |
           # Regenerate and fail if the committed output in the console's src/gql
-          # is stale (workspace layout: apps/console).
+          # (and the API explorer's published SDL) is stale (workspace layout: apps/console).
           npm run codegen
-          git diff --exit-code -- apps/console/src/gql
+          git diff --exit-code -- apps/console/src/gql apps/console/public/published-sdl
+          # The published SDL the API explorer reads is new files as well as changed ones,
+          # which git diff does not see; the generator's own check does.
+          node apps/console/scripts/published-sdl.mjs --check
 
       - name: Typecheck
         run: npm run typecheck
