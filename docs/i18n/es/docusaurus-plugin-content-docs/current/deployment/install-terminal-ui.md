@@ -23,6 +23,27 @@ consulta [Instalar el clúster](./bootstrap.md#install) para saber qué hace la 
 instancia en el clúster tiene su propia interfaz de terminal: consulta
 [La instancia: `dcctl bootstrap --ui=tui`](#bootstrap-ui).
 
+Las pantallas de esta página se generan a partir de los propios datos de prueba de la interfaz de
+terminal, así que los nombres, las versiones y las rutas que aparecen en ellas son ejemplos.
+
+## Cuándo usarla {#when-to-use}
+
+Usa la interfaz de terminal cuando instalas a mano y quieres ver el plan antes de que se ejecute:
+
+- **Una primera instalación.** Las comprobaciones previas muestran lo que falta en tu máquina, con
+  la solución de cada cosa, y puedes cambiar al tamaño Compact en pantalla cuando Docker es demasiado
+  pequeño.
+- **Una instalación que no has ejecutado antes**, como un clúster existente nuevo, HA o una lista
+  larga de opciones. La revisión enumera lo que se creará o se reutilizará, cada opción que pasaste y
+  las advertencias, antes de que cambie nada.
+- **Preparar el comando para un script.** La revisión muestra el comando no interactivo
+  equivalente, que puedes copiar en un script o en un procedimiento operativo.
+
+Usa la salida de texto (la predeterminada, o `--ui=plain`) en scripts, trabajos de CI y cualquier
+otra cosa que se ejecute sin una persona delante del teclado, con un lector de pantalla, y cuando
+quieras la salida de la instalación en el historial de tu terminal o en un archivo de registro. Las
+dos instalan exactamente lo mismo.
+
 ## Cuándo se usa la interfaz de terminal {#when-used}
 
 `--ui` admite uno de tres valores:
@@ -47,6 +68,18 @@ hay pantallas para elegir ni para revisar, nada espera por ti, y sale cuando ter
 instalación.
 
 `--ui=tui` no se puede combinar con `--output json`; se rechaza antes de que se ejecute nada.
+
+Cuando ejecutas `dcctl install` o `dcctl bootstrap` en un terminal interactivo sin `--ui`, dcctl
+imprime una línea en stderr antes de empezar:
+
+```text
+hint: run with --ui=auto for the terminal UI (--ui=plain keeps this output and silences this hint)
+```
+
+La sugerencia no se imprime cuando pasas `--ui` con cualquier valor, con `--yes`, `--dev` o
+`--dry-run`, con `--output json`, ni cuando de todos modos no se podría usar la interfaz de terminal
+(un flujo redirigido, `CI`, o `TERM` vacía o `dumb`). Nunca va a stdout. El resto de la salida no
+cambia.
 
 ## Qué inicia una instalación y qué no {#what-starts-an-install}
 
@@ -76,12 +109,16 @@ cabecera de una línea. Cualquier tecla la omite, y esa tecla no pasa a la panta
 Ctrl+C en la pantalla inicial sale. Pasa `--no-splash` para no mostrarla. Nunca se anima por SSH, y
 nunca se muestra con `--yes`, `--dev`, `--dry-run` ni `--help`.
 
+![La pantalla inicial: la marca de DeviceChain, "Prepare a Kubernetes cluster", la versión de dcctl y "any key: skip".](/img/install-terminal-ui/splash.svg)
+
 ### Bienvenida {#welcome}
 
 El alcance del comando ("This installs shared cluster prerequisites. Create an instance later
 with dcctl bootstrap."), el destino, el tamaño, la topología y el origen de las imágenes tal como
 los resolvió la línea de comandos, y las palabras "No changes have been made." Continue ejecuta
 las comprobaciones previas.
+
+![La pantalla de bienvenida para un clúster kind local: proveedor, destino, tamaño, topología e imágenes, "No changes have been made." y las acciones Continue y Exit.](/img/install-terminal-ui/welcome.svg)
 
 ### Comprobación previa {#preflight}
 
@@ -96,6 +133,12 @@ Desplázate a una comprobación con las flechas para ver su solución.
 - Mientras alguna comprobación falla, **Continue no está disponible**, y no hay forma de saltárselo
   en pantalla. `--skip-preflight` en la línea de comandos sigue siendo la única forma de omitir las
   comprobaciones.
+
+![La pantalla de comprobación previa con dos fallos: memoria del motor de 6.0Gi, con su solución "give Docker >= 4 CPUs and >= 8Gi, or re-run install with --compact", y el puerto 1883 en uso. Continue se muestra como no disponible.](/img/install-terminal-ui/preflight-fail.svg)
+
+La solución es un texto para que actúes tú: la interfaz de terminal nunca instala software, cambia
+la configuración de Docker ni detiene un proceso por ti. Corrige la causa en otra ventana y después
+elige **Recheck**.
 
 #### Comprobaciones del clúster existente {#preflight-advisory}
 
@@ -135,11 +178,15 @@ El destino (un clúster kind local gestionado, al que puedes cambiar el nombre, 
 existente), el tamaño (Standard o Compact) y la topología (Single o HA). Un valor que fijaste en la
 línea de comandos se marca con la opción que lo fijó. Lo que Compact deja fuera se explica debajo.
 
+![La pantalla de opciones del clúster: Target, Cluster, Footprint y Topology, con las acciones Continue, Advanced, Preflight y Exit.](/img/install-terminal-ui/choices.svg)
+
 **Advanced** abre un panel con editores para la pila de monitorización, el operador CloudNativePG
 incluido y, con Compact, TLS. Indica si se harán copias de seguridad de la base de datos, tal como
 lo decide el plan. Cualquier otra opción que indicaste en la línea de comandos aparece ahí por su
 nombre y se aplica a la instalación sin cambios. Las credenciales solo se muestran como
 "configured (hidden)".
+
+![El panel Advanced settings: opciones que se llevan desde la línea de comandos, el editor de la pila de monitorización, un webhook de alertas mostrado como "configured (hidden)" y si se harán copias de seguridad de la base de datos.](/img/install-terminal-ui/advanced.svg)
 
 Cada cambio se valida igual que lo haría la línea de comandos, de modo que una combinación que la
 línea de comandos rechaza también se rechaza en pantalla, y las comprobaciones de solo lectura
@@ -154,12 +201,24 @@ seguridad, las advertencias y dónde se guardará el estado del clúster. Tambi�
 plan. Una credencial como un webhook de alertas solo aparece en él como un marcador, y el comando se
 marca entonces como plantilla.
 
+![La pantalla de revisión para un clúster existente: el plan, dos advertencias y un comando equivalente marcado como plantilla, en el que el webhook de alertas se lee "<redacted: supply privately>".](/img/install-terminal-ui/review-template.svg)
+
+El comando equivalente se escribe entre comillas para el shell en el que estás: PowerShell en
+Windows y un shell POSIX en los demás casos. Nunca contiene `--ui`. Incluye las opciones que diste y
+las elecciones que hiciste en pantalla, cada una con su valor escrito, como en `--compact=true`, y
+`--yes` en lugar de tu aprobación; un ajuste que dejaste en su valor predeterminado no aparece. Para
+ejecutar una plantilla, sustituye antes cada marcador `<...>` por su valor; aporta las credenciales
+de forma privada, por ejemplo desde un archivo o tu gestor de secretos, en lugar de escribirlas donde
+las guarda el historial de tu shell.
+
 La revisión se abre con **Back** seleccionado, y las teclas pulsadas antes de que se haya
 estabilizado se ignoran. **Approve and install** pregunta entonces una vez más, *Install this plan
 now?* Solo `y` responde que sí, y solo cuando la pregunta lleva un momento en pantalla; `n`, Esc o
 Enter vuelven a la revisión. `y` no es una acción en ninguna pantalla anterior, así que un Enter de más, o una
 tecla pulsada mientras el terminal aún mostraba una pantalla anterior, nunca puede aprobar la
 instalación.
+
+![La confirmación de la pantalla de revisión: "Install this plan now? Press y to install it. n, Esc or Enter returns to the review; nothing is installed."](/img/install-terminal-ui/review-confirm.svg)
 
 ### Progreso {#progress}
 
@@ -175,10 +234,14 @@ que la instalación informa de su resultado.
 Pulsa `l` para abrir el panel de registro, que muestra la salida de la instalación sin
 credenciales. PgUp y PgDn lo desplazan y lo pausan; `f` o End vuelven a seguirlo.
 
+![La pantalla de progreso: tres de seis etapas hechas, la etapa de prerrequisitos del clúster en 41 de 63 acciones, "Remaining: unknown" y el panel de registro abierto.](/img/install-terminal-ui/progress.svg)
+
 **Ctrl+C durante la instalación** la detiene de forma segura: la pantalla dice "Interrupt received.
 Waiting for the operation to stop safely. Nothing is being rolled back." y permanece hasta que la
 instalación se ha detenido. Un segundo Ctrl+C sale de inmediato sin esperar, como hace la
 instalación en texto. Esc nunca detiene la instalación.
+
+![La pantalla de progreso tras Ctrl+C: "Interrupt received. Waiting for the operation to stop safely. Nothing is being rolled back. Press Ctrl+C again to exit immediately without waiting."](/img/install-terminal-ui/stopping.svg)
 
 ### Resultado {#result}
 
@@ -195,6 +258,10 @@ instalación en texto. Esc nunca detiene la instalación.
   nada, y cerrar la pantalla de fallo nunca convierte el resultado en un éxito: dcctl sale con 1.
 - Una instalación que quedó **registrada pero cuyas réplicas todavía se estaban uniendo** cuando se
   agotó la espera de disponibilidad se muestra como un fallo que lo dice, nunca como un éxito.
+
+![La pantalla de éxito: "DONE Shared prerequisites installed", con el destino, la forma, TLS, la monitorización, las copias de seguridad, las conexiones, "Console: none for a cluster", el siguiente comando y el comando equivalente.](/img/install-terminal-ui/success.svg)
+
+![La pantalla de fallo: la etapa que falló y su causa, con una credencial mostrada como [redacted], lo que puede haber cambiado, el estado del bloqueo y del registro, la solución, un comando para inspeccionar y un comando para volver a ejecutar marcado como plantilla, y las acciones Exit y Review for re-run.](/img/install-terminal-ui/failure.svg)
 
 Al salir dcctl, el terminal se restaura y se imprime un breve resumen: el resultado, el destino y el
 siguiente comando, por ejemplo
@@ -260,6 +327,39 @@ como estaban.
 El código de salida es el mismo que el de la instalación en texto: 0 si la instalación tuvo éxito, 1
 si falló, se rechazó o se detuvo. Salir de una pantalla nunca lo cambia.
 
+## Cancelar y volver a ejecutar {#cancel-rerun}
+
+- **Antes de aprobar**, sal en cualquier momento con Exit, `q` y después Enter, o Ctrl+C. No se ha
+  cambiado nada, así que no hay nada que limpiar. Vuelve a ejecutar el comando cuando quieras; las
+  pantallas empiezan de nuevo desde las opciones de la línea de comandos, no desde las elecciones que
+  hiciste la última vez. Para conservar esas elecciones, ejecuta el comando equivalente que mostró la
+  revisión, añadiendo `--ui=tui` si quieres volver a ver las pantallas.
+- **Después de aprobar**, Ctrl+C pide a la instalación que se detenga en un punto seguro y la espera;
+  un segundo Ctrl+C sale de inmediato. En ambos casos no se deshace nada, y el clúster puede quedar
+  instalado en parte.
+- **Para terminar una instalación detenida o fallida**, corrige la causa y vuelve a ejecutar el mismo
+  comando. Una instalación converge: lo que ya está en su sitio se conserva y lo que falta se añade.
+  En la pantalla de fallo, **Review for re-run** lo hace sin salir de la interfaz de terminal: lleva
+  la misma petición de vuelta a la revisión, para una nueva aprobación. Consulta también
+  [Volver a ejecutar install](./bootstrap.md#re-running-install).
+
+## Scripts y CI {#scripts-and-ci}
+
+Sin `--ui`, o con `--ui=plain`, `dcctl install` y `dcctl bootstrap` se comportan exactamente como
+siempre: la misma salida, las mismas preguntas (una `y` enviada por una tubería a stdin sigue
+respondiendo a la pregunta de crear un clúster kind) y el mismo código de salida. Mantén los scripts
+en la salida de texto y pasa `--yes`:
+
+```bash
+dcctl install local --ui=plain --yes
+```
+
+`--ui=auto` también es seguro en un script: elige la interfaz de terminal solo cuando stdin, stdout
+y stderr son todos un terminal interactivo, y nunca con `--yes` ni `--dev`. `--ui=tui` con `--yes`
+muestra la pantalla de progreso sin nada que responder, lo que resulta útil cuando sigues a mano una
+instalación desatendida. `dcctl setup local` no tiene forma de texto; automatiza sus dos pasos con
+`dcctl install` y `dcctl bootstrap`.
+
 ## La instancia: `dcctl bootstrap --ui=tui` {#bootstrap-ui}
 
 `dcctl bootstrap` acepta la misma opción `--ui` que `dcctl install`, con los mismos tres valores,
@@ -297,6 +397,20 @@ Con `--ui=tui` en un terminal interactivo:
    contraseña de primer inicio de sesión de un solo uso (que solo se muestra cuando la pides) y el
    resumen de la instancia con la dirección de su consola.
 
+![La pantalla de opciones de la instancia: nombre, host, perfil, áreas adicionales, TLS, almacén de objetos y la forma del clúster, mostrada como heredada y de solo lectura.](/img/install-terminal-ui/bootstrap-instance.svg)
+
+![La pantalla del depósito de la clave raíz: para qué sirve el archivo de depósito, la elección entre escribirlo o no depositar la clave raíz (--no-escrow) y la ubicación del archivo.](/img/install-terminal-ui/bootstrap-escrow.svg)
+
+![El comprobante del depósito: la ruta del archivo de depósito, un recordatorio para copiarlo fuera de la máquina, una casilla de custodia sin marcar y el comando dcctl secrets escrow verify.](/img/install-terminal-ui/bootstrap-receipt.svg)
+
+![La pantalla de instancia lista: la dirección de la consola, la cuenta, dónde se guarda la contraseña, el perfil, las copias de seguridad, la ruta del depósito, los siguientes pasos y el comando equivalente como plantilla.](/img/install-terminal-ui/bootstrap-success.svg)
+
+La frase de paso nunca aparece en ninguna pantalla, en el panel de registro ni en el comando
+equivalente: una plantilla nombra un archivo marcador para ella,
+`--escrow-passphrase-file=<file holding the escrow passphrase>`. La contraseña de primer inicio de
+sesión solo se muestra después de elegir **Show once**, y solo en esa pantalla; **Skip** la deja en
+el Secret que indica la pantalla.
+
 Con `--ui=tui --yes`, o `--ui=tui --dev`, no hay opciones ni revisión: la pantalla muestra el
 progreso exactamente del bootstrap que describe la línea de comandos y sale cuando termina. La
 frase de paso del depósito se sigue pidiendo en pantalla si ningún archivo ni variable de entorno
@@ -325,6 +439,8 @@ Tiene dos etapas, cada una con su propia revisión y su propia aprobación:
    muestra. Tras una ejecución correcta llegan el comprobante del depósito, la contraseña de primer
    inicio de sesión de un solo uso y el resumen de la instancia.
 
+![La pantalla de traspaso: "Cluster installed", todavía sin instancia, el comando para crear una más adelante y las acciones Exit (the cluster stays installed) y Continue to the instance.](/img/install-terminal-ui/setup-handover.svg)
+
 Nada de la instancia se ejecuta sin su propia aprobación, y la aprobación del clúster no responde
 a nada de lo que pregunte la ejecución de la instancia. Cada pantalla que lleva más allá (el
 traspaso y las dos revisiones) no acepta teclas hasta llevar un momento en pantalla, así que las
@@ -350,3 +466,43 @@ mismas pantallas: con las opciones que elegiste, si ya las elegiste.
 | 2 | No se cambió nada: se detuvo antes de la aprobación del clúster, o se rechazó antes de empezar |
 | 3 | El clúster está instalado; no se creó ninguna instancia (se salió antes de la aprobación de la instancia) |
 | 4 | El clúster está instalado; la creación de la instancia falló, o se detuvo después de su aprobación |
+
+## Solución de problemas {#troubleshooting}
+
+**Pedí `--ui=tui` y obtuve la salida de texto.** La interfaz de terminal solo se usa cuando stdin,
+stdout y stderr son todos un terminal interactivo. Comprueba que no haya nada redirigido ni enviado
+por una tubería (`| tee`, `> install.log`, `< answers.txt`), que `CI` no esté definida en tu entorno y
+que `TERM` no esté vacía ni valga `dumb`. `--dry-run` siempre es texto. dcctl no imprime ningún
+mensaje cuando vuelve al texto: la salida de texto es el mensaje.
+
+**La pantalla dice que el terminal es demasiado pequeño.** Antes de que empiece la instalación, las
+pantallas necesitan al menos 60×16. Amplía la ventana y la pantalla vuelve a donde estaba; no se
+elige ni se cambia nada mientras es demasiado pequeña. O pulsa Ctrl+C y ejecuta el mismo comando con
+`--ui=plain`. Una vez en marcha la instalación, una ventana más pequeña solo reduce la pantalla a un
+bloque de estado breve, y la instalación continúa.
+
+**No hay color, o los bordes son ASCII simple.** Es la interfaz de terminal adaptándose al terminal,
+no un fallo: consulta [Terminales y accesibilidad](#accessibility). Comprueba si `NO_COLOR` está
+definida. En Linux y macOS, las líneas y la marca de DeviceChain necesitan una configuración regional
+UTF-8: comprueba que `LC_ALL`, `LC_CTYPE` o `LANG` nombre una, como `es_ES.UTF-8`.
+
+**En Windows obtengo la salida de texto.** La interfaz de terminal necesita una consola de Windows
+que procese secuencias de terminal virtual. Usa Windows Terminal, o PowerShell o `cmd` en el host de
+consola de Windows 10 u 11. Un terminal que se conecta a los programas mediante tuberías en lugar de
+una consola no le da a dcctl una consola en la que dibujar, así que usa la salida de texto.
+
+**Una tecla que pulsé no hizo nada.** El pie de cada pantalla enumera las teclas que funcionan en
+ella, y `?` o F1 abre su ayuda. Una pantalla que pone algo en marcha, como la revisión, ignora las
+teclas pulsadas antes de haberse estabilizado; espera un momento y vuelve a pulsar la tecla. Las
+aprobaciones solo se confirman con `y`.
+
+**El terminal se ve mal después de salir dcctl.** dcctl restaura el terminal en cada salida,
+incluidos Ctrl+C y los errores. Si aun así un terminal queda en un estado extraño, por ejemplo
+después de que el proceso de dcctl se terminara desde fuera, ejecuta `reset` (Linux y macOS) o abre
+una ventana nueva.
+
+**Necesito la salida de una instalación que se ejecutó en la interfaz de terminal.** La interfaz de
+terminal dibuja en una pantalla propia, que desaparece al salir dcctl; el breve resumen que imprime
+es lo único que queda en tu terminal. Durante la instalación, pulsa `l` para ver el panel de
+registro. Para conservar toda la salida, ejecuta la instalación con `--ui=plain` y redirígela a un
+archivo.
