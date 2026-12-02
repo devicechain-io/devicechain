@@ -170,6 +170,7 @@ func runStorageSuite(t *testing.T, open storageOpener) {
 	t.Run("a fenced tenant is refused every mutation", func(t *testing.T) { fenced(t, open(t)) })
 	t.Run("a stored spec this build refuses blocks publish", func(t *testing.T) { storedSpecInvalid(t, open(t)) })
 	t.Run("the compare-and-set refuses a row that moved", func(t *testing.T) { casRefusesAMovedRow(t, open(t)) })
+	t.Run("a preview decides as publish does and writes nothing", func(t *testing.T) { previews(t, open(t)) })
 	runTickSuite(t, open)
 	runEvaluateSuite(t, open)
 }

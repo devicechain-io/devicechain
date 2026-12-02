@@ -31,6 +31,8 @@ func Print(w io.Writer, value any, format string) error {
 		return fmt.Errorf("unknown output format %q: expected table or json", format)
 	}
 	switch v := value.(type) {
+	case *Preview:
+		return printPreview(w, v)
 	case []Intent:
 		if _, err := fmt.Fprintln(w, "token\tname\tlifecycle\towner\tpublishedVersion"); err != nil {
 			return err

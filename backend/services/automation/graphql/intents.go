@@ -7,6 +7,7 @@ import (
 	"context"
 	"fmt"
 	"math"
+	"sort"
 	"time"
 
 	"github.com/devicechain-io/dc-automation/model"
@@ -39,14 +40,18 @@ const (
 	// stopsOnly: the mutation can only stop an intent (suspend, retire). It stays available while
 	// the boundary is not held, because that is exactly when a person must be able to stop one.
 	stopsOnly
+	// readsOnly: the operation writes nothing and can lead no intent to act (previewIntent). It
+	// passes the same caller guard as the mutations and is served whatever the boundary.
+	readsOnly
 )
 
-// intentWriter is the guard every mutation passes, in this order, before it reads anything:
+// intentWriter is the guard every mutation, and previewIntent, passes, in this order, before it
+// reads anything:
 //  1. an unauthenticated request is refused;
 //  2. a member limited to part of the tenant is refused;
 //  3. an agent-origin token, and a service token, are refused AGENT_NOT_PERMITTED;
 //  4. at least one of anyOf, and every one of alsoRequired, is checked;
-//  5. unless rule is stopsOnly, the broker boundary must be held, else BOUNDARY_NOT_HELD;
+//  5. when rule is boundaryRequired, the broker boundary must be held, else BOUNDARY_NOT_HELD;
 //  6. the tenant's lifecycle must be confirmed active (Lifecycle, fail-closed);
 //  7. the plane must hold its intent resource, else DEPENDENCY_UNAVAILABLE.
 //
@@ -76,7 +81,7 @@ func (r *SchemaResolver) intentWriter(ctx context.Context, rule boundaryRule, an
 			return nil, "", err
 		}
 	}
-	if rule != stopsOnly && !r.boundaryHeld() {
+	if rule == boundaryRequired && !r.boundaryHeld() {
 		return nil, "", &RefusalError{Code: CodeBoundaryNotHeld,
 			Msg: "the automation area cannot show that the message broker refuses an anonymous client, so intents cannot be changed until it can; suspending or retiring an intent is still allowed"}
 	}
@@ -159,6 +164,26 @@ func (r *SchemaResolver) IntentVersions(ctx context.Context, args struct {
 		return nil, err
 	}
 	return &IntentVersionSearchResultsResolver{m: found}, nil
+}
+
+// PreviewIntent observes a spec's target and answers its eligibility. It is a read, and it is
+// guarded as publish is (intent:write and device:read, a person only): the area asks
+// device-management under its own credential and answers with what it learned, so a caller
+// without device:read would otherwise read devices through it. The guard runs before the store is
+// reached, so a refused caller costs device-management nothing.
+func (r *SchemaResolver) PreviewIntent(ctx context.Context, args struct {
+	Spec  string
+	Token *string
+}) (*IntentPreviewResolver, error) {
+	api, _, err := r.intentWriter(ctx, readsOnly, writeAuthorities, publishAlsoNeeds...)
+	if err != nil {
+		return nil, err
+	}
+	p, err := api.Preview(ctx, args.Spec, args.Token)
+	if err != nil {
+		return nil, err
+	}
+	return &IntentPreviewResolver{m: p}, nil
 }
 
 // ---- mutations ----
@@ -369,3 +394,74 @@ func (r *IntentVersionSearchResultsResolver) Results() []*IntentVersionResolver 
 func (r *IntentVersionSearchResultsResolver) Pagination() *SearchResultsPaginationResolver {
 	return &SearchResultsPaginationResolver{m: r.m.Pagination}
 }
+
+// IntentPreviewResolver resolves IntentPreview.
+type IntentPreviewResolver struct{ m *model.Preview }
+
+func optional(s string) *string {
+	if s == "" {
+		return nil
+	}
+	return &s
+}
+
+func (r *IntentPreviewResolver) Eligibility() string       { return r.m.Eligibility }
+func (r *IntentPreviewResolver) Reason() *string           { return optional(r.m.Reason) }
+func (r *IntentPreviewResolver) TargetCode() *string       { return optional(r.m.TargetCode) }
+func (r *IntentPreviewResolver) OtherIntentToken() *string { return optional(r.m.OtherIntentToken) }
+
+// observed answers one count of the observed target, or null when the target was not observed:
+// a count is never served as zero for a target nothing was learned about.
+func (r *IntentPreviewResolver) observed(what string, pick func(*model.DigestAnswer) int64) (*int32, error) {
+	if r.m.Observed == nil {
+		return nil, nil
+	}
+	n, err := int32Of(what, pick(r.m.Observed))
+	if err != nil {
+		return nil, err
+	}
+	return &n, nil
+}
+
+func (r *IntentPreviewResolver) MemberCount() (*int32, error) {
+	return r.observed("preview member count", func(a *model.DigestAnswer) int64 { return a.MemberCount })
+}
+func (r *IntentPreviewResolver) PresentCount() (*int32, error) {
+	return r.observed("preview present count", func(a *model.DigestAnswer) int64 { return a.PresentCount })
+}
+func (r *IntentPreviewResolver) OversizeCount() (*int32, error) {
+	return r.observed("preview oversize count", func(a *model.DigestAnswer) int64 { return a.OversizeCount })
+}
+
+// Declarations is one row per declared value type, by type, and last the row whose type is null:
+// the members that do not declare the key. Every row device-management answered is served.
+func (r *IntentPreviewResolver) Declarations() (*[]*IntentPreviewDeclarationResolver, error) {
+	if r.m.Observed == nil {
+		return nil, nil
+	}
+	out := make([]*IntentPreviewDeclarationResolver, 0, len(r.m.Observed.Declarations))
+	for _, d := range r.m.Observed.Declarations {
+		n, err := int32Of("preview declaration count", d.Count)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, &IntentPreviewDeclarationResolver{declaredValueType: d.DeclaredValueType, count: n})
+	}
+	sort.SliceStable(out, func(i, j int) bool {
+		a, b := out[i].declaredValueType, out[j].declaredValueType
+		if a == nil || b == nil {
+			return a != nil && b == nil
+		}
+		return *a < *b
+	})
+	return &out, nil
+}
+
+// IntentPreviewDeclarationResolver resolves IntentPreviewDeclaration.
+type IntentPreviewDeclarationResolver struct {
+	declaredValueType *string
+	count             int32
+}
+
+func (r *IntentPreviewDeclarationResolver) DeclaredValueType() *string { return r.declaredValueType }
+func (r *IntentPreviewDeclarationResolver) Count() int32               { return r.count }

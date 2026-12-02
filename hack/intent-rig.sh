@@ -121,6 +121,18 @@
 #     stage can never read as a green one (until S6/S7 are built that mode can only fail: it is the
 #     release-candidate mode FROM THE SLICE THAT BUILDS THEM, not before).
 #
+# 🔴 THE RELEASE CRITERION, BY RELEASE. v1.11 ships intents as declare and preview: nothing starts the
+# SHADOW reconciler (backend/services/automation/shadow_unwired_test.go holds that), so S6 and S7 cannot
+# run and stay skipped by name.
+#   v1.11   run `all` WITHOUT DC_INTENT_RIG_REQUIRE_ALL. It passes only when every stage S1, S2, S3, S3b,
+#           S3c, S4, S4b, S5a and S5b passes, every expectation of every one of their controls went red,
+#           and the verdict lists EXACTLY S6 and S7 as SKIPPED, by name, and nothing else ("9 stages
+#           passed ... 2 skipped"). A third skip, or S6/S7 shown as anything but SKIPPED, is a failure
+#           to investigate, never a pass. (j_verdict already refuses a skip of any stage that is not an
+#           awaiting one; the count is what shows that nothing else went missing.)
+#   v1.12   the slice that wires the reconciler builds S6 and S7, and DC_INTENT_RIG_REQUIRE_ALL=1 becomes
+#           the gate: any skip is then a failure.
+#
 # ISOLATION. The cluster has its own kubeconfig under .run/intent-rig and every kubectl, kind and dcctl
 # call names it; this rig never changes another kubeconfig's current context, never touches the shared
 # `devicechain` cluster, and never runs a host-wide docker kill, stop or prune. The credentials it saves
