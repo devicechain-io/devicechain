@@ -54,12 +54,16 @@ import (
 // core/messaging and are not usefully faked.
 type PartitionLease interface {
 	// Acquire takes ownership of a partition, or reports messaging.ErrLeaseHeld when
-	// another replica already owns it.
+	// another replica already owns it. The returned lease's HandoverClean says whether
+	// the previous owner released explicitly rather than expiring under a running
+	// owner — the difference between skipping the handover wait and paying it.
+	//
+	// 🔴 THAT VERDICT COMES FROM THE ACQUISITION, NEVER FROM A SEPARATE READ BEFORE IT.
+	// This interface used to carry a PriorOwnerReleasedCleanly asked before Acquire, and
+	// the gap between the two was a race: another replica could acquire and then expire
+	// in it, and the stale "clean" skipped the wait that protects against that replica's
+	// remaining writes. Acquire binds the verdict to the revision it actually replaced.
 	Acquire(partition string) (*messaging.Lease, error)
-	// PriorOwnerReleasedCleanly reports whether the partition's last state was an explicit
-	// release rather than an entry that expired under a running owner — the difference
-	// between skipping the handover wait and paying it. It must be asked BEFORE Acquire.
-	PriorOwnerReleasedCleanly(partition string) bool
 }
 
 // termSlack is how long a fresh leader waits, after acquiring the lease and before
@@ -437,13 +441,11 @@ func (rp *ResolvedEventsProcessor) acquireWithBackoff() (*messaging.Lease, bool,
 		if err := rp.supCtx.Err(); err != nil {
 			return nil, false, err
 		}
-		// Asked BEFORE the Create, because the Create is what destroys the answer: the
-		// lease bucket keeps one revision per key, so our own entry replaces the delete
-		// marker that distinguishes a clean release from an expiry.
-		clean := rp.Lease.PriorOwnerReleasedCleanly(rp.partitionID())
+		// The handover verdict is the acquisition's own (see PartitionLease): a release
+		// read in a separate call before Acquire can be stale by the time the write lands.
 		lease, err := rp.Lease.Acquire(rp.partitionID())
 		if err == nil {
-			return lease, clean, nil
+			return lease, lease.HandoverClean(), nil
 		}
 		if errors.Is(err, messaging.ErrLeaseHeld) {
 			if !logged {
@@ -530,7 +532,7 @@ func (rp *ResolvedEventsProcessor) beginTermWithWait(after func(time.Duration) <
 	// is exactly the case a partitioned-but-alive replica produces and exactly the one
 	// this wait exists for. Only an explicit release proves the predecessor stopped —
 	// endTerm releases last, after joining every loop and flushing — and that is what
-	// PriorOwnerReleasedCleanly reads.
+	// the lease's HandoverClean reports, for the exact release this acquisition replaced.
 	//
 	// So an ordinary rollout, where the departing pod released, skips the wait; a fresh
 	// install pays it once for want of evidence; and every ambiguous case pays it.
@@ -613,8 +615,8 @@ func (rp *ResolvedEventsProcessor) endTerm(handle *termHandle) {
 	//    stopped while the broker is briefly not answering — a server restarting, a
 	//    stream leader moving — used to make one attempt and leave its entry to
 	//    expire, and its successor then waited for the expiry and for termSlack. A
-	//    release that lands leaves the marker PriorOwnerReleasedCleanly reads, so the
-	//    successor skips both.
+	//    release that lands leaves the marker the successor's acquisition replaces and
+	//    reports as a clean handover, so the successor skips both.
 	for _, w := range rp.termWorkers() {
 		w.finalCheckpoint()
 		w.closeDetector()

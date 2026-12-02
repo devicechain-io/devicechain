@@ -20,8 +20,9 @@ const (
 	leaseHandoverClean = "clean"
 	// leaseHandoverUnclean: no release was on record. The previous owner's entry
 	// expired underneath it (a crash, a stall, a partition from the broker), or the
-	// partition was never held, or its release is older than one lease TTL. See
-	// PriorOwnerReleasedCleanly, which this reads.
+	// partition was never held, or its release is older than one lease TTL, or the key
+	// moved between the release Acquire read and its write. It is the acquisition's own
+	// verdict (Lease.HandoverClean), so this series and the handover wait never disagree.
 	leaseHandoverUnclean = "unclean"
 
 	// leaseLostExpired: the validity window closed with no renewal landing.

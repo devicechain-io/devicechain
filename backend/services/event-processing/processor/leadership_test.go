@@ -424,10 +424,6 @@ func (l *heldLease) Acquire(string) (*messaging.Lease, error) {
 	return nil, messaging.ErrLeaseHeld
 }
 
-// Unclean, which is what an absent-but-unexplained key reads as. It is never reached here
-// (nothing is acquired) but it is the honest answer for a partition somebody holds.
-func (l *heldLease) PriorOwnerReleasedCleanly(string) bool { return false }
-
 // TestAStandbyIsReadyWithoutHoldingThePartition is the slice's headline behaviour: a
 // replica whose partition is taken reports STARTED and stands by, rather than blocking
 // its own startup until the partition frees up.
