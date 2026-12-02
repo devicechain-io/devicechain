@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"net/url"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -482,6 +483,18 @@ func (nmgr *NatsManager) Conn() *nats.Conn {
 func (nmgr *NatsManager) NatsUrl() string {
 	cfg := nmgr.Microservice.InstanceConfiguration.Infrastructure.Nats
 	return fmt.Sprintf("nats://%s:%d", cfg.Hostname, cfg.Port)
+}
+
+// redactedNatsURL removes all userinfo: a username alone can be a broker token,
+// which URL.Redacted would otherwise leave visible. Never print a parse error,
+// since it includes the original URL and its credentials.
+func redactedNatsURL(raw string) string {
+	parsed, err := url.Parse(raw)
+	if err != nil {
+		return "[redacted]"
+	}
+	parsed.User = nil
+	return parsed.Redacted()
 }
 
 // desiredStreamReplicas returns the CONFIGURED JetStream replica count (defaulting
@@ -3290,7 +3303,7 @@ func (nmgr *NatsManager) connectionEventHandlers(requested *atomic.Bool) []nats.
 		// wins the race to give up a connection a stalled write had already closed is
 		// still that write's doing.
 		nats.DisconnectErrHandler(func(nc *nats.Conn, err error) {
-			rec := log.Warn().Str("area", area).Err(err).Str("server", nmgr.lastConnectedServer())
+			rec := log.Warn().Str("area", area).Err(err).Str("server", redactedNatsURL(nmgr.lastConnectedServer()))
 			switch {
 			case nmgr.writeStalled.Swap(false):
 				nmgr.metrics.countDeadConnection(deadByWrite)
@@ -3324,7 +3337,7 @@ func (nmgr *NatsManager) connectionEventHandlers(requested *atomic.Bool) []nats.
 		nats.ConnectHandler(func(nc *nats.Conn) {
 			nmgr.writeStalled.Store(false) // see writeStalled
 			nmgr.connectedServer.Store(nc.ConnectedUrl())
-			log.Info().Str("area", area).Str("server", nc.ConnectedUrl()).
+			log.Info().Str("area", area).Str("server", redactedNatsURL(nc.ConnectedUrl())).
 				Str("cluster", nc.ConnectedClusterName()).
 				Msg("Connected to NATS")
 		}),
@@ -3333,7 +3346,7 @@ func (nmgr *NatsManager) connectionEventHandlers(requested *atomic.Bool) []nats.
 			nmgr.connectedServer.Store(nc.ConnectedUrl())
 			nmgr.aff().noteReconnect()
 			nmgr.runReconnectHooks()
-			log.Info().Str("area", area).Str("server", nc.ConnectedUrl()).
+			log.Info().Str("area", area).Str("server", redactedNatsURL(nc.ConnectedUrl())).
 				Str("cluster", nc.ConnectedClusterName()).
 				Msg("Reconnected to NATS. Durable consumers resume from their last ack; " +
 					"anything the client had buffered while disconnected has been flushed")
@@ -3521,7 +3534,7 @@ func (nmgr *NatsManager) ExecuteInitialize(ctx context.Context) error {
 	// clamp with nothing observed, and it would ask a single-server broker for the configured
 	// count and be refused.
 	nmgr.replicaClampClustering()
-	log.Info().Msg(fmt.Sprintf("Verified connectivity to NATS at '%s'", url))
+	log.Info().Str("url", redactedNatsURL(url)).Msg("Verified connectivity to NATS")
 	// The identity account, for the one service that holds its login. Dialled after the main
 	// connection so a broker that is merely slow fails here with the same named error, and closed
 	// with it if this fails: a service that cannot reach the account it is configured to use
