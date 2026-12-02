@@ -151,7 +151,7 @@ func TestLeaseMetricsStandbyContentionIsNotOwnership(t *testing.T) {
 	mustSeries(t, "standby", standbyReg, "lease_renew_failures_total", lbl(label), 0)
 	mustSeries(t, "standby", standbyReg, "lease_ownership_lost_total", lbl(label, "cause", "expired"), 0)
 	mustSeries(t, "standby", standbyReg, "lease_ownership_lost_total", lbl(label, "cause", "displaced"), 0)
-	for _, r := range []string{"released", "not_held", "unconfirmed"} {
+	for _, r := range []string{"released", "not_held", "unconfirmed", "withheld"} {
 		mustSeries(t, "standby", standbyReg, "lease_releases_total", lbl(label, "result", r), 0)
 	}
 
@@ -454,4 +454,42 @@ func TestLeaseMetricsBrokerErrorIsNotStandby(t *testing.T) {
 	mustSeries(t, "replica", reg, "lease_standby_refusals_total", lbl("sparkplug"), 0)
 	mustSeries(t, "replica", reg, "lease_acquisitions_total", lbl("sparkplug", "handover", "unclean"), 0)
 	mustSeries(t, "replica", reg, "lease_held", lbl("sparkplug"), 0)
+}
+
+// TestAWithheldLeaseIsLeftToExpire: Withhold gives the lease up here without writing
+// anything, so the entry stands until it expires and the successor's handover is
+// unclean. It is counted as withheld — not as released, and not as a loss.
+func TestAWithheldLeaseIsLeftToExpire(t *testing.T) {
+	_, b := newJetStreamToggleManager(t)
+	nmgr, reg := meteredReplica(t, b)
+	dl, err := nmgr.NewDistributedLease(2 * time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const partition = "detect:withheld"
+	lease, err := dl.Acquire(partition)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lease.Withhold()
+	lease.Withhold() // idempotent
+	if lease.stillValid() {
+		t.Fatal("a withheld lease still reports itself valid")
+	}
+	if _, err := dl.Acquire(partition); !errors.Is(err, ErrLeaseHeld) {
+		t.Fatalf("Acquire right after Withhold = %v, want ErrLeaseHeld: the entry must stand until it expires", err)
+	}
+	mustSeries(t, "owner", reg, "lease_releases_total", lbl(partition, "result", "withheld"), 1)
+	mustSeries(t, "owner", reg, "lease_releases_total", lbl(partition, "result", "released"), 0)
+	mustSeries(t, "owner", reg, "lease_ownership_lost_total", lbl(partition, "cause", "expired"), 0)
+	mustSeries(t, "owner", reg, "lease_held", lbl(partition), 0)
+
+	var next *Lease
+	waitFor(t, "the withheld entry to expire", func() bool {
+		next, err = dl.Acquire(partition)
+		return err == nil
+	})
+	if next.HandoverClean() {
+		t.Fatal("the successor of a withheld lease was handed a clean handover")
+	}
 }
