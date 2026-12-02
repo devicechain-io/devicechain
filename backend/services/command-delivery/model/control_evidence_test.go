@@ -880,6 +880,102 @@ func TestAHangingDeviceManagementDefersNoCampaign(t *testing.T) {
 	require.Equal(t, 10, commands)
 }
 
+// steppedClock is a scheduler clock that moves only when a test moves it.
+type steppedClock struct {
+	mu  sync.Mutex
+	now time.Time
+}
+
+func (c *steppedClock) read() time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.now
+}
+
+func (c *steppedClock) advance(d time.Duration) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.now = c.now.Add(d)
+}
+
+// TestEvidenceTimeIsNotChargedToTheFiringBudget: the firing budget at its shipped five seconds,
+// two campaigns due at once, and a controlled clock. The first campaign's ordinary work (its
+// insert) takes 4.7 s, which still lets the second one start. A device-management that takes the
+// whole evidence allowance (500 ms) must not change that: were the read charged to the firing
+// budget, the pass would be at 5.2 s when the second campaign's turn came, defer it to another
+// pass, and near its lateness limit turn it MISSED. The second campaign fires in the same pass in
+// both runs.
+func TestEvidenceTimeIsNotChargedToTheFiringBudget(t *testing.T) {
+	require.Equal(t, 5*time.Second, campaignTenantBudget, "the shipped firing budget this test is about")
+	const ordinaryWork = 4700 * time.Millisecond
+	evidenceTime := campaignTenantBudget / campaignEvidenceShare
+	require.Equal(t, 500*time.Millisecond, evidenceTime)
+
+	run := func(t *testing.T, withEvidence bool) (campaignOutcome, int) {
+		api := newCampaignTestApi(t)
+		api.GroupTargetResolver = &pagingResolver{members: []string{"a", "b"}}
+		for _, name := range []string{"nightly-a", "nightly-b"} {
+			_, err := api.CreateCampaign(tenantCtx(), cronRequest(name, "0 20 * * *"))
+			require.NoError(t, err)
+		}
+		tick(t, api, at("2026-06-21T22:00:00Z"), "plan")
+
+		fire := at("2026-06-22T00:00:30Z")
+		clock := &steppedClock{now: fire}
+		api.campaignNow = clock.read
+		var mu sync.Mutex
+		asked, inserts := 0, 0
+		if withEvidence {
+			api.ControlEvidence = readerFunc(func(context.Context, []string) (ControlEvidenceAnswer, error) {
+				mu.Lock()
+				asked++
+				mu.Unlock()
+				clock.advance(evidenceTime) // a device-management that takes the whole allowance
+				return ControlEvidenceAnswer{}, context.DeadlineExceeded
+			})
+		}
+		require.NoError(t, api.RDB.Database.Callback().Create().Before("gorm:create").Register("test:slow-first-insert", func(tx *gorm.DB) {
+			if tx.Statement.Table != "commands" {
+				return
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			if inserts == 0 {
+				clock.advance(ordinaryWork) // the first campaign's own work
+			}
+			inserts++
+		}))
+		require.NoError(t, api.TickCampaigns(context.Background(), fire, "fire"))
+
+		out := campaignOutcome{elements: map[string]string{}}
+		var elements []CampaignElement
+		require.NoError(t, api.RDB.DB(tenantCtx()).Find(&elements).Error)
+		for _, e := range elements {
+			if e.DueAt.After(fire) {
+				continue // the next night's cycle, not yet due
+			}
+			out.elements[fmt.Sprintf("%d/%d/%s/%d", e.CampaignId, e.CycleId, e.DeviceToken, e.Step)] = e.Status + ":" + e.Reason.String
+		}
+		var n int64
+		require.NoError(t, api.RDB.DB(tenantCtx()).Model(&Command{}).Count(&n).Error)
+		out.commands = int(n)
+		require.Len(t, out.elements, 4)
+		mu.Lock()
+		defer mu.Unlock()
+		return out, asked
+	}
+
+	baseline, _ := run(t, false)
+	require.Equal(t, 4, baseline.commands, "the baseline pass did not fire both campaigns: the comparison would prove nothing")
+	for key, status := range baseline.elements {
+		require.NotContainsf(t, status, string(ElementPending), "baseline %s was left for another pass", key)
+	}
+
+	slow, asked := run(t, true)
+	require.GreaterOrEqual(t, asked, 1, "the reader was never asked: the run proves nothing")
+	require.Equal(t, baseline, slow, "time spent reading evidence deferred the second campaign")
+}
+
 // TestACampaignPassSharesOneEvidenceAllowance: the allowance is a tenth of the firing budget, it
 // is drawn down by the time each read really took, and once it is spent nothing more is asked.
 func TestACampaignPassSharesOneEvidenceAllowance(t *testing.T) {
@@ -888,11 +984,12 @@ func TestACampaignPassSharesOneEvidenceAllowance(t *testing.T) {
 	api.ControlEvidence = reader
 	metrics := observableEvidenceMetrics()
 	api.ControlEvidenceMetrics = metrics
-	ctx := withCampaignEvidenceBudget(core.WithTenant(context.Background(), "A"), time.Second)
+	ctx, budget := withCampaignEvidenceBudget(core.WithTenant(context.Background(), "A"), time.Second, time.Now)
 	first, shared, ask := api.evidenceAllowance(ctx)
 	require.True(t, ask)
 	require.Equal(t, 100*time.Millisecond, first)
-	require.NotNil(t, shared)
+	require.Same(t, budget, shared)
+	require.Zero(t, budget.spent())
 
 	start := time.Now()
 	require.Empty(t, api.controlEvidenceFor(ctx, evidencePathCampaign, []string{"a"}, "dim", ControlEffect{}))
@@ -900,13 +997,15 @@ func TestACampaignPassSharesOneEvidenceAllowance(t *testing.T) {
 	require.Less(t, time.Since(start), 900*time.Millisecond, "the read ran to its own deadline, not the pass's allowance")
 	_, _, ask = api.evidenceAllowance(ctx)
 	require.False(t, ask, "the allowance was not drawn down")
+	require.Equal(t, 100*time.Millisecond, budget.spent(), "what is excluded from the firing deadline is capped at the allowance")
 
 	require.Empty(t, api.controlEvidenceFor(ctx, evidencePathCampaign, []string{"b", "c"}, "dim", ControlEffect{}))
 	require.Equal(t, 1, reader.asked(), "a question was asked after the pass's allowance was spent")
 	require.Equal(t, float64(3), counterValue(t, metrics.devices, evidencePathCampaign, evidenceUnavailable))
 
 	// Another pass starts with a full allowance of its own.
-	_, _, ask = api.evidenceAllowance(withCampaignEvidenceBudget(core.WithTenant(context.Background(), "A"), time.Second))
+	fresh, _ := withCampaignEvidenceBudget(core.WithTenant(context.Background(), "A"), time.Second, time.Now)
+	_, _, ask = api.evidenceAllowance(fresh)
 	require.True(t, ask)
 }
 
