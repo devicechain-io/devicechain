@@ -15,7 +15,7 @@ import (
 )
 
 // This file resolves an EntityGroup's members (ADR-061 G3). A static group's members are
-// its "member" relationship edges (unchanged from G1); a dynamic group's members are the
+// the live family entities targeted by its "member" edges; a dynamic group's members are the
 // family entities whose facet attributes satisfy its CEL selector, lowered to an indexed
 // SQL predicate (the selector package) and run as a correctly-paginated query — the
 // eval-on-read path, never a per-row CEL evaluation.
@@ -184,39 +184,37 @@ func (api *Api) PreviewSelector(ctx context.Context, memberType, source string,
 	return api.queryDynamicMembers(ctx, memberType, frag, args, pagination)
 }
 
-// staticGroupMembers pages the targets of a static group's "member" edges. TargetToken is
-// denormalized on the edge (ADR-044), so no per-member lookup is needed.
+// staticGroupMembers counts and pages distinct live members of a static group,
+// selecting their identities from the member table rather than the relationship edges.
 func (api *Api) staticGroupMembers(ctx context.Context, group *EntityGroup,
 	pagination rdb.Pagination) (*EntityMemberSearchResults, error) {
+	memberModel, table, ok := memberModelAndTable(group.MemberType)
+	if !ok {
+		return nil, fmt.Errorf("unresolvable member family %q", group.MemberType)
+	}
+
+	// Resolve the set of member ids before counting or paging. The typed edge
+	// subquery retains its tenant and soft-delete scopes; IN admits each live
+	// member entity once regardless of how many edges point at it.
+	memberIDs := api.RDB.DB(ctx).Model(&EntityRelationship{}).
+		Joins("JOIN entity_relationship_types rt ON rt.id = entity_relationships.relationship_type_id").
+		Where("rt.token = ?", MembershipRelationshipType).
+		Where("entity_relationships.source_type = ?", string(entity.TypeGroup)).
+		Where("entity_relationships.source_id = ?", group.ID).
+		// Target ids are per-table, so a stray edge to another family must not
+		// admit a member with a coincidentally matching id.
+		Where("entity_relationships.target_type = ?", group.MemberType).
+		Distinct("entity_relationships.target_id")
+
 	results := make([]EntityMember, 0)
-	db, pag := api.RDB.ListOf(ctx, &EntityRelationship{}, func(q *gorm.DB) *gorm.DB {
-		return q.Joins("JOIN entity_relationship_types rt ON rt.id = entity_relationships.relationship_type_id").
-			Where("rt.token = ?", MembershipRelationshipType).
-			Where("entity_relationships.source_type = ?", string(entity.TypeGroup)).
-			Where("entity_relationships.source_id = ?", group.ID).
-			// Constrain to the group's family: edge creation does not yet enforce that a
-			// member's family matches the group, so a stray group→area edge on a device
-			// group must not surface here (and target ids are per-table, so an unfiltered
-			// target_id would collide across families).
-			Where("entity_relationships.target_type = ?", group.MemberType).
-			// Ordered inside the CLOSURE so it LEADS and EntityRelationship's
-			// DefaultOrder tiebreaks behind it; chained after ListOf it would dominate
-			// the injected default instead. QUALIFIED because of the JOIN above: this
-			// clause and the injected default land in the same ORDER BY, and the
-			// default's token/created_at ARE ambiguous across the two joined tables —
-			// so qualification is not optional in this statement, and writing the
-			// leading key unqualified next to a qualified tiebreak would only invite
-			// someone to "simplify" the one that cannot be. It is also the form every
-			// predicate above already uses.
-			Order("entity_relationships.target_id ASC")
+	db, pag := api.RDB.ListOf(ctx, memberModel, func(q *gorm.DB) *gorm.DB {
+		// Order inside the closure so the unique member id leads the model's
+		// default order, keeping page boundaries stable.
+		return q.Where(table+".id IN (?)", memberIDs).Order(table + ".id ASC")
 	}, pagination)
-	edges := make([]EntityRelationship, 0)
-	db.Select("target_id", "target_token").Find(&edges)
+	db.Select(table+".id", table+".token").Find(&results)
 	if db.Error != nil {
 		return nil, db.Error
-	}
-	for _, e := range edges {
-		results = append(results, EntityMember{Id: e.TargetId, Token: e.TargetToken})
 	}
 	return &EntityMemberSearchResults{Results: results, Pagination: pag}, nil
 }
