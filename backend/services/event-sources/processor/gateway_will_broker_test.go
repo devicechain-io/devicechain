@@ -265,6 +265,9 @@ func (r *willRig) startIngest(serverURL, servicePassword string) {
 // storedWill is one event held in inbound-events.
 type storedWill struct {
 	subject, device, altId string
+	// brokerAsserted is the mark the resolver reads in required-auth mode: a Will carries no
+	// body credential, so without it the resolver refuses the event as unauthenticated.
+	brokerAsserted bool
 }
 
 // stored reads every event inbound-events holds.
@@ -282,7 +285,7 @@ func (r *willRig) stored() []storedWill {
 		require.NoError(t, err)
 		ev, err := esproto.UnmarshalUnresolvedEvent(m.Data)
 		require.NoError(t, err)
-		s := storedWill{subject: m.Subject, device: ev.Device}
+		s := storedWill{subject: m.Subject, device: ev.Device, brokerAsserted: ev.BrokerAsserted}
 		if ev.AltId != nil {
 			s.altId = *ev.AltId
 		}
@@ -407,6 +410,8 @@ func TestAnUngracefulDisconnectStoresTheDevicesWill(t *testing.T) {
 	require.Equal(t, messaging.ScopedSubject(testInstance, willTenant, streams.InboundEvents), got.subject,
 		"the Will was stored under another tenant than the one the device was granted as")
 	require.Equal(t, willDevice, got.device, "the Will was attributed to another device")
+	require.True(t, got.brokerAsserted,
+		"the stored Will lost the broker's assertion, so a required-auth resolver would refuse it for want of a credential")
 	require.Less(t, took, willArrivalBound)
 	t.Logf("Will stored %v after the connection was cut", took)
 
