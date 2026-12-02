@@ -65,20 +65,21 @@ func TestOrphanSweepCandidatesStayWithinTenantOnPostgres(t *testing.T) {
 		for _, scan := range scans {
 			require.NotEqual(t, "Seq Scan", scan.NodeType, raw)
 			if scan.Index != "" {
-				allowed := []string{index}
-				if index == "uix_entity_attributes_key" {
-					// All four live partial indexes lead with tenant_id. Selecting id requires
-					// a heap visit, so the planner may prefer any of them over the probe's index.
-					allowed = append(allowed, "ix_entity_attributes_facet_lookup", "ix_entity_attributes_facet_value", "ix_entity_attributes_list_order")
-				}
-				require.Contains(t, allowed, scan.Index, raw)
+				// Which index is the planner's choice: selecting id needs a heap visit anyway, so
+				// on this table it may take any index that leads with tenant_id (a live partial
+				// index, the deleted-rows index, or the plain tenant_id index, which holds both
+				// halves of THIS tenant). What is not its choice is the bound: the scan must be
+				// entered at the asking tenant, never walk other tenants' entries to fill LIMIT.
+				require.Contains(t, scan.IndexCond, "(tenant_id)::text = 'sweep-asking'::text", raw)
 				foundIndex = true
 			}
 			work += (scan.Rows + scan.Filtered) * scan.Loops
 		}
 		require.True(t, foundIndex, raw)
-		// A bitmap path can count an entry at both its index and heap; neither can see noise.
-		require.LessOrEqual(t, work, float64(400), raw)
+		// The asking tenant holds 400 rows (200 live, 200 soft-deleted). An index holding both
+		// halves examines all 400, and a bitmap path counts each at its index and again at the
+		// heap, so 800 is the most a tenant-bounded plan can examine; reading noise is >= 100,000.
+		require.LessOrEqual(t, work, float64(800), raw)
 		t.Logf("candidate %s: %.0f attribute rows/entries examined; %s", index, work, raw)
 	}
 	require.Equal(t, map[string]int{"uix_entity_attributes_key": 1, "ix_entity_attributes_deleted_entity": 1}, halves)
