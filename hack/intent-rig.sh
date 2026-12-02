@@ -11,9 +11,9 @@
 # devices alone (S6), and a disabled area evaluates nothing (S7).
 #
 # STATUS. The judges, the tables binding stages to controls, the verdict and the per-expectation control
-# marks are proven by `selftest` (no cluster). The CLUSTER STAGES HAVE NOT YET BEEN RUN: they are written
-# against the contracts of slices that had not merged (see WHAT IS NOT YET BUILT), and every cluster-side
-# assumption in them (flag names, label values, message shapes) is unvalidated until a first real run.
+# marks are proven by `selftest` (no cluster). The cluster stages were first run on dc-drill-vm on
+# 2026-12-02 (the v1.12 shadow-evaluation branch), the whole walk and its verdict at the commit that
+# carries this paragraph; a stage that has to change re-earns its marks, since every mark is tied to HEAD.
 #
 # WHAT THIS GATES
 #
