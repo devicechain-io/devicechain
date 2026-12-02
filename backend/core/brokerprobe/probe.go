@@ -97,6 +97,9 @@ type Probe struct {
 	// nats.go writes into the tls.Config it is given.
 	tls     *tls.Config
 	timeout time.Duration
+	// via, when set, is the address the TCP connection is made to in place of the one the
+	// URL names. The URL's host still decides the TLS server name.
+	via string
 }
 
 // hostnamePattern is a DNS name: dot-separated labels of letters, digits and inner
@@ -142,6 +145,23 @@ func New(cfg config.NatsConfiguration) (*Probe, error) {
 	return &Probe{url: endpoint.String(), tls: tlsConfig, timeout: DefaultTimeout}, nil
 }
 
+// NewVia is New for a caller that reaches the broker through a tunnel: the TCP connection goes to
+// dialAddr (host:port), while the URL, and so the TLS server name the certificate is verified
+// against, stays cfg's hostname. Pointing New at the tunnel's loopback address instead would make a
+// TLS instance fail verification against "127.0.0.1", and the fix that suggests itself, skipping
+// verification, would change the question the probe answers.
+func NewVia(cfg config.NatsConfiguration, dialAddr string) (*Probe, error) {
+	if _, port, err := net.SplitHostPort(dialAddr); err != nil || port == "" {
+		return nil, fmt.Errorf("brokerprobe: dial address %q is not host:port", dialAddr)
+	}
+	p, err := New(cfg)
+	if err != nil {
+		return nil, err
+	}
+	p.via = dialAddr
+	return p, nil
+}
+
 // Classify makes one anonymous connection and returns its classification. The
 // connection is closed as soon as it is classified. It never returns anything outside
 // Results, and it returns within the probe's timeout or when ctx is done, whichever
@@ -149,7 +169,7 @@ func New(cfg config.NatsConfiguration) (*Probe, error) {
 func (p *Probe) Classify(ctx context.Context) Result {
 	ctx, cancel := context.WithTimeout(ctx, p.timeout)
 	defer cancel()
-	dialer := &boundedDialer{ctx: ctx}
+	dialer := &boundedDialer{ctx: ctx, via: p.via}
 	opts := []nats.Option{
 		nats.Name(connectionName),
 		nats.Timeout(p.timeout),
@@ -224,6 +244,7 @@ func networkDenied(err error) bool {
 // and a cancelled probe would keep waiting.
 type boundedDialer struct {
 	ctx       context.Context
+	via       string
 	connected atomic.Bool
 	dialErr   atomic.Pointer[error]
 }
@@ -238,6 +259,9 @@ func (d *boundedDialer) failure() error {
 
 func (d *boundedDialer) Dial(network, address string) (net.Conn, error) {
 	var dialer net.Dialer
+	if d.via != "" {
+		address = d.via
+	}
 	conn, err := dialer.DialContext(d.ctx, network, address)
 	if err != nil {
 		d.dialErr.Store(&err)

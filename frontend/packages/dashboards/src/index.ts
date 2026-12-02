@@ -152,6 +152,7 @@ export {
   WIDGET_TYPES,
   UNKNOWN_WIDGET_TYPE,
   CURRENT_SCHEMA_VERSION,
+  PALETTE_SCHEMA_VERSION,
   PLACEMENT_ANCHORS,
   PLACEMENT_MODES,
   RESERVED_PLACEMENT_MODES,
@@ -168,6 +169,12 @@ export {
   DENSITY_SCALE,
   isCanvasDensity,
   type CanvasDensity,
+} from './types';
+export {
+  CANVAS_PALETTES,
+  DEFAULT_CANVAS_PALETTE,
+  isCanvasPalette,
+  type CanvasPalette,
 } from './types';
 export { sameLabel } from './same-label';
 
@@ -267,6 +274,7 @@ export {
   setCanvasGrid,
   setCanvasSizing,
   setCanvasDensity,
+  setCanvasPalette,
   updateWidget,
   addWidget,
   canHostRelative,

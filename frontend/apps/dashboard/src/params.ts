@@ -12,6 +12,7 @@
 //                         embed that frames the board itself. A paused board still says so.
 //   theme      dark | light
 //   density    compact | comfortable | wall
+//   palette    standard | operator  the board's palette (operator: greys, colour only for alarms)
 //   range      15m | 1h | 6h | 24h | 7d  the time range the board opens at
 //   from, to   an ABSOLUTE window, both required: ISO 8601 WITH a zone (`Z` or `+02:00`), e.g.
 //              from=2026-10-22T02:00:00Z&to=2026-10-22T04:00:00Z. Needs from < to, a span of one
@@ -60,6 +61,7 @@ export interface Playlist {
 
 export type DashTheme = 'dark' | 'light';
 export type DashDensity = 'compact' | 'comfortable' | 'wall';
+export type DashPalette = 'standard' | 'operator';
 
 export interface DashParams {
   dashboard: string | null;
@@ -68,6 +70,8 @@ export interface DashParams {
   kioskChrome: boolean;
   theme: DashTheme | null;
   density: DashDensity | null;
+  // The board's palette, overriding the one it was authored with; null for the board's own.
+  palette: DashPalette | null;
   // The time range's span in seconds (one of the presets), or null for the board's own default.
   range: number | null;
   // Open frozen. Only `paused=1` freezes: a malformed value opens LIVE, never frozen on an
@@ -85,6 +89,7 @@ export interface DashParams {
 
 const THEMES: readonly DashTheme[] = ['dark', 'light'];
 const DENSITIES: readonly DashDensity[] = ['compact', 'comfortable', 'wall'];
+const PALETTES: readonly DashPalette[] = ['standard', 'operator'];
 const TRUE_VALUES = ['1', 'true'];
 const FALSE_VALUES = ['0', 'false'];
 
@@ -129,6 +134,13 @@ export function parseDashParams(
   if (n !== null) {
     if ((DENSITIES as readonly string[]).includes(n)) density = n as DashDensity;
     else bad('density', n, DENSITIES.join(' | '));
+  }
+
+  let palette: DashPalette | null = null;
+  const pal = q.get('palette');
+  if (pal !== null) {
+    if ((PALETTES as readonly string[]).includes(pal)) palette = pal as DashPalette;
+    else bad('palette', pal, PALETTES.join(' | '));
   }
 
   let range: number | null = null;
@@ -202,7 +214,7 @@ export function parseDashParams(
     }
   }
 
-  const got: DashParams = { dashboard, kiosk, kioskChrome, theme, density, range, paused };
+  const got: DashParams = { dashboard, kiosk, kioskChrome, theme, density, palette, range, paused };
   if (playlist) got.playlist = playlist;
   if (rotateIssues.length > 0) got.rotateIssues = rotateIssues;
   if (link.absolute) got.absolute = link.absolute;

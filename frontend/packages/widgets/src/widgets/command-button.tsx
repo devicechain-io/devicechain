@@ -30,7 +30,7 @@ import {
   type WidgetProps,
 } from '@devicechain/widget-sdk';
 
-import { commandStatusColor, commandStatusLabel } from './command-status';
+import { commandStatusInk, commandStatusLabel } from './command-status';
 import { commandStrings } from '../command-strings';
 import {
   buildPayload,
@@ -174,7 +174,7 @@ export function CommandButton({ widget, data, actions }: WidgetProps<CommandStre
                 ) : (
                   // A structured (OBJECT) parameter isn't form-editable. A REQUIRED one
                   // blocks sending (validateParams flags it); flag that in the note.
-                  <div key={param.name} style={{ ...hint, color: param.required ? commandStatusColor('FAILED') : css('muted-foreground') }}>
+                  <div key={param.name} style={{ ...hint, color: param.required ? commandStatusInk('FAILED') : css('muted-foreground') }}>
                     {param.name}: {strings.structuredHint(!!param.required)}
                   </div>
                 ),
@@ -198,7 +198,7 @@ export function CommandButton({ widget, data, actions }: WidgetProps<CommandStre
                 <div style={hint}>{strings.noDevice}</div>
               ) : null}
               {sendError ? (
-                <div role="alert" style={{ ...hint, color: commandStatusColor('FAILED') }}>
+                <div role="alert" style={{ ...hint, color: commandStatusInk('FAILED') }}>
                   {sendError}
                 </div>
               ) : null}
@@ -239,11 +239,11 @@ function ParamField({
       <span style={{ fontSize: fontVar('sm'), color: css('muted-foreground') }}>
         {param.name}
         {unit}
-        {param.required ? <span style={{ color: commandStatusColor('FAILED') }}> *</span> : null}
+        {param.required ? <span style={{ color: commandStatusInk('FAILED') }}> *</span> : null}
       </span>
       <ParamInput id={labelId} param={param} value={value} disabled={disabled} onChange={onChange} />
       {error ? (
-        <span style={{ fontSize: fontVar('xs'), color: commandStatusColor('FAILED') }}>{error}</span>
+        <span style={{ fontSize: fontVar('xs'), color: commandStatusInk('FAILED') }}>{error}</span>
       ) : null}
     </label>
   );
@@ -335,7 +335,7 @@ function CommandHistory({
       }}
     >
       {empty ? (
-        <div style={{ ...hint, textAlign: 'center', color: error ? commandStatusColor('FAILED') : css('muted-foreground') }}>
+        <div style={{ ...hint, textAlign: 'center', color: error ? commandStatusInk('FAILED') : css('muted-foreground') }}>
           {error ? strings.historyFailed : loading ? strings.loading : strings.empty}
         </div>
       ) : (
@@ -368,7 +368,7 @@ function CommandHistory({
 }
 
 function StatusBadge({ status }: { status: string }) {
-  const color = commandStatusColor(status);
+  const color = commandStatusInk(status);
   return (
     <span
       style={{

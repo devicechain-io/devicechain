@@ -55,8 +55,11 @@ func page(n, total int) string {
 func TestEveryFilterReachesTheServer(t *testing.T) {
 	since := time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)
 	until := time.Date(2026, 11, 2, 0, 0, 0, 0, time.UTC)
+	// The walk clamps since to now-MaxLookback, so the clock is pinned inside the
+	// window: on the wall clock this test began failing once since aged past 31 days.
+	now := func() time.Time { return time.Date(2026, 11, 3, 0, 0, 0, 0, time.UTC) }
 	c := &scriptedClient{bodies: []string{page(0, 0)}}
-	_, err := List(context.Background(), c, Options{Limit: 10, Reason: "INVALID", Device: "d1", Since: &since, Until: &until})
+	_, err := List(context.Background(), c, Options{Limit: 10, Reason: "INVALID", Device: "d1", Since: &since, Until: &until, Now: now})
 	if err != nil {
 		t.Fatal(err)
 	}
