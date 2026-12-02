@@ -120,6 +120,14 @@ jobs:
       - name: Release highlights match the tag
         run: hack/check-release-highlights.sh "${GITHUB_REF_NAME}"
 
+      # The frontend's operations were validated (in CI's backend/core go leg) against a
+      # checked-in copy of the previous release's served schemas: what a rolling upgrade to
+      # this release still runs. Refuse a release whose copy is not of ITS baseline, which
+      # would have checked the frontend against the wrong release. The remedy is
+      # `hack/previous-release-sdl.sh` on the release branch, committed, then tag again.
+      - name: Previous-release schema snapshot is this release's baseline
+        run: hack/previous-release-sdl.sh --check --strict
+
       - name: Validate tag is strict semver
         id: semver
         run: |
@@ -1094,6 +1102,33 @@ jobs:
           echo "DC_BROKER_IMAGE_DIGEST=$digest" >> "$GITHUB_ENV"
           echo "dcctl will pin the broker at $WANT@$digest"
 
+      # The automation image's digest, as the images job pushed it, for goreleaser to stamp into
+      # dcctl (bootstrap.DefaultAutomationImageDigest): `dcctl doctor` recognises the release's
+      # automation image on a serving pod by this digest, since a tag can be pushed again.
+      - name: Fetch the automation image's pushed digest
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ref-automation
+          path: ${{ runner.temp }}/automation-ref
+
+      - name: The automation digest dcctl recognises
+        env:
+          WANT: ghcr.io/devicechain-io/automation
+        run: |
+          set -euo pipefail
+          ref="$(cat "${RUNNER_TEMP}/automation-ref/ref.txt")"
+          if [ "${ref%@*}" != "$WANT" ]; then
+            echo "::error::the automation image's pushed reference is '$ref', not in $WANT"
+            exit 1
+          fi
+          digest="${ref#*@}"
+          if ! [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+            echo "::error::the automation image's pushed reference '$ref' carries no sha256 digest"
+            exit 1
+          fi
+          echo "DC_AUTOMATION_IMAGE_DIGEST=$digest" >> "$GITHUB_ENV"
+          echo "dcctl will recognise the automation image at $WANT@$digest"
+
       # Build ONE target first, with the same ldflags the release will use, so the
       # verification below can gate publication. Verifying after `release` would
       # only tell us the broken release is already public.
@@ -1176,6 +1211,17 @@ jobs:
             exit 1
           fi
           echo "OK: dcctl pins the broker at ${REGISTRY}/dc-nats-server@${broker}."
+
+          # And the automation digest it recognises is the one this release pushed. `dcctl
+          # doctor` passes runtime-load only for a pod running that digest, so a dcctl stamped
+          # with another would vouch for an image this release did not build.
+          automation="$("$binary" version | awk '$1 == "automation:" { print $2 }')"
+          if [ "$automation" != "$DC_AUTOMATION_IMAGE_DIGEST" ]; then
+            echo "::error::the released dcctl recognises the automation image at '$automation', but this release pushed $DC_AUTOMATION_IMAGE_DIGEST"
+            "$binary" version
+            exit 1
+          fi
+          echo "OK: dcctl recognises the automation image at ${REGISTRY}/automation@${automation}."
 
       # THE RELEASE BODY IS THIS HEADER PLUS GORELEASER'S CHANGELOG. goreleaser
       # generates the changelog from commit subjects, which answers "what changed"

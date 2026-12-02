@@ -79,6 +79,7 @@
   "paginationNext": "Siguiente",
   "paginationNoResults": "Sin resultados",
   "paginationPrev": "Anterior",
+  "paginationRange": "Mostrando {{start}}–{{end}}",
   "paginationShowing_one": "Mostrando {{start}}–{{end}} de {{count}} resultado",
   "paginationShowing_other": "Mostrando {{start}}–{{end}} de {{count}} resultados",
   "rawResponse": "respuesta sin procesar",

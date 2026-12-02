@@ -218,14 +218,14 @@ export type EventsQueryVariables = Exact<{
 }>;
 
 
-export type EventsQuery = { events: { results: Array<{ id: string, deviceToken: string, eventType: number, occurredTime: string | null, source: string }>, pagination: { hasMore: boolean | null, totalRecords: number | null } } };
+export type EventsQuery = { events: { results: Array<{ id: string, deviceToken: string, eventType: number, occurredTime: string | null, source: string }>, pagination: { pageStart: number | null, pageEnd: number | null, hasMore: boolean | null, totalRecords: number | null } } };
 
 export type EventsLegacyQueryVariables = Exact<{
   criteria: EventSearchCriteria;
 }>;
 
 
-export type EventsLegacyQuery = { events: { results: Array<{ id: string, deviceToken: string, eventType: number, occurredTime: string | null, source: string }>, pagination: { pageEnd: number | null, totalRecords: number | null } } };
+export type EventsLegacyQuery = { events: { results: Array<{ id: string, deviceToken: string, eventType: number, occurredTime: string | null, source: string }>, pagination: { pageStart: number | null, pageEnd: number | null, totalRecords: number | null } } };
 
 export type StateChangeEventsQueryVariables = Exact<{
   criteria: EventSearchCriteria;
@@ -342,6 +342,8 @@ export const EventsDocument = new TypedDocumentString(`
       source
     }
     pagination {
+      pageStart
+      pageEnd
       hasMore
       totalRecords
     }
@@ -359,6 +361,7 @@ export const EventsLegacyDocument = new TypedDocumentString(`
       source
     }
     pagination {
+      pageStart
       pageEnd
       totalRecords
     }

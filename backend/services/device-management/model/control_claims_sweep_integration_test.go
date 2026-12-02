@@ -13,6 +13,8 @@ import (
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/core"
+	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/stretchr/testify/require"
 )
 
@@ -123,4 +125,59 @@ func unmarkedControlClaimsOf(t *testing.T, api *Api, ctx context.Context) int64 
 	var n int64
 	require.NoError(t, api.RDB.DB(ctx).Model(&ControlClaim{}).Where("released_at IS NULL").Count(&n).Error)
 	return n
+}
+
+// 🔴 EVERY REPLICA SCHEDULES THE PASS. Two replicas, each with its own connection pool and its
+// own periodic task on a short interval, run the real pass against the same tenants at once.
+// The singleton lock admits one pass at a time and the claims lock serializes a tenant's
+// writes, so every lapsed claim is marked exactly once, each batch moves the generation once,
+// and a held group version torn down while both run is restored once with its one member.
+func TestControlClaimSweepOnTwoReplicasOnPostgres(t *testing.T) {
+	api, ctx, tenant := controlPG(t)
+	peer := NewApi(newPostgresRdbManager(t))
+	backlog := tenant + "-backlog"
+	lapsed := 2*controlClaimSweepBatch + 3
+	seedControlClaimRows(t, api, backlog, lapsed, time.Now().UTC().Add(-time.Minute))
+	_, err := api.PlaceControlHold(ctx, pgGroupHold("arid", 1))
+	require.NoError(t, err)
+	restoredBefore := testutil.ToFloat64(controlClaimsSwept.WithLabelValues(controlClaimSweptRestored))
+
+	for i, replica := range []*Api{api, peer} {
+		ms := &core.Microservice{FunctionalArea: "device-management"}
+		ms.UseMetricsRegistry(prometheus.NewRegistry())
+		task := core.NewPeriodicTask(ms.FunctionalArea, fmt.Sprintf("control-claim-sweep-%d", i), 10*time.Millisecond,
+			replica.SweepAllExpiredControlClaims, core.NewNoOpLifecycleCallbacks(), ms.NewPeriodicTaskMetrics("control_claim_sweep"),
+			core.WithImmediateFirstPass())
+		require.NoError(t, task.Initialize(context.Background()))
+		require.NoError(t, task.Start(context.Background()))
+		t.Cleanup(func() { require.NoError(t, task.Stop(context.Background())) })
+	}
+
+	backlogCtx := attributeTestTenant(backlog)
+	attributePoll(t, func() (bool, error) { return unmarkedControlClaimsOf(t, api, backlogCtx) == 0, nil })
+	var claims []ControlClaim
+	require.NoError(t, api.RDB.DB(backlogCtx).Find(&claims).Error)
+	require.Len(t, claims, lapsed)
+	batches := map[int64]int{}
+	for _, c := range claims {
+		require.Equal(t, ControlReleaseExpired, c.ReleaseReason.String)
+		batches[c.ReleasedGeneration.Int64]++
+	}
+	require.Equal(t, int64(len(batches)), controlGeneration(t, api, backlogCtx),
+		"each committed batch moves the generation once: a claim marked twice, or a batch that committed twice, moves it more")
+	for generation, n := range batches {
+		require.LessOrEqual(t, n, controlClaimSweepBatch, "generation %d marked more than one batch", generation)
+	}
+
+	// An older pod tears the held version down while both replicas are sweeping.
+	require.NoError(t, api.DeregisterGroupVersionForScoping(ctx, "arid", 1))
+	attributePoll(t, func() (bool, error) {
+		restored := testutil.ToFloat64(controlClaimsSwept.WithLabelValues(controlClaimSweptRestored)) - restoredBefore
+		_, enrolled := groupMaterialized(t, api, ctx, "arid", 1)
+		return restored >= 1 && enrolled, nil
+	})
+	members, enrolled := groupMaterialized(t, api, ctx, "arid", 1)
+	require.True(t, enrolled)
+	require.Equal(t, int64(1), members, "the held version was restored with duplicate or missing members")
+	require.Equal(t, int64(1), unmarkedControlClaimsOf(t, api, ctx), "the live hold was marked")
 }

@@ -12,6 +12,10 @@ import (
 const (
 	OpDigest    = "digest"
 	OpIntersect = "intersect"
+	OpPage      = "page"
+	OpPreview   = "preview"
+	OpStanding  = "standing"
+	OpReadiness = "readiness"
 )
 
 // The outcomes of one call, as the result label. A 200 is not "ok" by itself: an answer missing
@@ -30,6 +34,9 @@ const (
 	ResultRefused = "refused"
 	// ResultUnavailable: device-management could not be reached or could not serve (transport, 5xx, 429).
 	ResultUnavailable = "unavailable"
+	// ResultOversize: the answer outgrew the transport's response cap. A page is asked again at
+	// half the size, and each such attempt is one call.
+	ResultOversize = "oversize"
 	// ResultMalformed: an answer this build cannot read.
 	ResultMalformed = "malformed"
 	// ResultDeadline: the caller's deadline ended the call.
@@ -41,13 +48,13 @@ const (
 // Ops and Results are the label vocabularies, fixed: no tenant, token, query text or message is
 // ever a label.
 var (
-	Ops     = []string{OpDigest, OpIntersect}
+	Ops     = []string{OpDigest, OpIntersect, OpPage, OpPreview, OpStanding, OpReadiness}
 	Results = []string{ResultOK, ResultRejected, ResultBusy, ResultTimeout, ResultUnserved, ResultRefused,
-		ResultUnavailable, ResultMalformed, ResultDeadline, ResultError}
+		ResultUnavailable, ResultOversize, ResultMalformed, ResultDeadline, ResultError}
 )
 
 // calls counts ATTEMPTS: every query sent, each retry of a busy one included. It is not a count of
-// publishes, decided or committed. Failed service-token mints send no query and are not counted.
+// publishes or evaluations, decided or committed. Failed service-token mints send no query and are not counted.
 var calls = promauto.NewCounterVec(prometheus.CounterOpts{
 	Name: "devicechain_automation_intent_seam_calls_total",
 	Help: "Calls the automation area made to device-management's intent observation seam, by operation and outcome. Each retry is a call.",

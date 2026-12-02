@@ -164,7 +164,7 @@ posteriores.
 
 `fleet:operate` autoriza los [cambios masivos](../guides/bulk-changes.md) y su comprobación de preparación (Preview); un cambio masivo también requiere `device:write`. No se incluye en ningún rol integrado, aunque `*` ya lo satisface. Concédelo a roles personalizados solo después de que haya finalizado el despliegue de la actualización: un pod antiguo de user-management rechaza cualquier edición de un rol que contenga un permiso desconocido, incluso una edición no relacionada de un rol que ya lo tenga.
 
-`intent:read` e `intent:write` pertenecen a las intenciones declaradas, que ofrece el área de automatización (una vista previa) donde esa área está desplegada. `intent:read` permite a un rol leer los límites del área y las intenciones del inquilino con sus versiones; `intent:write` le permite crearlas, editarlas, publicarlas, revertirlas a una versión anterior, suspenderlas, reanudarlas y retirarlas. Publicar y revertir requieren además `device:read`, y suspender se permite con `alarm:write` en lugar de `intent:write`. Solo una persona cambia una intención: a los agentes y a los tokens de servicio se les rechaza cualquier cambio. Ninguno se incluye en un rol integrado ni se da a todos los miembros, aunque `*` ya satisface ambos. Igual que con `fleet:operate`, concédelos a roles personalizados solo después de que haya finalizado el despliegue de la actualización.
+`intent:read` e `intent:write` pertenecen a las intenciones declaradas, que ofrece el área de automatización (una vista previa) donde esa área está desplegada. `intent:read` permite a un rol leer los límites del área y las intenciones del inquilino con sus versiones; `intent:write` le permite crearlas, editarlas, publicarlas, revertirlas a una versión anterior, suspenderlas, reanudarlas y retirarlas. Publicar y revertir requieren además `device:read`, y suspender se permite con `alarm:write` en lugar de `intent:write`. Solo una persona cambia una intención: a los agentes y a los tokens de servicio se les rechaza cualquier cambio. Previsualizar un documento de intención con `previewIntent`, que no almacena nada, requiere `intent:write` y `device:read` a la vez, porque su respuesta informa sobre los dispositivos a los que apunta el documento; también se rechaza a los agentes y a los tokens de servicio. Ninguno se incluye en un rol integrado ni se da a todos los miembros, aunque `*` ya satisface ambos. Igual que con `fleet:operate`, concédelos a roles personalizados solo después de que haya finalizado el despliegue de la actualización.
 
 `control:hold` autoriza colocar, renovar, liberar y leer [retenciones de control](../guides/control-holds.md) (vista previa). Una retención registra y no rechaza nada en esta versión, así que concederla no da a nadie el poder de detener una escritura o un comando. No se incluye en ningún rol integrado, aunque `*` ya la satisface, y un miembro limitado a un cliente o a un grupo actúa solo sobre las retenciones dentro de ese ámbito. Como con `fleet:operate`, concédela a roles personalizados solo cuando la actualización haya terminado de desplegarse, y retira las concesiones antes de volver a una versión anterior: un pod antiguo de user-management rechaza cualquier edición de un rol que la contenga.
 
@@ -186,8 +186,8 @@ sus atributos, como todos los dispositivos de una región.
 
 ### Qué ve un usuario de cliente {#what-a-customer-user-sees}
 
-La barra lateral de un usuario de cliente contiene solo **Inicio**, **Paneles**, **Alarmas** y
-**Dispositivos**, y en ellas:
+La barra lateral de un usuario de cliente contiene solo **Inicio**, **Paneles**, **Alarmas**,
+**Historial de eventos** y **Dispositivos**, y en ellas:
 
 - **Dispositivos** lista los dispositivos asignados ahora a sus clientes y los que están ahora en sus
   grupos. Un dispositivo que pasa a otro cliente, o que sale del grupo, sale de su lista de
@@ -197,6 +197,8 @@ La barra lateral de un usuario de cliente contiene solo **Inicio**, **Paneles**,
   registrados mientras el dispositivo pertenecía a uno de sus clientes, o estaba en uno de sus
   grupos: un cliente que recibe un dispositivo no ve su historial anterior, y un cliente que lo cede
   conserva el historial del tiempo en que fue suyo.
+- **Historial de eventos** busca los eventos de esos dispositivos con la misma regla: solo lo
+  registrado mientras un dispositivo pertenecía a uno de sus clientes o estaba en uno de sus grupos.
 - **Alarmas** lista las alarmas generadas en esos dispositivos mientras pertenecían a sus clientes o
   estaban en sus grupos. Un usuario de cliente puede reconocerlas y borrarlas si su rol lo permite.
 - **Paneles** lista los paneles publicados compartidos con sus clientes o grupos y abre su versión

@@ -32,7 +32,8 @@ import { useAuth } from '@/auth/AuthProvider';
 import { hasAuthority, isScoped } from '@devicechain/client';
 import { getDevice, deleteDevice } from '@/lib/api/device-management';
 import { getDeviceState, getLatestMeasurements, getDroppedMeasurements } from '@/lib/api/device-state';
-import { listEvents, listPresenceTransitions } from '@/lib/api/event-management';
+import { listPresenceTransitions } from '@/lib/api/event-management';
+import { EventHistory } from '@/components/EventHistory';
 import { formatTime } from '@/lib/utils';
 import { presenceKind, presenceSourceLabelKey } from '@/lib/presence';
 import { errMessage, useReload } from '@/routes/common';
@@ -53,7 +54,6 @@ import { DroppedMeasurementsNotice, DroppedMeasurementsTable } from '@/routes/de
 import { mayWrite } from '@/lib/scope';
 import { useUpdateAccess } from '@/lib/updateAuthority';
 import { EntityAttributesPanel } from '@/components/EntityAttributesPanel';
-import { EventTypeLabel } from '@/components/EventTypeLabel';
 
 // The tab that holds the device's live state, its latest readings and the discarded-keys table.
 const CONNECTIVITY_TAB = 'connectivity';
@@ -96,7 +96,12 @@ export default function DeviceDetailPage() {
   const { current: dropped } = useQuery(() => getDroppedMeasurements(token), [token, version]);
   const [searchParams] = useSearchParams();
   const { hash } = useLocation();
-  const [tab, setTab] = useState(() => searchParams.get('tab') === 'commands' ? 'commands' : 'basic');
+  // A link may open the Commands tab (an approval's command) or the Events tab (a row of the
+  // tenant's event history); both are served to every member who may read the device.
+  const [tab, setTab] = useState(() => {
+    const requested = searchParams.get('tab');
+    return requested === 'commands' || requested === 'events' ? requested : 'basic';
+  });
 
   if (loading && !device) {
     return (
@@ -277,7 +282,8 @@ export default function DeviceDetailPage() {
         </TabsContent>
         <TabsContent value="events">
           <SectionPanel>
-            <DeviceEventsPanel deviceToken={device.token} />
+            {/* Keyed by device so no filter or page of one device's history survives a move to another. */}
+            <EventHistory key={device.token} deviceToken={device.token} />
           </SectionPanel>
         </TabsContent>
         {canReadAlarms && (
@@ -540,52 +546,5 @@ function DeviceReadingsPanel({ deviceToken }: { deviceToken: string }) {
         ))}
       </DataTableBody>
     </DataTable>
-  );
-}
-
-// DeviceEventsPanel loads the most recent events independently of the rest of
-// the page: if the tenant's role lacks event:read the query errors and this
-// panel shows an ErrorState rather than breaking the page.
-function DeviceEventsPanel({ deviceToken }: { deviceToken: string }) {
-  const { t } = useTranslation('devices');
-  const { data, loading, error } = useQuery(
-    () => listEvents({ deviceToken, pageNumber: 1, pageSize: 10 }),
-    [deviceToken],
-  );
-
-  if (loading) return <LoadingState description={t('loadingEvents')} />;
-  if (error) return <ErrorState description={error} />;
-
-  const results = data?.results ?? [];
-  if (results.length === 0) {
-    return <EmptyState description={t('noEvents')} />;
-  }
-
-  return (
-    <div className="space-y-3">
-      <DataTable>
-        <DataTableHead>
-          <DataTableHeaderCell>{t('occurredColumn')}</DataTableHeaderCell>
-          <DataTableHeaderCell>{t('common:colType')}</DataTableHeaderCell>
-          <DataTableHeaderCell>{t('sourceColumn')}</DataTableHeaderCell>
-        </DataTableHead>
-        <DataTableBody>
-          {results.map((event) => (
-            <DataTableRow key={event.id}>
-              <DataTableCell className="text-muted-foreground" data-shot-mask>
-                {formatTime(event.occurredTime)}
-              </DataTableCell>
-              <DataTableCell className="text-foreground">
-                <EventTypeLabel eventType={event.eventType} />
-              </DataTableCell>
-              <DataTableCell className="text-muted-foreground">{event.source}</DataTableCell>
-            </DataTableRow>
-          ))}
-        </DataTableBody>
-      </DataTable>
-      {data?.pagination.hasMore && (
-        <p className="text-xs text-muted-foreground">{t('showingRecentEvents')}</p>
-      )}
-    </div>
   );
 }

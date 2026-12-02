@@ -59,6 +59,8 @@ func KvBucketNames(instanceId string, b kv.Bucket, area string) []string {
 		return []string{SparkplugCommandsAwaitingBucketName(instanceId)}
 	case kv.BucketMqttSessionDiscriminators:
 		return []string{MqttSessionDiscriminatorsBucketName(instanceId)}
+	case kv.BucketSubscriptionOccupancy:
+		return []string{SubscriptionOccupancyBucketName(instanceId)}
 	}
 	if b.Tier == kv.Cache {
 		return []string{CacheBucketName(instanceId, area, b.Name)}

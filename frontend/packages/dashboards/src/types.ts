@@ -531,10 +531,27 @@ export function isCanvasDensity(value: unknown): value is CanvasDensity {
   return typeof value === 'string' && (CANVAS_DENSITIES as readonly string[]).includes(value);
 }
 
+// The colour palette a board is drawn in. `standard` is the host's own tokens (light or dark) and
+// is the default, not written when it is the choice. `operator` is a high-performance operator
+// palette following ISA-101 principles: greys for everything in its normal state, colour kept for
+// the abnormal severities alone, a strong visible focus ring. It is SCOPED to the board (the
+// renderer puts it on the board's own element), so it never restyles the page around it, and it
+// follows the enclosing light/dark choice. A viewer can override it (the /dash app's `?palette=`),
+// so this is the AUTHORED default.
+export const CANVAS_PALETTES = ['standard', 'operator'] as const;
+export type CanvasPalette = (typeof CANVAS_PALETTES)[number];
+export const DEFAULT_CANVAS_PALETTE: CanvasPalette = 'standard';
+
+export function isCanvasPalette(value: unknown): value is CanvasPalette {
+  return typeof value === 'string' && (CANVAS_PALETTES as readonly string[]).includes(value);
+}
+
 export interface Canvas {
   background?: CanvasBackground;
   // Absent = `comfortable`.
   density?: CanvasDensity;
+  // Absent = `standard`.
+  palette?: CanvasPalette;
   grid: CanvasGrid;
   sizing: CanvasSizing;
   breakpoints: Breakpoints;
@@ -637,6 +654,23 @@ export interface SelectionTarget {
 // count, and the board carries a `timeRange`). A stored document below it is converted on load
 // (see ./legacy-grid and ./legacy-window).
 export const CURRENT_SCHEMA_VERSION = 3;
+
+// The format of a board that carries a palette other than `standard`, and the newest format this
+// release reads. It is the current format plus `canvas.palette`, and ONLY such a board is written
+// in it: a release that predates the palette rebuilds the canvas from the fields it knows, so if
+// the palette travelled in format 3 an older console would open the board, drop the palette
+// without a word and save the loss. A format it does not know it refuses whole ('schemaTooNew'),
+// so it can neither draw the board in the wrong palette nor save over it. A board on the standard
+// palette stays in CURRENT_SCHEMA_VERSION, readable by every release that reads it today, and a
+// board set back to `standard` is written in that format again.
+export const PALETTE_SCHEMA_VERSION = 4;
+
+// schemaVersionFor is the format a board with this canvas is written in (see above).
+export function schemaVersionFor(canvas: Pick<Canvas, 'palette'>): number {
+  return canvas.palette !== undefined && canvas.palette !== DEFAULT_CANVAS_PALETTE
+    ? PALETTE_SCHEMA_VERSION
+    : CURRENT_SCHEMA_VERSION;
+}
 
 // The board's time range as authored: the span (seconds) its time-series widgets draw until a
 // viewer picks another. Absent = one hour (DEFAULT_TIME_RANGE_SECONDS).
