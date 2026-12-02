@@ -67,9 +67,9 @@ go run . -mode verify -container dc-mdiff -host localhost -port 55432 \
   -user postgres -password postgres -db dcmigrationdiff -golden-dir golden
 ```
 
-Flags: `-mode snapshot|verify|coverage|replay`, `-only area1,area2` (subset), `-golden-dir`.
+Flags: `-mode snapshot|verify|coverage|replay|ids`, `-only area1,area2` (subset), `-golden-dir`.
 
-The four modes answer four different questions about one migration chain:
+The first four modes answer four different questions about one migration chain:
 
 | mode | question |
 | --- | --- |
@@ -80,6 +80,10 @@ The four modes answer four different questions about one migration chain:
 
 `coverage` and `replay` refuse `-only`: a run that skipped areas reports them clean, which
 reads exactly like a run that checked them.
+
+`ids` needs no database: it prints every area's chain (`chain<TAB>area<TAB>id`, in run order) and
+its frozen legacy prefix (`legacy<TAB>area<TAB>id`). `hack/check-migration-chains.py` reads it at
+each commit of a landing and refuses a change that does anything but append to a chain.
 
 ## The completed squash workflow
 
