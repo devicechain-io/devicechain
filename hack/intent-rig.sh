@@ -1618,7 +1618,9 @@ cdq() { gql "$cdm/graphql" "$tenant_token" "$@"; }
 FLEET_N=12
 FLEET_SYNC=5
 FLEET_SHRINK=3
-zone_key="rig-zone"
+# The facet is per walk (set in plant_fleet): every walk leaves its devices behind, and a selector on a
+# tenant-wide facet value would match every earlier walk's fleet too.
+zone_key=""
 pin_key="dim"
 pin_value="40"
 drift_value="10"
@@ -1726,6 +1728,7 @@ plant_fleet() {
   local rid="$1" unledgered="${2:-0}" p t i v
   fleet_prefix="rig-$rid"
   fleet_group="rig-g-$rid"
+  zone_key="rig-zone-$rid"
   p="rig-p-$rid"
   t="rig-t-$rid"
   enter_owner "$tenant_a"
