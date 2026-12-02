@@ -49,7 +49,7 @@ vi.mock('@/lib/api/customers', () => ({
   })),
 }));
 
-import { CURRENT_SCHEMA_VERSION } from '@devicechain/dashboards';
+import { PALETTE_SCHEMA_VERSION } from '@devicechain/dashboards';
 import { GraphQLRequestError } from '@devicechain/client';
 
 import DashboardsPage from './DashboardsPage';
@@ -91,7 +91,7 @@ describe('DashboardsPage clone', () => {
       token: 'ops',
       name: 'Ops',
       description: null,
-      definition: JSON.stringify({ schemaVersion: CURRENT_SCHEMA_VERSION + 1, title: 'Ops', widgets: [] }),
+      definition: JSON.stringify({ schemaVersion: PALETTE_SCHEMA_VERSION + 1, title: 'Ops', widgets: [] }),
     });
     renderPage();
     await screen.findByText('Ops');

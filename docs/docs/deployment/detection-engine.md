@@ -687,7 +687,12 @@ others, so any one of them read alone can look healthy while the engine fills up
 The second exists because the first is flat in exactly the case that exhausts memory fastest: one
 long-window rule on one busy device. Only the first two have per-tenant ceilings; the timer heap is reported as an instance-wide
 total, because attributing it to a tenant would mean walking the whole heap on every checkpoint. The
-last-clear count is also an instance-wide total with no ceiling: each entry is kept so that a late
+last-clear count has no ceiling of its own and is not counted as live keys, but it is attributed to
+the tenant that holds it: `devicechain_eventprocessing_detect_tenants_over_keyed_state_budget`
+counts the tenants whose live keys plus last-clear entries exceed the live-key threshold, and the
+log names each such tenant with both numbers. A tenant whose alarms have all cleared holds no live
+key, so this is the only place it shows. It is a report and nothing else: no entry is ever dropped
+to bring a tenant back under the threshold. Each entry is kept so that a late
 reading older than the clear can never leave a rule raised over a cleared alarm, it is kept when a
 device leaves the scope of any rule but an absence rule, and otherwise only removing the rule or
 deleting the device releases it.

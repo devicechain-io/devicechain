@@ -5,7 +5,7 @@
 // and by-token). The real Load screen runs; only the transport is faked. The measured claim
 // is that the viewer shows the refusal and never hands a board to the renderer.
 
-import { CURRENT_SCHEMA_VERSION } from '@devicechain/dashboards';
+import { CURRENT_SCHEMA_VERSION, PALETTE_SCHEMA_VERSION } from '@devicechain/dashboards';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -18,7 +18,7 @@ vi.mock('@devicechain/client', async (importOriginal) => ({
 import { Load } from './App';
 import i18n from './i18n/config';
 
-const newer = JSON.stringify({ schemaVersion: CURRENT_SCHEMA_VERSION + 1, title: 'T', widgets: [] });
+const newer = JSON.stringify({ schemaVersion: PALETTE_SCHEMA_VERSION + 1, title: 'T', widgets: [] });
 const current = JSON.stringify({ schemaVersion: CURRENT_SCHEMA_VERSION, title: 'T', widgets: [] });
 
 beforeEach(async () => {

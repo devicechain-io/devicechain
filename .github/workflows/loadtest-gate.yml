@@ -55,6 +55,11 @@
 #     asserts -- and it is shaped to run ALONGSIDE another layer rather than as its own
 #     step, which is why it was not simply appended. It compiles and unit-tests clean,
 #     which is exactly the state the self-test was in.
+#   - `dc-loadtest-soak` (cmd/loadtest-soak) is the roadmap's L4 soak/spike endurance
+#     run (baseline, sustained, spike, recovery, then identity + live-state
+#     reconciliation). Not the presence layer this file calls L4. It is non-blocking
+#     and on demand: a meaningful soak is longer than this gate's whole budget, so it
+#     is run by hand on an instance of its own and only its unit tests run per PR.
 #   - the two oldest layers, L2d-1 detection and L2d-3 command, have no instrument
 #     check of their own: 9 gated invariants between them that have never been shown
 #     able to fail on a cluster.

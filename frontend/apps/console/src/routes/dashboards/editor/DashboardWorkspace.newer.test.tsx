@@ -6,7 +6,7 @@
 // the newer one -- so it closes on the refusal instead.
 
 import '@/i18n/config';
-import { CURRENT_SCHEMA_VERSION, type DashboardDefinition, type DeviceResolver } from '@devicechain/dashboards';
+import { CURRENT_SCHEMA_VERSION, PALETTE_SCHEMA_VERSION, type DashboardDefinition, type DeviceResolver } from '@devicechain/dashboards';
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -68,7 +68,7 @@ describe('rolling back to a board from a newer version', () => {
     fireEvent.click(screen.getByRole('button', { name: /edit/i }));
     expect(screen.getByRole('button', { name: 'Save' })).toBeTruthy(); // control: the editor offers it
 
-    rollbackTo(CURRENT_SCHEMA_VERSION + 1);
+    rollbackTo(PALETTE_SCHEMA_VERSION + 1);
 
     expect(screen.getByText(/saved by a newer version of DeviceChain\. Upgrade this console/)).toBeTruthy();
     expect(screen.queryByRole('button', { name: 'Save' })).toBeNull();

@@ -387,6 +387,31 @@ var All = []Bucket{
 			"never two — the same fail-closed shape as the lock bucket above.",
 	},
 	{
+		Name: BucketSubscriptionOccupancy,
+		Tier: State,
+		// One tenant's document is about 100 bytes plus 40 per replica serving it, so 16 MiB
+		// holds the documents of roughly 25,000 tenants with a subscription open at once.
+		MaxBytes: 16 << 20,
+		TTL:      SubscriptionOccupancyTTL,
+		Writers:  []string{"device-management", "event-management", "event-processing"},
+		Readers:  []string{"device-management", "event-management", "event-processing"},
+
+		BackupClass:   durability.BackupEphemeral,
+		Durability:    durability.Transient,
+		DurabilityWhy: "counts of the subscriptions open right now, rewritten every ten seconds by the replicas that hold them; a restored one would describe sockets that no longer exist",
+		Why: "How many GraphQL subscriptions each tenant has open, so the per-tenant allowance " +
+			"holds across sockets and across the replicas of every area that serves " +
+			"subscriptions (core/occupancy). One document per tenant with a subscription open " +
+			"(key t.<tenant>, the count each replica holds) and one liveness key per serving " +
+			"replica (r.<replica>). The lifetime is the lease: a replica rewrites its key and its " +
+			"lines every third of it, and a replica that dies stops counting when its key " +
+			"expires. It scales with tenants that have a subscription open, not with devices or " +
+			"with subscriptions. A full or unreachable bucket makes each replica fall back to " +
+			"bounding a tenant by what that replica alone holds, counted as " +
+			"result=\"admitted_unshared\" in devicechain_graphql_subscription_admissions_total: " +
+			"never unlimited, and never a refusal of every subscription.",
+	},
+	{
 		Name:    BucketDeviceByToken,
 		Tier:    Cache,
 		TTL:     CacheTTL,
@@ -462,6 +487,11 @@ var All = []Bucket{
 // a positive lifetime, so this is the longest that reads as a deliberate one.
 const MqttSessionDiscriminatorTTL = 10 * 365 * 24 * time.Hour
 
+// SubscriptionOccupancyTTL is the entry lifetime of BucketSubscriptionOccupancy, and it is the
+// lease of the ledger built over it (occupancy.DefaultLeaseTTL, which a test holds equal): what a
+// replica that died held stops counting this long after its last write.
+const SubscriptionOccupancyTTL = 30 * time.Second
+
 // CacheTTL is the entry lifetime of every cache bucket. It is what the device-management cache
 // settings defaulted to (300 seconds); those settings now bound only how long a replica keeps a
 // value in its own memory, which never exceeds the bucket's lifetime.
@@ -489,6 +519,9 @@ const (
 	// and is still waiting to hear an outcome for. See its entry in All.
 	BucketSparkplugCommandsAwaiting = "dc_sparkplug_commands_awaiting"
 	BucketLeases                    = "dc_leases"
+	// BucketSubscriptionOccupancy counts each tenant's open GraphQL subscriptions across
+	// replicas. See its entry in All.
+	BucketSubscriptionOccupancy = "dc_subscription_occupancy"
 	// BucketPartitionPlacement holds the mirrored placement table (core/partition).
 	BucketPartitionPlacement      = "dc_partition_placement"
 	BucketDeviceByToken           = "device-by-token"

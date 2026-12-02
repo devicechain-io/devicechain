@@ -40,6 +40,23 @@ type EventListOptions = {
   pageSize: number;
 };
 
+/** A relationship anchor: events recorded against this entity (asset, area, customer or group). */
+export type EventAnchorFilter = { type: string; token: string };
+
+/**
+ * An event-history search. Every filter is optional; the device too, so a tenant-wide search
+ * is one with no deviceToken. Times are RFC 3339 and inclusive at both ends.
+ */
+export type EventSearchOptions = {
+  pageNumber: number;
+  pageSize: number;
+  deviceToken?: string;
+  eventTypes?: number[];
+  startTime?: string;
+  endTime?: string;
+  anchor?: EventAnchorFilter;
+};
+
 const EVENTS = graphql(`
   query Events($criteria: EventSearchCriteria!) {
     events(criteria: $criteria) {
@@ -51,6 +68,8 @@ const EVENTS = graphql(`
         source
       }
       pagination {
+        pageStart
+        pageEnd
         hasMore
         totalRecords
       }
@@ -69,6 +88,7 @@ const EVENTS_LEGACY = graphql(`
         source
       }
       pagination {
+        pageStart
         pageEnd
         totalRecords
       }
@@ -112,7 +132,25 @@ const STATE_CHANGE_EVENTS_LEGACY = graphql(`
   }
 `);
 
-export async function listEvents(opts: EventListOptions): Promise<EventsQuery['events']> {
+// An omitted filter is left out of the criteria rather than sent empty, so a search with no
+// type, time or anchor filter is exactly the unfiltered read.
+function eventCriteria(opts: EventSearchOptions) {
+  const { pageNumber, pageSize, deviceToken, eventTypes, startTime, endTime, anchor } = opts;
+  return {
+    pageNumber,
+    pageSize,
+    ...(deviceToken ? { deviceToken } : {}),
+    ...(eventTypes && eventTypes.length > 0 ? { eventTypes } : {}),
+    ...(startTime ? { startTime } : {}),
+    ...(endTime ? { endTime } : {}),
+    ...(anchor ? { anchor } : {}),
+  };
+}
+
+// One page of events, newest first. Count-free: the page says whether another follows
+// (hasMore) instead of counting every match, which is what keeps a long history cheap.
+export async function listEvents(search: EventSearchOptions): Promise<EventsQuery['events']> {
+  const opts = eventCriteria(search);
   if (!useLegacyEventLists) {
     try {
       return (await gql('event-management', EVENTS, {

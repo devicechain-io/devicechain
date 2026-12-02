@@ -141,6 +141,7 @@ the right mode:
 | `chrome` | `0` or `false` | With `kiosk`, also hides the connection indicator and the **Fullscreen** button, for a page that frames the board itself. The indicator still appears whenever the board is not live. |
 | `theme` | `dark` or `light` | Sets the theme. Unlike the theme button, the parameter is not remembered. |
 | `density` | `compact`, `comfortable` or `wall` | Scales the board's text and spacing: `compact` is smaller, `wall` is larger, for a display read from across a room. Overrides the density the board was saved with. |
+| `palette` | `standard` or `operator` | `operator` draws the board in the operator palette: grays for everything that is normal, color only for alarms, following ISA-101 principles. Overrides the palette the board was saved with. |
 | `range` | `15m`, `1h`, `6h`, `24h` or `7d` | Opens the board on that time range instead of the board's own. |
 | `paused` | `1` | Opens the board frozen at the moment it loads, with the **Paused** badge showing. Any other value opens it live. |
 | `from`, `to` | two times, each ISO 8601 with a zone, such as `2026-10-22T02:00:00Z` or `2026-10-22T04:00:00+02:00` | Opens the board on that fixed window instead of a live range; see [Custom range](#custom-range). Both are needed. A time with no zone is refused, because "02:00" means a different moment in each place. It wins over `range` and `paused`. |

@@ -185,11 +185,17 @@ DeviceChain 如何判断设备是否在线，参见[设备在线状态](/concept
 
 ### Events {#events}
 
-**Events**（事件）列出设备发送的最近 10 条事件。
+**Events**（事件）是设备已存储的事件历史，按时间从新到旧排列，每页 25 条。可以在表格上方缩小范围：
+
+- **Time range**（时间范围）：最近 1 小时、24 小时、7 天或 30 天、全部时间，或自定义范围。自定义范围包含两端，其 **To**（至）涵盖所指的整分钟。时间以你的时区显示。
+- **Event types**（事件类型）：选择一个或多个类型，如 **Alert** 或 **Location**。**All types**（全部类型）清除选择。
+- **Recorded against**（记录对象）：选择 **Asset**、**Area**、**Customer** 或 **Group** 并输入其令牌，只查看设备分配给该实体期间记录的事件。
+
+各页读取至你选定时间范围的那一刻，因此翻页时新事件不会使行发生移动。选择 **Refresh**（刷新）可包含之后到达的事件。更改任何筛选条件都会回到第一页。
 
 <GuideShot id="device-detail-events" alt="Events 选项卡：一张表格，列为 Occurred、Type 和 Source。十行的类型都是 Measurement，来源都是 http1，截图中隐藏了时间。表格下方写着“Showing the 10 most recent events.”。" />
 
-每一行显示事件发生的时间、类型（如 **Measurement**）以及事件到达时使用的来源。若要查看更长的历史，请使用仪表板。
+每一行显示事件发生的时间、类型（如 **Measurement**）以及事件到达时使用的来源。**Monitor → Event history**（事件历史）以相同方式在你可读取的所有设备中搜索，并可按单个设备筛选。
 
 ### Alarms {#alarms}
 

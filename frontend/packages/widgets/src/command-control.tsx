@@ -12,7 +12,7 @@ import { css, fontVar, spaceVar } from '@devicechain/widget-sdk';
 
 import { controlStrings, type ControlStrings } from './command-control-strings';
 import { deliveryGroup, type LastSent, type Optimistic, type Refusal } from './command-control-core';
-import { commandStatusColor, commandStatusLabel } from './widgets/command-status';
+import { commandStatusInk, commandStatusLabel } from './widgets/command-status';
 
 // The smallest hit area a touch control may have, in CSS px.
 export const TOUCH_TARGET_PX = 44;
@@ -184,7 +184,7 @@ export function ControlNotes({ sender, captionId }: { sender: CommandSender; cap
         </div>
       ) : null}
       {sender.error ? (
-        <div role="alert" style={{ ...note, color: commandStatusColor('FAILED') }}>
+        <div role="alert" style={{ ...note, color: commandStatusInk('FAILED') }}>
           {sender.error}
         </div>
       ) : null}
@@ -240,9 +240,9 @@ export function LastSentCaption({
           <span aria-hidden="true">·</span>
           <span
             title={last.status}
-            style={{ display: 'inline-flex', alignItems: 'center', gap: 4, color: commandStatusColor(last.status), fontWeight: 600 }}
+            style={{ display: 'inline-flex', alignItems: 'center', gap: 4, color: commandStatusInk(last.status), fontWeight: 600 }}
           >
-            <span aria-hidden="true" style={{ width: 7, height: 7, borderRadius: '50%', background: commandStatusColor(last.status) }} />
+            <span aria-hidden="true" style={{ width: 7, height: 7, borderRadius: '50%', background: commandStatusInk(last.status) }} />
             {word}
           </span>
         </>

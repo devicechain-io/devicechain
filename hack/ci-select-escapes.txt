@@ -122,6 +122,7 @@ backend/k8s/functionalarea/release_contract_test.go
 backend/k8s/functionalarea/release_images_contract_test.go
 backend/services/ai-inference/inference/documents_test.go
 backend/services/automation/graphql/limits_test.go
+backend/services/automation/model/evaluate_test.go
 backend/services/automation/seamclient/documents_test.go
 backend/services/command-delivery/console_submission_contract_test.go
 backend/services/command-delivery/dashboard_series_test.go
@@ -229,6 +230,7 @@ backend/tools/docsgql/sdlcompat/sdlcompat_test.go
 backend/tools/docsgql/sdldesc/fleet_operation_test.go
 backend/tools/docsgql/sdldesc/sdldesc_test.go
 backend/tools/playground/playground_test.go
+backend/tools/promqlguard/dashboard_leases_test.go
 backend/tools/rdbguard/rawsql_test.go
 backend/tools/redlines/deps.go
 backend/tools/redlines/deps_test.go
