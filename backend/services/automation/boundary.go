@@ -6,7 +6,9 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"sync"
+	"time"
 
 	"github.com/devicechain-io/dc-microservice/brokerprobe"
 	"github.com/devicechain-io/dc-microservice/core"
@@ -29,7 +31,8 @@ var errBoundaryNotHeld = errors.New("the broker is not known to refuse an anonym
 //
 // It answers in three places, all from the same watcher:
 //
-//   - at start: a broker that admits the anonymous probe is a refusal to start (newBoundary);
+//   - at start: a broker that admits the anonymous probe is a refusal to start (newBoundary),
+//     held for long enough that the admission is scraped (openBrokerRefusal);
 //   - readiness: while the boundary is not held — the broker admitted a later probe, the probe
 //     could not tell, or no probe has completed for three intervals — /readyz is 503. It is a
 //     readiness CONDITION, so /startupz and /healthz do not read it and a held pod is never
@@ -121,4 +124,66 @@ func (b *boundary) stop() {
 	}
 	cancel()
 	<-done
+}
+
+// openBrokerRefusalHold is how long a pod that found the broker open at start serves its
+// operations port before it exits.
+//
+// 🔴 THE REFUSAL IS HELD SO THE ADMISSION IS SCRAPED, AND THAT IS WHAT MAKES ITS ALERT REAL. The
+// pod exits without ever serving its plane, but an exit at once would also take the operations
+// port with it, before Prometheus had read devicechain_automation_broker_probe_total{result="open"}
+// even once, and AutomationBrokerAcceptedAnonymousClient could never fire for the one case it
+// exists for. It is bounded on both sides:
+//   - ABOVE ONE SCRAPE INTERVAL, Prometheus's own default of a minute, with room for the first
+//     scrape of a pod that has just been discovered;
+//   - BELOW THE STARTUP PROBE'S BUDGET (values.yaml startupProbe: 5 s × 30), so the refusal ends
+//     the container with its own error rather than the kubelet ending it first.
+//
+// Pinned by TestTheOpenBrokerRefusalOutlastsAScrapeAndNotTheStartupProbe.
+const openBrokerRefusalHold = 90 * time.Second
+
+// refusal is how a pod that found the broker open at start refuses: it serves the operations
+// port (metrics, not ready, not started) for hold, or until ctx ends, then returns
+// errBrokerOpenAtStart. port is where it serves; serving, when set, is told the bound address
+// (a test's seam).
+type refusal struct {
+	port    int32
+	hold    time.Duration
+	serving func(addr string)
+}
+
+// openBrokerRefusal is the pod's refusal: the operations port, for openBrokerRefusalHold.
+var openBrokerRefusal = refusal{port: core.OpsPort, hold: openBrokerRefusalHold}
+
+// refuse serves ms's operations endpoints for the hold and then refuses to start. Nothing else is
+// built or served: no plane, no store, no reconciler. The probes read a nil readiness gate, so
+// /readyz and /startupz answer 503 throughout and the pod never joins its Service's endpoints;
+// /metrics answers, which is the point; /healthz answers 200 (it is not read before the startup
+// probe passes, which it never does).
+//
+// The refusal is never weakened by the serving: a port that cannot be bound still refuses, with
+// both reasons.
+func (r refusal) refuse(ctx context.Context, ms *core.Microservice) error {
+	ms.RegisterProbes(nil)
+	srv := core.NewHttpServerForHandler(r.port, ms.OpsMux())
+	if err := srv.Start(); err != nil {
+		return errors.Join(errBrokerOpenAtStart, fmt.Errorf("the operations port could not serve the refusal: %w", err))
+	}
+	if r.serving != nil {
+		r.serving(srv.Addr())
+	}
+	log.Error().Err(errBrokerOpenAtStart).Dur("hold", r.hold).
+		Msg("The broker admitted an anonymous client at start. Serving metrics, not ready, for the hold so the admission is scraped, then exiting.")
+	t := time.NewTimer(r.hold)
+	select {
+	case <-t.C:
+	case <-ctx.Done():
+		t.Stop()
+	}
+	shutdown, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := srv.Shutdown(shutdown); err != nil {
+		log.Warn().Err(err).Msg("The operations port did not shut down cleanly while refusing to start.")
+	}
+	return errBrokerOpenAtStart
 }

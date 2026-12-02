@@ -217,6 +217,50 @@ func (api *Api) intentTickCandidates(ctx context.Context, limit int) ([]TickCand
 	return out, nil
 }
 
+// intentPruneCandidates is the prune pass's cross-tenant read: (tenant, intent) hints for the
+// intents that hold at least one plan row the retention rule lets go of. It is sanctioned in
+// core/test/systemcontext_repo_test.go, selects ids only, and deletes nothing: each deletion after
+// it runs under that tenant's own context and decides again what may go (PruneIntentPlans).
+//
+// A plan row is prunable when it is beyond the newest keep rows of its intent, or older than
+// retention by the database's clock, and is neither the intent's newest plan nor the one its
+// runtime row names as last_plan_id. The rule is the same one PruneIntentPlans applies, so an intent stops being a
+// candidate once it has nothing left to prune, and the candidates are never a standing list of
+// intents the pass can do nothing for.
+func (api *Api) intentPruneCandidates(ctx context.Context, keep int, retention time.Duration, limit int) ([]TickCandidate, error) {
+	if keep < 1 || limit < 1 || retention <= 0 {
+		return nil, errors.New("the prune candidate read needs a positive keep count, retention and limit")
+	}
+	db := api.RDB.DB(core.WithSystemContext(ctx))
+	now, err := api.dbNow(db)
+	if err != nil {
+		return nil, err
+	}
+	var rows []struct {
+		TenantID string
+		IntentID int64
+	}
+	err = db.Raw(`SELECT tenant_id, intent_id FROM (
+ SELECT p.tenant_id AS tenant_id, p.intent_id AS intent_id, p.id AS id, p.evaluated_at AS evaluated_at,
+        r.last_plan_id AS last_plan_id,
+        row_number() OVER (PARTITION BY p.tenant_id, p.intent_id ORDER BY p.id DESC) AS rn
+   FROM intent_plans p
+   LEFT JOIN intent_runtime r ON r.tenant_id = p.tenant_id AND r.intent_id = p.intent_id
+ ) ranked
+ WHERE rn > 1 AND (last_plan_id IS NULL OR id <> last_plan_id) AND (rn > ? OR evaluated_at < ?)
+ GROUP BY tenant_id, intent_id
+ ORDER BY tenant_id ASC, intent_id ASC
+ LIMIT ?`, keep, now.Add(-retention), limit).Scan(&rows).Error
+	if err != nil {
+		return nil, fmt.Errorf("selecting prune candidates: %w", err)
+	}
+	out := make([]TickCandidate, len(rows))
+	for i, r := range rows {
+		out[i] = TickCandidate{TenantID: r.TenantID, IntentID: r.IntentID}
+	}
+	return out, nil
+}
+
 func timeValue(t time.Time) sql.NullTime { return sql.NullTime{Time: t.UTC(), Valid: true} }
 
 // AcquireIntent tries to claim one intent for evaluation, under the tenant's own context. In one
@@ -528,7 +572,8 @@ func (api *Api) CompleteEvaluation(ctx context.Context, c *Claim, done Completio
 //	Discarded   no plan; digest and observed_at untouched; streak +1 (health at the limit)
 //	Dependency  no plan; digest, observed_at and streak untouched; backoff step +1
 //
-// Every outcome consumes the claim and moves next_due_at, owner_checked_at and the status.
+// Every outcome consumes the claim and moves next_due_at, owner_checked_at and the status, and
+// stamps the status with the epoch it was computed in (status_epoch).
 func (c Completion) fields(claim *Claim, now time.Time) (map[string]any, time.Duration, intent.Health, error) {
 	delay, err := intent.NextDelaySeconds(c.Outcome, c.MinIntervalSeconds, c.Wall, claim.Runtime.BackoffStep)
 	if err != nil {
@@ -543,6 +588,10 @@ func (c Completion) fields(claim *Claim, now time.Time) (map[string]any, time.Du
 		"status_code":      c.StatusCode,
 		"status_at":        timeValue(now),
 		"health":           string(health),
+		// The epoch the status above was computed in. This write is reached only when the intent's
+		// epoch is still the claim's (CompleteEvaluation checks under a share lock), so it is the
+		// intent's epoch at commit. The status reader serves a status of the current epoch only.
+		"status_epoch": sql.NullInt64{Int64: claim.Epoch, Valid: true},
 	}
 	switch c.Outcome {
 	case intent.OutcomeRecorded, intent.OutcomeUnchanged:

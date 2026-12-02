@@ -4,7 +4,7 @@ title: Consultar y cambiar intenciones
 
 # Consultar y cambiar intenciones
 
-**Preview.** Consulta intenciones con `dcctl intent list`, `get TOKEN` y `versions TOKEN`, y cámbialas con `create`, `edit`, `publish`, `rollback`, `suspend`, `resume` y `retire`. Las intenciones se gestionan mediante GraphQL y `dcctl`, solo por línea de comandos (command line only). Estos comandos requieren que el área de automatización esté habilitada. Las intenciones observan e informan de lo que cambiarían; en esta entrega no escriben en los dispositivos. Para operar el área en la que viven, consulta [Operar el área de automatización](../deployment/automation-area.md).
+**Preview.** Consulta intenciones con `dcctl intent list`, `get TOKEN` y `versions TOKEN`, y cámbialas con `create`, `edit`, `publish`, `rollback`, `suspend`, `resume` y `retire`. Las intenciones se gestionan mediante GraphQL y `dcctl`, solo por línea de comandos (command line only). Estos comandos requieren que el área de automatización esté habilitada. Las intenciones observan e informan de lo que cambiarían; en esta entrega no escriben en los dispositivos. Una intención publicada se evalúa, y lo que cambiaría se ofrece como su [estado, planes e informe de sombra](#shadow-evaluation). Para operar el área en la que viven, consulta [Operar el área de automatización](../deployment/automation-area.md).
 
 ## Qué es una intención y qué no es {#what-an-intent-is}
 
@@ -13,7 +13,7 @@ Una intención declara un valor de configuración que deben mantener los disposi
 En esta entrega, una intención:
 
 - se comprueba al publicarla, frente al grupo de destino y frente a cualquier otra intención activa sobre la misma clave y clase;
-- queda almacenada como `SHADOW` tras publicarse, donde se la observa y se informa sobre ella;
+- se evalúa en `SHADOW` tras publicarse: el área de automatización lee su destino y registra lo que la intención cambiaría, sin cambiarlo;
 - no escribe en los dispositivos, no crea cambios masivos y no llega a `ACTIVE`; `automationInfo` informa `activationServed: false`;
 - la lee y la cambia una persona, nunca un agente ni un token de servicio.
 
@@ -110,9 +110,32 @@ dcctl intent preview -f harbor-mode.yaml --token harbor-mode -o json --server lo
 
 `dcctl intent preview -f FILE` lee el archivo de intención como `create`, de forma estricta y antes de iniciar sesión, y envía solo su especificación. Añade `--token` cuando el archivo sea un borrador de una intención que ya existe, para que la versión publicada de esa misma intención no se cuente como solapamiento. La forma de tabla enumera los miembros por tipo de valor declarado, con una fila `not declared` para los miembros cuyo perfil no declara la clave. Cuando no se pudo observar el destino, cada recuento y las declaraciones se imprimen como `unknown`, nunca como 0, y `-o json` los imprime como `null`. El veredicto se imprime como elegibilidad para publicar, no como una promesa de que la publicación tendrá éxito. Un documento no elegible es una respuesta: se imprime con su código y el comando termina con normalidad.
 
+## Estado, planes e informe de sombra {#shadow-evaluation}
+
+Cada 15 segundos, cada pod de automatización evalúa las intenciones publicadas que toca evaluar, como máximo dos a la vez. Una evaluación solo lee de device-management: los miembros del destino y lo que tienen para la clave, si el propietario de la intención podría ejecutar el cambio masivo que crearía y si podría iniciarse un cambio masivo en el inquilino. Cuando lo que leyó difiere de la evaluación anterior, registra un **plan**: los dispositivos según el resultado y el tamaño del cambio masivo que crearía la intención. No se envía nada a ningún dispositivo ni se crea ningún cambio masivo. Una intención no se evalúa con más frecuencia que su `reconcile.minIntervalSeconds`, y se evalúa con menos cuando sus evaluaciones son lentas.
+
+Tres consultas GraphQL ofrecen lo que registraron las evaluaciones. Cada una requiere `intent:read`; se rechaza a los miembros limitados a una parte del inquilino y a los tokens de servicio.
+
+- `Intent.status` es lo que sería la intención si actuara: un estado (`SATISFIED`, `CONVERGING`, `PARTIAL` o `BLOCKED`), un código que indica el motivo cuando lo hay y el plan en el que se basa. Es nulo mientras la intención es un borrador, está suspendida o retirada, y desde cada publicación, reversión o reanudación hasta que se ha completado la primera evaluación posterior. Nulo nunca significa satisfecha.
+- `intentPlans(token, criteria)` enumera los planes registrados de la intención, del más reciente al más antiguo, de todas sus versiones publicadas. Los planes con más de 90 días, o más allá de los 5000 más recientes, se eliminan, salvo aquel en el que se basa el estado.
+- `intentShadowReport(token, from, to)` resume una ventana indicada con marcas de tiempo RFC 3339, con `from` incluido y `to` excluido (por defecto, ahora): los planes registrados, los cambios masivos que habría creado la intención y los dispositivos que habrían incluido, cada vez que su estado pasó a `BLOCKED` por código, el tiempo que mantuvo cada estado (los tiempos suman la ventana, y el tiempo sin estado tiene un estado nulo), cada cambio en la situación de su propietario y cuánto tiempo lleva en `SHADOW`. Solo lee lo registrado y no pregunta nada a device-management.
+
+```graphql
+query Report($token: String!, $from: String!) {
+  intent(token: $token) { lifecycle status { state code plan { memberCount driftedCount plannedLines } } }
+  intentShadowReport(token: $token, from: $from) {
+    wouldBeBulkChanges wouldBeLines
+    refusals { code count }
+    statusTimes { state code seconds }
+  }
+}
+```
+
+Los comandos `dcctl intent` no muestran el estado, los planes ni el informe en esta entrega; consúltalos mediante GraphQL.
+
 ## Qué significan los números {#what-the-numbers-mean}
 
-El **registro deseado** es la configuración que DeviceChain mantiene para cada dispositivo, no lo que ha comunicado el dispositivo. Un futuro `drifted: 0` significa que ese registro coincide con la intención; no demuestra que los dispositivos la hayan aplicado. Estos comandos no sirven recuentos de divergencia de dispositivos. Los totales cuentan registros de intenciones o versiones, y los números de versión y epoch identifican revisiones. Las tablas con totales terminan con `Counts are from the desired record, not from device reports.` Los listados JSON incluyen `"countBasis": "desired-record"` en el nivel superior.
+El **registro deseado** es la configuración que DeviceChain mantiene para cada dispositivo, no lo que ha comunicado el dispositivo. Un `driftedCount` igual a 0 significa que ese registro coincide con la intención; no demuestra que los dispositivos la hayan aplicado. Los comandos `dcctl intent` no muestran recuentos de dispositivos; `Intent.status`, `intentPlans` e `intentShadowReport` los ofrecen mediante GraphQL, y la descripción de cada recuento indica que se cuenta a partir del registro deseado. Los totales cuentan registros de intenciones o versiones, y los números de versión y epoch identifican revisiones. Las tablas con totales terminan con `Counts are from the desired record, not from device reports.` Los listados JSON incluyen `"countBasis": "desired-record"` en el nivel superior.
 
 ## Crear y publicar con GraphQL {#author-and-publish}
 
@@ -163,6 +186,8 @@ Dos intenciones activas no pueden mantener la misma clave de configuración con 
 | `DEPENDENCY_UNAVAILABLE` | device-management no dio una respuesta utilizable, o venció el plazo de publicación. No se escribió nada. Durante una actualización, vuelve a publicar cuando termine. |
 | `BOUNDARY_NOT_HELD` | El área no puede demostrar que el bróker de mensajes rechaza a un cliente anónimo. Toda mutación salvo `suspendIntent` y `retireIntent` se rechaza hasta que pueda. |
 | `AGENT_NOT_PERMITTED` | Un agente o un token de servicio intentó cambiar una intención. Inicia sesión como persona. |
+| `INVALID_WINDOW` | El `from` o el `to` de un informe de sombra no es una marca de tiempo RFC 3339, o la ventana no termina después de empezar. |
+| `WINDOW_TOO_LARGE` | La ventana del informe contiene más de 20 000 cambios de estado y de ciclo de vida registrados de la intención. Pide una ventana más corta. |
 
 Una intención que llega a `SHADOW` no actúa sobre los dispositivos en esta entrega, y `lifecycle` nunca pasa a `ACTIVE`.
 

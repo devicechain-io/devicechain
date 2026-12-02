@@ -101,6 +101,7 @@ func sqliteStorage(t *testing.T) storage {
 	db := partialupdatetest.NewSQLiteDB(t)
 	require.NoError(t, schema.NewIntentsSchema().Migrate(db))
 	require.NoError(t, schema.NewIntentReconcileSchema().Migrate(db))
+	require.NoError(t, schema.NewIntentStatusEpochSchema().Migrate(db))
 	mgr := &rdb.RdbManager{Database: db}
 	return storage{
 		api: func(seam Seam) *Api { return NewApi(mgr, seam) },
@@ -173,6 +174,9 @@ func runStorageSuite(t *testing.T, open storageOpener) {
 	t.Run("a preview decides as publish does and writes nothing", func(t *testing.T) { previews(t, open(t)) })
 	runTickSuite(t, open)
 	runEvaluateSuite(t, open)
+	runStatusSuite(t, open)
+	runPruneSuite(t, open)
+	runHistorySuite(t, open)
 }
 
 func lifecycleWalk(t *testing.T, st storage) {

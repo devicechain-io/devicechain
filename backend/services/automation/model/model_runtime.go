@@ -13,8 +13,9 @@ import (
 // append-only IntentPlan. It is AuditExempt: a row rewritten every few seconds per intent would
 // drown the audit journal, and the journal of what changed is intent_events.
 //
-// Field order mirrors the migration's snapshot (schema.NewIntentReconcileSchema), and
-// TestReconcileModelsMatchTheMigration holds the two in step.
+// Field order mirrors the migrations' snapshots (schema.NewIntentReconcileSchema, then the column
+// schema.NewIntentStatusEpochSchema appends), and TestReconcileModelsMatchTheMigration holds the
+// two in step.
 type IntentRuntime struct {
 	IntentId int64  `gorm:"primaryKey;autoIncrement:false;type:bigint"`
 	TenantId string `gorm:"not null;size:128"`
@@ -45,6 +46,12 @@ type IntentRuntime struct {
 
 	BulkChangeReady          sql.NullBool
 	BulkChangeReadyCheckedAt sql.NullTime
+
+	// StatusEpoch is the intent epoch Status, StatusCode and Health were computed in, written by
+	// the same completion that writes them. NULL means the epoch is not recorded (a pod of an
+	// earlier build wrote the status), which a reader takes as unknown, never as current. It is
+	// last because a later migration added it (schema.NewIntentStatusEpochSchema).
+	StatusEpoch sql.NullInt64 `gorm:"type:bigint"`
 }
 
 // AuditExempt implements rdb.AuditExempt.

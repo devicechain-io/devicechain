@@ -257,7 +257,7 @@ func publishRig(t *testing.T, st storage, api *Api, fl *fleet, token string, s s
 	in := mustPublish(t, api, tenantA, create(t, api, tenantA, token, s))
 	fl.set(func(f *fleet) { f.calls = nil })
 	ev := NewEvaluator(api, fl)
-	ev.Readiness.TTL, ev.Readiness.UnknownTTL = 1, 1
+	ev.Readiness.TTL, ev.Readiness.FalseTTL, ev.Readiness.UnknownTTL = 1, 1, 1
 	return &rig{t: t, st: st, api: api, fleet: fl, ev: ev, in: in, id: int64(in.ID)}
 }
 

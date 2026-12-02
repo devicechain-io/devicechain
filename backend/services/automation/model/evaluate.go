@@ -52,8 +52,10 @@ const (
 
 // The journal kinds an evaluation appends.
 const (
-	// EventStatus: the would-be status or its code changed. Its code is the status code, or the
-	// state when the status has none (SATISFIED, CONVERGING).
+	// EventStatus: the would-be status or its code changed, or an epoch concluded its first status.
+	// Its code is StatusEventCode's: the state, then ":" and the status code when there is one
+	// (SATISFIED, BLOCKED:NOT_ACTIVATED, PARTIAL:KEY_UNDECLARED), so the state is never lost to a
+	// code two states share.
 	EventStatus = "STATUS"
 	// EventOwnerStanding: the owner's standing answer changed. Its code is one of the three below.
 	EventOwnerStanding = "OWNER_STANDING"
@@ -62,6 +64,16 @@ const (
 	OwnerStandingNotQualified = intent.StatusOwnerNotQualified
 	OwnerStandingUnknown      = intent.StatusOwnerStandingUnknown
 )
+
+// StatusEventCode is a STATUS journal entry's code: the state, then ":" and the status code when
+// the status has one. The state is kept because a status code alone can belong to two states
+// (KEY_UNDECLARED is BLOCKED or PARTIAL; EMPTY_TARGET is SATISFIED).
+func StatusEventCode(state intent.State, code string) string {
+	if code == "" {
+		return string(state)
+	}
+	return string(state) + ":" + code
+}
 
 // The sentinels an Evaluation names a failed or discarded evaluation by. They are for logs and
 // metrics; none is stored.
@@ -93,6 +105,19 @@ const (
 	// DiscardVersionMoved: a page observed another group version than the digest.
 	DiscardVersionMoved = "TARGET_VERSION_MOVED"
 )
+
+// FailureCodes is every sentinel a dependency failure may be named by, and DiscardCodes every
+// sentinel a discard may be: the closed vocabularies a metric label is drawn from. A sentinel added
+// above and not here would be filed as "other"; TestEverySentinelIsListed refuses that.
+func FailureCodes() []string {
+	return []string{FailNoSeam, FailSeamUnserved, FailPageTooLarge, FailNoAnswer, FailInconsistent,
+		FailUnknownTargetCode, FailReadinessUnknown, FailDeadline, SeamBusy, SeamTimeout}
+}
+
+// DiscardCodes: see FailureCodes.
+func DiscardCodes() []string {
+	return []string{DiscardObservationMoved, DiscardCountMoved, DiscardRejectedMidWalk, DiscardVersionMoved}
+}
 
 // failureCode names a failed seam call. It reads the error's identity and never its text.
 func failureCode(err error) string {
@@ -393,12 +418,13 @@ func seal(c *Claim, in *evaluationInputs, d *draft, standing intent.Standing, re
 		return err
 	}
 	d.done.Status, d.done.StatusCode = string(state), code
-	if state != "" && (d.done.Status != c.Runtime.Status || code != c.Runtime.StatusCode) {
-		eventCode := code
-		if eventCode == "" {
-			eventCode = string(state)
-		}
-		d.done.Events = append(d.done.Events, CompletionEvent{Kind: EventStatus, Code: eventCode})
+	// 🔴 THE FIRST STATUS OF AN EPOCH IS ALWAYS JOURNALLED. The runtime row keeps the previous
+	// epoch's status across a publish, rollback or resume, so comparing with it alone would journal
+	// nothing when the new epoch concludes what the old one did, and the shadow report, which reads
+	// the journal as the status timeline, would see that epoch as having no status at all.
+	newEpoch := !c.Runtime.StatusEpoch.Valid || c.Runtime.StatusEpoch.Int64 != c.Epoch
+	if state != "" && (newEpoch || d.done.Status != c.Runtime.Status || code != c.Runtime.StatusCode) {
+		d.done.Events = append(d.done.Events, CompletionEvent{Kind: EventStatus, Code: StatusEventCode(state, code)})
 	}
 	if q := d.done.OwnerQualifies; q != nil && *q != c.Runtime.OwnerQualifies {
 		eventCode := OwnerStandingUnknown

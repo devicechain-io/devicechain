@@ -6,9 +6,13 @@ package main
 import (
 	"bufio"
 	"context"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -21,6 +25,7 @@ import (
 	mscfg "github.com/devicechain-io/dc-microservice/config"
 	"github.com/devicechain-io/dc-microservice/core"
 	gqlcore "github.com/devicechain-io/dc-microservice/graphql"
+	natsserver "github.com/nats-io/nats-server/v2/server"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/stretchr/testify/require"
 )
@@ -62,7 +67,7 @@ func boundedService(t *testing.T) (*core.Microservice, *prometheus.Registry, fun
 }
 
 // 🔴 A BROKER THAT ADMITS THE ANONYMOUS PROBE AT START IS A REFUSAL TO START, and the admission is
-// counted, so the open-broker alert sees it even though no pod ever became ready.
+// counted. The pod serves that count before it exits (TestAnOpenBrokerAtStartIsScrapeableBeforeTheAreaExits).
 func TestTheAreaRefusesToStartOnAnOpenBroker(t *testing.T) {
 	ms, reg, _ := boundedService(t)
 	c := &switchable{result: brokerprobe.Open}
@@ -98,7 +103,8 @@ func TestEveryOtherFirstAnswerStartsTheArea(t *testing.T) {
 }
 
 // The metric is the area's own, devicechain_automation_broker_probe_total, with every result
-// pre-seeded at zero so the alert's increase() sees the first open.
+// pre-seeded at zero, so each exists from the first scrape (the open-broker alert reads the
+// counter's value over a window, never increase(): prometheusrule-automation.yaml).
 func TestTheProbeCounterIsTheAreasOwnAndPreSeeded(t *testing.T) {
 	ms, reg, _ := boundedService(t)
 	_, err := newBoundary(context.Background(), ms, &switchable{result: brokerprobe.Refused})
@@ -211,6 +217,7 @@ func TestInitializationRefusesAnOpenBrokerBeforeBuildingAnything(t *testing.T) {
 	ms.UseMetricsRegistry(prometheus.NewRegistry())
 	ms.InstanceConfiguration.Infrastructure.Nats = mscfg.NatsConfiguration{Hostname: "127.0.0.1", Port: uint32(fb.port)}
 	Microservice, Svc, Boundary = ms, nil, nil
+	shortRefusal(t, nil)
 
 	err := afterMicroserviceInitialized(context.Background())
 	require.ErrorIs(t, err, errBrokerOpenAtStart)
@@ -328,4 +335,138 @@ func TestTheLifecycleRunsTheWatcher(t *testing.T) {
 	require.True(t, b.Held())
 	require.NoError(t, cb.Stopper.Postprocess(context.Background()))
 	require.False(t, b.Held(), "the Stopper stops the watcher")
+}
+
+// shortRefusal makes the pod's refusal serve on a port the operating system picks, for a hold a
+// test can spend, telling serving (when set) where it is.
+func shortRefusal(t *testing.T, serving func(addr string)) {
+	t.Helper()
+	saved := openBrokerRefusal
+	t.Cleanup(func() { openBrokerRefusal = saved })
+	openBrokerRefusal = refusal{port: 0, hold: 50 * time.Millisecond, serving: serving}
+}
+
+// 🔴 AN OPEN BROKER AT START IS SCRAPEABLE BEFORE THE AREA EXITS. The broker here is a real
+// nats-server with no authentication. The area's own initialization finds it open, and before it
+// returns its refusal it serves the operations endpoint: /metrics carries the admission, so the
+// AutomationBrokerAcceptedAnonymousClient alert can see it, while /readyz and /startupz keep the pod
+// out of its endpoints and its startup probe failing. The refusal itself is unchanged, nothing was
+// built, and the port is gone once it returns.
+func TestAnOpenBrokerAtStartIsScrapeableBeforeTheAreaExits(t *testing.T) {
+	addr := startOpenRealBroker(t)
+	saved, savedSvc, savedBoundary := Microservice, Svc, Boundary
+	t.Cleanup(func() { Microservice, Svc, Boundary = saved, savedSvc, savedBoundary })
+
+	ms := &core.Microservice{FunctionalArea: area}
+	ms.UseMetricsRegistry(prometheus.NewRegistry())
+	ms.InstanceConfiguration.Infrastructure.Nats = mscfg.NatsConfiguration{Hostname: addr.IP.String(), Port: uint32(addr.Port)}
+	Microservice, Svc, Boundary = ms, nil, nil
+	serving := make(chan string, 1)
+	shortRefusal(t, func(a string) { serving <- a })
+	openBrokerRefusal.hold = time.Minute // ended by the context, below
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	refused := make(chan error, 1)
+	go func() { refused <- afterMicroserviceInitialized(ctx) }()
+
+	var ops string
+	select {
+	case ops = <-serving:
+	case err := <-refused:
+		t.Fatalf("the area refused without serving its operations port first (err=%v)", err)
+	case <-time.After(20 * time.Second):
+		t.Fatal("the operations port was never served")
+	}
+	get := func(path string) (int, string) {
+		resp, err := http.Get("http://" + ops + path)
+		require.NoError(t, err, "GET %s", path)
+		defer resp.Body.Close()
+		body, err := io.ReadAll(resp.Body)
+		require.NoError(t, err)
+		return resp.StatusCode, string(body)
+	}
+	code, metrics := get("/metrics")
+	require.Equal(t, http.StatusOK, code)
+	require.Contains(t, metrics, `devicechain_automation_broker_probe_total{result="open"} 1`)
+	code, _ = get("/readyz")
+	require.Equal(t, http.StatusServiceUnavailable, code, "a refusing pod is never ready")
+	code, _ = get("/startupz")
+	require.Equal(t, http.StatusServiceUnavailable, code, "a refusing pod never passes its startup probe")
+	select {
+	case err := <-refused:
+		t.Fatalf("the refusal returned while it was being scraped (err=%v)", err)
+	default:
+	}
+
+	cancel()
+	select {
+	case err := <-refused:
+		require.ErrorIs(t, err, errBrokerOpenAtStart)
+	case <-time.After(20 * time.Second):
+		t.Fatal("the refusal did not end with its context")
+	}
+	require.Nil(t, Svc, "a service was built on an open broker")
+	require.Nil(t, Boundary)
+	_, err := http.Get("http://" + ops + "/metrics")
+	require.Error(t, err, "the operations port outlived the refusal")
+}
+
+// The hold ends by itself: a refusal nobody cancels still refuses, once the hold is spent.
+func TestTheOpenBrokerRefusalEndsAfterItsHold(t *testing.T) {
+	ms := &core.Microservice{FunctionalArea: area}
+	ms.UseMetricsRegistry(prometheus.NewRegistry())
+	r := refusal{port: 0, hold: 200 * time.Millisecond}
+	began := time.Now()
+	require.ErrorIs(t, r.refuse(context.Background(), ms), errBrokerOpenAtStart)
+	require.GreaterOrEqual(t, time.Since(began), r.hold, "the refusal did not hold")
+}
+
+// A port that cannot be bound still refuses to start, and says both things.
+func TestAnOpenBrokerRefusalThatCannotServeStillRefuses(t *testing.T) {
+	ln, err := net.Listen("tcp", ":0")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = ln.Close() })
+	ms := &core.Microservice{FunctionalArea: area}
+	ms.UseMetricsRegistry(prometheus.NewRegistry())
+	r := refusal{port: int32(ln.Addr().(*net.TCPAddr).Port), hold: time.Minute}
+	err = r.refuse(context.Background(), ms)
+	require.ErrorIs(t, err, errBrokerOpenAtStart)
+	require.ErrorContains(t, err, "operations port could not serve")
+}
+
+// The pod's hold outlasts one scrape at Prometheus's default interval, so the admission is read
+// at least once per start, and ends inside the startup probe's budget in values.yaml, so the
+// container ends on its own refusal rather than the kubelet's.
+func TestTheOpenBrokerRefusalOutlastsAScrapeAndNotTheStartupProbe(t *testing.T) {
+	require.Equal(t, int32(core.OpsPort), openBrokerRefusal.port, "the pod refuses on the port the ServiceMonitor scrapes")
+	require.Equal(t, openBrokerRefusalHold, openBrokerRefusal.hold)
+	require.Nil(t, openBrokerRefusal.serving)
+	require.Greater(t, openBrokerRefusalHold, time.Minute)
+
+	raw, err := os.ReadFile("../../../deploy/helm/devicechain/values.yaml")
+	require.NoError(t, err)
+	m := regexp.MustCompile(`(?m)^startupProbe:\r?\n  periodSeconds: (\d+)\r?\n  failureThreshold: (\d+)`).FindSubmatch(raw)
+	require.NotNil(t, m, "values.yaml no longer has the startupProbe block this reads")
+	period, err := strconv.Atoi(string(m[1]))
+	require.NoError(t, err)
+	threshold, err := strconv.Atoi(string(m[2]))
+	require.NoError(t, err)
+	budget := time.Duration(period*threshold) * time.Second
+	require.Less(t, openBrokerRefusalHold, budget, "the kubelet would end the refusal before its hold")
+}
+
+// startOpenRealBroker is an embedded nats-server with no authentication: it admits a client that
+// presents nothing.
+func startOpenRealBroker(t *testing.T) *net.TCPAddr {
+	t.Helper()
+	srv, err := natsserver.NewServer(&natsserver.Options{Host: "127.0.0.1", Port: -1, NoLog: true, NoSigs: true})
+	require.NoError(t, err)
+	go srv.Start()
+	require.True(t, srv.ReadyForConnections(5*time.Second), "embedded nats server not ready")
+	t.Cleanup(func() {
+		srv.Shutdown()
+		srv.WaitForShutdown()
+	})
+	return srv.Addr().(*net.TCPAddr)
 }

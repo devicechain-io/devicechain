@@ -105,6 +105,8 @@ GraphQL 预览接口包括其专用的输入和结果类型、字段、参数及
 
 在 **v1.11** 中，自动化区域的 `previewIntent` 查询进入预览层级，以及它的 `IntentPreview` 和 `IntentPreviewDeclaration` 类型与资格代码。它需要同时具备 `intent:write` 和 `device:read`；代理和服务身份以及具有受限范围的成员会被拒绝。提升条件：**进入预览后经过两个次版本（默认）**。
 
+在 **v1.12** 中，自动化区域的 `Intent.status` 字段及其 `intentPlans` 和 `intentShadowReport` 查询进入预览层级，以及它们专用的类型（`IntentStatus`、`IntentPlan`、`IntentState`、`IntentHealth`、`IntentPlanSearchCriteria`、`IntentPlanSearchResults`、`IntentShadowReport`、`IntentShadowStatusTime`、`IntentShadowCodeCount`）、它们提供的状态代码，以及拒绝代码 `INVALID_WINDOW` 和 `WINDOW_TOO_LARGE`。它们需要 `intent:read`；服务令牌和有范围限制的成员会被拒绝。提升条件：**进入预览后经过两个次版本（默认）**。
+
 在 **v1.11** 中，`dcctl doctor` 进入预览层级：该命令、它的标志（`--instance`、`--kube-context`、`--json`、`--expect-fail`、`--timeout`）、它输出的检查标识（`db-secret`、`migration`、`privileges`、`serving-pods`、`config-wiring`、`config-document`、`runtime-load`、`broker-anonymous`）、它们的状态以及退出状态（0、1 和 2）。它不新增平台的任何对外服务接口：它读取集群。提升条件：**进入预览后经过两个次版本（默认）**。
 
 在 **v1.10** 中，`dcctl setup local` 进入预览层级：`dcctl setup` 和 `dcctl setup local` 命令、它们的标志（`--kube-context`、`--cluster`、`--compact`、`--ha`、`--expose-lan`、`--no-splash`）、它们的屏幕以及退出状态（参见[引导式设置](./install-terminal-ui.md#setup-local)）。提升条件：**进入预览后经过两个次版本（默认）**。它所运行的 `dcctl install` 和 `dcctl bootstrap` 仍受覆盖，且不受其影响。

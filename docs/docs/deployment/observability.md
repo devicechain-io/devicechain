@@ -1674,6 +1674,7 @@ exports three series under its own service's name, `devicechain_<area>_<task>_â€
 | event-processing | `detect_tick`, `rule_health_flush`, `rule_stat_sweep`, `shed_summary` |
 | lwm2m-ingest | `tenant_sweep` |
 | sparkplug-ingest | `presence_probe` |
+| automation | `intent_reconciler`, `intent_plan_prune` |
 
 Three of these run only while something drives them: `detect_tick` and lwm2m-ingest's
 `tenant_sweep` on the replica that holds leadership, and `presence_probe` once per connected
