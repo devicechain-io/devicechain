@@ -8,10 +8,12 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"math/rand/v2"
 	"strings"
 	"time"
 
+	"github.com/devicechain-io/dc-microservice/control"
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/ledger"
 	"github.com/devicechain-io/dc-microservice/rdb"
@@ -284,7 +286,11 @@ func (api *Api) PostFleetLine(ctx context.Context, opID, lineID uint, lease Flee
 		} else {
 			patch[0].ValueType, patch[0].Value = target.ValueType, target.Value
 		}
-		receipt, err := api.applyAttributePatchTx(postCtx, tx, "device", devID, patch)
+		stamp, err := fleetLineStampOnTx(tx, &op)
+		if err != nil {
+			return err
+		}
+		receipt, err := api.applyAttributePatchTx(postCtx, tx, "device", devID, patch, stamp)
 		if err != nil {
 			if errors.Is(err, gorm.ErrRecordNotFound) {
 				decided = &fleetDecision{string(ledger.PostingSkipped), FleetLineTargetGone, "the target device no longer exists"}
@@ -588,4 +594,32 @@ func (api *Api) RecordFleetLineRetry(ctx context.Context, lineID uint, code stri
 		log.Warn().Err(err).Str("code", code).Msg("Unable to record a bulk change's last error; the line's own record stands")
 	}
 	return nil
+}
+
+// fleetLineStampOnTx is the origin stamp of a fleet line's write (ADR-088 C1), read in the posting
+// transaction. The class comes from the approval kind of the contract version the operation runs
+// under, never from the driver that posts the line: HUMAN_DIRECT (a person defined and started the
+// operation themselves; fleetCaller refuses agents and services) is MANUAL, and any other kind,
+// including one this build does not know, is OPTIMIZATION. The writer names the operation. A
+// reversal posts through here too, so it takes its own operation's contract.
+//
+// A missing contract is an error, not a guess: an operation runs only under the contract it
+// activated, and retention empties a contract's body but never deletes the row of a running one.
+func fleetLineStampOnTx(tx *gorm.DB, op *FleetOperation) (control.Stamp, error) {
+	var contract FleetOperationContract
+	if err := tx.Select("approval_kind").
+		Where("operation_id = ? AND version = ?", op.ID, op.ContractVersion).
+		First(&contract).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			// Not wrapped: the caller reads a wrapped ErrRecordNotFound as "the target is gone".
+			return control.Stamp{}, fmt.Errorf("operation %s has no contract v%d to stamp its line from",
+				op.Token, op.ContractVersion)
+		}
+		return control.Stamp{}, err
+	}
+	class := control.ClassOptimization
+	if contract.ApprovalKind == FleetApprovalHumanDirect {
+		class = control.ClassManual
+	}
+	return control.Stamp{Class: class, Writer: control.WriterFleetOpPrefix + op.Token}, nil
 }

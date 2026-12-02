@@ -457,7 +457,9 @@ func (es *GatewayJetStreamSource) submitter(publishes chan<- pendingPublish) Dec
 		}
 		ctx, msg, ok := es.build(source, tenant, event, payload, dedupID)
 		if !ok {
-			done(nil)
+			// nil for a terminal drop; an error when the drop's evidence could not be recorded,
+			// which leaves the captured message unacked (see WithBuildRefusal).
+			done(BuildRefusal(ctx))
 			return
 		}
 		if event != nil && event.TraceContext != nil {

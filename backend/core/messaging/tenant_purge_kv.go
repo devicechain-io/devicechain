@@ -297,6 +297,15 @@ func KvPurgeExemptions() []string {
 			"It is exempt for a second reason during a rolling upgrade: a purge coordinator of the " +
 			"previous release never scanned it, and there is nothing in it such a purge would have " +
 			"to find",
+		kv.BucketSubscriptionOccupancy + ": how many GraphQL subscriptions each tenant has open, one " +
+			"document per tenant keyed by its token, holding a count per serving replica and " +
+			"nothing else. The key does name the tenant. It is not scanned because nothing in it " +
+			"outlives thirty seconds unless a replica rewrites it, and a replica rewrites a " +
+			"tenant's document only while that tenant has a subscription open on it: a deleted " +
+			"tenant's tokens are refused, its sockets end with them, and the document is gone " +
+			"thirty seconds after the last one closes, well inside the settle window. It is " +
+			"exempt for a second reason during a rolling upgrade: a purge coordinator of the " +
+			"previous release never scanned it",
 		kv.BucketDeviceCredentialAttempts + ": MQTT password backoff state, one entry per " +
 			"recently tried MQTT username. The username does name a tenant, but the key is a HASH " +
 			"of it, so no sweep can find a tenant's entries by name; the entries carry only a " +

@@ -482,6 +482,33 @@ the replication alerts under [Replication](./observability.md#replication) are b
 | `jetstream_stream_used_bytes{stream}` | Current on-disk bytes stored in a JetStream stream. |
 | `jetstream_stream_used_messages{stream}` | Current message count in a JetStream stream. |
 
+### Database connection pools {#database-pools}
+
+Every service with a relational database exports these, under the same `devicechain_<area>_` prefix.
+They are read from the connection pool itself each time Prometheus scrapes, so they describe the pool
+at that moment. The `pool` label names the pool: `primary` is the service's own database, `shard-<n>`
+a shard database it opened from configuration, and `guest-<name>` a connection to a database another
+service owns (user-management's `guest-tsdb`, present from the first time it erases a tenant's
+telemetry). Each replica reports its own pools, so add them up across replicas.
+
+The one to watch is `db_pool_wait_duration_seconds_total`: its rate is how many callers, on average,
+were waiting for a connection rather than using one. A rate that stays above zero while
+`db_pool_in_use_connections` sits at `db_pool_max_open_connections` means the pool is too small for
+the work, or something is holding connections for too long. A brief rise during a burst is expected.
+There is no alert on these: how much waiting is harmful depends on the service and the load, so read
+them alongside the service's own latency.
+
+| Metric | Means |
+| --- | --- |
+| `db_pool_max_open_connections{pool}` | The most connections this pool may hold open at once: the service's `maxOpenConnections` setting, or its default. |
+| `db_pool_open_connections{pool}` | Connections the pool holds open, in use and idle together. |
+| `db_pool_in_use_connections{pool}` | Connections handed out and not yet returned. Equal to `db_pool_max_open_connections` means the next caller waits. |
+| `db_pool_idle_connections{pool}` | Open connections with no caller. |
+| `db_pool_wait_count_total{pool}` | Counter. Times a caller had to wait for a connection because the pool was at its limit. |
+| `db_pool_wait_duration_seconds_total{pool}` | Counter. Total time callers spent waiting for a connection. Its rate is the average number of callers waiting at once. |
+| `db_pool_closed_max_idle_total{pool}` | Counter. Connections closed because the pool already held as many idle connections as it may. A steady rate means the idle limit is below the open limit and the pool reconnects after each burst. |
+| `db_pool_closed_max_lifetime_total{pool}` | Counter. Connections closed after reaching their maximum lifetime of one hour. A slow, steady rate is expected. |
+
 ### Cross-service client {#cross-service-client}
 
 Every service that calls another service through the shared client exports one more series. It is

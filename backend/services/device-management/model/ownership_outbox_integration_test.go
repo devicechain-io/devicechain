@@ -58,7 +58,7 @@ func ownershipPgRig(t *testing.T, n int) (*Api, context.Context, []uint) {
 	t.Helper()
 	api := NewApi(newPostgresRdbManager(t))
 	tenant := fmt.Sprintf("ownfact-%d", time.Now().UnixNano())
-	ctx := core.WithTenant(context.Background(), tenant)
+	ctx := attributeTestTenant(tenant)
 	_, err := api.CreateDeviceType(ctx, &DeviceTypeCreateRequest{Token: "pump"})
 	require.NoError(t, err)
 	types, err := api.DeviceTypesByToken(ctx, []string{"pump"})

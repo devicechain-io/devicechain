@@ -156,10 +156,14 @@ func toMeasurementAggregationCriteria(in MeasurementAggregationCriteriaInput) (m
 // why the request ctx, not a derived tenant-only one, is what reaches the Api: a context
 // with a tenant and no claims is unscoped.
 
-// List base events that match the given criteria.
-func (r *SchemaResolver) Events(ctx context.Context, args struct {
+// EventsArgs adds cursor continuation only to the base-event search.
+type EventsArgs struct {
 	Criteria EventSearchCriteriaInput
-}) (*EventSearchResultsResolver, error) {
+	After    *string
+}
+
+// List base events that match the given criteria.
+func (r *SchemaResolver) Events(ctx context.Context, args EventsArgs) (*EventSearchResultsResolver, error) {
 	if _, err := auth.AuthorizeScoped(ctx, auth.EventRead); err != nil {
 		return nil, err
 	}
@@ -169,6 +173,7 @@ func (r *SchemaResolver) Events(ctx context.Context, args struct {
 	if err != nil {
 		return nil, err
 	}
+	criteria.After = args.After
 	found, err := api.Events(ctx, criteria)
 	if err != nil {
 		return nil, err

@@ -83,6 +83,9 @@ var (
 type DistributedLease struct {
 	kv  nats.KeyValue
 	ttl time.Duration
+	// m is the owning manager's lease instrumentation; nil (a no-op) for a
+	// DistributedLease built as a struct literal.
+	m *leaseMetrics
 }
 
 // NewDistributedLease returns a DistributedLease over the instance lease bucket,
@@ -111,7 +114,11 @@ func (nmgr *NatsManager) NewDistributedLease(ttl time.Duration) (*DistributedLea
 			"it is the shared fencing window. Align the TTL (DefaultLeaseTTL) or drain the bucket",
 			bucket, status.TTL(), ttl)
 	}
-	return &DistributedLease{kv: store, ttl: ttl}, nil
+	var m *leaseMetrics
+	if nmgr.metrics != nil {
+		m = nmgr.metrics.leases
+	}
+	return &DistributedLease{kv: store, ttl: ttl, m: m}, nil
 }
 
 // Acquire attempts to take ownership of a partition. On success it returns a held
@@ -122,8 +129,32 @@ func (nmgr *NatsManager) NewDistributedLease(ttl time.Duration) (*DistributedLea
 // must be globally unique across every Class-3 operator in the instance (e.g.
 // "detect:<tenant>", "sparkplug"), the same discipline DistributedLock.WithLock
 // applies to lock names.
+//
+// HOW IT IS COUNTED (lease_metrics.go). A partition another replica holds is answered
+// by ONE read, a Get, and counted as a standby refusal, never as ownership. Only a
+// partition that read finds empty goes on to the Create, and before it to the history
+// read PriorOwnerReleasedCleanly makes, so a successful acquisition is counted with
+// whether its predecessor released (a clean handover) or not (an unclean one). The
+// history cannot be read afterwards — the Create replaces the marker it looks for — and
+// asking it on every standby retry would put a consumer creation on each, which is why
+// the Get comes first: it is also one round trip fewer than a Create refused on a held
+// key, which reads the entry after its write is refused.
+//
+// The Create stays the decision. A Get answered by a lagging replica can only make a
+// free partition look held for one retry, or a held one look free, in which case the
+// Create is refused and the standby is counted as one.
 func (l *DistributedLease) Acquire(partition string) (*Lease, error) {
 	key := kvKey(partition)
+	label := leaseLabel(partition)
+	l.m.see(label)
+	if _, err := l.kv.Get(key); err == nil {
+		l.m.standby(label)
+		return nil, ErrLeaseHeld
+	} else if !errors.Is(err, nats.ErrKeyNotFound) {
+		l.m.acquireError(label)
+		return nil, err
+	}
+	clean := l.PriorOwnerReleasedCleanly(partition)
 	holder := uuid.NewString()
 	// NOT COVERED: a Create applied with its reply lost. The entry carries a uuid that
 	// no Lease remembers, so the next Acquire mints a fresh one, reads ErrLeaseHeld
@@ -134,12 +165,17 @@ func (l *DistributedLease) Acquire(partition string) (*Lease, error) {
 	sent := time.Now()
 	rev, err := l.kv.Create(key, []byte(holder))
 	if errors.Is(err, nats.ErrKeyExists) {
+		l.m.standby(label)
 		return nil, ErrLeaseHeld
 	}
 	if err != nil {
+		l.m.acquireError(label)
 		return nil, err
 	}
-	return &Lease{kv: l.kv, key: key, holder: holder, epoch: rev, ttl: l.ttl, rev: rev, lastRenew: sent}, nil
+	lease := &Lease{kv: l.kv, key: key, holder: holder, epoch: rev, ttl: l.ttl, rev: rev, lastRenew: sent,
+		m: l.m, label: label}
+	l.m.acquired(lease, clean)
+	return lease, nil
 }
 
 // PriorOwnerReleasedCleanly reports whether the partition's most recent state is an
@@ -210,6 +246,17 @@ type Lease struct {
 	key    string
 	holder string        // uuid identifying THIS acquisition; a takeover writes a different one
 	ttl    time.Duration // the fencing window, for validity checks (see stillValid)
+
+	// m and label are the lease's instrumentation and its bounded series label (never
+	// the holder or the epoch; see leaseLabel). m is nil for a Lease built as a struct
+	// literal, and every use of it is then a no-op.
+	m     *leaseMetrics
+	label string
+	// termEnded is set by the FIRST of a release or a loss of ownership, and whichever
+	// sets it decides how the term is counted: a release is never counted as a loss, a
+	// loss is counted once however many paths notice it (the holder watch, then
+	// KeepAlive), and the holder watch seeing our own release's delete is not a loss.
+	termEnded atomic.Bool
 
 	// epoch is the KV revision at Acquire, and it is IMMUTABLE for this ownership
 	// (ADR-070 M1). It is the token stamped onto every downstream write and checked
@@ -337,6 +384,7 @@ func (lease *Lease) Renew() error {
 		}
 	}
 	if err != nil {
+		lease.m.renewFailed(lease.label)
 		return err
 	}
 	if lease.afterUpdate != nil {
@@ -373,6 +421,7 @@ func (lease *Lease) KeepAlive(ctx context.Context, interval time.Duration) error
 			return nil
 		case <-ticker.C:
 			if err := lease.Renew(); err != nil && !lease.stillValid() {
+				lease.endTerm(leaseLostExpired)
 				return ErrNotHolder
 			}
 		}
@@ -387,6 +436,20 @@ func (lease *Lease) stillValid() bool {
 	lease.mu.Lock()
 	defer lease.mu.Unlock()
 	return !lease.released && lease.withinWindowLocked()
+}
+
+// termOpen is the held gauge's question: the term has not ended (no release, no loss
+// recorded) and the validity window is open.
+func (lease *Lease) termOpen() bool {
+	return !lease.termEnded.Load() && lease.stillValid()
+}
+
+// endTerm ends this lease's term for the metrics, once. cause is a leaseLost* value
+// for a loss of ownership, or "" for a release; only the first call counts.
+func (lease *Lease) endTerm(cause string) {
+	if lease.termEnded.CompareAndSwap(false, true) {
+		lease.m.ended(lease, cause)
+	}
 }
 
 // withinWindow reports whether the last successful renewal is less than a TTL old,
@@ -535,16 +598,42 @@ func (lease *Lease) release(ctx context.Context) error {
 		lease.mu.Unlock()
 		return nil
 	}
+	// A window that has already closed is a loss of ownership the caller noticed first
+	// (Holder.Held went false between KeepAlive's ticks and the term tore down), so it
+	// is counted as one, not as an ordinary end of term.
+	cause := ""
+	if !lease.withinWindowLocked() {
+		cause = leaseLostExpired
+	}
 	lease.released = true
 	rev := lease.rev
 	lease.mu.Unlock()
+	// Before the first round trip, so the holder watch seeing this release's own delete
+	// finds the term already ended and does not count it as a loss.
+	lease.endTerm(cause)
 
+	result, err := lease.releaseAttempts(ctx, rev)
+	lease.m.released(lease.label, result)
+	return err
+}
+
+// releaseAttempts is release's attempt loop: one attempt when ctx is nil, otherwise
+// retries bounded by ctx and by the validity window. renewMu is held by the caller.
+// It also says how the release ended, as a leaseRelease* value: the error alone does not,
+// because a window that closed while the broker did not answer wraps ErrNotHolder like a
+// broker that answered "nothing of yours is here", and only the second is confirmed.
+func (lease *Lease) releaseAttempts(ctx context.Context, rev uint64) (string, error) {
 	backoff := releaseRetryMin
 	for {
 		var err error
 		rev, err = lease.deleteOwn(rev)
-		if err == nil || errors.Is(err, ErrNotHolder) || ctx == nil {
-			return err
+		switch {
+		case err == nil:
+			return leaseReleaseReleased, nil
+		case errors.Is(err, ErrNotHolder):
+			return leaseReleaseNotHeld, err
+		case ctx == nil:
+			return leaseReleaseUnconfirmed, err
 		}
 		// The broker did not answer. Back off, for no longer than the window has left
 		// (an ended ctx or a closed window ends the pause at once), then retry only
@@ -557,10 +646,10 @@ func (lease *Lease) release(ctx context.Context) error {
 		case <-time.After(min(backoff, lease.windowRemaining())):
 		}
 		if ctx.Err() != nil {
-			return releaseNotConfirmed(ctx.Err(), err)
+			return leaseReleaseUnconfirmed, releaseNotConfirmed(ctx.Err(), err)
 		}
 		if !lease.withinWindow() {
-			return fmt.Errorf("%w: the validity window closed before the broker confirmed the release, so the "+
+			return leaseReleaseUnconfirmed, fmt.Errorf("%w: the validity window closed before the broker confirmed the release, so the "+
 				"entry has expired or is about to; the broker's last answer was: %v", ErrNotHolder, err)
 		}
 		if backoff *= 2; backoff > releaseRetryMax {
@@ -769,7 +858,9 @@ func (h *Holder) run(ctx context.Context, watcher nats.KeyWatcher) {
 				continue
 			}
 			// A foreign Put, a Delete or a Purge: someone else owns the partition or
-			// the entry is gone. Definitive.
+			// the entry is gone. Definitive. Counted as a loss unless this replica's own
+			// release ended the term first (endTerm is a no-op then).
+			h.lease.endTerm(leaseLostDisplaced)
 			h.markLost()
 		}
 	}

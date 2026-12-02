@@ -436,10 +436,26 @@
             "integer",
             "null"
           ]
+        },
+        "^[mM][aA][xX][sſS][uU][bB][sſS][cC][rR][iI][pP][tT][iI][oO][nN][sſS][pP][eE][rR][tT][eE][nN][aA][nN][tT]$": {
+          "maximum": 9223372036854775807,
+          "minimum": -9223372036854775808,
+          "type": [
+            "integer",
+            "null"
+          ]
         }
       },
       "properties": {
         "maxSubscriptionMessageBytes": {
+          "maximum": 9223372036854775807,
+          "minimum": -9223372036854775808,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "maxSubscriptionsPerTenant": {
           "maximum": 9223372036854775807,
           "minimum": -9223372036854775808,
           "type": [

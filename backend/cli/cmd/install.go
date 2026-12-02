@@ -130,6 +130,8 @@ the cluster, with one exception: the connection budget may be raised.`,
 			return err
 		}
 		e, preflight := installRunFor(provider, args[0], prepared)
+		suggestTerminalUI(cmd.Flags().Changed("ui"), installUIRequest{Yes: e.Options.AssumeYes, Dev: installDev,
+			DryRun: e.Options.DryRun, NoSplash: installNoSplash}, probeInstallTerminal)
 		return runInstallEngine(cmd.Context(), e, preflight, installWizardFor(provider, choices, prepared))
 	},
 	SilenceUsage: true,

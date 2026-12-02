@@ -141,8 +141,9 @@ func (p *AsyncEventPublisher) Publish(source, tenant string, event *model.Unreso
 	dedupID string, done func(error)) {
 	ctx, msg, ok := p.build(source, tenant, event, payload, dedupID)
 	if !ok {
-		// A terminal, deliberate drop (see InboundMessageFunc): nothing to publish.
-		done(nil)
+		// A terminal, deliberate drop (see InboundMessageFunc): nothing to publish. The refusal is
+		// non-nil only when the drop's evidence could not be recorded.
+		done(BuildRefusal(ctx))
 		return
 	}
 	if event != nil && event.TraceContext != nil {

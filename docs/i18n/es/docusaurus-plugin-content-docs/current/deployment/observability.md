@@ -826,6 +826,49 @@ Los descartes por HTTP se responden con `429` y se reintentan, así que no se cu
 
 Con `eventSources.ingestMetering: lagCredit`, `devicechain_eventsources_ingest_shed_cause_total{stream,route,cause}` indica por qué se descartó cada mensaje. Un descarte `cause="ceiling"` en `route="fresh"` mientras `ingest_lag_credit_seconds` es alto es un tenant que se mantuvo dentro de su techo pero fue descartado tras una parada mayor que el crédito: infórmalo. `cause="contention"` y `cause="hard_drop"` son las bandas de sobrecarga haciendo lo configurado, y los descartes con `route="backlog"` son un tenant por encima de su techo en un atraso que se drena. `reader_lag_seconds` y `append_skew_seconds` muestran lo que midió cada réplica; un desfase que se queda en 2 segundos en cualquiera de los dos sentidos (`append_skew_clamped_total` en aumento) significa que el reloj del bróker de mensajería está más lejos de los relojes de los pods de lo que la compuerta corrige. Las alertas [`IngestShedBeyondLagCredit`](./alert-runbook.md#ingestshedbeyondlagcredit) e [`IngestAppendSkewLarge`](./alert-runbook.md#ingestappendskewlarge) vigilan estas series en este modo; en el modo `legacy` las series están vacías y ninguna de las dos puede dispararse.
 
+## Leases de partición y traspasos {#lease-handovers}
+
+Parte del trabajo corre en un solo pod a la vez: cada grupo de DETECT en `event-processing`, los
+adaptadores de Sparkplug y LwM2M, y cada fuente MQTT externa. El pod que lo hace tiene un lease en
+el bróker de mensajería y lo renueva con regularidad; los demás pods quedan a la espera y vuelven a
+pedir el lease a intervalos cortos. Cuando el dueño se detiene, uno de ellos toma el lease. Un
+traspaso **limpio** es aquel en que el dueño liberó el lease al detenerse, así que el sucesor
+empieza de inmediato. Uno **no limpio** es aquel en que no lo hizo (se cayó, se atascó o perdió el
+bróker), así que el sucesor espera primero a que el lease expire, lo que tarda hasta 30 segundos.
+
+La fila *Partition leases and handovers* del tablero de mensajería muestra estas series. Separa los
+pods en espera que piden un lease que otro pod tiene, lo cual es normal y constante, de los fallos.
+Cada serie lleva una etiqueta `lease`: el nombre del lease, como `sparkplug`, `lwm2m` o un grupo de
+DETECT, o `event-sources:mqtt` para todas las fuentes MQTT externas juntas, de modo que el id de una
+fuente nunca se convierte en etiqueta. Un pod crea en 0 todas las series de un lease la primera vez
+que lo pide.
+
+- **`devicechain_<area>_lease_held{lease}`**: leases con ese nombre que el pod tiene ahora mismo.
+  Suma los pods: un lease de dueño único está sano en 1, y 0 significa que nadie hace ese trabajo.
+- **`devicechain_<area>_lease_acquisitions_total{lease,handover}`**: veces que el pod pasó a ser el
+  dueño. `handover="clean"` cuando el dueño anterior había liberado el lease; `handover="unclean"`
+  cuando no constaba ninguna liberación, que es también lo que registra el primer dueño de un lease,
+  o el de uno que estuvo sin dueño más de 30 segundos. Un pod en espera rechazado nunca cuenta aquí.
+- **`devicechain_<area>_lease_standby_refusals_total{lease}`**: peticiones de un lease que otro pod
+  tiene. Un ritmo constante en cada pod en espera es la postura prevista, no una falla.
+- **`devicechain_<area>_lease_acquire_errors_total{lease}`**: peticiones de un lease que el bróker de
+  mensajería hizo fallar o no respondió.
+- **`devicechain_<area>_lease_renew_failures_total{lease}`**: renovaciones que no se aplicaron. El
+  dueño conserva el lease a pesar de ellas hasta que pasan 30 segundos sin que se aplique ninguna.
+- **`devicechain_<area>_lease_ownership_lost_total{lease,cause}`**: periodos de propiedad que
+  terminaron sin que el pod liberara el lease. `cause="expired"`: ninguna renovación se aplicó en 30
+  segundos. `cause="displaced"`: otro dueño tomó el lease mientras este pod aún contaba con él.
+- **`devicechain_<area>_lease_releases_total{lease,result}`**: liberaciones del dueño al detenerse.
+  `result="released"` se aplicó y da al sucesor un traspaso limpio; `result="unconfirmed"` el bróker
+  no la confirmó, así que el lease expira en su lugar; `result="not_held"` no encontró nada del pod
+  que liberar.
+
+Durante un despliegue se esperan cambios de dueño, uno o dos por lease. Traspasos no limpios o
+pérdidas sin despliegue apuntan a un pod que se atasca o pierde el bróker de mensajería: revisa las
+[conexiones al bróker que murieron en silencio](#broker-connection-dead) y los reinicios de ese pod.
+Estas series no tienen alerta: un lease perdido por una falla del bróker ya lo cubren las alertas del
+bróker y de replicación, y una fuente que nadie lee, `ExternalMqttSourceNotReadByOnePod`.
+
 ## Mensajes retenidos más allá de su ventana de confirmación {#held-past-ack-wait}
 
 El broker da a un servicio una ventana fija para confirmar cada mensaje que le entrega. Un

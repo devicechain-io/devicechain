@@ -88,7 +88,7 @@ func TestGraphQLReadsDeviceConfiguration(t *testing.T) {
 	data := execProfileGql(t, ctx, deviceConfigurationQuery, map[string]any{"token": "dev"})
 	want := `{"deviceConfiguration":{"desired":{"revision":1,"digest":"` +
 		model.ConfigurationDigest([]byte(`{"interval":30}`)) +
-		`","document":"{\"interval\":30}","actor":""},"reported":null,"pending":true,"stale":false,"undeclared":["zone"],"invalid":[]}}`
+		`","document":"{\"interval\":30}","actor":"tester"},"reported":null,"pending":true,"stale":false,"undeclared":["zone"],"invalid":[]}}`
 	if string(data) != want {
 		t.Fatalf("read\n%s\nwant\n%s", data, want)
 	}

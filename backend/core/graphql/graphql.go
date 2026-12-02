@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/core"
+	"github.com/devicechain-io/dc-microservice/occupancy"
 	"github.com/friendsofgo/graphiql"
 	"github.com/rs/zerolog/log"
 )
@@ -79,6 +80,17 @@ type GraphQLManager struct {
 	// ExecuteInitialize builds it, and only for a schema with a Subscription root;
 	// it is nil before that has run, and always nil for any other schema.
 	subscriptions *SubscriptionHandler
+
+	// SubscriptionOccupancy is the store this server's subscription ledger shares with
+	// every other replica that serves subscriptions (the broker's subscription-occupancy
+	// bucket). core/service sets it before Initialize, for a service that has a broker.
+	// Nil counts each tenant's subscriptions inside this process only. It is read only
+	// by a schema with a Subscription root; no other schema builds a ledger.
+	SubscriptionOccupancy occupancy.Store
+	// subscriptionLease overrides the shared count's entry lifetime for tests, which
+	// must see lines outlive several leases in seconds rather than minutes. Zero is the
+	// bucket's lifetime, which is the only value production has.
+	subscriptionLease time.Duration
 
 	opsServer *core.HttpServer
 	// Keep the test ops listener ephemeral when a restart pins the API port.
@@ -154,6 +166,12 @@ func (gql *GraphQLManager) ExecuteInitialize(context.Context) error {
 		// (every test that builds a Microservice by hand) must not end up unbounded.
 		gql.subscriptions.MaxMessageBytes =
 			gql.Microservice.InstanceConfiguration.Infrastructure.GraphQL.MaxSubscriptionMessageBytes
+		// The tenant's allowance across sockets and replicas. NewSubscriptionLedger
+		// floors a missing number to the platform default, for the same hand-built
+		// Microservice the frame ceiling above is floored for.
+		gql.subscriptions.Occupancy = newSubscriptionLedger(gql.SubscriptionOccupancy,
+			gql.Microservice.InstanceConfiguration.Infrastructure.GraphQL.MaxSubscriptionsPerTenant,
+			gql.subscriptionLease)
 		ws = gql.subscriptions
 	}
 
@@ -219,6 +237,12 @@ func (gql *GraphQLManager) ExecuteStart(ctx context.Context) error {
 	if err := gql.Server.Start(); err != nil {
 		return errors.Join(err, gql.opsServer.Shutdown(ctx))
 	}
+	// After the bind, so a start that failed leaves no reconcile loop behind. Start is a
+	// no-op for a ledger with no store and for one already running, so a retried start
+	// that reaches here twice starts one loop.
+	if gql.subscriptions != nil {
+		gql.subscriptions.ledger().Start()
+	}
 	log.Info().Str("addr", gql.Server.Addr()).Msg("Started GraphQL server.")
 	return nil
 }
@@ -280,6 +304,10 @@ func (gql *GraphQLManager) ExecuteStop(ctx context.Context) error {
 	var subErr error
 	if gql.subscriptions != nil {
 		subErr = gql.subscriptions.Shutdown(ctx)
+		// After the sockets are closed, so what this replica writes to the shared count
+		// on its way out is zero: a pod that leaves in order gives its tenants' places
+		// back now, and only one that is killed leaves them to expire.
+		gql.subscriptions.ledger().Close(ctx)
 	}
 
 	// Nil until ExecuteStart has run.
