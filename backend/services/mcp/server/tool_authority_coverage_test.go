@@ -55,6 +55,10 @@ var toolAuthorities = map[string][]coreauth.Authority{
 	"list_suppression_windows": {coreauth.AlarmRead},
 	// command-delivery/graphql/queries.go — Commands
 	"list_commands": {coreauth.CommandRead},
+	// automation/graphql/intents.go — Intents, Intent, IntentVersions
+	"list_intents":        {coreauth.IntentRead},
+	"get_intent":          {coreauth.IntentRead},
+	"get_intent_versions": {coreauth.IntentRead},
 	// device-management/graphql: agent proposal resolvers.
 	"propose_alarm_action": {coreauth.AlarmPropose},
 	// command-delivery/graphql/agent_proposals.go and caller-token device facts.
@@ -185,12 +189,8 @@ func TestPositionIsNotBundledIntoTheGeneralReadScope(t *testing.T) {
 // itself expecting the server to answer. Pinned so the day a write scope appears,
 // whoever adds it sees that this requirement is the floor for reaching ANY tool.
 //
-// 🔑 THE "EVERY TOOL EXCEPT THE POSITION ONE" HALF OF THIS HAS MOVED, and deliberately.
-// It used to be spelled `if name == "query_locations" { continue }`, which pinned today's
-// catalog rather than the rule: a SECOND position tool would have been silently required
-// to fit under read-only, which is the exact opposite of what the exclusion means. It now
-// keys on the tool's DECLARED exposure — see TestAPositionToolIsNotReachableOnTheGeneral
-// ReadScope in risk_test.go, which asserts both directions of the rule.
+// TestReadToolExposureMatchesItsScope in risk_test.go pins the scopes for each
+// read tool's declared data exposure.
 func TestReadOnlyIsTheFloorForReachingTheServer(t *testing.T) {
 	if !coreauth.IsSupportedScope(coreauth.ScopeReadOnly) {
 		t.Fatalf("%q is not a supported scope", coreauth.ScopeReadOnly)
