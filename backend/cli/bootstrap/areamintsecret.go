@@ -8,10 +8,12 @@ import (
 	"crypto/rand"
 	"encoding/base64"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/auth"
+	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -141,4 +143,179 @@ func areaMintSecretRefusal(s *corev1.Secret, want secretOwner) string {
 		return ""
 	}
 	return foreignReason(own, want)
+}
+
+// prepareAreaMintCredentials is the mint credentials' part of the release, before it: every Secret
+// made sure of (ensureAreaMintSecrets), then each one's stamp put into the release values
+// (areaMintCredentialStamps), so a Secret this run created rolls the pods that mount it.
+//
+// It returns the stamps, so the run can tell which of them the release changes
+// (changedAreaMintStamps).
+func prepareAreaMintCredentials(ctx context.Context, typed kubernetes.Interface, st *State, vals map[string]interface{}) (map[string]string, error) {
+	if err := ensureAreaMintSecrets(ctx, typed, st); err != nil {
+		return nil, err
+	}
+	stamps, err := areaMintCredentialStamps(ctx, typed, st)
+	if err != nil {
+		return nil, err
+	}
+	withAreaMintCredentialStamps(vals, stamps)
+	return stamps, nil
+}
+
+// areaMintStampAnnotationPrefix is the pod-template annotation the chart writes, one per mint
+// credential the pod mounts, as this prefix followed by the area (templates/deployment.yaml).
+const areaMintStampAnnotationPrefix = "checksum/area-mint-"
+
+// areaMintCredentialStamps reads, from each area-bound area's mint Secret, a non-secret stamp of
+// the Secret's identity and version, for the release: the chart writes it onto the pod template of
+// every Deployment that mounts that credential (instance.areaMintCredentialStamps), user-management
+// and the area itself.
+//
+// 🔴 A MOUNTED SECRET THAT CHANGES DOES NOT REACH A RUNNING POD UNTIL THE KUBELET SYNCS IT. A Secret
+// this run minted because it was absent (lost, deleted to rotate it) is a new credential, and the
+// running user-management pods keep checking the area's mint against the value they mounted, for as
+// long as the kubelet takes to refresh the volume (up to a couple of minutes). In that window every
+// mint the area makes is refused, the area's fail-closed tenant gate refuses tenant work, and the
+// release, which changed nothing in either pod template, has already reported the instance ready.
+// With the stamp on the pod templates, a new or replaced Secret changes them, so the release rolls
+// user-management and the area onto it and its bounded wait (newHelmUpgrade) holds the report until
+// the new pods are ready. dcctl presents no credential to find out: the rollout is the proof.
+//
+// The stamp is the Secret's UID and resourceVersion, salted per instance (credentialsStamp), so a
+// re-run that minted nothing and an operator who changed nothing roll nothing, while a Secret that
+// was re-created, or whose value was edited in place, rolls both. It is read after
+// ensureAreaMintSecrets, which leaves every area this run deploys with a Secret, so a missing one is
+// an error, not a release without the stamp.
+func areaMintCredentialStamps(ctx context.Context, typed kubernetes.Interface, st *State) (map[string]string, error) {
+	areas, err := areaMintAreas(st)
+	if err != nil {
+		return nil, err
+	}
+	if len(areas) == 0 {
+		return nil, nil
+	}
+	ns := InstanceNamespace(st.Instance)
+	out := make(map[string]string, len(areas))
+	for _, area := range areas {
+		name := areaMintSecretName(st.Instance, area)
+		s, err := typed.CoreV1().Secrets(ns).Get(ctx, name, metav1.GetOptions{})
+		if err != nil {
+			return nil, fmt.Errorf("reading the mint credential of %s from Secret %s/%s, which dcctl writes "+
+				"before the release: %w", area, ns, name, err)
+		}
+		out[area] = credentialsStamp("area-mint-stamp", st.InstanceUID, s)
+	}
+	return out, nil
+}
+
+// withAreaMintCredentialStamps puts the stamps into the release values.
+func withAreaMintCredentialStamps(vals map[string]interface{}, stamps map[string]string) {
+	if len(stamps) == 0 {
+		return
+	}
+	inst, _ := vals["instance"].(map[string]interface{})
+	if inst == nil {
+		inst = map[string]interface{}{}
+		vals["instance"] = inst
+	}
+	m := make(map[string]interface{}, len(stamps))
+	for k, v := range stamps {
+		m[k] = v
+	}
+	inst["areaMintCredentialStamps"] = m
+}
+
+// changedAreaMintStamps is the areas whose mint stamp this release changes from the one the release
+// it replaces was installed with, sorted: the areas whose Deployments it re-stamps. A release that
+// carried no stamp (a first install, or the first upgrade onto stamps) changes every one.
+func changedAreaMintStamps(previous map[string]interface{}, stamps map[string]string) []string {
+	var before map[string]interface{}
+	if inst, ok := previous["instance"].(map[string]interface{}); ok {
+		before, _ = inst["areaMintCredentialStamps"].(map[string]interface{})
+	}
+	var out []string
+	for area, stamp := range stamps {
+		if was, _ := before[area].(string); was != stamp {
+			out = append(out, area)
+		}
+	}
+	slices.Sort(out)
+	return out
+}
+
+// areaMintRolloutPoll is how often awaitAreaMintRollouts reads the Deployments. A variable only so
+// a test need not wait seconds.
+var areaMintRolloutPoll = 2 * time.Second
+
+// awaitAreaMintRollouts waits, until deadline, for user-management and each area in areas to finish
+// rolling onto the pod template this release stamped, and fails naming what is unfinished if they
+// have not by then. No area, nothing read.
+//
+// 🔴 THE RELEASE'S OWN WAIT DOES NOT PROVE THIS. Helm accepts a Deployment once its new ReplicaSet
+// has spec.replicas minus maxUnavailable pods ready, and the chart lets maxUnavailable be tuned:
+// with one replica and maxUnavailable 1 that is zero, so the release can report success while the
+// only user-management pod that would accept the new credential is still starting, and the old
+// one, holding the old credential, is still serving. So this holds the report to what
+// `kubectl rollout status` holds a Deployment to: the controller has observed the new template,
+// every desired replica is updated and ready, and no replica of an older ReplicaSet is left.
+func awaitAreaMintRollouts(ctx context.Context, typed kubernetes.Interface, st *State, areas []string, deadline time.Time) error {
+	if len(areas) == 0 {
+		return nil
+	}
+	ns := InstanceNamespace(st.Instance)
+	pending := append([]string{"user-management"}, areas...)
+	for {
+		var still []string
+		var why []string
+		for _, name := range pending {
+			d, err := typed.AppsV1().Deployments(ns).Get(ctx, name, metav1.GetOptions{})
+			if err != nil {
+				return fmt.Errorf("reading Deployment %s/%s to confirm it rolled onto the new mint credential of %s: %w",
+					ns, name, strings.Join(areas, ", "), err)
+			}
+			if reason := rolloutUnfinished(d); reason != "" {
+				still = append(still, name)
+				why = append(why, fmt.Sprintf("%s: %s (kubectl -n %s rollout status deployment/%s)", name, reason, ns, name))
+			}
+		}
+		if len(still) == 0 {
+			return nil
+		}
+		pending = still
+		wait := time.Until(deadline)
+		if wait <= 0 {
+			return fmt.Errorf("the release succeeded, but the Deployments that mount the new mint credential of %s "+
+				"did not finish rolling onto it in time, so the area may still be refused its service token:\n  %s",
+				strings.Join(areas, ", "), strings.Join(why, "\n  "))
+		}
+		if wait > areaMintRolloutPoll {
+			wait = areaMintRolloutPoll
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(wait):
+		}
+	}
+}
+
+// rolloutUnfinished says why a Deployment has not finished its rollout, or "" when it has.
+func rolloutUnfinished(d *appsv1.Deployment) string {
+	want := int32(1)
+	if d.Spec.Replicas != nil {
+		want = *d.Spec.Replicas
+	}
+	s := d.Status
+	switch {
+	case s.ObservedGeneration < d.Generation:
+		return "the controller has not yet observed the new pod template"
+	case s.UpdatedReplicas < want:
+		return fmt.Sprintf("%d of %d replicas updated", s.UpdatedReplicas, want)
+	case s.Replicas > s.UpdatedReplicas:
+		return fmt.Sprintf("%d old replicas still running", s.Replicas-s.UpdatedReplicas)
+	case s.ReadyReplicas < want || s.AvailableReplicas < want:
+		return fmt.Sprintf("%d of %d updated replicas ready", min(s.ReadyReplicas, s.AvailableReplicas), want)
+	}
+	return ""
 }

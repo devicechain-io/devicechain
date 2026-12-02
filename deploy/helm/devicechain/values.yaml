@@ -143,6 +143,13 @@ instance:
   # password rolls the pods still holding the old one. `dcctl` sets it from the stamp it writes on
   # the Secret; an install that manages its own Secrets sets it, or restarts the area's pods itself.
   areaDatabaseLoginGenerations: {}
+  # Per-area stamp of each area-bound area's mint credential Secret: a map of area name to a
+  # non-secret stamp that changes whenever that Secret is re-created or its value is edited. It is
+  # written onto the pod template of every Deployment that mounts the credential (user-management
+  # and the area), so a new credential rolls the pods still holding the old one. `dcctl` sets it
+  # from the Secret's identity and version; an install that manages its own Secrets sets it, or
+  # restarts those pods itself.
+  areaMintCredentialStamps: {}
   # The area-bound areas' reduced instance documents. Each such area (automation) mounts
   # `dci-<id>-config-<area>` at /etc/dci-config in place of the instance document: the same
   # document reduced to an allow-list of leaves (devicechain.areaDocumentPaths, held to the Go

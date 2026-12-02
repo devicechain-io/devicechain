@@ -88,7 +88,13 @@ frontend/                     npm workspace (React 19 + Vite + Tailwind + shadcn
                               (SDK, dashboard runtime + slot/binding-manifest model, ECharts widgets; ADR-039)
 docs/                         Docusaurus site
 hack/                         license headers, dev scripts, and the eight VALIDATION RIGS — `ha-rig.sh`
-                              (ADR-020 messaging HA), `dr-rig.sh` (ADR-028 root-key restore),
+                              (ADR-020 messaging HA), `dr-rig.sh` (ADR-028 root-key restore;
+                              `DC_DRRIG_AREAS=automation` adds the area-enabled variant: a DRAFT seeded
+                              before the disaster, the area's four Secrets, login, readiness, draft and
+                              mint judged straight after the recovery bootstrap, then its credentials
+                              removed and repaired by `dcctl upgrade`, with a no-upgrade control and a
+                              recovery bootstrap whose area repair is planted out; it shares its judges
+                              with `intent-rig.sh` through `hack/lib/area-rig.sh`),
                               `tofu-rerun-rig.sh` (a failed install recovers on re-run; run it when
                               the kubernetes provider pin moves — needs kind, no DeviceChain images),
                               `ota-rig.sh` (the reference device in examples/ota-device takes a
