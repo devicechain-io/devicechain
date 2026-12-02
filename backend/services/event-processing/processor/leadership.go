@@ -54,12 +54,16 @@ import (
 // core/messaging and are not usefully faked.
 type PartitionLease interface {
 	// Acquire takes ownership of a partition, or reports messaging.ErrLeaseHeld when
-	// another replica already owns it.
+	// another replica already owns it. The returned lease's HandoverClean says whether
+	// the previous owner released explicitly rather than expiring under a running
+	// owner — the difference between skipping the handover wait and paying it.
+	//
+	// 🔴 THAT VERDICT COMES FROM THE ACQUISITION, NEVER FROM A SEPARATE READ BEFORE IT.
+	// This interface used to carry a PriorOwnerReleasedCleanly asked before Acquire, and
+	// the gap between the two was a race: another replica could acquire and then expire
+	// in it, and the stale "clean" skipped the wait that protects against that replica's
+	// remaining writes. Acquire binds the verdict to the revision it actually replaced.
 	Acquire(partition string) (*messaging.Lease, error)
-	// PriorOwnerReleasedCleanly reports whether the partition's last state was an explicit
-	// release rather than an entry that expired under a running owner — the difference
-	// between skipping the handover wait and paying it. It must be asked BEFORE Acquire.
-	PriorOwnerReleasedCleanly(partition string) bool
 }
 
 // termSlack is how long a fresh leader waits, after acquiring the lease and before
@@ -260,6 +264,11 @@ type termHandle struct {
 	holder        *messaging.Holder
 	ctx           context.Context
 	keepAliveDone <-chan struct{}
+	// handoverOwed is true from an UNCLEAN acquisition until its termSlack wait has run
+	// out. While it is, this term cannot vouch that the previous owner has stopped
+	// writing, so endTerm must not release (see there). Written by beginTermWithWait
+	// only, on the supervisor goroutine that also runs endTerm.
+	handoverOwed bool
 }
 
 // resetForTerm clears everything a previous term may have left behind. This is the
@@ -437,13 +446,11 @@ func (rp *ResolvedEventsProcessor) acquireWithBackoff() (*messaging.Lease, bool,
 		if err := rp.supCtx.Err(); err != nil {
 			return nil, false, err
 		}
-		// Asked BEFORE the Create, because the Create is what destroys the answer: the
-		// lease bucket keeps one revision per key, so our own entry replaces the delete
-		// marker that distinguishes a clean release from an expiry.
-		clean := rp.Lease.PriorOwnerReleasedCleanly(rp.partitionID())
+		// The handover verdict is the acquisition's own (see PartitionLease): a release
+		// read in a separate call before Acquire can be stale by the time the write lands.
 		lease, err := rp.Lease.Acquire(rp.partitionID())
 		if err == nil {
-			return lease, clean, nil
+			return lease, lease.HandoverClean(), nil
 		}
 		if errors.Is(err, messaging.ErrLeaseHeld) {
 			if !logged {
@@ -489,7 +496,7 @@ func (rp *ResolvedEventsProcessor) beginTermWithWait(after func(time.Duration) <
 		w.resetForTerm()
 		w.engine = nil
 	}
-	handle := &termHandle{lease: lease, ctx: rp.pctx()}
+	handle := &termHandle{lease: lease, ctx: rp.pctx(), handoverOwed: !priorReleasedCleanly}
 
 	// is_leader goes up HERE, at acquire, not after the build. See setLeader.
 	rp.metrics.setLeader(true)
@@ -530,10 +537,14 @@ func (rp *ResolvedEventsProcessor) beginTermWithWait(after func(time.Duration) <
 	// is exactly the case a partitioned-but-alive replica produces and exactly the one
 	// this wait exists for. Only an explicit release proves the predecessor stopped —
 	// endTerm releases last, after joining every loop and flushing — and that is what
-	// PriorOwnerReleasedCleanly reads.
+	// the lease's HandoverClean reports, for the exact release this acquisition replaced.
 	//
 	// So an ordinary rollout, where the departing pod released, skips the wait; a fresh
 	// install pays it once for want of evidence; and every ambiguous case pays it.
+	//
+	// A term that ends DURING the wait still owes it: handoverOwed stays set, and endTerm
+	// then leaves the entry to expire rather than releasing, so the next owner pays the
+	// wait in its turn instead of inheriting a clean verdict this term never earned.
 	if !priorReleasedCleanly {
 		log.Info().Str("partition", rp.partitionID()).Dur("slack", termSlack).
 			Msg("DETECT cannot prove the previous owner released this partition; waiting it out before reading any state")
@@ -543,6 +554,7 @@ func (rp *ResolvedEventsProcessor) beginTermWithWait(after func(time.Duration) <
 			return nil, handle.ctx.Err()
 		case <-after(termSlack):
 		}
+		handle.handoverOwed = false
 	}
 
 	if err := rp.buildWorkers(handle.ctx); err != nil {
@@ -613,8 +625,8 @@ func (rp *ResolvedEventsProcessor) endTerm(handle *termHandle) {
 	//    stopped while the broker is briefly not answering — a server restarting, a
 	//    stream leader moving — used to make one attempt and leave its entry to
 	//    expire, and its successor then waited for the expiry and for termSlack. A
-	//    release that lands leaves the marker PriorOwnerReleasedCleanly reads, so the
-	//    successor skips both.
+	//    release that lands leaves the marker the successor's acquisition replaces and
+	//    reports as a clean handover, so the successor skips both.
 	for _, w := range rp.termWorkers() {
 		w.finalCheckpoint()
 		w.closeDetector()
@@ -628,8 +640,41 @@ func (rp *ResolvedEventsProcessor) endTerm(handle *termHandle) {
 		w.metrics.setDetectLive(false)
 		w.metrics.clearTermGauges()
 	}
+	// 🔴 A TERM STILL OWING ITS HANDOVER WAIT DOES NOT RELEASE. A release is the clean
+	// verdict the next owner skips its own wait on, and this term cannot give it: it
+	// took the partition over an unclean handover and is ending before termSlack ran
+	// out, so the owner before it may still be writing. Releasing here would let the
+	// next owner read state inside the very interval this term was waiting out. The
+	// entry is left to EXPIRE instead (the renewer is already joined), which every
+	// successor, of this release or an earlier one, reads as unclean and waits out.
+	//
+	// The cost is the successor's: it waits for the entry to expire (up to one lease TTL)
+	// and then for termSlack, instead of taking over at once. It is paid only by a term
+	// stopped within termSlack of an unclean acquisition. This term's own stop is quicker,
+	// since withholding makes no round trip.
+	if handle.handoverOwed {
+		handle.lease.Withhold()
+		log.Info().Str("partition", rp.partitionID()).
+			Msg("DETECT term ended before its wait for an unclean previous owner ran out; leaving its lease " +
+				"entry to expire instead of releasing it, so the next leader waits that owner out as well")
+	} else {
+		rp.releaseLease(handle.lease)
+	}
+	rp.metrics.setLeader(false)
+	// 5. The rule-health counters, AFTER the release: a health projection must not hold the
+	//    partition from its successor. A graceful stop flushes within its budget; a lost
+	//    term discards. Either way the worker is joined here, before another term can start.
+	for _, w := range rp.termWorkers() {
+		w.stopRuleHealth(rp.stopBegun != nil && rp.stopBegun.Err() != nil, context.Background())
+	}
+}
+
+// releaseLease is endTerm's release of a term that owes no handover wait, within
+// releaseContext's bound. Every outcome is informational: our own hold is relinquished
+// regardless, and an entry the release did not reach ages out.
+func (rp *ResolvedEventsProcessor) releaseLease(lease *messaging.Lease) {
 	ctx, cancel := rp.releaseContext()
-	err := handle.lease.ReleaseWithin(ctx)
+	err := lease.ReleaseWithin(ctx)
 	cancel()
 	switch {
 	case err == nil:
@@ -646,13 +691,6 @@ func (rp *ResolvedEventsProcessor) endTerm(handle *termHandle) {
 		log.Warn().Err(err).Str("partition", rp.partitionID()).
 			Msg("DETECT could not release its lease before its shutdown deadline; the entry will expire and " +
 				"the next leader then waits out its handover period")
-	}
-	rp.metrics.setLeader(false)
-	// 5. The rule-health counters, AFTER the release: a health projection must not hold the
-	//    partition from its successor. A graceful stop flushes within its budget; a lost
-	//    term discards. Either way the worker is joined here, before another term can start.
-	for _, w := range rp.termWorkers() {
-		w.stopRuleHealth(rp.stopBegun != nil && rp.stopBegun.Err() != nil, context.Background())
 	}
 }
 

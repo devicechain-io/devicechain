@@ -20,6 +20,13 @@
 // re-reads what it decides over, and writes the transition, its event row and its audit row
 // together.
 //
+// THE SHADOW RECONCILER (api_tick.go, evaluate.go, readiness.go, reconciler.go): which intents are
+// due and the fenced claim on one (api_tick.go); one evaluation, which only reads the observation
+// seam and hands back a single Completion (evaluate.go, over the per-tenant readiness cache in
+// readiness.go); and the pass that offers due intents to two workers once the broker boundary is
+// held (reconciler.go). Nothing here acts on a device: the only plan mode this build records is
+// SHADOW.
+//
 // The rulings the core applies on questions the design left open (a rejected intersection, which
 // of TARGET_TOO_LARGE and CEILING_EXCEEDED wins, the SEAM_BUSY retry) are fields of Rulings, each
 // read in exactly one place, so a later ruling flips one value and one test table.

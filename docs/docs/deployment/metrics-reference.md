@@ -179,6 +179,7 @@ it is stale while `detect_is_leader` and `detect_live` both read 1, the loop is 
 | `detect_derived_events_rejected_total{reason}` | Detections dropped before publish, by reason (bounded enum). |
 | `detect_events_applied_total` | Resolved events fed into the DETECT engine. |
 | `detect_fact_persist_retries_total` | Retries of a fact projection write (rules, roster, attributes, deletions) that failed with a non-terminal error. The fact stays unacked and this consumer is blocked behind it until a retry commits. |
+| `detect_fall_floors` | Retained times of last clears: one per rule and device that has cleared, kept without expiry so that a reading older than the clear can never leave a rule raised over a cleared alarm. Not counted as live keys. |
 | `detect_fanout_events_total` | Per-rule core events produced by the resolved-event fan-out. |
 | `detect_fence_archive_skew_total` | Geofence archive reads that failed because device-management does not serve the manifest doors — it is running a build from before manifest delivery. Repairs itself when that service rolls forward. |
 | `detect_fence_geometry_cache_evictions_total` | Compiled-geometry cache entries dropped to stay inside the cache's vertex bound. |
@@ -213,6 +214,7 @@ it is stale while `detect_is_leader` and `detect_live` both read 1, the loop is 
 | `detect_rules_active` | Rules loaded into the DETECT engine. |
 | `detect_stale_absence_dropped_total` | Absence **raises** dropped at publish because the device left the rule's scope: it was deleted, disabled, re-typed, or the rule version was superseded. It also counts a raise's paired clear when that raise was dropped in the same pass, and the clear a republish withholds because the new version keeps the rule. The clear for a device that has left scope is not dropped, so the alarm it raised is cleared. |
 | `detect_superseded_frontier_dropped_total` | Detections of the duration, session and aggregate kinds that fire from the passage of time, dropped at publish because their profile version has been superseded. |
+| `detect_tenants_over_keyed_state_budget` | Tenants whose live keys plus retained times of last clears (`detect_fall_floors`) exceed the per-tenant live-key budget. Never below `detect_tenants_over_live_key_budget`; the difference is the tenants that are within the budget on live keys alone. Reported only: nothing is suppressed and no retained time is dropped. |
 | `detect_tenants_over_live_key_budget` | Tenants currently exceeding the per-tenant live-key budget. |
 | `detect_tenants_over_retained_sample_budget` | Tenants currently exceeding the per-tenant retained-sample budget. |
 | `detect_tenants_over_rule_budget` | Tenants currently exceeding the per-tenant rule-count budget. |

@@ -11,6 +11,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/devicechain-io/dc-microservice/brokerprobe"
 	"github.com/devicechain-io/dc-microservice/config"
@@ -86,10 +87,16 @@ func newDoctorWorld(t *testing.T) *doctorWorld {
 		return &corev1.EnvVarSource{SecretKeyRef: &corev1.SecretKeySelector{
 			LocalObjectReference: corev1.LocalObjectReference{Name: dbName}, Key: key}}
 	}
-	container := corev1.Container{Name: doctorArea, Env: []corev1.EnvVar{
-		{Name: config.EnvRdbUser, ValueFrom: ref("username")},
-		{Name: config.EnvRdbPassword, ValueFrom: ref("password")},
-	}}
+	// The container as the chart renders it for the release testLoaderRelease: the release's image by
+	// tag, the area named literally, the configuration volume at the path the loader reads.
+	container := corev1.Container{Name: doctorArea, Image: testLoaderImage,
+		Env: []corev1.EnvVar{
+			{Name: config.EnvRdbUser, ValueFrom: ref("username")},
+			{Name: config.EnvRdbPassword, ValueFrom: ref("password")},
+			{Name: envFunctionalArea, Value: doctorArea},
+		},
+		VolumeMounts: []corev1.VolumeMount{{Name: "instance-config", MountPath: instanceConfigMountPath, ReadOnly: true}},
+	}
 	spec := corev1.PodSpec{
 		Containers: []corev1.Container{container},
 		Volumes: []corev1.Volume{{Name: "instance-config", VolumeSource: corev1.VolumeSource{
@@ -114,11 +121,21 @@ func newDoctorWorld(t *testing.T) *doctorWorld {
 		probe: brokerprobe.Refused,
 	}
 	w.pods = []*corev1.Pod{{
-		ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "automation-0", Labels: labels},
-		Spec:       *spec.DeepCopy(),
-		Status: corev1.PodStatus{Phase: corev1.PodRunning, Conditions: []corev1.PodCondition{
-			{Type: corev1.PodReady, Status: corev1.ConditionTrue}}},
+		ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "automation-0", Labels: labels,
+			Annotations: map[string]string{podConfigChecksumKey: hex.EncodeToString(sum[:])}},
+		Spec: *spec.DeepCopy(),
+		Status: corev1.PodStatus{Phase: corev1.PodRunning,
+			Conditions: []corev1.PodCondition{{Type: corev1.PodReady, Status: corev1.ConditionTrue}},
+			// What the node reports of the running container: the digest the tag resolved to.
+			ContainerStatuses: []corev1.ContainerStatus{{
+				Name: doctorArea, Image: testLoaderImage,
+				ImageID: DefaultImageRegistry + "/" + doctorArea + "@" + testLoaderDigest,
+				State:   corev1.ContainerState{Running: &corev1.ContainerStateRunning{StartedAt: metav1.NewTime(time.Unix(2000, 0))}},
+			}}},
 	}}
+	// The document was written before the pod started, as an install writes it.
+	written := metav1.NewTime(time.Unix(1000, 0))
+	w.runtimeDoc.ManagedFields = []metav1.ManagedFieldsEntry{{Manager: "dcctl", Operation: metav1.ManagedFieldsOperationUpdate, Time: &written}}
 	return w
 }
 
@@ -702,7 +719,9 @@ func TestDoctorFollowsDeploymentDatabaseSecret(t *testing.T) {
 	w.db.Name = "automation-db-login"
 	for _, spec := range []*corev1.PodSpec{&w.deploy.Spec.Template.Spec, &w.pods[0].Spec} {
 		for i := range spec.Containers[0].Env {
-			spec.Containers[0].Env[i].ValueFrom.SecretKeyRef.Name = w.db.Name
+			if from := spec.Containers[0].Env[i].ValueFrom; from != nil {
+				from.SecretKeyRef.Name = w.db.Name
+			}
 		}
 	}
 	r := w.run(t)

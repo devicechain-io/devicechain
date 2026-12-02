@@ -397,7 +397,7 @@ func passphraseHow(esc installtui.EscrowChoice, twice bool) string {
 }
 
 func init() {
-	bootstrapCmd.Flags().StringVar(&bootstrapUI, "ui", string(terminal.Plain), uiUsage("bootstrap"))
+	bootstrapCmd.Flags().StringVar(&bootstrapUI, "ui", string(defaultInstallUI), uiUsage("bootstrap"))
 }
 
 // givenScreenFlags are the flags the instance screens choose that the command line gave,

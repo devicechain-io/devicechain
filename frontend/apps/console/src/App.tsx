@@ -41,6 +41,7 @@ const AlarmsPage = lazy(() => import('@/routes/alarms/AlarmsPage'));
 const SignersPage = lazy(() => import('@/routes/updates/SignersPage'));
 const CommandBatchesPage = lazy(() => import('@/routes/command-batches/CommandBatchesPage'));
 const IngestFailuresPage = lazy(() => import('@/routes/ingest-failures/IngestFailuresPage'));
+const EventsPage = lazy(() => import('@/routes/events/EventsPage'));
 const CommandBatchDetailPage = lazy(() => import('@/routes/command-batches/CommandBatchDetailPage'));
 const ArtifactsPage = lazy(() => import('@/routes/updates/ArtifactsPage'));
 const ArtifactDetailPage = lazy(() => import('@/routes/updates/ArtifactDetailPage'));
@@ -142,6 +143,7 @@ export default function App() {
           <Route path="alarm-maintenance/new" element={<AlarmMaintenanceWindowPage />} />
           <Route path="alarm-maintenance/:token" element={<AlarmMaintenanceWindowPage />} />
           <Route path="alarms" element={<AlarmsPage />} />
+          <Route path="events" element={<EventsPage />} />
           <Route path="approvals" element={<ApprovalsPage />} />
           <Route path="approvals/:token" element={<ApprovalDetailPage />} />
           <Route path="approvals/command-delivery/:token" element={<ApprovalDetailPage area={COMMAND_PROPOSAL_AREA} />} />

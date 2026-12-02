@@ -356,6 +356,21 @@ from reaching them. Install only packages you have reviewed, from publishers you
 wraps every widget in an error boundary, so a widget that throws shows an error in its own frame and
 its siblings keep rendering. That does not contain an infinite loop or hostile code.
 
+## Try it in the widget lab {#widget-lab}
+
+In a source checkout, `npm run widget-lab` (from `frontend/`) opens a local bench that loads your
+widget through the same registration path a host uses: the sealed registry, the dashboard parser
+and the dashboard renderer. It previews the widget at its minimum, default and maximum size (the
+limits come from your `layout` block, and a custom size is held inside them), in a dark and a
+light theme side by side (each with its own theme root), and in sample-data, empty, loading,
+unavailable and error states. A descriptor the registry refuses is listed with every problem,
+and nothing is rendered from it.
+
+Point the lab at your package with `WIDGET_LAB_ENTRY=path/to/entry.ts npm run widget-lab`, where
+the entry exports `widgets`, the values `defineWidget` returned. To check that the built package
+works as published, build the example against packed SDK tarballs with
+`hack/widget-package-proof.sh all`.
+
 ## Next
 
 - [Add the package to the console and the dashboard app](./adding-widget-packages.md).

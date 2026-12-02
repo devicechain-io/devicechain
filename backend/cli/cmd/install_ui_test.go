@@ -5,15 +5,19 @@ package cmd
 
 import (
 	"bytes"
+	"context"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/charmbracelet/colorprofile"
 	"github.com/devicechain-io/dcctl/bootstrap"
+	"github.com/devicechain-io/dcctl/internal/installjson"
 	"github.com/devicechain-io/dcctl/internal/installplain"
 	"github.com/devicechain-io/dcctl/internal/installtui"
 	"github.com/devicechain-io/dcctl/internal/installtui/terminal"
+	"github.com/spf13/cobra"
 )
 
 // installUIPairs are characterised runs repeated with a --ui flag. The child's streams are
@@ -168,6 +172,238 @@ func eligibleTerminal() terminal.Inputs {
 		InputTTY: true, OutputTTY: true, ErrorTTY: true, GOOS: "linux",
 		Env:   map[string]string{"TERM": "xterm-256color", "LANG": "en_US.UTF-8"},
 		Width: 120, Height: 40, SizeKnown: true, Profile: colorprofile.TrueColor,
+	}
+}
+
+// unattendedRuns are the ways a run WITHOUT --ui is not a person at an interactive
+// terminal. Each one must take the plain path: the default (auto) may open the terminal
+// UI for nobody else. probes says whether the terminal is looked at on the way: a run its
+// own flags already settle (--yes, --dev, --dry-run) never is.
+var unattendedRuns = []struct {
+	name             string
+	yes, dev, dryRun bool
+	terminal         func(*terminal.Inputs)
+	probes           bool
+}{
+	{name: "--yes", yes: true},
+	{name: "--dev", dev: true, yes: true},
+	{name: "--dry-run", dryRun: true},
+	{name: "stdin redirected", terminal: func(in *terminal.Inputs) { in.InputTTY = false }, probes: true},
+	{name: "stdout redirected", terminal: func(in *terminal.Inputs) { in.OutputTTY = false }, probes: true},
+	{name: "stderr redirected", terminal: func(in *terminal.Inputs) { in.ErrorTTY = false }, probes: true},
+	{name: "no stream a terminal", terminal: func(in *terminal.Inputs) {
+		in.InputTTY, in.OutputTTY, in.ErrorTTY = false, false, false
+	}, probes: true},
+	{name: "CI set", terminal: func(in *terminal.Inputs) { in.Env["CI"] = "true" }, probes: true},
+	{name: "CI set to false", terminal: func(in *terminal.Inputs) { in.Env["CI"] = "false" }, probes: true},
+	{name: "TERM=dumb", terminal: func(in *terminal.Inputs) { in.Env["TERM"] = "dumb" }, probes: true},
+	{name: "TERM unset", terminal: func(in *terminal.Inputs) { delete(in.Env, "TERM") }, probes: true},
+	{name: "legacy Windows console", terminal: func(in *terminal.Inputs) { in.GOOS = "windows" }, probes: true},
+	{name: "Windows console with TERM=dumb", terminal: func(in *terminal.Inputs) {
+		in.GOOS, in.WindowsVT, in.WindowsUnicode = "windows", true, true
+		in.Env["TERM"] = "dumb"
+	}, probes: true},
+}
+
+// attendedRuns are interactive terminals the default opens the terminal UI on. NO_COLOR
+// and SSH are a person's terminal still: they change how the screens are drawn, never
+// whether there are screens.
+var attendedRuns = []struct {
+	name     string
+	terminal func(*terminal.Inputs)
+}{
+	{name: "a local terminal", terminal: func(*terminal.Inputs) {}},
+	{name: "NO_COLOR set", terminal: func(in *terminal.Inputs) { in.Env["NO_COLOR"] = "1" }},
+	{name: "over SSH", terminal: func(in *terminal.Inputs) { in.Env["SSH_TTY"] = "/dev/pts/1" }},
+	{name: "a modern Windows console", terminal: func(in *terminal.Inputs) {
+		in.GOOS, in.WindowsVT, in.WindowsUnicode = "windows", true, true
+		delete(in.Env, "TERM")
+	}},
+}
+
+func unattendedRunsTerminals() []func(*terminal.Inputs) {
+	var out []func(*terminal.Inputs)
+	for _, c := range unattendedRuns {
+		out = append(out, c.terminal)
+	}
+	return out
+}
+
+func attendedRunsTerminals() []func(*terminal.Inputs) {
+	var out []func(*terminal.Inputs)
+	for _, c := range attendedRuns {
+		out = append(out, c.terminal)
+	}
+	return out
+}
+
+// probeOf is a terminal probe that returns an eligible terminal changed by mut, and
+// counts how often it was asked.
+func probeOf(mut func(*terminal.Inputs), asked *int) func() terminal.Inputs {
+	return func() terminal.Inputs {
+		*asked++
+		in := eligibleTerminal()
+		if mut != nil {
+			mut(&in)
+		}
+		return in
+	}
+}
+
+// 🔴 --ui DEFAULTS TO plain, ON install AND ON bootstrap (v1.11): the flag's own default.
+// The default flips to auto in v2.0 and not before.
+func TestUIDefaultsToPlain(t *testing.T) {
+	if defaultInstallUI != terminal.Plain {
+		t.Fatalf("defaultInstallUI is %q, want plain", defaultInstallUI)
+	}
+	for _, c := range []*cobra.Command{installCmd, bootstrapCmd} {
+		f := c.Flags().Lookup("ui")
+		if f == nil || f.DefValue != string(terminal.Plain) {
+			t.Errorf("dcctl %s: --ui defaults to %v, want plain", c.Name(), f)
+		}
+	}
+}
+
+// 🔴 WITHOUT --ui, install IS PLAIN ON EVERY TERMINAL and never even looks at it.
+func TestInstallWithoutUIIsPlainEverywhere(t *testing.T) {
+	saveUI, saveSplash, saveDev, saveProbe, saveNew := installUI, installNoSplash, installDev, probeInstallTerminal, newInstallTUI
+	t.Cleanup(func() {
+		installUI, installNoSplash, installDev, probeInstallTerminal, newInstallTUI = saveUI, saveSplash, saveDev, saveProbe, saveNew
+	})
+	newInstallTUI = func(c terminal.Capabilities, _ *installtui.Wizard) installPresenter { return fakeTUI{caps: c} }
+	installUI, installNoSplash = installCmd.Flags().Lookup("ui").DefValue, false
+	for _, mut := range append(unattendedRunsTerminals(), attendedRunsTerminals()...) {
+		asked := 0
+		probeInstallTerminal, installDev = probeOf(mut, &asked), false
+		p, err := installPresenterFor(bootstrap.InstallOptions{}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, plain := p.(installplain.Presenter); !plain || asked != 0 {
+			t.Errorf("an install without --ui got %T after %d probe(s), want the plain presenter, unprobed", p, asked)
+		}
+	}
+}
+
+// 🔴 --ui=auto STILL RESOLVES TO PLAIN ON EVERY UNATTENDED PATH, and to the terminal UI
+// only for a person at an interactive terminal.
+func TestExplicitAutoIsTheTerminalUIOnlyOnAnInteractiveTerminal(t *testing.T) {
+	saveUI, saveSplash, saveDev, saveProbe, saveNew := installUI, installNoSplash, installDev, probeInstallTerminal, newInstallTUI
+	t.Cleanup(func() {
+		installUI, installNoSplash, installDev, probeInstallTerminal, newInstallTUI = saveUI, saveSplash, saveDev, saveProbe, saveNew
+	})
+	newInstallTUI = func(c terminal.Capabilities, _ *installtui.Wizard) installPresenter { return fakeTUI{caps: c} }
+	installUI, installNoSplash = "auto", false
+
+	for _, c := range unattendedRuns {
+		asked := 0
+		probeInstallTerminal, installDev = probeOf(c.terminal, &asked), c.dev
+		p, err := installPresenterFor(bootstrap.InstallOptions{Options: bootstrap.Options{AssumeYes: c.yes, DryRun: c.dryRun}}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, plain := p.(installplain.Presenter); !plain {
+			t.Errorf("%s: an unattended install with --ui=auto got %T, want the plain presenter", c.name, p)
+		}
+		if (asked > 0) != c.probes {
+			t.Errorf("%s: the terminal was probed %d time(s), want probed %t", c.name, asked, c.probes)
+		}
+	}
+	for _, c := range attendedRuns {
+		asked := 0
+		probeInstallTerminal, installDev = probeOf(c.terminal, &asked), false
+		p, err := installPresenterFor(bootstrap.InstallOptions{}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		f, isTUI := p.(fakeTUI)
+		if !isTUI || !f.caps.TUI || f.caps.ProgressOnly {
+			t.Errorf("%s: --ui=auto at an interactive terminal got %T %+v, want the full terminal UI", c.name, p, f.caps)
+		}
+	}
+}
+
+// 🔴 THE HINT IS PRINTED ONLY ON AN INTERACTIVE RUN THAT TOOK THE DEFAULT --ui, and on
+// stderr: never with --ui given (any value), --yes, --dev, --dry-run, --output json, a
+// redirected stream, CI, or TERM empty or dumb.
+func TestSuggestTerminalUI(t *testing.T) {
+	saveOut, saveStream, saveRestore := terminalUIHintOut, activeInstallStream, restoreProbedConsole
+	t.Cleanup(func() {
+		terminalUIHintOut, activeInstallStream, restoreProbedConsole = saveOut, saveStream, saveRestore
+	})
+	restoreProbedConsole = func() {}
+	run := func(given bool, r installUIRequest, mut func(*terminal.Inputs)) (string, int) {
+		var buf bytes.Buffer
+		terminalUIHintOut = &buf
+		asked := 0
+		suggestTerminalUI(given, r, probeOf(mut, &asked))
+		return buf.String(), asked
+	}
+	for _, c := range attendedRuns {
+		if got, _ := run(false, installUIRequest{}, c.terminal); got != terminalUIHint+"\n" {
+			t.Errorf("%s: interactive default run printed %q, want the hint", c.name, got)
+		}
+	}
+	for _, c := range unattendedRuns {
+		got, _ := run(false, installUIRequest{Yes: c.yes, Dev: c.dev, DryRun: c.dryRun}, c.terminal)
+		if got != "" {
+			t.Errorf("%s: an unattended run printed %q", c.name, got)
+		}
+	}
+	if got, asked := run(true, installUIRequest{}, nil); got != "" || asked != 0 {
+		t.Errorf("--ui given (plain, tui or auto alike): printed %q after %d probe(s)", got, asked)
+	}
+	activeInstallStream = &installStream{}
+	if got, asked := run(false, installUIRequest{}, nil); got != "" || asked != 0 {
+		t.Errorf("--output json: printed %q after %d probe(s)", got, asked)
+	}
+}
+
+// 🔴 --ui=plain IS PLAIN ON AN INTERACTIVE TERMINAL TOO, AND NEVER LOOKS AT IT: the
+// permanent way back to the output dcctl has always printed.
+func TestUIPlainNeverProbesOrOpensTheTerminalUI(t *testing.T) {
+	saveUI, saveDev, saveProbe, saveNew := installUI, installDev, probeInstallTerminal, newInstallTUI
+	t.Cleanup(func() {
+		installUI, installDev, probeInstallTerminal, newInstallTUI = saveUI, saveDev, saveProbe, saveNew
+	})
+	newInstallTUI = func(c terminal.Capabilities, _ *installtui.Wizard) installPresenter { return fakeTUI{caps: c} }
+	asked := 0
+	installUI, installDev, probeInstallTerminal = "plain", false, probeOf(nil, &asked)
+	for _, opts := range []bootstrap.Options{{}, {AssumeYes: true}, {DryRun: true}} {
+		p, err := installPresenterFor(bootstrap.InstallOptions{Options: opts}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, plain := p.(installplain.Presenter); !plain || asked != 0 {
+			t.Errorf("--ui=plain %+v: got %T after %d probe(s)", opts, p, asked)
+		}
+	}
+}
+
+// 🔴 --output json IS A PROGRAM'S RUN WHATEVER THE TERMINAL: the stream's presenter runs
+// it, and the default --ui is never consulted, on an interactive terminal either.
+func TestInstallJSONWithoutUINeverReachesTheTerminalUI(t *testing.T) {
+	saveUI, saveProbe, saveNew, saveStream := installUI, probeInstallTerminal, newInstallTUI, activeInstallStream
+	t.Cleanup(func() {
+		installUI, probeInstallTerminal, newInstallTUI, activeInstallStream = saveUI, saveProbe, saveNew, saveStream
+	})
+	asked, built := 0, 0
+	installUI, probeInstallTerminal = installCmd.Flags().Lookup("ui").DefValue, probeOf(nil, &asked)
+	newInstallTUI = func(c terminal.Capabilities, _ *installtui.Wizard) installPresenter { built++; return fakeTUI{caps: c} }
+	out, err := os.Create(filepath.Join(t.TempDir(), "stream"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer out.Close()
+	s := &installStream{presenter: installjson.Presenter{Stdout: out}}
+	activeInstallStream = s
+	// An engine with no provider is refused as its run starts: far enough to show which
+	// presenter was handed it.
+	if err := runInstallEngine(context.Background(), &bootstrap.InstallEngine{}, nil, nil); err == nil {
+		t.Fatal("an engine with no provider ran")
+	}
+	if !s.ran || asked != 0 || built != 0 {
+		t.Fatalf("--output json: stream ran %t, terminal probed %d time(s), terminal UI built %d time(s)", s.ran, asked, built)
 	}
 }
 
