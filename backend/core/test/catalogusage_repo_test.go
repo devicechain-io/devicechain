@@ -48,6 +48,15 @@ var catalogAliases = map[string]string{
 var indirectCatalogUses = []catalogUse{
 	{Area: "event-sources", Role: useBucket, Name: kv.BucketLocks,
 		Pos: "core/messaging/mqtt_failclosed.go: the fail-closed store loop takes the shared lock itself"},
+	// The subscription allowance: core/service opens the bucket for every service whose schema
+	// has a Subscription root, so that none can leave it out. Which services those are is held
+	// to the bucket's declaration by TestSubscriptionOccupancyBucketNamesEveryAreaThatServesSubscriptions.
+	{Area: "device-management", Role: useBucket, Name: kv.BucketSubscriptionOccupancy,
+		Pos: "core/service/service.go: wired for a schema with a Subscription root"},
+	{Area: "event-management", Role: useBucket, Name: kv.BucketSubscriptionOccupancy,
+		Pos: "core/service/service.go: wired for a schema with a Subscription root"},
+	{Area: "event-processing", Role: useBucket, Name: kv.BucketSubscriptionOccupancy,
+		Pos: "core/service/service.go: wired for a schema with a Subscription root"},
 }
 
 func usedBy(uses []catalogUse) map[catalogUse]bool {

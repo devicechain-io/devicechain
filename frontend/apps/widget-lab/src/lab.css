@@ -1,0 +1,76 @@
+/* Copyright The DeviceChain Authors */
+/* SPDX-License-Identifier: Apache-2.0 */
+
+/* Two independent theme roots. Every palette rule is scoped to its own root class, so two panes
+   on one page carry two palettes; nothing here is set on :root. The token names are the ones the
+   widget SDK's css() reads. */
+.lab-theme {
+  --primary: 197.2 71.2% 49%;
+  --primary-foreground: 0 0% 100%;
+  --ring: 197.2 71.2% 49%;
+  --destructive: 0 72.2% 65%;
+  --chart-1: 220 70% 50%;
+  --chart-2: 160 60% 45%;
+  --chart-3: 30 80% 55%;
+  --chart-4: 280 65% 60%;
+  --chart-5: 340 75% 55%;
+  background: hsl(var(--background));
+  color: hsl(var(--foreground));
+  font-family: ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
+  padding: 12px;
+  border-radius: 8px;
+  min-height: 160px;
+}
+.lab-theme-dark {
+  --background: 210 40% 6%;
+  --foreground: 210 16% 96%;
+  --card: 210 24% 11%;
+  --card-foreground: 210 16% 96%;
+  --muted: 210 20% 16%;
+  --muted-foreground: 210 12% 66%;
+  --border: 210 20% 17%;
+  --input: 210 22% 42%;
+}
+.lab-theme-light {
+  --background: 0 0% 98%;
+  --foreground: 222 30% 12%;
+  --card: 0 0% 100%;
+  --card-foreground: 222 30% 12%;
+  --muted: 210 20% 94%;
+  --muted-foreground: 215 14% 38%;
+  --border: 214 20% 85%;
+  --input: 214 20% 70%;
+}
+.lab-theme,
+.lab-theme * {
+  box-sizing: border-box;
+}
+.lab-shell {
+  font-family: ui-sans-serif, system-ui, sans-serif;
+  padding: 16px;
+  max-width: 1280px;
+  margin: 0 auto;
+}
+.lab-controls {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 16px;
+  align-items: end;
+  margin-bottom: 16px;
+}
+.lab-controls label {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 12px;
+}
+.lab-panes {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(320px, 1fr));
+  gap: 16px;
+}
+.lab-issues {
+  border: 1px solid #c33;
+  padding: 8px 12px;
+  border-radius: 6px;
+}

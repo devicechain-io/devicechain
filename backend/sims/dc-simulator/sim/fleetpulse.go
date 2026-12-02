@@ -243,6 +243,8 @@ func (s *fleetpulse) Manifest() SimManifest {
 	return resize(s.load, SimManifest{
 		Name: "fleetpulse",
 		Seed: s.seed,
+		// Every tick posts a Location beside each Measurement.
+		TickEmitsNonMeasurementEvents: true,
 		// The vehicles listen for set-speed-limit, so they need a far end: an HTTP-ingress
 		// device cannot receive, and the command would sit at SENT until it timed out.
 		CommandFarEnd: FarEndInternal,

@@ -143,6 +143,10 @@ type Seam struct {
 	// heldHook, when set, runs while a statement holds its slot, before the statement; tests use
 	// it to hold slots open.
 	heldHook func(op string)
+	// releaseHook, when set, runs once a statement has finished, just before its slots are
+	// released, so a test counting heldHook against it never counts more statements than hold a
+	// slot.
+	releaseHook func(op string)
 	// now is the clock the statement budget is read against; nil is time.Now. Tests install a
 	// controlled one so the "past the budget, context not yet done" window can be forced.
 	now func() time.Time
@@ -225,7 +229,12 @@ func (s *Seam) Run(ctx context.Context, db *gorm.DB, op string, fn func(tx *gorm
 		seamStatements.WithLabelValues(op, resultOf(err, false)).Inc()
 		return err
 	}
-	defer release()
+	defer func() {
+		if s.releaseHook != nil {
+			s.releaseHook(op)
+		}
+		release()
+	}()
 	if s.heldHook != nil {
 		s.heldHook(op)
 	}

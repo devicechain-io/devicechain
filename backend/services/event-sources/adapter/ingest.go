@@ -1049,6 +1049,10 @@ type Publication struct {
 	// Delivered records the publication's counters, and is called by the publisher exactly
 	// once, after every message was acknowledged. Never nil.
 	Delivered func()
+	// Dropped optionally records a RetryBuffer loss exactly once per admission:
+	// expired, abandoned or overflow. It runs outside the buffer lock and must be
+	// quick. Invalid input and submissions after closure do not call it.
+	Dropped func(reason string, err error)
 }
 
 // PrepareIngest is Ingest up to the write: it resolves (and if needed registers) the device
