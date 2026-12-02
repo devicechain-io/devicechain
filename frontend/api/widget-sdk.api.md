@@ -594,6 +594,48 @@ re-export of NumberOptionRef from @devicechain/dashboards
 re-export of NumberOptionSpec from @devicechain/dashboards
 ```
 
+## `.:OPERATOR_COMMAND_INK`
+
+```ts
+export declare const OPERATOR_COMMAND_INK: Readonly<Record<string, string>>;
+```
+
+## `.:OPERATOR_FOCUS`
+
+```ts
+export declare const OPERATOR_FOCUS: Readonly<{
+    light: string;
+    dark: string;
+}>;
+```
+
+## `.:OPERATOR_FOCUS_VAR`
+
+```ts
+export declare const OPERATOR_FOCUS_VAR = "--dc-focus";
+```
+
+## `.:OPERATOR_THEME_CLASS`
+
+```ts
+export declare const OPERATOR_THEME_CLASS = "dc-theme-operator";
+```
+
+## `.:OPERATOR_THEME_TOKENS`
+
+```ts
+export declare const OPERATOR_THEME_TOKENS: Readonly<Record<ThemeColorToken, {
+    light: string;
+    dark: string;
+}>>;
+```
+
+## `.:OperatorThemeStyles`
+
+```ts
+export declare function OperatorThemeStyles(): import("react").JSX.Element;
+```
+
 ## `.:OptionConstraint`
 
 ```ts
@@ -1196,6 +1238,14 @@ export declare function levelColor(colors: Readonly<Record<AlarmLevel, string>>,
 
 ```ts
 export declare function newestSampleTime(latest: Record<string, MeasurementSample>, names?: readonly string[]): number | undefined;
+```
+
+## `.:operatorThemeCss`
+
+```ts
+export declare function operatorThemeCss(options?: {
+    hostWins?: boolean;
+}): string;
 ```
 
 ## `.:optBoolean`

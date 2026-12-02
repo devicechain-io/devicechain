@@ -19,3 +19,31 @@ const versionsQuery = `query DCCTLIntentVersions($token: String!, $criteria: Int
   pagination { pageStart pageEnd totalRecords }
  }
 }`
+
+const createMutation = `mutation DCCTLCreateIntent($request: IntentCreateRequest!) {
+ createIntent(request: $request) { ` + intentFields + ` }
+}`
+
+const replaceDraftMutation = `mutation DCCTLReplaceIntentDraft($token: String!, $spec: String!, $expectedDraftDigest: String!) {
+ replaceIntentDraft(token: $token, spec: $spec, expectedDraftDigest: $expectedDraftDigest) { ` + intentFields + ` }
+}`
+
+const publishMutation = `mutation DCCTLPublishIntent($token: String!, $draftDigest: String!) {
+ publishIntent(token: $token, draftDigest: $draftDigest) { ` + intentFields + ` }
+}`
+
+const rollbackMutation = `mutation DCCTLRollbackIntent($token: String!, $version: Int!) {
+ rollbackIntent(token: $token, version: $version) { ` + intentFields + ` }
+}`
+
+const suspendMutation = `mutation DCCTLSuspendIntent($token: String!, $note: String) {
+ suspendIntent(token: $token, note: $note) { ` + intentFields + ` }
+}`
+
+const resumeMutation = `mutation DCCTLResumeIntent($token: String!) {
+ resumeIntent(token: $token) { ` + intentFields + ` }
+}`
+
+const retireMutation = `mutation DCCTLRetireIntent($token: String!) {
+ retireIntent(token: $token) { ` + intentFields + ` }
+}`

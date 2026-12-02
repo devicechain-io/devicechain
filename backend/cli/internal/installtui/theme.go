@@ -7,12 +7,14 @@ import (
 	"strings"
 
 	"charm.land/lipgloss/v2"
-	"github.com/charmbracelet/colorprofile"
 
+	"github.com/devicechain-io/dcctl/internal/installtui/result"
 	"github.com/devicechain-io/dcctl/internal/installtui/terminal"
 )
 
-// glyphs is the character set for one rung of the capability ladder.
+// glyphs is the character set for one rung of the capability ladder. The frame, dot,
+// focus and ellipsis characters are the shared result theme's (result.NewTheme); the
+// bar, wait-line and disclosure characters are the progress screen's own.
 type glyphs struct {
 	full, empty, wait, marker string
 	tl, tr, bl, br, h, v      string
@@ -22,17 +24,13 @@ type glyphs struct {
 	ellipsis, dot             string
 }
 
-var unicodeGlyphs = glyphs{
-	full: "█", empty: "░", wait: "─", marker: "█",
-	tl: "╭", tr: "╮", bl: "╰", br: "╯", h: "─", v: "│", teeL: "├", teeR: "┤",
-	collapsed: "▸", expanded: "▾", focus: "›", ellipsis: "…", dot: "·",
-}
+// The progress-only characters: the stage bar, its wait line and moving marker, and the
+// disclosure triangles. Nothing else draws them, so the shared theme has no such field.
+type barGlyphs struct{ full, empty, wait, marker, collapsed, expanded string }
 
-var asciiGlyphs = glyphs{
-	full: "#", empty: ".", wait: "-", marker: "#",
-	tl: "+", tr: "+", bl: "+", br: "+", h: "-", v: "|", teeL: "+", teeR: "+",
-	collapsed: ">", expanded: "v", focus: ">", ellipsis: "...", dot: "-",
-}
+var unicodeBar = barGlyphs{full: "█", empty: "░", wait: "─", marker: "█", collapsed: "▸", expanded: "▾"}
+
+var asciiBar = barGlyphs{full: "#", empty: ".", wait: "-", marker: "#", collapsed: ">", expanded: "v"}
 
 // theme is how the screen draws at one capability level. Every state is a WORD; colour
 // only repeats what the word says, so L1 (NO_COLOR) loses nothing.
@@ -41,6 +39,10 @@ var asciiGlyphs = glyphs{
 //	L3 256 colours + Unicode: the nearest 256 colours, moving marker
 //	L2 16 colours or uncertain Unicode: ASCII, words and borders only, static "working"
 //	L1 NO_COLOR: monochrome, static "working"
+//
+// The palette, the colour profile per level and the ASCII/Unicode choice are the shared
+// result theme's: this type adds only what the progress screen alone needs (motion and
+// the bar glyphs), so the two cannot drift.
 type theme struct {
 	g       glyphs
 	animate bool
@@ -52,58 +54,29 @@ type theme struct {
 	bold    lipgloss.Style
 }
 
-// Brand tokens (the review mockups' terminal palette): the same values as the result
-// screens' (result/theme.go).
-//
-// TODO: draw with result.NewTheme once #3205 exports it, rather than these copies.
-const (
-	colorOK     = "#5fd39a"
-	colorWarn   = "#f5c451"
-	colorFail   = "#f0727a"
-	colorAccent = "#24a3d6"
-	colorDim    = "#8aa6b6"
-)
-
 func newTheme(caps terminal.Capabilities) theme {
-	// The colour profile is chosen here from the level, explicitly, and every colour
-	// is converted to it before it reaches a style: nothing reads the environment and
-	// nothing queries the terminal (Lip Gloss v2 never asks for the background, and
-	// the palette assumes a dark one).
-	t := theme{g: asciiGlyphs}
-	plain := lipgloss.NewStyle()
-	t.ok, t.warn, t.fail, t.acc, t.dim, t.bold = plain, plain, plain, plain, plain, plain
-	switch caps.Level {
-	case terminal.L4, terminal.L3:
-		profile := colorprofile.TrueColor
-		if caps.Level == terminal.L3 {
-			profile = colorprofile.ANSI256
-		}
-		fg := func(hex string) lipgloss.Style {
-			return lipgloss.NewStyle().Foreground(profile.Convert(lipgloss.Color(hex)))
-		}
-		t.animate = true
-		if caps.Unicode {
-			t.g = unicodeGlyphs
-		}
-		t.ok = fg(colorOK)
-		t.warn = fg(colorWarn)
-		t.fail = fg(colorFail)
-		t.acc = fg(colorAccent)
-		t.dim = fg(colorDim)
-		t.bold = lipgloss.NewStyle().Bold(true)
-	case terminal.L2:
-		// Words and borders only. Bold is the one attribute every 16-colour
-		// terminal draws.
-		t.bold = lipgloss.NewStyle().Bold(true)
-		t.fail = t.bold
-	default:
-		// L1 (and anything below it that reaches the screen): no attribute at all.
-		if caps.Unicode {
-			t.g = unicodeGlyphs
-		}
+	rt := result.NewTheme(caps)
+	bar := asciiBar
+	if rt.Unicode {
+		bar = unicodeBar
 	}
-	return t
+	g := rt.Glyphs
+	return theme{
+		g: glyphs{
+			full: bar.full, empty: bar.empty, wait: bar.wait, marker: bar.marker,
+			collapsed: bar.collapsed, expanded: bar.expanded,
+			tl: g.TL, tr: g.TR, bl: g.BL, br: g.BR, h: g.H, v: g.V, teeL: g.TeeL, teeR: g.TeeR,
+			focus: g.Focus, ellipsis: g.Ellipsis, dot: g.Dot,
+		},
+		// Motion is progress-only: the moving marker needs colour (L3 and up), and
+		// nothing below that moves.
+		animate: caps.Level == terminal.L4 || caps.Level == terminal.L3,
+		ok:      rt.OK, warn: rt.Warn, fail: rt.Fail, acc: rt.Accent, dim: rt.Dim, bold: rt.Bold,
+	}
 }
+
+// unicode reports whether t draws Unicode characters.
+func (t theme) unicode() bool { return t.g.full == unicodeBar.full }
 
 // plain is t with every style removed and the same glyphs and motion: what a line
 // drawn in t says, as text, for the composed-line check (see line).

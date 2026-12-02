@@ -351,3 +351,25 @@ func holdOpen(conn *websocket.Conn) {
 		}
 	}
 }
+
+// A monitor held open across a long soak against a platform that breaks every event keeps
+// at most MaxRetainedViolations of them verbatim; the rest are counted, still fail the run,
+// and Counts reports them all.
+func TestViolationsAreBoundedButCounted(t *testing.T) {
+	m := &Monitor{byDevice: make(map[string]int)}
+	const n = 10_000
+	for i := 0; i < n; i++ {
+		m.recordEvent("d1", []Violation{{Kind: ViolMonotonicity, DeviceToken: "d1"}})
+	}
+	r := m.Report()
+	require.Len(t, r.Violations, MaxRetainedViolations)
+	assert.Equal(t, n-MaxRetainedViolations, r.ViolationsDropped)
+	assert.False(t, r.Passed())
+	obs, viol := m.Counts()
+	assert.Equal(t, n, obs)
+	assert.Equal(t, n, viol)
+
+	// Dropped violations alone still fail a report.
+	assert.False(t, Report{Observed: 1, ViolationsDropped: 1}.Passed())
+	assert.True(t, Report{Observed: 1}.Passed())
+}

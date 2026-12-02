@@ -45,6 +45,19 @@ type DetectSnapshot struct {
 	Watermark time.Time `gorm:"not null"`
 	// Payload is the engine's serialized state (core.Engine.Snapshot()), opaque here.
 	Payload []byte `gorm:"not null"`
+	// FallFloors is the engine's retained last-clear instants (core.EncodeFallFloors), opaque
+	// here: a second copy of what Payload's lastFall section holds, kept in a column of its own
+	// because a v1.10.0 pod rewrites Payload without that section and does not write this column
+	// at all. Restore folds it back into the payload, per series the later of the two.
+	//
+	// NULL means no pod that knows the column has written this row. It is nullable with no
+	// default for exactly that reason: a pod that predates it inserts and updates the row
+	// without naming it, and must go on being able to.
+	//
+	// It is part of the same row as Payload on purpose. Everything that removes a tenant, a rule
+	// or a device from the engine is made durable by the next Save, which writes both; and Reset
+	// deletes the row, so nothing that clears the checkpoint leaves this behind.
+	FallFloors []byte
 	// UpdatedAt is gorm-managed; it records when this partition last checkpointed.
 	UpdatedAt time.Time
 }

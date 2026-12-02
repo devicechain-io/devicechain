@@ -578,8 +578,10 @@ func (s *harborpulse) Manifest() SimManifest {
 		// lamp, one charger, the Ferry Terminal meter), which a device-count override cannot
 		// reproduce.
 		FixedTopology: true,
-		CommandFarEnd: FarEndInternal,
-		CustomerTypes: []CustomerTypeSpec{{Token: HarborpulseCustomerTypeToken, Name: "Owner"}},
+		// Every tick posts the response truck's Location fix beside the measurements.
+		TickEmitsNonMeasurementEvents: true,
+		CommandFarEnd:                 FarEndInternal,
+		CustomerTypes:                 []CustomerTypeSpec{{Token: HarborpulseCustomerTypeToken, Name: "Owner"}},
 		Customers: []CustomerSpec{
 			{Token: HarborpulsePublicRealmToken, Name: "Port Alder public realm", CustomerTypeToken: HarborpulseCustomerTypeToken},
 			{Token: HarborpulseLoftsToken, Name: "Quayside Lofts", CustomerTypeToken: HarborpulseCustomerTypeToken},

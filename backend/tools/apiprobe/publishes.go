@@ -222,12 +222,16 @@ var publishesNotCovered = map[string]string{
 		"every row here is rendered with; it IS exercised, by the agent-policy entity's After step " +
 		"(entities.go), and the version it writes is read back and compared through agentPolicy. " +
 		"Move it here only if the publish table learns an argument-less shape.",
-	"publishIntent": "not exercised because publishing an intent is not a storage write alone: the " +
-		"server asks device-management, through the automation seam, to observe the intent's target " +
-		"group and key, so a publish needs a published dynamic group, a declared configuration key and " +
-		"devices to observe, and it puts the intent in SHADOW. The draft the intent entity creates covers " +
-		"the intents and intent_events tables; intent_versions is exempt from the table sweep for this " +
-		"reason (tablesweep.go).",
+	"publishIntent": "not exercised by the seed because the seed writes against the BASELINE, and a " +
+		"publish is not a storage write alone: the server asks device-management, through the automation " +
+		"seam, to observe the intent's target group and key, so a baseline that serves publishIntent but " +
+		"not that seam refuses every publish DEPENDENCY_UNAVAILABLE whatever was seeded. The seed does " +
+		"leave the target publishable (the dynamic group published once with one member, and the profile " +
+		"version declaring probeConfigKey), and `apiprobe intentspec` prints the spec aimed at it, which the " +
+		"upgrade drill's automation stage (D5) publishes on the UPGRADED instance and counts the one " +
+		"intent_versions row it writes. Move it into the table once every supported baseline serves the seam. " +
+		"The draft the intent entity creates covers the intents and intent_events tables; intent_versions " +
+		"is exempt from the table sweep for this reason (tablesweep.go).",
 }
 
 // afterPublish is the third phase: entities that cannot be created until something has

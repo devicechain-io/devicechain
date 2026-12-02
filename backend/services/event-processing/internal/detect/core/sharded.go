@@ -290,13 +290,24 @@ func (s *Sharded) HasPendingWork() bool {
 	return false
 }
 
-// FallFloorCount sums the shards' retained last-fall instants.
-func (s *Sharded) FallFloorCount() int {
-	n := 0
-	for _, e := range s.shards {
-		n += e.FallFloorCount()
+// FallFloorCounts sums the shards' per-rule retained last-fall instants. A rule's series are
+// spread over every shard, so one shard's map is not the rule's count.
+func (s *Sharded) FallFloorCounts() map[string]int {
+	return s.sumCounts((*Engine).FallFloorCounts)
+}
+
+// FallFloors gathers every shard's retained last-fall instants, in the one order the plain engine
+// returns them in.
+func (s *Sharded) FallFloors() []FallFloor {
+	if len(s.shards) == 1 {
+		return s.shards[0].FallFloors()
 	}
-	return n
+	var out []FallFloor
+	for _, e := range s.shards {
+		out = append(out, e.FallFloors()...)
+	}
+	sortFallFloors(out)
+	return out
 }
 
 // PendingTimerCount sums the shards' pending-deadline heaps.

@@ -92,6 +92,7 @@ que un cambio de estado llegó a la base de datos pero no al bus: léelos con `d
 | `suppression_evaluation_failures_total{phase}` | Contador. Evaluaciones de supresión que fallaron, por `phase`: `cycle_start` (evaluación del registro al iniciar el ciclo) o `live` (evaluación de la supresión actual). Si falla la evaluación actual, se permiten los avisos. `status`: evaluación de estado por alarma; el error permite avisos para esa alarma y conserva el resto del lote. |
 | `suppression_refresh_total{outcome}` | Contador. Actualizaciones de la visibilidad de una ventana de supresión de alarmas tras cambiar la propiedad de un dispositivo destino: `refreshed` (se reescribió el ámbito guardado), `unchanged` (ya estaba al día) o `failed`. Un fallo nunca retrasa el cambio de propiedad; la ventana puede quedar oculta para los miembros con ámbito del nuevo propietario hasta que la propiedad del dispositivo vuelva a cambiar o se editen los destinos de la ventana. Los tres resultados se inicializan a cero. |
 | `device_configuration_reports_pruned_total{reason}` | Contador. Filas del historial de veredictos de configuración de dispositivos eliminadas por la pasada de mantenimiento que se ejecuta en cada réplica cada diez minutos, por `reason`: `orphan` (el dispositivo del informe ya no existe, dejado por un pod que borró el dispositivo sin su historial) o `retention` (más de 200 días; la fila que coincide con la revisión y el estado actuales del dispositivo se conserva sin importar su antigüedad). Ambos se inicializan en cero. Es el nombre completo de la métrica, sin el prefijo `devicechain_devicemanagement_`. Una tasa estable de `retention` es normal en una flota con más de 200 días. Una tasa de `orphan` que persiste cuando todos los pods ejecutan la misma versión indica que algo sigue borrando dispositivos sin su historial. Una pasada que falla no se cuenta aquí: aparece en la serie `configuration_report_maintenance` descrita en [pasadas de mantenimiento](./observability.md#maintenance-passes). |
+| `device_control_claims_swept_total{result}` | Contador. Vista previa (retenciones de control). Trabajo confirmado por la pasada de reclamaciones de control que se ejecuta en cada réplica cada minuto, por `result`: `expired` (retenciones cuyo vencimiento había pasado, marcadas como `EXPIRED`) o `membership_restored` (una versión de grupo retenida cuya pertenencia resuelta había eliminado un pod de la versión anterior durante una actualización gradual, restaurada). Ambos se inicializan en cero. Es el nombre completo de la métrica, sin el prefijo `devicechain_devicemanagement_`. Una tasa de `membership_restored` que persiste cuando todos los pods ejecutan la misma versión indica que algo sigue eliminando la pertenencia de versiones de grupo retenidas. La pasada en sí se cuenta en la serie `control_claim_sweep` descrita en [pasadas de mantenimiento](./observability.md#maintenance-passes). |
 | `agent_proposals_total{kind, outcome}` | Preview (acciones de agentes). Llamadas de propuesta que no son simulaciones, por tipo (`ALARM_ACK`, `ALARM_CLEAR`, `unknown`) y resultado (`created`, `existing`, `refused`); los errores cuentan como `refused`. |
 | `agent_approvals_total{outcome}` | Preview (acciones de agentes). Llamadas de aprobación por resultado final (`recorded`, `executed`, `refused`, `concurrent`, `step_up_required`, `forbidden`, `fence_closed`), contadas una sola vez entre reintentos internos. Los errores sin un resultado más específico cuentan como `refused`. |
 | `agent_executions_total{kind, result}` | Preview (acciones de agentes). Ejecuciones de aprobación final por tipo (`ALARM_ACK`, `ALARM_CLEAR`, `unknown`) y resultado (`executed`, `dependency_changed`, `policy_refused`, `fence_closed`, `refused`, `failed`), contadas una sola vez por ejecución, incluido un reintento al rehabilitar la barrera. `failed` significa que la transacción no pudo completarse (base de datos o sentencia agotó el tiempo de espera, servicio de políticas o flujo de desactivación no disponible); un conflicto de bloqueo cuenta como `refused` por aprobación concurrente. |
@@ -186,6 +187,7 @@ está bloqueado dentro de una llamada.
 | `detect_derived_events_rejected_total{reason}` | Detecciones descartadas antes de publicarse, por motivo (enumeración acotada). |
 | `detect_events_applied_total` | Eventos resueltos alimentados al motor DETECT. |
 | `detect_fact_persist_retries_total` | Reintentos de una escritura de proyección de hechos (reglas, censo, atributos, eliminaciones) que falló con un error no terminal. El hecho sigue sin confirmar y este consumidor queda bloqueado tras él hasta que un reintento se confirma. |
+| `detect_fall_floors` | Horas conservadas de las últimas resoluciones: una por cada regla y dispositivo que se resolvió, conservada sin caducidad para que una lectura anterior a la resolución nunca deje una regla activada sobre una alarma resuelta. No se cuentan como claves vivas. |
 | `detect_fanout_events_total` | Eventos núcleo por regla producidos por la expansión de eventos resueltos. |
 | `detect_fence_archive_skew_total` | Lecturas del archivo de geocercas que fallaron porque device-management no sirve las puertas de manifiestos: ejecuta una versión anterior a la entrega de manifiestos. Se repara solo cuando ese servicio avanza de versión. |
 | `detect_fence_geometry_cache_evictions_total` | Entradas de la caché de geometrías compiladas descartadas para mantenerse dentro de la cota de vértices de la caché. |
@@ -220,6 +222,7 @@ está bloqueado dentro de una llamada.
 | `detect_rules_active` | Reglas cargadas en el motor DETECT. |
 | `detect_stale_absence_dropped_total` | **Activaciones** de ausencia descartadas al publicar porque el dispositivo salió del alcance de la regla: se eliminó, se deshabilitó, se cambió de tipo, o la versión de la regla fue reemplazada. También cuenta el cierre emparejado de una activación cuando esa activación se descartó en la misma pasada, y el cierre que una republicación retiene porque la nueva versión conserva la regla. El cierre de un dispositivo que salió del alcance no se descarta, así que la alarma que levantó se cierra. |
 | `detect_superseded_frontier_dropped_total` | Detecciones de los tipos duración, sesión y agregado, que se disparan por el paso del tiempo, descartadas al publicar porque su versión de perfil ha sido reemplazada. |
+| `detect_tenants_over_keyed_state_budget` | Inquilinos cuyas claves vivas más las horas conservadas de las últimas resoluciones (`detect_fall_floors`) superan el presupuesto de claves vivas por inquilino. Nunca es menor que `detect_tenants_over_live_key_budget`; la diferencia son los inquilinos que están dentro del presupuesto solo con sus claves vivas. Solo se informa: no se suprime nada y no se descarta ninguna hora conservada. |
 | `detect_tenants_over_live_key_budget` | Inquilinos que superan actualmente el presupuesto de claves vivas por inquilino. |
 | `detect_tenants_over_retained_sample_budget` | Inquilinos que superan actualmente el presupuesto de muestras retenidas por inquilino. |
 | `detect_tenants_over_rule_budget` | Inquilinos que superan actualmente el presupuesto de número de reglas por inquilino. |
@@ -490,6 +493,34 @@ se construyen sobre esta última.
 | `jetstream_stream_limit_messages{stream}` | Techo MaxMsgs configurado para un flujo de JetStream. |
 | `jetstream_stream_used_bytes{stream}` | Bytes actuales almacenados en disco en un flujo de JetStream. |
 | `jetstream_stream_used_messages{stream}` | Número actual de mensajes en un flujo de JetStream. |
+
+### Grupos de conexiones a la base de datos {#database-pools}
+
+Todo servicio con base de datos relacional exporta estas, con el mismo prefijo `devicechain_<area>_`.
+Se leen del propio grupo de conexiones cada vez que Prometheus recoge las métricas, así que describen el
+grupo en ese momento. La etiqueta `pool` nombra el grupo: `primary` es la base de datos propia del
+servicio, `shard-<n>` una base de datos de fragmento abierta desde la configuración y `guest-<name>` una
+conexión a una base de datos de otro servicio (`guest-tsdb` de user-management, presente desde la primera vez
+que borra la telemetría de un inquilino). Cada réplica informa de sus propios grupos, así que súmelos entre
+réplicas.
+
+La que hay que vigilar es `db_pool_wait_duration_seconds_total`: su tasa es cuántos llamantes, de media,
+esperaban una conexión en lugar de usarla. Una tasa que se mantiene por encima de cero mientras
+`db_pool_in_use_connections` está en `db_pool_max_open_connections` significa que el grupo es demasiado
+pequeño para el trabajo, o que algo retiene conexiones demasiado tiempo. Una subida breve durante una
+ráfaga es normal. No hay alerta sobre estas: cuánta espera es dañina depende del servicio y de la carga,
+así que léalas junto a la latencia del propio servicio.
+
+| Métrica | Significa |
+| --- | --- |
+| `db_pool_max_open_connections{pool}` | Máximo de conexiones que este grupo puede tener abiertas a la vez: el ajuste `maxOpenConnections` del servicio o su valor por defecto. |
+| `db_pool_open_connections{pool}` | Conexiones que el grupo tiene abiertas, en uso y libres juntas. |
+| `db_pool_in_use_connections{pool}` | Conexiones entregadas y aún no devueltas. Igual a `db_pool_max_open_connections` significa que el siguiente llamante espera. |
+| `db_pool_idle_connections{pool}` | Conexiones abiertas sin llamante. |
+| `db_pool_wait_count_total{pool}` | Contador. Veces que un llamante tuvo que esperar una conexión porque el grupo estaba en su límite. |
+| `db_pool_wait_duration_seconds_total{pool}` | Contador. Tiempo total que los llamantes pasaron esperando una conexión. Su tasa es el número medio de llamantes esperando a la vez. |
+| `db_pool_closed_max_idle_total{pool}` | Contador. Conexiones cerradas porque el grupo ya tenía tantas conexiones libres como se le permite. Una tasa constante significa que el límite de libres está por debajo del de abiertas y el grupo vuelve a conectar tras cada ráfaga. |
+| `db_pool_closed_max_lifetime_total{pool}` | Contador. Conexiones cerradas al alcanzar su vida máxima de una hora. Una tasa lenta y constante es normal. |
 
 ### Cliente entre servicios {#cross-service-client}
 

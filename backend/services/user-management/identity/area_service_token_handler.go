@@ -111,11 +111,16 @@ func (m *AreaMintMetrics) allowLog() bool {
 	return true
 }
 
+// ErrAreaMintNotMounted means no mount is configured for this area. Credential load errors
+// must not use this sentinel: an empty or unreadable mounted Secret remains unavailable.
+var ErrAreaMintNotMounted = errors.New("area mint mount is not configured")
+
 // AreaServiceTokenHandler builds the area-bound mint endpoint.
 //
 //   - areas is the area-bound callers this user-management serves (auth.AreaBoundCallerNames).
 //   - credential returns one area's configured credential (the mounted file). An error, or a value
 //     shorter than auth.MinAreaCredentialLen, means that area has none and can match nothing.
+//     Only ErrAreaMintNotMounted identifies a deliberately absent mount.
 //   - issue signs a service token for the derived subject.
 //   - check judges the request against the ceiling (auth.CheckServiceCeiling); only a
 //     within-ceiling verdict is issued.
@@ -131,9 +136,20 @@ func AreaServiceTokenHandler(
 			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 			return
 		}
-		area, configured, err := matchAreaCredential(areas, credential, r.Header.Get(auth.AreaCredentialHeader))
+		area, configured, mounted, err := matchAreaCredential(areas, credential, r.Header.Get(auth.AreaCredentialHeader))
+		if !mounted {
+			metrics.record(auth.UnknownCallerLabel, AreaMintBadCredential)
+			if metrics.allowLog() {
+				log.Warn().Msg("area-bound service-token request refused: no area-bound mount is configured")
+			}
+			http.Error(w, "invalid area credential", http.StatusUnauthorized)
+			return
+		}
 		if configured == 0 {
-			http.Error(w, "area-bound service-token minting is not configured", http.StatusServiceUnavailable)
+			if metrics.allowLog() {
+				log.Warn().Msg("area-bound service-token mint unavailable: mounted credentials could not be loaded")
+			}
+			http.Error(w, "area-bound service-token minting credentials are unavailable", http.StatusServiceUnavailable)
 			return
 		}
 		if err != nil {
@@ -186,16 +202,21 @@ func AreaServiceTokenHandler(
 // constant time over SHA-256 digests with no early exit, the length floor on both sides, and a value
 // configured for two areas refused rather than resolved to one. A credential that cannot be read is
 // that area having none.
-func matchAreaCredential(areas []string, read func(string) (string, error), presented string) (string, int, error) {
+func matchAreaCredential(areas []string, read func(string) (string, error), presented string) (string, int, bool, error) {
+	mounted := false
 	configured := make([]credential.ConfiguredCredential, 0, len(areas))
 	for _, a := range areas {
 		c, err := read(a)
+		if !errors.Is(err, ErrAreaMintNotMounted) {
+			mounted = true
+		}
 		if err != nil {
 			c = ""
 		}
 		configured = append(configured, credential.ConfiguredCredential{Name: a, Value: c})
 	}
-	return credential.MatchSharedCredential(presented, configured)
+	area, count, err := credential.MatchSharedCredential(presented, configured)
+	return area, count, mounted, err
 }
 
 var errAreaMintSubject = errors.New("invalid request body: an area-bound mint takes no subject; the subject is the area whose credential matched")

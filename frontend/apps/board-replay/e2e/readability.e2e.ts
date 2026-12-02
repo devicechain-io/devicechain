@@ -35,8 +35,6 @@ const SETTLE_FRAMES = 20;
 // RATCHET, not a waiver: a finding not listed fails (a regression), and so does a listed one
 // that no longer occurs at that width in either theme (the fix landed, so the entry goes).
 const KNOWN_FAILURES: ReadonlySet<string> = new Set<string>([
-  // The same table in the widget lab's half-width card, with seven columns: Raised is cut off.
-  'wl-gallery|wl-alarm-table|text-clipped|960',
   // One unbreakable 101-letter word in a half-width label runs out of the card. The stress
   // board carries pathological DATA on purpose; a label that cannot wrap it is the widget's
   // defect, not the board's.
@@ -50,10 +48,13 @@ const keyOf = (board: string, width: number, f: Finding) =>
 
 const describeFinding = (f: Finding) => `${f.detail} [widget box ${JSON.stringify(f.box)}]`;
 
-// Load a board on the gate page and measure it once it has settled.
-async function measure(page: Page, board: string, width: number, theme: string, ready?: string) {
+// Load a board on the gate page and measure it once it has settled. `palette` draws it in that
+// palette (the gate page's `&palette=`); omitted, the board's own. `shot` names the advisory
+// screenshot of a second test that measures a board another test also draws, so the two do not
+// write one file.
+async function measure(page: Page, board: string, width: number, theme: string, ready?: string, palette?: string, shot?: string) {
   await page.setViewportSize({ width, height: HEIGHT });
-  await page.goto(`/e2e/page/gate.html?board=${board}&theme=${theme}`);
+  await page.goto(`/e2e/page/gate.html?board=${board}&theme=${theme}${palette ? `&palette=${palette}` : ''}`);
   await page.waitForFunction(() => document.documentElement.dataset.gate !== undefined);
   const state = await page.evaluate(() => ({ ...document.documentElement.dataset }));
   expect(state.gate, `the gate page could not draw ${board}: ${state.gateError}`).toBe('ready');
@@ -120,7 +121,7 @@ async function measure(page: Page, board: string, width: number, theme: string, 
     await page.evaluate(() => new Promise<void>((done) => requestAnimationFrame(() => requestAnimationFrame(() => done()))));
   }
   await page.screenshot({
-    path: path.join(test.info().project.outputDir, 'readability', `${board.replace('/', '-')}-${width}-${theme}.png`),
+    path: path.join(test.info().project.outputDir, 'readability', `${board.replace('/', '-')}-${width}-${theme}${palette ? `-${palette}` : ''}${shot ? `-${shot}` : ''}.png`),
   });
   return result;
 }
@@ -336,6 +337,150 @@ for (const width of WIDTHS) {
       // Every finding names its widget's box.
       for (const f of findings) expect(f.box.w * f.box.h, where).toBeGreaterThan(0);
     }
+  });
+}
+
+// ---- The alarm table's columns ---------------------------------------------------------
+//
+// The gallery's alarm table has six columns to show (Status and Raised are the two it can do
+// without) in a card a little over half the board wide. It shows the ones it has room for and no
+// others: nothing it draws may run past its card (a wall display has nobody to scroll it
+// sideways), and it may not hide a column it had room for either, or "fits" would be satisfied
+// by a table with nothing in it.
+
+async function alarmTableColumns(page: Page) {
+  return page.evaluate(() => {
+    const table = document.querySelector<HTMLTableElement>('[data-widget="wl-alarm-table"] table');
+    const box = table?.parentElement;
+    if (!table || !box) return { error: 'no alarm table', headers: [] as string[], optional: [] as string[], overflowPx: 0, cut: [] as string[] };
+    const edge = box.getBoundingClientRect().left + box.clientLeft + box.clientWidth;
+    const heads = [...table.querySelectorAll<HTMLElement>('thead th[scope="col"]')];
+    const cut: string[] = [];
+    for (const cell of table.querySelectorAll<HTMLElement>('th, td')) {
+      const over = cell.getBoundingClientRect().right - edge;
+      if (over > 1) cut.push(`${(cell.textContent ?? '').trim().slice(0, 30)} (+${over.toFixed(1)} px)`);
+    }
+    return {
+      error: undefined as string | undefined,
+      headers: heads.map((th) => (th.textContent ?? '').trim()),
+      optional: heads.flatMap((th) => (th.dataset.column ? [th.dataset.column] : [])),
+      overflowPx: box.scrollWidth - box.clientWidth,
+      cut,
+    };
+  });
+}
+
+for (const theme of THEMES) {
+  test(`the gallery alarm table shows the columns it has room for, and none is cut off (${theme})`, async ({ page }) => {
+    // Half a 960 px board: not every column fits, and whichever are shown are whole.
+    await measure(page, 'sim/wl-gallery', 960, theme, undefined, undefined, 'alarm-table');
+    const half = await alarmTableColumns(page);
+    expect(half.error).toBeUndefined();
+    expect(half.headers, 'the columns an operator reads first are always there').toEqual(
+      expect.arrayContaining(['Severity', 'Originator', 'Alarm', 'Value']),
+    );
+    expect(half.overflowPx, 'the alarm table is wider than its card at 960 px').toBeLessThanOrEqual(1);
+    expect(half.cut, 'alarm table cells cut off at 960 px (Raised included, when it is shown)').toEqual([]);
+    // The reach control: at this width the full set does NOT fit, so a table that still showed
+    // all of it would have passed the two checks above only by being measured wrong.
+    expect(half.optional.length, 'at 960 px the table gave up at least one optional column').toBeLessThan(2);
+
+    // The same card on a 1920 px board has room for all six, so all six are shown, Raised among them.
+    await measure(page, 'sim/wl-gallery', 1920, theme, undefined, undefined, 'alarm-table');
+    const wide = await alarmTableColumns(page);
+    expect(wide.optional.sort(), 'every optional column is shown where there is room').toEqual(['raised', 'status']);
+    expect(wide.overflowPx).toBeLessThanOrEqual(1);
+    expect(wide.cut, 'alarm table cells cut off at 1920 px').toEqual([]);
+  });
+}
+
+// ---- The operator palette ------------------------------------------------------------
+//
+// The widget lab gallery (every built-in widget, the synthetic source's constant readings) in the
+// operator palette, light and dark. It must read as cleanly as it does in the standard palette, and
+// what the palette promises is checked in the browser, on the colours actually computed:
+//   - SCOPED: the board carries the palette; <html> and <body> do not, and the page ground keeps
+//     the standard palette's colour;
+//   - NORMAL IS GREY: every piece of HTML text on the board is drawn in an achromatic colour unless
+//     it is one of the severity colours (or `destructive`, the critical hue) the board resolves;
+//   - FOCUS IS VISIBLE: the first control reached with Tab draws the palette's 3 px outline.
+// One width is enough for the colour checks; the per-width layout is the sim-board loop's job.
+
+const OPERATOR_HUES = ['sev-critical', 'sev-major', 'sev-minor', 'sev-warning', 'destructive'];
+
+for (const theme of THEMES) {
+  test(`the widget lab gallery in the operator palette reads cleanly and keeps colour for alarms (${theme})`, async ({ page }) => {
+    const { findings } = await measure(page, 'sim/wl-gallery', 960, theme, undefined, 'operator');
+    // No known-failure list here: the gallery has none, and nothing in this palette is waived.
+    expect(findings.map((f) => `${keyOf('wl-gallery', 960, f)}: ${f.detail}`), 'readability findings in the operator palette').toEqual([]);
+    const table = await alarmTableColumns(page);
+    expect(table.error).toBeUndefined();
+    expect(table.overflowPx, 'the alarm table is wider than its card').toBeLessThanOrEqual(1);
+    expect(table.cut, 'alarm table cells cut off at the right').toEqual([]);
+
+    const report = await page.evaluate((hues) => {
+      const board = document.querySelector<HTMLElement>('[data-palette]');
+      if (!board) return { error: 'no board' };
+      const probe = document.createElement('span');
+      board.appendChild(probe);
+      const rgbOf = (value: string) => {
+        probe.style.color = '';
+        probe.style.color = value;
+        const m = /rgba?\(([\d.]+),\s*([\d.]+),\s*([\d.]+)/.exec(getComputedStyle(probe).color);
+        return m ? [Number(m[1]), Number(m[2]), Number(m[3])] : null;
+      };
+      const parse = (value: string) => {
+        const m = /rgba?\(([\d.]+),\s*([\d.]+),\s*([\d.]+)(?:,\s*([\d.]+))?/.exec(value);
+        return m ? { rgb: [Number(m[1]), Number(m[2]), Number(m[3])], alpha: m[4] === undefined ? 1 : Number(m[4]) } : null;
+      };
+      const boardStyle = getComputedStyle(board);
+      const allowed = hues.map((h) => rgbOf(`hsl(${boardStyle.getPropertyValue(`--${h}`).trim()})`)).filter((c) => c !== null);
+      probe.remove();
+      const chromatic = (c: number[]) => Math.max(...c) - Math.min(...c) > 4;
+      const near = (a: number[], b: number[]) => a.every((v, i) => Math.abs(v - b[i]) <= 3);
+      const offenders: string[] = [];
+      const walker = document.createTreeWalker(board, NodeFilter.SHOW_TEXT);
+      for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+        const el = node.parentElement;
+        if (!el || !node.textContent?.trim() || el.closest('.maplibregl-control-container')) continue;
+        if (el.closest('svg')) continue;
+        const color = parse(getComputedStyle(el).color);
+        if (!color || color.alpha === 0 || !chromatic(color.rgb)) continue;
+        if (allowed.some((a) => near(color.rgb, a))) continue;
+        offenders.push(`${node.textContent.trim().slice(0, 40)} -> ${getComputedStyle(el).color} in ${el.closest('[data-widget]')?.getAttribute('data-widget')}`);
+      }
+      return {
+        boardClass: board.className,
+        htmlClass: document.documentElement.className,
+        bodyClass: document.body.className,
+        boardBg: getComputedStyle(board).backgroundColor,
+        bodyBg: getComputedStyle(document.body).backgroundColor,
+        allowed: allowed.length,
+        offenders,
+      };
+    }, OPERATOR_HUES);
+    expect(report.error).toBeUndefined();
+    expect(report.boardClass).toContain('dc-theme-operator');
+    expect(report.htmlClass ?? '').not.toContain('dc-theme-operator');
+    expect(report.bodyClass ?? '').not.toContain('dc-theme-operator');
+    expect(report.allowed, 'every severity hue resolved on the board').toBe(OPERATOR_HUES.length);
+    expect(report.boardBg, 'the board paints its own ground, not the page').not.toBe(report.bodyBg);
+    expect(report.offenders, 'text in a colour that is not a severity').toEqual([]);
+
+    // Focus: Tab into the board and read the outline the palette draws.
+    let outline: { inBoard: boolean; style: string; width: string } | null = null;
+    for (let i = 0; i < 60 && !outline?.inBoard; i++) {
+      await page.keyboard.press('Tab');
+      outline = await page.evaluate(() => {
+        const el = document.activeElement;
+        const inBoard = !!el && !!el.closest('[data-palette="operator"]') && el !== document.body;
+        const cs = el ? getComputedStyle(el) : null;
+        return { inBoard, style: cs?.outlineStyle ?? '', width: cs?.outlineWidth ?? '' };
+      });
+    }
+    expect(outline?.inBoard, 'Tab reached a control on the board').toBe(true);
+    expect(outline?.style).toBe('solid');
+    expect(outline?.width).toBe('3px');
   });
 }
 
