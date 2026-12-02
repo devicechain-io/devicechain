@@ -226,10 +226,10 @@ scan_module() {
     echo "==> $module: govulncheck with GOWORK=off"
     (
       export GOWORK=off
-      if [ -n "${GOVULNCHECK_JSON_DIR:-}" ]; then
-        export GOVULNCHECK_JSON_DIR="$GOVULNCHECK_JSON_DIR/standalone"
-      fi
-      scan "$module" "$repo_root" "$bin"
+      # The standalone scan keeps its reports in a "standalone" subdirectory so they never
+      # overwrite the workspace scan's. The override is scoped to this one call (the subshell
+      # exists only so GOWORK=off does not leak) and is empty when no report dir is kept.
+      GOVULNCHECK_JSON_DIR="${GOVULNCHECK_JSON_DIR:+$GOVULNCHECK_JSON_DIR/standalone}"         scan "$module" "$repo_root" "$bin"
     ) || status=1
   fi
   return "$status"
