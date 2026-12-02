@@ -50,6 +50,20 @@ dcctl intent versions harbor-mode --server localhost --tenant harbor --email rea
 Los listados JSON contienen `results`, `totalRecords` y `countBasis`; `get` devuelve un objeto de intención. Un listado solo se imprime cuando todas las páginas se han consultado correctamente. `this instance does not serve intents` indica que muestras consecutivas no encontraron la ruta de automatización o un campo necesario; el mensaje distingue ambos casos. `still upgrading; retry` indica soporte mixto o desconocido: espera y reintenta. Se conserva la evidencia previa de soporte aunque después responda un pod antiguo. Estos casos nunca se convierten en un token ausente ni en cero resultados. Se conserva un rechazo real `NOT_FOUND`.
 
 
+### Consultar evaluaciones en sombra (vista previa) {#read-shadow-evaluations}
+
+Usa las mismas credenciales del inquilino que para los demás comandos de consulta. Los tres comandos admiten `-o table` (predeterminado) y `-o json`.
+
+```bash
+dcctl intent status harbor-mode --server localhost --tenant harbor --email reader@example.invalid --password "$PASSWORD"
+dcctl intent plans harbor-mode --page-number 2 --page-size 25 --server localhost --tenant harbor --email reader@example.invalid --password "$PASSWORD" -o json
+dcctl intent shadow-report harbor-mode --from 2026-11-01T00:00:00Z --to 2026-11-02T00:00:00Z --server localhost --tenant harbor --email reader@example.invalid --password "$PASSWORD"
+```
+
+- `status TOKEN` muestra el estado, el código y la marca de tiempo de la última evaluación junto con la época actual de la intención. Si falta el estado, la tabla muestra `no status` y el JSON devuelve `"status": null` junto con la época.
+- `plans TOKEN` lee una página de planes registrados de todas las versiones publicadas, del más reciente al más antiguo. De forma predeterminada lee la página 1 con 100 planes por página. Usa `--page-number` y `--page-size` para navegar. La salida incluye los límites de la página y el total.
+- `shadow-report TOKEN --from TIME [--to TIME]` resume la ventana medida. Usa marcas de tiempo RFC 3339. El inicio se incluye, el final se excluye y, si omites `--to`, se usa la hora actual del servidor. El informe muestra los planes registrados, los cambios masivos que habría creado la intención y cuántos dispositivos habrían incluido, las transiciones a `BLOCKED` por código, el tiempo en cada estado, los cambios en la situación del propietario y el tiempo transcurrido en `SHADOW`. Los recuentos proceden del registro deseado que DeviceChain conserva para cada dispositivo. Si recibes `INVALID_WINDOW`, comprueba el formato y el orden de las marcas de tiempo. Si recibes `WINDOW_TOO_LARGE`, solicita una ventana más corta.
+
 ## Comandos de cambio {#change-commands}
 
 Cambiar una intención requiere `intent:write`. Se rechazan los miembros limitados a una parte del tenant, los agentes y los tokens de servicio. `publish` y `rollback` requieren además `device:read`, y `suspend` se permite con `alarm:write` en lugar de `intent:write`. Cada comando envía un único cambio e imprime la intención tal como la devolvió el servidor, con `-o table` (predeterminado) o `-o json`.

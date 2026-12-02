@@ -25,6 +25,18 @@ func Print(w io.Writer, value any, format string) error {
 				CountBasis   string `json:"countBasis"`
 			}{value, count, "desired-record"})
 		}
+		switch v := value.(type) {
+		case *PlansPage:
+			return json.NewEncoder(w).Encode(struct {
+				*PlansPage
+				CountBasis string `json:"countBasis"`
+			}{v, "desired-record"})
+		case *ShadowReport:
+			return json.NewEncoder(w).Encode(struct {
+				*ShadowReport
+				CountBasis string `json:"countBasis"`
+			}{v, "desired-record"})
+		}
 		return json.NewEncoder(w).Encode(value)
 	}
 	if format != "table" {
@@ -33,6 +45,12 @@ func Print(w io.Writer, value any, format string) error {
 	switch v := value.(type) {
 	case *Preview:
 		return printPreview(w, v)
+	case *StatusResult:
+		return printStatus(w, v)
+	case *PlansPage:
+		return printPlans(w, v)
+	case *ShadowReport:
+		return printShadowReport(w, v)
 	case []Intent:
 		if _, err := fmt.Fprintln(w, "token\tname\tlifecycle\towner\tpublishedVersion"); err != nil {
 			return err
@@ -80,7 +98,7 @@ func Print(w io.Writer, value any, format string) error {
 	return nil
 }
 
-func optional(v *int) string {
+func optional[T any](v *T) string {
 	if v == nil {
 		return "-"
 	}
