@@ -54,13 +54,19 @@ func lowered(tenant, source string) (*frozenTarget, error) {
 	return &frozenTarget{frag: frag, args: args}, nil
 }
 
-// DigestSQL is the digest statement for a selector source.
+// DigestSQL is the digest statement for a selector source, bounded as production bounds it.
 func DigestSQL(tenant, key, source string) (string, []any, error) {
+	return DigestSQLBounded(tenant, key, source, intent.MaxDevicesPerIntent)
+}
+
+// DigestSQLBounded is the digest statement for a selector source, observing up to maxMembers
+// members (the bound SetMaxMembers sets on a seam).
+func DigestSQLBounded(tenant, key, source string, maxMembers int) (string, []any, error) {
 	t, err := lowered(tenant, source)
 	if err != nil {
 		return "", nil, err
 	}
-	q, args := digestSQL(tenant, key, t, intent.MaxDevicesPerIntent)
+	q, args := digestSQL(tenant, key, t, maxMembers)
 	return q, args, nil
 }
 
@@ -94,8 +100,9 @@ const GroupSQL, GroupVersionSQL = groupSQL, groupVersionSQL
 // The stored vocabulary this package repeats from the model.
 const DynamicMode, SharedScope, DeviceMemberType = dynamicMode, sharedScope, deviceMemberType
 
-// SetMaxMembers lowers the member bound a digest refuses above, so the refusal is exercised on a
-// small fixture; production holds it at intent.MaxDevicesPerIntent.
+// SetMaxMembers sets the member bound a digest refuses above: lower, so the refusal is exercised
+// on a small fixture, or higher, so the cost gate measures targets larger than the launch
+// ceiling. Production holds it at intent.MaxDevicesPerIntent.
 func SetMaxMembers(s *Seam, n int) { s.maxMembers = n }
 
 // MaxMembers reports the bound.

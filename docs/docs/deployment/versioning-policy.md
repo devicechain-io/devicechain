@@ -169,7 +169,7 @@ screens and their exit statuses (see [the guided set-up](./install-terminal-ui.m
 Promotion: **two minors after it joined (default)**. `dcctl install` and `dcctl bootstrap`, which it
 runs, stay covered and are unchanged by it.
 
-The `dcctl intent list`, `dcctl intent get` and `dcctl intent versions` commands join the Preview tier with their flags and output. They require `intent:read`; scoped members and service tokens are refused. So do the commands that change an intent, `dcctl intent create`, `edit`, `publish`, `rollback`, `suspend`, `resume` and `retire`, with their flags, their output and the intent file format (`apiVersion: automation.devicechain.io/v1alpha1`, `kind: Intent`). They require `intent:write`; scoped members, agents and service tokens are refused. Promotion: **two minors after they joined (default)**. See [reading intents](../guides/intents.md).
+The `dcctl intent list`, `dcctl intent get` and `dcctl intent versions` commands join the Preview tier with their flags and output. They require `intent:read`; scoped members and service tokens are refused. So do the commands that change an intent, `dcctl intent create`, `edit`, `publish`, `rollback`, `suspend`, `resume` and `retire`, and `dcctl intent preview`, with their flags, their output and the intent file format (`apiVersion: automation.devicechain.io/v1alpha1`, `kind: Intent`). They require `intent:write`; scoped members, agents and service tokens are refused. Promotion: **two minors after they joined (default)**. See [reading intents](../guides/intents.md).
 
 ## Supported upgrade paths {#upgrade-paths}
 

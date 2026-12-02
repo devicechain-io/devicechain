@@ -1,0 +1,143 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 864.0 492" width="864.0" height="492" role="img" aria-labelledby="t">
+<title id="t">Bootstrap instance ready screen</title>
+<rect width="100%" height="100%" rx="6" fill="#0f1720"/>
+<g font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, &#x27;DejaVu Sans Mono&#x27;, &#x27;Liberation Mono&#x27;, monospace" font-size="14" xml:space="preserve">
+<text x="12.0" y="25.68" fill="#d5dde5" textLength="840.0" lengthAdjust="spacingAndGlyphs">╭──────────────────────────────────────────────────────────────────────────────────────────────────╮</text>
+<rect x="15.6" y="30" width="1.2" height="18" fill="#d5dde5"/>
+<rect x="847.2" y="30" width="1.2" height="18" fill="#d5dde5"/>
+<text x="28.8" y="43.68" fill="#d5dde5" textLength="92.4" lengthAdjust="spacingAndGlyphs">DeviceChain</text>
+<text x="129.6" y="43.68" fill="#d5dde5">·</text>
+<text x="146.4" y="43.68" fill="#d5dde5" textLength="42.0" lengthAdjust="spacingAndGlyphs">dcctl</text>
+<text x="196.8" y="43.68" fill="#d5dde5" textLength="75.6" lengthAdjust="spacingAndGlyphs">bootstrap</text>
+<text x="280.8" y="43.68" fill="#d5dde5">·</text>
+<text x="297.6" y="43.68" fill="#d5dde5" textLength="67.2" lengthAdjust="spacingAndGlyphs">instance</text>
+<text x="373.2" y="43.68" fill="#d5dde5" textLength="33.6" lengthAdjust="spacingAndGlyphs">acme</text>
+<text x="415.2" y="43.68" fill="#d5dde5">·</text>
+<text x="432.0" y="43.68" fill="#d5dde5" textLength="134.4" lengthAdjust="spacingAndGlyphs">kind-devicechain</text>
+<text x="574.8" y="43.68" fill="#d5dde5">·</text>
+<text x="591.6" y="43.68" fill="#d5dde5" textLength="58.8" lengthAdjust="spacingAndGlyphs">v1.11.0</text>
+<rect x="15.6" y="48" width="1.2" height="18" fill="#d5dde5"/>
+<rect x="847.2" y="48" width="1.2" height="18" fill="#d5dde5"/>
+<text x="28.8" y="61.68" fill="#d5dde5" opacity="0.6" textLength="806.4" lengthAdjust="spacingAndGlyphs">────────────────────────────────────────────────────────────────────────────────────────────────</text>
+<rect x="15.6" y="66" width="1.2" height="18" fill="#d5dde5"/>
+<rect x="847.2" y="66" width="1.2" height="18" fill="#d5dde5"/>
+<text x="28.8" y="79.68" fill="#208cb7" font-weight="bold" textLength="67.2" lengthAdjust="spacingAndGlyphs">Instance</text>
+<text x="104.4" y="79.68" fill="#208cb7" font-weight="bold" textLength="42.0" lengthAdjust="spacingAndGlyphs">ready</text>
+<rect x="15.6" y="84" width="1.2" height="18" fill="#d5dde5"/>
+<rect x="847.2" y="84" width="1.2" height="18" fill="#d5dde5"/>
+<rect x="15.6" y="102" width="1.2" height="18" fill="#d5dde5"/>
+<rect x="847.2" y="102" width="1.2" height="18" fill="#d5dde5"/>
+<text x="28.8" y="115.68" fill="#4cb782" textLength="67.2" lengthAdjust="spacingAndGlyphs">Instance</text>
+<text x="104.4" y="115.68" fill="#4cb782" textLength="33.6" lengthAdjust="spacingAndGlyphs">acme</text>
+<text x="146.4" y="115.68" fill="#4cb782" textLength="16.8" lengthAdjust="spacingAndGlyphs">is</text>
+<text x="171.6" y="115.68" fill="#4cb782" textLength="50.4" lengthAdjust="spacingAndGlyphs">ready.</text>
+<rect x="15.6" y="120" width="1.2" height="18" fill="#d5dde5"/>
+<rect x="847.2" y="120" width="1.2" height="18" fill="#d5dde5"/>
+<rect x="15.6" y="138" width="1.2" height="18" fill="#d5dde5"/>
+<rect x="847.2" y="138" width="1.2" height="18" fill="#d5dde5"/>
+<text x="45.6" y="151.68" fill="#d5dde5" font-weight="bold" textLength="58.8" lengthAdjust="spacingAndGlyphs">Console</text>
+<text x="163.2" y="151.68" fill="#d5dde5" textLength="268.8" lengthAdjust="spacingAndGlyphs">https://devicechain.local/admin/</text>
+<rect x="15.6" y="156" width="1.2" height="18" fill="#d5dde5"/>
+<rect x="847.2" y="156" width="1.2" height="18" fill="#d5dde5"/>
+<text x="45.6" y="169.68" fill="#d5dde5" font-weight="bold" textLength="58.8" lengthAdjust="spacingAndGlyphs">Account</text>
+<text x="163.2" y="169.68" fill="#d5dde5" textLength="168.0" lengthAdjust="spacingAndGlyphs">admin@devicechain.io</text>
+<rect x="15.6" y="174" width="1.2" height="18" fill="#d5dde5"/>
+<rect x="847.2" y="174" width="1.2" height="18" fill="#d5dde5"/>
+<text x="45.6" y="187.68" fill="#d5dde5" font-weight="bold" textLength="67.2" lengthAdjust="spacingAndGlyphs">Password</text>
+<text x="163.2" y="187.68" fill="#d5dde5" textLength="42.0" lengthAdjust="spacingAndGlyphs">shown</text>
+<text x="213.6" y="187.68" fill="#d5dde5" textLength="33.6" lengthAdjust="spacingAndGlyphs">once</text>
+<text x="255.6" y="187.68" fill="#d5dde5" textLength="16.8" lengthAdjust="spacingAndGlyphs">on</text>
+<text x="280.8" y="187.68" fill="#d5dde5" textLength="25.2" lengthAdjust="spacingAndGlyphs">the</text>
+<text x="314.4" y="187.68" fill="#d5dde5" textLength="67.2" lengthAdjust="spacingAndGlyphs">previous</text>
+<text x="390.0" y="187.68" fill="#d5dde5" textLength="58.8" lengthAdjust="spacingAndGlyphs">screen;</text>
+<text x="457.2" y="187.68" fill="#d5dde5" textLength="33.6" lengthAdjust="spacingAndGlyphs">also</text>
+<text x="499.2" y="187.68" fill="#d5dde5" textLength="33.6" lengthAdjust="spacingAndGlyphs">kept</text>
+<text x="541.2" y="187.68" fill="#d5dde5" textLength="16.8" lengthAdjust="spacingAndGlyphs">in</text>
+<text x="566.4" y="187.68" fill="#d5dde5" textLength="50.4" lengthAdjust="spacingAndGlyphs">Secret</text>
+<rect x="15.6" y="192" width="1.2" height="18" fill="#d5dde5"/>
+<rect x="847.2" y="192" width="1.2" height="18" fill="#d5dde5"/>
+<text x="163.2" y="205.68" fill="#d5dde5" textLength="235.2" lengthAdjust="spacingAndGlyphs">dci-acme/dci-acme-superuser,</text>
+<text x="406.8" y="205.68" fill="#d5dde5" textLength="25.2" lengthAdjust="spacingAndGlyphs">key</text>
+<text x="440.4" y="205.68" fill="#d5dde5" textLength="67.2" lengthAdjust="spacingAndGlyphs">password</text>
+<rect x="15.6" y="210" width="1.2" height="18" fill="#d5dde5"/>
+<rect x="847.2" y="210" width="1.2" height="18" fill="#d5dde5"/>
+<text x="45.6" y="223.68" fill="#d5dde5" font-weight="bold" textLength="58.8" lengthAdjust="spacingAndGlyphs">Profile</text>
+<text x="163.2" y="223.68" fill="#d5dde5" textLength="58.8" lengthAdjust="spacingAndGlyphs">default</text>
+<rect x="15.6" y="228" width="1.2" height="18" fill="#d5dde5"/>
+<rect x="847.2" y="228" width="1.2" height="18" fill="#d5dde5"/>
+<text x="45.6" y="241.68" fill="#d5dde5" font-weight="bold" textLength="58.8" lengthAdjust="spacingAndGlyphs">Backups</text>
+<text x="163.2" y="241.68" fill="#d5dde5" textLength="58.8" lengthAdjust="spacingAndGlyphs">nightly</text>
+<text x="230.4" y="241.68" fill="#d5dde5" textLength="33.6" lengthAdjust="spacingAndGlyphs">base</text>
+<text x="272.4" y="241.68" fill="#d5dde5" textLength="67.2" lengthAdjust="spacingAndGlyphs">backups,</text>
+<text x="348.0" y="241.68" fill="#d5dde5">7</text>
+<text x="364.8" y="241.68" fill="#d5dde5" textLength="33.6" lengthAdjust="spacingAndGlyphs">days</text>
+<text x="406.8" y="241.68" fill="#d5dde5" textLength="16.8" lengthAdjust="spacingAndGlyphs">of</text>
+<text x="432.0" y="241.68" fill="#d5dde5" textLength="25.2" lengthAdjust="spacingAndGlyphs">WAL</text>
+<rect x="15.6" y="246" width="1.2" height="18" fill="#d5dde5"/>
+<rect x="847.2" y="246" width="1.2" height="18" fill="#d5dde5"/>
+<text x="45.6" y="259.68" fill="#d5dde5" font-weight="bold" textLength="50.4" lengthAdjust="spacingAndGlyphs">Escrow</text>
+<text x="163.2" y="259.68" fill="#d5dde5" textLength="403.2" lengthAdjust="spacingAndGlyphs">/home/op/.devicechain/escrow/acme-rootkey.escrow</text>
+<text x="574.8" y="259.68" fill="#d5dde5" textLength="75.6" lengthAdjust="spacingAndGlyphs">(off-site</text>
+<text x="658.8" y="259.68" fill="#d5dde5" textLength="58.8" lengthAdjust="spacingAndGlyphs">custody</text>
+<text x="726.0" y="259.68" fill="#d5dde5" textLength="84.0" lengthAdjust="spacingAndGlyphs">confirmed)</text>
+<rect x="15.6" y="264" width="1.2" height="18" fill="#d5dde5"/>
+<rect x="847.2" y="264" width="1.2" height="18" fill="#d5dde5"/>
+<rect x="15.6" y="282" width="1.2" height="18" fill="#d5dde5"/>
+<rect x="847.2" y="282" width="1.2" height="18" fill="#d5dde5"/>
+<text x="28.8" y="295.68" fill="#d5dde5" font-weight="bold" textLength="33.6" lengthAdjust="spacingAndGlyphs">Next</text>
+<rect x="15.6" y="300" width="1.2" height="18" fill="#d5dde5"/>
+<rect x="847.2" y="300" width="1.2" height="18" fill="#d5dde5"/>
+<text x="45.6" y="313.68" fill="#d5dde5" textLength="33.6" lengthAdjust="spacingAndGlyphs">Open</text>
+<text x="87.6" y="313.68" fill="#d5dde5" textLength="25.2" lengthAdjust="spacingAndGlyphs">the</text>
+<text x="121.2" y="313.68" fill="#d5dde5" textLength="67.2" lengthAdjust="spacingAndGlyphs">console,</text>
+<text x="196.8" y="313.68" fill="#d5dde5" textLength="33.6" lengthAdjust="spacingAndGlyphs">sign</text>
+<text x="238.8" y="313.68" fill="#d5dde5" textLength="16.8" lengthAdjust="spacingAndGlyphs">in</text>
+<text x="264.0" y="313.68" fill="#d5dde5" textLength="16.8" lengthAdjust="spacingAndGlyphs">as</text>
+<text x="289.2" y="313.68" fill="#d5dde5" textLength="176.4" lengthAdjust="spacingAndGlyphs">admin@devicechain.io,</text>
+<text x="474.0" y="313.68" fill="#d5dde5" textLength="50.4" lengthAdjust="spacingAndGlyphs">create</text>
+<text x="532.8" y="313.68" fill="#d5dde5" textLength="33.6" lengthAdjust="spacingAndGlyphs">your</text>
+<text x="574.8" y="313.68" fill="#d5dde5" textLength="42.0" lengthAdjust="spacingAndGlyphs">first</text>
+<text x="625.2" y="313.68" fill="#d5dde5" textLength="58.8" lengthAdjust="spacingAndGlyphs">tenant,</text>
+<text x="692.4" y="313.68" fill="#d5dde5" textLength="25.2" lengthAdjust="spacingAndGlyphs">and</text>
+<text x="726.0" y="313.68" fill="#d5dde5" textLength="50.4" lengthAdjust="spacingAndGlyphs">change</text>
+<text x="784.8" y="313.68" fill="#d5dde5" textLength="25.2" lengthAdjust="spacingAndGlyphs">the</text>
+<rect x="15.6" y="318" width="1.2" height="18" fill="#d5dde5"/>
+<rect x="847.2" y="318" width="1.2" height="18" fill="#d5dde5"/>
+<text x="45.6" y="331.68" fill="#d5dde5" textLength="67.2" lengthAdjust="spacingAndGlyphs">password</text>
+<text x="121.2" y="331.68" fill="#d5dde5" textLength="50.4" lengthAdjust="spacingAndGlyphs">there.</text>
+<rect x="15.6" y="336" width="1.2" height="18" fill="#d5dde5"/>
+<rect x="847.2" y="336" width="1.2" height="18" fill="#d5dde5"/>
+<rect x="15.6" y="354" width="1.2" height="18" fill="#d5dde5"/>
+<rect x="847.2" y="354" width="1.2" height="18" fill="#d5dde5"/>
+<text x="28.8" y="367.68" fill="#d5dde5" font-weight="bold" textLength="84.0" lengthAdjust="spacingAndGlyphs">Equivalent</text>
+<text x="121.2" y="367.68" fill="#d5dde5" font-weight="bold" textLength="58.8" lengthAdjust="spacingAndGlyphs">command</text>
+<text x="188.4" y="367.68" fill="#d5dde5" font-weight="bold" textLength="84.0" lengthAdjust="spacingAndGlyphs">(template)</text>
+<rect x="15.6" y="372" width="1.2" height="18" fill="#d5dde5"/>
+<rect x="847.2" y="372" width="1.2" height="18" fill="#d5dde5"/>
+<text x="45.6" y="385.68" fill="#d5dde5" textLength="42.0" lengthAdjust="spacingAndGlyphs">dcctl</text>
+<text x="96.0" y="385.68" fill="#d5dde5" textLength="75.6" lengthAdjust="spacingAndGlyphs">bootstrap</text>
+<text x="180.0" y="385.68" fill="#d5dde5" textLength="42.0" lengthAdjust="spacingAndGlyphs">local</text>
+<text x="230.4" y="385.68" fill="#d5dde5" textLength="33.6" lengthAdjust="spacingAndGlyphs">acme</text>
+<text x="272.4" y="385.68" fill="#d5dde5" textLength="176.4" lengthAdjust="spacingAndGlyphs">--cluster=devicechain</text>
+<text x="457.2" y="385.68" fill="#d5dde5" textLength="252.0" lengthAdjust="spacingAndGlyphs">--escrow-passphrase-file=&lt;file</text>
+<text x="717.6" y="385.68" fill="#d5dde5" textLength="58.8" lengthAdjust="spacingAndGlyphs">holding</text>
+<text x="784.8" y="385.68" fill="#d5dde5" textLength="25.2" lengthAdjust="spacingAndGlyphs">the</text>
+<rect x="15.6" y="390" width="1.2" height="18" fill="#d5dde5"/>
+<rect x="847.2" y="390" width="1.2" height="18" fill="#d5dde5"/>
+<text x="45.6" y="403.68" fill="#d5dde5" textLength="50.4" lengthAdjust="spacingAndGlyphs">escrow</text>
+<text x="104.4" y="403.68" fill="#d5dde5" textLength="92.4" lengthAdjust="spacingAndGlyphs">passphrase&gt;</text>
+<text x="205.2" y="403.68" fill="#d5dde5" textLength="42.0" lengthAdjust="spacingAndGlyphs">--yes</text>
+<rect x="15.6" y="408" width="1.2" height="18" fill="#d5dde5"/>
+<rect x="847.2" y="408" width="1.2" height="18" fill="#d5dde5"/>
+<rect x="15.6" y="426" width="1.2" height="18" fill="#d5dde5"/>
+<rect x="847.2" y="426" width="1.2" height="18" fill="#d5dde5"/>
+<text x="28.8" y="439.68" fill="#d5dde5" opacity="0.6" textLength="806.4" lengthAdjust="spacingAndGlyphs">────────────────────────────────────────────────────────────────────────────────────────────────</text>
+<rect x="15.6" y="444" width="1.2" height="18" fill="#d5dde5"/>
+<rect x="847.2" y="444" width="1.2" height="18" fill="#d5dde5"/>
+<text x="28.8" y="457.68" fill="#d5dde5" opacity="0.6" textLength="58.8" lengthAdjust="spacingAndGlyphs">Enter/q</text>
+<text x="96.0" y="457.68" fill="#d5dde5" opacity="0.6" textLength="33.6" lengthAdjust="spacingAndGlyphs">exit</text>
+<text x="138.0" y="457.68" fill="#d5dde5" opacity="0.6">·</text>
+<text x="154.8" y="457.68" fill="#d5dde5" opacity="0.6" textLength="33.6" lengthAdjust="spacingAndGlyphs">?/F1</text>
+<text x="196.8" y="457.68" fill="#d5dde5" opacity="0.6" textLength="33.6" lengthAdjust="spacingAndGlyphs">help</text>
+<text x="12.0" y="475.68" fill="#d5dde5" textLength="840.0" lengthAdjust="spacingAndGlyphs">╰──────────────────────────────────────────────────────────────────────────────────────────────────╯</text>
+</g></svg>

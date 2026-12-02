@@ -244,11 +244,27 @@ func deleteAttributeOrphanBatch(tx *gorm.DB, table string) (int64, error) {
 	var result *gorm.DB
 	switch table {
 	case "entity_attributes":
-		ids := tx.Unscoped().Model(&EntityAttribute{}).Select("id").
-			Where("entity_type = ?", "device").
-			Where("NOT EXISTS (SELECT 1 FROM devices WHERE devices.id = entity_attributes.entity_id)").
-			Order("id").Limit(attributeOrphanBatchSize)
-		result = tx.Unscoped().Where("id IN (?)", ids).Delete(&EntityAttribute{})
+		var ids []uint
+		// Share the probes' two partial-index predicates, and one batch budget across both.
+		// Ordering by id would invite a primary-key walk across other tenants to fill LIMIT.
+		for _, rows := range orphanAttributeHalves(tx) {
+			remaining := attributeOrphanBatchSize - len(ids)
+			if remaining == 0 {
+				break
+			}
+			var half []uint
+			if err := rows.Limit(remaining).Pluck("id", &half).Error; err != nil {
+				return 0, err
+			}
+			ids = append(ids, half...)
+		}
+		if len(ids) == 0 {
+			return 0, nil
+		}
+		// Selection and deletion share the marked transaction. Recheck the owner at deletion
+		// too, so a device that now survives cannot lose its attributes from a stale candidate.
+		result = tx.Unscoped().Where("id IN ?", ids).
+			Where("NOT EXISTS (SELECT 1 FROM devices WHERE devices.id = entity_attributes.entity_id)").Delete(&EntityAttribute{})
 	case "entity_attribute_generations":
 		ids := tx.Model(&AttributeGeneration{}).Select("id").
 			Where("NOT EXISTS (SELECT 1 FROM devices WHERE devices.id = entity_attribute_generations.device_id)").

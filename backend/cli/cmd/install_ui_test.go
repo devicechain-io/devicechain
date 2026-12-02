@@ -8,7 +8,6 @@ import (
 	"context"
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 
 	"github.com/charmbracelet/colorprofile"
@@ -22,22 +21,30 @@ import (
 
 // installUIPairs are characterised runs repeated with a --ui flag. The child's streams are
 // pipes, as they are under CI, a script or a redirect, so every one of them must take the
-// plain path: its stdout, stderr, exit status and the options handed to the engine must
-// be BYTE-IDENTICAL to the same run without the flag. Only the recorded argv differs.
+// plain path with the same stdout, exit status and engine options. An explicit TUI
+// request adds one line to stderr once presenter selection is reached.
 var installUIPairs = []struct {
-	base string
-	ui   []string
+	base   string
+	ui     []string
+	reason string
 }{
-	{base: "kind-prompt-piped-y", ui: []string{"--ui=tui"}},
-	{base: "kind-prompt-piped-n", ui: []string{"--ui", "tui", "--no-splash"}},
+	{base: "kind-prompt-piped-y", ui: []string{"--ui=tui"}, reason: stdinFallbackReason},
+	{base: "kind-prompt-piped-n", ui: []string{"--ui", "tui", "--no-splash"}, reason: stdinFallbackReason},
 	{base: "kind-prompt-no-stdin", ui: []string{"--ui=auto"}},
-	{base: "kind-prompt-assume-yes", ui: []string{"--ui=tui"}},
-	{base: "dry-run", ui: []string{"--ui=tui"}},
-	{base: "engine-error", ui: []string{"--ui=tui"}},
-	{base: "preflight-fail-undersized-docker", ui: []string{"--ui=tui"}},
+	{base: "kind-prompt-assume-yes", ui: []string{"--ui=tui"}, reason: stdinFallbackReason},
+	{base: "dry-run", ui: []string{"--ui=tui"}, reason: dryRunFallbackReason},
+	{base: "engine-error", ui: []string{"--ui=tui"}, reason: stdinFallbackReason},
+	{base: "preflight-fail-undersized-docker", ui: []string{"--ui=tui"}, reason: stdinFallbackReason},
 	{base: "plan-dev", ui: []string{"--ui=auto"}},
 	{base: "plan-compact-ha", ui: []string{"--ui=plain"}},
+	{base: "json-engine-exit-status", ui: []string{"--ui=auto"}},
+	{base: "json-stdin-unreadable", ui: []string{"--ui=plain"}},
 }
+
+const (
+	stdinFallbackReason  = "stdin is not a terminal"
+	dryRunFallbackReason = "--dry-run uses plain output"
+)
 
 // installUIScenarios derives one scenario per pair from its base.
 func installUIScenarios() []installScenario {
@@ -54,7 +61,7 @@ func installUIScenarios() []installScenario {
 	return out
 }
 
-func TestInstallUIOffATerminalIsByteIdentical(t *testing.T) {
+func TestInstallUIOffATerminal(t *testing.T) {
 	derived := installUIScenarios()
 	if len(derived) != len(installUIPairs) {
 		t.Fatalf("%d of %d --ui pairs found their base scenario", len(derived), len(installUIPairs))
@@ -69,13 +76,92 @@ func TestInstallUIOffATerminalIsByteIdentical(t *testing.T) {
 					base = b
 				}
 			}
-			got, want := runInstallChild(t, sc), runInstallChild(t, base)
-			if !bytes.Equal(dropArgsLine(t, got), dropArgsLine(t, want)) {
-				t.Fatalf("with %v the run is not byte-identical to %s:\n--- with --ui ---\n%s\n--- without ---\n%s",
-					pair.ui, pair.base, got, want)
-			}
-			if bytes.Contains(got, []byte("\x1b[?")) {
-				t.Fatalf("a run off a terminal wrote a terminal mode sequence:\n%q", got)
+			assertPlainUIFallback(t, sc, base, pair.reason)
+		})
+	}
+}
+
+func fallbackNotice(reason string) string {
+	if reason == "" {
+		return ""
+	}
+	return "dcctl: the terminal UI is unavailable (" + reason + "); continuing with plain output\n"
+}
+
+func assertPlainUIFallback(t *testing.T, sc, base installScenario, reason string) {
+	t.Helper()
+	got, want := runInstallChildRaw(t, sc), runInstallChildRaw(t, base)
+	if got.exit != want.exit || got.engine != want.engine || !bytes.Equal(got.stdout, want.stdout) {
+		t.Errorf("plain run changed: exit %d vs %d, stdout %q vs %q, engine %q vs %q",
+			got.exit, want.exit, got.stdout, want.stdout, got.engine, want.engine)
+	}
+	if expected := fallbackNotice(reason) + string(want.stderr); string(got.stderr) != expected {
+		t.Errorf("stderr = %q, want %q", got.stderr, expected)
+	}
+	if bytes.Contains(got.stdout, []byte("\x1b[?")) || bytes.Contains(got.stderr, []byte("\x1b[?")) {
+		t.Fatal("a run off a terminal wrote a terminal mode sequence")
+	}
+}
+
+var jsonTUIRefusalScenario = installScenario{
+	name: "json-refuse-tui",
+	args: []string{"install", "local", "--output=json", "--ui=tui"},
+}
+
+func TestInstallJSONRefusesExplicitTUIWithoutFallbackNotice(t *testing.T) {
+	r := runInstallChildRaw(t, jsonTUIRefusalScenario)
+	const want = "Error: --output json cannot be combined with --ui tui: the event stream is for a program " +
+		"reading stdout, the terminal UI for a person at the terminal. Choose one\n"
+	if r.exit != 1 || len(r.stdout) != 0 || string(r.stderr) != want || r.engine != "not called\n" {
+		t.Fatalf("JSON/TUI refusal: exit %d, stdout %q, stderr %q, engine %q", r.exit, r.stdout, r.stderr, r.engine)
+	}
+}
+
+func TestTerminalUIFallbackReasons(t *testing.T) {
+	saveUI, saveDev, saveProbe, saveStderr := installUI, installDev, probeInstallTerminal, os.Stderr
+	t.Cleanup(func() {
+		installUI, installDev, probeInstallTerminal, os.Stderr = saveUI, saveDev, saveProbe, saveStderr
+	})
+	installDev = false
+	for _, tc := range unattendedRuns {
+		if tc.fallbackReason == "" {
+			continue
+		}
+		t.Run(tc.name, func(t *testing.T) {
+			for _, mode := range []struct{ name, value string }{
+				{"tui", "tui"}, {"auto", "auto"}, {"default", installCmd.Flags().Lookup("ui").DefValue}, {"plain", "plain"},
+			} {
+				t.Run(mode.name, func(t *testing.T) {
+					out, err := os.CreateTemp(t.TempDir(), "stderr")
+					if err != nil {
+						t.Fatal(err)
+					}
+					t.Cleanup(func() {
+						os.Stderr = saveStderr
+						out.Close()
+					})
+					os.Stderr, installUI = out, mode.value
+					asked := 0
+					probeInstallTerminal = probeOf(tc.terminal, &asked)
+					p, err := installPresenterFor(bootstrap.InstallOptions{Options: bootstrap.Options{DryRun: tc.dryRun}}, nil)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if _, plain := p.(installplain.Presenter); !plain {
+						t.Fatalf("presenter = %T, want plain", p)
+					}
+					got, err := os.ReadFile(out.Name())
+					if err != nil {
+						t.Fatal(err)
+					}
+					var want string
+					if mode.name == "tui" {
+						want = fallbackNotice(tc.fallbackReason)
+					}
+					if string(got) != want {
+						t.Errorf("stderr = %q, want %q", got, want)
+					}
+				})
 			}
 		})
 	}
@@ -144,15 +230,6 @@ func TestTheCommandsTerminalUIOwnsTheProcessStreams(t *testing.T) {
 	}
 }
 
-func dropArgsLine(t *testing.T, b []byte) []byte {
-	t.Helper()
-	first, rest, ok := bytes.Cut(b, []byte("\n"))
-	if !ok || !strings.HasPrefix(string(first), "args: ") {
-		t.Fatalf("no args line in %q", b)
-	}
-	return rest
-}
-
 func TestParseInstallUI(t *testing.T) {
 	for _, v := range []string{"plain", "tui", "auto"} {
 		if ui, err := parseInstallUI(v); err != nil || string(ui) != v {
@@ -184,25 +261,26 @@ var unattendedRuns = []struct {
 	yes, dev, dryRun bool
 	terminal         func(*terminal.Inputs)
 	probes           bool
+	fallbackReason   string
 }{
 	{name: "--yes", yes: true},
 	{name: "--dev", dev: true, yes: true},
-	{name: "--dry-run", dryRun: true},
-	{name: "stdin redirected", terminal: func(in *terminal.Inputs) { in.InputTTY = false }, probes: true},
-	{name: "stdout redirected", terminal: func(in *terminal.Inputs) { in.OutputTTY = false }, probes: true},
-	{name: "stderr redirected", terminal: func(in *terminal.Inputs) { in.ErrorTTY = false }, probes: true},
+	{name: "--dry-run", dryRun: true, fallbackReason: dryRunFallbackReason},
+	{name: "stdin redirected", terminal: func(in *terminal.Inputs) { in.InputTTY = false }, probes: true, fallbackReason: stdinFallbackReason},
+	{name: "stdout redirected", terminal: func(in *terminal.Inputs) { in.OutputTTY = false }, probes: true, fallbackReason: "stdout is not a terminal"},
+	{name: "stderr redirected", terminal: func(in *terminal.Inputs) { in.ErrorTTY = false }, probes: true, fallbackReason: "stderr is not a terminal"},
 	{name: "no stream a terminal", terminal: func(in *terminal.Inputs) {
 		in.InputTTY, in.OutputTTY, in.ErrorTTY = false, false, false
-	}, probes: true},
-	{name: "CI set", terminal: func(in *terminal.Inputs) { in.Env["CI"] = "true" }, probes: true},
-	{name: "CI set to false", terminal: func(in *terminal.Inputs) { in.Env["CI"] = "false" }, probes: true},
-	{name: "TERM=dumb", terminal: func(in *terminal.Inputs) { in.Env["TERM"] = "dumb" }, probes: true},
-	{name: "TERM unset", terminal: func(in *terminal.Inputs) { delete(in.Env, "TERM") }, probes: true},
-	{name: "legacy Windows console", terminal: func(in *terminal.Inputs) { in.GOOS = "windows" }, probes: true},
+	}, probes: true, fallbackReason: stdinFallbackReason},
+	{name: "CI set", terminal: func(in *terminal.Inputs) { in.Env["CI"] = "true" }, probes: true, fallbackReason: "the CI environment variable is set"},
+	{name: "CI set to false", terminal: func(in *terminal.Inputs) { in.Env["CI"] = "false" }, probes: true, fallbackReason: "the CI environment variable is set"},
+	{name: "TERM=dumb", terminal: func(in *terminal.Inputs) { in.Env["TERM"] = "dumb" }, probes: true, fallbackReason: "TERM is set to dumb"},
+	{name: "TERM unset", terminal: func(in *terminal.Inputs) { delete(in.Env, "TERM") }, probes: true, fallbackReason: "TERM is empty or unset"},
+	{name: "legacy Windows console", terminal: func(in *terminal.Inputs) { in.GOOS = "windows" }, probes: true, fallbackReason: "the Windows console cannot use virtual terminal sequences"},
 	{name: "Windows console with TERM=dumb", terminal: func(in *terminal.Inputs) {
 		in.GOOS, in.WindowsVT, in.WindowsUnicode = "windows", true, true
 		in.Env["TERM"] = "dumb"
-	}, probes: true},
+	}, probes: true, fallbackReason: "TERM is set to dumb"},
 }
 
 // attendedRuns are interactive terminals the default opens the terminal UI on. NO_COLOR

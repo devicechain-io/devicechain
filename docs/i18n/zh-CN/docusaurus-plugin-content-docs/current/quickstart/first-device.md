@@ -80,6 +80,8 @@ dcctl bootstrap local devicechain --host localhost --no-tls
 
 `--compact` 按笔记本电脑的规模配置集群：更低的资源请求、不安装监控栈、不安装 cert-manager，因此也没有数据库备份。不加该参数时，仅处理事件的服务就请求约 4 个 CPU，放不下的 Pod 会一直处于 `Pending`，直到安装超时。在资源充足的机器上，可以去掉它以获得监控和备份。这一选择属于集群，集群上有实例运行时无法更改。参见 [`--compact`](../deployment/bootstrap.md#--compact)。
 
+如果希望在任何更改发生之前，先在屏幕上逐步完成检查、选择选项并审核计划，请在任一命令后加上 `--ui=tui`。参见[安装终端界面](../deployment/install-terminal-ui.md)。
+
 :::tip 在笔记本上保留备份
 如果笔记本有空间容纳 20Gi 的备份存储，安装时加上 `--no-tls=false`，即可在紧凑集群上保留 cert-manager，从而保留数据库备份：
 
