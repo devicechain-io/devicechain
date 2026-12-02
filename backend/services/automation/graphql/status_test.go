@@ -38,7 +38,7 @@ const statusCanary = "CANARY-free-text"
 // fullStatus selects every field of IntentStatus and IntentPlan. TestTheFullStatusSelectionIsTheWholeType
 // holds it equal to the SDL, so a field added later cannot escape the tests that use it.
 const fullStatus = `status { shadow state code health evaluatedAt observedAt ownerQualifies ownerCheckedAt
-	effectiveIntervalSeconds bulkChangeReady plan { version evaluatedAt targetRejectedCode ceilingExceeded
+	effectiveIntervalSeconds bulkChangeReady plan { version epoch shadow evaluatedAt targetRejectedCode ceilingExceeded
 	memberCount inSyncCount driftedCount keyUndeclaredCount declaredTypeMismatchCount plannedLines
 	joinedCount leftCount backlogReconciles bulkChangeReady } }`
 
@@ -186,8 +186,8 @@ func TestTheFullStatusSelectionIsTheWholeType(t *testing.T) {
 	status := []string{"bulkChangeReady", "code", "effectiveIntervalSeconds", "evaluatedAt", "health", "observedAt",
 		"ownerCheckedAt", "ownerQualifies", "plan", "shadow", "state"}
 	plan := []string{"backlogReconciles", "bulkChangeReady", "ceilingExceeded", "declaredTypeMismatchCount", "driftedCount",
-		"evaluatedAt", "inSyncCount", "joinedCount", "keyUndeclaredCount", "leftCount", "memberCount", "plannedLines",
-		"targetRejectedCode", "version"}
+		"epoch", "evaluatedAt", "inSyncCount", "joinedCount", "keyUndeclaredCount", "leftCount", "memberCount", "plannedLines",
+		"shadow", "targetRejectedCode", "version"}
 	require.Equal(t, status, typeFields(t, "IntentStatus"))
 	require.Equal(t, plan, typeFields(t, "IntentPlan"))
 	for _, f := range append(status, plan...) {
@@ -244,7 +244,7 @@ func TestStatusServesWhatAnEvaluationRecorded(t *testing.T) {
 		"ownerQualifies": true, "ownerCheckedAt": rfc3339(rt.OwnerCheckedAt.Time),
 		"effectiveIntervalSeconds": nil, "bulkChangeReady": true,
 		"plan": map[string]any{
-			"version": float64(1), "evaluatedAt": rfc3339(plan.EvaluatedAt), "targetRejectedCode": nil,
+			"version": float64(1), "epoch": float64(plan.Epoch), "shadow": true, "evaluatedAt": rfc3339(plan.EvaluatedAt), "targetRejectedCode": nil,
 			"ceilingExceeded": false, "memberCount": float64(5), "inSyncCount": float64(3), "driftedCount": float64(2),
 			"keyUndeclaredCount": float64(0), "declaredTypeMismatchCount": float64(0), "plannedLines": float64(2),
 			"joinedCount": float64(4), "leftCount": float64(0), "backlogReconciles": float64(1), "bulkChangeReady": true,

@@ -11,6 +11,7 @@ Todo recuento que sirve el área es un recuento del **registro deseado**: la con
 ## Qué hace el área en esta entrega {#what-it-does}
 
 - Almacena intenciones, sus borradores y sus versiones publicadas, y comprueba una intención con device-management cuando se publica.
+- Evalúa cada intención publicada en `SHADOW`: cada 15 segundos, cada pod lee de device-management los destinos de las intenciones que toca evaluar, como máximo dos a la vez, y registra lo que cambiaría cada intención en la propia base de datos del área. La [guía de intenciones](../guides/intents.md#shadow-evaluation) describe el estado, los planes y el informe de sombra que ofrece. Un pod que no puede demostrar que el broker rechaza a un cliente anónimo no evalúa nada hasta que puede. Las alertas `AutomationBrokerAcceptedAnonymousClient`, `IntentReconcilerBoundaryNotHeld`, `IntentEvaluationClaimsLost` e `IntentEvaluationsStalled` vigilan las evaluaciones; cada una tiene una entrada en la [guía de alertas](./alert-runbook.md).
 - No escribe en los dispositivos. Una intención publicada queda en `SHADOW` y ninguna llega a `ACTIVE`. `automationInfo` informa `activationServed: false`.
 - No crea cambios masivos. La [alerta de más abajo](#canary) existe para avisar de inmediato si alguno lleva el nombre de una intención.
 - Se gestiona mediante GraphQL y `dcctl intent`, y no desde la consola.
@@ -102,4 +103,4 @@ Consulta [Quitar un área de nuevo](./bootstrap.md#disable-area) para el comport
 
 ## Qué no hay en esta entrega {#not-in-this-release}
 
-Nada en esta entrega actúa sobre un dispositivo: una intención se almacena, se comprueba al publicarse y se mantiene en `SHADOW`. No escribe en los dispositivos, no informa recuentos de deriva y no llega a `ACTIVE`.
+Nada en esta entrega actúa sobre un dispositivo: una intención se almacena, se comprueba al publicarse y se evalúa en `SHADOW`. Informa recuentos de deriva a partir del registro deseado, pero no escribe en los dispositivos y no llega a `ACTIVE`.

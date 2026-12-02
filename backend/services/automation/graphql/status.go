@@ -162,3 +162,5 @@ func (r *IntentPlanResolver) JoinedCount() *int32       { return r.m.Joined }
 func (r *IntentPlanResolver) LeftCount() *int32         { return r.m.Left }
 func (r *IntentPlanResolver) BacklogReconciles() *int32 { return r.m.BacklogReconciles }
 func (r *IntentPlanResolver) BulkChangeReady() *bool    { return r.m.BulkChangeReady }
+func (r *IntentPlanResolver) Epoch() (int32, error)     { return int32Of("plan epoch", r.m.Epoch) }
+func (r *IntentPlanResolver) Shadow() bool              { return r.m.Shadow }

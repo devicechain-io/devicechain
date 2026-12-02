@@ -176,6 +176,7 @@ func runStorageSuite(t *testing.T, open storageOpener) {
 	runEvaluateSuite(t, open)
 	runStatusSuite(t, open)
 	runPruneSuite(t, open)
+	runHistorySuite(t, open)
 }
 
 func lifecycleWalk(t *testing.T, st storage) {

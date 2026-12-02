@@ -6,6 +6,7 @@ package model
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -59,6 +60,10 @@ import (
 type ServedPlan struct {
 	// Version is the published version the plan was recorded for.
 	Version int32
+	// Epoch is the intent epoch the plan was recorded in.
+	Epoch int64
+	// Shadow is true for a plan of what the intent WOULD have done: the only kind this build records.
+	Shadow bool
 	// EvaluatedAt is when the evaluation that recorded it began.
 	EvaluatedAt time.Time
 	// TargetRejectedCode is device-management's refusal code for the target, "" when accepted.
@@ -264,11 +269,28 @@ func servedStatus(in *Intent, rt *IntentRuntime, plan *IntentPlan) (*ServedStatu
 		st.Shadow, st.ObservedAt, st.EffectiveIntervalSeconds = mode == intent.ModeShadow, nil, nil
 		return st, nil
 	}
-	if plan.TargetRejectedCode != "" && !KnownTargetCode(plan.TargetRejectedCode) {
+	sp, err := servePlan(plan)
+	switch {
+	case errors.Is(err, errUnknownTargetCode):
 		return nil, nil
+	case err != nil:
+		return nil, err
+	}
+	st.Shadow, st.Plan = sp.Shadow, sp
+	return st, nil
+}
+
+// errUnknownTargetCode is servePlan's answer for a plan whose target code this build does not
+// know. A status resting on it is not served; a list of plans refuses to serve it at all.
+var errUnknownTargetCode = errors.New("automation: a recorded plan holds a target code this build does not know")
+
+// servePlan is one recorded plan as served. It reads codes, counts, flags and times only.
+func servePlan(plan *IntentPlan) (*ServedPlan, error) {
+	if plan.TargetRejectedCode != "" && !KnownTargetCode(plan.TargetRejectedCode) {
+		return nil, fmt.Errorf("plan %d: %w", plan.ID, errUnknownTargetCode)
 	}
 	sp := &ServedPlan{
-		Version: plan.Version, EvaluatedAt: plan.EvaluatedAt,
+		Version: plan.Version, Epoch: plan.Epoch, Shadow: plan.Mode == intent.ModeShadow, EvaluatedAt: plan.EvaluatedAt,
 		TargetRejectedCode: plan.TargetRejectedCode, CeilingExceeded: plan.CeilingExceeded,
 		Joined:            optInt32(plan.JoinedCount.Int32, plan.JoinedCount.Valid),
 		Left:              optInt32(plan.LeftCount.Int32, plan.LeftCount.Valid),
@@ -279,7 +301,8 @@ func servedStatus(in *Intent, rt *IntentRuntime, plan *IntentPlan) (*ServedStatu
 	// document; serving it would say "0 drifted" of a fleet nobody read.
 	rejected := plan.TargetRejectedCode != ""
 	if !rejected {
-		sp.MemberCount = &plan.TargetCount
+		n := plan.TargetCount
+		sp.MemberCount = &n
 	}
 	if !rejected && !plan.CeilingExceeded {
 		var counts intent.Counts
@@ -290,10 +313,10 @@ func servedStatus(in *Intent, rt *IntentRuntime, plan *IntentPlan) (*ServedStatu
 			counts.Total() != int64(plan.TargetCount) {
 			return nil, fmt.Errorf("automation: plan %d holds counts that do not total its member count", plan.ID)
 		}
-		sp.Counts, sp.PlannedLines = &counts, &plan.PlannedLines
+		lines := plan.PlannedLines
+		sp.Counts, sp.PlannedLines = &counts, &lines
 	}
-	st.Shadow, st.Plan = plan.Mode == intent.ModeShadow, sp
-	return st, nil
+	return sp, nil
 }
 
 func optInt32(v int32, valid bool) *int32 {

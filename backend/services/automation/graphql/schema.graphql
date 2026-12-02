@@ -160,13 +160,25 @@ enum IntentHealth {
 }
 
 """
-Preview. The evaluation an intent's status rests on: the latest one recorded since the intent was
-last published, rolled back or resumed. It describes the configuration DeviceChain holds, and says
+Preview. One recorded evaluation of an intent: what it observed of the target and what the bulk
+change it would create looks like. An evaluation records one only when what it observed differs
+from the last. As an intent's status plan, it is the latest one recorded since the intent was last
+published, rolled back or resumed. It describes the configuration DeviceChain holds, and says
 nothing of whether a device applied it. Requires intent:read.
 """
 type IntentPlan {
     """Preview. The published version that was evaluated. Requires intent:read."""
     version: Int!
+    """
+    Preview. The intent's epoch when it was evaluated: the plans of one epoch describe one published
+    version between two lifecycle changes. Requires intent:read.
+    """
+    epoch: Int!
+    """
+    Preview. True when the plan is what the intent would have done, and nothing was changed on a
+    device. Always true in this release. Requires intent:read.
+    """
+    shadow: Boolean!
     """Preview. When the evaluation began, as an RFC 3339 timestamp. Requires intent:read."""
     evaluatedAt: String!
     """
@@ -292,6 +304,107 @@ type IntentVersion {
     publishedBy: String!
     """Preview. When it was published, as an RFC 3339 timestamp. Requires intent:read."""
     createdAt: String!
+}
+
+"""Preview. Criteria for listing an intent's recorded plans. Requires intent:read."""
+input IntentPlanSearchCriteria {
+    """Preview. Page to return, starting at 1. Requires intent:read."""
+    pageNumber: Int!
+    """Preview. Records per page. Requires intent:read."""
+    pageSize: Int!
+}
+
+"""Preview. A page of an intent's recorded plans, newest first. Requires intent:read."""
+type IntentPlanSearchResults {
+    """Preview. The plans on this page. Requires intent:read."""
+    results: [IntentPlan!]!
+    """Preview. Where this page sits in the full result set. Requires intent:read."""
+    pagination: SearchResultsPagination!
+}
+
+"""Preview. How many times one code was recorded in a shadow report's window. Requires intent:read."""
+type IntentShadowCodeCount {
+    """Preview. The code. Requires intent:read."""
+    code: String!
+    """
+    Preview. How many times it was recorded in the window. Counted from the desired record: the configuration DeviceChain holds for each device, not what the device has reported.
+    Requires intent:read.
+    """
+    count: Int!
+}
+
+"""
+Preview. How long an intent held one would-be status within a shadow report's window. Requires
+intent:read.
+"""
+type IntentShadowStatusTime {
+    """
+    Preview. The state. Null for the time the intent had no status: it was a draft, suspended or
+    retired, or had not been evaluated in full since it was last published, rolled back or resumed.
+    Requires intent:read.
+    """
+    state: IntentState
+    """Preview. The status code qualifying the state, when it had one. Requires intent:read."""
+    code: String
+    """Preview. The time held, in seconds. Requires intent:read."""
+    seconds: Float!
+}
+
+"""
+Preview. What an intent's evaluations recorded over a window, summed from its recorded plans and
+its journal: what it would have done had it acted. Nothing in it was done to a device. Requires
+intent:read.
+"""
+type IntentShadowReport {
+    """
+    Preview. The start of the window measured, as an RFC 3339 timestamp: the start asked for, or
+    the intent's creation when that is later. Requires intent:read.
+    """
+    from: String!
+    """
+    Preview. The end of the window measured, exclusive, as an RFC 3339 timestamp: the end asked for,
+    or the time of the answer when that is earlier. Requires intent:read.
+    """
+    to: String!
+    """
+    Preview. The plans recorded in the window. An evaluation records one only when what it observed
+    differs from the last, and recorded plans are pruned after 90 days or beyond an intent's newest
+    5,000, so a window reaching further back counts only the plans kept. Counted from the desired record: the configuration DeviceChain holds for each device, not what the device has reported.
+    Requires intent:read.
+    """
+    plansRecorded: Int!
+    """
+    Preview. The bulk changes the intent would have created in the window: the recorded plans whose
+    next bulk change would have carried at least one device. Counted from the desired record: the configuration DeviceChain holds for each device, not what the device has reported.
+    Requires intent:read.
+    """
+    wouldBeBulkChanges: Int!
+    """
+    Preview. The devices those bulk changes would have carried, summed. Counted from the desired record: the configuration DeviceChain holds for each device, not what the device has reported.
+    Requires intent:read.
+    """
+    wouldBeLines: Int!
+    """
+    Preview. Each time the intent's would-be status became BLOCKED in the window, by status code:
+    while BLOCKED it would have created no bulk change. Most frequent first. Requires intent:read.
+    """
+    refusals: [IntentShadowCodeCount!]!
+    """
+    Preview. The time the intent held each would-be status in the window, longest first. The times
+    sum to the window measured. Requires intent:read.
+    """
+    statusTimes: [IntentShadowStatusTime!]!
+    """
+    Preview. Each change of the owner's standing recorded in the window, by the standing it changed
+    to: OWNER_QUALIFIES, OWNER_NOT_QUALIFIED or OWNER_STANDING_UNKNOWN. Most frequent first.
+    Requires intent:read.
+    """
+    ownerStandingChanges: [IntentShadowCodeCount!]!
+    """
+    Preview. How long, in seconds, the intent has been in SHADOW without a break, as of the answer.
+    Null when it is not in SHADOW. Requires intent:read.
+    """
+    shadowDwellSeconds: Float
 }
 
 """Preview. Position of a page within a search's full result set. Requires intent:read."""
@@ -451,6 +564,38 @@ type Query {
         """Preview. Which page of versions. Requires intent:read."""
         criteria: IntentVersionSearchCriteria!
     ): IntentVersionSearchResults!
+    """
+    Preview. One intent's recorded plans, newest first, of every published version. Recorded plans
+    are pruned after 90 days or beyond the intent's newest 5,000, except the one its status rests
+    on. Requires intent:read. Refused to a member limited to part of the tenant and to a service
+    token.
+    """
+    intentPlans(
+        """Preview. The intent's token. Requires intent:read."""
+        token: String!
+        """Preview. Which page of plans. Requires intent:read."""
+        criteria: IntentPlanSearchCriteria!
+    ): IntentPlanSearchResults!
+    """
+    Preview. What an intent's evaluations recorded over a window: the bulk changes it would have
+    created and the devices they would have carried, why it would not have, how long it held each
+    would-be status and how its owner's standing changed. It reads what was recorded and asks
+    device-management nothing. INVALID_WINDOW when a time does not parse or the window does not end
+    after it begins, and WINDOW_TOO_LARGE when the window holds more than 20,000 of the intent's
+    recorded status and lifecycle changes. Requires intent:read. Refused to a member limited to part
+    of the tenant and to a service token.
+    """
+    intentShadowReport(
+        """Preview. The intent's token. Requires intent:read."""
+        token: String!
+        """Preview. The start of the window, inclusive, as an RFC 3339 timestamp. Requires intent:read."""
+        from: String!
+        """
+        Preview. The end of the window, exclusive, as an RFC 3339 timestamp. Defaults to the time of
+        the answer. Requires intent:read.
+        """
+        to: String
+    ): IntentShadowReport!
     """
     Preview. Observes the target of an intent document and answers what it holds and whether the
     document is eligible to be published, without storing anything: no intent, draft or version is

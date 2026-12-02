@@ -4,7 +4,7 @@ title: Read and change intents
 
 # Read and change intents
 
-**Preview.** Read intents with `dcctl intent list`, `get TOKEN` and `versions TOKEN`, and change them with `create`, `edit`, `publish`, `rollback`, `suspend`, `resume` and `retire`. Intents are managed through GraphQL and `dcctl`, command line only. These commands require the automation area to be enabled. Intents observe and report what they would change; in this release they do not write to devices. To run the area they live in, see [Running the automation area](../deployment/automation-area.md).
+**Preview.** Read intents with `dcctl intent list`, `get TOKEN` and `versions TOKEN`, and change them with `create`, `edit`, `publish`, `rollback`, `suspend`, `resume` and `retire`. Intents are managed through GraphQL and `dcctl`, command line only. These commands require the automation area to be enabled. Intents observe and report what they would change; in this release they do not write to devices. A published intent is evaluated, and what it would change is served as its [status, plans and shadow report](#shadow-evaluation). To run the area they live in, see [Running the automation area](../deployment/automation-area.md).
 
 ## What an intent is, and is not {#what-an-intent-is}
 
@@ -13,7 +13,7 @@ An intent declares one configuration value that the devices of a published dynam
 In this release an intent:
 
 - is checked when you publish it, against the target group and against every other live intent on the same key and class;
-- is stored as `SHADOW` after publishing, where it is meant to be observed and reported on;
+- is evaluated in `SHADOW` after publishing: the automation area reads its target and records what the intent would change, without changing it;
 - does not write to devices, does not create bulk changes, and does not reach `ACTIVE`; `automationInfo` reports `activationServed: false`;
 - is read and changed by a person, never by an agent or a service token.
 
@@ -110,9 +110,32 @@ dcctl intent preview -f harbor-mode.yaml --token harbor-mode -o json --server lo
 
 `dcctl intent preview -f FILE` reads the intent file as `create` does, strictly and before signing in, and sends only its spec. Add `--token` when the file is a draft of an intent that already exists, so that intent's own published version is not counted as an overlap. The table form lists the members by declared value type, with a `not declared` row for the members whose profile does not declare the key. When the target could not be observed, each count and the declarations print as `unknown`, never as 0, and `-o json` prints them as `null`. The verdict is printed as eligibility to publish, not as a promise that publishing will succeed. A document that is not eligible is an answer, printed with its code, and the command exits normally.
 
+## Status, plans and the shadow report {#shadow-evaluation}
+
+Every 15 seconds each automation pod evaluates the published intents that are due, at most two at a time. An evaluation only reads device-management: the members of the target and what they hold for the key, whether the intent's owner could run the bulk change it would create, and whether a bulk change could start in the tenant. When what it read differs from the last evaluation, it records a **plan**: the devices by outcome and the size of the bulk change the intent would create. Nothing is sent to a device and no bulk change is created. An intent is evaluated no more often than its `reconcile.minIntervalSeconds`, and less often when its evaluations are slow.
+
+Three GraphQL reads serve what the evaluations recorded. Each needs `intent:read`; members limited to part of the tenant and service tokens are refused.
+
+- `Intent.status` is what the intent would be if it acted: a state (`SATISFIED`, `CONVERGING`, `PARTIAL` or `BLOCKED`), a code that says why when there is one, and the plan it rests on. It is null while the intent is a draft, suspended or retired, and from each publish, rollback or resume until the first evaluation after it has completed. Null never means satisfied.
+- `intentPlans(token, criteria)` lists the intent's recorded plans, newest first, across its published versions. Plans older than 90 days, or beyond the newest 5,000, are deleted, except the one the status rests on.
+- `intentShadowReport(token, from, to)` sums a window given as RFC 3339 timestamps, `from` included and `to` excluded (by default, now): the plans recorded, the bulk changes the intent would have created and the devices they would have carried, each time its status became `BLOCKED` by code, the time it held each status (the times add up to the window, and time with no status has a null state), each change of its owner's standing, and how long it has been in `SHADOW`. It reads only what was recorded and asks device-management nothing.
+
+```graphql
+query Report($token: String!, $from: String!) {
+  intent(token: $token) { lifecycle status { state code plan { memberCount driftedCount plannedLines } } }
+  intentShadowReport(token: $token, from: $from) {
+    wouldBeBulkChanges wouldBeLines
+    refusals { code count }
+    statusTimes { state code seconds }
+  }
+}
+```
+
+The `dcctl intent` commands do not print the status, the plans or the report in this release; read them through GraphQL.
+
 ## What the numbers mean {#what-the-numbers-mean}
 
-The **desired record** is the configuration DeviceChain holds for each device, not what the device has reported. A future `drifted: 0` means that record matches the intent; it does not prove devices applied it. These read commands do not serve device drift counts. Their listing totals count intent or version records, and version numbers and epoch identify revisions. Tables with totals end with `Counts are from the desired record, not from device reports.` JSON listings carry `"countBasis": "desired-record"` at the top level.
+The **desired record** is the configuration DeviceChain holds for each device, not what the device has reported. A `driftedCount` of 0 means that record matches the intent; it does not prove devices applied it. The `dcctl intent` commands print no device counts; `Intent.status`, `intentPlans` and `intentShadowReport` serve them through GraphQL, and each count's description says it is counted from the desired record. Their listing totals count intent or version records, and version numbers and epoch identify revisions. Tables with totals end with `Counts are from the desired record, not from device reports.` JSON listings carry `"countBasis": "desired-record"` at the top level.
 
 ## Author and publish through GraphQL {#author-and-publish}
 
@@ -163,6 +186,8 @@ Two live intents may not hold the same configuration key on the same class for a
 | `DEPENDENCY_UNAVAILABLE` | device-management gave no usable answer, or the publish deadline passed. Nothing was written. During an upgrade, publish again once it has finished. |
 | `BOUNDARY_NOT_HELD` | The area cannot show that the message broker refuses an anonymous client. Every mutation except `suspendIntent` and `retireIntent` is refused until it can. |
 | `AGENT_NOT_PERMITTED` | An agent or a service token tried to change an intent. Sign in as a person. |
+| `INVALID_WINDOW` | A shadow report's `from` or `to` is not an RFC 3339 timestamp, or the window does not end after it begins. |
+| `WINDOW_TOO_LARGE` | The report's window holds more than 20,000 of the intent's recorded status and lifecycle changes. Ask for a shorter window. |
 
 An intent that reaches `SHADOW` is not acting on devices in this release, and `lifecycle` never becomes `ACTIVE`.
 
