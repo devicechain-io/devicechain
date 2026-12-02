@@ -1529,8 +1529,16 @@ s5a_role_lost() {
   stage_end S5a
 }
 
+# draft_answers: the area answers the DRAFT read at all (any digest). A pod that has just turned Ready can
+# still be fetching its first service token, and its first answers are refusals.
+draft_answers() { [[ -n "$(draft_digest "$tenant_a" intent-rig-draft)" ]]; }
+
 judge_repaired() { # R2a-d, R2e, R2f, R3, R4a, R4b each their own judge (hack/lib/area-rig.sh)
   local id
+  # Bounded, and only for an ANSWER: R4a still judges the digest read below, and a read that never answers
+  # leaves it empty, which R4a refuses.
+  local t=0
+  until draft_answers || ((t >= 90)); do sleep 5; t=$((t + 5)); done
   area_repair_gather "$tenant_a" intent-rig-draft "$(cat "$state_dir/saved/draft-digest")"
   for id in "${AREA_REPAIR_IDS[@]}"; do
     green "$(area_repair_label "$id")" area_repair_judgement "$id"
