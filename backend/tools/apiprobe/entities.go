@@ -1301,6 +1301,35 @@ var entities = []entity{
 			}}
 		},
 	},
+	{
+		// Depends on: entity-group (the STATIC one) and entity-group-member, which gives it
+		// the one device a snapshot of it then holds. A fleet target snapshot is that group's
+		// devices frozen with their identity; the create walks the group and returns only
+		// when the whole set is stored, so there is no After step to settle.
+		//
+		// 🔑 createdAt and expiresAt are not selected: a timestamp cannot be compared across
+		// a create response and a read-back (see timestampFieldsThatRoundTrip). What must
+		// not change across an upgrade is which group it froze, how many devices it holds
+		// and that it is complete.
+		//
+		// ⚠️ A SNAPSHOT EXPIRES A DAY AFTER IT IS CREATED, BY DESIGN. A receipt verified
+		// more than 24 hours after its seed reads this row as missing, and that is the
+		// snapshot expiring, not the upgrade losing it. Every drill this tool runs verifies
+		// within hours of seeding; one that does not must re-seed first.
+		Name:     "fleet-target-snapshot",
+		Area:     "device-management",
+		Mutation: "createFleetTargetSnapshot",
+		Input:    "FleetTargetSnapshotRequest!",
+		Read:     "fleetTargetSnapshot",
+		Single:   true,
+		Fields:   "token groupToken groupVersion deviceCount complete",
+		Vars: func(s *state) map[string]any {
+			return map[string]any{"req": map[string]any{
+				"token":      s.tok("fleet-target-snapshot"),
+				"groupToken": s.tokens["entity-group"],
+			}}
+		},
+	},
 
 	// ---- command-delivery -------------------------------------------------
 	{
@@ -1835,7 +1864,7 @@ func otherWrites() int {
 	return len(seen)
 }
 
-const tenantCreateMutations = 37
+const tenantCreateMutations = 38
 
 // tenantPublishMutations is the same claim for publishes, measured the same way by
 // TestThePublishDenominatorMatchesTheSchemas. Separate from the count above because
