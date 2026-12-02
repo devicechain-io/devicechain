@@ -1,0 +1,51 @@
+﻿test_basic FAIL
+    AssertionError: {3: <mqtt.formats.MQTTV5.MQTTV5.Publishes object at 0x7ed72eca8a40>, 4: <mqtt.formats.MQTTV5.MQTTV5.Publishes object at 0x7ed72ebc2180>}
+test_retained_message FAIL
+    ConnectionResetError: [Errno 104] Connection reset by peer
+test_will_message FAIL
+    AssertionError: connect was Connacks(fh.DUP=False, fh.QoS=0, fh.RETAIN=False, Session present=False, ReturnCode=Implementation specific error, properties=[ReasonString : will messages are not implemented by this front end])
+test_zero_length_clientid PASS
+    AssertionError
+test_offline_message_queueing FAIL
+    AssertionError: {2: <mqtt.formats.MQTTV5.MQTTV5.Publishes object at 0x7dbd3370fbc0>, 3: <mqtt.formats.MQTTV5.MQTTV5.Publishes object at 0x7dbd33784ec0>}
+test_overlapping_subscriptions FAIL
+    AssertionError: False is not true : []
+test_keepalive FAIL
+    AssertionError: connect was Connacks(fh.DUP=False, fh.QoS=0, fh.RETAIN=False, Session present=False, ReturnCode=Implementation specific error, properties=[ReasonString : will messages are not implemented by this front end])
+test_redelivery_on_reconnect FAIL
+    AssertionError: length should be 2: []
+test_subscribe_failure FAIL
+    AssertionError: return code should be 0x80 [(2, [<mqtt.formats.MQTTV5.MQTTV5.ReasonCodes object at 0x727b235e1700>])]
+test_dollar_topics PASS
+test_unsubscribe PASS
+test_session_expiry FAIL
+    AssertionError: False != True
+test_user_properties HANG
+test_payload_format HANG
+test_publication_expiry FAIL
+    AssertionError: 0 != 2 : []
+test_subscribe_options FAIL
+    AssertionError: Lists differ: [('TopicA', b'noLocal test', 1, False, 1, [61 chars]60>)] != []
+test_assigned_clientid FAIL
+    AssertionError: connect was Connacks(fh.DUP=False, fh.QoS=0, fh.RETAIN=False, Session present=False, ReturnCode=Client identifier not valid, properties=[])
+test_subscribe_identifiers FAIL
+    AttributeError: 'Properties' object has no attribute 'SubscriptionIdentifier'
+test_request_response FAIL
+    AttributeError: 'Properties' object has no attribute 'ResponseTopic'
+test_client_topic_alias PASS
+test_server_topic_alias FAIL
+    AssertionError: 1 != 3 : [('TopicA', b'topic alias 1', 1, False, 1, <mqtt.formats.MQTTV5.MQTTV5.Properties object at 0x7c7ce1a774a0>)]
+test_maximum_packet_size FAIL
+    AssertionError: 2 != 1 : [('TopicA', b'................................', 1, False, 1, <mqtt.formats.MQTTV5.MQTTV5.Properties object at 0x734c6e719c70>), ('TopicA', b'................................................................', 1, False, 2, <mqtt.formats.MQTTV5.MQTTV5.Properties object at 0x734c6d9f34d0>)]
+test_server_keep_alive FAIL
+    AssertionError: False is not true
+test_flow_control1 FAIL
+    AssertionError: 3 != 4
+test_flow_control2 FAIL
+    AssertionError: 155 != 147 : 155
+test_will_delay FAIL
+    AssertionError: connect was Connacks(fh.DUP=False, fh.QoS=0, fh.RETAIN=False, Session present=False, ReturnCode=Implementation specific error, properties=[ReasonString : will messages are not implemented by this front end])
+test_shared_subscriptions FAIL
+    ERROR 20261202 210351 mqtt-client call: unexpected exception (<class 'AssertionError'>, AssertionError('[MQTT5-3.9.3-2] return code in QoS must be 0, 1, 2 or 0x80'), <traceback object at 0x790218d0e3c0>)
+    ERROR 20261202 210351 mqtt-client call: unexpected exception (<class 'AssertionError'>, AssertionError('[MQTT5-3.9.3-2] return code in QoS must be 0, 1, 2 or 0x80'), <traceback object at 0x790218d0e3c0>)
+SUMMARY pass=4 fail=21 hang=2
