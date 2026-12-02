@@ -29,7 +29,7 @@ dcctl [command]
 * [dcctl config-schema](#dcctl-config-schema)	 - Print this release's instance configuration JSON Schema
 * [dcctl dead-letters](#dcctl-dead-letters)	 - Inspect work the platform accepted and then gave up on
 * [dcctl destroy](#dcctl-destroy)	 - Destroy a DeviceChain instance
-* [dcctl device](#dcctl-device)	 - Act as a device
+* [dcctl device](#dcctl-device)	 - Register a device or inspect its credentials
 * [dcctl disable-area](#dcctl-disable-area)	 - Turn off an area-bound functional area on a running instance, keeping its data
 * [dcctl doctor](#dcctl-doctor)	 - Check the automation area's boundary on an instance (Preview)
 * [dcctl enable-area](#dcctl-enable-area)	 - Turn on a functional area on a running instance
@@ -1369,14 +1369,11 @@ dcctl destroy <provider> <instance> [flags]
 
 ## dcctl device {#dcctl-device}
 
-Act as a device
+Register a device or inspect its credentials
 
 ### Synopsis
 
-Commands that play a device against the platform, from a workstation.
-
-They exist to try a flow end to end before firmware does it, and to enroll a device by hand;
-they are not how an operator manages devices (that is the console and the API).
+Register a device from a workstation, or inspect its credentials as a tenant operator.
 
 ### Options
 
@@ -1387,7 +1384,36 @@ they are not how an operator manages devices (that is the console and the API).
 ### SEE ALSO
 
 * [dcctl](#dcctl)	 - DeviceChain CLI
+* [dcctl device credentials](#dcctl-device-credentials)	 - Show a device's credentials and certificate renewal history as JSON
 * [dcctl device register](#dcctl-device-register)	 - Register a device through a provisioning profile, as the device would
+
+## dcctl device credentials {#dcctl-device-credentials}
+
+Show a device's credentials and certificate renewal history as JSON
+
+```
+dcctl device credentials DEVICE_TOKEN [flags]
+```
+
+### Options
+
+```
+      --before-renewal string   show renewals older than this renewal ID
+      --email string            tenant identity with device:write
+  -h, --help                    help for credentials
+  -i, --instance string         instance id: when --server is not given, the host (and TLS setting, unless --tls is given) the instance was declared with is used, read from its declaration on the cluster
+      --otp string              one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
+      --page int32              credentials page number (default 1)
+      --page-size int32         maximum entries per list (default 100)
+      --password string         password for the tenant identity
+  -s, --server string           instance host for platform API calls (default "localhost")
+  -t, --tenant string           tenant that owns the device
+      --tls                     use HTTPS for platform endpoints (default true)
+```
+
+### SEE ALSO
+
+* [dcctl device](#dcctl-device)	 - Register a device or inspect its credentials
 
 ## dcctl device register {#dcctl-device-register}
 
@@ -1459,7 +1485,7 @@ dcctl device register [flags]
 
 ### SEE ALSO
 
-* [dcctl device](#dcctl-device)	 - Act as a device
+* [dcctl device](#dcctl-device)	 - Register a device or inspect its credentials
 
 ## dcctl disable-area {#dcctl-disable-area}
 

@@ -312,6 +312,8 @@ func (c *CalloutResponder) unknownX509Pin(ctx context.Context, req jwt.Authoriza
 		outcome = x509ResultJitAdopted
 	case model.ProvisionReplayed:
 		outcome = x509ResultJitReplayed
+	case model.ProvisionRenewed:
+		outcome = x509ResultJitRenewed
 	default:
 		log.Error().Str("tenant", tenant).Str("outcome", string(res.Outcome)).Msg("Auth-callout got an unknown registration outcome.")
 		return nil, x509ResultError

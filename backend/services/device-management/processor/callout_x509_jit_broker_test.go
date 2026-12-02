@@ -10,6 +10,7 @@ import (
 	"crypto/rand"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"errors"
 	"fmt"
 	"math/big"
 	"sync"
@@ -309,6 +310,53 @@ func TestX509JitRegistersOnTheWireAndThenConnectsPinned(t *testing.T) {
 }
 
 // The session a registered device is granted is clamped to its chain like a pinned one.
+func TestX509RenewalFollowsConnectGrant(t *testing.T) {
+	for _, refuseGrant := range []bool{false, true} {
+		name := "accepted"
+		if refuseGrant {
+			name = "fenced then retried"
+		}
+		t.Run(name, func(t *testing.T) {
+			r := newJitRig(t, jitRigOpts{})
+			require.NoError(t, r.api.RDB.Database.AutoMigrate(&model.DeviceCertificateRenewal{}))
+			enabled := true
+			optIn := dcgraphql.OptionalBool{Set: true, Value: &enabled}
+			_, err := r.api.UpdateProvisioningProfile(r.ctx, r.profile, &model.ProvisioningProfileUpdateRequest{
+				X509RenewalEnabled: optIn, X509RetireOnFirstUse: optIn,
+			})
+			require.NoError(t, err)
+			const cn = "renew-on-connect"
+			first := r.ca.simDevice(t, cn, time.Hour)
+			id := r.clientID(cn)
+			r.grants(x509ResultJitCreated, id, first)
+
+			tmpl := *first.cert
+			tmpl.SerialNumber = new(big.Int).Add(tmpl.SerialNumber, big.NewInt(1))
+			tmpl.NotAfter = tmpl.NotAfter.Add(time.Hour)
+			der, err := x509.CreateCertificate(rand.Reader, &tmpl, r.ca.cert, &first.key.PublicKey, r.ca.key)
+			require.NoError(t, err)
+			cert, err := x509.ParseCertificate(der)
+			require.NoError(t, err)
+			next := &testCert{cert: cert, key: first.key}
+			if refuseGrant {
+				grantFence := r.resp.tenantFenced
+				r.resp.tenantFenced = func(context.Context, string) error { return errors.New("fenced for this grant") }
+				token, refusal := r.authorize(id, next)
+				r.resp.tenantFenced = grantFence
+				require.Empty(t, token)
+				require.NotEmpty(t, refusal)
+				require.EqualValues(t, 2, r.rows().credentials, "a refused grant leaves both pins")
+				r.grants(x509ResultOK, id, first)
+				r.grants(x509ResultOK, id, next)
+			} else {
+				r.grants(x509ResultJitRenewed, id, next)
+			}
+			require.EqualValues(t, 1, r.rows().credentials)
+			r.refuses(jitResultForCode(model.ProvisioningCodeAlreadyProvisioned), id, first)
+		})
+	}
+}
+
 func TestX509JitSessionIsClampedToTheCertificate(t *testing.T) {
 	r := newJitRig(t, jitRigOpts{})
 	leaf := r.ca.simDevice(t, "SN-CLAMP", 2*time.Hour)

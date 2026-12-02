@@ -220,6 +220,8 @@ const (
 	// ProvisionReplayed: the device already held this profile's credential and presented the same
 	// material again. Nothing was written.
 	ProvisionReplayed ProvisionOutcome = "REPLAYED"
+	// ProvisionRenewed: a replacement certificate was pinned on an existing device.
+	ProvisionRenewed ProvisionOutcome = "RENEWED"
 )
 
 // ProvisionRequest is one registration, after the profile has been authenticated.
@@ -269,8 +271,8 @@ func ProvisionedDeviceToken(externalId string) string {
 //
 // # What it decides
 //
-// A known device is judged by these steps in order, and the FIRST that matches is the answer.
-// Every refusal comes before any write:
+// Absent certificate renewal, a known device is judged by these steps in order.
+// The first match decides the result:
 //
 //  1. the device is disabled                                    -> ErrProvisioningDeviceDisabled
 //  2. its type is not the profile's                             -> ErrProvisioningTypeMismatch
@@ -282,6 +284,9 @@ func ProvisionedDeviceToken(externalId string) string {
 //     differs, or any other credential                          -> ErrProvisioningAlreadyProvisioned
 //  7. it holds no credential and the profile is at maxDevices   -> ErrProvisioningLimitExceeded
 //  8. otherwise                                                 -> ADOPTED
+//
+// Opted-in certificate profiles apply the renewal decision after steps 1 to 3. Every refusal
+// leaves the device and its credentials as they were.
 //
 // A device that does not exist is a 404 under CHECK_PRE_PROVISIONED, and under ALLOW_NEW is
 // created (at the cap, ErrProvisioningLimitExceeded), earmarked for the profile and of its type.
@@ -359,7 +364,7 @@ func (api *Api) ProvisionDevice(ctx context.Context, request *ProvisionRequest) 
 		return result, nil
 	}
 
-	// CREATED and ADOPTED are audited, once each. A REPLAYED is counter-only: a device that
+	// CREATED, ADOPTED and RENEWED are audited, once each. A REPLAYED is counter-only: a device that
 	// retries on a lost response or reboots in a loop must not fill the journal, and a replay
 	// changes nothing. The audit write is best-effort, like every authentication event.
 	if aerr := api.RDB.RecordAuthEventLabeled(ctx, "device.provision."+strings.ToLower(string(done.outcome)),
@@ -513,8 +518,18 @@ func (api *Api) decideKnownDevice(ctx context.Context, tx *gorm.DB, tenant strin
 	}
 
 	var held []DeviceCredential
-	if err := tx.Where("device_id = ?", device.ID).Order("id ASC").Find(&held).Error; err != nil {
+	query := tx.Where("device_id = ?", device.ID).Order("id ASC")
+	renewal := request.Certificate != nil && profile.X509RenewalEnabled
+	if renewal {
+		// A credential edit may hold a pin before asking for an anchor share lock.
+		// Fail this attempt on contention rather than wait on a lock in that order.
+		query = query.Clauses(clause.Locking{Strength: "UPDATE", Options: "NOWAIT"})
+	}
+	if err := query.Find(&held).Error; err != nil {
 		return nil, err
+	}
+	if renewal {
+		return api.decideX509Renewal(tx, profile, device, request, held)
 	}
 	now := time.Now()
 	var live []DeviceCredential
@@ -617,7 +632,8 @@ func createProvisionedDevice(tx *gorm.DB, profile *ProvisioningProfile, request 
 func (api *Api) insertProvisionedCredential(tx *gorm.DB, profile *ProvisioningProfile, device *Device,
 	request *ProvisionRequest) error {
 	if request.Certificate != nil {
-		return insertCertificateCredential(tx, profile, device, request)
+		_, err := insertCertificateCredential(tx, profile, device, request, false)
+		return err
 	}
 	cred, err := buildDeviceCredential(api.DeviceSecretKey, device, &DeviceCredentialCreateRequest{
 		Token:          core.DeriveDeviceToken(request.ExternalId, provisionedCredentialTokenPrefix),

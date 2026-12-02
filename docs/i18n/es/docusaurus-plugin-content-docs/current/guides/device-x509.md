@@ -7,7 +7,7 @@ title: Conectar con un certificado
 
 Un dispositivo puede autenticarse en el broker de la plataforma con un certificado de cliente X.509 en lugar de un token o una contraseña. Esta guía te lleva de una autoridad certificadora (CA) a un dispositivo que publica su primer evento, y muestra las dos formas en que un certificado puede convertirse en dispositivo: una **credencial fijada** que creas para un dispositivo que ya existe, y un **perfil de certificado** que registra dispositivos la primera vez que se conectan.
 
-Cómo decide la plataforma confiar en un certificado, y dónde se detiene esa confianza, está en [Identidad por certificado](../concepts/device-certificates.md). Lee sus [límites](../concepts/device-certificates.md#not-supported) antes de planificar una flota con esto: no hay descarga de CRL (las listas se suben), OCSP es una comprobación opcional por ancla y desactivada por defecto, las CA con restricciones de nombre se rechazan, y la renovación todavía no está disponible.
+Cómo decide la plataforma confiar en un certificado, y dónde se detiene esa confianza, está en [Identidad por certificado](../concepts/device-certificates.md). Lee sus [límites](../concepts/device-certificates.md#not-supported) antes de planificar una flota con esto: no hay descarga de CRL (las listas se suben), OCSP es una comprobación opcional por ancla y desactivada por defecto, las CA con restricciones de nombre se rechazan.
 
 :::note Estado
 Disponible por MQTT en el broker de la plataforma. HTTP y LwM2M no aceptan certificados de cliente.
@@ -120,7 +120,7 @@ La plataforma verifica la cadena al crear la credencial y rechaza una que no pod
 2. Fija `maxDevices`. Con `ALLOW_NEW`, cualquier certificado que emita la CA del ancla con un nombre común que ningún dispositivo haya usado registra un dispositivo nuevo, así que el tope y un ancla estrecha son lo que acota el daño de un error.
 3. Pon en marcha la flota. La primera vez que un dispositivo se conecta, la plataforma lo crea con el nombre común del certificado como id externo, le fija el certificado y lo deja entrar. Las conexiones posteriores usan la huella fijada.
 
-El token del dispositivo se deriva de su nombre común, lo que importa para el client id de abajo. El registro en la primera conexión solo crea dispositivos nuevos. Un dispositivo que creaste y reservaste para el perfil todavía no puede registrarse por certificado, ni tampoco uno cuyo aprovisionamiento se restableció; dales una credencial fijada (opción A). Un dispositivo que tiene un certificado y luego presenta otro distinto se rechaza hasta que haya renovación, así que añade antes el certificado nuevo como credencial fijada.
+El token del dispositivo se deriva de su nombre común, lo que importa para el client id de abajo. El registro en la primera conexión solo crea dispositivos nuevos. Un dispositivo que creaste y reservaste para el perfil todavía no puede registrarse por certificado, ni tampoco uno cuyo aprovisionamiento se restableció; dales una credencial fijada (opción A). Para dispositivos existentes, consulta [cómo renovar](#renewal).
 
 ## Conectar {#connect}
 
@@ -189,8 +189,18 @@ Como en todos los rechazos de dispositivos, el dispositivo solo ve el código de
 ## Reintentos y vigencias {#lifetimes}
 
 - **Reintenta con espera creciente.** Un dispositivo rechazado con `jit_rate_limited` o `jit_busy` no está equivocado; MQTT no tiene forma de decir «inténtalo más tarde». Reintenta con espera exponencial y jitter completo, para que una tirada de fábrica no machaque el broker.
-- **La sesión termina en la primera caducidad.** La plataforma cierra la sesión cuando caduca el primer certificado de la cadena, sin margen. Renueva antes y reconéctate con el certificado nuevo. Hasta que haya renovación, un dispositivo necesita el certificado nuevo fijado como segunda credencial (opción A) antes de que caduque el anterior.
+- **La sesión termina en la primera caducidad.** La plataforma cierra la sesión cuando caduca el primer certificado de la cadena. El margen de renovación solo afecta a si la credencial anterior puede autorizar un reemplazo.
 - **Un margen de 5 minutos** cubre un certificado emitido hace un momento para un dispositivo cuyo reloj va algo atrasado.
+
+## Renovar un certificado en el mismo dispositivo {#renewal}
+
+Establece `x509RenewalEnabled` en `true` en el perfil de aprovisionamiento por certificado mediante GraphQL. Emite un certificado de cliente con el mismo nombre común y la misma clave pública, bajo la misma ancla de confianza y con una fecha de caducidad de la cadena posterior. Vuelve a conectarte por MQTT con el mismo ID de cliente y el nuevo certificado. La renovación añade una credencial fijada al dispositivo original y se cuenta como `jit_renewed` si se autoriza la conexión de renovación.
+
+La credencial anterior caduca en la fecha prevista de forma predeterminada. Usa `x509RetireOnFirstUse` para retirarla cuando el servicio de autenticación conceda la primera sesión con la nueva credencial. La retirada anticipada programa el cierre de las sesiones del dispositivo en el broker, por lo que puede ser necesario volver a conectar con el nuevo certificado. `x509RenewalGraceSeconds` vale cero de forma predeterminada y permite un margen de hasta siete días tras la caducidad. Una credencial deshabilitada o revocada no puede autorizar la renovación. Las revocaciones manuales y las CRL se aplican a ambos certificados.
+
+[Fija un certificado manualmente](#pinned) para cambiar la clave o el ancla, o si el ancla usa OCSP. Cada dispositivo puede tener hasta tres certificados fijados. Durante una actualización gradual, un pod v1.11 puede usar un certificado ya fijado y rechaza los reemplazos que aún no se hayan fijado.
+
+Usa `deviceCredentials` y `deviceCertificateRenewals` en GraphQL, o `dcctl device credentials DEVICE_TOKEN`, para consultar las credenciales y el historial de renovaciones. Estas consultas requieren `device:write`.
 
 ## Conectar desde el SDK de C# {#csharp-sdk}
 
@@ -232,7 +242,7 @@ El simulador representa dispositivos con certificado: `dc-simulator --x509` crea
 
 - **Sin descarga de CRL; OCSP es opcional y limitado.** Sube la lista de revocación de una CA al ancla de confianza, o revoca un certificado por huella; ambas cosas lo rechazan desde su siguiente conexión y además terminan las sesiones abiertas que afecta (comprueba `sessionsEnded` en el resultado). Una revocación de CA reconecta a todos los dispositivos del ancla. Para detener un dispositivo sin revocar un certificado, deshabilita su credencial (o el dispositivo, o el ancla). Un ancla también puede consultar al respondedor OCSP del certificado en la conexión (`ocspMode` con `ENFORCE_KNOWN` o `REQUIRE_CURRENT`; el valor por defecto es `OFF`, y el interruptor de la instancia `deviceManagement.callout.ocsp.enabled` está desactivado hasta que un operador lo active). Una respuesta revocada rechaza esa conexión, pero todavía no termina las sesiones abiertas ni actualiza el almacén de revocaciones, y no hay actualización en segundo plano. Consulta [Revocación](../concepts/device-certificates.md#revocation).
 - **Una CA con restricciones de nombre se rechaza.** El ancla de confianza es el límite de la identidad.
-- **Sin renovación de un dispositivo registrado presentando un certificado nuevo, ni adopción de un dispositivo restablecido.** Todavía no está disponible.
+- **Adopción después de un restablecimiento.** Usa un certificado fijado para restaurar el acceso.
 - **Sin certificados por HTTP ni LwM2M.**
 
 La [página de conceptos](../concepts/device-certificates.md#not-supported) explica por qué. Para el lado del broker, incluido lo que cambia al actualizar una instancia existente, consulta [Autenticación por certificado](../deployment/device-certificates.md).

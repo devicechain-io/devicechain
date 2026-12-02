@@ -162,6 +162,10 @@ ALTER TABLE ONLY "device-management".device_aliases
 ALTER TABLE ONLY "device-management".device_aliases
  ADD CONSTRAINT fk_device_aliases_device FOREIGN KEY (device_id) REFERENCES "device-management".devices(id) ON DELETE CASCADE;
 ALTER TABLE ONLY "device-management".device_aliases ALTER COLUMN id SET DEFAULT nextval('"device-management".device_aliases_id_seq'::regclass);
+ALTER TABLE ONLY "device-management".device_certificate_renewals
+ ADD CONSTRAINT device_certificate_renewals_pkey PRIMARY KEY (id);
+ALTER TABLE ONLY "device-management".device_certificate_renewals
+ ADD CONSTRAINT fk_device_certificate_renewals_device FOREIGN KEY (device_id) REFERENCES "device-management".devices(id) ON DELETE CASCADE;
 ALTER TABLE ONLY "device-management".device_claims
  ADD CONSTRAINT device_claims_pkey PRIMARY KEY (id);
 ALTER TABLE ONLY "device-management".device_claims ALTER COLUMN id SET DEFAULT nextval('"device-management".device_claims_id_seq'::regclass);
@@ -559,6 +563,7 @@ CREATE INDEX idx_automation_review_break_glass_tenant_id ON "device-management".
 CREATE INDEX idx_automation_review_break_glass_txid ON "device-management".automation_review_break_glass USING btree (txid);
 CREATE INDEX idx_configuration_reports_tenant_created ON "device-management".device_configuration_reports USING btree (tenant_id, created_at);
 CREATE INDEX idx_control_claims_live_scope ON "device-management".control_claims USING btree (tenant_id, scope_kind, scope_ref) WHERE (released_at IS NULL);
+CREATE INDEX idx_device_certificate_renewals_device ON "device-management".device_certificate_renewals USING btree (device_id, tenant_id, id DESC);
 CREATE INDEX idx_device_credentials_provisioning_profile ON "device-management".device_credentials USING btree (provisioning_profile_id) WHERE (provisioning_profile_id IS NOT NULL);
 CREATE INDEX idx_device_credentials_trust_anchor ON "device-management".device_credentials USING btree (trust_anchor_id) WHERE (trust_anchor_id IS NOT NULL);
 CREATE INDEX idx_devices_device_type ON "device-management".devices USING btree (tenant_id, device_type_id) WHERE (deleted_at IS NULL);
@@ -1464,6 +1469,21 @@ CREATE TABLE "device-management".device_aliases (
  scheme character varying(70) NOT NULL,
  value character varying(128) NOT NULL
 );
+CREATE TABLE "device-management".device_certificate_renewals (
+ id bigint NOT NULL,
+ tenant_id character varying(128) NOT NULL,
+ device_id bigint NOT NULL,
+ predecessor_credential_id bigint NOT NULL,
+ predecessor_token character varying(128) NOT NULL,
+ replacement_token character varying(128) NOT NULL,
+ predecessor_fingerprint character varying(64) NOT NULL,
+ replacement_fingerprint character varying(64) NOT NULL,
+ predecessor_expires_at timestamp with time zone NOT NULL,
+ created_at timestamp with time zone NOT NULL,
+ retire_on_first_use boolean NOT NULL,
+ first_used_at timestamp with time zone,
+ retired_at timestamp with time zone
+);
 CREATE TABLE "device-management".device_claims (
  id bigint NOT NULL,
  created_at timestamp with time zone,
@@ -1546,7 +1566,8 @@ CREATE TABLE "device-management".device_credentials (
  secret_digest character varying(128),
  provisioning_profile_id bigint,
  trust_anchor_id bigint,
- certificate_pem text
+ certificate_pem text,
+ certificate_renewal_pending boolean DEFAULT false NOT NULL
 );
 CREATE TABLE "device-management".device_management_migrations (
  id character varying(255) NOT NULL
@@ -2214,7 +2235,10 @@ CREATE TABLE "device-management".provisioning_profiles (
  provision_secret_digest character varying(128),
  max_devices integer,
  provision_secret_issued boolean DEFAULT false NOT NULL,
- trust_anchor_id bigint
+ trust_anchor_id bigint,
+ x509_renewal_enabled boolean DEFAULT false NOT NULL,
+ x509_renewal_grace_seconds integer DEFAULT 0 NOT NULL,
+ x509_retire_on_first_use boolean DEFAULT false NOT NULL
 );
 CREATE TABLE "device-management".purged_tenants (
  token character varying(128) NOT NULL,
@@ -2282,6 +2306,7 @@ CREATE UNIQUE INDEX uix_dcs_device ON "device-management".device_configuration_s
 CREATE UNIQUE INDEX uix_detection_rules_tenant_token ON "device-management".detection_rules USING btree (tenant_id, token) WHERE (deleted_at IS NULL);
 CREATE UNIQUE INDEX uix_device_aliases_device_scheme ON "device-management".device_aliases USING btree (device_id, scheme);
 CREATE UNIQUE INDEX uix_device_aliases_tenant_scheme_value ON "device-management".device_aliases USING btree (tenant_id, scheme, value);
+CREATE UNIQUE INDEX uix_device_certificate_renewals_predecessor ON "device-management".device_certificate_renewals USING btree (predecessor_credential_id);
 CREATE UNIQUE INDEX uix_device_credentials_tenant_token ON "device-management".device_credentials USING btree (tenant_id, token) WHERE (deleted_at IS NULL);
 CREATE UNIQUE INDEX uix_device_profile_versions_profile_version ON "device-management".device_profile_versions USING btree (device_profile_id, version);
 CREATE UNIQUE INDEX uix_device_profiles_tenant_token ON "device-management".device_profiles USING btree (tenant_id, token) WHERE (deleted_at IS NULL);

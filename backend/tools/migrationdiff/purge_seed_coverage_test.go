@@ -126,6 +126,7 @@ var purgeSeedExemptions = map[string]string{
 	"device-management.detection_rule_scope_refs":                representedTenantPredicate,
 	"device-management.detection_rules":                          representedTenantPredicate,
 	"device-management.device_aliases":                           representedTenantPredicate,
+	"device-management.device_certificate_renewals":              "Tenant-column erasure is represented by devices. The device foreign key also cascades its renewal history.",
 	"device-management.device_claims":                            representedTenantPredicate,
 	"device-management.device_configuration_reports":             representedTenantPredicate,
 	"device-management.device_configuration_revisions":           representedTenantPredicate,

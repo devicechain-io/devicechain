@@ -1357,16 +1357,19 @@ func provisioningProfileFamily() putest.Family[*Api] {
 			rows, err := api.ProvisioningProfilesByToken(ctx, []string{"pp-1"})
 			e := requireOne(t, "provisioning profile", rows, err)
 			return map[string]string{
-				"name":             nullStr(e.Name),
-				"description":      nullStr(e.Description),
-				"provisionKey":     e.ProvisionKey,
-				"maxDevices":       nullIntPtrStr(e.MaxDevices),
-				"strategy":         e.Strategy,
-				"deviceTypeToken":  refTokenOf(t, e.DeviceType == nil, func() string { return e.DeviceType.Token }),
-				"enabled":          boolStr(e.Enabled),
-				"expiresAt":        nullTimeStr(e.ExpiresAt),
-				"metadata":         jsonStr(e.Metadata),
-				"trustAnchorToken": anchorTokenOf(t, api, ctx, e.TrustAnchorId),
+				"name":                    nullStr(e.Name),
+				"description":             nullStr(e.Description),
+				"provisionKey":            e.ProvisionKey,
+				"maxDevices":              nullIntPtrStr(e.MaxDevices),
+				"strategy":                e.Strategy,
+				"deviceTypeToken":         refTokenOf(t, e.DeviceType == nil, func() string { return e.DeviceType.Token }),
+				"enabled":                 boolStr(e.Enabled),
+				"expiresAt":               nullTimeStr(e.ExpiresAt),
+				"metadata":                jsonStr(e.Metadata),
+				"trustAnchorToken":        anchorTokenOf(t, api, ctx, e.TrustAnchorId),
+				"x509RenewalEnabled":      boolStr(e.X509RenewalEnabled),
+				"x509RenewalGraceSeconds": putest.IntString(e.X509RenewalGraceSeconds),
+				"x509RetireOnFirstUse":    boolStr(e.X509RetireOnFirstUse),
 			}
 		},
 		NewRequest: func() any { return new(ProvisioningProfileUpdateRequest) },
@@ -1395,6 +1398,23 @@ func provisioningProfileFamily() putest.Family[*Api] {
 				func(r *ProvisioningProfileUpdateRequest) *dcgraphql.OptionalString { return &r.Metadata }),
 			putest.RequiredRefField("trustAnchorToken", "anchor-a", "anchor-b",
 				func(r *ProvisioningProfileUpdateRequest) *dcgraphql.OptionalString { return &r.TrustAnchorToken }),
+			putest.RequiredBoolField("x509RenewalEnabled", false,
+				func(r *ProvisioningProfileUpdateRequest) *dcgraphql.OptionalBool { return &r.X509RenewalEnabled }),
+			{
+				Name: "x509RenewalGraceSeconds", Seeded: "0", Replace: "120", Kind: putest.RequiredValue,
+				Set: func(req any, value string) {
+					seconds, err := strconv.ParseInt(value, 10, 32)
+					if err != nil {
+						panic(err)
+					}
+					req.(*ProvisioningProfileUpdateRequest).X509RenewalGraceSeconds = dcgraphql.OptionalInt32Of(int32(seconds))
+				},
+				SetNull: func(req any) {
+					req.(*ProvisioningProfileUpdateRequest).X509RenewalGraceSeconds = dcgraphql.ClearedInt32()
+				},
+			},
+			putest.RequiredBoolField("x509RetireOnFirstUse", false,
+				func(r *ProvisioningProfileUpdateRequest) *dcgraphql.OptionalBool { return &r.X509RetireOnFirstUse }),
 		},
 	}
 }

@@ -588,6 +588,7 @@ type DeviceManagementApi interface {
 	// AuthenticateDeviceConnect it is never answered from memory. What it returns is NOT
 	// authenticated until the caller has verified the presented chain to the anchor.
 	ResolveX509Connect(ctx context.Context, fingerprint string, now time.Time) (*X509Connect, error)
+	CompleteX509Renewal(ctx context.Context, found *X509Connect, verified *x509trust.Verified, now time.Time) error
 	// ResolveX509Revocation reads what the connect's trust anchor knows about the identities on
 	// the verified paths, for x509trust.Verified.ApplyRevocation. Never answered from memory, for
 	// the reason ResolveX509Connect is not: a cached "not revoked" outlives the revocation. Any

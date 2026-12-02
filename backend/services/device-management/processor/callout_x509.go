@@ -293,6 +293,18 @@ func (c *CalloutResponder) grantX509(ctx context.Context, req jwt.AuthorizationR
 	userJWT, why := c.grantSession(ctx, req, tenant, device)
 	switch why {
 	case grantGranted:
+		if found.RenewalPending {
+			if err := c.api.CompleteX509Renewal(ctx, found, verified, c.now()); err != nil {
+				if errors.Is(err, model.ErrCredentialRevoked) {
+					return c.refuseX509(obs, x509ResultRevoked)
+				}
+				if result := revocationRefusal(err); result != x509ResultError {
+					return c.refuseX509(obs, result)
+				}
+				c.logAuthFailure(tenant, err)
+				return c.refuseX509(obs, x509ResultError)
+			}
+		}
 		c.countX509(okResult)
 		return userJWT, ""
 	case grantRefusedDevice:

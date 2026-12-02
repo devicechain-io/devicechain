@@ -73,6 +73,10 @@ type ProvisioningProfileCreateRequest struct {
 	// provision secret, so none is generated or returned, and its credential type is
 	// X509_CERTIFICATE (a credentialType sent with it must say so).
 	TrustAnchorToken *string
+
+	X509RenewalEnabled      *bool
+	X509RenewalGraceSeconds *int32
+	X509RetireOnFirstUse    *bool
 }
 
 // A PARTIAL update to a provisioning profile: omit a field to leave the stored value
@@ -125,6 +129,10 @@ type ProvisioningProfileUpdateRequest struct {
 	// profile or a secret profile for its whole life: naming an anchor on a secret profile, or
 	// sending null for an X.509 one, is refused (create a new profile).
 	TrustAnchorToken dcgraphql.OptionalString
+
+	X509RenewalEnabled      dcgraphql.OptionalBool
+	X509RenewalGraceSeconds dcgraphql.OptionalInt32
+	X509RetireOnFirstUse    dcgraphql.OptionalBool
 }
 
 // ProvisioningProfile carries the shared key+secret a fleet presents to
@@ -173,6 +181,10 @@ type ProvisioningProfile struct {
 	// secret. Such a profile carries no secret (ProvisionSecretDigest NULL, ProvisionSecretIssued
 	// false) and mints no credential of its own. ON DELETE RESTRICT.
 	TrustAnchorId *uint
+
+	X509RenewalEnabled      bool  `gorm:"not null;default:false"`
+	X509RenewalGraceSeconds int32 `gorm:"not null;default:0"`
+	X509RetireOnFirstUse    bool  `gorm:"not null;default:false"`
 
 	// IssuedSecret is the provision secret as generated, on the row a create or a rotate just
 	// wrote, and "" on every row read from the database. It is not a column. The response to

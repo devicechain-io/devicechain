@@ -193,6 +193,10 @@ func (api *MockApi) ResolveX509Connect(ctx context.Context, fingerprint string, 
 	return args.Get(0).(*model.X509Connect), args.Error(1)
 }
 
+func (api *MockApi) CompleteX509Renewal(ctx context.Context, found *model.X509Connect, verified *x509trust.Verified, now time.Time) error {
+	return api.Mock.Called().Error(0)
+}
+
 func (api *MockApi) ResolveX509Revocation(ctx context.Context, anchor *model.DeviceTrustAnchor, keys x509trust.RevocationQuery, now time.Time) (x509trust.RevocationState, error) {
 	args := api.Mock.Called()
 	return args.Get(0).(x509trust.RevocationState), args.Error(1)

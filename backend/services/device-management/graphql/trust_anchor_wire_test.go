@@ -110,6 +110,73 @@ func errCode(t *testing.T, s served) any {
 	return s.errs[0].Extensions["code"]
 }
 
+func TestCertificateRenewalSettingsAndHistoryOverTheWire(t *testing.T) {
+	f := newTrustAnchorWireFixture(t)
+	ctx := f.operator()
+	ca := newWirePki(t, nil, "Renewal Root", true)
+	anchor := serve(t, ctx, wireCreateAnchor, map[string]any{"request": map[string]any{
+		"token": "renewal-root", "certificatePem": ca.pem(),
+	}})
+	if len(anchor.errs) != 0 {
+		t.Fatal(anchor.errs)
+	}
+	const create = `mutation ($r: ProvisioningProfileCreateRequest!) {
+	  createProvisioningProfile(request: $r) { profile { x509RenewalEnabled x509RenewalGraceSeconds x509RetireOnFirstUse } }
+	}`
+	created := serve(t, ctx, create, map[string]any{"r": map[string]any{
+		"token": "renewal-profile", "provisionKey": "renewal-key", "strategy": "ALLOW_NEW", "enabled": true,
+		"deviceTypeToken": "pump", "trustAnchorToken": "renewal-root", "x509RenewalEnabled": true,
+	}})
+	if len(created.errs) != 0 {
+		t.Fatal(created.errs)
+	}
+	fields := created.data["createProvisioningProfile"].(map[string]any)["profile"].(map[string]any)
+	if fields["x509RenewalEnabled"] != true || fields["x509RenewalGraceSeconds"] != float64(0) || fields["x509RetireOnFirstUse"] != false {
+		t.Fatalf("create settings = %v", fields)
+	}
+	const update = `mutation ($r: ProvisioningProfileUpdateRequest!) {
+	  updateProvisioningProfile(token: "renewal-profile", request: $r) { x509RenewalEnabled x509RenewalGraceSeconds x509RetireOnFirstUse }
+	}`
+	updated := serve(t, ctx, update, map[string]any{"r": map[string]any{
+		"x509RenewalGraceSeconds": 120, "x509RetireOnFirstUse": true,
+	}})
+	if len(updated.errs) != 0 {
+		t.Fatal(updated.errs)
+	}
+	fields = updated.data["updateProvisioningProfile"].(map[string]any)
+	if fields["x509RenewalEnabled"] != true || fields["x509RenewalGraceSeconds"] != float64(120) || fields["x509RetireOnFirstUse"] != true {
+		t.Fatalf("update settings = %v", fields)
+	}
+	if bad := serve(t, ctx, update, map[string]any{"r": map[string]any{"x509RenewalGraceSeconds": -1}}); len(bad.errs) == 0 {
+		t.Fatal("negative renewal grace was accepted")
+	}
+
+	if err := f.api.RDB.Database.AutoMigrate(&model.DeviceCertificateRenewal{}); err != nil {
+		t.Fatal(err)
+	}
+	devices, err := f.api.DevicesByToken(ctx, []string{"acme-pump"})
+	if err != nil || len(devices) != 1 {
+		t.Fatalf("test device = %v, %v", devices, err)
+	}
+	row := model.DeviceCertificateRenewal{ID: 10, DeviceId: devices[0].ID, PredecessorToken: "old", ReplacementToken: "new", PredecessorExpiresAt: time.Now()}
+	if err := f.api.RDB.DB(ctx).Create(&row).Error; err != nil {
+		t.Fatal(err)
+	}
+	const query = `{ deviceCertificateRenewals(deviceToken: "acme-pump") { id predecessorToken replacementToken firstUsedAt retiredAt } }`
+	history := serve(t, ctx, query, nil)
+	if len(history.errs) != 0 {
+		t.Fatal(history.errs)
+	}
+	rows := history.data["deviceCertificateRenewals"].([]any)
+	if len(rows) != 1 || rows[0].(map[string]any)["replacementToken"] != "new" {
+		t.Fatalf("history = %v", rows)
+	}
+	viewer := f.withClaims(&auth.Claims{TokenType: auth.TokenTypeAccess, Tenant: scopeTenant, Authorities: []string{string(auth.DeviceRead)}})
+	if refused := serve(t, viewer, query, nil); len(refused.errs) == 0 {
+		t.Fatal("a viewer read credential renewal history")
+	}
+}
+
 func TestTrustAnchorAndCertificateCredentialOverTheWire(t *testing.T) {
 	f := newTrustAnchorWireFixture(t)
 	ctx := f.operator()

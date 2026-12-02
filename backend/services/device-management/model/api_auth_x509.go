@@ -26,6 +26,9 @@ type X509Connect struct {
 	// Anchor is the credential's trust anchor, or nil when the row it names is gone. A nil or
 	// disabled anchor must refuse the connect.
 	Anchor *DeviceTrustAnchor
+
+	CredentialId   uint
+	RenewalPending bool
 }
 
 // x509ConnectColumns is everything an X.509 connect reads from the credential row: an
@@ -40,6 +43,7 @@ var x509ConnectColumns = []string{
 	"device_credentials.trust_anchor_id",
 	"device_credentials.enabled",
 	"device_credentials.expires_at",
+	"device_credentials.certificate_renewal_pending",
 }
 
 // ResolveX509Connect finds the X509_CERTIFICATE credential that pins fingerprint (the hex
@@ -99,7 +103,7 @@ func (api *Api) ResolveX509Connect(ctx context.Context, fingerprint string, now 
 	if err != nil {
 		return nil, err
 	}
-	out := &X509Connect{Device: withConnectExpiry(dev, cred)}
+	out := &X509Connect{Device: withConnectExpiry(dev, cred), CredentialId: cred.ID, RenewalPending: cred.CertificateRenewalPending}
 	var anchor DeviceTrustAnchor
 	switch err := api.RDB.DB(ctx).Where("id = ?", *cred.TrustAnchorId).Take(&anchor).Error; {
 	case err == nil:
