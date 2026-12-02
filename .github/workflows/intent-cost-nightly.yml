@@ -1,0 +1,202 @@
+# Copyright The DeviceChain Authors
+# SPDX-License-Identifier: Apache-2.0
+#
+# The device-management intent-seam COST gate, at the design's full scale, nightly.
+#
+# WHY THIS EXISTS
+#
+# backend/services/device-management/internal/intentseam/cost_integration_test.go runs at
+# two scales. On every integration run it uses a small fixture, where the time budgets are
+# only recorded and TestCostGateConcurrency (the ordinary-read p99 under sustained load)
+# SKIPS with a message saying the gate is inactive at that size. The gate proper -- 200,000
+# and 100,000 devices, time budgets asserted, the p99 row measured -- runs only with
+# DC_IT_INTENT_COST=1. Until this workflow, nothing set it, so the gate was never exercised
+# anywhere a regression could surface.
+#
+# WHY NOT ON PULL REQUESTS
+#
+# The full fixture takes far longer than any PR leg, and CI throughput is the bottleneck.
+# A nightly run is the cadence that matches how slowly this cost moves.
+#
+# WHAT A RED RUN MEANS
+#
+# The time budgets are assertions at full scale, on a shared runner rather than the quiet
+# host the design assumes. A single red night with no code change is a noisy runner; the
+# report artifact has every measurement and plan for judging that. It gates nothing.
+#
+# THE ACCEPTANCE JOB
+#
+# The second job runs TestCostAcceptance (acceptance_integration_test.go in the same package):
+# two tenants of 500,000 devices each, 50 intents over them with the largest at the
+# 100,000-device per-intent ceiling, every intent evaluated on two seams while an ordinary
+# device read runs beside them. It writes intent-acceptance-report: results.jsonl (one line
+# per measurement, the "acceptance/summary" line holding every number and finding) and the
+# digest plans. Dispatch it alone with `job: acceptance`; `devices_per_tenant` runs the same
+# shape smaller, `plant: budget` or `plant: unbound` runs it with a planted defect (the run
+# must then go red), and `runner` names a larger runner label when the default is too small.
+name: intent-cost-nightly
+
+on:
+  schedule:
+    # 03:17 UTC daily. Not on the hour: the scheduler queues heavily at :00.
+    - cron: '17 3 * * *'
+  workflow_dispatch:
+    inputs:
+      job:
+        description: 'Which job to run: all, design (TestCostGate*) or acceptance (TestCostAcceptance)'
+        type: choice
+        options: [all, design, acceptance]
+        default: all
+      devices_per_tenant:
+        description: 'Acceptance only: devices per tenant (empty = the shipped 500,000)'
+        type: string
+        default: ''
+      plant:
+        description: 'Acceptance only: a planted defect that must turn the run red (budget or unbound)'
+        type: choice
+        options: [none, budget, unbound]
+        default: none
+      runner:
+        description: 'Acceptance only: the runner label to run on'
+        type: string
+        default: ubuntu-latest
+
+permissions:
+  contents: read
+
+concurrency:
+  group: intent-cost-nightly
+  cancel-in-progress: false
+
+jobs:
+  cost-gate:
+    if: github.event_name == 'schedule' || inputs.job == 'all' || inputs.job == 'design'
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    services:
+      postgres:
+        # The same pinned image hack/integration-tests.sh starts.
+        image: timescale/timescaledb:latest-pg16@sha256:61f891691050da6032023c01ea885730eeeba06b7c17b403e7d0b9c49c37dfe9
+        env:
+          POSTGRES_PASSWORD: postgres
+        ports:
+          - 5432:5432
+        # Docker's default 64 MB /dev/shm makes VACUUM ANALYZE of the full-scale fixture fail
+        # ("could not resize shared memory segment"): every subtest then fails fast.
+        options: >-
+          --shm-size=2g
+          --health-cmd "pg_isready -h 127.0.0.1 -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+    env:
+      DC_IT_PGHOST: localhost
+      DC_IT_PGPORT: '5432'
+      DC_IT_PGUSER: postgres
+      DC_IT_PGPASSWORD: postgres
+      # Any non-empty value selects the design's fixture (200,000 / 100,000 devices).
+      # DC_IT_INTENT_COST_A is deliberately NOT set: the test's own default IS the full scale.
+      DC_IT_INTENT_COST: '1'
+      DC_IT_INTENT_COST_REPORT: ${{ github.workspace }}/intent-cost-report
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+        with:
+          go-version-file: go.work
+          cache: true
+
+      - name: go mod download
+        run: hack/go-mod-download.sh --workspace
+
+      - name: Create the report directory
+        run: mkdir -p "$DC_IT_INTENT_COST_REPORT"
+
+      # No -run filter beyond the cost tests, and -v so a SKIP is visible: the gate must
+      # have RUN. The step after this one fails if the concurrency row skipped.
+      - name: Cost gate at full scale
+        working-directory: backend/services/device-management
+        run: |
+          set -o pipefail
+          go test -tags integration -count=1 -p 1 -timeout 100m -v \
+            -run 'TestCostGate' ./internal/intentseam/ 2>&1 | tee "$DC_IT_INTENT_COST_REPORT/go-test.log"
+
+      # A SKIP of the p99 row would be a green run that measured nothing.
+      - name: The p99 row must have run
+        run: |
+          log="$DC_IT_INTENT_COST_REPORT/go-test.log"
+          grep -q -- '--- PASS: TestCostGateConcurrency' "$log" || { echo "::error::TestCostGateConcurrency did not pass (skipped or missing); the full-scale gate did not run"; exit 1; }
+
+      - name: Upload the report
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: intent-cost-report
+          path: intent-cost-report
+          if-no-files-found: warn
+          retention-days: 30
+
+  acceptance:
+    if: github.event_name == 'schedule' || inputs.job == 'all' || inputs.job == 'acceptance'
+    runs-on: ${{ inputs.runner || 'ubuntu-latest' }}
+    # Measured on a 14-CPU workstation: the 1,000,000-device fixture seeds in ~8 minutes and the
+    # measured part takes ~2; the fixture is ~6.5 GB. A 4-vCPU runner is expected to take 30-45.
+    timeout-minutes: 150
+    services:
+      postgres:
+        image: timescale/timescaledb:latest-pg16@sha256:61f891691050da6032023c01ea885730eeeba06b7c17b403e7d0b9c49c37dfe9
+        env:
+          POSTGRES_PASSWORD: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --shm-size=2g
+          --health-cmd "pg_isready -h 127.0.0.1 -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+    env:
+      DC_IT_PGHOST: localhost
+      DC_IT_PGPORT: '5432'
+      DC_IT_PGUSER: postgres
+      DC_IT_PGPASSWORD: postgres
+      # Any non-empty value selects the shipped scale; DC_IT_INTENT_ACCEPTANCE_N overrides it.
+      DC_IT_INTENT_ACCEPTANCE: '1'
+      DC_IT_INTENT_ACCEPTANCE_N: ${{ inputs.devices_per_tenant }}
+      DC_IT_INTENT_ACCEPTANCE_PLANT: ${{ inputs.plant != 'none' && inputs.plant || '' }}
+      DC_IT_INTENT_ACCEPTANCE_REPORT: ${{ github.workspace }}/intent-acceptance-report
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+        with:
+          go-version-file: go.work
+          cache: true
+
+      - name: go mod download
+        run: hack/go-mod-download.sh --workspace
+
+      - name: Create the report directory
+        run: mkdir -p "$DC_IT_INTENT_ACCEPTANCE_REPORT"
+
+      - name: Cost acceptance
+        working-directory: backend/services/device-management
+        run: |
+          set -o pipefail
+          go test -tags integration -count=1 -p 1 -timeout 140m -v \
+            -run 'TestCostAcceptance$' ./internal/intentseam/ 2>&1 | tee "$DC_IT_INTENT_ACCEPTANCE_REPORT/go-test.log"
+
+      # A SKIP would be a green run that measured nothing.
+      - name: The acceptance must have run
+        run: |
+          log="$DC_IT_INTENT_ACCEPTANCE_REPORT/go-test.log"
+          grep -q -- '--- PASS: TestCostAcceptance' "$log" || { echo "::error::TestCostAcceptance did not pass (skipped, failed or missing)"; exit 1; }
+
+      - name: Upload the report
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: intent-acceptance-report
+          path: intent-acceptance-report
+          if-no-files-found: warn
+          retention-days: 30

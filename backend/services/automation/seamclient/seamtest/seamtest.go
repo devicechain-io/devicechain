@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"regexp"
 	"strings"
 	"sync"
 	"testing"
@@ -47,13 +48,13 @@ type Request struct {
 	Header http.Header
 }
 
-// Field is the top-level field the request selects: configurationKeyStateDigest or
-// groupTargetsIntersect.
+var topLevelField = regexp.MustCompile(`^query \w+(?:\([^)]*\))? \{\s*(\w+)`)
+
+// Field is the top-level field the request selects (configurationKeyStateDigest, say), or ""
+// when the query is not one named query of one field.
 func (r Request) Field() string {
-	for _, f := range []string{"configurationKeyStateDigest", "groupTargetsIntersect"} {
-		if strings.Contains(r.Query, f+"(") {
-			return f
-		}
+	if m := topLevelField.FindStringSubmatch(r.Query); m != nil {
+		return m[1]
 	}
 	return ""
 }
@@ -156,10 +157,58 @@ func Intersects(v bool) Reply {
 	return Data("groupTargetsIntersect", fmt.Sprintf(`{"rejected":false,"code":null,"reason":null,"intersects":%t}`, v))
 }
 
-// OldPod is what a device-management of v1.10, which serves no seam, answers the digest document
-// with: graphql-go's validation errors, with no code and no data, under a 200. Captured by
-// validating the registered document against the v1.10.1 schema.
+// OldPod is what a device-management of v1.10, which serves no seam, answers the document
+// selecting field with: graphql-go's validation errors, with no code and no data, under a 200.
+// Captured by validating each registered document against the v1.10.1 schema: the three
+// documents that take an IntentSeamTargetInput are refused for the type as well as the field,
+// the other three (whose variable types v1.10 already has) for the field alone.
 func OldPod(field string) Reply {
-	return Errors("", `Unknown type "IntentSeamTargetInput".`,
-		fmt.Sprintf(`Cannot query field %q on type "Query".`, field))
+	cannot := fmt.Sprintf(`Cannot query field %q on type "Query".`, field)
+	switch field {
+	case "configurationKeyStateDigest", "configurationKeyState", "groupTargetsIntersect":
+		return Errors("", `Unknown type "IntentSeamTargetInput".`, cannot)
+	case "intentBulkChangeReadiness":
+		// v1.10 serves a query one edit away, and graphql-go says so.
+		return Errors("", cannot+` Did you mean "bulkChangeReadiness"?`)
+	}
+	return Errors("", cannot)
+}
+
+// Row is one configurationKeyState row for device id, holding a LONG value.
+func Row(id int64) string {
+	return fmt.Sprintf(`{"deviceId":"%d","token":"lamp-%d","declaredValueType":"LONG","present":true,`+
+		`"valueType":"LONG","valueDigest":"sha256:%064d"}`, id, id, id)
+}
+
+// Page is an accepted configurationKeyState answer for version holding rows (each a Row or a
+// hand-written one); next is the cursor as served, "" for null.
+func Page(version int64, next string, rows ...string) Reply {
+	cursor := "null"
+	if next != "" {
+		cursor = fmt.Sprintf("%q", next)
+	}
+	return Data("configurationKeyState", fmt.Sprintf(`{"rejected":false,"code":null,"resolvedVersion":%d,"rows":[%s],"nextCursor":%s}`,
+		version, strings.Join(rows, ","), cursor))
+}
+
+// Standing is a bulkChangeGranteeStanding answer; value is true, false or null.
+func Standing(value string) Reply {
+	return Data("bulkChangeGranteeStanding", fmt.Sprintf(`{"qualifies":%s}`, value))
+}
+
+// Readiness is an intentBulkChangeReadiness answer; value is true, false or null.
+func Readiness(value string) Reply {
+	return Data("intentBulkChangeReadiness", fmt.Sprintf(`{"ready":%s}`, value))
+}
+
+// Preview is a previewIntentBulkChange answer admitting admitted lines and refusing refused of
+// them as TARGET_NOT_FOUND.
+func Preview(admitted, refused int64) Reply {
+	counts := "[]"
+	if refused > 0 {
+		counts = fmt.Sprintf(`[{"code":"TARGET_NOT_FOUND","count":%d}]`, refused)
+	}
+	return Data("previewIntentBulkChange", fmt.Sprintf(`{"admittedCount":%d,"refusedCount":%d,"refusalCounts":%s,`+
+		`"requestDigest":"sha256:%064d","planDigest":"sha256:%064d","contractDigest":"sha256:%064d"}`,
+		admitted, refused, counts, 1, 2, 3))
 }

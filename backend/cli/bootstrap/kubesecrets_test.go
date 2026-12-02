@@ -82,7 +82,7 @@ func TestKubeconfigErrorsNeverQuoteTheFile(t *testing.T) {
 func TestKubeconfigSecretsFindsEveryCredential(t *testing.T) {
 	writeCanaryKubeconfig(t)
 	got := map[string]credential{}
-	for _, c := range kubeconfigSecrets(clientcmd.NewDefaultClientConfigLoadingRules()) {
+	for _, c := range mustKubeconfigSecrets(t) {
 		got[c.value] = c
 	}
 	for _, want := range []string{kcToken, kcTokenDup, kcPassword, kcKeyPEM, kcExecEnv, kcIDToken, kcShortEnv} {
@@ -316,7 +316,7 @@ func TestClusterIdentityDropsServerUserinfo(t *testing.T) {
 		t.Errorf("identity %q", target.Identity)
 	}
 	got := map[string]bool{}
-	for _, cr := range kubeconfigSecrets(clientcmd.NewDefaultClientConfigLoadingRules()) {
+	for _, cr := range mustKubeconfigSecrets(t) {
 		got[cr.value] = true
 	}
 	if !got[c] {
@@ -455,7 +455,7 @@ func TestKubeconfigExecArgsAndURLPasswordsAreRedacted(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if n := registerCredentials(hub, kubeconfigSecrets(clientcmd.NewDefaultClientConfigLoadingRules())); n != 0 {
+	if n := registerCredentials(hub, mustKubeconfigSecrets(t)); n != 0 {
 		t.Errorf("%d values not covered", n)
 	}
 	in := "exec: dc-plugin get-token --client-secret cs-" + kcValidationCanary + " via http://user:foo+bar%3Abaz@proxy:3128"
@@ -475,7 +475,7 @@ func TestOnlyATypedCredentialIsCountedUncovered(t *testing.T) {
 		"    exec:\n      apiVersion: client.authentication.k8s.io/v1\n      command: dc-plugin\n"+
 		"      env:\n      - name: AWS_PROFILE\n        value: dev\n      - name: API_TOKEN\n        value: t9z\n"))
 	typed := map[string]bool{}
-	for _, c := range kubeconfigSecrets(clientcmd.NewDefaultClientConfigLoadingRules()) {
+	for _, c := range mustKubeconfigSecrets(t) {
 		typed[c.value] = c.typed
 	}
 	for v, want := range map[string]bool{"pw3": true, "cs1": true, "t9z": true, "dev": false, "ab": false} {
@@ -487,7 +487,7 @@ func TestOnlyATypedCredentialIsCountedUncovered(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if n := registerCredentials(hub, kubeconfigSecrets(clientcmd.NewDefaultClientConfigLoadingRules())); n != 3 {
+	if n := registerCredentials(hub, mustKubeconfigSecrets(t)); n != 3 {
 		t.Errorf("%d uncovered, want 3 (pw3, cs1, t9z): a setting is never counted", n)
 	}
 }
@@ -617,4 +617,13 @@ func TestExecOpaqueArgumentsAndURLPasswords(t *testing.T) {
 	if strings.Join(got, ",") != strings.Join(want, ",") {
 		t.Errorf("got %q, want %q", got, want)
 	}
+}
+
+func mustKubeconfigSecrets(t *testing.T) []credential {
+	t.Helper()
+	creds, err := kubeSecretLoads.load(t.Context(), clientcmd.NewDefaultClientConfigLoadingRules())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return creds
 }

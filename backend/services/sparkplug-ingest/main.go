@@ -420,6 +420,9 @@ func buildMetrics() host.Metrics {
 			"Accepted messages whose samples or presence transitions were dropped, plus presence-reconciliation disconnect batches that could not be stored: samples at once when inbound-events refused them under backpressure; "+
 				"either after the retry budget was exhausted (device-management or NATS unreachable, whether resolving the device failed or the stream did not acknowledge the publish) or on connection shutdown. "+
 				"A clean-session Host gets no redelivery, so each one is lost."),
+		IngestDrops: dropsPrecreated(Microservice.NewCounterVec("ingest_drops_total",
+			"ingest_failures_total split by why the ingest was abandoned: backpressure (inbound-events refused it because a reader is behind; not retried), retry_exhausted (device-management or the stream unreachable past the retry budget), queue_full (the retry queue was full), shutdown (the connection or term was ending), no_publisher or unplaced (the tenant has no valid shard-group placement; not retried, and not backpressure). Every abandonment counts on exactly one reason and on ingest_failures_total. A clean-session Host gets no redelivery, so each one is lost.",
+			[]string{"reason"})),
 		PresenceProbes: probePrecreated(Microservice.NewCounterVec("presence_probes_total",
 			"Liveness probes that reached a verdict, by trigger: connect (the failover reconciliation run once per broker session) or periodic (one slot of the re-check that visits every node once per presence.probeSeconds on a steady session). "+
 				"A probe asks every asserted device that has gone quiet to rebirth and declares the ones that do not answer DISCONNECTED. A flat periodic series on a connected Host means the probe is not running.",
@@ -441,6 +444,15 @@ func buildMetrics() host.Metrics {
 func probePrecreated(v *prometheus.CounterVec) *prometheus.CounterVec {
 	for _, tr := range []string{host.ProbeTriggerConnect, host.ProbeTriggerPeriodic} {
 		v.WithLabelValues(tr)
+	}
+	return v
+}
+
+// dropsPrecreated creates every drop reason's child at 0, so a rate over the series has
+// something to read before the first drop.
+func dropsPrecreated(v *prometheus.CounterVec) *prometheus.CounterVec {
+	for _, r := range host.DropReasons {
+		v.WithLabelValues(r)
 	}
 	return v
 }

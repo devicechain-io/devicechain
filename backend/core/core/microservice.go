@@ -865,6 +865,10 @@ func (ms *Microservice) loadInstanceConfiguration(path string, purpose config.Pu
 		return fmt.Errorf("instance configuration invalid: %w", err)
 	}
 
+	// Everything below runs for BOTH loaders: an area-bound area's reduced document gets the
+	// same log level, event wire format, broker and database login handling and audience policy as the
+	// instance document does, so no branch above may return early on success.
+	//
 	// Apply the configured log level. This is the ONE place a level is applied, so
 	// every service reaches it the same way. It is here rather than in the config
 	// package's Validate because other processes strict-load this document too —
@@ -920,26 +924,47 @@ func (ms *Microservice) loadInstanceConfiguration(path string, purpose config.Pu
 }
 
 // decodeInstanceDocument decodes the mounted document for purpose, choosing the loader BEFORE any
-// decoding. The migration Job of an area-bound area (auth.IsAreaBoundCaller) is given that area's
-// reduced MIGRATE document, never the instance document: it is loaded by
-// config.AreaBoundInstanceConfiguration for config.PurposeMigrate, which refuses a document carrying
-// any key outside the migrate accept list (an endpoint, a shared credential) and does not ask for the
-// endpoints a serving pod needs. Every other load keeps the ordinary strict loader.
+// decoding. An area-bound area (auth.IsAreaBoundCaller) is never given the instance document: its
+// serving pods mount the area's reduced RUNTIME document and its migration Job the area's reduced
+// MIGRATE document, and both are loaded by config.AreaBoundInstanceConfiguration for that purpose,
+// which refuses a document carrying any key outside the purpose's accept list (a shared credential
+// above all; for migrate, an endpoint too). Every other area keeps the ordinary strict loader,
+// retirement handling included.
 //
-// A refusal is final: there is no second attempt through LoadConfiguration. The area is
-// ms.FunctionalArea, the one PrepareMigrate admitted; DC_MS_FUNCTIONAL_AREA naming another area is
-// refused rather than resolved, since that disagreement is how one area's Job would load as another.
-// The serving purpose is not switched here.
+// A refusal is final. There is deliberately no second attempt through LoadConfiguration, no
+// reduction of a rich document in process, and no other credential source: a pod that was handed
+// the instance document is misdeployed, and starting it anyway would hand an area-bound area the
+// shared credentials it exists not to hold. Success returns to loadInstanceConfiguration, which runs
+// the setup every load shares.
+//
+// Which area: for a serving pod, DC_MS_FUNCTIONAL_AREA (as every pod has it) or ms.FunctionalArea
+// (which NewMicroservice copies from it, and a struct-literal Microservice may carry alone); either
+// naming an area-bound area selects the area-bound loader. For the migration Job it is
+// ms.FunctionalArea, the one PrepareMigrate admitted. Either way, the two naming different areas
+// when one is area-bound is refused rather than resolved in favour of the looser loader.
 func (ms *Microservice) decodeInstanceDocument(raw []byte, purpose config.Purpose) (*config.InstanceConfiguration, error) {
+	env := os.Getenv(ENV_MS_FUNCTIONAL_AREA)
 	if purpose == config.PurposeMigrate {
 		area := ms.FunctionalArea
-		if env := os.Getenv(ENV_MS_FUNCTIONAL_AREA); env != "" && env != area &&
-			(auth.IsAreaBoundCaller(env) || auth.IsAreaBoundCaller(area)) {
+		if env != "" && env != area && (auth.IsAreaBoundCaller(env) || auth.IsAreaBoundCaller(area)) {
 			return nil, fmt.Errorf("%s names area %q but this migration Job is %q's; an area-bound area's "+
 				"migrate document is not loaded for another area", ENV_MS_FUNCTIONAL_AREA, env, area)
 		}
 		if auth.IsAreaBoundCaller(area) {
 			return config.AreaBoundInstanceConfiguration(raw, area, config.PurposeMigrate)
+		}
+	} else {
+		if env != "" && ms.FunctionalArea != "" && env != ms.FunctionalArea &&
+			(auth.IsAreaBoundCaller(env) || auth.IsAreaBoundCaller(ms.FunctionalArea)) {
+			return nil, fmt.Errorf("%s names area %q but this service is %q; an area-bound area's document "+
+				"is not loaded for another area", ENV_MS_FUNCTIONAL_AREA, env, ms.FunctionalArea)
+		}
+		area := env
+		if !auth.IsAreaBoundCaller(area) {
+			area = ms.FunctionalArea
+		}
+		if auth.IsAreaBoundCaller(area) {
+			return config.AreaBoundInstanceConfiguration(raw, area, purpose)
 		}
 	}
 	cfg := &config.InstanceConfiguration{}

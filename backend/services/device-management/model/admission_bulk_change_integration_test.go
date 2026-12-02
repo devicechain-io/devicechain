@@ -113,7 +113,7 @@ func TestFleetAdmissionScansOutsideFenceAndCountsUnderBothLocks(t *testing.T) {
 			t.Cleanup(func() { require.NoError(t, db.Callback().Query().Remove("test:admission-locks")) })
 			_, err = admissionCall(api, ctx, op, resume)
 			require.NoError(t, err)
-			require.Equal(t, 2, orphans)
+			require.Equal(t, 3, orphans, "live attributes, deleted attributes, generation heads")
 			require.Equal(t, 2, evidence, "tenant and instance counts")
 			_, err = api.AbortFleetOperation(ctx, op.Token, alice.Name)
 			require.NoError(t, err)

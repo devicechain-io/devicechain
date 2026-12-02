@@ -129,6 +129,22 @@ spec:
             runbook_url: "https://docs.devicechain.io/deployment/alert-runbook#sparkplugingestdroppingdata"
             summary: "Sparkplug ingest is abandoning accepted messages"
             description: "For at least 10 minutes, sparkplug-ingest has been abandoning accepted messages: their samples or presence transitions were dropped after the retry budget was spent (device-management or the message broker unreachable), at once under backpressure, or on shutdown. A Sparkplug Host gets no broker redelivery, so each one is lost. Check device-management and the platform's message broker, and the sparkplug-ingest log for 'Dropping Sparkplug samples'."
+        # Backpressure is the one drop that is not an outage: NATS and device-management are up, the
+        # Host holds its lease and stays ONLINE, and a reader of inbound-events is behind, so the
+        # stream's gate refuses every publish and the Host discards each message at once (never
+        # retried). It reads the by-reason series, so it is told apart from the generic alert above,
+        # which also fires for an outage. `for` equals the window: one refused burst that clears
+        # does not page, a refusal that lasts a full window is a reader that is not catching up.
+        - alert: SparkplugIngestBackpressureDropping
+          expr: sum(increase(devicechain_sparkplugingest_ingest_drops_total{reason="backpressure",namespace="{{ $ns }}"}[15m])) > 0
+          for: 15m
+          labels:
+            severity: warning
+            devicechain_instance: {{ $id }}
+          annotations:
+            runbook_url: "https://docs.devicechain.io/deployment/alert-runbook#sparkplugingestbackpressuredropping"
+            summary: "Sparkplug ingest is discarding messages because the platform is refusing new events"
+            description: "For at least 15 minutes, sparkplug-ingest has been discarding accepted messages at once because the inbound-events stream refused them under backpressure: a reader of the stream is behind, while the message broker and device-management are healthy. The Host stays online and tells its edge nodes nothing, and a clean-session Host gets no redelivery, so each discarded message is lost. Find the reader that is behind (the backpressure section of the observability page names the gate and its stream), and clear the backlog."
         - alert: SparkplugIngestSubscriptionRefused
           expr: sum(increase(devicechain_sparkplugingest_subscribe_failures_total{namespace="{{ $ns }}"}[15m])) > 0
           for: 5m

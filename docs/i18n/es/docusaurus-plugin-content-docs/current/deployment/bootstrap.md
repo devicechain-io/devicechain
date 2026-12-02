@@ -1857,6 +1857,13 @@ comprimir.
 
 #### Rendimiento medido {#measured-throughput}
 
+Las cifras de rendimiento publicadas suponen valores de texto (`STRING`) de hasta 1 KiB
+(1024 bytes) por lectura. Es una condición de dimensionamiento; la plataforma sigue aceptando y
+almacenando textos más largos dentro del límite por valor existente, que no cambia. El tráfico
+sostenido con textos más grandes ralentiza la proyección del último estado en `device-state` y
+reduce el rendimiento que puede sostener una implementación. Dimensiona para esa carga o evita
+los textos largos en las lecturas de alta frecuencia.
+
 :::note Medido con la confirmación a prueba de fallos desactivada
 Todas las filas siguientes se midieron con la [confirmación MQTT a prueba de fallos](./observability.md#mqtt-fail-closed) desactivada, que es el valor por defecto. Sin ella, una sobrecarga MQTT sostenida que supere el margen del flujo de captura descarta los eventos más antiguos que el broker ya había confirmado. Es una de las [carencias aceptadas](../concepts/security-model.md#accepted-gaps). `--mqtt-fail-closed` en `dcctl bootstrap` o `dcctl upgrade` la cierra, a cambio de un techo de ingesta menor, así que dimensiona la instancia por debajo de ese techo.
 :::

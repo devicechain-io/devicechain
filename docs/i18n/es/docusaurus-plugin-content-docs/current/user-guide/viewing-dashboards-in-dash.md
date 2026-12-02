@@ -151,6 +151,7 @@ panel adecuado en el modo adecuado:
 | `chrome` | `0` o `false` | Con `kiosk`, oculta también el indicador de conexión y el botón **Pantalla completa**, para una página que enmarca el panel por su cuenta. El indicador sigue apareciendo siempre que el panel no está en vivo. |
 | `theme` | `dark` o `light` | Fija el tema. A diferencia del botón de tema, el parámetro no se recuerda. |
 | `density` | `compact`, `comfortable` o `wall` | Escala el texto y el espaciado del panel: `compact` lo reduce y `wall` lo amplía, para una pantalla que se lee desde el otro lado de una sala. Sustituye la densidad con la que se guardó el panel. |
+| `palette` | `standard` u `operator` | `operator` dibuja el panel con la paleta de operador: grises para todo lo que es normal y color solo para las alarmas, siguiendo los principios de ISA-101. Sustituye la paleta con la que se guardó el panel. |
 | `range` | `15m`, `1h`, `6h`, `24h` o `7d` | Abre el panel con ese intervalo de tiempo en lugar del propio del panel. |
 | `paused` | `1` | Abre el panel congelado en el momento en que carga, con la insignia **En pausa** visible. Cualquier otro valor lo abre en vivo. |
 | `from`, `to` | dos horas, cada una en ISO 8601 con zona, como `2026-10-22T02:00:00Z` o `2026-10-22T04:00:00+02:00` | Abre el panel en ese intervalo fijo en lugar de uno en vivo; consulta [Intervalo personalizado](#custom-range). Hacen falta las dos. Una hora sin zona se rechaza, porque «02:00» es un momento distinto en cada lugar. Prevalece sobre `range` y `paused`. |

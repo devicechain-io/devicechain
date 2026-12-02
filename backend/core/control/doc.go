@@ -20,6 +20,6 @@
 // there is no request path that can.
 //
 // It does no I/O and reads no clock. TestThePackageIsPure holds its imports to core/auth and a
-// few pure standard-library packages. It has no callers yet; command-delivery and
-// device-management stamp with it in later slices.
+// few pure standard-library packages. command-delivery stamps commands with it (event-processing and user-management also
+// call it); device-management stamps SHARED writes in a later slice.
 package control

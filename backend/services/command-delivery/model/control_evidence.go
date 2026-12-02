@@ -43,8 +43,9 @@ import (
 //     the caller's and discarded afterwards; the insert runs on the caller's own. When the caller
 //     has a deadline the ask may use at most a quarter of what is left of it, and is not made at
 //     all with less than evidenceCallerFloor left (evidenceAllowance). A campaign's firing pass
-//     gives all of its batches ONE small allowance between them (campaignEvidenceBudget), so no
-//     amount of evidence reading can push a later campaign of the pass past its turn.
+//     gives all of its batches ONE small allowance between them (withCampaignEvidenceBudget), and
+//     the time actually spent from it is added back to the pass's firing deadline, so no amount
+//     of evidence reading can push a later campaign of the pass past its turn.
 
 // MaxControlEvidenceDevices is how many DISTINCT devices one evidence question may name:
 // device-management refuses more.
@@ -77,15 +78,28 @@ const (
 
 // campaignEvidenceShare: a tenant's firing pass may spend at most 1/campaignEvidenceShare of its
 // firing budget (campaignTenantBudget) reading evidence, across every batch and token it fires.
-// The firing budget is an admission bound between campaigns, so time spent here is time a later
-// campaign of the same pass may not get; a tenth keeps the worst case (a device-management that
-// never answers) from deferring anything the pass would otherwise have reached.
+// The firing budget is an admission bound between campaigns; the evidence time a pass really
+// spent (at most this tenth) is excluded from it, so a device-management that never answers
+// defers nothing the pass would otherwise have reached, and the tenth bounds how much longer
+// such a pass may run.
 const campaignEvidenceShare = 10
 
-// sharedEvidenceBudget is one allowance of wall-clock time drawn on by several evidence reads.
+// sharedEvidenceBudget is one allowance of time drawn on by several evidence reads, measured on
+// the clock of whoever gave it (the campaign scheduler's), so that what it reports spent is in
+// the same time as the deadline it is excluded from.
 type sharedEvidenceBudget struct {
 	mu        sync.Mutex
+	clock     func() time.Time
+	allowance time.Duration
 	remaining time.Duration
+}
+
+// spent is the evidence time drawn so far, never more than the allowance: a read that overran
+// its share by a scheduling hiccup is not credited beyond the cap.
+func (b *sharedEvidenceBudget) spent() time.Duration {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return min(max(b.allowance-b.remaining, 0), b.allowance)
 }
 
 func (b *sharedEvidenceBudget) left() time.Duration {
@@ -102,10 +116,14 @@ func (b *sharedEvidenceBudget) spend(d time.Duration) {
 
 type sharedEvidenceBudgetKey struct{}
 
-// withCampaignEvidenceBudget gives everything fired under ctx one evidence allowance to share.
-func withCampaignEvidenceBudget(ctx context.Context, firingBudget time.Duration) context.Context {
-	return context.WithValue(ctx, sharedEvidenceBudgetKey{},
-		&sharedEvidenceBudget{remaining: firingBudget / campaignEvidenceShare})
+// withCampaignEvidenceBudget gives everything fired under ctx one evidence allowance to share,
+// its reads timed on clock. The budget is returned so the caller can exclude what was spent from
+// its own admission deadline.
+func withCampaignEvidenceBudget(ctx context.Context, firingBudget time.Duration,
+	clock func() time.Time) (context.Context, *sharedEvidenceBudget) {
+	allowance := firingBudget / campaignEvidenceShare
+	budget := &sharedEvidenceBudget{clock: clock, allowance: allowance, remaining: allowance}
+	return context.WithValue(ctx, sharedEvidenceBudgetKey{}, budget), budget
 }
 
 // evidenceAllowance is how long the evidence read for one enqueue may take, and whether it may be
@@ -211,12 +229,14 @@ func (api *Api) controlEvidenceFor(ctx context.Context, path string, deviceToken
 	}
 	// A context of the read's own, derived from the caller's so that it ends with the request,
 	// and never handed back: the insert that follows runs on the caller's context.
+	// Timed from BEFORE the read's deadline is set, so a read cut off by it is charged no less
+	// than the allowance it was given.
+	if shared != nil {
+		started := shared.clock()
+		defer func() { shared.spend(shared.clock().Sub(started)) }()
+	}
 	budget, cancel := context.WithTimeout(ctx, allowance)
 	defer cancel()
-	if shared != nil {
-		started := time.Now()
-		defer func() { shared.spend(time.Since(started)) }()
-	}
 
 	evidence := make(map[string]ControlEvidence, len(distinct))
 	var recorded, unavailable, notFound int

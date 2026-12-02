@@ -31,6 +31,7 @@ var commandsWithExamples = []string{
 	"dcctl ha verify",
 	"dcctl ha leaders",
 	"dcctl ha verify-db",
+	"dcctl doctor",
 	"dcctl instances list",
 	"dcctl instances reclaim",
 	"dcctl instances release",
