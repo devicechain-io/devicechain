@@ -3,12 +3,15 @@
 
 // Package seamclient is the automation area's client of device-management's intent observation
 // seam: the model.Seam that publish and rollback ask about a target and about every overlap
-// candidate. It owns no identity and no mint; it sends through the area-bound device:read client
-// main.go builds (svcclient.Seam), under the caller's tenant.
+// candidate, and the model.Observer an evaluation reads (observe.go). It sends the six documents
+// of Documents and no other. It owns no identity and no mint; it sends through the area-bound
+// device:read client main.go builds (svcclient.Seam), under the caller's tenant.
 //
 // 🔴 IT NEVER TURNS A NON-ANSWER INTO AN ANSWER. A seam refusal, an older device-management that
 // does not serve the seam, a transport failure, a missing or null field: each is an error, and
-// model.PhaseA refuses the publish DEPENDENCY_UNAVAILABLE. Nothing here defaults a count to zero,
+// model.PhaseA refuses the publish DEPENDENCY_UNAVAILABLE. The two nullable answers (an owner's
+// standing, a tenant's readiness) keep their null as "no answer could be had", apart from both
+// true and false, and apart from a call that failed. Nothing here defaults a count to zero,
 // a rejection to false or an intersection to "disjoint". An older seam's missing
 // optional overlap size is unknown; the existence answer still decides admission.
 package seamclient
@@ -206,7 +209,10 @@ func (c *Client) query(ctx context.Context, doc Document, vars map[string]any, o
 	return nil
 }
 
-// classify names a failed call's outcome and returns the error PhaseA sees.
+// classify names a failed call's outcome and returns the error the caller sees: a
+// *model.SeamError for the seam's own SEAM_BUSY and SEAM_TIMEOUT, model.ErrSeamUnserved for a
+// device-management that does not serve the query, and svcclient.ErrResponseTooLarge kept
+// readable for the page walk.
 //
 // 🔴 THE SEAM'S OWN CODES ARE READ FIRST. svcclient.IsUnavailable is false for every GraphQL
 // error, so SEAM_BUSY and SEAM_TIMEOUT must be taken from the error's codes before any transport
@@ -229,9 +235,14 @@ func classify(ctx context.Context, doc Document, err error) (string, error) {
 			// A device-management pod of an earlier release, during a rolling upgrade: it validates
 			// the document against a schema without the seam. Not an outage svcclient knows, and
 			// never an answer.
-			return ResultUnserved, fmt.Errorf("device-management does not serve %s (a pod of an earlier release?): %w", doc.Field, err)
+			return ResultUnserved, fmt.Errorf("device-management does not serve %s (a pod of an earlier release?): %w: %w", doc.Field, model.ErrSeamUnserved, err)
 		}
 		return ResultRefused, fmt.Errorf("device-management refused %s: %w", doc.Field, err)
+	}
+	if errors.Is(err, svcclient.ErrResponseTooLarge) {
+		// What was asked for is more than the transport carries: the caller must ask for less
+		// (Page halves). Not an outage, and not device-management answering badly.
+		return ResultOversize, fmt.Errorf("device-management's %s answer is too large: %w", doc.Field, err)
 	}
 	if svcclient.IsUnavailable(err) {
 		return ResultUnavailable, fmt.Errorf("device-management is unavailable for %s: %w", doc.Field, err)

@@ -88,6 +88,8 @@ func paint(st lipgloss.Style, s string) string {
 // what the result screens use, never a second set of rules.
 type Theme struct {
 	Glyphs Glyphs
+	// Unicode reports whether Glyphs are the Unicode set (false: ASCII).
+	Unicode bool
 	// The roles. Focus is the inverse highlight that repeats the focus glyph.
 	OK, Warn, Fail, Accent, Dim, Bold, Focus lipgloss.Style
 }
@@ -108,6 +110,7 @@ func NewTheme(caps terminal.Capabilities) Theme {
 		ellipsis = "…"
 	}
 	return Theme{
+		Unicode: g == unicodeGlyphs,
 		Glyphs: Glyphs{TL: g.tl, TR: g.tr, BL: g.bl, BR: g.br, H: g.h, V: g.v, TeeL: g.teeL, TeeR: g.teeR,
 			Focus: g.focus, Dot: g.dot, Ellipsis: ellipsis},
 		OK: t.ok, Warn: t.warn, Fail: t.fail, Accent: t.acc, Dim: t.dim, Bold: t.bd, Focus: t.focus,

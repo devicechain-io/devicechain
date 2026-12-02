@@ -891,7 +891,9 @@ func onDeviceUplinkDecoded(source string, tenant string, event *model.Unresolved
 	dedupID string) error {
 	event.Source = source
 	processor.ClearIntegrationMark(event)
-	ctx, msg, ok := buildInboundMessage(source, tenant, event, payload, dedupID)
+	// The uplink route records a build failure itself (its caller sends it to failed-decode with
+	// the device's own bytes), so the builder does not also record one.
+	ctx, msg, ok := buildMessage(source, tenant, event, payload, dedupID, false)
 	if !ok {
 		return processor.ErrEventNotBuilt
 	}
@@ -1537,8 +1539,18 @@ func integrationEventMessage(source string, tenant string, event *model.Unresolv
 }
 
 // buildInboundMessage is the part of building an inbound-events message that every path shares.
+//
+// A marshal failure is recorded on the failed-decode route for the event's tenant before the
+// builder reports the drop: ok=false then means "recorded, settle nil". When the record cannot be
+// written the ctx returned with ok=false carries a processor.BuildRefusal, and the source leaves
+// the message unacked (or answers a retryable error) instead of dropping it unseen.
 func buildInboundMessage(source string, tenant string, event *model.UnresolvedEvent, payload interface{},
 	dedupID string) (context.Context, messaging.Message, bool) {
+	return buildMessage(source, tenant, event, payload, dedupID, true)
+}
+
+func buildMessage(source string, tenant string, event *model.UnresolvedEvent, payload interface{},
+	dedupID string, recordMarshalFailure bool) (context.Context, messaging.Message, bool) {
 	// Increment counter for metrics.
 	DecodedCounter.WithLabelValues(source).Inc()
 
@@ -1572,7 +1584,10 @@ func buildInboundMessage(source string, tenant string, event *model.UnresolvedEv
 	if err != nil {
 		log.Error().Err(err).Str("source", source).Msg("unable to marshal event to protobuf")
 		countBuildDropped(source, buildDropMarshal)
-		return nil, messaging.Message{}, false
+		if !recordMarshalFailure {
+			return nil, messaging.Message{}, false
+		}
+		return recordMarshalFailureEvidence(source, tenant, event, err), messaging.Message{}, false
 	}
 
 	// Create the message (the writer derives the scoped subject from ctx).
@@ -1586,6 +1601,31 @@ func buildInboundMessage(source string, tenant string, event *model.UnresolvedEv
 		Value:   bytes,
 		DedupID: dedupID,
 	}, true
+}
+
+// recordMarshalFailureEvidence routes an event that could not be marshalled to the failed-decode
+// stream of its own tenant, through the same funnel (and the same redaction) as a payload that
+// could not be decoded. The decoded event is all that is left of the original payload by now, so
+// that is what is kept. It returns nil when the evidence is durable, which lets the source settle
+// the message as a terminal drop, and a processor.BuildRefusal context when it is not.
+func recordMarshalFailureEvidence(source, tenant string, event *model.UnresolvedEvent, cause error) context.Context {
+	cause = fmt.Errorf("marshal inbound event: %w", cause)
+	raw, jerr := json.Marshal(event)
+	if jerr != nil {
+		raw = []byte(fmt.Sprintf("%+v", event.Payload))
+	}
+	var routeErr error
+	if FailedDecodeWriter == nil {
+		routeErr = errors.New("no failed-decode writer")
+	} else {
+		routeErr = onEventDecodeFailed(source, tenant, raw, cause)
+	}
+	if routeErr != nil {
+		log.Error().Err(routeErr).Str("source", source).Str("tenant", tenant).
+			Msg("An event that could not be marshalled could not be recorded on failed-decode either; leaving its message unsettled.")
+		return processor.WithBuildRefusal(fmt.Errorf("%w: %w", processor.ErrDeadLetterUnavailable, routeErr))
+	}
+	return nil
 }
 
 // initSecretTransit sets SecretTransit from the instance root key, or refuses the start.
@@ -1702,6 +1742,10 @@ func onEventDecoded(source string, tenant string, event *model.UnresolvedEvent, 
 	dedupID string) error {
 	ctx, msg, ok := inboundEventMessage(source, tenant, event, payload, dedupID)
 	if !ok {
+		// A marshal failure whose evidence could not be recorded is retryable, unlike the drop.
+		if refusal := processor.BuildRefusal(ctx); refusal != nil {
+			return refusal
+		}
 		// The HTTP source answers its client from this result, and a nil here was a 202 for an event
 		// that was dropped. The drop is terminal (a retry fails identically), so it is reported as
 		// its own error, which the source answers 500 and not the retryable 503.
@@ -1721,7 +1765,7 @@ func onIntegrationEventDecoded(source string, tenant string, event *model.Unreso
 	dedupID string) error {
 	ctx, msg, ok := integrationEventMessage(source, tenant, event, payload, dedupID)
 	if !ok {
-		return nil
+		return processor.BuildRefusal(ctx)
 	}
 	if event.EventType == eventtype.IntegrationUplink {
 		return writeIntegrationUplink(ctx, source, msg)

@@ -380,6 +380,22 @@ que hayas revisado, de editores en los que confíes. El anfitrión envuelve cada
 error, de modo que un widget que lanza una excepción muestra un error en su propio marco y sus
 vecinos siguen mostrándose. Eso no contiene un bucle infinito ni código hostil.
 
+## Pruébelo en el laboratorio de widgets {#widget-lab}
+
+En una copia del código fuente, `npm run widget-lab` (desde `frontend/`) abre un banco de pruebas
+local que carga su widget por la misma vía de registro que usa un anfitrión: el registro sellado,
+el analizador de paneles y el renderizador de paneles. Muestra el widget en su tamaño mínimo,
+predeterminado y máximo (los límites salen de su bloque `layout`, y un tamaño personalizado se
+mantiene dentro de ellos), en un tema oscuro y uno claro lado a lado (cada uno con su propia raíz
+de tema), y en los estados de datos de muestra, vacío, cargando, no disponible y error. Un
+descriptor que el registro rechaza se lista con todos sus problemas, y no se dibuja nada a partir
+de él.
+
+Apunte el laboratorio a su paquete con `WIDGET_LAB_ENTRY=ruta/a/entrada.ts npm run widget-lab`,
+donde la entrada exporta `widgets`, los valores que devolvió `defineWidget`. Para comprobar que el
+paquete compilado funciona tal como se publica, compile el ejemplo contra tarballs empaquetados del
+SDK con `hack/widget-package-proof.sh all`.
+
 ## A continuación {#next}
 
 - [Añade el paquete a la consola y a la aplicación de paneles](./adding-widget-packages.md).

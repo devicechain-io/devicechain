@@ -332,3 +332,98 @@ func TestSnapshotGuardsCompareEachPartitionOnlyAgainstItsOwnRow(t *testing.T) {
 		t.Fatalf("a's row was moved by operations on the other partition: %+v", got)
 	}
 }
+
+// The stored copy of the fall floors round-trips with the row, and a Save that names none
+// writes none (the column is nullable: NULL is "no pod that knows the column wrote this row").
+func TestSnapshotStoreFallFloorsRoundTrip(t *testing.T) {
+	store := newTestStore(t)
+	ctx := context.Background()
+	wm := time.Date(2026, 7, 9, 12, 0, 0, 0, time.UTC)
+	floors := []byte(`{"v":1,"floors":[{"rule":"acme/p@1/r1","series":"d1","at":"2026-07-09T11:00:00Z"}]}`)
+
+	// The insert path.
+	if err := store.Save(ctx, &DetectSnapshot{PartitionId: "p", StreamSeq: 1, Watermark: wm, Payload: []byte(`{}`), FallFloors: floors}); err != nil {
+		t.Fatal(err)
+	}
+	got, _, err := store.Load(ctx, "p")
+	if err != nil || !bytes.Equal(got.FallFloors, floors) {
+		t.Fatalf("after the insert: floors %q, err %v", got.FallFloors, err)
+	}
+
+	// The update path, to another value and then to none.
+	floors2 := []byte(`{"v":1,"floors":[]}`)
+	if err := store.Save(ctx, &DetectSnapshot{PartitionId: "p", StreamSeq: 2, Watermark: wm, Payload: []byte(`{}`), FallFloors: floors2}); err != nil {
+		t.Fatal(err)
+	}
+	if got, _, _ = store.Load(ctx, "p"); !bytes.Equal(got.FallFloors, floors2) {
+		t.Fatalf("after the update: floors %q", got.FallFloors)
+	}
+	if err := store.Save(ctx, &DetectSnapshot{PartitionId: "p", StreamSeq: 3, Watermark: wm, Payload: []byte(`{}`)}); err != nil {
+		t.Fatal(err)
+	}
+	if got, _, _ = store.Load(ctx, "p"); got.FallFloors != nil {
+		t.Fatalf("a Save with no floors must store none, got %q", got.FallFloors)
+	}
+}
+
+// What a pod that predates the column does to the row, in the statements that pod issues. Its
+// insert names four columns and must succeed (the column takes no value and has no default); its
+// update names three and must leave the stored floors exactly as the last floor-aware writer left
+// them. That second half is the whole reason the floors have a column of their own.
+func TestSnapshotStoreFallFloorsSurviveAWriterThatPredatesTheColumn(t *testing.T) {
+	store := newTestStore(t)
+	ctx := context.Background()
+	db := store.rdb.Database
+	wm := time.Date(2026, 7, 9, 12, 0, 0, 0, time.UTC)
+
+	if err := db.Exec("INSERT INTO detect_snapshots (partition_id, stream_seq, watermark, payload, updated_at) VALUES (?, ?, ?, ?, ?)",
+		"p", 1, wm, []byte(`{"old":1}`), wm).Error; err != nil {
+		t.Fatalf("a pod that predates the column must still be able to create the row: %v", err)
+	}
+	got, ok, err := store.Load(ctx, "p")
+	if err != nil || !ok || got.FallFloors != nil {
+		t.Fatalf("a row such a pod created has no stored floors: ok=%v floors=%q err=%v", ok, got.FallFloors, err)
+	}
+
+	floors := []byte(`{"v":1,"floors":[{"rule":"acme/p@1/r1","series":"d1","at":"2026-07-09T11:00:00Z"}]}`)
+	if err := store.Save(ctx, &DetectSnapshot{PartitionId: "p", StreamSeq: 2, Watermark: wm, Payload: []byte(`{"new":2}`), FallFloors: floors}); err != nil {
+		t.Fatal(err)
+	}
+	res := db.Model(&DetectSnapshot{}).Where("partition_id = ?", "p").Updates(map[string]interface{}{
+		"stream_seq": int64(3), "watermark": wm, "payload": []byte(`{"old":3}`),
+	})
+	if res.Error != nil || res.RowsAffected != 1 {
+		t.Fatalf("the older pod's update: rows=%d err=%v", res.RowsAffected, res.Error)
+	}
+	got, _, err = store.Load(ctx, "p")
+	if err != nil || string(got.Payload) != `{"old":3}` || !bytes.Equal(got.FallFloors, floors) {
+		t.Fatalf("the older pod's update must replace the payload and leave the floors: payload %q floors %q err %v", got.Payload, got.FallFloors, err)
+	}
+}
+
+// The stored floors move with the checkpoint or not at all. A writer the guards refuse (a lower
+// sequence, or a lower watermark at an equal one) leaves them as they were, exactly as it leaves
+// the payload: a split-brain loser must not be able to rewrite the floors its successor restores.
+func TestSnapshotStoreRefusedSaveLeavesTheFallFloors(t *testing.T) {
+	store := newTestStore(t)
+	ctx := context.Background()
+	wm := time.Date(2026, 7, 9, 12, 0, 0, 0, time.UTC)
+	held := []byte(`{"v":1,"floors":[{"rule":"acme/p@1/r1","series":"d1","at":"2026-07-09T11:00:00Z"}]}`)
+	if err := store.Save(ctx, &DetectSnapshot{PartitionId: "p", StreamSeq: 10, Watermark: wm, Payload: []byte(`{"lead":1}`), FallFloors: held}); err != nil {
+		t.Fatal(err)
+	}
+	for name, stale := range map[string]*DetectSnapshot{
+		"a lower sequence":                       {PartitionId: "p", StreamSeq: 9, Watermark: wm.Add(time.Hour)},
+		"a lower watermark at an equal sequence": {PartitionId: "p", StreamSeq: 10, Watermark: wm.Add(-time.Second)},
+	} {
+		stale.Payload = []byte(`{"loser":1}`)
+		stale.FallFloors = []byte(`{"v":1,"floors":[]}`)
+		if err := store.Save(ctx, stale); !errors.Is(err, ErrStaleCheckpoint) {
+			t.Fatalf("%s: want the stale refusal, got %v", name, err)
+		}
+		got, _, err := store.Load(ctx, "p")
+		if err != nil || !bytes.Equal(got.FallFloors, held) || string(got.Payload) != `{"lead":1}` {
+			t.Fatalf("%s: a refused write moved the row: payload %q floors %q err %v", name, got.Payload, got.FallFloors, err)
+		}
+	}
+}

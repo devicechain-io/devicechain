@@ -50,22 +50,35 @@ func validationErrors(s *graphql.Schema, text string) []*gqlerrors.QueryError {
 	return kept
 }
 
-var topLevelField = regexp.MustCompile(`(?s)^query \w+\([^)]*\) \{\s*(\w+)\(`)
+var topLevelField = regexp.MustCompile(`^query \w+(?:\([^)]*\))? \{\s*(\w+)[ (]`)
+
+// sixSeamQueries are the seam queries device-management serves and the operation each is
+// counted under: all of them, and nothing else, is what the client may send.
+var sixSeamQueries = map[string]string{
+	"configurationKeyStateDigest": OpDigest,
+	"groupTargetsIntersect":       OpIntersect,
+	"configurationKeyState":       OpPage,
+	"previewIntentBulkChange":     OpPreview,
+	"bulkChangeGranteeStanding":   OpStanding,
+	"intentBulkChangeReadiness":   OpReadiness,
+}
 
 func TestEverySeamDocumentValidatesAgainstDeviceManagementsTenantSchema(t *testing.T) {
 	docs := Documents()
-	// Floor: the two queries publish sends are registered, under their operations.
-	byField := map[string]Document{}
+	// Exactly the six seam queries are registered, each under its own operation, plus the legacy
+	// intersection (the same field and operation, distinct text): a loop over a registry that lost
+	// one would validate what is left and pass.
+	registered := map[string]string{}
 	byText := map[string]bool{}
 	for _, d := range docs {
-		byField[d.Field] = d
+		registered[d.Field] = d.Op
 		byText[d.Text] = true
 	}
-	require.Equal(t, OpDigest, byField["configurationKeyStateDigest"].Op)
-	require.Equal(t, OpIntersect, byField["groupTargetsIntersect"].Op)
-	require.Len(t, byField, 2, "publish uses digest and intersection")
+	require.Len(t, docs, 7, "six seam queries plus the legacy intersection")
 	require.Len(t, byText, len(docs), "every registered document has distinct text")
-	require.Len(t, docs, 3, "digest, counted intersection, legacy intersection")
+	require.Equal(t, sixSeamQueries, registered)
+	require.ElementsMatch(t, Ops, []string{OpDigest, OpIntersect, OpPage, OpPreview, OpStanding, OpReadiness},
+		"every operation has a document, and every document an operation")
 
 	s := deviceManagementTenantSchema(t)
 	for _, d := range docs {
@@ -81,6 +94,19 @@ func TestEverySeamDocumentValidatesAgainstDeviceManagementsTenantSchema(t *testi
 		errs := validationErrors(s, bad)
 		require.Len(t, errs, 1)
 		require.Equal(t, "FieldsOnCorrectTypeRule", errs[0].Rule)
+	})
+
+	// A rejection's reason is words from another service. The four documents an evaluation
+	// sends never select it, so there is nothing to keep; the two that publish sends read it
+	// only to refuse with. And a nullable field the client reads by its key must be selected,
+	// or its absence would be the document's doing and not device-management's.
+	t.Run("the evaluation documents select no reason", func(t *testing.T) {
+		for _, d := range []Document{pageDocument, previewDocument, standingDocument, readinessDocument} {
+			require.NotContains(t, d.Text, "reason", d.Field)
+			require.NotContains(t, d.Text, "refusals", d.Field)
+		}
+		require.Contains(t, standingDocument.Text, "qualifies")
+		require.Contains(t, readinessDocument.Text, "ready")
 	})
 }
 

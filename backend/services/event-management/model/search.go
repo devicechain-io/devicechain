@@ -27,12 +27,16 @@ type EventSearchCriteria struct {
 	EndTime     *time.Time
 	AnchorType  *string
 	AnchorToken *string
+
+	// After is a validated keyset continuation for the base Events read only.
+	After *string
 }
 
 // Search results returned from a base event query.
 type EventSearchResults struct {
 	Results    []Event
 	Pagination rdb.SearchResultsPagination
+	EndCursor  *string
 }
 
 // Search results returned from a location event query.

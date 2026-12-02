@@ -1728,6 +1728,12 @@ compress.
 
 #### Measured throughput {#measured-throughput}
 
+The published throughput figures assume text (`STRING`) reading values up to 1 KiB (1,024 bytes).
+This is a sizing envelope; the platform still accepts and stores longer text values within its
+unchanged per-value cap. Sustained traffic with larger text values slows latest-state projection
+in `device-state` and lowers the throughput a deployment sustains. Size for that workload or keep
+long text out of high-rate readings.
+
 :::note Measured with fail-closed off
 Every row below was measured with the [fail-closed MQTT acknowledgement](./observability.md#mqtt-fail-closed) off, which is the default. Without it, sustained MQTT overload past the capture stream's margin drops the oldest events the broker has already acknowledged. This is one of the [accepted gaps](../concepts/security-model.md#accepted-gaps). `--mqtt-fail-closed` on `dcctl bootstrap` or `dcctl upgrade` closes it, at a lower ingest ceiling, so size the instance below that ceiling.
 :::

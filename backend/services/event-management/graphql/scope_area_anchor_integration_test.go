@@ -130,7 +130,7 @@ func TestSharedAreaBucketedMeasurementsAreTheCallersOwnAlone(t *testing.T) {
 	assert.Equal(t, []float64{1, 2, 1000, 2000}, values(acme), "measurementEvents: Acme")
 	assert.Equal(t, []float64{10, 20, 2000, 4000}, values(globex), "measurementEvents: Globex")
 	assert.Equal(t, []float64{1, 2, 10, 20, 1000, 2000, 2000, 4000}, values(everyone), "measurementEvents control")
-	found, err := r.Events(acme, struct{ Criteria EventSearchCriteriaInput }{Criteria: page})
+	found, err := r.Events(acme, EventsArgs{Criteria: page})
 	require.NoError(t, err)
 	assert.Len(t, found.Results(), 2, "events: Acme's two events on the shared area")
 }

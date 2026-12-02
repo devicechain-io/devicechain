@@ -97,7 +97,9 @@ run_fixture() {
 	cp "$absdir/$STATE" "$work/in.state.json"
 	(
 		cd "$base/$ROOT"
-		tofu init -backend=false -input=false -no-color >"$work/init.log" 2>&1 || { cat "$work/init.log" >&2; exit 3; }
+		# init downloads providers from the registry; a registry timeout is an outage, not a
+		# verdict on the plan, so it gets the same bounded retries as CI's other tofu inits.
+		"$repo_root/hack/ci-retry.sh" tofu init -backend=false -input=false -no-color >"$work/init.log" 2>&1 || { cat "$work/init.log" >&2; exit 3; }
 		tofu plan -refresh=false -input=false -no-color -var-file="$absdir/$VARS" \
 			-state="$work/in.state.json" -out="$work/p.tfplan" >"$work/plan.log" 2>&1 || { tail -30 "$work/plan.log" >&2; exit 4; }
 		tofu show -json "$work/p.tfplan" >"$work/plan.json"

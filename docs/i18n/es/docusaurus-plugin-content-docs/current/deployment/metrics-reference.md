@@ -186,6 +186,7 @@ está bloqueado dentro de una llamada.
 | `detect_derived_events_rejected_total{reason}` | Detecciones descartadas antes de publicarse, por motivo (enumeración acotada). |
 | `detect_events_applied_total` | Eventos resueltos alimentados al motor DETECT. |
 | `detect_fact_persist_retries_total` | Reintentos de una escritura de proyección de hechos (reglas, censo, atributos, eliminaciones) que falló con un error no terminal. El hecho sigue sin confirmar y este consumidor queda bloqueado tras él hasta que un reintento se confirma. |
+| `detect_fall_floors` | Horas conservadas de las últimas resoluciones: una por cada regla y dispositivo que se resolvió, conservada sin caducidad para que una lectura anterior a la resolución nunca deje una regla activada sobre una alarma resuelta. No se cuentan como claves vivas. |
 | `detect_fanout_events_total` | Eventos núcleo por regla producidos por la expansión de eventos resueltos. |
 | `detect_fence_archive_skew_total` | Lecturas del archivo de geocercas que fallaron porque device-management no sirve las puertas de manifiestos: ejecuta una versión anterior a la entrega de manifiestos. Se repara solo cuando ese servicio avanza de versión. |
 | `detect_fence_geometry_cache_evictions_total` | Entradas de la caché de geometrías compiladas descartadas para mantenerse dentro de la cota de vértices de la caché. |
@@ -220,6 +221,7 @@ está bloqueado dentro de una llamada.
 | `detect_rules_active` | Reglas cargadas en el motor DETECT. |
 | `detect_stale_absence_dropped_total` | **Activaciones** de ausencia descartadas al publicar porque el dispositivo salió del alcance de la regla: se eliminó, se deshabilitó, se cambió de tipo, o la versión de la regla fue reemplazada. También cuenta el cierre emparejado de una activación cuando esa activación se descartó en la misma pasada, y el cierre que una republicación retiene porque la nueva versión conserva la regla. El cierre de un dispositivo que salió del alcance no se descarta, así que la alarma que levantó se cierra. |
 | `detect_superseded_frontier_dropped_total` | Detecciones de los tipos duración, sesión y agregado, que se disparan por el paso del tiempo, descartadas al publicar porque su versión de perfil ha sido reemplazada. |
+| `detect_tenants_over_keyed_state_budget` | Inquilinos cuyas claves vivas más las horas conservadas de las últimas resoluciones (`detect_fall_floors`) superan el presupuesto de claves vivas por inquilino. Nunca es menor que `detect_tenants_over_live_key_budget`; la diferencia son los inquilinos que están dentro del presupuesto solo con sus claves vivas. Solo se informa: no se suprime nada y no se descarta ninguna hora conservada. |
 | `detect_tenants_over_live_key_budget` | Inquilinos que superan actualmente el presupuesto de claves vivas por inquilino. |
 | `detect_tenants_over_retained_sample_budget` | Inquilinos que superan actualmente el presupuesto de muestras retenidas por inquilino. |
 | `detect_tenants_over_rule_budget` | Inquilinos que superan actualmente el presupuesto de número de reglas por inquilino. |
@@ -490,6 +492,34 @@ se construyen sobre esta última.
 | `jetstream_stream_limit_messages{stream}` | Techo MaxMsgs configurado para un flujo de JetStream. |
 | `jetstream_stream_used_bytes{stream}` | Bytes actuales almacenados en disco en un flujo de JetStream. |
 | `jetstream_stream_used_messages{stream}` | Número actual de mensajes en un flujo de JetStream. |
+
+### Grupos de conexiones a la base de datos {#database-pools}
+
+Todo servicio con base de datos relacional exporta estas, con el mismo prefijo `devicechain_<area>_`.
+Se leen del propio grupo de conexiones cada vez que Prometheus recoge las métricas, así que describen el
+grupo en ese momento. La etiqueta `pool` nombra el grupo: `primary` es la base de datos propia del
+servicio, `shard-<n>` una base de datos de fragmento abierta desde la configuración y `guest-<name>` una
+conexión a una base de datos de otro servicio (`guest-tsdb` de user-management, presente desde la primera vez
+que borra la telemetría de un inquilino). Cada réplica informa de sus propios grupos, así que súmelos entre
+réplicas.
+
+La que hay que vigilar es `db_pool_wait_duration_seconds_total`: su tasa es cuántos llamantes, de media,
+esperaban una conexión en lugar de usarla. Una tasa que se mantiene por encima de cero mientras
+`db_pool_in_use_connections` está en `db_pool_max_open_connections` significa que el grupo es demasiado
+pequeño para el trabajo, o que algo retiene conexiones demasiado tiempo. Una subida breve durante una
+ráfaga es normal. No hay alerta sobre estas: cuánta espera es dañina depende del servicio y de la carga,
+así que léalas junto a la latencia del propio servicio.
+
+| Métrica | Significa |
+| --- | --- |
+| `db_pool_max_open_connections{pool}` | Máximo de conexiones que este grupo puede tener abiertas a la vez: el ajuste `maxOpenConnections` del servicio o su valor por defecto. |
+| `db_pool_open_connections{pool}` | Conexiones que el grupo tiene abiertas, en uso y libres juntas. |
+| `db_pool_in_use_connections{pool}` | Conexiones entregadas y aún no devueltas. Igual a `db_pool_max_open_connections` significa que el siguiente llamante espera. |
+| `db_pool_idle_connections{pool}` | Conexiones abiertas sin llamante. |
+| `db_pool_wait_count_total{pool}` | Contador. Veces que un llamante tuvo que esperar una conexión porque el grupo estaba en su límite. |
+| `db_pool_wait_duration_seconds_total{pool}` | Contador. Tiempo total que los llamantes pasaron esperando una conexión. Su tasa es el número medio de llamantes esperando a la vez. |
+| `db_pool_closed_max_idle_total{pool}` | Contador. Conexiones cerradas porque el grupo ya tenía tantas conexiones libres como se le permite. Una tasa constante significa que el límite de libres está por debajo del de abiertas y el grupo vuelve a conectar tras cada ráfaga. |
+| `db_pool_closed_max_lifetime_total{pool}` | Contador. Conexiones cerradas al alcanzar su vida máxima de una hora. Una tasa lenta y constante es normal. |
 
 ### Cliente entre servicios {#cross-service-client}
 
