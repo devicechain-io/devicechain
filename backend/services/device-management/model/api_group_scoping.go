@@ -98,6 +98,11 @@ func (api *Api) lockMembershipFamily(ctx context.Context, tx *gorm.DB, memberTyp
 }
 
 func (api *Api) lockMembershipFamilySQL(ctx context.Context, tx *gorm.DB, memberType, sql string) error {
+	// Family before claims: a transaction that already holds the control claims lock may only
+	// re-take a family it held first (api_control_claims.go).
+	if err := controlClaimLockOrderOK(tx, memberType); err != nil {
+		return err
+	}
 	if tx.Dialector.Name() != "postgres" {
 		return nil
 	}

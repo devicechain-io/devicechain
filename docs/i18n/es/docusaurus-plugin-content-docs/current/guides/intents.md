@@ -49,6 +49,13 @@ dcctl intent versions harbor-mode --server localhost --tenant harbor --email rea
 
 Los listados JSON contienen `results`, `totalRecords` y `countBasis`; `get` devuelve un objeto de intención. Un listado solo se imprime cuando todas las páginas se han consultado correctamente. `this instance does not serve intents` indica que muestras consecutivas no encontraron la ruta de automatización o un campo necesario; el mensaje distingue ambos casos. `still upgrading; retry` indica soporte mixto o desconocido: espera y reintenta. Se conserva la evidencia previa de soporte aunque después responda un pod antiguo. Estos casos nunca se convierten en un token ausente ni en cero resultados. Se conserva un rechazo real `NOT_FOUND`.
 
+
+## Previsualizar un documento {#preview-a-document}
+
+La consulta GraphQL `previewIntent` recibe un documento de intención y responde qué contiene su destino en este momento: cuántos dispositivos tiene, esos dispositivos según el tipo de valor que su perfil declara para la clave y cuántos tienen un valor. Los dispositivos cuyo perfil no declara la clave se cuentan en la fila cuyo `declaredValueType` es nulo. Solo se ofrece mediante GraphQL, no almacena nada y requiere `intent:write` y `device:read` a la vez; se rechazan los agentes, los tokens de servicio y los miembros limitados a una parte del tenant.
+
+Su `eligibility` es `ELIGIBLE` o el código de rechazo que daría la publicación sobre el destino, las declaraciones o un solapamiento con otra intención. Elegible no significa que el documento se vaya a publicar: la respuesta es una instantánea, y la publicación comprueba además la cuota de dispositivos observados del tenant, que una previsualización no lee, así que aún puede rechazarse. Se ejecuta una previsualización por tenant a la vez; una segunda se rechaza con `CONFLICT` y puede reintentarse. Cada recuento de la respuesta procede del registro deseado.
+
 ## Comandos de cambio {#change-commands}
 
 Cambiar una intención requiere `intent:write`. Se rechazan los miembros limitados a una parte del tenant, los agentes y los tokens de servicio. `publish` y `rollback` requieren además `device:read`, y `suspend` se permite con `alarm:write` en lugar de `intent:write`. Cada comando envía un único cambio e imprime la intención tal como la devolvió el servidor, con `-o table` (predeterminado) o `-o json`.
