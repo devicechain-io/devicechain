@@ -82,7 +82,7 @@ func newStore(t *testing.T) *store {
 	return s
 }
 
-func specDoc(group, value string) string {
+func statusSpecDoc(group, value string) string {
 	return fmt.Sprintf(`{"target":{"groupToken":%q,"groupVersion":3},"point":{"configKey":"dim"},`+
 		`"value":{"valueType":"LONG","value":%q},"class":%q,"ceiling":{"maxDevices":2000},`+
 		`"reconcile":{"minIntervalSeconds":60,"maxLinesPerReconcile":500,"maxActuationsPerDevicePerDay":4,"manualDwellSeconds":3600}}`,
@@ -117,7 +117,7 @@ func (s *store) must(tenant, doc string) map[string]any {
 func (s *store) published(tenant, token string) *model.Intent {
 	s.t.Helper()
 	ctx := person(tenant, everything...)
-	in, err := s.api.Create(ctx, model.CreateRequest{Token: token, Name: token, Spec: specDoc("g-"+token, "40")}, "jane")
+	in, err := s.api.Create(ctx, model.CreateRequest{Token: token, Name: token, Spec: statusSpecDoc("g-"+token, "40")}, "jane")
 	require.NoError(s.t, err)
 	in, err = s.api.Publish(ctx, token, in.DraftDigest.String, "jane")
 	require.NoError(s.t, err)
@@ -203,7 +203,7 @@ func TestTheFullStatusSelectionIsTheWholeType(t *testing.T) {
 func TestStatusIsNullUntilAnEvaluationRecordsAPlan(t *testing.T) {
 	s := newStore(t)
 	s.published("acme", "quiet")
-	_, err := s.api.Create(person("acme", everything...), model.CreateRequest{Token: "draft", Name: "d", Spec: specDoc("g-draft", "40")}, "jane")
+	_, err := s.api.Create(person("acme", everything...), model.CreateRequest{Token: "draft", Name: "d", Spec: statusSpecDoc("g-draft", "40")}, "jane")
 	require.NoError(t, err)
 
 	for _, token := range []string{"quiet", "draft"} {
@@ -254,7 +254,7 @@ func TestStatusServesWhatAnEvaluationRecorded(t *testing.T) {
 	// The same answer in a list, and on a mutation's answer.
 	list := intentOf(s.must("acme", `{ intents(criteria: {pageNumber: 1, pageSize: 10}) { results { `+fullStatus+` } } }`), "intents")
 	require.Equal(t, got, list["results"].([]any)[0].(map[string]any)["status"])
-	edited := intentOf(s.must("acme", `mutation { replaceIntentDraft(token: "lamps", spec: `+fmt.Sprintf("%q", specDoc("g-lamps", "41"))+
+	edited := intentOf(s.must("acme", `mutation { replaceIntentDraft(token: "lamps", spec: `+fmt.Sprintf("%q", statusSpecDoc("g-lamps", "41"))+
 		`, expectedDraftDigest: "`+in.DraftDigest.String+`") { `+fullStatus+` } }`), "replaceIntentDraft")
 	require.Equal(t, got, edited["status"], "a draft edit moves no epoch, so the status stands")
 
@@ -349,7 +349,7 @@ func TestStatusOfAnotherEpochIsNotServed(t *testing.T) {
 	require.Equal(t, map[string]any{"state": "CONVERGING"}, status(read, "intent"))
 
 	// A new version is published: what was true of the version before says nothing of this one.
-	in, err = s.api.ReplaceDraft(person("acme", everything...), "lamps", specDoc("g-lamps", "41"), in.DraftDigest.String, "jane")
+	in, err = s.api.ReplaceDraft(person("acme", everything...), "lamps", statusSpecDoc("g-lamps", "41"), in.DraftDigest.String, "jane")
 	require.NoError(t, err)
 	require.NotNil(t, status(read, "intent"), "a draft edit moves no epoch")
 	require.Nil(t, status(`mutation { publishIntent(token: "lamps", draftDigest: "`+in.DraftDigest.String+`") { status { state } } }`,

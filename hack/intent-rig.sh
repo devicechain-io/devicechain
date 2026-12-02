@@ -121,9 +121,9 @@
 #     stage can never read as a green one (until S6/S7 are built that mode can only fail: it is the
 #     release-candidate mode FROM THE SLICE THAT BUILDS THEM, not before).
 #
-# 🔴 THE RELEASE CRITERION, BY RELEASE. v1.11 ships intents as declare and preview: nothing starts the
-# SHADOW reconciler (backend/services/automation/shadow_unwired_test.go holds that), so S6 and S7 cannot
-# run and stay skipped by name.
+# 🔴 THE RELEASE CRITERION, BY RELEASE. v1.11 shipped intents as declare and preview: nothing started the
+# SHADOW reconciler (a test in backend/services/automation held that until v1.12 wired it), so S6 and S7
+# could not run and stayed skipped by name.
 #   v1.11   run `all` WITHOUT DC_INTENT_RIG_REQUIRE_ALL. It passes only when every stage S1, S2, S3, S3b,
 #           S3c, S4, S4b, S5a and S5b passes, every expectation of every one of their controls went red,
 #           and the verdict lists EXACTLY S6 and S7 as SKIPPED, by name, and nothing else ("9 stages
