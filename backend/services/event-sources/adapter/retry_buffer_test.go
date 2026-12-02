@@ -150,7 +150,9 @@ func TestRetryBufferOutageRecoveryAndAmbiguousAck(t *testing.T) {
 			second := nextRetry(t, w)
 			firstDeadline, _ := first.ctx.Deadline()
 			secondDeadline, _ := second.ctx.Deadline()
-			assert.Equal(t, firstDeadline, secondDeadline, "retry must not extend the original lifetime")
+			expiry := b.entriesExpiryForTest(pub.Tenant)
+			assert.False(t, firstDeadline.After(expiry), "first attempt must fit the original lifetime")
+			assert.False(t, secondDeadline.After(expiry), "retry must not extend the original lifetime")
 			assert.Equal(t, first.msgs, second.msgs, "retry rebuilt or restamped the publication")
 			assert.Equal(t, pub.Messages, second.msgs)
 			for i, m := range second.msgs {
@@ -481,6 +483,169 @@ func TestRetryBufferSlowTenantDoesNotBlockOthers(t *testing.T) {
 	second.done(nil)
 	require.Eventually(t, func() bool { return delivered.Load() == 1 }, time.Second, time.Millisecond)
 	assert.Empty(t, w.calls, "only one attempt per tenant may be in flight")
+}
+
+func TestRetryBufferBlockedAdmissionDoesNotBlockOtherTenant(t *testing.T) {
+	var delivered atomic.Int64
+	b, _ := testRetryBuffer(t, 1<<22, 1<<21)
+	b.maxAge = 2 * time.Second
+	started := make(chan context.Context, 1)
+	bDone := make(chan struct{}, 1)
+	b.writer = retryWriterFunc(func(ctx context.Context, _ []messaging.Message, done func(error)) {
+		tenant, _ := core.TenantFromContext(ctx)
+		if tenant == "cccc" {
+			return // Lost acknowledgment; only Run's timer can report its expiry.
+		}
+		if tenant == "aaaa" {
+			select {
+			case started <- ctx:
+			default:
+			}
+			<-ctx.Done() // Block Submit itself, rather than just delaying its callback.
+			done(ctx.Err())
+			return
+		}
+		done(nil)
+	})
+	// C will expire while A is still inside Submit. Its loss callback must run
+	// promptly, even though the admission worker cannot take any more work yet.
+	lost := make(chan string, 1)
+	old := retryPublication(t, "cccc", &delivered)
+	old.Dropped = func(reason string, _ error) { lost <- reason }
+	b.now = func() time.Time { return time.Now().Add(-b.maxAge + 100*time.Millisecond) }
+	require.NoError(t, b.Enqueue(old))
+	b.now = time.Now
+	require.NoError(t, b.Enqueue(retryPublication(t, "aaaa", &delivered)))
+	runRetryBuffer(t, b)
+	var aCtx context.Context
+	select {
+	case aCtx = <-started:
+	case <-time.After(time.Second):
+		t.Fatal("A never entered Submit")
+	}
+	select {
+	case reason := <-lost:
+		require.Equal(t, "expired", reason)
+	case <-time.After(300 * time.Millisecond):
+		t.Fatal("blocked admission stalled Run's expiry timer")
+	}
+	other := retryPublication(t, "bbbb", &delivered)
+	other.Delivered = func() { bDone <- struct{}{} }
+	require.NoError(t, b.Enqueue(other))
+	select {
+	case <-bDone:
+	case <-time.After(time.Second):
+		t.Fatal("B stalled behind A's admission until the entry lifetime")
+	}
+	deadline, ok := aCtx.Deadline()
+	require.True(t, ok)
+	require.True(t, deadline.Before(b.entriesExpiryForTest("aaaa")), "bound the accepted publication too, not just its handoff")
+	assert.Zero(t, delivered.Load(), "failed admission must not count as delivery")
+}
+
+func TestRetryBufferSharedDispatcherYieldsBeforeExpiry(t *testing.T) {
+	var delivered atomic.Int64
+	b, w := testRetryBuffer(t, 1<<22, 1<<21)
+	b.maxAge = 2 * time.Second
+	// A timed-out B cannot retry within the progress bound. Its first handoff
+	// must have time left after A's deadline and capacity-release delay.
+	b.opts.RetryInterval = b.maxAge / 2
+	w.calls = make(chan retryCall) // The shipped async writer's unbuffered handoff.
+	ctx, cancel := context.WithCancel(context.Background())
+	stopped := make(chan struct{})
+	started := make(chan struct{}, 1)
+	go func() {
+		defer close(stopped)
+		for {
+			select {
+			case c := <-w.calls:
+				tenant, _ := core.TenantFromContext(c.ctx)
+				if tenant == "aaaa" {
+					select {
+					case started <- struct{}{}:
+					default:
+					}
+					// Submit has returned, but dispatching A's remaining pieces
+					// occupies the one dispatcher until its publish deadline.
+					select {
+					case <-c.ctx.Done():
+						// Ordered-writer capacity is released after settling and
+						// failure backoff, rather than exactly at the deadline.
+						select {
+						case <-time.After(b.maxAge / 16):
+						case <-ctx.Done():
+						}
+					case <-ctx.Done():
+					}
+					c.done(context.DeadlineExceeded)
+				} else {
+					c.done(c.ctx.Err())
+				}
+			case <-ctx.Done():
+				return
+			}
+		}
+	}()
+	t.Cleanup(func() {
+		cancel()
+		<-stopped
+	})
+	require.NoError(t, b.Enqueue(retryPublication(t, "aaaa", &delivered)))
+	runRetryBuffer(t, b)
+	select {
+	case <-started:
+	case <-time.After(time.Second):
+		t.Fatal("dispatcher never took A")
+	}
+	other := retryPublication(t, "bbbb", &delivered)
+	bDone := make(chan struct{}, 1)
+	other.Delivered = func() { bDone <- struct{}{} }
+	require.NoError(t, b.Enqueue(other))
+	select {
+	case <-bDone:
+	case <-time.After(time.Second):
+		t.Fatal("shared dispatcher held B until A's entry expired")
+	}
+	assert.Zero(t, delivered.Load())
+}
+
+func TestRetryBufferRunExpiresWithoutSnapshot(t *testing.T) {
+	var delivered atomic.Int64
+	b, w := testRetryBuffer(t, 1<<20, 1<<19)
+	b.maxAge = 100 * time.Millisecond
+	pub := retryPublication(t, "acme", &delivered)
+	lost := make(chan retryLoss, 2)
+	pub.Dropped = func(reason string, err error) { lost <- retryLoss{reason: reason, err: err} }
+	require.NoError(t, b.Enqueue(pub))
+	runRetryBuffer(t, b)
+	c := nextRetry(t, w) // Return from Submit but never acknowledge or signal the buffer.
+	select {
+	case loss := <-lost:
+		assert.Equal(t, "expired", loss.reason)
+		assert.ErrorIs(t, loss.err, context.DeadlineExceeded)
+	case <-time.After(time.Second):
+		t.Fatal("Run did not expire an unacknowledged entry autonomously")
+	}
+	b.mu.Lock()
+	stats := b.stats // Snapshot would itself expire entries and mask a missing timer.
+	b.mu.Unlock()
+	assert.EqualValues(t, 1, stats.Expired)
+	assert.Zero(t, stats.BacklogBytes)
+	require.Error(t, c.ctx.Err())
+	c.done(nil)
+	assert.Zero(t, delivered.Load())
+	assert.Empty(t, lost, "expiry must notify exactly once")
+}
+
+func (b *RetryBuffer) entriesExpiryForTest(tenant string) time.Time {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	for _, e := range b.entries {
+		if e.pub.Tenant == tenant {
+			return e.added.Add(b.maxAge)
+		}
+	}
+	return time.Time{}
 }
 
 func TestRetryBufferOwnsBuiltMessageStorage(t *testing.T) {
