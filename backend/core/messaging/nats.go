@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"io"
 	"maps"
-	"net/url"
 	"slices"
 	"strings"
 	"sync"
@@ -484,18 +483,6 @@ func (nmgr *NatsManager) Conn() *nats.Conn {
 func (nmgr *NatsManager) NatsUrl() string {
 	cfg := nmgr.Microservice.InstanceConfiguration.Infrastructure.Nats
 	return fmt.Sprintf("nats://%s:%d", cfg.Hostname, cfg.Port)
-}
-
-// redactedNatsURL removes all userinfo: a username alone can be a broker token,
-// which URL.Redacted would otherwise leave visible. Never print a parse error,
-// since it includes the original URL and its credentials.
-func redactedNatsURL(raw string) string {
-	parsed, err := url.Parse(raw)
-	if err != nil {
-		return "[redacted]"
-	}
-	parsed.User = nil
-	return parsed.Redacted()
 }
 
 // desiredStreamReplicas returns the CONFIGURED JetStream replica count (defaulting

@@ -66,3 +66,16 @@ func redactNatsParseError(err error) error {
 	}
 	return err
 }
+
+// redactedNatsURL removes all userinfo: a username alone can be a broker token,
+// which URL.Redacted would otherwise leave visible. Never print a parse error,
+// since it includes the original URL and its credentials; an unparseable URL is
+// reported by its broker address alone.
+func redactedNatsURL(raw string) string {
+	parsed, err := url.Parse(raw)
+	if err != nil {
+		return natsBrokerAddresses(raw)
+	}
+	parsed.User = nil
+	return parsed.Redacted()
+}
