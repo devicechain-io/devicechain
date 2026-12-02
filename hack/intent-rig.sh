@@ -1059,8 +1059,13 @@ setup_tenants() {
 role="" mint_secret="" rdb_secret="" mint_key="" rdb_key="" all_secrets=()
 area_rig_names
 
+# helm_revision: the latest revision of the INSTANCE's release, dc-<instance>, wherever Helm keeps it (the
+# operator stores it in `default`, not in the instance namespace). Reading the instance namespace instead
+# found only the dc-nats and dc-tsdb releases, which sit at revision 1 for good, so "the revision did not
+# move" held whatever happened: control N1 caught it on the first real run.
+helm_release="dc-$instance"
 helm_revision() {
-  k -n "$namespace" get secret -l owner=helm -o json | jq -r '[.items[].metadata.labels.version | tonumber] | max // empty'
+  k get secret -A -l "owner=helm,name=$helm_release" -o json | jq -r '[.items[].metadata.labels.version | tonumber] | max // empty'
 }
 
 # pod_uids <name prefix> prints the sorted, comma-joined UIDs of live pods owned by a ReplicaSet of that name.
