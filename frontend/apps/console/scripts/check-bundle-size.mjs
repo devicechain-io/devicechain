@@ -119,6 +119,9 @@ export function lazyBoundaries() {
     // The registry families (device types, assets, areas...) with their forms, and the automation
     // canvas (React Flow) the device-profile page carries.
     { what: 'the registry route and its canvas', chunk: 'RegistryRoute', markers: ['Only child nodes can use a parent extent.', 'Floating-point measurement'] },
+    // The API explorer: its editor, completion engine and local document checks. graphql-js
+    // itself is shared with the client's schema negotiation, which loads it lazily too.
+    { what: 'the API explorer', chunk: 'ExplorerPage', markers: ['explorer-editor', 'multipleOperations'] },
   ];
 }
 
