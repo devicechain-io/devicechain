@@ -103,7 +103,8 @@ func TestAssembleRefusesATailIDThatDoesNotSortAfterThePrefix(t *testing.T) {
 	_, err := c.Assemble()
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), `registered migration "20261201000000" does not sort after the frozen prefix, whose highest ID is "20270107120000"`)
-	assert.Contains(t, err.Error(), `registered migration "20270107120000" does not sort after`)
+	assert.Contains(t, err.Error(), `migrations[3] reuses the ID "20270107120000" already taken by migrations[1]`)
+	assert.NotContains(t, err.Error(), `registered migration "20270107120000"`, "a reused legacy ID is reported once, as a duplicate")
 
 	ok := migrationreg.NewChain("area", m("20260101000000"), m("20270107120000"), m("20261112100000"))
 	ok.Register(m("20270107120001"))

@@ -108,15 +108,18 @@ func (c *Chain) Assemble() ([]*gormigrate.Migration, error) {
 	if err := rdb.CheckMigrationIDs(all); err != nil {
 		errs = append(errs, err)
 	}
-	highWater := ""
+	highWater, inLegacy := "", map[string]bool{}
 	for _, m := range c.legacy {
-		if m != nil && m.ID > highWater {
-			highWater = m.ID
+		if m != nil {
+			inLegacy[m.ID] = true
+			if m.ID > highWater {
+				highWater = m.ID
+			}
 		}
 	}
 	for _, m := range c.tail {
-		if m == nil || m.ID == "" {
-			continue // reported by CheckMigrationIDs
+		if m == nil || m.ID == "" || inLegacy[m.ID] {
+			continue // reported by CheckMigrationIDs (a reused legacy ID is a duplicate, said once)
 		}
 		if !idPattern.MatchString(m.ID) {
 			errs = append(errs, fmt.Errorf("registered migration %q is not a 14-digit UTC timestamp (YYYYMMDDhhmmss); "+
