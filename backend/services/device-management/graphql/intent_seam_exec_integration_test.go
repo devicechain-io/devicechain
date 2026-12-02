@@ -50,7 +50,9 @@ func newSeamExec(t *testing.T) *seamExec {
 	t.Helper()
 	api := newSeamExecApi(t)
 	tenant := fmt.Sprintf("seam-exec-%d", time.Now().UnixNano())
-	ctx := core.WithTenant(context.Background(), tenant)
+	// Fixture writes carry their own human identity, separate from the automation reader.
+	ctx := auth.WithClaims(core.WithTenant(context.Background(), tenant),
+		&auth.Claims{TokenType: auth.TokenTypeAccess, Tenant: tenant, Username: "tester"})
 	claims := &auth.Claims{TokenType: auth.TokenTypeService, Tenant: tenant, Username: "automation",
 		Authorities: []string{string(auth.DeviceRead)}}
 	claims.Subject = "automation"

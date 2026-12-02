@@ -143,6 +143,13 @@ instance:
   # password rolls the pods still holding the old one. `dcctl` sets it from the stamp it writes on
   # the Secret; an install that manages its own Secrets sets it, or restarts the area's pods itself.
   areaDatabaseLoginGenerations: {}
+  # Per-area stamp of each area-bound area's mint credential Secret: a map of area name to a
+  # non-secret stamp that changes whenever that Secret is re-created or its value is edited. It is
+  # written onto the pod template of every Deployment that mounts the credential (user-management
+  # and the area), so a new credential rolls the pods still holding the old one. `dcctl` sets it
+  # from the Secret's identity and version; an install that manages its own Secrets sets it, or
+  # restarts those pods itself.
+  areaMintCredentialStamps: {}
   # The area-bound areas' reduced instance documents. Each such area (automation) mounts
   # `dci-<id>-config-<area>` at /etc/dci-config in place of the instance document: the same
   # document reduced to an allow-list of leaves (devicechain.areaDocumentPaths, held to the Go
@@ -466,6 +473,19 @@ instance:
         # default — never unlimited. There is deliberately no value that turns the
         # ceiling off.
         maxSubscriptionMessageBytes: 4194304 # 4 MiB, matching the HTTP body ceiling
+        # How many GraphQL subscriptions one tenant may have open at once, counted across
+        # all of its WebSocket connections, every service that offers subscriptions and
+        # every replica of each. The per-connection ceiling (1000) bounds one socket; this
+        # is the bound a second socket does not raise. A subscribe past it is refused for
+        # that operation with extensions.code LIMIT_EXCEEDED; the connection stays open.
+        #
+        # The built-in default is 20000, and it applies when the key is absent, zero or
+        # negative: there is no value that turns the bound off.
+        #
+        # Deliberately NOT rendered by default. A pod of a release that does not know the
+        # key refuses an instance configuration that carries it, so set it only once an
+        # upgrade to a release that has it is complete.
+        # maxSubscriptionsPerTenant: 20000
       # How much every service in the instance logs: one of trace, debug, info, warn
       # or error, lowercase and exactly as written. Absent means info. Anything else —
       # INFO, a number, fatal/panic/disabled — is refused: the services will not start

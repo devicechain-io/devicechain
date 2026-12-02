@@ -1,0 +1,371 @@
+# Copyright The DeviceChain Authors
+# SPDX-License-Identifier: Apache-2.0
+# Instant promtool fixtures, evaluated by the Go gate using Prometheus itself.
+# Every expression must match the shipped panel after namespace substitution.
+tests:
+  - name: uninstrumented owner and instrumented standby
+    input_series:
+      - series: 'kube_deployment_status_replicas{namespace="dci-devicechain", deployment="event-sources"}'
+        values: 2
+      - series: 'up{namespace="dci-devicechain", job="event-sources", pod="old-owner"}'
+        values: 1
+      - series: 'up{namespace="dci-devicechain", job="event-sources", pod="standby"}'
+        values: 1
+      - series: 'devicechain_eventsources_lease_held{namespace="dci-devicechain", job="event-sources", pod="standby", lease="event-sources:mqtt"}'
+        values: 0
+    promql_expr_test:
+      - expr: '(((count(sum by (lease) (sum by (job, lease) (max by (job, lease, pod) ({__name__=~"devicechain_[a-z0-9]+_lease_held", namespace="dci-devicechain"}))) == 0) or vector(0)) and on() count(sum by (job, lease) (max by (job, lease, pod) ({__name__=~"devicechain_[a-z0-9]+_lease_held", namespace="dci-devicechain"})))) unless on() (sum by (job, lease) (max by (job, lease, pod) ({__name__=~"devicechain_[a-z0-9]+_lease_held", namespace="dci-devicechain"})) unless on (job, lease) (count by (job, lease) (max by (job, lease, pod) ({__name__=~"devicechain_[a-z0-9]+_lease_held", namespace="dci-devicechain"} and on (namespace, job, pod) (up{namespace="dci-devicechain"} == 1))) == on (job) group_left() (label_replace(max by (deployment) (kube_deployment_status_replicas{namespace="dci-devicechain"}), "job", "$1", "deployment", "(.+)") == on (job) count by (job) (max by (job, pod) (up{namespace="dci-devicechain"})))))) or vector(-1)'
+        eval_time: 0m
+        exp_samples:
+          - labels: '{}'
+            value: -1
+      - expr: '((sum by (lease) (sum by (job, lease) (max by (job, lease, pod) ({__name__=~"devicechain_[a-z0-9]+_lease_held", namespace="dci-devicechain"}))) unless on (lease) (sum by (job, lease) (max by (job, lease, pod) ({__name__=~"devicechain_[a-z0-9]+_lease_held", namespace="dci-devicechain"})) unless on (job, lease) (count by (job, lease) (max by (job, lease, pod) ({__name__=~"devicechain_[a-z0-9]+_lease_held", namespace="dci-devicechain"} and on (namespace, job, pod) (up{namespace="dci-devicechain"} == 1))) == on (job) group_left() (label_replace(max by (deployment) (kube_deployment_status_replicas{namespace="dci-devicechain"}), "job", "$1", "deployment", "(.+)") == on (job) count by (job) (max by (job, pod) (up{namespace="dci-devicechain"})))))) or on (lease) (sum by (lease) (0 * (sum by (job, lease) (max by (job, lease, pod) ({__name__=~"devicechain_[a-z0-9]+_lease_held", namespace="dci-devicechain"})) unless on (job, lease) (count by (job, lease) (max by (job, lease, pod) ({__name__=~"devicechain_[a-z0-9]+_lease_held", namespace="dci-devicechain"} and on (namespace, job, pod) (up{namespace="dci-devicechain"} == 1))) == on (job) group_left() (label_replace(max by (deployment) (kube_deployment_status_replicas{namespace="dci-devicechain"}), "job", "$1", "deployment", "(.+)") == on (job) count by (job) (max by (job, pod) (up{namespace="dci-devicechain"})))))) - 1)) or on() vector(-1)'
+        eval_time: 0m
+        exp_samples:
+          - labels: '{lease="event-sources:mqtt"}'
+            value: -1
+
+  - name: fully instrumented owner and standby
+    input_series:
+      - series: 'kube_deployment_status_replicas{namespace="dci-devicechain", deployment="event-sources"}'
+        values: 2
+      - series: 'up{namespace="dci-devicechain", job="event-sources", pod="owner"}'
+        values: 1
+      - series: 'up{namespace="dci-devicechain", job="event-sources", pod="standby"}'
+        values: 1
+      - series: 'devicechain_eventsources_lease_held{namespace="dci-devicechain", job="event-sources", pod="owner", lease="event-sources:mqtt"}'
+        values: 1
+      - series: 'devicechain_eventsources_lease_held{namespace="dci-devicechain", job="event-sources", pod="standby", lease="event-sources:mqtt"}'
+        values: 0
+    promql_expr_test:
+      - expr: '(((count(sum by (lease) (sum by (job, lease) (max by (job, lease, pod) ({__name__=~"devicechain_[a-z0-9]+_lease_held", namespace="dci-devicechain"}))) == 0) or vector(0)) and on() count(sum by (job, lease) (max by (job, lease, pod) ({__name__=~"devicechain_[a-z0-9]+_lease_held", namespace="dci-devicechain"})))) unless on() (sum by (job, lease) (max by (job, lease, pod) ({__name__=~"devicechain_[a-z0-9]+_lease_held", namespace="dci-devicechain"})) unless on (job, lease) (count by (job, lease) (max by (job, lease, pod) ({__name__=~"devicechain_[a-z0-9]+_lease_held", namespace="dci-devicechain"} and on (namespace, job, pod) (up{namespace="dci-devicechain"} == 1))) == on (job) group_left() (label_replace(max by (deployment) (kube_deployment_status_replicas{namespace="dci-devicechain"}), "job", "$1", "deployment", "(.+)") == on (job) count by (job) (max by (job, pod) (up{namespace="dci-devicechain"})))))) or vector(-1)'
+        eval_time: 0m
+        exp_samples:
+          - labels: '{}'
+            value: 0
+      - expr: '((sum by (lease) (sum by (job, lease) (max by (job, lease, pod) ({__name__=~"devicechain_[a-z0-9]+_lease_held", namespace="dci-devicechain"}))) unless on (lease) (sum by (job, lease) (max by (job, lease, pod) ({__name__=~"devicechain_[a-z0-9]+_lease_held", namespace="dci-devicechain"})) unless on (job, lease) (count by (job, lease) (max by (job, lease, pod) ({__name__=~"devicechain_[a-z0-9]+_lease_held", namespace="dci-devicechain"} and on (namespace, job, pod) (up{namespace="dci-devicechain"} == 1))) == on (job) group_left() (label_replace(max by (deployment) (kube_deployment_status_replicas{namespace="dci-devicechain"}), "job", "$1", "deployment", "(.+)") == on (job) count by (job) (max by (job, pod) (up{namespace="dci-devicechain"})))))) or on (lease) (sum by (lease) (0 * (sum by (job, lease) (max by (job, lease, pod) ({__name__=~"devicechain_[a-z0-9]+_lease_held", namespace="dci-devicechain"})) unless on (job, lease) (count by (job, lease) (max by (job, lease, pod) ({__name__=~"devicechain_[a-z0-9]+_lease_held", namespace="dci-devicechain"} and on (namespace, job, pod) (up{namespace="dci-devicechain"} == 1))) == on (job) group_left() (label_replace(max by (deployment) (kube_deployment_status_replicas{namespace="dci-devicechain"}), "job", "$1", "deployment", "(.+)") == on (job) count by (job) (max by (job, pod) (up{namespace="dci-devicechain"})))))) - 1)) or on() vector(-1)'
+        eval_time: 0m
+        exp_samples:
+          - labels: '{lease="event-sources:mqtt"}'
+            value: 1
+
+  - name: fully instrumented nobody holds
+    input_series:
+      - series: 'kube_deployment_status_replicas{namespace="dci-devicechain", deployment="event-sources"}'
+        values: 2
+      - series: 'up{namespace="dci-devicechain", job="event-sources", pod="owner"}'
+        values: 1
+      - series: 'up{namespace="dci-devicechain", job="event-sources", pod="standby"}'
+        values: 1
+      - series: 'devicechain_eventsources_lease_held{namespace="dci-devicechain", job="event-sources", pod="owner", lease="event-sources:mqtt"}'
+        values: 0
+      - series: 'devicechain_eventsources_lease_held{namespace="dci-devicechain", job="event-sources", pod="standby", lease="event-sources:mqtt"}'
+        values: 0
+    promql_expr_test:
+      - expr: '(((count(sum by (lease) (sum by (job, lease) (max by (job, lease, pod) ({__name__=~"devicechain_[a-z0-9]+_lease_held", namespace="dci-devicechain"}))) == 0) or vector(0)) and on() count(sum by (job, lease) (max by (job, lease, pod) ({__name__=~"devicechain_[a-z0-9]+_lease_held", namespace="dci-devicechain"})))) unless on() (sum by (job, lease) (max by (job, lease, pod) ({__name__=~"devicechain_[a-z0-9]+_lease_held", namespace="dci-devicechain"})) unless on (job, lease) (count by (job, lease) (max by (job, lease, pod) ({__name__=~"devicechain_[a-z0-9]+_lease_held", namespace="dci-devicechain"} and on (namespace, job, pod) (up{namespace="dci-devicechain"} == 1))) == on (job) group_left() (label_replace(max by (deployment) (kube_deployment_status_replicas{namespace="dci-devicechain"}), "job", "$1", "deployment", "(.+)") == on (job) count by (job) (max by (job, pod) (up{namespace="dci-devicechain"})))))) or vector(-1)'
+        eval_time: 0m
+        exp_samples:
+          - labels: '{}'
+            value: 1
+      - expr: '((sum by (lease) (sum by (job, lease) (max by (job, lease, pod) ({__name__=~"devicechain_[a-z0-9]+_lease_held", namespace="dci-devicechain"}))) unless on (lease) (sum by (job, lease) (max by (job, lease, pod) ({__name__=~"devicechain_[a-z0-9]+_lease_held", namespace="dci-devicechain"})) unless on (job, lease) (count by (job, lease) (max by (job, lease, pod) ({__name__=~"devicechain_[a-z0-9]+_lease_held", namespace="dci-devicechain"} and on (namespace, job, pod) (up{namespace="dci-devicechain"} == 1))) == on (job) group_left() (label_replace(max by (deployment) (kube_deployment_status_replicas{namespace="dci-devicechain"}), "job", "$1", "deployment", "(.+)") == on (job) count by (job) (max by (job, pod) (up{namespace="dci-devicechain"})))))) or on (lease) (sum by (lease) (0 * (sum by (job, lease) (max by (job, lease, pod) ({__name__=~"devicechain_[a-z0-9]+_lease_held", namespace="dci-devicechain"})) unless on (job, lease) (count by (job, lease) (max by (job, lease, pod) ({__name__=~"devicechain_[a-z0-9]+_lease_held", namespace="dci-devicechain"} and on (namespace, job, pod) (up{namespace="dci-devicechain"} == 1))) == on (job) group_left() (label_replace(max by (deployment) (kube_deployment_status_replicas{namespace="dci-devicechain"}), "job", "$1", "deployment", "(.+)") == on (job) count by (job) (max by (job, pod) (up{namespace="dci-devicechain"})))))) - 1)) or on() vector(-1)'
+        eval_time: 0m
+        exp_samples:
+          - labels: '{lease="event-sources:mqtt"}'
+            value: 0
+
+  - name: owner missing from scrape discovery
+    input_series:
+      - series: 'kube_deployment_status_replicas{namespace="dci-devicechain", deployment="event-sources"}'
+        values: 2
+      - series: 'up{namespace="dci-devicechain", job="event-sources", pod="standby"}'
+        values: 1
+      - series: 'devicechain_eventsources_lease_held{namespace="dci-devicechain", job="event-sources", pod="standby", lease="event-sources:mqtt"}'
+        values: 0
+    promql_expr_test:
+      - expr: '(((count(sum by (lease) (sum by (job, lease) (max by (job, lease, pod) ({__name__=~"devicechain_[a-z0-9]+_lease_held", namespace="dci-devicechain"}))) == 0) or vector(0)) and on() count(sum by (job, lease) (max by (job, lease, pod) ({__name__=~"devicechain_[a-z0-9]+_lease_held", namespace="dci-devicechain"})))) unless on() (sum by (job, lease) (max by (job, lease, pod) ({__name__=~"devicechain_[a-z0-9]+_lease_held", namespace="dci-devicechain"})) unless on (job, lease) (count by (job, lease) (max by (job, lease, pod) ({__name__=~"devicechain_[a-z0-9]+_lease_held", namespace="dci-devicechain"} and on (namespace, job, pod) (up{namespace="dci-devicechain"} == 1))) == on (job) group_left() (label_replace(max by (deployment) (kube_deployment_status_replicas{namespace="dci-devicechain"}), "job", "$1", "deployment", "(.+)") == on (job) count by (job) (max by (job, pod) (up{namespace="dci-devicechain"})))))) or vector(-1)'
+        eval_time: 0m
+        exp_samples:
+          - labels: '{}'
+            value: -1
+      - expr: '((sum by (lease) (sum by (job, lease) (max by (job, lease, pod) ({__name__=~"devicechain_[a-z0-9]+_lease_held", namespace="dci-devicechain"}))) unless on (lease) (sum by (job, lease) (max by (job, lease, pod) ({__name__=~"devicechain_[a-z0-9]+_lease_held", namespace="dci-devicechain"})) unless on (job, lease) (count by (job, lease) (max by (job, lease, pod) ({__name__=~"devicechain_[a-z0-9]+_lease_held", namespace="dci-devicechain"} and on (namespace, job, pod) (up{namespace="dci-devicechain"} == 1))) == on (job) group_left() (label_replace(max by (deployment) (kube_deployment_status_replicas{namespace="dci-devicechain"}), "job", "$1", "deployment", "(.+)") == on (job) count by (job) (max by (job, pod) (up{namespace="dci-devicechain"})))))) or on (lease) (sum by (lease) (0 * (sum by (job, lease) (max by (job, lease, pod) ({__name__=~"devicechain_[a-z0-9]+_lease_held", namespace="dci-devicechain"})) unless on (job, lease) (count by (job, lease) (max by (job, lease, pod) ({__name__=~"devicechain_[a-z0-9]+_lease_held", namespace="dci-devicechain"} and on (namespace, job, pod) (up{namespace="dci-devicechain"} == 1))) == on (job) group_left() (label_replace(max by (deployment) (kube_deployment_status_replicas{namespace="dci-devicechain"}), "job", "$1", "deployment", "(.+)") == on (job) count by (job) (max by (job, pod) (up{namespace="dci-devicechain"})))))) - 1)) or on() vector(-1)'
+        eval_time: 0m
+        exp_samples:
+          - labels: '{lease="event-sources:mqtt"}'
+            value: -1
+
+  - name: owner scrape down with a stale held gauge
+    input_series:
+      - series: 'kube_deployment_status_replicas{namespace="dci-devicechain", deployment="event-sources"}'
+        values: 2
+      - series: 'up{namespace="dci-devicechain", job="event-sources", pod="owner"}'
+        values: 0
+      - series: 'up{namespace="dci-devicechain", job="event-sources", pod="standby"}'
+        values: 1
+      - series: 'devicechain_eventsources_lease_held{namespace="dci-devicechain", job="event-sources", pod="owner", lease="event-sources:mqtt"}'
+        values: 1
+      - series: 'devicechain_eventsources_lease_held{namespace="dci-devicechain", job="event-sources", pod="standby", lease="event-sources:mqtt"}'
+        values: 0
+    promql_expr_test:
+      - expr: '(((count(sum by (lease) (sum by (job, lease) (max by (job, lease, pod) ({__name__=~"devicechain_[a-z0-9]+_lease_held", namespace="dci-devicechain"}))) == 0) or vector(0)) and on() count(sum by (job, lease) (max by (job, lease, pod) ({__name__=~"devicechain_[a-z0-9]+_lease_held", namespace="dci-devicechain"})))) unless on() (sum by (job, lease) (max by (job, lease, pod) ({__name__=~"devicechain_[a-z0-9]+_lease_held", namespace="dci-devicechain"})) unless on (job, lease) (count by (job, lease) (max by (job, lease, pod) ({__name__=~"devicechain_[a-z0-9]+_lease_held", namespace="dci-devicechain"} and on (namespace, job, pod) (up{namespace="dci-devicechain"} == 1))) == on (job) group_left() (label_replace(max by (deployment) (kube_deployment_status_replicas{namespace="dci-devicechain"}), "job", "$1", "deployment", "(.+)") == on (job) count by (job) (max by (job, pod) (up{namespace="dci-devicechain"})))))) or vector(-1)'
+        eval_time: 0m
+        exp_samples:
+          - labels: '{}'
+            value: -1
+      - expr: '((sum by (lease) (sum by (job, lease) (max by (job, lease, pod) ({__name__=~"devicechain_[a-z0-9]+_lease_held", namespace="dci-devicechain"}))) unless on (lease) (sum by (job, lease) (max by (job, lease, pod) ({__name__=~"devicechain_[a-z0-9]+_lease_held", namespace="dci-devicechain"})) unless on (job, lease) (count by (job, lease) (max by (job, lease, pod) ({__name__=~"devicechain_[a-z0-9]+_lease_held", namespace="dci-devicechain"} and on (namespace, job, pod) (up{namespace="dci-devicechain"} == 1))) == on (job) group_left() (label_replace(max by (deployment) (kube_deployment_status_replicas{namespace="dci-devicechain"}), "job", "$1", "deployment", "(.+)") == on (job) count by (job) (max by (job, pod) (up{namespace="dci-devicechain"})))))) or on (lease) (sum by (lease) (0 * (sum by (job, lease) (max by (job, lease, pod) ({__name__=~"devicechain_[a-z0-9]+_lease_held", namespace="dci-devicechain"})) unless on (job, lease) (count by (job, lease) (max by (job, lease, pod) ({__name__=~"devicechain_[a-z0-9]+_lease_held", namespace="dci-devicechain"} and on (namespace, job, pod) (up{namespace="dci-devicechain"} == 1))) == on (job) group_left() (label_replace(max by (deployment) (kube_deployment_status_replicas{namespace="dci-devicechain"}), "job", "$1", "deployment", "(.+)") == on (job) count by (job) (max by (job, pod) (up{namespace="dci-devicechain"})))))) - 1)) or on() vector(-1)'
+        eval_time: 0m
+        exp_samples:
+          - labels: '{lease="event-sources:mqtt"}'
+            value: -1
+
+  - name: missing deployment census
+    input_series:
+      - series: 'up{namespace="dci-devicechain", job="event-sources", pod="owner"}'
+        values: 1
+      - series: 'up{namespace="dci-devicechain", job="event-sources", pod="standby"}'
+        values: 1
+      - series: 'devicechain_eventsources_lease_held{namespace="dci-devicechain", job="event-sources", pod="owner", lease="event-sources:mqtt"}'
+        values: 1
+      - series: 'devicechain_eventsources_lease_held{namespace="dci-devicechain", job="event-sources", pod="standby", lease="event-sources:mqtt"}'
+        values: 0
+    promql_expr_test:
+      - expr: '(((count(sum by (lease) (sum by (job, lease) (max by (job, lease, pod) ({__name__=~"devicechain_[a-z0-9]+_lease_held", namespace="dci-devicechain"}))) == 0) or vector(0)) and on() count(sum by (job, lease) (max by (job, lease, pod) ({__name__=~"devicechain_[a-z0-9]+_lease_held", namespace="dci-devicechain"})))) unless on() (sum by (job, lease) (max by (job, lease, pod) ({__name__=~"devicechain_[a-z0-9]+_lease_held", namespace="dci-devicechain"})) unless on (job, lease) (count by (job, lease) (max by (job, lease, pod) ({__name__=~"devicechain_[a-z0-9]+_lease_held", namespace="dci-devicechain"} and on (namespace, job, pod) (up{namespace="dci-devicechain"} == 1))) == on (job) group_left() (label_replace(max by (deployment) (kube_deployment_status_replicas{namespace="dci-devicechain"}), "job", "$1", "deployment", "(.+)") == on (job) count by (job) (max by (job, pod) (up{namespace="dci-devicechain"})))))) or vector(-1)'
+        eval_time: 0m
+        exp_samples:
+          - labels: '{}'
+            value: -1
+      - expr: '((sum by (lease) (sum by (job, lease) (max by (job, lease, pod) ({__name__=~"devicechain_[a-z0-9]+_lease_held", namespace="dci-devicechain"}))) unless on (lease) (sum by (job, lease) (max by (job, lease, pod) ({__name__=~"devicechain_[a-z0-9]+_lease_held", namespace="dci-devicechain"})) unless on (job, lease) (count by (job, lease) (max by (job, lease, pod) ({__name__=~"devicechain_[a-z0-9]+_lease_held", namespace="dci-devicechain"} and on (namespace, job, pod) (up{namespace="dci-devicechain"} == 1))) == on (job) group_left() (label_replace(max by (deployment) (kube_deployment_status_replicas{namespace="dci-devicechain"}), "job", "$1", "deployment", "(.+)") == on (job) count by (job) (max by (job, pod) (up{namespace="dci-devicechain"})))))) or on (lease) (sum by (lease) (0 * (sum by (job, lease) (max by (job, lease, pod) ({__name__=~"devicechain_[a-z0-9]+_lease_held", namespace="dci-devicechain"})) unless on (job, lease) (count by (job, lease) (max by (job, lease, pod) ({__name__=~"devicechain_[a-z0-9]+_lease_held", namespace="dci-devicechain"} and on (namespace, job, pod) (up{namespace="dci-devicechain"} == 1))) == on (job) group_left() (label_replace(max by (deployment) (kube_deployment_status_replicas{namespace="dci-devicechain"}), "job", "$1", "deployment", "(.+)") == on (job) count by (job) (max by (job, pod) (up{namespace="dci-devicechain"})))))) - 1)) or on() vector(-1)'
+        eval_time: 0m
+        exp_samples:
+          - labels: '{lease="event-sources:mqtt"}'
+            value: -1
+
+  - name: missing scrape census
+    input_series:
+      - series: 'kube_deployment_status_replicas{namespace="dci-devicechain", deployment="event-sources"}'
+        values: 2
+      - series: 'devicechain_eventsources_lease_held{namespace="dci-devicechain", job="event-sources", pod="owner", lease="event-sources:mqtt"}'
+        values: 1
+      - series: 'devicechain_eventsources_lease_held{namespace="dci-devicechain", job="event-sources", pod="standby", lease="event-sources:mqtt"}'
+        values: 0
+    promql_expr_test:
+      - expr: '(((count(sum by (lease) (sum by (job, lease) (max by (job, lease, pod) ({__name__=~"devicechain_[a-z0-9]+_lease_held", namespace="dci-devicechain"}))) == 0) or vector(0)) and on() count(sum by (job, lease) (max by (job, lease, pod) ({__name__=~"devicechain_[a-z0-9]+_lease_held", namespace="dci-devicechain"})))) unless on() (sum by (job, lease) (max by (job, lease, pod) ({__name__=~"devicechain_[a-z0-9]+_lease_held", namespace="dci-devicechain"})) unless on (job, lease) (count by (job, lease) (max by (job, lease, pod) ({__name__=~"devicechain_[a-z0-9]+_lease_held", namespace="dci-devicechain"} and on (namespace, job, pod) (up{namespace="dci-devicechain"} == 1))) == on (job) group_left() (label_replace(max by (deployment) (kube_deployment_status_replicas{namespace="dci-devicechain"}), "job", "$1", "deployment", "(.+)") == on (job) count by (job) (max by (job, pod) (up{namespace="dci-devicechain"})))))) or vector(-1)'
+        eval_time: 0m
+        exp_samples:
+          - labels: '{}'
+            value: -1
+      - expr: '((sum by (lease) (sum by (job, lease) (max by (job, lease, pod) ({__name__=~"devicechain_[a-z0-9]+_lease_held", namespace="dci-devicechain"}))) unless on (lease) (sum by (job, lease) (max by (job, lease, pod) ({__name__=~"devicechain_[a-z0-9]+_lease_held", namespace="dci-devicechain"})) unless on (job, lease) (count by (job, lease) (max by (job, lease, pod) ({__name__=~"devicechain_[a-z0-9]+_lease_held", namespace="dci-devicechain"} and on (namespace, job, pod) (up{namespace="dci-devicechain"} == 1))) == on (job) group_left() (label_replace(max by (deployment) (kube_deployment_status_replicas{namespace="dci-devicechain"}), "job", "$1", "deployment", "(.+)") == on (job) count by (job) (max by (job, pod) (up{namespace="dci-devicechain"})))))) or on (lease) (sum by (lease) (0 * (sum by (job, lease) (max by (job, lease, pod) ({__name__=~"devicechain_[a-z0-9]+_lease_held", namespace="dci-devicechain"})) unless on (job, lease) (count by (job, lease) (max by (job, lease, pod) ({__name__=~"devicechain_[a-z0-9]+_lease_held", namespace="dci-devicechain"} and on (namespace, job, pod) (up{namespace="dci-devicechain"} == 1))) == on (job) group_left() (label_replace(max by (deployment) (kube_deployment_status_replicas{namespace="dci-devicechain"}), "job", "$1", "deployment", "(.+)") == on (job) count by (job) (max by (job, pod) (up{namespace="dci-devicechain"})))))) - 1)) or on() vector(-1)'
+        eval_time: 0m
+        exp_samples:
+          - labels: '{lease="event-sources:mqtt"}'
+            value: -1
+
+  - name: no lease instrumentation
+    input_series:
+      - series: 'kube_deployment_status_replicas{namespace="dci-devicechain", deployment="event-sources"}'
+        values: 2
+      - series: 'up{namespace="dci-devicechain", job="event-sources", pod="owner"}'
+        values: 1
+      - series: 'up{namespace="dci-devicechain", job="event-sources", pod="standby"}'
+        values: 1
+    promql_expr_test:
+      - expr: '(((count(sum by (lease) (sum by (job, lease) (max by (job, lease, pod) ({__name__=~"devicechain_[a-z0-9]+_lease_held", namespace="dci-devicechain"}))) == 0) or vector(0)) and on() count(sum by (job, lease) (max by (job, lease, pod) ({__name__=~"devicechain_[a-z0-9]+_lease_held", namespace="dci-devicechain"})))) unless on() (sum by (job, lease) (max by (job, lease, pod) ({__name__=~"devicechain_[a-z0-9]+_lease_held", namespace="dci-devicechain"})) unless on (job, lease) (count by (job, lease) (max by (job, lease, pod) ({__name__=~"devicechain_[a-z0-9]+_lease_held", namespace="dci-devicechain"} and on (namespace, job, pod) (up{namespace="dci-devicechain"} == 1))) == on (job) group_left() (label_replace(max by (deployment) (kube_deployment_status_replicas{namespace="dci-devicechain"}), "job", "$1", "deployment", "(.+)") == on (job) count by (job) (max by (job, pod) (up{namespace="dci-devicechain"})))))) or vector(-1)'
+        eval_time: 0m
+        exp_samples:
+          - labels: '{}'
+            value: -1
+      - expr: '((sum by (lease) (sum by (job, lease) (max by (job, lease, pod) ({__name__=~"devicechain_[a-z0-9]+_lease_held", namespace="dci-devicechain"}))) unless on (lease) (sum by (job, lease) (max by (job, lease, pod) ({__name__=~"devicechain_[a-z0-9]+_lease_held", namespace="dci-devicechain"})) unless on (job, lease) (count by (job, lease) (max by (job, lease, pod) ({__name__=~"devicechain_[a-z0-9]+_lease_held", namespace="dci-devicechain"} and on (namespace, job, pod) (up{namespace="dci-devicechain"} == 1))) == on (job) group_left() (label_replace(max by (deployment) (kube_deployment_status_replicas{namespace="dci-devicechain"}), "job", "$1", "deployment", "(.+)") == on (job) count by (job) (max by (job, pod) (up{namespace="dci-devicechain"})))))) or on (lease) (sum by (lease) (0 * (sum by (job, lease) (max by (job, lease, pod) ({__name__=~"devicechain_[a-z0-9]+_lease_held", namespace="dci-devicechain"})) unless on (job, lease) (count by (job, lease) (max by (job, lease, pod) ({__name__=~"devicechain_[a-z0-9]+_lease_held", namespace="dci-devicechain"} and on (namespace, job, pod) (up{namespace="dci-devicechain"} == 1))) == on (job) group_left() (label_replace(max by (deployment) (kube_deployment_status_replicas{namespace="dci-devicechain"}), "job", "$1", "deployment", "(.+)") == on (job) count by (job) (max by (job, pod) (up{namespace="dci-devicechain"})))))) - 1)) or on() vector(-1)'
+        eval_time: 0m
+        exp_samples:
+          - labels: '{}'
+            value: -1
+
+  - name: no monitoring data
+    promql_expr_test:
+      - expr: '(((count(sum by (lease) (sum by (job, lease) (max by (job, lease, pod) ({__name__=~"devicechain_[a-z0-9]+_lease_held", namespace="dci-devicechain"}))) == 0) or vector(0)) and on() count(sum by (job, lease) (max by (job, lease, pod) ({__name__=~"devicechain_[a-z0-9]+_lease_held", namespace="dci-devicechain"})))) unless on() (sum by (job, lease) (max by (job, lease, pod) ({__name__=~"devicechain_[a-z0-9]+_lease_held", namespace="dci-devicechain"})) unless on (job, lease) (count by (job, lease) (max by (job, lease, pod) ({__name__=~"devicechain_[a-z0-9]+_lease_held", namespace="dci-devicechain"} and on (namespace, job, pod) (up{namespace="dci-devicechain"} == 1))) == on (job) group_left() (label_replace(max by (deployment) (kube_deployment_status_replicas{namespace="dci-devicechain"}), "job", "$1", "deployment", "(.+)") == on (job) count by (job) (max by (job, pod) (up{namespace="dci-devicechain"})))))) or vector(-1)'
+        eval_time: 0m
+        exp_samples:
+          - labels: '{}'
+            value: -1
+      - expr: '((sum by (lease) (sum by (job, lease) (max by (job, lease, pod) ({__name__=~"devicechain_[a-z0-9]+_lease_held", namespace="dci-devicechain"}))) unless on (lease) (sum by (job, lease) (max by (job, lease, pod) ({__name__=~"devicechain_[a-z0-9]+_lease_held", namespace="dci-devicechain"})) unless on (job, lease) (count by (job, lease) (max by (job, lease, pod) ({__name__=~"devicechain_[a-z0-9]+_lease_held", namespace="dci-devicechain"} and on (namespace, job, pod) (up{namespace="dci-devicechain"} == 1))) == on (job) group_left() (label_replace(max by (deployment) (kube_deployment_status_replicas{namespace="dci-devicechain"}), "job", "$1", "deployment", "(.+)") == on (job) count by (job) (max by (job, pod) (up{namespace="dci-devicechain"})))))) or on (lease) (sum by (lease) (0 * (sum by (job, lease) (max by (job, lease, pod) ({__name__=~"devicechain_[a-z0-9]+_lease_held", namespace="dci-devicechain"})) unless on (job, lease) (count by (job, lease) (max by (job, lease, pod) ({__name__=~"devicechain_[a-z0-9]+_lease_held", namespace="dci-devicechain"} and on (namespace, job, pod) (up{namespace="dci-devicechain"} == 1))) == on (job) group_left() (label_replace(max by (deployment) (kube_deployment_status_replicas{namespace="dci-devicechain"}), "job", "$1", "deployment", "(.+)") == on (job) count by (job) (max by (job, pod) (up{namespace="dci-devicechain"})))))) - 1)) or on() vector(-1)'
+        eval_time: 0m
+        exp_samples:
+          - labels: '{}'
+            value: -1
+
+  - name: an observed owner does not make partial coverage complete
+    input_series:
+      - series: 'kube_deployment_status_replicas{namespace="dci-devicechain", deployment="event-sources"}'
+        values: 2
+      - series: 'up{namespace="dci-devicechain", job="event-sources", pod="owner"}'
+        values: 1
+      - series: 'up{namespace="dci-devicechain", job="event-sources", pod="old-standby"}'
+        values: 1
+      - series: 'devicechain_eventsources_lease_held{namespace="dci-devicechain", job="event-sources", pod="owner", lease="event-sources:mqtt"}'
+        values: 1
+    promql_expr_test:
+      - expr: '(((count(sum by (lease) (sum by (job, lease) (max by (job, lease, pod) ({__name__=~"devicechain_[a-z0-9]+_lease_held", namespace="dci-devicechain"}))) == 0) or vector(0)) and on() count(sum by (job, lease) (max by (job, lease, pod) ({__name__=~"devicechain_[a-z0-9]+_lease_held", namespace="dci-devicechain"})))) unless on() (sum by (job, lease) (max by (job, lease, pod) ({__name__=~"devicechain_[a-z0-9]+_lease_held", namespace="dci-devicechain"})) unless on (job, lease) (count by (job, lease) (max by (job, lease, pod) ({__name__=~"devicechain_[a-z0-9]+_lease_held", namespace="dci-devicechain"} and on (namespace, job, pod) (up{namespace="dci-devicechain"} == 1))) == on (job) group_left() (label_replace(max by (deployment) (kube_deployment_status_replicas{namespace="dci-devicechain"}), "job", "$1", "deployment", "(.+)") == on (job) count by (job) (max by (job, pod) (up{namespace="dci-devicechain"})))))) or vector(-1)'
+        eval_time: 0m
+        exp_samples:
+          - labels: '{}'
+            value: -1
+      - expr: '((sum by (lease) (sum by (job, lease) (max by (job, lease, pod) ({__name__=~"devicechain_[a-z0-9]+_lease_held", namespace="dci-devicechain"}))) unless on (lease) (sum by (job, lease) (max by (job, lease, pod) ({__name__=~"devicechain_[a-z0-9]+_lease_held", namespace="dci-devicechain"})) unless on (job, lease) (count by (job, lease) (max by (job, lease, pod) ({__name__=~"devicechain_[a-z0-9]+_lease_held", namespace="dci-devicechain"} and on (namespace, job, pod) (up{namespace="dci-devicechain"} == 1))) == on (job) group_left() (label_replace(max by (deployment) (kube_deployment_status_replicas{namespace="dci-devicechain"}), "job", "$1", "deployment", "(.+)") == on (job) count by (job) (max by (job, pod) (up{namespace="dci-devicechain"})))))) or on (lease) (sum by (lease) (0 * (sum by (job, lease) (max by (job, lease, pod) ({__name__=~"devicechain_[a-z0-9]+_lease_held", namespace="dci-devicechain"})) unless on (job, lease) (count by (job, lease) (max by (job, lease, pod) ({__name__=~"devicechain_[a-z0-9]+_lease_held", namespace="dci-devicechain"} and on (namespace, job, pod) (up{namespace="dci-devicechain"} == 1))) == on (job) group_left() (label_replace(max by (deployment) (kube_deployment_status_replicas{namespace="dci-devicechain"}), "job", "$1", "deployment", "(.+)") == on (job) count by (job) (max by (job, pod) (up{namespace="dci-devicechain"})))))) - 1)) or on() vector(-1)'
+        eval_time: 0m
+        exp_samples:
+          - labels: '{lease="event-sources:mqtt"}'
+            value: -1
+
+  - name: external source family counts active sources
+    input_series:
+      - series: 'kube_deployment_status_replicas{namespace="dci-devicechain", deployment="event-sources"}'
+        values: 2
+      - series: 'up{namespace="dci-devicechain", job="event-sources", pod="owner"}'
+        values: 1
+      - series: 'up{namespace="dci-devicechain", job="event-sources", pod="standby"}'
+        values: 1
+      - series: 'devicechain_eventsources_lease_held{namespace="dci-devicechain", job="event-sources", pod="owner", lease="event-sources:mqtt"}'
+        values: 3
+      - series: 'devicechain_eventsources_lease_held{namespace="dci-devicechain", job="event-sources", pod="standby", lease="event-sources:mqtt"}'
+        values: 0
+    promql_expr_test:
+      - expr: '(((count(sum by (lease) (sum by (job, lease) (max by (job, lease, pod) ({__name__=~"devicechain_[a-z0-9]+_lease_held", namespace="dci-devicechain"}))) == 0) or vector(0)) and on() count(sum by (job, lease) (max by (job, lease, pod) ({__name__=~"devicechain_[a-z0-9]+_lease_held", namespace="dci-devicechain"})))) unless on() (sum by (job, lease) (max by (job, lease, pod) ({__name__=~"devicechain_[a-z0-9]+_lease_held", namespace="dci-devicechain"})) unless on (job, lease) (count by (job, lease) (max by (job, lease, pod) ({__name__=~"devicechain_[a-z0-9]+_lease_held", namespace="dci-devicechain"} and on (namespace, job, pod) (up{namespace="dci-devicechain"} == 1))) == on (job) group_left() (label_replace(max by (deployment) (kube_deployment_status_replicas{namespace="dci-devicechain"}), "job", "$1", "deployment", "(.+)") == on (job) count by (job) (max by (job, pod) (up{namespace="dci-devicechain"})))))) or vector(-1)'
+        eval_time: 0m
+        exp_samples:
+          - labels: '{}'
+            value: 0
+      - expr: '((sum by (lease) (sum by (job, lease) (max by (job, lease, pod) ({__name__=~"devicechain_[a-z0-9]+_lease_held", namespace="dci-devicechain"}))) unless on (lease) (sum by (job, lease) (max by (job, lease, pod) ({__name__=~"devicechain_[a-z0-9]+_lease_held", namespace="dci-devicechain"})) unless on (job, lease) (count by (job, lease) (max by (job, lease, pod) ({__name__=~"devicechain_[a-z0-9]+_lease_held", namespace="dci-devicechain"} and on (namespace, job, pod) (up{namespace="dci-devicechain"} == 1))) == on (job) group_left() (label_replace(max by (deployment) (kube_deployment_status_replicas{namespace="dci-devicechain"}), "job", "$1", "deployment", "(.+)") == on (job) count by (job) (max by (job, pod) (up{namespace="dci-devicechain"})))))) or on (lease) (sum by (lease) (0 * (sum by (job, lease) (max by (job, lease, pod) ({__name__=~"devicechain_[a-z0-9]+_lease_held", namespace="dci-devicechain"})) unless on (job, lease) (count by (job, lease) (max by (job, lease, pod) ({__name__=~"devicechain_[a-z0-9]+_lease_held", namespace="dci-devicechain"} and on (namespace, job, pod) (up{namespace="dci-devicechain"} == 1))) == on (job) group_left() (label_replace(max by (deployment) (kube_deployment_status_replicas{namespace="dci-devicechain"}), "job", "$1", "deployment", "(.+)") == on (job) count by (job) (max by (job, pod) (up{namespace="dci-devicechain"})))))) - 1)) or on() vector(-1)'
+        eval_time: 0m
+        exp_samples:
+          - labels: '{lease="event-sources:mqtt"}'
+            value: 3
+
+  - name: duplicate scrape cannot fill a missing pod
+    input_series:
+      - series: 'kube_deployment_status_replicas{namespace="dci-devicechain", deployment="event-sources"}'
+        values: 2
+      - series: 'up{namespace="dci-devicechain", job="event-sources", pod="old-owner"}'
+        values: 1
+      - series: 'up{namespace="dci-devicechain", job="event-sources", pod="standby"}'
+        values: 1
+      - series: 'devicechain_eventsources_lease_held{namespace="dci-devicechain", job="event-sources", pod="standby", lease="event-sources:mqtt", instance="a"}'
+        values: 0
+      - series: 'devicechain_eventsources_lease_held{namespace="dci-devicechain", job="event-sources", pod="standby", lease="event-sources:mqtt", instance="b"}'
+        values: 0
+    promql_expr_test:
+      - expr: '(((count(sum by (lease) (sum by (job, lease) (max by (job, lease, pod) ({__name__=~"devicechain_[a-z0-9]+_lease_held", namespace="dci-devicechain"}))) == 0) or vector(0)) and on() count(sum by (job, lease) (max by (job, lease, pod) ({__name__=~"devicechain_[a-z0-9]+_lease_held", namespace="dci-devicechain"})))) unless on() (sum by (job, lease) (max by (job, lease, pod) ({__name__=~"devicechain_[a-z0-9]+_lease_held", namespace="dci-devicechain"})) unless on (job, lease) (count by (job, lease) (max by (job, lease, pod) ({__name__=~"devicechain_[a-z0-9]+_lease_held", namespace="dci-devicechain"} and on (namespace, job, pod) (up{namespace="dci-devicechain"} == 1))) == on (job) group_left() (label_replace(max by (deployment) (kube_deployment_status_replicas{namespace="dci-devicechain"}), "job", "$1", "deployment", "(.+)") == on (job) count by (job) (max by (job, pod) (up{namespace="dci-devicechain"})))))) or vector(-1)'
+        eval_time: 0m
+        exp_samples:
+          - labels: '{}'
+            value: -1
+      - expr: '((sum by (lease) (sum by (job, lease) (max by (job, lease, pod) ({__name__=~"devicechain_[a-z0-9]+_lease_held", namespace="dci-devicechain"}))) unless on (lease) (sum by (job, lease) (max by (job, lease, pod) ({__name__=~"devicechain_[a-z0-9]+_lease_held", namespace="dci-devicechain"})) unless on (job, lease) (count by (job, lease) (max by (job, lease, pod) ({__name__=~"devicechain_[a-z0-9]+_lease_held", namespace="dci-devicechain"} and on (namespace, job, pod) (up{namespace="dci-devicechain"} == 1))) == on (job) group_left() (label_replace(max by (deployment) (kube_deployment_status_replicas{namespace="dci-devicechain"}), "job", "$1", "deployment", "(.+)") == on (job) count by (job) (max by (job, pod) (up{namespace="dci-devicechain"})))))) or on (lease) (sum by (lease) (0 * (sum by (job, lease) (max by (job, lease, pod) ({__name__=~"devicechain_[a-z0-9]+_lease_held", namespace="dci-devicechain"})) unless on (job, lease) (count by (job, lease) (max by (job, lease, pod) ({__name__=~"devicechain_[a-z0-9]+_lease_held", namespace="dci-devicechain"} and on (namespace, job, pod) (up{namespace="dci-devicechain"} == 1))) == on (job) group_left() (label_replace(max by (deployment) (kube_deployment_status_replicas{namespace="dci-devicechain"}), "job", "$1", "deployment", "(.+)") == on (job) count by (job) (max by (job, pod) (up{namespace="dci-devicechain"})))))) - 1)) or on() vector(-1)'
+        eval_time: 0m
+        exp_samples:
+          - labels: '{lease="event-sources:mqtt"}'
+            value: -1
+
+  - name: duplicate scrapes do not double ownership
+    input_series:
+      - series: 'kube_deployment_status_replicas{namespace="dci-devicechain", deployment="event-sources"}'
+        values: 2
+      - series: 'up{namespace="dci-devicechain", job="event-sources", pod="owner"}'
+        values: 1
+      - series: 'up{namespace="dci-devicechain", job="event-sources", pod="standby"}'
+        values: 1
+      - series: 'devicechain_eventsources_lease_held{namespace="dci-devicechain", job="event-sources", pod="owner", lease="event-sources:mqtt", instance="a"}'
+        values: 1
+      - series: 'devicechain_eventsources_lease_held{namespace="dci-devicechain", job="event-sources", pod="owner", lease="event-sources:mqtt", instance="b"}'
+        values: 1
+      - series: 'devicechain_eventsources_lease_held{namespace="dci-devicechain", job="event-sources", pod="standby", lease="event-sources:mqtt"}'
+        values: 0
+    promql_expr_test:
+      - expr: '(((count(sum by (lease) (sum by (job, lease) (max by (job, lease, pod) ({__name__=~"devicechain_[a-z0-9]+_lease_held", namespace="dci-devicechain"}))) == 0) or vector(0)) and on() count(sum by (job, lease) (max by (job, lease, pod) ({__name__=~"devicechain_[a-z0-9]+_lease_held", namespace="dci-devicechain"})))) unless on() (sum by (job, lease) (max by (job, lease, pod) ({__name__=~"devicechain_[a-z0-9]+_lease_held", namespace="dci-devicechain"})) unless on (job, lease) (count by (job, lease) (max by (job, lease, pod) ({__name__=~"devicechain_[a-z0-9]+_lease_held", namespace="dci-devicechain"} and on (namespace, job, pod) (up{namespace="dci-devicechain"} == 1))) == on (job) group_left() (label_replace(max by (deployment) (kube_deployment_status_replicas{namespace="dci-devicechain"}), "job", "$1", "deployment", "(.+)") == on (job) count by (job) (max by (job, pod) (up{namespace="dci-devicechain"})))))) or vector(-1)'
+        eval_time: 0m
+        exp_samples:
+          - labels: '{}'
+            value: 0
+      - expr: '((sum by (lease) (sum by (job, lease) (max by (job, lease, pod) ({__name__=~"devicechain_[a-z0-9]+_lease_held", namespace="dci-devicechain"}))) unless on (lease) (sum by (job, lease) (max by (job, lease, pod) ({__name__=~"devicechain_[a-z0-9]+_lease_held", namespace="dci-devicechain"})) unless on (job, lease) (count by (job, lease) (max by (job, lease, pod) ({__name__=~"devicechain_[a-z0-9]+_lease_held", namespace="dci-devicechain"} and on (namespace, job, pod) (up{namespace="dci-devicechain"} == 1))) == on (job) group_left() (label_replace(max by (deployment) (kube_deployment_status_replicas{namespace="dci-devicechain"}), "job", "$1", "deployment", "(.+)") == on (job) count by (job) (max by (job, pod) (up{namespace="dci-devicechain"})))))) or on (lease) (sum by (lease) (0 * (sum by (job, lease) (max by (job, lease, pod) ({__name__=~"devicechain_[a-z0-9]+_lease_held", namespace="dci-devicechain"})) unless on (job, lease) (count by (job, lease) (max by (job, lease, pod) ({__name__=~"devicechain_[a-z0-9]+_lease_held", namespace="dci-devicechain"} and on (namespace, job, pod) (up{namespace="dci-devicechain"} == 1))) == on (job) group_left() (label_replace(max by (deployment) (kube_deployment_status_replicas{namespace="dci-devicechain"}), "job", "$1", "deployment", "(.+)") == on (job) count by (job) (max by (job, pod) (up{namespace="dci-devicechain"})))))) - 1)) or on() vector(-1)'
+        eval_time: 0m
+        exp_samples:
+          - labels: '{lease="event-sources:mqtt"}'
+            value: 1
+
+  - name: foreign namespace does not affect coverage
+    input_series:
+      - series: 'kube_deployment_status_replicas{namespace="dci-devicechain", deployment="event-sources"}'
+        values: 2
+      - series: 'up{namespace="dci-devicechain", job="event-sources", pod="owner"}'
+        values: 1
+      - series: 'up{namespace="dci-devicechain", job="event-sources", pod="standby"}'
+        values: 1
+      - series: 'devicechain_eventsources_lease_held{namespace="dci-devicechain", job="event-sources", pod="owner", lease="event-sources:mqtt"}'
+        values: 1
+      - series: 'devicechain_eventsources_lease_held{namespace="dci-devicechain", job="event-sources", pod="standby", lease="event-sources:mqtt"}'
+        values: 0
+      - series: 'up{namespace="dci-other", job="event-sources", pod="foreign"}'
+        values: 1
+      - series: 'devicechain_eventsources_lease_held{namespace="dci-other", job="event-sources", pod="foreign", lease="event-sources:mqtt"}'
+        values: 0
+      - series: 'kube_deployment_status_replicas{namespace="dci-other", deployment="event-sources"}'
+        values: 7
+    promql_expr_test:
+      - expr: '(((count(sum by (lease) (sum by (job, lease) (max by (job, lease, pod) ({__name__=~"devicechain_[a-z0-9]+_lease_held", namespace="dci-devicechain"}))) == 0) or vector(0)) and on() count(sum by (job, lease) (max by (job, lease, pod) ({__name__=~"devicechain_[a-z0-9]+_lease_held", namespace="dci-devicechain"})))) unless on() (sum by (job, lease) (max by (job, lease, pod) ({__name__=~"devicechain_[a-z0-9]+_lease_held", namespace="dci-devicechain"})) unless on (job, lease) (count by (job, lease) (max by (job, lease, pod) ({__name__=~"devicechain_[a-z0-9]+_lease_held", namespace="dci-devicechain"} and on (namespace, job, pod) (up{namespace="dci-devicechain"} == 1))) == on (job) group_left() (label_replace(max by (deployment) (kube_deployment_status_replicas{namespace="dci-devicechain"}), "job", "$1", "deployment", "(.+)") == on (job) count by (job) (max by (job, pod) (up{namespace="dci-devicechain"})))))) or vector(-1)'
+        eval_time: 0m
+        exp_samples:
+          - labels: '{}'
+            value: 0
+      - expr: '((sum by (lease) (sum by (job, lease) (max by (job, lease, pod) ({__name__=~"devicechain_[a-z0-9]+_lease_held", namespace="dci-devicechain"}))) unless on (lease) (sum by (job, lease) (max by (job, lease, pod) ({__name__=~"devicechain_[a-z0-9]+_lease_held", namespace="dci-devicechain"})) unless on (job, lease) (count by (job, lease) (max by (job, lease, pod) ({__name__=~"devicechain_[a-z0-9]+_lease_held", namespace="dci-devicechain"} and on (namespace, job, pod) (up{namespace="dci-devicechain"} == 1))) == on (job) group_left() (label_replace(max by (deployment) (kube_deployment_status_replicas{namespace="dci-devicechain"}), "job", "$1", "deployment", "(.+)") == on (job) count by (job) (max by (job, pod) (up{namespace="dci-devicechain"})))))) or on (lease) (sum by (lease) (0 * (sum by (job, lease) (max by (job, lease, pod) ({__name__=~"devicechain_[a-z0-9]+_lease_held", namespace="dci-devicechain"})) unless on (job, lease) (count by (job, lease) (max by (job, lease, pod) ({__name__=~"devicechain_[a-z0-9]+_lease_held", namespace="dci-devicechain"} and on (namespace, job, pod) (up{namespace="dci-devicechain"} == 1))) == on (job) group_left() (label_replace(max by (deployment) (kube_deployment_status_replicas{namespace="dci-devicechain"}), "job", "$1", "deployment", "(.+)") == on (job) count by (job) (max by (job, pod) (up{namespace="dci-devicechain"})))))) - 1)) or on() vector(-1)'
+        eval_time: 0m
+        exp_samples:
+          - labels: '{lease="event-sources:mqtt"}'
+            value: 1
+
+  - name: another deployment cannot cover an uninstrumented owner
+    input_series:
+      - series: 'kube_deployment_status_replicas{namespace="dci-devicechain", deployment="event-sources"}'
+        values: 2
+      - series: 'up{namespace="dci-devicechain", job="event-sources", pod="old-owner"}'
+        values: 1
+      - series: 'up{namespace="dci-devicechain", job="event-sources", pod="standby"}'
+        values: 1
+      - series: 'devicechain_eventsources_lease_held{namespace="dci-devicechain", job="event-sources", pod="standby", lease="event-sources:mqtt"}'
+        values: 0
+      - series: 'kube_deployment_status_replicas{namespace="dci-devicechain", deployment="sparkplug-ingest"}'
+        values: 1
+      - series: 'up{namespace="dci-devicechain", job="sparkplug-ingest", pod="sparkplug"}'
+        values: 1
+      - series: 'devicechain_sparkplugingest_lease_held{namespace="dci-devicechain", job="sparkplug-ingest", pod="sparkplug", lease="sparkplug"}'
+        values: 1
+    promql_expr_test:
+      - expr: '(((count(sum by (lease) (sum by (job, lease) (max by (job, lease, pod) ({__name__=~"devicechain_[a-z0-9]+_lease_held", namespace="dci-devicechain"}))) == 0) or vector(0)) and on() count(sum by (job, lease) (max by (job, lease, pod) ({__name__=~"devicechain_[a-z0-9]+_lease_held", namespace="dci-devicechain"})))) unless on() (sum by (job, lease) (max by (job, lease, pod) ({__name__=~"devicechain_[a-z0-9]+_lease_held", namespace="dci-devicechain"})) unless on (job, lease) (count by (job, lease) (max by (job, lease, pod) ({__name__=~"devicechain_[a-z0-9]+_lease_held", namespace="dci-devicechain"} and on (namespace, job, pod) (up{namespace="dci-devicechain"} == 1))) == on (job) group_left() (label_replace(max by (deployment) (kube_deployment_status_replicas{namespace="dci-devicechain"}), "job", "$1", "deployment", "(.+)") == on (job) count by (job) (max by (job, pod) (up{namespace="dci-devicechain"})))))) or vector(-1)'
+        eval_time: 0m
+        exp_samples:
+          - labels: '{}'
+            value: -1
+      - expr: '((sum by (lease) (sum by (job, lease) (max by (job, lease, pod) ({__name__=~"devicechain_[a-z0-9]+_lease_held", namespace="dci-devicechain"}))) unless on (lease) (sum by (job, lease) (max by (job, lease, pod) ({__name__=~"devicechain_[a-z0-9]+_lease_held", namespace="dci-devicechain"})) unless on (job, lease) (count by (job, lease) (max by (job, lease, pod) ({__name__=~"devicechain_[a-z0-9]+_lease_held", namespace="dci-devicechain"} and on (namespace, job, pod) (up{namespace="dci-devicechain"} == 1))) == on (job) group_left() (label_replace(max by (deployment) (kube_deployment_status_replicas{namespace="dci-devicechain"}), "job", "$1", "deployment", "(.+)") == on (job) count by (job) (max by (job, pod) (up{namespace="dci-devicechain"})))))) or on (lease) (sum by (lease) (0 * (sum by (job, lease) (max by (job, lease, pod) ({__name__=~"devicechain_[a-z0-9]+_lease_held", namespace="dci-devicechain"})) unless on (job, lease) (count by (job, lease) (max by (job, lease, pod) ({__name__=~"devicechain_[a-z0-9]+_lease_held", namespace="dci-devicechain"} and on (namespace, job, pod) (up{namespace="dci-devicechain"} == 1))) == on (job) group_left() (label_replace(max by (deployment) (kube_deployment_status_replicas{namespace="dci-devicechain"}), "job", "$1", "deployment", "(.+)") == on (job) count by (job) (max by (job, pod) (up{namespace="dci-devicechain"})))))) - 1)) or on() vector(-1)'
+        eval_time: 0m
+        exp_samples:
+          - labels: '{lease="event-sources:mqtt"}'
+            value: -1
+          - labels: '{lease="sparkplug"}'
+            value: 1
+
+  - name: deployment census cannot hide an uninstrumented owner
+    input_series:
+      - series: 'kube_deployment_status_replicas{namespace="dci-devicechain", deployment="event-sources"}'
+        values: 1
+      - series: 'up{namespace="dci-devicechain", job="event-sources", pod="old-owner"}'
+        values: 1
+      - series: 'up{namespace="dci-devicechain", job="event-sources", pod="standby"}'
+        values: 1
+      - series: 'devicechain_eventsources_lease_held{namespace="dci-devicechain", job="event-sources", pod="standby", lease="event-sources:mqtt"}'
+        values: 0
+    promql_expr_test:
+      - expr: '(((count(sum by (lease) (sum by (job, lease) (max by (job, lease, pod) ({__name__=~"devicechain_[a-z0-9]+_lease_held", namespace="dci-devicechain"}))) == 0) or vector(0)) and on() count(sum by (job, lease) (max by (job, lease, pod) ({__name__=~"devicechain_[a-z0-9]+_lease_held", namespace="dci-devicechain"})))) unless on() (sum by (job, lease) (max by (job, lease, pod) ({__name__=~"devicechain_[a-z0-9]+_lease_held", namespace="dci-devicechain"})) unless on (job, lease) (count by (job, lease) (max by (job, lease, pod) ({__name__=~"devicechain_[a-z0-9]+_lease_held", namespace="dci-devicechain"} and on (namespace, job, pod) (up{namespace="dci-devicechain"} == 1))) == on (job) group_left() (label_replace(max by (deployment) (kube_deployment_status_replicas{namespace="dci-devicechain"}), "job", "$1", "deployment", "(.+)") == on (job) count by (job) (max by (job, pod) (up{namespace="dci-devicechain"})))))) or vector(-1)'
+        eval_time: 0m
+        exp_samples:
+          - labels: '{}'
+            value: -1
+      - expr: '((sum by (lease) (sum by (job, lease) (max by (job, lease, pod) ({__name__=~"devicechain_[a-z0-9]+_lease_held", namespace="dci-devicechain"}))) unless on (lease) (sum by (job, lease) (max by (job, lease, pod) ({__name__=~"devicechain_[a-z0-9]+_lease_held", namespace="dci-devicechain"})) unless on (job, lease) (count by (job, lease) (max by (job, lease, pod) ({__name__=~"devicechain_[a-z0-9]+_lease_held", namespace="dci-devicechain"} and on (namespace, job, pod) (up{namespace="dci-devicechain"} == 1))) == on (job) group_left() (label_replace(max by (deployment) (kube_deployment_status_replicas{namespace="dci-devicechain"}), "job", "$1", "deployment", "(.+)") == on (job) count by (job) (max by (job, pod) (up{namespace="dci-devicechain"})))))) or on (lease) (sum by (lease) (0 * (sum by (job, lease) (max by (job, lease, pod) ({__name__=~"devicechain_[a-z0-9]+_lease_held", namespace="dci-devicechain"})) unless on (job, lease) (count by (job, lease) (max by (job, lease, pod) ({__name__=~"devicechain_[a-z0-9]+_lease_held", namespace="dci-devicechain"} and on (namespace, job, pod) (up{namespace="dci-devicechain"} == 1))) == on (job) group_left() (label_replace(max by (deployment) (kube_deployment_status_replicas{namespace="dci-devicechain"}), "job", "$1", "deployment", "(.+)") == on (job) count by (job) (max by (job, pod) (up{namespace="dci-devicechain"})))))) - 1)) or on() vector(-1)'
+        eval_time: 0m
+        exp_samples:
+          - labels: '{lease="event-sources:mqtt"}'
+            value: -1

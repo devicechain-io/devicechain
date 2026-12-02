@@ -650,6 +650,7 @@ EXTERNAL_SERIES = {
     "kube_cnpg_cluster_condition",
     "kube_cnpg_scheduledbackup_snapshot_retention_checked_at",
     "kube_deployment_spec_replicas",
+    "kube_deployment_status_replicas",
     "kube_deployment_status_replicas_available",
     "kube_pod_container_resource_limits",
     "kube_pod_container_resource_requests",

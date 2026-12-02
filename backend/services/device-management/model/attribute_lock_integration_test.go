@@ -16,7 +16,6 @@ import (
 	"time"
 
 	"github.com/devicechain-io/dc-device-management/schema"
-	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/prometheus/client_golang/prometheus/testutil"
 	"gorm.io/gorm"
 )
@@ -24,7 +23,7 @@ import (
 func attributeLockFixture(t *testing.T) (*Api, context.Context, *Device) {
 	t.Helper()
 	api := NewApi(newPostgresRdbManager(t))
-	ctx, cancel := context.WithTimeout(core.WithTenant(context.Background(), fmt.Sprintf("attr%d", time.Now().UnixNano())), 30*time.Second)
+	ctx, cancel := context.WithTimeout(attributeTestTenant(fmt.Sprintf("attr%d", time.Now().UnixNano())), 30*time.Second)
 	t.Cleanup(cancel)
 	return api, ctx, seedConfiguredDevice(t, api, ctx, []ConfigurationKey{{Key: "k", ValueType: "STRING"}})
 }
@@ -84,7 +83,7 @@ func attributeAsyncWrite(api *Api, ctx context.Context, id uint, pid chan<- int,
 				}
 			}
 			var err error
-			*receipt, err = api.applyAttributePatchTx(ctx, tx, "device", id, attributeSetPatch("V2"))
+			*receipt, err = api.applyAttributePatchTx(ctx, tx, "device", id, attributeSetPatch("V2"), testAttributeStamp)
 			return err
 		})
 	}()
@@ -230,7 +229,7 @@ func TestAttributeLockT3DeleteSerialization(t *testing.T) {
 		t.Fatal("attributes survived delete")
 	}
 	err := api.runDeviceAttributeTx(ctx, "set", func(tx *gorm.DB) error {
-		_, err := api.applyAttributePatchTx(ctx, tx, "device", dev.ID, attributeSetPatch("late"))
+		_, err := api.applyAttributePatchTx(ctx, tx, "device", dev.ID, attributeSetPatch("late"), testAttributeStamp)
 		return err
 	})
 	if !errors.Is(err, gorm.ErrRecordNotFound) {
@@ -309,7 +308,7 @@ func TestAttributeLockT22MissingFunctionAndMigration(t *testing.T) {
 	}
 	// Inside the runner's state, so the error can only be the missing function, not the refusal
 	// of a lock taken outside runDeviceAttributeTx.
-	_, err := api.applyAttributePatchTx(ctx, asRunnerTx(tx), "device", dev.ID, attributeSetPatch("bad"))
+	_, err := api.applyAttributePatchTx(ctx, asRunnerTx(tx), "device", dev.ID, attributeSetPatch("bad"), testAttributeStamp)
 	if err == nil || !strings.Contains(err.Error(), "dc_entity_attr_lock") {
 		t.Fatalf("a missing lock function must fail the write on the function itself: %v", err)
 	}

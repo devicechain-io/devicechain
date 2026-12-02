@@ -7,7 +7,6 @@ import (
 	"context"
 	"testing"
 
-	"github.com/devicechain-io/dc-microservice/core"
 	dcgraphql "github.com/devicechain-io/dc-microservice/graphql"
 	"github.com/devicechain-io/dc-microservice/maintwindow"
 	"github.com/devicechain-io/dc-microservice/rdb/rdbtest"
@@ -21,7 +20,7 @@ const partialWindowSlots = `[{"day":"FRIDAY","start":"20:00","durationMinutes":6
 func maintenanceWindowPartialFixture(t *testing.T) (*Api, context.Context, *MaintenanceWindow, *rdbtest.StatementCounter) {
 	t.Helper()
 	api := newWindowTestApi(t)
-	ctx := core.WithTenant(context.Background(), "A")
+	ctx := attributeTestTenant("A")
 	window, err := api.CreateMaintenanceWindow(ctx, &MaintenanceWindowCreateRequest{
 		Token: "partial-window", Name: strp("Original"), Description: strp("Description"),
 		Timezone: "Europe/Berlin", Slots: sundayNightSlots, Metadata: strp(`{"original":true}`),

@@ -151,6 +151,12 @@ platform's automation service: each answers only a service token whose subject i
 and people, scoped members and agents are refused. Promotion: **two minors after they joined
 (default)**.
 
+In **v1.11** `dcctl doctor` joins the preview tier: the command, its flags (`--instance`,
+`--kube-context`, `--json`, `--expect-fail`, `--timeout`), the check ids it prints (`db-secret`,
+`migration`, `privileges`, `serving-pods`, `config-wiring`, `config-document`, `runtime-load`,
+`broker-anonymous`), their statuses and its exit statuses (0, 1 and 2). It adds no served interface
+of the platform: it reads the cluster. Promotion: **two minors after it joined (default)**.
+
 In **v1.11** fleet target snapshots join the preview tier: the queries `fleetTargetSnapshot` and
 `fleetTargetSnapshotMembers` and the mutation `createFleetTargetSnapshot`, with their dedicated
 types, input and error codes (see

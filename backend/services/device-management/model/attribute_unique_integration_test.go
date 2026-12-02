@@ -6,9 +6,7 @@
 package model
 
 import (
-	"context"
 	"fmt"
-	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/stretchr/testify/require"
 	"testing"
@@ -19,7 +17,7 @@ import (
 // A different key is the counterweight: it must commit while the first is open.
 func TestAttributeConcurrentFirstWritePostgres(t *testing.T) {
 	api := NewApi(newPostgresRdbManager(t))
-	ctx := core.WithTenant(context.Background(), fmt.Sprintf("attribute-race-%d", time.Now().UnixNano()))
+	ctx := attributeTestTenant(fmt.Sprintf("attribute-race-%d", time.Now().UnixNano()))
 	_, err := api.CreateDeviceType(ctx, &DeviceTypeCreateRequest{Token: "sensor"})
 	require.NoError(t, err)
 	device, err := api.CreateDevice(ctx, &DeviceCreateRequest{Token: "d1", DeviceTypeToken: "sensor"})
@@ -65,7 +63,7 @@ func TestAttributeConcurrentFirstWritePostgres(t *testing.T) {
 
 func TestRestoreAttributeConcurrentFirstWritePostgres(t *testing.T) {
 	api := NewApi(newPostgresRdbManager(t))
-	ctx := core.WithTenant(context.Background(), fmt.Sprintf("attribute-restore-race-%d", time.Now().UnixNano()))
+	ctx := attributeTestTenant(fmt.Sprintf("attribute-restore-race-%d", time.Now().UnixNano()))
 	device := seedConfiguredDevice(t, api, ctx, []ConfigurationKey{{Key: "site", ValueType: "STRING"}})
 	tx := api.RDB.DB(ctx).Begin()
 	require.NoError(t, tx.Error)

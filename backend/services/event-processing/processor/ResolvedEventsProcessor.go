@@ -17,6 +17,7 @@ import (
 	"github.com/devicechain-io/dc-microservice/resolvedevent"
 	"github.com/rs/zerolog/log"
 	"io"
+	"sort"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -1650,7 +1651,11 @@ func (rp *ResolvedEventsProcessor) restore(ctx context.Context) error {
 	if err := rp.admitGroupSnapshot(snap.Payload); err != nil {
 		return fmt.Errorf("DETECT snapshot placement for partition %q: %w", rp.partitionID(), err)
 	}
-	engine, err := rp.restoreDetector(snap.Payload)
+	payload, err := rp.adoptStoredFallFloors(ctx, snap)
+	if err != nil {
+		return fmt.Errorf("fold the stored fall floors into the snapshot for partition %q: %w", rp.partitionID(), err)
+	}
+	engine, err := rp.restoreDetector(payload)
 	if err != nil {
 		return fmt.Errorf("restore engine from snapshot for partition %q: %w", rp.partitionID(), err)
 	}
@@ -3202,12 +3207,22 @@ func (rp *ResolvedEventsProcessor) runCheckpoint(ctx context.Context, force bool
 			rp.noteSnapshotFailure()
 			return false
 		}
+		// The floors' own copy, read from the engine the payload was just read from with nothing
+		// applied in between, and committed by the one Save below (see storedFallFloors).
+		floors, err := rp.storedFallFloors()
+		if err != nil {
+			log.Error().Err(err).Msg("Failed to serialize the DETECT fall floors; deferring checkpoint")
+			rp.metrics.recordCheckpointFailure(checkpointStageSerialize)
+			rp.noteSnapshotFailure()
+			return false
+		}
 		wm := rp.engine.Watermark()
 		snap := &model.DetectSnapshot{
 			PartitionId: rp.partitionID(),
 			StreamSeq:   int64(rp.engine.LastSeq()),
 			Watermark:   wm,
 			Payload:     payload,
+			FallFloors:  floors,
 		}
 		saveCtx, saveCancel := context.WithTimeout(ctx, rp.saveTimeout())
 		saveStart := time.Now()
@@ -3488,13 +3503,19 @@ type stateBudgetStats struct {
 	// because attributing it would mean walking the heap (see core.PendingTimerCount). It has no
 	// per-tenant ceiling for the same reason; it is a gauge an operator watches, not a budget.
 	totalPendingTimers int
-	// totalFallFloors is the retained last-fall instants (core.FallFloorCount): one per series that
-	// has cleared, kept with no horizon so a raise the alarm fold would ignore is never latched. It
-	// is aggregate-only and outside every tenant budget in this release.
+	// totalFallFloors is the retained last-fall instants (core.FallFloorCounts): one per series that
+	// has cleared, kept with no horizon so a raise the alarm fold would ignore is never latched.
 	totalFallFloors    int
 	tenantsOverRules   int
 	tenantsOverKeys    int
 	tenantsOverSamples int
+	// tenantsOverKeyedState counts the tenants whose live keys PLUS retained fall floors exceed the
+	// live-key ceiling. A floor is a keyed entry the tenant holds exactly as a live key is, so it is
+	// measured against the same ceiling; it is a separate count from tenantsOverKeys because a floor
+	// is not sheddable (the alarm fold still holds the resolve it mirrors), so whatever acts on a
+	// live-key breach must not be handed a breach only floors caused. It is never below
+	// tenantsOverKeys: a tenant over on live keys alone is over on keyed state too.
+	tenantsOverKeyedState int
 }
 
 // recordStateBudget samples the per-tenant state budget and publishes the bounded gauges. Slice 6c-1
@@ -3548,13 +3569,18 @@ func (rp *ResolvedEventsProcessor) computeStateBudget() stateBudgetStats {
 	// inside its key budget while its windows retain hundreds of thousands of samples. Watching
 	// only one of the two leaves the other unbounded — see core.RetainedSampleCounts.
 	samplesByTenant, totalSamples := rollUpToTenants(rp.engine.RetainedSampleCounts())
+	// The retained fall floors are the keyed state LiveKeyCounts leaves out on purpose: a tenant
+	// whose alarms have all cleared holds no live key and one floor per (rule, device) that ever
+	// cleared, with no horizon. They are rolled up per tenant here so the report can name who holds
+	// them. This only reads: a floor is never dropped to bring a tenant under a ceiling.
+	floorsByTenant, totalFloors := rollUpToTenants(rp.engine.FallFloorCounts())
 	rulesByTenant := rp.registry.RuleCountsByTenant()
 
 	stats := stateBudgetStats{
 		totalLiveKeys:        totalLiveKeys,
 		totalRetainedSamples: totalSamples,
 		totalPendingTimers:   rp.engine.PendingTimerCount(),
-		totalFallFloors:      rp.engine.FallFloorCount(),
+		totalFallFloors:      totalFloors,
 	}
 	if rp.cfg.MaxRulesPerTenant > 0 {
 		for tenant, n := range rulesByTenant {
@@ -3573,6 +3599,18 @@ func (rp *ResolvedEventsProcessor) computeStateBudget() stateBudgetStats {
 					Msg("Tenant is over its DETECT live-key budget (ADR-023); enforcement lands in slice 6c-2.")
 			}
 		}
+		for _, tenant := range keyedStateTenants(liveByTenant, floorsByTenant) {
+			live, floors := liveByTenant[tenant], floorsByTenant[tenant]
+			if live+floors <= rp.cfg.MaxLiveKeysPerTenant {
+				continue
+			}
+			stats.tenantsOverKeyedState++
+			if live > rp.cfg.MaxLiveKeysPerTenant {
+				continue // the live-key warning above already names this tenant
+			}
+			log.Warn().Str("tenant", tenant).Int("liveKeys", live).Int("fallFloors", floors).Int("budget", rp.cfg.MaxLiveKeysPerTenant).
+				Msg("Tenant's DETECT keyed state is over the live-key budget (ADR-023) once its retained last-clear instants are counted: its live keys alone are within it. One instant is kept per rule and device that has cleared, without expiry, and is released only when the device or the rule is removed. Reported only: nothing is suppressed and no retained instant is dropped.")
+		}
 	}
 	if rp.cfg.MaxRetainedSamplesPerTenant > 0 {
 		for tenant, n := range samplesByTenant {
@@ -3584,6 +3622,22 @@ func (rp *ResolvedEventsProcessor) computeStateBudget() stateBudgetStats {
 		}
 	}
 	return stats
+}
+
+// keyedStateTenants returns every tenant present in either rollup, sorted, so a tenant holding only
+// floors (no live key) is visited and the warnings come out in a stable order.
+func keyedStateTenants(liveByTenant, floorsByTenant map[string]int) []string {
+	tenants := make([]string, 0, len(liveByTenant)+len(floorsByTenant))
+	for tenant := range liveByTenant {
+		tenants = append(tenants, tenant)
+	}
+	for tenant := range floorsByTenant {
+		if _, ok := liveByTenant[tenant]; !ok {
+			tenants = append(tenants, tenant)
+		}
+	}
+	sort.Strings(tenants)
+	return tenants
 }
 
 // rollUpToTenants sums a per-rule-id count into per-tenant totals, returning the map and the

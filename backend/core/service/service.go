@@ -381,6 +381,14 @@ func (s *Service) initialize(ctx context.Context, initializeRdb func(context.Con
 		s.GraphQL = gqlcore.NewGraphQLManager(s.Microservice, core.NewNoOpLifecycleCallbacks(),
 			parsed, providers, s.Microservice.Readiness)
 		s.GraphQL.ExecTimeout = s.spec.GraphQL.ExecTimeout
+		// A tenant's subscription allowance is counted across every replica that serves
+		// subscriptions, in a bucket on the broker. It is wired here, not by the
+		// service, so that no service with a Subscription root can leave it out and
+		// quietly count per replica; a service with no broker counts in its own
+		// process, which for it is the whole tenant.
+		if s.Nats != nil && parsed.ServesSubscriptions() {
+			s.GraphQL.SubscriptionOccupancy = s.Nats.SubscriptionOccupancyStore()
+		}
 		if err := s.GraphQL.Initialize(ctx); err != nil {
 			return fmt.Errorf("initializing the GraphQL manager: %w", err)
 		}

@@ -24,7 +24,13 @@ const tokenMargin = 2 * time.Minute
 // monitorLifetimeNeeded is how long the access token RunMonitored dials with must stay
 // valid: the drive, the drain after it, and the margin.
 func monitorLifetimeNeeded(p Profile) time.Duration {
-	return p.Hold + monitorDrainWait + tokenMargin
+	return monitorLifetimeFor(p.Hold)
+}
+
+// monitorLifetimeFor is the same allowance for a drive of any length (a soak's is its whole
+// phase schedule, not a hold).
+func monitorLifetimeFor(drive time.Duration) time.Duration {
+	return drive + monitorDrainWait + tokenMargin
 }
 
 // pinnedToken fetches ONE access token that stays valid for need and returns a provider

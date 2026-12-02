@@ -29,8 +29,6 @@ import (
 // control stay for the next authority shipped a minor early.
 var reservedAuthorities = []struct{ constant, name string }{}
 
-const authPackagePath = "github.com/devicechain-io/dc-microservice/auth"
-
 // The declaring file names each reserved constant exactly twice: its declaration and its
 // vocabulary entry. A third mention there (an OAuth ceiling, a service list, an implied
 // grant) is a consumer like any other.

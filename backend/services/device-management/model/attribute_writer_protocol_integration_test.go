@@ -6,7 +6,6 @@
 package model
 
 import (
-	"context"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -15,7 +14,6 @@ import (
 
 	"github.com/devicechain-io/dc-device-management/schema"
 	"github.com/devicechain-io/dc-microservice/attrprotocol"
-	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 )
@@ -132,7 +130,7 @@ func TestTheDatabaseRefusesAnUnmarkedDeviceSharedAttributeWrite(t *testing.T) {
 func TestTheShippedGuardReadsAsEnforcedAndActivationHoldsItInPlace(t *testing.T) {
 	api := NewApi(newPostgresRdbManager(t))
 	db := api.RDB.Database
-	ctx := core.WithTenant(context.Background(), "dcapgate")
+	ctx := attributeTestTenant("dcapgate")
 	require.Equal(t, "ENFORCED", api.FleetOperationEnforcement(ctx))
 	require.NoError(t, db.Transaction(func(tx *gorm.DB) error { return CheckFleetOperationActivation(tx) }))
 
@@ -226,7 +224,7 @@ func TestTheWriterProtocolMigrationReplaysAndRepairs(t *testing.T) {
 	migration := schema.NewAttributeWriterProtocolSchema()
 	const table = `"device-management".entity_attributes`
 	const trigger = "dc_enforce_attr_protocol"
-	ctx := core.WithTenant(context.Background(), "dcapreplay")
+	ctx := attributeTestTenant("dcapreplay")
 	errRollback := errors.New("rollback")
 	for name, ddl := range map[string][]string{
 		"as shipped":            nil,
