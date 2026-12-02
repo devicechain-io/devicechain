@@ -37,19 +37,19 @@ const FrontendUser = "dc_mqtt5"
 
 // Options shape the broker.
 type Options struct {
-	Dir       string // JetStream store and config file
-	MQTTPort  int    // -1 for any
-	ClientPort int   // -1 for any
+	Dir        string // JetStream store and config file
+	MQTTPort   int    // -1 for any
+	ClientPort int    // -1 for any
 }
 
 // Broker is the running rig.
 type Broker struct {
-	Server          *natsserver.Server
-	Creds           natsauth.Credentials
-	FrontendPass    string
-	Service         *nats.Conn // the service login (device-management's)
-	Responder       *processor.CalloutResponder
-	frontendSub     *nats.Subscription
+	Server       *natsserver.Server
+	Creds        natsauth.Credentials
+	FrontendPass string
+	Service      *nats.Conn // the service login (device-management's)
+	Responder    *processor.CalloutResponder
+	frontendSub  *nats.Subscription
 }
 
 // Start runs the broker and the responder over api.
