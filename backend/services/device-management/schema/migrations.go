@@ -96,5 +96,6 @@ var (
 		NewAttributeWriterOriginSchema(),
 		NewAttributeOriginSchema(),
 		NewAttributeDeletedEntityIndexSchema(),
+		NewControlClaimsSchema(),
 	}
 )

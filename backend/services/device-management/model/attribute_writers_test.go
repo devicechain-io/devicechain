@@ -47,6 +47,7 @@ var attributeWriterFrozenMigrations = map[string]bool{
 	"schema/migration_device_attribute_try_lock.go":         true,
 	"schema/migration_automation_review_enforcement.go":     true,
 	"schema/migration_automation_reviews.go":                true,
+	"schema/migration_control_claims.go":                    true,
 	"schema/migration_command_encoder.go":                   true,
 	"schema/migration_credential_secret_digest.go":          true,
 	"schema/migration_deletion_alarm_cascade.go":            true,

@@ -268,9 +268,10 @@ func (api *Api) fireScopingEvictions(ctx context.Context, evictions []membership
 
 // scopeRefcountOnTx counts what holds exactly this group@v materialized: the LIVE (published,
 // enabled) rules that pin it, across all profiles (tenant-scoped by the rdb callback), plus
-// one when it is the published version of an access scope (ADR-081, api_group_access.go). It
-// is the enrollment refcount: the read-model for group@v stays materialized while this is > 0,
-// so neither a rule's un-reference nor an access scope's removal tears down rows the other
+// one when it is the published version of an access scope (ADR-081, api_group_access.go), plus
+// the unreleased control claims placed on it (api_control_claims.go). It is the enrollment
+// refcount: the read-model for group@v stays materialized while this is > 0, so neither a
+// rule's un-reference, an access scope's removal nor a hold's release tears down rows another
 // still reads.
 func (api *Api) scopeRefcountOnTx(tx *gorm.DB, groupToken string, version int32) (int64, error) {
 	var n int64
@@ -281,10 +282,14 @@ func (api *Api) scopeRefcountOnTx(tx *gorm.DB, groupToken string, version int32)
 		return 0, err
 	}
 	access, err := accessReferenceOnTx(tx, groupToken, version)
+	if err != nil {
+		return 0, err
+	}
 	if access {
 		n++
 	}
-	return n, err
+	holds, err := controlHoldReferencesOnTx(tx, groupToken, version)
+	return n + holds, err
 }
 
 // scopeMaterializedOnTx reports whether a group@v is already enrolled for membership
