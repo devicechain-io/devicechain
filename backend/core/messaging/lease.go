@@ -729,6 +729,40 @@ func (lease *Lease) releaseAttempts(ctx context.Context, rev uint64) (string, er
 	}
 }
 
+// Withhold gives up this lease WITHOUT releasing it: the lease stops counting as held
+// here and renews no more, and its entry is left on the server to EXPIRE on its TTL. No
+// delete marker is written, so the next owner's acquisition is an unclean handover and
+// it waits out its own handover period.
+//
+// 🔴 IT IS FOR AN OWNER THAT CANNOT VOUCH FOR ITS PREDECESSOR. A release says "nothing
+// before me is still writing": Acquire reads the marker it leaves as proof of exactly
+// that. An owner that took the partition over an unclean handover and stops before its
+// own wait for the previous owner has run out has not established that, so releasing
+// would hand its successor a clean verdict about a predecessor that may still be
+// writing. Leaving the entry to expire passes the obligation on instead.
+//
+// It makes no round trip and cannot fail. The caller stops its renewer first, as for
+// Release; a Renew racing it waits on renewMu and then finds the lease released. It is
+// idempotent, and a no-op after Release.
+func (lease *Lease) Withhold() {
+	lease.renewMu.Lock()
+	defer lease.renewMu.Unlock()
+	lease.mu.Lock()
+	if lease.released {
+		lease.mu.Unlock()
+		return
+	}
+	// As in release: a window that already closed is a loss the caller noticed first.
+	cause := ""
+	if !lease.withinWindowLocked() {
+		cause = leaseLostExpired
+	}
+	lease.released = true
+	lease.mu.Unlock()
+	lease.endTerm(cause)
+	lease.m.released(lease.label, leaseReleaseWithheld)
+}
+
 func releaseNotConfirmed(ctxErr, last error) error {
 	return fmt.Errorf("messaging: lease release not confirmed before the caller's deadline (%w); "+
 		"the broker's last answer was: %v", ctxErr, last)
