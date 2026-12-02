@@ -1706,8 +1706,15 @@ set_attr() { # <device token> <key> <value type> <value>
     fail "could not set $2 on $1"
 }
 
-group_members() { # members of the walk's group, as device-management materialised them
-  psql_in "$dm_db" "SELECT count(*) FROM \"device-management\".entity_group_memberships WHERE tenant_id = '$tenant_a' AND group_token = '$fleet_group' AND deleted_at IS NULL"
+# group_members: the members of version 1 of the walk's group, as device-management resolves it for a target
+# (resolveDeviceGroupTargets, one page of up to 1000, the frozen selector over the current attributes).
+# entity_group_memberships is
+# NOT read: it is a read model kept only for groups registered for rule scoping, and empty for this one.
+# Prints nothing when the group could not be resolved.
+group_members() {
+  enter_owner "$tenant_a" 2>/dev/null || return 0
+  dmq 'query($g:String!){resolveDeviceGroupTargets(groupToken:$g,version:1,limit:1000){rejected deviceTokens}}'     "$(jq -n --arg g "$fleet_group" '{g:$g}')" 2>/dev/null |
+    jq -r '.resolveDeviceGroupTargets | if .rejected then empty else (.deviceTokens | length) end' || true
 }
 group_members_are() { [[ "$(group_members)" == "$1" ]]; }
 
