@@ -114,6 +114,10 @@ hasta que la instalación agota su tiempo. En una máquina con recursos de sobra
 monitorización y copias de seguridad. La elección es del clúster y no puede cambiarse mientras se
 ejecute una instancia en él. Consulta [`--compact`](../deployment/bootstrap.md#--compact).
 
+Para que se te guíe en pantalla por las comprobaciones, las opciones y una revisión del plan antes
+de que cambie nada, añade `--ui=tui` a cualquiera de los dos comandos. Consulta
+[Interfaz de terminal de la instalación](../deployment/install-terminal-ui.md).
+
 :::tip Conservar las copias de seguridad en un portátil
 Si el portátil tiene sitio para un almacén de copias de seguridad de 20Gi, instala con
 `--no-tls=false` para conservar cert-manager, y con él las copias de seguridad de la base de datos,
