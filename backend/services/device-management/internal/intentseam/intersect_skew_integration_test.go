@@ -265,4 +265,3 @@ func TestIntersectSkewAvoidsRepeatedCTEComparisons(t *testing.T) {
 	}
 	t.Logf("done in %s", time.Since(start))
 }
-
