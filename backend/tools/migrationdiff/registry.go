@@ -6,6 +6,8 @@ package main
 import (
 	gormigrate "github.com/go-gormigrate/gormigrate/v2"
 
+	"github.com/devicechain-io/dc-microservice/rdb/migrationreg"
+
 	aiinference "github.com/devicechain-io/dc-ai-inference/schema"
 	automation "github.com/devicechain-io/dc-automation/schema"
 	commanddelivery "github.com/devicechain-io/dc-command-delivery/model"
@@ -26,6 +28,11 @@ import (
 type area struct {
 	name       string
 	migrations []*gormigrate.Migration
+
+	// chain is the area's migration chain, of which migrations is the assembly: its frozen
+	// legacy prefix is what hack/check-migration-chains.py compares against when the commit it
+	// is checking predates registration.
+	chain *migrationreg.Chain
 
 	// extraSchemas names any OTHER Postgres schema this area's chain creates, so the
 	// golden covers it too.
@@ -62,23 +69,23 @@ func (a area) schemas() []string {
 // changes — the same entry now points at the baseline, and `verify` proves it
 // reproduces the golden the incremental chain produced.
 var areas = []area{
-	{name: "ai-inference", migrations: aiinference.Migrations},
-	{name: "automation", migrations: automation.Migrations},
-	{name: "command-delivery", migrations: commanddelivery.Migrations},
-	{name: "dashboard-management", migrations: dashboardmanagement.Migrations},
-	{name: "device-management", migrations: devicemanagement.Migrations},
-	{name: "device-state", migrations: devicestate.Migrations},
+	{name: "ai-inference", migrations: aiinference.Migrations, chain: aiinference.MigrationChain},
+	{name: "automation", migrations: automation.Migrations, chain: automation.MigrationChain},
+	{name: "command-delivery", migrations: commanddelivery.Migrations, chain: commanddelivery.MigrationChain},
+	{name: "dashboard-management", migrations: dashboardmanagement.Migrations, chain: dashboardmanagement.MigrationChain},
+	{name: "device-management", migrations: devicemanagement.Migrations, chain: devicemanagement.MigrationChain},
+	{name: "device-state", migrations: devicestate.Migrations, chain: devicestate.MigrationChain},
 	// `analytics` is the read-only SQL/BI surface event-management's chain builds
 	// (backend/services/event-management/model/analytics.go). It is a schema of its own
 	// precisely so a reader granted USAGE on it still has no route to the area schema —
 	// which means the golden has to follow it there, or the tenant boundary for every
 	// direct Postgres connection would be the one thing this gate never dumps.
-	{name: "event-management", migrations: eventmanagement.Migrations, extraSchemas: []string{"analytics"}},
-	{name: "event-processing", migrations: eventprocessing.Migrations},
-	{name: "notification-management", migrations: notificationmanagement.Migrations},
-	{name: "outbound-connectors", migrations: outboundconnectors.Migrations},
-	{name: "update-management", migrations: updatemanagement.Migrations},
-	{name: "user-management", migrations: usermanagement.Migrations},
+	{name: "event-management", migrations: eventmanagement.Migrations, chain: eventmanagement.MigrationChain, extraSchemas: []string{"analytics"}},
+	{name: "event-processing", migrations: eventprocessing.Migrations, chain: eventprocessing.MigrationChain},
+	{name: "notification-management", migrations: notificationmanagement.Migrations, chain: notificationmanagement.MigrationChain},
+	{name: "outbound-connectors", migrations: outboundconnectors.Migrations, chain: outboundconnectors.MigrationChain},
+	{name: "update-management", migrations: updatemanagement.Migrations, chain: updatemanagement.MigrationChain},
+	{name: "user-management", migrations: usermanagement.Migrations, chain: usermanagement.MigrationChain},
 }
 
 // fleetAreas are the migration chains of NON-TENANT instance types. They are deliberately a
@@ -89,7 +96,7 @@ var areas = []area{
 // areas would make each of those fail until someone decided where it belongs, which is the point
 // of keeping it out. runtime asserts no fleet schema holds a tenant_id column.
 var fleetAreas = []area{
-	{name: "fleet", migrations: fleet.Migrations, dbSuffix: "_fleet"},
+	{name: "fleet", migrations: fleet.Migrations, chain: fleet.MigrationChain, dbSuffix: "_fleet"},
 }
 
 // allAreas is every area the schema gates (verify, snapshot, replay) visit: the tenant areas,

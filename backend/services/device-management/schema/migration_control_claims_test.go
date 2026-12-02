@@ -4,12 +4,14 @@
 package schema
 
 import (
+	"slices"
 	"go/ast"
 	"go/parser"
 	"go/token"
 	"strings"
 	"testing"
 
+	gormigrate "github.com/go-gormigrate/gormigrate/v2"
 	"github.com/stretchr/testify/require"
 )
 
@@ -95,10 +97,11 @@ func TestControlClaimsMigrationOwnsItsShapes(t *testing.T) {
 	})
 	require.Equal(t, local, migrated, "every snapshot is migrated, and nothing else is")
 
-	// The chain ends with this migration, directly after the one it is ordered behind.
-	last := Migrations[len(Migrations)-1]
-	require.Equal(t, NewControlClaimsSchema().ID, last.ID)
-	require.Equal(t, NewAttributeDeletedEntityIndexSchema().ID, Migrations[len(Migrations)-2].ID)
-	require.Less(t, Migrations[len(Migrations)-2].ID, last.ID)
-	require.True(t, strings.HasPrefix(last.ID, "20270107"))
+	// The migration is in the chain the service runs. It creates three new tables and depends
+	// on nothing an earlier migration builds, so where it sits is not asserted: it used to be
+	// pinned as the LAST entry, which every later migration had to edit.
+	id := NewControlClaimsSchema().ID
+	require.True(t, slices.ContainsFunc(Migrations, func(m *gormigrate.Migration) bool { return m.ID == id }),
+		"the control-claims migration is in the chain")
+	require.True(t, strings.HasPrefix(id, "20270107"))
 }

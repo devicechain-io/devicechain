@@ -6,6 +6,7 @@
 package model
 
 import (
+	gormigrate "github.com/go-gormigrate/gormigrate/v2"
 	"context"
 	"crypto/sha256"
 	"encoding/base64"
@@ -26,7 +27,7 @@ func TestLatestTextSiblingOnPostgres(t *testing.T) {
 	latestTextBoundaries(t, api)
 	latestTextRewrites(t, api)
 	latestTextParentlessDeletion(t, api)
-	for _, migration := range Migrations[len(Migrations)-3:] {
+	for _, migration := range []*gormigrate.Migration{NewLatestMeasurementTextDigestSchema(), NewLatestMeasurementTextsSchema(), NewProjectionTextStorageSchema()} {
 		require.NoError(t, migration.Migrate(api.RDB.Database))
 		require.NoError(t, migration.Migrate(api.RDB.Database))
 	}
