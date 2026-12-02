@@ -51,17 +51,20 @@ dos instalan exactamente lo mismo.
 | Valor | Qué obtienes |
 | --- | --- |
 | `plain` (el predeterminado) | La salida de texto que `dcctl install` ha impreso siempre. |
-| `tui` | La interfaz de terminal, cuando stdin, stdout y stderr son todos un terminal interactivo. En otro caso, la salida de texto, sin cambios. |
+| `tui` | La interfaz de terminal cuando está disponible o la salida de texto con un aviso de una línea en stderr. |
 | `auto` | La interfaz de terminal en un terminal interactivo, y la salida de texto en todos los demás casos, incluidos `--yes` y `--dev`. |
 
 Incluso con `--ui=tui`, obtienes la salida de texto, sin secuencias de escape ni preguntas nuevas,
 cuando:
 
 - stdin, stdout o stderr están redirigidos a un archivo o a una tubería;
-- la variable de entorno `CI` está definida;
-- `TERM` está vacía o vale `dumb` (en Linux y macOS);
+- la variable de entorno `CI` tiene un valor no vacío;
+- `TERM` vale `dumb` o, en Linux y macOS, está vacía o sin definir;
 - la consola de Windows no puede procesar secuencias de terminal virtual (el host de consola antiguo);
 - pasas `--dry-run`, que siempre imprime la salida de ensayo de siempre.
+
+Si pides explícitamente `--ui=tui`, dcctl escribe una línea en stderr que explica por qué
+continúa con la salida de texto.
 
 Con `--ui=tui --yes`, o `--ui=tui --dev`, la interfaz de terminal **solo muestra el progreso**: no
 hay pantallas para elegir ni para revisar, nada espera por ti, y sale cuando termina la
@@ -318,9 +321,10 @@ normales, y es permanente: seguirá disponible sea cual sea el valor predetermin
 
 En Windows, la interfaz de terminal necesita una consola que procese secuencias de terminal
 virtual: Windows Terminal, o el host de consola de las versiones actuales de Windows 10 y 11, con
-PowerShell o `cmd`. No necesita Bash, WSL ni otras herramientas. En una consola antigua vuelve a la
-salida de texto. En cada salida, incluidos Ctrl+C y los errores, los modos de la consola se dejan
-como estaban.
+PowerShell o `cmd`. No necesita Bash, WSL ni otras herramientas. En una consola antigua,
+`--ui=tui` escribe una línea en stderr sobre la falta de compatibilidad con el terminal virtual
+y continúa con la salida de texto. Al salir, incluso tras Ctrl+C o un error, se restauran los modos
+de la consola.
 
 ## Código de salida {#exit-status}
 
