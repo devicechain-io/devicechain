@@ -347,7 +347,7 @@ func TestPreviewDiscardsStoredSpecVerdictAfterCancellation(t *testing.T) {
 	st := sqliteStorage(t)
 	api := st.api(newPreviewSeam())
 	other := mustPublish(t, api, tenantA, create(t, api, tenantA, "old", spec{}))
-	invalid := doc(spec{maxDevices: intent.MaxDevicesPerIntent + 1})
+	invalid := doc(spec{maxDevices: intent.MaxCompatibleDevicesPerIntent + 1})
 	require.NoError(t, st.raw("UPDATE intent_versions SET spec = ? WHERE intent_id = ?", string(invalid), other.ID))
 	require.Equal(t, CodeStoredSpecInvalid, mustPreview(t, api, tenantA, spec{}, nil).Eligibility)
 

@@ -128,6 +128,16 @@ func TestSeamSQLNamesItsTenantOnEveryTable(t *testing.T) {
 	}
 }
 
+func TestIntersectSQLComparesFullMemberSets(t *testing.T) {
+	q, _, err := intentseam.IntersectSQL("tenant-a", `attr["zone"] == "a"`, `attr["zone"] == "b"`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(strings.ToUpper(q), "LIMIT") {
+		t.Fatalf("the sole shared member may be beyond either target's first 10,000 members: %s", q)
+	}
+}
+
 // The checker's own negative controls: each planted defect must be found.
 func TestTheSeamSQLCheckCanFail(t *testing.T) {
 	const tenant = "tenant-a"

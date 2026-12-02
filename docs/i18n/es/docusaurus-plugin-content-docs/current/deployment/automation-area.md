@@ -8,6 +8,8 @@ title: Operar el área de automatización
 
 Todo recuento que sirve el área es un recuento del **registro deseado**: la configuración que DeviceChain conserva para cada dispositivo, no lo que el dispositivo ha informado. Un recuento de cero significa que ningún registro difiere de la intención. No demuestra que ningún dispositivo haya aplicado nada.
 
+`automationInfo.limits.maxDevicesPerIntent` indica el límite máximo que acepta actualmente esta instancia. Durante una actualización, se aplica el límite vigente hasta que se complete el despliegue y se habilite el límite superior.
+
 ## Qué hace el área en esta entrega {#what-it-does}
 
 - Almacena intenciones, sus borradores y sus versiones publicadas, y comprueba una intención con device-management cuando se publica.

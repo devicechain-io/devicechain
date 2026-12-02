@@ -298,6 +298,18 @@ func tenantOf(ctx context.Context, db *gorm.DB) (string, error) {
 
 // Digest answers configurationKeyStateDigest: one statement, so one snapshot.
 func (s *Seam) Digest(ctx context.Context, db *gorm.DB, t Target, key string) (*DigestAnswer, error) {
+	return s.digest(ctx, db, t, key, s.maxMembers)
+}
+
+// DigestBounded answers a digest with an explicit observation bound.
+func (s *Seam) DigestBounded(ctx context.Context, db *gorm.DB, t Target, key string, bound int) (*DigestAnswer, error) {
+	if bound < 1 || bound > intent.MaxCompatibleDevicesPerIntent {
+		return nil, fmt.Errorf("observationBound must be between 1 and %d, got %d", intent.MaxCompatibleDevicesPerIntent, bound)
+	}
+	return s.digest(ctx, db, t, key, bound)
+}
+
+func (s *Seam) digest(ctx context.Context, db *gorm.DB, t Target, key string, bound int) (*DigestAnswer, error) {
 	tenant, err := tenantOf(ctx, db)
 	if err != nil {
 		return nil, err
@@ -309,7 +321,7 @@ func (s *Seam) Digest(ctx context.Context, db *gorm.DB, t Target, key string) (*
 			out.Rejection = rej
 			return rej.Rejected, err
 		}
-		q, args := digestSQL(tenant, key, frozen, s.maxMembers)
+		q, args := digestSQL(tenant, key, frozen, bound)
 		var row struct {
 			MemberCount   int64
 			BrokenCount   int64
@@ -325,9 +337,9 @@ func (s *Seam) Digest(ctx context.Context, db *gorm.DB, t Target, key string) (*
 		case row.BrokenCount > 0:
 			out.Rejection = reject(CodeProfileVersionMissing,
 				"%d members' profiles name an active version that does not exist", row.BrokenCount)
-		case row.MemberCount > int64(s.maxMembers):
+		case row.MemberCount > int64(bound):
 			out.Rejection = reject(CodeTargetTooLarge,
-				"entity group %q version %d has more than %d members", t.GroupToken, t.Version, s.maxMembers)
+				"entity group %q version %d has more than %d members", t.GroupToken, t.Version, bound)
 		}
 		if out.Rejection.Rejected {
 			return true, nil

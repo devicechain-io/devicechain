@@ -7,6 +7,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+
+	"github.com/devicechain-io/dc-microservice/intent"
 )
 
 // The target codes device-management's observation seam answers a rejected target with. A
@@ -95,6 +97,21 @@ type IntersectAnswer struct {
 type Seam interface {
 	Digest(ctx context.Context, target Target, key string) (DigestAnswer, error)
 	Intersect(ctx context.Context, a, b Target) (IntersectAnswer, error)
+}
+
+type boundedDigester interface {
+	DigestBounded(ctx context.Context, target Target, key string, bound int64) (DigestAnswer, error)
+}
+
+func digestAtBound(ctx context.Context, seam Seam, target Target, key string, bound int64) (DigestAnswer, error) {
+	if bound == intent.MaxDevicesPerIntent {
+		return seam.Digest(ctx, target, key)
+	}
+	bounded, ok := seam.(boundedDigester)
+	if !ok {
+		return DigestAnswer{}, ErrSeamUnserved
+	}
+	return bounded.DigestBounded(ctx, target, key, bound)
 }
 
 // callSeam runs one seam call, retrying it while it answers SEAM_BUSY, at most busyRetries more

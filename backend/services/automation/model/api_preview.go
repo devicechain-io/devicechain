@@ -6,8 +6,6 @@ package model
 import (
 	"context"
 	"errors"
-
-	"github.com/devicechain-io/dc-microservice/intent"
 )
 
 // Eligible is the eligibility of a previewed spec whose target, declarations and overlap all
@@ -68,7 +66,8 @@ func (api *Api) Preview(ctx context.Context, spec string, token *string) (*Previ
 	if err != nil {
 		return nil, err
 	}
-	s, err := intent.Parse([]byte(spec))
+	policy := api.admissionSnapshot()
+	s, err := policy.parse([]byte(spec))
 	if err != nil {
 		return nil, refuse(CodeInvalidSpec, "%v", err)
 	}
@@ -93,7 +92,7 @@ func (api *Api) Preview(ctx context.Context, spec string, token *string) (*Previ
 	if err != nil {
 		return nil, err
 	}
-	answer, err := observeTarget(ctx, s, selfID, candidates, api.Seam, api.Rulings)
+	answer, err := observeTarget(ctx, s, selfID, candidates, api.Seam, api.Rulings, policy.ceiling(), api.parseStored)
 	out := &Preview{Eligibility: Eligible, Observed: answer}
 	if err != nil {
 		var e *Error

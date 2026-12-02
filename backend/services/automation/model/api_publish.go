@@ -64,6 +64,7 @@ func (api *Api) publish(ctx context.Context, op Op, token string, rollbackTo int
 	defer cancel()
 
 	// ---- Phase A: read, then decide with no transaction open.
+	policy := api.admissionSnapshot()
 	db := api.RDB.DB(ctx)
 	in, err := findIntent(db, tenant, token)
 	if err != nil {
@@ -86,18 +87,18 @@ func (api *Api) publish(ctx context.Context, op Op, token string, rollbackTo int
 		return nil, err
 	}
 	var candidates []Candidate
-	if s, perr := intent.Parse(spec); perr == nil {
+	if s, perr := policy.parse(spec); perr == nil {
 		// An unparseable spec needs no candidates: PhaseA refuses it INVALID_SPEC first.
 		if candidates, err = candidateGroup(db, tenant, s.Point.ConfigKey, string(s.Class)); err != nil {
 			return nil, err
 		}
 	}
-	prep, err := PhaseA(ctx, Request{
+	prep, err := phaseA(ctx, Request{
 		Intent: Draft{IntentID: int64(in.ID), Token: in.Token, Lifecycle: intent.Lifecycle(in.Lifecycle),
 			Spec: spec, PublishedDigest: publishedDigest},
 		ExpectedDraftDigest: expected,
 		Candidates:          candidates,
-	}, api.Seam, api.Rulings)
+	}, api.Seam, api.Rulings, policy, api.parseStored)
 	if err != nil {
 		return nil, err
 	}
@@ -107,7 +108,7 @@ func (api *Api) publish(ctx context.Context, op Op, token string, rollbackTo int
 
 	// ---- Phase B: re-read under the lock, then write.
 	var out *Intent
-	err = api.write(ctx, tenant, func(tx *gorm.DB, now time.Time) error {
+	err = api.writeAdmitted(ctx, tenant, policy, func(tx *gorm.DB, now time.Time) error {
 		cur, err := findIntent(tx, tenant, token)
 		if err != nil {
 			return err
@@ -130,7 +131,7 @@ func (api *Api) publish(ctx context.Context, op Op, token string, rollbackTo int
 		if err != nil {
 			return err
 		}
-		if err := CheckObservedDevices(quota, int64(cur.ID), prep.Spec); err != nil {
+		if err := api.parseStored.checkObservedDevices(quota, int64(cur.ID), prep.Spec); err != nil {
 			return err
 		}
 		outcome, err := Transition(intent.Lifecycle(cur.Lifecycle), op)

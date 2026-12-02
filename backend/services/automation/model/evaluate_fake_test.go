@@ -167,6 +167,14 @@ func (f *fleet) Digest(ctx context.Context, t Target, _ string) (DigestAnswer, e
 	return a, nil
 }
 
+func (f *fleet) DigestBounded(ctx context.Context, t Target, key string, bound int64) (DigestAnswer, error) {
+	a, err := f.Digest(ctx, t, key)
+	if err == nil && a.MemberCount > bound {
+		return rejected(TargetTooLarge), nil
+	}
+	return a, err
+}
+
 func (f *fleet) Intersect(context.Context, Target, Target) (IntersectAnswer, error) {
 	return IntersectAnswer{Intersects: ptr(false)}, nil
 }

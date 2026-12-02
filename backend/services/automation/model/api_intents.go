@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -67,6 +68,12 @@ type Api struct {
 	Now func() time.Time
 
 	admission Admission
+	// policyMu serializes a policy revision with admitted writes through transaction commit.
+	// Production uses the zero policy throughout v1.12.
+	policyMu sync.RWMutex
+	policy   admissionPolicy
+	// A nil parser uses this build's stored-spec compatibility envelope.
+	parseStored storedSpecParser
 	// previews is the previews' own per-tenant slot (Preview), apart from admission so that a
 	// read never refuses a publish.
 	previews Admission
@@ -238,8 +245,8 @@ func validLifecycle(l string) bool {
 }
 
 // draftOf parses a submitted spec and returns its canonical form and digest.
-func draftOf(spec string) (string, string, error) {
-	s, err := intent.Parse([]byte(spec))
+func draftOf(spec string, policy admissionPolicy) (string, string, error) {
+	s, err := policy.parse([]byte(spec))
 	if err != nil {
 		return "", "", refuse(CodeInvalidSpec, "%v", err)
 	}
@@ -295,7 +302,8 @@ func (api *Api) Create(ctx context.Context, req CreateRequest, actor string) (*I
 	if req.Description != nil && utf8.RuneCountInString(*req.Description) > MaxDescriptionLen {
 		return nil, refuse(CodeInvalidSpec, "description must be at most %d characters", MaxDescriptionLen)
 	}
-	canonical, digest, err := draftOf(req.Spec)
+	policy := api.admissionSnapshot()
+	canonical, digest, err := draftOf(req.Spec, policy)
 	if err != nil {
 		return nil, err
 	}
@@ -304,7 +312,7 @@ func (api *Api) Create(ctx context.Context, req CreateRequest, actor string) (*I
 		return nil, err
 	}
 	var created Intent
-	err = api.write(ctx, tenant, func(tx *gorm.DB, now time.Time) error {
+	err = api.writeAdmitted(ctx, tenant, policy, func(tx *gorm.DB, now time.Time) error {
 		var live []QuotaEntry
 		if err := tx.Model(&Intent{}).Select("id AS intent_id, token, lifecycle").
 			Where("tenant_id = ? AND lifecycle <> ?", tenant, string(intent.LifecycleRetired)).
@@ -378,12 +386,13 @@ func (api *Api) ReplaceDraft(ctx context.Context, token, spec, expectedDraftDige
 	if err := checkActor(actor); err != nil {
 		return nil, err
 	}
-	canonical, digest, err := draftOf(spec)
+	policy := api.admissionSnapshot()
+	canonical, digest, err := draftOf(spec, policy)
 	if err != nil {
 		return nil, err
 	}
 	var in *Intent
-	err = api.write(ctx, tenant, func(tx *gorm.DB, now time.Time) error {
+	err = api.writeAdmitted(ctx, tenant, policy, func(tx *gorm.DB, now time.Time) error {
 		var err error
 		if in, err = findIntent(tx, tenant, token); err != nil {
 			return err

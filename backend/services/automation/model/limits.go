@@ -65,6 +65,10 @@ func CheckCreate(entries []QuotaEntry) error {
 // The intent's own current version is left out, so a republish does not count itself twice. A
 // stored spec that fails this build's Validate is STORED_SPEC_INVALID, never skipped.
 func ObservedDevicesAfterPublish(entries []QuotaEntry, selfID int64, next intent.Spec) (int64, error) {
+	return storedSpecParser(nil).observedDevicesAfterPublish(entries, selfID, next)
+}
+
+func (parse storedSpecParser) observedDevicesAfterPublish(entries []QuotaEntry, selfID int64, next intent.Spec) (int64, error) {
 	if err := next.Validate(); err != nil {
 		return 0, refuse(CodeInvalidSpec, "%v", err)
 	}
@@ -73,7 +77,7 @@ func ObservedDevicesAfterPublish(entries []QuotaEntry, selfID int64, next intent
 		if e.IntentID == selfID || !observed(e.Lifecycle) {
 			continue
 		}
-		s, err := intent.Parse(e.PublishedSpec)
+		s, err := parse.read(e.PublishedSpec)
 		if err != nil {
 			r := refuse(CodeStoredSpecInvalid, "intent %s's published spec is not valid in this build: %v", e.Token, err)
 			r.OtherIntentToken = e.Token
@@ -87,7 +91,11 @@ func ObservedDevicesAfterPublish(entries []QuotaEntry, selfID int64, next intent
 // CheckObservedDevices refuses a publish that would take the tenant over
 // intent.MaxObservedDevicesPerTenant.
 func CheckObservedDevices(entries []QuotaEntry, selfID int64, next intent.Spec) error {
-	total, err := ObservedDevicesAfterPublish(entries, selfID, next)
+	return storedSpecParser(nil).checkObservedDevices(entries, selfID, next)
+}
+
+func (parse storedSpecParser) checkObservedDevices(entries []QuotaEntry, selfID int64, next intent.Spec) error {
+	total, err := parse.observedDevicesAfterPublish(entries, selfID, next)
 	if err != nil {
 		return err
 	}
