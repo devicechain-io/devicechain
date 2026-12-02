@@ -142,9 +142,12 @@ func (e *BootstrapEngine) Run(ctx context.Context, req installflow.Request, rt i
 	// The kubeconfig's credentials, as the install engine registers them; a value too
 	// short to redact is said once the run has started.
 	var uncovered bytes.Buffer
-	registerKubeconfigSecrets(rt.Events, &uncovered)
+	loadErr := registerKubeconfigSecrets(ctx, rt.Events, &uncovered)
 	if err := r.start(e.target()); err != nil {
 		return failedBeforeStart(rt, err)
+	}
+	if loadErr != nil {
+		return r.close(ctx, loadErr)
 	}
 	if uncovered.Len() > 0 {
 		_, _ = r.warnings().Write(uncovered.Bytes())

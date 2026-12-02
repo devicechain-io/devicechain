@@ -14,6 +14,12 @@ which services run (that stays on the [profile](./bootstrap.md)), and it never t
 on: event envelopes and the fail-closed MQTT acknowledgement stay as you set them. It is separate
 from `--ha`, which decides how many copies run, while a size decides how big each copy is.
 
+The published throughput figures assume text (`STRING`) reading values up to 1 KiB (1,024 bytes).
+This is a sizing envelope; the platform still accepts and stores longer text values within its
+unchanged per-value cap. Sustained traffic with larger text values slows latest-state projection
+in `device-state` and lowers the throughput a deployment sustains. Size for that workload or keep
+long text out of high-rate readings.
+
 | Size | For | Status |
 | --- | --- | --- |
 | `base` | A laptop or a small cluster. The default: an instance that names no size is `base`, and renders exactly what it rendered before sizes existed. | The standard sizing, described in [Service sizing](./bootstrap.md#service-sizing). |

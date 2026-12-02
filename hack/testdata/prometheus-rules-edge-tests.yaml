@@ -272,6 +272,74 @@ tests:
               summary: "Sparkplug ingest is abandoning accepted messages"
               description: "For at least 10 minutes, sparkplug-ingest has been abandoning accepted messages: their samples or presence transitions were dropped after the retry budget was spent (device-management or the message broker unreachable), at once under backpressure, or on shutdown. A Sparkplug Host gets no broker redelivery, so each one is lost. Check device-management and the platform's message broker, and the sparkplug-ingest log for 'Dropping Sparkplug samples'."
 
+  # SparkplugIngestBackpressureDropping fires on a sustained backpressure climb.
+  - interval: 1m
+    input_series:
+      - series: 'devicechain_sparkplugingest_ingest_drops_total{namespace="dci-devicechain", pod="pod-a", job="devicechain/sparkplug-ingest", reason="backpressure"}'
+        values: '0+1x60'
+    alert_rule_test:
+      # Still inside the 15m hold (the climb starts at 1m): quiet. Fails with a shorter `for`.
+      - eval_time: 14m
+        alertname: SparkplugIngestBackpressureDropping
+        exp_alerts: []
+      - eval_time: 35m
+        alertname: SparkplugIngestBackpressureDropping
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              devicechain_instance: devicechain
+            exp_annotations:
+              runbook_url: "https://docs.devicechain.io/deployment/alert-runbook#sparkplugingestbackpressuredropping"
+              summary: "Sparkplug ingest is discarding messages because the platform is refusing new events"
+              description: "For at least 15 minutes, sparkplug-ingest has been discarding accepted messages at once because the inbound-events stream refused them under backpressure: a reader of the stream is behind, while the message broker and device-management are healthy. The Host stays online and tells its edge nodes nothing, and a clean-session Host gets no redelivery, so each discarded message is lost. Find the reader that is behind (the backpressure section of the observability page names the gate and its stream), and clear the backlog."
+
+  # ...NEGATIVE CONTROL 1: an outage drops under reason retry_exhausted, which is the generic alert's business and must not page as backpressure.
+  - interval: 1m
+    input_series:
+      - series: 'devicechain_sparkplugingest_ingest_drops_total{namespace="dci-devicechain", pod="pod-a", job="devicechain/sparkplug-ingest", reason="retry_exhausted"}'
+        values: '0+1x60'
+      - series: 'devicechain_sparkplugingest_ingest_drops_total{namespace="dci-devicechain", pod="pod-a", job="devicechain/sparkplug-ingest", reason="backpressure"}'
+        values: '0x60'
+    alert_rule_test:
+      - eval_time: 35m
+        alertname: SparkplugIngestBackpressureDropping
+        exp_alerts: []
+
+  # ...NEGATIVE CONTROL 2: a refused burst that clears inside the window does not page.
+  - interval: 1m
+    input_series:
+      - series: 'devicechain_sparkplugingest_ingest_drops_total{namespace="dci-devicechain", pod="pod-a", job="devicechain/sparkplug-ingest", reason="backpressure"}'
+        values: '0 0 5x60'
+    alert_rule_test:
+      # The burst is inside the window and counted, but has not held 15m: quiet. Fails with no
+      # `for` (fires at once) or a 5m hold.
+      - eval_time: 10m
+        alertname: SparkplugIngestBackpressureDropping
+        exp_alerts: []
+      - eval_time: 40m
+        alertname: SparkplugIngestBackpressureDropping
+        exp_alerts: []
+
+  # ...NEGATIVE CONTROL 3: another instance's namespace must not fire this instance's rule.
+  - interval: 1m
+    input_series:
+      - series: 'devicechain_sparkplugingest_ingest_drops_total{namespace="dci-other", pod="pod-a", job="devicechain/sparkplug-ingest", reason="backpressure"}'
+        values: '0+1x60'
+    alert_rule_test:
+      - eval_time: 35m
+        alertname: SparkplugIngestBackpressureDropping
+        exp_alerts: []
+
+  # ...NEGATIVE CONTROL 4: a flat series (pre-registered at zero) is quiet.
+  - interval: 1m
+    input_series:
+      - series: 'devicechain_sparkplugingest_ingest_drops_total{namespace="dci-devicechain", pod="pod-a", job="devicechain/sparkplug-ingest", reason="backpressure"}'
+        values: '0x60'
+    alert_rule_test:
+      - eval_time: 35m
+        alertname: SparkplugIngestBackpressureDropping
+        exp_alerts: []
+
   # SparkplugIngestBrokerUnreachable fires on a sustained climb.
   - interval: 1m
     input_series:

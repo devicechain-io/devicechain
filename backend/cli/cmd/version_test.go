@@ -162,7 +162,7 @@ func TestVersionFieldsRendersEveryStamp(t *testing.T) {
 	}
 
 	got := strings.Join(labels, ",")
-	const want = "commit,built,images,broker,go,platform"
+	const want = "commit,built,images,broker,automation,go,platform"
 	if got != want {
 		t.Errorf("version fields = %q, want %q", got, want)
 	}
@@ -184,5 +184,25 @@ func TestVersionReportsTheBrokerDigest(t *testing.T) {
 	}
 	if !found {
 		t.Fatal("dcctl version has no broker line")
+	}
+}
+
+// TestVersionReportsTheAutomationDigest: the release reads this line ("automation: <digest>") to
+// check the binary recognises the automation image it pushed, which is what lets `dcctl doctor`
+// tell that image on a pod from any other.
+func TestVersionReportsTheAutomationDigest(t *testing.T) {
+	const d = "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+	if got := describeAutomationDigest(d); got != d {
+		t.Fatalf("describeAutomationDigest(%q) = %q, want the digest unadorned", d, got)
+	}
+	if got := describeAutomationDigest(""); !strings.HasPrefix(got, "not recognised") {
+		t.Fatalf("an unstamped binary reports %q", got)
+	}
+	found := false
+	for _, f := range versionFields(time.Now()) {
+		found = found || f.label == "automation"
+	}
+	if !found {
+		t.Fatal("dcctl version has no automation line")
 	}
 }

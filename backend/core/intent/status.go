@@ -83,6 +83,7 @@ const (
 	StatusOwnerNotQualified     = "OWNER_NOT_QUALIFIED"
 	StatusOwnerStandingUnknown  = "OWNER_STANDING_UNKNOWN"
 	StatusEmptyTarget           = "EMPTY_TARGET"
+	StatusNotActivated          = "NOT_ACTIVATED"
 	StatusKeyUndeclared         = string(CodeKeyUndeclared)
 	StatusDeclaredTypeMismatch  = string(CodeDeclaredTypeMismatch)
 )
@@ -95,6 +96,17 @@ const (
 	StandingUnknown Standing = iota
 	StandingQualifies
 	StandingNotQualified
+)
+
+// Readiness is the answer to "could a bulk change start in this tenant now?": whether the
+// tenant's database enforces what a bulk change rests on. The zero value is ReadinessUnknown: no
+// answer is never "ready".
+type Readiness int
+
+const (
+	ReadinessUnknown Readiness = iota
+	ReadinessReady
+	ReadinessNotReady
 )
 
 // Health is the evaluation's dependency health.
@@ -127,21 +139,24 @@ var ErrNoPlan = errors.New("a healthy evaluation has no plan facts")
 // wins:
 //
 //  1. health DEPENDENCY_UNAVAILABLE or OBSERVATION_UNSTABLE: BLOCKED with that code;
-//  2. the target rejected: BLOCKED(TARGET_REJECTED:<code>);
-//  3. over the ceiling: BLOCKED(CEILING_EXCEEDED);
-//  4. standing unknown: BLOCKED(OWNER_STANDING_UNKNOWN);
-//  5. standing not qualified: BLOCKED(OWNER_NOT_QUALIFIED);
-//  6. an empty target: SATISFIED(EMPTY_TARGET);
-//  7. no member can take the value: BLOCKED(KEY_UNDECLARED or DECLARED_TYPE_MISMATCH);
-//  8. some members cannot: PARTIAL(KEY_UNDECLARED or DECLARED_TYPE_MISMATCH);
-//  9. some members drifted: CONVERGING;
-//  10. otherwise SATISFIED.
+//  2. readiness unknown: BLOCKED(DEPENDENCY_UNAVAILABLE), since a missing answer is a dependency
+//     that did not answer, never "ready" and never "not activated";
+//  3. readiness answered not ready: BLOCKED(NOT_ACTIVATED);
+//  4. the target rejected: BLOCKED(TARGET_REJECTED:<code>);
+//  5. over the ceiling: BLOCKED(CEILING_EXCEEDED);
+//  6. standing unknown: BLOCKED(OWNER_STANDING_UNKNOWN);
+//  7. standing not qualified: BLOCKED(OWNER_NOT_QUALIFIED);
+//  8. an empty target: SATISFIED(EMPTY_TARGET);
+//  9. no member can take the value: BLOCKED(KEY_UNDECLARED or DECLARED_TYPE_MISMATCH);
+//  10. some members cannot: PARTIAL(KEY_UNDECLARED or DECLARED_TYPE_MISMATCH);
+//  11. some members drifted: CONVERGING;
+//  12. otherwise SATISFIED.
 //
 // Where both declaration codes apply, KEY_UNDECLARED is named, as it precedes in the diff. With
-// no plan facts, rules 2 and 3 cannot be judged and rules 4 and 5 still are: an unknown or
-// unqualified owner is BLOCKED with or without a plan, and only a qualified owner with no plan is
-// ErrNoPlan.
-func Status(facts *PlanFacts, standing Standing, health Health) (State, string, error) {
+// no plan facts, rules 4 and 5 cannot be judged and rules 2, 3, 6 and 7 still are: a tenant that
+// is not activated and an unknown or unqualified owner are BLOCKED with or without a plan, and
+// only a ready tenant's qualified owner with no plan is ErrNoPlan.
+func Status(facts *PlanFacts, standing Standing, health Health, readiness Readiness) (State, string, error) {
 	switch health {
 	case HealthDependencyUnavailable:
 		return StateBlocked, StatusDependencyUnavailable, nil
@@ -156,9 +171,19 @@ func Status(facts *PlanFacts, standing Standing, health Health) (State, string, 
 	default:
 		return "", "", fmt.Errorf("status: unknown standing %d", standing)
 	}
+	switch readiness {
+	case ReadinessUnknown:
+		return StateBlocked, StatusDependencyUnavailable, nil
+	case ReadinessNotReady:
+		return StateBlocked, StatusNotActivated, nil
+	case ReadinessReady:
+	default:
+		return "", "", fmt.Errorf("status: unknown readiness %d", readiness)
+	}
 	if facts == nil {
-		// An owner who does not qualify records no plan, so a first evaluation can have none.
-		// Standing is still answerable: no plan never hides OWNER_STANDING_UNKNOWN.
+		// A first evaluation that was discarded has no plan yet (an owner who does not qualify is
+		// still observed, and does record one). Standing is still answerable: no plan never hides
+		// OWNER_STANDING_UNKNOWN.
 		switch standing {
 		case StandingUnknown:
 			return StateBlocked, StatusOwnerStandingUnknown, nil

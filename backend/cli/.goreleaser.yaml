@@ -68,6 +68,12 @@ builds:
       # (a snapshot, a dry run) has no such variable and stamps nothing, which dcctl reads as
       # "pull by tag" rather than failing to build.
       - -X github.com/devicechain-io/dcctl/bootstrap.DefaultBrokerImageDigest={{ index .Env "DC_BROKER_IMAGE_DIGEST" }}
+      # The digest of the automation image this release pushed, which `dcctl doctor` compares the
+      # serving pods' running image with: a tag can be pushed again, a digest cannot. Read by the
+      # release's cli job from the images job's record (ref-automation) into
+      # DC_AUTOMATION_IMAGE_DIGEST, and checked against the built binary. Absent outside a release,
+      # where it stamps nothing and doctor reports that it cannot recognise the image.
+      - -X github.com/devicechain-io/dcctl/bootstrap.DefaultAutomationImageDigest={{ index .Env "DC_AUTOMATION_IMAGE_DIGEST" }}
 
 archives:
   - id: dcctl

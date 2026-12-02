@@ -19,4 +19,5 @@ import (
 var Migrations = []*gormigrate.Migration{
 	NewBaselineSchema(),
 	NewIntentsSchema(),
+	NewIntentReconcileSchema(),
 }

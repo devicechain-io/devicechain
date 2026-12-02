@@ -6,11 +6,14 @@ package model
 import (
 	"context"
 	"fmt"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/control"
 	"github.com/devicechain-io/dc-microservice/core"
+	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/stretchr/testify/require"
 	"gorm.io/datatypes"
 )
@@ -224,4 +227,69 @@ func TestControlClaimSweepTenantsNamesOnlyTenantsWithWork(t *testing.T) {
 	tenants, err := api.controlClaimSweepTenants(core.WithTenant(context.Background(), "initech"))
 	require.NoError(t, err)
 	require.Equal(t, []string{"globex", "umbrella"}, tenants)
+}
+
+// 🔴 THE CARRY-OVER THE SCHEDULE EXISTS FOR. A held group version torn down by a pod of the
+// previous release comes back with NOBODY calling the sweep: a periodic task on a short interval
+// runs the scheduled pass, and the pass restores it, more than once. The test only holds the
+// pass off while it tears the membership down (SQLite's shared cache does not take two writers),
+// and counts passes so a restoration is proved to come from a pass that ran after the teardown.
+// The repairs are counted on the sweep's own series.
+func TestScheduledControlClaimSweepRestoresTornDownHeldMembership(t *testing.T) {
+	api, acme, _ := controlFixture(t)
+	hold := groupHold("arid", 1)
+	hold.ExpiresAt = controlNow().Add(6 * time.Hour)
+	_, err := api.PlaceControlHold(acme, hold)
+	require.NoError(t, err)
+	restoredBefore := testutil.ToFloat64(controlClaimsSwept.WithLabelValues(controlClaimSweptRestored))
+
+	var gate sync.Mutex
+	var passes int
+	ms := &core.Microservice{FunctionalArea: "device-management"}
+	ms.UseMetricsRegistry(prometheus.NewRegistry())
+	task := core.NewPeriodicTask(ms.FunctionalArea, "control-claim-sweep", 20*time.Millisecond,
+		func(ctx context.Context) error {
+			gate.Lock()
+			defer gate.Unlock()
+			passes++
+			return api.SweepAllExpiredControlClaims(ctx)
+		}, core.NewNoOpLifecycleCallbacks(), ms.NewPeriodicTaskMetrics("control_claim_sweep"))
+	require.NoError(t, task.Initialize(context.Background()))
+	gate.Lock()
+	require.NoError(t, task.Start(context.Background()))
+	t.Cleanup(func() { _ = task.Stop(context.Background()) })
+
+	for round := 1; round <= 2; round++ {
+		tearDownAsAnOlderPod(t, api, acme)
+		tornAt := passes
+		gate.Unlock()
+		require.Eventually(t, func() bool {
+			gate.Lock()
+			defer gate.Unlock()
+			if passes <= tornAt {
+				return false
+			}
+			members, enrolled := groupMaterialized(t, api, acme, "arid", 1)
+			return enrolled && members == 1
+		}, 5*time.Second, 10*time.Millisecond, "round %d: the scheduled sweep never restored the held version", round)
+		gate.Lock()
+	}
+	gate.Unlock()
+	require.GreaterOrEqual(t, testutil.ToFloat64(controlClaimsSwept.WithLabelValues(controlClaimSweptRestored))-restoredBefore, 2.0,
+		"each restoration is counted as a repair")
+}
+
+// Both result series exist before any pass, and marking lapsed claims is counted as expired.
+func TestControlClaimsSweptCountsMarkedClaims(t *testing.T) {
+	for _, result := range []string{"expired", "membership_restored"} {
+		require.NotPanics(t, func() { _ = testutil.ToFloat64(controlClaimsSwept.WithLabelValues(result)) })
+	}
+	require.Equal(t, 2, testutil.CollectAndCount(controlClaimsSwept), "the result series are pre-registered")
+	api, ctx, advance := controlFixture(t)
+	_, err := api.PlaceControlHold(ctx, deviceHold("d-arid"))
+	require.NoError(t, err)
+	before := testutil.ToFloat64(controlClaimsSwept.WithLabelValues(controlClaimSweptExpired))
+	advance(2 * time.Hour)
+	require.NoError(t, api.SweepAllExpiredControlClaims(context.Background()))
+	require.Equal(t, before+1, testutil.ToFloat64(controlClaimsSwept.WithLabelValues(controlClaimSweptExpired)))
 }

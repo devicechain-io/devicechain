@@ -20,7 +20,7 @@ type SearchResultsPagination {
     pageEnd: Int
     """Number of records matching the criteria across all pages."""
     totalRecords: Int
-    """Whether another page follows this one. Always set by event list queries; with the default includeTotal it equals pageEnd < totalRecords."""
+    """Whether another page follows this one. Always set by event list queries; with OFFSET paging and the default includeTotal it equals pageEnd < totalRecords."""
     hasMore: Boolean
 }
 
@@ -297,6 +297,13 @@ type EventSearchResults {
     results: [Event!]!
     """Where this page sits within all matching events."""
     pagination: SearchResultsPagination!
+    """
+    Opaque continuation after the last event, or null on an empty page. Pass as events(after:)
+    with the same filters. Validated against a visible matching event in the same tenant;
+    malformed, deleted or no-longer-visible boundaries are errors. Not a snapshot: delayed
+    events ahead of the boundary are excluded from continuation; older arrivals may appear.
+    """
+    endCursor: String
 }
 
 """One page of location events."""
@@ -765,6 +772,13 @@ type Query {
     events(
         """Filters and page to return."""
         criteria: EventSearchCriteria!
+        """
+        Continue strictly after an endCursor in newest-first (occurred time, event ID) order.
+        Omit for existing OFFSET paging. When supplied, pageNumber is ignored, pageSize still
+        applies, pageStart/pageEnd describe this continuation window (1..returned count), and
+        totalRecords still counts all matching events unless includeTotal is false.
+        """
+        after: String
     ): EventSearchResults!
     """
     Searches stored location fixes, newest first by occurred time, one page at a time. Requires

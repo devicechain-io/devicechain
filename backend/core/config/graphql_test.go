@@ -33,3 +33,23 @@ func TestApplyDefaultsGraphQLSubscriptionMessageBytes(t *testing.T) {
 		t.Errorf("an explicit ceiling was overwritten: %d", got)
 	}
 }
+
+// The per-tenant subscription allowance has the same rule: nothing an operator can leave
+// out or mistype turns it off, and nothing reads as "none allowed".
+func TestMaxSubscriptionsPerTenantIsNeverUnlimitedOrZero(t *testing.T) {
+	for _, set := range []int{0, -1} {
+		cfg := &InstanceConfiguration{}
+		cfg.Infrastructure.GraphQL.MaxSubscriptionsPerTenant = set
+		cfg.ApplyDefaults()
+		if got := cfg.Infrastructure.GraphQL.MaxSubscriptionsPerTenant; got != DefaultGraphQLMaxSubscriptionsPerTenant {
+			t.Errorf("maxSubscriptionsPerTenant %d resolved to %d, want the platform default %d",
+				set, got, DefaultGraphQLMaxSubscriptionsPerTenant)
+		}
+	}
+	cfg := &InstanceConfiguration{}
+	cfg.Infrastructure.GraphQL.MaxSubscriptionsPerTenant = 42
+	cfg.ApplyDefaults()
+	if got := cfg.Infrastructure.GraphQL.MaxSubscriptionsPerTenant; got != 42 {
+		t.Errorf("an explicit allowance was overwritten: %d", got)
+	}
+}

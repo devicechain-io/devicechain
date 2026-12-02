@@ -98,7 +98,7 @@ func (controlClaimEventSnapshot) TableName() string { return "control_claim_even
 // so a pod of the previous release neither sees nor needs any of it.
 func NewControlClaimsSchema() *gormigrate.Migration {
 	return &gormigrate.Migration{
-		ID: "20270105120000",
+		ID: "20270107120000",
 		Migrate: func(tx *gorm.DB) error {
 			return tx.AutoMigrate(&controlClaimSnapshot{}, &controlClaimHeadSnapshot{}, &controlClaimEventSnapshot{})
 		},

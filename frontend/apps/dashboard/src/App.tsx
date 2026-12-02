@@ -68,7 +68,7 @@ import { challengeNoticeDelayMs, mfaChallengeOf, mfaVerifyErrorKey, signInErrorK
 import { listOpenableDashboards, loadDashboard, loadPublishedDashboard, withWidgetCode, type Loaded } from './load';
 import type { DashboardListItem } from './queries';
 import { MAP_RUNTIME } from './map-runtime';
-import { type DashDensity, type DashTheme, parseDashParams } from './params';
+import { type DashDensity, type DashPalette, type DashTheme, parseDashParams } from './params';
 import { LOGIN, type Membership, REFRESH, SELECT_TENANT, TENANT_BASEMAP, VERIFY_MFA } from './queries';
 import { endServerSession, finishSignOut } from './signOut';
 import {
@@ -233,6 +233,7 @@ export default function App() {
               kiosk
               kioskChrome={params.kioskChrome}
               density={params.density}
+              palette={params.palette}
               range={params.range}
               paused={params.paused}
               absolute={params.absolute}
@@ -281,6 +282,7 @@ export default function App() {
       kiosk={params.kiosk}
       kioskChrome={params.kioskChrome}
       density={params.density}
+      palette={params.palette}
       range={params.range}
       paused={params.paused}
       absolute={params.absolute}
@@ -1024,6 +1026,7 @@ export function View({
   kiosk = false,
   kioskChrome = true,
   density = null,
+  palette = null,
   range = null,
   paused = false,
   absolute,
@@ -1049,6 +1052,11 @@ export function View({
    * kiosk styling and for tests.
    */
   density?: DashDensity | null;
+  /**
+   * The viewer's ?palette= override, validated. Handed to the renderer, where it wins over the
+   * definition's own `canvas.palette`.
+   */
+  palette?: DashPalette | null;
   /** The ?range= deep link, validated: a preset's span in seconds, or null for the board's default. */
   range?: number | null;
   /** The ?paused=1 deep link: open frozen at the moment of loading. */
@@ -1238,6 +1246,7 @@ export function View({
               select={select}
               candidates={candidates}
               density={density ?? undefined}
+              palette={palette ?? undefined}
               timeRange={timeRange}
             />
             )}

@@ -195,6 +195,71 @@ input IntentCreateRequest {
     spec: String!
 }
 
+"""
+Preview. How many members of a previewed target declare the configuration key with one value type.
+Requires intent:write and device:read.
+"""
+type IntentPreviewDeclaration {
+    """
+    Preview. The value type these members' device profiles declare for the key. Null for the
+    members whose profile does not declare the key at all. Requires intent:write and device:read.
+    """
+    declaredValueType: String
+    """Preview. How many members declare the key this way. Counted from the desired record: the configuration DeviceChain holds for each device, not what the device has reported. Requires intent:write and device:read."""
+    count: Int!
+}
+
+"""
+Preview. What an intent document's target looks like now, and whether the document is eligible to
+be published. A snapshot: the target and the tenant's other intents can change after it is
+answered. Requires intent:write and device:read.
+"""
+type IntentPreview {
+    """
+    Preview. ELIGIBLE, or the refusal code publishIntent would answer about the target
+    (TARGET_REJECTED, CEILING_EXCEEDED), the declarations (KEY_UNDECLARED, DECLARED_TYPE_MISMATCH)
+    or the overlap with another intent (OVERLAPPING_INTENT, CANDIDATE_TARGET_REJECTED,
+    STORED_SPEC_INVALID). It covers the target, the declarations and the overlap only. ELIGIBLE
+    does not promise publication: publishIntent also checks the tenant's observed-devices quota
+    under its lock (QUOTA_EXCEEDED), which a preview does not read, and it may still refuse. A
+    target with no members is ELIGIBLE. Requires intent:write and device:read.
+    """
+    eligibility: String!
+    """Preview. Why the document is not eligible, when it is not. Requires intent:write and device:read."""
+    reason: String
+    """
+    Preview. Device-management's reason for refusing a target, on TARGET_REJECTED and
+    CANDIDATE_TARGET_REJECTED. Requires intent:write and device:read.
+    """
+    targetCode: String
+    """
+    Preview. The token of the other intent, on OVERLAPPING_INTENT, CANDIDATE_TARGET_REJECTED and
+    STORED_SPEC_INVALID. Requires intent:write and device:read.
+    """
+    otherIntentToken: String
+    """
+    Preview. How many devices the target holds. Null when the target was not observed. Counted from the desired record: the configuration DeviceChain holds for each device, not what the device has reported.
+    Requires intent:write and device:read.
+    """
+    memberCount: Int
+    """
+    Preview. The target's members by the value type their profile declares for the key, with the
+    members that do not declare it counted in the row whose declaredValueType is null. The counts
+    sum to memberCount. Null when the target was not observed. Requires intent:write and device:read.
+    """
+    declarations: [IntentPreviewDeclaration!]
+    """
+    Preview. How many members hold a value for the key. Null when the target was not observed. Counted from the desired record: the configuration DeviceChain holds for each device, not what the device has reported.
+    Requires intent:write and device:read.
+    """
+    presentCount: Int
+    """
+    Preview. How many members hold a value longer than 1024 bytes, which is reported by its length
+    and not read. Null when the target was not observed. Counted from the desired record: the configuration DeviceChain holds for each device, not what the device has reported. Requires intent:write and device:read.
+    """
+    oversizeCount: Int
+}
+
 type Query {
     """
     Preview. What the automation area serves in this release: whether intents may act, the compiler
@@ -228,6 +293,27 @@ type Query {
         """Preview. Which page of versions. Requires intent:read."""
         criteria: IntentVersionSearchCriteria!
     ): IntentVersionSearchResults!
+    """
+    Preview. Observes the target of an intent document and answers what it holds and whether the
+    document is eligible to be published, without storing anything: no intent, draft or version is
+    created or changed. The answer is a snapshot, and eligibility is not a promise that
+    publishIntent will succeed (see IntentPreview.eligibility). Requires intent:write and
+    device:read, both: the answer reports on the target's devices. Refused to a member limited to
+    part of the tenant, and to an agent or a service token (AGENT_NOT_PERMITTED). One preview runs
+    per tenant at a time; a second is refused CONFLICT and may be retried. A document that does not
+    validate is INVALID_SPEC, and DEPENDENCY_UNAVAILABLE whenever device-management gives no usable
+    answer.
+    """
+    previewIntent(
+        """Preview. The intent document, as JSON. Requires intent:write and device:read."""
+        spec: String!
+        """
+        Preview. The token of the intent the document is a draft of, when it has one: that intent's
+        own published version is then not counted as an overlap. NOT_FOUND when there is none.
+        Requires intent:write and device:read.
+        """
+        token: String
+    ): IntentPreview!
 }
 
 """

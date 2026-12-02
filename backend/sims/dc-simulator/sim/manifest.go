@@ -498,6 +498,17 @@ type SimManifest struct {
 	// Read by LoadDrivableManifestIds (what a load tool may OFFER) and by
 	// loadtest.Profile.Validate (what a load run may START).
 	DevicesPublishTheirOwnTelemetry bool
+	// TickEmitsNonMeasurementEvents marks a scenario whose Sim.Tick posts events of a type
+	// other than Measurement (fleetpulse's and harborpulse's Location fixes), all of which
+	// the driver counts as accepted.
+	//
+	// A load run's reconciliation counts and keys MEASUREMENTS only, so against such a
+	// scenario it waits for every accepted event of every type to appear as a Measurement
+	// and reports the difference as lost: a healthy run fails as dropping events.
+	// loadtest.Profile.Validate refuses the run up front until reconciliation is per type.
+	// Declared, like DevicesPublishTheirOwnTelemetry, because a tick cannot be asked what
+	// it emits without running it; TestTickEventTypesMatchTheDeclaration runs it.
+	TickEmitsNonMeasurementEvents bool
 	// CommandFarEnd says WHO answers this scenario's commands — see
 	// CommandFarEndMode for what each setting means and why the answer cannot be
 	// a boolean. Read it through FarEndMode(), never directly: the zero value is

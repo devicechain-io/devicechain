@@ -13,6 +13,7 @@ import (
 
 	"github.com/devicechain-io/dc-microservice/auth"
 	"github.com/devicechain-io/dcctl/bootstrap"
+	"github.com/devicechain-io/dcctl/internal/installchoice"
 	"github.com/devicechain-io/dcctl/internal/installflow"
 	"github.com/devicechain-io/dcctl/internal/installplain"
 	"github.com/devicechain-io/dcctl/internal/installtui"
@@ -110,10 +111,13 @@ func carriedBootstrapFlags(fs *pflag.FlagSet) carriedFlags {
 		if !f.Changed || bootstrapScreenFlags[f.Name] {
 			return
 		}
-		words := flagWords(f)
-		c.run = append(c.run, words...)
+		c.run = append(c.run, flagWords(f)...)
 		if f.Name != "escrow-passphrase-file" {
-			c.command = append(c.command, words...)
+			// 🔴 THE COMMAND IS SHOWN, THE RUN IS NOT. A URL-valued flag (--registry,
+			// --restore-tsdb-from, --object-store-s3-endpoint) is shown in the review's
+			// command, and in the one printed after the run, with its credentials masked,
+			// the way install shows it; the run above keeps the value as given.
+			c.command = append(c.command, shownFlagWords(f)...)
 		}
 		c.names = append(c.names, "--"+f.Name)
 	})
@@ -124,12 +128,26 @@ func carriedBootstrapFlags(fs *pflag.FlagSet) carriedFlags {
 // value AND the same presence: one word per value of a repeatable flag, and an explicitly
 // empty one as "--name=", which is given, unlike an omitted flag.
 func flagWords(f *pflag.Flag) []string {
+	return flagWordsAs(f, func(v string) string { return v })
+}
+
+// shownFlagWords are flagWords as a screen or a printed command may show them: each
+// value through installchoice.ShownValue, install's own display rule, so that a URL's
+// userinfo, query and fragment are masked and a value with no credential is unchanged.
+func shownFlagWords(f *pflag.Flag) []string {
+	return flagWordsAs(f, func(v string) string { return installchoice.ShownValue(f.Name, v) })
+}
+
+// flagWordsAs is flagWords with each value, before it is quoted for its flag, as show
+// gives it.
+func flagWordsAs(f *pflag.Flag, show func(string) string) []string {
 	sv, ok := f.Value.(pflag.SliceValue)
 	if !ok {
-		return []string{"--" + f.Name + "=" + f.Value.String()}
+		return []string{"--" + f.Name + "=" + show(f.Value.String())}
 	}
 	var words []string
 	for _, item := range sv.GetSlice() {
+		item = show(item)
 		if f.Value.Type() == "stringSlice" {
 			item = csvField(item)
 		}
@@ -379,7 +397,7 @@ func passphraseHow(esc installtui.EscrowChoice, twice bool) string {
 }
 
 func init() {
-	bootstrapCmd.Flags().StringVar(&bootstrapUI, "ui", string(terminal.Plain), uiUsage("bootstrap"))
+	bootstrapCmd.Flags().StringVar(&bootstrapUI, "ui", string(defaultInstallUI), uiUsage("bootstrap"))
 }
 
 // givenScreenFlags are the flags the instance screens choose that the command line gave,

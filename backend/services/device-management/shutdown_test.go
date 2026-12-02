@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/url"
 	"strconv"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -220,7 +221,17 @@ func runTheStopper(t *testing.T, whileGraphQLDrains func()) (natsStops, graphqlS
 		func(context.Context) error { return nil }, core.NewNoOpLifecycleCallbacks(), Microservice.NewPeriodicTaskMetrics("device_attribute_orphan_sweep"))
 	require.NoError(t, AttributeOrphanSweep.Initialize(context.Background()))
 	require.NoError(t, initFleetExpirySweep())
-	require.NoError(t, initControlClaimSweep())
+	// The control-claims sweep is STARTED, on a short interval, with a pass that only counts: the
+	// stopper must stop it, and a sweep still running after shutdown keeps counting.
+	var sweepPasses atomic.Int64
+	ControlClaimSweep = newControlClaimSweep(Microservice, 5*time.Millisecond, func(context.Context) error {
+		sweepPasses.Add(1)
+		return nil
+	})
+	require.NoError(t, ControlClaimSweep.Initialize(context.Background()))
+	require.NoError(t, ControlClaimSweep.Start(context.Background()))
+	require.Eventually(t, func() bool { return sweepPasses.Load() >= 2 }, 2*time.Second, 5*time.Millisecond,
+		"the control-claims sweep is not running on its interval")
 	// And the decode accounting, which the stopper stops and then flushes. A fresh one: an earlier test of
 	// the package may have left the global stopped.
 	prevAccountant, prevAccounting := DecodeAccountant, DecodeAccounting
@@ -241,5 +252,9 @@ func runTheStopper(t *testing.T, whileGraphQLDrains func()) (natsStops, graphqlS
 	})
 
 	err = beforeMicroserviceStopped(context.Background())
+	// The stopper stops the control-claims sweep; a sweep still running after shutdown keeps counting.
+	stoppedAt := sweepPasses.Load()
+	time.Sleep(60 * time.Millisecond)
+	require.Equal(t, stoppedAt, sweepPasses.Load(), "the control-claims sweep kept running after shutdown")
 	return natsStops, graphqlStops, err
 }

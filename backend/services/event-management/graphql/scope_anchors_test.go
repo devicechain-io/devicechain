@@ -63,7 +63,7 @@ func TestAScopedMemberSeesOnlyItsOwnAnchorsOnACoOwnedEvent(t *testing.T) {
 	anchorsSeen := func(anchors []string) []string {
 		t.Helper()
 		r := &SchemaResolver{}
-		found, err := r.Events(scopedCtx(api, tenant, anchors, string(auth.EventRead)), emptyCriteria())
+		found, err := r.Events(scopedCtx(api, tenant, anchors, string(auth.EventRead)), EventsArgs{Criteria: emptyCriteria().Criteria})
 		require.NoError(t, err)
 		results := found.Results()
 		require.Len(t, results, 1, "the co-owned event belongs to each owner's history")
