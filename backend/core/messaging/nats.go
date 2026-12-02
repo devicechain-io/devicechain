@@ -9,8 +9,8 @@ import (
 	"fmt"
 	"io"
 	"maps"
-	"net/url"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -483,18 +483,6 @@ func (nmgr *NatsManager) Conn() *nats.Conn {
 func (nmgr *NatsManager) NatsUrl() string {
 	cfg := nmgr.Microservice.InstanceConfiguration.Infrastructure.Nats
 	return fmt.Sprintf("nats://%s:%d", cfg.Hostname, cfg.Port)
-}
-
-// redactedNatsURL removes all userinfo: a username alone can be a broker token,
-// which URL.Redacted would otherwise leave visible. Never print a parse error,
-// since it includes the original URL and its credentials.
-func redactedNatsURL(raw string) string {
-	parsed, err := url.Parse(raw)
-	if err != nil {
-		return "[redacted]"
-	}
-	parsed.User = nil
-	return parsed.Redacted()
 }
 
 // desiredStreamReplicas returns the CONFIGURED JetStream replica count (defaulting
@@ -3377,7 +3365,7 @@ func (nmgr *NatsManager) connectionEventHandlers(requested *atomic.Bool) []nats.
 				log.Info().Str("area", area).Msg("NATS connection closed during shutdown")
 				return
 			}
-			cause := nc.LastError()
+			cause := redactNatsParseError(nc.LastError())
 			if cause == nil {
 				cause = errors.New("the client reported no error")
 			}
@@ -3393,12 +3381,13 @@ func (nmgr *NatsManager) connectionEventHandlers(requested *atomic.Bool) []nats.
 }
 
 // lastConnectedServer returns the broker URL last known to be connected, or the
-// configured URL if none has been observed yet.
+// first configured URL if none has been observed yet.
 func (nmgr *NatsManager) lastConnectedServer() string {
 	if v, ok := nmgr.connectedServer.Load().(string); ok && v != "" {
 		return v
 	}
-	return nmgr.NatsUrl()
+	first, _, _ := strings.Cut(nmgr.NatsUrl(), ",")
+	return first
 }
 
 // ExecuteInitialize connects to NATS and obtains a JetStream context.
@@ -3407,7 +3396,7 @@ func (nmgr *NatsManager) ExecuteInitialize(ctx context.Context) error {
 	// path, after the dial and before Start, so provisioning there runs under this
 	// context; ExecuteStart replaces it (see opContext).
 	nmgr.setRunContext(ctx)
-	url := nmgr.NatsUrl()
+	brokerURLs := nmgr.NatsUrl()
 	natscfg := nmgr.Microservice.InstanceConfiguration.Infrastructure.Nats
 	// Fail closed on a fetch setting the readers could not honour, before anything dials:
 	// the hold budget is judged against the acknowledgement window, which only this
@@ -3442,7 +3431,12 @@ func (nmgr *NatsManager) ExecuteInitialize(ctx context.Context) error {
 	// When the broker terminates TLS (ADR-025) every client must dial over TLS or
 	// the handshake on the TLS-required port fails; verify the server against the
 	// CA threaded into the instance config.
-	tlsConfig, err := natscfg.TLSConfig(natscfg.Hostname)
+	serverName := natscfg.Hostname
+	if strings.ContainsAny(serverName, "@,") {
+		// Let NATS verify each parsed hostname without including URL userinfo in TLS errors.
+		serverName = ""
+	}
+	tlsConfig, err := natscfg.TLSConfig(serverName)
 	if err != nil {
 		return err
 	}
@@ -3455,9 +3449,9 @@ func (nmgr *NatsManager) ExecuteInitialize(ctx context.Context) error {
 	if natscfg.Auth.User != "" {
 		opts = append(opts, nats.UserInfo(natscfg.Auth.User, natscfg.Auth.Password))
 	}
-	nc, err := nats.Connect(url, opts...)
+	nc, err := nats.Connect(brokerURLs, opts...)
 	if err != nil {
-		return err
+		return redactNatsParseError(err)
 	}
 	// 🔴 nats.Connect HAS NOT NECESSARILY CONNECTED YET.
 	//
@@ -3514,9 +3508,9 @@ func (nmgr *NatsManager) ExecuteInitialize(ctx context.Context) error {
 			last = *p
 		}
 		if last != nil {
-			err = fmt.Errorf("%w (last connection error: %w)", err, last)
+			err = fmt.Errorf("%w (last connection error: %w)", err, redactNatsParseError(last))
 		}
-		return fmt.Errorf("%w: %s: %w", ErrBrokerUnreachable, url, err)
+		return fmt.Errorf("%w: %s: %w", ErrBrokerUnreachable, natsBrokerAddresses(brokerURLs), err)
 	}
 	js, err := nc.JetStream()
 	if err != nil {
@@ -3533,13 +3527,14 @@ func (nmgr *NatsManager) ExecuteInitialize(ctx context.Context) error {
 	// a connection of their own, and the administrator's KV pass has no retry) would leave the
 	// clamp with nothing observed, and it would ask a single-server broker for the configured
 	// count and be refused.
+	url := nmgr.lastConnectedServer()
 	nmgr.replicaClampClustering()
 	log.Info().Str("url", redactedNatsURL(url)).Msg("Verified connectivity to NATS")
 	// The identity account, for the one service that holds its login. Dialled after the main
 	// connection so a broker that is merely slow fails here with the same named error, and closed
 	// with it if this fails: a service that cannot reach the account it is configured to use
 	// does not start.
-	if err := nmgr.initializeIdentity(ctx, natscfg, tlsConfig); err != nil {
+	if err := nmgr.initializeIdentity(ctx, tlsConfig); err != nil {
 		closeConn(nc, requested)
 		nmgr.nc, nmgr.js = nil, nil
 		return err
