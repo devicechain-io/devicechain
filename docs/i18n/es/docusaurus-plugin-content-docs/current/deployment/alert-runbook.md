@@ -631,6 +631,14 @@ Sparkplug commands are being published but not confirmed
 
 **Qué significa y qué hacer.** For at least 15 minutes, more than 90% of the Sparkplug commands sparkplug-ingest published in the last 30 minutes (at least 20 of them) ended without the node reporting the requested value. Sparkplug has no command acknowledgement, so this is how a command path that does not work looks: the customer broker may be dropping the publishes (check the source credential may publish on the NCMD and DCMD topics), the nodes may be ignoring a host that is not their primary (commands.hostRole), or the confirm window may be shorter than the nodes' reporting delay (commands.confirmWindowSeconds). Commands are recorded as TIMEOUT, not as failed.
 
+### SparkplugIngestBackpressureDropping {#sparkplugingestbackpressuredropping}
+
+**Gravedad:** `warning` · **Grupo de reglas:** `devicechain.edge`
+
+Sparkplug ingest is discarding messages because the platform is refusing new events
+
+**Qué significa y qué hacer.** For at least 15 minutes, sparkplug-ingest has been discarding accepted messages at once because the inbound-events stream refused them under backpressure: a reader of the stream is behind, while the message broker and device-management are healthy. The Host stays online and tells its edge nodes nothing, and a clean-session Host gets no redelivery, so each discarded message is lost. Find the reader that is behind (the backpressure section of the observability page names the gate and its stream), and clear the backlog.
+
 ### SparkplugIngestBrokerUnreachable {#sparkplugingestbrokerunreachable}
 
 **Gravedad:** `warning` · **Grupo de reglas:** `devicechain.edge`

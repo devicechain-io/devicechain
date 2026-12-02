@@ -159,6 +159,21 @@ token is checked once, when the connection opens.
   resolved token, subscribes again, and reports the reconnect to your sink as `connected(true)`. The
   .NET SDK raises the close from `SubscribeAsync` as an exception that names the code; subscribe
   again to continue.
+- **Open subscriptions are bounded per connection and per tenant.** One connection carries at most
+  1,000 subscriptions at a time. A tenant may have at most 20,000 open at once, counted across all of
+  its connections, every service that offers subscriptions and every replica of each. An operator
+  changes the tenant number for the instance with `infrastructure.graphql.maxSubscriptionsPerTenant`
+  in the instance configuration; a missing, zero or negative value means the default, and no value
+  turns the bound off. A `subscribe` past either bound gets an `error` message for that operation
+  with `extensions.code` `LIMIT_EXCEEDED` and a message that names the bound (`subscriptions per
+  connection` or `subscriptions per tenant`). No stream starts, and the connection and its other
+  subscriptions carry on. A place is given back when the stream ends, when the client completes the
+  subscription, or when its connection closes. Subscriptions held by a replica that stops without
+  closing them stop counting within about 35 seconds. Each service counts its decisions in the
+  `devicechain_graphql_subscription_admissions_total` metric, labeled `result="admitted"`,
+  `"refused"` or `"admitted_unshared"`. The last is a subscription admitted while the count shared
+  between replicas could not be reached: until it can be, each replica applies the tenant's number
+  to the subscriptions that replica holds itself.
 - **A service with no subscriptions refuses the upgrade** with HTTP 400 (`this service offers no
   GraphQL subscriptions`).
 

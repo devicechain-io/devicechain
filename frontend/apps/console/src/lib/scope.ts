@@ -11,7 +11,8 @@ import { hasAuthority, isScoped, type DecodedClaims } from '@devicechain/client'
 // The routes a scoped member may open, as path patterns over the console's route table
 // (App.tsx). Listed from the ROUTE TABLE rather than from the nav, because a deep link or
 // a bookmark reaches a route the nav never offered. Each one renders only reads the server
-// admits for a scoped caller: devices, their live state, events and commands, alarms, and
+// admits for a scoped caller: devices, their live state, events (one device's, and the
+// event history across them) and commands, alarms, and
 // the published dashboards shared with the member's customers.
 //
 // 🔴 A route added to App.tsx is NOT here, so a scoped member is sent home from it. That is
@@ -22,6 +23,7 @@ export const SCOPED_ROUTES: readonly RegExp[] = [
   /^\/devices$/,
   /^\/devices\/[^/]+$/,
   /^\/alarms$/,
+  /^\/events$/,
   /^\/alarm-maintenance(?:\/[^/]+)?$/,
   /^\/dashboards$/,
   /^\/dashboards\/[^/]+$/,

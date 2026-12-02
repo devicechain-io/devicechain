@@ -151,6 +151,16 @@ func TestDetectGroupMetrics(t *testing.T) {
 			if bytes.Contains(metricText(t, reg), []byte("detect_groups_fall_floors")) {
 				t.Fatal("the fall-floor total must be the one documented gauge, not a second series")
 			}
+			// So is the count of tenants over the budget once floors are counted: each group reports
+			// its own tenants, and a group holding none must not hide another's.
+			a.tenantsOverKeyedStateBudget.Set(0)
+			b.tenantsOverKeyedStateBudget.Set(3)
+			assertMetric(t, reg, "tenants_over_keyed_state_budget", nil, 3)
+			a.tenantsOverKeyedStateBudget.Set(2)
+			assertMetric(t, reg, "tenants_over_keyed_state_budget", nil, 5)
+			if bytes.Contains(metricText(t, reg), []byte("detect_groups_tenants_over_keyed_state_budget")) {
+				t.Fatal("the keyed-state count must be the one documented gauge, not a second series")
+			}
 			assertMetric(t, reg, "events_applied_total", nil, 2)
 			for _, w := range []*DetectMetrics{a, b} {
 				w.bindShards(k)
@@ -219,6 +229,7 @@ func TestDetectGroupMetricsTermLifecycle(t *testing.T) {
 					m.checkpointSeconds, m.snapshotBytes, m.restoreSeconds, m.appliedStreamSeq,
 					m.liveKeys, m.retainedSamples, m.pendingTimers,
 					m.tenantsOverRuleBudget, m.tenantsOverLiveKeyBudget, m.tenantsOverRetainedSampleBudget,
+					m.fallFloors, m.tenantsOverKeyedStateBudget,
 				}
 			}
 			for _, w := range p0.termWorkers() {

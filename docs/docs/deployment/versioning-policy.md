@@ -151,6 +151,17 @@ platform's automation service: each answers only a service token whose subject i
 and people, scoped members and agents are refused. Promotion: **two minors after they joined
 (default)**.
 
+In **v1.11** the automation area's `previewIntent` query joins the preview tier, with its
+`IntentPreview` and `IntentPreviewDeclaration` types and its eligibility codes. It requires
+`intent:write` and `device:read` together; agent and service identities and scoped members are
+refused. Promotion: **two minors after it joined (default)**.
+
+In **v1.11** `dcctl doctor` joins the preview tier: the command, its flags (`--instance`,
+`--kube-context`, `--json`, `--expect-fail`, `--timeout`), the check ids it prints (`db-secret`,
+`migration`, `privileges`, `serving-pods`, `config-wiring`, `config-document`, `runtime-load`,
+`broker-anonymous`), their statuses and its exit statuses (0, 1 and 2). It adds no served interface
+of the platform: it reads the cluster. Promotion: **two minors after it joined (default)**.
+
 In **v1.10** `dcctl setup local` joins the preview tier: the `dcctl setup` and `dcctl setup local`
 commands, their flags (`--kube-context`, `--cluster`, `--compact`, `--ha`, `--expose-lan`,
 `--no-splash`), their

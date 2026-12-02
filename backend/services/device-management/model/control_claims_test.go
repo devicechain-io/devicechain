@@ -1037,7 +1037,7 @@ func TestControlClaimModelsMatchTheMigration(t *testing.T) {
 func TestControlClaimsMigrationIsRerunnable(t *testing.T) {
 	db := sqlitetest.OpenMemory(t, nil)
 	m := schema.NewControlClaimsSchema()
-	require.Equal(t, "20270105120000", m.ID)
+	require.Equal(t, "20270107120000", m.ID)
 	require.NoError(t, m.Migrate(db))
 	shape := func() map[string]map[string]columnShape {
 		out := map[string]map[string]columnShape{}

@@ -42,7 +42,7 @@ una página dentro de ella para ir allí.
 | Entrada | Qué contiene |
 | --- | --- |
 | **Inicio** | La página de inicio. |
-| **Supervisión** | **Aprobaciones** (vista previa) para revisar propuestas de agentes, los **Paneles** que crea tu equipo, las **Alarmas** que han generado tus reglas, los **Fallos de ingesta** para eventos rechazados, las **Políticas de notificación** para el enrutamiento de alarmas y las horas de silencio, y los **Canales de notificación** para los destinos de entrega. |
+| **Supervisión** | **Aprobaciones** (vista previa) para revisar propuestas de agentes, los **Paneles** que crea tu equipo, las **Alarmas** que han generado tus reglas, el **Historial de eventos** para buscar eventos almacenados, los **Fallos de ingesta** para eventos rechazados, las **Políticas de notificación** para el enrutamiento de alarmas y las horas de silencio, y los **Canales de notificación** para los destinos de entrega. |
 | **Dispositivos** | **Dispositivos**, **Tipos de dispositivo**, **Perfiles de dispositivo** (que contienen las reglas, métricas y comandos del perfil), **Grupos de dispositivos**, **Lotes de comandos**, **Ventanas de mantenimiento** y **Actualizaciones** (**Artefactos**, **Despliegues** y **Firmantes** para las actualizaciones remotas, OTA). |
 | **Conectar** | Cómo llegan al inquilino los dispositivos y otros sistemas: **Perfiles de aprovisionamiento**, **Anclas de confianza**, **Integraciones** y **Conectores** (conexiones salientes con otros sistemas). |
 | **Organización** | **Activos**, **Clientes** y **Áreas** (incluidas las **Geocercas**); **Facetas**, las claves con las que describes y filtras entidades; y **Explorar**, un generador de consultas para encontrar entidades por sus facetas. |
@@ -57,7 +57,7 @@ de actualizaciones. Las secciones **Acceso** y **Configuración** son sobre todo
 inquilino; cada entrada aparece según tus propios permisos.
 
 Si tu acceso está limitado a algunos de los clientes del inquilino, la barra lateral contiene solo
-**Inicio**, **Paneles**, **Alarmas** y **Dispositivos**. Consulta
+**Inicio**, **Paneles**, **Alarmas**, **Historial de eventos** y **Dispositivos**. Consulta
 [Qué ve un usuario de cliente](/user-guide/members-roles-and-customer-users#what-a-customer-user-sees).
 
 Tu nombre y tu correo aparecen al pie de la barra lateral. Abren el menú de usuario, que se

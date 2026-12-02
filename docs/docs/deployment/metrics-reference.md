@@ -180,6 +180,7 @@ it is stale while `detect_is_leader` and `detect_live` both read 1, the loop is 
 | `detect_derived_events_rejected_total{reason}` | Detections dropped before publish, by reason (bounded enum). |
 | `detect_events_applied_total` | Resolved events fed into the DETECT engine. |
 | `detect_fact_persist_retries_total` | Retries of a fact projection write (rules, roster, attributes, deletions) that failed with a non-terminal error. The fact stays unacked and this consumer is blocked behind it until a retry commits. |
+| `detect_fall_floors` | Retained times of last clears: one per rule and device that has cleared, kept without expiry so that a reading older than the clear can never leave a rule raised over a cleared alarm. Not counted as live keys. |
 | `detect_fanout_events_total` | Per-rule core events produced by the resolved-event fan-out. |
 | `detect_fence_archive_skew_total` | Geofence archive reads that failed because device-management does not serve the manifest doors — it is running a build from before manifest delivery. Repairs itself when that service rolls forward. |
 | `detect_fence_geometry_cache_evictions_total` | Compiled-geometry cache entries dropped to stay inside the cache's vertex bound. |
@@ -214,6 +215,7 @@ it is stale while `detect_is_leader` and `detect_live` both read 1, the loop is 
 | `detect_rules_active` | Rules loaded into the DETECT engine. |
 | `detect_stale_absence_dropped_total` | Absence **raises** dropped at publish because the device left the rule's scope: it was deleted, disabled, re-typed, or the rule version was superseded. It also counts a raise's paired clear when that raise was dropped in the same pass, and the clear a republish withholds because the new version keeps the rule. The clear for a device that has left scope is not dropped, so the alarm it raised is cleared. |
 | `detect_superseded_frontier_dropped_total` | Detections of the duration, session and aggregate kinds that fire from the passage of time, dropped at publish because their profile version has been superseded. |
+| `detect_tenants_over_keyed_state_budget` | Tenants whose live keys plus retained times of last clears (`detect_fall_floors`) exceed the per-tenant live-key budget. Never below `detect_tenants_over_live_key_budget`; the difference is the tenants that are within the budget on live keys alone. Reported only: nothing is suppressed and no retained time is dropped. |
 | `detect_tenants_over_live_key_budget` | Tenants currently exceeding the per-tenant live-key budget. |
 | `detect_tenants_over_retained_sample_budget` | Tenants currently exceeding the per-tenant retained-sample budget. |
 | `detect_tenants_over_rule_budget` | Tenants currently exceeding the per-tenant rule-count budget. |
@@ -482,6 +484,33 @@ the replication alerts under [Replication](./observability.md#replication) are b
 | `jetstream_stream_limit_messages{stream}` | Configured MaxMsgs ceiling for a JetStream stream. |
 | `jetstream_stream_used_bytes{stream}` | Current on-disk bytes stored in a JetStream stream. |
 | `jetstream_stream_used_messages{stream}` | Current message count in a JetStream stream. |
+
+### Database connection pools {#database-pools}
+
+Every service with a relational database exports these, under the same `devicechain_<area>_` prefix.
+They are read from the connection pool itself each time Prometheus scrapes, so they describe the pool
+at that moment. The `pool` label names the pool: `primary` is the service's own database, `shard-<n>`
+a shard database it opened from configuration, and `guest-<name>` a connection to a database another
+service owns (user-management's `guest-tsdb`, present from the first time it erases a tenant's
+telemetry). Each replica reports its own pools, so add them up across replicas.
+
+The one to watch is `db_pool_wait_duration_seconds_total`: its rate is how many callers, on average,
+were waiting for a connection rather than using one. A rate that stays above zero while
+`db_pool_in_use_connections` sits at `db_pool_max_open_connections` means the pool is too small for
+the work, or something is holding connections for too long. A brief rise during a burst is expected.
+There is no alert on these: how much waiting is harmful depends on the service and the load, so read
+them alongside the service's own latency.
+
+| Metric | Means |
+| --- | --- |
+| `db_pool_max_open_connections{pool}` | The most connections this pool may hold open at once: the service's `maxOpenConnections` setting, or its default. |
+| `db_pool_open_connections{pool}` | Connections the pool holds open, in use and idle together. |
+| `db_pool_in_use_connections{pool}` | Connections handed out and not yet returned. Equal to `db_pool_max_open_connections` means the next caller waits. |
+| `db_pool_idle_connections{pool}` | Open connections with no caller. |
+| `db_pool_wait_count_total{pool}` | Counter. Times a caller had to wait for a connection because the pool was at its limit. |
+| `db_pool_wait_duration_seconds_total{pool}` | Counter. Total time callers spent waiting for a connection. Its rate is the average number of callers waiting at once. |
+| `db_pool_closed_max_idle_total{pool}` | Counter. Connections closed because the pool already held as many idle connections as it may. A steady rate means the idle limit is below the open limit and the pool reconnects after each burst. |
+| `db_pool_closed_max_lifetime_total{pool}` | Counter. Connections closed after reaching their maximum lifetime of one hour. A slow, steady rate is expected. |
 
 ### Cross-service client {#cross-service-client}
 

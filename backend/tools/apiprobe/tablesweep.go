@@ -148,10 +148,11 @@ var tableSweepExemptions = map[string]string{
 	"automation.intent_plans": "written only by the reconciler's completion transaction, which the probe " +
 		"does not run (it records a plan only after an evaluation observes the intent's target through " +
 		"device-management); the table's tenant column is proved by the purge coverage gate.",
-	"automation.intent_versions": "written only by publishIntent, which the probe does not exercise: " +
-		"a publish asks device-management to observe the intent's target, and the reason is written in " +
-		"publishesNotCovered. The probe's draft intent covers intents and intent_events; the table's " +
-		"tenant column is proved by the purge coverage gate.",
+	"automation.intent_versions": "written only by publishIntent, which the seed does not exercise: " +
+		"a publish asks device-management to observe the intent's target, which a baseline may not serve, " +
+		"and the reason is written in publishesNotCovered. The upgrade drill's automation stage publishes " +
+		"at the seeded target in another tenant and counts the row it writes; the probe's draft intent " +
+		"covers intents and intent_events; the table's tenant column is proved by the purge coverage gate.",
 	"device-management.automation_review_break_glass": "written only by a break-glass rollback, " +
 		"device-type re-point or device move on a protected profile, which requires a person's sign-in " +
 		"with a second factor verified within the policy's step-up age (15 minutes by default). The " +
@@ -164,6 +165,24 @@ var tableSweepExemptions = map[string]string{
 		"a token exists only through an act:* OAuth grant behind three switches that are off on the drill " +
 		"instance. The table's tenant column is proved by the purge coverage gate, and its reads are swept " +
 		"through agentProposals.",
+	// ---- control claims, stored but not yet served --------------------------
+	//
+	// These three are written only by the model's hold placement, renewal, release and
+	// expiry sweep (PlaceControlHold, RenewControlHold, ReleaseControlHold,
+	// SweepExpiredControlClaims). In this release no GraphQL operation and no background
+	// pass calls them, so no tenant, this probe included, can create a claim. The slice that
+	// serves holds must delete these entries and extend the seed in the same change; the
+	// Stale bucket fails the drill if it forgets, because a served hold gives each table a row.
+	"device-management.control_claims": "a control hold on a device or group, written only by " +
+		"PlaceControlHold and changed by RenewControlHold, ReleaseControlHold and the expiry sweep. No " +
+		"served operation or background pass calls them in this release, so a tenant cannot hold a claim " +
+		"and the table is correctly empty; the table's tenant column is proved by the purge coverage gate.",
+	"device-management.control_claim_events": "the append-only history of control_claims, written in the " +
+		"same transaction as each placement, renewal, release or expiry. Empty for the same reason as " +
+		"control_claims: nothing a tenant can call places a hold in this release.",
+	"device-management.control_claim_heads": "the tenant's claim generation, one row per tenant, created " +
+		"by the tenant's first claim change and moved only inside the claim transaction. Empty for the same reason as control_claims: nothing a " +
+		"tenant can call places a hold in this release.",
 	// ---- the device plane, which the load harness owns ------------------------
 	//
 	// These hold what DEVICES produce, not what a tenant creates. The load-test harness

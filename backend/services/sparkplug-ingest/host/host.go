@@ -176,6 +176,11 @@ type Metrics struct {
 	// Host gets no broker redelivery, so this is real (bounded) loss — the signal that
 	// ingest, not just connectivity, is degraded.
 	IngestFailures prometheus.Counter
+	// IngestDrops is IngestFailures split by why the ingest was abandoned, labelled by reason
+	// (DropReasons). Every abandonment increments exactly one reason AND IngestFailures, so the
+	// sum over reasons equals IngestFailures. It exists so a sustained backpressure refusal (a
+	// reader behind, NATS healthy) can be told from an outage (retry_exhausted). May be nil.
+	IngestDrops *prometheus.CounterVec
 	// SamplesSkipped counts the metrics of accepted messages that produced no sample, labelled
 	// by reason (SkipReasons). Without it a node publishing booleans
 	// or strings looks identical to one publishing nothing. May be nil (decode-only tests).
@@ -1358,12 +1363,12 @@ func (c *Client) submit(it *publishItem) {
 	c.subMu.RLock()
 	defer c.subMu.RUnlock()
 	if c.stopped {
-		c.drop(it, "connection shutting down", errClientStopped)
+		c.drop(it, DropShutdown, "connection shutting down", errClientStopped)
 		return
 	}
 	if c.publisher == nil {
 		log.Error().Str("tenant", c.tenant).Msg("A Sparkplug client with an ingest path has no publisher; abandoning what it accepted.")
-		c.drop(it, "no publisher", errNoPublisher)
+		c.drop(it, DropNoPublisher, "no publisher", errNoPublisher)
 		return
 	}
 	c.publisher.Submit(c.publishContext(it.pub.Tenant), it.pub.Messages, func(err error) { c.published(it, err) })
@@ -1379,37 +1384,50 @@ func (c *Client) published(it *publishItem, err error) {
 	}
 	// Not retried within this short budget: backpressure and unavailable placement
 	// need external state to recover. Presence bypasses backpressure but still needs
-	// valid placement.
+	// valid placement. Placement is NOT backpressure: a reader is not behind, so it must
+	// not count on the reason the backpressure alert reads.
+	if errors.Is(err, messaging.ErrUnplacedTenant) {
+		c.drop(it, DropUnplaced, "tenant has no shard-group placement", err)
+		return
+	}
 	if messaging.IsRefusal(err) {
-		c.drop(it, "ingest backpressure", err)
+		c.drop(it, DropBackpressure, "ingest backpressure", err)
 		return
 	}
 	it.attempts++
 	if it.attempts >= ingestMaxAttempts {
-		c.drop(it, "ingest retry budget exhausted", err)
+		c.drop(it, DropRetryExhausted, "ingest retry budget exhausted", err)
 		return
 	}
 	it.retryAt = time.Now().Add(ingestRetryBackoff)
 	c.retryMu.Lock()
 	defer c.retryMu.Unlock()
 	if c.retryClosed {
-		c.drop(it, "connection shutting down", err)
+		c.drop(it, DropShutdown, "connection shutting down", err)
 		return
 	}
 	select {
 	case c.retryCh <- it:
 	default:
-		c.drop(it, "publish retry queue full", err)
+		c.drop(it, DropQueueFull, "publish retry queue full", err)
 	}
 }
 
 // drop abandons a publication: counted on IngestFailures and logged by its own onDrop, so
 // an abandonment is never silent.
-func (c *Client) drop(it *publishItem, reason string, err error) {
+func (c *Client) drop(it *publishItem, label, reason string, err error) {
+	c.countDrop(label)
+	it.onDrop(reason, err)
+}
+
+// countDrop counts one abandonment on IngestFailures and on its reason of IngestDrops.
+func (c *Client) countDrop(label string) {
 	if c.metrics.IngestFailures != nil {
 		c.metrics.IngestFailures.Inc()
 	}
-	it.onDrop(reason, err)
+	if c.metrics.IngestDrops != nil {
+		c.metrics.IngestDrops.WithLabelValues(label).Inc()
+	}
 }
 
 // retryWorker resubmits publishes that failed, each once its backoff has passed, from a
@@ -1424,7 +1442,7 @@ func (c *Client) retryWorker(ctx context.Context, ch chan *publishItem) {
 			return
 		case it := <-ch:
 			if wait := time.Until(it.retryAt); wait > 0 && !sleep(ctx, wait) {
-				c.drop(it, "connection shutting down", ctx.Err())
+				c.drop(it, DropShutdown, "connection shutting down", ctx.Err())
 				return
 			}
 			c.submit(it)
@@ -1449,7 +1467,7 @@ func (c *Client) drainPublishes() {
 	for drained := false; ch != nil && !drained; {
 		select {
 		case it := <-ch:
-			c.drop(it, "connection shutting down", errClientStopped)
+			c.drop(it, DropShutdown, "connection shutting down", errClientStopped)
 		default:
 			drained = true
 		}
@@ -1657,10 +1675,8 @@ func (c *Client) ingestWithRetry(attempt func(ctx context.Context) error, onDrop
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	drop := func(reason string, err error) {
-		if c.metrics.IngestFailures != nil {
-			c.metrics.IngestFailures.Inc()
-		}
+	drop := func(label, reason string, err error) {
+		c.countDrop(label)
 		onDrop(reason, err)
 	}
 	for n := 1; ; n++ {
@@ -1673,15 +1689,15 @@ func (c *Client) ingestWithRetry(attempt func(ctx context.Context) error, onDrop
 		// (A backpressure refusal is not in this loop: the stream's gate is consulted by the
 		// publish, which is no longer attempted here. See published.)
 		if ctx.Err() != nil {
-			drop("connection shutting down", err)
+			drop(DropShutdown, "connection shutting down", err)
 			return false
 		}
 		if n >= ingestMaxAttempts {
-			drop("ingest retry budget exhausted", err)
+			drop(DropRetryExhausted, "ingest retry budget exhausted", err)
 			return false
 		}
 		if !sleep(ctx, ingestRetryBackoff) {
-			drop("connection shutting down", err)
+			drop(DropShutdown, "connection shutting down", err)
 			return false
 		}
 	}

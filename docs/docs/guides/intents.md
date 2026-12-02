@@ -4,7 +4,32 @@ title: Read and change intents
 
 # Read and change intents
 
-**Preview.** Read intents with `dcctl intent list`, `get TOKEN` and `versions TOKEN`, and change them with `create`, `edit`, `publish`, `rollback`, `suspend`, `resume` and `retire`. Intents are managed through GraphQL and `dcctl`, command line only. These commands require the automation area to be enabled. Intents observe and report what they would change and never act on devices in this release.
+**Preview.** Read intents with `dcctl intent list`, `get TOKEN` and `versions TOKEN`, and change them with `create`, `edit`, `publish`, `rollback`, `suspend`, `resume` and `retire`. Intents are managed through GraphQL and `dcctl`, command line only. These commands require the automation area to be enabled. Intents observe and report what they would change; in this release they do not write to devices. To run the area they live in, see [Running the automation area](../deployment/automation-area.md).
+
+## What an intent is, and is not {#what-an-intent-is}
+
+An intent declares one configuration value that the devices of a published dynamic group should hold, for example `mode` = `eco` for the group `quay-lamps` at version 3. It is stored with the spec, its published versions and a record of who changed it.
+
+In this release an intent:
+
+- is checked when you publish it, against the target group and against every other live intent on the same key and class;
+- is stored as `SHADOW` after publishing, where it is meant to be observed and reported on;
+- does not write to devices, does not create bulk changes, and does not reach `ACTIVE`; `automationInfo` reports `activationServed: false`;
+- is read and changed by a person, never by an agent or a service token.
+
+Its target is a count of devices in the **desired record**: the configuration DeviceChain holds, not the device's reported state.
+
+| Lifecycle | Meaning | How it is entered |
+| --- | --- | --- |
+| `DRAFT` | Being written; observes nothing. | `create`; `edit` changes the draft and keeps the state. |
+| `SHADOW` | Published; observed and reported on, not acted on. | `publish`, `rollback`, or `resume` from `SUSPENDED`. |
+| `SUSPENDED` | Stopped by a person, with an optional note. | `suspend` from `SHADOW`. |
+| `RETIRED` | Ended for good; its token is never reused in the tenant. | `retire`. |
+| `ACTIVE` | Would act on devices. | No intent can reach it in this release. |
+
+`edit` is allowed in `DRAFT`, `SHADOW` and `SUSPENDED`. `publish` works from `DRAFT` and `SHADOW`, `rollback` from `SHADOW` only, and both are refused `NOT_IN_STATE` from `SUSPENDED`: resume first. `retire` works from any state that is not already `RETIRED`.
+
+The usual path is `create`, `edit` until the draft is right, `publish`, then `suspend` and `resume` around maintenance, `rollback` to publish an earlier version again as the next one, and `retire` when it is no longer wanted.
 
 ## Access {#access}
 
@@ -23,6 +48,13 @@ dcctl intent versions harbor-mode --server localhost --tenant harbor --email rea
 ```
 
 The JSON listings contain `results`, `totalRecords` and `countBasis`; `get` returns one intent object. A listing is printed only after all pages succeed. `this instance does not serve intents` means consecutive discovery samples found no automation route or no required field; the message distinguishes these cases. `still upgrading; retry` means support is mixed or unknown: wait and retry. Earlier evidence of support is kept through later old-pod answers. These conditions never become a missing token or a zero result. An actual `NOT_FOUND` refusal is preserved.
+
+
+## Preview a document {#preview-a-document}
+
+The GraphQL query `previewIntent` takes an intent document and answers what its target holds now: how many devices it has, those devices by the value type their profile declares for the key, and how many hold a value. Devices whose profile does not declare the key are counted in the row whose `declaredValueType` is null. It is served through GraphQL only, stores nothing, and needs `intent:write` and `device:read` together; agents, service tokens and members limited to part of the tenant are refused.
+
+Its `eligibility` is `ELIGIBLE` or the refusal code publishing would give about the target, the declarations or an overlap with another intent. Eligible does not mean the document will be published: the answer is a snapshot, and publishing also checks the tenant's observed-devices quota, which a preview does not read, so it may still be refused. One preview runs per tenant at a time; a second is refused `CONFLICT` and can be retried. Every count in the answer is from the desired record.
 
 ## Change commands {#change-commands}
 
@@ -128,4 +160,4 @@ Two live intents may not hold the same configuration key on the same class for a
 An intent that reaches `SHADOW` is not acting on devices in this release, and `lifecycle` never becomes `ACTIVE`.
 
 
-See the [command reference](../reference/dcctl.md#dcctl-intent) and [Preview policy](../deployment/versioning-policy.md#compatibility-surfaces).
+See [Running the automation area](../deployment/automation-area.md) for enabling the area, its database login and broker check, the bulk-change alert, and `dcctl disable-area`. See the [command reference](../reference/dcctl.md#dcctl-intent) and [Preview policy](../deployment/versioning-policy.md#compatibility-surfaces).

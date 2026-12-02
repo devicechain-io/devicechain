@@ -233,9 +233,11 @@ func TestLoadDrivableIsAStrictlyStrongerPropertyThanResizable(t *testing.T) {
 		if !ok {
 			t.Fatalf("ResizableManifestIds offered unregistered id %q", id)
 		}
-		if got, want := slices.Contains(drivable, id), !m.DevicesPublishTheirOwnTelemetry; got != want {
-			t.Errorf("scenario %q: load-drivable=%v but DevicesPublishTheirOwnTelemetry=%v — the "+
-				"list and the declaration disagree", id, got, m.DevicesPublishTheirOwnTelemetry)
+		want := !m.DevicesPublishTheirOwnTelemetry && !m.TickEmitsNonMeasurementEvents
+		if got := slices.Contains(drivable, id); got != want {
+			t.Errorf("scenario %q: load-drivable=%v but DevicesPublishTheirOwnTelemetry=%v, "+
+				"TickEmitsNonMeasurementEvents=%v — the list and the declarations disagree",
+				id, got, m.DevicesPublishTheirOwnTelemetry, m.TickEmitsNonMeasurementEvents)
 		}
 	}
 }

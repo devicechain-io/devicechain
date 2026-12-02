@@ -266,7 +266,7 @@ func TestAScopedCallerFilteringByAnotherCustomerIsRefused(t *testing.T) {
 		// the same through the resolver, which is what the wire sees
 		in := struct{ Criteria EventSearchCriteriaInput }{Criteria: EventSearchCriteriaInput{
 			PageNumber: 1, PageSize: 10, Anchor: &EventAnchorInput{Type: anchor[0], Token: anchor[1]}}}
-		_, err = (&SchemaResolver{}).Events(acme, in)
+		_, err = (&SchemaResolver{}).Events(acme, EventsArgs{Criteria: in.Criteria})
 		assert.ErrorIs(t, err, auth.ErrForbidden, "resolver events %v", anchor)
 	}
 

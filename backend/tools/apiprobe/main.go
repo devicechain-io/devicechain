@@ -247,6 +247,13 @@ const usage = `apiprobe — write one of every creatable entity, then prove it r
         (v1.9): require the declaration to be REFUSED. --control read-value plants the defect of a
         probe that reads value, and the phase must then fail.
 
+  apiprobe intentspec publishable|mismatched
+        Print an intent spec aimed at the target the seed leaves publishable: the seeded
+        dynamic group's version 1 and the configuration key the seeded profile declares.
+        'publishable' sets the key at its declared type, so a publish on an instance that
+        serves the observation seam goes through; 'mismatched' sets it at a type no member
+        declares, which a target with members refuses DECLARED_TYPE_MISMATCH.
+
   apiprobe areas
         Print the functional areas the table writes to, one per line, so a rig can
         deploy them. Not every one is in the 'default' profile.
@@ -311,6 +318,8 @@ func main() {
 		err = runSignerBaseline(os.Args[2:])
 	case "coverage":
 		err = runCoverage(os.Args[2:])
+	case "intentspec":
+		err = runIntentSpec(os.Args[2:])
 	case "areas":
 		printAreas()
 		return

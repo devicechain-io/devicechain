@@ -95,6 +95,7 @@ var (
 		NewFleetLineEvidenceCloseIndexSchema(),
 		NewAttributeWriterOriginSchema(),
 		NewAttributeOriginSchema(),
+		NewAttributeDeletedEntityIndexSchema(),
 		NewControlClaimsSchema(),
 	}
 )

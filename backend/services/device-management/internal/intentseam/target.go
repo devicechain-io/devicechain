@@ -268,12 +268,20 @@ func pageSQL(tenant, key string, t *frozenTarget, afterID int64, limit int) (str
 // compared, so the statement reads each target once, within the tenant, whether or not the two
 // intersect. (A single EXISTS over both selectors lets the planner walk the devices primary key of
 // every tenant hoping to stop early, which on two disjoint targets reads the whole table.)
+//
+// The two sets are compared with INTERSECT, which PostgreSQL executes as a hash or sorted set
+// operation, never as a nested loop. A materialized CTE carries the planner's row estimate of its
+// selector, which can be far below the members it holds; with `ta.id IN (SELECT tb.id FROM tb)` an
+// underestimate chose a nested-loop semi join that compared every member of one with every member
+// of the other, and on the 500,000-device acceptance fixture a 4,761-member target against a
+// 100,000-member one compared 476 million pairs and ran past its 20 s budget. The answer is the
+// same: ids are never NULL, so the sets share an id exactly when the semi join finds one.
 func intersectSQL(tenant string, a, b *frozenTarget) (string, []any) {
 	fa, aargs := memberPredicate(tenant, a)
 	fb, bargs := memberPredicate(tenant, b)
 	q := `WITH ta AS MATERIALIZED (SELECT devices.id ` + fa + `),
 tb AS MATERIALIZED (SELECT devices.id ` + fb + `)
-SELECT EXISTS (SELECT 1 FROM ta WHERE ta.id IN (SELECT tb.id FROM tb)) AS intersects`
+SELECT EXISTS (SELECT ta.id FROM ta INTERSECT SELECT tb.id FROM tb) AS intersects`
 	return q, append(aargs, bargs...)
 }
 

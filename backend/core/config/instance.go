@@ -1206,6 +1206,21 @@ type GraphQLConfiguration struct {
 	// There is deliberately no value that turns the ceiling off — a peer that
 	// exceeds it is closed 1009 rather than served.
 	MaxSubscriptionMessageBytes int64
+
+	// MaxSubscriptionsPerTenant is how many GraphQL subscriptions one tenant may have
+	// open at once, counted across every socket, every area that serves subscriptions
+	// and every replica of each.
+	//
+	// The per-socket ceiling (graphql.MaxSubscriptionsPerConnection) bounds one
+	// connection, so on its own it bounds nothing: a tenant that wants more opens
+	// another socket. This is the bound that does not move when it does.
+	//
+	// It is the PLATFORM's allowance: every tenant gets the same number until a tier
+	// carries one of its own. Same fail-safe rule as the frame ceiling above, for the
+	// same reason: a zero, negative or absent value is the platform default, and there
+	// is no value that turns the bound off. The chart renders no default for this key,
+	// so the instance document a pod of the previous release reads does not carry it.
+	MaxSubscriptionsPerTenant int
 }
 
 // EgressConfiguration is the operator's escape hatch for the tenant-egress boundary
@@ -1350,6 +1365,19 @@ const (
 //
 // See GraphQLConfiguration.MaxSubscriptionMessageBytes for the fail-safe rules.
 const DefaultGraphQLMaxSubscriptionMessageBytes int64 = 4 << 20
+
+// DefaultGraphQLMaxSubscriptionsPerTenant is how many GraphQL subscriptions one tenant
+// may have open at once across the instance, when the instance document names no number.
+//
+// 20,000 is sized against what was possible before the bound existed, so that turning it
+// on refuses nobody who was being served: one socket carries at most 1,000 subscriptions,
+// the largest thing a first-party client opens is one subscription per device of a
+// 500-device dashboard page, and each live feed already refuses a tenant past 5,000
+// subscribers on one replica (messaging.DefaultMaxLiveSubscribersPerTenant). Twenty
+// full sockets, or forty of the largest dashboards open at once, fit under it.
+//
+// See GraphQLConfiguration.MaxSubscriptionsPerTenant for the fail-safe rules.
+const DefaultGraphQLMaxSubscriptionsPerTenant = 20000
 
 // KvMaxBytesFor is the ceiling for the named KV bucket, keyed on its declared
 // tier (kv.All). An unregistered bucket takes the state ceiling — see kv.TierFor
@@ -1650,6 +1678,11 @@ func (c *InstanceConfiguration) ApplyDefaults() {
 	// stream bounds above.
 	if c.Infrastructure.GraphQL.MaxSubscriptionMessageBytes <= 0 {
 		c.Infrastructure.GraphQL.MaxSubscriptionMessageBytes = DefaultGraphQLMaxSubscriptionMessageBytes
+	}
+	// A count of zero is not "none allowed" and not "unlimited": it is the value a
+	// missing key decodes to, so it means the platform default.
+	if c.Infrastructure.GraphQL.MaxSubscriptionsPerTenant <= 0 {
+		c.Infrastructure.GraphQL.MaxSubscriptionsPerTenant = DefaultGraphQLMaxSubscriptionsPerTenant
 	}
 	// Default the object-store backend so an instance document that omits it means
 	// "the zero-cloud default" (filesystem/PVC), not an invalid empty selection. The

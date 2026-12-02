@@ -148,12 +148,53 @@ function snapshot(): Record<AlarmLevel, string> {
   return shared;
 }
 
-// useSeverityColors returns the four concrete severity colours (none for `normal`) and re-renders the caller when
-// the document theme changes. A container-scoped theme (WidgetThemeRoot) is read once there,
-// as the chart theme does.
+// A container-scoped theme root (WidgetThemeRoot) gets a store of its own, kept live the way the
+// chart theme's is: it observes the root and its ancestors, so a host that switches light/dark on
+// <html> (or re-themes an enclosing element) re-colours a scoped board too. One store per root;
+// weak keys let an unmounted board's container be collected.
+const scopedStores = new WeakMap<Element, { subscribe: (l: () => void) => () => void; snapshot: () => Record<AlarmLevel, string> }>();
+
+function scopedStore(root: Element) {
+  let store = scopedStores.get(root);
+  if (store) return store;
+  let colors: Record<AlarmLevel, string> | null = null;
+  const subs = new Set<() => void>();
+  let watcher: MutationObserver | null = null;
+  store = {
+    snapshot: () => (colors ??= severityColorsAt(root)),
+    subscribe: (listener) => {
+      if (!watcher) {
+        colors = severityColorsAt(root);
+        watcher = new MutationObserver(() => {
+          colors = severityColorsAt(root);
+          for (const l of subs) l();
+        });
+        for (let element: Element | null = root; element; element = element.parentElement) {
+          watcher.observe(element, { attributes: true, attributeFilter: ['class', 'style'] });
+        }
+      }
+      subs.add(listener);
+      return () => {
+        subs.delete(listener);
+        if (subs.size === 0 && watcher) {
+          watcher.disconnect();
+          watcher = null;
+          colors = null;
+        }
+      };
+    },
+  };
+  scopedStores.set(root, store);
+  return store;
+}
+
+const pageStore = { subscribe, snapshot };
+
+// useSeverityColors returns the four concrete severity colours (none for `normal`) and re-renders
+// the caller when the theme in scope changes: the document's, or a container-scoped theme root's
+// (WidgetThemeRoot), read at that root as the chart theme does.
 export function useSeverityColors(): Record<AlarmLevel, string> {
-  const page = useSyncExternalStore(subscribe, snapshot, snapshot);
   const root = useWidgetThemeRoot();
-  const scoped = useMemo(() => (root ? severityColorsAt(root) : null), [root]);
-  return scoped ?? page;
+  const store = useMemo(() => (root ? scopedStore(root) : pageStore), [root]);
+  return useSyncExternalStore(store.subscribe, store.snapshot, store.snapshot);
 }

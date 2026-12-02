@@ -424,6 +424,22 @@ kubectl -n dci-my-instance patch pvc <claim> -p '{"spec":{"resources":{"requests
 
 启用 `eventSources.ingestMetering: lagCredit` 后，`devicechain_eventsources_ingest_shed_cause_total{stream,route,cause}` 会给出每条消息被丢弃的原因。当 `ingest_lag_credit_seconds` 偏高时，`route="fresh"` 上出现 `cause="ceiling"` 的丢弃，说明有租户未超出上限，却在一次大于额度的停顿之后被丢弃，请上报。`cause="contention"` 和 `cause="hard_drop"` 是过载档位按配置在起作用，`route="backlog"` 上的丢弃则是租户在被排空的积压中超出了上限。`reader_lag_seconds` 和 `append_skew_seconds` 显示各副本的测量值；偏差停在任一方向的 2 秒（`append_skew_clamped_total` 上升）意味着消息代理的时钟与 Pod 时钟相差超出了闸门可修正的范围。告警 [`IngestShedBeyondLagCredit`](./alert-runbook.md#ingestshedbeyondlagcredit) 和 [`IngestAppendSkewLarge`](./alert-runbook.md#ingestappendskewlarge) 在此模式下监视这些序列；在 `legacy` 模式下这些序列为空，两个告警都不会触发。
 
+## 分区租约与交接 {#lease-handovers}
+
+有些工作任一时刻只在一个 Pod 上运行：`event-processing` 中的每个 DETECT 分组、Sparkplug 和 LwM2M 适配器，以及每个外部 MQTT 来源。执行它的 Pod 在消息代理上持有一个租约并定期续约；其他 Pod 处于备用状态，以较短间隔重新申请该租约。所有者停止后，由一个备用 Pod 接管租约。**干净**交接是指所有者停止时释放了租约，继任者立即开始。**不干净**交接是指所有者没有释放（崩溃、卡住或与代理断开），继任者需先等待租约过期，最多 30 秒。
+
+消息仪表板的 *Partition leases and handovers* 一行展示这些序列，把备用 Pod 申请他人持有的租约（正常且持续）与故障区分开。每个序列带有 `lease` 标签：租约名称，例如 `sparkplug`、`lwm2m` 或某个 DETECT 分组；所有外部 MQTT 来源合并为 `event-sources:mqtt`，因此来源 ID 不会成为标签。Pod 第一次申请某个租约时，会将该租约的所有序列创建为 0。
+
+- **`devicechain_<area>_lease_held{lease}`**：该 Pod 当前持有的此名称租约数量。对各 Pod 求和：单一所有者的租约为 1 表示健康，0 表示没有 Pod 在做这项工作。
+- **`devicechain_<area>_lease_acquisitions_total{lease,handover}`**：该 Pod 成为所有者的次数。前一个所有者已释放租约时为 `handover="clean"`；没有释放记录时为 `handover="unclean"`，租约的第一个所有者、或空闲超过 30 秒后的所有者也记为此值。备用 Pod 被拒绝从不计入此处。
+- **`devicechain_<area>_lease_standby_refusals_total{lease}`**：申请其他 Pod 持有的租约的次数。每个备用 Pod 保持稳定的速率是预期状态，并非故障。
+- **`devicechain_<area>_lease_acquire_errors_total{lease}`**：消息代理失败或未响应的租约申请。
+- **`devicechain_<area>_lease_renew_failures_total{lease}`**：未生效的续约。所有者在 30 秒内没有任何续约生效之前仍保留租约。
+- **`devicechain_<area>_lease_ownership_lost_total{lease,cause}`**：未经该 Pod 释放租约而结束的所有权期。`cause="expired"`：30 秒内没有续约生效。`cause="displaced"`：在该 Pod 仍认为自己持有时，其他所有者接管了租约。
+- **`devicechain_<area>_lease_releases_total{lease,result}`**：所有者停止时的释放。`result="released"` 已生效，继任者得到干净交接；`result="unconfirmed"` 未得到代理确认，租约改为自然过期；`result="not_held"` 没有找到该 Pod 可释放的内容；`result="withheld"` 表示 DETECT 所有者在等完不干净的前任之前就停止了，因此有意让租约自然过期，下一个所有者同样需要等待。
+
+滚动发布期间出现所有者变更是预期的，每个租约一到两次。没有发布时出现不干净交接或所有权丢失，说明某个 Pod 卡住或与消息代理断开：查看[静默断开的代理连接](#broker-connection-dead)以及该 Pod 的重启情况。这些序列没有告警：代理故障导致的租约丢失已由代理和复制告警覆盖，无人读取的来源由 `ExternalMqttSourceNotReadByOnePod` 覆盖。
+
 ## 超过确认窗口的消息 {#held-past-ack-wait}
 
 代理为每条交付消息提供固定确认窗口。窗口关闭仍未确认，会重新交付，服务按新消息处理。告警通知和对外连接器的工作是向平台外慢速发送，因此可能重复通知或调用 webhook。两者仅在有空闲 worker 时读取相应数量消息，避免排队消耗窗口；每次发送也会在窗口结束前留有余量地截止。下列告警报告仍超时的情况。

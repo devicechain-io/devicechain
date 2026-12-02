@@ -107,8 +107,8 @@
       "translationSha256": "b6001c01e887bcea55422bd49d069e8661b1e17fb160a9ade1392d5bca8e91b2"
     },
     "deployment/bootstrap.md": {
-      "sourceSha256": "e4fb5d6c81475601c4bf64c6b2b3a9d48c9b49f033fbe34dd574a31e0f9e4cfb",
-      "translationSha256": "8151858e8e5eba298c894d46512f30759ca247f3df49be6eff4deb7ead8721ac"
+      "sourceSha256": "4fd985104532e690155e911209a4440e249030bcb4e85b5bd490c480b3329400",
+      "translationSha256": "74c3b1d0138fdc18e869ccf21d42fe711237c5f3dfeb3b73f4bedde1d1471d9f"
     },
     "deployment/cluster-lock.md": {
       "sourceSha256": "7af0207cc3746508a5e12b65a75581899e2dbd60639d256d33c1e84c29d58231",
@@ -171,8 +171,8 @@
       "translationSha256": "f9f02bd741a3d57e800a31a15d45c5dfecc46e36a828652deb64d398e01a46af"
     },
     "deployment/sizing.md": {
-      "sourceSha256": "cae3cb204865ec83e04cb57b4d863f049b9715efd2e1aa58c9c0c36868580722",
-      "translationSha256": "8d5b6c632dd4efd53d4cbb0abb988b16b374bdda0084528a9ae25434180df4c7"
+      "sourceSha256": "1496af7f906678f92030ffc483c533505db8a4aaaeb64b1b586d757a0b1d453f",
+      "translationSha256": "2fc128c18b5c6610e79b043cb6ecb87f2dc287bb3628e0f8756c8285572b1cae"
     },
     "deployment/tenant-deletion.md": {
       "sourceSha256": "20e5a70ad4cccfb88b39b0cc834d3f12e1d843f9418b709d4b038586dadf8ea3",

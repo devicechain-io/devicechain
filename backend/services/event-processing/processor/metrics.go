@@ -137,6 +137,7 @@ type DetectMetrics struct {
 	retainedSamples                 prometheus.Gauge
 	pendingTimers                   prometheus.Gauge
 	fallFloors                      prometheus.Gauge
+	tenantsOverKeyedStateBudget     prometheus.Gauge
 	tenantsOverRuleBudget           prometheus.Gauge
 	tenantsOverLiveKeyBudget        prometheus.Gauge
 	tenantsOverRetainedSampleBudget prometheus.Gauge
@@ -280,7 +281,8 @@ func newDetectMetrics(ms *core.Microservice) *DetectMetrics {
 		// pair is what a long-window memory overrun actually moves.
 		retainedSamples:                 ms.NewGauge("detect_retained_samples", "Total per-sample records retained by window-shaped rules across all tenants (repeating/sliding-aggregate windows and correlation members)."),
 		pendingTimers:                   ms.NewGauge("detect_pending_timers", "Entries in the timer wheel's pending-deadline heap: one per key with an armed absence, session, duration or held-resolve timer (a deadline reset moves the key's entry)."),
-		fallFloors:                      ms.NewGauge("detect_fall_floors", "Retained last-clear instants: one per rule and device that has cleared, kept without expiry (also across a descope) so a breach older than the clear is never latched. Not counted in any tenant budget."),
+		fallFloors:                      ms.NewGauge("detect_fall_floors", "Retained last-clear instants: one per rule and device that has cleared, kept without expiry (also across a descope) so a breach older than the clear is never latched. Not counted as live keys; detect_tenants_over_keyed_state_budget reports the tenants they take past the live-key budget."),
+		tenantsOverKeyedStateBudget:     ms.NewGauge("detect_tenants_over_keyed_state_budget", "Tenants whose live keys plus retained last-clear instants (detect_fall_floors) exceed the per-tenant live-key budget. Never below detect_tenants_over_live_key_budget; the difference is tenants within the budget on live keys alone. Reported only: nothing is suppressed and no retained instant is dropped."),
 		tenantsOverRetainedSampleBudget: ms.NewGauge("detect_tenants_over_retained_sample_budget", "Tenants currently exceeding the per-tenant retained-sample budget (ADR-023)."),
 
 		factRepairs: ms.NewCounterVec("detect_fact_reconcile_repairs_total",
@@ -477,6 +479,7 @@ func (m *DetectMetrics) recordStateBudget(s stateBudgetStats) {
 	m.tenantsOverRuleBudget.Set(float64(s.tenantsOverRules))
 	m.tenantsOverLiveKeyBudget.Set(float64(s.tenantsOverKeys))
 	m.tenantsOverRetainedSampleBudget.Set(float64(s.tenantsOverSamples))
+	m.tenantsOverKeyedStateBudget.Set(float64(s.tenantsOverKeyedState))
 }
 
 // recordStaleAbsenceDropped records one absence detection dropped by the publish-time membership gate.
@@ -1115,6 +1118,7 @@ func (m *DetectMetrics) clearTermGauges() {
 		m.checkpointSeconds, m.snapshotBytes, m.restoreSeconds, m.appliedStreamSeq,
 		m.liveKeys, m.retainedSamples, m.pendingTimers, m.fallFloors,
 		m.tenantsOverRuleBudget, m.tenantsOverLiveKeyBudget, m.tenantsOverRetainedSampleBudget,
+		m.tenantsOverKeyedStateBudget,
 	} {
 		g.Set(0)
 	}

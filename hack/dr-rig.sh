@@ -100,6 +100,20 @@
 #   hack/dr-rig.sh down       dcctl destroy the instance (when it still has local
 #                             state), then delete the cluster, the object store and
 #                             the rig's working directory
+#   hack/dr-rig.sh selftest   NO cluster, no Docker, no Go: the area variant's repair judgements
+#                             (hack/lib/area-rig.sh, each recorded defect red on exactly its own
+#                             judgement), both of its controls' expectations on recorded evidence,
+#                             and the plant its third control builds dcctl with
+#
+# DC_DRRIG_AREAS=automation turns on the AREA-ENABLED VARIANT: the instance is bootstrapped (and
+# recovered) with the area, a DRAFT intent is seeded through it before the WAL is forced, and straight
+# after the recovery bootstrap the area's four Secrets, its database login (present AND opened by the
+# new password: a physical restore brings the login back with its OLD verifier), its readiness, the
+# draft and a mint are each judged; then its credentials are removed and `dcctl upgrade` must repair
+# them. Two more controls: the credentials removed with NO upgrade must be red on every judgement, and
+# `control` adds a third rebuild whose recovery bootstrap is run by a dcctl built with the area repair
+# planted out. See "THE AREA-ENABLED VARIANT" below. A database-only restore (no roles) is not a
+# procedure the product has; hack/intent-rig.sh simulates that shape in place (S5a/S5b).
 #
 # `all` is the one worth running. `restore` on its own reports a pass from a check
 # whose ability to FAIL has not been demonstrated in this session — and a drill
@@ -233,6 +247,8 @@ need() { command -v "$1" >/dev/null 2>&1 || fail "$1 is required but not on PATH
 need_all() {
   local t
   for t in kind kubectl docker jq curl go make; do need "$t"; done
+  # The area variant also makes a tenant member (openssl mints its password) and compares digests.
+  if [[ -n "${area:-}" ]]; then need openssl; need sha256sum; fi
   # Either name will do — dcctl looks for both. Checked here rather than left to
   # surface from inside a bootstrap, where it reads as an infrastructure failure.
   command -v tofu >/dev/null 2>&1 || command -v terraform >/dev/null 2>&1 ||
@@ -240,6 +256,176 @@ need_all() {
 }
 
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+
+# ---------------------------------------------------------------------------
+# THE AREA-ENABLED VARIANT (DC_DRRIG_AREAS=automation): the pure half
+# ---------------------------------------------------------------------------
+#
+# An area-bound area (automation) holds four things of its own that a physical restore treats
+# differently: its DATABASE LOGIN is a role on the relational store, so it comes back from the
+# archive WITH THE VERIFIER IT HAD before the disaster; its four Secrets (mint credential, rdb login,
+# runtime config, migrate config) lived in the old cluster's etcd, so they are simply GONE. The
+# recovery bootstrap is what has to put that right: mint the Secrets again and re-password the login
+# to match. The claim this variant tests is that it does, judged straight after the recovery
+# bootstrap and before anything else touches the instance, and then that `dcctl upgrade` repairs the
+# same credentials when they are lost again on the recovered instance.
+#
+# The judges are hack/lib/area-rig.sh's, shared with hack/intent-rig.sh (which simulates the OTHER
+# shape of loss, a database-only restore with no roles, in place: its S5a/S5b). There is no logical
+# (pg_dump) restore procedure in the product, and this rig does not invent one.
+#
+# shellcheck source=lib/area-rig.sh
+. "$repo_root/hack/lib/area-rig.sh"
+# The lib's evidence record, an associative array (declared again here so a reader of this file sees it).
+declare -A AREA_EV
+
+# The areas the variant knows how to seed and judge. automation is the one area-bound area with a stored
+# object (a DRAFT intent) to seed through its own API; anything else is refused rather than half-judged.
+DR_AREAS_SUPPORTED=(automation)
+
+# The judgements each of the variant's negative controls must turn RED (ids of hack/lib/area-rig.sh).
+#
+#   PLANT      the recovery bootstrap is run by a dcctl with the area repair planted OUT (its mint
+#              Secret is never written, its login never re-passworded). The login is still there, from
+#              the archive, and can log in (r2e stays GREEN, asserted as a premise): that is exactly why
+#              r2e alone is no evidence of repair, and why r2f, a REAL connection with the new Secret's
+#              password, exists. The rdb Secret is still written (r2b GREEN, the other premise): the
+#              plant removed the repair, not the bootstrap.
+#   NOUPGRADE  the area's credentials (the four Secrets and the login) removed on the recovered
+#              instance and `dcctl upgrade` NOT run: everything is red.
+DR_PLANT_EXPECT="r2a r2f r3 r4b"
+DR_PLANT_GREEN="r2b r2e"
+DR_NOUPGRADE_EXPECT="r2a r2b r2c r2d r2e r2f r3 r4a r4b"
+
+# dr_parse_areas <DC_DRRIG_AREAS> prints the one area the variant runs, or nothing for the plain drill.
+# Comma or space separated; an unknown area, or more than one, is refused (status 1, the reason printed).
+dr_parse_areas() {
+  local raw="${1:-}" a out="" seen=" "
+  for a in ${raw//,/ }; do
+    [[ " ${DR_AREAS_SUPPORTED[*]} " == *" $a "* ]] ||
+      { echo "DC_DRRIG_AREAS names '$a'; this drill seeds and judges only: ${DR_AREAS_SUPPORTED[*]}"; return 1; }
+    [[ "$seen" != *" $a "* ]] || continue
+    seen+="$a "
+    [[ -z "$out" ]] || { echo "DC_DRRIG_AREAS names more than one area ('$raw'); the variant judges one"; return 1; }
+    out="$a"
+  done
+  printf '%s' "$out"
+}
+
+# dr_plant_go <go file> <function>: the file with `return nil` planted as the first statement of that
+# function (a one-line signature returning only error), so the function does nothing and reports success.
+# Exactly one site, or status 1: a plant that hit nothing is a control that tests nothing.
+dr_plant_go() {
+  awk -v fn="$2" '
+    { print }
+    index($0, "func " fn "(") == 1 {
+      n++
+      if ($0 !~ /\) error \{[[:space:]]*$/) { bad = 1; next }
+      print "\treturn nil // PLANTED by hack/dr-rig.sh: the area repair is skipped"
+    }
+    END {
+      if (n != 1 || bad) {
+        printf "dr_plant_go: %d site(s) for func %s%s\n", n, fn, (bad ? ", not returning only error" : "") > "/dev/stderr"
+        exit 1
+      }
+    }
+  ' "$1"
+}
+
+# The two steps a recovery bootstrap repairs an area-bound area with (backend/cli/bootstrap): the
+# mint Secret is written when absent (helmInstall, before the release), and the login is (re)created
+# with the rdb Secret's password (ensureInstanceDatabase, and every upgrade's admission).
+DR_PLANT_SITES=(
+  "backend/cli/bootstrap/areamintsecret.go ensureAreaMintSecrets"
+  "backend/cli/bootstrap/areadbrole.go ensureAreaLogin"
+)
+
+# Recorded evidence of the two states the variant's controls plant, for the self-test.
+dr_fixture_planted() { # a physical restore whose bootstrap skipped the area repair
+  area_ev_fixture_good
+  AREA_EV[ev0]="0|||||||" # the mint Secret was never written in the new cluster
+  AREA_EV[role_login]=t   # the login came back from the archive ...
+  AREA_EV[login_as]=""    # ... with its OLD verifier: the new rdb Secret's password does not open it
+  AREA_EV[pods_ready]=0   # automation cannot start without its mint Secret
+  AREA_EV[draft_now]=""   # so it cannot answer for the draft
+  AREA_EV[mint_status]=503 # and user-management, with no credential mounted, issues nothing
+  AREA_EV[mint_body]='{}'
+}
+dr_fixture_noupgrade() { # the credentials removed on the recovered instance, no upgrade
+  local i
+  area_ev_fixture_good
+  for i in 0 1 2 3; do AREA_EV[ev$i]="0|||||||"; done
+  AREA_EV[role_login]=""
+  AREA_EV[login_as]=""
+  AREA_EV[pods_ready]=0
+  AREA_EV[draft_now]=""
+  AREA_EV[mint_status]=401
+  AREA_EV[mint_body]='{}'
+}
+
+# dr_ids_all_in <ids> <reds>: every id of the first list is in the second.
+dr_ids_all_in() {
+  local id
+  for id in $1; do [[ " $2 " == *" $id "* ]] || return 1; done
+}
+
+cmd_selftest() {
+  say "selftest: the area-enabled variant's judges, controls and plant; no cluster, no Docker, no Go"
+  local reds out site file fn tmp
+  area_repair_selftest
+  # The variant's areas.
+  [[ -z "$(dr_parse_areas "")" ]] || fail "selftest: no DC_DRRIG_AREAS is not the plain drill"
+  [[ "$(dr_parse_areas automation)" == automation ]] || fail "selftest: DC_DRRIG_AREAS=automation is not the automation variant"
+  [[ "$(dr_parse_areas "automation,automation")" == automation ]] || fail "selftest: a repeated area is not one area"
+  if out="$(dr_parse_areas "outbound-connectors")"; then fail "selftest: an area the variant cannot seed was accepted: '$out'"; fi
+  if out="$(dr_parse_areas "automation,mcp")"; then fail "selftest: a second, unknown area was accepted: '$out'"; fi
+  # The controls: what each must turn red, on recorded evidence of the state it plants. Every expected id
+  # red, and (for the plant) the premises green: the login IS back from the archive and the rdb Secret IS
+  # written, so the red is the repair's absence and nothing else.
+  dr_fixture_planted
+  reds="$(area_repair_reds)"
+  dr_ids_all_in "$DR_PLANT_EXPECT" "$reds" || fail "selftest: the planted-repair evidence is red on '$reds', not on all of '$DR_PLANT_EXPECT'"
+  for site in $DR_PLANT_GREEN; do
+    [[ " $reds " != *" $site "* ]] || fail "selftest: the planted-repair evidence turned the premise $site red"
+  done
+  dr_fixture_noupgrade
+  reds="$(area_repair_reds)"
+  dr_ids_all_in "$DR_NOUPGRADE_EXPECT" "$reds" || fail "selftest: the no-upgrade evidence is red on '$reds', not on all of '$DR_NOUPGRADE_EXPECT'"
+  # A control whose plant did not take (the instance is in fact repaired) must NOT read as held.
+  area_ev_fixture_good
+  reds="$(area_repair_reds)"
+  if dr_ids_all_in "$DR_PLANT_EXPECT" "$reds"; then fail "selftest: a repaired instance satisfies the planted-repair control"; fi
+  if dr_ids_all_in "$DR_NOUPGRADE_EXPECT" "$reds"; then fail "selftest: a repaired instance satisfies the no-upgrade control"; fi
+  # Each id a control names is a real judgement (a typo would be an expectation that can never be met).
+  for site in $DR_PLANT_EXPECT $DR_PLANT_GREEN $DR_NOUPGRADE_EXPECT; do
+    [[ " ${AREA_REPAIR_IDS[*]} " == *" $site "* ]] || fail "selftest: a control names '$site', which is not a repair judgement"
+  done
+  # The plant: exactly one site in each real source file, and a fixture with none, two, or a signature that
+  # returns more than error, refused.
+  for site in "${DR_PLANT_SITES[@]}"; do
+    file="${site% *}"
+    fn="${site#* }"
+    out="$(dr_plant_go "$repo_root/$file" "$fn")" || fail "selftest: the plant does not take in $file ($fn): the bootstrap's area repair moved; re-point DR_PLANT_SITES"
+    [[ "$(grep -c 'PLANTED by hack/dr-rig.sh' <<<"$out")" == 1 ]] || fail "selftest: the plant in $file is not exactly one statement"
+    [[ "$(wc -l <<<"$out")" == "$(($(wc -l <"$repo_root/$file") + 1))" ]] || fail "selftest: the plant changed more of $file than one inserted line"
+  done
+  tmp="$(mktemp -d "${TMPDIR:-/tmp}/dc-dr-selftest.XXXXXX")"
+  printf 'package x\n\nfunc other() error {\n\treturn nil\n}\n' >"$tmp/none.go"
+  printf 'package x\n\nfunc f(a int) error {\n\treturn nil\n}\n\nfunc f(b int) error {\n\treturn nil\n}\n' >"$tmp/two.go"
+  printf 'package x\n\nfunc f(a int) (int, error) {\n\treturn 0, nil\n}\n' >"$tmp/pair.go"
+  if dr_plant_go "$tmp/none.go" f >/dev/null 2>&1; then fail "selftest: a plant with no site was accepted"; fi
+  if dr_plant_go "$tmp/two.go" f >/dev/null 2>&1; then fail "selftest: a plant with two sites was accepted"; fi
+  if dr_plant_go "$tmp/pair.go" f >/dev/null 2>&1; then fail "selftest: a plant into a function returning more than error was accepted"; fi
+  rm -rf "${tmp:?}"
+  # The file itself: LF-only, so a shebang survives a Windows editor.
+  [[ "$(tr -cd '\r' <"${BASH_SOURCE[0]}" | wc -c | tr -d ' ')" == 0 ]] || fail "selftest: ${BASH_SOURCE[0]} has CR characters"
+  say "SELFTEST PASSED: the repair judgements, both controls' expectations on recorded evidence, and the plant"
+}
+
+if [[ "${1:-}" == selftest ]]; then
+  cmd_selftest
+  exit 0
+fi
 # NOT configurable: kind takes the cluster name from the top-level `name:` in the
 # config file in preference to --name, so a variable here would name the context
 # one thing and the cluster another. Change both or neither.
@@ -497,6 +683,244 @@ if [[ -n "${DC_VERSION:-}" ]]; then
 else
   image_args=(--build)
 fi
+
+# ---------------------------------------------------------------------------
+# THE AREA-ENABLED VARIANT (DC_DRRIG_AREAS=automation): configuration and the cluster half
+# ---------------------------------------------------------------------------
+#
+# Off unless DC_DRRIG_AREAS names an area; with it unset this drill is exactly what it was. With it:
+#
+#   up        bootstraps WITH --enable-area automation, then (after the telemetry seed, before the WAL
+#             is forced, so the row lives only in archived WAL like everything else seeded) creates a
+#             tenant with an intent-authoring role and a DRAFT intent through automation's own API, and
+#             judges the ORIGINAL instance green on every repair judgement (so a red later is the
+#             restore's, not the instance's)
+#   restore   the recovery bootstrap also names the area. STRAIGHT AFTER IT, before any other step: the
+#             four Secrets present and stamped (r2a-d), the login present (r2e) AND opened by the new
+#             rdb Secret's password (r2f), the area Ready (r3), the DRAFT read back unchanged (r4a), a
+#             mint returning a token (r4b), and the mint credential a NEW one. After the drill passes:
+#             the four Secrets and the login are removed, the pods restarted, every judgement must be
+#             RED (the no-upgrade control), then `dcctl upgrade` and every judgement GREEN again
+#   control   after the two existing controls, a third rebuild whose recovery bootstrap is run by a
+#             dcctl built with the area repair PLANTED OUT (go build -overlay; the tree is not touched):
+#             r2a, r2f, r3 and r4b must be red, with the login present (r2e) and the rdb Secret
+#             written (r2b) as the premises that make the red the repair's absence
+#
+# WHAT A LIVE RUN WOULD SHOW, AND WHAT IS STILL UNVALIDATED. The cluster half has not been run (it needs
+# dc-drill-vm or a box with the headroom: three rebuilds in `control`). Assumptions a first run confirms:
+# that `dcctl upgrade --version <tag>` accepts the tag a `--build --version <tag>` bootstrap used; that
+# the planted recovery bootstrap fails on the release's readiness wait (automation cannot mount its
+# missing mint Secret) after writing the rdb and config Secrets; and that the in-cluster curl probe pod
+# can pull its pinned image.
+area="$(dr_parse_areas "${DC_DRRIG_AREAS:-}")" || fail "$area"
+area_args=()
+if [[ -n "$area" ]]; then
+  area_args=(--enable-area "$area")
+  namespace="$(instance_namespace)"
+  # The ones this file uses, declared here and set by area_rig_names (hack/lib/area-rig.sh).
+  role="" mint_secret="" mint_key="" all_secrets=()
+  area_rig_names
+  # Off-site, like the escrow artifact: the member's password and the draft's digest outlive the cluster.
+  state_dir="$work/area"
+  area_tenant="${DC_DR_AREA_TENANT:-drdrill-intents}"
+  area_draft="dr-rig-draft"
+  # Read by hack/lib/area-rig.sh (gql, make_tenant, enter, mint_probe), which shellcheck does not follow.
+  # shellcheck disable=SC2034
+  member_role="dr-rig-intent-role"
+  # shellcheck disable=SC2034
+  um="$api_scheme://$api_server/api/user-management"
+  # shellcheck disable=SC2034
+  auto="$api_scheme://$api_server/api/$area"
+  # shellcheck disable=SC2034
+  um_internal_port="${DC_DR_UM_INTERNAL_PORT:-8082}"
+  # shellcheck disable=SC2034
+  curl_image="${DC_DR_CURL_IMAGE:-$AREA_RIG_CURL_IMAGE}"
+  # shellcheck disable=SC2034
+  admin_token=""
+  # shellcheck disable=SC2034
+  tenant_token=""
+  rig_tmp="$(mktemp -d "${TMPDIR:-/tmp}/dc-dr-area.XXXXXX")"
+  # One tag for every image this run builds, so `dcctl upgrade --version` can name the release the recovery
+  # bootstrap deployed (upgrade has no --build). Kept with the off-site material: it outlives the disaster.
+  if [[ -z "${DC_VERSION:-}" ]]; then
+    mkdir -p "$work"
+    [[ -s "$work/image-tag" ]] || printf 'dr-%s-%s\n' "$(git -C "$repo_root" rev-parse --short=8 HEAD)" "$(date -u +%Y%m%dT%H%M%SZ)" >"$work/image-tag"
+    image_args=(--build --version "$(cat "$work/image-tag")")
+  fi
+fi
+upgrade_version() { if [[ -n "${DC_VERSION:-}" ]]; then printf '%s' "$DC_VERSION"; else cat "$work/image-tag"; fi; }
+
+# The lib's cluster half reads the cluster through these.
+k() { kubectl --context "$kube_context" "$@"; }
+# -k, as wait_for_api and drdrill do: the instance's certificate is cert-manager's self-signed issuer's, and
+# what is under test here is the area's repair, not TLS trust.
+curl_api() { curl -sS -k "$@"; }
+winpath() { if command -v cygpath >/dev/null 2>&1; then cygpath -m "$1"; else printf '%s' "$1"; fi; }
+
+area_cleanup() { [[ -z "${rig_tmp:-}" ]] || rm -rf "${rig_tmp:?}"; }
+
+# area_green <label> <judge...>: the judge must be GREEN. area_red: the planted defect is in place and the
+# judge must be RED; a judge that stays green is a control that did not hold, which stops the run.
+area_green() {
+  local label="$1" out
+  shift
+  out="$("$@")" || fail "$label: $out"
+  note "PASS $(scrub_str "$label: $out")"
+}
+area_red() {
+  local label="$1" out
+  shift
+  if out="$("$@")"; then fail "THE AREA CONTROL DID NOT HOLD: $label: the judge stayed GREEN on the planted defect: $out"; fi
+  [[ -n "$out" ]] || fail "$label: the judge went red but said nothing about why"
+  note "RED (as designed) $(scrub_str "$label: $out")"
+}
+# area_premise <label> <got> <want>: the evidence under a control is the planted state and not something else.
+area_premise() {
+  [[ -n "${3:-}" && "${2:-}" == "$3" ]] || fail "AREA CONTROL INCONCLUSIVE: $1 is '${2:-}', wanted '$3'. A red below would be about that, not about the repair."
+}
+area_saved_draft() { cat "$state_dir/draft-digest" 2>/dev/null || true; }
+area_judge_all_green() { # <context> [credential file]
+  local id
+  area_repair_gather "$area_tenant" "$area_draft" "$(area_saved_draft)" "${2:-}"
+  for id in "${AREA_REPAIR_IDS[@]}"; do area_green "$1: $(area_repair_label "$id")" area_repair_judgement "$id"; done
+}
+cred_digest() { if [[ -s "$1" ]]; then sha256sum "$1" | cut -c1-16; fi; }
+
+# area_seed (up): the tenant, its DRAFT, the credential as it is before the disaster, and the baseline.
+area_seed() {
+  [[ -n "$area" ]] || return 0
+  say "seeding a DRAFT intent through $area's own API (DC_DRRIG_AREAS=$area)"
+  mkdir -p "$state_dir"
+  chmod 700 "$state_dir" 2>/dev/null || true
+  wait_for 300 "$area Ready" automation_ready
+  wait_for_api "$area"
+  admin_login
+  make_tenant "$area_tenant"
+  create_draft "$area_tenant" "$area_draft"
+  local d
+  d="$(draft_digest "$area_tenant" "$area_draft")"
+  [[ -n "$d" ]] || fail "the DRAFT intent $area_draft did not read back from $area"
+  printf '%s\n' "$d" >"$state_dir/draft-digest"
+  secret_value_to "$mint_secret" "$mint_key" "$state_dir/mint-before"
+  [[ -s "$state_dir/mint-before" ]] || fail "could not keep the $area mint credential as it is before the disaster"
+  note "DRAFT $area_draft in tenant $area_tenant (digest $d)"
+  area_judge_all_green "the ORIGINAL instance"
+}
+
+# area_after_recovery (restore): judged STRAIGHT AFTER the recovery bootstrap, with no wait of its own. The
+# bootstrap's release waited for readiness; a judge that waited here would let a later reconcile take the
+# credit for a repair the bootstrap did not make.
+area_after_recovery() {
+  [[ -n "$area" ]] || return 0
+  say "THE AREA — did the recovery bootstrap repair $area's credentials over the restored login?"
+  area_forget_db
+  area_judge_all_green "after the recovery bootstrap"
+  secret_value_to "$mint_secret" "$mint_key" "$state_dir/mint-recovered"
+  local was now
+  was="$(cred_digest "$state_dir/mint-before")"
+  now="$(cred_digest "$state_dir/mint-recovered")"
+  [[ -n "$was" && -n "$now" ]] || fail "a mint credential digest is empty (before='$was' after='$now'); nothing was compared"
+  [[ "$was" != "$now" ]] || fail "the recovered $area mint credential is the one from BEFORE the disaster; it was carried, not minted"
+  note "PASS the recovered $area mint credential is a new one (digests compared, values never printed)"
+}
+
+# area_remove_and_upgrade (restore, after the drill): the credentials lost again on the recovered instance.
+# The no-upgrade control first (every judgement RED, over real readings of the absence), then the remedy.
+area_remove_and_upgrade() {
+  [[ -n "$area" ]] || return 0
+  say "THE AREA — its credentials removed on the recovered instance: \`dcctl upgrade\` must repair them"
+  local s i
+  for s in "${all_secrets[@]}"; do k -n "$namespace" delete secret "$s" --ignore-not-found >/dev/null; done
+  end_role_sessions_and_drop
+  restart_area
+  wait_for 240 "the restarted $area pods to be stuck on the missing Secrets" pods_stuck_creating
+  # The mint is probed with what the cluster holds for the area NOW (nothing): the probe must still be
+  # ANSWERED (a status, checked below), so the red is a refusal and not a probe that never ran.
+  area_repair_gather "$area_tenant" "$area_draft" "$(area_saved_draft)"
+  for i in 0 1 2 3; do area_premise "the existence of Secret ${all_secrets[$i]}" "$(ev_field "${AREA_EV[ev$i]}" 1)" 0; done
+  area_premise "the number of logins named $role" "$(role_count)" 0
+  if ! is_num "${AREA_EV[pods_total]}" || ((AREA_EV[pods_total] < 1)); then
+    fail "AREA CONTROL INCONCLUSIVE: no $area pod exists to be not Ready"
+  fi
+  [[ "${AREA_EV[mint_status]}" =~ ^[1-9][0-9]{2}$ ]] || fail "AREA CONTROL INCONCLUSIVE: the mint probe did not answer ('${AREA_EV[mint_status]}')"
+  for s in $DR_NOUPGRADE_EXPECT; do area_red "UPGRADE NOT RUN: $(area_repair_label "$s")" area_repair_judgement "$s"; done
+  say "dcctl upgrade (the remedy after any restore)"
+  "$dcctl" upgrade local "$instance" --yes --kube-context "$kube_context" \
+    --escrow-file "$escrow_file" --version "$(upgrade_version)" ||
+    fail "dcctl upgrade exited non-zero over the recovered instance with its $area credentials removed"
+  wait_for 300 "$area Ready after the upgrade" automation_ready
+  # The upgrade minted the mint Secret AGAIN, and user-management was not restarted: it reads its mounted
+  # copy on every request, and the kubelet carries a changed Secret volume into a running pod only on its
+  # own sync period (about a minute). Until then the area is Ready but its credential is refused, so its
+  # fail-closed tenant-lifecycle gate refuses tenant work and the DRAFT reads back as nothing. The first
+  # live run judged inside that window and went red on r4a with the row intact. So wait, bounded and timed,
+  # for the credential to be accepted and the area to answer at all; the judgements below still decide
+  # WHAT it answers (the same draft, a token). A window that never closes is still a FAIL.
+  local t0
+  t0="$(date +%s)"
+  wait_for 240 "user-management to accept $area's re-minted credential and $area to answer for its tenant" area_converged
+  note "user-management accepted the re-minted $area credential $(($(date +%s) - t0))s after $area was Ready"
+  area_judge_all_green "after dcctl upgrade"
+}
+
+# area_converged: a mint with the credential the area's Secret holds NOW is issued, and the DRAFT reads back
+# as something (whether it is the SAME draft is r4a's to judge).
+area_converged() {
+  secret_value_to "$mint_secret" "$mint_key" "$rig_tmp/mint-converge"
+  [[ -s "$rig_tmp/mint-converge" && "$(mint_status "$rig_tmp/mint-converge")" == 200 ]] || return 1
+  [[ -n "$(draft_digest "$area_tenant" "$area_draft")" ]]
+}
+
+# build_planted_dcctl sets planted_dcctl to a dcctl built from THIS tree with the area repair planted out
+# (DR_PLANT_SITES), through `go build -overlay`: the planted sources are written under $work and the
+# working tree is never edited. A global, not a printed path: a `fail` inside $(...) would end only the
+# subshell, and the control would go on with an empty dcctl.
+planted_dcctl=""
+build_planted_dcctl() {
+  local dir="$work/planted" site file fn overlay="{}"
+  rm -rf "${dir:?}"
+  mkdir -p "$dir/src" "$dir/bin"
+  for site in "${DR_PLANT_SITES[@]}"; do
+    file="${site% *}"
+    fn="${site#* }"
+    dr_plant_go "$repo_root/$file" "$fn" >"$dir/src/$(basename "$file")" ||
+      fail "could not plant the omission into $file ($fn); the control would test nothing"
+    overlay="$(jq -c --arg from "$(winpath "$repo_root/$file")" --arg to "$(winpath "$dir/src/$(basename "$file")")" '.Replace[$from] = $to' <<<"$overlay")"
+  done
+  printf '%s\n' "$overlay" >"$dir/overlay.json"
+  GOFLAGS="-overlay=$(winpath "$dir/overlay.json")" make -C "$repo_root/backend/cli" build BUILDDIR="$dir/bin" >/dev/null ||
+    fail "could not build the planted dcctl"
+  planted_dcctl="$dir/bin/dcctl$(go env GOEXE)"
+  [[ -x "$planted_dcctl" ]] || fail "the planted dcctl was not built at $planted_dcctl"
+}
+
+# area_plant_control (control): a recovery bootstrap that omits the area repair must leave the area red.
+area_plant_control() {
+  [[ -n "$area" ]] || return 0
+  say "AREA CONTROL — the recovery bootstrap with its area repair planted OUT"
+  delete_cluster
+  remove_instance_state "$instance"
+  local clean="$dcctl" id
+  build_planted_dcctl
+  dcctl="$planted_dcctl"
+  rebuild "$escrow_file" "the ESCROWED root key, by a dcctl whose area repair is planted out (the area control)" "" \
+    "the planted dcctl never writes $area's mint Secret, so $area cannot start and the release's readiness wait
+times out. That is the EXPECTED outcome of this control, and the area's evidence is judged immediately below."
+  dcctl="$clean"
+  area_forget_db
+  # The premises: the rest of the instance came up, the release did apply the area, the plant took effect
+  # (a clean recovery bootstrap always writes the mint Secret), and the bootstrap still did everything else.
+  wait_for_api user-management
+  [[ -n "$(k -n "$namespace" get deploy "$area" --ignore-not-found -o name)" ]] ||
+    fail "AREA CONTROL INCONCLUSIVE: there is no $area Deployment, so the release never applied it and a red below would say nothing about the repair"
+  area_repair_gather "$area_tenant" "$area_draft" "$(area_saved_draft)"
+  area_premise "the existence of the mint Secret under the plant" "$(ev_field "${AREA_EV[ev0]}" 1)" 0
+  for id in $DR_PLANT_GREEN; do area_green "premise: $(area_repair_label "$id")" area_repair_judgement "$id"; done
+  [[ "${AREA_EV[mint_status]}" =~ ^[1-9][0-9]{2}$ ]] || fail "AREA CONTROL INCONCLUSIVE: the mint probe did not answer ('${AREA_EV[mint_status]}')"
+  for id in $DR_PLANT_EXPECT; do area_red "AREA REPAIR PLANTED OUT: $(area_repair_label "$id")" area_repair_judgement "$id"; done
+  say "AREA CONTROL HELD — a recovery bootstrap without the area repair leaves the area unrepaired, and
+the judges say so; the restored login alone (present, LOGIN) was never taken as repair."
+}
 
 # ---------------------------------------------------------------------------
 # building
@@ -1233,7 +1657,7 @@ drill against an artifact that belongs to a cluster that no longer exists."
   note "artifact: $escrow_file"
   "$dcctl" bootstrap local "$instance" --yes \
     --kube-context "$kube_context" --host localhost \
-    --escrow-file "$escrow_file" "${image_args[@]}"
+    --escrow-file "$escrow_file" "${image_args[@]}" ${area_args[@]+"${area_args[@]}"}
 
   [[ -s "$escrow_file" ]] || fail "bootstrap reported success but wrote no escrow artifact at $escrow_file"
 
@@ -1280,6 +1704,10 @@ so the drill cannot sign in to seed anything. The bootstrap above should have wr
     fail "could not seed the drill telemetry; the event half of the restore would
 have nothing to look for, and verify-events would report that as an event store
 that did not come back."
+
+  # The area variant's DRAFT, BEFORE the WAL is forced below: like the secret and the telemetry, its row
+  # must exist only in WAL archived after every base backup. A no-op without DC_DRRIG_AREAS.
+  area_seed
 
   for store in "${stores[@]}"; do
     force_wal_archive "$store"
@@ -1482,7 +1910,7 @@ rebuild() {
   say "checking that a bootstrap WITHOUT --restore-root-key is refused"
   local guard_rc=0 guard_out
   guard_out="$("$dcctl" bootstrap local "$instance" --yes --no-escrow \
-    --kube-context "$kube_context" --host localhost "${image_args[@]}" 2>&1)" || guard_rc=$?
+    --kube-context "$kube_context" --host localhost "${image_args[@]}" ${area_args[@]+"${area_args[@]}"} 2>&1)" || guard_rc=$?
   if (( guard_rc == 0 )); then
     fail "dcctl bootstrap SUCCEEDED without --restore-root-key, onto a relational store that
 was just recovered from the archive. That instance is running a freshly minted root
@@ -1538,7 +1966,7 @@ either it is no longer typed, or it is no longer in that function's list."
   local boot_rc=0
   "$dcctl" bootstrap local "$instance" --yes \
     --kube-context "$kube_context" --host localhost \
-    "${restore_args[@]}" "${image_args[@]}" || boot_rc=$?
+    "${restore_args[@]}" "${image_args[@]}" ${area_args[@]+"${area_args[@]}"} || boot_rc=$?
 
   # 🔴 A TOLERATED FAILURE IS ASSERTED IN BOTH DIRECTIONS, and the second direction
   # is the one that matters. A bare `|| true` would let the negative control accept
@@ -1588,7 +2016,7 @@ stop_port_forward() {
 # The forward is a background child of this shell, so it outlives any `fail`
 # unless something reaps it. An EXIT trap covers every way out, including the
 # ones that abort mid-drill.
-trap stop_port_forward EXIT
+trap 'stop_port_forward; area_cleanup' EXIT
 
 # port_forward_alive refuses if OUR kubectl is not the thing holding the port.
 pf_port=""
@@ -1919,6 +2347,9 @@ after this point would be a test of the escrow"
   wait_for_api user-management
   wait_for_api notification-management
 
+  # The area variant, judged before any other step can repair what the recovery bootstrap did not.
+  area_after_recovery
+
   assert_area_logins
 
   say "THE DRILL — can this cluster read the old cluster's secret?"
@@ -1941,6 +2372,9 @@ TimescaleDB's own machinery is not — the partitioning, the aggregate's
 materialization, a compressed chunk or the job scheduler. Exit 1 means the drill
 could not run and this says nothing either way."
   fi
+
+  # Last, because it changes the instance: the area's credentials lost again and repaired by upgrade.
+  area_remove_and_upgrade
 
   say "DRILL PASSED — a secret sealed by a cluster that no longer exists was read by
 the cluster that replaced it, and the telemetry that cluster recorded is served by
@@ -2299,6 +2733,9 @@ recovered and exit $DRDRILL_EXIT_SETUP means the drill could not get far enough 
 Fix what the output above reports and re-run rather than reading this either way."
       ;;
   esac
+
+  # The area variant's control: a third rebuild, by a dcctl with the area repair planted out.
+  area_plant_control
 }
 
 # destroy_rig_instance runs `dcctl destroy` for the drill's instance, on a cluster
@@ -2374,5 +2811,5 @@ under the escrowed root key read the old cluster's secret, and the same archive
 recovered under a different key demonstrably could not.
 This is the evidence the ADR-028 recovery procedure rests on."
     ;;
-  *) fail "unknown command ${1}; try up | archive | disaster | restore | control | all | down" ;;
+  *) fail "unknown command ${1}; try up | archive | disaster | restore | control | all | down | selftest" ;;
 esac
