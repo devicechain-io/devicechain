@@ -1,8 +1,7 @@
 // Copyright The DeviceChain Authors
 // SPDX-License-Identifier: Apache-2.0
 
-// Package frontend is a SPIKE (branch spike/mqtt5-frontend, not production) of an MQTT 5 front end
-// that terminates MQTT 5 and translates to NATS/JetStream, written on Eclipse Paho's packet codec.
+// Package frontend implements the MQTT 5 preview listener backed by NATS and JetStream.
 //
 // What it does: CONNECT authenticated through device-management's callout decision (Authorizer);
 // the signed grant enforced on every PUBLISH and SUBSCRIBE; QoS 1 PUBLISH sent to JetStream with the
@@ -13,7 +12,7 @@
 //
 // What it refuses LOUDLY because it is not built: Will messages, QoS 2, retained publishes, topic
 // aliases, shared subscriptions, enhanced AUTH, persistent sessions (Session Expiry is overridden to
-// 0 in CONNACK), certificate connects. See the design note for the production plan.
+// 0 in CONNACK), certificate connects.
 package frontend
 
 import (
@@ -34,25 +33,40 @@ type Config struct {
 	// ReceiveMaximum is the server's Receive Maximum: QoS 1 PUBLISHes a connection may have awaiting
 	// PUBACK (JetStream acks in flight).
 	ReceiveMaximum uint16
-	// MaxPacketSize caps a packet's Remaining Length before anything is allocated for it.
+	// MaxPacketSize caps the full wire size of an inbound MQTT packet.
 	MaxPacketSize uint32
 	// AuthTimeout bounds the authorization of one CONNECT (the broker's is 5 s).
 	AuthTimeout time.Duration
 	// ConnectTimeout bounds how long a socket may take to send CONNECT.
 	ConnectTimeout time.Duration
+	// WriteTimeout bounds an MQTT socket write.
+	WriteTimeout time.Duration
 	// AckTimeout bounds one JetStream publish ack; past it the PUBACK carries 0x80.
 	AckTimeout time.Duration
 }
 
 // DefaultConfig is what the tests and the bench run with.
 func DefaultConfig() Config {
-	return Config{ReceiveMaximum: 256, MaxPacketSize: 1 << 20, AuthTimeout: 5 * time.Second,
-		ConnectTimeout: 10 * time.Second, AckTimeout: 5 * time.Second}
+	return Config{ReceiveMaximum: 256, MaxPacketSize: maxInboundPacketBytes, AuthTimeout: 5 * time.Second,
+		ConnectTimeout: 10 * time.Second, WriteTimeout: 5 * time.Second, AckTimeout: 5 * time.Second}
 }
+
+const (
+	maxInboundPacketBytes = 1 << 20
+	maxConnections        = 512
+	maxSubscriptions      = 32
+)
 
 // Stats are the front end's counters.
 type Stats struct {
 	Connects, Refused, Published0, Published1, Acked, AckFailed, Denied atomic.Int64
+
+	AuthUnavailable   atomic.Int64
+	Publish0Failed    atomic.Int64
+	ConnectionLimit   atomic.Int64
+	DownlinkTooLarge  atomic.Int64
+	DownlinkQueueFull atomic.Int64
+	DownlinkInvalid   atomic.Int64
 }
 
 // Server is one front-end replica.
@@ -61,11 +75,14 @@ type Server struct {
 	nc   *nats.Conn
 	js   nats.JetStreamContext
 	auth Authorizer
+	ctx  context.Context
+	stop context.CancelFunc
 
 	Stats Stats
 
 	mu       sync.Mutex
 	sessions map[string]*conn
+	sockets  map[*conn]struct{}
 	ln       net.Listener
 	closed   bool
 	wg       sync.WaitGroup
@@ -74,19 +91,33 @@ type Server struct {
 // New builds a front end over a NATS connection that holds the publish rights of the device plane
 // (the front end, like the broker, is what makes a device subject broker-asserted).
 func New(cfg Config, nc *nats.Conn, auth Authorizer) (*Server, error) {
-	if cfg.ReceiveMaximum == 0 || cfg.MaxPacketSize == 0 || auth == nil || nc == nil {
-		return nil, errors.New("frontend: incomplete configuration")
+	if cfg.ReceiveMaximum == 0 || cfg.ReceiveMaximum > maxDownlinkInflight ||
+		cfg.MaxPacketSize == 0 || cfg.MaxPacketSize > maxInboundPacketBytes ||
+		cfg.AuthTimeout <= 0 || cfg.ConnectTimeout <= 0 || cfg.WriteTimeout <= 0 || cfg.AckTimeout <= 0 ||
+		auth == nil || nc == nil {
+		return nil, errors.New("frontend: invalid configuration")
 	}
-	js, err := nc.JetStream(nats.PublishAsyncMaxPending(1 << 16))
+	js, err := nc.JetStream(nats.PublishAsyncMaxPending(1024), nats.PublishAsyncTimeout(cfg.AckTimeout))
 	if err != nil {
 		return nil, err
 	}
-	return &Server{cfg: cfg, nc: nc, js: js, auth: auth, sessions: map[string]*conn{}}, nil
+	ctx, stop := context.WithCancel(context.Background())
+	return &Server{cfg: cfg, nc: nc, js: js, auth: auth, ctx: ctx, stop: stop,
+		sessions: map[string]*conn{}, sockets: map[*conn]struct{}{}}, nil
 }
 
 // Serve accepts connections until Close.
 func (s *Server) Serve(ln net.Listener) error {
 	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		_ = ln.Close()
+		return nil
+	}
+	if s.ln != nil {
+		s.mu.Unlock()
+		return errors.New("frontend: already serving")
+	}
 	s.ln = ln
 	s.mu.Unlock()
 	for {
@@ -105,10 +136,22 @@ func (s *Server) Serve(ln net.Listener) error {
 			}
 			return err
 		}
+		s.mu.Lock()
+		if s.closed || len(s.sockets) >= maxConnections {
+			s.mu.Unlock()
+			_ = nc.Close()
+			s.Stats.ConnectionLimit.Add(1)
+			continue
+		}
+		br, bw := bufioPair(nc)
+		c := &conn{s: s, nc: nc, br: br, bw: bw, done: make(chan struct{}),
+			maxWire: maxRemainingLength + 5, subs: map[string]*nats.Subscription{}}
+		s.sockets[c] = struct{}{}
 		s.wg.Add(1)
+		s.mu.Unlock()
 		go func() {
 			defer s.wg.Done()
-			s.handle(nc)
+			c.handle()
 		}()
 	}
 }
@@ -116,7 +159,13 @@ func (s *Server) Serve(ln net.Listener) error {
 // Close stops accepting, disconnects every session (0x8B server shutting down) and waits.
 func (s *Server) Close() {
 	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		s.wg.Wait()
+		return
+	}
 	s.closed = true
+	s.stop()
 	if s.ln != nil {
 		_ = s.ln.Close()
 	}
@@ -124,37 +173,43 @@ func (s *Server) Close() {
 	for _, c := range s.sessions {
 		conns = append(conns, c)
 	}
+	for c := range s.sockets {
+		if c.clientID == "" || s.sessions[c.clientID] != c {
+			_ = c.nc.Close()
+		}
+	}
 	s.mu.Unlock()
 	for _, c := range conns {
-		c.disconnect(packets.DisconnectServerShuttingDown)
+		go c.disconnect(packets.DisconnectServerShuttingDown)
 	}
 	s.wg.Wait()
 }
 
 // register makes c the owner of its client id, taking the session over from an older connection on
-// this replica (0x8E). Cross-replica takeover is not in the spike (see the design note).
-func (s *Server) register(c *conn) {
+// this replica (0x8E).
+func (s *Server) register(c *conn, clientID string) bool {
 	s.mu.Lock()
-	old := s.sessions[c.clientID]
-	s.sessions[c.clientID] = c
+	if s.closed {
+		s.mu.Unlock()
+		return false
+	}
+	old := s.sessions[clientID]
+	c.clientID = clientID
+	s.sessions[clientID] = c
 	s.mu.Unlock()
 	if old != nil {
 		old.disconnect(packets.DisconnectSessionTakenOver)
 	}
+	return true
 }
 
 func (s *Server) unregister(c *conn) {
 	s.mu.Lock()
+	delete(s.sockets, c)
 	if s.sessions[c.clientID] == c {
 		delete(s.sessions, c.clientID)
 	}
 	s.mu.Unlock()
-}
-
-func (s *Server) authorize(username string, password []byte, clientID string) (*Grant, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), s.cfg.AuthTimeout)
-	defer cancel()
-	return s.auth.Authorize(ctx, username, password, clientID)
 }
 
 func bufioPair(nc net.Conn) (*bufio.Reader, *bufio.Writer) {

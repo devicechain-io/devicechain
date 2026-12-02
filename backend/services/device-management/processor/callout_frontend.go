@@ -5,16 +5,17 @@ package processor
 
 import (
 	"encoding/json"
+	"errors"
 	"strings"
 
+	"github.com/devicechain-io/dc-microservice/natsauth"
 	"github.com/nats-io/jwt/v2"
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nkeys"
 	"github.com/rs/zerolog/log"
 )
 
-// SPIKE (spike/mqtt5-frontend, not production): the MQTT 5 front end's door into the SAME device
-// authorization the broker's auth callout runs.
+// FrontendAuthorizeSubject accepts sealed MQTT 5 preview authorization requests.
 //
 // The broker sends its authorization request on $SYS.REQ.USER.AUTH, a subject no client may publish
 // to (TestNoClientInTheCalloutAccountCanPublishARequest), so a separate process cannot reuse that
@@ -25,13 +26,11 @@ import (
 // client-id pin, the erasure fence, the expiry clamp and the session bounds — and answers with the
 // signed device user JWT or the generic refusal. The front end enforces the grant the JWT carries.
 //
-// 🔴 WHAT A PRODUCTION VERSION MUST ADD (see the design note):
-//   - the request carries the device password in the clear on the service plane. The broker seals its
-//     request to the responder's xkey; this door must do the same (or the front end must hold a key
-//     pair the responder pins), and the subject must be publishable by the front end's login ONLY.
-//   - certificate connects (username {tenant}:@x509) are refused here: the front end would have to
-//     forward the verified chain, and the x509 path trusts the broker's TLS termination.
+// Broker permissions must restrict publishing here to the front-end login. The responder
+// authenticates each sealed request against the configured front-end curve public key.
 const FrontendAuthorizeSubject = "dc.spike.mqtt5.authorize"
+
+const maxFrontendAuthRequestBytes = 1 << 20
 
 // frontendAuthQueue spreads front-end authorization requests across device-management replicas,
 // as authCalloutQueue does for the broker's.
@@ -54,18 +53,36 @@ type FrontendAuthReply struct {
 
 // ServeFrontend subscribes the responder to the front end's authorization subject. It shares the
 // responder's in-flight bound: a request over it is refused at once, as the broker's are.
-func (c *CalloutResponder) ServeFrontend() (*nats.Subscription, error) {
+func (c *CalloutResponder) ServeFrontend(seed, frontendPublic string) (*nats.Subscription, error) {
+	if !nkeys.IsValidPublicCurveKey(frontendPublic) {
+		return nil, errors.New("invalid MQTT 5 front-end curve public key")
+	}
+	codec, err := natsauth.NewXKeyCodec(seed)
+	if err != nil {
+		return nil, err
+	}
+	reply := func(msg *nats.Msg, r FrontendAuthReply) {
+		replyFrontend(msg, r, codec, frontendPublic)
+	}
 	return c.conn.QueueSubscribe(FrontendAuthorizeSubject, frontendAuthQueue, func(msg *nats.Msg) {
+		if msg.Reply == "" || len(msg.Data) > maxFrontendAuthRequestBytes {
+			return
+		}
 		select {
 		case c.sem <- struct{}{}:
 		default:
 			c.refusedBusy.Add(1)
-			replyFrontend(msg, FrontendAuthReply{Error: genericAuthFailure})
+			reply(msg, FrontendAuthReply{Error: genericAuthFailure})
 			return
 		}
 		go func() {
 			defer func() { <-c.sem }()
-			replyFrontend(msg, c.authorizeFrontend(msg.Data))
+			plain, err := codec.Open(msg.Data, frontendPublic)
+			if err != nil {
+				return
+			}
+			defer clear(plain)
+			reply(msg, c.authorizeFrontend(plain))
 		}()
 	})
 }
@@ -93,9 +110,14 @@ func (c *CalloutResponder) authorizeFrontend(data []byte) FrontendAuthReply {
 	return FrontendAuthReply{JWT: userJWT}
 }
 
-func replyFrontend(msg *nats.Msg, r FrontendAuthReply) {
+func replyFrontend(msg *nats.Msg, r FrontendAuthReply, codec *natsauth.XKeyCodec, frontendPublic string) {
 	b, err := json.Marshal(r)
 	if err != nil {
+		return
+	}
+	b, err = codec.Seal(b, frontendPublic)
+	if err != nil {
+		log.Error().Err(err).Msg("MQTT 5 front-end authorization reply could not be sealed.")
 		return
 	}
 	if err := msg.Respond(b); err != nil {

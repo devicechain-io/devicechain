@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/devicechain-io/dc-microservice/natsauth"
 	"github.com/nats-io/jwt/v2"
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nkeys"
@@ -37,6 +38,8 @@ type Authorizer interface {
 // (processor.FrontendAuthorizeSubject). Declared here too: the front end does not import the service.
 const AuthorizeSubject = "dc.spike.mqtt5.authorize"
 
+const maxAuthReplyBytes = 64 << 10
+
 type authRequest struct {
 	Username string `json:"username"`
 	Password []byte `json:"password,omitempty"`
@@ -52,18 +55,24 @@ type authReply struct {
 // CalloutAuthorizer asks device-management's callout responder (the same decision the broker's auth
 // callout gets) and verifies the user JWT it returns before trusting a single permission in it.
 type CalloutAuthorizer struct {
-	NC           *nats.Conn
-	IssuerPublic string // the callout issuer account public key (auth_callout.issuer)
-	Account      string // the audience the grant must name ("APP")
-	Now          func() time.Time
+	NC              *nats.Conn
+	IssuerPublic    string // the callout issuer account public key (auth_callout.issuer)
+	Account         string // the audience the grant must name ("APP")
+	Seal            *natsauth.XKeyCodec
+	ResponderPublic string // the preview responder's curve public key
+	Now             func() time.Time
 }
 
 // Authorize implements Authorizer.
 func (a *CalloutAuthorizer) Authorize(ctx context.Context, username string, password []byte, clientID string) (*Grant, error) {
+	if a.Seal == nil || !nkeys.IsValidPublicCurveKey(a.ResponderPublic) {
+		return nil, errors.New("authorization encryption is not configured")
+	}
 	kp, err := nkeys.CreateUser()
 	if err != nil {
 		return nil, err
 	}
+	defer kp.Wipe()
 	pub, err := kp.PublicKey()
 	if err != nil {
 		return nil, err
@@ -72,18 +81,42 @@ func (a *CalloutAuthorizer) Authorize(ctx context.Context, username string, pass
 	if err != nil {
 		return nil, err
 	}
-	msg, err := a.NC.RequestWithContext(ctx, AuthorizeSubject, body)
+	sealed, err := a.Seal.Seal(body, a.ResponderPublic)
+	clear(body)
+	if err != nil {
+		return nil, fmt.Errorf("seal authorization request: %w", err)
+	}
+	msg, err := a.NC.RequestWithContext(ctx, AuthorizeSubject, sealed)
 	if err != nil {
 		return nil, fmt.Errorf("authorization request: %w", err)
 	}
+	return a.openReply(msg.Data, pub)
+}
+
+func (a *CalloutAuthorizer) openReply(sealed []byte, userNkey string) (*Grant, error) {
+	if len(sealed) > maxAuthReplyBytes {
+		return nil, errors.New("authorization reply exceeds size limit")
+	}
+	body, err := a.Seal.Open(sealed, a.ResponderPublic)
+	if err != nil {
+		return nil, fmt.Errorf("open authorization reply: %w", err)
+	}
+	defer clear(body)
+	return a.parseReply(body, userNkey)
+}
+
+func (a *CalloutAuthorizer) parseReply(body []byte, userNkey string) (*Grant, error) {
+	if len(body) > maxAuthReplyBytes {
+		return nil, errors.New("authorization reply exceeds size limit")
+	}
 	var rep authReply
-	if err := json.Unmarshal(msg.Data, &rep); err != nil {
-		return nil, fmt.Errorf("authorization reply: %w", err)
+	if err := json.Unmarshal(body, &rep); err != nil {
+		return nil, errors.New("invalid authorization reply")
 	}
 	if rep.Error != "" || rep.JWT == "" {
 		return nil, ErrNotAuthorized
 	}
-	return a.verify(rep.JWT, pub)
+	return a.verify(rep.JWT, userNkey)
 }
 
 // verify accepts a user JWT only when it is signed by the configured issuer, names this
@@ -105,6 +138,8 @@ func (a *CalloutAuthorizer) verify(token, userNkey string) (*Grant, error) {
 		return nil, errors.New("grant is for another connection")
 	case uc.Audience != a.Account:
 		return nil, errors.New("grant names another account")
+	case uc.NotBefore != 0 && now().Unix() < uc.NotBefore:
+		return nil, errors.New("grant is not yet valid")
 	case uc.Expires != 0 && now().Unix() >= uc.Expires:
 		return nil, errors.New("grant already expired")
 	}

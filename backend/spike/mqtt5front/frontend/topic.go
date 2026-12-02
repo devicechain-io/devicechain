@@ -6,38 +6,42 @@ package frontend
 import (
 	"errors"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 )
 
-var errTopic = errors.New("topic not representable as a NATS subject")
+const maxTopicBytes = 4096
+
+var (
+	errTopic = errors.New("topic not representable as a NATS subject")
+	errGrant = errors.New("subject outside the device grant")
+)
+
+func validSubjectTopic(topic string) bool {
+	return len(topic) > 0 && len(topic) <= maxTopicBytes && utf8.ValidString(topic) &&
+		!strings.HasPrefix(topic, "$") && topic[0] != '/' && topic[len(topic)-1] != '/' &&
+		!strings.Contains(topic, "//") && !strings.ContainsAny(topic, ".*>") &&
+		strings.IndexFunc(topic, func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) }) < 0
+}
 
 // TopicToSubject maps an MQTT topic name (no wildcards) to the NATS subject the NATS MQTT gateway
-// uses for it: "/" becomes ".". SPIKE: the gateway's full codec also escapes a "." inside a level
-// ("//") and maps empty levels; those topics are refused here instead, which is enough for every
-// topic DeviceChain grants (all levels are core.ValidateToken tokens).
+// uses for it: "/" becomes ".". The preview accepts the nonempty, unescaped levels used in device grants.
 func TopicToSubject(topic string) (string, error) {
-	if topic == "" || strings.HasPrefix(topic, "$") || strings.ContainsAny(topic, ".*> \t\r\n+#\x00") {
+	if !validSubjectTopic(topic) || strings.ContainsAny(topic, "+#") {
 		return "", errTopic
 	}
-	levels := strings.Split(topic, "/")
-	for _, l := range levels {
-		if l == "" {
-			return "", errTopic
-		}
-	}
-	return strings.Join(levels, "."), nil
+	return strings.ReplaceAll(topic, "/", "."), nil
 }
 
 // FilterToSubject maps an MQTT topic filter to a NATS subscription subject: "+" becomes "*" and a
 // trailing "#" becomes ">".
 func FilterToSubject(filter string) (string, error) {
-	if filter == "" || strings.HasPrefix(filter, "$") || strings.ContainsAny(filter, ".*> \t\r\n\x00") {
+	if !validSubjectTopic(filter) {
 		return "", errTopic
 	}
 	levels := strings.Split(filter, "/")
 	for i, l := range levels {
 		switch {
-		case l == "":
-			return "", errTopic
 		case l == "+":
 			levels[i] = "*"
 		case l == "#":
@@ -54,6 +58,21 @@ func FilterToSubject(filter string) (string, error) {
 
 // SubjectToTopic is the inverse for a concrete subject.
 func SubjectToTopic(subject string) string { return strings.ReplaceAll(subject, ".", "/") }
+
+func authorizedSubject(topic string, allows []string, filter bool) (string, error) {
+	mapTopic := TopicToSubject
+	if filter {
+		mapTopic = FilterToSubject
+	}
+	subject, err := mapTopic(topic)
+	if err != nil {
+		return "", err
+	}
+	if !Allowed(allows, subject) {
+		return "", errGrant
+	}
+	return subject, nil
+}
 
 // Covers reports whether the NATS permission pattern allow admits subject, which may itself be a
 // subscription pattern: a wildcard in subject is admitted only where allow is at least as wide.

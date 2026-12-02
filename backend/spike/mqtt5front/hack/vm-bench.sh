@@ -22,7 +22,7 @@ RATES=${RATES:-"5000 10000 20000 40000 0"}
 run_mode() {
   local mode=$1 flags=$2 addr=$3 proto=$4
   rm -rf "$STORE"; mkdir -p "$STORE"
-  taskset -c "$SRV_CPUS" "$BIN" serve -dir "$STORE" $flags -mqtt 21883 -front :21884 -nats 14222 >"$STORE.log" 2>&1 &
+  taskset -c "$SRV_CPUS" "$BIN" serve -dir "$STORE" $flags -mqtt 21883 -front 127.0.0.1:21884 -nats 14222 >"$STORE.log" 2>&1 &
   local spid=$!
   for _ in $(seq 1 50); do grep -q '^ready' "$STORE.log" 2>/dev/null && break; sleep 0.2; done
   for r in $RATES; do

@@ -22,6 +22,7 @@ import (
 	"github.com/devicechain-io/dc-microservice/credential/credentialtest"
 	"github.com/devicechain-io/dc-microservice/messaging"
 	"github.com/devicechain-io/dc-microservice/natsauth"
+	"github.com/devicechain-io/dc-mqtt5-frontend/frontend"
 	natsserver "github.com/nats-io/nats-server/v2/server"
 	"github.com/nats-io/nats.go"
 	"golang.org/x/crypto/bcrypt"
@@ -50,11 +51,25 @@ type Broker struct {
 	Service      *nats.Conn // the service login (device-management's)
 	Responder    *processor.CalloutResponder
 	frontendSub  *nats.Subscription
+	frontendSeal *natsauth.XKeyCodec
+	responderKey string
 }
 
 // Start runs the broker and the responder over api.
 func Start(o Options, api model.DeviceManagementApi) (*Broker, error) {
 	creds, err := natsauth.GenerateCredentials()
+	if err != nil {
+		return nil, err
+	}
+	frontendSeed, frontendPublic, err := natsauth.GenerateXKey()
+	if err != nil {
+		return nil, err
+	}
+	frontendSeal, err := natsauth.NewXKeyCodec(frontendSeed)
+	if err != nil {
+		return nil, err
+	}
+	responderSeed, responderPublic, err := natsauth.GenerateXKey()
 	if err != nil {
 		return nil, err
 	}
@@ -67,14 +82,15 @@ func Start(o Options, api model.DeviceManagementApi) (*Broker, error) {
 	if err != nil {
 		return nil, err
 	}
-	deny := `"` + strings.Join(natsauth.ServicePublishDeny(), `","`) + `"`
+	deny := `"` + strings.Join(append(natsauth.ServicePublishDeny(), processor.FrontendAuthorizeSubject), `","`) + `"`
 	conf := filepath.Join(o.Dir, "nats.conf")
 	body := fmt.Sprintf(`
+		host: "127.0.0.1"
 		port: %d
 		server_name: "mqtt5-spike"
 		max_payload: 1MB
 		jetstream { store_dir: %q }
-		mqtt { host: "0.0.0.0", port: %d }
+		mqtt { host: "127.0.0.1", port: %d }
 		system_account: SYS
 		accounts {
 		  APP { jetstream: enabled, users: [
@@ -105,9 +121,17 @@ func Start(o Options, api model.DeviceManagementApi) (*Broker, error) {
 	}
 	go srv.Start()
 	if !srv.ReadyForConnections(20 * time.Second) {
+		srv.Shutdown()
 		return nil, fmt.Errorf("broker not ready")
 	}
-	b := &Broker{Server: srv, Creds: creds, FrontendPass: frontPass}
+	b := &Broker{Server: srv, Creds: creds, FrontendPass: frontPass,
+		frontendSeal: frontendSeal, responderKey: responderPublic}
+	ok := false
+	defer func() {
+		if !ok {
+			b.Close()
+		}
+	}()
 	b.Service, err = nats.Connect(srv.ClientURL(), nats.UserInfo(natsauth.ServiceUser, creds.ServicePassword))
 	if err != nil {
 		return nil, err
@@ -125,31 +149,38 @@ func Start(o Options, api model.DeviceManagementApi) (*Broker, error) {
 	if err := b.Responder.Start(); err != nil {
 		return nil, err
 	}
-	if b.frontendSub, err = b.Responder.ServeFrontend(); err != nil {
+	if b.frontendSub, err = b.Responder.ServeFrontend(responderSeed, frontendPublic); err != nil {
 		return nil, err
 	}
 	if err := b.Service.Flush(); err != nil {
 		return nil, err
 	}
+	ok = true
 	return b, nil
 }
 
 // CaptureStream declares the device-events capture stream (file, R1) on the subjects the platform
 // declares for it.
-func (b *Broker) CaptureStream() (string, error) {
+func (b *Broker) CaptureStream(maxBytes int64) (string, error) {
 	js, err := b.Service.JetStream()
 	if err != nil {
 		return "", err
 	}
 	name := Instance + "_device-events-capture"
 	_, err = js.AddStream(&nats.StreamConfig{Name: name, Subjects: messaging.DeviceEventsSubjects(Instance),
-		Storage: nats.FileStorage, Retention: nats.LimitsPolicy, Discard: nats.DiscardOld, MaxBytes: 4 << 30})
+		Storage: nats.FileStorage, Retention: nats.LimitsPolicy, Discard: nats.DiscardOld, MaxBytes: maxBytes})
 	return name, err
 }
 
 // FrontendConn opens the front end's broker connection.
 func (b *Broker) FrontendConn() (*nats.Conn, error) {
 	return nats.Connect(b.Server.ClientURL(), nats.UserInfo(FrontendUser, b.FrontendPass))
+}
+
+// Authorizer builds the front-end side of the rig's sealed authorization channel.
+func (b *Broker) Authorizer(nc *nats.Conn) *frontend.CalloutAuthorizer {
+	return &frontend.CalloutAuthorizer{NC: nc, IssuerPublic: b.Creds.IssuerPublic, Account: "APP",
+		Seal: b.frontendSeal, ResponderPublic: b.responderKey}
 }
 
 // MQTTPort is the 3.1.1 gateway's bound port.

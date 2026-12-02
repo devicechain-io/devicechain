@@ -6,9 +6,10 @@ package frontend
 import (
 	"bufio"
 	"bytes"
+	"encoding/binary"
 	"errors"
-	"fmt"
 	"io"
+	"math/bits"
 
 	"github.com/eclipse/paho.golang/packets"
 )
@@ -22,65 +23,85 @@ import (
 
 var (
 	errMalformed   = errors.New("malformed packet")
+	errProtocol    = errors.New("protocol error")
+	errQuota       = errors.New("packet exceeds the filter count limit")
 	errTooLarge    = errors.New("packet exceeds the maximum packet size")
 	errNotVersion5 = errors.New("protocol version is not 5")
 )
 
-// readPacket reads one control packet of at most maxSize bytes of Remaining Length.
-func readPacket(r *bufio.Reader, maxSize uint32) (cp *packets.ControlPacket, err error) {
+const maxRemainingLength = (1 << 28) - 1
+
+type incomingPacket struct {
+	*packets.ControlPacket
+	forwardedProperties []byte
+}
+
+func vbiSize(n uint32) int {
+	return max(1, (bits.Len32(n)+6)/7)
+}
+
+// readPacket checks the complete wire size and validates lengths within the body before decoding.
+func readPacket(r *bufio.Reader, maxSize uint32) (incomingPacket, error) {
+	var in incomingPacket
 	first, err := r.ReadByte()
 	if err != nil {
-		return nil, err
+		return in, err
 	}
 	typ, flags := first>>4, first&0x0F
 	remaining, err := readVBI(r)
 	if err != nil {
-		return nil, err
+		return in, err
 	}
-	if uint64(remaining) > uint64(maxSize) {
-		return nil, errTooLarge
+	if remaining+uint32(1+vbiSize(remaining)) > maxSize {
+		return in, errTooLarge
 	}
 	if !flagsValid(typ, flags) {
-		return nil, errMalformed
+		return in, errMalformed
 	}
-	body := make([]byte, remaining)
-	if _, err := io.ReadFull(r, body); err != nil {
-		return nil, err
+	var body []byte
+	if remaining <= uint32(r.Size()) {
+		body = make([]byte, remaining)
+		if _, err := io.ReadFull(r, body); err != nil {
+			return in, err
+		}
+	} else {
+		// Grow with bytes received so a peer declaring a large packet cannot reserve that
+		// much memory while it waits out the read deadline.
+		body, err = io.ReadAll(io.LimitReader(r, int64(remaining)))
+		if err != nil {
+			return in, err
+		}
+		if len(body) != int(remaining) {
+			return in, io.ErrUnexpectedEOF
+		}
 	}
 	if typ == packets.CONNECT {
 		if v, ok := connectVersion(body); !ok {
-			return nil, errMalformed
+			return in, errMalformed
 		} else if v != 5 {
-			return nil, errNotVersion5
+			return in, errNotVersion5
 		}
 	}
-	cp = packets.NewControlPacket(typ)
-	if cp == nil {
-		return nil, errMalformed
+	props, err := checkPacketBody(typ, flags, body)
+	if err != nil {
+		return in, err
 	}
+	cp := packets.NewControlPacket(typ)
+	cp.Flags = flags
 	if typ == packets.PUBLISH {
 		p := cp.Content.(*packets.Publish)
 		p.QoS = (flags >> 1) & 0x3
 		p.Duplicate = flags&0x8 != 0
 		p.Retain = flags&0x1 != 0
-		if p.QoS == 3 {
-			return nil, errMalformed
-		}
 	}
-	// A decoder bug must cost one connection, never the process.
-	defer func() {
-		if rec := recover(); rec != nil {
-			cp, err = nil, fmt.Errorf("%w: decoder panic: %v", errMalformed, rec)
-		}
-	}()
 	if err := cp.Content.Unpack(bytes.NewBuffer(body)); err != nil {
-		return nil, fmt.Errorf("%w: %v", errMalformed, err)
+		return in, errMalformed
 	}
-	return cp, nil
+	return incomingPacket{ControlPacket: cp, forwardedProperties: props}, nil
 }
 
 // readVBI reads a Variable Byte Integer of at most four bytes (a fifth is malformed).
-func readVBI(r *bufio.Reader) (uint32, error) {
+func readVBI(r io.ByteReader) (uint32, error) {
 	var v uint32
 	for i := 0; i < 4; i++ {
 		b, err := r.ReadByte()
@@ -89,6 +110,9 @@ func readVBI(r *bufio.Reader) (uint32, error) {
 		}
 		v |= uint32(b&0x7F) << (7 * i)
 		if b&0x80 == 0 {
+			if vbiSize(v) != i+1 {
+				return 0, errMalformed
+			}
 			return v, nil
 		}
 	}
@@ -112,8 +136,11 @@ func flagsValid(typ, flags byte) bool {
 
 // connectVersion reads the protocol level from a CONNECT body ("MQTT" then the level byte).
 func connectVersion(body []byte) (byte, bool) {
-	if len(body) < 7 || body[0] != 0 || body[1] != 4 || string(body[2:6]) != "MQTT" {
-		return 0, false
+	if len(body) >= 7 && binary.BigEndian.Uint16(body) == 4 && string(body[2:6]) == "MQTT" {
+		return body[6], true
 	}
-	return body[6], true
+	if len(body) >= 9 && binary.BigEndian.Uint16(body) == 6 && string(body[2:8]) == "MQIsdp" && body[8] == 3 {
+		return 3, true
+	}
+	return 0, false
 }

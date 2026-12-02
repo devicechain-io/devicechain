@@ -4,7 +4,7 @@
 // Command mqtt5spike runs the spike's broker side (serve) and a raw-socket QoS 1 load generator
 // (load) that drives the 3.1.1 NATS gateway and the MQTT 5 front end with identical client code.
 //
-//	mqtt5spike serve -dir /tmp/js -mqtt 1883 -front 1884 [-open]
+//	mqtt5spike serve -dir /tmp/js -mqtt 1883 -front 127.0.0.1:1884 [-open]
 //	mqtt5spike load -addr 127.0.0.1:1884 -proto 5 -clients 100 -window 16 -rate 0 -duration 30s -serverpid N
 package main
 
@@ -77,16 +77,24 @@ func serve(args []string) {
 	dir := fs.String("dir", "/tmp/mqtt5spike", "JetStream store dir")
 	mqttPort := fs.Int("mqtt", 1883, "3.1.1 NATS gateway port")
 	natsPort := fs.Int("nats", 4222, "NATS client port")
-	front := fs.String("front", ":1884", "MQTT 5 front-end listen address")
+	front := fs.String("front", "127.0.0.1:1884", "MQTT 5 harness loopback listen address")
 	open := fs.Bool("open", false, "admit any client to any topic (conformance runs only)")
 	recvMax := fs.Int("receive-max", 256, "front-end Receive Maximum")
 	failClosed := fs.Bool("failclosed", false, "declare the gateway's $MQTT_msgs store fail-closed, as mqttFailClosed does")
 	_ = fs.Parse(args)
+	host, _, err := net.SplitHostPort(*front)
+	must(err)
+	if ip := net.ParseIP(host); ip == nil || !ip.IsLoopback() {
+		must(fmt.Errorf("MQTT 5 harness requires a loopback listen address"))
+	}
+	if *recvMax < 1 || *recvMax > 256 {
+		must(fmt.Errorf("receive-max must be between 1 and 256"))
+	}
 	_ = os.MkdirAll(*dir, 0o755)
 	b, err := rig.Start(rig.Options{Dir: *dir, MQTTPort: *mqttPort, ClientPort: *natsPort}, benchApi{})
 	must(err)
 	defer b.Close()
-	capture, err := b.CaptureStream()
+	capture, err := b.CaptureStream(4 << 30)
 	must(err)
 	if *failClosed {
 		// The gateway's message store declared the way event-sources declares it with
@@ -114,7 +122,8 @@ func serve(args []string) {
 	}
 	fnc, err := b.FrontendConn()
 	must(err)
-	var auth frontend.Authorizer = &frontend.CalloutAuthorizer{NC: fnc, IssuerPublic: b.Creds.IssuerPublic, Account: "APP"}
+	defer fnc.Close()
+	var auth frontend.Authorizer = b.Authorizer(fnc)
 	if *open {
 		auth = openAuth{}
 	}
@@ -137,8 +146,9 @@ func serve(args []string) {
 			return
 		case <-t.C:
 			st := &srv.Stats
-			fmt.Printf("stats connects=%d refused=%d pub1=%d acked=%d ackFailed=%d denied=%d\n", st.Connects.Load(),
-				st.Refused.Load(), st.Published1.Load(), st.Acked.Load(), st.AckFailed.Load(), st.Denied.Load())
+			fmt.Printf("stats connects=%d refused=%d pub1=%d acked=%d ackFailed=%d denied=%d downlinkTooLarge=%d downlinkQueueFull=%d\n",
+				st.Connects.Load(), st.Refused.Load(), st.Published1.Load(), st.Acked.Load(),
+				st.AckFailed.Load(), st.Denied.Load(), st.DownlinkTooLarge.Load(), st.DownlinkQueueFull.Load())
 		}
 	}
 }
