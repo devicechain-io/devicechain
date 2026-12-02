@@ -6,13 +6,17 @@ package processor
 import (
 	"context"
 	"errors"
+	"testing"
+	"time"
+
 	emtest "github.com/devicechain-io/dc-event-management/test"
 	"github.com/devicechain-io/dc-microservice/core"
+	"github.com/devicechain-io/dc-microservice/eventtype"
 	"github.com/devicechain-io/dc-microservice/messaging"
 	"github.com/devicechain-io/dc-microservice/resolvedevent"
 	"github.com/devicechain-io/dc-microservice/test/msgtest"
 	"github.com/stretchr/testify/require"
-	"testing"
+	"google.golang.org/protobuf/proto"
 )
 
 // The two ways an event-management failure is reported to the failed-events subject
@@ -117,4 +121,65 @@ func TestEncodableFailedEventIsPublishedWithItsPayload(t *testing.T) {
 	decoded, err := resolvedevent.UnmarshalFailedEvent(sent.Value)
 	require.NoError(t, err, "what is published must decode as a failed event")
 	require.Equal(t, "message could not be parsed", decoded.Message)
+}
+
+func TestPersistenceFailureProvenance(t *testing.T) {
+	authenticated, unauthenticated := true, false
+	for _, tc := range []struct {
+		name   string
+		reason resolvedevent.FailureReason
+		auth   *bool
+		tenant string
+		device string
+	}{
+		{"deterministic", resolvedevent.FailureReason_Invalid, &authenticated, "tenant1", "verified"},
+		{"exhausted", resolvedevent.FailureReason_ApiCallFailed, &authenticated, "tenant1", "verified"},
+		{"legacy authentication mode", resolvedevent.FailureReason_ApiCallFailed, &unauthenticated, "", ""},
+		{"older resolved writer", resolvedevent.FailureReason_ApiCallFailed, nil, "", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			eproc, writer := newFailedEventProcessor(t)
+			now := time.Now()
+			event := resolvedevent.ResolvedEvent{
+				SourceDeviceToken: "verified", SenderAuthenticated: tc.auth,
+				OccurredTime: now, ProcessedTime: now, EventType: eventtype.Measurement,
+				Payload: &resolvedevent.ResolvedMeasurementsPayload{},
+			}
+			eproc.OnFailedEvent("tenant1", uint(tc.reason), event, errors.New("insert failed"), "", "")
+			eproc.ProcessFailedEvent(context.Background())
+			require.Len(t, writer.messages, 1)
+			rec, err := ParseFailedRecord(writer.messages[0].Value)
+			require.NoError(t, err)
+			require.EqualValues(t, tc.reason, rec.Reason)
+			if tc.auth == nil {
+				require.Nil(t, rec.Provenance)
+				return
+			}
+			require.NotNil(t, rec.Provenance)
+			require.Equal(t, *tc.auth, rec.Provenance.Authenticated)
+			require.Equal(t, resolvedevent.FailureStage_PERSISTENCE, rec.Provenance.Stage)
+			require.Equal(t, tc.tenant, rec.Provenance.TenantId)
+			require.Equal(t, tc.device, rec.Provenance.DeviceToken)
+		})
+	}
+}
+
+func TestUnparseableResolvedPayloadCannotAuthenticateAFailure(t *testing.T) {
+	eproc, writer := newFailedEventProcessor(t)
+	authenticated := true
+	body, err := proto.Marshal(&resolvedevent.PResolvedEvent{
+		SourceDeviceToken: "claimed", SenderAuthenticated: &authenticated,
+	})
+	require.NoError(t, err)
+	_, err = resolvedevent.UnmarshalResolvedEvent(body)
+	require.Error(t, err, "the envelope has no required timestamps")
+	eproc.OnInvalidEvent(err, messaging.Message{Subject: "inst.tenant1.resolved-events", Value: body})
+	eproc.ProcessFailedEvent(context.Background())
+	require.Len(t, writer.messages, 1)
+	rec, err := ParseFailedRecord(writer.messages[0].Value)
+	require.NoError(t, err)
+	require.NotNil(t, rec.Provenance)
+	require.False(t, rec.Provenance.Authenticated)
+	require.Equal(t, resolvedevent.FailureStage_PRE_AUTH, rec.Provenance.Stage)
+	require.Empty(t, rec.Provenance.DeviceToken)
 }

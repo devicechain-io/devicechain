@@ -137,6 +137,9 @@ func TestAnUnknownTokenProducesAQueryableRow(t *testing.T) {
 	assert.Equal(t, base, got.OccurredTime.UTC(), "dated by the broker's append time")
 	assert.Equal(t, "device-management", got.SourceArea)
 	assert.Equal(t, "no such device", got.Error)
+	assert.Nil(t, got.Authenticated, "a v1.11-shaped record must retain unknown provenance")
+	assert.Nil(t, got.FailureStage)
+	assert.Nil(t, got.AuthenticatedDeviceToken)
 	assert.EqualValues(t, 1, testutil.ToFloat64(ix.Metrics.recorded.WithLabelValues("device-management", "device_not_found")))
 
 	// Negative control: a different reason finds nothing, and another tenant finds nothing.
@@ -145,6 +148,41 @@ func TestAnUnknownTokenProducesAQueryableRow(t *testing.T) {
 	require.NoError(t, err)
 	assert.Empty(t, res.Results)
 	assert.Empty(t, rowsFor(t, store, "someone-else"))
+}
+
+func TestFailedEventIndexUsesOnlyTheOuterProvenance(t *testing.T) {
+	store := newFailedStore(t)
+	ix := newIndexer(t, store)
+	legacy := record(t, int32(resolvedevent.FailureReason_DecodeFailed), "claimed")
+	var envelope resolvedevent.PFailedEvent
+	require.NoError(t, proto.Unmarshal(legacy, &envelope))
+	envelope.Provenance = &resolvedevent.PFailureProvenance{
+		Authenticated: true,
+		Stage:         resolvedevent.FailureStage_POST_AUTH_DECODE,
+		TenantId:      "acme",
+		DeviceToken:   "verified",
+	}
+	wire, err := proto.Marshal(&envelope)
+	require.NoError(t, err)
+	feed(ix, failedSubject, wire, 1, base, 1)
+
+	envelope.Provenance.TenantId = "another-tenant"
+	wire, err = proto.Marshal(&envelope)
+	require.NoError(t, err)
+	feed(ix, failedSubject, wire, 2, base.Add(time.Second), 1)
+	feed(ix, failedSubject, legacy, 3, base.Add(2*time.Second), 1)
+
+	rows := rowsFor(t, store, "acme")
+	require.Len(t, rows, 3)
+	require.Nil(t, rows[0].Authenticated, "legacy record")
+	require.Nil(t, rows[1].Authenticated, "mismatched provenance tenant")
+	require.NotNil(t, rows[2].Authenticated)
+	require.True(t, *rows[2].Authenticated)
+	require.NotNil(t, rows[2].FailureStage)
+	require.EqualValues(t, resolvedevent.FailureStage_POST_AUTH_DECODE, *rows[2].FailureStage)
+	require.Equal(t, "claimed", rows[2].DeviceToken)
+	require.NotNil(t, rows[2].AuthenticatedDeviceToken)
+	require.Equal(t, "verified", *rows[2].AuthenticatedDeviceToken)
 }
 
 // 🔴 THE FLOOD BOUND. A misconfigured fleet's 1,000 unauthenticated events a second, for a

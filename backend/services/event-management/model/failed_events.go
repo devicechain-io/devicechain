@@ -94,6 +94,11 @@ type FailedEventRecord struct {
 	// stream retention will ever produce an original for those, which is a different statement
 	// from "the stream has rolled past it". No gorm default: a default would turn false into true.
 	PayloadRetained bool `gorm:"not null"`
+	// Provenance columns are nullable for records from older writers. For authenticated
+	// records the index validates the stamped tenant against TenantId before storing it.
+	Authenticated            *bool
+	FailureStage             *int32
+	AuthenticatedDeviceToken *string `gorm:"type:varchar(128)"`
 	// Suppressed counts records the flood bound folded into this row instead of adding one.
 	Suppressed int64 `gorm:"not null"`
 }

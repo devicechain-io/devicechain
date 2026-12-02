@@ -229,11 +229,14 @@ func (p *ResolvedStateChangePayload) Claim() (presence.Claim, bool) {
 // The source device is carried as its stable per-tenant token (ADR-044): the
 // numeric row id accompanies it as the incarnation, distinguishing reused tokens.
 type ResolvedEvent struct {
-	Source            string
-	AltId             *string
-	DeviceIncarnation uint64
-	SourceDeviceToken string
-	Anchors           []ResolvedAnchor
+	// SenderAuthenticated is set by device-management on resolution. Nil means the
+	// producer did not record an authentication decision.
+	SenderAuthenticated *bool
+	Source              string
+	AltId               *string
+	DeviceIncarnation   uint64
+	SourceDeviceToken   string
+	Anchors             []ResolvedAnchor
 	// DeviceTypeToken and ProfileVersionToken denormalize the device's rule-scoping
 	// identity at resolve time (ADR-051): the device-type token and a
 	// "{profileToken}@{version}" token naming the active published profile version
@@ -319,11 +322,12 @@ type ResolvedAnchor struct {
 
 // Captures failure information for events that could not be processed.
 type FailedEvent struct {
-	Reason  uint
-	Service string
-	Message string
-	Error   string
-	Payload []byte
+	Reason     uint
+	Service    string
+	Message    string
+	Error      string
+	Payload    []byte
+	Provenance *PFailureProvenance
 }
 
 // Create a new FailedEvent.

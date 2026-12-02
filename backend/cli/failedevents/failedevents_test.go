@@ -24,6 +24,31 @@ type scriptedClient struct {
 	err    error
 }
 
+func TestProvenanceColumnDistinguishesUnknownFromUnauthenticated(t *testing.T) {
+	client := &scriptedClient{bodies: []string{`{"failedEvents":{"results":[
+		{"id":"legacy","reason":"DEVICE_NOT_FOUND","provenance":null},
+		{"id":"refused","reason":"UNAUTHENTICATED","provenance":{"authenticated":false,"stage":"PRE_AUTH"}},
+		{"id":"decoded","reason":"DECODE_FAILED","provenance":{"authenticated":true,"stage":"POST_AUTH_DECODE"}}
+	],"pagination":{"totalRecords":3}}}`}}
+	opts := Options{Limit: 3, ShowProvenance: true}
+	list, err := List(context.Background(), client, opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out strings.Builder
+	PrintList(&out, opts, list)
+	lines := strings.Split(out.String(), "\n")
+	if len(lines) < 4 || !strings.Contains(lines[0], "AUTHENTICATION") {
+		t.Fatalf("expected an authentication column and three records, got:\n%s", out.String())
+	}
+	for i, want := range []string{"unknown", "unauthenticated", "authenticated"} {
+		fields := strings.Fields(lines[i+1])
+		if len(fields) == 0 || fields[len(fields)-1] != want {
+			t.Fatalf("record %d should show %q, got:\n%s", i+1, want, out.String())
+		}
+	}
+}
+
 func (c *scriptedClient) Query(_ context.Context, _ string, _ string, variables map[string]any, out any) error {
 	if c.err != nil {
 		return c.err

@@ -74,6 +74,7 @@ const (
 	resolvedProcessed            = protowire.Number(18)
 	resolvedGatewayToken         = protowire.Number(19)
 	resolvedDeviceIncarnation    = protowire.Number(20)
+	resolvedSenderAuthenticated  = protowire.Number(21)
 
 	anchorType           = protowire.Number(1)
 	anchorToken          = protowire.Number(2)
@@ -277,6 +278,10 @@ func marshalResolvedEvent(event *ResolvedEvent, format eventtime.WireFormat) ([]
 	out = processed.appendCount(out, resolvedProcessed)
 	out = appendString(out, resolvedGatewayToken, event.GatewayToken)
 	out = appendUint(out, resolvedDeviceIncarnation, event.DeviceIncarnation)
+	if event.SenderAuthenticated != nil {
+		out = protowire.AppendTag(out, resolvedSenderAuthenticated, protowire.VarintType)
+		out = protowire.AppendVarint(out, boolVarint(*event.SenderAuthenticated))
+	}
 
 	// The sizing and writing passes read the same event, so they agree unless it changed
 	// between them, which only a caller mutating it concurrently could do. That is a
@@ -322,6 +327,9 @@ func sizeResolvedEnvelope(event *ResolvedEvent, occurred, processed wireInstant)
 		disabledSize(event.SourceDeviceDisabled)
 	if event.DeviceIncarnation != 0 {
 		size += 2 + protowire.SizeVarint(event.DeviceIncarnation)
+	}
+	if event.SenderAuthenticated != nil {
+		size += protowire.SizeTag(resolvedSenderAuthenticated) + 1
 	}
 	return size, nil
 }

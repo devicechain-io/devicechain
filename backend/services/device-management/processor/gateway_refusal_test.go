@@ -218,10 +218,11 @@ func (r *recordedNotices) Notice(tenant, gateway string, n messaging.GatewayNoti
 
 // failedRecord is what the dead-letter path was handed.
 type failedRecord struct {
-	tenant string
-	reason uint
-	event  esmodel.UnresolvedEvent
-	err    error
+	tenant     string
+	reason     uint
+	event      esmodel.UnresolvedEvent
+	err        error
+	provenance *resolvedevent.PFailureProvenance
 }
 
 // processOne drives ONE delivery through the real Process loop, the path that settles, counts,
@@ -244,9 +245,9 @@ func processOne(rig *resolveRig, event *esmodel.UnresolvedEvent, delivery int) (
 		mu.Unlock()
 		_ = m.Ack()
 	}
-	rig.rez.Failed = func(m messaging.Message, tenant string, reason uint, ev esmodel.UnresolvedEvent, e error) {
+	rig.rez.Failed = func(m messaging.Message, tenant string, reason uint, ev esmodel.UnresolvedEvent, e error, provenance *resolvedevent.PFailureProvenance) {
 		mu.Lock()
-		failed = append(failed, failedRecord{tenant, reason, ev, e})
+		failed = append(failed, failedRecord{tenant, reason, ev, e, provenance})
 		mu.Unlock()
 		_ = m.Ack()
 	}
@@ -279,6 +280,7 @@ func TestARefusedGatewayEventIsRecordedCountedAndAnnounced(t *testing.T) {
 	rec := failed[0]
 	require.Equal(t, "acme", rec.tenant)
 	require.Equal(t, uint(resolvedevent.FailureReason_NotGatewayChild), rec.reason)
+	requirePreAuthFailure(t, rec.provenance)
 	require.ErrorIs(t, rec.err, ErrNotGatewayChild)
 	require.Equal(t, "dev", rec.event.Device, "the record names the device the gateway claimed")
 	require.Equal(t, "gw", rec.event.Gateway, "and the gateway that claimed it")

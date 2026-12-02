@@ -105,5 +105,6 @@ var (
 		NewMeasurementTextValueSchema(),
 		// Generation metadata lets rolling pods preserve a newer analytics surface.
 		NewAnalyticsGenerationSchema(),
+		NewFailedEventProvenanceSchema(),
 	}
 )

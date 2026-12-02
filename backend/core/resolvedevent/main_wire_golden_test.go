@@ -131,3 +131,25 @@ func TestGatewayTokenAppendsOneFieldAndNothingElseMoves(t *testing.T) {
 		require.Equal(t, "d", decoded.SourceDeviceToken, "%s: attribution stays the child", formatName)
 	}
 }
+
+func TestResolvedAuthenticationDistinguishesAbsentFromFalse(t *testing.T) {
+	event := mainWireFixtures()["bare"]
+	for _, format := range []eventtime.WireFormat{eventtime.WireLegacy, eventtime.WireCompact} {
+		event.SenderAuthenticated = nil
+		legacy, err := MarshalResolvedEventAs(event, format)
+		require.NoError(t, err)
+		old, err := UnmarshalResolvedEvent(legacy)
+		require.NoError(t, err)
+		require.Nil(t, old.SenderAuthenticated)
+
+		unauthenticated := false
+		event.SenderAuthenticated = &unauthenticated
+		current, err := MarshalResolvedEventAs(event, format)
+		require.NoError(t, err)
+		require.Equal(t, append(legacy, 0xa8, 0x01, 0x00), current, "field 21 is present even for false")
+		resolved, err := UnmarshalResolvedEvent(current)
+		require.NoError(t, err)
+		require.NotNil(t, resolved.SenderAuthenticated)
+		require.False(t, *resolved.SenderAuthenticated)
+	}
+}

@@ -157,6 +157,8 @@ func TestAnUplinkOnTheStreamIsConsumedDecodedAndStoredAsReadings(t *testing.T) {
 	re, err := resolvedevent.UnmarshalResolvedEvent(m.Data)
 	require.NoError(t, err)
 	require.Equal(t, "dev", re.SourceDeviceToken)
+	require.NotNil(t, re.SenderAuthenticated)
+	require.True(t, *re.SenderAuthenticated)
 	p := re.Payload.(*resolvedevent.ResolvedMeasurementsPayload)
 	require.Len(t, p.Entries, 1)
 	require.Len(t, p.Entries[0].Entries, 1)
@@ -184,6 +186,7 @@ func TestABrokenDecoderEndsInOneDecodeFailedRecordAndNoRedelivery(t *testing.T) 
 	require.Equal(t, uint(resolvedevent.FailureReason_DecodeFailed), fe.Reason, fe.Error)
 	require.Contains(t, fe.Error, "decode_failed: eval_error")
 	require.NotEmpty(t, fe.Payload, "the record archives the uplink, frame included")
+	requireFailureProvenance(t, m.Data, true, "POST_AUTH_DECODE", "acme", "dev")
 
 	require.Eventually(t, func() bool {
 		ci := e.consumerInfo(streams.IntegrationUplinks, "device-management")

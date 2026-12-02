@@ -138,12 +138,18 @@ func TestABrokerAssertedDeviceUplinkNeedsNoCredentialWhenAuthIsRequired(t *testi
 // uplink for an integration, which does flatten.
 func TestADeviceUplinkForATypeWithoutADecoderFailsNoDecoder(t *testing.T) {
 	d := newDecodeRig(t) // the profile has no decoder
-	results, reason, err := d.rez.ResolveEvent(withUplinkStream(d.ctx), d.deviceUplink(&esmodel.UnresolvedIntegrationUplinkPayload{
-		Json: []byte(`{"temp":20.5}`), MaxReadings: 2}))
+	ev := d.deviceUplink(&esmodel.UnresolvedIntegrationUplinkPayload{Json: []byte(`{"temp":20.5}`), MaxReadings: 2})
+	ev.BrokerAsserted = true
+	provenance := &resolvedevent.PFailureProvenance{Stage: resolvedevent.FailureStage_PRE_AUTH}
+	results, reason, err := d.rez.resolveEvent(withUplinkStream(d.ctx), ev, provenance)
 	require.Error(t, err)
 	require.Empty(t, results)
 	require.ErrorIs(t, err, ErrDecodeFailed)
 	assert.Equal(t, uint(resolvedevent.FailureReason_DecodeFailed), reason)
+	require.True(t, provenance.Authenticated)
+	require.Equal(t, resolvedevent.FailureStage_POST_AUTH_DECODE, provenance.Stage)
+	require.Equal(t, "acme", provenance.TenantId)
+	require.Equal(t, "dev", provenance.DeviceToken)
 	assert.Contains(t, err.Error(), "decode_failed: no_decoder")
 	assert.Equal(t, 1.0, resultOf(d.metrics, "no_decoder"))
 	require.Len(t, d.obs.all(), 1)

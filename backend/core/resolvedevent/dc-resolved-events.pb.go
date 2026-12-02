@@ -93,15 +93,76 @@ func (FailureReason) EnumDescriptor() ([]byte, []int) {
 	return file_resolvedevent_dc_resolved_events_proto_rawDescGZIP(), []int{0}
 }
 
+type FailureStage int32
+
+const (
+	FailureStage_FAILURE_STAGE_UNSPECIFIED FailureStage = 0
+	FailureStage_PRE_AUTH                  FailureStage = 1
+	FailureStage_POST_AUTH_DECODE          FailureStage = 2
+	FailureStage_POST_AUTH_RESOLVE         FailureStage = 3
+	FailureStage_PERSISTENCE               FailureStage = 4
+	FailureStage_RESOLVE_WITHOUT_AUTH      FailureStage = 5
+)
+
+// Enum value maps for FailureStage.
+var (
+	FailureStage_name = map[int32]string{
+		0: "FAILURE_STAGE_UNSPECIFIED",
+		1: "PRE_AUTH",
+		2: "POST_AUTH_DECODE",
+		3: "POST_AUTH_RESOLVE",
+		4: "PERSISTENCE",
+		5: "RESOLVE_WITHOUT_AUTH",
+	}
+	FailureStage_value = map[string]int32{
+		"FAILURE_STAGE_UNSPECIFIED": 0,
+		"PRE_AUTH":                  1,
+		"POST_AUTH_DECODE":          2,
+		"POST_AUTH_RESOLVE":         3,
+		"PERSISTENCE":               4,
+		"RESOLVE_WITHOUT_AUTH":      5,
+	}
+)
+
+func (x FailureStage) Enum() *FailureStage {
+	p := new(FailureStage)
+	*p = x
+	return p
+}
+
+func (x FailureStage) String() string {
+	return protoimpl.X.EnumStringOf(x.Descriptor(), protoreflect.EnumNumber(x))
+}
+
+func (FailureStage) Descriptor() protoreflect.EnumDescriptor {
+	return file_resolvedevent_dc_resolved_events_proto_enumTypes[1].Descriptor()
+}
+
+func (FailureStage) Type() protoreflect.EnumType {
+	return &file_resolvedevent_dc_resolved_events_proto_enumTypes[1]
+}
+
+func (x FailureStage) Number() protoreflect.EnumNumber {
+	return protoreflect.EnumNumber(x)
+}
+
+// Deprecated: Use FailureStage.Descriptor instead.
+func (FailureStage) EnumDescriptor() ([]byte, []int) {
+	return file_resolvedevent_dc_resolved_events_proto_rawDescGZIP(), []int{1}
+}
+
 // *
 // Event that could not be processed.
 type PFailedEvent struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Reason        FailureReason          `protobuf:"varint,1,opt,name=reason,proto3,enum=io.devicechain.devicemanagement.FailureReason" json:"reason,omitempty"`
-	Service       string                 `protobuf:"bytes,2,opt,name=service,proto3" json:"service,omitempty"`
-	Message       string                 `protobuf:"bytes,3,opt,name=message,proto3" json:"message,omitempty"`
-	Error         string                 `protobuf:"bytes,4,opt,name=error,proto3" json:"error,omitempty"`
-	Payload       []byte                 `protobuf:"bytes,5,opt,name=payload,proto3" json:"payload,omitempty"`
+	state   protoimpl.MessageState `protogen:"open.v1"`
+	Reason  FailureReason          `protobuf:"varint,1,opt,name=reason,proto3,enum=io.devicechain.devicemanagement.FailureReason" json:"reason,omitempty"`
+	Service string                 `protobuf:"bytes,2,opt,name=service,proto3" json:"service,omitempty"`
+	Message string                 `protobuf:"bytes,3,opt,name=message,proto3" json:"message,omitempty"`
+	Error   string                 `protobuf:"bytes,4,opt,name=error,proto3" json:"error,omitempty"`
+	Payload []byte                 `protobuf:"bytes,5,opt,name=payload,proto3" json:"payload,omitempty"`
+	// Set by the service writing the failure, independently of the archived payload.
+	// Absent on failures written before provenance was recorded.
+	Provenance    *PFailureProvenance `protobuf:"bytes,6,opt,name=provenance,proto3" json:"provenance,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -167,6 +228,13 @@ func (x *PFailedEvent) GetError() string {
 func (x *PFailedEvent) GetPayload() []byte {
 	if x != nil {
 		return x.Payload
+	}
+	return nil
+}
+
+func (x *PFailedEvent) GetProvenance() *PFailureProvenance {
+	if x != nil {
+		return x.Provenance
 	}
 	return nil
 }
@@ -382,8 +450,11 @@ type PResolvedEvent struct {
 	// the deleted device's data from its successor's. 0 means unknown (an event resolved before the
 	// field existed), and proto3 omits it from the wire, so such events' bytes are unchanged.
 	DeviceIncarnation uint64 `protobuf:"varint,20,opt,name=device_incarnation,json=deviceIncarnation,proto3" json:"device_incarnation,omitempty"`
-	unknownFields     protoimpl.UnknownFields
-	sizeCache         protoimpl.SizeCache
+	// Device-management's authentication decision on the trusted resolved stream.
+	// Absence means the writer did not record a decision.
+	SenderAuthenticated *bool `protobuf:"varint,21,opt,name=sender_authenticated,json=senderAuthenticated,proto3,oneof" json:"sender_authenticated,omitempty"`
+	unknownFields       protoimpl.UnknownFields
+	sizeCache           protoimpl.SizeCache
 }
 
 func (x *PResolvedEvent) Reset() {
@@ -540,6 +611,13 @@ func (x *PResolvedEvent) GetDeviceIncarnation() uint64 {
 		return x.DeviceIncarnation
 	}
 	return 0
+}
+
+func (x *PResolvedEvent) GetSenderAuthenticated() bool {
+	if x != nil && x.SenderAuthenticated != nil {
+		return *x.SenderAuthenticated
+	}
+	return false
 }
 
 // *
@@ -1260,15 +1338,87 @@ func (x *PResolvedStateChangePayload) GetExpectedSessionId() uint64 {
 
 var File_resolvedevent_dc_resolved_events_proto protoreflect.FileDescriptor
 
-const file_resolvedevent_dc_resolved_events_proto_rawDesc = "" +
-	"\n" +
-	"&resolvedevent/dc-resolved-events.proto\x12\x1fio.devicechain.devicemanagement\"\xba\x01\n" +
+type PFailureProvenance struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Authenticated bool                   `protobuf:"varint,1,opt,name=authenticated,proto3" json:"authenticated,omitempty"`
+	Stage         FailureStage           `protobuf:"varint,2,opt,name=stage,proto3,enum=io.devicechain.devicemanagement.FailureStage" json:"stage,omitempty"`
+	// The tenant from the stream context and the device resolved under the sender's
+	// authority. Both are absent when authentication was not established.
+	TenantId      string `protobuf:"bytes,3,opt,name=tenant_id,json=tenantId,proto3" json:"tenant_id,omitempty"`
+	DeviceToken   string `protobuf:"bytes,4,opt,name=device_token,json=deviceToken,proto3" json:"device_token,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *PFailureProvenance) Reset() {
+	*x = PFailureProvenance{}
+	mi := &file_resolvedevent_dc_resolved_events_proto_msgTypes[14]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *PFailureProvenance) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*PFailureProvenance) ProtoMessage() {}
+
+func (x *PFailureProvenance) ProtoReflect() protoreflect.Message {
+	mi := &file_resolvedevent_dc_resolved_events_proto_msgTypes[14]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use PFailureProvenance.ProtoReflect.Descriptor instead.
+func (*PFailureProvenance) Descriptor() ([]byte, []int) {
+	return file_resolvedevent_dc_resolved_events_proto_rawDescGZIP(), []int{14}
+}
+
+func (x *PFailureProvenance) GetAuthenticated() bool {
+	if x != nil {
+		return x.Authenticated
+	}
+	return false
+}
+
+func (x *PFailureProvenance) GetStage() FailureStage {
+	if x != nil {
+		return x.Stage
+	}
+	return FailureStage_FAILURE_STAGE_UNSPECIFIED
+}
+
+func (x *PFailureProvenance) GetTenantId() string {
+	if x != nil {
+		return x.TenantId
+	}
+	return ""
+}
+
+func (x *PFailureProvenance) GetDeviceToken() string {
+	if x != nil {
+		return x.DeviceToken
+	}
+	return ""
+}
+
+const file_resolvedevent_dc_resolved_events_proto_rawDesc = "\n" +
+	"&resolvedevent/dc-resolved-events.proto\x12\x1fio.de" +
+	"vicechain.devicemanagement\"\x8f\x02\n" +
 	"\fPFailedEvent\x12F\n" +
 	"\x06reason\x18\x01 \x01(\x0e2..io.devicechain.devicemanagement.FailureReasonR\x06reason\x12\x18\n" +
 	"\aservice\x18\x02 \x01(\tR\aservice\x12\x18\n" +
 	"\amessage\x18\x03 \x01(\tR\amessage\x12\x14\n" +
 	"\x05error\x18\x04 \x01(\tR\x05error\x12\x18\n" +
-	"\apayload\x18\x05 \x01(\fR\apayload\"\xa8\x01\n" +
+	"\apayload\x18\x05 \x01(\fR\apayload\x12S\n\nprovenance\x18\x06 \x01(\v23." +
+	"io.devicechain.devicemanagement.PFailureProven" +
+	"anceR\nprovenance\"\xa8\x01\n" +
 	"\x0fPResolvedAnchor\x12\x1f\n" +
 	"\vanchor_type\x18\x01 \x01(\tR\n" +
 	"anchorType\x12!\n" +
@@ -1278,7 +1428,7 @@ const file_resolvedevent_dc_resolved_events_proto_rawDesc = "" +
 	"\x10PScopeMembership\x12\x1f\n" +
 	"\vgroup_token\x18\x01 \x01(\tR\n" +
 	"groupToken\x12\x18\n" +
-	"\aversion\x18\x02 \x01(\x05R\aversion\"\xb9\a\n" +
+	"\aversion\x18\x02 \x01(\x05R\aversion\"\x8a\b\n" +
 	"\x0ePResolvedEvent\x12\x16\n" +
 	"\x06source\x18\x01 \x01(\tR\x06source\x12\x1a\n" +
 	"\x06alt_id\x18\x02 \x01(\tH\x00R\x05altId\x88\x01\x01\x12.\n" +
@@ -1300,14 +1450,17 @@ const file_resolvedevent_dc_resolved_events_proto_rawDesc = "" +
 	"\boccurred\x18\x11 \x01(\x10H\x04R\boccurred\x88\x01\x01\x12!\n" +
 	"\tprocessed\x18\x12 \x01(\x10H\x05R\tprocessed\x88\x01\x01\x12#\n" +
 	"\rgateway_token\x18\x13 \x01(\tR\fgatewayToken\x12-\n" +
-	"\x12device_incarnation\x18\x14 \x01(\x04R\x11deviceIncarnationB\t\n" +
+	"\x12device_incarnation\x18\x14 \x01(\x04R\x11deviceIncarnation\x126" +
+	"\n\x14sender_authenticated\x18\x15 \x01(\bH\x06R\x13senderAuthenti" +
+	"cated\x88\x01\x01B\t\n" +
 	"\a_alt_idB\x14\n" +
 	"\x12_device_type_tokenB\x18\n" +
 	"\x16_profile_version_tokenB\x0e\n" +
 	"\f_external_idB\v\n" +
 	"\t_occurredB\f\n" +
 	"\n" +
-	"_processedJ\x04\b\x05\x10\x06J\x04\b\x06\x10\aR\vtarget_typeR\ttarget_id\"\xb9\x01\n" +
+	"_processedB\x17\n\x15_sender_authenticatedJ\x04\b\x05\x10\x06J\x04\b\x06\x10" +
+	"\aR\vtarget_typeR\ttarget_id\"\xb9\x01\n" +
 	"\x1fPResolvedNewRelationshipPayload\x120\n" +
 	"\x14relationship_type_id\x18\x01 \x01(\x04R\x12relationshipTypeId\x12$\n" +
 	"\vtarget_type\x18\x02 \x01(\tH\x00R\n" +
@@ -1382,7 +1535,11 @@ const file_resolvedevent_dc_resolved_events_proto_rawDesc = "" +
 	"session_id\x18\x03 \x01(\x04R\tsessionId\x12(\n" +
 	"\roccurred_time\x18\x04 \x01(\tH\x00R\foccurredTime\x88\x01\x01\x12.\n" +
 	"\x13expected_session_id\x18\x05 \x01(\x04R\x11expectedSessionIdB\x10\n" +
-	"\x0e_occurred_time*\xbe\x01\n" +
+	"\x0e_occurred_time\"\xbf\x01\n\x12PFailureProvenance\x12$\n\rauth" +
+	"enticated\x18\x01 \x01(\bR\rauthenticated\x12C\n\x05stage\x18\x02 \x01(\x0e2" +
+	"-.io.devicechain.devicemanagement.FailureStage" +
+	"R\x05stage\x12\x1b\n\ttenant_id\x18\x03 \x01(\tR\btenantId\x12!\n\fdevice" +
+	"_token\x18\x04 \x01(\tR\vdeviceToken*\xbe\x01\n" +
 	"\rFailureReason\x12\v\n" +
 	"\aUnknown\x10\x00\x12\v\n" +
 	"\aInvalid\x10\x01\x12\x11\n" +
@@ -1392,7 +1549,12 @@ const file_resolvedevent_dc_resolved_events_proto_rawDesc = "" +
 	"\x0eDeviceDisabled\x10\x05\x12\x13\n" +
 	"\x0fNotGatewayChild\x10\x06\x12\x1c\n" +
 	"\x18IntegrationAliasMismatch\x10\a\x12\x10\n" +
-	"\fDecodeFailed\x10\bBGZEgithub.com/devicechain-io/dc-microservice/resolvedevent;resolvedeventb\x06proto3"
+	"\fDecodeFailed\x10\b*\x93\x01\n\fFailureStage\x12\x1d\n\x19FAILURE_ST" +
+	"AGE_UNSPECIFIED\x10\x00\x12\f\n\bPRE_AUTH\x10\x01\x12\x14\n\x10POST_AUTH_D" +
+	"ECODE\x10\x02\x12\x15\n\x11POST_AUTH_RESOLVE\x10\x03\x12\x0f\n\vPERSISTENCE\x10" +
+	"\x04\x12\x18\n\x14RESOLVE_WITHOUT_AUTH\x10\x05BGZEgithub.com/devi" +
+	"cechain-io/dc-microservice/resolvedevent;resol" +
+	"vedeventb\x06proto3"
 
 var (
 	file_resolvedevent_dc_resolved_events_proto_rawDescOnce sync.Once
@@ -1406,39 +1568,43 @@ func file_resolvedevent_dc_resolved_events_proto_rawDescGZIP() []byte {
 	return file_resolvedevent_dc_resolved_events_proto_rawDescData
 }
 
-var file_resolvedevent_dc_resolved_events_proto_enumTypes = make([]protoimpl.EnumInfo, 1)
-var file_resolvedevent_dc_resolved_events_proto_msgTypes = make([]protoimpl.MessageInfo, 14)
+var file_resolvedevent_dc_resolved_events_proto_enumTypes = make([]protoimpl.EnumInfo, 2)
+var file_resolvedevent_dc_resolved_events_proto_msgTypes = make([]protoimpl.MessageInfo, 15)
 var file_resolvedevent_dc_resolved_events_proto_goTypes = []any{
 	(FailureReason)(0),                      // 0: io.devicechain.devicemanagement.FailureReason
-	(*PFailedEvent)(nil),                    // 1: io.devicechain.devicemanagement.PFailedEvent
-	(*PResolvedAnchor)(nil),                 // 2: io.devicechain.devicemanagement.PResolvedAnchor
-	(*PScopeMembership)(nil),                // 3: io.devicechain.devicemanagement.PScopeMembership
-	(*PResolvedEvent)(nil),                  // 4: io.devicechain.devicemanagement.PResolvedEvent
-	(*PResolvedNewRelationshipPayload)(nil), // 5: io.devicechain.devicemanagement.PResolvedNewRelationshipPayload
-	(*PResolvedLocationEntry)(nil),          // 6: io.devicechain.devicemanagement.PResolvedLocationEntry
-	(*PResolvedLocationsPayload)(nil),       // 7: io.devicechain.devicemanagement.PResolvedLocationsPayload
-	(*PResolvedMeasurementEntry)(nil),       // 8: io.devicechain.devicemanagement.PResolvedMeasurementEntry
-	(*PResolvedMeasurementsEntry)(nil),      // 9: io.devicechain.devicemanagement.PResolvedMeasurementsEntry
-	(*PDroppedMeasurement)(nil),             // 10: io.devicechain.devicemanagement.PDroppedMeasurement
-	(*PResolvedMeasurementsPayload)(nil),    // 11: io.devicechain.devicemanagement.PResolvedMeasurementsPayload
-	(*PResolvedAlertEntry)(nil),             // 12: io.devicechain.devicemanagement.PResolvedAlertEntry
-	(*PResolvedAlertsPayload)(nil),          // 13: io.devicechain.devicemanagement.PResolvedAlertsPayload
-	(*PResolvedStateChangePayload)(nil),     // 14: io.devicechain.devicemanagement.PResolvedStateChangePayload
+	(FailureStage)(0),                       // 1: io.devicechain.devicemanagement.FailureStage
+	(*PFailedEvent)(nil),                    // 2: io.devicechain.devicemanagement.PFailedEvent
+	(*PResolvedAnchor)(nil),                 // 3: io.devicechain.devicemanagement.PResolvedAnchor
+	(*PScopeMembership)(nil),                // 4: io.devicechain.devicemanagement.PScopeMembership
+	(*PResolvedEvent)(nil),                  // 5: io.devicechain.devicemanagement.PResolvedEvent
+	(*PResolvedNewRelationshipPayload)(nil), // 6: io.devicechain.devicemanagement.PResolvedNewRelationshipPayload
+	(*PResolvedLocationEntry)(nil),          // 7: io.devicechain.devicemanagement.PResolvedLocationEntry
+	(*PResolvedLocationsPayload)(nil),       // 8: io.devicechain.devicemanagement.PResolvedLocationsPayload
+	(*PResolvedMeasurementEntry)(nil),       // 9: io.devicechain.devicemanagement.PResolvedMeasurementEntry
+	(*PResolvedMeasurementsEntry)(nil),      // 10: io.devicechain.devicemanagement.PResolvedMeasurementsEntry
+	(*PDroppedMeasurement)(nil),             // 11: io.devicechain.devicemanagement.PDroppedMeasurement
+	(*PResolvedMeasurementsPayload)(nil),    // 12: io.devicechain.devicemanagement.PResolvedMeasurementsPayload
+	(*PResolvedAlertEntry)(nil),             // 13: io.devicechain.devicemanagement.PResolvedAlertEntry
+	(*PResolvedAlertsPayload)(nil),          // 14: io.devicechain.devicemanagement.PResolvedAlertsPayload
+	(*PResolvedStateChangePayload)(nil),     // 15: io.devicechain.devicemanagement.PResolvedStateChangePayload
+	(*PFailureProvenance)(nil),              // 16: io.devicechain.devicemanagement.PFailureProvenance
 }
 var file_resolvedevent_dc_resolved_events_proto_depIdxs = []int32{
 	0,  // 0: io.devicechain.devicemanagement.PFailedEvent.reason:type_name -> io.devicechain.devicemanagement.FailureReason
-	2,  // 1: io.devicechain.devicemanagement.PResolvedEvent.anchors:type_name -> io.devicechain.devicemanagement.PResolvedAnchor
-	3,  // 2: io.devicechain.devicemanagement.PResolvedEvent.scope_memberships:type_name -> io.devicechain.devicemanagement.PScopeMembership
-	6,  // 3: io.devicechain.devicemanagement.PResolvedLocationsPayload.entries:type_name -> io.devicechain.devicemanagement.PResolvedLocationEntry
-	8,  // 4: io.devicechain.devicemanagement.PResolvedMeasurementsEntry.measurements:type_name -> io.devicechain.devicemanagement.PResolvedMeasurementEntry
-	10, // 5: io.devicechain.devicemanagement.PResolvedMeasurementsEntry.dropped:type_name -> io.devicechain.devicemanagement.PDroppedMeasurement
-	9,  // 6: io.devicechain.devicemanagement.PResolvedMeasurementsPayload.entries:type_name -> io.devicechain.devicemanagement.PResolvedMeasurementsEntry
-	12, // 7: io.devicechain.devicemanagement.PResolvedAlertsPayload.entries:type_name -> io.devicechain.devicemanagement.PResolvedAlertEntry
-	8,  // [8:8] is the sub-list for method output_type
-	8,  // [8:8] is the sub-list for method input_type
-	8,  // [8:8] is the sub-list for extension type_name
-	8,  // [8:8] is the sub-list for extension extendee
-	0,  // [0:8] is the sub-list for field type_name
+	16, // 1: io.devicechain.devicemanagement.PFailedEvent.provenance:type_name -> io.devicechain.devicemanagement.PFailureProvenance
+	3,  // 2: io.devicechain.devicemanagement.PResolvedEvent.anchors:type_name -> io.devicechain.devicemanagement.PResolvedAnchor
+	4,  // 3: io.devicechain.devicemanagement.PResolvedEvent.scope_memberships:type_name -> io.devicechain.devicemanagement.PScopeMembership
+	7,  // 4: io.devicechain.devicemanagement.PResolvedLocationsPayload.entries:type_name -> io.devicechain.devicemanagement.PResolvedLocationEntry
+	9,  // 5: io.devicechain.devicemanagement.PResolvedMeasurementsEntry.measurements:type_name -> io.devicechain.devicemanagement.PResolvedMeasurementEntry
+	11, // 6: io.devicechain.devicemanagement.PResolvedMeasurementsEntry.dropped:type_name -> io.devicechain.devicemanagement.PDroppedMeasurement
+	10, // 7: io.devicechain.devicemanagement.PResolvedMeasurementsPayload.entries:type_name -> io.devicechain.devicemanagement.PResolvedMeasurementsEntry
+	13, // 8: io.devicechain.devicemanagement.PResolvedAlertsPayload.entries:type_name -> io.devicechain.devicemanagement.PResolvedAlertEntry
+	1,  // 9: io.devicechain.devicemanagement.PFailureProvenance.stage:type_name -> io.devicechain.devicemanagement.FailureStage
+	10, // [10:10] is the sub-list for method output_type
+	10, // [10:10] is the sub-list for method input_type
+	10, // [10:10] is the sub-list for extension type_name
+	10, // [10:10] is the sub-list for extension extendee
+	0,  // [0:10] is the sub-list for field type_name
 }
 
 func init() { file_resolvedevent_dc_resolved_events_proto_init() }
@@ -1458,8 +1624,8 @@ func file_resolvedevent_dc_resolved_events_proto_init() {
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_resolvedevent_dc_resolved_events_proto_rawDesc), len(file_resolvedevent_dc_resolved_events_proto_rawDesc)),
-			NumEnums:      1,
-			NumMessages:   14,
+			NumEnums:      2,
+			NumMessages:   15,
 			NumExtensions: 0,
 			NumServices:   0,
 		},

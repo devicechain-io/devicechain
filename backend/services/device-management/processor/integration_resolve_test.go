@@ -360,6 +360,7 @@ func (suite *InboundEventsProcessorTestSuite) TestAnAliasMismatchIsCountedByTheP
 	select {
 	case item := <-suite.IP.failed:
 		assert.Equal(suite.T(), uint(resolvedevent.FailureReason_IntegrationAliasMismatch), item.event.Reason)
+		requirePreAuthFailure(suite.T(), item.event.Provenance)
 	case <-time.After(10 * time.Second):
 		suite.T().Fatal("the mismatch was not dead-lettered on its first delivery")
 	}

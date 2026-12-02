@@ -112,6 +112,7 @@ func (suite *InboundEventsProcessorTestSuite) TestDeadLetteredEventStillReportsT
 
 	assert.Equal(suite.T(), uint(resolvedevent.FailureReason_Unauthenticated), item.event.Reason,
 		"the record must still say the event was refused for failing authentication")
+	requirePreAuthFailure(suite.T(), item.event.Provenance)
 	assert.NotEmpty(suite.T(), item.event.Error, "the record must still carry the reason it failed")
 	assert.Equal(suite.T(), "tenant1", item.tenant)
 

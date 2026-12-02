@@ -737,13 +737,14 @@ func (iproc *InboundEventsProcessor) OnInvalidEvent(err error, msg messaging.Mes
 	failed := resolvedevent.NewFailedEvent(uint(resolvedevent.FailureReason_Invalid), iproc.Microservice.FunctionalArea,
 		"message could not be parsed; payload not retained ("+locator+")", err, nil)
 	failed.Error = bounded
+	failed.Provenance = &resolvedevent.PFailureProvenance{Stage: resolvedevent.FailureStage_PRE_AUTH}
 	iproc.failed <- failedItem{tenant: tenant, event: *failed, src: msg, correlation: msg.CorrelationID()}
 }
 
 // Called when an event can not be resolved. src is the inbound message, acked once the
 // failed-event record is stored; its correlation id is carried onto that record for
 // traceability (E15).
-func (iproc *InboundEventsProcessor) OnUnresolvedEvent(src messaging.Message, tenant string, reason uint, unrez esmodel.UnresolvedEvent, rezerr error) {
+func (iproc *InboundEventsProcessor) OnUnresolvedEvent(src messaging.Message, tenant string, reason uint, unrez esmodel.UnresolvedEvent, rezerr error, provenance *resolvedevent.PFailureProvenance) {
 	correlation := src.CorrelationID()
 	// Drop the presented credential before the event is archived. The dead-letter
 	// record is durable — it outlives the request by the stream's retention and is
@@ -785,6 +786,7 @@ func (iproc *InboundEventsProcessor) OnUnresolvedEvent(src messaging.Message, te
 			Msg("event could not be resolved; dead-lettering")
 		failed := resolvedevent.NewFailedEvent(reason, iproc.Microservice.FunctionalArea,
 			"event could not be resolved", rezerr, bytes)
+		failed.Provenance = provenance
 		iproc.failed <- failedItem{tenant: tenant, event: *failed, src: src, correlation: correlation}
 	}
 }

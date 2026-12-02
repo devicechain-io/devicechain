@@ -730,6 +730,32 @@ type FailedEvent {
     overflow: Boolean!
     """Whether the original event was kept and is still held on the failure stream; see FailedEventPayloadStatus."""
     payloadStatus: FailedEventPayloadStatus!
+    """The platform's authentication decision. Null when provenance is unknown."""
+    provenance: FailedEventProvenance
+}
+
+"""The stage where the platform failed to process the event."""
+enum FailedEventStage {
+    """The platform had yet to establish the sender's authority for the event."""
+    PRE_AUTH
+    """A decoder refused input after the platform established the sender's authority."""
+    POST_AUTH_DECODE
+    """Resolution failed after the platform established the sender's authority."""
+    POST_AUTH_RESOLVE
+    """Legacy token-only resolution failed after the device lookup."""
+    RESOLVE_WITHOUT_AUTH
+    """The resolved event reached event persistence."""
+    PERSISTENCE
+}
+
+"""Authentication provenance recorded by the platform for this failure."""
+type FailedEventProvenance {
+    authenticated: Boolean!
+    stage: FailedEventStage!
+    """The authenticated tenant. Null when authentication was not established."""
+    tenantId: String
+    """The device resolved under the sender's authority. Null when authentication was not established."""
+    deviceToken: String
 }
 
 """One page of failed-event records."""

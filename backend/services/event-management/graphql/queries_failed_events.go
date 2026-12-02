@@ -287,6 +287,38 @@ func (r *FailedEventResolver) PayloadStatus() string {
 	return payloadStatusOf(r.W, r.M.RecordSeq, r.M.PayloadRetained)
 }
 
+func (r *FailedEventResolver) Provenance() *FailedEventProvenanceResolver {
+	if r.M.Authenticated == nil || r.M.FailureStage == nil {
+		return nil
+	}
+	stage := resolvedevent.FailureStage(*r.M.FailureStage)
+	switch stage {
+	case resolvedevent.FailureStage_PRE_AUTH, resolvedevent.FailureStage_POST_AUTH_DECODE,
+		resolvedevent.FailureStage_POST_AUTH_RESOLVE, resolvedevent.FailureStage_RESOLVE_WITHOUT_AUTH,
+		resolvedevent.FailureStage_PERSISTENCE:
+	default:
+		return nil
+	}
+	p := &FailedEventProvenanceResolver{authenticated: *r.M.Authenticated, stage: stage.String()}
+	if p.authenticated {
+		p.tenantID = &r.M.TenantId
+		p.deviceToken = r.M.AuthenticatedDeviceToken
+	}
+	return p
+}
+
+type FailedEventProvenanceResolver struct {
+	authenticated bool
+	stage         string
+	tenantID      *string
+	deviceToken   *string
+}
+
+func (r *FailedEventProvenanceResolver) Authenticated() bool  { return r.authenticated }
+func (r *FailedEventProvenanceResolver) Stage() string        { return r.stage }
+func (r *FailedEventProvenanceResolver) TenantID() *string    { return r.tenantID }
+func (r *FailedEventProvenanceResolver) DeviceToken() *string { return r.deviceToken }
+
 // ID is the row's opaque identity. The record's stream position is not served: it is a position
 // on a stream shared by every tenant.
 func (r *FailedEventResolver) ID() gql.ID { return gql.ID(r.M.RowID) }

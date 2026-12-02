@@ -54,7 +54,8 @@ func TestFailedEventsQueryIsTenantAdminOnly(t *testing.T) {
 	schema := gqlcore.MustParseSchema(SchemaContent, &SchemaResolver{})
 
 	const q = `query { failedEvents(criteria: {pageNumber: 1, pageSize: 10, reason: DEVICE_NOT_FOUND}) {
-		results { id reason reasonCode deviceToken error suppressed overflow payloadStatus }
+		results { id reason reasonCode deviceToken error suppressed overflow payloadStatus
+			provenance { authenticated stage tenantId deviceToken } }
 		pagination { totalRecords } } }`
 	run := func(ctx context.Context) (rows []map[string]interface{}, codes []string) {
 		resp := schema.Exec(ctx, q, "", nil)
@@ -82,6 +83,8 @@ func TestFailedEventsQueryIsTenantAdminOnly(t *testing.T) {
 	assert.Equal(t, "DEVICE_NOT_FOUND", rows[0]["reason"])
 	assert.EqualValues(t, 3, rows[0]["reasonCode"])
 	assert.Equal(t, "ghost-1", rows[0]["deviceToken"])
+	assert.Contains(t, rows[0], "provenance")
+	assert.Nil(t, rows[0]["provenance"], "legacy rows have unknown authentication provenance")
 	assert.Equal(t, "UNKNOWN", rows[0]["payloadStatus"], "no broker was asked, so neither held nor gone is claimed")
 
 	// Negative controls.
@@ -122,6 +125,32 @@ func TestSummaryAndCountAreAuthorizedToo(t *testing.T) {
 		bad := schema.Exec(admin, q, "", map[string]interface{}{"s": "yesterday"})
 		assert.NotEmpty(t, bad.Errors, "a since that is not RFC 3339 is refused")
 	}
+}
+
+func TestFailedEventsServesTheRecordedAuthenticationDecision(t *testing.T) {
+	api := failedEventsApi(t)
+	admin := scopedCtx(api, "acme", nil, string(auth.DeviceWrite))
+	at := time.Now().UTC().Add(-time.Minute)
+	authenticated, refused := true, false
+	decode, preAuth := int32(resolvedevent.FailureStage_POST_AUTH_DECODE), int32(resolvedevent.FailureStage_PRE_AUTH)
+	verified := "verified-device"
+	for _, row := range []*model.FailedEventRecord{
+		{OccurredTime: at, RecordSeq: 1, Authenticated: &authenticated, FailureStage: &decode,
+			AuthenticatedDeviceToken: &verified, DeviceToken: "claimed-device"},
+		{OccurredTime: at, RecordSeq: 2, Authenticated: &refused, FailureStage: &preAuth},
+	} {
+		_, err := api.InsertFailedEventRecord(admin, row)
+		require.NoError(t, err)
+	}
+
+	schema := gqlcore.MustParseSchema(SchemaContent, &SchemaResolver{})
+	resp := schema.Exec(admin, `query { failedEvents(criteria: {pageNumber: 1, pageSize: 10}) {
+		results { provenance { authenticated stage tenantId deviceToken } } } }`, "", nil)
+	require.Empty(t, resp.Errors)
+	assert.JSONEq(t, `{"failedEvents":{"results":[
+		{"provenance":{"authenticated":false,"stage":"PRE_AUTH","tenantId":null,"deviceToken":null}},
+		{"provenance":{"authenticated":true,"stage":"POST_AUTH_DECODE","tenantId":"acme","deviceToken":"verified-device"}}
+	]}}`, string(resp.Data))
 }
 
 // A reason this build does not name is served as UNKNOWN WITH ITS NUMBER, never as a neighbour.

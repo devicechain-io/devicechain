@@ -187,7 +187,10 @@ CREATE TABLE "event-management".failed_event_records (
  error character varying(512) DEFAULT ''::character varying NOT NULL,
  correlation character varying(128) DEFAULT ''::character varying NOT NULL,
  payload_retained boolean NOT NULL,
- suppressed bigint DEFAULT 0 NOT NULL
+ suppressed bigint DEFAULT 0 NOT NULL,
+ authenticated boolean,
+ failure_stage integer,
+ authenticated_device_token character varying(128)
 );
 CREATE TABLE "event-management".location_events (
  tenant_id character varying(128) NOT NULL,

@@ -12,6 +12,7 @@ import (
 	"github.com/devicechain-io/dc-event-management/model"
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/messaging"
+	"github.com/devicechain-io/dc-microservice/resolvedevent"
 	"github.com/devicechain-io/dc-microservice/storehold"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/rs/zerolog/log"
@@ -288,10 +289,40 @@ func (ix *FailedEventsIndexer) index(ctx context.Context, tenant string, rec *Fa
 		row.EventType = nil
 		row.PayloadRetained = false
 		row.Error = "further records for this reason were not itemized; they are counted here"
+	} else {
+		indexProvenance(row, rec.Provenance, tenant)
 	}
 	if _, err := ix.Store.InsertFailedEventRecord(ctx, row); err != nil {
 		return d.Verdict, err
 	}
 	ix.Gate.Admitted(d, seq, at)
 	return d.Verdict, nil
+}
+
+func indexProvenance(row *model.FailedEventRecord, p *resolvedevent.PFailureProvenance, tenant string) {
+	if p == nil {
+		return
+	}
+	switch p.Stage {
+	case resolvedevent.FailureStage_PRE_AUTH, resolvedevent.FailureStage_RESOLVE_WITHOUT_AUTH:
+		if p.Authenticated {
+			return
+		}
+	case resolvedevent.FailureStage_POST_AUTH_DECODE, resolvedevent.FailureStage_POST_AUTH_RESOLVE:
+		if !p.Authenticated {
+			return
+		}
+	case resolvedevent.FailureStage_PERSISTENCE:
+	default:
+		return
+	}
+	if p.Authenticated {
+		if p.TenantId != tenant || p.DeviceToken == "" || model.SanitizeFailedEventText(p.DeviceToken, 128) != p.DeviceToken {
+			return
+		}
+		row.AuthenticatedDeviceToken = &p.DeviceToken
+	}
+	stage := int32(p.Stage)
+	row.Authenticated = &p.Authenticated
+	row.FailureStage = &stage
 }

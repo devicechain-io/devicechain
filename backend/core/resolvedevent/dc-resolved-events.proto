@@ -38,6 +38,9 @@ message PFailedEvent {
     string message = 3;
     string error = 4;
     bytes payload = 5;
+    // Set by the service writing the failure, independently of the archived payload.
+    // Absent on failures written before provenance was recorded.
+    PFailureProvenance provenance = 6;
 }
 
 /**
@@ -150,6 +153,9 @@ message PScopeMembership {
 	// the deleted device's data from its successor's. 0 means unknown (an event resolved before the
 	// field existed), and proto3 omits it from the wire, so such events' bytes are unchanged.
 	uint64 device_incarnation = 20;
+	// Device-management's authentication decision on the trusted resolved stream.
+	// Absence means the writer did not record a decision.
+	optional bool sender_authenticated = 21;
 }
 
 /**
@@ -280,4 +286,22 @@ message PResolvedStateChangePayload {
     // the producer made no claim. Appended as a NEW field number so an event already on
     // the resolved-events stream, written before this field existed, still decodes.
     uint64 expected_session_id = 5;
+}
+
+enum FailureStage {
+    FAILURE_STAGE_UNSPECIFIED = 0;
+    PRE_AUTH = 1;
+    POST_AUTH_DECODE = 2;
+    POST_AUTH_RESOLVE = 3;
+    PERSISTENCE = 4;
+    RESOLVE_WITHOUT_AUTH = 5;
+}
+
+message PFailureProvenance {
+    bool authenticated = 1;
+    FailureStage stage = 2;
+    // The tenant from the stream context and the device resolved under the sender's
+    // authority. Both are absent when authentication was not established.
+    string tenant_id = 3;
+    string device_token = 4;
 }

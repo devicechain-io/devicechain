@@ -55,7 +55,7 @@ type EventResolver struct {
 	// then on, exactly as Invalid does. The message also supplies the correlation id
 	// the outbound failed event is stamped with, so it stays traceable end to end
 	// (ADR-022 review E15).
-	Failed func(messaging.Message, string, uint, esmodel.UnresolvedEvent, error)
+	Failed func(messaging.Message, string, uint, esmodel.UnresolvedEvent, error, *resolvedevent.PFailureProvenance)
 	// splitOut republishes a retrying member of an event envelope alone, in the legacy shape,
 	// and reports whether it was stored (the pool sets it to the processor's). Nil, or false,
 	// leaves the member unacked, which redelivers its envelope whole.
@@ -182,7 +182,7 @@ func NewEventResolver(workerId int, api model.DeviceManagementApi, authMode stri
 	unrez <-chan messaging.Message,
 	invalid func(error, messaging.Message),
 	resolved func(messaging.Message, string, []EventResolutionResults),
-	failed func(messaging.Message, string, uint, esmodel.UnresolvedEvent, error),
+	failed func(messaging.Message, string, uint, esmodel.UnresolvedEvent, error, *resolvedevent.PFailureProvenance),
 	metrics *core.ProcessorMetrics,
 	locationMemo *undeclaredLocationMemo) *EventResolver {
 	if locationMemo == nil {
@@ -1318,32 +1318,32 @@ func transportAuthenticatedBypass(unrez *esmodel.UnresolvedEvent) bool {
 // When a credential authenticates, the resolved device is authoritative: a
 // self-asserted token naming a different device is rejected so one authenticated
 // device can not impersonate another.
-func (rez *EventResolver) resolveDevice(ctx context.Context, unrez *esmodel.UnresolvedEvent) (*model.Device, uint, error) {
+func (rez *EventResolver) resolveDevice(ctx context.Context, unrez *esmodel.UnresolvedEvent) (*model.Device, bool, uint, error) {
 	if rez.AuthMode != config.AuthModeDisabled {
 		presented, perr := rez.presentedCredential(ctx, unrez)
 		if perr != nil {
-			return nil, uint(resolvedevent.FailureReason_Unauthenticated), perr
+			return nil, false, uint(resolvedevent.FailureReason_Unauthenticated), perr
 		}
 		if presented != nil {
 			device, err := rez.Api.AuthenticateDevice(ctx, presented, time.Now())
 			if err != nil {
-				return nil, uint(resolvedevent.FailureReason_Unauthenticated), err
+				return nil, false, uint(resolvedevent.FailureReason_Unauthenticated), err
 			}
 			if unrez.Device != "" && unrez.Device != device.Token {
-				return nil, uint(resolvedevent.FailureReason_Unauthenticated),
+				return nil, false, uint(resolvedevent.FailureReason_Unauthenticated),
 					fmt.Errorf("event device token %q does not match authenticated device %q", unrez.Device, device.Token)
 			}
-			return device, 0, nil
+			return device, true, 0, nil
 		}
 		if rez.AuthMode == config.AuthModeRequired && !unrez.BrokerAsserted && !transportAuthenticatedBypass(unrez) {
-			return nil, uint(resolvedevent.FailureReason_Unauthenticated),
+			return nil, false, uint(resolvedevent.FailureReason_Unauthenticated),
 				errors.New("device authentication required but no credential was presented")
 		}
 	}
 
 	matches, err := rez.Api.DevicesByToken(ctx, []string{unrez.Device})
 	if err != nil {
-		return nil, uint(resolvedevent.FailureReason_ApiCallFailed), err
+		return nil, false, uint(resolvedevent.FailureReason_ApiCallFailed), err
 	}
 	if len(matches) == 0 {
 		// A missing token is DevicesByToken returning ([], nil): gorm's Find reports
@@ -1353,14 +1353,19 @@ func (rez *EventResolver) resolveDevice(ctx context.Context, unrez *esmodel.Unre
 		// and the resolver nil-derefs — which JetStream then crash-loops on
 		// redelivery. Returning an error routes it to the designed retry-then-
 		// dead-letter path (Process loop: a not-yet-registered device may appear).
-		return nil, uint(resolvedevent.FailureReason_DeviceNotFound),
+		return nil, false, uint(resolvedevent.FailureReason_DeviceNotFound),
 			fmt.Errorf("event device token %q is not registered", unrez.Device)
 	}
-	return matches[0], 0, nil
+	return matches[0], unrez.BrokerAsserted || transportAuthenticatedBypass(unrez), 0, nil
 }
 
 // Execute logic to resolve event.
 func (rez *EventResolver) ResolveEvent(ctx context.Context, unrez *esmodel.UnresolvedEvent) ([]EventResolutionResults, uint, error) {
+	return rez.resolveEvent(ctx, unrez, nil)
+}
+
+func (rez *EventResolver) resolveEvent(ctx context.Context, unrez *esmodel.UnresolvedEvent,
+	provenance *resolvedevent.PFailureProvenance) ([]EventResolutionResults, uint, error) {
 	// The age floor, before the device is read: it needs no device, so a stream of backdated
 	// events costs no database read. It reads the same constant and the same ProcessedTime as
 	// the event-sources decoder, so for a JSON transport it never refuses what the door let
@@ -1380,7 +1385,6 @@ func (rez *EventResolver) ResolveEvent(ctx context.Context, unrez *esmodel.Unres
 	// child is the gateway's (gateway_refusal.go). That check replaces the credential policy for
 	// this event rather than following it: the identity is the broker's (the gateway) plus the
 	// assignment (the child), and a gateway event carries no credential to authenticate.
-	resolve := rez.resolveDevice
 	// 🔴 AN INTEGRATION UPLINK IS TRUSTED ONLY THROUGH AN INTEGRATION'S MARK. It is raw input from
 	// a network server or a webhook, and no device path produces one (event-sources refuses it
 	// on every device-facing publish), so one that arrives without the mark is a producer that
@@ -1400,23 +1404,28 @@ func (rez *EventResolver) ResolveEvent(ctx context.Context, unrez *esmodel.Unres
 				errors.New("a device's own uplink carries no other authority")
 		}
 	}
+	var (
+		device        *model.Device
+		authenticated bool
+		reason        uint
+		err           error
+	)
 	switch {
-	// An integration's event is decided by the integration's own authentication and device type
-	// scope (integration_resolve.go), BEFORE the gateway and credential rules: it carries no
-	// other authority, and one that claims another is refused rather than resolved by whichever
-	// check came first.
+	// An integration carries its own authority. Authentication and the device's scope and
+	// alias must all pass before we can attribute this event to that device.
 	case unrez.Integration != "" || unrez.SealedIntegrationToken != nil:
-		resolve = func(c context.Context, u *esmodel.UnresolvedEvent) (*model.Device, uint, error) {
-			device, auth, reason, err := rez.resolveIntegration(c, u)
-			if err == nil {
-				ctx = withIntegration(ctx, auth)
-			}
-			return device, reason, err
+		var auth integrationAuth
+		device, auth, reason, err = rez.resolveIntegration(ctx, unrez)
+		if err == nil {
+			ctx = withIntegration(ctx, auth)
+			authenticated = true
 		}
 	case unrez.Gateway != "":
-		resolve = rez.resolveGatewayChild
+		device, reason, err = rez.resolveGatewayChild(ctx, unrez)
+		authenticated = err == nil
+	default:
+		device, authenticated, reason, err = rez.resolveDevice(ctx, unrez)
 	}
-	device, reason, err := resolve(ctx, unrez)
 	if err != nil {
 		return nil, reason, err
 	}
@@ -1451,23 +1460,37 @@ func (rez *EventResolver) ResolveEvent(ctx context.Context, unrez *esmodel.Unres
 	// recording it is what lets a re-enabled device's held commands be judged against the
 	// truth. The event is marked SourceDeviceDisabled, so detection, which acts on the
 	// device's behalf, skips it: a disabled device still raises no alarm.
-	if device.IsDisabled() {
-		if unrez.EventType == eventtype.StateChange {
-			results, reason, err := rez.HandleEvent(ctx, device, unrez)
-			for _, r := range results {
-				if r.Resolved != nil {
-					r.Resolved.SourceDeviceDisabled = true
-				}
-			}
-			return results, reason, err
-		}
+	disabled := device.IsDisabled()
+	if disabled && unrez.EventType != eventtype.StateChange {
 		if rez.deviceDisabled != nil {
 			rez.deviceDisabled.Inc()
 		}
 		return nil, uint(resolvedevent.FailureReason_DeviceDisabled),
 			fmt.Errorf("%w: event for device %q refused", model.ErrDeviceDisabled, device.Token)
 	}
-	return rez.HandleEvent(ctx, device, unrez)
+
+	results, reason, err := rez.HandleEvent(ctx, device, unrez)
+	if err != nil && provenance != nil {
+		provenance.Stage = resolvedevent.FailureStage_RESOLVE_WITHOUT_AUTH
+		if authenticated {
+			provenance.Authenticated = true
+			provenance.TenantId, _ = core.TenantFromContext(ctx)
+			provenance.DeviceToken = device.Token
+			provenance.Stage = resolvedevent.FailureStage_POST_AUTH_RESOLVE
+			if reason == uint(resolvedevent.FailureReason_DecodeFailed) {
+				provenance.Stage = resolvedevent.FailureStage_POST_AUTH_DECODE
+			}
+		}
+	}
+	for _, result := range results {
+		if result.Resolved != nil {
+			result.Resolved.SenderAuthenticated = &authenticated
+			if disabled {
+				result.Resolved.SourceDeviceDisabled = true
+			}
+		}
+	}
+	return results, reason, err
 }
 
 // holdContext is the context that ends a hold: the pool's, when it has one, else the caller's.
@@ -1553,8 +1576,9 @@ func (rez *EventResolver) Process(ctx context.Context) {
 			// re-execution (it is re-run on every redelivery already): lookups, plus an
 			// auto-registration keyed by token that a repeat finds already done.
 			var (
-				resolved []EventResolutionResults
-				reason   uint
+				resolved   []EventResolutionResults
+				reason     uint
+				provenance *resolvedevent.PFailureProvenance
 			)
 			// One per delivery, shared by every run of the closure below (see deliveryState).
 			delivery := &deliveryState{redelivered: unresolved.NumDelivered > 1}
@@ -1564,7 +1588,8 @@ func (rez *EventResolver) Process(ctx context.Context) {
 				if fromUplinkStream(unresolved) {
 					c = withUplinkStream(c)
 				}
-				resolved, reason, rerr = rez.ResolveEvent(c, event)
+				provenance = &resolvedevent.PFailureProvenance{Authenticated: false, Stage: resolvedevent.FailureStage_PRE_AUTH}
+				resolved, reason, rerr = rez.resolveEvent(c, event, provenance)
 				return rerr
 			})
 			rez.slow.observe(time.Since(started), correlation)
@@ -1621,7 +1646,7 @@ func (rez *EventResolver) Process(ctx context.Context) {
 						rez.relationshipRefused.Inc()
 					}
 					log.Warn().Str("tenant", tenant).Str("correlation", correlation).Err(err).Msg("Refusing a device-authored ownership or containment relationship.")
-					rez.Failed(unresolved, tenant, reason, *event, err)
+					rez.Failed(unresolved, tenant, reason, *event, err, provenance)
 					done(core.ResultFailed)
 				} else if errors.Is(err, ErrNotGatewayChild) {
 					// A gateway named a device that is not its own. Terminal on the FIRST
@@ -1630,7 +1655,7 @@ func (rez *EventResolver) Process(ctx context.Context) {
 					// is recorded with its payload, counted, logged and announced to the
 					// gateway, because the broker already told the gateway it was stored.
 					rez.gateway.refused(tenant, event, err)
-					rez.Failed(unresolved, tenant, reason, *event, err)
+					rez.Failed(unresolved, tenant, reason, *event, err, provenance)
 					done(core.ResultFailed)
 				} else if disposition == messaging.Exhausted || errors.Is(err, eventtime.ErrTooOld) ||
 					errors.Is(err, ErrIntegrationAliasMismatch) || errors.Is(err, ErrDecodeFailed) {
@@ -1643,7 +1668,7 @@ func (rez *EventResolver) Process(ctx context.Context) {
 					// back by minutes. This includes a decoder this build cannot run (a snapshot from
 					// a newer release): that is an operator event, and the records are what tell the
 					// operator.
-					rez.Failed(unresolved, tenant, reason, *event, err)
+					rez.Failed(unresolved, tenant, reason, *event, err, provenance)
 					done(core.ResultFailed)
 				} else if _, member := unresolved.MemberIndex(); member && reason != uint(resolvedevent.FailureReason_ApiCallFailed) &&
 					rez.splitOut != nil && rez.splitOut(unresolved, tenant) {

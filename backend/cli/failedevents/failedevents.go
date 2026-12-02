@@ -58,6 +58,8 @@ type Options struct {
 	Device   string
 	Since    *time.Time
 	Until    *time.Time
+	// ShowProvenance requests the authentication decision on servers that expose it.
+	ShowProvenance bool
 	// Limit is the most records to fetch; the walk stops there and says so if more exist.
 	Limit int
 	// Now is the clock the walk pins its window to; time.Now when nil.
@@ -78,18 +80,26 @@ func ClampSince(now, since time.Time) time.Time {
 
 // Event is one record as rendered.
 type Event struct {
-	ID            string  `json:"id"`
-	OccurredTime  string  `json:"occurredTime"`
-	SourceArea    string  `json:"sourceArea"`
-	Reason        string  `json:"reason"`
-	ReasonCode    int32   `json:"reasonCode"`
+	ID            string      `json:"id"`
+	OccurredTime  string      `json:"occurredTime"`
+	SourceArea    string      `json:"sourceArea"`
+	Reason        string      `json:"reason"`
+	ReasonCode    int32       `json:"reasonCode"`
+	DeviceToken   *string     `json:"deviceToken"`
+	EventType     *int32      `json:"eventType"`
+	Error         string      `json:"error"`
+	Correlation   string      `json:"correlation"`
+	Suppressed    int32       `json:"suppressed"`
+	Overflow      bool        `json:"overflow"`
+	PayloadStatus string      `json:"payloadStatus"`
+	Provenance    *Provenance `json:"provenance,omitempty"`
+}
+
+type Provenance struct {
+	Authenticated bool    `json:"authenticated"`
+	Stage         string  `json:"stage"`
+	TenantID      *string `json:"tenantId"`
 	DeviceToken   *string `json:"deviceToken"`
-	EventType     *int32  `json:"eventType"`
-	Error         string  `json:"error"`
-	Correlation   string  `json:"correlation"`
-	Suppressed    int32   `json:"suppressed"`
-	Overflow      bool    `json:"overflow"`
-	PayloadStatus string  `json:"payloadStatus"`
 }
 
 type listResponse struct {
@@ -101,15 +111,19 @@ type listResponse struct {
 	} `json:"failedEvents"`
 }
 
-const listQuery = `query FailedEvents($criteria: FailedEventSearchCriteria!) {
+const listQueryStart = `query FailedEvents($criteria: FailedEventSearchCriteria!) {
   failedEvents(criteria: $criteria) {
     results {
       id occurredTime sourceArea reason reasonCode deviceToken eventType error correlation
-      suppressed overflow payloadStatus
+      suppressed overflow payloadStatus`
+const listQueryEnd = `
     }
     pagination { totalRecords }
   }
 }`
+const listQuery = listQueryStart + listQueryEnd
+const listProvenanceQuery = listQueryStart + `
+      provenance { authenticated stage tenantId deviceToken }` + listQueryEnd
 
 // Listing is what a list run found.
 type Listing struct {
@@ -149,6 +163,10 @@ func List(ctx context.Context, client Client, opts Options) (Listing, error) {
 		since = ClampSince(start, *opts.Since)
 	}
 	seen := map[string]bool{}
+	query := listQuery
+	if opts.ShowProvenance {
+		query = listProvenanceQuery
+	}
 	for p := 1; ; p++ {
 		criteria := map[string]any{"pageNumber": p, "pageSize": size,
 			"since": since.Format(time.RFC3339), "until": until.Format(time.RFC3339)}
@@ -159,7 +177,7 @@ func List(ctx context.Context, client Client, opts Options) (Listing, error) {
 			criteria["deviceToken"] = opts.Device
 		}
 		var resp listResponse
-		if err := client.Query(ctx, opts.Endpoint, listQuery,
+		if err := client.Query(ctx, opts.Endpoint, query,
 			map[string]any{"criteria": criteria}, &resp); err != nil {
 			return out, fmt.Errorf("reading failed events: %w", err)
 		}
@@ -235,7 +253,11 @@ func PrintList(w io.Writer, opts Options, l Listing) {
 		return
 	}
 	tw := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
-	fmt.Fprintln(tw, "WHEN\tREASON\tDEVICE\tSOURCE\tFOLDED\tPAYLOAD\tERROR")
+	fmt.Fprint(tw, "WHEN\tREASON\tDEVICE\tSOURCE\tFOLDED\tPAYLOAD\t")
+	if opts.ShowProvenance {
+		fmt.Fprint(tw, "AUTHENTICATION\t")
+	}
+	fmt.Fprintln(tw, "ERROR")
 	for _, e := range l.Events {
 		device := "-"
 		if e.DeviceToken != nil {
@@ -244,8 +266,19 @@ func PrintList(w io.Writer, opts Options, l Listing) {
 		if e.Overflow {
 			device = "(further records)"
 		}
-		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%d\t%s\t%s\n",
-			e.OccurredTime, e.Reason, device, e.SourceArea, e.Suppressed, e.PayloadStatus, oneLine(e.Error))
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%d\t%s\t",
+			e.OccurredTime, e.Reason, device, e.SourceArea, e.Suppressed, e.PayloadStatus)
+		if opts.ShowProvenance {
+			status := "unknown"
+			if e.Provenance != nil {
+				status = "unauthenticated"
+				if e.Provenance.Authenticated {
+					status = "authenticated"
+				}
+			}
+			fmt.Fprintf(tw, "%s\t", status)
+		}
+		fmt.Fprintln(tw, oneLine(e.Error))
 	}
 	tw.Flush()
 	fmt.Fprintf(w, "\n%d of %d record(s)%s.\n", len(l.Events), l.Total, describe(opts))

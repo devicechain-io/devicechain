@@ -162,7 +162,11 @@ func TestAnalyticsGenerationStoreIsMonotonicAndMigrationReplays(t *testing.T) {
 	t.Cleanup(func() { _ = pool.Close() })
 	require.NoError(t, db.Exec(`ATTACH DATABASE ':memory:' AS "event-management"`).Error)
 	migration := NewAnalyticsGenerationSchema()
-	require.Equal(t, migration.ID, Migrations[len(Migrations)-1].ID)
+	var ids []string
+	for _, registered := range Migrations {
+		ids = append(ids, registered.ID)
+	}
+	require.Contains(t, ids, migration.ID)
 	require.False(t, rdb.MigrationOptions("event-management").UseTransaction)
 	require.NoError(t, migration.Migrate(db))
 	var count int64

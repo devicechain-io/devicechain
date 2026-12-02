@@ -83,6 +83,25 @@ func TestEveryDocumentValidatesAgainstTheServedSchema(t *testing.T) {
 	}
 }
 
+func TestFailedEventsProvenanceSelection(t *testing.T) {
+	schema := servedSchema(t)
+	r := &recorder{}
+	if _, err := List(context.Background(), r, Options{Limit: 10, ShowProvenance: true}); err != nil {
+		t.Fatal(err)
+	}
+	if len(r.calls) != 1 {
+		t.Fatalf("recorded %d calls, want 1", len(r.calls))
+	}
+	list := r.calls[0]
+	const selection = "provenance { authenticated stage tenantId deviceToken }"
+	if !strings.Contains(list.query, selection) {
+		t.Errorf("failed-event listing is missing the provenance selection")
+	}
+	if errs := schema.ValidateWithVariables(list.query, list.vars); len(errs) > 0 {
+		t.Errorf("provenance selection does not validate against the served schema: %v", errs)
+	}
+}
+
 // NEGATIVE CONTROL: a misnamed field and a misnamed input key must be rejected, by name.
 func TestValidatorRejectsMisnamedFieldsAndVariables(t *testing.T) {
 	schema := servedSchema(t)
