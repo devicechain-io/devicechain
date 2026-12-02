@@ -4,19 +4,19 @@
 package model
 
 import (
-	gormigrate "github.com/go-gormigrate/gormigrate/v2"
-	"slices"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/DATA-DOG/go-sqlmock"
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/glebarez/sqlite"
+	gormigrate "github.com/go-gormigrate/gormigrate/v2"
 	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"

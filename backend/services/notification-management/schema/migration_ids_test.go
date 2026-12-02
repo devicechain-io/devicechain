@@ -4,10 +4,10 @@
 package schema
 
 import (
-	gormigrate "github.com/go-gormigrate/gormigrate/v2"
 	"slices"
 	"testing"
 
+	gormigrate "github.com/go-gormigrate/gormigrate/v2"
 	"github.com/stretchr/testify/require"
 
 	"github.com/devicechain-io/dc-microservice/rdb"

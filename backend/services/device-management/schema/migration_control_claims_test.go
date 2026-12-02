@@ -4,10 +4,10 @@
 package schema
 
 import (
-	"slices"
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"slices"
 	"strings"
 	"testing"
 

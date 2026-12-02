@@ -40,8 +40,8 @@ func TestChainIDsRefuseAnIncoherentArea(t *testing.T) {
 		a    area
 		want string
 	}{
-		"no chain":       {area{name: "a", migrations: []*gormigrate.Migration{m}}, "has no migration chain"},
-		"another's":      {area{name: "b", migrations: []*gormigrate.Migration{m}, chain: chain}, `registered with the migration chain of "a"`},
+		"no chain":        {area{name: "a", migrations: []*gormigrate.Migration{m}}, "has no migration chain"},
+		"another's":       {area{name: "b", migrations: []*gormigrate.Migration{m}, chain: chain}, `registered with the migration chain of "a"`},
 		"not its chain's": {area{name: "a", migrations: []*gormigrate.Migration{other}, chain: chain}, "not its chain's assembly"},
 	} {
 		t.Run(name, func(t *testing.T) {

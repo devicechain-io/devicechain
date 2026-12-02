@@ -4,11 +4,11 @@
 package model
 
 import (
-	gormigrate "github.com/go-gormigrate/gormigrate/v2"
 	"slices"
 	"strings"
 	"testing"
 
+	gormigrate "github.com/go-gormigrate/gormigrate/v2"
 	"github.com/stretchr/testify/require"
 )
 
