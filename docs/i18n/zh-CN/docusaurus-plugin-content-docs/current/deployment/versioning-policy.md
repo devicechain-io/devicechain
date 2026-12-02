@@ -109,7 +109,7 @@ GraphQL 预览接口包括其专用的输入和结果类型、字段、参数及
 
 在 **v1.10** 中，`dcctl setup local` 进入预览层级：`dcctl setup` 和 `dcctl setup local` 命令、它们的标志（`--kube-context`、`--cluster`、`--compact`、`--ha`、`--expose-lan`、`--no-splash`）、它们的屏幕以及退出状态（参见[引导式设置](./install-terminal-ui.md#setup-local)）。提升条件：**进入预览后经过两个次版本（默认）**。它所运行的 `dcctl install` 和 `dcctl bootstrap` 仍受覆盖，且不受其影响。
 
-`dcctl intent list`、`dcctl intent get` 和 `dcctl intent versions` 命令及其标志和输出加入 Preview 层级。需要 `intent:read`；范围受限的成员和服务令牌会被拒绝。更改意图的命令 `dcctl intent create`、`edit`、`publish`、`rollback`、`suspend`、`resume` 和 `retire` 也连同其标志、输出和意图文件格式（`apiVersion: automation.devicechain.io/v1alpha1`、`kind: Intent`）加入该层级。需要 `intent:write`；范围受限的成员、代理和服务令牌会被拒绝。晋升：**加入后两个次要版本（默认）**。参阅[读取意图](../guides/intents.md)。
+`dcctl intent list`、`dcctl intent get` 和 `dcctl intent versions` 命令及其标志和输出加入 Preview 层级。需要 `intent:read`；范围受限的成员和服务令牌会被拒绝。更改意图的命令 `dcctl intent create`、`edit`、`publish`、`rollback`、`suspend`、`resume`、`retire` 和 `dcctl intent preview` 也连同其标志、输出和意图文件格式（`apiVersion: automation.devicechain.io/v1alpha1`、`kind: Intent`）加入该层级。需要 `intent:write`；范围受限的成员、代理和服务令牌会被拒绝。晋升：**加入后两个次要版本（默认）**。参阅[读取意图](../guides/intents.md)。
 
 ## 支持的升级路径 {#upgrade-paths}
 
