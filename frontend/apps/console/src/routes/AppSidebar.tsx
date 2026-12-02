@@ -8,6 +8,7 @@ import {
   AlertTriangle,
   Braces,
   FileWarning,
+  History,
   BellRing,
   Megaphone,
   Boxes,
@@ -122,6 +123,9 @@ export const NAV: NavNode[] = [
       { labelKey: 'dashboards', href: '/dashboards', icon: LayoutDashboard, requires: 'dashboard:read', scoped: true },
       { labelKey: 'approvals', href: '/approvals', icon: ShieldCheck, requires: 'agent:admin' },
       { labelKey: 'alarms', href: '/alarms', icon: AlertTriangle, requires: 'alarm:read', scoped: true },
+      // Stored events, searchable by time, type, device and what they were recorded against. The
+      // event reads admit a customer-scoped member and return only their customers' events.
+      { labelKey: 'eventHistory', href: '/events', icon: History, requires: 'event:read', scoped: true },
       // Events the platform refused (unknown device, bad credential...), for the members who manage devices
       // and so can act on one (device:write). A whole-tenant view with no
       // customer to scope it to, so it is not offered to a customer-scoped member.

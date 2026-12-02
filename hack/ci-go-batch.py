@@ -9,8 +9,9 @@
   python3 hack/ci-go-batch.py estimate  # current full-run slot estimate
   python3 hack/ci-go-batch.py --self-test
 
-Timings are successful CI PUSH jobs (full race coverage), never reader-only or narrowed PR
-jobs. Pack by p90 into <=600s bins, within existing cache groups. Unknown timings, envtest,
+Timings are successful CI PUSH and MERGE_GROUP jobs (full race coverage), never reader-only or
+narrowed PR jobs. A push to main now runs only the cache-saving legs (hack/ci-select.py, CACHE
+WARM-UP), so most modules are measured from merge_group runs, which run everything. Pack by p90 into <=600s bins, within existing cache groups. Unknown timings, envtest,
 split modules and p90 >300s stay alone. New modules therefore keep their own job until measured.
 The duration table and sorted longest-first packing fix batch membership across runs;
 selection only removes members, never repacks them. Single-member cache groups stay alone.
@@ -139,7 +140,7 @@ def regenerate(path):
     data = json.loads(Path(path).read_text(encoding="utf-8"))
     times, counts, starts = collections.defaultdict(list), collections.Counter(), []
     for j in data["jobs"]:
-        if j["wf"] != "ci" or j["event"] != "push" or not j["name"].startswith("go ("):
+        if j["wf"] != "ci" or j["event"] not in ("push", "merge_group") or not j["name"].startswith("go ("):
             continue
         if j["concl"] != "skipped":
             counts[j["run"]] += 1
@@ -152,11 +153,11 @@ def regenerate(path):
             times[j["name"]].append(seconds)
             starts.append(j["started"])
     if not times:
-        raise ValueError("no successful full-coverage push Go jobs in historical data")
+        raise ValueError("no successful full-coverage push or merge_group Go jobs in historical data")
     rows = {name: dict(samples=len(ts), median_seconds=math.ceil(statistics.median(ts)),
                        p90_seconds=math.ceil(sorted(ts)[min(len(ts)-1, int(.9 * len(ts)))]))
             for name, ts in sorted(times.items())}
-    return dict(source="ci push jobs with success; started-to-completed seconds, including setup",
+    return dict(source="ci push and merge_group jobs with success; started-to-completed seconds, including setup",
                 regenerate="python3 hack/ci-go-batch.py regenerate /path/to/jobs.json > hack/ci-go-durations.json",
                 first_started=min(starts), last_started=max(starts), push_runs=len(counts),
                 observed_push_go_slots=sorted(set(counts.values())),

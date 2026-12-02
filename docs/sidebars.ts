@@ -309,6 +309,7 @@ const sidebars: SidebarsConfig = {
             'deployment/observability',
             'deployment/troubleshooting',
             'deployment/alert-runbook',
+            'deployment/automation-area',
             'deployment/grafana-boards',
             'deployment/metrics-reference',
             'deployment/tuning-an-instance',

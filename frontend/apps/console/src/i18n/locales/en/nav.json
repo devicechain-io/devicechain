@@ -49,5 +49,6 @@
   "deviceProfilesHint": "rules, metrics, commands",
   "notificationChannels": "Notification Channels",
   "alarmMaintenance": "Alarm maintenance",
+  "eventHistory": "Event history",
   "apiExplorer": "API Explorer"
 }

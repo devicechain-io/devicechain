@@ -7,7 +7,6 @@ import (
 	"context"
 	"testing"
 
-	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/entity"
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/glebarez/sqlite"
@@ -45,7 +44,7 @@ func newAttrEmitTestApi(t *testing.T) (*Api, *captureAttr, context.Context) {
 		t.Fatal(err)
 	}
 	api := NewApi(&rdb.RdbManager{Database: db})
-	ctx := core.WithTenant(context.Background(), "acme")
+	ctx := attributeTestTenant("acme")
 
 	if _, err := api.CreateDeviceType(ctx, &DeviceTypeCreateRequest{Token: "sensor"}); err != nil {
 		t.Fatalf("seed type: %v", err)

@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/devicechain-io/dc-microservice/auth"
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/stretchr/testify/require"
@@ -48,7 +49,7 @@ func TestGroupEnrollCreateRaces(t *testing.T) {
 					base, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 					defer cancel()
 					// Isolated tenant per run; repeated invocations never collide with prior data.
-					ctx := core.WithTenant(base, fmt.Sprintf("enroll-%s-%d-%d", scenario, time.Now().UnixNano(), i))
+					ctx := auth.WithClaims(core.WithTenant(base, fmt.Sprintf("enroll-%s-%d-%d", scenario, time.Now().UnixNano(), i)), &auth.Claims{TokenType: auth.TokenTypeAccess, Username: "tester"})
 					_, err := api.CreateDeviceType(ctx, &DeviceTypeCreateRequest{Token: "sensor"})
 					require.NoError(t, err)
 					g := createDynamicGroup(t, api, ctx, "fresh", `!("retired" in attr)`)

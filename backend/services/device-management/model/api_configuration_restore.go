@@ -188,7 +188,7 @@ func (api *Api) applyConfigurationDocument(ctx context.Context, deviceToken stri
 			}
 			patch = append(patch, op)
 		}
-		receipt, err := api.applyAttributePatchTx(ctx, tx, deviceType, deviceId, patch)
+		receipt, err := api.applyAttributePatchTx(ctx, tx, deviceType, deviceId, patch, attributeStampFor(ctx))
 		if err != nil {
 			return err
 		}

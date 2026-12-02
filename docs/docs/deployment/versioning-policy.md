@@ -151,6 +151,12 @@ platform's automation service: each answers only a service token whose subject i
 and people, scoped members and agents are refused. Promotion: **two minors after they joined
 (default)**.
 
+In **v1.11** `dcctl doctor` joins the preview tier: the command, its flags (`--instance`,
+`--kube-context`, `--json`, `--expect-fail`, `--timeout`), the check ids it prints (`db-secret`,
+`migration`, `privileges`, `serving-pods`, `config-wiring`, `config-document`, `runtime-load`,
+`broker-anonymous`), their statuses and its exit statuses (0, 1 and 2). It adds no served interface
+of the platform: it reads the cluster. Promotion: **two minors after it joined (default)**.
+
 In **v1.10** `dcctl setup local` joins the preview tier: the `dcctl setup` and `dcctl setup local`
 commands, their flags (`--kube-context`, `--cluster`, `--compact`, `--ha`, `--expose-lan`,
 `--no-splash`), their
@@ -158,7 +164,7 @@ screens and their exit statuses (see [the guided set-up](./install-terminal-ui.m
 Promotion: **two minors after it joined (default)**. `dcctl install` and `dcctl bootstrap`, which it
 runs, stay covered and are unchanged by it.
 
-The `dcctl intent list`, `dcctl intent get` and `dcctl intent versions` commands join the Preview tier with their flags and output. They require `intent:read`; scoped members and service tokens are refused. Promotion: **two minors after they joined (default)**. See [reading intents](../guides/intents.md).
+The `dcctl intent list`, `dcctl intent get` and `dcctl intent versions` commands join the Preview tier with their flags and output. They require `intent:read`; scoped members and service tokens are refused. So do the commands that change an intent, `dcctl intent create`, `edit`, `publish`, `rollback`, `suspend`, `resume` and `retire`, with their flags, their output and the intent file format (`apiVersion: automation.devicechain.io/v1alpha1`, `kind: Intent`). They require `intent:write`; scoped members, agents and service tokens are refused. Promotion: **two minors after they joined (default)**. See [reading intents](../guides/intents.md).
 
 ## Supported upgrade paths {#upgrade-paths}
 

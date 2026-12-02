@@ -23,6 +23,7 @@
 import {
   anchorFraction,
   DEFAULT_CANVAS_DENSITY,
+  DEFAULT_CANVAS_PALETTE,
   DEFAULT_TIME_RANGE_SECONDS,
   defaultHistoryWindow,
   effectiveLayout,
@@ -37,6 +38,7 @@ import {
   UNKNOWN_WIDGET_TYPE,
   type CanvasBackground,
   type CanvasDensity,
+  type CanvasPalette,
   type CanvasGrid,
   type CanvasSizing,
   type DashboardDefinition,
@@ -53,6 +55,8 @@ import {
 } from '@devicechain/dashboards';
 import {
   densityScale,
+  OPERATOR_THEME_CLASS,
+  OperatorThemeStyles,
   tokenStyle,
   WidgetDensityProvider,
   WidgetFrameStyleProvider,
@@ -120,6 +124,13 @@ export interface DashboardRendererProps {
   // authored `canvas.density`, which wins over `comfortable`. Density scales every size token
   // (font, spacing) and the floor of the value-font curve, never the curve itself.
   density?: CanvasDensity;
+  // A viewer's palette override (the /dash app's `?palette=`). Wins over the definition's authored
+  // `canvas.palette`, which wins over `standard`. `operator` draws the board in the operator palette
+  // (a high-performance theme following ISA-101 principles; widget-sdk's ./operator-theme),
+  // SCOPED to this board's element: the page around it keeps its own colours, light or dark
+  // follows the enclosing `.dark` choice, and the board element becomes the widgets' theme root,
+  // so charts resolve the palette there.
+  palette?: CanvasPalette;
   // The board's time range: the span its time-series widgets draw, and whether the viewer has
   // frozen it. Owned by the host (useBoardTimeRange + TimeRangeBar) so the control can live in the
   // host's own header. Omitted = live over the definition's default span (or one hour), with no
@@ -140,6 +151,7 @@ export function DashboardRenderer({
   timeZone,
   themeRoot,
   density,
+  palette,
   timeRange,
 }: DashboardRendererProps) {
   // Each widget with its slot resolved to a concrete selector. Recomputed per render;
@@ -162,6 +174,8 @@ export function DashboardRenderer({
   const effectiveSizing = sizing ?? definition.canvas.sizing;
   const effectiveDensity = density ?? definition.canvas.density ?? DEFAULT_CANVAS_DENSITY;
   const scale = densityScale(effectiveDensity);
+  const effectivePalette = palette ?? definition.canvas.palette ?? DEFAULT_CANVAS_PALETTE;
+  const operator = effectivePalette === 'operator';
   // The width is kept only when it changes the layout's shape (breakpoint, columns, single
   // column): within one shape the cells stretch through CSS, so a resize redraws nothing until
   // a column comes or goes.
@@ -178,6 +192,13 @@ export function DashboardRenderer({
   );
   const { breakpoint, columns } = layout;
   const lengths = gridCss(grid, columns);
+  // The board element, once mounted: an operator board is its own theme root (see `palette`).
+  // Captured only for an operator board, so a standard board's renders are exactly what they were.
+  const [boardEl, setBoardEl] = useState<HTMLDivElement | null>(null);
+  useLayoutEffect(() => {
+    if (operator) setBoardEl(boardRef.current);
+  }, [operator, boardRef]);
+  const scopedRoot = operator ? (boardEl ?? themeRoot) : themeRoot;
 
   return (
     <div
@@ -185,11 +206,14 @@ export function DashboardRenderer({
       data-density={effectiveDensity}
       data-columns={columns}
       data-time-paused={range.paused ? '' : undefined}
-      style={{ ...sizingStyle(effectiveSizing, bg), ...tokenStyle(scale) }}
+      data-palette={effectivePalette}
+      className={operator ? OPERATOR_THEME_CLASS : undefined}
+      style={{ ...sizingStyle(effectiveSizing, bg), ...paletteStyle(operator, bg), ...tokenStyle(scale) }}
     >
       <WidgetTokenStyles />
+      {operator && <OperatorThemeStyles />}
       <WidgetDensityProvider scale={scale}>
-      <WidgetThemeRootProvider root={themeRoot}>
+      <WidgetThemeRootProvider root={scopedRoot}>
       <WidgetTimeZoneProvider timeZone={timeZone}>
       <WidgetTimeRangeProvider range={range}>
       <WidgetSelectProvider select={select}>
@@ -391,6 +415,13 @@ function PlacedWidgets({
 // scroll). All scroll internally so the board owns its single scroll region. The
 // background (color AND image) paints on this wrapper so it covers the whole container
 // even when the grid's rows are shorter than the sizing box.
+// An operator board paints its own grey ground and text, so the palette reads as one field however
+// the page around it is coloured. An authored canvas background colour still wins.
+function paletteStyle(operator: boolean, bg: CanvasBackground | undefined): CSSProperties {
+  if (!operator) return {};
+  return { color: 'hsl(var(--foreground))', ...(bg?.color ? {} : { backgroundColor: 'hsl(var(--background))' }) };
+}
+
 export function sizingStyle(sizing: CanvasSizing, bg: CanvasBackground | undefined): CSSProperties {
   const base: CSSProperties = {
     overflow: 'auto',

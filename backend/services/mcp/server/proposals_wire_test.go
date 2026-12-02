@@ -454,7 +454,7 @@ func TestStoredProposalTargetsArriveUntrusted(t *testing.T) {
 			args := map[string]any{"token": "p1"}
 			switch name {
 			case "propose_alarm_action":
-				body = `{"data":{"proposeAlarmAction":{"status":"EXISTING","targetCount":2,"proposal":` + proposal + `}}}`
+				body = `{"data":{"proposeAlarmAction":{"status":"EXISTING","verdict":"APPROVE","targetCount":2,"proposal":` + proposal + `}}}`
 				args = proposalArguments()
 			case "list_my_proposals":
 				body = `{"data":{"agentProposals":{"results":[` + proposal + `],"pagination":{"totalRecords":1}}}}`

@@ -45,6 +45,9 @@ func TestHTTPEventDroppedAtConstructionIsReportedAndCounted(t *testing.T) {
 
 	t.Run("an event that cannot be marshalled", func(t *testing.T) {
 		sealingFixture(t)
+		savedWriter := FailedDecodeWriter
+		t.Cleanup(func() { FailedDecodeWriter = savedWriter })
+		FailedDecodeWriter = &capturingWriter{}
 		ev := &model.UnresolvedEvent{Device: "bad\xffutf8", EventType: eventtype.Measurement}
 		before := count("marshal_failed")
 		err := onEventDecoded("http", "acme", ev, &model.UnresolvedMeasurementsPayload{}, "")

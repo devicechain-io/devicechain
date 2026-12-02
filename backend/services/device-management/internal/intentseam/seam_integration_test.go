@@ -20,6 +20,7 @@ import (
 	"github.com/devicechain-io/dc-device-management/internal/intentseam"
 	"github.com/devicechain-io/dc-device-management/model"
 	"github.com/devicechain-io/dc-device-management/schema"
+	"github.com/devicechain-io/dc-microservice/auth"
 	"github.com/devicechain-io/dc-microservice/config"
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/intent"
@@ -93,7 +94,7 @@ type fleet struct {
 
 func newFleet(t *testing.T, api *model.Api, name string) *fleet {
 	tenant := fmt.Sprintf("%s-%d", name, time.Now().UnixNano())
-	return &fleet{t: t, api: api, ctx: core.WithTenant(context.Background(), tenant), tenant: tenant}
+	return &fleet{t: t, api: api, ctx: fixtureCtx(tenant), tenant: tenant}
 }
 
 func (f *fleet) must(err error, what string) {
@@ -897,8 +898,9 @@ func TestSeamStatementsShareTheLimiter(t *testing.T) {
 
 func ptr(s string) *string { return &s }
 
-// Every seam statement runs with its timeout set and with custom plans forced, in a read-only
-// snapshot: what the statement sees, not what a test of the result could infer.
+// Every seam statement runs with its timeout set, with custom plans forced and with no parallel
+// workers, in a read-only snapshot: what the statement sees, not what a test of the result could
+// infer.
 func TestSeamStatementsRunUnderTheirSettings(t *testing.T) {
 	api := newSeamApi(t)
 	ctx := core.WithTenant(context.Background(), "seam-settings")
@@ -908,16 +910,25 @@ func TestSeamStatementsRunUnderTheirSettings(t *testing.T) {
 			PlanMode string
 			ReadOnly string
 			Iso      string
+			Workers  string
 		}
 		err := api.IntentSeam.Run(ctx, api.RDB.DB(ctx), op, func(tx *gorm.DB) (bool, error) {
 			return false, tx.Raw(`SELECT current_setting('statement_timeout') AS timeout, current_setting('plan_cache_mode') AS plan_mode,
-				current_setting('transaction_read_only') AS read_only, current_setting('transaction_isolation') AS iso`).Scan(&got).Error
+				current_setting('transaction_read_only') AS read_only, current_setting('transaction_isolation') AS iso,
+				current_setting('max_parallel_workers_per_gather') AS workers`).Scan(&got).Error
 		})
 		if err != nil {
 			t.Fatalf("%s: %v", op, err)
 		}
-		if got.Timeout != want || got.PlanMode != "force_custom_plan" || got.ReadOnly != "on" || got.Iso != "repeatable read" {
-			t.Errorf("%s runs under %+v; want timeout %s, force_custom_plan, read only, repeatable read", op, got, want)
+		if got.Timeout != want || got.PlanMode != "force_custom_plan" || got.ReadOnly != "on" || got.Iso != "repeatable read" || got.Workers != "0" {
+			t.Errorf("%s runs under %+v; want timeout %s, force_custom_plan, read only, repeatable read, no parallel workers", op, got, want)
 		}
 	}
+}
+
+// fixtureCtx is a tenant context carrying a named human access token, so a fixture's SHARED
+// attribute writes carry a valid MANUAL origin stamp. The seam's own reads are unaffected.
+func fixtureCtx(tenant string) context.Context {
+	return auth.WithClaims(core.WithTenant(context.Background(), tenant),
+		&auth.Claims{TokenType: auth.TokenTypeAccess, Tenant: tenant, Username: "tester"})
 }

@@ -60,12 +60,24 @@ export { WidgetFrame, type WidgetFrameProps } from './frame';
 export type { WidgetExportCell, WidgetExportResult, WidgetExportTable } from './widget-export';
 export { configureStrictCsp, plainTooltipText, strictCspEnabled } from './strict-csp';
 export { css, type ThemeVar } from './theme';
+// The operator palette (a high-performance theme following ISA-101 principles): the token values,
+// the class that scopes them to an element, and the stylesheet. A host draws a board in it through
+// the renderer's `palette`; these are for a host that themes its own chrome to match.
+export {
+  OPERATOR_COMMAND_INK,
+  OPERATOR_FOCUS,
+  OPERATOR_FOCUS_VAR,
+  OPERATOR_THEME_CLASS,
+  OPERATOR_THEME_TOKENS,
+  operatorThemeCss,
+} from './operator-theme';
 // The curve's constants and the pure sticky-length step stay internal: a widget reaches them
 // through fitValueFont / fitValueFontCss / useStickyChars, so the curve can be retuned.
 export { FIT_MIN_FONT_PX, fitValueFont, fitValueFontCss, type FitOptions } from './fit-text';
 export {
   FONT_TOKENS,
   SPACE_TOKENS,
+  OperatorThemeStyles,
   WidgetTokenStyles,
   densityScale,
   fontVar,

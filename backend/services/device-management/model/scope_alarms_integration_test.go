@@ -41,7 +41,7 @@ func newScopeAlarmRig(t *testing.T) scopeAlarmRig {
 	tenant := fmt.Sprintf("s3-%d", time.Now().UnixNano())
 	r := scopeAlarmRig{api: api, tenant: tenant, devices: map[string]uint{},
 		operator: auth.WithClaims(core.WithTenant(context.Background(), tenant),
-			&auth.Claims{TokenType: auth.TokenTypeAccess, Tenant: tenant, Authorities: []string{"*"}})}
+			&auth.Claims{TokenType: auth.TokenTypeAccess, Tenant: tenant, Username: "tester", Authorities: []string{"*"}})}
 	ctx := r.operator
 	_, err := api.CreateDeviceType(ctx, &DeviceTypeCreateRequest{Token: "pump"})
 	require.NoError(t, err)

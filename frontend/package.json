@@ -9,11 +9,12 @@
   ],
   "scripts": {
     "create-widget": "node scripts/create-widget.mjs",
+    "widget-lab": "npm run dev -w @devicechain/widget-lab",
     "dev": "npm run dev -w @devicechain/console",
     "dev:dash": "npm run dev -w @devicechain/dashboard",
     "build:packages": "node scripts/build-packages.mjs",
     "verify:packages": "node scripts/verify-packages.mjs",
-    "build": "npm run build -w @devicechain/console -w @devicechain/dashboard -w @devicechain/board-replay",
+    "build": "npm run build -w @devicechain/console -w @devicechain/dashboard -w @devicechain/board-replay -w @devicechain/widget-lab",
     "codegen": "npm run codegen -w @devicechain/console",
     "typecheck": "npm run typecheck --workspaces --if-present",
     "test": "npm run test --workspaces --if-present",
