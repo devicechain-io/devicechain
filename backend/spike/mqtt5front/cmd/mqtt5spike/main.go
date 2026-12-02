@@ -106,7 +106,7 @@ func serve(args []string) {
 		// Capture every plain topic a conformance suite uses, so QoS 1 PUBACKs still follow a store.
 		js, err := b.Service.JetStream()
 		must(err)
-		_, err = js.AddStream(&nats.StreamConfig{Name: "conformance", Subjects: []string{"*", "*.>"},
+		_, err = js.AddStream(&nats.StreamConfig{Name: "conformance", Subjects: []string{"TopicA", "TopicA.>", "Topic.>", "client_test5.>", "test.>"},
 			Storage: nats.FileStorage, MaxBytes: 1 << 30})
 		if err != nil {
 			fmt.Fprintln(os.Stderr, "conformance capture stream:", err)
