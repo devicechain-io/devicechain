@@ -37,21 +37,33 @@ func ReplayResolveSubject(instance string) string { return instance + ".internal
 // The lock serializes token reuse without granting access to another tenant's device.
 func ReplayDeviceLock(token string) string { return "replay-device:" + token }
 
-// NewReplayDeviceFence checks the existing broker lifetime before replay can
-// share this lock with device lifecycle writes. Legacy brokers may still have
-// a shorter lock bucket lifetime than the current administrator configuration.
-func (nmgr *NatsManager) NewReplayDeviceFence() (*DistributedLock, error) {
-	const lifetime = 30 * time.Second
-	lock, err := nmgr.NewDistributedLock(lifetime)
+const ReplayDeviceFenceMinTTL = 30 * time.Second
+
+var ErrReplayDeviceFenceTTL = errors.New("replay lifecycle lock TTL is too short")
+
+// OpenReplayDeviceLifecycleLock opens the shared lock and reports its actual
+// expiration. The registry also uses the lock on legacy short-TTL brokers.
+func (nmgr *NatsManager) OpenReplayDeviceLifecycleLock() (*DistributedLock, time.Duration, error) {
+	lock, err := nmgr.NewDistributedLock(ReplayDeviceFenceMinTTL)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	status, err := lock.kv.Status()
 	if err != nil {
+		return nil, 0, err
+	}
+	return lock, status.TTL(), nil
+}
+
+// NewReplayDeviceFence refuses replay workers on brokers whose lease cannot
+// span the final lookup and event-store transaction.
+func (nmgr *NatsManager) NewReplayDeviceFence() (*DistributedLock, error) {
+	lock, ttl, err := nmgr.OpenReplayDeviceLifecycleLock()
+	if err != nil {
 		return nil, err
 	}
-	if status.TTL() < lifetime {
-		return nil, fmt.Errorf("replay lifecycle lock has broker lifetime %s, needs at least %s", status.TTL(), lifetime)
+	if ttl < ReplayDeviceFenceMinTTL {
+		return nil, fmt.Errorf("%w: got %s, needs at least %s", ErrReplayDeviceFenceTTL, ttl, ReplayDeviceFenceMinTTL)
 	}
 	return lock, nil
 }

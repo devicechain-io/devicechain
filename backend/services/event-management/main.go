@@ -189,7 +189,18 @@ func createNatsComponents(nmgr *messaging.NatsManager) error {
 		return err
 	}
 	stopStreamSharding = stop
+	var lifecycleLock *messaging.DistributedLock
 	if failedReplay != nil {
+		lifecycleLock, err = nmgr.NewReplayDeviceFence()
+		if err != nil && !errors.Is(err, messaging.ErrReplayDeviceFenceTTL) {
+			return err
+		}
+		failedReplay.Unavailable = err
+		if err != nil {
+			log.Warn().Err(err).Msg("Failed-event replay unavailable")
+		}
+	}
+	if lifecycleLock != nil {
 		failedReplay.WritersDrained = requireReplayWriterDrain
 		if err := failedReplay.WritersDrained(context.Background()); err != nil {
 			return err
@@ -205,7 +216,7 @@ func createNatsComponents(nmgr *messaging.NatsManager) error {
 	if err != nil {
 		return err
 	}
-	if failedReplay != nil {
+	if lifecycleLock != nil {
 		key := os.Getenv(mscfg.EnvReplayCapabilityKey)
 		if key == "" {
 			return errors.New("failed-event replay is missing its capability key")
@@ -217,11 +228,6 @@ func createNatsComponents(nmgr *messaging.NatsManager) error {
 		failedReplay.Read = broker.ReadFailedArchive
 		failedReplay.Resolve = processor.ReplayResolver(broker, Microservice.InstanceId, key)
 		failedReplay.SourceHeads = broker.ReplaySourceHeads
-		lifecycleLock, err := nmgr.NewReplayDeviceFence()
-		if err != nil {
-			broker.Close()
-			return err
-		}
 		failedReplay.DeviceLock = lifecycleLock.WithLock
 		if !hasFloor {
 			floor, err = processor.ReplayDeviceIDWatermark(ctx, broker, Microservice.InstanceId)

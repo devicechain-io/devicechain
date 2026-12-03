@@ -6,11 +6,14 @@ package messaging
 import (
 	"context"
 	"crypto/sha256"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/config"
 	"github.com/devicechain-io/dc-microservice/streams"
+	nats "github.com/nats-io/nats.go"
 	"github.com/stretchr/testify/require"
 )
 
@@ -58,6 +61,70 @@ func TestRecoverySourceSurvivesAnEnvelopeSplitAndNamesItsGeneration(t *testing.T
 	require.Empty(t, ReplaySource(copy, streams.InboundEvents))
 	original.StreamGeneration = gen.Add(time.Second)
 	require.NotEqual(t, source, ReplaySource(original, streams.InboundEvents))
+}
+
+func TestRecoveryMetadataOutageKeepsFirstDelivery(t *testing.T) {
+	manager, cleanup := newTestManager(t)
+	t.Cleanup(cleanup)
+	const ackWait = 600 * time.Millisecond
+	manager.SetAckWaitForTesting(t, ackWait)
+	reader, stream, durable := readerFor(t, manager, streams.InboundEvents)
+	js := manager.js
+	subject := ScopedSubject(manager.Microservice.InstanceId, "tenant1", streams.InboundEvents)
+	other, err := js.PullSubscribe(reader.subject, durable, nats.Bind(stream, durable))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = other.Unsubscribe() })
+
+	outage := &recoveryMetadataOutage{JetStreamContext: js, stream: stream, started: make(chan struct{})}
+	manager.js = outage
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	_, err = js.Publish(subject, []byte("retained"), nats.Context(ctx))
+	require.NoError(t, err)
+
+	type result struct {
+		message Message
+		err     error
+	}
+	got := make(chan result, 1)
+	go func() {
+		message, err := reader.ReadMessage(ctx)
+		got <- result{message, err}
+	}()
+	select {
+	case <-outage.started:
+	case <-ctx.Done():
+		t.Fatal("the reader did not hit the metadata outage")
+	}
+
+	// Wait for a competing pull through more than one AckWait while metadata
+	// remains unavailable. The original delivery's metadata alone cannot say
+	// whether the broker has handed a second delivery to another reader.
+	redeliveries, pullErr := other.Fetch(1, nats.MaxWait(3*ackWait))
+	outage.recovered.Store(true)
+	require.ErrorIs(t, pullErr, nats.ErrTimeout)
+	require.Empty(t, redeliveries)
+	first := <-got
+	require.NoError(t, first.err)
+	require.NotEmpty(t, ReplaySource(first.message, streams.InboundEvents))
+	require.EqualValues(t, 1, first.message.NumDelivered)
+	require.NoError(t, first.message.Ack())
+}
+
+type recoveryMetadataOutage struct {
+	nats.JetStreamContext
+	stream    string
+	started   chan struct{}
+	first     sync.Once
+	recovered atomic.Bool
+}
+
+func (o *recoveryMetadataOutage) StreamInfo(name string, opts ...nats.JSOpt) (*nats.StreamInfo, error) {
+	if name == o.stream && !o.recovered.Load() {
+		o.first.Do(func() { close(o.started) })
+		return nil, context.DeadlineExceeded
+	}
+	return o.JetStreamContext.StreamInfo(name, opts...)
 }
 
 func TestRecoveryBatchSurvivesTemporaryMetadataFailure(t *testing.T) {

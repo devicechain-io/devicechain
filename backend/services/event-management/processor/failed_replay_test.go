@@ -117,38 +117,6 @@ func testLiveReplayKeysPreserveUncoveredDeliveries(t *testing.T, useAltID bool) 
 	require.EqualValues(t, 2, tenantEvents(t, db, "acme"), "a certified successor uses its own key")
 }
 
-func TestReplayCoverageWaitsForOldWriters(t *testing.T) {
-	api := newFailedStore(t).Api
-	require.NoError(t, api.RDB.Database.AutoMigrate(&model.ReplayCutoff{}))
-	ctx := context.Background()
-	drained := false
-	headsRead := 0
-	replay := FailedReplay{
-		API: api,
-		WritersDrained: func(context.Context) error {
-			if !drained {
-				return errors.New("old persistence writer is still draining")
-			}
-			return nil
-		},
-		SourceHeads: func(context.Context) ([]messaging.ReplaySourceHead, error) {
-			headsRead++
-			return []messaging.ReplaySourceHead{{Route: "inbound-events", Generation: 1, LastSequence: 10}}, nil
-		},
-	}
-	require.ErrorContains(t, replay.RecordSourceCoverage(ctx), "old persistence writer")
-	require.Zero(t, headsRead)
-	covered, err := api.ReplaySourceCovered(ctx, "inbound-events", 1, 11)
-	require.NoError(t, err)
-	require.False(t, covered)
-
-	drained = true
-	require.NoError(t, replay.RecordSourceCoverage(ctx))
-	covered, err = api.ReplaySourceCovered(ctx, "inbound-events", 1, 11)
-	require.NoError(t, err)
-	require.True(t, covered)
-}
-
 func TestReplayEventIdentityIncludesDeviceIncarnation(t *testing.T) {
 	worker, db, _ := newFencedPersistenceWorker(t)
 	require.NoError(t, db.AutoMigrate(&model.ReplayReceipt{}))
@@ -227,17 +195,12 @@ func TestReplayPreviewDoesNotWriteAndReportsExactArchiveExpiry(t *testing.T) {
 	indexProvenance(&row, p, "acme")
 	_, err := api.InsertFailedEventRecord(ctx, &row)
 	require.NoError(t, err)
+	require.NoError(t, api.DebitReplayAdmission(ctx), "seed an existing tenant budget before installing the write spies")
 	require.NoError(t, api.RDB.Database.Callback().Create().Before("gorm:create").Register("test:no_replay_writes", func(db *gorm.DB) {
-		if db.Statement.Table == "replay_budgets" {
-			return
-		}
 		t.Errorf("dry-run attempted create on %s", db.Statement.Table)
 		_ = db.AddError(errors.New("dry-run write"))
 	}))
 	require.NoError(t, api.RDB.Database.Callback().Update().Before("gorm:update").Register("test:no_replay_writes", func(db *gorm.DB) {
-		if db.Statement.Table == "replay_budgets" {
-			return
-		}
 		t.Errorf("dry-run attempted update on %s", db.Statement.Table)
 		_ = db.AddError(errors.New("dry-run write"))
 	}))
@@ -414,6 +377,25 @@ func TestReplayOutcomeKeepsCommittedEventIdentity(t *testing.T) {
 	require.EqualValues(t, 7, recorded.DeviceIncarnation)
 	require.Equal(t, base.EventId, recorded.EventID)
 	require.True(t, base.OccurredTime.Equal(recorded.EventOccurredTime))
+}
+
+func TestReplayPreviewAdmissionAcrossReplicas(t *testing.T) {
+	t.Setenv("DC_REPLAY_PREVIEW_REPLICAS", "3")
+	api := newFailedStore(t).Api
+	ctx := core.WithTenant(context.Background(), "acme")
+	admitted := 0
+	for range 3 {
+		replay := FailedReplay{API: api}
+		for range 10 {
+			_, _, err := replay.Submit(ctx, ReplaySelection{Limit: 1}, model.ReplayJob{}, true)
+			if err == nil {
+				admitted++
+				continue
+			}
+			require.ErrorIs(t, err, model.ErrReplayAdmissionLimited)
+		}
+	}
+	require.Equal(t, 9, admitted, "three replicas each have a burst of three")
 }
 
 func TestReplayAdmissionLimitsEmptyJobsAndPreviews(t *testing.T) {

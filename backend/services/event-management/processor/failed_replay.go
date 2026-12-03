@@ -7,6 +7,8 @@ import (
 	"context"
 	"crypto/sha256"
 	"errors"
+	"os"
+	"strconv"
 	"sync/atomic"
 	"time"
 
@@ -40,6 +42,7 @@ type FailedReplay struct {
 	WritersDrained   func(context.Context) error
 	IncarnationFloor uint64
 	DeviceLock       func(context.Context, string, func(context.Context) error) error
+	Unavailable      error
 
 	previewAdmission atomic.Pointer[core.TenantRateLimiter]
 }
@@ -86,8 +89,8 @@ func (r *FailedReplay) sourceCovered(ctx context.Context, source string) (bool, 
 	return r.API.ReplaySourceCovered(ctx, route, generation, sequence)
 }
 
-// Previews can inspect the archive and its journal without leaving database
-// writes. Each replica meters its own preview workload.
+// The chart carries the event-management replica count into every Preview
+// pod. Split both the sustained rate and the burst before any archive reads.
 func (r *FailedReplay) admitPreview(ctx context.Context) error {
 	tenant, ok := core.TenantFromContext(ctx)
 	if !ok {
@@ -95,7 +98,20 @@ func (r *FailedReplay) admitPreview(ctx context.Context) error {
 	}
 	limiter := r.previewAdmission.Load()
 	if limiter == nil {
-		r.previewAdmission.CompareAndSwap(nil, core.NewTenantRateLimiter(core.StaticCeiling(1, 10)))
+		replicas := 1
+		if configured := os.Getenv("DC_REPLAY_PREVIEW_REPLICAS"); configured != "" {
+			n, err := strconv.Atoi(configured)
+			if err != nil || n < 1 {
+				return errors.New("failed-event replay preview requires a positive replica count")
+			}
+			replicas = n
+		}
+		const tenantBurst = 10
+		if replicas > tenantBurst {
+			return errors.New("failed-event replay preview requires at most ten event-management replicas")
+		}
+		share := core.StaticCeiling(1/float64(replicas), tenantBurst/replicas)
+		r.previewAdmission.CompareAndSwap(nil, core.NewTenantRateLimiter(share))
 		limiter = r.previewAdmission.Load()
 	}
 	if !limiter.Allow(tenant) {
@@ -105,6 +121,9 @@ func (r *FailedReplay) admitPreview(ctx context.Context) error {
 }
 
 func (r *FailedReplay) Submit(ctx context.Context, selection ReplaySelection, job model.ReplayJob, dryRun bool) (*model.ReplayJob, []model.ReplayItem, error) {
+	if r.Unavailable != nil {
+		return nil, nil, r.Unavailable
+	}
 	if !dryRun {
 		prior, items, err := r.API.ReplayStatusByRequest(ctx, job.RequestID, job.Selectors)
 		if err != nil || prior != nil {
@@ -367,7 +386,7 @@ func (r *FailedReplay) Run(ctx context.Context) {
 		case <-poll.C:
 		}
 		now := time.Now()
-		if r.SourceHeads != nil && !now.Before(nextCoverageRefresh) {
+		if r.Unavailable == nil && r.SourceHeads != nil && !now.Before(nextCoverageRefresh) {
 			// A recreated stream gets its own cutoff. Keep recording coverage
 			// independent of requests so preview only reads existing cutoffs.
 			refresh, cancel := context.WithTimeout(ctx, 5*time.Second)
@@ -389,7 +408,7 @@ func (r *FailedReplay) Run(ctx context.Context) {
 				nextPrune = now
 			}
 		}
-		if r.Resolve == nil {
+		if r.Unavailable != nil || r.Resolve == nil {
 			continue
 		}
 		tenants, err := r.API.PendingReplayTenants(ctx, cursor)

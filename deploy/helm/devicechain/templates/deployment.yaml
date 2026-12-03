@@ -415,6 +415,8 @@ spec:
             {{- if eq $area "event-management" }}
             - name: DC_REPLAY_WRITER_ROLLOUT
               value: {{ $strategy | quote }}
+            - name: DC_REPLAY_PREVIEW_REPLICAS
+              value: {{ $replicas | quote }}
             {{- end }}
             {{- $replayRole := ternary "event-replay" "event-replay-resolver" (eq $area "event-management") }}
             {{- range $env, $key := dict "DC_NATS_REPLAY_USER" "user" "DC_NATS_REPLAY_PASSWORD" "password" }}

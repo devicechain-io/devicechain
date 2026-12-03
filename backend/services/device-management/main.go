@@ -41,6 +41,7 @@ var (
 	membershipEnrollmentOnce sync.Once
 	stopStreamSharding       context.CancelFunc
 	replayBroker             *messaging.NatsManager
+	replayFenceUnavailable   *prometheus.GaugeVec
 	Microservice             *core.Microservice
 	// servicePeers is built once on initialization; each wiring site creates its own client.
 	servicePeers  *svcclient.Peers
@@ -264,6 +265,8 @@ func parseConfiguration() error {
 // registry panics. Initialize is where the process's own singletons are made, which is
 // what makes this the safe half; messaging.NewNatsManager carries the reasoning.
 func buildMetrics() {
+	replayFenceUnavailable = Microservice.NewGaugeVec("failed_event_replay_lifecycle_fence_unavailable",
+		"Whether the device lifecycle fence prevents failed-event replay from starting.", []string{"reason"})
 	graphql.InitLiveSubscriptionMetrics(Microservice)
 	AgentMetrics = model.NewAgentMetrics(
 		Microservice.NewCounterVec("agent_proposals_total", "Non-dry-run proposal calls by kind and outcome; errors count as refused.", []string{"kind", "outcome"}),
@@ -664,26 +667,39 @@ func createInboundReaders(nmgr *messaging.NatsManager) error {
 	return nil
 }
 
-func installReplayLifecycleFence(api *model.Api, enabled bool, open func() (*messaging.DistributedLock, error)) error {
-	if !enabled {
-		return nil
-	}
-	lifecycleLock, err := open()
-	if err != nil {
-		return err
+func installReplayLifecycleFence(api *model.Api, open func() (*messaging.DistributedLock, time.Duration, error)) (time.Duration, error) {
+	lifecycleLock, ttl, err := open()
+	// Keep lifecycle changes fenced even on a Preview-off replacement or
+	// when we cannot establish whether a previously started worker is active.
+	budget := 20 * time.Second
+	if ttl > 0 && ttl < messaging.ReplayDeviceFenceMinTTL {
+		// Keep writes inside the legacy lease while broker-admin repairs it.
+		budget = ttl / 2
 	}
 	api.SetReplayDeviceLock(func(ctx context.Context, key string, run func(context.Context) error) error {
-		work, cancel := context.WithTimeout(ctx, 20*time.Second)
+		if err != nil {
+			return fmt.Errorf("failed-event replay lifecycle fence unavailable: %w", err)
+		}
+		work, cancel := context.WithTimeout(ctx, budget)
 		defer cancel()
 		return lifecycleLock.WithLock(work, key, run)
 	})
-	return nil
+	return ttl, err
 }
 
 func createNatsComponents(nmgr *messaging.NatsManager) error {
 	replayEnabled := Microservice.InstanceConfiguration.Infrastructure.Messaging.FailedEventReplay
-	if err := installReplayLifecycleFence(Api, replayEnabled, nmgr.NewReplayDeviceFence); err != nil {
-		return err
+	ttl, fenceErr := installReplayLifecycleFence(Api, nmgr.OpenReplayDeviceLifecycleLock)
+	replayFenceUnavailable.WithLabelValues("lock_ttl_too_short").Set(0)
+	replayFenceUnavailable.WithLabelValues("lock_unavailable").Set(0)
+	switch {
+	case fenceErr != nil:
+		replayFenceUnavailable.WithLabelValues("lock_unavailable").Set(1)
+		log.Warn().Err(fenceErr).Msg("Failed-event replay lifecycle fence unavailable")
+	case ttl < messaging.ReplayDeviceFenceMinTTL:
+		replayFenceUnavailable.WithLabelValues("lock_ttl_too_short").Set(1)
+		log.Warn().Dur("ttl", ttl).Dur("minimum", messaging.ReplayDeviceFenceMinTTL).
+			Msg("Failed-event replay unavailable due to short broker lock TTL")
 	}
 	// Create the readers for inbound events (wildcard across tenants).
 	if err := createInboundReaders(nmgr); err != nil {
@@ -815,7 +831,7 @@ func createNatsComponents(nmgr *messaging.NatsManager) error {
 
 	// Add and initialize inbound events processor.
 	InboundEventsProcessor = newInboundEventsProcessor()
-	if Microservice.InstanceConfiguration.Infrastructure.Messaging.FailedEventReplay {
+	if replayEnabled && fenceErr == nil && ttl >= messaging.ReplayDeviceFenceMinTTL {
 		eventTime := processor.EventTimePolicy{MaxFutureSkew: InboundEventsProcessor.MaxFutureSkew}
 		resolver := processor.NewEventResolver(0, Api, "", eventTime, nil, nil, nil, nil, nil, nil)
 		key := os.Getenv(mscfg.EnvReplayCapabilityKey)
