@@ -82,8 +82,14 @@ The first four modes answer four different questions about one migration chain:
 reads exactly like a run that checked them.
 
 `ids` needs no database: it prints every area's chain (`chain<TAB>area<TAB>id`, in run order) and
-its frozen legacy prefix (`legacy<TAB>area<TAB>id`). `hack/check-migration-chains.py` reads it at
-each commit of a landing and refuses a change that does anything but append to a chain.
+its frozen legacy prefix (`legacy<TAB>area<TAB>id`). An area with no legacy migrations emits one
+legacy row with an empty ID.
+
+`python3 hack/check-migration-chains.py --base REF --head REF` checks every first-parent landing.
+It builds a separate probe against each checked-out workspace and reads each area's production
+chain, including the pre-registry chains at cutover. CI runs the check on the event's landing
+range. Allocate registered IDs as UTC timestamps (`YYYYMMDDhhmmss`) above both the highest legacy
+ID and the highest landed ID in the area. The timestamp can be up to one calendar year ahead.
 
 ## The completed squash workflow
 

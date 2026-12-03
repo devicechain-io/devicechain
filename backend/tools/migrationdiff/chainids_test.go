@@ -27,8 +27,7 @@ func TestChainIDsCoverEveryAreaTheirChainsRun(t *testing.T) {
 	}
 	for _, a := range allAreas() {
 		require.Equal(t, len(a.migrations), rows["chain "+a.name], a.name)
-		require.Equal(t, len(a.chain.Legacy()), rows["legacy "+a.name], a.name)
-		require.Positive(t, rows["legacy "+a.name], a.name)
+		require.Equal(t, max(1, len(a.chain.Legacy())), rows["legacy "+a.name], a.name)
 	}
 }
 
@@ -49,4 +48,12 @@ func TestChainIDsRefuseAnIncoherentArea(t *testing.T) {
 		})
 	}
 	require.ErrorContains(t, writeChainIDs(&bytes.Buffer{}, nil), "no area selected")
+}
+
+func TestChainIDsMarkAnEmptyLegacyPrefix(t *testing.T) {
+	chain := migrationreg.NewChain("new-area")
+	chain.Register(&gormigrate.Migration{ID: "20260101000000"})
+	var buf bytes.Buffer
+	require.NoError(t, writeChainIDs(&buf, []area{{name: "new-area", chain: chain, migrations: chain.MustAssemble()}}))
+	require.Equal(t, "chain\tnew-area\t20260101000000\nlegacy\tnew-area\t\n", buf.String())
 }

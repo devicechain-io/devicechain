@@ -29,9 +29,7 @@ type area struct {
 	name       string
 	migrations []*gormigrate.Migration
 
-	// chain is the area's migration chain, of which migrations is the assembly: its frozen
-	// legacy prefix is what hack/check-migration-chains.py compares against when the commit it
-	// is checking predates registration.
+	// chain is the area's migration chain, of which migrations is the assembly.
 	chain *migrationreg.Chain
 
 	// extraSchemas names any OTHER Postgres schema this area's chain creates, so the

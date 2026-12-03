@@ -6,6 +6,7 @@ package migrationreg_test
 import (
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/go-gormigrate/gormigrate/v2"
 	"github.com/stretchr/testify/assert"
@@ -92,6 +93,25 @@ func TestAssembleRefusesAnEmptyChain(t *testing.T) {
 	_, err := migrationreg.NewChain("area").Assemble()
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "migration chain is empty")
+}
+
+func TestAssembleRequiresRealUTCIDsWithinTheAllocationHorizon(t *testing.T) {
+	for _, id := range []string{"20270229000000", "20270101240000", "20270101000060"} {
+		c := migrationreg.NewChain("area")
+		c.Register(m(id))
+		_, err := c.Assemble()
+		require.ErrorContains(t, err, "not a 14-digit UTC timestamp", id)
+	}
+	c := migrationreg.NewChain("area")
+	c.Register(m(time.Now().UTC().AddDate(2, 0, 0).Format("20060102150405")))
+	_, err := c.Assemble()
+	require.ErrorContains(t, err, "more than one year ahead")
+}
+
+func TestCheckFrozenAcceptsExplicitlyEmptyLegacyPrefix(t *testing.T) {
+	c := migrationreg.NewChain("new area")
+	c.Register(m("20260101000000"))
+	require.NoError(t, c.CheckFrozen([]byte{}, c.MustAssemble()))
 }
 
 // The legacy prefix's high-water mark is its HIGHEST ID, not its last: device-management's
@@ -182,12 +202,12 @@ func TestCheckFrozenRefusesAnAssembledChainThatDoesNotStartWithThePrefix(t *test
 	require.ErrorContains(t, c.CheckFrozen(frozen, []*gormigrate.Migration{m("20260101000000"), m("20260102000000")}), "is not the legacy entry itself")
 }
 
-// An empty list pins nothing and is refused; a CRLF checkout of the right list is the same
+// An empty list cannot pin a non-empty prefix; a CRLF checkout of the right list is the same
 // list; an unterminated last line is not.
 func TestCheckFrozenRefusesAnEmptyListAndReadsCRLFAsLF(t *testing.T) {
 	c := migrationreg.NewChain("area", m("20260101000000"))
 	chain := c.MustAssemble()
-	require.ErrorContains(t, c.CheckFrozen(nil, chain), "the frozen list is empty")
+	require.ErrorContains(t, c.CheckFrozen(nil, chain), "the legacy prefix no longer matches")
 	require.NoError(t, c.CheckFrozen([]byte("20260101000000\r\n"), chain))
 	require.ErrorContains(t, c.CheckFrozen([]byte("20260101000000"), chain), "line endings")
 }

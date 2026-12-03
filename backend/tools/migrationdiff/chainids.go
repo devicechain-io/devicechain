@@ -13,9 +13,8 @@ import (
 
 // writeChainIDs prints, for every selected area in registry order, the chain gormigrate runs as
 // `chain<TAB>area<TAB>id` rows, then the chain's frozen legacy prefix as `legacy<TAB>area<TAB>id`
-// rows, each in chain order. hack/check-migration-chains.py reads it at two commits and refuses
-// a change whose chain does anything but append; the legacy rows stand in for a commit that
-// predates registration, whose chain is exactly that prefix.
+// rows, each in chain order. An empty legacy prefix has one legacy row with an
+// empty ID. The landing guard builds its own probe from each checkout.
 //
 // It refuses an area whose chain is missing or whose Migrations value is not the chain's own
 // assembly, so the rows it prints are the chain the service runs.
@@ -31,7 +30,11 @@ func writeChainIDs(w io.Writer, selected []area) error {
 		for _, m := range a.migrations {
 			fmt.Fprintf(out, "chain\t%s\t%s\n", a.name, m.ID)
 		}
-		for _, m := range a.chain.Legacy() {
+		legacy := a.chain.Legacy()
+		if len(legacy) == 0 {
+			fmt.Fprintf(out, "legacy\t%s\t\n", a.name)
+		}
+		for _, m := range legacy {
 			fmt.Fprintf(out, "legacy\t%s\t%s\n", a.name, m.ID)
 		}
 	}

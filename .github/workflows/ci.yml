@@ -25,10 +25,7 @@ on:
   # batch gets the full suite once instead of once per pull request.
   merge_group:
     types: [checks_requested]
-  # A push to main is a CACHE WARM-UP, not a test run. Every commit on main arrives
-  # through the merge queue, and the merge_group run above already ran the full suite on
-  # exactly the tree that lands, so testing it again on the push only takes runners from
-  # the queue and from pull requests. What the push run still does is save the caches
+  # A push to main checks each landing's migration chains and saves the caches
   # pull requests restore -- a cache saved on a gh-readonly-queue ref is visible to no
   # pull request, so it has to be saved from main. hack/ci-select.py therefore plans,
   # on a push to main, only the cache-saving leg of each Go cache group (and the
@@ -36,9 +33,8 @@ on:
   # not plan run as before. See "CACHE WARM-UP" in hack/ci-select.py.
   push:
     branches: [main]
-  # Run the full suite on a chosen commit. A push to main no longer runs it (above), and
-  # pushes to main share ONE queue (see concurrency below), so a main commit merged in a
-  # burst may not even get a warm-up of its own. When a specific commit needs its own
+  # Run the full suite on a chosen commit. A push to main runs a targeted plan
+  # (above). When a specific commit needs its own
   # full green run -- a release tag, or bisecting a main break -- dispatch it:
   #   gh workflow run ci.yml --ref vX.Y.Z-rc.N        # a tag
   #   gh workflow run ci.yml --ref main               # main's current head
@@ -46,8 +42,8 @@ on:
   #   gh workflow run ci.yml --ref ci/<name>
   # A dispatch always selects every job (hack/ci-select.py), like a merge_group.
   workflow_dispatch:
-  # THE NIGHTLY: the regular full run on main. A push to main only warms the caches
-  # (above), so this is what keeps exercising main's head on a schedule: a flaky or
+  # THE NIGHTLY: the regular full run on main. A push to main runs the targeted plan
+  # above, so the nightly keeps exercising main's head on a schedule: a flaky or
   # time-dependent test, an expired fixture, or an upstream that moved surfaces here
   # rather than in the next pull request that happens to touch it. It selects every
   # job (hack/ci-select.py runs everything off a schedule), has a concurrency group
@@ -74,14 +70,8 @@ permissions:
 #
 #   pull_request   grouped by the PR's ref, and a new push to the PR CANCELS the run
 #                  in progress: a superseded head is not evidence about anything.
-#   push to main   ONE group for the branch, never cancelled. GitHub keeps at most one
-#                  running and one PENDING run per group, and a newer pending run
-#                  replaces the older pending one. So the run in progress always
-#                  finishes, and the newest main commit always gets a run -- but a
-#                  PENDING run is skipped (cancelled before it starts) when a newer
-#                  push replaces it, so that commit gets no run of its own.
-#   push elsewhere grouped by commit SHA (no such trigger today; kept so adding one
-#                  for a release branch or tag cannot silently collapse its runs).
+#   push           a group of its own (run_id) so every before/after range is checked,
+#                  including direct pushes during a merge burst.
 #   dispatch       a group of its own (run_id): a chosen commit is never queued
 #                  behind, or replaced by, the main queue.
 #   schedule       a group of its own (run_id), never cancelled: the nightly full run
@@ -89,20 +79,8 @@ permissions:
 #   merge_group    a group of its own (run_id): the queue builds each batch's commit
 #                  in parallel and must not cancel or replace any of them.
 #
-# Why main is a queue and not one run per commit: a main run used to be the FULL suite
-# (~460 job-minutes), and a merge burst of 32 PRs once queued 28 of them, starving every
-# open PR of runners. It is now a cache warm-up (see the push trigger above), and still a
-# queue: skipping a pending warm-up loses nothing, because the next one saves the caches
-# from a newer tree. Nothing about correctness rides on a push run: every commit on main
-# passed the full suite in its merge_group run, the nightly schedule above is the regular
-# full run on main's head, and a break found later is bisected with the workflow_dispatch
-# above.
-#
-# (Before this, push runs were grouped per SHA. Earlier still they were grouped by ref
-# with cancel-in-progress on, so each merge cancelled the RUNNING main run and main
-# could go hours without a completed run. Neither failure is possible here.)
 concurrency:
-  group: ci-${{ github.workflow }}-${{ (github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.ref || github.event_name == 'push' && github.sha || github.run_id }}
+  group: ci-${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
@@ -1464,6 +1442,28 @@ jobs:
         # reason its foreign key cannot cross tenants.
         run: hack/check-raw-joins.sh
 
+  # This check is required by ci-complete on every event. Direct pushes use
+  # before/after and merge groups check every first-parent landing in the batch.
+  migration-chains:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+        with:
+          go-version-file: go.work
+          cache: true
+          cache-dependency-path: "**/go.sum"
+
+      - name: migration-chain append guard self-test
+        run: python3 hack/check-migration-chains.py --self-test
+
+      - name: every migration chain only appends
+        run: python3 hack/check-migration-chains.py --github-event
+
   # ---------------------------------------------------------------------------
   # Migrations: prove every area's chain still reproduces its golden schema.
   #
@@ -1501,13 +1501,7 @@ jobs:
     if: needs.discover.outputs.migrations == 'true'
     runs-on: ubuntu-latest
     steps:
-      # 🔴 fetch-depth: 0 — "every migration chain only appends" below compares the chains of
-      # every commit from the event's base to this one, so it needs those commits; on the default
-      # shallow clone it cannot find the base and refuses (it never passes a comparison it could
-      # not make).
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          fetch-depth: 0
 
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
         with:
@@ -1530,24 +1524,6 @@ jobs:
       # from the graph: a missed edge would otherwise skip these jobs for a change that reaches them.
       - name: the selection watches every package these jobs compile
         run: python3 hack/ci-select.py migration-deps
-
-      # Proves the append guard can fail BEFORE its green run is read as evidence: a removed,
-      # reordered and inserted migration, a removed area and an edited legacy prefix must each be
-      # refused, an honest append must pass, and an unreadable listing must be undecided.
-      - name: migration-chain append guard self-test
-        run: python3 hack/check-migration-chains.py --self-test
-
-      # A migration registers itself and runs in ID order after its area's frozen prefix
-      # (backend/core/rdb/migrationreg), so one whose ID sorts below a migration that already
-      # landed would be placed IN FRONT of it: first on a fresh install, last on every existing
-      # database, and nothing else compares the two. This builds every area's chain at each
-      # commit from the event's base to here (each commit of a merge-queue batch is a step of its
-      # own) and refuses any step that does anything but append. Off a pull request or the queue
-      # (a dispatch, the nightly) the base is the first parent.
-      - name: every migration chain only appends
-        env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}
-        run: python3 hack/check-migration-chains.py --base "${BASE_SHA:-HEAD^}"
 
       # Proves the duplicate-index check can fail, BEFORE its green run is used as
       # evidence of anything. Plants a duplicate in a copy of the goldens and
@@ -4236,6 +4212,7 @@ jobs:
       - subscriptions
       - http-routing
       - data-access
+      - migration-chains
       - migrations
       - migrations-timescaledb-next
       - integration
@@ -4260,7 +4237,7 @@ jobs:
       - video-capture
     steps:
       # ANY result other than success fails the gate, including `skipped` and
-      # `cancelled` — with exactly five exceptions, each tied to discover's own
+      # `cancelled` — with the exceptions below, each tied to discover's own
       # answer: `go` may be skipped when discover SUCCEEDED and planned zero Go legs,
       # `integration` when it succeeded and planned zero integration legs,
       # `image-smoke` when it succeeded and planned zero images, `frontend` when it
@@ -4271,7 +4248,7 @@ jobs:
       # absence of one. A push to main (a cache warm-up) passes through exactly these
       # exceptions: discover plans its cache-saving Go legs and the frontend job, and
       # says zero integration and image-smoke legs and migrations, fleet-runner and
-      # tui-windows false; every job it does plan must still succeed.
+      # tui-windows false. The migration-chain check always has to succeed.
       #
       # 🔴 AND A DRAFT RUN FAILS, whatever else passed. A draft plans none of the heavy
       # jobs, so every skip above is "planned" — and a green gate on that head would
