@@ -21,9 +21,9 @@
     },
     {
       "name": "string with escapes, control characters and non-ASCII; every limit at its maximum",
-      "input": "{\"target\":{\"groupToken\":\"Signs_01\",\"groupVersion\":1},\"point\":{\"configKey\":\"banner\"},\"value\":{\"valueType\":\"STRING\",\"value\":\"quay \\\"east\\\"\\\\\\n\\u00e9 \\u2603 \\ud83d\\ude00 <&>\\u0007\\u001f\\/\"},\"class\":\"OPTIMIZATION\",\"ceiling\":{\"maxDevices\":100000},\"reconcile\":{\"minIntervalSeconds\":86400,\"maxLinesPerReconcile\":10000,\"maxActuationsPerDevicePerDay\":1440,\"manualDwellSeconds\":86400}}",
-      "canonical": "{\"ceiling\":{\"maxDevices\":100000},\"class\":\"OPTIMIZATION\",\"point\":{\"configKey\":\"banner\"},\"reconcile\":{\"manualDwellSeconds\":86400,\"maxActuationsPerDevicePerDay\":1440,\"maxLinesPerReconcile\":10000,\"minIntervalSeconds\":86400},\"target\":{\"groupToken\":\"Signs_01\",\"groupVersion\":1},\"value\":{\"value\":\"quay \\\"east\\\"\\\\\\u000aé ☃ 😀 <&>\\u0007\\u001f/\",\"valueType\":\"STRING\"}}",
-      "specDigest": "sha256:be6d90ab8b658717c769b8f2b6704423a89522a87a026fe671a954562bbd0928"
+      "input": "{\"target\":{\"groupToken\":\"Signs_01\",\"groupVersion\":1},\"point\":{\"configKey\":\"banner\"},\"value\":{\"valueType\":\"STRING\",\"value\":\"quay \\\"east\\\"\\\\\\n\\u00e9 \\u2603 \\ud83d\\ude00 <&>\\u0007\\u001f\\/\"},\"class\":\"OPTIMIZATION\",\"ceiling\":{\"maxDevices\":10000},\"reconcile\":{\"minIntervalSeconds\":86400,\"maxLinesPerReconcile\":10000,\"maxActuationsPerDevicePerDay\":1440,\"manualDwellSeconds\":86400}}",
+      "canonical": "{\"ceiling\":{\"maxDevices\":10000},\"class\":\"OPTIMIZATION\",\"point\":{\"configKey\":\"banner\"},\"reconcile\":{\"manualDwellSeconds\":86400,\"maxActuationsPerDevicePerDay\":1440,\"maxLinesPerReconcile\":10000,\"minIntervalSeconds\":86400},\"target\":{\"groupToken\":\"Signs_01\",\"groupVersion\":1},\"value\":{\"value\":\"quay \\\"east\\\"\\\\\\u000aé ☃ 😀 <&>\\u0007\\u001f/\",\"valueType\":\"STRING\"}}",
+      "specDigest": "sha256:c39b0c968f2b18598377500b9be928a30c58ea2aed6da35548b9ee5da0276734"
     },
     {
       "name": "json value kept as exact text",

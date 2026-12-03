@@ -85,7 +85,16 @@ func TestAnIngestDropCountsOnExactlyItsReason(t *testing.T) {
 		pub := &scriptedPublisher{results: []error{down, down, down, down}}
 		c := quietClientDrops(t, pub, failures, drops)
 		c.ingestSamples("g/n", oneSample())
-		require.Eventually(t, func() bool { return testutil.ToFloat64(failures) == 1 }, 15*time.Second, 5*time.Millisecond)
+		// Wait on the reason series, not on failures: countDrop increments failures first and
+		// the reason second, so a wait on failures alone can read between the two. Summing
+		// every reason keeps a drop counted under the wrong label visible to expectOnly.
+		require.Eventually(t, func() bool {
+			total := 0.0
+			for _, n := range dropCounts(drops) {
+				total += n
+			}
+			return total == 1
+		}, 15*time.Second, 5*time.Millisecond)
 		expectOnly(t, drops, failures, DropRetryExhausted, 1)
 	})
 	t.Run("shutdown", func(t *testing.T) {

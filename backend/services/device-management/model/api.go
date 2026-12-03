@@ -86,6 +86,8 @@ type Api struct {
 	fleetSettlementFastCursor     fleetSettlementCursor
 	fleetSettlementDeadlineCursor fleetSettlementCursor
 	fleetMaintenanceCursor        fleetMaintenanceCursor
+	// fleetSnapshotLimits overrides the target snapshot walk's sizes (tests only); zero is production.
+	fleetSnapshotLimits fleetSnapshotLimits
 	// fleetErasureCursor is where each tenant's next erasure repair pass resumes.
 	fleetErasureCursor fleetErasureCursor
 	// controlClaimSweepCursor is where the next lapsed-claim pass resumes its tenant discovery.

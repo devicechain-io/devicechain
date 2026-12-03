@@ -22,6 +22,7 @@ import (
 type orphanProbeNode struct {
 	Relation    string            `json:"Relation Name"`
 	Index       string            `json:"Index Name"`
+	IndexCond   string            `json:"Index Cond"`
 	NodeType    string            `json:"Node Type"`
 	Rows        float64           `json:"Actual Rows"`
 	Loops       float64           `json:"Actual Loops"`

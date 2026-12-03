@@ -26,7 +26,33 @@
     <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
     <paho.version>1.2.5</paho.version>
     <tahu.version>1.0.18</tahu.version>
+    <!-- Tahu 1.0.18 pulls jackson 2.20.1 and logback 1.5.21 transitively, both of which carry
+         published advisories. Same major lines, patched releases. -->
+    <jackson.version>2.21.9</jackson.version>
+    <logback.version>1.5.38</logback.version>
   </properties>
+
+  <dependencyManagement>
+    <dependencies>
+      <dependency>
+        <groupId>com.fasterxml.jackson</groupId>
+        <artifactId>jackson-bom</artifactId>
+        <version>${jackson.version}</version>
+        <type>pom</type>
+        <scope>import</scope>
+      </dependency>
+      <dependency>
+        <groupId>ch.qos.logback</groupId>
+        <artifactId>logback-classic</artifactId>
+        <version>${logback.version}</version>
+      </dependency>
+      <dependency>
+        <groupId>ch.qos.logback</groupId>
+        <artifactId>logback-core</artifactId>
+        <version>${logback.version}</version>
+      </dependency>
+    </dependencies>
+  </dependencyManagement>
 
   <dependencies>
     <dependency>

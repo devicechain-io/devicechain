@@ -104,10 +104,10 @@ var probeInstallTerminal = func() terminal.Inputs { return installtui.Probe(os.S
 //	plain (default) anything                                  plain, byte for byte as today
 //	tui            stdin, stdout and stderr all a terminal,   terminal UI (progress-only with
 //	               not CI, TERM not dumb, a VT console          --yes or --dev)
-//	tui            anything else                              plain, byte for byte
+//	tui            anything else                              plain, with a notice on stderr
 //	auto           as tui, without --yes or --dev             terminal UI
 //	auto           with --yes or --dev, or not eligible       plain, byte for byte
-//	any            --dry-run                                  plain (today's rehearsal)
+//	any            --dry-run                                  plain (with a notice for tui)
 //
 // 🔴 PLAIN NEVER PROBES. --ui=plain returns before the terminal is looked at, so the
 // default path cannot be changed by anything the probe does or finds.
@@ -116,7 +116,7 @@ func selectInstallPresenter(r installUIRequest, probe func() terminal.Inputs) (t
 		return terminal.Capabilities{}, false
 	}
 	if r.DryRun {
-		return terminal.Capabilities{}, false
+		return terminal.Capabilities{TUIUnavailableReason: "--dry-run uses plain output"}, false
 	}
 	// auto, when asked for, must leave every unattended run exactly as it is.
 	// --yes (and --dev, which implies it) is how a script runs install, so auto keeps it
@@ -128,6 +128,13 @@ func selectInstallPresenter(r installUIRequest, probe func() terminal.Inputs) (t
 	in.UI, in.Yes, in.Dev, in.DryRun, in.NoSplash = r.UI, r.Yes, r.Dev, r.DryRun, r.NoSplash
 	caps := terminal.Evaluate(in)
 	return caps, caps.TUI
+}
+
+// reportTerminalUIFallback explains why an explicit TUI request is continuing in plain text.
+func reportTerminalUIFallback(ui terminal.UI, reason string) {
+	if ui == terminal.TUI && reason != "" {
+		fmt.Fprintf(os.Stderr, "dcctl: the terminal UI is unavailable (%s); continuing with plain output\n", reason)
+	}
 }
 
 // installPresenter runs one install and renders it: installplain.Presenter or
@@ -153,10 +160,12 @@ func installPresenterFor(opts bootstrap.InstallOptions, wiz *installtui.Wizard) 
 	if err != nil {
 		return nil, err
 	}
-	if caps, ok := selectInstallPresenter(installUIRequest{UI: ui, Yes: opts.AssumeYes, Dev: installDev,
-		DryRun: opts.DryRun, NoSplash: installNoSplash}, probeInstallTerminal); ok {
+	caps, tui := selectInstallPresenter(installUIRequest{UI: ui, Yes: opts.AssumeYes, Dev: installDev,
+		DryRun: opts.DryRun, NoSplash: installNoSplash}, probeInstallTerminal)
+	if tui {
 		return newInstallTUI(caps, wiz), nil
 	}
+	reportTerminalUIFallback(ui, caps.TUIUnavailableReason)
 	return installplain.Presenter{Stdout: os.Stdout, Stderr: os.Stderr, Stdin: os.Stdin}, nil
 }
 

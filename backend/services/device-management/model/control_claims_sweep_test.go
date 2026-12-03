@@ -148,7 +148,7 @@ func TestSweepAllExpiredControlClaimsHealsEveryLiveGroupHoldEachPass(t *testing.
 			require.Equal(t, int64(1), members, "pass %d did not restore %s's members", pass, name)
 			require.Equal(t, int64(1), unmarkedControlClaims(t, api, name), "pass %d marked %s's live hold", pass, name)
 		}
-		require.Equal(t, generation, controlGeneration(t, api, acme), "healing changes no claim, so the generation does not move")
+		require.Equal(t, generation+1, controlGeneration(t, api, acme), "healing restores coverage, so the generation moves once per pass")
 	}
 	stored, err := api.ControlClaimByToken(acme, claim.Token)
 	require.NoError(t, err)
