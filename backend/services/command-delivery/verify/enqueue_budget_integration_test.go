@@ -7,9 +7,15 @@
 //
 // Since the evidence read was added, every command this service creates first asks
 // device-management what control admission would say (model/control_evidence.go): one round trip
-// per single command, one per five hundred devices of a batch, for every tenant, including one
-// that has never held a claim. The budget for that is small (+1 ms on the p99 of an enqueue, +5%
-// on a batch), and nothing but a measurement says whether it is met. This is the measurement.
+// per single command, one per five hundred devices of a batch. The budget for that is small
+// (+1 ms on the p99 of an enqueue, +5% on a batch), and nothing but a measurement says whether it
+// is met. This is the measurement.
+//
+// The first run of it missed the budget for every tenant, and for a tenant that has never held a
+// claim that was a round trip to learn what was already known. Such a tenant is now asked about
+// once per window and stamped from memory in between (model/control_evidence_never_held.go), so
+// the arm judged here is the service as it ships, short-circuit on, and the never-held tenant is
+// measured a second time with it off as the reference the controls are read against.
 //
 // It is a Benchmark so that the tagged test run leaves it alone (hack/integration-tests.sh lists
 // tagged benchmarks and does not run them), and it runs only when DC_IT_ENQUEUE_BUDGET_DM names
@@ -25,10 +31,12 @@
 // WHAT IS MEASURED. model.Api.CreateCommand and CreateCommandBatch on a real PostgreSQL through
 // the real migration chain, with the production evidence reader (this package's
 // ControlEvidenceReader over a real svcclient.Client: token mint, bearer, HTTP) wired or not
-// wired, and NOTHING ELSE wired: no enqueue validator, no window gate. So the difference between
-// the arms is the evidence read and only that, and the baseline is LOWER than a production
-// enqueue's, which also pays the validator's round trip. The budget is an absolute number, so
-// that does not flatter the result.
+// wired, and nothing else that costs anything: no window gate, and an enqueue validator that
+// answers in-process that every device exists (the short-circuit serves only devices the
+// validator confirmed, and with none wired it would never engage). The validator is wired in
+// every arm alike. So the difference between the arms is the evidence read and only that, and
+// the baseline is LOWER than a production enqueue's, which pays the validator's round trip. The
+// budget is an absolute number, so that does not flatter the result.
 //
 // The two processes share a host and talk over loopback. A cluster adds the pod-to-pod round
 // trip on top of every number here.
@@ -50,7 +58,10 @@
 //     connection costs next to nothing; in both the command is still created;
 //  5. every command of an evidence-on block carries evidence and none of an evidence-off block
 //     does, and device-management answered exactly as many questions as were asked. Without this
-//     an "on" arm that silently asked nobody would measure as free.
+//     an "on" arm that silently asked nobody would measure as free;
+//  6. the short-circuit skips only what it may: a tenant that holds a claim is still asked about
+//     for every command (exactly, as in 5), and the never-held tenant is asked at least once per
+//     comparison and at most one burst of callers per window.
 //
 // Knobs (defaults in brackets): DC_EB_ROUNDS [10], DC_EB_BLOCK single commands per arm per
 // round [2000], DC_EB_WORKERS for the concurrent runs [8], DC_EB_BATCH_SMALL batches of 100
@@ -101,6 +112,17 @@ type ebFixture struct {
 	Devices      int    `json:"devices"`
 	PointKey     string `json:"pointKey"`
 	Secret       string `json:"secret"`
+}
+
+// ebConfirms is an enqueue validator that confirms every device, in-process.
+type ebConfirms struct{}
+
+func (ebConfirms) ValidateEnqueue(context.Context, string, string, []byte) ([]string, uint64, error) {
+	return nil, 0, nil
+}
+
+func (ebConfirms) ValidateEnqueueBatch(context.Context, []string, string, []byte) ([]model.BatchDeviceRefusal, map[string]uint64, error) {
+	return nil, nil, nil
 }
 
 type ebHarness struct {
@@ -208,6 +230,7 @@ func newEbCommandApi(tb testing.TB) *model.Api {
 	// Far above anything a block leaves queued: the ceiling is counted on every enqueue and must
 	// never be what an arm measures.
 	api.DefaultHeldCommandCeiling = 10_000_000
+	api.EnqueueValidator, api.BatchValidator = ebConfirms{}, ebConfirms{}
 	return api
 }
 
@@ -276,6 +299,12 @@ type ebArm struct {
 	// wantAsked: device-management must have answered exactly this many questions per
 	// operation; negative skips the check (a peer that is down counts nothing).
 	wantAsked int
+	// alwaysAsk turns the never-held short-circuit off for the block, so every enqueue asks.
+	alwaysAsk bool
+	// neverHeld: the block is a never-held tenant's with the short-circuit on, so
+	// device-management answers at most one burst of callers per window rather than wantAsked
+	// per operation.
+	neverHeld bool
 }
 
 type ebStats struct {
@@ -283,6 +312,8 @@ type ebStats struct {
 	elapsed time.Duration
 	workers int
 	rounds  [][]time.Duration
+	// asked is how many questions device-management answered during the arm's blocks.
+	asked int64
 }
 
 func (s *ebStats) add(block []time.Duration, elapsed time.Duration) {
@@ -336,7 +367,19 @@ func (h *ebHarness) caller(tenant string) context.Context {
 // latency and the wall-clock time of the block. op creates the command or batch numbered i.
 func (h *ebHarness) block(tenant string, arm ebArm, n, workers, perOp int,
 	op func(ctx context.Context, i int) error) ([]time.Duration, time.Duration) {
+	lat, elapsed, _ := h.blockAsked(tenant, arm, n, workers, perOp, op)
+	return lat, elapsed
+}
+
+// blockAsked is block, also returning how many questions device-management answered during it
+// (zero when the arm does not count them).
+func (h *ebHarness) blockAsked(tenant string, arm ebArm, n, workers, perOp int,
+	op func(ctx context.Context, i int) error) ([]time.Duration, time.Duration, int64) {
 	h.api.ControlEvidence = arm.reader
+	h.api.ControlEvidenceNeverHeldTTL = 0
+	if arm.alwaysAsk {
+		h.api.ControlEvidenceNeverHeldTTL = -1
+	}
 	before := int64(0)
 	if arm.wantAsked >= 0 {
 		before = h.answered()
@@ -388,12 +431,23 @@ func (h *ebHarness) block(tenant string, arm ebArm, n, workers, perOp int,
 	if !arm.wantEvidence && counts[""] != ebTotal(counts) {
 		h.fail("%s/%s: commands carry evidence in a block that should have none (%s)", tenant, arm.name, ebCountsText(counts))
 	}
+	var asked int64
 	if arm.wantAsked >= 0 {
-		if asked := h.answered() - before; asked != int64(n*arm.wantAsked) {
+		asked = h.answered() - before
+		switch {
+		case arm.neverHeld:
+			// Each window that ends inside the block lets every caller in flight ask once
+			// before one of their answers is remembered again.
+			most := int64(workers*arm.wantAsked) * (int64(elapsed/model.DefaultControlEvidenceNeverHeldTTL) + 1)
+			if asked > most {
+				h.fail("%s/%s: device-management answered %d questions in %s, more than the %d the short-circuit allows",
+					tenant, arm.name, asked, elapsed.Round(time.Millisecond), most)
+			}
+		case asked != int64(n*arm.wantAsked):
 			h.fail("%s/%s: device-management answered %d questions, want %d", tenant, arm.name, asked, n*arm.wantAsked)
 		}
 	}
-	return lat, elapsed
+	return lat, elapsed, asked
 }
 
 func (h *ebHarness) single(pointKey string) func(ctx context.Context, i int) error {
@@ -441,9 +495,10 @@ func (h *ebHarness) compare(tenant string, on ebArm, rounds, n, workers, perOp i
 	for r := 0; r < rounds; r++ {
 		for k := 0; k < len(arms); k++ {
 			a := arms[(r+k)%len(arms)]
-			lat, elapsed := h.block(tenant, a.arm, n, workers, perOp, op)
+			lat, elapsed, asked := h.blockAsked(tenant, a.arm, n, workers, perOp, op)
 			a.stats.workers = workers
 			a.stats.add(lat, elapsed)
+			a.stats.asked += asked
 		}
 	}
 	return c
@@ -493,6 +548,10 @@ type verdictRow struct {
 	scenario string
 	c        *compared
 	batch    bool
+	// neverHeld: the scenario's evidence-on arm ran with the short-circuit engaged.
+	neverHeld bool
+	// perOp is how many questions one operation asks when it asks.
+	perOp int
 }
 
 func BenchmarkCommandEnqueueControlEvidenceBudget(b *testing.B) {
@@ -540,6 +599,16 @@ func BenchmarkCommandEnqueueControlEvidenceBudget(b *testing.B) {
 
 	key := h.fixture.PointKey
 	on := ebArm{name: "on", reader: h.reader, wantEvidence: true, wantAsked: 1}
+	// The service as it ships: for the never-held tenant the short-circuit engages.
+	onFor := func(tenant string, asks int) ebArm {
+		arm := on
+		arm.wantAsked = asks
+		arm.neverHeld = tenant == h.fixture.Never
+		return arm
+	}
+	// Every enqueue asks: the reference for the never-held tenant, and what every control runs.
+	asking := on
+	asking.name, asking.alwaysAsk = "on, always asking", true
 	tenants := []struct{ name, tenant string }{
 		{"never held a claim", h.fixture.Never},
 		{"1 group hold", h.fixture.OneGroupHold},
@@ -549,13 +618,15 @@ func BenchmarkCommandEnqueueControlEvidenceBudget(b *testing.B) {
 
 	// Warm both arms: the token mint, the HTTP connection, both connection pools, the plans.
 	for _, t := range tenants {
-		h.block(t.tenant, on, 300, workers, 1, h.single(key))
+		h.block(t.tenant, asking, 300, workers, 1, h.single(key))
 		h.block(t.tenant, ebArm{name: "off", wantAsked: 0}, 300, workers, 1, h.single(key))
 	}
 
 	h.printf("# Command enqueue: what control-admission evidence costs\n\n")
 	h.printf("%s, GOMAXPROCS %d, %s/%s. PostgreSQL: %s (synchronous_commit=%s). %d devices per tenant; %d rounds of %d single commands per arm.\n\n",
 		runtime.Version(), runtime.GOMAXPROCS(0), runtime.GOOS, runtime.GOARCH, pgVersion, syncCommit, h.fixture.Devices, rounds, blockN)
+	h.printf("\"evidence ON\" is the service as it ships: a tenant a real answer showed to hold no claim is asked about again only after %s, and its validated devices record ADMITTED at generation 0 in between. A tenant that holds a claim is asked about for every command.\n\n",
+		model.DefaultControlEvidenceNeverHeldTTL)
 
 	// The read alone, with nothing around it.
 	h.printf("## The evidence read alone (one question, no enqueue)\n\n| tenant | devices asked | n | p50 ms | p99 ms | p99.9 ms |\n|---|---|---|---|---|---|\n")
@@ -593,44 +664,47 @@ func BenchmarkCommandEnqueueControlEvidenceBudget(b *testing.B) {
 
 	h.printf("\n## Single command (CreateCommand), one caller at a time\n\n%s", ebHeader)
 	for _, t := range tenants {
-		c := h.compare(t.tenant, on, rounds, blockN, 1, 1, h.single(key))
+		c := h.compare(t.tenant, onFor(t.tenant, 1), rounds, blockN, 1, 1, h.single(key))
 		h.rows(t.name, c)
-		verdicts = append(verdicts, verdictRow{scenario: "single, serial, " + t.name, c: c})
-		if t.tenant == h.fixture.Never {
-			neverSerial = c
-		}
+		verdicts = append(verdicts, verdictRow{scenario: "single, serial, " + t.name, c: c,
+			neverHeld: t.tenant == h.fixture.Never, perOp: 1})
 	}
+	// The never-held tenant with the short-circuit off: what its enqueue cost before, and the
+	// reference the planted delay below is read against. Reported, not judged.
+	neverSerial = h.compare(h.fixture.Never, asking, rounds, blockN, 1, 1, h.single(key))
+	h.rows("never held a claim, short-circuit off (reference)", neverSerial)
 	h.printf("\n## Single command, %d concurrent callers\n\n%s", workers, ebHeader)
 	for _, t := range tenants {
-		c := h.compare(t.tenant, on, rounds, blockN, workers, 1, h.single(key))
+		c := h.compare(t.tenant, onFor(t.tenant, 1), rounds, blockN, workers, 1, h.single(key))
 		h.rows(t.name, c)
-		verdicts = append(verdicts, verdictRow{scenario: fmt.Sprintf("single, %d callers, %s", workers, t.name), c: c})
+		verdicts = append(verdicts, verdictRow{scenario: fmt.Sprintf("single, %d callers, %s", workers, t.name), c: c,
+			neverHeld: t.tenant == h.fixture.Never, perOp: 1})
 	}
 
 	h.printf("\n## Batch (CreateCommandBatch), one caller at a time\n\n%s", ebHeader)
 	for _, t := range tenants {
 		for _, shape := range []struct{ size, n, asks int }{{100, smallN, 1}, {1000, largeN, 2}} {
-			batchOn := on
-			batchOn.wantAsked = shape.asks
 			// One batch per block, so the arms alternate batch by batch.
-			c := h.compare(t.tenant, batchOn, shape.n, 1, 1, shape.size, h.batch(key, shape.size))
+			c := h.compare(t.tenant, onFor(t.tenant, shape.asks), shape.n, 1, 1, shape.size, h.batch(key, shape.size))
 			// Per-round quantiles of one sample each mean nothing for a batch; keep the pooled ones.
 			name := fmt.Sprintf("batch of %d, %s", shape.size, t.name)
 			h.rows(name, c)
-			verdicts = append(verdicts, verdictRow{scenario: name, c: c, batch: true})
+			verdicts = append(verdicts, verdictRow{scenario: name, c: c, batch: true,
+				neverHeld: t.tenant == h.fixture.Never, perOp: shape.asks})
 		}
 	}
 
-	// THE CONTROLS, all on the tenant that never held a claim.
+	// THE CONTROLS, all on the tenant that never held a claim, and all with the short-circuit
+	// off: each is about what a question costs, so each must ask one.
 	never := h.fixture.Never
 	h.printf("\n## Controls\n\n%s", ebHeader)
 
 	h.plantDelay(5 * time.Millisecond)
-	planted := h.compare(never, on, 3, 1000, 1, 1, h.single(key))
+	planted := h.compare(never, asking, 3, 1000, 1, 1, h.single(key))
 	h.rows("device-management +5 ms", planted)
 
 	h.plantDelay(300 * time.Millisecond)
-	quarter := ebArm{name: "on, caller deadline 400 ms", reader: h.reader, deadline: 400 * time.Millisecond, wantAsked: -1}
+	quarter := ebArm{name: "on, caller deadline 400 ms", reader: h.reader, deadline: 400 * time.Millisecond, wantAsked: -1, alwaysAsk: true}
 	var capped ebStats
 	lat, elapsed := h.block(never, quarter, 30, 1, 1, h.single(key))
 	capped.add(lat, elapsed)
@@ -638,14 +712,14 @@ func BenchmarkCommandEnqueueControlEvidenceBudget(b *testing.B) {
 	// The last abandoned request is still inside its planted delay; let it end before the
 	// next arm counts what device-management answers.
 	time.Sleep(time.Second)
-	floor := ebArm{name: "on, caller deadline 150 ms", reader: h.reader, deadline: 150 * time.Millisecond, wantAsked: 0}
+	floor := ebArm{name: "on, caller deadline 150 ms", reader: h.reader, deadline: 150 * time.Millisecond, wantAsked: 0, alwaysAsk: true}
 	var unasked ebStats
 	lat, elapsed = h.block(never, floor, 1000, 1, 1, h.single(key))
 	unasked.add(lat, elapsed)
 	h.row("device-management +300 ms", floor.name, &unasked)
 
 	h.plantDelay(1500 * time.Millisecond)
-	silent := ebArm{name: "on, no caller deadline", reader: h.reader, wantAsked: -1}
+	silent := ebArm{name: "on, no caller deadline", reader: h.reader, wantAsked: -1, alwaysAsk: true}
 	var timedOut, batchTimedOut ebStats
 	lat, elapsed = h.block(never, silent, 10, 1, 1, h.single(key))
 	timedOut.add(lat, elapsed)
@@ -657,7 +731,7 @@ func BenchmarkCommandEnqueueControlEvidenceBudget(b *testing.B) {
 	time.Sleep(2 * time.Second)
 	h.plantDelay(0)
 
-	refused := ebArm{name: "on (connection refused)", reader: h.down, wantAsked: 0}
+	refused := ebArm{name: "on (connection refused)", reader: h.down, wantAsked: 0, alwaysAsk: true}
 	down := h.compare(never, refused, 3, 1000, 1, 1, h.single(key))
 	h.row("device-management down", "evidence off (A)", &down.offA)
 	h.row("device-management down", refused.name, &down.on)
@@ -666,7 +740,8 @@ func BenchmarkCommandEnqueueControlEvidenceBudget(b *testing.B) {
 	// JUDGEMENT.
 	h.printf("\n## What evidence added, and the verdict\n\n")
 	h.printf("Added = evidence ON minus the mean of the two evidence-off arms, at the same quantile. Noise = the distance between the two evidence-off arms: a figure smaller than its noise is not a measurement. Per-round = the same subtraction inside each round (min / median / max over rounds).\n\n")
-	h.printf("| scenario | added p50 ms | added p99 ms | added p99.9 ms | noise p50 / p99 ms | per-round added p99 ms | added p50 %% | budget | verdict |\n|---|---|---|---|---|---|---|---|---|\n")
+	h.printf("Asked = the questions device-management answered during the evidence-ON arm, over the commands or batches it enqueued.\n\n")
+	h.printf("| scenario | added p50 ms | added p99 ms | added p99.9 ms | noise p50 / p99 ms | per-round added p99 ms | added p50 %% | asked | budget | verdict |\n|---|---|---|---|---|---|---|---|---|---|\n")
 	met := true
 	for _, v := range verdicts {
 		c := v.c
@@ -688,9 +763,14 @@ func BenchmarkCommandEnqueueControlEvidenceBudget(b *testing.B) {
 		if !ok {
 			verdict, met = "MISSED", false
 		}
-		h.printf("| %s | %s | %s | %s | %s / %s | %s | %+.1f%% | %s | %s |\n", v.scenario, ebMs(c.added(0.5)), ebMs(c.added(0.99)),
-			ebMs(c.added(0.999)), ebMs(c.noise(0.5)), ebMs(c.noise(0.99)), perRound, pct, budget, verdict)
+		h.printf("| %s | %s | %s | %s | %s / %s | %s | %+.1f%% | %d / %d | %s | %s |\n", v.scenario, ebMs(c.added(0.5)), ebMs(c.added(0.99)),
+			ebMs(c.added(0.999)), ebMs(c.noise(0.5)), ebMs(c.noise(0.99)), perRound, pct, c.on.asked, len(c.on.samples), budget, verdict)
 	}
+	h.printf("| single, serial, never held a claim, short-circuit off (reference, not judged) | %s | %s | %s | %s / %s | n/a | %+.1f%% | %d / %d | n/a | n/a |\n",
+		ebMs(neverSerial.added(0.5)), ebMs(neverSerial.added(0.99)), ebMs(neverSerial.added(0.999)),
+		ebMs(neverSerial.noise(0.5)), ebMs(neverSerial.noise(0.99)),
+		100*float64(neverSerial.added(0.5))/float64((neverSerial.offA.q(0.5)+neverSerial.offB.q(0.5))/2),
+		neverSerial.on.asked, len(neverSerial.on.samples))
 
 	h.printf("\n## Controls judged\n\n")
 	control := func(ok bool, format string, args ...any) {
@@ -708,9 +788,21 @@ func BenchmarkCommandEnqueueControlEvidenceBudget(b *testing.B) {
 		ref := (v.c.offA.q(0.5) + v.c.offB.q(0.5)) / 2
 		control(v.c.noise(0.5) <= ref/10, "%s: the two evidence-off arms agree at p50 (%s ms apart on %s ms)", v.scenario, ebMs(v.c.noise(0.5)), ebMs(ref))
 	}
+	for _, v := range verdicts {
+		ops := int64(len(v.c.on.samples))
+		if v.neverHeld {
+			control(v.c.on.asked >= 1 && v.c.on.asked < ops,
+				"%s: the short-circuit asked device-management %d questions for %d operations (at least one real answer, and fewer than one each)",
+				v.scenario, v.c.on.asked, ops)
+		} else {
+			control(v.c.on.asked == ops*int64(v.perOp),
+				"%s: a tenant that holds a claim was asked about every time (%d questions for %d operations of %d each)",
+				v.scenario, v.c.on.asked, ops, v.perOp)
+		}
+	}
 	extra := planted.added(0.5) - neverSerial.added(0.5)
 	control(extra >= 4500*time.Microsecond && extra <= 6500*time.Microsecond,
-		"a planted 5 ms device-management delay shows as %s ms more at p50 (%s ms added with it, %s ms without)",
+		"a planted 5 ms device-management delay shows as %s ms more at p50 with the short-circuit off (%s ms added with it, %s ms without)",
 		ebMs(extra), ebMs(planted.added(0.5)), ebMs(neverSerial.added(0.5)))
 	control(capped.q(0.5) >= 90*time.Millisecond && capped.q(1) <= 140*time.Millisecond,
 		"a caller with 400 ms left waits a quarter of it for a device-management 300 ms slow, not the 300 ms: p50 %s ms, max %s ms, command created without evidence",

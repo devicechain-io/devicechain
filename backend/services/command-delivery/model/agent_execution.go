@@ -93,10 +93,11 @@ func (api *Api) executeCommandProposalAttempt(ctx context.Context, a actiongate.
 	// Control-admission evidence, asked after the target checks above and BEFORE the transaction
 	// below takes the proposal's row lock: a network call never runs inside it. The effect is the
 	// agent's proposal, so it is asked about as OPTIMIZATION and as the proposer, never as the
-	// approver whose token this request carries. It returns no error and decides nothing.
+	// approver whose token this request carries. It returns no error and decides nothing. The
+	// enqueue validator does not run on this path, so the question is always asked.
 	const proposalClass = control.ClassOptimization
 	evidence := api.controlEvidenceFor(ctx, evidencePathProposal, []string{f.Intent.DeviceToken}, f.Intent.Command,
-		ControlEffect{Class: proposalClass, Kind: control.KindDirect, Writer: principalWriter(p.ProposerSub)})
+		ControlEffect{Class: proposalClass, Kind: control.KindDirect, Writer: principalWriter(p.ProposerSub)}, false)
 	attrCtx := rdb.WithAgentAttribution(ctx, rdb.AgentAttribution{ClientID: p.ProposerClient, OnBehalfOf: p.ProposerSub, Proposal: p.Token})
 	tenant, err := requireProposalTenant(ctx)
 	if err != nil {

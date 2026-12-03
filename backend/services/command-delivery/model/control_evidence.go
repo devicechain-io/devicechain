@@ -46,6 +46,10 @@ import (
 //     gives all of its batches ONE small allowance between them (withCampaignEvidenceBudget), and
 //     the time actually spent from it is added back to the pass's firing deadline, so no amount
 //     of evidence reading can push a later campaign of the pass past its turn.
+//  5. A tenant a recent answer showed to have no claim head is not asked again for a short
+//     while: its confirmed devices are stamped ADMITTED at generation 0 without a round trip.
+//     See control_evidence_never_held.go for what is remembered, for how long, and what it
+//     approximates.
 
 // MaxControlEvidenceDevices is how many DISTINCT devices one evidence question may name:
 // device-management refuses more.
@@ -205,9 +209,10 @@ const (
 	evidencePathCampaign = "campaign"
 	evidencePathProposal = "proposal"
 
-	evidenceRecorded    = "recorded"
-	evidenceUnavailable = "unavailable"
-	evidenceNotFound    = "not_found"
+	evidenceRecorded     = "recorded"
+	evidenceUnavailable  = "unavailable"
+	evidenceNotFound     = "not_found"
+	evidenceShortCircuit = "shortcircuit"
 )
 
 // controlEvidenceFor reads the evidence for one enqueue, keyed by device token. A device absent
@@ -215,12 +220,29 @@ const (
 //
 // The devices are deduplicated and asked about in chunks of MaxControlEvidenceDevices, one
 // question per chunk.
+//
+// confirmed says the enqueue validator has already answered that every one of deviceTokens
+// exists. Only then may a chunk be stamped from the never-held short-circuit instead of being
+// asked about (control_evidence_never_held.go); a caller that cannot say so passes false and
+// every chunk is asked.
 func (api *Api) controlEvidenceFor(ctx context.Context, path string, deviceTokens []string, pointKey string,
-	effect ControlEffect) map[string]ControlEvidence {
+	effect ControlEffect, confirmed bool) map[string]ControlEvidence {
 	if api.ControlEvidence == nil || len(deviceTokens) == 0 {
 		return nil
 	}
 	distinct := dedupeBatchTokens(deviceTokens)
+	// The short-circuit is per tenant. With no tenant there is nothing to remember under, and
+	// with no point key device-management refuses the question, so both are asked as before.
+	tenant, _ := core.TenantFromContext(ctx)
+	window, remembering := api.neverHeldWindow()
+	remembering = remembering && tenant != ""
+	skippable := remembering && confirmed && pointKey != ""
+	if skippable && api.neverHeld.holds(tenant, api.evidenceNow()) {
+		// Before the allowance: stamping from memory takes no time from anybody, so a caller
+		// with too little left to be asked for is still served.
+		api.ControlEvidenceMetrics.record(path, evidenceShortCircuit, len(distinct))
+		return neverHeldEvidenceFor(distinct, nil)
+	}
 	allowance, shared, ask := api.evidenceAllowance(ctx)
 	if !ask {
 		// No time the enqueue can spare: every device is recorded without evidence, unasked.
@@ -239,15 +261,36 @@ func (api *Api) controlEvidenceFor(ctx context.Context, path string, deviceToken
 	defer cancel()
 
 	evidence := make(map[string]ControlEvidence, len(distinct))
-	var recorded, unavailable, notFound int
+	var recorded, unavailable, notFound, shortCircuited int
 	for start := 0; start < len(distinct); start += MaxControlEvidenceDevices {
 		chunk := distinct[start:min(start+MaxControlEvidenceDevices, len(distinct))]
+		// A later chunk of the same enqueue: the first chunk's answer may just have shown the
+		// tenant never held a claim.
+		if skippable && start > 0 && api.neverHeld.holds(tenant, api.evidenceNow()) {
+			neverHeldEvidenceFor(chunk, evidence)
+			shortCircuited += len(chunk)
+			continue
+		}
+		sent := api.evidenceNow()
 		answer, err := api.readControlEvidenceChunk(budget, chunk, pointKey, effect)
 		if err != nil {
+			// No answer is never "no claim": whatever was remembered about the tenant goes.
+			if remembering {
+				api.neverHeld.forget(tenant)
+			}
 			log.Debug().Err(err).Str("path", path).Int("devices", len(chunk)).
 				Msg("Control-admission evidence could not be read; the commands are recorded without it.")
 			unavailable += len(chunk)
 			continue
+		}
+		// Learned from any real answer, confirmed devices or not, and measured from when the
+		// question was sent: device-management looked no earlier than that.
+		if remembering {
+			if neverHeldProof(chunk, answer) {
+				api.neverHeld.learn(tenant, sent.Add(window), api.evidenceNow())
+			} else {
+				api.neverHeld.forget(tenant)
+			}
 		}
 		judged := 0
 		for _, device := range chunk {
@@ -272,6 +315,19 @@ func (api *Api) controlEvidenceFor(ctx context.Context, path string, deviceToken
 	api.ControlEvidenceMetrics.record(path, evidenceRecorded, recorded)
 	api.ControlEvidenceMetrics.record(path, evidenceUnavailable, unavailable)
 	api.ControlEvidenceMetrics.record(path, evidenceNotFound, notFound)
+	api.ControlEvidenceMetrics.record(path, evidenceShortCircuit, shortCircuited)
+	return evidence
+}
+
+// neverHeldEvidenceFor stamps every device of devices as a tenant with no claim head is answered,
+// into evidence or into a new map when that is nil.
+func neverHeldEvidenceFor(devices []string, evidence map[string]ControlEvidence) map[string]ControlEvidence {
+	if evidence == nil {
+		evidence = make(map[string]ControlEvidence, len(devices))
+	}
+	for _, device := range devices {
+		evidence[device] = neverHeldEvidence
+	}
 	return evidence
 }
 
@@ -341,10 +397,12 @@ func NewControlEvidenceMetrics(ms *core.Microservice) *ControlEvidenceMetrics {
 	}
 	m := &ControlEvidenceMetrics{
 		devices: ms.NewCounterVec("control_evidence_devices_total",
-			"Devices a command enqueue asked control admission about, by the enqueue path and "+
-				"what came back: recorded (the answer is on the command), unavailable (no answer "+
-				"could be read; the command was enqueued without one) or not_found. Evidence "+
-				"only: no answer refuses or delays a command.",
+			"Devices a command enqueue sought control-admission evidence for, by the enqueue path "+
+				"and what came back: recorded (the answer is on the command), unavailable (no "+
+				"answer could be read; the command was enqueued without one), not_found, or "+
+				"shortcircuit (not asked: a recent answer showed the tenant holds no claim, so "+
+				"the command records ADMITTED at generation 0). Evidence only: no answer refuses "+
+				"or delays a command.",
 			[]string{"path", "outcome"}),
 	}
 	m.seedZero()
@@ -359,7 +417,8 @@ func (m *ControlEvidenceMetrics) seedZero() {
 	}
 	for _, path := range []string{evidencePathSingle, evidencePathBatch, evidencePathRetry,
 		evidencePathCampaign, evidencePathProposal} {
-		for _, outcome := range []string{evidenceRecorded, evidenceUnavailable, evidenceNotFound} {
+		for _, outcome := range []string{evidenceRecorded, evidenceUnavailable, evidenceNotFound,
+			evidenceShortCircuit} {
 			m.devices.WithLabelValues(path, outcome)
 		}
 	}
