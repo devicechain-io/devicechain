@@ -49,7 +49,11 @@ var sanctionedSystemContexts = map[string][]string{
 	// The reconciler's candidate read lists (tenant, intent) hints across tenants, one statement,
 	// and returns nothing a caller may act on: every acquire, renew and completion after it runs
 	// under that tenant's own core.WithTenant.
-	"backend/services/automation/model/api_tick.go": {"Api.intentTickCandidates"},
+	//
+	// The prune pass reserves a bounded batch of (tenant, intent) hints on the maintenance queue.
+	// It deletes nothing; each evidence deletion runs under that tenant's own core.WithTenant
+	// and names the tenant in its predicate.
+	"backend/services/automation/model/api_tick.go": {"Api.intentTickCandidates", "Api.intentPruneCandidates"},
 	"backend/services/command-delivery/processor/CommandDeliveryProcessor.go": {
 		"CommandDeliveryProcessor.deliverPendingCommands", "CommandDeliveryProcessor.sweepLocked",
 		"CommandDeliveryProcessor.failUnacknowledgedPulls",

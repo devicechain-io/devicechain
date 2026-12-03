@@ -17,8 +17,37 @@ import (
 
 	"github.com/devicechain-io/dc-microservice/auth"
 	"github.com/devicechain-io/dc-microservice/core"
+	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/stretchr/testify/assert"
 )
+
+type mutationAttemptRoot struct{}
+
+func (*mutationAttemptRoot) Read() string { return "read" }
+func (*mutationAttemptRoot) Write() (string, error) {
+	return "", fmt.Errorf("write refused")
+}
+
+func TestHTTPMutationAttemptsIncludeRefusedOperations(t *testing.T) {
+	schema := MustParseSchema(`type Query { read: String! } type Mutation { write: String! }`, &mutationAttemptRoot{})
+	handler := NewHttpHandler(schema, nil, nil)
+	handler.mutationAttempts = prometheus.NewCounter(prometheus.CounterOpts{Name: "test_mutations_total"})
+	for _, tc := range []struct {
+		body string
+		want string
+	}{
+		{`{"query":"query { read }"}`, `"read":"read"`},
+		{`{"query":"query Read { read } mutation Write { write }","operationName":"Write"}`, "write refused"},
+		{`{"query":"query Read { read } mutation Write { write }","operationName":"Read"}`, `"read":"read"`},
+	} {
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/graphql", strings.NewReader(tc.body)))
+		assert.Equal(t, http.StatusOK, w.Code)
+		assert.Contains(t, w.Body.String(), tc.want)
+	}
+	assert.Equal(t, 1.0, testutil.ToFloat64(handler.mutationAttempts))
+}
 
 // testIssuerValidator builds a matched issuer/validator over a fresh keypair.
 func testIssuerValidator(t *testing.T) (*auth.Issuer, *auth.Validator) {

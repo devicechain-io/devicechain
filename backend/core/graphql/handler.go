@@ -16,6 +16,7 @@ import (
 
 	"github.com/devicechain-io/dc-microservice/auth"
 	"github.com/devicechain-io/dc-microservice/core"
+	"github.com/prometheus/client_golang/prometheus"
 )
 
 type ContextKey string
@@ -178,7 +179,8 @@ type HttpHandler struct {
 
 	policy authPolicy
 	// plane labels this handler's token-audience observations (see auth.Plane).
-	plane auth.Plane
+	plane            auth.Plane
+	mutationAttempts prometheus.Counter
 }
 
 // HandlerOption adjusts a handler at construction.
@@ -350,6 +352,12 @@ func (h *HttpHandler) serveExec(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), timeout)
 	defer cancel()
+	if h.mutationAttempts != nil && strings.Contains(params.Query, "mutation") {
+		kind, err := operationType(params.Query, params.OperationName, h.Schema.maxQueryLength)
+		if err == nil && kind == opMutation {
+			h.mutationAttempts.Inc()
+		}
+	}
 	response := h.Schema.Exec(ctx, params.Query, params.OperationName, params.Variables)
 	if tracing.Enabled() {
 		tenant, _ := core.TenantFromContext(ctx)

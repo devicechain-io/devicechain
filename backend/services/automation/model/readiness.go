@@ -10,10 +10,14 @@ import (
 )
 
 const (
-	// ReadinessTTL is how long a tenant's answered readiness (true or false) is reused: every
-	// intent of the tenant shares one answer, and device-management is asked at most once per
-	// tenant in this long, per pod.
+	// ReadinessTTL is how long an answered TRUE is reused: every intent of the tenant shares one
+	// answer, and a tenant that is ready stays ready until something breaks, so device-management
+	// is asked at most once per tenant in this long, per pod.
 	ReadinessTTL = 10 * time.Minute
+	// ReadinessFalseTTL is how long an answered FALSE is reused. It is short on purpose: a tenant
+	// that is not ready is usually one being activated, and its intents must stop reporting
+	// NOT_ACTIVATED soon after it is. The answer is cheap to ask for again.
+	ReadinessFalseTTL = 60 * time.Second
 	// ReadinessUnknownTTL is how long "no answer" is reused. It is short, so a tenant recovers
 	// soon after device-management does, and long enough that fifty due intents of one tenant do
 	// not each repeat a call that just failed.
@@ -28,8 +32,10 @@ const (
 // device-management that does not serve the query and a transport failure are all nil, with a
 // sentinel saying which. No error path passes through a zero-value bool.
 type ReadinessCache struct {
-	// TTL and UnknownTTL override ReadinessTTL and ReadinessUnknownTTL when positive.
+	// TTL, FalseTTL and UnknownTTL override ReadinessTTL, ReadinessFalseTTL and
+	// ReadinessUnknownTTL when positive.
 	TTL        time.Duration
+	FalseTTL   time.Duration
 	UnknownTTL time.Duration
 	// Now is the cache's clock; nil is the process clock.
 	Now func() time.Time
@@ -94,7 +100,7 @@ func (c *ReadinessCache) Get(ctx context.Context, tenant string, obs Observer) (
 		// A caller whose own context ended learned nothing about the tenant: its failure is not
 		// kept, and whoever waited asks for itself.
 		if ctx.Err() == nil {
-			entry.until = c.now().Add(c.lifetime(entry.ready != nil))
+			entry.until = c.now().Add(c.lifetime(entry.ready))
 			c.entries[tenant] = entry
 		}
 		c.mu.Unlock()
@@ -103,11 +109,17 @@ func (c *ReadinessCache) Get(ctx context.Context, tenant string, obs Observer) (
 	}
 }
 
-func (c *ReadinessCache) lifetime(answered bool) time.Duration {
-	if answered {
+// lifetime is how long an answer is reused: by what was answered, never by one figure for both
+// answers. A false kept as long as a true would leave an activated tenant reported NOT_ACTIVATED
+// for ten minutes.
+func (c *ReadinessCache) lifetime(ready *bool) time.Duration {
+	switch {
+	case ready == nil:
+		return orDefault(c.UnknownTTL, ReadinessUnknownTTL)
+	case *ready:
 		return orDefault(c.TTL, ReadinessTTL)
 	}
-	return orDefault(c.UnknownTTL, ReadinessUnknownTTL)
+	return orDefault(c.FalseTTL, ReadinessFalseTTL)
 }
 
 // ask makes the one call. Only an answered true or false leaves ready non-nil.

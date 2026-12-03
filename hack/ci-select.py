@@ -276,6 +276,8 @@ READERS = [
     # Each peer client's recorded documents, validated against the SDL its target serves
     # (documents_test.go validateDocuments: ../../<target>/graphql).
     ("backend/services/ai-inference", "inference", ["backend/services/user-management/graphql/**"], [], "inference/documents_test.go"),
+    # The open-broker refusal outlasts a scrape but not the startup probe the chart sets.
+    ("backend/services/automation", ".", ["deploy/helm/devicechain/values.yaml"], [], "boundary_test.go:447"),
     # The served limits table is held to core/intent's declared constants, read as source.
     ("backend/services/automation", "graphql", ["backend/core/intent/**"], [], "graphql/limits_test.go:28"),
     # The intent observation seam documents, validated against the SDL device-management serves.

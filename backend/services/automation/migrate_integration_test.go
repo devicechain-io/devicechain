@@ -179,7 +179,7 @@ func (f *itFixture) serve(t *testing.T, user, password string) (*rdb.RdbManager,
 
 // 🔴 THE WHOLE ORDER, AS A RELEASE RUNS IT. A serving pod that starts before the Job is refused,
 // naming what is missing. The Job, signed in as the instance, migrates and grants exactly the
-// manifest — no table it does not cover and no routine. Then the serving pod starts as the area's
+// manifest and no executable routine. Then the serving pod starts as the area's
 // own login, does real row work, and cannot issue DDL. A second Job run changes nothing.
 func TestIntegrationTheJobMigratesAndThePodServesAsItsOwnLogin(t *testing.T) {
 	f := newITFixture(t)
@@ -202,8 +202,8 @@ func TestIntegrationTheJobMigratesAndThePodServesAsItsOwnLogin(t *testing.T) {
 	require.Emptyf(t, unknown, "tables %v", tables)
 	var routines int64
 	require.NoError(t, owner.Raw(`SELECT count(*) FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
-		WHERE n.nspname = ?`, area).Scan(&routines).Error)
-	require.Zero(t, routines, "the manifest grants no routine, so the chain must create none a pod would call")
+		WHERE n.nspname = ? AND (p.prosecdef OR has_function_privilege(?, p.oid, 'EXECUTE'))`, area, f.role).Scan(&routines).Error)
+	require.Zero(t, routines, "the runtime login must not inherit EXECUTE or fire a definer routine")
 
 	// After the Job: the pod serves, as the area's own login and not the instance's.
 	m, err := f.serve(t, f.role, itRuntimePw)
