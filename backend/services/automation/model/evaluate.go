@@ -291,7 +291,7 @@ func (api *Api) readEvaluationInputs(ctx context.Context, c *Claim) (*evaluation
 	if len(owners) == 0 || len(versions) == 0 {
 		return nil, fmt.Errorf("intent %d has no readable version %d; it is not evaluated", c.IntentID, c.Version)
 	}
-	spec, err := intent.Parse([]byte(versions[0].Spec))
+	spec, err := api.parseStored.read([]byte(versions[0].Spec))
 	if err != nil {
 		return nil, fmt.Errorf("intent %d version %d holds a spec this build refuses: %w", c.IntentID, c.Version, err)
 	}
@@ -454,7 +454,16 @@ func (e *Evaluator) ask(ctx context.Context, c *Claim, in *evaluationInputs, d *
 
 	// 3. The digest, and from it whether anything a plan is a function of moved.
 	target := Target{GroupToken: spec.Target.GroupToken, Version: spec.Target.GroupVersion}
-	da, err := callSeam(ctx, 0, func() (DigestAnswer, error) { return seam.Digest(ctx, target, spec.Point.ConfigKey) })
+	// Legacy specs keep the implicit observation bound so they can still query
+	// old pods. Larger specs can observe growth up to the compatibility bound
+	// and report the exact count when it exceeds their own ceiling.
+	bound := int64(intent.MaxDevicesPerIntent)
+	if spec.Ceiling.MaxDevices > bound {
+		bound = intent.MaxCompatibleDevicesPerIntent
+	}
+	da, err := callSeam(ctx, 0, func() (DigestAnswer, error) {
+		return digestAtBound(ctx, seam, target, spec.Point.ConfigKey, bound)
+	})
 	if err != nil {
 		d.fail(failureCode(err))
 		return nil
@@ -472,7 +481,7 @@ func (e *Evaluator) ask(ctx context.Context, c *Claim, in *evaluationInputs, d *
 			return nil
 		}
 	} else {
-		if checkDigestAnswer(spec, da) != nil {
+		if checkDigestAnswer(spec, da, bound) != nil {
 			d.fail(FailInconsistent)
 			return nil
 		}
