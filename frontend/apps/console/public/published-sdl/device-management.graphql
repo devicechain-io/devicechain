@@ -6792,11 +6792,160 @@ type AutomationReviewBreakGlass {
 }
 
 """
+Preview. What a control hold can be placed on in this release. Any other kind is refused at
+placement.
+"""
+enum ControlScopeKind {
+    """Preview. One device, named by its token."""
+    DEVICE
+    """Preview. One published version of a dynamic group of devices, named by the group token and the version number."""
+    GROUP_VERSION
+}
+
+"""Preview. How a control hold names the points it covers."""
+enum ControlPointKind {
+    """Preview. Every point of the scope. Named alone."""
+    ALL
+    """Preview. One point, named by its key."""
+    KEY
+}
+
+"""Preview. What a control hold is placed on, or what a claim search is narrowed to."""
+input ControlScopeInput {
+    """Preview. DEVICE or GROUP_VERSION."""
+    kind: ControlScopeKind!
+    """Preview. The device token (DEVICE) or the group token (GROUP_VERSION)."""
+    token: String!
+    """Preview. The published group version (GROUP_VERSION only; leave it out for DEVICE)."""
+    version: Int
+}
+
+"""Preview. One point pattern of a control hold: ALL alone, or a KEY with its key."""
+input ControlPointInput {
+    """Preview. ALL or KEY."""
+    kind: ControlPointKind!
+    """Preview. The key of the point (KEY only; leave it out for ALL)."""
+    key: String
+}
+
+"""
+Preview. A control hold to place. The holder is the caller. The hold records and refuses nothing
+in this release: no write, command or bulk change is stopped, delayed or cancelled because of it.
+"""
+input ControlHoldPlaceRequest {
+    """Preview. The device or published group version to hold."""
+    scope: ControlScopeInput!
+    """Preview. The points the hold covers: ALL alone, or between one and sixty-four distinct keys."""
+    points: [ControlPointInput!]!
+    """Preview. Why the hold is placed. Required; at most 1024 bytes."""
+    reason: String!
+    """Preview. When the hold lapses unless renewed, as an RFC 3339 timestamp in the future and at most seven days from now."""
+    expiresAt: String!
+}
+
+"""Preview. Criteria for listing control claims. Results are newest acquisition first."""
+input ControlClaimSearchCriteria {
+    """Preview. Page to return, starting at 1. Values below 1 are read as 1."""
+    pageNumber: Int!
+    """Preview. Results per page. Below 1 means the default of 100; above 1000 is capped at 1000."""
+    pageSize: Int!
+    """Preview. Only the claims placed on exactly this scope. A scope that names nothing finds nothing."""
+    scope: ControlScopeInput
+    """Preview. Leave out released claims and claims whose expiry has passed. Defaults to false."""
+    liveOnly: Boolean
+}
+
+"""Preview. What a control claim is placed on."""
+type ControlClaimScope {
+    """Preview. DEVICE or GROUP_VERSION in this release. A later release may add kinds."""
+    kind: String!
+    """Preview. The token of the held device. Null for a claim on anything else, and when the device no longer exists or the caller cannot see it."""
+    deviceToken: String
+    """Preview. The token of the held group. Null unless the claim is on a group version."""
+    groupToken: String
+    """Preview. The held group version. Null unless the claim is on a group version."""
+    groupVersion: Int
+}
+
+"""Preview. One point pattern a control claim covers."""
+type ControlPoint {
+    """Preview. ALL or KEY in this release. A later release may add kinds."""
+    kind: String!
+    """Preview. The key of the point. Null for ALL."""
+    key: String
+}
+
+"""
+Preview. A control claim: this holder owns these points on this scope until this time. The only
+claim this release places is a control hold, held by a person.
+
+It records and refuses nothing in this release. No write, command or bulk change is stopped,
+delayed, cancelled or re-routed because a claim exists, and `enforced: false` says so on every
+claim. Do not rely on a hold to protect a device: it is a supervisory record, not an interlock.
+"""
+type ControlClaim {
+    """Preview. The server-generated token of the claim."""
+    token: String!
+    """Preview. Always false in this release: the claim is recorded and nothing is refused because of it. No setting turns enforcement on."""
+    enforced: Boolean!
+    """Preview. What the claim is for. HOLD in this release."""
+    purpose: String!
+    """Preview. The class the claim is held at. MANUAL in this release."""
+    class: String!
+    """Preview. What kind of holder holds the claim. PRINCIPAL (a person) in this release."""
+    holderKind: String!
+    """Preview. The writer reference of the holder, for example principal:<sign-in name>."""
+    holder: String!
+    """Preview. What the claim is placed on."""
+    scope: ControlClaimScope!
+    """Preview. The points the claim covers."""
+    points: [ControlPoint!]!
+    """Preview. Why the claim was placed."""
+    reason: String!
+    """Preview. When the claim was placed, on the database clock."""
+    acquiredAt: String!
+    """Preview. When the claim lapses unless renewed. A claim past this time is no longer live, whether or not it has been marked expired yet."""
+    expiresAt: String!
+    """Preview. The latest a renewal may move the expiry to: seven days from placement."""
+    latestExpiry: String!
+    """Preview. The claim generation of the tenant at placement, as a decimal string (a 64-bit counter). It orders claims: a lower value was placed earlier."""
+    acquiredGeneration: String!
+    """Preview. When the claim was released or marked expired. Null while neither has happened."""
+    releasedAt: String
+    """Preview. The sign-in name of the person who released the claim. Null for a claim that is unreleased or was marked expired."""
+    releasedBy: String
+    """Preview. RELEASED when a person released the claim, EXPIRED when it was marked after its expiry passed. Null while neither has happened."""
+    releaseReason: String
+    """Preview. The claim generation of the tenant at release, as a decimal string. Null while the claim is unreleased."""
+    releasedGeneration: String
+    """Preview. The sign-in name of the person who placed the claim."""
+    createdBy: String!
+}
+
+"""Preview. One page of control claims matching a search."""
+type ControlClaimSearchResults {
+    """Preview. The claims on this page."""
+    results: [ControlClaim!]!
+    """Preview. Where this page sits in the full result set."""
+    pagination: SearchResultsPagination!
+}
+
+"""
 The reads of the tenant data plane: devices, device types and profiles, the relationship graph,
 alarms, entity groups, geofences and the rest of device management. A field's description names the
 authority it needs.
 """
 type Query {
+    """Preview. One control claim by token, live or not. Null when no claim the caller can see has that token. A claim records and refuses nothing in this release (enforced: false). Requires control:hold; a member with limited access reads the claims in its scope."""
+    controlClaim(
+        """Preview. The token of the claim."""
+        token: String!
+    ): ControlClaim
+    """Preview. Control claims, newest acquisition first. A claim records and refuses nothing in this release (enforced: false). Requires control:hold; a member with limited access reads the claims in its scope."""
+    controlClaims(
+        """Preview. Paging and filters."""
+        criteria: ControlClaimSearchCriteria!
+    ): ControlClaimSearchResults!
     """Preview. Report this build's bulk change capabilities and fresh database enforcement and tenant orphan facts. Requires fleet:operate; scoped members are refused. An expensive diagnostic (it counts rows): query it when you need the answer, do not poll it."""
     bulkChangeReadiness: BulkChangeReadiness!
     """Preview. Report this build's bulk change capabilities and fresh database enforcement and tenant orphan facts. Requires fleet:operate; scoped members are refused. An expensive diagnostic (it counts rows): query it when you need the answer, do not poll it."""
@@ -8274,6 +8423,41 @@ The writes of the tenant data plane. A field's description names the authority i
 applies to the caller's tenant only.
 """
 type Mutation {
+    """
+    Preview. Place a control hold on a device or a published group version, held by the caller
+    until it expires, is renewed or is released. The hold records and refuses nothing in this
+    release (enforced: false): no write, command or bulk change is stopped, delayed or cancelled
+    because of it, so it must not be relied on to protect a device. Requires control:hold and a
+    person signed in directly; an agent, a service account or a service is refused INVALID_VALUE. A
+    member with limited access may hold only what is inside its scope. A scope that names nothing
+    is refused REFERENCE_VIOLATION; a tenant may have at most one thousand live claims.
+    """
+    placeControlHold(
+        """Preview. The hold to place."""
+        request: ControlHoldPlaceRequest!
+    ): ControlClaim!
+    """
+    Preview. Move the expiry of a live control hold, earlier or later, never past seven days from
+    its placement. A hold that was released or has lapsed is refused INVALID_VALUE: place a new one. The
+    hold records and refuses nothing in this release (enforced: false). Requires control:hold and
+    a person signed in directly; anyone who can see the hold may renew it, whoever placed it.
+    """
+    renewControlHold(
+        """Preview. The token of the hold."""
+        token: String!
+        """Preview. The new expiry, as an RFC 3339 timestamp in the future."""
+        expiresAt: String!
+    ): ControlClaim!
+    """
+    Preview. End a control hold now. Releasing a hold that is already released changes nothing
+    and returns it. The hold recorded and refused nothing while it was live (enforced: false).
+    Requires control:hold and a person signed in directly; anyone who can see the hold may release
+    it, whoever placed it.
+    """
+    releaseControlHold(
+        """Preview. The token of the hold."""
+        token: String!
+    ): ControlClaim!
     """Import 1-1000 facet values with one result per row in input order. Requires
     device:write, like setEntityAttribute. Each changed row commits independently
     with membership and configuration reconciliation; failures report REFUSED.
