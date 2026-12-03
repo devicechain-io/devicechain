@@ -1,0 +1,9 @@
+{
+  "errorBoundaryTitle": "Etwas ist schiefgelaufen",
+  "languagePicker": "Sprache",
+  "sessionEndedAction": "Erneut anmelden",
+  "sessionEndedBody": "Dieses Display wurde abgemeldet und empfängt keine Live-Daten mehr. Melden Sie sich erneut an, um fortzufahren.",
+  "sessionEndedTitle": "Ihre Sitzung ist beendet",
+  "signOut": "Abmelden",
+  "unexpectedError": "Unerwarteter Fehler"
+}

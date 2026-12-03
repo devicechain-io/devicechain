@@ -1,0 +1,14 @@
+{
+  "title": "Sprache",
+  "description": "Die Sprache, in der die Konsole dieses Mandanten für Mitglieder startet, die selbst keine gewählt haben.",
+  "loading": "Spracheinstellungen werden geladen…",
+  "noPermissionPrefix": "Sie benötigen die Befugnis",
+  "noPermissionSuffix": ", um die Standardsprache dieses Mandanten zu ändern.",
+  "defaultLanguage": "Standardsprache",
+  "defaultLanguageHelp": "Wählen Sie „Erben“, um dem instanzweiten Standard Ihrer Betreiber zu folgen.",
+  "inheritOption": "Erben",
+  "inheriting": "Instanzstandard wird übernommen: {{locale}}",
+  "precedenceNote": "Dies ist ein Standard und keine Einstellung, die Personen überschreibt. Wer im Umschalter eine Sprache gewählt hat, behält sie. Alle anderen sehen diese Sprache – und ist „Erben“ gesetzt und haben Ihre Betreiber ebenfalls keinen Standard festgelegt, sehen sie die Sprache, die ihr Browser anfordert und die wir anbieten, sonst Englisch.",
+  "save": "Sprache speichern",
+  "savedToast": "Standardsprache gespeichert."
+}

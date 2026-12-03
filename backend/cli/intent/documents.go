@@ -47,3 +47,7 @@ const resumeMutation = `mutation DCCTLResumeIntent($token: String!) {
 const retireMutation = `mutation DCCTLRetireIntent($token: String!) {
  retireIntent(token: $token) { ` + intentFields + ` }
 }`
+
+const previewQuery = `query DCCTLPreviewIntent($spec: String!, $token: String) {
+ previewIntent(spec: $spec, token: $token) { eligibility reason targetCode otherIntentToken memberCount declarations { declaredValueType count } presentCount oversizeCount }
+}`

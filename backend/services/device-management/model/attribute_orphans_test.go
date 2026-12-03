@@ -5,6 +5,7 @@ package model
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"time"
 
@@ -103,4 +104,93 @@ func TestAttributeOrphanSweepFindsHeadOnlyTenants(t *testing.T) {
 	_, found, err := attributeGeneration(api.RDB.DB(core.WithTenant(ctx, "head-only")), row.DeviceId, row.Scope, row.AttrKey)
 	require.NoError(t, err)
 	require.False(t, found)
+}
+
+// Exercise physical rows in both halves across a batch boundary. The candidate statements
+// must expose a partial-index predicate even on SQLite; PostgreSQL checks their actual work.
+func TestAttributeOrphanSweepMixedCandidatesSQLite(t *testing.T) {
+	api, ctx := configTestApi(t)
+	dev := seedConfiguredDevice(t, api, ctx, nil)
+	db := api.RDB.DB(ctx)
+	other := core.WithTenant(ctx, "mixed-other")
+	var keep []uint
+	for _, deleted := range []bool{false, true} {
+		stamp := gorm.DeletedAt{Time: time.Now(), Valid: deleted}
+		rows := make([]EntityAttribute, 1001)
+		for i := range rows {
+			rows[i] = EntityAttribute{EntityType: "device", EntityId: uint(900000000 + i), Scope: "SERVER", AttrKey: "mixed", ValueType: "STRING", LastUpdated: time.Now()}
+			rows[i].DeletedAt = stamp
+		}
+		require.NoError(t, db.CreateInBatches(&rows, 100).Error)
+		for _, entity := range []struct {
+			ctx context.Context
+			typ string
+			id  uint
+		}{{ctx, "device", dev.ID}, {ctx, "asset", 999999999}, {other, "device", 999999999}} {
+			row := EntityAttribute{EntityType: entity.typ, EntityId: entity.id, Scope: "SERVER", AttrKey: "kept", ValueType: "STRING", LastUpdated: time.Now()}
+			row.DeletedAt = stamp
+			require.NoError(t, api.RDB.DB(entity.ctx).Create(&row).Error)
+			keep = append(keep, row.ID)
+		}
+	}
+	var candidates []string
+	require.NoError(t, api.RDB.Database.Callback().Query().After("gorm:query").Register("mixed_candidates", func(tx *gorm.DB) {
+		if tx.Statement.Schema != nil && tx.Statement.Schema.Name == "EntityAttribute" {
+			candidates = append(candidates, tx.Statement.SQL.String())
+		}
+	}))
+	t.Cleanup(func() { require.NoError(t, api.RDB.Database.Callback().Query().Remove("mixed_candidates")) })
+	for _, want := range []int64{1000, 1000, 2, 0} {
+		var removed int64
+		require.NoError(t, db.Transaction(func(tx *gorm.DB) error {
+			if err := markAttributeOrphanSweep(tx); err != nil {
+				return err
+			}
+			var err error
+			removed, err = deleteAttributeOrphanBatch(tx, "entity_attributes")
+			return err
+		}))
+		require.Equal(t, want, removed)
+	}
+	// No selection may combine live and deleted rows: neither tenant index covers that.
+	require.NotEmpty(t, candidates)
+	live, deleted := false, false
+	for _, q := range candidates {
+		require.Contains(t, q, "LIMIT")
+		require.Contains(t, q, "NOT EXISTS")
+		if strings.Contains(q, "deleted_at IS NOT NULL") {
+			deleted = true
+		} else {
+			require.Contains(t, q, "`entity_attributes`.`deleted_at` IS NULL")
+			live = true
+		}
+	}
+	require.True(t, live && deleted, "both physical halves are selected")
+	var survivors []uint
+	require.NoError(t, api.RDB.DB(core.WithSystemContext(ctx)).Unscoped().Model(&EntityAttribute{}).Where("id IN ?", keep).Pluck("id", &survivors).Error)
+	require.ElementsMatch(t, keep, survivors, "live and tombstoned attributes of surviving devices, other entities and other tenants remain")
+}
+
+func TestAttributeOrphanSweepRechecksSurvivingOwnerSQLite(t *testing.T) {
+	api, ctx := configTestApi(t)
+	dev := seedConfiguredDevice(t, api, ctx, nil)
+	db := api.RDB.DB(ctx)
+	row := EntityAttribute{EntityType: "device", EntityId: 900000001, Scope: "SERVER", AttrKey: "restored-owner", ValueType: "STRING", LastUpdated: time.Now()}
+	require.NoError(t, db.Create(&row).Error)
+	// Make the selected orphan's owner survive before deletion. This callback runs on the
+	// same transaction, after the candidate query, so no timing or concurrent SQLite writer
+	// is needed to exercise the second statement's safety predicate.
+	restored := false
+	require.NoError(t, api.RDB.Database.Callback().Query().After("gorm:query").Register("restore_orphan_owner", func(tx *gorm.DB) {
+		if !restored && !tx.DryRun && tx.Statement.Schema != nil && tx.Statement.Schema.Name == "EntityAttribute" {
+			restored = true
+			require.NoError(t, tx.Session(&gorm.Session{NewDB: true}).Exec("INSERT INTO devices (id, tenant_id, token, device_type_id) VALUES (?, ?, ?, ?)", row.EntityId, "acme", "restored", dev.DeviceTypeId).Error)
+		}
+	}))
+	t.Cleanup(func() { require.NoError(t, api.RDB.Database.Callback().Query().Remove("restore_orphan_owner")) })
+	require.NoError(t, api.SweepDeviceAttributeOrphans(ctx))
+	require.True(t, restored, "a real candidate selection ran before deletion")
+	var n int64
+	require.NoError(t, db.Unscoped().Model(&EntityAttribute{}).Where("id = ?", row.ID).Count(&n).Error)
+	require.Equal(t, int64(1), n, "the selected attribute now belongs to a surviving device")
 }

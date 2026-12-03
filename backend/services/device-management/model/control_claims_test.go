@@ -795,7 +795,7 @@ func TestControlSweepRestoresAHeldVersionAnOlderPodTornDown(t *testing.T) {
 	members, enrolled = groupMaterialized(t, api, ctx, "arid", 1)
 	require.Equal(t, int64(1), members, "one sweep pass restored the held version's members, with no renewal")
 	require.True(t, enrolled)
-	require.Equal(t, generation, controlGeneration(t, api, ctx), "no claim changed, so the generation did not move")
+	require.Equal(t, generation+1, controlGeneration(t, api, ctx), "restored coverage must move the claim generation")
 	for _, token := range []string{claim.Token, other.Token} {
 		stored, err = api.ControlClaimByToken(ctx, token)
 		require.NoError(t, err)
@@ -839,10 +839,37 @@ func TestControlSweepRebuildsAHeldVersionInFull(t *testing.T) {
 			require.NoError(t, err)
 			require.Zero(t, n)
 			requireHeldPairAsPlaced(t, api, ctx)
-			require.Equal(t, generation, controlGeneration(t, api, ctx))
+			require.Equal(t, generation+1, controlGeneration(t, api, ctx), "a sweep repair moves the claim head")
 			requireHeldPairFollowsAttributes(t, api, ctx)
 		})
 	}
+}
+
+func TestControlSweepRollsBackCoverageWhenTheHeadWriteFails(t *testing.T) {
+	api, ctx, _ := controlFixture(t)
+	_, err := api.PlaceControlHold(ctx, groupHold("arid", 1))
+	require.NoError(t, err)
+	require.NoError(t, api.DeregisterGroupVersionForScoping(ctx, "arid", 1))
+	generation := controlGeneration(t, api, ctx)
+	db := api.RDB.DB(ctx)
+	require.NoError(t, db.Exec(`CREATE TRIGGER refuse_claim_head_update
+		BEFORE UPDATE ON control_claim_heads
+		BEGIN SELECT RAISE(ABORT, 'claim head update refused'); END`).Error)
+
+	_, err = api.SweepExpiredControlClaims(ctx)
+	require.ErrorContains(t, err, "claim head update refused")
+	members, enrolled := groupMaterialized(t, api, ctx, "arid", 1)
+	require.Zero(t, members, "the failed head update must roll back the member rows")
+	require.False(t, enrolled, "the failed head update must roll back the reverse index")
+	require.Equal(t, generation, controlGeneration(t, api, ctx))
+
+	require.NoError(t, db.Exec(`DROP TRIGGER refuse_claim_head_update`).Error)
+	_, err = api.SweepExpiredControlClaims(ctx)
+	require.NoError(t, err)
+	members, enrolled = groupMaterialized(t, api, ctx, "arid", 1)
+	require.Equal(t, int64(1), members)
+	require.True(t, enrolled)
+	require.Equal(t, generation+1, controlGeneration(t, api, ctx))
 }
 
 // The startup enrollment repair rebuilds a held version an older pod tore down by the same
