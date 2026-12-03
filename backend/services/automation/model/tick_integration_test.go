@@ -58,6 +58,11 @@ func TestTickIndexedDiscoveryAndLegacyLifecycleWrite(t *testing.T) {
 	require.Equal(t, []TickCandidate{{TenantID: tenantA, IntentID: id}}, candidateIDs(t, p.api, 20))
 	require.Equal(t, c.Epoch+1, mustAcquire(t, p.api, tenantA, id).Epoch)
 
+	// A freshly migrated table has no statistics, and the planner then prices a scan of the tenant's
+	// whole intents index (with the epoch filter applied after) the same as the partial due index.
+	// Statistics are what production has, and what this plan check is about.
+	require.NoError(t, p.f.asOwner().Exec("ANALYZE intents").Error)
+	require.NoError(t, p.f.asOwner().Exec("ANALYZE intent_runtime").Error)
 	require.NoError(t, old.Transaction(func(tx *gorm.DB) error {
 		require.NoError(t, tx.Exec("SET LOCAL enable_seqscan = off").Error)
 		var plan []string
