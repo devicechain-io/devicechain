@@ -19,6 +19,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"gorm.io/datatypes"
 	"gorm.io/gorm"
+	"gorm.io/gorm/logger"
 )
 
 // The served admission evidence, driven through the real schema, resolver, store and reader.
@@ -217,6 +218,49 @@ func admissionAnswerKinds(t *testing.T, r admissionRig) {
 
 func TestControlAdmissionAnswersEveryKind(t *testing.T) {
 	admissionAnswerKinds(t, newAdmissionRig(t))
+}
+
+type admissionSQLTrace struct {
+	logger.Interface
+	statements []string
+}
+
+func (l *admissionSQLTrace) Trace(_ context.Context, _ time.Time, sql func() (string, int64), _ error) {
+	statement, _ := sql()
+	l.statements = append(l.statements, statement)
+}
+
+func TestCommandControlEvidenceReadsNeverHeldBatchInOneStatement(t *testing.T) {
+	commandControlEvidenceReadsNeverHeldBatchInOneStatement(t, newAdmissionRig(t))
+}
+
+func commandControlEvidenceReadsNeverHeldBatchInOneStatement(t *testing.T, r admissionRig) {
+	t.Helper()
+	trace := &admissionSQLTrace{Interface: logger.Default}
+	r.api.RDB.Database = r.api.RDB.Database.Session(&gorm.Session{Logger: trace})
+	const doc = `query($i: ControlAdmissionInput!) { commandControlEvidence(input: $i) {
+		claimGeneration observedAt entries { deviceToken outcome state }
+	} }`
+	vars := admissionVars([]string{"acme-pump", "missing", "globex-pump"}, "setpoint", bySchedule)
+	got := serve(t, r.service(), doc, vars)
+	requireServed(t, got, "commandControlEvidence")
+	top := got.data["commandControlEvidence"].(map[string]any)
+	require.Equal(t, "0", top["claimGeneration"])
+	require.NotEmpty(t, top["observedAt"])
+	require.Equal(t, []any{
+		map[string]any{"deviceToken": "acme-pump", "outcome": "ADMITTED", "state": "EVALUATED"},
+		map[string]any{"deviceToken": "missing", "outcome": nil, "state": "DEVICE_NOT_FOUND"},
+		map[string]any{"deviceToken": "globex-pump", "outcome": "ADMITTED", "state": "EVALUATED"},
+	}, top["entries"])
+	require.Len(t, trace.statements, 1, "the no-head read should resolve devices and the head together: %v", trace.statements)
+	trace.statements = nil
+	vars = admissionVars([]string{"missing"}, "setpoint", bySchedule)
+	got = serve(t, r.service(), doc, vars)
+	requireServed(t, got, "commandControlEvidence")
+	top = got.data["commandControlEvidence"].(map[string]any)
+	require.Equal(t, "0", top["claimGeneration"])
+	require.Equal(t, []any{map[string]any{"deviceToken": "missing", "outcome": nil, "state": "DEVICE_NOT_FOUND"}}, top["entries"])
+	require.Len(t, trace.statements, 1)
 }
 
 func TestServedCommandControlEvidenceRequiresCommandDeliveryAndReturnsFreshness(t *testing.T) {

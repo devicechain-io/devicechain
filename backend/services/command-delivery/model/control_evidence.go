@@ -172,6 +172,10 @@ type ControlEffect struct {
 	Writer string
 }
 
+func (e ControlEffect) writerValue() sql.NullString {
+	return sql.NullString{String: e.Writer, Valid: e.Writer != ""}
+}
+
 // ControlEvidence is what control admission said about the effect on one device.
 type ControlEvidence struct {
 	// WouldRefuse is ADMITTED, MANUAL_OVER_HOLD, CONTROL_HOLD or CONTROL_CLAIM.

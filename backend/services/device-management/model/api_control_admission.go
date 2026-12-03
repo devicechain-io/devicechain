@@ -23,7 +23,7 @@ import (
 // treat an answer as a refusal: control.Enforced is a constant false in this build.
 //
 // 🔴 IT IS A READ. It takes no lock, writes no row, moves no counter and repairs nothing. The
-// generation, the clock and every entry come from ONE ControlCoverageOf observation; the
+// generation, the clock and every entry come from one coverage snapshot; the
 // generation is never read separately and paired with entries.
 
 // MaxControlAdmissionDevices bounds the devices one evidence request names.
@@ -250,10 +250,8 @@ func (api *Api) controlCoverageInScope(ctx context.Context, coverage *ControlCov
 // What of the tenant's claims the answer is made from depends on the caller: see
 // controlAdmissionView.
 //
-// Devices are resolved under the CALLER's context, so a device outside a limited member's part
-// of the tenant is DEVICE_NOT_FOUND exactly as a missing one. That resolution happens before
-// the observation and is not part of its snapshot: a device deleted in between is simply
-// covered by nothing.
+// Devices are resolved under the caller's scope. Preview resolves devices before taking the
+// coverage snapshot. The command-delivery read gets both from the same snapshot.
 //
 // A request that cannot be judged as asked is ErrInvalidControlAdmission. A read that fails is
 // *ControlAdmissionUnavailableError for the whole request. One device whose covering claim
@@ -284,19 +282,9 @@ func (api *Api) ControlAdmissionEvidenceFor(ctx context.Context, req *ControlAdm
 		return nil, err
 	}
 
-	var devices []Device
-	if err := api.RDB.DB(ctx).Select("id", "token").Where("token IN ?", req.DeviceTokens).Find(&devices).Error; err != nil {
-		return nil, controlAdmissionUnavailable("devices", err)
-	}
-	ids := make(map[string]uint, len(devices))
-	deviceIDs := make([]uint, 0, len(devices))
-	for _, d := range devices {
-		ids[d.Token] = d.ID
-		deviceIDs = append(deviceIDs, d.ID)
-	}
-	coverage, err := api.ControlCoverageOf(ctx, deviceIDs)
+	ids, coverage, err := api.admissionCoverage(ctx, req)
 	if err != nil {
-		return nil, controlAdmissionUnavailable("coverage", err)
+		return nil, err
 	}
 
 	view := controlAdmissionViewOf(ctx)
@@ -358,6 +346,31 @@ func (api *Api) ControlAdmissionEvidenceFor(ctx context.Context, req *ControlAdm
 		}
 	}
 	return out, nil
+}
+
+func (api *Api) admissionCoverage(ctx context.Context, req *ControlAdmissionRequest) (map[string]uint, *ControlCoverage, error) {
+	if req.IncludeCoverageEpoch {
+		ids, coverage, err := api.commandControlCoverage(ctx, req.DeviceTokens)
+		if err != nil {
+			return nil, nil, controlAdmissionUnavailable("command coverage", err)
+		}
+		return ids, coverage, nil
+	}
+	var devices []Device
+	if err := api.RDB.DB(ctx).Select("id", "token").Where("token IN ?", req.DeviceTokens).Find(&devices).Error; err != nil {
+		return nil, nil, controlAdmissionUnavailable("devices", err)
+	}
+	ids := make(map[string]uint, len(devices))
+	deviceIDs := make([]uint, 0, len(devices))
+	for _, d := range devices {
+		ids[d.Token] = d.ID
+		deviceIDs = append(deviceIDs, d.ID)
+	}
+	coverage, err := api.ControlCoverageOf(ctx, deviceIDs)
+	if err != nil {
+		return nil, nil, controlAdmissionUnavailable("coverage", err)
+	}
+	return ids, coverage, nil
 }
 
 func controlCoverageEpoch(coverage *ControlDeviceCoverage) string {

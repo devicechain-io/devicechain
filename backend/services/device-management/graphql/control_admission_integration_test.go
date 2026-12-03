@@ -27,6 +27,11 @@ func TestControlAdmissionAnswersEveryKindOnPostgres(t *testing.T) {
 	admissionAnswerKinds(t, r)
 }
 
+func TestCommandControlEvidenceReadsNeverHeldBatchInOneStatementOnPostgres(t *testing.T) {
+	r, _ := newAdmissionPG(t)
+	commandControlEvidenceReadsNeverHeldBatchInOneStatement(t, r)
+}
+
 func TestControlAdmissionConfinesEveryoneButAServiceToItsOwnOriginOnPostgres(t *testing.T) {
 	r, _ := newAdmissionPG(t)
 	admissionOriginRules(t, r)

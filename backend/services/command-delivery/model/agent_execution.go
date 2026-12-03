@@ -165,7 +165,7 @@ func (api *Api) executeCommandProposalAttempt(ctx context.Context, a actiongate.
 		created = &Command{TokenReference: rdb.TokenReference{Token: p.EffectToken}, DeviceToken: f.Intent.DeviceToken, Name: f.Intent.Command, DeviceIncarnation: nullableIncarnation(incarnation), ScopeAnchors: rdb.Anchors(target.Anchors), Status: CommandQueued.String(), QueuedTime: api.agentNow(), ExpiresAt: sql.NullTime{Time: cutoff, Valid: true}, CauseKind: sql.NullString{String: CauseKindProposal, Valid: true}, ProposalToken: sql.NullString{String: p.Token, Valid: true},
 			// OPTIMIZATION, never derived from the approver: the effect is the agent's proposal.
 			OriginClass:   originClassOf(proposalClass),
-			ControlWriter: sql.NullString{String: effect.Writer, Valid: true},
+			ControlWriter: effect.writerValue(),
 			ControlKind:   sql.NullString{String: string(effect.Kind), Valid: true}}
 		stampControlEvidence(created, evidence)
 		if f.Intent.PayloadPresent {

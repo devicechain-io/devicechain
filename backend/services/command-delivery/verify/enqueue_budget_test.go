@@ -5,7 +5,10 @@ package verify
 
 import (
 	"fmt"
+	"os"
+	"os/exec"
 	"sort"
+	"strings"
 	"testing"
 	"time"
 )
@@ -123,6 +126,13 @@ func (c *compared) budgetVerdict(neverHeld, batch bool) (budget, verdict string)
 	return budget, "MISSED"
 }
 
+func enforceEnqueueBudget(tb testing.TB, met bool) {
+	tb.Helper()
+	if !met {
+		tb.Error("the evidence read costs more than its budget in at least one never-held scenario")
+	}
+}
+
 func TestEnqueueBudgetControls(t *testing.T) {
 	for _, tc := range []struct {
 		name      string
@@ -158,6 +168,40 @@ func TestEnqueueBudgetControls(t *testing.T) {
 			_, got := c.budgetVerdict(tc.neverHeld, tc.batch)
 			if got != tc.want {
 				t.Errorf("budget verdict = %s, want %s", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestEnqueueBudgetProcessExit(t *testing.T) {
+	const child = "DC_EB_TEST_PROCESS"
+	if arm := os.Getenv(child); arm != "" {
+		const baseline = 10 * time.Millisecond
+		on := baseline
+		if arm == "planted" {
+			on += 5 * time.Millisecond
+		}
+		var c compared
+		c.offA.add([]time.Duration{baseline}, baseline)
+		c.on.add([]time.Duration{on}, on)
+		c.offB.add([]time.Duration{baseline}, baseline)
+		_, verdict := c.budgetVerdict(true, false)
+		enforceEnqueueBudget(t, verdict == "MET")
+		return
+	}
+	for _, arm := range []string{"clean", "planted"} {
+		t.Run(arm, func(t *testing.T) {
+			cmd := exec.Command(os.Args[0], "-test.run=^TestEnqueueBudgetProcessExit$")
+			cmd.Env = append(os.Environ(), child+"="+arm)
+			out, err := cmd.CombinedOutput()
+			if arm == "clean" {
+				if err != nil {
+					t.Fatalf("clean budget process failed: %v\n%s", err, out)
+				}
+				return
+			}
+			if _, failed := err.(*exec.ExitError); !failed || !strings.Contains(string(out), "evidence read costs more than its budget") {
+				t.Fatalf("planted enqueue latency must make the budget process exit non-zero: %v\n%s", err, out)
 			}
 		})
 	}

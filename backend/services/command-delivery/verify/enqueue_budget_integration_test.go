@@ -285,6 +285,8 @@ type ebArm struct {
 	name string
 	// reader is wired as the Api's evidence reader for the block; nil is evidence off.
 	reader model.ControlEvidenceReader
+	// delay is a planted regression on the measured enqueue path, including cache hits.
+	delay time.Duration
 	// deadline, when positive, is the deadline each caller brings.
 	deadline time.Duration
 	// wantEvidence: every command of the block must carry evidence (true) or none may (false).
@@ -351,6 +353,9 @@ func (h *ebHarness) blockAsked(tenant string, arm ebArm, n, workers, perOp int,
 					ctx, cancel = context.WithTimeout(ctx, arm.deadline)
 				}
 				err := op(ctx, i)
+				if arm.delay > 0 {
+					time.Sleep(arm.delay)
+				}
 				lat[i] = time.Since(t0)
 				cancel()
 				if err != nil {
@@ -587,6 +592,16 @@ func BenchmarkCommandEnqueueControlEvidenceBudget(b *testing.B) {
 	if !blockedJournal && policyStats.Answered == 0 {
 		b.Fatal("the evidence arm did not complete a production policy refresh")
 	}
+	if os.Getenv("DC_EB_PLANT_LATENCY") == "1" {
+		planted := onFor(h.fixture.Never, 1)
+		planted.delay = 5 * time.Millisecond
+		c := h.compare(h.fixture.Never, planted, 3, 100, 1, 1, h.single(key))
+		h.printf("%s", ebVerdictHeader)
+		verdict := h.budgetRow(verdictRow{scenario: "planted enqueue latency", c: c, neverHeld: true, perOp: 1})
+		h.finishReport()
+		enforceEnqueueBudget(b, verdict == "MET")
+		return
+	}
 
 	h.printf("# Command enqueue: what control-admission evidence costs\n\n")
 	h.printf("%s, GOMAXPROCS %d, %s/%s. PostgreSQL: %s (synchronous_commit=%s). %d devices per tenant; %d rounds of %d single commands per arm.\n\n",
@@ -702,6 +717,10 @@ func BenchmarkCommandEnqueueControlEvidenceBudget(b *testing.B) {
 	h.row("device-management down", "evidence off (A)", &down.offA)
 	h.row("device-management down", refused.name, &down.on)
 	h.row("device-management down", "evidence off (B)", &down.offB)
+	downBatch := h.compare(never, refused, 6, 1, 1, 100, h.batch(key, 100))
+	h.row("batch of 100, device-management down", "evidence off (A)", &downBatch.offA)
+	h.row("batch of 100, device-management down", refused.name, &downBatch.on)
+	h.row("batch of 100, device-management down", "evidence off (B)", &downBatch.offB)
 
 	// JUDGEMENT.
 	h.printf("\n## What evidence added, and the verdict\n\n")
@@ -780,15 +799,17 @@ func BenchmarkCommandEnqueueControlEvidenceBudget(b *testing.B) {
 		h.printf("BUDGET MET in every never-held scenario.\n")
 	default:
 		h.printf("BUDGET MISSED in at least one never-held scenario (see the verdict column).\n")
-		// A missed budget fails the run, so the script's exit status is the verdict.
-		b.Errorf("the evidence read costs more than its budget in at least one never-held scenario")
+		enforceEnqueueBudget(b, met)
 	}
+	h.finishReport()
+}
 
+func (h *ebHarness) finishReport() {
 	report := h.report.String()
-	b.Log("\n" + report)
+	h.tb.Log("\n" + report)
 	if out := os.Getenv("DC_EB_OUT"); out != "" {
 		if err := os.WriteFile(out, []byte(report), 0o644); err != nil {
-			b.Fatalf("write %s: %v", out, err)
+			h.tb.Fatalf("write %s: %v", out, err)
 		}
 	}
 }

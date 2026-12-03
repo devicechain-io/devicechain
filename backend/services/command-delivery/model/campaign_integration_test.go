@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/devicechain-io/dc-microservice/control"
 	"github.com/devicechain-io/dc-microservice/controljournal"
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/stretchr/testify/require"
@@ -96,6 +97,70 @@ func TestPostgresCampaignReplicasDispatchOneCycleOnce(t *testing.T) {
 		}
 	}
 	assertReplicaDispatch(t, a, members, 1)
+}
+
+func TestPostgresCampaignReplicasKeepShadowEvidenceWithWinningElements(t *testing.T) {
+	a, b, members := postgresCampaignReplicas(t)
+	tick(t, a, at("2026-06-21T22:00:00Z"), "plan")
+	for _, api := range []*Api{a, b} {
+		api.ControlJournal = controljournal.New(nil, api.RDB, controljournal.StageCommandEnqueue, nil)
+		t.Cleanup(func() { _ = api.ControlJournal.Close(context.Background()) })
+		watchEvidence(t, api, "").answer = func(call evidenceCall) (ControlEvidenceAnswer, error) {
+			answers := make(map[string]ControlEvidence, len(call.devices))
+			for _, device := range call.devices {
+				verdict := string(control.OutcomeAdmitted)
+				if device == members[0] {
+					verdict = control.CodeControlHold
+				}
+				answers[device] = ControlEvidence{WouldRefuse: verdict, Generation: 7}
+			}
+			return ControlEvidenceAnswer{Evidence: answers}, nil
+		}
+		setClock(api, campaignReplicaDue)
+	}
+	start := make(chan struct{})
+	done := make(chan error, 2)
+	for i, api := range []*Api{a, b} {
+		go func() {
+			<-start
+			done <- api.TickCampaigns(context.Background(), campaignReplicaDue, fmt.Sprintf("replica-%d", i))
+		}()
+	}
+	close(start)
+	for range 2 {
+		campaignResult(t, done)
+	}
+	for _, api := range []*Api{a, b} {
+		require.NoError(t, api.ControlJournal.Close(context.Background()))
+	}
+	assertReplicaDispatch(t, a, members, 1)
+	ctx := tenantCtx()
+	db := a.RDB.DB(ctx)
+	var elements []CampaignElement
+	require.NoError(t, db.Find(&elements).Error)
+	ids := make([]string, 0, len(elements))
+	for _, element := range elements {
+		ids = append(ids, fmt.Sprint(element.ID))
+	}
+	var receipts []controljournal.Row
+	require.NoError(t, db.Where("stage = ? AND effect_id IN ?", controljournal.StageCampaignFiring, ids).Find(&receipts).Error)
+	require.Len(t, receipts, len(members))
+	byElement := make(map[string]controljournal.Row, len(receipts))
+	for _, receipt := range receipts {
+		byElement[receipt.EffectID] = receipt
+	}
+	for _, element := range elements {
+		receipt := byElement[fmt.Sprint(element.ID)]
+		require.Equal(t, element.ClaimedAt.Time.UnixNano(), receipt.Attempt)
+		require.Equal(t, element.Status, receipt.Baseline)
+		require.Equal(t, control.ActionContinue, receipt.Action)
+		want := control.OutcomeAdmitted
+		if element.DeviceToken == members[0] {
+			want = control.OutcomeWouldRefuse
+		}
+		require.Equal(t, want, receipt.Decision.Result)
+		require.NotEmpty(t, receipt.RelatedEffectID)
+	}
 }
 
 func TestPostgresRecoveredCampaignClaimsRecheckMembership(t *testing.T) {

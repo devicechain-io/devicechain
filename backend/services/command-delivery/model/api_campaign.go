@@ -1745,7 +1745,7 @@ func (api *Api) settleFromBatch(ctx context.Context, batch *CommandBatch, member
 	admitted := map[string]Command{}
 	fields := []string{"device_token", "token"}
 	if api.ControlJournal != nil && receipt == nil {
-		fields = append(fields, "control_would_refuse", "control_generation")
+		fields = append(fields, "control_would_refuse", "control_generation", "control_writer")
 	}
 	var rows []Command
 	if err := api.RDB.DB(ctx).Select(fields).Where("batch_token = ?", batch.Token).Find(&rows).Error; err != nil {

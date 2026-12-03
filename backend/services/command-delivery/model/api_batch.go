@@ -793,7 +793,7 @@ func insertBatchCommands(tx *gorm.DB, batch *CommandBatch, deviceTokens []string
 			BatchId:           sql.NullInt64{Int64: int64(batch.ID), Valid: true},
 			BatchToken:        sql.NullString{String: batch.Token, Valid: true},
 			OriginClass:       batch.OriginClass,
-			ControlWriter:     sql.NullString{String: effect.Writer, Valid: true},
+			ControlWriter:     effect.writerValue(),
 			ControlKind:       sql.NullString{String: string(effect.Kind), Valid: true},
 		}
 		// 🔴 STAMP created_at OURSELVES, ONCE FOR THE WHOLE BATCH. Left to gorm this is

@@ -14,6 +14,7 @@ import (
 
 	"github.com/devicechain-io/dc-microservice/auth"
 	"github.com/devicechain-io/dc-microservice/control"
+	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/entity"
 	"gorm.io/gorm"
 )
@@ -167,34 +168,95 @@ func (api *Api) ControlCoverageOf(ctx context.Context, deviceIDs []uint) (*Contr
 }
 
 func controlCoverageOn(tx *gorm.DB, deviceIDs []uint) (*ControlCoverage, error) {
-	out := &ControlCoverage{Devices: make(map[uint]*ControlDeviceCoverage, len(deviceIDs))}
-	refs := make([]string, 0, len(deviceIDs))
-	for _, id := range deviceIDs {
-		if _, seen := out.Devices[id]; !seen {
-			out.Devices[id] = &ControlDeviceCoverage{}
-			refs = append(refs, controlDeviceScopeRef(id))
-		}
-	}
 	// The clock first: on PostgreSQL the snapshot is taken by this statement, so the leases
 	// are judged at the instant the claims are read.
 	now, err := controlClaimNow(tx)
 	if err != nil {
 		return nil, err
 	}
-	out.At = now
 	var heads []ControlClaimHead
 	if err := tx.Limit(1).Find(&heads).Error; err != nil {
 		return nil, err
 	}
 	if len(heads) == 0 {
-		return out, nil // never held a claim: nothing to read
+		return controlCoverageForHead(tx, deviceIDs, now, nil)
 	}
-	if heads[0].RequiredProtocol > controlClaimProtocol {
-		return nil, fmt.Errorf("%w: needs %d, speaks %d", ErrControlProtocolUnsupported, heads[0].RequiredProtocol, controlClaimProtocol)
+	return controlCoverageForHead(tx, deviceIDs, now, &heads[0])
+}
+
+// commandControlCoverage reads the visible devices, claim head and lease clock in the first
+// statement of one snapshot. The left joins give an authoritative observation even when neither
+// a device nor a head exists. Held tenants read claims and group membership in the same snapshot.
+func (api *Api) commandControlCoverage(ctx context.Context, tokens []string) (map[string]uint, *ControlCoverage, error) {
+	if tenant, ok := core.TenantFromContext(ctx); !ok || tenant == "" {
+		return nil, nil, errors.New("command control coverage requires a tenant")
 	}
-	out.Generation = heads[0].Generation
-	if len(refs) == 0 {
+	var coverage *ControlCoverage
+	ids := make(map[string]uint, len(tokens))
+	err := api.controlReadTx(ctx, func(tx *gorm.DB) error {
+		devices := tx.WithContext(ctx).Model(&Device{}).Select("id", "token").Where("token IN ?", tokens)
+		head := tx.Model(&ControlClaimHead{}).Select("generation", "required_protocol")
+		clock := gorm.Expr("NULL")
+		if tx.Dialector.Name() == "postgres" {
+			clock = gorm.Expr("statement_timestamp()")
+		}
+		var rows []struct {
+			DeviceID         *uint
+			DeviceToken      string
+			Generation       int64
+			RequiredProtocol *int32
+			ObservedAt       *time.Time
+		}
+		if err := tx.Raw(`SELECT devices.id AS device_id, devices.token AS device_token,
+			head.generation, head.required_protocol, snapshot.observed_at
+			FROM (SELECT ? AS observed_at) AS snapshot
+			LEFT JOIN (?) AS head ON TRUE LEFT JOIN (?) AS devices ON TRUE`, clock, head, devices).Scan(&rows).Error; err != nil {
+			return err
+		}
+		if len(rows) == 0 {
+			return errors.New("command control coverage returned no snapshot")
+		}
+		first := rows[0]
+		now := fleetClock().UTC()
+		if first.ObservedAt != nil {
+			now = first.ObservedAt.UTC()
+		}
+		var claimHead *ControlClaimHead
+		if first.RequiredProtocol != nil {
+			claimHead = &ControlClaimHead{Generation: first.Generation, RequiredProtocol: *first.RequiredProtocol}
+		}
+		deviceIDs := make([]uint, 0, len(rows))
+		for _, row := range rows {
+			if row.DeviceID != nil {
+				ids[row.DeviceToken] = *row.DeviceID
+				deviceIDs = append(deviceIDs, *row.DeviceID)
+			}
+		}
+		var err error
+		coverage, err = controlCoverageForHead(tx, deviceIDs, now, claimHead)
+		return err
+	})
+	return ids, coverage, err
+}
+
+func controlCoverageForHead(tx *gorm.DB, deviceIDs []uint, now time.Time, head *ControlClaimHead) (*ControlCoverage, error) {
+	out := &ControlCoverage{At: now, Devices: make(map[uint]*ControlDeviceCoverage, len(deviceIDs))}
+	for _, id := range deviceIDs {
+		out.Devices[id] = &ControlDeviceCoverage{}
+	}
+	if head == nil {
 		return out, nil
+	}
+	if head.RequiredProtocol > controlClaimProtocol {
+		return nil, fmt.Errorf("%w: needs %d, speaks %d", ErrControlProtocolUnsupported, head.RequiredProtocol, controlClaimProtocol)
+	}
+	out.Generation = head.Generation
+	if len(out.Devices) == 0 {
+		return out, nil
+	}
+	refs := make([]string, 0, len(out.Devices))
+	for id := range out.Devices {
+		refs = append(refs, controlDeviceScopeRef(id))
 	}
 	// Device claims by reference; every claim of any other scope kind, because whether one
 	// covers a device is decided below (or cannot be).
@@ -228,9 +290,11 @@ func controlCoverageOn(tx *gorm.DB, deviceIDs []uint) (*ControlCoverage, error) 
 			}
 			member[r.EntityId][controlGroupScopeRef(r.GroupToken, r.SelectorVersion)] = true
 		}
-		if materialized, err = controlMaterializedScopes(tx, tokens); err != nil {
+		resolved, err := controlMaterializedScopes(tx, tokens)
+		if err != nil {
 			return nil, err
 		}
+		materialized = resolved
 	}
 	for i := range claims {
 		c := claims[i]

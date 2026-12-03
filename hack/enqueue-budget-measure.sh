@@ -14,6 +14,7 @@
 #
 #   hack/enqueue-budget-measure.sh                 # start a container, measure, tear it down
 #   DC_IT_PGPORT=5432 hack/enqueue-budget-measure.sh --no-container
+#   DC_EB_PLANT_LATENCY=1 hack/enqueue-budget-measure.sh  # expect nonzero for +5 ms on cached enqueue
 #
 # The report goes to stdout and to DC_EB_OUT (default: enqueue-budget-report.md in the current
 # directory). Knobs are documented in

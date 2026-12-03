@@ -611,7 +611,7 @@ func (api *Api) CreateCommand(ctx context.Context, request *CommandCreateRequest
 		// every scoped member, and told apart by whoever reads the row.
 		ScopeAnchors:  rdb.Anchors(anchors),
 		OriginClass:   originClassOf(class),
-		ControlWriter: sql.NullString{String: effect.Writer, Valid: true},
+		ControlWriter: effect.writerValue(),
 		ControlKind:   sql.NullString{String: string(effect.Kind), Valid: true},
 	}
 	stampControlEvidence(created, evidence)

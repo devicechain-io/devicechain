@@ -141,7 +141,7 @@ func (api *Api) captureCampaignFiring(ctx context.Context) context.Context {
 		return ctx
 	}
 	return context.WithValue(ctx, campaignCaptureKey{}, api.controlEnqueueReceipt(ctx,
-		ControlEffect{Class: control.ClassSchedule, Kind: control.KindBulk, Writer: "service:command-delivery"}))
+		ControlEffect{Class: control.ClassSchedule, Kind: control.KindBulk, Writer: api.ServiceWriter}))
 }
 
 func (api *Api) journalCampaignFiring(ctx context.Context, members []CampaignElement, point string,
@@ -171,6 +171,9 @@ func (api *Api) journalCampaignFiring(ctx context.Context, members []CampaignEle
 				}
 			} else {
 				row.Decision = recoveredEnqueueDecision(cmd)
+				if cmd.Token != "" {
+					row.Writer = dispatchControlEffect(cmd).Writer
+				}
 			}
 			row.Stage = stage
 			row.Action = api.controlBoundary(stage, row.Decision)

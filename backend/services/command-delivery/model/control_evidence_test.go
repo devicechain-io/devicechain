@@ -116,6 +116,16 @@ func requireNoEvidence(t *testing.T, c *Command) {
 	require.Falsef(t, c.ControlGeneration.Valid, "%s: control_generation = %d, want NULL", c.DeviceToken, c.ControlGeneration.Int64)
 }
 
+func TestCommandEffectStampKeepsAnUnknownWriterNull(t *testing.T) {
+	api := newBatchTestApi(t)
+	ctx := core.WithTenant(context.Background(), "A")
+	cmd, err := api.CreateCommand(ctx, &CommandCreateRequest{Token: "anonymous", DeviceToken: "pump-0001", Name: "reboot"})
+	require.NoError(t, err)
+	stored := loadOrFail(t, api, ctx, cmd.ID)
+	require.False(t, stored.ControlWriter.Valid, "an unknown writer has no persisted identity")
+	require.Equal(t, ControlEffect{Class: control.ClassOptimization, Kind: control.KindDirect}, dispatchControlEffect(*stored))
+}
+
 // The four values a command row may record, with the device-management answer each stands for.
 var recordableEvidence = []string{
 	string(control.OutcomeAdmitted), string(control.OutcomeManualOverHold),
@@ -258,6 +268,7 @@ func TestASingleCommandAsksAboutItsOwnEffect(t *testing.T) {
 			require.Equal(t, "A", calls[0].tenant)
 			require.Equal(t, ControlEffect{Class: tc.class, Kind: control.KindDirect, Writer: tc.writer}, calls[0].effect)
 			requireClass(t, calls[0].effect.Class, created.OriginClass, "the class asked about is the class stamped")
+			require.Equal(t, calls[0].effect, dispatchControlEffect(*loadOrFail(t, api, ctx, created.ID)))
 			f.requireAskedOutsideATransaction(t)
 
 			// A replay creates nothing, so it asks nothing and returns the first row's evidence.
@@ -414,6 +425,16 @@ func TestARetryAsksAsTheRetryingCaller(t *testing.T) {
 	require.Len(t, rows, 2)
 	for _, c := range rows {
 		requireEvidence(t, c, control.CodeControlHold, 7)
+		require.Equal(t, calls[0].effect, dispatchControlEffect(*c))
+	}
+	baseline := newRetryFixture(t)
+	baseline.ctx = as(core.WithTenant(context.Background(), "A"), personClaims())
+	withoutEvidence, err := baseline.retry("retry-person", false, true, "pump-0001", "pump-0002")
+	require.NoError(t, err)
+	require.Equal(t, withoutEvidence.Accepted, retried.Accepted)
+	require.Equal(t, withoutEvidence.RefusalCounts, retried.RefusalCounts)
+	for _, c := range commandsOf(t, baseline.api, baseline.ctx, "retry-person") {
+		requireNoEvidence(t, c)
 	}
 	require.Equal(t, float64(2), counterValue(t, metrics.devices, evidencePathRetry, evidenceRecorded))
 	require.Equal(t, float64(0), counterValue(t, metrics.devices, evidencePathBatch, evidenceRecorded))
@@ -624,6 +645,77 @@ func TestACampaignCycleAsksAsScheduleWrittenByThisService(t *testing.T) {
 	require.Equal(t, float64(2), counterValue(t, metrics.devices, evidencePathCampaign, evidenceRecorded))
 }
 
+func TestCampaignFiringReceiptsCoverEveryEligibleDeviceAndStep(t *testing.T) {
+	run := func(t *testing.T, observe bool) []string {
+		api := newCampaignTestApi(t)
+		ctx := tenantCtx()
+		api.GroupTargetResolver = &pagingResolver{members: []string{"a", "b"}}
+		api.ServiceWriter = "service:scheduler"
+		if observe {
+			require.NoError(t, api.RDB.DB(core.WithSystemContext(ctx)).AutoMigrate(&controljournal.Policy{}, &controljournal.Row{}))
+			api.ControlJournal = controljournal.New(nil, api.RDB, controljournal.StageCommandEnqueue, nil)
+			t.Cleanup(func() { _ = api.ControlJournal.Close(context.Background()) })
+			watchEvidence(t, api, "").answer = func(call evidenceCall) (ControlEvidenceAnswer, error) {
+				answers := make(map[string]ControlEvidence, len(call.devices))
+				for _, device := range call.devices {
+					verdict := string(control.OutcomeAdmitted)
+					if device == "a" {
+						verdict = control.CodeControlHold
+					}
+					answers[device] = ControlEvidence{WouldRefuse: verdict, Generation: 7}
+				}
+				return ControlEvidenceAnswer{Evidence: answers}, nil
+			}
+		}
+		req := cronRequest("nightly", "0 20 * * *")
+		req.Steps = append(req.Steps, req.Steps[0])
+		_, err := api.CreateCampaign(ctx, req)
+		require.NoError(t, err)
+		tick(t, api, at("2026-06-21T22:00:00Z"), "plan")
+		fire := at("2026-06-22T00:00:30Z")
+		tick(t, api, fire, "fire")
+		db := api.RDB.DB(ctx)
+		var elements []CampaignElement
+		require.NoError(t, db.Where("due_at <= ?", fire).Order("device_token, step").Find(&elements).Error)
+		require.Len(t, elements, 4)
+		if observe {
+			require.NoError(t, api.ControlJournal.Close(context.Background()))
+			var rows []controljournal.Row
+			require.NoError(t, db.Where("stage = ?", controljournal.StageCampaignFiring).Find(&rows).Error)
+			require.Len(t, rows, len(elements), "every winning element must have its own firing receipt")
+			byElement := make(map[string]controljournal.Row, len(rows))
+			for _, row := range rows {
+				byElement[row.EffectID] = row
+			}
+			for _, element := range elements {
+				row := byElement[fmt.Sprint(element.ID)]
+				require.Equal(t, element.ClaimedAt.Time.UnixNano(), row.Attempt)
+				require.Equal(t, element.DeviceToken, row.Device)
+				require.Equal(t, control.ClassSchedule, row.Class)
+				require.Equal(t, control.KindBulk, row.Kind)
+				require.Equal(t, api.ServiceWriter, row.Writer)
+				require.Equal(t, control.ActionContinue, row.Action)
+				want := control.OutcomeAdmitted
+				if element.DeviceToken == "a" {
+					want = control.OutcomeWouldRefuse
+				}
+				require.Equal(t, want, row.Decision.Result)
+				var cmd Command
+				require.NoError(t, db.Where("token = ?", row.RelatedEffectID).Take(&cmd).Error)
+				require.Equal(t, element.BatchToken.String, cmd.BatchToken.String)
+				require.Equal(t, cmd.Name, row.Point)
+			}
+		}
+		var outcomes []string
+		for _, element := range elements {
+			require.Equal(t, string(ElementDispatched), element.Status)
+			outcomes = append(outcomes, element.Status+":"+element.Reason.String)
+		}
+		return outcomes
+	}
+	require.Equal(t, run(t, false), run(t, true))
+}
+
 func TestCampaignFiringReceiptRequiresWinningSettlement(t *testing.T) {
 	api := newCampaignTestApi(t)
 	ctx := tenantCtx()
@@ -656,6 +748,7 @@ func TestCampaignFiringReceiptRequiresWinningSettlement(t *testing.T) {
 
 func TestRecoveredCampaignFiringUsesCommittedBatchAndRecordsRefusal(t *testing.T) {
 	api, _, due, token := failedMembershipCampaign(t)
+	api.ServiceWriter = "service:scheduler"
 	ctx := tenantCtx()
 	db := api.RDB.DB(ctx)
 	watchEvidence(t, api, control.CodeControlHold)
@@ -683,6 +776,7 @@ func TestRecoveredCampaignFiringUsesCommittedBatchAndRecordsRefusal(t *testing.T
 	require.Equal(t, string(ElementRefused), rows[1].Baseline)
 	require.Equal(t, "NOT_ADMITTED", rows[1].BaselineReason)
 	require.Equal(t, control.OutcomeNoEvidence, rows[1].Decision.Result)
+	require.Equal(t, api.ServiceWriter, rows[1].Writer)
 }
 
 func TestSyncReportsLegacyEvidenceGapWithoutDispatch(t *testing.T) {
@@ -731,6 +825,7 @@ func TestAnApprovedProposalAsksAsTheAgentNeverTheApprover(t *testing.T) {
 	rows := r.commands(t)
 	require.Len(t, rows, 1)
 	requireClass(t, calls[0].effect.Class, rows[0].OriginClass, "the class asked about is the class stamped")
+	require.Equal(t, calls[0].effect, dispatchControlEffect(rows[0]))
 	requireEvidence(t, &rows[0], control.CodeControlHold, 7)
 	require.Equal(t, float64(1), counterValue(t, metrics.devices, evidencePathProposal, evidenceRecorded))
 }
@@ -1162,14 +1257,14 @@ func (c *steppedClock) advance(d time.Duration) {
 
 // TestEvidenceTimeIsNotChargedToTheFiringBudget: the firing budget at its shipped five seconds,
 // two campaigns due at once, and a controlled clock. The first campaign's ordinary work (its
-// insert) takes 4.7 s, which still lets the second one start. A device-management that takes the
-// whole evidence allowance (500 ms) must not change that: were the read charged to the firing
-// budget, the pass would be at 5.2 s when the second campaign's turn came, defer it to another
+// insert) ends exactly at the deadline, which still lets the second one start. A device-management
+// that takes the whole evidence allowance (500 ms) must not change that: were the read charged to
+// the firing budget, the pass would be at 5.5 s when the second campaign's turn came, defer it to another
 // pass, and near its lateness limit turn it MISSED. The second campaign fires in the same pass in
 // both runs.
 func TestEvidenceTimeIsNotChargedToTheFiringBudget(t *testing.T) {
 	require.Equal(t, 5*time.Second, campaignTenantBudget, "the shipped firing budget this test is about")
-	const ordinaryWork = 4700 * time.Millisecond
+	ordinaryWork := campaignTenantBudget
 	evidenceTime := campaignTenantBudget / campaignEvidenceShare
 	require.Equal(t, 500*time.Millisecond, evidenceTime)
 

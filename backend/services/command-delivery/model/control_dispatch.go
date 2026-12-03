@@ -196,10 +196,10 @@ func (api *Api) journalDispatch(ctx context.Context, id uint, token, nonce, boun
 }
 
 func dispatchControlEffect(cmd Command) ControlEffect {
-	effect := ControlEffect{Class: control.Class(cmd.OriginClass.String), Kind: control.Kind(cmd.ControlKind.String),
-		Writer: cmd.ControlWriter.String}
-	if !effect.Class.Valid() {
-		effect.Class = control.ClassOptimization
+	class, _ := control.Parse(cmd.OriginClass)
+	effect := ControlEffect{Class: class, Kind: control.Kind(cmd.ControlKind.String)}
+	if cmd.ControlWriter.Valid {
+		effect.Writer = cmd.ControlWriter.String
 	}
 	if !cmd.ControlKind.Valid {
 		effect.Kind = control.KindDirect
