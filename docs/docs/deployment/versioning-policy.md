@@ -162,6 +162,13 @@ In **v1.11** `dcctl doctor` joins the preview tier: the command, its flags (`--i
 `broker-anonymous`), their statuses and its exit statuses (0, 1 and 2). It adds no served interface
 of the platform: it reads the cluster. Promotion: **two minors after it joined (default)**.
 
+In **v1.11** fleet target snapshots join the preview tier: the queries `fleetTargetSnapshot` and
+`fleetTargetSnapshotMembers` and the mutation `createFleetTargetSnapshot`, with their dedicated
+types, input and error codes (see
+[Fleet target snapshots](../reference/graphql-api.md#fleet-target-snapshots)). Promotion: **two
+minors after they joined (default)**. All three require `device:read`; a scoped member is limited
+to a group its access names, and agent and service identities cannot create a snapshot.
+
 In **v1.10** `dcctl setup local` joins the preview tier: the `dcctl setup` and `dcctl setup local`
 commands, their flags (`--kube-context`, `--cluster`, `--compact`, `--ha`, `--expose-lan`,
 `--no-splash`), their
@@ -169,7 +176,13 @@ screens and their exit statuses (see [the guided set-up](./install-terminal-ui.m
 Promotion: **two minors after it joined (default)**. `dcctl install` and `dcctl bootstrap`, which it
 runs, stay covered and are unchanged by it.
 
-The `dcctl intent list`, `dcctl intent get` and `dcctl intent versions` commands join the Preview tier with their flags and output. They require `intent:read`; scoped members and service tokens are refused. So do the commands that change an intent, `dcctl intent create`, `edit`, `publish`, `rollback`, `suspend`, `resume` and `retire`, with their flags, their output and the intent file format (`apiVersion: automation.devicechain.io/v1alpha1`, `kind: Intent`). They require `intent:write`; scoped members, agents and service tokens are refused. Promotion: **two minors after they joined (default)**. See [reading intents](../guides/intents.md).
+The `dcctl intent list`, `dcctl intent get` and `dcctl intent versions` commands join the Preview tier with their flags and output. They require `intent:read`; scoped members and service tokens are refused. So do the commands that change an intent, `dcctl intent create`, `edit`, `publish`, `rollback`, `suspend`, `resume` and `retire`, and `dcctl intent preview`, with their flags, their output and the intent file format (`apiVersion: automation.devicechain.io/v1alpha1`, `kind: Intent`). They require `intent:write`; scoped members, agents and service tokens are refused. Promotion: **two minors after they joined (default)**. See [reading intents](../guides/intents.md).
+
+In **v1.11** control holds join the preview tier: device-management's `controlClaim` and `controlClaims` queries and its `placeControlHold`, `renewControlHold` and `releaseControlHold` mutations, with their dedicated types, inputs and enum values, and the `control:hold` authority that every one of them requires. A hold records and refuses nothing in this release (`enforced` is always false). Only a person signed in directly places, renews or releases one; a scoped member acts on the holds inside its scope. Promotion: **two minors after they joined (default)**. See [control holds](../guides/control-holds.md).
+
+In **v1.11** control holds join the preview tier: device-management's `controlClaim` and `controlClaims` queries and its `placeControlHold`, `renewControlHold` and `releaseControlHold` mutations, with their dedicated types, inputs and enum values, and the `control:hold` authority that every one of them requires. A hold records and refuses nothing in this release (`enforced` is always false). Only a person signed in directly places, renews or releases one; a scoped member acts on the holds inside its scope. Promotion: **two minors after they joined (default)**. See [control holds](../guides/control-holds.md).
+
+In **v1.11** control holds join the preview tier: device-management's `controlClaim` and `controlClaims` queries and its `placeControlHold`, `renewControlHold` and `releaseControlHold` mutations, with their dedicated types, inputs and enum values, and the `control:hold` authority that every one of them requires. The read-only `controlAdmission` query, which needs `device:read` instead, joins with them: it answers what control admission would say about an effect, as evidence only. A hold records and refuses nothing in this release (`enforced` is always false). Only a person signed in directly places, renews or releases one; a scoped member acts on the holds inside its scope. Promotion: **two minors after they joined (default)**. See [control holds](../guides/control-holds.md).
 
 In **v1.11** control holds join the preview tier: device-management's `controlClaim` and `controlClaims` queries and its `placeControlHold`, `renewControlHold` and `releaseControlHold` mutations, with their dedicated types, inputs and enum values, and the `control:hold` authority that every one of them requires. The read-only `controlAdmission` query, which needs `device:read` instead, joins with them: it answers what control admission would say about an effect, as evidence only. A hold records and refuses nothing in this release (`enforced` is always false). Only a person signed in directly places, renews or releases one; a scoped member acts on the holds inside its scope. Promotion: **two minors after they joined (default)**. See [control holds](../guides/control-holds.md).
 
