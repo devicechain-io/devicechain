@@ -50,6 +50,20 @@ dcctl intent versions harbor-mode --server localhost --tenant harbor --email rea
 The JSON listings contain `results`, `totalRecords` and `countBasis`; `get` returns one intent object. A listing is printed only after all pages succeed. `this instance does not serve intents` means consecutive discovery samples found no automation route or no required field; the message distinguishes these cases. `still upgrading; retry` means support is mixed or unknown: wait and retry. Earlier evidence of support is kept through later old-pod answers. These conditions never become a missing token or a zero result. An actual `NOT_FOUND` refusal is preserved.
 
 
+### Read shadow evaluations (Preview) {#read-shadow-evaluations}
+
+Use the same tenant credentials as for the other read commands. All three commands support `-o table` (default) and `-o json`.
+
+```bash
+dcctl intent status harbor-mode --server localhost --tenant harbor --email reader@example.invalid --password "$PASSWORD"
+dcctl intent plans harbor-mode --page-number 2 --page-size 25 --server localhost --tenant harbor --email reader@example.invalid --password "$PASSWORD" -o json
+dcctl intent shadow-report harbor-mode --from 2026-11-01T00:00:00Z --to 2026-11-02T00:00:00Z --server localhost --tenant harbor --email reader@example.invalid --password "$PASSWORD"
+```
+
+- `status TOKEN` shows the latest evaluation's state, code and timestamp, with the intent's current epoch. When the status is absent, the table prints `no status` and JSON returns `"status": null` alongside the epoch.
+- `plans TOKEN` reads one page of recorded plans, newest first across published versions. It defaults to page 1 with 100 plans per page. Use `--page-number` and `--page-size` to navigate. The output includes the page bounds and total.
+- `shadow-report TOKEN --from TIME [--to TIME]` summarizes the measured window. Use RFC 3339 timestamps. The start is inclusive, the end is exclusive, and omitting `--to` uses the server's current time. The report shows the plans recorded, the bulk changes the intent would have created and how many devices they would have carried, entries into `BLOCKED` by code, time in each status, owner-standing changes, and time in `SHADOW` so far. Counts come from the desired record DeviceChain holds for each device. For `INVALID_WINDOW`, check the timestamp format and ordering. For `WINDOW_TOO_LARGE`, request a shorter window.
+
 ## Change commands {#change-commands}
 
 Changing an intent requires `intent:write`. Members limited to part of the tenant, agents and service tokens are refused. `publish` and `rollback` also require `device:read`, and `suspend` is allowed with `alarm:write` instead of `intent:write`. Each command sends one change and prints the intent as the server returned it, with `-o table` (default) or `-o json`.

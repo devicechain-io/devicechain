@@ -50,6 +50,20 @@ dcctl intent versions harbor-mode --server localhost --tenant harbor --email rea
 JSON 列表包含 `results`、`totalRecords` 和 `countBasis`；`get` 返回单个意图对象。只有全部分页成功后才打印列表。`this instance does not serve intents` 表示连续的发现样本均未找到自动化路由或所需字段；消息会区分这两种情况。`still upgrading; retry` 表示支持情况混合或未知：请等待后重试。即使旧 Pod 随后响应，也会保留之前的支持证据。这些情况不会被显示为令牌缺失或零结果。实际的 `NOT_FOUND` 拒绝会原样保留。
 
 
+### 读取影子评估（预览） {#read-shadow-evaluations}
+
+使用与其他读取命令相同的租户凭据。这三个命令都支持 `-o table`（默认）和 `-o json`。
+
+```bash
+dcctl intent status harbor-mode --server localhost --tenant harbor --email reader@example.invalid --password "$PASSWORD"
+dcctl intent plans harbor-mode --page-number 2 --page-size 25 --server localhost --tenant harbor --email reader@example.invalid --password "$PASSWORD" -o json
+dcctl intent shadow-report harbor-mode --from 2026-11-01T00:00:00Z --to 2026-11-02T00:00:00Z --server localhost --tenant harbor --email reader@example.invalid --password "$PASSWORD"
+```
+
+- `status TOKEN` 显示最近一次评估的状态、代码和时间戳，以及意图当前的纪元（epoch）。如果没有状态，表格会显示 `no status`，JSON 会返回 `"status": null` 和当前纪元。
+- `plans TOKEN` 按从新到旧的顺序读取一页已记录的计划，涵盖所有已发布的版本。默认读取第 1 页，每页 100 条计划。使用 `--page-number` 和 `--page-size` 翻页或调整每页条数。输出包含本页记录的起止位置和总数。
+- `shadow-report TOKEN --from TIME [--to TIME]` 汇总实际统计的时间窗口。请使用 RFC 3339 时间戳。窗口包含开始时间，不包含结束时间。省略 `--to` 时使用服务器当前时间。报告显示已记录的计划数、意图原本会创建的批量变更及其涉及的设备数、按代码统计的进入 `BLOCKED` 次数、各状态的持续时间、所有者资格变化，以及到目前为止连续处于 `SHADOW` 的时间。计数来自 DeviceChain 为每台设备保存的期望记录。遇到 `INVALID_WINDOW` 时，请检查时间戳格式和先后顺序。遇到 `WINDOW_TOO_LARGE` 时，请缩短时间窗口。
+
 ## 更改命令 {#change-commands}
 
 更改意图需要 `intent:write`。仅限租户部分范围的成员、代理和服务令牌会被拒绝。`publish` 和 `rollback` 还需要 `device:read`；`suspend` 也可以使用 `alarm:write` 代替 `intent:write`。每个命令只发送一次更改，并按服务器返回的内容打印意图，可使用 `-o table`（默认）或 `-o json`。
