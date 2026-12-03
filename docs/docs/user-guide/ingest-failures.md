@@ -67,6 +67,28 @@ A fleet with one wrong credential can be refused thousands of events a second, a
 
 These records are not dead letters. An ingest failure is an event refused at the door, and the record is yours to read. A dead letter is a message that a platform service gave up on after accepting it, and it is kept for operators; it is read with `dcctl dead-letters` and is not listed here.
 
+## Replay recovered telemetry {#replay}
+
+After fixing the cause, preview a retry with a tenant-wide `device:write` grant. The preview checks the retained archive and the current device without creating a job or writing events.
+
+```sh
+dcctl events failed replay -t acme --email ops@example.com --password "$DC_PASSWORD" \
+  --reason decode-failed --device sensor-17 --since 6h --dry-run
+```
+
+Remove `--dry-run` to submit the recovery job. Every selector narrows the same set. You can also repeat `--id` with the opaque failure IDs from `dcctl events failed -o json`, or select a failure writer with `--source-area`. A request can inspect up to 100 candidates. The service shares a tenant-wide budget of ten attempts per second, with a burst of ten, and also applies the tenant's ingest reading limit.
+
+Only post-authentication failures from a direct device with the same current incarnation qualify. For example, you can republish a corrected decoder and replay the device's retained uplink. Authentication and delegation failures require the sender to resend. Older resolver records can also lack the source identity required for safe recovery. Replay restores event history and bypasses live state updates and automations.
+
+- `WOULD_REPLAY` means the read checks passed. The archive can expire or the device can change before a live job runs.
+- `REPLAYED` means the event committed. `DUPLICATE` means it was already stored or recovered.
+- `NOT_REPLAYABLE` includes a refusal code. `STILL_FAILING` includes the new processing reason.
+- `PAYLOAD_GONE` means the record lacks a usable retained payload. `PENDING` means the work is waiting for execution or a dependency. `UNAVAILABLE` means the preview could not complete its read checks.
+
+The service records the submitting identity, selectors, and item outcomes. The CLI prints the job and request IDs. After an interruption, repeat the command with the same selectors and `--request-id` to find the original job. Use absolute timestamps if you plan to reuse a request ID.
+
+An instance operator enables replay with `instance.config.infrastructure.messaging.failedEventReplay` after the v1.12 rolling upgrade has finished and the older resolver and persistence pods have drained.
+
 ## Related {#related}
 
 - [Why isn't my device's data showing up](../guides/why-isnt-my-data-showing-up.md): what to check for each reason, retention, and the alert operators get.

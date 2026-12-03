@@ -37,6 +37,7 @@ func TestEveryResponderAnswersUnderItsGrant(t *testing.T) {
 	}{
 		{"device authorization callout", "device-management", natsauth.AuthCalloutRequestSubject, "dc-device-callout"},
 		{"session kick", "event-sources", messaging.SessionKickSubject(respInstance), "dc-session-kick"},
+		{"failed-event replay", "device-management", messaging.ReplayResolveSubject(respInstance), "failed-replay"},
 		{"DETECT tenant eviction", "event-processing", messaging.DetectPurgeSubject(respInstance), ""},
 		{"consumer-leader census", "event-management", messaging.CensusSubject(respInstance, "event-management"), ""},
 	}

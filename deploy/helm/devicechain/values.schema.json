@@ -221,8 +221,12 @@
                 },
                 "messaging": {
                   "type": "object",
-                  "description": "How the services write events to the retained streams. The chart validates only the key named below; the services validate the rest at startup.",
+                  "description": "How services write to and recover events from retained streams.",
                   "properties": {
+                    "failedEventReplay": {
+                      "type": "boolean",
+                      "description": "Enable failed-event replay after the v1.12 rolling upgrade has finished."
+                    },
                     "envelopes": {
                       "type": "object",
                       "description": "Event envelopes: several events of one tenant in one message on the resolved-events stream.",

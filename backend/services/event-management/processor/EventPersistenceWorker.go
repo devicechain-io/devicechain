@@ -403,9 +403,16 @@ func (ep *EventPersistenceWorker) PersistEvent(ctx context.Context, event resolv
 	// fires on every batched insert.
 	var results *EventPersistenceResults
 	err = ep.Api.PersistInTx(ctx, func(tx *gorm.DB) error {
-		var werr error
-		results, werr = ep.writeEvent(ctx, tx, pevent, event)
-		return werr
+		won, err := claimTrackedSource(ctx, tx, event)
+		if err != nil {
+			return err
+		}
+		if !won {
+			results = &EventPersistenceResults{Deduped: true}
+			return nil
+		}
+		results, err = ep.writeEvent(ctx, tx, pevent, event)
+		return err
 	})
 	if err != nil {
 		return nil, err
@@ -457,6 +464,11 @@ func (ep *EventPersistenceWorker) baseEvent(ctx context.Context, event resolvede
 // redelivery, or a batch that rolled back and is written again — adds nothing twice.
 func (ep *EventPersistenceWorker) writeEvent(ctx context.Context, tx *gorm.DB, pevent model.Event,
 	event resolvedevent.ResolvedEvent) (*EventPersistenceResults, error) {
+	return ep.writeEventWithParent(ctx, tx, pevent, event, false)
+}
+
+func (ep *EventPersistenceWorker) writeEventWithParent(ctx context.Context, tx *gorm.DB, pevent model.Event,
+	event resolvedevent.ResolvedEvent, parentReserved bool) (*EventPersistenceResults, error) {
 	var results *EventPersistenceResults
 	err := func() error {
 		// Idempotent ingestion: a redelivered resolved event carrying an
@@ -465,7 +477,7 @@ func (ep *EventPersistenceWorker) writeEvent(ctx context.Context, tx *gorm.DB, p
 		// shortcut, not the guard: without an alternateId (or racing a concurrent
 		// redelivery) the content-derived event id and the ON CONFLICT arbiters are
 		// what keep a replay from writing twice.
-		if event.AltId != nil {
+		if event.AltId != nil && !parentReserved {
 			exists, derr := ep.Api.EventExistsByAltId(ctx, tx, event.SourceDeviceToken, *event.AltId, event.OccurredTime)
 			if derr != nil {
 				return derr

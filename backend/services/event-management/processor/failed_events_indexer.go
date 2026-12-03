@@ -273,15 +273,17 @@ func (ix *FailedEventsIndexer) index(ctx context.Context, tenant string, rec *Fa
 	case VerdictSuppress, VerdictDuplicate:
 		return d.Verdict, nil
 	}
+	archiveTime := at.UnixNano()
 	row := &model.FailedEventRecord{
-		OccurredTime: at,
-		RecordSeq:    seq,
-		SourceArea:   rec.SourceArea,
-		Reason:       rec.Reason,
-		DeviceToken:  rec.DeviceToken,
-		EventType:    rec.EventType,
-		Error:        rec.Error,
-		Correlation:  model.SanitizeFailedEventText(msg.CorrelationID(), 128),
+		ArchiveTimeNanos: &archiveTime,
+		OccurredTime:     at,
+		RecordSeq:        seq,
+		SourceArea:       rec.SourceArea,
+		Reason:           rec.Reason,
+		DeviceToken:      rec.DeviceToken,
+		EventType:        rec.EventType,
+		Error:            rec.Error,
+		Correlation:      model.SanitizeFailedEventText(msg.CorrelationID(), 128),
 
 		PayloadRetained: rec.PayloadRetained,
 	}

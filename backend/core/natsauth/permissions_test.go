@@ -868,3 +868,15 @@ func TestUncapturedReaderHasNoRecorderMessagePermissions(t *testing.T) {
 		require.False(t, p.publishes("$JS.API."+verb+name), "uncaptured stream grants %s", verb)
 	}
 }
+
+func TestReplayBrokerCapabilityBelongsToTheNamedAreas(t *testing.T) {
+	subject := messaging.ReplayResolveSubject(permInstance)
+	get := "$JS.API.STREAM.MSG.GET." + messaging.StreamName(permInstance, streams.FailedEvents)
+	for _, area := range []string{"event-management", "device-management", "event-sources", "user-management"} {
+		p, err := AreaPermissions(permInstance, area)
+		require.NoError(t, err)
+		require.Equal(t, area == "event-management", p.publishes(subject), "%s request", area)
+		require.Equal(t, area == "device-management", p.subscribes(subject), "%s response", area)
+		require.Equal(t, area == "event-management", p.publishes(get), "%s exact archive read", area)
+	}
+}

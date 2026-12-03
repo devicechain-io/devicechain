@@ -76,6 +76,8 @@ type FailedEventRecord struct {
 	// RecordSeq is the record's position on the failed-events stream: where its payload is. It
 	// never leaves the service.
 	RecordSeq int64 `gorm:"not null"`
+	// ArchiveTimeNanos preserves full broker precision on rows indexed by this build.
+	ArchiveTimeNanos *int64
 	// SourceArea is the functional area that wrote the record.
 	SourceArea string `gorm:"type:varchar(64);not null"`
 	// Reason is the FailureReason number, stored as sent so a reason a newer writer adds is

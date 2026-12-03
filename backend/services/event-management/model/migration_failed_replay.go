@@ -1,0 +1,52 @@
+// Copyright The DeviceChain Authors
+// SPDX-License-Identifier: Apache-2.0
+
+package model
+
+import (
+	gormigrate "github.com/go-gormigrate/gormigrate/v2"
+	"gorm.io/gorm"
+)
+
+func NewFailedReplaySchema() *gormigrate.Migration {
+	return &gormigrate.Migration{
+		ID: "20261202001613",
+		Migrate: func(tx *gorm.DB) error {
+			for _, statement := range []string{
+				`ALTER TABLE "event-management".failed_event_records ADD COLUMN IF NOT EXISTS archive_time_nanos bigint`,
+				`CREATE TABLE IF NOT EXISTS "event-management".replay_jobs (
+					tenant_id varchar(128) NOT NULL, id varchar(32) NOT NULL, request_id varchar(128) NOT NULL,
+					selectors text NOT NULL, actor text NOT NULL, truncated boolean NOT NULL, created_at timestamptz NOT NULL,
+					PRIMARY KEY (id), UNIQUE (tenant_id, request_id))`,
+				`CREATE TABLE IF NOT EXISTS "event-management".replay_items (
+					tenant_id varchar(128) NOT NULL, job_id varchar(32) NOT NULL, position integer NOT NULL,
+					failure_id varchar(128) NOT NULL, status text NOT NULL, detail_code text NOT NULL,
+					original_reason integer, new_reason integer, generation bigint NOT NULL, claim_until timestamptz NOT NULL,
+					PRIMARY KEY (job_id, position))`,
+				`CREATE INDEX IF NOT EXISTS idx_replay_items_pending ON "event-management".replay_items
+					(tenant_id, claim_until) WHERE status = 'PENDING'`,
+				`CREATE INDEX IF NOT EXISTS idx_replay_items_recovered ON "event-management".replay_items
+					(tenant_id, failure_id) WHERE status IN ('REPLAYED', 'DUPLICATE')`,
+				`CREATE TABLE IF NOT EXISTS "event-management".replay_budgets (
+					tenant_id varchar(128) PRIMARY KEY, attempt_at timestamptz, attempt_tokens double precision,
+					reading_at timestamptz, reading_tokens double precision)`,
+				`CREATE TABLE IF NOT EXISTS "event-management".replay_receipts (
+					tenant_id varchar(128) NOT NULL, incarnation bigint NOT NULL, source varchar(128) NOT NULL,
+					created_at timestamptz NOT NULL, PRIMARY KEY (tenant_id, incarnation, source))`,
+				`CREATE INDEX IF NOT EXISTS idx_replay_receipts_created ON "event-management".replay_receipts (created_at)`,
+			} {
+				if err := tx.Exec(statement).Error; err != nil {
+					return err
+				}
+			}
+			return nil
+		},
+		Rollback: func(tx *gorm.DB) error {
+			if err := tx.Exec(`DROP TABLE IF EXISTS "event-management".replay_items, "event-management".replay_jobs,
+				"event-management".replay_budgets, "event-management".replay_receipts`).Error; err != nil {
+				return err
+			}
+			return tx.Exec(`ALTER TABLE "event-management".failed_event_records DROP COLUMN IF EXISTS archive_time_nanos`).Error
+		},
+	}
+}

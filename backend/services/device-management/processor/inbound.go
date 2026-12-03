@@ -119,6 +119,9 @@ type failedItem struct {
 }
 
 type InboundEventsProcessor struct {
+	recoveryInbound time.Time
+	recoveryUplinks time.Time
+
 	Microservice *core.Microservice
 	// InboundEventsReaders are the pull readers on the inbound-events durable, one read loop
 	// each (resolution.inboundReaders). They read ONE consumer, so the broker hands each
@@ -628,6 +631,14 @@ func (iproc *InboundEventsProcessor) ProcessFailedEvent(ctx context.Context) boo
 		// A source produces one record, so its fan-out position is always 0.
 		DedupID: sourceDedupID(dedupKindFailed, item.tenant, item.src, 0),
 	}.WithCorrelationID(item.correlation)
+	if item.event.Provenance.GetPrincipalKind() == resolvedevent.PrincipalKind_DEVICE_DIRECT {
+		if source := iproc.recoverySource(item.src); source != "" {
+			if msg.Headers == nil {
+				msg.Headers = make(map[string]string)
+			}
+			msg.Headers[messaging.HeaderReplaySource] = source
+		}
+	}
 	src := item.src
 	iproc.FailedEventsWriter.Publish(core.WithTenant(ctx, item.tenant), msg, func(err error) {
 		if err == nil {
@@ -1053,7 +1064,11 @@ func (iproc *InboundEventsProcessor) OnResolvedEvent(src messaging.Message, tena
 		coord.holds.watch(coord)
 	}
 	for i, event := range events {
-		iproc.resolved <- resolvedItem{tenant: tenant, event: *event.Resolved, coord: coord, index: i, correlation: correlation}
+		output := *event.Resolved
+		if len(events) == 1 && output.SenderPrincipalKind != nil && *output.SenderPrincipalKind == resolvedevent.PrincipalKind_DEVICE_DIRECT {
+			output.RecoverySource = iproc.recoverySource(src)
+		}
+		iproc.resolved <- resolvedItem{tenant: tenant, event: output, coord: coord, index: i, correlation: correlation}
 	}
 }
 

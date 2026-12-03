@@ -455,6 +455,7 @@ func resolvedFromWire(pbevent *PResolvedEvent, deviceTypeToken, profileVersionTo
 		AltId:                pbevent.AltId,
 		SourceDeviceToken:    pbevent.SourceDeviceToken,
 		DeviceIncarnation:    pbevent.DeviceIncarnation,
+		RecoverySource:       pbevent.RecoverySource,
 		SenderPrincipalKind:  pbevent.SenderPrincipalKind,
 		SenderPrincipalId:    pbevent.SenderPrincipalId,
 		Anchors:              anchors,

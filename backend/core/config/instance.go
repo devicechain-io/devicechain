@@ -919,6 +919,10 @@ type MessagingConfiguration struct {
 	// second time MORE than ten minutes after its first copy; event-management and device-state
 	// absorb it, DETECT applies it.
 	Envelopes EnvelopesConfiguration
+
+	// FailedEventReplay enables recovery and its durable source tracking after all
+	// resolver and persistence pods have been upgraded and the old pods have drained.
+	FailedEventReplay bool
 }
 
 // EnvelopesConfiguration is MessagingConfiguration.Envelopes.

@@ -514,6 +514,7 @@ type PResolvedEvent struct {
 	// source_device_token and device_incarnation pair above.
 	SenderPrincipalKind *PrincipalKind `protobuf:"varint,22,opt,name=sender_principal_kind,json=senderPrincipalKind,proto3,enum=io.devicechain.devicemanagement.PrincipalKind,oneof" json:"sender_principal_kind,omitempty"`
 	SenderPrincipalId   string         `protobuf:"bytes,23,opt,name=sender_principal_id,json=senderPrincipalId,proto3" json:"sender_principal_id,omitempty"`
+	RecoverySource      string         `protobuf:"bytes,24,opt,name=recovery_source,json=recoverySource,proto3" json:"recovery_source,omitempty"`
 	unknownFields       protoimpl.UnknownFields
 	sizeCache           protoimpl.SizeCache
 }
@@ -679,6 +680,13 @@ func (x *PResolvedEvent) GetSenderPrincipalKind() PrincipalKind {
 		return *x.SenderPrincipalKind
 	}
 	return PrincipalKind_UNKNOWN
+}
+
+func (x *PResolvedEvent) GetRecoverySource() string {
+	if x != nil {
+		return x.RecoverySource
+	}
+	return ""
 }
 
 func (x *PResolvedEvent) GetSenderPrincipalId() string {
@@ -1513,7 +1521,7 @@ const file_resolvedevent_dc_resolved_events_proto_rawDesc = "\n" +
 	"\x10PScopeMembership\x12\x1f\n" +
 	"\vgroup_token\x18\x01 \x01(\tR\n" +
 	"groupToken\x12\x18\n" +
-	"\x07version\x18\x02 \x01(\x05R\x07version\"\xf2\x08\n\x0ePResolve" +
+	"\x07version\x18\x02 \x01(\x05R\x07version\"\x9b\t\n\x0ePResolve" +
 	"dEvent\x12\x16\n\x06source\x18\x01 \x01(\tR\x06source\x12\x1a\n\x06" +
 	"alt_id\x18\x02 \x01(\tH\x00R\x05altId\x88\x01\x01\x12.\n\x13sourc" +
 	"e_device_token\x18\x03 \x01(\tR\x11sourceDeviceToken\x12J\n\x07an" +
@@ -1536,7 +1544,8 @@ const file_resolvedevent_dc_resolved_events_proto_rawDesc = "\n" +
 	"nation\x12g\n\x15sender_principal_kind\x18\x16 \x01(\x0e2..io.dev" +
 	"icechain.devicemanagement.PrincipalKindH\x06R\x13senderPrincipalK" +
 	"ind\x88\x01\x01\x12.\n\x13sender_principal_id\x18\x17 \x01(\tR\x11" +
-	"senderPrincipalIdB\t\n\x07_alt_idB\x14\n\x12_device_type_tokenB\x18" +
+	"senderPrincipalId\x12'\n\x0frecovery_source\x18\x18 \x01(\tR\x0e" +
+	"recoverySourceB\t\n\x07_alt_idB\x14\n\x12_device_type_tokenB\x18" +
 	"\n\x16_profile_version_tokenB\x0e\n\x0c_external_idB\x0b\n\t_occu" +
 	"rredB\x0c\n\n_processedB\x18\n\x16_sender_principal_kindJ\x04\x08" +
 	"\x05\x10\x06J\x04\x08\x06\x10\x07J\x04\x08\x15\x10\x16R\x0btarget" +

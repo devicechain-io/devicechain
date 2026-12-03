@@ -67,6 +67,28 @@ sidebar_position: 7
 
 这些记录不是死信（dead letter）。摄取失败是在入口处被拒绝的事件，记录由你自己读取。死信则是平台服务在接受消息之后放弃处理的消息，保留给运维人员；它通过 `dcctl dead-letters` 读取，不会列在这里。
 
+## 重放可恢复的遥测数据 {#replay}
+
+修复故障后，拥有租户级 `device:write` 权限的成员可以先预览重试结果。预览会检查保留的归档和当前设备，不创建任务，也不写入事件。
+
+```sh
+dcctl events failed replay -t acme --email ops@example.com --password "$DC_PASSWORD" \
+  --reason decode-failed --device sensor-17 --since 6h --dry-run
+```
+
+移除 `--dry-run` 即可提交恢复任务。所有选择条件取交集。可以使用 `dcctl events failed -o json` 输出的不透明失败记录 ID，重复指定 `--id`，也可以用 `--source-area` 指定写入记录的服务。每次请求最多处理 100 个候选项。每个租户共用每秒 10 次尝试的额度，突发上限为 10 次，同时受该租户的读数摄入速率限制。
+
+只有设备直接通过认证后发生的失败才可能重放。当前设备必须与失败记录中的设备相同，删除后用原令牌重建的设备也无法重放原设备的事件。发布修正后的解码器后，可以重放仍保留且符合条件的设备上行数据。认证或委托失败时，发送方需要重新发送。部分较早的解析失败记录缺少恢复所需的源事件标识。重放只恢复事件历史，不触发实时状态更新或自动化。
+
+- `WOULD_REPLAY` 表示读取检查通过。执行前归档可能过期，设备也可能发生变化。
+- `REPLAYED` 表示事件已提交。`DUPLICATE` 表示事件已保存或恢复。
+- `NOT_REPLAYABLE` 附带拒绝代码。`STILL_FAILING` 附带本次处理的失败原因。
+- `PAYLOAD_GONE` 表示已无可恢复的载荷。`PENDING` 表示任务正在等待执行或等待依赖项恢复。`UNAVAILABLE` 表示预览未能完成读取检查。
+
+服务会记录提交者、选择条件以及各项结果。CLI 会显示任务 ID 和请求 ID。中断后，使用相同条件和 `--request-id` 重新运行命令即可找回原任务。需要复用请求 ID 时，请使用绝对时间。
+
+v1.12 滚动升级完成且旧版解析和持久化 Pod 都已退出后，实例运维人员可通过 `instance.config.infrastructure.messaging.failedEventReplay` 启用重放。
+
 ## 相关内容 {#related}
 
 - [为什么我的设备数据没有出现](../guides/why-isnt-my-data-showing-up.md)：每个原因应检查什么、保留期，以及运维人员收到的告警。

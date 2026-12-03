@@ -338,6 +338,15 @@ func controlGrant(g *grant, instance, area string) {
 		g.publish(messaging.GatewayAcceptsWildcard(instance))
 		g.publish(messaging.GatewayNoticesWildcard(instance))
 	}
+	// The broker authenticates each area's own login. Only event-management can
+	// invoke the private post-authentication resolver and only device-management can serve it.
+	if area == "event-management" {
+		g.publish(messaging.ReplayResolveSubject(instance))
+		g.api("STREAM.MSG.GET." + messaging.StreamName(instance, streams.FailedEvents))
+	}
+	if area == "device-management" {
+		g.subscribe(messaging.ReplayResolveSubject(instance))
+	}
 	if area == detectPurgeResponderArea {
 		g.subscribe(messaging.DetectPurgeSubject(instance))
 	}

@@ -159,3 +159,13 @@ func TestResolvedProvenanceDistinguishesAbsentFromUnknown(t *testing.T) {
 		require.Equal(t, PrincipalKind_UNKNOWN, *resolved.SenderPrincipalKind)
 	}
 }
+
+func TestRecoverySourceSurvivesResolvedWireRoundTrip(t *testing.T) {
+	event := mainWireFixtures()["bare"]
+	event.RecoverySource = "inbound-events:1:2:0"
+	wire, err := MarshalResolvedEvent(event)
+	require.NoError(t, err)
+	decoded, err := UnmarshalResolvedEvent(wire)
+	require.NoError(t, err)
+	require.Equal(t, event.RecoverySource, decoded.RecoverySource)
+}

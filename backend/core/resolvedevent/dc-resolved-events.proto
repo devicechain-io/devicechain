@@ -159,6 +159,8 @@ message PScopeMembership {
 	reserved 21;
 	optional PrincipalKind sender_principal_kind = 22;
 	string sender_principal_id = 23;
+	// Stable platform source coordinate for historical recovery.
+	string recovery_source = 24;
 }
 
 /**

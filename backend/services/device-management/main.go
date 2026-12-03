@@ -794,6 +794,18 @@ func createNatsComponents(nmgr *messaging.NatsManager) error {
 
 	// Add and initialize inbound events processor.
 	InboundEventsProcessor = newInboundEventsProcessor()
+	if Microservice.InstanceConfiguration.Infrastructure.Messaging.FailedEventReplay {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if err := InboundEventsProcessor.EnableRecoverySources(ctx, nmgr, true); err != nil {
+			return err
+		}
+		eventTime := processor.EventTimePolicy{MaxFutureSkew: InboundEventsProcessor.MaxFutureSkew}
+		resolver := processor.NewEventResolver(0, Api, "", eventTime, nil, nil, nil, nil, nil, nil)
+		if err := processor.ServeFailedReplay(nmgr.Conn(), Microservice.InstanceId, resolver); err != nil {
+			return err
+		}
+	}
 	err = InboundEventsProcessor.Initialize(context.Background())
 	if err != nil {
 		return err

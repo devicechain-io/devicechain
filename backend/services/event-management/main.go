@@ -12,8 +12,10 @@ import (
 	"github.com/devicechain-io/dc-event-management/model"
 	"github.com/devicechain-io/dc-event-management/processor"
 	"github.com/devicechain-io/dc-event-management/processor/backfill"
+	esconfig "github.com/devicechain-io/dc-event-sources/config"
 	"github.com/devicechain-io/dc-microservice/auth"
 	"github.com/devicechain-io/dc-microservice/core"
+	"github.com/devicechain-io/dc-microservice/governance"
 	gqlcore "github.com/devicechain-io/dc-microservice/graphql"
 	"github.com/devicechain-io/dc-microservice/messaging"
 	"github.com/devicechain-io/dc-microservice/rdb"
@@ -26,6 +28,10 @@ import (
 )
 
 var (
+	failedReplay     *processor.FailedReplay
+	stopFailedReplay context.CancelFunc
+	failedReplayDone chan struct{}
+
 	stopStreamSharding context.CancelFunc
 	Microservice       *core.Microservice
 	Configuration      *config.EventManagementConfiguration
@@ -515,12 +521,32 @@ func afterMicroserviceInitialized(ctx context.Context) error {
 			if err := wireRollupTail(ctx); err != nil {
 				return err
 			}
+			if infra.Messaging.FailedEventReplay {
+				seam, err := peers.UserManagement(auth.TenantRead)
+				if err != nil {
+					return err
+				}
+				directory := governance.NewTenantLifecycleResolver(seam.Client, seam.URL)
+				limits := governance.NewServiceLimitResolver(seam.Client, seam.URL, governance.Limits{
+					RatePerSecond: esconfig.DefaultIngestReadingsPerSecond, Burst: esconfig.DefaultIngestBurst,
+				}, governance.Ingest)
+				failedReplay = &processor.FailedReplay{
+					API: Api, Instance: Microservice.InstanceId, Inactive: directory.GoneOrUnverified,
+					Ceiling: governance.ReadingCeiling(limits.Ceiling),
+				}
+			}
 			return wireUsage(ctx)
 		},
 		Nats: &service.NatsSpec{OnCreate: createNatsComponents},
 		GraphQL: &service.GraphQLSpec{
-			Schema:   graphql.SchemaContent,
-			Resolver: func() interface{} { return &graphql.SchemaResolver{} },
+			Schema: graphql.SchemaContent,
+			Resolver: func() interface{} {
+				if failedReplay != nil {
+					failedReplay.Read = Svc.Nats.ReadFailedArchive
+					failedReplay.Resolve = processor.ReplayResolver(Svc.Nats, Microservice.InstanceId)
+				}
+				return &graphql.SchemaResolver{Replay: failedReplay}
+			},
 			// Evaluated when the GraphQL manager is built, which is after the broker
 			// manager — so the live subscription resolvers (SubscribeLive) get a NATS
 			// manager that is already connected, before the subscription server accepts a
@@ -596,6 +622,16 @@ func afterMicroserviceStarted(ctx context.Context) error {
 		}
 	}
 
+	if failedReplay != nil {
+		work, cancel := context.WithCancel(context.Background())
+		stopFailedReplay = cancel
+		failedReplayDone = make(chan struct{})
+		go func() {
+			defer close(failedReplayDone)
+			failedReplay.Run(work)
+		}()
+	}
+
 	// Start the backfill worker, if it is on.
 	if BackfillWorker != nil {
 		if err := BackfillWorker.Start(ctx); err != nil {
@@ -628,6 +664,14 @@ func afterMicroserviceStarted(ctx context.Context) error {
 
 // Called before microservice has been stopped.
 func beforeMicroserviceStopped(ctx context.Context) error {
+	if stopFailedReplay != nil {
+		stopFailedReplay()
+		select {
+		case <-failedReplayDone:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
 	// Stop the backfill worker first: it holds a pooled connection and an advisory lock, and
 	// a pass in flight rolls its batch back and stops at the next statement.
 	if BackfillWorker != nil {

@@ -1061,3 +1061,61 @@ schema {
     mutation: Mutation
     subscription: Subscription
 }
+
+extend type Query {
+    """Reads a replay job in the caller's tenant. Requires tenant-wide device:write."""
+    failedEventReplay(id: ID!): FailedEventReplay
+}
+
+extend type Mutation {
+    """Previews or queues failed-event recovery. All supplied selectors intersect."""
+    replayFailedEvents(input: ReplayFailedEventsInput!): FailedEventReplay!
+}
+
+input ReplayFailedEventsInput {
+    ids: [ID!]
+    reason: FailedEventReason
+    deviceToken: String
+    sourceArea: String
+    since: String
+    until: String
+    limit: Int = 100
+    dryRun: Boolean = false
+    """Required for live submissions. Reusing it with the same selectors returns the original job."""
+    requestId: ID
+}
+
+enum FailedEventReplayStatus {
+    PENDING
+    UNAVAILABLE
+    WOULD_REPLAY
+    REPLAYED
+    DUPLICATE
+    NOT_REPLAYABLE
+    STILL_FAILING
+    PAYLOAD_GONE
+}
+
+type FailedEventReplay {
+    id: ID
+    dryRun: Boolean!
+    truncated: Boolean!
+    complete: Boolean!
+    counts: [FailedEventReplayCount!]!
+    items: [FailedEventReplayItem!]!
+}
+
+type FailedEventReplayCount {
+    status: FailedEventReplayStatus!
+    count: Int!
+}
+
+type FailedEventReplayItem {
+    failureId: ID!
+    status: FailedEventReplayStatus!
+    originalReason: FailedEventReason
+    originalReasonCode: Int
+    detailCode: String!
+    newReason: FailedEventReason
+    newReasonCode: Int
+}

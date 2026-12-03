@@ -1804,6 +1804,47 @@ dcctl events failed [flags]
 ### SEE ALSO
 
 * [dcctl events](#dcctl-events)	 - Inspect a tenant's events
+* [dcctl events failed replay](#dcctl-events-failed-replay)	 - Recover selected failed events after fixing the cause
+
+## dcctl events failed replay {#dcctl-events-failed-replay}
+
+Recover selected failed events after fixing the cause
+
+```
+dcctl events failed replay [flags]
+```
+
+### Options
+
+```
+      --device string        filter by the claimed device token
+      --dry-run              preview without writes
+  -h, --help                 help for replay
+      --id stringArray       opaque failure ID (repeatable)
+      --limit int            maximum candidates (1–100) (default 100)
+  -o, --output string        output format (table or json) (default "table")
+      --reason string        filter by failure reason
+      --request-id string    reuse this ID with the same selectors to recover an earlier submission
+      --since string         include failures since an RFC3339 time or relative duration
+      --source-area string   filter by the service that recorded the failure
+      --until string         include failures until an RFC3339 time or relative duration
+```
+
+### Options inherited from parent commands
+
+```
+      --email string      identity to authenticate as; it must be a member of the tenant (required)
+  -i, --instance string   instance id: when --server is not given, the host (and TLS setting, unless --tls is given) the instance was declared with is used, read from its declaration on the cluster
+      --otp string        one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
+      --password string   password for the identity (required)
+  -s, --server string     instance host for platform API calls (default "localhost")
+  -t, --tenant string     tenant whose events are read (required)
+      --tls               use https for platform endpoints
+```
+
+### SEE ALSO
+
+* [dcctl events failed](#dcctl-events-failed)	 - List the events the platform refused or could not store
 
 ## dcctl executor {#dcctl-executor}
 

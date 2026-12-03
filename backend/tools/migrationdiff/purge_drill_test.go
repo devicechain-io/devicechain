@@ -207,6 +207,15 @@ func seedTenant(t *testing.T, db *gorm.DB, tenant string, base int) {
 		             VALUES (?, ?, now() - make_interval(mins => ?), ?, 'device-management', 3, ?, 'no such device', true)`,
 			tenant, fmt.Sprintf("%s-row-%d", tenant, i), 10+i, base+i, tenant+"-ghost")
 	}
+	mustExec(t, db, `INSERT INTO "event-management".replay_budgets (tenant_id) VALUES (?)`, tenant)
+	mustExec(t, db, `INSERT INTO "event-management".replay_jobs
+		(tenant_id, id, request_id, selectors, actor, truncated, created_at)
+		VALUES (?, ?, 'request', '{}', 'actor@example.test', false, now())`, tenant, tenant+"-job")
+	mustExec(t, db, `INSERT INTO "event-management".replay_items
+		(tenant_id, job_id, "position", failure_id, status, detail_code, generation, claim_until)
+		VALUES (?, ?, 0, 'failure', 'REPLAYED', 'COMMITTED', 1, now())`, tenant, tenant+"-job")
+	mustExec(t, db, `INSERT INTO "event-management".replay_receipts
+		(tenant_id, incarnation, source, created_at) VALUES (?, 12, 'inbound-events:1:2:0', now())`, tenant)
 }
 
 // materializationOf returns the hypertable holding a continuous aggregate's rows.

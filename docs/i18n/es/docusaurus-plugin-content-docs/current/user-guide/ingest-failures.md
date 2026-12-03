@@ -67,6 +67,28 @@ Una flota con una credencial equivocada puede sufrir miles de rechazos por segun
 
 Estos registros no son dead letters. Un fallo de ingesta es un evento rechazado en la entrada, y el registro es tuyo para leerlo. Una dead letter es un mensaje del que un servicio de la plataforma desistió después de aceptarlo y se conserva para los operadores; se lee con `dcctl dead-letters` y no aparece aquí.
 
+## Reproducir telemetría recuperable {#replay}
+
+Después de corregir la causa, previsualiza el reintento con el permiso `device:write` para todo el inquilino. La vista previa verifica el archivo conservado y el dispositivo actual sin crear un trabajo ni escribir eventos.
+
+```sh
+dcctl events failed replay -t acme --email ops@example.com --password "$DC_PASSWORD" \
+  --reason decode-failed --device sensor-17 --since 6h --dry-run
+```
+
+Quita `--dry-run` para enviar el trabajo. Cada selector acota el mismo conjunto. Puedes repetir `--id` con los identificadores opacos de `dcctl events failed -o json` o usar `--source-area` para filtrar por el servicio que registró el fallo. Cada solicitud admite hasta 100 candidatos. El servicio aplica un límite compartido de diez intentos por segundo, con una ráfaga de diez, y también aplica el límite de ingesta de lecturas del inquilino.
+
+Solo se pueden reproducir fallos posteriores a la autenticación de un dispositivo directo que siga siendo el mismo dispositivo del registro. Volver a crear un dispositivo con el mismo token cambia su encarnación. Si corriges un decodificador, puedes reproducir las tramas conservadas que cumplan estos requisitos. Ante un fallo de autenticación o delegación, el remitente debe reenviar los datos. Algunos fallos antiguos carecen de la identidad de origen necesaria. La reproducción recupera el historial de eventos sin ejecutar las actualizaciones de estado ni las automatizaciones en tiempo real.
+
+- `WOULD_REPLAY` indica que se superaron las comprobaciones de lectura. El archivo puede caducar o el dispositivo puede cambiar antes de la ejecución.
+- `REPLAYED` indica que se guardó el evento. `DUPLICATE` indica que ya estaba guardado o recuperado.
+- `NOT_REPLAYABLE` incluye un código de rechazo. `STILL_FAILING` incluye el nuevo motivo del fallo.
+- `PAYLOAD_GONE` indica que ya no hay una carga útil recuperable. `PENDING` indica que el trabajo espera su ejecución o una dependencia. `UNAVAILABLE` indica que la vista previa no pudo completar las comprobaciones de lectura.
+
+El servicio registra la identidad del solicitante, los selectores y los resultados. La CLI muestra los identificadores del trabajo y de la solicitud. Si se interrumpe, repite el comando con los mismos selectores y `--request-id` para recuperar el trabajo original. Usa fechas absolutas si vas a reutilizar el identificador.
+
+El operador de la instancia habilita la reproducción con `instance.config.infrastructure.messaging.failedEventReplay` cuando termina la actualización gradual a v1.12 y se han retirado los pods anteriores de resolución y persistencia.
+
 ## Relacionado {#related}
 
 - [Por qué no aparecen los datos de mi dispositivo](../guides/why-isnt-my-data-showing-up.md): qué revisar en cada motivo, la retención y la alerta que reciben los operadores.

@@ -233,6 +233,7 @@ type ResolvedEvent struct {
 	// producer did not record provenance.
 	SenderPrincipalKind *PrincipalKind
 	SenderPrincipalId   string
+	RecoverySource      string
 	Source              string
 	AltId               *string
 	DeviceIncarnation   uint64
