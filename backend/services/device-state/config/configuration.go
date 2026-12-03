@@ -18,10 +18,10 @@ const (
 	// device activity.
 	InactivityRecheckInterval = 60 // seconds
 
-	// DefaultProjectionWriters is the number of projection writers when none is configured:
-	// half the default connection pool of 20, the most rdb.CheckWriterCount accepts without
-	// logging that reads compete with the writers. See ProjectionConfiguration.Writers.
-	DefaultProjectionWriters = 10
+	// DefaultProjectionWriters is the number of projection writers per replica when unset.
+	// More writers contend for the same device rows. In GKE performance round 38,
+	// the counts tested above four formed row-lock convoys under sustained load.
+	DefaultProjectionWriters = 4
 	// DefaultProjectionMaxBatch is the most events one projection writer merges in one
 	// transaction: the largest value writerbatch.MaxSize allows, and event-management's
 	// persistence default. It was 32, this projection's measured best on a small fleet
@@ -63,20 +63,9 @@ type ProjectionConfiguration struct {
 	// in-process on 200 devices, 10 writers merged fewer events a second than 5 (numbers on
 	// MaxBatch).
 	//
-	// On a three-node cloud cluster with a replicated relational store and about 1,700 to
-	// 1,900 devices each sending every 250 ms, 5 writers kept 95.7% of an offered 6,800
-	// events a second over three minutes and fell further behind above it, with batches
-	// averaging 17 to 19. 10 writers, with the service's CPU request raised to its use and
-	// MaxBatch raised to 64 in the same run, kept pace at 7,600 with batches averaging about
-	// 15. The three changes were shown only together; the chart now ships the request, and
-	// MaxBatch stays at its default of 32 (see MaxBatch). In those runs the relational
-	// primary used about 12% more CPU per merged event, and event-management, sharing a node
-	// with this service, stored fewer events than with the earlier defaults (6,280 against
-	// 6,796 a second at 6,800 offered, 5,252 against 7,463 at 7,600, 5,624 over a five-minute
-	// hold at 6,800); none of it was separated from the other changes made at the same time,
-	// and the runs followed a delete of about 10 million events, so inserts refilled freed
-	// space and wrote more WAL than usual. Every writer holds a connection from a pool the
-	// platform's connection budget sizes at 20, which is why the default is half of it.
+	// In GKE performance round 38, four writers per replica sustained 16,000 and 20,000
+	// events per second across two replicas. Six writers hit a row-lock convoy at 16,000
+	// and recovered. Ten collapsed at both rates as writers queued on the same rows.
 	Writers int
 
 	// MaxBatch is the most events one transaction merges, 1 to writerbatch.MaxSize. Unset (0)
@@ -90,9 +79,7 @@ type ProjectionConfiguration struct {
 	// At 5 writers, 16 reached about 2000 and 64 about 2700: past 32, concurrent batches
 	// share more devices and wait on each other's rows. A fleet where every event is its own
 	// device, which no batch ever waits on, did gain from 64 (about 4700 against 3750), which
-	// is why the realistic fleet decides. On the cloud cluster described on Writers, batches
-	// averaged 15 to 19 (with the cap at 32, and at 64 in the 10-writer run), so 32 did not
-	// bind on average; an average does not show that it never did.
+	// is why the realistic fleet decides.
 	//
 	// The default is 64. A collected batch is split by tenant and each tenant's share is one
 	// upsert, so the cap bounds the rows per upsert divided by the tenants in the batch.
@@ -113,8 +100,8 @@ type ProjectionConfiguration struct {
 	// It is a pointer because 0 is a setting of its own, not "use the default".
 	//
 	// The writers take turns receiving a batch (one holds the collection token while the
-	// rest wait for it), so a lingering writer's batch fills at the whole pod's rate and not
-	// at its tenth: a batch holds about rate x linger events, up to MaxBatch. The wait costs
+	// rest wait for it), so a lingering writer's batch fills at the whole pod's rate.
+	// A batch holds about rate x linger events, up to MaxBatch. The wait costs
 	// latency, never throughput. Under a backlog the receive returns a full batch at once
 	// and the linger is never paid. It adds at most this much to a live state's freshness.
 	LingerMillis *int

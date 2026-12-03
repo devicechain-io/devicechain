@@ -118,6 +118,176 @@ type Intent {
     stateChangedBy: String
     """Preview. When the intent's lifecycle last moved, as an RFC 3339 timestamp. Requires intent:read."""
     stateChangedAt: String
+    """
+    Preview. What the intent would be if it acted, from its latest evaluation. Null when there is
+    none to report: the intent is not published, is suspended or retired, or has not been evaluated
+    in full since it was last published, rolled back or resumed. Null never means satisfied.
+    Requires intent:read.
+    """
+    status: IntentStatus
+}
+
+"""Preview. What an evaluation concluded about an intent. Requires intent:read."""
+enum IntentState {
+    """Preview. Every device in the target holds the intended value, or the target is empty. Requires intent:read."""
+    SATISFIED
+    """Preview. Some devices do not hold the intended value, and a bulk change would set it. Requires intent:read."""
+    CONVERGING
+    """Preview. Some devices in the target cannot take the intended value; the others can. Requires intent:read."""
+    PARTIAL
+    """Preview. The intent could not act; the status code says why. Requires intent:read."""
+    BLOCKED
+    """Preview. Reserved; no intent reports it in this release. Requires intent:read."""
+    DEGRADED
+    """Preview. Reserved; no intent reports it in this release. Requires intent:read."""
+    OVERRIDDEN
+    """Preview. Reserved; no intent reports it in this release. Requires intent:read."""
+    HELD
+    """Preview. Reserved; no intent reports it in this release. Requires intent:read."""
+    STUCK
+    """Preview. Reserved; no intent reports it in this release. Requires intent:read."""
+    OSCILLATING
+}
+
+"""Preview. Whether an intent's latest evaluation could read what it needed. Requires intent:read."""
+enum IntentHealth {
+    """Preview. The evaluation read everything it asked for. Requires intent:read."""
+    OK
+    """Preview. Device-management gave no usable answer; the evaluation is tried again later. Requires intent:read."""
+    DEPENDENCY_UNAVAILABLE
+    """Preview. The target kept changing while it was being read, several evaluations in a row. Requires intent:read."""
+    OBSERVATION_UNSTABLE
+}
+
+"""
+Preview. One recorded evaluation of an intent: what it observed of the target and what the bulk
+change it would create looks like. An evaluation records one only when what it observed differs
+from the last. As an intent's status plan, it is the latest one recorded since the intent was last
+published, rolled back or resumed. It describes the configuration DeviceChain holds, and says
+nothing of whether a device applied it. Requires intent:read.
+"""
+type IntentPlan {
+    """Preview. The published version that was evaluated. Requires intent:read."""
+    version: Int!
+    """
+    Preview. The intent's epoch when it was evaluated: the plans of one epoch describe one published
+    version between two lifecycle changes. Requires intent:read.
+    """
+    epoch: Int!
+    """
+    Preview. True when the plan is what the intent would have done, and nothing was changed on a
+    device. Always true in this release. Requires intent:read.
+    """
+    shadow: Boolean!
+    """Preview. When the evaluation began, as an RFC 3339 timestamp. Requires intent:read."""
+    evaluatedAt: String!
+    """
+    Preview. Why device-management refused the target, as a code, when it did: GROUP_NOT_FOUND,
+    GROUP_NOT_A_DEVICE_GROUP, GROUP_NOT_VERSIONED, GROUP_VERSION_NOT_FOUND,
+    PROFILE_VERSION_MISSING or TARGET_TOO_LARGE. Requires intent:read.
+    """
+    targetRejectedCode: String
+    """
+    Preview. Whether the target had more devices than the intent's ceiling. When true no device was
+    read and the counts by outcome are null. Requires intent:read.
+    """
+    ceilingExceeded: Boolean!
+    """
+    Preview. The number of devices in the target. Null when the target was refused. Counted from the desired record: the configuration DeviceChain holds for each device, not what the device has reported. Requires intent:read.
+    """
+    memberCount: Int
+    """
+    Preview. The devices that hold the intended value. Null when no device was read. Counted from the desired record: the configuration DeviceChain holds for each device, not what the device has reported. Requires intent:read.
+    """
+    inSyncCount: Int
+    """
+    Preview. The devices that do not hold the intended value and could take it. Null when no device was read. Counted from the desired record: the configuration DeviceChain holds for each device, not what the device has reported. Requires intent:read.
+    """
+    driftedCount: Int
+    """
+    Preview. The devices whose profile does not declare the configuration key. Null when no device was read. Counted from the desired record: the configuration DeviceChain holds for each device, not what the device has reported. Requires intent:read.
+    """
+    keyUndeclaredCount: Int
+    """
+    Preview. The devices whose profile declares the key with another value type. Null when no device was read. Counted from the desired record: the configuration DeviceChain holds for each device, not what the device has reported. Requires intent:read.
+    """
+    declaredTypeMismatchCount: Int
+    """
+    Preview. The number of devices the next bulk change would carry, had the intent acted. Null when no device was read. Counted from the desired record: the configuration DeviceChain holds for each device, not what the device has reported. Requires intent:read.
+    """
+    plannedLines: Int
+    """
+    Preview. The devices that entered the target since the evaluation before this one. Null when there is no earlier evaluation to compare with. Counted from the desired record: the configuration DeviceChain holds for each device, not what the device has reported. Requires intent:read.
+    """
+    joinedCount: Int
+    """
+    Preview. The devices that left the target since the evaluation before this one. Null when there is no earlier evaluation to compare with. Counted from the desired record: the configuration DeviceChain holds for each device, not what the device has reported. Requires intent:read.
+    """
+    leftCount: Int
+    """
+    Preview. How many bulk changes it would take to set every drifted device, at the intent's own limits. Null when no device was read. Counted from the desired record: the configuration DeviceChain holds for each device, not what the device has reported. Requires intent:read.
+    """
+    backlogReconciles: Int
+    """
+    Preview. Whether a bulk change could have started in the tenant when this was evaluated. Null
+    when that was not known. Requires intent:read.
+    """
+    bulkChangeReady: Boolean
+}
+
+"""
+Preview. What an intent would be if it acted, recomputed by every evaluation. In this release no
+intent acts, so every status is a report. Requires intent:read.
+"""
+type IntentStatus {
+    """
+    Preview. True when the status is what the intent would be if it acted, and nothing was changed
+    on a device. Always true in this release. Requires intent:read.
+    """
+    shadow: Boolean!
+    """Preview. What the latest evaluation concluded. Requires intent:read."""
+    state: IntentState!
+    """
+    Preview. A code qualifying the state, when it has one: DEPENDENCY_UNAVAILABLE,
+    OBSERVATION_UNSTABLE, NOT_ACTIVATED, CEILING_EXCEEDED, OWNER_NOT_QUALIFIED,
+    OWNER_STANDING_UNKNOWN, EMPTY_TARGET, KEY_UNDECLARED, DECLARED_TYPE_MISMATCH, or
+    TARGET_REJECTED: followed by the code device-management refused the target with. Requires
+    intent:read.
+    """
+    code: String
+    """Preview. Whether the latest evaluation could read what it needed. Requires intent:read."""
+    health: IntentHealth!
+    """Preview. When the status was last recomputed, as an RFC 3339 timestamp. Requires intent:read."""
+    evaluatedAt: String!
+    """
+    Preview. When the target was last read in full, as an RFC 3339 timestamp. Older than
+    evaluatedAt while evaluations are failing, and null while plan is. Requires intent:read.
+    """
+    observedAt: String
+    """
+    Preview. Whether the intent's owner could run the bulk change the intent would create. Null
+    when device-management could not tell. Requires intent:read.
+    """
+    ownerQualifies: Boolean
+    """Preview. When the owner's standing was last asked, as an RFC 3339 timestamp. Requires intent:read."""
+    ownerCheckedAt: String
+    """
+    Preview. The interval, in seconds, at which the intent is being evaluated when that is longer
+    than the interval it asked for, because its evaluations are slow. Null when it is evaluated as
+    often as it asked. Requires intent:read.
+    """
+    effectiveIntervalSeconds: Int
+    """
+    Preview. Whether a bulk change could start in the tenant, as last answered. Null when that is
+    not known. Requires intent:read.
+    """
+    bulkChangeReady: Boolean
+    """
+    Preview. The evaluation the status rests on. Null when no evaluation has been recorded since
+    the intent was last published, rolled back or resumed; the state is then BLOCKED and the code
+    says why nothing has been read yet. Requires intent:read.
+    """
+    plan: IntentPlan
 }
 
 """Preview. One published version of an intent, frozen when it was published. Requires intent:read."""
@@ -134,6 +304,112 @@ type IntentVersion {
     publishedBy: String!
     """Preview. When it was published, as an RFC 3339 timestamp. Requires intent:read."""
     createdAt: String!
+}
+
+"""Preview. Criteria for listing an intent's recorded plans. Requires intent:read."""
+input IntentPlanSearchCriteria {
+    """Preview. Page to return, starting at 1. Requires intent:read."""
+    pageNumber: Int!
+    """Preview. Records per page. Requires intent:read."""
+    pageSize: Int!
+}
+
+"""Preview. A page of an intent's recorded plans, newest first. Requires intent:read."""
+type IntentPlanSearchResults {
+    """Preview. The plans on this page. Requires intent:read."""
+    results: [IntentPlan!]!
+    """Preview. Where this page sits in the full result set. Requires intent:read."""
+    pagination: SearchResultsPagination!
+}
+
+"""Preview. How many times one code was recorded in a shadow report's window. Requires intent:read."""
+type IntentShadowCodeCount {
+    """Preview. The code. Requires intent:read."""
+    code: String!
+    """
+    Preview. How many times it was recorded in the window. Counted from the desired record: the configuration DeviceChain holds for each device, not what the device has reported.
+    Requires intent:read.
+    """
+    count: Int!
+}
+
+"""
+Preview. How long an intent held one would-be status within a shadow report's window. Requires
+intent:read.
+"""
+type IntentShadowStatusTime {
+    """
+    Preview. The state. Null for the time the intent had no status: it was a draft, suspended or
+    retired, or had not been evaluated in full since it was last published, rolled back or resumed.
+    Requires intent:read.
+    """
+    state: IntentState
+    """Preview. The status code qualifying the state, when it had one. Requires intent:read."""
+    code: String
+    """Preview. The time held, in seconds. Requires intent:read."""
+    seconds: Float!
+}
+
+"""
+Preview. What an intent's evaluations recorded over a window, summed from its recorded plans and
+its journal: what it would have done had it acted. Nothing in it was done to a device. Requires
+intent:read.
+"""
+type IntentShadowReport {
+    """
+    Preview. The start of the window measured, as an RFC 3339 timestamp: the start asked for, or
+    the start of retained journal coverage when that is later. Requires intent:read.
+    """
+    from: String!
+    """
+    Preview. The end of the window measured, exclusive, as an RFC 3339 timestamp: the end asked for,
+    or the time of the answer when that is earlier. Requires intent:read.
+    """
+    to: String!
+    """
+    Preview. Earliest retained journal coverage, as an RFC 3339 timestamp. Older evaluation
+    events may be compacted after 90 days. Requires intent:read.
+    """
+    journalRetainedFrom: String!
+    """
+    Preview. The plans recorded in the window. An evaluation records one only when what it observed
+    or the eligibility of a nonempty preview differs from the last. Plans are pruned after 90 days or beyond an intent's newest
+    5,000, so a window reaching further back counts only the plans kept. Counted from the desired record: the configuration DeviceChain holds for each device, not what the device has reported.
+    Requires intent:read.
+    """
+    plansRecorded: Int!
+    """
+    Preview. The bulk changes the intent would have created in the window: the recorded plans whose
+    next bulk change was eligible and would have carried at least one device. Counted from the desired record: the configuration DeviceChain holds for each device, not what the device has reported.
+    Requires intent:read.
+    """
+    wouldBeBulkChanges: Int!
+    """
+    Preview. The devices those bulk changes would have carried, summed. Counted from the desired record: the configuration DeviceChain holds for each device, not what the device has reported.
+    Requires intent:read.
+    """
+    wouldBeLines: Int!
+    """
+    Preview. Each time the intent's would-be status became BLOCKED in the window, by status code:
+    while BLOCKED it would have created no bulk change. Most frequent first. Requires intent:read.
+    """
+    refusals: [IntentShadowCodeCount!]!
+    """
+    Preview. The time the intent held each would-be status in the window, longest first. The times
+    sum to the window measured. Requires intent:read.
+    """
+    statusTimes: [IntentShadowStatusTime!]!
+    """
+    Preview. Each change of the owner's standing recorded in the window, by the standing it changed
+    to: OWNER_QUALIFIES, OWNER_NOT_QUALIFIED or OWNER_STANDING_UNKNOWN. Most frequent first.
+    Requires intent:read.
+    """
+    ownerStandingChanges: [IntentShadowCodeCount!]!
+    """
+    Preview. How long, in seconds, the intent has been in SHADOW without a break, as of the answer.
+    Null when it is not in SHADOW. Requires intent:read.
+    """
+    shadowDwellSeconds: Float
 }
 
 """Preview. Position of a page within a search's full result set. Requires intent:read."""
@@ -293,6 +569,38 @@ type Query {
         """Preview. Which page of versions. Requires intent:read."""
         criteria: IntentVersionSearchCriteria!
     ): IntentVersionSearchResults!
+    """
+    Preview. One intent's recorded plans, newest first, of every published version. Recorded plans
+    are pruned after 90 days or beyond the intent's newest 5,000, except the one its status rests
+    on. Requires intent:read. Refused to a member limited to part of the tenant and to a service
+    token.
+    """
+    intentPlans(
+        """Preview. The intent's token. Requires intent:read."""
+        token: String!
+        """Preview. Which page of plans. Requires intent:read."""
+        criteria: IntentPlanSearchCriteria!
+    ): IntentPlanSearchResults!
+    """
+    Preview. What an intent's evaluations recorded over a window: the bulk changes it would have
+    created and the devices they would have carried, why it would not have, how long it held each
+    would-be status and how its owner's standing changed. It reads what was recorded and asks
+    device-management nothing. INVALID_WINDOW when a time does not parse or the window does not end
+    after it begins, and WINDOW_TOO_LARGE when the window holds more than 20,000 of the intent's
+    recorded status and lifecycle changes. Requires intent:read. Refused to a member limited to part
+    of the tenant and to a service token.
+    """
+    intentShadowReport(
+        """Preview. The intent's token. Requires intent:read."""
+        token: String!
+        """Preview. The start of the window, inclusive, as an RFC 3339 timestamp. Requires intent:read."""
+        from: String!
+        """
+        Preview. The end of the window, exclusive, as an RFC 3339 timestamp. Defaults to the time of
+        the answer. Requires intent:read.
+        """
+        to: String
+    ): IntentShadowReport!
     """
     Preview. Observes the target of an intent document and answers what it holds and whether the
     document is eligible to be published, without storing anything: no intent, draft or version is

@@ -201,6 +201,8 @@ func (gql *GraphQLManager) ExecuteInitialize(context.Context) error {
 func (gql *GraphQLManager) dataPlaneHandler() *HttpHandler {
 	h := NewHttpHandler(gql.Schema, gql.ContextProviders, gql.Gate)
 	h.ExecTimeout = gql.ExecTimeout
+	h.mutationAttempts = gql.Microservice.NewCounter("graphql_mutation_requests_total",
+		"HTTP GraphQL requests selecting a mutation, including operations refused by validation or resolvers.")
 	return h
 }
 

@@ -4,120 +4,241 @@
 package model
 
 import (
+	"context"
+	"errors"
+	"math/rand/v2"
 	"sync"
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/control"
+	"github.com/devicechain-io/dc-microservice/core"
+	"github.com/devicechain-io/dc-microservice/svcclient"
 )
 
-// THE NEVER-HELD SHORT-CIRCUIT.
+// The never-held short-circuit uses a real generation-zero answer to stamp enqueue evidence for
+// devices the validator has confirmed exist. The synthesized ADMITTED evidence cannot authorize
+// dispatch. A first hold can be hidden by this cache for at most two seconds by default: every
+// proof expires two seconds after its question was sent, regardless of response time or cache hits.
 //
-// The enqueue budget for tenants that have never held a claim is +1 ms at single-command p99 and
-// +5% at batch p50 (hack/enqueue-budget-measure.sh). For such a tenant the answer is known before
-// it is asked: its claim generation is zero, nothing covers any of its devices, and every device
-// that exists is ADMITTED at generation 0. This replica remembers that a real answer confirmed
-// generation 0 and briefly stamps ADMITTED at generation 0 without asking.
-//
-// A tenant with a live hold normally pays one device-management request per single command and
-// one per chunk of up to 500 distinct devices in a batch, a few milliseconds each in the
-// benchmark. Those latencies are reported separately. The Preview records evidence only.
-//
-// 🔴 WHAT IS REMEMBERED IS ONE FACT, "THIS TENANT HAD NO CLAIM HEAD", AND NEVER AN ANSWER.
-//
-//   - It is learned only from a real answer in which every device judged was ADMITTED at
-//     generation 0 and none was unavailable (neverHeldProof). Every other outcome of a question
-//     (an error of any kind, an older device-management that does not serve the query, an answer
-//     that does not parse, a non-zero generation, a refusal, a device that could not be judged)
-//     FORGETS the tenant instead. An answer about a tenant that holds a claim is never kept in
-//     any form: such a tenant is asked every time.
-//   - It is used only for devices the enqueue validator has already confirmed exist
-//     (controlEvidenceFor's confirmed), because that is the one thing the remembered fact does
-//     not say: device-management answers DEVICE_NOT_FOUND, and so no evidence, for a device that
-//     is not there. With no validator wired, and on the proposal path, every question is asked.
-//   - It lasts DefaultControlEvidenceNeverHeldTTL from the moment the question that taught it was SENT, and a hit does
-//     not extend it. Only another real answer does.
-//
-// 🔴 THE APPROXIMATION, STATED. A tenant's FIRST claim is invisible to this replica's evidence
-// for at most DefaultControlEvidenceNeverHeldTTL after it is placed: commands enqueued in that window on a device the
-// claim covers record ADMITTED at generation 0 where an ask would have recorded the claim's
-// verdict. That is inside what the evidence is for (counts, read as approximate), and it changes
-// nothing that happens to a command, because nothing acts on evidence. The bound holds across
-// concurrent questions too: an entry expires DefaultControlEvidenceNeverHeldTTL after its own question was sent, and
-// device-management observed the tenant no earlier than that, so a late-arriving gen-0 answer
-// cannot outlive the claim by more than the TTL however the answers interleave.
-//
-// WHY TWO SECONDS. Short enough that a first hold is reflected within the time an operator takes
-// to place it and look; long enough to do its job: a tenant asks about once per TTL instead of
-// once per command, so above about fifty commands a second fewer than one enqueue in a hundred
-// pays the round trip and the p99 does not see it. At one second that threshold doubles; five
-// would more than double the blind window to move a share of asks that is already under one in
-// a hundred.
-//
-// MEMORY. At most neverHeldMaxTenants entries, each a tenant id and a time (well under 200
-// bytes with the map's overhead), so under 1 MB per replica. When the table is full, expired
-// entries are dropped; if none has expired the new tenant is simply not remembered and keeps
-// asking, which is the behaviour without the short-circuit.
+// Hits can start a bounded background refresh during the final quarter of the proof's lifetime.
+// Expiry always allows a bounded foreground read, including while a refresh is finishing.
+// Held tenants' verdicts are read per enqueue.
 const (
 	DefaultControlEvidenceNeverHeldTTL = 2 * time.Second
 	neverHeldMaxTenants                = 4096
+	neverHeldMaxOverflowReads          = 4
+	neverHeldMaxRefreshes              = 4
+	neverHeldRefreshBurst              = 4
+	neverHeldRefreshInterval           = 25 * time.Millisecond
 )
 
-// neverHeldTenants is the set of tenants a recent real answer showed to have no claim head. The
-// zero value is ready to use, and a nil one remembers nothing.
+var errNeverHeldReadLimit = errors.New("control evidence cache is full and overflow reads are busy")
+
+// neverHeldTenants owns the proof cache and the read limits for one replica.
 type neverHeldTenants struct {
-	mu    sync.Mutex
-	until map[string]time.Time
+	mu            sync.Mutex
+	entries       map[string]*neverHeldEntry
+	overflowReads int
+
+	refreshCtx    context.Context
+	cancelRefresh context.CancelFunc
+	refreshIdle   chan struct{}
+	refreshes     int
+	nextRefresh   time.Time
 }
 
-// holds reports whether tenant is remembered as never-held at now.
-func (c *neverHeldTenants) holds(tenant string, now time.Time) bool {
+type neverHeldEntry struct {
+	until           time.Time
+	refreshAfter    time.Time
+	epoch           uint64
+	refreshDeadline time.Time
+	refreshEpoch    uint64
+	readers         int
+	discovery       *neverHeldDiscovery
+}
+
+// The entry and epoch identify the proof across invalidation, and until bounds this particular
+// observation even if a newer read has since extended the tenant's proof.
+type neverHeldStamp struct {
+	entry *neverHeldEntry
+	epoch uint64
+	until time.Time
+}
+
+type neverHeldDiscovery struct {
+	done  chan struct{}
+	err   error
+	retry bool
+}
+
+type neverHeldRead struct {
+	entry     *neverHeldEntry
+	epoch     uint64
+	discovery *neverHeldDiscovery
+	overflow  bool
+}
+
+// StartControlEvidenceRefreshes binds background evidence reads to the running service.
+func (api *Api) StartControlEvidenceRefreshes(ctx context.Context) {
+	c := api.neverHeld
 	if c == nil {
-		return false
+		return
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	until, ok := c.until[tenant]
-	if !ok {
+	if c.refreshes == 0 && (c.refreshCtx == nil || c.refreshCtx.Err() != nil) {
+		c.refreshCtx, c.cancelRefresh = context.WithCancel(ctx)
+	}
+}
+
+// StopControlEvidenceRefreshes closes admission, cancels reads, and joins the refresh workers
+// within the shutdown deadline. Foreground reads still belong to their enqueue callers.
+func (api *Api) StopControlEvidenceRefreshes(ctx context.Context) error {
+	if api == nil || api.neverHeld == nil {
+		return nil
+	}
+	c := api.neverHeld
+	c.mu.Lock()
+	if c.cancelRefresh != nil {
+		c.cancelRefresh()
+	}
+	idle := c.refreshIdle
+	c.mu.Unlock()
+	if idle == nil {
+		return nil
+	}
+	select {
+	case <-idle:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+// proofLocked checks and retires expired proof while the cache mutex is held.
+func (api *Api) proofLocked(entry *neverHeldEntry, now time.Time) neverHeldStamp {
+	if entry == nil || entry.until.IsZero() {
+		return neverHeldStamp{}
+	}
+	if !now.Before(entry.until) {
+		entry.until = time.Time{}
+		if m := api.ControlEvidenceMetrics; m != nil {
+			m.expiries.Inc()
+		}
+		return neverHeldStamp{}
+	}
+	return neverHeldStamp{entry: entry, epoch: entry.epoch, until: entry.until}
+}
+
+// Keep the entry and its epoch while a read is in flight so invalidation can fence off its result.
+func (c *neverHeldTenants) discardIdleLocked(tenant string, entry *neverHeldEntry) {
+	if entry != nil && entry.until.IsZero() && entry.readers == 0 && entry.refreshDeadline.IsZero() {
+		delete(c.entries, tenant)
+	}
+}
+
+func (api *Api) getOrAddNeverHeldLocked(tenant string, now time.Time) *neverHeldEntry {
+	c := api.neverHeld
+	if entry := c.entries[tenant]; entry != nil {
+		return entry
+	}
+	if len(c.entries) >= neverHeldMaxTenants {
+		for t, entry := range c.entries {
+			api.proofLocked(entry, now)
+			c.discardIdleLocked(t, entry)
+		}
+		if len(c.entries) >= neverHeldMaxTenants {
+			return nil
+		}
+	}
+	if c.entries == nil {
+		c.entries = make(map[string]*neverHeldEntry)
+	}
+	entry := &neverHeldEntry{}
+	c.entries[tenant] = entry
+	return entry
+}
+
+// learnLocked keeps the newest proof and spreads the start of eligibility across the first
+// half of the refresh window. The last eighth of the lifetime is available to every tenant.
+func (entry *neverHeldEntry) learnLocked(now, sent time.Time, window time.Duration) bool {
+	until := sent.Add(window)
+	if !until.After(now) || !until.After(entry.until) {
 		return false
 	}
-	if !now.Before(until) {
-		delete(c.until, tenant)
-		return false
+	entry.until = until
+	entry.refreshAfter = until.Add(-window / 4)
+	if spread := window / 8; spread > 0 {
+		entry.refreshAfter = entry.refreshAfter.Add(time.Duration(rand.Int64N(int64(spread))) + time.Nanosecond)
 	}
 	return true
 }
 
-// learn remembers tenant until the given time. A full table drops what has expired and, when
-// nothing has, does not remember the tenant.
-func (c *neverHeldTenants) learn(tenant string, until, now time.Time) {
-	if c == nil || !now.Before(until) {
-		return
-	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.until == nil {
-		c.until = make(map[string]time.Time)
-	}
-	if _, known := c.until[tenant]; !known && len(c.until) >= neverHeldMaxTenants {
-		for t, u := range c.until {
-			if !now.Before(u) {
-				delete(c.until, t)
-			}
-		}
-		if len(c.until) >= neverHeldMaxTenants {
-			return
-		}
-	}
-	c.until[tenant] = until
+func (entry *neverHeldEntry) invalidateLocked() {
+	entry.epoch++
+	entry.until = time.Time{}
 }
 
-func (c *neverHeldTenants) forget(tenant string) {
-	if c == nil {
-		return
-	}
+// beginNeverHeldRead either reuses a proof that arrived since the first lookup, joins a
+// confirmed tenant's cold discovery, or reserves a slot for a fresh foreground read.
+// At capacity, a small shared limit bounds reads for tenants without a cache entry.
+func (api *Api) beginNeverHeldRead(tenant string, confirmed, coalesce bool) (neverHeldStamp, neverHeldRead, *neverHeldDiscovery) {
+	c := api.neverHeld
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	delete(c.until, tenant)
+	now := api.evidenceNow()
+	entry := api.getOrAddNeverHeldLocked(tenant, now)
+	if entry == nil {
+		if c.overflowReads < neverHeldMaxOverflowReads {
+			c.overflowReads++
+			return neverHeldStamp{}, neverHeldRead{overflow: true}, nil
+		}
+		return neverHeldStamp{}, neverHeldRead{}, nil
+	}
+	proof := api.proofLocked(entry, now)
+	if confirmed && proof.entry != nil {
+		return proof, neverHeldRead{}, nil
+	}
+	// A read sent after the refresh's deadline starts a new epoch. The old worker
+	// may still be unwinding, and its answer applies only to the earlier epoch.
+	if !entry.refreshDeadline.IsZero() && !now.Before(entry.refreshDeadline) && entry.epoch == entry.refreshEpoch {
+		entry.invalidateLocked()
+	}
+	read := neverHeldRead{entry: entry, epoch: entry.epoch}
+	if confirmed && coalesce {
+		if entry.discovery != nil {
+			return neverHeldStamp{}, neverHeldRead{}, entry.discovery
+		}
+		read.discovery = &neverHeldDiscovery{done: make(chan struct{})}
+		entry.discovery = read.discovery
+	}
+	entry.readers++
+	return neverHeldStamp{}, read, nil
+}
+
+func (api *Api) finishNeverHeldRead(tenant string, read neverHeldRead, sent time.Time, window time.Duration,
+	clean bool, err error, retry bool) {
+	c := api.neverHeld
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if read.overflow {
+		c.overflowReads--
+		return
+	}
+	entry := read.entry
+	if !clean {
+		entry.invalidateLocked()
+	} else if entry.epoch == read.epoch {
+		entry.learnLocked(api.evidenceNow(), sent, window)
+	}
+	if read.discovery != nil {
+		read.discovery.err = err
+		read.discovery.retry = retry
+		close(read.discovery.done)
+		entry.discovery = nil
+	}
+	entry.readers--
+	c.discardIdleLocked(tenant, entry)
 }
 
 func (c *neverHeldTenants) size() int {
@@ -126,7 +247,95 @@ func (c *neverHeldTenants) size() int {
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return len(c.until)
+	return len(c.entries)
+}
+
+func (api *Api) cachedNeverHeld(tenant string, window time.Duration, chunk []string, pointKey string,
+	effect ControlEffect) neverHeldStamp {
+	c := api.neverHeld
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	now := api.evidenceNow()
+	entry := c.entries[tenant]
+	proof := api.proofLocked(entry, now)
+	if proof.entry == nil {
+		c.discardIdleLocked(tenant, entry)
+		return proof
+	}
+	if c.refreshCtx == nil || c.refreshCtx.Err() != nil || !entry.refreshDeadline.IsZero() || now.Before(entry.refreshAfter) {
+		return proof
+	}
+	metrics := api.ControlEvidenceMetrics
+	if c.refreshes >= neverHeldMaxRefreshes {
+		metrics.recordRefreshLimited("concurrency")
+		return proof
+	}
+	// Rate limit starts across all tenants. An idle replica can spend a burst of four
+	// starts, replenished at one per interval. A saturated request leaves no queued work.
+	if c.nextRefresh.After(now.Add((neverHeldRefreshBurst - 1) * neverHeldRefreshInterval)) {
+		metrics.recordRefreshLimited("rate")
+		return proof
+	}
+	if c.nextRefresh.Before(now) {
+		c.nextRefresh = now
+	}
+	c.nextRefresh = c.nextRefresh.Add(neverHeldRefreshInterval)
+	if c.refreshes == 0 {
+		c.refreshIdle = make(chan struct{})
+	}
+	c.refreshes++
+	timeout := min(api.evidenceCallTimeout(), proof.until.Sub(now))
+	entry.refreshDeadline = now.Add(timeout)
+	entry.refreshEpoch = proof.epoch
+	if metrics != nil {
+		metrics.refreshAttempts.Inc()
+		metrics.refreshInflight.Inc()
+	}
+	ctx, cancel := context.WithTimeout(core.WithTenant(svcclient.WithCachedTokenOnly(c.refreshCtx), tenant), timeout)
+	go api.refreshNeverHeld(ctx, cancel, api.ControlEvidence, tenant, proof, now, window, chunk, pointKey, effect)
+	return proof
+}
+
+func (api *Api) refreshNeverHeld(ctx context.Context, cancel context.CancelFunc, reader ControlEvidenceReader,
+	tenant string, proof neverHeldStamp, sent time.Time, window time.Duration, chunk []string, pointKey string, effect ControlEffect) {
+	var answer ControlEvidenceAnswer
+	err := ctx.Err()
+	if err == nil {
+		answer, err = reader.ReadControlEvidence(ctx, chunk, pointKey, effect)
+	}
+	clean := err == nil && neverHeldProof(chunk, answer)
+	c := api.neverHeld
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	now := api.evidenceNow()
+	entry := proof.entry
+	api.proofLocked(entry, now)
+	current := entry.epoch == proof.epoch
+	outcome := "superseded"
+	switch {
+	case err != nil || ctx.Err() != nil || !now.Before(entry.refreshDeadline):
+		if current {
+			entry.invalidateLocked()
+		}
+		outcome = "failed"
+	case current && !clean:
+		entry.invalidateLocked()
+		outcome = "invalidated"
+	case current && entry.learnLocked(now, sent, window):
+		outcome = "renewed"
+	}
+	cancel()
+	entry.refreshDeadline = time.Time{}
+	c.discardIdleLocked(tenant, entry)
+	if m := api.ControlEvidenceMetrics; m != nil {
+		m.refreshOutcomes.WithLabelValues(outcome).Inc()
+		m.refreshInflight.Dec()
+	}
+	c.refreshes--
+	if c.refreshes == 0 {
+		close(c.refreshIdle)
+		c.refreshIdle = nil
+	}
 }
 
 // neverHeldEvidence is what the short-circuit stamps: what device-management answers for an
@@ -154,7 +363,7 @@ func neverHeldProof(chunk []string, answer ControlEvidenceAnswer) bool {
 	return judged > 0
 }
 
-// neverHeldWindow is how long a never-held answer is remembered; false when the short-circuit is
+// neverHeldWindow is the hard age limit for never-held proof. It returns false when the short-circuit is
 // off.
 func (api *Api) neverHeldWindow() (time.Duration, bool) {
 	switch {

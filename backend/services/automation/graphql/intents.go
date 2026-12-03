@@ -121,11 +121,7 @@ func (r *SchemaResolver) Intent(ctx context.Context, args struct{ Token string }
 	if err != nil {
 		return nil, err
 	}
-	in, err := api.IntentByToken(ctx, args.Token)
-	if err != nil {
-		return nil, err
-	}
-	return &IntentResolver{m: in}, nil
+	return answer(api)(api.IntentByToken(ctx, args.Token))
 }
 
 func (r *SchemaResolver) Intents(ctx context.Context, args struct {
@@ -144,7 +140,7 @@ func (r *SchemaResolver) Intents(ctx context.Context, args struct {
 	if err != nil {
 		return nil, err
 	}
-	return &IntentSearchResultsResolver{m: found}, nil
+	return &IntentSearchResultsResolver{m: found, statuses: newStatusBatch(api, found.Results)}, nil
 }
 
 func (r *SchemaResolver) IntentVersions(ctx context.Context, args struct {
@@ -188,11 +184,14 @@ func (r *SchemaResolver) PreviewIntent(ctx context.Context, args struct {
 
 // ---- mutations ----
 
-func answer(in *model.Intent, err error) (*IntentResolver, error) {
-	if err != nil {
-		return nil, err
+// answer resolves the one intent an operation returns, with its status read from api on demand.
+func answer(api *model.Api) func(*model.Intent, error) (*IntentResolver, error) {
+	return func(in *model.Intent, err error) (*IntentResolver, error) {
+		if err != nil {
+			return nil, err
+		}
+		return &IntentResolver{m: in, statuses: newStatusBatch(api, []model.Intent{*in})}, nil
 	}
-	return &IntentResolver{m: in}, nil
 }
 
 func (r *SchemaResolver) CreateIntent(ctx context.Context, args struct {
@@ -208,7 +207,7 @@ func (r *SchemaResolver) CreateIntent(ctx context.Context, args struct {
 		return nil, err
 	}
 	q := args.Request
-	return answer(api.Create(ctx, model.CreateRequest{Token: q.Token, Name: q.Name, Description: q.Description, Spec: q.Spec}, actor))
+	return answer(api)(api.Create(ctx, model.CreateRequest{Token: q.Token, Name: q.Name, Description: q.Description, Spec: q.Spec}, actor))
 }
 
 func (r *SchemaResolver) ReplaceIntentDraft(ctx context.Context, args struct {
@@ -220,7 +219,7 @@ func (r *SchemaResolver) ReplaceIntentDraft(ctx context.Context, args struct {
 	if err != nil {
 		return nil, err
 	}
-	return answer(api.ReplaceDraft(ctx, args.Token, args.Spec, args.ExpectedDraftDigest, actor))
+	return answer(api)(api.ReplaceDraft(ctx, args.Token, args.Spec, args.ExpectedDraftDigest, actor))
 }
 
 func (r *SchemaResolver) PublishIntent(ctx context.Context, args struct {
@@ -231,7 +230,7 @@ func (r *SchemaResolver) PublishIntent(ctx context.Context, args struct {
 	if err != nil {
 		return nil, err
 	}
-	return answer(api.Publish(ctx, args.Token, args.DraftDigest, actor))
+	return answer(api)(api.Publish(ctx, args.Token, args.DraftDigest, actor))
 }
 
 func (r *SchemaResolver) RollbackIntent(ctx context.Context, args struct {
@@ -242,7 +241,7 @@ func (r *SchemaResolver) RollbackIntent(ctx context.Context, args struct {
 	if err != nil {
 		return nil, err
 	}
-	return answer(api.Rollback(ctx, args.Token, args.Version, actor))
+	return answer(api)(api.Rollback(ctx, args.Token, args.Version, actor))
 }
 
 func (r *SchemaResolver) SuspendIntent(ctx context.Context, args struct {
@@ -253,7 +252,7 @@ func (r *SchemaResolver) SuspendIntent(ctx context.Context, args struct {
 	if err != nil {
 		return nil, err
 	}
-	return answer(api.Suspend(ctx, args.Token, args.Note, actor))
+	return answer(api)(api.Suspend(ctx, args.Token, args.Note, actor))
 }
 
 func (r *SchemaResolver) ResumeIntent(ctx context.Context, args struct{ Token string }) (*IntentResolver, error) {
@@ -261,7 +260,7 @@ func (r *SchemaResolver) ResumeIntent(ctx context.Context, args struct{ Token st
 	if err != nil {
 		return nil, err
 	}
-	return answer(api.Resume(ctx, args.Token, actor))
+	return answer(api)(api.Resume(ctx, args.Token, actor))
 }
 
 func (r *SchemaResolver) RetireIntent(ctx context.Context, args struct{ Token string }) (*IntentResolver, error) {
@@ -269,7 +268,7 @@ func (r *SchemaResolver) RetireIntent(ctx context.Context, args struct{ Token st
 	if err != nil {
 		return nil, err
 	}
-	return answer(api.Retire(ctx, args.Token, actor))
+	return answer(api)(api.Retire(ctx, args.Token, actor))
 }
 
 // ---- object resolvers ----
@@ -285,7 +284,11 @@ func int32Of(what string, n int64) (int32, error) {
 }
 
 // IntentResolver resolves Intent.
-type IntentResolver struct{ m *model.Intent }
+type IntentResolver struct {
+	m *model.Intent
+	// statuses reads the status of every intent resolved together, once, and only when asked.
+	statuses *statusBatch
+}
 
 func (r *IntentResolver) Token() string { return r.m.Token }
 func (r *IntentResolver) Name() string  { return r.m.Name }
@@ -366,12 +369,15 @@ func (r *SearchResultsPaginationResolver) PageEnd() *int32      { v := r.m.PageE
 func (r *SearchResultsPaginationResolver) TotalRecords() *int32 { v := r.m.TotalRecords; return &v }
 
 // IntentSearchResultsResolver resolves IntentSearchResults.
-type IntentSearchResultsResolver struct{ m *model.IntentSearchResults }
+type IntentSearchResultsResolver struct {
+	m        *model.IntentSearchResults
+	statuses *statusBatch
+}
 
 func (r *IntentSearchResultsResolver) Results() []*IntentResolver {
 	out := make([]*IntentResolver, len(r.m.Results))
 	for i := range r.m.Results {
-		out[i] = &IntentResolver{m: &r.m.Results[i]}
+		out[i] = &IntentResolver{m: &r.m.Results[i], statuses: r.statuses}
 	}
 	return out
 }

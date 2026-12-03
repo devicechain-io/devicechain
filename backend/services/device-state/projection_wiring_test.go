@@ -39,7 +39,7 @@ func TestConfiguredProjectionWritersReachTheProcessor(t *testing.T) {
 	Microservice.MicroserviceConfigurationRaw = []byte(`{}`)
 	require.NoError(t, parseConfiguration())
 	sp = newStateProcessor(nil)
-	require.Equal(t, 10, sp.Writers())
+	require.Equal(t, 4, sp.Writers())
 	require.Equal(t, 64, sp.MaxBatch())
 	require.Equal(t, 10*time.Millisecond, sp.Linger())
 

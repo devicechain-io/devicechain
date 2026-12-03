@@ -161,6 +161,8 @@ Requiere `intent:write` y `device:read` a la vez; se rechazan las identidades de
 servicio y los miembros con ámbito limitado. Promoción: **dos versiones menores después de su
 entrada (predeterminado)**.
 
+En **v1.12** el campo `Intent.status` del área de automatización y sus consultas `intentPlans` e `intentShadowReport` entran en el nivel de vista previa, con sus tipos propios (`IntentStatus`, `IntentPlan`, `IntentState`, `IntentHealth`, `IntentPlanSearchCriteria`, `IntentPlanSearchResults`, `IntentShadowReport`, `IntentShadowStatusTime`, `IntentShadowCodeCount`), los códigos de estado que ofrecen y los códigos de rechazo `INVALID_WINDOW` y `WINDOW_TOO_LARGE`. Requieren `intent:read`; se rechaza a los tokens de servicio y a los miembros con alcance. Promoción: **dos versiones menores después de su entrada (predeterminado)**.
+
 En **v1.11** `dcctl doctor` entra en el nivel de vista previa: el comando, sus opciones (`--instance`,
 `--kube-context`, `--json`, `--expect-fail`, `--timeout`), los identificadores de comprobación que
 imprime (`db-secret`, `migration`, `privileges`, `serving-pods`, `config-wiring`, `config-document`,
