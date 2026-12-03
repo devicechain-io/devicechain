@@ -678,6 +678,18 @@ func TestControlSweepRestoresAHeldVersionAnOlderPodTornDown(t *testing.T) {
 	_, enrolled = groupMaterialized(t, api, ctx, "arid", 1)
 	require.False(t, enrolled)
 
+	// Model a reader that refreshes its held-version coverage when the claim head moves.
+	var cachedGeneration int64
+	var cachedCoverage bool
+	readCoverage := func() bool {
+		if head := controlGeneration(t, api, ctx); head != cachedGeneration {
+			count, resolved := groupMaterialized(t, api, ctx, "arid", 1)
+			cachedGeneration, cachedCoverage = head, resolved && count > 0
+		}
+		return cachedCoverage
+	}
+	require.False(t, readCoverage())
+
 	generation := controlGeneration(t, api, ctx)
 	n, err := api.SweepExpiredControlClaims(ctx)
 	require.NoError(t, err)
@@ -685,7 +697,10 @@ func TestControlSweepRestoresAHeldVersionAnOlderPodTornDown(t *testing.T) {
 	members, enrolled = groupMaterialized(t, api, ctx, "arid", 1)
 	require.Equal(t, int64(1), members, "one sweep pass restored the held version's members, with no renewal")
 	require.True(t, enrolled)
-	require.Equal(t, generation, controlGeneration(t, api, ctx), "no claim changed, so the generation did not move")
+	if !readCoverage() {
+		t.Error("a reader keyed on the claim head missed the repaired coverage")
+	}
+	require.Equal(t, generation+1, controlGeneration(t, api, ctx), "restored coverage must move the claim generation")
 	for _, token := range []string{claim.Token, other.Token} {
 		stored, err = api.ControlClaimByToken(ctx, token)
 		require.NoError(t, err)
@@ -696,9 +711,11 @@ func TestControlSweepRestoresAHeldVersionAnOlderPodTornDown(t *testing.T) {
 	setSharedClimate(t, api, ctx, "d-humid", "arid")
 	members, _ = groupMaterialized(t, api, ctx, "arid", 1)
 	require.Equal(t, int64(2), members)
+	generation = controlGeneration(t, api, ctx)
 	n, err = api.SweepExpiredControlClaims(ctx)
 	require.NoError(t, err)
 	require.Zero(t, n)
+	require.Equal(t, generation, controlGeneration(t, api, ctx), "a no-op sweep leaves the claim head alone")
 	members, _ = groupMaterialized(t, api, ctx, "arid", 1)
 	require.Equal(t, int64(2), members)
 
@@ -709,6 +726,33 @@ func TestControlSweepRestoresAHeldVersionAnOlderPodTornDown(t *testing.T) {
 	require.NoError(t, err)
 	_, enrolled = groupMaterialized(t, api, ctx, "arid", 1)
 	require.False(t, enrolled)
+}
+
+func TestControlSweepRollsBackCoverageWhenTheHeadWriteFails(t *testing.T) {
+	api, ctx, _ := controlFixture(t)
+	_, err := api.PlaceControlHold(ctx, groupHold("arid", 1))
+	require.NoError(t, err)
+	require.NoError(t, api.DeregisterGroupVersionForScoping(ctx, "arid", 1))
+	generation := controlGeneration(t, api, ctx)
+	db := api.RDB.DB(ctx)
+	require.NoError(t, db.Exec(`CREATE TRIGGER refuse_claim_head_update
+		BEFORE UPDATE ON control_claim_heads
+		BEGIN SELECT RAISE(ABORT, 'claim head update refused'); END`).Error)
+
+	_, err = api.SweepExpiredControlClaims(ctx)
+	require.ErrorContains(t, err, "claim head update refused")
+	members, enrolled := groupMaterialized(t, api, ctx, "arid", 1)
+	require.Zero(t, members, "the failed head update must roll back the member rows")
+	require.False(t, enrolled, "the failed head update must roll back the reverse index")
+	require.Equal(t, generation, controlGeneration(t, api, ctx))
+
+	require.NoError(t, db.Exec(`DROP TRIGGER refuse_claim_head_update`).Error)
+	_, err = api.SweepExpiredControlClaims(ctx)
+	require.NoError(t, err)
+	members, enrolled = groupMaterialized(t, api, ctx, "arid", 1)
+	require.Equal(t, int64(1), members)
+	require.True(t, enrolled)
+	require.Equal(t, generation+1, controlGeneration(t, api, ctx))
 }
 
 // The startup enrollment repair counts a hold as a registration, so a held version an older pod
@@ -761,10 +805,11 @@ func TestAHoldOnADeletedGroupStaysReleasable(t *testing.T) {
 	require.ErrorIs(t, err, ErrControlScopeUnresolved)
 	_, err = api.PlaceControlHold(ctx, groupHold("arid", 1))
 	require.ErrorIs(t, err, ErrControlScopeUnresolved)
+	generation := controlGeneration(t, api, ctx)
 	n, err := api.SweepExpiredControlClaims(ctx)
 	require.NoError(t, err, "the sweep steps over a held scope that no longer resolves")
 	require.Zero(t, n)
-	generation := controlGeneration(t, api, ctx)
+	require.Equal(t, generation, controlGeneration(t, api, ctx), "a missing group cannot be repaired")
 	released, err := api.ReleaseControlHold(ctx, first.Token)
 	require.NoError(t, err, "a hold whose scope is gone, with another still unreleased on it, is releasable")
 	require.True(t, released.ReleasedAt.Valid)
