@@ -81,6 +81,8 @@ spec:
     maxActuationsPerDevicePerDay: 4
 ```
 
+该文件借用了 Kubernetes 清单的结构，但它是 dcctl 的文件格式，而不是 Kubernetes 资源。dcctl 将意图发送到平台，由平台存储，因此该文件不通过 `kubectl` 应用。`apiVersion` 和 `kind` 两行标识文件格式，以便与以后的格式区分。
+
 文件按严格模式读取。未知键、缺失键、重复键、第二个文档、其他 `apiVersion` 或 `kind`，以及平台拒绝的规格，都会在发送任何内容之前被拒绝。`create` 创建一个归你所有的 `DRAFT` 意图。`edit` 只替换草稿规格：它先读取意图，并提交所读到的草稿摘要，因此如果草稿在此期间发生变化，服务器会返回 `CONFLICT`。命令会打印该结果且不会重试；请重新读取意图后再决定。令牌、名称或描述与意图不一致的文件会被拒绝。
 
 `publish TOKEN` 将草稿发布为新版本，并使意图进入 `SHADOW`。添加 `--draft-digest` 并传入 `get`、`create` 或 `edit` 打印的摘要，即可只发布你读到的那份草稿；不加该标志时，命令会读取意图并发布当时保存的草稿。`rollback TOKEN --version N` 将较早的版本作为下一个版本重新发布。`suspend TOKEN` 停止 `SHADOW` 意图，并可用 `--note` 记录备注；`resume TOKEN` 使其回到 `SHADOW`；`retire TOKEN` 将其永久终止：没有删除操作，已退役的令牌在该租户中不会再被使用。

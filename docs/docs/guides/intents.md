@@ -81,6 +81,8 @@ spec:
     maxActuationsPerDevicePerDay: 4
 ```
 
+The file borrows the layout of a Kubernetes manifest, but it is a dcctl format, not a Kubernetes resource. dcctl sends the intent to the platform, which stores it, so the file is not applied with `kubectl`. The `apiVersion` and `kind` lines identify the file format, so a later format can be told apart.
+
 The file is read strictly. An unknown key, a missing key, a duplicate key, a second document, another `apiVersion` or `kind`, or a spec the platform refuses is rejected before anything is sent. `create` makes a `DRAFT` intent owned by you. `edit` replaces the draft spec only: it reads the intent and names the draft digest it read, so if the draft changed in between, the server answers `CONFLICT`. The command prints that and does not try again; read the intent again and decide. A file whose token, name or description differs from the intent's is rejected.
 
 `publish TOKEN` publishes the draft as a new version and puts the intent in `SHADOW`. Add `--draft-digest` with the digest printed by `get`, `create` or `edit` to publish exactly the draft you read; without it the command reads the intent and publishes the draft held at that moment. `rollback TOKEN --version N` publishes an earlier version again, as the next version. `suspend TOKEN` stops a `SHADOW` intent and records an optional `--note`, `resume TOKEN` returns it to `SHADOW`, and `retire TOKEN` ends it for good: there is no delete, and a retired token is never reused in the tenant.
