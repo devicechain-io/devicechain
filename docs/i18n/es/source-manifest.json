@@ -143,8 +143,8 @@
       "translationSha256": "f6820681c86d5a41ab342180019f511969a3088c0e7543fe8a9cda496f3e1775"
     },
     "deployment/install-terminal-ui.md": {
-      "sourceSha256": "a8e73792f13d5a09f833fada364e3e9897e4d2a8f7c634db0f2122b35517a33a",
-      "translationSha256": "8fb8a2e90ab368d2fa411f8522297d3845c47afa0e921750825b7842132033d5"
+      "sourceSha256": "ebd7d19503366f642834a6d1e7aca018de5874a1b5603f4adcf719b476a406c3",
+      "translationSha256": "e6dbe185288614e2980b72f67e84a90e603892a1cf15fdcfd74b7da2f8631ad6"
     },
     "deployment/kubernetes-operator.md": {
       "sourceSha256": "41f143e4fdb1f2165e790669ac8a59d05fd2275232900ae628409bc3b3eee8da",
