@@ -13,6 +13,7 @@ import (
 
 	"github.com/devicechain-io/dc-device-management/internal/intentseam"
 	"github.com/devicechain-io/dc-microservice/config"
+	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/credential"
 	"github.com/devicechain-io/dc-microservice/entity"
 	"github.com/devicechain-io/dc-microservice/governance"
@@ -706,4 +707,13 @@ type DeviceManagementApi interface {
 	ClaimDevice(ctx context.Context, request *DeviceClaimRequest, now time.Time) (*EntityRelationship, error)
 	CancelDeviceClaim(ctx context.Context, deviceToken string) (bool, error)
 	DeviceClaimByDeviceToken(ctx context.Context, deviceToken string) (*DeviceClaim, error)
+}
+
+// ReplayDeviceIDWatermark includes IDs allocated by in-flight, failed and
+// deleted registrations. The device sequence increments by one with CACHE 1.
+func (api *Api) ReplayDeviceIDWatermark(ctx context.Context) (uint64, error) {
+	var last uint64
+	err := api.RDB.DB(core.WithSystemContext(ctx)).Raw(`SELECT CASE WHEN is_called THEN last_value ELSE 0 END
+		FROM "device-management".devices_id_seq`).Scan(&last).Error
+	return last, err
 }

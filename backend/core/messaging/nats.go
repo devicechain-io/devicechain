@@ -2856,12 +2856,19 @@ func (r *natsReader) ReadMessage(ctx context.Context) (_ Message, err error) {
 					r.dropPending()
 					continue
 				}
-				current, generationErr := r.readStreamGeneration(ctx)
-				if generationErr != nil || !current.Equal(binding.generation) {
-					// Another replica can recreate the durable with the same name.
-					// Discard this ambiguous fetch without acknowledging it.
+				confirmed := confirmRecoveryGeneration(ctx, binding.generation, r.readStreamGeneration, func() {
+					for _, msg := range msgs {
+						_ = msg.InProgress()
+					}
+				})
+				if !confirmed {
+					// The stream or reader term may have ended. An old acknowledgement
+					// must never address a recreated consumer with the same name.
 					r.pending = msgs
-					r.releasePending()
+					r.dropPending()
+					if ctx.Err() != nil {
+						return Message{}, io.EOF
+					}
 					if rebindErr := r.rebindWithBackoff(ctx); rebindErr != nil {
 						return Message{}, io.EOF
 					}

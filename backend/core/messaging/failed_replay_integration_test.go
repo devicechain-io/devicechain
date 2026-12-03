@@ -7,6 +7,7 @@ package messaging
 
 import (
 	"context"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -56,4 +57,38 @@ func TestIntegrationReplayDeliveryChangesGenerationAfterStreamRecreation(t *test
 	require.NotEmpty(t, first)
 	require.NotEmpty(t, second)
 	require.NotEqual(t, first, second)
+}
+
+func TestIntegrationRecoveryMetadataOutageKeepsFirstDelivery(t *testing.T) {
+	manager, cleanup := newTestManager(t)
+	t.Cleanup(cleanup)
+	reader, stream, _ := readerFor(t, manager, streams.InboundEvents)
+	outage := &recoveryMetadataOutage{JetStreamContext: manager.js, stream: stream}
+	outage.failures.Store(2)
+	manager.js = outage
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	subject := ScopedSubject(manager.Microservice.InstanceId, "tenant1", streams.InboundEvents)
+	_, err := manager.js.Publish(subject, []byte("retained"), nats.Context(ctx))
+	require.NoError(t, err)
+	message, err := reader.ReadMessage(ctx)
+	require.NoError(t, err)
+	require.NotEmpty(t, ReplaySource(message, streams.InboundEvents))
+	require.EqualValues(t, 1, message.NumDelivered)
+	require.Zero(t, outage.failures.Load())
+	require.NoError(t, message.Ack())
+}
+
+type recoveryMetadataOutage struct {
+	nats.JetStreamContext
+	stream   string
+	failures atomic.Int32
+}
+
+func (o *recoveryMetadataOutage) StreamInfo(name string, opts ...nats.JSOpt) (*nats.StreamInfo, error) {
+	if name == o.stream && o.failures.Load() > 0 && o.failures.Add(-1) >= 0 {
+		return nil, context.DeadlineExceeded
+	}
+	return o.JetStreamContext.StreamInfo(name, opts...)
 }

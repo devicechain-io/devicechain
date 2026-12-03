@@ -6,6 +6,7 @@ package main
 import (
 	"context"
 	"errors"
+	"math"
 	"os"
 	"path/filepath"
 	"time"
@@ -171,6 +172,16 @@ func newFailedEventsIndexer(reader messaging.MessageReader) *processor.FailedEve
 	return ix
 }
 
+// Kubernetes starts a Recreate Deployment's new replicas only after the
+// previous pods have terminated. The chart supplies this attestation as part
+// of that rollout strategy. A flag change alone cannot establish coverage.
+func requireReplayWriterDrain(ctx context.Context) error {
+	if os.Getenv("DC_REPLAY_WRITER_ROLLOUT") != "Recreate" {
+		return errors.New("failed-event replay requires a Recreate rollout to drain previous event writers")
+	}
+	return ctx.Err()
+}
+
 // Create messaging components used by this microservice.
 func createNatsComponents(nmgr *messaging.NatsManager) error {
 	stop, err := shardgroups.Enable(nmgr)
@@ -178,6 +189,22 @@ func createNatsComponents(nmgr *messaging.NatsManager) error {
 		return err
 	}
 	stopStreamSharding = stop
+	if failedReplay != nil {
+		failedReplay.WritersDrained = requireReplayWriterDrain
+		if err := failedReplay.WritersDrained(context.Background()); err != nil {
+			return err
+		}
+		if err := model.PrepareReplayAltIDKey(context.Background(), Api.RDB); err != nil {
+			return err
+		}
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	floor, hasFloor, err := Api.ReplayIdentityWatermark(ctx)
+	if err != nil {
+		return err
+	}
 	if failedReplay != nil {
 		key := os.Getenv(mscfg.EnvReplayCapabilityKey)
 		if key == "" {
@@ -196,21 +223,33 @@ func createNatsComponents(nmgr *messaging.NatsManager) error {
 			return err
 		}
 		failedReplay.DeviceLock = lifecycleLock.WithLock
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer cancel()
+		if !hasFloor {
+			floor, err = processor.ReplayDeviceIDWatermark(ctx, broker, Microservice.InstanceId)
+			if err == nil {
+				err = Api.RecordReplayIdentityWatermark(ctx, floor)
+			}
+			if err == nil {
+				floor, hasFloor, err = Api.ReplayIdentityWatermark(ctx)
+			}
+			if err != nil || !hasFloor {
+				broker.Close()
+				if err != nil {
+					return err
+				}
+				return errors.New("failed-event replay identity watermark is unavailable")
+			}
+		}
+		failedReplay.IncarnationFloor = floor
 		if err := failedReplay.RecordSourceCoverage(ctx); err != nil {
 			broker.Close()
 			return err
 		}
 		replayBroker = broker
 	}
-	coverageCtx, cancelCoverage := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancelCoverage()
-	coverage, err := processor.NewReplayKeyCoverage(coverageCtx, Api, failedReplay != nil)
-	if err != nil {
-		return err
+	if !hasFloor {
+		floor = math.MaxUint64
 	}
-	keyCoverage := processor.WithReplayKeyCoverage(coverage)
+	keyCoverage := processor.WithReplayIncarnationFloor(floor)
 
 	// Create reader for resolved events (wildcard across tenants).
 	readers, err := shardgroups.NewReaders(nmgr, streams.ResolvedEvents)

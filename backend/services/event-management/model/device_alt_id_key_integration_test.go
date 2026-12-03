@@ -81,6 +81,10 @@ func TestIntegrationReplayAltIdKeyKeepsLegacyAndSeparatesIncarnations(t *testing
 	require.NoError(t, NewReplayGuardsSchema().Migrate(sys))
 	require.NoError(t, NewReplayGuardsSchema().Migrate(sys))
 	require.Error(t, insertAltEvent(sys, "acme", "dev-a", "m1", 2, at))
+	require.NoError(t, PrepareReplayAltIDKey(context.Background(), mgr))
+	firstOID := deviceIndexOID(t, sys, replayAltIDKey.name)
+	require.NoError(t, PrepareReplayAltIDKey(context.Background(), mgr))
+	require.Equal(t, firstOID, deviceIndexOID(t, sys, replayAltIDKey.name))
 
 	insertIncarnation := func(id byte, incarnation int64) error {
 		return sys.Exec(`INSERT INTO "event-management".events

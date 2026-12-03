@@ -75,19 +75,25 @@ func TestReplayPersistenceArchiveRequiresTrackedSource(t *testing.T) {
 }
 
 func TestLiveReplayKeysPreserveUncoveredDeliveries(t *testing.T) {
+	for _, useAltID := range []bool{false, true} {
+		t.Run(strconv.FormatBool(useAltID), func(t *testing.T) {
+			testLiveReplayKeysPreserveUncoveredDeliveries(t, useAltID)
+		})
+	}
+}
+
+func testLiveReplayKeysPreserveUncoveredDeliveries(t *testing.T, useAltID bool) {
 	worker, db, _ := newFencedPersistenceWorker(t)
 	api := worker.Api.(*model.Api)
 	require.NoError(t, db.AutoMigrate(&model.ReplayCutoff{}, &model.ReplayReceipt{}))
 	ctx := core.WithTenant(context.Background(), "acme")
-	event := batchEvent(1, false, batchT0)
+	event := batchEvent(1, useAltID, batchT0)
 	_, err := worker.PersistEvent(ctx, event)
 	require.NoError(t, err)
 
 	direct := resolvedevent.PrincipalKind_DEVICE_DIRECT
 	event.DeviceIncarnation, event.SenderPrincipalKind, event.RecoverySource = 7, &direct, "inbound-events:1:2:0"
-	coverage, err := NewReplayKeyCoverage(ctx, api, false)
-	require.NoError(t, err)
-	worker.incarnationCoverage = coverage
+	worker.incarnationFloor = 7
 	_, err = worker.PersistEvent(ctx, event)
 	require.NoError(t, err)
 	require.EqualValues(t, 1, tenantEvents(t, db, "acme"), "a mixed-version redelivery must keep its event key")
@@ -95,12 +101,52 @@ func TestLiveReplayKeysPreserveUncoveredDeliveries(t *testing.T) {
 	require.NoError(t, api.RecordReplayCutoff(ctx, model.ReplayCutoff{
 		Route: "inbound-events", Generation: 1, LastSequence: 2,
 	}))
-	worker.incarnationCoverage, err = NewReplayKeyCoverage(ctx, api, false)
+	resend := batchEvent(1, useAltID, batchT0)
+	if useAltID {
+		resend = batchEvent(2, true, batchT0)
+		resend.AltId, resend.OccurredTime, resend.SourceDeviceToken = event.AltId, event.OccurredTime, event.SourceDeviceToken
+	}
+	resend.DeviceIncarnation, resend.SenderPrincipalKind, resend.RecoverySource = 7, &direct, "inbound-events:1:3:0"
+	_, err = worker.PersistEvent(ctx, resend)
 	require.NoError(t, err)
-	event.DeviceIncarnation, event.RecoverySource = 8, "inbound-events:1:3:0"
+	require.EqualValues(t, 1, tenantEvents(t, db, "acme"), "a same-device resend keeps its deduplication across activation")
+
+	event.DeviceIncarnation, event.RecoverySource = 8, "inbound-events:1:4:0"
 	_, err = worker.PersistEvent(ctx, event)
 	require.NoError(t, err)
 	require.EqualValues(t, 2, tenantEvents(t, db, "acme"), "a certified successor uses its own key")
+}
+
+func TestReplayCoverageWaitsForOldWriters(t *testing.T) {
+	api := newFailedStore(t).Api
+	require.NoError(t, api.RDB.Database.AutoMigrate(&model.ReplayCutoff{}))
+	ctx := context.Background()
+	drained := false
+	headsRead := 0
+	replay := FailedReplay{
+		API: api,
+		WritersDrained: func(context.Context) error {
+			if !drained {
+				return errors.New("old persistence writer is still draining")
+			}
+			return nil
+		},
+		SourceHeads: func(context.Context) ([]messaging.ReplaySourceHead, error) {
+			headsRead++
+			return []messaging.ReplaySourceHead{{Route: "inbound-events", Generation: 1, LastSequence: 10}}, nil
+		},
+	}
+	require.ErrorContains(t, replay.RecordSourceCoverage(ctx), "old persistence writer")
+	require.Zero(t, headsRead)
+	covered, err := api.ReplaySourceCovered(ctx, "inbound-events", 1, 11)
+	require.NoError(t, err)
+	require.False(t, covered)
+
+	drained = true
+	require.NoError(t, replay.RecordSourceCoverage(ctx))
+	covered, err = api.ReplaySourceCovered(ctx, "inbound-events", 1, 11)
+	require.NoError(t, err)
+	require.True(t, covered)
 }
 
 func TestReplayEventIdentityIncludesDeviceIncarnation(t *testing.T) {
@@ -397,6 +443,13 @@ func TestReplayAdmissionLimitsEmptyJobsAndPreviews(t *testing.T) {
 			var jobs int64
 			require.NoError(t, api.RDB.DB(ctx).Model(&model.ReplayJob{}).Count(&jobs).Error)
 			require.Zero(t, jobs, "empty requests never create replay jobs")
+			var budgets int64
+			require.NoError(t, api.RDB.DB(ctx).Model(&model.ReplayBudget{}).Count(&budgets).Error)
+			if tc.dryRun {
+				require.Zero(t, budgets, "preview must not create or update replay budget rows")
+			} else {
+				require.EqualValues(t, 1, budgets)
+			}
 		})
 	}
 }

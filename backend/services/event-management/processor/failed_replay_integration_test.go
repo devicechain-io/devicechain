@@ -165,6 +165,7 @@ func TestIntegrationReplayArchiveHoleLegacyAndRecreatedDevice(t *testing.T) {
 	eligible, legacy := appendFailure(p), appendFailure(nil)
 	current := uint64(7)
 	replay := FailedReplay{API: api, Instance: "inst",
+		WritersDrained: func(context.Context) error { return nil },
 		SourceHeads: func(context.Context) ([]messaging.ReplaySourceHead, error) {
 			return []messaging.ReplaySourceHead{{Route: streams.InboundEvents, Generation: 1, LastSequence: 1}}, nil
 		},
@@ -280,6 +281,7 @@ func TestIntegrationReplayCannotRecoverAcrossUntrackedDelivery(t *testing.T) {
 	indexProvenance(&row, provenance, tenant)
 	replay := FailedReplay{
 		API: api, Instance: "inst",
+		WritersDrained: func(context.Context) error { return nil },
 		SourceHeads: func(ctx context.Context) ([]messaging.ReplaySourceHead, error) {
 			info, err := js.StreamInfo(stream.Config.Name, nats.Context(ctx))
 			if err != nil {

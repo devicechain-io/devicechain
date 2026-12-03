@@ -76,7 +76,7 @@ dcctl events failed replay -t acme --email ops@example.com --password "$DC_PASSW
   --reason decode-failed --device sensor-17 --since 6h --dry-run
 ```
 
-移除 `--dry-run` 即可提交恢复任务。所有选择条件取交集。可以使用 `dcctl events failed -o json` 输出的不透明失败记录 ID，重复指定 `--id`，也可以用 `--source-area` 指定写入记录的服务。每个 GraphQL 请求合计最多检查 100 个候选项。每个租户每秒可提交一次预览或重放请求，突发上限为 10 次。只有筛选结果包含待处理项时，服务才会创建任务。后台进程每秒最多为每个租户尝试 10 次，突发上限也为 10 次。恢复读数使用单独的配额，并遵循租户当前生效的摄入速率。
+移除 `--dry-run` 即可提交恢复任务。所有选择条件取交集。可以使用 `dcctl events failed -o json` 输出的不透明失败记录 ID，重复指定 `--id`，也可以用 `--source-area` 指定写入记录的服务。每个 GraphQL 请求合计最多检查 100 个候选项。每个租户在整个服务中每秒可提交一次恢复请求，突发上限为 10 次。每个服务副本为只读预览提供相同的额度。只有筛选结果包含待处理项时，服务才会创建任务。后台进程每秒最多为每个租户尝试 10 次，突发上限也为 10 次。恢复读数使用独立配额，由摄入配置及租户覆盖值决定。重放和实时摄入的合计速率可能超过该限制，实时摄入也可能因资源争用单独降速。
 
 重放要求设备通过自身凭据直接认证，并且提交时同一设备实例仍处于启用状态。如果消息代理或传输层的断言只包含设备令牌，系统会返回 `BROKER_ASSERTED`。已进入队列的消息可能在原设备删除后仍然存在，而该令牌可能已被重用。收到此代码或遇到认证、委托失败时，请让发送方重新发送。重放只恢复事件历史，不触发实时状态更新或自动化。
 
@@ -87,7 +87,7 @@ dcctl events failed replay -t acme --email ops@example.com --password "$DC_PASSW
 
 服务会记录提交者、选择条件以及各项结果。CLI 会显示任务 ID 和请求 ID。中断后，使用相同条件和 `--request-id` 重新运行命令即可找回原任务。需要复用请求 ID 时，请使用绝对时间。
 
-所有解析和持久化 Pod 都运行支持源事件跟踪的版本，且消息代理的过渡共享账号已停用后，实例运维人员可通过 `instance.config.infrastructure.messaging.failedEventReplay` 启用重放。系统会为源流的每一代记录消息代理的当前位置作为分界点。只有晚于该分界点、且在最近 31 天内记录的失败才符合条件。重新创建源流后，系统会记录新的分界点。正常摄取过程中，位于分界点或更早的重投递事件会沿用原有事件键。重放要求消息代理的锁有效期至少为 30 秒。更新基础设施时应用此更改，以便消息代理向专用重放账号授予权限。如果使用外部消息代理，请用 `dcctl broker permissions --instance-id acme --failed-event-replay` 生成权限配置。
+所有解析和持久化 Pod 都运行支持源事件跟踪的版本，且消息代理的过渡共享账号已停用后，实例运维人员可通过 `instance.config.infrastructure.messaging.failedEventReplay` 启用重放。系统会为源流的每一代记录消息代理的当前位置作为分界点。只有晚于该分界点、且在最近 31 天内记录的失败才符合条件。重新创建源流后，系统会记录新的分界点。首次启用时已注册的设备会保留各自的事件键。新注册的直连设备使用包含设备实例的键，因此替换设备可以复用旧设备的令牌和备用标识符。启用预览功能后，Chart 对 event-management 和 device-management 使用 Recreate 更新策略。停用预览功能时，请先让运行重放的 event-management 副本退出，再更新 device-management 并关闭预览功能。重放要求消息代理的锁有效期至少为 30 秒。更新基础设施时应用此更改，以便消息代理向专用重放账号授予权限。如果使用外部消息代理，请用 `dcctl broker permissions --instance-id acme --failed-event-replay` 生成权限配置。
 
 ## 相关内容 {#related}
 

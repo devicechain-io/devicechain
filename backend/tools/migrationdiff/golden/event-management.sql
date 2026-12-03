@@ -336,7 +336,7 @@ CREATE TABLE "event-management".tenant_usage_state (
  scan_floor timestamp with time zone,
  updated_at timestamp with time zone NOT NULL
 );
-CREATE UNIQUE INDEX idx_events_incarnation_alt_id ON "event-management".events USING btree (tenant_id, device_token, device_incarnation, alt_id, occurred_time) WHERE (alt_id IS NOT NULL);
+CREATE UNIQUE INDEX idx_events_tenant_device_alt_id ON "event-management".events USING btree (tenant_id, device_token, alt_id, occurred_time) WHERE (alt_id IS NOT NULL);
 CREATE UNIQUE INDEX uix_calculated_backfills_tenant_active ON "event-management".calculated_backfills USING btree (tenant_id) WHERE (status = ANY (ARRAY['QUEUED'::text, 'RUNNING'::text]));
 CREATE UNIQUE INDEX uix_calculated_backfills_tenant_token ON "event-management".calculated_backfills USING btree (tenant_id, token);
 CREATE UNIQUE INDEX uq_alert_events_idem ON "event-management".alert_events USING btree (tenant_id, occurred_time, payload_id);

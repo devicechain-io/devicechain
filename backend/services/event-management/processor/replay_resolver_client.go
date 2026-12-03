@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strconv"
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/core"
@@ -43,4 +44,16 @@ func ReplayResolver(manager *messaging.NatsManager, instance, key string) func(c
 		result.Resolved = response.Data
 		return result, err
 	}
+}
+
+// ReplayDeviceIDWatermark is read through the dedicated replay connection
+// before event-management starts consuming resolved events.
+func ReplayDeviceIDWatermark(ctx context.Context, manager *messaging.NatsManager, instance string) (uint64, error) {
+	msg := nats.NewMsg(messaging.ReplayResolveSubject(instance))
+	msg.Header.Set(messaging.HeaderReplayWatermark, "request")
+	reply, err := manager.Conn().RequestMsgWithContext(ctx, msg)
+	if err != nil {
+		return 0, err
+	}
+	return strconv.ParseUint(reply.Header.Get(messaging.HeaderReplayWatermark), 10, 63)
 }

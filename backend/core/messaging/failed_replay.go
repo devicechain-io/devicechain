@@ -26,8 +26,9 @@ import (
 const ReplaySourceMaxResidence = (MaxDeliver + 2) * streamMaxAge
 
 const (
-	HeaderReplaySource = "Dc-Recovery-Source"
-	HeaderReplayMeta   = "Dc-Recovery-Meta"
+	HeaderReplaySource    = "Dc-Recovery-Source"
+	HeaderReplayMeta      = "Dc-Recovery-Meta"
+	HeaderReplayWatermark = "Dc-Recovery-Device-Watermark"
 )
 
 func ReplayResolveSubject(instance string) string { return instance + ".internal.event-replay.resolve" }
@@ -141,6 +142,29 @@ func (r *natsReader) readStreamGeneration(ctx context.Context) (time.Time, error
 		return time.Time{}, errors.New("broker did not supply a stream generation")
 	}
 	return info.Created, nil
+}
+
+// confirmRecoveryGeneration keeps a successfully fetched batch in flight while
+// its metadata lookup is unavailable. No source gets authority until a fresh
+// broker observation agrees with the generation captured at bind time.
+func confirmRecoveryGeneration(ctx context.Context, generation time.Time,
+	read func(context.Context) (time.Time, error), progress func()) bool {
+	for ctx.Err() == nil {
+		current, err := read(ctx)
+		if err == nil {
+			return current.Equal(generation)
+		}
+		if errors.Is(err, nats.ErrStreamNotFound) || ctx.Err() != nil {
+			return false
+		}
+		progress()
+		select {
+		case <-ctx.Done():
+			return false
+		case <-time.After(100 * time.Millisecond):
+		}
+	}
+	return false
 }
 
 // ReplaySource binds a source's original sequence and member to its stream generation.

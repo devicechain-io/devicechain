@@ -664,16 +664,27 @@ func createInboundReaders(nmgr *messaging.NatsManager) error {
 	return nil
 }
 
-func createNatsComponents(nmgr *messaging.NatsManager) error {
-	lifecycleLock, err := nmgr.NewDistributedLock(30 * time.Second)
+func installReplayLifecycleFence(api *model.Api, enabled bool, open func() (*messaging.DistributedLock, error)) error {
+	if !enabled {
+		return nil
+	}
+	lifecycleLock, err := open()
 	if err != nil {
 		return err
 	}
-	Api.SetReplayDeviceLock(func(ctx context.Context, key string, run func(context.Context) error) error {
+	api.SetReplayDeviceLock(func(ctx context.Context, key string, run func(context.Context) error) error {
 		work, cancel := context.WithTimeout(ctx, 20*time.Second)
 		defer cancel()
 		return lifecycleLock.WithLock(work, key, run)
 	})
+	return nil
+}
+
+func createNatsComponents(nmgr *messaging.NatsManager) error {
+	replayEnabled := Microservice.InstanceConfiguration.Infrastructure.Messaging.FailedEventReplay
+	if err := installReplayLifecycleFence(Api, replayEnabled, nmgr.NewReplayDeviceFence); err != nil {
+		return err
+	}
 	// Create the readers for inbound events (wildcard across tenants).
 	if err := createInboundReaders(nmgr); err != nil {
 		return err
@@ -815,7 +826,7 @@ func createNatsComponents(nmgr *messaging.NatsManager) error {
 		if err != nil {
 			return err
 		}
-		if err := processor.ServeFailedReplay(broker.Conn(), Microservice.InstanceId, resolver, broker.ReadFailedArchive, key); err != nil {
+		if err := processor.ServeFailedReplay(broker.Conn(), Microservice.InstanceId, resolver, broker.ReadFailedArchive, key, Api.ReplayDeviceIDWatermark); err != nil {
 			broker.Close()
 			return err
 		}

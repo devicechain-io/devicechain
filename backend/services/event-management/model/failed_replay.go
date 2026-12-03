@@ -398,3 +398,17 @@ func (api *Api) ReplayEventExists(ctx context.Context, tx *gorm.DB, parent *Even
 	}})
 	return err == nil && matches[0], err
 }
+
+// The activation watermark occupies an instance-scoped row outside the broker
+// route namespace. IDs already allocated when Preview starts keep legacy keys
+// forever, including across a later flag change or stream recreation.
+const replayDeviceSequence = "device-incarnation"
+
+func (api *Api) RecordReplayIdentityWatermark(ctx context.Context, last uint64) error {
+	return api.RecordReplayCutoff(ctx, ReplayCutoff{Route: replayDeviceSequence, Generation: 1, LastSequence: last})
+}
+
+func (api *Api) ReplayIdentityWatermark(ctx context.Context) (uint64, bool, error) {
+	marker, found, err := api.ReplayCutoff(ctx, replayDeviceSequence, 1)
+	return marker.LastSequence, found, err
+}

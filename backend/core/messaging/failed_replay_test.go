@@ -4,6 +4,7 @@
 package messaging
 
 import (
+	"context"
 	"crypto/sha256"
 	"testing"
 	"time"
@@ -57,4 +58,23 @@ func TestRecoverySourceSurvivesAnEnvelopeSplitAndNamesItsGeneration(t *testing.T
 	require.Empty(t, ReplaySource(copy, streams.InboundEvents))
 	original.StreamGeneration = gen.Add(time.Second)
 	require.NotEqual(t, source, ReplaySource(original, streams.InboundEvents))
+}
+
+func TestRecoveryBatchSurvivesTemporaryMetadataFailure(t *testing.T) {
+	generation := time.Unix(13, 0)
+	for _, observed := range []time.Time{generation, generation.Add(time.Second)} {
+		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+		calls, progress := 0, 0
+		ok := confirmRecoveryGeneration(ctx, generation, func(context.Context) (time.Time, error) {
+			calls++
+			if calls == 1 {
+				return time.Time{}, context.DeadlineExceeded
+			}
+			return observed, nil
+		}, func() { progress++ })
+		cancel()
+		require.Equal(t, observed == generation, ok)
+		require.Equal(t, 2, calls)
+		require.Equal(t, 1, progress, "the fetched batch keeps its delivery while metadata recovers")
+	}
 }

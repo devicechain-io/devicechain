@@ -30,7 +30,7 @@ type EventPersistenceWorker struct {
 	Unpersisted <-chan messaging.Message
 	Invalid     func(error, messaging.Message)
 
-	incarnationCoverage func(context.Context, string) (bool, error)
+	incarnationFloor uint64
 	// Failed records a terminal failure; dedupID is the failed-events record's broker dedup id
 	// ("" for none: a legacy message), which names an envelope member so a whole-envelope
 	// redelivery does not record the same member twice.
@@ -434,24 +434,14 @@ func (ep *EventPersistenceWorker) baseEvent(ctx context.Context, event resolvede
 		ProcessedTime: event.ProcessedTime,
 		EventType:     event.EventType,
 	}
-	// Only a tracked credential-authenticated source can use an incarnation
-	// in the stored key. Legacy and transport-asserted events keep their keys.
-	if event.RecoverySource != "" && event.SenderPrincipalKind != nil &&
+	// Identity follows the authenticated sender's allocation at activation.
+	// Source coverage can advance independently as broker streams are recreated.
+	if event.DeviceIncarnation > ep.incarnationFloor && event.SenderPrincipalKind != nil &&
 		*event.SenderPrincipalKind == resolvedevent.PrincipalKind_DEVICE_DIRECT {
-		covered := true
-		if ep.incarnationCoverage != nil {
-			var err error
-			covered, err = ep.incarnationCoverage(ctx, event.RecoverySource)
-			if err != nil {
-				return model.Event{}, err
-			}
+		if event.DeviceIncarnation > math.MaxInt64 {
+			return model.Event{}, fmt.Errorf("%w: device incarnation exceeds bigint", ErrDeterministic)
 		}
-		if covered {
-			if event.DeviceIncarnation > math.MaxInt64 {
-				return model.Event{}, fmt.Errorf("%w: device incarnation exceeds bigint", ErrDeterministic)
-			}
-			pevent.DeviceIncarnation = event.DeviceIncarnation
-		}
+		pevent.DeviceIncarnation = event.DeviceIncarnation
 	}
 	// Give the event an identity of its own, derived from its content, BEFORE anything is
 	// written — the base event, its payload rows and its anchors all key off it, so it has

@@ -7,7 +7,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"errors"
-	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/devicechain-io/dc-event-management/model"
@@ -30,14 +30,18 @@ type ReplaySelection struct {
 }
 
 type FailedReplay struct {
-	API         *model.Api
-	Instance    string
-	Read        func(context.Context, uint64) (messaging.StoredMessage, error)
-	Resolve     func(context.Context, resolvedevent.ReplayResolveRequest) (resolvedevent.ReplayResolveResponse, error)
-	Inactive    func(string) bool
-	Ceiling     core.TenantCeilingResolver
-	SourceHeads func(context.Context) ([]messaging.ReplaySourceHead, error)
-	DeviceLock  func(context.Context, string, func(context.Context) error) error
+	API              *model.Api
+	Instance         string
+	Read             func(context.Context, uint64) (messaging.StoredMessage, error)
+	Resolve          func(context.Context, resolvedevent.ReplayResolveRequest) (resolvedevent.ReplayResolveResponse, error)
+	Inactive         func(string) bool
+	Ceiling          core.TenantCeilingResolver
+	SourceHeads      func(context.Context) ([]messaging.ReplaySourceHead, error)
+	WritersDrained   func(context.Context) error
+	IncarnationFloor uint64
+	DeviceLock       func(context.Context, string, func(context.Context) error) error
+
+	previewAdmission atomic.Pointer[core.TenantRateLimiter]
 }
 
 func replayDeviceVerdict(p *resolvedevent.PFailureProvenance, current resolvedevent.ReplayDevice) resolvedevent.ReplayReason {
@@ -53,44 +57,13 @@ func replayArchivePosition(row model.FailedEventRecord, subject string, archive 
 		archive.Time.UnixMicro() == row.OccurredTime.UnixMicro()
 }
 
-// NewReplayKeyCoverage keeps the live writer on legacy keys for deliveries that
-// can predate durable source tracking. A recorded cutoff is immutable, so the
-// hot path can use a snapshot even when Preview is disabled after activation.
-func NewReplayKeyCoverage(ctx context.Context, api *model.Api, preview bool) (func(context.Context, string) (bool, error), error) {
-	cutoffs, err := api.ReplayCutoffs(ctx)
-	if err != nil {
-		return nil, err
-	}
-	type stream struct {
-		route      string
-		generation int64
-	}
-	var known sync.Map
-	for _, cutoff := range cutoffs {
-		known.Store(stream{cutoff.Route, cutoff.Generation}, cutoff.LastSequence)
-	}
-	return func(ctx context.Context, source string) (bool, error) {
-		route, generation, sequence, ok := messaging.ReplaySourcePosition(source)
-		if !ok {
-			return false, nil
-		}
-		key := stream{route, generation}
-		if last, found := known.Load(key); found {
-			return sequence > last.(uint64), nil
-		}
-		if !preview {
-			return false, nil
-		}
-		cutoff, found, err := api.ReplayCutoff(ctx, route, generation)
-		if !found || err != nil {
-			return false, err
-		}
-		known.Store(key, cutoff.LastSequence)
-		return sequence > cutoff.LastSequence, nil
-	}, nil
-}
-
 func (r *FailedReplay) RecordSourceCoverage(ctx context.Context) error {
+	if r.WritersDrained == nil {
+		return errors.New("failed-event replay requires proof that previous writers have drained")
+	}
+	if err := r.WritersDrained(ctx); err != nil {
+		return err
+	}
 	heads, err := r.SourceHeads(ctx)
 	if err != nil {
 		return err
@@ -113,6 +86,24 @@ func (r *FailedReplay) sourceCovered(ctx context.Context, source string) (bool, 
 	return r.API.ReplaySourceCovered(ctx, route, generation, sequence)
 }
 
+// Previews can inspect the archive and its journal without leaving database
+// writes. Each replica meters its own preview workload.
+func (r *FailedReplay) admitPreview(ctx context.Context) error {
+	tenant, ok := core.TenantFromContext(ctx)
+	if !ok {
+		return core.ErrNoTenant
+	}
+	limiter := r.previewAdmission.Load()
+	if limiter == nil {
+		r.previewAdmission.CompareAndSwap(nil, core.NewTenantRateLimiter(core.StaticCeiling(1, 10)))
+		limiter = r.previewAdmission.Load()
+	}
+	if !limiter.Allow(tenant) {
+		return model.ErrReplayAdmissionLimited
+	}
+	return nil
+}
+
 func (r *FailedReplay) Submit(ctx context.Context, selection ReplaySelection, job model.ReplayJob, dryRun bool) (*model.ReplayJob, []model.ReplayItem, error) {
 	if !dryRun {
 		prior, items, err := r.API.ReplayStatusByRequest(ctx, job.RequestID, job.Selectors)
@@ -120,7 +111,11 @@ func (r *FailedReplay) Submit(ctx context.Context, selection ReplaySelection, jo
 			return prior, items, err
 		}
 	}
-	if err := r.API.DebitReplayAdmission(ctx); err != nil {
+	if dryRun {
+		if err := r.admitPreview(ctx); err != nil {
+			return nil, nil, err
+		}
+	} else if err := r.API.DebitReplayAdmission(ctx); err != nil {
 		return nil, nil, err
 	}
 	ids := selection.IDs
@@ -342,7 +337,7 @@ func (r *FailedReplay) prepare(ctx context.Context, row model.FailedEventRecord,
 			return finish(model.ReplayDuplicate, "RECOVERY_RECEIPT")
 		}
 	}
-	worker := EventPersistenceWorker{Api: r.API}
+	worker := EventPersistenceWorker{Api: r.API, incarnationFloor: r.IncarnationFloor}
 	parent, err := worker.baseEvent(ctx, *event)
 	if err == nil {
 		var exists bool
@@ -524,7 +519,7 @@ func (r *FailedReplay) commitItem(ctx context.Context, tenant string, item model
 }
 
 func (r *FailedReplay) commitFencedItem(ctx context.Context, tenant string, item model.ReplayItem, event *resolvedevent.ResolvedEvent, record *model.FailedEventRecord) error {
-	worker := EventPersistenceWorker{Api: r.API}
+	worker := EventPersistenceWorker{Api: r.API, incarnationFloor: r.IncarnationFloor}
 	var writeErr error
 	err := r.API.PersistInTx(ctx, func(tx *gorm.DB) error {
 		if event != nil {
