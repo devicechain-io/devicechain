@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/intent"
+	"gorm.io/gorm"
 )
 
 // Test access to the seam's budgets and builders. Production code cannot reach any of it.
@@ -46,7 +47,7 @@ func Unbound(s *Seam) {
 func LiftTotalLimit(s *Seam) { s.all = make(chan struct{}, 1<<12) }
 
 func lowered(tenant, source string) (*frozenTarget, error) {
-	frag, args, err := lowerFrozen(tenant, source)
+	frag, args, err := lowerFrozen(tenant, source, true)
 	if err != nil {
 		return nil, err
 	}
@@ -106,3 +107,9 @@ func SetMaxMembers(s *Seam, n int) { s.maxMembers = n }
 
 // MaxMembers reports the bound.
 func MaxMembers(s *Seam) int { return s.maxMembers }
+
+// IntersectOnSnapshot exercises the production target resolution and count on
+// portable fixtures; PostgreSQL integration tests own the transaction budgets.
+func IntersectOnSnapshot(tx *gorm.DB, tenant string, a, b Target) (*IntersectAnswer, error) {
+	return intersectTargets(tx, tenant, a, b)
+}

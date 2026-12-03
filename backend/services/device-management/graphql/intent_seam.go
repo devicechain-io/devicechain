@@ -120,6 +120,21 @@ func (r *GroupTargetsIntersectionResolver) Intersects() *bool {
 	return &v
 }
 
+func (r *GroupTargetsIntersectionResolver) OverlapCount() *int32 {
+	if r.M.Rejected {
+		return nil
+	}
+	v := int32(r.M.OverlapCount)
+	return &v
+}
+
+func (r *GroupTargetsIntersectionResolver) OverlapCountCapped() *bool {
+	if r.M.Rejected {
+		return nil
+	}
+	return &r.M.OverlapCountCapped
+}
+
 type BulkChangeGranteeStandingResolver struct{ Qualifies_ *bool }
 
 func (r *BulkChangeGranteeStandingResolver) Qualifies() *bool { return r.Qualifies_ }

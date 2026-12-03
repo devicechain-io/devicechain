@@ -256,8 +256,8 @@ var rawSQLAllowList = []siteEntry{
 		Why: "the intent observation seam's hand-written statement (internal/intentseam). Every reference to a device-management table in it names its own tenant_id = ? bound to the caller's tenant (core.TenantFromContext, refused with ErrNoTenant before any SQL) and its own deleted_at IS NULL; the outer devices row is scoped in the text and the lowered selector fragment is AND-ed inside it; every other table is a LEFT JOIN with its predicates in ON. TestSeamSQLNamesItsTenantOnEveryTable checks those rules on the built text, binding included, and TestTheSeamSQLCheckCanFail plants each violation. Read-only (a READ ONLY transaction): one keyset page of the rows the digest covers, from the same builder",
 	},
 	{
-		Path: "backend/services/device-management/internal/intentseam/target.go", Func: "Seam.Intersect", Count: 1,
-		Why: "the intent observation seam's hand-written statement (internal/intentseam). Every reference to a device-management table in it names its own tenant_id = ? bound to the caller's tenant (core.TenantFromContext, refused with ErrNoTenant before any SQL) and its own deleted_at IS NULL; the outer devices row is scoped in the text and the lowered selector fragment is AND-ed inside it; every other table is a LEFT JOIN with its predicates in ON. TestSeamSQLNamesItsTenantOnEveryTable checks those rules on the built text, binding included, and TestTheSeamSQLCheckCanFail plants each violation. Read-only (a READ ONLY transaction): whether one live device satisfies two frozen selectors",
+		Path: "backend/services/device-management/internal/intentseam/target.go", Func: "intersectTargets", Count: 1,
+		Why: "the intent observation seam's hand-written statement (internal/intentseam). Every reference to a device-management table in it names its own tenant_id = ? bound to the caller's tenant (core.TenantFromContext, refused with ErrNoTenant before any SQL) and its own deleted_at IS NULL; the outer devices row is scoped in the text and the lowered selector fragment is AND-ed inside it; every other table is a LEFT JOIN with its predicates in ON. TestSeamSQLNamesItsTenantOnEveryTable checks those rules on the built text, binding included, and TestTheSeamSQLCheckCanFail plants each violation. Read-only (a READ ONLY transaction): whether one live device satisfies two frozen selectors, and how many do up to MaxOverlapCount",
 	},
 	{
 		Path: "backend/services/device-management/model/api_attribute_owner.go", Func: "lockDeviceAttributes", Count: 1,
@@ -423,11 +423,6 @@ var rawJoinAllowList = []siteEntry{
 	},
 	{
 		Path: "backend/services/device-management/model/api_group_members.go", Func: "Api.IsGroupMember", Count: 1,
-		Why: "joins entity_relationship_types by the relationship's type id, a key written under a " +
-			"tenant-scoped write that resolves the type by token in the same tenant",
-	},
-	{
-		Path: "backend/services/device-management/model/api_group_targets.go", Func: "Api.staticDeviceTargets", Count: 1,
 		Why: "joins entity_relationship_types by the relationship's type id, a key written under a " +
 			"tenant-scoped write that resolves the type by token in the same tenant",
 	},

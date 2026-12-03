@@ -209,6 +209,7 @@ const sidebars: SidebarsConfig = {
             'guides/sending-commands',
             'guides/commanding-a-fleet',
             'guides/bulk-changes',
+            'guides/control-holds',
             'guides/scheduling-a-fleet',
             'guides/maintenance-windows',
             'guides/alarm-maintenance',

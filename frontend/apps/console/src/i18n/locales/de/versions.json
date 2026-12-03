@@ -1,0 +1,17 @@
+{
+  "activeBadge": "aktiv",
+  "activeLabel": "Aktive Version:",
+  "colBy": "Von",
+  "colPublished": "Veröffentlicht",
+  "colVersion": "Version",
+  "descHint": "Optionale Hinweise zu dieser Version.",
+  "empty": "Noch keine Versionen veröffentlicht.",
+  "labelFieldLabel": "Bezeichnung",
+  "labelHint": "Optional, z. B. ein Versionsname.",
+  "labelPlaceholder": "v1.0",
+  "loading": "Versionen werden geladen…",
+  "publishButton": "Veröffentlichen",
+  "publishedToast": "Version {{version}} veröffentlicht",
+  "rollbackButton": "Rollback",
+  "rolledBackToast": "Auf Version {{version}} zurückgesetzt"
+}

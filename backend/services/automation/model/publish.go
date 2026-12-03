@@ -6,6 +6,7 @@ package model
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 
 	"github.com/devicechain-io/dc-microservice/intent"
@@ -256,8 +257,13 @@ func observeTarget(ctx context.Context, spec intent.Spec, selfID int64, candidat
 			return &answer, err
 		}
 		if overlaps {
-			e := refuse(CodeOverlappingIntent, "intent %s on the same key and class already targets a device of this group version", c.token)
+			e := &Error{Code: CodeOverlappingIntent}
 			e.OtherIntentToken = c.token
+			if ia.OverlapCount != nil && *ia.OverlapCount > 0 && ia.OverlapCountCapped != nil {
+				e.OverlapCount = ia.OverlapCount
+				e.OverlapCountCapped = *ia.OverlapCountCapped
+			}
+			e.Message = fmt.Sprintf("intent %s on the same key and class overlaps this target; desired-record overlap size: %s devices", c.token, e.overlapSize())
 			return &answer, e
 		}
 	}

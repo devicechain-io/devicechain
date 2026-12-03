@@ -65,12 +65,17 @@ var sixSeamQueries = map[string]string{
 
 func TestEverySeamDocumentValidatesAgainstDeviceManagementsTenantSchema(t *testing.T) {
 	docs := Documents()
-	// There are six seam fields and two documents for the digest field.
+	// Exactly the six seam queries are registered, each under its own operation, plus the bounded
+	// digest and the legacy intersection (the same field and operation, distinct text): a loop over a
+	// registry that lost one would validate what is left and pass.
 	registered := map[string]string{}
+	byText := map[string]bool{}
 	for _, d := range docs {
 		registered[d.Field] = d.Op
+		byText[d.Text] = true
 	}
-	require.Len(t, docs, 7)
+	require.Len(t, docs, 8, "six seam queries plus the bounded digest and the legacy intersection")
+	require.Len(t, byText, len(docs), "every registered document has distinct text")
 	require.Equal(t, sixSeamQueries, registered)
 	require.ElementsMatch(t, Ops, []string{OpDigest, OpIntersect, OpPage, OpPreview, OpStanding, OpReadiness},
 		"every operation has a document, and every document an operation")

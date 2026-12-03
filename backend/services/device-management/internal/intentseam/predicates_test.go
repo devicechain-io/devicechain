@@ -92,6 +92,21 @@ var seamSelectors = []string{
 	`attr["zone"] == "quay" || (attr["power"] <= 2 && !("retired" in attr))`,
 }
 
+// The seam must opt into the Postgres digest access path and keep the exact
+// residual: matching digests alone must never decide membership.
+func TestSeamEqualityUsesValueDigest(t *testing.T) {
+	q, args, err := intentseam.PageSQL("tenant-a", "dim", `attr["zone"] == "quay"`, 0, 1000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(q, "md5(ea.value)::uuid = md5(CAST(? AS text))::uuid AND ea.value = ?") {
+		t.Fatalf("page equality must use the digest and exact value: %s", q)
+	}
+	if strings.Count(q, "?") != len(args) {
+		t.Fatalf("%d placeholders for %d args", strings.Count(q, "?"), len(args))
+	}
+}
+
 func TestSeamSQLNamesItsTenantOnEveryTable(t *testing.T) {
 	const tenant = "tenant-a"
 	statements := map[string]func(string) (string, []any, error){

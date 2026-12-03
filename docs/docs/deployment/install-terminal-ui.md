@@ -122,6 +122,9 @@ The read-only checks, streaming in as they run. Every check reads as a word: `PA
 `FAIL`, `UNKNOWN`, `NOT NEEDED`, `NOT CHECKED` or `INFO`. Move to a check with the arrow keys to
 see its fix.
 
+When preflight finishes with warnings and all checks are non-blocking, **Recheck** has action
+focus and the first `WARN` row is selected, with any suggested fix visible.
+
 - **Recheck** runs the checks again after you have fixed something.
 - **Switch to Compact** (or back to Standard) shows what the change means, then runs every check
   again for the new footprint.
@@ -189,6 +192,9 @@ the non-interactive `dcctl install` command, with `--yes`, that reproduces this 
 credential such as an alert webhook appears in it only as a placeholder, and the command is
 then marked as a template.
 
+The **Warnings** list calls out plan settings such as disabled database backups. The **Preflight**
+line below it repeats the check tally from Preflight and Cluster choices for the same plan.
+
 ![The review screen for an existing cluster: the plan, two warnings, and an equivalent command marked as a template, in which the alert webhook reads "&lt;redacted: supply privately&gt;".](/img/install-terminal-ui/review-template.svg)
 
 The equivalent command is quoted for the shell you are in: PowerShell on Windows, a POSIX shell
@@ -216,8 +222,10 @@ never an estimate of the time left, which always reads `Remaining: unknown`. If 
 been observed for a while, the screen says the work is still running; it does not call that
 hung. After the last stage it reads `Finalizing` until the install reports its outcome.
 
-Press `l` to open the log pane, which shows the install's output with credentials removed. PgUp
-and PgDn scroll it and pause it; `f` or End follows it again.
+The log pane shows the install's output with credentials removed. It starts open and follows new
+output if dcctl starts in a terminal at least 100 columns wide and 30 rows high. In smaller
+layouts it starts collapsed. Press `l` to toggle it. PgUp and PgDn scroll and pause the log,
+and `f` or End resumes following.
 
 ![The progress screen: three of six stages done, the cluster prerequisites stage at 41 of 63 actions, "Remaining: unknown", and the log pane open.](/img/install-terminal-ui/progress.svg)
 
@@ -230,39 +238,30 @@ stops the install.
 
 ### Result {#result}
 
-- **Success** says "Shared prerequisites installed", with the cluster, its shape, TLS,
-  monitoring, backups and connection budget. A cluster has no console of its own, so none is
-  shown. Next is the `dcctl bootstrap … --ui=tui` command that creates an instance on it in the
-  terminal UI. Done exits 0.
-- **Failure** names the stage that failed and its cause, what may have been changed, whether
-  the cluster's lock was released, a command to inspect the cluster, and the fix. An install
-  converges, so the fix is to correct the cause and **run the same command again**; the
-  re-run command is shown. **Review for re-run** takes the same request back through the review,
-  once the failed run has fully stopped. Nothing is rolled back, and closing the failure screen
-  never turns the result into success: dcctl exits 1.
-- An install that was **recorded but whose replicas were still joining** when the readiness wait
-  ran out is shown as a failure that says so, never as a success.
+The interactive install shows its outcome on the progress screen. The footer reads `Enter exit`.
 
-![The success screen: "DONE Shared prerequisites installed", with the target, shape, TLS, monitoring, backups, connections, "Console: none for a cluster", the next command and the equivalent command.](/img/install-terminal-ui/success.svg)
+- **Success** shows `Install succeeded.` Below it is the command to create an instance on that
+  cluster, for example `Create an instance: dcctl bootstrap local <instance> --ui=tui`. The log
+  pane includes `DeviceChain prerequisites installed`. Press Enter to exit with status 0.
+- **Failure** shows `Install failed.` Check the stage list and log pane for details. Press Enter
+  to exit with status 1 and read the error in your terminal.
 
-![The failure screen: the failed stage and its cause, with a credential shown as [redacted], what may have changed, the claim and record state, the fix, an inspect command and a re-run command marked as a template, and the Exit and Review for re-run actions.](/img/install-terminal-ui/failure.svg)
-
-When dcctl exits, the terminal is restored and a short summary is printed: the outcome, the
-target and the next command, such as
-`create an instance: dcctl bootstrap local <instance> --ui=tui`. It contains no credentials.
+When dcctl exits, it restores the terminal and prints a short summary with the outcome and any
+next steps. It also prints the equivalent install command from Review when available. The
+summary contains no credentials.
 
 ## Keys {#keys}
 
 | Key | Before the install | During and after the install |
 | --- | --- | --- |
-| Tab / Shift+Tab | Move between fields and actions | Move between the result screen's actions |
+| Tab / Shift+Tab | Move between fields and actions | — |
 | ↑ / ↓ | Choose an option, or move between checks | — |
 | Space | Toggle a choice | — |
-| Enter | Activate the focused action | Activate the focused action on the result screen |
+| Enter | Activate the focused action | Exit after the install ends |
 | `y` / `n` | Confirm or decline the approval the review asks for | Answer a question the install asks on screen (a progress-only run) |
-| Esc | Back to the previous screen (your changes are kept) | Close help. Never stops the install |
+| Esc | Back to the previous screen (your changes are kept) | Close help, or exit after the install ends |
 | `?` / F1 | Help for the screen: its keys and what it does. F1 also works while you type a name | Help, on every screen. It never pauses the install |
-| `l`, PgUp / PgDn, `f` / End | — | Open the log pane, scroll it, follow it |
+| `l`, PgUp / PgDn, `f` / End | — | Toggle the log pane, scroll it, resume following |
 | `q` | Move to Exit | Exit, once the install has ended |
 | Ctrl+C | Exit; nothing has been changed | Stop the install safely; a second press exits at once |
 
@@ -314,15 +313,14 @@ failed, was refused, or was stopped. Leaving a screen never changes it.
 - **Before you approve**, leave at any time with Exit, `q` then Enter, or Ctrl+C. Nothing has been
   changed, so there is nothing to clean up. Run the command again whenever you are ready; the
   screens start from the command line's flags again, not from the choices you made last time. To
-  keep those choices, run the equivalent command the review showed, adding `--ui=tui` if you want
-  the screens again.
+  keep those choices, run the equivalent command shown in Review. To reopen the screens with
+  those choices, replace its `--yes` with `--ui=tui`.
 - **After you approve**, Ctrl+C asks the install to stop at a safe point and waits for it; a
   second Ctrl+C exits at once. Either way nothing is rolled back, and the cluster may be partly
   installed.
-- **To finish a stopped or failed install**, fix the cause and run the same command again. An
-  install converges: what is already in place is kept and what is missing is added. On the failure
-  screen, **Review for re-run** does this without leaving the terminal UI: it takes the same request
-  back through the review, for a new approval. See also
+- **To finish a stopped or failed install**, exit the progress screen, fix the cause and run the
+  same command again. An install keeps what is already in place and adds what is missing. If you
+  changed choices on screen, use the equivalent command as described above. See also
   [Re-running install](./bootstrap.md#re-running-install).
 
 ## Scripts and CI {#scripts-and-ci}
@@ -443,11 +441,10 @@ screens: with the choices you made, once you made them.
 
 ## Troubleshooting {#troubleshooting}
 
-**I asked for `--ui=tui` and got the plain output.** The terminal UI is used only when stdin, stdout
-and stderr are all an interactive terminal. Check that nothing is redirected or piped (`| tee`,
-`> install.log`, `< answers.txt`), that `CI` is not set in your environment, and that `TERM` is not
-empty or `dumb`. `--dry-run` is always plain. dcctl does not print a message when it falls back:
-the plain output is the message.
+**I asked for `--ui=tui` and got the plain output.** Check stderr for the one-line notice explaining
+why dcctl continued with plain output. See [When the terminal UI is used](#when-used) for the
+conditions, including redirected streams (`| tee`, `> install.log`, `< answers.txt`) and
+`--dry-run`.
 
 **The screen says the terminal is too small.** Before the install starts the screens need at least
 60×16. Make the window larger and the screen comes back where it was; nothing is chosen or changed
@@ -475,5 +472,5 @@ the dcctl process was killed from outside, run `reset` (Linux and macOS) or open
 
 **I need the output of an install that ran in the terminal UI.** The terminal UI draws on a
 screen of its own, which disappears when dcctl exits; the short summary it prints is all that
-stays in your terminal. During the install, press `l` for the log pane. To keep the whole
+stays in your terminal. During the install, press `l` if the log pane is collapsed. To keep the whole
 output, run the install with `--ui=plain` and redirect it to a file.
