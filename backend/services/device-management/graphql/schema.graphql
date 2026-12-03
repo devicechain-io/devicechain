@@ -6972,6 +6972,32 @@ type Query {
         """Preview. The reversal to preview. Nothing is written."""
         request: BulkChangeReversalRequest!
     ): BulkChangeReversalPreview!
+    """
+    Preview. One fleet target snapshot by token. Null when the tenant has no live snapshot with that
+    token: it was never created, or it has expired. Requires device:read. A scoped member reads only
+    a snapshot made from a group its access names, and deviceCount then counts the devices it can
+    read now.
+    """
+    fleetTargetSnapshot(
+        """Preview. The snapshot's token."""
+        token: String!
+    ): FleetTargetSnapshot
+    """
+    Preview. One page of a fleet target snapshot's devices, in ordinal order. Pass each page's
+    nextCursor as after to get the next one; every device of the snapshot is on exactly one page.
+    Refused with SNAPSHOT_INCOMPLETE while the snapshot is still being made, because part of a set
+    is not the set, and with SNAPSHOT_NOT_FOUND when there is no live snapshot with that token,
+    including one that expires between two pages. Requires device:read. A scoped member gets only
+    the devices it can read now, whatever it could read when the snapshot was made.
+    """
+    fleetTargetSnapshotMembers(
+        """Preview. The snapshot's token."""
+        token: String!
+        """Preview. The nextCursor of the previous page. Omit it to start from the beginning. A malformed cursor fails the request."""
+        after: String
+        """Preview. Maximum number of devices on the page, from 1 to 5000."""
+        first: Int!
+    ): FleetTargetMemberPage!
     """(Preview: may change in a minor release.) Read automation protection settings. Requires device:read and an unscoped caller; an unknown profile returns NOT_FOUND."""
     automationReviewPolicy(
         """(Preview: may change in a minor release.) The profile token."""
@@ -9798,6 +9824,24 @@ type Mutation {
         """Preview. The reversal to create."""
         request: BulkChangeReversalRequest!
     ): BulkChange!
+    """
+    Preview. Freezes the devices a device group contains now into a fleet target snapshot and returns
+    it once every device has been stored, so the snapshot returned is always complete. Each device
+    is stored with its id, incarnation and token. A dynamic group is read from a published version,
+    never from its editable draft. Creating again with the same token and the same group and version
+    returns the same snapshot, and finishes it if an earlier call stopped partway; another group or
+    version under the token is a CONFLICT. Refused with TARGET_TOO_LARGE when the group contains more
+    than 100000 devices (nothing is kept: a snapshot is never cut short), QUOTA_EXCEEDED when the
+    tenant already holds 16 live snapshots, GROUP_NOT_FOUND, GROUP_NOT_A_DEVICE_GROUP,
+    GROUP_NOT_PUBLISHED, GROUP_VERSION_NOT_FOUND, GROUP_NOT_VERSIONED, and SNAPSHOT_SOURCE_GONE when
+    the group is deleted while it is being read. A snapshot expires 24 hours after it is created.
+    Requires device:read and a person's own access token: an agent or a platform service is refused
+    with AGENT_NOT_PERMITTED. A scoped member may name only a group its access names.
+    """
+    createFleetTargetSnapshot(
+        """Preview. What to freeze."""
+        request: FleetTargetSnapshotRequest!
+    ): FleetTargetSnapshot!
 }
 
 """Why an alarm ended, when it was cleared for a lifecycle reason."""
@@ -10089,6 +10133,59 @@ schema {
     query: Query
     mutation: Mutation
     subscription: Subscription
+}
+
+# Fleet target snapshots (Preview)
+"""Preview. A frozen set of devices: the members of one device group as they were when the snapshot was made."""
+type FleetTargetSnapshot {
+  """Preview. Identifier of the snapshot, unique within the tenant."""
+  token: String!
+  """Preview. Token of the group the devices were read from."""
+  groupToken: String
+  """Preview. The published version of a dynamic group the devices were read from. Null for a static group."""
+  groupVersion: Int
+  """Preview. Number of devices in the snapshot that the caller can read. While complete is false it is the number stored so far."""
+  deviceCount: Int!
+  """Preview. True once every device of the group has been stored. It is never true for part of a group."""
+  complete: Boolean!
+  """Preview. When the snapshot was created, RFC 3339."""
+  createdAt: String!
+  """Preview. When the snapshot stops being readable, RFC 3339. It is deleted soon after."""
+  expiresAt: String!
+}
+
+"""
+Preview. One device of a fleet target snapshot, as it was when the snapshot was made. The id and
+incarnation identify the device; the token alone does not, because a device registered later under
+the token of a deleted one is a different device with another id and incarnation.
+"""
+type FleetTargetMember {
+  """Preview. Position of the device in the snapshot, from 1, with no gaps."""
+  ordinal: Int!
+  """Preview. Id of the device."""
+  deviceId: ID!
+  """Preview. Numeric device incarnation, as a decimal string."""
+  deviceIncarnation: String!
+  """Preview. Token the device had when the snapshot was made."""
+  deviceToken: String!
+}
+
+"""Preview. One page of a fleet target snapshot's devices."""
+type FleetTargetMemberPage {
+  """Preview. The devices on this page, in ordinal order."""
+  members: [FleetTargetMember!]!
+  """Preview. Pass as after to read the next page. Null when there are no more devices."""
+  nextCursor: String
+}
+
+"""Preview. What a fleet target snapshot is made from. Exactly one source is given; a device group is the only source in this release."""
+input FleetTargetSnapshotRequest {
+  """Preview. Identifier for the snapshot, unique within the tenant. Omit it and one is generated."""
+  token: String
+  """Preview. Token of the device group whose devices to freeze. A request without it is refused with INVALID_REQUEST."""
+  groupToken: String
+  """Preview. Published version of a dynamic group to read. Omit it for the active version. Must be omitted for a static group."""
+  groupVersion: Int
 }
 
 # Fleet operation readiness (Preview)

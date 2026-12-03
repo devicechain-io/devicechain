@@ -1,0 +1,147 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 864.0 384" width="864.0" height="384" role="img" aria-labelledby="t">
+<title id="t">Setup hand-over screen between the two stages</title>
+<rect width="100%" height="100%" rx="6" fill="#0f1720"/>
+<g font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, &#x27;DejaVu Sans Mono&#x27;, &#x27;Liberation Mono&#x27;, monospace" font-size="14" xml:space="preserve">
+<text x="12.0" y="25.68" fill="#d5dde5" textLength="840.0" lengthAdjust="spacingAndGlyphs">╭──────────────────────────────────────────────────────────────────────────────────────────────────╮</text>
+<rect x="15.6" y="30" width="1.2" height="18" fill="#d5dde5"/>
+<rect x="847.2" y="30" width="1.2" height="18" fill="#d5dde5"/>
+<text x="28.8" y="43.68" fill="#d5dde5" textLength="92.4" lengthAdjust="spacingAndGlyphs">DeviceChain</text>
+<text x="129.6" y="43.68" fill="#d5dde5">·</text>
+<text x="146.4" y="43.68" fill="#d5dde5" textLength="42.0" lengthAdjust="spacingAndGlyphs">dcctl</text>
+<text x="196.8" y="43.68" fill="#d5dde5" textLength="75.6" lengthAdjust="spacingAndGlyphs">bootstrap</text>
+<text x="280.8" y="43.68" fill="#d5dde5">·</text>
+<text x="297.6" y="43.68" fill="#d5dde5" textLength="134.4" lengthAdjust="spacingAndGlyphs">kind-devicechain</text>
+<text x="440.4" y="43.68" fill="#d5dde5">·</text>
+<text x="457.2" y="43.68" fill="#d5dde5" textLength="58.8" lengthAdjust="spacingAndGlyphs">v1.11.0</text>
+<rect x="15.6" y="48" width="1.2" height="18" fill="#d5dde5"/>
+<rect x="847.2" y="48" width="1.2" height="18" fill="#d5dde5"/>
+<text x="28.8" y="61.68" fill="#d5dde5" opacity="0.6" textLength="806.4" lengthAdjust="spacingAndGlyphs">────────────────────────────────────────────────────────────────────────────────────────────────</text>
+<rect x="15.6" y="66" width="1.2" height="18" fill="#d5dde5"/>
+<rect x="847.2" y="66" width="1.2" height="18" fill="#d5dde5"/>
+<text x="28.8" y="79.68" fill="#208cb7" font-weight="bold" textLength="58.8" lengthAdjust="spacingAndGlyphs">Cluster</text>
+<text x="96.0" y="79.68" fill="#208cb7" font-weight="bold" textLength="75.6" lengthAdjust="spacingAndGlyphs">installed</text>
+<rect x="15.6" y="84" width="1.2" height="18" fill="#d5dde5"/>
+<rect x="847.2" y="84" width="1.2" height="18" fill="#d5dde5"/>
+<rect x="15.6" y="102" width="1.2" height="18" fill="#d5dde5"/>
+<rect x="847.2" y="102" width="1.2" height="18" fill="#d5dde5"/>
+<text x="28.8" y="115.68" fill="#4cb782" textLength="25.2" lengthAdjust="spacingAndGlyphs">The</text>
+<text x="62.4" y="115.68" fill="#4cb782" textLength="50.4" lengthAdjust="spacingAndGlyphs">shared</text>
+<text x="121.2" y="115.68" fill="#4cb782" textLength="58.8" lengthAdjust="spacingAndGlyphs">cluster</text>
+<text x="188.4" y="115.68" fill="#4cb782" textLength="109.2" lengthAdjust="spacingAndGlyphs">prerequisites</text>
+<text x="306.0" y="115.68" fill="#4cb782" textLength="25.2" lengthAdjust="spacingAndGlyphs">are</text>
+<text x="339.6" y="115.68" fill="#4cb782" textLength="84.0" lengthAdjust="spacingAndGlyphs">installed.</text>
+<text x="432.0" y="115.68" fill="#4cb782" textLength="16.8" lengthAdjust="spacingAndGlyphs">No</text>
+<text x="457.2" y="115.68" fill="#4cb782" textLength="67.2" lengthAdjust="spacingAndGlyphs">instance</text>
+<text x="532.8" y="115.68" fill="#4cb782" textLength="25.2" lengthAdjust="spacingAndGlyphs">has</text>
+<text x="566.4" y="115.68" fill="#4cb782" textLength="33.6" lengthAdjust="spacingAndGlyphs">been</text>
+<text x="608.4" y="115.68" fill="#4cb782" textLength="58.8" lengthAdjust="spacingAndGlyphs">created</text>
+<text x="675.6" y="115.68" fill="#4cb782" textLength="33.6" lengthAdjust="spacingAndGlyphs">yet.</text>
+<rect x="15.6" y="120" width="1.2" height="18" fill="#d5dde5"/>
+<rect x="847.2" y="120" width="1.2" height="18" fill="#d5dde5"/>
+<text x="45.6" y="133.68" fill="#d5dde5" font-weight="bold" textLength="58.8" lengthAdjust="spacingAndGlyphs">Cluster</text>
+<text x="129.6" y="133.68" fill="#d5dde5" textLength="33.6" lengthAdjust="spacingAndGlyphs">kind</text>
+<text x="171.6" y="133.68" fill="#d5dde5" textLength="58.8" lengthAdjust="spacingAndGlyphs">cluster</text>
+<text x="238.8" y="133.68" fill="#d5dde5" textLength="92.4" lengthAdjust="spacingAndGlyphs">devicechain</text>
+<text x="339.6" y="133.68" fill="#d5dde5" textLength="75.6" lengthAdjust="spacingAndGlyphs">(Standard</text>
+<text x="423.6" y="133.68" fill="#d5dde5" textLength="84.0" lengthAdjust="spacingAndGlyphs">footprint,</text>
+<text x="516.0" y="133.68" fill="#d5dde5" textLength="58.8" lengthAdjust="spacingAndGlyphs">Single)</text>
+<rect x="15.6" y="138" width="1.2" height="18" fill="#d5dde5"/>
+<rect x="847.2" y="138" width="1.2" height="18" fill="#d5dde5"/>
+<rect x="15.6" y="156" width="1.2" height="18" fill="#d5dde5"/>
+<rect x="847.2" y="156" width="1.2" height="18" fill="#d5dde5"/>
+<text x="28.8" y="169.68" fill="#d5dde5" textLength="42.0" lengthAdjust="spacingAndGlyphs">Next:</text>
+<text x="79.2" y="169.68" fill="#d5dde5" textLength="50.4" lengthAdjust="spacingAndGlyphs">create</text>
+<text x="138.0" y="169.68" fill="#d5dde5" textLength="16.8" lengthAdjust="spacingAndGlyphs">an</text>
+<text x="163.2" y="169.68" fill="#d5dde5" textLength="67.2" lengthAdjust="spacingAndGlyphs">instance</text>
+<text x="238.8" y="169.68" fill="#d5dde5" textLength="16.8" lengthAdjust="spacingAndGlyphs">on</text>
+<text x="264.0" y="169.68" fill="#d5dde5" textLength="33.6" lengthAdjust="spacingAndGlyphs">this</text>
+<text x="306.0" y="169.68" fill="#d5dde5" textLength="67.2" lengthAdjust="spacingAndGlyphs">cluster.</text>
+<text x="381.6" y="169.68" fill="#d5dde5" textLength="16.8" lengthAdjust="spacingAndGlyphs">It</text>
+<text x="406.8" y="169.68" fill="#d5dde5" textLength="16.8" lengthAdjust="spacingAndGlyphs">is</text>
+<text x="432.0" y="169.68" fill="#d5dde5">a</text>
+<text x="448.8" y="169.68" fill="#d5dde5" textLength="67.2" lengthAdjust="spacingAndGlyphs">separate</text>
+<text x="524.4" y="169.68" fill="#d5dde5" textLength="42.0" lengthAdjust="spacingAndGlyphs">step,</text>
+<text x="574.8" y="169.68" fill="#d5dde5" textLength="33.6" lengthAdjust="spacingAndGlyphs">with</text>
+<text x="616.8" y="169.68" fill="#d5dde5" textLength="25.2" lengthAdjust="spacingAndGlyphs">its</text>
+<text x="650.4" y="169.68" fill="#d5dde5" textLength="25.2" lengthAdjust="spacingAndGlyphs">own</text>
+<text x="684.0" y="169.68" fill="#d5dde5" textLength="67.2" lengthAdjust="spacingAndGlyphs">choices,</text>
+<text x="759.6" y="169.68" fill="#d5dde5" textLength="25.2" lengthAdjust="spacingAndGlyphs">its</text>
+<text x="793.2" y="169.68" fill="#d5dde5" textLength="25.2" lengthAdjust="spacingAndGlyphs">own</text>
+<rect x="15.6" y="174" width="1.2" height="18" fill="#d5dde5"/>
+<rect x="847.2" y="174" width="1.2" height="18" fill="#d5dde5"/>
+<text x="28.8" y="187.68" fill="#d5dde5" textLength="50.4" lengthAdjust="spacingAndGlyphs">review</text>
+<text x="87.6" y="187.68" fill="#d5dde5" textLength="25.2" lengthAdjust="spacingAndGlyphs">and</text>
+<text x="121.2" y="187.68" fill="#d5dde5" textLength="25.2" lengthAdjust="spacingAndGlyphs">its</text>
+<text x="154.8" y="187.68" fill="#d5dde5" textLength="25.2" lengthAdjust="spacingAndGlyphs">own</text>
+<text x="188.4" y="187.68" fill="#d5dde5" textLength="75.6" lengthAdjust="spacingAndGlyphs">approval;</text>
+<text x="272.4" y="187.68" fill="#d5dde5" textLength="58.8" lengthAdjust="spacingAndGlyphs">nothing</text>
+<text x="339.6" y="187.68" fill="#d5dde5" textLength="16.8" lengthAdjust="spacingAndGlyphs">of</text>
+<text x="364.8" y="187.68" fill="#d5dde5" textLength="16.8" lengthAdjust="spacingAndGlyphs">it</text>
+<text x="390.0" y="187.68" fill="#d5dde5" textLength="33.6" lengthAdjust="spacingAndGlyphs">runs</text>
+<text x="432.0" y="187.68" fill="#d5dde5" textLength="42.0" lengthAdjust="spacingAndGlyphs">until</text>
+<text x="482.4" y="187.68" fill="#d5dde5" textLength="25.2" lengthAdjust="spacingAndGlyphs">you</text>
+<text x="516.0" y="187.68" fill="#d5dde5" textLength="58.8" lengthAdjust="spacingAndGlyphs">approve</text>
+<text x="583.2" y="187.68" fill="#d5dde5" textLength="25.2" lengthAdjust="spacingAndGlyphs">it.</text>
+<rect x="15.6" y="192" width="1.2" height="18" fill="#d5dde5"/>
+<rect x="847.2" y="192" width="1.2" height="18" fill="#d5dde5"/>
+<rect x="15.6" y="210" width="1.2" height="18" fill="#d5dde5"/>
+<rect x="847.2" y="210" width="1.2" height="18" fill="#d5dde5"/>
+<text x="28.8" y="223.68" fill="#d5dde5" textLength="16.8" lengthAdjust="spacingAndGlyphs">If</text>
+<text x="54.0" y="223.68" fill="#d5dde5" textLength="25.2" lengthAdjust="spacingAndGlyphs">you</text>
+<text x="87.6" y="223.68" fill="#d5dde5" textLength="33.6" lengthAdjust="spacingAndGlyphs">exit</text>
+<text x="129.6" y="223.68" fill="#d5dde5" textLength="42.0" lengthAdjust="spacingAndGlyphs">here,</text>
+<text x="180.0" y="223.68" fill="#d5dde5" textLength="25.2" lengthAdjust="spacingAndGlyphs">the</text>
+<text x="213.6" y="223.68" fill="#d5dde5" textLength="58.8" lengthAdjust="spacingAndGlyphs">cluster</text>
+<text x="280.8" y="223.68" fill="#d5dde5" textLength="42.0" lengthAdjust="spacingAndGlyphs">stays</text>
+<text x="331.2" y="223.68" fill="#d5dde5" textLength="84.0" lengthAdjust="spacingAndGlyphs">installed.</text>
+<text x="423.6" y="223.68" fill="#d5dde5" textLength="16.8" lengthAdjust="spacingAndGlyphs">To</text>
+<text x="448.8" y="223.68" fill="#d5dde5" textLength="50.4" lengthAdjust="spacingAndGlyphs">create</text>
+<text x="507.6" y="223.68" fill="#d5dde5" textLength="16.8" lengthAdjust="spacingAndGlyphs">an</text>
+<text x="532.8" y="223.68" fill="#d5dde5" textLength="67.2" lengthAdjust="spacingAndGlyphs">instance</text>
+<text x="608.4" y="223.68" fill="#d5dde5" textLength="50.4" lengthAdjust="spacingAndGlyphs">later,</text>
+<text x="667.2" y="223.68" fill="#d5dde5" textLength="33.6" lengthAdjust="spacingAndGlyphs">run:</text>
+<rect x="15.6" y="228" width="1.2" height="18" fill="#d5dde5"/>
+<rect x="847.2" y="228" width="1.2" height="18" fill="#d5dde5"/>
+<text x="45.6" y="241.68" fill="#d5dde5" font-weight="bold" textLength="42.0" lengthAdjust="spacingAndGlyphs">dcctl</text>
+<text x="96.0" y="241.68" fill="#d5dde5" font-weight="bold" textLength="75.6" lengthAdjust="spacingAndGlyphs">bootstrap</text>
+<text x="180.0" y="241.68" fill="#d5dde5" font-weight="bold" textLength="42.0" lengthAdjust="spacingAndGlyphs">local</text>
+<text x="230.4" y="241.68" fill="#d5dde5" font-weight="bold" textLength="84.0" lengthAdjust="spacingAndGlyphs">&lt;instance&gt;</text>
+<text x="322.8" y="241.68" fill="#d5dde5" font-weight="bold" textLength="176.4" lengthAdjust="spacingAndGlyphs">--cluster=devicechain</text>
+<rect x="15.6" y="246" width="1.2" height="18" fill="#d5dde5"/>
+<rect x="847.2" y="246" width="1.2" height="18" fill="#d5dde5"/>
+<rect x="15.6" y="264" width="1.2" height="18" fill="#d5dde5"/>
+<rect x="847.2" y="264" width="1.2" height="18" fill="#d5dde5"/>
+<text x="45.6" y="277.68" fill="#d5dde5">[</text>
+<text x="62.4" y="277.68" fill="#d5dde5" textLength="33.6" lengthAdjust="spacingAndGlyphs">Exit</text>
+<text x="104.4" y="277.68" fill="#d5dde5" textLength="33.6" lengthAdjust="spacingAndGlyphs">(the</text>
+<text x="146.4" y="277.68" fill="#d5dde5" textLength="58.8" lengthAdjust="spacingAndGlyphs">cluster</text>
+<text x="213.6" y="277.68" fill="#d5dde5" textLength="42.0" lengthAdjust="spacingAndGlyphs">stays</text>
+<text x="264.0" y="277.68" fill="#d5dde5" textLength="84.0" lengthAdjust="spacingAndGlyphs">installed)</text>
+<text x="356.4" y="277.68" fill="#d5dde5">]</text>
+<rect x="15.6" y="282" width="1.2" height="18" fill="#d5dde5"/>
+<rect x="847.2" y="282" width="1.2" height="18" fill="#d5dde5"/>
+<rect x="45.6" y="282.0" width="235.2" height="18.0" fill="#d5dde5"/>
+<text x="28.8" y="295.68" fill="#d5dde5">›</text>
+<text x="45.6" y="295.68" fill="#0f1720">[</text>
+<text x="62.4" y="295.68" fill="#0f1720" textLength="67.2" lengthAdjust="spacingAndGlyphs">Continue</text>
+<text x="138.0" y="295.68" fill="#0f1720" textLength="16.8" lengthAdjust="spacingAndGlyphs">to</text>
+<text x="163.2" y="295.68" fill="#0f1720" textLength="25.2" lengthAdjust="spacingAndGlyphs">the</text>
+<text x="196.8" y="295.68" fill="#0f1720" textLength="67.2" lengthAdjust="spacingAndGlyphs">instance</text>
+<text x="272.4" y="295.68" fill="#0f1720">]</text>
+<rect x="15.6" y="300" width="1.2" height="18" fill="#d5dde5"/>
+<rect x="847.2" y="300" width="1.2" height="18" fill="#d5dde5"/>
+<rect x="15.6" y="318" width="1.2" height="18" fill="#d5dde5"/>
+<rect x="847.2" y="318" width="1.2" height="18" fill="#d5dde5"/>
+<text x="28.8" y="331.68" fill="#d5dde5" opacity="0.6" textLength="806.4" lengthAdjust="spacingAndGlyphs">────────────────────────────────────────────────────────────────────────────────────────────────</text>
+<rect x="15.6" y="336" width="1.2" height="18" fill="#d5dde5"/>
+<rect x="847.2" y="336" width="1.2" height="18" fill="#d5dde5"/>
+<text x="28.8" y="349.68" fill="#d5dde5" opacity="0.6" textLength="25.2" lengthAdjust="spacingAndGlyphs">Tab</text>
+<text x="62.4" y="349.68" fill="#d5dde5" opacity="0.6" textLength="33.6" lengthAdjust="spacingAndGlyphs">next</text>
+<text x="104.4" y="349.68" fill="#d5dde5" opacity="0.6">·</text>
+<text x="121.2" y="349.68" fill="#d5dde5" opacity="0.6" textLength="42.0" lengthAdjust="spacingAndGlyphs">Enter</text>
+<text x="171.6" y="349.68" fill="#d5dde5" opacity="0.6" textLength="67.2" lengthAdjust="spacingAndGlyphs">activate</text>
+<text x="247.2" y="349.68" fill="#d5dde5" opacity="0.6">·</text>
+<text x="264.0" y="349.68" fill="#d5dde5" opacity="0.6" textLength="33.6" lengthAdjust="spacingAndGlyphs">?/F1</text>
+<text x="306.0" y="349.68" fill="#d5dde5" opacity="0.6" textLength="33.6" lengthAdjust="spacingAndGlyphs">help</text>
+<text x="12.0" y="367.68" fill="#d5dde5" textLength="840.0" lengthAdjust="spacingAndGlyphs">╰──────────────────────────────────────────────────────────────────────────────────────────────────╯</text>
+</g></svg>

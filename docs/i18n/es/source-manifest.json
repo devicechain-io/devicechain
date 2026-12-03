@@ -143,8 +143,8 @@
       "translationSha256": "f6820681c86d5a41ab342180019f511969a3088c0e7543fe8a9cda496f3e1775"
     },
     "deployment/install-terminal-ui.md": {
-      "sourceSha256": "e868fdfd021568001e04089eb78d2e5ed616c70881e45da25a63356579788513",
-      "translationSha256": "6bb1871822123b5d44a6108481167a121231ed1ca8e7f93eccc081a0900c2896"
+      "sourceSha256": "a8e73792f13d5a09f833fada364e3e9897e4d2a8f7c634db0f2122b35517a33a",
+      "translationSha256": "8fb8a2e90ab368d2fa411f8522297d3845c47afa0e921750825b7842132033d5"
     },
     "deployment/kubernetes-operator.md": {
       "sourceSha256": "41f143e4fdb1f2165e790669ac8a59d05fd2275232900ae628409bc3b3eee8da",
@@ -343,8 +343,8 @@
       "translationSha256": "09b959bcb9851dac855ecbb14f3f6ccaea694a54748eb276f34fc89efc64bcb5"
     },
     "quickstart/first-device.md": {
-      "sourceSha256": "80a7ebbc9ea441d391d42e81410d4e1767d6b3cbafa6f2fb239205888b503960",
-      "translationSha256": "581a300cbfe33582adb1fccd0c1cb0b4e34d0e16566448c4ce095cf1996359a4"
+      "sourceSha256": "7b0873edd20eaf03cca75905f3a90ccf1024efc164d8a3bae19f4886e59ad31a",
+      "translationSha256": "ddb3b5a3812da7101eb9b33959e11853d37a4257ed8434e53a6121abc017dbe2"
     },
     "reference/csharp-sdk.md": {
       "sourceSha256": "7c2ff25f32b4e14b3d51c27a5729ab0bd08c6e90302dc5ab1ea1bbf7be73ae50",
