@@ -12,7 +12,9 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
+	"time"
 )
 
 const (
@@ -167,7 +169,14 @@ func checkLandings(git gitRead, read listingRead, commits []string) ([]string, m
 			return nil, nil, fmt.Errorf("%s: %w", commit, err)
 		}
 		step := commits[i][:12] + ".." + commit[:12]
-		problems = append(problems, compare(before, after, registered, nextRegistered, step)...)
+		edgeProblems := compare(before, after, registered, nextRegistered, step)
+		if nextRegistered && len(edgeProblems) == 0 {
+			edgeProblems, err = checkAllocations(git, before, after, commit, step)
+			if err != nil {
+				return nil, nil, err
+			}
+		}
+		problems = append(problems, edgeProblems...)
 		fmt.Fprintf(os.Stderr, "%s: compared %d predecessor areas and %d successor areas\n", step, len(before), len(after))
 		before, registered = after, nextRegistered
 	}
@@ -175,6 +184,39 @@ func checkLandings(git gitRead, read listingRead, commits []string) ([]string, m
 		return nil, nil, errors.New("head has no migration registry or verified registry cutover")
 	}
 	return problems, before, nil
+}
+
+// The introducing commit's UTC committer timestamp fixes the horizon for this
+// landing. IDs already in the predecessor have already been allocated.
+func checkAllocations(git gitRead, before, after map[string]areaIDs, commit, step string) ([]string, error) {
+	var problems []string
+	var limit time.Time
+	for _, area := range sortedAreas(after) {
+		next := after[area]
+		start := max(len(next.legacy), len(before[area].chain))
+		for _, id := range next.chain[start:] {
+			if limit.IsZero() {
+				out, err := git("show", "--no-patch", "--format=%ct", commit)
+				if err != nil {
+					return nil, err
+				}
+				seconds, err := strconv.ParseInt(strings.TrimSpace(out), 10, 64)
+				if err != nil {
+					return nil, fmt.Errorf("%s: invalid landing commit timestamp: %w", commit, err)
+				}
+				limit = time.Unix(seconds, 0).UTC().AddDate(1, 0, 0)
+			}
+			date, err := time.Parse(idLayout, id)
+			if err != nil {
+				return nil, fmt.Errorf("%s: area %s: %w", commit, area, err)
+			}
+			if date.After(limit) {
+				problems = append(problems, fmt.Sprintf("%s: area %s: new tail ID %s exceeds the landing allocation limit %s",
+					step, area, id, limit.Format(idLayout)))
+			}
+		}
+	}
+	return problems, nil
 }
 
 func sortedAreas(areas map[string]areaIDs) []string {

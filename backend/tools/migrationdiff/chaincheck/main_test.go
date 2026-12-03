@@ -6,6 +6,8 @@ package main
 import (
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -93,6 +95,140 @@ func TestTailCannotBeInsertedBeforeLandedTail(t *testing.T) {
 	after := map[string]areaIDs{"area": {chain: []string{"30", "10", "50", "60"}, legacy: legacy}}
 	if got := compare(before, after, true, true, "test"); len(got) != 0 {
 		t.Errorf("refused an append: %v", got)
+	}
+}
+
+func TestRegisteredTailAllocationUsesTheIntroducingCommitTime(t *testing.T) {
+	const legacyID = "20240102000000"
+	const onLimit = "20250101000000"
+	const beyondLimit = "20250101000001"
+	for _, tc := range []struct {
+		id   string
+		want bool
+	}{
+		{onLimit, true},
+		{beyondLimit, false},
+	} {
+		t.Run(tc.id, func(t *testing.T) {
+			var timed []string
+			git := func(args ...string) (string, error) {
+				if args[0] == "show" {
+					timed = append(timed, args[len(args)-1])
+					return "1704067200\n", nil // 2024-01-01T00:00:00Z
+				}
+				return markerRow, nil
+			}
+			read := func(sha string, _ bool) (map[string]areaIDs, error) {
+				legacy := []string{legacyID}
+				a := areaIDs{chain: legacy, legacy: legacy}
+				if sha != oldCommit {
+					a.chain = []string{legacyID, tc.id}
+				}
+				return map[string]areaIDs{"area": a}, nil
+			}
+			problems, _, err := checkLandings(git, read, []string{oldCommit, cutover, landing})
+			if err != nil || !slices.Equal(timed, []string{cutover}) || (len(problems) == 0) != tc.want {
+				t.Fatalf("allocation of %s: timestamp reads %v, problems %v, error %v", tc.id, timed, problems, err)
+			}
+			if !tc.want && (len(problems) != 1 || !strings.Contains(problems[0], tc.id) ||
+				!strings.Contains(problems[0], onLimit)) {
+				t.Fatalf("expected the ID and allocation limit in the refusal: %v", problems)
+			}
+		})
+	}
+}
+
+func TestCoordinatedLegacyEditIsComparedWithRegisteredPredecessor(t *testing.T) {
+	old := areaIDs{chain: []string{"30", "10"}, legacy: []string{"30", "10"}}
+	next := areaIDs{chain: []string{"30", "10", "40"}, legacy: []string{"30", "10", "40"}}
+	got := compare(map[string]areaIDs{"area": old}, map[string]areaIDs{"area": next}, true, true, "test")
+	if len(got) != 1 || !strings.Contains(got[0], "frozen legacy prefix changed") {
+		t.Fatalf("accepted an append to both the chain and its frozen legacy prefix: %v", got)
+	}
+}
+
+func TestServiceWiringRequiresAProductionEntrypoint(t *testing.T) {
+	tree := t.TempDir()
+	areas := []areaSource{{name: "area", path: "example.invalid/area"}}
+	entry := "backend/services/area/main.go"
+	const valid = `package main
+import a "example.invalid/area"
+func main() { _ = struct{ Migrations []int }{Migrations: a.Migrations} }
+`
+	writeFixture(t, tree, "backend/services/area/cmd/main.go", valid)
+	if err := checkServiceWiring(tree, areas); err == nil || !strings.Contains(err.Error(), "main.go") {
+		t.Fatalf("a relocated service must fail without a wiring witness: %v", err)
+	}
+	writeFixture(t, tree, entry, valid)
+	if err := checkServiceWiring(tree, areas); err != nil {
+		t.Fatalf("valid service wiring: %v", err)
+	}
+	writeFixture(t, tree, entry, strings.Replace(valid, "a.Migrations}", "a.Migrations[:1]}", 1))
+	if err := checkServiceWiring(tree, areas); err == nil || !strings.Contains(err.Error(), "production migration wiring") {
+		t.Fatalf("accepted a shortened service chain: %v", err)
+	}
+	writeFixture(t, tree, entry, "//go:build custom\n\n"+valid)
+	if err := checkServiceWiring(tree, areas); err == nil || !strings.Contains(err.Error(), "unconditional") {
+		t.Fatalf("accepted a build-tagged wiring witness: %v", err)
+	}
+}
+
+func TestOnlyTheFleetSchemaCanLackAServiceEntrypoint(t *testing.T) {
+	tree := t.TempDir()
+	fleet := areaSource{name: "fleet", path: "github.com/devicechain-io/dc-fleet/schema"}
+	if err := checkServiceWiring(tree, []areaSource{fleet}); err != nil {
+		t.Fatalf("Fleet has no service executable: %v", err)
+	}
+	for _, a := range []areaSource{
+		{name: "fleet", path: "example.invalid/fleet/schema"},
+		{name: "area", path: fleet.path},
+	} {
+		if err := checkServiceWiring(tree, []areaSource{a}); err == nil {
+			t.Errorf("accepted a missing wiring witness for %+v", a)
+		}
+	}
+	writeFixture(t, tree, "backend/services/fleet/main.go", "package main\nfunc main() {}\n")
+	if err := checkServiceWiring(tree, []areaSource{fleet}); err == nil {
+		t.Fatal("accepted unwired Fleet service code")
+	}
+}
+
+func TestProbeRejectsDifferentMigrationObjectsWithSameIDs(t *testing.T) {
+	t.Setenv("GOWORK", "off")
+	tree := t.TempDir()
+	writeFixture(t, tree, "go.mod", "module example.invalid/fixture\ngo 1.21.0\n")
+	const schema = `package area
+type migration struct { ID string }
+type chain struct{}
+var MigrationChain chain
+var assembled = []*migration{{ID: "20240101000000"}}
+func (chain) Area() string { return "area" }
+func (chain) Legacy() []*migration { return assembled }
+func (chain) Assemble() ([]*migration, error) { return assembled, nil }
+var Migrations = append([]*migration(nil), assembled...)
+`
+	areas := []areaSource{{name: "area", path: "example.invalid/fixture/area"}}
+	writeFixture(t, tree, "main.go", string(probeSource(areas, true)))
+	writeFixture(t, tree, "area/area.go", schema)
+	if _, err := command(tree, "go", "run", "-buildvcs=false", "."); err != nil {
+		t.Fatalf("separate slices of the same migrations: %v", err)
+	}
+	writeFixture(t, tree, "area/area.go", strings.Replace(schema,
+		"append([]*migration(nil), assembled...)", `[]*migration{{ID: "20240101000000"}}`, 1))
+	if _, err := command(tree, "go", "run", "-buildvcs=false", "."); err == nil ||
+		!strings.Contains(err.Error(), "Migrations differs from assembly") {
+		t.Fatalf("accepted different objects sharing the same migration IDs: %v", err)
+	}
+}
+
+func writeFixture(t *testing.T, root, name, code string) {
+	t.Helper()
+	path := filepath.Join(root, name)
+	if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(code), 0600); err != nil {
+		t.Fatal(err)
 	}
 }
 

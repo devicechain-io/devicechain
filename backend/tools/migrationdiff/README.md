@@ -89,7 +89,8 @@ legacy row with an empty ID.
 It builds a separate probe against each checked-out workspace and reads each area's production
 chain, including the pre-registry chains at cutover. CI runs the check on the event's landing
 range. Allocate registered IDs as UTC timestamps (`YYYYMMDDhhmmss`) above both the highest legacy
-ID and the highest landed ID in the area. The timestamp can be up to one calendar year ahead.
+ID and the highest landed ID in the area. CI allows up to one calendar year past the introducing
+landing commit's UTC committer timestamp.
 
 ## The completed squash workflow
 

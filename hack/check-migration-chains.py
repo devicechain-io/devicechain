@@ -20,6 +20,7 @@ import tempfile
 
 
 READER = "backend/tools/migrationdiff/chaincheck"
+MARKER = "backend/core/rdb/migrationreg/chain.go"
 SOURCES = ("main.go", "listing.go", "sources.go")
 SOURCE_ROOT = Path(__file__).resolve().parent.parent
 
@@ -78,6 +79,12 @@ def reader_sources(base, dst):
     # are inspected with only after the new reader itself has landed.
     paths = git("ls-tree", "--full-tree", "-r", "--name-only", "-z", base, "--", READER)
     if not paths:
+        if git("rev-parse", "--is-shallow-repository").strip() != b"false":
+            raise Undecided("shallow repository: cannot establish that the base predates registration")
+        # A missing marker at base is insufficient: it could have been
+        # removed in a previous landing. Inspect its full reachable history.
+        if git("log", "-1", "--full-history", "--format=%H", base, "--", MARKER).strip():
+            raise Undecided(f"the base commit has registry history but is missing its reader at {READER}")
         return [SOURCE_ROOT / READER / name for name in SOURCES]
     present = set(paths.decode().split("\0"))
     source = []
@@ -122,8 +129,8 @@ def run_reader(base, head, pr_head):
         dst = Path(tmp)
         sources = reader_sources(base, dst)
         reader = dst / ("chaincheck.exe" if os.name == "nt" else "chaincheck")
-        # This binary is stdlib-only. Build outside the candidate workspace,
-        # and let its probes use each checkout's own workspace and dependencies.
+        # Build the stdlib-only binary outside the candidate workspace. Its
+        # probes use each checkout's own workspace and dependencies.
         env = dict(os.environ, GOWORK="off")
         subprocess.run(["go", "build", "-o", str(reader), *map(str, sources)], env=env, cwd=dst, check=True)
         args = [str(reader), "--base", base, "--head", head]

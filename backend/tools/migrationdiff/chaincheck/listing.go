@@ -215,7 +215,7 @@ func parseListing(out string, areas []areaSource, registered bool) (map[string]a
 			return nil, fmt.Errorf("area %s has an incomplete or incoherent migration listing", source.name)
 		}
 		if registered {
-			if err := validateTail(a, time.Now().UTC().AddDate(1, 0, 0)); err != nil {
+			if err := validateTail(a); err != nil {
 				return nil, fmt.Errorf("area %s: %w", source.name, err)
 			}
 		}
@@ -223,15 +223,17 @@ func parseListing(out string, areas []areaSource, registered bool) (map[string]a
 	return rows, nil
 }
 
-func validateTail(a areaIDs, limit time.Time) error {
+const idLayout = "20060102150405"
+
+func validateTail(a areaIDs) error {
 	highWater := ""
 	if len(a.legacy) != 0 {
 		highWater = slices.Max(a.legacy)
 	}
 	for _, id := range a.chain[len(a.legacy):] {
-		date, err := time.Parse("20060102150405", id)
-		if err != nil || len(id) != 14 || date.Year() == 0 || date.After(limit) || id <= highWater {
-			return fmt.Errorf("tail ID %q must be a real UTC timestamp at most one year ahead and sort after %q", id, highWater)
+		date, err := time.Parse(idLayout, id)
+		if err != nil || len(id) != len(idLayout) || date.Year() == 0 || id <= highWater {
+			return fmt.Errorf("tail ID %q must be a real UTC timestamp and sort after %q", id, highWater)
 		}
 		highWater = id
 	}

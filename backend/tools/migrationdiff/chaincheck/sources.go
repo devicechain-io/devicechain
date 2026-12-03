@@ -19,24 +19,28 @@ import (
 
 const chainName = "MigrationChain"
 
+func checkServiceWiring(tree string, areas []areaSource) error {
+	for _, a := range areas {
+		entrypoint := filepath.Join(tree, "backend", "services", a.name, "main.go")
+		if err := checkWiring(entrypoint, a.path); err != nil {
+			// The Fleet schema belongs to a separate instance type. It has
+			// no service executable today and is still checked by the probe.
+			if os.IsNotExist(err) && a.name == "fleet" && a.path == "github.com/devicechain-io/dc-fleet/schema" {
+				continue
+			}
+			return err
+		}
+	}
+	return nil
+}
+
 func checkSources(tree, dir string, areas []areaSource, registered bool) error {
+	if err := checkServiceWiring(tree, areas); err != nil {
+		return err
+	}
 	owners, err := packageLocations(tree, dir, areas)
 	if err != nil {
 		return err
-	}
-	for _, a := range areas {
-		// The service executables use either an rdb spec or a positional
-		// NewRdbManager argument. Fleet has no service executable.
-		service := "backend/services/" + a.name
-		entrypoint := filepath.Join(tree, service, "main.go")
-		if _, err := os.Stat(entrypoint); os.IsNotExist(err) {
-			continue
-		} else if err != nil {
-			return err
-		}
-		if err := checkWiring(entrypoint, a.path); err != nil {
-			return err
-		}
 	}
 	if !registered {
 		return nil
@@ -61,9 +65,12 @@ func checkSources(tree, dir string, areas []areaSource, registered bool) error {
 }
 
 func checkWiring(path, owner string) error {
-	f, err := parser.ParseFile(token.NewFileSet(), path, nil, parser.SkipObjectResolution)
+	f, err := parser.ParseFile(token.NewFileSet(), path, nil, parser.ParseComments|parser.SkipObjectResolution)
 	if err != nil {
 		return err
+	}
+	if f.Name.Name != "main" || !unconditional(path, f) {
+		return fmt.Errorf("%s: production migration wiring requires an unconditional main package", path)
 	}
 	var alias string
 	for _, spec := range f.Imports {

@@ -6,7 +6,6 @@ package migrationreg_test
 import (
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/go-gormigrate/gormigrate/v2"
 	"github.com/stretchr/testify/assert"
@@ -95,17 +94,21 @@ func TestAssembleRefusesAnEmptyChain(t *testing.T) {
 	assert.Contains(t, err.Error(), "migration chain is empty")
 }
 
-func TestAssembleRequiresRealUTCIDsWithinTheAllocationHorizon(t *testing.T) {
+func TestAssembleRequiresRealUTCIDs(t *testing.T) {
 	for _, id := range []string{"20270229000000", "20270101240000", "20270101000060"} {
 		c := migrationreg.NewChain("area")
 		c.Register(m(id))
 		_, err := c.Assemble()
 		require.ErrorContains(t, err, "not a 14-digit UTC timestamp", id)
 	}
+}
+
+func TestAssembleAcceptsValidIDsIndependentOfTheRuntimeClock(t *testing.T) {
 	c := migrationreg.NewChain("area")
-	c.Register(m(time.Now().UTC().AddDate(2, 0, 0).Format("20060102150405")))
-	_, err := c.Assemble()
-	require.ErrorContains(t, err, "more than one year ahead")
+	c.Register(m("99991231235959"))
+	chain, err := c.Assemble()
+	require.NoError(t, err)
+	assert.Equal(t, []string{"99991231235959"}, ids(chain))
 }
 
 func TestCheckFrozenAcceptsExplicitlyEmptyLegacyPrefix(t *testing.T) {

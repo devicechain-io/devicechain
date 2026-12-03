@@ -37,8 +37,7 @@ import (
 
 // A tail ID is a UTC timestamp (YYYYMMDDhhmmss). Allocate it above the area's
 // highest legacy and landed ID, even when the wall clock is behind that ID.
-// One calendar year of headroom allows that allocation without letting a typo
-// exhaust the usable ID space. The bound only applies to registered entries.
+// The landing guard enforces the allocation horizon at the introducing commit.
 const idLayout = "20060102150405"
 
 // Chain is one area's migration chain: the frozen legacy prefix and the registered tail.
@@ -109,7 +108,6 @@ func (c *Chain) Assemble() ([]*gormigrate.Migration, error) {
 		errs = append(errs, err)
 	}
 	highWater, inLegacy := "", map[string]bool{}
-	limit := time.Now().UTC().AddDate(1, 0, 0)
 	for _, m := range c.legacy {
 		if m != nil {
 			inLegacy[m.ID] = true
@@ -127,9 +125,6 @@ func (c *Chain) Assemble() ([]*gormigrate.Migration, error) {
 			errs = append(errs, fmt.Errorf("registered migration %q is not a 14-digit UTC timestamp (YYYYMMDDhhmmss); "+
 				"the tail runs in ID order, so its IDs must sort the way time does", m.ID))
 			continue
-		}
-		if date.After(limit) {
-			errs = append(errs, fmt.Errorf("registered migration %q is more than one year ahead of the current UTC time", m.ID))
 		}
 		if m.ID <= highWater {
 			errs = append(errs, fmt.Errorf("registered migration %q does not sort after the frozen prefix, whose "+
