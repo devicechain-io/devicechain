@@ -281,3 +281,10 @@ func TestThePreviewDescriptionsNameTheQuotaCaveat(t *testing.T) {
 		require.Contains(t, verdict, c)
 	}
 }
+
+func TestThePreviewDescriptionScopesAdmissionToEachPod(t *testing.T) {
+	query := description(t, "Query", "previewIntent")
+	require.Contains(t, query, "per tenant in each automation pod")
+	require.Contains(t, query, "a second in the same pod is refused CONFLICT")
+	require.NotContains(t, query, "per tenant at a time")
+}

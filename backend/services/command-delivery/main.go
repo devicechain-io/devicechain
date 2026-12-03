@@ -17,6 +17,7 @@ import (
 	"github.com/devicechain-io/dc-microservice/actiongate"
 	"github.com/devicechain-io/dc-microservice/auth"
 	mscfg "github.com/devicechain-io/dc-microservice/config"
+	"github.com/devicechain-io/dc-microservice/control"
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/deadletter"
 	"github.com/devicechain-io/dc-microservice/governance"
@@ -486,6 +487,12 @@ func wireDeviceManagementGates(infra mscfg.InfrastructureConfiguration, peers *s
 	// a device type's channel is never copied here. It layers over the presence reader (see
 	// createNatsComponents) and refuses delivery options for a device that is not on it.
 	Api.PullChannels = verify.NewPullChannels(client, url)
+	// Control-admission evidence: what device-management would say about each command, recorded
+	// on the command row and acted on nowhere. Asked on the same client as the gates above (it
+	// needs device:read and nothing newer), under a deadline of its own, and every failure of it
+	// records no evidence and leaves the enqueue as it was.
+	Api.ControlEvidence = verify.NewControlEvidenceReader(client, url)
+	Api.ServiceWriter = control.WriterServicePrefix + peers.Area()
 	log.Info().Str("deviceManagement", url).Msg("Command enqueue will be validated against device-management (device existence + published command vocabulary + payload schema, ADR-043), for single commands and for fleet batches; entity groups will be resolved there as batch targets; disruptive commands will be held for their device type's maintenance window.")
 }
 
@@ -596,6 +603,9 @@ func afterMicroserviceInitialized(ctx context.Context) error {
 			// initializer runs once. Every test builds its Api by literal, leaves this nil, and
 			// records nothing.
 			Api.BatchMetrics = model.NewBatchMetrics(Microservice)
+			// What the control-admission evidence reads came back with. Built here for the same
+			// reason, and seeded at zero.
+			Api.ControlEvidenceMetrics = model.NewControlEvidenceMetrics(Microservice)
 
 			// The delivery processor's and write-back's instruments, built here for the same
 			// reason and NOT where those two components are: they are constructed in

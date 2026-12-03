@@ -88,7 +88,7 @@ esac
             for command in ("gofmt -l .", "go build ./...", "go vet ./...", "go vet -tags integration interop ./...",
                             "go test -json -count=1 -timeout 20m ./..."):
                 assert short + ": " + command in calls, calls
-            for helper in ("go-mod-download.sh " + module, "govulncheck.sh " + module,
+            for helper in ("go-mod-download.sh " + module, "govulncheck.sh --ci " + module,
                            "check-go-work-sum.sh --module " + module, "check-go-mod-tidy.sh --module " + module,
                            "go-race.sh " + module + " scope=all"):
                 assert helper in calls, calls

@@ -361,22 +361,25 @@ func TestIntentSeamQueriesExecuteForTheAutomationService(t *testing.T) {
 
 	t.Run("groupTargetsIntersect", func(t *testing.T) {
 		const doc = `query($a: IntentSeamTargetInput!, $b: IntentSeamTargetInput!) {
-  groupTargetsIntersect(a: $a, b: $b) { rejected code reason intersects }
+  groupTargetsIntersect(a: $a, b: $b) { rejected code reason intersects overlapCount overlapCountCapped }
 }`
 		type answer struct {
 			Rejected     bool
 			Code, Reason *string
 			Intersects   *bool
+			OverlapCount *int32
+			Capped       *bool `json:"overlapCountCapped"`
 		}
 		for _, tc := range []struct {
-			name string
-			a, b map[string]any
-			want *bool
-			code string
+			name    string
+			a, b    map[string]any
+			want    *bool
+			overlap int32
+			code    string
 		}{
-			{"a target with itself", target("quay", quay), target("quay", quay), boolPtr(true), ""},
-			{"disjoint targets", target("quay", quay), target("east", east), boolPtr(false), ""},
-			{"a missing group", target("quay", quay), target("no-such-group", 1), nil, intentseam.CodeGroupNotFound},
+			{"a target with itself", target("quay", quay), target("quay", quay), boolPtr(true), 6, ""},
+			{"disjoint targets", target("quay", quay), target("east", east), boolPtr(false), 0, ""},
+			{"a missing group", target("quay", quay), target("no-such-group", 1), nil, 0, intentseam.CodeGroupNotFound},
 		} {
 			var out struct{ GroupTargetsIntersect answer }
 			s.ok(doc, map[string]any{"a": tc.a, "b": tc.b}, &out)
@@ -387,10 +390,16 @@ func TestIntentSeamQueriesExecuteForTheAutomationService(t *testing.T) {
 				require.Nil(t, got.Reason, tc.name)
 				require.NotNil(t, got.Intersects, tc.name)
 				require.Equal(t, *tc.want, *got.Intersects, tc.name)
+				require.NotNil(t, got.OverlapCount, tc.name)
+				require.Equal(t, tc.overlap, *got.OverlapCount, tc.name)
+				require.NotNil(t, got.Capped, tc.name)
+				require.False(t, *got.Capped, tc.name)
 			} else {
 				require.True(t, got.Rejected, tc.name)
 				require.Equal(t, tc.code, deref(got.Code), tc.name)
 				require.Nil(t, got.Intersects, "%s: a rejected intersection must not answer", tc.name)
+				require.Nil(t, got.OverlapCount, "%s: a rejected intersection must not count", tc.name)
+				require.Nil(t, got.Capped, tc.name)
 			}
 		}
 	})

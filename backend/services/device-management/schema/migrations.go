@@ -108,6 +108,7 @@ var (
 		NewAttributeDeletedEntityIndexSchema(),
 		NewControlClaimsSchema(),
 		NewFleetTargetSnapshotsSchema(),
+		NewAttributeValueDigestIndexSchema(),
 	}
 )
 

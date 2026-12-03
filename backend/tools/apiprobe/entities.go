@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/devicechain-io/dc-microservice/userclient"
 )
@@ -636,6 +637,49 @@ var entities = []entity{
 				"alarmKeys":      []any{"apiprobe-alarm"},
 				"bypassSeverity": "CRITICAL",
 				"metadata":       meta("alarm-suppression-window"),
+			}}
+		},
+	},
+	{
+		// Depends on: device. A control hold on the probe's one device, so the two tables a
+		// placement writes (control_claims and control_claim_heads) each hold a row the drill
+		// watches across an upgrade: the placement writes the claim and the tenant's claim
+		// generation in one transaction. control_claim_events is not written by a placement;
+		// it is admission evidence, exempt in tablesweep.go. A hold records and refuses
+		// nothing in this release, so holding the device stops none of the drill's later
+		// writes. The probe's tenant administrator satisfies control:hold through its
+		// wildcard role and signs in directly as a person, which is what a hold requires.
+		//
+		// The token is server-generated, so the read-back is the nullable single
+		// controlClaim(token:), addressed by the token the create returned.
+		//
+		// acquiredAt, expiresAt and latestExpiry are not selected: all three are timestamps
+		// the server stores at microsecond precision (see timestampFieldsThatRoundTrip), and
+		// the expiry is computed from the clock when the seed runs. Six days ahead keeps it
+		// inside the seven-day bound with room for clock skew and far beyond any drill, so
+		// the expiry sweep never marks it while a drill is watching; the released* fields,
+		// which that sweep would set, are not selected either.
+		//
+		// A SKIPPABLE LEAF: a baseline that predates holds does not declare placeControlHold,
+		// so the row is skipped there. It does not Record.
+		Name:     "control-hold",
+		Area:     "device-management",
+		Mutation: "placeControlHold",
+		Input:    "ControlHoldPlaceRequest!",
+		Read:     "controlClaim",
+		Single:   true,
+		Fields: "token enforced purpose class holderKind holder scope{kind deviceToken groupToken groupVersion} " +
+			"points{kind key} reason acquiredGeneration createdBy",
+		Vars: func(s *state) map[string]any {
+			return map[string]any{"req": map[string]any{
+				"scope": map[string]any{"kind": "DEVICE", "token": s.tokens["device"]},
+				// Already in the stored (sorted) order, so the create response and the row agree.
+				"points": []any{
+					map[string]any{"kind": "KEY", "key": "apiprobe-mode"},
+					map[string]any{"kind": "KEY", "key": "apiprobe-setpoint"},
+				},
+				"reason":    "apiprobe: supervisor holds the setpoint during commissioning",
+				"expiresAt": time.Now().UTC().Add(6 * 24 * time.Hour).Format(time.RFC3339),
 			}}
 		},
 	},
@@ -1301,6 +1345,35 @@ var entities = []entity{
 			}}
 		},
 	},
+	{
+		// Depends on: entity-group (the STATIC one) and entity-group-member, which gives it
+		// the one device a snapshot of it then holds. A fleet target snapshot is that group's
+		// devices frozen with their identity; the create walks the group and returns only
+		// when the whole set is stored, so there is no After step to settle.
+		//
+		// 🔑 createdAt and expiresAt are not selected: a timestamp cannot be compared across
+		// a create response and a read-back (see timestampFieldsThatRoundTrip). What must
+		// not change across an upgrade is which group it froze, how many devices it holds
+		// and that it is complete.
+		//
+		// ⚠️ A SNAPSHOT EXPIRES A DAY AFTER IT IS CREATED, BY DESIGN. A receipt verified
+		// more than 24 hours after its seed reads this row as missing, and that is the
+		// snapshot expiring, not the upgrade losing it. Every drill this tool runs verifies
+		// within hours of seeding; one that does not must re-seed first.
+		Name:     "fleet-target-snapshot",
+		Area:     "device-management",
+		Mutation: "createFleetTargetSnapshot",
+		Input:    "FleetTargetSnapshotRequest!",
+		Read:     "fleetTargetSnapshot",
+		Single:   true,
+		Fields:   "token groupToken groupVersion deviceCount complete",
+		Vars: func(s *state) map[string]any {
+			return map[string]any{"req": map[string]any{
+				"token":      s.tok("fleet-target-snapshot"),
+				"groupToken": s.tokens["entity-group"],
+			}}
+		},
+	},
 
 	// ---- command-delivery -------------------------------------------------
 	{
@@ -1835,7 +1908,7 @@ func otherWrites() int {
 	return len(seen)
 }
 
-const tenantCreateMutations = 37
+const tenantCreateMutations = 38
 
 // tenantPublishMutations is the same claim for publishes, measured the same way by
 // TestThePublishDenominatorMatchesTheSchemas. Separate from the count above because

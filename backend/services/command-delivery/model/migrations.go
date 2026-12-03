@@ -60,6 +60,7 @@ var MigrationChain = migrationreg.NewChain("command-delivery",
 	NewAgentCommandProposalsSchema(),
 	NewAgentProposalDecidedIndexSchema(),
 	NewCommandOriginClassSchema(),
+	NewCommandControlEvidenceSchema(),
 )
 
 // Migrations is the chain gormigrate runs: MigrationChain's frozen prefix, then every registered

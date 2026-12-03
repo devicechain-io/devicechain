@@ -133,11 +133,10 @@ hack/                         license headers, dev scripts, and the eight VALIDA
                               are reserved for two stages that skip by name until their slices land), each
                               judged by the same function as the clean run and each marked per expectation
                               at the commit it ran on, and `selftest` feeds every judge recorded good and bad
-                              evidence with no cluster. The CLUSTER STAGES HAVE NOT YET BEEN RUN: they are
-                              written against the contracts of slices that had not merged (disable-area, the
-                              disabled-area mint answer), so a first real run is their validation; run it
+                              evidence with no cluster. The cluster stages S1-S5b have been walked on a real
+                              cluster; S6 and S7 skip by name until the shadow reconciler lands; run it
                               whenever area lifecycle, the area-bound mint, the area's role or Secrets, or
-                              the intent lifecycle change, and on release candidates once it has been proven).
+                              the intent lifecycle change, and on release candidates).
                               All are manual, all need a real cluster, and all carry a NEGATIVE
                               CONTROL: a check is worth nothing until it has been shown to fail
 _legacy/                      archived pre-migration SiteWhere code — NOT in the workspace, not built; do not edit

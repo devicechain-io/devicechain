@@ -9,9 +9,9 @@
 # are reserved for S6/S7 and plant nothing yet), each of which must turn its judge red.
 #
 # STATUS. The judges, the tables binding stages to controls, the verdict and the per-expectation control
-# marks are proven by `selftest` (no cluster). The CLUSTER STAGES HAVE NOT YET BEEN RUN: they are written
-# against the contracts of slices that had not merged (see WHAT IS NOT YET BUILT), and every cluster-side
-# assumption in them (flag names, label values, message shapes) is unvalidated until a first real run.
+# marks are proven by `selftest` (no cluster). The cluster stages S1-S5b were first run on a real cluster
+# (dc-drill-vm, 2026-12-02), and the defects that walk found in them are fixed here; S6 and S7 still skip
+# by name. A stage that has to change re-earns its marks, since every mark is tied to HEAD.
 #
 # WHAT THIS GATES
 #
@@ -1002,8 +1002,13 @@ setup_tenants() {
 role="" mint_secret="" rdb_secret="" mint_key="" rdb_key="" all_secrets=()
 area_rig_names
 
+# helm_revision: the latest revision of the INSTANCE's release, dc-<instance>, wherever Helm keeps it (the
+# operator stores it in `default`, not in the instance namespace). Reading the instance namespace instead
+# found only the dc-nats and dc-tsdb releases, which sit at revision 1 for good, so "the revision did not
+# move" held whatever happened: control N1 caught it on the first real run.
+helm_release="dc-$instance"
 helm_revision() {
-  k -n "$namespace" get secret -l owner=helm -o json | jq -r '[.items[].metadata.labels.version | tonumber] | max // empty'
+  k get secret -A -l "owner=helm,name=$helm_release" -o json | jq -r '[.items[].metadata.labels.version | tonumber] | max // empty'
 }
 
 # pod_uids <name prefix> prints the sorted, comma-joined UIDs of live pods owned by a ReplicaSet of that name.
@@ -1129,7 +1134,7 @@ stage_end() { if [[ "$mode" == clean ]]; then mark "stage-$1"; fi; }
 
 ensure_enabled() {
   enable_area
-  ((DC_RC == 0)) || fail "enable-area exited $DC_RC: ${DC_OUT:0:400}"
+  ((DC_RC == 0)) || fail "enable-area exited $DC_RC; the end of its output: $(tail -c 1500 <<<"$DC_OUT")"
   wait_for 300 "automation Ready" automation_ready
 }
 
@@ -1220,7 +1225,9 @@ create_failed_hook_job() {
   # that name is replaced: it is a disposable record, and disable must remove it anyway.
   local img name="$instance-$area-migrate" labels
   ((${#name} <= 63)) || fail "the hook Job name $name is longer than 63 bytes (the chart shortens it); pick a shorter DC_INTENT_RIG_INSTANCE"
-  img="$(k -n "$namespace" get deploy "$area" -o json 2>/dev/null | jq -r '.spec.template.spec.containers[0].image // empty')"
+  # After a disable there is no Deployment: kubectl fails, and under pipefail that must not end the rig
+  # silently before the saved image below is used.
+  img="$(k -n "$namespace" get deploy "$area" --ignore-not-found -o json 2>/dev/null | jq -r '.spec.template.spec.containers[0].image // empty' || true)"
   [[ -n "$img" ]] || img="$(cat "$state_dir/saved/area-image" 2>/dev/null || true)"
   [[ -n "$img" ]] || fail "no automation image known to build a failed hook Job from"
   mkdir -p "$state_dir/saved"; printf '%s\n' "$img" >"$state_dir/saved/area-image"
@@ -1252,8 +1259,10 @@ s3_disable() {
     disable_area
     need_num "disable exit status" "$DC_RC"
     expect_red N14 refuse "disable of a login that owns nothing is not a refusal" j_rc_nonzero "disable with the ownership guard unmet" "$DC_RC"
-    ensure_enabled
+    # The probe table goes BEFORE the re-enable: the migration Job revokes on every table in the schema
+    # and is refused on one owned by postgres, so the hook fails and nothing rolls.
     psql_in "$(rdb_db)" "DROP TABLE IF EXISTS $area.$probe_table" >/dev/null
+    ensure_enabled
     # N15: a failed hook Job is planted again after a real disable that cleaned the first one.
     create_failed_hook_job
     green "a failed hook Job exists to be cleaned" j_count_ge "failed hook Jobs" "$(hook_jobs_left)" 1
@@ -1339,11 +1348,20 @@ s3c_disable_twice() {
   if [[ "$mode" == control ]]; then
     # N5: the baseline first (a disable that has nothing to do reports ZERO actions), then the role is
     # recreated by hand, so the next run must drop it and the zero-actions judge goes red.
+    #
+    # 🔴 THE ROLE IS RECREATED AS DCCTL'S PROVISIONER, the role that holds ADMIN on the instance's login. A
+    # login the provisioner did not create (one made as postgres) is not dcctl's, and disable-area REFUSES
+    # to touch it, with zero actions and a non-zero exit: planted that way, this control stayed green on
+    # its first real run. The refusal is right; the plant was wrong.
     disable_area
     ((DC_RC == 0)) || fail "disable-area exited $DC_RC: ${DC_OUT:0:400}"
     green "a disable with nothing to do reports zero cleanup actions" j_count_eq "cleanup actions" "$(cleanup_actions)" 0
-    psql_in postgres "CREATE ROLE \"$role\" LOGIN" >/dev/null
+    local prov
+    prov="$(psql_in postgres "SELECT m.rolname FROM pg_auth_members a JOIN pg_roles r ON r.oid = a.roleid JOIN pg_roles m ON m.oid = a.member WHERE r.rolname = '$instance' AND a.admin_option LIMIT 1")"
+    [[ -n "$prov" ]] || fail "control N5: no role holds ADMIN on the login $instance; cannot find dcctl's provisioner"
+    psql_in postgres "SET ROLE \"$prov\"; CREATE ROLE \"$role\" LOGIN" >/dev/null
     disable_area
+    green "the disable that has a provisioner-made login to drop proceeds" j_rc "disable-area" "$DC_RC" 0
     need_num "cleanup actions of the disable that had a role to drop" "$(cleanup_actions)"
     expect_red N5 actions "a second disable that had to drop a role" j_count_eq "cleanup actions of the second disable" "$(cleanup_actions)" 0
     return
@@ -1464,8 +1482,16 @@ s5a_role_lost() {
   stage_end S5a
 }
 
+# draft_answers: the area answers the DRAFT read at all (any digest). A pod that has just turned Ready can
+# still be fetching its first service token, and its first answers are refusals.
+draft_answers() { [[ -n "$(draft_digest "$tenant_a" intent-rig-draft)" ]]; }
+
 judge_repaired() { # R2a-d, R2e, R2f, R3, R4a, R4b each their own judge (hack/lib/area-rig.sh)
   local id
+  # Bounded, and only for an ANSWER: R4a still judges the digest read below, and a read that never answers
+  # leaves it empty, which R4a refuses.
+  local t=0
+  until draft_answers || ((t >= 90)); do sleep 5; t=$((t + 5)); done
   area_repair_gather "$tenant_a" intent-rig-draft "$(cat "$state_dir/saved/draft-digest")"
   for id in "${AREA_REPAIR_IDS[@]}"; do
     green "$(area_repair_label "$id")" area_repair_judgement "$id"

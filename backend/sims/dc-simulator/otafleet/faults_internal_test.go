@@ -17,6 +17,11 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+// FaultTransportForTest wraps an in-process artifact endpoint with the fleet's fault injector.
+func FaultTransportForTest(next http.RoundTripper, mode Mode) http.RoundTripper {
+	return &faultTransport{next: next, mode: mode}
+}
+
 func rangeServer(t *testing.T, body string) *httptest.Server {
 	t.Helper()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

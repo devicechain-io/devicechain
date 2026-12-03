@@ -107,9 +107,25 @@ GraphQL 预览接口包括其专用的输入和结果类型、字段、参数及
 
 在 **v1.11** 中，`dcctl doctor` 进入预览层级：该命令、它的标志（`--instance`、`--kube-context`、`--json`、`--expect-fail`、`--timeout`）、它输出的检查标识（`db-secret`、`migration`、`privileges`、`serving-pods`、`config-wiring`、`config-document`、`runtime-load`、`broker-anonymous`）、它们的状态以及退出状态（0、1 和 2）。它不新增平台的任何对外服务接口：它读取集群。提升条件：**进入预览后经过两个次版本（默认）**。
 
+在 **v1.11** 中，设备群目标快照进入预览层级：查询 `fleetTargetSnapshot` 和 `fleetTargetSnapshotMembers`，变更操作 `createFleetTargetSnapshot`，以及它们专用的类型、输入和错误代码（参见[设备群目标快照](../reference/graphql-api.md#fleet-target-snapshots)）。提升条件：**进入预览后经过两个次版本（默认）**。三者都需要 `device:read`；具有受限范围的成员只能使用其访问权限所指定的组，代理和服务身份不能创建快照。
+
 在 **v1.10** 中，`dcctl setup local` 进入预览层级：`dcctl setup` 和 `dcctl setup local` 命令、它们的标志（`--kube-context`、`--cluster`、`--compact`、`--ha`、`--expose-lan`、`--no-splash`）、它们的屏幕以及退出状态（参见[引导式设置](./install-terminal-ui.md#setup-local)）。提升条件：**进入预览后经过两个次版本（默认）**。它所运行的 `dcctl install` 和 `dcctl bootstrap` 仍受覆盖，且不受其影响。
 
 `dcctl intent list`、`dcctl intent get` 和 `dcctl intent versions` 命令及其标志和输出加入 Preview 层级。需要 `intent:read`；范围受限的成员和服务令牌会被拒绝。更改意图的命令 `dcctl intent create`、`edit`、`publish`、`rollback`、`suspend`、`resume`、`retire` 和 `dcctl intent preview` 也连同其标志、输出和意图文件格式（`apiVersion: automation.devicechain.io/v1alpha1`、`kind: Intent`）加入该层级。需要 `intent:write`；范围受限的成员、代理和服务令牌会被拒绝。晋升：**加入后两个次要版本（默认）**。参阅[读取意图](../guides/intents.md)。
+
+在 **v1.11** 中，控制保持加入 Preview 层级：device-management 的 `controlClaim` 和 `controlClaims` 查询，以及 `placeControlHold`、`renewControlHold` 和 `releaseControlHold` 变更，连同它们专用的类型、输入和枚举值，以及它们全部需要的 `control:hold` 权限。在此版本中，保持只做记录，不拒绝任何操作（`enforced` 始终为 false）。只有直接登录的人员可以放置、续期或释放保持；范围受限的成员只能操作其范围内的保持。晋升：**加入后两个次要版本（默认）**。参阅[控制保持](../guides/control-holds.md)。
+
+在 **v1.11** 中，控制保持加入 Preview 层级：device-management 的 `controlClaim` 和 `controlClaims` 查询，以及 `placeControlHold`、`renewControlHold` 和 `releaseControlHold` 变更，连同它们专用的类型、输入和枚举值，以及它们全部需要的 `control:hold` 权限。在此版本中，保持只做记录，不拒绝任何操作（`enforced` 始终为 false）。只有直接登录的人员可以放置、续期或释放保持；范围受限的成员只能操作其范围内的保持。晋升：**加入后两个次要版本（默认）**。参阅[控制保持](../guides/control-holds.md)。
+
+在 **v1.11** 中，控制保持加入 Preview 层级：device-management 的 `controlClaim` 和 `controlClaims` 查询，以及 `placeControlHold`、`renewControlHold` 和 `releaseControlHold` 变更，连同它们专用的类型、输入和枚举值，以及它们全部需要的 `control:hold` 权限。只读查询 `controlAdmission` 与它们一同加入，它需要的是 `device:read`：它回答控制准入对某个效果会给出什么结论，仅作为证据。在此版本中，保持只做记录，不拒绝任何操作（`enforced` 始终为 false）。只有直接登录的人员可以放置、续期或释放保持；范围受限的成员只能操作其范围内的保持。晋升：**加入后两个次要版本（默认）**。参阅[控制保持](../guides/control-holds.md)。
+
+在 **v1.11** 中，控制保持加入 Preview 层级：device-management 的 `controlClaim` 和 `controlClaims` 查询，以及 `placeControlHold`、`renewControlHold` 和 `releaseControlHold` 变更，连同它们专用的类型、输入和枚举值，以及它们全部需要的 `control:hold` 权限。只读查询 `controlAdmission` 与它们一同加入，它需要的是 `device:read`：它回答控制准入对某个效果会给出什么结论，仅作为证据。在此版本中，保持只做记录，不拒绝任何操作（`enforced` 始终为 false）。只有直接登录的人员可以放置、续期或释放保持；范围受限的成员只能操作其范围内的保持。晋升：**加入后两个次要版本（默认）**。参阅[控制保持](../guides/control-holds.md)。
+
+在 **v1.11** 中，控制保持加入 Preview 层级：device-management 的 `controlClaim` 和 `controlClaims` 查询，以及 `placeControlHold`、`renewControlHold` 和 `releaseControlHold` 变更，连同它们专用的类型、输入和枚举值，以及它们全部需要的 `control:hold` 权限。只读查询 `controlAdmission` 与它们一同加入，它需要的是 `device:read`：它回答控制准入对某个效果会给出什么结论，仅作为证据。在此版本中，保持只做记录，不拒绝任何操作（`enforced` 始终为 false）。只有直接登录的人员可以放置、续期或释放保持；范围受限的成员只能操作其范围内的保持。晋升：**加入后两个次要版本（默认）**。参阅[控制保持](../guides/control-holds.md)。
+
+在 **v1.11** 中，控制保持加入 Preview 层级：device-management 的 `controlClaim` 和 `controlClaims` 查询，以及 `placeControlHold`、`renewControlHold` 和 `releaseControlHold` 变更，连同它们专用的类型、输入和枚举值，以及它们全部需要的 `control:hold` 权限。只读查询 `controlAdmission` 与它们一同加入，它需要的是 `device:read`：它回答控制准入对某个效果会给出什么结论，仅作为证据。在此版本中，保持只做记录，不拒绝任何操作（`enforced` 始终为 false）。只有直接登录的人员可以放置、续期或释放保持；范围受限的成员只能操作其范围内的保持。晋升：**加入后两个次要版本（默认）**。参阅[控制保持](../guides/control-holds.md)。
+
+在 **v1.11** 中，控制保持加入 Preview 层级：device-management 的 `controlClaim` 和 `controlClaims` 查询，以及 `placeControlHold`、`renewControlHold` 和 `releaseControlHold` 变更，连同它们专用的类型、输入和枚举值，以及它们全部需要的 `control:hold` 权限。只读查询 `controlAdmission` 与它们一同加入，它需要的是 `device:read`：它回答控制准入对某个效果会给出什么结论，仅作为证据。在此版本中，保持只做记录，不拒绝任何操作（`enforced` 始终为 false）。只有直接登录的人员可以放置、续期或释放保持；范围受限的成员只能操作其范围内的保持。晋升：**加入后两个次要版本（默认）**。参阅[控制保持](../guides/control-holds.md)。
 
 ## 支持的升级路径 {#upgrade-paths}
 
