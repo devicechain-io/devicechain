@@ -19,6 +19,20 @@
         }
       }
     },
+    "automation": {
+      "retired": {},
+      "tree": {
+        "fields": {
+          "RdbConfiguration": {
+            "fields": {
+              "MaxIdleConnections": {},
+              "MaxOpenConnections": {},
+              "SqlDebug": {}
+            }
+          }
+        }
+      }
+    },
     "command-delivery": {
       "retired": {},
       "tree": {
@@ -321,6 +335,7 @@
           "IngestRateLimit": {
             "fields": {
               "Burst": {},
+              "DeviceShare": {},
               "ReadingsPerSecond": {}
             }
           },
