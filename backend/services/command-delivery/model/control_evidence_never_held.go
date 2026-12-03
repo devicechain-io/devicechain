@@ -10,15 +10,17 @@ import (
 	"github.com/devicechain-io/dc-microservice/control"
 )
 
-// THE NEVER-HELD SHORT-CIRCUIT (ADR-088 C3).
+// THE NEVER-HELD SHORT-CIRCUIT.
 //
-// Asking device-management about every command costs every enqueue a round trip, measured at
-// +1.75 ms on the p99 of a single command for a tenant that has NEVER HELD A CLAIM
-// (hack/enqueue-budget-measure.sh), against a budget of +1 ms. For such a tenant the answer is
-// known before it is asked: its claim generation is zero, nothing covers any of its devices, and
-// every device that exists is ADMITTED at generation 0. So this replica remembers, per tenant and
-// for a short time, that a real answer said exactly that, and while it remembers it stamps
-// ADMITTED at generation 0 without asking.
+// The enqueue budget for tenants that have never held a claim is +1 ms at single-command p99 and
+// +5% at batch p50 (hack/enqueue-budget-measure.sh). For such a tenant the answer is known before
+// it is asked: its claim generation is zero, nothing covers any of its devices, and every device
+// that exists is ADMITTED at generation 0. This replica remembers that a real answer confirmed
+// generation 0 and briefly stamps ADMITTED at generation 0 without asking.
+//
+// A tenant with a live hold normally pays one device-management request per single command and
+// one per chunk of up to 500 distinct devices in a batch, a few milliseconds each in the
+// benchmark. Those latencies are reported separately. The Preview records evidence only.
 //
 // 🔴 WHAT IS REMEMBERED IS ONE FACT, "THIS TENANT HAD NO CLAIM HEAD", AND NEVER AN ANSWER.
 //

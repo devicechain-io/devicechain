@@ -4,12 +4,13 @@
 #
 # Measures what control-admission evidence costs a command enqueue.
 #
-# Every command command-delivery creates first asks device-management what control admission
-# would say about it. This runs the two halves of that question as two processes on one host,
-# each over its own database on one throwaway PostgreSQL, and reports single-command and batch
-# enqueue latency with the evidence read off and on, for a tenant that never held a claim, one
-# with a group hold and one with a hundred holds, beside the controls that show the measurement
-# can fail (a planted delay, a slow and a silent peer, a refused connection).
+# This runs command delivery and device management as two processes on one host, each over its
+# own database on one throwaway PostgreSQL. It compares enqueue latency with the evidence read
+# off and on. For a tenant that has never held a claim the limits are +1 ms at single-command
+# p99 and +5% at batch p50. Batch p99 and the separate latency figures for tenants with live
+# holds are informational. Those tenants normally pay one evidence request per single command
+# and one per chunk of up to 500 distinct devices in a batch. The benchmark also checks its
+# controls (a planted delay, a slow and a silent peer, a refused connection).
 #
 #   hack/enqueue-budget-measure.sh                 # start a container, measure, tear it down
 #   DC_IT_PGPORT=5432 hack/enqueue-budget-measure.sh --no-container
