@@ -97,5 +97,6 @@ var (
 		NewAttributeOriginSchema(),
 		NewAttributeDeletedEntityIndexSchema(),
 		NewControlClaimsSchema(),
+		NewDeviceTombstonesSchema(),
 	}
 )

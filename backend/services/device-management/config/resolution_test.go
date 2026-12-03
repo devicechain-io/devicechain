@@ -15,6 +15,28 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestResolutionCaptureClockSkew(t *testing.T) {
+	for _, tc := range []struct {
+		doc  string
+		want time.Duration
+	}{
+		{`{}`, 5 * time.Second},
+		{`{"resolution":{"captureClockSkewSeconds":0}}`, 0},
+		{`{"resolution":{"captureClockSkewSeconds":12}}`, 12 * time.Second},
+	} {
+		cfg := &DeviceManagementConfiguration{}
+		require.NoError(t, core.LoadConfiguration([]byte(tc.doc), cfg))
+		require.Equal(t, tc.want, cfg.Resolution.CaptureClockSkew())
+	}
+	for _, doc := range []string{
+		`{"resolution":{"captureClockSkewSeconds":-1}}`,
+		`{"resolution":{"captureClockSkewSeconds":61}}`,
+	} {
+		require.ErrorContains(t, core.LoadConfiguration([]byte(doc), &DeviceManagementConfiguration{}),
+			"resolution.captureClockSkewSeconds must be between 0 and 60")
+	}
+}
+
 // resolution.workers loads as written, and a document that omits it gets 10.
 func TestResolutionWorkersLoadAndDefault(t *testing.T) {
 	cfg := &DeviceManagementConfiguration{}

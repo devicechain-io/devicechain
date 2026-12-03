@@ -84,6 +84,11 @@ type MockApi struct {
 	AnyScopedGroupsErr error
 }
 
+func (api *MockApi) HasDeviceDeletionSince(context.Context, string, time.Time) (bool, error) {
+	args := api.Called()
+	return args.Bool(0), args.Error(1)
+}
+
 // AnyScopedGroups (ADR-062 Decision 7) reports whether the resolver's pay-nothing gate is
 // open: true when explicitly forced or when the suite configured any memberships (so a
 // membership-stamp test does not have to set both). Default false → the resolver

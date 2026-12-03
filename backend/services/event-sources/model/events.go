@@ -28,8 +28,11 @@ type UnresolvedEvent struct {
 	// broker append time where there is one, else the moment it was decoded. It is
 	// identical on every redelivery of a captured message.
 	ProcessedTime time.Time
-	EventType     eventtype.EventType
-	Payload       interface{}
+	// CapturedAt is the broker's JetStream append timestamp, set by the platform
+	// capture reader. Zero means the producer did not supply capture metadata.
+	CapturedAt time.Time `json:"-"`
+	EventType  eventtype.EventType
+	Payload    interface{}
 
 	// Credential presented by the connecting device (ADR-014). When set, the
 	// downstream resolver authenticates the device against the credential store

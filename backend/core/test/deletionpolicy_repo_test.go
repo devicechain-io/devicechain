@@ -17,6 +17,8 @@ var repositoryDeletionPolicies = map[string]deletionPolicy{
 		deletionHistory, "CancelDeletedDeviceCommands retains a monotone DeletedThrough timestamp. Claims compare command creation against that floor; later device facts can update Disabled without erasing the floor."},
 	"backend/services/dashboard-management/model/model_shares.go:DashboardShare": {
 		deletionPurge, "share_reconciler calls DeleteSharesOfEntity on entity-deleted. This branch has no share-incarnation fence for a share created concurrently with deletion."},
+	"backend/services/device-management/model/device_tombstone.go:DeviceTombstone": {
+		deletionHistory, "DeleteDevice records the deleted incarnation so capture resolution can refuse its queued events. PruneDeviceTombstones waits until matching captures and their inbound retries have aged out. Tenant purge erases the rows."},
 	"backend/services/device-management/model/model_detection_rule_scope_ref.go:DetectionRuleScopeRef": {
 		deletionPurge, "DeleteEntityGroup refuses a group pinned by live rules; syncProfileScopeRefsAndEnroll hard-deletes refs on profile publish/rollback/delete before group deletion can proceed."},
 	"backend/services/device-management/model/model_group_scoping.go:EntityGroupFacetRef": {

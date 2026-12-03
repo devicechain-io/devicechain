@@ -5,6 +5,7 @@ package config
 
 import (
 	"fmt"
+	"time"
 
 	"github.com/devicechain-io/dc-microservice/config"
 	"github.com/devicechain-io/dc-microservice/messaging"
@@ -532,6 +533,23 @@ type ResolutionConfiguration struct {
 	//
 	// A pointer for the same reason as PublishWindow; after ApplyDefaults it is never nil.
 	InboundReaders *int
+
+	// CaptureClockSkewSeconds allows for clock differences between JetStream capture
+	// and device deletion. Unset defaults to 5 seconds. An explicit 0 disables the allowance.
+	CaptureClockSkewSeconds *int
+}
+
+const (
+	DefaultCaptureClockSkewSeconds = 5
+	MaxCaptureClockSkewSeconds     = 60
+)
+
+// CaptureClockSkew returns the configured allowance, including an explicit zero.
+func (r ResolutionConfiguration) CaptureClockSkew() time.Duration {
+	if r.CaptureClockSkewSeconds == nil {
+		return DefaultCaptureClockSkewSeconds * time.Second
+	}
+	return time.Duration(*r.CaptureClockSkewSeconds) * time.Second
 }
 
 // InboundReaderCount is the number of inbound readers in effect: the configured one, or the
@@ -552,7 +570,7 @@ func (r ResolutionConfiguration) PublishWindowSize() int {
 	return *r.PublishWindow
 }
 
-// ApplyDefaults fills the worker count, the publish window and the inbound readers when they
+// ApplyDefaults fills the worker count, publish window, inbound readers and capture skew when they
 // are unset. It is the ONE definition of those defaults: the configuration load calls it, and
 // so does the processor for a pool built in code.
 func (r *ResolutionConfiguration) ApplyDefaults() {
@@ -567,6 +585,10 @@ func (r *ResolutionConfiguration) ApplyDefaults() {
 		n := DefaultInboundReaders
 		r.InboundReaders = &n
 	}
+	if r.CaptureClockSkewSeconds == nil {
+		n := DefaultCaptureClockSkewSeconds
+		r.CaptureClockSkewSeconds = &n
+	}
 }
 
 // Validate bounds the publish window and the inbound readers, and the worker count against
@@ -577,6 +599,9 @@ func (r ResolutionConfiguration) Validate(pool config.MicroserviceDatastoreConfi
 	}
 	if n := r.InboundReaderCount(); n < 1 || n > MaxInboundReaders {
 		return fmt.Errorf("resolution.inboundReaders must be between 1 and %d (got %d)", MaxInboundReaders, n)
+	}
+	if n := r.CaptureClockSkewSeconds; n != nil && (*n < 0 || *n > MaxCaptureClockSkewSeconds) {
+		return fmt.Errorf("resolution.captureClockSkewSeconds must be between 0 and %d (got %d)", MaxCaptureClockSkewSeconds, *n)
 	}
 	return rdb.CheckWriterCount("resolution.workers", r.Workers, pool)
 }

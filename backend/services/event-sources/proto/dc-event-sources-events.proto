@@ -105,6 +105,9 @@ message PUnresolvedEvent {
     // answer refuses the event instead of storing it on the old device. Set only with integration.
     // NEVER set from device-controlled input, and NEVER by any other source.
     string integration_identifier = 22;
+    // JetStream append time in Unix nanoseconds. Set only by the platform's
+    // capture reader from broker message metadata. Absent on older producers.
+    optional sfixed64 captured_at = 23;
 }
 
 /**

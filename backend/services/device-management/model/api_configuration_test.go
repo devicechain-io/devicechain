@@ -42,7 +42,7 @@ func configTestApiAt(t *testing.T, dsn string) (*Api, context.Context) {
 	}
 	if err := db.AutoMigrate(&Device{}, &DeviceType{}, &DeviceCredential{}, &DeviceReplacement{}, &DeviceAlias{},
 		&EntityAttribute{}, &AttributeGeneration{}, &EntityGroup{}, &IssuedGroupToken{}, &EntityGroupVersion{}, &EntityGroupMembership{},
-		&EntityGroupFacetRef{}, &EntityRelationship{}, &PendingOwnershipFact{}, &PendingEntityDeletion{}, &PendingAlarmEvent{}, &Alarm{},
+		&EntityGroupFacetRef{}, &EntityRelationship{}, &PendingOwnershipFact{}, &PendingEntityDeletion{}, &DeviceTombstone{}, &PendingAlarmEvent{}, &Alarm{},
 		&DeviceProfile{}, &DeviceProfileVersion{}, &DeviceProfileActivation{}, &AutomationReviewPolicy{}, &AutomationReviewPolicyChange{}, &AutomationReviewBreakGlass{}, &AutomationReview{}, &MetricDefinition{}, &CommandDefinition{},
 		&DetectionRule{}, &DetectionRuleScopeRef{}, &ControlClaim{}, &PendingSessionKick{}, &PendingRevocationKick{}, &PendingRevocationExpansion{}, &PendingRevocationExpansionSerial{},
 		&FleetOperationLine{}, &FleetOperationEvent{}, &DeviceConfigurationRevision{}, &DeviceConfigurationReport{}, &DeviceConfigurationState{}); err != nil {

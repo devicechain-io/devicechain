@@ -29,7 +29,7 @@ func newScopingTestApi(t *testing.T) (*Api, context.Context) {
 	}
 	if err := db.AutoMigrate(&Device{}, &DeviceType{}, &DeviceCredential{}, &DeviceReplacement{}, &DeviceAlias{}, &FleetOperationLine{}, &FleetOperationEvent{}, &DeviceConfigurationRevision{}, &DeviceConfigurationReport{}, &DeviceConfigurationState{}, &Area{}, &AreaType{},
 		&EntityAttribute{}, &AttributeGeneration{}, &EntityGroup{}, &IssuedGroupToken{}, &EntityGroupVersion{}, &EntityGroupMembership{},
-		&EntityGroupFacetRef{}, &EntityRelationshipType{}, &EntityRelationship{}, &StaticMembershipGeneration{}, &PendingOwnershipFact{}, &PendingEntityDeletion{}, &PendingAlarmEvent{}, &Alarm{}, &AlarmSuppressionWindow{},
+		&EntityGroupFacetRef{}, &EntityRelationshipType{}, &EntityRelationship{}, &StaticMembershipGeneration{}, &PendingOwnershipFact{}, &PendingEntityDeletion{}, &DeviceTombstone{}, &PendingAlarmEvent{}, &Alarm{}, &AlarmSuppressionWindow{},
 		&DetectionRule{}, &DeviceProfile{}, &DeviceProfileVersion{}, &DeviceProfileActivation{}, &AutomationReviewPolicy{}, &AutomationReviewPolicyChange{}, &AutomationReviewBreakGlass{}, &AutomationReview{}, &DetectionRuleScopeRef{}, &ControlClaim{}, &ControlClaimHead{}); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}

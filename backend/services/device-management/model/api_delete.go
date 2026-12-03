@@ -252,7 +252,22 @@ func (api *Api) deleteEdgeEntity(ctx context.Context, etype entity.Type, model i
 			}
 			alarmEvents = append(alarmEvents, event)
 		}
-		if err := tx.Unscoped().Where("token = ?", token).Delete(model).Error; err != nil {
+		if etype == entity.TypeDevice {
+			// Delete the exact incarnation we locked, including for a system caller
+			// where the same token can name rows in multiple tenants.
+			result := tx.Unscoped().Where("id = ?", id).Delete(model)
+			if result.Error != nil {
+				return result.Error
+			}
+			if result.RowsAffected == 0 {
+				return errEntityGoneBeforeDelete
+			}
+			if err := tx.Create(&DeviceTombstone{
+				DeviceId: id, TenantId: tenant, DeviceToken: token, DeletedAt: deletedTime,
+			}).Error; err != nil {
+				return fmt.Errorf("recording device tombstone: %w", err)
+			}
+		} else if err := tx.Unscoped().Where("token = ?", token).Delete(model).Error; err != nil {
 			return err
 		}
 		// Commit the deletion fact with the delete; ownership queueing must stay last.

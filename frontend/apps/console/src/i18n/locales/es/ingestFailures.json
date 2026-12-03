@@ -34,6 +34,8 @@
   "reason_DEVICE_DISABLED": "Dispositivo deshabilitado",
   "reason_DEVICE_NOT_FOUND": "Dispositivo desconocido",
   "reason_DECODE_FAILED": "Fallo del decodificador",
+  "reason_PREDECESSOR_INCARNATION": "Dispositivo anterior",
+  "reasonHint_PREDECESSOR_INCARNATION": "Este mensaje MQTT se capturó antes del límite de eliminación de su token de dispositivo.",
   "reason_INTEGRATION_ALIAS_MISMATCH": "Alias de integración cambiado",
   "reason_INVALID": "Mensaje inválido",
   "reason_NOT_GATEWAY_CHILD": "No es dispositivo de esta pasarela",

@@ -81,6 +81,8 @@ var sanctionedSystemContexts = map[string][]string{
 	"backend/services/device-management/model/api_attribute_repairs.go": {"Api.DrainAttributeRepairs"},
 	// The configuration-report maintenance lists the tenants that have report history (no row is read), then removes orphans and expired rows under each tenant's own core.WithTenant.
 	"backend/services/device-management/model/api_configuration_report_maintenance.go": {"Api.configurationReportTenants"},
+	// The bounded instance-wide maintenance pass marks and expires tombstones by time and returns no row data.
+	"backend/services/device-management/model/device_tombstone.go": {"Api.PruneDeviceTombstones"},
 	// Expiry discovers at most ten tenant IDs (no row is read); every operation read and transition then uses that tenant's own context.
 	"backend/services/device-management/model/api_fleet_expiry_sweep.go": {"Api.fleetExpiryTenants"},
 	// Bulk-change settlement discovers only tenant IDs (no line, report or document is read); every candidate read, decision and evidence close then runs under that tenant's own core.WithTenant.

@@ -63,6 +63,25 @@ const (
 // legitimately arrive first.
 var mqttStoreLookupBackoff = []time.Duration{0, time.Second, 2 * time.Second, 5 * time.Second}
 
+// OldestMqttStoreCapture returns a lower bound on append times still held in
+// the MQTT message store. A zero time means the store is absent or empty.
+func (nmgr *NatsManager) OldestMqttStoreCapture(ctx context.Context) (time.Time, error) {
+	info, err := nmgr.js.StreamInfo(MqttMessageStore, nats.Context(ctx))
+	if errors.Is(err, nats.ErrStreamNotFound) {
+		return time.Time{}, nil
+	}
+	if err != nil {
+		return time.Time{}, err
+	}
+	if info.State.Msgs == 0 {
+		return time.Time{}, nil
+	}
+	if info.State.FirstTime.IsZero() {
+		return time.Time{}, errors.New("MQTT message store has messages but no first append time")
+	}
+	return info.State.FirstTime, nil
+}
+
 // ReconcileMqttStores applies a byte ceiling to the MQTT gateway's own streams.
 //
 // Why this is necessary: a QoS>=1 MQTT publish is stored TWICE — once in the

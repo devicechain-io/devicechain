@@ -98,6 +98,7 @@ func TestTheStopperStopsEachManagerExactlyOnce(t *testing.T) {
 	prevIep, prevRac, prevCallout, prevDrc := InboundEventsProcessor, RaiseAlarmConsumer, CalloutResponder, DeviceReportsConsumer
 	prevDrain, prevKickDrain, prevReaper := OwnershipDrain, SessionKickDrain, AgentProposalReaper
 	prevDeletion, prevClassifier, prevMarkerHeal := EntityDeletionDrain, AlarmPositionClassifier, CreateEnrollMarkerHeal
+	prevTombstonePrune := DeviceTombstonePrune
 	prevEffects, prevKills := AgentEffectsDrain, AgentKillConsumer
 	prevAlarmEvents := AlarmEventDrain
 	prevReportMaintenance := ConfigurationReportMaintenance
@@ -108,6 +109,7 @@ func TestTheStopperStopsEachManagerExactlyOnce(t *testing.T) {
 		InboundEventsProcessor, RaiseAlarmConsumer, CalloutResponder, DeviceReportsConsumer = prevIep, prevRac, prevCallout, prevDrc
 		OwnershipDrain, SessionKickDrain, AgentProposalReaper = prevDrain, prevKickDrain, prevReaper
 		EntityDeletionDrain, AlarmPositionClassifier, CreateEnrollMarkerHeal = prevDeletion, prevClassifier, prevMarkerHeal
+		DeviceTombstonePrune = prevTombstonePrune
 		AgentEffectsDrain, AgentKillConsumer = prevEffects, prevKills
 		AlarmEventDrain = prevAlarmEvents
 		ConfigurationReportMaintenance = prevReportMaintenance
@@ -173,6 +175,7 @@ func TestTheStopperStopsEachManagerExactlyOnce(t *testing.T) {
 	EntityDeletionDrain = core.NewPeriodicTask(area, "entity-deletion-drain", time.Hour,
 		func(context.Context) error { return nil }, core.NewNoOpLifecycleCallbacks(), Microservice.NewPeriodicTaskMetrics("entity_deletion_drain"))
 	require.NoError(t, EntityDeletionDrain.Initialize(context.Background()))
+	require.NoError(t, initDeviceTombstonePrune())
 	AlarmEventDrain = core.NewPeriodicTask(area, "alarm-event-drain", time.Hour,
 		func(context.Context) error { return nil }, core.NewNoOpLifecycleCallbacks(), Microservice.NewPeriodicTaskMetrics("alarm_event_drain"))
 	require.NoError(t, AlarmEventDrain.Initialize(context.Background()))

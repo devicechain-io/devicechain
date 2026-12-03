@@ -277,7 +277,7 @@ func TestAnExistingStreamGetsItsWindowInPlace(t *testing.T) {
 				Storage:    nats.FileStorage,
 				Retention:  nats.LimitsPolicy,
 				Discard:    nats.DiscardOld,
-				MaxAge:     streamMaxAge,
+				MaxAge:     StreamMaxAge,
 				Replicas:   nmgr.effectiveStreamReplicas(),
 				Duplicates: old,
 			}

@@ -4,6 +4,8 @@
 package processor
 
 import (
+	"time"
+
 	"github.com/devicechain-io/dc-event-sources/model"
 	"github.com/devicechain-io/dc-microservice/messaging"
 )
@@ -37,7 +39,8 @@ import (
 // says, never a body field: mark sets Device from the subject, so a body that omits it still
 // resolves and a body that contradicts it was already refused (checkDeviceMatchesTransport).
 type brokerAssertion struct {
-	asserted bool
+	asserted   bool
+	capturedAt time.Time
 	// gateway and child are set together, only for a message on a gateway's namespace.
 	gateway, child string
 }
@@ -46,19 +49,22 @@ type brokerAssertion struct {
 // when the subject is the device-events shape the broker grants a device, so a message on
 // any other subject asserts nothing.
 func assertedByCaptureBroker(msg messaging.Message) brokerAssertion {
+	// AppendTime comes from JetStream metadata on both capture readers. The
+	// message headers and body carry publisher input.
+	capturedAt := msg.AppendTime
 	// A device's own raw-payload subject asserts the device exactly as its events subject does: the
 	// grant confined the publisher to it.
 	if _, ok := messaging.ParseDeviceUplinkSubject(msg.Subject); ok {
-		return brokerAssertion{asserted: true}
+		return brokerAssertion{asserted: true, capturedAt: capturedAt}
 	}
 	gateway, device, ok := messaging.ParseDeviceEventsSubject(msg.Subject)
 	if !ok {
 		return brokerAssertion{}
 	}
 	if gateway != "" {
-		return brokerAssertion{asserted: true, gateway: gateway, child: device}
+		return brokerAssertion{asserted: true, capturedAt: capturedAt, gateway: gateway, child: device}
 	}
-	return brokerAssertion{asserted: true}
+	return brokerAssertion{asserted: true, capturedAt: capturedAt}
 }
 
 // mark stamps an event that has already passed every check on its way out of the decode
@@ -74,6 +80,7 @@ func assertedByCaptureBroker(msg messaging.Message) brokerAssertion {
 // rollout lasted. Unmarked, that replica asks for a credential and refuses it. The current
 // resolver keys a gateway event on Gateway alone (resolveGatewayChild), which only this mark sets.
 func (a brokerAssertion) mark(event *model.UnresolvedEvent) {
+	event.CapturedAt = a.capturedAt
 	if a.gateway != "" {
 		event.BrokerAsserted = false
 		event.Gateway = a.gateway

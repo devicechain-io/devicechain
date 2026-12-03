@@ -34,6 +34,8 @@
   "reason_DEVICE_DISABLED": "Device disabled",
   "reason_DEVICE_NOT_FOUND": "Unknown device",
   "reason_DECODE_FAILED": "Decoder failed",
+  "reason_PREDECESSOR_INCARNATION": "Previous device",
+  "reasonHint_PREDECESSOR_INCARNATION": "This MQTT message was captured before the deletion cutoff for its device token.",
   "reason_INTEGRATION_ALIAS_MISMATCH": "Integration alias changed",
   "reason_INVALID": "Invalid message",
   "reason_NOT_GATEWAY_CHILD": "Not this gateway's device",

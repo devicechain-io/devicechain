@@ -247,7 +247,7 @@ func (nmgr *NatsManager) newStreamConfig(suffix string) *nats.StreamConfig {
 		Storage:     nats.FileStorage,
 		Retention:   retentionPolicy(streams.RetentionFor(base)),
 		Discard:     nats.DiscardOld,
-		MaxAge:      streamMaxAge,
+		MaxAge:      StreamMaxAge,
 		Replicas:    nmgr.effectiveStreamReplicas(),
 		AllowDirect: streams.AllowDirectFor(base),
 		Placement:   nmgr.groupPlacement(suffix),

@@ -117,6 +117,8 @@ func seedTenant(t *testing.T, db *gorm.DB, tenant string, base int) {
 
 	mustExec(t, db, `INSERT INTO "device-management".devices (id, tenant_id, token)
 	             VALUES (?, ?, ?)`, base+3, tenant, tenant+"-dev")
+	mustExec(t, db, `INSERT INTO "device-management".device_tombstones (device_id, tenant_id, token, deleted_at)
+	             VALUES (?, ?, ?, ?)`, base+5, tenant, tenant+"-dev", drillEpoch)
 	mustExec(t, db, `INSERT INTO "device-management".device_credentials
 	               (id, tenant_id, token, device_id, credential_type, credential_id)
 	             VALUES (?, ?, ?, ?, 'token', ?)`,

@@ -38,6 +38,7 @@ const (
 	FailureReason_NotGatewayChild          FailureReason = 6 // A gateway published for a device that is not assigned to it (or that does not exist)
 	FailureReason_IntegrationAliasMismatch FailureReason = 7 // An inbound integration's event named a device that no longer holds the alias the event was resolved from
 	FailureReason_DecodeFailed             FailureReason = 8 // A payload decoder refused an integration uplink (the sub-reason leads the record's error text)
+	FailureReason_PredecessorIncarnation   FailureReason = 9 // MQTT capture predates the originating device token's deletion cutoff
 )
 
 // Enum value maps for FailureReason.
@@ -52,6 +53,7 @@ var (
 		6: "NotGatewayChild",
 		7: "IntegrationAliasMismatch",
 		8: "DecodeFailed",
+		9: "PredecessorIncarnation",
 	}
 	FailureReason_value = map[string]int32{
 		"Unknown":                  0,
@@ -63,6 +65,7 @@ var (
 		"NotGatewayChild":          6,
 		"IntegrationAliasMismatch": 7,
 		"DecodeFailed":             8,
+		"PredecessorIncarnation":   9,
 	}
 )
 
@@ -1382,7 +1385,7 @@ const file_resolvedevent_dc_resolved_events_proto_rawDesc = "" +
 	"session_id\x18\x03 \x01(\x04R\tsessionId\x12(\n" +
 	"\roccurred_time\x18\x04 \x01(\tH\x00R\foccurredTime\x88\x01\x01\x12.\n" +
 	"\x13expected_session_id\x18\x05 \x01(\x04R\x11expectedSessionIdB\x10\n" +
-	"\x0e_occurred_time*\xbe\x01\n" +
+	"\x0e_occurred_time*\xda\x01\n" +
 	"\rFailureReason\x12\v\n" +
 	"\aUnknown\x10\x00\x12\v\n" +
 	"\aInvalid\x10\x01\x12\x11\n" +
@@ -1392,7 +1395,8 @@ const file_resolvedevent_dc_resolved_events_proto_rawDesc = "" +
 	"\x0eDeviceDisabled\x10\x05\x12\x13\n" +
 	"\x0fNotGatewayChild\x10\x06\x12\x1c\n" +
 	"\x18IntegrationAliasMismatch\x10\a\x12\x10\n" +
-	"\fDecodeFailed\x10\bBGZEgithub.com/devicechain-io/dc-microservice/resolvedevent;resolvedeventb\x06proto3"
+	"\fDecodeFailed\x10\b\x12\x1a\n" +
+	"\x16PredecessorIncarnation\x10\tBGZEgithub.com/devicechain-io/dc-microservice/resolvedevent;resolvedeventb\x06proto3"
 
 var (
 	file_resolvedevent_dc_resolved_events_proto_rawDescOnce sync.Once

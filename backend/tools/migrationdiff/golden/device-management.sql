@@ -224,6 +224,8 @@ ALTER TABLE ONLY "device-management".device_revoked_certificates
 ALTER TABLE ONLY "device-management".device_revoked_certificates
  ADD CONSTRAINT fk_device_revoked_certificates_trust_anchor FOREIGN KEY (trust_anchor_id) REFERENCES "device-management".device_trust_anchors(id) ON DELETE RESTRICT;
 ALTER TABLE ONLY "device-management".device_revoked_certificates ALTER COLUMN id SET DEFAULT nextval('"device-management".device_revoked_certificates_id_seq'::regclass);
+ALTER TABLE ONLY "device-management".device_tombstones
+ ADD CONSTRAINT device_tombstones_pkey PRIMARY KEY (device_id);
 ALTER TABLE ONLY "device-management".device_trust_anchors
  ADD CONSTRAINT device_trust_anchors_pkey PRIMARY KEY (id);
 ALTER TABLE ONLY "device-management".device_trust_anchors ALTER COLUMN id SET DEFAULT nextval('"device-management".device_trust_anchors_id_seq'::regclass);
@@ -561,6 +563,9 @@ CREATE INDEX idx_configuration_reports_tenant_created ON "device-management".dev
 CREATE INDEX idx_control_claims_live_scope ON "device-management".control_claims USING btree (tenant_id, scope_kind, scope_ref) WHERE (released_at IS NULL);
 CREATE INDEX idx_device_credentials_provisioning_profile ON "device-management".device_credentials USING btree (provisioning_profile_id) WHERE (provisioning_profile_id IS NOT NULL);
 CREATE INDEX idx_device_credentials_trust_anchor ON "device-management".device_credentials USING btree (trust_anchor_id) WHERE (trust_anchor_id IS NOT NULL);
+CREATE INDEX idx_device_tombstones_capture ON "device-management".device_tombstones USING btree (tenant_id, token, deleted_at);
+CREATE INDEX idx_device_tombstones_prune ON "device-management".device_tombstones USING btree (prune_after) WHERE (prune_after IS NOT NULL);
+CREATE INDEX idx_device_tombstones_unmarked ON "device-management".device_tombstones USING btree (deleted_at) WHERE (prune_after IS NULL);
 CREATE INDEX idx_devices_device_type ON "device-management".devices USING btree (tenant_id, device_type_id) WHERE (deleted_at IS NULL);
 CREATE INDEX idx_devices_disabled ON "device-management".devices USING btree (tenant_id, id) WHERE ((disabled_at IS NOT NULL) AND (deleted_at IS NULL));
 CREATE INDEX idx_devices_expected_provisioning_profile ON "device-management".devices USING btree (expected_provisioning_profile_id) WHERE (expected_provisioning_profile_id IS NOT NULL);
@@ -1652,6 +1657,13 @@ CREATE TABLE "device-management".device_revoked_certificates (
  created_by character varying(255),
  kick_queued_at timestamp with time zone,
  CONSTRAINT ck_device_revoked_certificates_kind CHECK (((((kind)::text = 'MANUAL'::text) AND (fingerprint IS NOT NULL) AND (serial IS NULL) AND (revocation_list_id IS NULL)) OR (((kind)::text = 'CRL'::text) AND (fingerprint IS NULL) AND (issuer_key IS NOT NULL) AND (issuer_name IS NOT NULL) AND (serial IS NOT NULL) AND (revocation_list_id IS NOT NULL))))
+);
+CREATE TABLE "device-management".device_tombstones (
+ device_id bigint NOT NULL,
+ tenant_id character varying(128) NOT NULL,
+ token character varying(128) NOT NULL,
+ deleted_at timestamp with time zone NOT NULL,
+ prune_after timestamp with time zone
 );
 CREATE TABLE "device-management".device_trust_anchors (
  id bigint NOT NULL,

@@ -46,7 +46,7 @@ func TestTheReconcileRefusesToShrinkBelowWhatAStreamHolds(t *testing.T) {
 	name := StreamName(nmgr.Microservice.InstanceId, suffix)
 	legacy := &nats.StreamConfig{
 		Name: name, Subjects: StreamSubjects(nmgr.Microservice.InstanceId, suffix), Storage: nats.FileStorage,
-		Retention: nats.LimitsPolicy, Discard: nats.DiscardOld, MaxAge: streamMaxAge, Replicas: nmgr.effectiveStreamReplicas(),
+		Retention: nats.LimitsPolicy, Discard: nats.DiscardOld, MaxAge: StreamMaxAge, Replicas: nmgr.effectiveStreamReplicas(),
 	}
 	applyStreamBounds(legacy, nmgr.streamBounds(suffix))
 	_, err := nmgr.js.AddStream(legacy)

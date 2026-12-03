@@ -140,6 +140,8 @@ export type FailedEventReason =
   | 'INVALID'
   /** A gateway published for a device that is not assigned to it, or that does not exist. */
   | 'NOT_GATEWAY_CHILD'
+  /** The MQTT message was captured before the device deletion cutoff. */
+  | 'PREDECESSOR_INCARNATION'
   /** The credential the device presented was missing or wrong. */
   | 'UNAUTHENTICATED'
   /** No reason, or one this version does not name; see reasonCode. */

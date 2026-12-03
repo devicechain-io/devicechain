@@ -660,6 +660,8 @@ enum FailedEventReason {
     DECODE_FAILED
     """No reason, or one this version does not name; see reasonCode."""
     UNKNOWN
+    """The MQTT message was captured before the device deletion cutoff."""
+    PREDECESSOR_INCARNATION
 }
 
 """

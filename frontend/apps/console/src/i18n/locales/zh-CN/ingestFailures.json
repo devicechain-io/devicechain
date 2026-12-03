@@ -34,6 +34,8 @@
   "reason_DEVICE_DISABLED": "设备已禁用",
   "reason_DEVICE_NOT_FOUND": "未知设备",
   "reason_DECODE_FAILED": "解码失败",
+  "reason_PREDECESSOR_INCARNATION": "原设备",
+  "reasonHint_PREDECESSOR_INCARNATION": "此 MQTT 消息在其设备令牌的删除截止时间之前被捕获。",
   "reason_INTEGRATION_ALIAS_MISMATCH": "集成别名已更改",
   "reason_INVALID": "无效消息",
   "reason_NOT_GATEWAY_CHILD": "不是此网关的设备",

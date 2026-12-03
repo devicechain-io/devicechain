@@ -560,6 +560,7 @@ type DeviceManagementApi interface {
 	// Devices.
 	DevicesById(ctx context.Context, ids []uint) ([]*Device, error)
 	DevicesByToken(ctx context.Context, tokens []string) ([]*Device, error)
+	HasDeviceDeletionSince(ctx context.Context, token string, cutoff time.Time) (bool, error)
 	Devices(ctx context.Context, criteria DeviceSearchCriteria) (*DeviceSearchResults, error)
 	CustomerDevices(ctx context.Context, criteria CustomerDeviceSearchCriteria) (*DeviceSearchResults, error)
 	AnchorDevices(ctx context.Context, criteria AnchorDeviceSearchCriteria) (*DeviceSearchResults, error)

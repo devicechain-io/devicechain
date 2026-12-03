@@ -500,6 +500,9 @@ func MarshalUnresolvedEventAs(event *model.UnresolvedEvent, format eventtime.Wir
 		SealedIntegrationToken: event.SealedIntegrationToken,
 		IntegrationIdentifier:  event.IntegrationIdentifier,
 	}
+	if capturedAt, ok := eventtime.WireNanos(event.CapturedAt); ok {
+		pbevent.CapturedAt = &capturedAt
+	}
 
 	// Marshal event to bytes.
 	bytes, err := proto.Marshal(pbevent)
@@ -555,6 +558,9 @@ func UnmarshalUnresolvedEvent(encoded []byte) (*model.UnresolvedEvent, error) {
 		Integration:            pbevent.Integration,
 		SealedIntegrationToken: pbevent.SealedIntegrationToken,
 		IntegrationIdentifier:  pbevent.IntegrationIdentifier,
+	}
+	if pbevent.CapturedAt != nil {
+		event.CapturedAt = eventtime.FromWireNanos(*pbevent.CapturedAt)
 	}
 
 	return event, nil

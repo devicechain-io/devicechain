@@ -148,6 +148,7 @@ var (
 	// them, one replica at a time (model/deletion_outbox.go).
 	EntityDeletionDrain        *core.PeriodicTask
 	EntityDeletionDrainMetrics *core.PeriodicTaskMetrics
+	DeviceTombstonePrune       *core.PeriodicTask
 	AgentEffectsDrain          *core.PeriodicTask
 	AgentEffectsDrainMetrics   *core.PeriodicTaskMetrics
 	AgentEffectsExhausted      prometheus.Counter
@@ -426,6 +427,7 @@ func newAlarmEventDeadLetter(deadLetters *deadletter.Sink) func(context.Context,
 func newInboundEventsProcessor() *processor.InboundEventsProcessor {
 	opts := []processor.InboundOption{
 		processor.WithResolvers(Configuration.Resolution.Workers),
+		processor.WithCaptureClockSkew(Configuration.Resolution.CaptureClockSkew()),
 		processor.WithDeadLetters(DeadLetters),
 		processor.WithSplitWriter(InboundSplitWriter),
 		processor.WithIntegrationUplinkReaders(IntegrationUplinkReaders),
@@ -986,6 +988,23 @@ func initEntityDeletionDrain() error {
 	return EntityDeletionDrain.Initialize(context.Background())
 }
 
+func initDeviceTombstonePrune() error {
+	DeviceTombstonePrune = core.NewPeriodicTask(Microservice.FunctionalArea, "device-tombstone-prune", time.Hour,
+		func(ctx context.Context) error {
+			ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+			defer cancel()
+			return RdbManager.SingletonPass(ctx, "device-management-device-tombstone-prune", func() error {
+				oldest, err := NatsManager.OldestMqttStoreCapture(ctx)
+				if err != nil {
+					return err
+				}
+				return Api.PruneDeviceTombstones(ctx, time.Now().UTC(), oldest)
+			})
+		},
+		core.NewNoOpLifecycleCallbacks(), Microservice.NewPeriodicTaskMetrics("device_tombstone_prune"))
+	return DeviceTombstonePrune.Initialize(context.Background())
+}
+
 // initOwnershipDrain builds and initializes the ownership drain. Once, in the initialize
 // phase: the task belongs to the process, and the publisher it drains through is re-wired by
 // createNatsComponents on every broker start.
@@ -1246,6 +1265,9 @@ func afterMicroserviceInitialized(ctx context.Context) error {
 			if err = initEntityDeletionDrain(); err != nil {
 				return err
 			}
+			if err = initDeviceTombstonePrune(); err != nil {
+				return err
+			}
 			if err = initAlarmEventDrain(); err != nil {
 				return err
 			}
@@ -1397,6 +1419,9 @@ func afterMicroserviceStarted(ctx context.Context) error {
 		return err
 	}
 	if err := EntityDeletionDrain.Start(ctx); err != nil {
+		return err
+	}
+	if err := DeviceTombstonePrune.Start(ctx); err != nil {
 		return err
 	}
 	if err := AlarmEventDrain.Start(ctx); err != nil {
@@ -1562,6 +1587,9 @@ func beforeMicroserviceStopped(ctx context.Context) error {
 	if err := EntityDeletionDrain.Stop(ctx); err != nil {
 		return err
 	}
+	if err := DeviceTombstonePrune.Stop(ctx); err != nil {
+		return err
+	}
 	if err := AlarmEventDrain.Stop(ctx); err != nil {
 		return err
 	}
@@ -1673,6 +1701,9 @@ func beforeMicroserviceTerminated(ctx context.Context) error {
 		return err
 	}
 	if err := EntityDeletionDrain.Terminate(ctx); err != nil {
+		return err
+	}
+	if err := DeviceTombstonePrune.Terminate(ctx); err != nil {
 		return err
 	}
 	if err := AlarmEventDrain.Terminate(ctx); err != nil {

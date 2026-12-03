@@ -146,6 +146,8 @@ type InboundEventsProcessor struct {
 	// event time is decided (see EventTimePolicy).
 	MaxFutureSkew time.Duration
 
+	captureClockSkew time.Duration
+
 	// hold is the resolver pool's storehold.Holder (WithStoreHold); holdCancel ends every
 	// hold at shutdown so a stop is not blocked behind a store that is down, leaving the held
 	// events unacked for the next pod.
@@ -394,6 +396,11 @@ func WithResolvers(n int) InboundOption {
 	return func(p *InboundEventsProcessor) { p.resolverCount = n }
 }
 
+// WithCaptureClockSkew configures the clock allowance for matching MQTT captures to deletions.
+func WithCaptureClockSkew(skew time.Duration) InboundOption {
+	return func(p *InboundEventsProcessor) { p.captureClockSkew = skew }
+}
+
 // Resolvers is the resolver pool width: the one WithResolvers set, or, once the processor
 // is initialized, the default it applied when none was set.
 func (iproc *InboundEventsProcessor) Resolvers() int {
@@ -564,6 +571,7 @@ func NewInboundEventsProcessor(ms *core.Microservice, inbound []messaging.Messag
 		Api:                  api,
 		AuthMode:             authMode,
 		MaxFutureSkew:        maxFutureSkew,
+		captureClockSkew:     config.ResolutionConfiguration{}.CaptureClockSkew(),
 		metrics:              metrics,
 	}
 	for _, opt := range opts {
@@ -1104,6 +1112,7 @@ func (iproc *InboundEventsProcessor) initializeEventResolvers(ctx context.Contex
 			iproc.OnInvalidEvent, iproc.OnResolvedEvent, iproc.OnUnresolvedEvent, iproc.metrics.red,
 			locationMemo)
 		resolver.slow = slow
+		resolver.captureClockSkew = iproc.captureClockSkew
 		resolver.SecretTransit = iproc.secretTransit
 		resolver.tenantDeleted = iproc.tenantDeleted
 		resolver.splitOut = iproc.splitOut

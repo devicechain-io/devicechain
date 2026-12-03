@@ -25,10 +25,10 @@ import (
 )
 
 const (
-	// streamMaxAge bounds how long undelivered/retained messages live in a
+	// StreamMaxAge bounds how long undelivered/retained messages live in a
 	// JetStream stream. Mirrors a Kafka retention window; durable consumers
 	// track their own position independently.
-	streamMaxAge = 7 * 24 * time.Hour
+	StreamMaxAge = 7 * 24 * time.Hour
 
 	// fetchTimeout bounds a single pull-consumer Fetch so an idle reader can
 	// periodically check for shutdown instead of blocking forever.
@@ -1893,7 +1893,7 @@ type ReaderOption func(*natsReader)
 // first creation instead of replaying the retained stream (the default DeliverAll).
 // Use it for a consumer where replaying history on first enable would be harmful —
 // e.g. the notification dispatcher, where DeliverAll would page humans about every
-// alarm retained in the stream (up to streamMaxAge) the first time the service is
+// alarm retained in the stream (up to StreamMaxAge) the first time the service is
 // enabled on a running fleet. Downtime-safety is unaffected: once the durable exists
 // its ack cursor persists, so a restart still resumes from the last ack, not the tail.
 func ReaderWithDeliverNew() ReaderOption {
@@ -2803,7 +2803,7 @@ func (r *natsReader) ReadMessage(ctx context.Context) (_ Message, err error) {
 				//
 				// Note the at-least-once cost: if the consumer was truly deleted, the
 				// re-created consumer starts at DeliverAll and replays retained (up to
-				// streamMaxAge) messages once. This happens on the FIRST rollout onto
+				// StreamMaxAge) messages once. This happens on the FIRST rollout onto
 				// this fix, because the terminating old-code pod still deletes the
 				// durable it owned; from then on the durable survives and there is no
 				// replay. A fresh bring-up (down+up) avoids the one-time transition

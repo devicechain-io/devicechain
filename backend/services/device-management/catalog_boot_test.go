@@ -72,6 +72,7 @@ func catalogBoot(t *testing.T, failStage string) {
 	prevProc, prevRA, prevDR, prevDrain := InboundEventsProcessor, RaiseAlarmConsumer, DeviceReportsConsumer, OwnershipDrain
 	prevEffects := AgentEffectsDrain
 	prevDeletion := EntityDeletionDrain
+	prevTombstonePrune := DeviceTombstonePrune
 	prevAlarmEvents := AlarmEventDrain
 	prevCallout, prevBackoff, prevKickDrain, prevTenants := CalloutResponder, MqttStoreBackoff, SessionKickDrain, ProvisioningTenants
 	prevReaper, prevClassifier, prevMarkerHeal := AgentProposalReaper, AlarmPositionClassifier, CreateEnrollMarkerHeal
@@ -86,6 +87,7 @@ func catalogBoot(t *testing.T, failStage string) {
 	NatsManager, Api, CachedApi = nil, nil, nil
 	InboundEventsProcessor, RaiseAlarmConsumer, DeviceReportsConsumer, AgentKillConsumer = nil, nil, nil, nil
 	AgentEffectsDrain, EntityDeletionDrain, AlarmEventDrain, OwnershipDrain = nil, nil, nil, nil
+	DeviceTombstonePrune = nil
 	SessionKickDrain, AgentProposalReaper, AlarmPositionClassifier, CreateEnrollMarkerHeal = nil, nil, nil, nil
 	ConfigurationReportMaintenance, AttributeOrphanSweep, DecodeAccounting = nil, nil, nil
 	CalloutResponder, IssuerPin, MqttStoreBackoff, stopStreamSharding = nil, nil, nil, nil
@@ -97,6 +99,7 @@ func catalogBoot(t *testing.T, failStage string) {
 		InboundEventsProcessor, RaiseAlarmConsumer, DeviceReportsConsumer, OwnershipDrain = prevProc, prevRA, prevDR, prevDrain
 		AgentEffectsDrain = prevEffects
 		EntityDeletionDrain = prevDeletion
+		DeviceTombstonePrune = prevTombstonePrune
 		AlarmEventDrain = prevAlarmEvents
 		CalloutResponder, MqttStoreBackoff, SessionKickDrain = prevCallout, prevBackoff, prevKickDrain
 		AgentProposalReaper, AlarmPositionClassifier, CreateEnrollMarkerHeal = prevReaper, prevClassifier, prevMarkerHeal
@@ -174,6 +177,9 @@ func catalogBoot(t *testing.T, failStage string) {
 				return err
 			}
 			if err = initEntityDeletionDrain(); err != nil {
+				return err
+			}
+			if err = initDeviceTombstonePrune(); err != nil {
 				return err
 			}
 			if err = initAlarmEventDrain(); err != nil {
@@ -431,6 +437,7 @@ func captureCatalogBootCleanup(ctx context.Context, svc *service.Service) func()
 	})
 	add("agent effects", AgentEffectsDrain != nil, AgentEffectsDrain.Stop)
 	add("entity deletion", EntityDeletionDrain != nil, EntityDeletionDrain.Stop)
+	add("device tombstone prune", DeviceTombstonePrune != nil, DeviceTombstonePrune.Stop)
 	add("alarm events", AlarmEventDrain != nil, AlarmEventDrain.Stop)
 	add("alarm relay", Api != nil, Api.StopAlarmEventRelay)
 	add("ownership", OwnershipDrain != nil, OwnershipDrain.Stop)

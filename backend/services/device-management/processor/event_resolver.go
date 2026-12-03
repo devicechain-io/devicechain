@@ -75,6 +75,8 @@ type EventResolver struct {
 	// decided HERE and nowhere else; the age refusal also runs upstream, from the same
 	// constant (see package eventtime).
 	eventTime EventTimePolicy
+
+	captureClockSkew time.Duration
 	// tenantDeleted reports a tenant that has been through the delete door (the pool sets it
 	// to the processor's, which asks the dead-letter producer). Nil reads "not deleted". It is
 	// asked only when resolution FAILS: a deleted tenant's event usually fails before any
@@ -189,18 +191,19 @@ func NewEventResolver(workerId int, api model.DeviceManagementApi, authMode stri
 		locationMemo = newUndeclaredLocationMemo()
 	}
 	return &EventResolver{
-		WorkerId:     workerId,
-		Api:          api,
-		AuthMode:     authMode,
-		eventTime:    eventTime,
-		Unresolved:   unrez,
-		Invalid:      invalid,
-		Resolved:     resolved,
-		Failed:       failed,
-		metrics:      metrics,
-		locationMemo: locationMemo,
-		slow:         newSlowResolveReporter(),
-		gateway:      newGatewayRefusals(),
+		WorkerId:         workerId,
+		Api:              api,
+		AuthMode:         authMode,
+		eventTime:        eventTime,
+		captureClockSkew: config.ResolutionConfiguration{}.CaptureClockSkew(),
+		Unresolved:       unrez,
+		Invalid:          invalid,
+		Resolved:         resolved,
+		Failed:           failed,
+		metrics:          metrics,
+		locationMemo:     locationMemo,
+		slow:             newSlowResolveReporter(),
+		gateway:          newGatewayRefusals(),
 	}
 }
 
@@ -1417,6 +1420,18 @@ func (rez *EventResolver) ResolveEvent(ctx context.Context, unrez *esmodel.Unres
 		resolve = rez.resolveGatewayChild
 	}
 	device, reason, err := resolve(ctx, unrez)
+	// During a rolling upgrade v1.11 event-sources leaves CapturedAt absent;
+	// those events retain today's resolution behavior. Check after the live
+	// lookup so a resolver that saw a successor also sees the preceding deletion.
+	if !unrez.CapturedAt.IsZero() {
+		match, lookupErr := rez.Api.HasDeviceDeletionSince(ctx, unrez.Device, unrez.CapturedAt.Add(-rez.captureClockSkew))
+		if lookupErr != nil {
+			return nil, uint(resolvedevent.FailureReason_ApiCallFailed), lookupErr
+		}
+		if match {
+			return nil, uint(resolvedevent.FailureReason_PredecessorIncarnation), errPredecessorIncarnation
+		}
+	}
 	if err != nil {
 		return nil, reason, err
 	}
@@ -1633,6 +1648,7 @@ func (rez *EventResolver) Process(ctx context.Context) {
 					rez.Failed(unresolved, tenant, reason, *event, err)
 					done(core.ResultFailed)
 				} else if disposition == messaging.Exhausted || errors.Is(err, eventtime.ErrTooOld) ||
+					errors.Is(err, errPredecessorIncarnation) ||
 					errors.Is(err, ErrIntegrationAliasMismatch) || errors.Is(err, ErrDecodeFailed) {
 					// An alias mismatch is dead-lettered on its first delivery, like a refusal for age:
 					// a redelivery reads the same alias row and answers the same.
@@ -1682,3 +1698,5 @@ func (rez *EventResolver) Process(ctx context.Context) {
 		}
 	}
 }
+
+var errPredecessorIncarnation = errors.New("MQTT message was captured before the device deletion cutoff")
