@@ -14,6 +14,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/devicechain-io/dc-microservice/messaging"
 	"github.com/eclipse/paho.golang/packets"
 	"github.com/nats-io/nats.go"
 	"github.com/rs/zerolog/log"
@@ -22,9 +23,11 @@ import (
 // pendingAck is one QoS 1 PUBLISH awaiting its PUBACK: either a JetStream future, or a reason code
 // already decided (a refusal), which still goes out in arrival order.
 type pendingAck struct {
-	pid  uint16
-	fut  nats.PubAckFuture
-	code byte
+	pid    uint16
+	fut    nats.PubAckFuture
+	code   byte
+	stream string
+	bytes  int
 }
 
 type conn struct {
@@ -38,13 +41,21 @@ type conn struct {
 	inflight     map[uint16]struct{}
 	bufferedAcks []uint16
 
-	clientID string
-	origin   string
-	maxWire  uint32
-	grant    *Grant
-	acks     chan pendingAck
-	done     chan struct{}
-	once     sync.Once
+	ctx               context.Context
+	cancel            context.CancelFunc
+	candidateID       string
+	budget            *tenantBudget
+	publishBytes      int
+	subscriptionCount int
+	connectedAt       time.Time
+	finished          chan struct{}
+	clientID          string
+	origin            string
+	maxWire           uint32
+	grant             *Grant
+	acks              chan pendingAck
+	done              chan struct{}
+	once              sync.Once
 
 	smu  sync.Mutex
 	subs map[string]*nats.Subscription
@@ -71,13 +82,15 @@ func (c *conn) handle() {
 		c.close()
 		<-ackDone
 	}()
+	go c.watchDownlinkAcks()
 	c.readLoop(keepAlive)
 }
 
 // connect reads and answers CONNECT. It returns the read deadline to hold the connection to.
 func (c *conn) connect() (time.Duration, bool) {
 	s := c.s
-	_ = c.nc.SetReadDeadline(time.Now().Add(s.cfg.ConnectTimeout))
+	deadline := time.Now().Add(s.cfg.ConnectTimeout)
+	_ = c.nc.SetDeadline(deadline)
 	cp, err := readPacket(c.br, s.cfg.MaxPacketSize)
 	if errors.Is(err, errNotVersion5) {
 		// A 3.1.1/3.1 client: answer in ITS protocol (CONNACK return code 1, unacceptable protocol
@@ -134,13 +147,26 @@ func (c *conn) connect() (time.Duration, bool) {
 	case strings.HasSuffix(in.Username, ":@x509"):
 		return refuse(packets.ConnackNotAuthorized, "")
 	}
-	grant, err := c.authorize(in.Username, in.Password, in.ClientID)
+	if !s.RouteReady() || s.storeBackoff.Load() {
+		s.Stats.AuthUnavailable.Add(1)
+		return refuse(0x88, "")
+	}
+	s.mu.Lock()
+	c.candidateID = in.ClientID
+	s.mu.Unlock()
+	ctx, cancel := context.WithDeadline(c.ctx, deadline)
+	defer cancel()
+	grant, err := c.authorize(ctx, in.Username, in.Password, in.ClientID)
 	if err != nil {
 		if errors.Is(err, ErrNotAuthorized) {
 			return refuse(packets.ConnackNotAuthorized, "")
 		}
 		s.Stats.AuthUnavailable.Add(1)
 		return refuse(0x88, "") // Server unavailable
+	}
+	if ctx.Err() != nil || !s.RouteReady() || s.storeBackoff.Load() {
+		s.Stats.AuthUnavailable.Add(1)
+		return refuse(0x88, "")
 	}
 	if grant == nil || (!grant.Expires.IsZero() && !time.Now().Before(grant.Expires)) {
 		return refuse(packets.ConnackNotAuthorized, "")
@@ -170,6 +196,9 @@ func (c *conn) connect() (time.Duration, bool) {
 	if !c.controlFits(ack) || !s.register(c, in.ClientID) || !c.accept(ack) {
 		return 0, false
 	}
+	s.mu.Lock()
+	c.connectedAt = time.Now()
+	s.mu.Unlock()
 	s.Stats.Connects.Add(1)
 	if !grant.Expires.IsZero() {
 		// The broker closes a connection at its JWT's expiry; so does this.
@@ -186,8 +215,8 @@ func (c *conn) accept(ack *packets.ControlPacket) bool {
 	return c.connected
 }
 
-func (c *conn) authorize(username string, password []byte, clientID string) (*Grant, error) {
-	ctx, cancel := context.WithTimeout(c.s.ctx, c.s.cfg.AuthTimeout)
+func (c *conn) authorize(parent context.Context, username string, password []byte, clientID string) (*Grant, error) {
+	ctx, cancel := context.WithTimeout(parent, c.s.cfg.AuthTimeout)
 	defer cancel()
 	return c.s.auth.Authorize(ctx, username, password, clientID)
 }
@@ -218,6 +247,9 @@ func (c *conn) readLoop(deadline time.Duration) {
 			if timeout, ok := err.(net.Error); ok && timeout.Timeout() {
 				c.disconnect(0x8D) // Keep Alive timeout
 			}
+			return
+		}
+		if !c.s.RouteReady() {
 			return
 		}
 		if c.grantExpired() {
@@ -283,6 +315,14 @@ func (c *conn) onPublish(p *packets.Publish, properties []byte) bool {
 	case err != nil:
 		refusal = packets.PubackTopicNameInvalid
 	}
+	var storedSubject string
+	if refusal == 0 && s.cfg.Instance != "" {
+		var enabled bool
+		storedSubject, enabled = messaging.MQTT5StoreSubject(s.cfg.Instance, subject, s.cfg.RawUplinks)
+		if !enabled {
+			refusal = packets.PubackNotAuthorized
+		}
+	}
 	if refusal != 0 {
 		s.Stats.Denied.Add(1)
 		if p.QoS == 1 {
@@ -291,6 +331,20 @@ func (c *conn) onPublish(p *packets.Publish, properties []byte) bool {
 		c.disconnect(refusal) // Topic Name Invalid and Not Authorized are also DISCONNECT reasons.
 		return false
 	}
+	charge := 0
+	if s.cfg.Instance != "" {
+		if p.QoS == 1 {
+			charge = publishCharge(len(p.Payload) + len(p.Topic) + len(properties)*2 + 256)
+		}
+		if !c.chargePublish(charge) {
+			if p.QoS == 1 {
+				s.Stats.AckFailed.Add(1)
+				return false
+			}
+			s.Stats.Publish0Failed.Add(1)
+			return true
+		}
+	}
 	msg := &nats.Msg{Subject: subject, Data: p.Payload, Header: nats.Header{}}
 	msg.Header.Set(originHeader, c.origin)
 	msg.Header.Set(qosHeader, string('0'+rune(p.QoS)))
@@ -298,20 +352,34 @@ func (c *conn) onPublish(p *packets.Publish, properties []byte) bool {
 		msg.Header.Set(propertiesHeader, encodeForwardedProperties(properties))
 	}
 	if p.QoS == 0 {
-		if err := s.nc.PublishMsg(msg); err != nil {
+		if !s.nc.IsConnected() || s.nc.PublishMsg(msg) != nil {
 			s.Stats.Publish0Failed.Add(1)
 		} else {
 			s.Stats.Published0.Add(1)
 		}
 		return true
 	}
+	var opts []nats.PubOpt
+	var expected string
+	if storedSubject != "" {
+		if !s.RouteReady() {
+			s.Stats.AckFailed.Add(1)
+			return false
+		}
+		msg.Subject = storedSubject
+		expected = messaging.MqttMessageStore
+		opts = append(opts, nats.ExpectStream(expected))
+	}
 	s.Stats.Published1.Add(1)
-	fut, err := s.js.PublishMsgAsync(msg)
+	fut, err := s.js.PublishMsgAsync(msg, opts...)
 	if err != nil {
 		s.Stats.AckFailed.Add(1)
+		if expected != "" {
+			return false
+		}
 		return c.enqueue(pendingAck{pid: p.PacketID, code: packets.PubackUnspecifiedError})
 	}
-	return c.enqueue(pendingAck{pid: p.PacketID, fut: fut})
+	return c.enqueue(pendingAck{pid: p.PacketID, fut: fut, stream: expected, bytes: charge})
 }
 
 // enqueue hands a PUBACK to ackLoop in arrival order. Each entry already owns an inbound slot.
@@ -332,7 +400,6 @@ func (c *conn) ackLoop() {
 		select {
 		case p = <-c.acks:
 		default:
-			// Nothing queued: push out whatever PUBACKs are buffered before blocking.
 			if !c.flush() {
 				return
 			}
@@ -348,8 +415,8 @@ func (c *conn) ackLoop() {
 			// must keep it, or the blocking wait below waits for a value already taken.
 			settled := true
 			select {
-			case <-p.fut.Ok():
-				code = packets.PubackSuccess
+			case ack := <-p.fut.Ok():
+				code = p.ackReason(ack)
 			case err := <-p.fut.Err():
 				code = jsReason(err)
 			default:
@@ -361,18 +428,23 @@ func (c *conn) ackLoop() {
 			}
 			if !settled {
 				select {
-				case <-p.fut.Ok():
-					code = packets.PubackSuccess
+				case ack := <-p.fut.Ok():
+					code = p.ackReason(ack)
 				case err := <-p.fut.Err():
 					code = jsReason(err)
 				case <-c.done:
 					return
 				}
 			}
+			c.releasePublish(p.bytes)
 			if code == packets.PubackSuccess {
 				s.Stats.Acked.Add(1)
 			} else {
 				s.Stats.AckFailed.Add(1)
+				if p.stream != "" {
+					c.close()
+					return // Leave the packet unacknowledged for reconnect retry.
+				}
 			}
 		}
 		ack := packets.NewControlPacket(packets.PUBACK)
@@ -384,6 +456,13 @@ func (c *conn) ackLoop() {
 			return
 		}
 	}
+}
+
+func (p pendingAck) ackReason(ack *nats.PubAck) byte {
+	if p.stream != "" && (ack == nil || ack.Stream != p.stream || ack.Sequence == 0) {
+		return packets.PubackUnspecifiedError
+	}
+	return packets.PubackSuccess
 }
 
 // jsReason maps a JetStream publish failure to a PUBACK reason. A full stream (discard new) is
@@ -429,6 +508,9 @@ func (c *conn) subscribe(o packets.SubOptions, id *int) byte {
 	if err != nil {
 		return packets.SubackTopicFilterinvalid
 	}
+	if c.s.cfg.Instance != "" && !Allowed(messaging.MQTT5SubscribeSubjects(c.s.cfg.Instance), subject) {
+		return packets.SubackNotauthorized
+	}
 	qos := min(o.QoS, 1)
 	c.smu.Lock()
 	defer c.smu.Unlock()
@@ -436,9 +518,17 @@ func (c *conn) subscribe(o packets.SubOptions, id *int) byte {
 		return packets.SubackUnspecifiederror
 	}
 	old := c.subs[o.Topic]
-	if old == nil && len(c.subs) >= maxSubscriptions {
-		return 0x97 // Quota exceeded
+	if old == nil {
+		if len(c.subs) >= maxSubscriptions || !c.reserveSubscription() {
+			return 0x97 // Quota exceeded
+		}
 	}
+	admitted := false
+	defer func() {
+		if old == nil && !admitted {
+			c.releaseSubscription()
+		}
+	}()
 	// Live delivery, like the gateway's QoS 0 command publications: a core subscription, no JetStream
 	// consumer per device, so there is no per-stream consumer ceiling to hit.
 	var sub *nats.Subscription
@@ -453,7 +543,7 @@ func (c *conn) subscribe(o packets.SubOptions, id *int) byte {
 	if err != nil {
 		return packets.SubackUnspecifiederror
 	}
-	if err := sub.SetPendingLimits(16, 2<<20); err != nil {
+	if err := sub.SetPendingLimits(16, 128<<10); err != nil {
 		_ = sub.Unsubscribe()
 		return packets.SubackUnspecifiederror
 	}
@@ -461,6 +551,7 @@ func (c *conn) subscribe(o packets.SubOptions, id *int) byte {
 		_ = old.Unsubscribe()
 	}
 	c.subs[o.Topic] = sub
+	admitted = true
 	return qos
 }
 
@@ -477,6 +568,7 @@ func (c *conn) onUnsubscribe(in *packets.Unsubscribe) {
 		if sub := c.subs[t]; sub != nil {
 			_ = sub.Unsubscribe()
 			delete(c.subs, t)
+			c.releaseSubscription()
 			ua.Reasons = append(ua.Reasons, packets.UnsubackSuccess)
 		} else {
 			ua.Reasons = append(ua.Reasons, packets.UnsubackNoSubscriptionFound)
@@ -594,6 +686,7 @@ func (c *conn) disconnect(code byte) {
 func (c *conn) close() {
 	c.once.Do(func() {
 		close(c.done)
+		c.cancel()
 		_ = c.nc.Close()
 		c.smu.Lock()
 		for _, sub := range c.subs {

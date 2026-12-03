@@ -18,6 +18,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/nats-io/nats.go/jetstream"
@@ -185,10 +186,11 @@ type sessionDiscriminators struct {
 
 // sessionBound is the per-device session cap with eviction.
 type sessionBound struct {
-	store   sessionDiscriminatorStore
-	key     *SessionIndexKey
-	evictor sessionEvictor
-	max     int
+	store        sessionDiscriminatorStore
+	key          *SessionIndexKey
+	evictor      sessionEvictor
+	max          int
+	previewEvict atomic.Pointer[func(context.Context, string) (bool, error)]
 	// evicted counts sessions evicted to make room; may be nil.
 	evicted prometheus.Counter
 }
@@ -267,6 +269,13 @@ func (b *sessionBound) admit(ctx context.Context, tenant, deviceToken, required,
 				log.Warn().Err(err).Str("tenant", tenant).Str("device", deviceToken).
 					Msg("Auth-callout could not evict a device's least recently used MQTT session; refusing a connect with a new client id.")
 				return sessionLimitedEvictFailed
+			}
+			if evict := b.previewEvict.Load(); evict != nil {
+				ended, err := (*evict)(ctx, idHash)
+				if err != nil {
+					return sessionLimitedEvictFailed
+				}
+				removed = removed || ended
 			}
 			if removed && b.evicted != nil {
 				b.evicted.Inc()

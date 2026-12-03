@@ -771,6 +771,8 @@ mqtt5Preview:
   tlsSecretName: ""
   # Used only with instance.existingSecret. dcctl sets this from the broker configuration.
   brokerTLS: false
+  failClosed: false
+  rawUplinks: false
 
 # The broker administrator: a Job the chart runs as a pre-install and pre-upgrade HOOK, before any
 # service starts or rolls (templates/broker-admin-job.yaml). It is the only workload that creates,

@@ -5,6 +5,7 @@ package messaging
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -144,8 +145,9 @@ func ValidateSessionKick(req SessionKickRequest) error {
 // SessionKickRequester sends session-kick requests over a connection to the data-plane
 // account.
 type SessionKickRequester struct {
-	nc         *nats.Conn
-	instanceID string
+	nc              *nats.Conn
+	subject         string
+	previewInstance string
 	// Attempts and Backoff are exported for tests, which shorten them; the defaults are the
 	// constants above.
 	Attempts       int
@@ -156,9 +158,18 @@ type SessionKickRequester struct {
 // NewSessionKickRequester builds a requester for one instance.
 func NewSessionKickRequester(nc *nats.Conn, instanceId string) *SessionKickRequester {
 	return &SessionKickRequester{
-		nc: nc, instanceID: instanceId,
+		nc: nc, subject: SessionKickSubject(instanceId),
 		Attempts: sessionKickAttempts, Backoff: sessionKickBackoff, AttemptTimeout: sessionKickAttemptTimeout,
 	}
+}
+
+// NewPreviewSessionKickRequester uses a subject that only a Preview-aware
+// responder serves, so a broker-only reply cannot confirm a Preview revocation.
+func NewPreviewSessionKickRequester(nc *nats.Conn, instance string) *SessionKickRequester {
+	r := NewSessionKickRequester(nc, instance)
+	r.subject = MQTT5SessionKickSubject(instance)
+	r.previewInstance = instance
+	return r
 }
 
 // KickDeviceSessions ends every live session of the given devices of tenant, retrying a
@@ -238,7 +249,13 @@ func (r *SessionKickRequester) once(ctx context.Context, body []byte) error {
 			}
 		}
 	}()
-	msg, err := r.nc.RequestWithContext(ctx, SessionKickSubject(r.instanceID), body)
+	var msg *nats.Msg
+	var err error
+	if r.previewInstance == "" {
+		msg, err = r.nc.RequestWithContext(ctx, r.subject, body)
+	} else {
+		msg, err = previewRequest(ctx, r.nc, r.subject, MQTT5SessionKickInbox(r.previewInstance, rand.Text()), body)
+	}
 	if err != nil && dropped.Load() {
 		return fmt.Errorf("%w (%v)", errKickBrokerDown, err)
 	}

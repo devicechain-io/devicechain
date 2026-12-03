@@ -706,7 +706,7 @@
         "enabled": {
           "type": "boolean",
           "default": false,
-          "description": "Deploy the MQTT 5 Preview listener and enable authorization in device-management."
+          "description": "Deploy the MQTT 5 Preview listener. Requires the gateway fail-closed store, device-management, and event-sources."
         },
         "exposure": {
           "type": "string",
@@ -715,13 +715,23 @@
             "loadbalancer"
           ],
           "default": "none",
-          "description": "none uses an internal ClusterIP Service. loadbalancer exposes the TLS listener on port 8884 and requires tlsSecretName."
+          "description": "`none` uses an internal ClusterIP Service. `loadbalancer` serves port 8884 through a separate public Service and requires a listener TLS Secret and verified broker TLS."
         },
         "tlsSecretName": {
           "type": "string",
           "maxLength": 253,
           "pattern": "^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*)?$",
           "description": "Existing listener TLS Secret. Required for LoadBalancer exposure."
+        },
+        "failClosed": {
+          "type": "boolean",
+          "default": false,
+          "description": "With `instance.existingSecret`, restates whether the instance enables the gateway fail-closed store. dcctl supplies it."
+        },
+        "rawUplinks": {
+          "type": "boolean",
+          "default": false,
+          "description": "With `instance.existingSecret`, restates whether the instance enables raw MQTT uplinks. dcctl supplies it."
         },
         "brokerTLS": {
           "type": "boolean",

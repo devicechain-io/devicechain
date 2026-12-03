@@ -366,10 +366,12 @@ spec:
             open a device's CONNECT credentials. OPTIONAL at the pod so an instance whose
             broker runs no callout starts; the service itself refuses to start when its
             configuration says the callout runs and a seed is missing. */}}
-            {{- if eq $area "device-management" }}
-            {{- if $root.Values.mqtt5Preview.enabled }}
+            {{- if and $root.Values.mqtt5Preview.enabled (has $area (list "device-management" "event-sources")) }}
             - name: DC_MQTT5_PREVIEW_ENABLED
               value: "true"
+            {{- end }}
+            {{- if eq $area "device-management" }}
+            {{- if $root.Values.mqtt5Preview.enabled }}
             - name: DC_MQTT5_FRONTEND_XKEY_PUBLIC
               valueFrom:
                 secretKeyRef:

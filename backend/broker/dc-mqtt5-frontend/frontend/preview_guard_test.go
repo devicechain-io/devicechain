@@ -10,6 +10,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/devicechain-io/dc-microservice/messaging"
+	"github.com/devicechain-io/dc-mqtt5-frontend/frontend"
 	"github.com/eclipse/paho.golang/packets"
 	"github.com/eclipse/paho.golang/paho"
 	"github.com/stretchr/testify/require"
@@ -127,4 +129,85 @@ func TestPreviewSubscriptionCap(t *testing.T) {
 	_, err = dev.Unsubscribe(ctx, &paho.Unsubscribe{Topics: []string{"preview/device/sub-0"}})
 	require.NoError(t, err)
 	previewSubscribe(t, dev, previewTopic, 0, false, nil)
+}
+
+func TestPreviewBoundsUnauthenticatedSockets(t *testing.T) {
+	addr, _, srv := startPreview(t)
+	for i := range 100 {
+		dialer := net.Dialer{Timeout: time.Second, LocalAddr: &net.TCPAddr{IP: net.IPv4(127, 0, 0, byte(2+i/8))}}
+		nc, err := dialer.Dial("tcp", addr)
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = nc.Close() })
+	}
+	require.Eventually(t, func() bool {
+		return srv.Stats.ConnectionLimit.Load() > 0
+	}, time.Second, 10*time.Millisecond)
+	require.LessOrEqual(t, srv.Connections(), 64)
+}
+
+type deadlineAuthorizer struct {
+	remaining chan time.Duration
+}
+
+func (a deadlineAuthorizer) Authorize(ctx context.Context, _ string, _ []byte, _ string) (*frontend.Grant, error) {
+	deadline, _ := ctx.Deadline()
+	a.remaining <- time.Until(deadline)
+	return nil, frontend.ErrNotAuthorized
+}
+
+func TestPreviewConnectDeadlineIncludesAuthorization(t *testing.T) {
+	_, nc, _ := startPreview(t)
+	cfg := frontend.DefaultConfig()
+	cfg.ConnectTimeout = time.Second
+	cfg.AuthTimeout = 10 * time.Second
+	auth := deadlineAuthorizer{remaining: make(chan time.Duration, 1)}
+	srv, err := frontend.New(cfg, nc, auth)
+	require.NoError(t, err)
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	go func() { _ = srv.Serve(ln) }()
+	t.Cleanup(srv.Close)
+
+	_, ack := rawPreviewConnect(t, ln.Addr().String(), nil)
+	require.Equal(t, byte(packets.ConnackNotAuthorized), ack.ReasonCode)
+	remaining := <-auth.remaining
+	require.Positive(t, remaining)
+	require.LessOrEqual(t, remaining, cfg.ConnectTimeout)
+}
+
+func TestPreviewDisconnectsStalledDownlinkAcknowledgements(t *testing.T) {
+	addr, nc, srv := startPreview(t)
+	dev, in := previewClient(t, addr, "device", nil, true)
+	previewSubscribe(t, dev, previewTopic, 1, false, nil)
+	require.NoError(t, nc.Publish("preview.device.request", []byte("live downlink")))
+	require.Equal(t, byte(1), receivePreview(t, in).QoS)
+	select {
+	case <-dev.Done():
+		require.EqualValues(t, 1, srv.Stats.DownlinkAckDropped.Load())
+	case <-time.After(6 * time.Second):
+		t.Fatal("listener kept the stalled QoS 1 session open")
+	}
+}
+
+func TestPreviewKickEndsMatchingLiveSessionsBeforeReply(t *testing.T) {
+	addr, _, srv := startPreview(t)
+	a, _ := previewClient(t, addr, "inst-1:acme:sensor-1", nil, false)
+	b, _ := previewClient(t, addr, "inst-1:acme:sensor-1:another", nil, false)
+	other, _ := previewClient(t, addr, "inst-1:acme:sensor-2", nil, false)
+	n := srv.KickDevices("inst-1", messaging.SessionKickRequest{Tenant: "acme",
+		Tokens: []string{"sensor-1"}, Reason: messaging.SessionKickCredentialChanged})
+	require.Equal(t, 2, n)
+	require.Eventually(t, func() bool { return srv.Connections() == 1 }, time.Second, 10*time.Millisecond)
+	for _, done := range []<-chan struct{}{a.Done(), b.Done()} {
+		select {
+		case <-done:
+		case <-time.After(time.Second):
+			t.Fatal("kicked session is still connected")
+		}
+	}
+	select {
+	case <-other.Done():
+		t.Fatal("kick ended an unrelated session")
+	default:
+	}
 }

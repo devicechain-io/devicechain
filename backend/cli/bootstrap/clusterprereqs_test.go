@@ -159,7 +159,8 @@ func assertCallOrder(t *testing.T, fn string, fset *token.FileSet, positions map
 // silently wrong.
 func TestApplyInfraAppliesOnlyTheInstanceInOrder(t *testing.T) {
 	fset, positions := callPositions(t, "tofu.go", "applyInfra",
-		"instanceRootVarsIn", "openInstanceRoot", "kubeClients", "ensureNamespaceForRelease", "writeMintedSecrets",
+		"instanceRootVarsIn", "openInstanceRoot", "kubeClients", "prepareMQTT5Preview", "ensureNamespaceForRelease",
+		"writeMQTT5PreviewSecret", "writeMintedSecrets",
 		"provisionInstanceDatabase", "applyInstanceInfra",
 		// The cluster half, which must NOT be here.
 		"applyClusterPrereqs", "markInstallApplying", "writeInstalled", "writeClusterSecrets")
@@ -168,6 +169,8 @@ func TestApplyInfraAppliesOnlyTheInstanceInOrder(t *testing.T) {
 		{"instanceRootVarsIn", "nothing would compose the instance root's -vars, so the apply would run on the roots' defaults"},
 		{"openInstanceRoot", "nothing would run the fences that refuse an instance this build would damage"},
 		{"kubeClients", "there would be no client to create the instance namespace or write its credentials with"},
+		{"prepareMQTT5Preview", "the broker variables would lack the opt-in Preview credential"},
+		{"writeMQTT5PreviewSecret", "the listener would have no Secret for its broker credential"},
 		{"ensureNamespaceForRelease", "the instance's credentials could not be written into its own namespace"},
 		{"writeMintedSecrets", "CloudNativePG would mint its own password and no service would hold it"},
 		{"provisionInstanceDatabase", "services would connect as a login that does not exist, to a database nothing created"},
@@ -196,6 +199,14 @@ func TestApplyInfraAppliesOnlyTheInstanceInOrder(t *testing.T) {
 			"the fences must refuse before the instance namespace is created"},
 		{"kubeClients", "ensureNamespaceForRelease",
 			"the namespace is created through the client, which has to exist first"},
+		{"kubeClients", "prepareMQTT5Preview",
+			"Preview credential preparation reads the owned Secret through the fenced Kubernetes client"},
+		{"prepareMQTT5Preview", "instanceRootVarsIn",
+			"the broker variables need the prepared Preview login"},
+		{"ensureNamespaceForRelease", "writeMQTT5PreviewSecret",
+			"the Preview Secret needs its instance namespace"},
+		{"writeMQTT5PreviewSecret", "applyInstanceInfra",
+			"the broker login must use the credential already persisted in the Preview Secret"},
 		{"ensureNamespaceForRelease", "writeMintedSecrets",
 			"the instance's credentials are written into its own namespace, which has to exist first"},
 		{"writeMintedSecrets", "provisionInstanceDatabase",

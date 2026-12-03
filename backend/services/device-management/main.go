@@ -574,7 +574,11 @@ type natsSessionKicker struct {
 }
 
 func (k natsSessionKicker) KickDeviceSessions(ctx context.Context, tenant, reason string, deviceTokens []string) error {
-	return messaging.NewSessionKickRequester(k.nmgr.Conn(), k.instanceId).KickDeviceSessions(ctx, tenant, reason, deviceTokens)
+	create := messaging.NewSessionKickRequester
+	if os.Getenv("DC_MQTT5_PREVIEW_ENABLED") == "true" {
+		create = messaging.NewPreviewSessionKickRequester
+	}
+	return create(k.nmgr.Conn(), k.instanceId).KickDeviceSessions(ctx, tenant, reason, deviceTokens)
 }
 
 // createPublishWriters builds the resolved and failed events writers, each with the

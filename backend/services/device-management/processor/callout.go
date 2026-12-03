@@ -663,6 +663,10 @@ func (c *CalloutResponder) authorizeRequest(req jwt.AuthorizationRequest, truste
 // a certificate connect (which needs no secret from the device) is refused for one. issuer is the
 // request JWT's signer (its "iss"), which a certificate connect is pinned to when a pin is set.
 func (c *CalloutResponder) authorizeObserved(req jwt.AuthorizationRequest, trusted bool, issuer string, obs *calloutObs) (userJWT string, errMsg string) {
+	return c.authorizeObservedWithin(c.base, req, trusted, issuer, obs)
+}
+
+func (c *CalloutResponder) authorizeObservedWithin(parent context.Context, req jwt.AuthorizationRequest, trusted bool, issuer string, obs *calloutObs) (userJWT string, errMsg string) {
 	obs.path = calloutPathUnparsed
 	tenant, presented, ok := parseDeviceCredential(req.ConnectOptions.Username, req.ConnectOptions.Password)
 	if !ok {
@@ -706,7 +710,7 @@ func (c *CalloutResponder) authorizeObserved(req jwt.AuthorizationRequest, trust
 
 	// The credential lookup is tenant-scoped via the context tenant (the fail-closed
 	// DB callback), so a credential is only ever resolved within its own tenant.
-	ctx, cancel := context.WithTimeout(core.WithTenant(c.base, tenant), c.lookupTimeout)
+	ctx, cancel := context.WithTimeout(core.WithTenant(parent, tenant), c.lookupTimeout)
 	defer cancel()
 	// The authenticated DEVICE — not just "some device in this tenant" — decides the
 	// grant, so the JWT can confine this connection to its own command subject and its

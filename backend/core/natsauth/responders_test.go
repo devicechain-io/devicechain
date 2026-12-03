@@ -4,6 +4,7 @@
 package natsauth_test
 
 import (
+	"fmt"
 	"testing"
 	"time"
 
@@ -27,6 +28,45 @@ import (
 // authorization request is not publishable by any area, which is the point of its grant).
 
 const respInstance = "rinst"
+
+func TestPreviewDoorAndInboxAreProtectedByTheBroker(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		retained bool
+		user     string
+	}{
+		{"fresh install", false, natsauth.LoginUser("event-management")},
+		{"upgrade with shared login", true, natsauth.ServiceUser},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			b := permtest.Start(t, respInstance, permtest.WithoutReconcile(), permtest.WithMQTT5Preview(tc.retained))
+			door := messaging.MQTT5AuthorizeSubject(respInstance)
+			dm := b.Connect(t, "device-management")
+			preview := b.Connect(t, messaging.MQTT5FrontendPrincipal)
+			_, err := messaging.SubscribeSynced(dm, door, func(msg *nats.Msg) {
+				_ = msg.Respond([]byte("ready"))
+			})
+			require.NoError(t, err)
+			reply, err := preview.Request(door, nil, time.Second)
+			require.NoError(t, err)
+			require.Equal(t, "ready", string(reply.Data))
+			b.RequireNoViolations(t)
+
+			other, err := nats.Connect(fmt.Sprintf("nats://%s:%d", b.Host, b.Port),
+				nats.UserInfo(tc.user, permtest.Password(tc.user)))
+			require.NoError(t, err)
+			t.Cleanup(other.Close)
+			inbox := preview.NewInbox()
+			for _, subject := range []string{door, inbox} {
+				_, err := other.SubscribeSync(subject)
+				require.NoError(t, err)
+				require.NoError(t, other.Publish(subject, nil))
+			}
+			require.NoError(t, other.Flush())
+			require.Len(t, b.Violations(), 4, "the broker must deny both operations on both subjects")
+		})
+	}
+}
 
 func TestEveryResponderAnswersUnderItsGrant(t *testing.T) {
 	cases := []struct {

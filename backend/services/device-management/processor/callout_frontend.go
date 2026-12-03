@@ -4,9 +4,11 @@
 package processor
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"strings"
+	"time"
 
 	"github.com/devicechain-io/dc-microservice/messaging"
 	"github.com/devicechain-io/dc-microservice/natsauth"
@@ -38,23 +40,18 @@ const maxFrontendAuthRequestBytes = 1 << 20
 // as authCalloutQueue does for the broker's.
 const frontendAuthQueue = "dc-device-mqtt5-frontend"
 
-// FrontendAuthRequest is the front end's authorization request. The front end declares its own copy
-// of this shape (it must not import this service).
-type FrontendAuthRequest struct {
-	Username string `json:"username"`
-	Password []byte `json:"password,omitempty"`
-	ClientID string `json:"clientId"`
-	UserNkey string `json:"userNkey"`
-}
-
 // FrontendAuthReply carries exactly one of JWT (granted) and Error (the generic refusal).
 type FrontendAuthReply struct {
-	JWT   string `json:"jwt,omitempty"`
-	Error string `json:"error,omitempty"`
+	SuffixLimit int    `json:"suffixLimit,omitempty"`
+	Probe       string `json:"probe,omitempty"`
+	JWT         string `json:"jwt,omitempty"`
+	Error       string `json:"error,omitempty"`
 }
 
-// ServeFrontend subscribes the responder to the front end's authorization subject. It shares the
-// responder's in-flight bound: a request over it is refused at once, as the broker's are.
+// ServeFrontend gives Preview traffic an independent, smaller authorization budget.
+const frontendAuthMaxInFlight = 16
+
+// ServeFrontend subscribes the responder to the Preview authorization door.
 func (c *CalloutResponder) ServeFrontend(seed, frontendPublic string) (*nats.Subscription, error) {
 	if !nkeys.IsValidPublicCurveKey(frontendPublic) {
 		return nil, errors.New("invalid MQTT 5 front-end curve public key")
@@ -63,6 +60,19 @@ func (c *CalloutResponder) ServeFrontend(seed, frontendPublic string) (*nats.Sub
 	if err != nil {
 		return nil, err
 	}
+	js, err := c.conn.JetStream()
+	if err != nil {
+		return nil, err
+	}
+	nonces := messaging.KvStreamName(messaging.LockBucketName(c.instanceId))
+	info, err := js.StreamInfo(nonces)
+	if err != nil {
+		return nil, err
+	}
+	if err := messaging.CheckMQTT5ControlStore(info); err != nil {
+		return nil, err
+	}
+	budget := make(chan struct{}, frontendAuthMaxInFlight)
 	reply := func(msg *nats.Msg, r FrontendAuthReply) {
 		replyFrontend(msg, r, codec, frontendPublic)
 	}
@@ -76,18 +86,16 @@ func (c *CalloutResponder) ServeFrontend(seed, frontendPublic string) (*nats.Sub
 			return
 		}
 		select {
-		case c.sem <- struct{}{}:
+		case budget <- struct{}{}:
 			c.wg.Add(1)
 			c.mu.Unlock()
 		default:
 			c.mu.Unlock()
-			c.refusedBusy.Add(1)
-			reply(msg, FrontendAuthReply{Error: genericAuthFailure})
 			return
 		}
 		go func() {
 			defer func() {
-				<-c.sem
+				<-budget
 				c.wg.Done()
 			}()
 			plain, err := codec.Open(msg.Data, frontendPublic)
@@ -95,21 +103,52 @@ func (c *CalloutResponder) ServeFrontend(seed, frontendPublic string) (*nats.Sub
 				return
 			}
 			defer clear(plain)
-			reply(msg, c.authorizeFrontend(plain))
+			var in messaging.MQTT5DoorRequest
+			if json.Unmarshal(plain, &in) != nil || !in.Valid(c.instanceId, msg.Reply, time.Now()) {
+				clear(in.Password)
+				return
+			}
+			defer clear(in.Password)
+			ctx, cancel := context.WithDeadline(c.base, in.Deadline)
+			defer cancel()
+			// A subject CAS is shared by the entire queue group. The broker's TTL
+			// outlives the request, including reasonable clock skew between pods.
+			if _, err := js.Publish(messaging.MQTT5NonceSubject(c.instanceId, in.UserNkey), []byte("1"),
+				nats.Context(ctx), nats.ExpectStream(nonces), nats.ExpectLastSequencePerSubject(0)); err != nil {
+				return
+			}
+			if in.Probe {
+				reply(msg, FrontendAuthReply{Probe: in.UserNkey})
+				return
+			}
+			if ctx.Err() == nil {
+				reply(msg, c.authorizeFrontend(ctx, in))
+			}
 		}()
 	})
 	if err == nil {
+		if err := sub.SetPendingLimits(64, 2<<20); err != nil {
+			_ = sub.Unsubscribe()
+			return nil, err
+		}
 		c.frontendSub = sub
+		if c.sessions != nil {
+			evict := func(ctx context.Context, hash string) (bool, error) {
+				var ended bool
+				err := messaging.VisitMQTT5Replicas(ctx, c.conn, c.instanceId,
+					messaging.MQTT5ReplicaControl{Evict: hash}, func(rep messaging.MQTT5ReplicaSessions) {
+						ended = ended || rep.Kicked > 0
+					})
+				return ended, err
+			}
+			c.sessions.previewEvict.Store(&evict)
+		}
 	}
 	return sub, err
 }
 
-// authorizeFrontend decodes one request and runs it through authorizeObserved.
-func (c *CalloutResponder) authorizeFrontend(data []byte) FrontendAuthReply {
-	var in FrontendAuthRequest
-	if err := json.Unmarshal(data, &in); err != nil || !nkeys.IsValidPublicUserKey(in.UserNkey) {
-		return FrontendAuthReply{Error: genericAuthFailure}
-	}
+// authorizeFrontend runs a claimed request through the existing credential policy.
+func (c *CalloutResponder) authorizeFrontend(ctx context.Context, in messaging.MQTT5DoorRequest) FrontendAuthReply {
 	if strings.HasSuffix(in.Username, ":@x509") {
 		// Not carried through this door yet; refused rather than half-checked.
 		return FrontendAuthReply{Error: genericAuthFailure}
@@ -120,11 +159,15 @@ func (c *CalloutResponder) authorizeFrontend(data []byte) FrontendAuthReply {
 	req.ConnectOptions.Password = string(in.Password)
 	req.ClientInformation.MQTT = in.ClientID
 	obs := &calloutObs{}
-	userJWT, errMsg := c.authorizeObserved(req, true, "", obs)
+	userJWT, errMsg := c.authorizeObservedWithin(ctx, req, true, "", obs)
 	if errMsg != "" {
 		return FrontendAuthReply{Error: errMsg}
 	}
-	return FrontendAuthReply{JWT: userJWT}
+	limit := DefaultMaxSessionsPerDevice
+	if c.sessions != nil {
+		limit = c.sessions.max
+	}
+	return FrontendAuthReply{JWT: userJWT, SuffixLimit: limit}
 }
 
 func replyFrontend(msg *nats.Msg, r FrontendAuthReply, codec *natsauth.XKeyCodec, frontendPublic string) {

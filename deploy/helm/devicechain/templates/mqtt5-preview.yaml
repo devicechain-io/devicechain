@@ -4,23 +4,37 @@ SPDX-License-Identifier: Apache-2.0
 */}}
 {{- $preview := .Values.mqtt5Preview -}}
 {{- if $preview.enabled -}}
-{{- if not (has "device-management" (splitList "," (include "devicechain.enabledAreas" .))) -}}
-{{- fail "mqtt5Preview.enabled requires device-management to authorize MQTT 5 connections." -}}
+{{- $areas := splitList "," (include "devicechain.enabledAreas" .) -}}
+{{- if not (and (has "device-management" $areas) (has "event-sources" $areas)) -}}
+{{- fail "mqtt5Preview.enabled requires device-management and event-sources." -}}
 {{- end -}}
 {{- $external := eq $preview.exposure "loadbalancer" -}}
 {{- if and $external (not $preview.tlsSecretName) -}}
 {{- fail "mqtt5Preview.exposure=loadbalancer requires mqtt5Preview.tlsSecretName. External MQTT 5 connections require TLS." -}}
 {{- end -}}
-{{- $port := ternary 8884 1884 (not (empty $preview.tlsSecretName)) -}}
+{{- $tls := not (empty $preview.tlsSecretName) -}}
+{{- $port := ternary 8884 1884 $tls -}}
+{{- $target := ternary "mqtt5-tls" "mqtt5-plain" $tls -}}
+{{- $mode := ternary "tls" "plaintext" $tls -}}
 {{- $secret := include "devicechain.mqtt5PreviewSecret" . -}}
 {{- $nats := .Values.instance.config.infrastructure.nats -}}
 {{- $brokerHost := $nats.hostname -}}
 {{- $brokerPort := $nats.port -}}
 {{- $brokerTLS := ($nats.tls | default dict).enabled -}}
+{{- $failClosed := $nats.mqttFailClosed | default false -}}
+{{- $rawUplinks := $nats.mqttDeviceUplinks | default false -}}
 {{- if .Values.instance.existingSecret -}}
 {{- $brokerHost = .Values.metrics.natsBrokerHost | default $brokerHost -}}
 {{- $brokerPort = (.Values.networkPolicy.externalConfigPorts | default dict).nats | default $brokerPort -}}
 {{- $brokerTLS = $preview.brokerTLS -}}
+{{- $failClosed = $preview.failClosed -}}
+{{- $rawUplinks = $preview.rawUplinks -}}
+{{- end -}}
+{{- if and $external (not $brokerTLS) -}}
+{{- fail "Public MQTT 5 Preview requires authenticated TLS to the broker." -}}
+{{- end -}}
+{{- if not $failClosed -}}
+{{- fail "MQTT 5 Preview requires infrastructure.nats.mqttFailClosed." -}}
 {{- end -}}
 apiVersion: apps/v1
 kind: Deployment
@@ -32,6 +46,11 @@ metadata:
     app.kubernetes.io/component: mqtt5-frontend
 spec:
   replicas: 1
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 0
+      maxUnavailable: 1
   selector:
     matchLabels:
       app.kubernetes.io/component: mqtt5-frontend
@@ -40,6 +59,7 @@ spec:
       labels:
         {{- include "devicechain.instanceLabels" . | nindent 8 }}
         app.kubernetes.io/component: mqtt5-frontend
+        devicechain.io/mqtt5-transport: {{ $mode }}
     spec:
       automountServiceAccountToken: false
       {{- with .Values.podSecurityContext }}
@@ -55,11 +75,15 @@ spec:
             {{- toYaml . | nindent 12 }}
           {{- end }}
           ports:
-            - name: mqtt5
+            - name: {{ $target }}
               containerPort: {{ $port }}
             - name: ops
               containerPort: 8083
           env:
+            - name: DC_MQTT5_PUBLIC
+              value: {{ $external | quote }}
+            - name: DC_MQTT5_RAW_UPLINKS
+              value: {{ $rawUplinks | toString | quote }}
             - name: DC_INSTANCE_ID
               value: {{ .Values.instance.id | quote }}
             - name: DC_NATS_URL
@@ -81,6 +105,12 @@ spec:
             - name: DC_MQTT5_TLS_KEY_FILE
               value: /etc/devicechain/mqtt5-tls/tls.key
             {{- end }}
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+            limits:
+              memory: 512Mi
           livenessProbe:
             httpGet:
               path: /healthz
@@ -127,18 +157,22 @@ spec:
 apiVersion: v1
 kind: Service
 metadata:
-  name: dc-mqtt5-frontend
+  name: {{ ternary "dc-mqtt5-frontend-public" "dc-mqtt5-frontend" $external }}
   namespace: {{ include "devicechain.instanceNamespace" . }}
   labels:
     {{- include "devicechain.instanceLabels" . | nindent 4 }}
     app.kubernetes.io/component: mqtt5-frontend
 spec:
   type: {{ ternary "LoadBalancer" "ClusterIP" $external }}
+  {{- if $external }}
+  externalTrafficPolicy: Local
+  {{- end }}
   selector:
     app.kubernetes.io/component: mqtt5-frontend
+    devicechain.io/mqtt5-transport: {{ $mode }}
   ports:
     - name: mqtt5
       port: {{ $port }}
-      targetPort: mqtt5
+      targetPort: {{ $target }}
       protocol: TCP
 {{- end }}

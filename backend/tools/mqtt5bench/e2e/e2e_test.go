@@ -14,6 +14,8 @@ import (
 
 	"github.com/devicechain-io/dc-device-management/model"
 	dmtest "github.com/devicechain-io/dc-device-management/test"
+	"github.com/devicechain-io/dc-microservice/config"
+	"github.com/devicechain-io/dc-microservice/core"
 	dcgraphql "github.com/devicechain-io/dc-microservice/graphql"
 	"github.com/devicechain-io/dc-microservice/messaging"
 	"github.com/devicechain-io/dc-microservice/natsauth"
@@ -123,6 +125,88 @@ func streamCount(t *testing.T, js nats.JetStreamContext, stream string) uint64 {
 	si, err := js.StreamInfo(stream)
 	require.NoError(t, err)
 	return si.State.Msgs
+}
+
+func TestPreviewPublishesIntoTheReconciledGatewayStore(t *testing.T) {
+	api, _ := newDeviceManagement(t)
+	b, err := rig.Start(rig.Options{Dir: dctest.JetStreamStoreDir(t), MQTTPort: -1, ClientPort: -1}, api)
+	require.NoError(t, err)
+	t.Cleanup(b.Close)
+
+	broker, err := b.Server.Varz(nil)
+	require.NoError(t, err)
+	ic := config.NewDefaultInstanceConfiguration()
+	nc := &ic.Infrastructure.Nats
+	nc.Hostname, nc.Port = "127.0.0.1", uint32(broker.Port)
+	nc.Auth.User, nc.Auth.Password = natsauth.ServiceUser, b.Creds.ServicePassword
+	nc.MqttFailClosed = true
+	nc.StreamMaxBytes = 16 << 10
+	nc.StreamMaxBytesCold = nc.StreamMaxBytes
+	ic.ApplyDefaults()
+	ms := &core.Microservice{InstanceId: rig.Instance, FunctionalArea: "event-sources", InstanceConfiguration: *ic}
+	store := messaging.NewNatsManager(ms, core.LifecycleCallbacks{}, nil)
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+	require.NoError(t, store.ExecuteInitialize(ctx))
+	t.Cleanup(func() { _ = store.ExecuteStop(context.Background()) })
+	state, err := store.ReconcileMqttFailClosed(ctx)
+	require.NoError(t, err)
+	require.EqualValues(t, 16<<10, state.MaxBytes)
+
+	fnc, err := b.FrontendConn()
+	require.NoError(t, err)
+	t.Cleanup(fnc.Close)
+	auth := b.Authorizer(fnc)
+	cfg := frontend.DefaultConfig()
+	cfg.Instance = rig.Instance
+	srv, err := frontend.New(cfg, fnc, auth)
+	require.NoError(t, err)
+	t.Cleanup(srv.Close)
+	control, err := srv.ServeSessionControl()
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = control.Unsubscribe() })
+	require.NoError(t, srv.CheckRoute(ctx, auth.Probe))
+
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	go func() { _ = srv.Serve(ln) }()
+	dev, err := dial5(t, ln.Addr().String(), "acme:"+token1, rig.ClientID("acme", "sensor-1"), nil)
+	require.NoError(t, err)
+	js, err := b.Service.JetStream()
+	require.NoError(t, err)
+	topics := []string{
+		rig.Instance + "/acme/devices/sensor-1/events",
+		rig.Instance + "/acme/command-responses/sensor-1",
+		rig.Instance + "/acme/device-reports/sensor-1",
+	}
+	for _, topic := range topics {
+		require.NoError(t, srv.CheckRoute(ctx, auth.Probe))
+		require.Zero(t, publish1(t, dev, topic, topic))
+	}
+	require.EqualValues(t, len(topics), streamCount(t, js, messaging.MqttMessageStore))
+	for _, durable := range messaging.MqttFailClosedDurables(rig.Instance) {
+		info, err := js.ConsumerInfo(messaging.MqttMessageStore, durable.Name)
+		require.NoError(t, err)
+		if durable.Filter == "" {
+			require.EqualValues(t, len(topics), info.NumPending)
+		} else {
+			require.EqualValues(t, 1, info.NumPending)
+		}
+	}
+
+	// Keep the durables stalled. An append too large for the remaining capacity
+	// must leave the MQTT exchange unsettled and preserve the earlier writes.
+	require.NoError(t, srv.CheckRoute(ctx, auth.Probe))
+	response, err := dev.Publish(ctx, &paho.Publish{QoS: 1, Topic: topics[0], Payload: make([]byte, state.MaxBytes)})
+	require.Error(t, err)
+	require.Nil(t, response)
+	require.EqualValues(t, len(topics), streamCount(t, js, messaging.MqttMessageStore))
+	for _, topic := range topics {
+		subject := messaging.MqttMsgsSubject(strings.ReplaceAll(topic, "/", "."))
+		msg, err := js.GetLastMsg(messaging.MqttMessageStore, subject)
+		require.NoError(t, err)
+		require.Equal(t, topic, string(msg.Data))
+	}
 }
 
 // 🔴 END TO END, through the real callout decision over the real device-management model.

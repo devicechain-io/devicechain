@@ -236,6 +236,14 @@ func installValuesFor(authoring map[string]interface{}, instance string, doc []b
 	inst["existingSecret"] = instanceConfigSecretName(instance)
 	inst["existingSecretChecksum"] = instanceConfigChecksum(doc)
 	vals["instance"] = inst
+	if mqtt5PreviewEnabled(authoring) {
+		failClosed, _ := lookupPath(authoring, splitPath("instance.config.infrastructure.nats.mqttFailClosed"))
+		rawUplinks, _ := lookupPath(authoring, splitPath("instance.config.infrastructure.nats.mqttDeviceUplinks"))
+		vals["mqtt5Preview"] = mergedStringKeyMap(authoring["mqtt5Preview"], map[string]interface{}{
+			"failClosed": failClosed == true,
+			"rawUplinks": rawUplinks == true,
+		})
+	}
 
 	// 🔑 RESTATED WHETHER OR NOT THIS RUN'S TOP-LEVEL TOGGLES CONSUME THEM. The chart
 	// demands metrics.natsBrokerHost only when the PodMonitor is on, and

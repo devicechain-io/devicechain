@@ -86,7 +86,7 @@ func Start(o Options, api model.DeviceManagementApi) (*Broker, error) {
 		return nil, err
 	}
 	deny := `"` + strings.Join(append(natsauth.ServicePublishDeny(), messaging.MQTT5AuthorizeSubject(Instance)), `","`) + `"`
-	frontPerms, err := natsauth.MQTT5FrontendPermissions(Instance)
+	frontPerms, err := natsauth.MQTT5FrontendPermissions(Instance, false)
 	if err != nil {
 		return nil, err
 	}
@@ -161,6 +161,13 @@ func Start(o Options, api model.DeviceManagementApi) (*Broker, error) {
 		return nil, err
 	}
 	if err := b.Responder.Start(); err != nil {
+		return nil, err
+	}
+	js, err := b.Service.JetStream()
+	if err != nil {
+		return nil, err
+	}
+	if _, err := js.CreateKeyValue(&nats.KeyValueConfig{Bucket: messaging.LockBucketName(Instance), TTL: 30 * time.Second}); err != nil {
 		return nil, err
 	}
 	if _, err := b.Responder.ServeFrontend(responderSeed, frontendPublic); err != nil {

@@ -157,3 +157,37 @@ func TestTheServiceRefusesToStartWithoutTheLoginThatEndsSessions(t *testing.T) {
 		"a broker with no device callout has no sessions of ours, even with a platform-broker source")
 	require.Nil(t, sessionKick)
 }
+
+func TestPreviewRevocationRequiresEveryRegisteredListener(t *testing.T) {
+	t.Setenv("DC_MQTT5_PREVIEW_ENABLED", "true")
+	cfg, _ := kickBroker(t)
+	withKickService(t, cfg, "mqtt1")
+	nc := dataConn(t, cfg)
+	js, err := nc.JetStream()
+	require.NoError(t, err)
+	_, err = js.CreateKeyValue(&nats.KeyValueConfig{Bucket: messaging.LockBucketName("inst-1"), TTL: 30 * time.Second})
+	require.NoError(t, err)
+	require.NoError(t, startSessionKickOn(t.Context(), func() *nats.Conn { return nc }))
+
+	for _, member := range []string{"a", "b"} {
+		_, err := js.Publish(messaging.MQTT5MemberSubject("inst-1", member), []byte("1"))
+		require.NoError(t, err)
+	}
+	probe := func(member string) *nats.Subscription {
+		sub, err := messaging.SubscribeSynced(nc, messaging.MQTT5ControlSubject("inst-1", member), func(msg *nats.Msg) {
+			_ = msg.Respond([]byte(`{"ok":true,"kicked":1}`))
+		})
+		require.NoError(t, err)
+		return sub
+	}
+	probe("a")
+	req := messaging.NewPreviewSessionKickRequester(nc, "inst-1")
+	req.Attempts, req.AttemptTimeout = 1, 3*time.Second
+	tokens := []string{"sensor-001"}
+	revoke := func() error {
+		return req.KickDeviceSessions(t.Context(), "acme", messaging.SessionKickCredentialChanged, tokens)
+	}
+	require.ErrorContains(t, revoke(), "MQTT 5 replica did not confirm")
+	probe("b")
+	require.NoError(t, revoke())
+}

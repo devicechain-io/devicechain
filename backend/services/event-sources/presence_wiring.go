@@ -307,6 +307,27 @@ func startBrokerPresence(ctx context.Context, peers *svcclient.Peers) {
 		presence.NewGraphQLProjectionReader(client, dsURL),
 		reconcileMetrics(), cfg.InventoryGatherWindow(), time.Now,
 		presence.PassTimeoutFor(cfg.ReconcileInterval()))
+	if os.Getenv("DC_MQTT5_PREVIEW_ENABLED") == "true" {
+		reconciler.Supplement = func(ctx context.Context, devices map[string]presence.LiveDevice) error {
+			instance := Microservice.InstanceId
+			ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+			defer cancel()
+			return messaging.VisitMQTT5Replicas(ctx, NatsManager.Conn(), instance,
+				messaging.MQTT5ReplicaControl{Inventory: true}, func(rep messaging.MQTT5ReplicaSessions) {
+					for id, started := range rep.Live {
+						parts, err := messaging.ParseDeviceClientIDFor(instance, id)
+						if err != nil || parts.Discriminator != "" || presence.IsCanary(parts) {
+							continue
+						}
+						session, ok := presence.SessionIDFrom(&started)
+						key := presence.DeviceKey(parts.Tenant, parts.DeviceToken)
+						if ok && devices[key].SessionId < session {
+							devices[key] = presence.LiveDevice{Tenant: parts.Tenant, DeviceToken: parts.DeviceToken, SessionId: session}
+						}
+					}
+				})
+		}
+	}
 
 	// The canary dials the MQTT gateway, which terminates TLS against the SAME private
 	// per-instance CA the system-account connection above verifies. Handing it the same

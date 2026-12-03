@@ -10,6 +10,7 @@ import (
 
 	"github.com/devicechain-io/dc-microservice/config"
 	"github.com/devicechain-io/dc-microservice/messaging"
+	"github.com/stretchr/testify/require"
 )
 
 // covers reports whether the NATS subject pattern p matches every subject pattern s matches.
@@ -39,63 +40,37 @@ func coveredBy(allow []string, s string) bool {
 	return slices.ContainsFunc(allow, func(p string) bool { return covers(p, s) })
 }
 
-// The listener's login may do what any device grant may (it enforces the grant itself), and the
-// gateway's internal delivery subject is the one device permission it must NOT hold.
-func TestMQTT5FrontendLoginCoversEveryDeviceGrant(t *testing.T) {
-	p, err := MQTT5FrontendPermissions("inst-1")
-	if err != nil {
-		t.Fatal(err)
-	}
-	dev, err := DevicePermissions("inst-1", "acme", "sensor-1", WithDeviceUplink(true))
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, s := range dev.Pub.Allow {
-		if !coveredBy(p.Publish.Allow, s) {
-			t.Errorf("device publish %q is outside the listener's login", s)
+func TestMQTT5FrontendPermissionsFollowEnabledRoutes(t *testing.T) {
+	const instance = "inst-1"
+	for _, raw := range []bool{false, true} {
+		p, err := MQTT5FrontendPermissions(instance, raw)
+		if err != nil {
+			t.Fatal(err)
 		}
-	}
-	for _, s := range dev.Sub.Allow {
-		if s == MqttDeliverySubject {
-			if coveredBy(p.Subscribe.Allow, s) {
-				t.Errorf("the listener's login reaches the gateway's internal %q", s)
+		uplink := messaging.DeviceUplinkSubject(instance, "acme", "sensor-1")
+		for _, s := range []string{uplink, messaging.MqttMsgsSubject(uplink)} {
+			if allowed := coveredBy(p.Publish.Allow, s); allowed != raw {
+				t.Errorf("raw enabled=%v: %q allowed=%v", raw, s, allowed)
 			}
-			continue
 		}
-		if !coveredBy(p.Subscribe.Allow, s) {
-			t.Errorf("device subscribe %q is outside the listener's login", s)
+		for _, s := range []string{
+			"inst-1.acme.gateways.gateway.devices.child.responses",
+			"inst-1.acme.gateways.gateway.devices.child.reports",
+			"inst-2.acme.devices.sensor-1.events", "$JS.API.STREAM.CREATE.x",
+			"$JS.API.STREAM.UPDATE." + messaging.MqttMessageStore, AuthCalloutRequestSubject,
+		} {
+			if coveredBy(p.Publish.Allow, s) {
+				t.Errorf("listener may publish on %q", s)
+			}
 		}
-	}
-}
-
-// 🔴 LEAST PRIVILEGE: nothing outside its instance's device plane, its door and its own inbox.
-func TestMQTT5FrontendLoginHoldsNothingElse(t *testing.T) {
-	p, err := MQTT5FrontendPermissions("inst-1")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if p.AllowResponses || p.Publish.Deny != nil || p.Subscribe.Deny != nil {
-		t.Fatalf("unexpected extras in %+v", p)
-	}
-	for _, s := range append(slices.Clone(p.Publish.Allow), p.Subscribe.Allow...) {
-		inbox := strings.HasPrefix(s, messaging.InboxPrefix(messaging.MQTT5FrontendPrincipal)+".")
-		door := s == messaging.MQTT5AuthorizeSubject("inst-1")
-		if !inbox && !door && !strings.HasPrefix(s, "inst-1.*.") {
-			t.Errorf("%q is outside the instance's device plane", s)
+		if coveredBy(p.Subscribe.Allow, MqttDeliverySubject) || p.AllowResponses {
+			t.Fatal("listener has broker delivery or unrestricted reply permissions")
 		}
-		if s == ">" || strings.HasPrefix(s, "$JS") || strings.HasPrefix(s, "$SYS") || strings.HasPrefix(s, "$MQTT") ||
-			strings.HasPrefix(s, "_INBOX.") || strings.HasPrefix(s, "inst-1.>") {
-			t.Errorf("%q is wider than the listener needs", s)
+		for _, s := range messaging.MQTT5PublishSubjects(instance, raw) {
+			if !coveredBy(p.Publish.Allow, s) || !coveredBy(p.Publish.Allow, messaging.MqttMsgsSubject(s)) {
+				t.Errorf("listener cannot use enabled route %q", s)
+			}
 		}
-	}
-	for _, forbidden := range []string{"$JS.API.STREAM.CREATE.x", "inst-1.acme.device-commands.sensor-1",
-		"inst-2.acme.devices.sensor-1.events", "$DC.inst-1.session-kick", AuthCalloutRequestSubject} {
-		if coveredBy(p.Publish.Allow, forbidden) {
-			t.Errorf("the listener's login may publish %q", forbidden)
-		}
-	}
-	if !coveredBy(p.Publish.Allow, "inst-1.acme.devices.sensor-1.events") {
-		t.Error("the listener's login cannot publish device events, which is the one thing it exists to do")
 	}
 }
 
@@ -106,7 +81,7 @@ func TestOnlyTheListenerPublishesOnTheMQTT5Door(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := AddMQTT5FrontendLogin("inst-1", users); err != nil {
+	if err := AddMQTT5FrontendLogin("inst-1", users, false); err != nil {
 		t.Fatal(err)
 	}
 	for acct, logins := range users {
@@ -132,7 +107,33 @@ func TestServiceUsersHaveNoMQTT5FrontendLogin(t *testing.T) {
 	if _, ok := users[AppAccount][MQTT5FrontendUser]; ok {
 		t.Fatal("ServiceUsers grew the MQTT 5 listener's login")
 	}
+	if !users[AppAccount][LoginUser(calloutArea)].subscribes(messaging.MQTT5AuthorizeSubject("inst-1")) {
+		t.Fatal("the default broker changed device-management's existing permission block")
+	}
 	if slices.Contains(config.NatsLoginPrincipals(), messaging.MQTT5FrontendPrincipal) {
 		t.Fatal("the MQTT 5 listener became a default login principal")
+	}
+}
+
+func TestPreviewACLsFenceLegacyAndFreshLogins(t *testing.T) {
+	const instance = "acme"
+	door := messaging.MQTT5AuthorizeSubject(instance)
+	inbox := messaging.InboxPrefix(messaging.MQTT5FrontendPrincipal) + ".>"
+	for _, retained := range []bool{false, true} {
+		users, err := ServiceUsers(instance)
+		if retained {
+			users, err = ServiceUsersWithSharedLogin(instance, config.NatsLoginAreas())
+		}
+		require.NoError(t, err)
+		require.NoError(t, AddMQTT5FrontendLogin(instance, users, false))
+		for user, p := range users[AppAccount] {
+			if user != MQTT5FrontendUser {
+				require.Contains(t, p.Publish.Deny, door, user)
+				require.Contains(t, p.Subscribe.Deny, inbox, user)
+			}
+			if user != LoginUser(calloutArea) {
+				require.Contains(t, p.Publish.Deny, inbox, user)
+			}
+		}
 	}
 }

@@ -40,6 +40,7 @@ import (
 	"net/url"
 	"os"
 	"os/signal"
+	"strconv"
 	"syscall"
 	"time"
 
@@ -67,6 +68,7 @@ type settings struct {
 	instance, natsURL, natsCAFile, natsUser, natsPassword string
 	xkeySeed, responderPublic, issuerPublic               string
 	certFile, keyFile, listen, opsListen                  string
+	rawUplinks                                            bool
 }
 
 func readSettings(getenv func(string) string) (settings, error) {
@@ -117,6 +119,26 @@ func readSettings(getenv func(string) string) (settings, error) {
 	if (s.certFile == "") != (s.keyFile == "") {
 		errs = append(errs, errors.New("DC_MQTT5_TLS_CERT_FILE and DC_MQTT5_TLS_KEY_FILE are set together or not at all"))
 	}
+	parseBool := func(key string) bool {
+		raw := getenv(key)
+		if raw == "" {
+			return false
+		}
+		value, err := strconv.ParseBool(raw)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("%s must be a boolean", key))
+		}
+		return value
+	}
+	if parseBool("DC_MQTT5_PUBLIC") {
+		if s.certFile == "" {
+			errs = append(errs, errors.New("public MQTT 5 requires a TLS device listener"))
+		}
+		if s.natsCAFile == "" {
+			errs = append(errs, errors.New("public MQTT 5 requires authenticated TLS to the broker"))
+		}
+	}
+	s.rawUplinks = parseBool("DC_MQTT5_RAW_UPLINKS")
 	return s, errors.Join(errs...)
 }
 
@@ -136,6 +158,7 @@ func run(ctx context.Context, getenv func(string) string) error {
 		// inbox prefix: the only inbox its permissions let it read.
 		nats.CustomInboxPrefix(messaging.InboxPrefix(messaging.MQTT5FrontendPrincipal)),
 		nats.MaxReconnects(-1),
+		nats.ReconnectBufSize(-1),
 	}
 	if s.natsCAFile != "" {
 		tc, err := brokerTLS(s.natsURL, s.natsCAFile)
@@ -152,10 +175,45 @@ func run(ctx context.Context, getenv func(string) string) error {
 
 	auth := &frontend.CalloutAuthorizer{NC: nc, Instance: s.instance, IssuerPublic: s.issuerPublic,
 		Account: natsauth.AppAccount, Seal: seal, ResponderPublic: s.responderPublic}
-	srv, err := frontend.New(frontend.DefaultConfig(), nc, auth)
+	cfg := frontend.DefaultConfig()
+	cfg.Instance, cfg.RawUplinks = s.instance, s.rawUplinks
+	srv, err := frontend.New(cfg, nc, auth)
 	if err != nil {
 		return err
 	}
+	nc.SetErrorHandler(func(_ *nats.Conn, _ *nats.Subscription, err error) {
+		if errors.Is(err, nats.ErrSlowConsumer) {
+			srv.Stats.DownlinkSlowConsumer.Add(1)
+		}
+	})
+	control, err := srv.ServeSessionControl()
+	if err != nil {
+		return fmt.Errorf("starting MQTT 5 session control: %w", err)
+	}
+	defer func() { _ = control.Unsubscribe() }()
+	probeCtx, stopProbes := context.WithCancel(ctx)
+	defer stopProbes()
+	checkRoute := func() error {
+		check, cancel := context.WithTimeout(probeCtx, time.Second)
+		defer cancel()
+		return srv.CheckRoute(check, auth.Probe)
+	}
+	if err := checkRoute(); err != nil {
+		return fmt.Errorf("checking the MQTT 5 durable route: %w", err)
+	}
+	go func() {
+		tick := time.NewTicker(time.Second)
+		defer tick.Stop()
+		for {
+			select {
+			case <-tick.C:
+				_ = checkRoute()
+			case <-probeCtx.Done():
+				return
+			}
+		}
+	}()
+
 	ln, err := net.Listen("tcp", s.listen)
 	if err != nil {
 		return err
@@ -171,7 +229,7 @@ func run(ctx context.Context, getenv func(string) string) error {
 
 	reg := prometheus.NewRegistry()
 	registerMetrics(reg, srv)
-	ops := &http.Server{Addr: s.opsListen, Handler: opsMux(reg, nc), ReadHeaderTimeout: 5 * time.Second}
+	ops := &http.Server{Addr: s.opsListen, Handler: opsMux(reg, srv.RouteReady), ReadHeaderTimeout: 5 * time.Second}
 	go func() {
 		if err := ops.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			log.Error().Err(err).Msg("Operations listener failed.")
@@ -213,13 +271,11 @@ func brokerTLS(rawURL, caFile string) (*tls.Config, error) {
 	return &tls.Config{RootCAs: pool, ServerName: u.Hostname(), MinVersion: tls.VersionTLS12}, nil
 }
 
-func opsMux(reg *prometheus.Registry, nc *nats.Conn) *http.ServeMux {
+func opsMux(reg *prometheus.Registry, ready func() bool) *http.ServeMux {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/healthz", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
-	// Ready while the broker connection is up: without it no CONNECT can be authorized and no
-	// PUBLISH stored, so the Service should send devices to another replica.
 	mux.HandleFunc("/readyz", func(w http.ResponseWriter, _ *http.Request) {
-		if !nc.IsConnected() {
+		if !ready() {
 			w.WriteHeader(http.StatusServiceUnavailable)
 			return
 		}
@@ -248,6 +304,8 @@ func registerMetrics(reg *prometheus.Registry, srv *frontend.Server) {
 	counter("denied_total", "PUBLISHes and SUBSCRIBE filters outside the device's grant.", st.Denied.Load)
 	counter("downlink_too_large_total", "Downlinks dropped as larger than the client's Maximum Packet Size.", st.DownlinkTooLarge.Load)
 	counter("downlink_queue_full_total", "Downlinks dropped because the connection's queue was full.", st.DownlinkQueueFull.Load)
+	counter("downlink_ack_dropped_total", "Live QoS 1 downlinks discarded when a PUBACK deadline expired.", st.DownlinkAckDropped.Load)
+	counter("downlink_slow_consumer_total", "NATS slow consumer errors indicating dropped live downlinks.", st.DownlinkSlowConsumer.Load)
 	counter("downlink_invalid_total", "Downlinks dropped because their headers could not be forwarded.", st.DownlinkInvalid.Load)
 	reg.MustRegister(prometheus.NewGaugeFunc(prometheus.GaugeOpts{Namespace: "devicechain", Subsystem: "mqtt5",
 		Name: "connections", Help: "Sockets the replica holds open."}, func() float64 { return float64(srv.Connections()) }))

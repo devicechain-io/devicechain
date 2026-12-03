@@ -94,8 +94,11 @@ func TestEveryListenerIsInTheInventory(t *testing.T) {
 			want:  "device-state/<extraPorts>",
 		},
 		"the MQTT 5 Preview": {
-			mutate: func(vals map[string]interface{}) { setValue(vals, "mqtt5Preview.enabled", true) },
-			want:   "dc-mqtt5-frontend/mqtt5",
+			mutate: func(vals map[string]interface{}) {
+				setValue(vals, "mqtt5Preview.enabled", true)
+				setValue(vals, "instance.config.infrastructure.nats.mqttFailClosed", true)
+			},
+			want: "dc-mqtt5-frontend/mqtt5",
 		},
 		"the MQTT load balancer": {
 			mutate: func(vals map[string]interface{}) {

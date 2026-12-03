@@ -29,10 +29,10 @@ import (
 // still has that login (an upgraded instance before its retirement). Every other broker, a fresh
 // install and a retired instance included, is rendered without it.
 func BrokerPermissionsJSON(instance string, withSharedLogin bool) (string, error) {
-	return brokerPermissionsJSON(instance, withSharedLogin, nil, false)
+	return brokerPermissionsJSON(instance, withSharedLogin, nil, false, false)
 }
 
-func brokerPermissionsJSON(instance string, withSharedLogin bool, shards *config.NatsShardGroupsConfiguration, mqtt5Enabled bool) (string, error) {
+func brokerPermissionsJSON(instance string, withSharedLogin bool, shards *config.NatsShardGroupsConfiguration, mqtt5Enabled, rawUplinks bool) (string, error) {
 	var (
 		users map[string]map[string]natsauth.Permissions
 		err   error
@@ -49,7 +49,7 @@ func brokerPermissionsJSON(instance string, withSharedLogin bool, shards *config
 		return "", err
 	}
 	if mqtt5Enabled {
-		if err := natsauth.AddMQTT5FrontendLogin(instance, users); err != nil {
+		if err := natsauth.AddMQTT5FrontendLogin(instance, users, rawUplinks); err != nil {
 			return "", err
 		}
 	}
@@ -89,7 +89,8 @@ func writeBrokerPermissionsVarFile(rootdir string, st *State) error {
 	if err != nil {
 		return err
 	}
-	doc, err := brokerPermissionsJSON(st.Instance, sharedLoginRetainedFor(st), shards, mqtt5PreviewEnabled(st.ValuesOverlay))
+	rawUplinks, _ := lookupPath(authoringValues(st), splitPath("instance.config.infrastructure.nats.mqttDeviceUplinks"))
+	doc, err := brokerPermissionsJSON(st.Instance, sharedLoginRetainedFor(st), shards, mqtt5PreviewEnabled(st.ValuesOverlay), rawUplinks == true)
 	if err != nil {
 		return err
 	}

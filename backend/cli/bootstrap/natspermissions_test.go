@@ -13,8 +13,39 @@ import (
 	"github.com/stretchr/testify/require"
 
 	assets "github.com/devicechain-io/dc-deploy"
+	"github.com/devicechain-io/dc-microservice/messaging"
 	"github.com/devicechain-io/dc-microservice/natsauth"
 )
+
+func TestPreviewProtectsItsBrokerSubjectsOnInstallAndUpgrade(t *testing.T) {
+	door := messaging.MQTT5AuthorizeSubject("acme")
+	inbox := messaging.InboxPrefix(messaging.MQTT5FrontendPrincipal) + ".>"
+	for _, retained := range []bool{false, true} {
+		doc, err := brokerPermissionsJSON("acme", retained, nil, true, false)
+		require.NoError(t, err)
+		var users map[string]map[string]natsauth.Permissions
+		require.NoError(t, json.Unmarshal([]byte(doc), &users))
+		app := users[natsauth.AppAccount]
+		_, shared := app[natsauth.ServiceUser]
+		require.Equal(t, retained, shared)
+		require.Contains(t, app[natsauth.MQTT5FrontendUser].Publish.Allow, door)
+		require.Contains(t, app[natsauth.MQTT5FrontendUser].Subscribe.Allow, inbox)
+		for user, perms := range app {
+			require.NotNil(t, perms.Publish, user)
+			require.NotNil(t, perms.Subscribe, user)
+			if user != natsauth.MQTT5FrontendUser {
+				require.Contains(t, perms.Publish.Deny, door, user)
+			}
+			if user != natsauth.LoginUser("device-management") {
+				require.Contains(t, perms.Publish.Deny, inbox, user)
+				require.Contains(t, perms.Subscribe.Deny, door, user)
+			}
+			if user != natsauth.MQTT5FrontendUser {
+				require.Contains(t, perms.Subscribe.Deny, inbox, user)
+			}
+		}
+	}
+}
 
 // The generated permissions reach the broker through a variable file, because the document is
 // larger than a Windows command line. These pin the three things that make that safe: the file

@@ -8,6 +8,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
+	"strings"
 	"sync"
 	"time"
 
@@ -89,10 +91,15 @@ func startSessionKickOn(ctx context.Context, dataConn func() *nats.Conn) error {
 	gather := Configuration.BrokerPresence.InventoryGatherWindow()
 	requester := presence.NewRequester(conn)
 	instance := Microservice.InstanceId
-	sub, err := messaging.QueueSubscribeSynced(dataConn(), messaging.SessionKickSubject(instance),
-		messaging.SessionKickQueue, func(msg *nats.Msg) {
-			answerSessionKick(msg, requester, instance, gather)
-		})
+	subject := messaging.SessionKickSubject(instance)
+	var preview *nats.Conn
+	if os.Getenv("DC_MQTT5_PREVIEW_ENABLED") == "true" {
+		subject = messaging.MQTT5SessionKickSubject(instance)
+		preview = dataConn()
+	}
+	sub, err := messaging.QueueSubscribeSynced(dataConn(), subject, messaging.SessionKickQueue, func(msg *nats.Msg) {
+		answerSessionKick(msg, requester, instance, gather, preview)
+	})
 	if err != nil {
 		conn.Close()
 		return fmt.Errorf("subscribing to device session kick requests: %w", err)
@@ -104,7 +111,13 @@ func startSessionKickOn(ctx context.Context, dataConn func() *nats.Conn) error {
 // answerSessionKick handles one request. It ALWAYS replies, and replies OK only when the whole
 // broker cluster was consulted and every session found was ended: the requester reports any
 // other answer to its caller as a failed revocation.
-func answerSessionKick(msg *nats.Msg, r presence.Requester, instance string, gather time.Duration) {
+func answerSessionKick(msg *nats.Msg, r presence.Requester, instance string, gather time.Duration, preview *nats.Conn) {
+	if preview != nil {
+		suffix, ok := strings.CutPrefix(msg.Reply, messaging.MQTT5SessionKickInbox(instance, ""))
+		if !ok || suffix == "" || strings.ContainsAny(suffix, ".*> ") {
+			return
+		}
+	}
 	reply := func(rep messaging.SessionKickReply) {
 		body, err := json.Marshal(rep)
 		if err == nil && msg.Reply != "" {
@@ -126,6 +139,12 @@ func answerSessionKick(msg *nats.Msg, r presence.Requester, instance string, gat
 	ctx, cancel := context.WithTimeout(context.Background(), sessionKickTimeout)
 	defer cancel()
 	kicked, err := presence.KickDevices(ctx, r, instance, req.Tenant, req.Tokens, gather)
+	if preview != nil {
+		previewErr := messaging.VisitMQTT5Replicas(ctx, preview, instance, messaging.MQTT5ReplicaControl{Kick: &req}, func(rep messaging.MQTT5ReplicaSessions) {
+			kicked += rep.Kicked
+		})
+		err = errors.Join(err, previewErr)
+	}
 	if err != nil {
 		log.Warn().Err(err).Str("tenant", req.Tenant).Str("reason", req.Reason).Strs("devices", req.Tokens).
 			Int("kicked", kicked).Msg("Could not confirm a device's broker sessions ended.")

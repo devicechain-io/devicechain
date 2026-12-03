@@ -161,6 +161,9 @@ func (s sentRepair) settle(row StoredDevice, seen bool) (applied, unapplied bool
 // registry.ReconstructShadow / ReconstructDisconnect); this one would have been the
 // first that could not.
 type Reconciler struct {
+	// Supplement adds authenticated sessions outside the broker's MQTT CONNZ census.
+	Supplement func(context.Context, map[string]LiveDevice) error
+
 	tap      *Tap
 	requests Requester
 	tenants  TenantLister
@@ -270,6 +273,12 @@ func (r *Reconciler) Run(ctx context.Context) error {
 		return err
 	}
 	inv = r.applyClusterHighWater(inv)
+	if r.Supplement != nil {
+		if err := r.Supplement(ctx, inv.Devices); err != nil {
+			inv.Complete = false
+			log.Warn().Err(err).Msg("MQTT 5 presence census incomplete.")
+		}
+	}
 	tenants, err := r.tenants.TenantTokens(ctx)
 	if err != nil {
 		r.metrics.run("failed")

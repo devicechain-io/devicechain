@@ -20,16 +20,21 @@ import (
 	"context"
 	"errors"
 	"net"
+	"net/netip"
 	"sync"
 	"sync/atomic"
 	"time"
 
+	"github.com/devicechain-io/dc-microservice/messaging"
 	"github.com/eclipse/paho.golang/packets"
 	"github.com/nats-io/nats.go"
 )
 
 // Config bounds the front end.
 type Config struct {
+	Instance   string
+	RawUplinks bool
+
 	// ReceiveMaximum is the server's Receive Maximum: QoS 1 PUBLISHes a connection may have awaiting
 	// PUBACK (JetStream acks in flight).
 	ReceiveMaximum uint16
@@ -41,32 +46,39 @@ type Config struct {
 	ConnectTimeout time.Duration
 	// WriteTimeout bounds an MQTT socket write.
 	WriteTimeout time.Duration
-	// AckTimeout bounds one JetStream publish ack; past it the PUBACK carries 0x80.
+	// AckTimeout bounds one JetStream publish acknowledgement.
 	AckTimeout time.Duration
 }
 
 // DefaultConfig is what the tests and the bench run with.
 func DefaultConfig() Config {
 	return Config{ReceiveMaximum: 256, MaxPacketSize: maxInboundPacketBytes, AuthTimeout: 5 * time.Second,
-		ConnectTimeout: 10 * time.Second, WriteTimeout: 5 * time.Second, AckTimeout: 5 * time.Second}
+		ConnectTimeout: 3 * time.Second, WriteTimeout: 5 * time.Second, AckTimeout: 5 * time.Second}
 }
 
 const (
 	maxInboundPacketBytes = 1 << 20
 	maxConnections        = 512
 	maxSubscriptions      = 32
+	maxUnauthenticated    = 64
+	maxAdmissionSources   = 1024
+	sourceConnectBurst    = 16
+	sourceRefillInterval  = 250 * time.Millisecond
+	sourceIdleTTL         = time.Minute
 )
 
 // Stats are the front end's counters.
 type Stats struct {
 	Connects, Refused, Published0, Published1, Acked, AckFailed, Denied atomic.Int64
 
-	AuthUnavailable   atomic.Int64
-	Publish0Failed    atomic.Int64
-	ConnectionLimit   atomic.Int64
-	DownlinkTooLarge  atomic.Int64
-	DownlinkQueueFull atomic.Int64
-	DownlinkInvalid   atomic.Int64
+	AuthUnavailable      atomic.Int64
+	Publish0Failed       atomic.Int64
+	ConnectionLimit      atomic.Int64
+	DownlinkTooLarge     atomic.Int64
+	DownlinkQueueFull    atomic.Int64
+	DownlinkInvalid      atomic.Int64
+	DownlinkAckDropped   atomic.Int64
+	DownlinkSlowConsumer atomic.Int64
 }
 
 // Server is one front-end replica.
@@ -80,12 +92,61 @@ type Server struct {
 
 	Stats Stats
 
-	mu       sync.Mutex
-	sessions map[string]*conn
-	sockets  map[*conn]struct{}
-	ln       net.Listener
-	closed   bool
-	wg       sync.WaitGroup
+	member          string
+	ownerRevision   uint64
+	routeUntil      atomic.Pointer[time.Time]
+	storeBackoff    atomic.Bool
+	mu              sync.Mutex
+	sessions        map[string]*conn
+	sockets         map[*conn]struct{}
+	unauthenticated int
+	tenantBudgets   map[string]*tenantBudget
+	subscriptions   int
+	sources         map[netip.Addr]sourceBudget
+	lastPrune       time.Time
+	ln              net.Listener
+	closed          bool
+	wg              sync.WaitGroup
+}
+
+type sourceBudget struct {
+	tokens int
+	last   time.Time
+}
+
+// allowSource requires mu. Bound both the per-IP burst and the population of the table.
+func (s *Server) allowSource(addr net.Addr, now time.Time) bool {
+	peer, err := netip.ParseAddrPort(addr.String())
+	if err != nil {
+		return false
+	}
+	if now.Sub(s.lastPrune) >= sourceIdleTTL {
+		for ip, budget := range s.sources {
+			if now.Sub(budget.last) >= sourceIdleTTL {
+				delete(s.sources, ip)
+			}
+		}
+		s.lastPrune = now
+	}
+	ip := peer.Addr().Unmap()
+	budget, seen := s.sources[ip]
+	if !seen {
+		if len(s.sources) >= maxAdmissionSources {
+			return false
+		}
+		budget = sourceBudget{tokens: sourceConnectBurst, last: now}
+	}
+	refill := min(now.Sub(budget.last)/sourceRefillInterval, sourceConnectBurst)
+	if refill > 0 {
+		budget.tokens = min(sourceConnectBurst, budget.tokens+int(refill))
+		budget.last = now
+	}
+	if budget.tokens == 0 {
+		return false
+	}
+	budget.tokens--
+	s.sources[ip] = budget
+	return true
 }
 
 // New builds a front end over a NATS connection that holds the publish rights of the device plane
@@ -97,13 +158,44 @@ func New(cfg Config, nc *nats.Conn, auth Authorizer) (*Server, error) {
 		auth == nil || nc == nil {
 		return nil, errors.New("frontend: invalid configuration")
 	}
-	js, err := nc.JetStream(nats.PublishAsyncMaxPending(1024), nats.PublishAsyncTimeout(cfg.AckTimeout))
+	maxPending := 1024
+	if cfg.Instance != "" {
+		maxPending = 128
+	}
+	js, err := nc.JetStream(nats.PublishAsyncMaxPending(maxPending), nats.PublishAsyncTimeout(cfg.AckTimeout))
 	if err != nil {
 		return nil, err
 	}
 	ctx, stop := context.WithCancel(context.Background())
 	return &Server{cfg: cfg, nc: nc, js: js, auth: auth, ctx: ctx, stop: stop,
-		sessions: map[string]*conn{}, sockets: map[*conn]struct{}{}}, nil
+		sessions: map[string]*conn{}, sockets: map[*conn]struct{}{}, sources: map[netip.Addr]sourceBudget{}, tenantBudgets: map[string]*tenantBudget{}}, nil
+}
+
+// CheckRoute refreshes readiness after the durable route, authorization door,
+// and session lease are all confirmed. The caller owns the refresh loop.
+func (s *Server) CheckRoute(ctx context.Context, probe func(context.Context) error) error {
+	fill, err := messaging.CheckMQTT5Store(ctx, s.js, s.cfg.Instance)
+	if err == nil {
+		err = probe(ctx)
+	}
+	started := time.Now()
+	if err == nil {
+		err = s.renewMembership(ctx)
+	}
+	if err != nil {
+		s.routeUntil.Store(nil)
+		s.fenceSessions()
+		return err
+	}
+	s.storeBackoff.Store(messaging.NextMqttStoreBackoff(s.storeBackoff.Load(), fill))
+	until := started.Add(messaging.MQTT5SessionLease)
+	s.routeUntil.Store(&until)
+	return nil
+}
+
+func (s *Server) RouteReady() bool {
+	until := s.routeUntil.Load()
+	return s.nc.IsConnected() && (s.cfg.Instance == "" || (until != nil && time.Now().Before(*until)))
 }
 
 // Serve accepts connections until Close.
@@ -137,20 +229,24 @@ func (s *Server) Serve(ln net.Listener) error {
 			return err
 		}
 		s.mu.Lock()
-		if s.closed || len(s.sockets) >= maxConnections {
+		if s.closed || len(s.sockets) >= maxConnections ||
+			s.unauthenticated >= maxUnauthenticated || !s.allowSource(nc.RemoteAddr(), time.Now()) {
 			s.mu.Unlock()
 			_ = nc.Close()
 			s.Stats.ConnectionLimit.Add(1)
 			continue
 		}
 		br, bw := bufioPair(nc)
-		c := &conn{s: s, nc: nc, br: br, bw: bw, done: make(chan struct{}),
-			maxWire: maxRemainingLength + 5, subs: map[string]*nats.Subscription{}}
+		ctx, cancel := context.WithCancel(s.ctx)
+		c := &conn{s: s, nc: nc, br: br, bw: bw, ctx: ctx, cancel: cancel,
+			done: make(chan struct{}), finished: make(chan struct{}), maxWire: maxRemainingLength + 5, subs: map[string]*nats.Subscription{}}
 		s.sockets[c] = struct{}{}
+		s.unauthenticated++
 		s.wg.Add(1)
 		s.mu.Unlock()
 		go func() {
 			defer s.wg.Done()
+			defer close(c.finished)
 			c.handle()
 		}()
 	}
@@ -189,12 +285,42 @@ func (s *Server) Close() {
 // this replica (0x8E).
 func (s *Server) register(c *conn, clientID string) bool {
 	s.mu.Lock()
-	if s.closed {
+	if _, present := s.sockets[c]; s.closed || !present || c.ctx.Err() != nil {
 		s.mu.Unlock()
 		return false
 	}
 	old := s.sessions[clientID]
+	if s.cfg.Instance != "" {
+		if old == nil && !s.admitSuffix(clientID, c.grant.SuffixLimit) {
+			s.mu.Unlock()
+			return false
+		}
+		budget := s.tenantBudgets[c.grant.Tenant]
+		if budget == nil {
+			if len(s.tenantBudgets) >= maxTrackedTenants {
+				second := time.Now().Unix()
+				for tenant, limits := range s.tenantBudgets {
+					if limits.sockets == 0 && limits.second < second {
+						delete(s.tenantBudgets, tenant)
+					}
+				}
+				if len(s.tenantBudgets) >= maxTrackedTenants {
+					s.mu.Unlock()
+					return false
+				}
+			}
+			budget = &tenantBudget{}
+			s.tenantBudgets[c.grant.Tenant] = budget
+		}
+		if budget.sockets >= maxTenantSockets && old == nil {
+			s.mu.Unlock()
+			return false
+		}
+		budget.sockets++
+		c.budget = budget
+	}
 	c.clientID = clientID
+	s.unauthenticated--
 	s.sessions[clientID] = c
 	s.mu.Unlock()
 	if old != nil {
@@ -206,6 +332,19 @@ func (s *Server) register(c *conn, clientID string) bool {
 func (s *Server) unregister(c *conn) {
 	s.mu.Lock()
 	delete(s.sockets, c)
+	if c.clientID == "" {
+		s.unauthenticated--
+	}
+	if c.budget != nil {
+		c.budget.sockets--
+		c.budget.bytes -= c.publishBytes
+		c.budget.subscriptions -= c.subscriptionCount
+		s.subscriptions -= c.subscriptionCount
+		if c.budget.sockets == 0 && c.budget.second < time.Now().Unix() {
+			delete(s.tenantBudgets, c.grant.Tenant)
+		}
+		c.budget = nil
+	}
 	if s.sessions[c.clientID] == c {
 		delete(s.sessions, c.clientID)
 	}

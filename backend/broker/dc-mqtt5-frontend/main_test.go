@@ -4,11 +4,14 @@
 package main
 
 import (
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 
 	"github.com/devicechain-io/dc-microservice/natsauth"
 	"github.com/nats-io/nkeys"
+	"github.com/prometheus/client_golang/prometheus"
 )
 
 func validEnv(t *testing.T) map[string]string {
@@ -71,5 +74,40 @@ func TestSettingsRefuseWhatIsMissingOrWrong(t *testing.T) {
 		if !strings.Contains(err.Error(), strings.TrimSuffix(key, "_FILE")) && key != "DC_NATS_PASSWORD" {
 			t.Errorf("%s: the refusal does not name it: %v", key, err)
 		}
+	}
+}
+
+func TestPublicPreviewRequiresBothTLSConnections(t *testing.T) {
+	env := validEnv(t)
+	env["DC_MQTT5_PUBLIC"] = "true"
+	env["DC_NATS_CA_FILE"] = "/broker/ca.crt"
+	read := func() error {
+		_, err := readSettings(func(k string) string { return env[k] })
+		return err
+	}
+	if err := read(); err == nil {
+		t.Fatal("public configuration accepted a plaintext device listener")
+	}
+	env["DC_MQTT5_TLS_CERT_FILE"], env["DC_MQTT5_TLS_KEY_FILE"] = "c", "k"
+	delete(env, "DC_NATS_CA_FILE")
+	if err := read(); err == nil {
+		t.Fatal("public configuration accepted a plaintext broker connection")
+	}
+	env["DC_NATS_CA_FILE"] = "/broker/ca.crt"
+	if err := read(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestReadinessFollowsVerifiedDependencies(t *testing.T) {
+	ready := false
+	mux := opsMux(prometheus.NewRegistry(), func() bool { return ready })
+	for _, want := range []int{http.StatusServiceUnavailable, http.StatusOK, http.StatusServiceUnavailable} {
+		rr := httptest.NewRecorder()
+		mux.ServeHTTP(rr, httptest.NewRequest(http.MethodGet, "/readyz", nil))
+		if rr.Code != want {
+			t.Fatalf("ready=%v returned %d, want %d", ready, rr.Code, want)
+		}
+		ready = !ready
 	}
 }

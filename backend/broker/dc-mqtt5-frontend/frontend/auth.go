@@ -24,10 +24,11 @@ var ErrNotAuthorized = errors.New("not authorized")
 
 // Grant is what an authenticated connection may do: the subject patterns of its signed user JWT.
 type Grant struct {
-	Tenant  string
-	Pub     []string
-	Sub     []string
-	Expires time.Time // zero = no expiry
+	Tenant      string
+	Pub         []string
+	Sub         []string
+	Expires     time.Time
+	SuffixLimit int
 }
 
 // Authorizer decides a CONNECT.
@@ -37,16 +38,11 @@ type Authorizer interface {
 
 const maxAuthReplyBytes = 64 << 10
 
-type authRequest struct {
-	Username string `json:"username"`
-	Password []byte `json:"password,omitempty"`
-	ClientID string `json:"clientId"`
-	UserNkey string `json:"userNkey"`
-}
-
 type authReply struct {
-	JWT   string `json:"jwt,omitempty"`
-	Error string `json:"error,omitempty"`
+	SuffixLimit int    `json:"suffixLimit,omitempty"`
+	Probe       string `json:"probe,omitempty"`
+	JWT         string `json:"jwt,omitempty"`
+	Error       string `json:"error,omitempty"`
 }
 
 // CalloutAuthorizer asks device-management's callout responder (the same decision the broker's auth
@@ -63,35 +59,89 @@ type CalloutAuthorizer struct {
 
 // Authorize implements Authorizer.
 func (a *CalloutAuthorizer) Authorize(ctx context.Context, username string, password []byte, clientID string) (*Grant, error) {
+	data, key, err := a.ask(ctx, messaging.MQTT5DoorRequest{Username: username, Password: password, ClientID: clientID})
+	if err != nil {
+		return nil, err
+	}
+	defer clear(data)
+	return a.parseReply(data, key)
+}
+
+// Probe confirms the responder can open, claim and answer a current door request.
+func (a *CalloutAuthorizer) Probe(ctx context.Context) error {
+	data, key, err := a.ask(ctx, messaging.MQTT5DoorRequest{Probe: true})
+	if err != nil {
+		return err
+	}
+	defer clear(data)
+	var rep authReply
+	if err := json.Unmarshal(data, &rep); err != nil || rep.Probe != key {
+		return errors.New("incompatible MQTT 5 authorization responder")
+	}
+	return nil
+}
+
+func (a *CalloutAuthorizer) ask(ctx context.Context, req messaging.MQTT5DoorRequest) ([]byte, string, error) {
 	if a.Seal == nil || !nkeys.IsValidPublicCurveKey(a.ResponderPublic) {
-		return nil, errors.New("authorization encryption is not configured")
+		return nil, "", errors.New("authorization encryption is not configured")
 	}
 	kp, err := nkeys.CreateUser()
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	defer kp.Wipe()
 	pub, err := kp.PublicKey()
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
-	body, err := json.Marshal(authRequest{Username: username, Password: password, ClientID: clientID, UserNkey: pub})
+	req.Instance = a.Instance
+	req.Reply = a.NC.NewInbox()
+	req.UserNkey = pub
+	deadline := time.Now().Add(messaging.MQTT5DoorWindow)
+	if ctxDeadline, ok := ctx.Deadline(); ok && ctxDeadline.Before(deadline) {
+		deadline = ctxDeadline
+	}
+	req.Deadline = deadline
+	ctx, cancel := context.WithDeadline(ctx, deadline)
+	defer cancel()
+	body, err := json.Marshal(req)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	sealed, err := a.Seal.Seal(body, a.ResponderPublic)
 	clear(body)
 	if err != nil {
-		return nil, fmt.Errorf("seal authorization request: %w", err)
+		return nil, "", fmt.Errorf("seal authorization request: %w", err)
 	}
-	msg, err := a.NC.RequestWithContext(ctx, messaging.MQTT5AuthorizeSubject(a.Instance), sealed)
+	sub, err := a.NC.SubscribeSync(req.Reply)
 	if err != nil {
-		return nil, fmt.Errorf("authorization request: %w", err)
+		return nil, "", err
 	}
-	return a.openReply(msg.Data, pub)
+	defer func() { _ = sub.Unsubscribe() }()
+	if err := sub.AutoUnsubscribe(1); err != nil {
+		return nil, "", err
+	}
+	if err := a.NC.PublishRequest(messaging.MQTT5AuthorizeSubject(a.Instance), req.Reply, sealed); err != nil {
+		return nil, "", err
+	}
+	msg, err := sub.NextMsgWithContext(ctx)
+	if err != nil {
+		return nil, "", fmt.Errorf("authorization request: %w", err)
+	}
+	data, err := a.openSealedReply(msg.Data)
+	return data, pub, err
 }
 
 func (a *CalloutAuthorizer) openReply(sealed []byte, userNkey string) (*Grant, error) {
+	body, err := a.openSealedReply(sealed)
+	if err != nil {
+		return nil, err
+	}
+	defer clear(body)
+	return a.parseReply(body, userNkey)
+}
+
+func (a *CalloutAuthorizer) openSealedReply(sealed []byte) ([]byte, error) {
 	if len(sealed) > maxAuthReplyBytes {
 		return nil, errors.New("authorization reply exceeds size limit")
 	}
@@ -99,8 +149,7 @@ func (a *CalloutAuthorizer) openReply(sealed []byte, userNkey string) (*Grant, e
 	if err != nil {
 		return nil, fmt.Errorf("open authorization reply: %w", err)
 	}
-	defer clear(body)
-	return a.parseReply(body, userNkey)
+	return body, nil
 }
 
 func (a *CalloutAuthorizer) parseReply(body []byte, userNkey string) (*Grant, error) {
@@ -114,7 +163,14 @@ func (a *CalloutAuthorizer) parseReply(body []byte, userNkey string) (*Grant, er
 	if rep.Error != "" || rep.JWT == "" {
 		return nil, ErrNotAuthorized
 	}
-	return a.verify(rep.JWT, userNkey)
+	if rep.SuffixLimit <= 0 {
+		return nil, errors.New("authorization reply omitted the session limit")
+	}
+	grant, err := a.verify(rep.JWT, userNkey)
+	if err == nil {
+		grant.SuffixLimit = rep.SuffixLimit
+	}
+	return grant, err
 }
 
 // verify accepts a user JWT only when it is signed by the configured issuer, names this
@@ -138,14 +194,11 @@ func (a *CalloutAuthorizer) verify(token, userNkey string) (*Grant, error) {
 		return nil, errors.New("grant names another account")
 	case uc.NotBefore != 0 && now().Unix() < uc.NotBefore:
 		return nil, errors.New("grant is not yet valid")
-	case uc.Expires != 0 && now().Unix() >= uc.Expires:
-		return nil, errors.New("grant already expired")
+	case uc.Expires <= now().Unix():
+		return nil, errors.New("grant missing a current expiry")
 	}
-	g := &Grant{Tenant: uc.Name, Pub: dropMqttInternal(uc.Permissions.Pub.Allow), Sub: dropMqttInternal(uc.Permissions.Sub.Allow)}
-	if uc.Expires != 0 {
-		g.Expires = time.Unix(uc.Expires, 0)
-	}
-	return g, nil
+	return &Grant{Tenant: uc.Name, Pub: dropMqttInternal(uc.Permissions.Pub.Allow),
+		Sub: dropMqttInternal(uc.Permissions.Sub.Allow), Expires: time.Unix(uc.Expires, 0)}, nil
 }
 
 // dropMqttInternal removes the NATS MQTT gateway's own delivery subjects ($MQTT.…), which mean

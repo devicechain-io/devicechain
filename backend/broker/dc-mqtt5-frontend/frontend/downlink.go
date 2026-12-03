@@ -7,6 +7,7 @@ import (
 	"encoding/base64"
 	"encoding/binary"
 	"sync"
+	"time"
 
 	"github.com/eclipse/paho.golang/packets"
 	"github.com/nats-io/nats.go"
@@ -19,7 +20,8 @@ const (
 
 	maxDownlinkInflight = 256
 	maxQueuedDownlinks  = 64
-	maxQueuedBytes      = 2 << 20
+	maxQueuedBytes      = 128 << 10
+	downlinkAckTimeout  = 5 * time.Second
 )
 
 // downlinks holds the shared outbound window for all subscriptions of one connection.
@@ -28,7 +30,7 @@ type downlinks struct {
 	mu       sync.Mutex
 	maximum  int
 	lastID   uint16
-	inflight map[uint16]struct{}
+	inflight map[uint16]time.Time
 	waiting  []downlink
 	bytes    int
 }
@@ -73,7 +75,7 @@ func (c *conn) deliver(m *nats.Msg, qos byte, noLocal bool, subscriptionID *int)
 		return
 	default:
 	}
-	if c.grantExpired() {
+	if !c.s.RouteReady() || c.grantExpired() {
 		return
 	}
 	if m.Header.Get(qosHeader) == "0" {
@@ -149,7 +151,7 @@ func (c *conn) sendDownlink(out downlink) {
 	d := &c.down
 	if out.idAt != 0 {
 		if d.inflight == nil {
-			d.inflight = make(map[uint16]struct{})
+			d.inflight = make(map[uint16]time.Time)
 		}
 		for {
 			d.lastID++
@@ -157,7 +159,7 @@ func (c *conn) sendDownlink(out downlink) {
 				break
 			}
 		}
-		d.inflight[d.lastID] = struct{}{}
+		d.inflight[d.lastID] = time.Now().Add(downlinkAckTimeout)
 		binary.BigEndian.PutUint16(out.prefix[out.idAt:], d.lastID)
 	}
 	c.wmu.Lock()
@@ -177,4 +179,29 @@ func (c *conn) sendDownlink(out downlink) {
 		return
 	}
 	c.flushLocked()
+}
+
+// watchDownlinkAcks closes a stalled live session. The application must resend any
+// dropped message it still needs after reconnecting.
+func (c *conn) watchDownlinkAcks() {
+	tick := time.NewTicker(250 * time.Millisecond)
+	defer tick.Stop()
+	for {
+		select {
+		case <-c.done:
+			return
+		case now := <-tick.C:
+			d := &c.down
+			d.mu.Lock()
+			for _, due := range d.inflight {
+				if !now.Before(due) {
+					c.s.Stats.DownlinkAckDropped.Add(int64(len(d.inflight) + len(d.waiting)))
+					d.mu.Unlock()
+					c.close()
+					return
+				}
+			}
+			d.mu.Unlock()
+		}
+	}
 }

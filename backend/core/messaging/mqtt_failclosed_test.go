@@ -742,3 +742,33 @@ func (c *fcClock) advance(d time.Duration) {
 	c.off += d
 	c.mu.Unlock()
 }
+
+func TestMQTT5RequiresTheReconciledProductionStoreAndDurables(t *testing.T) {
+	b := startGuardBroker(t)
+	ctx := t.Context()
+	clientID, err := DeviceClientID(guardInstance, guardTenant, "mqtt5-control")
+	require.NoError(t, err)
+	connectGuardClient(t, b.mqttURL(), clientID, mqtt.NewMemoryStore(), false)
+	require.Equal(t, nats.DiscardOld, b.storeInfo().Config.Discard)
+	_, err = CheckMQTT5Store(ctx, b.js, guardInstance)
+	require.Error(t, err, "the broker's unreconciled DiscardOld configuration must refuse Preview")
+
+	nmgr := failClosedManager(t, b.nc, b.js, guardInstance, true)
+	_, err = nmgr.ReconcileMqttFailClosed(ctx)
+	require.NoError(t, err)
+	_, err = CheckMQTT5Store(ctx, b.js, guardInstance)
+	require.NoError(t, err)
+
+	cfg := b.storeInfo().Config
+	cfg.Discard = nats.DiscardOld
+	_, err = b.js.UpdateStream(&cfg)
+	require.NoError(t, err)
+	_, err = CheckMQTT5Store(ctx, b.js, guardInstance)
+	require.Error(t, err, "owner and durable marks cannot make a DiscardOld store safe")
+	cfg.Discard = nats.DiscardNew
+	_, err = b.js.UpdateStream(&cfg)
+	require.NoError(t, err)
+	require.NoError(t, b.js.DeleteConsumer(MqttMessageStore, MqttFailClosedDurables(guardInstance)[0].Name))
+	_, err = CheckMQTT5Store(ctx, b.js, guardInstance)
+	require.Error(t, err, "interest retention would ACK without a required durable")
+}

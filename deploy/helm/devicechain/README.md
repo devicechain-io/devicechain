@@ -739,9 +739,11 @@ generated from the schema; do not edit it by hand.
 | `podSecurityContext` | object | see values.yaml | Pod-level securityContext. The hardened defaults run the workload as the non-root uid 65532 with the RuntimeDefault seccomp profile; relax them only if you build images that need to run as root. |
 | `securityContext` | object | see values.yaml | Container-level securityContext. The hardened defaults drop all Linux capabilities, forbid privilege escalation and use a read-only root filesystem; the service images are static binaries that write nothing to the root filesystem. |
 | `mqtt5Preview` | object | - | Opt-in MQTT 5 Preview listener with an independent Service. |
-| `mqtt5Preview.enabled` | boolean | `false` | Deploy the MQTT 5 Preview listener and enable authorization in device-management. |
-| `mqtt5Preview.exposure` | string | `"none"` | none uses an internal ClusterIP Service. loadbalancer exposes the TLS listener on port 8884 and requires tlsSecretName. |
+| `mqtt5Preview.enabled` | boolean | `false` | Deploy the MQTT 5 Preview listener. Requires the gateway fail-closed store, device-management, and event-sources. |
+| `mqtt5Preview.exposure` | string | `"none"` | `none` uses an internal ClusterIP Service. `loadbalancer` serves port 8884 through a separate public Service and requires a listener TLS Secret and verified broker TLS. |
 | `mqtt5Preview.tlsSecretName` | string | `""` | Existing listener TLS Secret. Required for LoadBalancer exposure. |
+| `mqtt5Preview.failClosed` | boolean | `false` | With `instance.existingSecret`, restates whether the instance enables the gateway fail-closed store. dcctl supplies it. |
+| `mqtt5Preview.rawUplinks` | boolean | `false` | With `instance.existingSecret`, restates whether the instance enables raw MQTT uplinks. dcctl supplies it. |
 | `mqtt5Preview.brokerTLS` | boolean | `false` | Whether the broker connection requires TLS when the instance configuration lives in an existing Secret. dcctl sets this from the broker configuration. |
 | `mqttExposure` | object | - | Exposure of the platform MQTT broker to devices outside the cluster. Off by default. Plaintext MQTT is never exposed: the broker terminates TLS itself, and both modes carry it through untouched on port 8883. |
 | `mqttExposure.mode` | string | `"none"` | none exposes nothing. gateway renders a TLSRoute in Passthrough mode on the instance Gateway's 8883 listener, routed by the SNI name in host. loadbalancer renders a Service of type LoadBalancer for 8883 to the broker pods. |

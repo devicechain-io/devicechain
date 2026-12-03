@@ -95,6 +95,20 @@ func WithShardGroupPermissions(cfg *config.NatsShardGroupsConfiguration) Option 
 	}
 }
 
+// WithMQTT5Preview applies the same Preview grants as dcctl, optionally retaining
+// the transitional shared APP login present on an upgrade.
+func WithMQTT5Preview(retained bool) Option {
+	return func(s *settings) {
+		if s.err != nil {
+			return
+		}
+		if retained {
+			s.users[natsauth.AppAccount][natsauth.ServiceUser] = natsauth.ServicePermissions()
+		}
+		s.err = natsauth.AddMQTT5FrontendLogin(s.instance, s.users, false)
+	}
+}
+
 // WithMQTT turns the MQTT gateway on at an ephemeral port (see Broker.MQTTPort), the way the
 // deployed broker runs it.
 func WithMQTT() Option {
@@ -179,7 +193,7 @@ func Start(t testing.TB, instance string, opts ...Option) *Broker {
 		o(set)
 	}
 	if set.err != nil {
-		t.Fatalf("generating the shard-group broker permissions: %v", set.err)
+		t.Fatalf("generating the broker permissions: %v", set.err)
 	}
 	accounts := map[string]any{}
 	for account, byUser := range users {

@@ -57,26 +57,10 @@ func applyInfra(ctx context.Context, st *State) (err error) {
 			"archives. The bootstrap command reads it before the pipeline runs", st.Instance)
 	}
 
-	if mqtt5PreviewEnabled(st.ValuesOverlay) {
-		_, _, typed, err := kubeClients(st.KubeContext)
-		if err != nil {
-			return fmt.Errorf("connecting to the cluster to prepare MQTT 5 Preview credentials: %w", err)
-		}
-		if err := prepareMQTT5Preview(ctx, typed, st); err != nil {
-			return err
-		}
-	}
-
 	// 🔴 THE INSTANCE ROOT IS OPENED, AND ITS FENCES RUN, BEFORE ANYTHING IS WRITTEN.
 	// The fences refuse an instance whose state this build would damage, and a refusal
 	// has to come before the first thing it refuses.
 	inst, err := openInstanceRoot(ctx, st)
-	if err != nil {
-		return err
-	}
-	// Precedence layer 5 (size.go): composed from the instance root's own directory, so a
-	// variable the operator states there is theirs and not the preset's.
-	instanceVars, err := instanceRootVarsIn(st, inst.rootdir)
 	if err != nil {
 		return err
 	}
@@ -89,6 +73,17 @@ func applyInfra(ctx context.Context, st *State) (err error) {
 	dyn, _, typed, err := kubeClients(st.KubeContext)
 	if err != nil {
 		return fmt.Errorf("connecting to the cluster to prepare the instance namespace: %w", err)
+	}
+	if mqtt5PreviewEnabled(st.ValuesOverlay) {
+		if err := prepareMQTT5Preview(ctx, typed, st); err != nil {
+			return err
+		}
+	}
+	// Precedence layer 5 (size.go): composed from the instance root's own directory, so a
+	// variable the operator states there is theirs and not the preset's.
+	instanceVars, err := instanceRootVarsIn(st, inst.rootdir)
+	if err != nil {
+		return err
 	}
 	// Only bootstrap selects a storage default; upgrades leave it unset. The module
 	// remembers the creation-time class, including an empty one, across later applies.

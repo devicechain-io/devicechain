@@ -5,6 +5,7 @@ package natsauth
 
 import (
 	"errors"
+	"slices"
 
 	"github.com/devicechain-io/dc-microservice/messaging"
 )
@@ -27,53 +28,27 @@ func MQTT5FrontendLogin(password, deployedHash string) (Login, error) {
 	return Login{User: MQTT5FrontendUser, Password: password, PasswordBcrypt: hash}, nil
 }
 
-// MQTT5FrontendPermissions is the broker permission block of the MQTT 5 Preview listener's login.
-//
-// 🔴 THIS LOGIN ASSERTS DEVICE IDENTITY. Every other platform login carries ServicePublishDeny, so
-// none can put a message on a device's events, raw-uplink or gateway-child subject: that is what
-// lets the capture readers trust the subject a message arrived on. The broker's MQTT gateway is
-// the one publisher that may, because it enforces each device's signed grant before publishing.
-// The MQTT 5 listener does the same in its own process (it verifies the grant device-management
-// signs and holds every PUBLISH and SUBSCRIBE to it), so its login is the SECOND such publisher,
-// and its password is worth as much as the callout's issuer seed. It is held in a Secret of its
-// own that only the listener's pods mount.
-//
-// What it may do is therefore the union of every device grant (DevicePermissions with the tenant
-// and the device as wildcards, raw uplinks included because a device's own grant gates them),
-// plus two things a device cannot:
-//   - publish on the authorization door (messaging.MQTT5AuthorizeSubject), which no other login
-//     may;
-//   - read its own reply inbox, where JetStream publish acknowledgements and the door's answers
-//     arrive.
-//
-// It holds nothing else: no JetStream API (a publish needs none), no allow_responses, no subject
-// outside its instance, and none of the gateway's internal $MQTT subjects.
-func MQTT5FrontendPermissions(instanceId string) (Permissions, error) {
+// MQTT5FrontendPermissions grants only enabled device routes, the sealed door,
+// and read-only checks of the platform MQTT message store and its durables.
+func MQTT5FrontendPermissions(instanceId string, rawUplinks bool) (Permissions, error) {
 	if err := checkInstanceToken(instanceId); err != nil {
 		return Permissions{}, err
 	}
 	g := newGrant()
-	const w = "*"
 	i := instanceId
-	g.publish(
-		messaging.DeviceEventsSubject(i, w, w),
-		messaging.DeviceUplinkSubject(i, w, w),
-		messaging.DeviceScopedSubject(i, w, messaging.SubjectCommandResponses, w),
-		messaging.DeviceScopedSubject(i, w, messaging.SubjectDeviceReports, w),
-		messaging.GatewayLeafWildcard(i, w, w, messaging.SegmentEvents),
-		messaging.GatewayLeafWildcard(i, w, w, messaging.SegmentResponses),
-		messaging.GatewayLeafWildcard(i, w, w, messaging.SegmentReports),
-		messaging.MQTT5AuthorizeSubject(i),
-	)
-	g.subscribe(
-		messaging.DeviceScopedSubject(i, w, messaging.SubjectDeviceCommands, w),
-		messaging.DeviceScopedSubject(i, w, messaging.SubjectDeviceDesired, w),
-		messaging.GatewayLeafWildcard(i, w, w, messaging.SegmentCommands),
-		messaging.GatewayLeafWildcard(i, w, w, messaging.SegmentDesired),
-		messaging.GatewayNoticesSubject(i, w, w),
-		messaging.GatewayAcceptsSubject(i, w, w),
-		messaging.InboxPrefix(messaging.MQTT5FrontendPrincipal)+".>",
-	)
+	for _, subject := range messaging.MQTT5PublishSubjects(i, rawUplinks) {
+		g.publish(subject, messaging.MqttMsgsSubject(subject))
+	}
+	g.publish(messaging.MQTT5AuthorizeSubject(i), messaging.MQTT5MemberSubject(i, "*"),
+		messaging.MQTT5OwnerSubject(i), messaging.MQTT5ControlReply(i, "*"))
+	g.api("STREAM.INFO." + messaging.KvStreamName(messaging.LockBucketName(i)))
+	g.subscribe(messaging.MQTT5ControlSubject(i, "*"))
+	g.api("STREAM.INFO." + messaging.MqttMessageStore)
+	for _, durable := range messaging.MqttFailClosedDurables(i) {
+		g.api("CONSUMER.INFO." + messaging.MqttMessageStore + "." + durable.Name)
+	}
+	g.subscribe(messaging.MQTT5SubscribeSubjects(i)...)
+	g.subscribe(messaging.InboxPrefix(messaging.MQTT5FrontendPrincipal) + ".>")
 	return Permissions{
 		Publish:   &Rules{Allow: sortedKeys(g.pub)},
 		Subscribe: &Rules{Allow: sortedKeys(g.sub)},
@@ -84,14 +59,87 @@ func MQTT5FrontendPermissions(instanceId string) (Permissions, error) {
 // a broker rendered with the listener turned on. It is NOT part of ServiceUsers: a broker for an
 // instance that has not turned the Preview on must not carry a dormant login able to assert device
 // identity.
-func AddMQTT5FrontendLogin(instanceId string, users map[string]map[string]Permissions) error {
-	p, err := MQTT5FrontendPermissions(instanceId)
+func AddMQTT5FrontendLogin(instanceId string, users map[string]map[string]Permissions, rawUplinks bool) error {
+	p, err := MQTT5FrontendPermissions(instanceId, rawUplinks)
 	if err != nil {
 		return err
 	}
 	if users[AppAccount] == nil {
 		users[AppAccount] = map[string]Permissions{}
 	}
+	door := messaging.MQTT5AuthorizeSubject(instanceId)
+	inbox := messaging.InboxPrefix(messaging.MQTT5FrontendPrincipal) + ".>"
+	for user, perms := range users[AppAccount] {
+		pub, sub := Rules{}, Rules{}
+		if perms.Publish != nil {
+			pub = *perms.Publish
+		}
+		if perms.Subscribe != nil {
+			sub = *perms.Subscribe
+		}
+		pub.Deny = append(slices.Clone(pub.Deny), door, messaging.SessionKickSubject(instanceId),
+			messaging.MQTT5MemberSubject(instanceId, "*"), messaging.MQTT5OwnerSubject(instanceId), messaging.MQTT5ControlReply(instanceId, "*"))
+		if user == LoginUser(sessionKickResponderArea) || user == LoginUser(calloutArea) {
+			pub.Allow = append(slices.Clone(pub.Allow), messaging.MQTT5ControlSubject(instanceId, "*"))
+			sub.Allow = append(slices.Clone(sub.Allow), messaging.MQTT5ControlReply(instanceId, "*"))
+			if user == LoginUser(sessionKickResponderArea) {
+				sub.Allow = append(sub.Allow, messaging.MQTT5SessionKickSubject(instanceId))
+			}
+			slices.Sort(pub.Allow)
+			slices.Sort(sub.Allow)
+		} else {
+			pub.Deny = append(pub.Deny, messaging.MQTT5ControlSubject(instanceId, "*"))
+			sub.Deny = append(slices.Clone(sub.Deny), messaging.MQTT5ControlReply(instanceId, "*"), messaging.MQTT5SessionKickSubject(instanceId))
+		}
+		kickInbox := messaging.MQTT5SessionKickInbox(instanceId, "*")
+		if user == LoginUser(sessionKickResponderArea) {
+			pub.Allow = append(pub.Allow, kickInbox)
+			slices.Sort(pub.Allow)
+		} else {
+			pub.Deny = append(pub.Deny, kickInbox)
+		}
+		if user == LoginUser(sessionKickRequesterArea) {
+			sub.Allow = append(sub.Allow, kickInbox)
+			slices.Sort(sub.Allow)
+		} else {
+			pub.Deny = append(pub.Deny, messaging.MQTT5SessionKickSubject(instanceId))
+			sub.Deny = append(slices.Clone(sub.Deny), kickInbox)
+		}
+		sub.Deny = append(slices.Clone(sub.Deny), inbox, messaging.MqttMsgsSubject(">"), messaging.MQTT5ControlSubject(instanceId, "*"))
+		if user == ServiceUser {
+			// This broad transitional login could otherwise change the store behind
+			// the Preview writer or create a stream that captures a protected inbox.
+			pub.Deny = append(pub.Deny, "$JS.API.STREAM.CREATE.>", "$JS.API.STREAM.UPDATE.>",
+				"$JS.API.STREAM.PURGE."+messaging.MqttMessageStore, "$JS.API.STREAM.DELETE."+messaging.MqttMessageStore,
+				"$JS.API.STREAM.MSG.DELETE."+messaging.MqttMessageStore,
+				"$JS.API.CONSUMER.DELETE."+messaging.MqttMessageStore+".>",
+				"$JS.API.STREAM.PURGE."+messaging.KvStreamName(messaging.LockBucketName(instanceId)),
+				"$JS.API.STREAM.DELETE."+messaging.KvStreamName(messaging.LockBucketName(instanceId)),
+				"$JS.API.STREAM.MSG.DELETE."+messaging.KvStreamName(messaging.LockBucketName(instanceId)))
+			for _, subject := range messaging.MQTT5PublishSubjects(instanceId, true) {
+				stored := messaging.MqttMsgsSubject(subject)
+				if !slices.Contains(pub.Deny, stored) {
+					pub.Deny = append(pub.Deny, stored)
+				}
+			}
+		}
+		nonce := messaging.MQTT5NonceSubject(instanceId, "*")
+		if user == LoginUser(calloutArea) {
+			pub.Allow = append(slices.Clone(pub.Allow), nonce, jsAPI+"STREAM.INFO."+messaging.KvStreamName(messaging.LockBucketName(instanceId)),
+				messaging.MQTT5SessionKickSubject(instanceId))
+			slices.Sort(pub.Allow)
+		} else {
+			pub.Deny = append(pub.Deny, nonce)
+			pub.Deny = append(pub.Deny, inbox)
+			sub.Deny = append(sub.Deny, door)
+		}
+		slices.Sort(pub.Deny)
+		slices.Sort(sub.Deny)
+		perms.Publish, perms.Subscribe = &pub, &sub
+		users[AppAccount][user] = perms
+	}
+	p.Publish.Deny = []string{inbox}
+	p.Subscribe.Deny = []string{door}
 	users[AppAccount][MQTT5FrontendUser] = p
 	return nil
 }
