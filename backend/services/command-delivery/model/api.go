@@ -316,9 +316,9 @@ type Api struct {
 	// read; zero means the package constants. Tests shorten them.
 	controlEvidenceCallTimeout time.Duration
 	controlEvidenceBudget      time.Duration
-	// ControlEvidenceNeverHeldTTL is how long this replica remembers that a tenant had no claim
-	// head and stamps its confirmed devices ADMITTED at generation 0 without asking
-	// (control_evidence_never_held.go). Zero means the package default, which is what production
+	// ControlEvidenceNeverHeldTTL is the hard age limit for stamping ADMITTED at generation 0
+	// from cached proof that the tenant had no claim head. Refresh starts on demand during the
+	// last quarter of that window. Zero means the package default, which is what production
 	// runs; negative turns the short-circuit off, so that every question is asked. It is not a
 	// configuration key: the measurement harness and tests set it.
 	ControlEvidenceNeverHeldTTL time.Duration

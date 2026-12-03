@@ -46,10 +46,9 @@ import (
 //     gives all of its batches ONE small allowance between them (withCampaignEvidenceBudget), and
 //     the time actually spent from it is added back to the pass's firing deadline, so no amount
 //     of evidence reading can push a later campaign of the pass past its turn.
-//  5. A tenant a recent answer showed to have no claim head is not asked again for a short
-//     while: its confirmed devices are stamped ADMITTED at generation 0 without a round trip.
-//     See control_evidence_never_held.go for what is remembered, for how long, and what it
-//     approximates.
+//  5. A recent proof of no claim head lets the enqueue stamp confirmed devices ADMITTED at
+//     generation 0 while the cache refreshes in the background. See control_evidence_never_held.go
+//     for the hard staleness ceiling.
 
 // MaxControlEvidenceDevices is how many DISTINCT devices one evidence question may name:
 // device-management refuses more.
@@ -237,11 +236,18 @@ func (api *Api) controlEvidenceFor(ctx context.Context, path string, deviceToken
 	window, remembering := api.neverHeldWindow()
 	remembering = remembering && tenant != ""
 	skippable := remembering && confirmed && pointKey != ""
-	if skippable && api.neverHeld.holds(tenant, api.evidenceNow()) {
+	if skippable {
 		// Before the allowance: stamping from memory takes no time from anybody, so a caller
 		// with too little left to be asked for is still served.
-		api.ControlEvidenceMetrics.record(path, evidenceShortCircuit, len(distinct))
-		return neverHeldEvidenceFor(distinct, nil)
+		chunk := distinct[:min(len(distinct), MaxControlEvidenceDevices)]
+		switch api.cachedNeverHeld(tenant, window, chunk, pointKey, effect) {
+		case neverHeldHit:
+			api.ControlEvidenceMetrics.record(path, evidenceShortCircuit, len(distinct))
+			return neverHeldEvidenceFor(distinct, nil)
+		case neverHeldRefreshPending:
+			api.ControlEvidenceMetrics.record(path, evidenceUnavailable, len(distinct))
+			return nil
+		}
 	}
 	allowance, shared, ask := api.evidenceAllowance(ctx)
 	if !ask {
@@ -266,10 +272,16 @@ func (api *Api) controlEvidenceFor(ctx context.Context, path string, deviceToken
 		chunk := distinct[start:min(start+MaxControlEvidenceDevices, len(distinct))]
 		// A later chunk of the same enqueue: the first chunk's answer may just have shown the
 		// tenant never held a claim.
-		if skippable && start > 0 && api.neverHeld.holds(tenant, api.evidenceNow()) {
-			neverHeldEvidenceFor(chunk, evidence)
-			shortCircuited += len(chunk)
-			continue
+		if skippable && start > 0 {
+			switch api.cachedNeverHeld(tenant, window, chunk, pointKey, effect) {
+			case neverHeldHit:
+				neverHeldEvidenceFor(chunk, evidence)
+				shortCircuited += len(chunk)
+				continue
+			case neverHeldRefreshPending:
+				unavailable += len(chunk)
+				continue
+			}
 		}
 		sent := api.evidenceNow()
 		answer, err := api.readControlEvidenceChunk(budget, chunk, pointKey, effect)

@@ -7,7 +7,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/require"
@@ -113,10 +115,8 @@ func TestAFirstHoldShowsAfterTheWindowAndNoLater(t *testing.T) {
 
 	// The tenant's first hold is placed now.
 	f.script(answerAll(control.CodeControlHold, 1))
-	for _, at := range []time.Duration{time.Second, DefaultControlEvidenceNeverHeldTTL - time.Nanosecond} {
-		clock.now = sent.Add(at)
-		requireEvidence(t, enqueueOne(t, api, "A"), "ADMITTED", 0)
-	}
+	clock.now = sent.Add(time.Second)
+	requireEvidence(t, enqueueOne(t, api, "A"), "ADMITTED", 0)
 	require.Len(t, f.asked(), 1, "asked inside the window")
 
 	clock.now = sent.Add(DefaultControlEvidenceNeverHeldTTL)
@@ -126,6 +126,118 @@ func TestAFirstHoldShowsAfterTheWindowAndNoLater(t *testing.T) {
 	// And from here the tenant holds a claim: asked every time.
 	requireEvidence(t, enqueueOne(t, api, "A"), control.CodeControlHold, 1)
 	require.Len(t, f.asked(), 3)
+}
+
+func TestNeverHeldRefreshCoalescesAndStopsServingAtTheCeiling(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		api := NewApi(nil)
+		api.ControlEvidenceMetrics = observableEvidenceMetrics()
+		now := time.Now()
+		api.controlEvidenceNow = func() time.Time { return now }
+		ctx := core.WithTenant(context.Background(), "A")
+		fetches := make(chan string, 64)
+		release := make(chan struct{})
+		finish := sync.OnceFunc(func() { close(release) })
+		defer finish()
+		api.ControlEvidence = readerFunc(func(ctx context.Context, devices []string) (ControlEvidenceAnswer, error) {
+			tenant, _ := core.TenantFromContext(ctx)
+			fetches <- tenant
+			if len(devices) > 1 {
+				<-release
+			}
+			return answerAll("ADMITTED", 0)(evidenceCall{devices: devices})
+		})
+		read := func(ctx context.Context, devices []string) map[string]ControlEvidence {
+			return api.controlEvidenceFor(ctx, evidencePathBatch, devices, "reboot", ControlEffect{}, true)
+		}
+		require.Equal(t, neverHeldEvidence, read(ctx, []string{"first"})["first"])
+		require.Equal(t, "A", <-fetches)
+
+		// The cache is eligible for refresh and still safe to serve until the hard ceiling.
+		now = now.Add(DefaultControlEvidenceNeverHeldTTL - time.Millisecond)
+		devices := []string{"d1", "d2"}
+		want := map[string]ControlEvidence{"d1": neverHeldEvidence, "d2": neverHeldEvidence}
+		const workers = 32
+		results := make(chan map[string]ControlEvidence, workers)
+		for i := 0; i < workers; i++ {
+			go func() { results <- read(ctx, devices) }()
+		}
+		synctest.Wait()
+		require.Len(t, results, workers, "enqueues waited for the refresh")
+		require.Len(t, fetches, 1, "want exactly one refresh while all enqueues use the cache")
+		require.Equal(t, "A", <-fetches)
+		for i := 0; i < workers; i++ {
+			require.Equal(t, want, <-results)
+		}
+
+		// The original proof expires even though the refresh is still in flight.
+		now = now.Add(time.Millisecond)
+		go func() { results <- read(ctx, devices) }()
+		synctest.Wait()
+		require.Len(t, results, 1, "the enqueue waited at the hard ceiling")
+		require.Empty(t, <-results, "expired proof supplied evidence")
+		require.Equal(t, float64(len(devices)), counterValue(t, api.ControlEvidenceMetrics.devices, evidencePathBatch, evidenceUnavailable))
+		require.Empty(t, fetches, "the expiry overlapped the in-flight refresh with another fetch")
+
+		finish()
+		synctest.Wait()
+		require.Equal(t, want, read(ctx, devices), "a successful refresh did not install a new proof")
+		require.Empty(t, fetches)
+	})
+}
+
+func TestNeverHeldRefreshReplacesTheProofOrFallsBackToUnavailable(t *testing.T) {
+	for _, failed := range []bool{false, true} {
+		name := "hold placed"
+		if failed {
+			name = "reader unavailable"
+		}
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				api := NewApi(nil)
+				now := time.Now()
+				api.controlEvidenceNow = func() time.Time { return now }
+				calls := 0
+				var refreshContextErr error
+				release := make(chan struct{})
+				api.ControlEvidence = readerFunc(func(ctx context.Context, devices []string) (ControlEvidenceAnswer, error) {
+					calls++
+					if calls == 1 {
+						return answerAll("ADMITTED", 0)(evidenceCall{devices: devices})
+					}
+					if calls == 2 {
+						<-release
+						refreshContextErr = ctx.Err()
+					}
+					if failed {
+						return ControlEvidenceAnswer{}, errors.New("device-management unavailable")
+					}
+					return answerAll(control.CodeControlHold, 1)(evidenceCall{devices: devices})
+				})
+				ctx := core.WithTenant(context.Background(), "A")
+				read := func(ctx context.Context) map[string]ControlEvidence {
+					return api.controlEvidenceFor(ctx, evidencePathSingle, []string{"dev"}, "reboot", ControlEffect{}, true)
+				}
+				require.Equal(t, neverHeldEvidence, read(ctx)["dev"])
+				now = now.Add(DefaultControlEvidenceNeverHeldTTL - time.Millisecond)
+				caller, cancel := context.WithCancel(ctx)
+				defer cancel()
+				got := read(caller)
+				cancel()
+				close(release)
+				synctest.Wait()
+				require.Equal(t, neverHeldEvidence, got["dev"])
+				require.Equal(t, 2, calls, "the refresh did not run")
+				require.NoError(t, refreshContextErr, "the refresh depended on the enqueue's context")
+				if failed {
+					require.Empty(t, read(ctx), "a failed refresh kept the old proof")
+				} else {
+					require.Equal(t, ControlEvidence{WouldRefuse: control.CodeControlHold, Generation: 1}, read(ctx)["dev"])
+				}
+				require.Equal(t, 3, calls, "a tenant without current proof was not asked")
+			})
+		})
+	}
 }
 
 // TestOnlyACleanNeverHeldAnswerIsRemembered: every answer that is not "every device judged was
@@ -258,7 +370,8 @@ func TestAnApprovedProposalAlwaysAsks(t *testing.T) {
 	f.answer = answerAll("ADMITTED", 0)
 	r.api.neverHeld = &neverHeldTenants{}
 	r.api.neverHeld.learn("acme", time.Now().Add(time.Hour), time.Now())
-	require.True(t, r.api.neverHeld.holds("acme", time.Now()))
+	state, _ := r.api.neverHeld.lookup("acme", time.Now(), DefaultControlEvidenceNeverHeldTTL)
+	require.Equal(t, neverHeldHit, state)
 	p := r.propose(t, commandReq("one")).Proposal
 	done, err := r.approve(p)
 	require.NoError(t, err)
@@ -334,6 +447,10 @@ func TestTheShortCircuitIsOffWhenItsWindowIsNegative(t *testing.T) {
 // and room is made from entries that have expired, never from live ones.
 func TestTheNeverHeldTableIsBounded(t *testing.T) {
 	var c neverHeldTenants
+	holds := func(tenant string, now time.Time) bool {
+		state, _ := c.lookup(tenant, now, DefaultControlEvidenceNeverHeldTTL)
+		return state == neverHeldHit
+	}
 	now := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
 	for i := 0; i < neverHeldMaxTenants; i++ {
 		c.learn(fmt.Sprintf("tenant-%d", i), now.Add(DefaultControlEvidenceNeverHeldTTL), now)
@@ -342,23 +459,23 @@ func TestTheNeverHeldTableIsBounded(t *testing.T) {
 
 	c.learn("one-too-many", now.Add(DefaultControlEvidenceNeverHeldTTL), now)
 	require.Equal(t, neverHeldMaxTenants, c.size(), "the table grew past its bound")
-	require.False(t, c.holds("one-too-many", now))
-	require.True(t, c.holds("tenant-0", now), "a live entry was evicted to make room")
+	require.False(t, holds("one-too-many", now))
+	require.True(t, holds("tenant-0", now), "a live entry was evicted to make room")
 
 	later := now.Add(time.Second)
 	c.learn("tenant-0", later.Add(DefaultControlEvidenceNeverHeldTTL), later)
-	require.True(t, c.holds("tenant-0", now.Add(DefaultControlEvidenceNeverHeldTTL)), "a tenant already in a full table was not refreshed")
+	require.True(t, holds("tenant-0", now.Add(DefaultControlEvidenceNeverHeldTTL)), "a tenant already in a full table was not refreshed")
 
 	// Everything but tenant-0 has expired: the next tenant fits, and the expired are gone.
 	expired := now.Add(DefaultControlEvidenceNeverHeldTTL)
 	c.learn("after", expired.Add(DefaultControlEvidenceNeverHeldTTL), expired)
-	require.True(t, c.holds("after", expired))
+	require.True(t, holds("after", expired))
 	require.Equal(t, 2, c.size())
 
 	// An entry that is already over is never stored, and one read after its time is dropped.
 	c.learn("stale", expired, expired)
-	require.False(t, c.holds("stale", expired))
-	require.False(t, c.holds("after", expired.Add(DefaultControlEvidenceNeverHeldTTL)))
+	require.False(t, holds("stale", expired))
+	require.False(t, holds("after", expired.Add(DefaultControlEvidenceNeverHeldTTL)))
 	require.Equal(t, 1, c.size())
 }
 
