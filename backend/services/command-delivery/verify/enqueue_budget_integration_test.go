@@ -295,30 +295,6 @@ type ebArm struct {
 	neverHeld bool
 }
 
-// ebBlockReader lets in-flight network reads finish before the next benchmark arm counts calls.
-// A refresh goroutine that starts reading after the block closes makes no network request.
-type ebBlockReader struct {
-	reader model.ControlEvidenceReader
-	mu     sync.RWMutex
-	closed bool
-}
-
-func (r *ebBlockReader) ReadControlEvidence(ctx context.Context, devices []string, pointKey string,
-	effect model.ControlEffect) (model.ControlEvidenceAnswer, error) {
-	r.mu.RLock()
-	defer r.mu.RUnlock()
-	if r.closed {
-		return model.ControlEvidenceAnswer{}, context.Canceled
-	}
-	return r.reader.ReadControlEvidence(ctx, devices, pointKey, effect)
-}
-
-func (r *ebBlockReader) stop() {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.closed = true
-}
-
 func (h *ebHarness) caller(tenant string) context.Context {
 	return auth.WithClaims(core.WithTenant(context.Background(), tenant),
 		&auth.Claims{TokenType: auth.TokenTypeAccess, Tenant: tenant, Username: "alice"})
@@ -337,10 +313,8 @@ func (h *ebHarness) block(tenant string, arm ebArm, n, workers, perOp int,
 func (h *ebHarness) blockAsked(tenant string, arm ebArm, n, workers, perOp int,
 	op func(ctx context.Context, i int) error) ([]time.Duration, time.Duration, int64) {
 	h.api.ControlEvidence = arm.reader
-	var reader *ebBlockReader
 	if arm.neverHeld {
-		reader = &ebBlockReader{reader: arm.reader}
-		h.api.ControlEvidence = reader
+		h.api.StartControlEvidenceRefreshes(context.Background())
 	}
 	h.api.ControlEvidenceNeverHeldTTL = 0
 	if arm.alwaysAsk {
@@ -382,8 +356,13 @@ func (h *ebHarness) blockAsked(tenant string, arm ebArm, n, workers, perOp int,
 	}
 	wg.Wait()
 	elapsed := time.Since(started)
-	if reader != nil {
-		reader.stop()
+	if arm.neverHeld {
+		stop, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		err := h.api.StopControlEvidenceRefreshes(stop)
+		cancel()
+		if err != nil {
+			h.tb.Fatalf("stopping evidence refreshes: %v", err)
+		}
 	}
 	h.api.ControlEvidence = nil
 
