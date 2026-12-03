@@ -19,6 +19,7 @@ import (
 func newAdmissionPG(t *testing.T) (admissionRig, controlHoldPG) {
 	t.Helper()
 	f := newControlHoldPG(t)
+	t.Cleanup(func() { require.NoError(t, f.api.CloseCommandEvidence()) })
 	return admissionRig{api: f.api, tenant: f.tenant}, f
 }
 
@@ -30,6 +31,16 @@ func TestControlAdmissionAnswersEveryKindOnPostgres(t *testing.T) {
 func TestCommandControlEvidenceReadsNeverHeldBatchInOneStatementOnPostgres(t *testing.T) {
 	r, _ := newAdmissionPG(t)
 	commandControlEvidenceReadsNeverHeldBatchInOneStatement(t, r)
+}
+
+func TestServedCommandControlEvidenceRequiresCommandDeliveryAndReturnsFreshnessOnPostgres(t *testing.T) {
+	r, _ := newAdmissionPG(t)
+	servedCommandControlEvidenceRequiresCommandDeliveryAndReturnsFreshness(t, r)
+}
+
+func TestCommandControlEvidenceKeepsDeviceAndHeadTenantScopedOnPostgres(t *testing.T) {
+	a, _ := newAdmissionPG(t)
+	commandControlEvidenceKeepsDeviceAndHeadTenantScoped(t, a)
 }
 
 func TestControlAdmissionConfinesEveryoneButAServiceToItsOwnOriginOnPostgres(t *testing.T) {

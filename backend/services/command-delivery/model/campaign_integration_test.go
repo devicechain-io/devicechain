@@ -102,42 +102,77 @@ func TestPostgresCampaignReplicasDispatchOneCycleOnce(t *testing.T) {
 func TestPostgresCampaignReplicasKeepShadowEvidenceWithWinningElements(t *testing.T) {
 	a, b, members := postgresCampaignReplicas(t)
 	tick(t, a, at("2026-06-21T22:00:00Z"), "plan")
+	a.ServiceWriter, b.ServiceWriter = "service:original", "service:recovery"
+	var submitted atomic.Int32
 	for _, api := range []*Api{a, b} {
 		api.ControlJournal = controljournal.New(nil, api.RDB, controljournal.StageCommandEnqueue, nil)
 		t.Cleanup(func() { _ = api.ControlJournal.Close(context.Background()) })
-		watchEvidence(t, api, "").answer = func(call evidenceCall) (ControlEvidenceAnswer, error) {
-			answers := make(map[string]ControlEvidence, len(call.devices))
-			for _, device := range call.devices {
-				verdict := string(control.OutcomeAdmitted)
-				if device == members[0] {
-					verdict = control.CodeControlHold
-				}
-				answers[device] = ControlEvidence{WouldRefuse: verdict, Generation: 7}
-			}
-			return ControlEvidenceAnswer{Evidence: answers}, nil
+		api.controlBoundaryAdapter = func(_ control.Mode, _ control.Decision) control.Action {
+			submitted.Add(1)
+			return control.ActionContinue
 		}
-		setClock(api, campaignReplicaDue)
 	}
-	start := make(chan struct{})
-	done := make(chan error, 2)
-	for i, api := range []*Api{a, b} {
-		go func() {
-			<-start
-			done <- api.TickCampaigns(context.Background(), campaignReplicaDue, fmt.Sprintf("replica-%d", i))
-		}()
+	observed := time.Now().UTC().Truncate(time.Microsecond)
+	validUntil := observed.Add(time.Second)
+	generation := int64(7)
+	held := control.Decision{Result: control.OutcomeWouldRefuse, Reason: control.ReasonControlHold,
+		ClaimToken: "original-hold", ObservedAt: &observed, ValidUntil: &validUntil,
+		Generation: &generation, GenerationFrom: control.GenerationSnapshot}
+	unknown := control.UnknownDecision(control.ReasonBudgetExhausted)
+	readerB := watchEvidence(t, b, control.CodeControlClaim)
+	watchEvidence(t, a, "").answer = func(call evidenceCall) (ControlEvidenceAnswer, error) {
+		answers := make(map[string]ControlEvidence, len(call.devices))
+		decisions := map[string]control.Decision{members[0]: held, members[1]: unknown}
+		for _, device := range call.devices {
+			verdict := string(control.OutcomeAdmitted)
+			if device == members[0] {
+				verdict = control.CodeControlHold
+			}
+			if device != members[1] {
+				answers[device] = ControlEvidence{WouldRefuse: verdict, Generation: generation}
+			}
+		}
+		return ControlEvidenceAnswer{Evidence: answers, Decisions: decisions}, nil
 	}
-	close(start)
-	for range 2 {
-		campaignResult(t, done)
+	ctx := tenantCtx()
+	committed, resume := make(chan *CommandBatch, 1), make(chan struct{})
+	var release sync.Once
+	unpark := func() { release.Do(func() { close(resume) }) }
+	defer unpark()
+	a.campaignBatchCommittedHook = func(batch *CommandBatch) {
+		committed <- batch
+		<-resume
 	}
+	setClock(a, campaignReplicaDue)
+	done := make(chan error, 1)
+	go func() { done <- a.TickCampaigns(context.Background(), campaignReplicaDue, "original") }()
+	var batch *CommandBatch
+	select {
+	case batch = <-committed:
+	case err := <-done:
+		t.Fatalf("original replica did not commit before settling: %v", err)
+	case <-time.After(20 * time.Second):
+		t.Fatal("original replica did not commit")
+	}
+	commandTokens := map[string]string{}
+	for _, cmd := range commandsOf(t, b, ctx, batch.Token) {
+		commandTokens[cmd.DeviceToken] = cmd.Token
+	}
+	require.Len(t, commandTokens, len(members))
+	member := elementOf(t, b, "replicas", members[0])
+	require.Equal(t, string(ElementClaimed), member.Status)
+	require.NoError(t, b.settleTokenedClaims(ctx, member.CampaignId, batch.Token, SkipMissed, nil, campaignReplicaDue))
+	unpark()
+	campaignResult(t, done)
 	for _, api := range []*Api{a, b} {
 		require.NoError(t, api.ControlJournal.Close(context.Background()))
 	}
+	require.Empty(t, readerB.asked())
+	require.EqualValues(t, 2*len(members), submitted.Load(), "before the journal deduplicates receipt rows")
 	assertReplicaDispatch(t, a, members, 1)
-	ctx := tenantCtx()
 	db := a.RDB.DB(ctx)
 	var elements []CampaignElement
-	require.NoError(t, db.Find(&elements).Error)
+	require.NoError(t, db.Where("due_at <= ?", campaignReplicaDue).Find(&elements).Error)
 	ids := make([]string, 0, len(elements))
 	for _, element := range elements {
 		ids = append(ids, fmt.Sprint(element.ID))
@@ -154,12 +189,16 @@ func TestPostgresCampaignReplicasKeepShadowEvidenceWithWinningElements(t *testin
 		require.Equal(t, element.ClaimedAt.Time.UnixNano(), receipt.Attempt)
 		require.Equal(t, element.Status, receipt.Baseline)
 		require.Equal(t, control.ActionContinue, receipt.Action)
-		want := control.OutcomeAdmitted
-		if element.DeviceToken == members[0] {
-			want = control.OutcomeWouldRefuse
+		switch element.DeviceToken {
+		case members[0]:
+			require.Equal(t, held, receipt.Decision)
+		case members[1]:
+			require.Equal(t, unknown, receipt.Decision)
+		default:
+			require.Equal(t, control.OutcomeAdmitted, receipt.Decision.Result)
 		}
-		require.Equal(t, want, receipt.Decision.Result)
-		require.NotEmpty(t, receipt.RelatedEffectID)
+		require.Equal(t, a.ServiceWriter, receipt.Writer)
+		require.Equal(t, commandTokens[element.DeviceToken], receipt.RelatedEffectID)
 	}
 }
 
@@ -179,6 +218,40 @@ func TestPostgresRecoveredCampaignClaimsRecheckMembership(t *testing.T) {
 		e := elementOf(t, b, "replicas", d)
 		require.Equal(t, string(ElementDispatched), e.Status)
 		require.Equal(t, token, e.BatchToken.String)
+	}
+}
+
+func TestPostgresCampaignRecoverySettlesWithUnavailableEvidenceProjection(t *testing.T) {
+	a, b, members := postgresCampaignReplicas(t)
+	tick(t, a, at("2026-06-21T22:00:00Z"), "plan")
+	token := failCampaignBatchCreation(t, a, "replicas", campaignReplicaDue, members)
+	ctx := tenantCtx()
+	req := batchRequest(token, members[:1])
+	req.Name = "replica-on"
+	_, err := a.CreateCommandBatch(ctx, req)
+	require.NoError(t, err)
+	sys := a.RDB.Database
+	require.NoError(t, sys.Exec(`ALTER TABLE "command-delivery".commands
+		RENAME COLUMN control_writer TO planted_missing_writer`).Error)
+	t.Cleanup(func() {
+		require.NoError(t, sys.Exec(`ALTER TABLE "command-delivery".commands
+			RENAME COLUMN planted_missing_writer TO control_writer`).Error)
+	})
+	b.ControlJournal = controljournal.New(nil, b.RDB, controljournal.StageCommandEnqueue, nil)
+	t.Cleanup(func() { _ = b.ControlJournal.Close(context.Background()) })
+	member := elementOf(t, b, "replicas", members[0])
+	require.NoError(t, b.settleTokenedClaims(ctx, member.CampaignId, token, SkipMissed, nil, campaignReplicaDue))
+	require.NoError(t, b.ControlJournal.Close(context.Background()))
+	require.Equal(t, string(ElementDispatched), elementOf(t, b, "replicas", members[0]).Status)
+	require.Equal(t, string(ElementRefused), elementOf(t, b, "replicas", members[1]).Status)
+	db := b.RDB.DB(ctx)
+	var effectIDs []string
+	require.NoError(t, db.Model(&CampaignElement{}).Where("batch_token = ?", token).Pluck("id::text", &effectIDs).Error)
+	var rows []controljournal.Row
+	require.NoError(t, db.Where("stage = ? AND effect_id IN ?", controljournal.StageCampaignFiring, effectIDs).Find(&rows).Error)
+	require.Len(t, rows, len(members))
+	for _, row := range rows {
+		require.Equal(t, control.OutcomeNoEvidence, row.Decision.Result)
 	}
 }
 

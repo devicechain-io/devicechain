@@ -311,7 +311,7 @@ func TestABatchStopsAskingOnceAChunkShowsNoClaim(t *testing.T) {
 func TestARememberedTenantIsStampedEvenWithNoTimeToAsk(t *testing.T) {
 	api, f, _ := neverHeldFixture(t)
 	enqueueOne(t, api, "A")
-	ctx, cancel := context.WithTimeout(core.WithTenant(context.Background(), "A"), evidenceCallerFloor/2)
+	ctx, cancel := context.WithTimeout(core.WithTenant(context.Background(), "A"), 100*time.Millisecond)
 	defer cancel()
 	got := api.controlEvidenceFor(ctx, evidencePathSingle, []string{"dev-x"}, "reboot", ControlEffect{}, true)
 	require.Equal(t, map[string]ControlEvidence{"dev-x": neverHeldEvidence}, got)

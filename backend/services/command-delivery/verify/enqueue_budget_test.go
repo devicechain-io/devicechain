@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"slices"
 	"sort"
 	"strings"
 	"testing"
@@ -133,6 +134,20 @@ func enforceEnqueueBudget(tb testing.TB, met bool) {
 	}
 }
 
+func judgeEnqueueBudget(tb testing.TB, printf func(string, ...any), verdicts []string, failures int) {
+	tb.Helper()
+	printf("\n## Result\n\n")
+	switch {
+	case failures > 0:
+		printf("NOT JUDGED: %d control or harness checks failed.\n", failures)
+	case slices.Contains(verdicts, "MISSED"):
+		printf("BUDGET MISSED in at least one never-held scenario (see the verdict column).\n")
+		enforceEnqueueBudget(tb, false)
+	default:
+		printf("BUDGET MET in every never-held scenario.\n")
+	}
+}
+
 func TestEnqueueBudgetControls(t *testing.T) {
 	for _, tc := range []struct {
 		name      string
@@ -186,7 +201,7 @@ func TestEnqueueBudgetProcessExit(t *testing.T) {
 		c.on.add([]time.Duration{on}, on)
 		c.offB.add([]time.Duration{baseline}, baseline)
 		_, verdict := c.budgetVerdict(true, false)
-		enforceEnqueueBudget(t, verdict == "MET")
+		judgeEnqueueBudget(t, func(format string, args ...any) { fmt.Printf(format, args...) }, []string{"REPORT ONLY", verdict}, 0)
 		return
 	}
 	for _, arm := range []string{"clean", "planted"} {
@@ -195,12 +210,13 @@ func TestEnqueueBudgetProcessExit(t *testing.T) {
 			cmd.Env = append(os.Environ(), child+"="+arm)
 			out, err := cmd.CombinedOutput()
 			if arm == "clean" {
-				if err != nil {
+				if err != nil || !strings.Contains(string(out), "BUDGET MET") {
 					t.Fatalf("clean budget process failed: %v\n%s", err, out)
 				}
 				return
 			}
-			if _, failed := err.(*exec.ExitError); !failed || !strings.Contains(string(out), "evidence read costs more than its budget") {
+			if _, failed := err.(*exec.ExitError); !failed || !strings.Contains(string(out), "BUDGET MISSED") ||
+				!strings.Contains(string(out), "evidence read costs more than its budget") {
 				t.Fatalf("planted enqueue latency must make the budget process exit non-zero: %v\n%s", err, out)
 			}
 		})

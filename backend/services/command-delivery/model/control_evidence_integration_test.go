@@ -289,6 +289,30 @@ func TestAnInsertThatNamesNeitherEvidenceColumnLandsWithNoEvidence(t *testing.T)
 	require.Nil(t, row.ControlGeneration)
 }
 
+func TestCampaignFiringEvidenceMigrationReplaysWithLegacyBatchWriterOnPostgres(t *testing.T) {
+	api := newPostgresApi(t)
+	ctx := core.WithSystemContext(context.Background())
+	db := api.RDB.DB(ctx)
+	migration := newCampaignFiringEvidenceSchema()
+	for range 2 {
+		require.NoError(t, migration.Migrate(db))
+	}
+	var dataType, nullable string
+	row := db.Raw(`SELECT data_type, is_nullable FROM information_schema.columns
+		WHERE table_schema = 'command-delivery' AND table_name = 'command_batches'
+		AND column_name = 'control_firing_evidence'`).Row()
+	require.NoError(t, row.Scan(&dataType, &nullable))
+	require.Equal(t, "jsonb", dataType)
+	require.Equal(t, "YES", nullable)
+	var absent bool
+	row = db.Raw(`INSERT INTO "command-delivery".command_batches
+		(tenant_id, token, name, target_kind, allow_partial, resolved, accepted)
+		VALUES ('evidence-old-pod', 'legacy-campaign-batch', 'reboot', 'DEVICE_LIST', true, 1, 1)
+		RETURNING control_firing_evidence IS NULL`).Row()
+	require.NoError(t, row.Scan(&absent))
+	require.True(t, absent)
+}
+
 // TestEvidenceIsStampedAndChangesNothingOnPostgres runs the two enqueue shapes on the deployed
 // dialect, where the batch really takes its advisory lock: the evidence is asked for with no
 // connection checked out (so before the transaction and its lock), each row carries its own

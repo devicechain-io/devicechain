@@ -16,7 +16,7 @@ var decisionReasons = map[control.Outcome][]control.Reason{
 	control.OutcomeUnknown: {
 		control.ReasonClaimStoreUnavailable, control.ReasonTimeout, control.ReasonUnresolvedScope,
 		control.ReasonUnsupportedProtocol, control.ReasonInvalidEvidence, control.ReasonGenerationRaced, control.ReasonBudgetExhausted,
-		control.ReasonVerdictExpired, control.ReasonWriteBoundaryUnverified,
+		control.ReasonVerdictExpired, control.ReasonWriteBoundaryUnverified, control.ReasonReaderPanic,
 	},
 	control.OutcomeWouldDefer: {control.ReasonVerdictExpired, control.ReasonFloorStale, control.ReasonFloorUninitialized},
 	control.OutcomeNoEvidence: {control.ReasonNone},

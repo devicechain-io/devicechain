@@ -6,6 +6,7 @@ package model
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"sync"
 	"time"
 
@@ -41,12 +42,9 @@ import (
 //     any advisory lock, under a deadline of its own, so a slow device-management costs an
 //     enqueue a bounded wait and never a held lock.
 //  4. The ask never spends the time the enqueue itself needs. It runs on a context DERIVED from
-//     the caller's and discarded afterwards; the insert runs on the caller's own. When the caller
-//     has a deadline the ask may use at most a quarter of what is left of it, and is not made at
-//     all with less than evidenceCallerFloor left (evidenceAllowance). A campaign's firing pass
-//     gives all of its batches ONE small allowance between them (withCampaignEvidenceBudget), and
-//     the time actually spent from it is added back to the pass's firing deadline, so no amount
-//     of evidence reading can push a later campaign of the pass past its turn.
+//     the caller's and discarded afterwards; the insert runs on the caller's own. A hard caller
+//     deadline is reserved for business work. A campaign has a separate allowance for evidence
+//     outside its firing and settlement budgets.
 //  5. A tenant a recent answer showed to have no claim head is not asked again for a short
 //     while: its confirmed devices are stamped ADMITTED at generation 0 without a round trip.
 //     See control_evidence_never_held.go for what is remembered, for how long, and what it
@@ -65,28 +63,12 @@ const (
 	controlEvidenceBudget      = 5 * time.Second
 )
 
-// What the evidence read leaves of a caller's deadline.
-//
-// evidenceCallerShare: the read may use at most 1/evidenceCallerShare of the caller's remaining
-// time, so at least three quarters of it is left for the transaction that creates the command.
-// A caller with a deadline is typically REACT giving one action its share of a delivery deadline;
-// the insert it must still fit is one short transaction (a ceiling count and one row), or for a
-// batch a chunked insert that takes far longer than any evidence read should.
-//
-// evidenceCallerFloor: with less than this left, no question is asked at all. A quarter of it is
-// 50 ms, about the least a round trip to device-management can usefully be given; below that the
-// read would only spend time the insert needs and come back empty.
-const (
-	evidenceCallerShare = 4
-	evidenceCallerFloor = 200 * time.Millisecond
-)
+var errEvidenceReaderPanic = errors.New("control evidence reader panicked")
 
 // campaignEvidenceShare: a tenant's firing pass may spend at most 1/campaignEvidenceShare of its
 // firing budget (campaignTenantBudget) reading evidence, across every batch and token it fires.
 // The firing budget is an admission bound between campaigns; the evidence time a pass really
-// spent (at most this tenth) is excluded from it, so a device-management that never answers
-// defers nothing the pass would otherwise have reached, and the tenth bounds how much longer
-// such a pass may run.
+// spent is excluded from it. The tenth stops new reads once the allowance has been spent.
 const campaignEvidenceShare = 10
 
 // sharedEvidenceBudget is one allowance of time drawn on by several evidence reads, measured on
@@ -99,12 +81,12 @@ type sharedEvidenceBudget struct {
 	remaining time.Duration
 }
 
-// spent is the evidence time drawn so far, never more than the allowance: a read that overran
-// its share by a scheduling hiccup is not credited beyond the cap.
+// spent includes overruns. The allowance limits admission of reads, and the business clock
+// must still exclude all time that a read actually took.
 func (b *sharedEvidenceBudget) spent() time.Duration {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	return min(max(b.allowance-b.remaining, 0), b.allowance)
+	return b.allowance - b.remaining
 }
 
 func (b *sharedEvidenceBudget) left() time.Duration {
@@ -131,28 +113,34 @@ func withCampaignEvidenceBudget(ctx context.Context, firingBudget time.Duration,
 	return context.WithValue(ctx, sharedEvidenceBudgetKey{}, budget), budget
 }
 
-// evidenceAllowance is how long the evidence read for one enqueue may take, and whether it may be
-// made at all. It is the smallest of the package budget, a quarter of the caller's remaining
-// time, and what is left of a shared allowance the context carries.
 func creditCampaignEvidence(ctx context.Context) func() {
 	shared, _ := ctx.Value(sharedEvidenceBudgetKey{}).(*sharedEvidenceBudget)
 	if shared == nil {
 		return func() {}
 	}
 	started := shared.clock()
-	return func() { shared.spend(shared.clock().Sub(started)) }
+	resume := func() {}
+	if timer, _ := ctx.Value(campaignPassTimerKey{}).(*campaignPassTimer); timer != nil {
+		resume = timer.pause()
+	}
+	return func() {
+		shared.spend(shared.clock().Sub(started))
+		resume()
+	}
 }
 
 func (api *Api) evidenceAllowance(ctx context.Context) (time.Duration, *sharedEvidenceBudget, bool) {
 	allowance := api.evidenceBudget()
-	if deadline, bounded := ctx.Deadline(); bounded {
-		remaining := time.Until(deadline)
-		if remaining < evidenceCallerFloor {
-			return 0, nil, false
-		}
-		allowance = min(allowance, remaining/evidenceCallerShare)
-	}
 	shared, _ := ctx.Value(sharedEvidenceBudgetKey{}).(*sharedEvidenceBudget)
+	deadlineCtx := ctx
+	if timer, _ := ctx.Value(campaignPassTimerKey{}).(*campaignPassTimer); timer != nil {
+		deadlineCtx = timer.parent
+	}
+	// Lock acquisition and commit have no independent upper bound. Reserve the entire
+	// remaining caller deadline when there is no way to establish positive slack.
+	if _, bounded := deadlineCtx.Deadline(); bounded {
+		return 0, shared, false
+	}
 	if shared != nil {
 		left := shared.left()
 		if left <= 0 {
@@ -244,7 +232,6 @@ const (
 // every chunk is asked.
 func (api *Api) controlEvidenceFor(ctx context.Context, path string, deviceTokens []string, pointKey string,
 	effect ControlEffect, confirmed bool, receipt ...*enqueueControlReceipt) map[string]ControlEvidence {
-	defer creditCampaignEvidence(ctx)()
 	var audit *enqueueControlReceipt
 	if len(receipt) > 0 {
 		audit = receipt[0]
@@ -252,6 +239,7 @@ func (api *Api) controlEvidenceFor(ctx context.Context, path string, deviceToken
 	if api.ControlEvidence == nil || len(deviceTokens) == 0 {
 		return nil
 	}
+	defer creditCampaignEvidence(ctx)()
 	distinct := dedupeBatchTokens(deviceTokens)
 	// The short-circuit is per tenant. With no tenant there is nothing to remember under, and
 	// with no point key device-management refuses the question, so both are asked as before.
@@ -305,7 +293,9 @@ func (api *Api) controlEvidenceFor(ctx context.Context, path string, deviceToken
 				Msg("Control-admission evidence could not be read; the commands are recorded without it.")
 			unavailable += len(chunk)
 			decision := controljournal.ClaimReadFailure(err)
-			if exhausted {
+			if errors.Is(err, errEvidenceReaderPanic) {
+				decision = control.UnknownDecision(control.ReasonReaderPanic)
+			} else if exhausted {
 				decision = control.UnknownDecision(control.ReasonBudgetExhausted)
 			}
 			audit.unknown(chunk, decision, duration)
@@ -363,12 +353,17 @@ func neverHeldEvidenceFor(devices []string, evidence map[string]ControlEvidence)
 // readControlEvidenceChunk asks one question under its own deadline. A budget that has already
 // run out answers without asking.
 func (api *Api) readControlEvidenceChunk(budget context.Context, chunk []string, pointKey string,
-	effect ControlEffect) (ControlEvidenceAnswer, error) {
+	effect ControlEffect) (answer ControlEvidenceAnswer, err error) {
 	if err := budget.Err(); err != nil {
 		return ControlEvidenceAnswer{}, err
 	}
 	call, cancel := context.WithTimeout(budget, api.evidenceCallTimeout())
 	defer cancel()
+	defer func() {
+		if recover() != nil {
+			answer, err = ControlEvidenceAnswer{}, errEvidenceReaderPanic
+		}
+	}()
 	return api.ControlEvidence.ReadControlEvidence(call, chunk, pointKey, effect)
 }
 

@@ -227,6 +227,9 @@ type admissionSQLTrace struct {
 
 func (l *admissionSQLTrace) Trace(_ context.Context, _ time.Time, sql func() (string, int64), _ error) {
 	statement, _ := sql()
+	if strings.HasPrefix(statement, "SET LOCAL ") {
+		return
+	}
 	l.statements = append(l.statements, statement)
 }
 
@@ -264,7 +267,11 @@ func commandControlEvidenceReadsNeverHeldBatchInOneStatement(t *testing.T, r adm
 }
 
 func TestServedCommandControlEvidenceRequiresCommandDeliveryAndReturnsFreshness(t *testing.T) {
-	r := newAdmissionRig(t)
+	servedCommandControlEvidenceRequiresCommandDeliveryAndReturnsFreshness(t, newAdmissionRig(t))
+}
+
+func servedCommandControlEvidenceRequiresCommandDeliveryAndReturnsFreshness(t *testing.T, r admissionRig) {
+	t.Helper()
 	const doc = `query($i: ControlAdmissionInput!) { commandControlEvidence(input: $i) {
 		reason claimGeneration observedAt entries { deviceToken state outcome claimToken validUntil coverageEpoch }
 	} }`
@@ -295,6 +302,47 @@ func TestServedCommandControlEvidenceRequiresCommandDeliveryAndReturnsFreshness(
 	expires, err := time.Parse(time.RFC3339Nano, entry["validUntil"].(string))
 	require.NoError(t, err)
 	require.True(t, expires.After(observed))
+}
+
+func TestCommandControlEvidenceRejectsSystemTenantContext(t *testing.T) {
+	r := newAdmissionRig(t)
+	const doc = `query($i: ControlAdmissionInput!) { commandControlEvidence(input: $i) { reason claimGeneration } }`
+	got := serve(t, core.WithSystemContext(r.service()), doc, admissionVars([]string{"acme-pump"}, "setpoint", bySchedule))
+	requireServed(t, got, "commandControlEvidence")
+	top := got.data["commandControlEvidence"].(map[string]any)
+	require.Equal(t, string(control.ReasonClaimStoreUnavailable), top["reason"])
+	require.Nil(t, top["claimGeneration"])
+}
+
+func TestCommandControlEvidenceKeepsDeviceAndHeadTenantScoped(t *testing.T) {
+	commandControlEvidenceKeepsDeviceAndHeadTenantScoped(t, newAdmissionRig(t))
+}
+
+func commandControlEvidenceKeepsDeviceAndHeadTenantScoped(t *testing.T, a admissionRig) {
+	t.Helper()
+	b := admissionRig{api: a.api, tenant: a.tenant + "-other"}
+	_, err := b.api.CreateDeviceType(b.operator(), &model.DeviceTypeCreateRequest{Token: "pump"})
+	require.NoError(t, err)
+	for _, token := range []string{"acme-pump", "other-pump"} {
+		_, err := b.api.CreateDevice(b.operator(), &model.DeviceCreateRequest{Token: token, DeviceTypeToken: "pump"})
+		require.NoError(t, err)
+	}
+	hold := placeHold(t, b.operator(), deviceHoldRequest("other-pump"))
+	const doc = `query($i: ControlAdmissionInput!) { commandControlEvidence(input: $i) {
+		claimGeneration entries { deviceToken state outcome }
+	} }`
+	vars := admissionVars([]string{"other-pump", "acme-pump"}, "setpoint", bySchedule)
+	other := serve(t, b.service(), doc, vars)
+	requireServed(t, other, "other tenant's evidence")
+	require.Equal(t, hold["acquiredGeneration"], other.data["commandControlEvidence"].(map[string]any)["claimGeneration"])
+	got := serve(t, a.service(), doc, vars)
+	requireServed(t, got, "requesting tenant's evidence")
+	top := got.data["commandControlEvidence"].(map[string]any)
+	require.Equal(t, "0", top["claimGeneration"])
+	require.Equal(t, []any{
+		map[string]any{"deviceToken": "other-pump", "state": "DEVICE_NOT_FOUND", "outcome": nil},
+		map[string]any{"deviceToken": "acme-pump", "state": "EVALUATED", "outcome": "ADMITTED"},
+	}, top["entries"])
 }
 
 // admissionOriginRules: a platform service describes the effect it is about to make; everyone

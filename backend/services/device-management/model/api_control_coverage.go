@@ -188,12 +188,12 @@ func controlCoverageOn(tx *gorm.DB, deviceIDs []uint) (*ControlCoverage, error) 
 // statement of one snapshot. The left joins give an authoritative observation even when neither
 // a device nor a head exists. Held tenants read claims and group membership in the same snapshot.
 func (api *Api) commandControlCoverage(ctx context.Context, tokens []string) (map[string]uint, *ControlCoverage, error) {
-	if tenant, ok := core.TenantFromContext(ctx); !ok || tenant == "" {
+	if tenant, ok := core.TenantFromContext(ctx); !ok || tenant == "" || core.IsSystemContext(ctx) {
 		return nil, nil, errors.New("command control coverage requires a tenant")
 	}
 	var coverage *ControlCoverage
 	ids := make(map[string]uint, len(tokens))
-	err := api.controlReadTx(ctx, func(tx *gorm.DB) error {
+	err := api.commandControlReadTx(ctx, func(tx *gorm.DB) error {
 		devices := tx.WithContext(ctx).Model(&Device{}).Select("id", "token").Where("token IN ?", tokens)
 		head := tx.Model(&ControlClaimHead{}).Select("generation", "required_protocol")
 		clock := gorm.Expr("NULL")

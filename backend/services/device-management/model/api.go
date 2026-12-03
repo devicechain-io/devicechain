@@ -77,6 +77,7 @@ type GeoFenceCapRefusalCounter interface {
 }
 
 type Api struct {
+	commandEvidence commandEvidencePools
 	// Test-only: reproduce a previous-minor pod's delete for repair coverage.
 	skipFleetErasureForOldPodTest bool
 	suppressionCache              suppressionCache

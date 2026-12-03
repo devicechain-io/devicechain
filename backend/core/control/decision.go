@@ -28,6 +28,7 @@ const (
 	ReasonGenerationRaced         Reason = "GENERATION_RACED"
 	ReasonWriteBoundaryUnverified Reason = "WRITE_BOUNDARY_UNVERIFIED"
 	ReasonBudgetExhausted         Reason = "BUDGET_EXHAUSTED"
+	ReasonReaderPanic             Reason = "READER_PANIC"
 	ReasonVerdictExpired          Reason = "VERDICT_EXPIRED"
 	ReasonFloorStale              Reason = "FLOOR_STALE"
 	ReasonFloorUninitialized      Reason = "FLOOR_UNINITIALIZED"

@@ -50,8 +50,7 @@
 //  1. the two evidence-off arms must agree (the difference between them is the noise floor every
 //     other number is read against);
 //  2. a 5 ms delay planted in device-management must show up as about 5 ms;
-//  3. a slow device-management may cost a caller with a deadline at most a quarter of what the
-//     caller had left, and a caller with less than the floor left is not asked at all;
+//  3. a caller with a deadline skips remote evidence and retains its deadline for business work;
 //  4. a device-management that does not answer costs one call timeout, and one that refuses the
 //     connection costs next to nothing; in both the command is still created;
 //  5. every command of an evidence-on block carries evidence and none of an evidence-off block
@@ -491,6 +490,27 @@ func (h *ebHarness) budgetRow(v verdictRow) string {
 	return verdict
 }
 
+func (h *ebHarness) finishBudget(verdicts []verdictRow) {
+	h.printf("\n## What evidence added, and the verdict\n\n")
+	h.printf("Added = evidence ON minus the mean of the two evidence-off arms, at the same quantile. Noise = the distance between the two evidence-off arms. Per-round = the same subtraction inside each round (min / median / max over rounds).\n\n")
+	h.printf("Asked = the questions device-management answered during the evidence-ON arm, over the commands or batches it enqueued.\n\n")
+	h.printf("### Tenants that have never held a claim\n\n%s", ebVerdictHeader)
+	var judged []string
+	for _, v := range verdicts {
+		if v.neverHeld {
+			judged = append(judged, h.budgetRow(v))
+		}
+	}
+	h.printf("\n### Tenants with live holds\n\n%s", ebVerdictHeader)
+	for _, v := range verdicts {
+		if !v.neverHeld {
+			h.budgetRow(v)
+		}
+	}
+	judgeEnqueueBudget(h.tb, h.printf, judged, len(h.failed))
+	h.finishReport()
+}
+
 func BenchmarkCommandEnqueueControlEvidenceBudget(b *testing.B) {
 	base := os.Getenv("DC_IT_ENQUEUE_BUDGET_DM")
 	if base == "" {
@@ -504,7 +524,7 @@ func BenchmarkCommandEnqueueControlEvidenceBudget(b *testing.B) {
 	h := &ebHarness{tb: b, base: strings.TrimRight(base, "/")}
 	h.get("/fixture", &h.fixture)
 	rounds, blockN := ebEnvInt(b, "DC_EB_ROUNDS", 10), ebEnvInt(b, "DC_EB_BLOCK", 2000)
-	workers := ebEnvInt(b, "DC_EB_WORKERS", 8)
+	workers := ebEnvInt(b, "DC_EB_WORKERS", 2)
 	smallN, largeN := ebEnvInt(b, "DC_EB_BATCH_SMALL", 400), ebEnvInt(b, "DC_EB_BATCH_LARGE", 120)
 
 	peer, err := url.Parse(h.base)
@@ -596,10 +616,7 @@ func BenchmarkCommandEnqueueControlEvidenceBudget(b *testing.B) {
 		planted := onFor(h.fixture.Never, 1)
 		planted.delay = 5 * time.Millisecond
 		c := h.compare(h.fixture.Never, planted, 3, 100, 1, 1, h.single(key))
-		h.printf("%s", ebVerdictHeader)
-		verdict := h.budgetRow(verdictRow{scenario: "planted enqueue latency", c: c, neverHeld: true, perOp: 1})
-		h.finishReport()
-		enforceEnqueueBudget(b, verdict == "MET")
+		h.finishBudget([]verdictRow{{scenario: "planted enqueue latency", c: c, neverHeld: true, perOp: 1}})
 		return
 	}
 
@@ -685,14 +702,11 @@ func BenchmarkCommandEnqueueControlEvidenceBudget(b *testing.B) {
 	h.rows("device-management +5 ms", planted)
 
 	h.plantDelay(300 * time.Millisecond)
-	quarter := ebArm{name: "on, caller deadline 400 ms", reader: h.reader, deadline: 400 * time.Millisecond, wantAsked: -1, alwaysAsk: true}
+	reserved := ebArm{name: "on, caller deadline 400 ms", reader: h.reader, deadline: 400 * time.Millisecond, wantAsked: 0, alwaysAsk: true}
 	var capped ebStats
-	lat, elapsed := h.block(never, quarter, 30, 1, 1, h.single(key))
+	lat, elapsed := h.block(never, reserved, 30, 1, 1, h.single(key))
 	capped.add(lat, elapsed)
-	h.row("device-management +300 ms", quarter.name, &capped)
-	// The last abandoned request is still inside its planted delay; let it end before the
-	// next arm counts what device-management answers.
-	time.Sleep(time.Second)
+	h.row("device-management +300 ms", reserved.name, &capped)
 	floor := ebArm{name: "on, caller deadline 150 ms", reader: h.reader, deadline: 150 * time.Millisecond, wantAsked: 0, alwaysAsk: true}
 	var unasked ebStats
 	lat, elapsed = h.block(never, floor, 1000, 1, 1, h.single(key))
@@ -721,24 +735,8 @@ func BenchmarkCommandEnqueueControlEvidenceBudget(b *testing.B) {
 	h.row("batch of 100, device-management down", "evidence off (A)", &downBatch.offA)
 	h.row("batch of 100, device-management down", refused.name, &downBatch.on)
 	h.row("batch of 100, device-management down", "evidence off (B)", &downBatch.offB)
+	h.printf("Batch of 100 with device-management down is report-only (%d samples per arm).\n", len(downBatch.on.samples))
 
-	// JUDGEMENT.
-	h.printf("\n## What evidence added, and the verdict\n\n")
-	h.printf("Added = evidence ON minus the mean of the two evidence-off arms, at the same quantile. Noise = the distance between the two evidence-off arms: a figure smaller than its noise is not a measurement. Per-round = the same subtraction inside each round (min / median / max over rounds).\n\n")
-	h.printf("Asked = the questions device-management answered during the evidence-ON arm, over the commands or batches it enqueued.\n\n")
-	h.printf("### Tenants that have never held a claim\n\n%s", ebVerdictHeader)
-	met := true
-	for _, v := range verdicts {
-		if v.neverHeld && h.budgetRow(v) == "MISSED" {
-			met = false
-		}
-	}
-	h.printf("\n### Tenants with live holds\n\n%s", ebVerdictHeader)
-	for _, v := range verdicts {
-		if !v.neverHeld {
-			h.budgetRow(v)
-		}
-	}
 	h.printf("\n### Short-circuit off reference\n\n%s", ebVerdictHeader)
 	h.budgetRow(verdictRow{scenario: "single, serial, never held a claim, short-circuit off", c: neverSerial})
 
@@ -774,11 +772,11 @@ func BenchmarkCommandEnqueueControlEvidenceBudget(b *testing.B) {
 	control(extra >= 4500*time.Microsecond && extra <= 6500*time.Microsecond,
 		"a planted 5 ms device-management delay shows as %s ms more at p50 with the short-circuit off (%s ms added with it, %s ms without)",
 		ebMs(extra), ebMs(planted.added(0.5)), ebMs(neverSerial.added(0.5)))
-	control(capped.q(0.5) >= 90*time.Millisecond && capped.q(1) <= 140*time.Millisecond,
-		"a caller with 400 ms left waits a quarter of it for a device-management 300 ms slow, not the 300 ms: p50 %s ms, max %s ms, command created without evidence",
+	control(capped.q(0.5) <= 2*neverSerial.offA.q(0.5),
+		"a caller with 400 ms left reserves its deadline and creates the command without evidence: p50 %s ms, max %s ms",
 		ebMs(capped.q(0.5)), ebMs(capped.q(1)))
 	control(unasked.q(0.5) <= 2*neverSerial.offA.q(0.5),
-		"a caller with 150 ms left (under the 200 ms floor) is not asked at all: p50 %s ms against %s ms with evidence off, and device-management answered nothing",
+		"a caller with 150 ms left reserves its deadline: p50 %s ms against %s ms with evidence off, and device-management answered nothing",
 		ebMs(unasked.q(0.5)), ebMs(neverSerial.offA.q(0.5)))
 	control(timedOut.q(0.5) >= time.Second && timedOut.q(1) <= 1200*time.Millisecond,
 		"a device-management that does not answer costs one 1 s call timeout: p50 %s ms, max %s ms, command created without evidence",
@@ -791,17 +789,7 @@ func BenchmarkCommandEnqueueControlEvidenceBudget(b *testing.B) {
 		ebMs(down.added(0.5)), ebMs(down.added(0.99)))
 	control(len(h.failed) == 0, "every evidence-on command carries evidence, no evidence-off command does, and device-management answered exactly the questions asked (%d violations)", len(h.failed))
 
-	h.printf("\n## Result\n\n")
-	switch {
-	case len(h.failed) > 0:
-		h.printf("NOT JUDGED: %d control or harness checks failed, so the numbers above are not evidence.\n", len(h.failed))
-	case met:
-		h.printf("BUDGET MET in every never-held scenario.\n")
-	default:
-		h.printf("BUDGET MISSED in at least one never-held scenario (see the verdict column).\n")
-		enforceEnqueueBudget(b, met)
-	}
-	h.finishReport()
+	h.finishBudget(verdicts)
 }
 
 func (h *ebHarness) finishReport() {

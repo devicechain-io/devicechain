@@ -237,6 +237,8 @@ type Api struct {
 	// campaignNow is the clock the campaign scheduler stamps with (a campaign's creation and
 	// enable instants, a claim's time). Nil is time.Now; a test sets it to drive time.
 	campaignNow func() time.Time
+	// campaignBatchCommittedHook lets tests pause the original firing replica before settlement.
+	campaignBatchCommittedHook func(*CommandBatch)
 	// campaignLog, when set, receives the campaign scheduler's error log in place of the
 	// global logger. Nil is the global logger as it stands at each call; a test sets it to
 	// observe that log, because writing the global zerolog logger races goroutines the

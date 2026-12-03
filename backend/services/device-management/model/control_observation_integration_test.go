@@ -7,6 +7,7 @@ package model
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sync"
 	"sync/atomic"
@@ -15,6 +16,7 @@ import (
 
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/entity"
+	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 )
@@ -24,13 +26,36 @@ type heldLock struct {
 	Mode     string
 }
 
+type pgControlReader func([]string, []uint) (*ControlCoverage, error)
+
+func withPostgresControlReaders(t *testing.T, check func(*testing.T, *Api, context.Context, string, pgControlReader, bool)) {
+	t.Helper()
+	for _, name := range []string{"coverage", "command"} {
+		t.Run(name, func(t *testing.T) {
+			api, ctx, tenant := controlPG(t)
+			t.Cleanup(func() { require.NoError(t, api.CloseCommandEvidence()) })
+			read := func(tokens []string, ids []uint) (*ControlCoverage, error) {
+				if name == "command" {
+					_, got, err := api.commandControlCoverage(ctx, tokens)
+					return got, err
+				}
+				return api.ControlCoverageOf(ctx, ids)
+			}
+			check(t, api, ctx, tenant, read, name == "command")
+		})
+	}
+}
+
 // TestTheControlReaderTakesNoLockOnPostgres reads what the reader's own backend holds, from
 // inside its transaction after its last statement: nothing but shared access to the tables it
 // read and its own virtual transaction. No advisory lock (the claims and family locks are
 // advisory), no row lock, no transaction id (it wrote nothing). The transaction is read-only
 // and reads one snapshot.
 func TestTheControlReaderTakesNoLockOnPostgres(t *testing.T) {
-	api, ctx, tenant := controlPG(t)
+	withPostgresControlReaders(t, controlReaderTakesNoLockOnPostgres)
+}
+
+func controlReaderTakesNoLockOnPostgres(t *testing.T, api *Api, ctx context.Context, tenant string, read pgControlReader, command bool) {
 	_, err := api.PlaceControlHold(ctx, pgDeviceHold("d-humid"))
 	require.NoError(t, err)
 	_, err = api.PlaceControlHold(ctx, pgGroupHold("arid", 1))
@@ -38,16 +63,21 @@ func TestTheControlReaderTakesNoLockOnPostgres(t *testing.T) {
 	arid, humid := controlDeviceID(t, api, ctx, "d-arid"), controlDeviceID(t, api, ctx, "d-humid")
 
 	var locks []heldLock
-	var readOnly, isolation string
+	var readOnly, isolation, statementTimeout, lockTimeout string
 	controlCoverageReadHook = func(tx *gorm.DB) {
 		sys := tx.WithContext(core.WithSystemContext(context.Background()))
 		require.NoError(t, sys.Raw("SELECT locktype, mode FROM pg_locks WHERE pid = pg_backend_pid()").Scan(&locks).Error)
 		require.NoError(t, sys.Raw("SHOW transaction_read_only").Scan(&readOnly).Error)
 		require.NoError(t, sys.Raw("SHOW transaction_isolation").Scan(&isolation).Error)
+		if command {
+			require.NoError(t, sys.Raw("SHOW lock_timeout").Scan(&lockTimeout).Error)
+			require.NoError(t, sys.Raw("SHOW statement_timeout").Scan(&statementTimeout).Error)
+		}
 	}
 	t.Cleanup(func() { controlCoverageReadHook = nil })
 
-	got := coverage(t, api, ctx, arid, humid)
+	got, err := read([]string{"d-arid", "d-humid"}, []uint{arid, humid})
+	require.NoError(t, err)
 	require.Len(t, got.Devices[arid].Claims, 1, "the fixture: the group hold covers its member")
 	require.Len(t, got.Devices[humid].Claims, 1, "the fixture: the device hold covers its device")
 	require.NotEmpty(t, locks, "the hook ran inside the reader's transaction")
@@ -62,6 +92,10 @@ func TestTheControlReaderTakesNoLockOnPostgres(t *testing.T) {
 	}
 	require.Equal(t, "on", readOnly)
 	require.Equal(t, "repeatable read", isolation)
+	if command {
+		require.Equal(t, "40ms", lockTimeout)
+		require.Equal(t, "100ms", statementTimeout)
+	}
 	controlCoverageReadHook = nil
 
 	// And it does not wait for anyone who does hold them: with the claims lock AND the family
@@ -70,7 +104,7 @@ func TestTheControlReaderTakesNoLockOnPostgres(t *testing.T) {
 	releaseFamily := holdAdvisory(t, api, deviceFamilyKey(tenant))
 	done := make(chan error, 1)
 	go func() {
-		c, err := api.ControlCoverageOf(ctx, []uint{arid, humid})
+		c, err := read([]string{"d-arid", "d-humid"}, []uint{arid, humid})
 		if err == nil {
 			_, err = api.ControlClaimScopeStates(ctx, append(c.Devices[arid].Claims, c.Devices[humid].Claims...))
 		}
@@ -91,10 +125,14 @@ func TestTheControlReaderTakesNoLockOnPostgres(t *testing.T) {
 // it and an EVEN one has none. Every observation must agree with itself: a reader that took the
 // generation and the claims from different moments would pair an even generation with a claim.
 func TestTheControlReaderIsCoherentUnderConcurrentPlacementOnPostgres(t *testing.T) {
-	api, ctx, _ := controlPG(t)
+	withPostgresControlReaders(t, controlReaderIsCoherentUnderConcurrentPlacementOnPostgres)
+}
+
+func controlReaderIsCoherentUnderConcurrentPlacementOnPostgres(t *testing.T, api *Api, ctx context.Context, _ string, read pgControlReader, _ bool) {
 	humid := controlDeviceID(t, api, ctx, "d-humid")
 	const rounds = 40
 	var wg sync.WaitGroup
+	defer wg.Wait()
 	var stop atomic.Bool
 	var writeErr error
 	wg.Add(1)
@@ -114,7 +152,7 @@ func TestTheControlReaderIsCoherentUnderConcurrentPlacementOnPostgres(t *testing
 	}()
 	observations, odd := 0, 0
 	for !stop.Load() {
-		got, err := api.ControlCoverageOf(ctx, []uint{humid})
+		got, err := read([]string{"d-humid"}, []uint{humid})
 		require.NoError(t, err)
 		claims := got.Devices[humid].Claims
 		require.Equal(t, int(got.Generation%2), len(claims),
@@ -127,10 +165,72 @@ func TestTheControlReaderIsCoherentUnderConcurrentPlacementOnPostgres(t *testing
 	}
 	wg.Wait()
 	require.NoError(t, writeErr)
-	final := coverage(t, api, ctx, humid)
+	final, err := read([]string{"d-humid"}, []uint{humid})
+	require.NoError(t, err)
 	require.Equal(t, int64(2*rounds), final.Generation)
 	require.Empty(t, final.Devices[humid].Claims)
 	t.Logf("%d coherent observations during %d placements and releases (%d saw the hold)", observations, rounds, odd)
+}
+
+func TestLockedCommandEvidenceLeavesValidationAndPostingIntactOnPostgres(t *testing.T) {
+	p := newPostPG(t, "new-value")
+	t.Cleanup(func() { require.NoError(t, p.api.CloseCommandEvidence()) })
+	live, err := p.api.RDB.Database.DB()
+	require.NoError(t, err)
+	live.SetMaxOpenConns(1)
+	locker, pool, err := rdb.OpenAuxiliaryPostgres(p.api.RDB.Database, 1)
+	require.NoError(t, err)
+	defer pool.Close()
+	lock := locker.WithContext(p.ctx).Begin()
+	defer lock.Rollback()
+	require.NoError(t, lock.Exec(`LOCK TABLE "device-management".control_claim_heads IN ACCESS EXCLUSIVE MODE`).Error)
+
+	const callers = 32
+	results := make(chan error, callers)
+	start := make(chan struct{})
+	var calls sync.WaitGroup
+	defer calls.Wait()
+	for range callers {
+		calls.Add(1)
+		go func() {
+			defer calls.Done()
+			<-start
+			_, _, err := p.api.commandControlCoverage(p.ctx, []string{p.devs[0].Token})
+			results <- err
+		}()
+	}
+	close(start)
+	require.Eventually(t, func() bool {
+		var waiting bool
+		return lock.Raw(`SELECT EXISTS (SELECT 1 FROM pg_locks
+			WHERE relation = '"device-management".control_claim_heads'::regclass AND NOT granted)`).
+			Scan(&waiting).Error == nil && waiting
+	}, 2*time.Second, time.Millisecond)
+	require.Zero(t, live.Stats().InUse, "a blocked evidence call checked out a live connection")
+	operation, cancel := context.WithTimeout(p.ctx, 500*time.Millisecond)
+	defer cancel()
+	validation, err := p.api.ValidateCommandEnqueue(operation, p.devs[0].Token, "reboot", nil)
+	require.NoError(t, err)
+	require.True(t, validation.Allowed)
+	posted, err := p.api.PostFleetLine(operation, p.op.ID, p.lines[0].ID, p.lease)
+	require.NoError(t, err)
+	require.Equal(t, FleetPosted, posted.Outcome)
+
+	var busy, timedOut int
+	for range callers {
+		err := <-results
+		switch {
+		case errors.Is(err, errCommandEvidenceBusy):
+			busy++
+		case attributeSQLState(err) == "55P03":
+			timedOut++
+		default:
+			t.Fatalf("unexpected evidence result while the claim heads were locked: %v", err)
+		}
+	}
+	require.Positive(t, busy)
+	require.Positive(t, timedOut)
+	require.Equal(t, int64(1), p.attrCount(t, 0))
 }
 
 // TestObservationOnPostgres is the observer end to end on a real server: effects on a held

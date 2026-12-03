@@ -100,7 +100,9 @@ func newEnqueueBudgetApi(t testing.TB) *model.Api {
 			_ = db.Close()
 		}
 	})
-	return model.NewApi(mgr)
+	api := model.NewApi(mgr)
+	t.Cleanup(func() { require.NoError(t, api.CloseCommandEvidence()) })
+	return api
 }
 
 // seedEnqueueBudgetTenant creates the device type and n devices. With grouped, every device

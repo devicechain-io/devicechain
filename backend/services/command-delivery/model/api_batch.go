@@ -343,6 +343,11 @@ func (api *Api) decideCommandBatch(ctx context.Context, request *CommandBatchCre
 		RetryOf:        retryOfValue(retry),
 		OriginClass:    originClassOf(class),
 	}
+	if opts != nil && opts.campaign && receipt != nil {
+		credit := creditCampaignEvidence(ctx)
+		created.ControlFiringEvidence = receipt.campaignEvidence()
+		credit()
+	}
 
 	// Named `verdict` rather than `rejected` because `rejected` is this package's rejection
 	// CONSTRUCTOR — a variable of that name shadows it for the rest of the function, so the
@@ -907,7 +912,7 @@ func jsonOrNil(v any) *datatypes.JSON {
 // RowsAffected==0 rather than logged as an error on every batch created.
 func (api *Api) liveBatchByToken(ctx context.Context, token string) (*CommandBatch, bool, error) {
 	found := &CommandBatch{}
-	result := api.RDB.DB(ctx).Where("token = ?", token).Limit(1).Find(found)
+	result := api.RDB.DB(ctx).Omit("control_firing_evidence").Where("token = ?", token).Limit(1).Find(found)
 	if result.Error != nil {
 		return nil, false, result.Error
 	}

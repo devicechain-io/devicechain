@@ -17,6 +17,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -776,7 +777,171 @@ func TestRecoveredCampaignFiringUsesCommittedBatchAndRecordsRefusal(t *testing.T
 	require.Equal(t, string(ElementRefused), rows[1].Baseline)
 	require.Equal(t, "NOT_ADMITTED", rows[1].BaselineReason)
 	require.Equal(t, control.OutcomeNoEvidence, rows[1].Decision.Result)
-	require.Equal(t, api.ServiceWriter, rows[1].Writer)
+	require.Equal(t, "unknown", rows[0].Writer, "the dispatched command has a legacy NULL writer")
+	require.Equal(t, "unknown", rows[1].Writer)
+}
+
+func TestCampaignRecoverySettlesWhenEvidenceProjectionFails(t *testing.T) {
+	api, _, due, token := failedMembershipCampaign(t)
+	ctx := tenantCtx()
+	db := api.RDB.DB(ctx)
+	req := batchRequest(token, []string{"a"})
+	req.Name = "lights-on"
+	_, err := api.CreateCommandBatch(ctx, req)
+	require.NoError(t, err)
+	require.NoError(t, api.RDB.DB(core.WithSystemContext(ctx)).AutoMigrate(&controljournal.Policy{}, &controljournal.Row{}))
+	api.ControlJournal = controljournal.New(nil, api.RDB, controljournal.StageCommandEnqueue, nil)
+	t.Cleanup(func() { _ = api.ControlJournal.Close(context.Background()) })
+	projections := 0
+	require.NoError(t, api.RDB.Database.Callback().Query().Before("gorm:query").Register("test:evidence-projection", func(tx *gorm.DB) {
+		for _, column := range tx.Statement.Selects {
+			if column == "control_would_refuse" {
+				projections++
+				_ = tx.AddError(errors.New("planted evidence projection error"))
+			}
+		}
+	}))
+	member := elementOf(t, api, "nightly", "a")
+	require.NoError(t, api.settleTokenedClaims(ctx, member.CampaignId, token, SkipMissed, nil, due))
+	require.NoError(t, api.ControlJournal.Close(context.Background()))
+	require.Equal(t, 1, projections)
+	require.Equal(t, string(ElementDispatched), elementOf(t, api, "nightly", "a").Status)
+	require.Equal(t, string(ElementRefused), elementOf(t, api, "nightly", "b").Status)
+	var rows []controljournal.Row
+	require.NoError(t, db.Where("stage = ?", controljournal.StageCampaignFiring).Find(&rows).Error)
+	require.Len(t, rows, 2)
+	for _, row := range rows {
+		require.Equal(t, control.OutcomeNoEvidence, row.Decision.Result)
+	}
+}
+
+func TestCampaignRecoveryReplaysTheCommittedDecisionAndWriter(t *testing.T) {
+	for _, nullWriter := range []bool{false, true} {
+		t.Run(fmt.Sprintf("null_writer=%t", nullWriter), func(t *testing.T) {
+			a := newCampaignTestApi(t)
+			a.GroupTargetResolver = &pagingResolver{members: []string{"a", "b"}}
+			a.ServiceWriter = "service:original"
+			b := &Api{RDB: a.RDB, ServiceWriter: "service:recoverer"}
+			ctx := tenantCtx()
+			db := a.RDB.DB(ctx)
+			require.NoError(t, a.RDB.DB(core.WithSystemContext(ctx)).AutoMigrate(&controljournal.Policy{}, &controljournal.Row{}))
+			for _, api := range []*Api{a, b} {
+				api.ControlJournal = controljournal.New(nil, api.RDB, controljournal.StageCommandEnqueue, nil)
+				t.Cleanup(func() { _ = api.ControlJournal.Close(context.Background()) })
+			}
+			observed := time.Now().UTC().Truncate(time.Microsecond)
+			generation := int64(7)
+			hold := control.Decision{Result: control.OutcomeWouldRefuse, Reason: control.ReasonControlHold,
+				ClaimToken: "original-hold", ObservedAt: &observed, Generation: &generation, GenerationFrom: control.GenerationSnapshot}
+			timedOut := control.UnknownDecision(control.ReasonTimeout)
+			watchEvidence(t, a, "").answer = func(evidenceCall) (ControlEvidenceAnswer, error) {
+				return ControlEvidenceAnswer{
+					Decisions: map[string]control.Decision{"a": hold, "b": timedOut},
+					Evidence:  map[string]ControlEvidence{"a": {WouldRefuse: control.CodeControlHold, Generation: generation}},
+				}, nil
+			}
+			recoverReader := watchEvidence(t, b, string(control.OutcomeAdmitted))
+			var submitted atomic.Int32
+			for _, api := range []*Api{a, b} {
+				api.controlBoundaryAdapter = func(_ control.Mode, decision control.Decision) control.Action {
+					submitted.Add(1)
+					return control.ActionContinue
+				}
+			}
+			_, err := a.CreateCampaign(ctx, cronRequest("nightly", "0 20 * * *"))
+			require.NoError(t, err)
+			tick(t, a, at("2026-06-21T22:00:00Z"), "plan")
+			due := at("2026-06-22T00:00:30Z")
+			var commandToken string
+			wantWriter := a.ServiceWriter
+			a.campaignBatchCommittedHook = func(batch *CommandBatch) {
+				member := elementOf(t, a, "nightly", "a")
+				require.Equal(t, string(ElementClaimed), member.Status)
+				var writer any = "service:persisted-command"
+				if nullWriter {
+					writer = nil
+				} else {
+					wantWriter = "service:persisted-command"
+				}
+				q := db.Model(&Command{}).Where("batch_token = ? AND device_token = ?", batch.Token, "a")
+				require.NoError(t, q.UpdateColumn("control_writer", writer).Error)
+				require.NoError(t, q.Pluck("token", &commandToken).Error)
+				require.NoError(t, b.settleTokenedClaims(ctx, member.CampaignId, batch.Token, SkipMissed, nil, due))
+			}
+			tick(t, a, due, "fire")
+			for _, api := range []*Api{a, b} {
+				require.NoError(t, api.ControlJournal.Close(context.Background()))
+			}
+			require.Empty(t, recoverReader.asked())
+			require.EqualValues(t, 4, submitted.Load(), "two enqueue and two firing receipts before deduplication")
+			var rows []controljournal.Row
+			require.NoError(t, db.Where("stage = ?", controljournal.StageCampaignFiring).Order("device").Find(&rows).Error)
+			require.Len(t, rows, 2)
+			require.Equal(t, "a", rows[0].Device)
+			require.Equal(t, commandToken, rows[0].RelatedEffectID)
+			require.Equal(t, string(ElementDispatched), rows[0].Baseline)
+			require.Equal(t, hold, rows[0].Decision)
+			require.Equal(t, wantWriter, rows[0].Writer)
+			require.Equal(t, timedOut, rows[1].Decision)
+			require.Equal(t, a.ServiceWriter, rows[1].Writer)
+		})
+	}
+}
+
+func TestEvidenceReaderPanicDoesNotAbortEnqueueOrFiring(t *testing.T) {
+	for _, campaign := range []bool{false, true} {
+		t.Run(fmt.Sprintf("campaign=%t", campaign), func(t *testing.T) {
+			api := newCampaignTestApi(t)
+			api.GroupTargetResolver = &pagingResolver{members: []string{"a", "b"}}
+			ctx := tenantCtx()
+			require.NoError(t, api.RDB.DB(core.WithSystemContext(ctx)).AutoMigrate(&controljournal.Policy{}, &controljournal.Row{}))
+			registry := prometheus.NewRegistry()
+			ms := &core.Microservice{FunctionalArea: "command-delivery"}
+			ms.UseMetricsRegistry(registry)
+			api.ControlJournal = controljournal.New(ms, api.RDB, controljournal.StageCommandEnqueue, nil)
+			t.Cleanup(func() { _ = api.ControlJournal.Close(context.Background()) })
+			api.ControlEvidence = readerFunc(func(context.Context, []string) (ControlEvidenceAnswer, error) {
+				panic("planted reader panic")
+			})
+			stage := controljournal.StageCommandEnqueue
+			want := 1
+			if campaign {
+				_, err := api.CreateCampaign(ctx, cronRequest("nightly", "0 20 * * *"))
+				require.NoError(t, err)
+				tick(t, api, at("2026-06-21T22:00:00Z"), "plan")
+				tick(t, api, at("2026-06-22T00:00:30Z"), "fire")
+				stage, want = controljournal.StageCampaignFiring, 2
+			} else {
+				_, err := api.CreateCommandBatch(ctx, batchRequest("panic", []string{"a"}))
+				require.NoError(t, err)
+			}
+			require.NoError(t, api.ControlJournal.Close(context.Background()))
+			var rows []controljournal.Row
+			require.NoError(t, api.RDB.DB(ctx).Where("stage = ?", stage).Find(&rows).Error)
+			require.Len(t, rows, want)
+			for _, row := range rows {
+				require.Equal(t, control.UnknownDecision("READER_PANIC"), row.Decision)
+			}
+			families, err := registry.Gather()
+			require.NoError(t, err)
+			var counted float64
+			for _, family := range families {
+				if !strings.HasSuffix(family.GetName(), "control_admission_decisions_total") {
+					continue
+				}
+				for _, metric := range family.GetMetric() {
+					labels := map[string]string{}
+					for _, label := range metric.GetLabel() {
+						labels[label.GetName()] = label.GetValue()
+					}
+					if labels["stage"] == string(stage) && labels["reason"] == "READER_PANIC" {
+						counted += metric.GetCounter().GetValue()
+					}
+				}
+			}
+			require.Equal(t, float64(want), counted)
+		})
+	}
 }
 
 func TestSyncReportsLegacyEvidenceGapWithoutDispatch(t *testing.T) {
@@ -1088,10 +1253,7 @@ func (h *hangingReader) asked() int {
 }
 
 // TestEvidenceLeavesTheCallersDeadlineForTheInsert: a caller with 500 ms left and a
-// device-management that never answers. The read may use a quarter of that and no more, the
-// command is then created on the caller's own context with time to spare, and it carries no
-// evidence. Without the reserve the read would run the caller's deadline out and the insert
-// would fail on a cancelled context: an enqueue lost to evidence.
+// device-management that never answers. The caller's deadline belongs to the business operation.
 func TestEvidenceLeavesTheCallersDeadlineForTheInsert(t *testing.T) {
 	t.Run("single", func(t *testing.T) {
 		api := newTestApi(t)
@@ -1112,7 +1274,7 @@ func TestEvidenceLeavesTheCallersDeadlineForTheInsert(t *testing.T) {
 		created, err := api.CreateCommand(ctx, &CommandCreateRequest{Token: "cmd-1", DeviceToken: "dev-1", Name: "reboot"})
 		require.NoError(t, err, "the evidence read cost the enqueue its deadline")
 		require.Equal(t, callerDeadline, insertDeadline, "the insert ran on a context other than the caller's")
-		require.Equal(t, 1, reader.asked())
+		require.Zero(t, reader.asked())
 		require.NoError(t, ctx.Err(), "the caller's deadline had passed by the time the command was created")
 		require.Less(t, time.Since(start), 400*time.Millisecond)
 		require.Equal(t, CommandQueued.String(), created.Status)
@@ -1142,7 +1304,7 @@ func TestEvidenceLeavesTheCallersDeadlineForTheInsert(t *testing.T) {
 		defer cancel()
 		created, err := api.CreateCommand(ctx, &CommandCreateRequest{Token: "cmd-1", DeviceToken: "dev-1", Name: "reboot"})
 		require.NoError(t, err)
-		require.Zero(t, reader.asked(), "a question was asked with less than the floor left")
+		require.Zero(t, reader.asked(), "evidence spent the caller's remaining time")
 		requireNoEvidence(t, created)
 		require.Equal(t, float64(1), counterValue(t, metrics.devices, evidencePathSingle, evidenceUnavailable))
 	})
@@ -1154,14 +1316,54 @@ func TestEvidenceLeavesTheCallersDeadlineForTheInsert(t *testing.T) {
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 		defer cancel()
 		bounded, _, ask := api.evidenceAllowance(ctx)
-		require.True(t, ask)
-		require.LessOrEqual(t, bounded, 500*time.Millisecond, "at most a quarter of what the caller has left")
-		require.Greater(t, bounded, 400*time.Millisecond)
+		require.False(t, ask)
+		require.Zero(t, bounded)
 		long, cancelLong := context.WithTimeout(context.Background(), time.Hour)
 		defer cancelLong()
-		capped, _, _ := api.evidenceAllowance(long)
-		require.Equal(t, 5*time.Second, capped, "a long deadline does not raise the package budget")
+		_, _, ask = api.evidenceAllowance(long)
+		require.False(t, ask, "lock and commit still have no independent bound")
 	})
+}
+
+func TestBatchReservesDeadlineForBusinessWork(t *testing.T) {
+	for _, withEvidence := range []bool{false, true} {
+		t.Run(fmt.Sprintf("evidence=%t", withEvidence), func(t *testing.T) {
+			api := newBatchTestApi(t)
+			tenant := core.WithTenant(context.Background(), "A")
+			base := time.Now()
+			clock := &steppedClock{now: base}
+			api.controlEvidenceNow = clock.read
+			require.NoError(t, api.RDB.DB(core.WithSystemContext(tenant)).AutoMigrate(&controljournal.Policy{}, &controljournal.Row{}))
+			api.ControlJournal = controljournal.New(nil, api.RDB, controljournal.StageCommandEnqueue, nil)
+			t.Cleanup(func() { _ = api.ControlJournal.Close(context.Background()) })
+			ctx, cancel := context.WithDeadline(tenant, base.Add(400*time.Millisecond))
+			defer cancel()
+			if withEvidence {
+				api.ControlEvidence = readerFunc(func(context.Context, []string) (ControlEvidenceAnswer, error) {
+					clock.advance(100 * time.Millisecond)
+					return ControlEvidenceAnswer{}, context.DeadlineExceeded
+				})
+			}
+			require.NoError(t, api.RDB.Database.Callback().Create().Before("gorm:create").Register("test:business-reserve", func(tx *gorm.DB) {
+				if tx.Statement.Table == "commands" {
+					clock.advance(330 * time.Millisecond)
+					deadline, _ := tx.Statement.Context.Deadline()
+					if !clock.read().Before(deadline) {
+						_ = tx.AddError(context.DeadlineExceeded)
+					}
+				}
+			}))
+			batch, err := api.CreateCommandBatch(ctx, batchRequest("tight", []string{"a"}))
+			require.NoError(t, err)
+			require.Equal(t, 1, batch.Accepted)
+			require.NoError(t, api.ControlJournal.Close(context.Background()))
+			if withEvidence {
+				var row controljournal.Row
+				require.NoError(t, api.RDB.DB(tenant).Where("stage = ?", controljournal.StageCommandEnqueue).Take(&row).Error)
+				require.Equal(t, control.UnknownDecision(control.ReasonBudgetExhausted), row.Decision)
+			}
+		})
+	}
 }
 
 // campaignOutcome is everything a firing pass decided, for comparison between two runs.
@@ -1256,15 +1458,13 @@ func (c *steppedClock) advance(d time.Duration) {
 }
 
 // TestEvidenceTimeIsNotChargedToTheFiringBudget: the firing budget at its shipped five seconds,
-// two campaigns due at once, and a controlled clock. The first campaign's ordinary work (its
-// insert) ends exactly at the deadline, which still lets the second one start. A device-management
-// that takes the whole evidence allowance (500 ms) must not change that: were the read charged to
-// the firing budget, the pass would be at 5.5 s when the second campaign's turn came, defer it to another
-// pass, and near its lateness limit turn it MISSED. The second campaign fires in the same pass in
-// both runs.
+// two campaigns due at once, and a controlled clock. The first campaign's insert and settlement
+// use the entire business budget. The read overruns its 500 ms allowance. The second campaign
+// still fires in the same pass because all of the read's elapsed time is credited back.
 func TestEvidenceTimeIsNotChargedToTheFiringBudget(t *testing.T) {
 	require.Equal(t, 5*time.Second, campaignTenantBudget, "the shipped firing budget this test is about")
-	ordinaryWork := campaignTenantBudget
+	settlementWork := 75 * time.Millisecond
+	ordinaryWork := campaignTenantBudget - settlementWork
 	evidenceTime := campaignTenantBudget / campaignEvidenceShare
 	require.Equal(t, 500*time.Millisecond, evidenceTime)
 
@@ -1300,7 +1500,7 @@ func TestEvidenceTimeIsNotChargedToTheFiringBudget(t *testing.T) {
 				mu.Lock()
 				asked++
 				mu.Unlock()
-				clock.advance(evidenceTime) // a device-management that takes the whole allowance
+				clock.advance(evidenceTime + 25*time.Millisecond)
 				return ControlEvidenceAnswer{}, context.DeadlineExceeded
 			})
 		}
@@ -1314,6 +1514,20 @@ func TestEvidenceTimeIsNotChargedToTheFiringBudget(t *testing.T) {
 				clock.advance(ordinaryWork) // the first campaign's own work
 			}
 			inserts++
+		}))
+		var settlements int
+		require.NoError(t, api.RDB.Database.Callback().Update().Before("gorm:update").Register("test:slow-first-settlement", func(tx *gorm.DB) {
+			set, ok := tx.Statement.Dest.(map[string]any)
+			if tx.Statement.Table == "campaign_elements" && ok && set["status"] == string(ElementDispatched) {
+				_, returnsWinners := tx.Statement.Clauses["RETURNING"]
+				if !returnsWinners {
+					t.Error("the business settlement statement changed with evidence disabled")
+				}
+				if settlements == 0 {
+					clock.advance(settlementWork)
+				}
+				settlements++
+			}
 		}))
 		require.NoError(t, api.TickCampaigns(context.Background(), fire, "fire"))
 		if journalMetrics != nil {
@@ -1378,7 +1592,7 @@ func TestACampaignPassSharesOneEvidenceAllowance(t *testing.T) {
 	require.Less(t, time.Since(start), 900*time.Millisecond, "the read ran to its own deadline, not the pass's allowance")
 	_, _, ask = api.evidenceAllowance(ctx)
 	require.False(t, ask, "the allowance was not drawn down")
-	require.Equal(t, 100*time.Millisecond, budget.spent(), "what is excluded from the firing deadline is capped at the allowance")
+	require.GreaterOrEqual(t, budget.spent(), 100*time.Millisecond, "the firing deadline excludes the full wait")
 
 	require.Empty(t, api.controlEvidenceFor(ctx, evidencePathCampaign, []string{"b", "c"}, "dim", ControlEffect{}, false))
 	require.Equal(t, 1, reader.asked(), "a question was asked after the pass's allowance was spent")
@@ -1388,6 +1602,28 @@ func TestACampaignPassSharesOneEvidenceAllowance(t *testing.T) {
 	fresh, _ := withCampaignEvidenceBudget(core.WithTenant(context.Background(), "A"), time.Second, time.Now)
 	_, _, ask = api.evidenceAllowance(fresh)
 	require.True(t, ask)
+}
+
+func TestCampaignEvidenceDoesNotSpendPassTimeout(t *testing.T) {
+	ctx, cancel := withCampaignPassTimeout(context.Background(), 100*time.Millisecond)
+	defer cancel()
+	ctx, _ = withCampaignEvidenceBudget(ctx, 2*time.Second, time.Now)
+	api := &Api{ControlEvidence: readerFunc(func(ctx context.Context, _ []string) (ControlEvidenceAnswer, error) {
+		select {
+		case <-ctx.Done():
+			return ControlEvidenceAnswer{}, ctx.Err()
+		case <-time.After(125 * time.Millisecond):
+			return ControlEvidenceAnswer{}, nil
+		}
+	})}
+	api.controlEvidenceFor(ctx, evidencePathCampaign, []string{"a"}, "dim", ControlEffect{}, false)
+	require.NoError(t, ctx.Err(), "evidence timed out the business pass")
+	select {
+	case <-ctx.Done():
+		require.ErrorIs(t, ctx.Err(), context.DeadlineExceeded)
+	case <-time.After(time.Second):
+		t.Fatal("the business timeout did not resume after evidence")
+	}
 }
 
 // observableEvidenceMetrics builds the counter against a vector this test owns, for the reason

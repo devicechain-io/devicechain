@@ -266,7 +266,8 @@ CREATE TABLE "command-delivery".command_batches (
  cancelled_count integer,
  retry_of character varying(128),
  waiting integer,
- origin_class character varying(16)
+ origin_class character varying(16),
+ control_firing_evidence jsonb
 );
 CREATE TABLE "command-delivery".command_delivery_migrations (
  id character varying(255) NOT NULL

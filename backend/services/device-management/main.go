@@ -1698,6 +1698,9 @@ func beforeMicroserviceStopped(ctx context.Context) error {
 	// closes nothing, its terminate does. It runs whether or not Svc.Stop failed.
 	if Api != nil {
 		Api.StopControlObservation(ctx)
+		if closeErr := Api.CloseCommandEvidence(); closeErr != nil {
+			log.Warn().Err(closeErr).Msg("Closing the command evidence pools")
+		}
 		journalCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
 		defer cancel()
 		if journalErr := Api.ControlJournal.Close(journalCtx); journalErr != nil {
