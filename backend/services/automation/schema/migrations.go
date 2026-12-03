@@ -30,6 +30,8 @@ var MigrationChain = migrationreg.NewChain("automation",
 	NewBaselineSchema(),
 	NewIntentsSchema(),
 	NewIntentReconcileSchema(),
+	NewIntentStatusEpochSchema(),
+	NewShadowStorageSchema(),
 )
 
 // Migrations is the chain gormigrate runs: MigrationChain's frozen prefix, then every registered

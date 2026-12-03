@@ -645,7 +645,9 @@ var entities = []entity{
 		// placement writes (control_claims and control_claim_heads) each hold a row the drill
 		// watches across an upgrade: the placement writes the claim and the tenant's claim
 		// generation in one transaction. control_claim_events is not written by a placement;
-		// it is admission evidence, exempt in tablesweep.go. A hold records and refuses
+		// it is admission evidence, written asynchronously (flushed every 30s) when the device
+		// effects that follow are observed against a tenant holding a claim, and the table sweep's
+		// bounded re-ask waits for it. A hold records and refuses
 		// nothing in this release, so holding the device stops none of the drill's later
 		// writes. The probe's tenant administrator satisfies control:hold through its
 		// wildcard role and signs in directly as a person, which is what a hold requires.

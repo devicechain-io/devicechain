@@ -316,9 +316,9 @@ type Api struct {
 	// read; zero means the package constants. Tests shorten them.
 	controlEvidenceCallTimeout time.Duration
 	controlEvidenceBudget      time.Duration
-	// ControlEvidenceNeverHeldTTL is how long this replica remembers that a tenant had no claim
-	// head and stamps its confirmed devices ADMITTED at generation 0 without asking
-	// (control_evidence_never_held.go). Zero means the package default, which is what production
+	// ControlEvidenceNeverHeldTTL is the hard age limit for stamping ADMITTED at generation 0
+	// from cached proof that the tenant had no claim head. Refresh eligibility is spread across
+	// the last quarter of that window. Zero means the package default, which is what production
 	// runs; negative turns the short-circuit off, so that every question is asked. It is not a
 	// configuration key: the measurement harness and tests set it.
 	ControlEvidenceNeverHeldTTL time.Duration
@@ -604,7 +604,6 @@ func (api *Api) CreateCommand(ctx context.Context, request *CommandCreateRequest
 		ScopeAnchors: rdb.Anchors(anchors),
 		OriginClass:  originClassOf(class),
 	}
-	stampControlEvidence(created, evidence)
 	if request.DeliveryMode != nil {
 		created.DeliveryMode = sql.NullString{String: strings.TrimSpace(*request.DeliveryMode), Valid: true}
 	}
@@ -642,6 +641,7 @@ func (api *Api) CreateCommand(ctx context.Context, request *CommandCreateRequest
 		if !scope.IsScoped() {
 			insert = tx.Clauses(clause.OnConflict{DoNothing: true})
 		}
+		stampControlEvidence(created, evidence)
 		result := insert.Create(created)
 		if result.Error != nil {
 			return result.Error

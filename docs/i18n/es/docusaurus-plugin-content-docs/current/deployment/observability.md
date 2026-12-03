@@ -1406,18 +1406,17 @@ confirma, incluido el tiempo, hasta `projection.lingerMillis`, que espera a que 
 
 | Ajuste (configuración de `device-state`) | Valor por defecto | Qué hace |
 | --- | --- | --- |
-| `projection.writers` | `10` | Escritores en paralelo; cada uno ocupa una conexión a la base de datos mientras fusiona. Debe ser menor que `rdbConfiguration.maxOpenConnections` (20 si no se indica). |
+| `projection.writers` | `4` | Escritores en paralelo, cada uno con una conexión a la base de datos mientras fusiona. Debe ser menor que `rdbConfiguration.maxOpenConnections` (20 si no se indica). |
 | `projection.maxBatch` | `64` | Máximo de eventos fusionados en una transacción, de `1` a `64`. `1` desactiva los lotes. |
 | `projection.lingerMillis` | `10` | Cuánto espera un escritor a más eventos antes de fusionar un lote incompleto, hasta `1000`. Los escritores se turnan para recibir un lote, así que la espera llena un solo lote al ritmo total de la réplica. Un escritor que encuentra eventos esperando no espera. `0` fusiona lo que ya está esperando. |
 
-En una base de datos replicada, lo que sostiene el rendimiento son los lotes. Las fusiones de un
-mismo dispositivo se esperan entre sí, así que en una flota pequeña cuyos dispositivos envían por
-turnos, más escritores pueden significar más lotes esperando a los mismos dispositivos. En un
-clúster en la nube de tres nodos con unos 1700 a 1900 dispositivos, 5 escritores se quedaron atrás a
-partir de unos 6800 eventos por segundo. Los 10 escritores se eligieron en una ejecución que también
-aumentó la solicitud de CPU del servicio y `projection.maxBatch` a 64, así que no se separó la parte
-de cada cambio.
-El número de escritores por defecto es 10, la mitad del pool de conexiones por defecto, y
+Los lotes ayudan a sostener el rendimiento en una base de datos replicada. Las fusiones del mismo
+dispositivo compiten por el bloqueo de la misma fila. En pruebas de carga sostenida en un clúster
+en la nube, cuatro escritores por réplica mantuvieron el ritmo a 16 000 y 20 000 eventos por
+segundo. A ambos ritmos, con diez escritores se acumularon las esperas por bloqueos de fila y se
+desplomó el rendimiento. Mide el rendimiento y la latencia de la proyección con carga sostenida
+antes de subir `projection.writers` por encima de cuatro.
+
 `projection.maxBatch` es 64 por defecto, el mayor valor admitido. Cada lote se divide por inquilino
 antes de escribirse, así que con muchos inquilinos un lote de 32 escribe pocas filas por inquilino;
 un límite mayor permite que una cola acumulada o un `projection.lingerMillis` más largo llenen más
@@ -1758,6 +1757,7 @@ reconciliador o un planificador. Cada una exporta tres series con el nombre de s
 | event-processing | `detect_tick`, `rule_health_flush`, `rule_stat_sweep`, `shed_summary` |
 | lwm2m-ingest | `tenant_sweep` |
 | sparkplug-ingest | `presence_probe` |
+| automation | `intent_reconciler`, `intent_plan_prune` |
 
 Tres de ellas solo se ejecutan mientras algo las impulsa: `detect_tick` y `tenant_sweep` de
 lwm2m-ingest en la réplica que tiene el liderazgo, y `presence_probe` una vez por cada sesión
