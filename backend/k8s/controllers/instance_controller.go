@@ -5,14 +5,19 @@ package controllers
 
 import (
 	"context"
+	"maps"
 	"time"
 
 	appsv1 "k8s.io/api/apps/v1"
+	corev1 "k8s.io/api/core/v1"
 	apiequality "k8s.io/apimachinery/pkg/api/equality"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/client-go/util/retry"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
@@ -56,6 +61,8 @@ import (
 type InstanceReconciler struct {
 	client.Client
 	Scheme *runtime.Scheme
+	// APIReader bypasses the cache for both the status precondition and workload observations.
+	APIReader client.Reader
 	// Now is the clock; nil means time.Now. Tests set it to move time without waiting.
 	Now func() time.Time
 }
@@ -71,44 +78,63 @@ func (r *InstanceReconciler) now() time.Time {
 //+kubebuilder:rbac:groups=core.devicechain.io,resources=instances/status,verbs=get;update;patch
 //+kubebuilder:rbac:groups=core.devicechain.io,resources=instances/finalizers,verbs=update
 //+kubebuilder:rbac:groups=apps,resources=deployments,verbs=get;list;watch
+//+kubebuilder:rbac:groups=apps,resources=replicasets,verbs=list;watch
+//+kubebuilder:rbac:groups="",resources=pods,verbs=list;watch
 
 // Reconcile observes an Instance and writes its OBSERVED status.
 //
 // Nothing here changes a workload: they are rendered by Helm, and deleting the
-// Instance is ordinary resource lifecycle. The status is recomputed from scratch
-// on every pass, from the Deployments in the instance's namespace, so it is
-// correct after a missed event and needs no memory of the previous pass. The
-// write is skipped when nothing moved, which is what stops the status update's own
-// watch event from becoming a loop.
+// Instance is ordinary resource lifecycle. Each attempt reads the latest Instance
+// and observes its workloads. The primary watch filters status-only updates.
 //
-// 🔴 THE dcctl ANNOTATIONS ARE NOT READ HERE, WITH ONE EXCEPTION. Status is what the
-// operator saw; the phase annotation is what a dcctl run intended. Folding one into the
-// other would make the operator pretend to know something only the CLI does.
+// Status reflects the workloads the operator sees. The phase annotation tracks
+// the intent of a dcctl run.
 //
-// The exception is the published broker-certificate expiry dates
+// The operator reads the published broker-certificate expiry dates
 // (AnnotationBrokerCertificateNotAfter, AnnotationBrokerCANotAfter). The operator has no
 // access to Secrets, so the step that mints or renews the certificate publishes a
 // non-secret date and the operator compares it with its OWN clock; the condition it
-// writes is therefore an observation about time, not a copy of an assertion. Nothing
-// else is read from the annotations, the operator remains the only status writer, and
-// absent or unreadable dates are reported as Unknown rather than trusted.
+// writes is therefore an observation about time. The operator also reads the
+// published alert routing summary, which contains only receiver kinds.
 func (r *InstanceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
-	log := logf.FromContext(ctx)
+	var result ctrl.Result
+	err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
+		var err error
+		result, err = r.reconcileStatus(ctx, req)
+		return err
+	})
+	return result, client.IgnoreNotFound(err)
+}
 
-	instance := &corev1beta1.Instance{}
-	if err := r.Get(ctx, req.NamespacedName, instance); err != nil {
-		return ctrl.Result{}, client.IgnoreNotFound(err)
+func (r *InstanceReconciler) reconcileStatus(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
+	reader := r.APIReader
+	if reader == nil {
+		reader = r.Client
 	}
-
-	var deployments appsv1.DeploymentList
-	if err := r.List(ctx, &deployments,
-		client.InNamespace(corev1beta1.InstanceNamespace(instance.Name)),
-		client.MatchingLabels{instanceLabel: instance.Name}); err != nil {
+	instance := &corev1beta1.Instance{}
+	if err := reader.Get(ctx, req.NamespacedName, instance); err != nil {
 		return ctrl.Result{}, err
 	}
 
+	workloads := []client.ListOption{
+		client.InNamespace(corev1beta1.InstanceNamespace(instance.Name)),
+		client.MatchingLabels{instanceLabel: instance.Name},
+	}
+	var deployments appsv1.DeploymentList
+	var sets appsv1.ReplicaSetList
+	var pods corev1.PodList
+	for _, list := range []client.ObjectList{&deployments, &sets, &pods} {
+		if err := reader.List(ctx, list, workloads...); err != nil {
+			return ctrl.Result{}, err
+		}
+	}
+	if snapshotRegressed(instance.Status.Areas, deployments.Items) {
+		return ctrl.Result{RequeueAfter: time.Second}, nil
+	}
+
 	now := r.now()
-	desired := computeStatus(instance, deployments.Items, now)
+	versions := observedPodVersions(deployments.Items, sets.Items, pods.Items)
+	desired := computeStatus(instance, deployments.Items, versions, now)
 	// 🔴 TIME IS AN INPUT NO EVENT ANNOUNCES. A certificate crosses its warning window
 	// and then its expiry with nothing in the cluster changing, so every pass schedules
 	// its own next look (a published expiry is re-read at least hourly).
@@ -117,41 +143,97 @@ func (r *InstanceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 	if apiequality.Semantic.DeepEqual(instance.Status, desired) {
 		return result, nil
 	}
-	// A merge patch from the object as read, with no resourceVersion precondition.
-	// Status has one writer, and normally one process. The shipped manager runs one
-	// replica with --leader-elect and LeaderElectionReleaseOnCancel (config/manager/
-	// manager.yaml, internal/manageropts), so only the lease holder reconciles, and an
-	// ordinary rollout does not overlap: the outgoing pod stops its controllers and gives
-	// the lease up before the incoming one can take it. Two writers happen only when that
-	// handover is skipped: a leader that loses the lease without releasing it (a partition,
-	// an API server it cannot reach to renew) while its last pass is still running, a pod
-	// killed before it released (past its 10s termination grace, manager.yaml, which is
-	// shorter than the manager's own graceful-shutdown timeout), or a manager started
-	// without --leader-elect (`make run`) beside another. Each then computes status from
-	// its own cache and the patch replaces whole fields, so the LAST write wins: a pass
-	// from a stale cache can briefly publish an older observation, which the next
-	// reconcile corrects. A spec or annotation write by dcctl between the read and here
-	// must not fail the status write.
-	patch := client.MergeFrom(instance.DeepCopy())
+	if !apiequality.Semantic.DeepEqual(instance.Status.LastUpgrade, desired.LastUpgrade) {
+		// The lists above are separate API reads. Check the Deployment evidence
+		// again after reading the ReplicaSets and Pods before publishing an attempt.
+		var current appsv1.DeploymentList
+		if err := reader.List(ctx, &current, workloads...); err != nil {
+			return ctrl.Result{}, err
+		}
+		if !maps.Equal(deploymentResourceVersions(deployments.Items), deploymentResourceVersions(current.Items)) {
+			return ctrl.Result{RequeueAfter: time.Second}, nil
+		}
+	}
+	patch := client.MergeFromWithOptions(instance.DeepCopy(), client.MergeFromWithOptimisticLock{})
 	instance.Status = desired
 	if err := r.Status().Patch(ctx, instance, patch); err != nil {
-		return ctrl.Result{}, client.IgnoreNotFound(err)
+		return ctrl.Result{}, err
 	}
-	log.V(1).Info("Updated instance status", "instance", instance.Name)
+	logf.FromContext(ctx).V(1).Info("Updated instance status", "instance", instance.Name)
 	return result, nil
 }
 
-// deploymentToInstance maps a Deployment event to the Instance it belongs to, so
-// the status follows a rollout rather than waiting for the CR to change.
-func deploymentToInstance(_ context.Context, obj client.Object) []reconcile.Request {
-	d, ok := obj.(*appsv1.Deployment)
-	if !ok {
-		return nil
+func snapshotRegressed(areas []corev1beta1.AreaStatus, ds []appsv1.Deployment) bool {
+	prior := make(map[string]*corev1beta1.DeploymentRevision, len(areas))
+	for _, area := range areas {
+		prior[area.Name] = area.Deployment
 	}
-	if id := instanceForDeployment(d); id != "" {
+	for i := range ds {
+		d := &ds[i]
+		old := prior[d.Labels[areaLabel]]
+		if old == nil || string(d.UID) != old.UID {
+			continue
+		}
+		current := observedRevision(d)
+		if current.Generation < old.Generation ||
+			(current.Revision < old.Revision && (current.Revision > 0 || current.Generation == old.Generation)) {
+			return true
+		}
+	}
+	return false
+}
+
+func deploymentResourceVersions(ds []appsv1.Deployment) map[string]string {
+	versions := make(map[string]string, len(ds))
+	for _, d := range ds {
+		versions[string(d.UID)+"/"+d.Name] = d.ResourceVersion
+	}
+	return versions
+}
+
+// workloadToInstance maps child workload events to the Instance that owns them.
+func workloadToInstance(_ context.Context, obj client.Object) []reconcile.Request {
+	if id := instanceForWorkload(obj); id != "" {
 		return []reconcile.Request{{NamespacedName: client.ObjectKey{Name: id}}}
 	}
 	return nil
+}
+
+func instanceStatusPredicate() predicate.Predicate {
+	return predicate.Funcs{UpdateFunc: func(e event.UpdateEvent) bool {
+		if e.ObjectOld.GetGeneration() != e.ObjectNew.GetGeneration() {
+			return true
+		}
+		oldAnnotations, newAnnotations := e.ObjectOld.GetAnnotations(), e.ObjectNew.GetAnnotations()
+		for _, key := range []string{
+			corev1beta1.AnnotationBrokerCertificateNotAfter,
+			corev1beta1.AnnotationBrokerCANotAfter,
+			corev1beta1.AnnotationAlertRouting,
+		} {
+			old, oldOK := oldAnnotations[key]
+			current, currentOK := newAnnotations[key]
+			if old != current || oldOK != currentOK {
+				return true
+			}
+		}
+		return false
+	}}
+}
+
+func childWorkloadPredicate(reader client.Reader) predicate.Predicate {
+	return predicate.Funcs{UpdateFunc: func(e event.UpdateEvent) bool {
+		old, current := e.ObjectOld, e.ObjectNew
+		if old.GetUID() != current.GetUID() ||
+			old.GetLabels()[instanceLabel] != current.GetLabels()[instanceLabel] ||
+			old.GetLabels()[areaLabel] != current.GetLabels()[areaLabel] ||
+			!apiequality.Semantic.DeepEqual(metav1.GetControllerOf(old), metav1.GetControllerOf(current)) {
+			return true
+		}
+		if pod, ok := old.(*corev1.Pod); ok {
+			return !sameRunningContainers(reader, pod, current.(*corev1.Pod))
+		}
+		return false
+	}}
 }
 
 // SetupWithManager wires the controller to reconcile on Instance changes.
@@ -184,15 +266,18 @@ func deploymentToInstance(_ context.Context, obj client.Object) []reconcile.Requ
 // client, which has no RESTMapper, so a missing resource type comes back as a
 // plain 404 and NoMatch never arises there at all.)
 func (r *InstanceReconciler) SetupWithManager(mgr ctrl.Manager) error {
+	if r.APIReader == nil {
+		r.APIReader = mgr.GetAPIReader()
+	}
+	mapWorkload := handler.EnqueueRequestsFromMapFunc(workloadToInstance)
+	childPredicate := childWorkloadPredicate(mgr.GetCache())
 	return ctrl.NewControllerManagedBy(mgr).
-		For(&corev1beta1.Instance{}).
+		For(&corev1beta1.Instance{}, builder.WithPredicates(instanceStatusPredicate())).
 		// Deployments are a core API and always present, so watching them is safe where
 		// watching an optional CRD is not (above). Only an instance's own functional-area
 		// workloads can enqueue anything.
-		Watches(&appsv1.Deployment{}, handler.EnqueueRequestsFromMapFunc(deploymentToInstance),
-			builder.WithPredicates(predicate.NewPredicateFuncs(func(o client.Object) bool {
-				d, ok := o.(*appsv1.Deployment)
-				return ok && instanceForDeployment(d) != ""
-			}))).
+		Watches(&appsv1.Deployment{}, mapWorkload).
+		Watches(&appsv1.ReplicaSet{}, mapWorkload, builder.WithPredicates(childPredicate)).
+		Watches(&corev1.Pod{}, mapWorkload, builder.WithPredicates(childPredicate)).
 		Complete(r)
 }

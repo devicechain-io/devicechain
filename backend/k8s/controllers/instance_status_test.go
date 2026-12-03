@@ -6,6 +6,8 @@ package controllers_test
 import (
 	"context"
 	"path/filepath"
+	"slices"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -17,11 +19,13 @@ import (
 	"k8s.io/client-go/kubernetes/scheme"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	ctrlconfig "sigs.k8s.io/controller-runtime/pkg/config"
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 
 	dcv1beta1 "github.com/devicechain-io/dc-k8s/api/v1beta1"
 	"github.com/devicechain-io/dc-k8s/controllers"
+	"github.com/devicechain-io/dc-k8s/functionalarea"
 )
 
 // These drive the REAL reconciler, wired the way main.go wires it (including the
@@ -31,11 +35,13 @@ import (
 // stop half way, something a real cluster would not hold still for.
 
 type statusRig struct {
-	c client.Client
+	c          client.Client
+	reconciles *atomic.Uint64
 }
 
 func startStatusRig(t *testing.T) *statusRig {
 	t.Helper()
+	skipNameValidation := true
 	env := &envtest.Environment{
 		CRDDirectoryPaths:     []string{filepath.Join("..", "config", "crd", "bases")},
 		ErrorIfCRDPathMissing: true,
@@ -53,11 +59,22 @@ func startStatusRig(t *testing.T) *statusRig {
 		Scheme:  scheme.Scheme,
 		Metrics: metricsserver.Options{BindAddress: "0"},
 		Cache:   controllers.CacheOptions(),
+		// Every test starts its own manager in this one process; the controller name is a
+		// process-wide registry, so the second rig would otherwise be refused.
+		Controller: ctrlconfig.Controller{SkipNameValidation: &skipNameValidation},
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := (&controllers.InstanceReconciler{Client: mgr.GetClient(), Scheme: mgr.GetScheme()}).SetupWithManager(mgr); err != nil {
+	count := &atomic.Uint64{}
+	reconciler := &controllers.InstanceReconciler{
+		Client: mgr.GetClient(), Scheme: mgr.GetScheme(),
+		Now: func() time.Time {
+			count.Add(1)
+			return time.Now()
+		},
+	}
+	if err := reconciler.SetupWithManager(mgr); err != nil {
 		t.Fatal(err)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
@@ -69,10 +86,10 @@ func startStatusRig(t *testing.T) *statusRig {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return &statusRig{c: c}
+	return &statusRig{c: c, reconciles: count}
 }
 
-func (r *statusRig) instance(t *testing.T, name, version string) *dcv1beta1.Instance {
+func (r *statusRig) instance(t *testing.T, name, version string, activeAreas ...string) *dcv1beta1.Instance {
 	t.Helper()
 	inst := newInstance(name, func(i *dcv1beta1.Instance) { i.Spec.ImageVersion = version })
 	if err := r.c.Create(context.Background(), inst); err != nil {
@@ -83,6 +100,17 @@ func (r *statusRig) instance(t *testing.T, name, version string) *dcv1beta1.Inst
 		Labels: map[string]string{dcv1beta1.InstanceNamespaceLabel: name},
 	}}); err != nil {
 		t.Fatal(err)
+	}
+	if len(activeAreas) > 0 {
+		enabled, err := functionalarea.ResolveEnabled(inst.Spec.Profile, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, area := range enabled {
+			if name := string(area); !slices.Contains(activeAreas, name) {
+				r.settle(t, r.deployment(t, "dci-"+inst.Name, inst.Name, name, "reg/"+name+":"+version, 0), 0)
+			}
+		}
 	}
 	return inst
 }
@@ -104,7 +132,49 @@ func (r *statusRig) deployment(t *testing.T, ns, instance, area, image string, r
 	if err := r.c.Create(context.Background(), d); err != nil {
 		t.Fatal(err)
 	}
+	if replicas > 0 {
+		r.runningPod(t, d, "base", image)
+	}
 	return d
+}
+
+// Envtest has no Deployment controller or kubelet, so the fixture creates the
+// ownership chain and reports the primary container's state explicitly.
+func (r *statusRig) runningPod(t *testing.T, d *appsv1.Deployment, revision, image string) *corev1.Pod {
+	t.Helper()
+	ctx := context.Background()
+	rs := &appsv1.ReplicaSet{
+		ObjectMeta: metav1.ObjectMeta{
+			Name: d.Name + "-" + revision, Namespace: d.Namespace, Labels: d.Labels,
+			OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(d, appsv1.SchemeGroupVersion.WithKind("Deployment"))},
+		},
+		Spec: appsv1.ReplicaSetSpec{Selector: d.Spec.Selector, Template: *d.Spec.Template.DeepCopy()},
+	}
+	rs.Spec.Template.Spec.Containers[0].Image = image
+	if err := r.c.Create(ctx, rs); err != nil {
+		t.Fatal(err)
+	}
+	pod := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{
+			Name: rs.Name + "-pod", Namespace: rs.Namespace, Labels: rs.Labels,
+			OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(rs, appsv1.SchemeGroupVersion.WithKind("ReplicaSet"))},
+		},
+		Spec: *rs.Spec.Template.Spec.DeepCopy(),
+	}
+	if err := r.c.Create(ctx, pod); err != nil {
+		t.Fatal(err)
+	}
+	pod.Status = corev1.PodStatus{
+		Phase: corev1.PodRunning,
+		ContainerStatuses: []corev1.ContainerStatus{{
+			Name: pod.Spec.Containers[0].Name, Image: image, ImageID: image,
+			Ready: true, State: corev1.ContainerState{Running: &corev1.ContainerStateRunning{StartedAt: metav1.Now()}},
+		}},
+	}
+	if err := r.c.Status().Update(ctx, pod); err != nil {
+		t.Fatal(err)
+	}
+	return pod
 }
 
 // settle writes the status a Deployment controller would report once it converged:
@@ -155,6 +225,42 @@ func is(i *dcv1beta1.Instance, typ string, status metav1.ConditionStatus, reason
 	return c != nil && c.Status == status && c.Reason == reason
 }
 
+func areaStatus(i *dcv1beta1.Instance, name string) *dcv1beta1.AreaStatus {
+	for j := range i.Status.Areas {
+		if i.Status.Areas[j].Name == name {
+			return &i.Status.Areas[j]
+		}
+	}
+	return nil
+}
+
+func TestOperatorIgnoresStatusOnlyUpdates(t *testing.T) {
+	r := startStatusRig(t)
+	inst := r.instance(t, "status-watch", "1.12.0")
+	live := r.await(t, inst.Name, "first status write", func(i *dcv1beta1.Instance) bool {
+		return len(i.Status.Conditions) > 0
+	})
+	before := r.reconciles.Load()
+	live.Status.ObservedGeneration = 0
+	if err := r.c.Status().Update(context.Background(), live); err != nil {
+		t.Fatal(err)
+	}
+	// An annotation accepted by the same watch is the positive control. Waiting
+	// for its observed status proves the controller processed the later event.
+	live.Annotations = map[string]string{dcv1beta1.AnnotationBrokerCertificateNotAfter: time.Now().Add(365 * 24 * time.Hour).UTC().Format(time.RFC3339)}
+	// Give an unfiltered watch time to consume the status event before publishing the date.
+	time.Sleep(500 * time.Millisecond)
+	if got := r.reconciles.Load(); before != 1 || got != before {
+		t.Fatalf("status-only updates caused extra reconciles: initial %d, after external status write %d", before, got)
+	}
+	if err := r.c.Update(context.Background(), live); err != nil {
+		t.Fatal(err)
+	}
+	r.await(t, inst.Name, "certificate publication", func(i *dcv1beta1.Instance) bool {
+		return is(i, dcv1beta1.ConditionBrokerCertificateValid, metav1.ConditionTrue, dcv1beta1.ReasonCertificateValid)
+	})
+}
+
 func TestOperatorWritesObservedStatus(t *testing.T) {
 	r := startStatusRig(t)
 	const (
@@ -181,7 +287,7 @@ func TestOperatorWritesObservedStatus(t *testing.T) {
 	})
 
 	t.Run("conditions follow the Deployments through unavailable, degraded, ready and back", func(t *testing.T) {
-		r.instance(t, "follow", "1.0.0")
+		r.instance(t, "follow", "1.0.0", "device-management", "event-management")
 		a := r.deployment(t, "dci-follow", "follow", "device-management", "reg/device-management:1.0.0", 2)
 		b := r.deployment(t, "dci-follow", "follow", "event-management", "reg/event-management:1.0.0", 1)
 
@@ -208,9 +314,9 @@ func TestOperatorWritesObservedStatus(t *testing.T) {
 		if got.Status.Version.Running != "1.0.0" {
 			t.Errorf("running = %q, want 1.0.0", got.Status.Version.Running)
 		}
-		if len(got.Status.Areas) != 2 || got.Status.Areas[0].Name != "device-management" ||
-			got.Status.Areas[0].DesiredReplicas != 2 || got.Status.Areas[0].ReadyReplicas != 2 ||
-			got.Status.Areas[0].UpdatedReplicas != 2 || got.Status.Areas[0].Image != "reg/device-management:1.0.0" {
+		if a := areaStatus(got, "device-management"); a == nil ||
+			a.DesiredReplicas != 2 || a.ReadyReplicas != 2 ||
+			a.UpdatedReplicas != 2 || a.Image != "reg/device-management:1.0.0" {
 			t.Errorf("areas = %+v", got.Status.Areas)
 		}
 
@@ -223,7 +329,7 @@ func TestOperatorWritesObservedStatus(t *testing.T) {
 	})
 
 	t.Run("a half-finished rollout is not complete even though every pod is available", func(t *testing.T) {
-		r.instance(t, "rollout", "1.0.1")
+		r.instance(t, "rollout", "1.0.1", "device-state")
 		d := r.deployment(t, "dci-rollout", "rollout", "device-state", "reg/device-state:1.0.0", 2)
 		r.settle(t, d, 2)
 		// Requested 1.0.1 but running 1.0.0: converged, wrong version.
@@ -241,6 +347,7 @@ func TestOperatorWritesObservedStatus(t *testing.T) {
 		if err := r.c.Update(context.Background(), d); err != nil {
 			t.Fatal(err)
 		}
+		r.runningPod(t, d, "next", "reg/device-state:1.0.1")
 		r.report(t, d, func(s *appsv1.DeploymentStatus, want int32) {
 			s.Replicas, s.UpdatedReplicas, s.ReadyReplicas, s.AvailableReplicas = 3, 1, 2, 2
 		})
@@ -249,7 +356,8 @@ func TestOperatorWritesObservedStatus(t *testing.T) {
 		// "in progress" because its generation is unobserved, and a wait that accepts
 		// that moment passes against an implementation that ignores the replica counts.
 		got := r.await(t, "rollout", "RolloutInProgress with one pod updated", func(i *dcv1beta1.Instance) bool {
-			return len(i.Status.Areas) == 1 && i.Status.Areas[0].UpdatedReplicas == 1 &&
+			a := areaStatus(i, "device-state")
+			return a != nil && a.UpdatedReplicas == 1 && i.Status.Version.Running == dcv1beta1.VersionMixed &&
 				is(i, dcv1beta1.ConditionRolloutComplete, F, dcv1beta1.ReasonRolloutInProgress)
 		})
 		if !is(got, dcv1beta1.ConditionWorkloadsAvailable, T, dcv1beta1.ReasonAllAreasAvailable) {
@@ -259,9 +367,15 @@ func TestOperatorWritesObservedStatus(t *testing.T) {
 			t.Errorf("Ready = %+v, want False/RolloutInProgress", cond(got, dcv1beta1.ConditionReady))
 		}
 
+		old := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: d.Name + "-base-pod", Namespace: d.Namespace}}
+		if err := r.c.Delete(context.Background(), old, client.GracePeriodSeconds(0)); err != nil {
+			t.Fatal(err)
+		}
+		r.runningPod(t, d, "next-second", "reg/device-state:1.0.1")
 		r.settle(t, d, 2)
 		r.await(t, "rollout", "Ready on the requested version", func(i *dcv1beta1.Instance) bool {
-			return is(i, dcv1beta1.ConditionReady, T, dcv1beta1.ReasonReady) && i.Status.Version.Running == "1.0.1"
+			return is(i, dcv1beta1.ConditionReady, T, dcv1beta1.ReasonReady) && i.Status.Version.Running == "1.0.1" &&
+				i.Status.LastUpgrade != nil && i.Status.LastUpgrade.Result == "Succeeded"
 		})
 	})
 
@@ -281,7 +395,7 @@ func TestOperatorWritesObservedStatus(t *testing.T) {
 	})
 
 	t.Run("observedGeneration tracks the spec", func(t *testing.T) {
-		r.instance(t, "gen", "1.0.0")
+		r.instance(t, "gen", "1.0.0", "device-state")
 		d := r.deployment(t, "dci-gen", "gen", "device-state", "reg/device-state:1.0.0", 1)
 		r.settle(t, d, 1)
 		r.await(t, "gen", "Ready", func(i *dcv1beta1.Instance) bool { return is(i, dcv1beta1.ConditionReady, T, dcv1beta1.ReasonReady) })
@@ -312,7 +426,7 @@ func TestOperatorWritesObservedStatus(t *testing.T) {
 	})
 
 	t.Run("dcctl's annotations never change a condition", func(t *testing.T) {
-		r.instance(t, "annot", "1.0.0")
+		r.instance(t, "annot", "1.0.0", "device-state")
 		d := r.deployment(t, "dci-annot", "annot", "device-state", "reg/device-state:1.0.0", 1)
 		r.settle(t, d, 1)
 		first := r.await(t, "annot", "Ready", func(i *dcv1beta1.Instance) bool { return is(i, dcv1beta1.ConditionReady, T, dcv1beta1.ReasonReady) })
@@ -343,7 +457,7 @@ func TestOperatorWritesObservedStatus(t *testing.T) {
 	})
 
 	t.Run("the broker certificate's condition follows the clock with no event to announce it", func(t *testing.T) {
-		inst := r.instance(t, "cert", "1.0.0")
+		inst := r.instance(t, "cert", "1.0.0", "device-state")
 		d := r.deployment(t, "dci-cert", "cert", "device-state", "reg/device-state:1.0.0", 1)
 		r.settle(t, d, 1)
 
@@ -410,7 +524,10 @@ func TestOperatorWritesObservedStatus(t *testing.T) {
 		r.settle(t, d, 1)
 		time.Sleep(500 * time.Millisecond)
 		got := r.await(t, "stray", "status", func(i *dcv1beta1.Instance) bool { return len(i.Status.Conditions) > 0 })
-		if !is(got, dcv1beta1.ConditionReady, F, dcv1beta1.ReasonNoWorkloads) || len(got.Status.Areas) != 0 {
+		catalog, _ := functionalarea.ResolveEnabled(string(functionalarea.ProfileFull), nil)
+		row := areaStatus(got, "device-state")
+		if !is(got, dcv1beta1.ConditionReady, F, dcv1beta1.ReasonNoWorkloads) ||
+			len(got.Status.Areas) != len(catalog) || row == nil || row.Present == nil || *row.Present {
 			t.Errorf("a stray Deployment moved the status: %+v", got.Status)
 		}
 	})
