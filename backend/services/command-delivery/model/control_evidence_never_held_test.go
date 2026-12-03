@@ -183,9 +183,20 @@ func TestNeverHeldDiscoveryWaiterRetriesAfterLeaderDeadline(t *testing.T) {
 		defer cancelLeader()
 		waiter, cancelWaiter := context.WithTimeout(tenant, 2*time.Second)
 		defer cancelWaiter()
+		// The waiter's retry calls the reader from its own goroutine after the test
+		// goroutine has read asked, so asked is guarded: the race detector flags the
+		// unordered read and write even though synctest serialises them in time.
+		var askedMu sync.Mutex
 		var asked []string
+		askedSoFar := func() []string {
+			askedMu.Lock()
+			defer askedMu.Unlock()
+			return append([]string(nil), asked...)
+		}
 		api.ControlEvidence = readerFunc(func(ctx context.Context, devices []string) (ControlEvidenceAnswer, error) {
+			askedMu.Lock()
 			asked = append(asked, devices[0])
+			askedMu.Unlock()
 			select {
 			case <-ctx.Done():
 				return ControlEvidenceAnswer{}, ctx.Err()
@@ -202,10 +213,10 @@ func TestNeverHeldDiscoveryWaiterRetriesAfterLeaderDeadline(t *testing.T) {
 		waiterResult := make(chan map[string]ControlEvidence, 1)
 		go func() { waiterResult <- read(waiter, "waiter") }()
 		synctest.Wait()
-		require.Equal(t, []string{"leader"}, asked, "waiter did not join discovery")
+		require.Equal(t, []string{"leader"}, askedSoFar(), "waiter did not join discovery")
 		require.Empty(t, <-leaderResult)
 		require.Equal(t, map[string]ControlEvidence{"waiter": neverHeldEvidence}, <-waiterResult)
-		require.Equal(t, []string{"leader", "waiter"}, asked)
+		require.Equal(t, []string{"leader", "waiter"}, askedSoFar())
 	})
 }
 
@@ -610,9 +621,19 @@ func TestNeverHeldExpiredRefreshKeepsNewerForegroundProof(t *testing.T) {
 		finish := sync.OnceFunc(func() { close(release) })
 		defer finish()
 		timedOut := make(chan error, 1)
+		// The background refresh calls the reader from its own goroutine, so asked is
+		// guarded for the same reason as in TestNeverHeldDiscoveryWaiterRetriesAfterLeaderDeadline.
+		var askedMu sync.Mutex
 		var asked []string
+		askedSoFar := func() []string {
+			askedMu.Lock()
+			defer askedMu.Unlock()
+			return append([]string(nil), asked...)
+		}
 		api.ControlEvidence = readerFunc(func(ctx context.Context, devices []string) (ControlEvidenceAnswer, error) {
+			askedMu.Lock()
 			asked = append(asked, devices[0])
+			askedMu.Unlock()
 			if devices[0] == "refresh" {
 				<-ctx.Done()
 				timedOut <- ctx.Err()
@@ -637,7 +658,7 @@ func TestNeverHeldExpiredRefreshKeepsNewerForegroundProof(t *testing.T) {
 		require.Equal(t, neverHeldEvidence, read("fresh").devices["fresh"])
 		pending := read("pending")
 		require.Contains(t, pending.cached, "pending")
-		require.Equal(t, []string{"warm", "refresh", "fresh"}, asked)
+		require.Equal(t, []string{"warm", "refresh", "fresh"}, askedSoFar())
 
 		finish()
 		synctest.Wait()
@@ -645,7 +666,7 @@ func TestNeverHeldExpiredRefreshKeepsNewerForegroundProof(t *testing.T) {
 		stampControlEvidence(cmd, pending)
 		requireEvidence(t, cmd, "ADMITTED", 0)
 		require.Contains(t, read("later").cached, "later")
-		require.Equal(t, []string{"warm", "refresh", "fresh"}, asked)
+		require.Equal(t, []string{"warm", "refresh", "fresh"}, askedSoFar())
 	})
 }
 
