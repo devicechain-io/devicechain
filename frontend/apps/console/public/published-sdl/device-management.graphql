@@ -3835,6 +3835,23 @@ type DeviceCredentialSearchResults {
     pagination: SearchResultsPagination!
 }
 
+"""A certificate replacement pinned on an existing device."""
+type DeviceCertificateRenewal {
+    """Cursor for reading older renewals."""
+    id: ID!
+    predecessorToken: String!
+    replacementToken: String!
+    predecessorFingerprint: String!
+    replacementFingerprint: String!
+    predecessorExpiresAt: String!
+    createdAt: String!
+    firstUsedAt: String
+    """When the predecessor's credential was retired."""
+    retiredAt: String
+    """When this unused replacement was removed."""
+    supersededAt: String
+}
+
 """
 One append-only record of a physical unit swap: the failed hardware was retired and a new unit bound
 to the same logical device identity, so the device's events, alarms, relationships, group membership
@@ -4141,6 +4158,12 @@ type ProvisioningProfile implements Model & TokenReference & NamedEntity & Metad
     profile that authenticates by secret. A certificate profile has no provision secret.
     """
     trustAnchor: DeviceTrustAnchor
+    """Whether this certificate profile allows in-place renewal."""
+    x509RenewalEnabled: Boolean!
+    """Seconds after expiry during which a predecessor may authorize renewal."""
+    x509RenewalGraceSeconds: Int!
+    """Whether the first successful grant retires the predecessor before its expiry."""
+    x509RetireOnFirstUse: Boolean!
 }
 
 """
@@ -4207,6 +4230,12 @@ input ProvisioningProfileCreateRequest {
     token is left empty.
     """
     trustAnchorToken: String
+    """Certificate renewal opt-in. Defaults to false."""
+    x509RenewalEnabled: Boolean
+    """Certificate renewal grace in seconds. Defaults to zero and accepts up to 604800."""
+    x509RenewalGraceSeconds: Int
+    """Retire the predecessor at first use of its replacement. Defaults to false, keeping it until expiry."""
+    x509RetireOnFirstUse: Boolean
 }
 
 """
@@ -4259,6 +4288,12 @@ input ProvisioningProfileUpdateRequest {
     an anchor on a profile that authenticates by secret.
     """
     trustAnchorToken: String
+    """Enable or disable certificate renewal. Omit to keep the value."""
+    x509RenewalEnabled: Boolean
+    """Certificate renewal grace in seconds, from 0 to 604800. Omit to keep the value."""
+    x509RenewalGraceSeconds: Int
+    """Use first-grant retirement for future renewals. Omit to keep the value."""
+    x509RetireOnFirstUse: Boolean
 }
 
 """Criteria for listing provisioning profiles. Every facet is optional and they AND together."""
@@ -7959,6 +7994,14 @@ type Query {
         """The facets the listed device credentials must match, and the page to return."""
         criteria: DeviceCredentialSearchCriteria!
     ): DeviceCredentialSearchResults!
+    """A device's certificate renewals, newest first. Requires device:write."""
+    deviceCertificateRenewals(
+        deviceToken: String!
+        """Exclusive cursor returned by a previous page."""
+        beforeId: ID
+        """Defaults to 100 and is capped at 1000."""
+        pageSize: Int
+    ): [DeviceCertificateRenewal!]!
     """
     Lists device replacement records, newest first, optionally narrowed to one device. There is no
     by-id or by-token query: a replacement is never addressed on its own, only read as part of a
