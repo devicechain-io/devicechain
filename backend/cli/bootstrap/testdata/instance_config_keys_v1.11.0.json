@@ -58,7 +58,8 @@
           },
           "GraphQL": {
             "fields": {
-              "MaxSubscriptionMessageBytes": {}
+              "MaxSubscriptionMessageBytes": {},
+              "MaxSubscriptionsPerTenant": {}
             }
           },
           "Http": {
