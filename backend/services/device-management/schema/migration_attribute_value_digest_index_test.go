@@ -5,9 +5,11 @@ package schema
 
 import (
 	"errors"
+	"slices"
 	"testing"
 
 	"github.com/devicechain-io/dc-microservice/rdb/sqlitetest"
+	gormigrate "github.com/go-gormigrate/gormigrate/v2"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 )
@@ -20,7 +22,9 @@ func (digestPostgresDialect) Name() string { return "postgres" }
 
 func TestAttributeValueDigestMigrationExpandAndReplay(t *testing.T) {
 	migration := NewAttributeValueDigestIndexSchema()
-	require.Equal(t, migration.ID, Migrations[len(Migrations)-1].ID, "append after main's newest migration")
+	index := slices.IndexFunc(Migrations, func(m *gormigrate.Migration) bool { return m.ID == migration.ID })
+	require.Positive(t, index, "the digest migration must follow the existing chain")
+	require.Equal(t, NewFleetTargetSnapshotsSchema().ID, Migrations[index-1].ID, "the digest migration follows fleet target snapshots")
 	require.Greater(t, migration.ID, "20270104120000")
 	want := []string{
 		`CREATE INDEX IF NOT EXISTS ix_entity_attributes_facet_digest ON "device-management".entity_attributes (tenant_id, entity_type, scope, attr_key, (md5(value)::uuid), entity_id) WHERE deleted_at IS NULL;`,

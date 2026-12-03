@@ -13,6 +13,7 @@ import (
 	"github.com/rs/zerolog/log"
 
 	"github.com/devicechain-io/dc-microservice/control"
+	"github.com/devicechain-io/dc-microservice/controljournal"
 	"github.com/devicechain-io/dc-microservice/core"
 )
 
@@ -192,6 +193,9 @@ type ControlEvidenceAnswer struct {
 	Evidence map[string]ControlEvidence
 	// Unavailable counts the devices that were asked about and could not be judged.
 	Unavailable int
+	// Decisions holds typed evidence from readers that can supply it, including
+	// failure reasons for individual devices.
+	Decisions map[string]control.Decision
 }
 
 // ControlEvidenceReader asks device-management what control admission would say about one effect
@@ -226,7 +230,11 @@ const (
 // asked about (control_evidence_never_held.go); a caller that cannot say so passes false and
 // every chunk is asked.
 func (api *Api) controlEvidenceFor(ctx context.Context, path string, deviceTokens []string, pointKey string,
-	effect ControlEffect, confirmed bool) map[string]ControlEvidence {
+	effect ControlEffect, confirmed bool, receipt ...*enqueueControlReceipt) map[string]ControlEvidence {
+	var audit *enqueueControlReceipt
+	if len(receipt) > 0 {
+		audit = receipt[0]
+	}
 	if api.ControlEvidence == nil || len(deviceTokens) == 0 {
 		return nil
 	}
@@ -241,12 +249,14 @@ func (api *Api) controlEvidenceFor(ctx context.Context, path string, deviceToken
 		// Before the allowance: stamping from memory takes no time from anybody, so a caller
 		// with too little left to be asked for is still served.
 		api.ControlEvidenceMetrics.record(path, evidenceShortCircuit, len(distinct))
+		audit.cacheHit(distinct)
 		return neverHeldEvidenceFor(distinct, nil)
 	}
 	allowance, shared, ask := api.evidenceAllowance(ctx)
 	if !ask {
 		// No time the enqueue can spare: every device is recorded without evidence, unasked.
 		api.ControlEvidenceMetrics.record(path, evidenceUnavailable, len(distinct))
+		audit.unknown(distinct, control.UnknownDecision(control.ReasonBudgetExhausted), 0)
 		return nil
 	}
 	// A context of the read's own, derived from the caller's so that it ends with the request,
@@ -268,11 +278,14 @@ func (api *Api) controlEvidenceFor(ctx context.Context, path string, deviceToken
 		// tenant never held a claim.
 		if skippable && start > 0 && api.neverHeld.holds(tenant, api.evidenceNow()) {
 			neverHeldEvidenceFor(chunk, evidence)
+			audit.cacheHit(chunk)
 			shortCircuited += len(chunk)
 			continue
 		}
 		sent := api.evidenceNow()
+		exhausted := budget.Err() != nil
 		answer, err := api.readControlEvidenceChunk(budget, chunk, pointKey, effect)
+		duration := api.evidenceNow().Sub(sent)
 		if err != nil {
 			// No answer is never "no claim": whatever was remembered about the tenant goes.
 			if remembering {
@@ -281,6 +294,11 @@ func (api *Api) controlEvidenceFor(ctx context.Context, path string, deviceToken
 			log.Debug().Err(err).Str("path", path).Int("devices", len(chunk)).
 				Msg("Control-admission evidence could not be read; the commands are recorded without it.")
 			unavailable += len(chunk)
+			decision := controljournal.ClaimReadFailure(err)
+			if exhausted {
+				decision = control.UnknownDecision(control.ReasonBudgetExhausted)
+			}
+			audit.unknown(chunk, decision, duration)
 			continue
 		}
 		// Learned from any real answer, confirmed devices or not, and measured from when the
@@ -295,6 +313,7 @@ func (api *Api) controlEvidenceFor(ctx context.Context, path string, deviceToken
 		judged := 0
 		for _, device := range chunk {
 			found, ok := answer.Evidence[device]
+			audit.record(device, answer.Decisions[device], found, duration)
 			if !ok {
 				continue
 			}

@@ -1442,3 +1442,17 @@ More than a quarter of device update reports are being refused by the state mach
 Group rollouts are failing to advance
 
 **Qué significa y qué hacer.** The rollout driver has been failing steps for at least 15 minutes and leaving them for the next pass, so group rollouts are not dispatching to new devices even though they read as running. The causes are a database error during a step, an unreadable compatible-profiles document on the artifact, or device-management being unreachable or not configured for update-management. The stage label of the counter tells a failed step from a failed query for the running rollouts. The update-management log names the failing step.
+
+## Admisión de control {#control-admission}
+
+### ControlAdmissionEvidenceUnavailable
+
+Fallaron repetidamente las lecturas de reclamaciones o de modo. Para `result="UNKNOWN"`, desglosa `control_admission_decisions_total` por `stage` y `reason`. Si aumenta el contador de errores de lectura de modo, comprueba que ambas bases de datos hayan completado sus migraciones. Para `TIMEOUT` o `CLAIM_STORE_UNAVAILABLE`, revisa la disponibilidad de la gestión de dispositivos y la latencia de las consultas.
+
+### ControlAdmissionAuditDropped
+
+El proceso de evidencias perdió entradas del registro. Desglosa `control_admission_audit_dropped_total` por `stage` y `reason`. Para `write_failed`, revisa los errores de la base de datos. Para `queue_full`, revisa el volumen de observaciones. Para `shutdown`, revisa las réplicas que se están deteniendo.
+
+### ControlAdmissionUnexpectedEnforcement
+
+El adaptador en modo sombra devolvió una acción inesperada. Identifica el área y la compilación que emitieron el contador y consulta el resultado real y la acción aplicada en el registro.

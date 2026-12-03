@@ -20,6 +20,7 @@ import (
 	"github.com/devicechain-io/dc-device-management/schema"
 	"github.com/devicechain-io/dc-microservice/auth"
 	mscfg "github.com/devicechain-io/dc-microservice/config"
+	"github.com/devicechain-io/dc-microservice/controljournal"
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/credential"
 	"github.com/devicechain-io/dc-microservice/deadletter"
@@ -1240,6 +1241,7 @@ func afterMicroserviceInitialized(ctx context.Context) error {
 			if err != nil {
 				return err
 			}
+			Api.ControlJournal = controljournal.New(Microservice, RdbManager, controljournal.StageAttributeObservation, controljournal.PolicySourceFromPeers(servicePeers))
 			if err = initAgentEffectsDrain(); err != nil {
 				return err
 			}
@@ -1696,6 +1698,11 @@ func beforeMicroserviceStopped(ctx context.Context) error {
 	// closes nothing, its terminate does. It runs whether or not Svc.Stop failed.
 	if Api != nil {
 		Api.StopControlObservation(ctx)
+		journalCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+		defer cancel()
+		if journalErr := Api.ControlJournal.Close(journalCtx); journalErr != nil {
+			log.Warn().Err(journalErr).Msg("Control admission journal drain ended")
+		}
 	}
 	// Keep placement available to publishes until the service's managers finish stopping.
 	if stopStreamSharding != nil {

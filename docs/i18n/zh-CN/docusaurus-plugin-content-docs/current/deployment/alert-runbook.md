@@ -1442,3 +1442,17 @@ More than a quarter of device update reports are being refused by the state mach
 Group rollouts are failing to advance
 
 **含义与处理方式.** The rollout driver has been failing steps for at least 15 minutes and leaving them for the next pass, so group rollouts are not dispatching to new devices even though they read as running. The causes are a database error during a step, an unreadable compatible-profiles document on the artifact, or device-management being unreachable or not configured for update-management. The stage label of the counter tells a failed step from a failed query for the running rollouts. The update-management log names the failing step.
+
+## 控制准入 {#control-admission}
+
+### ControlAdmissionEvidenceUnavailable
+
+读取控制声明或租户模式持续失败。按 `stage` 和 `reason` 查看 `control_admission_decisions_total` 中的 `result="UNKNOWN"`。如果模式读取错误持续增加，检查两个功能区的数据库迁移是否完成。如果原因是 `TIMEOUT` 或 `CLAIM_STORE_UNAVAILABLE`，检查设备管理服务的可用性和数据库查询延迟。
+
+### ControlAdmissionAuditDropped
+
+证据处理进程丢失了日志条目。按 `stage` 和 `reason` 查看 `control_admission_audit_dropped_total`。`write_failed` 对应数据库写入失败，`queue_full` 对应观察量过高，`shutdown` 对应副本停止期间的丢失。
+
+### ControlAdmissionUnexpectedEnforcement
+
+影子模式适配器返回了意外动作。确认哪个功能区及构建版本增加了计数器，并查看对应日志条目的实际结果和应用动作。

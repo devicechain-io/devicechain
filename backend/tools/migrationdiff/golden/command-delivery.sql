@@ -32,6 +32,10 @@ ALTER TABLE ONLY "command-delivery".command_delivery_migrations
 ALTER TABLE ONLY "command-delivery".commands
  ADD CONSTRAINT commands_pkey PRIMARY KEY (id);
 ALTER TABLE ONLY "command-delivery".commands ALTER COLUMN id SET DEFAULT nextval('"command-delivery".commands_id_seq'::regclass);
+ALTER TABLE ONLY "command-delivery".control_admission_journal
+ ADD CONSTRAINT control_admission_journal_pkey PRIMARY KEY (tenant_id, stage, effect_id, attempt, point);
+ALTER TABLE ONLY "command-delivery".control_admission_policies
+ ADD CONSTRAINT control_admission_policies_pkey PRIMARY KEY (tenant_id);
 ALTER TABLE ONLY "command-delivery".device_gate_syncs
  ADD CONSTRAINT device_gate_syncs_pkey PRIMARY KEY (id);
 ALTER TABLE ONLY "command-delivery".device_gate_syncs ALTER COLUMN id SET DEFAULT nextval('"command-delivery".device_gate_syncs_id_seq'::regclass);
@@ -310,6 +314,39 @@ CREATE TABLE "command-delivery".commands (
  origin_class character varying(16),
  control_would_refuse character varying(32),
  control_generation bigint
+);
+CREATE TABLE "command-delivery".control_admission_journal (
+ tenant_id character varying(128) NOT NULL,
+ stage character varying(32) NOT NULL,
+ effect_id character varying(256) NOT NULL,
+ attempt bigint NOT NULL,
+ point character varying(256) NOT NULL,
+ device character varying(128) NOT NULL,
+ class character varying(32) NOT NULL,
+ kind character varying(16) NOT NULL,
+ writer text NOT NULL,
+ result character varying(32) NOT NULL,
+ reason character varying(32) NOT NULL,
+ claim_token character varying(128) NOT NULL,
+ observed_at timestamp with time zone,
+ valid_until timestamp with time zone,
+ generation bigint,
+ generation_from character varying(32) NOT NULL,
+ mode character varying(16) NOT NULL,
+ policy_revision bigint NOT NULL,
+ action character varying(16) NOT NULL,
+ baseline character varying(32) NOT NULL,
+ baseline_reason text NOT NULL
+);
+CREATE TABLE "command-delivery".control_admission_policies (
+ tenant_id character varying(128) NOT NULL,
+ requested character varying(16) NOT NULL,
+ effective character varying(16) NOT NULL,
+ revision bigint NOT NULL,
+ synced_at timestamp with time zone,
+ CONSTRAINT control_admission_policies_effective_check CHECK (((effective)::text = 'SHADOW'::text)),
+ CONSTRAINT control_admission_policies_requested_check CHECK (((requested)::text = ANY ((ARRAY['INHERIT'::character varying, 'SHADOW'::character varying])::text[]))),
+ CONSTRAINT control_admission_policies_revision_check CHECK ((revision >= 0))
 );
 CREATE TABLE "command-delivery".device_gate_syncs (
  id bigint NOT NULL,

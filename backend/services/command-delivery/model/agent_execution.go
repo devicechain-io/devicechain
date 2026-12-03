@@ -96,8 +96,10 @@ func (api *Api) executeCommandProposalAttempt(ctx context.Context, a actiongate.
 	// approver whose token this request carries. It returns no error and decides nothing. The
 	// enqueue validator does not run on this path, so the question is always asked.
 	const proposalClass = control.ClassOptimization
+	effect := ControlEffect{Class: proposalClass, Kind: control.KindDirect, Writer: principalWriter(p.ProposerSub)}
+	receipt := api.controlEnqueueReceipt(effect)
 	evidence := api.controlEvidenceFor(ctx, evidencePathProposal, []string{f.Intent.DeviceToken}, f.Intent.Command,
-		ControlEffect{Class: proposalClass, Kind: control.KindDirect, Writer: principalWriter(p.ProposerSub)}, false)
+		effect, false, receipt)
 	attrCtx := rdb.WithAgentAttribution(ctx, rdb.AgentAttribution{ClientID: p.ProposerClient, OnBehalfOf: p.ProposerSub, Proposal: p.Token})
 	tenant, err := requireProposalTenant(ctx)
 	if err != nil {
@@ -268,6 +270,7 @@ func (api *Api) executeCommandProposalAttempt(ctx context.Context, a actiongate.
 	// Only the successful OUTER COMMIT permits a dispatch hint. Never nudge on
 	// rollback, token collision, refusal, or a lost/ambiguous COMMIT response.
 	api.nudgeDispatch(ctx, created)
+	api.journalCommandEnqueue(ctx, receipt, created.Token, created.DeviceToken, created.Name)
 	return api.AgentProposalByToken(ctx, p.Token, nil)
 }
 

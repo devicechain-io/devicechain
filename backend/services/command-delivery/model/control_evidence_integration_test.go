@@ -13,12 +13,52 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 
 	"github.com/devicechain-io/dc-microservice/control"
+	"github.com/devicechain-io/dc-microservice/controljournal"
 	"github.com/devicechain-io/dc-microservice/core"
+	"github.com/devicechain-io/dc-microservice/tenantpurge"
 )
+
+func TestControlJournalReplayAndPurgeOnPostgres(t *testing.T) {
+	api := newPostgresApi(t)
+	ctx := core.WithSystemContext(context.Background())
+	db := api.RDB.DB(ctx)
+	migration := NewControlJournalSchema()
+	require.NoError(t, migration.Rollback(db))
+	// Recreate the first table only, as if the process stopped after its first DDL.
+	require.NoError(t, db.Exec(commandControlPolicyDDL).Error)
+	require.NoError(t, migration.Migrate(db))
+	require.NoError(t, migration.Migrate(db))
+
+	for _, tenant := range []string{"purged-claim-journal", "remaining-claim-journal"} {
+		require.NoError(t, api.RDB.DB(core.WithTenant(context.Background(), tenant)).Create(&controljournal.Policy{
+			TenantId: tenant, Requested: control.ModeInherit, Effective: control.ModeShadow, Revision: 1,
+		}).Error)
+		require.NoError(t, api.RDB.DB(core.WithTenant(context.Background(), tenant)).Create(&controljournal.Row{
+			TenantId: tenant, Stage: controljournal.StageCommandEnqueue, EffectID: "same-command",
+			Decision: controljournal.ClaimReadFailure(context.DeadlineExceeded), Baseline: controljournal.BaselineCommitted,
+			Action: control.ActionContinue, Mode: control.ModeShadow,
+		}).Error)
+	}
+	require.Error(t, db.Exec(`UPDATE "command-delivery".control_admission_policies SET effective = 'ENFORCE'`).Error)
+	plan, err := tenantpurge.Classify(ctx, db)
+	require.NoError(t, err)
+	_, err = tenantpurge.Sweep(ctx, db, plan, "purged-claim-journal", time.Now().UTC(), nil)
+	require.NoError(t, err)
+	var rows []controljournal.Row
+	require.NoError(t, db.Find(&rows).Error)
+	require.Len(t, rows, 1)
+	require.Equal(t, "remaining-claim-journal", rows[0].TenantId)
+	require.Equal(t, control.ReasonTimeout, rows[0].Decision.Reason)
+	var policies []controljournal.Policy
+	require.NoError(t, db.Find(&policies).Error)
+	require.Len(t, policies, 1)
+	require.Equal(t, "remaining-claim-journal", policies[0].TenantId)
+}
 
 // TestControlEvidenceColumnsOnPostgres: both columns exist as the migration declares them
 // (nullable, no default, varchar(32) and bigint), and running the migration again changes

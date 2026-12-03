@@ -143,3 +143,11 @@ query {
 对于有有效保持的租户，通常每条单独的命令会向 device-management 发送一次证据请求，批次中每组最多 500 台不同的设备会发送一次请求。在入队基准测试中，每次请求增加了几毫秒的延迟。对于从未持有过声明的租户，测试允许单条命令的 p99 延迟最多增加 1 毫秒，批次的 p50 延迟最多增加 5%。测试也会报告批次的 p99，并单独报告有有效保持的租户的延迟。这些数据仅供参考。
 
 该记录留待后续版本据此采取行动，目前还不是 GraphQL API 的字段。要了解收集到了多少证据，请查看[指标参考](../deployment/metrics-reference.md#command-delivery)中的 `control_evidence_devices_total{path, outcome}`：升级完成后 `unavailable` 的占比如果持续存在，说明命令投递无法读取设备管理的回答；`shortcircuit` 统计未经询问而记录的设备数。
+
+## v1.12 影子模式日志 {#shadow-journal}
+
+v1.12 的所有租户均使用 `SHADOW`。同一优先级的保留会为人员发起的批量操作记录 `WOULD_REFUSE / CONTROL_HOLD`，包括保留发起人自己的命令批次和重试。命令是否入队仍由现有检查决定。
+
+平台运维人员可以在管理 GraphQL 端点使用 `tenantControlAdmissionPolicy` 查看请求模式、生效模式和修订号。`setTenantControlAdmissionPolicy` 接受 `INHERIT` 或 `SHADOW`，以及当前修订号和变更原因。证据处理进程会在处理观察结果时刷新本地策略副本。
+
+日志分别记录控制决策和命令入队或属性提交的实际结果。仅在读到世代号或命中两秒入队缓存时才记录该值。超时记录为 `UNKNOWN / TIMEOUT`。控制声明存储不可用时记录为 `UNKNOWN / CLAIM_STORE_UNAVAILABLE`。日志覆盖命令入队和现有的属性提交后观察。旧版本的 Pod 不会留下条目，进程崩溃或长时间中断也可能造成缺失。每小时的属性计数和命令入队摘要仍然可用。

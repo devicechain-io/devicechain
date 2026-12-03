@@ -150,5 +150,6 @@ var (
 		// iam_memberships.admits_invited_password, with a backfill of the identities an
 		// invitation created and the memberships whose invitation was accepted.
 		NewInvitationPasswordScopeMigration(),
+		NewControlAdmissionPolicySchema(),
 	}
 )

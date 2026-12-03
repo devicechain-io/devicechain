@@ -571,8 +571,9 @@ func TestStoredControlHoldArbitratesAsRuled(t *testing.T) {
 	}
 	holder, colleague := "principal:tester", "principal:colleague"
 
-	require.Equal(t, control.OutcomeAdmitted, admit(control.ClassManual, holder, control.KindBulk, claim).Outcome,
-		"the holder's own effect at the claim's class is exempt, even in bulk")
+	require.Equal(t, control.OutcomeAdmitted, admit(control.ClassManual, holder, control.KindDirect, claim).Outcome)
+	require.Equal(t, control.Verdict{Outcome: control.OutcomeWouldRefuse, Code: control.CodeControlHold, Claim: claim},
+		admit(control.ClassManual, holder, control.KindBulk, claim))
 	v := admit(control.ClassOptimization, holder, control.KindDirect, claim)
 	require.Equal(t, control.OutcomeWouldRefuse, v.Outcome, "the holder's name on a lower-class effect (their agent) is not exempt")
 	require.Equal(t, control.CodeControlHold, v.Code)

@@ -1726,6 +1726,8 @@ type Query {
         """(Preview: may change in a minor release.) Token of the tenant."""
         tenant: String!
     ): AdminTenantAgentActuation!
+    """Control admission policy for the named tenant. Requires tenant:read."""
+    tenantControlAdmissionPolicy(tenant: String!): ControlAdmissionPolicy!
     """
     The governance dimensions the platform defines, so an editor can offer exactly the
     settings a tier or tenant may carry. The answer does not depend on the tenant. Requires
@@ -2542,6 +2544,15 @@ type Mutation {
         """(Preview: may change in a minor release.) True to suspend agent actions in the tenant; false to restore its own policy."""
         suspended: Boolean!
     ): AdminTenantAgentActuation!
+    """Request INHERIT or SHADOW using the current decimal revision. Requires tenant:write."""
+    setTenantControlAdmissionPolicy(tenant: String!, requestedMode: String!, expectedRevision: String!, reason: String!): ControlAdmissionPolicy!
+}
+
+type ControlAdmissionPolicy {
+    tenant: String!
+    requestedMode: String!
+    effectiveMode: String!
+    activationRevision: String!
 }
 
 """

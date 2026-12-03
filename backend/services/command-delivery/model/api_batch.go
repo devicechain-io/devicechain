@@ -295,7 +295,8 @@ func (api *Api) decideCommandBatch(ctx context.Context, request *CommandBatchCre
 	// error and decides nothing; a device with no answer is written with none.
 	evidencePath, effect := batchControlEffect(ctx, api, class, retry, opts)
 	// With a validator wired, every admissible device is one it did not refuse: it exists.
-	evidence := api.controlEvidenceFor(ctx, evidencePath, admissible, request.Name, effect, api.BatchValidator != nil)
+	receipt := api.controlEnqueueReceipt(effect)
+	evidence := api.controlEvidenceFor(ctx, evidencePath, admissible, request.Name, effect, api.BatchValidator != nil, receipt)
 
 	// Past the whole-batch check, every refusal here belongs to a batch that is going
 	// ahead without those devices, so each one is a device that will not get the command
@@ -478,6 +479,11 @@ func (api *Api) decideCommandBatch(ctx context.Context, request *CommandBatchCre
 	}
 	if opts != nil && opts.refusals != nil {
 		*opts.refusals = refusals
+	}
+	if receipt != nil {
+		for i, device := range admissible[:created.Accepted] {
+			api.journalCommandEnqueue(ctx, receipt, batchCommandToken(created.ID, i), device, created.Name)
+		}
 	}
 	return created, nil
 }

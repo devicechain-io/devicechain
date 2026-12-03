@@ -5,14 +5,18 @@ package model
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/control"
+	"github.com/devicechain-io/dc-microservice/controljournal"
 	"github.com/devicechain-io/dc-microservice/core"
+	"github.com/google/uuid"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promauto"
 	"github.com/rs/zerolog/log"
@@ -246,9 +250,12 @@ func (api *Api) judgeControlBatch(ctx context.Context, batch []controlObservedEf
 			ids = append(ids, e.device)
 		}
 		readCtx, cancel := context.WithTimeout(core.WithTenant(ctx, tenant), controlObservationReadTimeout)
+		started := time.Now()
 		coverage, err := api.ControlCoverageOf(readCtx, ids)
 		cancel()
+		duration := time.Since(started)
 		for _, e := range effects {
+			api.journalObservedControl(e, coverage, err, duration)
 			outcome, claim, at, persist := ControlOutcomeUnavailable, "", o.now(), true
 			if err == nil {
 				outcome, claim = controlEffectOutcome(coverage.Devices[e.device], e, coverage.At)
@@ -265,6 +272,42 @@ func (api *Api) judgeControlBatch(ctx context.Context, batch []controlObservedEf
 					hour: at.UTC().Truncate(time.Hour)}, 1)
 			}
 		}
+	}
+}
+
+func (api *Api) journalObservedControl(e controlObservedEffect, coverage *ControlCoverage, readErr error, duration time.Duration) {
+	if api.ControlJournal == nil {
+		return
+	}
+	id := uuid.NewString()
+	effect := control.Effect{Stamp: e.stamp, Kind: control.KindOf(e.stamp)}
+	for _, key := range e.keys {
+		decision := control.UnknownDecision(control.ReasonInvalidEvidence)
+		switch {
+		case errors.Is(readErr, ErrControlProtocolUnsupported):
+			decision = control.UnknownDecision(control.ReasonUnsupportedProtocol)
+		case readErr != nil:
+			decision = controljournal.ClaimReadFailure(readErr)
+		case coverage != nil:
+			if device := coverage.Devices[e.device]; device != nil {
+				admission, err := device.Admit(effect, key, coverage.At)
+				switch {
+				case err != nil:
+				case admission.Undecided:
+					decision = control.UnknownDecision(control.ReasonUnresolvedScope)
+				default:
+					decision = control.DecisionFromVerdict(admission.Verdict)
+					decision.ValidUntil = &admission.ValidUntil
+				}
+			}
+			decision.ObservedAt = &coverage.At
+			decision.Generation, decision.GenerationFrom = &coverage.Generation, control.GenerationSnapshot
+		}
+		api.ControlJournal.Try(controljournal.Row{
+			TenantId: e.tenant, Stage: controljournal.StageAttributeObservation, EffectID: id,
+			Point: key, Device: strconv.FormatUint(uint64(e.device), 10), Class: e.stamp.Class, Kind: effect.Kind, Writer: e.stamp.Writer,
+			Decision: decision, Duration: duration, Baseline: controljournal.BaselineCommitted,
+		})
 	}
 }
 

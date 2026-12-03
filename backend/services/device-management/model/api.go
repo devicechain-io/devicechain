@@ -13,6 +13,7 @@ import (
 
 	"github.com/devicechain-io/dc-device-management/internal/intentseam"
 	"github.com/devicechain-io/dc-microservice/config"
+	"github.com/devicechain-io/dc-microservice/controljournal"
 	"github.com/devicechain-io/dc-microservice/credential"
 	"github.com/devicechain-io/dc-microservice/entity"
 	"github.com/devicechain-io/dc-microservice/governance"
@@ -95,6 +96,8 @@ type Api struct {
 	// controlObs counts what control admission would have said about committed effects
 	// (api_control_observation.go). It records and refuses nothing.
 	controlObs controlObserver
+
+	ControlJournal *controljournal.Journal
 	// DeviceCredentialChecker shares password backoff between HTTP uplinks and MQTT connects.
 	DeviceCredentialChecker *credential.Checker
 

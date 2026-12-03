@@ -1166,6 +1166,8 @@ type Query {
     # The ingest governance overrides for the caller's tenant (requires
     # tenant:read); read by the enforcing service over a service token.
     tenantGovernance: TenantGovernance!
+    """Control admission policy for the current tenant, served to the owning area services."""
+    tenantControlAdmissionPolicy: ControlAdmissionPolicy!
     """
     (Preview: may change in a minor release.) Service-only: whether each named person still holds an
     enabled, unscoped membership of this tenant with every listed authority. Answers only the
@@ -1971,4 +1973,11 @@ type Mutation {
 schema {
     query: Query
     mutation: Mutation
+}
+
+type ControlAdmissionPolicy {
+    tenant: String!
+    requestedMode: String!
+    effectiveMode: String!
+    activationRevision: String!
 }

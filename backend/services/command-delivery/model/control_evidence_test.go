@@ -27,6 +27,7 @@ import (
 
 	"github.com/devicechain-io/dc-microservice/auth"
 	"github.com/devicechain-io/dc-microservice/control"
+	"github.com/devicechain-io/dc-microservice/controljournal"
 	"github.com/devicechain-io/dc-microservice/core"
 )
 
@@ -395,7 +396,8 @@ func TestAFailedChunkLeavesOnlyItsOwnCommandsWithoutEvidence(t *testing.T) {
 // TestARetryAsksAsTheRetryingCaller: BULK, at the retrying caller's class and as that caller.
 func TestARetryAsksAsTheRetryingCaller(t *testing.T) {
 	f := newRetryFixture(t)
-	ev := watchEvidence(t, f.api, control.CodeControlHold)
+	ev := watchEvidence(t, f.api, "")
+	ev.answer = judgeEnqueueAgainstOwnHold
 	metrics := observableEvidenceMetrics()
 	f.api.ControlEvidenceMetrics = metrics
 	f.ctx = as(core.WithTenant(context.Background(), "A"), personClaims())
@@ -415,6 +417,89 @@ func TestARetryAsksAsTheRetryingCaller(t *testing.T) {
 	}
 	require.Equal(t, float64(2), counterValue(t, metrics.devices, evidencePathRetry, evidenceRecorded))
 	require.Equal(t, float64(0), counterValue(t, metrics.devices, evidencePathBatch, evidenceRecorded))
+}
+
+func judgeEnqueueAgainstOwnHold(call evidenceCall) (ControlEvidenceAnswer, error) {
+	now := time.Unix(100, 0)
+	hold := control.Claim{Token: "alice-hold", Holder: "principal:alice", Purpose: control.PurposeHold,
+		Class: control.ClassManual, LeaseUntil: now.Add(time.Hour)}
+	verdict := control.Admit(control.Effect{
+		Stamp: control.Stamp{Writer: call.effect.Writer, Class: call.effect.Class}, Kind: call.effect.Kind,
+	}, []control.Claim{hold}, now)
+	answer := ControlEvidenceAnswer{Evidence: make(map[string]ControlEvidence)}
+	stored := string(verdict.Outcome)
+	if verdict.Code != "" {
+		stored = verdict.Code
+	}
+	for _, device := range call.devices {
+		answer.Evidence[device] = ControlEvidence{WouldRefuse: stored, Generation: 7}
+	}
+	return answer, nil
+}
+
+func TestOwnBulkHoldRecordsRefusalAndLetsBatchEnqueue(t *testing.T) {
+	api := newBatchTestApi(t)
+	ctx := as(core.WithTenant(context.Background(), "A"), personClaims())
+	baseline, err := api.CreateCommandBatch(ctx, batchRequest("baseline", deviceTokens(2)))
+	require.NoError(t, err)
+	reader := watchEvidence(t, api, "")
+	reader.answer = judgeEnqueueAgainstOwnHold
+	held, err := api.CreateCommandBatch(ctx, batchRequest("with-hold", deviceTokens(2)))
+	require.NoError(t, err)
+	require.Equal(t, baseline.Accepted, held.Accepted)
+	commands := commandsOf(t, api, ctx, "with-hold")
+	require.Len(t, commands, 2)
+	for _, cmd := range commands {
+		require.Equal(t, CommandQueued.String(), cmd.Status)
+		requireEvidence(t, cmd, control.CodeControlHold, 7)
+	}
+}
+
+func TestV112CommandJournalKeepsBaselineWithEnforceAndTimeout(t *testing.T) {
+	api := newBatchTestApi(t)
+	pool, err := api.RDB.Database.DB()
+	require.NoError(t, err)
+	pool.SetMaxOpenConns(1) // the fixture uses a connection-local in-memory database
+	ctx := as(core.WithTenant(context.Background(), "A"), personClaims())
+	req := func(token string) *CommandCreateRequest {
+		return &CommandCreateRequest{Token: token, DeviceToken: "pump-0001", Name: "reboot"}
+	}
+	baseline, err := api.CreateCommand(ctx, req("baseline"))
+	require.NoError(t, err)
+	db := api.RDB.DB(core.WithSystemContext(context.Background()))
+	require.NoError(t, db.AutoMigrate(&controljournal.Policy{}, &controljournal.Row{}))
+	require.NoError(t, api.RDB.DB(ctx).Create(&controljournal.Policy{
+		TenantId: "A", Requested: control.Mode("ENFORCE"), Effective: control.Mode("ENFORCE"), Revision: 3,
+	}).Error)
+	api.ControlJournal = controljournal.New(nil, api.RDB, controljournal.StageCommandEnqueue, nil)
+	closeCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	t.Cleanup(func() { _ = api.ControlJournal.Close(context.Background()) })
+	reader := watchEvidence(t, api, control.CodeControlHold)
+	held, err := api.CreateCommand(ctx, req("held"))
+	require.NoError(t, err)
+	require.Equal(t, baseline.Status, held.Status)
+	reader.script(func(evidenceCall) (ControlEvidenceAnswer, error) {
+		return ControlEvidenceAnswer{}, context.DeadlineExceeded
+	})
+	timedOut, err := api.CreateCommand(ctx, req("timed-out"))
+	require.NoError(t, err)
+	require.Equal(t, baseline.Status, timedOut.Status)
+	require.NoError(t, api.ControlJournal.Close(closeCtx))
+
+	var rows []controljournal.Row
+	require.NoError(t, api.RDB.DB(ctx).Order("effect_id").Find(&rows).Error)
+	require.Len(t, rows, 2)
+	require.Equal(t, control.OutcomeWouldRefuse, rows[0].Decision.Result)
+	require.Equal(t, control.ReasonControlHold, rows[0].Decision.Reason)
+	require.Equal(t, control.OutcomeUnknown, rows[1].Decision.Result)
+	require.Equal(t, control.ReasonTimeout, rows[1].Decision.Reason)
+	require.Nil(t, rows[1].Decision.Generation)
+	for _, row := range rows {
+		require.Equal(t, control.ModeShadow, row.Mode)
+		require.Equal(t, control.ActionContinue, row.Action)
+		require.Equal(t, controljournal.BaselineCommitted, row.Baseline)
+	}
 }
 
 // TestACampaignCycleAsksAsScheduleWrittenByThisService: BULK, SCHEDULE, and the writer is this

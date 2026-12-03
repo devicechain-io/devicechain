@@ -52,5 +52,6 @@ var (
 		NewAgentProposalDecidedIndexSchema(),
 		NewCommandOriginClassSchema(),
 		NewCommandControlEvidenceSchema(),
+		NewControlJournalSchema(),
 	}
 )

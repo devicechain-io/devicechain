@@ -252,6 +252,8 @@ func admissionOriginRules(t *testing.T, r admissionRig) {
 	require.Equal(t, answer("EVALUATED", "MANUAL_OVER_HOLD", nil, token), one(colleague, askedEffect{class: "MANUAL", kind: "DIRECT"}))
 	require.Equal(t, answer("EVALUATED", "ADMITTED", nil, nil), one(operator, askedEffect{class: "MANUAL", kind: "DIRECT"}),
 		"the holder asking about its own effect")
+	require.Equal(t, answer("EVALUATED", "WOULD_REFUSE", "CONTROL_HOLD", token),
+		one(operator, askedEffect{class: "MANUAL", kind: "BULK"}))
 	// It may ask as a lower class of its own, never as a higher one, and never as someone else:
 	// naming the holder as the writer would otherwise read as the holder's own, admitted effect.
 	require.Equal(t, answer("EVALUATED", "WOULD_REFUSE", "CONTROL_HOLD", token), one(colleague, askedEffect{class: "SCHEDULE", kind: "DIRECT"}))
@@ -474,4 +476,11 @@ func TestControlAdmissionTellsTheClaimOnlyToACallerThatCanReadIt(t *testing.T) {
 	require.Equal(t, answer("EVALUATED", "WOULD_REFUSE", "CONTROL_HOLD", token),
 		mustAdmission(r.service(), t, []string{"acme-pump"}, "setpoint", byHandBulk).of(t, "acme-pump"),
 		"a platform service is told the claim: it holds no control:hold and reads no claim otherwise")
+}
+
+func TestControlAdmissionGenerationIsWithheldForPartialCoverage(t *testing.T) {
+	for _, generation := range []int64{0, 17, 18} {
+		resolver := &ControlAdmissionResolver{M: &model.ControlAdmissionEvidence{Generation: generation}}
+		require.Nil(t, resolver.ClaimGeneration(), "a scoped subscriber must not infer changes to hidden claims")
+	}
 }

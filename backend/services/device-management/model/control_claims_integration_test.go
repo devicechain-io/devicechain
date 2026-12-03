@@ -18,13 +18,49 @@ import (
 	"github.com/devicechain-io/dc-device-management/schema"
 	"github.com/devicechain-io/dc-microservice/auth"
 	"github.com/devicechain-io/dc-microservice/control"
+	"github.com/devicechain-io/dc-microservice/controljournal"
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/entity"
 	"github.com/devicechain-io/dc-microservice/limit"
 	"github.com/devicechain-io/dc-microservice/rdb"
+	"github.com/devicechain-io/dc-microservice/tenantpurge"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
+
+func TestControlJournalMigrationReplaysAndPurgesOnPostgres(t *testing.T) {
+	mgr := newPostgresRdbManager(t)
+	ctx := core.WithSystemContext(context.Background())
+	db := mgr.DB(ctx)
+	migration := schema.NewControlJournalSchema()
+	require.NoError(t, db.Exec(`DROP TABLE IF EXISTS "device-management".control_admission_journal`).Error)
+	require.NoError(t, migration.Migrate(db))
+	require.NoError(t, migration.Migrate(db))
+	for _, tenant := range []string{"purge-journal", "keep-journal"} {
+		tenantDB := mgr.DB(core.WithTenant(context.Background(), tenant))
+		require.NoError(t, tenantDB.Clauses(clause.OnConflict{DoNothing: true}).Create(&controljournal.Policy{
+			TenantId: tenant, Requested: control.ModeInherit, Effective: control.ModeShadow,
+		}).Error)
+		require.NoError(t, tenantDB.Create(&controljournal.Row{
+			TenantId: tenant, Stage: controljournal.StageAttributeObservation, EffectID: "attribute-observation",
+			Point: "setpoint", Decision: control.DecisionFromVerdict(control.Verdict{Outcome: control.OutcomeAdmitted}),
+			Mode: control.ModeShadow, Action: control.ActionContinue, Baseline: controljournal.BaselineCommitted,
+		}).Error)
+	}
+	plan, err := tenantpurge.Classify(ctx, db)
+	require.NoError(t, err)
+	_, err = tenantpurge.Sweep(ctx, db, plan, "purge-journal", time.Now().UTC(), nil)
+	require.NoError(t, err)
+	var observations []controljournal.Row
+	require.NoError(t, db.Where("tenant_id IN ?", []string{"purge-journal", "keep-journal"}).Find(&observations).Error)
+	require.Len(t, observations, 1)
+	require.Equal(t, "keep-journal", observations[0].TenantId)
+	var policies []controljournal.Policy
+	require.NoError(t, db.Where("tenant_id IN ?", []string{"purge-journal", "keep-journal"}).Find(&policies).Error)
+	require.Len(t, policies, 1)
+	require.Equal(t, "keep-journal", policies[0].TenantId)
+}
 
 // controlPG is the control-claim fixture on a real server, through the real migration chain: a
 // fresh tenant with two devices and the group "arid" (climate == "arid", published at v1,

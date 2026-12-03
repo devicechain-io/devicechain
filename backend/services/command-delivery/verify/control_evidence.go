@@ -9,8 +9,10 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/devicechain-io/dc-microservice/control"
+	"github.com/devicechain-io/dc-microservice/controljournal"
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/svcclient"
 
@@ -43,12 +45,14 @@ var _ model.ControlEvidenceReader = (*ControlEvidenceReader)(nil)
 const controlAdmission = `query($input: ControlAdmissionInput!) {
   controlAdmission(input: $input) {
     claimGeneration
+    observedAt
     enforced
     entries {
       deviceToken
       state
       outcome
       wouldRefuseCode
+      claimToken
     }
   }
 }`
@@ -66,8 +70,8 @@ const (
 // command-delivery replica that is already new. It is a DIAGNOSTIC ONLY. The caller records no
 // evidence for it exactly as it does for every other error, and nothing may branch on it to
 // decide an enqueue.
-var ErrControlAdmissionUnsupported = errors.New("verify: device-management does not serve controlAdmission " +
-	"(an older version, mid-upgrade?); commands are recorded without control-admission evidence")
+var ErrControlAdmissionUnsupported = fmt.Errorf("%w: device-management does not serve controlAdmission "+
+	"(an older version, mid-upgrade?); commands are recorded without control-admission evidence", controljournal.ErrUnsupportedProtocol)
 
 // classifyControlAdmissionError marks the refusal of an unknown field or input type. It reads the
 // GraphQL error's own messages and nothing else, so a transport failure whose text happens to
@@ -134,11 +138,13 @@ func (r *ControlEvidenceReader) ReadControlEvidence(ctx context.Context, deviceT
 	var out struct {
 		ControlAdmission *struct {
 			ClaimGeneration *string `json:"claimGeneration"`
+			ObservedAt      string  `json:"observedAt"`
 			Entries         *[]struct {
 				DeviceToken     string  `json:"deviceToken"`
 				State           string  `json:"state"`
 				Outcome         *string `json:"outcome"`
 				WouldRefuseCode *string `json:"wouldRefuseCode"`
+				ClaimToken      *string `json:"claimToken"`
 			} `json:"entries"`
 		} `json:"controlAdmission"`
 	}
@@ -146,17 +152,17 @@ func (r *ControlEvidenceReader) ReadControlEvidence(ctx context.Context, deviceT
 		return none, classifyControlAdmissionError(err)
 	}
 	if out.ControlAdmission == nil || out.ControlAdmission.ClaimGeneration == nil || out.ControlAdmission.Entries == nil {
-		return none, fmt.Errorf("verify: device-management returned no control-admission answer")
+		return none, fmt.Errorf("%w: device-management returned no control-admission answer", controljournal.ErrInvalidEvidence)
 	}
 	generation, err := strconv.ParseInt(*out.ControlAdmission.ClaimGeneration, 10, 64)
 	if err != nil || generation < 0 {
-		return none, fmt.Errorf("verify: control-admission claim generation %q is not a non-negative 64-bit decimal",
-			*out.ControlAdmission.ClaimGeneration)
+		return none, fmt.Errorf("%w: claim generation %q is not a non-negative 64-bit decimal",
+			controljournal.ErrInvalidEvidence, *out.ControlAdmission.ClaimGeneration)
 	}
 	entries := *out.ControlAdmission.Entries
 	if len(entries) != len(deviceTokens) {
-		return none, fmt.Errorf("verify: control admission answered %d entries for %d devices",
-			len(entries), len(deviceTokens))
+		return none, fmt.Errorf("%w: control admission answered %d entries for %d devices",
+			controljournal.ErrInvalidEvidence, len(entries), len(deviceTokens))
 	}
 
 	// One entry per device, or none of them is believed for it.
@@ -164,7 +170,11 @@ func (r *ControlEvidenceReader) ReadControlEvidence(ctx context.Context, deviceT
 	for _, e := range entries {
 		seen[e.DeviceToken]++
 	}
-	answer := model.ControlEvidenceAnswer{Evidence: make(map[string]model.ControlEvidence, len(entries))}
+	answer := model.ControlEvidenceAnswer{
+		Evidence:  make(map[string]model.ControlEvidence, len(entries)),
+		Decisions: make(map[string]control.Decision, len(entries)),
+	}
+	observed, clockErr := time.Parse(time.RFC3339Nano, out.ControlAdmission.ObservedAt)
 	requested := make(map[string]struct{}, len(deviceTokens))
 	for _, d := range deviceTokens {
 		requested[d] = struct{}{}
@@ -176,22 +186,42 @@ func (r *ControlEvidenceReader) ReadControlEvidence(ctx context.Context, deviceT
 		if _, wanted := requested[e.DeviceToken]; !wanted || seen[e.DeviceToken] != 1 {
 			continue
 		}
+		decision := control.UnknownDecision(control.ReasonInvalidEvidence)
 		switch e.State {
 		case admissionEvaluated:
 			stored, readable := storedEvidence(e.Outcome, e.WouldRefuseCode)
 			if !readable {
 				answer.Unavailable++
-				continue
+				break
 			}
 			answer.Evidence[e.DeviceToken] = model.ControlEvidence{WouldRefuse: stored, Generation: generation}
+			verdict := control.Verdict{Outcome: control.Outcome(*e.Outcome)}
+			if e.WouldRefuseCode != nil {
+				verdict.Code = *e.WouldRefuseCode
+			}
+			if e.ClaimToken != nil {
+				verdict.Claim.Token = *e.ClaimToken
+			}
+			if clockErr == nil {
+				decision = control.DecisionFromVerdict(verdict)
+			}
 		case admissionDeviceNotFound:
 			// No evidence, and not a failure to read any: the device is not there to judge.
-		case admissionUnresolvedScope, admissionUnavailable:
+			continue
+		case admissionUnresolvedScope:
+			decision = control.UnknownDecision(control.ReasonUnresolvedScope)
+			answer.Unavailable++
+		case admissionUnavailable:
 			answer.Unavailable++
 		default:
 			// A state a later release added. No evidence either way; never an admission.
 			answer.Unavailable++
 		}
+		decision.Generation, decision.GenerationFrom = &generation, control.GenerationSnapshot
+		if clockErr == nil {
+			decision.ObservedAt = &observed
+		}
+		answer.Decisions[e.DeviceToken] = decision
 	}
 	return answer, nil
 }

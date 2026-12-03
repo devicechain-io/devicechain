@@ -14,6 +14,7 @@ import (
 
 	"github.com/devicechain-io/dc-microservice/actiongate"
 	"github.com/devicechain-io/dc-microservice/control"
+	"github.com/devicechain-io/dc-microservice/controljournal"
 
 	"github.com/devicechain-io/dc-command-delivery/config"
 	"github.com/devicechain-io/dc-microservice/auth"
@@ -308,6 +309,7 @@ type Api struct {
 	// ControlEvidenceMetrics, when set, counts what the evidence reads came back with. Nil is a
 	// fully supported state, as for BatchMetrics.
 	ControlEvidenceMetrics *ControlEvidenceMetrics
+	ControlJournal         *controljournal.Journal
 	// ServiceWriter is this service's own writer reference ("service:<subject>"), named as the
 	// writer of the effects it initiates itself: a campaign's scheduled commands. Empty names
 	// nobody.
@@ -582,8 +584,9 @@ func (api *Api) CreateCommand(ctx context.Context, request *CommandCreateRequest
 	// Control-admission evidence: asked once every check above has passed and before the
 	// transaction below opens, about the same class the row is stamped with. It returns no
 	// error and decides nothing; the answer, or its absence, is copied onto the row.
-	evidence := api.controlEvidenceFor(ctx, evidencePathSingle, []string{request.DeviceToken}, request.Name,
-		ControlEffect{Class: class, Kind: control.KindDirect, Writer: callerWriter(ctx)}, confirmed)
+	effect := ControlEffect{Class: class, Kind: control.KindDirect, Writer: callerWriter(ctx)}
+	receipt := api.controlEnqueueReceipt(effect)
+	evidence := api.controlEvidenceFor(ctx, evidencePathSingle, []string{request.DeviceToken}, request.Name, effect, confirmed, receipt)
 	created := &Command{
 		TokenReference: rdb.TokenReference{
 			Token: request.Token,
@@ -699,6 +702,7 @@ func (api *Api) CreateCommand(ctx context.Context, request *CommandCreateRequest
 	// so a move inside the transaction stays green. If this call is ever relocated, the
 	// check has to be a live Postgres one.
 	api.nudgeDispatch(ctx, created)
+	api.journalCommandEnqueue(ctx, receipt, created.Token, created.DeviceToken, created.Name)
 	return created, nil
 }
 

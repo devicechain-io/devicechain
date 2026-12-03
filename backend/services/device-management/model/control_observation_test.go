@@ -289,6 +289,14 @@ func TestControlDeviceCoverageAdmit(t *testing.T) {
 	require.Equal(t, control.CodeControlHold, a.Verdict.Code)
 	require.Equal(t, held.Token, a.Verdict.Claim.Token)
 	require.Equal(t, control.OutcomeAdmitted, a.Verdict.Effective(), "the raw verdict is evidence; nothing is refused")
+	lease := d.Claims[0].LeaseUntil
+	a, err = d.Admit(direct(control.ClassOptimization, "service:agent"), "setpoint", lease.Add(-time.Nanosecond))
+	require.NoError(t, err)
+	require.Equal(t, lease, a.ValidUntil)
+	require.Equal(t, control.OutcomeWouldRefuse, a.Verdict.Outcome)
+	a, err = d.Admit(direct(control.ClassOptimization, "service:agent"), "setpoint", lease)
+	require.NoError(t, err)
+	require.Equal(t, control.OutcomeAdmitted, a.Verdict.Outcome)
 
 	a, err = d.Admit(direct(control.ClassManual, "principal:someone"), "setpoint", got.At)
 	require.NoError(t, err)

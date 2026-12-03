@@ -15,6 +15,8 @@ import (
 
 	"github.com/devicechain-io/dc-device-management/model"
 	"github.com/devicechain-io/dc-microservice/auth"
+	"github.com/devicechain-io/dc-microservice/control"
+	"github.com/devicechain-io/dc-microservice/controljournal"
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/devicechain-io/dc-microservice/rdb/sqlitetest"
@@ -41,7 +43,7 @@ func TestTheControlObserverStopsAfterEverythingThatCommits(t *testing.T) {
 		&model.AlarmSuppressionWindow{}, &model.DetectionRule{}, &model.DeviceProfile{}, &model.DeviceProfileVersion{},
 		&model.DeviceProfileActivation{}, &model.AutomationReviewPolicy{}, &model.AutomationReviewPolicyChange{},
 		&model.AutomationReviewBreakGlass{}, &model.AutomationReview{}, &model.DetectionRuleScopeRef{},
-		&model.ControlClaim{}, &model.ControlClaimHead{}, &model.ControlClaimEvent{}))
+		&model.ControlClaim{}, &model.ControlClaimHead{}, &model.ControlClaimEvent{}, &controljournal.Row{}, &controljournal.Policy{}))
 	require.NoError(t, rdb.CreatePartialUniqueIndex(db, &model.EntityAttribute{}, "uix_entity_attributes_key",
 		"tenant_id", "entity_type", "entity_id", "scope", "attr_key"))
 
@@ -70,6 +72,8 @@ func TestTheControlObserverStopsAfterEverythingThatCommits(t *testing.T) {
 		MaxUntil: now.Add(24 * time.Hour), AcquiredGeneration: 1, CreatedBy: "holder"}
 	require.NoError(t, facts.Create(&hold).Error)
 
+	api.ControlJournal = controljournal.New(nil, api.RDB, controljournal.StageAttributeObservation, nil)
+	t.Cleanup(func() { _ = api.ControlJournal.Close(context.Background()) })
 	api.StartControlObservation() // as the service's start does
 	t.Cleanup(func() { api.StopControlObservation(context.Background()) })
 
@@ -93,4 +97,12 @@ func TestTheControlObserverStopsAfterEverythingThatCommits(t *testing.T) {
 	}
 	require.Equal(t, int64(1), effects,
 		"a write that committed while the service drained was not counted: the observer made its last flush before its producers had stopped")
+
+	var decisions []controljournal.Row
+	require.NoError(t, facts.Find(&decisions).Error)
+	require.Len(t, decisions, 1)
+	require.Equal(t, hold.Token, decisions[0].Decision.ClaimToken)
+	require.Equal(t, control.OutcomeManualOverHold, decisions[0].Decision.Result)
+	require.Equal(t, control.ActionContinue, decisions[0].Action)
+	require.Equal(t, controljournal.BaselineCommitted, decisions[0].Baseline)
 }

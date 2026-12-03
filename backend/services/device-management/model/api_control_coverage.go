@@ -95,12 +95,16 @@ type ControlAdmission struct {
 	// resolved names the key: the raw answer might have been a refusal. A refusal from a
 	// resolved claim stands on its own and is never undecided.
 	Undecided bool
+	// ValidUntil bounds the observation by its freshness window and any live
+	// lease transition among the covering claims.
+	ValidUntil time.Time
 }
 
 // Admit judges one effect on one key against the coverage, on the observation's clock. A claim
 // whose stored points cannot be read is an error: the answer is unavailable, not "not covered".
 func (d *ControlDeviceCoverage) Admit(effect control.Effect, key string, at time.Time) (ControlAdmission, error) {
 	covering := make([]control.Claim, 0, len(d.Claims))
+	validUntil := at.Add(controlObservationReadTimeout)
 	for i := range d.Claims {
 		covers, err := d.Claims[i].Covers(key)
 		if err != nil {
@@ -108,9 +112,12 @@ func (d *ControlDeviceCoverage) Admit(effect control.Effect, key string, at time
 		}
 		if covers {
 			covering = append(covering, d.Claims[i].Claim())
+			if until := d.Claims[i].LeaseUntil; until.After(at) && until.Before(validUntil) {
+				validUntil = until
+			}
 		}
 	}
-	out := ControlAdmission{Verdict: control.Admit(effect, covering, at)}
+	out := ControlAdmission{Verdict: control.Admit(effect, covering, at), ValidUntil: validUntil}
 	if out.Verdict.Outcome == control.OutcomeWouldRefuse {
 		return out, nil
 	}

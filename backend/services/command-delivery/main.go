@@ -18,6 +18,7 @@ import (
 	"github.com/devicechain-io/dc-microservice/auth"
 	mscfg "github.com/devicechain-io/dc-microservice/config"
 	"github.com/devicechain-io/dc-microservice/control"
+	"github.com/devicechain-io/dc-microservice/controljournal"
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/deadletter"
 	"github.com/devicechain-io/dc-microservice/governance"
@@ -606,6 +607,7 @@ func afterMicroserviceInitialized(ctx context.Context) error {
 			// What the control-admission evidence reads came back with. Built here for the same
 			// reason, and seeded at zero.
 			Api.ControlEvidenceMetrics = model.NewControlEvidenceMetrics(Microservice)
+			Api.ControlJournal = controljournal.New(Microservice, RdbManager, controljournal.StageCommandEnqueue, controljournal.PolicySourceFromPeers(peers))
 
 			// The delivery processor's and write-back's instruments, built here for the same
 			// reason and NOT where those two components are: they are constructed in
@@ -763,7 +765,15 @@ func beforeMicroserviceStopped(ctx context.Context) error {
 	//
 	// core/service stops them in exactly that order, for every service. Pinned next door in
 	// graphql_shutdown_order_test.go, which drives this function.
-	return Svc.Stop(ctx)
+	err = Svc.Stop(ctx)
+	if Api != nil {
+		journalCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+		defer cancel()
+		if journalErr := Api.ControlJournal.Close(journalCtx); journalErr != nil {
+			log.Warn().Err(journalErr).Msg("Control admission journal drain ended")
+		}
+	}
+	return err
 }
 
 // Called before microservice has been terminated.

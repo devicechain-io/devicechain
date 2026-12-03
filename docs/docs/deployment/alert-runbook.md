@@ -1442,3 +1442,17 @@ More than a quarter of device update reports are being refused by the state mach
 Group rollouts are failing to advance
 
 **What it means and what to do.** The rollout driver has been failing steps for at least 15 minutes and leaving them for the next pass, so group rollouts are not dispatching to new devices even though they read as running. The causes are a database error during a step, an unreadable compatible-profiles document on the artifact, or device-management being unreachable or not configured for update-management. The stage label of the counter tells a failed step from a failed query for the running rollouts. The update-management log names the failing step.
+
+## Control admission {#control-admission}
+
+### ControlAdmissionEvidenceUnavailable
+
+Repeated claim or mode reads failed. Break down the `control_admission_decisions_total` series by `stage` and `reason` for `result="UNKNOWN"`. If the mode-read error counter rises, check that both area databases have completed their migrations. For `TIMEOUT` or `CLAIM_STORE_UNAVAILABLE`, check device management’s availability and database query latency.
+
+### ControlAdmissionAuditDropped
+
+The evidence worker lost journal entries. Break down `control_admission_audit_dropped_total` by `stage` and `reason`. Check database errors for `write_failed`, sustained evidence volume for `queue_full`, and terminating replicas for `shutdown`.
+
+### ControlAdmissionUnexpectedEnforcement
+
+The shadow adapter returned an unexpected action. Check which area and build emitted the counter, and review the corresponding journal entries for the actual outcome and applied action.

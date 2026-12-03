@@ -143,3 +143,11 @@ From v1.11, command delivery records control-admission evidence after its existi
 A tenant with a live hold normally incurs one evidence request to device-management per single command and one per chunk of up to 500 distinct devices in a batch. Each request added a few milliseconds in the enqueue benchmark. For tenants that have never held a claim, the benchmark allows up to 1 ms of added latency at p99 for single commands and up to 5% at p50 for batches. It reports batch p99 and separately reports latency for tenants with live holds. Those figures are informational.
 
 The record is kept for a later release to act on and is not yet a field of the GraphQL API. To see how much evidence is being gathered, read `control_evidence_devices_total{path, outcome}` in the [metrics reference](../deployment/metrics-reference.md#command-delivery): a standing `unavailable` share after the upgrade has finished means command delivery cannot read device management's answers, and `shortcircuit` counts the devices recorded without asking.
+
+## Shadow journal in v1.12 {#shadow-journal}
+
+All tenants use `SHADOW` in v1.12. An equal-class hold records `WOULD_REFUSE / CONTROL_HOLD` for a person's bulk effects, including the placer’s own command batch and retry. Existing checks still determine whether those commands are queued.
+
+Platform operators can read the requested mode, effective mode, and revision with `tenantControlAdmissionPolicy` on the admin GraphQL endpoint. `setTenantControlAdmissionPolicy` accepts `INHERIT` or `SHADOW` with the current revision and a reason. The evidence workers refresh their local policy copies while processing observations.
+
+The journal records the claim decision and the actual enqueue or committed attribute outcome separately. Each observation records the generation only if the reader obtained it or reused the two-second enqueue cache. A timeout records `UNKNOWN / TIMEOUT`. An unavailable claim store records `UNKNOWN / CLAIM_STORE_UNAVAILABLE`. Journals cover enqueues and the existing post-commit attribute observer. A pod from an earlier release leaves no journal entry, and a process crash or an extended outage can leave gaps. The hourly attribute counts and command enqueue summaries remain available.
