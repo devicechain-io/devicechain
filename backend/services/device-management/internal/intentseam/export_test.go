@@ -47,7 +47,7 @@ func Unbound(s *Seam) {
 func LiftTotalLimit(s *Seam) { s.all = make(chan struct{}, 1<<12) }
 
 func lowered(tenant, source string) (*frozenTarget, error) {
-	frag, args, err := lowerFrozen(tenant, source)
+	frag, args, err := lowerFrozen(tenant, source, true)
 	if err != nil {
 		return nil, err
 	}

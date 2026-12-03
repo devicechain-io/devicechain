@@ -67,6 +67,15 @@ func numericCastFor(db *gorm.DB) func(string) string {
 	return func(col string) string { return col + "::numeric" }
 }
 
+// valueDigestFor enables the digest index only on Postgres. SQLite compares the
+// original values and remains the correctness oracle without an md5 extension.
+func valueDigestFor(db *gorm.DB) func(string) string {
+	if db.Dialector.Name() == "postgres" {
+		return selector.PostgresValueDigest
+	}
+	return nil
+}
+
 // lowerParamsFor recompiles the group's stored (already-vetted) selector and lowers it,
 // returning the SQL WHERE fragment, its args, and the member table. Fails closed if the
 // group is not a resolvable dynamic group; otherwise delegates to lowerSelectorSource.
@@ -103,6 +112,7 @@ func (api *Api) lowerSelectorSource(ctx context.Context, memberType, source stri
 		MemberTable: table,
 		FacetScope:  string(AttributeScopeShared), // v1 pins facets to SHARED (§3.4)
 		NumericCast: numericCastFor(api.RDB.DB(ctx)),
+		ValueDigest: valueDigestFor(api.RDB.DB(ctx)),
 	})
 	if err != nil {
 		return "", nil, "", err
