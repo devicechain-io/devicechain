@@ -639,17 +639,25 @@ func TestASlowReaderCostsABoundedWaitAndNoEvidence(t *testing.T) {
 		api.ControlEvidenceMetrics = metrics
 		var mu sync.Mutex
 		asked := 0
+		var waited time.Duration // time spent inside the reader: the wait the slow reader costs
 		api.ControlEvidence = readerFunc(func(ctx context.Context, _ []string) (ControlEvidenceAnswer, error) {
 			mu.Lock()
 			asked++
 			mu.Unlock()
-			return hang(ctx)
+			began := time.Now()
+			answer, err := hang(ctx)
+			mu.Lock()
+			waited += time.Since(began)
+			mu.Unlock()
+			return answer, err
 		})
 		ctx := as(core.WithTenant(context.Background(), "A"), personClaims())
-		start := time.Now()
 		batch, err := api.CreateCommandBatch(ctx, batchRequest("push", deviceTokens(5000))) // ten chunks
 		require.NoError(t, err)
-		require.Less(t, time.Since(start), 10*time.Second)
+		// The bound is on the wait the reader costs, not on the whole call's wall time: creating
+		// five thousand commands is the call's own work and takes tens of seconds under -race.
+		// Ten per-question deadlines would be 400ms; the shared budget allows far fewer.
+		require.Less(t, waited, 2*time.Second)
 		require.Equal(t, 5000, batch.Accepted)
 		require.Less(t, asked, 10, "every chunk was asked although the budget had run out")
 		require.GreaterOrEqual(t, asked, 1)
