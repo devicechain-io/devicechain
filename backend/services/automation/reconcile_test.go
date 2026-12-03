@@ -125,7 +125,7 @@ func stopNow(t *testing.T, r *intentReconciler) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	require.NoError(t, r.stop(ctx))
+	require.NoError(t, r.Stop(ctx))
 }
 
 // 🔴 EVERY SERIES EXISTS AT ZERO BEFORE ANYTHING HAS BEEN EVALUATED, and the set is exactly the
@@ -235,7 +235,7 @@ func TestTheReconcilerEvaluatesBehindTheBoundary(t *testing.T) {
 	r, err := buildIntentReconciler(rig.ms, rig.store, rig.device, held.Load, testInterval)
 	require.NoError(t, err)
 	asked := len(rig.dm.Requests())
-	require.NoError(t, r.start(context.Background()))
+	require.NoError(t, r.Start(context.Background()))
 	t.Cleanup(func() { stopNow(t, r) })
 
 	require.Eventually(t, func() bool { return rig.passes(t, core.PassSkipped) >= 5 }, 10*time.Second, 5*time.Millisecond)
@@ -275,7 +275,7 @@ func TestWithNoDeviceManagementClientEveryEvaluationIsADependencyFailure(t *test
 	r, err := buildIntentReconciler(rig.ms, bare, nil, func() bool { return true }, testInterval)
 	require.NoError(t, err)
 	asked := len(rig.dm.Requests())
-	require.NoError(t, r.start(context.Background()))
+	require.NoError(t, r.Start(context.Background()))
 	t.Cleanup(func() { stopNow(t, r) })
 	require.Eventually(t, func() bool { return rig.evaluations(t, evalDependencyFailure, model.FailNoSeam) == 1 },
 		20*time.Second, 5*time.Millisecond)
@@ -305,7 +305,7 @@ func heldInReport(t *testing.T) (rig *reconcilerRig, r *intentReconciler, releas
 		}
 	}
 	t.Cleanup(func() { release(); r.reconciler.Wait() })
-	require.NoError(t, r.start(context.Background()))
+	require.NoError(t, r.Start(context.Background()))
 	select {
 	case <-entered:
 	case <-time.After(20 * time.Second):
@@ -323,7 +323,7 @@ func TestStopWaitsForRunningEvaluations(t *testing.T) {
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 		defer cancel()
-		stopped <- r.stop(ctx)
+		stopped <- r.Stop(ctx)
 	}()
 	select {
 	case err := <-stopped:
@@ -352,7 +352,7 @@ func TestStopReportsAnEvaluationThatOutlivesTheBudget(t *testing.T) {
 	_, r, _ := heldInReport(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
 	defer cancel()
-	err := r.stop(ctx)
+	err := r.Stop(ctx)
 	require.ErrorIs(t, err, context.DeadlineExceeded)
 	require.ErrorContains(t, err, "still running")
 }
@@ -499,7 +499,7 @@ func TestThePodsReconcilerRunsAtTheBuildsInterval(t *testing.T) {
 	rig := newReconcilerRig(t)
 	r, err := newIntentReconciler(rig.ms, rig.store, rig.device, func() bool { return false })
 	require.NoError(t, err)
-	require.NoError(t, r.start(context.Background()))
+	require.NoError(t, r.Start(context.Background()))
 	t.Cleanup(func() { stopNow(t, r) })
 	interval, ok := series(t, rig.reg, "devicechain_automation_intent_reconciler_pass_interval_seconds", nil)
 	require.True(t, ok)

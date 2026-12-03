@@ -72,18 +72,18 @@ func buildIntentPruner(ms *core.Microservice, store *model.Api, interval time.Du
 // record plans and never delete one, which nothing else would show until the table was large.
 var errNoPruner = errors.New("automation: the plan prune was not built; the area does not serve without it")
 
-// start begins the passes, after the managers have started.
-func (p *intentPruner) start(ctx context.Context) error {
+// Start begins the passes, after the managers have started.
+func (p *intentPruner) Start(ctx context.Context) error {
 	if p == nil {
 		return errNoPruner
 	}
 	return p.task.Start(ctx)
 }
 
-// stop ends the passes. It runs before the managers stop: the task's stop cancels the pass in
+// Stop ends the passes. It runs before the managers stop: the task's stop cancels the pass in
 // flight and waits for it, so no delete is still running when the relational manager stops.
 // Stopping a nil pruner is a no-op.
-func (p *intentPruner) stop(ctx context.Context) error {
+func (p *intentPruner) Stop(ctx context.Context) error {
 	if p == nil {
 		return nil
 	}

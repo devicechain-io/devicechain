@@ -93,10 +93,10 @@ func lifecycleCallbacks() core.LifecycleCallbacks {
 				if err := Svc.Start(ctx); err != nil {
 					return err
 				}
-				if err := Reconciler.start(ctx); err != nil {
+				if err := Reconciler.Start(ctx); err != nil {
 					return err
 				}
-				return Pruner.start(ctx)
+				return Pruner.Start(ctx)
 			},
 		},
 		Stopper: core.LifecycleCallback{
@@ -105,7 +105,7 @@ func lifecycleCallbacks() core.LifecycleCallbacks {
 			// plan prune stops beside it, for the same reason. The managers are stopped whatever
 			// either stop answered.
 			Preprocess: func(ctx context.Context) error {
-				err := errors.Join(Reconciler.stop(ctx), Pruner.stop(ctx))
+				err := errors.Join(Reconciler.Stop(ctx), Pruner.Stop(ctx))
 				return errors.Join(err, Svc.Stop(ctx))
 			},
 			// The watcher stops after the plane has, so a request still in flight during the

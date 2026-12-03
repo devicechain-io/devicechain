@@ -69,7 +69,9 @@ Intent evaluations are failing more often than they complete
 
 **Severity:** `warning` · **Rule group:** `devicechain.automation`
 
-An intent has been due for more than five minutes, and the backlog has persisted for ten minutes. Compare `devicechain_automation_intent_oldest_due_seconds` with `devicechain_automation_intent_due_backlog`. The backlog gauge samples a bounded number of due intents. Check for busy automation workers and slow device-management observations.
+Due intent evaluations are falling behind
+
+**What it means and what to do.** An intent has been due for more than five minutes and the backlog has persisted for ten minutes. Check automation worker saturation and the latency of device-management observation calls.
 
 ### IntentReconcilerBoundaryNotHeld {#intentreconcilerboundarynotheld}
 
