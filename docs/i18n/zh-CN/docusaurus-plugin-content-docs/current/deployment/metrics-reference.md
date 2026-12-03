@@ -50,6 +50,7 @@ title: 指标参考
 | `command_response_lost_not_answerable_total` | 死信响应所对应的指令所处状态已无法被响应结算：它已经通过其他方式到达终态，或在应答丢失后已重新变为活跃（重新分发或被扣留）。两种情况都不会写入任何内容，因为迟到的死信不得覆盖真实发生的结果，也不得使平台仍打算投递的指令失败。 |
 | `command_response_lost_settled_total` | 因设备对其的应答被死信化而被驱动到终态的指令，使平台丢失了响应的指令不再看起来仍在进行中。 |
 | `command_response_lost_unsettled_total` | 耗尽所有投递尝试，但其指令的处置未被写入的死信响应。这些指令在 TTL 之前一直显示为进行中，随后过期为 TIMEOUT，错误地归咎于确实应答了的设备。 |
+| `control_evidence_devices_total{path, outcome}` | 命令入队时向控制准入询问过的设备数，按入队路径（`single`、`batch`、`retry`、`campaign`、`proposal`）和得到的结果统计：`recorded`（回答已随命令保存）、`unavailable`（无法读取任何回答，命令在没有回答的情况下入队）、`not_found`，或 `shortcircuit`（未询问：最近两秒内的回答表明租户没有任何声明，因此命令保存 `ADMITTED` 和代数 `0`）。仅为证据：任何回答都不会拒绝或延迟命令。在滚动升级期间设备管理仍是旧版本时，出现 `unavailable` 属于正常情况；此后如果占比持续存在，说明命令投递无法读取其回答。参见[控制保持](../guides/control-holds.md#command-evidence)。 |
 
 ## 设备管理 {#device-management}
 
@@ -63,6 +64,7 @@ title: 指标参考
 | `suppression_evaluation_failures_total{phase}` | 计数器。告警抑制评估失败次数，按 `phase` 区分：`cycle_start`（周期开始时的记录评估）或 `live`（当前抑制评估）。当前评估失败时允许发送通知。 `status`：单个告警状态评估失败时允许通知，批次中的其他告警继续返回。 |
 | `suppression_refresh_total{outcome}` | 计数器。目标设备归属变更后，告警抑制窗口可见性的刷新结果：`refreshed`（已重写存储的范围）、`unchanged`（已是最新）或 `failed`。失败绝不会延迟归属变更本身；在设备归属再次变更或窗口目标被编辑之前，新归属方的受限成员可能看不到该窗口。三种结果均从零开始。 |
 | `device_configuration_reports_pruned_total{reason}` | 计数器。由每个副本每十分钟运行一次的维护轮次删除的设备配置判定历史行数，按 `reason` 区分：`orphan`（该报告所属设备已不存在，由删除了设备却没有删除其历史的 Pod 遗留）或 `retention`（超过 200 天；与设备当前修订版本和状态匹配的那一行无论多旧都会保留）。两者均以零预先存在。这是完整的指标名称，没有 `devicechain_devicemanagement_` 前缀。设备群已运行超过 200 天时，`retention` 速率平稳属正常。所有 Pod 都运行同一版本后 `orphan` 速率仍持续，说明仍有东西在删除设备却不删除其历史。失败的轮次不在此计数：它出现在[维护轮次](./observability.md#maintenance-passes)所述的 `configuration_report_maintenance` 系列中。 |
+| `device_control_claims_swept_total{result}` | 计数器。预览（控制保持）。每个副本每分钟运行一次的控制声明处理轮次所提交的工作，按 `result` 区分：`expired`（到期时间已过、被标记为 `EXPIRED` 的保持）或 `membership_restored`（在滚动升级期间被旧版本 Pod 移除了已解析成员关系、随后被恢复的受保持组版本）。两者都从零开始。这是完整的指标名称，不带 `devicechain_devicemanagement_` 前缀。如果在所有 Pod 都运行同一版本之后 `membership_restored` 仍持续增长，说明仍有某个组件在移除受保持组版本的成员关系。处理轮次本身由[维护轮次](./observability.md#maintenance-passes)中描述的 `control_claim_sweep` 系列计数。 |
 | `agent_proposals_total{kind, outcome}` | Preview（代理操作）。非试运行的提案调用数，按类型（`ALARM_ACK`、`ALARM_CLEAR`、`unknown`）和结果（`created`、`existing`、`refused`）区分；错误计为 `refused`。 |
 | `agent_approvals_total{outcome}` | Preview（代理操作）。审批调用数，按最终结果（`recorded`、`executed`、`refused`、`concurrent`、`step_up_required`、`forbidden`、`fence_closed`）区分，内部重试仅计一次。没有更具体结果的错误计为 `refused`。 |
 | `agent_executions_total{kind, result}` | Preview（代理操作）。最终审批执行数，按类型（`ALARM_ACK`、`ALARM_CLEAR`、`unknown`）和结果（`executed`、`dependency_changed`、`policy_refused`、`fence_closed`、`refused`、`failed`）区分，每次执行仅计一次，包括重新启用围栏后的重试。`failed` 表示事务未能完成（数据库或语句超时、策略服务或停用事件流不可用）；锁冲突作为并发审批计为 `refused`。 |

@@ -220,10 +220,10 @@ func (api *Api) runControlClaimTx(ctx context.Context, group bool, fn func(tx *g
 }
 
 // bumpControlClaimHeadTx moves the tenant's claim generation by one and returns the new value,
-// creating the head on the tenant's first claim change. Every change to a claim row calls it
-// in the same transaction, under K_claims, so a reader holding the generation it last saw
-// knows whether any claim has changed since. The update names the generation it read: if the
-// head moved under the lock, the change fails rather than reusing a generation.
+// creating the head on the tenant's first claim change. Claim row changes and sweep repairs of
+// held group versions move the head in the same transaction, under K_claims, so readers can
+// detect either change. The update names the generation it read: if the head moved under the
+// lock, the change fails rather than reusing a generation.
 func bumpControlClaimHeadTx(tx *gorm.DB, now time.Time) (int64, error) {
 	if state := controlClaimTxStateOf(tx); state == nil || !state.claims {
 		return 0, errors.New("the control claim generation moves only under the control claims lock")
@@ -428,6 +428,11 @@ func controlHoldReferencesOnTx(tx *gorm.DB, groupToken string, version int32) (i
 // references it, torn down when the last reference went. A scope whose group or version no
 // longer exists is skipped: its rows went with the group, and a claim on it stays readable as
 // unresolved rather than failing every later change of that claim.
+//
+// A scope that is also an access scope's published version and is rebuilt (the startup repair
+// and the sweep restore a held version an older pod tore down) changes which devices carry its
+// anchor: each device that gained or lost it is owed its new owners, queued LAST, as
+// rebuildIncompleteEnrollment does. Every caller calls this last in its transaction.
 func (api *Api) reconcileControlHoldScopesOnTx(ctx context.Context, tx *gorm.DB, refs []string) ([]membershipEviction, bool, error) {
 	affected := make([]ruleScope, 0, len(refs))
 	for _, ref := range refs {
@@ -443,7 +448,27 @@ func (api *Api) reconcileControlHoldScopesOnTx(ctx context.Context, tx *gorm.DB,
 			affected = append(affected, ruleScope{Token: token, Version: version})
 		}
 	}
-	return api.reconcileEnrollmentOnTx(ctx, tx, affected)
+	if len(affected) == 0 {
+		return nil, false, nil
+	}
+	// The families first (reconcileEnrollmentOnTx takes the same locks, re-entrantly), so the
+	// access members read before the rebuild are the ones it starts from.
+	if err := api.lockAffectedFamiliesOnTx(ctx, tx, affected); err != nil {
+		return nil, false, err
+	}
+	before, err := api.accessMembersSnapshotOnTx(tx, affected)
+	if err != nil {
+		return nil, false, err
+	}
+	evictions, changed, err := api.reconcileEnrollmentOnTx(ctx, tx, affected)
+	if err != nil {
+		return nil, false, err
+	}
+	// LAST: no more locks after taking ownership outbox row locks.
+	if err := api.queueAccessMembershipChangesOnTx(tx, before); err != nil {
+		return nil, false, err
+	}
+	return evictions, changed, nil
 }
 
 // PlaceControlHold places a control hold on a device or a published group version, held by the
@@ -670,7 +695,8 @@ func (api *Api) ReleaseControlHold(ctx context.Context, token string) (*ControlC
 //     lapsed claim stopped being live when its lease ran out. It keeps the unreleased set, which
 //     the live-scope index and the enrollment refcount read, from growing without bound.
 //  2. It re-asserts the enrollment of every group version an unreleased claim holds, and
-//     rebuilds the membership of each one found torn down.
+//     rebuilds the membership of each one found torn down. A repair moves the claim generation
+//     in the same transaction, sharing the bump if the sweep also marked any claims EXPIRED.
 //
 // 🔴 WHY 2 EXISTS: A POD OF THE PREVIOUS RELEASE DOES NOT COUNT A HOLD AS A REFERENCE. During a
 // rolling upgrade such a pod that removes a group version's last rule or access reference sees
@@ -678,7 +704,8 @@ func (api *Api) ReleaseControlHold(ctx context.Context, token string) (*ControlC
 // still stands on it. Nothing a claim READ does repairs that. This pass does, so the damage is
 // bounded: a held version's membership can be missing for at most one sweep interval after an
 // older pod tore it down (and is restored at once by a renewal or a new placement on it).
-// Once no pod of the previous release remains, step 2 finds nothing to do and costs two reads.
+// Once no pod of the previous release remains, step 2 finds nothing to do and costs two reads
+// plus one frozen-selector load per held version (tornDownHeldScopesOnTx).
 //
 // It returns how many claims it marked EXPIRED; a caller with more lapsed claims to mark calls
 // again. A return of zero does NOT mean the tenant needs no further passes: step 2 has to run
@@ -686,11 +713,11 @@ func (api *Api) ReleaseControlHold(ctx context.Context, token string) (*ControlC
 //
 // ctx names the tenant; the sweep acts as the platform, not as a member.
 func (api *Api) SweepExpiredControlClaims(ctx context.Context) (int, error) {
-	var marked int
+	var marked, restored int
 	var evictions []membershipEviction
 	var changed bool
 	err := api.runControlClaimTx(controlFactContext(ctx), true, func(tx *gorm.DB, now time.Time) error {
-		marked, evictions, changed = 0, nil, false
+		marked, restored, evictions, changed = 0, 0, nil, false
 		var lapsed []ControlClaim
 		if err := tx.Select("id", "scope_kind", "scope_ref").Where("released_at IS NULL AND lease_until <= ?", now).
 			Order("id").Limit(controlClaimSweepBatch).Find(&lapsed).Error; err != nil {
@@ -716,8 +743,9 @@ func (api *Api) SweepExpiredControlClaims(ctx context.Context) (int, error) {
 			}
 			marked = int(res.RowsAffected)
 		}
-		// Re-assert what is still held. No claim row changes here, so the generation does not move.
-		torn, err := tornDownHeldScopesOnTx(tx)
+		// Re-assert what is still held. Readers of the claim head must see a repair even when
+		// no claim rows changed.
+		torn, err := api.tornDownHeldScopesOnTx(tx.Statement.Context, tx)
 		if err != nil {
 			return err
 		}
@@ -726,14 +754,48 @@ func (api *Api) SweepExpiredControlClaims(ctx context.Context) (int, error) {
 				refs = append(refs, ref)
 			}
 		}
+		restored = len(torn)
 		evictions, changed, err = api.reconcileControlHoldScopesOnTx(tx.Statement.Context, tx, refs)
+		if err != nil || !changed || len(lapsed) > 0 {
+			return err
+		}
+		_, err = bumpControlClaimHeadTx(tx, now)
+		return err
+	})
+	if err != nil {
+		return 0, err
+	}
+	recordControlClaimSweep(marked, restored) // committed work only
+	api.fireScopingEvictions(ctx, evictions, changed)
+	return marked, nil
+}
+
+// restoreHeldGroupVersions rebuilds, in full, the membership enrollment of every group version
+// an unreleased claim of the tenant in ctx holds and whose reverse index is missing or holds
+// only the creation marker: the same registration a placement does (reverse index for every
+// selector key, the creation marker, the backfilled members), under the family lock and then
+// the claims lock. It is step 2 of SweepExpiredControlClaims without step 1, for the startup
+// enrollment repair, which must not rebuild a held version by its own marker-only path. It
+// marks nothing and moves no generation. It returns how many held versions it found torn down.
+func (api *Api) restoreHeldGroupVersions(ctx context.Context) (int, error) {
+	var restored int
+	var evictions []membershipEviction
+	var changed bool
+	err := api.runControlClaimTx(controlFactContext(ctx), true, func(tx *gorm.DB, _ time.Time) error {
+		restored, evictions, changed = 0, nil, false
+		torn, err := api.tornDownHeldScopesOnTx(tx.Statement.Context, tx)
+		if err != nil || len(torn) == 0 {
+			return err
+		}
+		restored = len(torn)
+		evictions, changed, err = api.reconcileControlHoldScopesOnTx(tx.Statement.Context, tx, torn)
 		return err
 	})
 	if err != nil {
 		return 0, err
 	}
 	api.fireScopingEvictions(ctx, evictions, changed)
-	return marked, nil
+	return restored, nil
 }
 
 // heldGroupScopeRefs returns the scope_ref of every group version an unreleased claim holds.
@@ -746,26 +808,58 @@ func heldGroupScopeRefs(db *gorm.DB) ([]string, error) {
 	return refs, err
 }
 
-// tornDownHeldScopesOnTx returns the held group versions whose reverse index is not there: the
-// ones a pod that does not count holds tore down. Two reads whatever the tenant's size; the
-// rebuild is paid only for a version actually found missing.
-func tornDownHeldScopesOnTx(tx *gorm.DB) ([]string, error) {
+// tornDownHeldScopesOnTx returns the held group versions whose reverse index is not complete:
+// the ones a pod that does not count holds tore down, or left with part of the index. Two reads
+// whatever the tenant's size, then, for each held version that has any index row, its frozen
+// selector (two reads and a compile) to learn which keys it must have; the rebuild is paid only
+// for a version actually found incomplete.
+//
+// 🔴 Complete means a row for EVERY key the frozen selector references, as scopeMaterializedOnTx
+// judges it. A row under one key is not enrollment of a selector that references two: attribute
+// maintenance (recomputeMembershipForAttr) finds no row for the other, so a write to it would
+// never move the membership. Nor is the creation marker (createEnrollFacetKey): a version
+// holding only the marker, as an enrollment repair that does not rebuild leaves it, has no row
+// for any of its selector's keys. Such versions are returned too, and reconcileEnrollmentOnTx
+// (which applies the same scopeMaterializedOnTx judgement) rebuilds them in full.
+func (api *Api) tornDownHeldScopesOnTx(ctx context.Context, tx *gorm.DB) ([]string, error) {
 	held, err := heldGroupScopeRefs(tx)
 	if err != nil || len(held) == 0 {
 		return nil, err
 	}
-	var enrolled []EntityGroupFacetRef
-	if err := tx.Model(&EntityGroupFacetRef{}).Distinct("group_token", "selector_version").Find(&enrolled).Error; err != nil {
+	var rows []EntityGroupFacetRef
+	if err := tx.Model(&EntityGroupFacetRef{}).Where("facet_key <> ?", createEnrollFacetKey).
+		Distinct("group_token", "selector_version", "facet_key").Find(&rows).Error; err != nil {
 		return nil, err
 	}
-	materialized := make(map[string]bool, len(enrolled))
-	for _, e := range enrolled {
-		materialized[controlGroupScopeRef(e.GroupToken, e.SelectorVersion)] = true
+	indexed := make(map[string][]string, len(rows))
+	for _, r := range rows {
+		ref := controlGroupScopeRef(r.GroupToken, r.SelectorVersion)
+		indexed[ref] = append(indexed[ref], r.FacetKey)
 	}
 	var torn []string
 	for _, ref := range held {
-		if !materialized[ref] {
+		have := indexed[ref]
+		if len(have) == 0 {
 			torn = append(torn, ref)
+			continue
+		}
+		token, version, ok := parseControlGroupScopeRef(ref)
+		if !ok {
+			torn = append(torn, ref) // reconcileControlHoldScopesOnTx reports it
+			continue
+		}
+		_, _, want, err := api.loadGroupVersionForScoping(ctx, tx, token, version)
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			continue // the group or version is gone; its teardown removes the rows
+		}
+		if err != nil {
+			return nil, err
+		}
+		for _, key := range want {
+			if key != createEnrollFacetKey && !slices.Contains(have, key) {
+				torn = append(torn, ref)
+				break
+			}
 		}
 	}
 	return torn, nil

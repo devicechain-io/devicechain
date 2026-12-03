@@ -242,6 +242,11 @@ jobs:
           echo "modules=$modules" >> "$GITHUB_OUTPUT"
           echo "Modules ($got): $modules"
 
+      - name: Verify standalone release scan coverage
+        env:
+          DISCOVERED_MODULES: ${{ steps.mod.outputs.modules }}
+        run: python3 hack/check-govulncheck-coverage.py
+
       # The guard before the gate, the way the other hack/ checks do it. A `-run` filter that
       # matches nothing exits 0 with "no tests to run", which is indistinguishable from a pass
       # in every summary — and that is not hypothetical: the first draft of the runner covered
@@ -578,7 +583,9 @@ jobs:
       # unreviewed finding AND on an exception that has gone stale — matters more
       # here than anywhere else. Runs in discover, before the matrix fans out.
       - name: govulncheck wrapper self-test
-        run: hack/govulncheck.sh --self-test
+        run: |
+          hack/govulncheck.sh --self-test
+          python3 hack/test-govulncheck-standalone.py
 
       # The Docker Hub mirror fallback every digest-pinned image pull goes through. Stubbed
       # docker, no network: Hub down + mirror up succeeds, both down fails loudly, no digest
@@ -962,6 +969,7 @@ jobs:
       # the discover matrix, which is now derived from go.work, so every workspace
       # module is scanned — including `deploy`, which the previous directory glob
       # missed entirely.
+      # Modules built standalone by release also scan with GOWORK=off on the same static leg.
       #
       # 🔴 SCANNING `deploy` BUYS NOTHING ON THE VULNERABILITY SIDE, AND SAYING SO IS
       # THE POINT. Its go.mod requires nothing, so govulncheck has no dependency graph
@@ -971,7 +979,9 @@ jobs:
       # read this step's green on that module as scanning coverage that was gained.
       - name: govulncheck (reachable vulnerabilities)
         if: matrix.entry.static
-        run: hack/govulncheck.sh "${{ matrix.entry.module }}"
+        env:
+          MODULE: ${{ matrix.entry.module }}
+        run: hack/govulncheck.sh --ci "$MODULE"
 
       - name: go test
         if: ${{ !matrix.entry.batch }}
@@ -2289,9 +2299,12 @@ jobs:
       - name: Codegen drift check
         run: |
           # Regenerate and fail if the committed output in the console's src/gql
-          # is stale (workspace layout: apps/console).
+          # (and the API explorer's published SDL) is stale (workspace layout: apps/console).
           npm run codegen
-          git diff --exit-code -- apps/console/src/gql
+          git diff --exit-code -- apps/console/src/gql apps/console/public/published-sdl
+          # The published SDL the API explorer reads is new files as well as changed ones,
+          # which git diff does not see; the generator's own check does.
+          node apps/console/scripts/published-sdl.mjs --check
 
       - name: Typecheck
         run: npm run typecheck

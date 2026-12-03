@@ -97,6 +97,8 @@ var (
 		NewAttributeOriginSchema(),
 		NewAttributeDeletedEntityIndexSchema(),
 		NewControlClaimsSchema(),
+		NewFleetTargetSnapshotsSchema(),
+		NewAttributeValueDigestIndexSchema(),
 		NewX509RenewalSchema(),
 		NewX509RenewalAdmissionSchema(),
 	}

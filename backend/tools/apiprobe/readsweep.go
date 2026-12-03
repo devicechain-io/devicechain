@@ -552,6 +552,9 @@ var sweepTokenArgs = map[string]string{
 	// The seeded bulk change's lines: its one line, frozen at create, which the change's own
 	// read-back does not select.
 	"device-management.bulkChangeLines.token": "bulk-change",
+	// The seeded fleet target snapshot's devices: its one member, frozen at create, which the
+	// snapshot's own read-back does not select.
+	"device-management.fleetTargetSnapshotMembers.token": "fleet-target-snapshot",
 }
 
 // sweepExemptions names the served doors this sweep will NOT call, and why.
@@ -650,6 +653,11 @@ var sweepExemptions = map[string]string{
 		"relationship type as required input FIELDS, and the planner supplies tokens to top-level " +
 		"arguments only; it is customerDevices over a customer, an area or an asset, and the rows it " +
 		"reads are swept through entityRelationships and devices",
+	"device-management.fleetStateSummary": "its target names a fleet target snapshot or a device group as an " +
+		"input FIELD, and the planner supplies tokens to top-level arguments only; it stores no row of its " +
+		"own, it counts rows the sweep reads elsewhere: the snapshot through fleetTargetSnapshot and " +
+		"fleetTargetSnapshotMembers, the devices through devices, and a device's configuration through " +
+		"deviceConfiguration",
 	"device-management.commandDispatchSchedule": "a pre-flight decision about a command the CALLER is " +
 		"about to send; it needs a commandKey from the device's own vocabulary, which is a choice, not a " +
 		"token. The window it reads is swept through maintenanceWindowOpening",
@@ -703,6 +711,9 @@ var sweepExemptions = map[string]string{
 	"device-management.agentProposal": "addressed by a server-generated proposal token, and only an AI " +
 		"agent's token can create a proposal, so the sweep holds no token it can defend; the ledger is swept " +
 		"through agentProposals",
+	"device-management.controlAdmission": "takes the device tokens, a point key and an effect's origin class inside " +
+		"its input, while the planner supplies seeded tokens only to top-level arguments and invents no string; it " +
+		"stores nothing of its own, and the claims it judges are swept through controlClaims",
 	"device-management.automationReview": "addressed by a server-generated review token from a completed " +
 		"recorded-input comparison; the probe seeds neither replay inputs nor review evidence, so it has no token to supply",
 	"device-management.automationReviews": "requires a profile token inside its criteria, while the planner " +

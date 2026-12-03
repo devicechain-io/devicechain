@@ -42,6 +42,11 @@ func seamTenantCtx() context.Context {
 // mounted in a test.
 func deviceManagementClient(t *testing.T, dm *seamtest.DeviceManagement) *svcclient.Seam {
 	t.Helper()
+	return deviceManagementClientAt(t, dm.URL)
+}
+
+func deviceManagementClientAt(t *testing.T, url string) *svcclient.Seam {
+	t.Helper()
 	mint := seamtest.MintServer(t)
 	host, portStr, err := net.SplitHostPort(mint.Listener.Addr().String())
 	require.NoError(t, err)
@@ -49,7 +54,7 @@ func deviceManagementClient(t *testing.T, dm *seamtest.DeviceManagement) *svccli
 	require.NoError(t, err)
 	c := svcclient.New(config.UserManagementConfiguration{Hostname: host, Port: uint32(port), InternalPort: uint32(port)},
 		seamtest.Secret, "automation-wiring-test", []string{string(auth.DeviceRead)}, deviceManagementQuery)
-	return &svcclient.Seam{Client: c, URL: dm.URL}
+	return &svcclient.Seam{Client: c, URL: url}
 }
 
 func sqliteManager(t *testing.T) *rdb.RdbManager {

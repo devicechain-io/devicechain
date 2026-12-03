@@ -1,0 +1,141 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 864.0 402" width="864.0" height="402" role="img" aria-labelledby="t">
+<title id="t">Bootstrap escrow receipt screen</title>
+<rect width="100%" height="100%" rx="6" fill="#0f1720"/>
+<g font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, &#x27;DejaVu Sans Mono&#x27;, &#x27;Liberation Mono&#x27;, monospace" font-size="14" xml:space="preserve">
+<text x="12.0" y="25.68" fill="#d5dde5" textLength="840.0" lengthAdjust="spacingAndGlyphs">╭──────────────────────────────────────────────────────────────────────────────────────────────────╮</text>
+<rect x="15.6" y="30" width="1.2" height="18" fill="#d5dde5"/>
+<rect x="847.2" y="30" width="1.2" height="18" fill="#d5dde5"/>
+<text x="28.8" y="43.68" fill="#d5dde5" textLength="92.4" lengthAdjust="spacingAndGlyphs">DeviceChain</text>
+<text x="129.6" y="43.68" fill="#d5dde5">·</text>
+<text x="146.4" y="43.68" fill="#d5dde5" textLength="42.0" lengthAdjust="spacingAndGlyphs">dcctl</text>
+<text x="196.8" y="43.68" fill="#d5dde5" textLength="75.6" lengthAdjust="spacingAndGlyphs">bootstrap</text>
+<text x="280.8" y="43.68" fill="#d5dde5">·</text>
+<text x="297.6" y="43.68" fill="#d5dde5" textLength="67.2" lengthAdjust="spacingAndGlyphs">instance</text>
+<text x="373.2" y="43.68" fill="#d5dde5" textLength="33.6" lengthAdjust="spacingAndGlyphs">acme</text>
+<text x="415.2" y="43.68" fill="#d5dde5">·</text>
+<text x="432.0" y="43.68" fill="#d5dde5" textLength="134.4" lengthAdjust="spacingAndGlyphs">kind-devicechain</text>
+<text x="574.8" y="43.68" fill="#d5dde5">·</text>
+<text x="591.6" y="43.68" fill="#d5dde5" textLength="58.8" lengthAdjust="spacingAndGlyphs">v1.11.0</text>
+<rect x="15.6" y="48" width="1.2" height="18" fill="#d5dde5"/>
+<rect x="847.2" y="48" width="1.2" height="18" fill="#d5dde5"/>
+<text x="28.8" y="61.68" fill="#d5dde5" opacity="0.6" textLength="806.4" lengthAdjust="spacingAndGlyphs">────────────────────────────────────────────────────────────────────────────────────────────────</text>
+<rect x="15.6" y="66" width="1.2" height="18" fill="#d5dde5"/>
+<rect x="847.2" y="66" width="1.2" height="18" fill="#d5dde5"/>
+<text x="28.8" y="79.68" fill="#208cb7" font-weight="bold" textLength="50.4" lengthAdjust="spacingAndGlyphs">Escrow</text>
+<text x="87.6" y="79.68" fill="#208cb7" font-weight="bold" textLength="58.8" lengthAdjust="spacingAndGlyphs">receipt</text>
+<rect x="15.6" y="84" width="1.2" height="18" fill="#d5dde5"/>
+<rect x="847.2" y="84" width="1.2" height="18" fill="#d5dde5"/>
+<rect x="15.6" y="102" width="1.2" height="18" fill="#d5dde5"/>
+<rect x="847.2" y="102" width="1.2" height="18" fill="#d5dde5"/>
+<text x="28.8" y="115.68" fill="#4cb782" textLength="67.2" lengthAdjust="spacingAndGlyphs">Root-key</text>
+<text x="104.4" y="115.68" fill="#4cb782" textLength="50.4" lengthAdjust="spacingAndGlyphs">escrow</text>
+<text x="163.2" y="115.68" fill="#4cb782" textLength="58.8" lengthAdjust="spacingAndGlyphs">written</text>
+<text x="230.4" y="115.68" fill="#4cb782" textLength="25.2" lengthAdjust="spacingAndGlyphs">and</text>
+<text x="264.0" y="115.68" fill="#4cb782" textLength="67.2" lengthAdjust="spacingAndGlyphs">checked:</text>
+<rect x="15.6" y="120" width="1.2" height="18" fill="#d5dde5"/>
+<rect x="847.2" y="120" width="1.2" height="18" fill="#d5dde5"/>
+<text x="45.6" y="133.68" fill="#d5dde5" font-weight="bold" textLength="403.2" lengthAdjust="spacingAndGlyphs">/home/op/.devicechain/escrow/acme-rootkey.escrow</text>
+<rect x="15.6" y="138" width="1.2" height="18" fill="#d5dde5"/>
+<rect x="847.2" y="138" width="1.2" height="18" fill="#d5dde5"/>
+<rect x="15.6" y="156" width="1.2" height="18" fill="#d5dde5"/>
+<rect x="847.2" y="156" width="1.2" height="18" fill="#d5dde5"/>
+<text x="28.8" y="169.68" fill="#d5dde5" textLength="33.6" lengthAdjust="spacingAndGlyphs">Copy</text>
+<text x="70.8" y="169.68" fill="#d5dde5" textLength="33.6" lengthAdjust="spacingAndGlyphs">this</text>
+<text x="112.8" y="169.68" fill="#d5dde5" textLength="33.6" lengthAdjust="spacingAndGlyphs">file</text>
+<text x="154.8" y="169.68" fill="#d5dde5" textLength="25.2" lengthAdjust="spacingAndGlyphs">off</text>
+<text x="188.4" y="169.68" fill="#d5dde5" textLength="33.6" lengthAdjust="spacingAndGlyphs">this</text>
+<text x="230.4" y="169.68" fill="#d5dde5" textLength="58.8" lengthAdjust="spacingAndGlyphs">machine</text>
+<text x="297.6" y="169.68" fill="#d5dde5" textLength="33.6" lengthAdjust="spacingAndGlyphs">now,</text>
+<text x="339.6" y="169.68" fill="#d5dde5" textLength="25.2" lengthAdjust="spacingAndGlyphs">and</text>
+<text x="373.2" y="169.68" fill="#d5dde5" textLength="33.6" lengthAdjust="spacingAndGlyphs">keep</text>
+<text x="415.2" y="169.68" fill="#d5dde5" textLength="25.2" lengthAdjust="spacingAndGlyphs">its</text>
+<text x="448.8" y="169.68" fill="#d5dde5" textLength="84.0" lengthAdjust="spacingAndGlyphs">passphrase</text>
+<text x="541.2" y="169.68" fill="#d5dde5" textLength="75.6" lengthAdjust="spacingAndGlyphs">somewhere</text>
+<text x="625.2" y="169.68" fill="#d5dde5" textLength="42.0" lengthAdjust="spacingAndGlyphs">else.</text>
+<text x="675.6" y="169.68" fill="#d5dde5" textLength="58.8" lengthAdjust="spacingAndGlyphs">Without</text>
+<text x="742.8" y="169.68" fill="#d5dde5" textLength="42.0" lengthAdjust="spacingAndGlyphs">both,</text>
+<text x="793.2" y="169.68" fill="#d5dde5">a</text>
+<rect x="15.6" y="174" width="1.2" height="18" fill="#d5dde5"/>
+<rect x="847.2" y="174" width="1.2" height="18" fill="#d5dde5"/>
+<text x="28.8" y="187.68" fill="#d5dde5" textLength="33.6" lengthAdjust="spacingAndGlyphs">lost</text>
+<text x="70.8" y="187.68" fill="#d5dde5" textLength="58.8" lengthAdjust="spacingAndGlyphs">cluster</text>
+<text x="138.0" y="187.68" fill="#d5dde5" textLength="50.4" lengthAdjust="spacingAndGlyphs">cannot</text>
+<text x="196.8" y="187.68" fill="#d5dde5" textLength="16.8" lengthAdjust="spacingAndGlyphs">be</text>
+<text x="222.0" y="187.68" fill="#d5dde5" textLength="84.0" lengthAdjust="spacingAndGlyphs">recovered.</text>
+<rect x="15.6" y="192" width="1.2" height="18" fill="#d5dde5"/>
+<rect x="847.2" y="192" width="1.2" height="18" fill="#d5dde5"/>
+<rect x="15.6" y="210" width="1.2" height="18" fill="#d5dde5"/>
+<rect x="847.2" y="210" width="1.2" height="18" fill="#d5dde5"/>
+<rect x="45.6" y="210.0" width="672.0" height="18.0" fill="#d5dde5"/>
+<text x="28.8" y="223.68" fill="#d5dde5">›</text>
+<text x="45.6" y="223.68" fill="#0f1720">[</text>
+<text x="62.4" y="223.68" fill="#0f1720">]</text>
+<text x="79.2" y="223.68" fill="#0f1720">I</text>
+<text x="96.0" y="223.68" fill="#0f1720" textLength="33.6" lengthAdjust="spacingAndGlyphs">have</text>
+<text x="138.0" y="223.68" fill="#0f1720" textLength="50.4" lengthAdjust="spacingAndGlyphs">stored</text>
+<text x="196.8" y="223.68" fill="#0f1720" textLength="25.2" lengthAdjust="spacingAndGlyphs">the</text>
+<text x="230.4" y="223.68" fill="#0f1720" textLength="50.4" lengthAdjust="spacingAndGlyphs">escrow</text>
+<text x="289.2" y="223.68" fill="#0f1720" textLength="33.6" lengthAdjust="spacingAndGlyphs">file</text>
+<text x="331.2" y="223.68" fill="#0f1720" textLength="25.2" lengthAdjust="spacingAndGlyphs">off</text>
+<text x="364.8" y="223.68" fill="#0f1720" textLength="33.6" lengthAdjust="spacingAndGlyphs">this</text>
+<text x="406.8" y="223.68" fill="#0f1720" textLength="58.8" lengthAdjust="spacingAndGlyphs">machine</text>
+<text x="474.0" y="223.68" fill="#0f1720" textLength="25.2" lengthAdjust="spacingAndGlyphs">and</text>
+<text x="507.6" y="223.68" fill="#0f1720" textLength="25.2" lengthAdjust="spacingAndGlyphs">its</text>
+<text x="541.2" y="223.68" fill="#0f1720" textLength="84.0" lengthAdjust="spacingAndGlyphs">passphrase</text>
+<text x="633.6" y="223.68" fill="#0f1720" textLength="84.0" lengthAdjust="spacingAndGlyphs">separately</text>
+<rect x="15.6" y="228" width="1.2" height="18" fill="#d5dde5"/>
+<rect x="847.2" y="228" width="1.2" height="18" fill="#d5dde5"/>
+<text x="45.6" y="241.68" fill="#e0a030" font-weight="bold" textLength="67.2" lengthAdjust="spacingAndGlyphs">Off-site</text>
+<text x="121.2" y="241.68" fill="#e0a030" font-weight="bold" textLength="58.8" lengthAdjust="spacingAndGlyphs">custody</text>
+<text x="188.4" y="241.68" fill="#e0a030" font-weight="bold" textLength="25.2" lengthAdjust="spacingAndGlyphs">not</text>
+<text x="222.0" y="241.68" fill="#e0a030" font-weight="bold" textLength="84.0" lengthAdjust="spacingAndGlyphs">confirmed.</text>
+<rect x="15.6" y="246" width="1.2" height="18" fill="#d5dde5"/>
+<rect x="847.2" y="246" width="1.2" height="18" fill="#d5dde5"/>
+<rect x="15.6" y="264" width="1.2" height="18" fill="#d5dde5"/>
+<rect x="847.2" y="264" width="1.2" height="18" fill="#d5dde5"/>
+<text x="28.8" y="277.68" fill="#d5dde5" opacity="0.6" textLength="33.6" lengthAdjust="spacingAndGlyphs">This</text>
+<text x="70.8" y="277.68" fill="#d5dde5" opacity="0.6" textLength="16.8" lengthAdjust="spacingAndGlyphs">is</text>
+<text x="96.0" y="277.68" fill="#d5dde5" opacity="0.6">a</text>
+<text x="112.8" y="277.68" fill="#d5dde5" opacity="0.6" textLength="75.6" lengthAdjust="spacingAndGlyphs">reminder,</text>
+<text x="196.8" y="277.68" fill="#d5dde5" opacity="0.6" textLength="25.2" lengthAdjust="spacingAndGlyphs">not</text>
+<text x="230.4" y="277.68" fill="#d5dde5" opacity="0.6">a</text>
+<text x="247.2" y="277.68" fill="#d5dde5" opacity="0.6" textLength="50.4" lengthAdjust="spacingAndGlyphs">backup</text>
+<text x="306.0" y="277.68" fill="#d5dde5" opacity="0.6" textLength="42.0" lengthAdjust="spacingAndGlyphs">test.</text>
+<text x="356.4" y="277.68" fill="#d5dde5" opacity="0.6" textLength="16.8" lengthAdjust="spacingAndGlyphs">To</text>
+<text x="381.6" y="277.68" fill="#d5dde5" opacity="0.6" textLength="42.0" lengthAdjust="spacingAndGlyphs">check</text>
+<text x="432.0" y="277.68" fill="#d5dde5" opacity="0.6" textLength="25.2" lengthAdjust="spacingAndGlyphs">the</text>
+<text x="465.6" y="277.68" fill="#d5dde5" opacity="0.6" textLength="33.6" lengthAdjust="spacingAndGlyphs">file</text>
+<text x="507.6" y="277.68" fill="#d5dde5" opacity="0.6" textLength="42.0" lengthAdjust="spacingAndGlyphs">opens</text>
+<text x="558.0" y="277.68" fill="#d5dde5" opacity="0.6" textLength="33.6" lengthAdjust="spacingAndGlyphs">with</text>
+<text x="600.0" y="277.68" fill="#d5dde5" opacity="0.6" textLength="25.2" lengthAdjust="spacingAndGlyphs">its</text>
+<text x="633.6" y="277.68" fill="#d5dde5" opacity="0.6" textLength="92.4" lengthAdjust="spacingAndGlyphs">passphrase:</text>
+<rect x="15.6" y="282" width="1.2" height="18" fill="#d5dde5"/>
+<rect x="847.2" y="282" width="1.2" height="18" fill="#d5dde5"/>
+<text x="45.6" y="295.68" fill="#d5dde5" textLength="42.0" lengthAdjust="spacingAndGlyphs">dcctl</text>
+<text x="96.0" y="295.68" fill="#d5dde5" textLength="58.8" lengthAdjust="spacingAndGlyphs">secrets</text>
+<text x="163.2" y="295.68" fill="#d5dde5" textLength="50.4" lengthAdjust="spacingAndGlyphs">escrow</text>
+<text x="222.0" y="295.68" fill="#d5dde5" textLength="50.4" lengthAdjust="spacingAndGlyphs">verify</text>
+<text x="280.8" y="295.68" fill="#d5dde5" textLength="403.2" lengthAdjust="spacingAndGlyphs">/home/op/.devicechain/escrow/acme-rootkey.escrow</text>
+<text x="692.4" y="295.68" fill="#d5dde5" textLength="84.0" lengthAdjust="spacingAndGlyphs">--instance</text>
+<text x="784.8" y="295.68" fill="#d5dde5" textLength="33.6" lengthAdjust="spacingAndGlyphs">acme</text>
+<rect x="15.6" y="300" width="1.2" height="18" fill="#d5dde5"/>
+<rect x="847.2" y="300" width="1.2" height="18" fill="#d5dde5"/>
+<text x="45.6" y="313.68" fill="#d5dde5" textLength="117.6" lengthAdjust="spacingAndGlyphs">--kube-context</text>
+<text x="171.6" y="313.68" fill="#d5dde5" textLength="134.4" lengthAdjust="spacingAndGlyphs">kind-devicechain</text>
+<rect x="15.6" y="318" width="1.2" height="18" fill="#d5dde5"/>
+<rect x="847.2" y="318" width="1.2" height="18" fill="#d5dde5"/>
+<rect x="15.6" y="336" width="1.2" height="18" fill="#d5dde5"/>
+<rect x="847.2" y="336" width="1.2" height="18" fill="#d5dde5"/>
+<text x="28.8" y="349.68" fill="#d5dde5" opacity="0.6" textLength="806.4" lengthAdjust="spacingAndGlyphs">────────────────────────────────────────────────────────────────────────────────────────────────</text>
+<rect x="15.6" y="354" width="1.2" height="18" fill="#d5dde5"/>
+<rect x="847.2" y="354" width="1.2" height="18" fill="#d5dde5"/>
+<text x="28.8" y="367.68" fill="#d5dde5" opacity="0.6" textLength="42.0" lengthAdjust="spacingAndGlyphs">Space</text>
+<text x="79.2" y="367.68" fill="#d5dde5" opacity="0.6" textLength="50.4" lengthAdjust="spacingAndGlyphs">toggle</text>
+<text x="138.0" y="367.68" fill="#d5dde5" opacity="0.6">·</text>
+<text x="154.8" y="367.68" fill="#d5dde5" opacity="0.6" textLength="42.0" lengthAdjust="spacingAndGlyphs">Enter</text>
+<text x="205.2" y="367.68" fill="#d5dde5" opacity="0.6" textLength="67.2" lengthAdjust="spacingAndGlyphs">continue</text>
+<text x="280.8" y="367.68" fill="#d5dde5" opacity="0.6">·</text>
+<text x="297.6" y="367.68" fill="#d5dde5" opacity="0.6" textLength="33.6" lengthAdjust="spacingAndGlyphs">?/F1</text>
+<text x="339.6" y="367.68" fill="#d5dde5" opacity="0.6" textLength="33.6" lengthAdjust="spacingAndGlyphs">help</text>
+<text x="12.0" y="385.68" fill="#d5dde5" textLength="840.0" lengthAdjust="spacingAndGlyphs">╰──────────────────────────────────────────────────────────────────────────────────────────────────╯</text>
+</g></svg>

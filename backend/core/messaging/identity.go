@@ -10,7 +10,6 @@ import (
 	"fmt"
 	"sync/atomic"
 
-	"github.com/devicechain-io/dc-microservice/config"
 	"github.com/devicechain-io/dc-microservice/kv"
 	nats "github.com/nats-io/nats.go"
 	"github.com/rs/zerolog/log"
@@ -70,7 +69,7 @@ func (nmgr *NatsManager) identityRequired() bool {
 
 // initializeIdentity opens the identity connection when this manager holds the login and the
 // instance has the account. It runs at the end of ExecuteInitialize.
-func (nmgr *NatsManager) initializeIdentity(ctx context.Context, natscfg config.NatsConfiguration, tlsConfig *tls.Config) error {
+func (nmgr *NatsManager) initializeIdentity(ctx context.Context, tlsConfig *tls.Config) error {
 	if nmgr.identityLogin == nil || !nmgr.identityRequired() {
 		return nil
 	}
@@ -86,11 +85,11 @@ func (nmgr *NatsManager) initializeIdentity(ctx context.Context, natscfg config.
 		nats.RetryOnFailedConnect(true),
 		nats.UserInfo(IdentityLoginUser, password),
 		nats.DisconnectErrHandler(func(_ *nats.Conn, err error) {
-			log.Warn().Str("area", area).Err(err).
+			log.Warn().Str("area", area).Err(redactNatsParseError(err)).
 				Msg("Disconnected from the NATS identity account; retrying indefinitely. Sign-in state is unavailable until it returns")
 		}),
 		nats.ReconnectHandler(func(nc *nats.Conn) {
-			log.Info().Str("area", area).Str("server", nc.ConnectedUrl()).Msg("Reconnected to the NATS identity account")
+			log.Info().Str("area", area).Str("server", redactedNatsURL(nc.ConnectedUrl())).Msg("Reconnected to the NATS identity account")
 		}),
 		// The same terminal-close rule as the main connection: a close nobody asked for marks the
 		// process not live, so the kubelet restarts it and it re-reads its login.
@@ -98,7 +97,7 @@ func (nmgr *NatsManager) initializeIdentity(ctx context.Context, natscfg config.
 			if requested.Load() {
 				return
 			}
-			cause := nc.LastError()
+			cause := redactNatsParseError(nc.LastError())
 			if cause == nil {
 				cause = errors.New("the client reported no error")
 			}
@@ -111,20 +110,27 @@ func (nmgr *NatsManager) initializeIdentity(ctx context.Context, natscfg config.
 	if tlsConfig != nil {
 		opts = append(opts, nats.Secure(tlsConfig))
 	}
-	url := nmgr.NatsUrl()
-	nc, err := nats.Connect(url, opts...)
+	brokerURLs := nmgr.NatsUrl()
+	// NATS gives URL userinfo precedence over nats.UserInfo on initial dials
+	// and reconnects. Strip it from every endpoint so this login is always used.
+	identityURLs, err := withoutNatsUserinfo(brokerURLs)
 	if err != nil {
 		return err
 	}
+	nc, err := nats.Connect(identityURLs, opts...)
+	if err != nil {
+		return redactNatsParseError(err)
+	}
+	address := natsBrokerAddresses(brokerURLs)
 	if err := waitForConnected(ctx, nc, nmgr.connectWaitOrDefault()); err != nil {
 		closeConn(nc, requested)
 		if ctx.Err() != nil {
 			return err
 		}
 		if last := nc.LastError(); last != nil {
-			err = fmt.Errorf("%w (last connection error: %w)", err, last)
+			err = fmt.Errorf("%w (last connection error: %w)", err, redactNatsParseError(last))
 		}
-		return fmt.Errorf("%w: the identity account at %s: %w", ErrBrokerUnreachable, url, err)
+		return fmt.Errorf("%w: the identity account at %s: %w", ErrBrokerUnreachable, address, err)
 	}
 	js, err := nc.JetStream()
 	if err != nil {
@@ -135,7 +141,13 @@ func (nmgr *NatsManager) initializeIdentity(ctx context.Context, natscfg config.
 	// would surface later as a bucket that cannot be created. Ask now, so the start fails naming it.
 	if _, err := js.AccountInfo(nats.Context(ctx)); err != nil {
 		closeConn(nc, requested)
-		return fmt.Errorf("messaging: the identity account at %s has no usable JetStream: %w", url, err)
+		return fmt.Errorf("messaging: the identity account at %s has no usable JetStream: %w", address, redactNatsParseError(err))
+	}
+	// The broker sends the bound account in INFO before replying to JetStream requests.
+	if account := nc.RemoteAccount(); account != IdentityAccountName {
+		closeConn(nc, requested)
+		return fmt.Errorf("messaging: the identity connection at %s expected account %q, broker reported %q",
+			address, IdentityAccountName, account)
 	}
 	nmgr.identity = &identityLink{nc: nc, js: js, requested: requested}
 	log.Info().Str("account", IdentityAccountName).Msg("Connected to the NATS identity account")

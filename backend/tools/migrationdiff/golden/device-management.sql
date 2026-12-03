@@ -51,6 +51,7 @@ ALTER SEQUENCE "device-management".fleet_operation_contracts_id_seq OWNED BY "de
 ALTER SEQUENCE "device-management".fleet_operation_events_id_seq OWNED BY "device-management".fleet_operation_events.id;
 ALTER SEQUENCE "device-management".fleet_operation_lines_id_seq OWNED BY "device-management".fleet_operation_lines.id;
 ALTER SEQUENCE "device-management".fleet_operations_id_seq OWNED BY "device-management".fleet_operations.id;
+ALTER SEQUENCE "device-management".fleet_target_snapshots_id_seq OWNED BY "device-management".fleet_target_snapshots.id;
 ALTER SEQUENCE "device-management".geo_fence_geometry_blobs_id_seq OWNED BY "device-management".geo_fence_geometry_blobs.id;
 ALTER SEQUENCE "device-management".geo_fence_set_versions_id_seq OWNED BY "device-management".geo_fence_set_versions.id;
 ALTER SEQUENCE "device-management".geo_fences_id_seq OWNED BY "device-management".geo_fences.id;
@@ -290,6 +291,11 @@ ALTER TABLE ONLY "device-management".fleet_operation_runtime
 ALTER TABLE ONLY "device-management".fleet_operations
  ADD CONSTRAINT fleet_operations_pkey PRIMARY KEY (id);
 ALTER TABLE ONLY "device-management".fleet_operations ALTER COLUMN id SET DEFAULT nextval('"device-management".fleet_operations_id_seq'::regclass);
+ALTER TABLE ONLY "device-management".fleet_target_snapshot_members
+ ADD CONSTRAINT fleet_target_snapshot_members_pkey PRIMARY KEY (snapshot_id, ordinal);
+ALTER TABLE ONLY "device-management".fleet_target_snapshots
+ ADD CONSTRAINT fleet_target_snapshots_pkey PRIMARY KEY (id);
+ALTER TABLE ONLY "device-management".fleet_target_snapshots ALTER COLUMN id SET DEFAULT nextval('"device-management".fleet_target_snapshots_id_seq'::regclass);
 ALTER TABLE ONLY "device-management".geo_fence_geometry_blobs
  ADD CONSTRAINT geo_fence_geometry_blobs_pkey PRIMARY KEY (id);
 ALTER TABLE ONLY "device-management".geo_fence_geometry_blobs ALTER COLUMN id SET DEFAULT nextval('"device-management".geo_fence_geometry_blobs_id_seq'::regclass);
@@ -602,6 +608,8 @@ CREATE INDEX idx_fleet_operations_closed ON "device-management".fleet_operations
 CREATE INDEX idx_fleet_operations_ready_expiry ON "device-management".fleet_operations USING btree (tenant_id, expires_at) WHERE ((dispatch)::text = 'READY'::text);
 CREATE INDEX idx_fleet_operations_tenant_created ON "device-management".fleet_operations USING btree (tenant_id, created_at);
 CREATE INDEX idx_fleet_operations_tenant_dispatch ON "device-management".fleet_operations USING btree (tenant_id, dispatch);
+CREATE INDEX idx_fleet_target_snapshot_members_tenant ON "device-management".fleet_target_snapshot_members USING btree (tenant_id);
+CREATE INDEX idx_fleet_target_snapshots_expires ON "device-management".fleet_target_snapshots USING btree (expires_at);
 CREATE INDEX idx_pending_alarm_events_tenant_id ON "device-management".pending_alarm_events USING btree (tenant_id, id) WHERE (quarantined_at IS NULL);
 CREATE INDEX idx_pending_entity_deletions_tenant_id ON "device-management".pending_entity_deletions USING btree (tenant_id, id);
 CREATE INDEX idx_profile_decoder_samples_profile_created ON "device-management".profile_decoder_samples USING btree (tenant_id, device_profile_id, created_at DESC);
@@ -616,6 +624,7 @@ CREATE INDEX ix_device_revoked_certificates_list ON "device-management".device_r
 CREATE INDEX ix_device_revoked_certificates_serial ON "device-management".device_revoked_certificates USING btree (tenant_id, trust_anchor_id, issuer_key, issuer_name, serial) WHERE (serial IS NOT NULL);
 CREATE INDEX ix_devices_list_order ON "device-management".devices USING btree (tenant_id, created_at DESC, token) WHERE (deleted_at IS NULL);
 CREATE INDEX ix_entity_attributes_deleted_entity ON "device-management".entity_attributes USING btree (tenant_id, entity_type, entity_id) WHERE (deleted_at IS NOT NULL);
+CREATE INDEX ix_entity_attributes_facet_digest ON "device-management".entity_attributes USING btree (tenant_id, entity_type, scope, attr_key, ((md5((value)::text))::uuid), entity_id) WHERE (deleted_at IS NULL);
 CREATE INDEX ix_entity_attributes_facet_lookup ON "device-management".entity_attributes USING btree (tenant_id, entity_type, scope, attr_key, entity_id) WHERE (deleted_at IS NULL);
 CREATE INDEX ix_entity_attributes_facet_value ON "device-management".entity_attributes USING btree (tenant_id, entity_type, scope, attr_key, value) WHERE (deleted_at IS NULL);
 CREATE INDEX ix_entity_attributes_list_order ON "device-management".entity_attributes USING btree (tenant_id, created_at DESC, id DESC) WHERE (deleted_at IS NULL);
@@ -940,6 +949,12 @@ CREATE SEQUENCE "device-management".fleet_operations_id_seq
  NO MINVALUE
  NO MAXVALUE
  CACHE 1;
+CREATE SEQUENCE "device-management".fleet_target_snapshots_id_seq
+ START WITH 1
+ INCREMENT BY 1
+ NO MINVALUE
+ NO MAXVALUE
+ CACHE 1;
 CREATE SEQUENCE "device-management".geo_fence_geometry_blobs_id_seq
  START WITH 1
  INCREMENT BY 1
@@ -1036,6 +1051,7 @@ CREATE SEQUENCE "device-management".static_membership_generations_id_seq
  NO MINVALUE
  NO MAXVALUE
  CACHE 1;
+CREATE STATISTICS "device-management".st_entity_attributes_value_digest (dependencies) ON value, (md5(value::text)::uuid) FROM "device-management".entity_attributes;
 CREATE TABLE "device-management".agent_actuation_fences (
  tenant_id character varying(128) NOT NULL,
  enabled boolean NOT NULL,
@@ -2028,6 +2044,31 @@ CREATE TABLE "device-management".fleet_operations (
  CONSTRAINT chk_fleet_operations_driver_protocol CHECK ((driver_protocol >= 1)),
  CONSTRAINT chk_fleet_operations_evidence CHECK (((evidence)::text = ANY ((ARRAY['OPEN'::character varying, 'CLOSED'::character varying])::text[])))
 );
+CREATE TABLE "device-management".fleet_target_snapshot_members (
+ snapshot_id bigint NOT NULL,
+ ordinal integer NOT NULL,
+ tenant_id character varying(128) NOT NULL,
+ device_id bigint NOT NULL,
+ device_incarnation bigint NOT NULL,
+ device_token character varying(128) NOT NULL
+);
+CREATE TABLE "device-management".fleet_target_snapshots (
+ id bigint NOT NULL,
+ created_at timestamp with time zone,
+ updated_at timestamp with time zone,
+ tenant_id character varying(128) NOT NULL,
+ token character varying(128) NOT NULL,
+ group_id bigint NOT NULL,
+ group_token character varying(128) NOT NULL,
+ requested_version integer,
+ group_version integer,
+ scope_anchors text[],
+ walk_cursor bigint DEFAULT 0 NOT NULL,
+ device_count integer DEFAULT 0 NOT NULL,
+ completed_at timestamp with time zone,
+ expires_at timestamp with time zone NOT NULL,
+ created_by character varying(320) DEFAULT ''::character varying NOT NULL
+);
 CREATE TABLE "device-management".geo_fence_geometry_blobs (
  id bigint NOT NULL,
  created_at timestamp with time zone,
@@ -2364,6 +2405,8 @@ CREATE UNIQUE INDEX uix_fleet_operation_lines_ordinal ON "device-management".fle
 CREATE UNIQUE INDEX uix_fleet_operation_lines_reverses ON "device-management".fleet_operation_lines USING btree (reverses_line_id) WHERE ((posting)::text = 'POSTED'::text);
 CREATE UNIQUE INDEX uix_fleet_operation_lines_target ON "device-management".fleet_operation_lines USING btree (operation_id, target_id) WHERE (target_id IS NOT NULL);
 CREATE UNIQUE INDEX uix_fleet_operations_tenant_token ON "device-management".fleet_operations USING btree (tenant_id, token);
+CREATE UNIQUE INDEX uix_fleet_target_snapshot_members_device ON "device-management".fleet_target_snapshot_members USING btree (snapshot_id, device_id);
+CREATE UNIQUE INDEX uix_fleet_target_snapshots_tenant_token ON "device-management".fleet_target_snapshots USING btree (tenant_id, token);
 CREATE UNIQUE INDEX uix_geo_fence_geometry_blobs_tenant_hash ON "device-management".geo_fence_geometry_blobs USING btree (tenant_id, hash);
 CREATE UNIQUE INDEX uix_geo_fence_set_versions_tenant_version ON "device-management".geo_fence_set_versions USING btree (tenant_id, version);
 CREATE UNIQUE INDEX uix_geo_fences_tenant_token ON "device-management".geo_fences USING btree (tenant_id, token) WHERE (deleted_at IS NULL);

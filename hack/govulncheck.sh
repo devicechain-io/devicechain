@@ -42,6 +42,7 @@
 #
 # Usage:
 #   hack/govulncheck.sh backend/cli        # scan one module
+#   hack/govulncheck.sh --ci backend/cli   # also scan standalone release modules with GOWORK=off
 #   hack/govulncheck.sh --self-test        # prove the check can fail
 set -euo pipefail
 
@@ -78,8 +79,8 @@ evaluate() {
   local module="$1" json="$2" allowfile="$3" rc=0
   local found allowed
 
-  found="$(reachable_osvs "$json")"
-  allowed="$(allowed_osvs "$module" "$allowfile")"
+  found="$(reachable_osvs "$json")" || return 1
+  allowed="$(allowed_osvs "$module" "$allowfile")" || return 1
 
   # 1. Anything reachable and not allowlisted fails.
   local unexpected
@@ -172,20 +173,10 @@ retry_backoff() {
   sleep $(($1 * 15))
 }
 
-scan() {
-  local module="$1"
-  local repo_root allowfile json
-  repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-  allowfile="$repo_root/$ALLOWLIST"
-  json="$(mktemp)"
-  # shellcheck disable=SC2064 # expand $json now, not at trap time
-  trap "rm -f '$json'" RETURN
-
-  command -v jq >/dev/null || { echo "::error::jq is required"; return 1; }
-
-  install_govulncheck || return 1
-  local bin
-  bin="$(go env GOPATH)/bin/govulncheck"
+scan() (
+  local module="$1" repo_root="$2" bin="$3" json
+  json="$(mktemp)" || return 1
+  trap 'rm -f "$json"' EXIT
 
   # GUARD 1: the scan must actually have run. In JSON mode a non-zero status is
   # the ONLY signal that it did not — the findings list would be empty either way.
@@ -205,7 +196,43 @@ scan() {
   fi
 
   keep_report "$module" "$json" || return 1
-  evaluate "$module" "$json" "$allowfile"
+  evaluate "$module" "$json" "$repo_root/$ALLOWLIST"
+)
+
+scan_module() {
+  local module="$1" ci="$2" repo_root gopath bin status=0 standalone=0
+  repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)" || return 1
+  if [ "$ci" -eq 1 ]; then
+    local list="$repo_root/hack/govulncheck-standalone.txt" match
+    # grep's no-match exit is expected for workspace-only modules. A missing or unreadable
+    # list is a scan error, never permission to silently skip the standalone graph.
+    match=0
+    grep -Fxq -- "$module" "$list" || match=$?
+    case "$match" in
+      0) standalone=1 ;;
+      1) ;;
+      *) echo "::error::could not read $list"; return 1 ;;
+    esac
+    unset GOWORK
+  fi
+
+  command -v jq >/dev/null || { echo "::error::jq is required"; return 1; }
+  install_govulncheck || return 1
+  gopath="$(go env GOPATH)" || return 1
+  bin="$gopath/bin/govulncheck"
+
+  scan "$module" "$repo_root" "$bin" || status=1
+  if [ "$standalone" -eq 1 ]; then
+    echo "==> $module: govulncheck with GOWORK=off"
+    (
+      export GOWORK=off
+      # The standalone scan keeps its reports in a "standalone" subdirectory so they never
+      # overwrite the workspace scan's. The override is scoped to this one call (the subshell
+      # exists only so GOWORK=off does not leak) and is empty when no report dir is kept.
+      GOVULNCHECK_JSON_DIR="${GOVULNCHECK_JSON_DIR:+$GOVULNCHECK_JSON_DIR/standalone}"         scan "$module" "$repo_root" "$bin"
+    ) || status=1
+  fi
+  return "$status"
 }
 
 # keep_report: when GOVULNCHECK_JSON_DIR is set, keep the raw report as <dir>/<module with / as _>.json
@@ -339,5 +366,10 @@ EOF
   exit 0
 fi
 
-[ $# -eq 1 ] || { echo "usage: $0 <module-dir> | --self-test" >&2; exit 2; }
-scan "$1"
+ci=0
+if [ "${1:-}" = "--ci" ]; then
+  ci=1
+  shift
+fi
+[ $# -eq 1 ] || { echo "usage: $0 [--ci] <module-dir> | --self-test" >&2; exit 2; }
+scan_module "$1" "$ci"

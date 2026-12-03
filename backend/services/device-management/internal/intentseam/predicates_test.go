@@ -92,6 +92,21 @@ var seamSelectors = []string{
 	`attr["zone"] == "quay" || (attr["power"] <= 2 && !("retired" in attr))`,
 }
 
+// The seam must opt into the Postgres digest access path and keep the exact
+// residual: matching digests alone must never decide membership.
+func TestSeamEqualityUsesValueDigest(t *testing.T) {
+	q, args, err := intentseam.PageSQL("tenant-a", "dim", `attr["zone"] == "quay"`, 0, 1000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(q, "md5(ea.value)::uuid = md5(CAST(? AS text))::uuid AND ea.value = ?") {
+		t.Fatalf("page equality must use the digest and exact value: %s", q)
+	}
+	if strings.Count(q, "?") != len(args) {
+		t.Fatalf("%d placeholders for %d args", strings.Count(q, "?"), len(args))
+	}
+}
+
 func TestSeamSQLNamesItsTenantOnEveryTable(t *testing.T) {
 	const tenant = "tenant-a"
 	statements := map[string]func(string) (string, []any, error){
@@ -125,6 +140,22 @@ func TestSeamSQLNamesItsTenantOnEveryTable(t *testing.T) {
 		for _, v := range checkSeamSQL(q, args, tenant) {
 			t.Errorf("%s lookup: %s", name, v)
 		}
+	}
+}
+
+func TestIntersectSQLComparesFullMemberSets(t *testing.T) {
+	q, _, err := intentseam.IntersectSQL("tenant-a", `attr["zone"] == "a"`, `attr["zone"] == "b"`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The two member sets are compared whole. The only LIMIT is the cap on how many shared members
+	// the overlap CTE collects for the overlap size, after the INTERSECT of the full sets.
+	sets, _, found := strings.Cut(q, "overlap AS")
+	if !found {
+		t.Fatalf("the statement no longer separates the member sets from the overlap sample: %s", q)
+	}
+	if strings.Contains(strings.ToUpper(sets), "LIMIT") {
+		t.Fatalf("the sole shared member may be beyond either target's first 10,000 members: %s", q)
 	}
 }
 

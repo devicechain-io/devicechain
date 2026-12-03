@@ -813,7 +813,8 @@ func TestAStatementOverItsTimeoutGivesNoAnswer(t *testing.T) {
 	f := newFleet(t, api, "seam-timeout")
 	f.profile("p", true, dimLong)
 	f.deviceType("t", "p")
-	seedMany(f, "slow", 20_000, "40")
+	// The largest target a digest observes: enough rows that a millisecond budget cannot finish it.
+	seedMany(f, "slow", intent.MaxDevicesPerIntent, "40")
 	v := f.group("slow", `attr["zone"] == "slow"`)
 	slow := model.NewApi(seamManager(t))
 	slow.IntentSeam = intentseam.NewWithBudgets(intentseam.BusyWait, map[string]time.Duration{
@@ -840,7 +841,7 @@ func TestAStatementOverItsTimeoutGivesNoAnswer(t *testing.T) {
 		t.Errorf("an intersect under a tight timeout = %v", err)
 	}
 	// The same statements under the real budgets answer.
-	if d := f.digest("slow", v, "dim"); d.Rejected || d.MemberCount != 20_000 {
+	if d := f.digest("slow", v, "dim"); d.Rejected || d.MemberCount != intent.MaxDevicesPerIntent {
 		t.Fatalf("the digest under its real budget = %+v", d)
 	}
 }

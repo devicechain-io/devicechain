@@ -15,7 +15,6 @@ func TestX509RenewalMigrationEndsChain(t *testing.T) {
 	previous := Migrations[len(Migrations)-2]
 	require.Equal(t, NewX509RenewalAdmissionSchema().ID, last.ID)
 	require.Equal(t, NewX509RenewalSchema().ID, previous.ID)
-	require.Equal(t, NewControlClaimsSchema().ID, Migrations[len(Migrations)-3].ID)
 	require.Less(t, previous.ID, last.ID)
 	for _, migration := range Migrations[:len(Migrations)-1] {
 		require.NotEqual(t, last.ID, migration.ID)

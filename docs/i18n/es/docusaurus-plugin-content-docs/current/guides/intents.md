@@ -81,6 +81,8 @@ spec:
     maxActuationsPerDevicePerDay: 4
 ```
 
+El archivo toma prestada la estructura de un manifiesto de Kubernetes, pero es un formato de dcctl, no un recurso de Kubernetes. dcctl envía la intención a la plataforma, que la almacena, así que el archivo no se aplica con `kubectl`. Las líneas `apiVersion` y `kind` identifican el formato del archivo, para poder distinguirlo de un formato posterior.
+
 El archivo se lee de forma estricta. Una clave desconocida, una clave ausente, una clave duplicada, un segundo documento, otro `apiVersion` o `kind`, o una especificación que la plataforma rechaza se descartan antes de enviar nada. `create` crea una intención `DRAFT` de la que eres propietario. `edit` sustituye solo la especificación del borrador: lee la intención e indica el resumen del borrador que leyó, de modo que si el borrador cambió entretanto, el servidor responde `CONFLICT`. El comando lo imprime y no vuelve a intentarlo; consulta de nuevo la intención y decide. Se rechaza un archivo cuyo token, nombre o descripción difiera de los de la intención.
 
 `publish TOKEN` publica el borrador como una versión nueva y pone la intención en `SHADOW`. Añade `--draft-digest` con el resumen que imprimen `get`, `create` o `edit` para publicar exactamente el borrador que leíste; sin esa opción, el comando lee la intención y publica el borrador que exista en ese momento. `rollback TOKEN --version N` vuelve a publicar una versión anterior, como la versión siguiente. `suspend TOKEN` detiene una intención `SHADOW` y registra una nota opcional con `--note`, `resume TOKEN` la devuelve a `SHADOW` y `retire TOKEN` la termina definitivamente: no existe el borrado, y un token retirado no se reutiliza nunca en el tenant.
@@ -144,6 +146,10 @@ mutation Publish($token: String!, $digest: String!) {
 ```
 
 Pasa el documento como la cadena `request.spec`, junto con `token`, `name` y un `description` opcional. `createIntent` devuelve un `DRAFT`; su `draftDigest` es lo que debe indicar `publishIntent`, de modo que un borrador modificado desde tu lectura se rechaza con `CONFLICT` en lugar de publicarse sin que lo veas. Cambia un borrador con `replaceIntentDraft`, indicando en `expectedDraftDigest` el digest que leíste por última vez. El texto del valor es exacto: escríbelo como device-management almacena ese valor, porque se compara tal cual. `target.groupVersion` indica una versión publicada del grupo, y la pertenencia al grupo queda fijada en esa versión.
+
+`ceiling.maxDevices` limita cuántos dispositivos puede tener el destino. Si un grupo observado supera el límite de la especificación, la publicación se rechaza con `CEILING_EXCEEDED`. Esta versión acepta límites de hasta **10 000** dispositivos. Un grupo con más de 10 000 miembros se rechaza con `TARGET_REJECTED` y `targetCode: TARGET_TOO_LARGE`. Para cubrir una flota mayor, publica varias intenciones sobre grupos de hasta 10 000 dispositivos cada uno.
+
+`automationInfo.limits.maxDevicesPerIntent` indica el límite de admisión. La versión 1.12 lo mantiene en 10 000 dispositivos por intención durante y después del despliegue. Una versión posterior podrá elevar el límite una vez que todos los pods de automatización y gestión de dispositivos puedan leer intenciones de mayor alcance.
 
 Publicar crea una versión nueva y pone la intención en `SHADOW`. Publicar de nuevo la misma especificación no cambia nada. `rollbackIntent` vuelve a publicar una versión anterior como la siguiente versión, solo desde `SHADOW`. `suspendIntent` (también permitido con `alarm:write`), `resumeIntent` y `retireIntent` mueven el ciclo de vida; el token de una intención retirada nunca se reutiliza. Lee el resultado con `dcctl intent get`, como se describe arriba.
 

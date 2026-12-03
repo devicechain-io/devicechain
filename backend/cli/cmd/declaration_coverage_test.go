@@ -238,6 +238,7 @@ func TestBulkChangeFlagsAreRunScoped(t *testing.T) {
 		"posting": true, "settlement": true, "output": true, "help": true,
 		"ordinals": true, "override-changed": true, "override-ordinals": true, "create": true,
 		"all-ambiguous": true, "verdict": true, "note": true,
+		"snapshot": true, "group": true, "group-version": true, "by": true, "first": true,
 	}
 	for _, c := range bulkChangeCmd.Commands() {
 		c.LocalNonPersistentFlags().VisitAll(func(f *pflag.Flag) {

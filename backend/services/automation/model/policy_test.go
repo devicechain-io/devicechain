@@ -49,7 +49,7 @@ func TestDeclarationPolicy(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			err := judgeDigest(parsed(t, c.spec), answerWith(c.decls...), DefaultRulings())
+			err := judgeDigest(parsed(t, c.spec), answerWith(c.decls...), DefaultRulings(), intent.MaxDevicesPerIntent)
 			if c.want == "" {
 				if err != nil {
 					t.Fatalf("refused: %v", err)
@@ -105,7 +105,7 @@ func TestJudgeDigest(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			err := judgeDigest(s, c.answer, DefaultRulings())
+			err := judgeDigest(s, c.answer, DefaultRulings(), intent.MaxDevicesPerIntent)
 			if c.want == "" {
 				if err != nil {
 					t.Fatalf("refused: %v", err)
@@ -122,7 +122,7 @@ func TestJudgeDigest(t *testing.T) {
 
 // TestCeilingRefusalCarriesItsNumbers: the counts are in the extensions, not only the message.
 func TestCeilingRefusalCarriesItsNumbers(t *testing.T) {
-	e := wantCode(t, judgeDigest(parsed(t, spec{maxDevices: 10}), accepted(11), DefaultRulings()), CodeCeilingExceeded)
+	e := wantCode(t, judgeDigest(parsed(t, spec{maxDevices: 10}), accepted(11), DefaultRulings(), intent.MaxDevicesPerIntent), CodeCeilingExceeded)
 	ext := e.Extensions()
 	if ext["memberCount"] != int64(11) || ext["maxDevices"] != int64(10) {
 		t.Fatalf("extensions %v", ext)
@@ -134,7 +134,7 @@ func TestCeilingRefusalCarriesItsNumbers(t *testing.T) {
 func TestRulingTargetTooLarge(t *testing.T) {
 	r := DefaultRulings()
 	r.TargetTooLargeIsRejected = false
-	e := wantCode(t, judgeDigest(parsed(t, spec{maxDevices: 10}), rejected(TargetTooLarge), r), CodeCeilingExceeded)
+	e := wantCode(t, judgeDigest(parsed(t, spec{maxDevices: 10}), rejected(TargetTooLarge), r, intent.MaxDevicesPerIntent), CodeCeilingExceeded)
 	ext := e.Extensions()
 	if _, ok := ext["memberCount"]; ok {
 		t.Errorf("a refusal with no count reports memberCount %v", ext["memberCount"])
@@ -143,7 +143,7 @@ func TestRulingTargetTooLarge(t *testing.T) {
 		t.Errorf("extensions %v", ext)
 	}
 	// The flip touches TARGET_TOO_LARGE only.
-	wantCode(t, judgeDigest(parsed(t, spec{}), rejected(TargetGroupNotFound), r), CodeTargetRejected)
+	wantCode(t, judgeDigest(parsed(t, spec{}), rejected(TargetGroupNotFound), r, intent.MaxDevicesPerIntent), CodeTargetRejected)
 }
 
 func TestKnownTargetCodesAreTheSix(t *testing.T) {

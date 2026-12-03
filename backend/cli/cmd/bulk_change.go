@@ -103,6 +103,67 @@ func addBulkChangeCommands(parent *cobra.Command) {
 		c.Flags().StringP("output", "o", "table", formats)
 		parent.AddCommand(c)
 	}
+	parent.AddCommand(newBulkChangeStateCommand())
+}
+
+// newBulkChangeStateCommand is `bulk-change state`: a read of what a set of devices looks like
+// now, before a bulk change is planned for it or after one has run. It names no bulk change, so
+// it takes no TOKEN.
+func newBulkChangeStateCommand() *cobra.Command {
+	c := &cobra.Command{Use: "state", Args: cobra.NoArgs, SilenceUsage: true, RunE: runBulkChangeState}
+	c.Short = "Preview. Count the devices of a snapshot or a group by their state"
+	c.Long = c.Short + `.
+
+Name the devices with --snapshot (a fleet target snapshot's token) or --group (a device group's
+token, read as it is now; --group-version pins a published version of a dynamic group).
+--by chooses what to count by:
+  config-sync  how each device's reported configuration compares with the configuration
+               currently desired of it: IN_SYNC, PENDING, REJECTED, NEVER_REPORTED or
+               NOT_CONFIGURED. A device that applied an older revision is PENDING.
+  device-type  the token of each device's type.
+At most --first values are listed, largest first; the devices of every further value are added
+up in one "(other values)" row (otherCount in JSON), so the rows always sum to the device count.
+A set with no devices prints a device count of 0 and exits 0.
+Only devices you can read are counted. Requires device:read.
+A refusal is reported with the server's code first, for example SNAPSHOT_NOT_FOUND,
+SNAPSHOT_INCOMPLETE, GROUP_NOT_FOUND or TARGET_TOO_LARGE.
+A large set reads every device; run it when you need the answer, do not poll it.`
+	c.Flags().String("snapshot", "", "Preview. Token of the fleet target snapshot to count")
+	c.Flags().String("group", "", "Preview. Token of the device group to count")
+	c.Flags().Int("group-version", 0, "Preview. Published version of a dynamic --group; default: the active version")
+	c.Flags().String("by", "config-sync", "Preview. What to count by: "+strings.Join(bulkchange.StateDimensions(), " or "))
+	c.Flags().Int("first", 50, "Preview. Maximum number of values listed, from 1 to 200")
+	c.Flags().StringP("output", "o", "table", "Preview. Output format: table or json")
+	return c
+}
+
+func runBulkChangeState(cmd *cobra.Command, _ []string) error {
+	flags := cmd.Flags()
+	format, _ := flags.GetString("output")
+	if format != "table" && format != "json" {
+		return fmt.Errorf("unsupported output format %q", format)
+	}
+	var request bulkchange.StateRequest
+	request.Snapshot, _ = flags.GetString("snapshot")
+	request.Group, _ = flags.GetString("group")
+	request.GroupVersion, _ = flags.GetInt("group-version")
+	if flags.Changed("group-version") && request.GroupVersion < 1 {
+		return fmt.Errorf("--group-version must be at least 1")
+	}
+	request.By, _ = flags.GetString("by")
+	request.First, _ = flags.GetInt("first")
+	if _, err := request.Variables(); err != nil {
+		return err
+	}
+	client, endpoint, err := bulkChangeSession(cmd)
+	if err != nil {
+		return err
+	}
+	summary, err := bulkchange.API{Client: client, Endpoint: endpoint}.State(cmd.Context(), request)
+	if err != nil {
+		return err
+	}
+	return bulkchange.PrintState(cmd.OutOrStdout(), summary, format == "json")
 }
 
 func addBulkChangeLimits(c *cobra.Command) {

@@ -6,6 +6,7 @@ package model
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 
 	"github.com/devicechain-io/dc-microservice/intent"
@@ -66,7 +67,7 @@ type Request struct {
 	// ExpectedDraftDigest is the draft digest the caller saw and asks to publish. A draft that has
 	// changed since is CONFLICT: what is published is what was reviewed.
 	ExpectedDraftDigest string
-	// Candidates are the tenant's intents on the draft's (point key, class), every lifecycle.
+	// Candidates are the tenant's observing intents on the draft's (point key, class).
 	// The intent itself may be among them; it is ignored.
 	Candidates []Candidate
 }
@@ -133,13 +134,13 @@ type competitor struct {
 // liveCompetitors is the candidate filter: the other intents that are SHADOW, SUSPENDED or
 // ACTIVE, whose published spec is SameSubject with s, ascending by intent id. A live intent
 // whose stored spec does not validate in this build refuses the publish, naming it.
-func liveCompetitors(s intent.Spec, selfID int64, candidates []Candidate) ([]competitor, error) {
+func liveCompetitors(s intent.Spec, selfID int64, candidates []Candidate, parse storedSpecParser) ([]competitor, error) {
 	var out []competitor
 	for _, c := range candidates {
 		if c.IntentID == selfID || !observed(c.Lifecycle) {
 			continue
 		}
-		cs, err := intent.Parse(c.PublishedSpec)
+		cs, err := parse.read(c.PublishedSpec)
 		if err != nil {
 			r := refuse(CodeStoredSpecInvalid, "intent %s's published spec is not valid in this build: %v", c.Token, err)
 			r.OtherIntentToken = c.Token
@@ -176,6 +177,10 @@ func liveCompetitors(s intent.Spec, selfID int64, candidates []Candidate) ([]com
 // each is DEPENDENCY_UNAVAILABLE. Nothing here writes, so every refusal leaves no version and no epoch
 // bump behind.
 func PhaseA(ctx context.Context, req Request, seam Seam, r Rulings) (Prepared, error) {
+	return phaseA(ctx, req, seam, r, admissionPolicy{}, nil)
+}
+
+func phaseA(ctx context.Context, req Request, seam Seam, r Rulings, policy admissionPolicy, parse storedSpecParser) (Prepared, error) {
 	if _, ok := ctx.Deadline(); !ok {
 		return Prepared{}, ErrNoDeadline
 	}
@@ -183,7 +188,7 @@ func PhaseA(ctx context.Context, req Request, seam Seam, r Rulings) (Prepared, e
 	if _, err := Transition(in.Lifecycle, OpPublish); err != nil {
 		return Prepared{}, err
 	}
-	spec, err := intent.Parse(in.Spec)
+	spec, err := policy.parse(in.Spec)
 	if err != nil {
 		return Prepared{}, refuse(CodeInvalidSpec, "the draft of intent %s is not valid in this build: %v", in.Token, err)
 	}
@@ -197,7 +202,7 @@ func PhaseA(ctx context.Context, req Request, seam Seam, r Rulings) (Prepared, e
 	if in.Lifecycle == intent.LifecycleShadow && in.PublishedDigest == digest {
 		return decided(ctx, Prepared{Idempotent: true, Spec: spec, SpecDigest: digest})
 	}
-	answer, err := observeTarget(ctx, spec, in.IntentID, req.Candidates, seam, r)
+	answer, err := observeTarget(ctx, spec, in.IntentID, req.Candidates, seam, r, policy.ceiling(), parse)
 	if err != nil {
 		return Prepared{}, err
 	}
@@ -216,8 +221,8 @@ func PhaseA(ctx context.Context, req Request, seam Seam, r Rulings) (Prepared, e
 // It returns the digest answer whenever device-management accepted the target and the answer is
 // consistent, also beside a refusal that was decided from it or after it (CEILING_EXCEEDED,
 // the declaration refusals, an overlap). A nil answer means no count may be reported.
-func observeTarget(ctx context.Context, spec intent.Spec, selfID int64, candidates []Candidate, seam Seam, r Rulings) (*DigestAnswer, error) {
-	competitors, err := liveCompetitors(spec, selfID, candidates)
+func observeTarget(ctx context.Context, spec intent.Spec, selfID int64, candidates []Candidate, seam Seam, r Rulings, bound int64, parse storedSpecParser) (*DigestAnswer, error) {
+	competitors, err := liveCompetitors(spec, selfID, candidates, parse)
 	if err != nil {
 		return nil, err
 	}
@@ -227,13 +232,13 @@ func observeTarget(ctx context.Context, spec intent.Spec, selfID int64, candidat
 
 	self := Target{spec.Target.GroupToken, spec.Target.GroupVersion}
 	answer, err := callSeam(ctx, r.SeamBusyRetries, func() (DigestAnswer, error) {
-		return seam.Digest(ctx, self, spec.Point.ConfigKey)
+		return digestAtBound(ctx, seam, self, spec.Point.ConfigKey, bound)
 	})
 	if err != nil {
 		return nil, unavailable(ctx, "the target digest", err)
 	}
-	if err := judgeDigest(spec, answer, r); err != nil {
-		if !answer.Rejected && checkDigestAnswer(spec, answer) == nil {
+	if err := judgeDigest(spec, answer, r, bound); err != nil {
+		if !answer.Rejected && checkDigestAnswer(spec, answer, bound) == nil {
 			return &answer, err
 		}
 		return nil, err
@@ -252,8 +257,13 @@ func observeTarget(ctx context.Context, spec intent.Spec, selfID int64, candidat
 			return &answer, err
 		}
 		if overlaps {
-			e := refuse(CodeOverlappingIntent, "intent %s on the same key and class already targets a device of this group version", c.token)
+			e := &Error{Code: CodeOverlappingIntent}
 			e.OtherIntentToken = c.token
+			if ia.OverlapCount != nil && *ia.OverlapCount > 0 && ia.OverlapCountCapped != nil {
+				e.OverlapCount = ia.OverlapCount
+				e.OverlapCountCapped = *ia.OverlapCountCapped
+			}
+			e.Message = fmt.Sprintf("intent %s on the same key and class overlaps this target; desired-record overlap size: %s devices", c.token, e.overlapSize())
 			return &answer, e
 		}
 	}

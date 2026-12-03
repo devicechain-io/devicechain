@@ -1364,3 +1364,114 @@ las mismas opciones de inicio de sesión e instancia que `dcctl attr`:
 ```bash
 dcctl bulk-change readiness --tenant acme --email ops@example.com --password <password> -o json
 ```
+
+## Instantáneas de destino de flota (Preview) {#fleet-target-snapshots}
+
+Preview desde v1.11. Una instantánea de destino de flota es una lista congelada de los dispositivos
+de un grupo de dispositivos. Todo lo que después actúe sobre esa lista o la cuente lee los mismos
+dispositivos, aunque el grupo cambie entretanto. El plano de datos por inquilino de
+device-management ofrece tres operaciones para ella, y cada una requiere `device:read`:
+
+- `createFleetTargetSnapshot` lee el grupo y responde cuando todos los dispositivos se han guardado,
+  de modo que la instantánea que devuelve siempre está completa. Un grupo dinámico se lee de una
+  versión publicada (la activa, o la indicada en `groupVersion`), nunca de su borrador editable; un
+  grupo estático se lee de sus miembros actuales.
+- `fleetTargetSnapshot` devuelve una instantánea por su token, o null cuando el inquilino no tiene
+  ninguna instantánea vigente con ese token.
+- `fleetTargetSnapshotMembers` devuelve los dispositivos página a página, en un orden fijo. Pasa el
+  `nextCursor` de cada página como `after`; cada dispositivo aparece en exactamente una página. Una
+  página contiene hasta 5000 dispositivos.
+
+Qué contiene una instantánea y cuánto dura:
+
+- **Cada dispositivo se guarda con su id, su encarnación y su token.** El token por sí solo no
+  identifica un dispositivo: uno registrado más tarde con el token de un dispositivo eliminado tiene
+  otro id y otra encarnación, y no es el dispositivo de la instantánea.
+- **Los dispositivos son los que estaban en el grupo mientras se leía.** Un dispositivo que
+  permanece en el grupo durante toda la lectura se guarda exactamente una vez. Uno que entra o sale
+  mientras se lee el grupo puede quedar incluido o no, y nada cambia la instantánea después.
+- **Una instantánea nunca se recorta.** Un grupo con más de 100.000 dispositivos se rechaza con
+  `TARGET_TOO_LARGE` y no se conserva nada.
+- **Caduca 24 horas después de crearse**, y se elimina poco después. Un inquilino mantiene como
+  máximo 16 instantáneas vigentes; una más se rechaza con `QUOTA_EXCEEDED`.
+
+`complete` es false solo en una instantánea cuya creación se detuvo a medias, por ejemplo porque la
+solicitud se interrumpió. Sus dispositivos se rechazan con `SNAPSHOT_INCOMPLETE` en lugar de
+devolverse como si fueran el grupo entero. Llama de nuevo a `createFleetTargetSnapshot` con el mismo
+`token` y el mismo grupo y versión para terminarla; la misma llamada sobre una instantánea completa
+la devuelve sin cambios, y otro grupo u otra versión con ese token es un `CONFLICT`.
+
+Un miembro con ámbito limitado solo puede crear y leer una instantánea de un grupo que su acceso
+nombra. Obtiene únicamente los dispositivos que puede leer ahora, con independencia de lo que podía
+leer cuando se creó la instantánea, y `deviceCount` cuenta esos. Una instantánea la crea una
+persona con su propio token de acceso: un agente o una identidad de servicio puede leer una y no
+puede crear una (`AGENT_NOT_PERMITTED`).
+
+Una instantánea todavía no puede indicarse como destino de un cambio masivo, un lote de comandos o
+un despliegue de actualización.
+
+## Resúmenes de estado de flota (Preview) {#fleet-state-summaries}
+
+Preview desde v1.12. `fleetStateSummary` cuenta los dispositivos de un destino según una dimensión,
+para que veas cómo está un conjunto de dispositivos antes de cambiarlo y después. Lo ofrece el
+plano de datos por inquilino de device-management, requiere `device:read` y no escribe nada.
+
+El destino es exactamente uno de estos:
+
+- `snapshotToken`: los dispositivos congelados en una
+  [instantánea de destino de flota](#fleet-target-snapshots) completa.
+- `groupToken`: los dispositivos que un grupo de dispositivos contiene ahora. Un grupo dinámico se
+  lee de su versión publicada activa, o de la indicada en `groupVersion`; un grupo estático se lee
+  de sus miembros actuales. Un grupo con más de 100.000 dispositivos se rechaza con
+  `TARGET_TOO_LARGE`.
+
+`groupBy` elige la dimensión:
+
+- `DEVICE_TYPE` cuenta por el token del tipo de cada dispositivo.
+- `CONFIG_SYNC` cuenta según cómo se compara la configuración que cada dispositivo notificó por
+  última vez con la configuración **deseada actualmente** para él, que es su revisión de
+  configuración más reciente:
+
+  | Valor | El dispositivo |
+  | --- | --- |
+  | `IN_SYNC` | notificó `APPLIED` para la revisión actual y su resumen (digest) |
+  | `PENDING` | ha notificado, pero no un veredicto sobre la revisión actual: la notificación trata de una revisión anterior, dice `RECEIVED` o lleva otro resumen (digest) |
+  | `REJECTED` | notificó `REJECTED` para la revisión actual y su resumen (digest) |
+  | `NEVER_REPORTED` | tiene una revisión deseada y no ha notificado sobre ninguna |
+  | `NOT_CONFIGURED` | no tiene ninguna revisión de configuración, así que no se desea nada de él |
+
+  Un dispositivo que aplicó la revisión 1 está `PENDING`, no `IN_SYNC`, en cuanto se desea la
+  revisión 2, aunque su última notificación siga diciendo `APPLIED`. Un dispositivo que rechazó una
+  revisión anterior también está `PENDING`: no ha dicho nada sobre la actual.
+
+Cómo leer el resultado:
+
+- **`buckets` contiene como máximo `first` valores** (50 por defecto, 200 como máximo), de mayor a
+  menor. Un valor que ningún dispositivo tiene no aparece.
+- **El límite no descarta nada.** Los dispositivos de todos los valores más allá de `first` se suman
+  en `otherCount`, y `truncatedBuckets` es true. Los recuentos de los grupos más `otherCount`
+  siempre son iguales a `deviceCount`.
+- **Un destino vacío no es un error.** Devuelve `deviceCount` 0 y ningún grupo.
+- **Solo se cuentan los dispositivos que puedes leer.** Un miembro con ámbito limitado solo puede
+  indicar un grupo que su acceso nombra, o una instantánea creada a partir de uno, y solo se le
+  cuentan los dispositivos que puede leer ahora. Un dispositivo de una instantánea que se ha
+  eliminado después no se cuenta, ni tampoco un dispositivo registrado más tarde con su token.
+- **El recuento no se toma en un único instante.** Los dispositivos se leen por bloques; cada uno se
+  cuenta una vez, en el estado que tenía cuando se leyó su bloque. `asOf` es el momento en que
+  empezó el recuento.
+
+Un destino grande lee todos sus dispositivos. Llámalo cuando necesites la respuesta y no lo
+consultes de forma periódica.
+
+`dcctl bulk-change state` lee el mismo resumen con `--snapshot` o `--group`, y con
+`--by config-sync` (el valor por defecto) o `--by device-type`:
+
+```bash
+dcctl bulk-change state --snapshot nightly-fleet --tenant acme --email ops@example.com --password <password>
+dcctl bulk-change state --group field-sensors --by device-type --first 10 -o json --tenant acme --email ops@example.com --password <password>
+```
+
+La tabla muestra cada valor con su número de dispositivos y, cuando `--first` dejó valores fuera,
+una fila `(other values)` con el resto. Un rechazo termina con un código de salida distinto de cero
+y con el código del servidor en primer lugar, por ejemplo `SNAPSHOT_NOT_FOUND`,
+`SNAPSHOT_INCOMPLETE`, `GROUP_NOT_FOUND` o `TARGET_TOO_LARGE`.

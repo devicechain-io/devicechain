@@ -146,6 +146,10 @@ func (api *Api) PostFleetLine(ctx context.Context, opID, lineID uint, lease Flee
 		factRequest *EntityAttributeSetRequest
 		factRemoved bool
 		factAt      time.Time
+		// effectStamp and effectKey are the origin and key of the attempt's effect, for the
+		// observation made once the line has committed.
+		effectStamp control.Stamp
+		effectKey   string
 	)
 	abandon := func(o FleetPostOutcome) error {
 		result = FleetPostResult{Outcome: o}
@@ -154,6 +158,7 @@ func (api *Api) PostFleetLine(ctx context.Context, opID, lineID uint, lease Flee
 	err := api.runDeviceAttributeTx(postCtx, "fleet", func(tx *gorm.DB) error {
 		result, decided, minted, change, devID = FleetPostResult{}, nil, nil, membershipChange{}, 0
 		factRequest, factRemoved, factAt = nil, false, time.Time{}
+		effectStamp, effectKey = control.Stamp{}, ""
 		if err := fleetTxTimeouts(tx); err != nil {
 			return err
 		}
@@ -298,6 +303,7 @@ func (api *Api) PostFleetLine(ctx context.Context, opID, lineID uint, lease Flee
 			}
 			return err
 		}
+		effectStamp, effectKey = stamp, intent.Key
 		var refusal *ConfigurationRefusal
 		change, minted, err = api.reconcileAttributeWriteOnTx(postCtx, tx, "device", devID, intent.Key, string(AttributeScopeShared))
 		if errors.As(err, &refusal) {
@@ -389,6 +395,12 @@ func (api *Api) PostFleetLine(ctx context.Context, opID, lineID uint, lease Flee
 	})
 	switch {
 	case err == nil:
+		if result.Outcome == FleetPosted && effectKey != "" {
+			// 🔴 ONCE PER POSTED LINE, HERE AND NOWHERE BENEATH: the line wrote through the
+			// attribute primitive, which observes nothing, so this is the line's only count.
+			// A refused, skipped, abandoned or retried line never reaches this branch.
+			api.observeControlEffect(ctx, ControlPathFleet, devID, []string{effectKey}, effectStamp)
+		}
 		api.publishMintedConfiguration(ctx, devID, minted)
 		api.afterMembershipRecompute(ctx, "device", devID, change)
 		if factRemoved {

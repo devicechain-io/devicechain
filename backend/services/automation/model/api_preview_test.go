@@ -28,8 +28,9 @@ type previewSeam struct {
 	fail     error
 	calls    int
 
-	gate    chan struct{}
-	entered chan struct{}
+	gate     chan struct{}
+	entered  chan struct{}
+	onDigest func(context.Context)
 }
 
 func newPreviewSeam() *previewSeam {
@@ -42,7 +43,10 @@ func (s *previewSeam) seen() int {
 	return s.calls
 }
 
-func (s *previewSeam) Digest(_ context.Context, t Target, _ string) (DigestAnswer, error) {
+func (s *previewSeam) Digest(ctx context.Context, t Target, _ string) (DigestAnswer, error) {
+	if s.onDigest != nil {
+		s.onDigest(ctx)
+	}
 	s.mu.Lock()
 	s.calls++
 	gate, entered := s.gate, s.entered
@@ -300,6 +304,26 @@ func TestOnePreviewRunsPerTenant(t *testing.T) {
 	require.Equal(t, Eligible, mustPreview(t, api, tenantA, spec{group: "second"}, nil).Eligibility)
 }
 
+func TestPreviewSetsItsOwnDeadline(t *testing.T) {
+	seam := newPreviewSeam()
+	api := sqliteStorage(t).api(seam)
+	parent := tenantCtx(tenantA)
+	_, bounded := parent.Deadline()
+	require.False(t, bounded)
+
+	start := time.Now()
+	seam.onDigest = func(ctx context.Context) {
+		deadline, ok := ctx.Deadline()
+		require.True(t, ok, "Digest received a context without a deadline")
+		require.False(t, deadline.Before(start.Add(PublishDeadline)), "preview shortened the deadline")
+		require.LessOrEqual(t, time.Until(deadline), PublishDeadline, "preview exceeded its deadline budget")
+	}
+	p, err := api.Preview(parent, string(doc(spec{})), nil)
+	require.NoError(t, err)
+	require.Equal(t, Eligible, p.Eligibility)
+	require.Equal(t, 1, seam.seen())
+}
+
 // A preview whose deadline passed answers nothing, whatever device-management said in time.
 func TestAPreviewPastItsDeadlineIsNoAnswer(t *testing.T) {
 	st := sqliteStorage(t)
@@ -317,6 +341,28 @@ func TestAPreviewPastItsDeadlineIsNoAnswer(t *testing.T) {
 	cancel()
 	close(gate)
 	wantCode(t, <-done, CodeDependencyUnavailable)
+}
+
+func TestPreviewDiscardsStoredSpecVerdictAfterCancellation(t *testing.T) {
+	st := sqliteStorage(t)
+	api := st.api(newPreviewSeam())
+	other := mustPublish(t, api, tenantA, create(t, api, tenantA, "old", spec{}))
+	invalid := doc(spec{maxDevices: intent.MaxCompatibleDevicesPerIntent + 1})
+	require.NoError(t, st.raw("UPDATE intent_versions SET spec = ? WHERE intent_id = ?", string(invalid), other.ID))
+	require.Equal(t, CodeStoredSpecInvalid, mustPreview(t, api, tenantA, spec{}, nil).Eligibility)
+
+	// Cancel during validation of the stored spec, after the candidates were read.
+	// The verdict needs no seam call, so only Preview's final check can discard it.
+	ctx, cancel := context.WithCancel(tenantCtx(tenantA))
+	defer cancel()
+	api.parseStored = func(doc []byte) (intent.Spec, error) {
+		cancel()
+		return intent.Parse(doc)
+	}
+	p, err := api.Preview(ctx, string(doc(spec{})), nil)
+	require.ErrorIs(t, ctx.Err(), context.Canceled)
+	require.Nil(t, p)
+	wantCode(t, err, CodeDependencyUnavailable)
 }
 
 // Every refusal code is either a verdict a preview serves or an error it returns, and the

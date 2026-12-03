@@ -81,6 +81,8 @@ spec:
     maxActuationsPerDevicePerDay: 4
 ```
 
+The file borrows the layout of a Kubernetes manifest, but it is a dcctl format, not a Kubernetes resource. dcctl sends the intent to the platform, which stores it, so the file is not applied with `kubectl`. The `apiVersion` and `kind` lines identify the file format, so a later format can be told apart.
+
 The file is read strictly. An unknown key, a missing key, a duplicate key, a second document, another `apiVersion` or `kind`, or a spec the platform refuses is rejected before anything is sent. `create` makes a `DRAFT` intent owned by you. `edit` replaces the draft spec only: it reads the intent and names the draft digest it read, so if the draft changed in between, the server answers `CONFLICT`. The command prints that and does not try again; read the intent again and decide. A file whose token, name or description differs from the intent's is rejected.
 
 `publish TOKEN` publishes the draft as a new version and puts the intent in `SHADOW`. Add `--draft-digest` with the digest printed by `get`, `create` or `edit` to publish exactly the draft you read; without it the command reads the intent and publishes the draft held at that moment. `rollback TOKEN --version N` publishes an earlier version again, as the next version. `suspend TOKEN` stops a `SHADOW` intent and records an optional `--note`, `resume TOKEN` returns it to `SHADOW`, and `retire TOKEN` ends it for good: there is no delete, and a retired token is never reused in the tenant.
@@ -144,6 +146,10 @@ mutation Publish($token: String!, $digest: String!) {
 ```
 
 Pass the spec document as the string `request.spec`, together with `token`, `name` and an optional `description`. `createIntent` returns a `DRAFT`; its `draftDigest` is what `publishIntent` must name, so a draft changed since you read it is refused with `CONFLICT` instead of being published unseen. Change a draft with `replaceIntentDraft`, naming the digest you last read in `expectedDraftDigest`. The value text is exact: write it the way device-management stores that value, since it is compared as written. `target.groupVersion` names a published version of the group, and the group's membership is frozen at that version.
+
+`ceiling.maxDevices` limits how many devices the target may hold. When an observed group exceeds the spec's ceiling, publishing fails with `CEILING_EXCEEDED`. This release accepts ceilings through **10,000** devices. A group with more than 10,000 members is refused with `TARGET_REJECTED` and `targetCode: TARGET_TOO_LARGE`. To cover a larger fleet, publish several intents over groups of at most 10,000 devices each.
+
+`automationInfo.limits.maxDevicesPerIntent` reports the admission ceiling. v1.12 keeps it at 10,000 devices per intent throughout the rollout and after it completes. A later release can raise the ceiling after all automation and device-management pods can read larger intents.
 
 Publishing makes a new version and puts the intent in `SHADOW`. Publishing the same spec again changes nothing. `rollbackIntent` publishes an earlier version again as the next version, from `SHADOW` only. `suspendIntent` (also allowed with `alarm:write`), `resumeIntent` and `retireIntent` move the lifecycle; a retired intent's token is never reused. Read the result back with `dcctl intent get`, as described above.
 

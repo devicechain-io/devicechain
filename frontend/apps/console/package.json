@@ -15,7 +15,7 @@
     "test": "vitest run",
     "pretest:layout": "node ../../scripts/build-packages.mjs",
     "test:layout": "playwright test",
-    "codegen": "graphql-codegen --config codegen.ts",
+    "codegen": "graphql-codegen --config codegen.ts && node scripts/published-sdl.mjs",
     "i18n:extract": "i18next -c i18next-parser.config.js",
     "lint": "eslint \"src/**/*.{ts,tsx}\""
   },

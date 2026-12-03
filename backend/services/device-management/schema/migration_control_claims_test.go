@@ -95,16 +95,15 @@ func TestControlClaimsMigrationOwnsItsShapes(t *testing.T) {
 	})
 	require.Equal(t, local, migrated, "every snapshot is migrated, and nothing else is")
 
-	// Check the control claims migration's predecessor regardless of later appends.
-	for i, migration := range Migrations {
-		if migration.ID == NewControlClaimsSchema().ID {
-			require.Positive(t, i)
-			previous := Migrations[i-1]
-			require.Equal(t, NewAttributeDeletedEntityIndexSchema().ID, previous.ID)
-			require.Less(t, previous.ID, migration.ID)
-			require.True(t, strings.HasPrefix(migration.ID, "20270107"))
-			return
+	// The migration sits directly after the one it is ordered behind (later migrations may follow it).
+	at := -1
+	for i, m := range Migrations {
+		if m.ID == NewControlClaimsSchema().ID {
+			at = i
 		}
 	}
-	t.Fatal("control claims migration is missing from the chain")
+	require.Greater(t, at, 0, "the control-claims migration is registered")
+	require.Equal(t, NewAttributeDeletedEntityIndexSchema().ID, Migrations[at-1].ID)
+	require.Less(t, Migrations[at-1].ID, Migrations[at].ID)
+	require.True(t, strings.HasPrefix(Migrations[at].ID, "20270107"))
 }

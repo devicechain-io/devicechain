@@ -81,6 +81,8 @@ spec:
     maxActuationsPerDevicePerDay: 4
 ```
 
+该文件借用了 Kubernetes 清单的结构，但它是 dcctl 的文件格式，而不是 Kubernetes 资源。dcctl 将意图发送到平台，由平台存储，因此该文件不通过 `kubectl` 应用。`apiVersion` 和 `kind` 两行标识文件格式，以便与以后的格式区分。
+
 文件按严格模式读取。未知键、缺失键、重复键、第二个文档、其他 `apiVersion` 或 `kind`，以及平台拒绝的规格，都会在发送任何内容之前被拒绝。`create` 创建一个归你所有的 `DRAFT` 意图。`edit` 只替换草稿规格：它先读取意图，并提交所读到的草稿摘要，因此如果草稿在此期间发生变化，服务器会返回 `CONFLICT`。命令会打印该结果且不会重试；请重新读取意图后再决定。令牌、名称或描述与意图不一致的文件会被拒绝。
 
 `publish TOKEN` 将草稿发布为新版本，并使意图进入 `SHADOW`。添加 `--draft-digest` 并传入 `get`、`create` 或 `edit` 打印的摘要，即可只发布你读到的那份草稿；不加该标志时，命令会读取意图并发布当时保存的草稿。`rollback TOKEN --version N` 将较早的版本作为下一个版本重新发布。`suspend TOKEN` 停止 `SHADOW` 意图，并可用 `--note` 记录备注；`resume TOKEN` 使其回到 `SHADOW`；`retire TOKEN` 将其永久终止：没有删除操作，已退役的令牌在该租户中不会再被使用。
@@ -144,6 +146,10 @@ mutation Publish($token: String!, $digest: String!) {
 ```
 
 把规格文档作为字符串 `request.spec` 传入，并附上 `token`、`name` 以及可选的 `description`。`createIntent` 返回一个 `DRAFT`；它的 `draftDigest` 就是 `publishIntent` 必须指明的摘要，因此在你读取之后被改动过的草稿会以 `CONFLICT` 被拒绝，而不会在你不知情的情况下发布。用 `replaceIntentDraft` 修改草稿，并在 `expectedDraftDigest` 中给出你最后读到的摘要。值文本必须精确：请按 device-management 存储该值的写法书写，因为比较时按原样进行。`target.groupVersion` 指向该组的某个已发布版本，组成员在该版本处冻结。
+
+`ceiling.maxDevices` 限定目标最多可包含多少台设备。如果观测到的组成员数超出规格上限，发布会以 `CEILING_EXCEEDED` 被拒绝。此版本接受的上限为 **10,000** 台设备。成员数超过 10,000 的组会以 `TARGET_REJECTED` 被拒绝，`targetCode` 为 `TARGET_TOO_LARGE`。要覆盖更大的设备群，请发布多个意图，每个意图针对最多 10,000 台设备的组。
+
+`automationInfo.limits.maxDevicesPerIntent` 报告准入上限。v1.12 在滚动升级期间及升级完成后均保持每个意图 10,000 台设备的上限。所有自动化和设备管理 Pod 都能读取较大规模的意图后，后续版本才可提高上限。
 
 发布会生成新版本并使意图进入 `SHADOW`。再次发布相同的规格不会有任何变化。`rollbackIntent` 把较早的版本作为下一个版本再次发布，且只能从 `SHADOW` 执行。`suspendIntent`（也可用 `alarm:write` 执行）、`resumeIntent` 和 `retireIntent` 用于推进生命周期；已退役意图的令牌永远不会被重用。如上所述，可以用 `dcctl intent get` 读回结果。
 

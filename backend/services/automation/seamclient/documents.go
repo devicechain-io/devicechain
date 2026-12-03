@@ -32,7 +32,32 @@ const (
   }
 }`
 
+	boundedDigestQuery = `query IntentSeamDigestBounded($target: IntentSeamTargetInput!, $key: String!, $observationBound: Int!) {
+  configurationKeyStateDigest(target: $target, key: $key, observationBound: $observationBound) {
+    rejected
+    code
+    reason
+    resolvedVersion
+    memberCount
+    digest
+    declarations { declaredValueType count }
+    presentCount
+    oversizeCount
+  }
+}`
+
 	intersectQuery = `query IntentSeamIntersect($a: IntentSeamTargetInput!, $b: IntentSeamTargetInput!) {
+  groupTargetsIntersect(a: $a, b: $b) {
+    rejected
+    code
+    reason
+    intersects
+    overlapCount
+    overlapCountCapped
+  }
+}`
+
+	legacyIntersectQuery = `query IntentSeamIntersectLegacy($a: IntentSeamTargetInput!, $b: IntentSeamTargetInput!) {
   groupTargetsIntersect(a: $a, b: $b) {
     rejected
     code
@@ -79,16 +104,20 @@ const (
 )
 
 var (
-	digestDocument    = Document{Op: OpDigest, Field: "configurationKeyStateDigest", Text: digestQuery}
-	intersectDocument = Document{Op: OpIntersect, Field: "groupTargetsIntersect", Text: intersectQuery}
-	pageDocument      = Document{Op: OpPage, Field: "configurationKeyState", Text: pageQuery}
-	previewDocument   = Document{Op: OpPreview, Field: "previewIntentBulkChange", Text: previewQuery}
-	standingDocument  = Document{Op: OpStanding, Field: "bulkChangeGranteeStanding", Text: standingQuery}
-	readinessDocument = Document{Op: OpReadiness, Field: "intentBulkChangeReadiness", Text: readinessQuery}
+	digestDocument          = Document{Op: OpDigest, Field: "configurationKeyStateDigest", Text: digestQuery}
+	boundedDigestDocument   = Document{Op: OpDigest, Field: "configurationKeyStateDigest", Text: boundedDigestQuery}
+	intersectDocument       = Document{Op: OpIntersect, Field: "groupTargetsIntersect", Text: intersectQuery}
+	legacyIntersectDocument = Document{Op: OpIntersect, Field: "groupTargetsIntersect", Text: legacyIntersectQuery}
+	pageDocument            = Document{Op: OpPage, Field: "configurationKeyState", Text: pageQuery}
+	previewDocument         = Document{Op: OpPreview, Field: "previewIntentBulkChange", Text: previewQuery}
+	standingDocument        = Document{Op: OpStanding, Field: "bulkChangeGranteeStanding", Text: standingQuery}
+	readinessDocument       = Document{Op: OpReadiness, Field: "intentBulkChangeReadiness", Text: readinessQuery}
 )
 
-// Documents is the registry: every document the client sends, one per seam query
-// device-management serves. There is no seventh.
+// Documents is the registry: every document the client sends, one per seam query device-management
+// serves, plus the bounded form of the digest query and the legacy intersection document (the same
+// query without the overlap size) that Intersect falls back to when an older device-management does
+// not serve the size fields.
 func Documents() []Document {
-	return []Document{digestDocument, intersectDocument, pageDocument, previewDocument, standingDocument, readinessDocument}
+	return []Document{digestDocument, intersectDocument, pageDocument, previewDocument, standingDocument, readinessDocument, boundedDigestDocument, legacyIntersectDocument}
 }

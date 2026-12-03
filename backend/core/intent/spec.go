@@ -26,8 +26,12 @@ const SpecSchema = 1
 const (
 	// MaxIntentsPerTenant bounds the intents a tenant holds that are not RETIRED.
 	MaxIntentsPerTenant = 50
-	// MaxDevicesPerIntent bounds ceiling.maxDevices, and so the members one intent may target.
-	MaxDevicesPerIntent = 100_000
+	// MaxDevicesPerIntent is the v1.12 admission ceiling and the default observation bound
+	// when the automation client sends the legacy digest query.
+	MaxDevicesPerIntent = 10_000
+	// MaxCompatibleDevicesPerIntent bounds the specs, member sets and explicit observations
+	// supported by v1.12.
+	MaxCompatibleDevicesPerIntent = 100_000
 	// MinIntervalSeconds is the supervisory floor: an intent is never reconciled faster than this.
 	MinIntervalSeconds = 60
 	// MaxIntervalSeconds bounds reconcile.minIntervalSeconds from above (one day).
@@ -51,9 +55,8 @@ const (
 	// an OVERSIZE marker without reading it (OversizeMarker), and such a row is DRIFTED by
 	// construction, since no value an intent may hold is that long.
 	MaxIntentValueBytes = 1_024
-	// MaxObservedDevicesPerTenant bounds the sum of ceiling.maxDevices over a tenant's SHADOW
-	// and SUSPENDED intents. Without it, MaxIntentsPerTenant intents of MaxDevicesPerIntent
-	// devices each would be a legal five-million-row observation per interval.
+	// MaxObservedDevicesPerTenant bounds the sum of ceiling.maxDevices over a tenant's
+	// observing intents, including suspended intents.
 	MaxObservedDevicesPerTenant = 500_000
 	// EvaluationDutyCyclePercent is the most of the time one intent's evaluations may occupy the
 	// observation seam, whatever its size: its interval stretches to at least 100/percent times
@@ -185,7 +188,7 @@ func (s Spec) Validate() error {
 	if !s.Class.Valid() {
 		return invalid("class must be %s or %s, got %q", ClassSchedule, ClassOptimization, s.Class)
 	}
-	if err := inRange("ceiling.maxDevices", s.Ceiling.MaxDevices, 1, MaxDevicesPerIntent); err != nil {
+	if err := inRange("ceiling.maxDevices", s.Ceiling.MaxDevices, 1, MaxCompatibleDevicesPerIntent); err != nil {
 		return err
 	}
 	r := s.Reconcile
