@@ -16,6 +16,7 @@ var decisionReasons = map[control.Outcome][]control.Reason{
 	control.OutcomeUnknown: {
 		control.ReasonClaimStoreUnavailable, control.ReasonTimeout, control.ReasonUnresolvedScope,
 		control.ReasonUnsupportedProtocol, control.ReasonInvalidEvidence, control.ReasonGenerationRaced, control.ReasonBudgetExhausted,
+		control.ReasonVerdictExpired,
 	},
 	control.OutcomeWouldDefer: {control.ReasonVerdictExpired, control.ReasonFloorStale, control.ReasonFloorUninitialized},
 	control.OutcomeNoEvidence: {control.ReasonNone},
@@ -47,22 +48,28 @@ func newMetrics(ms *core.Microservice, stage Stage) *metrics {
 		unexpected: ms.NewCounterVec("control_admission_unexpected_enforcement_total", "Control admission actions other than CONTINUE.",
 			[]string{"stage"}),
 	}
-	for result, reasons := range decisionReasons {
-		for _, reason := range reasons {
-			m.decisions.WithLabelValues(string(stage), string(result), string(reason))
+	stages := []Stage{stage}
+	if stage == StageCommandEnqueue {
+		stages = append(stages, StageCommandDispatch, StageCampaignFiring)
+	}
+	for _, stage := range stages {
+		for result, reasons := range decisionReasons {
+			for _, reason := range reasons {
+				m.decisions.WithLabelValues(string(stage), string(result), string(reason))
+			}
 		}
+		for _, reason := range []string{"queue_full", "write_failed", "shutdown", "expired", "erased", "retention_limit"} {
+			m.dropped.WithLabelValues(string(stage), reason)
+		}
+		m.duration.WithLabelValues(string(stage))
+		m.modeErrors.WithLabelValues(string(stage))
+		m.unexpected.WithLabelValues(string(stage))
 	}
-	for _, reason := range []string{"queue_full", "write_failed", "shutdown"} {
-		m.dropped.WithLabelValues(string(stage), reason)
-	}
-	m.duration.WithLabelValues(string(stage))
-	m.modeErrors.WithLabelValues(string(stage))
-	m.unexpected.WithLabelValues(string(stage))
 	return m
 }
 
 func (m *metrics) record(row Row) {
-	if m == nil || row.Stage != m.stage {
+	if m == nil {
 		return
 	}
 	result, reason := row.Decision.Result, row.Decision.Reason
@@ -76,19 +83,43 @@ func (m *metrics) record(row Row) {
 }
 
 func (m *metrics) drop(stage Stage, reason string) {
-	if m != nil && m.stage == stage {
-		m.dropped.WithLabelValues(string(stage), reason).Inc()
+	m.drops(stage, reason, 1)
+}
+
+func (m *metrics) drops(stage Stage, reason string, count int) {
+	if m != nil {
+		m.dropped.WithLabelValues(string(stage), reason).Add(float64(count))
 	}
 }
 
 func (m *metrics) modeError(stage Stage) {
-	if m != nil && m.stage == stage {
+	if m != nil {
 		m.modeErrors.WithLabelValues(string(stage)).Inc()
 	}
 }
 
 func (m *metrics) action(stage Stage, action control.Action) {
-	if m != nil && m.stage == stage && action != control.ActionContinue {
+	if m != nil && action != control.ActionContinue {
 		m.unexpected.WithLabelValues(string(stage)).Inc()
+	}
+}
+
+// Boundary records the observed adapter action before attempting the audit handoff.
+// The effect path keeps its baseline behavior regardless of the adapter result.
+func (j *Journal) Boundary(stage Stage, decision control.Decision) control.Action {
+	action := control.V112Action(control.ModeShadow, decision)
+	j.recordBoundaryAction(stage, action)
+	return action
+}
+
+func (j *Journal) recordBoundaryAction(stage Stage, action control.Action) {
+	if j != nil {
+		j.metrics.action(stage, action)
+	}
+}
+
+func (j *Journal) Drop(stage Stage, reason string) {
+	if j != nil {
+		j.metrics.drop(stage, reason)
 	}
 }

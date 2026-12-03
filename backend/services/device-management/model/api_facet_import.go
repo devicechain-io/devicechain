@@ -88,6 +88,7 @@ func (r *FacetValueImportRowResult) fail(outcome, code, message string) {
 
 func (api *Api) importFacetValue(ctx context.Context, row *FacetValueImportRow, res *FacetValueImportRowResult, dryRun bool) {
 	var created *EntityAttribute
+	var audit *AttributeReceipt
 	var change membershipChange
 	var minted *DeviceConfigurationRevision
 	stamp := attributeStampFor(ctx)
@@ -113,6 +114,7 @@ func (api *Api) importFacetValue(ctx context.Context, row *FacetValueImportRow, 
 			return err
 		}
 		*created = *receipt.Changes[0].After
+		audit = receipt
 		change, minted, err = api.reconcileAttributeWriteOnTx(ctx, tx, created.EntityType, created.EntityId, created.AttrKey, created.Scope)
 		return err
 	})
@@ -122,7 +124,8 @@ func (api *Api) importFacetValue(ctx context.Context, row *FacetValueImportRow, 
 	}
 	if created != nil && !dryRun {
 		// A dry run writes nothing and is never observed; each imported row is one direct effect.
-		api.observeControlAttributeEffect(ctx, ControlPathImport, created.EntityType, created.Scope, created.EntityId, []string{created.AttrKey}, stamp)
+		api.publishAttributeControl(audit, "")
+		api.observeControlAttributeEffect(ctx, ControlPathImport, created.EntityType, created.Scope, created.EntityId, []string{created.AttrKey}, stamp, audit)
 		api.publishMintedConfiguration(ctx, created.EntityId, minted)
 		api.afterMembershipRecompute(ctx, created.EntityType, created.EntityId, change)
 		api.emitDeviceAttributeForSet(ctx, &EntityAttributeSetRequest{

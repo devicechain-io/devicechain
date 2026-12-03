@@ -16,6 +16,7 @@ import (
 	"github.com/devicechain-io/dc-microservice/attrprotocol"
 	"github.com/devicechain-io/dc-microservice/auth"
 	"github.com/devicechain-io/dc-microservice/control"
+	"github.com/devicechain-io/dc-microservice/controljournal"
 	"github.com/devicechain-io/dc-microservice/entity"
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/prometheus/client_golang/prometheus"
@@ -60,6 +61,7 @@ type AttributeChange struct {
 	Generation   int64
 }
 type AttributeReceipt struct {
+	controlRows  []controljournal.Row
 	Changes      []AttributeChange
 	Duplicates   bool
 	RowsAffected int64
@@ -376,6 +378,13 @@ func (api *Api) applyAttributePatchTx(ctx context.Context, tx *gorm.DB, entityTy
 			receipt.Duplicates = true
 		}
 	}
+	captured, coverage, coverageErr := api.captureAttributeControl(ctx, tx, entityType, entityId, ops)
+	var incarnation *rdb.TenantIncarnation
+	if !captured.IsZero() {
+		var writeCtx context.Context
+		writeCtx, incarnation = rdb.ObserveTenantIncarnation(tx.Statement.Context)
+		tx = tx.WithContext(writeCtx)
+	}
 	for _, op := range ops {
 		key := [2]string{op.Scope, op.Key}
 		change := AttributeChange{Scope: op.Scope, Key: op.Key, Before: slices.Clone(images[key])}
@@ -417,6 +426,11 @@ func (api *Api) applyAttributePatchTx(ctx context.Context, tx *gorm.DB, entityTy
 			if err != nil {
 				return nil, err
 			}
+		}
+		if !captured.IsZero() && change.RowsAffected > 0 && attributeOriginStamped(entityType, op.Scope) {
+			row := api.attributeControlRow(ctx, entityId, change, stamp, captured, coverage, coverageErr)
+			row.Incarnation = *incarnation
+			receipt.controlRows = append(receipt.controlRows, row)
 		}
 		receipt.RowsAffected += change.RowsAffected
 		receipt.Changes = append(receipt.Changes, change)

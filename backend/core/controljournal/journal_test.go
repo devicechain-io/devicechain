@@ -13,7 +13,10 @@ import (
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/glebarez/sqlite"
+	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/stretchr/testify/require"
+	"gorm.io/driver/postgres"
 	"gorm.io/gorm"
 )
 
@@ -121,4 +124,117 @@ func TestAuditQueueSaturationAndRetryAreBounded(t *testing.T) {
 	defer cancel()
 	require.NoError(t, journal.Close(ctx))
 	require.False(t, journal.Try(row))
+}
+
+func TestDelayedReceiptCannotCrossCompletedPurge(t *testing.T) {
+	db := journalDB(t)
+	require.NoError(t, db.Database.AutoMigrate(&rdb.PurgedTenant{}))
+	j := &Journal{db: db, queue: make(chan Row, 2)}
+	require.True(t, j.Try(Row{TenantId: "reused", Stage: StageCommandEnqueue, EffectID: "before-purge"}))
+	old := <-j.queue
+	time.Sleep(time.Millisecond)
+	now := time.Now().UTC()
+	require.NoError(t, db.Database.Create(&rdb.PurgedTenant{Token: "reused", Epoch: now, PlantedAt: now, CompletedAt: &now}).Error)
+	time.Sleep(time.Millisecond)
+	require.True(t, j.Try(Row{TenantId: "reused", Stage: StageCommandEnqueue, EffectID: "after-purge"}))
+	j.persist(context.Background(), "reused", []Row{old, <-j.queue})
+	var rows []Row
+	require.NoError(t, db.Database.Find(&rows).Error)
+	require.Len(t, rows, 1)
+	require.Equal(t, "after-purge", rows[0].EffectID)
+}
+
+func TestRetentionUsesInsertionTimeAndCapsDurableRows(t *testing.T) {
+	db := journalDB(t)
+	old := Row{TenantId: "retention", Stage: StageCommandEnqueue, EffectID: "expired"}
+	require.NoError(t, db.Database.Create(&old).Error)
+	require.NoError(t, db.Database.Exec("UPDATE control_admission_journal SET inserted_at = ?", time.Now().Add(-8*24*time.Hour)).Error)
+	j := &Journal{db: db, maxRows: 1, queue: make(chan Row, 2)}
+	require.True(t, j.Try(Row{TenantId: old.TenantId, Stage: old.Stage, EffectID: "new"}))
+	require.True(t, j.Try(Row{TenantId: old.TenantId, Stage: old.Stage, EffectID: "over-cap"}))
+	j.persist(context.Background(), old.TenantId, []Row{<-j.queue, <-j.queue})
+	var rows []Row
+	require.NoError(t, db.Database.Find(&rows).Error)
+	require.Len(t, rows, 1)
+	require.Equal(t, "new", rows[0].EffectID)
+}
+
+func TestJournalUsesSeparateBoundedPostgresPool(t *testing.T) {
+	db, err := gorm.Open(postgres.Open("host=localhost user=postgres dbname=shadow_fixture"), &gorm.Config{DisableAutomaticPing: true})
+	require.NoError(t, err)
+	live, err := db.DB()
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = live.Close() })
+	live.SetMaxOpenConns(1)
+	j := New(nil, &rdb.RdbManager{Database: db}, StageCommandEnqueue, nil)
+	t.Cleanup(func() { _ = j.Close(context.Background()) })
+	require.NotNil(t, j.db)
+	audit, err := j.db.Database.DB()
+	require.NoError(t, err)
+	require.NotSame(t, live, audit)
+	require.Equal(t, 1, audit.Stats().MaxOpenConnections)
+}
+
+func TestCaptureChecksIncarnationAndExpiryIndependently(t *testing.T) {
+	db := journalDB(t)
+	require.NoError(t, db.Database.AutoMigrate(&rdb.PurgedTenant{}))
+	now := time.Now().UTC()
+	cut := now.Add(-time.Minute).Truncate(time.Microsecond)
+	require.NoError(t, db.Database.Create(&rdb.PurgedTenant{Token: "a", Epoch: cut, PlantedAt: cut, CompletedAt: &cut}).Error)
+	j := &Journal{db: db, queue: make(chan Row, 3)}
+	base := Row{TenantId: "a", Stage: StageCommandEnqueue, CapturedAt: now}
+	row := base
+	row.EffectID, row.Incarnation = "old-incarnation", rdb.TenantIncarnation{Known: true}
+	require.True(t, j.Try(row), "the timestamp deliberately looks newer than the purge")
+	row.EffectID, row.Incarnation.Epoch = "new-incarnation", cut
+	require.True(t, j.Try(row))
+	row.EffectID, row.CapturedAt = "expired", now.Add(-2*receiptLifetime)
+	require.True(t, j.Try(row))
+	j.persist(context.Background(), "a", []Row{<-j.queue, <-j.queue, <-j.queue})
+	var rows []Row
+	require.NoError(t, db.Database.Find(&rows).Error)
+	require.Len(t, rows, 1)
+	require.Equal(t, "new-incarnation", rows[0].EffectID)
+}
+
+func TestPolicyLookupIsIndependentAndBacksOff(t *testing.T) {
+	db := journalDB(t)
+	started := make(chan string, 4)
+	block := make(chan struct{})
+	j := New(nil, db, StageCommandEnqueue, func(ctx context.Context, tenant string) (Policy, error) {
+		started <- tenant
+		if tenant == "slow" {
+			select {
+			case <-block:
+			case <-ctx.Done():
+			}
+			return Policy{}, errors.New("unavailable")
+		}
+		return Policy{TenantId: tenant, Requested: control.ModeShadow, Effective: control.ModeShadow, Revision: 1}, nil
+	})
+	t.Cleanup(func() { _ = j.Close(context.Background()) })
+	defer close(block)
+	require.True(t, j.Try(Row{TenantId: "slow", EffectID: "one"}))
+	select {
+	case tenant := <-started:
+		require.Equal(t, "slow", tenant)
+	case <-time.After(3 * time.Second):
+		t.Fatal("slow lookup did not start")
+	}
+	require.True(t, j.Try(Row{TenantId: "slow", EffectID: "two"}))
+	require.True(t, j.Try(Row{TenantId: "fast", EffectID: "three"}))
+	select {
+	case tenant := <-started:
+		require.Equal(t, "fast", tenant)
+	case <-time.After(700 * time.Millisecond):
+		t.Fatal("another tenant's policy lookup waited behind the slow tenant")
+	}
+}
+
+func TestBoundaryCountsEnforcementWithNoAuditStore(t *testing.T) {
+	vec := prometheus.NewCounterVec(prometheus.CounterOpts{Name: "unexpected_fixture_total"}, []string{"stage"})
+	j := &Journal{metrics: &metrics{unexpected: vec}}
+	j.recordBoundaryAction(StageCommandDispatch, control.Action("REFUSE"))
+	j.recordBoundaryAction(StageCommandDispatch, control.ActionContinue)
+	require.Equal(t, float64(1), testutil.ToFloat64(vec.WithLabelValues(string(StageCommandDispatch))))
 }

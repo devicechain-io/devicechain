@@ -4,8 +4,8 @@
 #
 # Device Management GraphQL Schema
 #
-# Descriptions: a """string""" above an element is its PUBLIC description — served by
-# introspection, read by every GraphQL tool, published on the docs site — and may not
+# Descriptions: a """string""" above an element is its PUBLIC description â€” served by
+# introspection, read by every GraphQL tool, published on the docs site â€” and may not
 # cite a decision record. A # comment is a maintainer note. backend/tools/docsgql/sdldesc
 # enforces both.
 
@@ -173,7 +173,7 @@ enum DeviceFacet {
     CATEGORY
 }
 
-# Represents a device profile (ADR-045) — the reusable, tenant-scoped capability
+# Represents a device profile (ADR-045) â€” the reusable, tenant-scoped capability
 # contract a device type adopts. Distinct from the type's taxonomy/appearance; many
 # types may share one profile. It is the home for the metric and command
 # definitions (ADR-045 slice b) and for the profile's detection rules (ADR-051),
@@ -213,7 +213,7 @@ type DeviceProfile implements Model & TokenReference & NamedEntity & MetadataEnt
     """Caller-defined metadata as a JSON document, or null when none is set."""
     metadata: String
     # The published version a device currently resolves through this profile
-    # (ADR-045 versioning); null until the profile is first published — an
+    # (ADR-045 versioning); null until the profile is first published â€” an
     # unpublished profile's definitions are inert (a device resolves nothing).
     """
     The published version devices currently use, or null if the profile has never been
@@ -239,8 +239,8 @@ type DeviceProfile implements Model & TokenReference & NamedEntity & MetadataEnt
     here takes effect only when the profile is published.
     """
     detectionRules: [DetectionRule!]!
-    # Note this is a single nullable object and not a list — a device reports its position
-    # once — so null is the whole display rule: no declaration means no map, no track, no
+    # Note this is a single nullable object and not a list â€” a device reports its position
+    # once â€” so null is the whole display rule: no declaration means no map, no track, no
     # last-fix panel.
     """
     The draft position declaration: present when devices of this profile report their own
@@ -334,7 +334,7 @@ input ConfigurationKeyInput {
 # are optional refinements, so an object with neither set still means "this device
 # reports position" and is a different statement from a null declaration.
 #
-# It describes and displays — it never permits. A device that reports a position
+# It describes and displays â€” it never permits. A device that reports a position
 # before anyone declares it keeps every fix it sent; the platform stores the data and
 # surfaces the gap, rather than discarding data on the strength of an unedited
 # profile.
@@ -355,7 +355,7 @@ type DeviceLocationDeclaration {
     Descriptive only: a less accurate fix is still stored unchanged.
     """
     expectedAccuracyMeters: Float
-    # Nothing alarms on it here — an absence rule on the profile is the mechanism for that.
+    # Nothing alarms on it here â€” an absence rule on the profile is the mechanism for that.
     """
     How often a position fix is expected, in seconds, or null when not stated. Descriptive
     only: nothing is raised when fixes arrive less often.
@@ -383,7 +383,7 @@ input DeviceLocationDeclarationInput {
 # An immutable published snapshot of a device profile's whole capability set
 # (ADR-045 versioning): its metric, command, and detection-rule definitions
 # frozen together.
-# The snapshot blob is deliberately omitted here — the list stays light; a device
+# The snapshot blob is deliberately omitted here â€” the list stays light; a device
 # resolves the active version server-side, and rollback re-points it by version.
 """
 An immutable, published snapshot of a profile's metric, command and detection-rule
@@ -599,10 +599,10 @@ input MetricDefinitionCreateRequest {
 # A PARTIAL update. Every field is optional in three senses, not two: omit it to leave
 # the stored value untouched, send null to clear it, send a value to set it.
 #
-# There is deliberately no `token` field — the record is identified by the mutation's
+# There is deliberately no `token` field â€” the record is identified by the mutation's
 # `token` argument, and an update cannot move it.
 #
-# 🔴 Do NOT give any field in this input an SDL default value. A default makes the field
+# ðŸ”´ Do NOT give any field in this input an SDL default value. A default makes the field
 # arrive already-populated for a caller who never sent it, which collapses "omitted" back
 # into "sent", and turns this input back into the full replace it replaces.
 #
@@ -1076,7 +1076,7 @@ input MaintenanceWindowCreateRequest {
     metadata: String
 }
 
-# A PARTIAL update; there is deliberately no `token` field — the mutation's own argument
+# A PARTIAL update; there is deliberately no `token` field â€” the mutation's own argument
 # identifies the window.
 """A partial update to a maintenance window: omit a field to leave it alone."""
 input MaintenanceWindowUpdateRequest {
@@ -1214,7 +1214,7 @@ type DeviceGroupTargetPage {
     """The device tokens on this page, in ascending order of the devices' ids."""
     deviceTokens: [String!]!
     # It is a String rather than an Int because it carries a row id, and GraphQL's Int is
-    # a signed 32-bit value — an id beyond that would fail to marshal on the one field
+    # a signed 32-bit value â€” an id beyond that would fail to marshal on the one field
     # whose entire job is to not lose members.
     """
     Opaque cursor to pass as afterId for the next page. Null when this page holds fewer
@@ -1228,7 +1228,7 @@ type DeviceGroupTargetPage {
     resolvedVersion: Int
 }
 
-# This is a snapshot copy frozen at publish — deliberately NOT a CommandDefinition,
+# This is a snapshot copy frozen at publish â€” deliberately NOT a CommandDefinition,
 # because it has no id or token to address: the draft row it was captured from may since
 # have been edited or deleted.
 """
@@ -1408,10 +1408,10 @@ input CommandDefinitionCreateRequest {
 # A PARTIAL update. Every field is optional in three senses, not two: omit it to leave
 # the stored value untouched, send null to clear it, send a value to set it.
 #
-# There is deliberately no `token` field — the record is identified by the mutation's
+# There is deliberately no `token` field â€” the record is identified by the mutation's
 # `token` argument, and an update cannot move it.
 #
-# 🔴 Do NOT give any field in this input an SDL default value. A default makes the field
+# ðŸ”´ Do NOT give any field in this input an SDL default value. A default makes the field
 # arrive already-populated for a caller who never sent it, which collapses "omitted" back
 # into "sent", and turns this input back into the full replace it replaces.
 """
@@ -1588,10 +1588,10 @@ input DetectionRuleCreateRequest {
 # A PARTIAL update. Every field is optional in three senses, not two: omit it to leave
 # the stored value untouched, send null to clear it, send a value to set it.
 #
-# There is deliberately no `token` field — the record is identified by the mutation's
+# There is deliberately no `token` field â€” the record is identified by the mutation's
 # `token` argument, and an update cannot move it.
 #
-# 🔴 Do NOT give any field in this input an SDL default value. A default makes the field
+# ðŸ”´ Do NOT give any field in this input an SDL default value. A default makes the field
 # arrive already-populated for a caller who never sent it, which collapses "omitted" back
 # into "sent", and turns this input back into the full replace it replaces.
 """
@@ -1659,7 +1659,7 @@ type DetectionRuleSearchResults {
 
 # An authored geofence: a region a device's reported position can be tested against by a
 # DETECT rule, which names it by token. Geofencing is evaluated in Go by the detection
-# engine, never in SQL — geometry is an opaque GeoJSON document here, with no spatial
+# engine, never in SQL â€” geometry is an opaque GeoJSON document here, with no spatial
 # column, no spatial index and no PostGIS.
 #
 # The reason is replay determinism, not performance. A containment test issued at replay
@@ -1668,7 +1668,7 @@ type DetectionRuleSearchResults {
 # stamped onto each resolved LOCATION event at resolve time (see currentFenceSetVersion),
 # so the fence set an event is evaluated against is frozen into the event itself. A fence
 # edit that moves a boundary mints a new version; it is not a rule migration, and rules
-# need not be republished. Renaming a fence mints nothing — the frozen shapes are the same.
+# need not be republished. Renaming a fence mints nothing â€” the frozen shapes are the same.
 """
 An authored geofence: a region that a detection rule can test a device's reported position against,
 naming the fence by its token. Containment is evaluated by the detection engine, not in the
@@ -1710,7 +1710,7 @@ type GeoFence implements Model & TokenReference & NamedEntity & MetadataEntity {
     # The geometry kind, derived from the document above rather than stored separately.
     # POLYGON_2D today; POLYGON_2_5D (polygon + altitude band) and VOXEL_3D are reserved
     # names that are rejected on write until the engine can evaluate them. The kind belongs
-    # to the FENCE, not to the rule language — a rule asks whether a device is inside a
+    # to the FENCE, not to the rule language â€” a rule asks whether a device is inside a
     # fence, and that question does not change when the fence gains a third dimension.
     """
     The geometry kind, read from the geometry document. POLYGON_2D is the only kind that can be
@@ -1752,14 +1752,14 @@ input GeoFenceCreateRequest {
 # A PARTIAL update. Every field is optional in three senses, not two: omit it to leave
 # the stored value untouched, send null to clear it, send a value to set it.
 #
-# There is deliberately no `token` field — the record is identified by the mutation's
+# There is deliberately no `token` field â€” the record is identified by the mutation's
 # `token` argument, and an update cannot move it.
 #
-# 🔴 Do NOT give any field in this input an SDL default value. A default makes the field
+# ðŸ”´ Do NOT give any field in this input an SDL default value. A default makes the field
 # arrive already-populated for a caller who never sent it, which collapses "omitted" back
 # into "sent", and turns this input back into the full replace it replaces.
 #
-# A fence's token is IMMUTABLE — rules name fences by token, and a rename would leave
+# A fence's token is IMMUTABLE â€” rules name fences by token, and a rename would leave
 # them naming nothing. Under this input a rename is unrepresentable rather than refused.
 # A caller who wants a different token creates the new fence FIRST and deletes the old
 # one after; doing it the other way round can forfeit grandfathered position headroom and
@@ -1801,8 +1801,8 @@ type GeoFenceSearchResults {
 }
 
 # The FROZEN fence set of one fence-set version: the fences that were live at the instant
-# an event stamped with that version was resolved. It is not an entity — it has no id and
-# cannot be edited or deleted — it is the immutable content of a version.
+# an event stamped with that version was resolved. It is not an entity â€” it has no id and
+# cannot be edited or deleted â€” it is the immutable content of a version.
 #
 # This is what makes replaying history CORRECT rather than vacuous. Evaluating last week's
 # events against today's fences would answer a different question; each of those events
@@ -2092,7 +2092,7 @@ type DeviceThresholdAttributePage {
 
 # The MANIFEST of one fence-set version: which fences it holds, and the content address of
 # each one's geometry. It carries no geometry, which is what makes its size a function of the
-# fence COUNT alone — so unlike geoFenceSetSnapshot it needs no pagination, at any fence count.
+# fence COUNT alone â€” so unlike geoFenceSetSnapshot it needs no pagination, at any fence count.
 #
 # This is how a holder of a version number learns what to resolve: an engine that missed the
 # announcement, one starting cold, or a preview replaying last week. The geometry itself comes
@@ -2130,7 +2130,7 @@ type GeoFenceManifestEntry {
 }
 
 # One archived geometry document and the content address it is filed under. The address is
-# the SHA-256 of exactly these bytes, so a caller can — and should — re-derive it to verify
+# the SHA-256 of exactly these bytes, so a caller can â€” and should â€” re-derive it to verify
 # what it received rather than trusting the association.
 """
 One archived geometry document and the content address it is filed under. The address is the SHA-256
@@ -2697,7 +2697,7 @@ input DeviceTypeCreateRequest {
     semanticTypes: [String!]
 }
 
-# 🔴 Do NOT give any field in this input an SDL default value. A default makes the
+# ðŸ”´ Do NOT give any field in this input an SDL default value. A default makes the
 # field arrive already-populated for a caller who never sent it, which collapses
 # "omitted" back into "sent", and turns this input back into the full replace it
 # replaces.
@@ -2795,7 +2795,7 @@ input DeviceProfileCreateRequest {
 }
 
 # It carries no token. The mutation's own `token` argument names the profile, and
-# a profile is renamed through renameDeviceProfile — where the new token can mean
+# a profile is renamed through renameDeviceProfile â€” where the new token can mean
 # only one thing.
 """
 A partial update to a device profile's own fields. Omit a field to leave the stored value
@@ -3045,12 +3045,12 @@ input DeviceCreateRequest {
     aliases: [DeviceAliasInput!]
 }
 
-# There is no `token` member — the mutation's own `token` argument names the row. It used
+# There is no `token` member â€” the mutation's own `token` argument names the row. It used
 # to be the payload token that named the row, with the argument ignored, so a request
 # whose two tokens disagreed silently updated the device in the payload and returned it as
 # though it were the one asked for.
 #
-# 🔴 Do NOT give any field in this input an SDL default value. A default makes the
+# ðŸ”´ Do NOT give any field in this input an SDL default value. A default makes the
 # field arrive already-populated for a caller who never sent it, which collapses
 # "omitted" back into "sent", and turns this input back into the full replace it
 # replaces.
@@ -3350,7 +3350,7 @@ type EntityGroup implements Model & TokenReference & NamedEntity & BrandedEntity
     """The entity family the group collects: device, asset, area or customer. Fixed at creation."""
     memberType: String!
     # How members are determined: static (explicit "member" edges) or dynamic
-    # (a CEL selector over member-entity facet attributes — ADR-061 G3).
+    # (a CEL selector over member-entity facet attributes â€” ADR-061 G3).
     """
     How members are determined: static, for members added explicitly, or dynamic, for members
     matched by selector. Fixed at creation.
@@ -3363,7 +3363,7 @@ type EntityGroup implements Model & TokenReference & NamedEntity & BrandedEntity
     version froze is on that version.
     """
     selector: String
-    # The resolved members of this group — a static group's "member" edges or a
+    # The resolved members of this group â€” a static group's "member" edges or a
     # dynamic group's eval-on-read selector matches, transparently (a consumer does
     # not branch on mode). Always bounded + paginated (ADR-061 G4).
     """
@@ -3392,8 +3392,8 @@ type EntityGroup implements Model & TokenReference & NamedEntity & BrandedEntity
     versions: [EntityGroupVersion!]!
     """
     Whether the group is an access scope: a group a member's access can be limited to. A member
-    limited to it sees the devices in the group at its active version — and only while they
-    are in it — and the history recorded while they were. Set with setEntityGroupAccessScope.
+    limited to it sees the devices in the group at its active version â€” and only while they
+    are in it â€” and the history recorded while they were. Set with setEntityGroupAccessScope.
     """
     accessScope: Boolean!
 }
@@ -3495,10 +3495,10 @@ input EntityGroupCreateRequest {
 # A PARTIAL update. Every field is optional in three senses, not two: omit it to leave
 # the stored value untouched, send null to clear it, send a value to set it.
 #
-# There is deliberately no `token` field — the record is identified by the mutation's
+# There is deliberately no `token` field â€” the record is identified by the mutation's
 # `token` argument, and an update cannot move it.
 #
-# 🔴 Do NOT give any field in this input an SDL default value. A default makes the field
+# ðŸ”´ Do NOT give any field in this input an SDL default value. A default makes the field
 # arrive already-populated for a caller who never sent it, which collapses "omitted" back
 # into "sent", and turns this input back into the full replace it replaces.
 #
@@ -3771,7 +3771,7 @@ input DeviceCredentialUpdateRequest {
     extensions.code INVALID_VALUE.
     """
     credentialId: String
-    # The secret material, nullable — a credential type that carries no secret is a real
+    # The secret material, nullable â€” a credential type that carries no secret is a real
     # state. OMITTING IT LEAVES THE SECRET IN PLACE, which is what makes editing anything
     # else on a credential safe; the input this replaces blanked it on every such edit.
     """
@@ -4226,7 +4226,7 @@ input ProvisioningProfileUpdateRequest {
     deviceTypeToken: String
     # credentialType is deliberately absent. Provisioning can mint exactly one credential
     # type today (ACCESS_TOKEN), so every stored value is that one and an update naming
-    # the field could only restate it or be refused — a field with no useful request does
+    # the field could only restate it or be refused â€” a field with no useful request does
     # not belong in an update input. It returns additively when a second type is mintable.
     """Whether the profile accepts registrations. Null is refused rather than read as false."""
     enabled: Boolean
@@ -4698,7 +4698,7 @@ input IntegrationCreateRequest {
 # There is deliberately no `token` field and no `type` field: the record is identified by the
 # mutation's `token` argument, and the sender kind is fixed at creation.
 #
-# 🔴 Do NOT give any field in this input an SDL default value. A default makes the field
+# ðŸ”´ Do NOT give any field in this input an SDL default value. A default makes the field
 # arrive already-populated for a caller who never sent it, which collapses "omitted" back
 # into "sent", and turns this input back into the full replace it replaces.
 """A partial update of an integration. Omitted fields keep their stored value."""
@@ -5075,12 +5075,12 @@ input AssetTypeCreateRequest {
 }
 
 # A PARTIAL update to an asset type: omit a field to leave it alone, send null to
-# clear it, send a value to set it. There is no `token` member — the mutation's own
+# clear it, send a value to set it. There is no `token` member â€” the mutation's own
 # `token` argument names the row, so a token move is unrepresentable. It used to be
 # the payload token that named the row, with the argument ignored, so a request
 # whose two tokens disagreed silently updated the one in the payload.
 #
-# 🔴 Do NOT give any field in this input an SDL default value. A default makes the
+# ðŸ”´ Do NOT give any field in this input an SDL default value. A default makes the
 # field arrive already-populated for a caller who never sent it, which collapses
 # "omitted" back into "sent", and turns this input back into the full replace it
 # replaces.
@@ -5201,9 +5201,9 @@ input AssetCreateRequest {
 }
 
 # A PARTIAL update to an asset: omit a field to leave it alone, send null to clear
-# it, send a value to set it. There is no `token` member — see AssetTypeUpdateRequest.
+# it, send a value to set it. There is no `token` member â€” see AssetTypeUpdateRequest.
 #
-# 🔴 Do NOT give any field in this input an SDL default value. A default makes the
+# ðŸ”´ Do NOT give any field in this input an SDL default value. A default makes the
 # field arrive already-populated for a caller who never sent it, which collapses
 # "omitted" back into "sent", and turns this input back into the full replace it
 # replaces.
@@ -5220,7 +5220,7 @@ input AssetUpdateRequest {
     # Re-points the asset at a different asset type. Omit to keep the current one.
     # Unlike DeviceTypeUpdateRequest.profileToken, NULL IS REFUSED here: every asset
     # must reference a type, so "no type" is not a state it can be in. An unknown
-    # token is refused too, and the refusal is total — nothing is written.
+    # token is refused too, and the refusal is total â€” nothing is written.
     """
     Re-points the asset at a different asset type. Omit to keep the current one. Null is refused,
     because every asset must reference a type, and so is an unknown token; a refusal writes nothing.
@@ -5339,12 +5339,12 @@ input CustomerTypeCreateRequest {
 }
 
 # A PARTIAL update to a customer type: omit a field to leave it alone, send null to
-# clear it, send a value to set it. There is no `token` member — the mutation's own
+# clear it, send a value to set it. There is no `token` member â€” the mutation's own
 # `token` argument names the row, so a token move is unrepresentable. It used to be
 # the payload token that named the row, with the argument ignored, so a request
 # whose two tokens disagreed silently updated the one in the payload.
 #
-# 🔴 Do NOT give any field in this input an SDL default value. A default makes the
+# ðŸ”´ Do NOT give any field in this input an SDL default value. A default makes the
 # field arrive already-populated for a caller who never sent it, which collapses
 # "omitted" back into "sent", and turns this input back into the full replace it
 # replaces.
@@ -5436,9 +5436,9 @@ input CustomerCreateRequest {
 }
 
 # A PARTIAL update to a customer: omit a field to leave it alone, send null to clear
-# it, send a value to set it. There is no `token` member — see CustomerTypeUpdateRequest.
+# it, send a value to set it. There is no `token` member â€” see CustomerTypeUpdateRequest.
 #
-# 🔴 Do NOT give any field in this input an SDL default value. A default makes the
+# ðŸ”´ Do NOT give any field in this input an SDL default value. A default makes the
 # field arrive already-populated for a caller who never sent it, which collapses
 # "omitted" back into "sent", and turns this input back into the full replace it
 # replaces.
@@ -5455,7 +5455,7 @@ input CustomerUpdateRequest {
     # Re-points the customer at a different customer type. Omit to keep the current one.
     # Unlike DeviceTypeUpdateRequest.profileToken, NULL IS REFUSED here: every customer
     # must reference a type, so "no type" is not a state it can be in. An unknown
-    # token is refused too, and the refusal is total — nothing is written.
+    # token is refused too, and the refusal is total â€” nothing is written.
     """
     Re-points the customer at a different customer type. Omit to keep the current one. Null is
     refused, because every customer must reference a type, and so is an unknown token; a refusal
@@ -5566,12 +5566,12 @@ input AreaTypeCreateRequest {
 }
 
 # A PARTIAL update to an area type: omit a field to leave it alone, send null to
-# clear it, send a value to set it. There is no `token` member — the mutation's own
+# clear it, send a value to set it. There is no `token` member â€” the mutation's own
 # `token` argument names the row, so a token move is unrepresentable. It used to be
 # the payload token that named the row, with the argument ignored, so a request
 # whose two tokens disagreed silently updated the one in the payload.
 #
-# 🔴 Do NOT give any field in this input an SDL default value. A default makes the
+# ðŸ”´ Do NOT give any field in this input an SDL default value. A default makes the
 # field arrive already-populated for a caller who never sent it, which collapses
 # "omitted" back into "sent", and turns this input back into the full replace it
 # replaces.
@@ -5664,9 +5664,9 @@ input AreaCreateRequest {
 }
 
 # A PARTIAL update to an area: omit a field to leave it alone, send null to clear
-# it, send a value to set it. There is no `token` member — see AreaTypeUpdateRequest.
+# it, send a value to set it. There is no `token` member â€” see AreaTypeUpdateRequest.
 #
-# 🔴 Do NOT give any field in this input an SDL default value. A default makes the
+# ðŸ”´ Do NOT give any field in this input an SDL default value. A default makes the
 # field arrive already-populated for a caller who never sent it, which collapses
 # "omitted" back into "sent", and turns this input back into the full replace it
 # replaces.
@@ -5683,7 +5683,7 @@ input AreaUpdateRequest {
     # Re-points the area at a different area type. Omit to keep the current one.
     # Unlike DeviceTypeUpdateRequest.profileToken, NULL IS REFUSED here: every area
     # must reference a type, so "no type" is not a state it can be in. An unknown
-    # token is refused too, and the refusal is total — nothing is written.
+    # token is refused too, and the refusal is total â€” nothing is written.
     """
     Re-points the area at a different area type. Omit to keep the current one. Null is refused,
     because every area must reference a type, and so is an unknown token; a refusal writes nothing.
@@ -5815,10 +5815,10 @@ input EntityRelationshipTypeCreateRequest {
 # A PARTIAL update. Every field is optional in three senses, not two: omit it to leave
 # the stored value untouched, send null to clear it, send a value to set it.
 #
-# There is deliberately no `token` field — the record is identified by the mutation's
+# There is deliberately no `token` field â€” the record is identified by the mutation's
 # `token` argument, and an update cannot move it.
 #
-# 🔴 Do NOT give any field in this input an SDL default value. A default makes the field
+# ðŸ”´ Do NOT give any field in this input an SDL default value. A default makes the field
 # arrive already-populated for a caller who never sent it, which collapses "omitted" back
 # into "sent", and turns this input back into the full replace it replaces.
 """
@@ -7013,6 +7013,8 @@ type Query {
         """Preview. Paging and filters."""
         criteria: ControlClaimSearchCriteria!
     ): ControlClaimSearchResults!
+    """Service-only command admission evidence with freshness and bounded read failure codes."""
+    commandControlEvidence(input: ControlAdmissionInput!): CommandControlEvidence!
     """Preview. What control admission WOULD say about one effect on each named device, as evidence. Nothing is refused in this release: no answer stops, delays or re-routes anything (enforced: false), and a caller must never treat one as a refusal. Read-only: it takes no lock, changes nothing and repairs nothing. Requires device:read; a member with limited access is answered DEVICE_NOT_FOUND for a device outside it, exactly as for a missing one. When the evidence cannot be read at all, the whole request fails with the error code CONTROL_ADMISSION_UNAVAILABLE and no data: treat that, and any other error, as no evidence."""
     controlAdmission(
         """Preview. The devices, the point and the effect to ask about."""
@@ -7502,9 +7504,9 @@ type Query {
         """The facets the listed geofences must match, and the page to return."""
         criteria: GeoFenceSearchCriteria!
     ): GeoFenceSearchResults!
-    # The tenant's active fence-set version — the number stamped onto resolved location
+    # The tenant's active fence-set version â€” the number stamped onto resolved location
     # events, naming the frozen snapshot of the fences live at that moment. A change to the
-    # fence SET mints the next one — a fence created, a boundary edited, a fence deleted.
+    # fence SET mints the next one â€” a fence created, a boundary edited, a fence deleted.
     # Renaming a fence, or editing its description or metadata, does not: none of them appear
     # in the frozen snapshot, so a new version would name shapes identical to the current one.
     # 0 means the tenant has never had a fence, which is distinct from a minted version whose
@@ -7517,7 +7519,7 @@ type Query {
     fence set happens to be empty. Requires device:read.
     """
     currentFenceSetVersion: Int!
-    # The FROZEN fence set of one fence-set version — the fences that were live when an
+    # The FROZEN fence set of one fence-set version â€” the fences that were live when an
     # event stamped with that version was resolved. This is how a consumer resolves a
     # version it no longer holds in memory: an authoring preview replaying last week, a
     # late redelivery, a cold start. An unknown non-zero version is an error, because a
@@ -7534,7 +7536,7 @@ type Query {
         """The fence-set version to read the frozen fence set of."""
         version: Int!
     ): GeoFenceSetSnapshot!
-    # The frozen fence set of the tenant's CURRENT version — the version and its fences
+    # The frozen fence set of the tenant's CURRENT version â€” the version and its fences
     # read together, so the two cannot disagree across a concurrent fence edit.
     #
     # That guarantee holds WITHIN one response. A caller reading a multi-page fence set
@@ -7570,7 +7572,7 @@ type Query {
     # ---- Detection-engine reconcile reads ------------------------------------------------
     # What the detection engine's copy of this tenant's rules, devices and thresholds is
     # checked against. event-processing reads them over a service token when it takes the
-    # DETECT partition and every five minutes after, and corrects whatever differs — which
+    # DETECT partition and every five minutes after, and corrects whatever differs â€” which
     # is how a rule, device or attribute change whose notification was lost still reaches
     # detection. Each is a keyset page: pass the previous page's nextCursor as afterId, and
     # stop when it is null. A limit outside 1..the door's maximum is refused.
@@ -7693,7 +7695,7 @@ type Query {
     #
     # An address this tenant does not hold is ABSENT from the result rather than an error:
     # the question is "which of these do you have?", and the set of answers is the answer.
-    # Incompleteness is the caller's to interpret — a caller resolving a manifest must turn
+    # Incompleteness is the caller's to interpret â€” a caller resolving a manifest must turn
     # a missing body into a fence that reports an ERROR, never one that is silently absent,
     # because an absent fence reads downstream as "this fence does not exist" and makes
     # containment answer "outside" for a device that is inside.
@@ -8678,7 +8680,7 @@ type Mutation {
         """The fields to change."""
         request: DeviceProfileUpdateRequest!
     ): DeviceProfile!
-    # REFUSED outright once the profile has been published or adopted by a device type —
+    # REFUSED outright once the profile has been published or adopted by a device type â€”
     # from that point the token is the key published rules are filed under and rostered
     # devices are tracked by, so a rename would silently stop detections and orphan
     # dead-man entries.
@@ -8905,7 +8907,7 @@ type Mutation {
         token: String!
     ): Boolean!
     # Create a new geofence. Takes device:write AND location:read: a fence is a question about
-    # where a device is, and whoever can shape the question can extract the answer — a caller able
+    # where a device is, and whoever can shape the question can extract the answer â€” a caller able
     # to mint fences can narrow one until a containment rule's raise/resolve edge reveals a
     # device's actual coordinates. Reading fences stays on device:read, since a fence's geometry
     # is a region someone drew, not a device's position.
@@ -8934,7 +8936,7 @@ type Mutation {
         """The fields to change."""
         request: GeoFenceUpdateRequest!
     ): GeoFence!
-    # Delete a single geofence. device:write alone — removing a fence constructs no question and
+    # Delete a single geofence. device:write alone â€” removing a fence constructs no question and
     # answers none, and delete-then-recreate is no way around the gate on creation.
     """
     Deletes a geofence outright and mints a new fence-set version, after which its token can be
@@ -10908,4 +10910,20 @@ type IntentBulkChangeReadiness {
   refused with SEAM_TIMEOUT or SEAM_BUSY instead.
   """
   ready: Boolean
+}
+
+type CommandControlEvidence {
+    reason: String
+    claimGeneration: String
+    observedAt: String
+    entries: [CommandControlEvidenceEntry!]
+}
+
+type CommandControlEvidenceEntry {
+    deviceToken: String!
+    state: String!
+    outcome: String
+    wouldRefuseCode: String
+    claimToken: String
+    validUntil: String
 }

@@ -310,6 +310,7 @@ type Api struct {
 	// fully supported state, as for BatchMetrics.
 	ControlEvidenceMetrics *ControlEvidenceMetrics
 	ControlJournal         *controljournal.Journal
+	dispatchFloor          dispatchFloor
 	// ServiceWriter is this service's own writer reference ("service:<subject>"), named as the
 	// writer of the effects it initiates itself: a campaign's scheduled commands. Empty names
 	// nobody.
@@ -586,6 +587,9 @@ func (api *Api) CreateCommand(ctx context.Context, request *CommandCreateRequest
 	// error and decides nothing; the answer, or its absence, is copied onto the row.
 	effect := ControlEffect{Class: class, Kind: control.KindDirect, Writer: callerWriter(ctx)}
 	receipt := api.controlEnqueueReceipt(effect)
+	if receipt != nil {
+		ctx, receipt.incarnation = rdb.ObserveTenantIncarnation(ctx)
+	}
 	evidence := api.controlEvidenceFor(ctx, evidencePathSingle, []string{request.DeviceToken}, request.Name, effect, confirmed, receipt)
 	created := &Command{
 		TokenReference: rdb.TokenReference{
@@ -604,8 +608,10 @@ func (api *Api) CreateCommand(ctx context.Context, request *CommandCreateRequest
 		// The stamp is the gate's answer as given: nil (no gate, or a device the answer did
 		// not name) stays NULL, and an owner-less device is stamped empty — both invisible to
 		// every scoped member, and told apart by whoever reads the row.
-		ScopeAnchors: rdb.Anchors(anchors),
-		OriginClass:  originClassOf(class),
+		ScopeAnchors:  rdb.Anchors(anchors),
+		OriginClass:   originClassOf(class),
+		ControlWriter: sql.NullString{String: effect.Writer, Valid: true},
+		ControlKind:   sql.NullString{String: string(effect.Kind), Valid: true},
 	}
 	stampControlEvidence(created, evidence)
 	if request.DeliveryMode != nil {
@@ -1274,6 +1280,7 @@ func (api *Api) MarkSent(ctx context.Context, id uint) (string, bool, error) {
 	now := time.Now()
 	liveSQL, liveArgs := liveWhere(now)
 	heldSQL, heldArgs := dispatchableNowWhere(now)
+	ctx, incarnation := api.dispatchIncarnation(ctx)
 	res := api.RDB.DB(ctx).Model(&Command{Model: gorm.Model{ID: id}}).
 		Where("id = ? AND status IN ?", id, claimableStatusStrings()).
 		Where(liveSQL, liveArgs...).
@@ -1292,6 +1299,7 @@ func (api *Api) MarkSent(ctx context.Context, id uint) (string, bool, error) {
 	if res.RowsAffected != 1 {
 		return "", false, nil
 	}
+	api.journalDispatch(ctx, id, "", nonce, "MARK_SENT", now, incarnation)
 	return nonce, true, nil
 }
 
@@ -1939,6 +1947,7 @@ func (api *Api) MarkSentByToken(ctx context.Context, token string) (string, bool
 	now := time.Now()
 	liveSQL, liveArgs := liveWhere(now)
 	heldSQL, heldArgs := dispatchableNowWhere(now)
+	ctx, incarnation := api.dispatchIncarnation(ctx)
 	res := api.RDB.DB(ctx).Model(&Command{}).
 		Where("token = ? AND status IN ?", token, claimableStatusStrings()).
 		Where(liveSQL, liveArgs...).
@@ -1959,6 +1968,7 @@ func (api *Api) MarkSentByToken(ctx context.Context, token string) (string, bool
 		// the minted nonce anyway would give the caller a name that matches no row.
 		return "", false, nil
 	}
+	api.journalDispatch(ctx, 0, token, nonce, "MARK_SENT_BY_TOKEN", now, incarnation)
 	return nonce, true, nil
 }
 
@@ -2036,7 +2046,12 @@ func (api *Api) ConfirmDispatch(ctx context.Context, token, nonce string) (strin
 	if stopped {
 		return "", false, nil
 	}
+	captured := time.Now()
+	ctx, incarnation := api.dispatchIncarnation(ctx)
 	next, won, err := api.rotateDispatch(ctx, where, args)
+	if won {
+		api.journalDispatch(ctx, 0, token, next, "CONFIRM_DISPATCH", captured, incarnation)
+	}
 	if err != nil || won {
 		return next, won, err
 	}

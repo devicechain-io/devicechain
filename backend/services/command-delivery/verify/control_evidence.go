@@ -43,16 +43,17 @@ var _ model.ControlEvidenceReader = (*ControlEvidenceReader)(nil)
 // this service never refuses, holds or delays a command because of an answer, whatever that
 // field says.
 const controlAdmission = `query($input: ControlAdmissionInput!) {
-  controlAdmission(input: $input) {
+  controlAdmission: commandControlEvidence(input: $input) {
+    reason
     claimGeneration
     observedAt
-    enforced
     entries {
       deviceToken
       state
       outcome
       wouldRefuseCode
       claimToken
+      validUntil
     }
   }
 }`
@@ -82,7 +83,7 @@ func classifyControlAdmissionError(err error) error {
 		return err
 	}
 	for _, msg := range refused.Messages {
-		names := strings.Contains(msg, "controlAdmission") || strings.Contains(msg, "ControlAdmissionInput")
+		names := strings.Contains(msg, "commandControlEvidence") || strings.Contains(msg, "controlAdmission") || strings.Contains(msg, "ControlAdmissionInput")
 		unknown := strings.Contains(msg, "Cannot query field") || strings.Contains(msg, "Unknown type") ||
 			strings.Contains(msg, "unknown field")
 		if names && unknown {
@@ -137,6 +138,7 @@ func (r *ControlEvidenceReader) ReadControlEvidence(ctx context.Context, deviceT
 	// outcome must never decode to a value.
 	var out struct {
 		ControlAdmission *struct {
+			Reason          string  `json:"reason"`
 			ClaimGeneration *string `json:"claimGeneration"`
 			ObservedAt      string  `json:"observedAt"`
 			Entries         *[]struct {
@@ -145,11 +147,24 @@ func (r *ControlEvidenceReader) ReadControlEvidence(ctx context.Context, deviceT
 				Outcome         *string `json:"outcome"`
 				WouldRefuseCode *string `json:"wouldRefuseCode"`
 				ClaimToken      *string `json:"claimToken"`
+				ValidUntil      string  `json:"validUntil"`
 			} `json:"entries"`
 		} `json:"controlAdmission"`
 	}
 	if err := r.client.QueryOnBehalfOfScopedCaller(ctx, r.url, tenant, controlAdmission, vars, &out); err != nil {
 		return none, classifyControlAdmissionError(err)
+	}
+	if response := out.ControlAdmission; response != nil && response.Reason != "" {
+		switch control.Reason(response.Reason) {
+		case control.ReasonUnsupportedProtocol:
+			return none, controljournal.ErrUnsupportedProtocol
+		case control.ReasonTimeout:
+			return none, context.DeadlineExceeded
+		case control.ReasonClaimStoreUnavailable:
+			return none, controljournal.ErrStoreUnavailable
+		default:
+			return none, controljournal.ErrInvalidEvidence
+		}
 	}
 	if out.ControlAdmission == nil || out.ControlAdmission.ClaimGeneration == nil || out.ControlAdmission.Entries == nil {
 		return none, fmt.Errorf("%w: device-management returned no control-admission answer", controljournal.ErrInvalidEvidence)
@@ -220,6 +235,9 @@ func (r *ControlEvidenceReader) ReadControlEvidence(ctx context.Context, deviceT
 		decision.Generation, decision.GenerationFrom = &generation, control.GenerationSnapshot
 		if clockErr == nil {
 			decision.ObservedAt = &observed
+			if until, err := time.Parse(time.RFC3339Nano, e.ValidUntil); err == nil && until.After(observed) {
+				decision.ValidUntil = &until
+			}
 		}
 		answer.Decisions[e.DeviceToken] = decision
 	}

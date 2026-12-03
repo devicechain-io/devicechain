@@ -41,7 +41,9 @@ var ErrInvalidControlAdmission = integrity.NewRefusal(integrity.ClassInvalid, "i
 //
 // The cause is logged and deliberately not part of the chain or the message: it is a database
 // failure, and what the caller needs is the one code.
-type ControlAdmissionUnavailableError struct{}
+type ControlAdmissionUnavailableError struct{ Cause error }
+
+func (e *ControlAdmissionUnavailableError) Unwrap() error { return e.Cause }
 
 func (*ControlAdmissionUnavailableError) Error() string {
 	return "control admission evidence is unavailable; nothing was refused and nothing was changed"
@@ -54,7 +56,7 @@ func (*ControlAdmissionUnavailableError) Extensions() map[string]any {
 
 func controlAdmissionUnavailable(what string, cause error) error {
 	log.Warn().Err(cause).Str("read", what).Msg("control admission evidence is unavailable")
-	return &ControlAdmissionUnavailableError{}
+	return &ControlAdmissionUnavailableError{Cause: cause}
 }
 
 // ControlAdmissionState is what kind of answer one entry is. Stored nowhere, served as a string.
@@ -107,6 +109,7 @@ type ControlAdmissionEvidence struct {
 // EVALUATED; Code is set only with WOULD_REFUSE; ClaimToken names the deciding claim of a
 // WOULD_REFUSE or MANUAL_OVER_HOLD, and is empty when the caller may not read that claim.
 type ControlAdmissionEvidenceEntry struct {
+	ValidUntil  time.Time
 	DeviceToken string
 	State       ControlAdmissionState
 	Outcome     control.Outcome
@@ -323,6 +326,7 @@ func (api *Api) ControlAdmissionEvidenceFor(ctx context.Context, req *ControlAdm
 			default:
 				entry.State = ControlAdmissionEvaluated
 				entry.Outcome = admission.Verdict.Outcome
+				entry.ValidUntil = admission.ValidUntil
 				entry.Code = admission.Verdict.Code
 				if entry.Outcome != control.OutcomeAdmitted {
 					entry.ClaimToken = admission.Verdict.Claim.Token

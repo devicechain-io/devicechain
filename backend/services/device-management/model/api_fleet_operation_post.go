@@ -149,6 +149,7 @@ func (api *Api) PostFleetLine(ctx context.Context, opID, lineID uint, lease Flee
 		// effectStamp and effectKey are the origin and key of the attempt's effect, for the
 		// observation made once the line has committed.
 		effectStamp control.Stamp
+		audit       *AttributeReceipt
 		effectKey   string
 	)
 	abandon := func(o FleetPostOutcome) error {
@@ -304,6 +305,7 @@ func (api *Api) PostFleetLine(ctx context.Context, opID, lineID uint, lease Flee
 			return err
 		}
 		effectStamp, effectKey = stamp, intent.Key
+		audit = receipt
 		var refusal *ConfigurationRefusal
 		change, minted, err = api.reconcileAttributeWriteOnTx(postCtx, tx, "device", devID, intent.Key, string(AttributeScopeShared))
 		if errors.As(err, &refusal) {
@@ -399,7 +401,8 @@ func (api *Api) PostFleetLine(ctx context.Context, opID, lineID uint, lease Flee
 			// 🔴 ONCE PER POSTED LINE, HERE AND NOWHERE BENEATH: the line wrote through the
 			// attribute primitive, which observes nothing, so this is the line's only count.
 			// A refused, skipped, abandoned or retried line never reaches this branch.
-			api.observeControlEffect(ctx, ControlPathFleet, devID, []string{effectKey}, effectStamp)
+			api.publishAttributeControl(audit, fmt.Sprintf("fleet/%d", lineID))
+			api.observeControlEffect(ctx, ControlPathFleet, devID, []string{effectKey}, effectStamp, audit)
 		}
 		api.publishMintedConfiguration(ctx, devID, minted)
 		api.afterMembershipRecompute(ctx, "device", devID, change)

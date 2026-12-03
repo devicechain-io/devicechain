@@ -62,6 +62,7 @@ func (api *Api) SetEntityAttribute(ctx context.Context,
 
 	updatedAt := time.Now()
 	created := &EntityAttribute{}
+	var audit *AttributeReceipt
 	// The stamp this write records, captured here: the observation after the commit must judge
 	// this writer, not whoever wrote the key next.
 	stamp := attributeStampFor(ctx)
@@ -73,12 +74,14 @@ func (api *Api) SetEntityAttribute(ctx context.Context,
 			}}, stamp)
 			if err == nil {
 				*created = *receipt.Changes[0].After
+				audit = receipt
 			}
 			return err
 		}); err != nil {
 		return nil, err
 	}
-	api.observeControlAttributeEffect(ctx, ControlPathSet, request.EntityType, request.Scope, entityId, []string{request.AttrKey}, stamp)
+	api.publishAttributeControl(audit, "")
+	api.observeControlAttributeEffect(ctx, ControlPathSet, request.EntityType, request.Scope, entityId, []string{request.AttrKey}, stamp, audit)
 	api.emitDeviceAttributeForSet(ctx, request, created.LastUpdated)
 	return created, nil
 }
@@ -302,6 +305,7 @@ func (api *Api) DeleteEntityAttribute(ctx context.Context, entityType string,
 	// — the accepted monotonic-clock posture, as for the roster/profile-active projections).
 	removedAt := time.Now().UTC()
 	var rowsAffected int64
+	var audit *AttributeReceipt
 	var recomputed membershipChange
 	var minted *DeviceConfigurationRevision
 	stamp := attributeStampFor(ctx)
@@ -316,6 +320,7 @@ func (api *Api) DeleteEntityAttribute(ctx context.Context, entityType string,
 			return err
 		}
 		rowsAffected = receipt.RowsAffected
+		audit = receipt
 		if rowsAffected == 0 {
 			return nil
 		}
@@ -338,7 +343,8 @@ func (api *Api) DeleteEntityAttribute(ctx context.Context, entityType string,
 	api.afterMembershipRecompute(ctx, entityType, entityId, recomputed)
 	if rowsAffected > 0 {
 		// A removal that removed nothing changed nothing, and is not an effect.
-		api.observeControlAttributeEffect(ctx, ControlPathUnset, entityType, scope, entityId, []string{attrKey}, stamp)
+		api.publishAttributeControl(audit, "")
+		api.observeControlAttributeEffect(ctx, ControlPathUnset, entityType, scope, entityId, []string{attrKey}, stamp, audit)
 	}
 
 	if rowsAffected > 0 && dynamicThresholdEligible(entityType, scope) {

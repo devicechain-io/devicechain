@@ -100,5 +100,6 @@ var (
 		NewFleetTargetSnapshotsSchema(),
 		NewAttributeValueDigestIndexSchema(),
 		NewControlJournalSchema(),
+		NewControlJournalRetentionSchema(),
 	}
 )

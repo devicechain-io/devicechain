@@ -502,6 +502,58 @@ func TestV112CommandJournalKeepsBaselineWithEnforceAndTimeout(t *testing.T) {
 	}
 }
 
+func TestV112DispatchObservesHoldPlacedAfterEnqueue(t *testing.T) {
+	api := newBatchTestApi(t)
+	pool, err := api.RDB.Database.DB()
+	require.NoError(t, err)
+	pool.SetMaxOpenConns(1)
+	ctx := as(core.WithTenant(context.Background(), "A"), personClaims())
+	db := api.RDB.DB(core.WithSystemContext(context.Background()))
+	require.NoError(t, db.AutoMigrate(&controljournal.Policy{}, &controljournal.Row{}))
+	cmd, err := api.CreateCommand(ctx, &CommandCreateRequest{Token: "before-hold", DeviceToken: "pump-0001", Name: "reboot"})
+	require.NoError(t, err)
+	watchEvidence(t, api, control.CodeControlHold)
+	api.ControlJournal = controljournal.New(nil, api.RDB, controljournal.StageCommandEnqueue, nil)
+	t.Cleanup(func() { _ = api.ControlJournal.Close(context.Background()) })
+	nonce, won, err := api.MarkSent(ctx, cmd.ID)
+	require.NoError(t, err)
+	require.True(t, won)
+	require.NotEmpty(t, nonce)
+	closeCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	require.NoError(t, api.ControlJournal.Close(closeCtx))
+	var rows []controljournal.Row
+	require.NoError(t, api.RDB.DB(ctx).Where("stage = ?", controljournal.StageCommandDispatch).Find(&rows).Error)
+	require.Len(t, rows, 2)
+	require.ElementsMatch(t, []control.Outcome{control.OutcomeWouldDefer, control.OutcomeWouldRefuse},
+		[]control.Outcome{rows[0].Decision.Result, rows[1].Decision.Result})
+}
+
+func TestDispatchReportsLegacyEvidenceGap(t *testing.T) {
+	api := newBatchTestApi(t)
+	pool, err := api.RDB.Database.DB()
+	require.NoError(t, err)
+	pool.SetMaxOpenConns(1)
+	ctx := as(core.WithTenant(context.Background(), "A"), personClaims())
+	db := api.RDB.DB(core.WithSystemContext(context.Background()))
+	require.NoError(t, db.AutoMigrate(&controljournal.Policy{}, &controljournal.Row{}))
+	cmd, err := api.CreateCommand(ctx, &CommandCreateRequest{Token: "legacy", DeviceToken: "pump-0001", Name: "reboot"})
+	require.NoError(t, err)
+	require.NoError(t, api.RDB.DB(ctx).Model(&Command{}).Where("id = ?", cmd.ID).UpdateColumn("control_kind", nil).Error)
+	api.ControlJournal = controljournal.New(nil, api.RDB, controljournal.StageCommandEnqueue, nil)
+	t.Cleanup(func() { _ = api.ControlJournal.Close(context.Background()) })
+	_, won, err := api.MarkSent(ctx, cmd.ID)
+	require.NoError(t, err)
+	require.True(t, won)
+	closeCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	require.NoError(t, api.ControlJournal.Close(closeCtx))
+
+	var row controljournal.Row
+	require.NoError(t, api.RDB.DB(ctx).Where("stage = ? AND attempt = 0", controljournal.StageCommandDispatch).Take(&row).Error)
+	require.Equal(t, control.OutcomeNoEvidence, row.Decision.Result)
+}
+
 // TestACampaignCycleAsksAsScheduleWrittenByThisService: BULK, SCHEDULE, and the writer is this
 // service, never the token the scheduler pass happens to run under.
 func TestACampaignCycleAsksAsScheduleWrittenByThisService(t *testing.T) {
@@ -1018,7 +1070,20 @@ func TestEvidenceTimeIsNotChargedToTheFiringBudget(t *testing.T) {
 		api.campaignNow = clock.read
 		var mu sync.Mutex
 		asked, inserts := 0, 0
+		var journalMetrics *prometheus.Registry
 		if withEvidence {
+			journalMetrics = prometheus.NewRegistry()
+			ms := &core.Microservice{FunctionalArea: "command-delivery"}
+			ms.UseMetricsRegistry(journalMetrics)
+			api.ControlJournal = controljournal.New(ms, api.RDB, controljournal.StageCommandEnqueue, nil)
+			t.Cleanup(func() { _ = api.ControlJournal.Close(context.Background()) })
+			started, release := make(chan struct{}), make(chan struct{})
+			defer close(release)
+			require.True(t, api.ControlJournal.TryWork(controljournal.StageCommandEnqueue, 1, func(_ context.Context, _ func(controljournal.Row)) {
+				close(started)
+				<-release
+			}))
+			<-started
 			api.ControlEvidence = readerFunc(func(context.Context, []string) (ControlEvidenceAnswer, error) {
 				mu.Lock()
 				asked++
@@ -1039,6 +1104,17 @@ func TestEvidenceTimeIsNotChargedToTheFiringBudget(t *testing.T) {
 			inserts++
 		}))
 		require.NoError(t, api.TickCampaigns(context.Background(), fire, "fire"))
+		if journalMetrics != nil {
+			families, err := journalMetrics.Gather()
+			require.NoError(t, err)
+			for _, family := range families {
+				if strings.HasSuffix(family.GetName(), "control_admission_decisions_total") {
+					for _, metric := range family.GetMetric() {
+						require.Zero(t, metric.GetCounter().GetValue(), "campaign pass expanded a receipt inline while the audit worker was blocked")
+					}
+				}
+			}
+		}
 
 		out := campaignOutcome{elements: map[string]string{}}
 		var elements []CampaignElement

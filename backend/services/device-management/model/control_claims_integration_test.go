@@ -37,6 +37,8 @@ func TestControlJournalMigrationReplaysAndPurgesOnPostgres(t *testing.T) {
 	require.NoError(t, db.Exec(`DROP TABLE IF EXISTS "device-management".control_admission_journal`).Error)
 	require.NoError(t, migration.Migrate(db))
 	require.NoError(t, migration.Migrate(db))
+	require.NoError(t, schema.NewControlJournalRetentionSchema().Migrate(db))
+	require.NoError(t, schema.NewControlJournalRetentionSchema().Migrate(db))
 	for _, tenant := range []string{"purge-journal", "keep-journal"} {
 		tenantDB := mgr.DB(core.WithTenant(context.Background(), tenant))
 		require.NoError(t, tenantDB.Clauses(clause.OnConflict{DoNothing: true}).Create(&controljournal.Policy{
@@ -84,6 +86,29 @@ func controlPG(t *testing.T) (*Api, context.Context, string) {
 func pgDeviceHold(token string) *ControlHoldPlaceRequest {
 	return &ControlHoldPlaceRequest{Scope: ControlScope{Kind: ControlScopeDevice, Token: token},
 		Points: []control.Point{{Kind: control.PointAll}}, Reason: "pump service", ExpiresAt: time.Now().Add(time.Hour)}
+}
+
+func TestAttributeJournalLockedCoverageLeavesPostgresWriteIntact(t *testing.T) {
+	api, ctx, _ := controlPG(t)
+	lock := api.RDB.DB(core.WithSystemContext(context.Background())).Begin()
+	defer lock.Rollback()
+	require.NoError(t, lock.Exec(`LOCK TABLE "device-management".control_claim_heads IN ACCESS EXCLUSIVE MODE`).Error)
+	api.ControlJournal = controljournal.New(nil, api.RDB, controljournal.StageAttributeObservation, nil)
+	t.Cleanup(func() { _ = api.ControlJournal.Close(context.Background()) })
+	writeCtx, cancel := context.WithTimeout(ctx, 400*time.Millisecond)
+	defer cancel()
+	value := "new-value"
+	got, err := api.SetEntityAttribute(writeCtx, &EntityAttributeSetRequest{EntityType: "device",
+		Entity: "d-humid", Scope: "SHARED", AttrKey: "climate", ValueType: "STRING", Value: &value})
+	require.NoError(t, err)
+	require.Equal(t, value, got.Value.String)
+	closeCtx, end := context.WithTimeout(ctx, 5*time.Second)
+	defer end()
+	require.NoError(t, api.ControlJournal.Close(closeCtx))
+	var row controljournal.Row
+	require.NoError(t, api.RDB.DB(ctx).Where("point = ?", "climate").Take(&row).Error)
+	require.Equal(t, control.OutcomeUnknown, row.Decision.Result)
+	require.Equal(t, controljournal.BaselineCommitted, row.Baseline)
 }
 
 func pgGroupHold(token string, version int32) *ControlHoldPlaceRequest {

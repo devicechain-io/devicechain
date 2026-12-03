@@ -89,6 +89,7 @@ import (
 	"github.com/devicechain-io/dc-microservice/auth"
 	"github.com/devicechain-io/dc-microservice/config"
 	"github.com/devicechain-io/dc-microservice/control"
+	"github.com/devicechain-io/dc-microservice/controljournal"
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/devicechain-io/dc-microservice/rdb/rdbtest"
@@ -117,6 +118,7 @@ func (ebConfirms) ValidateEnqueueBatch(context.Context, []string, string, []byte
 }
 
 type ebHarness struct {
+	journal *controljournal.Journal
 	tb      testing.TB
 	base    string
 	fixture ebFixture
@@ -316,6 +318,10 @@ func (h *ebHarness) block(tenant string, arm ebArm, n, workers, perOp int,
 func (h *ebHarness) blockAsked(tenant string, arm ebArm, n, workers, perOp int,
 	op func(ctx context.Context, i int) error) ([]time.Duration, time.Duration, int64) {
 	h.api.ControlEvidence = arm.reader
+	h.api.ControlJournal = nil
+	if arm.reader != nil {
+		h.api.ControlJournal = h.journal
+	}
 	h.api.ControlEvidenceNeverHeldTTL = 0
 	if arm.alwaysAsk {
 		h.api.ControlEvidenceNeverHeldTTL = -1
@@ -517,8 +523,23 @@ func BenchmarkCommandEnqueueControlEvidenceBudget(b *testing.B) {
 	h.down = NewControlEvidenceReader(client, "http://"+closed.Addr().String()+"/graphql")
 	_ = closed.Close()
 	h.api = newEbCommandApi(b)
+	h.journal = controljournal.New(nil, h.api.RDB, controljournal.StageCommandEnqueue, nil)
+	b.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = h.journal.Close(ctx)
+	})
 
 	sys := h.api.RDB.Database.WithContext(core.WithSystemContext(context.Background()))
+	if os.Getenv("DC_EB_BLOCK_JOURNAL") == "1" {
+		lock := sys.Begin()
+		if err := lock.Exec(`LOCK TABLE "command-delivery".control_admission_journal IN ACCESS EXCLUSIVE MODE`).Error; err != nil {
+			lock.Rollback()
+			b.Fatalf("block the command journal: %v", err)
+		}
+		b.Cleanup(func() { lock.Rollback() })
+	}
+
 	var pgVersion, syncCommit string
 	_ = sys.Raw(`SELECT version()`).Scan(&pgVersion).Error
 	_ = sys.Raw(`SHOW synchronous_commit`).Scan(&syncCommit).Error

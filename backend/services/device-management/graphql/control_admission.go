@@ -5,12 +5,14 @@ package graphql
 
 import (
 	"context"
+	"errors"
 	"strconv"
 	"sync"
 
 	"github.com/devicechain-io/dc-device-management/model"
 	"github.com/devicechain-io/dc-microservice/auth"
 	"github.com/devicechain-io/dc-microservice/control"
+	"github.com/devicechain-io/dc-microservice/controljournal"
 )
 
 // The served admission evidence (Preview): what control admission WOULD say about an effect.
@@ -135,4 +137,64 @@ func (s *controlScopeStates) of(token string) (string, error) {
 // ScopeState is whether the claim's scope resolves to devices now. Reading it repairs nothing.
 func (r *ControlClaimResolver) ScopeState() (string, error) {
 	return r.scopeStates.of(r.M.Token)
+}
+
+type CommandControlEvidenceResolver struct {
+	ControlAdmissionResolver
+	failure control.Reason
+}
+
+func (r *CommandControlEvidenceResolver) Reason() *string { return controlOptional(string(r.failure)) }
+func (r *CommandControlEvidenceResolver) ClaimGeneration() *string {
+	if r.M == nil {
+		return nil
+	}
+	return r.ControlAdmissionResolver.ClaimGeneration()
+}
+
+func (r *CommandControlEvidenceResolver) ObservedAt() *string {
+	if r.M == nil {
+		return nil
+	}
+	return controlOptional(controlTime(r.M.At))
+}
+
+func (r *CommandControlEvidenceResolver) Entries() *[]*ControlAdmissionEntryResolver {
+	if r.M == nil {
+		return nil
+	}
+	entries := r.ControlAdmissionResolver.Entries()
+	return &entries
+}
+
+func (r *ControlAdmissionEntryResolver) ValidUntil() *string {
+	if r.M.ValidUntil.IsZero() {
+		return nil
+	}
+	return controlOptional(controlTime(r.M.ValidUntil))
+}
+
+func (r *SchemaResolver) CommandControlEvidence(ctx context.Context, args struct {
+	Input ControlAdmissionInput
+}) (*CommandControlEvidenceResolver, error) {
+	if err := auth.AuthorizeService(ctx, auth.DeviceRead); err != nil {
+		return nil, err
+	}
+	claims, ok := auth.ClaimsFromContext(ctx)
+	if !ok || auth.IsAgentOrigin(claims) || claims.Subject != "command-delivery" {
+		return nil, auth.ErrForbidden
+	}
+	result, err := r.ControlAdmission(ctx, args)
+	if err == nil {
+		return &CommandControlEvidenceResolver{ControlAdmissionResolver: *result}, nil
+	}
+	var unavailable *model.ControlAdmissionUnavailableError
+	if !errors.As(err, &unavailable) {
+		return nil, err
+	}
+	reason := controljournal.ClaimReadFailure(err).Reason
+	if errors.Is(err, model.ErrControlProtocolUnsupported) {
+		reason = control.ReasonUnsupportedProtocol
+	}
+	return &CommandControlEvidenceResolver{failure: reason}, nil
 }

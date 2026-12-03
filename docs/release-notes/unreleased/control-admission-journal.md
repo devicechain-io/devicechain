@@ -6,7 +6,7 @@ section: whats-new
 
 ## en
 
-- **Control admission journals.** Command enqueues and post-commit attribute observations record shadow decisions separately from effect outcomes. A placer’s own batch and retry now record `WOULD_REFUSE` when their hold covers the command. Every tenant remains in shadow mode.
+- **Control admission journals.** Command enqueue, dispatch, campaign firing, and committed attribute writes record shadow decisions alongside the effect outcomes. Journals retain up to seven days of records and shed new evidence at the storage limit. A placer’s own batch and retry now record `WOULD_REFUSE` when their hold covers the command. Every tenant remains in shadow mode.
 
 ## es
 

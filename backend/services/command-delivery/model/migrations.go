@@ -53,5 +53,6 @@ var (
 		NewCommandOriginClassSchema(),
 		NewCommandControlEvidenceSchema(),
 		NewControlJournalSchema(),
+		newControlJournalRetention(),
 	}
 )

@@ -556,6 +556,7 @@ CREATE INDEX "idx_device-management_provisioning_profiles_tenant_id" ON "device-
 CREATE INDEX "idx_device-management_provisioning_profiles_token" ON "device-management".provisioning_profiles USING btree (token);
 CREATE INDEX "idx_device-management_semantic_contexts_deleted_at" ON "device-management".semantic_contexts USING btree (deleted_at);
 CREATE INDEX "idx_device-management_semantic_contexts_tenant_id" ON "device-management".semantic_contexts USING btree (tenant_id);
+CREATE INDEX control_admission_journal_inserted_at_idx ON "device-management".control_admission_journal USING btree (inserted_at);
 CREATE INDEX idx_alarm_cycle_suppressions_alarm ON "device-management".alarm_cycle_suppressions USING btree (alarm_id);
 CREATE INDEX idx_alarm_dispositions_alarm ON "device-management".alarm_dispositions USING btree (alarm_id);
 CREATE INDEX idx_alarm_dispositions_tenant_alarm_token ON "device-management".alarm_dispositions USING btree (tenant_id, alarm_token);
@@ -1399,7 +1400,10 @@ CREATE TABLE "device-management".control_admission_journal (
  policy_revision bigint NOT NULL,
  action character varying(16) NOT NULL,
  baseline character varying(32) NOT NULL,
- baseline_reason text NOT NULL
+ baseline_reason text NOT NULL,
+ inserted_at timestamp with time zone DEFAULT now(),
+ policy_revision_source text,
+ related_effect_id text
 );
 CREATE TABLE "device-management".control_admission_policies (
  tenant_id character varying(128) NOT NULL,

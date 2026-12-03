@@ -12,6 +12,7 @@ package model
 import (
 	"context"
 	"errors"
+	"fmt"
 	"testing"
 	"time"
 
@@ -20,6 +21,7 @@ import (
 	"github.com/devicechain-io/dc-microservice/control"
 	"github.com/devicechain-io/dc-microservice/controljournal"
 	"github.com/devicechain-io/dc-microservice/core"
+	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/devicechain-io/dc-microservice/tenantpurge"
 )
 
@@ -33,6 +35,8 @@ func TestControlJournalReplayAndPurgeOnPostgres(t *testing.T) {
 	require.NoError(t, db.Exec(commandControlPolicyDDL).Error)
 	require.NoError(t, migration.Migrate(db))
 	require.NoError(t, migration.Migrate(db))
+	require.NoError(t, newControlJournalRetention().Migrate(db))
+	require.NoError(t, newControlJournalRetention().Migrate(db))
 
 	for _, tenant := range []string{"purged-claim-journal", "remaining-claim-journal"} {
 		require.NoError(t, api.RDB.DB(core.WithTenant(context.Background(), tenant)).Create(&controljournal.Policy{
@@ -58,6 +62,80 @@ func TestControlJournalReplayAndPurgeOnPostgres(t *testing.T) {
 	require.NoError(t, db.Find(&policies).Error)
 	require.Len(t, policies, 1)
 	require.Equal(t, "remaining-claim-journal", policies[0].TenantId)
+}
+
+func TestLockedControlJournalCannotDelayEffectsOnPostgres(t *testing.T) {
+	api := newPostgresApi(t)
+	live, err := api.RDB.Database.DB()
+	require.NoError(t, err)
+	live.SetMaxOpenConns(1)
+	locker, pool, err := rdb.OpenAuxiliaryPostgres(api.RDB.Database, 1)
+	require.NoError(t, err)
+	defer pool.Close()
+	tx := locker.WithContext(core.WithSystemContext(context.Background())).Begin()
+	defer tx.Rollback()
+	require.NoError(t, tx.Exec(`LOCK TABLE "command-delivery".control_admission_journal IN ACCESS EXCLUSIVE MODE`).Error)
+	api.ControlJournal = controljournal.New(nil, api.RDB, controljournal.StageCommandEnqueue, nil)
+	t.Cleanup(func() { _ = api.ControlJournal.Close(context.Background()) })
+	require.True(t, api.ControlJournal.Try(controljournal.Row{
+		TenantId: "blocked-audit", Stage: controljournal.StageCommandEnqueue, EffectID: "blocked",
+	}))
+	require.Eventually(t, func() bool {
+		var waiting bool
+		return tx.Raw(`SELECT EXISTS (SELECT 1 FROM pg_locks
+			WHERE relation = '"command-delivery".control_admission_journal'::regclass AND NOT granted)`).Scan(&waiting).Error == nil && waiting
+	}, 2*time.Second, 10*time.Millisecond)
+	ctx := as(core.WithTenant(context.Background(), "blocked-audit"), personClaims())
+	ctx, cancel := context.WithTimeout(ctx, 400*time.Millisecond)
+	defer cancel()
+	cmd, err := api.CreateCommand(ctx, &CommandCreateRequest{Token: "with-locked-journal", DeviceToken: "pump", Name: "reboot"})
+	require.NoError(t, err)
+	_, won, err := api.MarkSent(ctx, cmd.ID)
+	require.NoError(t, err)
+	require.True(t, won)
+}
+
+func TestQueuedControlReceiptCannotSurviveTenantReuseOnPostgres(t *testing.T) {
+	api := newPostgresApi(t)
+	ctx := core.WithSystemContext(context.Background())
+	db := api.RDB.DB(ctx)
+	epoch := time.Now().UTC().Truncate(time.Microsecond)
+	tenant := fmt.Sprintf("audit-reuse-%d", epoch.UnixMicro())
+	plan, err := tenantpurge.Classify(ctx, db)
+	require.NoError(t, err)
+	j := controljournal.New(nil, api.RDB, controljournal.StageCommandEnqueue, nil)
+	t.Cleanup(func() { _ = j.Close(context.Background()) })
+	parked, resume := make(chan struct{}), make(chan struct{})
+	released := false
+	defer func() {
+		if !released {
+			close(resume)
+		}
+	}()
+	require.True(t, j.TryWork(controljournal.StageCommandEnqueue, 1, func(_ context.Context, _ func(controljournal.Row)) {
+		close(parked)
+		<-resume
+	}))
+	<-parked
+	row := controljournal.Row{TenantId: tenant, Stage: controljournal.StageCommandEnqueue, EffectID: "old",
+		Incarnation: rdb.TenantIncarnation{Known: true}}
+	require.True(t, j.Try(row))
+	_, err = tenantpurge.PlantFence(ctx, db, plan, tenant, epoch, epoch, nil)
+	require.NoError(t, err)
+	_, err = tenantpurge.Sweep(ctx, db, plan, tenant, epoch, nil)
+	require.NoError(t, err)
+	require.NoError(t, tenantpurge.LiftFence(ctx, db, plan, tenant, time.Now(), nil))
+	row.EffectID, row.Incarnation.Epoch = "new", epoch
+	require.True(t, j.Try(row))
+	close(resume)
+	released = true
+	closeCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	require.NoError(t, j.Close(closeCtx))
+	var rows []controljournal.Row
+	require.NoError(t, db.Where("tenant_id = ?", tenant).Find(&rows).Error)
+	require.Len(t, rows, 1)
+	require.Equal(t, "new", rows[0].EffectID)
 }
 
 // TestControlEvidenceColumnsOnPostgres: both columns exist as the migration declares them

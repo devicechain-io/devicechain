@@ -11,6 +11,7 @@ import (
 
 	"github.com/devicechain-io/dc-microservice/auth"
 	"github.com/devicechain-io/dc-microservice/control"
+	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/devicechain-io/dc-microservice/svcclient"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
@@ -53,6 +54,46 @@ func PolicySourceFromPeers(peers *svcclient.Peers) PolicySource {
 // refreshPolicy is called by the evidence worker only. A replica may race to
 // refresh a tenant's projection, but a stale answer cannot lower its revision.
 func (j *Journal) refreshPolicy(ctx context.Context, tenant string) error {
+	return j.refreshPolicyFor(ctx, tenant, time.Time{}, rdb.TenantIncarnation{})
+}
+
+func (j *Journal) schedulePolicy(ctx context.Context, row Row) {
+	if j.source == nil || row.CapturedAt.IsZero() {
+		return
+	}
+	now := time.Now()
+	j.policyMu.Lock()
+	defer j.policyMu.Unlock()
+	if now.Before(j.policyNext[row.TenantId]) {
+		return
+	}
+	if len(j.policyNext) >= queueSize {
+		for tenant, next := range j.policyNext {
+			if !now.Before(next) {
+				delete(j.policyNext, tenant)
+			}
+		}
+		if len(j.policyNext) >= queueSize {
+			return
+		}
+	}
+	select {
+	case j.policySlots <- struct{}{}:
+	default:
+		return
+	}
+	j.policyNext[row.TenantId] = now.Add(policyRefreshInterval)
+	j.policyWG.Add(1)
+	go func() {
+		defer j.policyWG.Done()
+		defer func() { <-j.policySlots }()
+		if err := j.refreshPolicyFor(ctx, row.TenantId, row.CapturedAt, row.Incarnation); err != nil {
+			j.metrics.modeError(row.Stage)
+		}
+	}()
+}
+
+func (j *Journal) refreshPolicyFor(ctx context.Context, tenant string, capturedAt time.Time, incarnation rdb.TenantIncarnation) error {
 	if j.source == nil {
 		return nil
 	}
@@ -78,9 +119,20 @@ func (j *Journal) refreshPolicy(ctx context.Context, tenant string) error {
 		return err
 	}
 	next.SyncedAt = time.Now().UTC()
-	return db.Clauses(clause.OnConflict{
-		Columns:   []clause.Column{{Name: "tenant_id"}},
-		DoUpdates: clause.AssignmentColumns([]string{"requested", "effective", "revision", "synced_at"}),
-		Where:     clause.Where{Exprs: []clause.Expression{clause.Expr{SQL: "control_admission_policies.revision <= excluded.revision"}}},
-	}).Create(&next).Error
+	return db.Transaction(func(tx *gorm.DB) error {
+		if !capturedAt.IsZero() {
+			if time.Since(capturedAt) >= receiptLifetime {
+				return nil
+			}
+			latest, err := captureFence(tx, tenant)
+			if err != nil || !captureSurvives(latest, capturedAt, incarnation) {
+				return err
+			}
+		}
+		return tx.Clauses(clause.OnConflict{
+			Columns:   []clause.Column{{Name: "tenant_id"}},
+			DoUpdates: clause.AssignmentColumns([]string{"requested", "effective", "revision", "synced_at"}),
+			Where:     clause.Where{Exprs: []clause.Expression{clause.Expr{SQL: "control_admission_policies.revision <= excluded.revision"}}},
+		}).Create(&next).Error
+	})
 }

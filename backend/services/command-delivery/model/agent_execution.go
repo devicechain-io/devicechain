@@ -98,6 +98,9 @@ func (api *Api) executeCommandProposalAttempt(ctx context.Context, a actiongate.
 	const proposalClass = control.ClassOptimization
 	effect := ControlEffect{Class: proposalClass, Kind: control.KindDirect, Writer: principalWriter(p.ProposerSub)}
 	receipt := api.controlEnqueueReceipt(effect)
+	if receipt != nil {
+		ctx, receipt.incarnation = rdb.ObserveTenantIncarnation(ctx)
+	}
 	evidence := api.controlEvidenceFor(ctx, evidencePathProposal, []string{f.Intent.DeviceToken}, f.Intent.Command,
 		effect, false, receipt)
 	attrCtx := rdb.WithAgentAttribution(ctx, rdb.AgentAttribution{ClientID: p.ProposerClient, OnBehalfOf: p.ProposerSub, Proposal: p.Token})
@@ -161,7 +164,9 @@ func (api *Api) executeCommandProposalAttempt(ctx context.Context, a actiongate.
 		}
 		created = &Command{TokenReference: rdb.TokenReference{Token: p.EffectToken}, DeviceToken: f.Intent.DeviceToken, Name: f.Intent.Command, DeviceIncarnation: nullableIncarnation(incarnation), ScopeAnchors: rdb.Anchors(target.Anchors), Status: CommandQueued.String(), QueuedTime: api.agentNow(), ExpiresAt: sql.NullTime{Time: cutoff, Valid: true}, CauseKind: sql.NullString{String: CauseKindProposal, Valid: true}, ProposalToken: sql.NullString{String: p.Token, Valid: true},
 			// OPTIMIZATION, never derived from the approver: the effect is the agent's proposal.
-			OriginClass: originClassOf(proposalClass)}
+			OriginClass:   originClassOf(proposalClass),
+			ControlWriter: sql.NullString{String: effect.Writer, Valid: true},
+			ControlKind:   sql.NullString{String: string(effect.Kind), Valid: true}}
 		stampControlEvidence(created, evidence)
 		if f.Intent.PayloadPresent {
 			payload := datatypes.JSON(append([]byte(nil), f.Intent.Payload...))

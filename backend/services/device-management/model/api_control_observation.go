@@ -5,10 +5,8 @@ package model
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -16,7 +14,6 @@ import (
 	"github.com/devicechain-io/dc-microservice/control"
 	"github.com/devicechain-io/dc-microservice/controljournal"
 	"github.com/devicechain-io/dc-microservice/core"
-	"github.com/google/uuid"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promauto"
 	"github.com/rs/zerolog/log"
@@ -113,6 +110,7 @@ type controlObservedEffect struct {
 	device uint
 	keys   []string
 	stamp  control.Stamp
+	audit  *AttributeReceipt
 }
 
 type controlEventKey struct {
@@ -159,28 +157,33 @@ func (api *Api) controlObserver() *controlObserver {
 // observeControlAttributeEffect hands a COMMITTED attribute effect to the observer when it is
 // one a claim can cover: a device's SHARED attributes, the same boundary the origin stamp is
 // recorded on. Call it only after the effect's transaction returned success.
-func (api *Api) observeControlAttributeEffect(ctx context.Context, path, entityType, scope string, entityId uint, keys []string, stamp control.Stamp) {
+func (api *Api) observeControlAttributeEffect(ctx context.Context, path, entityType, scope string, entityId uint, keys []string, stamp control.Stamp, audit ...*AttributeReceipt) {
 	if attributeOriginStamped(entityType, scope) {
-		api.observeControlEffect(ctx, path, entityId, keys, stamp)
+		api.observeControlEffect(ctx, path, entityId, keys, stamp, audit...)
 	}
 }
 
 // observeControlEffect queues one committed effect for judging. It returns nothing and never
 // waits: a full queue drops the observation and counts the drop.
-func (api *Api) observeControlEffect(ctx context.Context, path string, deviceID uint, keys []string, stamp control.Stamp) {
+func (api *Api) observeControlEffect(ctx context.Context, path string, deviceID uint, keys []string, stamp control.Stamp, audit ...*AttributeReceipt) {
 	tenant, ok := core.TenantFromContext(ctx)
 	if !ok || tenant == "" || deviceID == 0 || len(keys) == 0 {
 		return
 	}
 	o := api.controlObserver()
+	var receipt *AttributeReceipt
+	if len(audit) != 0 {
+		receipt = audit[0]
+	}
 	select {
-	case o.queue <- controlObservedEffect{tenant: tenant, path: path, device: deviceID, keys: slices.Clone(keys), stamp: stamp}:
+	case o.queue <- controlObservedEffect{tenant: tenant, path: path, device: deviceID, keys: slices.Clone(keys), stamp: stamp, audit: receipt}:
 		select {
 		case o.wake <- struct{}{}:
 		default:
 		}
 	default:
 		controlAdmissionDropped.WithLabelValues("queue_full").Inc()
+		api.ControlJournal.Drop(controljournal.StageAttributeObservation, "queue_full")
 	}
 }
 
@@ -238,6 +241,10 @@ func (api *Api) judgeControlBatch(ctx context.Context, batch []controlObservedEf
 	byTenant := map[string][]controlObservedEffect{}
 	var tenants []string
 	for _, e := range batch {
+		if e.audit != nil && api.ControlJournal != nil {
+			api.bufferCapturedControl(e)
+			continue
+		}
 		if _, seen := byTenant[e.tenant]; !seen {
 			tenants = append(tenants, e.tenant)
 		}
@@ -250,12 +257,9 @@ func (api *Api) judgeControlBatch(ctx context.Context, batch []controlObservedEf
 			ids = append(ids, e.device)
 		}
 		readCtx, cancel := context.WithTimeout(core.WithTenant(ctx, tenant), controlObservationReadTimeout)
-		started := time.Now()
 		coverage, err := api.ControlCoverageOf(readCtx, ids)
 		cancel()
-		duration := time.Since(started)
 		for _, e := range effects {
-			api.journalObservedControl(e, coverage, err, duration)
 			outcome, claim, at, persist := ControlOutcomeUnavailable, "", o.now(), true
 			if err == nil {
 				outcome, claim = controlEffectOutcome(coverage.Devices[e.device], e, coverage.At)
@@ -275,39 +279,38 @@ func (api *Api) judgeControlBatch(ctx context.Context, batch []controlObservedEf
 	}
 }
 
-func (api *Api) journalObservedControl(e controlObservedEffect, coverage *ControlCoverage, readErr error, duration time.Duration) {
-	if api.ControlJournal == nil {
+// bufferCapturedControl keeps the hourly rollup on the same decision as the
+// receipt for committed writes.
+func (api *Api) bufferCapturedControl(e controlObservedEffect) {
+	outcome, claim := string(control.OutcomeAdmitted), ""
+	var at time.Time
+	persist := false
+	for _, row := range e.audit.controlRows {
+		if time.Since(row.CapturedAt) >= 30*time.Second {
+			continue
+		}
+		at = row.CapturedAt
+		decision := row.Decision
+		if decision.ObservedAt != nil {
+			at = *decision.ObservedAt
+		}
+		next := string(decision.Result)
+		if decision.Result == control.OutcomeUnknown {
+			next = ControlOutcomeUnavailable
+		}
+		if controlOutcomeRank(next) > controlOutcomeRank(outcome) {
+			outcome, claim = next, decision.ClaimToken
+		}
+		persist = persist || (decision.Generation != nil && *decision.Generation > 0) || next == ControlOutcomeUnavailable
+	}
+	if at.IsZero() {
 		return
 	}
-	id := uuid.NewString()
-	effect := control.Effect{Stamp: e.stamp, Kind: control.KindOf(e.stamp)}
-	for _, key := range e.keys {
-		decision := control.UnknownDecision(control.ReasonInvalidEvidence)
-		switch {
-		case errors.Is(readErr, ErrControlProtocolUnsupported):
-			decision = control.UnknownDecision(control.ReasonUnsupportedProtocol)
-		case readErr != nil:
-			decision = controljournal.ClaimReadFailure(readErr)
-		case coverage != nil:
-			if device := coverage.Devices[e.device]; device != nil {
-				admission, err := device.Admit(effect, key, coverage.At)
-				switch {
-				case err != nil:
-				case admission.Undecided:
-					decision = control.UnknownDecision(control.ReasonUnresolvedScope)
-				default:
-					decision = control.DecisionFromVerdict(admission.Verdict)
-					decision.ValidUntil = &admission.ValidUntil
-				}
-			}
-			decision.ObservedAt = &coverage.At
-			decision.Generation, decision.GenerationFrom = &coverage.Generation, control.GenerationSnapshot
-		}
-		api.ControlJournal.Try(controljournal.Row{
-			TenantId: e.tenant, Stage: controljournal.StageAttributeObservation, EffectID: id,
-			Point: key, Device: strconv.FormatUint(uint64(e.device), 10), Class: e.stamp.Class, Kind: effect.Kind, Writer: e.stamp.Writer,
-			Decision: decision, Duration: duration, Baseline: controljournal.BaselineCommitted,
-		})
+	class := string(e.stamp.Class)
+	controlAdmissionTotal.WithLabelValues(e.path, strings.ToLower(class), strings.ToLower(outcome)).Inc()
+	if persist {
+		api.controlObserver().add(controlEventKey{tenant: e.tenant, claim: claim, path: e.path, class: class,
+			outcome: outcome, hour: at.UTC().Truncate(time.Hour)}, 1)
 	}
 }
 
@@ -417,7 +420,20 @@ func (api *Api) flushControlObservationBuffer(ctx context.Context) error {
 				Outcome: key.outcome, BucketHour: key.hour, Effects: pending[key]})
 		}
 		flushCtx, cancel := context.WithTimeout(core.WithTenant(controlFactContext(ctx), chunk[0].tenant), controlObservationFlushTimeout)
-		err := addControlClaimEvents(api.RDB.DB(flushCtx), rows)
+		var err error
+		if api.ControlJournal != nil {
+			err = api.ControlJournal.WithCapture(flushCtx, chunk[0].tenant, func(tx *gorm.DB, accepts func(time.Time) bool) error {
+				eligible := rows[:0]
+				for _, row := range rows {
+					if accepts(row.BucketHour) && time.Since(row.BucketHour) < time.Hour+2*time.Minute {
+						eligible = append(eligible, row)
+					}
+				}
+				return addControlClaimEvents(tx, eligible)
+			})
+		} else {
+			err = addControlClaimEvents(api.RDB.DB(flushCtx), rows)
+		}
 		cancel()
 		if err != nil {
 			if firstErr == nil {

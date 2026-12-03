@@ -1692,10 +1692,11 @@ func (api *Api) dispatchCampaignBatch(ctx context.Context, c *Campaign, step Cam
 		return nil
 	}
 	var refusals []BatchDeviceRefusal
+	var receipt *enqueueControlReceipt
 	acct := batchAccounting{targetKind: requestTargetKindLabel(req)}
 	// SCHEDULE, never a class derived from the context: the scheduler fires on the campaign's
 	// schedule, whoever's pass claimed the elements.
-	batch, err := api.decideCommandBatch(ctx, req, control.ClassSchedule, &acct, nil, &batchOptions{fence: fence, campaign: true, refusals: &refusals})
+	batch, err := api.decideCommandBatch(ctx, req, control.ClassSchedule, &acct, nil, &batchOptions{fence: fence, campaign: true, refusals: &refusals, receipt: &receipt})
 	switch {
 	case errors.Is(err, errCampaignGone):
 		// Nothing was written; settle the claims as the delete asked, under the lock as always.
@@ -1711,9 +1712,17 @@ func (api *Api) dispatchCampaignBatch(ctx context.Context, c *Campaign, step Cam
 		var bat *BatchRejected
 		switch {
 		case errors.As(err, &bat):
-			return api.settleElements(ctx, ids, ElementRefused, string(bat.Code), now)
+			if err := api.settleElements(ctx, ids, ElementRefused, string(bat.Code), now); err != nil {
+				return err
+			}
+			api.journalCampaignFiring(ctx, members, req.Name, receipt, nil, nil, string(bat.Code))
+			return nil
 		case errors.As(err, &enq):
-			return api.settleElements(ctx, ids, ElementRefused, string(enq.Code), now)
+			if err := api.settleElements(ctx, ids, ElementRefused, string(enq.Code), now); err != nil {
+				return err
+			}
+			api.journalCampaignFiring(ctx, members, req.Name, receipt, nil, nil, string(enq.Code))
+			return nil
 		}
 		// Not decided (a dependency is down). The elements stay CLAIMED and any replica
 		// finishes them once the claim goes stale; the token makes that a replay.
@@ -1722,7 +1731,7 @@ func (api *Api) dispatchCampaignBatch(ctx context.Context, c *Campaign, step Cam
 	if acct.replay {
 		refusals = nil // a replay's refusals were decided by whoever created it
 	}
-	return api.settleFromBatch(ctx, batch, members, refusals, now)
+	return api.settleFromBatch(ctx, batch, members, refusals, now, receipt)
 }
 
 // settleFromBatch settles claimed elements from the batch that carried them: DISPATCHED where
@@ -1730,14 +1739,14 @@ func (api *Api) dispatchCampaignBatch(ctx context.Context, c *Campaign, step Cam
 // full is the complete refusal list when this process decided the batch; without it (a replay)
 // the batch record's sample is the best evidence, and a device beyond it reads NOT_ADMITTED.
 func (api *Api) settleFromBatch(ctx context.Context, batch *CommandBatch, members []CampaignElement,
-	full []BatchDeviceRefusal, now time.Time) error {
-	admitted := map[string]struct{}{}
+	full []BatchDeviceRefusal, now time.Time, receipts ...*enqueueControlReceipt) error {
+	admitted := map[string]string{}
 	var rows []Command
-	if err := api.RDB.DB(ctx).Select("device_token").Where("batch_token = ?", batch.Token).Find(&rows).Error; err != nil {
+	if err := api.RDB.DB(ctx).Select("device_token", "token").Where("batch_token = ?", batch.Token).Find(&rows).Error; err != nil {
 		return err
 	}
 	for _, r := range rows {
-		admitted[r.DeviceToken] = struct{}{}
+		admitted[r.DeviceToken] = r.Token
 	}
 	if full == nil && batch.Refusals != nil {
 		_ = json.Unmarshal(*batch.Refusals, &full)
@@ -1766,6 +1775,9 @@ func (api *Api) settleFromBatch(ctx context.Context, batch *CommandBatch, member
 		if err := api.settleElements(ctx, rids, ElementRefused, reason, now); err != nil {
 			return err
 		}
+	}
+	if len(receipts) > 0 {
+		api.journalCampaignFiring(ctx, members, batch.Name, receipts[0], admitted, refusalCode, "NOT_ADMITTED")
 	}
 	return nil
 }

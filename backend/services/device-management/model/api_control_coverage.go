@@ -159,109 +159,112 @@ func (api *Api) ControlCoverageOf(ctx context.Context, deviceIDs []uint) (*Contr
 	}
 	var out *ControlCoverage
 	err := api.controlReadTx(ctx, func(tx *gorm.DB) error {
-		out = &ControlCoverage{Devices: make(map[uint]*ControlDeviceCoverage, len(deviceIDs))}
-		refs := make([]string, 0, len(deviceIDs))
-		for _, id := range deviceIDs {
-			if _, seen := out.Devices[id]; !seen {
-				out.Devices[id] = &ControlDeviceCoverage{}
-				refs = append(refs, controlDeviceScopeRef(id))
+		var err error
+		out, err = controlCoverageOn(tx, deviceIDs)
+		return err
+	})
+	return out, err
+}
+
+func controlCoverageOn(tx *gorm.DB, deviceIDs []uint) (*ControlCoverage, error) {
+	out := &ControlCoverage{Devices: make(map[uint]*ControlDeviceCoverage, len(deviceIDs))}
+	refs := make([]string, 0, len(deviceIDs))
+	for _, id := range deviceIDs {
+		if _, seen := out.Devices[id]; !seen {
+			out.Devices[id] = &ControlDeviceCoverage{}
+			refs = append(refs, controlDeviceScopeRef(id))
+		}
+	}
+	// The clock first: on PostgreSQL the snapshot is taken by this statement, so the leases
+	// are judged at the instant the claims are read.
+	now, err := controlClaimNow(tx)
+	if err != nil {
+		return nil, err
+	}
+	out.At = now
+	var heads []ControlClaimHead
+	if err := tx.Limit(1).Find(&heads).Error; err != nil {
+		return nil, err
+	}
+	if len(heads) == 0 {
+		return out, nil // never held a claim: nothing to read
+	}
+	if heads[0].RequiredProtocol > controlClaimProtocol {
+		return nil, fmt.Errorf("%w: needs %d, speaks %d", ErrControlProtocolUnsupported, heads[0].RequiredProtocol, controlClaimProtocol)
+	}
+	out.Generation = heads[0].Generation
+	if len(refs) == 0 {
+		return out, nil
+	}
+	// Device claims by reference; every claim of any other scope kind, because whether one
+	// covers a device is decided below (or cannot be).
+	var claims []ControlClaim
+	if err := tx.Where("released_at IS NULL AND lease_until > ?", now).
+		Where("((scope_kind = ? AND scope_ref IN ?) OR scope_kind <> ?)", string(ControlScopeDevice), refs, string(ControlScopeDevice)).
+		Order("id").Find(&claims).Error; err != nil {
+		return nil, err
+	}
+	var tokens []string
+	for _, c := range claims {
+		if c.ScopeKind != string(ControlScopeGroupVersion) {
+			continue
+		}
+		if token, _, ok := parseControlGroupScopeRef(c.ScopeRef); ok && !slices.Contains(tokens, token) {
+			tokens = append(tokens, token)
+		}
+	}
+	member := map[uint]map[string]bool{}
+	materialized := map[string]bool{}
+	if len(tokens) > 0 {
+		var rows []EntityGroupMembership
+		if err := tx.Select("entity_id", "group_token", "selector_version").
+			Where("entity_type = ? AND entity_id IN ? AND group_token IN ?", string(entity.TypeDevice), keysOf(out.Devices), tokens).
+			Find(&rows).Error; err != nil {
+			return nil, err
+		}
+		for _, r := range rows {
+			if member[r.EntityId] == nil {
+				member[r.EntityId] = map[string]bool{}
 			}
+			member[r.EntityId][controlGroupScopeRef(r.GroupToken, r.SelectorVersion)] = true
 		}
-		// The clock first: on PostgreSQL the snapshot is taken by this statement, so the leases
-		// are judged at the instant the claims are read.
-		now, err := controlClaimNow(tx)
-		if err != nil {
-			return err
+		if materialized, err = controlMaterializedScopes(tx, tokens); err != nil {
+			return nil, err
 		}
-		out.At = now
-		var heads []ControlClaimHead
-		if err := tx.Limit(1).Find(&heads).Error; err != nil {
-			return err
-		}
-		if len(heads) == 0 {
-			return nil // never held a claim: nothing to read
-		}
-		if heads[0].RequiredProtocol > controlClaimProtocol {
-			return fmt.Errorf("%w: needs %d, speaks %d", ErrControlProtocolUnsupported, heads[0].RequiredProtocol, controlClaimProtocol)
-		}
-		out.Generation = heads[0].Generation
-		if len(refs) == 0 {
-			return nil
-		}
-		// Device claims by reference; every claim of any other scope kind, because whether one
-		// covers a device is decided below (or cannot be).
-		var claims []ControlClaim
-		if err := tx.Where("released_at IS NULL AND lease_until > ?", now).
-			Where("((scope_kind = ? AND scope_ref IN ?) OR scope_kind <> ?)", string(ControlScopeDevice), refs, string(ControlScopeDevice)).
-			Order("id").Find(&claims).Error; err != nil {
-			return err
-		}
-		var tokens []string
-		for _, c := range claims {
-			if c.ScopeKind != string(ControlScopeGroupVersion) {
-				continue
-			}
-			if token, _, ok := parseControlGroupScopeRef(c.ScopeRef); ok && !slices.Contains(tokens, token) {
-				tokens = append(tokens, token)
-			}
-		}
-		member := map[uint]map[string]bool{}
-		materialized := map[string]bool{}
-		if len(tokens) > 0 {
-			var rows []EntityGroupMembership
-			if err := tx.Select("entity_id", "group_token", "selector_version").
-				Where("entity_type = ? AND entity_id IN ? AND group_token IN ?", string(entity.TypeDevice), keysOf(out.Devices), tokens).
-				Find(&rows).Error; err != nil {
-				return err
-			}
-			for _, r := range rows {
-				if member[r.EntityId] == nil {
-					member[r.EntityId] = map[string]bool{}
+	}
+	for i := range claims {
+		c := claims[i]
+		switch ControlScopeKind(c.ScopeKind) {
+		case ControlScopeDevice:
+			for id, d := range out.Devices {
+				if controlDeviceScopeRef(id) == c.ScopeRef {
+					d.Claims = append(d.Claims, c)
 				}
-				member[r.EntityId][controlGroupScopeRef(r.GroupToken, r.SelectorVersion)] = true
 			}
-			if materialized, err = controlMaterializedScopes(tx, tokens); err != nil {
-				return err
-			}
-		}
-		for i := range claims {
-			c := claims[i]
-			switch ControlScopeKind(c.ScopeKind) {
-			case ControlScopeDevice:
-				for id, d := range out.Devices {
-					if controlDeviceScopeRef(id) == c.ScopeRef {
-						d.Claims = append(d.Claims, c)
-					}
-				}
-			case ControlScopeGroupVersion:
-				// 🔴 A group version with no member rows is NOT thereby unresolved: a
-				// materialized version nobody belongs to has none either. Only the reverse
-				// index says whether the membership is there to be read.
-				if !materialized[c.ScopeRef] {
-					for _, d := range out.Devices {
-						d.Unresolved = append(d.Unresolved, c)
-					}
-					continue
-				}
-				for id, d := range out.Devices {
-					if member[id][c.ScopeRef] {
-						d.Claims = append(d.Claims, c)
-					}
-				}
-			default:
-				// A scope kind this build cannot resolve: it may cover any device.
+		case ControlScopeGroupVersion:
+			// 🔴 A group version with no member rows is NOT thereby unresolved: a
+			// materialized version nobody belongs to has none either. Only the reverse
+			// index says whether the membership is there to be read.
+			if !materialized[c.ScopeRef] {
 				for _, d := range out.Devices {
 					d.Unresolved = append(d.Unresolved, c)
 				}
+				continue
+			}
+			for id, d := range out.Devices {
+				if member[id][c.ScopeRef] {
+					d.Claims = append(d.Claims, c)
+				}
+			}
+		default:
+			// A scope kind this build cannot resolve: it may cover any device.
+			for _, d := range out.Devices {
+				d.Unresolved = append(d.Unresolved, c)
 			}
 		}
-		if controlCoverageReadHook != nil {
-			controlCoverageReadHook(tx)
-		}
-		return nil
-	})
-	if err != nil {
-		return nil, err
+	}
+	if controlCoverageReadHook != nil {
+		controlCoverageReadHook(tx)
 	}
 	return out, nil
 }

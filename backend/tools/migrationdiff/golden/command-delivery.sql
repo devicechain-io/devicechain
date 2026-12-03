@@ -63,6 +63,7 @@ CREATE INDEX "idx_command-delivery_commands_deleted_at" ON "command-delivery".co
 CREATE INDEX "idx_command-delivery_commands_device_token" ON "command-delivery".commands USING btree (device_token);
 CREATE INDEX "idx_command-delivery_commands_status" ON "command-delivery".commands USING btree (status);
 CREATE INDEX "idx_command-delivery_commands_token" ON "command-delivery".commands USING btree (token);
+CREATE INDEX control_admission_journal_inserted_at_idx ON "command-delivery".control_admission_journal USING btree (inserted_at);
 CREATE INDEX idx_agent_proposals_decided_at ON "command-delivery".agent_proposals USING btree (decided_at, id) WHERE (decided_at IS NOT NULL);
 CREATE INDEX idx_audit_tenant_time ON "command-delivery".audit_events USING btree (tenant_id, occurred_time DESC);
 CREATE INDEX idx_campaign_cycles_created ON "command-delivery".campaign_cycles USING btree (tenant_id, created_at);
@@ -313,7 +314,9 @@ CREATE TABLE "command-delivery".commands (
  proposal_token character varying(64),
  origin_class character varying(16),
  control_would_refuse character varying(32),
- control_generation bigint
+ control_generation bigint,
+ control_writer text,
+ control_kind text
 );
 CREATE TABLE "command-delivery".control_admission_journal (
  tenant_id character varying(128) NOT NULL,
@@ -336,7 +339,10 @@ CREATE TABLE "command-delivery".control_admission_journal (
  policy_revision bigint NOT NULL,
  action character varying(16) NOT NULL,
  baseline character varying(32) NOT NULL,
- baseline_reason text NOT NULL
+ baseline_reason text NOT NULL,
+ inserted_at timestamp with time zone DEFAULT now(),
+ policy_revision_source text,
+ related_effect_id text
 );
 CREATE TABLE "command-delivery".control_admission_policies (
  tenant_id character varying(128) NOT NULL,

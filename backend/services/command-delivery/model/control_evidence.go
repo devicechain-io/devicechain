@@ -134,6 +134,15 @@ func withCampaignEvidenceBudget(ctx context.Context, firingBudget time.Duration,
 // evidenceAllowance is how long the evidence read for one enqueue may take, and whether it may be
 // made at all. It is the smallest of the package budget, a quarter of the caller's remaining
 // time, and what is left of a shared allowance the context carries.
+func creditCampaignEvidence(ctx context.Context) func() {
+	shared, _ := ctx.Value(sharedEvidenceBudgetKey{}).(*sharedEvidenceBudget)
+	if shared == nil {
+		return func() {}
+	}
+	started := shared.clock()
+	return func() { shared.spend(shared.clock().Sub(started)) }
+}
+
 func (api *Api) evidenceAllowance(ctx context.Context) (time.Duration, *sharedEvidenceBudget, bool) {
 	allowance := api.evidenceBudget()
 	if deadline, bounded := ctx.Deadline(); bounded {
@@ -231,6 +240,7 @@ const (
 // every chunk is asked.
 func (api *Api) controlEvidenceFor(ctx context.Context, path string, deviceTokens []string, pointKey string,
 	effect ControlEffect, confirmed bool, receipt ...*enqueueControlReceipt) map[string]ControlEvidence {
+	defer creditCampaignEvidence(ctx)()
 	var audit *enqueueControlReceipt
 	if len(receipt) > 0 {
 		audit = receipt[0]
@@ -252,7 +262,7 @@ func (api *Api) controlEvidenceFor(ctx context.Context, path string, deviceToken
 		audit.cacheHit(distinct)
 		return neverHeldEvidenceFor(distinct, nil)
 	}
-	allowance, shared, ask := api.evidenceAllowance(ctx)
+	allowance, _, ask := api.evidenceAllowance(ctx)
 	if !ask {
 		// No time the enqueue can spare: every device is recorded without evidence, unasked.
 		api.ControlEvidenceMetrics.record(path, evidenceUnavailable, len(distinct))
@@ -263,10 +273,6 @@ func (api *Api) controlEvidenceFor(ctx context.Context, path string, deviceToken
 	// and never handed back: the insert that follows runs on the caller's context.
 	// Timed from BEFORE the read's deadline is set, so a read cut off by it is charged no less
 	// than the allowance it was given.
-	if shared != nil {
-		started := shared.clock()
-		defer func() { shared.spend(shared.clock().Sub(started)) }()
-	}
 	budget, cancel := context.WithTimeout(ctx, allowance)
 	defer cancel()
 

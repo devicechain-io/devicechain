@@ -32,7 +32,8 @@ spec:
         - alert: ControlAdmissionAuditDropped
           expr: |
             ((sum(rate(devicechain_commanddelivery_control_admission_audit_dropped_total{namespace="{{ $ns }}"}[5m])) or vector(0))
-             + (sum(rate(devicechain_devicemanagement_control_admission_audit_dropped_total{namespace="{{ $ns }}"}[5m])) or vector(0))) > 0
+             + (sum(rate(devicechain_devicemanagement_control_admission_audit_dropped_total{namespace="{{ $ns }}"}[5m])) or vector(0))
+             + (sum(rate(dc_control_admission_dropped_total{namespace="{{ $ns }}"}[5m])) or vector(0))) > 0
           for: 10m
           labels:
             severity: warning
@@ -40,6 +41,16 @@ spec:
           annotations:
             runbook_url: "https://docs.devicechain.io/deployment/alert-runbook#controladmissionauditdropped"
             summary: "Control admission journal records are being dropped"
+        - alert: CommandControlFloorStale
+          expr: |
+            sum(rate(devicechain_commanddelivery_control_admission_decisions_total{namespace="{{ $ns }}",stage="command_dispatch",reason=~"FLOOR_STALE|VERDICT_EXPIRED"}[5m])) > 0
+          for: 10m
+          labels:
+            severity: warning
+            devicechain_instance: {{ $id }}
+          annotations:
+            runbook_url: "https://docs.devicechain.io/deployment/alert-runbook#controladmissionevidenceunavailable"
+            summary: "Command dispatch repeatedly observed a stale control floor or expired verdict"
         - alert: ControlAdmissionUnexpectedEnforcement
           expr: |
             ((sum(increase(devicechain_commanddelivery_control_admission_unexpected_enforcement_total{namespace="{{ $ns }}"}[30m])) or vector(0))

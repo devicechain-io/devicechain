@@ -41,6 +41,23 @@ tests:
         exp_alerts: []
   - interval: 1m
     input_series:
+      - series: 'dc_control_admission_dropped_total{namespace="dci-devicechain",reason="queue_full"}'
+        values: '0+1x20'
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: ControlAdmissionAuditDropped
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              devicechain_instance: devicechain
+            exp_annotations:
+              runbook_url: https://docs.devicechain.io/deployment/alert-runbook#controladmissionauditdropped
+              summary: "Control admission journal records are being dropped"
+      - eval_time: 5m
+        alertname: ControlAdmissionAuditDropped
+        exp_alerts: []
+  - interval: 1m
+    input_series:
       - series: 'devicechain_devicemanagement_control_admission_unexpected_enforcement_total{namespace="dci-devicechain",stage="attribute_observation"}'
         values: '0 1+0x19'
     alert_rule_test:
