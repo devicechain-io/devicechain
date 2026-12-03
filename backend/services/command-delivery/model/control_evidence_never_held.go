@@ -5,12 +5,14 @@ package model
 
 import (
 	"context"
+	"errors"
 	"math/rand/v2"
 	"sync"
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/control"
 	"github.com/devicechain-io/dc-microservice/core"
+	"github.com/devicechain-io/dc-microservice/svcclient"
 )
 
 // The never-held short-circuit uses a real generation-zero answer to stamp enqueue evidence for
@@ -24,15 +26,19 @@ import (
 const (
 	DefaultControlEvidenceNeverHeldTTL = 2 * time.Second
 	neverHeldMaxTenants                = 4096
+	neverHeldMaxOverflowReads          = 4
 	neverHeldMaxRefreshes              = 4
 	neverHeldRefreshBurst              = 4
 	neverHeldRefreshInterval           = 25 * time.Millisecond
 )
 
-// neverHeldTenants owns the proof cache and the background refresh budget for one replica.
+var errNeverHeldReadLimit = errors.New("control evidence cache is full and overflow reads are busy")
+
+// neverHeldTenants owns the proof cache and the read limits for one replica.
 type neverHeldTenants struct {
-	mu      sync.Mutex
-	entries map[string]*neverHeldEntry
+	mu            sync.Mutex
+	entries       map[string]*neverHeldEntry
+	overflowReads int
 
 	refreshCtx    context.Context
 	cancelRefresh context.CancelFunc
@@ -42,12 +48,13 @@ type neverHeldTenants struct {
 }
 
 type neverHeldEntry struct {
-	until        time.Time
-	refreshAfter time.Time
-	epoch        uint64
-	refreshing   bool
-	readers      int
-	discovery    *neverHeldDiscovery
+	until           time.Time
+	refreshAfter    time.Time
+	epoch           uint64
+	refreshDeadline time.Time
+	refreshEpoch    uint64
+	readers         int
+	discovery       *neverHeldDiscovery
 }
 
 // The entry and epoch identify the proof across invalidation, and until bounds this particular
@@ -59,14 +66,16 @@ type neverHeldStamp struct {
 }
 
 type neverHeldDiscovery struct {
-	done chan struct{}
-	err  error
+	done  chan struct{}
+	err   error
+	retry bool
 }
 
 type neverHeldRead struct {
 	entry     *neverHeldEntry
 	epoch     uint64
 	discovery *neverHeldDiscovery
+	overflow  bool
 }
 
 // StartControlEvidenceRefreshes binds background evidence reads to the running service.
@@ -123,7 +132,7 @@ func (api *Api) proofLocked(entry *neverHeldEntry, now time.Time) neverHeldStamp
 
 // Keep the entry and its epoch while a read is in flight so invalidation can fence off its result.
 func (c *neverHeldTenants) discardIdleLocked(tenant string, entry *neverHeldEntry) {
-	if entry != nil && entry.until.IsZero() && entry.readers == 0 && !entry.refreshing {
+	if entry != nil && entry.until.IsZero() && entry.readers == 0 && entry.refreshDeadline.IsZero() {
 		delete(c.entries, tenant)
 	}
 }
@@ -172,6 +181,7 @@ func (entry *neverHeldEntry) invalidateLocked() {
 
 // beginNeverHeldRead either reuses a proof that arrived since the first lookup, joins a
 // confirmed tenant's cold discovery, or reserves a slot for a fresh foreground read.
+// At capacity, a small shared limit bounds reads for tenants without a cache entry.
 func (api *Api) beginNeverHeldRead(tenant string, confirmed, coalesce bool) (neverHeldStamp, neverHeldRead, *neverHeldDiscovery) {
 	c := api.neverHeld
 	c.mu.Lock()
@@ -179,11 +189,20 @@ func (api *Api) beginNeverHeldRead(tenant string, confirmed, coalesce bool) (nev
 	now := api.evidenceNow()
 	entry := api.getOrAddNeverHeldLocked(tenant, now)
 	if entry == nil {
+		if c.overflowReads < neverHeldMaxOverflowReads {
+			c.overflowReads++
+			return neverHeldStamp{}, neverHeldRead{overflow: true}, nil
+		}
 		return neverHeldStamp{}, neverHeldRead{}, nil
 	}
 	proof := api.proofLocked(entry, now)
 	if confirmed && proof.entry != nil {
 		return proof, neverHeldRead{}, nil
+	}
+	// A read sent after the refresh's deadline starts a new epoch. The old worker
+	// may still be unwinding, and its answer applies only to the earlier epoch.
+	if !entry.refreshDeadline.IsZero() && !now.Before(entry.refreshDeadline) && entry.epoch == entry.refreshEpoch {
+		entry.invalidateLocked()
 	}
 	read := neverHeldRead{entry: entry, epoch: entry.epoch}
 	if confirmed && coalesce {
@@ -198,13 +217,14 @@ func (api *Api) beginNeverHeldRead(tenant string, confirmed, coalesce bool) (nev
 }
 
 func (api *Api) finishNeverHeldRead(tenant string, read neverHeldRead, sent time.Time, window time.Duration,
-	clean bool, err error) {
-	if read.entry == nil {
-		return
-	}
+	clean bool, err error, retry bool) {
 	c := api.neverHeld
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if read.overflow {
+		c.overflowReads--
+		return
+	}
 	entry := read.entry
 	if !clean {
 		entry.invalidateLocked()
@@ -213,6 +233,7 @@ func (api *Api) finishNeverHeldRead(tenant string, read neverHeldRead, sent time
 	}
 	if read.discovery != nil {
 		read.discovery.err = err
+		read.discovery.retry = retry
 		close(read.discovery.done)
 		entry.discovery = nil
 	}
@@ -241,7 +262,7 @@ func (api *Api) cachedNeverHeld(tenant string, window time.Duration, chunk []str
 		c.discardIdleLocked(tenant, entry)
 		return proof
 	}
-	if c.refreshCtx == nil || c.refreshCtx.Err() != nil || entry.refreshing || now.Before(entry.refreshAfter) {
+	if c.refreshCtx == nil || c.refreshCtx.Err() != nil || !entry.refreshDeadline.IsZero() || now.Before(entry.refreshAfter) {
 		return proof
 	}
 	metrics := api.ControlEvidenceMetrics
@@ -263,12 +284,14 @@ func (api *Api) cachedNeverHeld(tenant string, window time.Duration, chunk []str
 		c.refreshIdle = make(chan struct{})
 	}
 	c.refreshes++
-	entry.refreshing = true
+	timeout := min(api.evidenceCallTimeout(), proof.until.Sub(now))
+	entry.refreshDeadline = now.Add(timeout)
+	entry.refreshEpoch = proof.epoch
 	if metrics != nil {
 		metrics.refreshAttempts.Inc()
 		metrics.refreshInflight.Inc()
 	}
-	ctx, cancel := context.WithTimeout(core.WithTenant(c.refreshCtx, tenant), min(api.evidenceCallTimeout(), proof.until.Sub(now)))
+	ctx, cancel := context.WithTimeout(core.WithTenant(svcclient.WithCachedTokenOnly(c.refreshCtx), tenant), timeout)
 	go api.refreshNeverHeld(ctx, cancel, api.ControlEvidence, tenant, proof, now, window, chunk, pointKey, effect)
 	return proof
 }
@@ -287,19 +310,22 @@ func (api *Api) refreshNeverHeld(ctx context.Context, cancel context.CancelFunc,
 	now := api.evidenceNow()
 	entry := proof.entry
 	api.proofLocked(entry, now)
+	current := entry.epoch == proof.epoch
 	outcome := "superseded"
 	switch {
-	case err != nil || ctx.Err() != nil || !now.Before(proof.until):
-		entry.invalidateLocked()
+	case err != nil || ctx.Err() != nil || !now.Before(entry.refreshDeadline):
+		if current {
+			entry.invalidateLocked()
+		}
 		outcome = "failed"
-	case !clean:
+	case current && !clean:
 		entry.invalidateLocked()
 		outcome = "invalidated"
-	case entry.epoch == proof.epoch && entry.learnLocked(now, sent, window):
+	case current && entry.learnLocked(now, sent, window):
 		outcome = "renewed"
 	}
 	cancel()
-	entry.refreshing = false
+	entry.refreshDeadline = time.Time{}
 	c.discardIdleLocked(tenant, entry)
 	if m := api.ControlEvidenceMetrics; m != nil {
 		m.refreshOutcomes.WithLabelValues(outcome).Inc()

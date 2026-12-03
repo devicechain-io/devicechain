@@ -321,29 +321,42 @@ func (api *Api) controlEvidenceFor(ctx context.Context, path string, deviceToken
 }
 
 // A clean proof can satisfy a confirmed waiter for any device and effect. Other answers are
-// specific to the leader's question. A failed discovery leaves the waiting group without
-// evidence, and a waiter always spends its own enqueue allowance while waiting.
+// specific to the leader's question. If the leader's allowance ends, a waiter can join or
+// lead another discovery with the time left in its own allowance.
 func (api *Api) readWithNeverHeldDiscovery(budget context.Context, tenant string, window time.Duration,
 	confirmed bool, chunk []string, pointKey string, effect ControlEffect) (ControlEvidenceAnswer, neverHeldStamp, error) {
-	proof, read, waiting := api.beginNeverHeldRead(tenant, confirmed, true)
-	if waiting != nil {
+	coalesce := true
+	for {
+		if err := budget.Err(); err != nil {
+			return ControlEvidenceAnswer{}, neverHeldStamp{}, err
+		}
+		proof, read, waiting := api.beginNeverHeldRead(tenant, confirmed, coalesce)
+		if proof.entry != nil {
+			return ControlEvidenceAnswer{}, proof, nil
+		}
+		if waiting == nil {
+			if read.entry == nil && !read.overflow {
+				return ControlEvidenceAnswer{}, neverHeldStamp{}, errNeverHeldReadLimit
+			}
+			sent := api.evidenceNow()
+			answer, err := api.readControlEvidenceChunk(budget, chunk, pointKey, effect)
+			clean := err == nil && neverHeldProof(chunk, answer)
+			retry := err != nil && budget.Err() != nil
+			api.finishNeverHeldRead(tenant, read, sent, window, clean, err, retry)
+			return answer, neverHeldStamp{}, err
+		}
 		select {
 		case <-waiting.done:
-			if waiting.err != nil {
-				return ControlEvidenceAnswer{}, neverHeldStamp{}, waiting.err
-			}
 		case <-budget.Done():
 			return ControlEvidenceAnswer{}, neverHeldStamp{}, budget.Err()
 		}
-		proof, read, _ = api.beginNeverHeldRead(tenant, confirmed, false)
+		if !waiting.retry {
+			if waiting.err != nil {
+				return ControlEvidenceAnswer{}, neverHeldStamp{}, waiting.err
+			}
+			coalesce = false
+		}
 	}
-	if proof.entry != nil {
-		return ControlEvidenceAnswer{}, proof, nil
-	}
-	sent := api.evidenceNow()
-	answer, err := api.readControlEvidenceChunk(budget, chunk, pointKey, effect)
-	api.finishNeverHeldRead(tenant, read, sent, window, err == nil && neverHeldProof(chunk, answer), err)
-	return answer, neverHeldStamp{}, err
 }
 
 func (e *enqueueControlEvidence) addCached(devices []string, proof neverHeldStamp) {

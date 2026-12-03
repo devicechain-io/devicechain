@@ -1065,14 +1065,16 @@ func TestEveryEvidenceSeriesExistsBeforeTheFirstEnqueue(t *testing.T) {
 		}
 	}
 	require.Equal(t, 20, testutil.CollectAndCount(m.devices), "reading outcomes created an unseeded series")
+	require.Equal(t, 4, testutil.CollectAndCount(m.refreshOutcomes))
+	require.Equal(t, 2, testutil.CollectAndCount(m.refreshLimited))
 	for _, outcome := range []string{"renewed", "invalidated", "failed", "superseded"} {
 		require.Zero(t, counterValue(t, m.refreshOutcomes, outcome))
 	}
 	for _, limit := range []string{"concurrency", "rate"} {
 		require.Zero(t, counterValue(t, m.refreshLimited, limit))
 	}
-	require.Equal(t, 4, testutil.CollectAndCount(m.refreshOutcomes))
-	require.Equal(t, 2, testutil.CollectAndCount(m.refreshLimited))
+	require.Equal(t, 4, testutil.CollectAndCount(m.refreshOutcomes), "reading outcomes created an unseeded series")
+	require.Equal(t, 2, testutil.CollectAndCount(m.refreshLimited), "reading limits created an unseeded series")
 	require.Zero(t, testutil.ToFloat64(m.refreshAttempts))
 	require.Zero(t, testutil.ToFloat64(m.refreshInflight))
 	require.Zero(t, testutil.ToFloat64(m.expiries))
