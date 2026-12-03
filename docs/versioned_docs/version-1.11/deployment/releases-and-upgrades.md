@@ -764,9 +764,7 @@ Once you are on a release that records a declaration, ordinary in-place upgrades
 
 The three most recent release lines are documented in full, newest first. Within a line, a patch release's notes come before those of the release it patches.
 
-### v1.11.0 — in development {#v1110-upgrade}
-
-These notes are for the release in development and grow until it ships.
+### v1.11.0 — intents can be declared and previewed, and control holds record what they would refuse {#v1110-upgrade}
 
 #### Before you upgrade to v1.11.0 {#v1110-before-upgrade}
 

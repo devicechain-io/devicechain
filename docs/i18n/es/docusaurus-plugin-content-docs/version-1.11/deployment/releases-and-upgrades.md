@@ -809,9 +809,7 @@ Cuando esté en una versión que registra una declaración, las actualizaciones 
 
 Las tres líneas de versiones más recientes se documentan completas, de la más nueva a la más antigua. Dentro de una línea, las notas de una versión de parche van antes que las de la versión que corrige.
 
-### v1.11.0 — en desarrollo {#v1110-upgrade}
-
-Estas notas son de la versión en desarrollo y crecen hasta su publicación.
+### v1.11.0 — las intenciones se pueden declarar y previsualizar, y las retenciones de control registran lo que rechazarían {#v1110-upgrade}
 
 #### Antes de actualizar a v1.11.0 {#v1110-before-upgrade}
 

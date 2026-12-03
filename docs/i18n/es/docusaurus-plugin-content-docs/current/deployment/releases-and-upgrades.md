@@ -817,9 +817,7 @@ Estas notas son de la versión en desarrollo y crecen hasta su publicación.
 
 #### Novedades de v1.12.0 {#v1120-whats-new}
 
-### v1.11.0 — en desarrollo {#v1110-upgrade}
-
-Estas notas son de la versión en desarrollo y crecen hasta su publicación.
+### v1.11.0 — las intenciones se pueden declarar y previsualizar, y las retenciones de control registran lo que rechazarían {#v1110-upgrade}
 
 #### Antes de actualizar a v1.11.0 {#v1110-before-upgrade}
 
