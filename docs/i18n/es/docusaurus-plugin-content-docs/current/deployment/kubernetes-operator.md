@@ -231,10 +231,13 @@ lugar de rechazarse.
 
 ### Estado de la instancia {#instance-status}
 
-El operador es el único que escribe el `status` de una `Instance`, y registra lo que
-**observó**: lee los Deployments de la instancia en cada cambio de la `Instance` o de alguno de
-ellos, así que el estado sigue un despliegue mientras ocurre. Otras dos cosas del recurso son de
-naturaleza distinta:
+El operador escribe el `status` de una `Instance` a partir de sus Deployments, ReplicaSets y
+Pods. Al observar cambios en estas cargas, el estado sigue el despliegue mientras avanza.
+Un único operador descubre las instancias a medida que se crean sus espacios de nombres.
+Sus permisos sobre Pods y ReplicaSets son `list` y `watch` en todo el clúster. Los
+informadores seleccionan objetos con la etiqueta de instancia, y las lecturas de estado
+se limitan al espacio de nombres de cada instancia.
+La cuenta de servicio del operador puede listar Pods y ReplicaSets en todo el clúster, incluidas las especificaciones completas de los Pods.
 
 | Dónde | Qué dice | Quién lo escribe |
 |---|---|---|
@@ -242,28 +245,55 @@ naturaleza distinta:
 | anotaciones (`core.devicechain.io/phase`, `last-applied-by`, `last-applied-at`) | lo que la última ejecución de `dcctl` **pretendía** o hizo; la columna `OPERATION` | `dcctl` |
 | el Lease `dcctl` en el espacio de nombres del operador | quién opera sobre el clúster **ahora mismo** | `dcctl` |
 
-`dcctl` nunca escribe el `status` de una `Instance`, y el operador nunca lee las anotaciones: `OPERATION` puede decir
-`Upgrading` mientras `READY` dice `True`, y ambas cosas son ciertas.
+`OPERATION` puede mostrar `Upgrading` mientras `READY` muestra `True`. Las condiciones siguen
+lo observado en el clúster. El operador también lee las fechas de certificado y el resumen de
+enrutamiento de alertas publicados.
 
 | Campo | Significado |
 |---|---|
 | `status.observedGeneration` | la generación de la especificación a partir de la cual se calculó el estado |
-| `status.conditions` | `Ready`, `WorkloadsAvailable`, `RolloutComplete`, `BrokerCertificateValid` (abajo) |
+| `status.conditions` | `Ready`, `WorkloadsAvailable`, `RolloutComplete`, `BrokerCertificateValid`, `AlertsRouted`, `Progressing`, `Degraded` y `UpgradeInProgress` |
 | `status.version.requested` | `spec.imageVersion` |
-| `status.version.running` | la etiqueta de imagen que ejecuta cada área con pods deseados; `mixed` (reservado: nunca es una etiqueta de versión) mientras difieren; vacío si no se puede derivar |
-| `status.areas[]` | una entrada por área funcional: `name`, `desiredReplicas`, `readyReplicas`, `availableReplicas`, `updatedReplicas` e `image` (la referencia completa de la imagen, no solo la etiqueta). Las condiciones se calculan a partir de `availableReplicas` |
+| `status.version.running` | etiqueta observada en los contenedores principales en ejecución, `mixed` si hay varias etiquetas o vacío si se desconoce la versión |
+| `status.version.runningVersions` | etiquetas distintas observadas en los contenedores principales en ejecución, ordenadas e incluidas ambas durante una actualización gradual |
+| `status.areas[]` | una fila por área funcional conocida. `enabled` refleja el perfil y las áreas adicionales. `present` indica si existe el Deployment. `ready` indica que se desean réplicas y que todas están listas. Para cada área presente, la fila incluye el recuento de réplicas, la imagen y revisión del Deployment y, cuando se conoce, la versión observada en ejecución. |
+| `status.lastUpgrade` | última transición de versión observada, con `from`, `to`, `result` y las revisiones de las áreas participantes. `startedAt` y `completedAt` indican cuándo se observó el cambio. `completedAt` aparece en los resultados terminales. |
 
-El estado es pequeño y acotado: una entrada por área funcional, y nada por inquilino ni por
-dispositivo.
+Un área habilitada sin Deployment muestra `enabled: true`, `present: false` y `ready: false`.
+Esto impide que la instancia esté lista y que la actualización termine. Un Deployment
+escalado a cero sigue presente y queda exento del requisito de disponibilidad. Los mensajes
+de condición usan nombres del catálogo y versiones de publicación. Las etiquetas
+personalizadas siguen visibles en los campos de versión. Consulta las columnas
+`Running` y `Progressing` con `kubectl get dci`, y el estado completo con
+`kubectl get dci <nombre> -o yaml`.
+
+`Progressing=True` usa `RolloutInProgress` mientras convergen las cargas. Cuando es False,
+usa `RolloutIdle` o `ProgressDeadlineExceeded`. `Degraded=True` indica que faltan áreas
+habilitadas (`AreaMissing`), hay cargas no disponibles, el despliegue se ha estancado o ha
+caducado el certificado del broker. `Degraded=False` usa `NoDegradationObserved`. Si los
+Pods dejan de estar disponibles una vez desplegada su revisión, `Degraded` indica la
+pérdida y `Progressing` sigue en False.
+
+`UpgradeInProgress=True` usa `UpgradeObserved` cuando el operador observa una transición de
+versión. Antes de observar una actualización, cambiar solo `spec.imageVersion` deja la condición
+en False con `NoUpgradeObserved`. El intento termina con éxito cuando convergen los
+Deployments participantes y sus Pods ejecutan las versiones de destino. Un área fijada a
+otra versión puede dejar la versión global en `mixed` tras una actualización exitosa. Un
+despliegue estancado o una reversión marca el intento como `Failed`. Una nueva revisión
+puede iniciar otro intento para el mismo destino. Las condiciones terminales usan
+`UpgradeSucceeded` o `UpgradeFailed`. Ambas versiones servidas exponen estos campos.
 
 | Condición | Motivo (`reason`) | Estado | Significado |
 |---|---|---|---|
 | `WorkloadsAvailable` | `AllAreasAvailable` | True | cada área que quiere pods tiene todos disponibles |
 | | `NoWorkloads` | False | no existe ningún Deployment de área (aún no renderizado, o eliminado), o todas las áreas están a cero réplicas |
+| | `AreaMissing` | False | un área habilitada no tiene Deployment |
 | | `AreaUnavailable` | False | al menos un área quiere pods y no tiene ninguno disponible |
 | | `AreaDegraded` | False | cada área tiene algún pod disponible, pero al menos una tiene menos de los que quiere |
 | `RolloutComplete` | `RolloutComplete` | True | cada Deployment ha convergido a su plantilla actual y la versión en ejecución es la solicitada |
 | | `NoWorkloads` | False | no existe ningún Deployment de área |
+| | `AreaMissing` | False | faltan Deployments de áreas habilitadas |
+| | `AreaUnavailable` | False | la disponibilidad ha disminuido tras completarse el despliegue de una revisión |
 | | `RolloutInProgress` | False | un área no ha convergido: quedan pods antiguos, o el controlador del Deployment no ha observado la última plantilla |
 | | `ProgressDeadlineExceeded` | False | un Deployment informa de que su despliegue ha dejado de progresar |
 | | `VersionMismatch` | False | ha convergido, pero en una versión distinta de `spec.imageVersion` |

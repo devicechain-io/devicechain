@@ -18,17 +18,16 @@ import (
 //     declarations that are malformed or do not sum to the member count;
 //  3. more members than ceiling.maxDevices is CEILING_EXCEEDED;
 //  4. the declaration policy (declarationPolicy).
-func judgeDigest(s intent.Spec, a DigestAnswer, r Rulings) error {
+func judgeDigest(s intent.Spec, a DigestAnswer, r Rulings, bound int64) error {
 	if a.Rejected {
 		if a.Code == nil || !KnownTargetCode(*a.Code) {
 			return refuse(CodeDependencyUnavailable, "device-management rejected the target with no code this build knows")
 		}
 		if *a.Code == TargetTooLarge && !r.TargetTooLargeIsRejected {
-			// The other side of ruling D5-b: a target over the platform limit is necessarily over
-			// the spec's ceiling, which is at most intent.MaxDevicesPerIntent. The seam does not
-			// count past its limit, so no member count is reported.
+			// The observation bound covers the spec ceiling. The seam reports no exact
+			// member count for an overflow.
 			e := refuse(CodeCeilingExceeded, "group %s version %d has more than %d members, over the ceiling of %d",
-				s.Target.GroupToken, s.Target.GroupVersion, intent.MaxDevicesPerIntent, s.Ceiling.MaxDevices)
+				s.Target.GroupToken, s.Target.GroupVersion, bound, s.Ceiling.MaxDevices)
 			e.MaxDevices = s.Ceiling.MaxDevices
 			return e
 		}
@@ -37,7 +36,7 @@ func judgeDigest(s intent.Spec, a DigestAnswer, r Rulings) error {
 		e.TargetCode = *a.Code
 		return e
 	}
-	if err := checkDigestAnswer(s, a); err != nil {
+	if err := checkDigestAnswer(s, a, bound); err != nil {
 		return err
 	}
 	if a.MemberCount > s.Ceiling.MaxDevices {
@@ -52,7 +51,7 @@ func judgeDigest(s intent.Spec, a DigestAnswer, r Rulings) error {
 
 // checkDigestAnswer refuses an accepted answer that cannot have come from a correct observation
 // of this target. A wrong answer is never published over.
-func checkDigestAnswer(s intent.Spec, a DigestAnswer) error {
+func checkDigestAnswer(s intent.Spec, a DigestAnswer, bound int64) error {
 	bad := func(why string) error {
 		return refuse(CodeDependencyUnavailable, "device-management's digest answer is inconsistent: %s", why)
 	}
@@ -63,7 +62,7 @@ func checkDigestAnswer(s intent.Spec, a DigestAnswer) error {
 		return bad("a count is negative")
 	case a.PresentCount > a.MemberCount || a.OversizeCount > a.PresentCount:
 		return bad("more members hold a value than exist")
-	case a.MemberCount > intent.MaxDevicesPerIntent:
+	case a.MemberCount > bound:
 		return bad("it counted more members than the seam may observe")
 	case a.Digest == nil:
 		return bad("an accepted answer carries no digest")

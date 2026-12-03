@@ -127,7 +127,11 @@ func rowOf(l lamp) intent.Row {
 	return r
 }
 
-func (f *fleet) Digest(ctx context.Context, t Target, _ string) (DigestAnswer, error) {
+func (f *fleet) Digest(ctx context.Context, t Target, key string) (DigestAnswer, error) {
+	return f.DigestBounded(ctx, t, key, intent.MaxDevicesPerIntent)
+}
+
+func (f *fleet) DigestBounded(ctx context.Context, _ Target, _ string, bound int64) (DigestAnswer, error) {
 	if err := f.enter(ctx, opDigest); err != nil {
 		return DigestAnswer{}, err
 	}
@@ -135,6 +139,9 @@ func (f *fleet) Digest(ctx context.Context, t Target, _ string) (DigestAnswer, e
 	defer f.mu.Unlock()
 	if f.reject != "" {
 		return DigestAnswer{Rejected: true, Code: ptr(f.reject), Reason: ptr(canary), ResolvedVersion: f.version}, nil
+	}
+	if int64(len(f.lamps)) > bound {
+		return rejected(TargetTooLarge), nil
 	}
 	h := intent.NewObservationHasher()
 	byType := map[string]int64{}

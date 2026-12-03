@@ -13,6 +13,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	corev1beta1 "github.com/devicechain-io/dc-k8s/api/v1beta1"
+	"github.com/devicechain-io/dc-k8s/functionalarea"
 	corev1 "k8s.io/api/core/v1"
 )
 
@@ -24,13 +25,42 @@ func dep(area, image string, desired, replicas, updated, available int32, gen, o
 		},
 		Spec: appsv1.DeploymentSpec{
 			Replicas: &desired,
-			Template: corev1.PodTemplateSpec{Spec: corev1.PodSpec{Containers: []corev1.Container{{Image: image}}}},
+			Template: corev1.PodTemplateSpec{Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: "main", Image: image}}}},
 		},
 		Status: appsv1.DeploymentStatus{
 			ObservedGeneration: observed, Replicas: replicas, UpdatedReplicas: updated,
 			ReadyReplicas: available, AvailableReplicas: available,
 		},
 	}
+}
+
+// These fixtures describe a single tag per area. The fake-client rollout test
+// supplies separate old and new Pods for an area that runs two tags at once.
+func testObservedVersions(ds []appsv1.Deployment) map[string][]string {
+	versions := make(map[string][]string, len(ds))
+	for _, d := range ds {
+		if d.Status.Replicas > 0 {
+			versions[d.Labels[areaLabel]] = []string{imageTag(d.Spec.Template.Spec.Containers[0].Image)}
+		}
+	}
+	return versions
+}
+
+func withInactiveAreas(instance *corev1beta1.Instance, ds []appsv1.Deployment) []appsv1.Deployment {
+	if len(ds) == 0 {
+		return ds
+	}
+	enabled, _ := functionalarea.ResolveEnabled(instance.Spec.Profile, nil)
+	present := make(map[string]bool, len(ds))
+	for _, d := range ds {
+		present[d.Labels[areaLabel]] = true
+	}
+	for _, area := range enabled {
+		if name := string(area); !present[name] {
+			ds = append(ds, dep(name, "reg/"+name+":"+instance.Spec.ImageVersion, 0, 0, 0, 0, 1, 1))
+		}
+	}
+	return ds
 }
 
 func TestComputeStatusReasons(t *testing.T) {
@@ -65,7 +95,7 @@ func TestComputeStatusReasons(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			st := computeStatus(inst, c.ds, time.Unix(1_700_000_000, 0))
+			st := computeStatus(inst, withInactiveAreas(inst, c.ds), testObservedVersions(c.ds), time.Unix(1_700_000_000, 0))
 			for typ, want := range map[string]string{
 				corev1beta1.ConditionWorkloadsAvailable: c.available,
 				corev1beta1.ConditionRolloutComplete:    c.rollout,
@@ -105,7 +135,7 @@ func TestImageTag(t *testing.T) {
 	}
 }
 
-func TestInstanceForDeployment(t *testing.T) {
+func TestInstanceForWorkload(t *testing.T) {
 	mk := func(ns string, labels map[string]string) *appsv1.Deployment {
 		return &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Labels: labels}}
 	}
@@ -121,8 +151,8 @@ func TestInstanceForDeployment(t *testing.T) {
 		"no instance label":            {mk("dci-x", map[string]string{areaLabel: "a"}), ""},
 		"the id without the prefix":    {mk("x", both), ""},
 	} {
-		if got := instanceForDeployment(c.d); got != c.want {
-			t.Errorf("%s: instanceForDeployment = %q, want %q", name, got, c.want)
+		if got := instanceForWorkload(c.d); got != c.want {
+			t.Errorf("%s: instanceForWorkload = %q, want %q", name, got, c.want)
 		}
 	}
 }
@@ -131,16 +161,19 @@ func TestMessagesNameWhatIsWrong(t *testing.T) {
 	inst := &corev1beta1.Instance{ObjectMeta: metav1.ObjectMeta{Name: "x", Generation: 1}}
 	inst.Spec.ImageVersion = "1.0.1"
 	msg := func(ds ...appsv1.Deployment) string {
-		return meta.FindStatusCondition(computeStatus(inst, ds, time.Unix(1_700_000_000, 0)).Conditions, corev1beta1.ConditionRolloutComplete).Message
+		status := computeStatus(inst, withInactiveAreas(inst, ds), testObservedVersions(ds), time.Unix(1_700_000_000, 0))
+		return meta.FindStatusCondition(status.Conditions, corev1beta1.ConditionRolloutComplete).Message
 	}
 
-	// A crashed pod after a finished rollout is not "not converged on the template".
-	if m := msg(dep("a", "r/a:1.0.1", 2, 2, 2, 1, 1, 1)); strings.Contains(m, "not yet converged") || !strings.Contains(m, "a") {
+	// A crashed pod after a finished rollout is reported as a loss of availability.
+	d := dep("device-management", "r/a:1.0.1", 2, 2, 2, 1, 1, 1)
+	d.Status.Conditions = []appsv1.DeploymentCondition{{Type: appsv1.DeploymentProgressing, Status: corev1.ConditionTrue, Reason: "NewReplicaSetAvailable"}}
+	if m := msg(d); strings.Contains(m, "not yet converged") || !strings.Contains(m, "device-management") {
 		t.Errorf("availability shortfall message = %q", m)
 	}
 	// A mismatch names the areas that differ.
-	m := msg(dep("a", "r/a:1.0.1", 1, 1, 1, 1, 1, 1), dep("b", "r/b:1.0.0", 1, 1, 1, 1, 1, 1))
-	if !strings.Contains(m, `b runs "1.0.0"`) || strings.Contains(m, "a runs") {
+	m := msg(dep("device-management", "r/a:1.0.1", 1, 1, 1, 1, 1, 1), dep("event-sources", "r/b:1.0.0", 1, 1, 1, 1, 1, 1))
+	if !strings.Contains(m, `event-sources runs "1.0.0"`) || strings.Contains(m, "device-management runs") {
 		t.Errorf("mismatch message = %q", m)
 	}
 }

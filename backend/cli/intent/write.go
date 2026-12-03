@@ -94,10 +94,14 @@ func DecodeFile(raw []byte) (*File, error) {
 		}
 		file.Description = &description
 	}
-	// The same parser the server runs, on the same bytes that are sent: an unknown or
-	// missing spec key is refused here, before anything is dispatched.
-	if _, err := coreintent.Parse(root["spec"]); err != nil {
+	// Match the server's authoring ceiling as well as the stored-spec parser.
+	spec, err := coreintent.Parse(root["spec"])
+	if err != nil {
 		return nil, fmt.Errorf("spec: %w", err)
+	}
+	if spec.Ceiling.MaxDevices > coreintent.MaxDevicesPerIntent {
+		return nil, fmt.Errorf("spec: %w: ceiling.maxDevices must be between 1 and %d, got %d",
+			coreintent.ErrInvalidSpec, coreintent.MaxDevicesPerIntent, spec.Ceiling.MaxDevices)
 	}
 	file.Spec = string(root["spec"])
 	return file, nil
