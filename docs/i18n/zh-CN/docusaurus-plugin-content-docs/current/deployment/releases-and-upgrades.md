@@ -528,9 +528,7 @@ dcctl bootstrap local devicechain
 
 #### v1.12.0 新增内容 {#v1120-whats-new}
 
-### v1.11.0 — 开发中 {#v1110-upgrade}
-
-这些说明针对开发中的版本，会持续补充直到发布。
+### v1.11.0 — 可以声明并预览意图，控制保持会记录其将拒绝的操作 {#v1110-upgrade}
 
 #### 升级到 v1.11.0 前 {#v1110-before-upgrade}
 

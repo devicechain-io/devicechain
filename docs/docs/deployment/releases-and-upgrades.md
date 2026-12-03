@@ -772,9 +772,7 @@ These notes are for the release in development and grow until it ships.
 
 #### What is new in v1.12.0 {#v1120-whats-new}
 
-### v1.11.0 — in development {#v1110-upgrade}
-
-These notes are for the release in development and grow until it ships.
+### v1.11.0 — intents can be declared and previewed, and control holds record what they would refuse {#v1110-upgrade}
 
 #### Before you upgrade to v1.11.0 {#v1110-before-upgrade}
 
