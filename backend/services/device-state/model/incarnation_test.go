@@ -120,7 +120,7 @@ func TestProjectionIncarnationRules(t *testing.T) {
 			{"older", 23, 17, 23, true},
 			{"newer", 17, 23, 23, false},
 			{"null", 0, 23, 0, false},
-			{"old-producer", 23, 0, 23, false},
+			{"old-producer", 23, 0, 23, true},
 		} {
 			t.Run(path+"/"+tc.name, func(t *testing.T) {
 				api := newSQLiteProjectionApi(t, "incarnation")
@@ -202,7 +202,7 @@ func TestOwnershipIncarnationRules(t *testing.T) {
 		r, f          uint64
 		gone, applies bool
 	}{
-		{23, 17, false, false}, {17, 23, true, true}, {23, 23, false, true}, {23, 0, false, true}, {0, 23, false, true},
+		{23, 17, false, false}, {17, 23, true, true}, {23, 23, false, true}, {23, 0, false, false}, {0, 23, false, true},
 	} {
 		t.Run(fmt.Sprintf("%d/%d", tc.r, tc.f), func(t *testing.T) {
 			api := newSQLiteProjectionApi(t, "ownership-incarnation")

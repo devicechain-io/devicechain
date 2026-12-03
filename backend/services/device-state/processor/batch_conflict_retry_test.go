@@ -16,8 +16,8 @@ import (
 )
 
 // A batch that loses a transaction conflict (a deadlock victim, a serialization failure) was
-// rolled back whole and is run again ONCE, unchanged: one extra transaction instead of the
-// per-message path's two to four per event. Anything else takes the branches it always did.
+// rolled back whole and is run again ONCE, unchanged: one extra transaction instead of
+// a transaction per event.
 
 // scriptedApi is the real Api over sqlite, except that MergeProjectionBatch answers each
 // call with the next scripted error (then runs for real), and records what every call was
@@ -42,10 +42,9 @@ func (a *scriptedApi) MergeProjectionBatch(ctx context.Context, updates []model.
 	return a.Api.MergeProjectionBatch(ctx, updates)
 }
 
-func (a *scriptedApi) MergeDeviceState(ctx context.Context, token string, at time.Time, pt *model.PresenceTransition,
-	id model.DeviceIdentity) (*model.DeviceState, error) {
+func (a *scriptedApi) MergeProjectionEvent(ctx context.Context, u model.ProjectionUpdate) error {
 	a.perMsg++
-	return a.Api.MergeDeviceState(ctx, token, at, pt, id)
+	return a.Api.MergeProjectionEvent(ctx, u)
 }
 
 var (

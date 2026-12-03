@@ -22,9 +22,7 @@ import (
 	"time"
 )
 
-// A batch of ONE event is one transaction, not two. The per-message path opens a transaction
-// for the device state and another for the latest values; the batch path folds both into one,
-// and a lone event used to be sent down the per-message path regardless.
+// Both the batch and fallback paths write a single event in one transaction.
 
 // txCountingPool counts the transactions gorm opens: the statement counter does not see
 // BEGIN, which is the thing being measured here.
@@ -67,7 +65,7 @@ func stateChange(t *testing.T, device, state string, session uint64, at time.Tim
 	return messaging.Message{Subject: locationTestSubject, Value: encoded}
 }
 
-// A single-event batch commits in ONE transaction; merged by the per-message path it is two.
+// A single-event batch and a single-event fallback each commit in one transaction.
 func TestABatchOfOneEventIsOneTransaction(t *testing.T) {
 	t0 := time.Date(2026, 9, 20, 12, 0, 0, 0, time.UTC)
 	for _, tc := range []struct {
@@ -90,15 +88,34 @@ func TestABatchOfOneEventIsOneTransaction(t *testing.T) {
 		})
 	}
 
-	// The control: the per-message path really is two, so the count above can tell them apart.
-	t.Run("per-message path control", func(t *testing.T) {
+	t.Run("per-message path", func(t *testing.T) {
 		sp, db, _ := newFencedStateProcessor(t)
 		pool := countTransactions(db)
 		seed(t, sp, threeMetrics(t, "tx-01", t0))
-		if got := pool.begins.Load(); got != 2 {
-			t.Errorf("the per-message path opened %d transactions; want 2", got)
+		if got := pool.begins.Load(); got != 1 {
+			t.Errorf("the per-message path opened %d transactions; want 1", got)
 		}
 	})
+}
+
+func TestSingleEventMergeRejectsAnUnstampedReadingForAStampedDevice(t *testing.T) {
+	t0 := time.Date(2026, 9, 20, 12, 0, 0, 0, time.UTC)
+	sp, _, _ := newFencedStateProcessor(t)
+	const device = "tx-01"
+	stamped := []model.ProjectionUpdate{{Tenant: fenceTenant, DeviceToken: device, Incarnation: 23, OccurredAt: t0,
+		Measurements: []model.LatestMeasurementInput{{Name: "temperature", OccurredTime: t0,
+			Value: sql.NullFloat64{Float64: 23, Valid: true}}}}}
+	if err := sp.Api.MergeProjectionBatch(context.Background(), stamped); err != nil {
+		t.Fatal(err)
+	}
+	seed(t, sp, threeMetrics(t, device, t0.Add(time.Minute)))
+	ctx := core.WithTenant(context.Background(), fenceTenant)
+	if got := loadProjectedMeasurement(t, sp, ctx, device, "temperature"); got.Value.Float64 != 23 || !got.OccurredTime.Equal(t0) {
+		t.Errorf("unstamped event changed the latest reading: %+v", got)
+	}
+	if got := loadState(t, sp, ctx, device).LastActivityTime; !got.Time.Equal(t0) {
+		t.Errorf("unstamped event changed the activity time: %+v", got)
+	}
 }
 
 // dump is every projection row the tenant holds, minus the columns that only say when and in
@@ -143,7 +160,7 @@ func dump(t *testing.T, sp *StateProcessor) []map[string]any {
 }
 
 // The projection a lone event leaves behind, and how it is disposed of, are the same whether
-// it takes the one-transaction batch path or the two-transaction per-message path.
+// it takes the batch path or the per-message fallback.
 func TestABatchOfOneLeavesTheProjectionThePerMessagePathDid(t *testing.T) {
 	t0 := time.Date(2026, 9, 20, 12, 0, 0, 0, time.UTC)
 	t1, t2 := t0.Add(time.Minute), t0.Add(2*time.Minute)
@@ -236,13 +253,13 @@ func TestABatchOfOneLeavesTheProjectionThePerMessagePathDid(t *testing.T) {
 	}
 }
 
-// batchFailApi fails MergeProjectionBatch with err and counts the per-message state writes
+// batchFailApi fails MergeProjectionBatch with err and counts the per-message writes
 // made afterwards.
 type batchFailApi struct {
 	*model.Api
 	err      error
 	batches  atomic.Int32
-	perState atomic.Int32
+	perEvent atomic.Int32
 }
 
 func (b *batchFailApi) MergeProjectionBatch(context.Context, []model.ProjectionUpdate) error {
@@ -250,10 +267,9 @@ func (b *batchFailApi) MergeProjectionBatch(context.Context, []model.ProjectionU
 	return b.err
 }
 
-func (b *batchFailApi) MergeDeviceState(ctx context.Context, token string, at time.Time, pt *model.PresenceTransition,
-	id model.DeviceIdentity) (*model.DeviceState, error) {
-	b.perState.Add(1)
-	return b.Api.MergeDeviceState(ctx, token, at, pt, id)
+func (b *batchFailApi) MergeProjectionEvent(ctx context.Context, u model.ProjectionUpdate) error {
+	b.perEvent.Add(1)
+	return b.Api.MergeProjectionEvent(ctx, u)
 }
 
 // When the one-transaction merge of a lone event fails, the per-message path runs as it always
@@ -282,7 +298,7 @@ func TestABatchOfOneThatFailsFallsBackToThePerMessagePath(t *testing.T) {
 			if got := api.batches.Load(); got != want {
 				t.Errorf("MergeProjectionBatch ran %d times; want %d", got, want)
 			}
-			if got := api.perState.Load(); got != 1 {
+			if got := api.perEvent.Load(); got != 1 {
 				t.Errorf("the per-message path ran %d times; want 1", got)
 			}
 			if got := ackCounts(acks)[0]; got != 1 {
