@@ -332,6 +332,29 @@ var _ = MigrationChain.Register(&migration{{ID: "{migration_id}"}})
         event["pull_request"]["head"]["sha"] = self.base
         self.check(2, event=("pull_request", event), contains="two parents")
 
+    def test_pull_request_accepts_a_test_merge_built_on_a_newer_base(self):
+        # GitHub builds the test merge on the base branch's current tip, while
+        # pull_request.base.sha is the base as of the PR's last update.
+        self.git("checkout", "-qb", "pr")
+        pr = self.cutover()
+        self.git("checkout", "-qb", "target", self.base)
+        self.write("unrelated.txt", "main moved on\n")
+        self.commit("the base branch moves after the PR was opened")
+        self.git("merge", "--no-ff", "-qm", "synthetic test merge on the newer base", pr)
+        event = {"pull_request": {"base": {"sha": self.base}, "head": {"sha": pr}}}
+        self.check(0, event=("pull_request", event))
+
+    def test_pull_request_refuses_an_event_base_the_merge_does_not_descend_from(self):
+        self.git("checkout", "-qb", "pr")
+        pr = self.cutover()
+        self.git("checkout", "-qb", "elsewhere", self.base)
+        self.write("elsewhere.txt", "history the test merge never saw\n")
+        stray = self.commit("a commit on unrelated history")
+        self.git("checkout", "-qb", "target", self.base)
+        self.git("merge", "--no-ff", "-qm", "synthetic test merge", pr)
+        event = {"pull_request": {"base": {"sha": stray}, "head": {"sha": pr}}}
+        self.check(2, event=("pull_request", event), contains="does not descend")
+
     def test_cutover_with_an_explicit_empty_legacy_prefix_for_a_new_area(self):
         cutover = self.cutover()
         self.write("new-area/go.mod", "module example.invalid/newarea\ngo 1.21.0\n")

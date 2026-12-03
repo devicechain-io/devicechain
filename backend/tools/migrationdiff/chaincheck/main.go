@@ -108,8 +108,21 @@ func landingCommits(git gitRead, base, head, prHead string) ([]string, error) {
 		if err != nil {
 			return nil, err
 		}
-		if !slices.Equal(strings.Fields(parents), []string{base, prHead}) {
-			return nil, errors.New("pull request test merge must have the event's base and head as its two parents in order")
+		fields := strings.Fields(parents)
+		if len(fields) != 2 || fields[1] != prHead {
+			return nil, errors.New("pull request test merge must have two parents, the second being the event's head")
+		}
+		// GitHub builds the test merge against the base branch's tip when it computes the
+		// merge, but pull_request.base.sha is the base as of the PR's last update. Once the
+		// base branch moves they differ, so demanding equality would fail nearly every PR
+		// on a busy branch. Judge the merge GitHub actually built: its first parent is the
+		// base. The event's base must still be an ancestor of it (a failure to show that is
+		// UNDECIDED, never a pass), so the range cannot be pointed at unrelated history.
+		if fields[0] != base {
+			if _, err := git("merge-base", "--is-ancestor", base, fields[0]); err != nil {
+				return nil, fmt.Errorf("pull request test merge's first parent %s does not descend from the event's base %s: %w", fields[0], base, err)
+			}
+			base = fields[0]
 		}
 	}
 	ancestry, err := git("rev-list", "--first-parent", "--reverse", "--parents", base+".."+head)
