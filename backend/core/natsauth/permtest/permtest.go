@@ -242,11 +242,11 @@ func Start(t testing.TB, instance string, opts ...Option) *Broker {
 	if err != nil {
 		t.Fatal(err)
 	}
-	port, err := strconv.Atoi(u.Port())
+	port, err := brokerPort(u)
 	if err != nil {
 		t.Fatal(err)
 	}
-	b.Host, b.Port = u.Hostname(), uint32(port)
+	b.Host, b.Port = u.Hostname(), port
 	if !set.bare {
 		// What the chart's pre-install hook does before any service starts: the broker
 		// administrator creates every stream and bucket, over its own login, so a service under
@@ -255,6 +255,11 @@ func Start(t testing.TB, instance string, opts ...Option) *Broker {
 		b.Reconcile(t, streams.PlatformAreas...)
 	}
 	return b
+}
+
+func brokerPort(u *url.URL) (uint32, error) {
+	port, err := strconv.ParseUint(u.Port(), 10, 16)
+	return uint32(port), err
 }
 
 // AdminNatsConfiguration is what the broker administrator is given to connect to this broker as

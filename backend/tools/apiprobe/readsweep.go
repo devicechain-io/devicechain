@@ -552,6 +552,9 @@ var sweepTokenArgs = map[string]string{
 	// The seeded bulk change's lines: its one line, frozen at create, which the change's own
 	// read-back does not select.
 	"device-management.bulkChangeLines.token": "bulk-change",
+	// The seeded fleet target snapshot's devices: its one member, frozen at create, which the
+	// snapshot's own read-back does not select.
+	"device-management.fleetTargetSnapshotMembers.token": "fleet-target-snapshot",
 }
 
 // sweepExemptions names the served doors this sweep will NOT call, and why.

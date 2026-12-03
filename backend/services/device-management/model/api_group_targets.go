@@ -55,7 +55,8 @@ type DeviceGroupTargetPage struct {
 	Code     GroupTargetRejectionCode
 	Reason   string
 
-	// DeviceTokens are this page's members, ascending by the member's row id.
+	// DeviceTokens are this page's members, ascending by the member's row id. A device is
+	// on a page once, however many membership edges name it.
 	DeviceTokens []string
 	// NextCursor is the id to pass as afterId for the following page; zero means the
 	// group is exhausted.
@@ -197,13 +198,32 @@ func (api *Api) dynamicDeviceTargets(ctx context.Context, group *EntityGroup, ve
 	return targetPage(members, limit, wanted), nil
 }
 
-// staticDeviceTargets pages a static group's explicit "member" edges by keyset on the
-// member's own row id, so the cursor means the same thing on both paths.
+// staticDeviceTargets pages a static group's member devices by keyset on the device's own
+// row id, so the cursor means the same thing on both paths.
 func (api *Api) staticDeviceTargets(ctx context.Context, group *EntityGroup,
 	afterId uint64, limit int) (*DeviceGroupTargetPage, error) {
-	edges := make([]EntityRelationship, 0, limit)
-	q := api.RDB.DB(ctx).Model(&EntityRelationship{}).
-		Joins("JOIN entity_relationship_types rt ON rt.id = entity_relationships.relationship_type_id").
+	members, err := staticGroupDevices(api.RDB.DB(ctx), group, afterId, limit)
+	if err != nil {
+		return nil, err
+	}
+	return targetPage(members, limit, nil), nil
+}
+
+// staticGroupDevices reads one keyset page of the DISTINCT live devices a static group's
+// "member" edges name, ascending by the device's row id, on db.
+//
+// 🔴 IT PAGES DEVICES, NOT EDGES. Nothing makes a (group, device) pair of edges unique: an
+// edge's own token is, so two edges with different tokens may name the same device. A page
+// of edge rows therefore returned that device once per edge, to a caller that takes a page
+// to be a list of targets. The edges are only the membership test here (the IN subquery);
+// what is limited, ordered and returned is the device row, which exists once. It also means
+// the token is the device's own, never the copy an edge carries, and an edge whose device is
+// gone names nothing.
+func staticGroupDevices(db *gorm.DB, group *EntityGroup, afterId uint64, limit int) ([]EntityMember, error) {
+	edges := db.Model(&EntityRelationship{}).
+		// The tenant on BOTH tables: the store adds it to the edge, and nothing adds it to a
+		// table that is only joined.
+		Joins("JOIN entity_relationship_types rt ON rt.id = entity_relationships.relationship_type_id AND rt.tenant_id = entity_relationships.tenant_id").
 		Where("rt.token = ?", MembershipRelationshipType).
 		Where("entity_relationships.source_type = ?", string(entity.TypeGroup)).
 		Where("entity_relationships.source_id = ?", group.ID).
@@ -211,20 +231,18 @@ func (api *Api) staticDeviceTargets(ctx context.Context, group *EntityGroup,
 		// edge creation does not enforce that a member's family matches the group, and
 		// target ids are per-table, so a stray group→area edge would otherwise surface
 		// an area's id as if it were a device's.
-		Where("entity_relationships.target_type = ?", group.MemberType)
+		Where("entity_relationships.target_type = ?", group.MemberType).
+		Select("entity_relationships.target_id")
+	members := make([]EntityMember, 0, limit)
+	q := db.Model(&Device{}).Where("devices.id IN (?)", edges)
 	if afterId > 0 {
-		q = q.Where("entity_relationships.target_id > ?", afterId)
+		q = q.Where("devices.id > ?", afterId)
 	}
-	if err := q.Select("target_id", "target_token").Order("target_id").
-		Limit(limit).Find(&edges).Error; err != nil {
+	if err := q.Select("devices.id", "devices.token").Order("devices.id").Limit(limit).
+		Find(&members).Error; err != nil {
 		return nil, err
 	}
-
-	members := make([]EntityMember, 0, len(edges))
-	for _, e := range edges {
-		members = append(members, EntityMember{Id: e.TargetId, Token: e.TargetToken})
-	}
-	return targetPage(members, limit, nil), nil
+	return members, nil
 }
 
 // targetPage renders resolved members as a page, deriving the cursor from the last row.

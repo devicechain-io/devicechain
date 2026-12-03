@@ -679,7 +679,11 @@ func TestHeldVersionsAreRestoredInFullOnPostgres(t *testing.T) {
 					require.Zero(t, n)
 				}
 				requireHeldPairAsPlaced(t, api, ctx)
-				require.Equal(t, generation, controlGeneration(t, api, ctx), "a repair changes no claim")
+				want := generation // the startup repair changes no claim
+				if repairer == "sweep" {
+					want = generation + 1 // a sweep that restores coverage moves the claim head
+				}
+				require.Equal(t, want, controlGeneration(t, api, ctx))
 				requireHeldPairFollowsAttributes(t, api, ctx)
 			})
 		}

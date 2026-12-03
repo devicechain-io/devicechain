@@ -312,7 +312,7 @@ func (api *Api) ControlClaimScopeStates(ctx context.Context, claims []ControlCla
 			switch ControlScopeKind(c.ScopeKind) {
 			case ControlScopeDevice:
 				// A reference that is not a row id names nothing and stays unresolved.
-				if id, err := strconv.ParseUint(c.ScopeRef, 10, 64); err == nil {
+				if id, err := strconv.ParseUint(c.ScopeRef, 10, strconv.IntSize); err == nil {
 					deviceIDs = append(deviceIDs, uint(id))
 				}
 			case ControlScopeGroupVersion:

@@ -38,7 +38,15 @@ type LowerParams struct {
 	// Postgres, "CAST(col AS REAL)" on sqlite (the oracle). The value_type IN ('LONG',
 	// 'DOUBLE') gate guarantees the cast only ever sees writer-validated numeric text.
 	NumericCast func(col string) string
+	// ValueDigest routes text equality through an index digest while retaining
+	// the exact comparison. Postgres passes PostgresValueDigest; nil (sqlite)
+	// compares values alone. Inequality, numeric and presence leaves ignore it.
+	ValueDigest func(expr string) string
 }
+
+// PostgresValueDigest matches the frozen facet digest index expression. The
+// UUID is 16 bytes regardless of value size; the exact residual handles collisions.
+func PostgresValueDigest(expr string) string { return "md5(" + expr + ")::uuid" }
 
 // lowerCtx threads the params, the accumulating positional args, and the facet-leaf
 // count through one recursive walk. The same walk validates (compile.go, discarding the
@@ -200,9 +208,9 @@ func (lc *lowerCtx) valueEquality(lit celast.Expr, negate bool) (string, []any, 
 	}
 	switch v := lit.AsLiteral().Value().(type) {
 	case string:
-		return "ea.value_type = 'STRING' AND ea.value " + cmp + " ?", []any{v}, nil
+		return lc.textEquality("STRING", cmp, v)
 	case bool:
-		return "ea.value_type = 'BOOLEAN' AND ea.value " + cmp + " ?", []any{strconv.FormatBool(v)}, nil
+		return lc.textEquality("BOOLEAN", cmp, strconv.FormatBool(v))
 	case int64:
 		return lc.numericCase(cmp), []any{v}, nil
 	case uint64:
@@ -212,6 +220,15 @@ func (lc *lowerCtx) valueEquality(lit celast.Expr, negate bool) (string, []any, 
 	default:
 		return "", nil, notLowerable(fmt.Sprintf("unsupported literal type %T in comparison", v))
 	}
+}
+
+// Bind the literal once for the digest and once for the exact comparison.
+func (lc *lowerCtx) textEquality(valueType, cmp, v string) (string, []any, error) {
+	typed := "ea.value_type = '" + valueType + "' AND "
+	if cmp == "=" && lc.p.ValueDigest != nil {
+		return typed + lc.p.ValueDigest("ea.value") + " = " + lc.p.ValueDigest("CAST(? AS text)") + " AND ea.value = ?", []any{v, v}, nil
+	}
+	return typed + "ea.value " + cmp + " ?", []any{v}, nil
 }
 
 // valueNumericCompare renders the value predicate for an ordered comparison. Only a numeric
