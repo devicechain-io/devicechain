@@ -143,7 +143,7 @@ func computeStatus(instance *corev1beta1.Instance, deployments []appsv1.Deployme
 	}
 
 	available := workloadsAvailable(workloads, missing)
-	rollout := rolloutComplete(instance.Spec.ImageVersion, running, workloads, byName, podVersions, missing)
+	rollout := rolloutComplete(instance.Spec.ImageVersion, running, versions, workloads, byName, podVersions, missing)
 	cert, _ := certificateVerdict(instance, now)
 	ready := summarize(available, rollout, cert)
 	// Never folded into ready: see ConditionAlertsRouted.
@@ -233,7 +233,7 @@ func runningVersion(areas []corev1beta1.AreaStatus, podVersions map[string][]str
 }
 
 // differing names the areas whose tag differs from the requested one. Only
-// release identifiers can be included verbatim in condition messages.
+// catalogued release identifiers can be included verbatim in condition messages.
 func differing(requested string, areas []corev1beta1.AreaStatus, podVersions map[string][]string) string {
 	var out []string
 	for _, a := range areas {
@@ -244,7 +244,7 @@ func differing(requested string, areas []corev1beta1.AreaStatus, podVersions map
 		custom := false
 		for _, tag := range podVersions[a.Name] {
 			if tag != "" && !sameVersion(requested, tag) {
-				if publicReleasePattern.MatchString(tag) {
+				if publicReleaseTag(tag) {
 					tags = append(tags, tag)
 				} else {
 					custom = true
@@ -350,7 +350,7 @@ func deploymentPreviouslyCompleted(d *appsv1.Deployment) bool {
 // 🔴 IT IS NOT "available >= desired". During a rolling update old pods count as
 // available, so that test reads true with the new template not yet running. The
 // test is generation observed AND updated == desired AND total == updated.
-func rolloutComplete(requested, running string, areas []corev1beta1.AreaStatus, byName map[string]*appsv1.Deployment, podVersions map[string][]string, missing []string) verdict {
+func rolloutComplete(requested, running string, runningTags []string, areas []corev1beta1.AreaStatus, byName map[string]*appsv1.Deployment, podVersions map[string][]string, missing []string) verdict {
 	if len(areas) == 0 {
 		return noWorkloads()
 	}
@@ -383,16 +383,16 @@ func rolloutComplete(requested, running string, areas []corev1beta1.AreaStatus, 
 	case running == "":
 		return verdict{metav1.ConditionUnknown, corev1beta1.ReasonVersionUnknown,
 			"the running version cannot be derived from the workloads' images"}
-	case requested != "" && !sameVersion(requested, running):
+	case requested != "" && (len(runningTags) != 1 || !sameVersion(requested, runningTags[0])):
 		request := "the requested image tag"
-		if publicReleasePattern.MatchString(requested) {
+		if publicReleaseTag(requested) {
 			request = fmt.Sprintf("the requested version %q", requested)
 		}
 		return verdict{metav1.ConditionFalse, corev1beta1.ReasonVersionMismatch,
 			fmt.Sprintf("%s differs from the running version: %s", request, differing(requested, areas, podVersions))}
 	}
 	message := "all areas converged on their current image tags"
-	if publicReleasePattern.MatchString(running) {
+	if publicReleaseTag(running) {
 		message = fmt.Sprintf("all areas converged on %s", running)
 	}
 	return verdict{metav1.ConditionTrue, corev1beta1.ReasonRolloutComplete, message}
@@ -400,7 +400,7 @@ func rolloutComplete(requested, running string, areas []corev1beta1.AreaStatus, 
 
 // sameVersion tolerates a leading "v" on release identifiers.
 func sameVersion(a, b string) bool {
-	return a == b || (publicReleasePattern.MatchString(a) && publicReleasePattern.MatchString(b) &&
+	return a == b || (releaseTagPattern.MatchString(a) && releaseTagPattern.MatchString(b) &&
 		strings.TrimPrefix(a, "v") == strings.TrimPrefix(b, "v"))
 }
 

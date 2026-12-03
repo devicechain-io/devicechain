@@ -220,7 +220,7 @@ func instanceStatusPredicate() predicate.Predicate {
 	}}
 }
 
-func childWorkloadPredicate() predicate.Predicate {
+func childWorkloadPredicate(reader client.Reader) predicate.Predicate {
 	return predicate.Funcs{UpdateFunc: func(e event.UpdateEvent) bool {
 		old, current := e.ObjectOld, e.ObjectNew
 		if old.GetUID() != current.GetUID() ||
@@ -230,7 +230,7 @@ func childWorkloadPredicate() predicate.Predicate {
 			return true
 		}
 		if pod, ok := old.(*corev1.Pod); ok {
-			return !sameRunningContainers(pod, current.(*corev1.Pod))
+			return !sameRunningContainers(reader, pod, current.(*corev1.Pod))
 		}
 		return false
 	}}
@@ -270,13 +270,14 @@ func (r *InstanceReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		r.APIReader = mgr.GetAPIReader()
 	}
 	mapWorkload := handler.EnqueueRequestsFromMapFunc(workloadToInstance)
+	childPredicate := childWorkloadPredicate(mgr.GetCache())
 	return ctrl.NewControllerManagedBy(mgr).
 		For(&corev1beta1.Instance{}, builder.WithPredicates(instanceStatusPredicate())).
 		// Deployments are a core API and always present, so watching them is safe where
 		// watching an optional CRD is not (above). Only an instance's own functional-area
 		// workloads can enqueue anything.
 		Watches(&appsv1.Deployment{}, mapWorkload).
-		Watches(&appsv1.ReplicaSet{}, mapWorkload, builder.WithPredicates(childWorkloadPredicate())).
-		Watches(&corev1.Pod{}, mapWorkload, builder.WithPredicates(childWorkloadPredicate())).
+		Watches(&appsv1.ReplicaSet{}, mapWorkload, builder.WithPredicates(childPredicate)).
+		Watches(&corev1.Pod{}, mapWorkload, builder.WithPredicates(childPredicate)).
 		Complete(r)
 }

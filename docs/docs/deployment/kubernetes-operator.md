@@ -226,6 +226,7 @@ on these workloads let the status follow a rollout as it happens. One operator d
 instances as their namespaces are created. Its Pod and ReplicaSet permissions are cluster-wide
 `list` and `watch`. The informers select instance-labelled objects, and status reads are
 limited to each instance's namespace.
+The operator's service account can list Pods and ReplicaSets cluster-wide, including full Pod specs.
 
 | Where | What it says | Who writes it |
 |---|---|---|

@@ -4,6 +4,7 @@
 package controllers
 
 import (
+	"context"
 	"fmt"
 	"maps"
 	"regexp"
@@ -16,6 +17,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	dc "github.com/devicechain-io/dc-k8s/api/v1beta1"
 	"github.com/devicechain-io/dc-k8s/functionalarea"
@@ -26,8 +28,23 @@ var (
 	imageTagPattern       = regexp.MustCompile(`^[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,127}$`)
 	imageReferencePattern = regexp.MustCompile(`^[a-z0-9]+(?:[._-]+[a-z0-9]+)*(?::[0-9]+)?(?:/[a-z0-9]+(?:[._-]+[a-z0-9]+)*)*(?::[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,127})?(?:@sha256:[a-f0-9]{64}|@sha512:[a-f0-9]{128})?$`)
 	imageDigestPattern    = regexp.MustCompile(`^(?:sha256:[a-f0-9]{64}|sha512:[a-f0-9]{128})$`)
-	publicReleasePattern  = regexp.MustCompile(`^v?(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(?:-(?:alpha|beta|rc)\.[0-9]+)?$`)
+	releaseTagPattern     = regexp.MustCompile(`^v?(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(?:-(?:alpha|beta|rc)\.[0-9]+)?$`)
 )
+
+// publicReleaseTagPattern is the shape of a DeviceChain release tag: three
+// numeric components of at most three digits each, with an optional
+// pre-release counter. It is deliberately narrower than releaseTagPattern.
+// A tag of this shape carries no free text, so it is safe to name in a
+// condition message, and it needs no list kept in step with each release
+// (an operator would otherwise describe every newer release generically).
+var publicReleaseTagPattern = regexp.MustCompile(`^v?(0|[1-9][0-9]{0,2})\.(0|[1-9][0-9]{0,2})\.(0|[1-9][0-9]{0,2})(?:-(?:alpha|beta|rc)\.(0|[1-9][0-9]{0,2}))?$`)
+
+// publicReleaseTag reports whether a tag may be named verbatim in a
+// condition message. Anything else gets generic wording; structured status
+// still carries the exact tag.
+func publicReleaseTag(tag string) bool {
+	return publicReleaseTagPattern.MatchString(tag)
+}
 
 func validValue(value string, shape *regexp.Regexp) string {
 	if shape.MatchString(value) {
@@ -75,15 +92,15 @@ func observedPodVersions(deployments []appsv1.Deployment, sets []appsv1.ReplicaS
 	owners := make(map[types.UID]workload, len(sets))
 	for i := range sets {
 		rs := &sets[i]
-		if owner := metav1.GetControllerOf(rs); rs.UID != "" && owner != nil && owner.Kind == "Deployment" && owner.APIVersion == appsv1.SchemeGroupVersion.String() {
+		if owner := appsController(rs, "Deployment"); rs.UID != "" && owner != nil {
 			owners[rs.UID] = areas[owner.UID]
 		}
 	}
 	versions := make(map[string][]string, len(areas))
 	for i := range pods {
 		pod := &pods[i]
-		owner := metav1.GetControllerOf(pod)
-		if owner == nil || owner.Kind != "ReplicaSet" || owner.APIVersion != appsv1.SchemeGroupVersion.String() {
+		owner := appsController(pod, "ReplicaSet")
+		if owner == nil {
 			continue
 		}
 		w := owners[owner.UID]
@@ -94,6 +111,14 @@ func observedPodVersions(deployments []appsv1.Deployment, sets []appsv1.ReplicaS
 		}
 	}
 	return versions
+}
+
+func appsController(obj metav1.Object, kind string) *metav1.OwnerReference {
+	owner := metav1.GetControllerOf(obj)
+	if owner != nil && owner.Kind == kind && owner.APIVersion == appsv1.SchemeGroupVersion.String() {
+		return owner
+	}
+	return nil
 }
 
 func runningContainers(pod *corev1.Pod) map[string]string {
@@ -108,7 +133,10 @@ func runningContainers(pod *corev1.Pod) map[string]string {
 		if versions == nil {
 			versions = make(map[string]string)
 		}
-		tag := imageTag(validValue(c.Image, imageReferencePattern))
+		var tag string
+		if !imageDigestPattern.MatchString(c.Image) {
+			tag = imageTag(validValue(c.Image, imageReferencePattern))
+		}
 		if tag == "" {
 			for _, declared := range pod.Spec.Containers {
 				if declared.Name == c.Name {
@@ -165,17 +193,42 @@ func imageIdentity(ref string) (repo, digest string) {
 	return repo, digest
 }
 
-func sameRunningContainers(before, after *corev1.Pod) bool {
+func sameRunningContainers(reader client.Reader, before, after *corev1.Pod) bool {
 	old, current := runningContainers(before), runningContainers(after)
-	area := after.Labels[areaLabel]
-	hasAreaContainer := func(c corev1.Container) bool { return c.Name == area }
-	if area != "" && slices.ContainsFunc(before.Spec.Containers, hasAreaContainer) &&
-		slices.ContainsFunc(after.Spec.Containers, hasAreaContainer) {
-		beforeTag, beforeRunning := old[area]
-		afterTag, afterRunning := current[area]
-		return beforeTag == afterTag && beforeRunning == afterRunning
+	if maps.Equal(old, current) {
+		return true
 	}
-	return maps.Equal(old, current)
+	name := podMainContainer(reader, after)
+	if name == "" {
+		return false // Queue the change when the cached owner chain is incomplete.
+	}
+	beforeTag, beforeRunning := old[name]
+	afterTag, afterRunning := current[name]
+	return beforeTag == afterTag && beforeRunning == afterRunning
+}
+
+// podMainContainer follows the watch cache's owner chain. A missing or replaced
+// owner leaves the predicate unable to rule out a main-container change.
+func podMainContainer(reader client.Reader, pod *corev1.Pod) string {
+	rsOwner := appsController(pod, "ReplicaSet")
+	if rsOwner == nil {
+		return ""
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	var rs appsv1.ReplicaSet
+	if err := reader.Get(ctx, client.ObjectKey{Namespace: pod.Namespace, Name: rsOwner.Name}, &rs); err != nil || rs.UID != rsOwner.UID {
+		return ""
+	}
+	owner := appsController(&rs, "Deployment")
+	if owner == nil {
+		return ""
+	}
+	var d appsv1.Deployment
+	if err := reader.Get(ctx, client.ObjectKey{Namespace: pod.Namespace, Name: owner.Name}, &d); err != nil || d.UID != owner.UID {
+		return ""
+	}
+	return mainContainerName(&d)
 }
 
 const (
@@ -209,7 +262,8 @@ func observedUpgrade(instance *dc.Instance, workloads []dc.AreaStatus, byName ma
 	}
 	if active && observeParticipants(record, byName) {
 		record.Result, record.CompletedAt = upgradeFailed, &at
-		return record, upgradeVerdict(record.Result)
+		// Consider replacements before the current generations reach status.areas.
+		active = false
 	}
 
 	var candidates []dc.UpgradeParticipant
@@ -284,7 +338,8 @@ func participantFor(record *dc.ObservedUpgrade, name string) *dc.UpgradeParticip
 }
 
 func upgradeSource(record *dc.ObservedUpgrade, prior, area dc.AreaStatus, tags []string, target string) string {
-	if p := participantFor(record, area.Name); p != nil && record.Result == upgradeFailed {
+	p := participantFor(record, area.Name)
+	if p != nil && record.Result == upgradeFailed {
 		if sameVersion(p.From, target) {
 			return "" // old target Pods can outlive the rollback
 		}
@@ -310,6 +365,10 @@ func upgradeSource(record *dc.ObservedUpgrade, prior, area dc.AreaStatus, tags [
 	}
 	if sameVersion(imageTag(prior.Image), target) {
 		return ""
+	}
+	// During a supersede, the previous target can still run alongside older Pods.
+	if p != nil && record.Result == upgradeFailed && slices.ContainsFunc(tags, func(tag string) bool { return sameVersion(tag, p.To) }) {
+		return p.To
 	}
 	// An operator starting mid-rollout can learn the source from the old Pods.
 	source := ""

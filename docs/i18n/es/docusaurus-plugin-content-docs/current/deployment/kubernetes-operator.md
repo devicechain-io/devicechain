@@ -237,6 +237,7 @@ Un único operador descubre las instancias a medida que se crean sus espacios de
 Sus permisos sobre Pods y ReplicaSets son `list` y `watch` en todo el clúster. Los
 informadores seleccionan objetos con la etiqueta de instancia, y las lecturas de estado
 se limitan al espacio de nombres de cada instancia.
+La cuenta de servicio del operador puede listar Pods y ReplicaSets en todo el clúster, incluidas las especificaciones completas de los Pods.
 
 | Dónde | Qué dice | Quién lo escribe |
 |---|---|---|

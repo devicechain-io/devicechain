@@ -143,6 +143,60 @@ func TestReviewRollbackAndRetry(t *testing.T) {
 	}
 }
 
+func TestReviewSupersedingUpgrade(t *testing.T) {
+	const nextTag = "1.13.0"
+	ctx := context.Background()
+	for _, keepOldPod := range []bool{false, true} {
+		name := "target pod running"
+		if keepOldPod {
+			name = "old and target pods running"
+		}
+		t.Run(name, func(t *testing.T) {
+			i, d, objects := reviewObjects(oldTag)
+			now := time.Unix(1_800_000_000, 0)
+			r := &InstanceReconciler{Client: statusClient(t, objects...).Build(), Now: func() time.Time { return now }}
+			readStatus(t, r)
+			reviewRoll(t, r.Client, &d, newTag, "2", 0)
+			reviewRequireUpgrade(t, readStatus(t, r), upgradeActive)
+
+			newRS, newPod := statusPods(d, "target", reviewRepo+newTag)
+			reviewOp(t, r.Create(ctx, newRS))
+			reviewOp(t, r.Create(ctx, newPod))
+			if !keepOldPod {
+				reviewOp(t, r.Delete(ctx, objects[3]))
+			}
+			reviewRequireUpgrade(t, readStatus(t, r), upgradeActive)
+
+			now = now.Add(time.Minute)
+			reviewOp(t, r.Get(ctx, client.ObjectKeyFromObject(i), i))
+			i.Spec.ImageVersion = nextTag
+			reviewOp(t, r.Update(ctx, i))
+			reviewRoll(t, r.Client, &d, nextTag, "3", 0)
+			readStatus(t, r)
+			st := readStatus(t, r)
+			if u := st.LastUpgrade; u == nil || u.From != newTag || u.To != nextTag || u.Result != upgradeActive ||
+				u.StartedAt == nil || !u.StartedAt.Time.Equal(now) {
+				t.Fatalf("superseding upgrade = %+v, want fresh %s → %s in progress", u, newTag, nextTag)
+			}
+
+			reviewOp(t, r.Delete(ctx, newPod))
+			if keepOldPod {
+				reviewOp(t, r.Delete(ctx, objects[3]))
+			}
+			nextRS, nextPod := statusPods(d, "superseding", reviewRepo+nextTag)
+			reviewOp(t, r.Create(ctx, nextRS))
+			reviewOp(t, r.Create(ctx, nextPod))
+			d.Status.ReadyReplicas, d.Status.AvailableReplicas = 1, 1
+			reviewOp(t, r.Status().Update(ctx, &d))
+			st = readStatus(t, r)
+			if u := st.LastUpgrade; u == nil || u.From != newTag || u.To != nextTag || u.Result != upgradeSucceeded {
+				t.Fatalf("last upgrade = %+v, want %s → %s succeeded", u, newTag, nextTag)
+			}
+			reviewCondition(t, st, dc.ConditionReady, metav1.ConditionTrue, dc.ReasonReady)
+		})
+	}
+}
+
 func TestReviewPinnedArea(t *testing.T) {
 	ctx := context.Background()
 	for _, pinnedTag := range []string{oldTag, "1.10.0"} {
@@ -314,6 +368,74 @@ func TestReviewStatusMessagesAllowOnlyPublicIdentifiers(t *testing.T) {
 	}
 }
 
+func TestReviewUncataloguedReleaseShapedTag(t *testing.T) {
+	const custom = "912345.678901.234567"
+	for _, tc := range []struct {
+		name, requested, running, message string
+		status                            metav1.ConditionStatus
+		reason                            string
+	}{
+		{"requested", custom, oldTag, "the requested image tag differs", metav1.ConditionFalse, dc.ReasonVersionMismatch},
+		{"running", oldTag, custom, "device-management runs a different image tag", metav1.ConditionFalse, dc.ReasonVersionMismatch},
+		{"converged", custom, custom, "all areas converged on their current image tags", metav1.ConditionTrue, dc.ReasonRolloutComplete},
+		{"catalogued", "v" + oldTag, oldTag, "all areas converged on " + oldTag, metav1.ConditionTrue, dc.ReasonRolloutComplete},
+		// A release tagged after this operator was built is still named: the
+		// check is the release shape, not a list kept in step with releases.
+		{"future release", "1.42.3-rc.2", "1.42.3-rc.2", "all areas converged on 1.42.3-rc.2", metav1.ConditionTrue, dc.ReasonRolloutComplete},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			i, _, objects := reviewObjects(tc.running)
+			i.Spec.ImageVersion = tc.requested
+			st := readStatus(t, &InstanceReconciler{Client: statusClient(t, objects...).Build()})
+			reviewCondition(t, st, dc.ConditionRolloutComplete, tc.status, tc.reason)
+			if st.Version.Requested != tc.requested || st.Version.Running != tc.running {
+				t.Errorf("structured version = %+v, want %s and %s", st.Version, tc.requested, tc.running)
+			}
+			if c := meta.FindStatusCondition(st.Conditions, dc.ConditionRolloutComplete); c == nil || !strings.Contains(c.Message, tc.message) {
+				t.Errorf("rollout condition = %+v, want message containing %q", c, tc.message)
+			}
+			for _, condition := range st.Conditions {
+				if strings.Contains(condition.Message, custom) {
+					t.Errorf("%s published an uncatalogued tag: %s", condition.Type, condition.Message)
+				}
+			}
+		})
+	}
+}
+
+func TestReviewMixedVersionRequest(t *testing.T) {
+	for _, tc := range []struct {
+		name, requested, first, second string
+		ready                          bool
+	}{
+		{"aggregate mixed", dc.VersionMixed, oldTag, newTag, false},
+		{"literal mixed among different tags", dc.VersionMixed, dc.VersionMixed, newTag, false},
+		{"literal mixed everywhere", dc.VersionMixed, dc.VersionMixed, dc.VersionMixed, true},
+		{"no request", "", oldTag, newTag, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			i, _, objects := reviewObjects(tc.first)
+			i.Spec.ImageVersion = tc.requested
+			image := "reg/user-management:" + tc.second
+			d := dep("user-management", image, 1, 1, 1, 1, 1, 1)
+			d.UID = "user-deployment"
+			rs, pod := statusPods(d, "initial", image)
+			objects[4] = &d
+			st := readStatus(t, &InstanceReconciler{Client: statusClient(t, append(objects, rs, pod)...).Build()})
+			if st.Version.Requested != tc.requested || st.Version.Running != dc.VersionMixed {
+				t.Errorf("version = %+v, want request %q and running %q", st.Version, tc.requested, dc.VersionMixed)
+			}
+			if tc.ready {
+				reviewCondition(t, st, dc.ConditionRolloutComplete, metav1.ConditionTrue, dc.ReasonRolloutComplete)
+				reviewCondition(t, st, dc.ConditionReady, metav1.ConditionTrue, dc.ReasonReady)
+			} else {
+				reviewCondition(t, st, dc.ConditionRolloutComplete, metav1.ConditionFalse, dc.ReasonVersionMismatch)
+				reviewCondition(t, st, dc.ConditionReady, metav1.ConditionFalse, dc.ReasonVersionMismatch)
+			}
+		})
+	}
+}
+
 func TestReviewSupportedImageTags(t *testing.T) {
 	for _, tag := range []string{"release-tokenizer-fix", "0123456789abcdef0123456789abcdef01234567"} {
 		t.Run(tag, func(t *testing.T) {
@@ -353,6 +475,27 @@ func TestReviewPodMainImage(t *testing.T) {
 	}
 }
 
+func TestReviewBareRuntimeDigest(t *testing.T) {
+	digest := "sha256:" + strings.Repeat("a", 64)
+	for _, tc := range []struct{ name, declared, imageID, want string }{
+		{"matching declared digest", reviewRepo + newTag + "@" + digest, "", newTag},
+		{"matching repository in image ID", reviewRepo + newTag, "docker-pullable://reg/device-management@" + digest, newTag},
+		{"missing repository evidence", reviewRepo + newTag, "", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, _, objects := reviewObjects(newTag)
+			pod := objects[3].(*corev1.Pod)
+			pod.Spec.Containers[0].Image = tc.declared
+			pod.Status.ContainerStatuses[0].Image = digest
+			pod.Status.ContainerStatuses[0].ImageID = tc.imageID
+			st := readStatus(t, &InstanceReconciler{Client: statusClient(t, objects...).Build()})
+			if st.Version.Running != tc.want {
+				t.Errorf("running = %q, want %q", st.Version.Running, tc.want)
+			}
+		})
+	}
+}
+
 func TestReviewCompletedRevisionAvailabilityRegression(t *testing.T) {
 	_, d, objects := reviewObjects(newTag)
 	d.Status.Conditions = []appsv1.DeploymentCondition{{Type: appsv1.DeploymentProgressing, Status: corev1.ConditionTrue, Reason: "NewReplicaSetAvailable"}}
@@ -368,8 +511,12 @@ func TestReviewCompletedRevisionAvailabilityRegression(t *testing.T) {
 
 func TestReviewChildUpdatePredicates(t *testing.T) {
 	_, _, objects := reviewObjects(oldTag)
-	p := childWorkloadPredicate()
+	d := objects[1].(*appsv1.Deployment)
 	rs, pod := objects[2].(*appsv1.ReplicaSet), objects[3].(*corev1.Pod)
+	d.Spec.Template.Spec.Containers[0].Name = reviewArea
+	pod.Spec.Containers[0].Name = reviewArea
+	pod.Status.ContainerStatuses[0].Name = reviewArea
+	p := childWorkloadPredicate(statusClient(t, objects...).Build())
 	for _, old := range []client.Object{rs, pod} {
 		after := old.DeepCopyObject().(client.Object)
 		after.SetAnnotations(map[string]string{"unrelated": "changed"})
@@ -394,8 +541,6 @@ func TestReviewChildUpdatePredicates(t *testing.T) {
 		t.Error("main container stopping was dropped")
 	}
 	chartPod := pod.DeepCopy()
-	chartPod.Spec.Containers[0].Name = reviewArea
-	chartPod.Status.ContainerStatuses[0].Name = reviewArea
 	chartPod.Spec.Containers = append(chartPod.Spec.Containers, corev1.Container{Name: "sidecar", Image: "reg/sidecar:1.0.0"})
 	chartPod.Status.ContainerStatuses = append(chartPod.Status.ContainerStatuses, corev1.ContainerStatus{
 		Name: "sidecar", Image: "reg/sidecar:1.0.0", State: corev1.ContainerState{Running: &corev1.ContainerStateRunning{}},
@@ -408,6 +553,12 @@ func TestReviewChildUpdatePredicates(t *testing.T) {
 	after.Status.ContainerStatuses[0].Image = reviewRepo + newTag
 	if !p.Update(event.UpdateEvent{ObjectOld: chartPod, ObjectNew: after}) {
 		t.Error("the chart workload version changed")
+	}
+	chartPod.Labels[areaLabel] = "sidecar"
+	after = chartPod.DeepCopy()
+	after.Status.ContainerStatuses[0].Image = reviewRepo + newTag
+	if !p.Update(event.UpdateEvent{ObjectOld: chartPod, ObjectNew: after}) {
+		t.Error("the main container changed while the Pod's area label names a sidecar")
 	}
 }
 
