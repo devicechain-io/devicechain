@@ -21,7 +21,10 @@ func (p admissionPolicy) ceiling() int64 {
 	if p.maxDevices == 0 {
 		return intent.MaxDevicesPerIntent
 	}
-	return p.maxDevices
+	// v1.12 can roll alongside v1.11. The stored-spec compatibility envelope
+	// does not raise the write ceiling, even if a policy requests more. A
+	// later release can lift it after every reader supports the larger specs.
+	return min(p.maxDevices, intent.MaxDevicesPerIntent)
 }
 
 func (p admissionPolicy) parse(doc []byte) (intent.Spec, error) {

@@ -85,6 +85,7 @@ func TestDecodeFileRefuses(t *testing.T) {
 		{"empty token", "token: harbor-mode", `token: ""`, "must not be empty"},
 		{"metadata not a mapping", "metadata:\n  token: harbor-mode\n  name: Harbor mode\n  description: Quay lamps\n", "metadata: harbor-mode\n", "metadata must be a mapping"},
 		{"value of the wrong type", "value: eco", "value: 40", "spec: invalid intent spec"},
+		{"above the authoring ceiling", "maxDevices: 100", "maxDevices: 10001", "ceiling.maxDevices must be between 1 and 10000"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if !strings.Contains(validFile, tc.old) {

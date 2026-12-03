@@ -147,7 +147,7 @@ Pasa el documento como la cadena `request.spec`, junto con `token`, `name` y un 
 
 `ceiling.maxDevices` limita cuántos dispositivos puede tener el destino. Si un grupo observado supera el límite de la especificación, la publicación se rechaza con `CEILING_EXCEEDED`. Esta versión acepta límites de hasta **10 000** dispositivos. Un grupo con más de 10 000 miembros se rechaza con `TARGET_REJECTED` y `targetCode: TARGET_TOO_LARGE`. Para cubrir una flota mayor, publica varias intenciones sobre grupos de hasta 10 000 dispositivos cada uno.
 
-`automationInfo.limits.maxDevicesPerIntent` indica el límite máximo que acepta actualmente esta instancia. Durante una actualización, se aplica el límite vigente hasta que se complete el despliegue y se habilite el límite superior.
+`automationInfo.limits.maxDevicesPerIntent` indica el límite de admisión. La versión 1.12 lo mantiene en 10 000 dispositivos por intención durante y después del despliegue. Una versión posterior podrá elevar el límite una vez que todos los pods de automatización y gestión de dispositivos puedan leer intenciones de mayor alcance.
 
 Publicar crea una versión nueva y pone la intención en `SHADOW`. Publicar de nuevo la misma especificación no cambia nada. `rollbackIntent` vuelve a publicar una versión anterior como la siguiente versión, solo desde `SHADOW`. `suspendIntent` (también permitido con `alarm:write`), `resumeIntent` y `retireIntent` mueven el ciclo de vida; el token de una intención retirada nunca se reutiliza. Lee el resultado con `dcctl intent get`, como se describe arriba.
 

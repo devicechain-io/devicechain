@@ -147,7 +147,7 @@ Pass the spec document as the string `request.spec`, together with `token`, `nam
 
 `ceiling.maxDevices` limits how many devices the target may hold. When an observed group exceeds the spec's ceiling, publishing fails with `CEILING_EXCEEDED`. This release accepts ceilings through **10,000** devices. A group with more than 10,000 members is refused with `TARGET_REJECTED` and `targetCode: TARGET_TOO_LARGE`. To cover a larger fleet, publish several intents over groups of at most 10,000 devices each.
 
-`automationInfo.limits.maxDevicesPerIntent` reports the largest ceiling this instance currently accepts. During an upgrade, the existing limit applies until the rollout is complete and the higher limit is enabled.
+`automationInfo.limits.maxDevicesPerIntent` reports the admission ceiling. v1.12 keeps it at 10,000 devices per intent throughout the rollout and after it completes. A later release can raise the ceiling after all automation and device-management pods can read larger intents.
 
 Publishing makes a new version and puts the intent in `SHADOW`. Publishing the same spec again changes nothing. `rollbackIntent` publishes an earlier version again as the next version, from `SHADOW` only. `suspendIntent` (also allowed with `alarm:write`), `resumeIntent` and `retireIntent` move the lifecycle; a retired intent's token is never reused. Read the result back with `dcctl intent get`, as described above.
 

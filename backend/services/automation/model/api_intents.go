@@ -464,6 +464,18 @@ func (api *Api) move(ctx context.Context, token string, op Op, actor string, not
 		if err != nil {
 			return err
 		}
+		if op == OpResume {
+			if !in.PublishedVersion.Valid {
+				return refuse(CodeStoredSpecInvalid, "intent %s has no published version to resume", in.Token)
+			}
+			v, err := versionOf(tx, tenant, int64(in.ID), in.PublishedVersion.Int32)
+			if err != nil {
+				return err
+			}
+			if _, err := api.parseStored.read([]byte(v.Spec)); err != nil {
+				return refuse(CodeStoredSpecInvalid, "intent %s's published spec is not valid in this build: %v", in.Token, err)
+			}
+		}
 		set := map[string]any{
 			"lifecycle": string(out.To), "state_changed_by": actor, "state_changed_at": now, "updated_at": now,
 		}

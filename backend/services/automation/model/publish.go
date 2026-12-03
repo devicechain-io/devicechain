@@ -66,7 +66,7 @@ type Request struct {
 	// ExpectedDraftDigest is the draft digest the caller saw and asks to publish. A draft that has
 	// changed since is CONFLICT: what is published is what was reviewed.
 	ExpectedDraftDigest string
-	// Candidates are the tenant's intents on the draft's (point key, class), every lifecycle.
+	// Candidates are the tenant's observing intents on the draft's (point key, class).
 	// The intent itself may be among them; it is ignored.
 	Candidates []Candidate
 }

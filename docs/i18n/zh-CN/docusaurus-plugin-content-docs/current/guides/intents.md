@@ -147,7 +147,7 @@ mutation Publish($token: String!, $digest: String!) {
 
 `ceiling.maxDevices` 限定目标最多可包含多少台设备。如果观测到的组成员数超出规格上限，发布会以 `CEILING_EXCEEDED` 被拒绝。此版本接受的上限为 **10,000** 台设备。成员数超过 10,000 的组会以 `TARGET_REJECTED` 被拒绝，`targetCode` 为 `TARGET_TOO_LARGE`。要覆盖更大的设备群，请发布多个意图，每个意图针对最多 10,000 台设备的组。
 
-`automationInfo.limits.maxDevicesPerIntent` 报告此实例当前接受的最高上限。升级期间将沿用现有上限，直到滚动升级完成且更高的上限已启用。
+`automationInfo.limits.maxDevicesPerIntent` 报告准入上限。v1.12 在滚动升级期间及升级完成后均保持每个意图 10,000 台设备的上限。所有自动化和设备管理 Pod 都能读取较大规模的意图后，后续版本才可提高上限。
 
 发布会生成新版本并使意图进入 `SHADOW`。再次发布相同的规格不会有任何变化。`rollbackIntent` 把较早的版本作为下一个版本再次发布，且只能从 `SHADOW` 执行。`suspendIntent`（也可用 `alarm:write` 执行）、`resumeIntent` 和 `retireIntent` 用于推进生命周期；已退役意图的令牌永远不会被重用。如上所述，可以用 `dcctl intent get` 读回结果。
 

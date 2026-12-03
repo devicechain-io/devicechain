@@ -5,6 +5,7 @@ package model
 
 import (
 	"context"
+	"slices"
 	"sync"
 	"time"
 
@@ -31,16 +32,12 @@ type QuotaEntry struct {
 	PublishedSpec []byte
 }
 
+var observingLifecycles = []intent.Lifecycle{intent.LifecycleShadow, intent.LifecycleSuspended, intent.LifecycleActive}
+
 // observed reports whether an intent in lifecycle l counts against the observed-devices budget:
 // every published lifecycle that is not RETIRED. ACTIVE is unreachable in this build; it is
 // counted rather than skipped, because an intent found in it would be observed.
-func observed(l intent.Lifecycle) bool {
-	switch l {
-	case intent.LifecycleShadow, intent.LifecycleSuspended, intent.LifecycleActive:
-		return true
-	}
-	return false
-}
+func observed(l intent.Lifecycle) bool { return slices.Contains(observingLifecycles, l) }
 
 // CheckCreate refuses a create that would give the tenant more than intent.MaxIntentsPerTenant
 // intents that are not RETIRED.

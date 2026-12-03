@@ -48,36 +48,41 @@ func (s *cappedTestSeam) DigestBounded(_ context.Context, t Target, _ string, bo
 
 func TestQualifiedBoundDistinguishesTargetAndSpecCeilings(t *testing.T) {
 	seam := &cappedTestSeam{storeSeam: newStoreSeam(), count: 25_000}
-	api := sqliteStorage(t).api(seam)
-	api.policy = admissionPolicy{maxDevices: 25_000, revision: 1}
-	ctx := tenantCtx(tenantA)
-	atCap := spec{maxDevices: 25_000}
-	in := create(t, api, tenantA, "qualified-cap", atCap)
-	out, err := api.Preview(ctx, string(doc(atCap)), &in.Token)
+	ctx, cancel := WithPublishDeadline(context.Background())
+	defer cancel()
+	const bound = 25_000
+	observe := func(ceiling int64) (*DigestAnswer, error) {
+		return observeTarget(ctx, parsed(t, spec{maxDevices: ceiling}), 0, nil, seam, DefaultRulings(), bound, nil)
+	}
+	out, err := observe(bound)
 	require.NoError(t, err)
-	require.Equal(t, Eligible, out.Eligibility)
-	require.EqualValues(t, 25_000, out.Observed.MemberCount)
-	require.EqualValues(t, 25_000, seam.bound)
-	mustPublish(t, api, tenantA, in)
+	require.EqualValues(t, bound, out.MemberCount)
+	require.EqualValues(t, bound, seam.bound)
 
-	lower := spec{maxDevices: 24_999}
-	out, err = api.Preview(ctx, string(doc(lower)), nil)
-	require.NoError(t, err)
-	require.Equal(t, CodeCeilingExceeded, out.Eligibility)
-	require.EqualValues(t, 25_000, out.Observed.MemberCount)
+	out, err = observe(bound - 1)
+	wantCode(t, err, CodeCeilingExceeded)
+	require.EqualValues(t, bound, out.MemberCount)
 
 	seam.count++
-	out, err = api.Preview(ctx, string(doc(atCap)), nil)
-	require.NoError(t, err)
-	require.Equal(t, CodeTargetRejected, out.Eligibility)
-	require.Equal(t, TargetTooLarge, out.TargetCode)
-	require.Nil(t, out.Observed)
+	out, err = observe(bound)
+	require.Equal(t, TargetTooLarge, wantCode(t, err, CodeTargetRejected).TargetCode)
+	require.Nil(t, out)
 }
 
 func TestClosedAdmissionOnEveryPath(t *testing.T) {
+	for _, policy := range []admissionPolicy{{}, {maxDevices: 25_000, revision: 1}} {
+		t.Run(fmt.Sprintf("policy %d", policy.maxDevices), func(t *testing.T) {
+			testClosedAdmission(t, policy)
+		})
+	}
+}
+
+func testClosedAdmission(t *testing.T, policy admissionPolicy) {
+	t.Helper()
 	st := sqliteStorage(t)
-	seam := newStoreSeam()
+	seam := &cappedTestSeam{storeSeam: newStoreSeam(), count: 10_000}
 	api := st.api(seam)
+	api.policy = policy
 	ctx := tenantCtx(tenantA)
 	atCap := spec{maxDevices: 10_000}
 	overCap := spec{maxDevices: 10_001}
@@ -187,26 +192,100 @@ func TestStoredLargerVersionAcrossReaderGenerations(t *testing.T) {
 	require.Zero(t, reread(t, old, tenantA, different.Token).Epoch)
 	require.Equal(t, events, eventsOf(t, old, tenantA, different))
 	mustPublish(t, writer, tenantA, different)
+
+	suspended, err := writer.Suspend(ctx, in.Token, nil, person)
+	require.NoError(t, err)
+	before := eventsOf(t, writer, tenantA, suspended)
+	_, err = old.Resume(ctx, in.Token, person)
+	wantCode(t, err, CodeStoredSpecInvalid)
+	require.Equal(t, suspended, reread(t, writer, tenantA, in.Token))
+	require.Equal(t, before, eventsOf(t, writer, tenantA, in))
+	resumed, err := writer.Resume(ctx, in.Token, person)
+	require.NoError(t, err)
+	require.Equal(t, string(intent.LifecycleShadow), resumed.Lifecycle)
+	require.Equal(t, suspended.Epoch+1, resumed.Epoch)
 }
 
-func TestLargeCompletedWalksKeepAllMembers(t *testing.T) {
+func TestStoredIntentGrowthSeparatesDeclaredAndCompatibilityCeilings(t *testing.T) {
 	st := sqliteStorage(t)
 	fl := newFleet(lampsFrom(1, 3, "40")...)
-	r := newRig(t, st, fl, "large-members", spec{})
-	large := spec{maxDevices: 10_002}
-	require.NoError(t, st.raw("UPDATE intent_versions SET spec = ?, spec_digest = ? WHERE intent_id = ? AND version = 1",
-		string(doc(large)), digestOf(t, large), r.id))
+	r := newRig(t, st, fl, "growing-target", spec{})
+	require.Equal(t, intent.OutcomeRecorded, r.run().Outcome)
+	pages := fl.count(opPage)
 
 	fl.set(func(f *fleet) { f.lamps = lampsFrom(1, 10_001, "40") })
 	require.Equal(t, intent.OutcomeRecorded, r.run().Outcome)
+	p := r.plans()[1]
+	require.False(t, p.CeilingExceeded)
+	require.Zero(t, p.TargetCount)
+	require.Equal(t, TargetTooLarge, p.TargetRejectedCode)
+	require.Equal(t, pages, fl.count(opPage))
+
+	large := spec{maxDevices: 25_000}
+	require.NoError(t, st.raw("UPDATE intent_versions SET spec = ?, spec_digest = ? WHERE intent_id = ? AND version = 1",
+		string(doc(large)), digestOf(t, large), r.id))
+
+	fl.set(func(f *fleet) { f.lamps = lampsFrom(1, 25_001, "40") })
+	require.Equal(t, intent.OutcomeRecorded, r.run().Outcome)
+	p = r.plans()[2]
+	require.True(t, p.CeilingExceeded)
+	require.EqualValues(t, 25_001, p.TargetCount)
+	require.Empty(t, p.TargetRejectedCode)
+	require.Equal(t, pages, fl.count(opPage))
+
+	fl.set(func(f *fleet) { f.lamps = lampsFrom(1, intent.MaxCompatibleDevicesPerIntent+1, "40") })
+	require.Equal(t, intent.OutcomeRecorded, r.run().Outcome)
+	p = r.plans()[3]
+	require.False(t, p.CeilingExceeded)
+	require.Zero(t, p.TargetCount)
+	require.Equal(t, TargetTooLarge, p.TargetRejectedCode)
+	require.Equal(t, pages, fl.count(opPage))
+}
+
+func TestCandidateGroupUsesOnlyCurrentVersionsOfObservingIntentInTenant(t *testing.T) {
+	st := sqliteStorage(t)
+	api := st.api(newStoreSeam())
+	in := mustPublish(t, api, tenantA, create(t, api, tenantA, "suspended", spec{}))
+	_, err := api.Suspend(tenantCtx(tenantA), in.Token, nil, person)
+	require.NoError(t, err)
+	retired := mustPublish(t, api, tenantA, create(t, api, tenantA, "retired", spec{}))
+	_, err = api.Retire(tenantCtx(tenantA), retired.Token, person)
+	require.NoError(t, err)
+	moved := mustPublish(t, api, tenantA, create(t, api, tenantA, "moved", spec{}))
+	moved, err = api.ReplaceDraft(tenantCtx(tenantA), moved.Token, string(doc(spec{key: "other"})), moved.DraftDigest.String, person)
+	require.NoError(t, err)
+	mustPublish(t, api, tenantA, moved)
+	foreign := mustPublish(t, api, tenantB, create(t, api, tenantB, "other-tenant", spec{}))
+	// The version table has no foreign key. A version with another tenant's ID
+	// must never supply the spec of a header in this tenant.
+	require.NoError(t, st.raw("UPDATE intents SET tenant_id = ? WHERE id = ?", tenantA, foreign.ID))
+
+	s := parsed(t, spec{})
+	group, err := candidateGroup(api.RDB.DB(tenantCtx(tenantA)), tenantA, s.Point.ConfigKey, string(s.Class))
+	require.NoError(t, err)
+	require.Len(t, group, 1)
+	require.Equal(t, int64(in.ID), group[0].IntentID)
+	require.Equal(t, intent.LifecycleSuspended, group[0].Lifecycle)
+}
+
+func TestLargeCompletedWalksKeepAllMembers(t *testing.T) {
+	const count = intent.MaxCompatibleDevicesPerIntent
+	st := sqliteStorage(t)
+	fl := newFleet(lampsFrom(1, 3, "40")...)
+	r := newRig(t, st, fl, "large-members", spec{})
+	large := spec{maxDevices: count}
+	require.NoError(t, st.raw("UPDATE intent_versions SET spec = ?, spec_digest = ? WHERE intent_id = ? AND version = 1",
+		string(doc(large)), digestOf(t, large), r.id))
+
+	fl.set(func(f *fleet) { f.lamps = lampsFrom(1, count, "40") })
+	require.Equal(t, intent.OutcomeRecorded, r.run().Outcome)
 	previous, err := intent.DecodeMemberSet(r.runtime().LastMemberIds)
 	require.NoError(t, err)
-	require.Len(t, previous, 10_001)
-	require.Equal(t, int64(10_001), previous[10_000])
+	require.Len(t, previous, count)
+	require.Equal(t, int64(count), previous[count-1])
 
-	// Keep the entire first 10,000, replace the tail. Clipping to that prefix
-	// would lose both the joining and leaving members.
-	fl.set(func(f *fleet) { f.lamps[10_000] = lampsFrom(10_002, 1, "40")[0] })
+	// Keep the entire prefix and replace only the last member.
+	fl.set(func(f *fleet) { f.lamps[count-1] = lampsFrom(count+1, 1, "40")[0] })
 	require.Equal(t, intent.OutcomeRecorded, r.run().Outcome)
 	plans := r.plans()
 	require.Len(t, plans, 2)
@@ -214,6 +293,7 @@ func TestLargeCompletedWalksKeepAllMembers(t *testing.T) {
 	require.Equal(t, sql.NullInt32{Int32: 1, Valid: true}, plans[1].LeftCount)
 	current, err := intent.DecodeMemberSet(r.runtime().LastMemberIds)
 	require.NoError(t, err)
-	require.Len(t, current, 10_001)
-	require.Equal(t, int64(10_002), current[10_000])
+	require.Len(t, current, count)
+	require.Equal(t, previous[:count-1], current[:count-1])
+	require.Equal(t, int64(count+1), current[count-1])
 }

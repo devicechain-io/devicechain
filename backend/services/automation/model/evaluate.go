@@ -454,9 +454,13 @@ func (e *Evaluator) ask(ctx context.Context, c *Claim, in *evaluationInputs, d *
 
 	// 3. The digest, and from it whether anything a plan is a function of moved.
 	target := Target{GroupToken: spec.Target.GroupToken, Version: spec.Target.GroupVersion}
-	// The frozen spec supplies the durable ceiling for a larger intent. Legacy
-	// specs keep the legacy observation bound and its overflow semantics.
-	bound := max(intent.MaxDevicesPerIntent, spec.Ceiling.MaxDevices)
+	// Legacy specs keep the implicit observation bound so they can still query
+	// old pods. Larger specs can observe growth up to the compatibility bound
+	// and report the exact count when it exceeds their own ceiling.
+	bound := int64(intent.MaxDevicesPerIntent)
+	if spec.Ceiling.MaxDevices > bound {
+		bound = intent.MaxCompatibleDevicesPerIntent
+	}
 	da, err := callSeam(ctx, 0, func() (DigestAnswer, error) {
 		return digestAtBound(ctx, seam, target, spec.Point.ConfigKey, bound)
 	})
