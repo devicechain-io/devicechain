@@ -500,8 +500,8 @@ spec:
                       format: int32
                       type: integer
                     deployment:
-                      description: DeploymentRevision identifies a Deployment and the
-                        revision the operator observed.
+                      description: Deployment identifies the last observed revision
+                        of the area's Deployment.
                       properties:
                         generation:
                           format: int64
@@ -651,15 +651,15 @@ spec:
                         and target in an observed attempt.
                       properties:
                         deployment:
-                          description: DeploymentRevision identifies a Deployment and the
-                            revision the operator observed.
+                          description: DeploymentRevision identifies a Deployment
+                            and the revision the operator observed.
                           properties:
                             generation:
                               format: int64
                               type: integer
                             revision:
-                              description: Revision is the sequence reported by the Deployment
-                                controller.
+                              description: Revision is the sequence reported by the
+                                Deployment controller.
                               format: int64
                               type: integer
                             uid:
@@ -1219,8 +1219,8 @@ spec:
                       format: int32
                       type: integer
                     deployment:
-                      description: DeploymentRevision identifies a Deployment and the
-                        revision the operator observed.
+                      description: Deployment identifies the last observed revision
+                        of the area's Deployment.
                       properties:
                         generation:
                           format: int64
@@ -1370,15 +1370,15 @@ spec:
                         and target in an observed attempt.
                       properties:
                         deployment:
-                          description: DeploymentRevision identifies a Deployment and the
-                            revision the operator observed.
+                          description: DeploymentRevision identifies a Deployment
+                            and the revision the operator observed.
                           properties:
                             generation:
                               format: int64
                               type: integer
                             revision:
-                              description: Revision is the sequence reported by the Deployment
-                                controller.
+                              description: Revision is the sequence reported by the
+                                Deployment controller.
                               format: int64
                               type: integer
                             uid:
