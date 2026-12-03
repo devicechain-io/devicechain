@@ -86,7 +86,13 @@ func lifecycleCallbacks() core.LifecycleCallbacks {
 		Starter: core.LifecycleCallback{
 			// The watcher runs before anything serves, so the boundary is being re-checked from
 			// the first request on; the probe at initialization already decided whether to start.
-			Preprocess: func(context.Context) error { return Boundary.start() },
+			Preprocess: func(ctx context.Context) error {
+				if brokerOpenAtStart {
+					// The broker admitted an anonymous client: serve the refusal, build nothing.
+					return openBrokerRefusal.serve(ctx, Microservice)
+				}
+				return Boundary.start()
+			},
 			// The reconciler's passes begin once the managers have started, so the first pass
 			// finds the database serving.
 			Postprocess: func(ctx context.Context) error {
@@ -338,8 +344,11 @@ func afterMicroserviceInitialized(ctx context.Context) error {
 	}
 	if Boundary, err = newBoundary(ctx, Microservice, probe); err != nil {
 		if errors.Is(err, errBrokerOpenAtStart) {
-			// Refused, but only after the admission has been served for a scrape (boundary.go).
-			return openBrokerRefusal.refuse(ctx, Microservice)
+			// Refused, but only after the admission has been served for a scrape: the routes are
+			// registered here, once, and the start step serves them for the hold (boundary.go).
+			openBrokerRefusal.prepare(Microservice)
+			brokerOpenAtStart = true
+			return nil
 		}
 		return err
 	}

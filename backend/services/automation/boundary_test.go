@@ -219,7 +219,7 @@ func TestInitializationRefusesAnOpenBrokerBeforeBuildingAnything(t *testing.T) {
 	Microservice, Svc, Boundary = ms, nil, nil
 	shortRefusal(t, nil)
 
-	err := afterMicroserviceInitialized(context.Background())
+	err := initializeAndStart(t, context.Background())
 	require.ErrorIs(t, err, errBrokerOpenAtStart)
 	require.Nil(t, Svc, "a service was built on an open broker")
 	lines := fb.lines()
@@ -337,6 +337,18 @@ func TestTheLifecycleRunsTheWatcher(t *testing.T) {
 	require.False(t, b.Held(), "the Stopper stops the watcher")
 }
 
+// initializeAndStart runs the pod's initialization and then its start step, as the lifecycle does:
+// the open-broker refusal is decided by the first and served by the second (so its HTTP server is
+// built on the start path). It clears the decision when the test ends.
+func initializeAndStart(t *testing.T, ctx context.Context) error {
+	t.Helper()
+	t.Cleanup(func() { brokerOpenAtStart = false })
+	if err := afterMicroserviceInitialized(ctx); err != nil {
+		return err
+	}
+	return lifecycleCallbacks().Starter.Preprocess(ctx)
+}
+
 // shortRefusal makes the pod's refusal serve on a port the operating system picks, for a hold a
 // test can spend, telling serving (when set) where it is.
 func shortRefusal(t *testing.T, serving func(addr string)) {
@@ -368,7 +380,7 @@ func TestAnOpenBrokerAtStartIsScrapeableBeforeTheAreaExits(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	refused := make(chan error, 1)
-	go func() { refused <- afterMicroserviceInitialized(ctx) }()
+	go func() { refused <- initializeAndStart(t, ctx) }()
 
 	var ops string
 	select {
