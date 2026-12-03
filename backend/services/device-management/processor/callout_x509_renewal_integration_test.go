@@ -98,6 +98,10 @@ func TestX509RenewalPostgresBrokerRefusesGrantAcrossWithdrawal(t *testing.T) {
 			case <-time.After(6 * time.Second):
 				t.Fatal("the broker did not finish processing the connect")
 			}
+			// The refusal is counted after the broker has dropped the connection (a withdrawal kicks
+			// the pending session first), so the counter settles a moment after the CONNECT error.
+			require.Eventually(t, func() bool { return r.count(x509ResultRevoked) == before[x509ResultRevoked]+1 },
+				3*time.Second, 10*time.Millisecond)
 			r.moved(before, x509ResultRevoked)
 		})
 	}

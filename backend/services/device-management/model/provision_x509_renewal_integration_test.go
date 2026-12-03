@@ -25,7 +25,7 @@ func TestX509RenewalPostgresSerializesTwoCandidates(t *testing.T) {
 		enabled := true
 		r.X509RenewalEnabled = &enabled
 	})
-	first := f.ca.leaf(t, "renew-postgres")
+	first := newPki(t, f.ca, pkiOpts{cn: "renew-postgres", notAfter: time.Now().Add(time.Hour)})
 	_, err := f.registerLeaf(first)
 	require.NoError(t, err)
 	older := reissueLeaf(t, f.ca, first, first.cert.Subject.CommonName)
@@ -124,7 +124,7 @@ func TestX509RenewalPostgresMigrationReplayAndLegacyWrites(t *testing.T) {
 func TestX509RenewalPostgresWithdrawalIsTenantLocal(t *testing.T) {
 	enabled := true
 	f := newPgCertFixture(t, func(r *ProvisioningProfileCreateRequest) { r.X509RenewalEnabled = &enabled })
-	first := f.ca.leaf(t, "shared-common-name")
+	first := newPki(t, f.ca, pkiOpts{cn: "shared-common-name", notAfter: time.Now().Add(time.Hour)})
 	_, err := f.registerLeaf(first)
 	require.NoError(t, err)
 	next := reissueLeaf(t, f.ca, first, first.cert.Subject.CommonName)
