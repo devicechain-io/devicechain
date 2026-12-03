@@ -744,6 +744,8 @@ selftest_file() {
   [[ "$(head -c 19 "$self")" == '#!/usr/bin/env bash' ]] || fail "selftest: $self has no working shebang"
 }
 
+# The stubs below replace k, login and gql for admin_login, which calls them.
+# shellcheck disable=SC2329
 selftest_admin_login() (
   local namespace=fixture instance=fixture um=https://fixture admin_token="" want=fresh requests=0
   k() { printf '%s' c2VsZnRlc3Q=; }
