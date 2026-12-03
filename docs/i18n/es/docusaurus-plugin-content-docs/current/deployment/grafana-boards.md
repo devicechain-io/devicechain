@@ -344,6 +344,7 @@ debajo.** Es el único panel que trata de los procesos y no del flujo de mensaje
 | Tenant deletion | La misma vista de eliminación que en Persistence, desde el lado de la plataforma. |
 | Limits and safety gates | Compuertas de seguridad desactivadas, tenants medidos con el valor por defecto de la plataforma, asignación compartida en uso, acciones salientes descartadas, y los techos alcanzados por el tráfico de dispositivos y por las llamadas salientes. |
 | AI inference | Llamadas de inferencia por resultado y tokens de modelo usados. |
+| Database pools | Conexiones en uso frente al límite de cada grupo, saturación del grupo, con qué frecuencia y durante cuánto tiempo esperan los llamantes una conexión, y conexiones cerradas al alcanzar su vida máxima, por servicio y grupo. |
 
 Alertas que lo respaldan: [`InstanceContainerRestarted`](./observability.md#container-restarts),
 las alertas `Sso*` y de almacén de credenciales, `TenantPurge*`,

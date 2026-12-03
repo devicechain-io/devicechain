@@ -8,6 +8,8 @@ title: Running the automation area
 
 Every count the area serves is a count of the **desired record**: the configuration DeviceChain holds for each device, not what the device has reported. A count of zero means no record differs from the intent. It does not show that any device applied anything.
 
+`automationInfo.limits.maxDevicesPerIntent` reports the admission ceiling. v1.12 keeps it at 10,000 devices per intent throughout the rollout and after it completes. A later release can raise the ceiling after all automation and device-management pods can read larger intents.
+
 ## What the area does in this release {#what-it-does}
 
 - It stores intents, their draft specs and their published versions, and checks an intent against device-management when it is published.

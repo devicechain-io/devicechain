@@ -547,8 +547,11 @@ type InstanceStatus struct {
 	// +optional
 	Version *ObservedVersion `json:"version,omitempty"`
 
-	// Areas is one entry per functional-area workload found in the instance's
-	// namespace, sorted by name.
+	// LastUpgrade records the most recent observed version transition.
+	// +optional
+	LastUpgrade *ObservedUpgrade `json:"lastUpgrade,omitempty"`
+
+	// Areas includes every known functional area, sorted by name.
 	//
 	// +optional
 	// +listType=map
@@ -563,16 +566,56 @@ type ObservedVersion struct {
 	// +optional
 	Requested string `json:"requested,omitempty"`
 
-	// Running is the image tag the workloads run: the tag when every area with at
-	// least one desired replica runs the same one, "mixed" when they differ
-	// (mid-rollout, or an area pinned to its own image), and empty when it cannot
-	// be derived (no workloads, or images referenced by digest alone).
+	// Running is the tag observed in running main containers, "mixed" when
+	// multiple tags are observed, and empty when the version cannot be determined.
 	//
 	// "mixed" is RESERVED: it is never a release tag, and no release will be
 	// published under it. A reader must treat it as "more than one version".
 	//
 	// +optional
 	Running string `json:"running,omitempty"`
+
+	// RunningVersions lists distinct observed tags in lexical order.
+	// +optional
+	RunningVersions []string `json:"runningVersions,omitempty"`
+}
+
+// ObservedUpgrade records a version rollout and the times the operator observed it.
+type ObservedUpgrade struct {
+	// +optional
+	From string `json:"from,omitempty"`
+	// +optional
+	To string `json:"to,omitempty"`
+	// +optional
+	StartedAt *metav1.Time `json:"startedAt,omitempty"`
+	// +optional
+	CompletedAt *metav1.Time `json:"completedAt,omitempty"`
+	// +optional
+	// +kubebuilder:validation:Enum=InProgress;Succeeded;Failed
+	Result string `json:"result,omitempty"`
+
+	// Participants records the Deployment revisions that make up the attempt.
+	// +optional
+	// +listType=map
+	// +listMapKey=name
+	Participants []UpgradeParticipant `json:"participants,omitempty"`
+}
+
+// UpgradeParticipant identifies an area's source and target in an observed attempt.
+type UpgradeParticipant struct {
+	Name       string             `json:"name"`
+	From       string             `json:"from"`
+	To         string             `json:"to"`
+	Deployment DeploymentRevision `json:"deployment"`
+}
+
+// DeploymentRevision identifies a Deployment and the revision the operator observed.
+type DeploymentRevision struct {
+	UID        string `json:"uid"`
+	Generation int64  `json:"generation"`
+	// Revision is the sequence reported by the Deployment controller.
+	// +optional
+	Revision int64 `json:"revision,omitempty"`
 }
 
 // VersionMixed is the value of ObservedVersion.Running when areas run different tags.
@@ -584,6 +627,16 @@ type AreaStatus struct {
 	//
 	// +kubebuilder:validation:MinLength=1
 	Name string `json:"name"`
+
+	// Enabled reflects the Instance profile and extra functional areas.
+	// +optional
+	Enabled *bool `json:"enabled,omitempty"`
+	// Present reports whether the Deployment exists.
+	// +optional
+	Present *bool `json:"present,omitempty"`
+	// Ready reports whether the Deployment wants replicas and all are ready.
+	// +optional
+	Ready *bool `json:"ready,omitempty"`
 
 	// DesiredReplicas is the Deployment's spec.replicas.
 	DesiredReplicas int32 `json:"desiredReplicas"`
@@ -606,6 +659,14 @@ type AreaStatus struct {
 	//
 	// +optional
 	Image string `json:"image,omitempty"`
+
+	// Deployment identifies the last observed revision of the area's Deployment.
+	// +optional
+	Deployment *DeploymentRevision `json:"deployment,omitempty"`
+
+	// RunningVersion is the tag observed in the area's running main containers.
+	// +optional
+	RunningVersion string `json:"runningVersion,omitempty"`
 }
 
 // The condition types the operator writes. These names are API.
@@ -641,11 +702,23 @@ const (
 	// told if it stopped, and an instance reported unready for want of a webhook would
 	// train readers to ignore Ready. It is a warning that stays until it is fixed.
 	ConditionAlertsRouted = "AlertsRouted"
+
+	ConditionProgressing       = "Progressing"
+	ConditionDegraded          = "Degraded"
+	ConditionUpgradeInProgress = "UpgradeInProgress"
 )
 
 // The reasons the operator writes. These names are API: adding one is minor,
 // renaming one or changing what it means is breaking.
 const (
+	ReasonRolloutIdle           = "RolloutIdle"
+	ReasonAreaMissing           = "AreaMissing"
+	ReasonNoDegradationObserved = "NoDegradationObserved"
+	ReasonNoUpgradeObserved     = "NoUpgradeObserved"
+	ReasonUpgradeObserved       = "UpgradeObserved"
+	ReasonUpgradeSucceeded      = "UpgradeSucceeded"
+	ReasonUpgradeFailed         = "UpgradeFailed"
+
 	// ReasonReady is Ready=True.
 	ReasonReady = "Ready"
 	// ReasonAllAreasAvailable is WorkloadsAvailable=True.
@@ -726,6 +799,7 @@ const (
 // doing.
 //+kubebuilder:printcolumn:name="Ready",type=string,JSONPath=`.status.conditions[?(@.type=="Ready")].status`
 //+kubebuilder:printcolumn:name="Running",type=string,JSONPath=`.status.version.running`
+//+kubebuilder:printcolumn:name="Progressing",type=string,JSONPath=`.status.conditions[?(@.type=="Progressing")].status`
 //
 // 🔴 THE BACKSLASHES ARE REQUIRED AND MUST NOT BE TIDIED AWAY, AND THE TIDY VERSION
 // FAILS SILENTLY. The API server evaluates this path itself — apiextensions-apiserver's

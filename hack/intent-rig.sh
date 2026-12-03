@@ -828,6 +828,39 @@ selftest_file() {
   [[ "$(head -c 19 "$self")" == '#!/usr/bin/env bash' ]] || fail "selftest: $self has no working shebang"
 }
 
+# The stubs below replace k, login and gql for admin_login, which calls them.
+# shellcheck disable=SC2329
+selftest_admin_login() (
+  local namespace=fixture instance=fixture um=https://fixture admin_token="" want=fresh requests=0
+  k() { printf '%s' c2VsZnRlc3Q=; }
+  login() { printf '%s' "$want"; }
+  gql() {
+    requests=$((requests + 1))
+    [[ "$1" == "$um/admin/graphql" && "$2" == "$want" ]] || {
+      printf 'HTTP 401 authentication required\n' >&2
+      return 1
+    }
+    printf '{}\n'
+  }
+
+  admin_login
+  [[ "$admin_token" == fresh ]] || fail "selftest: admin login did not populate the cache"
+  want=unexpected
+  admin_login
+  [[ "$admin_token" == fresh ]] || fail "selftest: admin login discarded a fresh token"
+
+  SECONDS=$((SECONDS + 901))
+  want=renewed
+  [[ "$(adm '{tenantTiers{token}}')" == '{}' ]] || fail "selftest: adm sent an expired admin token"
+  # The query ran in a subshell, so the parent still holds the expired token.
+  adm_idem 'mutation{createTenant{token}}' || fail "selftest: adm_idem sent an expired admin token"
+  [[ "$admin_token" == renewed ]] || fail "selftest: adm_idem did not update the admin token cache"
+
+  want=refused
+  if adm '{tenantTiers{token}}' >/dev/null 2>&1; then fail "selftest: adm accepted a 401"; fi
+  [[ "$requests" == 1 ]] || fail "selftest: adm retried a 401"
+)
+
 cmd_selftest() {
   say "selftest: every judge is fed recorded good and bad evidence; no cluster is touched"
   selftest_judges
@@ -836,6 +869,7 @@ cmd_selftest() {
   selftest_actions
   selftest_tables
   selftest_file
+  selftest_admin_login
   # The shared repair judgements (hack/lib/area-rig.sh): each recorded defect red on exactly its own id. Called
   # directly, never inside $(...), where its fail would end only the subshell.
   area_repair_selftest

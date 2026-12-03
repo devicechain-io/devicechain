@@ -55,7 +55,8 @@ func (c *sessionClient) StepUp(ctx context.Context) error {
 	return nil
 }
 
-func (c *sessionClient) ServesBulkChanges(ctx context.Context, endpoint string) (bool, error) {
+// ServesType reports whether the schema this endpoint serves now declares the named type.
+func (c *sessionClient) ServesType(ctx context.Context, endpoint, typeName string) (bool, error) {
 	request, err := http.NewRequestWithContext(ctx, http.MethodOptions, endpoint, nil)
 	if err != nil {
 		return false, err
@@ -94,5 +95,5 @@ func (c *sessionClient) ServesBulkChanges(ctx context.Context, endpoint string) 
 	if err != nil {
 		return false, err
 	}
-	return schema.AST().Types["BulkChange"] != nil, nil
+	return schema.AST().Types[typeName] != nil, nil
 }

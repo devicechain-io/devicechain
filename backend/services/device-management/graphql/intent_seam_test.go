@@ -61,9 +61,10 @@ func TestTheSeamAnswersOnlyTheAutomationService(t *testing.T) {
 		calls := map[string]func() error{
 			"configurationKeyStateDigest": func() error {
 				_, err := r.ConfigurationKeyStateDigest(ctx, struct {
-					Target IntentSeamTargetInput
-					Key    string
-				}{IntentSeamTargetInput{"g", 1}, "dim"})
+					Target           IntentSeamTargetInput
+					Key              string
+					ObservationBound *int32
+				}{IntentSeamTargetInput{"g", 1}, "dim", nil})
 				return err
 			},
 			"configurationKeyState": func() error {

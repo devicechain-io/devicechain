@@ -20,7 +20,7 @@ import (
 )
 
 func TestBulkChangeCommandsArePreviewAndNeverLegacy(t *testing.T) {
-	for _, name := range []string{"plan", "create", "start", "status", "lines", "pause", "resume", "abort", "reverse", "resolve"} {
+	for _, name := range []string{"plan", "create", "start", "status", "lines", "pause", "resume", "abort", "reverse", "resolve", "state"} {
 		c, rest, err := rootCmd.Find([]string{"bulk-change", name})
 		if err != nil || len(rest) != 0 || c.Name() != name {
 			t.Errorf("bulk-change %s missing: %v %v", name, rest, err)
