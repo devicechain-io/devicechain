@@ -62,7 +62,7 @@ func TestTickIndexedDiscoveryAndLegacyLifecycleWrite(t *testing.T) {
 		require.NoError(t, tx.Exec("SET LOCAL enable_seqscan = off").Error)
 		var plan []string
 		now := time.Now()
-		require.NoError(t, tx.Raw("EXPLAIN "+dueSampleSQL+" SELECT * FROM sample", now, 80, now, 80).Scan(&plan).Error)
+		require.NoError(t, tx.Raw("EXPLAIN "+dueSampleSQL+" SELECT * FROM sample", now, reconciledLifecycles(), 80, now, reconciledLifecycles(), 80).Scan(&plan).Error)
 		require.Contains(t, fmt.Sprint(plan), "idx_intent_epoch_due")
 		require.Contains(t, fmt.Sprint(plan), "idx_intent_runtime_queue")
 		return nil

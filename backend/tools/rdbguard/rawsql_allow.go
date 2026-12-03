@@ -184,6 +184,46 @@ var rawSQLAllowList = []siteEntry{
 			"it is typed gorm under that tenant's own context with tenant_id in its predicate",
 	},
 
+	{
+		Path: "backend/services/automation/model/api_tick.go", Func: "Api.indexedTickCandidates", Count: 2,
+		Why: "the Postgres arm of the reconciler's cross-tenant candidate read (see intentTickCandidates), " +
+			"under the same system context declared in core/test/systemcontext_repo_test.go: a due-index " +
+			"sample over intent_runtime and intents (the runtime row's intent is looked up by id AND " +
+			"tenant_id) that gorm cannot express, once to count the backlog and once to rank for tenant " +
+			"fairness. Both select only counts and (tenant_id, intent_id) hints and write nothing; every " +
+			"acquire after it re-checks under that tenant's own context",
+	},
+	{
+		Path: "backend/services/automation/model/api_tick.go", Func: "Api.AcquireIntent", Count: 1,
+		Why: "clears intents.epoch_due_at for the one intent being claimed, inside the claim transaction " +
+			"under the tenant's own context: the statement binds tenant_id and the intent id explicitly, " +
+			"and is Postgres-only because the column's due index exists only there",
+	},
+	{
+		Path: "backend/services/automation/model/prune.go", Func: "schedulePrune", Count: 1,
+		Why: "queues one intent for pruning inside a transaction under the tenant's own context: the " +
+			"INSERT binds tenant_id, and its conflict update is guarded by the stored tenant_id equalling " +
+			"the inserted one, so one tenant can never move another's queue row",
+	},
+	{
+		Path: "backend/services/automation/model/prune.go", Func: "Api.PruneIntentPlans", Count: 1,
+		Why: "reschedules the one intent's prune queue row after a batch, inside the tenant's own " +
+			"transaction: the UPDATE binds both tenant_id and intent_id",
+	},
+	{
+		Path: "backend/services/automation/model/prune.go", Func: "pruneEvaluationJournal", Count: 1,
+		Why: "records the journal's new coverage floor on the one intent's prune queue row, inside the " +
+			"tenant's own transaction: the UPDATE binds both tenant_id and intent_id",
+	},
+	{
+		Path: "backend/services/automation/model/api_shadow_report.go", Func: "Api.readShadowReport", Count: 2,
+		Why: "the shadow report's two bounded reads of the intent's lifecycle and evaluation journals, under " +
+			"the tenant's own context. The SQL is assembled by reportEventsSQL from constant fragments only " +
+			"(the two table names are literals, the predicate and order are literals at the two call " +
+			"sites) and every table's branch carries tenant_id = ? AND intent_id = ? bound to the " +
+			"caller's tenant and the intent just read under it, which is why the guard cannot read it statically",
+	},
+
 	// --- tenant-write ---
 	{
 		Path: "backend/core/rdb/insert_columns.go", Func: "ColumnTable.exec", Count: 2,

@@ -67,9 +67,11 @@ Intent evaluations are failing more often than they complete
 
 ### IntentReconcilerBacklogged {#intentreconcilerbacklogged}
 
-**严重性：** `warning` · **规则组：** `devicechain.automation`
+**严重程度:** `warning` · **规则组:** `devicechain.automation`
 
-有意图已逾期五分钟以上，且待评估队列已持续积压十分钟。对比 `devicechain_automation_intent_oldest_due_seconds` 和 `devicechain_automation_intent_due_backlog`。积压指标对到期待评估的意图进行有限采样。检查自动化工作进程是否繁忙，以及设备管理服务的观测请求是否缓慢。
+Due intent evaluations are falling behind
+
+**含义与处理方式.** An intent has been due for more than five minutes and the backlog has persisted for ten minutes. Check automation worker saturation and the latency of device-management observation calls.
 
 ### IntentReconcilerBoundaryNotHeld {#intentreconcilerboundarynotheld}
 

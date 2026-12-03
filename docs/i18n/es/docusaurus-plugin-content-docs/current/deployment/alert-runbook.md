@@ -69,7 +69,9 @@ Intent evaluations are failing more often than they complete
 
 **Gravedad:** `warning` · **Grupo de reglas:** `devicechain.automation`
 
-Una intención lleva más de cinco minutos pendiente de evaluación y la cola acumula trabajo desde hace diez minutos. Compara `devicechain_automation_intent_oldest_due_seconds` con `devicechain_automation_intent_due_backlog`. El indicador de la cola toma una muestra de tamaño limitado de las intenciones pendientes. Comprueba si los procesos de automatización están ocupados y si las observaciones de gestión de dispositivos tardan en responder.
+Due intent evaluations are falling behind
+
+**Qué significa y qué hacer.** An intent has been due for more than five minutes and the backlog has persisted for ten minutes. Check automation worker saturation and the latency of device-management observation calls.
 
 ### IntentReconcilerBoundaryNotHeld {#intentreconcilerboundarynotheld}
 

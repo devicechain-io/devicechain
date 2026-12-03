@@ -27,7 +27,7 @@ func stopPruner(t *testing.T, p *intentPruner) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	require.NoError(t, p.stop(ctx))
+	require.NoError(t, p.Stop(ctx))
 	require.NoError(t, p.terminate(ctx))
 }
 
@@ -77,7 +77,7 @@ func TestThePlanPruneRunsOnThePod(t *testing.T) {
 	}
 	require.Equal(t, ids, planIDs(t, rig), "premise: nothing is deleted before the task starts")
 
-	require.NoError(t, p.start(context.Background()))
+	require.NoError(t, p.Start(context.Background()))
 	t.Cleanup(func() { stopPruner(t, p) })
 	require.Eventually(t, func() bool {
 		v, _ := series(t, rig.reg, "devicechain_automation_intent_plans_pruned_total", nil)
@@ -99,7 +99,7 @@ func TestThePodsPlanPruneRunsAtTheBuildsInterval(t *testing.T) {
 	rig := newReconcilerRig(t)
 	p, err := newIntentPruner(rig.ms, rig.store)
 	require.NoError(t, err)
-	require.NoError(t, p.start(context.Background()))
+	require.NoError(t, p.Start(context.Background()))
 	t.Cleanup(func() { stopPruner(t, p) })
 	interval, ok := series(t, rig.reg, "devicechain_automation_intent_plan_prune_pass_interval_seconds", nil)
 	require.True(t, ok)

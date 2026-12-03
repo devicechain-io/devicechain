@@ -224,16 +224,16 @@ func buildIntentReconciler(ms *core.Microservice, store *model.Api, device *svcc
 // would serve intents and never evaluate one, which nothing else would show.
 var errNoReconciler = errors.New("automation: the intent reconciler was not built; the area does not serve without it")
 
-// start begins the passes. It runs after the managers have started, so the first pass finds the
+// Start begins the passes. It runs after the managers have started, so the first pass finds the
 // database serving. A nil reconciler is an error, never a pod that serves without evaluating.
-func (r *intentReconciler) start(ctx context.Context) error {
+func (r *intentReconciler) Start(ctx context.Context) error {
 	if r == nil {
 		return errNoReconciler
 	}
 	return r.task.Start(ctx)
 }
 
-// stop ends the passes and then waits for the evaluations they started.
+// Stop ends the passes and then waits for the evaluations they started.
 //
 // 🔴 IN THAT ORDER, AND BEFORE THE MANAGERS STOP. Stopping the task cancels the context every
 // evaluation runs under, so each abandons its work and writes nothing; Wait then returns once the
@@ -242,7 +242,7 @@ func (r *intentReconciler) start(ctx context.Context) error {
 // teardown budget): an evaluation that does not return is reported, not waited on forever.
 //
 // Stopping a nil reconciler is a no-op.
-func (r *intentReconciler) stop(ctx context.Context) error {
+func (r *intentReconciler) Stop(ctx context.Context) error {
 	if r == nil {
 		return nil
 	}
