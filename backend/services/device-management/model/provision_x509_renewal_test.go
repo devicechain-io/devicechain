@@ -11,9 +11,14 @@ import (
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/core"
+	dcgraphql "github.com/devicechain-io/dc-microservice/graphql"
+	"github.com/devicechain-io/dc-microservice/messaging"
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/devicechain-io/dc-microservice/x509trust"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 func reissueLeaf(t *testing.T, ca, old *pkiNode, cn string) *pkiNode {
@@ -30,16 +35,20 @@ func reissueLeaf(t *testing.T, ca, old *pkiNode, cn string) *pkiNode {
 	return &pkiNode{cert: cert, key: old.key}
 }
 
-func newRenewalFixture(t *testing.T, retire bool, grace int32) (*jitFixture, *pkiNode) {
+func renewalProfileFixture(t *testing.T, retire bool, grace int32) *jitFixture {
 	t.Helper()
 	enabled := true
-	f := newJitFixture(t, ProvisionAllowNew, func(r *ProvisioningProfileCreateRequest) {
+	return newJitFixture(t, ProvisionAllowNew, func(r *ProvisioningProfileCreateRequest) {
 		r.X509RenewalEnabled = &enabled
 		r.X509RenewalGraceSeconds = &grace
 		r.X509RetireOnFirstUse = &retire
 		r.MaxDevices = i32p(1)
 	})
-	require.NoError(t, f.api.RDB.Database.AutoMigrate(&DeviceCertificateRenewal{}))
+}
+
+func newRenewalFixture(t *testing.T, retire bool, grace int32) (*jitFixture, *pkiNode) {
+	t.Helper()
+	f := renewalProfileFixture(t, retire, grace)
 	first := newPki(t, f.ca, pkiOpts{cn: "renewing-device", notAfter: time.Now().Add(time.Hour)})
 	_, err := f.register509("pp-x", f.registration(first))
 	require.NoError(t, err)
@@ -145,7 +154,8 @@ func TestX509RenewalRetiresOnlyAfterGrant(t *testing.T) {
 		}
 		t.Run(name, func(t *testing.T) {
 			f, first := newRenewalFixture(t, retire, 0)
-			f.api.SessionKicker = &recordingKicker{}
+			kicker := &recordingKicker{}
+			f.api.SessionKicker = kicker
 			next := f.registration(reissueLeaf(t, f.ca, first, "renewing-device"))
 			_, err := f.register509("pp-x", next)
 			require.NoError(t, err)
@@ -173,10 +183,13 @@ func TestX509RenewalRetiresOnlyAfterGrant(t *testing.T) {
 			require.WithinDuration(t, now, history[0].FirstUsedAt.Time, time.Millisecond)
 			require.Equal(t, retire, history[0].RetiredAt.Valid)
 			var queued int64
-			require.NoError(t, f.api.RDB.DB(f.ctx).Model(&PendingRevocationKick{}).
+			require.NoError(t, f.api.RDB.DB(f.ctx).Model(&PendingCertificateRetirementKick{}).
 				Where("tenant_id = ? AND device_token = ?", found.Device.TenantId, found.Device.Token).Count(&queued).Error)
 			if retire {
 				require.EqualValues(t, 1, queued, "early retirement queues a device session sweep")
+				_, err := f.api.DrainSessionKicks(f.ctx, 10)
+				require.NoError(t, err)
+				require.Equal(t, []kickCall{{found.Device.TenantId, messaging.SessionKickCertificateRetired, []string{found.Device.Token}}}, kicker.calls)
 			} else {
 				require.Zero(t, queued)
 			}
@@ -232,6 +245,8 @@ func TestX509RenewalRefusesGrantIfReplacementWasRevokedAfterPinning(t *testing.T
 
 func TestX509RenewalReclaimsExpiredOverlapAndKeepsHistory(t *testing.T) {
 	f, first := newRenewalFixture(t, false, 0)
+	kicker := &recordingKicker{}
+	f.api.SessionKicker = kicker
 	second := reissueLeaf(t, f.ca, first, "renewing-device")
 	reg := f.registration(second)
 	_, err := f.register509("pp-x", reg)
@@ -251,6 +266,19 @@ func TestX509RenewalReclaimsExpiredOverlapAndKeepsHistory(t *testing.T) {
 	require.Len(t, history, 2)
 	require.Equal(t, third.Verified.Fingerprint, history[0].ReplacementFingerprint)
 	require.Equal(t, x509trust.Fingerprint(first.cert), history[1].PredecessorFingerprint)
+	require.True(t, history[1].RetiredAt.Valid)
+	var retirements int64
+	require.NoError(t, f.api.RDB.DB(f.ctx).Model(&rdb.AuditEvent{}).
+		Where("category = ? AND operation = ? AND entity_label = ?", rdb.AuditCategoryAuth, "device.certificate.retired", found.Device.Token).
+		Count(&retirements).Error)
+	require.EqualValues(t, 1, retirements)
+	_, err = f.api.DrainSessionKicks(f.ctx, 10)
+	require.NoError(t, err)
+	require.Equal(t, []kickCall{{found.Device.TenantId, messaging.SessionKickCertificateRetired, []string{found.Device.Token}}}, kicker.calls)
+	var owed int64
+	require.NoError(t, f.api.RDB.DB(f.ctx).Model(&PendingCertificateRetirementKick{}).
+		Where("tenant_id = ?", found.Device.TenantId).Count(&owed).Error)
+	require.Zero(t, owed, "an expired predecessor cannot race a second grant")
 }
 
 func TestX509RenewalRespectsCredentialCeiling(t *testing.T) {
@@ -261,4 +289,294 @@ func TestX509RenewalRespectsCredentialCeiling(t *testing.T) {
 		require.NoError(t, err)
 	}
 	f.refused509(ErrProvisioningLimitExceeded, "pp-x", f.registration(reissueLeaf(t, f.ca, first, "renewing-device")))
+}
+
+func stageRenewal(t *testing.T, f *jitFixture, first *pkiNode) (*X509Registration, *X509Connect) {
+	t.Helper()
+	next := f.registration(reissueLeaf(t, f.ca, first, first.cert.Subject.CommonName))
+	_, err := f.register509("pp-x", next)
+	require.NoError(t, err)
+	found, err := f.api.ResolveX509Connect(f.ctx, next.Verified.Fingerprint, time.Now())
+	require.NoError(t, err)
+	return next, found
+}
+
+func TestCompleteX509RenewalRechecksPredecessor(t *testing.T) {
+	for _, failure := range []string{"disabled", "revocation path missing"} {
+		t.Run(failure, func(t *testing.T) {
+			f, first := newRenewalFixture(t, false, 0)
+			next, found := stageRenewal(t, f, first)
+			pin := x509trust.Fingerprint(first.cert)
+			if failure == "disabled" {
+				f.sql("UPDATE device_credentials SET enabled = ? WHERE credential_id = ?", false, pin)
+			} else {
+				f.sql("DELETE FROM device_credential_chain_links WHERE fingerprint = ?", pin)
+			}
+			require.ErrorIs(t, f.api.CompleteX509Renewal(f.ctx, found, next.Verified, time.Now()), ErrCredentialRevoked)
+			_, err := f.api.ResolveX509Connect(f.ctx, next.Verified.Fingerprint, time.Now())
+			require.ErrorIs(t, err, ErrCredentialRevoked, "the refusal persists the replacement disable")
+			history, err := f.api.DeviceCertificateRenewals(f.ctx, found.Device.Token, nil, 10)
+			require.NoError(t, err)
+			require.Len(t, history, 1)
+			require.False(t, history[0].FirstUsedAt.Valid)
+		})
+	}
+}
+
+func TestX509RenewalSupersedesUnusedReplacement(t *testing.T) {
+	f, first := newRenewalFixture(t, false, 0)
+	next, found := stageRenewal(t, f, first)
+	newer := f.registration(reissueLeaf(t, f.ca, reissueLeaf(t, f.ca, first, first.cert.Subject.CommonName), first.cert.Subject.CommonName))
+	result, err := f.register509("pp-x", newer)
+	require.NoError(t, err)
+	require.Equal(t, ProvisionRenewed, result.Outcome)
+	_, err = f.api.ResolveX509Connect(f.ctx, next.Verified.Fingerprint, time.Now())
+	require.ErrorIs(t, err, ErrCredentialNotResolved)
+	history, err := f.api.DeviceCertificateRenewals(f.ctx, found.Device.Token, nil, 10)
+	require.NoError(t, err)
+	require.Len(t, history, 2)
+	require.Equal(t, history[1].PredecessorFingerprint, history[0].PredecessorFingerprint)
+	require.False(t, history[1].FirstUsedAt.Valid)
+	require.True(t, history[1].SupersededAt.Valid)
+	require.Len(t, f.credentialsOf(found.Device.Token), 2)
+}
+
+func TestX509RenewalRequiresDerivedDeviceToken(t *testing.T) {
+	f, first := newRenewalFixture(t, false, 0)
+	f.sql("UPDATE devices SET token = ? WHERE external_id = ?", "operator-token", first.cert.Subject.CommonName)
+	f.refused509(ErrProvisioningAlreadyProvisioned, "pp-x", f.registration(reissueLeaf(t, f.ca, first, first.cert.Subject.CommonName)))
+}
+
+func TestX509RenewalWithdrawsSuccessors(t *testing.T) {
+	for _, action := range []string{"fingerprint", "CRL", "disable"} {
+		for _, used := range []bool{false, true} {
+			name := "pending"
+			if used {
+				name = "used"
+			}
+			t.Run(action+"/"+name, func(t *testing.T) {
+				f, first := newRenewalFixture(t, false, 0)
+				next, found := stageRenewal(t, f, first)
+				if used {
+					require.NoError(t, f.api.CompleteX509Renewal(f.ctx, found, next.Verified, time.Now()))
+				}
+				pin := x509trust.Fingerprint(first.cert)
+				switch action {
+				case "fingerprint":
+					_, err := f.api.RevokeDeviceCertificate(f.ctx, &DeviceCertificateRevokeRequest{AnchorToken: "maker", FingerprintSha256: &pin})
+					require.NoError(t, err)
+				case "CRL":
+					crl := f.ca.crl(t, crlSpec{number: big.NewInt(1), revoked: revokedSerials(first.cert.SerialNumber)})
+					_, err := f.api.PutDeviceRevocationList(f.ctx, &RevocationListPutRequest{AnchorToken: "maker", Crl: crl})
+					require.NoError(t, err)
+				case "disable":
+					history, err := f.api.DeviceCertificateRenewals(f.ctx, found.Device.Token, nil, 10)
+					require.NoError(t, err)
+					require.Len(t, history, 1)
+					_, err = f.api.UpdateDeviceCredential(f.ctx, history[0].PredecessorToken,
+						&DeviceCredentialUpdateRequest{Enabled: dcgraphql.OptionalBoolOf(false)})
+					require.NoError(t, err)
+				}
+				_, err := f.api.ResolveX509Connect(f.ctx, next.Verified.Fingerprint, time.Now())
+				require.ErrorIs(t, err, ErrCredentialRevoked)
+			})
+		}
+	}
+}
+
+func TestX509RenewalCRLRevocationSticksThroughGrace(t *testing.T) {
+	for _, pinBeforeCRL := range []bool{true, false} {
+		name := "pin after CRL replacement"
+		if pinBeforeCRL {
+			name = "pin before CRL upload"
+		}
+		t.Run(name, func(t *testing.T) {
+			f := renewalProfileFixture(t, false, 600)
+			first := newPki(t, f.ca, pkiOpts{cn: "renewing-device", notAfter: time.Now().Add(time.Hour)})
+			if pinBeforeCRL {
+				_, err := f.register509("pp-x", f.registration(first))
+				require.NoError(t, err)
+			}
+			for _, spec := range []crlSpec{
+				{number: big.NewInt(1), revoked: revokedSerials(first.cert.SerialNumber)},
+				{number: big.NewInt(2)},
+			} {
+				_, err := f.api.PutDeviceRevocationList(f.ctx, &RevocationListPutRequest{AnchorToken: "maker", Crl: f.ca.crl(t, spec)})
+				require.NoError(t, err)
+			}
+			if !pinBeforeCRL {
+				_, err := f.register509("pp-x", f.registration(first))
+				require.NoError(t, err)
+			}
+			pin := x509trust.Fingerprint(first.cert)
+			f.sql("UPDATE device_credentials SET expires_at = ? WHERE credential_id = ?", time.Now().Add(-time.Minute), pin)
+			f.refused509(ErrProvisioningRevoked, "pp-x", f.registration(reissueLeaf(t, f.ca, first, first.cert.Subject.CommonName)))
+		})
+	}
+}
+
+func TestX509RenewalRefusesOCSPAnchor(t *testing.T) {
+	f, first := newRenewalFixture(t, false, 0)
+	f.sql("UPDATE device_trust_anchors SET ocsp_mode = ? WHERE id = ?", string(x509trust.OCSPEnforceKnown), f.anchor.ID)
+	f.refused509(ErrProvisioningRenewalOCSP, "pp-x", f.registration(reissueLeaf(t, f.ca, first, first.cert.Subject.CommonName)))
+}
+
+func TestCompleteX509RenewalRefusesAnAnchorThatEnabledOCSP(t *testing.T) {
+	f, first := newRenewalFixture(t, false, 0)
+	next, found := stageRenewal(t, f, first)
+	f.sql("UPDATE device_trust_anchors SET ocsp_mode = ? WHERE id = ?", string(x509trust.OCSPEnforceKnown), f.anchor.ID)
+	require.ErrorIs(t, f.api.CompleteX509Renewal(f.ctx, found, next.Verified, time.Now()), ErrProvisioningRenewalOCSP)
+}
+
+func TestX509RenewalChecksExistingSuccessor(t *testing.T) {
+	for _, state := range []string{"used", "deleted"} {
+		t.Run(state, func(t *testing.T) {
+			f, first := newRenewalFixture(t, false, 0)
+			next, found := stageRenewal(t, f, first)
+			if state == "used" {
+				// Put a deliberately inconsistent pending flag on an already
+				// used credential to exercise the authoritative history guard.
+				require.NoError(t, f.api.CompleteX509Renewal(f.ctx, found, next.Verified, time.Now()))
+				f.sql("UPDATE device_credentials SET certificate_renewal_pending = ? WHERE id = ?", true, found.CredentialId)
+			} else {
+				f.sql("DELETE FROM device_credentials WHERE id = ?", found.CredentialId)
+			}
+			newer := f.registration(reissueLeaf(t, f.ca, reissueLeaf(t, f.ca, first, first.cert.Subject.CommonName), first.cert.Subject.CommonName))
+			if state == "used" {
+				f.refused509(ErrProvisioningAlreadyProvisioned, "pp-x", newer)
+			} else {
+				result, err := f.register509("pp-x", newer)
+				require.NoError(t, err)
+				require.Equal(t, ProvisionRenewed, result.Outcome)
+			}
+		})
+	}
+}
+
+func TestCompleteX509RenewalRefusesChangedAuthority(t *testing.T) {
+	for _, failure := range []string{"anchor disabled", "anchor fingerprint", "device disabled", "replacement disabled", "replacement fingerprint"} {
+		t.Run(failure, func(t *testing.T) {
+			f, first := newRenewalFixture(t, true, 0)
+			next, found := stageRenewal(t, f, first)
+			switch failure {
+			case "anchor disabled":
+				f.sql("UPDATE device_trust_anchors SET enabled = ? WHERE id = ?", false, f.anchor.ID)
+			case "anchor fingerprint":
+				f.sql("UPDATE device_trust_anchors SET fingerprint_sha256 = ? WHERE id = ?", "another-fingerprint", f.anchor.ID)
+			case "device disabled":
+				f.sql("UPDATE devices SET disabled_at = ? WHERE id = ?", time.Now(), found.Device.ID)
+			case "replacement disabled":
+				f.sql("UPDATE device_credentials SET enabled = ? WHERE id = ?", false, found.CredentialId)
+			case "replacement fingerprint":
+				f.sql("UPDATE device_credentials SET credential_id = ? WHERE id = ?", "another-fingerprint", found.CredentialId)
+			}
+			require.ErrorIs(t, f.api.CompleteX509Renewal(f.ctx, found, next.Verified, time.Now()), ErrCredentialRevoked)
+			history, err := f.api.DeviceCertificateRenewals(f.ctx, found.Device.Token, nil, 10)
+			require.NoError(t, err)
+			require.Len(t, history, 1)
+			require.False(t, history[0].FirstUsedAt.Valid)
+			require.False(t, history[0].RetiredAt.Valid)
+		})
+	}
+}
+
+func TestCompleteX509RenewalYieldsOnDeviceLockContention(t *testing.T) {
+	f, first := newRenewalFixture(t, true, 0)
+	next, found := stageRenewal(t, f, first)
+	db := f.api.RDB.Database
+	queries := db.Callback().Query()
+	require.NoError(t, queries.Before("gorm:query").Register("test:busy-renewal-device", func(tx *gorm.DB) {
+		if tx.Statement.Schema == nil || tx.Statement.Schema.Table != "devices" {
+			return
+		}
+		require.Equal(t, clause.Locking{Strength: "UPDATE", Options: "NOWAIT"}, tx.Statement.Clauses["FOR"].Expression)
+		tx.AddError(&pgconn.PgError{Code: "55P03"})
+	}))
+	require.ErrorIs(t, f.api.CompleteX509Renewal(f.ctx, found, next.Verified, time.Now()), ErrX509RenewalBusy)
+	require.NoError(t, queries.Remove("test:busy-renewal-device"))
+	require.NoError(t, f.api.CompleteX509Renewal(f.ctx, found, next.Verified, time.Now()))
+}
+
+func TestX509RenewalRefusesChangedProfileAnchor(t *testing.T) {
+	f, first := newRenewalFixture(t, false, 0)
+	other := newRootCA(t, "New Maker")
+	f.anchor = f.provFixture.anchor("new-maker", other)
+	f.ca = other
+	f.sql("UPDATE provisioning_profiles SET trust_anchor_id = ? WHERE token = ?", f.anchor.ID, "pp-x")
+	f.refused509(ErrProvisioningAlreadyProvisioned, "pp-x", f.registration(reissueLeaf(t, f.ca, first, first.cert.Subject.CommonName)))
+}
+
+func TestX509RenewalRefusesIncompletePredecessorRevocation(t *testing.T) {
+	for _, failure := range []string{"missing links", "missing leaf", "leaf fingerprint", "missing intermediate", "missing issuer key",
+		"no current CRL", "stale CRL", "missing serial"} {
+		t.Run(failure, func(t *testing.T) {
+			f, first := newRenewalFixture(t, false, 0)
+			db := f.api.RDB.DB(f.ctx)
+			var predecessor DeviceCredential
+			pin := x509trust.Fingerprint(first.cert)
+			require.NoError(t, db.Where("credential_id = ?", pin).Take(&predecessor).Error)
+			now := time.Now()
+			leaf, clear, err := f.api.predecessorRevocationClear(db, f.anchor, &predecessor, now)
+			require.NoError(t, err)
+			require.True(t, clear)
+			switch failure {
+			case "missing links":
+				f.sql("DELETE FROM device_credential_chain_links WHERE fingerprint = ?", pin)
+			case "missing leaf":
+				f.sql("UPDATE device_credential_chain_links SET depth = 1 WHERE fingerprint = ?", pin)
+			case "leaf fingerprint":
+				f.sql("UPDATE device_credential_chain_links SET fingerprint = ? WHERE fingerprint = ?", "another-fingerprint", pin)
+			case "missing intermediate":
+				leaf.Depth = 2
+				require.NoError(t, db.Create(&leaf).Error)
+			case "missing issuer key":
+				f.sql("UPDATE device_credential_chain_links SET issuer_key = NULL WHERE fingerprint = ?", pin)
+			default:
+				f.sql("UPDATE device_trust_anchors SET revocation_mode = ? WHERE id = ?", string(x509trust.ModeRequireCurrent), f.anchor.ID)
+				if failure != "no current CRL" {
+					crl := f.ca.crl(t, crlSpec{number: big.NewInt(1)})
+					_, err := f.api.PutDeviceRevocationList(f.ctx, &RevocationListPutRequest{AnchorToken: "maker", Crl: crl})
+					require.NoError(t, err)
+					if failure == "stale CRL" {
+						f.sql("UPDATE device_revocation_lists SET next_update = ?", now.Add(-48*time.Hour))
+					} else {
+						f.sql("UPDATE device_credential_chain_links SET serial = '' WHERE fingerprint = ?", pin)
+					}
+				}
+			}
+			anchor, err := f.api.trustAnchorByToken(f.ctx, "maker")
+			require.NoError(t, err)
+			_, clear, err = f.api.predecessorRevocationClear(db, anchor, &predecessor, now)
+			require.NoError(t, err)
+			require.False(t, clear)
+		})
+	}
+}
+
+func TestX509RenewalGraceRangeIsASettingsError(t *testing.T) {
+	for _, grace := range []int32{-1, maxX509RenewalGraceSeconds + 1} {
+		var settings *ProvisioningRefusal
+		err := validateX509RenewalSettings(&ProvisioningProfile{X509RenewalGraceSeconds: grace})
+		require.ErrorAs(t, err, &settings)
+		require.Equal(t, ProvisioningCodeInvalid, settings.Code)
+		require.ErrorContains(t, err, "x509RenewalGraceSeconds")
+	}
+}
+
+func TestX509RenewalClearsExpiredPendingPinFromCap(t *testing.T) {
+	f, first := newRenewalFixture(t, false, 0)
+	next, found := stageRenewal(t, f, first)
+	f.sql("UPDATE device_credentials SET expires_at = ? WHERE id = ?", time.Now().Add(-time.Minute), found.CredentialId)
+	// The pending pin belongs to an older renewal chain whose predecessor
+	// has been removed. It is not a successor of the current pin.
+	f.sql("UPDATE device_certificate_renewals SET predecessor_credential_id = ? WHERE id = ?", 9001, found.CredentialId)
+	_, err := f.api.CreateDeviceCredential(f.ctx, x509Create("manual", found.Device.Token, f.ca.leaf(t, "manual").pem(), "maker"))
+	require.NoError(t, err)
+	newer := f.registration(reissueLeaf(t, f.ca, reissueLeaf(t, f.ca, first, first.cert.Subject.CommonName), first.cert.Subject.CommonName))
+	result, err := f.register509("pp-x", newer)
+	require.NoError(t, err)
+	require.Equal(t, ProvisionRenewed, result.Outcome)
+	_, err = f.api.ResolveX509Connect(f.ctx, next.Verified.Fingerprint, time.Now())
+	require.ErrorIs(t, err, ErrCredentialNotResolved)
+	require.Len(t, f.credentialsOf(found.Device.Token), 3)
 }

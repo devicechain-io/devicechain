@@ -69,6 +69,8 @@ Registration on first connect **creates** devices under the strategy `ALLOW_NEW`
 
 An operator can enable in-place renewal for a certificate provisioning profile. The new certificate must preserve the device's common name and public key and chain to the same anchor. See [how to renew](../guides/device-x509.md#renewal).
 
+If a private key is compromised, revoke its earliest certificate in the renewal history. This revokes every pin in that renewal chain that shares the key, including replacements that have already been used. Issue a certificate with a fresh key and pin it manually.
+
 ## How long a session lasts {#session-lifetime}
 
 The session is granted until the earliest `notAfter` among the device certificate, every intermediate and the trust anchor (and the credential's own expiry, if it has one). The broker closes the session at that moment. A device that renews its certificate reconnects with the new one.

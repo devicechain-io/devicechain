@@ -17,7 +17,7 @@ const deviceCredentialsQuery = `query DeviceCredentialHistory($device: String!, 
   }
   deviceCertificateRenewals(deviceToken: $device, pageSize: $size, beforeId: $before) {
     id predecessorToken replacementToken predecessorFingerprint replacementFingerprint
-    predecessorExpiresAt createdAt firstUsedAt retiredAt
+    predecessorExpiresAt createdAt firstUsedAt retiredAt supersededAt
   }
 }`
 

@@ -258,5 +258,6 @@ func ProvisioningCodes() []string {
 		ProvisioningCodeDeviceDisabled, ProvisioningCodeTypeMismatch, ProvisioningCodeTokenCollision,
 		ProvisioningCodeAlreadyProvisioned, ProvisioningCodeLimitExceeded, ProvisioningCodeUnavailable,
 		ProvisioningCodeMisconfigured, ProvisioningCodeCredentialTypeUnsup,
+		ProvisioningCodeRenewalOCSP,
 	}
 }

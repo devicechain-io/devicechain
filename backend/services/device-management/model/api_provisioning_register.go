@@ -43,6 +43,7 @@ const (
 	ProvisioningCodeUnavailable         = "PROVISIONING_UNAVAILABLE"
 	ProvisioningCodeMisconfigured       = "PROVISIONING_MISCONFIGURED"
 	ProvisioningCodeCredentialTypeUnsup = "CREDENTIAL_TYPE_UNSUPPORTED"
+	ProvisioningCodeRenewalOCSP         = "CERTIFICATE_RENEWAL_OCSP_UNSUPPORTED"
 )
 
 // ProvisioningRefusal is one refusal of a registration. Its Code and Reason are what the
@@ -117,6 +118,8 @@ var (
 	// build cannot. Terminal, and never falls back to another type.
 	ErrProvisioningCredentialTypeUnsupported = &ProvisioningRefusal{Code: ProvisioningCodeCredentialTypeUnsup, HTTPStatus: 501,
 		msg: "the provisioning profile mints a credential type this build does not support"}
+	ErrProvisioningRenewalOCSP = &ProvisioningRefusal{Code: ProvisioningCodeRenewalOCSP, HTTPStatus: 409,
+		msg: "certificate renewal is unavailable for an OCSP-enabled trust anchor"}
 )
 
 // invalidProvisioning is INVALID_VALUE naming the field that is wrong (never its value: the
@@ -463,7 +466,11 @@ func (api *Api) provisionOnce(ctx context.Context, tenant string, request *Provi
 
 		// Then the device, by the name it gives itself.
 		var device Device
-		err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
+		deviceLock := clause.Locking{Strength: "UPDATE"}
+		if request.Certificate != nil {
+			deviceLock.Options = "NOWAIT"
+		}
+		err := tx.Clauses(deviceLock).
 			Where("external_id = ?", request.ExternalId).First(&device).Error
 		switch {
 		case err == nil:
@@ -676,6 +683,8 @@ func mapProvisionError(err error) error {
 		return refusal
 	case errors.Is(err, rdb.ErrTenantPurged):
 		return ErrProvisioningFailed
+	case lockTimedOut(err):
+		return ErrX509RenewalBusy
 	default:
 		return err
 	}

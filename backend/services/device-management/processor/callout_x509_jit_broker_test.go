@@ -318,7 +318,6 @@ func TestX509RenewalFollowsConnectGrant(t *testing.T) {
 		}
 		t.Run(name, func(t *testing.T) {
 			r := newJitRig(t, jitRigOpts{})
-			require.NoError(t, r.api.RDB.Database.AutoMigrate(&model.DeviceCertificateRenewal{}))
 			enabled := true
 			optIn := dcgraphql.OptionalBool{Set: true, Value: &enabled}
 			_, err := r.api.UpdateProvisioningProfile(r.ctx, r.profile, &model.ProvisioningProfileUpdateRequest{

@@ -98,8 +98,8 @@ func newTrustAnchorWireFixture(t *testing.T) scopeFixture {
 		t.Fatal(err)
 	}
 	return seedScopeFixture(t, db, &model.ProvisioningProfile{}, &model.DeviceCredential{},
-		&model.DeviceTrustAnchor{}, &model.PendingSessionKick{}, &model.PendingRevocationKick{}, &model.PendingRevocationExpansion{}, &model.PendingRevocationExpansionSerial{}, &model.DeviceRevocationIssuer{},
-		&model.DeviceRevocationList{}, &model.DeviceRevokedCertificate{}, &model.DeviceCredentialChainLink{})
+		&model.DeviceTrustAnchor{}, &model.PendingSessionKick{}, &model.PendingRevocationKick{}, &model.PendingCertificateRetirementKick{}, &model.PendingRevocationExpansion{}, &model.PendingRevocationExpansionSerial{}, &model.DeviceRevocationIssuer{},
+		&model.DeviceRevocationList{}, &model.DeviceRevokedCertificate{}, &model.DevicePastRevokedSerial{}, &model.DeviceCredentialChainLink{}, &model.DeviceCertificateRenewal{})
 }
 
 func errCode(t *testing.T, s served) any {
@@ -151,9 +151,6 @@ func TestCertificateRenewalSettingsAndHistoryOverTheWire(t *testing.T) {
 		t.Fatal("negative renewal grace was accepted")
 	}
 
-	if err := f.api.RDB.Database.AutoMigrate(&model.DeviceCertificateRenewal{}); err != nil {
-		t.Fatal(err)
-	}
 	devices, err := f.api.DevicesByToken(ctx, []string{"acme-pump"})
 	if err != nil || len(devices) != 1 {
 		t.Fatalf("test device = %v, %v", devices, err)
@@ -162,7 +159,7 @@ func TestCertificateRenewalSettingsAndHistoryOverTheWire(t *testing.T) {
 	if err := f.api.RDB.DB(ctx).Create(&row).Error; err != nil {
 		t.Fatal(err)
 	}
-	const query = `{ deviceCertificateRenewals(deviceToken: "acme-pump") { id predecessorToken replacementToken firstUsedAt retiredAt } }`
+	const query = `{ deviceCertificateRenewals(deviceToken: "acme-pump") { id predecessorToken replacementToken firstUsedAt retiredAt supersededAt } }`
 	history := serve(t, ctx, query, nil)
 	if len(history.errs) != 0 {
 		t.Fatal(history.errs)

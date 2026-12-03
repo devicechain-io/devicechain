@@ -3834,8 +3834,10 @@ type DeviceCertificateRenewal {
     predecessorExpiresAt: String!
     createdAt: String!
     firstUsedAt: String
-    """The predecessor's early retirement time, when the first grant retired it."""
+    """When the predecessor's credential was retired."""
     retiredAt: String
+    """When this unused replacement was removed."""
+    supersededAt: String
 }
 
 """

@@ -69,6 +69,8 @@ El registro en la primera conexión **crea** dispositivos con la estrategia `ALL
 
 Un operador puede habilitar la renovación en el mismo dispositivo en un perfil de aprovisionamiento por certificado. El nuevo certificado debe conservar el nombre común y la clave pública del dispositivo y encadenarse a la misma ancla. Consulta [cómo renovar](../guides/device-x509.md#renewal).
 
+Si se compromete una clave privada, revoca su certificado más antiguo en el historial de renovaciones. Esto revoca todas las credenciales fijadas de esa cadena de renovaciones que comparten la clave, incluidas las que ya se usaron. Emite un certificado con una clave nueva y fíjalo manualmente.
+
 ## Cuánto dura una sesión {#session-lifetime}
 
 La sesión se concede hasta la `notAfter` más temprana entre el certificado del dispositivo, cada intermedio y el ancla de confianza (y la propia caducidad de la credencial, si la tiene). El broker cierra la sesión en ese momento. Un dispositivo que renueva su certificado se reconecta con el nuevo.

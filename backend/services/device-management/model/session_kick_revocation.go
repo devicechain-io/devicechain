@@ -50,6 +50,30 @@ type PendingRevocationKick struct {
 // AuditExempt: bookkeeping derived from a revocation the journal already records.
 func (PendingRevocationKick) AuditExempt() bool { return true }
 
+// PendingCertificateRetirementKick is isolated from older revocation workers,
+// which process every row in their queue as a revocation.
+type PendingCertificateRetirementKick PendingRevocationKick
+
+func (PendingCertificateRetirementKick) AuditExempt() bool { return true }
+
+func (api *Api) queueCertificateRetirementKick(tx *gorm.DB, anchor *DeviceTrustAnchor, token string, resweep bool) error {
+	if api.SessionKicker == nil {
+		return nil
+	}
+	now := time.Now().UTC()
+	row := PendingCertificateRetirementKick{TenantId: anchor.TenantId, DeviceToken: token, Origin: anchor.ID,
+		Generation: rand.Int64(), RequestedAt: now}
+	if !resweep {
+		row.NotBefore = &now // Only the final sweep is due.
+	}
+	// A single-sweep retirement must preserve an existing second sweep.
+	return tx.Clauses(clause.OnConflict{
+		Columns:   []clause.Column{{Name: "tenant_id"}, {Name: "device_token"}, {Name: "origin"}},
+		DoUpdates: clause.AssignmentColumns([]string{"generation", "requested_at", "not_before"}),
+		Where:     clause.Where{Exprs: []clause.Expression{clause.Expr{SQL: "excluded.not_before IS NULL"}}},
+	}).Create(&row).Error
+}
+
 // revocationKickOrigin is the Origin of the rows owed because certificates under trust anchor id
 // were revoked: the anchor's id.
 func revocationKickOrigin(anchorId uint) uint { return anchorId }
@@ -90,11 +114,15 @@ func (api *Api) queueRevocationKickRowsOnTx(tx *gorm.DB, tenant string, anchorId
 // queued again meanwhile keeps a due first sweep. An unconfirmed kick leaves its rows and is
 // ErrSessionsNotEnded. The same failure and time budgets as the profile queue apply.
 func (api *Api) drainRevocationKicks(ctx context.Context, tenant string, limit int, anchorId uint) error {
+	return api.drainCertificateKicks(ctx, tenant, limit, anchorId, &PendingRevocationKick{}, messaging.SessionKickCertificateRevoked)
+}
+
+func (api *Api) drainCertificateKicks(ctx context.Context, tenant string, limit int, anchorId uint, queue any, reason string) error {
 	if api.SessionKicker == nil {
 		return nil
 	}
 	db := api.RDB.DB(core.WithTenant(ctx, tenant))
-	q := db.Where("tenant_id = ? AND (not_before IS NULL OR not_before <= ?)", tenant, time.Now().UTC())
+	q := db.Model(queue).Where("tenant_id = ? AND (not_before IS NULL OR not_before <= ?)", tenant, time.Now().UTC())
 	if anchorId > 0 {
 		q = q.Where("origin = ?", revocationKickOrigin(anchorId))
 	}
@@ -127,7 +155,7 @@ func (api *Api) drainRevocationKicks(ctx context.Context, tenant string, limit i
 		if failures >= maxConsecutiveKickFailures {
 			break
 		}
-		if kerr := api.endDeviceSessions(ctx, tenant, messaging.SessionKickCertificateRevoked, chunk...); kerr != nil {
+		if kerr := api.endDeviceSessions(ctx, tenant, reason, chunk...); kerr != nil {
 			errs = append(errs, kerr)
 			failures++
 			continue
@@ -137,7 +165,7 @@ func (api *Api) drainRevocationKicks(ctx context.Context, tenant string, limit i
 		for _, t := range chunk {
 			done = append(done, rowsOf[t]...)
 		}
-		if derr := api.settleConfirmedRevocationKicks(db, tenant, done); derr != nil {
+		if derr := api.settleConfirmedCertificateKicks(db, tenant, queue, done); derr != nil {
 			errs = append(errs, fmt.Errorf("%w: confirmed, but could not clear the pending kick: %v", ErrSessionsNotEnded, derr))
 		}
 	}
@@ -152,7 +180,7 @@ func (api *Api) drainRevocationKicks(ctx context.Context, tenant string, limit i
 // is rescheduled for its RE-SWEEP, because an admission that read "not revoked" just before the
 // revocation committed can still be granted after the first sweep found the broker empty; a row
 // already on its re-sweep is deleted.
-func (api *Api) settleConfirmedRevocationKicks(db *gorm.DB, tenant string, done []PendingRevocationKick) error {
+func (api *Api) settleConfirmedCertificateKicks(db *gorm.DB, tenant string, queue any, done []PendingRevocationKick) error {
 	var first, final []PendingRevocationKick
 	for _, r := range done {
 		if r.NotBefore == nil {
@@ -171,7 +199,7 @@ func (api *Api) settleConfirmedRevocationKicks(db *gorm.DB, tenant string, done 
 	if len(first) > 0 {
 		due := time.Now().UTC().Add(api.revocationResweepAfter())
 		for chunk := range slices.Chunk(first, rdb.MaxLookupKeys) {
-			if err := db.Model(&PendingRevocationKick{}).
+			if err := db.Model(queue).
 				Where("tenant_id = ? AND (device_token, origin, generation) IN ?", tenant, keysOf(chunk)).
 				Update("not_before", due).Error; err != nil {
 				return err
@@ -180,7 +208,7 @@ func (api *Api) settleConfirmedRevocationKicks(db *gorm.DB, tenant string, done 
 	}
 	for chunk := range slices.Chunk(final, rdb.MaxLookupKeys) {
 		if err := db.Where("tenant_id = ? AND (device_token, origin, generation) IN ?", tenant, keysOf(chunk)).
-			Delete(&PendingRevocationKick{}).Error; err != nil {
+			Delete(queue).Error; err != nil {
 			return err
 		}
 	}
@@ -198,9 +226,9 @@ func (api *Api) dueRevocationKickRemains(ctx context.Context, tenant string, anc
 }
 
 // hasDueRevocationKicks reports whether the tenant still holds a revocation kick that is due.
-func (api *Api) hasDueRevocationKicks(ctx context.Context, tenant string) (bool, error) {
+func (api *Api) hasDueCertificateKicks(ctx context.Context, tenant string, queue any) (bool, error) {
 	var one []PendingRevocationKick
-	err := api.RDB.DB(core.WithTenant(ctx, tenant)).
+	err := api.RDB.DB(core.WithTenant(ctx, tenant)).Model(queue).
 		Where("tenant_id = ? AND (not_before IS NULL OR not_before <= ?)", tenant, time.Now().UTC()).
 		Limit(1).Find(&one).Error
 	return len(one) > 0, err
@@ -208,9 +236,9 @@ func (api *Api) hasDueRevocationKicks(ctx context.Context, tenant string) (bool,
 
 // tenantsOwingRevocationKicks lists the tenants that hold a pending revocation kick, ordered. Like
 // tenantsOwingKicks it is a cross-tenant read under a system context that selects only tenant ids.
-func (api *Api) tenantsOwingRevocationKicks(ctx context.Context) ([]string, error) {
+func (api *Api) tenantsOwingCertificateKicks(ctx context.Context, queue any) ([]string, error) {
 	tenants := make([]string, 0)
-	if err := api.RDB.DB(core.WithSystemContext(ctx)).Model(&PendingRevocationKick{}).
+	if err := api.RDB.DB(core.WithSystemContext(ctx)).Model(queue).
 		Distinct().Order("tenant_id").Pluck("tenant_id", &tenants).Error; err != nil {
 		return nil, err
 	}

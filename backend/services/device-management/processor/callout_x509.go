@@ -295,6 +295,12 @@ func (c *CalloutResponder) grantX509(ctx context.Context, req jwt.AuthorizationR
 	case grantGranted:
 		if found.RenewalPending {
 			if err := c.api.CompleteX509Renewal(ctx, found, verified, c.now()); err != nil {
+				if errors.Is(err, model.ErrX509RenewalBusy) {
+					return c.refuseX509(obs, x509ResultJitBusy)
+				}
+				if errors.Is(err, model.ErrProvisioningRenewalOCSP) {
+					return c.refuseX509(obs, jitResultForCode(model.ProvisioningCodeRenewalOCSP))
+				}
 				if errors.Is(err, model.ErrCredentialRevoked) {
 					return c.refuseX509(obs, x509ResultRevoked)
 				}
