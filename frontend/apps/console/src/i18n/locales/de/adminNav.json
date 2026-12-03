@@ -1,0 +1,15 @@
+{
+  "adminPlatform": "Plattform",
+  "adminTenants": "Mandanten",
+  "adminList": "Liste",
+  "adminTiers": "Stufen",
+  "adminIdentities": "Identitäten",
+  "adminRoles": "Rollen",
+  "adminIdentityProviders": "Identitätsanbieter",
+  "adminAiProviders": "KI-Anbieter",
+  "adminAiPackaging": "KI-Paketierung",
+  "adminSettings": "Einstellungen",
+  "adminBadge": "Admin",
+  "adminTooltip": "DeviceChain Admin",
+  "adminDeletions": "Löschungen"
+}

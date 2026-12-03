@@ -33,6 +33,7 @@ export const AREAS = [
   'user-management/settings',
   'device-management',
   'event-management',
+  'event-management/admin',
   'event-processing',
   'device-state',
   'command-delivery',
@@ -257,7 +258,9 @@ export async function gql<TResult, TVariables>(
 
   const body = (await res.json()) as GraphQLResponse<TResult>;
   if (body.errors && body.errors.length > 0) {
-    throw new GraphQLRequestError(body.errors[0].message, res.status, body.errors);
+    const failure = new GraphQLRequestError(body.errors[0].message, res.status, body.errors);
+    if (body.data != null) failure.data = body.data;
+    throw failure;
   }
   if (body.data === undefined) {
     throw new GraphQLRequestError('Empty GraphQL response', res.status);

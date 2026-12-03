@@ -52,9 +52,10 @@ func personAtTheTerminal() bool { return true }
 // runBootstrapEngine runs a bootstrap through the presenter --ui selects, with
 // install's own selection (selectInstallPresenter): --ui=plain, and --ui=tui or auto off
 // an interactive terminal, under CI or TERM=dumb, or with --dry-run, run the plain
-// presenter on the process's own streams, byte for byte as dcctl always has, with the
-// escrow passphrase read from the terminal when no file or environment variable supplies
-// it, and the generated superuser seed shown once, where the access report showed it.
+// presenter on the process's own streams. An explicit TUI request adds one line to
+// stderr explaining the fallback. The plain presenter still reads the escrow passphrase
+// from the terminal when no file or environment variable supplies it and shows the
+// generated superuser seed once in the access report.
 //
 // The terminal UI shows no logo for a bootstrap: it opens on the instance screens, or
 // with --yes or --dev on the progress screen alone.
@@ -69,6 +70,7 @@ func runBootstrapEngine(ctx context.Context, ui terminal.UI, e *bootstrap.Bootst
 	caps, tui := selectInstallPresenter(installUIRequest{UI: ui, Yes: e.AssumeYes, Dev: bootstrapDev,
 		DryRun: e.DryRun, NoSplash: true}, probeInstallTerminal)
 	if !tui {
+		reportTerminalUIFallback(ui, caps.TUIUnavailableReason)
 		return installplain.Presenter{Stdout: os.Stdout, Stderr: os.Stderr, Stdin: os.Stdin}.Run(ctx, e, req, preflight)
 	}
 	caps.Splash, caps.Animate = terminal.NoArt, false
