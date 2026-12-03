@@ -93,6 +93,10 @@ type batchOptions struct {
 	// proves, against everyone else who takes the same lock, that the work it is about to send
 	// is still its to send.
 	fence func(tx *gorm.DB) error
+	// campaign marks the batch as a campaign's scheduled cycle: its commands are this service's
+	// own effect, so the control-admission evidence names this service as the writer, not
+	// whoever's token the scheduler pass happens to run under.
+	campaign bool
 	// refusals, when set, receives the COMPLETE per-device refusal list of a batch this call
 	// created. The stored record keeps at most a hundred per code; an in-process caller that
 	// tracks every device needs every refusal. Left untouched on a replay, whose refusals this
@@ -286,6 +290,11 @@ func (api *Api) decideCommandBatch(ctx context.Context, request *CommandBatchCre
 	if err != nil {
 		return nil, err
 	}
+	// Control-admission evidence for the devices every gate above let through: asked after the
+	// last check that can refuse, and before the transaction and its advisory lock. It returns no
+	// error and decides nothing; a device with no answer is written with none.
+	evidencePath, effect := batchControlEffect(ctx, api, class, retry, opts)
+	evidence := api.controlEvidenceFor(ctx, evidencePath, admissible, request.Name, effect)
 
 	// Past the whole-batch check, every refusal here belongs to a batch that is going
 	// ahead without those devices, so each one is a device that will not get the command
@@ -441,7 +450,7 @@ func (api *Api) decideCommandBatch(ctx context.Context, request *CommandBatchCre
 			conflicted = true
 			return nil
 		}
-		return insertBatchCommands(tx, created, admitted, payload, expiresAt, holds, stamps, incarnations)
+		return insertBatchCommands(tx, created, admitted, payload, expiresAt, holds, stamps, incarnations, evidence)
 	})
 	if verdict != nil {
 		return nil, verdict
@@ -690,6 +699,23 @@ func (api *Api) undeliveredHeadroom(ctx context.Context, tx *gorm.DB) (batchHead
 	}, nil
 }
 
+// batchControlEffect is the effect a batch's control-admission evidence is asked about, and the
+// path it is counted under. Always BULK, at the class the batch and its commands are stamped
+// with. The writer is the caller for a person's batch or retry; a campaign's cycle is written by
+// this service, whoever's pass claimed it.
+func batchControlEffect(ctx context.Context, api *Api, class control.Class, retry *retryPlan,
+	opts *batchOptions) (string, ControlEffect) {
+	effect := ControlEffect{Class: class, Kind: control.KindBulk, Writer: callerWriter(ctx)}
+	switch {
+	case opts != nil && opts.campaign:
+		effect.Writer = api.ServiceWriter
+		return evidencePathCampaign, effect
+	case retry != nil:
+		return evidencePathRetry, effect
+	}
+	return evidencePathBatch, effect
+}
+
 // lockTenantForBatch serializes batch admission per tenant for the life of the transaction.
 //
 // ⚠️ IT IS A NO-OP ON SQLITE, which is what the unit tests run on — pg_advisory_xact_lock
@@ -737,7 +763,8 @@ func lockTenantForBatch(ctx context.Context, tx *gorm.DB) error {
 // different pairs can collide onto one string) and two full-length tokens exceed the
 // 128-character bound.
 func insertBatchCommands(tx *gorm.DB, batch *CommandBatch, deviceTokens []string,
-	payload []byte, expiresAt sql.NullTime, holds map[string]DispatchHold, stamps map[string][]string, incarnations map[string]uint64) error {
+	payload []byte, expiresAt sql.NullTime, holds map[string]DispatchHold, stamps map[string][]string, incarnations map[string]uint64,
+	evidence map[string]ControlEvidence) error {
 	if len(deviceTokens) == 0 {
 		return nil
 	}
@@ -790,6 +817,7 @@ func insertBatchCommands(tx *gorm.DB, batch *CommandBatch, deviceTokens []string
 			raw := datatypes.JSON(payload)
 			cmd.Payload = &raw
 		}
+		stampControlEvidence(cmd, evidence)
 		rows = append(rows, cmd)
 	}
 	return tx.CreateInBatches(rows, batchInsertChunk).Error

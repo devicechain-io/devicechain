@@ -1,0 +1,230 @@
+// Copyright The DeviceChain Authors
+// SPDX-License-Identifier: Apache-2.0
+
+package verify
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strconv"
+	"strings"
+
+	"github.com/devicechain-io/dc-microservice/control"
+	"github.com/devicechain-io/dc-microservice/core"
+	"github.com/devicechain-io/dc-microservice/svcclient"
+
+	"github.com/devicechain-io/dc-command-delivery/model"
+)
+
+// ControlEvidenceReader asks device-management what control admission WOULD say about a command
+// on each of a list of devices. It satisfies command-delivery's model.ControlEvidenceReader.
+//
+// 🔴 EVERYTHING IT RETURNS IS EVIDENCE. The caller records the answer on the command row and
+// does nothing else with it, and treats every error here alike: no evidence. So this type fails
+// CLOSED TOWARDS "NO EVIDENCE", never towards an answer: an entry it cannot read in full is
+// counted unavailable rather than guessed at, and above all is never read as ADMITTED.
+type ControlEvidenceReader struct {
+	client *svcclient.Client
+	url    string
+}
+
+// NewControlEvidenceReader binds a reader to a service client and device-management's GraphQL
+// endpoint URL.
+func NewControlEvidenceReader(client *svcclient.Client, graphqlURL string) *ControlEvidenceReader {
+	return &ControlEvidenceReader{client: client, url: graphqlURL}
+}
+
+var _ model.ControlEvidenceReader = (*ControlEvidenceReader)(nil)
+
+// controlAdmission is the whole question. `enforced` is asked for and deliberately not acted on:
+// this service never refuses, holds or delays a command because of an answer, whatever that
+// field says.
+const controlAdmission = `query($input: ControlAdmissionInput!) {
+  controlAdmission(input: $input) {
+    claimGeneration
+    enforced
+    entries {
+      deviceToken
+      state
+      outcome
+      wouldRefuseCode
+    }
+  }
+}`
+
+// The entry states device-management answers with.
+const (
+	admissionEvaluated       = "EVALUATED"
+	admissionDeviceNotFound  = "DEVICE_NOT_FOUND"
+	admissionUnresolvedScope = "UNRESOLVED_SCOPE"
+	admissionUnavailable     = "UNAVAILABLE"
+)
+
+// ErrControlAdmissionUnsupported marks an answer that says device-management does not serve
+// controlAdmission: an older version, which is what a rolling upgrade looks like from a
+// command-delivery replica that is already new. It is a DIAGNOSTIC ONLY. The caller records no
+// evidence for it exactly as it does for every other error, and nothing may branch on it to
+// decide an enqueue.
+var ErrControlAdmissionUnsupported = errors.New("verify: device-management does not serve controlAdmission " +
+	"(an older version, mid-upgrade?); commands are recorded without control-admission evidence")
+
+// classifyControlAdmissionError marks the refusal of an unknown field or input type. It reads the
+// GraphQL error's own messages and nothing else, so a transport failure whose text happens to
+// mention the field is not mistaken for one. Every other failure is returned as it was.
+func classifyControlAdmissionError(err error) error {
+	var refused *svcclient.GraphQLError
+	if !errors.As(err, &refused) {
+		return err
+	}
+	for _, msg := range refused.Messages {
+		names := strings.Contains(msg, "controlAdmission") || strings.Contains(msg, "ControlAdmissionInput")
+		unknown := strings.Contains(msg, "Cannot query field") || strings.Contains(msg, "Unknown type") ||
+			strings.Contains(msg, "unknown field")
+		if names && unknown {
+			return fmt.Errorf("%w: %w", ErrControlAdmissionUnsupported, err)
+		}
+	}
+	return err
+}
+
+// ReadControlEvidence implements model.ControlEvidenceReader for at most
+// model.MaxControlEvidenceDevices distinct devices.
+//
+// The whole question is unanswered (an error) when the request fails in any way, when the answer
+// lacks the generation or the entry list, when the generation is not a non-negative 64-bit
+// decimal, and when the number of entries is not the number of devices asked about. Within an
+// answer that passes those, one device is counted unavailable when its entry is missing or
+// repeated, names a state or outcome this build does not know, or is a would-refuse without one
+// of the two refusal codes.
+//
+// 🔑 IT MAY BE CALLED WHILE SERVING A SCOPED MEMBER (ADR-081), and it says so to svcclient on this
+// one call. The service token reads the device unscoped, which is safe here for one reason:
+// nothing this returns reaches the member. It is written to two columns of a command the member
+// was already allowed to create, after the device's ownership was decided.
+func (r *ControlEvidenceReader) ReadControlEvidence(ctx context.Context, deviceTokens []string, pointKey string,
+	effect model.ControlEffect) (model.ControlEvidenceAnswer, error) {
+	none := model.ControlEvidenceAnswer{}
+	tenant, ok := core.TenantFromContext(ctx)
+	if !ok {
+		return none, fmt.Errorf("verify: no tenant in context")
+	}
+	if len(deviceTokens) == 0 {
+		return none, nil
+	}
+	if len(deviceTokens) > model.MaxControlEvidenceDevices {
+		return none, fmt.Errorf("verify: %d devices in one control-admission question, over %d",
+			len(deviceTokens), model.MaxControlEvidenceDevices)
+	}
+	asked := map[string]any{"originClass": string(effect.Class), "kind": string(effect.Kind)}
+	// An unknown writer is left out rather than sent empty: device-management reads an absent
+	// writer as nobody, and refuses the whole question for one that is not a writer reference.
+	// The same test it applies is applied here first, so a sign-in name too long to be one costs
+	// the question its writer and not the commands their evidence.
+	if sendableWriter(effect.Writer) {
+		asked["writer"] = effect.Writer
+	}
+	vars := map[string]any{"input": map[string]any{
+		"deviceTokens": deviceTokens,
+		"pointKey":     pointKey,
+		"effect":       asked,
+	}}
+	// Pointers throughout, so a field the answer lost is told apart from one it set: an absent
+	// outcome must never decode to a value.
+	var out struct {
+		ControlAdmission *struct {
+			ClaimGeneration *string `json:"claimGeneration"`
+			Entries         *[]struct {
+				DeviceToken     string  `json:"deviceToken"`
+				State           string  `json:"state"`
+				Outcome         *string `json:"outcome"`
+				WouldRefuseCode *string `json:"wouldRefuseCode"`
+			} `json:"entries"`
+		} `json:"controlAdmission"`
+	}
+	if err := r.client.QueryOnBehalfOfScopedCaller(ctx, r.url, tenant, controlAdmission, vars, &out); err != nil {
+		return none, classifyControlAdmissionError(err)
+	}
+	if out.ControlAdmission == nil || out.ControlAdmission.ClaimGeneration == nil || out.ControlAdmission.Entries == nil {
+		return none, fmt.Errorf("verify: device-management returned no control-admission answer")
+	}
+	generation, err := strconv.ParseInt(*out.ControlAdmission.ClaimGeneration, 10, 64)
+	if err != nil || generation < 0 {
+		return none, fmt.Errorf("verify: control-admission claim generation %q is not a non-negative 64-bit decimal",
+			*out.ControlAdmission.ClaimGeneration)
+	}
+	entries := *out.ControlAdmission.Entries
+	if len(entries) != len(deviceTokens) {
+		return none, fmt.Errorf("verify: control admission answered %d entries for %d devices",
+			len(entries), len(deviceTokens))
+	}
+
+	// One entry per device, or none of them is believed for it.
+	seen := make(map[string]int, len(entries))
+	for _, e := range entries {
+		seen[e.DeviceToken]++
+	}
+	answer := model.ControlEvidenceAnswer{Evidence: make(map[string]model.ControlEvidence, len(entries))}
+	requested := make(map[string]struct{}, len(deviceTokens))
+	for _, d := range deviceTokens {
+		requested[d] = struct{}{}
+		if seen[d] != 1 {
+			answer.Unavailable++
+		}
+	}
+	for _, e := range entries {
+		if _, wanted := requested[e.DeviceToken]; !wanted || seen[e.DeviceToken] != 1 {
+			continue
+		}
+		switch e.State {
+		case admissionEvaluated:
+			stored, readable := storedEvidence(e.Outcome, e.WouldRefuseCode)
+			if !readable {
+				answer.Unavailable++
+				continue
+			}
+			answer.Evidence[e.DeviceToken] = model.ControlEvidence{WouldRefuse: stored, Generation: generation}
+		case admissionDeviceNotFound:
+			// No evidence, and not a failure to read any: the device is not there to judge.
+		case admissionUnresolvedScope, admissionUnavailable:
+			answer.Unavailable++
+		default:
+			// A state a later release added. No evidence either way; never an admission.
+			answer.Unavailable++
+		}
+	}
+	return answer, nil
+}
+
+// sendableWriter reports whether w is a writer reference device-management accepts from a
+// service: non-empty, within the length bound, with one of the known prefixes and a name after it.
+func sendableWriter(w string) bool {
+	return w != "" && control.Stamp{Class: control.ClassManual, Writer: w}.Validate() == nil
+}
+
+// storedEvidence is what an EVALUATED entry is recorded as: ADMITTED, MANUAL_OVER_HOLD, or the
+// refusal code of a WOULD_REFUSE. It reports false for anything it cannot read in full: no
+// outcome, an outcome this build does not know, a would-refuse with no code or with a code
+// outside the two, and an admission that carries a refusal code.
+func storedEvidence(outcome, code *string) (string, bool) {
+	if outcome == nil {
+		return "", false
+	}
+	hasCode := code != nil && *code != ""
+	switch control.Outcome(*outcome) {
+	case control.OutcomeAdmitted, control.OutcomeManualOverHold:
+		if hasCode {
+			return "", false
+		}
+		return *outcome, true
+	case control.OutcomeWouldRefuse:
+		if !hasCode {
+			return "", false
+		}
+		switch *code {
+		case control.CodeControlHold, control.CodeControlClaim:
+			return *code, true
+		}
+	}
+	return "", false
+}

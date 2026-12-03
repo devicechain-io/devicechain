@@ -300,6 +300,22 @@ type Api struct {
 	// none does, which is the behaviour before the channel existed: a command that names a
 	// delivery option is then refused, because nothing could honour it.
 	PullChannels PullChannelResolver
+	// ControlEvidence, when set, is asked what control admission would say about each command
+	// this service is about to create, and the answer is recorded on the command row. Nil records
+	// no evidence and changes nothing else. Whatever it answers, and however it fails, no
+	// enqueue is refused and no dispatch is altered: see control_evidence.go.
+	ControlEvidence ControlEvidenceReader
+	// ControlEvidenceMetrics, when set, counts what the evidence reads came back with. Nil is a
+	// fully supported state, as for BatchMetrics.
+	ControlEvidenceMetrics *ControlEvidenceMetrics
+	// ServiceWriter is this service's own writer reference ("service:<subject>"), named as the
+	// writer of the effects it initiates itself: a campaign's scheduled commands. Empty names
+	// nobody.
+	ServiceWriter string
+	// controlEvidenceCallTimeout and controlEvidenceBudget override the bounds on the evidence
+	// read; zero means the package constants. Tests shorten them.
+	controlEvidenceCallTimeout time.Duration
+	controlEvidenceBudget      time.Duration
 }
 
 // NewApi creates a new API instance.
@@ -545,6 +561,15 @@ func (api *Api) CreateCommand(ctx context.Context, request *CommandCreateRequest
 	if err != nil {
 		return nil, rejected(RejectPayloadNotJSON, "command payload is not valid JSON")
 	}
+	// Derived here, after the replay lookup, so a replay returns its first row unchanged.
+	// FromClaims raises a cause to SCHEDULE only for a service token, so a person's
+	// request that reached the model with a cause still records MANUAL.
+	class := control.FromClaims(callerClaims(ctx), request.Cause != nil)
+	// Control-admission evidence: asked once every check above has passed and before the
+	// transaction below opens, about the same class the row is stamped with. It returns no
+	// error and decides nothing; the answer, or its absence, is copied onto the row.
+	evidence := api.controlEvidenceFor(ctx, evidencePathSingle, []string{request.DeviceToken}, request.Name,
+		ControlEffect{Class: class, Kind: control.KindDirect, Writer: callerWriter(ctx)})
 	created := &Command{
 		TokenReference: rdb.TokenReference{
 			Token: request.Token,
@@ -563,11 +588,9 @@ func (api *Api) CreateCommand(ctx context.Context, request *CommandCreateRequest
 		// not name) stays NULL, and an owner-less device is stamped empty — both invisible to
 		// every scoped member, and told apart by whoever reads the row.
 		ScopeAnchors: rdb.Anchors(anchors),
-		// Derived here, after the replay lookup, so a replay returns its first row unchanged.
-		// FromClaims raises a cause to SCHEDULE only for a service token, so a person's
-		// request that reached the model with a cause still records MANUAL.
-		OriginClass: originClassOf(control.FromClaims(callerClaims(ctx), request.Cause != nil)),
+		OriginClass:  originClassOf(class),
 	}
+	stampControlEvidence(created, evidence)
 	if request.DeliveryMode != nil {
 		created.DeliveryMode = sql.NullString{String: strings.TrimSpace(*request.DeliveryMode), Valid: true}
 	}
