@@ -29,45 +29,18 @@ func (api *Api) captureAttributeControl(ctx context.Context, tx *gorm.DB, entity
 		return time.Time{}, nil, nil
 	}
 	start := time.Now()
-	var coverage *ControlCoverage
-	// A failed optional read rolls back to the savepoint. PostgreSQL handles
-	// statement cancellation so it can keep the transaction and connection.
+	if tx.Dialector.Name() != "sqlite" {
+		// A claim or membership change can commit independently of this
+		// transaction. Certifying a snapshot here would require a lock on
+		// the effect path, so report that freshness could not be established.
+		return start, nil, errAttributeControlGeneration
+	}
 	db := tx.Session(&gorm.Session{NewDB: true, Context: controlFactContext(ctx)})
-	err := db.Transaction(func(observe *gorm.DB) error {
-		postgres := observe.Dialector.Name() == "postgres"
-		var previous string
-		if postgres {
-			if err := observe.Raw("SELECT current_setting('statement_timeout')").Scan(&previous).Error; err != nil {
-				return err
-			}
-			if err := observe.Exec("SET LOCAL statement_timeout = '5ms'").Error; err != nil {
-				return err
-			}
-			if err := observe.Exec("LOCK TABLE control_claim_heads, control_claims, entity_group_memberships, entity_group_facet_refs IN ACCESS SHARE MODE NOWAIT").Error; err != nil {
-				return err
-			}
-		}
-		var err error
-		coverage, err = controlCoverageOn(observe, []uint{id})
-		if err != nil {
-			return err
-		}
-		if postgres {
-			var heads []ControlClaimHead
-			if err := observe.Select("generation").Limit(1).Find(&heads).Error; err != nil {
-				return err
-			}
-			if (len(heads) == 0 && coverage.Generation != 0) || (len(heads) > 0 && heads[0].Generation != coverage.Generation) {
-				return errAttributeControlGeneration
-			}
-			return observe.Exec("SELECT set_config('statement_timeout', ?, true)", previous).Error
-		}
-		return nil
-	})
+	coverage, err := controlCoverageOn(db, []uint{id})
 	return start, coverage, err
 }
 
-var errAttributeControlGeneration = errors.New("claim generation changed during attribute observation")
+var errAttributeControlGeneration = errors.New("claim coverage is unverified at the attribute write boundary")
 
 func (api *Api) attributeControlRow(ctx context.Context, device uint, change AttributeChange, stamp control.Stamp,
 	captured time.Time, coverage *ControlCoverage, readErr error) controljournal.Row {
@@ -78,7 +51,7 @@ func (api *Api) attributeControlRow(ctx context.Context, device uint, change Att
 	case errors.Is(readErr, ErrControlProtocolUnsupported):
 		decision = control.UnknownDecision(control.ReasonUnsupportedProtocol)
 	case errors.Is(readErr, errAttributeControlGeneration):
-		decision = control.UnknownDecision(control.ReasonGenerationRaced)
+		decision = control.UnknownDecision(control.ReasonWriteBoundaryUnverified)
 	case readErr != nil:
 		decision = controljournal.ClaimReadFailure(readErr)
 	case coverage != nil:
@@ -101,7 +74,7 @@ func (api *Api) attributeControlRow(ctx context.Context, device uint, change Att
 	return controljournal.Row{TenantId: tenant, Stage: controljournal.StageAttributeObservation,
 		EffectID: fmt.Sprintf("attribute/%d/%d", device, change.Generation), Point: change.Key,
 		Device: strconv.FormatUint(uint64(device), 10), Class: stamp.Class, Kind: effect.Kind, Writer: stamp.Writer,
-		CapturedAt: captured, Decision: decision, Action: api.ControlJournal.Boundary(controljournal.StageAttributeObservation, decision),
+		CapturedAt: captured, Decision: decision,
 		Baseline: controljournal.BaselineCommitted}
 }
 
@@ -113,6 +86,7 @@ func (api *Api) publishAttributeControl(receipt *AttributeReceipt, stableID stri
 		if stableID != "" {
 			row.EffectID = stableID
 		}
+		row.Action = api.ControlJournal.Boundary(row.Stage, row.Decision)
 		api.ControlJournal.Try(row)
 	}
 }

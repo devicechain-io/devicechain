@@ -178,7 +178,12 @@ func (api *Api) PostFleetLine(ctx context.Context, opID, lineID uint, lease Flee
 			return abandon(FleetPostFenceRefused)
 		}
 		// 3. The erasure fence, then the guard.
-		if err := rdb.ReadFenceIfEnforced(postCtx, tx, tenant); err != nil {
+		if api.ControlJournal != nil {
+			// Capture on the read that populates the transaction's fence memo.
+			observed, _ := rdb.ObserveTenantIncarnation(tx.Statement.Context)
+			tx = tx.WithContext(observed)
+		}
+		if err := rdb.ReadFenceIfEnforced(tx.Statement.Context, tx, tenant); err != nil {
 			return err
 		}
 		if err := fleetActivationCheck(tx); err != nil {

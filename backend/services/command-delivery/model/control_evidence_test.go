@@ -512,21 +512,56 @@ func TestV112DispatchObservesHoldPlacedAfterEnqueue(t *testing.T) {
 	require.NoError(t, db.AutoMigrate(&controljournal.Policy{}, &controljournal.Row{}))
 	cmd, err := api.CreateCommand(ctx, &CommandCreateRequest{Token: "before-hold", DeviceToken: "pump-0001", Name: "reboot"})
 	require.NoError(t, err)
-	watchEvidence(t, api, control.CodeControlHold)
+	tokenCmd, err := api.CreateCommand(ctx, &CommandCreateRequest{Token: "by-token", DeviceToken: "pump-0001", Name: "reboot"})
+	require.NoError(t, err)
+	pullCmd, err := api.CreateCommand(ctx, &CommandCreateRequest{Token: "by-pull", DeviceToken: "pump-0001", Name: "reboot"})
+	require.NoError(t, err)
+	reader := watchEvidence(t, api, control.CodeControlHold)
+	reader.script(func(call evidenceCall) (ControlEvidenceAnswer, error) {
+		now, until, generation := time.Now().UTC(), time.Now().Add(time.Minute).UTC(), int64(7)
+		return ControlEvidenceAnswer{Decisions: map[string]control.Decision{call.devices[0]: {
+			Result: control.OutcomeWouldRefuse, Reason: control.ReasonControlHold, ClaimToken: "new-hold", CoverageEpoch: "held",
+			Generation: &generation, ObservedAt: &now, ValidUntil: &until,
+		}}}, nil
+	})
 	api.ControlJournal = controljournal.New(nil, api.RDB, controljournal.StageCommandEnqueue, nil)
 	t.Cleanup(func() { _ = api.ControlJournal.Close(context.Background()) })
+	var cursor uint
+	api.syncDispatchEvidence(context.Background(), 0, &cursor)
+	require.Len(t, reader.asked(), 1, "the floor learns about the hold before the first dispatch")
 	nonce, won, err := api.MarkSent(ctx, cmd.ID)
 	require.NoError(t, err)
 	require.True(t, won)
 	require.NotEmpty(t, nonce)
+	next, won, err := api.ConfirmDispatch(ctx, cmd.Token, nonce)
+	require.NoError(t, err)
+	require.True(t, won)
+	require.NotEqual(t, nonce, next)
+	_, won, err = api.MarkSentByToken(ctx, tokenCmd.Token)
+	require.NoError(t, err)
+	require.True(t, won)
+	pulled, err := api.claimForPull(ctx, pullCmd, pullCmd.DeviceToken)
+	require.NoError(t, err)
+	require.NotNil(t, pulled)
+	reclaimed, err := api.claimForPull(ctx, pulled, pulled.DeviceToken)
+	require.NoError(t, err)
+	require.NotNil(t, reclaimed)
+	require.NotEqual(t, pulled.DispatchNonce, reclaimed.DispatchNonce)
 	closeCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	require.NoError(t, api.ControlJournal.Close(closeCtx))
 	var rows []controljournal.Row
 	require.NoError(t, api.RDB.DB(ctx).Where("stage = ?", controljournal.StageCommandDispatch).Find(&rows).Error)
-	require.Len(t, rows, 2)
-	require.ElementsMatch(t, []control.Outcome{control.OutcomeWouldDefer, control.OutcomeWouldRefuse},
-		[]control.Outcome{rows[0].Decision.Result, rows[1].Decision.Result})
+	require.Len(t, rows, 5)
+	boundaries := make(map[string]int)
+	for _, row := range rows {
+		require.Equal(t, control.OutcomeWouldRefuse, row.Decision.Result, row.BaselineReason)
+		require.Equal(t, "new-hold", row.Decision.ClaimToken)
+		require.Equal(t, control.ActionContinue, row.Action)
+		boundaries[row.BaselineReason]++
+	}
+	require.Equal(t, map[string]int{"MARK_SENT": 1, "MARK_SENT_BY_TOKEN": 1, "CONFIRM_DISPATCH": 1, "PULL_CLAIM": 2}, boundaries)
+	require.Len(t, reader.asked(), 1, "dispatch does not refresh the floor")
 }
 
 func TestDispatchReportsLegacyEvidenceGap(t *testing.T) {
@@ -587,6 +622,88 @@ func TestACampaignCycleAsksAsScheduleWrittenByThisService(t *testing.T) {
 		require.Equal(t, CommandQueued.String(), commands[i].Status)
 	}
 	require.Equal(t, float64(2), counterValue(t, metrics.devices, evidencePathCampaign, evidenceRecorded))
+}
+
+func TestCampaignFiringReceiptRequiresWinningSettlement(t *testing.T) {
+	api := newCampaignTestApi(t)
+	ctx := tenantCtx()
+	db := api.RDB.DB(ctx)
+	require.NoError(t, api.RDB.DB(core.WithSystemContext(ctx)).AutoMigrate(&controljournal.Policy{}, &controljournal.Row{}))
+	now := time.Now()
+	member := CampaignElement{CampaignId: 1, CycleId: 1, DeviceToken: "a", Status: string(ElementClaimed),
+		ClaimedAt: sql.NullTime{Time: now, Valid: true}, DueAt: now, OriginClass: originClassOf(control.ClassSchedule)}
+	require.NoError(t, db.Create(&member).Error)
+	api.ControlJournal = controljournal.New(nil, api.RDB, controljournal.StageCommandEnqueue, nil)
+	t.Cleanup(func() { _ = api.ControlJournal.Close(context.Background()) })
+
+	batch := &CommandBatch{Name: "reboot"}
+	batch.Token = "no-command"
+	receipt := api.controlEnqueueReceipt(ctx, ControlEffect{Class: control.ClassSchedule, Kind: control.KindBulk})
+	loser := []BatchDeviceRefusal{{DeviceToken: "a", Code: "LOSER"}}
+	require.NoError(t, db.Model(&CampaignElement{}).Where("id = ?", member.ID).
+		Updates(map[string]any{"status": string(ElementRefused), "reason": "WINNER"}).Error)
+	require.NoError(t, api.settleFromBatch(ctx, batch, []CampaignElement{member}, loser, now, receipt))
+	require.NoError(t, api.ControlJournal.Close(context.Background()))
+
+	var settled CampaignElement
+	require.NoError(t, db.First(&settled, member.ID).Error)
+	require.Equal(t, string(ElementRefused), settled.Status)
+	var rows []controljournal.Row
+	require.NoError(t, db.Where("stage = ?", controljournal.StageCampaignFiring).Find(&rows).Error)
+	require.Equal(t, "WINNER", settled.Reason.String)
+	require.Empty(t, rows)
+}
+
+func TestRecoveredCampaignFiringUsesCommittedBatchAndRecordsRefusal(t *testing.T) {
+	api, _, due, token := failedMembershipCampaign(t)
+	ctx := tenantCtx()
+	db := api.RDB.DB(ctx)
+	watchEvidence(t, api, control.CodeControlHold)
+	req := batchRequest(token, []string{"a"})
+	req.Name = "lights-on"
+	_, err := api.CreateCommandBatch(ctx, req)
+	require.NoError(t, err)
+	require.NoError(t, api.RDB.DB(core.WithSystemContext(ctx)).AutoMigrate(&controljournal.Policy{}, &controljournal.Row{}))
+	api.ControlJournal = controljournal.New(nil, api.RDB, controljournal.StageCommandEnqueue, nil)
+	t.Cleanup(func() { _ = api.ControlJournal.Close(context.Background()) })
+
+	member := elementOf(t, api, "nightly", "a")
+	require.NoError(t, api.settleTokenedClaims(ctx, member.CampaignId, token, SkipMissed, nil, due))
+	require.NoError(t, api.ControlJournal.Close(context.Background()))
+	var rows []controljournal.Row
+	require.NoError(t, db.Where("stage = ?", controljournal.StageCampaignFiring).Order("device").Find(&rows).Error)
+	require.Len(t, rows, 2)
+	require.Equal(t, "a", rows[0].Device)
+	require.Equal(t, string(ElementDispatched), rows[0].Baseline)
+	require.Equal(t, control.OutcomeWouldRefuse, rows[0].Decision.Result)
+	require.Equal(t, control.GenerationEnqueueStamp, rows[0].Decision.GenerationFrom)
+	require.NotEmpty(t, rows[0].RelatedEffectID)
+	require.Equal(t, member.ClaimedAt.Time.UnixNano(), rows[0].Attempt)
+	require.Equal(t, "b", rows[1].Device)
+	require.Equal(t, string(ElementRefused), rows[1].Baseline)
+	require.Equal(t, "NOT_ADMITTED", rows[1].BaselineReason)
+	require.Equal(t, control.OutcomeNoEvidence, rows[1].Decision.Result)
+}
+
+func TestSyncReportsLegacyEvidenceGapWithoutDispatch(t *testing.T) {
+	api := newBatchTestApi(t)
+	pool, err := api.RDB.Database.DB()
+	require.NoError(t, err)
+	pool.SetMaxOpenConns(1)
+	ctx := as(core.WithTenant(context.Background(), "A"), personClaims())
+	cmd, err := api.CreateCommand(ctx, &CommandCreateRequest{Token: "old", DeviceToken: "pump-0001", Name: "reboot"})
+	require.NoError(t, err)
+	require.NoError(t, api.RDB.DB(ctx).Model(&Command{}).Where("id = ?", cmd.ID).
+		UpdateColumns(map[string]any{"control_kind": nil, "status": CommandCancelled.String()}).Error)
+	require.NoError(t, api.RDB.DB(core.WithSystemContext(ctx)).AutoMigrate(&controljournal.Policy{}, &controljournal.Row{}))
+	api.ControlJournal = controljournal.New(nil, api.RDB, controljournal.StageCommandEnqueue, nil)
+	var cursor uint
+	api.syncDispatchEvidence(context.Background(), 0, &cursor)
+	require.NoError(t, api.ControlJournal.Close(context.Background()))
+	var row controljournal.Row
+	require.NoError(t, api.RDB.DB(ctx).Where("stage = ? AND effect_id = ?", controljournal.StageCommandEnqueue, cmd.Token).Take(&row).Error)
+	require.Equal(t, control.OutcomeNoEvidence, row.Decision.Result)
+	require.Equal(t, CommandCancelled.String(), loadOrFail(t, api, ctx, cmd.ID).Status)
 }
 
 // TestAnApprovedProposalAsksAsTheAgentNeverTheApprover: DIRECT, OPTIMIZATION and the proposer,
@@ -1309,4 +1426,39 @@ func scanCalls(t *testing.T, dir string, names ...string) map[string]map[string]
 		}
 	}
 	return found
+}
+
+func TestUnexpectedActionAtDispatchLeavesLiveClaimAndRaisesSignalWithoutSink(t *testing.T) {
+	api := newBatchTestApi(t)
+	pool, err := api.RDB.Database.DB()
+	require.NoError(t, err)
+	pool.SetMaxOpenConns(1)
+	ctx := as(core.WithTenant(context.Background(), "A"), personClaims())
+	cmd, err := api.CreateCommand(ctx, &CommandCreateRequest{Token: "observe-bad-action", DeviceToken: "pump-0001", Name: "reboot"})
+	require.NoError(t, err)
+
+	registry := prometheus.NewRegistry()
+	ms := &core.Microservice{FunctionalArea: "command-delivery"}
+	ms.UseMetricsRegistry(registry)
+	api.ControlJournal = controljournal.New(ms, api.RDB, controljournal.StageCommandEnqueue, nil)
+	require.NoError(t, api.ControlJournal.Close(context.Background()))
+	api.controlBoundaryAdapter = func(_ control.Mode, decision control.Decision) control.Action {
+		if decision.Result == control.OutcomeWouldDefer {
+			return control.Action("DEFER")
+		}
+		return control.ActionContinue
+	}
+
+	nonce, won, err := api.MarkSent(ctx, cmd.ID)
+	require.NoError(t, err)
+	require.True(t, won)
+	require.NotEmpty(t, nonce)
+	require.Equal(t, CommandSent.String(), loadOrFail(t, api, ctx, cmd.ID).Status)
+	const metric = "devicechain_commanddelivery_control_admission_unexpected_enforcement_total"
+	require.NoError(t, testutil.GatherAndCompare(registry, strings.NewReader(
+		"# HELP "+metric+" Control admission actions other than CONTINUE.\n"+
+			"# TYPE "+metric+" counter\n"+
+			metric+"{stage=\"campaign_firing\"} 0\n"+
+			metric+"{stage=\"command_dispatch\"} 1\n"+
+			metric+"{stage=\"command_enqueue\"} 0\n"), metric))
 }

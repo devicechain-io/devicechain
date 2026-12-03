@@ -97,7 +97,7 @@ func (api *Api) executeCommandProposalAttempt(ctx context.Context, a actiongate.
 	// enqueue validator does not run on this path, so the question is always asked.
 	const proposalClass = control.ClassOptimization
 	effect := ControlEffect{Class: proposalClass, Kind: control.KindDirect, Writer: principalWriter(p.ProposerSub)}
-	receipt := api.controlEnqueueReceipt(effect)
+	receipt := api.controlEnqueueReceipt(ctx, effect)
 	if receipt != nil {
 		ctx, receipt.incarnation = rdb.ObserveTenantIncarnation(ctx)
 	}

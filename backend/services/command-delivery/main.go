@@ -674,6 +674,8 @@ func afterMicroserviceInitialized(ctx context.Context) error {
 }
 
 // Called after microservice has been started.
+var stopDispatchEvidence func()
+
 func afterMicroserviceStarted(ctx context.Context) error {
 	// Rdb, then NATS, then the GraphQL server. That order, and the reason the broker has to
 	// be up before the HTTP server accepts traffic, now live in core/service. For this
@@ -709,7 +711,11 @@ func afterMicroserviceStarted(ctx context.Context) error {
 		return err
 	}
 	// Last: a pass creates batches, which hand commands to the processor started above.
-	return CampaignScheduler.Start(ctx)
+	if err := CampaignScheduler.Start(ctx); err != nil {
+		return err
+	}
+	stopDispatchEvidence = Api.StartDispatchEvidence(context.WithoutCancel(ctx), Microservice)
+	return nil
 }
 
 // Called before microservice has been stopped.
@@ -765,6 +771,9 @@ func beforeMicroserviceStopped(ctx context.Context) error {
 	//
 	// core/service stops them in exactly that order, for every service. Pinned next door in
 	// graphql_shutdown_order_test.go, which drives this function.
+	if stopDispatchEvidence != nil {
+		stopDispatchEvidence()
+	}
 	err = Svc.Stop(ctx)
 	if Api != nil {
 		journalCtx, cancel := context.WithTimeout(ctx, 2*time.Second)

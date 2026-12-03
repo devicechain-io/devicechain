@@ -90,6 +90,15 @@ func pgDeviceHold(token string) *ControlHoldPlaceRequest {
 
 func TestAttributeJournalLockedCoverageLeavesPostgresWriteIntact(t *testing.T) {
 	api, ctx, _ := controlPG(t)
+	var liveClaimReads int
+	callback := api.RDB.Database.Callback().Query()
+	require.NoError(t, callback.Before("gorm:query").Register("test:attribute_claim_read", func(tx *gorm.DB) {
+		switch tx.Statement.Model.(type) {
+		case *[]ControlClaimHead, *[]ControlClaim, *[]EntityGroupMembership, *[]EntityGroupFacetRef:
+			liveClaimReads++
+		}
+	}))
+	t.Cleanup(func() { _ = callback.Remove("test:attribute_claim_read") })
 	lock := api.RDB.DB(core.WithSystemContext(context.Background())).Begin()
 	defer lock.Rollback()
 	require.NoError(t, lock.Exec(`LOCK TABLE "device-management".control_claim_heads IN ACCESS EXCLUSIVE MODE`).Error)
@@ -102,12 +111,14 @@ func TestAttributeJournalLockedCoverageLeavesPostgresWriteIntact(t *testing.T) {
 		Entity: "d-humid", Scope: "SHARED", AttrKey: "climate", ValueType: "STRING", Value: &value})
 	require.NoError(t, err)
 	require.Equal(t, value, got.Value.String)
+	require.Zero(t, liveClaimReads, "the attribute write must not query claim coverage on its live connection")
 	closeCtx, end := context.WithTimeout(ctx, 5*time.Second)
 	defer end()
 	require.NoError(t, api.ControlJournal.Close(closeCtx))
 	var row controljournal.Row
 	require.NoError(t, api.RDB.DB(ctx).Where("point = ?", "climate").Take(&row).Error)
 	require.Equal(t, control.OutcomeUnknown, row.Decision.Result)
+	require.Equal(t, control.ReasonWriteBoundaryUnverified, row.Decision.Reason)
 	require.Equal(t, controljournal.BaselineCommitted, row.Baseline)
 }
 

@@ -128,19 +128,30 @@ func (r *Router) fail(err error) {
 
 // Lane is the lane of tenant under the current placement.
 func (r *Router) Lane(tenant string) (Lane, error) {
+	lane, _, err := r.laneAtGeneration(tenant)
+	return lane, err
+}
+
+func (r *Router) laneAtGeneration(tenant string) (Lane, uint64, error) {
 	r.mu.RLock()
 	t, bad := r.table, r.bad
 	r.mu.RUnlock()
 	if bad != nil {
-		return Lane{}, bad
+		return Lane{}, 0, bad
 	}
 	if t == nil {
-		return Lane{}, ErrNoPlacement
+		return Lane{}, 0, ErrNoPlacement
 	}
 	if tenant == "" {
-		return Lane{}, ErrNoTenant
+		return Lane{}, 0, ErrNoTenant
 	}
-	return t.Lane(r.instanceID, tenant), nil
+	return t.Lane(r.instanceID, tenant), t.Generation, nil
+}
+
+// ShardPlacement gives the shard group and its placement generation from one table.
+func (r *Router) ShardPlacement(tenant string) (int, uint64, error) {
+	lane, generation, err := r.laneAtGeneration(tenant)
+	return lane.ShardGroup, generation, err
 }
 
 // ShardGroup implements rdb.ShardResolver.

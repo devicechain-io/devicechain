@@ -54,6 +54,7 @@ const controlAdmission = `query($input: ControlAdmissionInput!) {
       wouldRefuseCode
       claimToken
       validUntil
+      coverageEpoch
     }
   }
 }`
@@ -83,7 +84,7 @@ func classifyControlAdmissionError(err error) error {
 		return err
 	}
 	for _, msg := range refused.Messages {
-		names := strings.Contains(msg, "commandControlEvidence") || strings.Contains(msg, "controlAdmission") || strings.Contains(msg, "ControlAdmissionInput")
+		names := strings.Contains(msg, "commandControlEvidence") || strings.Contains(msg, "controlAdmission") || strings.Contains(msg, "ControlAdmissionInput") || strings.Contains(msg, "CommandControlEvidenceEntry")
 		unknown := strings.Contains(msg, "Cannot query field") || strings.Contains(msg, "Unknown type") ||
 			strings.Contains(msg, "unknown field")
 		if names && unknown {
@@ -147,6 +148,7 @@ func (r *ControlEvidenceReader) ReadControlEvidence(ctx context.Context, deviceT
 				Outcome         *string `json:"outcome"`
 				WouldRefuseCode *string `json:"wouldRefuseCode"`
 				ClaimToken      *string `json:"claimToken"`
+				CoverageEpoch   string  `json:"coverageEpoch"`
 				ValidUntil      string  `json:"validUntil"`
 			} `json:"entries"`
 		} `json:"controlAdmission"`
@@ -232,12 +234,16 @@ func (r *ControlEvidenceReader) ReadControlEvidence(ctx context.Context, deviceT
 			// A state a later release added. No evidence either way; never an admission.
 			answer.Unavailable++
 		}
+		decision.CoverageEpoch = e.CoverageEpoch
 		decision.Generation, decision.GenerationFrom = &generation, control.GenerationSnapshot
 		if clockErr == nil {
 			decision.ObservedAt = &observed
 			if until, err := time.Parse(time.RFC3339Nano, e.ValidUntil); err == nil && until.After(observed) {
 				decision.ValidUntil = &until
 			}
+		}
+		if e.State == admissionEvaluated && decision.ValidUntil == nil {
+			decision.Result, decision.Reason, decision.ClaimToken = control.OutcomeUnknown, control.ReasonInvalidEvidence, ""
 		}
 		answer.Decisions[e.DeviceToken] = decision
 	}

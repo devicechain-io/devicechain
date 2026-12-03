@@ -311,6 +311,7 @@ type Api struct {
 	ControlEvidenceMetrics *ControlEvidenceMetrics
 	ControlJournal         *controljournal.Journal
 	dispatchFloor          dispatchFloor
+	controlBoundaryAdapter func(control.Mode, control.Decision) control.Action
 	// ServiceWriter is this service's own writer reference ("service:<subject>"), named as the
 	// writer of the effects it initiates itself: a campaign's scheduled commands. Empty names
 	// nobody.
@@ -586,7 +587,7 @@ func (api *Api) CreateCommand(ctx context.Context, request *CommandCreateRequest
 	// transaction below opens, about the same class the row is stamped with. It returns no
 	// error and decides nothing; the answer, or its absence, is copied onto the row.
 	effect := ControlEffect{Class: class, Kind: control.KindDirect, Writer: callerWriter(ctx)}
-	receipt := api.controlEnqueueReceipt(effect)
+	receipt := api.controlEnqueueReceipt(ctx, effect)
 	if receipt != nil {
 		ctx, receipt.incarnation = rdb.ObserveTenantIncarnation(ctx)
 	}

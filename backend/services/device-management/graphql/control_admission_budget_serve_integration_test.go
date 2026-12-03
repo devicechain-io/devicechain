@@ -27,13 +27,16 @@
 package graphql
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"os"
 	"strconv"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -199,14 +202,38 @@ func BenchmarkServeControlAdmissionForTheEnqueueBudget(t *testing.B) {
 	require.NoError(t, err)
 	issuer := auth.NewIssuer(key, "enqueue-budget", 0, 0)
 	gate := core.NewReadinessGate()
-	require.True(t, gate.MarkReady(auth.NewValidator(&key.PublicKey)))
+	validator := auth.NewValidator(&key.PublicKey)
+	require.True(t, gate.MarkReady(validator))
 	handler := gqlcore.NewHttpHandler(gqlcore.MustParseSchema(SchemaContent, &SchemaResolver{}),
 		map[gqlcore.ContextKey]interface{}{gqlcore.ContextApiKey: api}, gate)
 
-	var delay, answered atomic.Int64
+	var delay, answered, policyAnswered atomic.Int64
 	stop := make(chan struct{})
 	mux := http.NewServeMux()
 	mux.HandleFunc("/graphql", func(w http.ResponseWriter, r *http.Request) {
+		body, err := io.ReadAll(io.LimitReader(r.Body, 2<<20))
+		if err != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		r.Body = io.NopCloser(bytes.NewReader(body))
+		if bytes.Contains(body, []byte("tenantControlAdmissionPolicy")) {
+			token, _ := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+			claims, err := validator.Parse(token)
+			tenant := r.Header.Get(auth.ServiceTenantHeader)
+			if err != nil || tenant == "" || auth.AuthorizeService(auth.WithClaims(r.Context(), claims), auth.TenantRead) != nil {
+				w.WriteHeader(http.StatusForbidden)
+				return
+			}
+			policyAnswered.Add(1)
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{
+				"tenantControlAdmissionPolicy": map[string]any{
+					"tenant": tenant, "requestedMode": "INHERIT", "effectiveMode": "SHADOW", "activationRevision": "1",
+				},
+			}})
+			return
+		}
 		if d := delay.Load(); d > 0 {
 			select {
 			case <-time.After(time.Duration(d)):
@@ -239,7 +266,7 @@ func BenchmarkServeControlAdmissionForTheEnqueueBudget(t *testing.B) {
 	})
 	mux.HandleFunc("/fixture", func(w http.ResponseWriter, _ *http.Request) { _ = json.NewEncoder(w).Encode(fixture) })
 	mux.HandleFunc("/stats", func(w http.ResponseWriter, _ *http.Request) {
-		_ = json.NewEncoder(w).Encode(map[string]int64{"answered": answered.Load()})
+		_ = json.NewEncoder(w).Encode(map[string]int64{"answered": answered.Load(), "policyAnswered": policyAnswered.Load()})
 	})
 	mux.HandleFunc("/control", func(w http.ResponseWriter, r *http.Request) {
 		ms, err := strconv.ParseFloat(r.URL.Query().Get("delayMs"), 64)

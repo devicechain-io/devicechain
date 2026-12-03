@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/devicechain-io/dc-microservice/controljournal"
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
@@ -114,6 +115,43 @@ func TestPostgresRecoveredCampaignClaimsRecheckMembership(t *testing.T) {
 		require.Equal(t, string(ElementDispatched), e.Status)
 		require.Equal(t, token, e.BatchToken.String)
 	}
+}
+
+func TestPostgresCampaignReceiptFollowsWinningReplica(t *testing.T) {
+	winner, loser, members := postgresCampaignReplicas(t)
+	tick(t, winner, at("2026-06-21T22:00:00Z"), "plan")
+	token := failCampaignBatchCreation(t, winner, "replicas", campaignReplicaDue, members)
+	member := elementOf(t, winner, "replicas", members[0])
+	ctx := tenantCtx()
+	for _, api := range []*Api{winner, loser} {
+		api.ControlJournal = controljournal.New(nil, api.RDB, controljournal.StageCommandEnqueue, nil)
+		t.Cleanup(func() { _ = api.ControlJournal.Close(context.Background()) })
+	}
+
+	parked, resume := make(chan struct{}), make(chan struct{})
+	var release sync.Once
+	unpark := func() { release.Do(func() { close(resume) }) }
+	defer unpark()
+	require.True(t, winner.ControlJournal.TryWork(controljournal.StageCampaignFiring, 1,
+		func(context.Context, func(controljournal.Row)) { close(parked); <-resume }))
+	<-parked
+	batch := &CommandBatch{Name: "lights-on"}
+	batch.Token = token
+	require.NoError(t, winner.settleFromBatch(ctx, batch, []CampaignElement{member},
+		[]BatchDeviceRefusal{{DeviceToken: member.DeviceToken, Code: "WINNER"}}, campaignReplicaDue))
+	require.NoError(t, loser.settleFromBatch(ctx, batch, []CampaignElement{member},
+		[]BatchDeviceRefusal{{DeviceToken: member.DeviceToken, Code: "LOSER"}}, campaignReplicaDue))
+	require.NoError(t, loser.ControlJournal.Close(context.Background()))
+	unpark()
+	require.NoError(t, winner.ControlJournal.Close(context.Background()))
+
+	var row controljournal.Row
+	require.NoError(t, winner.RDB.DB(ctx).Where("stage = ? AND effect_id = ?",
+		controljournal.StageCampaignFiring, fmt.Sprint(member.ID)).Take(&row).Error)
+	settled := elementOf(t, winner, "replicas", member.DeviceToken)
+	require.Equal(t, "WINNER", settled.Reason.String)
+	require.Equal(t, settled.Reason.String, row.BaselineReason)
+	require.Equal(t, settled.Status, row.Baseline)
 }
 
 // The campaign is stopped while the pass owns tokened claims but has not yet

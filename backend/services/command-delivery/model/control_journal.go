@@ -16,9 +16,21 @@ import (
 
 type enqueueControlReceipt struct {
 	incarnation *rdb.TenantIncarnation
+	placement   rdb.EvidencePlacement
 	captured    time.Time
 	effect      ControlEffect
 	devices     map[string]enqueueDecision
+}
+
+// controlBoundary observes the raw adapter output before handing the row to the journal.
+func (api *Api) controlBoundary(stage controljournal.Stage, decision control.Decision) control.Action {
+	adapter := api.controlBoundaryAdapter
+	if adapter == nil {
+		return api.ControlJournal.Boundary(stage, decision)
+	}
+	action := adapter(control.ModeShadow, decision)
+	api.ControlJournal.RecordBoundaryAction(stage, action)
+	return action
 }
 
 type enqueueDecision struct {
@@ -26,11 +38,12 @@ type enqueueDecision struct {
 	duration time.Duration
 }
 
-func (api *Api) controlEnqueueReceipt(effect ControlEffect) *enqueueControlReceipt {
+func (api *Api) controlEnqueueReceipt(ctx context.Context, effect ControlEffect) *enqueueControlReceipt {
 	if api.ControlJournal == nil {
 		return nil
 	}
-	return &enqueueControlReceipt{captured: time.Now(), effect: effect, devices: make(map[string]enqueueDecision)}
+	return &enqueueControlReceipt{captured: time.Now(), placement: api.RDB.EvidencePlacementOf(ctx),
+		effect: effect, devices: make(map[string]enqueueDecision)}
 }
 
 func (r *enqueueControlReceipt) record(device string, decision control.Decision, legacy ControlEvidence, duration time.Duration) {
@@ -80,7 +93,7 @@ func (api *Api) journalCommandEnqueue(ctx context.Context, r *enqueueControlRece
 		return
 	}
 	row := r.row(tenant, token, device, point)
-	row.Action = api.ControlJournal.Boundary(row.Stage, row.Decision)
+	row.Action = api.controlBoundary(row.Stage, row.Decision)
 	api.ControlJournal.Try(row)
 }
 
@@ -94,7 +107,7 @@ func (r *enqueueControlReceipt) row(tenant, token, device, point string) control
 		incarnation = *r.incarnation
 	}
 	return controljournal.Row{
-		Incarnation: incarnation, TenantId: tenant, Stage: controljournal.StageCommandEnqueue, EffectID: token,
+		Incarnation: incarnation, Placement: r.placement, TenantId: tenant, Stage: controljournal.StageCommandEnqueue, EffectID: token,
 		Point: point, Device: device, Class: r.effect.Class, Kind: r.effect.Kind, Writer: r.effect.Writer,
 		Decision: got.decision, Duration: got.duration, Baseline: controljournal.BaselineCommitted, CapturedAt: r.captured,
 	}
@@ -111,19 +124,29 @@ func (api *Api) journalBatchEnqueue(ctx context.Context, r *enqueueControlReceip
 	if !ok {
 		return
 	}
-	action := api.ControlJournal.Boundary(controljournal.StageCommandEnqueue, control.UnknownDecision(control.ReasonBudgetExhausted))
 	work := func(_ context.Context, emit func(controljournal.Row)) {
 		for i, device := range devices {
 			row := r.row(tenant, batchCommandToken(id, i), device, point)
-			row.Action = action
+			row.Action = api.controlBoundary(row.Stage, row.Decision)
 			emit(row)
 		}
 	}
 	api.ControlJournal.TryWork(controljournal.StageCommandEnqueue, len(devices), work)
 }
 
+type campaignCaptureKey struct{}
+
+func (api *Api) captureCampaignFiring(ctx context.Context) context.Context {
+	if api.ControlJournal == nil || ctx.Value(campaignCaptureKey{}) != nil {
+		return ctx
+	}
+	return context.WithValue(ctx, campaignCaptureKey{}, api.controlEnqueueReceipt(ctx,
+		ControlEffect{Class: control.ClassSchedule, Kind: control.KindBulk, Writer: "service:command-delivery"}))
+}
+
 func (api *Api) journalCampaignFiring(ctx context.Context, members []CampaignElement, point string,
-	r *enqueueControlReceipt, accepted map[string]string, refusals map[string]string, fallback string) {
+	receipt *enqueueControlReceipt, recovered map[string]Command, status CampaignElementStatus, reason string,
+	incarnation rdb.TenantIncarnation) {
 	defer creditCampaignEvidence(ctx)()
 	j := api.ControlJournal
 	if j == nil {
@@ -133,31 +156,45 @@ func (api *Api) journalCampaignFiring(ctx context.Context, members []CampaignEle
 	if !ok {
 		return
 	}
-	captured := time.Now()
+	capture, _ := ctx.Value(campaignCaptureKey{}).(*enqueueControlReceipt)
 	stage := controljournal.StageCampaignFiring
-	action := j.Boundary(stage, control.UnknownDecision(control.ReasonUnresolvedScope))
 	j.TryWork(stage, len(members), func(_ context.Context, emit func(controljournal.Row)) {
 		for _, m := range members {
 			id := strconv.FormatUint(uint64(m.ID), 10)
-			row := controljournal.Row{TenantId: tenant, EffectID: id, Device: m.DeviceToken, Point: point,
-				Class: control.ClassSchedule, Kind: control.KindBulk, Writer: "service:command-delivery",
-				CapturedAt: captured, Decision: control.UnknownDecision(control.ReasonUnresolvedScope)}
-			if r != nil {
-				row = r.row(tenant, id, m.DeviceToken, point)
+			cmd := recovered[m.DeviceToken]
+			row := capture.row(tenant, id, m.DeviceToken, point)
+			row.Incarnation = incarnation
+			if receipt != nil {
+				row = receipt.row(tenant, id, m.DeviceToken, point)
+				if !row.Incarnation.Known {
+					row.Incarnation = incarnation
+				}
+			} else {
+				row.Decision = recoveredEnqueueDecision(cmd)
 			}
-			row.Stage, row.Action = stage, action
+			row.Stage = stage
+			row.Action = api.controlBoundary(stage, row.Decision)
 			if m.ClaimedAt.Valid {
 				row.Attempt = m.ClaimedAt.Time.UnixNano()
 			}
-			if token, ok := accepted[m.DeviceToken]; ok {
-				row.Baseline, row.RelatedEffectID = string(ElementDispatched), token
-			} else {
-				row.Baseline, row.BaselineReason = string(ElementRefused), refusals[m.DeviceToken]
-				if row.BaselineReason == "" {
-					row.BaselineReason = fallback
-				}
-			}
+			row.Baseline, row.BaselineReason, row.RelatedEffectID = string(status), reason, cmd.Token
 			emit(row)
 		}
 	})
+}
+
+func recoveredEnqueueDecision(cmd Command) control.Decision {
+	if !cmd.ControlWouldRefuse.Valid || !cmd.ControlGeneration.Valid {
+		return control.Decision{Result: control.OutcomeNoEvidence, Reason: control.ReasonNone}
+	}
+	var receipt enqueueControlReceipt
+	receipt.devices = make(map[string]enqueueDecision, 1)
+	receipt.record(cmd.DeviceToken, control.Decision{}, ControlEvidence{
+		WouldRefuse: cmd.ControlWouldRefuse.String, Generation: cmd.ControlGeneration.Int64,
+	}, 0)
+	decision := receipt.devices[cmd.DeviceToken].decision
+	if decision.Generation != nil {
+		decision.GenerationFrom = control.GenerationEnqueueStamp
+	}
+	return decision
 }

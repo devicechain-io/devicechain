@@ -4,13 +4,60 @@
 package rdb
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"time"
 
+	"github.com/devicechain-io/dc-microservice/core"
 	"gorm.io/driver/postgres"
 	"gorm.io/gorm"
 )
+
+// EvidencePlacement identifies the routing table and database of a capture.
+type EvidencePlacement struct {
+	Group      int
+	Generation uint64
+	Known      bool
+}
+
+// EvidencePlacementOf uses the same resolver as DB without taking a connection.
+func (rdb *RdbManager) EvidencePlacementOf(ctx context.Context) EvidencePlacement {
+	shards := rdb.shards.Load()
+	if shards == nil {
+		return EvidencePlacement{Known: true}
+	}
+	tenant, ok := core.TenantFromContext(ctx)
+	if !ok {
+		return EvidencePlacement{Group: -1, Known: true}
+	}
+	var p EvidencePlacement
+	var err error
+	if resolver, ok := shards.resolver.(interface {
+		ShardPlacement(string) (int, uint64, error)
+	}); ok {
+		p.Group, p.Generation, err = resolver.ShardPlacement(tenant)
+	} else {
+		p.Group, err = shards.resolver.ShardGroup(tenant)
+	}
+	if err != nil || (p.Group != 0 && shards.groups[p.Group] == nil) {
+		return EvidencePlacement{Group: -1, Known: true}
+	}
+	p.Known = true
+	return p
+}
+
+// EvidenceStores returns the databases available to the effect path. Callers
+// opening auxiliary pools must keep tenant queries on their resolved group.
+func (rdb *RdbManager) EvidenceStores() map[int]*gorm.DB {
+	stores := map[int]*gorm.DB{0: rdb.Database}
+	if shards := rdb.shards.Load(); shards != nil {
+		for group, db := range shards.groups {
+			stores[group] = db
+		}
+	}
+	return stores
+}
 
 // OpenAuxiliaryPostgres opens a lazy, separately capped pool against the same
 // PostgreSQL database and role. Auxiliary workers own its lifecycle.

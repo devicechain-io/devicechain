@@ -523,7 +523,12 @@ func BenchmarkCommandEnqueueControlEvidenceBudget(b *testing.B) {
 	h.down = NewControlEvidenceReader(client, "http://"+closed.Addr().String()+"/graphql")
 	_ = closed.Close()
 	h.api = newEbCommandApi(b)
-	h.journal = controljournal.New(nil, h.api.RDB, controljournal.StageCommandEnqueue, nil)
+	infra := config.InfrastructureConfiguration{
+		UserManagement: config.UserManagementConfiguration{Hostname: peer.Hostname(), Port: uint32(port), InternalPort: uint32(port)},
+		ServiceAuth:    config.ServiceAuthConfiguration{Secret: h.fixture.Secret},
+	}
+	source := controljournal.PolicySourceFromPeers(svcclient.NewPeers(infra, "command-delivery"))
+	h.journal = controljournal.New(nil, h.api.RDB, controljournal.StageCommandEnqueue, source)
 	b.Cleanup(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
@@ -531,7 +536,8 @@ func BenchmarkCommandEnqueueControlEvidenceBudget(b *testing.B) {
 	})
 
 	sys := h.api.RDB.Database.WithContext(core.WithSystemContext(context.Background()))
-	if os.Getenv("DC_EB_BLOCK_JOURNAL") == "1" {
+	blockedJournal := os.Getenv("DC_EB_BLOCK_JOURNAL") == "1"
+	if blockedJournal {
 		lock := sys.Begin()
 		if err := lock.Exec(`LOCK TABLE "command-delivery".control_admission_journal IN ACCESS EXCLUSIVE MODE`).Error; err != nil {
 			lock.Rollback()
@@ -567,6 +573,19 @@ func BenchmarkCommandEnqueueControlEvidenceBudget(b *testing.B) {
 	for _, t := range tenants {
 		h.block(t.tenant, asking, 300, workers, 1, h.single(key))
 		h.block(t.tenant, ebArm{name: "off", wantAsked: 0}, 300, workers, 1, h.single(key))
+	}
+
+	var policyStats struct {
+		Answered int64 `json:"policyAnswered"`
+	}
+	for deadline := time.Now().Add(5 * time.Second); !blockedJournal && policyStats.Answered == 0 && time.Now().Before(deadline); {
+		h.get("/stats", &policyStats)
+		if policyStats.Answered == 0 {
+			time.Sleep(25 * time.Millisecond)
+		}
+	}
+	if !blockedJournal && policyStats.Answered == 0 {
+		b.Fatal("the evidence arm did not complete a production policy refresh")
 	}
 
 	h.printf("# Command enqueue: what control-admission evidence costs\n\n")

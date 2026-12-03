@@ -32,6 +32,52 @@ func journalDB(t *testing.T) *rdb.RdbManager {
 	return &rdb.RdbManager{Database: db}
 }
 
+type evidenceShardResolver struct{}
+
+func (evidenceShardResolver) ShardGroup(string) (int, error) { return 1, nil }
+
+func TestJournalUsesTenantShard(t *testing.T) {
+	home, shard := journalDB(t), journalDB(t)
+	require.NoError(t, rdb.RegisterTenantScoping(home.Database))
+	require.NoError(t, shard.Database.AutoMigrate(&rdb.PurgedTenant{}))
+	require.NoError(t, home.EnableSharding(evidenceShardResolver{}, map[int]*gorm.DB{1: shard.Database}))
+	j := New(nil, home, StageCommandEnqueue, nil)
+	require.True(t, j.Try(Row{TenantId: "remote", Stage: StageCommandEnqueue, EffectID: "before-move",
+		Placement: rdb.EvidencePlacement{Group: 0, Known: true}}))
+	require.True(t, j.Try(Row{TenantId: "remote", Stage: StageCommandEnqueue, EffectID: "remote-command"}))
+	require.NoError(t, j.Close(context.Background()))
+	ctx := core.WithTenant(context.Background(), "remote")
+	var rows []Row
+	require.NoError(t, home.DB(ctx).Find(&rows).Error)
+	require.Len(t, rows, 1)
+	require.Equal(t, "remote-command", rows[0].EffectID)
+	var count int64
+	require.NoError(t, home.Database.WithContext(core.WithSystemContext(ctx)).Model(&Row{}).Count(&count).Error)
+	require.Zero(t, count)
+}
+
+func TestParkedExpansionDoesNotStarveBoundaryReceipts(t *testing.T) {
+	db := journalDB(t)
+	j := New(nil, db, StageCommandEnqueue, nil)
+	parked, resume := make(chan struct{}), make(chan struct{})
+	defer func() {
+		close(resume)
+		require.NoError(t, j.Close(context.Background()))
+	}()
+	require.True(t, j.TryWork(StageCommandEnqueue, 1000, func(_ context.Context, emit func(Row)) {
+		close(parked)
+		<-resume
+	}))
+	<-parked
+	require.True(t, j.TryWork(StageCommandDispatch, 1, func(_ context.Context, emit func(Row)) {
+		emit(Row{TenantId: "second", Stage: StageCommandDispatch, EffectID: "boundary"})
+	}))
+	require.Eventually(t, func() bool {
+		var count int64
+		return db.Database.Model(&Row{}).Where("effect_id = ?", "boundary").Count(&count).Error == nil && count == 1
+	}, time.Second, 10*time.Millisecond)
+}
+
 func TestJournalKeepsTimeoutAndBaselineOutcome(t *testing.T) {
 	db := journalDB(t)
 	journal := &Journal{db: db}
@@ -168,8 +214,9 @@ func TestJournalUsesSeparateBoundedPostgresPool(t *testing.T) {
 	live.SetMaxOpenConns(1)
 	j := New(nil, &rdb.RdbManager{Database: db}, StageCommandEnqueue, nil)
 	t.Cleanup(func() { _ = j.Close(context.Background()) })
-	require.NotNil(t, j.db)
-	audit, err := j.db.Database.DB()
+	db = j.EvidenceDB(core.WithTenant(context.Background(), "tenant"))
+	require.NotNil(t, db)
+	audit, err := db.DB()
 	require.NoError(t, err)
 	require.NotSame(t, live, audit)
 	require.Equal(t, 1, audit.Stats().MaxOpenConnections)
@@ -234,7 +281,7 @@ func TestPolicyLookupIsIndependentAndBacksOff(t *testing.T) {
 func TestBoundaryCountsEnforcementWithNoAuditStore(t *testing.T) {
 	vec := prometheus.NewCounterVec(prometheus.CounterOpts{Name: "unexpected_fixture_total"}, []string{"stage"})
 	j := &Journal{metrics: &metrics{unexpected: vec}}
-	j.recordBoundaryAction(StageCommandDispatch, control.Action("REFUSE"))
-	j.recordBoundaryAction(StageCommandDispatch, control.ActionContinue)
+	j.RecordBoundaryAction(StageCommandDispatch, control.Action("REFUSE"))
+	j.RecordBoundaryAction(StageCommandDispatch, control.ActionContinue)
 	require.Equal(t, float64(1), testutil.ToFloat64(vec.WithLabelValues(string(StageCommandDispatch))))
 }

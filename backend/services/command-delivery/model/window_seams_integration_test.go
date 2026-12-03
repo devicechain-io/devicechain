@@ -41,14 +41,18 @@ func itEnv(key, fallback string) string {
 // Api on it, with every table it touches emptied first: the instance id is fixed, so a server
 // that has run this before still holds its rows.
 func newPostgresApi(t *testing.T) *Api {
+	return newPostgresApiOn(t, "dccmdseams")
+}
+
+func newPostgresApiOn(t *testing.T, database string) *Api {
 	t.Helper()
 	port, err := strconv.Atoi(itEnv("DC_IT_PGPORT", "5432"))
 	require.NoError(t, err, "DC_IT_PGPORT must be numeric")
 	host, user, pass := itEnv("DC_IT_PGHOST", "localhost"), itEnv("DC_IT_PGUSER", "postgres"),
 		itEnv("DC_IT_PGPASSWORD", "postgres")
-	require.NoError(t, rdbtest.EnsureDatabase(context.Background(), host, port, user, pass, "dccmdseams", ""))
+	require.NoError(t, rdbtest.EnsureDatabase(context.Background(), host, port, user, pass, database, ""))
 	mgr := &rdb.RdbManager{
-		Microservice: &core.Microservice{InstanceId: "dccmdseams", FunctionalArea: "command-delivery"},
+		Microservice: &core.Microservice{InstanceId: database, FunctionalArea: "command-delivery"},
 		Migrations:   Migrations,
 		InstanceConfig: config.DatastoreConfiguration{
 			Type: "postgres95",

@@ -16,7 +16,7 @@ var decisionReasons = map[control.Outcome][]control.Reason{
 	control.OutcomeUnknown: {
 		control.ReasonClaimStoreUnavailable, control.ReasonTimeout, control.ReasonUnresolvedScope,
 		control.ReasonUnsupportedProtocol, control.ReasonInvalidEvidence, control.ReasonGenerationRaced, control.ReasonBudgetExhausted,
-		control.ReasonVerdictExpired,
+		control.ReasonVerdictExpired, control.ReasonWriteBoundaryUnverified,
 	},
 	control.OutcomeWouldDefer: {control.ReasonVerdictExpired, control.ReasonFloorStale, control.ReasonFloorUninitialized},
 	control.OutcomeNoEvidence: {control.ReasonNone},
@@ -108,11 +108,12 @@ func (m *metrics) action(stage Stage, action control.Action) {
 // The effect path keeps its baseline behavior regardless of the adapter result.
 func (j *Journal) Boundary(stage Stage, decision control.Decision) control.Action {
 	action := control.V112Action(control.ModeShadow, decision)
-	j.recordBoundaryAction(stage, action)
+	j.RecordBoundaryAction(stage, action)
 	return action
 }
 
-func (j *Journal) recordBoundaryAction(stage Stage, action control.Action) {
+// RecordBoundaryAction observes the adapter output independently of the journal sink.
+func (j *Journal) RecordBoundaryAction(stage Stage, action control.Action) {
 	if j != nil {
 		j.metrics.action(stage, action)
 	}

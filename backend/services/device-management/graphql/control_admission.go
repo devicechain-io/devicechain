@@ -97,15 +97,20 @@ func (r *ControlAdmissionEntryResolver) ClaimToken() *string      { return contr
 func (r *SchemaResolver) ControlAdmission(ctx context.Context, args struct {
 	Input ControlAdmissionInput
 }) (*ControlAdmissionResolver, error) {
+	return r.controlAdmission(ctx, args.Input, false)
+}
+
+func (r *SchemaResolver) controlAdmission(ctx context.Context, input ControlAdmissionInput, includeCoverageEpoch bool) (*ControlAdmissionResolver, error) {
 	if _, err := auth.AuthorizeScoped(ctx, auth.DeviceRead); err != nil {
 		return nil, err
 	}
 	evidence, err := r.GetApi(ctx).ControlAdmissionEvidenceFor(ctx, &model.ControlAdmissionRequest{
-		DeviceTokens: args.Input.DeviceTokens,
-		PointKey:     args.Input.PointKey,
-		OriginClass:  args.Input.Effect.OriginClass,
-		Kind:         control.Kind(args.Input.Effect.Kind),
-		Writer:       args.Input.Effect.Writer,
+		IncludeCoverageEpoch: includeCoverageEpoch,
+		DeviceTokens:         input.DeviceTokens,
+		PointKey:             input.PointKey,
+		OriginClass:          input.Effect.OriginClass,
+		Kind:                 control.Kind(input.Effect.Kind),
+		Writer:               input.Effect.Writer,
 	})
 	if err != nil {
 		return nil, err
@@ -167,6 +172,10 @@ func (r *CommandControlEvidenceResolver) Entries() *[]*ControlAdmissionEntryReso
 	return &entries
 }
 
+func (r *ControlAdmissionEntryResolver) CoverageEpoch() *string {
+	return controlOptional(r.M.CoverageEpoch)
+}
+
 func (r *ControlAdmissionEntryResolver) ValidUntil() *string {
 	if r.M.ValidUntil.IsZero() {
 		return nil
@@ -184,7 +193,7 @@ func (r *SchemaResolver) CommandControlEvidence(ctx context.Context, args struct
 	if !ok || auth.IsAgentOrigin(claims) || claims.Subject != "command-delivery" {
 		return nil, auth.ErrForbidden
 	}
-	result, err := r.ControlAdmission(ctx, args)
+	result, err := r.controlAdmission(ctx, args.Input, true)
 	if err == nil {
 		return &CommandControlEvidenceResolver{ControlAdmissionResolver: *result}, nil
 	}

@@ -17,19 +17,20 @@ const (
 type Reason string
 
 const (
-	ReasonNone                  Reason = "NONE"
-	ReasonControlHold           Reason = CodeControlHold
-	ReasonControlClaim          Reason = CodeControlClaim
-	ReasonClaimStoreUnavailable Reason = "CLAIM_STORE_UNAVAILABLE"
-	ReasonTimeout               Reason = "TIMEOUT"
-	ReasonUnresolvedScope       Reason = "UNRESOLVED_SCOPE"
-	ReasonUnsupportedProtocol   Reason = "UNSUPPORTED_PROTOCOL"
-	ReasonInvalidEvidence       Reason = "INVALID_EVIDENCE"
-	ReasonGenerationRaced       Reason = "GENERATION_RACED"
-	ReasonBudgetExhausted       Reason = "BUDGET_EXHAUSTED"
-	ReasonVerdictExpired        Reason = "VERDICT_EXPIRED"
-	ReasonFloorStale            Reason = "FLOOR_STALE"
-	ReasonFloorUninitialized    Reason = "FLOOR_UNINITIALIZED"
+	ReasonNone                    Reason = "NONE"
+	ReasonControlHold             Reason = CodeControlHold
+	ReasonControlClaim            Reason = CodeControlClaim
+	ReasonClaimStoreUnavailable   Reason = "CLAIM_STORE_UNAVAILABLE"
+	ReasonTimeout                 Reason = "TIMEOUT"
+	ReasonUnresolvedScope         Reason = "UNRESOLVED_SCOPE"
+	ReasonUnsupportedProtocol     Reason = "UNSUPPORTED_PROTOCOL"
+	ReasonInvalidEvidence         Reason = "INVALID_EVIDENCE"
+	ReasonGenerationRaced         Reason = "GENERATION_RACED"
+	ReasonWriteBoundaryUnverified Reason = "WRITE_BOUNDARY_UNVERIFIED"
+	ReasonBudgetExhausted         Reason = "BUDGET_EXHAUSTED"
+	ReasonVerdictExpired          Reason = "VERDICT_EXPIRED"
+	ReasonFloorStale              Reason = "FLOOR_STALE"
+	ReasonFloorUninitialized      Reason = "FLOOR_UNINITIALIZED"
 )
 
 type GenerationSource string
@@ -37,12 +38,14 @@ type GenerationSource string
 const (
 	GenerationSnapshot      GenerationSource = "SNAPSHOT"
 	GenerationEnqueueCache  GenerationSource = "ENQUEUE_CACHE"
+	GenerationEnqueueStamp  GenerationSource = "ENQUEUE_STAMP"
 	GenerationDispatchFloor GenerationSource = "DISPATCH_FLOOR"
 )
 
 // Decision is the raw evidence about one effect. UNKNOWN and WOULD_DEFER
 // carry a reason and any verified observation metadata, with no deciding claim.
 type Decision struct {
+	CoverageEpoch  string `gorm:"-"`
 	Result         Outcome
 	Reason         Reason
 	ClaimToken     string

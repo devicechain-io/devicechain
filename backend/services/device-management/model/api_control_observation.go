@@ -14,6 +14,7 @@ import (
 	"github.com/devicechain-io/dc-microservice/control"
 	"github.com/devicechain-io/dc-microservice/controljournal"
 	"github.com/devicechain-io/dc-microservice/core"
+	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promauto"
 	"github.com/rs/zerolog/log"
@@ -105,17 +106,22 @@ var (
 // it and which keys it changed. The stamp is the one the write recorded, never re-read from
 // the row afterwards, where a later writer's could be found instead.
 type controlObservedEffect struct {
-	tenant string
-	path   string
-	device uint
-	keys   []string
-	stamp  control.Stamp
-	audit  *AttributeReceipt
+	tenant    string
+	path      string
+	device    uint
+	keys      []string
+	stamp     control.Stamp
+	audit     *AttributeReceipt
+	captured  time.Time
+	placement rdb.EvidencePlacement
 }
 
 type controlEventKey struct {
 	tenant, claim, path, class, outcome string
 	hour                                time.Time
+	captured                            time.Time
+	incarnation                         rdb.TenantIncarnation
+	placement                           rdb.EvidencePlacement
 }
 
 type controlObserver struct {
@@ -175,8 +181,12 @@ func (api *Api) observeControlEffect(ctx context.Context, path string, deviceID 
 	if len(audit) != 0 {
 		receipt = audit[0]
 	}
+	effect := controlObservedEffect{tenant: tenant, path: path, device: deviceID, keys: slices.Clone(keys), stamp: stamp, audit: receipt}
+	if api.ControlJournal != nil && receipt == nil {
+		effect.captured, effect.placement = time.Now(), api.RDB.EvidencePlacementOf(ctx)
+	}
 	select {
-	case o.queue <- controlObservedEffect{tenant: tenant, path: path, device: deviceID, keys: slices.Clone(keys), stamp: stamp, audit: receipt}:
+	case o.queue <- effect:
 		select {
 		case o.wake <- struct{}{}:
 		default:
@@ -273,7 +283,7 @@ func (api *Api) judgeControlBatch(ctx context.Context, batch []controlObservedEf
 			controlAdmissionTotal.WithLabelValues(e.path, strings.ToLower(class), strings.ToLower(outcome)).Inc()
 			if persist {
 				o.add(controlEventKey{tenant: tenant, claim: claim, path: e.path, class: class, outcome: outcome,
-					hour: at.UTC().Truncate(time.Hour)}, 1)
+					hour: at.UTC().Truncate(time.Hour), captured: e.captured, placement: e.placement}, 1)
 			}
 		}
 	}
@@ -284,12 +294,14 @@ func (api *Api) judgeControlBatch(ctx context.Context, batch []controlObservedEf
 func (api *Api) bufferCapturedControl(e controlObservedEffect) {
 	outcome, claim := string(control.OutcomeAdmitted), ""
 	var at time.Time
+	var capture controljournal.Row
 	persist := false
 	for _, row := range e.audit.controlRows {
 		if time.Since(row.CapturedAt) >= 30*time.Second {
 			continue
 		}
 		at = row.CapturedAt
+		capture = row
 		decision := row.Decision
 		if decision.ObservedAt != nil {
 			at = *decision.ObservedAt
@@ -310,7 +322,8 @@ func (api *Api) bufferCapturedControl(e controlObservedEffect) {
 	controlAdmissionTotal.WithLabelValues(e.path, strings.ToLower(class), strings.ToLower(outcome)).Inc()
 	if persist {
 		api.controlObserver().add(controlEventKey{tenant: e.tenant, claim: claim, path: e.path, class: class,
-			outcome: outcome, hour: at.UTC().Truncate(time.Hour)}, 1)
+			outcome: outcome, hour: at.UTC().Truncate(time.Hour), captured: capture.CapturedAt,
+			incarnation: capture.Incarnation, placement: capture.Placement}, 1)
 	}
 }
 
@@ -409,30 +422,39 @@ func (api *Api) flushControlObservationBuffer(ctx context.Context) error {
 	var firstErr error
 	for start := 0; start < len(keys); {
 		end := start
-		for end < len(keys) && keys[end].tenant == keys[start].tenant && end-start < controlObservationFlushRows {
+		for end < len(keys) && keys[end].tenant == keys[start].tenant && keys[end].placement == keys[start].placement &&
+			end-start < controlObservationFlushRows {
 			end++
 		}
 		chunk := keys[start:end]
 		start = end
-		rows := make([]ControlClaimEvent, 0, len(chunk))
-		for _, key := range chunk {
-			rows = append(rows, ControlClaimEvent{ClaimToken: key.claim, Path: key.path, Class: key.class,
-				Outcome: key.outcome, BucketHour: key.hour, Effects: pending[key]})
-		}
 		flushCtx, cancel := context.WithTimeout(core.WithTenant(controlFactContext(ctx), chunk[0].tenant), controlObservationFlushTimeout)
+		write := func(tx *gorm.DB, accepts func(time.Time, rdb.TenantIncarnation) bool) error {
+			// Different capture identities may share a single durable bucket.
+			byBucket := make(map[controlEventKey]int64, len(chunk))
+			var order []controlEventKey
+			for _, key := range chunk {
+				if accepts != nil && (!accepts(key.captured, key.incarnation) || time.Since(key.hour) >= time.Hour+2*time.Minute) {
+					continue
+				}
+				bucket := controlEventKey{claim: key.claim, path: key.path, class: key.class, outcome: key.outcome, hour: key.hour}
+				if _, exists := byBucket[bucket]; !exists {
+					order = append(order, bucket)
+				}
+				byBucket[bucket] += pending[key]
+			}
+			rows := make([]ControlClaimEvent, 0, len(order))
+			for _, bucket := range order {
+				rows = append(rows, ControlClaimEvent{ClaimToken: bucket.claim, Path: bucket.path, Class: bucket.class,
+					Outcome: bucket.outcome, BucketHour: bucket.hour, Effects: byBucket[bucket]})
+			}
+			return addControlClaimEvents(tx, rows)
+		}
 		var err error
 		if api.ControlJournal != nil {
-			err = api.ControlJournal.WithCapture(flushCtx, chunk[0].tenant, func(tx *gorm.DB, accepts func(time.Time) bool) error {
-				eligible := rows[:0]
-				for _, row := range rows {
-					if accepts(row.BucketHour) && time.Since(row.BucketHour) < time.Hour+2*time.Minute {
-						eligible = append(eligible, row)
-					}
-				}
-				return addControlClaimEvents(tx, eligible)
-			})
+			err = api.ControlJournal.WithCapture(flushCtx, chunk[0].tenant, chunk[0].placement, write)
 		} else {
-			err = addControlClaimEvents(api.RDB.DB(flushCtx), rows)
+			err = write(api.RDB.DB(flushCtx), nil)
 		}
 		cancel()
 		if err != nil {

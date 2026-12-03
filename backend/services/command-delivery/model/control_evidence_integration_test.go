@@ -13,6 +13,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -23,6 +24,7 @@ import (
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/devicechain-io/dc-microservice/tenantpurge"
+	"gorm.io/gorm"
 )
 
 func TestControlJournalReplayAndPurgeOnPostgres(t *testing.T) {
@@ -118,14 +120,15 @@ func TestQueuedControlReceiptCannotSurviveTenantReuseOnPostgres(t *testing.T) {
 	}))
 	<-parked
 	row := controljournal.Row{TenantId: tenant, Stage: controljournal.StageCommandEnqueue, EffectID: "old",
-		Incarnation: rdb.TenantIncarnation{Known: true}}
-	require.True(t, j.Try(row))
+		CapturedAt: time.Now(), Incarnation: rdb.TenantIncarnation{Known: true}}
 	_, err = tenantpurge.PlantFence(ctx, db, plan, tenant, epoch, epoch, nil)
 	require.NoError(t, err)
 	_, err = tenantpurge.Sweep(ctx, db, plan, tenant, epoch, nil)
 	require.NoError(t, err)
 	require.NoError(t, tenantpurge.LiftFence(ctx, db, plan, tenant, time.Now(), nil))
+	require.True(t, j.Try(row))
 	row.EffectID, row.Incarnation.Epoch = "new", epoch
+	row.CapturedAt = time.Now()
 	require.True(t, j.Try(row))
 	close(resume)
 	released = true
@@ -136,6 +139,80 @@ func TestQueuedControlReceiptCannotSurviveTenantReuseOnPostgres(t *testing.T) {
 	require.NoError(t, db.Where("tenant_id = ?", tenant).Find(&rows).Error)
 	require.Len(t, rows, 1)
 	require.Equal(t, "new", rows[0].EffectID)
+}
+
+type controlEvidenceShard string
+
+func (tenant controlEvidenceShard) ShardGroup(token string) (int, error) {
+	if token == string(tenant) {
+		return 1, nil
+	}
+	return 0, nil
+}
+
+func TestShardedCommandEvidenceAndPolicyRefreshRespectTenantReuseOnPostgres(t *testing.T) {
+	api := newPostgresApi(t)
+	shard := newPostgresApiOn(t, "dccmdclaimshard")
+	epoch := time.Now().UTC().Truncate(time.Microsecond)
+	tenant := fmt.Sprintf("shard-evidence-%d", epoch.UnixMicro())
+	require.NoError(t, api.RDB.EnableSharding(controlEvidenceShard(tenant), map[int]*gorm.DB{1: shard.RDB.Database}))
+	ctx := as(core.WithTenant(context.Background(), tenant), personClaims())
+	system := core.WithSystemContext(context.Background())
+	sourceStarted, resume := make(chan struct{}), make(chan struct{})
+	var calls atomic.Int32
+	api.ControlJournal = controljournal.New(nil, api.RDB, controljournal.StageCommandEnqueue,
+		func(ctx context.Context, token string) (controljournal.Policy, error) {
+			revision := int64(2)
+			if calls.Add(1) == 1 {
+				revision = 100
+				close(sourceStarted)
+				select {
+				case <-resume:
+				case <-ctx.Done():
+					return controljournal.Policy{}, ctx.Err()
+				}
+			}
+			return controljournal.Policy{TenantId: token, Requested: control.ModeInherit, Effective: control.ModeShadow, Revision: revision}, nil
+		})
+	t.Cleanup(func() { _ = api.ControlJournal.Close(context.Background()) })
+
+	send := func(token string) {
+		cmd, err := api.CreateCommand(ctx, &CommandCreateRequest{Token: token, DeviceToken: "pump", Name: "reboot"})
+		require.NoError(t, err)
+		_, won, err := api.MarkSent(ctx, cmd.ID)
+		require.NoError(t, err)
+		require.True(t, won)
+	}
+	send("old-command")
+	select {
+	case <-sourceStarted:
+	case <-time.After(2 * time.Second):
+		t.Fatal("the old tenant's policy refresh never started")
+	}
+	db := shard.RDB.Database.WithContext(system)
+	plan, err := tenantpurge.Classify(system, db)
+	require.NoError(t, err)
+	_, err = tenantpurge.PlantFence(system, db, plan, tenant, epoch, epoch, nil)
+	require.NoError(t, err)
+	_, err = tenantpurge.Sweep(system, db, plan, tenant, epoch, nil)
+	require.NoError(t, err)
+	require.NoError(t, tenantpurge.LiftFence(system, db, plan, tenant, time.Now().UTC(), nil))
+	close(resume)
+	send("new-command")
+	require.NoError(t, api.ControlJournal.Close(context.Background()))
+	routed := api.RDB.DB(ctx)
+	var rows []controljournal.Row
+	require.NoError(t, routed.Order("stage").Find(&rows).Error)
+	require.Len(t, rows, 2)
+	require.Equal(t, "pump", rows[0].Device)
+	require.Equal(t, "new-command", rows[0].RelatedEffectID)
+	require.Equal(t, "new-command", rows[1].EffectID)
+	var policy controljournal.Policy
+	require.NoError(t, routed.Take(&policy).Error)
+	require.EqualValues(t, 2, policy.Revision)
+	var count int64
+	require.NoError(t, api.RDB.Database.WithContext(system).Model(&controljournal.Row{}).Where("tenant_id = ?", tenant).Count(&count).Error)
+	require.Zero(t, count)
 }
 
 // TestControlEvidenceColumnsOnPostgres: both columns exist as the migration declares them

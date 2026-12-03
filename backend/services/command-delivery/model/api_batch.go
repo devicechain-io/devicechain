@@ -297,7 +297,7 @@ func (api *Api) decideCommandBatch(ctx context.Context, request *CommandBatchCre
 	evidencePath, effect := batchControlEffect(ctx, api, class, retry, opts)
 	// With a validator wired, every admissible device is one it did not refuse: it exists.
 	creditReceiptSetup := creditCampaignEvidence(ctx)
-	receipt := api.controlEnqueueReceipt(effect)
+	receipt := api.controlEnqueueReceipt(ctx, effect)
 	if receipt != nil {
 		ctx, receipt.incarnation = rdb.ObserveTenantIncarnation(ctx)
 	}

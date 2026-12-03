@@ -43,14 +43,15 @@ spec:
             summary: "Control admission journal records are being dropped"
         - alert: CommandControlFloorStale
           expr: |
-            sum(rate(devicechain_commanddelivery_control_admission_decisions_total{namespace="{{ $ns }}",stage="command_dispatch",reason=~"FLOOR_STALE|VERDICT_EXPIRED"}[5m])) > 0
+            (max by (shard) (devicechain_commanddelivery_control_floor_pending{namespace="{{ $ns }}"}) > 0)
+            or (max by (shard) (devicechain_commanddelivery_control_floor_sync_age_seconds{namespace="{{ $ns }}"}) > 5)
           for: 10m
           labels:
             severity: warning
             devicechain_instance: {{ $id }}
           annotations:
             runbook_url: "https://docs.devicechain.io/deployment/alert-runbook#controladmissionevidenceunavailable"
-            summary: "Command dispatch repeatedly observed a stale control floor or expired verdict"
+            summary: "A command shard has missing or stale control admission evidence"
         - alert: ControlAdmissionUnexpectedEnforcement
           expr: |
             ((sum(increase(devicechain_commanddelivery_control_admission_unexpected_enforcement_total{namespace="{{ $ns }}"}[30m])) or vector(0))

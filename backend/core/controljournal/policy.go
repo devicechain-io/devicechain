@@ -21,6 +21,12 @@ const policyRefreshInterval = 30 * time.Second
 
 type PolicySource func(context.Context, string) (Policy, error)
 
+type policyCapture struct {
+	tenant      string
+	placement   rdb.EvidencePlacement
+	incarnation rdb.TenantIncarnation
+}
+
 func PolicySourceFromPeers(peers *svcclient.Peers) PolicySource {
 	seam, err := peers.UserManagement(auth.TenantRead)
 	return func(ctx context.Context, tenant string) (Policy, error) {
@@ -54,7 +60,7 @@ func PolicySourceFromPeers(peers *svcclient.Peers) PolicySource {
 // refreshPolicy is called by the evidence worker only. A replica may race to
 // refresh a tenant's projection, but a stale answer cannot lower its revision.
 func (j *Journal) refreshPolicy(ctx context.Context, tenant string) error {
-	return j.refreshPolicyFor(ctx, tenant, time.Time{}, rdb.TenantIncarnation{})
+	return j.refreshPolicyFor(ctx, Row{TenantId: tenant})
 }
 
 func (j *Journal) schedulePolicy(ctx context.Context, row Row) {
@@ -62,9 +68,10 @@ func (j *Journal) schedulePolicy(ctx context.Context, row Row) {
 		return
 	}
 	now := time.Now()
+	key := policyCapture{row.TenantId, row.Placement, row.Incarnation}
 	j.policyMu.Lock()
 	defer j.policyMu.Unlock()
-	if now.Before(j.policyNext[row.TenantId]) {
+	if now.Before(j.policyNext[key]) {
 		return
 	}
 	if len(j.policyNext) >= queueSize {
@@ -82,24 +89,28 @@ func (j *Journal) schedulePolicy(ctx context.Context, row Row) {
 	default:
 		return
 	}
-	j.policyNext[row.TenantId] = now.Add(policyRefreshInterval)
+	j.policyNext[key] = now.Add(policyRefreshInterval)
 	j.policyWG.Add(1)
 	go func() {
 		defer j.policyWG.Done()
 		defer func() { <-j.policySlots }()
-		if err := j.refreshPolicyFor(ctx, row.TenantId, row.CapturedAt, row.Incarnation); err != nil {
+		if err := j.refreshPolicyFor(ctx, row); err != nil {
 			j.metrics.modeError(row.Stage)
 		}
 	}()
 }
 
-func (j *Journal) refreshPolicyFor(ctx context.Context, tenant string, capturedAt time.Time, incarnation rdb.TenantIncarnation) error {
+func (j *Journal) refreshPolicyFor(ctx context.Context, row Row) error {
 	if j.source == nil {
 		return nil
 	}
 	refreshCtx, cancel := context.WithTimeout(ctx, dbTimeout)
 	defer cancel()
-	db := j.db.DB(refreshCtx)
+	tenant := row.TenantId
+	db := j.EvidenceDB(refreshCtx, row.Placement)
+	if db == nil {
+		return ErrStoreUnavailable
+	}
 	var current Policy
 	err := db.Where("tenant_id = ?", tenant).Take(&current).Error
 	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
@@ -119,13 +130,17 @@ func (j *Journal) refreshPolicyFor(ctx context.Context, tenant string, capturedA
 		return err
 	}
 	next.SyncedAt = time.Now().UTC()
+	db = j.EvidenceDB(refreshCtx, row.Placement)
+	if db == nil {
+		return ErrStoreUnavailable
+	}
 	return db.Transaction(func(tx *gorm.DB) error {
-		if !capturedAt.IsZero() {
-			if time.Since(capturedAt) >= receiptLifetime {
+		if !row.CapturedAt.IsZero() {
+			if time.Since(row.CapturedAt) >= receiptLifetime {
 				return nil
 			}
 			latest, err := captureFence(tx, tenant)
-			if err != nil || !captureSurvives(latest, capturedAt, incarnation) {
+			if err != nil || !captureSurvives(latest, row.CapturedAt, row.Incarnation) {
 				return err
 			}
 		}

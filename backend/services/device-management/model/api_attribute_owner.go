@@ -380,7 +380,9 @@ func (api *Api) applyAttributePatchTx(ctx context.Context, tx *gorm.DB, entityTy
 	}
 	captured, coverage, coverageErr := api.captureAttributeControl(ctx, tx, entityType, entityId, ops)
 	var incarnation *rdb.TenantIncarnation
+	var placement rdb.EvidencePlacement
 	if !captured.IsZero() {
+		placement = api.RDB.EvidencePlacementOf(ctx)
 		var writeCtx context.Context
 		writeCtx, incarnation = rdb.ObserveTenantIncarnation(tx.Statement.Context)
 		tx = tx.WithContext(writeCtx)
@@ -430,6 +432,7 @@ func (api *Api) applyAttributePatchTx(ctx context.Context, tx *gorm.DB, entityTy
 		if !captured.IsZero() && change.RowsAffected > 0 && attributeOriginStamped(entityType, op.Scope) {
 			row := api.attributeControlRow(ctx, entityId, change, stamp, captured, coverage, coverageErr)
 			row.Incarnation = *incarnation
+			row.Placement = placement
 			receipt.controlRows = append(receipt.controlRows, row)
 		}
 		receipt.RowsAffected += change.RowsAffected

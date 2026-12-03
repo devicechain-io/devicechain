@@ -1975,9 +1975,14 @@ schema {
     mutation: Mutation
 }
 
+"""The requested and effective control admission modes for a tenant."""
 type ControlAdmissionPolicy {
+    """The tenant token."""
     tenant: String!
+    """The mode requested for the tenant."""
     requestedMode: String!
+    """The mode applied by the platform."""
     effectiveMode: String!
+    """The decimal revision used to detect concurrent policy changes."""
     activationRevision: String!
 }

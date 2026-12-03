@@ -219,6 +219,40 @@ func TestControlAdmissionAnswersEveryKind(t *testing.T) {
 	admissionAnswerKinds(t, newAdmissionRig(t))
 }
 
+func TestServedCommandControlEvidenceRequiresCommandDeliveryAndReturnsFreshness(t *testing.T) {
+	r := newAdmissionRig(t)
+	const doc = `query($i: ControlAdmissionInput!) { commandControlEvidence(input: $i) {
+		reason claimGeneration observedAt entries { deviceToken state outcome claimToken validUntil coverageEpoch }
+	} }`
+	vars := admissionVars([]string{"acme-pump"}, "setpoint", bySchedule)
+	other := &auth.Claims{TokenType: auth.TokenTypeService, Authorities: []string{string(auth.DeviceRead)}}
+	other.Subject = "event-processing"
+	for _, ctx := range []context.Context{r.operator(), r.as(other)} {
+		require.NotEmpty(t, serve(t, ctx, doc, vars).errs)
+	}
+	initial := serve(t, r.service(), doc, vars)
+	requireServed(t, initial, "commandControlEvidence")
+	empty := initial.data["commandControlEvidence"].(map[string]any)
+	require.Equal(t, "0", empty["claimGeneration"])
+	emptyEntry := empty["entries"].([]any)[0].(map[string]any)
+	require.Equal(t, "ADMITTED", emptyEntry["outcome"])
+
+	hold := placeHold(t, r.operator(), deviceHoldRequest("acme-pump"))
+	got := serve(t, r.service(), doc, vars)
+	requireServed(t, got, "commandControlEvidence")
+	top := got.data["commandControlEvidence"].(map[string]any)
+	entry := top["entries"].([]any)[0].(map[string]any)
+	require.Equal(t, hold["acquiredGeneration"], top["claimGeneration"])
+	require.Equal(t, "WOULD_REFUSE", entry["outcome"])
+	require.Equal(t, hold["token"], entry["claimToken"])
+	require.NotEqual(t, emptyEntry["coverageEpoch"], entry["coverageEpoch"])
+	observed, err := time.Parse(time.RFC3339Nano, top["observedAt"].(string))
+	require.NoError(t, err)
+	expires, err := time.Parse(time.RFC3339Nano, entry["validUntil"].(string))
+	require.NoError(t, err)
+	require.True(t, expires.After(observed))
+}
+
 // admissionOriginRules: a platform service describes the effect it is about to make; everyone
 // else is confined to its own origin, and a request that names another is refused rather than
 // silently judged as the caller.

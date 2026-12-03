@@ -1727,7 +1727,10 @@ type Query {
         tenant: String!
     ): AdminTenantAgentActuation!
     """Control admission policy for the named tenant. Requires tenant:read."""
-    tenantControlAdmissionPolicy(tenant: String!): ControlAdmissionPolicy!
+    tenantControlAdmissionPolicy(
+        """The tenant whose policy to read."""
+        tenant: String!
+    ): ControlAdmissionPolicy!
     """
     The governance dimensions the platform defines, so an editor can offer exactly the
     settings a tier or tenant may carry. The answer does not depend on the tenant. Requires
@@ -2545,13 +2548,27 @@ type Mutation {
         suspended: Boolean!
     ): AdminTenantAgentActuation!
     """Request INHERIT or SHADOW using the current decimal revision. Requires tenant:write."""
-    setTenantControlAdmissionPolicy(tenant: String!, requestedMode: String!, expectedRevision: String!, reason: String!): ControlAdmissionPolicy!
+    setTenantControlAdmissionPolicy(
+        """The tenant whose policy to update."""
+        tenant: String!
+        """The requested mode, INHERIT or SHADOW."""
+        requestedMode: String!
+        """The current decimal revision of the tenant policy."""
+        expectedRevision: String!
+        """The operator's reason for the policy change."""
+        reason: String!
+    ): ControlAdmissionPolicy!
 }
 
+"""The requested and effective control admission modes for a tenant."""
 type ControlAdmissionPolicy {
+    """The tenant token."""
     tenant: String!
+    """The mode requested for the tenant."""
     requestedMode: String!
+    """The mode applied by the platform."""
     effectiveMode: String!
+    """The decimal revision used to detect concurrent policy changes."""
     activationRevision: String!
 }
 

@@ -5,6 +5,8 @@ package model
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"time"
 
@@ -76,6 +78,7 @@ const (
 
 // ControlAdmissionRequest asks what admission would say about one effect on each device.
 type ControlAdmissionRequest struct {
+	IncludeCoverageEpoch bool
 	// DeviceTokens: 1 to MaxControlAdmissionDevices distinct device tokens.
 	DeviceTokens []string
 	// PointKey is the attribute key or command key the effect acts on.
@@ -109,12 +112,13 @@ type ControlAdmissionEvidence struct {
 // EVALUATED; Code is set only with WOULD_REFUSE; ClaimToken names the deciding claim of a
 // WOULD_REFUSE or MANUAL_OVER_HOLD, and is empty when the caller may not read that claim.
 type ControlAdmissionEvidenceEntry struct {
-	ValidUntil  time.Time
-	DeviceToken string
-	State       ControlAdmissionState
-	Outcome     control.Outcome
-	Code        string
-	ClaimToken  string
+	CoverageEpoch string
+	ValidUntil    time.Time
+	DeviceToken   string
+	State         ControlAdmissionState
+	Outcome       control.Outcome
+	Code          string
+	ClaimToken    string
 }
 
 // controlAdmissionEffect derives the effect to judge from the request and the caller.
@@ -317,6 +321,9 @@ func (api *Api) ControlAdmissionEvidenceFor(ctx context.Context, req *ControlAdm
 			// "nothing covers".
 			entry.State = ControlAdmissionEntryUnavailable
 		default:
+			if req.IncludeCoverageEpoch {
+				entry.CoverageEpoch = controlCoverageEpoch(covered)
+			}
 			admission, err := covered.Admit(effect, req.PointKey, coverage.At)
 			switch {
 			case err != nil:
@@ -351,4 +358,16 @@ func (api *Api) ControlAdmissionEvidenceFor(ctx context.Context, req *ControlAdm
 		}
 	}
 	return out, nil
+}
+
+func controlCoverageEpoch(coverage *ControlDeviceCoverage) string {
+	// Claims are ordered by row ID in the coverage snapshot.
+	h := sha256.New()
+	for _, claim := range coverage.Claims {
+		_, _ = fmt.Fprintf(h, "resolved:%q\n", claim.Token)
+	}
+	for _, claim := range coverage.Unresolved {
+		_, _ = fmt.Fprintf(h, "unresolved:%q\n", claim.Token)
+	}
+	return hex.EncodeToString(h.Sum(nil))
 }

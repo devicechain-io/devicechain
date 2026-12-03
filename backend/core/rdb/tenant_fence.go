@@ -86,6 +86,9 @@ type tenantIncarnationKey struct{}
 // ObserveTenantIncarnation attaches an optional result to the write's existing
 // fence read. The caller consumes it only after a successful write.
 func ObserveTenantIncarnation(ctx context.Context) (context.Context, *TenantIncarnation) {
+	if observation, ok := ctx.Value(tenantIncarnationKey{}).(*TenantIncarnation); ok {
+		return ctx, observation
+	}
 	observation := new(TenantIncarnation)
 	return context.WithValue(ctx, tenantIncarnationKey{}, observation), observation
 }

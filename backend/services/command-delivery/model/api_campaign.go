@@ -1542,6 +1542,7 @@ func (api *Api) settleTokenless(ctx context.Context, ids []uint, reason string, 
 // to some of the token's members (those due before a cutoff, or named ones).
 func (api *Api) settleTokenedClaims(ctx context.Context, campaignID uint, token, reason string,
 	narrow func(*gorm.DB) *gorm.DB, now time.Time) error {
+	ctx = api.captureCampaignFiring(ctx)
 	var batch CommandBatch
 	found := false
 	err := api.RDB.DB(ctx).Transaction(func(tx *gorm.DB) error {
@@ -1632,6 +1633,9 @@ var (
 
 func (api *Api) dispatchCampaignBatch(ctx context.Context, c *Campaign, step CampaignStep,
 	token string, members []CampaignElement, now time.Time) error {
+	endCapture := creditCampaignEvidence(ctx)
+	ctx = api.captureCampaignFiring(ctx)
+	endCapture()
 	devices := make([]string, 0, len(members))
 	ids := make([]uint, 0, len(members))
 	for _, m := range members {
@@ -1712,17 +1716,9 @@ func (api *Api) dispatchCampaignBatch(ctx context.Context, c *Campaign, step Cam
 		var bat *BatchRejected
 		switch {
 		case errors.As(err, &bat):
-			if err := api.settleElements(ctx, ids, ElementRefused, string(bat.Code), now); err != nil {
-				return err
-			}
-			api.journalCampaignFiring(ctx, members, req.Name, receipt, nil, nil, string(bat.Code))
-			return nil
+			return api.settleElements(ctx, ids, ElementRefused, string(bat.Code), now, req.Name, receipt, nil)
 		case errors.As(err, &enq):
-			if err := api.settleElements(ctx, ids, ElementRefused, string(enq.Code), now); err != nil {
-				return err
-			}
-			api.journalCampaignFiring(ctx, members, req.Name, receipt, nil, nil, string(enq.Code))
-			return nil
+			return api.settleElements(ctx, ids, ElementRefused, string(enq.Code), now, req.Name, receipt, nil)
 		}
 		// Not decided (a dependency is down). The elements stay CLAIMED and any replica
 		// finishes them once the claim goes stale; the token makes that a replay.
@@ -1730,6 +1726,7 @@ func (api *Api) dispatchCampaignBatch(ctx context.Context, c *Campaign, step Cam
 	}
 	if acct.replay {
 		refusals = nil // a replay's refusals were decided by whoever created it
+		receipt = nil
 	}
 	return api.settleFromBatch(ctx, batch, members, refusals, now, receipt)
 }
@@ -1740,13 +1737,22 @@ func (api *Api) dispatchCampaignBatch(ctx context.Context, c *Campaign, step Cam
 // the batch record's sample is the best evidence, and a device beyond it reads NOT_ADMITTED.
 func (api *Api) settleFromBatch(ctx context.Context, batch *CommandBatch, members []CampaignElement,
 	full []BatchDeviceRefusal, now time.Time, receipts ...*enqueueControlReceipt) error {
-	admitted := map[string]string{}
+	ctx = api.captureCampaignFiring(ctx)
+	var receipt *enqueueControlReceipt
+	if len(receipts) > 0 {
+		receipt = receipts[0]
+	}
+	admitted := map[string]Command{}
+	fields := []string{"device_token", "token"}
+	if api.ControlJournal != nil && receipt == nil {
+		fields = append(fields, "control_would_refuse", "control_generation")
+	}
 	var rows []Command
-	if err := api.RDB.DB(ctx).Select("device_token", "token").Where("batch_token = ?", batch.Token).Find(&rows).Error; err != nil {
+	if err := api.RDB.DB(ctx).Select(fields).Where("batch_token = ?", batch.Token).Find(&rows).Error; err != nil {
 		return err
 	}
 	for _, r := range rows {
-		admitted[r.DeviceToken] = r.Token
+		admitted[r.DeviceToken] = r
 	}
 	if full == nil && batch.Refusals != nil {
 		_ = json.Unmarshal(*batch.Refusals, &full)
@@ -1768,31 +1774,44 @@ func (api *Api) settleFromBatch(ctx context.Context, batch *CommandBatch, member
 		}
 		byReason[reason] = append(byReason[reason], m.ID)
 	}
-	if err := api.settleElements(ctx, ok, ElementDispatched, "", now); err != nil {
+	if err := api.settleElements(ctx, ok, ElementDispatched, "", now, batch.Name, receipt, admitted); err != nil {
 		return err
 	}
 	for reason, rids := range byReason {
-		if err := api.settleElements(ctx, rids, ElementRefused, reason, now); err != nil {
+		if err := api.settleElements(ctx, rids, ElementRefused, reason, now, batch.Name, receipt, nil); err != nil {
 			return err
 		}
-	}
-	if len(receipts) > 0 {
-		api.journalCampaignFiring(ctx, members, batch.Name, receipts[0], admitted, refusalCode, "NOT_ADMITTED")
 	}
 	return nil
 }
 
-func (api *Api) settleElements(ctx context.Context, ids []uint, status CampaignElementStatus, reason string, now time.Time) error {
+func (api *Api) settleElements(ctx context.Context, ids []uint, status CampaignElementStatus, reason string, now time.Time,
+	point string, receipt *enqueueControlReceipt, admitted map[string]Command) error {
 	for start := 0; start < len(ids); start += campaignRowChunk {
 		end := min(start+campaignRowChunk, len(ids))
 		set := map[string]any{"status": string(status), "updated_at": now}
 		if reason != "" {
 			set["reason"] = reason
 		}
-		if err := api.RDB.DB(ctx).Model(&CampaignElement{}).
+		writeCtx := ctx
+		var incarnation *rdb.TenantIncarnation
+		var won []CampaignElement
+		if api.ControlJournal != nil {
+			writeCtx, incarnation = rdb.ObserveTenantIncarnation(ctx)
+		}
+		db := api.RDB.DB(writeCtx).Model(&CampaignElement{})
+		if incarnation != nil {
+			db = db.Model(&won).Clauses(clause.Returning{Columns: []clause.Column{
+				{Name: "id"}, {Name: "device_token"}, {Name: "claimed_at"},
+			}})
+		}
+		if err := db.
 			Where("id IN ? AND status = ?", ids[start:end], string(ElementClaimed)).
 			Updates(set).Error; err != nil {
 			return err
+		}
+		if incarnation != nil {
+			api.journalCampaignFiring(ctx, won, point, receipt, admitted, status, reason, *incarnation)
 		}
 	}
 	return nil

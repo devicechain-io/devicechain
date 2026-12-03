@@ -12,9 +12,37 @@ import (
 	"github.com/devicechain-io/dc-microservice/control"
 	"github.com/devicechain-io/dc-microservice/controljournal"
 	"github.com/devicechain-io/dc-microservice/core"
+	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/stretchr/testify/require"
 )
+
+func TestAttributeControlRollupKeepsSuccessorInSameHour(t *testing.T) {
+	api, ctx, _ := observationFixture(t)
+	db := api.RDB.DB(core.WithSystemContext(context.Background()))
+	require.NoError(t, db.AutoMigrate(&controljournal.Policy{}, &controljournal.Row{}, &rdb.PurgedTenant{}))
+	api.ControlJournal = controljournal.New(nil, api.RDB, controljournal.StageAttributeObservation, nil)
+	t.Cleanup(func() { _ = api.ControlJournal.Close(context.Background()) })
+	tenant, _ := core.TenantFromContext(ctx)
+	now := time.Now().UTC()
+	if now.Sub(now.Truncate(time.Hour)) < 10*time.Second {
+		now = now.Add(-10 * time.Second)
+	}
+	completed := now.Add(-time.Millisecond)
+	epoch := completed.Add(-time.Second)
+	require.NoError(t, db.Create(&rdb.PurgedTenant{Token: tenant, Epoch: epoch, PlantedAt: epoch, CompletedAt: &completed}).Error)
+	for _, incarnation := range []rdb.TenantIncarnation{{Known: true}, {Known: true, Epoch: epoch}} {
+		api.bufferCapturedControl(controlObservedEffect{tenant: tenant, path: ControlPathSet,
+			stamp: control.Stamp{Class: control.ClassManual}, audit: &AttributeReceipt{controlRows: []controljournal.Row{{
+				CapturedAt: now, Incarnation: incarnation, Decision: control.UnknownDecision(control.ReasonTimeout),
+			}}}})
+	}
+	require.NoError(t, api.FlushControlObservations(ctx))
+	var row ControlClaimEvent
+	require.NoError(t, api.RDB.DB(ctx).Take(&row).Error)
+	require.EqualValues(t, 1, row.Effects)
+	require.Equal(t, now.Truncate(time.Hour), row.BucketHour.UTC())
+}
 
 func TestAttributeJournalCapturesCoverageBeforeLaterHold(t *testing.T) {
 	api, ctx, _ := observationFixture(t)
