@@ -205,6 +205,12 @@ func buildIntentReconciler(ms *core.Microservice, store *model.Api, device *svcc
 	}
 	metrics := newEvaluationMetrics(ms)
 	reconciler.Report = metrics.observe
+	backlog := ms.NewGauge("intent_due_backlog", "Number of due intents in the bounded pending-work sample.")
+	oldest := ms.NewGauge("intent_oldest_due_seconds", "Seconds since the oldest pending intent became due.")
+	reconciler.Backlog = func(stats model.DueBacklog) {
+		backlog.Set(float64(stats.Count))
+		oldest.Set(stats.OldestAge.Seconds())
+	}
 	r := &intentReconciler{reconciler: reconciler, metrics: metrics}
 	r.task = core.NewPeriodicTask(area, reconcilerTask, interval, reconciler.Pass,
 		core.NewNoOpLifecycleCallbacks(), ms.NewPeriodicTaskMetrics("intent_reconciler"))

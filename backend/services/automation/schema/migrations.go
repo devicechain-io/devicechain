@@ -21,4 +21,5 @@ var Migrations = []*gormigrate.Migration{
 	NewIntentsSchema(),
 	NewIntentReconcileSchema(),
 	NewIntentStatusEpochSchema(),
+	NewShadowStorageSchema(),
 }

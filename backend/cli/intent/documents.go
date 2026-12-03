@@ -68,7 +68,7 @@ const plansQuery = `query DCCTLIntentPlans($token: String!, $criteria: IntentPla
 
 const shadowReportQuery = `query DCCTLIntentShadowReport($token: String!, $from: String!, $to: String) {
  intentShadowReport(token: $token, from: $from, to: $to) {
-  from to plansRecorded wouldBeBulkChanges wouldBeLines
+  from to journalRetainedFrom plansRecorded wouldBeBulkChanges wouldBeLines
   refusals { code count }
   statusTimes { state code seconds }
   ownerStandingChanges { code count }

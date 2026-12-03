@@ -19,8 +19,10 @@ import (
 // notices a model that drifted from the DDL it reads and writes.
 func TestReconcileModelsMatchTheMigration(t *testing.T) {
 	migrated := sqlitetest.OpenMemory(t, nil)
+	require.NoError(t, schema.NewIntentsSchema().Migrate(migrated))
 	require.NoError(t, schema.NewIntentReconcileSchema().Migrate(migrated))
 	require.NoError(t, schema.NewIntentStatusEpochSchema().Migrate(migrated))
+	require.NoError(t, schema.NewShadowStorageSchema().Migrate(migrated))
 	live := sqlitetest.OpenMemory(t, nil)
 	require.NoError(t, live.AutoMigrate(ReconcileModels...))
 

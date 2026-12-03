@@ -51,6 +51,7 @@ type PlansPage page[Plan]
 type ShadowReport struct {
 	From                 string             `json:"from"`
 	To                   string             `json:"to"`
+	JournalRetainedFrom  string             `json:"journalRetainedFrom,omitempty"`
 	PlansRecorded        int                `json:"plansRecorded"`
 	WouldBeBulkChanges   int                `json:"wouldBeBulkChanges"`
 	WouldBeLines         int                `json:"wouldBeLines"`
@@ -171,8 +172,12 @@ const desiredRecordPhrase = "Counted from the desired record: the configuration 
 
 func printShadowReport(w io.Writer, r *ShadowReport) error {
 	var b strings.Builder
-	fmt.Fprintf(&b, "from: %s\nto: %s\nplansRecorded: %d\nwouldBeBulkChanges: %d\nwouldBeLines: %d (devices summed across would-be bulk changes)\n",
-		r.From, r.To, r.PlansRecorded, r.WouldBeBulkChanges, r.WouldBeLines)
+	fmt.Fprintf(&b, "from: %s\nto: %s\n", r.From, r.To)
+	if r.JournalRetainedFrom != "" {
+		fmt.Fprintf(&b, "journalRetainedFrom: %s\n", r.JournalRetainedFrom)
+	}
+	fmt.Fprintf(&b, "plansRecorded: %d\nwouldBeBulkChanges: %d\nwouldBeLines: %d (devices summed across would-be bulk changes)\n",
+		r.PlansRecorded, r.WouldBeBulkChanges, r.WouldBeLines)
 	b.WriteString("\nEntries into BLOCKED by code\ncode\tcount\n")
 	for _, refusal := range r.Refusals {
 		fmt.Fprintf(&b, "%s\t%d\n", refusal.Code, refusal.Count)

@@ -49,6 +49,7 @@ func plantedPlans(t *testing.T, rig *reconcilerRig) []int64 {
 	require.NoError(t, db.WithContext(seamTenantCtx()).Model(&model.IntentPlan{}).Where("intent_id = ?", in.ID).Order("id").Pluck("id", &ids).Error)
 	require.Len(t, ids, 4)
 	require.NoError(t, db.Exec(`INSERT INTO intent_runtime (intent_id, tenant_id, last_plan_id) VALUES (?, ?, ?)`, in.ID, seamTenant, ids[0]).Error)
+	require.NoError(t, db.Exec(`INSERT INTO intent_prune_queue (intent_id, tenant_id, due_at) VALUES (?, ?, ?)`, in.ID, seamTenant, old).Error)
 	return ids
 }
 

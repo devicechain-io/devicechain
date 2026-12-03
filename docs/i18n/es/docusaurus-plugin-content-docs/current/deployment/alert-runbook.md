@@ -65,6 +65,12 @@ Intent evaluations are failing more often than they complete
 
 **Qué significa y qué hacer.** For at least 30 minutes, more intent evaluations have failed than completed over the preceding hour, so the status and plans of published intents are going stale. No intent acts on a device in this release. Read devicechain_automation_intent_evaluations_total by outcome and code to see why: SEAM_NO_ANSWER, SEAM_BUSY and SEAM_TIMEOUT mean device-management is unreachable, overloaded or slow (devicechain_automation_intent_seam_calls_total says which call); SEAM_UNSERVED means a device-management of an earlier release is answering, which ends when its upgrade does; NO_SEAM means the automation pod started without a usable credential for device-management and must be restarted once it is fixed; EVALUATION_DEADLINE means evaluations are running out their four minutes; READINESS_UNKNOWN means device-management could not say whether a bulk change could start in the tenant. The outcome error means the automation area's own database refused a read or a write: the automation log names the tenant and the intent.
 
+### IntentReconcilerBacklogged {#intentreconcilerbacklogged}
+
+**Gravedad:** `warning` · **Grupo de reglas:** `devicechain.automation`
+
+Una intención lleva más de cinco minutos pendiente de evaluación y la cola acumula trabajo desde hace diez minutos. Compara `devicechain_automation_intent_oldest_due_seconds` con `devicechain_automation_intent_due_backlog`. El indicador de la cola toma una muestra de tamaño limitado de las intenciones pendientes. Comprueba si los procesos de automatización están ocupados y si las observaciones de gestión de dispositivos tardan en responder.
+
 ### IntentReconcilerBoundaryNotHeld {#intentreconcilerboundarynotheld}
 
 **Gravedad:** `warning` · **Grupo de reglas:** `devicechain.automation`

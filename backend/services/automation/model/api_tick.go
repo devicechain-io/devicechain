@@ -35,6 +35,7 @@ import (
 // clock: Api.Now stands in for it there.
 
 const (
+	discoveryBudget = 2 * time.Second
 	// ClaimLease is how long an acquisition or renewal holds a claim.
 	ClaimLease = 60 * time.Second
 	// MaxCandidatesPerPass bounds the hints one pass of one replica considers.
@@ -174,11 +175,19 @@ func reconciledLifecycles() []string {
 // intents a pass may evaluate. It is sanctioned in core/test/systemcontext_repo_test.go and
 // returns nothing a caller may act on without re-checking under that tenant's own context.
 //
-// An intent is a candidate when its lifecycle is one the reconciler evaluates and its runtime row
-// is missing, unscheduled, or due and not under a live claim. They are ranked PER TENANT, so one
-// tenant with fifty due intents cannot fill the pass and starve another's first: the pass takes the
-// first-ranked of every tenant before the second-ranked of any, then the limit applies.
-func (api *Api) intentTickCandidates(ctx context.Context, limit int) ([]TickCandidate, error) {
+// Postgres reads a bounded prefix from each due index before ranking for tenant fairness. Oldest
+// work enters that prefix first, so even a tenant outside the prefix eventually gets a turn.
+func (api *Api) intentTickCandidates(ctx context.Context, limit int, report ...func(DueBacklog)) ([]TickCandidate, error) {
+	budgetCtx, cancel := context.WithTimeout(ctx, discoveryBudget)
+	defer cancel()
+	db := api.RDB.DB(core.WithSystemContext(budgetCtx))
+	if isPostgres(db) {
+		return api.indexedTickCandidates(db, limit, report)
+	}
+	if len(report) != 0 && limit == 0 {
+		report[0](DueBacklog{})
+		return nil, nil
+	}
 	if limit < 1 {
 		limit = MaxCandidatesPerPass
 	}
@@ -186,7 +195,6 @@ func (api *Api) intentTickCandidates(ctx context.Context, limit int) ([]TickCand
 	if len(lifecycles) == 0 {
 		return nil, nil
 	}
-	db := api.RDB.DB(core.WithSystemContext(ctx))
 	now, err := api.dbNow(db)
 	if err != nil {
 		return nil, err
@@ -201,7 +209,7 @@ func (api *Api) intentTickCandidates(ctx context.Context, limit int) ([]TickCand
    FROM intents i
    LEFT JOIN intent_runtime r ON r.tenant_id = i.tenant_id AND r.intent_id = i.id
   WHERE i.deleted_at IS NULL AND i.lifecycle IN ?
-    AND (r.intent_id IS NULL OR
+    AND (r.intent_id IS NULL OR COALESCE(r.claim_epoch, r.status_epoch, i.epoch) <> i.epoch OR
          ((r.next_due_at IS NULL OR r.next_due_at <= ?) AND (r.claim_until IS NULL OR r.claim_until < ?)))
  ) ranked
  WHERE rn <= ?
@@ -210,6 +218,9 @@ func (api *Api) intentTickCandidates(ctx context.Context, limit int) ([]TickCand
 	if err != nil {
 		return nil, fmt.Errorf("selecting reconciler candidates: %w", err)
 	}
+	if len(report) != 0 {
+		report[0](DueBacklog{Count: len(rows)})
+	}
 	out := make([]TickCandidate, len(rows))
 	for i, r := range rows {
 		out[i] = TickCandidate{TenantID: r.TenantID, IntentID: r.IntentID}
@@ -217,48 +228,94 @@ func (api *Api) intentTickCandidates(ctx context.Context, limit int) ([]TickCand
 	return out, nil
 }
 
-// intentPruneCandidates is the prune pass's cross-tenant read: (tenant, intent) hints for the
-// intents that hold at least one plan row the retention rule lets go of. It is sanctioned in
-// core/test/systemcontext_repo_test.go, selects ids only, and deletes nothing: each deletion after
-// it runs under that tenant's own context and decides again what may go (PruneIntentPlans).
-//
-// A plan row is prunable when it is beyond the newest keep rows of its intent, or older than
-// retention by the database's clock, and is neither the intent's newest plan nor the one its
-// runtime row names as last_plan_id. The rule is the same one PruneIntentPlans applies, so an intent stops being a
-// candidate once it has nothing left to prune, and the candidates are never a standing list of
-// intents the pass can do nothing for.
-func (api *Api) intentPruneCandidates(ctx context.Context, keep int, retention time.Duration, limit int) ([]TickCandidate, error) {
-	if keep < 1 || limit < 1 || retention <= 0 {
-		return nil, errors.New("the prune candidate read needs a positive keep count, retention and limit")
-	}
-	db := api.RDB.DB(core.WithSystemContext(ctx))
+// DueBacklog summarizes the bounded sample of due work without identifying tenants or intents.
+type DueBacklog struct {
+	Count     int
+	OldestAge time.Duration
+}
+
+const dueTimeSQL = `GREATEST(COALESCE(next_due_at, TIMESTAMPTZ '2000-01-01 00:00:00+00'),
+	COALESCE(claim_until, TIMESTAMPTZ '2000-01-01 00:00:00+00'))`
+
+const dueSampleSQL = `WITH scheduled AS (
+	SELECT intent_id, tenant_id, ` + dueTimeSQL + ` AS due
+	FROM intent_runtime
+	WHERE (claim_epoch IS NOT NULL OR next_due_at IS NOT NULL OR claim_until IS NOT NULL)
+	  AND ` + dueTimeSQL + ` <= ?
+	ORDER BY due, intent_id LIMIT ?
+), new_epochs AS (
+	SELECT id AS intent_id, tenant_id, epoch_due_at AS due FROM intents
+	WHERE epoch_due_at <= ? ORDER BY epoch_due_at, id LIMIT ?
+), sample AS (
+	SELECT intent_id, tenant_id, min(due) AS due
+	FROM (SELECT * FROM scheduled UNION ALL SELECT * FROM new_epochs) queue
+	GROUP BY intent_id, tenant_id
+)`
+
+func (api *Api) indexedTickCandidates(db *gorm.DB, limit int, report []func(DueBacklog)) ([]TickCandidate, error) {
 	now, err := api.dbNow(db)
 	if err != nil {
 		return nil, err
 	}
-	var rows []struct {
-		TenantID string
-		IntentID int64
+	const sampleSize = 4 * MaxCandidatesPerPass
+	if len(report) != 0 {
+		var stats struct {
+			Count  int
+			Oldest sql.NullTime
+		}
+		if err := db.Raw(dueSampleSQL+` SELECT count(*) AS count, min(sample.due) AS oldest FROM sample
+			JOIN intents i ON i.tenant_id = sample.tenant_id AND i.id = sample.intent_id
+			WHERE i.deleted_at IS NULL AND i.lifecycle = 'SHADOW'`,
+			now, sampleSize, now, sampleSize).Scan(&stats).Error; err != nil {
+			return nil, fmt.Errorf("measuring due intent backlog: %w", err)
+		}
+		backlog := DueBacklog{Count: stats.Count}
+		if stats.Oldest.Valid {
+			backlog.OldestAge = max(now.Sub(stats.Oldest.Time), 0)
+		}
+		report[0](backlog)
 	}
-	err = db.Raw(`SELECT tenant_id, intent_id FROM (
- SELECT p.tenant_id AS tenant_id, p.intent_id AS intent_id, p.id AS id, p.evaluated_at AS evaluated_at,
-        r.last_plan_id AS last_plan_id,
-        row_number() OVER (PARTITION BY p.tenant_id, p.intent_id ORDER BY p.id DESC) AS rn
-   FROM intent_plans p
-   LEFT JOIN intent_runtime r ON r.tenant_id = p.tenant_id AND r.intent_id = p.intent_id
- ) ranked
- WHERE rn > 1 AND (last_plan_id IS NULL OR id <> last_plan_id) AND (rn > ? OR evaluated_at < ?)
- GROUP BY tenant_id, intent_id
- ORDER BY tenant_id ASC, intent_id ASC
- LIMIT ?`, keep, now.Add(-retention), limit).Scan(&rows).Error
+	if limit == 0 {
+		return nil, nil
+	}
+	var rows []TickCandidate
+	err = db.Raw(dueSampleSQL+`
+	SELECT tenant_id, intent_id FROM sample
+	ORDER BY row_number() OVER (PARTITION BY tenant_id ORDER BY due, intent_id), due, tenant_id, intent_id
+	LIMIT ?`, now, sampleSize, now, sampleSize, min(limit, MaxCandidatesPerPass)).Scan(&rows).Error
+	if err != nil {
+		return nil, fmt.Errorf("selecting reconciler candidates: %w", err)
+	}
+	return rows, nil
+}
+
+// intentPruneCandidates reserves a bounded batch of maintenance hints across tenants. Replicas
+// skip reservations each other holds. Only this queue is written here; every evidence deletion
+// rechecks the rule under the candidate's tenant context.
+func (api *Api) intentPruneCandidates(ctx context.Context, limit int) ([]TickCandidate, error) {
+	if limit < 1 {
+		return nil, errors.New("the prune candidate read needs a positive limit")
+	}
+	budgetCtx, cancel := context.WithTimeout(ctx, discoveryBudget)
+	defer cancel()
+	db := api.RDB.DB(core.WithSystemContext(budgetCtx))
+	now, err := api.dbNow(db)
+	if err != nil {
+		return nil, err
+	}
+	locks := ""
+	if isPostgres(db) {
+		locks = " FOR UPDATE SKIP LOCKED"
+	}
+	var rows []TickCandidate
+	err = db.Raw(`UPDATE intent_prune_queue SET due_at = ?
+	WHERE intent_id IN (SELECT intent_id FROM intent_prune_queue WHERE due_at <= ?
+		ORDER BY due_at, intent_id LIMIT ?`+locks+`)
+	RETURNING tenant_id, intent_id`, now.Add(10*time.Minute), now, min(limit, MaxPruneCandidatesPerPass)).Scan(&rows).Error
 	if err != nil {
 		return nil, fmt.Errorf("selecting prune candidates: %w", err)
 	}
-	out := make([]TickCandidate, len(rows))
-	for i, r := range rows {
-		out[i] = TickCandidate{TenantID: r.TenantID, IntentID: r.IntentID}
-	}
-	return out, nil
+	return rows, nil
 }
 
 func timeValue(t time.Time) sql.NullTime { return sql.NullTime{Time: t.UTC(), Valid: true} }
@@ -277,12 +334,13 @@ func (api *Api) AcquireIntent(ctx context.Context, tenant string, intentID int64
 	outcome := AcquireHeld
 	err := api.tickTx(ctx, tenant, 0, func(tx *gorm.DB, now time.Time) error {
 		var found []Intent
-		if err := tx.Where("tenant_id = ? AND id = ?", tenant, intentID).Limit(1).Find(&found).Error; err != nil {
+		if err := tx.Clauses(clause.Locking{Strength: "NO KEY UPDATE"}).
+			Where("tenant_id = ? AND id = ?", tenant, intentID).Limit(1).Find(&found).Error; err != nil {
 			return err
 		}
 		if len(found) == 0 {
 			outcome = AcquireGone
-			return nil
+			return parkRuntime(tx, tenant, intentID)
 		}
 		in := found[0]
 		mode, modeErr := intent.PlanMode(intent.Lifecycle(in.Lifecycle))
@@ -295,17 +353,28 @@ func (api *Api) AcquireIntent(ctx context.Context, tenant string, intentID int64
 		}
 		res := tx.Model(&IntentRuntime{}).
 			Where("tenant_id = ? AND intent_id = ?", tenant, intentID).
-			Where("(next_due_at IS NULL OR next_due_at <= ?) AND (claim_until IS NULL OR claim_until < ?)", now, now).
+			Where(`COALESCE(claim_epoch, status_epoch, ?) <> ? OR
+				((next_due_at IS NULL OR next_due_at <= ?) AND (claim_until IS NULL OR claim_until < ?))`,
+				in.Epoch, in.Epoch, now, now).
 			Updates(map[string]any{
 				"claim_gen":   gorm.Expr("claim_gen + 1"),
 				"claimed_by":  pass,
 				"claim_until": timeValue(now.Add(ClaimLease)),
+				"claim_epoch": in.Epoch,
+				"next_due_at": gorm.Expr(`CASE WHEN COALESCE(claim_epoch, status_epoch, ?) <> ?
+					THEN ? ELSE COALESCE(next_due_at, ?) END`, in.Epoch, in.Epoch, now, now),
 			})
 		if res.Error != nil {
 			return res.Error
 		}
 		if res.RowsAffected == 0 {
 			return nil
+		}
+		if isPostgres(tx) {
+			if err := tx.Exec(`UPDATE intents SET epoch_due_at = NULL WHERE tenant_id = ? AND id = ? AND epoch_due_at IS NOT NULL`,
+				tenant, intentID).Error; err != nil {
+				return err
+			}
 		}
 		var rt IntentRuntime
 		if err := tx.Where("tenant_id = ? AND intent_id = ?", tenant, intentID).Take(&rt).Error; err != nil {
@@ -339,7 +408,7 @@ func ensureRuntime(tx *gorm.DB, tenant string, intentID int64) error {
 // parkRuntime clears a runtime row's due time and claim: the intent is not reconciled.
 func parkRuntime(tx *gorm.DB, tenant string, intentID int64) error {
 	return tx.Model(&IntentRuntime{}).Where("tenant_id = ? AND intent_id = ?", tenant, intentID).
-		Updates(map[string]any{"next_due_at": nil, "claim_until": nil}).Error
+		Updates(map[string]any{"next_due_at": nil, "claim_until": nil, "claim_epoch": nil}).Error
 }
 
 // RenewClaim extends the claim by another lease. Zero rows matched means a takeover (or an
@@ -506,7 +575,7 @@ func (api *Api) CompleteEvaluation(ctx context.Context, c *Claim, done Completio
 		}
 		if len(cur) == 0 || !intent.Reconciled(intent.Lifecycle(cur[0].Lifecycle)) {
 			res.Parked = true
-			return fence(map[string]any{"next_due_at": nil, "claim_until": nil})
+			return fence(map[string]any{"next_due_at": nil, "claim_until": nil, "claim_epoch": nil})
 		}
 		if cur[0].Epoch != c.Epoch {
 			res.EpochMoved, res.NextDueAt = true, now
@@ -526,6 +595,10 @@ func (api *Api) CompleteEvaluation(ctx context.Context, c *Claim, done Completio
 			plan.ID, plan.TenantId, plan.IntentId = 0, c.TenantID, c.IntentID
 			plan.Version, plan.Epoch, plan.ClaimGen = c.Version, c.Epoch, c.Gen
 			plan.Mode, plan.EvaluatedAt, plan.InputsDigest = c.Mode, c.AcquiredAt, done.InputsDigest
+			plan.BulkChangeEligible = sql.NullBool{
+				Bool:  plan.PlannedLines > 0 && (done.Status == string(intent.StateConverging) || done.Status == string(intent.StatePartial)),
+				Valid: true,
+			}
 			if plan.CompilerBuild == "" {
 				plan.CompilerBuild = intent.CompilerBuild
 			}
@@ -544,12 +617,16 @@ func (api *Api) CompleteEvaluation(ctx context.Context, c *Claim, done Completio
 			}
 		}
 		for _, e := range done.Events {
-			ev := IntentEvent{
+			ev := evaluationEvent{
 				TenantId: c.TenantID, IntentId: c.IntentID, At: now, Kind: e.Kind, Code: e.Code,
-				Epoch: sql.NullInt64{Int64: c.Epoch, Valid: true}, ClaimGen: sql.NullInt64{Int64: c.Gen, Valid: true},
-				Version: sql.NullInt32{Int32: c.Version, Valid: true},
+				Epoch: c.Epoch, ClaimGen: c.Gen, Version: c.Version,
 			}
 			if err := tx.Create(&ev).Error; err != nil {
+				return err
+			}
+		}
+		if done.Plan != nil || len(done.Events) != 0 {
+			if err := schedulePrune(tx, c.TenantID, c.IntentID, now); err != nil {
 				return err
 			}
 		}

@@ -13,6 +13,7 @@ package model
 // if the entries it was summed from were never there.
 
 import (
+	"context"
 	"errors"
 	"testing"
 	"time"
@@ -20,12 +21,114 @@ import (
 	"github.com/devicechain-io/dc-microservice/intent"
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
 )
 
+func TestShadowReportReadsOneSnapshot(t *testing.T) {
+	st := sqliteStorage(t)
+	r := historyScenario(t, st)
+	db := r.api.RDB.Database
+	var snapshot gorm.ConnPool
+	seen := map[string]bool{}
+	check := func(tx *gorm.DB) {
+		table := tx.Statement.Table
+		if table != "intents" && table != "intent_events" {
+			return
+		}
+		conn := tx.Statement.ConnPool
+		require.NotSame(t, db.Statement.ConnPool, conn, "%s must use a transaction", table)
+		if snapshot == nil {
+			snapshot = conn
+		}
+		require.Same(t, snapshot, conn)
+		seen[table] = true
+	}
+	require.NoError(t, db.Callback().Query().After("gorm:query").Register("test:report_snapshot", check))
+	report(t, r.api, minutes(45), minutes(85))
+	require.Equal(t, map[string]bool{"intents": true, "intent_events": true}, seen)
+}
+
 func runHistorySuite(t *testing.T, open storageOpener) {
+	t.Run("history: blocked previews and eligibility changes", func(t *testing.T) {
+		for _, blocked := range []string{"readiness", "standing"} {
+			t.Run(blocked, func(t *testing.T) {
+				st := open(t)
+				fl := newFleet(lampsFrom(1, 2, "8")...)
+				if blocked == "readiness" {
+					fl.ready = ptr(false)
+				} else {
+					fl.qualifies = ptr(false)
+				}
+				r := newRig(t, st, fl, "golden", spec{group: "g-golden"})
+				require.Equal(t, intent.OutcomeRecorded, r.run().Outcome)
+				require.Equal(t, int32(2), r.plans()[0].PlannedLines)
+				from := r.plans()[0].EvaluatedAt.Add(-time.Minute)
+				rep, err := r.api.ShadowReport(tenantCtx(tenantA), "golden", from, nil)
+				require.NoError(t, err)
+				require.Equal(t, []int64{1, 0, 0}, []int64{rep.PlansRecorded, rep.WouldBeBulkChanges, rep.WouldBeLines})
+				fl.set(func(f *fleet) { f.ready, f.qualifies = ptr(true), ptr(true) })
+				require.Equal(t, intent.OutcomeRecorded, r.run().Outcome)
+				rep, err = r.api.ShadowReport(tenantCtx(tenantA), "golden", from, nil)
+				require.NoError(t, err)
+				require.Equal(t, []int64{2, 1, 2}, []int64{rep.PlansRecorded, rep.WouldBeBulkChanges, rep.WouldBeLines})
+				require.Equal(t, intent.OutcomeUnchanged, r.run().Outcome)
+			})
+		}
+	})
+	t.Run("history: a discarded first observation clears blocked status", func(t *testing.T) {
+		st := open(t)
+		fl := newFleet(lampsFrom(1, 2, "8")...)
+		r := newRig(t, st, fl, "golden", spec{group: "g-golden"})
+		fl.set(func(f *fleet) { f.fail[opDigest] = errors.New(canary) })
+		require.Equal(t, intent.OutcomeDependencyFailure, r.run().Outcome)
+		fl.set(func(f *fleet) { delete(f.fail, opDigest) })
+		// A changed digest cannot be substituted for the observation the walk actually read.
+		r.api.Seam = seamWithWrongDigest{Seam: r.api.Seam}
+		require.Equal(t, intent.OutcomeDiscarded, r.run().Outcome)
+		require.Empty(t, r.runtime().Status)
+		require.Contains(t, r.journal(), "STATUS CLEARED")
+		events := eventsByID(t, r.api, tenantA, r.id)
+		require.NoError(t, st.raw(`UPDATE intents SET created_at = ? WHERE id = ?`, minutes(0), r.id))
+		for i, e := range events {
+			retimeHistoryEvent(t, st, e, minutes(i*10))
+		}
+		require.Equal(t, map[string]float64{"BLOCKED:DEPENDENCY_UNAVAILABLE": 20, "-": 10}, times(report(t, r.api, minutes(20), minutes(50))))
+		require.Equal(t, map[string]float64{"-": 10}, times(report(t, r.api, minutes(40), minutes(50))))
+	})
+	t.Run("history: retention preserves the opening status and exposes coverage", func(t *testing.T) {
+		st := open(t)
+		r := historyScenario(t, st)
+		before := report(t, r.api, minutes(95), minutes(120))
+		_, _, err := r.api.PruneIntentPlans(t.Context(), tenantA, r.id, PruneLimits{})
+		require.NoError(t, err)
+		after := report(t, r.api, minutes(0), minutes(120))
+		require.True(t, after.JournalRetainedFrom.After(minutes(80)))
+		require.Equal(t, map[string]float64{"BLOCKED:DEPENDENCY_UNAVAILABLE": 25}, times(before))
+		require.Len(t, after.StatusTimes, 1)
+		require.Equal(t, intent.StatusDependencyUnavailable, after.StatusTimes[0].Code)
+		require.InDelta(t, after.To.Sub(after.From).Seconds(), after.StatusTimes[0].Seconds, 1e-6)
+		require.Empty(t, after.Refusals, "the checkpoint supplies opening state only")
+	})
 	t.Run("history: plans are listed newest first, every epoch, codes and counts only", func(t *testing.T) { historyPlans(t, open(t)) })
 	t.Run("history: the shadow report reconciles with the plans and the journal (A, B, A)", func(t *testing.T) { historyReportGolden(t, open(t)) })
 	t.Run("history: the report refuses a window it cannot answer in full", func(t *testing.T) { historyReportRefusals(t, open(t)) })
+}
+
+func retimeHistoryEvent(t *testing.T, st storage, e IntentEvent, at time.Time) {
+	t.Helper()
+	table := "intent_events"
+	if e.ClaimGen.Valid {
+		table = "intent_evaluation_events"
+	}
+	require.NoError(t, st.raw("UPDATE "+table+" SET at = ? WHERE id = ?", at, e.ID))
+}
+
+type seamWithWrongDigest struct{ Seam }
+
+func (s seamWithWrongDigest) Digest(ctx context.Context, target Target, key string) (DigestAnswer, error) {
+	answer, err := s.Seam.Digest(ctx, target, key)
+	answer.Digest = ptr(digest(999))
+	return answer, err
 }
 
 var historyT0 = time.Date(2026, 1, 5, 0, 0, 0, 0, time.UTC)
@@ -120,7 +223,7 @@ func historyScenario(t *testing.T, st storage) *rig {
 		"STATUS SATISFIED", "STATUS BLOCKED:DEPENDENCY_UNAVAILABLE",
 	}, shape, "premise: the journal the golden is built on")
 	for i, e := range evs {
-		require.NoError(t, st.raw(`UPDATE intent_events SET at = ? WHERE id = ?`, minutes(10*i), e.ID))
+		retimeHistoryEvent(t, st, e, minutes(10*i))
 	}
 	plans := r.plans()
 	require.Len(t, plans, 4, "premise: four plans recorded")
@@ -250,11 +353,11 @@ func historyReportRefusals(t *testing.T, st storage) {
 
 	// A journalled status this build does not know is an error, not a guess.
 	evs := eventsByID(t, r.api, tenantA, r.id)
-	require.NoError(t, st.raw(`UPDATE intent_events SET code = 'SATISFIED:NOT_A_CODE' WHERE id = ?`, evs[2].ID))
+	require.NoError(t, st.raw(`UPDATE intent_evaluation_events SET code = 'SATISFIED:NOT_A_CODE' WHERE id = ?`, evs[2].ID))
 	_, err = r.api.ShadowReport(ctx, "golden", minutes(0), &to)
 	require.Error(t, err)
 	require.Empty(t, CodeOf(err), "not a refusal: the stored row is wrong")
-	require.NoError(t, st.raw(`UPDATE intent_events SET code = 'SATISFIED' WHERE id = ?`, evs[2].ID))
+	require.NoError(t, st.raw(`UPDATE intent_evaluation_events SET code = 'SATISFIED' WHERE id = ?`, evs[2].ID))
 
 	// Another tenant has no such intent.
 	_, err = r.api.ShadowReport(tenantCtx(tenantB), "golden", minutes(0), &to)

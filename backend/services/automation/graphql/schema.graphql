@@ -358,7 +358,7 @@ intent:read.
 type IntentShadowReport {
     """
     Preview. The start of the window measured, as an RFC 3339 timestamp: the start asked for, or
-    the intent's creation when that is later. Requires intent:read.
+    the start of retained journal coverage when that is later. Requires intent:read.
     """
     from: String!
     """
@@ -367,15 +367,20 @@ type IntentShadowReport {
     """
     to: String!
     """
+    Preview. Earliest retained journal coverage, as an RFC 3339 timestamp. Older evaluation
+    events may be compacted after 90 days. Requires intent:read.
+    """
+    journalRetainedFrom: String!
+    """
     Preview. The plans recorded in the window. An evaluation records one only when what it observed
-    differs from the last, and recorded plans are pruned after 90 days or beyond an intent's newest
+    or the eligibility of a nonempty preview differs from the last. Plans are pruned after 90 days or beyond an intent's newest
     5,000, so a window reaching further back counts only the plans kept. Counted from the desired record: the configuration DeviceChain holds for each device, not what the device has reported.
     Requires intent:read.
     """
     plansRecorded: Int!
     """
     Preview. The bulk changes the intent would have created in the window: the recorded plans whose
-    next bulk change would have carried at least one device. Counted from the desired record: the configuration DeviceChain holds for each device, not what the device has reported.
+    next bulk change was eligible and would have carried at least one device. Counted from the desired record: the configuration DeviceChain holds for each device, not what the device has reported.
     Requires intent:read.
     """
     wouldBeBulkChanges: Int!

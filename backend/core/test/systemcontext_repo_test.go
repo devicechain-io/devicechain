@@ -50,9 +50,9 @@ var sanctionedSystemContexts = map[string][]string{
 	// and returns nothing a caller may act on: every acquire, renew and completion after it runs
 	// under that tenant's own core.WithTenant.
 	//
-	// The prune pass's candidate read is the area's second and last: one statement listing the
-	// (tenant, intent) pairs that hold a plan row past retention. It deletes nothing; every delete
-	// after it runs under that tenant's own core.WithTenant and names the tenant in its predicate.
+	// The prune pass reserves a bounded batch of (tenant, intent) hints on the maintenance queue.
+	// It deletes nothing; each evidence deletion runs under that tenant's own core.WithTenant
+	// and names the tenant in its predicate.
 	"backend/services/automation/model/api_tick.go": {"Api.intentTickCandidates", "Api.intentPruneCandidates"},
 	"backend/services/command-delivery/processor/CommandDeliveryProcessor.go": {
 		"CommandDeliveryProcessor.deliverPendingCommands", "CommandDeliveryProcessor.sweepLocked",

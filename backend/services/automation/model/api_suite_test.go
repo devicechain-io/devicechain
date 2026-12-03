@@ -102,6 +102,7 @@ func sqliteStorage(t *testing.T) storage {
 	require.NoError(t, schema.NewIntentsSchema().Migrate(db))
 	require.NoError(t, schema.NewIntentReconcileSchema().Migrate(db))
 	require.NoError(t, schema.NewIntentStatusEpochSchema().Migrate(db))
+	require.NoError(t, schema.NewShadowStorageSchema().Migrate(db))
 	mgr := &rdb.RdbManager{Database: db}
 	return storage{
 		api: func(seam Seam) *Api { return NewApi(mgr, seam) },

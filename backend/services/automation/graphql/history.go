@@ -93,6 +93,9 @@ type IntentShadowReportResolver struct{ m *model.ShadowReport }
 
 func (r *IntentShadowReportResolver) From() string { return rfc3339(r.m.From) }
 func (r *IntentShadowReportResolver) To() string   { return rfc3339(r.m.To) }
+func (r *IntentShadowReportResolver) JournalRetainedFrom() string {
+	return rfc3339(r.m.JournalRetainedFrom)
+}
 func (r *IntentShadowReportResolver) PlansRecorded() (int32, error) {
 	return int32Of("plans recorded", r.m.PlansRecorded)
 }

@@ -132,13 +132,13 @@ dcctl intent preview -f harbor-mode.yaml --token harbor-mode -o json --server lo
 
 - `Intent.status` 是该意图如果执行操作将处于的状态：一个状态（`SATISFIED`、`CONVERGING`、`PARTIAL` 或 `BLOCKED`）、在有原因时说明原因的代码，以及该状态所依据的计划。意图处于草稿、已暂停或已退役状态时，以及从每次发布、回滚或恢复起直到此后的第一次评估完成之前，它为 null。null 绝不表示已满足。
 - `intentPlans(token, criteria)` 按从新到旧的顺序列出意图在其所有已发布版本中记录的计划。超过 90 天或超出最新 5,000 条的计划会被删除，但状态所依据的那一条除外。
-- `intentShadowReport(token, from, to)` 汇总以 RFC 3339 时间戳指定的时间窗口，包含 `from`、不包含 `to`（默认为当前时间）：记录的计划数、该意图将会创建的批量变更及其将包含的设备数、其状态按代码每次变为 `BLOCKED` 的次数、其保持每个状态的时长（各时长之和等于该窗口，没有状态的时间其状态为 null）、其所有者资格的每次变化，以及它已处于 `SHADOW` 的时长。它只读取已记录的内容，不向 device-management 发出任何请求。
+- `intentShadowReport(token, from, to)` 汇总以 RFC 3339 时间戳指定的时间窗口，包含 `from`、不包含 `to`（默认为当前时间）：记录的计划数、该意图将会创建的批量变更及其将包含的设备数、其状态按代码每次变为 `BLOCKED` 的次数、其保持每个状态的时长（各时长之和等于该窗口，没有状态的时间其状态为 null）、其所有者资格的每次变化，以及它已处于 `SHADOW` 的时长。它只读取已记录的内容，不向 device-management 发出任何请求。 `journalRetainedFrom` ????????????????????????????????????????? 90 ???????????????????????????????????????????????????????????????
 
 ```graphql
 query Report($token: String!, $from: String!) {
   intent(token: $token) { lifecycle status { state code plan { memberCount driftedCount plannedLines } } }
   intentShadowReport(token: $token, from: $from) {
-    wouldBeBulkChanges wouldBeLines
+    journalRetainedFrom wouldBeBulkChanges wouldBeLines
     refusals { code count }
     statusTimes { state code seconds }
   }

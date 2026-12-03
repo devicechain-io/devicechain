@@ -132,13 +132,13 @@ Three GraphQL reads serve what the evaluations recorded. Each needs `intent:read
 
 - `Intent.status` is what the intent would be if it acted: a state (`SATISFIED`, `CONVERGING`, `PARTIAL` or `BLOCKED`), a code that says why when there is one, and the plan it rests on. It is null while the intent is a draft, suspended or retired, and from each publish, rollback or resume until the first evaluation after it has completed. Null never means satisfied.
 - `intentPlans(token, criteria)` lists the intent's recorded plans, newest first, across its published versions. Plans older than 90 days, or beyond the newest 5,000, are deleted, except the one the status rests on.
-- `intentShadowReport(token, from, to)` sums a window given as RFC 3339 timestamps, `from` included and `to` excluded (by default, now): the plans recorded, the bulk changes the intent would have created and the devices they would have carried, each time its status became `BLOCKED` by code, the time it held each status (the times add up to the window, and time with no status has a null state), each change of its owner's standing, and how long it has been in `SHADOW`. It reads only what was recorded and asks device-management nothing.
+- `intentShadowReport(token, from, to)` sums a window given as RFC 3339 timestamps, `from` included and `to` excluded (by default, now): the plans recorded, the bulk changes the intent would have created and the devices they would have carried, each time its status became `BLOCKED` by code, the time it held each status (the times add up to the window, and time with no status has a null state), each change of its owner's standing, and how long it has been in `SHADOW`. It reads only what was recorded and asks device-management nothing. The `journalRetainedFrom` field gives the start of retained journal coverage. The reported window starts at that time when the requested start is earlier. Evaluation events older than 90 days can be compacted. Bulk-change totals count eligible plans with a nonempty preview, including a new plan when eligibility changes while observations stay the same.
 
 ```graphql
 query Report($token: String!, $from: String!) {
   intent(token: $token) { lifecycle status { state code plan { memberCount driftedCount plannedLines } } }
   intentShadowReport(token: $token, from: $from) {
-    wouldBeBulkChanges wouldBeLines
+    journalRetainedFrom wouldBeBulkChanges wouldBeLines
     refusals { code count }
     statusTimes { state code seconds }
   }

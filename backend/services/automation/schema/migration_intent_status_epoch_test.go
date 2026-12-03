@@ -36,7 +36,8 @@ func TestTheStatusEpochMigrationAddsANullableColumnAndReplays(t *testing.T) {
 	require.Equal(t, []sql.NullInt64{{}, {Int64: 7, Valid: true}}, epochs, "a replay over a populated database loses nothing")
 }
 
-func TestTheChainEndsWithTheStatusEpochMigration(t *testing.T) {
-	require.Equal(t, IntentStatusEpochSchemaID, Migrations[len(Migrations)-1].ID)
-	require.Equal(t, IntentReconcileSchemaID, Migrations[len(Migrations)-2].ID, "appended, never inserted")
+func TestTheChainAppendsShadowStorageAfterStatusEpoch(t *testing.T) {
+	require.Equal(t, ShadowStorageSchemaID, Migrations[len(Migrations)-1].ID)
+	require.Equal(t, IntentStatusEpochSchemaID, Migrations[len(Migrations)-2].ID)
+	require.Equal(t, IntentReconcileSchemaID, Migrations[len(Migrations)-3].ID)
 }

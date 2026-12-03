@@ -132,13 +132,13 @@ Tres consultas GraphQL ofrecen lo que registraron las evaluaciones. Cada una req
 
 - `Intent.status` es lo que sería la intención si actuara: un estado (`SATISFIED`, `CONVERGING`, `PARTIAL` o `BLOCKED`), un código que indica el motivo cuando lo hay y el plan en el que se basa. Es nulo mientras la intención es un borrador, está suspendida o retirada, y desde cada publicación, reversión o reanudación hasta que se ha completado la primera evaluación posterior. Nulo nunca significa satisfecha.
 - `intentPlans(token, criteria)` enumera los planes registrados de la intención, del más reciente al más antiguo, de todas sus versiones publicadas. Los planes con más de 90 días, o más allá de los 5000 más recientes, se eliminan, salvo aquel en el que se basa el estado.
-- `intentShadowReport(token, from, to)` resume una ventana indicada con marcas de tiempo RFC 3339, con `from` incluido y `to` excluido (por defecto, ahora): los planes registrados, los cambios masivos que habría creado la intención y los dispositivos que habrían incluido, cada vez que su estado pasó a `BLOCKED` por código, el tiempo que mantuvo cada estado (los tiempos suman la ventana, y el tiempo sin estado tiene un estado nulo), cada cambio en la situación de su propietario y cuánto tiempo lleva en `SHADOW`. Solo lee lo registrado y no pregunta nada a device-management.
+- `intentShadowReport(token, from, to)` resume una ventana indicada con marcas de tiempo RFC 3339, con `from` incluido y `to` excluido (por defecto, ahora): los planes registrados, los cambios masivos que habría creado la intención y los dispositivos que habrían incluido, cada vez que su estado pasó a `BLOCKED` por código, el tiempo que mantuvo cada estado (los tiempos suman la ventana, y el tiempo sin estado tiene un estado nulo), cada cambio en la situación de su propietario y cuánto tiempo lleva en `SHADOW`. Solo lee lo registrado y no pregunta nada a device-management. El campo `journalRetainedFrom` indica desde cu?ndo se conserva el historial. Si el inicio solicitado es anterior, la ventana del informe empieza en ese momento. Los eventos de evaluaci?n con m?s de 90 d?as pueden compactarse. Los totales de cambios masivos cuentan los planes elegibles con una vista previa no vac?a, incluido un nuevo plan cuando cambia la elegibilidad aunque las observaciones sigan iguales.
 
 ```graphql
 query Report($token: String!, $from: String!) {
   intent(token: $token) { lifecycle status { state code plan { memberCount driftedCount plannedLines } } }
   intentShadowReport(token: $token, from: $from) {
-    wouldBeBulkChanges wouldBeLines
+    journalRetainedFrom wouldBeBulkChanges wouldBeLines
     refusals { code count }
     statusTimes { state code seconds }
   }

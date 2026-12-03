@@ -21,17 +21,15 @@ import (
 // It writes nothing, and like the status reader it serves codes, counts, flags and times only.
 //
 // 🔴 THE REPORT IS RECOMPUTED FROM THE EVIDENCE, NEVER KEPT. Every number in it is a count or a sum
-// over intent_plans and intent_events rows in the window, so it can be checked against those rows,
-// and a report asked twice of the same window answers the same (until the window reaches now).
+// over retained plans and journal rows in a single snapshot of the requested window. Compaction
+// can advance the start of journal coverage between requests.
 //
 // 🔴 THE JOURNAL IS THE STATUS TIMELINE. An evaluation journals a STATUS entry whenever its
 // would-be status changes and for the first status of every epoch, and every lifecycle change
 // that moves the epoch journals an entry carrying the new epoch. So the status at any moment is
-// the last STATUS entry of the epoch the intent was in, and an epoch with no STATUS entry yet has
-// no status. Entries are ordered by id, which is their commit order (an evaluation's completion
-// and a lifecycle change both lock the intent's row before they append), and an entry's time
-// only measures how long a status lasted; a time earlier than its predecessor's (two clocks) is
-// taken as the predecessor's, so no duration is ever negative.
+// the last STATUS entry of the current epoch, including explicit clears. Lifecycle entries
+// identify the epoch and reset its status. The report reads in timestamp order and uses
+// the row ID to break ties within each journal.
 
 // Refusal codes the history reads answer.
 const (
@@ -53,6 +51,9 @@ var reportEntryCap = MaxReportEntries
 // parseStatusEventCode splits a STATUS entry's code into its state and status code. ok is false
 // for a code this build does not know, which the report does not serve.
 func parseStatusEventCode(s string) (state intent.State, code string, ok bool) {
+	if s == StatusCleared {
+		return "", "", true
+	}
 	st, rest, _ := strings.Cut(s, ":")
 	state = intent.State(st)
 	if !servedStates[state] || !servedCode(rest) {
@@ -125,12 +126,12 @@ type StatusTime struct {
 // ShadowReport is what an intent's evaluations recorded over a window. Every count is of the
 // desired record, never of what a device reported.
 type ShadowReport struct {
-	// From and To are the window as measured: From is the asked start, or the intent's creation
-	// when that is later; To is the asked end, or now when that is earlier. From == To when the
-	// window holds no time the intent existed in.
-	From, To time.Time
-	// PlansRecorded is the number of plans recorded in the window (an evaluation records one only
-	// when what it observed differs from the last).
+	// From and To are the measured window. From starts at the requested time or the beginning
+	// of retained coverage, whichever is later. To is capped at now. An empty window has equal endpoints.
+	From, To            time.Time
+	JournalRetainedFrom time.Time
+	// PlansRecorded counts retained plans. A new observation or a change in eligibility for a
+	// nonempty preview can record a plan.
 	PlansRecorded int64
 	// WouldBeBulkChanges is the number of those plans whose next bulk change would have carried at
 	// least one device, and WouldBeLines the devices those bulk changes would have carried.
@@ -153,11 +154,39 @@ type ShadowReport struct {
 // to exclusive, to defaulting to now. It reads the plans and the journal of that window and the
 // two journal entries that say where the intent stood when the window opened.
 func (api *Api) ShadowReport(ctx context.Context, token string, from time.Time, to *time.Time) (*ShadowReport, error) {
-	in, err := api.IntentByToken(ctx, token)
+	tenant, err := tenantOf(ctx)
 	if err != nil {
 		return nil, err
 	}
+	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
 	db := api.RDB.DB(ctx)
+	opts := &sql.TxOptions{ReadOnly: true}
+	if isPostgres(db) {
+		opts.Isolation = sql.LevelRepeatableRead
+	}
+	var rep *ShadowReport
+	err = db.Transaction(func(tx *gorm.DB) error {
+		if isPostgres(tx) {
+			if err := tx.Exec("SET LOCAL statement_timeout = '2500ms'").Error; err != nil {
+				return err
+			}
+		}
+		var err error
+		rep, err = api.readShadowReport(tx, tenant, token, from, to)
+		return err
+	}, opts)
+	if err != nil {
+		return nil, err
+	}
+	return rep, nil
+}
+
+func (api *Api) readShadowReport(db *gorm.DB, tenant, token string, from time.Time, to *time.Time) (*ShadowReport, error) {
+	in, err := findIntent(db, tenant, token)
+	if err != nil {
+		return nil, err
+	}
 	now, err := api.dbNow(db)
 	if err != nil {
 		return nil, err
@@ -173,41 +202,39 @@ func (api *Api) ShadowReport(ctx context.Context, token string, from time.Time, 
 	} else if !now.After(from) {
 		return nil, refuse(CodeInvalidWindow, "the window must begin before now")
 	}
+	var mark pruneQueueEntry
+	if err := db.Model(&pruneQueueEntry{}).Select("journal_from").
+		Where("tenant_id = ? AND intent_id = ?", tenant, in.ID).Scan(&mark).Error; err != nil {
+		return nil, err
+	}
+	coveredFrom := in.CreatedAt
+	if mark.JournalFrom.Valid && mark.JournalFrom.Time.After(coveredFrom) {
+		coveredFrom = mark.JournalFrom.Time
+	}
 	start := from
-	if in.CreatedAt.After(start) {
-		start = in.CreatedAt
+	if coveredFrom.After(start) {
+		start = coveredFrom
 	}
 	if start.After(end) {
 		start = end
 	}
-	rep := &ShadowReport{From: start.UTC(), To: end.UTC(), Refusals: []CodeCount{},
+	rep := &ShadowReport{From: start.UTC(), To: end.UTC(), JournalRetainedFrom: coveredFrom.UTC(), Refusals: []CodeCount{},
 		StatusTimes: []StatusTime{}, OwnerStandingChanges: []CodeCount{}}
 	if in.Lifecycle == string(intent.LifecycleShadow) && in.ShadowSince.Valid {
 		d := max(now.Sub(in.ShadowSince.Time).Seconds(), 0)
 		rep.ShadowDwellSeconds = &d
 	}
 	scope := func() *gorm.DB {
-		return api.RDB.DB(ctx).Where("tenant_id = ? AND intent_id = ?", in.TenantId, int64(in.ID))
+		return db.Where("tenant_id = ? AND intent_id = ?", tenant, int64(in.ID))
 	}
-
-	// The plans of the window.
-	var sums struct {
-		Plans, Bulk, Lines int64
+	if start.Equal(end) {
+		return rep, nil
 	}
-	if err := scope().Model(&IntentPlan{}).
-		Select("COUNT(*) AS plans, "+
-			"COALESCE(SUM(CASE WHEN planned_lines > 0 THEN 1 ELSE 0 END), 0) AS bulk, "+
-			"COALESCE(SUM(CASE WHEN planned_lines > 0 THEN planned_lines ELSE 0 END), 0) AS lines").
-		Where("evaluated_at >= ? AND evaluated_at < ?", start, end).
-		Scan(&sums).Error; err != nil {
-		return nil, err
-	}
-	rep.PlansRecorded, rep.WouldBeBulkChanges, rep.WouldBeLines = sums.Plans, sums.Bulk, sums.Lines
-
 	// Where the intent stood when the window opened: the epoch of the last entry before it, and the
 	// last STATUS entry of that epoch.
 	var opening []IntentEvent
-	if err := scope().Where("at < ? AND epoch IS NOT NULL", start).Order("id DESC").Limit(1).
+	if err := scope().Select("id", "epoch").Where("at < ? AND epoch IS NOT NULL", start).
+		Order("at DESC, id DESC").Limit(1).
 		Find(&opening).Error; err != nil {
 		return nil, err
 	}
@@ -216,8 +243,8 @@ func (api *Api) ShadowReport(ctx context.Context, token string, from time.Time, 
 	if len(opening) == 1 {
 		tl.epoch = opening[0].Epoch
 		var last []IntentEvent
-		if err := scope().Where("at < ? AND kind = ? AND epoch = ?", start, EventStatus, opening[0].Epoch.Int64).
-			Order("id DESC").Limit(1).Find(&last).Error; err != nil {
+		if err := db.Raw(reportEventsSQL("at < ? AND kind = 'STATUS' AND epoch = ?", "at DESC, id DESC"),
+			tenant, in.ID, start, tl.epoch.Int64, 1, tenant, in.ID, start, tl.epoch.Int64, 1, 1).Scan(&last).Error; err != nil {
 			return nil, err
 		}
 		if len(last) == 1 {
@@ -229,14 +256,25 @@ func (api *Api) ShadowReport(ctx context.Context, token string, from time.Time, 
 	}
 
 	var entries []IntentEvent
-	if err := scope().Where("at >= ? AND at < ?", start, end).Order("id ASC").Limit(reportEntryCap + 1).
-		Find(&entries).Error; err != nil {
+	cap := reportEntryCap + 1
+	if err := db.Raw(reportEventsSQL("at >= ? AND at < ?", "at, id"),
+		tenant, in.ID, start, end, cap, tenant, in.ID, start, end, cap, cap).Scan(&entries).Error; err != nil {
 		return nil, err
 	}
 	if len(entries) > reportEntryCap {
 		return nil, refuse(CodeWindowTooLarge,
 			"the window holds more than %d journal entries of this intent; ask for a shorter one", reportEntryCap)
 	}
+	var sums struct{ Plans, Bulk, Lines int64 }
+	if err := scope().Model(&IntentPlan{}).
+		Select("COUNT(*) AS plans, "+
+			"COALESCE(SUM(CASE WHEN bulk_change_eligible THEN 1 ELSE 0 END), 0) AS bulk, "+
+			"COALESCE(SUM(CASE WHEN bulk_change_eligible THEN planned_lines ELSE 0 END), 0) AS lines").
+		Where("evaluated_at >= ? AND evaluated_at < ?", start, end).
+		Scan(&sums).Error; err != nil {
+		return nil, err
+	}
+	rep.PlansRecorded, rep.WouldBeBulkChanges, rep.WouldBeLines = sums.Plans, sums.Bulk, sums.Lines
 	refusals, standing := map[string]int64{}, map[string]int64{}
 	for i := range entries {
 		e := &entries[i]
@@ -260,7 +298,7 @@ func (api *Api) ShadowReport(ctx context.Context, token string, from time.Time, 
 		case EventOwnerStanding:
 			standing[e.Code]++
 		default:
-			if e.Epoch.Valid && (!tl.epoch.Valid || e.Epoch.Int64 != tl.epoch.Int64) {
+			if e.Epoch.Valid && (!tl.epoch.Valid || e.Epoch.Int64 > tl.epoch.Int64) {
 				// The lifecycle moved the epoch: the new epoch has no status until it journals one.
 				tl.move(e.At, "", "")
 				tl.epoch = e.Epoch
@@ -271,6 +309,15 @@ func (api *Api) ShadowReport(ctx context.Context, token string, from time.Time, 
 	rep.StatusTimes = tl.times()
 	rep.Refusals, rep.OwnerStandingChanges = byCount(refusals), byCount(standing)
 	return rep, nil
+}
+
+// The two inputs each use their own time index and limit. Only these bounded inputs are merged.
+func reportEventsSQL(predicate, order string) string {
+	const columns = "id, kind, at, epoch, code"
+	where := " WHERE tenant_id = ? AND intent_id = ? AND " + predicate + " ORDER BY " + order + " LIMIT ?"
+	return "SELECT * FROM (SELECT " + columns + " FROM intent_events" + where + ") AS lifecycle" +
+		" UNION ALL SELECT * FROM (SELECT " + columns + " FROM intent_evaluation_events" + where + ") AS evaluation" +
+		" ORDER BY " + order + " LIMIT ?"
 }
 
 // timeline accumulates the time spent in each status.

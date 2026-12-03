@@ -165,7 +165,7 @@ func statusServed(t *testing.T, st storage) {
 	// The owner loses standing and device-management stops answering whether a bulk change could
 	// start: the standing shows, and the status is the dependency's.
 	fl.set(func(f *fleet) { f.qualifies = ptr(false) })
-	require.Equal(t, intent.OutcomeUnchanged, r.run().Outcome)
+	require.Equal(t, intent.OutcomeRecorded, r.run().Outcome, "the nonempty preview lost eligibility")
 	s = served(t, r.api, tenantA, "mixed")
 	require.Equal(t, []string{string(intent.StateBlocked), intent.StatusOwnerNotQualified}, []string{string(s.State), s.Code})
 	require.Equal(t, ptr(false), s.OwnerQualifies)

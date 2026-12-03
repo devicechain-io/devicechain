@@ -1018,7 +1018,7 @@ func evalWritesNameTheirTenant(t *testing.T, st storage) {
 			if !strings.HasPrefix(upper, verb) {
 				continue
 			}
-			for _, table := range []string{"intent_runtime", "intent_plans", "intent_events"} {
+			for _, table := range []string{"intent_runtime", "intent_plans", "intent_evaluation_events"} {
 				if strings.Contains(w.sql, table) {
 					seen[verb+" "+table]++
 				}
@@ -1032,7 +1032,7 @@ func evalWritesNameTheirTenant(t *testing.T, st storage) {
 	}
 	require.NotZero(t, seen["UPDATE intent_runtime"], "the capture saw the fencing write")
 	require.NotZero(t, seen["INSERT intent_plans"])
-	require.NotZero(t, seen["INSERT intent_events"])
+	require.NotZero(t, seen["INSERT intent_evaluation_events"])
 }
 
 var tenantPredicate = regexp.MustCompile(`[\x60"]?tenant_id[\x60"]? = (\?|\$[0-9]+)`)
