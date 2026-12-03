@@ -24,7 +24,7 @@ func TestAuthenticatedDiscoveryAndRollingPods(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, mode := range []string{"supported", "route", "field", "mixed", "dispatched-old", "forbidden", "unconfigured", "invalid", "redirect"} {
+	for _, mode := range []string{"supported", "route", "field", "preview-absent", "mixed", "dispatched-old", "forbidden", "unconfigured", "invalid", "redirect"} {
 		t.Run(mode, func(t *testing.T) {
 			probes, operations, redirects := 0, 0, 0
 			target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { redirects++; w.WriteHeader(500) }))
@@ -55,6 +55,9 @@ func TestAuthenticatedDiscoveryAndRollingPods(t *testing.T) {
 						return
 					}
 					schema := string(raw)
+					if mode == "preview-absent" {
+						schema = `type Query { intent(token: String!): Intent! } type Intent { token: String! }`
+					}
 					if mode == "field" || mode == "mixed" && probes%2 == 1 {
 						schema = `type Query { old: String }`
 					}
@@ -89,6 +92,21 @@ func TestAuthenticatedDiscoveryAndRollingPods(t *testing.T) {
 			defer srv.Close()
 			s := userclient.NewTenantSession(srv.Client(), srv.URL, "fixture", "fixture", "tenant")
 			a := &API{Client: NewClient(s), Endpoint: srv.URL}
+			if mode == "preview-absent" {
+				for _, read := range []func() error{
+					func() error { _, err := a.Status(t.Context(), "chosen"); return err },
+					func() error { _, err := a.Plans(t.Context(), "chosen", 1, 10); return err },
+					func() error { _, err := a.ShadowReport(t.Context(), "chosen", "2026-12-01T00:00:00Z", nil); return err },
+				} {
+					if err := read(); err == nil || !strings.Contains(err.Error(), "still upgrading; retry") {
+						t.Fatalf("base intent API is available, want upgrade diagnostic, got %v", err)
+					}
+				}
+				if operations != 0 {
+					t.Fatal("unsupported Preview operation dispatched")
+				}
+				return
+			}
 			item, err := a.Get(t.Context(), "chosen")
 			want := "still upgrading; retry"
 			switch mode {
@@ -133,7 +151,7 @@ func TestListingsOfMaximalRecordsFitTheResponseCap(t *testing.T) {
 	wide := func(n int) string { return strings.Repeat("<", n) }
 	parsed, err := coreintent.Parse([]byte(`{"target":{"groupToken":"` + strings.Repeat("g", coreintent.MaxTokenLen) + `","groupVersion":2147483647},` +
 		`"point":{"configKey":"` + strings.Repeat("k", coreintent.MaxTokenLen) + `"},` +
-		`"value":{"valueType":"STRING","value":"` + wide(coreintent.MaxIntentValueBytes) + `"},"class":"OPTIMIZATION","ceiling":{"maxDevices":100000},` +
+		`"value":{"valueType":"STRING","value":"` + wide(coreintent.MaxIntentValueBytes) + `"},"class":"OPTIMIZATION","ceiling":{"maxDevices":` + fmt.Sprint(coreintent.MaxDevicesPerIntent) + `},` +
 		`"reconcile":{"minIntervalSeconds":86400,"maxLinesPerReconcile":10000,"maxActuationsPerDevicePerDay":1440,"manualDwellSeconds":86400}}`))
 	if err != nil {
 		t.Fatal(err)

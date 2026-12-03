@@ -632,9 +632,9 @@ func evalCodesOnly(t *testing.T, st storage) {
 
 func bigSpec(group string, maxLines int) string {
 	return fmt.Sprintf(`{"target":{"groupToken":%q,"groupVersion":3},"point":{"configKey":"dim"},`+
-		`"value":{"valueType":"LONG","value":"40"},"class":"SCHEDULE","ceiling":{"maxDevices":20000},`+
+		`"value":{"valueType":"LONG","value":"40"},"class":"SCHEDULE","ceiling":{"maxDevices":%d},`+
 		`"reconcile":{"minIntervalSeconds":60,"maxLinesPerReconcile":%d,"maxActuationsPerDevicePerDay":4,"manualDwellSeconds":3600}}`,
-		group, maxLines)
+		group, intent.MaxDevicesPerIntent, maxLines)
 }
 
 func evalPreviewBounds(t *testing.T, st storage) {
@@ -1018,7 +1018,7 @@ func evalWritesNameTheirTenant(t *testing.T, st storage) {
 			if !strings.HasPrefix(upper, verb) {
 				continue
 			}
-			for _, table := range []string{"intent_runtime", "intent_plans", "intent_events"} {
+			for _, table := range []string{"intent_runtime", "intent_plans", "intent_evaluation_events"} {
 				if strings.Contains(w.sql, table) {
 					seen[verb+" "+table]++
 				}
@@ -1032,7 +1032,7 @@ func evalWritesNameTheirTenant(t *testing.T, st storage) {
 	}
 	require.NotZero(t, seen["UPDATE intent_runtime"], "the capture saw the fencing write")
 	require.NotZero(t, seen["INSERT intent_plans"])
-	require.NotZero(t, seen["INSERT intent_events"])
+	require.NotZero(t, seen["INSERT intent_evaluation_events"])
 }
 
 var tenantPredicate = regexp.MustCompile(`[\x60"]?tenant_id[\x60"]? = (\?|\$[0-9]+)`)

@@ -50,6 +50,20 @@ dcctl intent versions harbor-mode --server localhost --tenant harbor --email rea
 JSON 列表包含 `results`、`totalRecords` 和 `countBasis`；`get` 返回单个意图对象。只有全部分页成功后才打印列表。`this instance does not serve intents` 表示连续的发现样本均未找到自动化路由或所需字段；消息会区分这两种情况。`still upgrading; retry` 表示支持情况混合或未知：请等待后重试。即使旧 Pod 随后响应，也会保留之前的支持证据。这些情况不会被显示为令牌缺失或零结果。实际的 `NOT_FOUND` 拒绝会原样保留。
 
 
+### 读取影子评估（预览） {#read-shadow-evaluations}
+
+使用与其他读取命令相同的租户凭据。这三个命令都支持 `-o table`（默认）和 `-o json`。
+
+```bash
+dcctl intent status harbor-mode --server localhost --tenant harbor --email reader@example.invalid --password "$PASSWORD"
+dcctl intent plans harbor-mode --page-number 2 --page-size 25 --server localhost --tenant harbor --email reader@example.invalid --password "$PASSWORD" -o json
+dcctl intent shadow-report harbor-mode --from 2026-11-01T00:00:00Z --to 2026-11-02T00:00:00Z --server localhost --tenant harbor --email reader@example.invalid --password "$PASSWORD"
+```
+
+- `status TOKEN` 显示最近一次评估的状态、代码和时间戳，以及意图当前的纪元（epoch）。如果没有状态，表格会显示 `no status`，JSON 会返回 `"status": null` 和当前纪元。
+- `plans TOKEN` 按从新到旧的顺序读取一页已记录的计划，涵盖所有已发布的版本。默认读取第 1 页，每页 100 条计划。使用 `--page-number` 和 `--page-size` 翻页或调整每页条数。输出包含本页记录的起止位置和总数。
+- `shadow-report TOKEN --from TIME [--to TIME]` 汇总实际统计的时间窗口。请使用 RFC 3339 时间戳。窗口包含开始时间，不包含结束时间。省略 `--to` 时使用服务器当前时间。报告显示已记录的计划数、意图原本会创建的批量变更及其涉及的设备数、按代码统计的进入 `BLOCKED` 次数、各状态的持续时间、所有者资格变化，以及到目前为止连续处于 `SHADOW` 的时间。计数来自 DeviceChain 为每台设备保存的期望记录。遇到 `INVALID_WINDOW` 时，请检查时间戳格式和先后顺序。遇到 `WINDOW_TOO_LARGE` 时，请缩短时间窗口。
+
 ## 更改命令 {#change-commands}
 
 更改意图需要 `intent:write`。仅限租户部分范围的成员、代理和服务令牌会被拒绝。`publish` 和 `rollback` 还需要 `device:read`；`suspend` 也可以使用 `alarm:write` 代替 `intent:write`。每个命令只发送一次更改，并按服务器返回的内容打印意图，可使用 `-o table`（默认）或 `-o json`。
@@ -118,13 +132,13 @@ dcctl intent preview -f harbor-mode.yaml --token harbor-mode -o json --server lo
 
 - `Intent.status` 是该意图如果执行操作将处于的状态：一个状态（`SATISFIED`、`CONVERGING`、`PARTIAL` 或 `BLOCKED`）、在有原因时说明原因的代码，以及该状态所依据的计划。意图处于草稿、已暂停或已退役状态时，以及从每次发布、回滚或恢复起直到此后的第一次评估完成之前，它为 null。null 绝不表示已满足。
 - `intentPlans(token, criteria)` 按从新到旧的顺序列出意图在其所有已发布版本中记录的计划。超过 90 天或超出最新 5,000 条的计划会被删除，但状态所依据的那一条除外。
-- `intentShadowReport(token, from, to)` 汇总以 RFC 3339 时间戳指定的时间窗口，包含 `from`、不包含 `to`（默认为当前时间）：记录的计划数、该意图将会创建的批量变更及其将包含的设备数、其状态按代码每次变为 `BLOCKED` 的次数、其保持每个状态的时长（各时长之和等于该窗口，没有状态的时间其状态为 null）、其所有者资格的每次变化，以及它已处于 `SHADOW` 的时长。它只读取已记录的内容，不向 device-management 发出任何请求。
+- `intentShadowReport(token, from, to)` 汇总以 RFC 3339 时间戳指定的时间窗口，包含 `from`、不包含 `to`（默认为当前时间）：记录的计划数、该意图将会创建的批量变更及其将包含的设备数、其状态按代码每次变为 `BLOCKED` 的次数、其保持每个状态的时长（各时长之和等于该窗口，没有状态的时间其状态为 null）、其所有者资格的每次变化，以及它已处于 `SHADOW` 的时长。它只读取已记录的内容，不向 device-management 发出任何请求。 `journalRetainedFrom` ????????????????????????????????????????? 90 ???????????????????????????????????????????????????????????????
 
 ```graphql
 query Report($token: String!, $from: String!) {
   intent(token: $token) { lifecycle status { state code plan { memberCount driftedCount plannedLines } } }
   intentShadowReport(token: $token, from: $from) {
-    wouldBeBulkChanges wouldBeLines
+    journalRetainedFrom wouldBeBulkChanges wouldBeLines
     refusals { code count }
     statusTimes { state code seconds }
   }
@@ -167,6 +181,8 @@ mutation Publish($token: String!, $digest: String!) {
 ```
 
 把规格文档作为字符串 `request.spec` 传入，并附上 `token`、`name` 以及可选的 `description`。`createIntent` 返回一个 `DRAFT`；它的 `draftDigest` 就是 `publishIntent` 必须指明的摘要，因此在你读取之后被改动过的草稿会以 `CONFLICT` 被拒绝，而不会在你不知情的情况下发布。用 `replaceIntentDraft` 修改草稿，并在 `expectedDraftDigest` 中给出你最后读到的摘要。值文本必须精确：请按 device-management 存储该值的写法书写，因为比较时按原样进行。`target.groupVersion` 指向该组的某个已发布版本，组成员在该版本处冻结。
+
+`ceiling.maxDevices` 是目标最多可包含的设备数；发布成员更多的组会以 `CEILING_EXCEEDED` 被拒绝。在本版本中，每个意图的上限最多为 **10,000** 台设备（即 `automationInfo` 报告的限制中的 `maxDevicesPerIntent`）；成员超过 10,000 的组会以 `TARGET_REJECTED` 被拒绝，`targetCode` 扩展为 `TARGET_TOO_LARGE`，因此更大的设备群需要多个意图，每个意图针对最多 10,000 台设备的组。后续版本会提高这一限制。
 
 发布会生成新版本并使意图进入 `SHADOW`。再次发布相同的规格不会有任何变化。`rollbackIntent` 把较早的版本作为下一个版本再次发布，且只能从 `SHADOW` 执行。`suspendIntent`（也可用 `alarm:write` 执行）、`resumeIntent` 和 `retireIntent` 用于推进生命周期；已退役意图的令牌永远不会被重用。如上所述，可以用 `dcctl intent get` 读回结果。
 

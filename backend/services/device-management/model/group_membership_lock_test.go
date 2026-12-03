@@ -93,10 +93,29 @@ func TestMembershipFamilyLockPrecedesMaintenance(t *testing.T) {
 }
 
 // These maintenance tests retain SQLite's SQL builder while selecting Postgres's
-// lock branches. Emulate only the attribute protocol's Postgres functions; the
-// integration suite checks their real transaction and sequence semantics.
+// lock branches. Emulate the attribute protocol's Postgres functions and the
+// digest predicate; the integration suite checks their real database semantics.
 func stubAttributeProtocolPostgresSQL(t *testing.T, db *gorm.DB) {
 	t.Helper()
+	// These fixtures run their maintenance queries on SQLite. Consume the
+	// digest's bound literal without filtering, leaving the exact residual to
+	// decide membership. Real digest lowering has separate dialect/collision
+	// tests and the tagged Postgres suite exercises the index itself.
+	require.NoError(t, db.Callback().Query().Before("gorm:query").Register("test:attribute-value-digest", func(tx *gorm.DB) {
+		c := tx.Statement.Clauses["WHERE"]
+		where, ok := c.Expression.(clause.Where)
+		if !ok {
+			return
+		}
+		for i, expression := range where.Exprs {
+			if expr, ok := expression.(clause.Expr); ok {
+				expr.SQL = strings.ReplaceAll(expr.SQL, "md5(ea.value)::uuid = md5(CAST(? AS text))::uuid", "? IS NOT NULL")
+				where.Exprs[i] = expr
+			}
+		}
+		c.Expression = where
+		tx.Statement.Clauses["WHERE"] = c
+	}))
 	require.NoError(t, db.Callback().Raw().Before("gorm:raw").Register("test:attribute-protocol-functions", func(tx *gorm.DB) {
 		sql := tx.Statement.SQL.String()
 		if strings.Contains(sql, "dc_entity_attr_lock") || strings.Contains(sql, "set_config('devicechain.attr_protocol'") ||

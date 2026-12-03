@@ -72,6 +72,7 @@ func plantPlans(t *testing.T, st storage, api *Api, tenant string, intentID int6
 	for _, p := range all[before:] {
 		ids = append(ids, int64(p.ID))
 	}
+	require.NoError(t, schedulePrune(api.RDB.DB(tenantCtx(tenant)), tenant, intentID, now))
 	return ids
 }
 
@@ -101,12 +102,11 @@ func pruneOnce(t *testing.T, api *Api, tenant string, intentID int64, limits Pru
 	return deleted, more
 }
 
-func pruneCandidates(t *testing.T, api *Api, limits PruneLimits) []TickCandidate {
+func pruneCandidates(t *testing.T, api *Api, _ PruneLimits) []TickCandidate {
 	t.Helper()
-	limits = limits.withDefaults()
-	// Called with no tenant in the context, as the periodic task calls it.
-	cs, err := api.intentPruneCandidates(context.Background(), limits.Keep, limits.Retention, 1000)
-	require.NoError(t, err)
+	var cs []TickCandidate
+	require.NoError(t, api.RDB.Database.Raw(`SELECT tenant_id, intent_id FROM intent_prune_queue
+		WHERE due_at <= ? ORDER BY tenant_id, intent_id`, time.Now().UTC()).Scan(&cs).Error)
 	return cs
 }
 
@@ -187,7 +187,6 @@ func pruneByCount(t *testing.T, st storage) {
 	restsOn(t, st, api, tenantA, a, ids[9])
 	require.Zero(t, first(pruneOnce(t, api, tenantA, a, PruneLimits{Keep: 10})), "exactly the count is not beyond it")
 	require.Empty(t, pruneCandidates(t, api, PruneLimits{Keep: 10}))
-	require.Len(t, pruneCandidates(t, api, keep4), 1)
 	deleted, more := pruneOnce(t, api, tenantA, a, keep4)
 	require.Equal(t, int64(6), deleted)
 	require.False(t, more)
@@ -298,8 +297,9 @@ func prunePass(t *testing.T, st storage) {
 	f := plantPlans(t, st, api, tenantB, fresh, ages(5, time.Hour)...)
 	restsOn(t, st, api, tenantB, fresh, f[4])
 
-	// The candidates are the intents with something to prune, across tenants, and no others.
-	require.Equal(t, []TickCandidate{{TenantID: tenantA, IntentID: deep}, {TenantID: tenantB, IntentID: other}},
+	// New evidence enqueues a maintenance check. A check with no work schedules its first expiry.
+	require.Equal(t, []TickCandidate{{TenantID: tenantA, IntentID: quiet}, {TenantID: tenantA, IntentID: deep},
+		{TenantID: tenantB, IntentID: other}, {TenantID: tenantB, IntentID: fresh}},
 		pruneCandidates(t, api, three))
 
 	var reported int64
@@ -329,6 +329,24 @@ func prunePass(t *testing.T, st storage) {
 	cancel()
 	require.Error(t, p.Pass(ctx))
 	require.Len(t, planIDs(t, api, tenantA, deep), 3)
+}
+
+func TestPruneCandidatesAreReservedAcrossReplicas(t *testing.T) {
+	st := sqliteStorage(t)
+	api := st.api(newStoreSeam())
+	a := plant(t, st, api, tenantA, "prune-first", intent.LifecycleShadow)
+	b := plant(t, st, api, tenantB, "prune-second", intent.LifecycleShadow)
+	plantPlans(t, st, api, tenantA, a, 100*day, time.Minute)
+	plantPlans(t, st, api, tenantB, b, 100*day, time.Minute)
+	first, err := api.intentPruneCandidates(t.Context(), 1)
+	require.NoError(t, err)
+	require.Equal(t, []TickCandidate{{TenantID: tenantA, IntentID: a}}, first)
+	second, err := st.api(newStoreSeam()).intentPruneCandidates(t.Context(), 1)
+	require.NoError(t, err)
+	require.Equal(t, []TickCandidate{{TenantID: tenantB, IntentID: b}}, second)
+	none, err := api.intentPruneCandidates(t.Context(), 1)
+	require.NoError(t, err)
+	require.Empty(t, none)
 }
 
 // The end the rule exists for: an intent that was evaluated, went quiet, and was pruned still has

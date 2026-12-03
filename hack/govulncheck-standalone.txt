@@ -1,0 +1,4 @@
+# Copyright The DeviceChain Authors
+# SPDX-License-Identifier: Apache-2.0
+# Release modules that CI also scans with GOWORK=off, one directory per line.
+backend/broker/dc-nats-server

@@ -5,15 +5,16 @@ package model
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/core"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
-// This file is the prune pass: what bounds intent_plans, the area's one table that grows with
-// every evaluation that finds something new.
+// The prune pass bounds the plans and evaluation journal written by the reconciler.
 //
 // The retention rule, per intent: a plan row is deleted when it is beyond the newest
 // MaxPlansPerIntent rows, or older than PlanRetention. Two rows are never deleted, whatever their
@@ -37,6 +38,8 @@ import (
 const (
 	// PlanRetention is how long a plan row is kept by age.
 	PlanRetention = 90 * 24 * time.Hour
+	// JournalRetention is the age after which evaluation events can be compacted.
+	JournalRetention = 90 * 24 * time.Hour
 	// MaxPlansPerIntent is how many of an intent's newest plan rows are kept by count.
 	MaxPlansPerIntent = 5000
 	// PruneBatchSize is the most rows one delete statement removes.
@@ -72,18 +75,22 @@ func (l PruneLimits) withDefaults() PruneLimits {
 	return l
 }
 
-// prunable narrows q to the intent's plan rows the retention rule lets go of: not the newest, not
-// the one the runtime row names, and either below the count boundary or older than the cutoff.
-// boundary is the id of the intent's keep-th newest plan (0 when it has fewer), so the rows below
-// it are the ones beyond the count. The select and the delete both pass through here, so they
-// cannot disagree about what is kept.
-func prunable(tx, q *gorm.DB, tenant string, intentID, newest, boundary int64, cutoff time.Time) *gorm.DB {
+// unprotectedPlans excludes the newest plan and the plan referenced by runtime. Both the
+// candidate reads and the delete use this predicate.
+func unprotectedPlans(tx, q *gorm.DB, tenant string, intentID, newest int64) *gorm.DB {
 	lastPlan := tx.Model(&IntentRuntime{}).Select("last_plan_id").
 		Where("tenant_id = ? AND intent_id = ? AND last_plan_id IS NOT NULL", tenant, intentID)
 	return q.Where("tenant_id = ? AND intent_id = ?", tenant, intentID).
 		Where("id <> ?", newest).
-		Where("id NOT IN (?)", lastPlan).
-		Where("(id < ? OR evaluated_at < ?)", boundary, cutoff)
+		Where("id NOT IN (?)", lastPlan)
+}
+
+func schedulePrune(tx *gorm.DB, tenant string, id int64, now time.Time) error {
+	return tx.Exec(`INSERT INTO intent_prune_queue (tenant_id, intent_id, due_at) VALUES (?, ?, ?)
+		ON CONFLICT (intent_id) DO UPDATE SET due_at = excluded.due_at
+		WHERE intent_prune_queue.tenant_id = excluded.tenant_id
+		  AND (intent_prune_queue.due_at IS NULL OR excluded.due_at < intent_prune_queue.due_at)`,
+		tenant, id, now).Error
 }
 
 // PruneIntentPlans deletes one batch of one intent's prunable plan rows, under the tenant's own
@@ -91,7 +98,47 @@ func prunable(tx, q *gorm.DB, tenant string, intentID, newest, boundary int64, c
 // rule and for the two rows it never deletes.
 func (api *Api) PruneIntentPlans(ctx context.Context, tenant string, intentID int64, limits PruneLimits) (deleted int64, more bool, err error) {
 	limits = limits.withDefaults()
-	err = api.tickTx(ctx, tenant, 0, func(tx *gorm.DB, now time.Time) error {
+	ctx, cancel := context.WithTimeout(ctx, discoveryBudget)
+	defer cancel()
+	err = api.tickTx(ctx, tenant, CompleteIdleTimeout, func(tx *gorm.DB, now time.Time) error {
+		// Serialize this intent's pruning and new evidence. Both writers lock the intent first.
+		var in []Intent
+		if err := tx.Clauses(clause.Locking{Strength: "NO KEY UPDATE"}).Select("id").
+			Where("tenant_id = ? AND id = ?", tenant, intentID).Find(&in).Error; err != nil {
+			return err
+		}
+		if len(in) == 0 {
+			return nil
+		}
+		next, err := pruneEvaluationJournal(tx, tenant, intentID, now, limits.Batch)
+		if err != nil {
+			return err
+		}
+		var planDue time.Time
+		deleted, more, planDue, err = prunePlans(tx, tenant, intentID, now, limits)
+		if err != nil {
+			return err
+		}
+		if next.IsZero() || !planDue.IsZero() && planDue.Before(next) {
+			next = planDue
+		}
+		if !next.IsZero() && !next.After(now) {
+			more = true
+		}
+		var due sql.NullTime
+		if !next.IsZero() {
+			due = timeValue(next)
+		}
+		return tx.Exec(`UPDATE intent_prune_queue SET due_at = ? WHERE tenant_id = ? AND intent_id = ?`, due, tenant, intentID).Error
+	})
+	if err != nil {
+		return 0, false, err
+	}
+	return deleted, more, nil
+}
+
+func prunePlans(tx *gorm.DB, tenant string, intentID int64, now time.Time, limits PruneLimits) (deleted int64, more bool, next time.Time, err error) {
+	err = func() error {
 		deleted, more = 0, false
 		plans := func() *gorm.DB {
 			return tx.Model(&IntentPlan{}).Where("tenant_id = ? AND intent_id = ?", tenant, intentID).Order("id DESC")
@@ -113,27 +160,122 @@ func (api *Api) PruneIntentPlans(ctx context.Context, tenant string, intentID in
 		cutoff := now.Add(-limits.Retention)
 		var ids []int64
 		// Oldest first, and one more than the batch, which says whether more remain.
-		if err := prunable(tx, tx.Model(&IntentPlan{}), tenant, intentID, newest[0], boundary[0], cutoff).
-			Order("id ASC").Limit(limits.Batch+1).Pluck("id", &ids).Error; err != nil {
+		available := func() *gorm.DB {
+			return unprotectedPlans(tx, tx.Model(&IntentPlan{}), tenant, intentID, newest[0])
+		}
+		if err := available().Where("id < ?", boundary[0]).Order("id ASC").
+			Limit(limits.Batch+1).Pluck("id", &ids).Error; err != nil {
 			return err
+		}
+		if len(ids) <= limits.Batch {
+			q := available().Where("evaluated_at < ?", cutoff)
+			if len(ids) != 0 {
+				q = q.Where("id NOT IN ?", ids)
+			}
+			var aged []int64
+			if err := q.Order("evaluated_at, id").Limit(limits.Batch+1-len(ids)).Pluck("id", &aged).Error; err != nil {
+				return err
+			}
+			ids = append(ids, aged...)
 		}
 		if len(ids) > limits.Batch {
 			ids, more = ids[:limits.Batch], true
 		}
-		if len(ids) == 0 {
+		if len(ids) != 0 {
+			res := unprotectedPlans(tx, tx.Where("id IN ?", ids), tenant, intentID, newest[0]).
+				Where("id < ? OR evaluated_at < ?", boundary[0], cutoff).Delete(&IntentPlan{})
+			if res.Error != nil {
+				return res.Error
+			}
+			deleted = res.RowsAffected
+		}
+		if more {
+			next = now
 			return nil
 		}
-		res := prunable(tx, tx.Where("id IN ?", ids), tenant, intentID, newest[0], boundary[0], cutoff).Delete(&IntentPlan{})
-		if res.Error != nil {
-			return res.Error
+		var oldest []time.Time
+		if err := available().Order("evaluated_at, id").Limit(1).Pluck("evaluated_at", &oldest).Error; err != nil {
+			return err
 		}
-		deleted = res.RowsAffected
+		if len(oldest) != 0 {
+			next = oldest[0].Add(limits.Retention).Add(time.Microsecond)
+		}
 		return nil
-	})
-	if err != nil {
-		return 0, false, err
+	}()
+	return
+}
+
+// Keep one opening status immediately before the first retained instant. Lifecycle events are
+// stored separately and supply the opening epoch, including when the intent is suspended.
+func pruneEvaluationJournal(tx *gorm.DB, tenant string, id int64, now time.Time, batch int) (time.Time, error) {
+	var coverage pruneQueueEntry
+	if err := tx.Model(&pruneQueueEntry{}).Select("journal_from").Where("tenant_id = ? AND intent_id = ?", tenant, id).Scan(&coverage).Error; err != nil {
+		return time.Time{}, err
 	}
-	return deleted, more, nil
+	events := func() *gorm.DB {
+		return tx.Model(&evaluationEvent{}).Where("tenant_id = ? AND intent_id = ?", tenant, id)
+	}
+	checkpoint := func(floor time.Time) ([]uint, error) {
+		var ids []uint
+		err := events().Where("kind = 'STATUS' AND at < ?", floor).
+			Order("at DESC, id DESC").Limit(1).Pluck("id", &ids).Error
+		return ids, err
+	}
+	var kept []uint
+	if coverage.JournalFrom.Valid {
+		var err error
+		kept, err = checkpoint(coverage.JournalFrom.Time)
+		if err != nil {
+			return time.Time{}, err
+		}
+	}
+	prunable := func() *gorm.DB {
+		q := events()
+		if len(kept) != 0 {
+			q = q.Where("id <> ?", kept[0])
+		}
+		return q
+	}
+	var rows []evaluationEvent
+	if err := prunable().Select("id", "at").Where("at < ?", now.Add(-JournalRetention)).
+		Order("at, id").Limit(max(1, batch-1)).Find(&rows).Error; err != nil {
+		return time.Time{}, err
+	}
+	if len(rows) != 0 {
+		floor := rows[len(rows)-1].At.Add(time.Microsecond)
+		if coverage.JournalFrom.Valid && coverage.JournalFrom.Time.After(floor) {
+			floor = coverage.JournalFrom.Time
+		}
+		newKept, err := checkpoint(floor)
+		if err != nil {
+			return time.Time{}, err
+		}
+		ids := append([]uint(nil), kept...)
+		for _, row := range rows {
+			ids = append(ids, row.ID)
+		}
+		kept = newKept
+		q := events().Where("id IN ?", ids)
+		if len(kept) != 0 {
+			q = q.Where("id <> ?", kept[0])
+		}
+		if err := q.Delete(&evaluationEvent{}).Error; err != nil {
+			return time.Time{}, err
+		}
+		coverage.JournalFrom = timeValue(floor)
+		if err := tx.Exec(`UPDATE intent_prune_queue SET journal_from = ? WHERE tenant_id = ? AND intent_id = ?`,
+			coverage.JournalFrom, tenant, id).Error; err != nil {
+			return time.Time{}, err
+		}
+	}
+	var oldest []time.Time
+	if err := prunable().Order("at, id").Limit(1).Pluck("at", &oldest).Error; err != nil {
+		return time.Time{}, err
+	}
+	if len(oldest) == 0 {
+		return time.Time{}, nil
+	}
+	return oldest[0].Add(JournalRetention).Add(time.Microsecond), nil
 }
 
 // Pruner is the prune pass: each Pass asks which intents hold prunable plans and deletes a bounded
@@ -153,7 +295,7 @@ type Pruner struct {
 // service and deletes only the area's own rows.
 func (p *Pruner) Pass(ctx context.Context) error {
 	limits := p.Limits.withDefaults()
-	candidates, err := p.API.intentPruneCandidates(ctx, limits.Keep, limits.Retention, MaxPruneCandidatesPerPass)
+	candidates, err := p.API.intentPruneCandidates(ctx, MaxPruneCandidatesPerPass)
 	if err != nil {
 		return err
 	}

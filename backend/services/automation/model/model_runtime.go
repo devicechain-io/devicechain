@@ -13,9 +13,7 @@ import (
 // append-only IntentPlan. It is AuditExempt: a row rewritten every few seconds per intent would
 // drown the audit journal, and the journal of what changed is intent_events.
 //
-// Field order mirrors the migrations' snapshots (schema.NewIntentReconcileSchema, then the column
-// schema.NewIntentStatusEpochSchema appends), and TestReconcileModelsMatchTheMigration holds the
-// two in step.
+// Field order mirrors the migrations. TestReconcileModelsMatchTheMigration holds it in step.
 type IntentRuntime struct {
 	IntentId int64  `gorm:"primaryKey;autoIncrement:false;type:bigint"`
 	TenantId string `gorm:"not null;size:128"`
@@ -52,6 +50,8 @@ type IntentRuntime struct {
 	// earlier build wrote the status), which a reader takes as unknown, never as current. It is
 	// last because a later migration added it (schema.NewIntentStatusEpochSchema).
 	StatusEpoch sql.NullInt64 `gorm:"type:bigint"`
+	// ClaimEpoch identifies the epoch that owns the current lease and due schedule.
+	ClaimEpoch sql.NullInt64 `gorm:"type:bigint"`
 }
 
 // AuditExempt implements rdb.AuditExempt.
@@ -92,7 +92,33 @@ type IntentPlan struct {
 	LeftCount          sql.NullInt32
 	BacklogReconciles  sql.NullInt32
 	BulkChangeReady    sql.NullBool
+	BulkChangeEligible sql.NullBool
 }
+
+// Evaluation events have their own retention and share the intent's tenant scope.
+type evaluationEvent struct {
+	ID       uint
+	TenantId string
+	IntentId int64
+	At       time.Time
+	Kind     string
+	Code     string
+	Epoch    int64
+	ClaimGen int64
+	Version  int32
+}
+
+func (evaluationEvent) TableName() string { return "intent_evaluation_events" }
+func (evaluationEvent) AuditExempt() bool { return true }
+
+type pruneQueueEntry struct {
+	IntentId    int64
+	TenantId    string
+	DueAt       sql.NullTime
+	JournalFrom sql.NullTime
+}
+
+func (pruneQueueEntry) TableName() string { return "intent_prune_queue" }
 
 // AuditExempt implements rdb.AuditExempt.
 func (IntentPlan) AuditExempt() bool { return true }

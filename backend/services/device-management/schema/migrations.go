@@ -97,5 +97,7 @@ var (
 		NewAttributeOriginSchema(),
 		NewAttributeDeletedEntityIndexSchema(),
 		NewControlClaimsSchema(),
+		NewFleetTargetSnapshotsSchema(),
+		NewAttributeValueDigestIndexSchema(),
 	}
 )

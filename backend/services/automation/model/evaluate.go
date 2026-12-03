@@ -56,7 +56,8 @@ const (
 	// Its code is StatusEventCode's: the state, then ":" and the status code when there is one
 	// (SATISFIED, BLOCKED:NOT_ACTIVATED, PARTIAL:KEY_UNDECLARED), so the state is never lost to a
 	// code two states share.
-	EventStatus = "STATUS"
+	EventStatus   = "STATUS"
+	StatusCleared = "CLEARED"
 	// EventOwnerStanding: the owner's standing answer changed. Its code is one of the three below.
 	EventOwnerStanding = "OWNER_STANDING"
 
@@ -425,6 +426,8 @@ func seal(c *Claim, in *evaluationInputs, d *draft, standing intent.Standing, re
 	newEpoch := !c.Runtime.StatusEpoch.Valid || c.Runtime.StatusEpoch.Int64 != c.Epoch
 	if state != "" && (newEpoch || d.done.Status != c.Runtime.Status || code != c.Runtime.StatusCode) {
 		d.done.Events = append(d.done.Events, CompletionEvent{Kind: EventStatus, Code: StatusEventCode(state, code)})
+	} else if state == "" && !newEpoch && c.Runtime.Status != "" {
+		d.done.Events = append(d.done.Events, CompletionEvent{Kind: EventStatus, Code: StatusCleared})
 	}
 	if q := d.done.OwnerQualifies; q != nil && *q != c.Runtime.OwnerQualifies {
 		eventCode := OwnerStandingUnknown
@@ -517,7 +520,12 @@ func (e *Evaluator) ask(ctx context.Context, c *Claim, in *evaluationInputs, d *
 	// without moving the fleet; the last plan then belongs to another epoch, and the evidence of
 	// this one starts with its own row whatever the digest says.
 	newEpoch := in.last == nil || in.last.Epoch != c.Epoch
-	if inputs == c.Runtime.LastInputsDigest && !newEpoch {
+	eligibilityMoved := false
+	if !newEpoch && in.last.PlannedLines > 0 {
+		eligible := *standing == intent.StandingQualifies && *readiness == intent.ReadinessReady
+		eligibilityMoved = !in.last.BulkChangeEligible.Valid || in.last.BulkChangeEligible.Bool != eligible
+	}
+	if inputs == c.Runtime.LastInputsDigest && !newEpoch && !eligibilityMoved {
 		d.done.Outcome = intent.OutcomeUnchanged
 		return nil
 	}

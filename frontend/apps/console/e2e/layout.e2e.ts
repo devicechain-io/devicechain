@@ -5,7 +5,7 @@
 
 // The console layout gate: dashboard-editor controls must be fully on screen and must not sit
 // on top of what they edit, at the widths the console runs at and in every shipped locale
-// (Spanish labels run longer than English ones).
+// (Spanish and German labels run longer than English ones).
 //
 //   Version history  every Make live and Roll back button lies wholly inside every box that
 //                    clips it (the drawer, the table's rounded frame) and inside the viewport,
@@ -27,7 +27,7 @@ import { expect, test, type Page } from '@playwright/test';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 
-const LANGS = ['en', 'es'] as const;
+const LANGS = ['en', 'es', 'de'] as const;
 
 // The live badge's label in each locale, read from the shipped catalogue so the gate follows a
 // rewording. Spanish's ("Activa") is the longer one, and the one that broke.

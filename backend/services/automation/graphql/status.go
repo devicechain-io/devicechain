@@ -9,6 +9,7 @@ import (
 	"sync"
 
 	"github.com/devicechain-io/dc-automation/model"
+	"github.com/devicechain-io/dc-microservice/auth"
 	"github.com/devicechain-io/dc-microservice/intent"
 	"github.com/rs/zerolog/log"
 )
@@ -65,6 +66,9 @@ func (b *statusBatch) of(ctx context.Context, in *model.Intent) (*model.ServedSt
 }
 
 func (r *IntentResolver) Status(ctx context.Context) (*IntentStatusResolver, error) {
+	if err := auth.Authorize(ctx, auth.IntentRead); err != nil {
+		return nil, err
+	}
 	st, err := r.statuses.of(ctx, r.m)
 	if err != nil || st == nil {
 		return nil, err

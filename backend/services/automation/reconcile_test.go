@@ -56,6 +56,7 @@ func newReconcilerRig(t *testing.T) *reconcilerRig {
 	require.NoError(t, schema.NewIntentsSchema().Migrate(db))
 	require.NoError(t, schema.NewIntentReconcileSchema().Migrate(db))
 	require.NoError(t, schema.NewIntentStatusEpochSchema().Migrate(db))
+	require.NoError(t, schema.NewShadowStorageSchema().Migrate(db))
 	sqldb, err := db.DB()
 	require.NoError(t, err)
 	// One usable connection, and one held so the shared-cache database outlives a discarded one.
@@ -167,6 +168,19 @@ func TestEveryEvaluationSeriesExistsAtZero(t *testing.T) {
 		}
 	}
 	require.Equal(t, want, got)
+}
+
+func TestDueBacklogMetrics(t *testing.T) {
+	rig := newReconcilerRig(t)
+	r, err := newIntentReconciler(rig.ms, rig.store, rig.device, func() bool { return true })
+	require.NoError(t, err)
+	r.reconciler.Backlog(model.DueBacklog{Count: 7, OldestAge: 3 * time.Minute})
+	n, ok := series(t, rig.reg, "devicechain_automation_intent_due_backlog", nil)
+	require.True(t, ok)
+	require.Equal(t, 7.0, n)
+	age, ok := series(t, rig.reg, "devicechain_automation_intent_oldest_due_seconds", nil)
+	require.True(t, ok)
+	require.Equal(t, 180.0, age)
 }
 
 // Each way an evaluation ends is filed under its own outcome, by the error's identity and the

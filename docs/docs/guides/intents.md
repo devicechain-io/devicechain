@@ -50,6 +50,20 @@ dcctl intent versions harbor-mode --server localhost --tenant harbor --email rea
 The JSON listings contain `results`, `totalRecords` and `countBasis`; `get` returns one intent object. A listing is printed only after all pages succeed. `this instance does not serve intents` means consecutive discovery samples found no automation route or no required field; the message distinguishes these cases. `still upgrading; retry` means support is mixed or unknown: wait and retry. Earlier evidence of support is kept through later old-pod answers. These conditions never become a missing token or a zero result. An actual `NOT_FOUND` refusal is preserved.
 
 
+### Read shadow evaluations (Preview) {#read-shadow-evaluations}
+
+Use the same tenant credentials as for the other read commands. All three commands support `-o table` (default) and `-o json`.
+
+```bash
+dcctl intent status harbor-mode --server localhost --tenant harbor --email reader@example.invalid --password "$PASSWORD"
+dcctl intent plans harbor-mode --page-number 2 --page-size 25 --server localhost --tenant harbor --email reader@example.invalid --password "$PASSWORD" -o json
+dcctl intent shadow-report harbor-mode --from 2026-11-01T00:00:00Z --to 2026-11-02T00:00:00Z --server localhost --tenant harbor --email reader@example.invalid --password "$PASSWORD"
+```
+
+- `status TOKEN` shows the latest evaluation's state, code and timestamp, with the intent's current epoch. When the status is absent, the table prints `no status` and JSON returns `"status": null` alongside the epoch.
+- `plans TOKEN` reads one page of recorded plans, newest first across published versions. It defaults to page 1 with 100 plans per page. Use `--page-number` and `--page-size` to navigate. The output includes the page bounds and total.
+- `shadow-report TOKEN --from TIME [--to TIME]` summarizes the measured window. Use RFC 3339 timestamps. The start is inclusive, the end is exclusive, and omitting `--to` uses the server's current time. The report shows the plans recorded, the bulk changes the intent would have created and how many devices they would have carried, entries into `BLOCKED` by code, time in each status, owner-standing changes, and time in `SHADOW` so far. Counts come from the desired record DeviceChain holds for each device. For `INVALID_WINDOW`, check the timestamp format and ordering. For `WINDOW_TOO_LARGE`, request a shorter window.
+
 ## Change commands {#change-commands}
 
 Changing an intent requires `intent:write`. Members limited to part of the tenant, agents and service tokens are refused. `publish` and `rollback` also require `device:read`, and `suspend` is allowed with `alarm:write` instead of `intent:write`. Each command sends one change and prints the intent as the server returned it, with `-o table` (default) or `-o json`.
@@ -118,13 +132,13 @@ Three GraphQL reads serve what the evaluations recorded. Each needs `intent:read
 
 - `Intent.status` is what the intent would be if it acted: a state (`SATISFIED`, `CONVERGING`, `PARTIAL` or `BLOCKED`), a code that says why when there is one, and the plan it rests on. It is null while the intent is a draft, suspended or retired, and from each publish, rollback or resume until the first evaluation after it has completed. Null never means satisfied.
 - `intentPlans(token, criteria)` lists the intent's recorded plans, newest first, across its published versions. Plans older than 90 days, or beyond the newest 5,000, are deleted, except the one the status rests on.
-- `intentShadowReport(token, from, to)` sums a window given as RFC 3339 timestamps, `from` included and `to` excluded (by default, now): the plans recorded, the bulk changes the intent would have created and the devices they would have carried, each time its status became `BLOCKED` by code, the time it held each status (the times add up to the window, and time with no status has a null state), each change of its owner's standing, and how long it has been in `SHADOW`. It reads only what was recorded and asks device-management nothing.
+- `intentShadowReport(token, from, to)` sums a window given as RFC 3339 timestamps, `from` included and `to` excluded (by default, now): the plans recorded, the bulk changes the intent would have created and the devices they would have carried, each time its status became `BLOCKED` by code, the time it held each status (the times add up to the window, and time with no status has a null state), each change of its owner's standing, and how long it has been in `SHADOW`. It reads only what was recorded and asks device-management nothing. The `journalRetainedFrom` field gives the start of retained journal coverage. The reported window starts at that time when the requested start is earlier. Evaluation events older than 90 days can be compacted. Bulk-change totals count eligible plans with a nonempty preview, including a new plan when eligibility changes while observations stay the same.
 
 ```graphql
 query Report($token: String!, $from: String!) {
   intent(token: $token) { lifecycle status { state code plan { memberCount driftedCount plannedLines } } }
   intentShadowReport(token: $token, from: $from) {
-    wouldBeBulkChanges wouldBeLines
+    journalRetainedFrom wouldBeBulkChanges wouldBeLines
     refusals { code count }
     statusTimes { state code seconds }
   }
@@ -167,6 +181,8 @@ mutation Publish($token: String!, $digest: String!) {
 ```
 
 Pass the spec document as the string `request.spec`, together with `token`, `name` and an optional `description`. `createIntent` returns a `DRAFT`; its `draftDigest` is what `publishIntent` must name, so a draft changed since you read it is refused with `CONFLICT` instead of being published unseen. Change a draft with `replaceIntentDraft`, naming the digest you last read in `expectedDraftDigest`. The value text is exact: write it the way device-management stores that value, since it is compared as written. `target.groupVersion` names a published version of the group, and the group's membership is frozen at that version.
+
+`ceiling.maxDevices` is the most devices the target may hold; publishing a group with more members is refused `CEILING_EXCEEDED`. In this release the ceiling can be at most **10,000** devices per intent (`maxDevicesPerIntent` in the limits `automationInfo` reports), and a group of more than 10,000 members is refused `TARGET_REJECTED` with the `targetCode` extension `TARGET_TOO_LARGE`, so a larger fleet needs several intents over groups of at most 10,000 devices each. A later release raises this limit.
 
 Publishing makes a new version and puts the intent in `SHADOW`. Publishing the same spec again changes nothing. `rollbackIntent` publishes an earlier version again as the next version, from `SHADOW` only. `suspendIntent` (also allowed with `alarm:write`), `resumeIntent` and `retireIntent` move the lifecycle; a retired intent's token is never reused. Read the result back with `dcctl intent get`, as described above.
 

@@ -26,6 +26,33 @@ rule_files:
 evaluation_interval: 1m
 
 tests:
+  - name: sustained due lag fires while successful passes continue
+    interval: 1m
+    input_series:
+      - series: 'devicechain_automation_intent_oldest_due_seconds{namespace="dci-devicechain", pod="automation-a"}'
+        values: '301+60x14 0x2'
+      - series: 'devicechain_automation_intent_due_backlog{namespace="dci-devicechain", pod="automation-a"}'
+        values: '3x14 0x2'
+      - series: 'devicechain_automation_intent_reconciler_passes_total{namespace="dci-devicechain", pod="automation-a", outcome="complete"}'
+        values: '0+4x17'
+    alert_rule_test:
+      - eval_time: 9m
+        alertname: IntentReconcilerBacklogged
+        exp_alerts: []
+      - eval_time: 10m
+        alertname: IntentReconcilerBacklogged
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              devicechain_instance: devicechain
+            exp_annotations:
+              runbook_url: "https://docs.devicechain.io/deployment/alert-runbook#intentreconcilerbacklogged"
+              summary: "Due intent evaluations are falling behind"
+              description: "An intent has been due for more than five minutes and the backlog has persisted for ten minutes. Check automation worker saturation and the latency of device-management observation calls."
+      - eval_time: 16m
+        alertname: IntentReconcilerBacklogged
+        exp_alerts: []
+
   # ==================================================================
   # IntentReconcilerBoundaryNotHeld: every pass of a pod skipped, for long enough.
   # ==================================================================

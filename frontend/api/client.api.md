@@ -12,6 +12,7 @@ export declare const AREAS: readonly [
     'user-management/settings',
     'device-management',
     'event-management',
+    'event-management/admin',
     'event-processing',
     'device-state',
     'command-delivery',
@@ -82,6 +83,7 @@ export declare class GraphQLRequestError extends Error {
     status: number;
     errors?: GraphQLErrorEntry[] | undefined;
     constructor(message: string, status: number, errors?: GraphQLErrorEntry[] | undefined);
+    data?: unknown;
 }
 ```
 

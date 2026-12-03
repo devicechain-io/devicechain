@@ -5,15 +5,15 @@
 # The intent-area LIFECYCLE rig: the automation area is enabled, enabled again, disabled, disabled
 # again, enabled again over its kept data, and brought back after a restore, on a real instance,
 # and every claim about that is judged by the platform's own state (Secrets, the database role, pods,
-# the mint endpoint's counters, the stored rows), with twenty-three planted defects (N1-N21), each of which must
+# the mint endpoint's counters, the stored rows), with twenty-six planted defects (N1-N24), each of which must
 # turn its judge red. Since v1.12 it also judges the intent itself: a published intent is evaluated in SHADOW
 # by the reconciler, what it records is what the rig planted, nothing is actuated, retiring it leaves the
 # devices alone (S6), and a disabled area evaluates nothing (S7).
 #
 # STATUS. The judges, the tables binding stages to controls, the verdict and the per-expectation control
-# marks are proven by `selftest` (no cluster). The CLUSTER STAGES HAVE NOT YET BEEN RUN: they are written
-# against the contracts of slices that had not merged (see WHAT IS NOT YET BUILT), and every cluster-side
-# assumption in them (flag names, label values, message shapes) is unvalidated until a first real run.
+# marks are proven by `selftest` (no cluster). The cluster stages were first run on dc-drill-vm on
+# 2026-12-02 (the v1.12 shadow-evaluation branch), the whole walk and its verdict at the commit that
+# carries this paragraph; a stage that has to change re-earns its marks, since every mark is tied to HEAD.
 #
 # WHAT THIS GATES
 #
@@ -130,6 +130,9 @@
 #                         re-enable it ticks again
 #                         N13 the no-tick window is judged BEFORE the disable
 #                         N21 the "ticks again" judge is read while the area is still disabled
+#                         N22 a refused device-management mutation still counts as a write attempt
+#                         N23 a configuration change creates a revision
+#                         N24 a direct broker publish moves the desired stream without a device-management write
 #
 # WHAT IS NOT YET BUILT WHEN THIS RIG LANDED. The rig is written against the contracts in the build
 # plan, not against code that has merged:
@@ -219,7 +222,7 @@ declare -A STAGE_CONTROLS=(
   [S4b]="N7"
   [S5a]="N9"
   [S5b]="N8 N8b"
-  [S6]="N10 N11 N12 N16 N17 N18 N19 N20"
+  [S6]="N10 N11 N12 N16 N17 N18 N19 N20 N22 N23 N24"
   [S7]="N13 N21"
 )
 
@@ -248,6 +251,9 @@ declare -A CONTROL_JUDGES=(
   [N19]="j_count_eq"
   [N20]="j_count_eq j_count_ge"
   [N21]="j_count_ge"
+  [N22]="j_count_eq"
+  [N23]="j_count_eq"
+  [N24]="j_count_eq"
 )
 
 # The expectations of each control, one mark each (control-<N>-<key>). `verdict` requires ALL of a control's
@@ -277,6 +283,9 @@ declare -A CONTROL_EXPECT=(
   [N19]="command"
   [N20]="window evals"
   [N21]="resume"
+  [N22]="attempt"
+  [N23]="revision"
+  [N24]="publication"
 )
 
 # Every judge. `selftest` requires each to have at least one recorded pass and one recorded fail.
@@ -620,7 +629,7 @@ selftest_judges() {
 
   # the verdict: a control counts only when EVERY expectation went red
   local all_stages="S1 S2 S3 S3b S3c S4 S4b S5a S5b S6 S7" all_reds first_reds
-  all_reds="$(tokens_for N1 N2 N14 N15 N3 N4 N5 N6a N6b N7 N9 N8 N8b N10 N11 N12 N16 N17 N18 N19 N20 N13 N21)"
+  all_reds="$(tokens_for N1 N2 N14 N15 N3 N4 N5 N6a N6b N7 N9 N8 N8b N10 N11 N12 N16 N17 N18 N19 N20 N22 N23 N24 N13 N21)"
   first_reds="$(tokens_for N1 N2 N14 N15 N3 N4 N5 N6a N6b N7 N9 N8 N8b)"
   st_pass "everything passed, every expectation red" j_verdict "$all_stages" "$all_reds" "" 1
   st_pass "everything passed, without REQUIRE_ALL" j_verdict "$all_stages" "$all_reds" "" 0
@@ -698,6 +707,22 @@ tokens_for() {
   printf '%s\n' "$out"
 }
 
+# Check both changed and untouched device rows against the pre-repair ledger.
+pin_repair_matches() {
+  awk -F'|' -v first="$3" -v last="$4" -v value="$5" -v count="$6" '
+    FNR == NR { old[$1] = $0; prior[$1] = $4; n++; next }
+    {
+      if (NF != 4 || !($1 in old) || $4 !~ /^[0-9]+$/) exit 1
+      i = substr($1, length($1)-1) + 0
+      if (i >= first && i <= last) {
+        if ($2 != value || $4 != prior[$1]+1 || $0 == old[$1]) exit 1
+      } else if ($0 != old[$1]) exit 1
+      delete old[$1]; seen++
+    }
+    END { if (n != count || seen != count) exit 1 }
+  ' <(printf '%s\n' "$1") <(printf '%s\n' "$2")
+}
+
 # The pure helpers: digests, marks, the control guards.
 selftest_helpers() {
   local tmp want got saved_marks="$marks" saved_head="$head_sha"
@@ -743,6 +768,15 @@ selftest_helpers() {
   need_http "status" 401
   (need_eq "exists" "" "0" 2>/dev/null) && fail "selftest: need_eq accepted an empty reading"
   need_eq "exists" 0 0
+  local before=$'rig-01|40|old|1\nrig-02|10|old|1'
+  pin_repair_matches "$before" $'rig-01|40|old|1\nrig-02|40|new|2' 2 2 40 2 ||
+    fail "selftest: the exact repair was refused"
+  if pin_repair_matches "$before" $'rig-01|40|new|2\nrig-02|40|new|2' 2 2 40 2; then
+    fail "selftest: an extra write to a device outside the repair was accepted"
+  fi
+  if pin_repair_matches "$before" $'rig-01|40|old|1\nrig-02|40|new|3' 2 2 40 2; then
+    fail "selftest: an extra write to a device inside the repair was accepted"
+  fi
 
   marks="$saved_marks"
   head_sha="$saved_head"
@@ -752,7 +786,7 @@ selftest_helpers() {
 # The tables must be consistent: no control without a stage, no stage control without a judge, no judge
 # without a recorded pass AND a recorded fail.
 selftest_tables() {
-  local want="N1 N2 N3 N4 N5 N6a N6b N7 N8 N8b N9 N10 N11 N12 N13 N14 N15 N16 N17 N18 N19 N20 N21" n s j seen="" fns found
+  local want="N1 N2 N3 N4 N5 N6a N6b N7 N8 N8b N9 N10 N11 N12 N13 N14 N15 N16 N17 N18 N19 N20 N21 N22 N23 N24" n s j seen="" fns found
   for s in "${STAGES[@]}"; do
     [[ -v "STAGE_CONTROLS[$s]" ]] || fail "selftest: stage $s has no STAGE_CONTROLS entry"
     seen+=" ${STAGE_CONTROLS[$s]}"
@@ -1059,8 +1093,13 @@ setup_tenants() {
 role="" mint_secret="" rdb_secret="" mint_key="" rdb_key="" all_secrets=()
 area_rig_names
 
+# helm_revision: the latest revision of the INSTANCE's release, dc-<instance>, wherever Helm keeps it (the
+# operator stores it in `default`, not in the instance namespace). Reading the instance namespace instead
+# found only the dc-nats and dc-tsdb releases, which sit at revision 1 for good, so "the revision did not
+# move" held whatever happened: control N1 caught it on the first real run.
+helm_release="dc-$instance"
 helm_revision() {
-  k -n "$namespace" get secret -l owner=helm -o json | jq -r '[.items[].metadata.labels.version | tonumber] | max // empty'
+  k get secret -A -l "owner=helm,name=$helm_release" -o json | jq -r '[.items[].metadata.labels.version | tonumber] | max // empty'
 }
 
 # pod_uids <name prefix> prints the sorted, comma-joined UIDs of live pods owned by a ReplicaSet of that name.
@@ -1107,12 +1146,23 @@ hook_jobs_left() { # failed Jobs of the hook labels (a Failed condition, or a fa
 # evaluated once, before the loop, and the loop then polls a frozen string.)
 hook_job_failed() { [[ "$(hook_jobs_left)" -ge 1 ]]; }
 workloads_gone() { [[ "$(workloads_left)" == 0 ]]; }
+automation_drained() {
+  local pods sessions
+  pods="$(k -n "$namespace" get pods -o json | jq -er --arg a "$area" --arg ia "$instance-$area" '
+    [.items[] | select(.metadata.name | (startswith($a + "-") or startswith($ia + "-")))] | length')" || return 1
+  sessions="$(psql_in "$auto_db" "SELECT count(*) FROM pg_stat_activity
+    WHERE datname = current_database() AND usename = '${instance}_automation'")" || return 1
+  workloads_gone && [[ "$pods" == 0 && "$sessions" == 0 ]]
+}
 intent_rows_zero() { [[ "$(intent_rows "$1")" == 0 ]]; }
 
 # --- the database -----------------------------------------------------------
 
 schema_count() { psql_in "$(rdb_db)" "SELECT count(*) FROM pg_namespace WHERE nspname = '$area'"; }
 intent_rows() { psql_in "$(rdb_db)" "SELECT count(*) FROM $area.intents WHERE tenant_id = '$1'"; }
+# draft_rows <tenant> <token>: the stored rows of one intent. S3 counts the DRAFT by its token: S6 and S7
+# leave their retired intents in tenant A, so a count of the tenant's rows is not the DRAFT's.
+draft_rows() { psql_in "$(rdb_db)" "SELECT count(*) FROM $area.intents WHERE tenant_id = '$1' AND token = '$2' AND lifecycle = 'DRAFT'"; }
 probe_table="rig_owned_probe"
 probe_exists() { psql_in "$(rdb_db)" "SELECT count(*) FROM pg_tables WHERE schemaname = '$area' AND tablename = '$probe_table'"; }
 
@@ -1186,7 +1236,7 @@ stage_end() { if [[ "$mode" == clean ]]; then mark "stage-$1"; fi; }
 
 ensure_enabled() {
   enable_area
-  ((DC_RC == 0)) || fail "enable-area exited $DC_RC: ${DC_OUT:0:400}"
+  ((DC_RC == 0)) || fail "enable-area exited $DC_RC; the end of its output: $(tail -c 1500 <<<"$DC_OUT")"
   wait_for 300 "automation Ready" automation_ready
 }
 
@@ -1277,7 +1327,9 @@ create_failed_hook_job() {
   # that name is replaced: it is a disposable record, and disable must remove it anyway.
   local img name="$instance-$area-migrate" labels
   ((${#name} <= 63)) || fail "the hook Job name $name is longer than 63 bytes (the chart shortens it); pick a shorter DC_INTENT_RIG_INSTANCE"
-  img="$(k -n "$namespace" get deploy "$area" -o json 2>/dev/null | jq -r '.spec.template.spec.containers[0].image // empty')"
+  # After a disable there is no Deployment: kubectl fails, and under pipefail that must not end the rig
+  # silently before the saved image below is used.
+  img="$(k -n "$namespace" get deploy "$area" --ignore-not-found -o json 2>/dev/null | jq -r '.spec.template.spec.containers[0].image // empty' || true)"
   [[ -n "$img" ]] || img="$(cat "$state_dir/saved/area-image" 2>/dev/null || true)"
   [[ -n "$img" ]] || fail "no automation image known to build a failed hook Job from"
   mkdir -p "$state_dir/saved"; printf '%s\n' "$img" >"$state_dir/saved/area-image"
@@ -1309,8 +1361,10 @@ s3_disable() {
     disable_area
     need_num "disable exit status" "$DC_RC"
     expect_red N14 refuse "disable of a login that owns nothing is not a refusal" j_rc_nonzero "disable with the ownership guard unmet" "$DC_RC"
-    ensure_enabled
+    # The probe table goes BEFORE the re-enable: the migration Job revokes on every table in the schema
+    # and is refused on one owned by postgres, so the hook fails and nothing rolls.
     psql_in "$(rdb_db)" "DROP TABLE IF EXISTS $area.$probe_table" >/dev/null
+    ensure_enabled
     # N15: a failed hook Job is planted again after a real disable that cleaned the first one.
     create_failed_hook_job
     green "a failed hook Job exists to be cleaned" j_count_ge "failed hook Jobs" "$(hook_jobs_left)" 1
@@ -1355,7 +1409,7 @@ s3_disable() {
   role_t="$(role_count)"
   green "database role absent" j_count_eq "roles named $role" "$role_t" 0
   green "automation schema kept" j_count_eq "schemas named $area" "$(schema_count)" 1
-  green "the DRAFT row kept" j_count_eq "intent rows of $tenant_a" "$(intent_rows "$tenant_a")" 1
+  green "the DRAFT row kept" j_count_eq "DRAFT rows of intent-rig-draft in $tenant_a" "$(draft_rows "$tenant_a" intent-rig-draft)" 1
   stage_end S3
 }
 
@@ -1396,11 +1450,20 @@ s3c_disable_twice() {
   if [[ "$mode" == control ]]; then
     # N5: the baseline first (a disable that has nothing to do reports ZERO actions), then the role is
     # recreated by hand, so the next run must drop it and the zero-actions judge goes red.
+    #
+    # 🔴 THE ROLE IS RECREATED AS DCCTL'S PROVISIONER, the role that holds ADMIN on the instance's login. A
+    # login the provisioner did not create (one made as postgres) is not dcctl's, and disable-area REFUSES
+    # to touch it, with zero actions and a non-zero exit: planted that way, this control stayed green on
+    # its first real run. The refusal is right; the plant was wrong.
     disable_area
     ((DC_RC == 0)) || fail "disable-area exited $DC_RC: ${DC_OUT:0:400}"
     green "a disable with nothing to do reports zero cleanup actions" j_count_eq "cleanup actions" "$(cleanup_actions)" 0
-    psql_in postgres "CREATE ROLE \"$role\" LOGIN" >/dev/null
+    local prov
+    prov="$(psql_in postgres "SELECT m.rolname FROM pg_auth_members a JOIN pg_roles r ON r.oid = a.roleid JOIN pg_roles m ON m.oid = a.member WHERE r.rolname = '$instance' AND a.admin_option LIMIT 1")"
+    [[ -n "$prov" ]] || fail "control N5: no role holds ADMIN on the login $instance; cannot find dcctl's provisioner"
+    psql_in postgres "SET ROLE \"$prov\"; CREATE ROLE \"$role\" LOGIN" >/dev/null
     disable_area
+    green "the disable that has a provisioner-made login to drop proceeds" j_rc "disable-area" "$DC_RC" 0
     need_num "cleanup actions of the disable that had a role to drop" "$(cleanup_actions)"
     expect_red N5 actions "a second disable that had to drop a role" j_count_eq "cleanup actions of the second disable" "$(cleanup_actions)" 0
     return
@@ -1521,8 +1584,16 @@ s5a_role_lost() {
   stage_end S5a
 }
 
+# draft_answers: the area answers the DRAFT read at all (any digest). A pod that has just turned Ready can
+# still be fetching its first service token, and its first answers are refusals.
+draft_answers() { [[ -n "$(draft_digest "$tenant_a" intent-rig-draft)" ]]; }
+
 judge_repaired() { # R2a-d, R2e, R2f, R3, R4a, R4b each their own judge (hack/lib/area-rig.sh)
   local id
+  # Bounded, and only for an ANSWER: R4a still judges the digest read below, and a read that never answers
+  # leaves it empty, which R4a refuses.
+  local t=0
+  until draft_answers || ((t >= 90)); do sleep 5; t=$((t + 5)); done
   area_repair_gather "$tenant_a" intent-rig-draft "$(cat "$state_dir/saved/draft-digest")"
   for id in "${AREA_REPAIR_IDS[@]}"; do
     green "$(area_repair_label "$id")" area_repair_judgement "$id"
@@ -1799,6 +1870,65 @@ bulk_ev() { # <ops base> <lines base>
 }
 commands_since() { psql_in "$cd_db" "SELECT count(*) FROM \"command-delivery\".commands WHERE tenant_id = '$tenant_a' AND id > $1"; }
 
+dm_mutations() {
+  local port pods pod uid restarts body count total=0 identities=""
+  port="$(k -n "$namespace" get deploy device-management -o json |
+    jq -er '[.spec.template.spec.containers[].ports[] | select(.name == "ops")][0].containerPort')" || return 1
+  pods="$(k -n "$namespace" get pods -o json | jq -er '
+    [.items[] | select((.metadata.name | startswith("device-management-")) and .status.phase == "Running")]
+    | sort_by(.metadata.name) | .[] | [.metadata.name, .metadata.uid, ([.status.containerStatuses[].restartCount] | add)] | @tsv')" || return 1
+  while read -r pod uid restarts; do
+    body="$(k get --raw "/api/v1/namespaces/$namespace/pods/$pod:$port/proxy/metrics")" || return 1
+    count="$(awk '$1 == "devicechain_devicemanagement_graphql_mutation_requests_total" { print $2 }' <<<"$body")"
+    is_num "$count" && is_num "$restarts" && [[ -n "$uid" ]] || return 1
+    total=$((total + count))
+    identities+="$uid/$restarts,"
+  done <<<"$pods"
+  printf '%s %s\n' "$total" "$identities"
+}
+
+config_revisions() {
+  psql_in "$dm_db" "SELECT count(*) FROM \"device-management\".device_configuration_revisions WHERE tenant_id = '$tenant_a'"
+}
+
+rig_nats() {
+  local pw
+  pw="$(k -n "$namespace" get secret "dci-$instance-nats-broker-admin" -o jsonpath='{.data.password}' | base64 -d)" || return 1
+  [[ -n "$pw" ]] || return 1
+  k -n "$namespace" exec deploy/dc-nats-box -- env NATS_USER=dc-broker-admin-g1 NATS_PASSWORD="$pw" \
+    nats --server nats://dc-nats:4222 --inbox-prefix _INBOX_broker-admin "$@"
+}
+
+desired_publications() {
+  rig_nats stream info "${instance}_device-desired" --json | jq -er '.state.last_seq | select(type == "number")'
+}
+
+channel_snapshot() {
+  local mutations revisions messages
+  mutations="$(dm_mutations)" || return 1
+  revisions="$(config_revisions)" || return 1
+  messages="$(desired_publications)" || return 1
+  is_num "$revisions" && is_num "$messages" || return 1
+  printf '%s %s %s\n' "$mutations" "$revisions" "$messages"
+}
+
+channel_delta() {
+  local before="$1" after="$2" w0 p0 r0 b0 w1 p1 r1 b1
+  read -r w0 p0 r0 b0 <<<"$before"
+  read -r w1 p1 r1 b1 <<<"$after"
+  is_num "$w0" && is_num "$w1" && is_num "$r0" && is_num "$r1" && is_num "$b0" && is_num "$b1" || return 1
+  [[ -n "$p0" && "$p0" == "$p1" ]] || return 1
+  ((w1 >= w0 && r1 >= r0 && b1 >= b0)) || return 1
+  printf '%s %s %s\n' "$((w1 - w0))" "$((r1 - r0))" "$((b1 - b0))"
+}
+
+judge_channels() {
+  local now delta
+  now="$(channel_snapshot)" || fail "could not read actuation channels"
+  delta="$(channel_delta "$1" "$now")" || fail "actuation readings changed sources or reset"
+  green "only the ledger's writes, revisions and desired publications occurred" j_same "write attempts, revisions, publications" "$2 $3 $4" "$delta"
+}
+
 # --- the intent ---------------------------------------------------------------------------------------
 
 intent_spec() { # <group>
@@ -1828,8 +1958,20 @@ intent_id() { psql_in "$auto_db" "SELECT id FROM automation.intents WHERE tenant
 # claim_gen <intent id>: moves on every evaluation the reconciler claims, whether or not it records a plan.
 claim_gen() { psql_in "$auto_db" "SELECT coalesce((SELECT claim_gen FROM automation.intent_runtime WHERE intent_id = $1), 0)"; }
 claim_gen_above() { (($(claim_gen "$1") > $2)); }
+unchanged_count() {
+  psql_in "$auto_db" "SELECT unchanged_evaluations FROM automation.intent_runtime WHERE tenant_id = '$tenant_a' AND intent_id = $1"
+}
+unchanged_above() {
+  local n
+  n="$(unchanged_count "$1")" && is_num "$n" && ((n > $2))
+}
+runtime_snapshot() {
+  psql_in "$auto_db" "SELECT row_to_json(r)::text FROM automation.intent_runtime r WHERE tenant_id = '$tenant_a' AND intent_id = $1" |
+    jq -ce 'select(type == "object" and (.claim_gen | type == "number") and (.unchanged_evaluations | type == "number"))'
+}
 plan_rows() { psql_in "$auto_db" "SELECT count(*) FROM automation.intent_plans WHERE intent_id = $1"; }
-status_journal() { psql_in "$auto_db" "SELECT coalesce(string_agg(code, ',' ORDER BY at, id), '') FROM automation.intent_events WHERE intent_id = $1 AND kind = 'STATUS'"; }
+plan_rows_are() { [[ "$(plan_rows "$1")" == "$2" ]]; }
+status_journal() { psql_in "$auto_db" "SELECT coalesce(string_agg(code, ',' ORDER BY at, id), '') FROM automation.intent_evaluation_events WHERE intent_id = $1 AND kind = 'STATUS'"; }
 
 # served_status <token> prints the served status as one line, "none" when it is null, nothing when the
 # area did not answer.
@@ -1837,7 +1979,7 @@ served_status() {
   enter_owner "$tenant_a" 2>/dev/null || return 0
   aq 'query($t:String!){intent(token:$t){status{shadow state code ownerQualifies bulkChangeReady plan{shadow memberCount inSyncCount driftedCount plannedLines}}}}' \
     "$(jq -n --arg t "$1" '{t:$t}')" 2>/dev/null |
-    jq -r '.intent.status | if . == null then "none" else "state=\(.state) member=\(.plan.memberCount) insync=\(.plan.inSyncCount) drift=\(.plan.driftedCount) lines=\(.plan.plannedLines) shadow=\(.shadow and .plan.shadow) ownerQualifies=\(.ownerQualifies) bulkChangeReady=\(.bulkChangeReady)" end' || true
+    jq -er '.intent | select(type == "object" and has("status")) | .status | if . == null then "none" else "state=\(.state) member=\(.plan.memberCount) insync=\(.plan.inSyncCount) drift=\(.plan.driftedCount) lines=\(.plan.plannedLines) shadow=\(.shadow and .plan.shadow) ownerQualifies=\(.ownerQualifies) bulkChangeReady=\(.bulkChangeReady)" end' || true
 }
 # status_plan_present <token>: 1 when the served status rests on a plan, 0 when it is null or has none.
 status_plan_present() {
@@ -1853,7 +1995,9 @@ served_plans() {
   enter_owner "$tenant_a" 2>/dev/null || return 0
   aq 'query($t:String!){intentPlans(token:$t,criteria:{pageNumber:1,pageSize:50}){pagination{totalRecords} results{shadow memberCount inSyncCount driftedCount plannedLines joinedCount leftCount}}}' \
     "$(jq -n --arg t "$1" '{t:$t}')" 2>/dev/null |
-    jq -r '.intentPlans | "total=\(.pagination.totalRecords) newest=member=\(.results[0].memberCount) insync=\(.results[0].inSyncCount) drift=\(.results[0].driftedCount) lines=\(.results[0].plannedLines) joined=\(.results[0].joinedCount) left=\(.results[0].leftCount) shadow=\(.results[0].shadow)"' || true
+    jq -er '.intentPlans | select((.pagination.totalRecords | type == "number") and (.results | type == "array" and length > 0)) |
+      select(.results[0] | all(.memberCount, .inSyncCount, .driftedCount, .plannedLines; type == "number") and (.shadow | type == "boolean")) |
+      "total=\(.pagination.totalRecords) newest=member=\(.results[0].memberCount) insync=\(.results[0].inSyncCount) drift=\(.results[0].driftedCount) lines=\(.results[0].plannedLines) joined=\(.results[0].joinedCount) left=\(.results[0].leftCount) shadow=\(.results[0].shadow)"' || true
 }
 plans_total() { local p; p="$(served_plans "$1")"; p="${p#total=}"; echo "${p%% *}"; }
 
@@ -1863,8 +2007,10 @@ served_report() {
   enter_owner "$tenant_a" 2>/dev/null || return 0
   aq 'query($t:String!,$f:String!){intentShadowReport(token:$t,from:$f){from to plansRecorded wouldBeBulkChanges wouldBeLines refusals{code count} statusTimes{state seconds}}}' \
     "$(jq -n --arg t "$1" --arg f "$2" '{t:$t,f:$f}')" 2>/dev/null |
-    jq -r 'def ts: sub("\\.[0-9]+"; "") | sub("\\+00:00$"; "Z") | fromdateiso8601;
-      .intentShadowReport as $r |
+    jq -er 'def ts: sub("\\.[0-9]+"; "") | sub("\\+00:00$"; "Z") | fromdateiso8601;
+      .intentShadowReport | select(all(.plansRecorded, .wouldBeBulkChanges, .wouldBeLines; type == "number")
+        and (.refusals | type == "array" and all(.[]; (.code | type == "string") and (.count | type == "number")))
+        and (.statusTimes | type == "array" and length > 0 and all(.[]; (.state | type == "string" or type == "null") and (.seconds | type == "number")))) as $r |
       (($r.to | ts) - ($r.from | ts)) as $w | ([$r.statusTimes[].seconds] | add // 0) as $s |
       "plans=\($r.plansRecorded) bulkChanges=\($r.wouldBeBulkChanges) lines=\($r.wouldBeLines) refusals=\(if ($r.refusals | length) == 0 then "none" else ([$r.refusals[] | "\(.code):\(.count)"] | join(",")) end) states=\([$r.statusTimes[] | select(.seconds > 0) | (.state // "none")] | unique | join(",")) timesSum=\(if (if $s > $w then $s - $w else $w - $s end) <= 1.5 then "window" else "\($s)s of \($w)s" end)"' || true
 }
@@ -1876,7 +2022,7 @@ activity() {
   local cg plans events st token="$4"
   cg="$(claim_gen "$1")"
   plans="$(psql_in "$auto_db" "SELECT count(*) FROM automation.intent_plans WHERE intent_id = $1 AND evaluated_at > '$3'::timestamptz")"
-  events="$(psql_in "$auto_db" "SELECT count(*) FROM automation.intent_events WHERE intent_id = $1 AND at > '$3'::timestamptz")"
+  events="$(psql_in "$auto_db" "SELECT count(*) FROM automation.intent_evaluation_events WHERE intent_id = $1 AND at > '$3'::timestamptz")"
   st=0
   if [[ -n "$token" ]]; then st="$(status_plan_present "$token")"; fi
   is_num "$cg" && is_num "$2" && is_num "$plans" && is_num "$events" && is_num "$st" || return 0
@@ -1890,7 +2036,8 @@ ledger_report() { printf 'plans=2 bulkChanges=1 lines=%s refusals=none states=CO
 
 s6_shadow_and_retire() {
   stage_begin S6 "a published intent is evaluated in SHADOW, actuates nothing, and retiring it leaves devices alone"
-  local rid tok iid cg_pub cg base_ops base_lines base_cmds t0 h0 h1 cg_r tr act st plans i
+  local rid tok iid cg_pub base_ops base_lines base_cmds t0 h0 h1 cg_r tr act st plans i unchanged journal report
+  local channels writes=0 revisions=0 messages=0 original_heads repaired_heads
   resolve_dbs
   make_owner "$tenant_a"
   rid="${mode:0:1}$(date -u +%m%d%H%M%S)"
@@ -1898,8 +2045,11 @@ s6_shadow_and_retire() {
   if [[ "$mode" == control ]]; then plant_fleet "$rid" 1; else plant_fleet "$rid" 0; fi
   read -r base_ops base_lines base_cmds <<<"$(actuation_bases)"
   is_num "$base_ops" && is_num "$base_lines" && is_num "$base_cmds" || fail "the bulk change, line and command bases could not be read"
+  original_heads="$(heads_rows)" || fail "the planted devices' desired records could not be read"
   h0="$(heads)"
-  [[ -n "$h0" ]] || fail "the planted devices' desired records could not be read"
+  [[ -n "$h0" && "$h0" == "$(sha256sum <<<"$original_heads" | cut -c1-16)" ]] ||
+    fail "the initial desired records were incomplete or changed during the read"
+  channels="$(channel_snapshot)" || fail "could not read initial actuation channels"
   t0="$(db_now)"
 
   # --- SHADOW: the first evaluation lands and its plan is the ledger's fleet ---
@@ -1910,6 +2060,8 @@ s6_shadow_and_retire() {
   cg_pub=0
   wait_for 240 "the first evaluation of $tok to be served as its status" status_has_plan "$tok"
   st="$(served_status "$tok")"
+  [[ "$st" =~ ^state=[A-Z_]+\ member=[0-9]+\ insync=[0-9]+\ drift=[0-9]+\ lines=[0-9]+\ shadow=(true|false)\ ownerQualifies=(true|false)\ bulkChangeReady=(true|false)$ ]] ||
+    fail "the first status reading was missing or malformed"
   if [[ "$mode" == control ]]; then
     # N16: one device the ledger counts as in sync was planted drifted. The served plan is the fleet's, so
     # it disagrees with the ledger.
@@ -1918,39 +2070,55 @@ s6_shadow_and_retire() {
     green "the first evaluation is the planted fleet, in SHADOW, by an owner who qualifies" j_same "status and plan after the first evaluation" "$(ledger_plan1)" "$st"
   fi
   green "nothing changed a desired record during the first evaluation" j_same "desired records of the fleet" "$h0" "$(heads)"
+  judge_channels "$channels" "$writes" "$revisions" "$messages"
 
   # --- a person brings every drifted device to the value: the second evaluation records a second plan ---
   for ((i = FLEET_SYNC + 1; i <= FLEET_N; i++)); do set_attr "$(dev_tok "$i")" "$pin_key" LONG "$pin_value"; done
-  h1="$(heads)"
-  [[ -n "$h1" && "$h1" != "$h0" ]] || fail "the person's fix did not reach the desired records (before $h0, after ${h1:-nothing})"
-  cg="$(claim_gen "$iid")"
-  wait_for 240 "an evaluation after the fix" claim_gen_above "$iid" "$cg"
-  cg="$(claim_gen "$iid")"
+  writes=$((FLEET_N - FLEET_SYNC))
+  revisions="$writes"
+  messages="$revisions"
+  repaired_heads="$(heads_rows)" || fail "the repaired desired records could not be read"
+  pin_repair_matches "$original_heads" "$repaired_heads" "$((FLEET_SYNC + 1))" "$FLEET_N" "$pin_value" "$FLEET_N" ||
+    fail "the desired records do not match the specific human repairs in the ledger"
+  h1="$(sha256sum <<<"$repaired_heads" | cut -c1-16)"
+  wait_for 240 "a plan committed after the fix" plan_rows_are "$iid" 2
+  unchanged="$(unchanged_count "$iid")"
+  need_num "completed unchanged evaluations" "$unchanged"
   # And one more: an evaluation that observes an unchanged fleet records no plan.
-  wait_for 240 "an evaluation of the unchanged fleet" claim_gen_above "$iid" "$cg"
+  wait_for 240 "an unchanged evaluation to commit" unchanged_above "$iid" "$unchanged"
   green "the reconciler evaluated the intent at least three times" j_count_ge "evaluations claimed" "$(($(claim_gen "$iid") - cg_pub))" 3
   plans="$(served_plans "$tok")"
+  journal="$(status_journal "$iid")" || fail "the STATUS journal could not be read"
+  report="$(served_report "$tok" "$t0")"
+  [[ "$plans" == total=2* && "$plans" != *"joined=null"* && "$plans" != *"left=null"* &&
+     "$journal" =~ ^[A-Z_]+(:[A-Z_]+)?(,[A-Z_]+(:[A-Z_]+)?)*$ && -n "$report" ]] ||
+    fail "plan, journal or report evidence was missing or malformed"
   green "one plan per observed fleet: two, and none for the unchanged evaluation" j_count_eq "plans served" "$(plans_total "$tok")" 2
   if [[ "$mode" == control ]]; then
     expect_red N16 plan2 "the second plan against the same ledger" j_same "the newest plan" "total=2 newest=$(ledger_plan2)" "$plans"
-    expect_red N16 journal "the status transitions against the same ledger" j_same "STATUS journal" "CONVERGING,SATISFIED" "$(status_journal "$iid")"
-    expect_red N16 report "the shadow report against the same ledger" j_same "shadow report" "$(ledger_report)" "$(served_report "$tok" "$t0")"
+    expect_red N16 journal "the status transitions against the same ledger" j_same "STATUS journal" "CONVERGING,SATISFIED" "$journal"
+    expect_red N16 report "the shadow report against the same ledger" j_same "shadow report" "$(ledger_report)" "$report"
     # N18: a write the ledger does not record (the device N16 left drifted is fixed by hand): a third
     # observation, so a third plan, and the plans judge (green just above) goes red.
     set_attr "$(dev_tok "$FLEET_SYNC")" "$pin_key" LONG "$pin_value"
-    cg="$(claim_gen "$iid")"
-    wait_for 240 "an evaluation after the unledgered write" claim_gen_above "$iid" "$cg"
+    writes=$((writes + 1)); revisions=$((revisions + 1)); messages=$((messages + 1))
+    wait_for 240 "a plan committed after the unledgered write" plan_rows_are "$iid" 3
     need_num "plans served" "$(plans_total "$tok")"
     expect_red N18 plans "the plans after an observation the ledger does not record" j_count_eq "plans served" "$(plans_total "$tok")" 2
-    h1="$(heads)"
+    original_heads="$repaired_heads"
+    repaired_heads="$(heads_rows)" || fail "the control's desired records could not be read"
+    pin_repair_matches "$original_heads" "$repaired_heads" "$FLEET_SYNC" "$FLEET_SYNC" "$pin_value" "$FLEET_N" ||
+      fail "the desired records do not match N18's single repair"
+    h1="$(sha256sum <<<"$repaired_heads" | cut -c1-16)"
   else
     green "the newest plan is the fixed fleet, with no member joining or leaving" j_same "the newest plan" "total=2 newest=$(ledger_plan2)" "$plans"
-    green "the status went from CONVERGING to SATISFIED, each recorded once" j_same "STATUS journal" "CONVERGING,SATISFIED" "$(status_journal "$iid")"
-    green "the shadow report sums what was planted" j_same "shadow report" "$(ledger_report)" "$(served_report "$tok" "$t0")"
+    green "the status went from CONVERGING to SATISFIED, each recorded once" j_same "STATUS journal" "CONVERGING,SATISFIED" "$journal"
+    green "the shadow report sums what was planted" j_same "shadow report" "$(ledger_report)" "$report"
   fi
   # Nothing was actuated while the intent was in SHADOW.
   green "no bulk change, no line, none initiated by an intent" j_same "bulk changes since publish" "bulkChanges=0 lines=0 intentInitiated=0" "$(bulk_ev "$base_ops" "$base_lines")"
   green "no command" j_count_eq "commands since publish" "$(commands_since "$base_cmds")" 0
+  judge_channels "$channels" "$writes" "$revisions" "$messages"
   green "no desired record moved but the person's own" j_same "desired records of the fleet" "$h1" "$(heads)"
   green "the status still rests on a plan" j_count_eq "served status rests on a plan" "$(status_plan_present "$tok")" 1
   if [[ "$mode" == control ]]; then
@@ -1971,6 +2139,7 @@ s6_shadow_and_retire() {
   cg_r="$(claim_gen "$iid")"
   if [[ "$mode" != control ]]; then
     for ((i = 1; i <= FLEET_SHRINK; i++)); do set_attr "$(dev_tok "$i")" "$zone_key" STRING west; done
+    writes=$((writes + FLEET_SHRINK))
   fi
   note "waiting ${window_s}s: three intervals of the retired intent"
   sleep "$window_s"
@@ -1985,15 +2154,43 @@ s6_shadow_and_retire() {
   green "no bulk change, no line, none initiated by an intent" j_same "bulk changes since publish" "bulkChanges=0 lines=0 intentInitiated=0" "$(bulk_ev "$base_ops" "$base_lines")"
   green "no command" j_count_eq "commands since publish" "$(commands_since "$base_cmds")" 0
   green "every desired record is byte-identical" j_same "desired records of the fleet" "$h1" "$(heads)"
+  judge_channels "$channels" "$writes" "$revisions" "$messages"
   if [[ "$mode" == control ]]; then
     # N20 (evals): the evaluations judge of the SHADOW window, read over the retired one: nothing ran.
     need_num "evaluations claimed since the retire" "$(claim_gen "$iid")"
     expect_red N20 evals "the evaluations judge over the retired window" j_count_ge "evaluations claimed" "$(($(claim_gen "$iid") - cg_r))" 3
     enter_owner "$tenant_a"
+    local negative_base negative_now negative_delta nw nr nb refusal
+    negative_base="$(channel_snapshot)" || fail "control N22: could not read the actuation baseline"
+    if refusal="$(dmq 'mutation($t:String!){restoreDeviceConfiguration(deviceToken:$t,revision:2147483647){desired{revision}}}' \
+      "$(jq -n --arg t "$(dev_tok 1)" '{t:$t}')" 2>&1)"; then
+      fail "control N22: the missing revision was accepted"
+    fi
+    [[ "$refusal" == *NOT_FOUND* ]] || fail "control N22: the expected missing-revision refusal was not received"
+    negative_now="$(channel_snapshot)" || fail "control N22: could not read actuation after the attempt"
+    negative_delta="$(channel_delta "$negative_base" "$negative_now")" || fail "control N22: invalid actuation delta"
+    read -r nw nr nb <<<"$negative_delta"
+    green "a refused mutation minted no revision and sent no message" j_same "revision and publication" "0 0" "$nr $nb"
+    expect_red N22 attempt "the write-attempt judge after a refused mutation" j_count_eq "device-management write attempts" "$nw" 0
+
+    negative_base="$negative_now"
     # N10: a person sets the pinned key on a remaining member.
     set_attr "$(dev_tok "$((FLEET_SHRINK + 1))")" "$pin_key" LONG 41
     [[ -n "$(heads)" ]] || fail "control N10: the desired records could not be read after the planted write"
     expect_red N10 heads "the desired records after a person's write" j_same "desired records of the fleet" "$h1" "$(heads)"
+    negative_now="$(channel_snapshot)" || fail "control N23: could not read actuation after the configuration change"
+    negative_delta="$(channel_delta "$negative_base" "$negative_now")" || fail "control N23: invalid actuation delta"
+    read -r nw nr nb <<<"$negative_delta"
+    expect_red N23 revision "the revision judge after a configuration write" j_count_eq "configuration revisions" "$nr" 0
+
+    negative_base="$negative_now"
+    rig_nats pub "$instance.$tenant_a.device-desired.$(dev_tok 1)" '{"kind":"intent-rig-publication-control"}' >/dev/null ||
+      fail "control N24: could not plant a desired-stream publication"
+    negative_now="$(channel_snapshot)" || fail "control N24: could not read actuation after the publication"
+    negative_delta="$(channel_delta "$negative_base" "$negative_now")" || fail "control N24: invalid actuation delta"
+    read -r nw nr nb <<<"$negative_delta"
+    green "a direct publication did not use device-management" j_same "write attempts and revisions" "0 0" "$nw $nr"
+    expect_red N24 publication "the publication judge after a direct broker write" j_count_eq "desired publications" "$nb" 0
     # N11: a person creates a one-device bulk change.
     dmq 'mutation($r:BulkChangeCreateRequest!){createBulkChange(request:$r){token}}' \
       "$(jq -n --arg t "rig-bc-$rid" --arg k "$pin_key" --arg d "$(dev_tok "$((FLEET_SHRINK + 1))")" '{r:{token:$t,name:"Intent rig planted change",kind:"config.set",configSet:{key:$k,value:"42",valueType:"LONG"},deviceTokens:[$d]}}')" >/dev/null ||
@@ -2013,7 +2210,7 @@ s6_shadow_and_retire() {
 
 s7_disabled_does_not_tick() {
   stage_begin S7 "a disabled area does not tick, and ticks again when enabled"
-  local rid tok iid cg td act
+  local rid tok iid cg td act unchanged after before_runtime after_runtime
   resolve_dbs
   make_owner "$tenant_a"
   rid="${mode:0:1}$(date -u +%m%d%H%M%S)"
@@ -2027,8 +2224,12 @@ s7_disabled_does_not_tick() {
   wait_for 240 "the first evaluation of $tok" status_has_plan "$tok"
   cg="$(claim_gen "$iid")"
   td="$(db_now)"
-  wait_for 240 "a second evaluation of $tok" claim_gen_above "$iid" "$cg"
-  green "the intent ticks while the area is enabled" j_count_ge "evaluations claimed" "$(($(claim_gen "$iid") - cg))" 1
+  unchanged="$(unchanged_count "$iid")"
+  need_num "unchanged completions before disable" "$unchanged"
+  wait_for 240 "a second evaluation of $tok to commit" unchanged_above "$iid" "$unchanged"
+  after="$(unchanged_count "$iid")"
+  need_num "unchanged completions while enabled" "$after"
+  green "the intent evaluates while the area is enabled" j_count_ge "unchanged evaluations committed" "$((after - unchanged))" 1
   if [[ "$mode" == control ]]; then
     # N13: the window judged BEFORE the disable: the reconciler was running, so it is red.
     act="$(activity "$iid" "$cg" "$td" "")"
@@ -2037,23 +2238,37 @@ s7_disabled_does_not_tick() {
   fi
   disable_area
   ((DC_RC == 0)) || fail "disable-area exited $DC_RC: ${DC_OUT:0:400}"
-  wait_for 300 "the automation workloads to go" workloads_gone
+  wait_for 300 "the automation workloads, pods and database sessions to drain" automation_drained
   td="$(db_now)"
   cg="$(claim_gen "$iid")"
+  unchanged="$(unchanged_count "$iid")"
+  need_num "unchanged completions at disable" "$unchanged"
+  before_runtime="$(runtime_snapshot "$iid")" || fail "the runtime could not be read at disable"
   if [[ "$mode" == control ]]; then
     note "waiting $((interval_s + 20))s with the area disabled"
     sleep $((interval_s + 20))
-    # N21: the resume judge read while the area is still disabled: nothing ticked, so it is red.
-    need_num "evaluations claimed while disabled" "$(claim_gen "$iid")"
-    expect_red N21 resume "the resume judge read while the area is disabled" j_count_ge "evaluations claimed" "$(($(claim_gen "$iid") - cg))" 1
   else
     note "waiting ${window_s}s: three intervals with the area disabled"
     sleep "$window_s"
-    green "nothing evaluated, planned or journalled while the area was disabled" j_count_eq "reconciler activity" "$(activity "$iid" "$cg" "$td" "")" 0
+  fi
+  automation_drained || fail "automation pods or database sessions returned during the disabled window"
+  after_runtime="$(runtime_snapshot "$iid")" || fail "the runtime could not be read after the disabled window"
+  green "runtime was unchanged throughout the disabled window" j_same "runtime row" "$before_runtime" "$after_runtime"
+  green "nothing evaluated, planned or journalled while the area was disabled" j_count_eq "reconciler activity" "$(activity "$iid" "$cg" "$td" "")" 0
+  if [[ "$mode" == control ]]; then
+    # N21: plant the bookkeeping of a new claim without a completion.
+    psql_in "$auto_db" "UPDATE automation.intent_runtime SET claim_gen = claim_gen + 1 WHERE tenant_id = '$tenant_a' AND intent_id = $iid" >/dev/null ||
+      fail "control N21: could not plant an incomplete claim"
+    claim_gen_above "$iid" "$cg" || fail "control N21: the planted claim is absent"
+    after="$(unchanged_count "$iid")"
+    need_num "unchanged completions after the planted claim" "$after"
+    expect_red N21 resume "the resume judge after a claim without a completion" j_count_ge "unchanged evaluations committed" "$((after - unchanged))" 1
   fi
   ensure_enabled
-  wait_for 240 "the intent to tick again after the re-enable" claim_gen_above "$iid" "$cg"
-  green "the intent ticks again after the re-enable" j_count_ge "evaluations claimed" "$(($(claim_gen "$iid") - cg))" 1
+  wait_for 240 "a committed evaluation after the re-enable" unchanged_above "$iid" "$unchanged"
+  after="$(unchanged_count "$iid")"
+  need_num "unchanged completions after re-enable" "$after"
+  green "the intent evaluates again after the re-enable" j_count_ge "unchanged evaluations committed" "$((after - unchanged))" 1
   green "retireIntent" j_text_has "lifecycle of $tok" "$(lifecycle_op retireIntent "$tok")" RETIRED
   stage_end S7
 }

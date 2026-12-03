@@ -59,6 +59,8 @@ func tenantRowCounts() []seededLocation {
 		{"automation.intent_events", `automation.intent_events`, "tenant_id = ?", 1},
 		{"automation.intent_runtime", `automation.intent_runtime`, "tenant_id = ?", 1},
 		{"automation.intent_plans", `automation.intent_plans`, "tenant_id = ?", 1},
+		{"automation.intent_evaluation_events", `automation.intent_evaluation_events`, "tenant_id = ?", 1},
+		{"automation.intent_prune_queue", `automation.intent_prune_queue`, "tenant_id = ?", 1},
 	}
 }
 
@@ -150,6 +152,8 @@ var purgeSeedExemptions = map[string]string{
 	"device-management.fleet_operation_lines":                    representedTenantPredicate,
 	"device-management.fleet_operation_runtime":                  representedTenantPredicate,
 	"device-management.fleet_operations":                         representedTenantPredicate,
+	"device-management.fleet_target_snapshot_members":            representedTenantPredicate,
+	"device-management.fleet_target_snapshots":                   representedTenantPredicate,
 	"device-management.geo_fence_geometry_blobs":                 representedTenantPredicate,
 	"device-management.geo_fences":                               representedTenantPredicate,
 	"device-management.integration_device_types":                 representedTenantPredicate,

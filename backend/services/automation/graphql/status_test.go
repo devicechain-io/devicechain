@@ -72,6 +72,7 @@ func newStore(t *testing.T) *store {
 	require.NoError(t, schema.NewIntentsSchema().Migrate(db))
 	require.NoError(t, schema.NewIntentReconcileSchema().Migrate(db))
 	require.NoError(t, schema.NewIntentStatusEpochSchema().Migrate(db))
+	require.NoError(t, schema.NewShadowStorageSchema().Migrate(db))
 	s := &store{t: t, db: db, api: model.NewApi(&rdb.RdbManager{Database: db}, openSeam{})}
 	require.NoError(t, db.Callback().Query().After("gorm:query").Register("test:count_runtime_reads", func(tx *gorm.DB) {
 		if tx.Statement.Table == (model.IntentRuntime{}).TableName() {
@@ -265,6 +266,25 @@ func TestStatusServesWhatAnEvaluationRecorded(t *testing.T) {
 	st := intentOf(s.must("acme", `{ intent(token: "lamps") { status { state code health plan { driftedCount } } } }`), "intent")["status"]
 	require.Equal(t, map[string]any{"state": "BLOCKED", "code": "DEPENDENCY_UNAVAILABLE", "health": "DEPENDENCY_UNAVAILABLE",
 		"plan": map[string]any{"driftedCount": float64(2)}}, st)
+}
+
+func TestWriteOnlyMutationCannotReadStatus(t *testing.T) {
+	s := newStore(t)
+	in := s.published("acme", "lamps")
+	s.evaluated("acme", in, converging())
+	doc := fmt.Sprintf(`mutation { replaceIntentDraft(token: "lamps", spec: %q, expectedDraftDigest: %q) {
+		token status { ownerQualifies plan { memberCount driftedCount } }
+	} }`, statusSpecDoc("g-lamps", "40"), in.DraftDigest.String)
+	sch := gqlcore.MustParseSchema(SchemaContent, s.r)
+	allowed := sch.Exec(person("acme", auth.IntentWrite, auth.IntentRead), doc, "", nil)
+	require.Empty(t, allowed.Errors)
+	require.JSONEq(t, `{"replaceIntentDraft":{"token":"lamps","status":{"ownerQualifies":true,"plan":{"memberCount":5,"driftedCount":2}}}}`, string(allowed.Data))
+	reads := s.runtimeReads.Load()
+	denied := sch.Exec(person("acme", auth.IntentWrite), doc, "", nil)
+	require.Len(t, denied.Errors, 1)
+	require.Equal(t, []any{"replaceIntentDraft", "status"}, denied.Errors[0].Path)
+	require.JSONEq(t, `{"replaceIntentDraft":{"token":"lamps","status":null}}`, string(denied.Data))
+	require.Equal(t, reads, s.runtimeReads.Load())
 }
 
 // 🔴 NO FREE TEXT REACHES A CALLER. Text is planted wherever the area stores some beside an intent
