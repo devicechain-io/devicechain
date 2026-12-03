@@ -1194,7 +1194,7 @@ stage_end() { if [[ "$mode" == clean ]]; then mark "stage-$1"; fi; }
 
 ensure_enabled() {
   enable_area
-  ((DC_RC == 0)) || fail "enable-area exited $DC_RC: ${DC_OUT:0:400}"
+  ((DC_RC == 0)) || fail "enable-area exited $DC_RC; the end of its output: $(tail -c 1500 <<<"$DC_OUT")"
   wait_for 300 "automation Ready" automation_ready
 }
 
@@ -1317,8 +1317,10 @@ s3_disable() {
     disable_area
     need_num "disable exit status" "$DC_RC"
     expect_red N14 refuse "disable of a login that owns nothing is not a refusal" j_rc_nonzero "disable with the ownership guard unmet" "$DC_RC"
-    ensure_enabled
+    # The probe table goes BEFORE the re-enable: the migration Job revokes on every table in the schema
+    # and is refused on one owned by postgres, so the hook fails and nothing rolls.
     psql_in "$(rdb_db)" "DROP TABLE IF EXISTS $area.$probe_table" >/dev/null
+    ensure_enabled
     # N15: a failed hook Job is planted again after a real disable that cleaned the first one.
     create_failed_hook_job
     green "a failed hook Job exists to be cleaned" j_count_ge "failed hook Jobs" "$(hook_jobs_left)" 1
