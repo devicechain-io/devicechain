@@ -309,7 +309,7 @@ variable "nats_identity_password_bcrypt" {
 }
 
 variable "nats_login_password_bcrypts" {
-  description = "BCRYPT HASHES ($2a$...) of the per-area broker logins and the broker administrator's, keyed by username (`dc-<area>-g<generation>`). Each area holds only its own plaintext, in a Secret only its Deployment mounts. Each is held to the permissions nats_service_users carries for it; the shared login stays beside them. Minted by the bring-up. Empty renders none. Sensitive."
+  description = "BCRYPT HASHES ($2a$...) of the per-area broker logins, broker administrator, and optional MQTT 5 Preview listener, keyed by username (`dc-<area>-g<generation>`). Each area holds only its own plaintext, in a Secret only its Deployment mounts. Each is held to the permissions nats_service_users carries for it; the shared login stays beside them. Minted by the bring-up. Empty renders none. Sensitive."
   type        = map(string)
   default     = {}
   sensitive   = true

@@ -1537,6 +1537,12 @@ func afterMicroserviceStarted(ctx context.Context) error {
 			return err
 		}
 	}
+	if err := serveMQTT5Preview(os.Getenv, seeds.XKeySeed, func(seed, public string) error {
+		_, err := CalloutResponder.ServeFrontend(seed, public)
+		return err
+	}); err != nil {
+		return err
+	}
 
 	return nil
 }

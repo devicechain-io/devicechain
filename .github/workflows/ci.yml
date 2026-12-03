@@ -271,10 +271,8 @@ jobs:
       - name: Build image-smoke module list
         id: smoke
         run: |
-          # ko-buildable image modules = each discovered service (mapped to its
-          # backend/services/<name> dir) PLUS the operator at backend/k8s PLUS the Tier-1
-          # edge agent at backend/edge/dc-edge-agent (a standalone image, not a service —
-          # list-services.sh globs backend/services/* only, so it is added explicitly).
+          # ko builds every discovered service plus the operator, edge agent, broker
+          # administrator, NATS broker and MQTT 5 Preview listener.
           # Keep this list in step with release.yml's guard job (they are two textual
           # copies of the same set).
           #
@@ -297,6 +295,7 @@ jobs:
               echo "backend/edge/dc-edge-agent"
               echo "backend/admin/dc-broker-admin"
               echo "backend/broker/dc-nats-server"
+              echo "backend/broker/dc-mqtt5-frontend"
             } | jq -R . | jq -s -c .
           )"
           # The FULL list: hack/ci-select.py plans from it, and plans all of it off a pull request.
@@ -3600,8 +3599,7 @@ jobs:
 
   # ---------------------------------------------------------------------------
   # Image smoke build: ko builds each service image locally (no push). This
-  # catches image-build breakage. The matrix covers the discovered services
-  # plus the operator (backend/k8s).
+  # catches image-build breakage for the services and the five standalone images.
   # ---------------------------------------------------------------------------
   image-smoke:
     needs: discover
@@ -3618,7 +3616,7 @@ jobs:
       fail-fast: false
       matrix:
         # The planned images among the discovered services (backend/services/<name>), the
-        # operator, the edge agent, the broker admin and the broker, assembled by discover.
+        # operator, edge agent, broker admin, NATS broker and MQTT 5 Preview listener.
         module: ${{ fromJson(needs.discover.outputs.smoke) }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7

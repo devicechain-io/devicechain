@@ -57,6 +57,16 @@ func applyInfra(ctx context.Context, st *State) (err error) {
 			"archives. The bootstrap command reads it before the pipeline runs", st.Instance)
 	}
 
+	if mqtt5PreviewEnabled(st.ValuesOverlay) {
+		_, _, typed, err := kubeClients(st.KubeContext)
+		if err != nil {
+			return fmt.Errorf("connecting to the cluster to prepare MQTT 5 Preview credentials: %w", err)
+		}
+		if err := prepareMQTT5Preview(ctx, typed, st); err != nil {
+			return err
+		}
+	}
+
 	// 🔴 THE INSTANCE ROOT IS OPENED, AND ITS FENCES RUN, BEFORE ANYTHING IS WRITTEN.
 	// The fences refuse an instance whose state this build would damage, and a refusal
 	// has to come before the first thing it refuses.
@@ -93,6 +103,9 @@ func applyInfra(ctx context.Context, st *State) (err error) {
 	// Created carrying the metadata the instance's Helm release adopts it with, exactly
 	// as the Helm step would have.
 	if err := ensureNamespaceForRelease(ctx, typed, st.Instance, helmReleaseNameFor(st.Instance), helmReleaseNamespace); err != nil {
+		return err
+	}
+	if err := writeMQTT5PreviewSecret(ctx, typed, st); err != nil {
 		return err
 	}
 	if err := writeMintedSecrets(ctx, typed, st); err != nil {
@@ -800,9 +813,9 @@ func infraVarsIn(st *State, rootdir string) []string {
 		// The permissions every static login is held to are NOT a -var: the document is far past a
 		// command line's limit on Windows, so it travels in a variable file (see
 		// writeBrokerPermissionsVarFile), written by openInstanceRoot.
-		// The per-area logins and the administrator's, beside the shared one. Omitted until every one
-		// was minted: the module then renders none, which is what every earlier release ran.
-		if st.Values[areaLoginsEnabledValue] == "true" {
+		// The per-area logins, the administrator's, and the Preview listener's when enabled.
+		// The module renders no map entries when this instance has neither kind of login.
+		if st.Values[areaLoginsEnabledValue] == "true" || st.mqtt5Preview != nil {
 			vars = append(vars, loginsVar(loginsBcryptByUser(st)))
 		}
 		// 🔴 THE PLATFORM LOGINS ARE HELD TO THE NATS PROTOCOL, with MQTT left to the one that needs

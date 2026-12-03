@@ -8,6 +8,7 @@
 package rig
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -53,7 +54,6 @@ type Broker struct {
 	FrontendPass string
 	Service      *nats.Conn // the service login (device-management's)
 	Responder    *processor.CalloutResponder
-	frontendSub  *nats.Subscription
 	frontendSeal *natsauth.XKeyCodec
 	responderKey string
 }
@@ -90,8 +90,11 @@ func Start(o Options, api model.DeviceManagementApi) (*Broker, error) {
 	if err != nil {
 		return nil, err
 	}
-	frontPermsJSON, err := json.Marshal(frontPerms)
-	if err != nil {
+	var frontPermsJSON bytes.Buffer
+	enc := json.NewEncoder(&frontPermsJSON)
+	// The NATS config parser needs literal > wildcards, as in the deployed broker.
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(frontPerms); err != nil {
 		return nil, err
 	}
 	conf := filepath.Join(o.Dir, "nats.conf")
@@ -116,7 +119,7 @@ func Start(o Options, api model.DeviceManagementApi) (*Broker, error) {
 		}
 	`, o.ClientPort, filepath.Join(o.Dir, "js"), o.MQTTPort,
 		natsauth.ServiceUser, string(svcHash), deny,
-		FrontendUser, string(frontHash), frontPermsJSON,
+		FrontendUser, string(frontHash), strings.TrimSpace(frontPermsJSON.String()),
 		creds.IssuerPublic, natsauth.ServiceUser, FrontendUser)
 	if err := os.WriteFile(conf, []byte(body), 0o600); err != nil {
 		return nil, err
@@ -160,10 +163,7 @@ func Start(o Options, api model.DeviceManagementApi) (*Broker, error) {
 	if err := b.Responder.Start(); err != nil {
 		return nil, err
 	}
-	if b.frontendSub, err = b.Responder.ServeFrontend(responderSeed, frontendPublic); err != nil {
-		return nil, err
-	}
-	if err := b.Service.Flush(); err != nil {
+	if _, err := b.Responder.ServeFrontend(responderSeed, frontendPublic); err != nil {
 		return nil, err
 	}
 	ok = true
@@ -209,9 +209,6 @@ func (b *Broker) MQTTPort() (int, error) {
 
 // Close stops everything.
 func (b *Broker) Close() {
-	if b.frontendSub != nil {
-		_ = b.frontendSub.Unsubscribe()
-	}
 	if b.Responder != nil {
 		_ = b.Responder.Stop()
 	}

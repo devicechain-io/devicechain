@@ -367,6 +367,15 @@ spec:
             broker runs no callout starts; the service itself refuses to start when its
             configuration says the callout runs and a seed is missing. */}}
             {{- if eq $area "device-management" }}
+            {{- if $root.Values.mqtt5Preview.enabled }}
+            - name: DC_MQTT5_PREVIEW_ENABLED
+              value: "true"
+            - name: DC_MQTT5_FRONTEND_XKEY_PUBLIC
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "devicechain.mqtt5PreviewSecret" $root | quote }}
+                  key: frontendPublic
+            {{- end }}
             {{- range $env, $key := dict "DC_CALLOUT_ISSUER_SEED" "issuerSeed" "DC_CALLOUT_XKEY_SEED" "xkeySeed" }}
             - name: {{ $env }}
               valueFrom:

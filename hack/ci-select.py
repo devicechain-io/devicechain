@@ -1776,10 +1776,13 @@ def cmd_replay(shas):
     ws = load_workspace()
     graph = PackageGraph(ws)
     integration_plan = json.loads(subprocess.check_output(["bash", os.path.join(ROOT, "hack", "integration-tests.sh"), "--matrix"], cwd=ROOT, text=True))
-    # The image list as discover builds it: every service with a main.go, plus the four fixed images.
+    # The image list as discover builds it: every service with a main.go, plus the five standalone images.
     smoke_all = sorted("backend/services/" + d for d in os.listdir(os.path.join(ROOT, "backend", "services"))
                        if os.path.exists(os.path.join(ROOT, "backend", "services", d, "main.go")))
-    smoke_all += ["backend/k8s", "backend/edge/dc-edge-agent", "backend/admin/dc-broker-admin", "backend/broker/dc-nats-server"]
+    smoke_all += [
+        "backend/k8s", "backend/edge/dc-edge-agent", "backend/admin/dc-broker-admin",
+        "backend/broker/dc-nats-server", "backend/broker/dc-mqtt5-frontend",
+    ]
     for sha in shas:
         title = subprocess.check_output(["git", "log", "-1", "--format=%h %s", sha], cwd=ROOT, text=True).strip()
         files = changed_files(sha + "^", sha)

@@ -220,6 +220,9 @@ func loginsBcryptByUser(st *State) map[string]string {
 			out[natsauth.LoginUser(p)] = h
 		}
 	}
+	if c := st.mqtt5Preview; c != nil {
+		out[c.login.User] = c.login.PasswordBcrypt
+	}
 	return out
 }
 
@@ -276,6 +279,9 @@ func loginPlaintexts(creds natsauth.Credentials) map[string]string {
 // isNatsLoginUser reports whether user is the username of one of the logins this file manages, at
 // any generation.
 func isNatsLoginUser(user string) bool {
+	if user == natsauth.MQTT5FrontendUser {
+		return true
+	}
 	for _, p := range config.NatsLoginPrincipals() {
 		if config.IsNatsLoginOf(user, p) {
 			return true

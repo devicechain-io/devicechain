@@ -698,6 +698,38 @@
       "type": "object",
       "description": "Container-level securityContext. The hardened defaults drop all Linux capabilities, forbid privilege escalation and use a read-only root filesystem; the service images are static binaries that write nothing to the root filesystem."
     },
+    "mqtt5Preview": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Opt-in MQTT 5 Preview listener with an independent Service.",
+      "properties": {
+        "enabled": {
+          "type": "boolean",
+          "default": false,
+          "description": "Deploy the MQTT 5 Preview listener and enable authorization in device-management."
+        },
+        "exposure": {
+          "type": "string",
+          "enum": [
+            "none",
+            "loadbalancer"
+          ],
+          "default": "none",
+          "description": "none uses an internal ClusterIP Service. loadbalancer exposes the TLS listener on port 8884 and requires tlsSecretName."
+        },
+        "tlsSecretName": {
+          "type": "string",
+          "maxLength": 253,
+          "pattern": "^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*)?$",
+          "description": "Existing listener TLS Secret. Required for LoadBalancer exposure."
+        },
+        "brokerTLS": {
+          "type": "boolean",
+          "default": false,
+          "description": "Whether the broker connection requires TLS when the instance configuration lives in an existing Secret. dcctl sets this from the broker configuration."
+        }
+      }
+    },
     "mqttExposure": {
       "type": "object",
       "description": "Exposure of the platform MQTT broker to devices outside the cluster. Off by default. Plaintext MQTT is never exposed: the broker terminates TLS itself, and both modes carry it through untouched on port 8883.",

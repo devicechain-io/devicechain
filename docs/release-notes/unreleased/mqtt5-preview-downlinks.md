@@ -6,12 +6,12 @@ section: whats-new
 
 ## en
 
-- **MQTT 5 Preview downlinks.** The Preview listener supports No Local and subscription identifiers and forwards request/response properties, including Response Topic, Correlation Data, User Properties, Content Type and Payload Format Indicator. It respects the client's Receive Maximum for QoS 1 and counts messages it drops because they exceed the client's Maximum Packet Size. It also counts drops when the live downlink queue fills while waiting for acknowledgements.
+- **MQTT 5 Preview listener.** Enable `mqtt5Preview.enabled` to deploy a separate MQTT 5 listener alongside the MQTT 3.1.1 gateway. It supports device credentials, QoS 0 and 1, and live downlinks with No Local, subscription identifiers, and message properties. The listener respects client receive and packet-size limits. External exposure requires TLS. See the [MQTT 5 Preview listener guide](../reference/mqtt5-preview.md).
 
 ## es
 
-- **Mensajes descendentes de MQTT 5 en vista previa.** El listener admite No Local e identificadores de suscripción y reenvía las propiedades de solicitud y respuesta, incluidos el tema de respuesta, los datos de correlación, las propiedades de usuario, el tipo de contenido y el indicador de formato de carga útil. Respeta el máximo de recepción del cliente para QoS 1 y contabiliza los mensajes que descarta por superar el tamaño máximo de paquete del cliente. También contabiliza los descartes cuando la cola de entrega en tiempo real se llena a la espera de confirmaciones.
+- **Listener MQTT 5 en vista previa.** Activa `mqtt5Preview.enabled` para desplegar un listener MQTT 5 independiente junto a la puerta de enlace MQTT 3.1.1. Admite credenciales de dispositivo, QoS 0 y 1, y mensajes descendentes en tiempo real con No Local, identificadores de suscripción y propiedades de mensaje. El listener respeta los límites de recepción y de tamaño de paquete del cliente. La exposición externa requiere TLS. Consulta la [guía del listener MQTT 5 en vista previa](../reference/mqtt5-preview.md).
 
 ## zh-CN
 
-- **MQTT 5 预览版下行消息。** 预览监听器支持 No Local 和订阅标识符，并转发请求和响应属性，包括响应主题、关联数据、用户属性、内容类型和负载格式指示器。它遵守客户端对 QoS 1 设置的接收上限，并统计因超出客户端最大报文大小而丢弃的消息。实时下行队列在等待确认时如果已满，监听器也会统计因此丢弃的消息。
+- **MQTT 5 预览版监听器。** 启用 `mqtt5Preview.enabled` 可在 MQTT 3.1.1 网关旁部署独立的 MQTT 5 监听器。它支持设备凭据、QoS 0 和 1，以及支持 No Local、订阅标识符和消息属性的实时下行。监听器遵守客户端的接收上限和报文大小限制。对外开放时必须使用 TLS。请参阅 [MQTT 5 预览版监听器指南](../reference/mqtt5-preview.md)。

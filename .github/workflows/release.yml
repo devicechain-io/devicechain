@@ -150,10 +150,9 @@ jobs:
       - name: Build image module list
         id: smoke
         run: |
-          # ko-buildable image modules = each discovered service (mapped to its
-          # backend/services/<name> dir) PLUS the operator at backend/k8s PLUS the Tier-1
-          # edge agent at backend/edge/dc-edge-agent. Keep this list in step with ci.yml's
-          # discover job -- they are two textual copies of the same set.
+          # ko builds every discovered service plus the operator, edge agent, broker
+          # administrator, NATS broker and MQTT 5 Preview listener.
+          # Keep this list in step with ci.yml's discover job.
           #
           # pipefail, and the service list in its OWN statement: `$( { a | b; echo x; } | c )`
           # has the exit status of `c`, so a failing list-services.sh used to shrink this
@@ -174,6 +173,7 @@ jobs:
               echo "backend/edge/dc-edge-agent"
               echo "backend/admin/dc-broker-admin"
               echo "backend/broker/dc-nats-server"
+              echo "backend/broker/dc-mqtt5-frontend"
             } | jq -R . | jq -s -c .
           )"
           echo "smoke=$smoke" >> "$GITHUB_OUTPUT"
@@ -205,8 +205,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # Discovered services (backend/services/<name>) plus the operator
-        # (backend/k8s) -- assembled by the guard job.
+        # Discovered services and standalone images assembled by the guard job.
         module: ${{ fromJson(needs.guard.outputs.smoke) }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -1185,6 +1184,19 @@ jobs:
             exit 1
           fi
           echo "OK: ${REGISTRY}/device-management:${tag} resolves."
+
+          # The optional listener is a new GHCR package and must also be pullable before its
+          # first deploy. It uses the same release tag as the service images.
+          preview_token="$(curl -fsSL "https://ghcr.io/token?scope=repository:devicechain-io/dc-mqtt5-frontend:pull&service=ghcr.io" | jq -r .token)"
+          preview_code="$(curl -sSL -o /dev/null -w '%{http_code}' \
+            -H "Authorization: Bearer $preview_token" \
+            -H 'Accept: application/vnd.oci.image.index.v1+json,application/vnd.docker.distribution.manifest.list.v2+json' \
+            "https://ghcr.io/v2/devicechain-io/dc-mqtt5-frontend/manifests/${tag}")"
+          if [ "$preview_code" != "200" ]; then
+            echo "::error::The MQTT 5 Preview image ${REGISTRY}/dc-mqtt5-frontend:${tag} is not pullable anonymously (HTTP ${preview_code})."
+            exit 1
+          fi
+          echo "OK: ${REGISTRY}/dc-mqtt5-frontend:${tag} resolves."
 
           # The broker by the digest dcctl pins, asked ANONYMOUSLY, as a kubelet would. Not
           # implied by the probe above: dc-nats-server is its own ghcr package, and a package a

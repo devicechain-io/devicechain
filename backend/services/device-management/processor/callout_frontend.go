@@ -66,19 +66,30 @@ func (c *CalloutResponder) ServeFrontend(seed, frontendPublic string) (*nats.Sub
 	reply := func(msg *nats.Msg, r FrontendAuthReply) {
 		replyFrontend(msg, r, codec, frontendPublic)
 	}
-	return c.conn.QueueSubscribe(messaging.MQTT5AuthorizeSubject(c.instanceId), frontendAuthQueue, func(msg *nats.Msg) {
+	sub, err := messaging.QueueSubscribeSynced(c.conn, messaging.MQTT5AuthorizeSubject(c.instanceId), frontendAuthQueue, func(msg *nats.Msg) {
 		if msg.Reply == "" || len(msg.Data) > maxFrontendAuthRequestBytes {
+			return
+		}
+		c.mu.Lock()
+		if c.stopped {
+			c.mu.Unlock()
 			return
 		}
 		select {
 		case c.sem <- struct{}{}:
+			c.wg.Add(1)
+			c.mu.Unlock()
 		default:
+			c.mu.Unlock()
 			c.refusedBusy.Add(1)
 			reply(msg, FrontendAuthReply{Error: genericAuthFailure})
 			return
 		}
 		go func() {
-			defer func() { <-c.sem }()
+			defer func() {
+				<-c.sem
+				c.wg.Done()
+			}()
 			plain, err := codec.Open(msg.Data, frontendPublic)
 			if err != nil {
 				return
@@ -87,6 +98,10 @@ func (c *CalloutResponder) ServeFrontend(seed, frontendPublic string) (*nats.Sub
 			reply(msg, c.authorizeFrontend(plain))
 		}()
 	})
+	if err == nil {
+		c.frontendSub = sub
+	}
+	return sub, err
 }
 
 // authorizeFrontend decodes one request and runs it through authorizeObserved.

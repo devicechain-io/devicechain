@@ -88,6 +88,11 @@ var tunableValues = []string{
 	// The console's own pods.
 	"frontend.replicas",
 	"frontend.resources",
+	// The Preview has an independent listener and broker login. Only the device-facing
+	// exposure and its certificate reference are operator-controlled.
+	"mqtt5Preview.enabled",
+	"mqtt5Preview.exposure",
+	"mqtt5Preview.tlsSecretName",
 	// The JetStream capacity dials: the outage runway the event streams are sized for, and the
 	// byte and message ceilings under it. They are capacity, not wiring, and the reservation
 	// they imply is checked against the broker's volume before anything is written

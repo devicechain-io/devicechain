@@ -110,6 +110,8 @@ build_one "$ROOT/backend/admin/dc-broker-admin" "$REGISTRY/dc-broker-admin"
 # gives the same image (see .github/workflows/release.yml).
 build_one "$ROOT/backend/broker/dc-nats-server" "$REGISTRY/dc-nats-server" GOWORK=off GOFLAGS=-buildvcs=false
 
+build_one "$ROOT/backend/broker/dc-mqtt5-frontend" "$REGISTRY/dc-mqtt5-frontend"
+
 # Web console (frontend) — a static nginx SPA, so docker (not ko) builds it. The
 # chart deploys it by default at {REGISTRY}/frontend:{TAG}.
 step "🏗️  $REGISTRY/frontend:$TAG"

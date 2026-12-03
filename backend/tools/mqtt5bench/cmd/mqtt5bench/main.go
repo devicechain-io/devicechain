@@ -1,11 +1,11 @@
 // Copyright The DeviceChain Authors
 // SPDX-License-Identifier: Apache-2.0
 
-// Command mqtt5spike runs the spike's broker side (serve) and a raw-socket QoS 1 load generator
+// Command mqtt5bench runs the spike's broker side (serve) and a raw-socket QoS 1 load generator
 // (load) that drives the 3.1.1 NATS gateway and the MQTT 5 front end with identical client code.
 //
-//	mqtt5spike serve -dir /tmp/js -mqtt 1883 -front 127.0.0.1:1884 [-open]
-//	mqtt5spike load -addr 127.0.0.1:1884 -proto 5 -clients 100 -window 16 -rate 0 -duration 30s -serverpid N
+//	mqtt5bench serve -dir /tmp/js -mqtt 1883 -front 127.0.0.1:1884 [-open]
+//	mqtt5bench load -addr 127.0.0.1:1884 -proto 5 -clients 100 -window 16 -rate 0 -duration 30s -serverpid N
 package main
 
 import (
@@ -36,7 +36,7 @@ import (
 
 func main() {
 	if len(os.Args) < 2 {
-		fmt.Fprintln(os.Stderr, "usage: mqtt5spike serve|load [flags]")
+		fmt.Fprintln(os.Stderr, "usage: mqtt5bench serve|load [flags]")
 		os.Exit(2)
 	}
 	switch os.Args[1] {
@@ -45,7 +45,7 @@ func main() {
 	case "load":
 		load(os.Args[2:])
 	default:
-		fmt.Fprintln(os.Stderr, "usage: mqtt5spike serve|load [flags]")
+		fmt.Fprintln(os.Stderr, "usage: mqtt5bench serve|load [flags]")
 		os.Exit(2)
 	}
 }

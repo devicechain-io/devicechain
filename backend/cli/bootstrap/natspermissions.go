@@ -29,10 +29,10 @@ import (
 // still has that login (an upgraded instance before its retirement). Every other broker, a fresh
 // install and a retired instance included, is rendered without it.
 func BrokerPermissionsJSON(instance string, withSharedLogin bool) (string, error) {
-	return brokerPermissionsJSON(instance, withSharedLogin, nil)
+	return brokerPermissionsJSON(instance, withSharedLogin, nil, false)
 }
 
-func brokerPermissionsJSON(instance string, withSharedLogin bool, shards *config.NatsShardGroupsConfiguration) (string, error) {
+func brokerPermissionsJSON(instance string, withSharedLogin bool, shards *config.NatsShardGroupsConfiguration, mqtt5Enabled bool) (string, error) {
 	var (
 		users map[string]map[string]natsauth.Permissions
 		err   error
@@ -47,6 +47,11 @@ func brokerPermissionsJSON(instance string, withSharedLogin bool, shards *config
 	}
 	if err := natsauth.AddShardGroupPermissions(instance, users, shards); err != nil {
 		return "", err
+	}
+	if mqtt5Enabled {
+		if err := natsauth.AddMQTT5FrontendLogin(instance, users); err != nil {
+			return "", err
+		}
 	}
 	var buf bytes.Buffer
 	enc := json.NewEncoder(&buf)
@@ -84,7 +89,7 @@ func writeBrokerPermissionsVarFile(rootdir string, st *State) error {
 	if err != nil {
 		return err
 	}
-	doc, err := brokerPermissionsJSON(st.Instance, sharedLoginRetainedFor(st), shards)
+	doc, err := brokerPermissionsJSON(st.Instance, sharedLoginRetainedFor(st), shards, mqtt5PreviewEnabled(st.ValuesOverlay))
 	if err != nil {
 		return err
 	}

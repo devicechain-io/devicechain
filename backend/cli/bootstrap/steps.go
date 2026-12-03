@@ -713,6 +713,9 @@ func buildImages(ctx context.Context, root string, st *State) error {
 	if err := build(filepath.Join(root, brokerModuleDir), fmt.Sprintf("%s/%s", st.ImageRegistry, brokerImageName), brokerBuildEnv...); err != nil {
 		return err
 	}
+	if err := build(filepath.Join(root, "backend", "broker", "dc-mqtt5-frontend"), fmt.Sprintf("%s/dc-mqtt5-frontend", st.ImageRegistry)); err != nil {
+		return err
+	}
 	// Through buildOperatorImage rather than inline, so "which module is the
 	// operator, and what is it called in a registry" has ONE answer that install
 	// and bootstrap share.

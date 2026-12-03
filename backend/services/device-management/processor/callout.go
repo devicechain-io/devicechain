@@ -71,11 +71,12 @@ type CalloutResponder struct {
 	issuerSeed string
 	// xkey opens the broker-sealed requests and seals the replies; nil on a broker that does
 	// not encrypt its callout. See WithRequestEncryption.
-	xkey       *natsauth.XKeyCodec
-	instanceId string
-	ttl        time.Duration
-	now        func() time.Time
-	sub        *nats.Subscription
+	xkey        *natsauth.XKeyCodec
+	instanceId  string
+	ttl         time.Duration
+	now         func() time.Time
+	sub         *nats.Subscription
+	frontendSub *nats.Subscription
 	// tenantDeleted reports whether a tenant has been through the ADR-077 delete door.
 	// A closure rather than the resolver type so this package does not take a
 	// dependency on core/governance for one boolean, and so a test can drive the gate
@@ -587,6 +588,9 @@ func (c *CalloutResponder) Stop() error {
 	var err error
 	if c.sub != nil {
 		err = c.sub.Unsubscribe()
+	}
+	if c.frontendSub != nil {
+		err = errors.Join(err, c.frontendSub.Unsubscribe())
 	}
 	done := make(chan struct{})
 	go func() {

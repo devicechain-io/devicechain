@@ -1,0 +1,144 @@
+{{/*
+Copyright The DeviceChain Authors
+SPDX-License-Identifier: Apache-2.0
+*/}}
+{{- $preview := .Values.mqtt5Preview -}}
+{{- if $preview.enabled -}}
+{{- if not (has "device-management" (splitList "," (include "devicechain.enabledAreas" .))) -}}
+{{- fail "mqtt5Preview.enabled requires device-management to authorize MQTT 5 connections." -}}
+{{- end -}}
+{{- $external := eq $preview.exposure "loadbalancer" -}}
+{{- if and $external (not $preview.tlsSecretName) -}}
+{{- fail "mqtt5Preview.exposure=loadbalancer requires mqtt5Preview.tlsSecretName. External MQTT 5 connections require TLS." -}}
+{{- end -}}
+{{- $port := ternary 8884 1884 (not (empty $preview.tlsSecretName)) -}}
+{{- $secret := include "devicechain.mqtt5PreviewSecret" . -}}
+{{- $nats := .Values.instance.config.infrastructure.nats -}}
+{{- $brokerHost := $nats.hostname -}}
+{{- $brokerPort := $nats.port -}}
+{{- $brokerTLS := ($nats.tls | default dict).enabled -}}
+{{- if .Values.instance.existingSecret -}}
+{{- $brokerHost = .Values.metrics.natsBrokerHost | default $brokerHost -}}
+{{- $brokerPort = (.Values.networkPolicy.externalConfigPorts | default dict).nats | default $brokerPort -}}
+{{- $brokerTLS = $preview.brokerTLS -}}
+{{- end -}}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: dc-mqtt5-frontend
+  namespace: {{ include "devicechain.instanceNamespace" . }}
+  labels:
+    {{- include "devicechain.instanceLabels" . | nindent 4 }}
+    app.kubernetes.io/component: mqtt5-frontend
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/component: mqtt5-frontend
+  template:
+    metadata:
+      labels:
+        {{- include "devicechain.instanceLabels" . | nindent 8 }}
+        app.kubernetes.io/component: mqtt5-frontend
+    spec:
+      automountServiceAccountToken: false
+      {{- with .Values.podSecurityContext }}
+      securityContext:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      containers:
+        - name: mqtt5-frontend
+          image: {{ printf "%s/dc-mqtt5-frontend:%s" .Values.image.registry (.Values.image.tag | default .Chart.AppVersion) | quote }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          {{- with .Values.securityContext }}
+          securityContext:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          ports:
+            - name: mqtt5
+              containerPort: {{ $port }}
+            - name: ops
+              containerPort: 8083
+          env:
+            - name: DC_INSTANCE_ID
+              value: {{ .Values.instance.id | quote }}
+            - name: DC_NATS_URL
+              value: {{ printf "nats://%s:%v" $brokerHost $brokerPort | quote }}
+            {{- range $env, $key := dict "DC_NATS_USER" "user" "DC_NATS_PASSWORD" "password" "DC_MQTT5_XKEY_SEED" "xkeySeed" "DC_MQTT5_ISSUER_PUBLIC" "issuerPublic" "DC_MQTT5_RESPONDER_XKEY_PUBLIC" "responderPublic" }}
+            - name: {{ $env }}
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $secret | quote }}
+                  key: {{ $key }}
+            {{- end }}
+            {{- if $brokerTLS }}
+            - name: DC_NATS_CA_FILE
+              value: /etc/devicechain/mqtt5-broker/ca.crt
+            {{- end }}
+            {{- if $preview.tlsSecretName }}
+            - name: DC_MQTT5_TLS_CERT_FILE
+              value: /etc/devicechain/mqtt5-tls/tls.crt
+            - name: DC_MQTT5_TLS_KEY_FILE
+              value: /etc/devicechain/mqtt5-tls/tls.key
+            {{- end }}
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: ops
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: ops
+          {{- if or $brokerTLS $preview.tlsSecretName }}
+          volumeMounts:
+            {{- if $brokerTLS }}
+            - name: broker-ca
+              mountPath: /etc/devicechain/mqtt5-broker
+              readOnly: true
+            {{- end }}
+            {{- if $preview.tlsSecretName }}
+            - name: listener-tls
+              mountPath: /etc/devicechain/mqtt5-tls
+              readOnly: true
+            {{- end }}
+          {{- end }}
+      {{- if or $brokerTLS $preview.tlsSecretName }}
+      volumes:
+        {{- if $brokerTLS }}
+        - name: broker-ca
+          secret:
+            secretName: {{ $secret | quote }}
+            items:
+              - key: ca.crt
+                path: ca.crt
+        {{- end }}
+        {{- if $preview.tlsSecretName }}
+        - name: listener-tls
+          secret:
+            secretName: {{ $preview.tlsSecretName | quote }}
+            items:
+              - key: tls.crt
+                path: tls.crt
+              - key: tls.key
+                path: tls.key
+        {{- end }}
+      {{- end }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: dc-mqtt5-frontend
+  namespace: {{ include "devicechain.instanceNamespace" . }}
+  labels:
+    {{- include "devicechain.instanceLabels" . | nindent 4 }}
+    app.kubernetes.io/component: mqtt5-frontend
+spec:
+  type: {{ ternary "LoadBalancer" "ClusterIP" $external }}
+  selector:
+    app.kubernetes.io/component: mqtt5-frontend
+  ports:
+    - name: mqtt5
+      port: {{ $port }}
+      targetPort: mqtt5
+      protocol: TCP
+{{- end }}

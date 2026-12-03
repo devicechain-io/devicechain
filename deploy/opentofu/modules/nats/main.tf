@@ -417,7 +417,7 @@ variable "identity_password_bcrypt" {
 
 variable "login_password_bcrypts" {
   description = <<-EOT
-    BCRYPT HASHES ($2a$...) of the per-area broker logins and the broker administrator's, keyed by
+    BCRYPT HASHES ($2a$...) of the per-area broker logins, broker administrator, and optional MQTT 5 Preview listener, keyed by
     USERNAME (`dc-<area>-g<generation>`, `dc-broker-admin-g<generation>`). Each area holds only its own
     plaintext, in a Secret only its Deployment mounts; the administrator's is mounted nowhere yet.
 
@@ -765,7 +765,7 @@ locals {
     }
   } : {}
 
-  # The per-area logins (see var.login_password_bcrypts), each with its own generated block.
+  # The static APP logins (see var.login_password_bcrypts), each with its own generated block.
   # Terraform iterates a map in key order, so the rendered users are stable across runs.
   login_users = [for u, h in var.login_password_bcrypts : merge({ user = u, password = h, permissions = try(local.service_app_permissions[u], null) }, local.connection_types[u])]
 

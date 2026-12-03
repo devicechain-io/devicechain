@@ -260,6 +260,9 @@ func Upgrade(ctx context.Context, provider Provider, opts UpgradeOptions) (err e
 	// be lost, a broker or store already unhealthy — has to come while it still means
 	// nothing has moved. Under --dry-run this IS the rehearsal of the infrastructure:
 	// it plans and prints, and the apply below is never reached.
+	if err := prepareMQTT5Preview(ctx, typed, st); err != nil {
+		return err
+	}
 	var infra *upgradeInfraPlan
 	if appliesInfrastructure(st) {
 		if err := runStreamed("Planning the instance's message broker and event store", "infrastructure plan", func() error {
@@ -508,6 +511,9 @@ func Upgrade(ctx context.Context, provider Provider, opts UpgradeOptions) (err e
 	// event store's restart can overlap each other; both are waited on before the
 	// services move.
 	if infra != nil {
+		if err := writeMQTT5PreviewSecret(ctx, typed, st); err != nil {
+			return err
+		}
 		if err := runStreamed("Applying the instance's message broker and event store", "infrastructure", func() error {
 			return applyUpgradeInfra(ctx, st, infra, clusterInfraWaits(st, typed, dyn))
 		}); err != nil {

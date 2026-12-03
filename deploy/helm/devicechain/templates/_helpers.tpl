@@ -286,6 +286,10 @@ together.
 {{- get ((.root.Values.instance.natsLoginSecrets) | default dict) .area | default (printf "dci-%s-nats-%s" .root.Values.instance.id .area) -}}
 {{- end -}}
 
+{{- define "devicechain.mqtt5PreviewSecret" -}}
+{{- include "devicechain.natsLoginSecret" (dict "root" . "area" "mqtt5-frontend") -}}
+{{- end -}}
+
 {{/*
 devicechain.areaBoundAreas — the functional areas that obtain service tokens ONLY through the
 area-bound mint: each presents a credential of its own, the token's subject is that area and nothing

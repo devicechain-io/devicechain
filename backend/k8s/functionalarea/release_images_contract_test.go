@@ -231,6 +231,18 @@ func TestReleaseImageSetMatchesDeployAndVerifier(t *testing.T) {
 			expected = append(expected, "dc-nats-server")
 			continue
 		}
+		if mod == "backend/broker/dc-mqtt5-frontend" {
+			const image = "dc-mqtt5-frontend"
+			chart := readRepoFile(t, "deploy/helm/devicechain/templates/mqtt5-preview.yaml")
+			if !strings.Contains(chart, "/"+image+":") {
+				t.Error("the MQTT 5 Preview chart does not pull the released listener image")
+			}
+			if build := readRepoFile(t, "deploy/local/build-images.sh"); !strings.Contains(build, `build_one "$ROOT/backend/broker/dc-mqtt5-frontend" "$REGISTRY/dc-mqtt5-frontend"`) {
+				t.Error("deploy/local/build-images.sh does not build the MQTT 5 Preview image")
+			}
+			expected = append(expected, image)
+			continue
+		}
 		names := map[string]bool{}
 		for _, m := range runbookImage.FindAllStringSubmatch(readRepoFile(t, mod+"/RUNBOOK.md"), -1) {
 			names[m[1]] = true

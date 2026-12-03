@@ -35,6 +35,9 @@ services:
   - listener: frontend/http
     authenticates: none (static console assets); the console calls the APIs with the user's token
     automation: denied
+  - listener: dc-mqtt5-frontend/mqtt5
+    authenticates: device credential through the sealed device-management authorization request; TLS required for external connections
+    automation: denied
   - listener: "*-mqtt-lb/mqtts"
     authenticates: broker TLS, then device certificate or device credential through the auth callout
     automation: denied

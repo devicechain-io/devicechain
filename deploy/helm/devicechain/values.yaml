@@ -763,6 +763,15 @@ image:
 service:
   port: 8080
 
+# MQTT 5 Preview listener. A ClusterIP is local to the cluster. A LoadBalancer
+# requires an existing kubernetes.io/tls Secret in the instance namespace.
+mqtt5Preview:
+  enabled: false
+  exposure: none
+  tlsSecretName: ""
+  # Used only with instance.existingSecret. dcctl sets this from the broker configuration.
+  brokerTLS: false
+
 # The broker administrator: a Job the chart runs as a pre-install and pre-upgrade HOOK, before any
 # service starts or rolls (templates/broker-admin-job.yaml). It is the only workload that creates,
 # updates or deletes the platform's JetStream streams and KV buckets, and the only one that mounts

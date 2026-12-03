@@ -4,11 +4,28 @@
 package natsauth
 
 import (
+	"errors"
+
 	"github.com/devicechain-io/dc-microservice/messaging"
 )
 
 // MQTT5FrontendUser is the broker username of the MQTT 5 Preview listener's own login.
 var MQTT5FrontendUser = LoginUser(messaging.MQTT5FrontendPrincipal)
+
+// MQTT5FrontendLogin mints or reuses the opt-in listener's dedicated broker credential.
+func MQTT5FrontendLogin(password, deployedHash string) (Login, error) {
+	var hash string
+	var err error
+	if password == "" {
+		password, hash, err = generateSysPassword()
+	} else {
+		hash, err = reuseOrRehash(password, deployedHash)
+	}
+	if err != nil {
+		return Login{}, errors.New("could not prepare the MQTT 5 Preview broker login")
+	}
+	return Login{User: MQTT5FrontendUser, Password: password, PasswordBcrypt: hash}, nil
+}
 
 // MQTT5FrontendPermissions is the broker permission block of the MQTT 5 Preview listener's login.
 //
