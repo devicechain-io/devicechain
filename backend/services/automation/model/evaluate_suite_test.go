@@ -632,9 +632,9 @@ func evalCodesOnly(t *testing.T, st storage) {
 
 func bigSpec(group string, maxLines int) string {
 	return fmt.Sprintf(`{"target":{"groupToken":%q,"groupVersion":3},"point":{"configKey":"dim"},`+
-		`"value":{"valueType":"LONG","value":"40"},"class":"SCHEDULE","ceiling":{"maxDevices":20000},`+
+		`"value":{"valueType":"LONG","value":"40"},"class":"SCHEDULE","ceiling":{"maxDevices":%d},`+
 		`"reconcile":{"minIntervalSeconds":60,"maxLinesPerReconcile":%d,"maxActuationsPerDevicePerDay":4,"manualDwellSeconds":3600}}`,
-		group, maxLines)
+		group, intent.MaxDevicesPerIntent, maxLines)
 }
 
 func evalPreviewBounds(t *testing.T, st storage) {

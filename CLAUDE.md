@@ -134,7 +134,7 @@ hack/                         license headers, dev scripts, and the eight VALIDA
                               journal, shadow report), that nothing is actuated (no bulk change, line,
                               command or desired-record write), that retiring it leaves the devices alone
                               (S6), and that a disabled area evaluates nothing and ticks again when
-                              re-enabled (S7); twenty-three planted defects (N1-N21), each judged by the
+                              re-enabled (S7); twenty-six planted defects (N1-N24), each judged by the
                               same function as the clean run and each marked per expectation at the commit
                               it ran on, and `selftest` feeds every judge recorded good and bad evidence
                               with no cluster. DC_INTENT_RIG_REQUIRE_ALL defaults to 1: a skipped stage

@@ -142,6 +142,7 @@ func (api *Api) applyConfigurationDocument(ctx context.Context, deviceToken stri
 	writes := make([]configurationWrite, 0)
 	var minted *DeviceConfigurationRevision
 	var touched membershipChange
+	stamp := attributeStampFor(ctx)
 
 	err = api.runDeviceAttributeTx(ctx, path, func(tx *gorm.DB) error {
 		writes, minted, touched = nil, nil, membershipChange{}
@@ -188,7 +189,7 @@ func (api *Api) applyConfigurationDocument(ctx context.Context, deviceToken stri
 			}
 			patch = append(patch, op)
 		}
-		receipt, err := api.applyAttributePatchTx(ctx, tx, deviceType, deviceId, patch, attributeStampFor(ctx))
+		receipt, err := api.applyAttributePatchTx(ctx, tx, deviceType, deviceId, patch, stamp)
 		if err != nil {
 			return err
 		}
@@ -259,6 +260,13 @@ func (api *Api) applyConfigurationDocument(ctx context.Context, deviceToken stri
 	}
 	api.publishMintedConfiguration(ctx, deviceId, minted)
 	api.afterMembershipRecompute(ctx, deviceType, deviceId, touched)
+	// One restore or copy is ONE effect, however many keys it changed; one that changed none
+	// (the device already held the document) is not an effect.
+	changedKeys := make([]string, 0, len(writes))
+	for _, w := range writes {
+		changedKeys = append(changedKeys, w.request.AttrKey)
+	}
+	api.observeControlAttributeEffect(ctx, path, deviceType, shared, deviceId, changedKeys, stamp)
 	for _, w := range writes {
 		if w.removed {
 			api.emitDeviceAttribute(ctx, &DeviceAttributeEvent{DeviceToken: deviceToken, AttrKey: w.request.AttrKey,

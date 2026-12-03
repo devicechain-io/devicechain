@@ -151,7 +151,7 @@ func TestListingsOfMaximalRecordsFitTheResponseCap(t *testing.T) {
 	wide := func(n int) string { return strings.Repeat("<", n) }
 	parsed, err := coreintent.Parse([]byte(`{"target":{"groupToken":"` + strings.Repeat("g", coreintent.MaxTokenLen) + `","groupVersion":2147483647},` +
 		`"point":{"configKey":"` + strings.Repeat("k", coreintent.MaxTokenLen) + `"},` +
-		`"value":{"valueType":"STRING","value":"` + wide(coreintent.MaxIntentValueBytes) + `"},"class":"OPTIMIZATION","ceiling":{"maxDevices":100000},` +
+		`"value":{"valueType":"STRING","value":"` + wide(coreintent.MaxIntentValueBytes) + `"},"class":"OPTIMIZATION","ceiling":{"maxDevices":` + fmt.Sprint(coreintent.MaxDevicesPerIntent) + `},` +
 		`"reconcile":{"minIntervalSeconds":86400,"maxLinesPerReconcile":10000,"maxActuationsPerDevicePerDay":1440,"manualDwellSeconds":86400}}`))
 	if err != nil {
 		t.Fatal(err)

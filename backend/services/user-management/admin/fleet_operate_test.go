@@ -15,7 +15,7 @@ import (
 // Fleet operations stay within a tenant. Mirror state:demote's existing grant
 // validation, and exercise the tenant data plane rather than only the catalogue.
 func TestFleetOperateRoleGrantMatchesTenantOnlyAuthority(t *testing.T) {
-	for _, authority := range []auth.Authority{auth.StateDemote, auth.FleetOperate} {
+	for _, authority := range []auth.Authority{auth.StateDemote, auth.FleetOperate, auth.ControlHold} {
 		t.Run(string(authority), func(t *testing.T) {
 			e := newPlaneEnv(t)
 			e.member(t, "boss@acme.example", "acme", []string{iam.TenantAdminRoleToken})

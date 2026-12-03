@@ -566,6 +566,11 @@ func dedupeStrings(in []string) []string {
 // a handful per campaign.
 func (api *Api) tickTenant(ctx context.Context, now time.Time, pass string) error {
 	deadline := api.campaignClock().Add(campaignTenantBudget)
+	// One evidence allowance for everything this pass fires for the tenant, a fraction of the
+	// firing budget: control-admission evidence must never be why a later campaign of the pass
+	// is deferred. The time it really spends (at most that fraction) is excluded from the
+	// deadline below. See control_evidence.go.
+	ctx, evidence := withCampaignEvidenceBudget(ctx, campaignTenantBudget, api.campaignClock)
 	db := api.RDB.DB(ctx)
 	var campaigns []*Campaign
 	if err := db.Order("id ASC").Find(&campaigns).Error; err != nil {
@@ -649,7 +654,7 @@ func (api *Api) tickTenant(ctx context.Context, now time.Time, pass string) erro
 
 	for i, id := range queue {
 		// Always at least one, so a tenant whose first campaign alone overruns still progresses.
-		if i > 0 && api.campaignClock().After(deadline) {
+		if i > 0 && api.campaignClock().After(deadline.Add(evidence.spent())) {
 			break
 		}
 		c, ok := live[id]
@@ -1690,7 +1695,7 @@ func (api *Api) dispatchCampaignBatch(ctx context.Context, c *Campaign, step Cam
 	acct := batchAccounting{targetKind: requestTargetKindLabel(req)}
 	// SCHEDULE, never a class derived from the context: the scheduler fires on the campaign's
 	// schedule, whoever's pass claimed the elements.
-	batch, err := api.decideCommandBatch(ctx, req, control.ClassSchedule, &acct, nil, &batchOptions{fence: fence, refusals: &refusals})
+	batch, err := api.decideCommandBatch(ctx, req, control.ClassSchedule, &acct, nil, &batchOptions{fence: fence, campaign: true, refusals: &refusals})
 	switch {
 	case errors.Is(err, errCampaignGone):
 		// Nothing was written; settle the claims as the delete asked, under the lock as always.

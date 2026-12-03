@@ -6,6 +6,7 @@ package model
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"slices"
 	"time"
@@ -215,6 +216,67 @@ func accessReferenceOnTx(tx *gorm.DB, groupToken string, version int32) (bool, e
 		Where("token = ? AND access_scope_at IS NOT NULL AND active_version = ?", groupToken, version).
 		Count(&n).Error
 	return n > 0, err
+}
+
+// accessMembersSnapshotOnTx records, for each of scopes that is an access scope's published
+// version, the devices its read-model enrolls now: the "before" of a rebuild whose membership
+// changes queueAccessMembershipChangesOnTx then queues. A scope that is not an access scope's
+// published version, or whose group is gone, is left out. Take it under the families' locks.
+func (api *Api) accessMembersSnapshotOnTx(tx *gorm.DB, scopes []ruleScope) (map[ruleScope][]uint, error) {
+	snap := make(map[ruleScope][]uint)
+	for _, s := range scopes {
+		if _, done := snap[s]; done {
+			continue
+		}
+		access, err := accessReferenceOnTx(tx, s.Token, s.Version)
+		if err != nil {
+			return nil, err
+		}
+		if !access {
+			continue
+		}
+		var group EntityGroup
+		err = tx.Where("token = ?", s.Token).First(&group).Error
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		members, err := api.membersAtOnTx(tx, group.ID, sql.NullInt32{Int32: s.Version, Valid: true})
+		if err != nil {
+			return nil, err
+		}
+		snap[s] = members
+	}
+	return snap, nil
+}
+
+// queueAccessMembershipChangesOnTx queues an ownership fact for every device that entered or
+// left one of the access scope versions in before (accessMembersSnapshotOnTx) since it was
+// taken: each gained or lost that scope's anchor, so device-state is owed its new owners
+// (ownership_outbox.go). Call it LAST in the transaction, for the reason queueOwnershipOnTx
+// gives.
+func (api *Api) queueAccessMembershipChangesOnTx(tx *gorm.DB, before map[ruleScope][]uint) error {
+	var changed []uint
+	for s, was := range before {
+		var group EntityGroup
+		err := tx.Where("token = ?", s.Token).First(&group).Error
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			changed = append(changed, was...) // gone with its group: every member lost the anchor
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		now, err := api.membersAtOnTx(tx, group.ID, sql.NullInt32{Int32: s.Version, Valid: true})
+		if err != nil {
+			return err
+		}
+		changed = append(changed, symmetricDifference(was, now)...)
+	}
+	_, err := queueOwnershipOnTx(tx, changed)
+	return err
 }
 
 // membersAtOnTx returns the member devices of groupId at version, from the read-model. An

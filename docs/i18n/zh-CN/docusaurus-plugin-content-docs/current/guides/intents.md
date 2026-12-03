@@ -182,6 +182,8 @@ mutation Publish($token: String!, $digest: String!) {
 
 把规格文档作为字符串 `request.spec` 传入，并附上 `token`、`name` 以及可选的 `description`。`createIntent` 返回一个 `DRAFT`；它的 `draftDigest` 就是 `publishIntent` 必须指明的摘要，因此在你读取之后被改动过的草稿会以 `CONFLICT` 被拒绝，而不会在你不知情的情况下发布。用 `replaceIntentDraft` 修改草稿，并在 `expectedDraftDigest` 中给出你最后读到的摘要。值文本必须精确：请按 device-management 存储该值的写法书写，因为比较时按原样进行。`target.groupVersion` 指向该组的某个已发布版本，组成员在该版本处冻结。
 
+`ceiling.maxDevices` 是目标最多可包含的设备数；发布成员更多的组会以 `CEILING_EXCEEDED` 被拒绝。在本版本中，每个意图的上限最多为 **10,000** 台设备（即 `automationInfo` 报告的限制中的 `maxDevicesPerIntent`）；成员超过 10,000 的组会以 `TARGET_REJECTED` 被拒绝，`targetCode` 扩展为 `TARGET_TOO_LARGE`，因此更大的设备群需要多个意图，每个意图针对最多 10,000 台设备的组。后续版本会提高这一限制。
+
 发布会生成新版本并使意图进入 `SHADOW`。再次发布相同的规格不会有任何变化。`rollbackIntent` 把较早的版本作为下一个版本再次发布，且只能从 `SHADOW` 执行。`suspendIntent`（也可用 `alarm:write` 执行）、`resumeIntent` 和 `retireIntent` 用于推进生命周期；已退役意图的令牌永远不会被重用。如上所述，可以用 `dcctl intent get` 读回结果。
 
 ## 重叠 {#overlaps}

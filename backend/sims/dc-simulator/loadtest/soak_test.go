@@ -701,12 +701,39 @@ func TestSoakRefusesAMixedEventScenario(t *testing.T) {
 // its first count waits (briefly, in real time) for the live-state wait to finish, then
 // moves the clock on — so a verdict that looks at the state only AFTER reconciling looks
 // at it late.
+//
+// "Finish" means the wait has TAKEN ITS CLOCK READING for the read that ended it, not merely
+// that the read closed liveStates.done: the read closes done from inside states(), and the
+// wait reads the clock only after states() returns. Releasing the gate on done alone let
+// this goroutine jump the shared clock to `until` in that gap, so a state that caught up in
+// time was stamped 480s and judged LATE (a rare flake under load). gate is therefore closed
+// by observedClock, which fires after the reading it hands the wait.
 type slowReconcile struct {
 	*storeFake
 	clock *lockedClock
 	gate  <-chan struct{}
 	until time.Time
 	once  sync.Once
+}
+
+// observedClock is the clock the live-state wait times itself by. Once the live state's
+// done channel is closed, the next Now it serves — the wait's reading for the ending read —
+// is handed back first and only then closes observed, releasing slowReconcile.
+type observedClock struct {
+	*lockedClock
+	done     <-chan struct{}
+	observed chan struct{}
+	once     sync.Once
+}
+
+func (c *observedClock) Now() time.Time {
+	now := c.lockedClock.Now()
+	select {
+	case <-c.done:
+		c.once.Do(func() { close(c.observed) })
+	default:
+	}
+	return now
 }
 
 func (s *slowReconcile) Count(ctx context.Context, w Window) (int64, error) {
@@ -742,8 +769,9 @@ func TestSoakStateIsJudgedByTheDeadlineAfterTheDrive(t *testing.T) {
 		states := &liveStates{clock: clock, cost: 7 * time.Second, caughtUpAt: d.End.Add(caughtUpAfterDrive),
 			deadline: deadline, done: make(chan struct{})}
 		store := rig.store()
-		slow := &slowReconcile{storeFake: store, clock: clock, gate: states.done, until: d.End.Add(8 * time.Minute)}
-		s := soakSettle{counter: slow, reader: store, ledger: rig.ledger, devices: rig.devices, states: states, clock: clock}
+		waitClock := &observedClock{lockedClock: clock, done: states.done, observed: make(chan struct{})}
+		slow := &slowReconcile{storeFake: store, clock: clock, gate: waitClock.observed, until: d.End.Add(8 * time.Minute)}
+		s := soakSettle{counter: slow, reader: store, ledger: rig.ledger, devices: rig.devices, states: states, clock: waitClock}
 		rep, err := s.verdict(context.Background(), sched, d, cleanSafety(len(rig.tickAt)), p)
 		if err != nil {
 			t.Fatal(err)

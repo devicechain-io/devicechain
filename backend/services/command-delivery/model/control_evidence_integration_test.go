@@ -1,0 +1,159 @@
+// Copyright The DeviceChain Authors
+// SPDX-License-Identifier: Apache-2.0
+
+//go:build integration
+
+// The control-admission evidence columns on a real PostgreSQL, through the real migration chain.
+// The sqlite suite AutoMigrates the live model, so it cannot say whether the appended migration
+// builds these columns, whether it survives being run again, or whether an insert that names
+// neither column (a previous-release pod's) still succeeds.
+package model
+
+import (
+	"context"
+	"errors"
+	"testing"
+
+	"github.com/stretchr/testify/require"
+
+	"github.com/devicechain-io/dc-microservice/control"
+	"github.com/devicechain-io/dc-microservice/core"
+)
+
+// TestControlEvidenceColumnsOnPostgres: both columns exist as the migration declares them
+// (nullable, no default, varchar(32) and bigint), and running the migration again changes
+// nothing and fails nothing.
+func TestControlEvidenceColumnsOnPostgres(t *testing.T) {
+	api := newPostgresApi(t)
+	sys := api.RDB.Database.WithContext(core.WithSystemContext(context.Background()))
+	type column struct {
+		ColumnName             string
+		DataType               string
+		IsNullable             string
+		ColumnDefault          *string
+		CharacterMaximumLength *int
+	}
+	read := func() map[string]column {
+		var cols []column
+		require.NoError(t, sys.Raw(`SELECT column_name, data_type, is_nullable, column_default, character_maximum_length
+			FROM information_schema.columns
+			WHERE table_schema = 'command-delivery' AND table_name = 'commands'
+			  AND column_name IN ('control_would_refuse', 'control_generation')`).Scan(&cols).Error)
+		out := map[string]column{}
+		for _, c := range cols {
+			out[c.ColumnName] = c
+		}
+		return out
+	}
+	check := func() {
+		cols := read()
+		require.Len(t, cols, 2)
+		code := cols["control_would_refuse"]
+		require.Equal(t, "character varying", code.DataType)
+		require.NotNil(t, code.CharacterMaximumLength)
+		require.Equal(t, 32, *code.CharacterMaximumLength)
+		require.Equal(t, "YES", code.IsNullable)
+		require.Nil(t, code.ColumnDefault, "a default would record an answer nobody gave")
+		generation := cols["control_generation"]
+		require.Equal(t, "bigint", generation.DataType)
+		require.Equal(t, "YES", generation.IsNullable)
+		require.Nil(t, generation.ColumnDefault)
+	}
+	check()
+	// Migrations replay from the top after a failure, outside a transaction.
+	migration := NewCommandControlEvidenceSchema()
+	for i := 0; i < 2; i++ {
+		require.NoError(t, migration.Migrate(sys), "the migration is not re-runnable")
+	}
+	check()
+
+	var checks int64
+	require.NoError(t, sys.Raw(`SELECT count(*) FROM pg_constraint c JOIN pg_class r ON r.oid = c.conrelid
+		JOIN pg_namespace n ON n.oid = r.relnamespace
+		WHERE n.nspname = 'command-delivery' AND r.relname = 'commands' AND c.contype = 'c'
+		  AND pg_get_constraintdef(c.oid) LIKE '%control_%'`).Scan(&checks).Error)
+	require.Zero(t, checks, "a CHECK on the evidence columns would refuse a value a later release adds")
+}
+
+// TestAnInsertThatNamesNeitherEvidenceColumnLandsWithNoEvidence: the insert a previous-release
+// pod sends during a rolling upgrade names neither column and must keep succeeding, with NULL in
+// both.
+func TestAnInsertThatNamesNeitherEvidenceColumnLandsWithNoEvidence(t *testing.T) {
+	api := newPostgresApi(t)
+	sys := api.RDB.Database.WithContext(core.WithSystemContext(context.Background()))
+	require.NoError(t, sys.Exec(`INSERT INTO "command-delivery".commands
+		(created_at, updated_at, tenant_id, token, device_token, name, status, queued_time, dispatch_failures)
+		VALUES (now(), now(), 'evidence-old-pod', 'old-cmd', 'dev-1', 'reboot', 'QUEUED', now(), 0)`).Error)
+	var row struct {
+		ControlWouldRefuse *string
+		ControlGeneration  *int64
+	}
+	require.NoError(t, sys.Raw(`SELECT control_would_refuse, control_generation FROM "command-delivery".commands
+		WHERE tenant_id = 'evidence-old-pod' AND token = 'old-cmd'`).Scan(&row).Error)
+	require.Nil(t, row.ControlWouldRefuse)
+	require.Nil(t, row.ControlGeneration)
+}
+
+// TestEvidenceIsStampedAndChangesNothingOnPostgres runs the two enqueue shapes on the deployed
+// dialect, where the batch really takes its advisory lock: the evidence is asked for with no
+// connection checked out (so before the transaction and its lock), each row carries its own
+// answer, a would-refuse answer and a failed read both leave the command queued, and the claim
+// goes through for all of them.
+func TestEvidenceIsStampedAndChangesNothingOnPostgres(t *testing.T) {
+	api := newPostgresApi(t)
+	f := watchEvidence(t, api, "")
+	f.answer = func(c evidenceCall) (ControlEvidenceAnswer, error) {
+		out := ControlEvidenceAnswer{Evidence: map[string]ControlEvidence{}}
+		for _, d := range c.devices {
+			switch d {
+			case "pump-0001":
+				out.Evidence[d] = ControlEvidence{WouldRefuse: control.CodeControlHold, Generation: 1 << 40}
+			case "pump-0002":
+				out.Unavailable++
+			default:
+				out.Evidence[d] = ControlEvidence{WouldRefuse: string(control.OutcomeAdmitted), Generation: 1 << 40}
+			}
+		}
+		return out, nil
+	}
+	ctx := as(core.WithTenant(context.Background(), "evidence-pg"), personClaims())
+
+	single, err := api.CreateCommand(ctx, &CommandCreateRequest{Token: "one", DeviceToken: "pump-0001", Name: "reboot"})
+	require.NoError(t, err)
+	requireEvidence(t, loadOrFail(t, api, ctx, single.ID), control.CodeControlHold, 1<<40)
+
+	batch, err := api.CreateCommandBatch(ctx, batchRequest("fleet", deviceTokens(4)))
+	require.NoError(t, err)
+	require.Equal(t, 4, batch.Accepted)
+	f.requireAskedOutsideATransaction(t)
+	rows := commandsOf(t, api, ctx, "fleet")
+	require.Len(t, rows, 4)
+	for _, c := range rows {
+		switch c.DeviceToken {
+		case "pump-0001":
+			requireEvidence(t, c, control.CodeControlHold, 1<<40)
+		case "pump-0002":
+			requireNoEvidence(t, c)
+		default:
+			requireEvidence(t, c, string(control.OutcomeAdmitted), 1<<40)
+		}
+		require.Equal(t, CommandQueued.String(), c.Status)
+	}
+
+	f.answer = func(evidenceCall) (ControlEvidenceAnswer, error) {
+		return ControlEvidenceAnswer{}, errors.New("unavailable")
+	}
+	failed, err := api.CreateCommandBatch(ctx, batchRequest("fleet-2", deviceTokens(2)))
+	require.NoError(t, err)
+	require.Equal(t, 2, failed.Accepted)
+	for _, c := range commandsOf(t, api, ctx, "fleet-2") {
+		requireNoEvidence(t, c)
+	}
+
+	// Every one of them is claimed for dispatch: evidence, no evidence, and a would-refuse.
+	for _, c := range append(append(rows, commandsOf(t, api, ctx, "fleet-2")...), single) {
+		_, won, err := api.MarkSent(ctx, c.ID)
+		require.NoError(t, err)
+		require.Truef(t, won, "%s (%s) was not dispatched", c.Token, c.ControlWouldRefuse.String)
+	}
+}

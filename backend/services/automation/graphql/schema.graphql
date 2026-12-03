@@ -608,9 +608,9 @@ type Query {
     publishIntent will succeed (see IntentPreview.eligibility). Requires intent:write and
     device:read, both: the answer reports on the target's devices. Refused to a member limited to
     part of the tenant, and to an agent or a service token (AGENT_NOT_PERMITTED). One preview runs
-    per tenant at a time; a second is refused CONFLICT and may be retried. A document that does not
-    validate is INVALID_SPEC, and DEPENDENCY_UNAVAILABLE whenever device-management gives no usable
-    answer.
+    per tenant in each automation pod at a time; a second in the same pod is refused CONFLICT and may
+    be retried. A document that does not validate is INVALID_SPEC, and DEPENDENCY_UNAVAILABLE
+    whenever device-management gives no usable answer.
     """
     previewIntent(
         """Preview. The intent document, as JSON. Requires intent:write and device:read."""
