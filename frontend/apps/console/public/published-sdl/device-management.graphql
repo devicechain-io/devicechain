@@ -7094,6 +7094,28 @@ type Query {
         """Preview. Maximum number of devices on the page, from 1 to 5000."""
         first: Int!
     ): FleetTargetMemberPage!
+    """
+    Preview. Counts the devices of a target by one dimension. The target is a fleet target snapshot
+    or a device group; the devices counted are the ones in it that the caller can read now, so a
+    scoped member is counted only the devices its access reaches. A snapshot device that has since
+    been deleted is not counted. At most first buckets are returned, largest first; the devices of
+    every further value are added up in otherCount, so the counts always sum to deviceCount. A
+    target with no devices returns no buckets, not an error. The devices are read in chunks, not
+    at one instant. Refused with INVALID_REQUEST when the target does not name exactly one source,
+    with SNAPSHOT_NOT_FOUND or SNAPSHOT_INCOMPLETE for a snapshot that is not a readable set, with
+    the group codes (GROUP_NOT_FOUND, GROUP_NOT_PUBLISHED and the others) for a group that cannot
+    be read as a device set, and with TARGET_TOO_LARGE for a group of more than 100000 devices.
+    Requires device:read. A large target reads every device; call it when you need the answer and
+    do not poll it.
+    """
+    fleetStateSummary(
+        """Preview. The devices to count."""
+        target: FleetStateTargetInput!
+        """Preview. What to count the devices by."""
+        groupBy: FleetStateDimension!
+        """Preview. Maximum number of buckets, from 1 to 200. Omitted or null is 50."""
+        first: Int
+    ): FleetStateSummary!
     """(Preview: may change in a minor release.) Read automation protection settings. Requires device:read and an unscoped caller; an unknown profile returns NOT_FOUND."""
     automationReviewPolicy(
         """(Preview: may change in a minor release.) The profile token."""
@@ -10284,6 +10306,59 @@ input FleetTargetSnapshotRequest {
   groupToken: String
   """Preview. Published version of a dynamic group to read. Omit it for the active version. Must be omitted for a static group."""
   groupVersion: Int
+}
+
+# Fleet state summaries (Preview)
+"""Preview. What a fleet state summary counts devices by. More dimensions may be added."""
+enum FleetStateDimension {
+  """
+  Preview. How the configuration a device last reported compares with the configuration currently
+  desired of it, which is its newest configuration revision. The values are IN_SYNC (it reported
+  APPLIED for the current revision and digest), PENDING (it has reported, but not a verdict on the
+  current revision: its report is about an older revision, says RECEIVED, or carries another
+  digest), REJECTED (it reported REJECTED for the current revision and digest), NEVER_REPORTED (a
+  revision is desired and the device has reported on none) and NOT_CONFIGURED (no configuration
+  revision exists for the device). A device that applied an older revision is PENDING, not IN_SYNC.
+  """
+  CONFIG_SYNC
+  """Preview. The token of the device's type."""
+  DEVICE_TYPE
+}
+
+"""Preview. The devices a fleet state summary counts. Exactly one of snapshotToken and groupToken is given."""
+input FleetStateTargetInput {
+  """Preview. Token of a complete fleet target snapshot: the devices frozen in it."""
+  snapshotToken: String
+  """Preview. Token of a device group: the devices it contains now."""
+  groupToken: String
+  """Preview. Published version of a dynamic group to read. Omit it for the active version. Must be omitted for a static group and with snapshotToken."""
+  groupVersion: Int
+}
+
+"""Preview. One value of the dimension and the number of devices that have it."""
+type FleetStateBucket {
+  """Preview. The value: a CONFIG_SYNC value, or a device type token."""
+  value: String!
+  """Preview. Number of counted devices with this value. Never zero."""
+  count: Int!
+}
+
+"""Preview. The devices of a target counted by one dimension."""
+type FleetStateSummary {
+  """Preview. The dimension the devices were counted by."""
+  groupBy: FleetStateDimension!
+  """Preview. When the count began, RFC 3339."""
+  asOf: String!
+  """Preview. The published group version the devices were read from: the snapshot's, or the one a group target was read at. Null for a static group."""
+  groupVersion: Int
+  """Preview. Number of devices counted: the sum of every bucket's count and otherCount."""
+  deviceCount: Int!
+  """Preview. The values with the most devices, by count descending and then by value. Empty when no device was counted."""
+  buckets: [FleetStateBucket!]!
+  """Preview. Number of counted devices whose value is not in buckets because of the bucket limit. Zero when truncatedBuckets is false."""
+  otherCount: Int!
+  """Preview. True when more values exist than buckets holds; their devices are counted in otherCount."""
+  truncatedBuckets: Boolean!
 }
 
 # Fleet operation readiness (Preview)
