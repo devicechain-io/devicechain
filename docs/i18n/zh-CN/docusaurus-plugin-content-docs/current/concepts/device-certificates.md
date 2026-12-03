@@ -100,11 +100,24 @@ pv-{slug}-{hash}
 
 由列表或手动撤销造成的拒绝在 `callout_x509_total` 中计为 `cert_revoked`，由 `REQUIRE_CURRENT` 造成的计为 `revocation_unknown`。短期证书仍然是成本最低的撤销方式；对于等不及到期的证书，才使用吊销列表和手动撤销。
 
+## 证书重置和恢复 {#certificate-reset-and-recovery}
+
+常规重新注册时，请保留现有设备记录。先使用 `revokeDeviceCertificate` 吊销要停用的证书，
+再使用 `device:write` 权限运行 `resetDeviceCertificates(deviceToken: ...)`。该操作会移除
+固定的证书凭据并结束设备会话，同时保留令牌、历史记录和预配配置文件。设备可以使用同一身份的有效证书
+重新注册。如果证书是手动固定的，请在同一个设备上添加新凭据。
+
+如果设备记录已删除，使用相同证书通用名称进行自动注册也会受到
+[令牌隔离](../user-guide/devices.md#reusing-a-deleted-device-token)的限制。提前恢复时，
+请使用 `recoverDeletedCertificateToken`，或运行
+`dcctl device recover-token <token> --certificate-fingerprint <sha256>`，并提供叶证书的
+SHA-256 指纹。申请会记入审计日志，只允许一次匹配的注册，同时仍需完成严格 MQTT 队列处理和证书检查。
+
 ## 不支持的内容 {#not-supported}
 
 - **名称约束。** 带名称约束的 CA 会被拒绝，如上所述。
 - **自行获取 CRL，以及会结束会话的 OCSP。** 吊销列表是上传到信任锚的；平台从不获取列表。连接时的 OCSP 检查已存在，按信任锚配置且默认关闭，但已撤销的响应目前还不会结束已打开的会话或更新吊销存储，也没有后台刷新。见[撤销](#revocation)。
-- **自动续期，以及在重置注册后重新采用设备。** 已持有一张证书的设备再出示另一张不同的证书时，在连接注册时会被拒绝（`ALREADY_PROVISIONED`）。在续期功能推出之前，请在旧证书到期前把新证书添加为固定凭据（一台设备可持有三个）。
+- **未经授权出示另一张证书。** 已有固定证书的设备使用另一张证书注册时，会收到 `ALREADY_PROVISIONED`。请在旧证书到期前添加新证书，或者重置证书以授权重新注册。
 - **C# SDK 中的 Ed25519 密钥。** SDK 可以出示客户端证书，但 .NET 没有 Ed25519，因此无法出示使用该密钥类型的证书。
 - **HTTP 摄取与 LwM2M。** 两者都不使用客户端证书认证。HTTP 设备使用令牌或基本凭据，LwM2M 设备使用预共享密钥。在 MQTT 上，如果用户名不是 `{tenant}:@x509`，出示的证书会被忽略，连接仍按其令牌或密码判断，与以前一样。
 - **其他消息代理。** 只有平台自己的消息代理支持证书认证。通过运维方自有外部消息代理连接的设备不在覆盖范围内。

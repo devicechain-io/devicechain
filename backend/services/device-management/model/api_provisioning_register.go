@@ -15,6 +15,7 @@ import (
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/credential"
 	"github.com/devicechain-io/dc-microservice/rdb"
+	"github.com/devicechain-io/dc-microservice/x509trust"
 	"github.com/rs/zerolog/log"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
@@ -479,6 +480,13 @@ func (api *Api) provisionOnce(ctx context.Context, tenant string, request *Provi
 		if err := checkProfileCapacity(tx, &profile); err != nil {
 			return err
 		}
+		var fingerprint string
+		if request.Certificate != nil {
+			fingerprint = x509trust.Fingerprint(request.Certificate.Leaf)
+		}
+		if err := api.checkDeviceTokenOnTx(tx, tenant, ProvisionedDeviceToken(request.ExternalId), false, fingerprint); err != nil {
+			return err
+		}
 		created, err := createProvisionedDevice(tx, &profile, request)
 		if err != nil {
 			return err
@@ -520,6 +528,9 @@ func (api *Api) decideKnownDevice(ctx context.Context, tx *gorm.DB, tenant strin
 	var live []DeviceCredential
 	foreign := false
 	for _, c := range held {
+		if request.Certificate != nil && device.CertificateResetAt.Valid && CredentialType(c.CredentialType) != CredentialX509Certificate {
+			continue
+		}
 		if c.ProvisioningProfileId == nil || *c.ProvisioningProfileId != profile.ID {
 			foreign = true
 			continue
@@ -655,7 +666,10 @@ func classifyProvisionConflict(tenant string, request *ProvisionRequest, err err
 // authentication failure; anything else is an internal error for the caller to report as such.
 func mapProvisionError(err error) error {
 	var refusal *ProvisioningRefusal
+	var quarantined *TokenQuarantinedError
 	switch {
+	case errors.As(err, &quarantined):
+		return &ProvisioningRefusal{Code: TokenQuarantinedCode, HTTPStatus: 409, msg: quarantined.Error()}
 	case errors.As(err, &refusal):
 		return refusal
 	case errors.Is(err, rdb.ErrTenantPurged):

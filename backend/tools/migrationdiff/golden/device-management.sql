@@ -225,6 +225,8 @@ ALTER TABLE ONLY "device-management".device_revoked_certificates
 ALTER TABLE ONLY "device-management".device_revoked_certificates
  ADD CONSTRAINT fk_device_revoked_certificates_trust_anchor FOREIGN KEY (trust_anchor_id) REFERENCES "device-management".device_trust_anchors(id) ON DELETE RESTRICT;
 ALTER TABLE ONLY "device-management".device_revoked_certificates ALTER COLUMN id SET DEFAULT nextval('"device-management".device_revoked_certificates_id_seq'::regclass);
+ALTER TABLE ONLY "device-management".device_token_tombstones
+ ADD CONSTRAINT device_token_tombstones_pkey PRIMARY KEY (tenant_id, token);
 ALTER TABLE ONLY "device-management".device_trust_anchors
  ADD CONSTRAINT device_trust_anchors_pkey PRIMARY KEY (id);
 ALTER TABLE ONLY "device-management".device_trust_anchors ALTER COLUMN id SET DEFAULT nextval('"device-management".device_trust_anchors_id_seq'::regclass);
@@ -1669,6 +1671,17 @@ CREATE TABLE "device-management".device_revoked_certificates (
  kick_queued_at timestamp with time zone,
  CONSTRAINT ck_device_revoked_certificates_kind CHECK (((((kind)::text = 'MANUAL'::text) AND (fingerprint IS NOT NULL) AND (serial IS NULL) AND (revocation_list_id IS NULL)) OR (((kind)::text = 'CRL'::text) AND (fingerprint IS NULL) AND (issuer_key IS NOT NULL) AND (issuer_name IS NOT NULL) AND (serial IS NOT NULL) AND (revocation_list_id IS NOT NULL))))
 );
+CREATE TABLE "device-management".device_token_tombstones (
+ tenant_id character varying(128) NOT NULL,
+ token character varying(128) NOT NULL,
+ deleted_at timestamp with time zone NOT NULL,
+ strict_mqtt boolean NOT NULL,
+ barrier_sequence bigint,
+ barrier_epoch timestamp with time zone,
+ awaiting_session_end boolean NOT NULL,
+ drained_at timestamp with time zone,
+ recovery_fingerprint character varying(64) NOT NULL
+);
 CREATE TABLE "device-management".device_trust_anchors (
  id bigint NOT NULL,
  created_at timestamp with time zone,
@@ -1736,7 +1749,8 @@ CREATE TABLE "device-management".devices (
  installed_accuracy numeric(12,4),
  installed_source text,
  installed_updated_at timestamp with time zone,
- state_generation bigint
+ state_generation bigint,
+ certificate_reset_at timestamp with time zone
 );
 CREATE TABLE "device-management".entity_attribute_generations (
  id bigint NOT NULL,

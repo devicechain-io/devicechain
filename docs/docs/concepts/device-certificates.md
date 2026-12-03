@@ -100,11 +100,30 @@ Current limits: a `revoked` answer refuses that connect, but it does not yet end
 
 A refusal by list or by manual revocation is counted as `cert_revoked`, and one by `REQUIRE_CURRENT` as `revocation_unknown`, in `callout_x509_total`. Short-lived certificates remain the cheapest revocation; use lists and manual revocation for the certificate you cannot wait out.
 
+## Certificate reset and recovery {#certificate-reset-and-recovery}
+
+For routine re-enrollment, keep the existing device. Revoke a certificate you are retiring
+with `revokeDeviceCertificate` before resetting the device. Then use the
+`resetDeviceCertificates(deviceToken: ...)` GraphQL mutation with `device:write`. It removes
+the certificate pins and ends the device's sessions while keeping its token, assignment,
+history, and provisioning profile. A device earmarked for a certificate provisioning profile
+can then re-enroll with a valid certificate for the same identity. For a manually pinned
+device, add its new credential on the same device.
+
+If the device row was deleted, [token quarantine](../user-guide/devices.md#reusing-a-deleted-device-token)
+also applies to automatic registration with the same certificate common name. To authorize
+early recovery, use `recoverDeletedCertificateToken(deviceToken: ..., certificateFingerprint: ...)`
+with the SHA-256 fingerprint of the leaf certificate, or run
+`dcctl device recover-token <token> --certificate-fingerprint <sha256>` with the instance and
+tenant sign-in flags. This audited request permits one matching registration and keeps any
+strict MQTT drain requirement in force. The certificate must still pass the profile's
+trust and revocation checks.
+
 ## What is not supported {#not-supported}
 
 - **Name constraints.** A name-constrained CA is refused, as above.
 - **Fetching a CRL on its own, and OCSP that ends sessions.** Lists are uploaded to the trust anchor; the platform never fetches one. An OCSP check at connect exists, per anchor and off by default, but a revoked answer does not yet end live sessions or update the revocation store, and there is no background refresh. See [Revocation](#revocation).
-- **Renewal on its own, and adopting a device after its provisioning is reset.** A device that holds a certificate and then presents a different one is refused (`ALREADY_PROVISIONED`) when it connects for registration. Until renewal ships, add the new certificate as a pinned credential (a device can hold three) before the old one expires.
+- **Presenting a different certificate on its own.** A device with a certificate pin that presents a different leaf during registration receives `ALREADY_PROVISIONED`. Pre-pin a new certificate before the old one expires, or use certificate reset to authorize re-enrollment.
 - **Ed25519 keys in the C# SDK.** The SDK presents a client certificate, but .NET has no Ed25519, so it cannot present one that uses that key type.
 - **HTTP ingest and LwM2M.** Neither authenticates with a client certificate. HTTP devices use a token or basic credential, and LwM2M devices use pre-shared keys. A certificate presented on MQTT with any username other than `{tenant}:@x509` is ignored, and the connect is judged on its token or password as before.
 - **Other brokers.** Only the platform's own broker authenticates by certificate. A device connecting through an operator-owned external broker is not covered.

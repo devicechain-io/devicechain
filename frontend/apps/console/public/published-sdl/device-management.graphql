@@ -9044,7 +9044,18 @@ type Mutation {
     createDevice(
         """The new device's fields. Although the schema lets it be omitted, a call without it fails."""
         request: DeviceCreateRequest
+        """Allows early reuse after the broker drain, when a token is still in quarantine. Audited and requires device:write."""
+        overrideQuarantine: Boolean
     ): Device!
+
+    """
+    Authorizes one early re-registration for the exact deleted token and certificate.
+    Requires device:write. The broker drain must still finish before registration.
+    """
+    recoverDeletedCertificateToken(deviceToken: String!, certificateFingerprint: String!): Boolean!
+
+    """Removes certificate pins and ends sessions while keeping the device row. Requires device:write."""
+    resetDeviceCertificates(deviceToken: String!): Int!
     """
     Creates up to 1000 devices of one type from templates, in one transaction: every
     device is created, or none is (an invalid template, a rendered token that repeats or is

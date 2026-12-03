@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/devicechain-io/dc-microservice/auth"
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/entity"
 	dcgraphql "github.com/devicechain-io/dc-microservice/graphql"
@@ -379,6 +380,17 @@ func applyEnabled(field dcgraphql.OptionalBool, current sql.NullTime, now time.T
 
 // Create a new device.
 func (api *Api) CreateDevice(ctx context.Context, request *DeviceCreateRequest) (*Device, error) {
+	return api.createDevice(ctx, request, false)
+}
+
+func (api *Api) CreateDeviceWithTokenOverride(ctx context.Context, request *DeviceCreateRequest) (*Device, error) {
+	if err := auth.Authorize(ctx, auth.DeviceWrite); err != nil {
+		return nil, err
+	}
+	return api.createDevice(ctx, request, true)
+}
+
+func (api *Api) createDevice(ctx context.Context, request *DeviceCreateRequest, override bool) (*Device, error) {
 	matches, err := api.DeviceTypesByToken(ctx, []string{request.DeviceTypeToken})
 	if err != nil {
 		return nil, err
@@ -432,6 +444,9 @@ func (api *Api) CreateDevice(ctx context.Context, request *DeviceCreateRequest) 
 			}
 			id := profile.ID
 			created.ExpectedProvisioningProfileId = &id
+		}
+		if err := api.checkDeviceTokenOnTx(tx, "", created.Token, override, ""); err != nil {
+			return err
 		}
 		gatewayId, err := gatewayForNewDevice(tx, created.Token, request.GatewayToken)
 		if err != nil {
@@ -542,6 +557,8 @@ func (api *Api) CreateDevices(ctx context.Context, requests []*DeviceCreateReque
 		if err != nil {
 			return err
 		}
+		planned := make([]*Device, 0, len(requests))
+		tokens := make([]string, 0, len(requests))
 		for i, request := range requests {
 			dt := typesByToken[request.DeviceTypeToken]
 			if dt == nil {
@@ -577,13 +594,23 @@ func (api *Api) CreateDevices(ctx context.Context, requests []*DeviceCreateReque
 
 				ExpectedProvisioningProfileId: earmarkId,
 			}
+			planned = append(planned, device)
+			tokens = append(tokens, device.Token)
+		}
+		slices.Sort(tokens)
+		for _, token := range slices.Compact(tokens) {
+			if err := api.checkDeviceTokenOnTx(tx, "", token, false, ""); err != nil {
+				return err
+			}
+		}
+		for i, device := range planned {
 			if err := tx.Create(device).Error; err != nil {
 				return err
 			}
 			if err := insertAliasesOnTx(tx, device.ID, aliasesByIndex[i]); err != nil {
 				return err
 			}
-			device.DeviceType = dt
+			device.DeviceType = typesByToken[requests[i].DeviceTypeToken]
 			created = append(created, device)
 			ids = append(ids, device.ID)
 		}

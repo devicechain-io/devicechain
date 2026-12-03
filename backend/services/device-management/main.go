@@ -5,6 +5,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"github.com/devicechain-io/dc-microservice/actiongate"
 	"os"
@@ -506,6 +507,7 @@ func buildApis(nmgr *messaging.NatsManager, rdbm *rdb.RdbManager, key *credentia
 	// inbound-event resolution path.
 	api := model.NewApi(rdbm)
 	api.FleetNatsConfig = &nmgr.Microservice.InstanceConfiguration.Infrastructure.Nats
+	api.TokenQuarantine = tokenQuarantineBroker{nats: nmgr, strict: api.FleetNatsConfig.MqttFailClosed}
 	api.AgentMetrics = AgentMetrics
 	api.AgentEffectsExhausted = AgentEffectsExhausted
 	api.EnableCeilingMetrics(nmgr.Microservice)
@@ -857,7 +859,10 @@ func initSessionKickDrain() error {
 		SessionKickOldestAge.Set(oldest.Seconds())
 	}
 	SessionKickDrain = core.NewPeriodicTask(Microservice.FunctionalArea, "session-kick-drain", sessionKickDrainInterval,
-		func(ctx context.Context) error { return Api.DrainSessionKicksLocked(ctx) },
+		func(ctx context.Context) error {
+			kickErr := Api.DrainSessionKicksLocked(ctx)
+			return errors.Join(kickErr, Api.PruneDeviceTokenTombstones(ctx))
+		},
 		core.NewNoOpLifecycleCallbacks(), SessionKickDrainMetrics, core.WithImmediateFirstPass())
 	return SessionKickDrain.Initialize(context.Background())
 }

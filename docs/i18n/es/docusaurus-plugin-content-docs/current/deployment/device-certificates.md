@@ -101,4 +101,8 @@ En una instancia que ya está en marcha, la autenticación por certificado se ac
 - **Una credencial de certificado anterior a la compatibilidad con certificados no autentica.** El tipo se rechazaba en versiones anteriores, y una fila existente no tiene ancla de confianza. Créala de nuevo como credencial fijada que nombre un ancla.
 - **El esquema gana** una tabla de anclas de confianza y columnas para el ancla en las credenciales y en los perfiles de aprovisionamiento. La actualización las aplica; no se reescribe ningún dato.
 
-Todavía no están disponibles, y no forman parte de la actualización: la renovación del certificado de un dispositivo registrado, adoptar un dispositivo tras restablecer su aprovisionamiento, y la autenticación por certificado por HTTP o LwM2M. La [página de conceptos](../concepts/device-certificates.md#not-supported) tiene la lista completa, incluido que las CA con restricciones de nombre se rechazan que no hay descarga de CRL (las listas de revocación se suben) y que la comprobación OCSP opcional todavía no termina las sesiones abiertas.
+Para volver a inscribir un dispositivo existente o recuperar antes un token eliminado, consulte
+[el restablecimiento y la recuperación de certificados](../concepts/device-certificates.md#certificate-reset-and-recovery).
+La autenticación con certificados está disponible por MQTT. Los
+[límites de los certificados](../concepts/device-certificates.md#not-supported) cubren también
+las restricciones de nombre, las listas de revocación y las comprobaciones OCSP.

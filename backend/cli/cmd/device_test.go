@@ -65,6 +65,22 @@ func baseArgs(s *registerStub, dir string) []string {
 		"--secret", "s3cret", "--external-id", "SN-1", "--material-file", filepath.Join(dir, "sn-1.credential")}
 }
 
+func TestDeviceRegisterShowsTokenQuarantine(t *testing.T) {
+	for _, message := range []string{
+		"device token is quarantined until 2027-01-12T16:00:00Z",
+		"device token is quarantined, waiting for queued messages to drain",
+	} {
+		stub := newRegisterStub(t, func(_ int64, w http.ResponseWriter) {
+			w.WriteHeader(http.StatusConflict)
+			fmt.Fprintf(w, `{"code":"TOKEN_QUARANTINED","message":%q}`, message)
+		})
+		_, _, err := runRegister(t, baseArgs(stub, t.TempDir())...)
+		require.ErrorContains(t, err, "TOKEN_QUARANTINED")
+		require.ErrorContains(t, err, message)
+		require.EqualValues(t, 1, stub.requests.Load())
+	}
+}
+
 // The command registers a device, prints its details, and prints the credential it saved
 // exactly once: the second run reports a replay and does not print it again.
 func TestDeviceRegisterPrintsTheCredentialOnce(t *testing.T) {

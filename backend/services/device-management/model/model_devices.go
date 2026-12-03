@@ -341,6 +341,8 @@ type Device struct {
 	// an import naming a provisioning profile, and by the profile itself when it creates a
 	// device; nothing else sets it.
 	ExpectedProvisioningProfileId *uint
+	// CertificateResetAt authorizes the next verified enrollment on this existing row.
+	CertificateResetAt sql.NullTime
 
 	// metadataUnread marks a row read WITHOUT its metadata column: the narrow credential
 	// lookups' (authDeviceFields, connectDeviceFields). On such a row a nil Metadata means

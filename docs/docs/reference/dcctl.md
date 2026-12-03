@@ -1369,10 +1369,10 @@ Act as a device
 
 ### Synopsis
 
-Commands that play a device against the platform, from a workstation.
+Enroll a device from a workstation or authorize recovery of a deleted token.
 
-They exist to try a flow end to end before firmware does it, and to enroll a device by hand;
-they are not how an operator manages devices (that is the console and the API).
+Registration uses the device's provisioning profile. Token recovery uses an operator's
+tenant credentials and is recorded in the audit log.
 
 ### Options
 
@@ -1383,7 +1383,44 @@ they are not how an operator manages devices (that is the console and the API).
 ### SEE ALSO
 
 * [dcctl](#dcctl)	 - DeviceChain CLI
+* [dcctl device recover-token](#dcctl-device-recover-token)	 - Authorize early reuse of a deleted device token
 * [dcctl device register](#dcctl-device-register)	 - Register a device through a provisioning profile, as the device would
+
+## dcctl device recover-token {#dcctl-device-recover-token}
+
+Authorize early reuse of a deleted device token
+
+### Synopsis
+
+Authorize early reuse of a quarantined token as an operator with device:write.
+
+With --certificate-fingerprint, authorize one verified registration for the exact
+token and SHA-256 leaf fingerprint. Connect the certificate device to claim it.
+With --device-type, create the device using the quarantine override.
+Both operations are audited. Strict MQTT still requires the broker drain.
+
+```
+dcctl device recover-token <token> [flags]
+```
+
+### Options
+
+```
+      --certificate-fingerprint string   SHA-256 hex fingerprint of the exact certificate to register
+      --device-type string               device type for an immediate create
+      --email string                     identity with device:write
+  -h, --help                             help for recover-token
+  -i, --instance string                  instance id: when --server is not given, the host (and TLS setting, unless --tls is given) the instance was declared with is used, read from its declaration on the cluster
+      --otp string                       one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
+      --password string                  operator password
+  -s, --server string                    instance host for platform API calls (default "localhost")
+  -t, --tenant string                    tenant that owns the token
+      --tls                              use https for platform endpoints
+```
+
+### SEE ALSO
+
+* [dcctl device](#dcctl-device)	 - Act as a device
 
 ## dcctl device register {#dcctl-device-register}
 

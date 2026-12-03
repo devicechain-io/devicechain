@@ -150,12 +150,24 @@ func (api *Api) deleteEdgeEntity(ctx context.Context, etype entity.Type, model i
 	var trackingSources ownershipQueued
 	err = api.runAttributeEntityTx(ctx, string(etype), "delete", func(tx *gorm.DB) error {
 		trackingSources = ownershipQueued{}
+		var tenant string
+		var err error
 		// LOCK ORDER: creation holds the gateway before family/membership work.
 		// Device deletion must therefore take that row before shared cleanup too:
 		// otherwise Create holds G waiting F, an attribute writer holds F waiting
 		// M(G), and Delete holds M(G) waiting G. Do not apply this to groups:
 		// their family must precede their row, after edge/attribute cleanup (#2920).
 		if etype == entity.TypeDevice {
+			if api.TokenQuarantine != nil {
+				// Use the original row to identify the tenant even on a system delete.
+				tenant, err = entityTenantOnTx(tx, model, id)
+				if err != nil {
+					return err
+				}
+				if err := lockDeviceToken(tx, tenant, token); err != nil {
+					return err
+				}
+			}
 			if err := lockDeviceAttributes(ctx, tx, id); err != nil {
 				return err
 			}
@@ -166,11 +178,11 @@ func (api *Api) deleteEdgeEntity(ctx context.Context, etype entity.Type, model i
 				return err
 			}
 		}
-		// The deletion fact names the entity's own tenant (entityTenantOnTx), read before the
-		// row is gone.
-		tenant, err := entityTenantOnTx(tx, model, id)
-		if err != nil {
-			return err
+		if tenant == "" {
+			tenant, err = entityTenantOnTx(tx, model, id)
+			if err != nil {
+				return err
+			}
 		}
 		// Before the delete removes the relationship edges, capture the devices that
 		// track this entity as a target — their cached tracked-relationship set turns
@@ -239,6 +251,11 @@ func (api *Api) deleteEdgeEntity(ctx context.Context, etype entity.Type, model i
 			return errEntityGoneBeforeDelete
 		}
 		deletedTime := api.deletionNow()
+		if etype == entity.TypeDevice {
+			if err := api.recordDeviceTokenDeletion(tx, tenant, token, deletedTime); err != nil {
+				return err
+			}
+		}
 		var alarmEvents []*AlarmStateChangeEvent
 		for _, alarm := range alarms {
 			if alarm.State == "CLEARED" {
@@ -252,7 +269,11 @@ func (api *Api) deleteEdgeEntity(ctx context.Context, etype entity.Type, model i
 			}
 			alarmEvents = append(alarmEvents, event)
 		}
-		if err := tx.Unscoped().Where("token = ?", token).Delete(model).Error; err != nil {
+		deleteRow := tx.Unscoped().Where("token = ?", token)
+		if etype == entity.TypeDevice {
+			deleteRow = deleteRow.Where("id = ? AND tenant_id = ?", id, tenant)
+		}
+		if err := deleteRow.Delete(model).Error; err != nil {
 			return err
 		}
 		// Commit the deletion fact with the delete; ownership queueing must stay last.

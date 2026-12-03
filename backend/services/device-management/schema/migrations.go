@@ -99,5 +99,6 @@ var (
 		NewControlClaimsSchema(),
 		NewFleetTargetSnapshotsSchema(),
 		NewAttributeValueDigestIndexSchema(),
+		NewDeviceTokenTombstonesSchema(),
 	}
 )

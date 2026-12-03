@@ -196,6 +196,20 @@ for deletes the message broker still retains when the upgraded service first sta
 the last few days. A command waiting from an older delete is cancelled instead of sent when it is
 older than the device that now holds its token.
 
+### When the device token can be used again {#reusing-a-deleted-device-token}
+
+Deletion puts the token in quarantine for its tenant. A create, import, bulk create, or
+automatic registration using that token returns `TOKEN_QUARANTINED` while messages for the
+old device can still be queued. The availability time follows the live retention settings of
+the ingest streams. With strict MQTT delivery, the response first says “waiting for queued
+messages to drain.” The retention window starts after the broker confirms the drain.
+
+Use a different token for an immediate create. If you intend to reuse this exact token early,
+an operator with `device:write` can set `overrideQuarantine: true` on `createDevice`, or run
+`dcctl device recover-token <token> --device-type <type>` with the instance and tenant sign-in
+flags. The override is audited and still requires any MQTT drain to finish. For a deleted
+certificate device, see [certificate recovery](../concepts/device-certificates.md#certificate-reset-and-recovery).
+
 ### Limits {#deleting-a-device-limits}
 
 - A reading the platform accepted before the delete, but processed after it, can briefly bring

@@ -30,6 +30,7 @@ const (
 	ResultDisabled           = "disabled"
 	ResultTypeMismatch       = "type_mismatch"
 	ResultTokenCollision     = "token_collision"
+	ResultTokenQuarantined   = "token_quarantined"
 	ResultAlreadyProvisioned = "already_provisioned"
 	ResultLimitExceeded      = "limit_exceeded"
 	ResultUnavailable        = "unavailable"
@@ -42,7 +43,7 @@ const (
 var Results = []string{
 	ResultCreated, ResultAdopted, ResultReplayed, ResultAuthFailed, ResultInvalid, ResultReadTimeout,
 	ResultRateLimitedSource, ResultRateLimitedTenant, ResultBusy, ResultNotRegistered, ResultNotEarmarked,
-	ResultDisabled, ResultTypeMismatch, ResultTokenCollision, ResultAlreadyProvisioned, ResultLimitExceeded,
+	ResultDisabled, ResultTypeMismatch, ResultTokenCollision, ResultTokenQuarantined, ResultAlreadyProvisioned, ResultLimitExceeded,
 	ResultUnavailable, ResultMisconfigured, ResultUnsupportedType, ResultError,
 }
 
