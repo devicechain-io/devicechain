@@ -254,6 +254,10 @@
       "sourceSha256": "990321204c83cf4ea3acda711117d41d1d4076f3f78b878cc08d0ff37df6d58f",
       "translationSha256": "1909cfd942727fb9fe523e627172c2ee49c282ec41f036a0f54d3bb6ae349ca6"
     },
+    "guides/intents.md": {
+      "sourceSha256": "14f05de2bb863f1dbafd1297bcbef6e0e27bf9055d812400764abe88b446d537",
+      "translationSha256": "4466c679ff37de4a7e6c99de34d65cdd1957b26051b1980c2462c884b0a327e9"
+    },
     "guides/local-development.md": {
       "sourceSha256": "4dd334e1d7524eaedf541eb6234b1255a63fa4908789e38ce57b448089b49e7e",
       "translationSha256": "5f4743c06d37ef9c24f9c79fe0700eaf8410d25fae0005a0bb1ef89c02de0ff4"
