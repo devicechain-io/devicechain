@@ -4,10 +4,45 @@
 package model
 
 import (
+	"time"
+
 	"github.com/devicechain-io/dc-microservice/x509trust"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
+
+// invalidatePendingX509Renewals makes the pin unreadable to both old and new
+// callouts. Its issuance history remains available to the registration gate.
+func invalidatePendingX509Renewals(tx *gorm.DB, tenant string, ids []uint, now time.Time) error {
+	if len(ids) == 0 {
+		return nil
+	}
+	if err := tx.Model(&DeviceCredential{}).Where("tenant_id = ? AND id IN ? AND certificate_renewal_pending", tenant, ids).
+		Updates(map[string]any{"enabled": false, "certificate_renewal_pending": false}).Error; err != nil {
+		return err
+	}
+	return tx.Model(&DeviceCertificateRenewal{}).
+		Where("tenant_id = ? AND id IN ? AND first_used_at IS NULL AND superseded_at IS NULL", tenant, ids).
+		Update("superseded_at", now).Error
+}
+
+func invalidateDeletedX509Successors(tx *gorm.DB, predecessor DeviceCredential, now time.Time) error {
+	successors := tx.Raw(`WITH RECURSIVE successors(id) AS (
+		SELECT id FROM device_certificate_renewals
+		WHERE tenant_id = ? AND device_id = ? AND predecessor_credential_id = ?
+		UNION
+		SELECT r.id FROM device_certificate_renewals r JOIN successors s ON r.predecessor_credential_id = s.id
+		WHERE r.tenant_id = ? AND r.device_id = ?
+	) SELECT id FROM successors`, predecessor.TenantId, predecessor.DeviceId, predecessor.ID,
+		predecessor.TenantId, predecessor.DeviceId)
+	var ids []uint
+	if err := tx.Model(&DeviceCredential{}).Clauses(clause.Locking{Strength: "UPDATE", Options: "NOWAIT"}).
+		Where("tenant_id = ? AND device_id = ? AND id IN (?) AND certificate_renewal_pending",
+			predecessor.TenantId, predecessor.DeviceId, successors).Order("id").Pluck("id", &ids).Error; err != nil {
+		return err
+	}
+	return invalidatePendingX509Renewals(tx, predecessor.TenantId, ids, now)
+}
 
 func renewalPredecessors(tx *gorm.DB, tenant string, anchorID uint) *gorm.DB {
 	return tx.Model(&DeviceCertificateRenewal{}).Select("predecessor_credential_id").
@@ -40,6 +75,12 @@ func (api *Api) disableX509Successors(tx *gorm.DB, tenant string, anchorID uint,
 	for i := range pins {
 		pin := &pins[i]
 		ids[pin.ID] = struct{}{}
+		if pin.CertificateRenewalPending {
+			if err := invalidatePendingX509Renewals(tx, tenant, []uint{pin.ID}, time.Now().UTC()); err != nil {
+				return err
+			}
+			continue
+		}
 		if pin.Enabled {
 			if err := tx.Model(pin).Update("enabled", false).Error; err != nil {
 				return err

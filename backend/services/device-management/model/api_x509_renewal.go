@@ -64,26 +64,37 @@ func (api *Api) decideX509Renewal(tx *gorm.DB, profile *ProvisioningProfile, dev
 	reg := request.Certificate
 	pin := x509trust.Fingerprint(reg.Leaf)
 	var old *DeviceCredential
-	var pending bool
+	var pending *DeviceCredential
 	for i := range held {
 		c := &held[i]
 		if c.ProvisioningProfileId == nil || *c.ProvisioningProfileId != profile.ID {
 			continue
 		}
 		if c.CertificateRenewalPending {
-			pending = true
+			pending = c
 		} else {
 			old = c
 		}
 		if c.CredentialId == pin && CredentialType(c.CredentialType) == CredentialX509Certificate {
-			if !c.Enabled || !c.ExpiresAt.Valid || !c.ExpiresAt.Time.After(now) {
+			if (!c.Enabled && !c.CertificateRenewalPending) || !c.ExpiresAt.Valid || !c.ExpiresAt.Time.After(now) {
 				return nil, ErrProvisioningRevoked
 			}
 			return &provisionDone{outcome: ProvisionReplayed, device: device}, nil
 		}
 	}
+	// A pin present in the renewal chain cannot be reissued after its row was removed.
+	// A manually enrolled pin goes through the ordinary pin lookup instead.
+	var previouslyIssued int64
+	if err := tx.Model(&DeviceCertificateRenewal{}).
+		Where("tenant_id = ? AND device_id = ? AND (predecessor_fingerprint = ? OR replacement_fingerprint = ?)",
+			device.TenantId, device.ID, pin, pin).Limit(1).Count(&previouslyIssued).Error; err != nil {
+		return nil, err
+	}
+	if previouslyIssued != 0 {
+		return nil, ErrProvisioningRevoked
+	}
 	if old == nil {
-		if pending {
+		if pending != nil {
 			return nil, ErrProvisioningRevoked
 		}
 		return decideKnownDeviceByCertificate(tx, profile, device, request, nil, len(held) != 0)
@@ -97,6 +108,10 @@ func (api *Api) decideX509Renewal(tx *gorm.DB, profile *ProvisioningProfile, dev
 	}
 	if !reg.NotAfter.After(old.ExpiresAt.Time) ||
 		device.Token != DeriveX509DeviceToken(device.ExternalId.String) {
+		return nil, ErrProvisioningAlreadyProvisioned
+	}
+	// First staged wins ties. A delayed candidate cannot replace a later expiry.
+	if pending != nil && pending.ExpiresAt.Valid && !reg.NotAfter.After(pending.ExpiresAt.Time) {
 		return nil, ErrProvisioningAlreadyProvisioned
 	}
 	if !renewalIdentityMatches(old, reg, device.ExternalId.String) {
@@ -208,14 +223,20 @@ func (api *Api) predecessorRevocationClear(tx *gorm.DB, anchor *DeviceTrustAncho
 	if len(state.RevokedFingerprints) != 0 || len(state.RevokedSerials) != 0 {
 		return leaf, false, nil
 	}
-	var archived int64
-	if err := tx.Model(&identity.DevicePastRevokedSerial{}).
-		Where("tenant_id = ? AND trust_anchor_id = ? AND issuer_key = ? AND issuer_name = ? AND serial = ?",
-			anchor.TenantId, anchor.ID, *leaf.IssuerKey, leaf.IssuerName, leaf.Serial).Count(&archived).Error; err != nil {
-		return leaf, false, err
-	}
-	if archived != 0 {
-		return leaf, false, nil
+	if len(keys.Serials) != 0 {
+		serials := make([][]string, 0, len(keys.Serials))
+		for _, key := range keys.Serials {
+			serials = append(serials, []string{key.Issuer.Key, key.Issuer.Name, key.Serial})
+		}
+		var archived int64
+		if err := tx.Model(&identity.DevicePastRevokedSerial{}).
+			Where("tenant_id = ? AND trust_anchor_id = ? AND (issuer_key, issuer_name, serial) IN ?",
+				anchor.TenantId, anchor.ID, serials).Count(&archived).Error; err != nil {
+			return leaf, false, err
+		}
+		if archived != 0 {
+			return leaf, false, nil
+		}
 	}
 	if state.Mode == x509trust.ModeRequireCurrent {
 		if len(keys.Serials) != len(links) {
@@ -319,18 +340,38 @@ func (api *Api) retireX509Predecessor(tx *gorm.DB, anchor *DeviceTrustAnchor, de
 		Update("retired_at", now).Error; err != nil {
 		return err
 	}
-	if err := api.queueCertificateRetirementKick(tx, anchor, device.Token, resweep); err != nil {
-		return err
+	if resweep {
+		if err := api.queueCertificateRetirementKick(tx, device, id); err != nil {
+			return err
+		}
 	}
 	return tx.Create(&rdb.AuditEvent{OccurredTime: now.UTC(), TenantId: device.TenantId, Category: rdb.AuditCategoryAuth,
 		Actor: "device:" + device.Token, Operation: "device.certificate.retired", EntityLabel: device.Token}).Error
 }
 
-// CompleteX509Renewal records a grant after the callout has signed the new credential's JWT
-// and before it returns that JWT. A failed or replayed grant cannot retire the predecessor.
-func (api *Api) CompleteX509Renewal(ctx context.Context, found *X509Connect, verified *x509trust.Verified, now time.Time) error {
+// X509Admission identifies the broker connection that can consume one JWT reply.
+type X509Admission struct {
+	Server     string
+	Connection uint64
+	Deadline   time.Time
+}
+
+// CompleteX509Renewal rechecks the exact device and credential generations before
+// releasing the reply. It holds both rows until the broker has acknowledged admission.
+func (api *Api) CompleteX509Renewal(ctx context.Context, found *X509Connect, verified *x509trust.Verified,
+	now time.Time, admission *X509Admission, confirm func(context.Context) error) error {
 	device, anchor := found.Device, found.Anchor
 	ctx = rdb.WithAuditActor(ctx, "device:"+device.Token)
+	var sweep *PendingCertificateRetirementKick
+	if admission != nil {
+		// Persist the exact connection before publishing anything. A crash or a lost
+		// broker acknowledgment leaves a targeted re-sweep, independent of device state.
+		var err error
+		sweep, err = api.recordX509AdmissionSweep(ctx, device, *admission)
+		if err != nil {
+			return err
+		}
+	}
 	refused := false
 	err := api.RDB.DB(ctx).Transaction(func(tx *gorm.DB) error {
 		var lockedAnchor DeviceTrustAnchor
@@ -344,18 +385,26 @@ func (api *Api) CompleteX509Renewal(ctx context.Context, found *X509Connect, ver
 		// Device and credential edits can hold these rows while waiting for the anchor.
 		lock := clause.Locking{Strength: "UPDATE", Options: "NOWAIT"}
 		if err := tx.Clauses(lock).Where("id = ?", device.ID).Take(&owner).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return ErrCredentialRevoked
+			}
 			return err
 		}
-		if owner.IsDisabled() {
+		if owner.IsDisabled() || owner.StateGeneration != device.StateGeneration || owner.Token != device.Token {
 			return ErrCredentialRevoked
 		}
 		var replacement DeviceCredential
 		if err := tx.Clauses(lock).
 			Where("id = ? AND device_id = ? AND trust_anchor_id = ?", found.CredentialId, device.ID, anchor.ID).
 			Take(&replacement).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return ErrCredentialRevoked
+			}
 			return err
 		}
-		if !replacement.Enabled || replacement.CredentialId != x509trust.Fingerprint(verified.Leaf) {
+		if (!replacement.Enabled && !replacement.CertificateRenewalPending) ||
+			replacement.CredentialId != x509trust.Fingerprint(verified.Leaf) ||
+			!replacement.UpdatedAt.Equal(found.CredentialUpdatedAt) {
 			return ErrCredentialRevoked
 		}
 		if err := checkExpiry(&replacement, now); err != nil {
@@ -365,7 +414,10 @@ func (api *Api) CompleteX509Renewal(ctx context.Context, found *X509Connect, ver
 			return err
 		}
 		if !replacement.CertificateRenewalPending {
-			return nil
+			if err := confirm(ctx); err != nil {
+				return err
+			}
+			return deleteX509AdmissionSweep(tx, sweep)
 		}
 		ocspMode, err := lockedAnchor.OcspModeOf()
 		if err != nil {
@@ -380,32 +432,37 @@ func (api *Api) CompleteX509Renewal(ctx context.Context, found *X509Connect, ver
 		}
 		var predecessor DeviceCredential
 		err = tx.Clauses(lock).Where("id = ?", renewal.PredecessorCredentialId).Take(&predecessor).Error
-		if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			refused = true
+			return invalidatePendingX509Renewals(tx, device.TenantId, []uint{replacement.ID}, now)
+		}
+		if err != nil {
 			return err
 		}
-		if err == nil {
-			_, clear, err := api.predecessorRevocationClear(tx, &lockedAnchor, &predecessor, now)
-			if err != nil {
+		_, clear, err := api.predecessorRevocationClear(tx, &lockedAnchor, &predecessor, now)
+		if err != nil {
+			return err
+		}
+		if !predecessor.Enabled || !clear || predecessor.DeviceId != owner.ID {
+			refused = true
+			return invalidatePendingX509Renewals(tx, device.TenantId, []uint{replacement.ID}, now)
+		}
+		if err := confirm(ctx); err != nil {
+			return err
+		}
+		if renewal.RetireOnFirstUse {
+			resweep := predecessor.ExpiresAt.Valid && predecessor.ExpiresAt.Time.After(now)
+			if err := api.retireX509Predecessor(tx, anchor, device, predecessor.ID, now, resweep); err != nil {
 				return err
-			}
-			if !predecessor.Enabled || !clear || predecessor.DeviceId != owner.ID {
-				// Commit the disable before reporting the refusal to the callout.
-				refused = true
-				return tx.Model(&replacement).Update("enabled", false).Error
-			}
-			if renewal.RetireOnFirstUse {
-				// An unexpired predecessor grant may already be in flight. Once
-				// expired, its sessions have reached the credential's expiry.
-				resweep := predecessor.ExpiresAt.Valid && predecessor.ExpiresAt.Time.After(now)
-				if err := api.retireX509Predecessor(tx, anchor, device, predecessor.ID, now, resweep); err != nil {
-					return err
-				}
 			}
 		}
 		if err := tx.Model(&renewal).Update("first_used_at", now.UTC()).Error; err != nil {
 			return err
 		}
-		return tx.Model(&replacement).Update("certificate_renewal_pending", false).Error
+		if err := tx.Model(&replacement).Updates(map[string]any{"enabled": true, "certificate_renewal_pending": false}).Error; err != nil {
+			return err
+		}
+		return deleteX509AdmissionSweep(tx, sweep)
 	})
 	if lockTimedOut(err) {
 		return ErrX509RenewalBusy

@@ -274,8 +274,12 @@ func (api *Api) DrainSessionKicks(ctx context.Context, pageSize int) (SessionKic
 		reason string
 	}{
 		{&PendingRevocationKick{}, messaging.SessionKickCertificateRevoked},
-		{&PendingCertificateRetirementKick{}, messaging.SessionKickCertificateRetired},
 	}
+	retirements, err := api.tenantsOwingCertificateKicks(ctx, &PendingCertificateRetirementKick{})
+	if err != nil {
+		return res, err
+	}
+	tenants = mergeSortedTenants(tenants, retirements)
 	for _, queue := range certificateQueues {
 		owing, err := api.tenantsOwingCertificateKicks(ctx, queue.model)
 		if err != nil {
@@ -293,6 +297,10 @@ func (api *Api) DrainSessionKicks(ctx context.Context, pageSize int) (SessionKic
 	res.Tenants = len(tenants)
 	var lastErr error
 	for _, tenant := range tenants {
+		if err := api.drainRetirementKicks(ctx, tenant, pageSize); err != nil {
+			res.Failed++
+			lastErr = err
+		}
 		if _, err := api.expandRevocationMarkers(ctx, tenant, 0); err != nil {
 			res.Failed++
 			lastErr = err

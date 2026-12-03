@@ -312,6 +312,13 @@ func newX509FixtureWith(t *testing.T, o fixtureOpts) *x509Fixture {
 		respApi = o.wrap(api)
 	}
 	resp := mustResponder(t, nc, respApi, testChecker(t, credentialtest.NewStore()), creds.IssuerSeed, nil)
+	system, err := nats.Connect(srv.ClientURL(), nats.UserInfo(natsauth.SysUser, "sys"))
+	require.NoError(t, err)
+	t.Cleanup(system.Close)
+	resp.WithRenewalBroker(system)
+	api.CertificateSessionKicker = NewCertificateSessionKicker(system, "inst-1", func(context.Context) ([]string, error) {
+		return []string{srv.ID()}, nil
+	})
 	resp.Configure(0, 0, 0, metrics)
 	if o.configure != nil {
 		o.configure(t, resp, api)

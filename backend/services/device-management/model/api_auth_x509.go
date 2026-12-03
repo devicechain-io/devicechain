@@ -27,8 +27,10 @@ type X509Connect struct {
 	// disabled anchor must refuse the connect.
 	Anchor *DeviceTrustAnchor
 
-	CredentialId   uint
-	RenewalPending bool
+	CredentialId        uint
+	CredentialUpdatedAt time.Time
+	RenewalPending      bool
+	RenewalIssued       bool
 }
 
 // x509ConnectColumns is everything an X.509 connect reads from the credential row: an
@@ -44,6 +46,8 @@ var x509ConnectColumns = []string{
 	"device_credentials.enabled",
 	"device_credentials.expires_at",
 	"device_credentials.certificate_renewal_pending",
+	"device_credentials.token",
+	"device_credentials.updated_at",
 }
 
 // ResolveX509Connect finds the X509_CERTIFICATE credential that pins fingerprint (the hex
@@ -72,7 +76,7 @@ func (api *Api) ResolveX509Connect(ctx context.Context, fingerprint string, now 
 	if fingerprint == "" {
 		return nil, ErrCredentialNotPresented
 	}
-	device := api.RDB.Database.Session(&gorm.Session{NewDB: true}).Select(connectDeviceFields)
+	device := api.RDB.Database.Session(&gorm.Session{NewDB: true}).Select(append([]string{"StateGeneration"}, connectDeviceFields...))
 	found, result := api.credentialsWithDevice(ctx, func(db *gorm.DB) *gorm.DB {
 		return db.Where("device_credentials.credential_type = ? AND device_credentials.credential_id = ?",
 			string(CredentialX509Certificate), fingerprint)
@@ -90,7 +94,7 @@ func (api *Api) ResolveX509Connect(ctx context.Context, fingerprint string, now 
 	if tenant, terr := ctxTenant(ctx); terr != nil || cred.TenantId != tenant {
 		return nil, ErrCredentialNotResolved
 	}
-	if !cred.Enabled {
+	if !cred.Enabled && !cred.CertificateRenewalPending {
 		return nil, ErrCredentialRevoked
 	}
 	if err := checkExpiry(cred, now); err != nil {
@@ -103,7 +107,16 @@ func (api *Api) ResolveX509Connect(ctx context.Context, fingerprint string, now 
 	if err != nil {
 		return nil, err
 	}
-	out := &X509Connect{Device: withConnectExpiry(dev, cred), CredentialId: cred.ID, RenewalPending: cred.CertificateRenewalPending}
+	out := &X509Connect{Device: withConnectExpiry(dev, cred), CredentialId: cred.ID, CredentialUpdatedAt: cred.UpdatedAt,
+		RenewalPending: cred.CertificateRenewalPending, RenewalIssued: cred.CertificateRenewalPending}
+	if !out.RenewalIssued && cred.Token == "pc-renew-"+fingerprint {
+		var issued int64
+		if err := api.RDB.DB(ctx).Model(&DeviceCertificateRenewal{}).
+			Where("id = ? AND device_id = ? AND tenant_id = ?", cred.ID, dev.ID, cred.TenantId).Count(&issued).Error; err != nil {
+			return nil, err
+		}
+		out.RenewalIssued = issued != 0
+	}
 	var anchor DeviceTrustAnchor
 	switch err := api.RDB.DB(ctx).Where("id = ?", *cred.TrustAnchorId).Take(&anchor).Error; {
 	case err == nil:

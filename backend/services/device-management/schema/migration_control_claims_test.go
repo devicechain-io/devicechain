@@ -95,11 +95,16 @@ func TestControlClaimsMigrationOwnsItsShapes(t *testing.T) {
 	})
 	require.Equal(t, local, migrated, "every snapshot is migrated, and nothing else is")
 
-	// The chain before certificate renewal ends with control claims.
-	chain := Migrations[:len(Migrations)-1]
-	last := chain[len(chain)-1]
-	require.Equal(t, NewControlClaimsSchema().ID, last.ID)
-	require.Equal(t, NewAttributeDeletedEntityIndexSchema().ID, chain[len(chain)-2].ID)
-	require.Less(t, chain[len(chain)-2].ID, last.ID)
-	require.True(t, strings.HasPrefix(last.ID, "20270107"))
+	// Check the control claims migration's predecessor regardless of later appends.
+	for i, migration := range Migrations {
+		if migration.ID == NewControlClaimsSchema().ID {
+			require.Positive(t, i)
+			previous := Migrations[i-1]
+			require.Equal(t, NewAttributeDeletedEntityIndexSchema().ID, previous.ID)
+			require.Less(t, previous.ID, migration.ID)
+			require.True(t, strings.HasPrefix(migration.ID, "20270107"))
+			return
+		}
+	}
+	t.Fatal("control claims migration is missing from the chain")
 }

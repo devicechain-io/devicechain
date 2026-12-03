@@ -50,28 +50,95 @@ type PendingRevocationKick struct {
 // AuditExempt: bookkeeping derived from a revocation the journal already records.
 func (PendingRevocationKick) AuditExempt() bool { return true }
 
-// PendingCertificateRetirementKick is isolated from older revocation workers,
-// which process every row in their queue as a revocation.
-type PendingCertificateRetirementKick PendingRevocationKick
+// PendingCertificateRetirementKick isolates scoped kicks from old workers.
+// An uncertain admission names one broker connection. A retirement names
+// all sessions signed for a credential ID, which a re-enrollment cannot reuse.
+type PendingCertificateRetirementKick struct {
+	PendingRevocationKick
+	CredentialId *uint
+	ServerId     *string
+	ConnectionId *uint64
+}
 
 func (PendingCertificateRetirementKick) AuditExempt() bool { return true }
 
-func (api *Api) queueCertificateRetirementKick(tx *gorm.DB, anchor *DeviceTrustAnchor, token string, resweep bool) error {
-	if api.SessionKicker == nil {
-		return nil
-	}
+func (api *Api) queueCertificateRetirementKick(tx *gorm.DB, device *Device, credentialID uint) error {
 	now := time.Now().UTC()
-	row := PendingCertificateRetirementKick{TenantId: anchor.TenantId, DeviceToken: token, Origin: anchor.ID,
-		Generation: rand.Int64(), RequestedAt: now}
-	if !resweep {
-		row.NotBefore = &now // Only the final sweep is due.
+	// An older grant for the predecessor may already be in flight.
+	row := PendingCertificateRetirementKick{
+		PendingRevocationKick: PendingRevocationKick{TenantId: device.TenantId, DeviceToken: device.Token,
+			Origin: credentialID, Generation: rand.Int64(), RequestedAt: now},
+		CredentialId: &credentialID,
 	}
-	// A single-sweep retirement must preserve an existing second sweep.
 	return tx.Clauses(clause.OnConflict{
 		Columns:   []clause.Column{{Name: "tenant_id"}, {Name: "device_token"}, {Name: "origin"}},
-		DoUpdates: clause.AssignmentColumns([]string{"generation", "requested_at", "not_before"}),
-		Where:     clause.Where{Exprs: []clause.Expression{clause.Expr{SQL: "excluded.not_before IS NULL"}}},
+		DoUpdates: clause.AssignmentColumns([]string{"generation", "requested_at", "not_before", "credential_id"}),
 	}).Create(&row).Error
+}
+
+func (api *Api) recordX509AdmissionSweep(ctx context.Context, device *Device, admission X509Admission) (*PendingCertificateRetirementKick, error) {
+	now := time.Now().UTC()
+	due := now.Add(api.revocationResweepAfter())
+	if admission.Deadline.After(due) {
+		due = admission.Deadline
+	}
+	row := &PendingCertificateRetirementKick{
+		PendingRevocationKick: PendingRevocationKick{TenantId: device.TenantId, DeviceToken: device.Token,
+			Origin: uint(rand.Int64()), Generation: rand.Int64(), RequestedAt: now, NotBefore: &due},
+		ServerId: &admission.Server, ConnectionId: &admission.Connection,
+	}
+	return row, api.RDB.DB(ctx).Create(row).Error
+}
+
+func deleteX509AdmissionSweep(db *gorm.DB, row *PendingCertificateRetirementKick) error {
+	if row == nil {
+		return nil
+	}
+	return scopedCertificateKick(db, row).Delete(&PendingCertificateRetirementKick{}).Error
+}
+
+func scopedCertificateKick(db *gorm.DB, row *PendingCertificateRetirementKick) *gorm.DB {
+	return db.Where("tenant_id = ? AND device_token = ? AND origin = ? AND generation = ?",
+		row.TenantId, row.DeviceToken, row.Origin, row.Generation)
+}
+
+func (api *Api) drainRetirementKicks(ctx context.Context, tenant string, limit int) error {
+	if api.CertificateSessionKicker == nil {
+		return nil
+	}
+	db := api.RDB.DB(core.WithTenant(ctx, tenant))
+	var rows []PendingCertificateRetirementKick
+	if err := db.Where("tenant_id = ? AND (not_before IS NULL OR not_before <= ?)", tenant, time.Now().UTC()).
+		Order("requested_at, device_token, origin").Limit(limit).Find(&rows).Error; err != nil {
+		return err
+	}
+	var failures []error
+	started := time.Now()
+	for _, row := range rows {
+		if time.Since(started) > sessionKickDrainBudget || len(failures) >= maxConsecutiveKickFailures {
+			break
+		}
+		if row.CredentialId != nil || row.ConnectionId != nil {
+			if err := api.CertificateSessionKicker(ctx, row); err != nil {
+				failures = append(failures, err)
+				continue
+			}
+		}
+		if row.CredentialId != nil && row.NotBefore == nil {
+			// A predecessor's earlier signed reply may still be in flight.
+			due := time.Now().UTC().Add(api.revocationResweepAfter())
+			if err := scopedCertificateKick(db, &row).Model(&PendingCertificateRetirementKick{}).
+				Update("not_before", due).Error; err != nil {
+				return err
+			}
+			continue
+		}
+		// Rows left by a pre-release build have no safe selector.
+		if err := deleteX509AdmissionSweep(db, &row); err != nil {
+			return err
+		}
+	}
+	return errors.Join(failures...)
 }
 
 // revocationKickOrigin is the Origin of the rows owed because certificates under trust anchor id

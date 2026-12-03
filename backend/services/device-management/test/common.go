@@ -193,7 +193,8 @@ func (api *MockApi) ResolveX509Connect(ctx context.Context, fingerprint string, 
 	return args.Get(0).(*model.X509Connect), args.Error(1)
 }
 
-func (api *MockApi) CompleteX509Renewal(ctx context.Context, found *model.X509Connect, verified *x509trust.Verified, now time.Time) error {
+func (api *MockApi) CompleteX509Renewal(ctx context.Context, found *model.X509Connect, verified *x509trust.Verified,
+	now time.Time, admission *model.X509Admission, confirm func(context.Context) error) error {
 	return api.Mock.Called().Error(0)
 }
 

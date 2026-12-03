@@ -12,6 +12,7 @@ import (
 
 	"github.com/devicechain-io/dc-device-management/model"
 	"github.com/devicechain-io/dc-microservice/core"
+	"github.com/devicechain-io/dc-microservice/natsauth"
 	"github.com/devicechain-io/dc-microservice/x509trust"
 	"github.com/devicechain-io/dc-microservice/x509trust/ocspclient"
 	"github.com/nats-io/jwt/v2"
@@ -290,11 +291,11 @@ func (c *CalloutResponder) grantX509(ctx context.Context, req jwt.AuthorizationR
 	// clamped to the earlier of that and the chain's.
 	device.ConnectCredentialExpiresAt = earliestExpiry(device.ConnectCredentialExpiresAt, verified.NotAfter)
 
-	userJWT, why := c.grantSession(ctx, req, tenant, device)
+	userJWT, why := c.grantSession(ctx, req, tenant, device, natsauth.WithX509Credential(found.CredentialId))
 	switch why {
 	case grantGranted:
-		if found.RenewalPending {
-			if err := c.api.CompleteX509Renewal(ctx, found, verified, c.now()); err != nil {
+		if found.RenewalIssued {
+			if err := c.admitRenewal(ctx, req, found, verified, userJWT, obs); err != nil {
 				if errors.Is(err, model.ErrX509RenewalBusy) {
 					return c.refuseX509(obs, x509ResultJitBusy)
 				}

@@ -98,5 +98,6 @@ var (
 		NewAttributeDeletedEntityIndexSchema(),
 		NewControlClaimsSchema(),
 		NewX509RenewalSchema(),
+		NewX509RenewalAdmissionSchema(),
 	}
 )

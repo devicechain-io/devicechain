@@ -239,6 +239,8 @@ func insertCertificateCredential(tx *gorm.DB, profile *ProvisioningProfile, devi
 	if renewal {
 		cred.Token = "pc-renew-" + cred.CredentialId
 		cred.CertificateRenewalPending = true
+		// v1.11 callouts only check Enabled. Only a new callout can admit a pending pin.
+		cred.Enabled = false
 	}
 	if err := tx.Omit("Device").Create(cred).Error; err != nil {
 		return nil, err

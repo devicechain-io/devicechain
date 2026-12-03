@@ -329,14 +329,7 @@ func TestX509RenewalFollowsConnectGrant(t *testing.T) {
 			id := r.clientID(cn)
 			r.grants(x509ResultJitCreated, id, first)
 
-			tmpl := *first.cert
-			tmpl.SerialNumber = new(big.Int).Add(tmpl.SerialNumber, big.NewInt(1))
-			tmpl.NotAfter = tmpl.NotAfter.Add(time.Hour)
-			der, err := x509.CreateCertificate(rand.Reader, &tmpl, r.ca.cert, &first.key.PublicKey, r.ca.key)
-			require.NoError(t, err)
-			cert, err := x509.ParseCertificate(der)
-			require.NoError(t, err)
-			next := &testCert{cert: cert, key: first.key}
+			next := reissueBrokerLeaf(t, r.ca, first)
 			if refuseGrant {
 				grantFence := r.resp.tenantFenced
 				r.resp.tenantFenced = func(context.Context, string) error { return errors.New("fenced for this grant") }
@@ -346,14 +339,53 @@ func TestX509RenewalFollowsConnectGrant(t *testing.T) {
 				require.NotEmpty(t, refusal)
 				require.EqualValues(t, 2, r.rows().credentials, "a refused grant leaves both pins")
 				r.grants(x509ResultOK, id, first)
-				r.grants(x509ResultOK, id, next)
-			} else {
-				r.grants(x509ResultJitRenewed, id, next)
 			}
-			require.EqualValues(t, 1, r.rows().credentials)
-			r.refuses(jitResultForCode(model.ProvisioningCodeAlreadyProvisioned), id, first)
+			session, err := r.connect(id, r.user(), "", *presenting(next))
+			require.NoError(t, err)
+			require.True(t, session.IsConnectionOpen())
+			require.Eventually(t, func() bool { return r.rows().credentials == 1 }, time.Second, 10*time.Millisecond)
+			r.refuses(x509ResultJitRevoked, id, first)
 		})
 	}
+}
+
+func reissueBrokerLeaf(t *testing.T, ca, first *testCert) *testCert {
+	t.Helper()
+	tmpl := *first.cert
+	tmpl.SerialNumber = new(big.Int).Add(tmpl.SerialNumber, big.NewInt(1))
+	tmpl.NotAfter = tmpl.NotAfter.Add(time.Hour)
+	der, err := x509.CreateCertificate(rand.Reader, &tmpl, ca.cert, &first.key.PublicKey, ca.key)
+	require.NoError(t, err)
+	cert, err := x509.ParseCertificate(der)
+	require.NoError(t, err)
+	return &testCert{cert: cert, key: first.key}
+}
+
+func TestX509RetirementKickTargetsOnlyTheOldCredentialGeneration(t *testing.T) {
+	r := newJitRig(t, jitRigOpts{})
+	_, err := r.api.UpdateProvisioningProfile(r.ctx, r.profile, &model.ProvisioningProfileUpdateRequest{
+		X509RenewalEnabled: dcgraphql.OptionalBoolOf(true), X509RetireOnFirstUse: dcgraphql.OptionalBoolOf(true),
+	})
+	require.NoError(t, err)
+	const cn = "renew-kick"
+	first := r.ca.simDevice(t, cn, time.Hour)
+	oldSession, err := r.connect(r.clientID(cn)+":old", r.user(), "", *presenting(first))
+	require.NoError(t, err)
+	next := reissueBrokerLeaf(t, r.ca, first)
+	newSession, err := r.connect(r.clientID(cn)+":new", r.user(), "", *presenting(next))
+	require.NoError(t, err)
+	require.Eventually(t, func() bool { return r.rows().credentials == 1 }, time.Second, 10*time.Millisecond)
+
+	// The same pin can be explicitly enrolled again. The outstanding sweep
+	// belongs to the deleted credential ID, even though this fingerprint matches.
+	r.pin("re-enrolled", model.DeriveX509DeviceToken(cn), "maker", first)
+	reEnrolled, err := r.connect(r.clientID(cn)+":re-enrolled", r.user(), "", *presenting(first))
+	require.NoError(t, err)
+	_, err = r.api.DrainSessionKicks(r.ctx, 10)
+	require.NoError(t, err)
+	require.Eventually(t, func() bool { return !oldSession.IsConnectionOpen() }, time.Second, 10*time.Millisecond)
+	require.True(t, newSession.IsConnectionOpen())
+	require.True(t, reEnrolled.IsConnectionOpen())
 }
 
 func TestX509JitSessionIsClampedToTheCertificate(t *testing.T) {

@@ -1412,11 +1412,6 @@ func afterMicroserviceStarted(ctx context.Context) error {
 		return err
 	}
 
-	// Start retrying unconfirmed provisioning session kicks. After Svc.Start, which wired the
-	// NATS connection the kicker requests through.
-	if err = SessionKickDrain.Start(ctx); err != nil {
-		return err
-	}
 	if err = AgentProposalReaper.Start(ctx); err != nil {
 		return err
 	}
@@ -1512,6 +1507,11 @@ func afterMicroserviceStarted(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
+		if IssuerPin != nil {
+			CalloutResponder.WithRenewalBroker(IssuerPin.conn)
+			Api.CertificateSessionKicker = processor.NewCertificateSessionKicker(IssuerPin.conn, Microservice.InstanceId,
+				processor.NewCompleteSystemGather(IssuerPin.conn, Configuration.Callout.IssuerPinGatherWindowDuration()))
+		}
 		// A certificate that pins no credential yet registers its device, under the tenant's
 		// certificate profile, on its first connect.
 		if err = wireCalloutCertificateRegistration(CalloutResponder, Api, Configuration, infra); err != nil {
@@ -1544,7 +1544,8 @@ func afterMicroserviceStarted(ctx context.Context) error {
 		}
 	}
 
-	return nil
+	// Both kick transports must be installed before the first pass can run.
+	return SessionKickDrain.Start(ctx)
 }
 
 // Called before microservice has been stopped.

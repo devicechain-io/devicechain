@@ -4,15 +4,17 @@
 package model
 
 import (
+	"context"
 	"crypto/rand"
 	"crypto/x509"
+	"encoding/pem"
+	"errors"
 	"math/big"
 	"testing"
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/core"
 	dcgraphql "github.com/devicechain-io/dc-microservice/graphql"
-	"github.com/devicechain-io/dc-microservice/messaging"
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/devicechain-io/dc-microservice/x509trust"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -146,6 +148,8 @@ func TestX509RenewalChecksBothCertificatesAgainstRevocation(t *testing.T) {
 	}
 }
 
+func confirmX509TestAdmission(context.Context) error { return nil }
+
 func TestX509RenewalRetiresOnlyAfterGrant(t *testing.T) {
 	for _, retire := range []bool{false, true} {
 		name := "at expiry"
@@ -166,8 +170,9 @@ func TestX509RenewalRetiresOnlyAfterGrant(t *testing.T) {
 			require.NoError(t, err)
 			require.True(t, found.RenewalPending)
 			now := time.Now()
-			require.NoError(t, f.api.CompleteX509Renewal(f.ctx, found, next.Verified, now))
-			require.NoError(t, f.api.CompleteX509Renewal(f.ctx, found, next.Verified, now.Add(time.Second)), "stale retry is idempotent")
+			require.NoError(t, f.api.CompleteX509Renewal(f.ctx, found, next.Verified, now, nil, confirmX509TestAdmission))
+			require.ErrorIs(t, f.api.CompleteX509Renewal(f.ctx, found, next.Verified, now.Add(time.Second), nil, confirmX509TestAdmission),
+				ErrCredentialRevoked, "a stale attempt cannot reuse the old generation")
 			_, err = f.api.ResolveX509Connect(f.ctx, firstPin, now)
 			if retire {
 				require.ErrorIs(t, err, ErrCredentialNotResolved)
@@ -189,12 +194,54 @@ func TestX509RenewalRetiresOnlyAfterGrant(t *testing.T) {
 				require.EqualValues(t, 1, queued, "early retirement queues a device session sweep")
 				_, err := f.api.DrainSessionKicks(f.ctx, 10)
 				require.NoError(t, err)
-				require.Equal(t, []kickCall{{found.Device.TenantId, messaging.SessionKickCertificateRetired, []string{found.Device.Token}}}, kicker.calls)
+				require.Empty(t, kicker.calls, "retirement never sends a device-wide kick")
+				var debt PendingCertificateRetirementKick
+				require.NoError(t, f.api.RDB.DB(f.ctx).Take(&debt).Error)
+				require.NotNil(t, debt.CredentialId)
+				require.Equal(t, history[0].PredecessorCredentialId, *debt.CredentialId)
 			} else {
 				require.Zero(t, queued)
 			}
 		})
 	}
+}
+
+func TestX509RenewalUnconfirmedBrokerReplyKeepsPredecessor(t *testing.T) {
+	f, first := newRenewalFixture(t, true, 0)
+	next, found := stageRenewal(t, f, first)
+	lost := errors.New("broker did not acknowledge the reply")
+	admission := &X509Admission{Server: "broker", Connection: 42}
+	require.ErrorIs(t, f.api.CompleteX509Renewal(f.ctx, found, next.Verified, time.Now(), admission,
+		func(context.Context) error { return lost }), lost)
+	_, err := f.api.ResolveX509Connect(f.ctx, x509trust.Fingerprint(first.cert), time.Now())
+	require.NoError(t, err)
+	replacement, err := f.api.ResolveX509Connect(f.ctx, next.Verified.Fingerprint, time.Now())
+	require.NoError(t, err)
+	require.True(t, replacement.RenewalPending)
+	var debt PendingCertificateRetirementKick
+	require.NoError(t, f.api.RDB.DB(f.ctx).Take(&debt).Error)
+	require.Equal(t, &admission.Connection, debt.ConnectionId)
+	require.Equal(t, &admission.Server, debt.ServerId)
+	require.Nil(t, debt.CredentialId)
+}
+
+func TestX509RenewalRefusesStaleDeviceGeneration(t *testing.T) {
+	f, first := newRenewalFixture(t, false, 0)
+	next, found := stageRenewal(t, f, first)
+	for _, enabled := range []bool{false, true} {
+		_, err := f.api.UpdateDevice(f.ctx, found.Device.Token, &DeviceUpdateRequest{Enabled: dcgraphql.OptionalBoolOf(enabled)})
+		require.NoError(t, err)
+	}
+	sent := false
+	err := f.api.CompleteX509Renewal(f.ctx, found, next.Verified, time.Now(), nil, func(context.Context) error {
+		sent = true
+		return nil
+	})
+	require.ErrorIs(t, err, ErrCredentialRevoked)
+	require.False(t, sent)
+	current, err := f.api.ResolveX509Connect(f.ctx, next.Verified.Fingerprint, time.Now())
+	require.NoError(t, err)
+	require.NoError(t, f.api.CompleteX509Renewal(f.ctx, current, next.Verified, time.Now(), nil, confirmX509TestAdmission))
 }
 
 func TestX509RenewalGraceDoesNotExtendAuthentication(t *testing.T) {
@@ -233,7 +280,7 @@ func TestX509RenewalRefusesGrantIfReplacementWasRevokedAfterPinning(t *testing.T
 	require.NoError(t, err)
 	_, err = f.api.RevokeDeviceCertificate(f.ctx, &DeviceCertificateRevokeRequest{AnchorToken: "maker", FingerprintSha256: &pin})
 	require.NoError(t, err)
-	err = f.api.CompleteX509Renewal(f.ctx, found, next.Verified, time.Now())
+	err = f.api.CompleteX509Renewal(f.ctx, found, next.Verified, time.Now(), nil, confirmX509TestAdmission)
 	require.Equal(t, x509trust.ReasonRevoked, x509trust.ReasonOf(err))
 	_, err = f.api.ResolveX509Connect(f.ctx, x509trust.Fingerprint(first.cert), time.Now())
 	require.NoError(t, err)
@@ -253,7 +300,7 @@ func TestX509RenewalReclaimsExpiredOverlapAndKeepsHistory(t *testing.T) {
 	require.NoError(t, err)
 	found, err := f.api.ResolveX509Connect(f.ctx, reg.Verified.Fingerprint, time.Now())
 	require.NoError(t, err)
-	require.NoError(t, f.api.CompleteX509Renewal(f.ctx, found, reg.Verified, time.Now()))
+	require.NoError(t, f.api.CompleteX509Renewal(f.ctx, found, reg.Verified, time.Now(), nil, confirmX509TestAdmission))
 	f.sql("UPDATE device_credentials SET expires_at = ? WHERE credential_id = ?", time.Now().Add(-time.Second), x509trust.Fingerprint(first.cert))
 
 	third := f.registration(reissueLeaf(t, f.ca, second, "renewing-device"))
@@ -274,7 +321,7 @@ func TestX509RenewalReclaimsExpiredOverlapAndKeepsHistory(t *testing.T) {
 	require.EqualValues(t, 1, retirements)
 	_, err = f.api.DrainSessionKicks(f.ctx, 10)
 	require.NoError(t, err)
-	require.Equal(t, []kickCall{{found.Device.TenantId, messaging.SessionKickCertificateRetired, []string{found.Device.Token}}}, kicker.calls)
+	require.Empty(t, kicker.calls, "natural expiry does not disconnect a healthy successor")
 	var owed int64
 	require.NoError(t, f.api.RDB.DB(f.ctx).Model(&PendingCertificateRetirementKick{}).
 		Where("tenant_id = ?", found.Device.TenantId).Count(&owed).Error)
@@ -302,17 +349,20 @@ func stageRenewal(t *testing.T, f *jitFixture, first *pkiNode) (*X509Registratio
 }
 
 func TestCompleteX509RenewalRechecksPredecessor(t *testing.T) {
-	for _, failure := range []string{"disabled", "revocation path missing"} {
+	for _, failure := range []string{"deleted by old pod", "disabled", "revocation path missing"} {
 		t.Run(failure, func(t *testing.T) {
 			f, first := newRenewalFixture(t, false, 0)
 			next, found := stageRenewal(t, f, first)
 			pin := x509trust.Fingerprint(first.cert)
-			if failure == "disabled" {
+			switch failure {
+			case "deleted by old pod":
+				f.sql("DELETE FROM device_credentials WHERE credential_id = ?", pin)
+			case "disabled":
 				f.sql("UPDATE device_credentials SET enabled = ? WHERE credential_id = ?", false, pin)
-			} else {
+			case "revocation path missing":
 				f.sql("DELETE FROM device_credential_chain_links WHERE fingerprint = ?", pin)
 			}
-			require.ErrorIs(t, f.api.CompleteX509Renewal(f.ctx, found, next.Verified, time.Now()), ErrCredentialRevoked)
+			require.ErrorIs(t, f.api.CompleteX509Renewal(f.ctx, found, next.Verified, time.Now(), nil, confirmX509TestAdmission), ErrCredentialRevoked)
 			_, err := f.api.ResolveX509Connect(f.ctx, next.Verified.Fingerprint, time.Now())
 			require.ErrorIs(t, err, ErrCredentialRevoked, "the refusal persists the replacement disable")
 			history, err := f.api.DeviceCertificateRenewals(f.ctx, found.Device.Token, nil, 10)
@@ -321,6 +371,110 @@ func TestCompleteX509RenewalRechecksPredecessor(t *testing.T) {
 			require.False(t, history[0].FirstUsedAt.Valid)
 		})
 	}
+}
+
+func TestX509RenewalDeleteInvalidatesPendingDescendants(t *testing.T) {
+	f, first := newRenewalFixture(t, false, 0)
+	next, found := stageRenewal(t, f, first)
+	history, err := f.api.DeviceCertificateRenewals(f.ctx, found.Device.Token, nil, 10)
+	require.NoError(t, err)
+	require.Len(t, history, 1)
+	deleted, err := f.api.DeleteDeviceCredential(f.ctx, history[0].PredecessorToken)
+	require.NoError(t, err)
+	require.True(t, deleted)
+	_, err = f.api.ResolveX509Connect(f.ctx, next.Verified.Fingerprint, time.Now())
+	require.ErrorIs(t, err, ErrCredentialRevoked)
+	history, err = f.api.DeviceCertificateRenewals(f.ctx, found.Device.Token, nil, 10)
+	require.NoError(t, err)
+	require.True(t, history[0].SupersededAt.Valid)
+}
+
+func TestX509RenewalRetainsPendingDescendantsWhenDeleteRollsBack(t *testing.T) {
+	f, first := newRenewalFixture(t, false, 0)
+	next, found := stageRenewal(t, f, first)
+	history, err := f.api.DeviceCertificateRenewals(f.ctx, found.Device.Token, nil, 10)
+	require.NoError(t, err)
+	require.Len(t, history, 1)
+	blocked := errors.New("credential delete failed")
+	hooks := f.api.RDB.Database.Callback().Delete()
+	const hook = "test:fail-predecessor-delete"
+	require.NoError(t, hooks.Before("gorm:delete").Register(hook, func(tx *gorm.DB) {
+		if tx.Statement.Schema != nil && tx.Statement.Schema.Table == "device_credentials" {
+			tx.AddError(blocked)
+		}
+	}))
+	t.Cleanup(func() { require.NoError(t, hooks.Remove(hook)) })
+	deleted, err := f.api.DeleteDeviceCredential(f.ctx, history[0].PredecessorToken)
+	require.ErrorIs(t, err, blocked)
+	require.False(t, deleted)
+	replacement, err := f.api.ResolveX509Connect(f.ctx, next.Verified.Fingerprint, time.Now())
+	require.NoError(t, err)
+	require.True(t, replacement.RenewalPending)
+}
+
+func TestX509RenewalDeletedPinNeedsAnOperator(t *testing.T) {
+	f, first := newRenewalFixture(t, false, 0)
+	next, found := stageRenewal(t, f, first)
+	require.NoError(t, f.api.CompleteX509Renewal(f.ctx, found, next.Verified, time.Now(), nil, confirmX509TestAdmission))
+	history, err := f.api.DeviceCertificateRenewals(f.ctx, found.Device.Token, nil, 10)
+	require.NoError(t, err)
+	require.Len(t, history, 1)
+	deleted, err := f.api.DeleteDeviceCredential(f.ctx, history[0].ReplacementToken)
+	require.NoError(t, err)
+	require.True(t, deleted)
+	f.refused509(ErrProvisioningRevoked, "pp-x", next)
+	_, err = f.api.CreateDeviceCredential(f.ctx, x509Create("operator", found.Device.Token,
+		string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: next.Leaf.Raw})), "maker"))
+	require.NoError(t, err)
+	_, err = f.api.ResolveX509Connect(f.ctx, next.Verified.Fingerprint, time.Now())
+	require.NoError(t, err)
+}
+
+func TestX509RenewalKeepsNewerPendingPin(t *testing.T) {
+	f, first := newRenewalFixture(t, false, 0)
+	second := reissueLeaf(t, f.ca, first, first.cert.Subject.CommonName)
+	third := reissueLeaf(t, f.ca, second, first.cert.Subject.CommonName)
+	newer := f.registration(third)
+	_, err := f.register509("pp-x", newer)
+	require.NoError(t, err)
+	f.refused509(ErrProvisioningAlreadyProvisioned, "pp-x", f.registration(second))
+	tmpl := *third.cert
+	tmpl.SerialNumber = new(big.Int).Add(tmpl.SerialNumber, big.NewInt(1))
+	der, err := x509.CreateCertificate(rand.Reader, &tmpl, f.ca.cert, &third.key.PublicKey, f.ca.key)
+	require.NoError(t, err)
+	cert, err := x509.ParseCertificate(der)
+	require.NoError(t, err)
+	f.refused509(ErrProvisioningAlreadyProvisioned, "pp-x", f.registration(&pkiNode{cert: cert, key: third.key}))
+	_, err = f.api.ResolveX509Connect(f.ctx, newer.Verified.Fingerprint, time.Now())
+	require.NoError(t, err)
+}
+
+func TestX509RenewalStagingIsDisabledForOldCallouts(t *testing.T) {
+	f, first := newRenewalFixture(t, false, 0)
+	_, found := stageRenewal(t, f, first)
+	var enabled bool
+	require.NoError(t, f.api.RDB.DB(f.ctx).Model(&DeviceCredential{}).
+		Where("id = ?", found.CredentialId).Pluck("enabled", &enabled).Error)
+	require.False(t, enabled, "v1.11 consults enabled and does not see the pending flag")
+}
+
+func TestX509RenewalChecksArchivedIntermediateSerial(t *testing.T) {
+	f := renewalProfileFixture(t, false, 600)
+	issuer := newPki(t, f.ca, pkiOpts{cn: "old issuer", ca: true})
+	other := newPki(t, f.ca, pkiOpts{cn: "new issuer", ca: true})
+	first := newPki(t, issuer, pkiOpts{cn: "renewing-device", notAfter: time.Now().Add(time.Hour)})
+	_, err := f.register509("pp-x", f.registration(first, issuer))
+	require.NoError(t, err)
+	for _, spec := range []crlSpec{
+		{number: big.NewInt(1), revoked: revokedSerials(issuer.cert.SerialNumber)},
+		{number: big.NewInt(2)},
+	} {
+		_, err := f.api.PutDeviceRevocationList(f.ctx, &RevocationListPutRequest{AnchorToken: "maker", Crl: f.ca.crl(t, spec)})
+		require.NoError(t, err)
+	}
+	f.sql("UPDATE device_credentials SET expires_at = ? WHERE credential_id = ?", time.Now().Add(-time.Minute), x509trust.Fingerprint(first.cert))
+	next := reissueLeaf(t, other, first, first.cert.Subject.CommonName)
+	f.refused509(ErrProvisioningRevoked, "pp-x", f.registration(next, other))
 }
 
 func TestX509RenewalSupersedesUnusedReplacement(t *testing.T) {
@@ -358,7 +512,7 @@ func TestX509RenewalWithdrawsSuccessors(t *testing.T) {
 				f, first := newRenewalFixture(t, false, 0)
 				next, found := stageRenewal(t, f, first)
 				if used {
-					require.NoError(t, f.api.CompleteX509Renewal(f.ctx, found, next.Verified, time.Now()))
+					require.NoError(t, f.api.CompleteX509Renewal(f.ctx, found, next.Verified, time.Now(), nil, confirmX509TestAdmission))
 				}
 				pin := x509trust.Fingerprint(first.cert)
 				switch action {
@@ -425,7 +579,7 @@ func TestCompleteX509RenewalRefusesAnAnchorThatEnabledOCSP(t *testing.T) {
 	f, first := newRenewalFixture(t, false, 0)
 	next, found := stageRenewal(t, f, first)
 	f.sql("UPDATE device_trust_anchors SET ocsp_mode = ? WHERE id = ?", string(x509trust.OCSPEnforceKnown), f.anchor.ID)
-	require.ErrorIs(t, f.api.CompleteX509Renewal(f.ctx, found, next.Verified, time.Now()), ErrProvisioningRenewalOCSP)
+	require.ErrorIs(t, f.api.CompleteX509Renewal(f.ctx, found, next.Verified, time.Now(), nil, confirmX509TestAdmission), ErrProvisioningRenewalOCSP)
 }
 
 func TestX509RenewalChecksExistingSuccessor(t *testing.T) {
@@ -436,7 +590,7 @@ func TestX509RenewalChecksExistingSuccessor(t *testing.T) {
 			if state == "used" {
 				// Put a deliberately inconsistent pending flag on an already
 				// used credential to exercise the authoritative history guard.
-				require.NoError(t, f.api.CompleteX509Renewal(f.ctx, found, next.Verified, time.Now()))
+				require.NoError(t, f.api.CompleteX509Renewal(f.ctx, found, next.Verified, time.Now(), nil, confirmX509TestAdmission))
 				f.sql("UPDATE device_credentials SET certificate_renewal_pending = ? WHERE id = ?", true, found.CredentialId)
 			} else {
 				f.sql("DELETE FROM device_credentials WHERE id = ?", found.CredentialId)
@@ -466,11 +620,11 @@ func TestCompleteX509RenewalRefusesChangedAuthority(t *testing.T) {
 			case "device disabled":
 				f.sql("UPDATE devices SET disabled_at = ? WHERE id = ?", time.Now(), found.Device.ID)
 			case "replacement disabled":
-				f.sql("UPDATE device_credentials SET enabled = ? WHERE id = ?", false, found.CredentialId)
+				f.sql("UPDATE device_credentials SET enabled = false, certificate_renewal_pending = false WHERE id = ?", found.CredentialId)
 			case "replacement fingerprint":
 				f.sql("UPDATE device_credentials SET credential_id = ? WHERE id = ?", "another-fingerprint", found.CredentialId)
 			}
-			require.ErrorIs(t, f.api.CompleteX509Renewal(f.ctx, found, next.Verified, time.Now()), ErrCredentialRevoked)
+			require.ErrorIs(t, f.api.CompleteX509Renewal(f.ctx, found, next.Verified, time.Now(), nil, confirmX509TestAdmission), ErrCredentialRevoked)
 			history, err := f.api.DeviceCertificateRenewals(f.ctx, found.Device.Token, nil, 10)
 			require.NoError(t, err)
 			require.Len(t, history, 1)
@@ -492,9 +646,9 @@ func TestCompleteX509RenewalYieldsOnDeviceLockContention(t *testing.T) {
 		require.Equal(t, clause.Locking{Strength: "UPDATE", Options: "NOWAIT"}, tx.Statement.Clauses["FOR"].Expression)
 		tx.AddError(&pgconn.PgError{Code: "55P03"})
 	}))
-	require.ErrorIs(t, f.api.CompleteX509Renewal(f.ctx, found, next.Verified, time.Now()), ErrX509RenewalBusy)
+	require.ErrorIs(t, f.api.CompleteX509Renewal(f.ctx, found, next.Verified, time.Now(), nil, confirmX509TestAdmission), ErrX509RenewalBusy)
 	require.NoError(t, queries.Remove("test:busy-renewal-device"))
-	require.NoError(t, f.api.CompleteX509Renewal(f.ctx, found, next.Verified, time.Now()))
+	require.NoError(t, f.api.CompleteX509Renewal(f.ctx, found, next.Verified, time.Now(), nil, confirmX509TestAdmission))
 }
 
 func TestX509RenewalRefusesChangedProfileAnchor(t *testing.T) {
