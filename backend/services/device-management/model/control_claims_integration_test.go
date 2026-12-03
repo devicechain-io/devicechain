@@ -649,3 +649,43 @@ func TestControlClaimChangesDoNotDeadlockWithMembershipWritersOnPostgres(t *test
 		require.False(t, enrolled)
 	}
 }
+
+// A held version an older pod tore down, or left with only the creation marker, is rebuilt in
+// full on PostgreSQL by both repairers: the startup enrollment repair (under its session lock)
+// and the claims sweep. Each restores the reverse index for every selector key, so the
+// restored membership keeps following its members' attributes.
+func TestHeldVersionsAreRestoredInFullOnPostgres(t *testing.T) {
+	for _, repairer := range []string{"startup", "sweep"} {
+		for _, withMarker := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/marker=%v", repairer, withMarker), func(t *testing.T) {
+				api, ctx, _ := controlPG(t)
+				createDynamicGroup(t, api, ctx, "fresh", `!("retired" in attr)`)
+				_, err := api.PublishEntityGroup(ctx, "fresh", nil, nil, "tester")
+				require.NoError(t, err)
+				for _, group := range []string{"arid", "fresh"} {
+					_, err := api.PlaceControlHold(ctx, pgGroupHold(group, 1))
+					require.NoError(t, err)
+				}
+				requireHeldPairAsPlaced(t, api, ctx)
+				tearDownHeldVersion(t, api, ctx, "arid", withMarker)
+				tearDownHeldVersion(t, api, ctx, "fresh", withMarker)
+
+				generation := controlGeneration(t, api, ctx)
+				if repairer == "startup" {
+					require.NoError(t, api.ReconcileMembershipEnrollment(context.Background()))
+				} else {
+					n, err := api.SweepExpiredControlClaims(ctx)
+					require.NoError(t, err)
+					require.Zero(t, n)
+				}
+				requireHeldPairAsPlaced(t, api, ctx)
+				want := generation // the startup repair changes no claim
+				if repairer == "sweep" {
+					want = generation + 1 // a sweep that restores coverage moves the claim head
+				}
+				require.Equal(t, want, controlGeneration(t, api, ctx))
+				requireHeldPairFollowsAttributes(t, api, ctx)
+			})
+		}
+	}
+}

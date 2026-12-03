@@ -159,6 +159,7 @@ func TestAreaMintRefusesEveryWideningRequest(t *testing.T) {
 		{"a write beside a read", `{"authorities":["device:read","device:write"]}`, http.StatusForbidden, AreaMintOverCeiling},
 		{"a command authority", `{"authorities":["command:write"]}`, http.StatusForbidden, AreaMintOverCeiling},
 		{"the fleet authority", `{"authorities":["fleet:operate"]}`, http.StatusForbidden, AreaMintOverCeiling},
+		{"the control hold authority", `{"authorities":["control:hold"]}`, http.StatusForbidden, AreaMintOverCeiling},
 		{"the super-authority", `{"authorities":["*"]}`, http.StatusForbidden, AreaMintWildcard},
 		{"the super-authority beside a read", `{"authorities":["device:read","*"]}`, http.StatusForbidden, AreaMintWildcard},
 		{"a named subject", `{"subject":"lwm2m-ingest","authorities":["device:read"]}`, http.StatusBadRequest, AreaMintInvalidRequest},

@@ -17,11 +17,14 @@ import (
 // an explicit role decision. The generic :read suffix test catches this spelling
 // today; the absence is policy, independent of the authority's suffix.
 func TestFleetOperateIsNotInTheViewerBaseline(t *testing.T) {
-	if slices.Contains(viewerAuthorities, string(auth.FleetOperate)) {
-		t.Fatal("the viewer baseline must not grant fleet:operate")
-	}
-	if slices.Contains(effectiveAuthorities(nil, false), string(auth.FleetOperate)) {
-		t.Fatal("a roleless member must not receive fleet:operate")
+	// control:hold follows the same policy: a hold is placed by an explicit role decision.
+	for _, authority := range []auth.Authority{auth.FleetOperate, auth.ControlHold} {
+		if slices.Contains(viewerAuthorities, string(authority)) {
+			t.Fatalf("the viewer baseline must not grant %s", authority)
+		}
+		if slices.Contains(effectiveAuthorities(nil, false), string(authority)) {
+			t.Fatalf("a roleless member must not receive %s", authority)
+		}
 	}
 }
 
@@ -38,8 +41,10 @@ func TestFleetOperateIsNotSeededIntoAnyBuiltInRole(t *testing.T) {
 			require.NoError(t, err)
 			require.Len(t, roles, 3, "inspect the superuser, tenant-admin and viewer seeds")
 			for _, role := range roles {
-				require.NotContains(t, role.Authorities, string(auth.FleetOperate),
-					"built-in role %s must not explicitly seed fleet:operate", role.Token)
+				for _, authority := range []auth.Authority{auth.FleetOperate, auth.ControlHold} {
+					require.NotContains(t, role.Authorities, string(authority),
+						"built-in role %s must not explicitly seed %s", role.Token, authority)
+				}
 			}
 		})
 	}

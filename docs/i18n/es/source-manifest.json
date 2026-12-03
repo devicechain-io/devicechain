@@ -143,16 +143,16 @@
       "translationSha256": "f6820681c86d5a41ab342180019f511969a3088c0e7543fe8a9cda496f3e1775"
     },
     "deployment/install-terminal-ui.md": {
-      "sourceSha256": "a8e73792f13d5a09f833fada364e3e9897e4d2a8f7c634db0f2122b35517a33a",
-      "translationSha256": "8fb8a2e90ab368d2fa411f8522297d3845c47afa0e921750825b7842132033d5"
+      "sourceSha256": "ebd7d19503366f642834a6d1e7aca018de5874a1b5603f4adcf719b476a406c3",
+      "translationSha256": "e6dbe185288614e2980b72f67e84a90e603892a1cf15fdcfd74b7da2f8631ad6"
     },
     "deployment/kubernetes-operator.md": {
       "sourceSha256": "41f143e4fdb1f2165e790669ac8a59d05fd2275232900ae628409bc3b3eee8da",
       "translationSha256": "207231bcc4412f30c093855dc625a3b7f9d52b15f34fabaabbc28096744b2bae"
     },
     "deployment/metrics-reference.md": {
-      "sourceSha256": "2598b598378b486e80ad75f992c18f1126ab2ab8a9aaf74ee141f1be27ea29cb",
-      "translationSha256": "f8a96fd73d543d56e10c6731961c5a51867994adcd44083193c2f6c5c9bd98c2"
+      "sourceSha256": "d5fc8fc7964481dcc13cc0108bc45d2920f88cb17adfb7e207ef44a0c6d632c0",
+      "translationSha256": "8ddcda1d3d470c2a21792afa1a5456620814a8ce04099659c57205befda78db1"
     },
     "deployment/observability.md": {
       "sourceSha256": "a21ad86f640ac1bb22232faa421e1f826c14918c34be258ac0b86692d035d3a5",
@@ -229,6 +229,10 @@
     "guides/connecting-a-device.md": {
       "sourceSha256": "9efe048ae1d1d1c3e75ad606a90d5620dacdd99f98ea60b0e0c356ced6062fec",
       "translationSha256": "ae6a0c62e3b73a7f9f7d05778adcefa3d72a31e38b82aa5bd8a7c98a8358b929"
+    },
+    "guides/control-holds.md": {
+      "sourceSha256": "36639f811d86f04a9b1b2441d97e4de946b187c1d1da5f39cbf11545934d49c4",
+      "translationSha256": "0152a25b4c949a9117dbe4e625c08ffb2759ba2656c7f72783fbb590e6224cab"
     },
     "guides/device-credentials.md": {
       "sourceSha256": "75fa4c77c30a9a5f6629e86799dc3a293ec02a82edba816f5c84897e1f5bccbf",

@@ -129,6 +129,10 @@ Las comprobaciones de solo lectura, que aparecen a medida que se ejecutan. Cada 
 como una palabra: `PASS`, `WARN`, `FAIL`, `UNKNOWN`, `NOT NEEDED`, `NOT CHECKED` o `INFO`.
 Desplázate a una comprobación con las flechas para ver su solución.
 
+Cuando la comprobación previa termina con advertencias y ninguna comprobación impide continuar,
+el foco de las acciones queda en **Recheck** y se selecciona la primera fila `WARN`, con la
+solución sugerida a la vista si la hay.
+
 - **Recheck** vuelve a ejecutar las comprobaciones después de corregir algo.
 - **Switch to Compact** (o de vuelta a Standard) muestra lo que significa el cambio y después
   vuelve a ejecutar todas las comprobaciones para el nuevo tamaño.
@@ -204,6 +208,10 @@ seguridad, las advertencias y dónde se guardará el estado del clúster. Tambi�
 plan. Una credencial como un webhook de alertas solo aparece en él como un marcador, y el comando se
 marca entonces como plantilla.
 
+La lista **Warnings** destaca ajustes del plan, como la desactivación de las copias de seguridad
+de la base de datos. Debajo, la línea **Preflight** repite el recuento de las comprobaciones que
+aparece en Comprobación previa y Opciones del clúster para el mismo plan.
+
 ![La pantalla de revisión para un clúster existente: el plan, dos advertencias y un comando equivalente marcado como plantilla, en el que el webhook de alertas se lee "&lt;redacted: supply privately&gt;".](/img/install-terminal-ui/review-template.svg)
 
 El comando equivalente se escribe entre comillas para el shell en el que estás: PowerShell en
@@ -234,8 +242,10 @@ porcentaje de la instalación ni una estimación del tiempo restante, que siempr
 trabajo sigue en marcha; no lo llama bloqueado. Después de la última etapa se lee `Finalizing` hasta
 que la instalación informa de su resultado.
 
-Pulsa `l` para abrir el panel de registro, que muestra la salida de la instalación sin
-credenciales. PgUp y PgDn lo desplazan y lo pausan; `f` o End vuelven a seguirlo.
+El panel de registro muestra la salida de la instalación sin credenciales. Se abre y sigue la
+salida nueva automáticamente si dcctl se inicia en un terminal de al menos 100 columnas y 30
+filas. En diseños más pequeños empieza plegado. Pulsa `l` para abrirlo o plegarlo. PgUp y PgDn
+desplazan el registro y pausan el seguimiento. Pulsa `f` o End para reanudarlo.
 
 ![La pantalla de progreso: tres de seis etapas hechas, la etapa de prerrequisitos del clúster en 41 de 63 acciones, "Remaining: unknown" y el panel de registro abierto.](/img/install-terminal-ui/progress.svg)
 
@@ -248,40 +258,32 @@ instalación en texto. Esc nunca detiene la instalación.
 
 ### Resultado {#result}
 
-- **Éxito** dice "Shared prerequisites installed", con el clúster, su forma, TLS, la
-  monitorización, las copias de seguridad y el presupuesto de conexiones. Un clúster no tiene una
-  consola propia, así que no se muestra ninguna. Lo siguiente es el comando
-  `dcctl bootstrap … --ui=tui` que crea una instancia en él en la interfaz de terminal. Done sale
-  con 0.
-- **Fallo** indica la etapa que falló y su causa, lo que puede haber cambiado, si se liberó el
-  bloqueo del clúster, un comando para inspeccionar el clúster y la solución. Una instalación
-  converge, así que la solución es corregir la causa y **volver a ejecutar el mismo comando**; se
-  muestra el comando para volver a ejecutarla. **Review for re-run** lleva la misma petición de
-  vuelta a la revisión, una vez que la ejecución fallida se ha detenido del todo. No se deshace
-  nada, y cerrar la pantalla de fallo nunca convierte el resultado en un éxito: dcctl sale con 1.
-- Una instalación que quedó **registrada pero cuyas réplicas todavía se estaban uniendo** cuando se
-  agotó la espera de disponibilidad se muestra como un fallo que lo dice, nunca como un éxito.
+La instalación interactiva muestra su resultado en la pantalla de progreso. El pie indica
+`Enter exit`.
 
-![La pantalla de éxito: "DONE Shared prerequisites installed", con el destino, la forma, TLS, la monitorización, las copias de seguridad, las conexiones, "Console: none for a cluster", el siguiente comando y el comando equivalente.](/img/install-terminal-ui/success.svg)
+- **Éxito.** Aparece `Install succeeded.` Debajo se muestra el comando para crear una instancia
+  en ese clúster, por ejemplo `Create an instance: dcctl bootstrap local <instance> --ui=tui`.
+  El panel de registro incluye `DeviceChain prerequisites installed`. Pulsa Enter para salir con
+  código 0.
+- **Fallo.** Aparece `Install failed.` Consulta la lista de etapas y el panel de registro para
+  ver los detalles. Pulsa Enter para salir con código 1 y leer el error en el terminal.
 
-![La pantalla de fallo: la etapa que falló y su causa, con una credencial mostrada como [redacted], lo que puede haber cambiado, el estado del bloqueo y del registro, la solución, un comando para inspeccionar y un comando para volver a ejecutar marcado como plantilla, y las acciones Exit y Review for re-run.](/img/install-terminal-ui/failure.svg)
-
-Al salir dcctl, el terminal se restaura y se imprime un breve resumen: el resultado, el destino y el
-siguiente comando, por ejemplo
-`create an instance: dcctl bootstrap local <instance> --ui=tui`. No contiene credenciales.
+Al salir, dcctl restaura el terminal e imprime un breve resumen con el resultado y los pasos
+siguientes, si los hay. También imprime el comando equivalente de la revisión si está disponible.
+El resumen no contiene credenciales.
 
 ## Teclas {#keys}
 
 | Tecla | Antes de la instalación | Durante y después de la instalación |
 | --- | --- | --- |
-| Tab / Shift+Tab | Moverse entre campos y acciones | Moverse entre las acciones de la pantalla de resultado |
+| Tab / Shift+Tab | Moverse entre campos y acciones | — |
 | ↑ / ↓ | Elegir una opción, o moverse entre comprobaciones | — |
 | Space | Activar o desactivar una opción | — |
-| Enter | Ejecutar la acción seleccionada | Ejecutar la acción seleccionada en la pantalla de resultado |
+| Enter | Ejecutar la acción seleccionada | Salir una vez terminada la instalación |
 | `y` / `n` | Confirmar o rechazar la aprobación que pide la revisión | Responder a una pregunta que la instalación hace en pantalla (una ejecución que solo muestra el progreso) |
-| Esc | Volver a la pantalla anterior (tus cambios se conservan) | Cerrar la ayuda. Nunca detiene la instalación |
+| Esc | Volver a la pantalla anterior (tus cambios se conservan) | Cerrar la ayuda o salir una vez terminada la instalación |
 | `?` / F1 | Ayuda de la pantalla: sus teclas y lo que hace. F1 también funciona mientras escribes un nombre | Ayuda, en todas las pantallas. Nunca pausa la instalación |
-| `l`, PgUp / PgDn, `f` / End | — | Abrir el panel de registro, desplazarlo, seguirlo |
+| `l`, PgUp / PgDn, `f` / End | — | Abrir o plegar el panel de registro, desplazarlo, reanudar el seguimiento |
 | `q` | Ir a Exit | Salir, una vez terminada la instalación |
 | Ctrl+C | Salir; no se ha cambiado nada | Detener la instalación de forma segura; una segunda pulsación sale de inmediato |
 
@@ -336,15 +338,15 @@ si falló, se rechazó o se detuvo. Salir de una pantalla nunca lo cambia.
 - **Antes de aprobar**, sal en cualquier momento con Exit, `q` y después Enter, o Ctrl+C. No se ha
   cambiado nada, así que no hay nada que limpiar. Vuelve a ejecutar el comando cuando quieras; las
   pantallas empiezan de nuevo desde las opciones de la línea de comandos, no desde las elecciones que
-  hiciste la última vez. Para conservar esas elecciones, ejecuta el comando equivalente que mostró la
-  revisión, añadiendo `--ui=tui` si quieres volver a ver las pantallas.
+  hiciste la última vez. Para conservar esas elecciones, ejecuta el comando equivalente que mostró
+  la revisión. Para volver a abrir las pantallas con esas opciones, sustituye `--yes` por `--ui=tui`.
 - **Después de aprobar**, Ctrl+C pide a la instalación que se detenga en un punto seguro y la espera;
   un segundo Ctrl+C sale de inmediato. En ambos casos no se deshace nada, y el clúster puede quedar
   instalado en parte.
-- **Para terminar una instalación detenida o fallida**, corrige la causa y vuelve a ejecutar el mismo
-  comando. Una instalación converge: lo que ya está en su sitio se conserva y lo que falta se añade.
-  En la pantalla de fallo, **Review for re-run** lo hace sin salir de la interfaz de terminal: lleva
-  la misma petición de vuelta a la revisión, para una nueva aprobación. Consulta también
+- **Para terminar una instalación detenida o fallida**, sal de la pantalla de progreso, corrige
+  la causa y vuelve a ejecutar el mismo comando. La instalación conserva lo que ya está en su
+  sitio y añade lo que falta. Si cambiaste opciones en pantalla, usa el comando equivalente como
+  se indica arriba. Consulta también
   [Volver a ejecutar install](./bootstrap.md#re-running-install).
 
 ## Scripts y CI {#scripts-and-ci}
@@ -473,11 +475,10 @@ mismas pantallas: con las opciones que elegiste, si ya las elegiste.
 
 ## Solución de problemas {#troubleshooting}
 
-**Pedí `--ui=tui` y obtuve la salida de texto.** La interfaz de terminal solo se usa cuando stdin,
-stdout y stderr son todos un terminal interactivo. Comprueba que no haya nada redirigido ni enviado
-por una tubería (`| tee`, `> install.log`, `< answers.txt`), que `CI` no esté definida en tu entorno y
-que `TERM` no esté vacía ni valga `dumb`. `--dry-run` siempre es texto. dcctl no imprime ningún
-mensaje cuando vuelve al texto: la salida de texto es el mensaje.
+**Pedí `--ui=tui` y obtuve la salida de texto.** Busca en stderr el aviso de una línea que explica
+por qué dcctl continuó con la salida de texto. Consulta [Cuándo se usa la interfaz de terminal](#when-used)
+para ver las condiciones, entre ellas los flujos redirigidos (`| tee`, `> install.log`,
+`< answers.txt`) y `--dry-run`.
 
 **La pantalla dice que el terminal es demasiado pequeño.** Antes de que empiece la instalación, las
 pantallas necesitan al menos 60×16. Amplía la ventana y la pantalla vuelve a donde estaba; no se
@@ -507,6 +508,6 @@ una ventana nueva.
 
 **Necesito la salida de una instalación que se ejecutó en la interfaz de terminal.** La interfaz de
 terminal dibuja en una pantalla propia, que desaparece al salir dcctl; el breve resumen que imprime
-es lo único que queda en tu terminal. Durante la instalación, pulsa `l` para ver el panel de
-registro. Para conservar toda la salida, ejecuta la instalación con `--ui=plain` y redirígela a un
+es lo único que queda en tu terminal. Durante la instalación, pulsa `l` si el panel de registro
+está plegado. Para conservar toda la salida, ejecuta la instalación con `--ui=plain` y redirígela a un
 archivo.

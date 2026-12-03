@@ -84,6 +84,8 @@ hint: run with --ui=auto for the terminal UI (--ui=plain keeps this output and s
 
 只读检查会在运行时逐项显示。每项检查都以文字显示：`PASS`、`WARN`、`FAIL`、`UNKNOWN`、`NOT NEEDED`、`NOT CHECKED` 或 `INFO`。用方向键移动到某项检查即可查看其修复方法。
 
+预检结束时，如果有警告且没有阻止继续的检查，操作焦点会落在 **Recheck**，同时选中第一条 `WARN` 检查并显示可用的修复建议。
+
 - **Recheck** 在你修复问题后重新运行检查。
 - **Switch to Compact**（或切换回 Standard）会说明这一更改意味着什么，然后针对新规模重新运行所有检查。
 - **Choose another context** 从 kubeconfig 中的名称里选择一个现有集群。
@@ -117,6 +119,8 @@ hint: run with --ui=auto for the terminal UI (--ui=plain keeps this output and s
 
 按命令行的解析方式展示计划：目标及其是新建还是复用、版本和镜像仓库、规模和拓扑、TLS、监控、备份、各项警告，以及集群状态的保存位置。页面还会显示**等效命令**：使用 `--yes`、可重现此计划的非交互式 `dcctl install` 命令。告警 webhook 等凭据在其中只以占位符显示，此时该命令会被标记为模板。
 
+**Warnings** 列表会提示计划中的设置，例如数据库备份已关闭。下方的 **Preflight** 行会显示同一计划在预检和集群选项屏幕上显示的检查统计。
+
 ![现有集群的审核屏幕：计划、两项警告，以及标记为模板的等效命令，其中告警 webhook 显示为 "&lt;redacted: supply privately&gt;"。](/img/install-terminal-ui/review-template.svg)
 
 等效命令会按你所用的 shell 加引号：Windows 上为 PowerShell，其他系统上为 POSIX shell。它从不包含 `--ui`。其中包含你给出的参数和你在屏幕上做出的选择，每一项都写明取值，例如 `--compact=true`，并用 `--yes` 代替你的批准；保留默认值的设置不会出现。运行模板之前，请先把每个 `<...>` 占位符替换为实际值；请以私密方式提供凭据，例如从文件或密钥管理器读取，而不要在会被 shell 历史记录保存的地方直接输入。
@@ -129,7 +133,7 @@ hint: run with --ui=auto for the terminal UI (--ui=plain keeps this output and s
 
 显示各个安装阶段，每个阶段都有一个状态词（`DONE`、`RUN`、`WAIT`、`FAIL`、`STOP`）和自己的进度条。只有存在可实际计数的内容（例如 OpenTofu 操作或已就绪的副本 `2/3`）时，进度条才表示实际度量；否则会用一个标记表示工作正在进行。总进度条统计的是适用阶段中已完成的阶段数。它从不表示安装的百分比，也从不估计剩余时间，剩余时间始终显示为 `Remaining: unknown`。如果一段时间内没有观察到新的进展，屏幕会说明工作仍在进行，而不会称其为卡住。最后一个阶段之后会显示 `Finalizing`，直到安装报告其结果。
 
-按 `l` 打开日志面板，其中显示已去除凭据的安装输出。PgUp 和 PgDn 用于滚动并暂停日志；`f` 或 End 会重新跟随日志。
+日志面板显示已去除凭据的安装输出。如果 dcctl 启动时终端至少有 100 列和 30 行，面板默认展开并跟随最新输出。在较小的布局中，面板默认折叠。按 `l` 展开或折叠面板。PgUp 和 PgDn 用于滚动日志并暂停跟随，按 `f` 或 End 可恢复跟随。
 
 ![进度屏幕：六个阶段中已完成三个，集群前置组件阶段进行到 63 项操作中的第 41 项，"Remaining: unknown"，日志面板已打开。](/img/install-terminal-ui/progress.svg)
 
@@ -139,28 +143,25 @@ hint: run with --ui=auto for the terminal UI (--ui=plain keeps this output and s
 
 ### 结果 {#result}
 
-- **成功**显示 "Shared prerequisites installed"，并列出集群、其规模、TLS、监控、备份和连接预算。集群没有自己的控制台，因此不会显示控制台。下一步是在终端界面中于该集群上创建实例的 `dcctl bootstrap … --ui=tui` 命令。Done 以 0 退出。
-- **失败**会指出失败的阶段及其原因、可能已更改的内容、集群锁是否已释放、用于检查集群的命令以及修复方法。安装是收敛的，因此修复方法是纠正原因后**再次运行同一命令**；屏幕会显示用于重新运行的命令。**Review for re-run** 会在失败的运行完全停止后，将同一请求重新带回审核。不会回滚任何内容，关闭失败屏幕也绝不会把结果变为成功：dcctl 以 1 退出。
-- 如果安装**已记录但在就绪等待超时时副本仍在加入**，会显示为说明这一情况的失败，绝不会显示为成功。
+交互式安装会在进度屏幕上显示结果。底部显示 `Enter exit`。
 
-![成功屏幕："DONE Shared prerequisites installed"，以及目标、规模、TLS、监控、备份、连接数、"Console: none for a cluster"、下一条命令和等效命令。](/img/install-terminal-ui/success.svg)
+- **成功。** 屏幕显示 `Install succeeded.`，下方是用于在该集群上创建实例的命令，例如 `Create an instance: dcctl bootstrap local <instance> --ui=tui`。日志面板中会显示 `DeviceChain prerequisites installed`。按 Enter 以状态码 0 退出。
+- **失败。** 屏幕显示 `Install failed.`。可查看阶段列表和日志面板了解详情。按 Enter 以状态码 1 退出，并在终端中查看错误。
 
-![失败屏幕：失败的阶段及其原因（其中的凭据显示为 [redacted]）、可能已更改的内容、锁和记录的状态、修复方法、检查命令、标记为模板的重新运行命令，以及 Exit 和 Review for re-run 操作。](/img/install-terminal-ui/failure.svg)
-
-dcctl 退出时会恢复终端并输出一段简短摘要：结果、目标和下一条命令，例如 `create an instance: dcctl bootstrap local <instance> --ui=tui`。其中不包含任何凭据。
+dcctl 退出时会恢复终端并输出简短摘要，其中包括运行结果和可用的后续步骤。如果审核屏幕提供了等效安装命令，退出时也会打印该命令。摘要不含凭据。
 
 ## 按键 {#keys}
 
 | 按键 | 安装之前 | 安装期间及之后 |
 | --- | --- | --- |
-| Tab / Shift+Tab | 在字段和操作之间移动 | 在结果屏幕的操作之间移动 |
+| Tab / Shift+Tab | 在字段和操作之间移动 | — |
 | ↑ / ↓ | 选择选项，或在检查之间移动 | — |
 | Space | 切换选项 | — |
-| Enter | 执行选中的操作 | 在结果屏幕上执行选中的操作 |
+| Enter | 执行选中的操作 | 安装结束后退出 |
 | `y` / `n` | 确认或拒绝审核页面请求的批准 | 回答安装在屏幕上提出的问题（只显示进度的运行） |
-| Esc | 返回上一个屏幕（保留你的更改） | 关闭帮助。从不会停止安装 |
+| Esc | 返回上一个屏幕（保留你的更改） | 关闭帮助，或在安装结束后退出 |
 | `?` / F1 | 当前屏幕的帮助：它的按键及其作用。输入名称时 F1 同样可用 | 帮助，在每个屏幕上。从不会暂停安装 |
-| `l`、PgUp / PgDn、`f` / End | — | 打开日志面板、滚动、跟随 |
+| `l`、PgUp / PgDn、`f` / End | — | 展开或折叠日志面板、滚动、恢复跟随 |
 | `q` | 移动到 Exit | 安装结束后退出 |
 | Ctrl+C | 退出；不做任何更改 | 安全地停止安装；再按一次立即退出 |
 
@@ -189,9 +190,9 @@ dcctl 退出时会恢复终端并输出一段简短摘要：结果、目标和�
 
 ## 取消和重新运行 {#cancel-rerun}
 
-- **批准之前**，随时可以通过 Exit、先按 `q` 再按 Enter，或按 Ctrl+C 离开。没有做任何更改，因此无需清理。准备好后再次运行该命令即可；屏幕会重新从命令行参数开始，而不是从你上次做出的选择开始。要保留这些选择，请运行审核屏幕显示的等效命令；如果想再次看到这些屏幕，请加上 `--ui=tui`。
+- **批准之前**，随时可以通过 Exit、先按 `q` 再按 Enter，或按 Ctrl+C 离开。没有做任何更改，因此无需清理。准备好后再次运行该命令即可；屏幕会重新从命令行参数开始，而不是从你上次做出的选择开始。要保留这些选择，请运行审核屏幕显示的等效命令。要带着这些选择重新打开交互界面，请将等效命令中的 `--yes` 换成 `--ui=tui`。
 - **批准之后**，按 Ctrl+C 会请求安装在安全的位置停止并等待它停止；再按一次 Ctrl+C 会立即退出。无论哪种情况都不会回滚任何内容，集群可能处于部分安装的状态。
-- **要完成已停止或失败的安装**，请修复原因并再次运行同一命令。安装是收敛的：已就位的内容会保留，缺少的内容会补上。在失败屏幕上，**Review for re-run** 可以在不离开终端界面的情况下完成这一操作：它把同一请求带回审核屏幕，等待新的批准。另请参见[重新运行 install](./bootstrap.md#re-running-install)。
+- **要完成已停止或失败的安装**，请退出进度屏幕，修复问题后再次运行同一命令。安装会保留已就位的内容，并补上缺少的部分。如果在屏幕上更改过选项，请按上文所述使用等效命令。另请参见[重新运行 install](./bootstrap.md#re-running-install)。
 
 ## 脚本和 CI {#scripts-and-ci}
 
@@ -261,7 +262,7 @@ dcctl bootstrap local prod --kube-context prod --host iot.example.com --ui=tui
 
 ## 故障排除 {#troubleshooting}
 
-**我指定了 `--ui=tui`，却得到了纯文本输出。** 只有当 stdin、stdout 和 stderr 都是交互式终端时才会使用终端界面。请检查没有任何内容被重定向或通过管道传递（`| tee`、`> install.log`、`< answers.txt`），环境中没有设置 `CI`，并且 `TERM` 不为空、也不是 `dumb`。`--dry-run` 始终使用纯文本。dcctl 回退时不会输出提示信息：纯文本输出本身就是提示。
+**我指定了 `--ui=tui`，却得到了纯文本输出。** 请查看 stderr 上的一行提示，了解 dcctl 改用纯文本输出的原因。有关条件（包括流重定向，如 `| tee`、`> install.log`、`< answers.txt`，以及 `--dry-run`），请参见[何时使用终端界面](#when-used)。
 
 **屏幕提示终端太小。** 安装开始之前，这些屏幕至少需要 60×16。放大窗口后，屏幕会回到原来的位置；窗口过小期间不会选择或更改任何内容。也可以按 Ctrl+C，然后使用 `--ui=plain` 运行同一命令。安装开始之后，缩小窗口只会把屏幕缩减为一个简短的状态块，安装会继续进行。
 
@@ -273,4 +274,4 @@ dcctl bootstrap local prod --kube-context prod --host iot.example.com --ui=tui
 
 **dcctl 退出后终端显示异常。** dcctl 在每次退出时（包括按 Ctrl+C 和出错时）都会恢复终端。如果终端仍处于异常状态（例如 dcctl 进程被外部终止之后），请运行 `reset`（Linux 和 macOS）或打开一个新窗口。
 
-**我需要在终端界面中运行的安装的输出。** 终端界面在单独的屏幕上绘制，dcctl 退出后该屏幕就会消失；留在终端中的只有它输出的简短摘要。安装期间，按 `l` 可查看日志面板。要保留完整输出，请使用 `--ui=plain` 运行安装并将输出重定向到文件。
+**我需要在终端界面中运行的安装的输出。** 终端界面在单独的屏幕上绘制，dcctl 退出后该屏幕就会消失；留在终端中的只有它输出的简短摘要。安装期间，如果日志面板已折叠，按 `l` 可展开。要保留完整输出，请使用 `--ui=plain` 运行安装并将输出重定向到文件。
