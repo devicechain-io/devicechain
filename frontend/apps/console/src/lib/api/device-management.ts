@@ -209,6 +209,20 @@ export async function getDevice(token: string): Promise<DeviceDetail | null> {
   return data.devicesByToken[0] ?? null;
 }
 
+const DEVICE_TOKEN_QUARANTINE = graphql(`
+  query DeviceTokenQuarantine($token: String!) {
+    deviceTokenQuarantine(token: $token) {
+      quarantined
+    }
+  }
+`);
+
+export async function isDeviceTokenAvailable(token: string): Promise<boolean> {
+  if (await getDevice(token)) return false;
+  const data = await gql('device-management', DEVICE_TOKEN_QUARANTINE, { token });
+  return data.deviceTokenQuarantine?.quarantined !== true;
+}
+
 const CREATE_DEVICE = graphql(`
   mutation CreateDevice($request: DeviceCreateRequest) {
     createDevice(request: $request) {

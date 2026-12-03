@@ -222,9 +222,9 @@ automático devuelven `TOKEN_QUARANTINED`. El plazo depende de la retención de 
 ingesta. Con la entrega MQTT estricta, la respuesta indica primero que hay mensajes pendientes.
 El plazo empieza cuando el broker confirma que se vació la cola.
 
-Un operador con `device:write` puede solicitar la reutilización anticipada con
-`overrideQuarantine: true` en `createDevice` o con
-`dcctl device recover-token <token> --device-type <type>`. La solicitud se registra en la
+Un operador con `device:write` puede consultar `deletionGeneration` en `deviceTokenQuarantine`
+y pasarlo a `createDevice` con `overrideQuarantine: true`, o ejecutar
+`dcctl device recover-token <token> --device-type <type-token> --deletion-generation <id>`. La solicitud se registra en la
 auditoría y requiere que termine el vaciado de la cola MQTT. Para dispositivos con certificado,
 consulte [la recuperación de certificados](../concepts/device-certificates.md#certificate-reset-and-recovery).
 

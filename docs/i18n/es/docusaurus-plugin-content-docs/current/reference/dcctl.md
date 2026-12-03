@@ -1398,9 +1398,11 @@ Authorize early reuse of a deleted device token
 
 Authorize early reuse of a quarantined token as an operator with device:write.
 
-With --certificate-fingerprint, authorize one verified registration for the exact
-token and SHA-256 leaf fingerprint. Connect the certificate device to claim it.
-With --device-type, create the device using the quarantine override.
+With --certificate-fingerprint and --deletion-generation, authorize one verified
+registration for this deletion and SHA-256 leaf fingerprint. Connect the device
+to claim it.
+With --device-type and --deletion-generation, create the device using the
+quarantine override.
 Both operations are audited. Strict MQTT still requires the broker drain.
 
 ```
@@ -1411,7 +1413,8 @@ dcctl device recover-token <token> [flags]
 
 ```
       --certificate-fingerprint string   SHA-256 hex fingerprint of the exact certificate to register
-      --device-type string               device type for an immediate create
+      --deletion-generation string       deletion generation returned by deviceTokenQuarantine
+      --device-type string               device type token for an immediate create
       --email string                     identity with device:write
   -h, --help                             help for recover-token
   -i, --instance string                  instance id: when --server is not given, the host (and TLS setting, unless --tls is given) the instance was declared with is used, read from its declaration on the cluster

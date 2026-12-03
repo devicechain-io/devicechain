@@ -31,7 +31,9 @@ func TestTokenReuseDrainKeepsTheDeviceCut(t *testing.T) {
 	seq, epoch, err := manager.TokenReuseMQTTBarrier(context.Background())
 	require.NoError(t, err)
 	require.NotZero(t, seq)
-	_, err = b.js.Publish(old, []byte("after barrier"))
+	_, err = b.js.Publish(old, []byte("between sweeps"))
+	require.NoError(t, err)
+	seq, epoch, err = manager.TokenReuseMQTTBarrier(context.Background())
 	require.NoError(t, err)
 	drained := func() (bool, error) {
 		return manager.TokenReuseMQTTDrained(context.Background(), guardTenant, "child", seq, epoch)
@@ -44,6 +46,11 @@ func TestTokenReuseDrainKeepsTheDeviceCut(t *testing.T) {
 	require.Len(t, messages, 3)
 	require.Equal(t, "before deletion", string(messages[1].Data))
 	require.NoError(t, messages[1].AckSync())
+	done, err = drained()
+	require.NoError(t, err)
+	require.False(t, done, "a gateway publish past the first cut is still queued")
+	require.Equal(t, "between sweeps", string(messages[2].Data))
+	require.NoError(t, messages[2].AckSync())
 	require.Eventually(t, func() bool {
 		done, err := drained()
 		return err == nil && done
@@ -57,6 +64,7 @@ func TestTokenReuseReadsLiveMaxAgeAndCountsTheSplitRetry(t *testing.T) {
 		streams.DeviceEventsCapture: time.Hour,
 		streams.InboundEvents:       3 * time.Hour,
 		streams.IntegrationUplinks:  4 * time.Hour,
+		streams.DeviceReports:       8 * time.Hour,
 	}
 	for suffix, age := range ages {
 		name := StreamName(guardInstance, suffix)
@@ -65,7 +73,7 @@ func TestTokenReuseReadsLiveMaxAgeAndCountsTheSplitRetry(t *testing.T) {
 	}
 	bound, err := manager.TokenReuseWindow(context.Background(), guardTenant)
 	require.NoError(t, err)
-	require.Equal(t, 7*time.Hour, bound)
+	require.Equal(t, 9*time.Hour, bound)
 	info, err := b.js.StreamInfo(StreamName(guardInstance, streams.InboundEvents))
 	require.NoError(t, err)
 	info.Config.MaxAge = 5 * time.Hour

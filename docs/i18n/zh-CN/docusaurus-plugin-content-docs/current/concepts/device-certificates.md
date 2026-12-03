@@ -109,9 +109,10 @@ pv-{slug}-{hash}
 
 如果设备记录已删除，使用相同证书通用名称进行自动注册也会受到
 [令牌隔离](../user-guide/devices.md#reusing-a-deleted-device-token)的限制。提前恢复时，
-请使用 `recoverDeletedCertificateToken`，或运行
-`dcctl device recover-token <token> --certificate-fingerprint <sha256>`，并提供叶证书的
-SHA-256 指纹。申请会记入审计日志，只允许一次匹配的注册，同时仍需完成严格 MQTT 队列处理和证书检查。
+请查询 `deviceTokenQuarantine(token: ...) { deletionGeneration }`，然后将返回的删除代次和叶证书的
+SHA-256 指纹传给 `recoverDeletedCertificateToken`。也可运行 `dcctl device recover-token <token>`，
+并传入 `--deletion-generation <id> --certificate-fingerprint <sha256>`。申请会记入审计日志，
+只允许一次匹配的注册，同时仍需完成严格 MQTT 队列处理和证书检查。
 
 ## 不支持的内容 {#not-supported}
 

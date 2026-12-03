@@ -112,10 +112,11 @@ device, add its new credential on the same device.
 
 If the device row was deleted, [token quarantine](../user-guide/devices.md#reusing-a-deleted-device-token)
 also applies to automatic registration with the same certificate common name. To authorize
-early recovery, use `recoverDeletedCertificateToken(deviceToken: ..., certificateFingerprint: ...)`
-with the SHA-256 fingerprint of the leaf certificate, or run
-`dcctl device recover-token <token> --certificate-fingerprint <sha256>` with the instance and
-tenant sign-in flags. This audited request permits one matching registration and keeps any
+early recovery, read `deviceTokenQuarantine(token: ...) { deletionGeneration }`. Supply that
+generation and the leaf certificate's SHA-256 fingerprint to `recoverDeletedCertificateToken`,
+or pass `--deletion-generation <id> --certificate-fingerprint <sha256>` to
+`dcctl device recover-token <token>` with the instance and tenant sign-in flags.
+This audited request permits one matching registration and keeps any
 strict MQTT drain requirement in force. The certificate must still pass the profile's
 trust and revocation checks.
 

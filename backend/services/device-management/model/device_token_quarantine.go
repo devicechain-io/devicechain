@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"math/rand/v2"
 	"strings"
 	"time"
 
@@ -19,6 +20,14 @@ import (
 )
 
 const TokenQuarantinedCode = "TOKEN_QUARANTINED"
+
+func mapTokenQuarantineError(token string, err error) error {
+	var state interface{ SQLState() string }
+	if errors.As(err, &state) && state.SQLState() == "DC001" {
+		return &TokenQuarantinedError{Token: token}
+	}
+	return err
+}
 
 type TokenQuarantinedError struct {
 	Token       string
@@ -68,6 +77,9 @@ type DeviceTokenTombstone struct {
 	AwaitingSessionEnd  bool `gorm:"not null"`
 	DrainedAt           *time.Time
 	RecoveryFingerprint string `gorm:"size:64;not null"`
+	Generation          int64
+	FirstSweepAt        *time.Time
+	SweepSafeAfter      *time.Time
 }
 
 // The delete and operator decisions carry their own audit entries.
@@ -86,12 +98,13 @@ func tokenTombstone(tx *gorm.DB, tenant, token string) *gorm.DB {
 }
 
 func (api *Api) recordDeviceTokenDeletion(tx *gorm.DB, tenant, token string, at time.Time) error {
-	if api.TokenQuarantine == nil {
+	if api.TokenQuarantine == nil || tx.Dialector.Name() == "postgres" {
 		return nil
 	}
 	row := DeviceTokenTombstone{
 		TenantId: tenant, Token: token, DeletedAt: at, StrictMQTT: api.TokenQuarantine.StrictMQTT(),
 		AwaitingSessionEnd: api.SessionKicker != nil,
+		Generation:         rand.Int64(),
 	}
 	if row.StrictMQTT {
 		// If no leader can confirm the sequence now, the tombstone remains closed.
@@ -105,30 +118,70 @@ func (api *Api) recordDeviceTokenDeletion(tx *gorm.DB, tenant, token string, at 
 	}).Create(&row).Error
 }
 
-// advanceTokenDrain runs under the same lock as create and delete. A confirmed kick closes
-// the old session's publish interval. Take a second cut to include messages accepted after
-// the delete transaction took its cut and before the broker closed that session.
-func (api *Api) advanceTokenDrain(tx *gorm.DB, row *DeviceTokenTombstone) error {
+type quarantineSessionKicker interface {
+	KickQuarantinedDevice(context.Context, string, string, int64, time.Time) error
+}
+
+const (
+	quarantineKickLifetime = 3 * time.Second
+	// Leave time for clock skew between device-management and event-sources
+	// before a responder's request deadline can be treated as elapsed.
+	quarantineClockAllowance = 5 * time.Second
+)
+
+// advanceTokenDrain runs under the per-token lock. Sweep confirmations are
+// recorded by the delete follow-up and the background pass. A create only
+// reads their progress because it can roll back when reuse is refused.
+func (api *Api) advanceTokenDrain(tx *gorm.DB, row *DeviceTokenTombstone, sweep bool) error {
 	ctx := tx.Statement.Context
 	updates := map[string]any{}
 	if row.AwaitingSessionEnd {
-		var pending int64
-		if err := tx.Model(&PendingSessionKick{}).
-			Where("tenant_id = ? AND device_token = ? AND origin = ?", row.TenantId, row.Token, kickOriginDeviceDeleted).
-			Count(&pending).Error; err != nil {
-			return err
+		if !row.StrictMQTT && api.TokenQuarantine.StrictMQTT() {
+			row.StrictMQTT = true
+			updates["strict_mqtt"] = true
 		}
-		if pending > 0 {
-			return nil
+		if api.SessionKicker != nil {
+			now := api.deletionNow()
+			switch {
+			case row.SweepSafeAfter != nil:
+				if now.Before(*row.SweepSafeAfter) {
+					return nil
+				}
+			case !sweep || (row.FirstSweepAt != nil && now.Before(row.FirstSweepAt.Add(api.revocationResweepAfter()))):
+				return nil
+			default:
+				kicker, ok := api.SessionKicker.(quarantineSessionKicker)
+				if !ok {
+					return nil
+				}
+				expiry := now.Add(quarantineKickLifetime)
+				if err := kicker.KickQuarantinedDevice(ctx, row.TenantId, row.Token, row.Generation, expiry); err != nil {
+					return nil
+				}
+				if row.FirstSweepAt == nil {
+					at := api.deletionNow()
+					row.FirstSweepAt, updates["first_sweep_at"] = &at, at
+				} else {
+					updates["sweep_safe_after"] = expiry.Add(quarantineClockAllowance)
+				}
+				return tokenTombstone(tx.Model(&DeviceTokenTombstone{}), row.TenantId, row.Token).
+					Where("generation = ?", row.Generation).UpdateColumns(updates).Error
+			}
 		}
 	}
-	if row.StrictMQTT && (row.AwaitingSessionEnd || row.BarrierSequence == nil) {
+	if row.StrictMQTT && row.DrainedAt == nil {
 		cut, err := api.TokenQuarantine.CaptureBarrier(ctx)
-		if err != nil || (row.BarrierEpoch != nil && (!cut.Epoch.Equal(*row.BarrierEpoch) || cut.Sequence < *row.BarrierSequence)) {
+		if err != nil || (row.BarrierEpoch != nil && (cut.Epoch.Before(*row.BarrierEpoch) ||
+			(cut.Epoch.Equal(*row.BarrierEpoch) && row.BarrierSequence != nil && cut.Sequence < *row.BarrierSequence))) {
 			return nil
 		}
-		row.BarrierSequence, row.BarrierEpoch = &cut.Sequence, &cut.Epoch
-		updates["barrier_sequence"], updates["barrier_epoch"] = cut.Sequence, cut.Epoch
+		// A settled replacement stream has discarded the retired epoch. Establish
+		// a cut in the replacement and start the downstream window when it drains.
+		// Within a single epoch the cut stays fixed after the session sweep.
+		if row.AwaitingSessionEnd || row.BarrierSequence == nil || row.BarrierEpoch == nil || cut.Epoch.After(*row.BarrierEpoch) {
+			row.BarrierSequence, row.BarrierEpoch = &cut.Sequence, &cut.Epoch
+			updates["barrier_sequence"], updates["barrier_epoch"] = cut.Sequence, cut.Epoch
+		}
 	}
 	if row.AwaitingSessionEnd {
 		row.AwaitingSessionEnd = false
@@ -149,7 +202,37 @@ func (api *Api) advanceTokenDrain(tx *gorm.DB, row *DeviceTokenTombstone) error 
 	if len(updates) == 0 {
 		return nil
 	}
-	return tokenTombstone(tx.Model(&DeviceTokenTombstone{}), row.TenantId, row.Token).UpdateColumns(updates).Error
+	return tokenTombstone(tx.Model(&DeviceTokenTombstone{}), row.TenantId, row.Token).
+		Where("generation = ?", row.Generation).UpdateColumns(updates).Error
+}
+
+func (api *Api) confirmFirstTokenSweep(ctx context.Context, tenant, token string) error {
+	ctx, cancel := context.WithTimeout(core.WithTenant(ctx, tenant), quarantineKickLifetime)
+	defer cancel()
+	err := api.RDB.DB(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := lockDeviceToken(tx, tenant, token); err != nil {
+			return err
+		}
+		var row DeviceTokenTombstone
+		err := tokenTombstone(tx, tenant, token).Take(&row).Error
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil
+		}
+		if err != nil || row.FirstSweepAt != nil || !row.AwaitingSessionEnd {
+			return err
+		}
+		if err := api.advanceTokenDrain(tx, &row, true); err != nil {
+			return err
+		}
+		if row.FirstSweepAt == nil {
+			return ErrSessionsNotEnded
+		}
+		return nil
+	})
+	if err != nil && !errors.Is(err, ErrSessionsNotEnded) {
+		return fmt.Errorf("%w: %v", ErrSessionsNotEnded, err)
+	}
+	return err
 }
 
 // tokenReuseRefusal is also the pruning predicate. No retention evidence means no expiry.
@@ -176,7 +259,7 @@ func (api *Api) tokenReuseRefusal(ctx context.Context, row *DeviceTokenTombstone
 
 // checkDeviceTokenOnTx is called before each device insert. Batch creates acquire all keys
 // in a fixed order first, then call this under the same transaction.
-func (api *Api) checkDeviceTokenOnTx(tx *gorm.DB, tenant, token string, override bool, fingerprint string) error {
+func (api *Api) checkDeviceTokenOnTx(tx *gorm.DB, tenant, token string, recoveryGeneration int64, fingerprint string) error {
 	if api.TokenQuarantine == nil {
 		return nil
 	}
@@ -193,30 +276,46 @@ func (api *Api) checkDeviceTokenOnTx(tx *gorm.DB, tenant, token string, override
 	var row DeviceTokenTombstone
 	err := tokenTombstone(tx, tenant, token).Take(&row).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
+		if recoveryGeneration != 0 {
+			return &InvalidArgumentError{Msg: "the device token's deletion generation has changed"}
+		}
 		return nil
 	}
 	if err != nil {
 		return err
 	}
-	if err := api.advanceTokenDrain(tx, &row); err != nil {
+	if recoveryGeneration != 0 && row.Generation != recoveryGeneration {
+		return &InvalidArgumentError{Msg: "the device token's deletion generation has changed"}
+	}
+	if err := api.advanceTokenDrain(tx, &row, false); err != nil {
 		return err
 	}
 	refusal := api.tokenReuseRefusal(tx.Statement.Context, &row)
-	if refusal == nil {
-		return nil
+	if refusal == nil && recoveryGeneration == 0 {
+		return tokenTombstone(tx, tenant, token).Where("generation = ?", row.Generation).Delete(&DeviceTokenTombstone{}).Error
 	}
-	if refusal.Draining {
+	if refusal != nil && refusal.Draining {
 		return refusal
 	}
 	switch {
-	case override:
-		return recordTokenRecovery(tx, tenant, token, "device.token-quarantine-override")
+	case recoveryGeneration != 0:
+		if err := recordTokenRecovery(tx, tenant, token, "device.token-quarantine-override"); err != nil {
+			return err
+		}
 	case fingerprint != "" && row.RecoveryFingerprint == fingerprint:
-		return tokenTombstone(tx.Model(&DeviceTokenTombstone{}), tenant, token).
-			UpdateColumn("recovery_fingerprint", "").Error
+		if err := tokenTombstone(tx.Model(&DeviceTokenTombstone{}), tenant, token).
+			UpdateColumn("recovery_fingerprint", "").Error; err != nil {
+			return err
+		}
 	default:
 		return refusal
 	}
+	if tx.Dialector.Name() == "postgres" {
+		return tokenTombstone(tx.Model(&DeviceTokenTombstone{}), tenant, token).
+			Where("generation = ?", row.Generation).
+			UpdateColumn("recovery_xid", gorm.Expr("pg_current_xact_id()::text")).Error
+	}
+	return nil
 }
 
 func recordTokenRecovery(tx *gorm.DB, tenant, label, action string) error {
@@ -233,7 +332,7 @@ func recordTokenRecovery(tx *gorm.DB, tenant, label, action string) error {
 
 // RecoverDeletedCertificateToken permits a single verified JIT registration of the exact
 // token and fingerprint once the MQTT drain barrier has passed.
-func (api *Api) RecoverDeletedCertificateToken(ctx context.Context, token, fingerprint string) (bool, error) {
+func (api *Api) RecoverDeletedCertificateToken(ctx context.Context, token, fingerprint string, generation int64) (bool, error) {
 	if err := auth.Authorize(ctx, auth.DeviceWrite); err != nil {
 		return false, err
 	}
@@ -253,13 +352,38 @@ func (api *Api) RecoverDeletedCertificateToken(ctx context.Context, token, finge
 		if err := tokenTombstone(tx, tenant, token).Take(&row).Error; err != nil {
 			return err
 		}
+		if row.Generation != generation {
+			return &InvalidArgumentError{Msg: "the device token's deletion generation has changed"}
+		}
 		if err := tokenTombstone(tx.Model(&DeviceTokenTombstone{}), tenant, token).
+			Where("generation = ?", generation).
 			UpdateColumn("recovery_fingerprint", fingerprint).Error; err != nil {
 			return err
 		}
 		return recordTokenRecovery(tx, tenant, token+" "+fingerprint, "device.token-certificate-recovery")
 	})
 	return err == nil, err
+}
+
+// DeviceTokenQuarantine reports the generation an operator can name in a
+// recovery request and whether ordinary creation would still be refused.
+func (api *Api) DeviceTokenQuarantine(ctx context.Context, token string) (*DeviceTokenTombstone, bool, error) {
+	if api.TokenQuarantine == nil {
+		return nil, false, nil
+	}
+	tenant, err := ctxTenant(ctx)
+	if err != nil {
+		return nil, false, err
+	}
+	var row DeviceTokenTombstone
+	err = tokenTombstone(api.RDB.DB(ctx), tenant, token).Take(&row).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, false, nil
+	}
+	if err != nil {
+		return nil, false, err
+	}
+	return &row, api.tokenReuseRefusal(ctx, &row) != nil, nil
 }
 
 // PruneDeviceTokenTombstones advances broker confirmations and removes expired rows under
@@ -293,13 +417,14 @@ func (api *Api) PruneDeviceTokenTombstones(ctx context.Context) error {
 				}
 				return err
 			}
-			if err := api.advanceTokenDrain(tx, &row); err != nil {
+			if err := api.advanceTokenDrain(tx, &row, true); err != nil {
 				return err
 			}
 			if api.tokenReuseRefusal(ctx, &row) != nil {
 				return nil
 			}
-			return tokenTombstone(tx, key.TenantId, key.Token).Delete(&DeviceTokenTombstone{}).Error
+			return tokenTombstone(tx, key.TenantId, key.Token).Where("generation = ?", row.Generation).
+				Delete(&DeviceTokenTombstone{}).Error
 		})
 		failures = errors.Join(failures, err)
 		api.tokenPruneTenant, api.tokenPruneToken = key.TenantId, key.Token

@@ -129,8 +129,9 @@ DeviceChain 如何判断设备是否在线，参见[设备在线状态](/concept
 `TOKEN_QUARANTINED`。可用时间取决于摄取流的实时保留设置。启用严格 MQTT 交付时，响应会先提示等待
 排队消息处理完毕。消息代理确认队列清空后，保留期开始计算。
 
-拥有 `device:write` 权限的操作员可以在 `createDevice` 中设置 `overrideQuarantine: true`，也可以
-运行 `dcctl device recover-token <token> --device-type <type>` 来申请提前重用。操作会记入审计日志，
+拥有 `device:write` 权限的操作员可以查询 `deviceTokenQuarantine`，将其返回的 `deletionGeneration`
+与 `overrideQuarantine: true` 一起传给 `createDevice`，也可以运行
+`dcctl device recover-token <token> --device-type <type-token> --deletion-generation <id>`。操作会记入审计日志，
 并且仍需要先完成 MQTT 队列处理。对于证书设备，请参阅[证书恢复](../concepts/device-certificates.md#certificate-reset-and-recovery)。
 
 ### 限制 {#deleting-a-device-limits}

@@ -123,8 +123,8 @@ func (api *Api) resetDeviceProvisioningOnce(ctx context.Context, deviceToken str
 			return err
 		}
 		if len(issued) == 0 {
-			if certificatesOnly && !lockedDevice.CertificateResetAt.Valid {
-				return tx.Model(&lockedDevice).UpdateColumn("certificate_reset_at", api.deletionNow()).Error
+			if certificatesOnly {
+				return markDeviceCertificateReset(tx, &lockedDevice, api.deletionNow())
 			}
 			return nil
 		}
@@ -141,7 +141,7 @@ func (api *Api) resetDeviceProvisioningOnce(ctx context.Context, deviceToken str
 		}
 		removed = len(gone)
 		if certificatesOnly {
-			if err := tx.Model(&lockedDevice).UpdateColumn("certificate_reset_at", api.deletionNow()).Error; err != nil {
+			if err := markDeviceCertificateReset(tx, &lockedDevice, api.deletionNow()); err != nil {
 				return err
 			}
 		}

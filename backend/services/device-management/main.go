@@ -435,6 +435,7 @@ func newInboundEventsProcessor() *processor.InboundEventsProcessor {
 		processor.WithStoreHold(newStoreHold("inbound-event-resolution")),
 		processor.WithPlacementCheck(resolvedPlacementCheck),
 		processor.WithSecretTransit(SecretTransit),
+		processor.WithGatewayGenerationCheck(Api.GatewayEventInDeviceGeneration),
 		processor.WithGatewayNotices(messaging.NewGatewayNoticePublisher(
 			func() *nats.Conn { return NatsManager.Conn() }, Microservice.InstanceId)),
 	}
@@ -577,6 +578,11 @@ type natsSessionKicker struct {
 
 func (k natsSessionKicker) KickDeviceSessions(ctx context.Context, tenant, reason string, deviceTokens []string) error {
 	return messaging.NewSessionKickRequester(k.nmgr.Conn(), k.instanceId).KickDeviceSessions(ctx, tenant, reason, deviceTokens)
+}
+
+func (k natsSessionKicker) KickQuarantinedDevice(ctx context.Context, tenant, token string, generation int64, expiresAt time.Time) error {
+	return messaging.NewSessionKickRequester(k.nmgr.Conn(), k.instanceId).
+		KickQuarantinedDevice(ctx, tenant, token, generation, expiresAt)
 }
 
 // createPublishWriters builds the resolved and failed events writers, each with the

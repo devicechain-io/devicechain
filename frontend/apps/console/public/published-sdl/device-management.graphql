@@ -7009,12 +7009,21 @@ type ControlAdmissionEntry {
     claimToken: String
 }
 
+type DeviceTokenQuarantine {
+    """The deletion generation to supply when authorizing certificate recovery."""
+    deletionGeneration: ID!
+    """Whether ordinary creation is currently refused for this token."""
+    quarantined: Boolean!
+}
+
 """
 The reads of the tenant data plane: devices, device types and profiles, the relationship graph,
 alarms, entity groups, geofences and the rest of device management. A field's description names the
 authority it needs.
 """
 type Query {
+    """The token's current deletion generation and quarantine state. Requires device:write."""
+    deviceTokenQuarantine(token: String!): DeviceTokenQuarantine
     """Preview. One control claim by token, live or not. Null when no claim the caller can see has that token. A claim records and refuses nothing in this release (enforced: false). Requires control:hold; a member with limited access reads the claims in its scope."""
     controlClaim(
         """Preview. The token of the claim."""
@@ -9046,13 +9055,15 @@ type Mutation {
         request: DeviceCreateRequest
         """Allows early reuse after the broker drain, when a token is still in quarantine. Audited and requires device:write."""
         overrideQuarantine: Boolean
+        """The deletion generation to override. Required with overrideQuarantine."""
+        deletionGeneration: ID
     ): Device!
 
     """
     Authorizes one early re-registration for the exact deleted token and certificate.
     Requires device:write. The broker drain must still finish before registration.
     """
-    recoverDeletedCertificateToken(deviceToken: String!, certificateFingerprint: String!): Boolean!
+    recoverDeletedCertificateToken(deviceToken: String!, certificateFingerprint: String!, deletionGeneration: ID!): Boolean!
 
     """Removes certificate pins and ends sessions while keeping the device row. Requires device:write."""
     resetDeviceCertificates(deviceToken: String!): Int!

@@ -28,21 +28,9 @@ func NewDeviceTokenTombstonesSchema() *gormigrate.Migration {
 	return &gormigrate.Migration{
 		ID: "20270112160016",
 		Migrate: func(tx *gorm.DB) error {
-			if tx.Dialector.Name() == "postgres" {
-				if err := tx.Exec(`ALTER TABLE "device-management".devices
-					ADD COLUMN IF NOT EXISTS certificate_reset_at timestamptz`).Error; err != nil {
-					return err
-				}
-			}
 			return tx.AutoMigrate(&deviceTokenTombstone{})
 		},
 		Rollback: func(tx *gorm.DB) error {
-			if tx.Dialector.Name() == "postgres" {
-				if err := tx.Exec(`ALTER TABLE "device-management".devices
-					DROP COLUMN IF EXISTS certificate_reset_at`).Error; err != nil {
-					return err
-				}
-			}
 			return dropTables(tx, []string{"device_token_tombstones"})
 		},
 	}

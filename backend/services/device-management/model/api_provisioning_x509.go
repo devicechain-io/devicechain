@@ -191,7 +191,7 @@ func lockCertificateProfile(tx *gorm.DB, profile *ProvisioningProfile, request *
 // A different certificate can take over the existing row after an operator resets
 // its certificate pins. Generic provisioning reset keeps its existing refusal.
 func decideKnownDeviceByCertificate(tx *gorm.DB, profile *ProvisioningProfile, device *Device,
-	request *ProvisionRequest, live []DeviceCredential, foreign bool) (*provisionDone, error) {
+	request *ProvisionRequest, live []DeviceCredential, foreign, reset bool) (*provisionDone, error) {
 	pin := x509trust.Fingerprint(request.Certificate.Leaf)
 	for _, c := range live {
 		if CredentialType(c.CredentialType) == CredentialX509Certificate && c.CredentialId == pin {
@@ -204,13 +204,13 @@ func decideKnownDeviceByCertificate(tx *gorm.DB, profile *ProvisioningProfile, d
 	if err := checkProfileCapacity(tx, profile); err != nil {
 		return nil, err
 	}
-	if !device.CertificateResetAt.Valid {
+	if !reset {
 		return nil, ErrProvisioningUnavailable
 	}
 	if err := insertCertificateCredential(tx, profile, device, request); err != nil {
 		return nil, err
 	}
-	if err := tx.Model(device).UpdateColumn("certificate_reset_at", nil).Error; err != nil {
+	if err := deviceCertificateResetOnTx(tx, device).Delete(&DeviceCertificateReset{}).Error; err != nil {
 		return nil, err
 	}
 	return &provisionDone{outcome: ProvisionAdopted, device: device}, nil

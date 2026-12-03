@@ -205,8 +205,9 @@ the ingest streams. With strict MQTT delivery, the response first says “waitin
 messages to drain.” The retention window starts after the broker confirms the drain.
 
 Use a different token for an immediate create. If you intend to reuse this exact token early,
-an operator with `device:write` can set `overrideQuarantine: true` on `createDevice`, or run
-`dcctl device recover-token <token> --device-type <type>` with the instance and tenant sign-in
+an operator with `device:write` can read `deletionGeneration` from `deviceTokenQuarantine`
+and pass it with `overrideQuarantine: true` to `createDevice`. With dcctl, run
+`dcctl device recover-token <token> --device-type <type-token> --deletion-generation <id>` with the instance and tenant sign-in
 flags. The override is audited and still requires any MQTT drain to finish. For a deleted
 certificate device, see [certificate recovery](../concepts/device-certificates.md#certificate-reset-and-recovery).
 

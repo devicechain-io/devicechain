@@ -120,6 +120,12 @@ func seedTenant(t *testing.T, db *gorm.DB, tenant string, base int) {
 	mustExec(t, db, `INSERT INTO "device-management".device_token_tombstones
 	               (tenant_id, token, deleted_at, strict_mqtt, awaiting_session_end, recovery_fingerprint)
 	             VALUES (?, 'shared-token', now(), false, false, '')`, tenant)
+	mustExec(t, db, `INSERT INTO "device-management".device_token_incarnations
+	               (tenant_id, token, generation)
+	             VALUES (?, 'shared-token', 1)`, tenant)
+	mustExec(t, db, `INSERT INTO "device-management".device_certificate_resets
+	               (tenant_id, device_id, requested_at)
+	             VALUES (?, ?, now())`, tenant, base+3)
 	mustExec(t, db, `INSERT INTO "device-management".device_credentials
 	               (id, tenant_id, token, device_id, credential_type, credential_id)
 	             VALUES (?, ?, ?, ?, 'token', ?)`,

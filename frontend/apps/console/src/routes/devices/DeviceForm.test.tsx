@@ -30,6 +30,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const { gqlMock } = vi.hoisted(() => ({ gqlMock: vi.fn() }));
 
+vi.mock('@/auth/AuthProvider', () => ({
+  useAuth: () => ({ isAuthenticated: true, isIdentityAuthenticated: false }),
+}));
+
 vi.mock('@devicechain/client', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@devicechain/client')>();
   return { ...actual, gql: (...args: unknown[]) => gqlMock(...args) };
@@ -110,6 +114,20 @@ async function saveEdit(entity: Device): Promise<Write> {
   await waitFor(() => expect(writes()).toHaveLength(1));
   return writes()[0];
 }
+
+it('marks a quarantined create token unavailable before submit', async () => {
+  const answer = gqlMock.getMockImplementation()!;
+  gqlMock.mockImplementation((...args: unknown[]) => {
+    if (args[0] === 'device-management' && (args[2] as { token?: string })?.token === 'retired-meter') {
+      return Promise.resolve({ deviceTokenQuarantine: { quarantined: true } });
+    }
+    return answer(...args);
+  });
+  render(<DeviceForm onDone={vi.fn()} />);
+  const token = screen.getByLabelText('Token');
+  fireEvent.change(token, { target: { value: 'retired-meter' } });
+  await waitFor(() => expect(token.getAttribute('aria-invalid')).toBe('true'));
+});
 
 // Exactly what the form edits, and nothing else. Keyed by name rather than counted,
 // so a field that starts being sent is named in the failure.

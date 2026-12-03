@@ -111,9 +111,10 @@ certificado se fijó manualmente, agregue la nueva credencial al mismo dispositi
 
 Si se eliminó el registro, la [cuarentena del token](../user-guide/devices.md#reusing-a-deleted-device-token)
 también se aplica al registro automático con el mismo nombre común. Para autorizar una
-recuperación anticipada, use `recoverDeletedCertificateToken` o
-`dcctl device recover-token <token> --certificate-fingerprint <sha256>` con la huella SHA-256
-del certificado final. La solicitud auditada permite un registro coincidente y sigue
+recuperación anticipada, consulte `deviceTokenQuarantine(token: ...) { deletionGeneration }`.
+Indique ese identificador y la huella SHA-256 del certificado final en
+`recoverDeletedCertificateToken`, o ejecute `dcctl device recover-token <token>` con
+`--deletion-generation <id> --certificate-fingerprint <sha256>`. La solicitud auditada permite un registro coincidente y sigue
 exigiendo el vaciado de la cola MQTT estricta y las comprobaciones del certificado.
 
 ## Lo que no se admite {#not-supported}

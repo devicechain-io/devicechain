@@ -219,3 +219,14 @@ func TestDeviceRegisterRefusesARedirect(t *testing.T) {
 	assert.EqualValues(t, 1, from.requests.Load())
 	assert.Zero(t, target.requests.Load(), "the secret was re-sent to the redirect target")
 }
+
+func TestDeviceRecoverTokenRejectsEmptyModeValues(t *testing.T) {
+	for _, flag := range []string{"device-type", "certificate-fingerprint"} {
+		t.Run(flag, func(t *testing.T) {
+			cmd := newDeviceRecoverTokenCmd()
+			cmd.SetArgs([]string{"deleted", "--tenant=acme", "--email=admin@example.test", "--password=test", "--" + flag + "="})
+			require.ErrorContains(t, cmd.Execute(), "--"+flag+" must not be empty")
+		})
+	}
+	require.Contains(t, newDeviceRecoverTokenCmd().Flags().Lookup("device-type").Usage, "device type token")
+}

@@ -1,0 +1,296 @@
+// Copyright The DeviceChain Authors
+// SPDX-License-Identifier: Apache-2.0
+
+//go:build integration
+
+package model
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/devicechain-io/dc-device-management/schema"
+	"github.com/devicechain-io/dc-microservice/auth"
+	"github.com/devicechain-io/dc-microservice/conflict"
+	"github.com/devicechain-io/dc-microservice/rdb"
+	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
+)
+
+func TestTokenQuarantinePreservesAWarmPostgresSelectStar(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	instance := fmt.Sprintf("dcquarantine%d", time.Now().UnixNano())
+	prefix := len(schema.Migrations) - 1
+	for prefix > 0 && schema.Migrations[prefix-1].ID >= schema.NewDeviceTokenTombstonesSchema().ID {
+		prefix--
+	}
+	before := postgresRdbManagerWithMigrations(t, instance, schema.Migrations[:prefix])
+	pool, err := before.Database.DB()
+	require.NoError(t, err)
+	conn, err := pool.Conn(ctx)
+	require.NoError(t, err)
+	defer conn.Close()
+	const statement = "device_columns"
+	_, err = conn.ExecContext(ctx, `PREPARE `+statement+` AS SELECT * FROM "device-management".devices WHERE id = 1`)
+	require.NoError(t, err)
+	columns := func() []string {
+		rows, err := conn.QueryContext(ctx, "EXECUTE "+statement)
+		require.NoError(t, err)
+		defer rows.Close()
+		names, err := rows.Columns()
+		require.NoError(t, err)
+		return names
+	}
+	beforeColumns := columns()
+	postgresRdbManagerWithMigrations(t, instance, schema.Migrations)
+	require.Equal(t, beforeColumns, columns())
+}
+
+func TestTokenQuarantinePostgresRecoveryGenerationAndAuditAreAtomic(t *testing.T) {
+	f := newPgFixture(t)
+	f.api.SessionKicker = nil
+	f.api.TokenQuarantine = &quarantineTestBroker{window: time.Hour}
+	ctx := operatorWithDeviceAuthority(f.ctx, auth.DeviceWrite)
+	request := &DeviceCreateRequest{Token: "meter", DeviceTypeToken: "dt-a"}
+	first, err := f.api.CreateDevice(ctx, request)
+	require.NoError(t, err)
+	retire := func() *DeviceTokenTombstone {
+		t.Helper()
+		deleted, err := f.api.DeleteDevice(ctx, request.Token)
+		require.NoError(t, err)
+		require.True(t, deleted)
+		f.api.tokenPruneTenant = f.tenant
+		require.NoError(t, f.api.PruneDeviceTokenTombstones(ctx))
+		row, blocked, err := f.api.DeviceTokenQuarantine(ctx, request.Token)
+		require.NoError(t, err)
+		require.True(t, blocked)
+		require.NotNil(t, row)
+		return row
+	}
+	old := retire()
+	plainInsert := func() error {
+		return f.mgr.Database.WithContext(ctx).Exec(`INSERT INTO "device-management".devices
+			(tenant_id, token, device_type_id) VALUES (?, ?, ?)`, f.tenant, first.Token, first.DeviceTypeId).Error
+	}
+	var state interface{ SQLState() string }
+	require.ErrorAs(t, plainInsert(), &state)
+	require.Equal(t, "DC001", state.SQLState())
+
+	replacement, err := f.api.CreateDeviceWithTokenOverride(ctx, request, old.Generation)
+	require.NoError(t, err)
+	require.NotEqual(t, first.ID, replacement.ID)
+	row := retire()
+	require.NotEqual(t, old.Generation, row.Generation)
+
+	fingerprint := strings.Repeat("a", 64)
+	_, err = f.api.RecoverDeletedCertificateToken(ctx, request.Token, fingerprint, old.Generation)
+	require.ErrorContains(t, err, "deletion generation has changed")
+	const callback = "test:refuse-quarantine-audit"
+	failedAudit := errors.New("test audit insert failed")
+	require.NoError(t, f.mgr.Database.Callback().Create().Before("gorm:create").Register(callback, func(tx *gorm.DB) {
+		if entry, ok := tx.Statement.Dest.(*rdb.AuditEvent); ok && strings.HasPrefix(entry.Operation, "device.token-") {
+			tx.AddError(failedAudit)
+		}
+	}))
+	t.Cleanup(func() { _ = f.mgr.Database.Callback().Create().Remove(callback) })
+	_, err = f.api.CreateDeviceWithTokenOverride(ctx, request, row.Generation)
+	require.ErrorIs(t, err, failedAudit)
+	require.Zero(t, f.count(&Device{}))
+	_, err = f.api.RecoverDeletedCertificateToken(ctx, request.Token, fingerprint, row.Generation)
+	require.ErrorIs(t, err, failedAudit)
+	got, _, err := f.api.DeviceTokenQuarantine(ctx, request.Token)
+	require.NoError(t, err)
+	require.Equal(t, row.Generation, got.Generation)
+	require.Empty(t, got.RecoveryFingerprint)
+	require.ErrorAs(t, plainInsert(), &state)
+	require.Equal(t, "DC001", state.SQLState())
+}
+
+type pgQuarantineRetentionHold struct {
+	quarantineTestBroker
+	tenant  string
+	reached chan struct{}
+	release chan struct{}
+}
+
+func (b *pgQuarantineRetentionHold) DownstreamWindow(ctx context.Context, tenant string) (time.Duration, error) {
+	if tenant != b.tenant {
+		return b.window, nil
+	}
+	close(b.reached)
+	select {
+	case <-b.release:
+		return b.window, nil
+	case <-ctx.Done():
+		return 0, ctx.Err()
+	}
+}
+
+func TestTokenQuarantinePostgresRecoverySerializesWithPrune(t *testing.T) {
+	f := newPgFixture(t)
+	broker := &quarantineTestBroker{window: time.Hour}
+	f.api.TokenQuarantine, f.api.SessionKicker = broker, nil
+	other := NewApi(newPostgresRdbManager(t))
+	other.TokenQuarantine = broker
+	ctx := operatorWithDeviceAuthority(f.ctx, auth.DeviceWrite)
+	request := &DeviceCreateRequest{Token: "prune-meter", DeviceTypeToken: "dt-a"}
+	_, err := f.api.CreateDevice(ctx, request)
+	require.NoError(t, err)
+	removed, err := f.api.DeleteDevice(ctx, request.Token)
+	require.NoError(t, err)
+	require.True(t, removed)
+	row, _, err := other.DeviceTokenQuarantine(ctx, request.Token)
+	require.NoError(t, err)
+	require.NotNil(t, row)
+
+	hold := &pgQuarantineRetentionHold{
+		quarantineTestBroker: *broker, tenant: f.tenant, reached: make(chan struct{}), release: make(chan struct{}),
+	}
+	f.api.TokenQuarantine = hold
+	f.api.tokenPruneTenant = f.tenant
+	var released sync.Once
+	unblock := func() { released.Do(func() { close(hold.release) }) }
+	defer unblock()
+	pruned, recovered := make(chan error, 1), make(chan error, 1)
+	go func() { pruned <- f.api.PruneDeviceTokenTombstones(ctx) }()
+	awaitSignal(t, hold.reached, "pruner to hold the token lock")
+	go func() {
+		_, err := other.CreateDeviceWithTokenOverride(ctx, request, row.Generation)
+		recovered <- err
+	}()
+	waitForBlockedBackend(t, f.mgr.Database)
+	unblock()
+	require.NoError(t, <-pruned)
+	require.NoError(t, <-recovered)
+	require.EqualValues(t, 1, f.count(&Device{}))
+}
+
+func TestTokenQuarantineRejectsOldPostgresWriters(t *testing.T) {
+	for _, deletion := range []struct {
+		name      string
+		statement string
+	}{
+		{"hard delete", `DELETE FROM "device-management".devices WHERE tenant_id = ? AND id = ?`},
+		{"soft delete", `UPDATE "device-management".devices SET deleted_at = clock_timestamp() WHERE tenant_id = ? AND id = ?`},
+	} {
+		t.Run(deletion.name, func(t *testing.T) {
+			f := newPgFixture(t)
+			request := &DeviceCreateRequest{Token: "meter", DeviceTypeToken: "dt-a"}
+			first, err := f.api.CreateDevice(f.ctx, request)
+			require.NoError(t, err)
+			db := f.mgr.Database.WithContext(f.ctx)
+			result := db.Exec(deletion.statement, f.tenant, first.ID)
+			require.NoError(t, result.Error)
+			require.EqualValues(t, 1, result.RowsAffected)
+
+			err = db.Exec(`INSERT INTO "device-management".devices (tenant_id, token, device_type_id)
+				VALUES (?, ?, ?)`, f.tenant, first.Token, first.DeviceTypeId).Error
+			var state interface{ SQLState() string }
+			require.ErrorAs(t, err, &state)
+			require.Equal(t, "DC001", state.SQLState())
+
+			if deletion.name == "soft delete" {
+				err = db.Exec(`UPDATE "device-management".devices SET deleted_at = NULL WHERE tenant_id = ? AND id = ?`,
+					f.tenant, first.ID).Error
+				require.ErrorAs(t, err, &state)
+				require.Equal(t, "DC001", state.SQLState())
+			}
+
+			_, err = f.api.CreateDevice(f.ctx, request)
+			var refused *TokenQuarantinedError
+			require.ErrorAs(t, err, &refused)
+			require.Equal(t, first.Token, refused.Token)
+
+			f.api.TokenQuarantine = &quarantineTestBroker{}
+			_, err = f.api.CreateDevice(f.ctx, request)
+			require.ErrorAs(t, err, &refused)
+			require.Equal(t, first.Token, refused.Token)
+		})
+	}
+}
+
+func TestTokenQuarantineRejectsAnOldPostgresSnapshot(t *testing.T) {
+	f := newPgFixture(t)
+	request := &DeviceCreateRequest{Token: "snapshot-meter", DeviceTypeToken: "dt-a"}
+	device, err := f.api.CreateDevice(f.ctx, request)
+	require.NoError(t, err)
+	pool, err := f.mgr.Database.DB()
+	require.NoError(t, err)
+	old, err := pool.BeginTx(f.ctx, &sql.TxOptions{Isolation: sql.LevelRepeatableRead})
+	require.NoError(t, err)
+	defer old.Rollback()
+	var id uint
+	require.NoError(t, old.QueryRowContext(f.ctx, `SELECT id FROM "device-management".devices
+		WHERE tenant_id = $1 AND token = $2`, f.tenant, request.Token).Scan(&id))
+	require.Equal(t, device.ID, id)
+	require.NoError(t, f.mgr.Database.WithContext(f.ctx).Exec(`DELETE FROM "device-management".devices
+		WHERE tenant_id = ? AND id = ?`, f.tenant, id).Error)
+	_, err = old.ExecContext(f.ctx, `INSERT INTO "device-management".devices (tenant_id, token, device_type_id)
+		VALUES ($1, $2, $3)`, f.tenant, request.Token, device.DeviceTypeId)
+	var state interface{ SQLState() string }
+	require.ErrorAs(t, err, &state)
+	require.Equal(t, "40001", state.SQLState())
+}
+
+func TestBulkCreatePostgresSerializesReversedUniqueKeys(t *testing.T) {
+	for _, field := range []string{"external ID", "alias"} {
+		t.Run(field, func(t *testing.T) {
+			f := newPgFixture(t)
+			other := NewApi(newPostgresRdbManager(t))
+			type firstBatchKey struct{}
+			reached, release := make(chan struct{}), make(chan struct{})
+			var pause, resume sync.Once
+			unblock := func() { resume.Do(func() { close(release) }) }
+			defer unblock()
+			const callback = "test:hold-first-bulk-unique-key"
+			require.NoError(t, f.mgr.Database.Callback().Create().After("gorm:create").Register(callback, func(db *gorm.DB) {
+				if db.Error != nil || db.Statement.Context.Value(firstBatchKey{}) != true {
+					return
+				}
+				_, device := db.Statement.Dest.(*Device)
+				_, alias := db.Statement.Dest.(*DeviceAlias)
+				if (field == "external ID" && device) || (field == "alias" && alias) {
+					pause.Do(func() { close(reached); <-release })
+				}
+			}))
+			t.Cleanup(func() { _ = f.mgr.Database.Callback().Create().Remove(callback) })
+			batch := func(prefix string, values ...string) []*DeviceCreateRequest {
+				var requests []*DeviceCreateRequest
+				for i, value := range values {
+					row := &DeviceCreateRequest{Token: fmt.Sprintf("%s-%d", prefix, i), DeviceTypeToken: "dt-a"}
+					if field == "external ID" {
+						row.ExternalId = &value
+					} else {
+						row.Aliases = &[]DeviceAliasInput{{Scheme: "custom.reader", Value: value}}
+					}
+					requests = append(requests, row)
+				}
+				return requests
+			}
+			ctx, cancel := context.WithTimeout(f.ctx, 45*time.Second)
+			defer cancel()
+			first, second := make(chan error, 1), make(chan error, 1)
+			go func() {
+				_, err := f.api.CreateDevices(context.WithValue(ctx, firstBatchKey{}, true), batch("first", "a", "z"))
+				first <- err
+			}()
+			awaitSignal(t, reached, "the first unique key to be claimed")
+			go func() {
+				_, err := other.CreateDevices(ctx, batch("second", "z", "a"))
+				second <- err
+			}()
+			waitForBlockedBackend(t, f.mgr.Database)
+			unblock()
+			require.NoError(t, <-first)
+			secondErr := <-second
+			require.True(t, conflict.Is(secondErr), "expected a unique-key conflict, got %v", secondErr)
+		})
+	}
+}

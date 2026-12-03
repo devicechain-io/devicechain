@@ -49,6 +49,8 @@ type GatewayNoticer interface {
 	Notice(tenant, gateway string, n messaging.GatewayNotice) error
 }
 
+type gatewayGenerationCheck func(context.Context, *model.Device, time.Time) (bool, error)
+
 // resolveGatewayChild resolves an event a gateway published for a child to the child, or
 // refuses it with ErrNotGatewayChild. It reads the child and the gateway through the cached
 // by-token lookup, one hit each, so a gateway event costs two cache reads where any other event
@@ -92,6 +94,15 @@ func (rez *EventResolver) resolveGatewayChild(ctx context.Context, unrez *esmode
 	}
 	if child.GatewayId == nil || *child.GatewayId != gateway.ID {
 		return refuse("which is not assigned to that gateway")
+	}
+	if rez.gatewayGeneration != nil {
+		inGeneration, err := rez.gatewayGeneration(ctx, child, unrez.ProcessedTime)
+		if err != nil {
+			return nil, uint(resolvedevent.FailureReason_ApiCallFailed), err
+		}
+		if !inGeneration {
+			return refuse("before this device incarnation opened")
+		}
 	}
 	return child, 0, nil
 }

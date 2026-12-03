@@ -16,7 +16,7 @@ import (
 
 // TokenReuseWindow follows the longest path from capture to resolution. Inbound
 // may be renewed once when a retrying envelope member is published on its own.
-// Decoder input follows its separate stream and never takes that inbound hop.
+// Decoder input and forwarded device reports follow their own downstream streams.
 func (nmgr *NatsManager) TokenReuseWindow(ctx context.Context, _ string) (time.Duration, error) {
 	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
@@ -32,10 +32,14 @@ func (nmgr *NatsManager) TokenReuseWindow(ctx context.Context, _ string) (time.D
 	if err != nil {
 		return 0, err
 	}
+	reports, err := nmgr.tokenReuseAge(ctx, streams.DeviceReports)
+	if err != nil {
+		return 0, err
+	}
 	if inbound > time.Duration(math.MaxInt64)/2 {
 		return 0, errors.New("inbound retention exceeds the supported token reuse window")
 	}
-	afterCapture := max(2*inbound, uplinks)
+	afterCapture := max(2*inbound, uplinks, reports)
 	if afterCapture > time.Duration(math.MaxInt64)-capture {
 		return 0, errors.New("combined stream retention exceeds the supported token reuse window")
 	}

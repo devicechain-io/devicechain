@@ -5,6 +5,8 @@ package model
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"testing"
 	"time"
 
@@ -17,16 +19,41 @@ import (
 	"gorm.io/gorm/logger"
 )
 
+type quarantineSQLState struct{ error }
+
+func (quarantineSQLState) SQLState() string { return "DC001" }
+
+func TestPostgresQuarantineRefusalKeepsTheTypedError(t *testing.T) {
+	driverError := fmt.Errorf("creating a device: %w", quarantineSQLState{errors.New("device token is quarantined")})
+	err := mapTokenQuarantineError("meter", driverError)
+	var refusal *TokenQuarantinedError
+	require.ErrorAs(t, err, &refusal)
+	require.Equal(t, "meter", refusal.Token)
+	require.Equal(t, TokenQuarantinedCode, refusal.Extensions()["code"])
+}
+
 type quarantineTestBroker struct {
 	strict, drained bool
 	window          time.Duration
+	cut             TokenDrainBarrier
+	captureErr      error
+	acknowledged    int64
 }
 
 func (b *quarantineTestBroker) StrictMQTT() bool { return b.strict }
-func (*quarantineTestBroker) CaptureBarrier(context.Context) (TokenDrainBarrier, error) {
+func (b *quarantineTestBroker) CaptureBarrier(context.Context) (TokenDrainBarrier, error) {
+	if b.captureErr != nil {
+		return TokenDrainBarrier{}, b.captureErr
+	}
+	if b.cut.Sequence != 0 {
+		return b.cut, nil
+	}
 	return TokenDrainBarrier{Sequence: 27, Epoch: time.Unix(12, 0)}, nil
 }
 func (b *quarantineTestBroker) BarrierDrained(_ context.Context, _, _ string, barrier TokenDrainBarrier) (bool, error) {
+	if b.cut.Sequence != 0 {
+		return barrier.Sequence <= b.acknowledged && barrier.Epoch.Equal(b.cut.Epoch), nil
+	}
 	return b.drained && barrier.Sequence == 27 && barrier.Epoch.Equal(time.Unix(12, 0)), nil
 }
 func (b *quarantineTestBroker) DownstreamWindow(context.Context, string) (time.Duration, error) {
@@ -151,9 +178,13 @@ func TestDeviceTokenOverrideRequiresAuthorityAndCommitsAudit(t *testing.T) {
 	f.device("retired", "serial", "dt-a", "")
 	quarantineTestDelete(t, f, "retired")
 	request := &DeviceCreateRequest{Token: "retired", DeviceTypeToken: "dt-a"}
-	_, err := f.api.CreateDeviceWithTokenOverride(operatorWithDeviceAuthority(f.ctx, auth.DeviceRead), request)
+	row, _, err := f.api.DeviceTokenQuarantine(f.ctx, request.Token)
+	require.NoError(t, err)
+	_, err = f.api.CreateDeviceWithTokenOverride(operatorWithDeviceAuthority(f.ctx, auth.DeviceRead), request, row.Generation)
 	require.ErrorIs(t, err, auth.ErrForbidden)
-	_, err = f.api.CreateDeviceWithTokenOverride(operatorWithDeviceAuthority(f.ctx, auth.DeviceWrite), request)
+	_, err = f.api.CreateDeviceWithTokenOverride(operatorWithDeviceAuthority(f.ctx, auth.DeviceWrite), request, row.Generation+1)
+	require.ErrorContains(t, err, "deletion generation has changed")
+	_, err = f.api.CreateDeviceWithTokenOverride(operatorWithDeviceAuthority(f.ctx, auth.DeviceWrite), request, row.Generation)
 	require.NoError(t, err)
 	var audit rdb.AuditEvent
 	require.NoError(t, f.api.RDB.DB(f.ctx).Where("operation = ?", "device.token-quarantine-override").Take(&audit).Error)
@@ -168,7 +199,9 @@ func TestDeviceTokenBarrierAndPruning(t *testing.T) {
 	quarantineTestDelete(t, f, "retired")
 	*now = now.Add(2 * broker.window)
 	request := &DeviceCreateRequest{Token: "retired", DeviceTypeToken: "dt-a"}
-	_, err := f.api.CreateDeviceWithTokenOverride(operatorWithDeviceAuthority(f.ctx, auth.DeviceWrite), request)
+	row, _, err := f.api.DeviceTokenQuarantine(f.ctx, request.Token)
+	require.NoError(t, err)
+	_, err = f.api.CreateDeviceWithTokenOverride(operatorWithDeviceAuthority(f.ctx, auth.DeviceWrite), request, row.Generation)
 	var refusal *TokenQuarantinedError
 	require.ErrorAs(t, err, &refusal)
 	require.True(t, refusal.Draining)
@@ -201,10 +234,117 @@ func TestDeviceTokenQuarantineTenantIsolation(t *testing.T) {
 	// An internal call can carry both system and tenant context, so the explicit
 	// predicate must isolate it even with the automatic query scope bypassed.
 	require.NoError(t, f.api.RDB.DB(core.WithSystemContext(other)).Transaction(func(tx *gorm.DB) error {
-		return f.api.checkDeviceTokenOnTx(tx, "other", "retired", false, "")
+		return f.api.checkDeviceTokenOnTx(tx, "other", "retired", 0, "")
 	}))
 	_, err = f.api.CreateDevice(other, &DeviceCreateRequest{Token: "retired", DeviceTypeToken: "dt-a"})
 	require.NoError(t, err)
+}
+
+func TestDeviceTokenDrainReconcilesAReplacedStore(t *testing.T) {
+	f := newProvFixture(t)
+	broker, now := quarantineTestSetup(t, f, true)
+	broker.cut = TokenDrainBarrier{Sequence: 32, Epoch: time.Unix(12, 0)}
+	f.device("retired", "serial", "dt-a", "")
+	quarantineTestDelete(t, f, "retired")
+	read := func() DeviceTokenTombstone {
+		var row DeviceTokenTombstone
+		require.NoError(t, f.api.RDB.DB(f.ctx).Where("token = ?", "retired").Take(&row).Error)
+		return row
+	}
+
+	broker.captureErr = errors.New("store unavailable")
+	require.NoError(t, f.api.PruneDeviceTokenTombstones(f.ctx))
+	require.Equal(t, int64(32), *read().BarrierSequence)
+	require.Nil(t, read().DrainedAt)
+
+	broker.captureErr = nil
+	broker.cut = TokenDrainBarrier{Sequence: 2, Epoch: time.Unix(13, 0)}
+	require.NoError(t, f.api.PruneDeviceTokenTombstones(f.ctx))
+	require.Equal(t, int64(2), *read().BarrierSequence)
+	require.Nil(t, read().DrainedAt)
+
+	broker.acknowledged = 2
+	*now = now.Add(time.Minute)
+	require.NoError(t, f.api.PruneDeviceTokenTombstones(f.ctx))
+	drainedAt := read().DrainedAt
+	require.NotNil(t, drainedAt)
+	require.Equal(t, *now, drainedAt.UTC())
+}
+
+func TestBulkCreateClaimsUniqueKeysInOrder(t *testing.T) {
+	f := newProvFixture(t)
+	quarantineTestSetup(t, f, false)
+	require.NoError(t, f.api.RDB.DB(core.WithSystemContext(context.Background())).AutoMigrate(&DeviceAlias{}))
+	var sequence []string
+	require.NoError(t, f.api.RDB.Database.Callback().Create().Before("gorm:create").Register("test:unique-key-order", func(tx *gorm.DB) {
+		switch row := tx.Statement.Dest.(type) {
+		case *Device:
+			sequence = append(sequence, row.ExternalId.String)
+		case *DeviceAlias:
+			sequence = append(sequence, row.Value)
+		}
+	}))
+	requests := []*DeviceCreateRequest{
+		{Token: "one", DeviceTypeToken: "dt-a", ExternalId: new("serial-z"),
+			Aliases: &[]DeviceAliasInput{{Scheme: "lorawan.deveui", Value: "0000000000000001"}}},
+		{Token: "two", DeviceTypeToken: "dt-a", ExternalId: new("serial-a"),
+			Aliases: &[]DeviceAliasInput{{Scheme: "lorawan.deveui", Value: "0000000000000002"}}},
+	}
+	created, err := f.api.CreateDevices(f.ctx, requests)
+	require.NoError(t, err)
+	require.Equal(t, []string{"serial-a", "serial-z", "0000000000000001", "0000000000000002"}, sequence)
+	require.Equal(t, "one", created[0].Token)
+	require.Equal(t, "two", created[1].Token)
+}
+
+type quarantineSweepKicker struct {
+	recordingKicker
+	generations []int64
+	deadlines   []time.Time
+}
+
+func (k *quarantineSweepKicker) KickQuarantinedDevice(_ context.Context, _, _ string, generation int64, deadline time.Time) error {
+	k.generations = append(k.generations, generation)
+	k.deadlines = append(k.deadlines, deadline)
+	return nil
+}
+
+func TestDeviceTokenDrainRecapturesAfterTheDelayedSweep(t *testing.T) {
+	f := newProvFixture(t)
+	broker, now := quarantineTestSetup(t, f, true)
+	kicker := &quarantineSweepKicker{}
+	f.api.SessionKicker = kicker
+	broker.cut = TokenDrainBarrier{Sequence: 20, Epoch: time.Unix(12, 0)}
+	broker.acknowledged = 20
+	f.device("retired", "serial", "dt-a", "")
+	quarantineTestDelete(t, f, "retired")
+	require.Len(t, kicker.generations, 1, "delete confirms the first sweep inline")
+	require.NoError(t, f.api.PruneDeviceTokenTombstones(f.ctx))
+	require.Len(t, kicker.generations, 1)
+
+	// An admission already in flight can publish after the first cut
+	// has drained. Its message must be covered by the second cut.
+	broker.cut.Sequence = 21
+	require.NoError(t, f.api.PruneDeviceTokenTombstones(f.ctx))
+	require.Len(t, kicker.generations, 1)
+	*now = now.Add(f.api.revocationResweepAfter())
+	require.NoError(t, f.api.PruneDeviceTokenTombstones(f.ctx))
+	require.Len(t, kicker.generations, 2)
+	require.NotZero(t, kicker.generations[0])
+	require.Equal(t, kicker.generations[0], kicker.generations[1])
+	*now = kicker.deadlines[1].Add(time.Minute)
+	require.NoError(t, f.api.PruneDeviceTokenTombstones(f.ctx))
+	row, blocked, err := f.api.DeviceTokenQuarantine(f.ctx, "retired")
+	require.NoError(t, err)
+	require.True(t, blocked)
+	require.Equal(t, int64(21), *row.BarrierSequence)
+	require.Nil(t, row.DrainedAt)
+
+	broker.acknowledged = 21
+	require.NoError(t, f.api.PruneDeviceTokenTombstones(f.ctx))
+	row, _, err = f.api.DeviceTokenQuarantine(f.ctx, "retired")
+	require.NoError(t, err)
+	require.NotNil(t, row.DrainedAt)
 }
 
 func TestCertificateResetKeepsIdentityAndRecoveryBindsLeaf(t *testing.T) {
@@ -228,7 +368,11 @@ func TestCertificateResetKeepsIdentityAndRecoveryBindsLeaf(t *testing.T) {
 
 	quarantineTestDelete(t, f.provFixture, first.DeviceToken)
 	fingerprint := x509trust.Fingerprint(newLeaf.cert)
-	ok, err := f.api.RecoverDeletedCertificateToken(ctx, first.DeviceToken, fingerprint)
+	row, _, err := f.api.DeviceTokenQuarantine(ctx, first.DeviceToken)
+	require.NoError(t, err)
+	_, err = f.api.RecoverDeletedCertificateToken(ctx, first.DeviceToken, fingerprint, row.Generation+1)
+	require.ErrorContains(t, err, "deletion generation has changed")
+	ok, err := f.api.RecoverDeletedCertificateToken(ctx, first.DeviceToken, fingerprint, row.Generation)
 	require.NoError(t, err)
 	require.True(t, ok)
 	_, err = f.register509("pp-x", original)

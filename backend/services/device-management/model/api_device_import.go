@@ -718,7 +718,7 @@ func (api *Api) decideImportRows(ctx context.Context, result *DeviceImportResult
 		if dryRun {
 			if api.TokenQuarantine != nil {
 				err := api.RDB.DB(ctx).Transaction(func(tx *gorm.DB) error {
-					if err := api.checkDeviceTokenOnTx(tx, "", row.Token, false, ""); err != nil {
+					if err := api.checkDeviceTokenOnTx(tx, "", row.Token, 0, ""); err != nil {
 						return err
 					}
 					return errImportQuarantinePreview
@@ -801,11 +801,11 @@ func (api *Api) createImportedDevice(ctx context.Context, p *importRow, dt *Devi
 			id := profile.ID
 			device.ExpectedProvisioningProfileId = &id
 		}
-		if err := api.checkDeviceTokenOnTx(tx, "", device.Token, false, ""); err != nil {
+		if err := api.checkDeviceTokenOnTx(tx, "", device.Token, 0, ""); err != nil {
 			return err
 		}
 		if err := tx.Create(device).Error; err != nil {
-			return err
+			return mapTokenQuarantineError(device.Token, err)
 		}
 		if err := insertAliasesOnTx(tx, device.ID, p.aliases); err != nil {
 			return err

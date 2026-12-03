@@ -1,5 +1,6 @@
 $$;
 $$;
+$$;
 ALTER SEQUENCE "device-management".agent_proposals_id_seq OWNED BY "device-management".agent_proposals.id;
 ALTER SEQUENCE "device-management".alarm_cycle_suppressions_id_seq OWNED BY "device-management".alarm_cycle_suppressions.id;
 ALTER SEQUENCE "device-management".alarm_dispositions_id_seq OWNED BY "device-management".alarm_dispositions.id;
@@ -163,6 +164,8 @@ ALTER TABLE ONLY "device-management".device_aliases
 ALTER TABLE ONLY "device-management".device_aliases
  ADD CONSTRAINT fk_device_aliases_device FOREIGN KEY (device_id) REFERENCES "device-management".devices(id) ON DELETE CASCADE;
 ALTER TABLE ONLY "device-management".device_aliases ALTER COLUMN id SET DEFAULT nextval('"device-management".device_aliases_id_seq'::regclass);
+ALTER TABLE ONLY "device-management".device_certificate_resets
+ ADD CONSTRAINT device_certificate_resets_pkey PRIMARY KEY (tenant_id, device_id);
 ALTER TABLE ONLY "device-management".device_claims
  ADD CONSTRAINT device_claims_pkey PRIMARY KEY (id);
 ALTER TABLE ONLY "device-management".device_claims ALTER COLUMN id SET DEFAULT nextval('"device-management".device_claims_id_seq'::regclass);
@@ -225,6 +228,8 @@ ALTER TABLE ONLY "device-management".device_revoked_certificates
 ALTER TABLE ONLY "device-management".device_revoked_certificates
  ADD CONSTRAINT fk_device_revoked_certificates_trust_anchor FOREIGN KEY (trust_anchor_id) REFERENCES "device-management".device_trust_anchors(id) ON DELETE RESTRICT;
 ALTER TABLE ONLY "device-management".device_revoked_certificates ALTER COLUMN id SET DEFAULT nextval('"device-management".device_revoked_certificates_id_seq'::regclass);
+ALTER TABLE ONLY "device-management".device_token_incarnations
+ ADD CONSTRAINT device_token_incarnations_pkey PRIMARY KEY (tenant_id, token);
 ALTER TABLE ONLY "device-management".device_token_tombstones
  ADD CONSTRAINT device_token_tombstones_pkey PRIMARY KEY (tenant_id, token);
 ALTER TABLE ONLY "device-management".device_trust_anchors
@@ -367,6 +372,9 @@ ALTER TABLE ONLY "device-management".static_membership_generations
  ADD CONSTRAINT static_membership_generations_pkey PRIMARY KEY (id);
 ALTER TABLE ONLY "device-management".static_membership_generations ALTER COLUMN id SET DEFAULT nextval('"device-management".static_membership_generations_id_seq'::regclass);
 BEGIN
+ CASE TG_OP
+ WHEN 'INSERT' THEN acquiring := NEW.deleted_at IS NULL;
+BEGIN
  IF TG_OP IN ('INSERT', 'UPDATE') THEN
  IF NEW.entity_type = 'device' AND NEW.scope = 'SHARED' THEN
  shared := true;
@@ -419,6 +427,11 @@ CREATE FUNCTION "device-management".dc_require_attr_protocol_origin() RETURNS tr
  AS $$
 DECLARE
  shared boolean := false;
+CREATE FUNCTION "device-management".enforce_device_token_quarantine() RETURNS trigger
+ LANGUAGE plpgsql
+ AS $$
+DECLARE
+ withdrew boolean := false;
 CREATE INDEX "idx_device-management_agent_effect_outboxes_created_at" ON "device-management".agent_effect_outboxes USING btree (created_at);
 CREATE INDEX "idx_device-management_agent_proposals_deleted_at" ON "device-management".agent_proposals USING btree (deleted_at);
 CREATE INDEX "idx_device-management_agent_proposals_expires_at" ON "device-management".agent_proposals USING btree (expires_at);
@@ -829,6 +842,12 @@ CREATE SEQUENCE "device-management".device_revocation_lists_id_seq
  NO MAXVALUE
  CACHE 1;
 CREATE SEQUENCE "device-management".device_revoked_certificates_id_seq
+ START WITH 1
+ INCREMENT BY 1
+ NO MINVALUE
+ NO MAXVALUE
+ CACHE 1;
+CREATE SEQUENCE "device-management".device_token_deletion_generation
  START WITH 1
  INCREMENT BY 1
  NO MINVALUE
@@ -1482,6 +1501,11 @@ CREATE TABLE "device-management".device_aliases (
  scheme character varying(70) NOT NULL,
  value character varying(128) NOT NULL
 );
+CREATE TABLE "device-management".device_certificate_resets (
+ tenant_id character varying(128) NOT NULL,
+ device_id bigint NOT NULL,
+ requested_at timestamp with time zone NOT NULL
+);
 CREATE TABLE "device-management".device_claims (
  id bigint NOT NULL,
  created_at timestamp with time zone,
@@ -1671,6 +1695,13 @@ CREATE TABLE "device-management".device_revoked_certificates (
  kick_queued_at timestamp with time zone,
  CONSTRAINT ck_device_revoked_certificates_kind CHECK (((((kind)::text = 'MANUAL'::text) AND (fingerprint IS NOT NULL) AND (serial IS NULL) AND (revocation_list_id IS NULL)) OR (((kind)::text = 'CRL'::text) AND (fingerprint IS NULL) AND (issuer_key IS NOT NULL) AND (issuer_name IS NOT NULL) AND (serial IS NOT NULL) AND (revocation_list_id IS NOT NULL))))
 );
+CREATE TABLE "device-management".device_token_incarnations (
+ tenant_id character varying(128) NOT NULL,
+ token character varying(128) NOT NULL,
+ generation bigint NOT NULL,
+ device_id bigint,
+ opened_at timestamp with time zone
+);
 CREATE TABLE "device-management".device_token_tombstones (
  tenant_id character varying(128) NOT NULL,
  token character varying(128) NOT NULL,
@@ -1680,7 +1711,11 @@ CREATE TABLE "device-management".device_token_tombstones (
  barrier_epoch timestamp with time zone,
  awaiting_session_end boolean NOT NULL,
  drained_at timestamp with time zone,
- recovery_fingerprint character varying(64) NOT NULL
+ recovery_fingerprint character varying(64) NOT NULL,
+ generation bigint DEFAULT nextval('"device-management".device_token_deletion_generation'::regclass) NOT NULL,
+ recovery_xid text,
+ first_sweep_at timestamp with time zone,
+ sweep_safe_after timestamp with time zone
 );
 CREATE TABLE "device-management".device_trust_anchors (
  id bigint NOT NULL,
@@ -1749,8 +1784,7 @@ CREATE TABLE "device-management".devices (
  installed_accuracy numeric(12,4),
  installed_source text,
  installed_updated_at timestamp with time zone,
- state_generation bigint,
- certificate_reset_at timestamp with time zone
+ state_generation bigint
 );
 CREATE TABLE "device-management".entity_attribute_generations (
  id bigint NOT NULL,
@@ -2304,6 +2338,7 @@ CREATE TRIGGER automation_review_guard_version_insert BEFORE INSERT ON "device-m
 CREATE TRIGGER automation_review_guard_version_update BEFORE UPDATE ON "device-management".device_profile_versions FOR EACH ROW EXECUTE FUNCTION "device-management".automation_review_guard();
 CREATE TRIGGER dc_enforce_attr_protocol BEFORE INSERT OR DELETE OR UPDATE ON "device-management".entity_attributes FOR EACH ROW EXECUTE FUNCTION "device-management".dc_require_attr_protocol();
 CREATE TRIGGER dc_enforce_attr_protocol_origin BEFORE INSERT OR DELETE OR UPDATE ON "device-management".entity_attributes FOR EACH ROW EXECUTE FUNCTION "device-management".dc_require_attr_protocol_origin();
+CREATE TRIGGER device_token_quarantine AFTER INSERT OR DELETE OR UPDATE OF tenant_id, token, deleted_at ON "device-management".devices FOR EACH ROW EXECUTE FUNCTION "device-management".enforce_device_token_quarantine();
 CREATE UNIQUE INDEX idx_command_definition_profile_key ON "device-management".command_definitions USING btree (device_profile_id, command_key);
 CREATE UNIQUE INDEX idx_device_claim_device ON "device-management".device_claims USING btree (device_id);
 CREATE UNIQUE INDEX idx_device_credential_lookup ON "device-management".device_credentials USING btree (tenant_id, credential_type, credential_id) WHERE (deleted_at IS NULL);
@@ -2378,10 +2413,20 @@ CREATE UNIQUE INDEX uix_provisioning_profiles_tenant_provision_key ON "device-ma
 CREATE UNIQUE INDEX uix_provisioning_profiles_tenant_token ON "device-management".provisioning_profiles USING btree (tenant_id, token) WHERE (deleted_at IS NULL);
 CREATE UNIQUE INDEX uix_semantic_contexts_tenant ON "device-management".semantic_contexts USING btree (tenant_id) WHERE (deleted_at IS NULL);
 CREATE UNIQUE INDEX uix_static_membership_generation ON "device-management".static_membership_generations USING btree (tenant_id, group_id, member_type, member_id);
+DELETE FROM "device-management".device_token_tombstones
+ WHERE tenant_id = NEW.tenant_id AND token = NEW.token;
+DELETE FROM "device-management".pending_session_kicks
+ WHERE tenant_id = OLD.tenant_id AND device_token = OLD.token AND origin = 4611686018427387905;
 END
 $$;
 END
 $$;
+END CASE;
+END IF;
+END IF;
+END IF;
+END IF;
+END IF;
 END IF;
 END IF;
 END IF;
@@ -2426,6 +2471,7 @@ END LOOP;
 END;
 END;
 END;
+END;
 EXCEPTION WHEN SQLSTATE 'DCAP0' THEN
  NULL;
 FOREACH p IN ARRAY ARRAY[OLD.profile_id, NEW.profile_id] LOOP
@@ -2461,6 +2507,27 @@ IF "device-management".automation_review_policy_required(p) AND NOT EXISTS (
  WHERE b.device_profile_id = p AND b.tenant_id = NEW.tenant_id AND b.action = 'REPOINT_TYPE'
  AND b.target = NEW.token AND b.txid = txid_current()) THEN
  RAISE EXCEPTION USING ERRCODE = 'DCR02', MESSAGE = 'PROFILE_PROTECTED: re-pointing a device type to or from a protected device profile needs a break-glass reason';
+IF FOUND THEN
+ IF saved_xid IS DISTINCT FROM pg_current_xact_id()::text THEN
+ RAISE EXCEPTION USING ERRCODE = 'DC001', MESSAGE = 'device token is quarantined';
+IF NOT EXISTS (SELECT 1 FROM "device-management".purged_tenants
+ WHERE token = OLD.tenant_id AND completed_at IS NULL) THEN
+ INSERT INTO "device-management".device_token_tombstones AS tombstones
+ (tenant_id, token, deleted_at, strict_mqtt, awaiting_session_end, recovery_fingerprint)
+ VALUES (OLD.tenant_id, OLD.token, clock_timestamp(), false, true, '')
+ ON CONFLICT (tenant_id, token) DO UPDATE SET
+ deleted_at = EXCLUDED.deleted_at,
+ generation = EXCLUDED.generation,
+ strict_mqtt = false,
+ awaiting_session_end = true,
+ barrier_sequence = NULL,
+ barrier_epoch = NULL,
+ drained_at = NULL,
+ recovery_fingerprint = '',
+ recovery_xid = NULL,
+ first_sweep_at = NULL,
+ sweep_safe_after = NULL
+ RETURNING tombstones.generation INTO deleted_generation;
 IF OLD.active_version IS DISTINCT FROM NEW.active_version OR OLD.active_since IS DISTINCT FROM NEW.active_since THEN
  IF current_setting('transaction_isolation') <> 'read committed' THEN
  RAISE EXCEPTION USING ERRCODE = 'DCR02', MESSAGE = 'PROFILE_PROTECTED: changing device profiles, their versions or bindings requires READ COMMITTED isolation';
@@ -2498,6 +2565,10 @@ IF TG_TABLE_NAME = 'devices' THEN
  IF OLD.device_type_id IS DISTINCT FROM NEW.device_type_id AND OLD.device_type_id IS NOT NULL THEN
  IF current_setting('transaction_isolation') <> 'read committed' THEN
  RAISE EXCEPTION USING ERRCODE = 'DCR02', MESSAGE = 'PROFILE_PROTECTED: changing device profiles, their versions or bindings requires READ COMMITTED isolation';
+IF acquiring THEN
+ SELECT recovery_xid INTO saved_xid
+ FROM "device-management".device_token_tombstones
+ WHERE tenant_id = NEW.tenant_id AND token = NEW.token FOR UPDATE;
 IF p IS NOT NULL THEN
  PERFORM 1 FROM "device-management".device_profiles WHERE id = p FOR SHARE;
 IF shared THEN
@@ -2508,6 +2579,17 @@ IF started_with IS NOT DISTINCT FROM '1' THEN
  RAISE EXCEPTION 'device attribute write from a session that started with the writer protocol marker already set by a default'
  USING ERRCODE = 'DCAP2',
  HINT = 'Remove the default for devicechain.attr_protocol, then reconnect the session.';
+IF withdrew THEN
+ DELETE FROM "device-management".device_certificate_resets
+ WHERE tenant_id = OLD.tenant_id AND device_id = OLD.id;
+INSERT INTO "device-management".device_token_incarnations
+ (tenant_id, token, generation, device_id)
+ VALUES (NEW.tenant_id, NEW.token, 0, NEW.id)
+ ON CONFLICT (tenant_id, token) DO UPDATE SET device_id = EXCLUDED.device_id, opened_at = NULL;
+INSERT INTO "device-management".device_token_incarnations (tenant_id, token, generation)
+ VALUES (OLD.tenant_id, OLD.token, deleted_generation)
+ ON CONFLICT (tenant_id, token) DO UPDATE SET
+ generation = EXCLUDED.generation, device_id = NULL, opened_at = NULL;
 PERFORM 1 FROM "device-management".device_profiles WHERE id = NEW.device_profile_id FOR NO KEY UPDATE;
 PERFORM 1 FROM "device-management".device_profiles WHERE id = p FOR SHARE;
 PERFORM 1 FROM "device-management".device_profiles WHERE id IN (OLD.device_profile_id, NEW.device_profile_id) FOR SHARE;
@@ -2521,6 +2603,16 @@ RETURN NEW;
 RETURN NEW;
 RETURN NEW;
 RETURN NEW;
+RETURN NULL;
 RETURN OLD;
 SELECT t.profile_id INTO p FROM "device-management".device_types t WHERE t.id = OLD.device_type_id;
+WHEN 'DELETE' THEN withdrew := OLD.deleted_at IS NULL;
+WHEN 'UPDATE' THEN
+ withdrew := OLD.deleted_at IS NULL AND (NEW.deleted_at IS NOT NULL
+ OR (OLD.tenant_id, OLD.token) IS DISTINCT FROM (NEW.tenant_id, NEW.token));
+acquiring := NEW.deleted_at IS NULL AND (OLD.deleted_at IS NOT NULL
+ OR (OLD.tenant_id, OLD.token) IS DISTINCT FROM (NEW.tenant_id, NEW.token));
+acquiring boolean := false;
+deleted_generation bigint;
+saved_xid text;
 started_with text;

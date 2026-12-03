@@ -341,7 +341,7 @@ func (api *Api) ProvisionDevice(ctx context.Context, request *ProvisionRequest) 
 		}
 	}
 	if err != nil {
-		return nil, mapProvisionError(err)
+		return nil, mapProvisionError(mapTokenQuarantineError(ProvisionedDeviceToken(request.ExternalId), err))
 	}
 
 	result := &ProvisionResult{
@@ -484,7 +484,7 @@ func (api *Api) provisionOnce(ctx context.Context, tenant string, request *Provi
 		if request.Certificate != nil {
 			fingerprint = x509trust.Fingerprint(request.Certificate.Leaf)
 		}
-		if err := api.checkDeviceTokenOnTx(tx, tenant, ProvisionedDeviceToken(request.ExternalId), false, fingerprint); err != nil {
+		if err := api.checkDeviceTokenOnTx(tx, tenant, ProvisionedDeviceToken(request.ExternalId), 0, fingerprint); err != nil {
 			return err
 		}
 		created, err := createProvisionedDevice(tx, &profile, request)
@@ -527,8 +527,14 @@ func (api *Api) decideKnownDevice(ctx context.Context, tx *gorm.DB, tenant strin
 	now := time.Now()
 	var live []DeviceCredential
 	foreign := false
+	var reset int64
+	if request.Certificate != nil {
+		if err := deviceCertificateResetOnTx(tx.Model(&DeviceCertificateReset{}), device).Count(&reset).Error; err != nil {
+			return nil, err
+		}
+	}
 	for _, c := range held {
-		if request.Certificate != nil && device.CertificateResetAt.Valid && CredentialType(c.CredentialType) != CredentialX509Certificate {
+		if reset != 0 && CredentialType(c.CredentialType) != CredentialX509Certificate {
 			continue
 		}
 		if c.ProvisioningProfileId == nil || *c.ProvisioningProfileId != profile.ID {
@@ -542,7 +548,7 @@ func (api *Api) decideKnownDevice(ctx context.Context, tx *gorm.DB, tenant strin
 	}
 
 	if request.Certificate != nil {
-		return decideKnownDeviceByCertificate(tx, profile, device, request, live, foreign)
+		return decideKnownDeviceByCertificate(tx, profile, device, request, live, foreign, reset != 0)
 	}
 
 	// An exact replay of this profile's own issuance. The compare is the Checker's, under the

@@ -77,6 +77,25 @@ func TestAGatewayEventForItsAssignedChildResolvesToTheChild(t *testing.T) {
 	require.Equal(t, "", rig.resolve(direct).GatewayToken)
 }
 
+func TestAGatewayPublishQueuedPastTheFirstCutCannotResolveToTheSuccessor(t *testing.T) {
+	rig := gatewayRig(t, config.AuthModeRequired)
+	firstCut := time.Now().Add(-time.Minute)
+	successorOpened := firstCut.Add(30 * time.Second)
+	rig.rez.gatewayGeneration = func(_ context.Context, child *model.Device, captured time.Time) (bool, error) {
+		require.Equal(t, "c", child.Token)
+		return captured.After(successorOpened), nil
+	}
+	queued := viaGateway("gw", "c")
+	queued.OccurredTime = firstCut.Add(time.Second)
+	queued.ProcessedTime = queued.OccurredTime
+	events, _, err := rig.rez.ResolveEvent(rig.ctx, queued)
+	require.ErrorIs(t, err, ErrNotGatewayChild)
+	require.Empty(t, events)
+
+	live := viaGateway("gw", "c")
+	require.Equal(t, "c", rig.resolve(live).SourceDeviceToken)
+}
+
 // 2. THE R4 CONTROL. The gateway names an existing, enabled device of the same tenant that is
 // not assigned to it: refused as NotGatewayChild in every auth mode, never resolved.
 func TestAGatewayEventForAnUnassignedDeviceIsRefusedInEveryAuthMode(t *testing.T) {

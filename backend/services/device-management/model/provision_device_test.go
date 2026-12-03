@@ -58,7 +58,7 @@ func newProvFixture(t *testing.T) *provFixture {
 	t.Helper()
 	api := newPartialUpdateApi(t, append(append([]any{}, deviceProfileTables...),
 		&ProvisioningProfile{}, &DeviceCredential{}, &Integration{}, &IntegrationDeviceType{}, &PendingSessionKick{}, &PendingRevocationKick{}, &PendingRevocationExpansion{}, &PendingRevocationExpansionSerial{}, &DeviceTrustAnchor{},
-		&DeviceRevocationIssuer{}, &DeviceRevocationList{}, &DeviceRevokedCertificate{}, &DeviceCredentialChainLink{})...)
+		&DeviceRevocationIssuer{}, &DeviceRevocationList{}, &DeviceRevokedCertificate{}, &DeviceCredentialChainLink{}, &DeviceCertificateReset{})...)
 	ctx := partialUpdateCtx()
 	var store *credentialtest.Store
 	api.ProvisioningChecker, store = provisioningChecker(t, testSecretKey, testEnrollmentKeys.Provisioning)

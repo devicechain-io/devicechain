@@ -94,7 +94,8 @@ type EventResolver struct {
 	// gateway is what a refused gateway publish does besides being dead-lettered: count it, log
 	// it and tell the gateway. SHARED across the pool (initializeEventResolvers replaces the
 	// private one NewEventResolver gives); see gateway_refusal.go.
-	gateway *gatewayRefusals
+	gateway           *gatewayRefusals
+	gatewayGeneration gatewayGenerationCheck
 	// calcObs reports calculated-metric outcomes (ADR-082). Its metrics are the pool's
 	// (initializeEventResolvers sets them; nil in tests, which counts nothing); the rest is
 	// pointed at each event as it is resolved, which is safe because a resolver resolves one

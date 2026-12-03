@@ -100,5 +100,6 @@ var (
 		NewFleetTargetSnapshotsSchema(),
 		NewAttributeValueDigestIndexSchema(),
 		NewDeviceTokenTombstonesSchema(),
+		NewDeviceTokenQuarantineEnforcementSchema(),
 	}
 )

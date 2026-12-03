@@ -15,6 +15,7 @@ import (
 	"github.com/devicechain-io/dc-microservice/auth"
 	"github.com/devicechain-io/dc-microservice/core"
 	gqlcore "github.com/devicechain-io/dc-microservice/graphql"
+	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/stretchr/testify/require"
 )
 
@@ -90,4 +91,34 @@ func TestQuarantineOverGraphQLAndSourceAutoRegistration(t *testing.T) {
 			require.Equal(t, adapter.ResolveCreated, outcome)
 		})
 	}
+}
+
+func TestQuarantineRecoveryRejectsAnApprovalForAnOlderDeletion(t *testing.T) {
+	ctx := withAuthorities(importWireCtx(t), auth.DeviceRead, auth.DeviceWrite)
+	api := ctx.Value(gqlcore.ContextApiKey).(*model.Api)
+	db := api.RDB.DB(ctx)
+	require.NoError(t, db.AutoMigrate(&model.DeviceTokenTombstone{}, &rdb.AuditEvent{}))
+	api.TokenQuarantine = wireQuarantineBroker{}
+	require.NoError(t, db.Create(&model.DeviceTokenTombstone{
+		Token: "meter", DeletedAt: time.Now(), Generation: 42,
+	}).Error)
+	schema := gqlcore.MustParseSchema(SchemaContent, &SchemaResolver{})
+	const recover = `mutation($generation: ID!) {
+		recoverDeletedCertificateToken(deviceToken: "meter", deletionGeneration: $generation,
+			certificateFingerprint: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef")
+	}`
+	status := schema.Exec(ctx, `{ deviceTokenQuarantine(token: "meter") { deletionGeneration } }`, "", nil)
+	require.Empty(t, status.Errors)
+	require.JSONEq(t, `{"deviceTokenQuarantine":{"deletionGeneration":"42"}}`, string(status.Data))
+
+	outdated := schema.Exec(ctx, recover, "", map[string]any{"generation": "41"})
+	require.Len(t, outdated.Errors, 1)
+	require.Contains(t, outdated.Errors[0].Message, "deletion generation has changed")
+	var row model.DeviceTokenTombstone
+	require.NoError(t, db.Where("token = ?", "meter").Take(&row).Error)
+	require.Empty(t, row.RecoveryFingerprint)
+
+	current := schema.Exec(ctx, recover, "", map[string]any{"generation": "42"})
+	require.Empty(t, current.Errors)
+	require.JSONEq(t, `{"recoverDeletedCertificateToken":true}`, string(current.Data))
 }

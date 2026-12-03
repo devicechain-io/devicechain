@@ -139,7 +139,8 @@ type InboundEventsProcessor struct {
 	AuthMode                 string
 	secretTransit            *credential.SecretTransit
 	// gatewayNoticer tells a gateway its publish for a child was refused; nil sends no notice.
-	gatewayNoticer GatewayNoticer
+	gatewayNoticer    GatewayNoticer
+	gatewayGeneration gatewayGenerationCheck
 	// MaxFutureSkew bounds how far a device-reported instant may lead the server's
 	// own clock before resolution replaces it with the ceiling. It is the platform's
 	// ONE event-time knob and it lives here because resolution is the one place the
@@ -415,6 +416,10 @@ func WithSecretTransit(t *credential.SecretTransit) InboundOption {
 // only the best-effort notice to the gateway is not sent.
 func WithGatewayNotices(n GatewayNoticer) InboundOption {
 	return func(iproc *InboundEventsProcessor) { iproc.gatewayNoticer = n }
+}
+
+func WithGatewayGenerationCheck(check func(context.Context, *dmodel.Device, time.Time) (bool, error)) InboundOption {
+	return func(iproc *InboundEventsProcessor) { iproc.gatewayGeneration = check }
 }
 
 // WithSplitWriter hands the processor the writer it republishes an event-envelope member on
@@ -1111,6 +1116,7 @@ func (iproc *InboundEventsProcessor) initializeEventResolvers(ctx context.Contex
 		resolver.relationshipRefused = iproc.metrics.relationshipRefused
 		resolver.integrationAliasMismatch = iproc.metrics.integrationAliasMismatch
 		resolver.gateway = gateway
+		resolver.gatewayGeneration = iproc.gatewayGeneration
 		resolver.hold = iproc.hold
 		resolver.holdCtx = iproc.holdCtx
 		resolver.calcObs.metrics = iproc.metrics.calc
