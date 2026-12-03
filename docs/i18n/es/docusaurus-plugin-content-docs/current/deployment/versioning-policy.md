@@ -176,6 +176,13 @@ sus tipos, su entrada y sus códigos de error dedicados (consulta
 un miembro con ámbito limitado queda restringido a un grupo que su acceso nombra, y las identidades
 de agente y de servicio no pueden crear una instantánea.
 
+En **v1.12** los resúmenes de estado de flota entran en el nivel de vista previa: la consulta
+`fleetStateSummary` con sus tipos, su entrada y su enumeración dedicados, y el comando
+`dcctl bulk-change state` con sus opciones y su salida (consulta
+[Resúmenes de estado de flota](../reference/graphql-api.md#fleet-state-summaries)). Promoción:
+**dos versiones menores después de su entrada (predeterminado)**. La consulta requiere
+`device:read`; a un miembro con ámbito limitado solo se le cuentan los dispositivos que puede leer.
+
 En **v1.10** `dcctl setup local` entra en el nivel de vista previa: los comandos `dcctl setup` y
 `dcctl setup local`, sus opciones (`--kube-context`, `--cluster`, `--compact`, `--ha`,
 `--expose-lan`, `--no-splash`), sus pantallas y sus códigos de salida (consulta

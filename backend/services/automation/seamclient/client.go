@@ -89,23 +89,32 @@ func malformed(doc Document, what string) error {
 
 // Digest asks configurationKeyStateDigest about target and key.
 func (c *Client) Digest(ctx context.Context, target model.Target, key string) (model.DigestAnswer, error) {
+	return c.digest(ctx, digestDocument, map[string]any{"target": targetVar(target), "key": key})
+}
+
+// DigestBounded asks the compatible seam to use an explicit observation bound.
+func (c *Client) DigestBounded(ctx context.Context, target model.Target, key string, bound int64) (model.DigestAnswer, error) {
+	return c.digest(ctx, boundedDigestDocument, map[string]any{"target": targetVar(target), "key": key, "observationBound": bound})
+}
+
+func (c *Client) digest(ctx context.Context, doc Document, vars map[string]any) (model.DigestAnswer, error) {
 	var w digestWire
-	if err := c.query(ctx, digestDocument, map[string]any{"target": targetVar(target), "key": key}, &w,
+	if err := c.query(ctx, doc, vars, &w,
 		func(present bool) (bool, error) {
 			if !present {
-				return false, malformed(digestDocument, "the field is null or absent")
+				return false, malformed(doc, "the field is null or absent")
 			}
 			switch {
 			case w.Rejected == nil:
-				return false, malformed(digestDocument, "rejected is missing")
+				return false, malformed(doc, "rejected is missing")
 			case w.ResolvedVersion == nil, w.MemberCount == nil, w.PresentCount == nil, w.OversizeCount == nil:
-				return false, malformed(digestDocument, "a count is missing")
+				return false, malformed(doc, "a count is missing")
 			case w.Declarations == nil:
-				return false, malformed(digestDocument, "declarations is missing")
+				return false, malformed(doc, "declarations is missing")
 			}
 			for _, d := range *w.Declarations {
 				if d.Count == nil {
-					return false, malformed(digestDocument, "a declaration's count is missing")
+					return false, malformed(doc, "a declaration's count is missing")
 				}
 			}
 			return *w.Rejected, nil

@@ -26,14 +26,13 @@ func TestRoundTwoLimits(t *testing.T) {
 	if EvaluationDutyCyclePercent != 10 {
 		t.Errorf("EvaluationDutyCyclePercent = %d, want 10", EvaluationDutyCyclePercent)
 	}
-	// The launch ceiling (the D5 fallback): raised only after the cost acceptance is green at the
-	// higher value.
+	// The v1.12 admission ceiling also pins the legacy digest protocol default.
 	if MaxDevicesPerIntent != 10_000 {
 		t.Errorf("MaxDevicesPerIntent = %d, want 10000", MaxDevicesPerIntent)
 	}
 	// One intent at its ceiling must fit a tenant's observed-device budget.
-	if MaxObservedDevicesPerTenant < MaxDevicesPerIntent {
-		t.Errorf("MaxObservedDevicesPerTenant %d is below MaxDevicesPerIntent %d", MaxObservedDevicesPerTenant, MaxDevicesPerIntent)
+	if MaxObservedDevicesPerTenant < MaxCompatibleDevicesPerIntent {
+		t.Errorf("MaxObservedDevicesPerTenant %d is below MaxCompatibleDevicesPerIntent %d", MaxObservedDevicesPerTenant, MaxCompatibleDevicesPerIntent)
 	}
 	if MaxChunkBytes != ledger.MaxRequestBytes {
 		t.Errorf("MaxChunkBytes = %d; it must be the planner's bound %d", MaxChunkBytes, ledger.MaxRequestBytes)

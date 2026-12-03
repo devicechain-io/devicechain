@@ -23,9 +23,7 @@ import (
 //   - an entry with an empty reason fails.
 //
 // Ship it EMPTY on every release refresh (testdata/prev-release/README).
-var areasNewSincePrevRelease = map[string]string{
-	"automation": "the automation area first ships in v1.11; no earlier release has its schema or its pods",
-}
+var areasNewSincePrevRelease = map[string]string{}
 
 // prevReleaseFixtureAreas lists the areas a previous-release fixture directory holds, one
 // per <area>.sql file.
