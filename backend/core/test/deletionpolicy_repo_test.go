@@ -21,6 +21,10 @@ var repositoryDeletionPolicies = map[string]deletionPolicy{
 		deletionHistory, "DeleteDevice records the deleted incarnation so capture resolution can refuse its queued events. PruneDeviceTombstones waits until matching captures and their inbound retries have aged out. Tenant purge erases the rows."},
 	"backend/services/device-management/model/model_detection_rule_scope_ref.go:DetectionRuleScopeRef": {
 		deletionPurge, "DeleteEntityGroup refuses a group pinned by live rules; syncProfileScopeRefsAndEnroll hard-deletes refs on profile publish/rollback/delete before group deletion can proceed."},
+	"backend/services/device-management/model/model_fleet_target_snapshots.go:FleetTargetSnapshot": {
+		deletionBounded, "No group-deletion hook: a snapshot is a group's membership as walked and keeps the token of the group it was walked from. It expires 24 hours after creation (FleetTargetSnapshotTTL), reads as absent from then, and SweepExpiredFleetTargetSnapshots deletes it. A group deleted mid-walk stops the walk (SNAPSHOT_SOURCE_GONE), so that snapshot never completes. A deleted group's token is retired, so the retained token names no other group."},
+	"backend/services/device-management/model/model_fleet_target_snapshots.go:FleetTargetSnapshotMember": {
+		deletionBounded, "No device-deletion hook, on purpose: a member keeps the id, incarnation and token its device had when walked, which is what lets a reader joining on id and incarnation tell that device from replacement hardware registered under its token. Members are deleted with their header by SweepExpiredFleetTargetSnapshots once the snapshot expires, 24 hours after creation. A scoped caller's member read joins the live device rows, so a deleted device's member is never returned to it."},
 	"backend/services/device-management/model/model_group_scoping.go:EntityGroupFacetRef": {
 		deletionPurge, "DeleteEntityGroup calls purgeGroupScopingRows in its transaction, removing facet references with the deleted group's ID."},
 	"backend/services/device-management/model/model_group_scoping.go:EntityGroupMembership": {

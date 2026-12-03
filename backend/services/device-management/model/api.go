@@ -86,6 +86,8 @@ type Api struct {
 	fleetSettlementFastCursor     fleetSettlementCursor
 	fleetSettlementDeadlineCursor fleetSettlementCursor
 	fleetMaintenanceCursor        fleetMaintenanceCursor
+	// fleetSnapshotLimits overrides the target snapshot walk's sizes (tests only); zero is production.
+	fleetSnapshotLimits fleetSnapshotLimits
 	// fleetErasureCursor is where each tenant's next erasure repair pass resumes.
 	fleetErasureCursor fleetErasureCursor
 	// DeviceCredentialChecker shares password backoff between HTTP uplinks and MQTT connects.
