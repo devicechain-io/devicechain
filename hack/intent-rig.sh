@@ -1285,7 +1285,9 @@ create_failed_hook_job() {
   # that name is replaced: it is a disposable record, and disable must remove it anyway.
   local img name="$instance-$area-migrate" labels
   ((${#name} <= 63)) || fail "the hook Job name $name is longer than 63 bytes (the chart shortens it); pick a shorter DC_INTENT_RIG_INSTANCE"
-  img="$(k -n "$namespace" get deploy "$area" -o json 2>/dev/null | jq -r '.spec.template.spec.containers[0].image // empty')"
+  # After a disable there is no Deployment: kubectl fails, and under pipefail that must not end the rig
+  # silently before the saved image below is used.
+  img="$(k -n "$namespace" get deploy "$area" --ignore-not-found -o json 2>/dev/null | jq -r '.spec.template.spec.containers[0].image // empty' || true)"
   [[ -n "$img" ]] || img="$(cat "$state_dir/saved/area-image" 2>/dev/null || true)"
   [[ -n "$img" ]] || fail "no automation image known to build a failed hook Job from"
   mkdir -p "$state_dir/saved"; printf '%s\n' "$img" >"$state_dir/saved/area-image"
@@ -1406,11 +1408,20 @@ s3c_disable_twice() {
   if [[ "$mode" == control ]]; then
     # N5: the baseline first (a disable that has nothing to do reports ZERO actions), then the role is
     # recreated by hand, so the next run must drop it and the zero-actions judge goes red.
+    #
+    # 🔴 THE ROLE IS RECREATED AS DCCTL'S PROVISIONER, the role that holds ADMIN on the instance's login. A
+    # login the provisioner did not create (one made as postgres) is not dcctl's, and disable-area REFUSES
+    # to touch it, with zero actions and a non-zero exit: planted that way, this control stayed green on
+    # its first real run. The refusal is right; the plant was wrong.
     disable_area
     ((DC_RC == 0)) || fail "disable-area exited $DC_RC: ${DC_OUT:0:400}"
     green "a disable with nothing to do reports zero cleanup actions" j_count_eq "cleanup actions" "$(cleanup_actions)" 0
-    psql_in postgres "CREATE ROLE \"$role\" LOGIN" >/dev/null
+    local prov
+    prov="$(psql_in postgres "SELECT m.rolname FROM pg_auth_members a JOIN pg_roles r ON r.oid = a.roleid JOIN pg_roles m ON m.oid = a.member WHERE r.rolname = '$instance' AND a.admin_option LIMIT 1")"
+    [[ -n "$prov" ]] || fail "control N5: no role holds ADMIN on the login $instance; cannot find dcctl's provisioner"
+    psql_in postgres "SET ROLE \"$prov\"; CREATE ROLE \"$role\" LOGIN" >/dev/null
     disable_area
+    green "the disable that has a provisioner-made login to drop proceeds" j_rc "disable-area" "$DC_RC" 0
     need_num "cleanup actions of the disable that had a role to drop" "$(cleanup_actions)"
     expect_red N5 actions "a second disable that had to drop a role" j_count_eq "cleanup actions of the second disable" "$(cleanup_actions)" 0
     return
