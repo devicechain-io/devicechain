@@ -82,3 +82,50 @@ query {
 ```
 
 `controlClaims` lists claims newest first and can be narrowed to one `scope`; `controlClaim(token)` reads one, released or not, and answers null for a token that names nothing you can see. Claims are never deleted. `acquiredGeneration` and `releasedGeneration` are decimal strings: they are 64-bit counters that order a tenant's claim changes.
+
+The `scopeState` of a claim says whether its scope can be resolved to devices right now. `RESOLVED` is the normal answer. `UNRESOLVED` means it is not known which devices the claim covers, never that it covers none: a claim on a device whose device is gone, or a claim on a group version whose resolved membership is missing, which the platform restores for a live hold within about a minute. Reading it repairs nothing. For a member with limited access, a device or group that is no longer inside its access answers `UNRESOLVED`, exactly as one that no longer exists.
+
+## Ask what admission would say {#admission}
+
+`controlAdmission` answers what control admission **would** say about one effect on one point of each of up to 500 devices. It is evidence only: nothing is refused in this release. No answer stops, delays or re-routes a write, a command or a bulk change, `enforced` is always `false`, and `WOULD_REFUSE` describes what a later release may do, not what this one did. The query is read-only: it takes no lock, changes nothing and repairs nothing.
+
+```graphql
+# schema: device-management
+query {
+  controlAdmission(input: {
+    deviceTokens: ["pump-17", "pump-18"]
+    pointKey: "setpoint"
+    effect: { originClass: "MANUAL", kind: DIRECT }
+  }) {
+    claimGeneration
+    observedAt
+    enforced
+    entries { deviceToken state outcome wouldRefuseCode claimToken }
+  }
+}
+```
+
+It requires `device:read`. `pointKey` is the attribute key or command key the effect acts on.
+
+**The effect.** `originClass` is `EMERGENCY`, `SAFETY`, `MANUAL`, `SCHEDULE` or `OPTIMIZATION`; a value this release does not know is judged as `OPTIMIZATION`, the lowest. `kind` is `DIRECT` for one effect on one device and `BULK` for one effect of a fan-out. A platform service describes the effect it is about to make and may name any class and `writer`. Everyone else is judged as themselves: a person, an agent or a service account that names a `writer` other than its own, or a class above its own, is refused `INVALID_VALUE`. You can ask what would happen if you did this; you cannot ask as someone else.
+
+**The answer.** Every entry was judged against one observation of the tenant's claims: `claimGeneration` (a decimal string; `"0"` for a tenant that has never held a claim) and `observedAt`, the database clock the expiries were judged on. There is one entry per requested token, in request order.
+
+| `state` | Meaning | `outcome` |
+| --- | --- | --- |
+| `EVALUATED` | The effect was judged. | `ADMITTED`, `MANUAL_OVER_HOLD` or `WOULD_REFUSE` |
+| `DEVICE_NOT_FOUND` | No device you can see has that token. | null |
+| `UNRESOLVED_SCOPE` | A live claim naming the point could not be resolved to devices, so whether it covers this device is not known. | null |
+| `UNAVAILABLE` | A stored claim covering this device could not be read. | null |
+
+- `ADMITTED`: no live claim would refuse the effect. This is also the answer for a device nothing covers.
+- `MANUAL_OVER_HOLD`: a person acting directly over another person's hold. It is not a refusal; `claimToken` names the hold.
+- `WOULD_REFUSE`: a live claim would refuse the effect once claims are enforced. `wouldRefuseCode` is `CONTROL_HOLD` or `CONTROL_CLAIM`, and `claimToken` names the claim. In this release the effect still goes ahead.
+
+Only `EVALUATED` is evidence. Treat the other three states, and any state or outcome you do not recognize, as no evidence either way, never as an admission.
+
+`claimToken` is told only to a caller that could read that claim through `controlClaim`: it is null without `control:hold`, and null for a member with limited access when the claim lies outside it. The outcome and the code are still told. A device outside a limited member's access answers `DEVICE_NOT_FOUND`, exactly as a missing one.
+
+**Without `control:hold`, a member with limited access is answered only from the claims inside its access.** A claim outside it, resolved or not, takes no part in that member's entries, exactly as if it had never been placed, and `claimGeneration` is null for that member, because the counter moves with every claim change in the tenant. A platform service and any caller holding `control:hold` are answered from every claim of the tenant and always get `claimGeneration`.
+
+**When the evidence cannot be read at all**, the whole request fails with the GraphQL error code `CONTROL_ADMISSION_UNAVAILABLE` and no data; it is never served as entries. Treat that error, and any other failure of this query, as no evidence, and do not let it decide whether your own operation proceeds.
