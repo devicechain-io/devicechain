@@ -13,6 +13,7 @@ import (
 )
 
 const receiptHeader = "Devicechain-Mqtt5-Receipt"
+const publishOverhead = 256
 
 type storeReceipt struct {
 	token   string
@@ -51,8 +52,7 @@ func (s *Server) setStore(store *messaging.MQTT5Store, sample storeSample) {
 func (s *Server) reserveStore(before *messaging.MQTT5Store, bytes int64) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.store.Load() != before || s.storeUsed.bytes+bytes > before.PreviewBytes ||
-		(before.PreviewMessages >= 0 && s.storeUsed.messages >= before.PreviewMessages) {
+	if s.store.Load() != before || !s.canReserveStoreLocked(before, bytes) {
 		return false
 	}
 	s.storeUsed.bytes += bytes
@@ -62,6 +62,11 @@ func (s *Server) reserveStore(before *messaging.MQTT5Store, bytes int64) bool {
 	s.storeInFlight.bytes += bytes
 	s.storeInFlight.messages++
 	return true
+}
+
+func (s *Server) canReserveStoreLocked(store *messaging.MQTT5Store, bytes int64) bool {
+	return s.storeUsed.bytes+bytes <= store.PreviewBytes &&
+		(store.PreviewMessages < 0 || s.storeUsed.messages < store.PreviewMessages)
 }
 
 func (s *Server) awaitStoreReceipt(msg *nats.Msg, before *messaging.MQTT5Store, bytes int64) *storeReceipt {

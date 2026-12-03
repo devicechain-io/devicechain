@@ -130,6 +130,9 @@ func TestPreviewACLsFenceLegacyAndFreshLogins(t *testing.T) {
 			if user != MQTT5FrontendUser {
 				require.Contains(t, p.Publish.Deny, door, user)
 				require.Contains(t, p.Subscribe.Deny, inbox, user)
+				for _, legacyDoor := range messaging.MQTT5LegacyDoorSubjects(instance) {
+					require.Contains(t, p.Publish.Deny, legacyDoor, user)
+				}
 			}
 			if user != LoginUser(calloutArea) {
 				require.Contains(t, p.Publish.Deny, inbox, user)

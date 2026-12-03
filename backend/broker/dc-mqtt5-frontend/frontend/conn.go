@@ -344,7 +344,7 @@ func (c *conn) onPublish(p *packets.Publish, properties []byte) bool {
 	charge := 0
 	var size int
 	if s.cfg.Instance != "" {
-		size = len(p.Payload) + len(p.Topic) + len(properties)*2 + 256
+		size = len(p.Payload) + len(p.Topic) + len(properties)*2 + publishOverhead
 		charge = size
 		if p.QoS == 1 {
 			charge = publishCharge(size)
@@ -457,8 +457,15 @@ func (c *conn) ackLoop() {
 					return
 				}
 			}
-			if code == packets.PubackSuccess && p.receipt != nil && !c.verifyStored(p.receipt, ack.Sequence) {
-				code = packets.PubackUnspecifiedError
+			if code == packets.PubackSuccess && p.receipt != nil {
+				// Receipt verification can block even with the PubAck already in hand.
+				if !c.flush() {
+					c.settlePublish(p)
+					return
+				}
+				if !c.verifyStored(p.receipt, ack.Sequence) {
+					code = packets.PubackUnspecifiedError
+				}
 			}
 			c.settlePublish(p)
 		}
@@ -588,6 +595,7 @@ func (c *conn) subscribe(o packets.SubOptions, id *int) byte {
 		_ = sub.Unsubscribe()
 		return packets.SubackUnspecifiederror
 	}
+	c.watchDownlinkDrops(sub)
 	if old != nil {
 		_ = old.Unsubscribe()
 	}

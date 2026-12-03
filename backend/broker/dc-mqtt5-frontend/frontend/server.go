@@ -103,7 +103,6 @@ type Server struct {
 	storeInFlight   storeBudget
 	receiptSub      *nats.Subscription
 	receipts        sync.Map
-	storeBackoff    atomic.Bool
 	mu              sync.Mutex
 	sessions        map[string]*conn
 	sockets         map[*conn]struct{}
@@ -208,7 +207,6 @@ func (s *Server) CheckRoute(ctx context.Context, probe func(context.Context) err
 	}
 	if err == nil {
 		s.setStore(&store, sample)
-		s.storeBackoff.Store(messaging.NextMqttStoreBackoff(s.storeBackoff.Load(), store.Fill))
 		err = probe(ctx)
 	} else {
 		s.setStore(nil, sample)
@@ -218,7 +216,22 @@ func (s *Server) CheckRoute(ctx context.Context, probe func(context.Context) err
 }
 
 func (s *Server) RouteReady() bool {
-	return s.serving() && (s.cfg.Instance == "" || (s.routeHealthy.Load() && !s.storeBackoff.Load()))
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.routeReadyLocked()
+}
+
+func (s *Server) routeReadyLocked() bool {
+	if !s.serving() {
+		return false
+	}
+	if s.cfg.Instance == "" {
+		return true
+	}
+	store := s.store.Load()
+	// Admission uses Preview's reservation, including local writes missing
+	// from the last sample. A publish needs framing and a nonempty topic.
+	return s.routeHealthy.Load() && store != nil && s.canReserveStoreLocked(store, publishOverhead+1)
 }
 
 func (s *Server) serving() bool {
@@ -319,7 +332,7 @@ func (s *Server) Close() {
 // this replica (0x8E).
 func (s *Server) register(c *conn, clientID string) bool {
 	s.mu.Lock()
-	if _, present := s.sockets[c]; s.closed || !present || c.ctx.Err() != nil || (s.nc != nil && !s.RouteReady()) {
+	if _, present := s.sockets[c]; s.closed || !present || c.ctx.Err() != nil || (s.nc != nil && !s.routeReadyLocked()) {
 		s.mu.Unlock()
 		return false
 	}

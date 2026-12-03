@@ -177,6 +177,27 @@ func TestPreviewPublishesIntoTheReconciledGatewayStore(t *testing.T) {
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	require.NoError(t, err)
 	go func() { _ = srv.Serve(ln) }()
+	t.Run("mixed responders use separate routes", func(t *testing.T) {
+		legacyDoor := "$DC." + rig.Instance + ".mqtt5-authorize"
+		legacy, err := messaging.QueueSubscribeSynced(b.Service, legacyDoor, "dc-device-mqtt5-frontend", func(*nats.Msg) {
+			// The predecessor cannot claim its nonce under the current broker ACL.
+		})
+		require.NoError(t, err)
+		defer func() { _ = legacy.Unsubscribe() }()
+		// Observe every send to the legacy route, independent of the queue's choice.
+		monitor, err := b.Service.SubscribeSync(legacyDoor)
+		require.NoError(t, err)
+		defer func() { _ = monitor.Unsubscribe() }()
+		require.NoError(t, b.Service.FlushTimeout(time.Second))
+		require.NoError(t, srv.CheckRoute(ctx, auth.Probe))
+		require.True(t, srv.RouteReady())
+		_, connectErr := dial5(t, ln.Addr().String(), "acme:"+token1, rig.ClientID("acme", "sensor-1"), nil)
+		require.NoError(t, b.Service.FlushTimeout(time.Second))
+		pending, _, err := monitor.Pending()
+		require.NoError(t, err)
+		require.Zero(t, pending, "a ready listener must never send CONNECTs to an incompatible queue")
+		require.NoError(t, connectErr)
+	})
 	dev, err := dial5(t, ln.Addr().String(), "acme:"+token1, rig.ClientID("acme", "sensor-1"), nil)
 	require.NoError(t, err)
 	js, err := b.Service.JetStream()

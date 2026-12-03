@@ -59,4 +59,14 @@ func TestPreviewVisitsLiveOwnerWhileAnotherMemberIsSilent(t *testing.T) {
 	})
 	require.NoError(t, err, "a confirmed current serving lease rules out live sessions on the silent member")
 	require.Equal(t, 1, killed)
+
+	evictCtx, stopEvict := context.WithTimeout(t.Context(), time.Second)
+	defer stopEvict()
+	killed = 0
+	err = VisitMQTT5Replicas(evictCtx, b.nc, guardInstance, MQTT5ReplicaControl{Evict: "client-hash"}, func(reply MQTT5ReplicaSessions) {
+		killed += reply.Kicked
+	})
+	require.NoError(t, err)
+	require.NoError(t, evictCtx.Err(), "the caller still needs its deadline to write the new suffix")
+	require.Equal(t, 1, killed)
 }

@@ -71,6 +71,7 @@ func AddMQTT5FrontendLogin(instanceId string, users map[string]map[string]Permis
 	}
 	door := messaging.MQTT5AuthorizeSubject(instanceId)
 	health := messaging.MQTT5HealthSubject(instanceId)
+	legacyDoors := messaging.MQTT5LegacyDoorSubjects(instanceId)
 	stored := messaging.MQTT5StoredSubject(instanceId)
 	presence := messaging.MQTT5PresenceSubject(instanceId)
 	inbox := messaging.InboxPrefix(messaging.MQTT5FrontendPrincipal) + ".>"
@@ -84,6 +85,7 @@ func AddMQTT5FrontendLogin(instanceId string, users map[string]map[string]Permis
 		}
 		pub.Deny = append(slices.Clone(pub.Deny), door, health, stored, presence, messaging.SessionKickSubject(instanceId),
 			messaging.MQTT5MemberSubject(instanceId, "*"), messaging.MQTT5OwnerSubject(instanceId), messaging.MQTT5ControlReply(instanceId, "*"))
+		pub.Deny = append(pub.Deny, legacyDoors...)
 		if user == LoginUser(sessionKickResponderArea) || user == LoginUser(calloutArea) {
 			pub.Allow = append(slices.Clone(pub.Allow), messaging.MQTT5ControlSubject(instanceId, "*"))
 			sub.Allow = append(slices.Clone(sub.Allow), messaging.MQTT5ControlReply(instanceId, "*"))
@@ -143,6 +145,7 @@ func AddMQTT5FrontendLogin(instanceId string, users map[string]map[string]Permis
 				"$JS.API.STREAM.MSG.DELETE."+replay)
 			pub.Deny = append(pub.Deny, inbox)
 			sub.Deny = append(sub.Deny, door, health)
+			sub.Deny = append(sub.Deny, legacyDoors...)
 		}
 		pub.Deny = append(pub.Deny, legacyNonce)
 		slices.Sort(pub.Deny)

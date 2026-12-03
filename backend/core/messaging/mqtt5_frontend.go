@@ -22,11 +22,16 @@ import (
 // a message on a device subject, which is what makes that login worth naming on its own.
 const MQTT5FrontendPrincipal = "mqtt5-frontend"
 
-// mqtt5AuthorizeLeaf is the leaf of the MQTT 5 listener's authorization door.
-const mqtt5AuthorizeLeaf = ".mqtt5-authorize"
+const (
+	mqtt5AuthorizeLeaf = ".mqtt5-authorize"
+	mqtt5HealthLeaf    = ".mqtt5-health"
+	// The replay-store protocol needs its own routes. A probe answered by a
+	// compatible responder must never qualify a mixed CONNECT queue.
+	mqtt5DoorVersion = ".v3"
+)
 
 // MQTT5AuthorizeSubject is the subject the MQTT 5 listener sends a device's sealed CONNECT on and
-// device-management's callout responder answers: "$DC.{instance}.mqtt5-authorize". It sits under
+// device-management's compatible callout responders answer. It sits under
 // controlSubjectRoot, outside every stream's capture space, so no stream can store a request (it
 // carries a device's password, sealed) and replay it.
 //
@@ -34,12 +39,18 @@ const mqtt5AuthorizeLeaf = ".mqtt5-authorize"
 // it. This is a second door onto the same decision, and only the listener's login may publish on
 // it (natsauth.MQTT5FrontendPermissions; no other login's allow-list names it).
 func MQTT5AuthorizeSubject(instanceId string) string {
-	return controlSubjectRoot + instanceId + mqtt5AuthorizeLeaf
+	return controlSubjectRoot + instanceId + mqtt5AuthorizeLeaf + mqtt5DoorVersion
 }
 
 // MQTT5HealthSubject has a separate subscription from device CONNECTs.
 func MQTT5HealthSubject(instance string) string {
-	return controlSubjectRoot + instance + ".mqtt5-health"
+	return controlSubjectRoot + instance + mqtt5HealthLeaf + mqtt5DoorVersion
+}
+
+// MQTT5LegacyDoorSubjects keeps the retired, unversioned routes protected in broker ACLs.
+func MQTT5LegacyDoorSubjects(instance string) []string {
+	root := controlSubjectRoot + instance
+	return []string{root + mqtt5AuthorizeLeaf, root + mqtt5HealthLeaf}
 }
 
 // MQTT5PublishSubjects lists only routes with a platform reader. An accepted QoS 1
@@ -92,7 +103,12 @@ type MQTT5Store struct {
 	PreviewBytes    int64
 	PreviewMessages int64
 	epoch           time.Time
-	readers         map[string]time.Time
+	readers         map[string]mqtt5ReaderVersion
+}
+
+type mqtt5ReaderVersion struct {
+	created time.Time
+	repair  string
 }
 
 func MQTT5StoredSubject(instance string) string {
@@ -111,7 +127,7 @@ func ReadMQTT5Store(ctx context.Context, js nats.JetStreamContext, instance stri
 	if err != nil {
 		return MQTT5Store{}, err
 	}
-	result := MQTT5Store{Fill: fill, epoch: info.Created, readers: make(map[string]time.Time),
+	result := MQTT5Store{Fill: fill, epoch: info.Created, readers: make(map[string]mqtt5ReaderVersion),
 		Receipts:        info.Config.RePublish != nil && *info.Config.RePublish == mqtt5RePublish(instance),
 		PreviewBytes:    max(0, info.Config.MaxBytes/5*3-int64(info.State.Bytes)),
 		PreviewMessages: -1}
@@ -119,17 +135,18 @@ func ReadMQTT5Store(ctx context.Context, js nats.JetStreamContext, instance stri
 		result.PreviewMessages = max(0, info.Config.MaxMsgs/5*3-int64(info.State.Msgs))
 	}
 	for _, d := range MqttFailClosedDurables(instance) {
-		created, err := mqtt5Reader(ctx, js, d)
+		version, err := mqtt5Reader(ctx, js, d)
 		if err != nil {
 			return MQTT5Store{}, err
 		}
-		result.readers[d.Name] = created
+		result.readers[d.Name] = version
 	}
 	return result, nil
 }
 
-// ConfirmAppend fences the stored copy through stream and durable replacement. A
-// different durable might have kept interest in a copy that its reader never saw.
+// ConfirmAppend fences the stored copy through stream or durable replacement
+// and in-place filter repair. Another durable can hold interest in a copy that
+// the intended reader skipped while its filter was different.
 func (before MQTT5Store) ConfirmAppend(ctx context.Context, js nats.JetStreamContext, instance, subject string) error {
 	info, _, err := mqtt5StoreInfo(ctx, js, instance)
 	if err != nil {
@@ -144,12 +161,16 @@ func (before MQTT5Store) ConfirmAppend(ctx context.Context, js nats.JetStreamCon
 		}) {
 			continue
 		}
-		created, err := mqtt5Reader(ctx, js, d)
+		version, err := mqtt5Reader(ctx, js, d)
 		if err != nil {
 			return err
 		}
-		if !created.Equal(before.readers[d.Name]) {
+		previous := before.readers[d.Name]
+		if !version.created.Equal(previous.created) {
 			return errors.New("MQTT 5 platform durable was replaced during append")
+		}
+		if version.repair != previous.repair {
+			return errors.New("MQTT 5 platform durable filter was repaired during append")
 		}
 		return nil
 	}
@@ -173,16 +194,16 @@ func mqtt5StoreInfo(ctx context.Context, js nats.JetStreamContext, instance stri
 	return info, fill, nil
 }
 
-func mqtt5Reader(ctx context.Context, js nats.JetStreamContext, d MqttFailClosedDurable) (time.Time, error) {
+func mqtt5Reader(ctx context.Context, js nats.JetStreamContext, d MqttFailClosedDurable) (mqtt5ReaderVersion, error) {
 	consumer, err := js.ConsumerInfo(MqttMessageStore, d.Name, nats.Context(ctx))
 	if err != nil {
-		return time.Time{}, fmt.Errorf("checking MQTT 5 durable %s: %w", d.Name, err)
+		return mqtt5ReaderVersion{}, fmt.Errorf("checking MQTT 5 durable %s: %w", d.Name, err)
 	}
 	if consumer.Config.FilterSubject != d.Filter || len(consumer.Config.FilterSubjects) != 0 ||
 		consumer.Config.AckPolicy != nats.AckExplicitPolicy {
-		return time.Time{}, fmt.Errorf("MQTT 5 durable %s is incompatible", d.Name)
+		return mqtt5ReaderVersion{}, fmt.Errorf("MQTT 5 durable %s is incompatible", d.Name)
 	}
-	return consumer.Created, nil
+	return mqtt5ReaderVersion{created: consumer.Created, repair: consumer.Config.Metadata[mqttFailClosedFilterRepairKey]}, nil
 }
 
 // MQTT5DoorWindow bounds the life of a sealed authorization request.

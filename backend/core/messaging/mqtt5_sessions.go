@@ -115,21 +115,25 @@ func VisitMQTT5Replicas(ctx context.Context, nc *nats.Conn, instance string, req
 		reply MQTT5ReplicaSessions
 		err   error
 	}
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
 	replies := make(chan result, len(info.State.Subjects))
+	var failures, missing error
+	requested := 0
 	for subject := range info.State.Subjects {
 		member, ok := strings.CutPrefix(subject, prefix)
 		if !ok || member == "" || strings.ContainsAny(member, ".*> ") {
-			replies <- result{err: errors.New("invalid MQTT 5 membership record")}
+			failures = errors.Join(failures, errors.New("invalid MQTT 5 membership record"))
 			continue
 		}
+		requested++
 		go func() {
 			reply, err := requestMQTT5Replica(ctx, nc, instance, member, body)
 			replies <- result{reply: reply, err: err}
 		}()
 	}
-	var failures, missing error
 	confirmedLease := false
-	for range info.State.Subjects {
+	for range requested {
 		res := <-replies
 		if res.err != nil {
 			if errors.Is(res.err, context.DeadlineExceeded) || errors.Is(res.err, nats.ErrTimeout) || errors.Is(res.err, nats.ErrNoResponders) {
@@ -141,6 +145,11 @@ func VisitMQTT5Replicas(ctx context.Context, nc *nats.Conn, instance string, req
 		}
 		confirmedLease = confirmedLease || res.reply.OwnsLease
 		visit(res.reply)
+		if request.Evict != "" && res.reply.OwnsLease {
+			// The sole serving replica completed the eviction. The caller
+			// needs the rest of its deadline to record the replacement slot.
+			return failures
+		}
 	}
 	if confirmedLease {
 		return failures

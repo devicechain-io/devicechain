@@ -183,6 +183,29 @@ func TestPreviewPreservesGatewayStoreHeadroom(t *testing.T) {
 	require.False(t, srv.reserveStore(after, 1), "the message ceiling also protects the gateway")
 }
 
+func TestPreviewReadinessAccountsForLocallyReservedStoreCapacity(t *testing.T) {
+	broker, err := server.NewServer(&server.Options{Host: "127.0.0.1", Port: -1})
+	require.NoError(t, err)
+	go broker.Start()
+	t.Cleanup(broker.Shutdown)
+	require.True(t, broker.ReadyForConnections(5*time.Second))
+	nc, err := nats.Connect(broker.ClientURL())
+	require.NoError(t, err)
+	t.Cleanup(nc.Close)
+	cfg := DefaultConfig()
+	cfg.Instance = "inst-1"
+	srv, err := New(cfg, nc, &CalloutAuthorizer{})
+	require.NoError(t, err)
+	t.Cleanup(srv.Close)
+	srv.setServingLease(time.Now().Add(time.Minute))
+	srv.routeHealthy.Store(true)
+	sample := &messaging.MQTT5Store{PreviewBytes: 1024, PreviewMessages: 1}
+	srv.setStore(sample, srv.beginStoreSample())
+	require.True(t, srv.RouteReady())
+	require.True(t, srv.reserveStore(sample, 300))
+	require.False(t, srv.RouteReady(), "the last message slot was reserved after the broker sample")
+}
+
 func TestPreviewFlushesOnlyCommittedPrefixBeforeFailedPublish(t *testing.T) {
 	srv := &Server{cfg: DefaultConfig()}
 	wire, device := net.Pipe()
@@ -210,6 +233,87 @@ func TestPreviewFlushesOnlyCommittedPrefixBeforeFailedPublish(t *testing.T) {
 	require.ErrorIs(t, err, io.EOF)
 	require.EqualValues(t, 1, srv.Stats.Acked.Load())
 	require.EqualValues(t, 1, srv.Stats.AckFailed.Load())
+}
+
+func TestPreviewFlushesCommittedPrefixBeforeWaitingForNextReceipt(t *testing.T) {
+	srv := &Server{cfg: DefaultConfig()}
+	wire, device := net.Pipe()
+	t.Cleanup(func() { _ = device.Close() })
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	socket := &conn{s: srv, nc: wire, bw: bufio.NewWriter(wire), ctx: ctx, cancel: cancel,
+		done: make(chan struct{}), maxWire: 1024, acks: make(chan pendingAck, 2)}
+	for i := range 2 {
+		future := &resolvedPublish{ok: make(chan *nats.PubAck, 1), err: make(chan error, 1)}
+		future.ok <- &nats.PubAck{Stream: messaging.MqttMessageStore, Sequence: uint64(i + 1)}
+		ack := pendingAck{pid: uint16(i + 1), fut: future, stream: messaging.MqttMessageStore}
+		if i == 1 {
+			ack.receipt = &storeReceipt{stored: make(chan uint64)}
+		}
+		socket.acks <- ack
+	}
+	go socket.ackLoop()
+	require.NoError(t, device.SetReadDeadline(time.Now().Add(time.Second)))
+	packet, err := packets.ReadPacket(device)
+	require.NoError(t, err, "the first PUBACK should arrive while the next receipt is still missing")
+	ack := packet.Content.(*packets.Puback)
+	require.EqualValues(t, 1, ack.PacketID)
+	require.Zero(t, ack.ReasonCode)
+	require.NoError(t, device.SetReadDeadline(time.Now().Add(time.Second)))
+	cancel()
+	_, err = packets.ReadPacket(device)
+	require.ErrorIs(t, err, io.EOF)
+}
+
+func TestPreviewRetiringSubscriptionPreservesPendingDrop(t *testing.T) {
+	broker, err := server.NewServer(&server.Options{Host: "127.0.0.1", Port: -1})
+	require.NoError(t, err)
+	go broker.Start()
+	t.Cleanup(broker.Shutdown)
+	require.True(t, broker.ReadyForConnections(5*time.Second))
+	nc, err := nats.Connect(broker.ClientURL())
+	require.NoError(t, err)
+	t.Cleanup(nc.Close)
+	srv, err := New(DefaultConfig(), nc, &CalloutAuthorizer{})
+	require.NoError(t, err)
+	t.Cleanup(srv.Close)
+	const subject, topic = "preview.device.request", "preview/device/request"
+	for _, action := range []string{"unsubscribe", "replace"} {
+		t.Run(action, func(t *testing.T) {
+			wire, device := net.Pipe()
+			t.Cleanup(func() { _ = device.Close() })
+			go func() { _, _ = io.Copy(io.Discard, device) }()
+			ctx, cancel := context.WithCancel(t.Context())
+			socket := &conn{s: srv, nc: wire, bw: bufio.NewWriter(wire), ctx: ctx, cancel: cancel,
+				grant: &Grant{Sub: []string{subject}}, done: make(chan struct{}), maxWire: 1024, subs: map[string]*nats.Subscription{}}
+			t.Cleanup(socket.close)
+			option := packets.SubOptions{Topic: topic, QoS: 1}
+			require.Equal(t, byte(1), socket.subscribe(option, nil))
+			require.NoError(t, nc.FlushTimeout(time.Second))
+			dropped := make(chan error, 1)
+			nc.SetErrorHandler(func(_ *nats.Conn, _ *nats.Subscription, err error) { dropped <- err })
+			require.NoError(t, nc.Publish(subject, make([]byte, 192<<10)))
+			select {
+			case err := <-dropped:
+				require.ErrorIs(t, err, nats.ErrSlowConsumer)
+			case <-time.After(time.Second):
+				t.Fatal("NATS did not drop the delivery")
+			}
+
+			// No periodic watchdog is running. A pending drop must survive removal
+			// even if the next check of the active subscriptions never runs.
+			if action == "unsubscribe" {
+				socket.onUnsubscribe(&packets.Unsubscribe{PacketID: 1, Topics: []string{topic}})
+			} else {
+				socket.subscribe(option, nil)
+			}
+			select {
+			case <-socket.done:
+			case <-time.After(time.Second):
+				t.Fatal("retiring the subscription hid the downlink drop")
+			}
+		})
+	}
 }
 
 func TestPreviewRefusesPubAckWithoutStoredReceipt(t *testing.T) {

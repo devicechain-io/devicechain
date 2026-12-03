@@ -123,43 +123,43 @@ func (c *CalloutResponder) ServeFrontend(seed, frontendPublic string) (*nats.Sub
 			}
 		}()
 	}
+	sub, err := messaging.QueueSubscribeSynced(c.conn, messaging.MQTT5AuthorizeSubject(c.instanceId), frontendAuthQueue, func(msg *nats.Msg) {
+		handle(budget, false, msg)
+	})
+	if err != nil {
+		return nil, err
+	}
+	if err := sub.SetPendingLimits(64, 2<<20); err != nil {
+		_ = sub.Unsubscribe()
+		return nil, err
+	}
+	// Advertise this protocol's health only after its CONNECT route is active.
 	health, err := messaging.QueueSubscribeSynced(c.conn, messaging.MQTT5HealthSubject(c.instanceId), frontendAuthQueue, func(msg *nats.Msg) {
 		handle(healthBudget, true, msg)
 	})
 	if err != nil {
+		_ = sub.Unsubscribe()
 		return nil, err
 	}
 	if err := health.SetPendingLimits(4, 16<<10); err != nil {
+		_ = sub.Unsubscribe()
 		_ = health.Unsubscribe()
 		return nil, err
 	}
-	sub, err := messaging.QueueSubscribeSynced(c.conn, messaging.MQTT5AuthorizeSubject(c.instanceId), frontendAuthQueue, func(msg *nats.Msg) {
-		handle(budget, false, msg)
-	})
-	if err == nil {
-		if err := sub.SetPendingLimits(64, 2<<20); err != nil {
-			_ = sub.Unsubscribe()
-			_ = health.Unsubscribe()
-			return nil, err
+	c.frontendSub = sub
+	c.frontendHealthSub = health
+	if c.sessions != nil {
+		evict := func(ctx context.Context, hash string) (bool, error) {
+			var ended bool
+			err := messaging.VisitMQTT5Replicas(ctx, c.conn, c.instanceId,
+				messaging.MQTT5ReplicaControl{Evict: hash}, func(rep messaging.MQTT5ReplicaSessions) {
+					ended = ended || rep.Kicked > 0
+				})
+			return ended, err
 		}
-		c.frontendSub = sub
-		c.frontendHealthSub = health
-		if c.sessions != nil {
-			evict := func(ctx context.Context, hash string) (bool, error) {
-				var ended bool
-				err := messaging.VisitMQTT5Replicas(ctx, c.conn, c.instanceId,
-					messaging.MQTT5ReplicaControl{Evict: hash}, func(rep messaging.MQTT5ReplicaSessions) {
-						ended = ended || rep.Kicked > 0
-					})
-				return ended, err
-			}
-			c.sessions.previewEvict.Store(&evict)
-		}
+		c.sessions.previewEvict.Store(&evict)
 	}
-	if err != nil {
-		_ = health.Unsubscribe()
-	}
-	return sub, err
+	return sub, nil
 }
 
 // authorizeFrontend runs a claimed request through the existing credential policy.

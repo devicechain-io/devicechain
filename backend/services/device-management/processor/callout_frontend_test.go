@@ -122,3 +122,66 @@ func TestPreviewDoorClaimsProbeOnceWithBrokerBudgetFull(t *testing.T) {
 	_, err = js.Publish(messaging.MQTT5OwnerSubject(r.instanceId), []byte("new holder"))
 	require.NoError(t, err, "replay capacity cannot consume the serving lease")
 }
+
+func TestPreviewOwnerEvictionAdmitsNewSuffixWithSilentMember(t *testing.T) {
+	creds, err := natsauth.GenerateCredentials()
+	require.NoError(t, err)
+	nc, _ := startCalloutBroker(t, creds)
+	rig := newSessionRig(t, 1, roomyBurst, roomyRate)
+	rig.r.conn = nc
+	bound := rig.r.sessions
+	const tenant, device = "acme-corp", "sensor-001"
+	plain := clientID(tenant, device, "")
+	require.Empty(t, bound.admit(t.Context(), tenant, device, plain, ":old", rig.now))
+
+	js, err := nc.JetStream()
+	require.NoError(t, err)
+	_, err = js.CreateKeyValue(&nats.KeyValueConfig{Bucket: messaging.LockBucketName(rig.r.instanceId), TTL: 30 * time.Second})
+	require.NoError(t, err)
+	for _, member := range []string{"owner", "silent"} {
+		_, err := js.Publish(messaging.MQTT5MemberSubject(rig.r.instanceId, member), []byte("1"))
+		require.NoError(t, err)
+	}
+	silent := make(chan struct{})
+	_, err = messaging.SubscribeSynced(nc, messaging.MQTT5ControlSubject(rig.r.instanceId, "silent"), func(*nats.Msg) {
+		close(silent)
+	})
+	require.NoError(t, err)
+	evicted := make(chan string, 1)
+	_, err = messaging.SubscribeSynced(nc, messaging.MQTT5ControlSubject(rig.r.instanceId, "owner"), func(msg *nats.Msg) {
+		select {
+		case <-silent:
+		case <-t.Context().Done():
+			return
+		}
+		var req messaging.MQTT5ReplicaControl
+		if json.Unmarshal(msg.Data, &req) == nil {
+			evicted <- req.Evict
+			_ = msg.Respond([]byte(`{"ok":true,"kicked":1,"ownsLease":true}`))
+		}
+	})
+	require.NoError(t, err)
+	seed, _, err := natsauth.GenerateXKey()
+	require.NoError(t, err)
+	_, frontPublic, err := natsauth.GenerateXKey()
+	require.NoError(t, err)
+	_, err = rig.r.ServeFrontend(seed, frontPublic)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = rig.r.Stop() })
+
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	require.Empty(t, bound.admit(ctx, tenant, device, plain, ":new", rig.now))
+	select {
+	case hash := <-evicted:
+		require.Equal(t, messaging.MqttSessionClientIDHash(plain+":old"), hash)
+	default:
+		t.Fatal("the owner did not evict the old suffix")
+	}
+	entry, err := rig.store.Get(t.Context(), bound.key.entryKey(tenant, device))
+	require.NoError(t, err)
+	var recorded sessionDiscriminators
+	require.NoError(t, json.Unmarshal(entry.Value(), &recorded))
+	require.Len(t, recorded.Slots, 1)
+	require.Contains(t, recorded.Slots, bound.key.idDigest(tenant, device, ":new"))
+}

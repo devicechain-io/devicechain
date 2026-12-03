@@ -5,6 +5,7 @@ package messaging
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -109,6 +110,8 @@ import (
 const (
 	// mqttFailClosedKeyPrefix begins every metadata key this file writes on the store.
 	mqttFailClosedKeyPrefix = "io.devicechain.mqtt-fail-closed."
+	// Stored on the consumer in the same update that repairs its filter.
+	mqttFailClosedFilterRepairKey = mqttFailClosedKeyPrefix + "filter-repair"
 	// mqttFailClosedOwnerKey names the instance that holds the store fail-closed. It is what
 	// lets a second instance on the same broker see that the store is already somebody's,
 	// and what tells a pod with the setting off that this instance turned it on.
@@ -1271,6 +1274,12 @@ func (nmgr *NatsManager) ensureMqttFailClosedDurable(ctx context.Context, d Mqtt
 		cfg := ci.Config
 		cfg.FilterSubject = d.Filter
 		cfg.FilterSubjects = nil
+		if cfg.Metadata == nil {
+			cfg.Metadata = make(map[string]string)
+		}
+		// A consumer keeps its creation time and cursor across an update.
+		// Preview must see the repair even when the filter already looks right.
+		cfg.Metadata[mqttFailClosedFilterRepairKey] = rand.Text()
 		if err := mqttFenced(ctx); err != nil {
 			return false, false, err
 		}

@@ -182,8 +182,7 @@ func (c *conn) sendDownlink(out downlink) {
 	c.flushLocked()
 }
 
-// watchDownlinkAcks closes a stalled live session. The application must resend any
-// dropped message it still needs after reconnecting.
+// watchDownlinkAcks closes a stalled live session.
 func (c *conn) watchDownlinkAcks() {
 	tick := time.NewTicker(250 * time.Millisecond)
 	defer tick.Stop()
@@ -192,10 +191,6 @@ func (c *conn) watchDownlinkAcks() {
 		case <-c.done:
 			return
 		case now := <-tick.C:
-			if c.droppedDownlink() {
-				c.close()
-				return
-			}
 			d := &c.down
 			d.mu.Lock()
 			for _, due := range d.inflight {
@@ -211,13 +206,22 @@ func (c *conn) watchDownlinkAcks() {
 	}
 }
 
-func (c *conn) droppedDownlink() bool {
-	c.smu.Lock()
-	defer c.smu.Unlock()
-	for _, sub := range c.subs {
-		if dropped, _ := sub.Dropped(); dropped > 0 {
-			return true
+// The status channel retains a pending-limit drop even if the subscription
+// is replaced or removed before the listener processes the notification.
+func (c *conn) watchDownlinkDrops(sub *nats.Subscription) {
+	events := sub.StatusChanged(nats.SubscriptionSlowConsumer)
+	dropped, _ := sub.Dropped()
+	go func() {
+		if dropped > 0 {
+			c.close()
+			return
 		}
-	}
-	return false
+		select {
+		case _, ok := <-events:
+			if ok {
+				c.close()
+			}
+		case <-c.done:
+		}
+	}()
 }

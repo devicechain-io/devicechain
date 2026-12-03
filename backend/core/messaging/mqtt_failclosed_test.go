@@ -798,3 +798,51 @@ func TestMQTT5AppendFenceRejectsTheReplacementReader(t *testing.T) {
 	require.NoError(t, err)
 	require.Nil(t, b.storeInfo().Config.RePublish, "disabling Preview retires its receipt route while the gateway remains fail-closed")
 }
+
+func TestMQTT5AppendFenceRejectsInPlaceReaderRepair(t *testing.T) {
+	b := startGuardBroker(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	nmgr := failClosedManager(t, b.nc, b.js, guardInstance, true)
+	nmgr.EnableMQTT5StoreReceipts()
+	_, err := nmgr.ReconcileMqttFailClosed(ctx)
+	require.NoError(t, err)
+	_, err = nmgr.NewWriter(streams.CommandResponses)
+	require.NoError(t, err)
+	responses := MqttFailClosedDurables(guardInstance)[1]
+	reader, err := nmgr.NewMqttMessageStoreReader(responses.Kind)
+	require.NoError(t, err)
+	defer reader.Close()
+	before, err := ReadMQTT5Store(ctx, b.js, guardInstance)
+	require.NoError(t, err)
+	ci, err := b.js.ConsumerInfo(MqttMessageStore, responses.Name)
+	require.NoError(t, err)
+	subject := MqttMsgsSubject(guardInstance + "." + guardTenant + ".command-responses.device")
+	cfg := ci.Config
+	cfg.FilterSubject = subject + "-other"
+	_, err = b.js.UpdateConsumer(MqttMessageStore, &cfg)
+	require.NoError(t, err)
+	skipped, err := b.js.Publish(subject, []byte("stored but skipped by responses"))
+	require.NoError(t, err)
+	advanced, err := b.js.Publish(cfg.FilterSubject, []byte("advances the responses cursor"))
+	require.NoError(t, err)
+	msg, err := reader.ReadMessage(ctx)
+	require.NoError(t, err)
+	require.Equal(t, "advances the responses cursor", string(msg.Value))
+	require.NoError(t, msg.Ack())
+	_, err = nmgr.ReconcileMqttFailClosed(ctx)
+	require.NoError(t, err)
+	repaired, err := b.js.ConsumerInfo(MqttMessageStore, responses.Name)
+	require.NoError(t, err)
+	require.Equal(t, ci.Created, repaired.Created)
+	require.Equal(t, responses.Filter, repaired.Config.FilterSubject)
+	require.GreaterOrEqual(t, repaired.Delivered.Stream, advanced.Sequence)
+	_, err = b.js.GetMsg(MqttMessageStore, skipped.Sequence)
+	require.NoError(t, err, "the unfiltered events durable kept the skipped message")
+	require.Error(t, before.ConfirmAppend(ctx, b.js, guardInstance, subject))
+}
+
+func TestMQTT5DoorRoutesAreIsolatedFromLegacy(t *testing.T) {
+	require.NotEqual(t, "$DC."+guardInstance+".mqtt5-authorize", MQTT5AuthorizeSubject(guardInstance))
+	require.NotEqual(t, "$DC."+guardInstance+".mqtt5-health", MQTT5HealthSubject(guardInstance))
+}
