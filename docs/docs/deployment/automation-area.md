@@ -26,7 +26,7 @@ dcctl enable-area local my-instance automation --dry-run
 dcctl enable-area local my-instance automation
 ```
 
-A `full` instance gains the area when it is upgraded, and with it one more connection pool on the shared relational store. The upgrade checks the store's connection budget before it changes anything, and is refused, naming the area, if there is no room. Raise the budget, or set `enabledFunctionalAreas` without `automation`, and run the upgrade again. See [Adding a functional area later](./bootstrap.md#enable-area).
+A `full` instance gains the area when it is upgraded, and with it one more connection pool on the shared relational store. The upgrade checks the store's connection budget before it changes anything, and is refused, naming the area, if there is no room. For a `dcctl`-managed instance, raise the cluster's database connection budget by rerunning its original `dcctl install` command with a larger `--max-connections`, then retry `dcctl upgrade`. For a chart-only instance, you can instead clear `profile`, supply an explicit `enabledFunctionalAreas` list that omits `automation`, and run `helm upgrade`. See [Adding a functional area later](./bootstrap.md#enable-area).
 
 Enabling the area deploys it; it does not give anyone access. Reading intents needs `intent:read` and changing them needs `intent:write`, and no role grants either by default. Grant them to a role in the tenant before expecting `dcctl intent` to work.
 
@@ -67,7 +67,7 @@ The area holds no broker login, so its safety rests on the broker authenticating
 - A connection the network refuses before the broker answers, as an egress policy does, counts as refused.
 - Both clear once a later check is refused again.
 
-Each check is counted in `devicechain_automation_broker_probe_total`, labelled by `result` (`open`, `refused`, `unreachable` or `inconclusive`). A healthy instance shows `refused` and nothing else. **Any increase of `result="open"` means the broker admitted a client that presented nothing.** Turn broker authentication on, then confirm the counter stops rising and the pod is back in its Service endpoints.
+Each check is counted in `devicechain_automation_broker_probe_total`, labelled by `result` (`open`, `refused`, `unreachable` or `inconclusive`). A recent `refused` or `unreachable` result satisfies the boundary check. `refused` means the broker rejected the connection. `unreachable` means the network denied it before the broker answered, as can happen with an egress policy. **Any increase of `result="open"` means the broker admitted a client that presented nothing.** Turn broker authentication on, then confirm the counter stops rising and the pod is back in its Service endpoints.
 
 ## The bulk-change alert {#canary}
 

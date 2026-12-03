@@ -171,8 +171,10 @@ en la carga de `connection_init`, como `{"Authorization": "Bearer <token>"}` o
 - **Las suscripciones abiertas están limitadas por conexión y por inquilino.** Una conexión lleva
   como máximo 1000 suscripciones a la vez. Un inquilino puede tener como máximo 20 000 abiertas a la
   vez, contadas entre todas sus conexiones, todos los servicios que ofrecen suscripciones y todas las
-  réplicas de cada uno. Un operador cambia el número por inquilino para la instancia con
-  `infrastructure.graphql.maxSubscriptionsPerTenant` en la configuración de la instancia; un valor
+  réplicas de cada uno. Cuando todos los pods estén en v1.11 o posterior, una instalación que solo usa el chart puede definir
+  `instance.config.infrastructure.graphql.maxSubscriptionsPerTenant` en los valores de Helm, o definir
+  `infrastructure.graphql.maxSubscriptionsPerTenant` en su documento de configuración de instancia
+  gestionado externamente. `dcctl --values` rechaza esta clave. Un valor
   ausente, cero o negativo significa el valor por defecto, y ningún valor desactiva el límite. Un
   `subscribe` que supera cualquiera de los dos límites recibe un mensaje `error` para esa operación
   con `extensions.code` `LIMIT_EXCEEDED` y un mensaje que nombra el límite (`subscriptions per
@@ -1368,8 +1370,9 @@ dcctl bulk-change readiness --tenant acme --email ops@example.com --password <pa
 ## Instantáneas de destino de flota (Preview) {#fleet-target-snapshots}
 
 Preview desde v1.11. Una instantánea de destino de flota es una lista congelada de los dispositivos
-de un grupo de dispositivos. Todo lo que después actúe sobre esa lista o la cuente lee los mismos
-dispositivos, aunque el grupo cambie entretanto. El plano de datos por inquilino de
+de un grupo de dispositivos. La instantánea conserva las identidades de los dispositivos que capturó aunque el grupo de origen
+cambie después. Un lector de todo el inquilino ve la lista almacenada. Un lector con ámbito ve solo
+los dispositivos de esa lista que siguen existiendo y que puede leer actualmente dentro de su ámbito. El plano de datos por inquilino de
 device-management ofrece tres operaciones para ella, y cada una requiere `device:read`:
 
 - `createFleetTargetSnapshot` lee el grupo y responde cuando todos los dispositivos se han guardado,

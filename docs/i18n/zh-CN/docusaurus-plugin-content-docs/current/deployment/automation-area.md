@@ -26,7 +26,7 @@ dcctl enable-area local my-instance automation --dry-run
 dcctl enable-area local my-instance automation
 ```
 
-`full` 实例在升级时会获得该区域，并因此在共享关系存储上多占用一个连接池。升级会在更改任何内容之前检查存储的连接预算；如果没有空间，升级会被拒绝，并在信息中指明该区域。请提高预算，或将 `enabledFunctionalAreas` 设置为不含 `automation`，然后重新运行升级。参见[稍后添加功能领域](./bootstrap.md#enable-area)。
+`full` 实例在升级时会获得该区域，并因此在共享关系存储上多占用一个连接池。升级会在更改任何内容之前检查存储的连接预算；如果没有空间，升级会被拒绝，并在信息中指明该区域。对于由 `dcctl` 管理的实例，请用更大的 `--max-connections` 重新运行其最初的 `dcctl install` 命令，以提高集群的数据库连接预算，然后重试 `dcctl upgrade`。对于仅使用 chart 的实例，也可以清除 `profile`，提供一份不含 `automation` 的显式 `enabledFunctionalAreas` 列表，然后运行 `helm upgrade`。参见[稍后添加功能领域](./bootstrap.md#enable-area)。
 
 启用该区域只是部署它，并不会授予任何人访问权限。读取意图需要 `intent:read`，更改意图需要 `intent:write`，默认没有任何角色授予这两项权限。请先把它们授予租户中的某个角色，再期望 `dcctl intent` 可用。
 
@@ -67,7 +67,7 @@ kubectl -n dci-my-instance logs job/my-instance-automation-migrate
 - 在消息代理应答之前就被网络拒绝的连接（例如出站策略所致）视为被拒绝。
 - 一旦之后的某次检查再次被拒绝，上述两种情况都会解除。
 
-每次检查都计入 `devicechain_automation_broker_probe_total`，按 `result`（`open`、`refused`、`unreachable` 或 `inconclusive`）打标签。健康的实例只显示 `refused`。**`result="open"` 的任何增长，都表示消息代理放行了一个什么凭据都没出示的客户端。** 请开启消息代理身份验证，并确认该计数不再增长、Pod 回到其 Service 端点。
+每次检查都计入 `devicechain_automation_broker_probe_total`，按 `result`（`open`、`refused`、`unreachable` 或 `inconclusive`）打标签。近期出现 `refused` 或 `unreachable` 结果都满足边界检查。`refused` 表示消息代理拒绝了该连接；`unreachable` 表示网络在消息代理应答之前就拒绝了它，例如出口策略可能造成这种情况。**`result="open"` 的任何增长，都表示消息代理放行了一个什么凭据都没出示的客户端。** 请开启消息代理身份验证，并确认该计数不再增长、Pod 回到其 Service 端点。
 
 ## 批量变更告警 {#canary}
 

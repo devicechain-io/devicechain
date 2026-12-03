@@ -28,14 +28,16 @@ Grant `control:hold` to custom roles only after the upgrade to v1.11 has finishe
 
 A hold names a scope, the points it covers, a reason and an expiry.
 
+Set the `expiresAt` variable to an RFC 3339 timestamp in the next seven days. For a short test hold, use one hour from the time you send the request.
+
 ```graphql
 # schema: device-management
-mutation {
+mutation PlaceHold($expiresAt: String!) {
   placeControlHold(request: {
     scope: { kind: DEVICE, token: "pump-17" }
     points: [{ kind: ALL }]
     reason: "Impeller replacement, work order 4411"
-    expiresAt: "2027-03-01T16:00:00Z"
+    expiresAt: $expiresAt
   }) {
     token
     enforced
