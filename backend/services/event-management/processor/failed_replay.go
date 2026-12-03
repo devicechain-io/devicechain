@@ -5,7 +5,9 @@ package processor
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
+	"sync"
 	"time"
 
 	"github.com/devicechain-io/dc-event-management/model"
@@ -28,12 +30,14 @@ type ReplaySelection struct {
 }
 
 type FailedReplay struct {
-	API      *model.Api
-	Instance string
-	Read     func(context.Context, uint64) (messaging.StoredMessage, error)
-	Resolve  func(context.Context, resolvedevent.ReplayResolveRequest) (resolvedevent.ReplayResolveResponse, error)
-	Inactive func(string) bool
-	Ceiling  core.TenantCeilingResolver
+	API         *model.Api
+	Instance    string
+	Read        func(context.Context, uint64) (messaging.StoredMessage, error)
+	Resolve     func(context.Context, resolvedevent.ReplayResolveRequest) (resolvedevent.ReplayResolveResponse, error)
+	Inactive    func(string) bool
+	Ceiling     core.TenantCeilingResolver
+	SourceHeads func(context.Context) ([]messaging.ReplaySourceHead, error)
+	DeviceLock  func(context.Context, string, func(context.Context) error) error
 }
 
 func replayDeviceVerdict(p *resolvedevent.PFailureProvenance, current resolvedevent.ReplayDevice) resolvedevent.ReplayReason {
@@ -49,7 +53,76 @@ func replayArchivePosition(row model.FailedEventRecord, subject string, archive 
 		archive.Time.UnixMicro() == row.OccurredTime.UnixMicro()
 }
 
+// NewReplayKeyCoverage keeps the live writer on legacy keys for deliveries that
+// can predate durable source tracking. A recorded cutoff is immutable, so the
+// hot path can use a snapshot even when Preview is disabled after activation.
+func NewReplayKeyCoverage(ctx context.Context, api *model.Api, preview bool) (func(context.Context, string) (bool, error), error) {
+	cutoffs, err := api.ReplayCutoffs(ctx)
+	if err != nil {
+		return nil, err
+	}
+	type stream struct {
+		route      string
+		generation int64
+	}
+	var known sync.Map
+	for _, cutoff := range cutoffs {
+		known.Store(stream{cutoff.Route, cutoff.Generation}, cutoff.LastSequence)
+	}
+	return func(ctx context.Context, source string) (bool, error) {
+		route, generation, sequence, ok := messaging.ReplaySourcePosition(source)
+		if !ok {
+			return false, nil
+		}
+		key := stream{route, generation}
+		if last, found := known.Load(key); found {
+			return sequence > last.(uint64), nil
+		}
+		if !preview {
+			return false, nil
+		}
+		cutoff, found, err := api.ReplayCutoff(ctx, route, generation)
+		if !found || err != nil {
+			return false, err
+		}
+		known.Store(key, cutoff.LastSequence)
+		return sequence > cutoff.LastSequence, nil
+	}, nil
+}
+
+func (r *FailedReplay) RecordSourceCoverage(ctx context.Context) error {
+	heads, err := r.SourceHeads(ctx)
+	if err != nil {
+		return err
+	}
+	for _, head := range heads {
+		if err := r.API.RecordReplayCutoff(ctx, model.ReplayCutoff{
+			Route: head.Route, Generation: head.Generation, LastSequence: head.LastSequence,
+		}); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (r *FailedReplay) sourceCovered(ctx context.Context, source string) (bool, error) {
+	route, generation, sequence, ok := messaging.ReplaySourcePosition(source)
+	if !ok {
+		return false, nil
+	}
+	return r.API.ReplaySourceCovered(ctx, route, generation, sequence)
+}
+
 func (r *FailedReplay) Submit(ctx context.Context, selection ReplaySelection, job model.ReplayJob, dryRun bool) (*model.ReplayJob, []model.ReplayItem, error) {
+	if !dryRun {
+		prior, items, err := r.API.ReplayStatusByRequest(ctx, job.RequestID, job.Selectors)
+		if err != nil || prior != nil {
+			return prior, items, err
+		}
+	}
+	if err := r.API.DebitReplayAdmission(ctx); err != nil {
+		return nil, nil, err
+	}
 	ids := selection.IDs
 	job.Truncated = len(ids) > selection.Limit
 	if job.Truncated {
@@ -71,6 +144,7 @@ func (r *FailedReplay) Submit(ctx context.Context, selection ReplaySelection, jo
 		ids = ids[:selection.Limit]
 	}
 	items := make([]model.ReplayItem, 0, len(ids))
+	hasPending := false
 	previewCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	for _, id := range ids {
@@ -87,9 +161,10 @@ func (r *FailedReplay) Submit(ctx context.Context, selection ReplaySelection, jo
 				}
 			}
 		}
+		hasPending = hasPending || item.Status == model.ReplayPending
 		items = append(items, item)
 	}
-	if dryRun {
+	if dryRun || !hasPending {
 		return &job, items, nil
 	}
 	id, err := r.API.SubmitReplay(ctx, job, items)
@@ -143,6 +218,9 @@ func (r *FailedReplay) prepare(ctx context.Context, row model.FailedEventRecord,
 		item.Status, item.DetailCode = status, detail
 		return item, nil
 	}
+	if row.OccurredTime.Before(time.Now().Add(-model.MaxFailedEventSummarySpan)) && !row.OccurredTime.IsZero() {
+		return finish(model.ReplayNotReplayable, "RECEIPT_WINDOW_EXPIRED")
+	}
 	p := recordedReplayProvenance(row)
 	// Classify the recorded principal before a broker or registry lookup.
 	target := resolvedevent.ReplayDevice{Token: p.GetTargetDeviceToken(), Incarnation: p.GetTargetDeviceIncarnation()}
@@ -160,17 +238,6 @@ func (r *FailedReplay) prepare(ctx context.Context, row model.FailedEventRecord,
 	peerRequest := resolvedevent.ReplayResolveRequest{Tenant: tenant, Provenance: p}
 	lookupCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
-	// This request only looks up the device. It runs the same predicate as execution.
-	checked, err := r.Resolve(lookupCtx, peerRequest)
-	if err != nil || checked.Unavailable {
-		return finish(model.ReplayPending, "DEVICE_LOOKUP_UNAVAILABLE")
-	}
-	if checked.Detail != "" {
-		return finish(model.ReplayNotReplayable, checked.Detail)
-	}
-	if reason := replayDeviceVerdict(p, checked.Device); reason != resolvedevent.ReplayAllowed {
-		return finish(model.ReplayNotReplayable, string(reason))
-	}
 	recovered, err := r.API.HasRecoveredFailure(ctx, row.RowID)
 	if err != nil {
 		return finish(model.ReplayPending, "STORE_UNAVAILABLE")
@@ -195,10 +262,31 @@ func (r *FailedReplay) prepare(ctx context.Context, row model.FailedEventRecord,
 		int32(envelope.Reason) != row.Reason || len(envelope.Payload) == 0 || !proto.Equal(envelope.Provenance, p) {
 		return finish(model.ReplayNotReplayable, "ARCHIVE_MISMATCH")
 	}
+	peerRequest.Archive = messaging.ReplayArchiveRef{
+		Sequence: archive.Sequence, TimeNanos: archive.Time.UnixNano(),
+		Digest: sha256.Sum256(archive.Value), Mode: "lookup",
+	}
+	checked, err := r.Resolve(lookupCtx, peerRequest)
+	if err != nil || checked.Unavailable {
+		return finish(model.ReplayPending, "DEVICE_LOOKUP_UNAVAILABLE")
+	}
+	if checked.Detail != "" {
+		return finish(model.ReplayNotReplayable, checked.Detail)
+	}
+	if reason := replayDeviceVerdict(p, checked.Device); reason != resolvedevent.ReplayAllowed {
+		return finish(model.ReplayNotReplayable, string(reason))
+	}
 	if row.SourceArea == areaDeviceManagement {
 		peerRequest.Source = archive.Headers[messaging.HeaderReplaySource]
 		if _, ok := messaging.ReplaySourceRoute(peerRequest.Source); !ok {
 			return finish(model.ReplayNotReplayable, "SOURCE_ID_UNAVAILABLE")
+		}
+		covered, err := r.sourceCovered(lookupCtx, peerRequest.Source)
+		if err != nil {
+			return finish(model.ReplayPending, "SOURCE_COVERAGE_UNAVAILABLE")
+		}
+		if !covered {
+			return finish(model.ReplayNotReplayable, "SOURCE_COVERAGE_UNVERIFIED")
 		}
 		duplicate, err := model.HasReplayReceipt(ctx, r.API.RDB.DB(ctx), target.Incarnation, peerRequest.Source)
 		if err != nil {
@@ -207,12 +295,11 @@ func (r *FailedReplay) prepare(ctx context.Context, row model.FailedEventRecord,
 		if duplicate {
 			return finish(model.ReplayDuplicate, "RECOVERY_RECEIPT")
 		}
-		if !preview {
-			peerRequest.Payload = envelope.Payload
+		peerRequest.Archive.Mode = "resolve"
+		if preview {
+			peerRequest.Archive.Mode = "validate"
 		}
-		// The preview uses the same payload identity and type checks but leaves
-		// resolution and decoder accounting to execution.
-		result, err := r.Resolve(lookupCtx, peerRequestWithValidation(peerRequest, envelope.Payload))
+		result, err := r.Resolve(lookupCtx, peerRequest)
 		switch {
 		case err != nil || result.Unavailable:
 			return finish(model.ReplayPending, "RESOLVER_UNAVAILABLE")
@@ -233,8 +320,27 @@ func (r *FailedReplay) prepare(ctx context.Context, row model.FailedEventRecord,
 	}
 	// Always bind the event to the verified record and the tenant transaction.
 	event.SourceDeviceToken, event.DeviceIncarnation = target.Token, target.Incarnation
+	event.SenderPrincipalKind, event.SenderPrincipalId = &p.PrincipalKind, p.PrincipalId
 	if row.SourceArea == areaDeviceManagement {
 		event.RecoverySource = peerRequest.Source
+	} else {
+		if _, ok := messaging.ReplaySourceRoute(event.RecoverySource); !ok {
+			return finish(model.ReplayNotReplayable, "SOURCE_ID_UNAVAILABLE")
+		}
+		covered, err := r.sourceCovered(lookupCtx, event.RecoverySource)
+		if err != nil {
+			return finish(model.ReplayPending, "SOURCE_COVERAGE_UNAVAILABLE")
+		}
+		if !covered {
+			return finish(model.ReplayNotReplayable, "SOURCE_COVERAGE_UNVERIFIED")
+		}
+		duplicate, err := model.HasReplayReceipt(ctx, r.API.RDB.DB(ctx), target.Incarnation, event.RecoverySource)
+		if err != nil {
+			return finish(model.ReplayPending, "STORE_UNAVAILABLE")
+		}
+		if duplicate {
+			return finish(model.ReplayDuplicate, "RECOVERY_RECEIPT")
+		}
 	}
 	worker := EventPersistenceWorker{Api: r.API}
 	parent, err := worker.baseEvent(ctx, *event)
@@ -254,23 +360,42 @@ func (r *FailedReplay) prepare(ctx context.Context, row model.FailedEventRecord,
 	return item, event
 }
 
-func peerRequestWithValidation(req resolvedevent.ReplayResolveRequest, archive []byte) resolvedevent.ReplayResolveRequest {
-	if len(req.Payload) == 0 {
-		req.ValidateOnly = true
-		req.Payload = archive
-	}
-	return req
-}
-
 func (r *FailedReplay) Run(ctx context.Context) {
 	poll := time.NewTicker(100 * time.Millisecond)
 	defer poll.Stop()
 	var cursor string
+	var nextPrune, nextCoverageRefresh time.Time
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-poll.C:
+		}
+		now := time.Now()
+		if r.SourceHeads != nil && !now.Before(nextCoverageRefresh) {
+			// A recreated stream gets its own cutoff. Keep recording coverage
+			// independent of requests so preview only reads existing cutoffs.
+			refresh, cancel := context.WithTimeout(ctx, 5*time.Second)
+			err := r.RecordSourceCoverage(refresh)
+			cancel()
+			nextCoverageRefresh = now.Add(time.Minute)
+			if err != nil {
+				log.Warn().Err(err).Msg("Refreshing failed-event replay source coverage")
+			}
+		}
+		if !now.Before(nextPrune) {
+			prune, cancel := context.WithTimeout(ctx, 5*time.Second)
+			deleted, err := r.API.PruneReplayReceipts(prune, now)
+			cancel()
+			nextPrune = now.Add(time.Minute)
+			if err != nil {
+				log.Warn().Err(err).Msg("Pruning failed-event replay receipts")
+			} else if deleted == model.ReplayReceiptPruneBatch {
+				nextPrune = now
+			}
+		}
+		if r.Resolve == nil {
+			continue
 		}
 		tenants, err := r.API.PendingReplayTenants(ctx, cursor)
 		if err != nil {
@@ -300,27 +425,29 @@ func (r *FailedReplay) Run(ctx context.Context) {
 }
 
 func (r *FailedReplay) runItem(ctx context.Context, tenant string) error {
-	item, actor, err := r.API.ClaimReplayItem(ctx)
+	item, _, err := r.API.ClaimReplayItem(ctx)
 	if err != nil || item == nil {
 		return err
 	}
-	ctx = rdb.WithAuditActor(ctx, actor)
+	ctx = model.ReplayWorkerContext(ctx, item.JobID)
 	since := time.Now().Add(-model.MaxFailedEventSummarySpan)
 	rows, err := r.API.SelectReplayFailures(ctx, model.FailedEventSearchCriteria{Since: &since}, nil, []string{item.FailureID}, 1)
 	if err != nil {
 		return err
 	}
 	var event *resolvedevent.ResolvedEvent
+	var failure *model.FailedEventRecord
 	if len(rows) == 0 {
 		item.Status, item.DetailCode = model.ReplayPayloadGone, "INDEX_EXPIRED"
 	} else {
-		result, prepared := r.prepare(ctx, rows[0], *item, false)
+		failure = &rows[0]
+		result, prepared := r.prepare(ctx, *failure, *item, false)
 		*item, event = result, prepared
 	}
 	if r.Inactive(tenant) || (event == nil && item.Status == model.ReplayPending) {
 		return nil
 	}
-	return r.commitItem(ctx, tenant, *item, event)
+	return r.commitItem(ctx, tenant, *item, event, failure)
 }
 
 var errReplayWait = errors.New("replay item must wait")
@@ -344,11 +471,74 @@ func replayReadingCount(event *resolvedevent.ResolvedEvent) int {
 	}
 }
 
-func (r *FailedReplay) commitItem(ctx context.Context, tenant string, item model.ReplayItem, event *resolvedevent.ResolvedEvent) error {
+func (r *FailedReplay) verifyDeviceForWrite(ctx context.Context, tx *gorm.DB, tenant string, event *resolvedevent.ResolvedEvent, record *model.FailedEventRecord) (string, error) {
+	if record == nil || record.TenantId != tenant || r.Read == nil || r.Resolve == nil {
+		return "ARCHIVE_MISMATCH", nil
+	}
+	if record.OccurredTime.Before(time.Now().Add(-model.MaxFailedEventSummarySpan)) {
+		return "RECEIPT_WINDOW_EXPIRED", nil
+	}
+	if err := rdb.ReadFenceIfEnforced(ctx, tx, tenant); err != nil {
+		return "", err
+	}
+	archive, err := r.Read(ctx, uint64(record.RecordSeq))
+	if errors.Is(err, nats.ErrMsgNotFound) {
+		return "ARCHIVE_EXPIRED", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	if !replayArchivePosition(*record, messaging.ScopedSubject(r.Instance, tenant, streams.FailedEvents), archive) {
+		return "ARCHIVE_MISMATCH", nil
+	}
+	checked, err := r.Resolve(ctx, resolvedevent.ReplayResolveRequest{
+		Archive: messaging.ReplayArchiveRef{Sequence: archive.Sequence, TimeNanos: archive.Time.UnixNano(),
+			Digest: sha256.Sum256(archive.Value), Mode: "lookup"},
+	})
+	if err != nil || checked.Unavailable {
+		return "", errReplayWait
+	}
+	if checked.Detail != "" {
+		return checked.Detail, nil
+	}
+	if checked.Device.Token != event.SourceDeviceToken || checked.Device.Incarnation != event.DeviceIncarnation {
+		return "INCARNATION_MISMATCH", nil
+	}
+	return "", nil
+}
+
+func (r *FailedReplay) commitItem(ctx context.Context, tenant string, item model.ReplayItem, event *resolvedevent.ResolvedEvent, record *model.FailedEventRecord) error {
+	if event == nil {
+		return r.API.PersistInTx(ctx, func(tx *gorm.DB) error { return completeReplayClaim(ctx, tx, item) })
+	}
+	if r.DeviceLock == nil {
+		return errors.New("replay device lifecycle fence is unavailable")
+	}
+	// The registry and event store are separate databases. The broker lock
+	// spans the authoritative reread and the event store's transaction.
+	work, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	return r.DeviceLock(work, messaging.ReplayDeviceLock(event.SourceDeviceToken), func(locked context.Context) error {
+		return r.commitFencedItem(locked, tenant, item, event, record)
+	})
+}
+
+func (r *FailedReplay) commitFencedItem(ctx context.Context, tenant string, item model.ReplayItem, event *resolvedevent.ResolvedEvent, record *model.FailedEventRecord) error {
 	worker := EventPersistenceWorker{Api: r.API}
 	var writeErr error
 	err := r.API.PersistInTx(ctx, func(tx *gorm.DB) error {
 		if event != nil {
+			detail, err := r.verifyDeviceForWrite(ctx, tx, tenant, event, record)
+			if err != nil {
+				return err
+			}
+			if detail != "" {
+				item.Status, item.DetailCode = model.ReplayNotReplayable, detail
+				if detail == "ARCHIVE_EXPIRED" {
+					item.Status = model.ReplayPayloadGone
+				}
+				return completeReplayClaim(ctx, tx, item)
+			}
 			ceiling := r.Ceiling(tenant)
 			if ceiling.Source != core.CeilingResolved && ceiling.Source != core.CeilingStatic {
 				return errReplayWait
@@ -370,8 +560,15 @@ func (r *FailedReplay) commitItem(ctx context.Context, tenant string, item model
 				return err
 			}
 			item.Status, item.DetailCode = outcome, "COMMITTED"
+			item.DeviceIncarnation = &event.DeviceIncarnation
 			if outcome == model.ReplayDuplicate {
 				item.DetailCode = "ALREADY_STORED"
+			} else {
+				parent, err := worker.baseEvent(ctx, *event)
+				if err != nil {
+					return err
+				}
+				item.EventID, item.EventOccurredTime = parent.EventId, &parent.OccurredTime
 			}
 		}
 		return completeReplayClaim(ctx, tx, item)

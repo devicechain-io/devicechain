@@ -14,10 +14,10 @@ import (
 )
 
 // Event with token references resolved. DeviceToken names the originating device
-// by its stable per-tenant token (ADR-044): event-management never stores
-// device-management's numeric row ids, which are meaningless across the seam and
-// break under id reuse. The device's tracked-relationship targets are recorded as
-// a *set* of anchors in the sibling EventAnchor table (ADR-013 addendum
+// by its per-tenant token (ADR-044). DeviceIncarnation distinguishes successive
+// holders of that token for sources covered by replay tracking. Zero preserves
+// the legacy event identity. The device's tracked-relationship targets are
+// recorded as a *set* of anchors in the sibling EventAnchor table (ADR-013 addendum
 // 2026-07-01) rather than a single denormalized pair, so an event assigned to
 // several targets is queryable by each; an unassigned device's event simply has no
 // anchor rows.
@@ -36,13 +36,14 @@ import (
 // again. Anything that needs to address one event addresses it by event_id.
 type Event struct {
 	rdb.TenantScoped
-	EventId       []byte `gorm:"not null"`
-	DeviceToken   string `gorm:"type:varchar(128)"`
-	EventType     eventtype.EventType
-	OccurredTime  time.Time
-	Source        string
-	AltId         sql.NullString
-	ProcessedTime time.Time
+	EventId           []byte `gorm:"not null"`
+	DeviceToken       string `gorm:"type:varchar(128)"`
+	DeviceIncarnation uint64
+	EventType         eventtype.EventType
+	OccurredTime      time.Time
+	Source            string
+	AltId             sql.NullString
+	ProcessedTime     time.Time
 }
 
 // DefaultOrder implements rdb.Sortable. The event tables are the exception to the

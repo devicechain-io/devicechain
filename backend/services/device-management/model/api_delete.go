@@ -490,6 +490,20 @@ func (api *Api) DeleteDeviceProfile(ctx context.Context, token string) (bool, er
 // The credentials it removes are evicted from the credential cache after the commit, by
 // the tenant and device each row RETURNED, so a device with no credential evicts nothing.
 func (api *Api) DeleteDevice(ctx context.Context, token string) (bool, error) {
+	lock := api.replayDeviceLock.Load()
+	if lock == nil {
+		return api.deleteDevice(ctx, token)
+	}
+	var deleted bool
+	err := (*lock)(ctx, messaging.ReplayDeviceLock(token), func(locked context.Context) error {
+		var err error
+		deleted, err = api.deleteDevice(locked, token)
+		return err
+	})
+	return deleted, err
+}
+
+func (api *Api) deleteDevice(ctx context.Context, token string) (bool, error) {
 	var credentials []DeviceCredential
 	// kickTenant is the tenant the device's row names, read inside the transaction: a system
 	// context carries no tenant of its own, and the kick must name the one that owns the device.

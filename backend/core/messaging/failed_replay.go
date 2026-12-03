@@ -5,15 +5,25 @@ package messaging
 
 import (
 	"context"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
 
+	"github.com/devicechain-io/dc-microservice/config"
 	"github.com/devicechain-io/dc-microservice/streams"
 	nats "github.com/nats-io/nats.go"
 )
+
+// ReplaySourceMaxResidence covers the original delivery and every possible split
+// retry before the resolved stream and its persistence retries have drained.
+const ReplaySourceMaxResidence = (MaxDeliver + 2) * streamMaxAge
 
 const (
 	HeaderReplaySource = "Dc-Recovery-Source"
@@ -22,16 +32,135 @@ const (
 
 func ReplayResolveSubject(instance string) string { return instance + ".internal.event-replay.resolve" }
 
+// ReplayDeviceLock names the same lifecycle lock for tenant and system callers.
+// The lock serializes token reuse without granting access to another tenant's device.
+func ReplayDeviceLock(token string) string { return "replay-device:" + token }
+
+// NewReplayDeviceFence checks the existing broker lifetime before replay can
+// share this lock with device lifecycle writes. Legacy brokers may still have
+// a shorter lock bucket lifetime than the current administrator configuration.
+func (nmgr *NatsManager) NewReplayDeviceFence() (*DistributedLock, error) {
+	const lifetime = 30 * time.Second
+	lock, err := nmgr.NewDistributedLock(lifetime)
+	if err != nil {
+		return nil, err
+	}
+	status, err := lock.kv.Status()
+	if err != nil {
+		return nil, err
+	}
+	if status.TTL() < lifetime {
+		return nil, fmt.Errorf("replay lifecycle lock has broker lifetime %s, needs at least %s", status.TTL(), lifetime)
+	}
+	return lock, nil
+}
+
+// ReplayReply accepts only a concrete subject in the dedicated requester's inbox.
+func ReplayReply(subject string) bool {
+	suffix, ok := strings.CutPrefix(subject, InboxPrefix(config.NatsReplayRequester)+".")
+	return ok && suffix != "" && !strings.ContainsAny(suffix, "*> \t\r\n") &&
+		!strings.Contains(suffix, "..") && !strings.HasPrefix(suffix, ".") && !strings.HasSuffix(suffix, ".")
+}
+
+type ReplayArchiveRef struct {
+	Sequence     uint64
+	TimeNanos    int64
+	Digest       [32]byte
+	Mode         string
+	ExpiresNanos int64
+}
+
+type ReplayCapability struct {
+	Ref ReplayArchiveRef
+	MAC []byte
+}
+
+func SignReplayCapability(ref ReplayArchiveRef, tenant, key string) ReplayCapability {
+	encoded, _ := json.Marshal(ref)
+	mac := hmac.New(sha256.New, []byte(key))
+	_, _ = mac.Write(encoded)
+	_, _ = mac.Write([]byte(tenant))
+	return ReplayCapability{Ref: ref, MAC: mac.Sum(nil)}
+}
+
+func (cap ReplayCapability) Valid(archive StoredMessage, tenant, key string, now time.Time) bool {
+	ref := cap.Ref
+	if tenant == "" || key == "" || ref.Sequence == 0 || ref.Sequence != archive.Sequence ||
+		ref.TimeNanos != archive.Time.UnixNano() || ref.Digest != sha256.Sum256(archive.Value) ||
+		ref.ExpiresNanos < now.UnixNano() || ref.ExpiresNanos > now.Add(30*time.Second).UnixNano() {
+		return false
+	}
+	return hmac.Equal(cap.MAC, SignReplayCapability(ref, tenant, key).MAC)
+}
+
+// OpenReplayConnection uses a dedicated broker login and its own inbox namespace.
+func (nmgr *NatsManager) OpenReplayConnection(principal string) (*NatsManager, error) {
+	cfg := nmgr.Microservice.InstanceConfiguration.Infrastructure.Nats
+	user, password := os.Getenv(config.EnvNatsReplayUser), os.Getenv(config.EnvNatsReplayPassword)
+	if (principal != config.NatsReplayRequester && principal != config.NatsReplayResolver) ||
+		!cfg.Auth.AreaLogins || !config.IsNatsLoginOf(user, principal) || password == "" {
+		return nil, errors.New("failed-event replay requires its dedicated broker credentials")
+	}
+	opts := []nats.Option{nats.UserInfo(user, password), nats.CustomInboxPrefix(InboxPrefix(principal)), nats.MaxReconnects(-1)}
+	tls, err := cfg.TLSConfig(cfg.Hostname)
+	if err != nil {
+		return nil, err
+	}
+	if tls != nil {
+		opts = append(opts, nats.Secure(tls))
+	}
+	conn, err := nats.Connect(nmgr.NatsUrl(), opts...)
+	if err != nil {
+		return nil, err
+	}
+	js, err := conn.JetStream()
+	if err != nil {
+		conn.Close()
+		return nil, err
+	}
+	return &NatsManager{Microservice: nmgr.Microservice, nc: conn, js: js}, nil
+}
+
+type recoveryReaderBinding struct {
+	sub        *nats.Subscription
+	generation time.Time
+}
+
+func (r *natsReader) tracksRecoverySource() bool {
+	return r.suffix == streams.InboundEvents || r.suffix == streams.IntegrationUplinks
+}
+
+func (r *natsReader) readStreamGeneration(ctx context.Context) (time.Time, error) {
+	request, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	info, err := r.nmgr.js.StreamInfo(r.stream, nats.Context(request))
+	if err != nil {
+		return time.Time{}, err
+	}
+	if info.Created.IsZero() {
+		return time.Time{}, errors.New("broker did not supply a stream generation")
+	}
+	return info.Created, nil
+}
+
 // ReplaySource binds a source's original sequence and member to its stream generation.
-func ReplaySource(msg Message, suffix string, generation time.Time) string {
-	if generation.IsZero() || msg.StreamSeq == 0 {
+func ReplaySource(msg Message, suffix string) string {
+	if msg.IsSplitCopy() {
+		source := msg.Headers[HeaderReplaySource]
+		route, valid := ReplaySourceRoute(source)
+		if valid && route == suffix {
+			return source
+		}
+		return ""
+	}
+	if msg.StreamGeneration.IsZero() || msg.StreamSeq == 0 {
 		return ""
 	}
 	seq, member, split := msg.SourceCoordinate()
 	if !split {
 		seq = msg.StreamSeq
 	}
-	return fmt.Sprintf("%s:%s:%s:%s", suffix, strconv.FormatInt(generation.UnixNano(), 36),
+	return fmt.Sprintf("%s:%s:%s:%s", suffix, strconv.FormatInt(msg.StreamGeneration.UnixNano(), 36),
 		strconv.FormatUint(seq, 36), strconv.FormatUint(uint64(member), 36))
 }
 
@@ -49,15 +178,54 @@ func ReplaySourceRoute(source string) (string, bool) {
 	return parts[0], true
 }
 
-func (nmgr *NatsManager) StreamGeneration(ctx context.Context, suffix string) (time.Time, error) {
+// ReplaySourcePosition identifies the broker generation and original sequence of a source.
+func ReplaySourcePosition(source string) (route string, generation int64, sequence uint64, ok bool) {
+	route, ok = ReplaySourceRoute(source)
+	if !ok {
+		return "", 0, 0, false
+	}
+	parts := strings.Split(source, ":")
+	generation, err := strconv.ParseInt(parts[1], 36, 64)
+	if err != nil || generation <= 0 {
+		return "", 0, 0, false
+	}
+	sequence, err = strconv.ParseUint(parts[2], 36, 64)
+	return route, generation, sequence, err == nil
+}
+
+// ReplaySourceHead is a broker observation of arrivals through LastSequence.
+type ReplaySourceHead struct {
+	Route        string
+	Generation   int64
+	LastSequence uint64
+}
+
+func (nmgr *NatsManager) ReplaySourceHeads(ctx context.Context) ([]ReplaySourceHead, error) {
 	if nmgr == nil || nmgr.js == nil {
-		return time.Time{}, errors.New("the broker connection is not available")
+		return nil, errors.New("the broker connection is not available")
 	}
-	info, err := nmgr.js.StreamInfo(StreamName(nmgr.Microservice.InstanceId, suffix), nats.Context(ctx))
-	if err != nil {
-		return time.Time{}, err
+	var heads []ReplaySourceHead
+	config := nmgr.Microservice.InstanceConfiguration.Infrastructure.Nats.ShardGroups
+	for _, route := range []string{streams.InboundEvents, streams.IntegrationUplinks} {
+		groups := 1
+		if config != nil && slices.Contains(config.Suffixes, route) {
+			groups = config.Count
+		}
+		for group := range groups {
+			info, err := nmgr.js.StreamInfo(StreamName(nmgr.Microservice.InstanceId, GroupSuffix(route, group)), nats.Context(ctx))
+			if errors.Is(err, nats.ErrStreamNotFound) && route == streams.IntegrationUplinks {
+				continue
+			}
+			if err != nil {
+				return nil, err
+			}
+			if info.Created.IsZero() {
+				return nil, errors.New("broker did not supply a stream generation")
+			}
+			heads = append(heads, ReplaySourceHead{Route: route, Generation: info.Created.UnixNano(), LastSequence: info.State.LastSeq})
+		}
 	}
-	return info.Created, nil
+	return heads, nil
 }
 
 // ReadFailedArchive reads the exact record, including holes in the retained sequence.

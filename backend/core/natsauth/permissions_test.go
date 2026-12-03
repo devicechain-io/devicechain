@@ -21,6 +21,15 @@ import (
 
 const permInstance = "inst1"
 
+func TestOrdinaryAreaLoginsCannotInvokeReplayOrReadItsArchive(t *testing.T) {
+	for area, p := range allAreaPermissions(t) {
+		require.False(t, p.publishes(messaging.ReplayResolveSubject(permInstance)), area)
+	}
+	p, err := AreaPermissions(permInstance, "event-management")
+	require.NoError(t, err)
+	require.False(t, p.publishes("$JS.API.STREAM.MSG.GET."+messaging.StreamName(permInstance, streams.FailedEvents)))
+}
+
 func TestInboundAdaptersHaveReadOnlyPlacementGrants(t *testing.T) {
 	for _, area := range []string{"device-state", "sparkplug-ingest", "lwm2m-ingest"} {
 		t.Run(area, func(t *testing.T) {
@@ -722,7 +731,9 @@ func TestOnlyTheTransitionalDocumentCarriesTheSharedLogin(t *testing.T) {
 	with, err := ServiceUsersWithSharedLogin(permInstance, config.NatsLoginAreas())
 	require.NoError(t, err)
 	require.NotContains(t, plain[AppAccount], ServiceUser)
-	require.Equal(t, ServicePermissions(), with[AppAccount][ServiceUser])
+	shared := with[AppAccount][ServiceUser]
+	require.False(t, shared.publishes(messaging.ReplayResolveSubject(permInstance)))
+	require.Contains(t, shared.Subscribe.Deny, messaging.InboxPrefix(config.NatsReplayRequester)+".>")
 	delete(with[AppAccount], ServiceUser)
 	require.Equal(t, plain, with, "the transitional document differs from the plain one by the shared login alone")
 	for account, byUser := range plain {
@@ -872,11 +883,17 @@ func TestUncapturedReaderHasNoRecorderMessagePermissions(t *testing.T) {
 func TestReplayBrokerCapabilityBelongsToTheNamedAreas(t *testing.T) {
 	subject := messaging.ReplayResolveSubject(permInstance)
 	get := "$JS.API.STREAM.MSG.GET." + messaging.StreamName(permInstance, streams.FailedEvents)
-	for _, area := range []string{"event-management", "device-management", "event-sources", "user-management"} {
-		p, err := AreaPermissions(permInstance, area)
+	for _, enabled := range []bool{false, true} {
+		users, err := ServiceUsers(permInstance)
 		require.NoError(t, err)
-		require.Equal(t, area == "event-management", p.publishes(subject), "%s request", area)
-		require.Equal(t, area == "device-management", p.subscribes(subject), "%s response", area)
-		require.Equal(t, area == "event-management", p.publishes(get), "%s exact archive read", area)
+		AddReplayPermissions(permInstance, users, enabled)
+		requester := users[AppAccount][LoginUser(config.NatsReplayRequester)]
+		resolver := users[AppAccount][LoginUser(config.NatsReplayResolver)]
+		require.Equal(t, enabled, requester.publishes(subject))
+		require.Equal(t, enabled, requester.publishes(get))
+		require.Equal(t, enabled, resolver.subscribes(subject))
+		require.Equal(t, enabled, resolver.publishes(get))
+		require.Equal(t, enabled, resolver.publishes(messaging.InboxPrefix(config.NatsReplayRequester)+".request"))
+		require.False(t, resolver.publishes(messaging.ScopedSubject(permInstance, "tenant", streams.ResolvedEvents)))
 	}
 }

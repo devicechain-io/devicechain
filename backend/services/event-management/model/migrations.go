@@ -107,5 +107,6 @@ var (
 		NewAnalyticsGenerationSchema(),
 		NewFailedEventProvenanceSchema(),
 		NewFailedReplaySchema(),
+		NewReplayGuardsSchema(),
 	}
 )

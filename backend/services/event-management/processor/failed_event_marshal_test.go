@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/devicechain-io/dc-event-management/model"
 	emtest "github.com/devicechain-io/dc-event-management/test"
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/eventtype"
@@ -125,6 +126,7 @@ func TestEncodableFailedEventIsPublishedWithItsPayload(t *testing.T) {
 
 func TestPersistenceFailureProvenance(t *testing.T) {
 	direct, unknown := resolvedevent.PrincipalKind_DEVICE_DIRECT, resolvedevent.PrincipalKind_UNKNOWN
+	broker := resolvedevent.PrincipalKind_BROKER_TOPIC_ASSERTED
 	for _, tc := range []struct {
 		name        string
 		reason      resolvedevent.FailureReason
@@ -135,6 +137,7 @@ func TestPersistenceFailureProvenance(t *testing.T) {
 	}{
 		{"deterministic", resolvedevent.FailureReason_Invalid, &direct, "verified", 72, direct},
 		{"exhausted", resolvedevent.FailureReason_ApiCallFailed, &direct, "verified", 72, direct},
+		{"token-only broker assertion", resolvedevent.FailureReason_ApiCallFailed, &broker, "", 72, broker},
 		{"legacy authentication mode", resolvedevent.FailureReason_ApiCallFailed, &unknown, "", 72, unknown},
 		{"missing incarnation", resolvedevent.FailureReason_ApiCallFailed, &direct, "verified", 0, unknown},
 		{"older resolved writer", resolvedevent.FailureReason_ApiCallFailed, nil, "", 72, unknown},
@@ -164,6 +167,15 @@ func TestPersistenceFailureProvenance(t *testing.T) {
 			require.Equal(t, "tenant1", rec.Provenance.TenantId)
 			require.Equal(t, "verified", rec.Provenance.TargetDeviceToken)
 			require.Equal(t, tc.incarnation, rec.Provenance.TargetDeviceIncarnation)
+			if tc.wantKind == broker {
+				var row model.FailedEventRecord
+				indexProvenance(&row, rec.Provenance, "tenant1")
+				eligible, reason := resolvedevent.ReplayEligible(recordedReplayProvenance(row), resolvedevent.ReplayDevice{
+					Token: "verified", Incarnation: 72,
+				})
+				require.False(t, eligible)
+				require.Equal(t, resolvedevent.ReplayBrokerAsserted, reason)
+			}
 			if tc.wantKind == direct {
 				require.Equal(t, "verified", rec.Provenance.PrincipalId)
 				eligible, reason := resolvedevent.ReplayEligible(rec.Provenance, resolvedevent.ReplayDevice{Token: "verified", Incarnation: 73})

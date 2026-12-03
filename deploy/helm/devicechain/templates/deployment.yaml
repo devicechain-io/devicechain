@@ -406,6 +406,21 @@ spec:
                   optional: true
             {{- end }}
             {{- end }}
+            {{- if and ($root.Values.instance.config.infrastructure.messaging | default dict).failedEventReplay (has $area (list "event-management" "device-management")) }}
+            {{- $replayRole := ternary "event-replay" "event-replay-resolver" (eq $area "event-management") }}
+            {{- range $env, $key := dict "DC_NATS_REPLAY_USER" "user" "DC_NATS_REPLAY_PASSWORD" "password" }}
+            - name: {{ $env }}
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "devicechain.natsLoginSecret" (dict "root" $root "area" $replayRole) | quote }}
+                  key: {{ $key }}
+            {{- end }}
+            - name: DC_REPLAY_CAPABILITY_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "devicechain.natsLoginSecret" (dict "root" $root "area" "event-replay") | quote }}
+                  key: capability-key
+            {{- end }}
             {{- /* This area's OWN relational-store login, from the Secret named for this area alone
             (devicechain.areaDatabaseSecret), for the areas whose serving pods sign in as a login of
             their own (devicechain.areaDatabaseLoginAreas). REQUIRED at the pod, unlike the broker

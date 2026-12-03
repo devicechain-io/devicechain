@@ -48,6 +48,8 @@ type EventPersistenceProcessor struct {
 	FailedEventsWriter   messaging.MessageWriter
 	Api                  emmodel.EventManagementApi
 
+	incarnationCoverage func(context.Context, string) (bool, error)
+
 	messages chan messaging.Message
 	failed   chan failedItem
 	workers  []*EventPersistenceWorker
@@ -235,6 +237,13 @@ func WithPersistence(cfg emconfig.PersistenceConfiguration) ProcessorOption {
 	}
 }
 
+// WithReplayKeyCoverage selects the live deliveries that can use incarnation-scoped keys.
+func WithReplayKeyCoverage(covered func(context.Context, string) (bool, error)) ProcessorOption {
+	return func(eproc *EventPersistenceProcessor) {
+		eproc.incarnationCoverage = covered
+	}
+}
+
 // Create a new inbound events processor.
 //
 // metrics is built once in the initialize phase (see NewPersistMetrics) and shared by
@@ -357,6 +366,7 @@ func (eproc *EventPersistenceProcessor) initializeEventPersistenceWorkers(ctx co
 	for w := 1; w <= eproc.persistence.Writers; w++ {
 		resolver := NewEventPersistenceWorker(w, eproc.Api, eproc.messages,
 			eproc.OnInvalidEvent, eproc.OnFailedEvent, eproc.metrics)
+		resolver.incarnationCoverage = eproc.incarnationCoverage
 		resolver.MaxBatch = eproc.persistence.MaxBatch
 		resolver.Linger = eproc.persistence.Linger()
 		resolver.Halt = eproc.procCtx.Done()

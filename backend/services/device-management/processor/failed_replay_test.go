@@ -34,6 +34,13 @@ func TestReplayInputTakesAuthorityFromRecord(t *testing.T) {
 	require.True(t, got.ProcessedTime.Equal(at))
 	require.True(t, got.OccurredTime.Equal(at))
 
+	input.Device = ""
+	req.Payload, err = esproto.MarshalUnresolvedEvent(&input)
+	require.NoError(t, err)
+	got, detail = prepareReplayInput(req)
+	require.Empty(t, detail)
+	require.Equal(t, "target", got.Device)
+
 	input.Device = "injected"
 	req.Payload, err = esproto.MarshalUnresolvedEvent(&input)
 	require.NoError(t, err)

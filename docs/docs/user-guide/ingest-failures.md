@@ -76,18 +76,18 @@ dcctl events failed replay -t acme --email ops@example.com --password "$DC_PASSW
   --reason decode-failed --device sensor-17 --since 6h --dry-run
 ```
 
-Remove `--dry-run` to submit the recovery job. Every selector narrows the same set. You can also repeat `--id` with the opaque failure IDs from `dcctl events failed -o json`, or select a failure writer with `--source-area`. A request can inspect up to 100 candidates. The service shares a tenant-wide budget of ten attempts per second, with a burst of ten, and also applies the tenant's ingest reading limit.
+Remove `--dry-run` to submit the recovery job. Every selector narrows the same set. You can also repeat `--id` with the opaque failure IDs from `dcctl events failed -o json`, or select a failure writer with `--source-area`. A GraphQL request can inspect up to 100 candidates across all replay mutations in the request. Each tenant can submit one preview or live request per second, with a burst of ten. The worker makes up to ten attempts per second per tenant, with a burst of ten. Recovered readings use a separate budget at the tenant's effective ingest rate.
 
-Only post-authentication failures from a direct device with the same current incarnation qualify. For example, you can republish a corrected decoder and replay the device's retained uplink. Authentication and delegation failures require the sender to resend. Older resolver records can also lack the source identity required for safe recovery. Replay restores event history and bypasses live state updates and automations.
+Replay requires a direct device credential and the same enabled device incarnation at commit. A broker or transport assertion that carries only a device token receives `BROKER_ASSERTED` because a queued publish can outlive its device and the token can be reused. Ask the sender to resend records that have this refusal or an authentication or delegation failure. Replay restores event history and bypasses live state updates and automations.
 
 - `WOULD_REPLAY` means the read checks passed. The archive can expire or the device can change before a live job runs.
 - `REPLAYED` means the event committed. `DUPLICATE` means it was already stored or recovered.
 - `NOT_REPLAYABLE` includes a refusal code. `STILL_FAILING` includes the new processing reason.
 - `PAYLOAD_GONE` means the record lacks a usable retained payload. `PENDING` means the work is waiting for execution or a dependency. `UNAVAILABLE` means the preview could not complete its read checks.
 
-The service records the submitting identity, selectors, and item outcomes. The CLI prints the job and request IDs. After an interruption, repeat the command with the same selectors and `--request-id` to find the original job. Use absolute timestamps if you plan to reuse a request ID.
+The service records the submitting identity, selectors, and item outcomes. The service creates a job only when a selection has pending work, and the CLI prints its job and request IDs. After an interruption, repeat the command with the same selectors and `--request-id` to find the original job. Use absolute timestamps if you plan to reuse a request ID.
 
-An instance operator enables replay with `instance.config.infrastructure.messaging.failedEventReplay` after the v1.12 rolling upgrade has finished and the older resolver and persistence pods have drained.
+Enable `instance.config.infrastructure.messaging.failedEventReplay` after every resolver and persistence pod runs the build with source tracking and the broker's transitional shared login has been retired. Replay establishes a cutoff at the broker's current position for each source stream generation. Only sources after their cutoff and within the 31-day failure window are eligible. A recreated source stream receives a new cutoff. Live redeliveries at or before their cutoff keep their existing event keys. Replay requires a broker lock lifetime of at least 30 seconds. Apply the change with the infrastructure update so the broker grants the dedicated replay logins. With an external broker, use `dcctl broker permissions --instance-id acme --failed-event-replay` to generate their grants.
 
 ## Related {#related}
 

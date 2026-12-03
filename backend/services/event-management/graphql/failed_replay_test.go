@@ -20,6 +20,7 @@ import (
 
 func TestFailedReplayBoundsAndClaims(t *testing.T) {
 	api := failedEventsApi(t)
+	require.NoError(t, api.RDB.Database.AutoMigrate(&model.ReplayBudget{}))
 	ctx := scopedCtx(api, "acme", nil, string(auth.DeviceWrite))
 	claims, _ := auth.ClaimsFromContext(ctx)
 	claims.Subject = "actor"
@@ -50,6 +51,24 @@ func TestFailedReplayBoundsAndClaims(t *testing.T) {
 	}
 	_, _, err := normalizeReplay(ReplayFailedEventsInput{IDs: &ids, DryRun: true, Limit: 100}, time.Now())
 	require.ErrorContains(t, err, "at most 100 IDs")
+}
+
+func TestFailedReplayAliasesShareCandidateBudget(t *testing.T) {
+	api := failedEventsApi(t)
+	require.NoError(t, api.RDB.Database.AutoMigrate(&model.ReplayBudget{}))
+	ctx := scopedCtx(api, "acme", nil, string(auth.DeviceWrite))
+	claims, _ := auth.ClaimsFromContext(ctx)
+	claims.Subject = "actor"
+	schema := gqlcore.MustParseSchema(SchemaContent, &SchemaResolver{Replay: &processor.FailedReplay{API: api}})
+	for i := range 100 {
+		seedFailed(t, api, "acme", int64(i+1), time.Now().UTC(), 3, "target")
+	}
+	result := schema.Exec(ctx, `mutation {
+		a: replayFailedEvents(input: {dryRun: true, deviceToken: "target", limit: 60}) { items { status } }
+		b: replayFailedEvents(input: {dryRun: true, deviceToken: "target", limit: 60}) { items { status } }
+	}`, "", nil)
+	require.Len(t, result.Errors, 1)
+	require.ErrorContains(t, result.Errors[0], "a GraphQL request may inspect at most 100 failed-event candidates")
 }
 
 func TestFailedReplayRequestIDAndStatusUseTenantScope(t *testing.T) {

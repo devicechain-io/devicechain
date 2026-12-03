@@ -5,6 +5,7 @@ package bootstrap
 
 import (
 	"context"
+	"crypto/sha256"
 	"fmt"
 	"sort"
 	"strings"
@@ -103,15 +104,20 @@ func natsLoginSecrets(st *State) []ownedSecret {
 		if pw == "" {
 			continue
 		}
+		data := map[string]string{
+			natsLoginUserKey:     natsauth.LoginUser(p),
+			natsLoginPasswordKey: pw,
+		}
+		if p == config.NatsReplayRequester {
+			digest := sha256.Sum256([]byte("devicechain replay capability v1\x00" + pw))
+			data["capability-key"] = fmt.Sprintf("%x", digest)
+		}
 		out = append(out, ownedSecret{
 			Name:      natsLoginSecretName(st.Instance, p),
 			Namespace: InstanceNamespace(st.Instance),
 			Type:      corev1.SecretTypeOpaque,
 			Labels:    map[string]string{"app.kubernetes.io/component": p},
-			Data: map[string]string{
-				natsLoginUserKey:     natsauth.LoginUser(p),
-				natsLoginPasswordKey: pw,
-			},
+			Data:      data,
 		})
 	}
 	return out

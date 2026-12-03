@@ -8,6 +8,46 @@ import (
 	"gorm.io/gorm"
 )
 
+// NewReplayGuardsSchema extends the replay journal and records coverage per broker
+// stream incarnation. It is safe to resume after any statement succeeds.
+func NewReplayGuardsSchema() *gormigrate.Migration {
+	return &gormigrate.Migration{
+		ID: "20261203000001",
+		Migrate: func(tx *gorm.DB) error {
+			// The NULL tenant marker lets the catalog classify these global rows
+			// during a rolling upgrade. No tenant purge predicate can match them.
+			for _, statement := range []string{
+				`ALTER TABLE "event-management".events ADD COLUMN IF NOT EXISTS device_incarnation bigint NOT NULL DEFAULT 0`,
+				`CREATE UNIQUE INDEX IF NOT EXISTS idx_events_incarnation_alt_id ON "event-management".events
+					(tenant_id, device_token, device_incarnation, alt_id, occurred_time) WHERE alt_id IS NOT NULL`,
+				`DROP INDEX IF EXISTS "event-management".idx_events_tenant_device_alt_id`,
+				`ALTER TABLE "event-management".replay_items ADD COLUMN IF NOT EXISTS device_incarnation bigint,
+					ADD COLUMN IF NOT EXISTS event_id bytea, ADD COLUMN IF NOT EXISTS event_occurred_time timestamptz`,
+				`ALTER TABLE "event-management".replay_budgets ADD COLUMN IF NOT EXISTS admission_at timestamptz,
+					ADD COLUMN IF NOT EXISTS admission_tokens double precision`,
+				`CREATE TABLE IF NOT EXISTS "event-management".replay_cutoffs (
+					route text NOT NULL, generation bigint NOT NULL, last_sequence bigint NOT NULL, tenant_id text,
+					CONSTRAINT replay_cutoffs_instance_scope CHECK (tenant_id IS NULL),
+					PRIMARY KEY (route, generation))`,
+			} {
+				err := tx.Transaction(func(step *gorm.DB) error {
+					if err := step.Exec("SET LOCAL lock_timeout = '2s'").Error; err != nil {
+						return err
+					}
+					if err := step.Exec("SET LOCAL statement_timeout = '30s'").Error; err != nil {
+						return err
+					}
+					return step.Exec(statement).Error
+				})
+				if err != nil {
+					return err
+				}
+			}
+			return nil
+		},
+	}
+}
+
 func NewFailedReplaySchema() *gormigrate.Migration {
 	return &gormigrate.Migration{
 		ID: "20261202001613",

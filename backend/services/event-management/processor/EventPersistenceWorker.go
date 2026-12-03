@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"strings"
 	"time"
 
@@ -28,6 +29,8 @@ type EventPersistenceWorker struct {
 	Api         model.EventManagementApi
 	Unpersisted <-chan messaging.Message
 	Invalid     func(error, messaging.Message)
+
+	incarnationCoverage func(context.Context, string) (bool, error)
 	// Failed records a terminal failure; dedupID is the failed-events record's broker dedup id
 	// ("" for none: a legacy message), which names an envelope member so a whole-envelope
 	// redelivery does not record the same member twice.
@@ -431,6 +434,25 @@ func (ep *EventPersistenceWorker) baseEvent(ctx context.Context, event resolvede
 		ProcessedTime: event.ProcessedTime,
 		EventType:     event.EventType,
 	}
+	// Only a tracked credential-authenticated source can use an incarnation
+	// in the stored key. Legacy and transport-asserted events keep their keys.
+	if event.RecoverySource != "" && event.SenderPrincipalKind != nil &&
+		*event.SenderPrincipalKind == resolvedevent.PrincipalKind_DEVICE_DIRECT {
+		covered := true
+		if ep.incarnationCoverage != nil {
+			var err error
+			covered, err = ep.incarnationCoverage(ctx, event.RecoverySource)
+			if err != nil {
+				return model.Event{}, err
+			}
+		}
+		if covered {
+			if event.DeviceIncarnation > math.MaxInt64 {
+				return model.Event{}, fmt.Errorf("%w: device incarnation exceeds bigint", ErrDeterministic)
+			}
+			pevent.DeviceIncarnation = event.DeviceIncarnation
+		}
+	}
 	// Give the event an identity of its own, derived from its content, BEFORE anything is
 	// written — the base event, its payload rows and its anchors all key off it, so it has
 	// to exist before the first insert. Deriving here rather than at ingest is what makes
@@ -478,9 +500,20 @@ func (ep *EventPersistenceWorker) writeEventWithParent(ctx context.Context, tx *
 		// redelivery) the content-derived event id and the ON CONFLICT arbiters are
 		// what keep a replay from writing twice.
 		if event.AltId != nil && !parentReserved {
-			exists, derr := ep.Api.EventExistsByAltId(ctx, tx, event.SourceDeviceToken, *event.AltId, event.OccurredTime)
-			if derr != nil {
-				return derr
+			var exists bool
+			var err error
+			if pevent.DeviceIncarnation == 0 {
+				exists, err = ep.Api.EventExistsByAltId(ctx, tx, pevent.DeviceToken, *event.AltId, pevent.OccurredTime)
+			} else {
+				var matches []bool
+				matches, err = ep.Api.EventsExistByAltId(ctx, tx, []model.AltIdKey{{
+					DeviceToken: pevent.DeviceToken, DeviceIncarnation: pevent.DeviceIncarnation,
+					AltId: *event.AltId, OccurredTime: pevent.OccurredTime,
+				}})
+				exists = err == nil && matches[0]
+			}
+			if err != nil {
+				return err
 			}
 			if exists {
 				log.Info().Str("altId", *event.AltId).

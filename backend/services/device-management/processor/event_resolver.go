@@ -1381,13 +1381,15 @@ func principalFromTransport(unrez *esmodel.UnresolvedEvent) resolvedevent.Princi
 		case transport.Sparkplug:
 			return resolvedevent.PrincipalKind_BROKER_TOPIC_ASSERTED
 		case transport.LwM2M:
-			// The DTLS listener verified the reporting endpoint.
-			return resolvedevent.PrincipalKind_DEVICE_DIRECT
+			// DTLS verified the endpoint, but only its token reached the resolver.
+			return resolvedevent.PrincipalKind_BROKER_TOPIC_ASSERTED
 		}
 		return resolvedevent.PrincipalKind_UNKNOWN
 	}
 	if unrez.BrokerAsserted {
-		return resolvedevent.PrincipalKind_DEVICE_DIRECT
+		// The broker authorized the token's topic. Looking up that token here
+		// cannot establish which incarnation published the captured message.
+		return resolvedevent.PrincipalKind_BROKER_TOPIC_ASSERTED
 	}
 	return resolvedevent.PrincipalKind_UNKNOWN
 }

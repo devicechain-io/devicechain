@@ -25,6 +25,7 @@ var (
 	brokerPermissionsProfile   string
 	brokerPermissionsAreas     []string
 	brokerPermissionsShared    bool
+	brokerPermissionsReplay    bool
 	brokerFactsKubeContext     string
 	brokerFactsTenant          string
 	brokerFactsToken           string
@@ -206,6 +207,7 @@ func init() {
 	brokerPermissionsCmd.Flags().StringVar(&brokerPermissionsProfile, "profile", "", "limit the output to the areas of this deployment profile (default: every area)")
 	brokerPermissionsCmd.Flags().StringArrayVar(&brokerPermissionsAreas, "enable-area", nil, "also include this area's login on top of --profile; repeat for more")
 	brokerPermissionsCmd.Flags().BoolVar(&brokerPermissionsShared, "with-shared-login", false, "also include the transitional dc_service block, for an installation upgraded from a release that had a shared login and not yet retired it")
+	brokerPermissionsCmd.Flags().BoolVar(&brokerPermissionsReplay, "failed-event-replay", false, "include the dedicated broker grants for failed-event replay")
 	brokerCmd.AddCommand(brokerPermissionsCmd)
 	rootCmd.AddCommand(brokerCmd)
 }
@@ -214,7 +216,7 @@ func runBrokerPermissions(cmd *cobra.Command, _ []string) error {
 	if strings.TrimSpace(brokerPermissionsInstance) == "" {
 		return fmt.Errorf("--instance-id is required: it is part of every subject and stream name, so there is no default")
 	}
-	doc, err := brokerPermissionsDocument(brokerPermissionsInstance, brokerPermissionsProfile, brokerPermissionsAreas, brokerPermissionsShared)
+	doc, err := brokerPermissionsDocument(brokerPermissionsInstance, brokerPermissionsProfile, brokerPermissionsAreas, brokerPermissionsShared, brokerPermissionsReplay)
 	if err != nil {
 		return err
 	}
@@ -224,7 +226,7 @@ func runBrokerPermissions(cmd *cobra.Command, _ []string) error {
 
 // brokerPermissionsDocument renders the document for an instance and the areas a deployment runs
 // (every area when neither profile nor extra areas are given), indented for a reader.
-func brokerPermissionsDocument(instance, profile string, extra []string, withSharedLogin bool) ([]byte, error) {
+func brokerPermissionsDocument(instance, profile string, extra []string, withSharedLogin bool, replay ...bool) ([]byte, error) {
 	var areas []string
 	if strings.TrimSpace(profile) != "" || len(extra) > 0 {
 		resolved, err := functionalarea.ResolveEnabled(profile, nil)
@@ -260,6 +262,11 @@ func brokerPermissionsDocument(instance, profile string, extra []string, withSha
 	if err != nil {
 		return nil, err
 	}
+	replayEnabled := len(replay) > 0 && replay[0]
+	if replayEnabled && withSharedLogin {
+		return nil, fmt.Errorf("failed-event replay requires the transitional shared broker login to be retired")
+	}
+	natsauth.AddReplayPermissions(instance, users, replayEnabled)
 	var buf bytes.Buffer
 	enc := json.NewEncoder(&buf)
 	enc.SetEscapeHTML(false)

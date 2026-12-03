@@ -3,15 +3,17 @@
 
 package resolvedevent
 
-// ReplayResolveRequest is carried solely over the area-restricted broker request subject.
-// For a read-only device check, omit Payload. The caller has verified the archive against
-// its failed-event index before requesting resolution.
+import "github.com/devicechain-io/dc-microservice/messaging"
+
+// ReplayResolveRequest describes a verified record inside the resolver. Only the
+// archive reference is passed to the broker client.
 type ReplayResolveRequest struct {
 	Tenant       string
 	Provenance   *PFailureProvenance
 	Source       string
 	Payload      []byte `json:"-"`
 	ValidateOnly bool
+	Archive      messaging.ReplayArchiveRef
 }
 
 type ReplayResolveResponse struct {

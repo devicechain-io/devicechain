@@ -40,6 +40,7 @@ import (
 var (
 	membershipEnrollmentOnce sync.Once
 	stopStreamSharding       context.CancelFunc
+	replayBroker             *messaging.NatsManager
 	Microservice             *core.Microservice
 	// servicePeers is built once on initialization; each wiring site creates its own client.
 	servicePeers  *svcclient.Peers
@@ -664,6 +665,15 @@ func createInboundReaders(nmgr *messaging.NatsManager) error {
 }
 
 func createNatsComponents(nmgr *messaging.NatsManager) error {
+	lifecycleLock, err := nmgr.NewDistributedLock(30 * time.Second)
+	if err != nil {
+		return err
+	}
+	Api.SetReplayDeviceLock(func(ctx context.Context, key string, run func(context.Context) error) error {
+		work, cancel := context.WithTimeout(ctx, 20*time.Second)
+		defer cancel()
+		return lifecycleLock.WithLock(work, key, run)
+	})
 	// Create the readers for inbound events (wildcard across tenants).
 	if err := createInboundReaders(nmgr); err != nil {
 		return err
@@ -795,16 +805,21 @@ func createNatsComponents(nmgr *messaging.NatsManager) error {
 	// Add and initialize inbound events processor.
 	InboundEventsProcessor = newInboundEventsProcessor()
 	if Microservice.InstanceConfiguration.Infrastructure.Messaging.FailedEventReplay {
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		if err := InboundEventsProcessor.EnableRecoverySources(ctx, nmgr, true); err != nil {
-			return err
-		}
 		eventTime := processor.EventTimePolicy{MaxFutureSkew: InboundEventsProcessor.MaxFutureSkew}
 		resolver := processor.NewEventResolver(0, Api, "", eventTime, nil, nil, nil, nil, nil, nil)
-		if err := processor.ServeFailedReplay(nmgr.Conn(), Microservice.InstanceId, resolver); err != nil {
+		key := os.Getenv(mscfg.EnvReplayCapabilityKey)
+		if key == "" {
+			return fmt.Errorf("failed-event replay is missing its capability key")
+		}
+		broker, err := nmgr.OpenReplayConnection(mscfg.NatsReplayResolver)
+		if err != nil {
 			return err
 		}
+		if err := processor.ServeFailedReplay(broker.Conn(), Microservice.InstanceId, resolver, broker.ReadFailedArchive, key); err != nil {
+			broker.Close()
+			return err
+		}
+		replayBroker = broker
 	}
 	err = InboundEventsProcessor.Initialize(context.Background())
 	if err != nil {
@@ -1671,6 +1686,9 @@ func beforeMicroserviceStopped(ctx context.Context) error {
 	// ack/clear mutation tries to publish an alarm event to a NATS connection that is
 	// already shutting down (mirrors the start order). core/service walks them in exactly
 	// that order, for every service.
+	if replayBroker != nil {
+		replayBroker.Close()
+	}
 	err = Svc.Stop(ctx)
 	// Keep placement available to publishes until the service's managers finish stopping.
 	if stopStreamSharding != nil {

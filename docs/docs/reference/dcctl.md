@@ -515,6 +515,7 @@ dcctl broker permissions [flags]
 
 ```
       --enable-area stringArray   also include this area's login on top of --profile; repeat for more
+      --failed-event-replay       include the dedicated broker grants for failed-event replay
   -h, --help                      help for permissions
       --instance-id string        the instance id the services run under (their DC_INSTANCE_ID); it is part of every subject and stream name (required)
       --profile string            limit the output to the areas of this deployment profile (default: every area)
@@ -1814,7 +1815,7 @@ dcctl events failed replay [flags]
 
 ```
       --device string        filter by the claimed device token
-      --dry-run              preview without writes
+      --dry-run              preview without creating a replay job or writing events
   -h, --help                 help for replay
       --id stringArray       opaque failure ID (repeatable)
       --limit int            maximum candidates (1–100) (default 100)

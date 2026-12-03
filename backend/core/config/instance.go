@@ -920,8 +920,8 @@ type MessagingConfiguration struct {
 	// absorb it, DETECT applies it.
 	Envelopes EnvelopesConfiguration
 
-	// FailedEventReplay enables recovery and its durable source tracking after all
-	// resolver and persistence pods have been upgraded and the old pods have drained.
+	// FailedEventReplay enables recovery after all resolver and persistence pods
+	// are running durable source tracking and the old pods have drained.
 	FailedEventReplay bool
 }
 

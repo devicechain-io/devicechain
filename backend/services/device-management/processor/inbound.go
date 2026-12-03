@@ -119,9 +119,6 @@ type failedItem struct {
 }
 
 type InboundEventsProcessor struct {
-	recoveryInbound time.Time
-	recoveryUplinks time.Time
-
 	Microservice *core.Microservice
 	// InboundEventsReaders are the pull readers on the inbound-events durable, one read loop
 	// each (resolution.inboundReaders). They read ONE consumer, so the broker hands each
@@ -481,6 +478,9 @@ func (iproc *InboundEventsProcessor) splitOut(src messaging.Message, tenant stri
 		DedupID: src.MemberDedupID(messaging.DedupKindSplit, tenant),
 		Headers: map[string]string{messaging.HeaderRetry: messaging.RetryHeader(seq, member, max(src.NumDelivered-1, 0))},
 	}.WithCorrelationID(src.CorrelationID())
+	if source := iproc.recoverySource(src); source != "" {
+		msg.Headers[messaging.HeaderReplaySource] = source
+	}
 	ctx, cancel := context.WithTimeout(core.WithTenant(context.Background(), tenant), splitTimeout)
 	defer cancel()
 	if err := iproc.splitWriter.WriteMessages(ctx, msg); err != nil {

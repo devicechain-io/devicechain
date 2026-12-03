@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/core"
+	"github.com/devicechain-io/dc-microservice/messaging"
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
@@ -30,8 +31,9 @@ const (
 )
 
 var (
-	ErrReplayRequestConflict = errors.New("requestId was already used with different selectors")
-	ErrReplayQueueFull       = errors.New("tenant has too many outstanding replay items")
+	ErrReplayRequestConflict  = errors.New("requestId was already used with different selectors")
+	ErrReplayQueueFull        = errors.New("tenant has too many outstanding replay items")
+	ErrReplayAdmissionLimited = errors.New("tenant's failed-event replay admission limit was reached")
 )
 
 // ReplayJob and ReplayItem form the audit journal. They carry selectors and outcomes but no
@@ -48,15 +50,50 @@ type ReplayJob struct {
 
 type ReplayItem struct {
 	rdb.TenantScoped
-	JobID          string `gorm:"primaryKey;size:32"`
-	Position       int    `gorm:"primaryKey;autoIncrement:false"`
-	FailureID      string
-	Status         string
-	DetailCode     string
-	OriginalReason *int32
-	NewReason      *int32
-	Generation     int64
-	ClaimUntil     time.Time
+	JobID             string `gorm:"primaryKey;size:32"`
+	Position          int    `gorm:"primaryKey;autoIncrement:false"`
+	FailureID         string
+	Status            string
+	DetailCode        string
+	OriginalReason    *int32
+	NewReason         *int32
+	Generation        int64
+	ClaimUntil        time.Time
+	DeviceIncarnation *uint64
+	EventID           []byte
+	EventOccurredTime *time.Time
+}
+
+// ReplayCutoff records the first broker head observed after tracking was rolled
+// out. A source at or below that head may already have run without a receipt.
+type ReplayCutoff struct {
+	Route        string `gorm:"primaryKey"`
+	Generation   int64  `gorm:"primaryKey;autoIncrement:false"`
+	LastSequence uint64
+}
+
+func (ReplayCutoff) AuditExempt() bool { return true }
+
+func (api *Api) RecordReplayCutoff(ctx context.Context, cutoff ReplayCutoff) error {
+	return api.RDB.DB(ctx).Clauses(clause.OnConflict{DoNothing: true}).Create(&cutoff).Error
+}
+
+func (api *Api) ReplaySourceCovered(ctx context.Context, route string, generation int64, sequence uint64) (bool, error) {
+	cutoff, found, err := api.ReplayCutoff(ctx, route, generation)
+	return found && sequence > cutoff.LastSequence, err
+}
+
+func (api *Api) ReplayCutoff(ctx context.Context, route string, generation int64) (ReplayCutoff, bool, error) {
+	var cutoff ReplayCutoff
+	result := api.RDB.DB(ctx).
+		Where("route = ? AND generation = ?", route, generation).Limit(1).Find(&cutoff)
+	return cutoff, result.RowsAffected == 1, result.Error
+}
+
+func (api *Api) ReplayCutoffs(ctx context.Context) ([]ReplayCutoff, error) {
+	var cutoffs []ReplayCutoff
+	err := api.RDB.DB(ctx).Find(&cutoffs).Error
+	return cutoffs, err
 }
 
 type ReplayReceipt struct {
@@ -77,6 +114,22 @@ func ClaimReplayReceipt(ctx context.Context, tx *gorm.DB, incarnation uint64, so
 	return res.RowsAffected == 1, res.Error
 }
 
+// ReplayReceiptRetention keeps source receipts through the latest broker retry
+// plus the full archive replay window and an in-flight transaction margin.
+const ReplayReceiptRetention = messaging.ReplaySourceMaxResidence + MaxFailedEventSummarySpan + time.Hour
+
+const ReplayReceiptPruneBatch = 10_000
+
+func (api *Api) PruneReplayReceipts(ctx context.Context, now time.Time) (int64, error) {
+	// One bounded sweep expires receipt keys across tenants without reading event data.
+	db := api.RDB.DB(core.WithSystemContext(ctx))
+	expired := db.Model(&ReplayReceipt{}).Select("tenant_id", "incarnation", "source").
+		Where("created_at < ?", now.Add(-ReplayReceiptRetention)).
+		Order("created_at").Limit(ReplayReceiptPruneBatch)
+	result := db.Where("(tenant_id, incarnation, source) IN (?)", expired).Delete(&ReplayReceipt{})
+	return result.RowsAffected, result.Error
+}
+
 func HasReplayReceipt(ctx context.Context, db *gorm.DB, incarnation uint64, source string) (bool, error) {
 	var found ReplayReceipt
 	res := db.WithContext(ctx).Where("incarnation = ? AND source = ?", incarnation, source).Limit(1).Find(&found)
@@ -85,9 +138,10 @@ func HasReplayReceipt(ctx context.Context, db *gorm.DB, incarnation uint64, sour
 
 // ReplayBudget is locked by every admission and item claim for the same tenant.
 type ReplayBudget struct {
-	TenantId string       `gorm:"primaryKey;size:128"`
-	Attempt  ReplayBucket `gorm:"embedded;embeddedPrefix:attempt_"`
-	Reading  ReplayBucket `gorm:"embedded;embeddedPrefix:reading_"`
+	TenantId  string       `gorm:"primaryKey;size:128"`
+	Admission ReplayBucket `gorm:"embedded;embeddedPrefix:admission_"`
+	Attempt   ReplayBucket `gorm:"embedded;embeddedPrefix:attempt_"`
+	Reading   ReplayBucket `gorm:"embedded;embeddedPrefix:reading_"`
 }
 
 func (ReplayBudget) AuditExempt() bool { return true }
@@ -149,6 +203,19 @@ func (api *Api) ReplayStatus(ctx context.Context, id string) (*ReplayJob, []Repl
 	items := make([]ReplayItem, 0)
 	err := db.Where("job_id = ?", job.ID).Order("position").Find(&items).Error
 	return &job, items, err
+}
+
+// ReplayStatusByRequest checks the existing idempotency key before new work.
+func (api *Api) ReplayStatusByRequest(ctx context.Context, requestID, selectors string) (*ReplayJob, []ReplayItem, error) {
+	var prior ReplayJob
+	res := api.RDB.DB(ctx).Where("request_id = ?", requestID).Limit(1).Find(&prior)
+	if res.Error != nil || res.RowsAffected == 0 {
+		return nil, nil, res.Error
+	}
+	if prior.Selectors != selectors {
+		return nil, nil, ErrReplayRequestConflict
+	}
+	return api.ReplayStatus(ctx, prior.ID)
 }
 
 // SubmitReplay serializes new admissions with each other. Request retries always return the
@@ -223,6 +290,7 @@ func lockReplayBudget(ctx context.Context, tx *gorm.DB) (ReplayBudget, time.Time
 }
 
 func (api *Api) PendingReplayTenants(ctx context.Context, after string) ([]string, error) {
+	// The dispatcher reads only tenant IDs. Every claim opens a tenant-scoped transaction.
 	var tenants []string
 	err := api.RDB.DB(core.WithSystemContext(ctx)).Model(&ReplayItem{}).
 		Where("status = ? AND tenant_id > ? AND claim_until <= CURRENT_TIMESTAMP", ReplayPending, after).
@@ -250,7 +318,8 @@ func (api *Api) ClaimReplayItem(ctx context.Context) (*ReplayItem, string, error
 		}
 		item.Generation++
 		item.ClaimUntil = now.Add(30 * time.Second)
-		if err := tx.Model(&ReplayItem{}).Where("job_id = ? AND position = ?", item.JobID, item.Position).
+		claimCtx := ReplayWorkerContext(ctx, item.JobID)
+		if err := tx.WithContext(claimCtx).Model(&ReplayItem{}).Where("job_id = ? AND position = ?", item.JobID, item.Position).
 			Updates(map[string]any{"generation": item.Generation, "claim_until": item.ClaimUntil}).Error; err != nil {
 			return err
 		}
@@ -263,6 +332,27 @@ func (api *Api) ClaimReplayItem(ctx context.Context) (*ReplayItem, string, error
 		return nil
 	})
 	return claimed, actor, err
+}
+
+// DebitReplayAdmission bounds archive queries and journal admissions across replicas.
+func (api *Api) DebitReplayAdmission(ctx context.Context) error {
+	return api.PersistInTx(ctx, func(tx *gorm.DB) error {
+		budget, now, err := lockReplayBudget(ctx, tx)
+		if err != nil {
+			return err
+		}
+		if !budget.Admission.Debit(now, 1, 10, 1) {
+			return ErrReplayAdmissionLimited
+		}
+		return tx.Model(&ReplayBudget{}).Where("tenant_id = ?", budget.TenantId).Updates(map[string]any{
+			"admission_at": budget.Admission.At, "admission_tokens": budget.Admission.Tokens,
+		}).Error
+	})
+}
+
+// ReplayWorkerContext attributes worker state transitions to the durable job.
+func ReplayWorkerContext(ctx context.Context, jobID string) context.Context {
+	return rdb.WithAuditActor(ctx, "failed-event-replay:"+jobID)
 }
 
 func DebitReplayReadings(ctx context.Context, tx *gorm.DB, rate, burst, readings float64) (bool, error) {
@@ -281,7 +371,11 @@ func DebitReplayReadings(ctx context.Context, tx *gorm.DB, rate, burst, readings
 func SettleReplayItem(ctx context.Context, tx *gorm.DB, item ReplayItem) (bool, error) {
 	res := tx.WithContext(ctx).Model(&ReplayItem{}).
 		Where("job_id = ? AND position = ? AND generation = ? AND status = ?", item.JobID, item.Position, item.Generation, ReplayPending).
-		Updates(map[string]any{"status": item.Status, "new_reason": item.NewReason, "detail_code": item.DetailCode})
+		Updates(map[string]any{
+			"status": item.Status, "new_reason": item.NewReason, "detail_code": item.DetailCode,
+			"device_incarnation": item.DeviceIncarnation, "event_id": item.EventID,
+			"event_occurred_time": item.EventOccurredTime,
+		})
 	return res.RowsAffected == 1, res.Error
 }
 
@@ -299,5 +393,8 @@ func (api *Api) ReplayEventExists(ctx context.Context, tx *gorm.DB, parent *Even
 	if res.Error != nil || res.RowsAffected != 0 || altID == nil {
 		return res.RowsAffected != 0, res.Error
 	}
-	return api.EventExistsByAltId(ctx, tx, parent.DeviceToken, *altID, parent.OccurredTime)
+	matches, err := api.EventsExistByAltId(ctx, tx, []AltIdKey{{
+		DeviceToken: parent.DeviceToken, DeviceIncarnation: parent.DeviceIncarnation, AltId: *altID, OccurredTime: parent.OccurredTime,
+	}})
+	return err == nil && matches[0], err
 }

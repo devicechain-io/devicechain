@@ -6,17 +6,125 @@ package processor
 import (
 	"context"
 	"errors"
+	"strconv"
 	"testing"
 	"time"
 
 	"github.com/devicechain-io/dc-event-management/model"
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/messaging"
+	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/devicechain-io/dc-microservice/resolvedevent"
 	nats "github.com/nats-io/nats.go"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/protobuf/proto"
 	"gorm.io/gorm"
 )
+
+func TestReplayPersistenceArchiveRequiresTrackedSource(t *testing.T) {
+	api := newFailedStore(t).Api
+	require.NoError(t, api.RDB.Database.AutoMigrate(&model.ReplayItem{}, &model.ReplayReceipt{}, &model.ReplayBudget{}, &model.Event{}))
+	ctx := core.WithTenant(context.Background(), "acme")
+	at := time.Now().UTC().Truncate(time.Microsecond)
+	p := &resolvedevent.PFailureProvenance{Stage: resolvedevent.FailureStage_PERSISTENCE}
+	p.BindTarget(resolvedevent.PrincipalKind_DEVICE_DIRECT, "d", "acme", "d", 12)
+	row := model.FailedEventRecord{OccurredTime: at, RecordSeq: 42, SourceArea: "event-management",
+		Reason: int32(resolvedevent.FailureReason_ApiCallFailed), PayloadRetained: true}
+	row.TenantId = "acme"
+	indexProvenance(&row, p, "acme")
+	event := batchEvent(1, false, at)
+	event.SourceDeviceToken, event.DeviceIncarnation = "d", 12
+	payload, err := resolvedevent.MarshalResolvedEvent(&event)
+	require.NoError(t, err)
+	wire, err := proto.Marshal(&resolvedevent.PFailedEvent{Service: row.SourceArea,
+		Reason: resolvedevent.FailureReason(row.Reason), Payload: payload, Provenance: p})
+	require.NoError(t, err)
+	engine := FailedReplay{
+		API: api, Instance: "inst",
+		Read: func(context.Context, uint64) (messaging.StoredMessage, error) {
+			return messaging.StoredMessage{Subject: "inst.acme.failed-events", Sequence: 42, Time: at, Value: wire}, nil
+		},
+		Resolve: func(context.Context, resolvedevent.ReplayResolveRequest) (resolvedevent.ReplayResolveResponse, error) {
+			return resolvedevent.ReplayResolveResponse{Device: resolvedevent.ReplayDevice{Token: "d", Incarnation: 12}}, nil
+		},
+	}
+	item, prepared := engine.prepare(ctx, row, model.ReplayItem{}, false)
+	require.Nil(t, prepared)
+	require.Equal(t, model.ReplayNotReplayable, item.Status)
+	require.Equal(t, "SOURCE_ID_UNAVAILABLE", item.DetailCode)
+
+	// Dry-run may read a recorded cutoff, but must not establish one for a
+	// newly observed stream generation. Activation belongs to the worker.
+	require.NoError(t, api.RDB.Database.AutoMigrate(&model.ReplayCutoff{}))
+	event.RecoverySource = "inbound-events:1:2:0"
+	payload, err = resolvedevent.MarshalResolvedEvent(&event)
+	require.NoError(t, err)
+	wire, err = proto.Marshal(&resolvedevent.PFailedEvent{Service: row.SourceArea,
+		Reason: resolvedevent.FailureReason(row.Reason), Payload: payload, Provenance: p})
+	require.NoError(t, err)
+	engine.SourceHeads = func(context.Context) ([]messaging.ReplaySourceHead, error) {
+		return []messaging.ReplaySourceHead{{Route: "inbound-events", Generation: 1, LastSequence: 2}}, nil
+	}
+	item, prepared = engine.prepare(ctx, row, model.ReplayItem{}, true)
+	require.Nil(t, prepared)
+	require.Equal(t, model.ReplayNotReplayable, item.Status)
+	require.Equal(t, "SOURCE_COVERAGE_UNVERIFIED", item.DetailCode)
+	cutoffs, err := api.ReplayCutoffs(ctx)
+	require.NoError(t, err)
+	require.Empty(t, cutoffs)
+}
+
+func TestLiveReplayKeysPreserveUncoveredDeliveries(t *testing.T) {
+	worker, db, _ := newFencedPersistenceWorker(t)
+	api := worker.Api.(*model.Api)
+	require.NoError(t, db.AutoMigrate(&model.ReplayCutoff{}, &model.ReplayReceipt{}))
+	ctx := core.WithTenant(context.Background(), "acme")
+	event := batchEvent(1, false, batchT0)
+	_, err := worker.PersistEvent(ctx, event)
+	require.NoError(t, err)
+
+	direct := resolvedevent.PrincipalKind_DEVICE_DIRECT
+	event.DeviceIncarnation, event.SenderPrincipalKind, event.RecoverySource = 7, &direct, "inbound-events:1:2:0"
+	coverage, err := NewReplayKeyCoverage(ctx, api, false)
+	require.NoError(t, err)
+	worker.incarnationCoverage = coverage
+	_, err = worker.PersistEvent(ctx, event)
+	require.NoError(t, err)
+	require.EqualValues(t, 1, tenantEvents(t, db, "acme"), "a mixed-version redelivery must keep its event key")
+
+	require.NoError(t, api.RecordReplayCutoff(ctx, model.ReplayCutoff{
+		Route: "inbound-events", Generation: 1, LastSequence: 2,
+	}))
+	worker.incarnationCoverage, err = NewReplayKeyCoverage(ctx, api, false)
+	require.NoError(t, err)
+	event.DeviceIncarnation, event.RecoverySource = 8, "inbound-events:1:3:0"
+	_, err = worker.PersistEvent(ctx, event)
+	require.NoError(t, err)
+	require.EqualValues(t, 2, tenantEvents(t, db, "acme"), "a certified successor uses its own key")
+}
+
+func TestReplayEventIdentityIncludesDeviceIncarnation(t *testing.T) {
+	worker, db, _ := newFencedPersistenceWorker(t)
+	require.NoError(t, db.AutoMigrate(&model.ReplayReceipt{}))
+	ctx := core.WithTenant(context.Background(), "acme")
+	event := batchEvent(1, true, batchT0)
+	direct := resolvedevent.PrincipalKind_DEVICE_DIRECT
+	event.DeviceIncarnation, event.SenderPrincipalKind, event.RecoverySource = 4, &direct, "inbound-events:1:2:0"
+	predecessor, err := worker.baseEvent(ctx, event)
+	require.NoError(t, err)
+	_, err = worker.PersistEvent(ctx, event)
+	require.NoError(t, err)
+	event.DeviceIncarnation, event.RecoverySource = 8, "inbound-events:1:3:0"
+	successor, err := worker.baseEvent(ctx, event)
+	require.NoError(t, err)
+	require.NotEqual(t, predecessor.EventId, successor.EventId)
+	_, err = worker.PersistEvent(ctx, event)
+	require.NoError(t, err)
+	require.EqualValues(t, 2, tenantEvents(t, db, "acme"))
+	var stored []uint64
+	require.NoError(t, db.WithContext(ctx).Model(&model.Event{}).Order("device_incarnation").Pluck("device_incarnation", &stored).Error)
+	require.Equal(t, []uint64{4, 8}, stored)
+}
 
 func TestReplayRejectsIneligibleBeforeDispatch(t *testing.T) {
 	for _, tc := range []struct {
@@ -63,7 +171,7 @@ func TestReplayArchiveRequiresExactTenantSubjectAndPosition(t *testing.T) {
 
 func TestReplayPreviewDoesNotWriteAndReportsExactArchiveExpiry(t *testing.T) {
 	api := newFailedStore(t).Api
-	require.NoError(t, api.RDB.Database.AutoMigrate(&model.ReplayItem{}, &model.ReplayReceipt{}, &model.Event{}))
+	require.NoError(t, api.RDB.Database.AutoMigrate(&model.ReplayItem{}, &model.ReplayReceipt{}, &model.ReplayBudget{}, &model.Event{}))
 	ctx := core.WithTenant(context.Background(), "acme")
 	at := time.Now().UTC().Truncate(time.Microsecond)
 	p := &resolvedevent.PFailureProvenance{Stage: resolvedevent.FailureStage_PERSISTENCE}
@@ -74,10 +182,16 @@ func TestReplayPreviewDoesNotWriteAndReportsExactArchiveExpiry(t *testing.T) {
 	_, err := api.InsertFailedEventRecord(ctx, &row)
 	require.NoError(t, err)
 	require.NoError(t, api.RDB.Database.Callback().Create().Before("gorm:create").Register("test:no_replay_writes", func(db *gorm.DB) {
+		if db.Statement.Table == "replay_budgets" {
+			return
+		}
 		t.Errorf("dry-run attempted create on %s", db.Statement.Table)
 		_ = db.AddError(errors.New("dry-run write"))
 	}))
 	require.NoError(t, api.RDB.Database.Callback().Update().Before("gorm:update").Register("test:no_replay_writes", func(db *gorm.DB) {
+		if db.Statement.Table == "replay_budgets" {
+			return
+		}
 		t.Errorf("dry-run attempted update on %s", db.Statement.Table)
 		_ = db.AddError(errors.New("dry-run write"))
 	}))
@@ -167,6 +281,7 @@ func TestReplayWriterUsesOriginalSourceAndCanonicalEventKeys(t *testing.T) {
 func TestReplayFilterCountsEveryRefusalAgainstCandidateLimit(t *testing.T) {
 	api := newFailedStore(t).Api
 	ctx := core.WithTenant(context.Background(), "acme")
+	require.NoError(t, api.RDB.Database.AutoMigrate(&model.ReplayBudget{}))
 	now := time.Now()
 	for i := range model.MaxReplayItems + 1 {
 		_, err := api.InsertFailedEventRecord(ctx, &model.FailedEventRecord{
@@ -183,5 +298,105 @@ func TestReplayFilterCountsEveryRefusalAgainstCandidateLimit(t *testing.T) {
 	require.Len(t, items, model.MaxReplayItems)
 	for _, item := range items {
 		require.Equal(t, model.ReplayNotReplayable, item.Status)
+	}
+}
+
+func TestReplayClaimIsAuditedAsWorkerForTheJob(t *testing.T) {
+	worker, db, _ := newFencedPersistenceWorker(t)
+	api := worker.Api.(*model.Api)
+	require.NoError(t, db.AutoMigrate(&model.ReplayJob{}, &model.ReplayItem{}, &model.ReplayBudget{}))
+	ctx := core.WithTenant(context.Background(), "acme")
+	id, err := api.SubmitReplay(ctx, model.ReplayJob{RequestID: "request", Actor: "submitter"}, []model.ReplayItem{
+		{FailureID: "failure", Status: model.ReplayPending},
+	})
+	require.NoError(t, err)
+	item, _, err := api.ClaimReplayItem(ctx)
+	require.NoError(t, err)
+	require.NotNil(t, item)
+	var audit rdb.AuditEvent
+	require.NoError(t, db.WithContext(core.WithSystemContext(ctx)).
+		Where("tenant_id = ? AND table_name = ? AND operation = ?", "acme", "replay_items", "update").
+		Take(&audit).Error)
+	require.Equal(t, "failed-event-replay:"+id, audit.Actor)
+}
+
+func TestReplayOutcomeKeepsCommittedEventIdentity(t *testing.T) {
+	worker, db, _ := newFencedPersistenceWorker(t)
+	api := worker.Api.(*model.Api)
+	require.NoError(t, db.AutoMigrate(&model.ReplayJob{}, &model.ReplayItem{}, &model.ReplayBudget{}, &model.ReplayReceipt{}))
+	ctx := core.WithTenant(context.Background(), "acme")
+	id, err := api.SubmitReplay(ctx, model.ReplayJob{RequestID: "request", Actor: "submitter"}, []model.ReplayItem{
+		{FailureID: "failure", Status: model.ReplayPending},
+	})
+	require.NoError(t, err)
+	item, _, err := api.ClaimReplayItem(ctx)
+	require.NoError(t, err)
+	require.NotNil(t, item)
+	event := batchEvent(1, false, batchT0)
+	direct := resolvedevent.PrincipalKind_DEVICE_DIRECT
+	event.DeviceIncarnation, event.SenderPrincipalKind, event.RecoverySource = 7, &direct, "inbound-events:1:2:0"
+	archivedAt := time.Now().UTC()
+	failure := model.FailedEventRecord{TenantScoped: rdb.TenantScoped{TenantId: "acme"}, RecordSeq: 42, OccurredTime: archivedAt}
+	engine := FailedReplay{
+		API: api, Instance: "inst", Ceiling: core.StaticCeiling(10, 10),
+		DeviceLock: func(ctx context.Context, key string, run func(context.Context) error) error {
+			require.Equal(t, messaging.ReplayDeviceLock(event.SourceDeviceToken), key)
+			return run(ctx)
+		},
+		Read: func(context.Context, uint64) (messaging.StoredMessage, error) {
+			return messaging.StoredMessage{Subject: "inst.acme.failed-events", Sequence: 42, Time: archivedAt}, nil
+		},
+		Resolve: func(context.Context, resolvedevent.ReplayResolveRequest) (resolvedevent.ReplayResolveResponse, error) {
+			return resolvedevent.ReplayResolveResponse{Device: resolvedevent.ReplayDevice{
+				Token: event.SourceDeviceToken, Incarnation: event.DeviceIncarnation,
+			}}, nil
+		},
+	}
+	require.NoError(t, engine.commitItem(ctx, "acme", *item, &event, &failure))
+	base, err := worker.baseEvent(ctx, event)
+	require.NoError(t, err)
+	var recorded struct {
+		Status            string
+		DeviceIncarnation uint64
+		EventID           []byte
+		EventOccurredTime time.Time
+	}
+	require.NoError(t, db.WithContext(ctx).Raw(
+		"SELECT status, device_incarnation, event_id, event_occurred_time FROM replay_items WHERE tenant_id = ? AND job_id = ?",
+		"acme", id).Scan(&recorded).Error)
+	require.Equal(t, model.ReplayReplayed, recorded.Status)
+	require.EqualValues(t, 7, recorded.DeviceIncarnation)
+	require.Equal(t, base.EventId, recorded.EventID)
+	require.True(t, base.OccurredTime.Equal(recorded.EventOccurredTime))
+}
+
+func TestReplayAdmissionLimitsEmptyJobsAndPreviews(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		dryRun bool
+	}{{"preview", true}, {"live", false}} {
+		t.Run(tc.name, func(t *testing.T) {
+			api := newFailedStore(t).Api
+			require.NoError(t, api.RDB.Database.AutoMigrate(&model.ReplayJob{}, &model.ReplayItem{}, &model.ReplayBudget{}))
+			replay := FailedReplay{API: api}
+			ctx := core.WithTenant(context.Background(), "acme")
+			source := "device-management"
+			sel := ReplaySelection{SourceArea: &source, Limit: model.MaxReplayItems}
+			refused := 0
+			for i := range 20 {
+				_, _, err := replay.Submit(ctx, sel, model.ReplayJob{
+					Actor: "operator", RequestID: strconv.Itoa(i),
+				}, tc.dryRun)
+				if err != nil {
+					require.ErrorIs(t, err, model.ErrReplayAdmissionLimited)
+					refused++
+				}
+			}
+			require.Positive(t, refused)
+			require.Less(t, refused, 20, "at least one request used the available budget")
+			var jobs int64
+			require.NoError(t, api.RDB.DB(ctx).Model(&model.ReplayJob{}).Count(&jobs).Error)
+			require.Zero(t, jobs, "empty requests never create replay jobs")
+		})
 	}
 }

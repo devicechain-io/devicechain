@@ -5,6 +5,9 @@ package main
 
 import (
 	"context"
+	"errors"
+	"os"
+	"path/filepath"
 	"time"
 
 	"github.com/devicechain-io/dc-event-management/config"
@@ -14,6 +17,7 @@ import (
 	"github.com/devicechain-io/dc-event-management/processor/backfill"
 	esconfig "github.com/devicechain-io/dc-event-sources/config"
 	"github.com/devicechain-io/dc-microservice/auth"
+	mscfg "github.com/devicechain-io/dc-microservice/config"
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/governance"
 	gqlcore "github.com/devicechain-io/dc-microservice/graphql"
@@ -30,6 +34,7 @@ import (
 var (
 	failedReplay     *processor.FailedReplay
 	stopFailedReplay context.CancelFunc
+	replayBroker     *messaging.NatsManager
 	failedReplayDone chan struct{}
 
 	stopStreamSharding context.CancelFunc
@@ -149,11 +154,11 @@ func buildMetrics() {
 // everything the NATS callback builds belongs to the connection, and a second registration
 // panics. It is a function of its own so a test can check the configuration reaches the
 // processor, which nothing else exercises.
-func newEventPersistenceProcessor(reader messaging.MessageReader,
-	writer messaging.MessageWriter) *processor.EventPersistenceProcessor {
+func newEventPersistenceProcessor(reader messaging.MessageReader, writer messaging.MessageWriter,
+	opts ...processor.ProcessorOption) *processor.EventPersistenceProcessor {
+	options := append([]processor.ProcessorOption{processor.WithPersistence(Configuration.Persistence)}, opts...)
 	return processor.NewEventPersistenceProcessor(Microservice, reader, writer,
-		core.NewNoOpLifecycleCallbacks(), Api, PersistMetrics,
-		processor.WithPersistence(Configuration.Persistence))
+		core.NewNoOpLifecycleCallbacks(), Api, PersistMetrics, options...)
 }
 
 // newFailedEventsIndexer assembles the failed-events index consumer from this service's
@@ -173,6 +178,40 @@ func createNatsComponents(nmgr *messaging.NatsManager) error {
 		return err
 	}
 	stopStreamSharding = stop
+	if failedReplay != nil {
+		key := os.Getenv(mscfg.EnvReplayCapabilityKey)
+		if key == "" {
+			return errors.New("failed-event replay is missing its capability key")
+		}
+		broker, err := nmgr.OpenReplayConnection(mscfg.NatsReplayRequester)
+		if err != nil {
+			return err
+		}
+		failedReplay.Read = broker.ReadFailedArchive
+		failedReplay.Resolve = processor.ReplayResolver(broker, Microservice.InstanceId, key)
+		failedReplay.SourceHeads = broker.ReplaySourceHeads
+		lifecycleLock, err := nmgr.NewReplayDeviceFence()
+		if err != nil {
+			broker.Close()
+			return err
+		}
+		failedReplay.DeviceLock = lifecycleLock.WithLock
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		if err := failedReplay.RecordSourceCoverage(ctx); err != nil {
+			broker.Close()
+			return err
+		}
+		replayBroker = broker
+	}
+	coverageCtx, cancelCoverage := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancelCoverage()
+	coverage, err := processor.NewReplayKeyCoverage(coverageCtx, Api, failedReplay != nil)
+	if err != nil {
+		return err
+	}
+	keyCoverage := processor.WithReplayKeyCoverage(coverage)
+
 	// Create reader for resolved events (wildcard across tenants).
 	readers, err := shardgroups.NewReaders(nmgr, streams.ResolvedEvents)
 	if err != nil {
@@ -188,7 +227,7 @@ func createNatsComponents(nmgr *messaging.NatsManager) error {
 	FailedEventsWriter = fevents
 
 	// Add and initialize inbound events processor.
-	EventPersistenceProcessor = newEventPersistenceProcessor(ResolvedEventsReader, FailedEventsWriter)
+	EventPersistenceProcessor = newEventPersistenceProcessor(ResolvedEventsReader, FailedEventsWriter, keyCoverage)
 	err = EventPersistenceProcessor.Initialize(context.Background())
 	if err != nil {
 		return err
@@ -196,7 +235,7 @@ func createNatsComponents(nmgr *messaging.NatsManager) error {
 
 	AdditionalPersistenceProcessors = nil
 	for _, reader := range readers[1:] {
-		p := newEventPersistenceProcessor(reader, FailedEventsWriter)
+		p := newEventPersistenceProcessor(reader, FailedEventsWriter, keyCoverage)
 		if err := p.Initialize(context.Background()); err != nil {
 			return err
 		}
@@ -527,8 +566,16 @@ func afterMicroserviceInitialized(ctx context.Context) error {
 					return err
 				}
 				directory := governance.NewTenantLifecycleResolver(seam.Client, seam.URL)
+				raw, err := os.ReadFile(filepath.Join(core.MicroserviceConfigDir, "event-sources"))
+				if err != nil {
+					return err
+				}
+				var sources esconfig.EventSourcesConfiguration
+				if err := core.LoadConfiguration(raw, &sources); err != nil {
+					return err
+				}
 				limits := governance.NewServiceLimitResolver(seam.Client, seam.URL, governance.Limits{
-					RatePerSecond: esconfig.DefaultIngestReadingsPerSecond, Burst: esconfig.DefaultIngestBurst,
+					RatePerSecond: sources.IngestRateLimit.ReadingsPerSecond, Burst: sources.IngestRateLimit.Burst,
 				}, governance.Ingest)
 				failedReplay = &processor.FailedReplay{
 					API: Api, Instance: Microservice.InstanceId, Inactive: directory.GoneOrUnverified,
@@ -541,10 +588,6 @@ func afterMicroserviceInitialized(ctx context.Context) error {
 		GraphQL: &service.GraphQLSpec{
 			Schema: graphql.SchemaContent,
 			Resolver: func() interface{} {
-				if failedReplay != nil {
-					failedReplay.Read = Svc.Nats.ReadFailedArchive
-					failedReplay.Resolve = processor.ReplayResolver(Svc.Nats, Microservice.InstanceId)
-				}
 				return &graphql.SchemaResolver{Replay: failedReplay}
 			},
 			// Evaluated when the GraphQL manager is built, which is after the broker
@@ -622,15 +665,17 @@ func afterMicroserviceStarted(ctx context.Context) error {
 		}
 	}
 
-	if failedReplay != nil {
-		work, cancel := context.WithCancel(context.Background())
-		stopFailedReplay = cancel
-		failedReplayDone = make(chan struct{})
-		go func() {
-			defer close(failedReplayDone)
-			failedReplay.Run(work)
-		}()
+	replay := failedReplay
+	if replay == nil {
+		replay = &processor.FailedReplay{API: Api}
 	}
+	work, cancel := context.WithCancel(context.Background())
+	stopFailedReplay = cancel
+	failedReplayDone = make(chan struct{})
+	go func() {
+		defer close(failedReplayDone)
+		replay.Run(work)
+	}()
 
 	// Start the backfill worker, if it is on.
 	if BackfillWorker != nil {
@@ -664,6 +709,9 @@ func afterMicroserviceStarted(ctx context.Context) error {
 
 // Called before microservice has been stopped.
 func beforeMicroserviceStopped(ctx context.Context) error {
+	if replayBroker != nil {
+		defer replayBroker.Close()
+	}
 	if stopFailedReplay != nil {
 		stopFailedReplay()
 		select {

@@ -16,19 +16,31 @@ import (
 	"github.com/devicechain-io/dc-microservice/resolvedevent"
 	"github.com/devicechain-io/dc-microservice/streams"
 	nats "github.com/nats-io/nats.go"
+	"google.golang.org/protobuf/proto"
 )
 
-// ServeFailedReplay serves the post-authentication stage on a broker subject whose publish
-// grant belongs solely to event-management. This resolver uses the authoritative API.
-func ServeFailedReplay(conn *nats.Conn, instance string, resolver *EventResolver) error {
+// ServeFailedReplay accepts capabilities only on the dedicated broker login's
+// subject. The tenant, source and payload come from the stored broker record.
+func ServeFailedReplay(conn *nats.Conn, instance string, resolver *EventResolver,
+	read func(context.Context, uint64) (messaging.StoredMessage, error), key string) error {
 	sub, err := messaging.QueueSubscribeSynced(conn, messaging.ReplayResolveSubject(instance), "failed-replay", func(msg *nats.Msg) {
-		var req resolvedevent.ReplayResolveRequest
-		if json.Unmarshal([]byte(msg.Header.Get(messaging.HeaderReplayMeta)), &req) != nil {
+		if !messaging.ReplayReply(msg.Reply) || len(msg.Data) != 0 {
+			return
+		}
+		var capability messaging.ReplayCapability
+		if json.Unmarshal([]byte(msg.Header.Get(messaging.HeaderReplayMeta)), &capability) != nil || capability.Ref.Sequence == 0 {
 			return
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 		defer cancel()
-		req.Payload = msg.Data
+		archive, err := read(ctx, capability.Ref.Sequence)
+		if err != nil {
+			return
+		}
+		req, ok := archivedReplayRequest(instance, key, capability, archive, time.Now())
+		if !ok {
+			return
+		}
 		result := resolver.replayFailed(ctx, req)
 		answer, err := json.Marshal(result)
 		if err == nil {
@@ -42,6 +54,34 @@ func ServeFailedReplay(conn *nats.Conn, instance string, resolver *EventResolver
 		return err
 	}
 	return sub.SetPendingLimits(100, 8<<20)
+}
+
+func archivedReplayRequest(instance, key string, capability messaging.ReplayCapability, archive messaging.StoredMessage, now time.Time) (resolvedevent.ReplayResolveRequest, bool) {
+	var req resolvedevent.ReplayResolveRequest
+	tenant, ok := messaging.ParseTenantFromSubject(archive.Subject)
+	if !ok || archive.Subject != messaging.ScopedSubject(instance, tenant, streams.FailedEvents) ||
+		!capability.Valid(archive, tenant, key, now) {
+		return req, false
+	}
+	var envelope resolvedevent.PFailedEvent
+	if proto.Unmarshal(archive.Value, &envelope) != nil || envelope.Provenance.GetTenantId() != tenant {
+		return req, false
+	}
+	req.Tenant, req.Provenance = tenant, envelope.Provenance
+	switch capability.Ref.Mode {
+	case "lookup":
+		return req, envelope.Service == "event-management" || envelope.Service == "device-management"
+	case "validate", "resolve":
+		if envelope.Service != "device-management" || len(envelope.Payload) == 0 {
+			return req, false
+		}
+		req.Source = archive.Headers[messaging.HeaderReplaySource]
+		req.Payload = envelope.Payload
+		req.ValidateOnly = capability.Ref.Mode == "validate"
+		return req, true
+	default:
+		return req, false
+	}
 }
 
 func (rez *EventResolver) replayFailed(ctx context.Context, req resolvedevent.ReplayResolveRequest) resolvedevent.ReplayResolveResponse {
@@ -124,7 +164,7 @@ func prepareReplayInput(req resolvedevent.ReplayResolveRequest) (*esmodel.Unreso
 		return nil, "ARCHIVE_MISMATCH"
 	}
 	target := req.Provenance.GetTargetDeviceToken()
-	if event.Device != target || event.Gateway != "" || event.Integration != "" || event.IntegrationIdentifier != "" {
+	if (event.Device != "" && event.Device != target) || event.Gateway != "" || event.Integration != "" || event.IntegrationIdentifier != "" {
 		return nil, "ARCHIVE_IDENTITY_MISMATCH"
 	}
 	if event.ProcessedTime.IsZero() {
@@ -149,22 +189,9 @@ func prepareReplayInput(req resolvedevent.ReplayResolveRequest) (*esmodel.Unreso
 	return &clean, ""
 }
 
-// EnableRecoverySources starts source tracking when the upgraded services are ready.
-func (iproc *InboundEventsProcessor) EnableRecoverySources(ctx context.Context, nmgr *messaging.NatsManager, uplinks bool) error {
-	generation, err := nmgr.StreamGeneration(ctx, streams.InboundEvents)
-	if err != nil {
-		return err
-	}
-	iproc.recoveryInbound = generation
-	if uplinks {
-		iproc.recoveryUplinks, err = nmgr.StreamGeneration(ctx, streams.IntegrationUplinks)
-	}
-	return err
-}
-
 func (iproc *InboundEventsProcessor) recoverySource(msg messaging.Message) string {
 	if fromUplinkStream(msg) {
-		return messaging.ReplaySource(msg, streams.IntegrationUplinks, iproc.recoveryUplinks)
+		return messaging.ReplaySource(msg, streams.IntegrationUplinks)
 	}
-	return messaging.ReplaySource(msg, streams.InboundEvents, iproc.recoveryInbound)
+	return messaging.ReplaySource(msg, streams.InboundEvents)
 }

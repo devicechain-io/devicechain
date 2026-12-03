@@ -192,6 +192,7 @@ var purgeSeedExemptions = map[string]string{
 	"event-management.events":                                    representedTenantPredicate,
 	"event-management.location_events":                           representedTenantPredicate,
 	"event-management.purged_tenants":                            purgeTombstone,
+	"event-management.replay_cutoffs":                            "Instance-wide broker stream coverage has an enforced NULL tenant marker and is checked separately by the drill.",
 	"event-management.rollup_levels":                             indirectTable,
 	"event-management.state_change_events":                       representedTenantPredicate,
 	"event-management.tenant_usage_daily":                        representedTenantPredicate,

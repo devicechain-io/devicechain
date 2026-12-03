@@ -20,6 +20,8 @@ ALTER TABLE ONLY "event-management".purged_tenants
  ADD CONSTRAINT purged_tenants_pkey PRIMARY KEY (token, epoch);
 ALTER TABLE ONLY "event-management".replay_budgets
  ADD CONSTRAINT replay_budgets_pkey PRIMARY KEY (tenant_id);
+ALTER TABLE ONLY "event-management".replay_cutoffs
+ ADD CONSTRAINT replay_cutoffs_pkey PRIMARY KEY (route, generation);
 ALTER TABLE ONLY "event-management".replay_items
  ADD CONSTRAINT replay_items_pkey PRIMARY KEY (job_id, "position");
 ALTER TABLE ONLY "event-management".replay_jobs
@@ -186,7 +188,8 @@ CREATE TABLE "event-management".events (
  occurred_time timestamp with time zone NOT NULL,
  source text,
  alt_id text,
- processed_time timestamp with time zone
+ processed_time timestamp with time zone,
+ device_incarnation bigint DEFAULT 0 NOT NULL
 );
 CREATE TABLE "event-management".failed_event_records (
  tenant_id character varying(128) NOT NULL,
@@ -247,7 +250,16 @@ CREATE TABLE "event-management".replay_budgets (
  attempt_at timestamp with time zone,
  attempt_tokens double precision,
  reading_at timestamp with time zone,
- reading_tokens double precision
+ reading_tokens double precision,
+ admission_at timestamp with time zone,
+ admission_tokens double precision
+);
+CREATE TABLE "event-management".replay_cutoffs (
+ route text NOT NULL,
+ generation bigint NOT NULL,
+ last_sequence bigint NOT NULL,
+ tenant_id text,
+ CONSTRAINT replay_cutoffs_instance_scope CHECK ((tenant_id IS NULL))
 );
 CREATE TABLE "event-management".replay_items (
  tenant_id character varying(128) NOT NULL,
@@ -259,7 +271,10 @@ CREATE TABLE "event-management".replay_items (
  original_reason integer,
  new_reason integer,
  generation bigint NOT NULL,
- claim_until timestamp with time zone NOT NULL
+ claim_until timestamp with time zone NOT NULL,
+ device_incarnation bigint,
+ event_id bytea,
+ event_occurred_time timestamp with time zone
 );
 CREATE TABLE "event-management".replay_jobs (
  tenant_id character varying(128) NOT NULL,
@@ -321,7 +336,7 @@ CREATE TABLE "event-management".tenant_usage_state (
  scan_floor timestamp with time zone,
  updated_at timestamp with time zone NOT NULL
 );
-CREATE UNIQUE INDEX idx_events_tenant_device_alt_id ON "event-management".events USING btree (tenant_id, device_token, alt_id, occurred_time) WHERE (alt_id IS NOT NULL);
+CREATE UNIQUE INDEX idx_events_incarnation_alt_id ON "event-management".events USING btree (tenant_id, device_token, device_incarnation, alt_id, occurred_time) WHERE (alt_id IS NOT NULL);
 CREATE UNIQUE INDEX uix_calculated_backfills_tenant_active ON "event-management".calculated_backfills USING btree (tenant_id) WHERE (status = ANY (ARRAY['QUEUED'::text, 'RUNNING'::text]));
 CREATE UNIQUE INDEX uix_calculated_backfills_tenant_token ON "event-management".calculated_backfills USING btree (tenant_id, token);
 CREATE UNIQUE INDEX uq_alert_events_idem ON "event-management".alert_events USING btree (tenant_id, occurred_time, payload_id);

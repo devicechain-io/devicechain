@@ -23,6 +23,14 @@ import (
 	"gorm.io/gorm"
 )
 
+type replayDeviceLock func(context.Context, string, func(context.Context) error) error
+
+// SetReplayDeviceLock installs the broker lifecycle fence used by device changes.
+func (api *Api) SetReplayDeviceLock(lock func(context.Context, string, func(context.Context) error) error) {
+	fence := replayDeviceLock(lock)
+	api.replayDeviceLock.Store(&fence)
+}
+
 // GeoFenceCapsResolver reads a tenant's three RESOLVED geofence caps — the per-tenant
 // override, else the tenant's tier, else the platform default, folded into three live
 // numbers by whoever implements this (ADR-023 governance, ADR-065 packaging).
@@ -135,6 +143,8 @@ type Api struct {
 	// keeps queued events queued and makes the alarm-event drain fail closed. Wiring that may
 	// run while relay passes do (a broker restart) sets it through SetAlarmPublisher.
 	AlarmPublisher AlarmEventPublisher
+
+	replayDeviceLock atomic.Pointer[replayDeviceLock]
 	// AlarmEventObserver, when set, is told the backlog on every periodic alarm-event drain
 	// pass: transitions still owed to the broker, how long the oldest has waited, and how many
 	// are quarantined. Wired to the service gauges.

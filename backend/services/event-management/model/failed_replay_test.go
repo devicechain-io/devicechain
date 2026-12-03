@@ -13,6 +13,51 @@ import (
 	"gorm.io/gorm"
 )
 
+func TestReplayReceiptPruningKeepsCoveredReceipts(t *testing.T) {
+	api := newFailedEventsTestApi(t)
+	require.NoError(t, api.RDB.Database.AutoMigrate(&ReplayReceipt{}))
+	ctx := core.WithTenant(context.Background(), "acme")
+	now := time.Now().UTC()
+	expiration := now.Add(-ReplayReceiptRetention)
+	for source, at := range map[string]time.Time{
+		"expired": expiration.Add(-time.Second),
+		"covered": expiration.Add(time.Second),
+	} {
+		claimed, err := ClaimReplayReceipt(ctx, api.RDB.DB(ctx), 7, source, at)
+		require.NoError(t, err)
+		require.True(t, claimed)
+	}
+	count, err := api.PruneReplayReceipts(ctx, now)
+	require.NoError(t, err)
+	require.EqualValues(t, 1, count)
+	covered, err := HasReplayReceipt(ctx, api.RDB.DB(ctx), 7, "covered")
+	require.NoError(t, err)
+	require.True(t, covered)
+}
+
+func TestReplayCoverageStartsStrictlyAfterBrokerCutoff(t *testing.T) {
+	api := newFailedEventsTestApi(t)
+	require.NoError(t, api.RDB.Database.AutoMigrate(&ReplayCutoff{}))
+	ctx := context.Background()
+	cutoff := ReplayCutoff{Route: "inbound-events", Generation: 7, LastSequence: 100}
+	require.NoError(t, api.RecordReplayCutoff(ctx, cutoff))
+	require.NoError(t, api.RecordReplayCutoff(ctx, ReplayCutoff{Route: cutoff.Route, Generation: 7, LastSequence: 90}))
+	for _, tc := range []struct {
+		generation int64
+		sequence   uint64
+		covered    bool
+	}{
+		{7, 99, false},
+		{7, 100, false},
+		{7, 101, true},
+		{8, 101, false},
+	} {
+		covered, err := api.ReplaySourceCovered(ctx, cutoff.Route, tc.generation, tc.sequence)
+		require.NoError(t, err)
+		require.Equal(t, tc.covered, covered)
+	}
+}
+
 func TestReplaySelectionIsBoundedAndTenantScoped(t *testing.T) {
 	api := newFailedEventsTestApi(t)
 	ctx := core.WithTenant(context.Background(), "acme")

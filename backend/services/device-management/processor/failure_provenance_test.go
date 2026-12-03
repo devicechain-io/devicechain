@@ -125,6 +125,19 @@ func (suite *EventResolverTestSuite) TestTransportFailureRecordsItsActualAuthori
 	}
 }
 
+func (suite *EventResolverTestSuite) TestBrokerAssertionCannotProveTheCapturedIncarnation() {
+	suite.API.Mock.On("DevicesByToken").Return([]*dmodel.Device{deviceWithToken("reused")}, nil)
+	rez := suite.resolver(config.AuthModeRequired)
+	event := &esmodel.UnresolvedEvent{Device: "reused", BrokerAsserted: true, EventType: eventtype.NewRelationship}
+	p := &resolvedevent.PFailureProvenance{Stage: resolvedevent.FailureStage_PRE_AUTH}
+	_, _, err := rez.resolveEvent(credCtx(), event, p)
+	require.Error(suite.T(), err)
+	require.Empty(suite.T(), p.PrincipalId, "a token lookup cannot establish a broker principal")
+	ok, reason := resolvedevent.ReplayEligible(p, resolvedevent.ReplayDevice{Token: "reused", Incarnation: 1})
+	require.False(suite.T(), ok, "the token lookup can select a successor of the authenticated device")
+	require.Equal(suite.T(), resolvedevent.ReplayBrokerAsserted, reason)
+}
+
 func requirePreAuthFailure(t *testing.T, provenance *resolvedevent.PFailureProvenance) {
 	t.Helper()
 	require.NotNil(t, provenance)

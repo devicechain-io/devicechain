@@ -142,7 +142,7 @@ type EventManagementApi interface {
 // inserts, not that guard. It does guard one thing the arbiters cannot: an event
 // re-sent with the same alternate id and instant but different content has a
 // different event id, so the events insert's arbiter does not absorb it, and
-// idx_events_tenant_device_alt_id would refuse it (23505) if the probe had not skipped it.
+// idx_events_incarnation_alt_id would refuse it (23505) if the probe had not skipped it.
 func (api *Api) PersistInTx(ctx context.Context, fn func(db *gorm.DB) error) error {
 	return api.RDB.DB(ctx).Transaction(func(tx *gorm.DB) error {
 		return fn(tx)
@@ -154,9 +154,10 @@ func (api *Api) PersistInTx(ctx context.Context, fn func(db *gorm.DB) error) err
 // alternate id is the SENDER's message id: two devices may legitimately send the same one at
 // the same instant, and neither is a redelivery of the other.
 type AltIdKey struct {
-	DeviceToken  string
-	AltId        string
-	OccurredTime time.Time
+	DeviceToken       string
+	DeviceIncarnation uint64
+	AltId             string
+	OccurredTime      time.Time
 }
 
 // AltIdMatch is an AltIdKey as the event store compares it. occurred_time is stored at
@@ -166,14 +167,15 @@ type AltIdKey struct {
 // map on it; it is the one definition of "the same alternate id" the persistence writer
 // uses, here and in its in-batch rule.
 type AltIdMatch struct {
-	device string
-	altId  string
-	us     int64
+	device      string
+	incarnation uint64
+	altId       string
+	us          int64
 }
 
 // Match is k as the event store compares it.
 func (k AltIdKey) Match() AltIdMatch {
-	return AltIdMatch{device: k.DeviceToken, altId: k.AltId, us: k.OccurredTime.UnixMicro()}
+	return AltIdMatch{device: k.DeviceToken, incarnation: k.DeviceIncarnation, altId: k.AltId, us: k.OccurredTime.UnixMicro()}
 }
 
 // EventsExistByAltId reports, for each key in order, whether an event with that alternate
@@ -195,7 +197,7 @@ func (api *Api) EventsExistByAltId(ctx context.Context, db *gorm.DB, keys []AltI
 	pairs := make([][]any, 0, len(keys))
 	lo, hi := keys[0].OccurredTime, keys[0].OccurredTime
 	for _, k := range keys {
-		pairs = append(pairs, []any{k.DeviceToken, k.AltId, k.OccurredTime})
+		pairs = append(pairs, []any{k.DeviceToken, k.DeviceIncarnation, k.AltId, k.OccurredTime})
 		if k.OccurredTime.Before(lo) {
 			lo = k.OccurredTime
 		}
@@ -203,19 +205,15 @@ func (api *Api) EventsExistByAltId(ctx context.Context, db *gorm.DB, keys []AltI
 			hi = k.OccurredTime
 		}
 	}
-	var found []struct {
-		DeviceToken  string
-		AltId        string
-		OccurredTime time.Time
-	}
-	if err := db.WithContext(ctx).Model(&Event{}).Select("device_token", "alt_id", "occurred_time").
-		Where("(device_token, alt_id, occurred_time) IN ? AND occurred_time >= ? AND occurred_time <= ?", pairs, lo, hi).
+	var found []AltIdKey
+	if err := db.WithContext(ctx).Model(&Event{}).Select("device_token", "device_incarnation", "alt_id", "occurred_time").
+		Where("(device_token, device_incarnation, alt_id, occurred_time) IN ? AND occurred_time >= ? AND occurred_time <= ?", pairs, lo, hi).
 		Find(&found).Error; err != nil {
 		return nil, err
 	}
 	stored := make(map[AltIdMatch]struct{}, len(found))
 	for _, f := range found {
-		stored[AltIdKey{DeviceToken: f.DeviceToken, AltId: f.AltId, OccurredTime: f.OccurredTime}.Match()] = struct{}{}
+		stored[f.Match()] = struct{}{}
 	}
 	for i, k := range keys {
 		_, out[i] = stored[k.Match()]

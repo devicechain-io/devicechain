@@ -15,6 +15,7 @@ import (
 	"github.com/devicechain-io/dc-event-management/processor"
 	"github.com/devicechain-io/dc-microservice/auth"
 	"github.com/devicechain-io/dc-microservice/core"
+	gqlcore "github.com/devicechain-io/dc-microservice/graphql"
 	"github.com/devicechain-io/dc-microservice/integrity"
 	gql "github.com/graph-gophers/graphql-go"
 )
@@ -125,6 +126,9 @@ func (r *SchemaResolver) ReplayFailedEvents(ctx context.Context, args struct{ In
 	}
 	if r.Replay == nil {
 		return nil, errors.New("failed-event replay is disabled on this instance")
+	}
+	if !gqlcore.TakeRequestBudget(ctx, "failed-event replay", model.MaxReplayItems, selection.Limit) {
+		return nil, errors.New("a GraphQL request may inspect at most 100 failed-event candidates")
 	}
 	var requestID string
 	if args.Input.RequestID != nil {

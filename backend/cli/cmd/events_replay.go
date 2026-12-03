@@ -50,7 +50,7 @@ func init() {
 	f.StringVar(&since, "since", "", "include failures since an RFC3339 time or relative duration")
 	f.StringVar(&until, "until", "", "include failures until an RFC3339 time or relative duration")
 	f.IntVar(&opts.Limit, "limit", 100, "maximum candidates (1–100)")
-	f.BoolVar(&opts.DryRun, "dry-run", false, "preview without writes")
+	f.BoolVar(&opts.DryRun, "dry-run", false, "preview without creating a replay job or writing events")
 	f.StringVar(&opts.RequestID, "request-id", "", "reuse this ID with the same selectors to recover an earlier submission")
 	f.StringVarP(&output, "output", "o", "table", "output format (table or json)")
 	eventsFailedCmd.AddCommand(cmd)
