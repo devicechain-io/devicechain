@@ -631,3 +631,37 @@ func TestTheDialerSharesTheProbesContext(t *testing.T) {
 		t.Errorf("the connection outlived its context: read err = %v after %s", err, time.Since(start))
 	}
 }
+
+// NewVia connects to the tunnel's address while the URL keeps the configured hostname: the fake
+// broker is reachable only at its listener, and the configuration names a host nothing resolves.
+func TestNewViaDialsTheTunnelAndKeepsTheConfiguredHostname(t *testing.T) {
+	fb := startFakeBroker(t, fakeAuthError)
+	cfg := config.NatsConfiguration{Hostname: "broker.invalid", Port: 4222}
+	p, err := NewVia(cfg, fb.ln.Addr().String())
+	if err != nil {
+		t.Fatalf("NewVia: %v", err)
+	}
+	p.timeout = time.Second
+	if got := p.Classify(context.Background()); got != Refused {
+		t.Fatalf("Classify through the tunnel = %q, want %q", got, Refused)
+	}
+	assertAnonymousWire(t, fb.recorded(t))
+	if !strings.Contains(p.url, "broker.invalid") {
+		t.Errorf("the URL %q lost the configured hostname, which decides the TLS server name", p.url)
+	}
+	// Without the tunnel the same configuration reaches nothing.
+	direct, err := New(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	direct.timeout = time.Second
+	if got := direct.Classify(context.Background()); got == Refused || got == Open {
+		t.Errorf("New with an unresolvable hostname = %q, want a non-verdict", got)
+	}
+}
+
+func TestNewViaRefusesAnAddressWithoutAPort(t *testing.T) {
+	if _, err := NewVia(config.NatsConfiguration{Hostname: "broker.invalid", Port: 4222}, "127.0.0.1"); err == nil {
+		t.Fatal("NewVia accepted a dial address with no port")
+	}
+}

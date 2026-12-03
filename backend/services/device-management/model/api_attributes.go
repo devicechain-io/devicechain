@@ -62,12 +62,15 @@ func (api *Api) SetEntityAttribute(ctx context.Context,
 
 	updatedAt := time.Now()
 	created := &EntityAttribute{}
+	// The stamp this write records, captured here: the observation after the commit must judge
+	// this writer, not whoever wrote the key next.
+	stamp := attributeStampFor(ctx)
 	if err := api.writeAttrThenRecompute(ctx, request.EntityType, entityId, request.AttrKey, request.Scope,
 		func(db *gorm.DB) error {
 			*created = EntityAttribute{}
 			receipt, err := api.applyAttributePatchTx(ctx, db, request.EntityType, entityId, AttributePatch{{
 				Scope: request.Scope, Key: request.AttrKey, ValueType: request.ValueType, Value: request.Value, LastUpdated: updatedAt,
-			}})
+			}}, stamp)
 			if err == nil {
 				*created = *receipt.Changes[0].After
 			}
@@ -75,6 +78,7 @@ func (api *Api) SetEntityAttribute(ctx context.Context,
 		}); err != nil {
 		return nil, err
 	}
+	api.observeControlAttributeEffect(ctx, ControlPathSet, request.EntityType, request.Scope, entityId, []string{request.AttrKey}, stamp)
 	api.emitDeviceAttributeForSet(ctx, request, created.LastUpdated)
 	return created, nil
 }
@@ -300,13 +304,14 @@ func (api *Api) DeleteEntityAttribute(ctx context.Context, entityType string,
 	var rowsAffected int64
 	var recomputed membershipChange
 	var minted *DeviceConfigurationRevision
+	stamp := attributeStampFor(ctx)
 	// Same-txn membership recompute (ADR-062 S2): removing a SHARED-scope facet can drop
 	// this entity out of a rule-scoped group, so the delete + the read-model recompute
 	// commit together (a recompute failure rolls the delete back). A device delete always
 	// runs in a transaction, because it takes the per-device attribute lock first.
 	err = api.runAttributeEntityTx(ctx, entityType, "unset", func(tx *gorm.DB) error {
 		rowsAffected, recomputed, minted = 0, membershipChange{}, nil
-		receipt, err := api.applyAttributePatchTx(ctx, tx, entityType, entityId, AttributePatch{{Scope: scope, Key: attrKey, Unset: true}})
+		receipt, err := api.applyAttributePatchTx(ctx, tx, entityType, entityId, AttributePatch{{Scope: scope, Key: attrKey, Unset: true}}, stamp)
 		if err != nil {
 			return err
 		}
@@ -331,6 +336,10 @@ func (api *Api) DeleteEntityAttribute(ctx context.Context, entityType string,
 	}
 	api.publishMintedConfiguration(ctx, entityId, minted)
 	api.afterMembershipRecompute(ctx, entityType, entityId, recomputed)
+	if rowsAffected > 0 {
+		// A removal that removed nothing changed nothing, and is not an effect.
+		api.observeControlAttributeEffect(ctx, ControlPathUnset, entityType, scope, entityId, []string{attrKey}, stamp)
+	}
 
 	if rowsAffected > 0 && dynamicThresholdEligible(entityType, scope) {
 		// A tracked device attribute was actually removed: drop it from event-processing's

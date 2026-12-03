@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 
 	"gorm.io/gorm"
@@ -187,7 +188,7 @@ func (api *Api) reconcileEnrollmentOnTx(ctx context.Context, tx *gorm.DB, affect
 				// can strand a rollback target; the failure surfaces here rather than silently).
 				return nil, false, fmt.Errorf("cannot activate profile version: scoped entity group %q@%d no longer exists: %w", s.Token, s.Version, err)
 			}
-			materialized, err := api.scopeMaterializedOnTx(tx, group.ID, s.Version)
+			materialized, err := api.scopeMaterializedOnTx(tx, group.ID, s.Version, keys)
 			if err != nil {
 				return nil, false, err
 			}
@@ -268,9 +269,10 @@ func (api *Api) fireScopingEvictions(ctx context.Context, evictions []membership
 
 // scopeRefcountOnTx counts what holds exactly this group@v materialized: the LIVE (published,
 // enabled) rules that pin it, across all profiles (tenant-scoped by the rdb callback), plus
-// one when it is the published version of an access scope (ADR-081, api_group_access.go). It
-// is the enrollment refcount: the read-model for group@v stays materialized while this is > 0,
-// so neither a rule's un-reference nor an access scope's removal tears down rows the other
+// one when it is the published version of an access scope (ADR-081, api_group_access.go), plus
+// the unreleased control claims placed on it (api_control_claims.go). It is the enrollment
+// refcount: the read-model for group@v stays materialized while this is > 0, so neither a
+// rule's un-reference, an access scope's removal nor a hold's release tears down rows another
 // still reads.
 func (api *Api) scopeRefcountOnTx(tx *gorm.DB, groupToken string, version int32) (int64, error) {
 	var n int64
@@ -281,30 +283,44 @@ func (api *Api) scopeRefcountOnTx(tx *gorm.DB, groupToken string, version int32)
 		return 0, err
 	}
 	access, err := accessReferenceOnTx(tx, groupToken, version)
+	if err != nil {
+		return 0, err
+	}
 	if access {
 		n++
 	}
-	return n, err
+	holds, err := controlHoldReferencesOnTx(tx, groupToken, version)
+	return n + holds, err
 }
 
 // scopeMaterializedOnTx reports whether a group@v is already enrolled for membership
-// maintenance — i.e. its reverse index (facet-ref rows) exists. It lets reconcile skip a
-// redundant rebuild of an immutable frozen version that is already enrolled (e.g. a second
-// profile publishes a rule scoped to a group@v another profile already enrolled).
+// maintenance — i.e. its COMPLETE reverse index exists: a facet-ref row for every key its
+// frozen selector references. It lets reconcile skip a redundant rebuild of an immutable
+// frozen version that is already enrolled (e.g. a second profile publishes a rule scoped to a
+// group@v another profile already enrolled).
 //
 // Keyed on facet-refs ALONE (ADR-062 S5): a compiled selector always references at least one
 // facet (the lowering rejects any non-facet leaf), so the facet-ref rows ARE the authoritative
-// enrollment marker — and this matches AnyScopedGroups (also facet-ref-based), so the two
-// cannot disagree. Deliberately NOT keyed on membership rows too: a stray membership row with
-// no reverse index (should never occur once the recompute lock-ordering fix is in place, but
-// defense in depth) must not mask a missing index and skip the rebuild that restores it —
+// enrollment marker. Deliberately NOT keyed on membership rows too: a stray membership row with
+// no reverse index must not mask a missing index and skip the rebuild that restores it —
 // re-enrollment stays self-healing.
-func (api *Api) scopeMaterializedOnTx(tx *gorm.DB, groupId uint, version int32) (bool, error) {
-	var refs int64
+//
+// 🔴 ANY facet-ref row is NOT enough. The startup enrollment repair writes only the creation
+// marker (createEnrollFacetKey) for a version it finds registered, and a version left with the
+// marker alone has no row for its selector's attribute keys: attribute maintenance
+// (recomputeMembershipForAttr) finds nothing to re-test, so a member stays enrolled after it
+// stops matching and a newly matching entity never joins. Counting the marker as enrollment
+// would make that hole permanent, so only the selector's own keys count.
+func (api *Api) scopeMaterializedOnTx(tx *gorm.DB, groupId uint, version int32, keys []string) (bool, error) {
+	want := slices.Compact(slices.Sorted(slices.Values(keys)))
+	if len(want) == 0 {
+		return false, nil
+	}
+	var have []string
 	if err := tx.Model(&EntityGroupFacetRef{}).
-		Where("group_id = ? AND selector_version = ?", groupId, version).
-		Limit(1).Count(&refs).Error; err != nil {
+		Where("group_id = ? AND selector_version = ? AND facet_key IN ?", groupId, version, want).
+		Distinct().Pluck("facet_key", &have).Error; err != nil {
 		return false, err
 	}
-	return refs > 0, nil
+	return len(have) == len(want), nil
 }

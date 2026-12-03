@@ -19,9 +19,12 @@ import (
 )
 
 // ReconcileMembershipEnrollment repairs pre-upgrade empty-match enrollment, once at
-// process startup. It only adds rows; failures must never refuse service startup.
-// The session lock serializes replicas, and the family lock serializes each repair
-// with registration, deregistration, creation and attribute recomputation.
+// process startup. A version whose reverse index still holds every selector key only gains
+// rows (the creation marker and missing members); a referenced version that lost a selector
+// key is rebuilt by a full registration (rebuildIncompleteEnrollment). Failures must never
+// refuse service startup. The session lock serializes replicas, and the family lock
+// serializes each repair with registration, deregistration, creation and attribute
+// recomputation.
 func (api *Api) ReconcileMembershipEnrollment(ctx context.Context) error {
 	run := func() error { return api.reconcileMembershipEnrollment(ctx) }
 	if api.RDB.Database.Dialector.Name() == "postgres" {
@@ -32,10 +35,10 @@ func (api *Api) ReconcileMembershipEnrollment(ctx context.Context) error {
 
 func (api *Api) reconcileMembershipEnrollment(ctx context.Context) error {
 	started := time.Now()
-	var tenantCount, groupCount, sentinels, memberships, attemptedTenants int
+	var tenantCount, groupCount, sentinels, memberships, heldRestored, attemptedTenants int
 	defer func() {
 		log.Info().Int("tenants", tenantCount).Int("groups", groupCount).
-			Int("sentinels_added", sentinels).Int("memberships_added", memberships).
+			Int("sentinels_added", sentinels).Int("memberships_added", memberships).Int("held_versions_restored", heldRestored).
 			Dur("duration", time.Since(started)).Msg("Membership enrollment reconcile finished")
 	}()
 	// System context is only for tenant discovery. Every subsequent query is tenant scoped.
@@ -63,6 +66,13 @@ func (api *Api) reconcileMembershipEnrollment(ctx context.Context) error {
 			continue
 		}
 		attemptedTenants++
+		// Held versions first, by the full registration a placement does. A failure here is
+		// logged and left to the claims sweep, which re-asserts the same thing on its interval.
+		restored, err := api.restoreHeldGroupVersions(tenantCtx)
+		heldRestored += restored
+		if err != nil {
+			log.Error().Err(err).Str("tenant", tenant).Msg("Could not restore held group versions")
+		}
 		for _, ref := range refs {
 			groupCount++
 			addedSentinel, addedMembers, err := api.reconcileEnrollmentGroup(tenantCtx, ref)
@@ -99,6 +109,10 @@ func enrollmentReconcileRefs(db *gorm.DB) ([]EntityGroupFacetRef, error) {
 	for _, pin := range pins {
 		pinsByToken[pin.GroupToken] = append(pinsByToken[pin.GroupToken], pin.GroupVersion)
 	}
+	// A held group version a pod that does not count holds tore down is NOT listed here:
+	// restoreHeldGroupVersions rebuilds those in full first (reconcileMembershipEnrollment), and
+	// counts them. A rule- or access-pinned version listed here with no facet rows at all is
+	// rebuilt in full by reconcileEnrollmentGroup (rebuildIncompleteEnrollment).
 	for _, g := range groups {
 		if g.IsAccessScope() && g.ActiveVersion.Valid {
 			refs = append(refs, EntityGroupFacetRef{GroupId: g.ID, SelectorVersion: g.ActiveVersion.Int32, MemberType: g.MemberType, GroupToken: g.Token})
@@ -150,10 +164,101 @@ func enrollmentRegistrationOnTx(tx *gorm.DB, ref EntityGroupFacetRef) (registere
 		return false, false, err
 	}
 	accessPinned = group.IsAccessScope() && group.ActiveVersion.Valid && group.ActiveVersion.Int32 == ref.SelectorVersion
-	return refs > 0 || pins > 0 || accessPinned, accessPinned, nil
+	// An unreleased control claim on the version is a registration too (scopeRefcountOnTx).
+	holds, err := controlHoldReferencesOnTx(tx, group.Token, ref.SelectorVersion)
+	if err != nil {
+		return false, false, err
+	}
+	return refs > 0 || pins > 0 || accessPinned || holds > 0, accessPinned, nil
+}
+
+// rebuildIncompleteEnrollment registers ref's version in full, by the same registration a
+// placement or a publish does, when something references it (a live rule pin, an access
+// scope's published version or an unreleased hold: scopeRefcountOnTx) and its reverse index
+// lacks a row for one of its selector's keys (scopeMaterializedOnTx). It reports whether it
+// rebuilt, and how many members the version gained.
+//
+// 🔴 The add-only repair below cannot do this: it writes the creation marker and the missing
+// members, never a selector key's row, so a version it repaired would keep members that stop
+// matching and never take ones that start (recomputeMembershipForAttr finds no row for the key),
+// and a version whose selector does not match an entity with no attributes it skips outright.
+// A registration also drops a member that no longer matches; if the version is an access scope's
+// published version, every device that gained or lost the anchor is owed its new owners
+// (ownership_outbox.go), queued last in the transaction as every other access change does.
+func (api *Api) rebuildIncompleteEnrollment(ctx context.Context, ref EntityGroupFacetRef) (bool, int, error) {
+	var evictIds []uint
+	var memberType string
+	var added int
+	rebuilt := false
+	err := api.RDB.DB(ctx).Transaction(func(tx *gorm.DB) error {
+		evictIds, memberType, added, rebuilt = nil, "", 0, false
+		if err := api.lockMembershipFamily(ctx, tx, ref.MemberType); err != nil {
+			return err
+		}
+		n, err := api.scopeRefcountOnTx(tx, ref.GroupToken, ref.SelectorVersion)
+		if err != nil || n == 0 {
+			return err // unreferenced: the add-only path (or nothing) applies
+		}
+		group, frozen, keys, err := api.loadGroupVersionForScoping(ctx, tx, ref.GroupToken, ref.SelectorVersion)
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil // deleted since the read; its teardown removes the rows
+		}
+		if err != nil {
+			return err
+		}
+		if group.ID != ref.GroupId {
+			return nil // the token now names another group; this one is gone
+		}
+		complete, err := api.scopeMaterializedOnTx(tx, group.ID, ref.SelectorVersion, keys)
+		if err != nil || complete {
+			return err
+		}
+		before, err := enrolledEntityIdsOnTx(tx, group.ID, ref.SelectorVersion)
+		if err != nil {
+			return err
+		}
+		access, err := api.accessMembersSnapshotOnTx(tx, []ruleScope{{Token: group.Token, Version: ref.SelectorVersion}})
+		if err != nil {
+			return err
+		}
+		if evictIds, err = api.registerGroupVersionOnTx(ctx, tx, group, frozen, keys); err != nil {
+			return err
+		}
+		rebuilt, memberType = true, frozen.MemberType
+		after, err := enrolledEntityIdsOnTx(tx, group.ID, ref.SelectorVersion)
+		if err != nil {
+			return err
+		}
+		for _, id := range after {
+			if !slices.Contains(before, id) {
+				added++
+			}
+		}
+		// LAST: no more locks after taking ownership outbox row locks.
+		return api.queueAccessMembershipChangesOnTx(tx, access)
+	})
+	if err != nil {
+		return false, 0, err
+	}
+	if rebuilt {
+		api.evictMemberships(ctx, memberType, evictIds)
+		api.evictScopedGroupsExist(ctx)
+	}
+	return rebuilt, added, nil
+}
+
+// enrolledEntityIdsOnTx returns the entity ids group@version's read-model holds, ascending.
+func enrolledEntityIdsOnTx(tx *gorm.DB, groupId uint, version int32) ([]uint, error) {
+	ids := make([]uint, 0)
+	err := tx.Model(&EntityGroupMembership{}).Where("group_id = ? AND selector_version = ?", groupId, version).
+		Order("entity_id").Pluck("entity_id", &ids).Error
+	return ids, err
 }
 
 func (api *Api) reconcileEnrollmentGroup(ctx context.Context, ref EntityGroupFacetRef) (int, int, error) {
+	if rebuilt, added, err := api.rebuildIncompleteEnrollment(ctx, ref); err != nil || rebuilt {
+		return 0, added, err
+	}
 	var sentinel int
 	var frozen EntityGroupVersion
 	var repair bool

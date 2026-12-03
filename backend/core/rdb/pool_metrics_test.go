@@ -6,6 +6,7 @@ package rdb
 import (
 	"context"
 	"database/sql"
+	"net"
 	"testing"
 	"time"
 
@@ -231,6 +232,70 @@ func TestPoolMetricsGuestReportsOnlyWhileConnected(t *testing.T) {
 	g.mu.Unlock()
 	got = gatherPools(t, reg)["max_open_connections"]
 	assert.Equal(t, []string{poolLabelPrimary}, keysOf(got), "a closed guest stops reporting")
+}
+
+// A guest whose connection attempt has stalled does not hold up the scrape: the primary pool
+// is still reported, promptly, and the guest that has not connected reports nothing. The
+// attempt is a real Connect against a listener that accepts and never answers, which is how a
+// blackholed cluster looks from here.
+func TestPoolMetricsDoNotWaitForAStalledGuestConnect(t *testing.T) {
+	ms, reg := poolMetricsService(t)
+	m, _ := sqliteManager(t, ms, 3)
+	m.registerPoolMetrics()
+
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	accepted := make(chan net.Conn, 1)
+	go func() {
+		c, err := ln.Accept()
+		if err == nil {
+			accepted <- c
+		}
+	}()
+
+	g := NewGuest(ms, "tsdb", config.DatastoreConfiguration{Configuration: map[string]interface{}{
+		"hostname": "127.0.0.1", "port": ln.Addr().(*net.TCPAddr).Port,
+		"username": "u", "password": "p", "sslMode": "disable",
+	}}, config.MicroserviceDatastoreConfiguration{})
+	require.NoError(t, g.Initialize(context.Background()))
+
+	ctx, cancel := context.WithCancel(context.Background())
+	connected := make(chan error, 1)
+	go func() { connected <- g.Connect(ctx) }()
+	var conn net.Conn
+	select {
+	case conn = <-accepted:
+	case err := <-connected:
+		t.Fatalf("the connect attempt returned before it reached the listener: %v", err)
+	case <-time.After(10 * time.Second):
+		t.Fatal("the connect attempt never reached the listener")
+	}
+	// Release the attempt, and wait for it, however the test ends.
+	t.Cleanup(func() {
+		cancel()
+		_ = conn.Close()
+		_ = ln.Close()
+		<-connected
+	})
+
+	type scrape struct {
+		mfs []*dto.MetricFamily
+		err error
+	}
+	gathered := make(chan scrape, 1)
+	go func() {
+		mfs, err := reg.Gather()
+		gathered <- scrape{mfs, err}
+	}()
+	select {
+	case sc := <-gathered:
+		require.NoError(t, sc.err)
+		got := gatherPools(t, prometheus.GathererFunc(func() ([]*dto.MetricFamily, error) { return sc.mfs, nil }))
+		assert.Equal(t, map[string]poolSample{poolLabelPrimary: {typ: dto.MetricType_GAUGE, value: 3}},
+			got["max_open_connections"], "the primary pool is reported and the unconnected guest is not")
+	case <-time.After(2 * time.Second):
+		t.Fatal("the scrape waited on a guest connection attempt")
+	}
 }
 
 // A microservice with no registry, or no microservice at all, registers nothing and does

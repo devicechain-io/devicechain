@@ -189,3 +189,26 @@ func TestUnplacedExternalPublishIsRefusedWithoutFail(t *testing.T) {
 	assert.Equal(t, int32(1), r.backpressured.Load())
 	require.Zero(t, r.failed.Load())
 }
+
+// A drop whose failed-decode evidence could not be recorded is not a terminal drop: the message
+// is settled with that error, exactly once, and nothing is published.
+func TestADropWithUnrecordedEvidenceSettlesWithItsError(t *testing.T) {
+	refused := errors.New("failed-decode unavailable")
+	build := func(string, string, *model.UnresolvedEvent, interface{}, string) (context.Context, messaging.Message, bool) {
+		return WithBuildRefusal(refused), messaging.Message{}, false
+	}
+	p, err := NewAsyncEventPublisher("ext", build, (&publishRecorder{}).hooks())
+	require.NoError(t, err)
+	w := &fakeAsyncWriter{}
+	p.SetWriter(w)
+
+	require.ErrorIs(t, publishOne(p), refused)
+	assert.Equal(t, 0, w.submitted)
+}
+
+func TestBuildRefusal(t *testing.T) {
+	require.NoError(t, BuildRefusal(nil))
+	require.NoError(t, BuildRefusal(context.Background()))
+	e := errors.New("x")
+	require.ErrorIs(t, BuildRefusal(WithBuildRefusal(e)), e)
+}

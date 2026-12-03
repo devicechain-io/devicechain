@@ -13,6 +13,7 @@ import (
 
 	"github.com/devicechain-io/dc-microservice/auth"
 	"github.com/devicechain-io/dcctl/bootstrap"
+	"github.com/devicechain-io/dcctl/internal/installchoice"
 	"github.com/devicechain-io/dcctl/internal/installflow"
 	"github.com/devicechain-io/dcctl/internal/installplain"
 	"github.com/devicechain-io/dcctl/internal/installtui"
@@ -51,9 +52,10 @@ func personAtTheTerminal() bool { return true }
 // runBootstrapEngine runs a bootstrap through the presenter --ui selects, with
 // install's own selection (selectInstallPresenter): --ui=plain, and --ui=tui or auto off
 // an interactive terminal, under CI or TERM=dumb, or with --dry-run, run the plain
-// presenter on the process's own streams, byte for byte as dcctl always has, with the
-// escrow passphrase read from the terminal when no file or environment variable supplies
-// it, and the generated superuser seed shown once, where the access report showed it.
+// presenter on the process's own streams. An explicit TUI request adds one line to
+// stderr explaining the fallback. The plain presenter still reads the escrow passphrase
+// from the terminal when no file or environment variable supplies it and shows the
+// generated superuser seed once in the access report.
 //
 // The terminal UI shows no logo for a bootstrap: it opens on the instance screens, or
 // with --yes or --dev on the progress screen alone.
@@ -68,6 +70,7 @@ func runBootstrapEngine(ctx context.Context, ui terminal.UI, e *bootstrap.Bootst
 	caps, tui := selectInstallPresenter(installUIRequest{UI: ui, Yes: e.AssumeYes, Dev: bootstrapDev,
 		DryRun: e.DryRun, NoSplash: true}, probeInstallTerminal)
 	if !tui {
+		reportTerminalUIFallback(ui, caps.TUIUnavailableReason)
 		return installplain.Presenter{Stdout: os.Stdout, Stderr: os.Stderr, Stdin: os.Stdin}.Run(ctx, e, req, preflight)
 	}
 	caps.Splash, caps.Animate = terminal.NoArt, false
@@ -110,10 +113,13 @@ func carriedBootstrapFlags(fs *pflag.FlagSet) carriedFlags {
 		if !f.Changed || bootstrapScreenFlags[f.Name] {
 			return
 		}
-		words := flagWords(f)
-		c.run = append(c.run, words...)
+		c.run = append(c.run, flagWords(f)...)
 		if f.Name != "escrow-passphrase-file" {
-			c.command = append(c.command, words...)
+			// 🔴 THE COMMAND IS SHOWN, THE RUN IS NOT. A URL-valued flag (--registry,
+			// --restore-tsdb-from, --object-store-s3-endpoint) is shown in the review's
+			// command, and in the one printed after the run, with its credentials masked,
+			// the way install shows it; the run above keeps the value as given.
+			c.command = append(c.command, shownFlagWords(f)...)
 		}
 		c.names = append(c.names, "--"+f.Name)
 	})
@@ -124,12 +130,26 @@ func carriedBootstrapFlags(fs *pflag.FlagSet) carriedFlags {
 // value AND the same presence: one word per value of a repeatable flag, and an explicitly
 // empty one as "--name=", which is given, unlike an omitted flag.
 func flagWords(f *pflag.Flag) []string {
+	return flagWordsAs(f, func(v string) string { return v })
+}
+
+// shownFlagWords are flagWords as a screen or a printed command may show them: each
+// value through installchoice.ShownValue, install's own display rule, so that a URL's
+// userinfo, query and fragment are masked and a value with no credential is unchanged.
+func shownFlagWords(f *pflag.Flag) []string {
+	return flagWordsAs(f, func(v string) string { return installchoice.ShownValue(f.Name, v) })
+}
+
+// flagWordsAs is flagWords with each value, before it is quoted for its flag, as show
+// gives it.
+func flagWordsAs(f *pflag.Flag, show func(string) string) []string {
 	sv, ok := f.Value.(pflag.SliceValue)
 	if !ok {
-		return []string{"--" + f.Name + "=" + f.Value.String()}
+		return []string{"--" + f.Name + "=" + show(f.Value.String())}
 	}
 	var words []string
 	for _, item := range sv.GetSlice() {
+		item = show(item)
 		if f.Value.Type() == "stringSlice" {
 			item = csvField(item)
 		}
@@ -379,7 +399,7 @@ func passphraseHow(esc installtui.EscrowChoice, twice bool) string {
 }
 
 func init() {
-	bootstrapCmd.Flags().StringVar(&bootstrapUI, "ui", string(terminal.Plain), uiUsage("bootstrap"))
+	bootstrapCmd.Flags().StringVar(&bootstrapUI, "ui", string(defaultInstallUI), uiUsage("bootstrap"))
 }
 
 // givenScreenFlags are the flags the instance screens choose that the command line gave,

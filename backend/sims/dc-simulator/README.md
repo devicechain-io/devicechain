@@ -310,6 +310,46 @@ driving together for `--min-overlap` of the mean hold, since a summed rate is on
 window), and, with `--expect`, no harness failed to write a report (`harness-count`). Exit `3` if any
 harness lost PUBACKed events.
 
+### Soak and spike endurance (`dc-loadtest-soak`)
+
+`dc-loadtest` holds one steady rate. `dc-loadtest-soak` drives a fixed schedule of four phases in
+one run (a quiet **baseline**, a long **sustained** working rate, a short **spike** well above it,
+and a **recovery** back down) with the live safety monitor subscribed throughout. When recovery
+ends it reconciles every accepted event of the whole run by identity, as `dc-loadtest` does, and
+waits for the live device state to reach each device's last accepted event.
+
+```bash
+# the default: 1m at half rate, 10m at the base rate, 1m at three times it, 3m to recover
+./dc-loadtest-soak --handshake ./hs.json --devices 200 --emit-interval 1s --report soak.json
+
+# a short run, base rate 100 ev/s
+./dc-loadtest-soak --handshake ./hs.json --devices 100 --emit-interval 1s \
+    --phases "baseline=30s@0.5,sustained=3m@1,spike=30s@4,recovery=1m@1" --min-accepted 5000
+```
+
+`--phases` takes the four phases in that order, each `name=duration@multiplier`; a phase ticks
+every `--emit-interval / multiplier`, and the spike's multiplier must be above every other phase's.
+Ticks fall at fixed offsets from the start of the drive, so a schedule runs the same way every time.
+A tick that cannot start before the next one is due is counted as missed, not made up later in a
+burst. Size `--concurrency` for the spike. The report records each phase's scheduled and actual
+boundaries, its planned and driven ticks, and its target and achieved rates.
+
+| Invariant | Holds when |
+|-----------|-----------|
+| `soak-schedule-complete` | every phase ran to its end, in order, and every planned tick was driven or counted as missed |
+| `soak-load-floor` | every phase accepted at least `--load-floor` (0.95) of its planned events |
+| `soak-spike-applied` | the spike was accepted at a higher rate than the sustained phase |
+| `soak-ledger-continuity` | the phases' accepted events add up to the run's total and to the identity ledger's |
+| `soak-safety-continuous` | the monitor recorded no violation and saw events in every phase |
+| `load-applied`, `clean-drive`, `ingest-completeness`, `ingest-identity`, `state-caught-up` | as for `dc-loadtest`, over the whole run, checked after recovery |
+
+A run below its load floor fails. A report that does not include every row above fails too: a
+reconciliation that did not run cannot pass. `--state-timeout` must be positive. The identity
+reconciliation keeps one entry per accepted event for the whole run, so a schedule that plans more
+than 50M events is refused before it starts. The monitor holds one socket for the whole run, so a
+schedule longer than the access-token lifetime is refused as well. This run does not restart or
+kill anything: it is not a failover test.
+
 ### Location events
 
 `fleetpulse` is the scenario that reports position: a small fleet driving a closed

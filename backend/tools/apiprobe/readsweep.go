@@ -552,6 +552,9 @@ var sweepTokenArgs = map[string]string{
 	// The seeded bulk change's lines: its one line, frozen at create, which the change's own
 	// read-back does not select.
 	"device-management.bulkChangeLines.token": "bulk-change",
+	// The seeded fleet target snapshot's devices: its one member, frozen at create, which the
+	// snapshot's own read-back does not select.
+	"device-management.fleetTargetSnapshotMembers.token": "fleet-target-snapshot",
 }
 
 // sweepExemptions names the served doors this sweep will NOT call, and why.
@@ -703,6 +706,9 @@ var sweepExemptions = map[string]string{
 	"device-management.agentProposal": "addressed by a server-generated proposal token, and only an AI " +
 		"agent's token can create a proposal, so the sweep holds no token it can defend; the ledger is swept " +
 		"through agentProposals",
+	"device-management.controlAdmission": "takes the device tokens, a point key and an effect's origin class inside " +
+		"its input, while the planner supplies seeded tokens only to top-level arguments and invents no string; it " +
+		"stores nothing of its own, and the claims it judges are swept through controlClaims",
 	"device-management.automationReview": "addressed by a server-generated review token from a completed " +
 		"recorded-input comparison; the probe seeds neither replay inputs nor review evidence, so it has no token to supply",
 	"device-management.automationReviews": "requires a profile token inside its criteria, while the planner " +
@@ -710,6 +716,7 @@ var sweepExemptions = map[string]string{
 	"user-management.principalStanding": "answers only device-management's own SERVICE token, which asks it under a " +
 		"profile lock when a protected profile publishes; every other caller, the tenant administrator this probe runs " +
 		"as included, is refused by design. It holds no row of its own: it reads the memberships members already sweeps",
+	"automation.previewIntent":                      "takes an intent DOCUMENT rather than a stored token, and answers what device-management says about that document's target at the moment it is asked; it holds no row of its own and writes none. The rows it reads are swept through intent, intents and intentVersions",
 	"device-management.configurationKeyStateDigest": "answers only a SERVICE token whose subject is the automation service (the intent observation seam); the tenant administrator this probe runs as is refused by design. It holds no row of its own: it reads devices, attributes, profile versions and group versions, which the sweep reads through their own doors",
 	"device-management.configurationKeyState":       "answers only a SERVICE token whose subject is the automation service (the intent observation seam); the tenant administrator this probe runs as is refused by design. It holds no row of its own: it pages the rows configurationKeyStateDigest summarizes",
 	"device-management.groupTargetsIntersect":       "answers only a SERVICE token whose subject is the automation service (the intent observation seam); the tenant administrator this probe runs as is refused by design. It holds no row of its own: it reads the devices and group versions the sweep reads through their own doors",

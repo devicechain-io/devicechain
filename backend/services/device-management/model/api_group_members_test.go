@@ -9,7 +9,6 @@ import (
 	"testing"
 
 	"github.com/devicechain-io/dc-device-management/internal/selector"
-	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/entity"
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/devicechain-io/dc-microservice/rdb/sqlitetest"
@@ -39,7 +38,7 @@ func newGroupMemberTestApi(t *testing.T) (*Api, context.Context) {
 		t.Fatal(err)
 	}
 	api := NewApi(&rdb.RdbManager{Database: db})
-	ctx := core.WithTenant(context.Background(), "acme")
+	ctx := attributeTestTenant("acme")
 	if _, err := api.CreateDeviceType(ctx, &DeviceTypeCreateRequest{Token: "sensor"}); err != nil {
 		t.Fatalf("seed type: %v", err)
 	}

@@ -153,6 +153,13 @@ func (d *deviceChecker) check(ev measurementEvent) []Violation {
 	return vs
 }
 
+// MaxRetainedViolations bounds how many violations a monitor keeps verbatim. A monitor held
+// open across a long soak against a platform that reorders every event would otherwise grow
+// one entry per event for the whole run; past the bound a violation is still COUNTED
+// (Report.ViolationsDropped), so it still fails the run, but it is not stored. The first
+// violations are the ones that name the breach; the thousandth adds nothing to a report.
+const MaxRetainedViolations = 256
+
 // Monitor watches a bounded cohort of probe devices for safety violations while
 // load is applied. It is safe for concurrent use. Watch must complete before Stop
 // (the only supported ordering: subscribe the cohort, apply load, then Stop).
@@ -161,9 +168,11 @@ type Monitor struct {
 
 	mu         sync.Mutex
 	violations []Violation
-	observed   int
-	byDevice   map[string]int // observed events per cohort token
-	watched    []string       // the cohort, in subscribe order
+	// dropped counts violations past MaxRetainedViolations, which are counted but not kept.
+	dropped  int
+	observed int
+	byDevice map[string]int // observed events per cohort token
+	watched  []string       // the cohort, in subscribe order
 
 	wg sync.WaitGroup
 }
@@ -246,15 +255,35 @@ func (m *Monitor) recordEvent(token string, vs []Violation) {
 	m.mu.Lock()
 	m.observed++
 	m.byDevice[token]++
-	m.violations = append(m.violations, vs...)
+	for _, v := range vs {
+		m.keepLocked(v)
+	}
 	m.mu.Unlock()
+}
+
+// keepLocked files one violation, keeping it verbatim while under MaxRetainedViolations and
+// only counting it past that. m.mu must be held.
+func (m *Monitor) keepLocked(v Violation) {
+	if len(m.violations) < MaxRetainedViolations {
+		m.violations = append(m.violations, v)
+		return
+	}
+	m.dropped++
+}
+
+// Counts returns the running totals without copying the report: events observed so far, and
+// violations recorded so far (kept and dropped). A soak reads it at every phase boundary.
+func (m *Monitor) Counts() (observed, violations int) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.observed, len(m.violations) + m.dropped
 }
 
 // record appends a violation not tied to a counted observation (a lost view, a
 // blind device, or an unparseable payload).
 func (m *Monitor) record(v Violation) {
 	m.mu.Lock()
-	m.violations = append(m.violations, v)
+	m.keepLocked(v)
 	m.mu.Unlock()
 }
 
@@ -265,7 +294,7 @@ func (m *Monitor) finalize() {
 	defer m.mu.Unlock()
 	for _, tok := range m.watched {
 		if m.byDevice[tok] == 0 {
-			m.violations = append(m.violations, Violation{Kind: ViolBlindDevice, DeviceToken: tok,
+			m.keepLocked(Violation{Kind: ViolBlindDevice, DeviceToken: tok,
 				Detail: "delivered zero events over the whole run — the monitor was blind to this cohort device"})
 		}
 	}
@@ -287,6 +316,9 @@ type Report struct {
 	Observed   int            `json:"observed"`
 	ByDevice   map[string]int `json:"observedByDevice"`
 	Violations []Violation    `json:"violations"`
+	// ViolationsDropped counts violations recorded past MaxRetainedViolations: counted, so
+	// they fail the run, but not kept.
+	ViolationsDropped int `json:"violationsDropped,omitempty"`
 }
 
 // Report snapshots the current state; call after Stop for a settled result
@@ -299,10 +331,11 @@ func (m *Monitor) Report() Report {
 		byDevice[k] = v
 	}
 	return Report{
-		Cohort:     len(m.watched),
-		Observed:   m.observed,
-		ByDevice:   byDevice,
-		Violations: append([]Violation(nil), m.violations...),
+		Cohort:            len(m.watched),
+		Observed:          m.observed,
+		ByDevice:          byDevice,
+		Violations:        append([]Violation(nil), m.violations...),
+		ViolationsDropped: m.dropped,
 	}
 }
 
@@ -311,5 +344,5 @@ func (m *Monitor) Report() Report {
 // violation was recorded — where a blind cohort device and a lost view are both
 // violations, so per-device coverage is enforced, not just the aggregate.
 func (r Report) Passed() bool {
-	return r.Observed > 0 && len(r.Violations) == 0
+	return r.Observed > 0 && len(r.Violations) == 0 && r.ViolationsDropped == 0
 }

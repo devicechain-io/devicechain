@@ -62,6 +62,7 @@ func newIntentCommand() *cobra.Command {
 		parent.AddCommand(c)
 	}
 	addIntentWriteCommands(parent)
+	parent.AddCommand(newIntentPreviewCommand())
 	return parent
 }
 
@@ -192,3 +193,41 @@ func runIntentRead(cmd *cobra.Command, args []string) error {
 }
 
 func init() { rootCmd.AddCommand(newIntentCommand()) }
+
+func newIntentPreviewCommand() *cobra.Command {
+	c := &cobra.Command{Use: "preview", Args: cobra.NoArgs, SilenceUsage: true, RunE: runIntentPreview,
+		Short: "Preview. Show what an intent file's target holds and whether it is eligible to publish"}
+	c.Long = c.Short + ". Reads the intent file strictly and asks the server what its target holds now: the member count, the members by the value type their profile declares for the key (a 'not declared' row for the rest) and how many hold a value. Nothing is stored. Requires intent:write and device:read; scoped members, agents and service tokens are refused.\n\nThe verdict is eligibility to publish, not a promise: it covers the target, the declarations and overlap with other intents, while publishing also checks the observed-devices quota and may still refuse. The answer is a snapshot. A count shown as unknown means the target was not observed; it is never zero. Counts are from the desired record, not from device reports. One preview runs per tenant at a time; a second is refused CONFLICT and may be retried. Use -o table or -o json."
+	c.Flags().StringP("file", "f", "", "Preview. Intent file, YAML or JSON (required)")
+	_ = c.MarkFlagRequired("file")
+	c.Flags().String("token", "", "Preview. Token of the intent the file is a draft of, so its own published version is not counted as an overlap")
+	c.Flags().StringP("output", "o", "table", "Preview. Output format: table or json")
+	return c
+}
+
+func runIntentPreview(cmd *cobra.Command, _ []string) error {
+	format, _ := cmd.Flags().GetString("output")
+	if format != "table" && format != "json" {
+		return fmt.Errorf("unknown output format %q: expected table or json", format)
+	}
+	path, _ := cmd.Flags().GetString("file")
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return err
+	}
+	file, err := intent.DecodeFile(raw)
+	if err != nil {
+		return fmt.Errorf("%s: %w", path, err)
+	}
+	token, _ := cmd.Flags().GetString("token")
+	client, endpoint, err := intentSession(cmd)
+	if err != nil {
+		return err
+	}
+	api := &intent.API{Client: client, Endpoint: endpoint}
+	value, err := api.Preview(cmd.Context(), file, token)
+	if err != nil {
+		return err
+	}
+	return intent.Print(cmd.OutOrStdout(), value, format)
+}

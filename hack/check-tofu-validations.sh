@@ -130,7 +130,9 @@ fi
 # inconsistent lock -- a wall of FAILs naming the wrong cause. -upgrade moves the lock
 # onto the pins, exactly as dcctl does on every run.
 for _root in "${tofu_roots[@]}"; do
-  (cd "$_root" && "$TF" init -upgrade -backend=false >/dev/null)
+  # init downloads providers from the registry: a registry timeout is an outage, not a
+  # finding, so it gets the bounded retries CI's other tofu inits have.
+  (cd "$_root" && "$repo_root/hack/ci-retry.sh" "$TF" init -upgrade -backend=false >/dev/null)
 done
 
 failures=0

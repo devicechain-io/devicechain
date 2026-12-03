@@ -4,6 +4,7 @@
 package otafleet_test
 
 import (
+	"bytes"
 	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
@@ -14,8 +15,10 @@ import (
 	"encoding/hex"
 	"encoding/pem"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -25,6 +28,7 @@ import (
 	"github.com/devicechain-io/dc-simulator/internal/fakemqtt"
 	"github.com/devicechain-io/dc-simulator/internal/platformtest"
 	"github.com/devicechain-io/dc-simulator/otafleet"
+	"github.com/devicechain-io/dc-simulator/updater"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -293,42 +297,93 @@ func TestUnsignedImageRefusedByDefault(t *testing.T) {
 	assert.Equal(t, "1.0.0", p.version(f, "dev-0"))
 }
 
-// Each injected fault produces the state the platform should see.
+// Each injected download or verification fault produces the state the platform should see.
 func TestFailureInjectionModes(t *testing.T) {
 	sg := newSigner(t)
 	cases := []struct {
 		name   string
 		faults otafleet.Faults
-		state  ota.State
 		code   string
-		want   string // version the device runs afterwards
 	}{
-		{"bad hash", otafleet.Faults{BadHash: 1}, ota.StateFailed, "VERIFICATION_FAILED", "1.0.0"},
-		{"bad signature", otafleet.Faults{BadSignature: 1}, ota.StateFailed, ota.CodeSignatureInvalid, "1.0.0"},
-		{"interrupted download", otafleet.Faults{Interrupted: 1}, ota.StateUpdated, "", "2.0.0"},
+		{"bad hash", otafleet.Faults{BadHash: 1}, "VERIFICATION_FAILED"},
+		{"bad signature", otafleet.Faults{BadSignature: 1}, ota.CodeSignatureInvalid},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			p := newPlatform(t)
 			f := p.fleet(otafleet.Options{TrustedKeys: []string{sg.pem}, Faults: c.faults}, 1)
 			p.assign("dev-0", "att1", "2.0.0", p.img, sg.sign(t, p.img))
-			a := p.await("dev-0", c.state)
-			if c.code != "" {
-				require.NotNil(t, a.Failure)
-				assert.Equal(t, c.code, a.Failure.Code)
-				assert.Contains(t, f.Report().Stages, "FAILED")
-			} else {
-				assert.Nil(t, a.Failure)
-			}
-			assert.Equal(t, c.want, p.version(f, "dev-0"), "a device that failed must not claim the new version")
-			d, _ := f.Device("dev-0")
-			if c.code != "" {
-				assert.Equal(t, "FAILED "+c.code, d.LastReported)
-			} else {
-				assert.Equal(t, "RUNNING", d.LastReported)
-			}
+			a := p.await("dev-0", ota.StateFailed)
+			require.NotNil(t, a.Failure)
+			assert.Equal(t, c.code, a.Failure.Code)
+			assert.Contains(t, f.Report().Stages, "FAILED")
+			d, ok := f.Device("dev-0")
+			require.True(t, ok)
+			assert.Equal(t, "1.0.0", d.Version, "a device that failed must still run the original version")
+			assert.Equal(t, "FAILED "+c.code, d.LastReported)
 		})
 	}
+	// Drive the interruption synchronously. The MQTT integration test below covers the worker's retry.
+	t.Run("interrupted download", func(t *testing.T) { testInterruptedDownload(t, sg) })
+}
+
+type artifactTransport func(*http.Request) (*http.Response, error)
+
+func (f artifactTransport) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func testInterruptedDownload(t *testing.T, sg signer) {
+	t.Helper()
+	img := image()
+	digest := sha256.Sum256(img)
+	target := ota.Target{Version: "2.0.0", Digest: "sha256:" + hex.EncodeToString(digest[:]), RequiresReboot: true}
+	clock := platformtest.NewClock(time.Date(2026, 11, 5, 9, 0, 0, 0, time.UTC))
+	a, err := ota.NewAttempt("att1", "asg-att1", "firmware", target, clock.Now())
+	require.NoError(t, err)
+	p := platformtest.New(clock, testPolicy, a)
+
+	var ranges []string
+	base := artifactTransport(func(r *http.Request) (*http.Response, error) {
+		ranges = append(ranges, r.Header.Get("Range"))
+		w := httptest.NewRecorder()
+		http.ServeContent(w, r, "image", time.Time{}, bytes.NewReader(img))
+		return w.Result(), nil
+	})
+	opts := otafleet.Options{Faults: otafleet.Faults{Interrupted: 1}}
+	client, err := updater.OpenClient(updater.ClientConfig{
+		StatePath: filepath.Join(t.TempDir(), "updater.json"), Component: "firmware", InitialVersion: "1.0.0",
+		ChunkSize: chunk, TrustedKeys: []string{sg.pem}, RequireSignature: updater.RequireSignatureOption(true),
+		Transport: platformtest.NewLink(p),
+		HTTP:      &http.Client{Transport: otafleet.FaultTransportForTest(base, opts.ModeFor("dev-0", 0))},
+		Now:       clock.Now,
+	})
+	require.NoError(t, err)
+	assignment, err := ota.EncodeUpdateAssignment(a.AttemptID, a.AssignmentID, a.Component, ota.TrustSigned, sg.sign(t, img),
+		ota.AssignmentArtifact{Version: target.Version, Digest: target.Digest, Size: int64(len(img)), RequiresReboot: target.RequiresReboot})
+	require.NoError(t, err)
+	ctx := t.Context()
+	require.NoError(t, client.HandleDesired(ctx, assignment))
+	grant, err := ota.EncodeDownloadGrant(a.AssignmentID, "http://artifact.test/image", clock.Now().Add(time.Hour))
+	require.NoError(t, err)
+	require.NoError(t, client.HandleDesired(ctx, grant))
+
+	// Drive to the cut, then inspect the device before the next drive would retry the window.
+	done, err := client.Drive(ctx, 32)
+	require.ErrorIs(t, err, io.ErrUnexpectedEOF)
+	require.False(t, done)
+	require.Equal(t, int64(chunk), client.Updater().Snapshot().BytesHave, "only the complete window should be held after the cut")
+	require.Equal(t, ota.StateDownloading, p.Attempt().State)
+	require.Equal(t, []string{"bytes=0-4095", "bytes=4096-8191"}, ranges)
+
+	done, err = client.Drive(ctx, 32)
+	require.NoError(t, err)
+	require.True(t, done)
+	assert.Equal(t, []string{
+		"bytes=4096-8191", "bytes=8192-12287", "bytes=12288-16383", "bytes=16384-20479", "bytes=20480-20602",
+	}, ranges[2:])
+	a = p.Attempt()
+	assert.Equal(t, ota.StateUpdated, a.State)
+	assert.Nil(t, a.Failure)
+	assert.Equal(t, target.Version, client.Updater().Snapshot().RunningVersion)
 }
 
 // The bad-hash fault corrupts bytes on the wire, and it is the device's own digest check that
@@ -352,9 +407,13 @@ func TestInterruptedDownloadResumesFromHeldBytes(t *testing.T) {
 	sg := newSigner(t)
 	f := p.fleet(otafleet.Options{TrustedKeys: []string{sg.pem}, Faults: otafleet.Faults{Interrupted: 1}}, 1)
 	p.assign("dev-0", "att1", "2.0.0", p.img, sg.sign(t, p.img))
-	p.await("dev-0", ota.StateUpdated)
+	a := p.await("dev-0", ota.StateUpdated)
 
-	d, _ := f.Device("dev-0")
+	assert.Nil(t, a.Failure)
+	d, ok := f.Device("dev-0")
+	require.True(t, ok)
+	assert.Equal(t, "RUNNING", d.LastReported)
+	assert.Equal(t, "2.0.0", d.Version)
 	assert.Equal(t, 1, d.Interrupted)
 	assert.Equal(t, 1, d.Resumes)
 	assert.Equal(t, int64(chunk), d.ResumedAtByte, "the cut came in the second window; the device held exactly the first")

@@ -331,6 +331,19 @@ type Command struct {
 	// previous-release pod inserted during a rolling upgrade: read it with control.Parse, which
 	// reports it unrecorded. BeforeCreate refuses an insert that does not carry a valid class.
 	OriginClass sql.NullString `gorm:"size:16"`
+
+	// ControlWouldRefuse and ControlGeneration are the CONTROL-ADMISSION EVIDENCE of the command:
+	// what device-management's control admission said it would do with this effect when the
+	// command was enqueued, and the claim generation that answer was judged at. They are RECORDED,
+	// NEVER ENFORCED: nothing in this service reads them to refuse, hold, delay or cancel anything.
+	//
+	// ControlWouldRefuse is ADMITTED, MANUAL_OVER_HOLD, or the refusal code a later release would
+	// give (CONTROL_HOLD, CONTROL_CLAIM). NULL means NO EVIDENCE and nothing else: a row that
+	// predates the columns, one a previous-release pod inserted, or an enqueue whose evidence
+	// could not be read. The empty string is never written. Both are written once, by the insert,
+	// through stampControlEvidence, and are NULL or set together.
+	ControlWouldRefuse sql.NullString `gorm:"size:32"`
+	ControlGeneration  sql.NullInt64
 }
 
 // ScopedBy admits members limited to part of the tenant (ADR-081): they read the commands

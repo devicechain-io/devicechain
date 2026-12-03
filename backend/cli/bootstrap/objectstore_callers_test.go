@@ -91,19 +91,23 @@ func callsIn(t *testing.T, file, fn string) (calls map[string]token.Pos, blanked
 }
 
 func TestHelmInstallCopiesTheObjectStoreCredentialsAndStampsTheirDigest(t *testing.T) {
-	calls, blanked := callsIn(t, "helm.go", "helmInstall")
+	// helmInstall hands everything from the first credential write to the release to applyRelease.
+	if top, _ := callsIn(t, "helm.go", "helmInstall"); top["applyRelease"] == 0 {
+		t.Fatal("helmInstall never calls applyRelease, which copies the credentials before the release")
+	}
+	calls, blanked := callsIn(t, "helm.go", "applyRelease")
 	for _, name := range []string{"syncObjectStoreCredentials", "withObjectStoreCredentialsDigest"} {
 		if _, ok := calls[name]; !ok {
-			t.Errorf("helmInstall never calls %s: the credentials are not copied, or a rotated key rolls nothing", name)
+			t.Errorf("applyRelease never calls %s: the credentials are not copied, or a rotated key rolls nothing", name)
 		}
 		if blanked[name] {
-			t.Errorf("helmInstall discards the result of %s", name)
+			t.Errorf("applyRelease discards the result of %s", name)
 		}
 	}
-	// ...before the release is installed or upgraded, because the pods read the Secret at
+	// ...before the release is installed or upgraded (submit), because the pods read the Secret at
 	// container start.
-	if calls["syncObjectStoreCredentials"] > calls["newHelmUpgrade"] && calls["newHelmUpgrade"] != 0 {
-		t.Error("the credentials are copied after the release is upgraded")
+	if calls["submit"] == 0 || calls["syncObjectStoreCredentials"] > calls["submit"] {
+		t.Error("the credentials are copied after the release is submitted")
 	}
 }
 

@@ -151,6 +151,7 @@ const sidebars: SidebarsConfig = {
         'user-guide/provisioning-and-trust-anchors',
         'user-guide/inbound-integrations',
         'user-guide/connectors',
+        'user-guide/api-explorer',
         // Organization
         'user-guide/assets-customers-areas',
         'user-guide/geofences',
@@ -208,6 +209,7 @@ const sidebars: SidebarsConfig = {
             'guides/sending-commands',
             'guides/commanding-a-fleet',
             'guides/bulk-changes',
+            'guides/control-holds',
             'guides/scheduling-a-fleet',
             'guides/maintenance-windows',
             'guides/alarm-maintenance',
@@ -308,6 +310,7 @@ const sidebars: SidebarsConfig = {
             'deployment/observability',
             'deployment/troubleshooting',
             'deployment/alert-runbook',
+            'deployment/automation-area',
             'deployment/grafana-boards',
             'deployment/metrics-reference',
             'deployment/tuning-an-instance',

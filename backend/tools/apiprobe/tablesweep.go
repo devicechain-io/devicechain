@@ -148,10 +148,11 @@ var tableSweepExemptions = map[string]string{
 	"automation.intent_plans": "written only by the reconciler's completion transaction, which the probe " +
 		"does not run (it records a plan only after an evaluation observes the intent's target through " +
 		"device-management); the table's tenant column is proved by the purge coverage gate.",
-	"automation.intent_versions": "written only by publishIntent, which the probe does not exercise: " +
-		"a publish asks device-management to observe the intent's target, and the reason is written in " +
-		"publishesNotCovered. The probe's draft intent covers intents and intent_events; the table's " +
-		"tenant column is proved by the purge coverage gate.",
+	"automation.intent_versions": "written only by publishIntent, which the seed does not exercise: " +
+		"a publish asks device-management to observe the intent's target, which a baseline may not serve, " +
+		"and the reason is written in publishesNotCovered. The upgrade drill's automation stage publishes " +
+		"at the seeded target in another tenant and counts the row it writes; the probe's draft intent " +
+		"covers intents and intent_events; the table's tenant column is proved by the purge coverage gate.",
 	"device-management.automation_review_break_glass": "written only by a break-glass rollback, " +
 		"device-type re-point or device move on a protected profile, which requires a person's sign-in " +
 		"with a second factor verified within the policy's step-up age (15 minutes by default). The " +
@@ -239,6 +240,13 @@ var tableSweepExemptions = map[string]string{
 		"is empty by construction; seeding a row would assert it rather than the path that writes it. Its " +
 		"tenant column is proved by the purge coverage gate, and the matching, settling and deadline " +
 		"paths by the lpwan package's store, feed and adapter tests.",
+	"device-management.control_claim_events": "aggregated admission evidence: counts of effects checked " +
+		"against a claim, by path, class and outcome, per hour (model_control_claims.go:198-200). The only " +
+		"writer is the admission-evidence recorder on the effect-admission path, which this release does " +
+		"not wire, and a drill that admits no effect against a claim has nothing to count. A placement " +
+		"writes control_claims and control_claim_heads, both seeded (control-hold). The slice that wires " +
+		"the recorder must delete this entry and admit an effect against the seeded hold; the stale " +
+		"bucket fails the drill if it forgets.",
 	"device-management.alarms": "alarm objects are RAISED by the REACT pipeline when a rule fires. " +
 		"Nothing fires in a drill that sends no telemetry, and creating one by hand would assert " +
 		"the row rather than the engine that produces it.",

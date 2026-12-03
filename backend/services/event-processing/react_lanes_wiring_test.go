@@ -85,13 +85,19 @@ func (r *ruleReads) callback(tx *gorm.DB) {
 // derived events name, whose reads go through reads. The fixture restores DetectRuleStore.
 func installRuleStore(t *testing.T, reads *ruleReads) {
 	t.Helper()
+	installRuleStoreWith(t, reads, rules.Action{Type: rules.ActionRaiseAlarm, RaiseAlarm: &rules.RaiseAlarmAction{AlarmKey: "overheat"}})
+}
+
+// installRuleStoreWith is installRuleStore for a rule whose one action is action.
+func installRuleStoreWith(t *testing.T, reads *ruleReads, action rules.Action) {
+	t.Helper()
 	db := sqlitetest.OpenMemory(t, &gorm.Config{Logger: logger.Discard})
 	require.NoError(t, rdb.RegisterTenantScoping(db))
 	require.NoError(t, db.AutoMigrate(&model.DetectRule{}))
 	mgr := &rdb.RdbManager{Database: db}
 	store := model.NewDetectRuleStore(mgr)
 	def, err := json.Marshal(rules.Rule{ID: lanesRuleID, Name: "r", Type: rules.TypeThreshold, Severity: rules.SeverityMajor,
-		Actions: []rules.Action{{Type: rules.ActionRaiseAlarm, RaiseAlarm: &rules.RaiseAlarmAction{AlarmKey: "overheat"}}}})
+		Actions: []rules.Action{action}})
 	require.NoError(t, err)
 	require.NoError(t, store.Upsert(core.WithTenant(context.Background(), "acme"), []model.DetectRule{{
 		RuleId: lanesRuleID, Tenant: "acme", ProfileVersionToken: "p@1", RuleToken: "r1", Definition: string(def),

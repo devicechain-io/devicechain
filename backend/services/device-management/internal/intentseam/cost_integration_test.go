@@ -22,7 +22,6 @@ import (
 
 	"github.com/devicechain-io/dc-device-management/internal/intentseam"
 	"github.com/devicechain-io/dc-device-management/model"
-	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/intent"
 	"gorm.io/gorm"
 )
@@ -59,6 +58,24 @@ import (
 type costScale struct {
 	a, b, others, sparse int
 	full                 bool
+}
+
+// costMaxMembers is the member bound of the cost gate's seams and digest statements: the
+// per-intent ceiling, or tenant A's size when that is larger. The gate's targets are fractions of
+// tenant A (the dense one half of it: 100,000 members at the design's fixture), and it measures
+// them at that size because 100,000 is the ceiling the platform is to be raised to; it launches at
+// intent.MaxDevicesPerIntent (10,000), which TestCostAcceptance measures at the shipped limits.
+// That the product refuses a larger target, never truncates it, is
+// TestATargetOverTheIntentCeilingIsRefusedNotTruncated's.
+func costMaxMembers(t *testing.T) int {
+	return max(intent.MaxDevicesPerIntent, costScaleFromEnv(t).a)
+}
+
+// costSeamApi is newSeamApi with the cost gate's member bound.
+func costSeamApi(t *testing.T) *model.Api {
+	api := newSeamApi(t)
+	intentseam.SetMaxMembers(api.IntentSeam, costMaxMembers(t))
+	return api
 }
 
 func costScaleFromEnv(t *testing.T) costScale {
@@ -115,7 +132,7 @@ func seedCost(t *testing.T) *costFixture {
 
 func buildCostFixture(t *testing.T) (*costFixture, error) {
 	sc := costScaleFromEnv(t)
-	api := newSeamApi(t)
+	api := costSeamApi(t)
 	db := api.RDB.Database
 	if err := db.Exec(`CREATE TABLE IF NOT EXISTS public.intentseam_cost_fixture (
 		scale text PRIMARY KEY, tenant_a text NOT NULL, tenant_b text NOT NULL)`).Error; err != nil {
@@ -142,7 +159,7 @@ func buildCostFixture(t *testing.T) (*costFixture, error) {
 		stamp := time.Now().UnixNano()
 		f.tenantA, f.tenantB = fmt.Sprintf("cost-a-%d", stamp), fmt.Sprintf("cost-b-%d", stamp)
 	}
-	f.a, f.b = core.WithTenant(context.Background(), f.tenantA), core.WithTenant(context.Background(), f.tenantB)
+	f.a, f.b = fixtureCtx(f.tenantA), fixtureCtx(f.tenantB)
 	if len(found) == 0 {
 		start := time.Now()
 		for _, side := range []struct {
@@ -423,7 +440,7 @@ func TestCostGateDigest(t *testing.T) {
 			if d.PresentCount != wantPresent || (fill == fillMax) != (d.OversizeCount == d.MemberCount && d.MemberCount > 0) {
 				t.Errorf("%s %s: present %d oversize %d of %d", name, fill, d.PresentCount, d.OversizeCount, d.MemberCount)
 			}
-			q, args, err := intentseam.DigestSQL(f.tenantA, fill, f.selectors[name])
+			q, args, err := intentseam.DigestSQLBounded(f.tenantA, fill, f.selectors[name], costMaxMembers(t))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -458,7 +475,7 @@ func TestCostGateDigest(t *testing.T) {
 	// The negative control: the same statement with the size test removed reads and hashes every
 	// value, and the ratio must then fail. Only the full-scale control gets a larger budget:
 	// decompressing and hashing up to 100,000 x 64 KiB exceeds the product's 20s limit.
-	q, args, err := intentseam.DigestSQL(f.tenantA, fillMax, f.selectors["dense"])
+	q, args, err := intentseam.DigestSQLBounded(f.tenantA, fillMax, f.selectors["dense"], costMaxMembers(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -493,7 +510,7 @@ func ms(d time.Duration) float64 { return float64(d.Microseconds()) / 1000 }
 // medianRun times the digest statement for one fill, as medianTimed.
 func medianRun(t *testing.T, db *gorm.DB, ctx context.Context, tenant, fill, sel string) time.Duration {
 	t.Helper()
-	q, args, err := intentseam.DigestSQL(tenant, fill, sel)
+	q, args, err := intentseam.DigestSQLBounded(tenant, fill, sel, costMaxMembers(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -671,7 +688,7 @@ func TestCostGateConcurrency(t *testing.T) {
 	}
 	f := seedCost(t)
 	rep := newCostReport(t)
-	pods := []*model.Api{newSeamApi(t), newSeamApi(t)}
+	pods := []*model.Api{costSeamApi(t), costSeamApi(t)}
 	read := func(d time.Duration) []time.Duration {
 		var out []time.Duration
 		deadline := time.Now().Add(d)

@@ -5,15 +5,19 @@ package bootstrap
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"io"
+	"net"
 	"os"
 	"os/exec"
 	"strings"
 
 	assets "github.com/devicechain-io/dc-deploy"
 	"github.com/fatih/color"
+	yaml "sigs.k8s.io/yaml/goyaml.v3"
 )
 
 // localPrefixes are name heuristics for contexts that point at a local cluster.
@@ -165,8 +169,10 @@ func createKindCluster(ctx context.Context, name string, exposeLAN bool) error {
 }
 
 // kindLoopbackListen is the listen address every host port mapping in the embedded kind
-// config carries, and kindLANListen the one --expose-lan puts in its place.
+// config carries (as it reads in the file, for messages), and kindLANListen the one --expose-lan
+// puts in its place.
 const (
+	kindListenKey      = "listenAddress"
 	kindLoopbackListen = `listenAddress: "127.0.0.1"`
 	kindLANListen      = `listenAddress: "0.0.0.0"`
 )
@@ -178,32 +184,171 @@ const (
 // 🔴 IT REFUSES A CONFIG WHOSE MAPPINGS IT CANNOT ALL ACCOUNT FOR. kind publishes a
 // mapping with no listenAddress on every interface, so a mapping added to the file
 // without one would quietly put that port on the LAN of every default install. Each
-// mapping must carry exactly the loopback line this swaps.
+// extraPortMappings entry of every node must carry listenAddress 127.0.0.1.
 func kindClusterConfig(exposeLAN bool) ([]byte, error) {
-	cfg := string(stripClusterName(assets.KindClusterConfig()))
-	mappings := strings.Count(cfg, "hostPort:")
-	if n := strings.Count(cfg, kindLoopbackListen); n != mappings {
-		return nil, fmt.Errorf("the embedded kind config publishes %d host ports but %d of them carry %s; "+
-			"every mapping must, or it is published on every interface", mappings, n, kindLoopbackListen)
-	}
-	if exposeLAN {
-		cfg = strings.ReplaceAll(cfg, kindLoopbackListen, kindLANListen)
-	}
-	return []byte(cfg), nil
+	return kindClusterConfigFrom(assets.KindClusterConfig(), exposeLAN)
 }
 
-// stripClusterName drops the top-level `name:` field from the kind config so the
-// --name flag is the single source of the cluster name.
-func stripClusterName(cfg []byte) []byte {
-	lines := strings.Split(string(cfg), "\n")
-	kept := lines[:0]
-	for _, ln := range lines {
-		if strings.HasPrefix(ln, "name:") {
-			continue
-		}
-		kept = append(kept, ln)
+// kindClusterConfigFrom is kindClusterConfig over a given raw config rather than the
+// embedded one, so the refusal can be shown a config the checked-in file never is.
+//
+// The config is PARSED, not scanned: a commented-out listenAddress or hostPort is not part
+// of what kind will read, so it can neither satisfy nor inflate the check. Comments and key
+// order survive the round trip (the YAML node tree is edited in place), so the output differs
+// from the input only by the dropped `name:` and the re-emitted layout.
+func kindClusterConfigFrom(raw []byte, exposeLAN bool) ([]byte, error) {
+	dec := yaml.NewDecoder(bytes.NewReader(raw))
+	var doc yaml.Node
+	if err := dec.Decode(&doc); err != nil {
+		return nil, fmt.Errorf("the kind config is not valid YAML: %w", err)
 	}
-	return []byte(strings.Join(kept, "\n"))
+	var extra yaml.Node
+	if err := dec.Decode(&extra); err != io.EOF {
+		return nil, fmt.Errorf("the kind config must be a single YAML document")
+	}
+	if doc.Kind != yaml.DocumentNode || len(doc.Content) != 1 || doc.Content[0].Kind != yaml.MappingNode {
+		return nil, fmt.Errorf("the kind config is not a YAML mapping")
+	}
+	root := doc.Content[0]
+
+	// The cluster name is --name's alone.
+	dropKey(root, "name")
+
+	if err := checkKindAPIServerAddress(root); err != nil {
+		return nil, err
+	}
+
+	var mappings []*yaml.Node
+	if nodes := lookupKey(root, "nodes"); nodes != nil {
+		if nodes.Kind != yaml.SequenceNode {
+			return nil, fmt.Errorf("the kind config's nodes is not a list")
+		}
+		for _, n := range nodes.Content {
+			if n.Kind != yaml.MappingNode {
+				return nil, fmt.Errorf("the kind config has a node that is not a mapping")
+			}
+			epm := lookupKey(n, "extraPortMappings")
+			if epm == nil {
+				continue
+			}
+			if epm.Kind != yaml.SequenceNode {
+				return nil, fmt.Errorf("the kind config's extraPortMappings is not a list")
+			}
+			mappings = append(mappings, epm.Content...)
+		}
+	}
+
+	loopback := 0
+	for _, m := range mappings {
+		if kindMappingListen(m) == "127.0.0.1" {
+			loopback++
+		}
+	}
+	if loopback != len(mappings) {
+		return nil, fmt.Errorf("the embedded kind config publishes %d host ports but %d of them carry %s; "+
+			"every mapping must, or it is published on every interface", len(mappings), loopback, kindLoopbackListen)
+	}
+	if exposeLAN {
+		for _, m := range mappings {
+			setKey(m, kindListenKey, "0.0.0.0")
+		}
+	}
+
+	var out bytes.Buffer
+	enc := yaml.NewEncoder(&out)
+	enc.SetIndent(2)
+	if err := enc.Encode(&doc); err != nil {
+		return nil, err
+	}
+	if err := enc.Close(); err != nil {
+		return nil, err
+	}
+	return out.Bytes(), nil
+}
+
+// checkKindAPIServerAddress refuses a networking.apiServerAddress that is not loopback. kind
+// publishes the API server on loopback unless told otherwise, and --expose-lan is about the
+// host ports, not the control plane.
+func checkKindAPIServerAddress(root *yaml.Node) error {
+	networking := lookupKey(root, "networking")
+	if networking == nil {
+		return nil
+	}
+	if networking.Kind != yaml.MappingNode {
+		return fmt.Errorf("the kind config's networking is not a mapping")
+	}
+	addr := lookupKey(networking, "apiServerAddress")
+	if addr == nil {
+		return nil
+	}
+	if addr.Kind != yaml.ScalarNode {
+		return fmt.Errorf("the kind config's networking.apiServerAddress is not a plain value")
+	}
+	if addr.Value == "" {
+		return nil // kind's default, loopback
+	}
+	if ip := net.ParseIP(addr.Value); ip == nil || !ip.IsLoopback() {
+		return fmt.Errorf("the kind config sets networking.apiServerAddress to %q; the cluster API must stay on loopback", addr.Value)
+	}
+	return nil
+}
+
+// kindMappingListen is the listenAddress a port mapping carries, "" when it has none, has it
+// more than once, or has it as anything but a plain string; every one of those is "not
+// provably loopback".
+func kindMappingListen(m *yaml.Node) string {
+	if m.Kind != yaml.MappingNode {
+		return ""
+	}
+	// a YAML merge key could supply listenAddress from elsewhere; refuse rather than resolve it
+	for i := 0; i+1 < len(m.Content); i += 2 {
+		if m.Content[i].Value == "<<" {
+			return ""
+		}
+	}
+	var found *yaml.Node
+	for i := 0; i+1 < len(m.Content); i += 2 {
+		if m.Content[i].Value == kindListenKey {
+			if found != nil {
+				return ""
+			}
+			found = m.Content[i+1]
+		}
+	}
+	if found == nil || found.Kind != yaml.ScalarNode || found.Tag != "!!str" {
+		return ""
+	}
+	return found.Value
+}
+
+// lookupKey is the value node under key in a mapping node, nil when absent.
+func lookupKey(m *yaml.Node, key string) *yaml.Node {
+	for i := 0; i+1 < len(m.Content); i += 2 {
+		if m.Content[i].Value == key {
+			return m.Content[i+1]
+		}
+	}
+	return nil
+}
+
+// dropKey removes key from a mapping node.
+func dropKey(m *yaml.Node, key string) {
+	for i := 0; i+1 < len(m.Content); i += 2 {
+		if m.Content[i].Value == key {
+			m.Content = append(m.Content[:i], m.Content[i+2:]...)
+			return
+		}
+	}
+}
+
+// setKey sets an existing string key of a mapping node to value, double-quoted.
+func setKey(m *yaml.Node, key, value string) {
+	for i := 0; i+1 < len(m.Content); i += 2 {
+		if m.Content[i].Value == key {
+			m.Content[i+1] = &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: value, Style: yaml.DoubleQuotedStyle}
+			return
+		}
+	}
 }
 
 // Confirm asks the user a yes/no question on stdin, defaulting to no. Exported for the

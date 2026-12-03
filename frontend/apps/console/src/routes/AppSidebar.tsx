@@ -6,7 +6,9 @@ import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import {
   AlertTriangle,
+  Braces,
   FileWarning,
+  History,
   BellRing,
   Megaphone,
   Boxes,
@@ -121,6 +123,9 @@ export const NAV: NavNode[] = [
       { labelKey: 'dashboards', href: '/dashboards', icon: LayoutDashboard, requires: 'dashboard:read', scoped: true },
       { labelKey: 'approvals', href: '/approvals', icon: ShieldCheck, requires: 'agent:admin' },
       { labelKey: 'alarms', href: '/alarms', icon: AlertTriangle, requires: 'alarm:read', scoped: true },
+      // Stored events, searchable by time, type, device and what they were recorded against. The
+      // event reads admit a customer-scoped member and return only their customers' events.
+      { labelKey: 'eventHistory', href: '/events', icon: History, requires: 'event:read', scoped: true },
       // Events the platform refused (unknown device, bad credential...), for the members who manage devices
       // and so can act on one (device:write). A whole-tenant view with no
       // customer to scope it to, so it is not offered to a customer-scoped member.
@@ -190,6 +195,10 @@ export const NAV: NavNode[] = [
       // Authenticated senders of device data over HTTP (a LoRaWAN network server, a webhook).
       { labelKey: 'integrations', href: '/integrations', icon: PlugZap, requires: 'device:read' },
       { labelKey: 'connectors', href: '/connectors', icon: Webhook, requires: 'connector:read' },
+      // GraphQL against any area, with the caller's own sign-in. Each area authorizes every
+      // document it is sent, so the explorer grants nothing; it is offered with the read-only
+      // baseline (device:read) rather than to a member who could read nothing through it.
+      { labelKey: 'apiExplorer', href: '/explorer', icon: Braces, requires: 'device:read' },
     ],
   },
   {

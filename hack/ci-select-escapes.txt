@@ -54,6 +54,7 @@ backend/cli/dcdir/dcdir_test.go
 backend/cli/failedevents/documents_test.go
 backend/cli/failedevents/failedevents_test.go
 backend/cli/intent/client_test.go
+backend/cli/intent/preview_test.go
 backend/cli/intent/read_test.go
 backend/cli/intent/write_test.go
 backend/cli/internal/apitest/capabilities.go
@@ -122,9 +123,11 @@ backend/k8s/functionalarea/release_contract_test.go
 backend/k8s/functionalarea/release_images_contract_test.go
 backend/services/ai-inference/inference/documents_test.go
 backend/services/automation/graphql/limits_test.go
+backend/services/automation/model/evaluate_test.go
 backend/services/automation/seamclient/documents_test.go
 backend/services/command-delivery/console_submission_contract_test.go
 backend/services/command-delivery/dashboard_series_test.go
+backend/services/command-delivery/model/ao4_coverage_test.go
 backend/services/command-delivery/model/authored_sim_command_wire_test.go
 backend/services/command-delivery/processor/contract_test.go
 backend/services/command-delivery/verify/proposal_target_test.go
@@ -229,6 +232,7 @@ backend/tools/docsgql/sdlcompat/sdlcompat_test.go
 backend/tools/docsgql/sdldesc/fleet_operation_test.go
 backend/tools/docsgql/sdldesc/sdldesc_test.go
 backend/tools/playground/playground_test.go
+backend/tools/promqlguard/dashboard_leases_test.go
 backend/tools/rdbguard/rawsql_test.go
 backend/tools/redlines/deps.go
 backend/tools/redlines/deps_test.go

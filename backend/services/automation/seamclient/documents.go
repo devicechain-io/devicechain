@@ -7,7 +7,7 @@ package seamclient
 // client sends nothing else: query takes a Document, never a string, and every Document is in
 // Documents, which the registry test validates against the schema device-management serves.
 type Document struct {
-	// Op is the metric label for calls that send it (OpDigest, OpIntersect).
+	// Op is the metric label for calls that send it (one of Ops).
 	Op string
 	// Field is the one top-level Query field it selects; its answer is data[Field].
 	Field string
@@ -38,16 +38,71 @@ const (
     code
     reason
     intersects
+    overlapCount
+    overlapCountCapped
+  }
+}`
+
+	legacyIntersectQuery = `query IntentSeamIntersectLegacy($a: IntentSeamTargetInput!, $b: IntentSeamTargetInput!) {
+  groupTargetsIntersect(a: $a, b: $b) {
+    rejected
+    code
+    reason
+    intersects
+  }
+}`
+
+	// The page selects no reason: a rejection is read by its code alone, so the words
+	// device-management gives for it never arrive and cannot be kept.
+	pageQuery = `query IntentSeamPage($target: IntentSeamTargetInput!, $key: String!, $afterId: String, $limit: Int!) {
+  configurationKeyState(target: $target, key: $key, afterId: $afterId, limit: $limit) {
+    rejected
+    code
+    resolvedVersion
+    rows { deviceId token declaredValueType present valueType valueDigest }
+    nextCursor
+  }
+}`
+
+	// The preview selects the refusals as counts by code, never the refused tokens.
+	previewQuery = `query IntentSeamPreview($kind: String!, $configSet: BulkChangeConfigSetInput!, $deviceTokens: [String!]!) {
+  previewIntentBulkChange(kind: $kind, configSet: $configSet, deviceTokens: $deviceTokens) {
+    admittedCount
+    refusedCount
+    refusalCounts { code count }
+    requestDigest
+    planDigest
+    contractDigest
+  }
+}`
+
+	standingQuery = `query IntentSeamStanding($principal: String!) {
+  bulkChangeGranteeStanding(principal: $principal) {
+    qualifies
+  }
+}`
+
+	readinessQuery = `query IntentSeamReadiness {
+  intentBulkChangeReadiness {
+    ready
   }
 }`
 )
 
 var (
-	digestDocument    = Document{Op: OpDigest, Field: "configurationKeyStateDigest", Text: digestQuery}
-	intersectDocument = Document{Op: OpIntersect, Field: "groupTargetsIntersect", Text: intersectQuery}
+	digestDocument          = Document{Op: OpDigest, Field: "configurationKeyStateDigest", Text: digestQuery}
+	intersectDocument       = Document{Op: OpIntersect, Field: "groupTargetsIntersect", Text: intersectQuery}
+	legacyIntersectDocument = Document{Op: OpIntersect, Field: "groupTargetsIntersect", Text: legacyIntersectQuery}
+	pageDocument            = Document{Op: OpPage, Field: "configurationKeyState", Text: pageQuery}
+	previewDocument         = Document{Op: OpPreview, Field: "previewIntentBulkChange", Text: previewQuery}
+	standingDocument        = Document{Op: OpStanding, Field: "bulkChangeGranteeStanding", Text: standingQuery}
+	readinessDocument       = Document{Op: OpReadiness, Field: "intentBulkChangeReadiness", Text: readinessQuery}
 )
 
-// Documents is the registry: every document the client sends. The other four seam queries
-// (configurationKeyState, previewIntentBulkChange, bulkChangeGranteeStanding,
-// intentBulkChangeReadiness) join it with the slice that first calls them.
-func Documents() []Document { return []Document{digestDocument, intersectDocument} }
+// Documents is the registry: every document the client sends, one per seam query
+// device-management serves, plus the legacy intersection document (the same query without the
+// overlap size) that Intersect falls back to when an older device-management does not serve the
+// size fields. There is no eighth.
+func Documents() []Document {
+	return []Document{digestDocument, intersectDocument, legacyIntersectDocument, pageDocument, previewDocument, standingDocument, readinessDocument}
+}

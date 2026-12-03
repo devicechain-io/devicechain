@@ -30,3 +30,21 @@ skipped_precreated_test{reason="unnamed"} 0
 skipped_precreated_test{reason="untyped"} 0
 `)))
 }
+
+// Every drop reason is exported at zero from start, so the first drop for a reason after a
+// restart is an increase. Written out literally, not read from host.DropReasons.
+func TestEveryDropReasonIsPrecreated(t *testing.T) {
+	v := dropsPrecreated(prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: "drops_precreated_test", Help: "h"}, []string{"reason"}))
+
+	require.NoError(t, testutil.CollectAndCompare(v, strings.NewReader(`
+# HELP drops_precreated_test h
+# TYPE drops_precreated_test counter
+drops_precreated_test{reason="backpressure"} 0
+drops_precreated_test{reason="no_publisher"} 0
+drops_precreated_test{reason="queue_full"} 0
+drops_precreated_test{reason="retry_exhausted"} 0
+drops_precreated_test{reason="shutdown"} 0
+drops_precreated_test{reason="unplaced"} 0
+`)))
+}

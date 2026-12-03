@@ -90,6 +90,14 @@ func (api *Api) executeCommandProposalAttempt(ctx context.Context, a actiongate.
 	if target.ScheduleRefusal != nil {
 		return api.endProposal(ctx, p.Token, actiongate.StateRefused, a.Principal, nil, []string{targetRefusal(target)}, time.Now().UTC())
 	}
+	// Control-admission evidence, asked after the target checks above and BEFORE the transaction
+	// below takes the proposal's row lock: a network call never runs inside it. The effect is the
+	// agent's proposal, so it is asked about as OPTIMIZATION and as the proposer, never as the
+	// approver whose token this request carries. It returns no error and decides nothing. The
+	// enqueue validator does not run on this path, so the question is always asked.
+	const proposalClass = control.ClassOptimization
+	evidence := api.controlEvidenceFor(ctx, evidencePathProposal, []string{f.Intent.DeviceToken}, f.Intent.Command,
+		ControlEffect{Class: proposalClass, Kind: control.KindDirect, Writer: principalWriter(p.ProposerSub)}, false)
 	attrCtx := rdb.WithAgentAttribution(ctx, rdb.AgentAttribution{ClientID: p.ProposerClient, OnBehalfOf: p.ProposerSub, Proposal: p.Token})
 	tenant, err := requireProposalTenant(ctx)
 	if err != nil {
@@ -151,7 +159,8 @@ func (api *Api) executeCommandProposalAttempt(ctx context.Context, a actiongate.
 		}
 		created = &Command{TokenReference: rdb.TokenReference{Token: p.EffectToken}, DeviceToken: f.Intent.DeviceToken, Name: f.Intent.Command, DeviceIncarnation: nullableIncarnation(incarnation), ScopeAnchors: rdb.Anchors(target.Anchors), Status: CommandQueued.String(), QueuedTime: api.agentNow(), ExpiresAt: sql.NullTime{Time: cutoff, Valid: true}, CauseKind: sql.NullString{String: CauseKindProposal, Valid: true}, ProposalToken: sql.NullString{String: p.Token, Valid: true},
 			// OPTIMIZATION, never derived from the approver: the effect is the agent's proposal.
-			OriginClass: originClassOf(control.ClassOptimization)}
+			OriginClass: originClassOf(proposalClass)}
+		stampControlEvidence(created, evidence)
 		if f.Intent.PayloadPresent {
 			payload := datatypes.JSON(append([]byte(nil), f.Intent.Payload...))
 			created.Payload = &payload

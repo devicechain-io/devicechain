@@ -72,6 +72,9 @@ func (m *DetectMetrics) ForGroup(group, count int) *DetectMetrics {
 	// fall_floors is newer than grouping and has no group-zero reading to keep: its one gauge is the
 	// instance-wide total across every group, which is what it is documented as.
 	s.bindTotal(func(w *DetectMetrics) *prometheus.Gauge { return &w.fallFloors })
+	// Likewise newer than grouping. A tenant's keyed state lives in one group, so the groups' counts
+	// add up to the instance's.
+	s.bindTotal(func(w *DetectMetrics) *prometheus.Gauge { return &w.tenantsOverKeyedStateBudget })
 	s.bind("rules_active", "sum", false, func(w *DetectMetrics) *prometheus.Gauge { return &w.rulesActive })
 	s.bind("tenants_over_rule_budget", "sum", false, func(w *DetectMetrics) *prometheus.Gauge { return &w.tenantsOverRuleBudget })
 	s.bind("tenants_over_live_key_budget", "sum", false, func(w *DetectMetrics) *prometheus.Gauge { return &w.tenantsOverLiveKeyBudget })

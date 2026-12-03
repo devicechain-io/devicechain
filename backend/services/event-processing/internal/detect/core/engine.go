@@ -298,7 +298,8 @@ type Engine struct {
 	// rule's latch and the alarm fold cannot disagree however long ago the fall was (fell expires;
 	// this does not). Restore also reads it to find a released engine's latch that the fold never
 	// applied (recoverLatches). It is deliberately not counted in LiveKeyCounts: it is one instant
-	// per series that has ever cleared, and counting it would move every tenant's state budget.
+	// per series that has ever cleared, and counting it would move every tenant's live-key budget.
+	// FallFloorCounts reports it per rule beside that count instead.
 	lastFall map[SeriesKey]time.Time
 	// noSameInstantBump turns off latch's same-instant stamp, restoring the engine as it stood
 	// before that fix. Production never sets it: it exists so the golden audit
@@ -871,11 +872,22 @@ func (e *Engine) RetainedSampleCounts() map[string]int {
 // It is an AGGREGATE only — no per-rule or per-tenant breakdown; Len() is O(1).
 func (e *Engine) PendingTimerCount() int { return e.wheel.pq.Len() }
 
-// FallFloorCount returns the number of retained last-fall instants (Engine.lastFall): one per
-// series that has cleared and has not been swept since. They are kept with no horizon, and a
-// descope keeps them, so the count grows with the series a rule has ever cleared; it is not part of
-// LiveKeyCounts, so no tenant budget reads it. It is reported as an instance-wide gauge.
-func (e *Engine) FallFloorCount() int { return len(e.lastFall) }
+// FallFloorCounts returns, per rule id, the number of retained last-fall instants
+// (Engine.lastFall): one per series that has cleared and has not been swept since. They are kept
+// with no horizon, and a descope keeps them, so a rule's count grows with the series it has ever
+// cleared and falls only when the series or the rule is removed.
+//
+// It is a separate map from LiveKeyCounts on purpose. A floor is retained keyed state the tenant
+// is holding, so the state-budget report attributes it to the tenant; but it is not SHEDDABLE
+// state: the alarm fold still holds the resolve it mirrors, and a floor dropped to fit a budget
+// would let a raise the fold ignores latch the rule over a cleared alarm. Keeping the two counts
+// apart lets the report say how much of a tenant's keyed state is floors, and keeps anything that
+// later acts on the live-key count from ever reaching one. This method only reads.
+func (e *Engine) FallFloorCounts() map[string]int {
+	counts := make(map[string]int)
+	countSeriesKeys(counts, e.lastFall)
+	return counts
+}
 
 // SetExpected arms (or refreshes) the dead-man absence timer for a series the runtime resolved
 // from the roster + active-version read-models — the (Absence rule, device) pair a rostered

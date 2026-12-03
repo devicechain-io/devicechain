@@ -155,6 +155,10 @@ func (r *EventSearchResultsResolver) Pagination() *SearchResultsPaginationResolv
 	return &SearchResultsPaginationResolver{M: r.M.Pagination, S: r.S, C: r.C}
 }
 
+func (r *EventSearchResultsResolver) EndCursor() *string {
+	return r.M.EndCursor
+}
+
 // -----------------------
 // Location event resolver
 // -----------------------

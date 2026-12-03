@@ -93,7 +93,9 @@ type PageAnswer struct {
 // IntersectAnswer reports whether two frozen targets share a live device.
 type IntersectAnswer struct {
 	Rejection
-	Intersects bool
+	Intersects         bool
+	OverlapCount       int64
+	OverlapCountCapped bool
 }
 
 // frozenTarget is a resolved, lowered target.
@@ -148,7 +150,7 @@ func resolveTarget(tx *gorm.DB, tenant string, t Target) (*frozenTarget, Rejecti
 		return nil, reject(CodeGroupNotADeviceGroup, "entity group %q version %d collects %s, not devices",
 			t.GroupToken, t.Version, versions[0].MemberType), nil
 	}
-	frag, args, err := lowerFrozen(tenant, versions[0].Selector)
+	frag, args, err := lowerFrozen(tenant, versions[0].Selector, tx.Dialector.Name() == "postgres")
 	if err != nil {
 		return nil, Rejection{}, fmt.Errorf("entity group %q version %d: %w", t.GroupToken, t.Version, err)
 	}
@@ -156,19 +158,26 @@ func resolveTarget(tx *gorm.DB, tenant string, t Target) (*frozenTarget, Rejecti
 }
 
 // lowerFrozen lowers a frozen selector for the devices table. A frozen selector cleared the
-// publish gate, so a failure here is an error, never a rejection.
-func lowerFrozen(tenant, source string) (string, []any, error) {
+// publish gate, so a failure here is an error, never a rejection. The digest and the numeric
+// cast are Postgres expressions; on sqlite (the unit-test oracle) equality compares values
+// alone and numbers cast to REAL, as the selector's own lowering does.
+func lowerFrozen(tenant, source string, postgres bool) (string, []any, error) {
 	sel, err := selector.Compile(source, deviceMemberType)
 	if err != nil {
 		return "", nil, err
 	}
-	return sel.Lower(selector.LowerParams{
+	params := selector.LowerParams{
 		TenantId:    tenant,
 		MemberType:  deviceMemberType,
 		MemberTable: "devices",
 		FacetScope:  sharedScope,
-		NumericCast: func(col string) string { return col + "::numeric" },
-	})
+		NumericCast: func(col string) string { return "CAST(" + col + " AS REAL)" },
+	}
+	if postgres {
+		params.NumericCast = func(col string) string { return col + "::numeric" }
+		params.ValueDigest = selector.PostgresValueDigest
+	}
+	return sel.Lower(params)
 }
 
 // memberPredicate is the ONE membership predicate every statement starts from: the outer devices
@@ -266,14 +275,25 @@ func pageSQL(tenant, key string, t *frozenTarget, afterID int64, limit int) (str
 // intersectSQL asks whether one live device of the tenant satisfies both frozen selectors. Each
 // target's members are materialized from the scoped membership predicate before they are
 // compared, so the statement reads each target once, within the tenant, whether or not the two
-// intersect. (A single EXISTS over both selectors lets the planner walk the devices primary key of
+// intersect. The aggregate consumes at most MaxOverlapCount intersection rows;
+// the target scans retain the shipped statement timeout and concurrency budgets.
+// (A single EXISTS over both selectors lets the planner walk the devices primary key of
 // every tenant hoping to stop early, which on two disjoint targets reads the whole table.)
+//
+// The two sets are compared with INTERSECT, which PostgreSQL executes as a hash or sorted set
+// operation, never as a nested loop. A materialized CTE carries the planner's row estimate of its
+// selector, which can be far below the members it holds; with `ta.id IN (SELECT tb.id FROM tb)` an
+// underestimate chose a nested-loop semi join that compared every member of one with every member
+// of the other, and on the 500,000-device acceptance fixture a 4,761-member target against a
+// 100,000-member one compared 476 million pairs and ran past its 20 s budget. The answer is the
+// same: ids are never NULL, so the sets share an id exactly when the semi join finds one.
 func intersectSQL(tenant string, a, b *frozenTarget) (string, []any) {
 	fa, aargs := memberPredicate(tenant, a)
 	fb, bargs := memberPredicate(tenant, b)
 	q := `WITH ta AS MATERIALIZED (SELECT devices.id ` + fa + `),
-tb AS MATERIALIZED (SELECT devices.id ` + fb + `)
-SELECT EXISTS (SELECT 1 FROM ta WHERE ta.id IN (SELECT tb.id FROM tb)) AS intersects`
+tb AS MATERIALIZED (SELECT devices.id ` + fb + `),
+overlap AS MATERIALIZED (SELECT shared.id FROM (SELECT ta.id FROM ta INTERSECT SELECT tb.id FROM tb) AS shared LIMIT ` + fmt.Sprint(MaxOverlapCount) + `)
+SELECT count(*) > 0 AS intersects, count(*) AS overlap_count FROM overlap`
 	return q, append(aargs, bargs...)
 }
 
@@ -450,26 +470,40 @@ func (s *Seam) Intersect(ctx context.Context, db *gorm.DB, a, b Target) (*Inters
 	}
 	out := &IntersectAnswer{}
 	err = s.Run(ctx, db, OpIntersect, func(tx *gorm.DB) (bool, error) {
-		fa, rej, err := resolveTarget(tx, tenant, a)
-		if err != nil || rej.Rejected {
-			out.Rejection = rej
-			return rej.Rejected, err
-		}
-		fb, rej, err := resolveTarget(tx, tenant, b)
-		if err != nil || rej.Rejected {
-			out.Rejection = rej
-			return rej.Rejected, err
-		}
-		q, args := intersectSQL(tenant, fa, fb)
-		var row struct{ Intersects bool }
-		if err := tx.Raw(q, args...).Scan(&row).Error; err != nil {
-			return false, err
-		}
-		out.Intersects = row.Intersects
-		return false, nil
+		var err error
+		out, err = intersectTargets(tx, tenant, a, b)
+		return out.Rejected, err
 	})
 	if err != nil {
 		return nil, err
 	}
+	return out, nil
+}
+
+// intersectTargets resolves both frozen versions and counts their intersection in
+// the caller's snapshot. Run owns the transaction, timeout and statement slot.
+func intersectTargets(tx *gorm.DB, tenant string, a, b Target) (*IntersectAnswer, error) {
+	out := &IntersectAnswer{}
+	fa, rej, err := resolveTarget(tx, tenant, a)
+	if err != nil || rej.Rejected {
+		out.Rejection = rej
+		return out, err
+	}
+	fb, rej, err := resolveTarget(tx, tenant, b)
+	if err != nil || rej.Rejected {
+		out.Rejection = rej
+		return out, err
+	}
+	q, args := intersectSQL(tenant, fa, fb)
+	var row struct {
+		Intersects   bool
+		OverlapCount int64
+	}
+	if err := tx.Raw(q, args...).Scan(&row).Error; err != nil {
+		return out, err
+	}
+	out.Intersects = row.Intersects
+	out.OverlapCount = row.OverlapCount
+	out.OverlapCountCapped = row.OverlapCount >= MaxOverlapCount
 	return out, nil
 }

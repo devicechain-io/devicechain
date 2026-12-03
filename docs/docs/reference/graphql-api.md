@@ -159,6 +159,21 @@ token is checked once, when the connection opens.
   resolved token, subscribes again, and reports the reconnect to your sink as `connected(true)`. The
   .NET SDK raises the close from `SubscribeAsync` as an exception that names the code; subscribe
   again to continue.
+- **Open subscriptions are bounded per connection and per tenant.** One connection carries at most
+  1,000 subscriptions at a time. A tenant may have at most 20,000 open at once, counted across all of
+  its connections, every service that offers subscriptions and every replica of each. An operator
+  changes the tenant number for the instance with `infrastructure.graphql.maxSubscriptionsPerTenant`
+  in the instance configuration; a missing, zero or negative value means the default, and no value
+  turns the bound off. A `subscribe` past either bound gets an `error` message for that operation
+  with `extensions.code` `LIMIT_EXCEEDED` and a message that names the bound (`subscriptions per
+  connection` or `subscriptions per tenant`). No stream starts, and the connection and its other
+  subscriptions carry on. A place is given back when the stream ends, when the client completes the
+  subscription, or when its connection closes. Subscriptions held by a replica that stops without
+  closing them stop counting within about 35 seconds. Each service counts its decisions in the
+  `devicechain_graphql_subscription_admissions_total` metric, labeled `result="admitted"`,
+  `"refused"` or `"admitted_unshared"`. The last is a subscription admitted while the count shared
+  between replicas could not be reached: until it can be, each replica applies the tenant's number
+  to the subscriptions that replica holds itself.
 - **A service with no subscriptions refuses the upgrade** with HTTP 400 (`this service offers no
   GraphQL subscriptions`).
 
@@ -1282,3 +1297,46 @@ and instance flags as `dcctl attr`:
 ```bash
 dcctl bulk-change readiness --tenant acme --email ops@example.com --password <password> -o json
 ```
+
+## Fleet target snapshots (Preview) {#fleet-target-snapshots}
+
+Preview from v1.11. A fleet target snapshot is a frozen list of the devices in one device group.
+Everything that later acts on or counts that list reads the same devices, however the group changes
+in the meantime. The device-management tenant data plane serves three operations for it, each
+requiring `device:read`:
+
+- `createFleetTargetSnapshot` reads the group and returns once every device has been stored, so the
+  snapshot it returns is always complete. A dynamic group is read from a published version (the
+  active one, or the one named in `groupVersion`), never from its editable draft; a static group is
+  read from its current members.
+- `fleetTargetSnapshot` returns one snapshot by token, or null when the tenant has no live snapshot
+  with that token.
+- `fleetTargetSnapshotMembers` returns the devices a page at a time, in a fixed order. Pass each
+  page's `nextCursor` as `after`; every device is on exactly one page. A page holds up to 5000
+  devices.
+
+What a snapshot holds and how long:
+
+- **Each device is stored with its id, incarnation and token.** The token alone does not identify a
+  device: one registered later under the token of a deleted device has another id and incarnation,
+  and is not the device in the snapshot.
+- **The devices are those in the group while it was read.** A device that stays in the group
+  throughout is stored exactly once. One that joins or leaves while the group is being read may or
+  may not be included, and nothing changes the snapshot afterwards.
+- **A snapshot is never cut short.** A group with more than 100,000 devices is refused with
+  `TARGET_TOO_LARGE` and nothing is kept.
+- **It expires 24 hours after it is created**, and is deleted soon after. A tenant holds at most 16
+  live snapshots; one more is refused with `QUOTA_EXCEEDED`.
+
+`complete` is false only for a snapshot whose creation stopped partway, for example because the
+request was interrupted. Its devices are refused with `SNAPSHOT_INCOMPLETE` rather than returned as
+though they were the whole group. Call `createFleetTargetSnapshot` again with the same `token` and
+the same group and version to finish it; the same call on a complete snapshot returns it unchanged,
+and another group or version under that token is a `CONFLICT`.
+
+A scoped member can create and read a snapshot only of a group its access names. It gets only the
+devices it can read now, whatever it could read when the snapshot was made, and `deviceCount` counts
+those. A snapshot is created by a person under their own access token: an agent or a service
+identity can read one and cannot create one (`AGENT_NOT_PERMITTED`).
+
+A snapshot cannot yet be named as the target of a bulk change, a command batch or an update rollout.

@@ -7,7 +7,6 @@ import (
 	"context"
 	"testing"
 
-	"github.com/devicechain-io/dc-microservice/core"
 	dcgraphql "github.com/devicechain-io/dc-microservice/graphql"
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/devicechain-io/dc-microservice/rdb/sqlitetest"
@@ -36,7 +35,7 @@ func newRuleScopeTestApi(t *testing.T) (*Api, context.Context) {
 	}
 	if err := db.AutoMigrate(&Device{}, &DeviceType{}, &DeviceCredential{}, &Area{}, &AreaType{},
 		&DeviceProfile{}, &DeviceProfileVersion{}, &DeviceProfileActivation{}, &AutomationReviewPolicy{}, &AutomationReviewPolicyChange{}, &AutomationReviewBreakGlass{}, &AutomationReview{}, &MetricDefinition{}, &CommandDefinition{},
-		&DetectionRule{}, &DetectionRuleScopeRef{}, &EntityAttribute{}, &AttributeGeneration{},
+		&DetectionRule{}, &DetectionRuleScopeRef{}, &ControlClaim{}, &EntityAttribute{}, &AttributeGeneration{},
 		&EntityGroup{}, &IssuedGroupToken{}, &EntityGroupVersion{}, &EntityGroupMembership{}, &EntityGroupFacetRef{},
 		&EntityRelationship{}, &PendingOwnershipFact{}, &PendingEntityDeletion{}, &PendingAlarmEvent{}, &Alarm{}); err != nil {
 		t.Fatalf("migrate: %v", err)
@@ -45,7 +44,7 @@ func newRuleScopeTestApi(t *testing.T) (*Api, context.Context) {
 		t.Fatal(err)
 	}
 	api := NewApi(&rdb.RdbManager{Database: db})
-	ctx := core.WithTenant(context.Background(), "acme")
+	ctx := attributeTestTenant("acme")
 	if _, err := api.CreateDeviceType(ctx, &DeviceTypeCreateRequest{Token: "sensor"}); err != nil {
 		t.Fatalf("seed device type: %v", err)
 	}

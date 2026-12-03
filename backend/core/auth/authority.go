@@ -140,6 +140,25 @@ const (
 	// know, even when the edit changes something unrelated to that authority.
 	FleetOperate Authority = "fleet:operate"
 
+	// ControlHold permits placing, renewing, releasing and reading control holds (Preview
+	// from v1.11): a person's recorded claim on a device's, or a published group version's,
+	// control points.
+	//
+	// 🔴 A HOLD RECORDS AND REFUSES NOTHING IN THIS RELEASE. Granting this authority gives
+	// nobody the power to stop a write, a command or a bulk change.
+	//
+	// SEPARATE FROM device:write because a hold is a supervisory instrument over what other
+	// writers may do, not an edit of the device. It is tenant-tier and confers nothing
+	// outside one tenant. Holders of "*" satisfy it. It is not seeded into any built-in
+	// role; custom roles may grant it explicitly, and a member whose access is limited to
+	// part of the tenant acts only on the holds inside that part.
+	//
+	// Role writes validate the whole authority set, so a previous-release user-management
+	// pod refuses a role naming it, even on an edit that changes something else: grant it
+	// only once every user-management pod runs this release, and remove the grants before
+	// a downgrade.
+	ControlHold Authority = "control:hold"
+
 	// Event history (event-management) + live state (device-state).
 	EventRead Authority = "event:read"
 	StateRead Authority = "state:read"
@@ -529,6 +548,7 @@ var vocabulary = map[Authority]Tiers{
 	// it is not simply state:read is on the constant.
 	StateDemote:           tenant,
 	FleetOperate:          tenant,
+	ControlHold:           tenant,
 	LocationRead:          tenant,
 	LocationInstalledRead: tenant,
 	AlarmRead:             tenant,

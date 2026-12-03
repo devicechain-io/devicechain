@@ -109,6 +109,18 @@ Ingress 将 `/api/<area>/graphql` 路由到各功能区服务，并移除前缀�
   `@devicechain/client` 会自动这样重试一次：已建立的连接因 `4401` 关闭后，
   它重新解析令牌、重连、重新订阅，并通过 `connected(true)` 向接收端报告重连。
   .NET SDK 会让 `SubscribeAsync` 抛出包含关闭代码的异常；需要重新订阅才能继续。
+- **打开的订阅按连接和按租户设有上限。**一个连接同时最多承载 1,000 个订阅。
+  一个租户同时最多打开 20,000 个订阅，统计范围包括该租户的所有连接、所有提供订阅的服务以及每个服务的所有副本。
+  运维人员通过实例配置中的 `infrastructure.graphql.maxSubscriptionsPerTenant` 为实例调整租户上限；
+  缺失、为零或为负的值表示默认值，没有任何值可以关闭该上限。
+  超出任一上限的 `subscribe` 会收到针对该操作的 `error` 消息，其 `extensions.code` 为 `LIMIT_EXCEEDED`，
+  消息中指明是哪个上限（`subscriptions per connection` 或 `subscriptions per tenant`）。
+  不会启动任何数据流，连接及其上的其他订阅继续工作。
+  数据流结束、客户端完成该订阅或其连接关闭时，名额即被归还。
+  副本未关闭订阅就停止运行时，它持有的订阅会在约 35 秒内停止计数。
+  每个服务在 `devicechain_graphql_subscription_admissions_total` 指标中统计其决定，
+  标签为 `result="admitted"`、`"refused"` 或 `"admitted_unshared"`。
+  最后一种表示在无法访问副本之间共享的计数时接受的订阅：在恢复访问之前，每个副本把租户上限应用于它自己持有的订阅。
 - **没有订阅的服务拒绝协议升级**，返回 HTTP 400（`this service offers no GraphQL subscriptions`）。
 
 服务器无法解析的订阅会得到语法错误，文档指定了其中不存在的操作时也会得到对应错误。
@@ -1050,3 +1062,37 @@ v1.9 中非零退出码是预期行为。登录及实例选项与 `dcctl attr` �
 ```bash
 dcctl bulk-change readiness --tenant acme --email ops@example.com --password <password> -o json
 ```
+
+## 设备群目标快照（Preview） {#fleet-target-snapshots}
+
+自 v1.11 起为 Preview。设备群目标快照是某个设备组中设备的冻结列表。此后对该列表执行操作或进行统计的
+一切功能读取的都是同一批设备，无论组在此期间如何变化。device-management 租户数据平面为它提供三个操作，
+每个操作都需要 `device:read`：
+
+- `createFleetTargetSnapshot` 读取组，并在所有设备都已保存后返回，因此它返回的快照始终是完整的。
+  动态组从已发布的版本读取（当前生效的版本，或 `groupVersion` 指定的版本），绝不从可编辑的草稿读取；
+  静态组从其当前成员读取。
+- `fleetTargetSnapshot` 按令牌返回一个快照；租户没有使用该令牌的有效快照时返回 null。
+- `fleetTargetSnapshotMembers` 按固定顺序分页返回设备。将每一页的 `nextCursor` 作为 `after` 传入；
+  每台设备恰好出现在一页中。一页最多包含 5000 台设备。
+
+快照包含什么以及保留多久：
+
+- **每台设备都与其 id、版本标记（incarnation）和令牌一起保存。** 仅凭令牌无法标识一台设备：之后以已删除设备的令牌
+  注册的设备具有不同的 id 和版本标记（incarnation），它不是快照中的那台设备。
+- **设备是读取组期间位于组中的设备。** 在整个读取过程中一直位于组中的设备恰好保存一次。
+  在读取组期间加入或离开的设备可能被包含，也可能不被包含，此后没有任何操作会改变快照。
+- **快照绝不会被截短。** 设备超过 100,000 台的组会以 `TARGET_TOO_LARGE` 被拒绝，并且不保留任何内容。
+- **快照在创建 24 小时后过期**，并在不久后被删除。一个租户最多持有 16 个有效快照；再多一个会以
+  `QUOTA_EXCEEDED` 被拒绝。
+
+只有创建过程中途停止的快照（例如请求被中断），其 `complete` 才为 false。它的设备会以
+`SNAPSHOT_INCOMPLETE` 被拒绝，而不会被当作整个组返回。使用相同的 `token` 以及相同的组和版本再次调用
+`createFleetTargetSnapshot` 即可完成它；对已完整的快照执行相同调用会原样返回该快照，而在该令牌下使用
+其他组或版本则是 `CONFLICT`。
+
+具有受限范围的成员只能创建和读取其访问权限所指定组的快照。无论创建快照时它能读取什么，它得到的都只是
+当前可以读取的设备，`deviceCount` 统计的也是这些设备。快照由个人使用自己的访问令牌创建：
+代理或服务身份可以读取快照，但不能创建快照（`AGENT_NOT_PERMITTED`）。
+
+快照目前还不能被指定为批量变更、命令批次或更新发布的目标。
