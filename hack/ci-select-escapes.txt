@@ -126,6 +126,7 @@ backend/services/automation/model/evaluate_test.go
 backend/services/automation/seamclient/documents_test.go
 backend/services/command-delivery/console_submission_contract_test.go
 backend/services/command-delivery/dashboard_series_test.go
+backend/services/command-delivery/model/ao4_coverage_test.go
 backend/services/command-delivery/model/authored_sim_command_wire_test.go
 backend/services/command-delivery/processor/contract_test.go
 backend/services/command-delivery/verify/proposal_target_test.go
