@@ -121,7 +121,11 @@ func (a *CalloutAuthorizer) ask(ctx context.Context, req messaging.MQTT5DoorRequ
 	if err := sub.AutoUnsubscribe(1); err != nil {
 		return nil, "", err
 	}
-	if err := a.NC.PublishRequest(messaging.MQTT5AuthorizeSubject(a.Instance), req.Reply, sealed); err != nil {
+	subject := messaging.MQTT5AuthorizeSubject(a.Instance)
+	if req.Probe {
+		subject = messaging.MQTT5HealthSubject(a.Instance)
+	}
+	if err := a.NC.PublishRequest(subject, req.Reply, sealed); err != nil {
 		return nil, "", err
 	}
 	msg, err := sub.NextMsgWithContext(ctx)

@@ -138,12 +138,28 @@ func answerSessionKick(msg *nats.Msg, r presence.Requester, instance string, gat
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), sessionKickTimeout)
 	defer cancel()
-	kicked, err := presence.KickDevices(ctx, r, instance, req.Tenant, req.Tokens, gather)
+	type previewResult struct {
+		kicked int
+		err    error
+	}
+	var previewReply chan previewResult
+	kick := presence.KickDevices
 	if preview != nil {
-		previewErr := messaging.VisitMQTT5Replicas(ctx, preview, instance, messaging.MQTT5ReplicaControl{Kick: &req}, func(rep messaging.MQTT5ReplicaSessions) {
-			kicked += rep.Kicked
-		})
-		err = errors.Join(err, previewErr)
+		kick = presence.KickDevicesWithPreview
+		previewReply = make(chan previewResult, 1)
+		go func() {
+			var result previewResult
+			result.err = messaging.VisitMQTT5Replicas(ctx, preview, instance, messaging.MQTT5ReplicaControl{Kick: &req}, func(rep messaging.MQTT5ReplicaSessions) {
+				result.kicked += rep.Kicked
+			})
+			previewReply <- result
+		}()
+	}
+	kicked, err := kick(ctx, r, instance, req.Tenant, req.Tokens, gather)
+	if previewReply != nil {
+		result := <-previewReply
+		kicked += result.kicked
+		err = errors.Join(err, result.err)
 	}
 	if err != nil {
 		log.Warn().Err(err).Str("tenant", req.Tenant).Str("reason", req.Reason).Strs("devices", req.Tokens).

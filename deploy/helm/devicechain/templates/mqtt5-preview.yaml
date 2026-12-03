@@ -47,10 +47,8 @@ metadata:
 spec:
   replicas: 1
   strategy:
-    type: RollingUpdate
-    rollingUpdate:
-      maxSurge: 0
-      maxUnavailable: 1
+    # Earlier Preview revisions cannot confirm session revocation.
+    type: Recreate
   selector:
     matchLabels:
       app.kubernetes.io/component: mqtt5-frontend

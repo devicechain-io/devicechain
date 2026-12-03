@@ -79,6 +79,8 @@ func TestMQTT5PublicServiceCannotSelectPreviousPlaintextPods(t *testing.T) {
 			}
 			switch doc["kind"] {
 			case "Deployment":
+				strategy, _, _ := unstructured.NestedString(doc, "spec", "strategy", "type")
+				require.Equal(t, "Recreate", strategy, "listener revisions must not overlap during upgrade")
 				pod, _, _ = unstructured.NestedStringMap(doc, "spec", "template", "metadata", "labels")
 				containers, _, _ := unstructured.NestedSlice(doc, "spec", "template", "spec", "containers")
 				ports, _, _ = unstructured.NestedSlice(containers[0].(map[string]interface{}), "ports")

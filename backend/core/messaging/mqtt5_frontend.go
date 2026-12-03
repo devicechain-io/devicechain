@@ -37,6 +37,11 @@ func MQTT5AuthorizeSubject(instanceId string) string {
 	return controlSubjectRoot + instanceId + mqtt5AuthorizeLeaf
 }
 
+// MQTT5HealthSubject has a separate subscription from device CONNECTs.
+func MQTT5HealthSubject(instance string) string {
+	return controlSubjectRoot + instance + ".mqtt5-health"
+}
+
 // MQTT5PublishSubjects lists only routes with a platform reader. An accepted QoS 1
 // packet uses the $MQTT_msgs variant of the same subject.
 func MQTT5PublishSubjects(instance string, rawUplinks bool) []string {
@@ -76,10 +81,86 @@ func MQTT5StoreSubject(instance, subject string, rawUplinks bool) (string, bool)
 // fail-closed reconciler owns. A bounded Interest store with missing readers can
 // acknowledge a write without storing it, so both parts of the contract matter.
 func CheckMQTT5Store(ctx context.Context, js nats.JetStreamContext, instance string) (float64, error) {
+	info, err := ReadMQTT5Store(ctx, js, instance)
+	return info.Fill, err
+}
+
+// MQTT5Store records the stream incarnation and durable generations seen before append.
+type MQTT5Store struct {
+	Fill            float64
+	Receipts        bool
+	PreviewBytes    int64
+	PreviewMessages int64
+	epoch           time.Time
+	readers         map[string]time.Time
+}
+
+func MQTT5StoredSubject(instance string) string {
+	return controlSubjectRoot + instance + ".mqtt5-stored.>"
+}
+
+func mqtt5RePublish(instance string) nats.RePublish {
+	return nats.RePublish{Source: mqttMsgsSubjectPrefix + ">", Destination: MQTT5StoredSubject(instance), HeadersOnly: true}
+}
+
+// EnableMQTT5StoreReceipts asks the fail-closed reconciler to enable append receipts.
+func (nmgr *NatsManager) EnableMQTT5StoreReceipts() { nmgr.mqtt5Receipts.Store(true) }
+
+func ReadMQTT5Store(ctx context.Context, js nats.JetStreamContext, instance string) (MQTT5Store, error) {
+	info, fill, err := mqtt5StoreInfo(ctx, js, instance)
+	if err != nil {
+		return MQTT5Store{}, err
+	}
+	result := MQTT5Store{Fill: fill, epoch: info.Created, readers: make(map[string]time.Time),
+		Receipts:        info.Config.RePublish != nil && *info.Config.RePublish == mqtt5RePublish(instance),
+		PreviewBytes:    max(0, info.Config.MaxBytes/5*3-int64(info.State.Bytes)),
+		PreviewMessages: -1}
+	if info.Config.MaxMsgs > 0 {
+		result.PreviewMessages = max(0, info.Config.MaxMsgs/5*3-int64(info.State.Msgs))
+	}
+	for _, d := range MqttFailClosedDurables(instance) {
+		created, err := mqtt5Reader(ctx, js, d)
+		if err != nil {
+			return MQTT5Store{}, err
+		}
+		result.readers[d.Name] = created
+	}
+	return result, nil
+}
+
+// ConfirmAppend fences the stored copy through stream and durable replacement. A
+// different durable might have kept interest in a copy that its reader never saw.
+func (before MQTT5Store) ConfirmAppend(ctx context.Context, js nats.JetStreamContext, instance, subject string) error {
+	info, _, err := mqtt5StoreInfo(ctx, js, instance)
+	if err != nil {
+		return err
+	}
+	if !before.epoch.Equal(info.Created) {
+		return errors.New("MQTT 5 message store was replaced during append")
+	}
+	for _, d := range MqttFailClosedDurables(instance) {
+		if !storeSubjectMatches(d.Forwards, subject) && !slices.ContainsFunc(d.AlsoForwards, func(pattern string) bool {
+			return storeSubjectMatches(pattern, subject)
+		}) {
+			continue
+		}
+		created, err := mqtt5Reader(ctx, js, d)
+		if err != nil {
+			return err
+		}
+		if !created.Equal(before.readers[d.Name]) {
+			return errors.New("MQTT 5 platform durable was replaced during append")
+		}
+		return nil
+	}
+	return errors.New("MQTT 5 append has no platform reader")
+}
+
+func mqtt5StoreInfo(ctx context.Context, js nats.JetStreamContext, instance string) (*nats.StreamInfo, float64, error) {
 	opt := nats.Context(ctx)
 	info, err := js.StreamInfo(MqttMessageStore, opt)
 	if err != nil {
-		return 0, err
+		return nil, 0, err
 	}
 	cfg := info.Config
 	fill, refuse := MqttStoreFill(info)
@@ -87,23 +168,24 @@ func CheckMQTT5Store(ctx context.Context, js nats.JetStreamContext, instance str
 		cfg.MaxMsgsPerSubject > 0 || cfg.Storage != nats.FileStorage || cfg.Retention != nats.InterestPolicy ||
 		!slices.Equal(cfg.Subjects, []string{mqttMsgsSubjectPrefix + ">"}) ||
 		cfg.Metadata[mqttFailClosedOwnerKey] != instance {
-		return 0, errors.New("MQTT 5 requires the instance's bounded fail-closed MQTT message store")
+		return nil, 0, errors.New("MQTT 5 requires the instance's bounded fail-closed MQTT message store")
 	}
-	for _, d := range MqttFailClosedDurables(instance) {
-		consumer, err := js.ConsumerInfo(MqttMessageStore, d.Name, opt)
-		if err != nil {
-			return 0, fmt.Errorf("checking MQTT 5 durable %s: %w", d.Name, err)
-		}
-		if consumer.Config.FilterSubject != d.Filter || len(consumer.Config.FilterSubjects) != 0 ||
-			consumer.Config.AckPolicy != nats.AckExplicitPolicy {
-			return 0, fmt.Errorf("MQTT 5 durable %s is incompatible", d.Name)
-		}
-	}
-	return fill, nil
+	return info, fill, nil
 }
 
-// MQTT5DoorWindow bounds the life of a sealed authorization request. The nonce
-// record lives longer in the instance's replicated, expiring lock bucket.
+func mqtt5Reader(ctx context.Context, js nats.JetStreamContext, d MqttFailClosedDurable) (time.Time, error) {
+	consumer, err := js.ConsumerInfo(MqttMessageStore, d.Name, nats.Context(ctx))
+	if err != nil {
+		return time.Time{}, fmt.Errorf("checking MQTT 5 durable %s: %w", d.Name, err)
+	}
+	if consumer.Config.FilterSubject != d.Filter || len(consumer.Config.FilterSubjects) != 0 ||
+		consumer.Config.AckPolicy != nats.AckExplicitPolicy {
+		return time.Time{}, fmt.Errorf("MQTT 5 durable %s is incompatible", d.Name)
+	}
+	return consumer.Created, nil
+}
+
+// MQTT5DoorWindow bounds the life of a sealed authorization request.
 const MQTT5DoorWindow = 4 * time.Second
 
 // MQTT5DoorRequest binds the sealed credentials to a particular requester and inbox.
@@ -127,5 +209,44 @@ func (r MQTT5DoorRequest) Valid(instance, reply string, now time.Time) bool {
 }
 
 func MQTT5NonceSubject(instance, nonce string) string {
-	return "$KV." + LockBucketName(instance) + ".mqtt5-auth." + nonce
+	return controlSubjectRoot + instance + ".mqtt5-nonce." + nonce
+}
+
+func MQTT5ReplayStream(instance string) string { return StreamName(instance, "mqtt5-replay") }
+
+// EnsureMQTT5ReplayStore keeps replay claims apart from ownership and shared locks.
+func EnsureMQTT5ReplayStore(ctx context.Context, js nats.JetStreamContext, instance string) error {
+	opt := nats.Context(ctx)
+	name := MQTT5ReplayStream(instance)
+	subject := MQTT5NonceSubject(instance, "*")
+	const age = 3 * MQTT5DoorWindow
+	const bytes = 2 << 20
+	info, err := js.StreamInfo(name, opt)
+	if errors.Is(err, nats.ErrStreamNotFound) {
+		locks, err := js.StreamInfo(KvStreamName(LockBucketName(instance)), opt)
+		if err != nil {
+			return err
+		}
+		if err := CheckMQTT5ControlStore(locks); err != nil {
+			return err
+		}
+		info, err = js.AddStream(&nats.StreamConfig{Name: name, Subjects: []string{subject},
+			Storage: nats.FileStorage, Replicas: locks.Config.Replicas, Retention: nats.LimitsPolicy,
+			MaxAge: age, MaxBytes: bytes, Discard: nats.DiscardNew, MaxMsgsPerSubject: 1}, opt)
+		if errors.Is(err, nats.ErrStreamNameAlreadyInUse) {
+			info, err = js.StreamInfo(name, opt)
+		}
+		if err != nil {
+			return err
+		}
+	} else if err != nil {
+		return err
+	}
+	cfg := info.Config
+	if cfg.Storage != nats.FileStorage || cfg.Retention != nats.LimitsPolicy || cfg.Discard != nats.DiscardNew ||
+		cfg.MaxAge != age || cfg.MaxBytes != bytes || cfg.MaxMsgsPerSubject != 1 ||
+		!slices.Equal(cfg.Subjects, []string{subject}) {
+		return errors.New("MQTT 5 replay store must retain bounded discard-new claims")
+	}
+	return nil
 }

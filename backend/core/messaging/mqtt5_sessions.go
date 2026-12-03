@@ -43,11 +43,23 @@ func MQTT5SessionKickInbox(instance, token string) string {
 	return controlSubjectRoot + instance + ".session-kick-preview-reply." + token
 }
 
+func MQTT5PresenceSubject(instance string) string {
+	return controlSubjectRoot + instance + ".mqtt5-presence"
+}
+
+// MQTT5Presence reports the lifecycle of an authenticated live Preview session.
+type MQTT5Presence struct {
+	ClientID string    `json:"clientId"`
+	Started  time.Time `json:"started"`
+	Ended    time.Time `json:"ended,omitempty"`
+}
+
 // MQTT5ReplicaSessions is the bounded snapshot of one listener's live device connections.
 type MQTT5ReplicaSessions struct {
-	OK     bool                 `json:"ok"`
-	Kicked int                  `json:"kicked,omitempty"`
-	Live   map[string]time.Time `json:"live,omitempty"`
+	OK        bool                 `json:"ok"`
+	Kicked    int                  `json:"kicked,omitempty"`
+	Live      map[string]time.Time `json:"live,omitempty"`
+	OwnsLease bool                 `json:"ownsLease,omitempty"`
 }
 
 // MQTT5ReplicaControl is used by event-sources for revocation and broker presence.
@@ -69,8 +81,8 @@ func (r MQTT5ReplicaControl) Valid() bool {
 	}
 }
 
-// CheckMQTT5ControlStore checks that the lock bucket keeps every live membership
-// and replay fence through transient broker failures.
+// CheckMQTT5ControlStore checks that the lock bucket retains live ownership and
+// membership records through transient broker failures.
 func CheckMQTT5ControlStore(info *nats.StreamInfo) error {
 	if info.Config.MaxAge < 5*MQTT5SessionLease || info.Config.Discard != nats.DiscardNew ||
 		info.Config.DiscardNewPerSubject || info.Config.Storage != nats.FileStorage {
@@ -79,9 +91,8 @@ func CheckMQTT5ControlStore(info *nats.StreamInfo) error {
 	return nil
 }
 
-// VisitMQTT5Replicas asks every member known to the stream leader, requiring a
-// positive reply from each. A replica that is partitioned remains in the list
-// until after its local serving lease expires.
+// VisitMQTT5Replicas asks every member known to the stream leader. Missing replies
+// leave the result incomplete unless the sole serving lease holder confirmed it.
 func VisitMQTT5Replicas(ctx context.Context, nc *nats.Conn, instance string, request MQTT5ReplicaControl, visit func(MQTT5ReplicaSessions)) error {
 	js, err := nc.JetStream()
 	if err != nil {
@@ -100,18 +111,41 @@ func VisitMQTT5Replicas(ctx context.Context, nc *nats.Conn, instance string, req
 	if err != nil {
 		return err
 	}
+	type result struct {
+		reply MQTT5ReplicaSessions
+		err   error
+	}
+	replies := make(chan result, len(info.State.Subjects))
 	for subject := range info.State.Subjects {
 		member, ok := strings.CutPrefix(subject, prefix)
 		if !ok || member == "" || strings.ContainsAny(member, ".*> ") {
-			return errors.New("invalid MQTT 5 membership record")
+			replies <- result{err: errors.New("invalid MQTT 5 membership record")}
+			continue
 		}
-		reply, err := requestMQTT5Replica(ctx, nc, instance, member, body)
-		if err != nil {
-			return err
-		}
-		visit(reply)
+		go func() {
+			reply, err := requestMQTT5Replica(ctx, nc, instance, member, body)
+			replies <- result{reply: reply, err: err}
+		}()
 	}
-	return nil
+	var failures, missing error
+	confirmedLease := false
+	for range info.State.Subjects {
+		res := <-replies
+		if res.err != nil {
+			if errors.Is(res.err, context.DeadlineExceeded) || errors.Is(res.err, nats.ErrTimeout) || errors.Is(res.err, nats.ErrNoResponders) {
+				missing = errors.Join(missing, res.err)
+			} else {
+				failures = errors.Join(failures, res.err)
+			}
+			continue
+		}
+		confirmedLease = confirmedLease || res.reply.OwnsLease
+		visit(res.reply)
+	}
+	if confirmedLease {
+		return failures
+	}
+	return errors.Join(failures, missing)
 }
 
 func requestMQTT5Replica(ctx context.Context, nc *nats.Conn, instance, member string, body []byte) (MQTT5ReplicaSessions, error) {

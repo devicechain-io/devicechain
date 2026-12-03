@@ -5,12 +5,14 @@ package presence
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/devicechain-io/dc-event-sources/adapter"
+	"github.com/devicechain-io/dc-microservice/messaging"
 	"github.com/stretchr/testify/require"
 )
 
@@ -31,6 +33,28 @@ func (f failingEmitter) EmitPresenceDemotion(context.Context, string, string, st
 type spyWaker struct {
 	mu    sync.Mutex
 	woken []wakeRequest
+}
+
+func TestPreviewConnectWakesCommandsForThePlainSession(t *testing.T) {
+	emitter := newRecordingEmitter()
+	waker := &spyWaker{}
+	tap := NewTap(testInstance, "mqtt1", emitter, nil, Metrics{}).WithWaker(waker)
+	id, err := messaging.DeviceClientID(testInstance, "acme", "pump-1")
+	require.NoError(t, err)
+	started := time.Now()
+	assert := func(id string, ended time.Time) {
+		raw, err := json.Marshal(messaging.MQTT5Presence{ClientID: id, Started: started, Ended: ended})
+		require.NoError(t, err)
+		tap.HandlePreview(t.Context(), raw)
+	}
+	assert(id+":side", time.Time{})
+	require.Empty(t, waker.seen())
+	assert(id, time.Time{})
+	emitter.await(t, "the Preview session was asserted", isDevice("acme", "pump-1", true))
+	require.Equal(t, []wakeRequest{{tenant: "acme", deviceToken: "pump-1"}}, waker.seen())
+	assert(id, started.Add(time.Second))
+	emitter.await(t, "the same session ended", isDevice("acme", "pump-1", false))
+	require.Len(t, waker.seen(), 1)
 }
 
 func (s *spyWaker) Wake(tenant, deviceToken string) {

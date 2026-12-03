@@ -5,11 +5,13 @@ package presence
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"sync"
 	"time"
 
 	"github.com/devicechain-io/dc-event-sources/adapter"
+	"github.com/devicechain-io/dc-microservice/messaging"
 	"github.com/devicechain-io/dc-microservice/natsauth"
 	nats "github.com/nats-io/nats.go"
 	"github.com/prometheus/client_golang/prometheus"
@@ -289,6 +291,36 @@ func (t *Tap) Handle(ctx context.Context, connected bool, raw []byte) {
 		return
 	}
 	t.emit(ctx, transition)
+}
+
+// SubscribePreview attaches the APP account's broker-protected presence subject.
+func (t *Tap) SubscribePreview(ctx context.Context, nc *nats.Conn) (*nats.Subscription, error) {
+	return messaging.QueueSubscribeSynced(nc, messaging.MQTT5PresenceSubject(t.instanceId),
+		QueueGroup(t.instanceId), func(msg *nats.Msg) { t.HandlePreview(ctx, msg.Data) })
+}
+
+// HandlePreview applies the same admission, sink and command wake as gateway advisories.
+func (t *Tap) HandlePreview(ctx context.Context, raw []byte) {
+	var edge messaging.MQTT5Presence
+	if ctx.Err() != nil || len(raw) > 2048 || json.Unmarshal(raw, &edge) != nil {
+		return
+	}
+	parts, err := messaging.ParseDeviceClientIDFor(t.instanceId, edge.ClientID)
+	if err != nil || parts.Discriminator != "" || IsCanary(parts) {
+		return
+	}
+	session, ok := SessionIDFrom(&edge.Started)
+	connected := edge.Ended.IsZero()
+	if !ok || (!connected && edge.Ended.Before(edge.Started)) {
+		return
+	}
+	at, reason := edge.Started, "mqtt5-connected"
+	if !connected {
+		at, reason = edge.Ended, "mqtt5-disconnected"
+	}
+	t.emit(ctx, Transition{Tenant: parts.Tenant, DeviceToken: parts.DeviceToken, Event: adapter.PresenceEvent{
+		Connected: connected, Reason: reason, SessionId: session, OccurredAt: at.UTC(),
+	}})
 }
 
 func (t *Tap) emit(ctx context.Context, transition Transition) {

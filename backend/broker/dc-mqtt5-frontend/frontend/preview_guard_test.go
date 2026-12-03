@@ -6,7 +6,9 @@ package frontend_test
 import (
 	"context"
 	"fmt"
+	"io"
 	"net"
+	"strings"
 	"testing"
 	"time"
 
@@ -14,6 +16,7 @@ import (
 	"github.com/devicechain-io/dc-mqtt5-frontend/frontend"
 	"github.com/eclipse/paho.golang/packets"
 	"github.com/eclipse/paho.golang/paho"
+	"github.com/nats-io/nats.go"
 	"github.com/stretchr/testify/require"
 )
 
@@ -189,6 +192,54 @@ func TestPreviewDisconnectsStalledDownlinkAcknowledgements(t *testing.T) {
 	}
 }
 
+func TestPreviewClosesSessionOnDownlinkQueueOverflow(t *testing.T) {
+	addr, nc, srv := startPreview(t)
+	dev, in := previewClient(t, addr, "device", &paho.ConnectProperties{ReceiveMaximum: new(uint16(1))}, true)
+	previewSubscribe(t, dev, previewTopic, 1, false, nil)
+	require.NoError(t, nc.Publish("preview.device.request", []byte("unacknowledged")))
+	receivePreview(t, in)
+	// Each message fits the NATS pending limit, but two exceed the MQTT queue's byte cap.
+	for i := range 2 {
+		require.NoError(t, nc.Publish("preview.device.request", []byte(strings.Repeat("a", 80<<10))))
+		require.NoError(t, nc.FlushTimeout(time.Second))
+		if i == 0 {
+			time.Sleep(20 * time.Millisecond)
+		}
+	}
+	select {
+	case <-dev.Done():
+		require.EqualValues(t, 1, srv.Stats.DownlinkQueueFull.Load())
+	case <-time.After(2 * time.Second):
+		t.Fatal("downlink overflow left the session open")
+	}
+}
+
+func TestPreviewClosesSessionOnBrokerPendingDrop(t *testing.T) {
+	addr, nc, _ := startPreview(t)
+	dropped := make(chan error, 1)
+	nc.SetErrorHandler(func(_ *nats.Conn, _ *nats.Subscription, err error) {
+		select {
+		case dropped <- err:
+		default:
+		}
+	})
+	dev, _ := previewClient(t, addr, "device", nil, false)
+	previewSubscribe(t, dev, previewTopic, 1, false, nil)
+	// One oversized pending delivery is dropped by NATS before MQTT sees it.
+	require.NoError(t, nc.Publish("preview.device.request", make([]byte, 192<<10)))
+	select {
+	case err := <-dropped:
+		require.ErrorIs(t, err, nats.ErrSlowConsumer)
+	case <-time.After(time.Second):
+		t.Fatal("NATS did not signal the pending-limit drop")
+	}
+	select {
+	case <-dev.Done():
+	case <-time.After(time.Second):
+		t.Fatal("the subscription's session remained open after delivery was dropped")
+	}
+}
+
 func TestPreviewKickEndsMatchingLiveSessionsBeforeReply(t *testing.T) {
 	addr, _, srv := startPreview(t)
 	a, _ := previewClient(t, addr, "inst-1:acme:sensor-1", nil, false)
@@ -210,4 +261,44 @@ func TestPreviewKickEndsMatchingLiveSessionsBeforeReply(t *testing.T) {
 		t.Fatal("kick ended an unrelated session")
 	default:
 	}
+}
+
+type parkedPreviewAuthorization struct {
+	started chan struct{}
+}
+
+func (a parkedPreviewAuthorization) Authorize(ctx context.Context, _ string, _ []byte, _ string) (*frontend.Grant, error) {
+	close(a.started)
+	<-ctx.Done()
+	return &frontend.Grant{}, nil
+}
+
+func TestPreviewKickFencesInFlightAuthorization(t *testing.T) {
+	_, broker, _ := startPreview(t)
+	started := make(chan struct{})
+	srv, err := frontend.New(frontend.DefaultConfig(), broker, parkedPreviewAuthorization{started: started})
+	require.NoError(t, err)
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	go func() { _ = srv.Serve(ln) }()
+	t.Cleanup(srv.Close)
+	device, err := net.DialTimeout("tcp", ln.Addr().String(), time.Second)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = device.Close() })
+	require.NoError(t, device.SetDeadline(time.Now().Add(time.Second)))
+	req := packets.NewControlPacket(packets.CONNECT)
+	connect := req.Content.(*packets.Connect)
+	connect.ClientID, connect.CleanStart = "inst-1:acme:sensor-1", true
+	_, err = req.WriteTo(device)
+	require.NoError(t, err)
+	select {
+	case <-started:
+	case <-time.After(time.Second):
+		t.Fatal("authorization never started")
+	}
+	require.Equal(t, 1, srv.KickDevices("inst-1", messaging.SessionKickRequest{Tenant: "acme", Tokens: []string{"sensor-1"},
+		Reason: messaging.SessionKickCredentialChanged}))
+	_, err = packets.ReadPacket(device)
+	require.ErrorIs(t, err, io.EOF)
+	require.Zero(t, srv.Stats.Connects.Load())
 }

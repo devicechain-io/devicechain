@@ -64,19 +64,13 @@ func (c *CalloutResponder) ServeFrontend(seed, frontendPublic string) (*nats.Sub
 	if err != nil {
 		return nil, err
 	}
-	nonces := messaging.KvStreamName(messaging.LockBucketName(c.instanceId))
-	info, err := js.StreamInfo(nonces)
-	if err != nil {
-		return nil, err
-	}
-	if err := messaging.CheckMQTT5ControlStore(info); err != nil {
-		return nil, err
-	}
+	nonces := messaging.MQTT5ReplayStream(c.instanceId)
 	budget := make(chan struct{}, frontendAuthMaxInFlight)
+	healthBudget := make(chan struct{}, 1)
 	reply := func(msg *nats.Msg, r FrontendAuthReply) {
 		replyFrontend(msg, r, codec, frontendPublic)
 	}
-	sub, err := messaging.QueueSubscribeSynced(c.conn, messaging.MQTT5AuthorizeSubject(c.instanceId), frontendAuthQueue, func(msg *nats.Msg) {
+	handle := func(slots chan struct{}, healthOnly bool, msg *nats.Msg) {
 		if msg.Reply == "" || len(msg.Data) > maxFrontendAuthRequestBytes {
 			return
 		}
@@ -86,7 +80,7 @@ func (c *CalloutResponder) ServeFrontend(seed, frontendPublic string) (*nats.Sub
 			return
 		}
 		select {
-		case budget <- struct{}{}:
+		case slots <- struct{}{}:
 			c.wg.Add(1)
 			c.mu.Unlock()
 		default:
@@ -95,7 +89,7 @@ func (c *CalloutResponder) ServeFrontend(seed, frontendPublic string) (*nats.Sub
 		}
 		go func() {
 			defer func() {
-				<-budget
+				<-slots
 				c.wg.Done()
 			}()
 			plain, err := codec.Open(msg.Data, frontendPublic)
@@ -104,13 +98,16 @@ func (c *CalloutResponder) ServeFrontend(seed, frontendPublic string) (*nats.Sub
 			}
 			defer clear(plain)
 			var in messaging.MQTT5DoorRequest
-			if json.Unmarshal(plain, &in) != nil || !in.Valid(c.instanceId, msg.Reply, time.Now()) {
+			if json.Unmarshal(plain, &in) != nil || !in.Valid(c.instanceId, msg.Reply, time.Now()) || (healthOnly && !in.Probe) {
 				clear(in.Password)
 				return
 			}
 			defer clear(in.Password)
 			ctx, cancel := context.WithDeadline(c.base, in.Deadline)
 			defer cancel()
+			if err := messaging.EnsureMQTT5ReplayStore(ctx, js, c.instanceId); err != nil {
+				return
+			}
 			// A subject CAS is shared by the entire queue group. The broker's TTL
 			// outlives the request, including reasonable clock skew between pods.
 			if _, err := js.Publish(messaging.MQTT5NonceSubject(c.instanceId, in.UserNkey), []byte("1"),
@@ -125,13 +122,28 @@ func (c *CalloutResponder) ServeFrontend(seed, frontendPublic string) (*nats.Sub
 				reply(msg, c.authorizeFrontend(ctx, in))
 			}
 		}()
+	}
+	health, err := messaging.QueueSubscribeSynced(c.conn, messaging.MQTT5HealthSubject(c.instanceId), frontendAuthQueue, func(msg *nats.Msg) {
+		handle(healthBudget, true, msg)
+	})
+	if err != nil {
+		return nil, err
+	}
+	if err := health.SetPendingLimits(4, 16<<10); err != nil {
+		_ = health.Unsubscribe()
+		return nil, err
+	}
+	sub, err := messaging.QueueSubscribeSynced(c.conn, messaging.MQTT5AuthorizeSubject(c.instanceId), frontendAuthQueue, func(msg *nats.Msg) {
+		handle(budget, false, msg)
 	})
 	if err == nil {
 		if err := sub.SetPendingLimits(64, 2<<20); err != nil {
 			_ = sub.Unsubscribe()
+			_ = health.Unsubscribe()
 			return nil, err
 		}
 		c.frontendSub = sub
+		c.frontendHealthSub = health
 		if c.sessions != nil {
 			evict := func(ctx context.Context, hash string) (bool, error) {
 				var ended bool
@@ -143,6 +155,9 @@ func (c *CalloutResponder) ServeFrontend(seed, frontendPublic string) (*nats.Sub
 			}
 			c.sessions.previewEvict.Store(&evict)
 		}
+	}
+	if err != nil {
+		_ = health.Unsubscribe()
 	}
 	return sub, err
 }

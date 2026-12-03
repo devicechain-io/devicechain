@@ -90,6 +90,8 @@ type connzConn struct {
 	MQTTClient string     `json:"mqtt_client"`
 	Type       string     `json:"type"`
 	Start      *time.Time `json:"start"`
+	Name       string     `json:"name"`
+	AuthUser   string     `json:"authorized_user"`
 }
 
 // LiveDevice is one device the broker currently holds a plain connection for.

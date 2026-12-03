@@ -5,6 +5,7 @@ package natsauth_test
 
 import (
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -57,13 +58,14 @@ func TestPreviewDoorAndInboxAreProtectedByTheBroker(t *testing.T) {
 			require.NoError(t, err)
 			t.Cleanup(other.Close)
 			inbox := preview.NewInbox()
-			for _, subject := range []string{door, inbox} {
+			stored := strings.TrimSuffix(messaging.MQTT5StoredSubject(respInstance), ">") + "example"
+			for _, subject := range []string{door, inbox, messaging.MQTT5HealthSubject(respInstance), stored, messaging.MQTT5PresenceSubject(respInstance)} {
 				_, err := other.SubscribeSync(subject)
 				require.NoError(t, err)
 				require.NoError(t, other.Publish(subject, nil))
 			}
 			require.NoError(t, other.Flush())
-			require.Len(t, b.Violations(), 4, "the broker must deny both operations on both subjects")
+			require.Len(t, b.Violations(), 10, "the broker must deny both operations on every protected subject")
 		})
 	}
 }

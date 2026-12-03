@@ -4,12 +4,16 @@
 package frontend
 
 import (
+	"bufio"
+	"context"
+	"io"
 	"net"
 	"net/netip"
 	"testing"
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/messaging"
+	"github.com/eclipse/paho.golang/packets"
 	"github.com/nats-io/jwt/v2"
 	"github.com/nats-io/nats-server/v2/server"
 	"github.com/nats-io/nats.go"
@@ -47,6 +51,32 @@ func TestPreviewLeaseAdmitsOnlyOneReplica(t *testing.T) {
 	require.NoError(t, a.renewMembership(t.Context()))
 	require.Error(t, b.renewMembership(t.Context()))
 	require.NoError(t, a.renewMembership(t.Context()))
+
+	lost := &lostOwnerReply{JetStreamContext: a.js, subject: messaging.MQTT5OwnerSubject(cfg.Instance)}
+	a.js = lost
+	require.ErrorIs(t, a.renewMembership(t.Context()), nats.ErrTimeout)
+	require.True(t, lost.committed, "the broker stored the renewal before its reply was lost")
+	require.Error(t, b.renewMembership(t.Context()), "the successor must wait out the serving window")
+	require.NoError(t, a.renewMembership(t.Context()), "the same owner can recover its latest revision")
+	require.Eventually(t, func() bool {
+		return b.renewMembership(t.Context()) == nil
+	}, 6*time.Second, 50*time.Millisecond, "a successor can recover well before the lock bucket TTL")
+	require.Error(t, a.renewMembership(t.Context()), "a replaced owner must never renew the successor's lease")
+}
+
+type lostOwnerReply struct {
+	nats.JetStreamContext
+	subject   string
+	committed bool
+}
+
+func (j *lostOwnerReply) Publish(subject string, payload []byte, opts ...nats.PubOpt) (*nats.PubAck, error) {
+	ack, err := j.JetStreamContext.Publish(subject, payload, opts...)
+	if err == nil && subject == j.subject && !j.committed {
+		j.committed = true
+		return nil, nats.ErrTimeout
+	}
+	return ack, err
 }
 
 func TestSourceBudgetPersistsAfterSocketCloses(t *testing.T) {
@@ -59,6 +89,16 @@ func TestSourceBudgetPersistsAfterSocketCloses(t *testing.T) {
 	addr.Port++ // new connection, same source
 	require.False(t, srv.allowSource(addr, now))
 	require.True(t, srv.allowSource(addr, now.Add(sourceRefillInterval)))
+}
+
+func TestSuccessfulConnectReturnsCapacityToSharedSource(t *testing.T) {
+	srv := Server{sources: make(map[netip.Addr]sourceBudget)}
+	addr := &net.TCPAddr{IP: net.IPv4(10, 0, 0, 1), Port: 12345}
+	now := time.Now()
+	for range 4 * sourceConnectBurst {
+		require.True(t, srv.allowSource(addr, now), "devices behind the same NAT can reconnect in sequence")
+		srv.refundSource(addr)
+	}
 }
 
 func TestPreviewGrantsRequireFiniteExpiry(t *testing.T) {
@@ -105,7 +145,7 @@ func TestPreviewLiveSuffixLimitRejectsRacedAdmission(t *testing.T) {
 
 func TestPreviewTenantCannotFillTheSharedPublishWindowWithSmallPackets(t *testing.T) {
 	srv := &Server{cfg: Config{Instance: "inst-1"}}
-	socket := &conn{s: srv, budget: &tenantBudget{}}
+	socket := &conn{s: srv, grant: &Grant{Tenant: "acme"}, budget: &tenantBudget{}}
 	charge := publishCharge(128)
 	for range 64 {
 		require.True(t, socket.chargePublish(charge))
@@ -114,3 +154,89 @@ func TestPreviewTenantCannotFillTheSharedPublishWindowWithSmallPackets(t *testin
 	socket.releasePublish(charge)
 	require.True(t, socket.chargePublish(charge))
 }
+
+func TestPreviewDisconnectKeepsOutstandingTenantCharges(t *testing.T) {
+	const tenant = "acme"
+	budget := &tenantBudget{sockets: 2}
+	srv := &Server{cfg: Config{Instance: "inst-1"}, tenantBudgets: map[string]*tenantBudget{tenant: budget}}
+	first := &conn{s: srv, grant: &Grant{Tenant: tenant}, clientID: "first", budget: budget}
+	second := &conn{s: srv, grant: &Grant{Tenant: tenant}, clientID: "second", budget: budget}
+	require.True(t, first.chargePublish(maxTenantPublishBytes))
+	srv.unregister(first)
+	require.False(t, second.chargePublish(publishCharge(20)), "the first socket's futures can still occupy the replica window")
+	first.releasePublish(maxTenantPublishBytes)
+	require.True(t, second.chargePublish(publishCharge(20)))
+}
+
+func TestPreviewPreservesGatewayStoreHeadroom(t *testing.T) {
+	srv := &Server{}
+	before := &messaging.MQTT5Store{PreviewBytes: 100, PreviewMessages: 2}
+	srv.setStore(before, srv.beginStoreSample())
+	require.True(t, srv.reserveStore(before, 50))
+	require.False(t, srv.reserveStore(before, 51))
+	after := &messaging.MQTT5Store{PreviewBytes: 100, PreviewMessages: 2}
+	sample := srv.beginStoreSample()
+	srv.finishStoreReceipt(&storeReceipt{bytes: 50})
+	srv.setStore(after, sample)
+	require.False(t, srv.reserveStore(after, 51), "a sample may have missed the previous in-flight append")
+	require.True(t, srv.reserveStore(after, 49))
+	require.False(t, srv.reserveStore(after, 1), "the message ceiling also protects the gateway")
+}
+
+func TestPreviewFlushesOnlyCommittedPrefixBeforeFailedPublish(t *testing.T) {
+	srv := &Server{cfg: DefaultConfig()}
+	wire, device := net.Pipe()
+	t.Cleanup(func() { _ = device.Close() })
+	require.NoError(t, device.SetReadDeadline(time.Now().Add(time.Second)))
+	ctx, cancel := context.WithCancel(t.Context())
+	socket := &conn{s: srv, nc: wire, bw: bufio.NewWriter(wire), ctx: ctx, cancel: cancel,
+		done: make(chan struct{}), maxWire: 1024, acks: make(chan pendingAck, 3)}
+	for i := range 3 {
+		future := &resolvedPublish{ok: make(chan *nats.PubAck, 1), err: make(chan error, 1)}
+		if i == 1 {
+			future.err <- nats.ErrTimeout
+		} else {
+			future.ok <- &nats.PubAck{Stream: messaging.MqttMessageStore, Sequence: uint64(i + 1)}
+		}
+		socket.acks <- pendingAck{pid: uint16(i + 1), fut: future, stream: messaging.MqttMessageStore}
+	}
+	go socket.ackLoop()
+	packet, err := packets.ReadPacket(device)
+	require.NoError(t, err)
+	ack := packet.Content.(*packets.Puback)
+	require.EqualValues(t, 1, ack.PacketID)
+	require.Zero(t, ack.ReasonCode)
+	_, err = packets.ReadPacket(device)
+	require.ErrorIs(t, err, io.EOF)
+	require.EqualValues(t, 1, srv.Stats.Acked.Load())
+	require.EqualValues(t, 1, srv.Stats.AckFailed.Load())
+}
+
+func TestPreviewRefusesPubAckWithoutStoredReceipt(t *testing.T) {
+	srv := &Server{cfg: Config{AckTimeout: 20 * time.Millisecond, WriteTimeout: time.Second}}
+	wire, device := net.Pipe()
+	t.Cleanup(func() { _ = device.Close() })
+	require.NoError(t, device.SetReadDeadline(time.Now().Add(time.Second)))
+	ctx, cancel := context.WithCancel(t.Context())
+	socket := &conn{s: srv, nc: wire, bw: bufio.NewWriter(wire), ctx: ctx, cancel: cancel,
+		done: make(chan struct{}), maxWire: 1024, acks: make(chan pendingAck, 1)}
+	future := &resolvedPublish{ok: make(chan *nats.PubAck, 1), err: make(chan error, 1)}
+	future.ok <- &nats.PubAck{Stream: messaging.MqttMessageStore, Sequence: 17}
+	socket.acks <- pendingAck{pid: 1, fut: future, stream: messaging.MqttMessageStore,
+		receipt: &storeReceipt{stored: make(chan uint64, 1)}}
+	go socket.ackLoop()
+	_, err := packets.ReadPacket(device)
+	require.ErrorIs(t, err, io.EOF)
+	require.Zero(t, srv.Stats.Acked.Load())
+	require.EqualValues(t, 1, srv.Stats.AckFailed.Load())
+}
+
+type resolvedPublish struct {
+	nats.PubAckFuture
+	ok  chan *nats.PubAck
+	err chan error
+}
+
+func (f *resolvedPublish) Ok() <-chan *nats.PubAck { return f.ok }
+
+func (f *resolvedPublish) Err() <-chan error { return f.err }

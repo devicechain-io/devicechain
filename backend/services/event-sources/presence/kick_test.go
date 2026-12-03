@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/devicechain-io/dc-microservice/natsauth"
 	mqtt "github.com/eclipse/paho.mqtt.golang"
 	nats "github.com/nats-io/nats.go"
 	"github.com/stretchr/testify/require"
@@ -127,4 +128,13 @@ func TestKickTreatsAConnectionThatIsAlreadyGoneAsEnded(t *testing.T) {
 		kick:  func(string) string { return `{"error":{"description":"no such client or leafnode id"}}` }}
 	_, err := KickDevices(context.Background(), f, testInstance, "acme", []string{"sensor-001"}, time.Millisecond)
 	require.NoError(t, err)
+}
+
+func TestPreviewKickDoesNotConfirmWhileAnUncoordinatedListenerIsLive(t *testing.T) {
+	f := &kickFakeRequester{servers: []string{"S1"}, expected: 1,
+		connz: map[string]string{"S1": fmt.Sprintf(`{"data":{"total":2,"num_connections":2,"connections":[{"cid":7,"mqtt_client":"inst-1:acme:sensor-001"},{"cid":8,"name":"dc-mqtt5-frontend","authorized_user":%q}]}}`, natsauth.MQTT5FrontendUser)},
+		kick:  func(string) string { return `{}` }}
+	n, err := KickDevicesWithPreview(t.Context(), f, testInstance, "acme", []string{"sensor-001"}, time.Millisecond)
+	require.ErrorContains(t, err, "earlier MQTT 5 listener")
+	require.Equal(t, 1, n, "the legacy MQTT device is still kicked")
 }

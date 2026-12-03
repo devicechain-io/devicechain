@@ -93,8 +93,16 @@ type Server struct {
 	Stats Stats
 
 	member          string
-	ownerRevision   uint64
-	routeUntil      atomic.Pointer[time.Time]
+	owner           observedOwner
+	leaseUntil      atomic.Pointer[time.Time]
+	leaseTimer      *time.Timer
+	routeHealthy    atomic.Bool
+	store           atomic.Pointer[messaging.MQTT5Store]
+	storeUsed       storeBudget
+	storeIssued     storeBudget
+	storeInFlight   storeBudget
+	receiptSub      *nats.Subscription
+	receipts        sync.Map
 	storeBackoff    atomic.Bool
 	mu              sync.Mutex
 	sessions        map[string]*conn
@@ -149,6 +157,19 @@ func (s *Server) allowSource(addr net.Addr, now time.Time) bool {
 	return true
 }
 
+// refundSource needs s.mu. Only authenticated connections release their burst token.
+func (s *Server) refundSource(addr net.Addr) {
+	peer, err := netip.ParseAddrPort(addr.String())
+	if err != nil {
+		return
+	}
+	ip := peer.Addr().Unmap()
+	if budget, ok := s.sources[ip]; ok {
+		budget.tokens = min(budget.tokens+1, sourceConnectBurst)
+		s.sources[ip] = budget
+	}
+}
+
 // New builds a front end over a NATS connection that holds the publish rights of the device plane
 // (the front end, like the broker, is what makes a device subject broker-asserted).
 func New(cfg Config, nc *nats.Conn, auth Authorizer) (*Server, error) {
@@ -171,30 +192,37 @@ func New(cfg Config, nc *nats.Conn, auth Authorizer) (*Server, error) {
 		sessions: map[string]*conn{}, sockets: map[*conn]struct{}{}, sources: map[netip.Addr]sourceBudget{}, tenantBudgets: map[string]*tenantBudget{}}, nil
 }
 
-// CheckRoute refreshes readiness after the durable route, authorization door,
-// and session lease are all confirmed. The caller owns the refresh loop.
+// CheckRoute refreshes CONNECT readiness and the independently enforced serving lease.
+// The caller owns the refresh loop.
 func (s *Server) CheckRoute(ctx context.Context, probe func(context.Context) error) error {
-	fill, err := messaging.CheckMQTT5Store(ctx, s.js, s.cfg.Instance)
-	if err == nil {
-		err = probe(ctx)
-	}
 	started := time.Now()
-	if err == nil {
-		err = s.renewMembership(ctx)
-	}
-	if err != nil {
-		s.routeUntil.Store(nil)
-		s.fenceSessions()
+	if err := s.renewMembership(ctx); err != nil {
+		s.routeHealthy.Store(false)
 		return err
 	}
-	s.storeBackoff.Store(messaging.NextMqttStoreBackoff(s.storeBackoff.Load(), fill))
-	until := started.Add(messaging.MQTT5SessionLease)
-	s.routeUntil.Store(&until)
-	return nil
+	s.setServingLease(started.Add(messaging.MQTT5SessionLease))
+	sample := s.beginStoreSample()
+	store, err := messaging.ReadMQTT5Store(ctx, s.js, s.cfg.Instance)
+	if err == nil && !store.Receipts {
+		err = errors.New("MQTT 5 needs broker receipts for stored appends")
+	}
+	if err == nil {
+		s.setStore(&store, sample)
+		s.storeBackoff.Store(messaging.NextMqttStoreBackoff(s.storeBackoff.Load(), store.Fill))
+		err = probe(ctx)
+	} else {
+		s.setStore(nil, sample)
+	}
+	s.routeHealthy.Store(err == nil)
+	return err
 }
 
 func (s *Server) RouteReady() bool {
-	until := s.routeUntil.Load()
+	return s.serving() && (s.cfg.Instance == "" || (s.routeHealthy.Load() && !s.storeBackoff.Load()))
+}
+
+func (s *Server) serving() bool {
+	until := s.leaseUntil.Load()
 	return s.nc.IsConnected() && (s.cfg.Instance == "" || (until != nil && time.Now().Before(*until)))
 }
 
@@ -262,6 +290,12 @@ func (s *Server) Close() {
 	}
 	s.closed = true
 	s.stop()
+	if s.leaseTimer != nil {
+		s.leaseTimer.Stop()
+	}
+	if s.receiptSub != nil {
+		_ = s.receiptSub.Unsubscribe()
+	}
 	if s.ln != nil {
 		_ = s.ln.Close()
 	}
@@ -285,7 +319,7 @@ func (s *Server) Close() {
 // this replica (0x8E).
 func (s *Server) register(c *conn, clientID string) bool {
 	s.mu.Lock()
-	if _, present := s.sockets[c]; s.closed || !present || c.ctx.Err() != nil {
+	if _, present := s.sockets[c]; s.closed || !present || c.ctx.Err() != nil || (s.nc != nil && !s.RouteReady()) {
 		s.mu.Unlock()
 		return false
 	}
@@ -300,9 +334,7 @@ func (s *Server) register(c *conn, clientID string) bool {
 			if len(s.tenantBudgets) >= maxTrackedTenants {
 				second := time.Now().Unix()
 				for tenant, limits := range s.tenantBudgets {
-					if limits.sockets == 0 && limits.second < second {
-						delete(s.tenantBudgets, tenant)
-					}
+					s.pruneBudget(tenant, limits, second)
 				}
 				if len(s.tenantBudgets) >= maxTrackedTenants {
 					s.mu.Unlock()
@@ -331,19 +363,16 @@ func (s *Server) register(c *conn, clientID string) bool {
 
 func (s *Server) unregister(c *conn) {
 	s.mu.Lock()
+	s.publishPresence(c, time.Now())
 	delete(s.sockets, c)
 	if c.clientID == "" {
 		s.unauthenticated--
 	}
 	if c.budget != nil {
 		c.budget.sockets--
-		c.budget.bytes -= c.publishBytes
 		c.budget.subscriptions -= c.subscriptionCount
 		s.subscriptions -= c.subscriptionCount
-		if c.budget.sockets == 0 && c.budget.second < time.Now().Unix() {
-			delete(s.tenantBudgets, c.grant.Tenant)
-		}
-		c.budget = nil
+		s.pruneBudget(c.grant.Tenant, c.budget, time.Now().Unix())
 	}
 	if s.sessions[c.clientID] == c {
 		delete(s.sessions, c.clientID)

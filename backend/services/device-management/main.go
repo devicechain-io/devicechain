@@ -5,6 +5,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"github.com/devicechain-io/dc-microservice/actiongate"
 	"os"
@@ -1542,10 +1543,13 @@ func afterMicroserviceStarted(ctx context.Context) error {
 		}
 	}
 	if err := serveMQTT5Preview(os.Getenv, seeds.XKeySeed, func(seed, public string) error {
+		if CalloutResponder == nil {
+			return errors.New("MQTT 5 Preview requires the broker authorization callout")
+		}
 		_, err := CalloutResponder.ServeFrontend(seed, public)
 		return err
 	}); err != nil {
-		return err
+		log.Error().Err(err).Msg("MQTT 5 Preview authorization is unavailable.")
 	}
 
 	return nil

@@ -23,11 +23,12 @@ import (
 // pendingAck is one QoS 1 PUBLISH awaiting its PUBACK: either a JetStream future, or a reason code
 // already decided (a refusal), which still goes out in arrival order.
 type pendingAck struct {
-	pid    uint16
-	fut    nats.PubAckFuture
-	code   byte
-	stream string
-	bytes  int
+	pid     uint16
+	fut     nats.PubAckFuture
+	code    byte
+	stream  string
+	bytes   int
+	receipt *storeReceipt
 }
 
 type conn struct {
@@ -35,17 +36,17 @@ type conn struct {
 	nc net.Conn
 	br *bufio.Reader
 
-	wmu          sync.Mutex
-	bw           *bufio.Writer
-	connected    bool
-	inflight     map[uint16]struct{}
-	bufferedAcks []uint16
+	wmu             sync.Mutex
+	bw              *bufio.Writer
+	connected       bool
+	inflight        map[uint16]struct{}
+	bufferedAcks    []uint16
+	bufferedSuccess int64
 
 	ctx               context.Context
 	cancel            context.CancelFunc
 	candidateID       string
 	budget            *tenantBudget
-	publishBytes      int
 	subscriptionCount int
 	connectedAt       time.Time
 	finished          chan struct{}
@@ -81,6 +82,9 @@ func (c *conn) handle() {
 	defer func() {
 		c.close()
 		<-ackDone
+		for len(c.acks) > 0 {
+			go c.abandonPublish(<-c.acks)
+		}
 	}()
 	go c.watchDownlinkAcks()
 	c.readLoop(keepAlive)
@@ -147,7 +151,7 @@ func (c *conn) connect() (time.Duration, bool) {
 	case strings.HasSuffix(in.Username, ":@x509"):
 		return refuse(packets.ConnackNotAuthorized, "")
 	}
-	if !s.RouteReady() || s.storeBackoff.Load() {
+	if !s.RouteReady() {
 		s.Stats.AuthUnavailable.Add(1)
 		return refuse(0x88, "")
 	}
@@ -164,7 +168,7 @@ func (c *conn) connect() (time.Duration, bool) {
 		s.Stats.AuthUnavailable.Add(1)
 		return refuse(0x88, "") // Server unavailable
 	}
-	if ctx.Err() != nil || !s.RouteReady() || s.storeBackoff.Load() {
+	if ctx.Err() != nil || !s.RouteReady() {
 		s.Stats.AuthUnavailable.Add(1)
 		return refuse(0x88, "")
 	}
@@ -197,7 +201,13 @@ func (c *conn) connect() (time.Duration, bool) {
 		return 0, false
 	}
 	s.mu.Lock()
+	if c.ctx.Err() != nil || s.sessions[c.clientID] != c {
+		s.mu.Unlock()
+		return 0, false
+	}
 	c.connectedAt = time.Now()
+	s.refundSource(c.nc.RemoteAddr())
+	s.publishPresence(c, time.Time{})
 	s.mu.Unlock()
 	s.Stats.Connects.Add(1)
 	if !grant.Expires.IsZero() {
@@ -249,7 +259,7 @@ func (c *conn) readLoop(deadline time.Duration) {
 			}
 			return
 		}
-		if !c.s.RouteReady() {
+		if !c.s.serving() {
 			return
 		}
 		if c.grantExpired() {
@@ -332,14 +342,16 @@ func (c *conn) onPublish(p *packets.Publish, properties []byte) bool {
 		return false
 	}
 	charge := 0
+	var size int
 	if s.cfg.Instance != "" {
+		size = len(p.Payload) + len(p.Topic) + len(properties)*2 + 256
+		charge = size
 		if p.QoS == 1 {
-			charge = publishCharge(len(p.Payload) + len(p.Topic) + len(properties)*2 + 256)
+			charge = publishCharge(size)
 		}
 		if !c.chargePublish(charge) {
 			if p.QoS == 1 {
-				s.Stats.AckFailed.Add(1)
-				return false
+				return c.enqueue(pendingAck{pid: p.PacketID, stream: messaging.MqttMessageStore, code: packets.PubackQuotaExceeded})
 			}
 			s.Stats.Publish0Failed.Add(1)
 			return true
@@ -352,6 +364,7 @@ func (c *conn) onPublish(p *packets.Publish, properties []byte) bool {
 		msg.Header.Set(propertiesHeader, encodeForwardedProperties(properties))
 	}
 	if p.QoS == 0 {
+		defer c.releasePublish(charge)
 		if !s.nc.IsConnected() || s.nc.PublishMsg(msg) != nil {
 			s.Stats.Publish0Failed.Add(1)
 		} else {
@@ -360,26 +373,30 @@ func (c *conn) onPublish(p *packets.Publish, properties []byte) bool {
 		return true
 	}
 	var opts []nats.PubOpt
-	var expected string
+	pending := pendingAck{pid: p.PacketID, bytes: charge}
 	if storedSubject != "" {
-		if !s.RouteReady() {
-			s.Stats.AckFailed.Add(1)
-			return false
+		before := s.store.Load()
+		if !s.serving() || before == nil || !s.reserveStore(before, int64(size)) {
+			c.releasePublish(charge)
+			return c.enqueue(pendingAck{pid: p.PacketID, stream: messaging.MqttMessageStore, code: packets.PubackQuotaExceeded})
 		}
 		msg.Subject = storedSubject
-		expected = messaging.MqttMessageStore
-		opts = append(opts, nats.ExpectStream(expected))
+		pending.stream = messaging.MqttMessageStore
+		pending.receipt = s.awaitStoreReceipt(msg, before, int64(size))
+		opts = append(opts, nats.ExpectStream(pending.stream))
 	}
 	s.Stats.Published1.Add(1)
 	fut, err := s.js.PublishMsgAsync(msg, opts...)
 	if err != nil {
-		s.Stats.AckFailed.Add(1)
-		if expected != "" {
-			return false
+		if pending.stream == "" {
+			s.Stats.AckFailed.Add(1)
 		}
-		return c.enqueue(pendingAck{pid: p.PacketID, code: packets.PubackUnspecifiedError})
+		c.settlePublish(pending)
+		pending.receipt, pending.bytes = nil, 0
+		pending.code = packets.PubackUnspecifiedError
 	}
-	return c.enqueue(pendingAck{pid: p.PacketID, fut: fut, stream: expected, bytes: charge})
+	pending.fut = fut
+	return c.enqueue(pending)
 }
 
 // enqueue hands a PUBACK to ackLoop in arrival order. Each entry already owns an inbound slot.
@@ -388,6 +405,7 @@ func (c *conn) enqueue(p pendingAck) bool {
 	case c.acks <- p:
 		return true
 	case <-c.done:
+		go c.abandonPublish(p)
 		return false
 	}
 }
@@ -410,12 +428,13 @@ func (c *conn) ackLoop() {
 			}
 		}
 		code := p.code
+		var ack *nats.PubAck
 		if p.fut != nil {
 			// 🔴 Each channel of a future yields its value ONCE: a non-blocking peek that receives it
 			// must keep it, or the blocking wait below waits for a value already taken.
 			settled := true
 			select {
-			case ack := <-p.fut.Ok():
+			case ack = <-p.fut.Ok():
 				code = p.ackReason(ack)
 			case err := <-p.fut.Err():
 				code = jsReason(err)
@@ -423,39 +442,61 @@ func (c *conn) ackLoop() {
 				settled = false
 				// This ack is not back yet: do not hold the earlier ones behind it.
 				if !c.flush() {
+					go c.abandonPublish(p)
 					return
 				}
 			}
 			if !settled {
 				select {
-				case ack := <-p.fut.Ok():
+				case ack = <-p.fut.Ok():
 					code = p.ackReason(ack)
 				case err := <-p.fut.Err():
 					code = jsReason(err)
 				case <-c.done:
+					go c.abandonPublish(p)
 					return
 				}
 			}
-			c.releasePublish(p.bytes)
-			if code == packets.PubackSuccess {
-				s.Stats.Acked.Add(1)
-			} else {
-				s.Stats.AckFailed.Add(1)
-				if p.stream != "" {
-					c.close()
-					return // Leave the packet unacknowledged for reconnect retry.
-				}
+			if code == packets.PubackSuccess && p.receipt != nil && !c.verifyStored(p.receipt, ack.Sequence) {
+				code = packets.PubackUnspecifiedError
+			}
+			c.settlePublish(p)
+		}
+		if (p.fut != nil || p.stream != "") && code != packets.PubackSuccess {
+			s.Stats.AckFailed.Add(1)
+			if p.stream != "" {
+				c.flush()
+				c.close()
+				return // Leave this packet and the suffix unacknowledged for reconnect retry.
 			}
 		}
-		ack := packets.NewControlPacket(packets.PUBACK)
-		pa := ack.Content.(*packets.Puback)
+		out := packets.NewControlPacket(packets.PUBACK)
+		pa := out.Content.(*packets.Puback)
 		pa.PacketID, pa.ReasonCode = p.pid, code
 		// Buffered; flushed when the queue runs dry or the next ack is still outstanding, so a burst
 		// costs one syscall rather than one per message.
-		if !c.writeAck(ack, p.pid) {
+		if !c.writeAck(out, p.pid, p.fut != nil && code == packets.PubackSuccess) {
 			return
 		}
 	}
+}
+
+func (c *conn) settlePublish(p pendingAck) {
+	if p.receipt != nil {
+		c.s.finishStoreReceipt(p.receipt)
+	}
+	c.releasePublish(p.bytes)
+}
+
+func (c *conn) abandonPublish(p pendingAck) {
+	if p.fut != nil && p.bytes != 0 {
+		select {
+		case <-p.fut.Ok():
+		case <-p.fut.Err():
+		case <-c.s.ctx.Done():
+		}
+	}
+	c.settlePublish(p)
 }
 
 func (p pendingAck) ackReason(ack *nats.PubAck) byte {
@@ -628,7 +669,7 @@ func (c *conn) writeLocked(cp *packets.ControlPacket) bool {
 	return c.flushLocked()
 }
 
-func (c *conn) writeAck(cp *packets.ControlPacket, id uint16) bool {
+func (c *conn) writeAck(cp *packets.ControlPacket, id uint16, success bool) bool {
 	c.wmu.Lock()
 	defer c.wmu.Unlock()
 	if !c.controlFits(cp) {
@@ -644,6 +685,9 @@ func (c *conn) writeAck(cp *packets.ControlPacket, id uint16) bool {
 		return false
 	}
 	c.bufferedAcks = append(c.bufferedAcks, id)
+	if success {
+		c.bufferedSuccess++
+	}
 	return true
 }
 
@@ -665,6 +709,8 @@ func (c *conn) flushLocked() bool {
 		delete(c.inflight, id)
 	}
 	c.bufferedAcks = c.bufferedAcks[:0]
+	c.s.Stats.Acked.Add(c.bufferedSuccess)
+	c.bufferedSuccess = 0
 	return true
 }
 

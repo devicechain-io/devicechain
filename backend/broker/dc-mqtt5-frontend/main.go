@@ -152,7 +152,7 @@ func run(ctx context.Context, getenv func(string) string) error {
 		return err
 	}
 	opts := []nats.Option{
-		nats.Name("dc-mqtt5-frontend"),
+		nats.Name("dc-mqtt5-frontend-managed"),
 		nats.UserInfo(s.natsUser, s.natsPassword),
 		// Every reply (JetStream publish acks, the door's answers) arrives under the login's own
 		// inbox prefix: the only inbox its permissions let it read.
@@ -199,7 +199,7 @@ func run(ctx context.Context, getenv func(string) string) error {
 		return srv.CheckRoute(check, auth.Probe)
 	}
 	if err := checkRoute(); err != nil {
-		return fmt.Errorf("checking the MQTT 5 durable route: %w", err)
+		log.Warn().Err(err).Msg("Waiting for the MQTT 5 durable route and serving lease.")
 	}
 	go func() {
 		tick := time.NewTicker(time.Second)

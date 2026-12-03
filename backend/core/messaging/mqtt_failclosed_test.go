@@ -772,3 +772,29 @@ func TestMQTT5RequiresTheReconciledProductionStoreAndDurables(t *testing.T) {
 	_, err = CheckMQTT5Store(ctx, b.js, guardInstance)
 	require.Error(t, err, "interest retention would ACK without a required durable")
 }
+
+func TestMQTT5AppendFenceRejectsTheReplacementReader(t *testing.T) {
+	b := startGuardBroker(t)
+	ctx := t.Context()
+	nmgr := failClosedManager(t, b.nc, b.js, guardInstance, true)
+	nmgr.EnableMQTT5StoreReceipts()
+	_, err := nmgr.ReconcileMqttFailClosed(ctx)
+	require.NoError(t, err)
+	before, err := ReadMQTT5Store(ctx, b.js, guardInstance)
+	require.NoError(t, err)
+	require.True(t, before.Receipts)
+	responses := MqttFailClosedDurables(guardInstance)[1]
+	subject := MqttMsgsSubject(guardInstance + "." + guardTenant + ".command-responses.device")
+	require.NoError(t, before.ConfirmAppend(ctx, b.js, guardInstance, subject))
+	require.NoError(t, b.js.DeleteConsumer(MqttMessageStore, responses.Name))
+	_, err = b.js.Publish(subject, []byte("only the unfiltered events durable held interest"))
+	require.NoError(t, err)
+	_, err = b.js.AddConsumer(MqttMessageStore, MqttFailClosedConsumerConfig(responses, 1))
+	require.NoError(t, err)
+	require.ErrorContains(t, before.ConfirmAppend(ctx, b.js, guardInstance, subject), "durable was replaced")
+
+	nmgr.mqtt5Receipts.Store(false)
+	_, err = nmgr.ReconcileMqttFailClosed(ctx)
+	require.NoError(t, err)
+	require.Nil(t, b.storeInfo().Config.RePublish, "disabling Preview retires its receipt route while the gateway remains fail-closed")
+}

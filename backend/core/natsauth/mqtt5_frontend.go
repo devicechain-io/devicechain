@@ -39,10 +39,12 @@ func MQTT5FrontendPermissions(instanceId string, rawUplinks bool) (Permissions, 
 	for _, subject := range messaging.MQTT5PublishSubjects(i, rawUplinks) {
 		g.publish(subject, messaging.MqttMsgsSubject(subject))
 	}
-	g.publish(messaging.MQTT5AuthorizeSubject(i), messaging.MQTT5MemberSubject(i, "*"),
-		messaging.MQTT5OwnerSubject(i), messaging.MQTT5ControlReply(i, "*"))
-	g.api("STREAM.INFO." + messaging.KvStreamName(messaging.LockBucketName(i)))
+	g.publish(messaging.MQTT5AuthorizeSubject(i), messaging.MQTT5HealthSubject(i), messaging.MQTT5MemberSubject(i, "*"),
+		messaging.MQTT5OwnerSubject(i), messaging.MQTT5ControlReply(i, "*"), messaging.MQTT5PresenceSubject(i))
+	locks := messaging.KvStreamName(messaging.LockBucketName(i))
+	g.api("STREAM.INFO."+locks, "DIRECT.GET."+locks+"."+messaging.MQTT5OwnerSubject(i))
 	g.subscribe(messaging.MQTT5ControlSubject(i, "*"))
+	g.subscribe(messaging.MQTT5StoredSubject(i))
 	g.api("STREAM.INFO." + messaging.MqttMessageStore)
 	for _, durable := range messaging.MqttFailClosedDurables(i) {
 		g.api("CONSUMER.INFO." + messaging.MqttMessageStore + "." + durable.Name)
@@ -68,6 +70,9 @@ func AddMQTT5FrontendLogin(instanceId string, users map[string]map[string]Permis
 		users[AppAccount] = map[string]Permissions{}
 	}
 	door := messaging.MQTT5AuthorizeSubject(instanceId)
+	health := messaging.MQTT5HealthSubject(instanceId)
+	stored := messaging.MQTT5StoredSubject(instanceId)
+	presence := messaging.MQTT5PresenceSubject(instanceId)
 	inbox := messaging.InboxPrefix(messaging.MQTT5FrontendPrincipal) + ".>"
 	for user, perms := range users[AppAccount] {
 		pub, sub := Rules{}, Rules{}
@@ -77,19 +82,19 @@ func AddMQTT5FrontendLogin(instanceId string, users map[string]map[string]Permis
 		if perms.Subscribe != nil {
 			sub = *perms.Subscribe
 		}
-		pub.Deny = append(slices.Clone(pub.Deny), door, messaging.SessionKickSubject(instanceId),
+		pub.Deny = append(slices.Clone(pub.Deny), door, health, stored, presence, messaging.SessionKickSubject(instanceId),
 			messaging.MQTT5MemberSubject(instanceId, "*"), messaging.MQTT5OwnerSubject(instanceId), messaging.MQTT5ControlReply(instanceId, "*"))
 		if user == LoginUser(sessionKickResponderArea) || user == LoginUser(calloutArea) {
 			pub.Allow = append(slices.Clone(pub.Allow), messaging.MQTT5ControlSubject(instanceId, "*"))
 			sub.Allow = append(slices.Clone(sub.Allow), messaging.MQTT5ControlReply(instanceId, "*"))
 			if user == LoginUser(sessionKickResponderArea) {
-				sub.Allow = append(sub.Allow, messaging.MQTT5SessionKickSubject(instanceId))
+				sub.Allow = append(sub.Allow, messaging.MQTT5SessionKickSubject(instanceId), presence)
 			}
 			slices.Sort(pub.Allow)
 			slices.Sort(sub.Allow)
 		} else {
 			pub.Deny = append(pub.Deny, messaging.MQTT5ControlSubject(instanceId, "*"))
-			sub.Deny = append(slices.Clone(sub.Deny), messaging.MQTT5ControlReply(instanceId, "*"), messaging.MQTT5SessionKickSubject(instanceId))
+			sub.Deny = append(slices.Clone(sub.Deny), messaging.MQTT5ControlReply(instanceId, "*"), messaging.MQTT5SessionKickSubject(instanceId), presence)
 		}
 		kickInbox := messaging.MQTT5SessionKickInbox(instanceId, "*")
 		if user == LoginUser(sessionKickResponderArea) {
@@ -105,7 +110,7 @@ func AddMQTT5FrontendLogin(instanceId string, users map[string]map[string]Permis
 			pub.Deny = append(pub.Deny, messaging.MQTT5SessionKickSubject(instanceId))
 			sub.Deny = append(slices.Clone(sub.Deny), kickInbox)
 		}
-		sub.Deny = append(slices.Clone(sub.Deny), inbox, messaging.MqttMsgsSubject(">"), messaging.MQTT5ControlSubject(instanceId, "*"))
+		sub.Deny = append(slices.Clone(sub.Deny), inbox, stored, messaging.MqttMsgsSubject(">"), messaging.MQTT5ControlSubject(instanceId, "*"))
 		if user == ServiceUser {
 			// This broad transitional login could otherwise change the store behind
 			// the Preview writer or create a stream that captures a protected inbox.
@@ -124,22 +129,29 @@ func AddMQTT5FrontendLogin(instanceId string, users map[string]map[string]Permis
 			}
 		}
 		nonce := messaging.MQTT5NonceSubject(instanceId, "*")
+		replay := messaging.MQTT5ReplayStream(instanceId)
+		legacyNonce := "$KV." + messaging.LockBucketName(instanceId) + ".mqtt5-auth.*"
 		if user == LoginUser(calloutArea) {
 			pub.Allow = append(slices.Clone(pub.Allow), nonce, jsAPI+"STREAM.INFO."+messaging.KvStreamName(messaging.LockBucketName(instanceId)),
-				messaging.MQTT5SessionKickSubject(instanceId))
+				jsAPI+"STREAM.INFO."+replay, jsAPI+"STREAM.CREATE."+replay, messaging.MQTT5SessionKickSubject(instanceId))
+			sub.Allow = append(slices.Clone(sub.Allow), health)
+			slices.Sort(sub.Allow)
 			slices.Sort(pub.Allow)
 		} else {
 			pub.Deny = append(pub.Deny, nonce)
+			pub.Deny = append(pub.Deny, "$JS.API.STREAM.DELETE."+replay, "$JS.API.STREAM.PURGE."+replay,
+				"$JS.API.STREAM.MSG.DELETE."+replay)
 			pub.Deny = append(pub.Deny, inbox)
-			sub.Deny = append(sub.Deny, door)
+			sub.Deny = append(sub.Deny, door, health)
 		}
+		pub.Deny = append(pub.Deny, legacyNonce)
 		slices.Sort(pub.Deny)
 		slices.Sort(sub.Deny)
 		perms.Publish, perms.Subscribe = &pub, &sub
 		users[AppAccount][user] = perms
 	}
-	p.Publish.Deny = []string{inbox}
-	p.Subscribe.Deny = []string{door}
+	p.Publish.Deny = []string{inbox, stored}
+	p.Subscribe.Deny = []string{door, health}
 	users[AppAccount][MQTT5FrontendUser] = p
 	return nil
 }

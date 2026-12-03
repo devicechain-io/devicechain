@@ -357,6 +357,8 @@ type NatsManager struct {
 	// (mqtt_failclosed_view.go), built on first use under mqttViewOnce, like bp.
 	mqttViewOnce  sync.Once
 	mqttViewState *mqttStoreView
+
+	mqtt5Receipts atomic.Bool
 	// mqttLockKV is the locks bucket the fail-closed pass writes under, opened on first use
 	// under mqttLockMu. mqttClock is the lease's clock, nil (time.Now) outside tests.
 	mqttLockMu sync.Mutex

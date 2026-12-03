@@ -360,6 +360,14 @@ func startBrokerPresence(ctx context.Context, peers *svcclient.Peers) {
 	if stopWaker := attachCommandWake(tap, infra, peers); stopWaker != nil {
 		rt.stops = append(rt.stops, stopWaker)
 	}
+	if os.Getenv("DC_MQTT5_PREVIEW_ENABLED") == "true" {
+		sub, err := tap.SubscribePreview(runCtx, NatsManager.Conn())
+		if err != nil {
+			log.Warn().Err(err).Msg("MQTT 5 presence will be repaired by the broker census.")
+		} else {
+			rt.stops = append([]func(){func() { _ = sub.Unsubscribe() }}, rt.stops...)
+		}
+	}
 
 	// 🔴 A TYPED NIL IS NOT A NIL INTERFACE. canary is a *presence.Canary that is
 	// deliberately left nil when there is no observer to see a probe; assigning it

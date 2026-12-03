@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/messaging"
+	"github.com/devicechain-io/dc-microservice/natsauth"
 )
 
 // Ending a device's live broker sessions (the revocation half of the platform MQTT broker
@@ -65,6 +66,18 @@ const connectionGone = "no such client or leafnode id"
 // ended or already gone.
 func KickDevices(ctx context.Context, r Requester, instanceId, tenant string, tokens []string,
 	gather time.Duration) (int, error) {
+	return kickDevices(ctx, r, instanceId, tenant, tokens, gather, false)
+}
+
+// KickDevicesWithPreview also checks for the predecessor's broker connection.
+// That listener cannot confirm individual revocations and must finish stopping.
+func KickDevicesWithPreview(ctx context.Context, r Requester, instanceId, tenant string, tokens []string,
+	gather time.Duration) (int, error) {
+	return kickDevices(ctx, r, instanceId, tenant, tokens, gather, true)
+}
+
+func kickDevices(ctx context.Context, r Requester, instanceId, tenant string, tokens []string,
+	gather time.Duration, checkPredecessor bool) (int, error) {
 	want := make(map[string]bool, len(tokens))
 	for _, t := range tokens {
 		want[t] = true
@@ -87,10 +100,9 @@ func KickDevices(ctx context.Context, r Requester, instanceId, tenant string, to
 	kicked := 0
 	var failures []error
 	for _, id := range servers {
-		cids, err := findSessions(ctx, r, instanceId, tenant, want, id)
+		cids, err := findSessions(ctx, r, instanceId, tenant, want, id, checkPredecessor)
 		if err != nil {
 			failures = append(failures, err)
-			continue
 		}
 		for _, cid := range cids {
 			if err := kickOne(ctx, r, id, cid); err != nil {
@@ -109,12 +121,13 @@ func KickDevices(ctx context.Context, r Requester, instanceId, tenant string, to
 // findSessions pages one server's connections and returns the connection ids belonging to a
 // wanted device of tenant in this instance.
 func findSessions(ctx context.Context, r Requester, instanceId, tenant string, want map[string]bool,
-	serverID string) ([]uint64, error) {
+	serverID string, checkPredecessor bool) ([]uint64, error) {
 	subject := fmt.Sprintf(sysServerDirect, serverID, "CONNZ")
 	var cids []uint64
+	var predecessor error
 	offset := 0
 	for page := 0; page < connzPageLimit; page++ {
-		body, err := json.Marshal(map[string]any{"offset": offset, "limit": connzPageSize})
+		body, err := json.Marshal(map[string]any{"offset": offset, "limit": connzPageSize, "auth": checkPredecessor})
 		if err != nil {
 			return nil, err
 		}
@@ -133,6 +146,9 @@ func findSessions(ctx context.Context, r Requester, instanceId, tenant string, w
 			return nil, fmt.Errorf("server %s returned no connection data", serverID)
 		}
 		for _, c := range reply.Data.Connections {
+			if checkPredecessor && c.AuthUser == natsauth.MQTT5FrontendUser && c.Name == "dc-mqtt5-frontend" {
+				predecessor = errors.New("an earlier MQTT 5 listener is still connected and cannot confirm session revocation")
+			}
 			if c.MQTTClient == "" || c.Cid == 0 {
 				continue
 			}
@@ -144,7 +160,7 @@ func findSessions(ctx context.Context, r Requester, instanceId, tenant string, w
 		}
 		offset += reply.Data.NumConns
 		if reply.Data.NumConns == 0 || offset >= reply.Data.Total {
-			return cids, nil
+			return cids, predecessor
 		}
 	}
 	return nil, fmt.Errorf("server %s did not finish listing connections within %d pages", serverID, connzPageLimit)

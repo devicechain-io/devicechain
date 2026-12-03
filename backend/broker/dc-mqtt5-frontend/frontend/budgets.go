@@ -12,6 +12,7 @@ const (
 	maxReplicaSubscriptions     = 512
 	maxTenantPublishBytes       = 4 << 20
 	maxTenantPublishesPerSecond = 256
+	maxTenantBytesPerSecond     = 16 << 20
 )
 
 // Charge small publishes a minimum so a tenant cannot fill the shared JetStream
@@ -26,6 +27,7 @@ type tenantBudget struct {
 	bytes         int
 	second        int64
 	publishes     int
+	trafficBytes  int
 }
 
 func (c *conn) chargePublish(bytes int) bool {
@@ -40,13 +42,15 @@ func (c *conn) chargePublish(bytes int) bool {
 	if now > tenant.second {
 		tenant.second = now
 		tenant.publishes = 0
+		tenant.trafficBytes = 0
 	}
-	if tenant.publishes >= maxTenantPublishesPerSecond || tenant.bytes+bytes > maxTenantPublishBytes {
+	if tenant.publishes >= maxTenantPublishesPerSecond || tenant.bytes+bytes > maxTenantPublishBytes ||
+		tenant.trafficBytes+bytes > maxTenantBytesPerSecond {
 		return false
 	}
 	tenant.publishes++
+	tenant.trafficBytes += bytes
 	tenant.bytes += bytes
-	c.publishBytes += bytes
 	return true
 }
 
@@ -58,7 +62,14 @@ func (c *conn) releasePublish(bytes int) {
 	defer c.s.mu.Unlock()
 	if c.budget != nil {
 		c.budget.bytes -= bytes
-		c.publishBytes -= bytes
+		c.s.pruneBudget(c.grant.Tenant, c.budget, time.Now().Unix())
+	}
+}
+
+// pruneBudget needs s.mu. Outstanding broker futures keep their tenant's budget alive.
+func (s *Server) pruneBudget(tenant string, b *tenantBudget, now int64) {
+	if b.sockets == 0 && b.bytes == 0 && b.second < now && s.tenantBudgets[tenant] == b {
+		delete(s.tenantBudgets, tenant)
 	}
 }
 

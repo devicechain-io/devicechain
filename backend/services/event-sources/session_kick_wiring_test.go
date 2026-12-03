@@ -181,13 +181,31 @@ func TestPreviewRevocationRequiresEveryRegisteredListener(t *testing.T) {
 		return sub
 	}
 	probe("a")
+	// A silent member still consumes its deadline. It must never delay sending the
+	// request to a live holder (and that holder's reply must count).
+	seen := make(chan struct{}, 1)
+	_, err = messaging.SubscribeSynced(nc, messaging.MQTT5ControlSubject("inst-1", "b"), func(*nats.Msg) {
+		select {
+		case seen <- struct{}{}:
+		default:
+		}
+	})
+	require.NoError(t, err)
 	req := messaging.NewPreviewSessionKickRequester(nc, "inst-1")
 	req.Attempts, req.AttemptTimeout = 1, 3*time.Second
 	tokens := []string{"sensor-001"}
 	revoke := func() error {
 		return req.KickDeviceSessions(t.Context(), "acme", messaging.SessionKickCredentialChanged, tokens)
 	}
-	require.ErrorContains(t, revoke(), "MQTT 5 replica did not confirm")
+	var ended int
+	ctx, cancel := context.WithTimeout(t.Context(), 300*time.Millisecond)
+	defer cancel()
+	err = messaging.VisitMQTT5Replicas(ctx, nc, "inst-1", messaging.MQTT5ReplicaControl{Inventory: true}, func(rep messaging.MQTT5ReplicaSessions) {
+		ended += rep.Kicked
+	})
+	require.ErrorContains(t, err, "MQTT 5 replica did not confirm")
+	require.Equal(t, 1, ended)
+	require.Len(t, seen, 1)
 	probe("b")
 	require.NoError(t, revoke())
 }

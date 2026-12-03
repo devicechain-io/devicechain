@@ -75,7 +75,7 @@ func (c *conn) deliver(m *nats.Msg, qos byte, noLocal bool, subscriptionID *int)
 		return
 	default:
 	}
-	if !c.s.RouteReady() || c.grantExpired() {
+	if !c.s.serving() || c.grantExpired() {
 		return
 	}
 	if m.Header.Get(qosHeader) == "0" {
@@ -120,6 +120,7 @@ func (c *conn) deliver(m *nats.Msg, qos byte, noLocal bool, subscriptionID *int)
 	if qos == 1 && len(d.inflight) >= d.maximum {
 		if len(d.waiting) >= maxQueuedDownlinks || d.bytes+size > maxQueuedBytes {
 			c.s.Stats.DownlinkQueueFull.Add(1)
+			c.close()
 			return
 		}
 		d.waiting = append(d.waiting, out)
@@ -191,6 +192,10 @@ func (c *conn) watchDownlinkAcks() {
 		case <-c.done:
 			return
 		case now := <-tick.C:
+			if c.droppedDownlink() {
+				c.close()
+				return
+			}
 			d := &c.down
 			d.mu.Lock()
 			for _, due := range d.inflight {
@@ -204,4 +209,15 @@ func (c *conn) watchDownlinkAcks() {
 			d.mu.Unlock()
 		}
 	}
+}
+
+func (c *conn) droppedDownlink() bool {
+	c.smu.Lock()
+	defer c.smu.Unlock()
+	for _, sub := range c.subs {
+		if dropped, _ := sub.Dropped(); dropped > 0 {
+			return true
+		}
+	}
+	return false
 }

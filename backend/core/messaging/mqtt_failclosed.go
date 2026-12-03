@@ -875,6 +875,18 @@ func (nmgr *NatsManager) assertMqttFailClosed(ctx context.Context, info *nats.St
 	if err != nil {
 		return rep, err
 	}
+	// The broker republishes a header-only receipt only for a stored append.
+	// Leave independently configured republish rules in place; Preview stays unready.
+	receipt := mqtt5RePublish(instanceId)
+	preview := nmgr.mqtt5Receipts.Load()
+	if preview && cfg.RePublish == nil {
+		cfg.RePublish = &receipt
+		repaired = append(repaired, "preview receipts")
+	}
+	if !preview && cfg.RePublish != nil && *cfg.RePublish == receipt {
+		cfg.RePublish = nil
+		repaired = append(repaired, "preview receipts")
+	}
 	// A store this pass created is never counted here: a missing store has no mark of this
 	// instance, so creating one is a take-over, and it is counted once, as "store", above.
 	if countRepairs && !takeOver {
@@ -1403,6 +1415,9 @@ func (nmgr *NatsManager) finishMqttFailClosed(ctx context.Context, info *nats.St
 	rep.presentDurables = nil
 	cfg := info.Config
 	applyStreamDiscard(&cfg)
+	if receipt := cfg.RePublish; receipt != nil && *receipt == mqtt5RePublish(nmgr.Microservice.InstanceId) {
+		cfg.RePublish = nil
+	}
 	cfg.MaxBytes = nmgr.Microservice.InstanceConfiguration.Infrastructure.Nats.MqttStoreMaxBytes
 	md := make(map[string]string, len(cfg.Metadata))
 	for k, v := range cfg.Metadata {

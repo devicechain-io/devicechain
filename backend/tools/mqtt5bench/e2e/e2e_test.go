@@ -5,6 +5,7 @@ package e2e_test
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net"
 	"strings"
@@ -21,6 +22,7 @@ import (
 	"github.com/devicechain-io/dc-microservice/natsauth"
 	"github.com/devicechain-io/dc-microservice/rdb"
 	putest "github.com/devicechain-io/dc-microservice/rdb/partialupdatetest"
+	"github.com/devicechain-io/dc-microservice/streams"
 	dctest "github.com/devicechain-io/dc-microservice/test"
 	"github.com/devicechain-io/dc-mqtt5-bench/rig"
 	"github.com/devicechain-io/dc-mqtt5-frontend/frontend"
@@ -145,13 +147,18 @@ func TestPreviewPublishesIntoTheReconciledGatewayStore(t *testing.T) {
 	ic.ApplyDefaults()
 	ms := &core.Microservice{InstanceId: rig.Instance, FunctionalArea: "event-sources", InstanceConfiguration: *ic}
 	store := messaging.NewNatsManager(ms, core.LifecycleCallbacks{}, nil)
-	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	store.EnableMQTT5StoreReceipts()
+	ctx, cancel := context.WithTimeout(t.Context(), 35*time.Second)
 	defer cancel()
 	require.NoError(t, store.ExecuteInitialize(ctx))
 	t.Cleanup(func() { _ = store.ExecuteStop(context.Background()) })
 	state, err := store.ReconcileMqttFailClosed(ctx)
 	require.NoError(t, err)
 	require.EqualValues(t, 16<<10, state.MaxBytes)
+	for _, suffix := range []string{streams.InboundEvents, streams.CommandResponses, streams.DeviceReports} {
+		_, err := store.NewWriter(suffix)
+		require.NoError(t, err, "the platform readers need their downstream streams")
+	}
 
 	fnc, err := b.FrontendConn()
 	require.NoError(t, err)
@@ -193,6 +200,18 @@ func TestPreviewPublishesIntoTheReconciledGatewayStore(t *testing.T) {
 			require.EqualValues(t, 1, info.NumPending)
 		}
 	}
+	t.Run("failed health probe preserves established sessions", func(t *testing.T) {
+		errProbe := errors.New("probe reply lost")
+		require.ErrorIs(t, srv.CheckRoute(ctx, func(context.Context) error { return errProbe }), errProbe)
+		require.Never(t, func() bool {
+			select {
+			case <-dev.Done():
+				return true
+			default:
+				return false
+			}
+		}, 100*time.Millisecond, 10*time.Millisecond, "the session still holds its broker lease")
+	})
 
 	// Keep the durables stalled. An append too large for the remaining capacity
 	// must leave the MQTT exchange unsettled and preserve the earlier writes.
@@ -207,6 +226,48 @@ func TestPreviewPublishesIntoTheReconciledGatewayStore(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, topic, string(msg.Data))
 	}
+	for i, durable := range messaging.MqttFailClosedDurables(rig.Instance) {
+		reader, err := store.NewMqttMessageStoreReader(durable.Kind)
+		require.NoError(t, err)
+		msg, err := reader.ReadMessage(ctx)
+		require.NoError(t, err)
+		require.Equal(t, strings.ReplaceAll(topics[i], "/", "."), msg.Subject)
+		require.Equal(t, topics[i], string(msg.Value))
+		require.NoError(t, msg.Ack())
+		reader.Close()
+	}
+
+	t.Run("reader disappears after route check", func(t *testing.T) {
+		require.NoError(t, srv.CheckRoute(ctx, auth.Probe))
+		dev, err := dial5(t, ln.Addr().String(), "acme:"+token1, rig.ClientID("acme", "sensor-1"), nil)
+		require.NoError(t, err)
+		events := messaging.MqttFailClosedDurables(rig.Instance)[0]
+		require.NoError(t, js.DeleteConsumer(messaging.MqttMessageStore, events.Name))
+		before, err := js.StreamInfo(messaging.MqttMessageStore)
+		require.NoError(t, err)
+		response, err := dev.Publish(ctx, &paho.Publish{QoS: 1, Topic: topics[0], Payload: []byte("retry after repair")})
+		require.Error(t, err, "a genuine broker PubAck can advance the sequence without storing the message")
+		require.Nil(t, response)
+		after, err := js.StreamInfo(messaging.MqttMessageStore)
+		require.NoError(t, err)
+		require.Equal(t, before.State.LastSeq+1, after.State.LastSeq)
+		require.Equal(t, before.State.Msgs, after.State.Msgs)
+		require.Error(t, srv.CheckRoute(ctx, auth.Probe))
+		require.False(t, srv.RouteReady())
+		_, err = store.ReconcileMqttFailClosed(ctx)
+		require.NoError(t, err)
+		require.NoError(t, srv.CheckRoute(ctx, auth.Probe))
+		dev, err = dial5(t, ln.Addr().String(), "acme:"+token1, rig.ClientID("acme", "sensor-1"), nil)
+		require.NoError(t, err)
+		require.Zero(t, publish1(t, dev, topics[0], "retry after repair"))
+		reader, err := store.NewMqttMessageStoreReader(events.Kind)
+		require.NoError(t, err)
+		defer reader.Close()
+		msg, err := reader.ReadMessage(ctx)
+		require.NoError(t, err)
+		require.Equal(t, "retry after repair", string(msg.Value))
+		require.NoError(t, msg.Ack())
+	})
 }
 
 // 🔴 END TO END, through the real callout decision over the real device-management model.
