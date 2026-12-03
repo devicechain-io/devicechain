@@ -1,0 +1,74 @@
+# Copyright The DeviceChain Authors
+# SPDX-License-Identifier: Apache-2.0
+
+rule_files:
+  - rendered-rules.yaml
+evaluation_interval: 1m
+tests:
+  - interval: 1m
+    input_series:
+      - series: 'devicechain_commanddelivery_control_admission_decisions_total{namespace="dci-devicechain",stage="command_enqueue",result="UNKNOWN",reason="TIMEOUT"}'
+        values: '0+1x20'
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: ControlAdmissionEvidenceUnavailable
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              devicechain_instance: devicechain
+            exp_annotations:
+              runbook_url: https://docs.devicechain.io/deployment/alert-runbook#controladmissionevidenceunavailable
+              summary: "Control admission repeatedly could not obtain evidence or tenant policy"
+      - eval_time: 5m
+        alertname: ControlAdmissionEvidenceUnavailable
+        exp_alerts: []
+  - interval: 1m
+    input_series:
+      - series: 'devicechain_devicemanagement_control_admission_audit_dropped_total{namespace="dci-devicechain",stage="attribute_observation",reason="queue_full"}'
+        values: '0+1x20'
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: ControlAdmissionAuditDropped
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              devicechain_instance: devicechain
+            exp_annotations:
+              runbook_url: https://docs.devicechain.io/deployment/alert-runbook#controladmissionauditdropped
+              summary: "Control admission journal records are being dropped"
+      - eval_time: 5m
+        alertname: ControlAdmissionAuditDropped
+        exp_alerts: []
+  - interval: 1m
+    input_series:
+      - series: 'devicechain_devicemanagement_control_admission_unexpected_enforcement_total{namespace="dci-devicechain",stage="attribute_observation"}'
+        values: '0 1+0x19'
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: ControlAdmissionUnexpectedEnforcement
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              devicechain_instance: devicechain
+            exp_annotations:
+              runbook_url: https://docs.devicechain.io/deployment/alert-runbook#controladmissionunexpectedenforcement
+              summary: "A control admission adapter returned an enforcement action in shadow mode"
+      - eval_time: 0m
+        alertname: ControlAdmissionUnexpectedEnforcement
+        exp_alerts: []
+  - interval: 1m
+    input_series:
+      - series: 'devicechain_commanddelivery_control_admission_decisions_total{namespace="dci-devicechain",stage="command_enqueue",result="WOULD_REFUSE",reason="CONTROL_HOLD"}'
+        values: '0+1x20'
+      - series: 'devicechain_commanddelivery_control_admission_decisions_total{namespace="other-instance",stage="command_enqueue",result="UNKNOWN",reason="TIMEOUT"}'
+        values: '0+1x20'
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: ControlAdmissionEvidenceUnavailable
+        exp_alerts: []
+      - eval_time: 20m
+        alertname: ControlAdmissionAuditDropped
+        exp_alerts: []
+      - eval_time: 20m
+        alertname: ControlAdmissionUnexpectedEnforcement
+        exp_alerts: []
