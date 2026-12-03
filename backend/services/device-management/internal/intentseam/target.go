@@ -150,7 +150,7 @@ func resolveTarget(tx *gorm.DB, tenant string, t Target) (*frozenTarget, Rejecti
 		return nil, reject(CodeGroupNotADeviceGroup, "entity group %q version %d collects %s, not devices",
 			t.GroupToken, t.Version, versions[0].MemberType), nil
 	}
-	frag, args, err := lowerFrozen(tenant, versions[0].Selector)
+	frag, args, err := lowerFrozen(tenant, versions[0].Selector, tx.Dialector.Name() == "postgres")
 	if err != nil {
 		return nil, Rejection{}, fmt.Errorf("entity group %q version %d: %w", t.GroupToken, t.Version, err)
 	}
@@ -158,20 +158,26 @@ func resolveTarget(tx *gorm.DB, tenant string, t Target) (*frozenTarget, Rejecti
 }
 
 // lowerFrozen lowers a frozen selector for the devices table. A frozen selector cleared the
-// publish gate, so a failure here is an error, never a rejection.
-func lowerFrozen(tenant, source string) (string, []any, error) {
+// publish gate, so a failure here is an error, never a rejection. The digest and the numeric
+// cast are Postgres expressions; on sqlite (the unit-test oracle) equality compares values
+// alone and numbers cast to REAL, as the selector's own lowering does.
+func lowerFrozen(tenant, source string, postgres bool) (string, []any, error) {
 	sel, err := selector.Compile(source, deviceMemberType)
 	if err != nil {
 		return "", nil, err
 	}
-	return sel.Lower(selector.LowerParams{
+	params := selector.LowerParams{
 		TenantId:    tenant,
 		MemberType:  deviceMemberType,
 		MemberTable: "devices",
 		FacetScope:  sharedScope,
-		NumericCast: func(col string) string { return col + "::numeric" },
-		ValueDigest: selector.PostgresValueDigest,
-	})
+		NumericCast: func(col string) string { return "CAST(" + col + " AS REAL)" },
+	}
+	if postgres {
+		params.NumericCast = func(col string) string { return col + "::numeric" }
+		params.ValueDigest = selector.PostgresValueDigest
+	}
+	return sel.Lower(params)
 }
 
 // memberPredicate is the ONE membership predicate every statement starts from: the outer devices
