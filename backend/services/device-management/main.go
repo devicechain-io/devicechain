@@ -1277,6 +1277,9 @@ func afterMicroserviceInitialized(ctx context.Context) error {
 			if err = initControlClaimSweep(); err != nil {
 				return err
 			}
+			if err = initFleetTargetSnapshotSweep(); err != nil {
+				return err
+			}
 			if err = initFleetDriver(); err != nil {
 				return err
 			}
@@ -1434,6 +1437,11 @@ func afterMicroserviceStarted(ctx context.Context) error {
 	}
 	if err = ControlClaimSweep.Start(ctx); err != nil {
 		return err
+	}
+	if FleetTargetSnapshotSweep != nil {
+		if err = FleetTargetSnapshotSweep.Start(ctx); err != nil {
+			return err
+		}
 	}
 	// Counts what control admission would have said about committed effects. It needs no
 	// configuration, refuses nothing, and a pod of the previous release simply does not run it.
@@ -1610,6 +1618,11 @@ func beforeMicroserviceStopped(ctx context.Context) error {
 	if err := ControlClaimSweep.Stop(ctx); err != nil {
 		return err
 	}
+	if FleetTargetSnapshotSweep != nil {
+		if err := FleetTargetSnapshotSweep.Stop(ctx); err != nil {
+			return err
+		}
+	}
 	if FleetMaintenance != nil {
 		if err := FleetMaintenance.Stop(ctx); err != nil {
 			return err
@@ -1728,6 +1741,11 @@ func beforeMicroserviceTerminated(ctx context.Context) error {
 	}
 	if err := ControlClaimSweep.Terminate(ctx); err != nil {
 		return err
+	}
+	if FleetTargetSnapshotSweep != nil {
+		if err := FleetTargetSnapshotSweep.Terminate(ctx); err != nil {
+			return err
+		}
 	}
 	if FleetMaintenance != nil {
 		if err := FleetMaintenance.Terminate(ctx); err != nil {

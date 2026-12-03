@@ -176,8 +176,7 @@ func TestOverlapStopsAtTheFirstHitInIDOrder(t *testing.T) {
 	if ext["otherIntentToken"] != "other-20" {
 		t.Fatalf("extensions %v", ext)
 	}
-	// The seam serves no count, so the refusal carries none: an always-empty count would be a
-	// plausible value.
+	// This older seam answer has no count: unknown must not become a numeric zero.
 	for _, k := range []string{"overlapCount", "overlapCountCapped"} {
 		if _, ok := ext[k]; ok {
 			t.Errorf("extensions carry %s", k)

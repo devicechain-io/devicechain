@@ -41,16 +41,17 @@ func TestObservedDevices(t *testing.T) {
 		}
 		return q
 	}
-	next := parsed(t, spec{maxDevices: 100_000})
+	per := int64(intent.MaxDevicesPerIntent)
+	next := parsed(t, spec{maxDevices: per})
 	cases := []struct {
 		name    string
 		entries []QuotaEntry
 		want    int64
 	}{
-		{"alone", nil, 100_000},
-		{"SHADOW and SUSPENDED counted", []QuotaEntry{e(1, intent.LifecycleShadow, 50_000), e(2, intent.LifecycleSuspended, 70_000)}, 220_000},
-		{"RETIRED and DRAFT not counted", []QuotaEntry{e(1, intent.LifecycleRetired, 90_000), e(2, intent.LifecycleDraft, 0)}, 100_000},
-		{"a republish does not count itself twice", []QuotaEntry{e(10, intent.LifecycleShadow, 100_000), e(2, intent.LifecycleShadow, 1)}, 100_001},
+		{"alone", nil, per},
+		{"SHADOW and SUSPENDED counted", []QuotaEntry{e(1, intent.LifecycleShadow, per/2), e(2, intent.LifecycleSuspended, per/4)}, per + per/2 + per/4},
+		{"RETIRED and DRAFT not counted", []QuotaEntry{e(1, intent.LifecycleRetired, per-1), e(2, intent.LifecycleDraft, 0)}, per},
+		{"a republish does not count itself twice", []QuotaEntry{e(10, intent.LifecycleShadow, per), e(2, intent.LifecycleShadow, 1)}, per + 1},
 	}
 	for _, c := range cases {
 		got, err := ObservedDevicesAfterPublish(c.entries, 10, next)
@@ -58,10 +59,22 @@ func TestObservedDevices(t *testing.T) {
 			t.Errorf("%s: %d, %v; want %d", c.name, got, err, c.want)
 		}
 	}
-	at := []QuotaEntry{e(1, intent.LifecycleShadow, 100_000), e(2, intent.LifecycleShadow, 100_000),
-		e(3, intent.LifecycleSuspended, 100_000), e(4, intent.LifecycleShadow, 100_000), e(10, intent.LifecycleShadow, 100_000)}
+	// Exactly the tenant's budget, in ceiling-sized intents: the publishing intent (id 10, whose
+	// current version is replaced by next) and enough others to fill the rest. At the launch
+	// ceiling that is MaxIntentsPerTenant intents, so "over" below, one intent more, is a state
+	// the API cannot reach (the intent count refuses it first); the function is checked on its
+	// own arithmetic here, and observedQuota (api_suite_test.go) covers what the API can reach.
+	full := intent.MaxObservedDevicesPerTenant / per
+	at := []QuotaEntry{e(10, intent.LifecycleShadow, per)}
+	for i := int64(1); i < full; i++ {
+		l := intent.LifecycleShadow
+		if i%3 == 0 {
+			l = intent.LifecycleSuspended
+		}
+		at = append(at, e(100+i, l, per))
+	}
 	if err := CheckObservedDevices(at, 10, next); err != nil {
-		t.Fatalf("exactly 500,000: %v", err)
+		t.Fatalf("exactly %d: %v", intent.MaxObservedDevicesPerTenant, err)
 	}
 	over := append(at, e(5, intent.LifecycleShadow, 1))
 	q := wantCode(t, CheckObservedDevices(over, 10, next), CodeQuotaExceeded)

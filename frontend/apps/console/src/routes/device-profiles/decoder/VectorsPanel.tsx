@@ -91,7 +91,7 @@ function VectorEditor(props: {
         <Textarea id={`${base}-text`} rows={isFrame ? 2 : 5} spellCheck={false} value={v.text} onChange={(e) => onChange({ ...v, text: e.target.value })} />
       </Cell>
 
-      <fieldset className="space-y-2">
+      <fieldset className="min-w-0 space-y-2">
         <legend className="mb-1 text-xs font-medium text-muted-foreground">{t('decVectorExpect')}</legend>
         {v.expect.map((e, ei) => (
           <div key={e.id} className="flex items-end gap-2">

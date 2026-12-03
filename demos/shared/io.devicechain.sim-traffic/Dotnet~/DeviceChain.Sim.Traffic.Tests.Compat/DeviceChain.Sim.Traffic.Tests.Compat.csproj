@@ -21,6 +21,11 @@
 
   <ItemGroup>
     <PackageReference Include="NUnit" Version="[3.6.0]" />
+    <!-- NUnit 3.6.0 depends on NETStandard.Library 1.6.0, which resolves System.Net.Http 4.1.0 and
+         System.Security.Cryptography.X509Certificates 4.1.0, both with published advisories.
+         Lifting System.Net.Http to its patched release lifts both (it needs X509Certificates 4.3.0).
+         Nothing here runs, but the lock file should not record a version with a known flaw. -->
+    <PackageReference Include="System.Net.Http" Version="4.3.4" />
   </ItemGroup>
 
   <ItemGroup>

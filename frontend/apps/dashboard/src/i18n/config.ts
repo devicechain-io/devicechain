@@ -34,6 +34,10 @@ import esCommon from './locales/es/common.json';
 import esLoad from './locales/es/load.json';
 import esSignIn from './locales/es/signIn.json';
 import esView from './locales/es/view.json';
+import deCommon from './locales/de/common.json';
+import deLoad from './locales/de/load.json';
+import deSignIn from './locales/de/signIn.json';
+import deView from './locales/de/view.json';
 import zhView from './locales/zh-CN/view.json';
 
 export interface Locale {
@@ -60,6 +64,7 @@ export interface Locale {
 export const SUPPORTED_LOCALES: Locale[] = [
   { code: 'en', label: 'English', badge: 'EN' },
   { code: 'es', label: 'Español', badge: 'ES' },
+  { code: 'de', label: 'Deutsch', badge: 'DE' },
   { code: 'zh-CN', label: '简体中文', badge: 'ZH', namespaces: ['view'] },
 ];
 
@@ -81,6 +86,7 @@ export const NAMESPACES = ['common', 'signIn', 'load', 'view'] as const;
 const resources = {
   en: { common: enCommon, signIn: enSignIn, load: enLoad, view: enView },
   es: { common: esCommon, signIn: esSignIn, load: esLoad, view: esView },
+  de: { common: deCommon, signIn: deSignIn, load: deLoad, view: deView },
   'zh-CN': { view: zhView },
   zh: { view: zhView },
 } as const;
