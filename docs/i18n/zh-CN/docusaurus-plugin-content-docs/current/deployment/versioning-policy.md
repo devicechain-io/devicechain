@@ -103,6 +103,10 @@ GraphQL 预览接口包括其专用的输入和结果类型、字段、参数及
 
 在 **v1.11** 中，device-management 的意图观测查询进入预览层级：`configurationKeyStateDigest`、`configurationKeyState`、`groupTargetsIntersect`、`previewIntentBulkChange`、`bulkChangeGranteeStanding` 和 `intentBulkChangeReadiness`，以及它们专用的输入和结果类型与拒绝代码。它们供平台的自动化服务内部使用：每个查询只响应主体为该服务的服务令牌，个人、具有受限范围的成员和代理会被拒绝。提升条件：**进入预览后经过两个次版本（默认）**。
 
+在 **v1.11** 中，设备群目标快照进入预览层级：查询 `fleetTargetSnapshot` 和 `fleetTargetSnapshotMembers`，变更操作 `createFleetTargetSnapshot`，以及它们专用的类型、输入和错误代码（参见[设备群目标快照](../reference/graphql-api.md#fleet-target-snapshots)）。提升条件：**进入预览后经过两个次版本（默认）**。三者都需要 `device:read`；具有受限范围的成员只能使用其访问权限所指定的组，代理和服务身份不能创建快照。
+
+在 **v1.12** 中，设备群状态汇总进入预览层级：查询 `fleetStateSummary` 及其专用的类型、输入和枚举，以及 `dcctl bulk-change state` 命令及其参数和输出（参见[设备群状态汇总](../reference/graphql-api.md#fleet-state-summaries)）。提升条件：**进入预览后经过两个次版本（默认）**。该查询需要 `device:read`；对具有受限范围的成员，只统计它可以读取的设备。
+
 在 **v1.11** 中，自动化区域的 `previewIntent` 查询进入预览层级，以及它的 `IntentPreview` 和 `IntentPreviewDeclaration` 类型与资格代码。它需要同时具备 `intent:write` 和 `device:read`；代理和服务身份以及具有受限范围的成员会被拒绝。提升条件：**进入预览后经过两个次版本（默认）**。
 
 在 **v1.12** 中，自动化区域的 `Intent.status` 字段及其 `intentPlans` 和 `intentShadowReport` 查询进入预览层级，以及它们专用的类型（`IntentStatus`、`IntentPlan`、`IntentState`、`IntentHealth`、`IntentPlanSearchCriteria`、`IntentPlanSearchResults`、`IntentShadowReport`、`IntentShadowStatusTime`、`IntentShadowCodeCount`）、它们提供的状态代码，以及拒绝代码 `INVALID_WINDOW` 和 `WINDOW_TOO_LARGE`。它们需要 `intent:read`；服务令牌和有范围限制的成员会被拒绝。提升条件：**进入预览后经过两个次版本（默认）**。

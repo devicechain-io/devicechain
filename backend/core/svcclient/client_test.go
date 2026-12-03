@@ -6,6 +6,7 @@ package svcclient
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -86,6 +87,35 @@ func TestQuery_MintsThenCachesAndPassesAuth(t *testing.T) {
 	}
 	if n := atomic.LoadInt32(&mints); n != 1 {
 		t.Fatalf("expected exactly one mint (cached thereafter), got %d", n)
+	}
+}
+
+func TestCachedTokenOnlyUsesTheCacheWithoutMinting(t *testing.T) {
+	var mints int32
+	mint := mintServer(t, "shh", &mints)
+	defer mint.Close()
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"data":{}}`))
+	}))
+	defer target.Close()
+
+	c := clientFor(mint, "shh")
+	ctx := context.Background()
+	query := func(ctx context.Context) error {
+		return c.QueryOnBehalfOfScopedCaller(ctx, target.URL, "tenant-a", "query{x}", nil, nil)
+	}
+	cachedOnly := WithCachedTokenOnly(ctx)
+	if err := query(cachedOnly); !errors.Is(err, ErrServiceToken) || atomic.LoadInt32(&mints) != 0 {
+		t.Fatalf("cold cache-only query: error = %v, mints = %d", err, atomic.LoadInt32(&mints))
+	}
+	if err := query(ctx); err != nil {
+		t.Fatalf("query warming the cache: %v", err)
+	}
+	if err := query(cachedOnly); err != nil {
+		t.Fatalf("warm cache-only query: %v", err)
+	}
+	if n := atomic.LoadInt32(&mints); n != 1 {
+		t.Fatalf("got %d mints, want one from the ordinary query", n)
 	}
 }
 

@@ -64,6 +64,7 @@ func (api *Api) publish(ctx context.Context, op Op, token string, rollbackTo int
 	defer cancel()
 
 	// ---- Phase A: read, then decide with no transaction open.
+	policy := api.admissionSnapshot()
 	db := api.RDB.DB(ctx)
 	in, err := findIntent(db, tenant, token)
 	if err != nil {
@@ -86,18 +87,18 @@ func (api *Api) publish(ctx context.Context, op Op, token string, rollbackTo int
 		return nil, err
 	}
 	var candidates []Candidate
-	if s, perr := intent.Parse(spec); perr == nil {
+	if s, perr := policy.parse(spec); perr == nil {
 		// An unparseable spec needs no candidates: PhaseA refuses it INVALID_SPEC first.
 		if candidates, err = candidateGroup(db, tenant, s.Point.ConfigKey, string(s.Class)); err != nil {
 			return nil, err
 		}
 	}
-	prep, err := PhaseA(ctx, Request{
+	prep, err := phaseA(ctx, Request{
 		Intent: Draft{IntentID: int64(in.ID), Token: in.Token, Lifecycle: intent.Lifecycle(in.Lifecycle),
 			Spec: spec, PublishedDigest: publishedDigest},
 		ExpectedDraftDigest: expected,
 		Candidates:          candidates,
-	}, api.Seam, api.Rulings)
+	}, api.Seam, api.Rulings, policy, api.parseStored)
 	if err != nil {
 		return nil, err
 	}
@@ -107,7 +108,7 @@ func (api *Api) publish(ctx context.Context, op Op, token string, rollbackTo int
 
 	// ---- Phase B: re-read under the lock, then write.
 	var out *Intent
-	err = api.write(ctx, tenant, func(tx *gorm.DB, now time.Time) error {
+	err = api.writeAdmitted(ctx, tenant, policy, func(tx *gorm.DB, now time.Time) error {
 		cur, err := findIntent(tx, tenant, token)
 		if err != nil {
 			return err
@@ -130,7 +131,7 @@ func (api *Api) publish(ctx context.Context, op Op, token string, rollbackTo int
 		if err != nil {
 			return err
 		}
-		if err := CheckObservedDevices(quota, int64(cur.ID), prep.Spec); err != nil {
+		if err := api.parseStored.checkObservedDevices(quota, int64(cur.ID), prep.Spec); err != nil {
 			return err
 		}
 		outcome, err := Transition(intent.Lifecycle(cur.Lifecycle), op)
@@ -191,50 +192,19 @@ type versionKey struct {
 	Version  int32
 }
 
-// candidateGroup is every intent of the tenant whose CURRENT published version is on
-// (pointKey, class), with that version's spec: the group a publish on the subject decides over.
-// Every lifecycle is included; the publish core filters the live ones. An intent that was on the
-// subject in an earlier version only is not in the group.
+// candidateGroup loads the observing intents on (pointKey, class) with their
+// current published specs in one query. Retired history does not participate
+// in the overlap decision or its snapshot.
 func candidateGroup(db *gorm.DB, tenant, pointKey, class string) ([]Candidate, error) {
-	var keys []versionKey
-	if err := db.Model(&IntentVersion{}).Select("intent_id, version").
-		Where("tenant_id = ? AND point_key = ? AND class = ?", tenant, pointKey, class).
-		Find(&keys).Error; err != nil {
+	var out []Candidate
+	if err := db.Model(&Intent{}).
+		Select("intents.id AS intent_id, intents.token, intents.lifecycle, v.version AS published_version, v.spec AS published_spec").
+		Joins(`JOIN intent_versions v ON v.tenant_id = intents.tenant_id
+			AND v.intent_id = intents.id AND v.version = intents.published_version`).
+		Where("intents.tenant_id = ? AND intents.lifecycle IN ?", tenant, observingLifecycles).
+		Where("v.point_key = ? AND v.class = ?", pointKey, class).
+		Find(&out).Error; err != nil {
 		return nil, err
-	}
-	if len(keys) == 0 {
-		return []Candidate{}, nil
-	}
-	onSubject := map[versionKey]bool{}
-	ids := make([]int64, 0, len(keys))
-	seenID := map[int64]bool{}
-	for _, k := range keys {
-		onSubject[k] = true
-		if !seenID[k.IntentId] {
-			seenID[k.IntentId] = true
-			ids = append(ids, k.IntentId)
-		}
-	}
-	var intents []Intent
-	if err := db.Where("tenant_id = ? AND id IN ? AND published_version IS NOT NULL", tenant, ids).
-		Find(&intents).Error; err != nil {
-		return nil, err
-	}
-	current := map[versionKey]Intent{}
-	for _, in := range intents {
-		k := versionKey{int64(in.ID), in.PublishedVersion.Int32}
-		if onSubject[k] {
-			current[k] = in
-		}
-	}
-	specs, err := specsOf(db, tenant, current)
-	if err != nil {
-		return nil, err
-	}
-	out := make([]Candidate, 0, len(current))
-	for k, in := range current {
-		out = append(out, Candidate{IntentID: k.IntentId, Token: in.Token, Lifecycle: intent.Lifecycle(in.Lifecycle),
-			PublishedVersion: int64(k.Version), PublishedSpec: specs[k]})
 	}
 	return out, nil
 }
@@ -268,8 +238,7 @@ func specsOf(db *gorm.DB, tenant string, want map[versionKey]Intent) (map[versio
 // with its current published spec.
 func quotaEntries(db *gorm.DB, tenant string) ([]QuotaEntry, error) {
 	var intents []Intent
-	if err := db.Where("tenant_id = ? AND lifecycle IN ? AND published_version IS NOT NULL", tenant,
-		[]string{string(intent.LifecycleShadow), string(intent.LifecycleSuspended), string(intent.LifecycleActive)}).
+	if err := db.Where("tenant_id = ? AND lifecycle IN ? AND published_version IS NOT NULL", tenant, observingLifecycles).
 		Find(&intents).Error; err != nil {
 		return nil, err
 	}

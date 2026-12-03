@@ -54,7 +54,8 @@ min_free_gb="${DC_DEC_RIG_MIN_FREE_GB:-60}"
 deadman_hours="${DC_DEC_RIG_DEADMAN_HOURS:-4}"
 tenant="${DC_DEC_RIG_TENANT:-decrig}"
 member_email="dec-admin-$tenant@$instance.example"
-exe="$(go env GOEXE 2>/dev/null || true)"
+exe=""
+if [[ "${1:-}" != selftest ]]; then exe="$(go env GOEXE 2>/dev/null || true)"; fi
 dcctl="$repo_root/backend/cli/build/dcctl$exe"
 
 winpath() { if command -v cygpath >/dev/null 2>&1; then cygpath -m "$1"; else printf '%s' "$1"; fi; }
@@ -553,7 +554,23 @@ check_failed_rows() {
   note "$1: $n DECODE_FAILED records, each naming no_section"
 }
 
+selftest_m5_drain() (
+  local f1_flood=200 plain=fixture fixture_accepted=125 fixture_stored=17
+  uplink_result() { printf '%s\n' "$fixture_accepted"; }
+  measurements_of() { seq "$fixture_stored"; }
+  sleep() { :; }
+
+  drain_round 0 17 planted
+  if (drain_round 0 17) >/dev/null 2>&1; then fail "selftest: clean M5 accepted a partial flood drain"; fi
+  fixture_accepted=200
+  drain_round 0 17
+  fixture_stored=16
+  if (drain_round 0 17 planted) >/dev/null 2>&1; then fail "selftest: planted M5 accepted missing ordinary events after the hang"; fi
+  if (drain_round 0 17) >/dev/null 2>&1; then fail "selftest: clean M5 accepted missing ordinary events after the hang"; fi
+)
+
 cmd_selftest() {
+  selftest_m5_drain
   local good name rows
   good="$(good_body)"
   (check_body "good body" "$good") >/dev/null || fail "selftest: the good body was refused"
@@ -1156,6 +1173,7 @@ hang_bites() {
 
 # check_events_flow <round> <cold device>: while the cold device floods its uplink topic (and every
 # lookup for it hangs), the plain device's ordinary events are stored inside the window.
+# Exit 1 means the timing check went red under a measured hang. Exit 2 means the hang was unproven.
 check_events_flow() {
   local round="$1" cold="$2" base want got i n p0 p1 t0
   base="$(measurements_of "$plain")"
@@ -1191,22 +1209,36 @@ check_events_flow() {
   done
   n=$(($(lines "$got") - $(lines "$base")))
   echo "    $f1_flood uplinks flooded from $cold; $n of $f1_events ordinary events stored $took s after the first was published; lookups that hung meanwhile: $((p1 - p0))"
-  [[ $((p1 - p0)) -ge 1 ]] || { echo "    VIOLATION: no lookup hung, so device-management was not hanging for event-sources"; return 1; }
+  [[ $((p1 - p0)) -ge 1 ]] || { echo "    VIOLATION: no lookup hung, so device-management was not hanging for event-sources"; return 2; }
   [[ "$got" == "$want" && "$took" -le "$f1_window" ]] || { echo "    VIOLATION: the ordinary events were not all stored within ${f1_window}s while the lookups hung"; return 1; }
 }
 
-# drain_round <accepted before the round> <readings the plain device holds once its events are in>:
-# once device-management answers again, the round's flood is carried and its ordinary events are
-# stored, so the next round starts from a quiet consumer and a settled store.
+# drain_round <accepted before> <expected ordinary readings> [planted]:
+# ordinary events must settle after every round. Only the clean image must carry the full flood.
 drain_round() {
-  local i
+  local i accepted stored mode="${3:-clean}"
+  for ((i = 0; i <= 60; i++)); do
+    accepted=$(($(uplink_result accepted) - $1))
+    stored="$(lines "$(measurements_of "$plain")")"
+    if [[ "$stored" -ge "$2" && ( "$mode" == planted || "$accepted" -ge "$f1_flood" ) ]]; then break; fi
+    if ((i < 60)); then sleep 3; fi
+  done
+  note "after the hang: $accepted of the round's uplinks carried; $plain holds $stored of $2 readings"
+  [[ "$mode" == planted || "$accepted" -ge "$f1_flood" ]] || fail "the flood was not carried once device-management answered again"
+  [[ "$stored" -ge "$2" ]] || fail "the round's ordinary events were not stored once device-management answered again"
+}
+
+# The capture stream removes acknowledged messages. Before sampling the restored image's
+# aggregate accepted counter, let any redeliveries from the planted device finish there.
+wait_m5_capture_clear() {
+  local subject="$instance.$tenant.devices.$1.uplink" pending i
   for i in $(seq 1 60); do
-    [[ $(($(uplink_result accepted) - $1)) -ge "$f1_flood" && "$(lines "$(measurements_of "$plain")")" -ge "$2" ]] && break
+    pending="$(nats_admin stream subjects "${instance}_device-events-capture" "$subject" --json |
+      jq -er --arg s "$subject" 'objects | (.[$s] // 0) | numbers')" || fail "could not read the M5 planted device's capture backlog"
+    [[ "$pending" == 0 ]] && return 0
     sleep 3
   done
-  note "after the hang: $(($(uplink_result accepted) - $1)) of the round's uplinks carried; $plain holds $(lines "$(measurements_of "$plain")") of $2 readings"
-  [[ $(($(uplink_result accepted) - $1)) -ge "$f1_flood" ]] || fail "the flood was not carried once device-management answered again"
-  [[ "$(lines "$(measurements_of "$plain")")" -ge "$2" ]] || fail "the round's ordinary events were not stored once device-management answered again"
+  fail "the M5 planted device still has $pending captured uplinks before the clean rerun"
 }
 
 # The planted M5 defect: event-sources built from THIS tree with the plan lookup moved back onto the
@@ -1393,11 +1425,17 @@ cmd_mqtt() {
     a0="$(uplink_result accepted)"
     dm_hang_on
     hang_bites "mq-cold2-$mq_run" || fail "M5 planted: no lookup hung"
-    if out="$(check_events_flow 2 "mq-cold2-$mq_run")"; then printf '%s\n' "$out"; fail "CONTROL FAILED: M5's check passed with the lookup on the decode worker"; fi
+    if out="$(check_events_flow 2 "mq-cold2-$mq_run")"; then
+      printf '%s\n' "$out"
+      fail "CONTROL FAILED: M5's check passed with the lookup on the decode worker"
+    elif [[ "$?" != 1 ]]; then
+      fail "M5 planted: $out"
+    fi
     printf '%s\n' "$out"; red "M5's check fails when the lookup runs on the decode worker"
     dm_hang_off
-    drain_round "$a0" $((1 + 2 * f1_events))
+    drain_round "$a0" $((1 + 2 * f1_events)) planted
     set_es_image "$es_image_restore"; es_image_restore=""
+    wait_m5_capture_clear "mq-cold2-$mq_run"
     a0="$(uplink_result accepted)"
     dm_hang_on
     hang_bites "mq-cold3-$mq_run" || fail "M5 (image under test again): no lookup hung"

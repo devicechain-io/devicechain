@@ -65,16 +65,16 @@ var sixSeamQueries = map[string]string{
 
 func TestEverySeamDocumentValidatesAgainstDeviceManagementsTenantSchema(t *testing.T) {
 	docs := Documents()
-	// Exactly the six seam queries are registered, each under its own operation, plus the legacy
-	// intersection (the same field and operation, distinct text): a loop over a registry that lost
-	// one would validate what is left and pass.
+	// Exactly the six seam queries are registered, each under its own operation, plus the bounded
+	// digest and the legacy intersection (the same field and operation, distinct text): a loop over a
+	// registry that lost one would validate what is left and pass.
 	registered := map[string]string{}
 	byText := map[string]bool{}
 	for _, d := range docs {
 		registered[d.Field] = d.Op
 		byText[d.Text] = true
 	}
-	require.Len(t, docs, 7, "six seam queries plus the legacy intersection")
+	require.Len(t, docs, 8, "six seam queries plus the bounded digest and the legacy intersection")
 	require.Len(t, byText, len(docs), "every registered document has distinct text")
 	require.Equal(t, sixSeamQueries, registered)
 	require.ElementsMatch(t, Ops, []string{OpDigest, OpIntersect, OpPage, OpPreview, OpStanding, OpReadiness},
@@ -108,6 +108,25 @@ func TestEverySeamDocumentValidatesAgainstDeviceManagementsTenantSchema(t *testi
 		require.Contains(t, standingDocument.Text, "qualifies")
 		require.Contains(t, readinessDocument.Text, "ready")
 	})
+}
+
+func TestIntentDigestDocumentsAcrossDeviceManagementGenerations(t *testing.T) {
+	dir := filepath.Join("..", "..", "device-management", "graphql")
+	sdl, served, err := schemaplane.SDLAt(dir, schemaplane.MountTenant)
+	require.NoError(t, err)
+	require.True(t, served)
+	argument := regexp.MustCompile(`(?m)^[ \t]*"""[^\n]*"""\r?\n[ \t]*observationBound: Int\r?\n`)
+	oldSDL := argument.ReplaceAllString(sdl, "")
+	require.NotEqual(t, sdl, oldSDL, "the compatible resolver must expose the optional bound")
+	old, err := graphql.ParseSchema(oldSDL, nil, graphql.UseFieldResolvers())
+	require.NoError(t, err)
+	current := deviceManagementTenantSchema(t)
+	for _, schema := range []*graphql.Schema{old, current} {
+		// Both automation generations send this same document with admission at 10,000.
+		require.Empty(t, validationErrors(schema, digestQuery))
+	}
+	require.NotEmpty(t, validationErrors(old, boundedDigestQuery))
+	require.Empty(t, validationErrors(current, boundedDigestQuery))
 }
 
 // The registry is complete: every Document this package builds is one Documents returns, and the

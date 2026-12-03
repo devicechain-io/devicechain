@@ -656,6 +656,11 @@ var sweepExemptions = map[string]string{
 		"relationship type as required input FIELDS, and the planner supplies tokens to top-level " +
 		"arguments only; it is customerDevices over a customer, an area or an asset, and the rows it " +
 		"reads are swept through entityRelationships and devices",
+	"device-management.fleetStateSummary": "its target names a fleet target snapshot or a device group as an " +
+		"input FIELD, and the planner supplies tokens to top-level arguments only; it stores no row of its " +
+		"own, it counts rows the sweep reads elsewhere: the snapshot through fleetTargetSnapshot and " +
+		"fleetTargetSnapshotMembers, the devices through devices, and a device's configuration through " +
+		"deviceConfiguration",
 	"device-management.commandDispatchSchedule": "a pre-flight decision about a command the CALLER is " +
 		"about to send; it needs a commandKey from the device's own vocabulary, which is a choice, not a " +
 		"token. The window it reads is swept through maintenanceWindowOpening",
