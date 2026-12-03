@@ -148,7 +148,13 @@ func TestIntersectSQLComparesFullMemberSets(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(strings.ToUpper(q), "LIMIT") {
+	// The two member sets are compared whole. The only LIMIT is the cap on how many shared members
+	// the overlap CTE collects for the overlap size, after the INTERSECT of the full sets.
+	sets, _, found := strings.Cut(q, "overlap AS")
+	if !found {
+		t.Fatalf("the statement no longer separates the member sets from the overlap sample: %s", q)
+	}
+	if strings.Contains(strings.ToUpper(sets), "LIMIT") {
 		t.Fatalf("the sole shared member may be beyond either target's first 10,000 members: %s", q)
 	}
 }
