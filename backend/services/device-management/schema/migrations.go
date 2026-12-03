@@ -94,6 +94,10 @@ var (
 		NewFleetLineEvidenceOpenIndexSchema(),
 		NewFleetLineEvidenceCloseIndexSchema(),
 		NewAttributeWriterOriginSchema(),
+		NewAttributeOriginSchema(),
+		NewAttributeDeletedEntityIndexSchema(),
+		NewControlClaimsSchema(),
 		NewFleetTargetSnapshotsSchema(),
+		NewAttributeValueDigestIndexSchema(),
 	}
 )

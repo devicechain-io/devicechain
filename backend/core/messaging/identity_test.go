@@ -23,7 +23,7 @@ import (
 // renders.
 
 const (
-	idServicePassword  = "svc"
+	idServicePassword  = "identity-test-app-password"
 	idIdentityPassword = "idpw"
 )
 
@@ -183,15 +183,36 @@ func TestUserManagementRefusesToStartWithoutItsLoginOrAccount(t *testing.T) {
 		require.Contains(t, err.Error(), "identity account")
 	})
 
+	t.Run("a login in a different JetStream account is a refusal", func(t *testing.T) {
+		wrong := startAccountsBroker(t, fmt.Sprintf(
+			"OTHER: { jetstream: enabled, users: [ {user: dc_identity, password: %s} ] }", idIdentityPassword))
+		nmgr := identityManager(t, wrong, true, asPassword(idIdentityPassword))
+		t.Cleanup(nmgr.closeConn)
+		t.Cleanup(nmgr.closeIdentity)
+		err := nmgr.ExecuteInitialize(t.Context())
+		require.ErrorContains(t, err, `expected account "IDENTITY"`)
+		require.ErrorContains(t, err, `"OTHER"`)
+		require.ErrorContains(t, err, wrong.Addr().String())
+		require.Nil(t, nmgr.nc)
+		require.Nil(t, nmgr.identity)
+		retired, err := nmgr.RetireSharedIdentityBuckets()
+		require.NoError(t, err)
+		require.Empty(t, retired)
+	})
+
 	t.Run("an account with the login but no JetStream is a refusal at connect", func(t *testing.T) {
 		// The login authenticates, so only the JetStream probe can catch this at start; without it the
 		// service would come up and fail later, on the first bucket, with an error that names neither.
 		noJS := startAccountsBroker(t, fmt.Sprintf(
 			"IDENTITY: { users: [ {user: dc_identity, password: %s} ] }", idIdentityPassword))
 		nmgr := identityManager(t, noJS, true, asPassword(idIdentityPassword))
+		natscfg := &nmgr.Microservice.InstanceConfiguration.Infrastructure.Nats
+		natscfg.Hostname = "dc_service:" + idServicePassword + "@" + natscfg.Hostname
 		err := nmgr.ExecuteInitialize(t.Context())
-		require.Error(t, err)
-		require.Contains(t, err.Error(), "has no usable JetStream")
+		require.ErrorContains(t, err, "has no usable JetStream")
+		require.ErrorContains(t, err, noJS.Addr().String())
+		require.NotContains(t, err.Error(), "dc_service")
+		require.NotContains(t, err.Error(), idServicePassword)
 		require.Nil(t, nmgr.nc, "a failed initialize must not leave a half-built manager")
 	})
 }
@@ -220,6 +241,7 @@ func TestWithoutTheIdentityAccountTheBucketsStayInTheSharedAccount(t *testing.T)
 // An upgrade leaves the previous release's buckets, and their tokens, in the shared account. They
 // are deleted, not copied: this is the documented invalidation of every session.
 func TestUpgradeDeletesTheSharedAccountCopiesAndInvalidatesTheirSessions(t *testing.T) {
+	logs := captureLogs(t)
 	srv := startIdentityBroker(t)
 	appJS := dialAccount(t, srv, "dc_service", idServicePassword)
 	// What the previous release created and filled, under the names it used.
@@ -234,13 +256,33 @@ func TestUpgradeDeletesTheSharedAccountCopiesAndInvalidatesTheirSessions(t *test
 	require.NoError(t, err)
 
 	nmgr := identityManager(t, srv, true, asPassword(idIdentityPassword))
+	natscfg := &nmgr.Microservice.InstanceConfiguration.Infrastructure.Nats
+	const unusedToken = "unused-app-token"
+	natscfg.Hostname = fmt.Sprintf("%s@127.0.0.1:1,nats://dc_service:%s@%s",
+		unusedToken, idServicePassword, natscfg.Hostname)
+	natscfg.Auth.User, natscfg.Auth.Password = "", "" // APP authenticates using only the URL.
 	require.NoError(t, nmgr.ExecuteInitialize(t.Context()))
-	t.Cleanup(func() { _ = nmgr.ExecuteTerminate(t.Context()) })
+	t.Cleanup(func() { terminateAndWait(t, logs, nmgr) })
 
 	refresh, err := nmgr.KeyValueStore(kv.BucketRefreshTokens, kv.BucketRefreshTokens, time.Hour)
 	require.NoError(t, err)
 	_, err = refresh.Get("jti-old")
 	require.ErrorIs(t, err, nats.ErrKeyNotFound, "the old token must not exist in the new account")
+
+	_, err = refresh.Put("jti-new", []byte("new@example.com"))
+	require.NoError(t, err)
+	idJS := dialAccount(t, srv, IdentityLoginUser, idIdentityPassword)
+	idRefresh, err := idJS.KeyValue(kv.BucketRefreshTokens)
+	require.NoError(t, err)
+	require.NoError(t, nmgr.identity.nc.ForceReconnect())
+	waitFor(t, "the identity reconnect log", func() bool {
+		return ownLog(logs, nmgr, "Reconnected to the NATS identity account") != nil
+	})
+	_, err = refresh.Put("jti-after-reconnect", []byte("reconnected@example.com"))
+	require.NoError(t, err)
+	entry, err := idRefresh.Get("jti-after-reconnect")
+	require.NoError(t, err)
+	require.Equal(t, "reconnected@example.com", string(entry.Value()))
 
 	retired, err := nmgr.RetireSharedIdentityBuckets()
 	require.NoError(t, err)
@@ -251,8 +293,19 @@ func TestUpgradeDeletesTheSharedAccountCopiesAndInvalidatesTheirSessions(t *test
 	}
 	_, err = appJS.KeyValue(keep.Bucket())
 	require.NoError(t, err, "only the identity buckets are retired")
+	entry, err = idRefresh.Get("jti-new")
+	require.NoError(t, err)
+	require.Equal(t, "new@example.com", string(entry.Value()))
+	_, err = refresh.Get("jti-after-reconnect")
+	require.NoError(t, err)
 
 	again, err := nmgr.RetireSharedIdentityBuckets()
 	require.NoError(t, err)
 	require.Empty(t, again, "retiring is idempotent")
+	rec := findLog(logs, "Verified connectivity to NATS")
+	require.NotNil(t, rec)
+	require.Equal(t, srv.ClientURL(), rec["url"])
+	require.NotContains(t, logs.String(), unusedToken)
+	require.NotContains(t, logs.String(), "dc_service")
+	require.NotContains(t, logs.String(), idServicePassword)
 }

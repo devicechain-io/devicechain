@@ -63,6 +63,10 @@ const (
 	BusyWait = 2 * time.Second
 	// MaxPageRows bounds one page.
 	MaxPageRows = 1000
+	// MaxOverlapCount bounds the intersection aggregate. At this value the answer
+	// is a lower bound ("at least"), even if the true size is exactly the cap.
+	// The scan also retains IntersectTimeout and the heavy-statement limiter.
+	MaxOverlapCount = 1000
 	// PageByteBudget bounds one page's rows as they serialize, under svcclient's 1 MiB response
 	// cap with margin. Rows are fixed-size, so a 1,000-row page is about a quarter of it; the
 	// budget ends a page early only if a row ever grows.
@@ -143,6 +147,10 @@ type Seam struct {
 	// heldHook, when set, runs while a statement holds its slot, before the statement; tests use
 	// it to hold slots open.
 	heldHook func(op string)
+	// releaseHook, when set, runs once a statement has finished, just before its slots are
+	// released, so a test counting heldHook against it never counts more statements than hold a
+	// slot.
+	releaseHook func(op string)
 	// now is the clock the statement budget is read against; nil is time.Now. Tests install a
 	// controlled one so the "past the budget, context not yet done" window can be forced.
 	now func() time.Time
@@ -225,7 +233,12 @@ func (s *Seam) Run(ctx context.Context, db *gorm.DB, op string, fn func(tx *gorm
 		seamStatements.WithLabelValues(op, resultOf(err, false)).Inc()
 		return err
 	}
-	defer release()
+	defer func() {
+		if s.releaseHook != nil {
+			s.releaseHook(op)
+		}
+		release()
+	}()
 	if s.heldHook != nil {
 		s.heldHook(op)
 	}
@@ -256,6 +269,13 @@ func (s *Seam) Run(ctx context.Context, db *gorm.DB, op string, fn func(tx *gorm
 			// right plan depends on which tenant and which selector it is, a generic plan was
 			// measured an order of magnitude slower on the cost fixture.
 			if err := tx.Exec("SET LOCAL plan_cache_mode = force_custom_plan").Error; err != nil {
+				return err
+			}
+			// One server process per statement. MaxConcurrentStatements bounds the connections
+			// the seam holds, and a parallel plan would let each of them start more workers
+			// beside it, so the bound would no longer bound the server CPU the seam takes from
+			// the ordinary reads.
+			if err := tx.Exec("SET LOCAL max_parallel_workers_per_gather = 0").Error; err != nil {
 				return err
 			}
 		}

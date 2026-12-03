@@ -126,6 +126,9 @@ type fleetSnapshotLimits struct {
 	// afterChunk runs after each chunk commits, outside any transaction (tests only): returning
 	// an error is a walker that died there.
 	afterChunk func(stored int) error
+	// afterSourceRead runs inside a chunk's transaction, after the source group row has been
+	// read and before its members are (tests only): the window a concurrent group delete races.
+	afterSourceRead func(tx *gorm.DB, stored int)
 	// afterPurgeChunk runs after each purge chunk that left members behind commits (tests only).
 	afterPurgeChunk func()
 	// stateChunk is how many devices one pass of a fleet state summary reads (tests only; zero
@@ -445,7 +448,7 @@ func (api *Api) fleetSnapshotChunk(ctx context.Context, snapshotId uint, limits 
 			return fleetErr(FleetCodeSnapshotNotFound, "target snapshot %q expired before its walk finished", snap.Token)
 		}
 
-		page, err := api.fleetSnapshotPage(ctx, tx, snap, limits.chunk)
+		page, err := api.fleetSnapshotPage(ctx, tx, snap, limits)
 		if err != nil {
 			return err
 		}
@@ -511,14 +514,38 @@ type fleetSnapshotWalked struct {
 // The group row is read again every chunk. A group deleted while it is being walked would
 // otherwise end the walk early with a short page, and the snapshot would be marked complete
 // holding part of a group that no longer exists.
-func (api *Api) fleetSnapshotPage(ctx context.Context, tx *gorm.DB, snap *FleetTargetSnapshot, limit int) (*fleetSnapshotWalked, error) {
+//
+// 🔴 THE GROUP ROW IS HELD (FOR KEY SHARE) UNTIL THE CHUNK COMMITS, not just read. Read without
+// a lock, the check proved only that the group existed at that statement: a delete committing
+// between it and the member read below took the member edges with it, the member read came back
+// empty, and the empty page was taken for the end of the group, marking the stored prefix
+// complete. Held, a group delete (which takes the row FOR UPDATE, after its edge cleanup) waits
+// for this chunk, which reads the edges as they were before the delete; the next chunk then finds
+// the group gone. A delete that holds the row first makes this read wait, and once it commits the
+// read finds no row: SOURCE_GONE. KEY SHARE is the weakest mode a delete conflicts with: an UPDATE
+// that leaves the row's key alone (FOR NO KEY UPDATE) does not wait on a walk.
+//
+// LOCK ORDER: snapshot header (fleetSnapshotLocked), then the group row, then the member inserts
+// into this snapshot's own table. No path takes a group row and then a snapshot header, and a
+// delete holds nothing this chunk waits for before it asks for the group row (its edge, attribute
+// and family locks are rows and keys the walk only reads under MVCC, never locks), so the wait
+// is one-way. SQLite has one writer at a time.
+func (api *Api) fleetSnapshotPage(ctx context.Context, tx *gorm.DB, snap *FleetTargetSnapshot, limits fleetSnapshotLimits) (*fleetSnapshotWalked, error) {
+	limit := limits.chunk
 	var group EntityGroup
-	err := tx.Where("id = ?", snap.GroupId).First(&group).Error
+	read := tx
+	if tx.Dialector.Name() == "postgres" {
+		read = tx.Clauses(clause.Locking{Strength: "KEY SHARE"})
+	}
+	err := read.Where("id = ?", snap.GroupId).First(&group).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return nil, fleetErr(FleetCodeSnapshotSourceGone, "entity group %q was deleted before the snapshot's walk finished", snap.GroupToken)
 	}
 	if err != nil {
 		return nil, err
+	}
+	if limits.afterSourceRead != nil {
+		limits.afterSourceRead(tx, int(snap.DeviceCount))
 	}
 	walked := &fleetSnapshotWalked{cursor: snap.WalkCursor}
 

@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/intent"
+	"gorm.io/gorm"
 )
 
 // Test access to the seam's budgets and builders. Production code cannot reach any of it.
@@ -28,21 +29,44 @@ func NewWithBudgets(busyWait time.Duration, timeouts map[string]time.Duration, p
 // SetHeldHook installs a function that runs while a statement holds its slot.
 func SetHeldHook(s *Seam, f func(op string)) { s.heldHook = f }
 
+// SetReleaseHook installs a function that runs when a statement that held its slot finishes,
+// before the slot is released.
+func SetReleaseHook(s *Seam, f func(op string)) { s.releaseHook = f }
+
+// Unbound removes the per-process statement bound: both semaphores get room for far more
+// statements than any test runs. It exists only for the cost acceptance's planted control, which
+// must show that the bound is what keeps a pod's seam statements at MaxConcurrentStatements.
+func Unbound(s *Seam) {
+	s.all = make(chan struct{}, 1<<12)
+	s.heavy = make(chan struct{}, 1<<12)
+}
+
+// LiftTotalLimit removes ONLY the shared statement bound, leaving the digest bound as it is. It
+// exists for the total limiter's planted control: non-heavy statements are capped by the shared
+// slots alone, so lifting them must show a peak above MaxConcurrentStatements.
+func LiftTotalLimit(s *Seam) { s.all = make(chan struct{}, 1<<12) }
+
 func lowered(tenant, source string) (*frozenTarget, error) {
-	frag, args, err := lowerFrozen(tenant, source)
+	frag, args, err := lowerFrozen(tenant, source, true)
 	if err != nil {
 		return nil, err
 	}
 	return &frozenTarget{frag: frag, args: args}, nil
 }
 
-// DigestSQL is the digest statement for a selector source.
+// DigestSQL is the digest statement for a selector source, bounded as production bounds it.
 func DigestSQL(tenant, key, source string) (string, []any, error) {
+	return DigestSQLBounded(tenant, key, source, intent.MaxDevicesPerIntent)
+}
+
+// DigestSQLBounded is the digest statement for a selector source, observing up to maxMembers
+// members (the bound SetMaxMembers sets on a seam).
+func DigestSQLBounded(tenant, key, source string, maxMembers int) (string, []any, error) {
 	t, err := lowered(tenant, source)
 	if err != nil {
 		return "", nil, err
 	}
-	q, args := digestSQL(tenant, key, t, intent.MaxDevicesPerIntent)
+	q, args := digestSQL(tenant, key, t, maxMembers)
 	return q, args, nil
 }
 
@@ -76,9 +100,16 @@ const GroupSQL, GroupVersionSQL = groupSQL, groupVersionSQL
 // The stored vocabulary this package repeats from the model.
 const DynamicMode, SharedScope, DeviceMemberType = dynamicMode, sharedScope, deviceMemberType
 
-// SetMaxMembers lowers the member bound a digest refuses above, so the refusal is exercised on a
-// small fixture; production holds it at intent.MaxDevicesPerIntent.
+// SetMaxMembers sets the member bound a digest refuses above: lower, so the refusal is exercised
+// on a small fixture, or higher, so the cost gate measures targets larger than the launch
+// ceiling. Production holds it at intent.MaxDevicesPerIntent.
 func SetMaxMembers(s *Seam, n int) { s.maxMembers = n }
 
 // MaxMembers reports the bound.
 func MaxMembers(s *Seam) int { return s.maxMembers }
+
+// IntersectOnSnapshot exercises the production target resolution and count on
+// portable fixtures; PostgreSQL integration tests own the transaction budgets.
+func IntersectOnSnapshot(tx *gorm.DB, tenant string, a, b Target) (*IntersectAnswer, error) {
+	return intersectTargets(tx, tenant, a, b)
+}

@@ -41,6 +41,7 @@ const AlarmsPage = lazy(() => import('@/routes/alarms/AlarmsPage'));
 const SignersPage = lazy(() => import('@/routes/updates/SignersPage'));
 const CommandBatchesPage = lazy(() => import('@/routes/command-batches/CommandBatchesPage'));
 const IngestFailuresPage = lazy(() => import('@/routes/ingest-failures/IngestFailuresPage'));
+const EventsPage = lazy(() => import('@/routes/events/EventsPage'));
 const CommandBatchDetailPage = lazy(() => import('@/routes/command-batches/CommandBatchDetailPage'));
 const ArtifactsPage = lazy(() => import('@/routes/updates/ArtifactsPage'));
 const ArtifactDetailPage = lazy(() => import('@/routes/updates/ArtifactDetailPage'));
@@ -83,6 +84,8 @@ const RolesPage = lazy(() => import('@/routes/roles/RolesPage'));
 const RoleDetailPage = lazy(() => import('@/routes/roles/RoleDetailPage'));
 const RegistryRoute = lazy(() => import('@/routes/RegistryRoute'));
 const AcceptInvitationPage = lazy(() => import('@/routes/AcceptInvitation'));
+// The API explorer carries graphql-js and its own catalog; it loads on first visit like every page.
+const ExplorerPage = lazy(() => import('@/routes/explorer/ExplorerPage'));
 
 
 function ProtectedRoute() {
@@ -142,6 +145,7 @@ export default function App() {
           <Route path="alarm-maintenance/new" element={<AlarmMaintenanceWindowPage />} />
           <Route path="alarm-maintenance/:token" element={<AlarmMaintenanceWindowPage />} />
           <Route path="alarms" element={<AlarmsPage />} />
+          <Route path="events" element={<EventsPage />} />
           <Route path="approvals" element={<ApprovalsPage />} />
           <Route path="approvals/:token" element={<ApprovalDetailPage />} />
           <Route path="approvals/command-delivery/:token" element={<ApprovalDetailPage area={COMMAND_PROPOSAL_AREA} />} />
@@ -165,6 +169,9 @@ export default function App() {
           <Route path="connectors/:token" element={<AreaGate area={AREA.outboundConnectors}><ConnectorDetailPage /></AreaGate>} />
           <Route path="audit" element={<AuditPage />} />
           <Route path="ingest-failures" element={<IngestFailuresPage />} />
+          {/* Not wrapped in AreaGate: the explorer chooses its area on the page and says there
+              when the chosen one is not deployed. */}
+          <Route path="explorer" element={<ExplorerPage />} />
           <Route path="facets" element={<FacetKeysPage />} />
           <Route path="browse" element={<BrowsePage />} />
           <Route path="branding" element={<BrandingPage />} />

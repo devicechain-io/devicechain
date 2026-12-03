@@ -49,6 +49,16 @@ const KEYS = wordingKeys();
 
 const SAME_IN_EVERY_LOCALE: ReadonlySet<string> = new Set(['widgetMenuDetail', 'widgetCategoryControl', 'widgetScadaMotor', 'widgetScadaSensor']);
 
+// German shares these words with English (cognates and loanwords). Per locale, not for all of them:
+// the same word is a missed translation in Spanish or Chinese.
+const SAME_IN_LOCALE: Readonly<Record<string, ReadonlySet<string>>> = {
+  de: new Set([
+    'widgetLabelText', 'widgetLinearStyleThermometer', 'widgetStatMin', 'widgetStatMax', 'widgetLabelParameter',
+    'widgetControlModeStepper', 'widgetLabelMin', 'widgetLabelMax', 'widgetSeverityNormal', 'widgetCategoryNavigation',
+    'widgetLabelScadaSymbol', 'widgetScadaTank',
+  ]),
+};
+
 describe('the config panel wording', () => {
   it('resolves to a real string in every locale the console ships', () => {
     for (const locale of SUPPORTED_LOCALES) {
@@ -75,7 +85,7 @@ describe('the config panel wording', () => {
         const here = i18n.getResource(locale.code, NS, key);
         // The few strings that are legitimately identical in the two languages: the version
         // detail line is a template of ids and numbers, and "Control", "Motor" and "Sensor" are the same word.
-        if (SAME_IN_EVERY_LOCALE.has(key)) continue;
+        if (SAME_IN_EVERY_LOCALE.has(key) || SAME_IN_LOCALE[locale.code]?.has(key)) continue;
         expect(here, `${locale.code}: ${where} is the English string verbatim`).not.toBe(en);
       }
     }

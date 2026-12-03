@@ -90,6 +90,11 @@ type Api struct {
 	fleetSnapshotLimits fleetSnapshotLimits
 	// fleetErasureCursor is where each tenant's next erasure repair pass resumes.
 	fleetErasureCursor fleetErasureCursor
+	// controlClaimSweepCursor is where the next lapsed-claim pass resumes its tenant discovery.
+	controlClaimSweepCursor fleetExpiryCursor
+	// controlObs counts what control admission would have said about committed effects
+	// (api_control_observation.go). It records and refuses nothing.
+	controlObs controlObserver
 	// DeviceCredentialChecker shares password backoff between HTTP uplinks and MQTT connects.
 	DeviceCredentialChecker *credential.Checker
 

@@ -31,5 +31,6 @@ var (
 		NewBaselineSchema(),
 		NewDetectStreamTopology(),
 		NewRuleStatSweeps(),
+		NewDetectSnapshotFallFloors(),
 	}
 )

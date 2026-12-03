@@ -247,19 +247,18 @@ func goDocuments(files []*ast.File) []string {
 	return out
 }
 
-func clientDocuments(t *testing.T) []clientDocument {
+// isSentDocument says whether a string literal is a whole document a client sends. A
+// document of fragments alone is never sent; it is spread into the documents that are.
+func isSentDocument(text string) bool {
+	return docStart.MatchString(text) && hasOperation.MatchString(text)
+}
+
+// frontendDocuments finds the documents the frontend sends (frontend/apps and
+// frontend/packages), each at every file it is written in: the console's as codegen
+// writes them out whole, everything else as the hand-written literal.
+func frontendDocuments(t *testing.T) []clientDocument {
 	t.Helper()
 	var docs []clientDocument
-	seen := map[string]bool{}
-	add := func(where, text string) {
-		// A document of fragments alone is never sent; it is spread into the documents
-		// that are, and costed there.
-		if !docStart.MatchString(text) || !hasOperation.MatchString(text) || seen[text] {
-			return
-		}
-		seen[text] = true
-		docs = append(docs, clientDocument{where: filepath.ToSlash(where), text: text})
-	}
 	ts := func(path string) bool {
 		if !strings.HasSuffix(path, ".ts") && !strings.HasSuffix(path, ".tsx") || isTest(path) {
 			return false
@@ -272,13 +271,40 @@ func clientDocuments(t *testing.T) []clientDocument {
 		}
 		return true
 	}
+	for _, dir := range []string{"frontend/apps", "frontend/packages"} {
+		walkFiles(t, filepath.Join(repoRoot, dir), ts, func(path, src string) {
+			seen := map[string]bool{}
+			for _, lit := range jsStringLiterals(src) {
+				if isSentDocument(lit) && !seen[lit] {
+					seen[lit] = true
+					docs = append(docs, clientDocument{where: filepath.ToSlash(path), text: lit})
+				}
+			}
+		})
+	}
+	return docs
+}
+
+func clientDocuments(t *testing.T) []clientDocument {
+	t.Helper()
+	var docs []clientDocument
+	seen := map[string]bool{}
+	add := func(where, text string) {
+		// A document of fragments alone is never sent; it is spread into the documents
+		// that are, and costed there.
+		if !isSentDocument(text) || seen[text] {
+			return
+		}
+		seen[text] = true
+		docs = append(docs, clientDocument{where: filepath.ToSlash(where), text: text})
+	}
 	literals := func(path, src string) {
 		for _, lit := range jsStringLiterals(src) {
 			add(path, lit)
 		}
 	}
-	for _, dir := range []string{"frontend/apps", "frontend/packages"} {
-		walkFiles(t, filepath.Join(repoRoot, dir), ts, literals)
+	for _, d := range frontendDocuments(t) {
+		add(d.where, d.text)
 	}
 	walkFiles(t, filepath.Join(repoRoot, "sdks"), func(p string) bool {
 		return strings.HasSuffix(p, ".cs") && !isTest(p)

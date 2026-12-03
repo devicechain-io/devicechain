@@ -3,13 +3,17 @@
 
 // Package seamclient is the automation area's client of device-management's intent observation
 // seam: the model.Seam that publish and rollback ask about a target and about every overlap
-// candidate. It owns no identity and no mint; it sends through the area-bound device:read client
-// main.go builds (svcclient.Seam), under the caller's tenant.
+// candidate, and the model.Observer an evaluation reads (observe.go). It sends the six documents
+// of Documents and no other. It owns no identity and no mint; it sends through the area-bound
+// device:read client main.go builds (svcclient.Seam), under the caller's tenant.
 //
 // 🔴 IT NEVER TURNS A NON-ANSWER INTO AN ANSWER. A seam refusal, an older device-management that
 // does not serve the seam, a transport failure, a missing or null field: each is an error, and
-// model.PhaseA refuses the publish DEPENDENCY_UNAVAILABLE. Nothing here defaults a count to zero,
-// a rejection to false or an intersection to "disjoint".
+// model.PhaseA refuses the publish DEPENDENCY_UNAVAILABLE. The two nullable answers (an owner's
+// standing, a tenant's readiness) keep their null as "no answer could be had", apart from both
+// true and false, and apart from a call that failed. Nothing here defaults a count to zero,
+// a rejection to false or an intersection to "disjoint". An older seam's missing
+// optional overlap size is unknown; the existence answer still decides admission.
 package seamclient
 
 import (
@@ -67,10 +71,12 @@ type digestWire struct {
 }
 
 type intersectWire struct {
-	Rejected   *bool   `json:"rejected"`
-	Code       *string `json:"code"`
-	Reason     *string `json:"reason"`
-	Intersects *bool   `json:"intersects"`
+	Rejected           *bool   `json:"rejected"`
+	Code               *string `json:"code"`
+	Reason             *string `json:"reason"`
+	Intersects         *bool   `json:"intersects"`
+	OverlapCount       *int64  `json:"overlapCount"`
+	OverlapCountCapped *bool   `json:"overlapCountCapped"`
 }
 
 // errMalformed is an answer that is missing a field the schema says is never null. It is
@@ -120,19 +126,45 @@ func (c *Client) Digest(ctx context.Context, target model.Target, key string) (m
 // is null; model.PhaseA never reads a nil as "disjoint".
 func (c *Client) Intersect(ctx context.Context, a, b model.Target) (model.IntersectAnswer, error) {
 	var w intersectWire
-	if err := c.query(ctx, intersectDocument, map[string]any{"a": targetVar(a), "b": targetVar(b)}, &w,
-		func(present bool) (bool, error) {
-			if !present {
-				return false, malformed(intersectDocument, "the field is null or absent")
-			}
-			if w.Rejected == nil {
-				return false, malformed(intersectDocument, "rejected is missing")
-			}
-			return *w.Rejected, nil
-		}); err != nil {
+	read := func(doc Document) error {
+		w = intersectWire{}
+		return c.query(ctx, doc, map[string]any{"a": targetVar(a), "b": targetVar(b)}, &w,
+			func(present bool) (bool, error) {
+				if !present {
+					return false, malformed(doc, "the field is null or absent")
+				}
+				if w.Rejected == nil {
+					return false, malformed(doc, "rejected is missing")
+				}
+				return *w.Rejected, nil
+			})
+	}
+	err := read(intersectDocument)
+	// A rolling upgrade can route this request to a schema without the optional
+	// size fields. Retry only that validation refusal, with the shipped document.
+	// No capability is cached: the next request can reach a different pod.
+	if missingOverlapFields(err) && ctx.Err() == nil {
+		err = read(legacyIntersectDocument)
+	}
+	if err != nil {
 		return model.IntersectAnswer{}, err
 	}
-	return model.IntersectAnswer{Rejected: *w.Rejected, Code: w.Code, Reason: w.Reason, Intersects: w.Intersects}, nil
+	return model.IntersectAnswer{Rejected: *w.Rejected, Code: w.Code, Reason: w.Reason, Intersects: w.Intersects,
+		OverlapCount: w.OverlapCount, OverlapCountCapped: w.OverlapCountCapped}, nil
+}
+
+func missingOverlapFields(err error) bool {
+	var gql *svcclient.GraphQLError
+	if !errors.As(err, &gql) || len(gql.Messages) == 0 {
+		return false
+	}
+	for _, m := range gql.Messages {
+		if !strings.HasPrefix(m, `Cannot query field "overlapCount" on type "GroupTargetsIntersection"`) &&
+			!strings.HasPrefix(m, `Cannot query field "overlapCountCapped" on type "GroupTargetsIntersection"`) {
+			return false
+		}
+	}
+	return true
 }
 
 // query sends doc once and decodes data[doc.Field] into out, then lets check judge it: present
@@ -177,7 +209,10 @@ func (c *Client) query(ctx context.Context, doc Document, vars map[string]any, o
 	return nil
 }
 
-// classify names a failed call's outcome and returns the error PhaseA sees.
+// classify names a failed call's outcome and returns the error the caller sees: a
+// *model.SeamError for the seam's own SEAM_BUSY and SEAM_TIMEOUT, model.ErrSeamUnserved for a
+// device-management that does not serve the query, and svcclient.ErrResponseTooLarge kept
+// readable for the page walk.
 //
 // 🔴 THE SEAM'S OWN CODES ARE READ FIRST. svcclient.IsUnavailable is false for every GraphQL
 // error, so SEAM_BUSY and SEAM_TIMEOUT must be taken from the error's codes before any transport
@@ -200,9 +235,14 @@ func classify(ctx context.Context, doc Document, err error) (string, error) {
 			// A device-management pod of an earlier release, during a rolling upgrade: it validates
 			// the document against a schema without the seam. Not an outage svcclient knows, and
 			// never an answer.
-			return ResultUnserved, fmt.Errorf("device-management does not serve %s (a pod of an earlier release?): %w", doc.Field, err)
+			return ResultUnserved, fmt.Errorf("device-management does not serve %s (a pod of an earlier release?): %w: %w", doc.Field, model.ErrSeamUnserved, err)
 		}
 		return ResultRefused, fmt.Errorf("device-management refused %s: %w", doc.Field, err)
+	}
+	if errors.Is(err, svcclient.ErrResponseTooLarge) {
+		// What was asked for is more than the transport carries: the caller must ask for less
+		// (Page halves). Not an outage, and not device-management answering badly.
+		return ResultOversize, fmt.Errorf("device-management's %s answer is too large: %w", doc.Field, err)
 	}
 	if svcclient.IsUnavailable(err) {
 		return ResultUnavailable, fmt.Errorf("device-management is unavailable for %s: %w", doc.Field, err)

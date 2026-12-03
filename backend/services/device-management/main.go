@@ -1196,7 +1196,8 @@ func afterMicroserviceInitialized(ctx context.Context) error {
 			AppendOnly: []any{&model.GeoFenceSetVersion{}, &model.GeoFenceGeometryBlob{},
 				&model.DeviceProfileVersion{}, &model.DeviceProfileActivation{}, &model.EntityGroupVersion{}, &model.AssetTypeVersion{},
 				&model.DeviceConfigurationRevision{}, &model.DeviceConfigurationReport{},
-				&model.FleetOperation{}, &model.FleetOperationRuntime{}, &model.FleetOperationContract{}, &model.FleetOperationLine{}, &model.FleetOperationEvent{}},
+				&model.FleetOperation{}, &model.FleetOperationRuntime{}, &model.FleetOperationContract{}, &model.FleetOperationLine{}, &model.FleetOperationEvent{},
+				&model.ControlClaim{}, &model.ControlClaimEvent{}},
 			Instance:   Microservice.InstanceConfiguration.Persistence.Rdb,
 			Migrations: schema.Migrations,
 			Config:     Configuration.RdbConfiguration,
@@ -1271,6 +1272,9 @@ func afterMicroserviceInitialized(ctx context.Context) error {
 			}
 			initBulkChangeMetrics()
 			if err = initFleetExpirySweep(); err != nil {
+				return err
+			}
+			if err = initControlClaimSweep(); err != nil {
 				return err
 			}
 			if err = initFleetTargetSnapshotSweep(); err != nil {
@@ -1431,10 +1435,18 @@ func afterMicroserviceStarted(ctx context.Context) error {
 	if err = FleetExpirySweep.Start(ctx); err != nil {
 		return err
 	}
+	if err = ControlClaimSweep.Start(ctx); err != nil {
+		return err
+	}
 	if FleetTargetSnapshotSweep != nil {
 		if err = FleetTargetSnapshotSweep.Start(ctx); err != nil {
 			return err
 		}
+	}
+	// Counts what control admission would have said about committed effects. It needs no
+	// configuration, refuses nothing, and a pod of the previous release simply does not run it.
+	if Api != nil {
+		Api.StartControlObservation()
 	}
 	if FleetDriver != nil {
 		if err = FleetDriver.Start(ctx); err != nil {
@@ -1603,6 +1615,9 @@ func beforeMicroserviceStopped(ctx context.Context) error {
 	if err := FleetExpirySweep.Stop(ctx); err != nil {
 		return err
 	}
+	if err := ControlClaimSweep.Stop(ctx); err != nil {
+		return err
+	}
 	if FleetTargetSnapshotSweep != nil {
 		if err := FleetTargetSnapshotSweep.Stop(ctx); err != nil {
 			return err
@@ -1672,6 +1687,16 @@ func beforeMicroserviceStopped(ctx context.Context) error {
 	// already shutting down (mirrors the start order). core/service walks them in exactly
 	// that order, for every service.
 	err = Svc.Stop(ctx)
+	// 🔴 THE CONTROL OBSERVER STOPS LAST OF ALL THAT COMMITS, AND BEFORE THE DATABASE CLOSES.
+	// Everything that commits a device effect has stopped by this line: the bulk-change driver,
+	// the inbound consumers, and, inside Svc.Stop, the GraphQL server with its in-flight
+	// mutations. The observer's stop judges what they queued and writes the counts once. Stopped
+	// any earlier, an effect committed afterwards would be queued for nobody and its count
+	// lost on an orderly shutdown. The database is still open: the relational manager's stop
+	// closes nothing, its terminate does. It runs whether or not Svc.Stop failed.
+	if Api != nil {
+		Api.StopControlObservation(ctx)
+	}
 	// Keep placement available to publishes until the service's managers finish stopping.
 	if stopStreamSharding != nil {
 		stopStreamSharding()
@@ -1712,6 +1737,9 @@ func beforeMicroserviceTerminated(ctx context.Context) error {
 		return err
 	}
 	if err := FleetExpirySweep.Terminate(ctx); err != nil {
+		return err
+	}
+	if err := ControlClaimSweep.Terminate(ctx); err != nil {
 		return err
 	}
 	if FleetTargetSnapshotSweep != nil {

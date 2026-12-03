@@ -69,6 +69,8 @@ export const NAV_SECTION_KEY: Record<string, string> = {
   roles: 'roles',
   'command-batches': 'commandBatches',
   'ingest-failures': 'ingestFailures',
+  events: 'eventHistory',
+  explorer: 'apiExplorer',
   updates: 'updates',
 };
 

@@ -83,6 +83,14 @@ var (
 type DistributedLease struct {
 	kv  nats.KeyValue
 	ttl time.Duration
+	// m is the owning manager's lease instrumentation; nil (a no-op) for a
+	// DistributedLease built as a struct literal.
+	m *leaseMetrics
+	// afterHistory, when non-nil, is called by Acquire between the history read and the
+	// write. It exists so a test can park in the window between observing a release and
+	// acquiring over it — the window a clean verdict must not survive a change in. nil
+	// in production, and set before the DistributedLease is shared.
+	afterHistory func()
 }
 
 // NewDistributedLease returns a DistributedLease over the instance lease bucket,
@@ -111,7 +119,11 @@ func (nmgr *NatsManager) NewDistributedLease(ttl time.Duration) (*DistributedLea
 			"it is the shared fencing window. Align the TTL (DefaultLeaseTTL) or drain the bucket",
 			bucket, status.TTL(), ttl)
 	}
-	return &DistributedLease{kv: store, ttl: ttl}, nil
+	var m *leaseMetrics
+	if nmgr.metrics != nil {
+		m = nmgr.metrics.leases
+	}
+	return &DistributedLease{kv: store, ttl: ttl, m: m}, nil
 }
 
 // Acquire attempts to take ownership of a partition. On success it returns a held
@@ -122,33 +134,120 @@ func (nmgr *NatsManager) NewDistributedLease(ttl time.Duration) (*DistributedLea
 // must be globally unique across every Class-3 operator in the instance (e.g.
 // "detect:<tenant>", "sparkplug"), the same discipline DistributedLock.WithLock
 // applies to lock names.
+//
+// The returned Lease carries the handover verdict for THIS acquisition
+// (Lease.HandoverClean): whether the entry it replaced was an explicit release.
+//
+// HOW IT IS COUNTED (lease_metrics.go). A partition another replica holds is answered
+// by ONE read, a Get, and counted as a standby refusal, never as ownership. Only a
+// partition that read finds empty goes on to the history read and then the write, so a
+// successful acquisition is counted with whether its predecessor released (a clean
+// handover) or not (an unclean one). The history cannot be read afterwards — our write
+// replaces the marker it looks for — and asking it on every standby retry would put a
+// consumer creation on each, which is why the Get comes first: it is also one round
+// trip fewer than a Create refused on a held key, which reads the entry after its write
+// is refused.
+//
+// 🔴 A CLEAN VERDICT IS BOUND TO THE REVISION IT WAS READ AT. Reading the history and
+// then writing is two round trips, and the key can move between them: another replica
+// can acquire the partition and then EXPIRE under a still-running owner, after which a
+// plain Create succeeds on an empty key — and a verdict read before that would call the
+// handover clean while that intervening owner may still be writing. So when the history
+// shows a release at revision R, the write is a revision-checked Update against R: it
+// lands only if that very release marker is still the key's last state, which is the
+// proof. If it is refused, the key moved; the acquisition falls back to a Create and is
+// classified UNCLEAN, never clean.
+//
+// Either write leaves the same entry — the holder uuid as a Put — that a Create over a
+// delete marker leaves (nats.go's Create is itself an Update against the marker's
+// revision in that case), so a replica on an older release contending for the same key
+// sees nothing different.
+//
+// The write stays the decision. A Get answered by a lagging replica can only make a
+// free partition look held for one retry, or a held one look free, in which case the
+// write is refused and the standby is counted as one.
 func (l *DistributedLease) Acquire(partition string) (*Lease, error) {
 	key := kvKey(partition)
+	label := leaseLabel(partition)
+	l.m.see(label)
+	if _, err := l.kv.Get(key); err == nil {
+		l.m.standby(label)
+		return nil, ErrLeaseHeld
+	} else if !errors.Is(err, nats.ErrKeyNotFound) {
+		l.m.acquireError(label)
+		return nil, err
+	}
+	markerRev, released := l.priorRelease(key)
+	if l.afterHistory != nil {
+		l.afterHistory()
+	}
 	holder := uuid.NewString()
-	// NOT COVERED: a Create applied with its reply lost. The entry carries a uuid that
+	// NOT COVERED: a write applied with its reply lost. The entry carries a uuid that
 	// no Lease remembers, so the next Acquire mints a fresh one, reads ErrLeaseHeld
 	// until the entry expires, and then pays the handover wait. ownRevision cannot
 	// claim it, because holder identity is per call. Renew and Release, whose lease
 	// knows its uuid, do recover the same lost-reply case.
 	// Anchor before sending: the broker applies the write before its reply arrives.
 	sent := time.Now()
-	rev, err := l.kv.Create(key, []byte(holder))
+	clean := false
+	var rev uint64
+	var err error
+	if released {
+		rev, err = l.kv.Update(key, []byte(holder), markerRev)
+		clean = err == nil
+		if errors.Is(err, nats.ErrKeyRevisionMismatch) {
+			// The release we read is no longer the key's last state. Whatever replaced
+			// it — another owner's entry, live or expired, or a later release — is not
+			// evidence this acquisition can lean on, so it is taken as unclean.
+			sent = time.Now()
+			rev, err = l.kv.Create(key, []byte(holder))
+		}
+	} else {
+		rev, err = l.kv.Create(key, []byte(holder))
+	}
 	if errors.Is(err, nats.ErrKeyExists) {
+		l.m.standby(label)
 		return nil, ErrLeaseHeld
 	}
 	if err != nil {
+		l.m.acquireError(label)
 		return nil, err
 	}
-	return &Lease{kv: l.kv, key: key, holder: holder, epoch: rev, ttl: l.ttl, rev: rev, lastRenew: sent}, nil
+	lease := &Lease{kv: l.kv, key: key, holder: holder, epoch: rev, ttl: l.ttl, rev: rev, lastRenew: sent,
+		m: l.m, label: label, handoverClean: clean}
+	l.m.acquired(lease, clean)
+	return lease, nil
+}
+
+// priorRelease reads the key's history and, when its most recent state is an explicit
+// release (a Delete or Purge marker), returns that marker's revision. Anything else —
+// a never-held key, an aged-out marker, a live or expired entry, an error reaching the
+// history — answers false: see PriorOwnerReleasedCleanly for why that is the safe way
+// to fail.
+func (l *DistributedLease) priorRelease(key string) (rev uint64, released bool) {
+	entries, err := l.kv.History(key)
+	if err != nil || len(entries) == 0 {
+		return 0, false
+	}
+	last := entries[len(entries)-1]
+	if op := last.Operation(); op != nats.KeyValueDelete && op != nats.KeyValuePurge {
+		return 0, false
+	}
+	return last.Revision(), true
 }
 
 // PriorOwnerReleasedCleanly reports whether the partition's most recent state is an
 // EXPLICIT release rather than an entry that expired underneath a running owner.
 //
-// 🔴 CALL IT BEFORE Acquire, NOT AFTER. The lease bucket does not set History, so it
-// keeps a depth of one: our own Create replaces the delete marker we would be looking
-// for, and after acquiring there is nothing left to read. (Measured — the first
-// version of this asked afterwards and could never see a clean release.)
+// 🔴 IT IS AN OBSERVATION, NOT A HANDOVER VERDICT. It is bound to no acquisition:
+// between this read and a later Acquire another replica can take the partition and
+// expire under a still-running owner, and this answer would still say clean. A caller
+// deciding whether to skip its handover wait asks the Lease that Acquire returned
+// (Lease.HandoverClean), whose verdict is conditional on the very revision it read.
+//
+// The lease bucket does not set History, so it keeps a depth of one: an acquisition
+// replaces the delete marker this looks for, and after acquiring there is nothing left
+// to read.
 //
 // 🔴 WHY THE QUESTION MATTERS. An absent key has THREE causes, not two: nothing ever
 // held the partition, the previous owner released it, or the previous owner's entry
@@ -169,12 +268,8 @@ func (l *DistributedLease) Acquire(partition string) (*Lease, error) {
 // as unclean — each costing a handover wait that was not strictly needed, which is
 // the safe direction.
 func (l *DistributedLease) PriorOwnerReleasedCleanly(partition string) bool {
-	entries, err := l.kv.History(kvKey(partition))
-	if err != nil || len(entries) == 0 {
-		return false
-	}
-	op := entries[len(entries)-1].Operation()
-	return op == nats.KeyValueDelete || op == nats.KeyValuePurge
+	_, released := l.priorRelease(kvKey(partition))
+	return released
 }
 
 // Lease is one acquired ownership of a partition. It is safe for concurrent use by
@@ -211,6 +306,17 @@ type Lease struct {
 	holder string        // uuid identifying THIS acquisition; a takeover writes a different one
 	ttl    time.Duration // the fencing window, for validity checks (see stillValid)
 
+	// m and label are the lease's instrumentation and its bounded series label (never
+	// the holder or the epoch; see leaseLabel). m is nil for a Lease built as a struct
+	// literal, and every use of it is then a no-op.
+	m     *leaseMetrics
+	label string
+	// termEnded is set by the FIRST of a release or a loss of ownership, and whichever
+	// sets it decides how the term is counted: a release is never counted as a loss, a
+	// loss is counted once however many paths notice it (the holder watch, then
+	// KeepAlive), and the holder watch seeing our own release's delete is not a loss.
+	termEnded atomic.Bool
+
 	// epoch is the KV revision at Acquire, and it is IMMUTABLE for this ownership
 	// (ADR-070 M1). It is the token stamped onto every downstream write and checked
 	// by Fence.RejectIfStale. It must NOT track the current KV revision: Renew
@@ -222,6 +328,10 @@ type Lease struct {
 	// and re-stamp; see ADR-070 decision 4b DR caveat). Written once at
 	// construction, so Epoch() reads it without the mutex.
 	epoch uint64
+
+	// handoverClean is Acquire's verdict on the entry this acquisition replaced (see
+	// HandoverClean). Written once at construction.
+	handoverClean bool
 
 	// renewMu serializes the two CAS WRITERS of the entry — Renew's Update and
 	// Release's Delete — across their whole read-rev/write/store-rev sequence, so
@@ -285,6 +395,14 @@ type Lease struct {
 // Epoch returns the immutable ownership epoch to stamp onto downstream writes.
 func (lease *Lease) Epoch() uint64 { return lease.epoch }
 
+// HandoverClean reports whether THIS acquisition replaced an explicit release by the
+// previous owner — the proof that owner stopped before letting go, so a successor may
+// skip its handover wait. It is false for everything else: a never-held partition, an
+// entry that expired under its owner, an aged-out release marker, and any acquisition
+// whose key moved between its history read and its write (see Acquire). Fixed at
+// Acquire, so it reads no lock.
+func (lease *Lease) HandoverClean() bool { return lease.handoverClean }
+
 // Renew refreshes the lease TTL, extending ownership. It is a revision-checked KV
 // Update: on success it resets the entry's age (and thus its TTL), advances the
 // CAS revision for the next Renew, and re-anchors the validity window — but it
@@ -337,6 +455,7 @@ func (lease *Lease) Renew() error {
 		}
 	}
 	if err != nil {
+		lease.m.renewFailed(lease.label)
 		return err
 	}
 	if lease.afterUpdate != nil {
@@ -373,6 +492,7 @@ func (lease *Lease) KeepAlive(ctx context.Context, interval time.Duration) error
 			return nil
 		case <-ticker.C:
 			if err := lease.Renew(); err != nil && !lease.stillValid() {
+				lease.endTerm(leaseLostExpired)
 				return ErrNotHolder
 			}
 		}
@@ -387,6 +507,20 @@ func (lease *Lease) stillValid() bool {
 	lease.mu.Lock()
 	defer lease.mu.Unlock()
 	return !lease.released && lease.withinWindowLocked()
+}
+
+// termOpen is the held gauge's question: the term has not ended (no release, no loss
+// recorded) and the validity window is open.
+func (lease *Lease) termOpen() bool {
+	return !lease.termEnded.Load() && lease.stillValid()
+}
+
+// endTerm ends this lease's term for the metrics, once. cause is a leaseLost* value
+// for a loss of ownership, or "" for a release; only the first call counts.
+func (lease *Lease) endTerm(cause string) {
+	if lease.termEnded.CompareAndSwap(false, true) {
+		lease.m.ended(lease, cause)
+	}
 }
 
 // withinWindow reports whether the last successful renewal is less than a TTL old,
@@ -535,16 +669,42 @@ func (lease *Lease) release(ctx context.Context) error {
 		lease.mu.Unlock()
 		return nil
 	}
+	// A window that has already closed is a loss of ownership the caller noticed first
+	// (Holder.Held went false between KeepAlive's ticks and the term tore down), so it
+	// is counted as one, not as an ordinary end of term.
+	cause := ""
+	if !lease.withinWindowLocked() {
+		cause = leaseLostExpired
+	}
 	lease.released = true
 	rev := lease.rev
 	lease.mu.Unlock()
+	// Before the first round trip, so the holder watch seeing this release's own delete
+	// finds the term already ended and does not count it as a loss.
+	lease.endTerm(cause)
 
+	result, err := lease.releaseAttempts(ctx, rev)
+	lease.m.released(lease.label, result)
+	return err
+}
+
+// releaseAttempts is release's attempt loop: one attempt when ctx is nil, otherwise
+// retries bounded by ctx and by the validity window. renewMu is held by the caller.
+// It also says how the release ended, as a leaseRelease* value: the error alone does not,
+// because a window that closed while the broker did not answer wraps ErrNotHolder like a
+// broker that answered "nothing of yours is here", and only the second is confirmed.
+func (lease *Lease) releaseAttempts(ctx context.Context, rev uint64) (string, error) {
 	backoff := releaseRetryMin
 	for {
 		var err error
 		rev, err = lease.deleteOwn(rev)
-		if err == nil || errors.Is(err, ErrNotHolder) || ctx == nil {
-			return err
+		switch {
+		case err == nil:
+			return leaseReleaseReleased, nil
+		case errors.Is(err, ErrNotHolder):
+			return leaseReleaseNotHeld, err
+		case ctx == nil:
+			return leaseReleaseUnconfirmed, err
 		}
 		// The broker did not answer. Back off, for no longer than the window has left
 		// (an ended ctx or a closed window ends the pause at once), then retry only
@@ -557,16 +717,50 @@ func (lease *Lease) release(ctx context.Context) error {
 		case <-time.After(min(backoff, lease.windowRemaining())):
 		}
 		if ctx.Err() != nil {
-			return releaseNotConfirmed(ctx.Err(), err)
+			return leaseReleaseUnconfirmed, releaseNotConfirmed(ctx.Err(), err)
 		}
 		if !lease.withinWindow() {
-			return fmt.Errorf("%w: the validity window closed before the broker confirmed the release, so the "+
+			return leaseReleaseUnconfirmed, fmt.Errorf("%w: the validity window closed before the broker confirmed the release, so the "+
 				"entry has expired or is about to; the broker's last answer was: %v", ErrNotHolder, err)
 		}
 		if backoff *= 2; backoff > releaseRetryMax {
 			backoff = releaseRetryMax
 		}
 	}
+}
+
+// Withhold gives up this lease WITHOUT releasing it: the lease stops counting as held
+// here and renews no more, and its entry is left on the server to EXPIRE on its TTL. No
+// delete marker is written, so the next owner's acquisition is an unclean handover and
+// it waits out its own handover period.
+//
+// 🔴 IT IS FOR AN OWNER THAT CANNOT VOUCH FOR ITS PREDECESSOR. A release says "nothing
+// before me is still writing": Acquire reads the marker it leaves as proof of exactly
+// that. An owner that took the partition over an unclean handover and stops before its
+// own wait for the previous owner has run out has not established that, so releasing
+// would hand its successor a clean verdict about a predecessor that may still be
+// writing. Leaving the entry to expire passes the obligation on instead.
+//
+// It makes no round trip and cannot fail. The caller stops its renewer first, as for
+// Release; a Renew racing it waits on renewMu and then finds the lease released. It is
+// idempotent, and a no-op after Release.
+func (lease *Lease) Withhold() {
+	lease.renewMu.Lock()
+	defer lease.renewMu.Unlock()
+	lease.mu.Lock()
+	if lease.released {
+		lease.mu.Unlock()
+		return
+	}
+	// As in release: a window that already closed is a loss the caller noticed first.
+	cause := ""
+	if !lease.withinWindowLocked() {
+		cause = leaseLostExpired
+	}
+	lease.released = true
+	lease.mu.Unlock()
+	lease.endTerm(cause)
+	lease.m.released(lease.label, leaseReleaseWithheld)
 }
 
 func releaseNotConfirmed(ctxErr, last error) error {
@@ -769,7 +963,9 @@ func (h *Holder) run(ctx context.Context, watcher nats.KeyWatcher) {
 				continue
 			}
 			// A foreign Put, a Delete or a Purge: someone else owns the partition or
-			// the entry is gone. Definitive.
+			// the entry is gone. Definitive. Counted as a loss unless this replica's own
+			// release ended the term first (endTerm is a no-op then).
+			h.lease.endTerm(leaseLostDisplaced)
 			h.markLost()
 		}
 	}

@@ -151,6 +151,20 @@ func TestProposalTargetDocumentMatchesDeviceManagement(t *testing.T) {
 	}
 }
 
+// TestControlAdmissionDocumentMatchesDeviceManagement: the evidence question is a valid
+// operation against the schema device-management serves today.
+func TestControlAdmissionDocumentMatchesDeviceManagement(t *testing.T) {
+	raw, err := os.ReadFile("../../device-management/graphql/schema.graphql")
+	require.NoError(t, err)
+	schema, err := gql.ParseSchema(string(raw), nil, gql.UseFieldResolvers())
+	require.NoError(t, err)
+	for _, e := range schema.Validate(controlAdmission) {
+		if e.Rule != "VariablesOfCorrectType" {
+			t.Error(e)
+		}
+	}
+}
+
 func TestProposalTargetFailureIsNotAVerdict(t *testing.T) {
 	for _, tc := range []struct {
 		name, body string

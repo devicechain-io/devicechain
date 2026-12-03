@@ -27,6 +27,9 @@ import {
   THEME_COLOR_TOKENS,
   WIDGET_TYPES,
   isCanvasDensity,
+  isCanvasPalette,
+  PALETTE_SCHEMA_VERSION,
+  schemaVersionFor,
   type AnchorTarget,
   type BoardTimeRange,
   type Breakpoints,
@@ -82,8 +85,8 @@ const DEFAULT_SIZING: CanvasSizing = 'fill';
 // names the offending path so a bad document is diagnosable, not just "invalid".
 //
 // `code` is set only when the document is one this build must not read at all:
-// 'schemaTooNew' means it was saved by a newer release (its schemaVersion, `found`, is above
-// CURRENT_SCHEMA_VERSION), and reading it as the current format would draw it wrong without
+// 'schemaTooNew' means it was saved by a newer release (its schemaVersion, `found`, is one this
+// build does not read), and reading it as the current format would draw it wrong without
 // saying so (every widget collapsed to a single cell). It is the same class, so a caller that
 // knows nothing of the code still refuses the document; a caller that wants to say WHY tests
 // `code`, which -- unlike `instanceof` -- also holds across two bundled copies of this package.
@@ -124,7 +127,9 @@ export function parseDashboardDefinition(input: unknown, options: ParseDefinitio
   if (!isRecord(input)) throw new DashboardDefinitionError('not a JSON object');
   // Before anything reads the shape: a newer format is refused whole, not read as this one.
   const stored = storedSchemaVersion(input);
-  if (stored > CURRENT_SCHEMA_VERSION) {
+  // The palette format is the one format above the current one this release reads; anything else
+  // above it (a fractional version included) is a format this build does not know.
+  if (stored > CURRENT_SCHEMA_VERSION && stored !== PALETTE_SCHEMA_VERSION) {
     throw new DashboardDefinitionError(`schemaVersion ${stored} is too new`, 'schemaTooNew', stored);
   }
   if (!Array.isArray(input.widgets)) throw new DashboardDefinitionError('widgets must be an array');
@@ -144,11 +149,13 @@ export function parseDashboardDefinition(input: unknown, options: ParseDefinitio
   }
   const widgetsRaw = raw.widgets as unknown[];
 
+  const canvas = parseCanvas(raw.canvas);
   const def: DashboardDefinition = {
-    // The format this release writes (a newer one was refused above): a save writes that format.
-    schemaVersion: CURRENT_SCHEMA_VERSION,
+    // The format this release writes for this board (a newer one was refused above): the palette
+    // format when it carries a palette, the current one otherwise. A save writes that format.
+    schemaVersion: schemaVersionFor(canvas),
     title: typeof raw.title === 'string' ? raw.title : '',
-    canvas: parseCanvas(raw.canvas),
+    canvas,
     widgets: widgetsRaw.map((w, i) => parseWidget(w, i, options.catalog)),
   };
   // slots — the runtime-binding section (ADR-039). Normalized when present so a
@@ -511,6 +518,7 @@ function parseCanvas(raw: unknown): Canvas {
   // An unknown value falls back to the default (absent) rather than failing the parse: a
   // definition written by a newer release still renders.
   if (isCanvasDensity(rec.density)) canvas.density = rec.density;
+  if (isCanvasPalette(rec.palette)) canvas.palette = rec.palette;
   if (isRecord(rec.background)) {
     const { color, imageUrl } = rec.background;
     canvas.background = {
@@ -854,7 +862,16 @@ export type StoredDashboardDefinition = Omit<DashboardDefinition, 'widgets'> & {
 // The parser's `convertedFrom` mark is never written: it describes how this copy was read, not
 // the board, and a save is exactly what retires it.
 export function storedDefinition(def: DashboardDefinition): StoredDashboardDefinition {
-  const unmarked = withoutConversionMark(def);
+  let unmarked = withoutConversionMark(def);
+  // The format follows the palette HERE as well as in the parser and setCanvasPalette, because
+  // this is the one place every write passes through: a definition assembled by hand with a
+  // palette and the current version must not reach a store in the format an older console
+  // would read, strip and save back; nor one without a palette in the format it refuses. Any
+  // other version a hand-built definition states is written as stated, as it always was.
+  const version = schemaVersionFor(unmarked.canvas);
+  if (unmarked.schemaVersion !== version && (version === PALETTE_SCHEMA_VERSION || unmarked.schemaVersion === PALETTE_SCHEMA_VERSION)) {
+    unmarked = { ...unmarked, schemaVersion: version };
+  }
   if (!unmarked.widgets.some((w) => w.type === UNKNOWN_WIDGET_TYPE)) return unmarked as StoredDashboardDefinition;
   return {
     ...unmarked,

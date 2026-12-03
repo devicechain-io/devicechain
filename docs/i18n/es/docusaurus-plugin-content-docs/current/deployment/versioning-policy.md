@@ -155,6 +155,19 @@ para uso interno del servicio de automatización de la plataforma: cada una resp
 de servicio cuyo sujeto es ese servicio, y se rechazan las personas, los miembros con ámbito limitado
 y los agentes. Promoción: **dos versiones menores después de su entrada (predeterminado)**.
 
+En **v1.11** la consulta `previewIntent` del área de automatización entra en el nivel de vista
+previa, con sus tipos `IntentPreview` e `IntentPreviewDeclaration` y sus códigos de elegibilidad.
+Requiere `intent:write` y `device:read` a la vez; se rechazan las identidades de agente y de
+servicio y los miembros con ámbito limitado. Promoción: **dos versiones menores después de su
+entrada (predeterminado)**.
+
+En **v1.11** `dcctl doctor` entra en el nivel de vista previa: el comando, sus opciones (`--instance`,
+`--kube-context`, `--json`, `--expect-fail`, `--timeout`), los identificadores de comprobación que
+imprime (`db-secret`, `migration`, `privileges`, `serving-pods`, `config-wiring`, `config-document`,
+`runtime-load`, `broker-anonymous`), sus estados y sus códigos de salida (0, 1 y 2). No añade ninguna
+interfaz servida de la plataforma: lee el clúster. Promoción: **dos versiones menores después de su
+entrada (predeterminado)**.
+
 En **v1.11** las instantáneas de destino de flota entran en el nivel de vista previa: las consultas
 `fleetTargetSnapshot` y `fleetTargetSnapshotMembers` y la mutación `createFleetTargetSnapshot`, con
 sus tipos, su entrada y sus códigos de error dedicados (consulta
@@ -163,7 +176,7 @@ sus tipos, su entrada y sus códigos de error dedicados (consulta
 un miembro con ámbito limitado queda restringido a un grupo que su acceso nombra, y las identidades
 de agente y de servicio no pueden crear una instantánea.
 
-En **v1.11** los resúmenes de estado de flota entran en el nivel de vista previa: la consulta
+En **v1.12** los resúmenes de estado de flota entran en el nivel de vista previa: la consulta
 `fleetStateSummary` con sus tipos, su entrada y su enumeración dedicados, y el comando
 `dcctl bulk-change state` con sus opciones y su salida (consulta
 [Resúmenes de estado de flota](../reference/graphql-api.md#fleet-state-summaries)). Promoción:
@@ -177,7 +190,21 @@ En **v1.10** `dcctl setup local` entra en el nivel de vista previa: los comandos
 después de entrar (predeterminada)**. `dcctl install` y `dcctl bootstrap`, que ejecuta, siguen
 cubiertos y no cambian.
 
-Los comandos `dcctl intent list`, `dcctl intent get` y `dcctl intent versions` se incorporan al nivel Preview con sus opciones y salida. Requieren `intent:read`; se rechazan los miembros con ámbito limitado y los tokens de servicio. También se incorporan los comandos que cambian una intención, `dcctl intent create`, `edit`, `publish`, `rollback`, `suspend`, `resume` y `retire`, con sus opciones, su salida y el formato del archivo de intención (`apiVersion: automation.devicechain.io/v1alpha1`, `kind: Intent`). Requieren `intent:write`; se rechazan los miembros con ámbito limitado, los agentes y los tokens de servicio. Promoción: **dos versiones menores después de incorporarse (predeterminado)**. Consulta [cómo consultar intenciones](../guides/intents.md).
+Los comandos `dcctl intent list`, `dcctl intent get` y `dcctl intent versions` se incorporan al nivel Preview con sus opciones y salida. Requieren `intent:read`; se rechazan los miembros con ámbito limitado y los tokens de servicio. También se incorporan los comandos que cambian una intención, `dcctl intent create`, `edit`, `publish`, `rollback`, `suspend`, `resume` y `retire`, y `dcctl intent preview`, con sus opciones, su salida y el formato del archivo de intención (`apiVersion: automation.devicechain.io/v1alpha1`, `kind: Intent`). Requieren `intent:write`; se rechazan los miembros con ámbito limitado, los agentes y los tokens de servicio. Promoción: **dos versiones menores después de incorporarse (predeterminado)**. Consulta [cómo consultar intenciones](../guides/intents.md).
+
+En **v1.11** las retenciones de control se incorporan al nivel Preview: las consultas `controlClaim` y `controlClaims` de device-management y sus mutaciones `placeControlHold`, `renewControlHold` y `releaseControlHold`, con sus tipos, entradas y valores de enumeración dedicados, y la autoridad `control:hold` que todas ellas requieren. Una retención registra y no rechaza nada en esta versión (`enforced` es siempre false). Solo una persona que ha iniciado sesión directamente coloca, renueva o libera una; un miembro con ámbito limitado actúa sobre las retenciones dentro de su ámbito. Promoción: **dos versiones menores después de incorporarse (predeterminado)**. Consulta [retenciones de control](../guides/control-holds.md).
+
+En **v1.11** las retenciones de control se incorporan al nivel Preview: las consultas `controlClaim` y `controlClaims` de device-management y sus mutaciones `placeControlHold`, `renewControlHold` y `releaseControlHold`, con sus tipos, entradas y valores de enumeración dedicados, y la autoridad `control:hold` que todas ellas requieren. Una retención registra y no rechaza nada en esta versión (`enforced` es siempre false). Solo una persona que ha iniciado sesión directamente coloca, renueva o libera una; un miembro con ámbito limitado actúa sobre las retenciones dentro de su ámbito. Promoción: **dos versiones menores después de incorporarse (predeterminado)**. Consulta [retenciones de control](../guides/control-holds.md).
+
+En **v1.11** las retenciones de control se incorporan al nivel Preview: las consultas `controlClaim` y `controlClaims` de device-management y sus mutaciones `placeControlHold`, `renewControlHold` y `releaseControlHold`, con sus tipos, entradas y valores de enumeración dedicados, y la autoridad `control:hold` que todas ellas requieren. La consulta de solo lectura `controlAdmission`, que requiere `device:read` en su lugar, se incorpora con ellas: responde qué diría la admisión de control sobre un efecto, solo como evidencia. Una retención registra y no rechaza nada en esta versión (`enforced` es siempre false). Solo una persona que ha iniciado sesión directamente coloca, renueva o libera una; un miembro con ámbito limitado actúa sobre las retenciones dentro de su ámbito. Promoción: **dos versiones menores después de incorporarse (predeterminado)**. Consulta [retenciones de control](../guides/control-holds.md).
+
+En **v1.11** las retenciones de control se incorporan al nivel Preview: las consultas `controlClaim` y `controlClaims` de device-management y sus mutaciones `placeControlHold`, `renewControlHold` y `releaseControlHold`, con sus tipos, entradas y valores de enumeración dedicados, y la autoridad `control:hold` que todas ellas requieren. La consulta de solo lectura `controlAdmission`, que requiere `device:read` en su lugar, se incorpora con ellas: responde qué diría la admisión de control sobre un efecto, solo como evidencia. Una retención registra y no rechaza nada en esta versión (`enforced` es siempre false). Solo una persona que ha iniciado sesión directamente coloca, renueva o libera una; un miembro con ámbito limitado actúa sobre las retenciones dentro de su ámbito. Promoción: **dos versiones menores después de incorporarse (predeterminado)**. Consulta [retenciones de control](../guides/control-holds.md).
+
+En **v1.11** las retenciones de control se incorporan al nivel Preview: las consultas `controlClaim` y `controlClaims` de device-management y sus mutaciones `placeControlHold`, `renewControlHold` y `releaseControlHold`, con sus tipos, entradas y valores de enumeración dedicados, y la autoridad `control:hold` que todas ellas requieren. La consulta de solo lectura `controlAdmission`, que requiere `device:read` en su lugar, se incorpora con ellas: responde qué diría la admisión de control sobre un efecto, solo como evidencia. Una retención registra y no rechaza nada en esta versión (`enforced` es siempre false). Solo una persona que ha iniciado sesión directamente coloca, renueva o libera una; un miembro con ámbito limitado actúa sobre las retenciones dentro de su ámbito. Promoción: **dos versiones menores después de incorporarse (predeterminado)**. Consulta [retenciones de control](../guides/control-holds.md).
+
+En **v1.11** las retenciones de control se incorporan al nivel Preview: las consultas `controlClaim` y `controlClaims` de device-management y sus mutaciones `placeControlHold`, `renewControlHold` y `releaseControlHold`, con sus tipos, entradas y valores de enumeración dedicados, y la autoridad `control:hold` que todas ellas requieren. La consulta de solo lectura `controlAdmission`, que requiere `device:read` en su lugar, se incorpora con ellas: responde qué diría la admisión de control sobre un efecto, solo como evidencia. Una retención registra y no rechaza nada en esta versión (`enforced` es siempre false). Solo una persona que ha iniciado sesión directamente coloca, renueva o libera una; un miembro con ámbito limitado actúa sobre las retenciones dentro de su ámbito. Promoción: **dos versiones menores después de incorporarse (predeterminado)**. Consulta [retenciones de control](../guides/control-holds.md).
+
+En **v1.11** las retenciones de control se incorporan al nivel Preview: las consultas `controlClaim` y `controlClaims` de device-management y sus mutaciones `placeControlHold`, `renewControlHold` y `releaseControlHold`, con sus tipos, entradas y valores de enumeración dedicados, y la autoridad `control:hold` que todas ellas requieren. La consulta de solo lectura `controlAdmission`, que requiere `device:read` en su lugar, se incorpora con ellas: responde qué diría la admisión de control sobre un efecto, solo como evidencia. Una retención registra y no rechaza nada en esta versión (`enforced` es siempre false). Solo una persona que ha iniciado sesión directamente coloca, renueva o libera una; un miembro con ámbito limitado actúa sobre las retenciones dentro de su ámbito. Promoción: **dos versiones menores después de incorporarse (predeterminado)**. Consulta [retenciones de control](../guides/control-holds.md).
 
 ## Rutas de actualización admitidas {#upgrade-paths}
 

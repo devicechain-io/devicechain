@@ -14,7 +14,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 )
@@ -34,7 +33,7 @@ func newReversalPG(t *testing.T) *reversalEnv {
 	t.Cleanup(func() { fleetAdmissionBudgets = previous })
 	api := NewApi(newPostgresRdbManager(t))
 	tenant := fmt.Sprintf("fleetrev%d", time.Now().UnixNano())
-	ctx, cancel := context.WithTimeout(core.WithTenant(context.Background(), tenant), 3*time.Minute)
+	ctx, cancel := context.WithTimeout(attributeTestTenant(tenant), 3*time.Minute)
 	t.Cleanup(cancel)
 	f := &reversalEnv{api: api, ctx: ctx}
 	f.devs = append(f.devs, seedConfiguredDevice(t, api, ctx, []ConfigurationKey{{Key: "k", ValueType: "STRING"}}))

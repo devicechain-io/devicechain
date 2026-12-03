@@ -28,7 +28,7 @@ func newGroupScopeFixture(t *testing.T) scopeFixture {
 		t.Fatalf("register tenant scoping: %v", err)
 	}
 	f := seedScopeFixture(t, db, &model.EntityGroup{}, &model.IssuedGroupToken{}, &model.EntityGroupVersion{},
-		&model.EntityGroupMembership{}, &model.EntityGroupFacetRef{}, &model.DetectionRuleScopeRef{},
+		&model.EntityGroupMembership{}, &model.EntityGroupFacetRef{}, &model.DetectionRuleScopeRef{}, &model.ControlClaim{},
 		&model.DeviceConfigurationRevision{}, &model.DeviceConfigurationReport{}, &model.DeviceConfigurationState{})
 	ctx := f.operator()
 	north := "north"

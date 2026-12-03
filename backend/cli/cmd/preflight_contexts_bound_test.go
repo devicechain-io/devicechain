@@ -308,21 +308,27 @@ func TestBlockedLocalPreflightPickerAndExit(t *testing.T) {
 	// that a key typed mid-run never acts on the result. Type once the summary is up.
 	waitText("Continue is unavailable while any check fails", time.Second)
 	send("\t\t\r") // Recheck -> footprint -> context picker.
-	waitText("Choose a context", 250*time.Millisecond)
-	waitText("The kubeconfig could not be read: Kubernetes contexts could not be resolved", 250*time.Millisecond)
+	// The held load returns only when this test releases it, after Exit. A picker or an
+	// Exit that waited on it would never get past these waits at any bound, so the
+	// bounds only have to outlast a slow race runner drawing a few frames.
+	waitText("Choose a context", 3*time.Second)
+	waitText("The kubeconfig could not be read: Kubernetes contexts could not be resolved", 3*time.Second)
 	if starts.Load() != 1 {
 		t.Fatalf("picker started a second filesystem load: %d", starts.Load())
 	}
-	send("\x1b")
-	// Give Escape's decoder time to distinguish a lone key from an escape sequence.
-	time.Sleep(60 * time.Millisecond)
+	// Escape in its CSI u form, which the decoder reads as Escape whatever follows. A bare
+	// "\x1b" is ambiguous: the decoder waits 50ms, from when its event loop handles the
+	// byte, for the rest of a sequence, so a "q" that lands inside that window is read
+	// as Alt+q, the picker stays open, and Exit is never reached. No fixed sleep bounds
+	// that window on a loaded runner; this encoding has no window at all.
+	send("\x1b[27u")
 	send("q\r")
 	select {
 	case err := <-done:
 		if !errors.Is(err, installtui.ErrNotConfirmed) {
 			t.Fatalf("Exit result: %v", err)
 		}
-	case <-time.After(500 * time.Millisecond):
+	case <-time.After(3 * time.Second):
 		t.Fatal("Exit stalled behind the retained kubeconfig load")
 	}
 }

@@ -169,18 +169,26 @@ func (s *docsScan) scanHelmInstall(words []string, where, wd string, loops int) 
 			return
 		}
 	}
-	chart, err := loader.Load(filepath.Join(s.helmRepo, filepath.FromSlash(docsHelmChart)))
-	if err == nil {
-		var renderValues chartutil.Values
-		renderValues, err = chartutil.ToRenderValues(chart, values, chartutil.ReleaseOptions{
-			Name: positional[0], Namespace: namespace, Revision: 1, IsInstall: true,
-		}, chartutil.DefaultCapabilities)
-		if err == nil {
-			// engine.Render has no Kubernetes client; lookup cannot contact a cluster.
-			_, err = engine.Render(chart, renderValues)
-		}
-	}
+	_, err := docsRenderChart(s.helmRepo, positional[0], namespace, values)
 	finding(err)
+}
+
+// docsRenderChart renders the repository's chart offline, as `helm install` would
+// with these values, and returns the rendered templates by name. The kubectl
+// port-forward check resolves its targets against the same render.
+func docsRenderChart(repo, release, namespace string, values map[string]interface{}) (map[string]string, error) {
+	chart, err := loader.Load(filepath.Join(repo, filepath.FromSlash(docsHelmChart)))
+	if err != nil {
+		return nil, err
+	}
+	renderValues, err := chartutil.ToRenderValues(chart, values, chartutil.ReleaseOptions{
+		Name: release, Namespace: namespace, Revision: 1, IsInstall: true,
+	}, chartutil.DefaultCapabilities)
+	if err != nil {
+		return nil, err
+	}
+	// engine.Render has no Kubernetes client; lookup cannot contact a cluster.
+	return engine.Render(chart, renderValues)
 }
 
 // A deterministic base64 256-bit value satisfies rootKey without reading secrets.

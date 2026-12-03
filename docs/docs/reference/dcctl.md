@@ -27,6 +27,7 @@ dcctl [command]
 * [dcctl destroy](#dcctl-destroy)	 - Destroy a DeviceChain instance
 * [dcctl device](#dcctl-device)	 - Act as a device
 * [dcctl disable-area](#dcctl-disable-area)	 - Turn off an area-bound functional area on a running instance, keeping its data
+* [dcctl doctor](#dcctl-doctor)	 - Check the automation area's boundary on an instance (Preview)
 * [dcctl enable-area](#dcctl-enable-area)	 - Turn on a functional area on a running instance
 * [dcctl events](#dcctl-events)	 - Inspect a tenant's events
 * [dcctl executor](#dcctl-executor)	 - Manage the in-cluster executor (Preview)
@@ -1597,6 +1598,93 @@ dcctl disable-area <provider> <instance> <area> [flags]
 
 * [dcctl](#dcctl)	 - DeviceChain CLI
 
+## dcctl doctor {#dcctl-doctor}
+
+Check the automation area's boundary on an instance (Preview)
+
+### Synopsis
+
+Preview. Read the automation area's boundary from the cluster and say, check by check, whether
+it holds. The area signs in to the database as a login of its own, mounts a reduced configuration
+document, and holds no broker credential; each of those is a fact about objects the install wrote.
+
+This reads the cluster. It opens no database connection and presents no credential, and its one
+network probe is an anonymous client against the broker, which must be refused.
+
+Each check is pass, fail or unknown:
+
+```
+  db-secret         the area's database Secret exists and names a login of its own, not the instance owner's
+  migration         the migration Job completed (pass) or failed (fail). A successful Job is removed once it
+                    completes, so a missing Job is reported as not-retained and judges nothing
+  privileges        always unknown, reported as "privileges not re-verified since pod start": a Ready
+                    pod, a completed migration Job and the grant report taken at startup all describe
+                    the moment the pod started, and seeing the grants now takes a database login
+  serving-pods      the serving pods are Ready and take their database login from the area's Secret
+  config-wiring     the pods mount the area's reduced document, never the instance document or the
+                    migrate document
+  config-document   the mounted document passes the area's allow-list and matches the pod template's digest
+  runtime-load      every pod running now reads its configuration through the area's reduced loader:
+                    the image its container runs is, by digest, the automation image of this dcctl's
+                    own release; the container is started as the area by the image's own entrypoint,
+                    with no volume mounted over the directory its binary is run from;
+                    its mount at /etc/dci-config is the area's document, whole, with nothing mounted
+                    over it; and the document passes the allow-list, carries the digest the pod was
+                    stamped with and has not been written since the pod started. It passes or is
+                    unknown, never fail: a pod of another release, a pod mid-rollout, an image
+                    override, another registry or a locally built image is unknown
+  broker-anonymous  the broker refuses a client presenting no credential. Only the broker's own refusal
+                    passes; a probe that could not decide is unknown. Only the client listener is probed
+```
+
+An existing instance that does not declare the area prints one line and exits 0.
+A missing instance or an instance whose existence cannot be established is an error.
+serving-pods ignores terminating and completed pods and requires at least one Ready serving pod.
+config-wiring and runtime-load read every pod still running, a terminating one included, so neither
+passes during a rolling upgrade until the pods of the previous release are gone. runtime-load
+recognises the image only with the dcctl of the release the instance runs ('dcctl version' prints
+the digest it recognises); a pass shows the loader and the document wired to it, not a record of the
+bytes a process read.
+
+Exit status: 0 when every check passes, 1 when any fails, 2 when none fails and some are unknown.
+privileges is always unknown, so a healthy instance exits 2, by design: the unknowns are listed
+rather than assumed, and no run of this command exits 0 on an instance that declares the area.
+A failure to read the cluster is an error, never a verdict. --json prints the report as JSON, the only
+thing written to stdout.
+
+--expect-fail CHECK is the negative control: it exits 0 only when the run exits 1, CHECK is the check
+that failed, and every other check holds its healthy baseline. Another fault elsewhere, or an exit of
+2, does not satisfy it.
+
+```
+dcctl doctor [flags]
+```
+
+### Examples
+
+```
+  # exits 0 when every check passes, 1 when any fails, 2 when none fails and some are unknown
+  dcctl doctor --instance default
+  dcctl doctor --instance default --kube-context prod --json
+  # the negative control: exits 0 only when broker-anonymous alone fails
+  dcctl doctor --instance default --expect-fail broker-anonymous
+```
+
+### Options
+
+```
+      --expect-fail string    the negative control: succeed only when this check alone fails and every other check holds its healthy baseline
+  -h, --help                  help for doctor
+      --instance string       instance id; its objects are read from namespace dci-<instance> (default "default")
+      --json                  print the report as JSON (the only thing written to stdout)
+      --kube-context string   kubeconfig context (default: current context)
+      --timeout duration      bound the whole check (default 2m0s)
+```
+
+### SEE ALSO
+
+* [dcctl](#dcctl)	 - DeviceChain CLI
+
 ## dcctl enable-area {#dcctl-enable-area}
 
 Turn on a functional area on a running instance
@@ -2473,6 +2561,7 @@ Preview. Read and change tenant intents using your own tenant identity. Reading 
 * [dcctl intent edit](#dcctl-intent-edit)	 - Preview. Replace an intent's draft spec from a file
 * [dcctl intent get](#dcctl-intent-get)	 - Preview. Read an intent and its draft spec and digest
 * [dcctl intent list](#dcctl-intent-list)	 - Preview. List every page of tenant intents
+* [dcctl intent preview](#dcctl-intent-preview)	 - Preview. Show what an intent file's target holds and whether it is eligible to publish
 * [dcctl intent publish](#dcctl-intent-publish)	 - Preview. Publish an intent's draft as a new version
 * [dcctl intent resume](#dcctl-intent-resume)	 - Preview. Return a SUSPENDED intent to SHADOW
 * [dcctl intent retire](#dcctl-intent-retire)	 - Preview. Retire an intent for good
@@ -2612,6 +2701,45 @@ dcctl intent list [flags]
 ```
       --lifecycle string   Preview. Filter by DRAFT, SHADOW, ACTIVE, SUSPENDED or RETIRED
   -o, --output string      Preview. Output format: table or json (default "table")
+```
+
+### Options inherited from parent commands
+
+```
+      --email string      Preview. tenant member sign-in identity (required)
+  -h, --help              Preview. help for intents
+  -i, --instance string   Preview. instance id: when --server is not given, the host (and TLS setting, unless --tls is given) the instance was declared with is used, read from its declaration on the cluster
+      --otp string        Preview. one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
+      --password string   Preview. password for the identity (required)
+  -s, --server string     Preview. instance host for platform API calls (default "localhost")
+  -t, --tenant string     Preview. tenant whose intents to read or change (required)
+      --tls               Preview. use https for platform endpoints
+```
+
+### SEE ALSO
+
+* [dcctl intent](#dcctl-intent)	 - Preview. Read and change tenant intents
+
+## dcctl intent preview {#dcctl-intent-preview}
+
+Preview. Show what an intent file's target holds and whether it is eligible to publish
+
+### Synopsis
+
+Preview. Show what an intent file's target holds and whether it is eligible to publish. Reads the intent file strictly and asks the server what its target holds now: the member count, the members by the value type their profile declares for the key (a 'not declared' row for the rest) and how many hold a value. Nothing is stored. Requires intent:write and device:read; scoped members, agents and service tokens are refused.
+
+The verdict is eligibility to publish, not a promise: it covers the target, the declarations and overlap with other intents, while publishing also checks the observed-devices quota and may still refuse. The answer is a snapshot. A count shown as unknown means the target was not observed; it is never zero. Counts are from the desired record, not from device reports. One preview runs per tenant at a time; a second is refused CONFLICT and may be retried. Use -o table or -o json.
+
+```
+dcctl intent preview [flags]
+```
+
+### Options
+
+```
+  -f, --file string     Preview. Intent file, YAML or JSON (required)
+  -o, --output string   Preview. Output format: table or json (default "table")
+      --token string    Preview. Token of the intent the file is a draft of, so its own published version is not counted as an overlap
 ```
 
 ### Options inherited from parent commands

@@ -161,7 +161,9 @@ every tenant authority, including ones added in later releases.
 
 `fleet:operate` authorizes [bulk changes](../guides/bulk-changes.md) and their readiness check (Preview); a bulk change also needs `device:write`. It is not seeded into any built-in role, though `*` already satisfies it. Grant it to custom roles only after the upgrade has finished rolling out: an older user-management pod rejects any role edit containing an unknown authority, even an unrelated edit to a role that already holds it.
 
-`intent:read` and `intent:write` belong to declared intents, served by the automation area (a Preview) where that area is deployed. `intent:read` lets a role read the area's limits and the tenant's intents and their versions; `intent:write` lets it create, edit, publish, roll back, suspend, resume and retire them. Publishing and rolling back also need `device:read`, and suspending is allowed with `alarm:write` instead of `intent:write`. Only a person changes an intent: agents and service tokens are refused every change. Neither is seeded into any built-in role or given to every member, though `*` already satisfies both. As with `fleet:operate`, grant them to custom roles only after the upgrade has finished rolling out.
+`intent:read` and `intent:write` belong to declared intents, served by the automation area (a Preview) where that area is deployed. `intent:read` lets a role read the area's limits and the tenant's intents and their versions; `intent:write` lets it create, edit, publish, roll back, suspend, resume and retire them. Publishing and rolling back also need `device:read`, and suspending is allowed with `alarm:write` instead of `intent:write`. Only a person changes an intent: agents and service tokens are refused every change. Previewing an intent document with `previewIntent`, which stores nothing, needs `intent:write` and `device:read` together, because its answer reports on the devices the document targets; it is refused to agents and service tokens too. Neither is seeded into any built-in role or given to every member, though `*` already satisfies both. As with `fleet:operate`, grant them to custom roles only after the upgrade has finished rolling out.
+
+`control:hold` authorizes placing, renewing, releasing and reading [control holds](../guides/control-holds.md) (Preview). A hold records and refuses nothing in this release, so granting it gives nobody the power to stop a write or a command. It is not seeded into any built-in role, though `*` already satisfies it, and a member limited to a customer or a group acts only on the holds inside that scope. As with `fleet:operate`, grant it to custom roles only after the upgrade has finished rolling out, and remove the grants before going back to an earlier release: an older user-management pod rejects any edit of a role that contains it.
 
 Authorities you do not hold yourself are greyed out: nobody can grant more than they have. A role
 can only carry tenant authorities, so instance-level permissions are never offered.
@@ -180,8 +182,8 @@ a filter, such as every device in one region.
 
 ### What a customer user sees {#what-a-customer-user-sees}
 
-A customer user's sidebar holds only **Home**, **Dashboards**, **Alarms** and **Devices**,
-and in those:
+A customer user's sidebar holds only **Home**, **Dashboards**, **Alarms**, **Event history** and
+**Devices**, and in those:
 
 - **Devices** lists the devices assigned to their customers now, and the devices in their groups
   now. A device moved to another customer, or out of the group, leaves their list at once, without
@@ -191,6 +193,8 @@ and in those:
   to one of their customers, or was in one of their groups: a customer that receives a device does
   not see its history from before, and a customer that hands one on keeps the history from while it
   owned it.
+- **Event history** searches the events of those devices under the same rule: only what was
+  recorded while a device belonged to one of their customers, or was in one of their groups.
 - **Alarms** lists the alarms raised on those devices while their customers owned them, or while
   they were in their groups. A customer user can acknowledge and clear them if their role allows.
 - **Dashboards** lists the published dashboards shared with their customers or groups, and opens

@@ -1,0 +1,363 @@
+// Copyright The DeviceChain Authors
+// SPDX-License-Identifier: Apache-2.0
+
+package model
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"slices"
+	"strconv"
+	"time"
+
+	"github.com/devicechain-io/dc-microservice/auth"
+	"github.com/devicechain-io/dc-microservice/control"
+	"github.com/devicechain-io/dc-microservice/entity"
+	"gorm.io/gorm"
+)
+
+// This file is the control-claim READER: which live claims cover a device, read for judging an
+// effect. It is the only way an effect path or an admission query learns what covers a device.
+//
+// 🔴 IT TAKES NO LOCK. Not the claims lock, not the family lock, no row lock: it never calls
+// runControlClaimTx, lockControlClaims, lockMembershipFamily or a device lock, and it writes
+// nothing. A claim change holding both locks does not delay it, and it delays no claim change.
+// On PostgreSQL it runs one READ ONLY, REPEATABLE READ transaction, so every statement in it
+// reads the same committed snapshot.
+//
+// 🔴 ONE COHERENT OBSERVATION. The generation, the claims and the membership that resolves a
+// group-version claim to a device all come from that one snapshot. Every claim change moves the
+// generation in its own transaction, so a caller holding (generation, claims) from here holds
+// exactly the claims as they stood at that generation. Membership is NOT versioned by the
+// generation (an attribute write moves it without touching a claim), which is why it is read in
+// the same snapshot rather than cached beside the generation.
+//
+// 🔴 IT REPAIRS NOTHING. A group version whose materialized membership is missing is reported as
+// unresolved; rebuilding it is the claims pass's work (SweepExpiredControlClaims), never a read's.
+
+// ControlScopeState says whether a claim's scope could be resolved to devices when it was read.
+type ControlScopeState string
+
+const (
+	// ControlScopeResolved: the scope's members could be read.
+	ControlScopeResolved ControlScopeState = "RESOLVED"
+	// ControlScopeUnresolved: the scope could not be resolved, so whether it covers a given
+	// device is not known. It is never read as "covers nothing".
+	ControlScopeUnresolved ControlScopeState = "UNRESOLVED"
+)
+
+// MaxControlCoverageDevices bounds one coverage read.
+const MaxControlCoverageDevices = 1000
+
+// ErrControlProtocolUnsupported is a tenant whose claims need a reader newer than this build.
+// Its claims cannot be judged here; the answer is "unavailable", never "nothing covers".
+var ErrControlProtocolUnsupported = errors.New("the tenant's control claims need a newer admission protocol than this build speaks")
+
+// ControlCoverage is one observation of what covers a set of devices.
+type ControlCoverage struct {
+	// Generation is the tenant's claim generation at the observation; 0 for a tenant that has
+	// never held a claim.
+	Generation int64
+	// At is the database's clock at the observation. Leases were judged against it.
+	At time.Time
+	// Devices has one entry for every device id asked about.
+	Devices map[uint]*ControlDeviceCoverage
+}
+
+// ControlDeviceCoverage is what covers one device.
+type ControlDeviceCoverage struct {
+	// Claims are the live claims whose SCOPE covers the device: placed on the device itself, or
+	// on a group version the device is a materialized member of. Their points are not matched
+	// yet; Admit matches them against an effect's key.
+	Claims []ControlClaim
+	// Unresolved are the live claims whose scope could not be resolved, so they may or may not
+	// cover the device.
+	Unresolved []ControlClaim
+}
+
+// ScopeState is UNRESOLVED when any live claim that might cover the device could not be
+// resolved, and RESOLVED otherwise. A device no group claim names at all is RESOLVED.
+func (d *ControlDeviceCoverage) ScopeState() ControlScopeState {
+	if len(d.Unresolved) > 0 {
+		return ControlScopeUnresolved
+	}
+	return ControlScopeResolved
+}
+
+// ControlAdmission is the raw verdict on one effect key against one device's coverage.
+type ControlAdmission struct {
+	// Verdict is control.Admit's raw answer over the claims that resolved. Nothing in this
+	// build acts on it: it is evidence.
+	Verdict control.Verdict
+	// Undecided is true when the verdict is not a refusal and a claim that could not be
+	// resolved names the key: the raw answer might have been a refusal. A refusal from a
+	// resolved claim stands on its own and is never undecided.
+	Undecided bool
+}
+
+// Admit judges one effect on one key against the coverage, on the observation's clock. A claim
+// whose stored points cannot be read is an error: the answer is unavailable, not "not covered".
+func (d *ControlDeviceCoverage) Admit(effect control.Effect, key string, at time.Time) (ControlAdmission, error) {
+	covering := make([]control.Claim, 0, len(d.Claims))
+	for i := range d.Claims {
+		covers, err := d.Claims[i].Covers(key)
+		if err != nil {
+			return ControlAdmission{}, err
+		}
+		if covers {
+			covering = append(covering, d.Claims[i].Claim())
+		}
+	}
+	out := ControlAdmission{Verdict: control.Admit(effect, covering, at)}
+	if out.Verdict.Outcome == control.OutcomeWouldRefuse {
+		return out, nil
+	}
+	for i := range d.Unresolved {
+		covers, err := d.Unresolved[i].Covers(key)
+		if err != nil || covers {
+			out.Undecided = true
+			break
+		}
+	}
+	return out, nil
+}
+
+// controlCoverageReadHook runs inside the reader's transaction after its last statement (tests
+// only): it is where a test reads what locks the reader's backend holds.
+var controlCoverageReadHook func(tx *gorm.DB)
+
+// controlReadTx runs fn in the reader's transaction: READ ONLY and REPEATABLE READ on
+// PostgreSQL, so every statement reads one snapshot and none can write or take a row lock.
+// The caller's limited scope is dropped: what covers a device is a fact about the device, and
+// the caller decides what of it to show.
+func (api *Api) controlReadTx(ctx context.Context, fn func(tx *gorm.DB) error) error {
+	db := api.RDB.DB(controlFactContext(ctx))
+	if db.Dialector.Name() != "postgres" {
+		return db.Transaction(fn)
+	}
+	return db.Transaction(fn, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true})
+}
+
+// ControlCoverageOf reads, in one lock-free observation, the tenant's claim generation and the
+// live claims covering each of deviceIDs (device row ids, at most MaxControlCoverageDevices).
+// A device id that names no device simply has nothing placed on it; resolving tokens, and
+// saying a device is missing, is the caller's.
+//
+// It answers ErrControlProtocolUnsupported for a tenant whose claims this build cannot judge.
+func (api *Api) ControlCoverageOf(ctx context.Context, deviceIDs []uint) (*ControlCoverage, error) {
+	if len(deviceIDs) > MaxControlCoverageDevices {
+		return nil, fmt.Errorf("a control coverage read names at most %d devices, got %d", MaxControlCoverageDevices, len(deviceIDs))
+	}
+	var out *ControlCoverage
+	err := api.controlReadTx(ctx, func(tx *gorm.DB) error {
+		out = &ControlCoverage{Devices: make(map[uint]*ControlDeviceCoverage, len(deviceIDs))}
+		refs := make([]string, 0, len(deviceIDs))
+		for _, id := range deviceIDs {
+			if _, seen := out.Devices[id]; !seen {
+				out.Devices[id] = &ControlDeviceCoverage{}
+				refs = append(refs, controlDeviceScopeRef(id))
+			}
+		}
+		// The clock first: on PostgreSQL the snapshot is taken by this statement, so the leases
+		// are judged at the instant the claims are read.
+		now, err := controlClaimNow(tx)
+		if err != nil {
+			return err
+		}
+		out.At = now
+		var heads []ControlClaimHead
+		if err := tx.Limit(1).Find(&heads).Error; err != nil {
+			return err
+		}
+		if len(heads) == 0 {
+			return nil // never held a claim: nothing to read
+		}
+		if heads[0].RequiredProtocol > controlClaimProtocol {
+			return fmt.Errorf("%w: needs %d, speaks %d", ErrControlProtocolUnsupported, heads[0].RequiredProtocol, controlClaimProtocol)
+		}
+		out.Generation = heads[0].Generation
+		if len(refs) == 0 {
+			return nil
+		}
+		// Device claims by reference; every claim of any other scope kind, because whether one
+		// covers a device is decided below (or cannot be).
+		var claims []ControlClaim
+		if err := tx.Where("released_at IS NULL AND lease_until > ?", now).
+			Where("((scope_kind = ? AND scope_ref IN ?) OR scope_kind <> ?)", string(ControlScopeDevice), refs, string(ControlScopeDevice)).
+			Order("id").Find(&claims).Error; err != nil {
+			return err
+		}
+		var tokens []string
+		for _, c := range claims {
+			if c.ScopeKind != string(ControlScopeGroupVersion) {
+				continue
+			}
+			if token, _, ok := parseControlGroupScopeRef(c.ScopeRef); ok && !slices.Contains(tokens, token) {
+				tokens = append(tokens, token)
+			}
+		}
+		member := map[uint]map[string]bool{}
+		materialized := map[string]bool{}
+		if len(tokens) > 0 {
+			var rows []EntityGroupMembership
+			if err := tx.Select("entity_id", "group_token", "selector_version").
+				Where("entity_type = ? AND entity_id IN ? AND group_token IN ?", string(entity.TypeDevice), keysOf(out.Devices), tokens).
+				Find(&rows).Error; err != nil {
+				return err
+			}
+			for _, r := range rows {
+				if member[r.EntityId] == nil {
+					member[r.EntityId] = map[string]bool{}
+				}
+				member[r.EntityId][controlGroupScopeRef(r.GroupToken, r.SelectorVersion)] = true
+			}
+			if materialized, err = controlMaterializedScopes(tx, tokens); err != nil {
+				return err
+			}
+		}
+		for i := range claims {
+			c := claims[i]
+			switch ControlScopeKind(c.ScopeKind) {
+			case ControlScopeDevice:
+				for id, d := range out.Devices {
+					if controlDeviceScopeRef(id) == c.ScopeRef {
+						d.Claims = append(d.Claims, c)
+					}
+				}
+			case ControlScopeGroupVersion:
+				// 🔴 A group version with no member rows is NOT thereby unresolved: a
+				// materialized version nobody belongs to has none either. Only the reverse
+				// index says whether the membership is there to be read.
+				if !materialized[c.ScopeRef] {
+					for _, d := range out.Devices {
+						d.Unresolved = append(d.Unresolved, c)
+					}
+					continue
+				}
+				for id, d := range out.Devices {
+					if member[id][c.ScopeRef] {
+						d.Claims = append(d.Claims, c)
+					}
+				}
+			default:
+				// A scope kind this build cannot resolve: it may cover any device.
+				for _, d := range out.Devices {
+					d.Unresolved = append(d.Unresolved, c)
+				}
+			}
+		}
+		if controlCoverageReadHook != nil {
+			controlCoverageReadHook(tx)
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func keysOf(m map[uint]*ControlDeviceCoverage) []uint {
+	out := make([]uint, 0, len(m))
+	for id := range m {
+		out = append(out, id)
+	}
+	slices.Sort(out)
+	return out
+}
+
+// controlMaterializedScopes returns which versions of the named groups have their membership
+// materialized, keyed by scope reference. The reverse index is the enrollment marker
+// (scopeMaterializedOnTx): a compiled selector always references at least one facet, so a
+// materialized version always has rows there, whether or not any device is a member.
+func controlMaterializedScopes(tx *gorm.DB, groupTokens []string) (map[string]bool, error) {
+	var enrolled []EntityGroupFacetRef
+	if err := tx.Model(&EntityGroupFacetRef{}).Distinct("group_token", "selector_version").
+		Where("group_token IN ?", groupTokens).Find(&enrolled).Error; err != nil {
+		return nil, err
+	}
+	out := make(map[string]bool, len(enrolled))
+	for _, e := range enrolled {
+		out[controlGroupScopeRef(e.GroupToken, e.SelectorVersion)] = true
+	}
+	return out, nil
+}
+
+// ControlClaimScopeStates says, for each claim by token, whether its scope resolves now FOR THE
+// CALLER: a device claim while its device exists, a group-version claim while that version's
+// membership is materialized. A scope kind this build does not know is UNRESOLVED. It is a
+// read, on the reader's lock-free transaction, and repairs nothing.
+//
+// 🔴 A claim stays visible to a member with limited access by the anchors stamped at placement,
+// so such a member can still read a claim whose device has since left its part of the tenant.
+// The state must not tell it that device still exists: the device is looked up under the
+// caller's own scope, and one it cannot see is UNRESOLVED exactly as a deleted one. A group
+// version is likewise RESOLVED for a limited member only while the group is one of its anchors.
+func (api *Api) ControlClaimScopeStates(ctx context.Context, claims []ControlClaim) (map[string]ControlScopeState, error) {
+	out := make(map[string]ControlScopeState, len(claims))
+	if len(claims) == 0 {
+		return out, nil
+	}
+	limited, _ := auth.ScopeFromContext(ctx)
+	groupHidden := func(token string) bool {
+		return limited.IsScoped() && !slices.Contains(limited.Anchors(), groupAnchor(token))
+	}
+	err := api.controlReadTx(ctx, func(tx *gorm.DB) error {
+		var deviceIDs []uint
+		var tokens []string
+		for _, c := range claims {
+			out[c.Token] = ControlScopeUnresolved
+			switch ControlScopeKind(c.ScopeKind) {
+			case ControlScopeDevice:
+				// A reference that is not a row id names nothing and stays unresolved.
+				if id, err := strconv.ParseUint(c.ScopeRef, 10, strconv.IntSize); err == nil {
+					deviceIDs = append(deviceIDs, uint(id))
+				}
+			case ControlScopeGroupVersion:
+				// A group that is not this caller's is never looked up, so its version stays
+				// unresolved, as one that is gone.
+				if token, _, ok := parseControlGroupScopeRef(c.ScopeRef); ok && !groupHidden(token) && !slices.Contains(tokens, token) {
+					tokens = append(tokens, token)
+				}
+			}
+		}
+		devices := map[string]bool{}
+		if len(deviceIDs) > 0 {
+			// Under the caller's own context, inside the reader's transaction: the scope rule
+			// decides which of the devices this caller is told exist.
+			var visible []Device
+			if err := tx.WithContext(ctx).Select("id").Where("id IN ?", deviceIDs).Find(&visible).Error; err != nil {
+				return err
+			}
+			for _, d := range visible {
+				devices[controlDeviceScopeRef(d.ID)] = true
+			}
+		}
+		materialized := map[string]bool{}
+		if len(tokens) > 0 {
+			var err error
+			if materialized, err = controlMaterializedScopes(tx, tokens); err != nil {
+				return err
+			}
+		}
+		for _, c := range claims {
+			switch ControlScopeKind(c.ScopeKind) {
+			case ControlScopeDevice:
+				if devices[c.ScopeRef] {
+					out[c.Token] = ControlScopeResolved
+				}
+			case ControlScopeGroupVersion:
+				if materialized[c.ScopeRef] {
+					out[c.Token] = ControlScopeResolved
+				}
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}

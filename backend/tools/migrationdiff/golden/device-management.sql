@@ -16,6 +16,8 @@ ALTER SEQUENCE "device-management".automation_review_policies_id_seq OWNED BY "d
 ALTER SEQUENCE "device-management".automation_review_policy_changes_id_seq OWNED BY "device-management".automation_review_policy_changes.id;
 ALTER SEQUENCE "device-management".automation_reviews_id_seq OWNED BY "device-management".automation_reviews.id;
 ALTER SEQUENCE "device-management".command_definitions_id_seq OWNED BY "device-management".command_definitions.id;
+ALTER SEQUENCE "device-management".control_claim_events_id_seq OWNED BY "device-management".control_claim_events.id;
+ALTER SEQUENCE "device-management".control_claims_id_seq OWNED BY "device-management".control_claims.id;
 ALTER SEQUENCE "device-management".customer_types_id_seq OWNED BY "device-management".customer_types.id;
 ALTER SEQUENCE "device-management".customers_id_seq OWNED BY "device-management".customers.id;
 ALTER SEQUENCE "device-management".detection_rule_scope_refs_id_seq OWNED BY "device-management".detection_rule_scope_refs.id;
@@ -134,6 +136,14 @@ ALTER TABLE ONLY "device-management".automation_reviews ALTER COLUMN id SET DEFA
 ALTER TABLE ONLY "device-management".command_definitions
  ADD CONSTRAINT command_definitions_pkey PRIMARY KEY (id);
 ALTER TABLE ONLY "device-management".command_definitions ALTER COLUMN id SET DEFAULT nextval('"device-management".command_definitions_id_seq'::regclass);
+ALTER TABLE ONLY "device-management".control_claim_events
+ ADD CONSTRAINT control_claim_events_pkey PRIMARY KEY (id);
+ALTER TABLE ONLY "device-management".control_claim_events ALTER COLUMN id SET DEFAULT nextval('"device-management".control_claim_events_id_seq'::regclass);
+ALTER TABLE ONLY "device-management".control_claim_heads
+ ADD CONSTRAINT control_claim_heads_pkey PRIMARY KEY (tenant_id);
+ALTER TABLE ONLY "device-management".control_claims
+ ADD CONSTRAINT control_claims_pkey PRIMARY KEY (id);
+ALTER TABLE ONLY "device-management".control_claims ALTER COLUMN id SET DEFAULT nextval('"device-management".control_claims_id_seq'::regclass);
 ALTER TABLE ONLY "device-management".customer_types
  ADD CONSTRAINT customer_types_pkey PRIMARY KEY (id);
 ALTER TABLE ONLY "device-management".customer_types ALTER COLUMN id SET DEFAULT nextval('"device-management".customer_types_id_seq'::regclass);
@@ -554,6 +564,7 @@ CREATE INDEX idx_automation_review_break_glass_device_profile_id ON "device-mana
 CREATE INDEX idx_automation_review_break_glass_tenant_id ON "device-management".automation_review_break_glass USING btree (tenant_id);
 CREATE INDEX idx_automation_review_break_glass_txid ON "device-management".automation_review_break_glass USING btree (txid);
 CREATE INDEX idx_configuration_reports_tenant_created ON "device-management".device_configuration_reports USING btree (tenant_id, created_at);
+CREATE INDEX idx_control_claims_live_scope ON "device-management".control_claims USING btree (tenant_id, scope_kind, scope_ref) WHERE (released_at IS NULL);
 CREATE INDEX idx_device_credentials_provisioning_profile ON "device-management".device_credentials USING btree (provisioning_profile_id) WHERE (provisioning_profile_id IS NOT NULL);
 CREATE INDEX idx_device_credentials_trust_anchor ON "device-management".device_credentials USING btree (trust_anchor_id) WHERE (trust_anchor_id IS NOT NULL);
 CREATE INDEX idx_devices_device_type ON "device-management".devices USING btree (tenant_id, device_type_id) WHERE (deleted_at IS NULL);
@@ -597,6 +608,8 @@ CREATE INDEX ix_device_revoked_certificates_fingerprint ON "device-management".d
 CREATE INDEX ix_device_revoked_certificates_list ON "device-management".device_revoked_certificates USING btree (revocation_list_id) WHERE (revocation_list_id IS NOT NULL);
 CREATE INDEX ix_device_revoked_certificates_serial ON "device-management".device_revoked_certificates USING btree (tenant_id, trust_anchor_id, issuer_key, issuer_name, serial) WHERE (serial IS NOT NULL);
 CREATE INDEX ix_devices_list_order ON "device-management".devices USING btree (tenant_id, created_at DESC, token) WHERE (deleted_at IS NULL);
+CREATE INDEX ix_entity_attributes_deleted_entity ON "device-management".entity_attributes USING btree (tenant_id, entity_type, entity_id) WHERE (deleted_at IS NOT NULL);
+CREATE INDEX ix_entity_attributes_facet_digest ON "device-management".entity_attributes USING btree (tenant_id, entity_type, scope, attr_key, ((md5((value)::text))::uuid), entity_id) WHERE (deleted_at IS NULL);
 CREATE INDEX ix_entity_attributes_facet_lookup ON "device-management".entity_attributes USING btree (tenant_id, entity_type, scope, attr_key, entity_id) WHERE (deleted_at IS NULL);
 CREATE INDEX ix_entity_attributes_facet_value ON "device-management".entity_attributes USING btree (tenant_id, entity_type, scope, attr_key, value) WHERE (deleted_at IS NULL);
 CREATE INDEX ix_entity_attributes_list_order ON "device-management".entity_attributes USING btree (tenant_id, created_at DESC, id DESC) WHERE (deleted_at IS NULL);
@@ -700,6 +713,18 @@ CREATE SEQUENCE "device-management".automation_reviews_id_seq
  NO MAXVALUE
  CACHE 1;
 CREATE SEQUENCE "device-management".command_definitions_id_seq
+ START WITH 1
+ INCREMENT BY 1
+ NO MINVALUE
+ NO MAXVALUE
+ CACHE 1;
+CREATE SEQUENCE "device-management".control_claim_events_id_seq
+ START WITH 1
+ INCREMENT BY 1
+ NO MINVALUE
+ NO MAXVALUE
+ CACHE 1;
+CREATE SEQUENCE "device-management".control_claims_id_seq
  START WITH 1
  INCREMENT BY 1
  NO MINVALUE
@@ -1011,6 +1036,7 @@ CREATE SEQUENCE "device-management".static_membership_generations_id_seq
  NO MINVALUE
  NO MAXVALUE
  CACHE 1;
+CREATE STATISTICS "device-management".st_entity_attributes_value_digest (dependencies) ON value, (md5(value::text)::uuid) FROM "device-management".entity_attributes;
 CREATE TABLE "device-management".agent_actuation_fences (
  tenant_id character varying(128) NOT NULL,
  enabled boolean NOT NULL,
@@ -1348,6 +1374,46 @@ CREATE TABLE "device-management".command_definitions (
  impact character varying(16),
  encoder jsonb
 );
+CREATE TABLE "device-management".control_claim_events (
+ id bigint NOT NULL,
+ tenant_id character varying(128) NOT NULL,
+ claim_token character varying(128) DEFAULT ''::character varying NOT NULL,
+ path character varying(32) NOT NULL,
+ class character varying(16) NOT NULL,
+ outcome character varying(24) NOT NULL,
+ bucket_hour timestamp with time zone NOT NULL,
+ effects bigint NOT NULL,
+ updated_at timestamp with time zone
+);
+CREATE TABLE "device-management".control_claim_heads (
+ tenant_id character varying(128) NOT NULL,
+ generation bigint NOT NULL,
+ required_protocol integer NOT NULL,
+ updated_at timestamp with time zone
+);
+CREATE TABLE "device-management".control_claims (
+ id bigint NOT NULL,
+ tenant_id character varying(128) NOT NULL,
+ token character varying(128) NOT NULL,
+ holder_kind character varying(16) NOT NULL,
+ holder_ref character varying(512) NOT NULL,
+ purpose character varying(16) NOT NULL,
+ class character varying(16) NOT NULL,
+ scope_kind character varying(16) NOT NULL,
+ scope_ref character varying(160) NOT NULL,
+ points jsonb NOT NULL,
+ reason text NOT NULL,
+ acquired_at timestamp with time zone NOT NULL,
+ lease_until timestamp with time zone NOT NULL,
+ max_until timestamp with time zone NOT NULL,
+ acquired_generation bigint NOT NULL,
+ released_at timestamp with time zone,
+ released_by character varying(320),
+ release_reason character varying(16),
+ released_generation bigint,
+ scope_anchors text[],
+ created_by character varying(320) NOT NULL
+);
 CREATE TABLE "device-management".customer_types (
  id bigint NOT NULL,
  created_at timestamp with time zone,
@@ -1679,7 +1745,10 @@ CREATE TABLE "device-management".entity_attribute_generations (
  scope character varying(32) NOT NULL,
  attr_key character varying(256) NOT NULL,
  generation bigint NOT NULL,
- updated_at timestamp with time zone
+ updated_at timestamp with time zone,
+ origin_class character varying(16),
+ origin_writer text,
+ origin_generation bigint
 );
 CREATE TABLE "device-management".entity_attributes (
  id bigint NOT NULL,
@@ -2245,6 +2314,8 @@ CREATE UNIQUE INDEX uix_automation_reviews_tenant_token ON "device-management".a
 CREATE UNIQUE INDEX uix_command_definitions_tenant_profile_key ON "device-management".command_definitions USING btree (tenant_id, device_profile_id, command_key) WHERE (deleted_at IS NULL);
 CREATE UNIQUE INDEX uix_command_definitions_tenant_token ON "device-management".command_definitions USING btree (tenant_id, token) WHERE (deleted_at IS NULL);
 CREATE UNIQUE INDEX uix_configuration_reports_device_revision_status ON "device-management".device_configuration_reports USING btree (device_id, revision, status);
+CREATE UNIQUE INDEX uix_control_claim_events_bucket ON "device-management".control_claim_events USING btree (tenant_id, claim_token, path, class, outcome, bucket_hour);
+CREATE UNIQUE INDEX uix_control_claims_tenant_token ON "device-management".control_claims USING btree (tenant_id, token);
 CREATE UNIQUE INDEX uix_customer_types_tenant_token ON "device-management".customer_types USING btree (tenant_id, token) WHERE (deleted_at IS NULL);
 CREATE UNIQUE INDEX uix_customers_tenant_token ON "device-management".customers USING btree (tenant_id, token) WHERE (deleted_at IS NULL);
 CREATE UNIQUE INDEX uix_dcr_device_revision ON "device-management".device_configuration_revisions USING btree (device_id, revision);

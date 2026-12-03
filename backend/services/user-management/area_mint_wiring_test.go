@@ -90,8 +90,8 @@ func TestAreaMintIsWiredOnTheInternalListenerWithTheProductionCeiling(t *testing
 	require.NotContains(t, body, credential)
 }
 
-// With no credential mounted (the area is not enabled), the endpoint is off: 503, not a token.
-func TestAreaMintWithNoMountedCredentialIsOff(t *testing.T) {
+// With no area mount configured, stale credentials are refused as revoked.
+func TestAreaMintWithNoMountedCredentialIsUnauthorized(t *testing.T) {
 	newUserManagementForRoutes(t, "")
 	prevDir := areaMintCredentialDir
 	t.Cleanup(func() { areaMintCredentialDir = prevDir })
@@ -106,5 +106,36 @@ func TestAreaMintWithNoMountedCredentialIsOff(t *testing.T) {
 	resp, err := http.DefaultClient.Do(req)
 	require.NoError(t, err)
 	resp.Body.Close()
-	require.Equal(t, http.StatusServiceUnavailable, resp.StatusCode)
+	require.Equal(t, http.StatusUnauthorized, resp.StatusCode)
+}
+
+// A configured mount survives optional-Secret absence and load failures. None
+// of these states may be counted as a stale credential from a disabled area.
+func TestAreaMintMountedCredentialUnavailableStays503(t *testing.T) {
+	for _, state := range []string{"missing file", "empty file", "short file", "unreadable file"} {
+		t.Run(state, func(t *testing.T) {
+			ms := newUserManagementForRoutes(t, "")
+			previous := areaMintCredentialDir
+			t.Cleanup(func() { areaMintCredentialDir = previous })
+			areaMintCredentialDir = t.TempDir()
+			dir := filepath.Join(areaMintCredentialDir, "automation")
+			require.NoError(t, os.Mkdir(dir, 0o700))
+			file := auth.AreaMintCredentialFile(areaMintCredentialDir, "automation")
+			switch state {
+			case "empty file":
+				require.NoError(t, os.WriteFile(file, nil, 0o600))
+			case "short file":
+				require.NoError(t, os.WriteFile(file, []byte("short"), 0o600))
+			case "unreadable file":
+				require.NoError(t, os.Mkdir(file, 0o700))
+			}
+			registerServiceTokenHandler()
+			rec := httptest.NewRecorder()
+			internalAuthMux().ServeHTTP(rec, httptest.NewRequest(http.MethodPost, auth.AreaServiceTokenPath, strings.NewReader(`{"authorities":["device:read"]}`)))
+			require.Equal(t, http.StatusServiceUnavailable, rec.Code)
+			metric := httptest.NewRecorder()
+			ms.MetricsHandler().ServeHTTP(metric, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+			require.Contains(t, metric.Body.String(), `_area_mint_requests_total{area="other",result="bad_credential"} 0`)
+		})
+	}
 }

@@ -39,7 +39,7 @@ func accessFixture(t *testing.T) (*Api, context.Context, *captureOwnership) {
 
 // groupMember is a member of tenant acme whose access is limited to the given anchors.
 func groupMember(anchors ...string) context.Context {
-	return auth.WithClaims(core.WithTenant(context.Background(), "acme"), &auth.Claims{
+	return auth.WithClaims(attributeTestTenant("acme"), &auth.Claims{
 		TokenType: auth.TokenTypeAccess, Tenant: "acme", ScopeAnchors: anchors,
 		Authorities: []string{string(auth.DeviceRead)}})
 }
@@ -274,7 +274,7 @@ func TestADeletedGroupsTokenIsRetired(t *testing.T) {
 	require.True(t, ok && cls == integrity.ClassInvalid)
 
 	// Another tenant's ledger is its own.
-	other := core.WithTenant(context.Background(), "globex")
+	other := attributeTestTenant("globex")
 	_, err = api.CreateEntityGroup(other, &EntityGroupCreateRequest{Token: "arid", MemberType: "device"})
 	require.NoError(t, err)
 }

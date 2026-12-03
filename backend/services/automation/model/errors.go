@@ -28,7 +28,7 @@ const (
 	// CodeDeclaredTypeMismatch: members declare the key, but none with the intended value's type.
 	CodeDeclaredTypeMismatch = "DECLARED_TYPE_MISMATCH"
 	// CodeOverlappingIntent: another live intent on the same subject shares a device with this
-	// target; OtherIntentToken names it.
+	// target; OtherIntentToken names it and OverlapCount carries the size when known.
 	CodeOverlappingIntent = "OVERLAPPING_INTENT"
 	// CodeCandidateTargetRejected: whether this target overlaps another live intent's could not
 	// be decided, because device-management rejected one of the two targets; OtherIntentToken
@@ -64,6 +64,10 @@ type Error struct {
 	// OtherIntentToken names the other intent on OVERLAPPING_INTENT, CANDIDATE_TARGET_REJECTED
 	// and STORED_SPEC_INVALID.
 	OtherIntentToken string
+	// OverlapCount is known only when positive on OVERLAPPING_INTENT. Capped
+	// means "at least"; nil means the older seam did not provide a usable size.
+	OverlapCount       *int64
+	OverlapCountCapped bool
 	// SeamCode is the seam's own refusal code (SEAM_BUSY, SEAM_TIMEOUT) on a
 	// DEPENDENCY_UNAVAILABLE that came from one.
 	SeamCode string
@@ -86,6 +90,13 @@ func (e *Error) Extensions() map[string]any {
 	if e.OtherIntentToken != "" {
 		ext["otherIntentToken"] = e.OtherIntentToken
 	}
+	if e.Code == CodeOverlappingIntent {
+		ext["overlapSize"] = e.overlapSize()
+		if e.OverlapCount != nil && *e.OverlapCount > 0 {
+			ext["overlapCount"] = *e.OverlapCount
+			ext["overlapCountCapped"] = e.OverlapCountCapped
+		}
+	}
 	if e.SeamCode != "" {
 		ext["seamCode"] = e.SeamCode
 	}
@@ -99,6 +110,16 @@ func (e *Error) Extensions() map[string]any {
 		ext["quota"] = e.Quota
 	}
 	return ext
+}
+
+func (e *Error) overlapSize() string {
+	if e.OverlapCount == nil || *e.OverlapCount <= 0 {
+		return "unknown"
+	}
+	if e.OverlapCountCapped {
+		return fmt.Sprintf("at least %d", *e.OverlapCount)
+	}
+	return fmt.Sprint(*e.OverlapCount)
 }
 
 func refuse(code, format string, a ...any) *Error {

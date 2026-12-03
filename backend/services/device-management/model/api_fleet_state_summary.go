@@ -340,13 +340,15 @@ func (api *Api) fleetStateGroupDevices(ctx context.Context, token string, pinned
 	}
 	// The walk's position, in the shape the snapshot's page reader takes. Nothing is stored.
 	walk := &FleetTargetSnapshot{GroupId: int64(group.ID), GroupToken: group.Token, GroupVersion: version}
-	chunk, ceiling := api.fleetStateChunkSize(), api.fleetSnapshotLimit().ceiling
+	limits := api.fleetSnapshotLimit()
+	limits.chunk = api.fleetStateChunkSize()
+	ceiling := limits.ceiling
 	walked := 0
 	for {
 		if err := ctx.Err(); err != nil {
 			return sql.NullInt32{}, err
 		}
-		page, err := api.fleetSnapshotPage(store, api.RDB.DB(store), walk, chunk)
+		page, err := api.fleetSnapshotPage(store, api.RDB.DB(store), walk, limits)
 		if err != nil {
 			return sql.NullInt32{}, err
 		}

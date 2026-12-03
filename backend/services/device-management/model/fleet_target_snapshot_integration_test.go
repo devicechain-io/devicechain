@@ -23,6 +23,7 @@ import (
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/entity"
 	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
 )
 
 // fleetSnapshotRig is a fresh tenant (a unique name per run) with a device type.
@@ -394,4 +395,72 @@ func TestAScopedMemberAndFleetTargetSnapshots(t *testing.T) {
 	require.Equal(t, FleetCodeSnapshotNotFound, fleetSnapshotCode(t, err))
 	_, err = r.api.CreateFleetTargetSnapshot(stranger, &FleetTargetSnapshotRequest{GroupToken: "north"}, "stranger")
 	require.Equal(t, string(RejectGroupNotFound), fleetSnapshotCode(t, err))
+}
+
+// 🔴 TestAGroupDeletedInsideAChunkDoesNotCompleteAPrefix: the group is deleted in the one window
+// a chunk leaves open, after its row was read and before its members are. Committed there, the
+// delete took the member edges with it, the member read came back empty, and the empty page was
+// taken for the end of the group: the stored prefix was marked COMPLETE. The chunk now holds the
+// group row until it commits, so the delete waits for it, and the next chunk finds the group gone.
+func TestAGroupDeletedInsideAChunkDoesNotCompleteAPrefix(t *testing.T) {
+	r := newFleetSnapshotRig(t)
+	want := r.bulkStaticGroup(t, "fleet", 30)
+	system := r.api.RDB.DB(core.WithSystemContext(context.Background()))
+
+	type deleted struct {
+		ok  bool
+		err error
+	}
+	deleteDone := make(chan deleted, 1)
+	raced := false
+	r.api.fleetSnapshotLimits = fleetSnapshotLimits{chunk: 10, afterSourceRead: func(tx *gorm.DB, stored int) {
+		if raced || stored != 10 {
+			return
+		}
+		raced = true
+		var walker int64
+		require.NoError(t, tx.Raw("SELECT pg_backend_pid()").Scan(&walker).Error)
+		go func() {
+			ok, err := r.api.DeleteEntityGroup(r.operator, "fleet")
+			deleteDone <- deleted{ok, err}
+		}()
+		// Hold the window until the delete has either committed (the race lost) or is waiting
+		// on this chunk's transaction (the race closed).
+		deadline := time.Now().Add(30 * time.Second)
+		for time.Now().Before(deadline) {
+			select {
+			case d := <-deleteDone:
+				deleteDone <- d
+				return
+			default:
+			}
+			var waiting int64
+			require.NoError(t, system.Raw(`SELECT count(*) FROM pg_stat_activity WHERE ? = ANY(pg_blocking_pids(pid))`, walker).Scan(&waiting).Error)
+			if waiting > 0 {
+				return
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+		t.Errorf("the group delete neither committed nor waited on the walking chunk")
+	}}
+
+	view, err := r.api.CreateFleetTargetSnapshot(r.operator, &FleetTargetSnapshotRequest{Token: "raced", GroupToken: "fleet"}, "alice")
+	require.True(t, raced, "the delete was never raced against a chunk")
+	d := <-deleteDone
+	require.NoError(t, d.err)
+	require.True(t, d.ok, "the group delete went through")
+
+	if err == nil {
+		// Only the whole group may be a complete snapshot.
+		require.True(t, view.Snapshot.Complete())
+		require.Equal(t, int32(len(want)), view.DeviceCount, "a prefix of the deleted group was recorded as the complete set")
+		requireWholeSet(t, r.api, r.operator, "raced", 100, want)
+		return
+	}
+	require.Equal(t, FleetCodeSnapshotSourceGone, fleetSnapshotCode(t, err))
+	var snap FleetTargetSnapshot
+	require.NoError(t, r.api.RDB.DB(r.operator).Where("token = ?", "raced").First(&snap).Error)
+	require.False(t, snap.Complete(), "a snapshot whose group vanished mid-walk was recorded as complete")
+	_, err = r.api.FleetTargetSnapshotMembers(r.operator, "raced", 0, 100)
+	require.Equal(t, FleetCodeSnapshotIncomplete, fleetSnapshotCode(t, err))
 }

@@ -109,6 +109,18 @@ Ingress 将 `/api/<area>/graphql` 路由到各功能区服务，并移除前缀�
   `@devicechain/client` 会自动这样重试一次：已建立的连接因 `4401` 关闭后，
   它重新解析令牌、重连、重新订阅，并通过 `connected(true)` 向接收端报告重连。
   .NET SDK 会让 `SubscribeAsync` 抛出包含关闭代码的异常；需要重新订阅才能继续。
+- **打开的订阅按连接和按租户设有上限。**一个连接同时最多承载 1,000 个订阅。
+  一个租户同时最多打开 20,000 个订阅，统计范围包括该租户的所有连接、所有提供订阅的服务以及每个服务的所有副本。
+  运维人员通过实例配置中的 `infrastructure.graphql.maxSubscriptionsPerTenant` 为实例调整租户上限；
+  缺失、为零或为负的值表示默认值，没有任何值可以关闭该上限。
+  超出任一上限的 `subscribe` 会收到针对该操作的 `error` 消息，其 `extensions.code` 为 `LIMIT_EXCEEDED`，
+  消息中指明是哪个上限（`subscriptions per connection` 或 `subscriptions per tenant`）。
+  不会启动任何数据流，连接及其上的其他订阅继续工作。
+  数据流结束、客户端完成该订阅或其连接关闭时，名额即被归还。
+  副本未关闭订阅就停止运行时，它持有的订阅会在约 35 秒内停止计数。
+  每个服务在 `devicechain_graphql_subscription_admissions_total` 指标中统计其决定，
+  标签为 `result="admitted"`、`"refused"` 或 `"admitted_unshared"`。
+  最后一种表示在无法访问副本之间共享的计数时接受的订阅：在恢复访问之前，每个副本把租户上限应用于它自己持有的订阅。
 - **没有订阅的服务拒绝协议升级**，返回 HTTP 400（`this service offers no GraphQL subscriptions`）。
 
 服务器无法解析的订阅会得到语法错误，文档指定了其中不存在的操作时也会得到对应错误。
@@ -1087,7 +1099,7 @@ dcctl bulk-change readiness --tenant acme --email ops@example.com --password <pa
 
 ## 设备群状态汇总（Preview） {#fleet-state-summaries}
 
-自 v1.11 起为 Preview。`fleetStateSummary` 按一个维度统计某个目标中的设备，让你在变更一批设备之前和之后
+自 v1.12 起为 Preview。`fleetStateSummary` 按一个维度统计某个目标中的设备，让你在变更一批设备之前和之后
 都能看到它们的状况。它由 device-management 租户数据平面提供，需要 `device:read`，并且不写入任何内容。
 
 目标必须恰好是以下之一：

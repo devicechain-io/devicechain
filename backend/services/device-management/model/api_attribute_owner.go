@@ -14,6 +14,8 @@ import (
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/attrprotocol"
+	"github.com/devicechain-io/dc-microservice/auth"
+	"github.com/devicechain-io/dc-microservice/control"
 	"github.com/devicechain-io/dc-microservice/entity"
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/prometheus/client_golang/prometheus"
@@ -172,6 +174,10 @@ func lockDeviceAttributes(ctx context.Context, tx *gorm.DB, id uint) error {
 	if state == nil {
 		return errors.New("device attribute protocol requires runDeviceAttributeTx")
 	}
+	// No device lock after the control claims lock (api_control_claims.go).
+	if err := controlClaimLockOrderOK(tx, ""); err != nil {
+		return err
+	}
 	if state.locked && state.owner != id {
 		return errors.New("device attribute transaction cannot own two devices")
 	}
@@ -233,6 +239,9 @@ func lockCreatedDeviceForMembership(tx *gorm.DB, id uint) (*gorm.DB, error) {
 	if _, ok := tx.Statement.ConnPool.(gorm.TxCommitter); !ok {
 		return nil, errors.New("new device membership requires a transaction")
 	}
+	if err := controlClaimLockOrderOK(tx, ""); err != nil {
+		return nil, err
+	}
 	if tx.Dialector.Name() == "postgres" {
 		if err := acquireDeviceAttributeLock(tx, id); err != nil {
 			return nil, err
@@ -261,6 +270,9 @@ func tryLockDeviceAttributes(ctx context.Context, tx *gorm.DB, id uint) (bool, e
 	state, _ := tx.Statement.Context.Value(attributeTxContextKey{}).(*attributeTxState)
 	if state == nil {
 		return false, errors.New("device attribute protocol requires runDeviceAttributeTx")
+	}
+	if err := controlClaimLockOrderOK(tx, ""); err != nil {
+		return false, err
 	}
 	if state.locked && state.owner != id {
 		return false, errors.New("device attribute transaction cannot own two devices")
@@ -318,7 +330,20 @@ func lockAttributeOwnerTx(ctx context.Context, tx *gorm.DB, entityType string, i
 }
 
 // applyAttributePatchTx is the ONLY code that writes EntityAttribute rows (set/unset) on a device.
-func (api *Api) applyAttributePatchTx(ctx context.Context, tx *gorm.DB, entityType string, entityId uint, patch AttributePatch) (*AttributeReceipt, error) {
+//
+// stamp is the ORIGIN of the write (ADR-088 C1), recorded on the generation head of every device
+// SHARED op the patch bumps; every other op's bump (another scope; a patch can mix them) clears
+// the head's origin. A patch with a device SHARED op and an invalid stamp is refused before
+// anything is read or written: the class is recorded, never guessed.
+func (api *Api) applyAttributePatchTx(ctx context.Context, tx *gorm.DB, entityType string, entityId uint, patch AttributePatch, stamp control.Stamp) (*AttributeReceipt, error) {
+	for _, op := range patch {
+		if attributeOriginStamped(entityType, op.Scope) {
+			if err := stamp.Validate(); err != nil {
+				return nil, fmt.Errorf("a device SHARED attribute write needs a valid origin stamp: %w", err)
+			}
+			break
+		}
+	}
 	ops := slices.Clone(patch)
 	slices.SortStableFunc(ops, func(a, b AttributeOp) int {
 		return cmp.Or(strings.Compare(a.Key, b.Key), strings.Compare(a.Scope, b.Scope))
@@ -381,7 +406,11 @@ func (api *Api) applyAttributePatchTx(ctx context.Context, tx *gorm.DB, entityTy
 			// Restore/copy SkipUnchanged no-ops wrote nothing and must not bump.
 			// An ordinary unset of an absent key is still a protocol operation.
 			if !op.SkipUnchanged || change.RowsAffected > 0 {
-				change.Generation, err = bumpAttributeGenerationTx(tx, entityId, op.Scope, op.Key)
+				var origin *control.Stamp
+				if attributeOriginStamped(entityType, op.Scope) {
+					origin = &stamp
+				}
+				change.Generation, err = bumpAttributeGenerationTx(tx, entityId, op.Scope, op.Key, origin)
 			} else {
 				change.Generation, _, err = attributeGeneration(tx, entityId, op.Scope, op.Key)
 			}
@@ -393,6 +422,19 @@ func (api *Api) applyAttributePatchTx(ctx context.Context, tx *gorm.DB, entityTy
 		receipt.Changes = append(receipt.Changes, change)
 	}
 	return receipt, nil
+}
+
+// attributeOriginStamped reports whether a write to this entity type and scope records its origin
+// on the generation head: a device's SHARED attributes, the desired configuration.
+func attributeOriginStamped(entityType, scope string) bool {
+	return entityType == string(entity.TypeDevice) && scope == string(AttributeScopeShared)
+}
+
+// attributeStampFor is the origin stamp of an attribute write made under the caller's verified
+// token. A token that names nobody gives a stamp that fails Validate.
+func attributeStampFor(ctx context.Context) control.Stamp {
+	claims, _ := auth.ClaimsFromContext(ctx)
+	return control.Stamp{Class: control.FromClaims(claims, false), Writer: control.WriterFor(claims)}
 }
 
 // upsertAttributeOnTx lets the database serialize competing writes to a live key.

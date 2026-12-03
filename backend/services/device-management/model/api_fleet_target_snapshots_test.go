@@ -411,7 +411,7 @@ func TestAFleetTargetSnapshotBelongsToItsTenant(t *testing.T) {
 	_, err := api.CreateFleetTargetSnapshot(acme, &FleetTargetSnapshotRequest{Token: "snap", GroupToken: "arid"}, "alice")
 	require.NoError(t, err)
 
-	globex := core.WithTenant(context.Background(), "globex")
+	globex := attributeTestTenant("globex")
 	view, err := api.FleetTargetSnapshotByToken(globex, "snap")
 	require.NoError(t, err)
 	require.Nil(t, view)
