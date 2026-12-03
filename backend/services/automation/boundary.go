@@ -155,16 +155,33 @@ type refusal struct {
 // openBrokerRefusal is the pod's refusal: the operations port, for openBrokerRefusalHold.
 var openBrokerRefusal = refusal{port: core.OpsPort, hold: openBrokerRefusalHold}
 
-// refuse serves ms's operations endpoints for the hold and then refuses to start. Nothing else is
-// built or served: no plane, no store, no reconciler. The probes read a nil readiness gate, so
-// /readyz and /startupz answer 503 throughout and the pod never joins its Service's endpoints;
-// /metrics answers, which is the point; /healthz answers 200 (it is not read before the startup
-// probe passes, which it never does).
+// brokerOpenAtStart is set by initialization when the broker admitted an anonymous client: the
+// start step then serves the refusal (refusal.serve) instead of starting anything. It is a flag
+// and not a returned error because the operations server must be built on the START path (an
+// http.Server cannot be restarted), while the routes it serves are registered once, on the
+// initialize path (refusal.prepare).
+var brokerOpenAtStart bool
+
+// prepare registers the operations routes the refusal serves, once. The probes read a nil
+// readiness gate, so /readyz and /startupz answer 503 throughout and the pod never joins its
+// Service's endpoints; /metrics answers, which is the point; /healthz answers 200 (it is not read
+// before the startup probe passes, which it never does).
+func (r refusal) prepare(ms *core.Microservice) {
+	ms.RegisterProbes(nil)
+}
+
+// refuse is prepare and serve in one step, for a caller that owns neither phase.
+func (r refusal) refuse(ctx context.Context, ms *core.Microservice) error {
+	r.prepare(ms)
+	return r.serve(ctx, ms)
+}
+
+// serve serves ms's operations endpoints for the hold and then refuses to start. Nothing else is
+// built or served: no plane, no store, no reconciler.
 //
 // The refusal is never weakened by the serving: a port that cannot be bound still refuses, with
 // both reasons.
-func (r refusal) refuse(ctx context.Context, ms *core.Microservice) error {
-	ms.RegisterProbes(nil)
+func (r refusal) serve(ctx context.Context, ms *core.Microservice) error {
 	srv := core.NewHttpServerForHandler(r.port, ms.OpsMux())
 	if err := srv.Start(); err != nil {
 		return errors.Join(errBrokerOpenAtStart, fmt.Errorf("the operations port could not serve the refusal: %w", err))
