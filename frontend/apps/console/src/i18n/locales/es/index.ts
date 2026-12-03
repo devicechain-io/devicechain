@@ -45,6 +45,7 @@ import esAdminAudit from './adminAudit.json';
 import esEntities from './entities.json';
 import esVersions from './versions.json';
 import esUpdates from './updates.json';
+import esExplorer from './explorer.json';
 
 const es = {
     alarmMaintenance,
@@ -87,6 +88,7 @@ const es = {
     updates: esUpdates,
     members: esMembers,
     security: esSecurity,
+    explorer: esExplorer,
 } as const;
 
 export default es;

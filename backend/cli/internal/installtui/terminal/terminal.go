@@ -84,6 +84,7 @@ type Capabilities struct {
 	ColorDepth                    colorprofile.Profile
 	Remote, NoSplash, NoColor     bool
 	Eligible, TUI, ProgressOnly   bool
+	TUIUnavailableReason          string
 	Level                         Level
 	Layout                        Layout
 	Splash                        Art
@@ -115,10 +116,26 @@ func Evaluate(in Inputs) Capabilities {
 	if c.NoColor || (c.ColorDepth != colorprofile.TrueColor && c.ColorDepth != colorprofile.ANSI256 && c.ColorDepth != colorprofile.ANSI) {
 		c.ColorDepth = colorprofile.ASCII
 	}
-	c.Eligible = c.InputTTY && c.OutputTTY && c.ErrorTTY && !c.CI && c.VT && term != "dumb"
-	if !c.Eligible {
+	switch {
+	case !c.InputTTY:
+		c.TUIUnavailableReason = "stdin is not a terminal"
+	case !c.OutputTTY:
+		c.TUIUnavailableReason = "stdout is not a terminal"
+	case !c.ErrorTTY:
+		c.TUIUnavailableReason = "stderr is not a terminal"
+	case c.CI:
+		c.TUIUnavailableReason = "the CI environment variable is set"
+	case term == "dumb":
+		c.TUIUnavailableReason = "TERM is set to dumb"
+	case !c.VT && in.GOOS == "windows":
+		c.TUIUnavailableReason = "the Windows console cannot use virtual terminal sequences"
+	case !c.VT:
+		c.TUIUnavailableReason = "TERM is empty or unset"
+	}
+	if c.TUIUnavailableReason != "" {
 		return c
 	}
+	c.Eligible = true
 	switch {
 	case c.ColorDepth == colorprofile.ASCII:
 		c.Level = L1

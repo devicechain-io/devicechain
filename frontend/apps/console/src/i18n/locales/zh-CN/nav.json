@@ -49,5 +49,6 @@
   "deviceProfilesHint": "规则、指标、命令",
   "notificationChannels": "通知渠道",
   "alarmMaintenance": "告警维护",
-  "eventHistory": "事件历史"
+  "eventHistory": "事件历史",
+  "apiExplorer": "API 浏览器"
 }

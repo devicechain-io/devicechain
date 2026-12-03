@@ -26,6 +26,7 @@ import entities from './entities.json';
 import facets from './facets.json';
 import identities from './identities.json';
 import identityProviders from './identityProviders.json';
+import explorer from './explorer.json';
 import ingestFailures from './ingestFailures.json';
 import integrations from './integrations.json';
 import locale from './locale.json';
@@ -68,6 +69,7 @@ export default {
   facets,
   identities,
   identityProviders,
+  explorer,
   ingestFailures,
   integrations,
   locale,

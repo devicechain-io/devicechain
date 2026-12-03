@@ -168,6 +168,14 @@ imprime (`db-secret`, `migration`, `privileges`, `serving-pods`, `config-wiring`
 interfaz servida de la plataforma: lee el clúster. Promoción: **dos versiones menores después de su
 entrada (predeterminado)**.
 
+En **v1.11** las instantáneas de destino de flota entran en el nivel de vista previa: las consultas
+`fleetTargetSnapshot` y `fleetTargetSnapshotMembers` y la mutación `createFleetTargetSnapshot`, con
+sus tipos, su entrada y sus códigos de error dedicados (consulta
+[Instantáneas de destino de flota](../reference/graphql-api.md#fleet-target-snapshots)). Promoción:
+**dos versiones menores después de su entrada (predeterminado)**. Las tres requieren `device:read`;
+un miembro con ámbito limitado queda restringido a un grupo que su acceso nombra, y las identidades
+de agente y de servicio no pueden crear una instantánea.
+
 En **v1.10** `dcctl setup local` entra en el nivel de vista previa: los comandos `dcctl setup` y
 `dcctl setup local`, sus opciones (`--kube-context`, `--cluster`, `--compact`, `--ha`,
 `--expose-lan`, `--no-splash`), sus pantallas y sus códigos de salida (consulta
@@ -175,7 +183,7 @@ En **v1.10** `dcctl setup local` entra en el nivel de vista previa: los comandos
 después de entrar (predeterminada)**. `dcctl install` y `dcctl bootstrap`, que ejecuta, siguen
 cubiertos y no cambian.
 
-Los comandos `dcctl intent list`, `dcctl intent get` y `dcctl intent versions` se incorporan al nivel Preview con sus opciones y salida. Requieren `intent:read`; se rechazan los miembros con ámbito limitado y los tokens de servicio. También se incorporan los comandos que cambian una intención, `dcctl intent create`, `edit`, `publish`, `rollback`, `suspend`, `resume` y `retire`, con sus opciones, su salida y el formato del archivo de intención (`apiVersion: automation.devicechain.io/v1alpha1`, `kind: Intent`). Requieren `intent:write`; se rechazan los miembros con ámbito limitado, los agentes y los tokens de servicio. Promoción: **dos versiones menores después de incorporarse (predeterminado)**. Consulta [cómo consultar intenciones](../guides/intents.md).
+Los comandos `dcctl intent list`, `dcctl intent get` y `dcctl intent versions` se incorporan al nivel Preview con sus opciones y salida. Requieren `intent:read`; se rechazan los miembros con ámbito limitado y los tokens de servicio. También se incorporan los comandos que cambian una intención, `dcctl intent create`, `edit`, `publish`, `rollback`, `suspend`, `resume` y `retire`, y `dcctl intent preview`, con sus opciones, su salida y el formato del archivo de intención (`apiVersion: automation.devicechain.io/v1alpha1`, `kind: Intent`). Requieren `intent:write`; se rechazan los miembros con ámbito limitado, los agentes y los tokens de servicio. Promoción: **dos versiones menores después de incorporarse (predeterminado)**. Consulta [cómo consultar intenciones](../guides/intents.md).
 
 ## Rutas de actualización admitidas {#upgrade-paths}
 

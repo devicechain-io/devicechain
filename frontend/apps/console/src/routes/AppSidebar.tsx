@@ -6,6 +6,7 @@ import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import {
   AlertTriangle,
+  Braces,
   FileWarning,
   History,
   BellRing,
@@ -194,6 +195,10 @@ export const NAV: NavNode[] = [
       // Authenticated senders of device data over HTTP (a LoRaWAN network server, a webhook).
       { labelKey: 'integrations', href: '/integrations', icon: PlugZap, requires: 'device:read' },
       { labelKey: 'connectors', href: '/connectors', icon: Webhook, requires: 'connector:read' },
+      // GraphQL against any area, with the caller's own sign-in. Each area authorizes every
+      // document it is sent, so the explorer grants nothing; it is offered with the read-only
+      // baseline (device:read) rather than to a member who could read nothing through it.
+      { labelKey: 'apiExplorer', href: '/explorer', icon: Braces, requires: 'device:read' },
     ],
   },
   {

@@ -55,7 +55,7 @@ while IFS= read -r entry; do
     check "go vet" go vet ./...
     check "workspace sum" bash "$root/hack/check-go-work-sum.sh" --module "$module"
     check "go vet (build-tagged suites)" go vet -tags "integration interop" ./...
-    check govulncheck bash "$root/hack/govulncheck.sh" "$module"
+    check govulncheck bash "$root/hack/govulncheck.sh" --ci "$module"
   fi
   if [ -s "$dir/leg-args" ]; then
     check "go test / silent-skip gate" bash "$root/hack/go-ci-test.sh" "$module" "$dir/leg-args" "$dir"
