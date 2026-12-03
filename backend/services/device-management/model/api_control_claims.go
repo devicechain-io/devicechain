@@ -220,10 +220,10 @@ func (api *Api) runControlClaimTx(ctx context.Context, group bool, fn func(tx *g
 }
 
 // bumpControlClaimHeadTx moves the tenant's claim generation by one and returns the new value,
-// creating the head on the tenant's first claim change. Every change to a claim row calls it
-// in the same transaction, under K_claims, so a reader holding the generation it last saw
-// knows whether any claim has changed since. The update names the generation it read: if the
-// head moved under the lock, the change fails rather than reusing a generation.
+// creating the head on the tenant's first claim change. Claim row changes and sweep repairs of
+// held group versions move the head in the same transaction, under K_claims, so readers can
+// detect either change. The update names the generation it read: if the head moved under the
+// lock, the change fails rather than reusing a generation.
 func bumpControlClaimHeadTx(tx *gorm.DB, now time.Time) (int64, error) {
 	if state := controlClaimTxStateOf(tx); state == nil || !state.claims {
 		return 0, errors.New("the control claim generation moves only under the control claims lock")
@@ -695,7 +695,8 @@ func (api *Api) ReleaseControlHold(ctx context.Context, token string) (*ControlC
 //     lapsed claim stopped being live when its lease ran out. It keeps the unreleased set, which
 //     the live-scope index and the enrollment refcount read, from growing without bound.
 //  2. It re-asserts the enrollment of every group version an unreleased claim holds, and
-//     rebuilds the membership of each one found torn down.
+//     rebuilds the membership of each one found torn down. A repair moves the claim generation
+//     in the same transaction, sharing the bump if the sweep also marked any claims EXPIRED.
 //
 // 🔴 WHY 2 EXISTS: A POD OF THE PREVIOUS RELEASE DOES NOT COUNT A HOLD AS A REFERENCE. During a
 // rolling upgrade such a pod that removes a group version's last rule or access reference sees
@@ -742,7 +743,8 @@ func (api *Api) SweepExpiredControlClaims(ctx context.Context) (int, error) {
 			}
 			marked = int(res.RowsAffected)
 		}
-		// Re-assert what is still held. No claim row changes here, so the generation does not move.
+		// Re-assert what is still held. Readers of the claim head must see a repair even when
+		// no claim rows changed.
 		torn, err := api.tornDownHeldScopesOnTx(tx.Statement.Context, tx)
 		if err != nil {
 			return err
@@ -754,6 +756,10 @@ func (api *Api) SweepExpiredControlClaims(ctx context.Context) (int, error) {
 		}
 		restored = len(torn)
 		evictions, changed, err = api.reconcileControlHoldScopesOnTx(tx.Statement.Context, tx, refs)
+		if err != nil || !changed || len(lapsed) > 0 {
+			return err
+		}
+		_, err = bumpControlClaimHeadTx(tx, now)
 		return err
 	})
 	if err != nil {

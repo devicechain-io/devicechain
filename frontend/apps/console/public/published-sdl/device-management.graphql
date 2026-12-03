@@ -10816,6 +10816,10 @@ type GroupTargetsIntersection {
   reason: String
   """Preview. Whether any live device belongs to both; null when rejected."""
   intersects: Boolean
+  """Preview. Devices in both frozen targets, counted from the desired record, capped at 1,000; null when rejected. This is not device-reported state."""
+  overlapCount: Int
+  """Preview. True at the 1,000-device cap: overlapCount means at least that many, including when the actual size equals the cap. Null when rejected."""
+  overlapCountCapped: Boolean
 }
 
 """Preview. Whether a principal could run a bulk change now."""
