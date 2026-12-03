@@ -221,7 +221,7 @@ func TestIntersectSkewAvoidsRepeatedCTEComparisons(t *testing.T) {
 		model.IntentSeamTarget{GroupToken: fmt.Sprintf("skew-%02d", smallSlot), Version: 1},
 		model.IntentSeamTarget{GroupToken: "skew-00", Version: 1})
 	f.must(err, "skew intersection")
-	if answer.Rejected || answer.Intersects {
+	if answer.Rejected || answer.Intersects || answer.OverlapCount != 0 || answer.OverlapCountCapped {
 		t.Fatalf("disjoint skew targets: %+v", answer)
 	}
 	if len(capture.queries) != 1 {
@@ -249,7 +249,9 @@ func TestIntersectSkewAvoidsRepeatedCTEComparisons(t *testing.T) {
 	f.must(checkIntersectComparisons(plan, bound), "linear CTE comparisons")
 	t.Logf("INTERSECT: CTE scans read %.0f rows (bound %.0f)", cteScanRows(plan), bound)
 	const current = "SELECT ta.id FROM ta INTERSECT SELECT tb.id FROM tb"
-	const previous = "SELECT 1 FROM ta WHERE ta.id IN (SELECT tb.id FROM tb)"
+	// The previous form keeps the id column the enclosing overlap CTE selects (shared.id), so the
+	// substituted statement differs from the shipped one only in how the two sets are compared.
+	const previous = "SELECT ta.id FROM ta WHERE ta.id IN (SELECT tb.id FROM tb)"
 	if strings.Count(q, current) != 1 {
 		t.Fatalf("the actual seam query no longer contains the set comparison: %s", q)
 	}
