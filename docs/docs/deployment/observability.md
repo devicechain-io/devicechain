@@ -1347,18 +1347,19 @@ it is merged again on its own.
 
 | Setting (`device-state` config) | Default | What it does |
 | --- | --- | --- |
-| `projection.writers` | `10` | Writers running in parallel, each holding one database connection while it merges. Must be below `rdbConfiguration.maxOpenConnections` (20 unless set). |
+| `projection.writers` | `4` | Writers running in parallel, each holding one database connection while it merges. Must be below `rdbConfiguration.maxOpenConnections` (20 unless set). |
 | `projection.maxBatch` | `64` | Most events merged in one transaction, from `1` to `64`. `1` turns batching off. |
 | `projection.lingerMillis` | `10` | How long a writer waits for more events before merging a batch that is not full, up to `1000`. The writers take turns receiving a batch, so the wait fills one batch at the replica's whole rate. A writer that finds events waiting does not wait. `0` merges what is already waiting. |
 
-Batching is what carries throughput on a replicated database. Merges for one device wait for each
-other, so on a small fleet whose devices send in turn, more writers can mean more batches waiting on
-the same devices. On a three-node cloud cluster with about 1,700 to 1,900 devices, 5 writers fell
-behind from about 6,800 events per second. 10 writers were chosen in a run that also raised the
-service's CPU request and `projection.maxBatch` to 64, so the share of each was not separated. The default
-writer count is 10, half the default connection pool, and the default `projection.maxBatch` is 64,
-the largest value accepted. Each batch is split by tenant before it is written, so with many
-tenants a batch of 32 writes only a few rows per tenant; a higher limit lets a backlog or a longer
+Batching helps sustain throughput on a replicated database. Merges for the same device contend
+for the same row lock. In sustained load tests on a cloud cluster, four writers per replica
+kept up at 16,000 and 20,000 events per second. At both rates, ten writers backed up waiting for
+row locks and throughput collapsed. Measure projection throughput and latency under sustained
+load before raising `projection.writers` above four.
+
+The default `projection.maxBatch` is 64, the largest value accepted. Each batch is split by tenant
+before it is written, so with many tenants a batch of 32 writes only a few rows per tenant. A higher
+limit lets a backlog or a longer
 `projection.lingerMillis` fill more of them. A batch still holds only about the replica's event
 rate times `projection.lingerMillis` when no backlog has built, so at a few thousand events per
 second and the default wait the limit is not what ends the batch. The
@@ -1674,6 +1675,7 @@ exports three series under its own service's name, `devicechain_<area>_<task>_â€
 | event-processing | `detect_tick`, `rule_health_flush`, `rule_stat_sweep`, `shed_summary` |
 | lwm2m-ingest | `tenant_sweep` |
 | sparkplug-ingest | `presence_probe` |
+| automation | `intent_reconciler`, `intent_plan_prune` |
 
 Three of these run only while something drives them: `detect_tick` and lwm2m-ingest's
 `tenant_sweep` on the replica that holds leadership, and `presence_probe` once per connected

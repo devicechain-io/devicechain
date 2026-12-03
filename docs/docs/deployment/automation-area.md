@@ -13,6 +13,7 @@ Every count the area serves is a count of the **desired record**: the configurat
 ## What the area does in this release {#what-it-does}
 
 - It stores intents, their draft specs and their published versions, and checks an intent against device-management when it is published.
+- It evaluates every published intent in `SHADOW`: every 15 seconds each pod reads the targets of the intents that are due from device-management, at most two at a time, and records what each intent would change in the area's own database. The [intents guide](../guides/intents.md#shadow-evaluation) describes the status, plans and shadow report it serves. A pod that cannot show the broker refuses an anonymous client evaluates nothing until it can. The alerts `AutomationBrokerAcceptedAnonymousClient`, `IntentReconcilerBoundaryNotHeld`, `IntentEvaluationClaimsLost` and `IntentEvaluationsStalled` watch the evaluations; each has an entry in the [alert runbook](./alert-runbook.md).
 - It does not write to devices. An intent that is published sits in `SHADOW`, and no intent reaches `ACTIVE`. `automationInfo` reports `activationServed: false`.
 - It does not create bulk changes. The [alert below](#canary) exists to tell you at once if one ever carries an intent's name.
 - It is managed through GraphQL and `dcctl intent`, and not through the console.
@@ -104,4 +105,4 @@ See [Taking an area out again](./bootstrap.md#disable-area) for the full behavio
 
 ## Not in this release {#not-in-this-release}
 
-Nothing in this release acts on a device: an intent is stored, checked when published, and held in `SHADOW`. It does not write to devices, it does not report drift counts, and it does not reach `ACTIVE`.
+Nothing in this release acts on a device: an intent is stored, checked when published, and evaluated in `SHADOW`. It reports drift counts from the desired record, but it does not write to devices and it does not reach `ACTIVE`.

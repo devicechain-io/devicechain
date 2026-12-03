@@ -19,6 +19,12 @@ func TestLoadEmptyConfiguration(t *testing.T) {
 	assert.NoError(t, err)
 }
 
+func TestNewDeviceStateConfigurationDefaultsToFourProjectionWriters(t *testing.T) {
+	// GKE performance round 38 sustained 20,000 events/s with four writers,
+	// while ten writers collapsed under row-lock contention.
+	assert.Equal(t, 4, NewDeviceStateConfiguration().Projection.Writers)
+}
+
 // The projection writer count is part of the configuration document.
 func TestProjectionWritersSettingIsAccepted(t *testing.T) {
 	cfg := &DeviceStateConfiguration{}

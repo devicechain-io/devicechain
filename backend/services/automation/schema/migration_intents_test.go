@@ -96,13 +96,14 @@ func TestTheTokenIsUniquePerTenant(t *testing.T) {
 func TestTheChainAppendsTheIntentsSchemaOnce(t *testing.T) {
 	require.NoError(t, rdb.CheckMigrationIDs(Migrations))
 	require.Equal(t, []string{BaselineID, IntentsSchemaID, IntentReconcileSchemaID}, []string{Migrations[0].ID, Migrations[1].ID, Migrations[2].ID})
-	require.Len(t, Migrations, 3)
+	require.Len(t, Migrations, 5)
 }
 
 func TestTheManifestValidatesForTheArea(t *testing.T) {
 	// The same shape check the migration job and a verify-only pod apply.
 	require.NoError(t, rdb.ValidateManifest(Area, RuntimeGrants))
-	tables := []string{rdb.MigrationTableName(Area), "audit_events", rdb.FenceTable, "intents", "intent_versions", "intent_events", "intent_runtime", "intent_plans"}
+	tables := []string{rdb.MigrationTableName(Area), "audit_events", rdb.FenceTable, "intents", "intent_versions",
+		"intent_events", "intent_runtime", "intent_plans", "intent_evaluation_events", "intent_prune_queue"}
 	ungranted, unknown := ManifestCoverage(tables, RuntimeGrants)
 	require.Empty(t, ungranted)
 	require.Empty(t, unknown)
@@ -161,12 +162,14 @@ func TestTheManifestKeepsTheJournalsAppendOnly(t *testing.T) {
 		byTable[g.Table] = g
 		for _, p := range g.Privs {
 			if p == rdb.PrivDelete {
-				require.Contains(t, []string{"intent_runtime", "intent_plans"}, g.Table, "only the reconciler deletes")
+				require.Contains(t, []string{"intent_runtime", "intent_plans", "intent_evaluation_events"}, g.Table, "only the reconciler deletes")
 			}
 		}
 	}
 	require.ElementsMatch(t, []rdb.Priv{rdb.PrivSelect, rdb.PrivInsert, rdb.PrivDelete}, byTable["intent_plans"].Privs, "no UPDATE: a plan is never rewritten")
 	require.Empty(t, byTable["intent_plans"].Columns)
+	require.ElementsMatch(t, []rdb.Priv{rdb.PrivSelect, rdb.PrivInsert, rdb.PrivDelete}, byTable["intent_evaluation_events"].Privs)
+	require.Empty(t, byTable["intent_evaluation_events"].Columns)
 	require.ElementsMatch(t, []rdb.Priv{rdb.PrivSelect, rdb.PrivInsert, rdb.PrivUpdate, rdb.PrivDelete}, byTable["intent_runtime"].Privs)
 	require.ElementsMatch(t, []rdb.Priv{rdb.PrivSelect, rdb.PrivInsert}, byTable["intent_versions"].Privs)
 	require.Empty(t, byTable["intent_versions"].Columns)

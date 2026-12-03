@@ -37,9 +37,9 @@ const Area = "automation"
 //
 // 🔴 IT GRANTS NO ROUTINE. A verify-only start refuses an executable SECURITY DEFINER routine and the
 // migration Job withdraws PUBLIC EXECUTE in the schema, so a call from a serving pod into a
-// function of the area's schema fails loudly, by design. The chain creates none today
-// (TestTheMigrationJobGrantsExactlyTheManifest proves it against a real server); one that is ever
-// needed is a design of its own, not an entry here.
+// function of the area's schema fails loudly. The lifecycle trigger runs as its invoker and
+// changes only the row already being written. The evaluation journal permits inserts and
+// retention deletes. The prune queue carries mutable scheduling and coverage bookkeeping.
 //
 // A table with no entry gets no grant, so the area fails loudly on first use rather than running
 // over-privileged; every migration that adds a table extends this in the same change.
@@ -57,6 +57,8 @@ var RuntimeGrants = []rdb.Grant{
 		Columns: map[rdb.Priv][]string{rdb.PrivUpdate: {"note", "note_redacted_at"}}, Sequences: true},
 	{Table: "intent_runtime", Privs: []rdb.Priv{rdb.PrivSelect, rdb.PrivInsert, rdb.PrivUpdate, rdb.PrivDelete}},
 	{Table: "intent_plans", Privs: []rdb.Priv{rdb.PrivSelect, rdb.PrivInsert, rdb.PrivDelete}, Sequences: true},
+	{Table: "intent_evaluation_events", Privs: []rdb.Priv{rdb.PrivSelect, rdb.PrivInsert, rdb.PrivDelete}, Sequences: true},
+	{Table: "intent_prune_queue", Privs: []rdb.Priv{rdb.PrivSelect, rdb.PrivInsert, rdb.PrivUpdate}},
 }
 
 // ManifestCoverage compares the area schema's tables with the manifest in both directions: the

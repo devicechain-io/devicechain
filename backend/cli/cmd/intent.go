@@ -61,9 +61,35 @@ func newIntentCommand() *cobra.Command {
 		c.Flags().StringP("output", "o", "table", "Preview. Output format: table or json")
 		parent.AddCommand(c)
 	}
+	addIntentShadowReadCommands(parent)
 	addIntentWriteCommands(parent)
 	parent.AddCommand(newIntentPreviewCommand())
 	return parent
+}
+
+func addIntentShadowReadCommands(parent *cobra.Command) {
+	for _, read := range []struct{ name, short, detail string }{
+		{"status", "Preview. Read an intent's current evaluation status",
+			"Shows the evaluation state, code and timestamp, and the intent's epoch. The table prints no status when the evaluation status is absent."},
+		{"plans", "Preview. Read one page of an intent's recorded plans",
+			"Plans are ordered newest first across published versions. The output includes the page bounds and total."},
+		{"shadow-report", "Preview. Summarize an intent's shadow evaluations over a window",
+			"Use RFC 3339 timestamps. The start is inclusive and the end is exclusive. Omitting --to uses the server's current time. Counts come from the desired record DeviceChain holds for each device."},
+	} {
+		c := &cobra.Command{Use: read.name + " TOKEN", Short: read.short, Args: cobra.ExactArgs(1), SilenceUsage: true, RunE: runIntentRead}
+		c.Long = c.Short + ". " + read.detail + "\n\nRequires intent:read. Scoped members and service tokens are refused. Use -o table or -o json. When a cluster is still upgrading, retry after the upgrade."
+		c.Flags().StringP("output", "o", "table", "Preview. Output format: table or json")
+		switch read.name {
+		case "plans":
+			c.Flags().Int("page-number", 1, "Preview. Page to read (starting at 1)")
+			c.Flags().Int("page-size", 100, "Preview. Plans per page")
+		case "shadow-report":
+			c.Flags().String("from", "", "Preview. Window start (inclusive, RFC 3339, required)")
+			c.Flags().String("to", "", "Preview. Window end (exclusive, RFC 3339, defaults to now)")
+			_ = c.MarkFlagRequired("from")
+		}
+		parent.AddCommand(c)
+	}
 }
 
 // intentWrites are the commands that change an intent. Each sends one mutation and
@@ -183,6 +209,20 @@ func runIntentRead(cmd *cobra.Command, args []string) error {
 		value, err = api.Get(cmd.Context(), args[0])
 	case "versions":
 		value, err = api.Versions(cmd.Context(), args[0])
+	case "status":
+		value, err = api.Status(cmd.Context(), args[0])
+	case "plans":
+		number, _ := cmd.Flags().GetInt("page-number")
+		size, _ := cmd.Flags().GetInt("page-size")
+		value, err = api.Plans(cmd.Context(), args[0], number, size)
+	case "shadow-report":
+		from, _ := cmd.Flags().GetString("from")
+		var to *string
+		if cmd.Flags().Changed("to") {
+			end, _ := cmd.Flags().GetString("to")
+			to = &end
+		}
+		value, err = api.ShadowReport(cmd.Context(), args[0], from, to)
 	default:
 		return fmt.Errorf("unknown intent command %q", cmd.Name())
 	}

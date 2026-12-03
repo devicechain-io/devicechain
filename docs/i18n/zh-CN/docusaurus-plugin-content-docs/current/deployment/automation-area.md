@@ -13,6 +13,7 @@ title: 运行自动化区域
 ## 该区域在此版本中做什么 {#what-it-does}
 
 - 它存储意图、意图的草稿规格和已发布版本，并在发布时向 device-management 检查意图。
+- 它在 `SHADOW` 状态下评估每个已发布的意图：每个 Pod 每 15 秒从 device-management 读取到期意图的目标，同时最多两个，并把每个意图将会进行的更改记录在该区域自己的数据库中。[意图指南](../guides/intents.md#shadow-evaluation)介绍了它提供的状态、计划和影子报告。无法证明代理会拒绝匿名客户端的 Pod 在能够证明之前不会评估任何意图。告警 `AutomationBrokerAcceptedAnonymousClient`、`IntentReconcilerBoundaryNotHeld`、`IntentEvaluationClaimsLost` 和 `IntentEvaluationsStalled` 监视这些评估；每条告警在[告警手册](./alert-runbook.md)中都有条目。
 - 它不会写入设备。已发布的意图处于 `SHADOW`，没有任何意图会到达 `ACTIVE`。`automationInfo` 报告 `activationServed: false`。
 - 它不会创建批量变更。[下文的告警](#canary)的作用，是在有批量变更带有意图名称时立即通知你。
 - 它通过 GraphQL 和 `dcctl intent` 管理，而不是通过控制台。
@@ -104,4 +105,4 @@ dcctl disable-area local my-instance automation
 
 ## 此版本中没有的内容 {#not-in-this-release}
 
-此版本中没有任何内容会对设备执行操作：意图被存储，在发布时接受检查，并保持在 `SHADOW`。它不会写入设备，不会报告漂移计数，也不会到达 `ACTIVE`。
+此版本中没有任何内容会对设备执行操作：意图被存储，在发布时接受检查，并在 `SHADOW` 状态下接受评估。它会按期望记录报告漂移计数，但不会写入设备，也不会到达 `ACTIVE`。
