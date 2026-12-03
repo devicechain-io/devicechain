@@ -1516,6 +1516,7 @@ note "update-management alerts render in default and full, and in no other gate 
 # they ship having been parsed, tested and guarded by nothing.
 # ---------------------------------------------------------------------------
 say "rendering the chart with the automation area"
+automation_alert_count=5
 full_profile=(--set profile=full --set instance.areaDatabaseSecrets.automation=dci-devicechain-rdb-automation
   --set instance.config.infrastructure.nats.auth.areaLogins=true --set ingress.enabled=true --set ingress.host=dc.example.test)
 autowork="$work/automation"
@@ -1533,7 +1534,7 @@ auto_rules="$autowork/rule-automation.yaml"
 chmod 644 "$autowork"/rule-*.yaml
 run_promtool "$auto_rules" || fail "promtool rejected the automation rule group"
 # The floor is this group's own alert count: a file read only in part does not clear it.
-check_always_firing 5 "$auto_rules" || fail "an automation alert can never return nothing or cannot be evaluated, or the check could not run"
+check_always_firing "$automation_alert_count" "$auto_rules" || fail "an automation alert can never return nothing or cannot be evaluated, or the check could not run"
 status=0
 run_rule_tests automation "$autowork/t" "$auto_rules" \
   "$repo_root/hack/testdata/prometheus-rules-automation-tests.yaml" || status=$?
@@ -1558,8 +1559,8 @@ automation_alerts() { # <helm --set args...> -> number of alerts in the automati
   fi
   rm -rf "$out"
 }
-for want in "full:4:${full_profile[*]}" "default:0:" "telemetry:0:--set profile=telemetry" \
-  "enabled-area:5:--set enabledFunctionalAreas={user-management,device-management,automation} --set instance.areaDatabaseSecrets.automation=dci-devicechain-rdb-automation --set instance.config.infrastructure.nats.auth.areaLogins=true" \
+for want in "full:${automation_alert_count}:${full_profile[*]}" "default:0:" "telemetry:0:--set profile=telemetry" \
+  "enabled-area:${automation_alert_count}:--set enabledFunctionalAreas={user-management,device-management,automation} --set instance.areaDatabaseSecrets.automation=dci-devicechain-rdb-automation --set instance.config.infrastructure.nats.auth.areaLogins=true" \
   "alerts-off:0:${full_profile[*]} --set metrics.alerts=false" "metrics-off:0:${full_profile[*]} --set metrics.enabled=false"; do
   label="${want%%:*}"; rest="${want#*:}"; n="${rest%%:*}"; args="${rest#*:}"
   # shellcheck disable=SC2086 # the --set arguments are deliberately word-split

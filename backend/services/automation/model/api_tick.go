@@ -175,8 +175,8 @@ func reconciledLifecycles() []string {
 // intents a pass may evaluate. It is sanctioned in core/test/systemcontext_repo_test.go and
 // returns nothing a caller may act on without re-checking under that tenant's own context.
 //
-// Postgres reads a bounded prefix from each due index before ranking for tenant fairness. Oldest
-// work enters that prefix first, so even a tenant outside the prefix eventually gets a turn.
+// Postgres takes a bounded sample of eligible work from each due index before ranking for tenant
+// fairness. Oldest work enters that sample first, so even a tenant outside it eventually gets a turn.
 func (api *Api) intentTickCandidates(ctx context.Context, limit int, report ...func(DueBacklog)) ([]TickCandidate, error) {
 	budgetCtx, cancel := context.WithTimeout(ctx, discoveryBudget)
 	defer cancel()
@@ -237,15 +237,20 @@ type DueBacklog struct {
 const dueTimeSQL = `GREATEST(COALESCE(next_due_at, TIMESTAMPTZ '2000-01-01 00:00:00+00'),
 	COALESCE(claim_until, TIMESTAMPTZ '2000-01-01 00:00:00+00'))`
 
+// Check the runtime row's intent by primary key so the due index can drive the scan.
+// Filter both queues before their limits so stale rows cannot fill the sample.
 const dueSampleSQL = `WITH scheduled AS (
-	SELECT intent_id, tenant_id, ` + dueTimeSQL + ` AS due
-	FROM intent_runtime
+	SELECT r.intent_id, r.tenant_id, ` + dueTimeSQL + ` AS due
+	FROM intent_runtime r
 	WHERE (claim_epoch IS NOT NULL OR next_due_at IS NOT NULL OR claim_until IS NOT NULL)
 	  AND ` + dueTimeSQL + ` <= ?
+	  AND (SELECT i.lifecycle FROM intents i
+	       WHERE i.id = r.intent_id AND i.tenant_id = r.tenant_id AND i.deleted_at IS NULL) IN ?
 	ORDER BY due, intent_id LIMIT ?
 ), new_epochs AS (
 	SELECT id AS intent_id, tenant_id, epoch_due_at AS due FROM intents
-	WHERE epoch_due_at <= ? ORDER BY epoch_due_at, id LIMIT ?
+	WHERE epoch_due_at <= ? AND deleted_at IS NULL AND lifecycle IN ?
+	ORDER BY epoch_due_at, id LIMIT ?
 ), sample AS (
 	SELECT intent_id, tenant_id, min(due) AS due
 	FROM (SELECT * FROM scheduled UNION ALL SELECT * FROM new_epochs) queue
@@ -263,10 +268,9 @@ func (api *Api) indexedTickCandidates(db *gorm.DB, limit int, report []func(DueB
 			Count  int
 			Oldest sql.NullTime
 		}
-		if err := db.Raw(dueSampleSQL+` SELECT count(*) AS count, min(sample.due) AS oldest FROM sample
-			JOIN intents i ON i.tenant_id = sample.tenant_id AND i.id = sample.intent_id
-			WHERE i.deleted_at IS NULL AND i.lifecycle = 'SHADOW'`,
-			now, sampleSize, now, sampleSize).Scan(&stats).Error; err != nil {
+		shadow := []string{string(intent.LifecycleShadow)}
+		if err := db.Raw(dueSampleSQL+` SELECT count(*) AS count, min(due) AS oldest FROM sample`,
+			now, shadow, sampleSize, now, shadow, sampleSize).Scan(&stats).Error; err != nil {
 			return nil, fmt.Errorf("measuring due intent backlog: %w", err)
 		}
 		backlog := DueBacklog{Count: stats.Count}
@@ -278,11 +282,15 @@ func (api *Api) indexedTickCandidates(db *gorm.DB, limit int, report []func(DueB
 	if limit == 0 {
 		return nil, nil
 	}
+	lifecycles := reconciledLifecycles()
+	if len(lifecycles) == 0 {
+		return nil, nil
+	}
 	var rows []TickCandidate
 	err = db.Raw(dueSampleSQL+`
 	SELECT tenant_id, intent_id FROM sample
 	ORDER BY row_number() OVER (PARTITION BY tenant_id ORDER BY due, intent_id), due, tenant_id, intent_id
-	LIMIT ?`, now, sampleSize, now, sampleSize, min(limit, MaxCandidatesPerPass)).Scan(&rows).Error
+	LIMIT ?`, now, lifecycles, sampleSize, now, lifecycles, sampleSize, min(limit, MaxCandidatesPerPass)).Scan(&rows).Error
 	if err != nil {
 		return nil, fmt.Errorf("selecting reconciler candidates: %w", err)
 	}

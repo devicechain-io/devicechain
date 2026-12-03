@@ -19,7 +19,9 @@ import (
 
 	"github.com/devicechain-io/dc-microservice/intent"
 	"github.com/devicechain-io/dc-microservice/rdb"
+	"github.com/devicechain-io/dc-microservice/rdb/partialupdatetest"
 	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
 )
 
 func runTickSuite(t *testing.T, open storageOpener) {
@@ -151,6 +153,37 @@ func candidateIDs(t *testing.T, api *Api, limit int) []TickCandidate {
 	cs, err := api.intentTickCandidates(tenantCtx(tenantA), limit)
 	require.NoError(t, err)
 	return cs
+}
+
+func TestIndexedTickCandidatesFilterLifecycles(t *testing.T) {
+	db := partialupdatetest.NewSQLiteDB(t)
+	// Run the indexed path's actual SQL, adapting only the due-time expression for SQLite.
+	require.NoError(t, db.Callback().Row().Before("gorm:row").Register("test:sqlite_due_time", func(tx *gorm.DB) {
+		query := strings.NewReplacer("GREATEST(", "max(", "TIMESTAMPTZ '", "'").Replace(tx.Statement.SQL.String())
+		tx.Statement.SQL.Reset()
+		tx.Statement.SQL.WriteString(query)
+	}))
+	require.NoError(t, db.Exec(`CREATE TABLE intents (
+		id INTEGER PRIMARY KEY, tenant_id TEXT, lifecycle TEXT, deleted_at TEXT, epoch_due_at TEXT)`).Error)
+	require.NoError(t, db.Exec(`CREATE TABLE intent_runtime (
+		intent_id INTEGER PRIMARY KEY, tenant_id TEXT, claim_epoch INTEGER, next_due_at TEXT, claim_until TEXT)`).Error)
+	require.NoError(t, db.Exec(`INSERT INTO intents VALUES
+		(1, 'acme', 'SHADOW', NULL, NULL),
+		(2, 'acme', 'SHADOW', NULL, '2002-01-01'),
+		(3, 'acme', 'SHADOW', '2001-01-01', '2001-01-01')`).Error)
+	// Stale work fills each queue's sampled prefix if eligibility is checked after sampling.
+	const sampleSize = 4 * MaxCandidatesPerPass
+	require.NoError(t, db.Exec(`WITH RECURSIVE stale(id) AS (
+		SELECT 4 UNION ALL SELECT id + 1 FROM stale WHERE id < ?
+	) INSERT INTO intents SELECT id, 'acme', 'SUSPENDED', NULL, '2001-01-01' FROM stale`, sampleSize+3).Error)
+	require.NoError(t, db.Exec(`INSERT INTO intent_runtime
+		SELECT id, tenant_id, NULL, '2001-01-01', NULL FROM intents WHERE id >= 3
+		UNION ALL SELECT 1, 'acme', NULL, '2002-01-01', NULL`).Error)
+
+	api := &Api{}
+	got, err := api.indexedTickCandidates(db, 2, nil)
+	require.NoError(t, err)
+	require.Equal(t, []TickCandidate{{TenantID: tenantA, IntentID: 1}, {TenantID: tenantA, IntentID: 2}}, got)
 }
 
 func tickCandidates(t *testing.T, st storage) {
