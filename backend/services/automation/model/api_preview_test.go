@@ -347,20 +347,18 @@ func TestPreviewDiscardsStoredSpecVerdictAfterCancellation(t *testing.T) {
 	st := sqliteStorage(t)
 	api := st.api(newPreviewSeam())
 	other := mustPublish(t, api, tenantA, create(t, api, tenantA, "old", spec{}))
-	invalid := doc(spec{maxDevices: intent.MaxDevicesPerIntent + 1})
+	invalid := doc(spec{maxDevices: intent.MaxCompatibleDevicesPerIntent + 1})
 	require.NoError(t, st.raw("UPDATE intent_versions SET spec = ? WHERE intent_id = ?", string(invalid), other.ID))
 	require.Equal(t, CodeStoredSpecInvalid, mustPreview(t, api, tenantA, spec{}, nil).Eligibility)
 
-	// Cancel once the published specs have been read. The stored-spec verdict needs
-	// no seam call, so only Preview's final check can discard it.
+	// Cancel during validation of the stored spec, after the candidates were read.
+	// The verdict needs no seam call, so only Preview's final check can discard it.
 	ctx, cancel := context.WithCancel(tenantCtx(tenantA))
 	defer cancel()
-	queries := api.RDB.Database.Callback().Query()
-	require.NoError(t, queries.After("gorm:after_query").Register("test:cancel-after-specs", func(db *gorm.DB) {
-		if _, ok := db.Statement.Dest.(*[]IntentVersion); ok && db.Error == nil {
-			cancel()
-		}
-	}))
+	api.parseStored = func(doc []byte) (intent.Spec, error) {
+		cancel()
+		return intent.Parse(doc)
+	}
 	p, err := api.Preview(ctx, string(doc(spec{})), nil)
 	require.ErrorIs(t, ctx.Err(), context.Canceled)
 	require.Nil(t, p)

@@ -248,8 +248,8 @@ var rawSQLAllowList = []siteEntry{
 		Why: "the two group lookups (entity_groups by token, entity_group_versions by group and version), package constants whose WHERE names tenant_id = ? and deleted_at IS NULL, bound to the caller's tenant; read-only, inside the seam's READ ONLY transaction",
 	},
 	{
-		Path: "backend/services/device-management/internal/intentseam/target.go", Func: "Seam.Digest", Count: 1,
-		Why: "the intent observation seam's hand-written statement (internal/intentseam). Every reference to a device-management table in it names its own tenant_id = ? bound to the caller's tenant (core.TenantFromContext, refused with ErrNoTenant before any SQL) and its own deleted_at IS NULL; the outer devices row is scoped in the text and the lowered selector fragment is AND-ed inside it; every other table is a LEFT JOIN with its predicates in ON. TestSeamSQLNamesItsTenantOnEveryTable checks those rules on the built text, binding included, and TestTheSeamSQLCheckCanFail plants each violation. Read-only (a READ ONLY transaction): the configuration-key digest over one frozen group version",
+		Path: "backend/services/device-management/internal/intentseam/target.go", Func: "Seam.digest", Count: 1,
+		Why: "the intent observation seam's hand-written statement (internal/intentseam). Every reference to a device-management table in it names its own tenant_id = ? bound to the caller's tenant (core.TenantFromContext, refused with ErrNoTenant before any SQL) and its own deleted_at IS NULL; the outer devices row is scoped in the text and the lowered selector fragment is AND-ed inside it; every other table is a LEFT JOIN with its predicates in ON. TestSeamSQLNamesItsTenantOnEveryTable checks those rules on the built text, binding included, and TestTheSeamSQLCheckCanFail plants each violation. Read-only (a READ ONLY transaction): the configuration-key digest over one frozen group version, reached by both Digest and DigestBounded (the bound is a bound parameter, never SQL text)",
 	},
 	{
 		Path: "backend/services/device-management/internal/intentseam/target.go", Func: "Seam.Page", Count: 1,

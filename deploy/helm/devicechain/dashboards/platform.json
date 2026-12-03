@@ -3036,6 +3036,317 @@
           "sort": "desc"
         }
       }
+    },
+    {
+      "id": 101,
+      "type": "row",
+      "title": "Database pools",
+      "collapsed": false,
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 147
+      }
+    },
+    {
+      "id": 102,
+      "type": "timeseries",
+      "title": "Database connections in use against limit",
+      "description": "Connections each service has handed out (in use) against the most its pool may open (limit), per pool: primary, shard-<group> or guest-<name>. In use touching the limit means the next caller waits.",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 148
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "max by (area, pool) (label_replace({__name__=~\"devicechain_[a-z0-9]+_db_pool_in_use_connections\", namespace=\"$namespace\"}, \"area\", \"$1\", \"__name__\", \"[^_]+_([a-z0-9]+)_db_pool_.*\"))",
+          "legendFormat": "{{area}} / {{pool}} in use"
+        },
+        {
+          "refId": "B",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "max by (area, pool) (label_replace({__name__=~\"devicechain_[a-z0-9]+_db_pool_max_open_connections\", namespace=\"$namespace\"}, \"area\", \"$1\", \"__name__\", \"[^_]+_([a-z0-9]+)_db_pool_.*\"))",
+          "legendFormat": "{{area}} / {{pool}} limit"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 1,
+            "fillOpacity": 10,
+            "showPoints": "never",
+            "spanNulls": true,
+            "stacking": {
+              "mode": "none",
+              "group": "A"
+            }
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "calcs": [
+            "lastNotNull",
+            "max"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      }
+    },
+    {
+      "id": 103,
+      "type": "timeseries",
+      "title": "Database pool saturation",
+      "description": "In-use connections as a fraction of each pool's limit. Sustained near 100% is a pool that is too small for its load, or queries holding connections too long. The highest replica is drawn.",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 148
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "max by (area, pool) (label_replace({__name__=~\"devicechain_[a-z0-9]+_db_pool_in_use_connections\", namespace=\"$namespace\"}, \"area\", \"$1\", \"__name__\", \"[^_]+_([a-z0-9]+)_db_pool_.*\")) / on (area, pool) max by (area, pool) (label_replace({__name__=~\"devicechain_[a-z0-9]+_db_pool_max_open_connections\", namespace=\"$namespace\"}, \"area\", \"$1\", \"__name__\", \"[^_]+_([a-z0-9]+)_db_pool_.*\"))",
+          "legendFormat": "{{area}} / {{pool}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit",
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 1,
+            "fillOpacity": 10,
+            "showPoints": "never",
+            "spanNulls": true,
+            "stacking": {
+              "mode": "none",
+              "group": "A"
+            }
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "calcs": [
+            "lastNotNull",
+            "max"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      }
+    },
+    {
+      "id": 104,
+      "type": "timeseries",
+      "title": "Callers waiting for a database connection",
+      "description": "How often a caller had to wait because its pool was at the limit. Any sustained rate means requests are queueing behind the pool rather than the database.",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 156
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "sum by (area, pool) (label_replace(rate({__name__=~\"devicechain_[a-z0-9]+_db_pool_wait_count_total\", namespace=\"$namespace\"}[$__rate_interval]), \"area\", \"$1\", \"__name__\", \"[^_]+_([a-z0-9]+)_db_pool_.*\"))",
+          "legendFormat": "{{area}} / {{pool}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "ops",
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 1,
+            "fillOpacity": 10,
+            "showPoints": "never",
+            "spanNulls": true,
+            "stacking": {
+              "mode": "none",
+              "group": "A"
+            }
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "calcs": [
+            "lastNotNull",
+            "max"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      }
+    },
+    {
+      "id": 105,
+      "type": "timeseries",
+      "title": "Mean wait for a database connection",
+      "description": "Average time a caller that had to wait spent waiting for a connection, per pool. Empty while nothing waits.",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 156
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "sum by (area, pool) (label_replace(rate({__name__=~\"devicechain_[a-z0-9]+_db_pool_wait_duration_seconds_total\", namespace=\"$namespace\"}[$__rate_interval]), \"area\", \"$1\", \"__name__\", \"[^_]+_([a-z0-9]+)_db_pool_.*\")) / on (area, pool) sum by (area, pool) (label_replace(rate({__name__=~\"devicechain_[a-z0-9]+_db_pool_wait_count_total\", namespace=\"$namespace\"}[$__rate_interval]), \"area\", \"$1\", \"__name__\", \"[^_]+_([a-z0-9]+)_db_pool_.*\"))",
+          "legendFormat": "{{area}} / {{pool}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 1,
+            "fillOpacity": 10,
+            "showPoints": "never",
+            "spanNulls": true,
+            "stacking": {
+              "mode": "none",
+              "group": "A"
+            }
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "calcs": [
+            "lastNotNull",
+            "max"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      }
+    },
+    {
+      "id": 106,
+      "type": "timeseries",
+      "title": "Connections closed at their maximum lifetime",
+      "description": "Connections closed because they reached the pool's maximum lifetime, per pool. A steady, low rate is normal turnover; a burst means many connections expired together and were reopened.",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 164
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "sum by (area, pool) (label_replace(rate({__name__=~\"devicechain_[a-z0-9]+_db_pool_closed_max_lifetime_total\", namespace=\"$namespace\"}[$__rate_interval]), \"area\", \"$1\", \"__name__\", \"[^_]+_([a-z0-9]+)_db_pool_.*\"))",
+          "legendFormat": "{{area}} / {{pool}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "ops",
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 1,
+            "fillOpacity": 10,
+            "showPoints": "never",
+            "spanNulls": true,
+            "stacking": {
+              "mode": "none",
+              "group": "A"
+            }
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "calcs": [
+            "lastNotNull",
+            "max"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      }
     }
   ]
 }
