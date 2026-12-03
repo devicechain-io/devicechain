@@ -330,13 +330,13 @@ ALTER TABLE ONLY "device-management".pending_alarm_events ALTER COLUMN id SET DE
 ALTER TABLE ONLY "device-management".pending_attribute_repairs
  ADD CONSTRAINT pending_attribute_repairs_pkey PRIMARY KEY (id);
 ALTER TABLE ONLY "device-management".pending_attribute_repairs ALTER COLUMN id SET DEFAULT nextval('"device-management".pending_attribute_repairs_id_seq'::regclass);
+ALTER TABLE ONLY "device-management".pending_certificate_retirement_kicks
+ ADD CONSTRAINT pending_certificate_retirement_kicks_pkey PRIMARY KEY (tenant_id, device_token, origin);
 ALTER TABLE ONLY "device-management".pending_entity_deletions
  ADD CONSTRAINT pending_entity_deletions_pkey PRIMARY KEY (id);
 ALTER TABLE ONLY "device-management".pending_entity_deletions ALTER COLUMN id SET DEFAULT nextval('"device-management".pending_entity_deletions_id_seq'::regclass);
 ALTER TABLE ONLY "device-management".pending_ownership_facts
  ADD CONSTRAINT pending_ownership_facts_pkey PRIMARY KEY (tenant_id, device_id);
-ALTER TABLE ONLY "device-management".pending_certificate_retirement_kicks
- ADD CONSTRAINT pending_certificate_retirement_kicks_pkey PRIMARY KEY (tenant_id, device_token, origin);
 ALTER TABLE ONLY "device-management".pending_revocation_expansion_serials
  ADD CONSTRAINT pending_revocation_expansion_serials_pkey PRIMARY KEY (tenant_id, trust_anchor_id, generation, serial);
 ALTER TABLE ONLY "device-management".pending_revocation_expansions
@@ -2162,6 +2162,17 @@ CREATE TABLE "device-management".pending_attribute_repairs (
  attr_key text,
  created_at timestamp with time zone
 );
+CREATE TABLE "device-management".pending_certificate_retirement_kicks (
+ tenant_id character varying(128) NOT NULL,
+ device_token character varying(255) NOT NULL,
+ origin bigint NOT NULL,
+ generation bigint NOT NULL,
+ requested_at timestamp with time zone NOT NULL,
+ not_before timestamp with time zone,
+ credential_id bigint,
+ server_id text,
+ connection_id bigint
+);
 CREATE TABLE "device-management".pending_entity_deletions (
  id bigint NOT NULL,
  tenant_id character varying(128) NOT NULL,
@@ -2176,14 +2187,6 @@ CREATE TABLE "device-management".pending_ownership_facts (
  device_id bigint NOT NULL,
  generation bigint NOT NULL,
  requested_at timestamp with time zone NOT NULL
-);
-CREATE TABLE "device-management".pending_certificate_retirement_kicks (
- tenant_id character varying(128) NOT NULL,
- device_token character varying(255) NOT NULL,
- origin bigint NOT NULL,
- generation bigint NOT NULL,
- requested_at timestamp with time zone NOT NULL,
- not_before timestamp with time zone
 );
 CREATE TABLE "device-management".pending_revocation_expansion_serials (
  tenant_id character varying(128) NOT NULL,
