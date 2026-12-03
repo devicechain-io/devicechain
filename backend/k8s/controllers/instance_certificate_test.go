@@ -115,7 +115,7 @@ func TestCertificateGatesReadyOnlyWhenExpired(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			c.inst.Spec.ImageVersion = "1.0.0"
-			st := computeStatus(c.inst, ds, testObservedVersions(ds), certNow)
+			st := computeStatus(c.inst, withInactiveAreas(c.inst, ds), testObservedVersions(ds), certNow)
 			ready := findCondition(st.Conditions, corev1beta1.ConditionReady)
 			if ready == nil || ready.Status != c.status || ready.Reason != c.reason {
 				t.Fatalf("Ready = %+v, want %s/%s", ready, c.status, c.reason)
@@ -128,7 +128,7 @@ func TestCertificateGatesReadyOnlyWhenExpired(t *testing.T) {
 func TestWorkloadTroubleOutranksExpiredCertificateInReady(t *testing.T) {
 	inst := instanceWithCert(at(-time.Hour), "")
 	inst.Spec.ImageVersion = "1.0.0"
-	st := computeStatus(inst, []appsv1.Deployment{dep("a", "r/a:1.0.0", 1, 1, 1, 0, 1, 1)}, nil, certNow)
+	st := computeStatus(inst, withInactiveAreas(inst, []appsv1.Deployment{dep("a", "r/a:1.0.0", 1, 1, 1, 0, 1, 1)}), nil, certNow)
 	if r := findCondition(st.Conditions, corev1beta1.ConditionReady); r == nil || r.Reason != corev1beta1.ReasonAreaUnavailable {
 		t.Fatalf("Ready = %+v, want AreaUnavailable", r)
 	}

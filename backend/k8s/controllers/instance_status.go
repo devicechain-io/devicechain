@@ -49,7 +49,7 @@ const (
 // instanceForWorkload requires the instance label and namespace to agree.
 func instanceForWorkload(obj client.Object) string {
 	id := obj.GetLabels()[instanceLabel]
-	if id == "" || safeStatusValue(obj.GetLabels()[areaLabel], areaNamePattern) == "" ||
+	if id == "" || validValue(obj.GetLabels()[areaLabel], areaNamePattern) == "" ||
 		obj.GetNamespace() != corev1beta1.InstanceNamespace(id) {
 		return ""
 	}
@@ -80,7 +80,7 @@ func computeStatus(instance *corev1beta1.Instance, deployments []appsv1.Deployme
 	byName := make(map[string]*appsv1.Deployment, len(deployments))
 	for i := range deployments {
 		d := &deployments[i]
-		name := safeStatusValue(d.Labels[areaLabel], areaNamePattern)
+		name := validValue(d.Labels[areaLabel], areaNamePattern)
 		if name == "" || byName[name] != nil {
 			continue
 		}
@@ -97,11 +97,18 @@ func computeStatus(instance *corev1beta1.Instance, deployments []appsv1.Deployme
 			UpdatedReplicas:   d.Status.UpdatedReplicas,
 			Image:             mainImage(d),
 		}
-		if area := functionalarea.FunctionalArea(name); functionalarea.Known(area) && (profileErr == nil || enabled[area]) {
-			isEnabled := enabled[area]
-			row.Enabled = &isEnabled
+		if area := functionalarea.FunctionalArea(name); functionalarea.Known(area) {
+			if profileErr == nil || enabled[area] {
+				isEnabled := enabled[area]
+				row.Enabled = &isEnabled
+			}
+			if d.UID != "" {
+				revision := observedRevision(d)
+				row.Deployment = &revision
+			}
+			row.RunningVersion, _ = runningVersion([]corev1beta1.AreaStatus{row}, podVersions)
+			areas = append(areas, row)
 		}
-		areas = append(areas, row)
 		workloads = append(workloads, row)
 	}
 	var missing []string
@@ -125,7 +132,7 @@ func computeStatus(instance *corev1beta1.Instance, deployments []appsv1.Deployme
 	sort.Slice(workloads, func(i, j int) bool { return workloads[i].Name < workloads[j].Name })
 
 	running, versions := runningVersion(workloads, podVersions)
-	requested := safeStatusValue(instance.Spec.ImageVersion, imageTagPattern)
+	requested := validValue(instance.Spec.ImageVersion, imageTagPattern)
 	status := corev1beta1.InstanceStatus{
 		ObservedGeneration: instance.Generation,
 		// Conditions start from what is already recorded so that SetStatusCondition keeps
@@ -135,13 +142,13 @@ func computeStatus(instance *corev1beta1.Instance, deployments []appsv1.Deployme
 		Version:    &corev1beta1.ObservedVersion{Requested: requested, Running: running, RunningVersions: versions},
 	}
 
-	available := workloadsAvailable(workloads)
-	rollout := rolloutComplete(instance.Spec.ImageVersion, running, workloads, byName, podVersions)
+	available := workloadsAvailable(workloads, missing)
+	rollout := rolloutComplete(instance.Spec.ImageVersion, running, workloads, byName, podVersions, missing)
 	cert, _ := certificateVerdict(instance, now)
 	ready := summarize(available, rollout, cert)
 	// Never folded into ready: see ConditionAlertsRouted.
 	alerts := alertRoutingVerdict(instance)
-	upgrade, upgrading := observedUpgrade(instance, status.Version, workloads, rollout, now)
+	upgrade, upgrading := observedUpgrade(instance, workloads, byName, podVersions, missing, now)
 	status.LastUpgrade = upgrade
 	progress := progressingVerdict(rollout, upgrading)
 	degraded := degradedVerdict(available, rollout, cert, missing)
@@ -170,11 +177,12 @@ func desiredReplicas(d *appsv1.Deployment) int32 {
 	return *d.Spec.Replicas
 }
 
-// mainImage is the first container's image: the chart renders the service as the
-// first container and sidecars after it.
 func mainImage(d *appsv1.Deployment) string {
-	if cs := d.Spec.Template.Spec.Containers; len(cs) > 0 {
-		return safeStatusValue(cs[0].Image, imageReferencePattern)
+	name := mainContainerName(d)
+	for _, c := range d.Spec.Template.Spec.Containers {
+		if c.Name == name {
+			return validValue(c.Image, imageReferencePattern)
+		}
 	}
 	return ""
 }
@@ -190,7 +198,7 @@ func imageTag(image string) string {
 	if colon < 0 || colon < slash {
 		return ""
 	}
-	return safeStatusValue(image[colon+1:], imageTagPattern)
+	return validValue(image[colon+1:], imageTagPattern)
 }
 
 // runningVersion is the single tag every area wanting pods runs, VersionMixed when
@@ -224,27 +232,35 @@ func runningVersion(areas []corev1beta1.AreaStatus, podVersions map[string][]str
 	return tags[0], tags
 }
 
-// differing names the areas whose tag is not the requested one, with the tag each runs.
-func differing(requested, running string, areas []corev1beta1.AreaStatus, podVersions map[string][]string) string {
+// differing names the areas whose tag differs from the requested one. Only
+// release identifiers can be included verbatim in condition messages.
+func differing(requested string, areas []corev1beta1.AreaStatus, podVersions map[string][]string) string {
 	var out []string
 	for _, a := range areas {
 		if a.DesiredReplicas == 0 {
 			continue
 		}
 		var tags []string
+		custom := false
 		for _, tag := range podVersions[a.Name] {
 			if tag != "" && !sameVersion(requested, tag) {
-				tags = append(tags, tag)
+				if publicReleasePattern.MatchString(tag) {
+					tags = append(tags, tag)
+				} else {
+					custom = true
+				}
 			}
 		}
 		slices.Sort(tags)
 		tags = slices.Compact(tags)
-		if len(tags) > 0 {
-			out = append(out, fmt.Sprintf("%s runs %q", a.Name, named(tags)))
+		if custom {
+			out = append(out, publicArea(a.Name)+" runs a different image tag")
+		} else if len(tags) > 0 {
+			out = append(out, fmt.Sprintf("%s runs %q", publicArea(a.Name), named(tags)))
 		}
 	}
 	if len(out) == 0 {
-		return fmt.Sprintf("the workloads run %q", running)
+		return "the workloads run a different image tag"
 	}
 	return named(out)
 }
@@ -267,10 +283,14 @@ func noWorkloads() verdict {
 		"no functional-area Deployments found in the instance namespace: they have not been rendered yet, or were removed"}
 }
 
-// workloadsAvailable: True only when every area that wants pods has all of them
-// available. A scaled-to-zero area wants none and does not count against it, but an
-// instance whose areas are ALL scaled to zero serves nothing and is not available.
-func workloadsAvailable(areas []corev1beta1.AreaStatus) verdict {
+func missingAreas(missing []string) verdict {
+	return verdict{metav1.ConditionFalse, corev1beta1.ReasonAreaMissing,
+		fmt.Sprintf("enabled areas without a Deployment: %s", named(missing))}
+}
+
+// workloadsAvailable is True when all enabled areas exist and every area that
+// wants pods has all of them available. An entirely scaled-down instance serves nothing.
+func workloadsAvailable(areas []corev1beta1.AreaStatus, missing []string) verdict {
 	if len(areas) == 0 {
 		return noWorkloads()
 	}
@@ -284,12 +304,14 @@ func workloadsAvailable(areas []corev1beta1.AreaStatus) verdict {
 		avail := a.AvailableReplicas
 		switch {
 		case avail == 0:
-			none = append(none, a.Name)
+			none = append(none, publicArea(a.Name))
 		case avail < a.DesiredReplicas:
-			short = append(short, fmt.Sprintf("%s (%d/%d)", a.Name, avail, a.DesiredReplicas))
+			short = append(short, fmt.Sprintf("%s (%d/%d)", publicArea(a.Name), avail, a.DesiredReplicas))
 		}
 	}
 	switch {
+	case len(missing) > 0:
+		return missingAreas(missing)
 	case wanting == 0:
 		return verdict{metav1.ConditionFalse, corev1beta1.ReasonNoWorkloads,
 			"every functional area is scaled to zero replicas"}
@@ -304,6 +326,23 @@ func workloadsAvailable(areas []corev1beta1.AreaStatus) verdict {
 		fmt.Sprintf("%d areas have every wanted pod available", wanting)}
 }
 
+func deploymentUpdated(d *appsv1.Deployment, wanted int32) bool {
+	return d.Status.ObservedGeneration >= d.Generation &&
+		d.Status.UpdatedReplicas == wanted && d.Status.Replicas == wanted
+}
+
+func deploymentStalled(d *appsv1.Deployment) bool {
+	return d.Status.ObservedGeneration >= d.Generation && slices.ContainsFunc(d.Status.Conditions, func(c appsv1.DeploymentCondition) bool {
+		return c.Type == appsv1.DeploymentProgressing && c.Status == corev1.ConditionFalse
+	})
+}
+
+func deploymentPreviouslyCompleted(d *appsv1.Deployment) bool {
+	return d.Status.ObservedGeneration >= d.Generation && slices.ContainsFunc(d.Status.Conditions, func(c appsv1.DeploymentCondition) bool {
+		return c.Type == appsv1.DeploymentProgressing && c.Status == corev1.ConditionTrue && c.Reason == "NewReplicaSetAvailable"
+	})
+}
+
 // rolloutComplete: True when every Deployment has been observed at its current
 // generation and holds exactly its wanted replicas, all updated, and the running
 // version is the requested one.
@@ -311,28 +350,22 @@ func workloadsAvailable(areas []corev1beta1.AreaStatus) verdict {
 // 🔴 IT IS NOT "available >= desired". During a rolling update old pods count as
 // available, so that test reads true with the new template not yet running. The
 // test is generation observed AND updated == desired AND total == updated.
-func rolloutComplete(requested, running string, areas []corev1beta1.AreaStatus, byName map[string]*appsv1.Deployment, podVersions map[string][]string) verdict {
+func rolloutComplete(requested, running string, areas []corev1beta1.AreaStatus, byName map[string]*appsv1.Deployment, podVersions map[string][]string, missing []string) verdict {
 	if len(areas) == 0 {
 		return noWorkloads()
 	}
-	var stalled, pending, short []string
+	var stalled, pending, unavailable []string
 	for _, a := range areas {
 		d := byName[a.Name]
-		for _, c := range d.Status.Conditions {
-			if d.Status.ObservedGeneration >= d.Generation && c.Type == appsv1.DeploymentProgressing && c.Status == corev1.ConditionFalse {
-				stalled = append(stalled, a.Name)
-			}
-		}
+		name := publicArea(a.Name)
 		switch {
-		case d.Status.ObservedGeneration < d.Generation ||
-			d.Status.UpdatedReplicas != a.DesiredReplicas ||
-			d.Status.Replicas != a.DesiredReplicas:
-			pending = append(pending, a.Name)
-		case a.AvailableReplicas != a.DesiredReplicas:
-			// Converged on the template, but pods are missing or not ready: a crashed or
-			// unschedulable pod, not an unfinished rollout. Kubernetes counts this as
-			// not complete too, so RolloutComplete stays False, with its own message.
-			short = append(short, a.Name)
+		case deploymentStalled(d):
+			stalled = append(stalled, name)
+		case deploymentUpdated(d, a.DesiredReplicas) && a.AvailableReplicas == a.DesiredReplicas:
+		case deploymentPreviouslyCompleted(d):
+			unavailable = append(unavailable, name)
+		default:
+			pending = append(pending, name)
 		}
 	}
 	switch {
@@ -342,26 +375,33 @@ func rolloutComplete(requested, running string, areas []corev1beta1.AreaStatus, 
 	case len(pending) > 0:
 		return verdict{metav1.ConditionFalse, corev1beta1.ReasonRolloutInProgress,
 			fmt.Sprintf("not yet converged on the current template: %s", named(pending))}
-	case len(short) > 0:
-		return verdict{metav1.ConditionFalse, corev1beta1.ReasonRolloutInProgress,
-			fmt.Sprintf("template rolled out, but pods are not all available: %s (see WorkloadsAvailable)", named(short))}
+	case len(missing) > 0:
+		return missingAreas(missing)
+	case len(unavailable) > 0:
+		return verdict{metav1.ConditionFalse, corev1beta1.ReasonAreaUnavailable,
+			fmt.Sprintf("availability fell after rollout for: %s", named(unavailable))}
 	case running == "":
 		return verdict{metav1.ConditionUnknown, corev1beta1.ReasonVersionUnknown,
 			"the running version cannot be derived from the workloads' images"}
 	case requested != "" && !sameVersion(requested, running):
-		if safeStatusValue(requested, imageTagPattern) == "" {
-			return verdict{metav1.ConditionFalse, corev1beta1.ReasonVersionMismatch, "the requested version cannot be published"}
+		request := "the requested image tag"
+		if publicReleasePattern.MatchString(requested) {
+			request = fmt.Sprintf("the requested version %q", requested)
 		}
 		return verdict{metav1.ConditionFalse, corev1beta1.ReasonVersionMismatch,
-			fmt.Sprintf("the instance requests %q but %s", requested, differing(requested, running, areas, podVersions))}
+			fmt.Sprintf("%s differs from the running version: %s", request, differing(requested, areas, podVersions))}
 	}
-	return verdict{metav1.ConditionTrue, corev1beta1.ReasonRolloutComplete,
-		fmt.Sprintf("all areas converged on %s", running)}
+	message := "all areas converged on their current image tags"
+	if publicReleasePattern.MatchString(running) {
+		message = fmt.Sprintf("all areas converged on %s", running)
+	}
+	return verdict{metav1.ConditionTrue, corev1beta1.ReasonRolloutComplete, message}
 }
 
-// sameVersion compares tags tolerating a leading "v" on either side.
+// sameVersion tolerates a leading "v" on release identifiers.
 func sameVersion(a, b string) bool {
-	return strings.TrimPrefix(a, "v") == strings.TrimPrefix(b, "v")
+	return a == b || (publicReleasePattern.MatchString(a) && publicReleasePattern.MatchString(b) &&
+		strings.TrimPrefix(a, "v") == strings.TrimPrefix(b, "v"))
 }
 
 // certificateVerdict reads the expiry dcctl published for the broker's certificate and

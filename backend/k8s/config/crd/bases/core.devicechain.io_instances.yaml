@@ -499,6 +499,24 @@ spec:
                         computed from it, not from ReadyReplicas.
                       format: int32
                       type: integer
+                    deployment:
+                      description: DeploymentRevision identifies a Deployment and the
+                        revision the operator observed.
+                      properties:
+                        generation:
+                          format: int64
+                          type: integer
+                        revision:
+                          description: Revision is the sequence reported by the Deployment
+                            controller.
+                          format: int64
+                          type: integer
+                        uid:
+                          type: string
+                      required:
+                      - generation
+                      - uid
+                      type: object
                     desiredReplicas:
                       description: DesiredReplicas is the Deployment's spec.replicas.
                       format: int32
@@ -528,6 +546,10 @@ spec:
                       description: ReadyReplicas is the number of pods passing readiness.
                       format: int32
                       type: integer
+                    runningVersion:
+                      description: RunningVersion is the tag observed in the area's
+                        running main containers.
+                      type: string
                     updatedReplicas:
                       description: |-
                         UpdatedReplicas is the number of pods at the Deployment's current template.
@@ -621,6 +643,47 @@ spec:
                     type: string
                   from:
                     type: string
+                  participants:
+                    description: Participants records the Deployment revisions that
+                      make up the attempt.
+                    items:
+                      description: UpgradeParticipant identifies an area's source
+                        and target in an observed attempt.
+                      properties:
+                        deployment:
+                          description: DeploymentRevision identifies a Deployment and the
+                            revision the operator observed.
+                          properties:
+                            generation:
+                              format: int64
+                              type: integer
+                            revision:
+                              description: Revision is the sequence reported by the Deployment
+                                controller.
+                              format: int64
+                              type: integer
+                            uid:
+                              type: string
+                          required:
+                          - generation
+                          - uid
+                          type: object
+                        from:
+                          type: string
+                        name:
+                          type: string
+                        to:
+                          type: string
+                      required:
+                      - deployment
+                      - from
+                      - name
+                      - to
+                      type: object
+                    type: array
+                    x-kubernetes-list-map-keys:
+                    - name
+                    x-kubernetes-list-type: map
                   result:
                     enum:
                     - InProgress
@@ -1155,6 +1218,24 @@ spec:
                         computed from it, not from ReadyReplicas.
                       format: int32
                       type: integer
+                    deployment:
+                      description: DeploymentRevision identifies a Deployment and the
+                        revision the operator observed.
+                      properties:
+                        generation:
+                          format: int64
+                          type: integer
+                        revision:
+                          description: Revision is the sequence reported by the Deployment
+                            controller.
+                          format: int64
+                          type: integer
+                        uid:
+                          type: string
+                      required:
+                      - generation
+                      - uid
+                      type: object
                     desiredReplicas:
                       description: DesiredReplicas is the Deployment's spec.replicas.
                       format: int32
@@ -1184,6 +1265,10 @@ spec:
                       description: ReadyReplicas is the number of pods passing readiness.
                       format: int32
                       type: integer
+                    runningVersion:
+                      description: RunningVersion is the tag observed in the area's
+                        running main containers.
+                      type: string
                     updatedReplicas:
                       description: |-
                         UpdatedReplicas is the number of pods at the Deployment's current template.
@@ -1277,6 +1362,47 @@ spec:
                     type: string
                   from:
                     type: string
+                  participants:
+                    description: Participants records the Deployment revisions that
+                      make up the attempt.
+                    items:
+                      description: UpgradeParticipant identifies an area's source
+                        and target in an observed attempt.
+                      properties:
+                        deployment:
+                          description: DeploymentRevision identifies a Deployment and the
+                            revision the operator observed.
+                          properties:
+                            generation:
+                              format: int64
+                              type: integer
+                            revision:
+                              description: Revision is the sequence reported by the Deployment
+                                controller.
+                              format: int64
+                              type: integer
+                            uid:
+                              type: string
+                          required:
+                          - generation
+                          - uid
+                          type: object
+                        from:
+                          type: string
+                        name:
+                          type: string
+                        to:
+                          type: string
+                      required:
+                      - deployment
+                      - from
+                      - name
+                      - to
+                      type: object
+                    type: array
+                    x-kubernetes-list-map-keys:
+                    - name
+                    x-kubernetes-list-type: map
                   result:
                     enum:
                     - InProgress

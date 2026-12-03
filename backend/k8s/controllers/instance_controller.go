@@ -5,11 +5,13 @@ package controllers
 
 import (
 	"context"
+	"maps"
 	"time"
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	apiequality "k8s.io/apimachinery/pkg/api/equality"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/util/retry"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -59,7 +61,7 @@ import (
 type InstanceReconciler struct {
 	client.Client
 	Scheme *runtime.Scheme
-	// APIReader bypasses the cache for the resourceVersion precondition and retries.
+	// APIReader bypasses the cache for both the status precondition and workload observations.
 	APIReader client.Reader
 	// Now is the clock; nil means time.Now. Tests set it to move time without waiting.
 	Now func() time.Time
@@ -75,8 +77,9 @@ func (r *InstanceReconciler) now() time.Time {
 //+kubebuilder:rbac:groups=core.devicechain.io,resources=instances,verbs=get;list;watch;create;update;patch;delete
 //+kubebuilder:rbac:groups=core.devicechain.io,resources=instances/status,verbs=get;update;patch
 //+kubebuilder:rbac:groups=core.devicechain.io,resources=instances/finalizers,verbs=update
-//+kubebuilder:rbac:groups=apps,resources=deployments;replicasets,verbs=get;list;watch
-//+kubebuilder:rbac:groups="",resources=pods,verbs=get;list;watch
+//+kubebuilder:rbac:groups=apps,resources=deployments,verbs=get;list;watch
+//+kubebuilder:rbac:groups=apps,resources=replicasets,verbs=list;watch
+//+kubebuilder:rbac:groups="",resources=pods,verbs=list;watch
 
 // Reconcile observes an Instance and writes its OBSERVED status.
 //
@@ -121,9 +124,12 @@ func (r *InstanceReconciler) reconcileStatus(ctx context.Context, req ctrl.Reque
 	var sets appsv1.ReplicaSetList
 	var pods corev1.PodList
 	for _, list := range []client.ObjectList{&deployments, &sets, &pods} {
-		if err := r.List(ctx, list, workloads...); err != nil {
+		if err := reader.List(ctx, list, workloads...); err != nil {
 			return ctrl.Result{}, err
 		}
+	}
+	if snapshotRegressed(instance.Status.Areas, deployments.Items) {
+		return ctrl.Result{RequeueAfter: time.Second}, nil
 	}
 
 	now := r.now()
@@ -137,6 +143,17 @@ func (r *InstanceReconciler) reconcileStatus(ctx context.Context, req ctrl.Reque
 	if apiequality.Semantic.DeepEqual(instance.Status, desired) {
 		return result, nil
 	}
+	if !apiequality.Semantic.DeepEqual(instance.Status.LastUpgrade, desired.LastUpgrade) {
+		// The lists above are separate API reads. Check the Deployment evidence
+		// again after reading the ReplicaSets and Pods before publishing an attempt.
+		var current appsv1.DeploymentList
+		if err := reader.List(ctx, &current, workloads...); err != nil {
+			return ctrl.Result{}, err
+		}
+		if !maps.Equal(deploymentResourceVersions(deployments.Items), deploymentResourceVersions(current.Items)) {
+			return ctrl.Result{RequeueAfter: time.Second}, nil
+		}
+	}
 	patch := client.MergeFromWithOptions(instance.DeepCopy(), client.MergeFromWithOptimisticLock{})
 	instance.Status = desired
 	if err := r.Status().Patch(ctx, instance, patch); err != nil {
@@ -144,6 +161,34 @@ func (r *InstanceReconciler) reconcileStatus(ctx context.Context, req ctrl.Reque
 	}
 	logf.FromContext(ctx).V(1).Info("Updated instance status", "instance", instance.Name)
 	return result, nil
+}
+
+func snapshotRegressed(areas []corev1beta1.AreaStatus, ds []appsv1.Deployment) bool {
+	prior := make(map[string]*corev1beta1.DeploymentRevision, len(areas))
+	for _, area := range areas {
+		prior[area.Name] = area.Deployment
+	}
+	for i := range ds {
+		d := &ds[i]
+		old := prior[d.Labels[areaLabel]]
+		if old == nil || string(d.UID) != old.UID {
+			continue
+		}
+		current := observedRevision(d)
+		if current.Generation < old.Generation ||
+			(current.Revision < old.Revision && (current.Revision > 0 || current.Generation == old.Generation)) {
+			return true
+		}
+	}
+	return false
+}
+
+func deploymentResourceVersions(ds []appsv1.Deployment) map[string]string {
+	versions := make(map[string]string, len(ds))
+	for _, d := range ds {
+		versions[string(d.UID)+"/"+d.Name] = d.ResourceVersion
+	}
+	return versions
 }
 
 // workloadToInstance maps child workload events to the Instance that owns them.
@@ -170,6 +215,22 @@ func instanceStatusPredicate() predicate.Predicate {
 			if old != current || oldOK != currentOK {
 				return true
 			}
+		}
+		return false
+	}}
+}
+
+func childWorkloadPredicate() predicate.Predicate {
+	return predicate.Funcs{UpdateFunc: func(e event.UpdateEvent) bool {
+		old, current := e.ObjectOld, e.ObjectNew
+		if old.GetUID() != current.GetUID() ||
+			old.GetLabels()[instanceLabel] != current.GetLabels()[instanceLabel] ||
+			old.GetLabels()[areaLabel] != current.GetLabels()[areaLabel] ||
+			!apiequality.Semantic.DeepEqual(metav1.GetControllerOf(old), metav1.GetControllerOf(current)) {
+			return true
+		}
+		if pod, ok := old.(*corev1.Pod); ok {
+			return !sameRunningContainers(pod, current.(*corev1.Pod))
 		}
 		return false
 	}}
@@ -215,7 +276,7 @@ func (r *InstanceReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		// watching an optional CRD is not (above). Only an instance's own functional-area
 		// workloads can enqueue anything.
 		Watches(&appsv1.Deployment{}, mapWorkload).
-		Watches(&appsv1.ReplicaSet{}, mapWorkload).
-		Watches(&corev1.Pod{}, mapWorkload).
+		Watches(&appsv1.ReplicaSet{}, mapWorkload, builder.WithPredicates(childWorkloadPredicate())).
+		Watches(&corev1.Pod{}, mapWorkload, builder.WithPredicates(childWorkloadPredicate())).
 		Complete(r)
 }

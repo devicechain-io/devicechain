@@ -593,6 +593,29 @@ type ObservedUpgrade struct {
 	// +optional
 	// +kubebuilder:validation:Enum=InProgress;Succeeded;Failed
 	Result string `json:"result,omitempty"`
+
+	// Participants records the Deployment revisions that make up the attempt.
+	// +optional
+	// +listType=map
+	// +listMapKey=name
+	Participants []UpgradeParticipant `json:"participants,omitempty"`
+}
+
+// UpgradeParticipant identifies an area's source and target in an observed attempt.
+type UpgradeParticipant struct {
+	Name       string             `json:"name"`
+	From       string             `json:"from"`
+	To         string             `json:"to"`
+	Deployment DeploymentRevision `json:"deployment"`
+}
+
+// DeploymentRevision identifies a Deployment and the revision the operator observed.
+type DeploymentRevision struct {
+	UID        string `json:"uid"`
+	Generation int64  `json:"generation"`
+	// Revision is the sequence reported by the Deployment controller.
+	// +optional
+	Revision int64 `json:"revision,omitempty"`
 }
 
 // VersionMixed is the value of ObservedVersion.Running when areas run different tags.
@@ -636,6 +659,14 @@ type AreaStatus struct {
 	//
 	// +optional
 	Image string `json:"image,omitempty"`
+
+	// Deployment identifies the last observed revision of the area's Deployment.
+	// +optional
+	Deployment *DeploymentRevision `json:"deployment,omitempty"`
+
+	// RunningVersion is the tag observed in the area's running main containers.
+	// +optional
+	RunningVersion string `json:"runningVersion,omitempty"`
 }
 
 // The condition types the operator writes. These names are API.

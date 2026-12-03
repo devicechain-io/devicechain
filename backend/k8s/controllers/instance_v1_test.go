@@ -210,6 +210,7 @@ func TestTheV1RoundTripFixturesSetEveryField(t *testing.T) {
 
 func statusFixture() dcv1beta1.InstanceStatus {
 	at := metav1.NewTime(time.Date(2026, 11, 22, 11, 0, 0, 0, time.UTC))
+	deployment := dcv1beta1.DeploymentRevision{UID: "uid-fixture", Generation: 3, Revision: 2}
 	return dcv1beta1.InstanceStatus{
 		ObservedGeneration: 3,
 		Conditions: []metav1.Condition{
@@ -219,9 +220,12 @@ func statusFixture() dcv1beta1.InstanceStatus {
 		Version: &dcv1beta1.ObservedVersion{Requested: "v1.9.0", Running: dcv1beta1.VersionMixed, RunningVersions: []string{"v1.8.0", "v1.9.0"}},
 		LastUpgrade: &dcv1beta1.ObservedUpgrade{
 			From: "v1.8.0", To: "v1.9.0", StartedAt: &at, CompletedAt: &at, Result: "Failed",
+			Participants: []dcv1beta1.UpgradeParticipant{
+				{Name: "device-management", From: "v1.8.0", To: "v1.9.0", Deployment: deployment},
+			},
 		},
 		Areas: []dcv1beta1.AreaStatus{
-			{Name: "device-management", Enabled: new(true), Present: new(true), Ready: new(true), DesiredReplicas: 2, ReadyReplicas: 2, AvailableReplicas: 2, UpdatedReplicas: 1, Image: "reg/dm:v1.9.0"},
+			{Name: "device-management", Enabled: new(true), Present: new(true), Ready: new(true), DesiredReplicas: 2, ReadyReplicas: 2, AvailableReplicas: 2, UpdatedReplicas: 1, Image: "reg/dm:v1.9.0", Deployment: &deployment, RunningVersion: "v1.9.0"},
 			{Name: "event-management", Enabled: new(false), Present: new(false), Ready: new(false)},
 		},
 	}

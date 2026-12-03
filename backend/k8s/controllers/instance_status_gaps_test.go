@@ -131,7 +131,11 @@ func TestInstanceStatusTracksObservedUpgrade(t *testing.T) {
 	d.UID = "deployment"
 	oldRS, oldPod := statusPods(d, "old", "reg/device-management:1.11.0")
 	now := time.Unix(1_800_000_000, 0).UTC()
-	r := &InstanceReconciler{Client: statusClient(t, i, &d, oldRS, oldPod).Build(), Now: func() time.Time { return now }}
+	objects := []client.Object{i, oldRS, oldPod}
+	for _, workload := range withInactiveAreas(i, []appsv1.Deployment{d}) {
+		objects = append(objects, &workload)
+	}
+	r := &InstanceReconciler{Client: statusClient(t, objects...).Build(), Now: func() time.Time { return now }}
 	readStatus(t, r)
 	if err := r.Get(ctx, client.ObjectKeyFromObject(i), i); err != nil {
 		t.Fatal(err)

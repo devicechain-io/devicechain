@@ -5,7 +5,10 @@ package controllers
 
 import (
 	"fmt"
+	"maps"
 	"regexp"
+	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -15,41 +18,64 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 
 	dc "github.com/devicechain-io/dc-k8s/api/v1beta1"
+	"github.com/devicechain-io/dc-k8s/functionalarea"
 )
 
 var (
 	areaNamePattern       = regexp.MustCompile(`^[a-z0-9]+(?:-[a-z0-9]+)*$`)
 	imageTagPattern       = regexp.MustCompile(`^[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,127}$`)
 	imageReferencePattern = regexp.MustCompile(`^[a-z0-9]+(?:[._-]+[a-z0-9]+)*(?::[0-9]+)?(?:/[a-z0-9]+(?:[._-]+[a-z0-9]+)*)*(?::[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,127})?(?:@sha256:[a-f0-9]{64}|@sha512:[a-f0-9]{128})?$`)
-	credentialTextPattern = regexp.MustCompile(`(?i)(password|passwd|secret|token|bearer|root[._-]?key|private[._-]?key|[a-z0-9_-]{32})`)
+	imageDigestPattern    = regexp.MustCompile(`^(?:sha256:[a-f0-9]{64}|sha512:[a-f0-9]{128})$`)
+	publicReleasePattern  = regexp.MustCompile(`^v?(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(?:-(?:alpha|beta|rc)\.[0-9]+)?$`)
 )
 
-// safeStatusValue validates the shape of a public identifier and drops values
-// resembling credentials, including unpadded root keys. A validated image digest
-// is content addressing and is excluded from the opaque string check.
-func safeStatusValue(value string, shape *regexp.Regexp) string {
-	if !shape.MatchString(value) || credentialTextPattern.MatchString(strings.SplitN(value, "@", 2)[0]) {
-		return ""
+func validValue(value string, shape *regexp.Regexp) string {
+	if shape.MatchString(value) {
+		return value
 	}
-	return value
+	return ""
 }
 
-// observedPodVersions follows controller references by UID to the Deployments
-// we observed. A label alone cannot make a stray Pod count toward a rollout.
-// Only a running main container supplies a tag. Deployment availability remains
-// the source of readiness across startup and minReadySeconds.
+func publicArea(name string) string {
+	if functionalarea.Known(functionalarea.FunctionalArea(name)) {
+		return name
+	}
+	return "an unrecognized area"
+}
+
+// mainContainerName comes from the Deployment. Prefer the chart's container name
+// when present, including when an admission webhook inserts a sidecar.
+func mainContainerName(d *appsv1.Deployment) string {
+	containers := d.Spec.Template.Spec.Containers
+	area := d.Labels[areaLabel]
+	for _, c := range containers {
+		if c.Name == area {
+			return c.Name
+		}
+	}
+	if len(containers) > 0 {
+		return containers[0].Name
+	}
+	return ""
+}
+
+// observedPodVersions follows controller references by UID. A label alone
+// cannot make a stray Pod count toward a rollout.
 func observedPodVersions(deployments []appsv1.Deployment, sets []appsv1.ReplicaSet, pods []corev1.Pod) map[string][]string {
-	areas := make(map[types.UID]string, len(deployments))
+	type workload struct {
+		area, container string
+	}
+	areas := make(map[types.UID]workload, len(deployments))
 	for i := range deployments {
 		d := &deployments[i]
 		if d.UID != "" {
-			areas[d.UID] = d.Labels[areaLabel]
+			areas[d.UID] = workload{d.Labels[areaLabel], mainContainerName(d)}
 		}
 	}
-	owners := make(map[types.UID]string, len(sets))
+	owners := make(map[types.UID]workload, len(sets))
 	for i := range sets {
 		rs := &sets[i]
-		if owner := metav1.GetControllerOf(rs); owner != nil && owner.Kind == "Deployment" && owner.APIVersion == appsv1.SchemeGroupVersion.String() {
+		if owner := metav1.GetControllerOf(rs); rs.UID != "" && owner != nil && owner.Kind == "Deployment" && owner.APIVersion == appsv1.SchemeGroupVersion.String() {
 			owners[rs.UID] = areas[owner.UID]
 		}
 	}
@@ -57,121 +83,317 @@ func observedPodVersions(deployments []appsv1.Deployment, sets []appsv1.ReplicaS
 	for i := range pods {
 		pod := &pods[i]
 		owner := metav1.GetControllerOf(pod)
-		if owner == nil || owner.Kind != "ReplicaSet" || owner.APIVersion != appsv1.SchemeGroupVersion.String() ||
-			pod.Status.Phase != corev1.PodRunning || len(pod.Spec.Containers) == 0 {
+		if owner == nil || owner.Kind != "ReplicaSet" || owner.APIVersion != appsv1.SchemeGroupVersion.String() {
 			continue
 		}
-		area := owners[owner.UID]
-		if area == "" {
-			continue
-		}
-		for _, container := range pod.Status.ContainerStatuses {
-			if container.Name == pod.Spec.Containers[0].Name && container.State.Running != nil {
-				tag := imageTag(safeStatusValue(container.Image, imageReferencePattern))
-				versions[area] = append(versions[area], tag)
-				break
+		w := owners[owner.UID]
+		if w.area != "" && w.container != "" {
+			if tag, running := runningContainers(pod)[w.container]; running {
+				versions[w.area] = append(versions[w.area], tag)
 			}
 		}
 	}
 	return versions
 }
 
+func runningContainers(pod *corev1.Pod) map[string]string {
+	var versions map[string]string
+	if pod.Status.Phase != corev1.PodRunning {
+		return nil
+	}
+	for _, c := range pod.Status.ContainerStatuses {
+		if c.State.Running == nil {
+			continue
+		}
+		if versions == nil {
+			versions = make(map[string]string)
+		}
+		tag := imageTag(validValue(c.Image, imageReferencePattern))
+		if tag == "" {
+			for _, declared := range pod.Spec.Containers {
+				if declared.Name == c.Name {
+					tag = tagFromRuntimeDigest(declared.Image, c.Image, c.ImageID)
+					break
+				}
+			}
+		}
+		versions[c.Name] = tag
+	}
+	return versions
+}
+
+func tagFromRuntimeDigest(declared string, observed ...string) string {
+	tag := imageTag(validValue(declared, imageReferencePattern))
+	if tag == "" {
+		return ""
+	}
+	wantRepo, wantDigest := imageIdentity(declared)
+	for _, ref := range observed {
+		repo, digest := imageIdentity(ref)
+		if imageDigestPattern.MatchString(digest) &&
+			(repo == wantRepo || (repo == "" && wantDigest != "")) &&
+			(wantDigest == "" || wantDigest == digest) {
+			return tag
+		}
+	}
+	return ""
+}
+
+// imageIdentity normalizes the Docker Hub aliases used by container runtimes.
+func imageIdentity(ref string) (repo, digest string) {
+	ref = strings.TrimPrefix(ref, "docker-pullable://")
+	if imageDigestPattern.MatchString(ref) {
+		return "", ref
+	}
+	repo, digest, _ = strings.Cut(validValue(ref, imageReferencePattern), "@")
+	if colon := strings.LastIndex(repo, ":"); colon > strings.LastIndex(repo, "/") {
+		repo = repo[:colon]
+	}
+	first, rest, found := strings.Cut(repo, "/")
+	switch {
+	case repo == "":
+	case !found:
+		repo = "docker.io/library/" + repo
+	case first == "index.docker.io":
+		repo = "docker.io/" + rest
+	case !strings.ContainsAny(first, ".:") && first != "localhost":
+		repo = "docker.io/" + repo
+	}
+	if path, ok := strings.CutPrefix(repo, "docker.io/"); ok && !strings.Contains(path, "/") {
+		repo = "docker.io/library/" + path
+	}
+	return repo, digest
+}
+
+func sameRunningContainers(before, after *corev1.Pod) bool {
+	old, current := runningContainers(before), runningContainers(after)
+	area := after.Labels[areaLabel]
+	hasAreaContainer := func(c corev1.Container) bool { return c.Name == area }
+	if area != "" && slices.ContainsFunc(before.Spec.Containers, hasAreaContainer) &&
+		slices.ContainsFunc(after.Spec.Containers, hasAreaContainer) {
+		beforeTag, beforeRunning := old[area]
+		afterTag, afterRunning := current[area]
+		return beforeTag == afterTag && beforeRunning == afterRunning
+	}
+	return maps.Equal(old, current)
+}
+
 const (
 	upgradeActive    = "InProgress"
 	upgradeSucceeded = "Succeeded"
 	upgradeFailed    = "Failed"
+
+	deploymentRevisionAnnotation = "deployment.kubernetes.io/revision"
 )
 
-// observedUpgrade needs a rendered target and evidence of a different running
-// version. Previous pod-based status also covers rollouts completed between reads.
-func observedUpgrade(instance *dc.Instance, version *dc.ObservedVersion, workloads []dc.AreaStatus, rollout verdict, now time.Time) (*dc.ObservedUpgrade, verdict) {
+func observedRevision(d *appsv1.Deployment) dc.DeploymentRevision {
+	revision, err := strconv.ParseInt(d.Annotations[deploymentRevisionAnnotation], 10, 64)
+	if err != nil || revision < 0 {
+		revision = 0
+	}
+	return dc.DeploymentRevision{UID: string(d.UID), Generation: d.Generation, Revision: revision}
+}
+
+// observedUpgrade records transitions of participating Deployments. Evaluate an
+// active attempt against its original targets before looking for a new attempt.
+func observedUpgrade(instance *dc.Instance, workloads []dc.AreaStatus, byName map[string]*appsv1.Deployment, podVersions map[string][]string, missing []string, now time.Time) (*dc.ObservedUpgrade, verdict) {
 	record := instance.Status.LastUpgrade.DeepCopy()
-	if record != nil && (safeStatusValue(record.From, imageTagPattern) == "" || safeStatusValue(record.To, imageTagPattern) == "") {
-		record = nil
+	previous := make(map[string]dc.AreaStatus, len(instance.Status.Areas))
+	for _, a := range instance.Status.Areas {
+		previous[a.Name] = a
+	}
+	at := metav1.NewTime(now.UTC().Truncate(time.Second))
+	active := record != nil && record.Result == upgradeActive
+	if active && len(record.Participants) == 0 {
+		restoreParticipants(record, workloads, previous)
+	}
+	if active && observeParticipants(record, byName) {
+		record.Result, record.CompletedAt = upgradeFailed, &at
+		return record, upgradeVerdict(record.Result)
 	}
 
-	target, uniform := renderedUpgradeTarget(workloads, version.Requested)
-	at := metav1.NewTime(now.UTC().Truncate(time.Second))
-	if target != "" && (record == nil || !sameVersion(record.To, target)) {
-		if from := previousRunningVersion(instance.Status.Version, version, target, uniform); from != "" {
-			record = &dc.ObservedUpgrade{From: from, To: target, StartedAt: &at, Result: upgradeActive}
+	var candidates []dc.UpgradeParticipant
+	for _, a := range workloads {
+		if a.Deployment == nil || a.DesiredReplicas == 0 {
+			continue
+		}
+		if p := participantFor(record, a.Name); active && p != nil {
+			continue
+		}
+		target := imageTag(a.Image)
+		if target == "" {
+			continue
+		}
+		source := upgradeSource(record, previous[a.Name], a, podVersions[a.Name], target)
+		if source != "" {
+			candidates = append(candidates, dc.UpgradeParticipant{
+				Name: a.Name, From: source, To: target, Deployment: *a.Deployment,
+			})
 		}
 	}
+	if len(candidates) > 0 {
+		if !active {
+			record = &dc.ObservedUpgrade{StartedAt: &at, Result: upgradeActive}
+		}
+		record.Participants = append(record.Participants, candidates...)
+		slices.SortFunc(record.Participants, func(a, b dc.UpgradeParticipant) int { return strings.Compare(a.Name, b.Name) })
+		record.From, record.To = summarizeParticipants(record.Participants)
+	}
 	if record == nil {
-		return nil, verdict{metav1.ConditionFalse, dc.ReasonNoUpgradeObserved, "no version upgrade has been observed"}
+		return nil, upgradeVerdict("")
 	}
 	if record.Result == upgradeActive {
 		switch {
-		case sameVersion(record.To, version.Running) &&
-			(rollout.Status == metav1.ConditionTrue || rollout.Reason == dc.ReasonVersionMismatch):
-			record.Result, record.CompletedAt = upgradeSucceeded, &at
-		case rollout.Reason == dc.ReasonProgressDeadlineExceeded ||
-			(uniform && sameVersion(record.From, target) && sameVersion(record.From, version.Running)):
+		case len(candidates) > 0 && observeParticipants(record, byName):
 			record.Result, record.CompletedAt = upgradeFailed, &at
+		case len(missing) == 0 && upgradeConverged(record, byName, podVersions):
+			record.Result, record.CompletedAt = upgradeSucceeded, &at
 		}
 	}
-	switch record.Result {
-	case upgradeActive:
-		return record, verdict{metav1.ConditionTrue, dc.ReasonUpgradeObserved, "a version upgrade is in progress"}
-	case upgradeSucceeded:
-		return record, verdict{metav1.ConditionFalse, dc.ReasonUpgradeSucceeded, "the last observed upgrade completed"}
-	case upgradeFailed:
-		return record, verdict{metav1.ConditionFalse, dc.ReasonUpgradeFailed, "the last observed upgrade failed"}
-	default:
-		return nil, verdict{metav1.ConditionFalse, dc.ReasonNoUpgradeObserved, "no version upgrade has been observed"}
-	}
+	return record, upgradeVerdict(record.Result)
 }
 
-// A uniform rendered change can be observed even if the Instance declaration
-// has yet to catch up. With mixed templates, the requested tag can identify the
-// target, but a previous uniform running version is needed to establish a change.
-func renderedUpgradeTarget(workloads []dc.AreaStatus, requested string) (string, bool) {
-	first := ""
-	uniform, requestedRendered := true, false
-	for _, area := range workloads {
-		if area.DesiredReplicas == 0 {
+// restoreParticipants adopts the per-area template recorded by older operators.
+// If a target was never observed for an area, there is no revision to adopt.
+func restoreParticipants(record *dc.ObservedUpgrade, workloads []dc.AreaStatus, previous map[string]dc.AreaStatus) {
+	if validValue(record.From, imageTagPattern) == "" || validValue(record.To, imageTagPattern) == "" {
+		return
+	}
+	for _, a := range workloads {
+		if a.Deployment == nil || a.DesiredReplicas == 0 {
 			continue
 		}
-		tag := imageTag(area.Image)
-		requestedRendered = requestedRendered || (tag != "" && sameVersion(tag, requested))
-		if first == "" {
-			first = tag
+		prior := previous[a.Name]
+		if sameVersion(imageTag(prior.Image), record.To) || (prior.Image == "" && sameVersion(imageTag(a.Image), record.To)) {
+			record.Participants = append(record.Participants, dc.UpgradeParticipant{
+				Name: a.Name, From: record.From, To: record.To, Deployment: *a.Deployment,
+			})
 		}
-		uniform = uniform && tag != "" && sameVersion(first, tag)
 	}
-	if uniform && first != "" {
-		return first, true
-	}
-	if requestedRendered {
-		return requested, false
-	}
-	return "", false
 }
 
-func previousRunningVersion(previous, current *dc.ObservedVersion, target string, uniform bool) string {
-	if previous != nil && len(previous.RunningVersions) > 0 && previous.Running != dc.VersionMixed {
-		tag := safeStatusValue(previous.Running, imageTagPattern)
-		if tag != "" && !sameVersion(tag, target) {
-			return tag
+func participantFor(record *dc.ObservedUpgrade, name string) *dc.UpgradeParticipant {
+	if record != nil {
+		for i := range record.Participants {
+			if record.Participants[i].Name == name {
+				return &record.Participants[i]
+			}
 		}
-		if tag != "" {
+	}
+	return nil
+}
+
+func upgradeSource(record *dc.ObservedUpgrade, prior, area dc.AreaStatus, tags []string, target string) string {
+	if p := participantFor(record, area.Name); p != nil && record.Result == upgradeFailed {
+		if sameVersion(p.From, target) {
+			return "" // old target Pods can outlive the rollback
+		}
+		if sameVersion(p.To, target) {
+			revision := area.Deployment
+			if revision.UID != p.Deployment.UID ||
+				(revision.Generation > p.Deployment.Generation && revision.Revision > p.Deployment.Revision) ||
+				(prior.Deployment != nil && prior.Deployment.UID == revision.UID &&
+					prior.Deployment.Generation < revision.Generation && sameVersion(imageTag(prior.Image), p.From)) {
+				return p.From
+			}
 			return ""
 		}
 	}
-	if !uniform {
+	if prior.Deployment != nil {
+		if prior.Deployment.UID == area.Deployment.UID && prior.Deployment.Generation >= area.Deployment.Generation {
+			return ""
+		}
+		if prior.RunningVersion != "" && prior.RunningVersion != dc.VersionMixed && !sameVersion(prior.RunningVersion, target) &&
+			!sameVersion(imageTag(prior.Image), target) {
+			return prior.RunningVersion
+		}
+	}
+	if sameVersion(imageTag(prior.Image), target) {
 		return ""
 	}
-	from := ""
-	for _, tag := range current.RunningVersions {
-		if sameVersion(tag, target) {
+	// An operator starting mid-rollout can learn the source from the old Pods.
+	source := ""
+	for _, tag := range tags {
+		if tag == "" || sameVersion(tag, target) {
 			continue
 		}
-		if from != "" && !sameVersion(from, tag) {
+		if source != "" && !sameVersion(source, tag) {
 			return ""
 		}
-		from = tag
+		source = tag
 	}
-	return from
+	return source
+}
+
+func summarizeParticipants(participants []dc.UpgradeParticipant) (string, string) {
+	from, to := participants[0].From, participants[0].To
+	for _, p := range participants[1:] {
+		if !sameVersion(from, p.From) {
+			from = dc.VersionMixed
+		}
+		if !sameVersion(to, p.To) {
+			to = dc.VersionMixed
+		}
+	}
+	return from, to
+}
+
+func observeParticipants(record *dc.ObservedUpgrade, byName map[string]*appsv1.Deployment) bool {
+	stopped := false
+	for i := range record.Participants {
+		p := &record.Participants[i]
+		d := byName[p.Name]
+		if d == nil {
+			continue
+		}
+		if !sameVersion(imageTag(mainImage(d)), p.To) {
+			stopped = true
+			continue
+		}
+		// A revision first seen at its deadline still belongs to this attempt.
+		p.Deployment = observedRevision(d)
+		stopped = stopped || deploymentStalled(d)
+	}
+	return stopped
+}
+
+func upgradeConverged(record *dc.ObservedUpgrade, byName map[string]*appsv1.Deployment, podVersions map[string][]string) bool {
+	if len(record.Participants) == 0 {
+		return false
+	}
+	for _, p := range record.Participants {
+		d := byName[p.Name]
+		if d == nil || string(d.UID) != p.Deployment.UID {
+			return false
+		}
+		wanted := desiredReplicas(d)
+		tags := podVersions[p.Name]
+		if !deploymentUpdated(d, wanted) || d.Status.AvailableReplicas != wanted || len(tags) < int(wanted) {
+			return false
+		}
+		if wanted == 0 && len(tags) != 0 {
+			return false
+		}
+		for _, tag := range tags {
+			if !sameVersion(tag, p.To) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+func upgradeVerdict(result string) verdict {
+	switch result {
+	case upgradeActive:
+		return verdict{metav1.ConditionTrue, dc.ReasonUpgradeObserved, "a version upgrade is in progress"}
+	case upgradeSucceeded:
+		return verdict{metav1.ConditionFalse, dc.ReasonUpgradeSucceeded, "the last observed upgrade completed"}
+	case upgradeFailed:
+		return verdict{metav1.ConditionFalse, dc.ReasonUpgradeFailed, "the last observed upgrade failed"}
+	default:
+		return verdict{metav1.ConditionFalse, dc.ReasonNoUpgradeObserved, "no version upgrade has been observed"}
+	}
 }
 
 func progressingVerdict(rollout, upgrading verdict) verdict {

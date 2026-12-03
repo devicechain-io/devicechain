@@ -4,12 +4,12 @@ section: whats-new
 
 ## en
 
-- **Instance rollout status.** Use `kubectl get dci` to see whether workloads are progressing. Instance status lists every functional area, including enabled areas whose Deployments are missing, shows both running versions during a rolling upgrade, and records the outcome of the latest observed upgrade.
+- **Instance rollout status.** Use `kubectl get dci` to see whether workloads are progressing. Missing enabled Deployments block readiness and upgrade completion. Upgrade results follow the revisions that change, so pinned areas can keep their versions and a new revision can retry a failed target. Availability drops after a completed rollout appear as degradation.
 
 ## es
 
-- **Estado del despliegue de la instancia.** Usa `kubectl get dci` para ver si el despliegue está avanzando. El estado de la instancia enumera todas las áreas funcionales, incluidas las habilitadas sin Deployment, muestra ambas versiones en ejecución durante una actualización gradual y registra el resultado de la última actualización observada.
+- **Estado del despliegue de la instancia.** Usa `kubectl get dci` para ver si el despliegue está avanzando. Si falta un Deployment habilitado, la instancia no queda lista y la actualización no se completa. El resultado sigue las revisiones que cambian. Las áreas fijadas pueden conservar su versión y una nueva revisión puede reintentar un destino fallido. Una pérdida de disponibilidad tras el despliegue se refleja como degradación.
 
 ## zh-CN
 
-- **实例滚动更新状态。** 使用 `kubectl get dci` 查看工作负载的更新进度。实例状态会列出所有功能域，包括已启用但缺少 Deployment 的功能域，在滚动升级期间显示同时运行的两个版本，并记录最近一次观测到的升级结果。
+- **实例滚动更新状态。** 使用 `kubectl get dci` 查看工作负载的更新进度。缺少已启用功能域的 Deployment 会阻止实例就绪和升级完成。升级结果取决于发生变化的修订版本，固定版本的功能域可保留其版本，新的修订版本可以重试失败的目标版本。滚动更新完成后可用性下降会显示为降级。

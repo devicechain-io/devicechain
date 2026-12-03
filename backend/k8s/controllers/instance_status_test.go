@@ -6,6 +6,7 @@ package controllers_test
 import (
 	"context"
 	"path/filepath"
+	"slices"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -83,7 +84,7 @@ func startStatusRig(t *testing.T) *statusRig {
 	return &statusRig{c: c, reconciles: count}
 }
 
-func (r *statusRig) instance(t *testing.T, name, version string) *dcv1beta1.Instance {
+func (r *statusRig) instance(t *testing.T, name, version string, activeAreas ...string) *dcv1beta1.Instance {
 	t.Helper()
 	inst := newInstance(name, func(i *dcv1beta1.Instance) { i.Spec.ImageVersion = version })
 	if err := r.c.Create(context.Background(), inst); err != nil {
@@ -94,6 +95,17 @@ func (r *statusRig) instance(t *testing.T, name, version string) *dcv1beta1.Inst
 		Labels: map[string]string{dcv1beta1.InstanceNamespaceLabel: name},
 	}}); err != nil {
 		t.Fatal(err)
+	}
+	if len(activeAreas) > 0 {
+		enabled, err := functionalarea.ResolveEnabled(inst.Spec.Profile, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, area := range enabled {
+			if name := string(area); !slices.Contains(activeAreas, name) {
+				r.settle(t, r.deployment(t, "dci-"+inst.Name, inst.Name, name, "reg/"+name+":"+version, 0), 0)
+			}
+		}
 	}
 	return inst
 }
@@ -270,7 +282,7 @@ func TestOperatorWritesObservedStatus(t *testing.T) {
 	})
 
 	t.Run("conditions follow the Deployments through unavailable, degraded, ready and back", func(t *testing.T) {
-		r.instance(t, "follow", "1.0.0")
+		r.instance(t, "follow", "1.0.0", "device-management", "event-management")
 		a := r.deployment(t, "dci-follow", "follow", "device-management", "reg/device-management:1.0.0", 2)
 		b := r.deployment(t, "dci-follow", "follow", "event-management", "reg/event-management:1.0.0", 1)
 
@@ -312,7 +324,7 @@ func TestOperatorWritesObservedStatus(t *testing.T) {
 	})
 
 	t.Run("a half-finished rollout is not complete even though every pod is available", func(t *testing.T) {
-		r.instance(t, "rollout", "1.0.1")
+		r.instance(t, "rollout", "1.0.1", "device-state")
 		d := r.deployment(t, "dci-rollout", "rollout", "device-state", "reg/device-state:1.0.0", 2)
 		r.settle(t, d, 2)
 		// Requested 1.0.1 but running 1.0.0: converged, wrong version.
@@ -354,9 +366,11 @@ func TestOperatorWritesObservedStatus(t *testing.T) {
 		if err := r.c.Delete(context.Background(), old, client.GracePeriodSeconds(0)); err != nil {
 			t.Fatal(err)
 		}
+		r.runningPod(t, d, "next-second", "reg/device-state:1.0.1")
 		r.settle(t, d, 2)
 		r.await(t, "rollout", "Ready on the requested version", func(i *dcv1beta1.Instance) bool {
-			return is(i, dcv1beta1.ConditionReady, T, dcv1beta1.ReasonReady) && i.Status.Version.Running == "1.0.1"
+			return is(i, dcv1beta1.ConditionReady, T, dcv1beta1.ReasonReady) && i.Status.Version.Running == "1.0.1" &&
+				i.Status.LastUpgrade != nil && i.Status.LastUpgrade.Result == "Succeeded"
 		})
 	})
 
@@ -376,7 +390,7 @@ func TestOperatorWritesObservedStatus(t *testing.T) {
 	})
 
 	t.Run("observedGeneration tracks the spec", func(t *testing.T) {
-		r.instance(t, "gen", "1.0.0")
+		r.instance(t, "gen", "1.0.0", "device-state")
 		d := r.deployment(t, "dci-gen", "gen", "device-state", "reg/device-state:1.0.0", 1)
 		r.settle(t, d, 1)
 		r.await(t, "gen", "Ready", func(i *dcv1beta1.Instance) bool { return is(i, dcv1beta1.ConditionReady, T, dcv1beta1.ReasonReady) })
@@ -407,7 +421,7 @@ func TestOperatorWritesObservedStatus(t *testing.T) {
 	})
 
 	t.Run("dcctl's annotations never change a condition", func(t *testing.T) {
-		r.instance(t, "annot", "1.0.0")
+		r.instance(t, "annot", "1.0.0", "device-state")
 		d := r.deployment(t, "dci-annot", "annot", "device-state", "reg/device-state:1.0.0", 1)
 		r.settle(t, d, 1)
 		first := r.await(t, "annot", "Ready", func(i *dcv1beta1.Instance) bool { return is(i, dcv1beta1.ConditionReady, T, dcv1beta1.ReasonReady) })
@@ -438,7 +452,7 @@ func TestOperatorWritesObservedStatus(t *testing.T) {
 	})
 
 	t.Run("the broker certificate's condition follows the clock with no event to announce it", func(t *testing.T) {
-		inst := r.instance(t, "cert", "1.0.0")
+		inst := r.instance(t, "cert", "1.0.0", "device-state")
 		d := r.deployment(t, "dci-cert", "cert", "device-state", "reg/device-state:1.0.0", 1)
 		r.settle(t, d, 1)
 
