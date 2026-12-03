@@ -93,6 +93,22 @@ func countingStopper(n *int) core.LifecycleCallbacks {
 // once. A future change that made the extra stop SUCCEED rather than be refused would slip
 // past the first and be caught by the second.
 func TestTheStopperStopsEachManagerExactlyOnce(t *testing.T) {
+	natsStops, graphqlStops, err := runTheStopper(t, nil)
+
+	require.NoError(t, err,
+		"beforeMicroserviceStopped did not run to the end. A lifecycle refusal here means it "+
+			"stopped something that core/service had already stopped — which in production fails "+
+			"Stop, skips Terminate entirely, and exits the process 1 on an orderly SIGTERM")
+	require.Equal(t, 1, natsStops, "the broker manager was stopped a number of times that is not once")
+	require.Equal(t, 1, graphqlStops, "the GraphQL manager was stopped a number of times that is not once")
+}
+
+// runTheStopper builds the fixture the comment at the top of this file describes and runs the
+// real beforeMicroserviceStopped over it. whileGraphQLDrains, when given, runs as the GraphQL
+// manager begins to stop: it stands for a request still in flight while the server drains,
+// the last thing in the service that can commit anything.
+func runTheStopper(t *testing.T, whileGraphQLDrains func()) (natsStops, graphqlStops int, err error) {
+	t.Helper()
 	host, port := startEmbeddedNats(t)
 
 	prevMs, prevGql, prevNats, prevSvc := Microservice, GraphQLManager, NatsManager, Svc
@@ -130,8 +146,6 @@ func TestTheStopperStopsEachManagerExactlyOnce(t *testing.T) {
 		Port:     port,
 	}
 
-	var natsStops, graphqlStops int
-
 	NatsManager = messaging.NewNatsManager(Microservice, countingStopper(&natsStops),
 		func(*messaging.NatsManager) error { return nil })
 	require.NoError(t, NatsManager.Initialize(context.Background()))
@@ -141,7 +155,14 @@ func TestTheStopperStopsEachManagerExactlyOnce(t *testing.T) {
 	// which a unit test has no business taking, and a stop from Initialized is legal
 	// precisely so a half-started service still tears itself down.
 	parsed := gqlcore.MustParseSchema(graphql.SchemaContent, &graphql.SchemaResolver{})
-	GraphQLManager = gqlcore.NewGraphQLManager(Microservice, countingStopper(&graphqlStops),
+	graphqlCallbacks := countingStopper(&graphqlStops)
+	if whileGraphQLDrains != nil {
+		graphqlCallbacks.Stopper.Preprocess = func(context.Context) error {
+			whileGraphQLDrains()
+			return nil
+		}
+	}
+	GraphQLManager = gqlcore.NewGraphQLManager(Microservice, graphqlCallbacks,
 		parsed, map[gqlcore.ContextKey]interface{}{}, Microservice.Readiness)
 	require.NoError(t, GraphQLManager.Initialize(context.Background()))
 
@@ -230,15 +251,10 @@ func TestTheStopperStopsEachManagerExactlyOnce(t *testing.T) {
 		}
 	})
 
-	err := beforeMicroserviceStopped(context.Background())
-
-	require.NoError(t, err,
-		"beforeMicroserviceStopped did not run to the end. A lifecycle refusal here means it "+
-			"stopped something that core/service had already stopped — which in production fails "+
-			"Stop, skips Terminate entirely, and exits the process 1 on an orderly SIGTERM")
-	require.Equal(t, 1, natsStops, "the broker manager was stopped a number of times that is not once")
-	require.Equal(t, 1, graphqlStops, "the GraphQL manager was stopped a number of times that is not once")
+	err = beforeMicroserviceStopped(context.Background())
+	// The stopper stops the control-claims sweep; a sweep still running after shutdown keeps counting.
 	stoppedAt := sweepPasses.Load()
 	time.Sleep(60 * time.Millisecond)
 	require.Equal(t, stoppedAt, sweepPasses.Load(), "the control-claims sweep kept running after shutdown")
+	return natsStops, graphqlStops, err
 }
