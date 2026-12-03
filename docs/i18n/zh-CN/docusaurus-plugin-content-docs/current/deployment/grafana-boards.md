@@ -236,6 +236,7 @@ Messaging 的 *Messages waiting to be redelivered* 始终是代理自己的计�
 | Tenant deletion | 与 Persistence 相同的删除视图，从平台侧查看。 |
 | Limits and safety gates | 被关闭的安全闸、按平台默认值计量的租户、已用的共享额度、被舍弃的出站动作，以及设备流量和出站调用触及的上限。 |
 | AI inference | 按结果划分的推理调用和使用的模型令牌。 |
+| Database pools | 使用中的连接与各连接池上限的对比、连接池饱和度、调用方等待连接的频率和时长，以及因达到最大生存期而关闭的连接，按服务和连接池划分。 |
 
 支撑它的告警：[`InstanceContainerRestarted`](./observability.md#container-restarts)、`Sso*` 和凭据存储告警、`TenantPurge*`、[`SafetyGateDisabled`](./observability.md#safety-gates) 和 [`TenantsMeteredAtPlatformDefault`](./observability.md#tenant-ceilings)、`RateLimiterOverflowInUse`、`RateMeteringClockFallback`、`ReactShedLettersOverBudget` 和 `ConnectorDispatchRateLimited`。
 
