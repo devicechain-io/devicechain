@@ -19,6 +19,9 @@ fail() { printf 'FAIL: %s\n' "$*" >&2; exit 1; }
 stage_begin() { say "STAGE $*"; }
 green() { printf '    PASS %s\n' "$*"; }
 need() { command -v "$1" >/dev/null || fail "$1 is required"; }
+# jq for Windows ends every output line with CRLF unless told otherwise, and a CR in a pod
+# name, a replica count or a key breaks whatever reads it.
+case "$(uname -s)" in MINGW*|MSYS*|CYGWIN*) jq() { command jq -b "$@"; } ;; esac
 winpath() { if command -v cygpath >/dev/null; then cygpath -m "$1"; else printf '%s' "$1"; fi; }
 pod_list() { jq -L "$(winpath "$support")" -c 'include "metrics"; pods' "$1"; }
 
@@ -627,7 +630,16 @@ restart_callers() {
   local excluded="${1:-}" names name
   local -a targets=()
   names="$(jq -er --arg excluded "$excluded" 'map(.caller) | unique | .[] | select(. != $excluded)' "$sites")"
-  while IFS= read -r name; do targets+=("deploy/$name"); done <<<"$names"
+  while IFS= read -r name; do
+    [[ "$name" == user-management ]] || targets+=("deploy/$name")
+  done <<<"$names"
+  # user-management first, and Ready, before any caller restarts: a caller that mints at
+  # startup while the only user-management pod is being replaced records a mint error, which
+  # the judge rightly calls a FAIL. The rig is judging ceilings, not that race.
+  if grep -Fxq user-management <<<"$names"; then
+    ns rollout restart deploy/user-management
+    ns rollout status deploy/user-management --timeout=300s
+  fi
   ns rollout restart "${targets[@]}"
   for name in "${targets[@]}"; do ns rollout status "$name" --timeout=300s; done
 }
@@ -804,17 +816,20 @@ spec:
           args: [--server, "lwm2m-ingest.$namespace.svc:5684", --identity, tokceil-lwm2m,
                  --psk-b64, "\$(PSK)", --scenario, lifecycle]
 EOF
-  if wait_job "$job" 320 && ns logs "job/$job" | grep -q '"registered"'; then
+  local done=0
+  wait_job "$job" 290 || done=1
+  ns logs "job/$job" 2>&1 | scrub >"$out/$job.log" || true
+  if (( done == 0 )) && grep -q '"registered"' "$out/$job.log"; then
     wf lwm2m-register ok
   else
-    wf lwm2m-register fail "see job $job"
+    wf lwm2m-register fail "see $out/$job.log"
   fi
-  ns logs "job/$job" 2>&1 | scrub >"$out/$job.log" || true
 }
 
 lwm2m_psk_secret() {
   local f="$state/lwm2m-psk"
-  jq -er '.[0].psk' "$state/lwm2m-identities.json" | tr -d '\n' >"$f"
+  # jq on Windows ends its output with CRLF; a CR in the key is not base64.
+  jq -er '.[0].psk' "$state/lwm2m-identities.json" | tr -d '\r\n' >"$f"
   ns create secret generic tokceil-lwm2m-psk --from-file=psk="$(winpath "$f")" --dry-run=client -o yaml |
     ns apply -f - >/dev/null
   rm -f "$f"
