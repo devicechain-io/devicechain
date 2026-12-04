@@ -64,7 +64,7 @@ func TestCatalogBootCleanupAfterStartupFailure(t *testing.T) {
 	}
 }
 
-func catalogBoot(t *testing.T, failStage string, legacyLock bool, afterStart func(*testing.T)) {
+func catalogBoot(t *testing.T, failStage string, legacyLock bool, afterStart func(*testing.T, *permtest.Broker)) {
 	t.Helper()
 	injected := errors.New("injected catalog startup failure: " + failStage)
 	instance := fmt.Sprintf("catalogboot%d", time.Now().UnixNano())
@@ -330,7 +330,7 @@ func catalogBoot(t *testing.T, failStage string, legacyLock bool, afterStart fun
 		})
 		require.NoError(t, err)
 		t.Cleanup(func() { _ = sub.Unsubscribe() })
-		afterStart(t)
+		afterStart(t, broker)
 	}
 
 	require.NotNil(t, CalloutResponder, "the callout responder (and its credential-attempt bucket) was not started")

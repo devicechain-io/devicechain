@@ -141,7 +141,11 @@ spec:
   external-broker MQTT source, is fenced by a per-source lease (one pod reads each such
   source, the others stand by) and needs no rollout strategy.
   */}}
-  {{- $replayArea := and ($root.Values.instance.config.infrastructure.messaging | default dict).failedEventReplay (has $area (list "event-management" "device-management")) }}
+  {{- $replayEnabled := ($root.Values.instance.config.infrastructure.messaging | default dict).failedEventReplay }}
+  {{- if $root.Values.instance.existingSecret }}
+  {{- $replayEnabled = $root.Values.failedEventReplayEnabled }}
+  {{- end }}
+  {{- $replayArea := and $replayEnabled (has $area (list "event-management" "device-management")) }}
   {{- $strategy := get $areaCfg "strategy" | default "RollingUpdate" }}
   {{- if $replayArea }}
   {{- /* Drain the previous writer and lifecycle replicas before the first coverage cutoff. */}}

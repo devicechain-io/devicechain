@@ -21,13 +21,24 @@ import (
 
 const permInstance = "inst1"
 
-func TestOrdinaryAreaLoginsCannotInvokeReplayOrReadItsArchive(t *testing.T) {
+func TestOrdinaryAreaLoginsCannotInvokeReplay(t *testing.T) {
 	for area, p := range allAreaPermissions(t) {
 		require.False(t, p.publishes(messaging.ReplayResolveSubject(permInstance)), area)
 	}
+}
+
+func TestV111FailedEventsRecorderCanStillFetchWithReplayOff(t *testing.T) {
 	p, err := AreaPermissions(permInstance, "event-management")
 	require.NoError(t, err)
-	require.False(t, p.publishes("$JS.API.STREAM.MSG.GET."+messaging.StreamName(permInstance, streams.FailedEvents)))
+	get := "$JS.API.STREAM.MSG.GET." + messaging.StreamName(permInstance, streams.FailedEvents)
+	require.True(t, p.publishes(get))
+	users, err := ServiceUsersWithSharedLogin(permInstance, []string{"event-management"})
+	require.NoError(t, err)
+	shared := users[AppAccount][ServiceUser].Publish
+	require.Empty(t, shared.Allow, "the transitional login only has a deny list")
+	for _, deny := range shared.Deny {
+		require.False(t, subjectMatches(deny, get), deny)
+	}
 }
 
 func TestInboundAdaptersHaveReadOnlyPlacementGrants(t *testing.T) {

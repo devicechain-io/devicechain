@@ -179,6 +179,12 @@ func AreaPermissions(instanceId, area string) (Permissions, error) {
 	}
 	controlGrant(g, instanceId, area)
 	exceptionGrant(g, instanceId, area)
+	if messaging.RequestsIngestReadingAdmission(area) {
+		g.publish(messaging.IngestReadingAdmissionSubject(instanceId))
+	}
+	if area == "event-management" {
+		g.subscribe(messaging.IngestReadingAdmissionSubject(instanceId))
+	}
 
 	// Every area may answer a request it received (a census, a purge, a kick, an authorization):
 	// the reply goes to the requester's own inbox through allow_responses, not through a grant on
@@ -244,10 +250,10 @@ func streamGrant(g *grant, instance, area string, st streams.Stream) {
 				// The max-delivery recorder fetches the original of a message whose deliveries
 				// ran out, from the stream the area reads, and removes it from a work-queue stream
 				// once its letter is written.
-				// The failed-events sink counts give-ups without reading payloads.
-				if st.Suffix != streams.FailedEvents {
-					g.api("STREAM.MSG.GET."+name, "DIRECT.GET."+name, "DIRECT.GET."+name+".>")
-				}
+				// Keep failed-events reads during the v1.12 rolling upgrade. Contract
+				// the grant in a later release once all supported predecessors count
+				// failed-events give-ups without fetching the original payload.
+				g.api("STREAM.MSG.GET."+name, "DIRECT.GET."+name, "DIRECT.GET."+name+".>")
 				if st.Retention == streams.RetentionWorkQueue {
 					g.api("STREAM.MSG.DELETE." + name)
 				}
@@ -619,11 +625,9 @@ func ServiceUsersWithSharedLogin(instanceId string, areas []string) (map[string]
 	}
 	shared := ServicePermissions()
 	shared.Publish.Deny = append(shared.Publish.Deny, messaging.ReplayResolveSubject(instanceId),
-		messaging.InboxPrefix(config.NatsReplayRequester)+".>", messaging.InboxPrefix(config.NatsReplayResolver)+".>",
-		"$JS.API.STREAM.MSG.GET."+messaging.StreamName(instanceId, streams.FailedEvents),
-		"$JS.API.DIRECT.GET."+messaging.StreamName(instanceId, streams.FailedEvents),
-		"$JS.API.DIRECT.GET."+messaging.StreamName(instanceId, streams.FailedEvents)+".>")
-	shared.Subscribe = &Rules{Deny: []string{messaging.InboxPrefix(config.NatsReplayRequester) + ".>", messaging.ReplayResolveSubject(instanceId)}}
+		messaging.IngestReadingAdmissionSubject(instanceId),
+		messaging.InboxPrefix(config.NatsReplayRequester)+".>", messaging.InboxPrefix(config.NatsReplayResolver)+".>")
+	shared.Subscribe = &Rules{Deny: []string{messaging.InboxPrefix(config.NatsReplayRequester) + ".>", messaging.ReplayResolveSubject(instanceId), messaging.IngestReadingAdmissionSubject(instanceId)}}
 	users[AppAccount][ServiceUser] = shared
 	return users, nil
 }

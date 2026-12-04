@@ -599,6 +599,9 @@ func buildPresenceLayer(leaderCtx context.Context, bindings map[string]config.Ps
 	// label-free. Wired into both the /rd handlers and the Notify manager so one limiter meters the
 	// whole device-facing surface.
 	limiter := buildIngestLimiter(client, infra, Configuration.IngestRateLimit, limiterUnresolved)
+	if infra.Messaging.FailedEventReplay {
+		limiter.SetSharedReadingAdmission(NatsManager.AdmitIngestReadings)
+	}
 	obsManager := observe.NewManager(ingester, limiter, obsMetrics, observe.Options{})
 
 	// The downlink command conn table (ADR-075 L4a): the /rd handler records each device's live

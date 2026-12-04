@@ -114,14 +114,18 @@ func testLiveReplayKeysPreserveUncoveredDeliveries(t *testing.T, useAltID bool) 
 	event.DeviceIncarnation, event.RecoverySource = 8, "inbound-events:1:4:0"
 	_, err = worker.PersistEvent(ctx, event)
 	require.NoError(t, err)
-	require.EqualValues(t, 2, tenantEvents(t, db, "acme"), "a certified successor uses its own key")
+	if useAltID {
+		require.EqualValues(t, 1, tenantEvents(t, db, "acme"), "alternate IDs share the live device key")
+	} else {
+		require.EqualValues(t, 2, tenantEvents(t, db, "acme"), "a certified successor uses its own content-derived key")
+	}
 }
 
 func TestReplayEventIdentityIncludesDeviceIncarnation(t *testing.T) {
 	worker, db, _ := newFencedPersistenceWorker(t)
 	require.NoError(t, db.AutoMigrate(&model.ReplayReceipt{}))
 	ctx := core.WithTenant(context.Background(), "acme")
-	event := batchEvent(1, true, batchT0)
+	event := batchEvent(1, false, batchT0)
 	direct := resolvedevent.PrincipalKind_DEVICE_DIRECT
 	event.DeviceIncarnation, event.SenderPrincipalKind, event.RecoverySource = 4, &direct, "inbound-events:1:2:0"
 	predecessor, err := worker.baseEvent(ctx, event)
@@ -349,7 +353,7 @@ func TestReplayOutcomeKeepsCommittedEventIdentity(t *testing.T) {
 	engine := FailedReplay{
 		API: api, Instance: "inst", Ceiling: core.StaticCeiling(10, 10),
 		DeviceLock: func(ctx context.Context, key string, run func(context.Context) error) error {
-			require.Equal(t, messaging.ReplayDeviceLock(event.SourceDeviceToken), key)
+			require.Equal(t, messaging.ReplayDeviceLock("acme", event.SourceDeviceToken), key)
 			return run(ctx)
 		},
 		Read: func(context.Context, uint64) (messaging.StoredMessage, error) {
@@ -424,7 +428,11 @@ func TestReplayAdmissionLimitsEmptyJobsAndPreviews(t *testing.T) {
 			require.Less(t, refused, 20, "at least one request used the available budget")
 			var jobs int64
 			require.NoError(t, api.RDB.DB(ctx).Model(&model.ReplayJob{}).Count(&jobs).Error)
-			require.Zero(t, jobs, "empty requests never create replay jobs")
+			if tc.dryRun {
+				require.Zero(t, jobs, "previews never create replay jobs")
+			} else {
+				require.EqualValues(t, 20-refused, jobs, "every admitted request has an idempotency record")
+			}
 			var budgets int64
 			require.NoError(t, api.RDB.DB(ctx).Model(&model.ReplayBudget{}).Count(&budgets).Error)
 			if tc.dryRun {

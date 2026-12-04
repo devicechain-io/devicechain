@@ -495,8 +495,12 @@ func (api *Api) DeleteDevice(ctx context.Context, token string) (bool, error) {
 	if lock == nil {
 		return api.deleteDevice(ctx, token)
 	}
+	tenant, ok := core.TenantFromContext(ctx)
+	if !ok {
+		return false, core.ErrNoTenant
+	}
 	var deleted bool
-	err := (*lock)(ctx, messaging.ReplayDeviceLock(token), func(locked context.Context) error {
+	err := (*lock)(ctx, messaging.ReplayDeviceLock(tenant, token), func(locked context.Context) error {
 		var err error
 		deleted, err = api.deleteDevice(locked, token)
 		return err

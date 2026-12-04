@@ -879,8 +879,12 @@ func (api *Api) UpdateDeviceWithBreakGlass(ctx context.Context, token string, re
 	if lock == nil || !request.Enabled.Set {
 		return api.updateDevice(ctx, token, request, breakGlassReason)
 	}
+	tenant, ok := core.TenantFromContext(ctx)
+	if !ok {
+		return nil, core.ErrNoTenant
+	}
 	var device *Device
-	err := (*lock)(ctx, messaging.ReplayDeviceLock(token), func(locked context.Context) error {
+	err := (*lock)(ctx, messaging.ReplayDeviceLock(tenant, token), func(locked context.Context) error {
 		var err error
 		device, err = api.updateDevice(locked, token, request, breakGlassReason)
 		return err

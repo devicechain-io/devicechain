@@ -241,17 +241,20 @@ func (api *Api) SubmitReplay(ctx context.Context, job ReplayJob, items []ReplayI
 			job.ID = prior.ID
 			return nil
 		}
-		var pending int64
-		if err := tx.Model(&ReplayItem{}).Where("status = ?", ReplayPending).Count(&pending).Error; err != nil {
-			return err
-		}
+		var newPending int64
 		for _, item := range items {
 			if item.Status == ReplayPending {
-				pending++
+				newPending++
 			}
 		}
-		if pending > MaxReplayItems {
-			return ErrReplayQueueFull
+		if newPending != 0 {
+			var pending int64
+			if err := tx.Model(&ReplayItem{}).Where("status = ?", ReplayPending).Count(&pending).Error; err != nil {
+				return err
+			}
+			if pending+newPending > MaxReplayItems {
+				return ErrReplayQueueFull
+			}
 		}
 		job.ID = rand.Text()
 		if err := tx.Create(&job).Error; err != nil {
@@ -359,9 +362,13 @@ func ReplayWorkerContext(ctx context.Context, jobID string) context.Context {
 	return rdb.WithAuditActor(ctx, "failed-event-replay:"+jobID)
 }
 
-func DebitReplayReadings(ctx context.Context, tx *gorm.DB, rate, burst, readings float64) (bool, error) {
+// DebitIngestReadings accounts for new live and replay readings in the same tenant row.
+func DebitIngestReadings(ctx context.Context, tx *gorm.DB, rate float64, burst, readings int) (bool, error) {
+	if rate <= 0 || burst <= 0 || readings > burst {
+		return false, nil
+	}
 	budget, now, err := lockReplayBudget(ctx, tx)
-	if err != nil || !budget.Reading.Debit(now, rate, burst, readings) {
+	if err != nil || !budget.Reading.Debit(now, rate, float64(burst), float64(readings)) {
 		return false, err
 	}
 	err = tx.WithContext(ctx).Model(&ReplayBudget{}).Where("tenant_id = ?", budget.TenantId).Updates(map[string]any{
@@ -397,10 +404,7 @@ func (api *Api) ReplayEventExists(ctx context.Context, tx *gorm.DB, parent *Even
 	if res.Error != nil || res.RowsAffected != 0 || altID == nil {
 		return res.RowsAffected != 0, res.Error
 	}
-	matches, err := api.EventsExistByAltId(ctx, tx, []AltIdKey{{
-		DeviceToken: parent.DeviceToken, DeviceIncarnation: parent.DeviceIncarnation, AltId: *altID, OccurredTime: parent.OccurredTime,
-	}})
-	return err == nil && matches[0], err
+	return api.EventExistsByAltId(ctx, tx, parent.DeviceToken, *altID, parent.OccurredTime)
 }
 
 // The activation watermark occupies an instance-scoped row outside the broker

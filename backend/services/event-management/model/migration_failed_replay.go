@@ -4,10 +4,6 @@
 package model
 
 import (
-	"context"
-	"errors"
-
-	"github.com/devicechain-io/dc-microservice/rdb"
 	gormigrate "github.com/go-gormigrate/gormigrate/v2"
 	"gorm.io/gorm"
 )
@@ -90,37 +86,6 @@ func NewFailedReplaySchema() *gormigrate.Migration {
 			return tx.Exec(`ALTER TABLE "event-management".failed_event_records DROP COLUMN IF EXISTS archive_time_nanos`).Error
 		},
 	}
-}
-
-var replayAltIDKey = deviceAltIdKeySnapshot{
-	table:    "events",
-	name:     "idx_events_incarnation_alt_id",
-	columns:  "tenant_id, device_token, device_incarnation, alt_id, occurred_time",
-	where:    "alt_id IS NOT NULL",
-	replaces: "idx_events_tenant_device_alt_id",
-}
-
-const replayAltIDManualAdvice = `Before enabling replay again, build the index on the event-store primary in a maintenance window. ` +
-	`Run DROP INDEX IF EXISTS "event-management".idx_events_incarnation_alt_id; ` +
-	`CREATE UNIQUE INDEX idx_events_incarnation_alt_id ON "event-management".events ` +
-	`(tenant_id, device_token, device_incarnation, alt_id, occurred_time) WHERE alt_id IS NOT NULL. ` +
-	`Preview startup validates the replacement and removes the old index`
-
-// PrepareReplayAltIDKey runs only during Preview enablement. TimescaleDB does
-// not support concurrent unique index creation on a hypertable. Use the same
-// bounded build and catalog checks as the earlier alternate-ID migration.
-func PrepareReplayAltIDKey(ctx context.Context, manager *rdb.RdbManager) error {
-	key := rdb.AdvisoryLockKey("event-management/replay-alt-id-key")
-	acquired, err := manager.TryAdvisoryLockSession(ctx, key, func(db *gorm.DB) error {
-		return replaceAltIdKey(db, timeLeadingKeysDefaultTiming, replayAltIDKey, replayAltIDManualAdvice)
-	})
-	if err != nil {
-		return err
-	}
-	if !acquired {
-		return errors.New("another replica is preparing the failed-event replay index")
-	}
-	return nil
 }
 
 var _ = MigrationChain.Register(NewFailedReplaySchema())

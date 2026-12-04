@@ -251,8 +251,9 @@ func (ep *EventPersistenceWorker) groupBatch(batch []pendingEvent, skipped map[i
 		}
 		if p.event.AltId != nil {
 			m.alt = &model.AltIdKey{
-				DeviceToken: pevent.DeviceToken, DeviceIncarnation: pevent.DeviceIncarnation,
-				AltId: *p.event.AltId, OccurredTime: pevent.OccurredTime,
+				DeviceToken:  pevent.DeviceToken,
+				AltId:        *p.event.AltId,
+				OccurredTime: pevent.OccurredTime,
 			}
 		}
 		g, ok := byTenant[p.tenant]

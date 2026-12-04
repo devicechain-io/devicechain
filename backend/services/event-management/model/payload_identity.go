@@ -176,5 +176,5 @@ func DeriveEventIdForPayload(tenantId string, event *Event, payload any) ([]byte
 	if err != nil {
 		return nil, err
 	}
-	return eventIDWithIncarnation(legacy, event.DeviceIncarnation), nil
+	return eventIDWithIncarnation(legacy, event), nil
 }

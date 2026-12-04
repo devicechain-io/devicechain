@@ -490,18 +490,7 @@ func (ep *EventPersistenceWorker) writeEventWithParent(ctx context.Context, tx *
 		// redelivery) the content-derived event id and the ON CONFLICT arbiters are
 		// what keep a replay from writing twice.
 		if event.AltId != nil && !parentReserved {
-			var exists bool
-			var err error
-			if pevent.DeviceIncarnation == 0 {
-				exists, err = ep.Api.EventExistsByAltId(ctx, tx, pevent.DeviceToken, *event.AltId, pevent.OccurredTime)
-			} else {
-				var matches []bool
-				matches, err = ep.Api.EventsExistByAltId(ctx, tx, []model.AltIdKey{{
-					DeviceToken: pevent.DeviceToken, DeviceIncarnation: pevent.DeviceIncarnation,
-					AltId: *event.AltId, OccurredTime: pevent.OccurredTime,
-				}})
-				exists = err == nil && matches[0]
-			}
+			exists, err := ep.Api.EventExistsByAltId(ctx, tx, pevent.DeviceToken, *event.AltId, pevent.OccurredTime)
 			if err != nil {
 				return err
 			}

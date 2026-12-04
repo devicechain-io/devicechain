@@ -146,7 +146,7 @@ func TestSharedReplayReadingBudgetHonorsTierOverride(t *testing.T) {
 		var allowed bool
 		require.NoError(t, api.PersistInTx(ctx, func(tx *gorm.DB) error {
 			var err error
-			allowed, err = DebitReplayReadings(ctx, tx, 0.001, 3, 3)
+			allowed, err = DebitIngestReadings(ctx, tx, 0.001, 3, 3)
 			return err
 		}))
 		return allowed

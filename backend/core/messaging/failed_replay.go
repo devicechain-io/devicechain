@@ -33,9 +33,10 @@ const (
 
 func ReplayResolveSubject(instance string) string { return instance + ".internal.event-replay.resolve" }
 
-// ReplayDeviceLock names the same lifecycle lock for tenant and system callers.
-// The lock serializes token reuse without granting access to another tenant's device.
-func ReplayDeviceLock(token string) string { return "replay-device:" + token }
+// ReplayDeviceLock serializes replay and lifecycle changes for one tenant's device.
+func ReplayDeviceLock(tenant, token string) string {
+	return fmt.Sprintf("replay-device:%d:%s%s", len(tenant), tenant, token)
+}
 
 const ReplayDeviceFenceMinTTL = 30 * time.Second
 

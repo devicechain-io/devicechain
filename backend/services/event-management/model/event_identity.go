@@ -67,16 +67,17 @@ const EventIdSize = sha256.Size
 func DeriveEventId(tenantId string, event *Event, canonicalPayload []byte) []byte {
 	// The base hash remains shared with live detection. The event store
 	// extends it only when the resolved source proves a concrete incarnation.
-	return eventIDWithIncarnation(eventid.Hash(tenantId, eventidEvent(event), canonicalPayload), event.DeviceIncarnation)
+	return eventIDWithIncarnation(eventid.Hash(tenantId, eventidEvent(event), canonicalPayload), event)
 }
 
-func eventIDWithIncarnation(legacy []byte, incarnation uint64) []byte {
-	if incarnation == 0 {
+func eventIDWithIncarnation(legacy []byte, event *Event) []byte {
+	// Alternate IDs already have a tenant/device key shared by all authentication paths.
+	if event.DeviceIncarnation == 0 || event.AltId.Valid {
 		return legacy
 	}
 	var key [EventIdSize + 8]byte
 	copy(key[:], legacy)
-	binary.BigEndian.PutUint64(key[EventIdSize:], incarnation)
+	binary.BigEndian.PutUint64(key[EventIdSize:], event.DeviceIncarnation)
 	digest := sha256.Sum256(key[:])
 	return digest[:]
 }

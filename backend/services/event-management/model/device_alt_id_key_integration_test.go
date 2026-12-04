@@ -72,31 +72,27 @@ func TestIntegrationDeviceAltIdKeyReplacesTheTenantWideKey(t *testing.T) {
 	assert.Equal(t, oid, deviceIndexOID(t, sys, "idx_events_tenant_device_alt_id"), "a re-run rebuilds nothing")
 }
 
-func TestIntegrationReplayAltIdKeyKeepsLegacyAndSeparatesIncarnations(t *testing.T) {
+func TestIntegrationReplayKeepsLiveAltIdKey(t *testing.T) {
 	inst := freshInstance(t, "itreplayaltid")
 	mgr := newPostgresManagerWith(t, inst, migrationsThrough(t, NewFailedReplaySchema().ID))
 	sys := systemDB(mgr)
 	at := time.Date(2026, 9, 1, 10, 0, 0, 0, time.UTC)
 	require.NoError(t, insertAltEvent(sys, "acme", "dev-a", "m1", 1, at))
+	firstOID := deviceIndexOID(t, sys, deviceAltIdKey.name)
 	require.NoError(t, NewReplayGuardsSchema().Migrate(sys))
 	require.NoError(t, NewReplayGuardsSchema().Migrate(sys))
-	require.Error(t, insertAltEvent(sys, "acme", "dev-a", "m1", 2, at))
-	require.NoError(t, PrepareReplayAltIDKey(context.Background(), mgr))
-	firstOID := deviceIndexOID(t, sys, replayAltIDKey.name)
-	require.NoError(t, PrepareReplayAltIDKey(context.Background(), mgr))
-	require.Equal(t, firstOID, deviceIndexOID(t, sys, replayAltIDKey.name))
+	require.Equal(t, firstOID, deviceIndexOID(t, sys, deviceAltIdKey.name))
 
 	insertIncarnation := func(id byte, incarnation int64) error {
 		return sys.Exec(`INSERT INTO "event-management".events
 			(tenant_id, event_id, device_token, device_incarnation, event_type, occurred_time, source, alt_id, processed_time)
 			VALUES ('acme', ?, 'dev-a', ?, 1, ?, 'it', 'm1', ?)`, []byte{id}, incarnation, at, at).Error
 	}
-	require.NoError(t, insertIncarnation(2, 7))
-	require.NoError(t, insertIncarnation(3, 8))
-	require.Error(t, insertIncarnation(4, 8))
+	require.Error(t, insertIncarnation(2, 7))
+	require.Error(t, insertIncarnation(3, 8))
 	var incarnations []int64
 	require.NoError(t, sys.Raw(`SELECT device_incarnation FROM "event-management".events ORDER BY device_incarnation`).Scan(&incarnations).Error)
-	require.Equal(t, []int64{0, 7, 8}, incarnations)
+	require.Equal(t, []int64{0}, incarnations)
 }
 
 // A gate refusal changes nothing and takes no lock: with a writer holding the table (which a

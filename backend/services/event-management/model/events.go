@@ -15,8 +15,9 @@ import (
 
 // Event with token references resolved. DeviceToken names the originating device
 // by its per-tenant token (ADR-044). DeviceIncarnation distinguishes successive
-// holders of that token for sources covered by replay tracking. Zero preserves
-// the legacy event identity. The device's tracked-relationship targets are
+// holders of that token for sources covered by replay tracking. Alternate IDs
+// use the existing per-tenant device token key across authentication paths.
+// The device's tracked-relationship targets are
 // recorded as a *set* of anchors in the sibling EventAnchor table (ADR-013 addendum
 // 2026-07-01) rather than a single denormalized pair, so an event assigned to
 // several targets is queryable by each; an unassigned device's event simply has no

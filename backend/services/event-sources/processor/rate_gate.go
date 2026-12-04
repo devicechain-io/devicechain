@@ -380,6 +380,26 @@ func NewReadingGate(live, backlog, untrusted, integration *core.TenantRateLimite
 	}
 }
 
+// WithSharedReadingAdmission also charges fresh readings to the budget used by replay.
+func WithSharedReadingAdmission(next ReadingGate, admit func(string, int) bool,
+	onShed func(string, string, int)) ReadingGate {
+	return func(source, tenant string, sentAt time.Time, redelivery bool, origin Origin, readings int) bool {
+		if !next(source, tenant, sentAt, redelivery, origin, readings) {
+			return false
+		}
+		if redelivery || readings <= 0 || (origin == OriginAuthenticated && !sentAt.IsZero()) {
+			return true
+		}
+		if admit(tenant, readings) {
+			return true
+		}
+		if onShed != nil {
+			onShed(source, tenant, readings)
+		}
+		return false
+	}
+}
+
 // readingsOf is what a decoded payload is charged: model.ReadingCount, and never less than
 // one, since even an event with no readings is an event the pipeline stores and evaluates.
 //

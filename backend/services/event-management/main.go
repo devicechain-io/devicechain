@@ -191,6 +191,9 @@ func createNatsComponents(nmgr *messaging.NatsManager) error {
 	stopStreamSharding = stop
 	var lifecycleLock *messaging.DistributedLock
 	if failedReplay != nil {
+		if err := nmgr.ServeIngestReadingAdmission(context.Background(), failedReplay.AdmitLiveReadings); err != nil {
+			return err
+		}
 		lifecycleLock, err = nmgr.NewReplayDeviceFence()
 		if err != nil && !errors.Is(err, messaging.ErrReplayDeviceFenceTTL) {
 			return err
@@ -203,9 +206,6 @@ func createNatsComponents(nmgr *messaging.NatsManager) error {
 	if lifecycleLock != nil {
 		failedReplay.WritersDrained = requireReplayWriterDrain
 		if err := failedReplay.WritersDrained(context.Background()); err != nil {
-			return err
-		}
-		if err := model.PrepareReplayAltIDKey(context.Background(), Api.RDB); err != nil {
 			return err
 		}
 	}
@@ -622,9 +622,20 @@ func afterMicroserviceInitialized(ctx context.Context) error {
 				limits := governance.NewServiceLimitResolver(seam.Client, seam.URL, governance.Limits{
 					RatePerSecond: sources.IngestRateLimit.ReadingsPerSecond, Burst: sources.IngestRateLimit.Burst,
 				}, governance.Ingest)
+				priority := governance.NewShedPriorityResolver(seam.Client, seam.URL)
+				floor := func() int { return sources.Contention.ManualFloor }
+				shed := governance.ShedCeiling(limits.Ceiling, floor, priority.Resolve)
+				ceiling := governance.ReadingCeiling(func(tenant string) core.TenantCeiling {
+					if floor() > 0 {
+						if _, known := priority.Resolve(tenant); !known {
+							return core.TenantCeiling{Source: core.CeilingPending}
+						}
+					}
+					return shed(tenant)
+				})
 				failedReplay = &processor.FailedReplay{
 					API: Api, Instance: Microservice.InstanceId, Inactive: directory.GoneOrUnverified,
-					Ceiling: governance.ReadingCeiling(limits.Ceiling),
+					Ceiling: ceiling,
 				}
 			}
 			return wireUsage(ctx)

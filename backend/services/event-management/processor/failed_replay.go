@@ -158,7 +158,6 @@ func (r *FailedReplay) Submit(ctx context.Context, selection ReplaySelection, jo
 		ids = ids[:selection.Limit]
 	}
 	items := make([]model.ReplayItem, 0, len(ids))
-	hasPending := false
 	previewCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	for _, id := range ids {
@@ -175,10 +174,9 @@ func (r *FailedReplay) Submit(ctx context.Context, selection ReplaySelection, jo
 				}
 			}
 		}
-		hasPending = hasPending || item.Status == model.ReplayPending
 		items = append(items, item)
 	}
-	if dryRun || !hasPending {
+	if dryRun {
 		return &job, items, nil
 	}
 	id, err := r.API.SubmitReplay(ctx, job, items)
@@ -532,9 +530,31 @@ func (r *FailedReplay) commitItem(ctx context.Context, tenant string, item model
 	// spans the authoritative reread and the event store's transaction.
 	work, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	return r.DeviceLock(work, messaging.ReplayDeviceLock(event.SourceDeviceToken), func(locked context.Context) error {
+	return r.DeviceLock(work, messaging.ReplayDeviceLock(tenant, event.SourceDeviceToken), func(locked context.Context) error {
 		return r.commitFencedItem(locked, tenant, item, event, record)
 	})
+}
+
+// AdmitLiveReadings charges the same durable per-tenant budget the replay transaction uses.
+func (r *FailedReplay) AdmitLiveReadings(ctx context.Context, tenant string, readings int) (bool, error) {
+	if r.Inactive != nil && r.Inactive(tenant) {
+		return false, nil
+	}
+	ceiling := r.Ceiling(tenant)
+	if ceiling.Source != core.CeilingResolved && ceiling.Source != core.CeilingStatic {
+		return false, nil
+	}
+	ctx = core.WithTenant(ctx, tenant)
+	var allowed bool
+	err := r.API.PersistInTx(ctx, func(tx *gorm.DB) error {
+		if err := rdb.ReadFenceIfEnforced(ctx, tx, tenant); err != nil {
+			return err
+		}
+		var err error
+		allowed, err = model.DebitIngestReadings(ctx, tx, ceiling.RatePerSecond, ceiling.Burst, readings)
+		return err
+	})
+	return allowed && err == nil, err
 }
 
 func (r *FailedReplay) commitFencedItem(ctx context.Context, tenant string, item model.ReplayItem, event *resolvedevent.ResolvedEvent, record *model.FailedEventRecord) error {
@@ -561,7 +581,7 @@ func (r *FailedReplay) commitFencedItem(ctx context.Context, tenant string, item
 			if ceiling.RatePerSecond > 0 && charge > ceiling.Burst {
 				return errReplayOversize
 			}
-			allowed, err := model.DebitReplayReadings(ctx, tx, ceiling.RatePerSecond, float64(ceiling.Burst), float64(charge))
+			allowed, err := model.DebitIngestReadings(ctx, tx, ceiling.RatePerSecond, ceiling.Burst, charge)
 			if err != nil {
 				return err
 			}

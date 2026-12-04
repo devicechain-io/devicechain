@@ -123,6 +123,8 @@ type externalConfigCoordinates struct {
 	// reads the switches from instance.config for the event-processing memory floor, and
 	// under an external Secret that is its defaults, so it is restated as eventEnvelopesEnabled.
 	EnvelopesOn bool
+	// FailedReplayOn drives replay credentials and rollout strategy under an external Secret.
+	FailedReplayOn bool
 }
 
 // readConfigCoordinates takes them from the document itself, through the services'
@@ -164,6 +166,7 @@ func readConfigCoordinates(doc []byte) (externalConfigCoordinates, error) {
 	out.RdbPort = port
 	out.BlobDirectory = loaded.Infrastructure.Blob.Directory
 	out.EnvelopesOn = envelopesOn(loaded.Infrastructure.Messaging.Envelopes)
+	out.FailedReplayOn = loaded.Infrastructure.Messaging.FailedEventReplay
 	return out, nil
 }
 
@@ -263,6 +266,7 @@ func installValuesFor(authoring map[string]interface{}, instance string, doc []b
 	// Restated for the same reason, and unconditionally: false is a statement too (envelopes
 	// turned off again must lower the event-processing floor back).
 	vals["eventEnvelopesEnabled"] = coords.EnvelopesOn
+	vals["failedEventReplayEnabled"] = coords.FailedReplayOn
 	vals["metrics"] = mergedStringKeyMap(authoring["metrics"], map[string]interface{}{
 		"natsBrokerHost": coords.NatsHost,
 	})
