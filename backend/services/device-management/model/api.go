@@ -116,7 +116,10 @@ type Api struct {
 	// skipReviewGuardForOldPodTest is test-only: emulate previous-release writes so triggers can be tested.
 	skipReviewGuardForOldPodTest bool
 
-	RDB *rdb.RdbManager
+	RDB              *rdb.RdbManager
+	TokenQuarantine  TokenQuarantineBroker
+	tokenPruneTenant string
+	tokenPruneToken  string
 
 	// FleetNatsConfig supplies informational broker evidence at START and RESUME.
 	// Nil means fail-closed MQTT is off; it never gates execution or settlement.

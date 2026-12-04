@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/devicechain-io/dc-microservice/auth"
 	"github.com/devicechain-io/dc-microservice/core"
 	dcgraphql "github.com/devicechain-io/dc-microservice/graphql"
 	"github.com/devicechain-io/dc-microservice/rdb"
@@ -93,6 +94,83 @@ func TestX509RenewalPinsReissuedCertificate(t *testing.T) {
 		Where("operation = ? AND actor = ? AND entity_label = ?", "device.provision.renewed", "provisioning-profile:pp-x", result.DeviceToken).
 		Count(&events).Error)
 	require.EqualValues(t, 1, events)
+}
+
+func TestX509RenewalCertificateResetPreservesOtherCredentials(t *testing.T) {
+	f, first := newRenewalFixture(t, false, 0)
+	device := f.deviceByExternal("renewing-device")
+	other, err := f.api.CreateDeviceCredential(f.ctx, &DeviceCredentialCreateRequest{
+		Token: "other-credential", DeviceToken: device.Token, CredentialType: string(CredentialAccessToken),
+		CredentialId: material(1), Enabled: true,
+	})
+	require.NoError(t, err)
+	ctx := operatorWithDeviceAuthority(f.ctx, auth.DeviceWrite)
+	removed, err := f.api.ResetDeviceCertificates(ctx, device.Token)
+	require.NoError(t, err)
+	require.Equal(t, 1, removed)
+
+	next := reissueLeaf(t, f.ca, first, "renewing-device")
+	got, err := f.register509("pp-x", f.registration(next))
+	require.NoError(t, err)
+	require.Equal(t, ProvisionAdopted, got.Outcome)
+	require.Equal(t, device.Token, got.DeviceToken)
+	require.Len(t, f.credentialsOf(device.Token), 2)
+	stillHeld, err := f.api.DeviceCredentialsByToken(f.ctx, []string{other.Token})
+	require.NoError(t, err)
+	require.Len(t, stillHeld, 1)
+	require.Equal(t, other.ID, stillHeld[0].ID)
+}
+
+func TestX509CertificateResetNeverRestoresARetiredPredecessor(t *testing.T) {
+	f, first := newRenewalFixture(t, true, 0)
+	next, found := stageRenewal(t, f, first)
+	require.NoError(t, f.api.CompleteX509Renewal(f.ctx, found, next.Verified, time.Now(), nil, confirmX509TestAdmission))
+	_, err := f.api.SetProvisioningProfileRenewal(f.ctx, "pp-x", X509RenewalPolicyInput{
+		Enabled: dcgraphql.OptionalBoolOf(false),
+	})
+	require.NoError(t, err)
+	ctx := operatorWithDeviceAuthority(f.ctx, auth.DeviceWrite)
+	removed, err := f.api.ResetDeviceCertificates(ctx, found.Device.Token)
+	require.NoError(t, err)
+	require.Positive(t, removed)
+
+	f.refused509(ErrProvisioningRevoked, "pp-x", f.registration(first))
+	newLeaf := f.ca.leaf(t, "renewing-device")
+	got, err := f.register509("pp-x", f.registration(newLeaf))
+	require.NoError(t, err)
+	require.Equal(t, ProvisionAdopted, got.Outcome)
+}
+
+func TestCertificateResetDeletesOnlyPinsStillOwnedByTheDevice(t *testing.T) {
+	f, _ := newRenewalFixture(t, false, 0)
+	source := f.deviceByExternal("renewing-device")
+	target := f.device("target", "target", "dt-a", "")
+	kicker := &recordingKicker{}
+	f.api.SessionKicker = kicker
+	query := f.api.RDB.Database.Callback().Query()
+	const hook = "test:move-pin-after-selection"
+	require.NoError(t, query.After("gorm:query").Register(hook, func(tx *gorm.DB) {
+		pins, ok := tx.Statement.Dest.(*[]DeviceCredential)
+		if !ok || len(*pins) != 1 || (*pins)[0].DeviceId != source.ID {
+			return
+		}
+		// Model the changed owner at the delete boundary. The Postgres race test
+		// exercises the actual row locks.
+		pin := (*pins)[0]
+		err := tx.Session(&gorm.Session{NewDB: true}).Model(&DeviceCredential{}).
+			Where("id = ?", pin.ID).UpdateColumn("device_id", target.ID).Error
+		if err != nil {
+			tx.AddError(err)
+		}
+	}))
+	defer query.Remove(hook)
+
+	ctx := operatorWithDeviceAuthority(f.ctx, auth.DeviceWrite)
+	removed, err := f.api.ResetDeviceCertificates(ctx, source.Token)
+	require.NoError(t, err)
+	require.Zero(t, removed)
+	require.Len(t, f.credentialsOf(target.Token), 1)
+	require.Empty(t, kicker.calls)
 }
 
 func TestX509RenewalRequiresOriginalIdentity(t *testing.T) {

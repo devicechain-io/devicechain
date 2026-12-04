@@ -7040,12 +7040,25 @@ type ControlAdmissionEntry {
     claimToken: String
 }
 
+"""Deletion and reuse status for a device token in the caller's tenant."""
+type DeviceTokenQuarantine {
+    """The deletion generation to supply when authorizing certificate recovery."""
+    deletionGeneration: ID!
+    """Whether ordinary creation is currently refused for this token."""
+    quarantined: Boolean!
+}
+
 """
 The reads of the tenant data plane: devices, device types and profiles, the relationship graph,
 alarms, entity groups, geofences and the rest of device management. A field's description names the
 authority it needs.
 """
 type Query {
+    """The token's current deletion generation and quarantine state, or null when no deletion record exists. Requires device:write."""
+    deviceTokenQuarantine(
+        """The device token whose deletion record to look up."""
+        token: String!
+    ): DeviceTokenQuarantine
     """Preview. One control claim by token, live or not. Null when no claim the caller can see has that token. A claim records and refuses nothing in this release (enforced: false). Requires control:hold; a member with limited access reads the claims in its scope."""
     controlClaim(
         """Preview. The token of the claim."""
@@ -9108,7 +9121,30 @@ type Mutation {
     createDevice(
         """The new device's fields. Although the schema lets it be omitted, a call without it fails."""
         request: DeviceCreateRequest
+        """Allows early reuse after the broker drain, when a token is still in quarantine. Audited and requires device:write."""
+        overrideQuarantine: Boolean
+        """The deletion generation to override. Required with overrideQuarantine."""
+        deletionGeneration: ID
     ): Device!
+
+    """
+    Authorizes one early re-registration for the exact deleted token and certificate.
+    Requires device:write. The broker drain must still finish before registration.
+    """
+    recoverDeletedCertificateToken(
+        """The deleted device token to authorize for re-registration."""
+        deviceToken: String!
+        """The hexadecimal SHA-256 fingerprint of the certificate allowed to re-register."""
+        certificateFingerprint: String!
+        """The generation returned by deviceTokenQuarantine for this deletion."""
+        deletionGeneration: ID!
+    ): Boolean!
+
+    """Removes certificate pins and ends sessions while keeping the device row. Requires device:write."""
+    resetDeviceCertificates(
+        """The token of the existing device whose certificate pins to remove."""
+        deviceToken: String!
+    ): Int!
     """
     Creates up to 1000 devices of one type from templates, in one transaction: every
     device is created, or none is (an invalid template, a rendered token that repeats or is
