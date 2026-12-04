@@ -100,7 +100,7 @@ var deviceStateFolded = rdb.NewColumnUpsert(deviceStateTenant, deviceStateKey,
 		rdb.SetTo("updated_at", "excluded.updated_at"),
 	}}, deviceStateColumns...)
 
-// heartbeatGuard is the DO UPDATE's WHERE: it excludes stamped incarnation mismatches
+// heartbeatGuard is the DO UPDATE's WHERE: it excludes incarnation mismatches on stamped rows
 // and the row a plain data event cannot fold in SQL — an INFERRED, inactive device which the
 // event resurrects (Active, LastConnectTime and InactivityAlarmTime change, and which event
 // supplies LastConnectTime depends on arrival order). The condition is applyEvent's test, in
@@ -112,21 +112,25 @@ var deviceStateFolded = rdb.NewColumnUpsert(deviceStateTenant, deviceStateKey,
 //
 // A row this excludes is still LOCKED by the conflict arm, and is not counted in the rows
 // written: that shortfall is how mergeHeartbeats finds the rows it must fold in Go.
+// On a stamped row, an unstamped input compares NULL, which also excludes it.
 const heartbeatGuard = "NOT (t.presence_source <> '" + PresenceSourceAsserted + "' AND NOT t.active AND " +
 	"(t.last_activity_time IS NULL OR excluded.last_activity_time >= t.last_activity_time)) AND " +
-	"(excluded.incarnation IS NULL OR t.incarnation IS NULL OR excluded.incarnation = t.incarnation)"
+	"(t.incarnation IS NULL OR excluded.incarnation = t.incarnation)"
 
 // ownersNewer is applyOwners' test in SQL: the batch carries a stamp, and the stored row has
 // none or an older one.
 const ownersNewer = "excluded.scope_anchors_at IS NOT NULL AND (t.scope_anchors_at IS NULL " +
 	"OR excluded.scope_anchors_at > t.scope_anchors_at)"
 
+const activityNewer = "excluded.last_activity_time IS NOT NULL AND " +
+	"(t.last_activity_time IS NULL OR excluded.last_activity_time > t.last_activity_time)"
+
 // deviceStateHeartbeat is mergeHeartbeats' statement. Its SET is applyEvent's data-event rule
 // for a row heartbeatGuard let through, which cannot flip. There each event's only effects are
 // the identity overwrite (the last non-empty value), the monotone advance of last_activity_time
 // when the event is not older, and the owners stamp's strictly-later replacement — effects that
 // commute, so one SET over the batch's folded row (excluded) equals folding its events in any
-// order. updated_at is stamped as Save stamped it.
+// order. updated_at advances only when a parent field changes.
 //
 // applyEvent's data branch is the Go twin of this; model/projection_equivalence_test.go pins
 // the two together.
@@ -137,9 +141,8 @@ var deviceStateHeartbeat = rdb.NewColumnUpsert(deviceStateTenant, deviceStateKey
 				"THEN excluded.external_id ELSE t.external_id END"),
 			rdb.SetTo("source", "CASE WHEN excluded.source <> '' "+
 				"THEN excluded.source ELSE t.source END"),
-			rdb.SetTo("last_activity_time", "CASE WHEN "+
-				"t.last_activity_time IS NULL OR excluded.last_activity_time >= t.last_activity_time "+
-				"THEN excluded.last_activity_time ELSE t.last_activity_time END"),
+			rdb.SetTo("last_activity_time", "CASE WHEN "+activityNewer+
+				" THEN excluded.last_activity_time ELSE t.last_activity_time END"),
 			// The owners stamp (applyOwners): the batch's latest stamp replaces the stored one when
 			// strictly later. Both arms test the OLD row's precedence — a SET reads the row as it was
 			// before the statement on both databases — so they agree on whether to move.
@@ -147,7 +150,10 @@ var deviceStateHeartbeat = rdb.NewColumnUpsert(deviceStateTenant, deviceStateKey
 				" THEN excluded.scope_anchors ELSE t.scope_anchors END"),
 			rdb.SetTo("scope_anchors_at", "CASE WHEN "+ownersNewer+
 				" THEN excluded.scope_anchors_at ELSE t.scope_anchors_at END"),
-			rdb.SetTo("updated_at", "excluded.updated_at"),
+			rdb.SetTo("updated_at", "CASE WHEN "+activityNewer+" OR "+ownersNewer+
+				" OR (excluded.external_id <> '' AND excluded.external_id IS DISTINCT FROM t.external_id)"+
+				" OR (excluded.source <> '' AND excluded.source IS DISTINCT FROM t.source)"+
+				" THEN excluded.updated_at ELSE t.updated_at END"),
 		},
 		Where: heartbeatGuard,
 	}, deviceStateColumns...)

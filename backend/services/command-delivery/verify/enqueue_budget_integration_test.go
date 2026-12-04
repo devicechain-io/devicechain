@@ -12,9 +12,9 @@
 //
 // Only tenants that have never held a claim have an enqueue budget (+1 ms at single p99 and +5%
 // at batch p50). The benchmark reports batch p99 and reports held-tenant latency separately.
-// The short-circuit stamps validated devices from memory between refreshes
-// (model/control_evidence_never_held.go). The benchmark also measures the never-held tenant with
-// the short-circuit off as the reference for the controls.
+// The short-circuit stamps validated devices from memory, including while a background refresh
+// runs within the two-second evidence ceiling (model/control_evidence_never_held.go). The
+// benchmark also measures the never-held tenant with the short-circuit off for the controls.
 //
 // It is a Benchmark so that the tagged test run leaves it alone (hack/integration-tests.sh lists
 // tagged benchmarks and does not run them), and it runs only when DC_IT_ENQUEUE_BUDGET_DM names
@@ -54,12 +54,11 @@
 //     caller had left, and a caller with less than the floor left is not asked at all;
 //  4. a device-management that does not answer costs one call timeout, and one that refuses the
 //     connection costs next to nothing; in both the command is still created;
-//  5. every command of an evidence-on block carries evidence and none of an evidence-off block
-//     does, and device-management answered exactly as many questions as were asked. Without this
-//     an "on" arm that silently asked nobody would measure as free;
+//  5. every command of a healthy evidence-on block carries evidence and none of an evidence-off
+//     block does. Without this an "on" arm that silently asked nobody would measure as free;
 //  6. the short-circuit skips only what it may: for a tenant with a live hold, every single
 //     command and every chunk of a batch still triggers a request. The never-held tenant is
-//     asked at least once per comparison and at most one burst of callers per window.
+//     asked at least once per comparison, with cold reads and background refreshes counted.
 //
 // Knobs (defaults in brackets): DC_EB_ROUNDS [10], DC_EB_BLOCK single commands per arm per
 // round [2000], DC_EB_WORKERS for the concurrent runs [8], DC_EB_BATCH_SMALL batches of 100
@@ -292,9 +291,7 @@ type ebArm struct {
 	wantAsked int
 	// alwaysAsk turns the never-held short-circuit off for the block, so every enqueue asks.
 	alwaysAsk bool
-	// neverHeld: the block is a never-held tenant's with the short-circuit on, so
-	// device-management answers at most one burst of callers per window rather than wantAsked
-	// per operation.
+	// neverHeld marks an arm whose evidence requests are limited by the cache and its refreshes.
 	neverHeld bool
 }
 
@@ -316,6 +313,9 @@ func (h *ebHarness) block(tenant string, arm ebArm, n, workers, perOp int,
 func (h *ebHarness) blockAsked(tenant string, arm ebArm, n, workers, perOp int,
 	op func(ctx context.Context, i int) error) ([]time.Duration, time.Duration, int64) {
 	h.api.ControlEvidence = arm.reader
+	if arm.neverHeld {
+		h.api.StartControlEvidenceRefreshes(context.Background())
+	}
 	h.api.ControlEvidenceNeverHeldTTL = 0
 	if arm.alwaysAsk {
 		h.api.ControlEvidenceNeverHeldTTL = -1
@@ -356,6 +356,14 @@ func (h *ebHarness) blockAsked(tenant string, arm ebArm, n, workers, perOp int,
 	}
 	wg.Wait()
 	elapsed := time.Since(started)
+	if arm.neverHeld {
+		stop, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		err := h.api.StopControlEvidenceRefreshes(stop)
+		cancel()
+		if err != nil {
+			h.tb.Fatalf("stopping evidence refreshes: %v", err)
+		}
+	}
 	h.api.ControlEvidence = nil
 
 	if f := failures.Load(); f > 0 {
@@ -376,9 +384,10 @@ func (h *ebHarness) blockAsked(tenant string, arm ebArm, n, workers, perOp int,
 		asked = h.answered() - before
 		switch {
 		case arm.neverHeld:
-			// Each window that ends inside the block lets every caller in flight ask once
-			// before one of their answers is remembered again.
-			most := int64(workers*arm.wantAsked) * (int64(elapsed/model.DefaultControlEvidenceNeverHeldTTL) + 1)
+			// Background refresh can start after three quarters of the proof lifetime.
+			// Allow for cache windows overlapping the block and bursts on cold or expired proofs.
+			refreshInterval := model.DefaultControlEvidenceNeverHeldTTL * 3 / 4
+			most := int64(workers*arm.wantAsked) * (int64(elapsed/refreshInterval) + 2)
 			if asked > most {
 				h.fail("%s/%s: device-management answered %d questions in %s, more than the %d the short-circuit allows",
 					tenant, arm.name, asked, elapsed.Round(time.Millisecond), most)
@@ -551,7 +560,7 @@ func BenchmarkCommandEnqueueControlEvidenceBudget(b *testing.B) {
 	h.printf("# Command enqueue: what control-admission evidence costs\n\n")
 	h.printf("%s, GOMAXPROCS %d, %s/%s. PostgreSQL: %s (synchronous_commit=%s). %d devices per tenant; %d rounds of %d single commands per arm.\n\n",
 		runtime.Version(), runtime.GOMAXPROCS(0), runtime.GOOS, runtime.GOARCH, pgVersion, syncCommit, h.fixture.Devices, rounds, blockN)
-	h.printf("\"evidence ON\" is the service as it ships: a tenant a real answer showed to hold no claim is asked about again only after %s, and its validated devices record ADMITTED at generation 0 in between. A tenant that holds a claim is asked about for every command.\n\n",
+	h.printf("\"evidence ON\" is the service as it ships: a tenant a real answer showed to have no claim head is rechecked in the background. Its validated devices record ADMITTED at generation 0 while the proof is less than %s old. A tenant that holds a claim is asked about for every command.\n\n",
 		model.DefaultControlEvidenceNeverHeldTTL)
 
 	// The read alone, with nothing around it.

@@ -65,8 +65,8 @@ type DroppedMeasurement struct {
 	// LastValue is the value last sent, cut to resolvedevent.MaxDroppedValueBytes. It follows
 	// LastTime, not arrival.
 	LastValue string `gorm:"not null;type:varchar(64)"`
-	// Count is how many times the key was dropped. It can run ahead of the truth by the events
-	// the stream redelivered: a diagnostic's "how often", not an audit count.
+	// Count is how many times the key was dropped since it last entered the bounded record.
+	// It includes redeliveries, so it is approximate.
 	Count     int64     `gorm:"not null;default:0"`
 	FirstTime time.Time `gorm:"not null"`
 	LastTime  time.Time `gorm:"not null"`
@@ -200,6 +200,23 @@ func (api *Api) reportEvictions(e *evictions) {
 	if e != nil && e.n > 0 && api.OnDroppedEvicted != nil {
 		api.OnDroppedEvicted(e.n)
 	}
+}
+
+// Apply each event's drops together, then evict before applying the next event.
+// A key recreated after eviction starts a new count and first_time.
+func writeDroppedEvents(tdb *gorm.DB, tokens []string, devices map[string][]int, updates []ProjectionUpdate) error {
+	for _, tok := range tokens {
+		for _, i := range devices[tok] {
+			if len(updates[i].Dropped) == 0 {
+				continue
+			}
+			rows := coalesceDropped(tok, updates[i].Dropped)
+			if err := upsertDropped(tdb, []string{tok}, rows); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 // upsertDropped writes rows — one tenant's, sorted by device token then name and reason, each

@@ -16,56 +16,31 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 )
 
-// conflictApi is the real Api over sqlite, except that the first `conflicts` calls of the
-// write named by `target` fail the way a deadlock victim's do (SQLSTATE 40P01). Each of the
-// three per-event writes is wrapped, because each is retried in place on its own.
+// conflictApi sends a batch through fallback, where the first conflicts single-event
+// transactions fail before the real merge runs.
 type conflictApi struct {
 	*model.Api
-	target    string // "state", "measurements" or "locations"
 	err       error
 	conflicts int32
 	calls     atomic.Int32
 }
 
-// MergeProjectionBatch always declines, with an error that blames no tenant, so that a lone
-// event reaches the per-message writes this file exercises (a batch of one tries the batch
-// first; TestABatchOfOneThatFailsFallsBackToThePerMessagePath covers that hand-off).
 func (c *conflictApi) MergeProjectionBatch(context.Context, []model.ProjectionUpdate) error {
 	return errors.New("batch declined")
 }
 
-func (c *conflictApi) fails(which string) bool {
-	return which == c.target && c.calls.Add(1) <= c.conflicts
-}
-
-func (c *conflictApi) MergeDeviceState(ctx context.Context, token string, at time.Time, pt *model.PresenceTransition,
-	id model.DeviceIdentity) (*model.DeviceState, error) {
-	if c.fails("state") {
-		return nil, c.err
-	}
-	return c.Api.MergeDeviceState(ctx, token, at, pt, id)
-}
-
-func (c *conflictApi) MergeLatestMeasurements(ctx context.Context, token string, in []model.LatestMeasurementInput) error {
-	if c.fails("measurements") {
+func (c *conflictApi) MergeProjectionEvent(ctx context.Context, u model.ProjectionUpdate) error {
+	if c.calls.Add(1) <= c.conflicts {
 		return c.err
 	}
-	return c.Api.MergeLatestMeasurements(ctx, token, in)
-}
-
-func (c *conflictApi) MergeLatestLocations(ctx context.Context, token string, in []model.LatestLocationInput) error {
-	if c.fails("locations") {
-		return c.err
-	}
-	return c.Api.MergeLatestLocations(ctx, token, in)
+	return c.Api.MergeProjectionEvent(ctx, u)
 }
 
 // A per-event write that loses a deadlock rolled back completely, so it is run again in place
 // and the event is acknowledged once, without waiting a full AckWait for redelivery. A conflict
 // that outlasts the attempts, or an error that is not a conflict, is not retried in place: the
-// event is left unacknowledged for redelivery, as before. This holds for each of the three
-// writes an event can make (device state, latest measurements, latest location), and every
-// in-place retry is counted in state_write_conflict_retries_total.
+// event is left unacknowledged for redelivery. Every in-place retry is counted in
+// state_write_conflict_retries_total.
 func TestAConflictOnAPerEventWriteIsRetriedInPlace(t *testing.T) {
 	t0 := time.Date(2026, 9, 20, 12, 0, 0, 0, time.UTC)
 	deadlock := &pgconn.PgError{Code: "40P01", Message: "deadlock detected"}
@@ -86,12 +61,15 @@ func TestAConflictOnAPerEventWriteIsRetriedInPlace(t *testing.T) {
 		} {
 			t.Run(target+"/"+tc.name, func(t *testing.T) {
 				built, _, _ := newFencedStateProcessor(t)
-				api := &conflictApi{Api: built.Api.(*model.Api), target: target, err: tc.err, conflicts: tc.conflicts}
+				api := &conflictApi{Api: built.Api.(*model.Api), err: tc.err, conflicts: tc.conflicts}
 				built.Api = api
 				reg := stateRegistry(built)
 
 				msg := threeMetrics(t, "cr-a", t0)
-				if target == "locations" {
+				switch target {
+				case "state":
+					msg = stateChange(t, "cr-a", "CONNECTED", 1, t0)
+				case "locations":
 					msg = aFix(t, "cr-a", t0, "40.5")
 				}
 				acks := drainQueue(built, []messaging.Message{msg})
@@ -111,9 +89,14 @@ func TestAConflictOnAPerEventWriteIsRetriedInPlace(t *testing.T) {
 				}
 				if tc.wantAcked == 1 {
 					ctx := core.WithTenant(context.Background(), fenceTenant)
-					if target == "locations" {
+					switch target {
+					case "state":
+						if row := loadState(t, built, ctx, "cr-a"); !row.Active || row.SessionId != 1 {
+							t.Errorf("presence event was not applied: %+v", row)
+						}
+					case "locations":
 						loadProjectedLocation(t, built, ctx, "cr-a")
-					} else {
+					case "measurements":
 						assertProjectedAt(t, built, "cr-a", t0)
 					}
 				}

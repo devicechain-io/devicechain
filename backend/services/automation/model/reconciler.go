@@ -45,6 +45,8 @@ type Reconciler struct {
 	// Report, when set, receives every evaluation a pass started, as it ends: for logs and
 	// metrics. It is called from the worker's goroutine.
 	Report func(TickCandidate, Evaluation, error)
+	// Backlog receives a bounded aggregate, including when both workers are occupied.
+	Backlog func(DueBacklog)
 
 	pass  string
 	slots chan struct{}
@@ -68,12 +70,26 @@ func (r *Reconciler) held() bool { return r.BoundaryHeld != nil && r.BoundaryHel
 // Pass is one tick. See Reconciler.
 func (r *Reconciler) Pass(ctx context.Context) error {
 	if !r.held() {
+		if r.Backlog != nil {
+			r.Backlog(DueBacklog{})
+		}
 		return core.ErrPassSkipped
 	}
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	candidates, err := r.API.intentTickCandidates(ctx, MaxCandidatesPerPass)
+	if len(r.slots) == cap(r.slots) {
+		if r.Backlog != nil {
+			_, err := r.API.intentTickCandidates(ctx, 0, r.Backlog)
+			return err
+		}
+		return nil
+	}
+	var reports []func(DueBacklog)
+	if r.Backlog != nil {
+		reports = append(reports, r.Backlog)
+	}
+	candidates, err := r.API.intentTickCandidates(ctx, MaxCandidatesPerPass, reports...)
 	if err != nil {
 		return err
 	}

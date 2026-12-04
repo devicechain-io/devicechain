@@ -33,7 +33,7 @@ import GuideShot from '@site/src/components/GuideShot';
 
 ### 选择语言 {#choosing-a-language}
 
-登录卡片下方的语言切换器用于设置控制台的语言：**English** 或 **Español**。所选语言会保存在当前浏览器中并立即生效。之后也可以在[用户菜单](#the-user-menu)中再次更改。
+登录卡片下方的语言切换器用于设置控制台的语言：**English**、**Español**、**Deutsch** 或 **简体中文**。其中德语处于 Preview 阶段。所选语言会保存在当前浏览器中并立即生效。之后也可以在[用户菜单](#the-user-menu)中再次更改。
 
 ## 单点登录 {#single-sign-on}
 

@@ -131,6 +131,20 @@ func TestABatchLeavesWhatMergingOneAtATimeLeavesOnPostgres(t *testing.T) {
 	}
 }
 
+func TestProjectionReplayIsIdempotentOnPostgres(t *testing.T) {
+	for _, c := range projectionReplayCases() {
+		t.Run(c.name, func(t *testing.T) {
+			assertProjectionReplay(t, newPostgresProjectionApi(t, "replay"), c)
+		})
+	}
+}
+
+func TestDroppedProjectionIsIndependentOfBatchCompositionOnPostgres(t *testing.T) {
+	assertDroppedBatchComposition(t, func(t *testing.T, name string) *Api {
+		return newPostgresProjectionApi(t, name)
+	})
+}
+
 // The data-only generator and the swept seeds, on PostgreSQL: the heartbeat upsert's SQL against
 // merging one at a time. 100 sequences; SQLite runs 200 of the same.
 func TestADataOnlyBatchLeavesWhatMergingOneAtATimeLeavesOnPostgres(t *testing.T) {
