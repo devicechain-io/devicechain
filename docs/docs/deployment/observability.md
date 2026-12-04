@@ -1348,8 +1348,22 @@ it is merged again on its own.
 | Setting (`device-state` config) | Default | What it does |
 | --- | --- | --- |
 | `projection.writers` | `4` | Writers running in parallel, each holding one database connection while it merges. Must be below `rdbConfiguration.maxOpenConnections` (20 unless set). |
-| `projection.maxBatch` | `64` | Most events merged in one transaction, from `1` to `64`. `1` turns batching off. |
+| `projection.coalesceWindowMillis` | `0` | Maximum collection window to fold repeated events for the same tenant and device across batches on one replica. Accepts `0`–`500` ms. Set `150` for a short window or `0` for standard batching. |
+| `projection.maxBatch` | `64` | Most deliveries collected in each input batch, from `1` to `64`. `1` collects one delivery at a time. Coalescing can fold members from several input batches. |
 | `projection.lingerMillis` | `10` | How long a writer waits for more events before merging a batch that is not full, up to `1000`. The writers take turns receiving a batch, so the wait fills one batch at the replica's whole rate. A writer that finds events waiting does not wait. `0` merges what is already waiting. |
+
+With coalescing enabled, a window flushes when its time expires or a resolved-events reader
+reaches 64 distinct tenant-device pairs, 1 MiB of charged payloads, or 256 admitted members.
+Add the setting after all `device-state` replicas have upgraded to v1.12. Older replicas reject
+the new key at startup.
+The window can add latency to the live projection. To measure its effect on database work,
+divide the rate of `devicechain_devicestate_state_parent_writes_total` by the rate of
+`devicechain_devicestate_state_admitted_events_total`. The numerator counts rows actually
+inserted or updated in committed projection transactions. The denominator includes redeliveries.
+`devicechain_devicestate_state_coalesce_events_per_write` tracks members per device fold.
+`devicechain_devicestate_state_coalesce_flushes_total` reports flush reasons, and
+`devicechain_devicestate_state_coalesce_buffer_devices` and
+`devicechain_devicestate_state_coalesce_buffer_bytes` report buffer occupancy.
 
 Batching helps sustain throughput on a replicated database. Merges for the same device contend
 for the same row lock. In sustained load tests on a cloud cluster, four writers per replica

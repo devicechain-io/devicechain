@@ -756,8 +756,13 @@ UPDATE "event-management".calculated_backfills
 | 设置（`device-state`） | 默认值 | 作用 |
 | --- | --- | --- |
 | `projection.writers` | `4` | 并行写入器，每个合并时一个连接，低于 `rdbConfiguration.maxOpenConnections`（默认 20）。 |
-| `projection.maxBatch` | `64` | 单事务最大合并事件数，范围 `1`–`64`，`1` 禁用批量。 |
+| `projection.coalesceWindowMillis` | `0` | 在单个副本上跨批次合并同一租户、同一设备的多条事件的最长窗口，范围为 `0`–`500` 毫秒。设为 `150` 可启用短窗口，设为 `0` 则使用常规批处理。 |
+| `projection.maxBatch` | `64` | 每个输入批次收集的最大投递数，范围为 `1`–`64`。设为 `1` 时每次收集一个投递。跨批次合并可处理来自多个输入批次的事件成员。 |
 | `projection.lingerMillis` | `10` | 不满批最大等待，上限 `1000`。各写入器轮流接收一批，因此等待以副本的全部速率填满同一批；已有等待事件时不等。`0` 直接合并已有内容。 |
+
+启用跨批次合并后，窗口到期时即提交缓冲区供写入。解析后事件的读取器达到 64 个不同的租户与设备组合、1 MiB 的计量载荷或 256 个已接纳的事件成员时，也会提交缓冲区。请在所有 `device-state` 副本升级到 v1.12 后添加此设置。旧版本副本会在启动时拒绝新配置项。窗口可能增加实时状态的延迟。
+要衡量对数据库工作量的影响，可将 `devicechain_devicestate_state_parent_writes_total` 的速率除以 `devicechain_devicestate_state_admitted_events_total` 的速率。分子统计已提交的投影事务实际插入或更新的行数，分母包含重新投递的事件。
+`devicechain_devicestate_state_coalesce_events_per_write` 记录每次设备合并包含的事件成员数。`devicechain_devicestate_state_coalesce_flushes_total` 记录窗口关闭的原因，`devicechain_devicestate_state_coalesce_buffer_devices` 和 `devicechain_devicestate_state_coalesce_buffer_bytes` 记录缓冲区的占用量。
 
 批量处理有助于维持复制数据库的吞吐量。对同一设备的合并操作会争用同一行锁。在云集群的持续负载测试中，每个副本使用 4 个写入器，在每秒 16,000 和 20,000 个事件时都能跟上。在这两种速率下，使用 10 个写入器时，行锁等待不断累积，吞吐量骤降。将 `projection.writers` 提高到 4 以上之前，请先测量持续负载下的投影吞吐量和延迟。
 
