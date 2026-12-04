@@ -65,49 +65,54 @@ func TestOrphanSweepCandidatesStayWithinTenantOnPostgres(t *testing.T) {
 	sweeper := NewApi(&rdb.RdbManager{Database: session})
 	// No orphan: LIMIT cannot stop early. This was the instance-wide scan on every pass.
 	require.NoError(t, sweeper.SweepDeviceAttributeOrphans(ctx))
-	halves := map[string]int{}
-	for _, q := range capture.statements {
-		if !strings.HasPrefix(q, "SELECT") || !strings.Contains(q, "entity_attributes") {
-			continue
-		}
-		require.Contains(t, q, "LIMIT 1000")
-		index := "uix_entity_attributes_key"
-		if strings.Contains(q, "deleted_at IS NOT NULL") {
-			index = "ix_entity_attributes_deleted_entity"
-		}
-		halves[index]++
-		var raw string
-		require.NoError(t, db.Raw("EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) "+q).Row().Scan(&raw))
-		var doc []struct {
-			Plan orphanProbeNode `json:"Plan"`
-		}
-		require.NoError(t, json.Unmarshal([]byte(raw), &doc))
-		require.Len(t, doc, 1)
-		scans := doc[0].Plan.attributeScans()
-		require.NotEmpty(t, scans, raw)
-		var work float64
-		foundIndex := false
-		for _, scan := range scans {
-			require.NotEqual(t, "Seq Scan", scan.NodeType, raw)
-			if scan.Index != "" {
-				// Which index is the planner's choice: selecting id needs a heap visit anyway, so
-				// on this table it may take any index that leads with tenant_id (a live partial
-				// index, the deleted-rows index, or the plain tenant_id index, which holds both
-				// halves of THIS tenant). What is not its choice is the bound: the scan must be
-				// entered at the asking tenant, never walk other tenants' entries to fill LIMIT.
-				require.Contains(t, scan.IndexCond, "(tenant_id)::text = 'sweep-asking'::text", raw)
-				foundIndex = true
+	forPlanPageCosts(t, func(t *testing.T, pageCost string) {
+		halves := map[string]int{}
+		for _, q := range capture.statements {
+			if !strings.HasPrefix(q, "SELECT") || !strings.Contains(q, "entity_attributes") {
+				continue
 			}
-			work += (scan.Rows + scan.Filtered) * scan.Loops
+			require.Contains(t, q, "LIMIT 1000")
+			index := "uix_entity_attributes_key"
+			if strings.Contains(q, "deleted_at IS NOT NULL") {
+				index = "ix_entity_attributes_deleted_entity"
+			}
+			halves[index]++
+			var raw string
+			require.NoError(t, db.Transaction(func(tx *gorm.DB) error {
+				setPlanPageCost(t, tx, pageCost)
+				return tx.Raw("EXPLAIN (ANALYZE, BUFFERS, SETTINGS, FORMAT JSON) " + q).Row().Scan(&raw)
+			}))
+			var doc []struct {
+				Plan orphanProbeNode `json:"Plan"`
+			}
+			require.NoError(t, json.Unmarshal([]byte(raw), &doc))
+			require.Len(t, doc, 1)
+			scans := doc[0].Plan.attributeScans()
+			require.NotEmpty(t, scans, raw)
+			var work float64
+			foundIndex := false
+			for _, scan := range scans {
+				require.NotEqual(t, "Seq Scan", scan.NodeType, raw)
+				if scan.Index != "" {
+					// Which index is the planner's choice: selecting id needs a heap visit anyway, so
+					// on this table it may take any index that leads with tenant_id (a live partial
+					// index, the deleted-rows index, or the plain tenant_id index, which holds both
+					// halves of THIS tenant). What is not its choice is the bound: the scan must be
+					// entered at the asking tenant, never walk other tenants' entries to fill LIMIT.
+					require.Regexp(t, `tenant_id\)?(?:::text)? = 'sweep-asking'::text`, scan.IndexCond, raw)
+					foundIndex = true
+				}
+				work += (scan.Rows + scan.Filtered) * scan.Loops
+			}
+			require.True(t, foundIndex, raw)
+			// The asking tenant holds 400 rows (200 live, 200 soft-deleted). An index holding both
+			// halves examines all 400, and a bitmap path counts each at its index and again at the
+			// heap, so 800 is the most a tenant-bounded plan can examine; reading noise is >= 100,000.
+			require.LessOrEqual(t, work, float64(800), raw)
+			t.Logf("candidate %s: %.0f attribute rows/entries examined; %s", index, work, raw)
 		}
-		require.True(t, foundIndex, raw)
-		// The asking tenant holds 400 rows (200 live, 200 soft-deleted). An index holding both
-		// halves examines all 400, and a bitmap path counts each at its index and again at the
-		// heap, so 800 is the most a tenant-bounded plan can examine; reading noise is >= 100,000.
-		require.LessOrEqual(t, work, float64(800), raw)
-		t.Logf("candidate %s: %.0f attribute rows/entries examined; %s", index, work, raw)
-	}
-	require.Equal(t, map[string]int{"uix_entity_attributes_key": 1, "ix_entity_attributes_deleted_entity": 1}, halves)
+		require.Equal(t, map[string]int{"uix_entity_attributes_key": 1, "ix_entity_attributes_deleted_entity": 1}, halves)
+	})
 
 	// More than a batch in each half; all four survivor sets (including foreign orphans) stay.
 	for _, deleted := range []bool{false, true} {

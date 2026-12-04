@@ -157,7 +157,7 @@ func TestAttributeOrphanSweepMixedCandidatesSQLite(t *testing.T) {
 	live, deleted := false, false
 	for _, q := range candidates {
 		require.Contains(t, q, "LIMIT")
-		require.Contains(t, q, "NOT EXISTS")
+		require.Contains(t, q, "(SELECT 1 FROM devices WHERE devices.id = entity_attributes.entity_id) IS NULL")
 		if strings.Contains(q, "deleted_at IS NOT NULL") {
 			deleted = true
 		} else {

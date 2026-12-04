@@ -99,6 +99,29 @@ func (n planNode) tally(relation string, w *planWork) {
 	}
 }
 
+func forPlanPageCosts(t *testing.T, check func(*testing.T, string)) {
+	t.Helper()
+	for _, pageCost := range []string{"1.1", "4"} {
+		t.Run("random_page_cost="+pageCost, func(t *testing.T) { check(t, pageCost) })
+	}
+}
+
+func setPlanPageCost(t *testing.T, tx *gorm.DB, pageCost string) {
+	t.Helper()
+	require.NoError(t, tx.Exec("SELECT set_config('random_page_cost', ?, true)", pageCost).Error)
+}
+
+func measureWorkAtPageCost(t *testing.T, db *gorm.DB, pageCost, statement, relation string) planWork {
+	t.Helper()
+	var work planWork
+	require.NoError(t, db.Transaction(func(tx *gorm.DB) error {
+		setPlanPageCost(t, tx, pageCost)
+		work = measureWork(t, tx, statement, relation)
+		return nil
+	}))
+	return work
+}
+
 func measureWork(t *testing.T, db *gorm.DB, statement, relation string) planWork {
 	t.Helper()
 	root, _, out := explainWork(t, db, statement)
@@ -285,6 +308,10 @@ func onlyPrefixed(tenants []string, prefix string) []string {
 
 // The deadline pass's tenant discovery reads the outstanding deadlines as retained history grows.
 func TestSettlementDeadlineDiscoveryCostIsFlatInRetainedHistoryOnPostgres(t *testing.T) {
+	forPlanPageCosts(t, checkDeadlineDiscoveryWork)
+}
+
+func checkDeadlineDiscoveryWork(t *testing.T, pageCost string) {
 	api := NewApi(driverPGManager(t))
 	f := newCostFixture(t, api)
 	for i := range 10 {
@@ -307,6 +334,7 @@ func TestSettlementDeadlineDiscoveryCostIsFlatInRetainedHistoryOnPostgres(t *tes
 		vacuumLedger(t, f)
 		var got, want []string
 		withoutSkipScan(t, f.db, func(tx *gorm.DB) {
+			setPlanPageCost(t, tx, pageCost)
 			// This fixture's operations table is two pages, so the planner reads it by sequential
 			// scan per probe, and the buffers then count the table's size, not the statement's
 			// access path. A production table is not that small; the pkey lookup is what runs.

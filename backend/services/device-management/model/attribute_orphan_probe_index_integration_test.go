@@ -10,46 +10,63 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/devicechain-io/dc-device-management/schema"
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 )
 
-// A no-hit readiness probe has to exhaust the asking tenant's live and deleted
-// rows. Grow only other tenants' attributes and check both halves of the count
-// and the existence probe independently.
+func TestAttributeDeletedEntityIndexSchemaReplaysOnPostgres(t *testing.T) {
+	db := driverPGManager(t).Database.WithContext(core.WithSystemContext(context.Background()))
+	for range 2 {
+		require.NoError(t, schema.NewAttributeDeletedEntityIndexSchema().Migrate(db), "replay")
+	}
+}
+
+// A no-hit probe has to exhaust the asking tenant's live and deleted rows.
+// Grow unrelated attributes and devices while holding the asking tenant fixed.
 func TestOrphanProbeReadsOnlyTheAskingTenantIndexOnlyOnPostgres(t *testing.T) {
+	forPlanPageCosts(t, checkOrphanProbeWork)
+}
+
+func checkOrphanProbeWork(t *testing.T, pageCost string) {
 	api := NewApi(driverPGManager(t))
 	db := api.RDB.DB(core.WithSystemContext(context.Background()))
 	const asking, noise = "orphanix-asking", "orphanix-noise"
 	const askingDevices, askingKeys = 200, 10
 	ctx := core.WithTenant(context.Background(), asking)
-	require.NoError(t, db.Exec(`INSERT INTO "device-management".devices (id, tenant_id, token, created_at, updated_at)
- SELECT 900000000 + d, ?, 'orphanix-' || d, now(), now()
- FROM generate_series(1, ?) d`, asking, askingDevices).Error)
+	idBase := map[string]int{asking: 900000000, noise: 910000000}
+	seedDevices := func(tenant string, first, last int) {
+		t.Helper()
+		require.NoError(t, db.Exec(`INSERT INTO "device-management".devices (id, tenant_id, token, created_at, updated_at)
+ SELECT ?::bigint + d, ?, 'orphanix-' || d, now(), now()
+ FROM generate_series(?::integer, ?::integer) d`, idBase[tenant], tenant, first, last).Error)
+	}
+	seedDevices(asking, 1, askingDevices)
 	seed := func(tenant, entityType, key string, first, last, keys int, deleted bool) {
 		t.Helper()
 		require.NoError(t, protocolTx(t, db, true, func(tx *gorm.DB) error {
 			return tx.Exec(`INSERT INTO "device-management".entity_attributes
  (created_at, updated_at, deleted_at, tenant_id, entity_type, entity_id, scope, attr_key, value_type, value, last_updated)
- SELECT now(), now(), CASE WHEN ? THEN now() END, ?, ?, 900000000 + d, 'SHARED', ? || k, 'STRING', 'v', now()
- FROM generate_series(?::integer, ?::integer) d CROSS JOIN generate_series(1, ?) k`, deleted, tenant, entityType, key, first, last, keys).Error
+ SELECT now(), now(), CASE WHEN ? THEN now() END, ?, ?, ?::bigint + d, 'SHARED', ? || k, 'STRING', 'v', now()
+ FROM generate_series(?::integer, ?::integer) d CROSS JOIN generate_series(1, ?) k`, deleted, tenant, entityType, idBase[tenant], key, first, last, keys).Error
 		}))
 	}
 	seed(asking, "device", "live", 1, askingDevices, askingKeys, false)
 	seed(asking, "device", "gone", 1, askingDevices, 1, true)
 	seed(asking, "asset", "live", askingDevices+1, askingDevices+1, 1, false)
-	require.NoError(t, db.Exec(`ANALYZE "device-management".devices`).Error)
 
-	var small, controlSmall [4]planWork
+	var small, attributeControlSmall, deviceControlSmall [4]planWork
 	const heapSlack = int64(8)
 	for i, span := range [][2]int{{1, 2000}, {2001, 16000}} {
+		seedDevices(noise, span[0], span[1])
 		seed(noise, "device", "live", span[0], span[1], 10, false)
 		seed(noise, "device", "gone", span[0], span[1], 2, true)
 		// Set the visibility map after each committed seed so the heap
 		// budget measures index coverage independently of tuple age.
 		require.NoError(t, db.Exec(`VACUUM (ANALYZE) "device-management".entity_attributes`).Error)
+		require.NoError(t, db.Exec(`VACUUM (ANALYZE) "device-management".devices`).Error)
 		session, capture := capturing(api.RDB.Database)
 		probe := NewApi(&rdb.RdbManager{Database: session})
 		count, err := probe.CountOrphanedDeviceAttributes(ctx)
@@ -67,26 +84,44 @@ func TestOrphanProbeReadsOnlyTheAskingTenantIndexOnlyOnPostgres(t *testing.T) {
 		}
 		require.Len(t, queries, 4, "count and existence must each ask both halves")
 		for j, query := range queries {
-			work := measureWork(t, db, query, "entity_attributes")
-			rowCap := int64(askingDevices * askingKeys)
-			if strings.Contains(query, "deleted_at IS NOT NULL") {
-				rowCap = askingDevices
-			}
-			require.LessOrEqual(t, max(work.scanRows, work.bitmapEntries), rowCap+24, work.explain)
-			require.LessOrEqual(t, work.heapRows, heapSlack, "%s\n%s", query, work.explain)
-			// Hide the tenant condition from the index and add a heap-only
-			// column to the predicate. Both changes preserve the answer.
-			control := strings.Replace(query, `"tenant_id" = `, `"tenant_id" || '' = `, 1)
-			require.NotEqual(t, query, control)
-			control = strings.Replace(control, "NOT EXISTS", "entity_attributes.id > 0 AND NOT EXISTS", 1)
-			bad := measureWork(t, db, control, "entity_attributes")
-			if i == 0 {
-				small[j], controlSmall[j] = work, bad
-			} else {
-				require.Empty(t, work.growth(small[j], 24, 32), query)
-				require.NotEmpty(t, bad.growth(controlSmall[j], 24, 32), "losing the tenant seek must exceed the same budget")
-				require.Greater(t, bad.heapRows, heapSlack, "the heap access must exceed the same budget")
-			}
+			require.NoError(t, db.Transaction(func(tx *gorm.DB) error {
+				setPlanPageCost(t, tx, pageCost)
+				root, _, explain := explainWork(t, tx, query)
+				work := planWork{buffers: root.Hit + root.Read, explain: explain}
+				root.tally("entity_attributes", &work)
+				var devices planWork
+				root.tally("devices", &devices)
+				rowCap := int64(askingDevices * askingKeys)
+				if strings.Contains(query, "deleted_at IS NOT NULL") {
+					rowCap = askingDevices
+				}
+				require.LessOrEqual(t, max(work.scanRows, work.bitmapEntries), rowCap+24, explain)
+				require.LessOrEqual(t, work.heapRows, heapSlack, explain)
+				require.LessOrEqual(t, max(devices.scanRows, devices.bitmapEntries), rowCap+24, explain)
+
+				// Hide the tenant condition from the index and require a heap-only column.
+				attributeControl := strings.Replace(query, `"tenant_id" = `, `"tenant_id" || '' = `, 1)
+				require.NotEqual(t, query, attributeControl)
+				attributeControl = strings.Replace(attributeControl, orphanAttributeOwnerMissing, "entity_attributes.id > 0 AND "+orphanAttributeOwnerMissing, 1)
+				badAttributes := measureWork(t, tx, attributeControl, "entity_attributes")
+
+				// Reading all device IDs once preserves the answer but spends work on
+				// every foreign device, including devices unrelated to the tested tenant.
+				deviceControl := strings.Replace(query, orphanAttributeOwnerMissing,
+					"entity_attributes.entity_id <> ALL (ARRAY(SELECT id FROM devices))", 1)
+				require.NotEqual(t, query, deviceControl)
+				badDevices := measureWork(t, tx, deviceControl, "devices")
+				require.Greater(t, badDevices.scanRows, rowCap+24, "the instance-wide device scan must exceed the same row budget")
+				if i == 0 {
+					small[j], attributeControlSmall[j], deviceControlSmall[j] = work, badAttributes, badDevices
+				} else {
+					require.Empty(t, work.growth(small[j], 24, 32), query)
+					require.NotEmpty(t, badAttributes.growth(attributeControlSmall[j], 24, 32), "losing the tenant seek must exceed the same budget")
+					require.Greater(t, badAttributes.heapRows, heapSlack, "the heap access must exceed the same budget")
+					require.NotEmpty(t, badDevices.growth(deviceControlSmall[j], 24, 32), "scanning all devices must grow with foreign devices")
+				}
+				return nil
+			}))
 		}
 	}
 

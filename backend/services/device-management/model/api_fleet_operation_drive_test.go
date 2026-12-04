@@ -43,7 +43,12 @@ func TestFleetDueLinesPostgresUsesSeparateRetryRanges(t *testing.T) {
 	require.Contains(t, query, "next_attempt_at IS NULL")
 	require.Contains(t, query, "(SELECT clock_timestamp())")
 	require.Contains(t, query, "UNION ALL")
-	require.Equal(t, 2, strings.Count(query, `"tenant_id" =`), "both retry ranges are tenant scoped")
+	require.Equal(t, 3, strings.Count(query, `"fleet_operation_lines"."tenant_id" =`), "both retry ranges and the merge are tenant scoped")
+	require.Equal(t, 2, strings.Count(query, "operation_id ="), "both ranges seek within the operation")
+	require.Equal(t, 3, strings.Count(query, "LIMIT "), "each ordered range and the merge take at most one batch")
+	require.Regexp(t, `ORDER BY ordinal LIMIT \$\d+\) UNION ALL \(SELECT`, query)
+	require.Regexp(t, `ORDER BY ordinal \+ 0 LIMIT \$\d+\)\) AS fleet_operation_lines`, query)
+	require.NotContains(t, query, "MATERIALIZED")
 }
 
 func TestOrphanProbePostgresCanUseDeviceCoveringIndex(t *testing.T) {
@@ -52,9 +57,11 @@ func TestOrphanProbePostgresCanUseDeviceCoveringIndex(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, *queries, 3)
 	for _, query := range (*queries)[:2] {
-		require.Contains(t, query, "entity_type = 'device'")
+		require.Contains(t, query, `entity_type COLLATE "C" = 'device'`)
 		require.Contains(t, query, `SELECT "entity_id"`)
+		require.Contains(t, query, "(SELECT 1 FROM devices WHERE devices.id = entity_attributes.entity_id) IS NULL")
 	}
+	require.Contains(t, (*queries)[2], "(SELECT 1 FROM devices WHERE devices.id = entity_attribute_generations.device_id) IS NULL")
 }
 
 type fakeStanding struct {

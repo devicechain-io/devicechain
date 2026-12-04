@@ -8,6 +8,8 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	"gorm.io/driver/postgres"
+	"gorm.io/gorm"
 )
 
 // The chain this area runs starts with its frozen legacy prefix, byte-for-byte: the same IDs in
@@ -31,4 +33,39 @@ func TestBoundedProbeIndexesAreInTheMigrationChain(t *testing.T) {
 		}
 		return false
 	}, "the device-management chain must build the probe indexes on upgrade")
+}
+
+func TestBoundedProbeIndexKeysAndPredicates(t *testing.T) {
+	definitions := map[string]string{}
+	for _, index := range boundedProbeIndexes() {
+		definitions[index.name] = index.definition
+	}
+	for index, predicate := range map[string]string{
+		"ix_entity_attributes_device_orphan_probe":           "deleted_at IS NULL",
+		"ix_entity_attributes_device_orphan_tombstone_probe": "deleted_at IS NOT NULL",
+	} {
+		require.Equal(t, `(tenant_id, entity_id) WHERE entity_type COLLATE "C" = 'device' AND `+predicate, definitions[index], index)
+	}
+	require.Equal(t, `(tenant_id, operation_id, ordinal) INCLUDE (id) WHERE posting = 'PLANNED' AND next_attempt_at IS NULL`,
+		definitions["ix_fleet_operation_lines_due_first"])
+	require.Equal(t, `(tenant_id, operation_id, next_attempt_at) INCLUDE (id, ordinal) WHERE posting = 'PLANNED' AND next_attempt_at IS NOT NULL`,
+		definitions["ix_fleet_operation_lines_due_retry"])
+}
+
+func TestAttributeDeletedEntityIndexReplayUsesIdempotentDDL(t *testing.T) {
+	db, err := gorm.Open(postgres.New(postgres.Config{DSN: "host=localhost"}), &gorm.Config{
+		DryRun: true, DisableAutomaticPing: true,
+	})
+	require.NoError(t, err)
+	var statements []string
+	require.NoError(t, db.Callback().Raw().After("gorm:raw").Register("test:record_replayed_index", func(tx *gorm.DB) {
+		statements = append(statements, tx.Statement.SQL.String())
+	}))
+	for range 2 {
+		require.NoError(t, NewAttributeDeletedEntityIndexSchema().Migrate(db))
+	}
+	require.Len(t, statements, 2)
+	for _, statement := range statements {
+		require.Contains(t, statement, "CREATE INDEX IF NOT EXISTS ix_entity_attributes_deleted_entity")
+	}
 }

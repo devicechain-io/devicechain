@@ -316,26 +316,33 @@ posting:
 	return res, nil
 }
 
+// fleetDueLineUnion supplies the FROM clause of a typed FleetOperationLine read.
+type fleetDueLineUnion struct{ clause.Expr }
+
+func (fleetDueLineUnion) Name() string { return "FROM" }
+
+func (union fleetDueLineUnion) MergeClause(c *clause.Clause) { c.Expression = union.Expr }
+
 // fleetDueLines reads the next lines the driver may post: PLANNED and not backing off, in ordinal order.
 // The posting value is the literal predicate for the reason fleetPlannedRemains gives.
 func fleetDueLines(db *gorm.DB, opID uint, limit int) ([]FleetOperationLine, error) {
 	var due []FleetOperationLine
 	if db.Dialector.Name() == "postgres" {
-		// Separate the two ranges so the planned index can seek on
-		// (operation_id, next_attempt_at). Materialize before sorting so
-		// LIMIT cannot favor walking the full ordinal index past future
-		// retries and posted lines.
+		// The first-attempt index supplies ordinal order for this operation,
+		// so it can stop after one batch. For retries, order the elapsed
+		// range by ordinal after seeking by time. The order expression keeps
+		// LIMIT from favoring an ordinal index walk over future retries.
 		planned := db.Session(&gorm.Session{}).Model(&FleetOperationLine{}).
-			Select("id", "ordinal").Where("operation_id = ? AND "+fleetPlannedPredicate, opID)
-		first := planned.Session(&gorm.Session{}).Where("next_attempt_at IS NULL")
-		retries := planned.Session(&gorm.Session{}).Where("next_attempt_at <= ?", fleetSettlementCutoff(db, 0))
-		query := "WITH due AS MATERIALIZED (? UNION ALL ?) SELECT id, ordinal FROM due ORDER BY ordinal"
-		args := []any{first, retries}
-		if limit >= 0 {
-			query += " LIMIT ?"
-			args = append(args, limit)
-		}
-		err := db.Raw(query, args...).Find(&due).Error
+			Select("id", "ordinal", "tenant_id").Where("operation_id = ? AND "+fleetPlannedPredicate, opID)
+		first := planned.Session(&gorm.Session{}).Where("next_attempt_at IS NULL").Order("ordinal").Limit(limit)
+		retries := planned.Session(&gorm.Session{}).Where("next_attempt_at IS NOT NULL AND next_attempt_at <= ?", fleetSettlementCutoff(db, 0)).
+			Order("ordinal + 0").Limit(limit)
+		// The alias matches the model so the tenant callback can qualify the outer predicate.
+		source := fleetDueLineUnion{clause.Expr{
+			SQL: "((?) UNION ALL (?)) AS fleet_operation_lines", Vars: []any{first, retries},
+		}}
+		err := db.Clauses(source).
+			Select("id", "ordinal").Order("ordinal").Limit(limit).Find(&due).Error
 		return due, err
 	}
 	err := db.Select("id", "ordinal").Where("operation_id = ? AND "+fleetPlannedPredicate+" AND (next_attempt_at IS NULL OR next_attempt_at <= ?)",

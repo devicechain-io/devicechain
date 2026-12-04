@@ -80,25 +80,25 @@ func boundPosting(t *testing.T, call plannedProbeCall, literal string) plannedPr
 
 // genericPlanOf prepares the statement, forces the generic plan, and returns its EXPLAIN text and
 // what executing it read.
-func genericPlanOf(t *testing.T, db *gorm.DB, call plannedProbeCall) (string, planCost) {
+func genericPlanOf(t *testing.T, db *gorm.DB, pageCost string, call plannedProbeCall) (string, planCost) {
 	t.Helper()
 	var cost planCost
-	plan := withGenericPlan(t, db, call, func(tx *gorm.DB, execute string) {
+	plan := withGenericPlan(t, db, pageCost, call, func(tx *gorm.DB, execute string) {
 		cost = measure(t, tx, execute)
 	})
 	return plan, cost
 }
 
-func genericLineWork(t *testing.T, db *gorm.DB, call plannedProbeCall) planWork {
+func genericLineWork(t *testing.T, db *gorm.DB, pageCost string, call plannedProbeCall) planWork {
 	t.Helper()
 	var work planWork
-	withGenericPlan(t, db, call, func(tx *gorm.DB, execute string) {
+	withGenericPlan(t, db, pageCost, call, func(tx *gorm.DB, execute string) {
 		work = measureWork(t, tx, execute, "fleet_operation_lines")
 	})
 	return work
 }
 
-func withGenericPlan(t *testing.T, db *gorm.DB, call plannedProbeCall, measure func(*gorm.DB, string)) string {
+func withGenericPlan(t *testing.T, db *gorm.DB, pageCost string, call plannedProbeCall, measure func(*gorm.DB, string)) string {
 	t.Helper()
 	literals := make([]string, len(call.args))
 	for i, arg := range call.args {
@@ -117,6 +117,7 @@ func withGenericPlan(t *testing.T, db *gorm.DB, call plannedProbeCall, measure f
 	}
 	var plan string
 	require.NoError(t, db.Transaction(func(tx *gorm.DB) error {
+		setPlanPageCost(t, tx, pageCost)
 		require.NoError(t, tx.Exec("SET LOCAL plan_cache_mode = force_generic_plan").Error)
 		require.NoError(t, tx.Exec("PREPARE fleet_posting_probe AS "+call.query).Error)
 		defer func() { require.NoError(t, tx.Exec("DEALLOCATE fleet_posting_probe").Error) }()
@@ -134,14 +135,16 @@ func withGenericPlan(t *testing.T, db *gorm.DB, call plannedProbeCall, measure f
 // maxRows line rows and index entries, and its bound-posting variant to do neither.
 func requireGenericIndex(t *testing.T, db *gorm.DB, label string, call plannedProbeCall, literal, index string, maxRows int64) {
 	t.Helper()
-	plan, cost := genericPlanOf(t, db, call)
-	t.Logf("%s: generic plan read %d line rows/index entries, %d buffers, %.3f ms", label, cost.LineRows, cost.Buffers, cost.Ms)
-	require.Contains(t, plan, `"Index Name": "`+index+`"`, "%s: the generic plan uses the partial index: %s", label, plan)
-	require.LessOrEqual(t, cost.LineRows, maxRows, "%s: line rows and index entries read", label)
+	forPlanPageCosts(t, func(t *testing.T, pageCost string) {
+		plan, cost := genericPlanOf(t, db, pageCost, call)
+		t.Logf("%s: generic plan read %d line rows/index entries, %d buffers, %.3f ms", label, cost.LineRows, cost.Buffers, cost.Ms)
+		require.Contains(t, plan, `"Index Name": "`+index+`"`, "%s: the generic plan uses the partial index: %s", label, plan)
+		require.LessOrEqual(t, cost.LineRows, maxRows, "%s: line rows and index entries read", label)
 
-	boundPlan, boundCost := genericPlanOf(t, db, boundPosting(t, call, literal))
-	t.Logf("%s: with posting bound it read %d", label, boundCost.LineRows)
-	require.NotContains(t, boundPlan, `"Index Name": "`+index+`"`, "%s: negative control: a bound posting cannot use the partial index: %s", label, boundPlan)
+		boundPlan, boundCost := genericPlanOf(t, db, pageCost, boundPosting(t, call, literal))
+		t.Logf("%s: with posting bound it read %d", label, boundCost.LineRows)
+		require.NotContains(t, boundPlan, `"Index Name": "`+index+`"`, "%s: negative control: a bound posting cannot use the partial index: %s", label, boundPlan)
+	})
 }
 
 // addBackoffOperation adds an operation of `lines` lines where all but the last were POSTED and the
@@ -168,9 +171,31 @@ func addBackoffOperation(t *testing.T, f *costFixture, db *gorm.DB, lines int) u
 }
 
 func TestFleetDueLinesGenericPlanUsesThePartialIndexOnPostgres(t *testing.T) {
+	forPlanPageCosts(t, checkFleetDueLinesWork)
+}
+
+func checkFleetDueLinesWork(t *testing.T, pageCost string) {
 	_, f, db, ids := plannedProbeFixtureOf(t, 10000)
 	ids["backoff"] = addBackoffOperation(t, f, db, 128)
 	const lines = `"device-management".fleet_operation_lines`
+	// The fresh operation starts with 5,000 planned lines. Double it and
+	// measure it before any retries are planted: a batch of 10 must read 10.
+	require.NoError(t, f.db.Exec(`INSERT INTO `+lines+`
+ (tenant_id, operation_id, ordinal, target_id, posting)
+ SELECT ?, ?, g, ?::bigint + g, 'PLANNED' FROM generate_series(5001, 10000) g`,
+		f.active, ids["fresh"], f.devices+int64(ids["fresh"])*100000).Error)
+	vacuumLedger(t, f)
+	var fresh []FleetOperationLine
+	call := onlyStatement(t, "10k immediately due", recordLineStatements(db, func(s *gorm.DB) {
+		var err error
+		fresh, err = fleetDueLines(s, ids["fresh"], 10)
+		require.NoError(t, err)
+	}))
+	require.Len(t, fresh, 10)
+	for i, line := range fresh {
+		require.EqualValues(t, i+1, line.Ordinal)
+	}
+	assertDueLineWork(t, db, pageCost, call, "10k immediately due", 10)
 	// Mix null, elapsed and future retry times in ordinal order.
 	require.NoError(t, f.db.Exec(`UPDATE `+lines+` SET next_attempt_at = CASE
  WHEN ordinal = 2 THEN now() + interval '1 day' ELSE now() - interval '1 day' END
@@ -206,12 +231,7 @@ func TestFleetDueLinesGenericPlanUsesThePartialIndexOnPostgres(t *testing.T) {
 			} else {
 				require.Empty(t, due, token)
 			}
-			work := genericLineWork(t, db, call)
-			rowCap := int64(32)
-			if token == "fresh" {
-				rowCap = 5032
-			}
-			require.LessOrEqual(t, max(work.scanRows, work.bitmapEntries), rowCap, "%s: %s", token, work.explain)
+			work := assertDueLineWork(t, db, pageCost, call, token, 32)
 			if !large {
 				small[token] = work
 			} else {
@@ -224,7 +244,7 @@ func TestFleetDueLinesGenericPlanUsesThePartialIndexOnPostgres(t *testing.T) {
 				volatile.query = strings.Replace(volatile.query, "(SELECT clock_timestamp())", "clock_timestamp()", 1)
 				require.NotEqual(t, call.query, volatile.query)
 				for i, control := range []plannedProbeCall{boundPosting(t, call, FleetPostingPlanned), volatile} {
-					bad := genericLineWork(t, db, control)
+					bad := genericLineWork(t, db, pageCost, control)
 					if !large {
 						controlSmall[i] = bad
 					} else {
@@ -234,6 +254,13 @@ func TestFleetDueLinesGenericPlanUsesThePartialIndexOnPostgres(t *testing.T) {
 			}
 		}
 	}
+}
+
+func assertDueLineWork(t *testing.T, db *gorm.DB, pageCost string, call plannedProbeCall, label string, rowCap int64) planWork {
+	t.Helper()
+	work := genericLineWork(t, db, pageCost, call)
+	require.LessOrEqual(t, max(work.scanRows, work.bitmapEntries), rowCap, "%s: %s", label, work.explain)
+	return work
 }
 
 // The dependency-line count behind the undecided-line hold runs when every remaining line is backing
@@ -255,6 +282,10 @@ func TestFleetDependencyLinesGenericPlanUsesThePartialIndexOnPostgres(t *testing
 // Admission counts every PLANNED line under the tenant and then the whole instance, under the
 // admission locks, on every create. The retained history is the bulk of the table.
 func TestFleetUnpostedLinesGenericPlanUsesThePartialIndexOnPostgres(t *testing.T) {
+	forPlanPageCosts(t, checkFleetUnpostedLinesWork)
+}
+
+func checkFleetUnpostedLinesWork(t *testing.T, pageCost string) {
 	api := NewApi(driverPGManager(t))
 	f := newCostFixture(t, api)
 	f.addOperations(t, f.active, "running", 1, 1)
@@ -283,8 +314,8 @@ func TestFleetUnpostedLinesGenericPlanUsesThePartialIndexOnPostgres(t *testing.T
 	var small, boundSmall [2]planWork
 	for i, scope := range scopes {
 		call := count(scope.db, scope.want)
-		small[i] = genericLineWork(t, scope.db, call)
-		boundSmall[i] = genericLineWork(t, scope.db, boundPosting(t, call, FleetPostingPlanned))
+		small[i] = genericLineWork(t, scope.db, pageCost, call)
+		boundSmall[i] = genericLineWork(t, scope.db, pageCost, boundPosting(t, call, FleetPostingPlanned))
 	}
 	for _, tenant := range []string{f.active, foreign} {
 		f.addOperations(t, tenant, "noise", 24, 1)
@@ -292,8 +323,8 @@ func TestFleetUnpostedLinesGenericPlanUsesThePartialIndexOnPostgres(t *testing.T
 	vacuumLedger(t, f)
 	for i, scope := range scopes {
 		call := count(scope.db, scope.want)
-		require.Empty(t, genericLineWork(t, scope.db, call).growth(small[i], 32, 32))
-		bound := genericLineWork(t, scope.db, boundPosting(t, call, FleetPostingPlanned))
+		require.Empty(t, genericLineWork(t, scope.db, pageCost, call).growth(small[i], 32, 32))
+		bound := genericLineWork(t, scope.db, pageCost, boundPosting(t, call, FleetPostingPlanned))
 		require.NotEmpty(t, bound.growth(boundSmall[i], 32, 32), "binding posting must lose the bounded path")
 	}
 
@@ -301,9 +332,9 @@ func TestFleetUnpostedLinesGenericPlanUsesThePartialIndexOnPostgres(t *testing.T
 	f.addOperations(t, foreign, "running", 24, 1)
 	vacuumLedger(t, f)
 	call := count(db, planned)
-	require.Empty(t, genericLineWork(t, db, call).growth(small[0], 32, 32))
+	require.Empty(t, genericLineWork(t, db, pageCost, call).growth(small[0], 32, 32))
 	require.NoError(t, f.db.Exec(`DROP INDEX "device-management".ix_fleet_operation_lines_tenant_planned`).Error)
-	require.NotEmpty(t, genericLineWork(t, db, call).growth(small[0], 32, 32), "losing the tenant seek must exceed the same budget")
+	require.NotEmpty(t, genericLineWork(t, db, pageCost, call).growth(small[0], 32, 32), "losing the tenant seek must exceed the same budget")
 
 	// Simulate a failed concurrent build. Duplicate planned tenants leave
 	// the index invalid. Replay must replace it, and then safely run again.
@@ -312,7 +343,7 @@ func TestFleetUnpostedLinesGenericPlanUsesThePartialIndexOnPostgres(t *testing.T
 	for range 2 {
 		require.NoError(t, schema.NewBoundedProbeIndexesSchema().Migrate(f.db))
 	}
-	require.Empty(t, genericLineWork(t, db, call).growth(small[0], 32, 32), "replay restores the bounded tenant seek")
+	require.Empty(t, genericLineWork(t, db, pageCost, call).growth(small[0], 32, 32), "replay restores the bounded tenant seek")
 }
 
 // Starting or resuming an operation counts the candidate's PLANNED lines (and, separately, the

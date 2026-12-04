@@ -18,6 +18,13 @@ import (
 
 const attributeOrphanBatchSize = 1000
 
+// The scalar lookups use the unique, non-null devices primary key. Keeping
+// them correlated makes the probe cost depend on the asking tenant's rows.
+const (
+	orphanAttributeOwnerMissing  = "(SELECT 1 FROM devices WHERE devices.id = entity_attributes.entity_id) IS NULL"
+	orphanGenerationOwnerMissing = "(SELECT 1 FROM devices WHERE devices.id = entity_attribute_generations.device_id) IS NULL"
+)
+
 var deviceAttributeOrphansRemoved = promauto.NewCounterVec(prometheus.CounterOpts{
 	Name: "device_attribute_orphans_removed_total",
 	Help: "Orphaned device attribute and generation rows removed after previous-release device deletes.",
@@ -52,7 +59,7 @@ func (api *Api) CountOrphanedDeviceAttributes(ctx context.Context) (int64, error
 		}
 		var heads int64
 		if err := tx.Model(&AttributeGeneration{}).
-			Where("NOT EXISTS (SELECT 1 FROM devices WHERE devices.id = entity_attribute_generations.device_id)").
+			Where(orphanGenerationOwnerMissing).
 			Count(&heads).Error; err != nil {
 			return err
 		}
@@ -64,15 +71,17 @@ func (api *Api) CountOrphanedDeviceAttributes(ctx context.Context) (int64, error
 
 // orphanAttributeHalves is the tenant's device attribute rows whose device no longer exists, as two
 // disjoint halves that together are every such physical row: the live rows, then the soft-deleted
-// ones, which remain physical rows until the sweep deletes them. The literal
-// entity type lets prepared plans use the device-only covering index. It can
-// constrain both the tenant and each deleted_at range from the index.
+// ones, which remain physical rows until the sweep deletes them. PostgreSQL
+// uses the bytewise device discriminator of the two covering probe indexes.
+// The digest's attribute join uses its ordinary, scope-and-key index paths.
 func orphanAttributeHalves(tx *gorm.DB) [2]*gorm.DB {
+	device := "entity_type = 'device'"
+	if tx.Dialector.Name() == "postgres" {
+		device = `entity_type COLLATE "C" = 'device'`
+	}
 	return [2]*gorm.DB{
-		tx.Model(&EntityAttribute{}).Where("entity_type = 'device'").
-			Where("NOT EXISTS (SELECT 1 FROM devices WHERE devices.id = entity_attributes.entity_id)"),
-		tx.Unscoped().Model(&EntityAttribute{}).Where("entity_type = 'device'").Where("deleted_at IS NOT NULL").
-			Where("NOT EXISTS (SELECT 1 FROM devices WHERE devices.id = entity_attributes.entity_id)"),
+		tx.Model(&EntityAttribute{}).Where(device).Where(orphanAttributeOwnerMissing),
+		tx.Unscoped().Model(&EntityAttribute{}).Where(device).Where("deleted_at IS NOT NULL").Where(orphanAttributeOwnerMissing),
 	}
 }
 
@@ -118,7 +127,7 @@ func hasOrphanedDeviceAttributesOn(tx *gorm.DB) (bool, error) {
 		}
 	}
 	if err := tx.Model(&AttributeGeneration{}).
-		Where("NOT EXISTS (SELECT 1 FROM devices WHERE devices.id = entity_attribute_generations.device_id)").
+		Where(orphanGenerationOwnerMissing).
 		Limit(1).Pluck("id", &hits).Error; err != nil {
 		return false, err
 	}

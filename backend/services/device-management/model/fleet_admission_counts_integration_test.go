@@ -72,6 +72,10 @@ func TestCreateAdmissionInstanceRetainedLinesCountsOtherTenantsOnPostgres(t *tes
 // Admission's retained-lines budget is read from the operation headers, and its evidence-open
 // budget along the partial index of exactly the lines it counts: neither reads the settled history.
 func TestFleetAdmissionCountsDoNotReadTheRetainedLedgerOnPostgres(t *testing.T) {
+	forPlanPageCosts(t, checkFleetAdmissionCountsWork)
+}
+
+func checkFleetAdmissionCountsWork(t *testing.T, pageCost string) {
 	api := NewApi(driverPGManager(t))
 	f := newCostFixture(t, api)
 	// The tenant's AMBIGUOUS backlog (6 x 1480 open lines), one RUNNING change (740 open, 1260
@@ -120,7 +124,7 @@ func TestFleetAdmissionCountsDoNotReadTheRetainedLedgerOnPostgres(t *testing.T) 
 		}
 		require.Len(t, counts, len(small), "two planned counts and two pairs of open/candidate counts")
 		for j, query := range counts {
-			work := measureWork(t, f.db, query, "fleet_operation_lines")
+			work := measureWorkAtPageCost(t, f.db, pageCost, query, "fleet_operation_lines")
 			if i == 0 {
 				small[j] = work
 			} else {
@@ -130,7 +134,7 @@ func TestFleetAdmissionCountsDoNotReadTheRetainedLedgerOnPostgres(t *testing.T) 
 			// cannot use a partial index on posting.
 			control := strings.Replace(query, "posting = ", "(posting::text || '') = ", 1)
 			require.NotEqual(t, query, control)
-			bad := measureWork(t, f.db, control, "fleet_operation_lines")
+			bad := measureWorkAtPageCost(t, f.db, pageCost, control, "fleet_operation_lines")
 			if i == 0 {
 				controlSmall[j] = bad
 			} else if !strings.Contains(query, "operation_id") {

@@ -24,39 +24,63 @@ func (orphanProbeIndexSnapshot) TableName() string {
 	return `"device-management".entity_attributes`
 }
 
-type tenantPlannedIndexSnapshot struct {
-	TenantId string
-	Posting  string
+type fleetProbeIndexSnapshot struct {
+	ID            uint
+	TenantId      string
+	OperationId   uint
+	Ordinal       int32
+	Posting       string
+	NextAttemptAt sql.NullTime
 }
 
-func (tenantPlannedIndexSnapshot) TableName() string {
+func (fleetProbeIndexSnapshot) TableName() string {
 	return `"device-management".fleet_operation_lines`
 }
 
+type probeIndex struct {
+	name, table, definition string
+}
+
+func boundedProbeIndexes() []probeIndex {
+	attributes := orphanProbeIndexSnapshot{}.TableName()
+	lines := fleetProbeIndexSnapshot{}.TableName()
+	// Separate the live and tombstone predicates so the indexes can store
+	// only the tenant and device IDs and deduplicate repeated attribute keys.
+	// The bytewise device discriminator is specific to the orphan queries.
+	// The digest's ordinary equality leaves its scope/key indexes eligible.
+	const device = `(tenant_id, entity_id) WHERE entity_type COLLATE "C" = 'device' AND `
+	return []probeIndex{
+		{"ix_entity_attributes_device_orphan_probe", attributes, device + `deleted_at IS NULL`},
+		{"ix_entity_attributes_device_orphan_tombstone_probe", attributes, device + `deleted_at IS NOT NULL`},
+		{"ix_fleet_operation_lines_tenant_planned", lines, `(tenant_id) WHERE posting = 'PLANNED'`},
+		{"ix_fleet_operation_lines_due_first", lines, `(tenant_id, operation_id, ordinal) INCLUDE (id) WHERE posting = 'PLANNED' AND next_attempt_at IS NULL`},
+		{"ix_fleet_operation_lines_due_retry", lines, `(tenant_id, operation_id, next_attempt_at) INCLUDE (id, ordinal) WHERE posting = 'PLANNED' AND next_attempt_at IS NOT NULL`},
+	}
+}
+
 // NewBoundedProbeIndexesSchema adds covering access paths for the device
-// attribute probe and the tenant-scoped planned-line admission count.
+// orphan probe, planned-line admission count and driver batches.
 func NewBoundedProbeIndexesSchema() *gormigrate.Migration {
-	const orphan = "ix_entity_attributes_device_orphan_probe"
-	const planned = "ix_fleet_operation_lines_tenant_planned"
+	indexes := boundedProbeIndexes()
 	return &gormigrate.Migration{
 		ID: "20270114164115",
 		Migrate: func(tx *gorm.DB) error {
 			if tx.Dialector.Name() != "postgres" {
 				return nil
 			}
-			if err := buildProbeIndex(tx, orphan, orphanProbeIndexSnapshot{}.TableName(),
-				`(tenant_id, deleted_at, entity_id) INCLUDE (entity_type) WHERE entity_type = 'device'`); err != nil {
-				return err
+			for _, index := range indexes {
+				if err := buildProbeIndex(tx, index.name, index.table, index.definition); err != nil {
+					return err
+				}
 			}
-			return buildProbeIndex(tx, planned, tenantPlannedIndexSnapshot{}.TableName(),
-				`(tenant_id) WHERE posting = 'PLANNED'`)
+			return nil
 		},
 		Rollback: func(tx *gorm.DB) error {
 			if tx.Dialector.Name() != "postgres" {
 				return nil
 			}
-			for _, index := range []string{planned, orphan} {
-				if err := dropProbeIndex(tx, index); err != nil {
+			for _, index := range indexes {
+				if err := dropProbeIndex(tx, index.name); err != nil {
 					return err
 				}
 			}
