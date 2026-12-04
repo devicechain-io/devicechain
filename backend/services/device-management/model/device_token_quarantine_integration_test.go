@@ -189,9 +189,19 @@ func TestTokenQuarantinePostgresRecoveryCanCommitDuringPruneRetentionRead(t *tes
 	removed, err := f.api.DeleteDevice(ctx, request.Token)
 	require.NoError(t, err)
 	require.True(t, removed)
+	// The Postgres deletion trigger writes the tombstone awaiting the session sweep, and a
+	// draining tombstone's pass only advances the drain: retention is read once it has drained.
+	// With no session kicker one pass records the drain, and the window then runs from it.
 	row, _, err := other.DeviceTokenQuarantine(ctx, request.Token)
 	require.NoError(t, err)
 	require.NotNil(t, row)
+	require.True(t, row.draining())
+	require.NoError(t, f.api.PruneDeviceTokenTombstones(ctx))
+	row, _, err = other.DeviceTokenQuarantine(ctx, request.Token)
+	require.NoError(t, err)
+	require.NotNil(t, row)
+	require.False(t, row.draining())
+	require.NotNil(t, row.DrainedAt)
 
 	hold := &pgQuarantineRetentionHold{
 		quarantineTestBroker: *broker, tenant: f.tenant, reached: make(chan struct{}), release: make(chan struct{}),
@@ -199,7 +209,7 @@ func TestTokenQuarantinePostgresRecoveryCanCommitDuringPruneRetentionRead(t *tes
 	f.api.TokenQuarantine = hold
 	f.api.tokenPruneTenant = f.tenant
 	// Even at the cached deadline the prune pass must read live retention before deleting.
-	f.api.ownershipNow = func() time.Time { return row.DeletedAt.Add(broker.window) }
+	f.api.ownershipNow = func() time.Time { return row.reuseDeadline(broker.window) }
 	var released sync.Once
 	unblock := func() { released.Do(func() { close(hold.release) }) }
 	defer unblock()
