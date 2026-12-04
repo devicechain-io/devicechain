@@ -17,6 +17,31 @@ import (
 	"gorm.io/gorm"
 )
 
+// orphanProbeNode is the part of an EXPLAIN (ANALYZE, FORMAT JSON) node the sweep is judged by.
+type orphanProbeNode struct {
+	Relation  string            `json:"Relation Name"`
+	Index     string            `json:"Index Name"`
+	IndexCond string            `json:"Index Cond"`
+	NodeType  string            `json:"Node Type"`
+	Rows      float64           `json:"Actual Rows"`
+	Loops     float64           `json:"Actual Loops"`
+	Filtered  float64           `json:"Rows Removed by Filter"`
+	Plans     []orphanProbeNode `json:"Plans"`
+}
+
+// attributeScans returns every node that reads entity_attributes (a bitmap index scan names only
+// its index, every other scan its relation).
+func (n orphanProbeNode) attributeScans() []orphanProbeNode {
+	var out []orphanProbeNode
+	if n.Relation == "entity_attributes" || (n.NodeType == "Bitmap Index Scan" && strings.Contains(n.Index, "entity_attr")) {
+		out = append(out, n)
+	}
+	for _, child := range n.Plans {
+		out = append(out, child.attributeScans()...)
+	}
+	return out
+}
+
 func TestOrphanSweepCandidatesStayWithinTenantOnPostgres(t *testing.T) {
 	api := NewApi(driverPGManager(t))
 	ctx := core.WithTenant(context.Background(), "sweep-asking")

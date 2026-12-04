@@ -4289,6 +4289,7 @@ jobs:
       - migrations
       - migrations-timescaledb-next
       - integration
+      - integration-pg17
       - license
       - actions
       - docs
@@ -4350,6 +4351,7 @@ jobs:
               | if $d.result != "success" then empty
                 elif $job == "go" and $d.outputs.go_legs == "[]" then "discover planned no Go legs"
                 elif $job == "integration" and $d.outputs.integration == "[]" then "discover planned no integration legs"
+                elif $job == "integration-pg17" and $d.outputs.integration_device_pg17 == "[]" then "discover planned no PostgreSQL 17 integration legs"
                 elif $job == "image-smoke" and $d.outputs.smoke == "[]" then "discover planned no image-smoke legs"
                 elif $job == "frontend" and $d.outputs.frontend == "false" then "the diff reaches nothing the frontend reads"
                 elif $job == "fleet-runner" and $d.outputs.fleet_runner == "false" then "the diff reaches nothing the fleet runner builds from or runs against"

@@ -183,7 +183,7 @@ func TestFleetDueLinesGenericPlanUsesThePartialIndexOnPostgres(t *testing.T) {
 			// Grow both the posted history and the future range of the same operation.
 			require.NoError(t, f.db.Exec(`INSERT INTO `+lines+`
  (tenant_id, operation_id, ordinal, target_id, posting, next_attempt_at)
- SELECT ?, ?, g, ? + g, CASE WHEN g % 2 = 0 THEN 'POSTED' ELSE 'PLANNED' END,
+ SELECT ?, ?, g, ?::bigint + g, CASE WHEN g % 2 = 0 THEN 'POSTED' ELSE 'PLANNED' END,
  CASE WHEN g % 2 <> 0 THEN now() + interval '1 day' END
  FROM generate_series(129, 10000) g`, f.active, ids["backoff"],
 				f.devices+int64(ids["backoff"])*100000).Error)
