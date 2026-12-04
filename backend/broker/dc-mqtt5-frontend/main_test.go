@@ -137,7 +137,7 @@ type previewWire struct {
 	check     func()
 }
 
-func startPreviewWire(t *testing.T, limits messaging.MQTT5QueueLimits) *previewWire {
+func startPreviewWire(t *testing.T, limits messaging.MQTT5QueueLimits, noHandoff ...bool) *previewWire {
 	t.Helper()
 	const instance = "inst-1"
 	cfg := frontend.DefaultConfig()
@@ -157,6 +157,14 @@ func startPreviewWire(t *testing.T, limits messaging.MQTT5QueueLimits) *previewW
 	_, err = js.CreateKeyValue(&nats.KeyValueConfig{Bucket: messaging.LockBucketName(instance), TTL: 30 * time.Second})
 	require.NoError(t, err)
 	require.NoError(t, messaging.EnsureMQTT5Queues(t.Context(), js, instance, limits))
+	if len(noHandoff) == 0 {
+		// The wire tests hold the queues for inspection instead of draining them.
+		sub, err := messaging.QueueSubscribeSynced(nc, messaging.MQTT5HandoffHealthSubject(instance), "", func(msg *nats.Msg) {
+			_ = msg.Respond([]byte(messaging.MQTT5HandoffMode(false)))
+		})
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = sub.Unsubscribe() })
+	}
 	srv, err := frontend.New(cfg, nc, pressureAuthorizer{})
 	require.NoError(t, err)
 	t.Cleanup(srv.Close)
@@ -194,6 +202,15 @@ func (w *previewWire) connect(t *testing.T) (net.Conn, byte) {
 }
 
 const pressureSubject = "inst-1.acme.devices.sensor.events"
+
+func TestPreviewQueuesWithoutHandoffRefuseReadinessAndConnect(t *testing.T) {
+	w := startPreviewWire(t, messaging.MQTT5QueueLimits{MaxBytes: 1 << 20, MaxMsgs: 100}, true)
+	err := w.srv.CheckRoute(t.Context(), func(context.Context) error { return nil })
+	require.Error(t, err)
+	require.Equal(t, http.StatusServiceUnavailable, w.readiness())
+	_, code := w.connect(t)
+	require.Equal(t, byte(0x88), code)
+}
 
 // publish1 sends one QoS 1 PUBLISH and returns its PUBACK reason, or an error if the session ended
 // without one.

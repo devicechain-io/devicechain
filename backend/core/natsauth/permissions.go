@@ -423,6 +423,9 @@ func exceptionGrant(g *grant, instance, area string) {
 		for _, stream := range messaging.TenantScopedBucketStreams(instance) {
 			g.api("STREAM.INFO."+stream, "STREAM.PURGE."+stream)
 		}
+		for _, lane := range messaging.MQTT5Lanes() {
+			g.api("STREAM.PURGE." + messaging.MQTT5QueueStream(instance, lane))
+		}
 		// ...and tells the replicas that cache them to let go of the tenant's entries.
 		g.publish(messaging.TenantCacheEvictionSubjects(instance))
 		for _, s := range []string{messaging.MqttMessageStore, messaging.MqttRetainedStore, messaging.MqttPubRelStore, messaging.MqttQoS2InStore} {

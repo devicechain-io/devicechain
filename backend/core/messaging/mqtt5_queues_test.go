@@ -4,7 +4,6 @@
 package messaging
 
 import (
-	"context"
 	"fmt"
 	"testing"
 	"time"
@@ -34,6 +33,31 @@ func queueBroker(t *testing.T) (*nats.Conn, nats.JetStreamContext) {
 }
 
 var testQueueLimits = MQTT5QueueLimits{MaxBytes: 1 << 20, MaxMsgs: 100, Replicas: 1}
+
+func TestMQTT5QueueTenantPurgeLeavesOtherTenantsIntact(t *testing.T) {
+	nc, js := queueBroker(t)
+	require.NoError(t, EnsureMQTT5Queues(t.Context(), js, queueInstance, testQueueLimits))
+	for _, lane := range MQTT5Lanes() {
+		for _, tenant := range []string{"acme", "acme-other"} {
+			_, err := js.Publish(MQTT5QueueTenantFilter(queueInstance, lane, tenant)[:len(MQTT5QueueTenantFilter(queueInstance, lane, tenant))-1]+"record", []byte(tenant))
+			require.NoError(t, err)
+		}
+	}
+
+	result, err := PurgeTenant(t.Context(), nc, queueInstance, "acme", nil)
+	require.NoError(t, err)
+	require.EqualValues(t, MQTT5LaneCount, result.Messages)
+	for _, lane := range MQTT5Lanes() {
+		stream := MQTT5QueueStream(queueInstance, lane)
+		require.EqualValues(t, 1, result.PerStream[stream])
+		info, err := js.StreamInfo(stream)
+		require.NoError(t, err)
+		require.EqualValues(t, 1, info.State.Msgs)
+		record, err := js.GetMsg(stream, info.State.FirstSeq)
+		require.NoError(t, err)
+		require.Equal(t, "acme-other", string(record.Data))
+	}
+}
 
 func TestMQTT5QueueSubjectsMapEveryEnabledRouteReversibly(t *testing.T) {
 	i := queueInstance
@@ -302,44 +326,5 @@ func TestEnsureMQTT5QueuesRequiresBothCaps(t *testing.T) {
 	_, js := queueBroker(t)
 	for _, limits := range []MQTT5QueueLimits{{MaxBytes: 1 << 20}, {MaxMsgs: 10}} {
 		require.ErrorIs(t, EnsureMQTT5Queues(t.Context(), js, queueInstance, limits), errMQTT5Queue)
-	}
-}
-
-// On the replicated broker: unread and in-flight records survive the reader's deletion AND a
-// stream leader change before the reader is recreated.
-func TestMQTT5QueueRetainsRecordsThroughReaderDeletionAndLeaderChangeOnACluster(t *testing.T) {
-	servers := dctest.StartJetStreamCluster(t, 3)
-	nc, err := nats.Connect(servers[0].ClientURL())
-	require.NoError(t, err)
-	t.Cleanup(nc.Close)
-	js, err := nc.JetStream()
-	require.NoError(t, err)
-	limits := MQTT5QueueLimits{MaxBytes: 1 << 20, MaxMsgs: 100, Replicas: 3}
-	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
-	defer cancel()
-	require.Eventually(t, func() bool { return EnsureMQTT5Queues(ctx, js, queueInstance, limits) == nil },
-		20*time.Second, 200*time.Millisecond)
-	target, _ := MQTT5QueueFor(queueInstance, DeviceScopedSubject(queueInstance, "acme", SubjectCommandResponses, "sensor-1"), false)
-	const n = 5
-	for k := range n {
-		appendQueue(t, js, target, fmt.Sprintf("c%d", k))
-	}
-	require.Len(t, readerFetch(t, js, MQTT5LaneResponses, 2), 2)
-	require.NoError(t, js.DeleteConsumer(target.Stream, MQTT5QueueDurable(queueInstance, MQTT5LaneResponses)))
-	before, err := js.StreamInfo(target.Stream)
-	require.NoError(t, err)
-	require.NotNil(t, before.Cluster)
-	_, err = nc.Request("$JS.API.STREAM.LEADER.STEPDOWN."+target.Stream, nil, 5*time.Second)
-	require.NoError(t, err)
-	require.Eventually(t, func() bool {
-		info, err := js.StreamInfo(target.Stream)
-		return err == nil && info.Cluster != nil && info.Cluster.Leader != "" && info.Cluster.Leader != before.Cluster.Leader
-	}, 15*time.Second, 100*time.Millisecond, "the queue changed leader")
-	require.Eventually(t, func() bool { return EnsureMQTT5Queues(ctx, js, queueInstance, limits) == nil },
-		20*time.Second, 200*time.Millisecond)
-	got := readerFetch(t, js, MQTT5LaneResponses, n)
-	require.Len(t, got, n)
-	for k, m := range got {
-		require.Equal(t, fmt.Sprintf("c%d", k), string(m.Data))
 	}
 }

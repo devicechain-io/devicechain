@@ -156,7 +156,7 @@ type DeviceShare struct {
 	children map[deviceShareKey]int
 	// streamAt is, per stream, the latest append time charged on it (never ahead of now): the
 	// timeline that stream's backlog buckets refill on, which the sweep reads.
-	streamAt  [ingestStreams]time.Time
+	streamAt  [deviceShareStreams]time.Time
 	lastSweep time.Time
 	lastLog   time.Time
 	unlogged  int
@@ -169,8 +169,10 @@ type deviceShareKey struct{ tenant, gateway, device string }
 
 // A device's buckets: its live bucket, then one backlog bucket per stream (1 + the stream).
 const (
-	deviceShareLive  = 0
-	deviceShareLanes = 1 + ingestStreams
+	deviceShareLive    = 0
+	deviceSharePreview = ingestStreams
+	deviceShareStreams = ingestStreams + 1
+	deviceShareLanes   = 1 + deviceShareStreams
 )
 
 // deviceShareEntry is one device's buckets. A bucket not in use is the zero value.
@@ -283,7 +285,7 @@ func (s *DeviceShare) AllowGatewayN(tenant, gateway, device string, stream int, 
 	if s == nil || tenant == "" || device == "" || n <= 0 {
 		return true
 	}
-	if stream < 0 || stream >= ingestStreams {
+	if stream < 0 || stream >= deviceShareStreams {
 		panic(fmt.Sprintf("processor.DeviceShare.AllowN: %d is not a reader stream", stream))
 	}
 	c := s.ceiling(tenant)

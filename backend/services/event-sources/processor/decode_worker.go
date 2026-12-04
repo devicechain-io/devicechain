@@ -92,6 +92,9 @@ type rawMessage struct {
 	// at the tenant's ceiling, so a transport that tells its sender about a shed can say so
 	// and does not report the message as accepted. nil for a transport that does not.
 	shed func()
+	// Preview records policy decisions before settling accepted publishes.
+	terminal      func(error)
+	publishUplink func(*model.UnresolvedEvent, interface{}) error
 }
 
 // settle reports the handling outcome for a raw message, tolerating a transport
@@ -107,6 +110,14 @@ func (r rawMessage) settle(err error) {
 	if r.done != nil {
 		r.done(err)
 	}
+}
+
+func (r rawMessage) settleReadingShed() {
+	if r.terminal != nil {
+		r.terminal(errors.New("tenant or device reading ceiling exceeded"))
+		return
+	}
+	r.settle(nil)
 }
 
 // ErrDeadLetterUnavailable marks a handling failure whose payload the worker
@@ -244,7 +255,9 @@ func (wrk *DecodeWorker) Process() {
 				//
 				// When that route ITSELF fails the message is still unhandled, but it is
 				// marked so the source does not re-attempt a route that has just failed.
-				if routeErr := wrk.Failed(wrk.SourceId, raw.tenant, raw.payload, err); routeErr != nil {
+				if raw.terminal != nil {
+					raw.terminal(err)
+				} else if routeErr := wrk.Failed(wrk.SourceId, raw.tenant, raw.payload, err); routeErr != nil {
 					raw.settle(fmt.Errorf("%w: %w", ErrDeadLetterUnavailable, routeErr))
 				} else {
 					raw.settle(nil)
@@ -258,7 +271,7 @@ func (wrk *DecodeWorker) Process() {
 				if raw.shed != nil {
 					raw.shed()
 				}
-				raw.settle(nil)
+				raw.settleReadingShed()
 			} else {
 				wrk.Callback(wrk.SourceId, raw.tenant, event, payload, raw.dedupID, raw.settle)
 			}

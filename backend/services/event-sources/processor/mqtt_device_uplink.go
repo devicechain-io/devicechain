@@ -125,6 +125,10 @@ func (u *uplinkRunner) terminal(source string, raw rawMessage, result string, ca
 // failed-decode publish, so only a slot, or a wiring defect that is not worth a slot, calls it.
 func (u *uplinkRunner) recordNow(source string, raw rawMessage, result string, cause error) {
 	u.count(result)
+	if raw.terminal != nil {
+		raw.terminal(cause)
+		return
+	}
 	if u == nil || u.failed == nil {
 		raw.settle(nil)
 		return
@@ -287,7 +291,7 @@ func (u *uplinkRunner) carry(source string, raw rawMessage, mark func(*model.Unr
 		if raw.shed != nil {
 			raw.shed()
 		}
-		raw.settle(nil)
+		raw.settleReadingShed()
 		return
 	}
 	if u.rt.Charged != nil {
@@ -307,7 +311,12 @@ func (u *uplinkRunner) carry(source string, raw rawMessage, mark func(*model.Unr
 	mark(event)
 
 	publish := func() {
-		err := u.rt.Publish(source, raw.tenant, event, carried, raw.dedupID)
+		var err error
+		if raw.publishUplink != nil {
+			err = raw.publishUplink(event, carried)
+		} else {
+			err = u.rt.Publish(source, raw.tenant, event, carried, raw.dedupID)
+		}
 		switch {
 		case err == nil:
 			u.count(DeviceUplinkAccepted)

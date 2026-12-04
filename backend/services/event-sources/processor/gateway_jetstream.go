@@ -922,6 +922,80 @@ func (es *GatewayJetStreamSource) dedupID(tenant string, msg messaging.Message) 
 	return DedupID(tenant, msg.StreamSeq)
 }
 
+// MQTT5EventForwarder runs accepted Preview events through the same decoder, device
+// assertions, reading gates and raw-uplink carrier as the gateway capture path.
+// The Preview worker owns settlement and uses the per-message writers for every delivery.
+func (es *GatewayJetStreamSource) MQTT5EventForwarder(rawUplinks bool, build InboundMessageFunc, writer messaging.MessageWriter,
+	publishUplink func(context.Context, string, messaging.Message, *model.UnresolvedEvent, interface{}) error,
+	record func(context.Context, string, messaging.Message, error) error,
+) (func(context.Context, messaging.Message) error, error) {
+	if rawUplinks && es.uplinks == nil {
+		return nil, errors.New("MQTT 5 handoff requires the device uplink decoder route")
+	}
+	uplinks := newUplinkRunner(es.uplinks, es.readings, es.failed)
+	return func(ctx context.Context, msg messaging.Message) error {
+		tenant, _ := core.TenantFromContext(ctx)
+		discard := func(reason string) error {
+			return record(ctx, tenant, msg, errors.New(reason))
+		}
+		gateway, _, _ := messaging.ParseDeviceEventsSubject(msg.Subject)
+		device := deviceFromSubject(msg.Subject)
+		if core.ValidateToken(device) != nil || (gateway != "" && core.ValidateToken(gateway) != nil) {
+			return discard("invalid device or gateway in MQTT 5 handoff route")
+		}
+		redelivery := msg.NumDelivered > 1
+		if !redelivery && !es.shares.allowMessage(tenant, gateway, device, deviceSharePreview, msg.AppendTime) {
+			return discard("device message ceiling exceeded")
+		}
+		var meterAt time.Time
+		if es.meter != nil {
+			meterAt = es.meter(tenant, msg.AppendTime)
+		}
+		if es.allow != nil && !es.allow(es.Id, tenant, meterAt, redelivery, OriginAuthenticated) {
+			return discard("tenant message ceiling exceeded")
+		}
+		es.received(es.Id, msg.Value)
+		_, isUplink := messaging.ParseDeviceUplinkSubject(msg.Subject)
+		var remote trace.SpanContext
+		if tracing.Enabled() {
+			remote = trace.SpanContextFromContext(msg.TraceContext())
+		}
+		done := make(chan error, 1)
+		messages := make(chan rawMessage, 1)
+		messages <- rawMessage{
+			remote: remote, tenant: tenant, payload: msg.Value, device: device, stream: deviceSharePreview,
+			shares: es.shares, dedupID: msg.DedupID, receivedAt: msg.AppendTime, meterAt: meterAt,
+			redelivery: redelivery, origin: OriginAuthenticated, assertion: assertedByCaptureBroker(msg),
+			uplink: isUplink, done: func(err error) { done <- err },
+			terminal: func(error) { done <- discard("MQTT 5 payload rejected") },
+			publishUplink: func(event *model.UnresolvedEvent, payload interface{}) error {
+				return publishUplink(ctx, tenant, msg, event, payload)
+			},
+		}
+		close(messages)
+		worker := NewDecodeWorker(0, es.Id, es.Decoder, messages, es.readings,
+			Inline(func(source, tenant string, event *model.UnresolvedEvent, payload interface{}, id string) error {
+				_, out, ok := build(source, tenant, event, payload, id)
+				if !ok {
+					return discard("could not build MQTT 5 event")
+				}
+				out.Headers = msg.Headers
+				if event.TraceContext != nil {
+					out = out.WithTraceContext(event.TraceContext)
+				}
+				return writer.WriteMessages(core.WithTenant(ctx, tenant), out)
+			}), es.failed)
+		worker.Uplinks = uplinks
+		worker.Process()
+		select {
+		case result := <-done:
+			return result
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}, nil
+}
+
 // shareStream is the reader stream this source's device-share charges are read from.
 func (es *GatewayJetStreamSource) shareStream() int {
 	if es.fromStore {

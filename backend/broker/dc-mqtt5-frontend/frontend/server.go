@@ -209,6 +209,9 @@ func (s *Server) CheckRoute(ctx context.Context, probe func(context.Context) err
 	if err == nil {
 		s.setQueues(&queues, sample)
 		err = probe(ctx)
+		if err == nil {
+			err = messaging.ProbeMQTT5Handoff(ctx, s.nc, s.cfg.Instance, s.cfg.RawUplinks)
+		}
 	} else {
 		s.setQueues(nil, sample)
 	}

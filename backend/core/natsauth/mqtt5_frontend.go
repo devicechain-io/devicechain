@@ -39,6 +39,8 @@ func MQTT5FrontendPermissions(instanceId string, rawUplinks bool) (Permissions, 
 	i := instanceId
 	g.publish(messaging.MQTT5PublishSubjects(i, rawUplinks)...)
 	g.publish(messaging.MQTT5QueuePublishSubjects(i, rawUplinks)...)
+	g.publish(messaging.MQTT5HandoffHealthSubject(i))
+	g.subscribe(messaging.MQTT5HandoffHealthReply(i, "*"))
 	for _, lane := range messaging.MQTT5Lanes() {
 		g.api("STREAM.INFO." + messaging.MQTT5QueueStream(i, lane))
 	}
@@ -69,6 +71,8 @@ func AddMQTT5FrontendLogin(instanceId string, users map[string]map[string]Permis
 	}
 	door := messaging.MQTT5AuthorizeSubject(instanceId)
 	health := messaging.MQTT5HealthSubject(instanceId)
+	handoff := messaging.MQTT5HandoffHealthSubject(instanceId)
+	handoffReply := messaging.MQTT5HandoffHealthReply(instanceId, "*")
 	legacyDoors := messaging.MQTT5LegacyDoorSubjects(instanceId)
 	presence := messaging.MQTT5PresenceSubject(instanceId)
 	inbox := messaging.InboxPrefix(messaging.MQTT5FrontendPrincipal) + ".>"
@@ -116,6 +120,29 @@ func AddMQTT5FrontendLogin(instanceId string, users map[string]map[string]Permis
 		queues := messaging.MQTT5QueueAllSubjects(instanceId)
 		pub.Deny = append(pub.Deny, queues)
 		sub.Deny = append(sub.Deny, queues)
+		pub.Deny = append(pub.Deny, handoff)
+		sub.Deny = append(sub.Deny, handoffReply)
+		if user == LoginUser(mqttGatewayArea) {
+			g := newGrant()
+			g.publish(handoffReply)
+			g.subscribe(handoff)
+			for _, lane := range messaging.MQTT5Lanes() {
+				q := messaging.MQTT5QueueStream(instanceId, lane)
+				d := messaging.MQTT5QueueDurable(instanceId, lane)
+				g.api("STREAM.INFO."+q, "STREAM.CREATE."+q,
+					"CONSUMER.INFO."+q+"."+d, "CONSUMER.DELETE."+q+"."+d,
+					"CONSUMER.CREATE."+q+"."+d, "CONSUMER.DURABLE.CREATE."+q+"."+d,
+					"CONSUMER.MSG.NEXT."+q+"."+d)
+				g.publish("$JS.ACK." + q + "." + d + ".>")
+			}
+			pub.Allow = append(slices.Clone(pub.Allow), sortedKeys(g.pub)...)
+			sub.Allow = append(slices.Clone(sub.Allow), sortedKeys(g.sub)...)
+			slices.Sort(pub.Allow)
+			slices.Sort(sub.Allow)
+		} else {
+			pub.Deny = append(pub.Deny, handoffReply)
+			sub.Deny = append(sub.Deny, handoff)
+		}
 		if user == ServiceUser {
 			// This broad transitional login could otherwise discard what the listener acknowledged,
 			// drop the session leases, or create a stream that captures a protected subject.
@@ -125,7 +152,9 @@ func AddMQTT5FrontendLogin(instanceId string, users map[string]map[string]Permis
 			for _, lane := range messaging.MQTT5Lanes() {
 				q := messaging.MQTT5QueueStream(instanceId, lane)
 				pub.Deny = append(pub.Deny, "$JS.API.STREAM.PURGE."+q, "$JS.API.STREAM.DELETE."+q,
-					"$JS.API.STREAM.MSG.DELETE."+q, "$JS.API.CONSUMER.DELETE."+q+".>")
+					"$JS.API.STREAM.MSG.DELETE."+q, "$JS.API.CONSUMER.DELETE."+q+".>",
+					"$JS.API.CONSUMER.CREATE."+q+".>", "$JS.API.CONSUMER.DURABLE.CREATE."+q+".>",
+					"$JS.API.CONSUMER.MSG.NEXT."+q+".>", "$JS.ACK."+q+".>")
 			}
 		}
 		nonce := messaging.MQTT5NonceSubject(instanceId, "*")
@@ -151,8 +180,8 @@ func AddMQTT5FrontendLogin(instanceId string, users map[string]map[string]Permis
 		perms.Publish, perms.Subscribe = &pub, &sub
 		users[AppAccount][user] = perms
 	}
-	p.Publish.Deny = []string{inbox}
-	p.Subscribe.Deny = []string{door, health}
+	p.Publish.Deny = []string{inbox, handoffReply}
+	p.Subscribe.Deny = []string{door, health, handoff}
 	users[AppAccount][MQTT5FrontendUser] = p
 	return nil
 }

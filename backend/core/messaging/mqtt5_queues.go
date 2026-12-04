@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/nats-io/nats.go"
 )
@@ -56,7 +57,31 @@ const (
 	// mqtt5QueueOwnerKey marks a queue as provisioned for one instance, as the fail-closed store's
 	// owner key does: a stream of the same name made by something else is not this contract.
 	mqtt5QueueOwnerKey = "io.devicechain.mqtt5-queue.owner"
+
+	MQTT5HeaderOrigin     = "Devicechain-Mqtt5-Origin"
+	MQTT5HeaderQoS        = "Devicechain-Mqtt5-Qos"
+	MQTT5HeaderProperties = "Devicechain-Mqtt5-Properties"
+	MQTT5HeaderSubject    = "Devicechain-Mqtt5-Subject"
+	MQTT5HeaderAppendTime = "Devicechain-Mqtt5-Append-Time"
 )
+
+// MQTT5HandoffHealthSubject is answered only by workers using this handoff protocol.
+func MQTT5HandoffHealthSubject(instance string) string {
+	return controlSubjectRoot + instance + ".mqtt5-handoff-health.v1"
+}
+
+// MQTT5HandoffMode binds a health reply to the listener's enabled routes.
+func MQTT5HandoffMode(rawUplinks bool) string {
+	if rawUplinks {
+		return "raw-uplinks"
+	}
+	return "events-only"
+}
+
+// MQTT5QueueDedupID names one accepted record across reader deletion, replay and pod restart.
+func MQTT5QueueDedupID(tenant string, incarnation time.Time, lane MQTT5Lane, seq uint64) string {
+	return fmt.Sprintf("mqtt5:%s:%d:%s:%d", tenant, incarnation.UnixNano(), lane, seq)
+}
 
 // MQTT5QueueStream is the lane's JetStream stream name.
 func MQTT5QueueStream(instance string, lane MQTT5Lane) string {
@@ -279,30 +304,40 @@ func ReadMQTT5Queues(ctx context.Context, js nats.JetStreamContext, instance str
 // An absent or drifted reader IS replaced: on a work queue that loses nothing, and the new reader
 // starts from every retained record.
 func EnsureMQTT5Queues(ctx context.Context, js nats.JetStreamContext, instance string, limits MQTT5QueueLimits) error {
-	if limits.MaxBytes <= 0 || limits.MaxMsgs <= 0 {
-		return fmt.Errorf("%w: both queue caps must be set", errMQTT5Queue)
-	}
-	opt := nats.Context(ctx)
 	for _, lane := range MQTT5Lanes() {
-		want := MQTT5QueueConfig(instance, lane, limits)
-		info, err := js.StreamInfo(want.Name, opt)
-		if errors.Is(err, nats.ErrStreamNotFound) {
-			info, err = js.AddStream(want, opt)
-			if errors.Is(err, nats.ErrStreamNameAlreadyInUse) {
-				info, err = js.StreamInfo(want.Name, opt)
-			}
-		}
-		if err != nil {
-			return fmt.Errorf("provisioning MQTT 5 Preview %s queue: %w", lane, err)
-		}
-		if err := checkMQTT5QueueConfig(instance, lane, info.Config); err != nil {
-			return err
-		}
-		if err := ensureMQTT5QueueReader(ctx, js, instance, lane, info.Config.Replicas); err != nil {
+		if _, err := EnsureMQTT5Queue(ctx, js, instance, lane, limits); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+// EnsureMQTT5Queue reconciles one lane so it can recover independently of the other lanes.
+func EnsureMQTT5Queue(ctx context.Context, js nats.JetStreamContext, instance string, lane MQTT5Lane, limits MQTT5QueueLimits) (*nats.StreamInfo, error) {
+	if limits.MaxBytes <= 0 || limits.MaxMsgs <= 0 {
+		return nil, fmt.Errorf("%w: both queue caps must be set", errMQTT5Queue)
+	}
+	opt := nats.Context(ctx)
+	want := MQTT5QueueConfig(instance, lane, limits)
+	info, err := js.StreamInfo(want.Name, opt)
+	if errors.Is(err, nats.ErrStreamNotFound) {
+		info, err = js.AddStream(want, opt)
+		if errors.Is(err, nats.ErrStreamNameAlreadyInUse) {
+			info, err = js.StreamInfo(want.Name, opt)
+		}
+	}
+	if err != nil {
+		return nil, fmt.Errorf("provisioning MQTT 5 Preview %s queue: %w", lane, err)
+	}
+	if err := checkMQTT5QueueConfig(instance, lane, info.Config); err != nil {
+		return nil, err
+	}
+	return info, ensureMQTT5QueueReader(ctx, js, instance, lane, info.Config.Replicas)
+}
+
+// MQTT5HandoffLimits uses the same effective replication as the platform streams.
+func (nmgr *NatsManager) MQTT5HandoffLimits() MQTT5QueueLimits {
+	return MQTT5QueueLimits{MaxBytes: 64 << 20, MaxMsgs: 100_000, Replicas: nmgr.effectiveStreamReplicas()}
 }
 
 func mqtt5ReaderConforms(instance string, lane MQTT5Lane, got nats.ConsumerConfig) bool {
@@ -310,6 +345,26 @@ func mqtt5ReaderConforms(instance string, lane MQTT5Lane, got nats.ConsumerConfi
 		got.FilterSubject == "" && len(got.FilterSubjects) == 0 &&
 		got.DeliverPolicy == nats.DeliverAllPolicy && got.AckPolicy == nats.AckExplicitPolicy &&
 		got.MaxDeliver == -1
+}
+
+// CheckMQTT5QueueReader verifies a lane and returns its stream and reader incarnations.
+func CheckMQTT5QueueReader(ctx context.Context, js nats.JetStreamContext, instance string, lane MQTT5Lane) (time.Time, time.Time, error) {
+	stream, durable := MQTT5QueueStream(instance, lane), MQTT5QueueDurable(instance, lane)
+	info, err := js.StreamInfo(stream, nats.Context(ctx))
+	if err != nil {
+		return time.Time{}, time.Time{}, err
+	}
+	if err := checkMQTT5QueueConfig(instance, lane, info.Config); err != nil {
+		return time.Time{}, time.Time{}, err
+	}
+	reader, err := js.ConsumerInfo(stream, durable, nats.Context(ctx))
+	if err != nil {
+		return time.Time{}, time.Time{}, err
+	}
+	if !mqtt5ReaderConforms(instance, lane, reader.Config) || info.Created.IsZero() || reader.Created.IsZero() {
+		return time.Time{}, time.Time{}, fmt.Errorf("%w: invalid reader for %s", errMQTT5Queue, stream)
+	}
+	return info.Created, reader.Created, nil
 }
 
 func ensureMQTT5QueueReader(ctx context.Context, js nats.JetStreamContext, instance string, lane MQTT5Lane, replicas int) error {

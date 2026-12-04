@@ -1495,6 +1495,11 @@ func shedClassOf(tenant string) string {
 // dropped identically forever.
 func inboundEventMessage(source string, tenant string, event *model.UnresolvedEvent, payload interface{},
 	dedupID string) (context.Context, messaging.Message, bool) {
+	return buildDeviceEventMessage(source, tenant, event, payload, dedupID, true)
+}
+
+func buildDeviceEventMessage(source, tenant string, event *model.UnresolvedEvent, payload interface{},
+	dedupID string, recordMarshalFailure bool) (context.Context, messaging.Message, bool) {
 	event.Source = source
 	// Like the transport-authenticated clamp below: whatever produced this event, it is not the
 	// integration route, so it carries no integration's authority. Only that route sets the marks,
@@ -1512,7 +1517,7 @@ func inboundEventMessage(source string, tenant string, event *model.UnresolvedEv
 		}
 		return nil, messaging.Message{}, false
 	}
-	return buildInboundMessage(source, tenant, event, payload, dedupID)
+	return buildMessage(source, tenant, event, payload, dedupID, recordMarshalFailure)
 }
 
 // integrationEventMessage is inboundEventMessage for the integration route's events. It differs
@@ -2197,11 +2202,15 @@ func afterMicroserviceStarted(ctx context.Context) error {
 		return err
 	}
 
-	return nil
+	return startPreviewHandoff(ctx)
 }
 
 // Called before microservice has been stopped.
 func beforeMicroserviceStopped(ctx context.Context) error {
+	if stopPreviewHandoff != nil {
+		stopPreviewHandoff(ctx)
+		stopPreviewHandoff = nil
+	}
 	stopGatewayFeedback()
 	// Stop the presence tap before the sources: it holds its own broker connection and
 	// its own goroutines, and a reconciliation pass mid-shutdown would emit into a

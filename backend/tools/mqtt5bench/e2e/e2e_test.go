@@ -177,6 +177,12 @@ func TestPreviewAcceptsQoS1IntoItsWorkQueues(t *testing.T) {
 	const queueBytes = 64 << 10
 	limits := messaging.MQTT5QueueLimits{MaxBytes: queueBytes, MaxMsgs: 1000, Replicas: 1}
 	require.NoError(t, messaging.EnsureMQTT5Queues(ctx, js, rig.Instance, limits))
+	// This test inspects the accepted queue records directly.
+	handoff, err := messaging.QueueSubscribeSynced(b.Service, messaging.MQTT5HandoffHealthSubject(rig.Instance), "", func(msg *nats.Msg) {
+		_ = msg.Respond([]byte(messaging.MQTT5HandoffMode(false)))
+	})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = handoff.Unsubscribe() })
 
 	fnc, err := b.FrontendConn()
 	require.NoError(t, err)

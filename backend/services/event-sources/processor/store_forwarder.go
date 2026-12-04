@@ -105,13 +105,7 @@ func (f *StoreForwarder) forward(ctx context.Context, msg messaging.Message) {
 	if time.Now().Before(f.failUntil) {
 		return // left unacked: redelivered after AckWait, once the stream takes writes again
 	}
-	out := messaging.Message{
-		Key:     []byte(device),
-		Value:   msg.Value,
-		DedupID: msg.DedupID, // named by the reader over the store
-		Headers: msg.Headers,
-	}
-	if err := f.writer.WriteToDevice(core.WithTenant(ctx, tenant), device, out); err != nil {
+	if err := writeStoreMessage(core.WithTenant(ctx, tenant), f.writer, device, msg); err != nil {
 		f.failUntil = time.Now().Add(storeForwarderBackoff)
 		// LEFT UNACKED, as on the capture path: AckWait paces the retry, so a downstream
 		// outage shorter than MaxDeliver x AckWait is ridden out with nothing lost.
@@ -124,4 +118,13 @@ func (f *StoreForwarder) forward(ctx context.Context, msg messaging.Message) {
 		log.Warn().Err(err).Str("stream", f.suffix).Uint64("storeSeq", msg.StreamSeq).
 			Msg("Failed to ack a forwarded message store copy; it will redeliver and be deduped.")
 	}
+}
+
+func writeStoreMessage(ctx context.Context, writer messaging.MessageWriter, device string, msg messaging.Message) error {
+	return writer.WriteToDevice(ctx, device, messaging.Message{
+		Key:     []byte(device),
+		Value:   msg.Value,
+		DedupID: msg.DedupID,
+		Headers: msg.Headers,
+	})
 }

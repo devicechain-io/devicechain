@@ -146,6 +146,20 @@ func PurgeTenant(ctx context.Context, nc *nats.Conn, instanceId, tenant string, 
 	ctx, cancel := context.WithTimeout(ctx, PurgeTimeout)
 	defer cancel()
 
+	// Sweep accepted Preview records before their downstream copies. The tenant
+	// lifecycle fence and repeated settled cuts cover any handoff already in flight.
+	for _, lane := range MQTT5Lanes() {
+		stream := MQTT5QueueStream(instanceId, lane)
+		n, err := purgeSubject(ctx, nc, stream, MQTT5QueueTenantFilter(instanceId, lane, tenant))
+		if err != nil {
+			return res, err
+		}
+		if n > 0 {
+			res.PerStream[stream] += n
+			res.Messages += n
+		}
+	}
+
 	// The declared suffixes already include dead-letter streams; supplement them only
 	// with the configured group streams.
 	for _, suffix := range suffixes {
