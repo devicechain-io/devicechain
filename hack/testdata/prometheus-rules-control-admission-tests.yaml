@@ -91,11 +91,13 @@ tests:
         exp_alerts: []
   - interval: 1m
     input_series:
-      - series: 'devicechain_commanddelivery_control_floor_pending{namespace="dci-devicechain",shard="1"}'
+      - series: 'devicechain_commanddelivery_control_floor_pending{namespace="dci-devicechain"}'
+        values: '1+0x20'
+      - series: 'devicechain_commanddelivery_control_floor_sync_interval_seconds{namespace="dci-devicechain"}'
         values: '1+0x20'
       - series: 'devicechain_commanddelivery_control_floor_sync_age_seconds{namespace="dci-devicechain",shard="2"}'
-        values: '0+60x20'
-      - series: 'devicechain_commanddelivery_control_floor_pending{namespace="other-instance",shard="3"}'
+        values: '0 3+0x19'
+      - series: 'devicechain_commanddelivery_control_floor_pending{namespace="other-instance"}'
         values: '1+0x20'
     alert_rule_test:
       - eval_time: 20m
@@ -104,7 +106,6 @@ tests:
           - exp_labels:
               severity: warning
               devicechain_instance: devicechain
-              shard: "1"
             exp_annotations:
               runbook_url: https://docs.devicechain.io/deployment/alert-runbook#controladmissionevidenceunavailable
               summary: "A command shard has missing or stale control admission evidence"

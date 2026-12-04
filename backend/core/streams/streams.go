@@ -579,7 +579,8 @@ const (
 	// complete current anchor set, published by device-management after every write that
 	// may have changed which tracked relationships it has, so a projection keyed by device
 	// (device-state's live view) can keep a customer-scoped stamp current between events.
-	DeviceOwnership = "device-ownership"
+	DeviceOwnership   = "device-ownership"
+	ControlClaimHeads = "control-claim-heads"
 
 	// AgentActuationKills carries tenant kill facts to local area fences.
 	AgentActuationKills = "agent-actuation-kills"
@@ -1118,6 +1119,7 @@ var All = []Stream{
 	// Window: device-management publishes it with no Nats-Msg-Id (at-most-once).
 	// 0 ids are held, so the window is inert; it is the broker default, so declaring it moves nothing.
 	{Suffix: DeviceOwnership, BackupClass: durability.BackupCheckpoint, Durability: durability.Rebuildable, DurabilityWhy: "ownership changes are projected from the stored relationships", DuplicateWindowSeconds: BrokerDefaultDuplicateWindowSeconds, PlatformAuthored: true, Writers: []string{"device-management"}, Readers: []Reader{{"device-state", ReadDurable}}, Tier: Cold, DeadLetterKind: kindControlFact, Why: "a relationship edit — an operator assigning or claiming a device"},
+	{Suffix: ControlClaimHeads, BackupClass: durability.BackupCheckpoint, Durability: durability.Rebuildable, DurabilityWhy: "command-delivery reconciles current claim floors from device-management", DuplicateWindowSeconds: BrokerDefaultDuplicateWindowSeconds, PlatformAuthored: true, Writers: []string{"device-management"}, Readers: []Reader{{"command-delivery", ReadDurable}}, Tier: Cold, MaxBytesCap: 1 << 20, DeadLetterKind: kindControlFact, Why: "a committed tenant claim or coverage change"},
 
 	// Small control facts; the window deduplicates retries of the same EventID.
 	{Suffix: AgentActuationKills, BackupClass: durability.BackupCheckpoint, Durability: durability.Rebuildable, DurabilityWhy: "the policy head retains the kill state and operators can repeat a kill", DuplicateWindowSeconds: BrokerDefaultDuplicateWindowSeconds, PlatformAuthored: true, Writers: []string{"user-management"}, Readers: []Reader{{"device-management", ReadDurable}, {"command-delivery", ReadDurable}}, Tier: Cold, MaxBytesCap: agentActuationKillsMaxBytesCap, DeadLetterKind: kindControlFact, Why: "tenant agent actuation kills"},

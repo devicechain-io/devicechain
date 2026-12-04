@@ -46,14 +46,23 @@ const (
 // Decision is the raw evidence about one effect. UNKNOWN and WOULD_DEFER
 // carry a reason and any verified observation metadata, with no deciding claim.
 type Decision struct {
-	CoverageEpoch  string `gorm:"-"`
-	Result         Outcome
-	Reason         Reason
-	ClaimToken     string
-	ObservedAt     *time.Time
-	ValidUntil     *time.Time
-	Generation     *int64
-	GenerationFrom GenerationSource
+	CoverageEpoch      string                 `gorm:"-"`
+	DeviceCoverage     *DeviceCoverageVersion `gorm:"-"`
+	FloorCoverageEpoch *int64                 `gorm:"-"`
+	Result             Outcome
+	Reason             Reason
+	ClaimToken         string
+	ObservedAt         *time.Time
+	ValidUntil         *time.Time
+	Generation         *int64
+	GenerationFrom     GenerationSource
+}
+
+// DeviceCoverageVersion identifies the device and the committed SHARED
+// attribute generation supplying its dynamic-group membership inputs.
+type DeviceCoverageVersion struct {
+	Device     uint64
+	Generation int64
 }
 
 func DecisionFromVerdict(verdict Verdict) Decision {

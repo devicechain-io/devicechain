@@ -97,20 +97,21 @@ func (r *ControlAdmissionEntryResolver) ClaimToken() *string      { return contr
 func (r *SchemaResolver) ControlAdmission(ctx context.Context, args struct {
 	Input ControlAdmissionInput
 }) (*ControlAdmissionResolver, error) {
-	return r.controlAdmission(ctx, args.Input, false)
+	return r.controlAdmission(ctx, args.Input, false, false)
 }
 
-func (r *SchemaResolver) controlAdmission(ctx context.Context, input ControlAdmissionInput, includeCoverageEpoch bool) (*ControlAdmissionResolver, error) {
+func (r *SchemaResolver) controlAdmission(ctx context.Context, input ControlAdmissionInput, includeCoverageEpoch, includeMembershipVersion bool) (*ControlAdmissionResolver, error) {
 	if _, err := auth.AuthorizeScoped(ctx, auth.DeviceRead); err != nil {
 		return nil, err
 	}
 	evidence, err := r.GetApi(ctx).ControlAdmissionEvidenceFor(ctx, &model.ControlAdmissionRequest{
-		IncludeCoverageEpoch: includeCoverageEpoch,
-		DeviceTokens:         input.DeviceTokens,
-		PointKey:             input.PointKey,
-		OriginClass:          input.Effect.OriginClass,
-		Kind:                 control.Kind(input.Effect.Kind),
-		Writer:               input.Effect.Writer,
+		IncludeCoverageEpoch:     includeCoverageEpoch,
+		IncludeMembershipVersion: includeMembershipVersion,
+		DeviceTokens:             input.DeviceTokens,
+		PointKey:                 input.PointKey,
+		OriginClass:              input.Effect.OriginClass,
+		Kind:                     control.Kind(input.Effect.Kind),
+		Writer:                   input.Effect.Writer,
 	})
 	if err != nil {
 		return nil, err
@@ -164,6 +165,14 @@ func (r *CommandControlEvidenceResolver) ObservedAt() *string {
 	return controlOptional(controlTime(r.M.At))
 }
 
+func (r *CommandControlEvidenceResolver) FloorCoverageEpoch() *string {
+	if r.M == nil {
+		return nil
+	}
+	epoch := strconv.FormatInt(r.M.CoverageEpoch, 10)
+	return &epoch
+}
+
 func (r *CommandControlEvidenceResolver) Entries() *[]*ControlAdmissionEntryResolver {
 	if r.M == nil {
 		return nil
@@ -176,6 +185,10 @@ func (r *ControlAdmissionEntryResolver) CoverageEpoch() *string {
 	return controlOptional(r.M.CoverageEpoch)
 }
 
+func (r *ControlAdmissionEntryResolver) MembershipVersion() *string {
+	return controlOptional(r.M.MembershipVersion)
+}
+
 func (r *ControlAdmissionEntryResolver) ValidUntil() *string {
 	if r.M.ValidUntil.IsZero() {
 		return nil
@@ -184,16 +197,13 @@ func (r *ControlAdmissionEntryResolver) ValidUntil() *string {
 }
 
 func (r *SchemaResolver) CommandControlEvidence(ctx context.Context, args struct {
-	Input ControlAdmissionInput
+	Input    ControlAdmissionInput
+	Dispatch *bool
 }) (*CommandControlEvidenceResolver, error) {
-	if err := auth.AuthorizeService(ctx, auth.DeviceRead); err != nil {
+	if err := authorizeCommandEvidence(ctx); err != nil {
 		return nil, err
 	}
-	claims, ok := auth.ClaimsFromContext(ctx)
-	if !ok || auth.IsAgentOrigin(claims) || claims.Subject != "command-delivery" {
-		return nil, auth.ErrForbidden
-	}
-	result, err := r.controlAdmission(ctx, args.Input, true)
+	result, err := r.controlAdmission(ctx, args.Input, true, args.Dispatch != nil && *args.Dispatch)
 	if err == nil {
 		return &CommandControlEvidenceResolver{ControlAdmissionResolver: *result}, nil
 	}
@@ -206,4 +216,44 @@ func (r *SchemaResolver) CommandControlEvidence(ctx context.Context, args struct
 		reason = control.ReasonUnsupportedProtocol
 	}
 	return &CommandControlEvidenceResolver{failure: reason}, nil
+}
+
+func authorizeCommandEvidence(ctx context.Context) error {
+	if err := auth.AuthorizeService(ctx, auth.DeviceRead); err != nil {
+		return err
+	}
+	claims, ok := auth.ClaimsFromContext(ctx)
+	if !ok || auth.IsAgentOrigin(claims) || claims.Subject != "command-delivery" {
+		return auth.ErrForbidden
+	}
+	return nil
+}
+
+type CommandControlFloorResolver struct{ floor control.ClaimFloor }
+
+func (r *CommandControlFloorResolver) Presence() string { return r.floor.Presence }
+func (r *CommandControlFloorResolver) Generation() string {
+	return strconv.FormatInt(r.floor.Generation, 10)
+}
+func (r *CommandControlFloorResolver) CoverageEpoch() string {
+	return strconv.FormatInt(r.floor.CoverageEpoch, 10)
+}
+func (r *CommandControlFloorResolver) ObservedAt() string { return controlTime(r.floor.ObservedAt) }
+func (r *CommandControlFloorResolver) Group() int32       { return int32(r.floor.Group) }
+func (r *CommandControlFloorResolver) Placement() string {
+	return strconv.FormatUint(r.floor.Placement, 10)
+}
+func (r *CommandControlFloorResolver) Incarnation() string {
+	return strconv.FormatInt(r.floor.Incarnation, 10)
+}
+
+func (r *SchemaResolver) CommandControlFloor(ctx context.Context) (*CommandControlFloorResolver, error) {
+	if err := authorizeCommandEvidence(ctx); err != nil {
+		return nil, err
+	}
+	floor, err := r.GetApi(ctx).ReadControlFloor(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return &CommandControlFloorResolver{floor: floor}, nil
 }

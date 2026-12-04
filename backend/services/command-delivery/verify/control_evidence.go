@@ -39,6 +39,47 @@ func NewControlEvidenceReader(client *svcclient.Client, graphqlURL string) *Cont
 
 var _ model.ControlEvidenceReader = (*ControlEvidenceReader)(nil)
 
+const commandControlFloor = `query {
+  commandControlFloor { presence generation coverageEpoch observedAt group placement incarnation }
+}`
+
+// ReadControlFloor reads the service-only current-primary observation. Older
+// peers and malformed responses provide no observation of absence.
+func (r *ControlEvidenceReader) ReadControlFloor(ctx context.Context) (control.ClaimFloor, error) {
+	tenant, ok := core.TenantFromContext(ctx)
+	if !ok || tenant == "" {
+		return control.ClaimFloor{}, errors.New("verify: no tenant for claim floor")
+	}
+	var out struct {
+		Floor *struct {
+			Presence      string
+			Generation    string
+			CoverageEpoch string
+			ObservedAt    time.Time
+			Group         *int
+			Placement     string
+			Incarnation   string
+		} `json:"commandControlFloor"`
+	}
+	if err := r.client.QueryOnBehalfOfScopedCaller(ctx, r.url, tenant, commandControlFloor, nil, &out); err != nil {
+		return control.ClaimFloor{}, err
+	}
+	if out.Floor == nil || out.Floor.Group == nil {
+		return control.ClaimFloor{}, errors.New("verify: missing claim floor")
+	}
+	f := out.Floor
+	generation, generationErr := strconv.ParseInt(f.Generation, 10, 64)
+	coverage, coverageErr := strconv.ParseInt(f.CoverageEpoch, 10, 64)
+	placement, placementErr := strconv.ParseUint(f.Placement, 10, 64)
+	incarnation, incarnationErr := strconv.ParseInt(f.Incarnation, 10, 64)
+	floor := control.ClaimFloor{Tenant: tenant, Presence: f.Presence, Generation: generation,
+		CoverageEpoch: coverage, ObservedAt: f.ObservedAt, Group: *f.Group, Placement: placement, Incarnation: incarnation}
+	if generationErr != nil || coverageErr != nil || placementErr != nil || incarnationErr != nil || !floor.Valid() {
+		return control.ClaimFloor{}, errors.New("verify: invalid claim floor")
+	}
+	return floor, nil
+}
+
 // controlAdmission is the whole question. `enforced` is asked for and deliberately not acted on:
 // this service never refuses, holds or delays a command because of an answer, whatever that
 // field says.
@@ -110,6 +151,16 @@ func classifyControlAdmissionError(err error) error {
 // was already allowed to create, after the device's ownership was decided.
 func (r *ControlEvidenceReader) ReadControlEvidence(ctx context.Context, deviceTokens []string, pointKey string,
 	effect model.ControlEffect) (model.ControlEvidenceAnswer, error) {
+	return r.readControlEvidence(ctx, deviceTokens, pointKey, effect, false)
+}
+
+func (r *ControlEvidenceReader) ReadDispatchEvidence(ctx context.Context, deviceTokens []string, pointKey string,
+	effect model.ControlEffect) (model.ControlEvidenceAnswer, error) {
+	return r.readControlEvidence(ctx, deviceTokens, pointKey, effect, true)
+}
+
+func (r *ControlEvidenceReader) readControlEvidence(ctx context.Context, deviceTokens []string, pointKey string,
+	effect model.ControlEffect, dispatch bool) (model.ControlEvidenceAnswer, error) {
 	none := model.ControlEvidenceAnswer{}
 	tenant, ok := core.TenantFromContext(ctx)
 	if !ok {
@@ -139,21 +190,28 @@ func (r *ControlEvidenceReader) ReadControlEvidence(ctx context.Context, deviceT
 	// outcome must never decode to a value.
 	var out struct {
 		ControlAdmission *struct {
-			Reason          string  `json:"reason"`
-			ClaimGeneration *string `json:"claimGeneration"`
-			ObservedAt      string  `json:"observedAt"`
-			Entries         *[]struct {
-				DeviceToken     string  `json:"deviceToken"`
-				State           string  `json:"state"`
-				Outcome         *string `json:"outcome"`
-				WouldRefuseCode *string `json:"wouldRefuseCode"`
-				ClaimToken      *string `json:"claimToken"`
-				CoverageEpoch   string  `json:"coverageEpoch"`
-				ValidUntil      string  `json:"validUntil"`
+			Reason             string  `json:"reason"`
+			ClaimGeneration    *string `json:"claimGeneration"`
+			FloorCoverageEpoch *string `json:"floorCoverageEpoch"`
+			ObservedAt         string  `json:"observedAt"`
+			Entries            *[]struct {
+				DeviceToken       string  `json:"deviceToken"`
+				State             string  `json:"state"`
+				Outcome           *string `json:"outcome"`
+				WouldRefuseCode   *string `json:"wouldRefuseCode"`
+				ClaimToken        *string `json:"claimToken"`
+				CoverageEpoch     string  `json:"coverageEpoch"`
+				MembershipVersion string  `json:"membershipVersion"`
+				ValidUntil        string  `json:"validUntil"`
 			} `json:"entries"`
 		} `json:"controlAdmission"`
 	}
-	if err := r.client.QueryOnBehalfOfScopedCaller(ctx, r.url, tenant, controlAdmission, vars, &out); err != nil {
+	query := controlAdmission
+	if dispatch {
+		query = strings.NewReplacer("input: $input)", "input: $input, dispatch: true)", "coverageEpoch", "coverageEpoch membershipVersion",
+			"claimGeneration", "claimGeneration floorCoverageEpoch").Replace(query)
+	}
+	if err := r.client.QueryOnBehalfOfScopedCaller(ctx, r.url, tenant, query, vars, &out); err != nil {
 		return none, classifyControlAdmissionError(err)
 	}
 	if response := out.ControlAdmission; response != nil && response.Reason != "" {
@@ -175,6 +233,17 @@ func (r *ControlEvidenceReader) ReadControlEvidence(ctx context.Context, deviceT
 	if err != nil || generation < 0 {
 		return none, fmt.Errorf("%w: claim generation %q is not a non-negative 64-bit decimal",
 			controljournal.ErrInvalidEvidence, *out.ControlAdmission.ClaimGeneration)
+	}
+	var floorCoverage *int64
+	if dispatch {
+		if epoch := out.ControlAdmission.FloorCoverageEpoch; epoch != nil {
+			if number, err := strconv.ParseInt(*epoch, 10, 64); err == nil && number >= 0 {
+				floorCoverage = &number
+			}
+		}
+		if floorCoverage == nil {
+			return none, fmt.Errorf("%w: dispatch evidence omitted its claim floor coverage epoch", controljournal.ErrInvalidEvidence)
+		}
 	}
 	entries := *out.ControlAdmission.Entries
 	if len(entries) != len(deviceTokens) {
@@ -234,7 +303,18 @@ func (r *ControlEvidenceReader) ReadControlEvidence(ctx context.Context, deviceT
 			// A state a later release added. No evidence either way; never an admission.
 			answer.Unavailable++
 		}
+		if dispatch {
+			device, generation, _ := strings.Cut(e.MembershipVersion, ":")
+			id, idErr := strconv.ParseUint(device, 10, 64)
+			version, versionErr := strconv.ParseInt(generation, 10, 64)
+			if idErr == nil && versionErr == nil && id > 0 && version >= 0 && e.CoverageEpoch != "" {
+				decision.DeviceCoverage = &control.DeviceCoverageVersion{Device: id, Generation: version}
+			} else if decision.Result != control.OutcomeUnknown {
+				decision = control.UnknownDecision(control.ReasonWriteBoundaryUnverified)
+			}
+		}
 		decision.CoverageEpoch = e.CoverageEpoch
+		decision.FloorCoverageEpoch = floorCoverage
 		decision.Generation, decision.GenerationFrom = &generation, control.GenerationSnapshot
 		if clockErr == nil {
 			decision.ObservedAt = &observed

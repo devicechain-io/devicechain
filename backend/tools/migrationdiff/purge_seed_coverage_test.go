@@ -102,6 +102,8 @@ var purgeSeedExemptions = map[string]string{
 	"command-delivery.commands":                                  representedTenantPredicate,
 	"command-delivery.control_admission_journal":                 "Tenant erasure is tested with two tenants in TestControlJournalReplayAndPurgeOnPostgres.",
 	"command-delivery.control_admission_policies":                "Tenant erasure is tested with two tenants in TestControlJournalReplayAndPurgeOnPostgres.",
+	"command-delivery.command_control_floors":                    "Tenant erasure is tested with two tenants in TestDispatchFloorReplayAndPurgeOnPostgres.",
+	"command-delivery.command_control_verdicts":                  "Tenant erasure is tested with two tenants in TestDispatchFloorReplayAndPurgeOnPostgres.",
 	"command-delivery.device_gate_syncs":                         representedTenantPredicate,
 	"command-delivery.device_gates":                              representedTenantPredicate,
 	"command-delivery.purged_tenants":                            purgeTombstone,

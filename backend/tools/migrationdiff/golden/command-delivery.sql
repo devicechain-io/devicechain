@@ -27,6 +27,10 @@ ALTER TABLE ONLY "command-delivery".campaigns ALTER COLUMN id SET DEFAULT nextva
 ALTER TABLE ONLY "command-delivery".command_batches
  ADD CONSTRAINT command_batches_pkey PRIMARY KEY (id);
 ALTER TABLE ONLY "command-delivery".command_batches ALTER COLUMN id SET DEFAULT nextval('"command-delivery".command_batches_id_seq'::regclass);
+ALTER TABLE ONLY "command-delivery".command_control_floors
+ ADD CONSTRAINT command_control_floors_pkey PRIMARY KEY (tenant_id, placement_epoch, incarnation);
+ALTER TABLE ONLY "command-delivery".command_control_verdicts
+ ADD CONSTRAINT command_control_verdicts_pkey PRIMARY KEY (tenant_id, placement_epoch, incarnation, command_id);
 ALTER TABLE ONLY "command-delivery".command_delivery_migrations
  ADD CONSTRAINT command_delivery_migrations_pkey PRIMARY KEY (id);
 ALTER TABLE ONLY "command-delivery".commands
@@ -73,6 +77,7 @@ CREATE INDEX idx_campaign_elements_cycle ON "command-delivery".campaign_elements
 CREATE INDEX idx_campaign_elements_due ON "command-delivery".campaign_elements USING btree (tenant_id, due_at) WHERE ((status)::text = 'PENDING'::text);
 CREATE INDEX idx_campaign_elements_due_campaign ON "command-delivery".campaign_elements USING btree (tenant_id, campaign_id, due_at) WHERE ((status)::text = 'PENDING'::text);
 CREATE INDEX idx_command_batches_retry_of ON "command-delivery".command_batches USING btree (tenant_id, retry_of) WHERE (retry_of IS NOT NULL);
+CREATE INDEX idx_command_control_verdicts_refresh ON "command-delivery".command_control_verdicts USING btree (refresh_after);
 CREATE INDEX idx_commands_batch_token ON "command-delivery".commands USING btree (tenant_id, batch_token) WHERE ((batch_token IS NOT NULL) AND (deleted_at IS NULL));
 CREATE INDEX idx_commands_device_time ON "command-delivery".commands USING btree (tenant_id, device_token, COALESCE(sent_time, queued_time)) WHERE (deleted_at IS NULL);
 CREATE INDEX idx_commands_dispatchable_status ON "command-delivery".commands USING btree (status, id) WHERE ((deleted_at IS NULL) AND ((status)::text = ANY ((ARRAY['QUEUED'::character varying, 'HELD'::character varying])::text[])));
@@ -269,6 +274,38 @@ CREATE TABLE "command-delivery".command_batches (
  origin_class character varying(16),
  control_firing_evidence jsonb
 );
+CREATE TABLE "command-delivery".command_control_floors (
+ tenant_id character varying(128) NOT NULL,
+ placement_epoch bigint NOT NULL,
+ incarnation bigint NOT NULL,
+ presence character varying(8) NOT NULL,
+ generation bigint NOT NULL,
+ coverage_epoch bigint NOT NULL,
+ source_epoch bigint NOT NULL,
+ observed_at timestamp with time zone NOT NULL,
+ synced_at timestamp with time zone
+);
+CREATE TABLE "command-delivery".command_control_verdicts (
+ tenant_id character varying(128) NOT NULL,
+ placement_epoch bigint NOT NULL,
+ incarnation bigint NOT NULL,
+ command_id bigint NOT NULL,
+ token character varying(128) NOT NULL,
+ created_at timestamp with time zone NOT NULL,
+ status character varying(24) NOT NULL,
+ dispatch_nonce text,
+ device character varying(128) NOT NULL,
+ point character varying(256) NOT NULL,
+ class character varying(16),
+ kind character varying(16),
+ writer text,
+ generation bigint NOT NULL,
+ coverage_epoch bigint NOT NULL,
+ source_epoch bigint NOT NULL,
+ read_at timestamp with time zone NOT NULL,
+ refresh_after timestamp with time zone NOT NULL,
+ decision text NOT NULL
+);
 CREATE TABLE "command-delivery".command_delivery_migrations (
  id character varying(255) NOT NULL
 );
@@ -343,7 +380,10 @@ CREATE TABLE "command-delivery".control_admission_journal (
  baseline_reason text NOT NULL,
  inserted_at timestamp with time zone DEFAULT now(),
  policy_revision_source text,
- related_effect_id text
+ related_effect_id text,
+ floor_coverage_epoch bigint,
+ floor_observed_at timestamp with time zone,
+ floor_synced_at timestamp with time zone
 );
 CREATE TABLE "command-delivery".control_admission_policies (
  tenant_id character varying(128) NOT NULL,

@@ -30,6 +30,7 @@ import (
 	"github.com/devicechain-io/dc-microservice/control"
 	"github.com/devicechain-io/dc-microservice/controljournal"
 	"github.com/devicechain-io/dc-microservice/core"
+	"github.com/devicechain-io/dc-microservice/rdb"
 )
 
 // evidenceCall is one question the fake was asked, with what was true when it was asked.
@@ -531,7 +532,7 @@ func TestV112DispatchObservesHoldPlacedAfterEnqueue(t *testing.T) {
 	pool.SetMaxOpenConns(1)
 	ctx := as(core.WithTenant(context.Background(), "A"), personClaims())
 	db := api.RDB.DB(core.WithSystemContext(context.Background()))
-	require.NoError(t, db.AutoMigrate(&controljournal.Policy{}, &controljournal.Row{}))
+	require.NoError(t, db.AutoMigrate(&controljournal.Policy{}, &controljournal.Row{}, &commandControlFloor{}, &commandControlVerdict{}))
 	cmd, err := api.CreateCommand(ctx, &CommandCreateRequest{Token: "before-hold", DeviceToken: "pump-0001", Name: "reboot"})
 	require.NoError(t, err)
 	tokenCmd, err := api.CreateCommand(ctx, &CommandCreateRequest{Token: "by-token", DeviceToken: "pump-0001", Name: "reboot"})
@@ -548,6 +549,12 @@ func TestV112DispatchObservesHoldPlacedAfterEnqueue(t *testing.T) {
 	})
 	api.ControlJournal = controljournal.New(nil, api.RDB, controljournal.StageCommandEnqueue, nil)
 	t.Cleanup(func() { _ = api.ControlJournal.Close(context.Background()) })
+	api.ControlEvidence = dispatchTestReader{ControlEvidenceReader: reader, floor: control.ClaimFloor{
+		Tenant: "A", Presence: control.FloorPresent, Generation: 7, ObservedAt: time.Now(),
+	}}
+	var after string
+	populated, complete, ok := api.syncControlFloors(context.Background(), 0, &after)
+	require.True(t, populated && complete && ok, "correction discovers a hold whose fact was dropped")
 	var cursor uint
 	api.syncDispatchEvidence(context.Background(), 0, &cursor)
 	require.Len(t, reader.asked(), 1, "the floor learns about the hold before the first dispatch")
@@ -559,7 +566,7 @@ func TestV112DispatchObservesHoldPlacedAfterEnqueue(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, won)
 	require.NotEqual(t, nonce, next)
-	_, won, err = api.MarkSentByToken(ctx, tokenCmd.Token)
+	byToken, won, err := api.MarkSentByToken(ctx, tokenCmd.Token)
 	require.NoError(t, err)
 	require.True(t, won)
 	pulled, err := api.claimForPull(ctx, pullCmd, pullCmd.DeviceToken)
@@ -569,21 +576,196 @@ func TestV112DispatchObservesHoldPlacedAfterEnqueue(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, reclaimed)
 	require.NotEqual(t, pulled.DispatchNonce, reclaimed.DispatchNonce)
+	require.EqualValues(t, 2, reclaimed.DeliveryAttempts.Int32)
 	closeCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	require.NoError(t, api.ControlJournal.Close(closeCtx))
 	var rows []controljournal.Row
 	require.NoError(t, api.RDB.DB(ctx).Where("stage = ?", controljournal.StageCommandDispatch).Find(&rows).Error)
 	require.Len(t, rows, 5)
-	boundaries := make(map[string]int)
-	for _, row := range rows {
-		require.Equal(t, control.OutcomeWouldRefuse, row.Decision.Result, row.BaselineReason)
-		require.Equal(t, "new-hold", row.Decision.ClaimToken)
-		require.Equal(t, control.ActionContinue, row.Action)
-		boundaries[row.BaselineReason]++
+	want := map[string]struct {
+		route  string
+		result control.Outcome
+	}{
+		cmd.Token + "/" + nonce:                              {"MARK_SENT", control.OutcomeWouldRefuse},
+		cmd.Token + "/" + next:                               {"CONFIRM_DISPATCH", control.OutcomeWouldDefer},
+		tokenCmd.Token + "/" + byToken:                       {"MARK_SENT_BY_TOKEN", control.OutcomeWouldRefuse},
+		pullCmd.Token + "/" + pulled.DispatchNonce.String:    {"PULL_CLAIM", control.OutcomeWouldRefuse},
+		pullCmd.Token + "/" + reclaimed.DispatchNonce.String: {"PULL_RECLAIM", control.OutcomeWouldDefer},
 	}
-	require.Equal(t, map[string]int{"MARK_SENT": 1, "MARK_SENT_BY_TOKEN": 1, "CONFIRM_DISPATCH": 1, "PULL_CLAIM": 2}, boundaries)
+	for _, row := range rows {
+		boundary, found := want[row.EffectID]
+		require.True(t, found, row.EffectID)
+		require.Equal(t, boundary.route, row.BaselineReason)
+		require.Equal(t, boundary.result, row.Decision.Result, row.BaselineReason)
+		if boundary.result == control.OutcomeWouldRefuse {
+			require.Equal(t, "new-hold", row.Decision.ClaimToken)
+		} else {
+			require.Equal(t, control.ReasonVerdictExpired, row.Decision.Reason)
+		}
+		require.Equal(t, control.ActionContinue, row.Action)
+		delete(want, row.EffectID)
+	}
+	require.Empty(t, want)
 	require.Len(t, reader.asked(), 1, "dispatch does not refresh the floor")
+}
+
+type dispatchTestReader struct {
+	ControlEvidenceReader
+	floor control.ClaimFloor
+}
+
+func (r dispatchTestReader) ReadControlFloor(context.Context) (control.ClaimFloor, error) {
+	return r.floor, nil
+}
+
+func TestControlFloorRejectsDelayedFactsAndSyncs(t *testing.T) {
+	api := newBatchTestApi(t)
+	ctx := core.WithTenant(context.Background(), "A")
+	db := api.RDB.DB(core.WithSystemContext(ctx))
+	require.NoError(t, db.AutoMigrate(&commandControlFloor{}))
+	api.ControlJournal = controljournal.New(nil, api.RDB, controljournal.StageCommandEnqueue, nil)
+	t.Cleanup(func() { _ = api.ControlJournal.Close(context.Background()) })
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	initial := control.ClaimFloor{Tenant: "A", Presence: control.FloorAbsent, ObservedAt: now}
+	require.NoError(t, api.ingestControlFloor(ctx, initial, true))
+	newer := control.ClaimFloor{Tenant: "A", Presence: control.FloorPresent, Generation: 8, CoverageEpoch: 2,
+		ObservedAt: now.Add(time.Second)}
+	require.NoError(t, api.ObserveControlFloor(ctx, newer))
+	delayed := newer
+	delayed.Generation, delayed.CoverageEpoch, delayed.ObservedAt = 7, 1, now.Add(2*time.Second)
+	require.NoError(t, api.ObserveControlFloor(ctx, delayed))
+	require.NoError(t, api.ingestControlFloor(ctx, delayed, true))
+	var stored commandControlFloor
+	require.NoError(t, api.RDB.DB(ctx).Take(&stored).Error)
+	require.Equal(t, newer.Generation, stored.Generation)
+	require.Equal(t, newer.CoverageEpoch, stored.CoverageEpoch)
+	require.True(t, newer.ObservedAt.Equal(stored.ObservedAt))
+	require.NotNil(t, stored.SyncedAt)
+	require.True(t, now.Equal(*stored.SyncedAt), "only an accepted correction advances freshness")
+}
+
+func TestDispatchFloorRequiresFreshCorrectionForThisPlacementAndLease(t *testing.T) {
+	now := time.Now()
+	leaseEnd := now.Add(500 * time.Millisecond)
+	observed := now.Add(-time.Millisecond)
+	gen := int64(4)
+	cmd := Command{}
+	cmd.ID, cmd.Token, cmd.DeviceToken, cmd.Name, cmd.CreatedAt = 12, "queued", "pump", "reboot", observed
+	placement := rdb.EvidencePlacement{Known: true, Group: 1, Generation: 5}
+	epoch := dispatchEpoch("A", placement, rdb.TenantIncarnation{Known: true})
+	key := dispatchFloorKey{tenant: epoch, id: cmd.ID}
+	floor := commandControlFloor{Presence: control.FloorPresent, Generation: gen, CoverageEpoch: 2, ObservedAt: observed}
+	verdict := commandControlVerdict{Token: cmd.Token, Device: cmd.DeviceToken, Point: cmd.Name, Kind: control.KindDirect,
+		Class:     dispatchControlEffect(cmd).Class,
+		CreatedAt: cmd.CreatedAt, Status: CommandQueued.String(), Generation: gen, CoverageEpoch: 2,
+		ReadAt: observed, RefreshAfter: leaseEnd, Decision: control.Decision{Generation: &gen, Result: control.OutcomeWouldRefuse,
+			Reason: control.ReasonControlHold, ClaimToken: "hold", ObservedAt: &observed, ValidUntil: &leaseEnd}}
+	var state dispatchFloor
+	state.publishHead(epoch, floor)
+	state.publishVerdict(key, verdict)
+	check := func(key dispatchFloorKey, at time.Time) control.Decision {
+		decision, _ := state.observe(key, &cmd, CommandQueued.String(), sql.NullString{},
+			dispatchCapture{at: at, revision: state.revision.Load()}, at)
+		return decision
+	}
+	require.Equal(t, control.ReasonFloorUninitialized, check(key, now).Reason, "a fact alone gives no corrective proof")
+	floor.SyncedAt = &observed
+	state.publishHead(epoch, floor)
+	require.Equal(t, control.OutcomeWouldRefuse, check(key, now).Result)
+	require.Equal(t, control.ReasonVerdictExpired, check(key, leaseEnd).Reason)
+	require.Equal(t, control.ReasonFloorStale, check(key, now.Add(dispatchFloorFreshness)).Reason)
+	moved := key
+	moved.tenant.placement.Generation++
+	require.Equal(t, control.ReasonFloorUninitialized, check(moved, now).Reason)
+	reused := key
+	reused.tenant.epoch = now.UnixMicro()
+	require.Equal(t, control.ReasonFloorUninitialized, check(reused, now).Reason)
+}
+
+func TestPullWithNoFloorDeliversAndJournalsBothWinningAttempts(t *testing.T) {
+	api, ctx := pullApi(t)
+	pool, err := api.RDB.Database.DB()
+	require.NoError(t, err)
+	pool.SetMaxOpenConns(1)
+	db := api.RDB.DB(core.WithSystemContext(ctx))
+	require.NoError(t, db.AutoMigrate(&controljournal.Policy{}, &controljournal.Row{}))
+	enqueuePull(t, api, ctx, "pulled", nil, nil)
+	api.ControlJournal = controljournal.New(nil, api.RDB, controljournal.StageCommandEnqueue, nil)
+	t.Cleanup(func() { _ = api.ControlJournal.Close(context.Background()) })
+	first, err := api.PullCommands(ctx, "d", 1)
+	require.NoError(t, err)
+	require.Len(t, first, 1)
+	ageSent(t, api, ctx, "pulled", time.Hour)
+	second, err := api.PullCommands(ctx, "d", 1)
+	require.NoError(t, err)
+	require.Len(t, second, 1)
+	require.EqualValues(t, 1, first[0].Attempt)
+	require.EqualValues(t, 2, second[0].Attempt)
+	require.NotEqual(t, first[0].Command.DispatchNonce, second[0].Command.DispatchNonce)
+	require.NoError(t, api.ControlJournal.Close(context.Background()))
+	for _, pull := range []*PulledCommand{first[0], second[0]} {
+		var receipt controljournal.Row
+		require.NoError(t, api.RDB.DB(ctx).Where("stage = ? AND effect_id = ?", controljournal.StageCommandDispatch,
+			"pulled/"+pull.Command.DispatchNonce.String).Take(&receipt).Error)
+		require.Equal(t, control.OutcomeWouldDefer, receipt.Decision.Result)
+		require.Equal(t, control.ReasonFloorUninitialized, receipt.Decision.Reason)
+		require.Equal(t, control.ActionContinue, receipt.Action)
+	}
+}
+
+func TestLateDispatchVerdictLeavesTheClaimReceiptAndRecordsTheConfirmation(t *testing.T) {
+	api := newBatchTestApi(t)
+	pool, err := api.RDB.Database.DB()
+	require.NoError(t, err)
+	pool.SetMaxOpenConns(1)
+	ctx := as(core.WithTenant(context.Background(), "A"), personClaims())
+	db := api.RDB.DB(core.WithSystemContext(ctx))
+	require.NoError(t, db.AutoMigrate(&controljournal.Policy{}, &controljournal.Row{}, &commandControlFloor{}, &commandControlVerdict{}))
+	cmd, err := api.CreateCommand(ctx, &CommandCreateRequest{Token: "late-verdict", DeviceToken: "pump-0001", Name: "reboot"})
+	require.NoError(t, err)
+	api.ControlJournal = controljournal.New(nil, api.RDB, controljournal.StageCommandEnqueue, nil)
+	t.Cleanup(func() { _ = api.ControlJournal.Close(context.Background()) })
+	first, won, err := api.MarkSent(ctx, cmd.ID)
+	require.NoError(t, err)
+	require.True(t, won)
+	require.Eventually(t, func() bool {
+		var count int64
+		err := api.RDB.DB(ctx).Model(&controljournal.Row{}).Where("stage = ? AND effect_id = ?",
+			controljournal.StageCommandDispatch, cmd.Token+"/"+first).Count(&count).Error
+		return err == nil && count == 1
+	}, time.Second, 10*time.Millisecond)
+
+	generation := int64(1)
+	read := readerFunc(func(_ context.Context, devices []string) (ControlEvidenceAnswer, error) {
+		now, end := time.Now(), time.Now().Add(time.Minute)
+		return ControlEvidenceAnswer{Decisions: map[string]control.Decision{devices[0]: {
+			Result: control.OutcomeWouldRefuse, Reason: control.ReasonControlHold, ClaimToken: "later-hold",
+			Generation: &generation, ObservedAt: &now, ValidUntil: &end, CoverageEpoch: "held",
+		}}}, nil
+	})
+	api.ControlEvidence = dispatchTestReader{ControlEvidenceReader: read, floor: control.ClaimFloor{
+		Tenant: "A", Presence: control.FloorPresent, Generation: generation, ObservedAt: time.Now(),
+	}}
+	var after string
+	_, _, ok := api.syncControlFloors(context.Background(), 0, &after)
+	require.True(t, ok)
+	var cursor uint
+	api.syncDispatchEvidence(context.Background(), 0, &cursor)
+	second, won, err := api.ConfirmDispatch(ctx, cmd.Token, first)
+	require.NoError(t, err)
+	require.True(t, won)
+	require.NotEqual(t, first, second)
+	require.NoError(t, api.ControlJournal.Close(context.Background()))
+	receipt := func(nonce string) controljournal.Row {
+		var row controljournal.Row
+		require.NoError(t, api.RDB.DB(ctx).Where("stage = ? AND effect_id = ?", controljournal.StageCommandDispatch,
+			cmd.Token+"/"+nonce).Take(&row).Error)
+		return row
+	}
+	require.Equal(t, control.ReasonFloorUninitialized, receipt(first).Decision.Reason)
+	require.Equal(t, control.ReasonControlHold, receipt(second).Decision.Reason)
+	require.Equal(t, control.ActionContinue, receipt(second).Action)
 }
 
 func TestDispatchReportsLegacyEvidenceGap(t *testing.T) {
@@ -599,7 +781,7 @@ func TestDispatchReportsLegacyEvidenceGap(t *testing.T) {
 	require.NoError(t, api.RDB.DB(ctx).Model(&Command{}).Where("id = ?", cmd.ID).UpdateColumn("control_kind", nil).Error)
 	api.ControlJournal = controljournal.New(nil, api.RDB, controljournal.StageCommandEnqueue, nil)
 	t.Cleanup(func() { _ = api.ControlJournal.Close(context.Background()) })
-	_, won, err := api.MarkSent(ctx, cmd.ID)
+	nonce, won, err := api.MarkSent(ctx, cmd.ID)
 	require.NoError(t, err)
 	require.True(t, won)
 	closeCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -608,7 +790,43 @@ func TestDispatchReportsLegacyEvidenceGap(t *testing.T) {
 
 	var row controljournal.Row
 	require.NoError(t, api.RDB.DB(ctx).Where("stage = ? AND attempt = 0", controljournal.StageCommandDispatch).Take(&row).Error)
-	require.Equal(t, control.OutcomeNoEvidence, row.Decision.Result)
+	require.Equal(t, control.OutcomeWouldDefer, row.Decision.Result)
+	require.Equal(t, control.ReasonFloorUninitialized, row.Decision.Reason)
+	require.Equal(t, cmd.Token+"/"+nonce, row.EffectID)
+	require.Equal(t, "unknown", row.Writer)
+}
+
+func TestDispatchDoesNotUseNeverHeldEnqueueStamp(t *testing.T) {
+	api, reader, _ := neverHeldFixture(t)
+	pool, err := api.RDB.Database.DB()
+	require.NoError(t, err)
+	pool.SetMaxOpenConns(1)
+	ctx := as(core.WithTenant(context.Background(), "A"), personClaims())
+	db := api.RDB.DB(core.WithSystemContext(context.Background()))
+	require.NoError(t, db.AutoMigrate(&controljournal.Policy{}, &controljournal.Row{}))
+	api.ControlJournal = controljournal.New(nil, api.RDB, controljournal.StageCommandEnqueue, nil)
+	t.Cleanup(func() { _ = api.ControlJournal.Close(context.Background()) })
+	enqueueOne(t, api, "A")
+	cmd := enqueueOne(t, api, "A")
+	requireEvidence(t, cmd, "ADMITTED", 0)
+	require.Len(t, reader.asked(), 1, "the second enqueue used cached absence")
+	reader.script(answerAll(control.CodeControlHold, 1))
+	nonce, won, err := api.MarkSent(ctx, cmd.ID)
+	require.NoError(t, err)
+	require.True(t, won)
+	require.NotEmpty(t, nonce)
+	require.Equal(t, CommandSent.String(), loadOrFail(t, api, ctx, cmd.ID).Status)
+	require.NoError(t, api.ControlJournal.Close(context.Background()))
+	require.Len(t, reader.asked(), 1, "dispatch spends no DM call")
+	var enqueue controljournal.Row
+	require.NoError(t, api.RDB.DB(ctx).Where("stage = ? AND effect_id = ?", controljournal.StageCommandEnqueue, cmd.Token).Take(&enqueue).Error)
+	require.Equal(t, control.GenerationEnqueueCache, enqueue.Decision.GenerationFrom)
+	var row controljournal.Row
+	require.NoError(t, api.RDB.DB(ctx).Where("stage = ?", controljournal.StageCommandDispatch).Take(&row).Error)
+	require.Equal(t, control.OutcomeWouldDefer, row.Decision.Result)
+	require.Equal(t, control.ReasonFloorUninitialized, row.Decision.Reason)
+	require.Nil(t, row.Decision.Generation)
+	require.Equal(t, control.ActionContinue, row.Action)
 }
 
 // TestACampaignCycleAsksAsScheduleWrittenByThisService: BULK, SCHEDULE, and the writer is this
@@ -954,7 +1172,8 @@ func TestSyncReportsLegacyEvidenceGapWithoutDispatch(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, api.RDB.DB(ctx).Model(&Command{}).Where("id = ?", cmd.ID).
 		UpdateColumns(map[string]any{"control_kind": nil, "status": CommandCancelled.String()}).Error)
-	require.NoError(t, api.RDB.DB(core.WithSystemContext(ctx)).AutoMigrate(&controljournal.Policy{}, &controljournal.Row{}))
+	require.NoError(t, api.RDB.DB(core.WithSystemContext(ctx)).AutoMigrate(&controljournal.Policy{}, &controljournal.Row{},
+		&commandControlFloor{}, &commandControlVerdict{}))
 	api.ControlJournal = controljournal.New(nil, api.RDB, controljournal.StageCommandEnqueue, nil)
 	var cursor uint
 	api.syncDispatchEvidence(context.Background(), 0, &cursor)

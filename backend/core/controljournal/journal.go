@@ -69,6 +69,9 @@ type Row struct {
 	Baseline             string
 	BaselineReason       string
 	RelatedEffectID      string
+	FloorCoverageEpoch   *int64
+	FloorObservedAt      *time.Time
+	FloorSyncedAt        *time.Time
 	InsertedAt           *time.Time            `gorm:"default:CURRENT_TIMESTAMP"`
 	CapturedAt           time.Time             `gorm:"-"`
 	ExpiresAt            time.Time             `gorm:"-"`

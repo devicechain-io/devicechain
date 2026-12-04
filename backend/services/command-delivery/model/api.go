@@ -307,7 +307,8 @@ type Api struct {
 	// this service is about to create, and the answer is recorded on the command row. Nil records
 	// no evidence and changes nothing else. Whatever it answers, and however it fails, no
 	// enqueue is refused and no dispatch is altered: see control_evidence.go.
-	ControlEvidence ControlEvidenceReader
+	ControlEvidence     ControlEvidenceReader
+	ControlFloorTenants func(context.Context) ([]string, error)
 	// ControlEvidenceMetrics, when set, counts what the evidence reads came back with. Nil is a
 	// fully supported state, as for BatchMetrics.
 	ControlEvidenceMetrics *ControlEvidenceMetrics
@@ -1283,8 +1284,10 @@ func (api *Api) MarkSent(ctx context.Context, id uint) (string, bool, error) {
 	now := time.Now()
 	liveSQL, liveArgs := liveWhere(now)
 	heldSQL, heldArgs := dispatchableNowWhere(now)
-	ctx, incarnation := api.dispatchIncarnation(ctx)
-	res := api.RDB.DB(ctx).Model(&Command{Model: gorm.Model{ID: id}}).
+	ctx, capture := api.beginDispatchCapture(ctx, now)
+	var cmd Command
+	cmd.ID = id
+	res := capture.returning(api.RDB.DB(ctx).Model(&cmd)).
 		Where("id = ? AND status IN ?", id, claimableStatusStrings()).
 		Where(liveSQL, liveArgs...).
 		Where("(tenant_id, device_token) NOT IN (?)", api.disabledDevices(ctx)).
@@ -1302,7 +1305,11 @@ func (api *Api) MarkSent(ctx context.Context, id uint) (string, bool, error) {
 	if res.RowsAffected != 1 {
 		return "", false, nil
 	}
-	api.journalDispatch(ctx, id, "", nonce, "MARK_SENT", now, incarnation)
+	route, _ := ctx.Value(dispatchRouteKey{}).(string)
+	if route == "" {
+		route = "MARK_SENT"
+	}
+	api.journalDispatch(ctx, &cmd, "", sql.NullString{}, nonce, route, capture)
 	return nonce, true, nil
 }
 
@@ -1950,8 +1957,9 @@ func (api *Api) MarkSentByToken(ctx context.Context, token string) (string, bool
 	now := time.Now()
 	liveSQL, liveArgs := liveWhere(now)
 	heldSQL, heldArgs := dispatchableNowWhere(now)
-	ctx, incarnation := api.dispatchIncarnation(ctx)
-	res := api.RDB.DB(ctx).Model(&Command{}).
+	ctx, capture := api.beginDispatchCapture(ctx, now)
+	var cmd Command
+	res := capture.returning(api.RDB.DB(ctx).Model(&cmd)).
 		Where("token = ? AND status IN ?", token, claimableStatusStrings()).
 		Where(liveSQL, liveArgs...).
 		Where("(tenant_id, device_token) NOT IN (?)", api.disabledDevices(ctx)).
@@ -1971,7 +1979,7 @@ func (api *Api) MarkSentByToken(ctx context.Context, token string) (string, bool
 		// the minted nonce anyway would give the caller a name that matches no row.
 		return "", false, nil
 	}
-	api.journalDispatch(ctx, 0, token, nonce, "MARK_SENT_BY_TOKEN", now, incarnation)
+	api.journalDispatch(ctx, &cmd, "", sql.NullString{}, nonce, "MARK_SENT_BY_TOKEN", capture)
 	return nonce, true, nil
 }
 
@@ -2050,10 +2058,11 @@ func (api *Api) ConfirmDispatch(ctx context.Context, token, nonce string) (strin
 		return "", false, nil
 	}
 	captured := time.Now()
-	ctx, incarnation := api.dispatchIncarnation(ctx)
-	next, won, err := api.rotateDispatch(ctx, where, args)
+	ctx, capture := api.beginDispatchCapture(ctx, captured)
+	var cmd Command
+	next, won, err := api.rotateDispatch(ctx, where, args, &rotationReceipt{capture: capture, command: &cmd})
 	if won {
-		api.journalDispatch(ctx, 0, token, next, "CONFIRM_DISPATCH", captured, incarnation)
+		api.journalDispatch(ctx, &cmd, CommandSent.String(), sql.NullString{String: nonce, Valid: true}, next, "CONFIRM_DISPATCH", capture)
 	}
 	if err != nil || won {
 		return next, won, err
@@ -2092,10 +2101,20 @@ func (api *Api) parkOutsideWindow(ctx context.Context, where string, args []any)
 // rotateDispatch is ConfirmDispatch's conditional UPDATE, split out only so the folded
 // cancelled-batch predicate can be tested on its own: the interleaving it closes (a cancel
 // committing between the brake write and this one) cannot be staged through ConfirmDispatch.
-func (api *Api) rotateDispatch(ctx context.Context, where string, args []any) (string, bool, error) {
+type rotationReceipt struct {
+	capture dispatchCapture
+	command *Command
+}
+
+func (api *Api) rotateDispatch(ctx context.Context, where string, args []any, receipts ...*rotationReceipt) (string, bool, error) {
 	next := newDispatchNonce()
 	heldSQL, heldArgs := dispatchableNowWhere(time.Now())
-	res := api.RDB.DB(ctx).Model(&Command{}).
+	query := api.RDB.DB(ctx).Model(&Command{})
+	if len(receipts) != 0 {
+		receipt := receipts[0]
+		query = receipt.capture.returning(query.Model(receipt.command))
+	}
+	res := query.
 		Where(where, args...).
 		Where("status = ?", CommandSent.String()).
 		Where(heldSQL, heldArgs...).

@@ -569,6 +569,7 @@ CREATE INDEX idx_automation_review_break_glass_device_profile_id ON "device-mana
 CREATE INDEX idx_automation_review_break_glass_tenant_id ON "device-management".automation_review_break_glass USING btree (tenant_id);
 CREATE INDEX idx_automation_review_break_glass_txid ON "device-management".automation_review_break_glass USING btree (txid);
 CREATE INDEX idx_configuration_reports_tenant_created ON "device-management".device_configuration_reports USING btree (tenant_id, created_at);
+CREATE INDEX idx_control_claim_heads_pending ON "device-management".control_claim_heads USING btree (tenant_id) WHERE ((published_generation < generation) OR (published_coverage_epoch < coverage_epoch));
 CREATE INDEX idx_control_claims_live_scope ON "device-management".control_claims USING btree (tenant_id, scope_kind, scope_ref) WHERE (released_at IS NULL);
 CREATE INDEX idx_device_credentials_provisioning_profile ON "device-management".device_credentials USING btree (provisioning_profile_id) WHERE (provisioning_profile_id IS NOT NULL);
 CREATE INDEX idx_device_credentials_trust_anchor ON "device-management".device_credentials USING btree (trust_anchor_id) WHERE (trust_anchor_id IS NOT NULL);
@@ -1403,7 +1404,10 @@ CREATE TABLE "device-management".control_admission_journal (
  baseline_reason text NOT NULL,
  inserted_at timestamp with time zone DEFAULT now(),
  policy_revision_source text,
- related_effect_id text
+ related_effect_id text,
+ floor_coverage_epoch bigint,
+ floor_observed_at timestamp with time zone,
+ floor_synced_at timestamp with time zone
 );
 CREATE TABLE "device-management".control_admission_policies (
  tenant_id character varying(128) NOT NULL,
@@ -1430,7 +1434,10 @@ CREATE TABLE "device-management".control_claim_heads (
  tenant_id character varying(128) NOT NULL,
  generation bigint NOT NULL,
  required_protocol integer NOT NULL,
- updated_at timestamp with time zone
+ updated_at timestamp with time zone,
+ coverage_epoch bigint DEFAULT 0 NOT NULL,
+ published_generation bigint DEFAULT 0 NOT NULL,
+ published_coverage_epoch bigint DEFAULT 0 NOT NULL
 );
 CREATE TABLE "device-management".control_claims (
  id bigint NOT NULL,

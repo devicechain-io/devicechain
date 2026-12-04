@@ -665,6 +665,11 @@ func createInboundReaders(nmgr *messaging.NatsManager) error {
 }
 
 func createNatsComponents(nmgr *messaging.NatsManager) error {
+	var floorErr error
+	controlFloorWriter, floorErr = nmgr.NewWriter(streams.ControlClaimHeads)
+	if floorErr != nil {
+		log.Warn().Err(floorErr).Msg("Claim floor facts are unavailable; committed heads remain pending")
+	}
 	// Create the readers for inbound events (wildcard across tenants).
 	if err := createInboundReaders(nmgr); err != nil {
 		return err
@@ -1413,6 +1418,7 @@ func afterMicroserviceStarted(ctx context.Context) error {
 	if err = OwnershipDrain.Start(ctx); err != nil {
 		return err
 	}
+	stopControlFloorRelay = startControlFloorRelay(context.WithoutCancel(ctx), controlFloorWriter)
 
 	// Start retrying unconfirmed provisioning session kicks. After Svc.Start, which wired the
 	// NATS connection the kicker requests through.
@@ -1688,6 +1694,9 @@ func beforeMicroserviceStopped(ctx context.Context) error {
 	// ack/clear mutation tries to publish an alarm event to a NATS connection that is
 	// already shutting down (mirrors the start order). core/service walks them in exactly
 	// that order, for every service.
+	if stopControlFloorRelay != nil {
+		stopControlFloorRelay()
+	}
 	err = Svc.Stop(ctx)
 	// 🔴 THE CONTROL OBSERVER STOPS LAST OF ALL THAT COMMITS, AND BEFORE THE DATABASE CLOSES.
 	// Everything that commits a device effect has stopped by this line: the bulk-change driver,

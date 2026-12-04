@@ -55,5 +55,6 @@ var (
 		NewControlJournalSchema(),
 		newControlJournalRetention(),
 		newCampaignFiringEvidenceSchema(),
+		newCommandDispatchFloorSchema(),
 	}
 )

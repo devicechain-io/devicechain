@@ -31,6 +31,15 @@ type commandEvidencePools struct {
 	closed bool
 }
 
+func (p *commandEvidencePools) withSlot(run func() error) error {
+	active := p.active.Add(1)
+	defer p.active.Add(-1)
+	if active > commandEvidenceSlots {
+		return errCommandEvidenceBusy
+	}
+	return run()
+}
+
 func (p *commandEvidencePools) store(group int, base *gorm.DB) (*gorm.DB, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -52,12 +61,10 @@ func (p *commandEvidencePools) store(group int, base *gorm.DB) (*gorm.DB, error)
 }
 
 func (api *Api) commandControlReadTx(ctx context.Context, read func(*gorm.DB) error) error {
-	pools := &api.commandEvidence
-	active := pools.active.Add(1)
-	defer pools.active.Add(-1)
-	if active > commandEvidenceSlots {
-		return errCommandEvidenceBusy
-	}
+	return api.commandEvidence.withSlot(func() error { return api.commandControlReadOnStore(ctx, read) })
+}
+
+func (api *Api) commandControlReadOnStore(ctx context.Context, read func(*gorm.DB) error) error {
 	placement := api.RDB.EvidencePlacementOf(ctx)
 	base := api.RDB.EvidenceStores()[placement.Group]
 	if base == nil {
@@ -66,7 +73,7 @@ func (api *Api) commandControlReadTx(ctx context.Context, read func(*gorm.DB) er
 	if base.Dialector.Name() != "postgres" {
 		return api.controlReadTx(ctx, read)
 	}
-	db, err := pools.store(placement.Group, base)
+	db, err := api.commandEvidence.store(placement.Group, base)
 	if err != nil {
 		return err
 	}

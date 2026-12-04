@@ -78,7 +78,8 @@ const (
 
 // ControlAdmissionRequest asks what admission would say about one effect on each device.
 type ControlAdmissionRequest struct {
-	IncludeCoverageEpoch bool
+	IncludeCoverageEpoch     bool
+	IncludeMembershipVersion bool
 	// DeviceTokens: 1 to MaxControlAdmissionDevices distinct device tokens.
 	DeviceTokens []string
 	// PointKey is the attribute key or command key the effect acts on.
@@ -96,6 +97,7 @@ type ControlAdmissionRequest struct {
 // ControlAdmissionEvidence is one coherent answer: every entry was judged against the claims
 // as they stood at Generation, on the clock At.
 type ControlAdmissionEvidence struct {
+	CoverageEpoch int64
 	// Generation is the tenant's claim generation at the observation. It is meaningful only
 	// when GenerationTold is true.
 	Generation int64
@@ -112,13 +114,14 @@ type ControlAdmissionEvidence struct {
 // EVALUATED; Code is set only with WOULD_REFUSE; ClaimToken names the deciding claim of a
 // WOULD_REFUSE or MANUAL_OVER_HOLD, and is empty when the caller may not read that claim.
 type ControlAdmissionEvidenceEntry struct {
-	CoverageEpoch string
-	ValidUntil    time.Time
-	DeviceToken   string
-	State         ControlAdmissionState
-	Outcome       control.Outcome
-	Code          string
-	ClaimToken    string
+	CoverageEpoch     string
+	MembershipVersion string
+	ValidUntil        time.Time
+	DeviceToken       string
+	State             ControlAdmissionState
+	Outcome           control.Outcome
+	Code              string
+	ClaimToken        string
 }
 
 // controlAdmissionEffect derives the effect to judge from the request and the caller.
@@ -294,7 +297,7 @@ func (api *Api) ControlAdmissionEvidenceFor(ctx context.Context, req *ControlAdm
 		}
 	}
 
-	out := &ControlAdmissionEvidence{Generation: coverage.Generation, GenerationTold: view.everyClaim, At: coverage.At,
+	out := &ControlAdmissionEvidence{Generation: coverage.Generation, CoverageEpoch: coverage.CoverageEpoch, GenerationTold: view.everyClaim, At: coverage.At,
 		Entries: make([]ControlAdmissionEvidenceEntry, 0, len(req.DeviceTokens))}
 	var deciding []string
 	for _, token := range req.DeviceTokens {
@@ -311,6 +314,9 @@ func (api *Api) ControlAdmissionEvidenceFor(ctx context.Context, req *ControlAdm
 		default:
 			if req.IncludeCoverageEpoch {
 				entry.CoverageEpoch = controlCoverageEpoch(covered)
+			}
+			if req.IncludeMembershipVersion && covered.MembershipVersion != nil {
+				entry.MembershipVersion = fmt.Sprintf("%d:%d", id, *covered.MembershipVersion)
 			}
 			admission, err := covered.Admit(effect, req.PointKey, coverage.At)
 			switch {
@@ -350,7 +356,7 @@ func (api *Api) ControlAdmissionEvidenceFor(ctx context.Context, req *ControlAdm
 
 func (api *Api) admissionCoverage(ctx context.Context, req *ControlAdmissionRequest) (map[string]uint, *ControlCoverage, error) {
 	if req.IncludeCoverageEpoch {
-		ids, coverage, err := api.commandControlCoverage(ctx, req.DeviceTokens)
+		ids, coverage, err := api.commandControlCoverage(ctx, req.DeviceTokens, req.IncludeMembershipVersion)
 		if err != nil {
 			return nil, nil, controlAdmissionUnavailable("command coverage", err)
 		}

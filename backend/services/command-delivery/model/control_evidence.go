@@ -353,7 +353,7 @@ func neverHeldEvidenceFor(devices []string, evidence map[string]ControlEvidence)
 // readControlEvidenceChunk asks one question under its own deadline. A budget that has already
 // run out answers without asking.
 func (api *Api) readControlEvidenceChunk(budget context.Context, chunk []string, pointKey string,
-	effect ControlEffect) (answer ControlEvidenceAnswer, err error) {
+	effect ControlEffect, dispatch ...bool) (answer ControlEvidenceAnswer, err error) {
 	if err := budget.Err(); err != nil {
 		return ControlEvidenceAnswer{}, err
 	}
@@ -364,6 +364,13 @@ func (api *Api) readControlEvidenceChunk(budget context.Context, chunk []string,
 			answer, err = ControlEvidenceAnswer{}, errEvidenceReaderPanic
 		}
 	}()
+	if len(dispatch) != 0 && dispatch[0] {
+		if reader, ok := api.ControlEvidence.(interface {
+			ReadDispatchEvidence(context.Context, []string, string, ControlEffect) (ControlEvidenceAnswer, error)
+		}); ok {
+			return reader.ReadDispatchEvidence(call, chunk, pointKey, effect)
+		}
+	}
 	return api.ControlEvidence.ReadControlEvidence(call, chunk, pointKey, effect)
 }
 

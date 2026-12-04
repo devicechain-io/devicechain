@@ -569,6 +569,11 @@ func TestControlHoldLapsesOnTheDatabaseClockOnPostgres(t *testing.T) {
 	require.False(t, enrolled)
 }
 
+func TestControlFloorOutboxCoalescesAndRepairsHeldCoverageOnPostgres(t *testing.T) {
+	api, ctx, _ := controlPG(t)
+	checkControlFloorOutbox(t, api, ctx, pgGroupHold("arid", 1))
+}
+
 // Claim changes run beside everything else that takes the membership family: attribute writes
 // that move devices in and out of the held groups, single and bulk device creation, access
 // scope registration and teardown, and the sweep. None may deadlock.

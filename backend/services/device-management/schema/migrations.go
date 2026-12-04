@@ -101,5 +101,6 @@ var (
 		NewAttributeValueDigestIndexSchema(),
 		NewControlJournalSchema(),
 		NewControlJournalRetentionSchema(),
+		NewControlFloorSchema(),
 	}
 )

@@ -138,6 +138,11 @@ func newDeadLetterSink(nmgr *messaging.NatsManager) (*deadletter.Sink, error) {
 }
 
 func createNatsComponents(nmgr *messaging.NatsManager) error {
+	var floorErr error
+	controlFloorReader, floorErr = nmgr.NewReader(streams.ControlClaimHeads, messaging.ReaderWithDeliverNew())
+	if floorErr != nil {
+		log.Warn().Err(floorErr).Msg("Claim floor facts are unavailable; corrective sync will continue")
+	}
 	// Create reader for inbound device responses (wildcard across tenants).
 	responses, err := nmgr.NewReader(streams.CommandResponses)
 	if err != nil {
@@ -188,6 +193,9 @@ func createNatsComponents(nmgr *messaging.NatsManager) error {
 	CommandDeliveryProcessor.Hold = newStoreHold("command-responses")
 	CommandDeliveryProcessor.SweepInterval = time.Duration(Configuration.SweepIntervalSeconds) * time.Second
 	CommandDeliveryProcessor.DisabledSource = disabledSource(infra, servicePeers)
+	if source := CommandDeliveryProcessor.DisabledSource; source != nil {
+		Api.ControlFloorTenants = source.Tenants
+	}
 	// The re-stamp pass reads windows from the same owner enqueue asked. Set here for the
 	// reason the line above is: the processor does not exist until this callback runs.
 	CommandDeliveryProcessor.WindowOpenings = Api.WindowOpenings
@@ -714,7 +722,12 @@ func afterMicroserviceStarted(ctx context.Context) error {
 	if err := CampaignScheduler.Start(ctx); err != nil {
 		return err
 	}
-	stopDispatchEvidence = Api.StartDispatchEvidence(context.WithoutCancel(ctx), Microservice)
+	stopWorkers := Api.StartDispatchEvidence(context.WithoutCancel(ctx), Microservice)
+	stopFacts := startControlFloorFacts(context.WithoutCancel(ctx), controlFloorReader)
+	stopDispatchEvidence = func() {
+		stopFacts()
+		stopWorkers()
+	}
 	return nil
 }
 
