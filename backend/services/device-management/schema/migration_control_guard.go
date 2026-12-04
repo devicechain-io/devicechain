@@ -59,7 +59,7 @@ ALTER TABLE "device-management".entity_attributes DISABLE TRIGGER dc_enforce_con
 // The trigger stays disabled in v1.12 so attribute writes never acquire a policy-table lock.
 func NewControlGuardSchema() *gormigrate.Migration {
 	return &gormigrate.Migration{
-		ID: "20270112161940",
+		ID: "20270120000004",
 		Migrate: func(tx *gorm.DB) error {
 			if tx.Dialector.Name() != "postgres" {
 				return nil

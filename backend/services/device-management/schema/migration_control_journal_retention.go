@@ -12,7 +12,7 @@ var _ = MigrationChain.Register(NewControlJournalRetentionSchema())
 
 func NewControlJournalRetentionSchema() *gormigrate.Migration {
 	return &gormigrate.Migration{
-		ID: "20270112161202",
+		ID: "20270120000002",
 		Migrate: func(tx *gorm.DB) error {
 			for _, ddl := range []string{
 				`ALTER TABLE control_admission_journal ADD COLUMN IF NOT EXISTS inserted_at timestamptz DEFAULT now()`,

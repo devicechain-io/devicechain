@@ -33,7 +33,7 @@ func (controlDispatchProvenanceSnapshot) TableName() string { return "control_ad
 // NewControlFloorSchema adds the coalescing publication watermarks and receipt provenance.
 func NewControlFloorSchema() *gormigrate.Migration {
 	return &gormigrate.Migration{
-		ID: "20270112161310",
+		ID: "20270120000003",
 		Migrate: func(tx *gorm.DB) error {
 			head := &controlFloorHeadSnapshot{}
 			for _, field := range []string{"CoverageEpoch", "PublishedGeneration", "PublishedCoverageEpoch"} {

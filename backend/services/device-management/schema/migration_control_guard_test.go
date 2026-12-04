@@ -35,7 +35,7 @@ func TestControlGuardMigrationIsDormant(t *testing.T) {
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = pool.Close() })
 	for _, migration := range Migrations {
-		if migration.ID == "20270112161940" {
+		if migration.ID == "20270120000004" {
 			require.NoError(t, migration.Migrate(db))
 		}
 	}

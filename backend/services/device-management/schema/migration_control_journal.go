@@ -22,7 +22,7 @@ const deviceControlPolicyDDL = `CREATE TABLE IF NOT EXISTS control_admission_pol
 // statement is a frozen snapshot and survives replay after an interrupted upgrade.
 func NewControlJournalSchema() *gormigrate.Migration {
 	return &gormigrate.Migration{
-		ID: "20270112161200",
+		ID: "20270120000001",
 		Migrate: func(tx *gorm.DB) error {
 			for _, ddl := range []string{
 				deviceControlPolicyDDL,
