@@ -224,11 +224,13 @@ de ingesta y puede durar hasta unos 21 días con los valores predeterminados. Co
 MQTT estricta, el plazo de retención empieza cuando el broker confirma que se ha vaciado la
 cola MQTT. El rechazo puede llegar sin una hora de reintento mientras se verifica la retención.
 
-Un operador con `device:write` puede consultar `deletionGeneration` en `deviceTokenQuarantine`
-y pasarlo a `createDevice` con `overrideQuarantine: true`, o ejecutar
-`dcctl device recover-token <token> --device-type <type-token> --deletion-generation <id>`. La solicitud se registra en la
-auditoría y requiere que termine el vaciado de la cola MQTT. Para dispositivos con certificado,
-consulte [la recuperación de certificados](../concepts/device-certificates.md#certificate-reset-and-recovery).
+Usa un token distinto para crear de inmediato. Si quieres reutilizar ese mismo token antes de
+tiempo, un operador con `device:write` puede consultar `deletionGeneration` en
+`deviceTokenQuarantine` y pasarlo a `createDevice` con `overrideQuarantine: true`. Con dcctl,
+ejecuta `dcctl device recover-token <token> --device-type <type-token> --deletion-generation <id>`
+con las opciones de sesión de la instancia y del tenant. La anulación se registra en la auditoría y
+sigue requiriendo que termine el vaciado de la cola MQTT. Para un dispositivo con certificado
+eliminado, consulta [la recuperación de certificados](../concepts/device-certificates.md#certificate-reset-and-recovery).
 
 ### Límites {#deleting-a-device-limits}
 
