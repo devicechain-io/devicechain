@@ -588,6 +588,9 @@ jobs:
       - name: upgrade-rig self-test
         run: hack/upgrade-rig.sh selftest
 
+      - name: service-token ceiling offline record controls
+        run: python3 -I hack/tokceil/test_judge.py
+
       # The bulk-change P-1 harness only runs by hand on the kind A/B rig, so its decision rule
       # (PASS, FAIL, INCONCLUSIVE, too few runs) would otherwise be read by nothing between uses.
       - name: bulk-change P-1 harness self-test
@@ -620,6 +623,18 @@ jobs:
       # that set is legible.
       - name: race detector coverage
         run: hack/go-race.sh --list
+
+      # This job already fetches release history. Compile just the current AST scanner
+      # and its guard, then parse the tagged source without building the old tree.
+      - name: service-token ceiling release skew
+        working-directory: backend/core/test
+        env:
+          GOWORK: 'off'
+          DC_MINT_SKEW_CHECK: '1'
+          DC_BASELINE_TAG: ${{ vars.DC_BASELINE_TAG }}
+        run: >-
+          go test -count=1 -v -run '^TestServiceMintSkew'
+          servicemint.go systemcontext.go servicemint_skew_repo_test.go
 
   # ---------------------------------------------------------------------------
   # Go validation: small modules share jobs; split/envtest/slow modules keep their legs.

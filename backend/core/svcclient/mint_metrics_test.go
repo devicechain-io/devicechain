@@ -5,14 +5,88 @@ package svcclient
 
 import (
 	"context"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/devicechain-io/dc-microservice/config"
 	"github.com/prometheus/client_golang/prometheus"
 )
+
+type grantMintLabels struct {
+	caller, grant, result string
+}
+
+func grantMintCounts(t *testing.T) map[grantMintLabels]float64 {
+	t.Helper()
+	families, err := prometheus.DefaultGatherer.Gather()
+	if err != nil {
+		t.Fatal(err)
+	}
+	counts := map[grantMintLabels]float64{}
+	for _, family := range families {
+		if family.GetName() != "devicechain_svcclient_service_token_grant_mints_total" {
+			continue
+		}
+		for _, metric := range family.Metric {
+			labels := metric.Label
+			if len(labels) != 3 || labels[0].GetName() != "caller" || labels[1].GetName() != "grant" || labels[2].GetName() != "result" {
+				t.Fatalf("unexpected grant mint labels: %v", labels)
+			}
+			key := grantMintLabels{labels[0].GetValue(), labels[1].GetValue(), labels[2].GetValue()}
+			counts[key] = metric.GetCounter().GetValue()
+		}
+	}
+	return counts
+}
+
+func assertGrantMintDelta(t *testing.T, before map[grantMintLabels]float64, labels grantMintLabels) {
+	t.Helper()
+	if labels.result != "" {
+		before[labels]++
+	}
+	if after := grantMintCounts(t); !maps.Equal(after, before) {
+		t.Fatalf("grant mint series after operation = %v, want %v", after, before)
+	}
+}
+
+func TestServiceTokenGrantMintMetricsByCallerAndGrant(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"token":"minted","expiresAt":1099511627776}`))
+	}))
+	defer srv.Close()
+
+	want := grantMintCounts(t)
+	for _, tc := range []struct {
+		caller      string
+		authorities []string
+		grant       string
+	}{
+		{"grant-metrics-a", []string{"tenant:read", "device:read"}, "device:read,tenant:read"},
+		{"grant-metrics-a", []string{"device:read", "tenant:read"}, "device:read,tenant:read"},
+		{"grant-metrics-a", []string{"tenant:read"}, "tenant:read"},
+		{"grant-metrics-b", []string{"tenant:read"}, "tenant:read"},
+	} {
+		c := New(config.UserManagementConfiguration{}, "secret", tc.caller, tc.authorities)
+		c.mintURL = srv.URL
+		for _, result := range []string{"ok", "error"} {
+			key := grantMintLabels{tc.caller, tc.grant, result}
+			if _, seeded := want[key]; !seeded {
+				want[key] = 0
+			}
+		}
+		if got := grantMintCounts(t); !maps.Equal(got, want) {
+			t.Fatalf("grant mint series after New(%q, %v) = %v, want %v", tc.caller, tc.authorities, got, want)
+		}
+		if _, err := c.serviceToken(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		assertGrantMintDelta(t, want, grantMintLabels{tc.caller, tc.grant, "ok"})
+	}
+}
 
 // Gather without WithLabelValues: creating a child here would hide missing seeds.
 func mintCounts(t *testing.T, gatherer prometheus.Gatherer) map[string]float64 {
@@ -81,6 +155,7 @@ func TestServiceTokenMintMetricsCountSharedOperationOnce(t *testing.T) {
 	defer cancel()
 	c := clientFor(srv, "secret")
 	before := mintCounts(t, prometheus.DefaultGatherer)
+	grantBefore := grantMintCounts(t)
 	const callers = 8
 	waiting := make(chan struct{}, callers)
 	results := make(chan error, callers)
@@ -108,6 +183,7 @@ func TestServiceTokenMintMetricsCountSharedOperationOnce(t *testing.T) {
 	if after["ok"]-before["ok"] != 1 || after["error"] != before["error"] {
 		t.Fatalf("shared mint counts: before %v, after %v", before, after)
 	}
+	assertGrantMintDelta(t, grantBefore, grantMintLabels{"command-delivery", "device:read", "ok"})
 }
 
 func TestServiceTokenMintMetrics(t *testing.T) {
@@ -138,6 +214,7 @@ func TestServiceTokenMintMetrics(t *testing.T) {
 				c.mintURL = "unsupported://mint"
 			}
 			before := mintCounts(t, prometheus.DefaultGatherer)
+			grantBefore := grantMintCounts(t)
 			_, err := c.serviceToken(context.Background())
 			if (err == nil) != (tc.result == "ok") {
 				t.Fatalf("unexpected mint outcome: %v", err)
@@ -158,6 +235,7 @@ func TestServiceTokenMintMetrics(t *testing.T) {
 					t.Errorf("%s mint delta = %v, want %v", result, delta, want)
 				}
 			}
+			assertGrantMintDelta(t, grantBefore, grantMintLabels{"command-delivery", "device:read", tc.result})
 		})
 	}
 }
