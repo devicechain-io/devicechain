@@ -48,7 +48,8 @@ func TestMQTT5FrontendPermissionsFollowEnabledRoutes(t *testing.T) {
 			t.Fatal(err)
 		}
 		uplink := messaging.DeviceUplinkSubject(instance, "acme", "sensor-1")
-		for _, s := range []string{uplink, messaging.MqttMsgsSubject(uplink)} {
+		queued, _ := messaging.MQTT5QueueFor(instance, uplink, true)
+		for _, s := range []string{uplink, queued.Subject} {
 			if allowed := coveredBy(p.Publish.Allow, s); allowed != raw {
 				t.Errorf("raw enabled=%v: %q allowed=%v", raw, s, allowed)
 			}
@@ -58,6 +59,14 @@ func TestMQTT5FrontendPermissionsFollowEnabledRoutes(t *testing.T) {
 			"inst-1.acme.gateways.gateway.devices.child.reports",
 			"inst-2.acme.devices.sensor-1.events", "$JS.API.STREAM.CREATE.x",
 			"$JS.API.STREAM.UPDATE." + messaging.MqttMessageStore, AuthCalloutRequestSubject,
+			// The Preview no longer appends to the gateway store, so its login must not either.
+			messaging.MqttMsgsSubject(messaging.DeviceEventsSubject(instance, "acme", "sensor-1")),
+			"$JS.API.STREAM.INFO." + messaging.MqttMessageStore,
+			// A queue subject that is not the image of an enabled route, and a queue's admin API.
+			"$DC.inst-1.mqtt5q.events.acme.devices.sensor-1.commands",
+			"$DC.inst-1.mqtt5q.reports.acme.devices.sensor-1.events",
+			"$JS.API.STREAM.PURGE." + messaging.MQTT5QueueStream(instance, messaging.MQTT5LaneEvents),
+			"$JS.API.CONSUMER.CREATE." + messaging.MQTT5QueueStream(instance, messaging.MQTT5LaneEvents) + ".x",
 		} {
 			if coveredBy(p.Publish.Allow, s) {
 				t.Errorf("listener may publish on %q", s)
@@ -67,8 +76,15 @@ func TestMQTT5FrontendPermissionsFollowEnabledRoutes(t *testing.T) {
 			t.Fatal("listener has broker delivery or unrestricted reply permissions")
 		}
 		for _, s := range messaging.MQTT5PublishSubjects(instance, raw) {
-			if !coveredBy(p.Publish.Allow, s) || !coveredBy(p.Publish.Allow, messaging.MqttMsgsSubject(s)) {
+			concrete := strings.ReplaceAll(s, "*", "x")
+			queued, ok := messaging.MQTT5QueueFor(instance, concrete, raw)
+			if !coveredBy(p.Publish.Allow, s) || !ok || !coveredBy(p.Publish.Allow, queued.Subject) {
 				t.Errorf("listener cannot use enabled route %q", s)
+			}
+		}
+		for _, lane := range messaging.MQTT5Lanes() {
+			if !coveredBy(p.Publish.Allow, "$JS.API.STREAM.INFO."+messaging.MQTT5QueueStream(instance, lane)) {
+				t.Errorf("listener cannot check the %s queue", lane)
 			}
 		}
 	}
@@ -136,6 +152,19 @@ func TestPreviewACLsFenceLegacyAndFreshLogins(t *testing.T) {
 			}
 			if user != LoginUser(calloutArea) {
 				require.Contains(t, p.Publish.Deny, inbox, user)
+			}
+			if user != MQTT5FrontendUser {
+				queues := messaging.MQTT5QueueAllSubjects(instance)
+				require.Contains(t, p.Publish.Deny, queues, user, "only the listener appends an accepted uplink")
+				require.Contains(t, p.Subscribe.Deny, queues, user)
+			}
+			if user == ServiceUser {
+				for _, lane := range messaging.MQTT5Lanes() {
+					q := messaging.MQTT5QueueStream(instance, lane)
+					for _, op := range []string{"STREAM.PURGE.", "STREAM.DELETE.", "STREAM.MSG.DELETE."} {
+						require.Contains(t, p.Publish.Deny, "$JS.API."+op+q, "the shared login may not discard an acknowledged uplink")
+					}
+				}
 			}
 		}
 	}

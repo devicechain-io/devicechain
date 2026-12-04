@@ -24,18 +24,8 @@ type observedOwner struct {
 
 // ServeSessionControl confirms the directed subscription before publishing any membership.
 func (s *Server) ServeSessionControl() (*nats.Subscription, error) {
-	receipts, err := messaging.SubscribeSynced(s.nc, messaging.MQTT5StoredSubject(s.cfg.Instance), s.answerStoreReceipt)
-	if err != nil {
-		return nil, err
-	}
 	s.member = rand.Text()
-	control, err := messaging.SubscribeSynced(s.nc, messaging.MQTT5ControlSubject(s.cfg.Instance, s.member), s.answerSessionControl)
-	if err != nil {
-		_ = receipts.Unsubscribe()
-		return nil, err
-	}
-	s.receiptSub = receipts
-	return control, nil
+	return messaging.SubscribeSynced(s.nc, messaging.MQTT5ControlSubject(s.cfg.Instance, s.member), s.answerSessionControl)
 }
 
 func (s *Server) renewMembership(ctx context.Context) error {

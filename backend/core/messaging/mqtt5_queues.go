@@ -1,0 +1,333 @@
+// Copyright The DeviceChain Authors
+// SPDX-License-Identifier: Apache-2.0
+
+package messaging
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+
+	"github.com/nats-io/nats.go"
+)
+
+// 🔴 THE MQTT 5 PREVIEW ACCEPTS A QoS 1 UPLINK INTO A WORK QUEUE OF ITS OWN, NOT INTO THE
+// GATEWAY'S STORE. The gateway's "$MQTT_msgs" store is an InterestPolicy stream: JetStream keeps a
+// record only while some consumer is interested in it, so deleting the last interested durable
+// after a success PUBACK let the broker remove a record nothing had read (the r4 re-review's
+// release blocker). A WorkQueuePolicy stream keeps every record until a reader ACKs it, whether
+// or not any consumer exists — a deleted durable pauses forwarding, it does not lose the backlog.
+// So the listener's success PUBACK means "JetStream stored this in a stream whose retention does
+// not depend on a reader", and nothing short of that.
+//
+// One queue per existing handoff lane. The device's subject is carried, reversibly, in the queue
+// subject, behind a tenant token a tenant-filtered purge can address:
+//
+//	{instance}.{tenant}.devices.{device}.events  →  $DC.{instance}.mqtt5q.events.{tenant}.devices.{device}.events
+
+// MQTT5Lane is one of the Preview's QoS 1 handoff lanes.
+type MQTT5Lane int
+
+const (
+	MQTT5LaneEvents MQTT5Lane = iota
+	MQTT5LaneResponses
+	MQTT5LaneReports
+	MQTT5LaneCount
+)
+
+var mqtt5LaneNames = [MQTT5LaneCount]string{"events", "responses", "reports"}
+
+func (l MQTT5Lane) String() string {
+	if l < 0 || l >= MQTT5LaneCount {
+		return "invalid"
+	}
+	return mqtt5LaneNames[l]
+}
+
+// MQTT5Lanes lists every lane in order.
+func MQTT5Lanes() []MQTT5Lane {
+	return []MQTT5Lane{MQTT5LaneEvents, MQTT5LaneResponses, MQTT5LaneReports}
+}
+
+const (
+	mqtt5QueueSegment = ".mqtt5q."
+	// mqtt5QueueOwnerKey marks a queue as provisioned for one instance, as the fail-closed store's
+	// owner key does: a stream of the same name made by something else is not this contract.
+	mqtt5QueueOwnerKey = "io.devicechain.mqtt5-queue.owner"
+)
+
+// MQTT5QueueStream is the lane's JetStream stream name.
+func MQTT5QueueStream(instance string, lane MQTT5Lane) string {
+	return StreamName(instance, "mqtt5q-"+lane.String())
+}
+
+// MQTT5QueueDurable is the lane's one reader durable.
+func MQTT5QueueDurable(instance string, lane MQTT5Lane) string {
+	return sanitizeName(instance + "_mqtt5q-" + lane.String() + "-handoff")
+}
+
+// MQTT5QueueRoot is every queue subject of one lane: "$DC.{instance}.mqtt5q.{lane}.>".
+func MQTT5QueueRoot(instance string, lane MQTT5Lane) string {
+	return controlSubjectRoot + instance + mqtt5QueueSegment + lane.String() + ".>"
+}
+
+// MQTT5QueueTenantFilter addresses one tenant's records in one lane, for a tenant-scoped purge.
+func MQTT5QueueTenantFilter(instance string, lane MQTT5Lane, tenant string) string {
+	return controlSubjectRoot + instance + mqtt5QueueSegment + lane.String() + "." + tenant + ".>"
+}
+
+// MQTT5QueueAllSubjects is every Preview queue subject of the instance, for broker ACL denials.
+func MQTT5QueueAllSubjects(instance string) string {
+	return controlSubjectRoot + instance + strings.TrimSuffix(mqtt5QueueSegment, ".") + ".>"
+}
+
+type mqtt5Route struct {
+	pattern string
+	lane    MQTT5Lane
+}
+
+func mqtt5Routes(instance string, rawUplinks bool) []mqtt5Route {
+	routes := []mqtt5Route{
+		{DeviceEventsWildcard(instance), MQTT5LaneEvents},
+		{GatewayEventsWildcard(instance), MQTT5LaneEvents},
+		{DeviceScopedSubject(instance, "*", SubjectCommandResponses, "*"), MQTT5LaneResponses},
+		{DeviceScopedSubject(instance, "*", SubjectDeviceReports, "*"), MQTT5LaneReports},
+	}
+	if rawUplinks {
+		routes = append(routes, mqtt5Route{DeviceUplinkWildcard(instance), MQTT5LaneEvents})
+	}
+	return routes
+}
+
+// MQTT5QueueTarget is where an accepted QoS 1 publish is appended.
+type MQTT5QueueTarget struct {
+	Lane    MQTT5Lane
+	Stream  string
+	Subject string
+}
+
+// MQTT5QueueFor maps an enabled device route to its Preview queue. A subject outside every
+// enabled route has no queue, which the listener answers as Not authorized.
+func MQTT5QueueFor(instance, subject string, rawUplinks bool) (MQTT5QueueTarget, bool) {
+	rest, ok := strings.CutPrefix(subject, instance+".")
+	if !ok {
+		return MQTT5QueueTarget{}, false
+	}
+	for _, r := range mqtt5Routes(instance, rawUplinks) {
+		if storeSubjectMatches(r.pattern, subject) {
+			return MQTT5QueueTarget{Lane: r.lane, Stream: MQTT5QueueStream(instance, r.lane),
+				Subject: controlSubjectRoot + instance + mqtt5QueueSegment + r.lane.String() + "." + rest}, true
+		}
+	}
+	return MQTT5QueueTarget{}, false
+}
+
+// MQTT5QueueOriginal reverses MQTT5QueueFor: the device subject a queue record was published to.
+func MQTT5QueueOriginal(instance string, lane MQTT5Lane, queueSubject string) (string, bool) {
+	rest, ok := strings.CutPrefix(queueSubject, controlSubjectRoot+instance+mqtt5QueueSegment+lane.String()+".")
+	if !ok || rest == "" {
+		return "", false
+	}
+	return instance + "." + rest, true
+}
+
+// MQTT5QueuePublishSubjects are the queue-side forms of every enabled route — the listener's
+// publish grant for QoS 1, one pattern per route, so the broker refuses a queue subject that is
+// not the image of an enabled device route.
+func MQTT5QueuePublishSubjects(instance string, rawUplinks bool) []string {
+	var out []string
+	for _, r := range mqtt5Routes(instance, rawUplinks) {
+		rest := strings.TrimPrefix(r.pattern, instance+".")
+		out = append(out, controlSubjectRoot+instance+mqtt5QueueSegment+r.lane.String()+"."+rest)
+	}
+	return out
+}
+
+// MQTT5QueueMinPublishSubject is the shortest device subject any enabled route of the lane
+// admits (every "*" a single character). A publish costs at least that much on top of framing.
+func MQTT5QueueMinPublishSubject(instance string, lane MQTT5Lane, rawUplinks bool) int {
+	shortest := -1
+	for _, r := range mqtt5Routes(instance, rawUplinks) {
+		if r.lane != lane {
+			continue
+		}
+		n := len(strings.ReplaceAll(r.pattern, "*", "x"))
+		if shortest < 0 || n < shortest {
+			shortest = n
+		}
+	}
+	return shortest
+}
+
+// MQTT5QueueLimits bounds one lane's queue. Both caps are required: an unbounded work queue would
+// turn a reader outage into broker disk exhaustion for every other stream.
+type MQTT5QueueLimits struct {
+	MaxBytes int64
+	MaxMsgs  int64
+	Replicas int
+}
+
+// MQTT5QueueConfig is the one stream configuration the Preview accepts for a lane.
+func MQTT5QueueConfig(instance string, lane MQTT5Lane, limits MQTT5QueueLimits) *nats.StreamConfig {
+	return &nats.StreamConfig{
+		Name:        MQTT5QueueStream(instance, lane),
+		Subjects:    []string{MQTT5QueueRoot(instance, lane)},
+		Retention:   nats.WorkQueuePolicy,
+		Storage:     nats.FileStorage,
+		Discard:     nats.DiscardNew,
+		MaxBytes:    limits.MaxBytes,
+		MaxMsgs:     limits.MaxMsgs,
+		Replicas:    max(1, limits.Replicas),
+		DenyDelete:  true,
+		Description: "MQTT 5 Preview accepted QoS 1 " + lane.String() + " awaiting platform handoff",
+		Metadata:    map[string]string{mqtt5QueueOwnerKey: instance},
+	}
+}
+
+// MQTT5QueueReaderConfig is the lane's one reader: unfiltered, explicit ACK, from the first
+// retained record, never giving up on one.
+func MQTT5QueueReaderConfig(instance string, lane MQTT5Lane, replicas int) *nats.ConsumerConfig {
+	return &nats.ConsumerConfig{
+		Durable:       MQTT5QueueDurable(instance, lane),
+		DeliverPolicy: nats.DeliverAllPolicy,
+		AckPolicy:     nats.AckExplicitPolicy,
+		MaxDeliver:    -1,
+		Replicas:      max(1, replicas),
+		Description:   "MQTT 5 Preview " + lane.String() + " handoff",
+	}
+}
+
+var errMQTT5Queue = errors.New("MQTT 5 Preview queue does not hold the durable-acceptance contract")
+
+// checkMQTT5QueueConfig refuses any drift that could let the broker remove or replace an
+// accepted record before a reader ACKs it.
+func checkMQTT5QueueConfig(instance string, lane MQTT5Lane, cfg nats.StreamConfig) error {
+	bad := func(what string) error {
+		return fmt.Errorf("%w: stream %s %s", errMQTT5Queue, cfg.Name, what)
+	}
+	switch {
+	case cfg.Metadata[mqtt5QueueOwnerKey] != instance:
+		return bad("is not owned by this instance")
+	case cfg.Retention != nats.WorkQueuePolicy:
+		return bad("is not a work queue")
+	case cfg.Storage != nats.FileStorage:
+		return bad("is not file-backed")
+	case cfg.Discard != nats.DiscardNew || cfg.DiscardNewPerSubject:
+		return bad("does not refuse new records when full")
+	case cfg.MaxBytes <= 0 || cfg.MaxMsgs <= 0:
+		return bad("is not bounded")
+	case cfg.MaxAge != 0:
+		return bad("expires records by age")
+	case cfg.MaxMsgsPerSubject > 0:
+		return bad("evicts records per subject")
+	case cfg.AllowMsgTTL || cfg.SubjectDeleteMarkerTTL != 0:
+		return bad("allows per-message TTLs")
+	case cfg.AllowRollup:
+		return bad("allows rollups")
+	case !cfg.DenyDelete:
+		return bad("allows single-record deletes")
+	case cfg.Sealed || cfg.Mirror != nil || len(cfg.Sources) != 0 || cfg.SubjectTransform != nil:
+		return bad("is not a plain writable stream")
+	case !slices.Equal(cfg.Subjects, []string{MQTT5QueueRoot(instance, lane)}):
+		return bad("captures the wrong subjects")
+	}
+	return nil
+}
+
+// MQTT5QueueState is one lane's sample: the stream incarnation the listener checked and the
+// capacity it had left.
+type MQTT5QueueState struct {
+	Stream        string
+	Bytes         int64 // free bytes
+	Messages      int64 // free message slots
+	MinPublishLen int   // smallest charge a valid publish on this lane can have
+}
+
+// MQTT5Queues is the listener's sample of every lane.
+type MQTT5Queues struct {
+	Lanes [MQTT5LaneCount]MQTT5QueueState
+}
+
+// ReadMQTT5Queues checks every lane's queue against the contract and samples its capacity. Any
+// missing or drifted queue is an error: the listener does not admit a session whose QoS 1
+// publishes it could not accept durably.
+func ReadMQTT5Queues(ctx context.Context, js nats.JetStreamContext, instance string, rawUplinks bool) (MQTT5Queues, error) {
+	var out MQTT5Queues
+	for _, lane := range MQTT5Lanes() {
+		info, err := js.StreamInfo(MQTT5QueueStream(instance, lane), nats.Context(ctx))
+		if err != nil {
+			return MQTT5Queues{}, fmt.Errorf("checking MQTT 5 Preview %s queue: %w", lane, err)
+		}
+		if err := checkMQTT5QueueConfig(instance, lane, info.Config); err != nil {
+			return MQTT5Queues{}, err
+		}
+		out.Lanes[lane] = MQTT5QueueState{
+			Stream:        info.Config.Name,
+			Bytes:         max(0, info.Config.MaxBytes-int64(info.State.Bytes)),
+			Messages:      max(0, info.Config.MaxMsgs-int64(info.State.Msgs)),
+			MinPublishLen: MQTT5QueueMinPublishSubject(instance, lane, rawUplinks),
+		}
+	}
+	return out, nil
+}
+
+// EnsureMQTT5Queues provisions every lane's queue and its reader. An existing queue is checked,
+// never converted: the broker refuses a retention change in place, and a drifted queue may hold
+// accepted records, so it is an error for an operator to resolve rather than something to replace.
+// An absent or drifted reader IS replaced: on a work queue that loses nothing, and the new reader
+// starts from every retained record.
+func EnsureMQTT5Queues(ctx context.Context, js nats.JetStreamContext, instance string, limits MQTT5QueueLimits) error {
+	if limits.MaxBytes <= 0 || limits.MaxMsgs <= 0 {
+		return fmt.Errorf("%w: both queue caps must be set", errMQTT5Queue)
+	}
+	opt := nats.Context(ctx)
+	for _, lane := range MQTT5Lanes() {
+		want := MQTT5QueueConfig(instance, lane, limits)
+		info, err := js.StreamInfo(want.Name, opt)
+		if errors.Is(err, nats.ErrStreamNotFound) {
+			info, err = js.AddStream(want, opt)
+			if errors.Is(err, nats.ErrStreamNameAlreadyInUse) {
+				info, err = js.StreamInfo(want.Name, opt)
+			}
+		}
+		if err != nil {
+			return fmt.Errorf("provisioning MQTT 5 Preview %s queue: %w", lane, err)
+		}
+		if err := checkMQTT5QueueConfig(instance, lane, info.Config); err != nil {
+			return err
+		}
+		if err := ensureMQTT5QueueReader(ctx, js, instance, lane, info.Config.Replicas); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func mqtt5ReaderConforms(instance string, lane MQTT5Lane, got nats.ConsumerConfig) bool {
+	return got.Durable == MQTT5QueueDurable(instance, lane) && got.DeliverSubject == "" &&
+		got.FilterSubject == "" && len(got.FilterSubjects) == 0 &&
+		got.DeliverPolicy == nats.DeliverAllPolicy && got.AckPolicy == nats.AckExplicitPolicy &&
+		got.MaxDeliver == -1
+}
+
+func ensureMQTT5QueueReader(ctx context.Context, js nats.JetStreamContext, instance string, lane MQTT5Lane, replicas int) error {
+	opt := nats.Context(ctx)
+	stream, name := MQTT5QueueStream(instance, lane), MQTT5QueueDurable(instance, lane)
+	ci, err := js.ConsumerInfo(stream, name, opt)
+	switch {
+	case err == nil && mqtt5ReaderConforms(instance, lane, ci.Config):
+		return nil
+	case err == nil:
+		if err := js.DeleteConsumer(stream, name, opt); err != nil && !errors.Is(err, nats.ErrConsumerNotFound) {
+			return fmt.Errorf("replacing drifted MQTT 5 Preview %s reader: %w", lane, err)
+		}
+	case !errors.Is(err, nats.ErrConsumerNotFound):
+		return fmt.Errorf("checking MQTT 5 Preview %s reader: %w", lane, err)
+	}
+	if _, err := js.AddConsumer(stream, MQTT5QueueReaderConfig(instance, lane, replicas), opt); err != nil {
+		return fmt.Errorf("creating MQTT 5 Preview %s reader: %w", lane, err)
+	}
+	return nil
+}

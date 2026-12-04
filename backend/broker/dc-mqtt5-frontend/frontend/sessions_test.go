@@ -168,22 +168,32 @@ func TestPreviewDisconnectKeepsOutstandingTenantCharges(t *testing.T) {
 	require.True(t, second.chargePublish(publishCharge(20)))
 }
 
-func TestPreviewPreservesGatewayStoreHeadroom(t *testing.T) {
+func TestPreviewQueueReservationChargesWhatTheSampleMissed(t *testing.T) {
 	srv := &Server{}
-	before := &messaging.MQTT5Store{PreviewBytes: 100, PreviewMessages: 2}
-	srv.setStore(before, srv.beginStoreSample())
-	require.True(t, srv.reserveStore(before, 50))
-	require.False(t, srv.reserveStore(before, 51))
-	after := &messaging.MQTT5Store{PreviewBytes: 100, PreviewMessages: 2}
+	events, reports := messaging.MQTT5LaneEvents, messaging.MQTT5LaneReports
+	sampleOf := func() *messaging.MQTT5Queues {
+		q := &messaging.MQTT5Queues{}
+		for _, lane := range messaging.MQTT5Lanes() {
+			q.Lanes[lane] = messaging.MQTT5QueueState{Bytes: 100, Messages: 2}
+		}
+		return q
+	}
+	before := sampleOf()
+	srv.setQueues(before, srv.beginStoreSample())
+	require.True(t, srv.reserveQueue(before, events, 50))
+	require.False(t, srv.reserveQueue(before, events, 51))
+	require.True(t, srv.reserveQueue(before, reports, 100), "lanes are separate queues")
+	after := sampleOf()
 	sample := srv.beginStoreSample()
-	srv.finishStoreReceipt(&storeReceipt{bytes: 50})
-	srv.setStore(after, sample)
-	require.False(t, srv.reserveStore(after, 51), "a sample may have missed the previous in-flight append")
-	require.True(t, srv.reserveStore(after, 49))
-	require.False(t, srv.reserveStore(after, 1), "the message ceiling also protects the gateway")
+	srv.finishQueueAppend(events, 50)
+	srv.setQueues(after, sample)
+	require.False(t, srv.reserveQueue(before, events, 1), "a reservation is only good against the sample it was checked under")
+	require.False(t, srv.reserveQueue(after, events, 51), "a sample may have missed the previous in-flight append")
+	require.True(t, srv.reserveQueue(after, events, 49))
+	require.False(t, srv.reserveQueue(after, events, 1), "the message cap holds too")
 }
 
-func TestPreviewReadinessAccountsForLocallyReservedStoreCapacity(t *testing.T) {
+func TestPreviewReadinessAccountsForLocallyReservedQueueCapacity(t *testing.T) {
 	broker, err := server.NewServer(&server.Options{Host: "127.0.0.1", Port: -1})
 	require.NoError(t, err)
 	go broker.Start()
@@ -199,11 +209,25 @@ func TestPreviewReadinessAccountsForLocallyReservedStoreCapacity(t *testing.T) {
 	t.Cleanup(srv.Close)
 	srv.setServingLease(time.Now().Add(time.Minute))
 	srv.routeHealthy.Store(true)
-	sample := &messaging.MQTT5Store{PreviewBytes: 1024, PreviewMessages: 1}
-	srv.setStore(sample, srv.beginStoreSample())
+	const shortest = 20
+	sample := &messaging.MQTT5Queues{}
+	for _, lane := range messaging.MQTT5Lanes() {
+		sample.Lanes[lane] = messaging.MQTT5QueueState{Bytes: 1024, Messages: 1, MinPublishLen: shortest}
+	}
+	srv.setQueues(sample, srv.beginStoreSample())
 	require.True(t, srv.RouteReady())
-	require.True(t, srv.reserveStore(sample, 300))
-	require.False(t, srv.RouteReady(), "the last message slot was reserved after the broker sample")
+	require.True(t, srv.reserveQueue(sample, messaging.MQTT5LaneResponses, 300))
+	require.False(t, srv.RouteReady(), "the responses queue's last slot was reserved after the broker sample")
+
+	srv.finishQueueAppend(messaging.MQTT5LaneResponses, 300)
+	tight := &messaging.MQTT5Queues{}
+	for _, lane := range messaging.MQTT5Lanes() {
+		tight.Lanes[lane] = messaging.MQTT5QueueState{Bytes: publishOverhead + shortest, Messages: 5, MinPublishLen: shortest}
+	}
+	srv.setQueues(tight, srv.beginStoreSample())
+	require.True(t, srv.RouteReady(), "room for exactly the smallest valid publish")
+	tight.Lanes[messaging.MQTT5LaneEvents].Bytes--
+	require.False(t, srv.RouteReady(), "room for framing and less than the shortest topic admits no valid publish")
 }
 
 func TestPreviewFlushesOnlyCommittedPrefixBeforeFailedPublish(t *testing.T) {
@@ -219,9 +243,9 @@ func TestPreviewFlushesOnlyCommittedPrefixBeforeFailedPublish(t *testing.T) {
 		if i == 1 {
 			future.err <- nats.ErrTimeout
 		} else {
-			future.ok <- &nats.PubAck{Stream: messaging.MqttMessageStore, Sequence: uint64(i + 1)}
+			future.ok <- &nats.PubAck{Stream: testQueue, Sequence: uint64(i + 1)}
 		}
-		socket.acks <- pendingAck{pid: uint16(i + 1), fut: future, stream: messaging.MqttMessageStore}
+		socket.acks <- pendingAck{pid: uint16(i + 1), fut: future, stream: testQueue}
 	}
 	go socket.ackLoop()
 	packet, err := packets.ReadPacket(device)
@@ -235,7 +259,7 @@ func TestPreviewFlushesOnlyCommittedPrefixBeforeFailedPublish(t *testing.T) {
 	require.EqualValues(t, 1, srv.Stats.AckFailed.Load())
 }
 
-func TestPreviewFlushesCommittedPrefixBeforeWaitingForNextReceipt(t *testing.T) {
+func TestPreviewFlushesCommittedPrefixBeforeWaitingForNextPubAck(t *testing.T) {
 	srv := &Server{cfg: DefaultConfig()}
 	wire, device := net.Pipe()
 	t.Cleanup(func() { _ = device.Close() })
@@ -243,24 +267,24 @@ func TestPreviewFlushesCommittedPrefixBeforeWaitingForNextReceipt(t *testing.T) 
 	defer cancel()
 	socket := &conn{s: srv, nc: wire, bw: bufio.NewWriter(wire), ctx: ctx, cancel: cancel,
 		done: make(chan struct{}), maxWire: 1024, acks: make(chan pendingAck, 2)}
+	var pending *resolvedPublish
 	for i := range 2 {
 		future := &resolvedPublish{ok: make(chan *nats.PubAck, 1), err: make(chan error, 1)}
-		future.ok <- &nats.PubAck{Stream: messaging.MqttMessageStore, Sequence: uint64(i + 1)}
-		ack := pendingAck{pid: uint16(i + 1), fut: future, stream: messaging.MqttMessageStore}
-		if i == 1 {
-			ack.receipt = &storeReceipt{stored: make(chan uint64)}
+		if i == 0 {
+			future.ok <- &nats.PubAck{Stream: testQueue, Sequence: uint64(i + 1)}
 		}
-		socket.acks <- ack
+		pending = future
+		socket.acks <- pendingAck{pid: uint16(i + 1), fut: future, stream: testQueue}
 	}
 	go socket.ackLoop()
 	require.NoError(t, device.SetReadDeadline(time.Now().Add(time.Second)))
 	packet, err := packets.ReadPacket(device)
-	require.NoError(t, err, "the first PUBACK should arrive while the next receipt is still missing")
+	require.NoError(t, err, "the first PUBACK should arrive while the next PubAck is still missing")
 	ack := packet.Content.(*packets.Puback)
 	require.EqualValues(t, 1, ack.PacketID)
 	require.Zero(t, ack.ReasonCode)
 	require.NoError(t, device.SetReadDeadline(time.Now().Add(time.Second)))
-	cancel()
+	pending.err <- nats.ErrTimeout // the publisher's own ack timeout
 	_, err = packets.ReadPacket(device)
 	require.ErrorIs(t, err, io.EOF)
 }
@@ -316,24 +340,94 @@ func TestPreviewRetiringSubscriptionPreservesPendingDrop(t *testing.T) {
 	}
 }
 
-func TestPreviewRefusesPubAckWithoutStoredReceipt(t *testing.T) {
-	srv := &Server{cfg: Config{AckTimeout: 20 * time.Millisecond, WriteTimeout: time.Second}}
+// 🔴 A success PUBACK only for the queue's own record of this append. Every other answer is
+// AMBIGUOUS — the record may be stored somewhere, or nowhere — so the session closes with no PUBACK
+// for it, while a committed prefix still goes out.
+func TestPreviewNeverAcknowledgesAnAnswerThatIsNotTheQueuesOwn(t *testing.T) {
+	queue := messaging.MQTT5QueueStream("inst-1", messaging.MQTT5LaneEvents)
+	for name, outcome := range map[string]func(*resolvedPublish){
+		"another stream": func(f *resolvedPublish) { f.ok <- &nats.PubAck{Stream: messaging.MqttMessageStore, Sequence: 17} },
+		"no sequence":    func(f *resolvedPublish) { f.ok <- &nats.PubAck{Stream: queue} },
+		"duplicate":      func(f *resolvedPublish) { f.ok <- &nats.PubAck{Stream: queue, Sequence: 17, Duplicate: true} },
+		"lost reply":     func(f *resolvedPublish) { f.err <- nats.ErrTimeout },
+		"no responders":  func(f *resolvedPublish) { f.err <- nats.ErrNoResponders },
+		"wrong stream API": func(f *resolvedPublish) {
+			f.err <- &nats.APIError{Code: 400, ErrorCode: 10060, Description: "expected stream does not match"}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			srv := &Server{cfg: Config{AckTimeout: 20 * time.Millisecond, WriteTimeout: time.Second}}
+			socket, device := pipeSocket(t, srv, 2)
+			first := &resolvedPublish{ok: make(chan *nats.PubAck, 1), err: make(chan error, 1)}
+			first.ok <- &nats.PubAck{Stream: queue, Sequence: 16}
+			socket.acks <- pendingAck{pid: 1, fut: first, stream: queue}
+			second := &resolvedPublish{ok: make(chan *nats.PubAck, 1), err: make(chan error, 1)}
+			outcome(second)
+			socket.acks <- pendingAck{pid: 2, fut: second, stream: queue}
+			go socket.ackLoop()
+			packet, err := packets.ReadPacket(device)
+			require.NoError(t, err)
+			require.EqualValues(t, 1, packet.Content.(*packets.Puback).PacketID)
+			require.Zero(t, packet.Content.(*packets.Puback).ReasonCode)
+			_, err = packets.ReadPacket(device)
+			require.ErrorIs(t, err, io.EOF, "no PUBACK of any kind for an ambiguous append")
+			require.EqualValues(t, 1, srv.Stats.Acked.Load())
+			require.EqualValues(t, 1, srv.Stats.AckFailed.Load())
+		})
+	}
+}
+
+// 🔴 A DEFINITE refusal is answered in-band with its MQTT 5 reason code and the session goes on:
+// the queue's own "full" (discard-new at a cap, or out of storage), and the listener's refusal
+// before any append. The next publish is answered on its own merits.
+func TestPreviewAnswersADefiniteRefusalInBandAndKeepsTheSession(t *testing.T) {
+	queue := messaging.MQTT5QueueStream("inst-1", messaging.MQTT5LaneReports)
+	refused := func(err error) pendingAck {
+		f := &resolvedPublish{ok: make(chan *nats.PubAck, 1), err: make(chan error, 1)}
+		f.err <- err
+		return pendingAck{pid: 1, fut: f, stream: queue}
+	}
+	for name, refusal := range map[string]pendingAck{
+		"queue at its message cap":  refused(&nats.APIError{Code: 503, ErrorCode: 10077, Description: "maximum messages exceeded"}),
+		"queue at its byte cap":     refused(&nats.APIError{Code: 503, ErrorCode: 10077, Description: "maximum bytes exceeded"}),
+		"broker storage exhausted":  refused(&nats.APIError{Code: 503, ErrorCode: 10047, Description: "insufficient storage resources available"}),
+		"refused before any append": {pid: 1, code: packets.PubackQuotaExceeded},
+	} {
+		t.Run(name, func(t *testing.T) {
+			srv := &Server{cfg: Config{AckTimeout: 20 * time.Millisecond, WriteTimeout: time.Second}}
+			socket, device := pipeSocket(t, srv, 2)
+			socket.acks <- refusal
+			next := &resolvedPublish{ok: make(chan *nats.PubAck, 1), err: make(chan error, 1)}
+			next.ok <- &nats.PubAck{Stream: queue, Sequence: 9}
+			socket.acks <- pendingAck{pid: 2, fut: next, stream: queue}
+			go socket.ackLoop()
+			for _, want := range []struct {
+				pid  uint16
+				code byte
+			}{{1, packets.PubackQuotaExceeded}, {2, packets.PubackSuccess}} {
+				packet, err := packets.ReadPacket(device)
+				require.NoError(t, err, "the session survives a definite refusal")
+				ack := packet.Content.(*packets.Puback)
+				require.Equal(t, want.pid, ack.PacketID, "PUBACKs go out in arrival order")
+				require.Equal(t, want.code, ack.ReasonCode)
+			}
+			require.Eventually(t, func() bool { return srv.Stats.Acked.Load() == 1 }, time.Second, 5*time.Millisecond)
+		})
+	}
+}
+
+func pipeSocket(t *testing.T, srv *Server, depth int) (*conn, net.Conn) {
+	t.Helper()
 	wire, device := net.Pipe()
 	t.Cleanup(func() { _ = device.Close() })
-	require.NoError(t, device.SetReadDeadline(time.Now().Add(time.Second)))
+	require.NoError(t, device.SetReadDeadline(time.Now().Add(2*time.Second)))
 	ctx, cancel := context.WithCancel(t.Context())
-	socket := &conn{s: srv, nc: wire, bw: bufio.NewWriter(wire), ctx: ctx, cancel: cancel,
-		done: make(chan struct{}), maxWire: 1024, acks: make(chan pendingAck, 1)}
-	future := &resolvedPublish{ok: make(chan *nats.PubAck, 1), err: make(chan error, 1)}
-	future.ok <- &nats.PubAck{Stream: messaging.MqttMessageStore, Sequence: 17}
-	socket.acks <- pendingAck{pid: 1, fut: future, stream: messaging.MqttMessageStore,
-		receipt: &storeReceipt{stored: make(chan uint64, 1)}}
-	go socket.ackLoop()
-	_, err := packets.ReadPacket(device)
-	require.ErrorIs(t, err, io.EOF)
-	require.Zero(t, srv.Stats.Acked.Load())
-	require.EqualValues(t, 1, srv.Stats.AckFailed.Load())
+	t.Cleanup(cancel)
+	return &conn{s: srv, nc: wire, bw: bufio.NewWriter(wire), ctx: ctx, cancel: cancel,
+		done: make(chan struct{}), maxWire: 1024, acks: make(chan pendingAck, depth)}, device
 }
+
+var testQueue = messaging.MQTT5QueueStream("inst-1", messaging.MQTT5LaneEvents)
 
 type resolvedPublish struct {
 	nats.PubAckFuture

@@ -22,7 +22,6 @@ import (
 	"github.com/devicechain-io/dc-microservice/natsauth"
 	"github.com/devicechain-io/dc-microservice/rdb"
 	putest "github.com/devicechain-io/dc-microservice/rdb/partialupdatetest"
-	"github.com/devicechain-io/dc-microservice/streams"
 	dctest "github.com/devicechain-io/dc-microservice/test"
 	"github.com/devicechain-io/dc-mqtt5-bench/rig"
 	"github.com/devicechain-io/dc-mqtt5-frontend/frontend"
@@ -129,7 +128,29 @@ func streamCount(t *testing.T, js nats.JetStreamContext, stream string) uint64 {
 	return si.State.Msgs
 }
 
-func TestPreviewPublishesIntoTheReconciledGatewayStore(t *testing.T) {
+// queueRecords reads every record of one lane's queue through its reader and ACKs it.
+func queueRecords(t *testing.T, js nats.JetStreamContext, lane messaging.MQTT5Lane, n int) []*nats.Msg {
+	t.Helper()
+	stream, durable := messaging.MQTT5QueueStream(rig.Instance, lane), messaging.MQTT5QueueDurable(rig.Instance, lane)
+	sub, err := js.PullSubscribe("", durable, nats.Bind(stream, durable))
+	require.NoError(t, err)
+	defer func() { _ = sub.Unsubscribe() }()
+	var got []*nats.Msg
+	for len(got) < n {
+		msgs, err := sub.Fetch(n-len(got), nats.MaxWait(5*time.Second))
+		require.NoError(t, err)
+		for _, m := range msgs {
+			require.NoError(t, m.AckSync())
+		}
+		got = append(got, msgs...)
+	}
+	return got
+}
+
+// 🔴 Through the real callout, the listener's real broker grant and a real broker: a success PUBACK
+// is a record in the lane's Preview work queue — not in the gateway's interest store — and it is
+// still there after the only reader is deleted AFTER the PUBACK (the r4 re-review's scenario).
+func TestPreviewAcceptsQoS1IntoItsWorkQueues(t *testing.T) {
 	api, _ := newDeviceManagement(t)
 	b, err := rig.Start(rig.Options{Dir: dctest.JetStreamStoreDir(t), MQTTPort: -1, ClientPort: -1}, api)
 	require.NoError(t, err)
@@ -142,23 +163,20 @@ func TestPreviewPublishesIntoTheReconciledGatewayStore(t *testing.T) {
 	nc.Hostname, nc.Port = "127.0.0.1", uint32(broker.Port)
 	nc.Auth.User, nc.Auth.Password = natsauth.ServiceUser, b.Creds.ServicePassword
 	nc.MqttFailClosed = true
-	nc.StreamMaxBytes = 16 << 10
-	nc.StreamMaxBytesCold = nc.StreamMaxBytes
 	ic.ApplyDefaults()
 	ms := &core.Microservice{InstanceId: rig.Instance, FunctionalArea: "event-sources", InstanceConfiguration: *ic}
 	store := messaging.NewNatsManager(ms, core.LifecycleCallbacks{}, nil)
-	store.EnableMQTT5StoreReceipts()
 	ctx, cancel := context.WithTimeout(t.Context(), 35*time.Second)
 	defer cancel()
 	require.NoError(t, store.ExecuteInitialize(ctx))
 	t.Cleanup(func() { _ = store.ExecuteStop(context.Background()) })
-	state, err := store.ReconcileMqttFailClosed(ctx)
+	_, err = store.ReconcileMqttFailClosed(ctx)
+	require.NoError(t, err, "the gateway's own store coexists, untouched by the Preview")
+	js, err := b.Service.JetStream()
 	require.NoError(t, err)
-	require.EqualValues(t, 16<<10, state.MaxBytes)
-	for _, suffix := range []string{streams.InboundEvents, streams.CommandResponses, streams.DeviceReports} {
-		_, err := store.NewWriter(suffix)
-		require.NoError(t, err, "the platform readers need their downstream streams")
-	}
+	const queueBytes = 64 << 10
+	limits := messaging.MQTT5QueueLimits{MaxBytes: queueBytes, MaxMsgs: 1000, Replicas: 1}
+	require.NoError(t, messaging.EnsureMQTT5Queues(ctx, js, rig.Instance, limits))
 
 	fnc, err := b.FrontendConn()
 	require.NoError(t, err)
@@ -172,7 +190,7 @@ func TestPreviewPublishesIntoTheReconciledGatewayStore(t *testing.T) {
 	control, err := srv.ServeSessionControl()
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = control.Unsubscribe() })
-	require.NoError(t, srv.CheckRoute(ctx, auth.Probe))
+	require.NoError(t, srv.CheckRoute(ctx, auth.Probe), "the listener's own grant can check every queue")
 
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	require.NoError(t, err)
@@ -200,27 +218,18 @@ func TestPreviewPublishesIntoTheReconciledGatewayStore(t *testing.T) {
 	})
 	dev, err := dial5(t, ln.Addr().String(), "acme:"+token1, rig.ClientID("acme", "sensor-1"), nil)
 	require.NoError(t, err)
-	js, err := b.Service.JetStream()
-	require.NoError(t, err)
-	topics := []string{
-		rig.Instance + "/acme/devices/sensor-1/events",
-		rig.Instance + "/acme/command-responses/sensor-1",
-		rig.Instance + "/acme/device-reports/sensor-1",
+	topics := map[messaging.MQTT5Lane]string{
+		messaging.MQTT5LaneEvents:    rig.Instance + "/acme/devices/sensor-1/events",
+		messaging.MQTT5LaneResponses: rig.Instance + "/acme/command-responses/sensor-1",
+		messaging.MQTT5LaneReports:   rig.Instance + "/acme/device-reports/sensor-1",
 	}
-	for _, topic := range topics {
+	gatewayBefore := streamCount(t, js, messaging.MqttMessageStore)
+	for _, lane := range messaging.MQTT5Lanes() {
 		require.NoError(t, srv.CheckRoute(ctx, auth.Probe))
-		require.Zero(t, publish1(t, dev, topic, topic))
+		require.Zero(t, publish1(t, dev, topics[lane], topics[lane]), "a success PUBACK on the %s lane", lane)
+		require.EqualValues(t, 1, streamCount(t, js, messaging.MQTT5QueueStream(rig.Instance, lane)))
 	}
-	require.EqualValues(t, len(topics), streamCount(t, js, messaging.MqttMessageStore))
-	for _, durable := range messaging.MqttFailClosedDurables(rig.Instance) {
-		info, err := js.ConsumerInfo(messaging.MqttMessageStore, durable.Name)
-		require.NoError(t, err)
-		if durable.Filter == "" {
-			require.EqualValues(t, len(topics), info.NumPending)
-		} else {
-			require.EqualValues(t, 1, info.NumPending)
-		}
-	}
+	require.Equal(t, gatewayBefore, streamCount(t, js, messaging.MqttMessageStore), "the Preview no longer appends to the gateway store")
 	t.Run("failed health probe preserves established sessions", func(t *testing.T) {
 		errProbe := errors.New("probe reply lost")
 		require.ErrorIs(t, srv.CheckRoute(ctx, func(context.Context) error { return errProbe }), errProbe)
@@ -234,60 +243,49 @@ func TestPreviewPublishesIntoTheReconciledGatewayStore(t *testing.T) {
 		}, 100*time.Millisecond, 10*time.Millisecond, "the session still holds its broker lease")
 	})
 
-	// Keep the durables stalled. An append too large for the remaining capacity
-	// must leave the MQTT exchange unsettled and preserve the earlier writes.
-	require.NoError(t, srv.CheckRoute(ctx, auth.Probe))
-	response, err := dev.Publish(ctx, &paho.Publish{QoS: 1, Topic: topics[0], Payload: make([]byte, state.MaxBytes)})
-	require.Error(t, err)
-	require.Nil(t, response)
-	require.EqualValues(t, len(topics), streamCount(t, js, messaging.MqttMessageStore))
-	for _, topic := range topics {
-		subject := messaging.MqttMsgsSubject(strings.ReplaceAll(topic, "/", "."))
-		msg, err := js.GetLastMsg(messaging.MqttMessageStore, subject)
-		require.NoError(t, err)
-		require.Equal(t, topic, string(msg.Data))
+	// 🔴 THE r4 SCENARIO: every lane's only reader is deleted AFTER the success PUBACK and before
+	// any handoff. Nothing is lost; recreated readers recover each record with its device subject.
+	for _, lane := range messaging.MQTT5Lanes() {
+		stream := messaging.MQTT5QueueStream(rig.Instance, lane)
+		require.NoError(t, js.DeleteConsumer(stream, messaging.MQTT5QueueDurable(rig.Instance, lane)))
+		require.EqualValues(t, 1, streamCount(t, js, stream), "the %s record went with its reader", lane)
 	}
-	for i, durable := range messaging.MqttFailClosedDurables(rig.Instance) {
-		reader, err := store.NewMqttMessageStoreReader(durable.Kind)
-		require.NoError(t, err)
-		msg, err := reader.ReadMessage(ctx)
-		require.NoError(t, err)
-		require.Equal(t, strings.ReplaceAll(topics[i], "/", "."), msg.Subject)
-		require.Equal(t, topics[i], string(msg.Value))
-		require.NoError(t, msg.Ack())
-		reader.Close()
+	require.NoError(t, messaging.EnsureMQTT5Queues(ctx, js, rig.Instance, limits))
+	for _, lane := range messaging.MQTT5Lanes() {
+		got := queueRecords(t, js, lane, 1)
+		require.Equal(t, topics[lane], string(got[0].Data))
+		original, ok := messaging.MQTT5QueueOriginal(rig.Instance, lane, got[0].Subject)
+		require.True(t, ok)
+		require.Equal(t, strings.ReplaceAll(topics[lane], "/", "."), original)
 	}
 
-	t.Run("reader disappears after route check", func(t *testing.T) {
+	t.Run("a publish the queue cannot hold is refused in-band", func(t *testing.T) {
+		require.NoError(t, srv.CheckRoute(ctx, auth.Probe))
+		response, err := dev.Publish(ctx, &paho.Publish{QoS: 1, Topic: topics[messaging.MQTT5LaneEvents], Payload: make([]byte, queueBytes)})
+		require.Error(t, err)
+		require.NotNil(t, response, "a definite refusal is answered, not left unsettled")
+		require.EqualValues(t, 0x97, response.ReasonCode)
+		require.Zero(t, publish1(t, dev, topics[messaging.MQTT5LaneEvents], "after the refusal"), "the session goes on")
+		got := queueRecords(t, js, messaging.MQTT5LaneEvents, 1)
+		require.Equal(t, "after the refusal", string(got[0].Data))
+	})
+
+	t.Run("a queue that loses the contract withdraws admission", func(t *testing.T) {
+		stream := messaging.MQTT5QueueStream(rig.Instance, messaging.MQTT5LaneReports)
+		require.NoError(t, js.DeleteStream(stream))
+		require.Error(t, srv.CheckRoute(ctx, auth.Probe))
+		require.False(t, srv.RouteReady())
+		response, err := dev.Publish(ctx, &paho.Publish{QoS: 1, Topic: topics[messaging.MQTT5LaneReports], Payload: []byte("no queue")})
+		require.Error(t, err)
+		require.NotNil(t, response)
+		require.EqualValues(t, 0x97, response.ReasonCode, "refused before any append")
+		_, err = dial5(t, ln.Addr().String(), "acme:"+token1, rig.ClientID("acme", "sensor-1"), nil)
+		require.Error(t, err, "CONNECT is refused while a lane's queue is missing")
+		require.NoError(t, messaging.EnsureMQTT5Queues(ctx, js, rig.Instance, limits))
 		require.NoError(t, srv.CheckRoute(ctx, auth.Probe))
 		dev, err := dial5(t, ln.Addr().String(), "acme:"+token1, rig.ClientID("acme", "sensor-1"), nil)
 		require.NoError(t, err)
-		events := messaging.MqttFailClosedDurables(rig.Instance)[0]
-		require.NoError(t, js.DeleteConsumer(messaging.MqttMessageStore, events.Name))
-		before, err := js.StreamInfo(messaging.MqttMessageStore)
-		require.NoError(t, err)
-		response, err := dev.Publish(ctx, &paho.Publish{QoS: 1, Topic: topics[0], Payload: []byte("retry after repair")})
-		require.Error(t, err, "a genuine broker PubAck can advance the sequence without storing the message")
-		require.Nil(t, response)
-		after, err := js.StreamInfo(messaging.MqttMessageStore)
-		require.NoError(t, err)
-		require.Equal(t, before.State.LastSeq+1, after.State.LastSeq)
-		require.Equal(t, before.State.Msgs, after.State.Msgs)
-		require.Error(t, srv.CheckRoute(ctx, auth.Probe))
-		require.False(t, srv.RouteReady())
-		_, err = store.ReconcileMqttFailClosed(ctx)
-		require.NoError(t, err)
-		require.NoError(t, srv.CheckRoute(ctx, auth.Probe))
-		dev, err = dial5(t, ln.Addr().String(), "acme:"+token1, rig.ClientID("acme", "sensor-1"), nil)
-		require.NoError(t, err)
-		require.Zero(t, publish1(t, dev, topics[0], "retry after repair"))
-		reader, err := store.NewMqttMessageStoreReader(events.Kind)
-		require.NoError(t, err)
-		defer reader.Close()
-		msg, err := reader.ReadMessage(ctx)
-		require.NoError(t, err)
-		require.Equal(t, "retry after repair", string(msg.Value))
-		require.NoError(t, msg.Ack())
+		require.Zero(t, publish1(t, dev, topics[messaging.MQTT5LaneReports], "after repair"))
 	})
 }
 

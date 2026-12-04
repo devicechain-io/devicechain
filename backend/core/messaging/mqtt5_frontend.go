@@ -6,7 +6,6 @@ package messaging
 import (
 	"context"
 	"errors"
-	"fmt"
 	"slices"
 	"strings"
 	"time"
@@ -53,17 +52,12 @@ func MQTT5LegacyDoorSubjects(instance string) []string {
 	return []string{root + mqtt5AuthorizeLeaf, root + mqtt5HealthLeaf}
 }
 
-// MQTT5PublishSubjects lists only routes with a platform reader. An accepted QoS 1
-// packet uses the $MQTT_msgs variant of the same subject.
+// MQTT5PublishSubjects lists the enabled live uplink routes. A QoS 1 publish on one is appended to
+// the route's Preview work queue instead (MQTT5QueueFor); QoS 0 goes live.
 func MQTT5PublishSubjects(instance string, rawUplinks bool) []string {
-	subjects := []string{
-		DeviceEventsWildcard(instance),
-		GatewayEventsWildcard(instance),
-		DeviceScopedSubject(instance, "*", SubjectCommandResponses, "*"),
-		DeviceScopedSubject(instance, "*", SubjectDeviceReports, "*"),
-	}
-	if rawUplinks {
-		subjects = append(subjects, DeviceUplinkWildcard(instance))
+	var subjects []string
+	for _, r := range mqtt5Routes(instance, rawUplinks) {
+		subjects = append(subjects, r.pattern)
 	}
 	return subjects
 }
@@ -76,134 +70,6 @@ func MQTT5SubscribeSubjects(instance string) []string {
 		GatewayNoticesSubject(instance, "*", "*"),
 		GatewayAcceptsSubject(instance, "*", "*"),
 	}
-}
-
-// MQTT5StoreSubject translates an enabled route to the authoritative gateway store.
-func MQTT5StoreSubject(instance, subject string, rawUplinks bool) (string, bool) {
-	for _, pattern := range MQTT5PublishSubjects(instance, rawUplinks) {
-		if storeSubjectMatches(pattern, subject) {
-			return MqttMsgsSubject(subject), true
-		}
-	}
-	return "", false
-}
-
-// CheckMQTT5Store checks the same store and durable filters that the gateway's
-// fail-closed reconciler owns. A bounded Interest store with missing readers can
-// acknowledge a write without storing it, so both parts of the contract matter.
-func CheckMQTT5Store(ctx context.Context, js nats.JetStreamContext, instance string) (float64, error) {
-	info, err := ReadMQTT5Store(ctx, js, instance)
-	return info.Fill, err
-}
-
-// MQTT5Store records the stream incarnation and durable generations seen before append.
-type MQTT5Store struct {
-	Fill            float64
-	Receipts        bool
-	PreviewBytes    int64
-	PreviewMessages int64
-	epoch           time.Time
-	readers         map[string]mqtt5ReaderVersion
-}
-
-type mqtt5ReaderVersion struct {
-	created time.Time
-	repair  string
-}
-
-func MQTT5StoredSubject(instance string) string {
-	return controlSubjectRoot + instance + ".mqtt5-stored.>"
-}
-
-func mqtt5RePublish(instance string) nats.RePublish {
-	return nats.RePublish{Source: mqttMsgsSubjectPrefix + ">", Destination: MQTT5StoredSubject(instance), HeadersOnly: true}
-}
-
-// EnableMQTT5StoreReceipts asks the fail-closed reconciler to enable append receipts.
-func (nmgr *NatsManager) EnableMQTT5StoreReceipts() { nmgr.mqtt5Receipts.Store(true) }
-
-func ReadMQTT5Store(ctx context.Context, js nats.JetStreamContext, instance string) (MQTT5Store, error) {
-	info, fill, err := mqtt5StoreInfo(ctx, js, instance)
-	if err != nil {
-		return MQTT5Store{}, err
-	}
-	result := MQTT5Store{Fill: fill, epoch: info.Created, readers: make(map[string]mqtt5ReaderVersion),
-		Receipts:        info.Config.RePublish != nil && *info.Config.RePublish == mqtt5RePublish(instance),
-		PreviewBytes:    max(0, info.Config.MaxBytes/5*3-int64(info.State.Bytes)),
-		PreviewMessages: -1}
-	if info.Config.MaxMsgs > 0 {
-		result.PreviewMessages = max(0, info.Config.MaxMsgs/5*3-int64(info.State.Msgs))
-	}
-	for _, d := range MqttFailClosedDurables(instance) {
-		version, err := mqtt5Reader(ctx, js, d)
-		if err != nil {
-			return MQTT5Store{}, err
-		}
-		result.readers[d.Name] = version
-	}
-	return result, nil
-}
-
-// ConfirmAppend fences the stored copy through stream or durable replacement
-// and in-place filter repair. Another durable can hold interest in a copy that
-// the intended reader skipped while its filter was different.
-func (before MQTT5Store) ConfirmAppend(ctx context.Context, js nats.JetStreamContext, instance, subject string) error {
-	info, _, err := mqtt5StoreInfo(ctx, js, instance)
-	if err != nil {
-		return err
-	}
-	if !before.epoch.Equal(info.Created) {
-		return errors.New("MQTT 5 message store was replaced during append")
-	}
-	for _, d := range MqttFailClosedDurables(instance) {
-		if !storeSubjectMatches(d.Forwards, subject) && !slices.ContainsFunc(d.AlsoForwards, func(pattern string) bool {
-			return storeSubjectMatches(pattern, subject)
-		}) {
-			continue
-		}
-		version, err := mqtt5Reader(ctx, js, d)
-		if err != nil {
-			return err
-		}
-		previous := before.readers[d.Name]
-		if !version.created.Equal(previous.created) {
-			return errors.New("MQTT 5 platform durable was replaced during append")
-		}
-		if version.repair != previous.repair {
-			return errors.New("MQTT 5 platform durable filter was repaired during append")
-		}
-		return nil
-	}
-	return errors.New("MQTT 5 append has no platform reader")
-}
-
-func mqtt5StoreInfo(ctx context.Context, js nats.JetStreamContext, instance string) (*nats.StreamInfo, float64, error) {
-	opt := nats.Context(ctx)
-	info, err := js.StreamInfo(MqttMessageStore, opt)
-	if err != nil {
-		return nil, 0, err
-	}
-	cfg := info.Config
-	fill, refuse := MqttStoreFill(info)
-	if !refuse || cfg.DiscardNewPerSubject || cfg.MaxBytes <= 0 || cfg.MaxAge != 0 ||
-		cfg.MaxMsgsPerSubject > 0 || cfg.Storage != nats.FileStorage || cfg.Retention != nats.InterestPolicy ||
-		!slices.Equal(cfg.Subjects, []string{mqttMsgsSubjectPrefix + ">"}) ||
-		cfg.Metadata[mqttFailClosedOwnerKey] != instance {
-		return nil, 0, errors.New("MQTT 5 requires the instance's bounded fail-closed MQTT message store")
-	}
-	return info, fill, nil
-}
-
-func mqtt5Reader(ctx context.Context, js nats.JetStreamContext, d MqttFailClosedDurable) (mqtt5ReaderVersion, error) {
-	consumer, err := js.ConsumerInfo(MqttMessageStore, d.Name, nats.Context(ctx))
-	if err != nil {
-		return mqtt5ReaderVersion{}, fmt.Errorf("checking MQTT 5 durable %s: %w", d.Name, err)
-	}
-	if consumer.Config.FilterSubject != d.Filter || len(consumer.Config.FilterSubjects) != 0 ||
-		consumer.Config.AckPolicy != nats.AckExplicitPolicy {
-		return mqtt5ReaderVersion{}, fmt.Errorf("MQTT 5 durable %s is incompatible", d.Name)
-	}
-	return mqtt5ReaderVersion{created: consumer.Created, repair: consumer.Config.Metadata[mqttFailClosedFilterRepairKey]}, nil
 }
 
 // MQTT5DoorWindow bounds the life of a sealed authorization request.

@@ -1900,9 +1900,6 @@ func createNatsComponents(nmgr *messaging.NatsManager) error {
 	// platform durables are what make it keep them. A store this cannot declare would
 	// acknowledge and then lose, so with the setting on its failure stops the start.
 	if nmgr.Microservice.InstanceConfiguration.Infrastructure.Nats.MqttFailClosed {
-		if os.Getenv("DC_MQTT5_PREVIEW_ENABLED") == "true" {
-			nmgr.EnableMQTT5StoreReceipts()
-		}
 		if StoreSource == nil {
 			return errNoGatewaySourceForStore
 		}

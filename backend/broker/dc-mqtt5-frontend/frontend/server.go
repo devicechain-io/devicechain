@@ -71,6 +71,10 @@ const (
 type Stats struct {
 	Connects, Refused, Published0, Published1, Acked, AckFailed, Denied atomic.Int64
 
+	// QuotaRefused counts QoS 1 PUBLISHes answered 0x97 because the replica's own windows or the
+	// lane's Preview queue had no room: refused before any append.
+	QuotaRefused atomic.Int64
+
 	AuthUnavailable      atomic.Int64
 	Publish0Failed       atomic.Int64
 	ConnectionLimit      atomic.Int64
@@ -97,12 +101,10 @@ type Server struct {
 	leaseUntil      atomic.Pointer[time.Time]
 	leaseTimer      *time.Timer
 	routeHealthy    atomic.Bool
-	store           atomic.Pointer[messaging.MQTT5Store]
-	storeUsed       storeBudget
-	storeIssued     storeBudget
-	storeInFlight   storeBudget
-	receiptSub      *nats.Subscription
-	receipts        sync.Map
+	queues          atomic.Pointer[messaging.MQTT5Queues]
+	storeUsed       laneBudgets
+	storeIssued     laneBudgets
+	storeInFlight   laneBudgets
 	mu              sync.Mutex
 	sessions        map[string]*conn
 	sockets         map[*conn]struct{}
@@ -201,15 +203,14 @@ func (s *Server) CheckRoute(ctx context.Context, probe func(context.Context) err
 	}
 	s.setServingLease(started.Add(messaging.MQTT5SessionLease))
 	sample := s.beginStoreSample()
-	store, err := messaging.ReadMQTT5Store(ctx, s.js, s.cfg.Instance)
-	if err == nil && !store.Receipts {
-		err = errors.New("MQTT 5 needs broker receipts for stored appends")
-	}
+	// A missing or drifted queue withdraws readiness AND every reservation: no QoS 1 publish is
+	// appended anywhere the listener has not just verified holds the durable-acceptance contract.
+	queues, err := messaging.ReadMQTT5Queues(ctx, s.js, s.cfg.Instance, s.cfg.RawUplinks)
 	if err == nil {
-		s.setStore(&store, sample)
+		s.setQueues(&queues, sample)
 		err = probe(ctx)
 	} else {
-		s.setStore(nil, sample)
+		s.setQueues(nil, sample)
 	}
 	s.routeHealthy.Store(err == nil)
 	return err
@@ -228,10 +229,9 @@ func (s *Server) routeReadyLocked() bool {
 	if s.cfg.Instance == "" {
 		return true
 	}
-	store := s.store.Load()
-	// Admission uses Preview's reservation, including local writes missing
-	// from the last sample. A publish needs framing and a nonempty topic.
-	return s.routeHealthy.Load() && store != nil && s.canReserveStoreLocked(store, publishOverhead+1)
+	queues := s.queues.Load()
+	// Admission uses the queues' reservation, including local writes missing from the last sample.
+	return s.routeHealthy.Load() && queues != nil && s.queuesAdmitLocked(queues)
 }
 
 func (s *Server) serving() bool {
@@ -305,9 +305,6 @@ func (s *Server) Close() {
 	s.stop()
 	if s.leaseTimer != nil {
 		s.leaseTimer.Stop()
-	}
-	if s.receiptSub != nil {
-		_ = s.receiptSub.Unsubscribe()
 	}
 	if s.ln != nil {
 		_ = s.ln.Close()

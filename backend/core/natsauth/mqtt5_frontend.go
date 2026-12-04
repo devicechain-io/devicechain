@@ -28,27 +28,25 @@ func MQTT5FrontendLogin(password, deployedHash string) (Login, error) {
 	return Login{User: MQTT5FrontendUser, Password: password, PasswordBcrypt: hash}, nil
 }
 
-// MQTT5FrontendPermissions grants only enabled device routes, the sealed door,
-// and read-only checks of the platform MQTT message store and its durables.
+// MQTT5FrontendPermissions grants only enabled device routes (live, for QoS 0), their images in
+// the Preview's QoS 1 work queues, the sealed door, and read-only checks of those queues. It names
+// neither the gateway's "$MQTT.msgs." store nor its durables: the Preview no longer appends there.
 func MQTT5FrontendPermissions(instanceId string, rawUplinks bool) (Permissions, error) {
 	if err := checkInstanceToken(instanceId); err != nil {
 		return Permissions{}, err
 	}
 	g := newGrant()
 	i := instanceId
-	for _, subject := range messaging.MQTT5PublishSubjects(i, rawUplinks) {
-		g.publish(subject, messaging.MqttMsgsSubject(subject))
+	g.publish(messaging.MQTT5PublishSubjects(i, rawUplinks)...)
+	g.publish(messaging.MQTT5QueuePublishSubjects(i, rawUplinks)...)
+	for _, lane := range messaging.MQTT5Lanes() {
+		g.api("STREAM.INFO." + messaging.MQTT5QueueStream(i, lane))
 	}
 	g.publish(messaging.MQTT5AuthorizeSubject(i), messaging.MQTT5HealthSubject(i), messaging.MQTT5MemberSubject(i, "*"),
 		messaging.MQTT5OwnerSubject(i), messaging.MQTT5ControlReply(i, "*"), messaging.MQTT5PresenceSubject(i))
 	locks := messaging.KvStreamName(messaging.LockBucketName(i))
 	g.api("STREAM.INFO."+locks, "DIRECT.GET."+locks+"."+messaging.MQTT5OwnerSubject(i))
 	g.subscribe(messaging.MQTT5ControlSubject(i, "*"))
-	g.subscribe(messaging.MQTT5StoredSubject(i))
-	g.api("STREAM.INFO." + messaging.MqttMessageStore)
-	for _, durable := range messaging.MqttFailClosedDurables(i) {
-		g.api("CONSUMER.INFO." + messaging.MqttMessageStore + "." + durable.Name)
-	}
 	g.subscribe(messaging.MQTT5SubscribeSubjects(i)...)
 	g.subscribe(messaging.InboxPrefix(messaging.MQTT5FrontendPrincipal) + ".>")
 	return Permissions{
@@ -72,7 +70,6 @@ func AddMQTT5FrontendLogin(instanceId string, users map[string]map[string]Permis
 	door := messaging.MQTT5AuthorizeSubject(instanceId)
 	health := messaging.MQTT5HealthSubject(instanceId)
 	legacyDoors := messaging.MQTT5LegacyDoorSubjects(instanceId)
-	stored := messaging.MQTT5StoredSubject(instanceId)
 	presence := messaging.MQTT5PresenceSubject(instanceId)
 	inbox := messaging.InboxPrefix(messaging.MQTT5FrontendPrincipal) + ".>"
 	for user, perms := range users[AppAccount] {
@@ -83,7 +80,7 @@ func AddMQTT5FrontendLogin(instanceId string, users map[string]map[string]Permis
 		if perms.Subscribe != nil {
 			sub = *perms.Subscribe
 		}
-		pub.Deny = append(slices.Clone(pub.Deny), door, health, stored, presence, messaging.SessionKickSubject(instanceId),
+		pub.Deny = append(slices.Clone(pub.Deny), door, health, presence, messaging.SessionKickSubject(instanceId),
 			messaging.MQTT5MemberSubject(instanceId, "*"), messaging.MQTT5OwnerSubject(instanceId), messaging.MQTT5ControlReply(instanceId, "*"))
 		pub.Deny = append(pub.Deny, legacyDoors...)
 		if user == LoginUser(sessionKickResponderArea) || user == LoginUser(calloutArea) {
@@ -112,22 +109,23 @@ func AddMQTT5FrontendLogin(instanceId string, users map[string]map[string]Permis
 			pub.Deny = append(pub.Deny, messaging.MQTT5SessionKickSubject(instanceId))
 			sub.Deny = append(slices.Clone(sub.Deny), kickInbox)
 		}
-		sub.Deny = append(slices.Clone(sub.Deny), inbox, stored, messaging.MqttMsgsSubject(">"), messaging.MQTT5ControlSubject(instanceId, "*"))
+		sub.Deny = append(slices.Clone(sub.Deny), inbox, messaging.MqttMsgsSubject(">"), messaging.MQTT5ControlSubject(instanceId, "*"))
+		// 🔴 Only the listener appends to the Preview's QoS 1 queues: a record there is a device
+		// uplink the platform will hand off as the device's own. No other login may forge one or
+		// read the cross-tenant stream of them.
+		queues := messaging.MQTT5QueueAllSubjects(instanceId)
+		pub.Deny = append(pub.Deny, queues)
+		sub.Deny = append(sub.Deny, queues)
 		if user == ServiceUser {
-			// This broad transitional login could otherwise change the store behind
-			// the Preview writer or create a stream that captures a protected inbox.
+			// This broad transitional login could otherwise discard what the listener acknowledged,
+			// drop the session leases, or create a stream that captures a protected subject.
+			locks := messaging.KvStreamName(messaging.LockBucketName(instanceId))
 			pub.Deny = append(pub.Deny, "$JS.API.STREAM.CREATE.>", "$JS.API.STREAM.UPDATE.>",
-				"$JS.API.STREAM.PURGE."+messaging.MqttMessageStore, "$JS.API.STREAM.DELETE."+messaging.MqttMessageStore,
-				"$JS.API.STREAM.MSG.DELETE."+messaging.MqttMessageStore,
-				"$JS.API.CONSUMER.DELETE."+messaging.MqttMessageStore+".>",
-				"$JS.API.STREAM.PURGE."+messaging.KvStreamName(messaging.LockBucketName(instanceId)),
-				"$JS.API.STREAM.DELETE."+messaging.KvStreamName(messaging.LockBucketName(instanceId)),
-				"$JS.API.STREAM.MSG.DELETE."+messaging.KvStreamName(messaging.LockBucketName(instanceId)))
-			for _, subject := range messaging.MQTT5PublishSubjects(instanceId, true) {
-				stored := messaging.MqttMsgsSubject(subject)
-				if !slices.Contains(pub.Deny, stored) {
-					pub.Deny = append(pub.Deny, stored)
-				}
+				"$JS.API.STREAM.PURGE."+locks, "$JS.API.STREAM.DELETE."+locks, "$JS.API.STREAM.MSG.DELETE."+locks)
+			for _, lane := range messaging.MQTT5Lanes() {
+				q := messaging.MQTT5QueueStream(instanceId, lane)
+				pub.Deny = append(pub.Deny, "$JS.API.STREAM.PURGE."+q, "$JS.API.STREAM.DELETE."+q,
+					"$JS.API.STREAM.MSG.DELETE."+q, "$JS.API.CONSUMER.DELETE."+q+".>")
 			}
 		}
 		nonce := messaging.MQTT5NonceSubject(instanceId, "*")
@@ -153,7 +151,7 @@ func AddMQTT5FrontendLogin(instanceId string, users map[string]map[string]Permis
 		perms.Publish, perms.Subscribe = &pub, &sub
 		users[AppAccount][user] = perms
 	}
-	p.Publish.Deny = []string{inbox, stored}
+	p.Publish.Deny = []string{inbox}
 	p.Subscribe.Deny = []string{door, health}
 	users[AppAccount][MQTT5FrontendUser] = p
 	return nil

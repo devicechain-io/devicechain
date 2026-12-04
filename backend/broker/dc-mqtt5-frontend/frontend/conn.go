@@ -22,13 +22,17 @@ import (
 
 // pendingAck is one QoS 1 PUBLISH awaiting its PUBACK: either a JetStream future, or a reason code
 // already decided (a refusal), which still goes out in arrival order.
+//
+// stream names the Preview queue an append was sent to; only a PubAck from that stream can turn
+// into a success PUBACK. reserved is the queue capacity the append holds until its outcome is known.
 type pendingAck struct {
-	pid     uint16
-	fut     nats.PubAckFuture
-	code    byte
-	stream  string
-	bytes   int
-	receipt *storeReceipt
+	pid      uint16
+	fut      nats.PubAckFuture
+	code     byte
+	stream   string
+	bytes    int
+	lane     messaging.MQTT5Lane
+	reserved int64
 }
 
 type conn struct {
@@ -325,10 +329,10 @@ func (c *conn) onPublish(p *packets.Publish, properties []byte) bool {
 	case err != nil:
 		refusal = packets.PubackTopicNameInvalid
 	}
-	var storedSubject string
+	var queue messaging.MQTT5QueueTarget
 	if refusal == 0 && s.cfg.Instance != "" {
 		var enabled bool
-		storedSubject, enabled = messaging.MQTT5StoreSubject(s.cfg.Instance, subject, s.cfg.RawUplinks)
+		queue, enabled = messaging.MQTT5QueueFor(s.cfg.Instance, subject, s.cfg.RawUplinks)
 		if !enabled {
 			refusal = packets.PubackNotAuthorized
 		}
@@ -351,7 +355,8 @@ func (c *conn) onPublish(p *packets.Publish, properties []byte) bool {
 		}
 		if !c.chargePublish(charge) {
 			if p.QoS == 1 {
-				return c.enqueue(pendingAck{pid: p.PacketID, stream: messaging.MqttMessageStore, code: packets.PubackQuotaExceeded})
+				s.Stats.QuotaRefused.Add(1)
+				return c.enqueue(pendingAck{pid: p.PacketID, code: packets.PubackQuotaExceeded})
 			}
 			s.Stats.Publish0Failed.Add(1)
 			return true
@@ -374,15 +379,18 @@ func (c *conn) onPublish(p *packets.Publish, properties []byte) bool {
 	}
 	var opts []nats.PubOpt
 	pending := pendingAck{pid: p.PacketID, bytes: charge}
-	if storedSubject != "" {
-		before := s.store.Load()
-		if !s.serving() || before == nil || !s.reserveStore(before, int64(size)) {
+	if queue.Stream != "" {
+		// 🔴 Only into a queue this replica has just verified, with room reserved against that
+		// verification. Not serving, no verified sample, or no room: refused here, in-band (0x97),
+		// before anything is appended — the device keeps the message, the session stays open.
+		before := s.queues.Load()
+		if !s.serving() || before == nil || !s.reserveQueue(before, queue.Lane, int64(size)) {
 			c.releasePublish(charge)
-			return c.enqueue(pendingAck{pid: p.PacketID, stream: messaging.MqttMessageStore, code: packets.PubackQuotaExceeded})
+			s.Stats.QuotaRefused.Add(1)
+			return c.enqueue(pendingAck{pid: p.PacketID, code: packets.PubackQuotaExceeded})
 		}
-		msg.Subject = storedSubject
-		pending.stream = messaging.MqttMessageStore
-		pending.receipt = s.awaitStoreReceipt(msg, before, int64(size))
+		msg.Subject = queue.Subject
+		pending.stream, pending.lane, pending.reserved = queue.Stream, queue.Lane, int64(size)
 		opts = append(opts, nats.ExpectStream(pending.stream))
 	}
 	s.Stats.Published1.Add(1)
@@ -392,7 +400,7 @@ func (c *conn) onPublish(p *packets.Publish, properties []byte) bool {
 			s.Stats.AckFailed.Add(1)
 		}
 		c.settlePublish(pending)
-		pending.receipt, pending.bytes = nil, 0
+		pending.reserved, pending.bytes = 0, 0
 		pending.code = packets.PubackUnspecifiedError
 	}
 	pending.fut = fut
@@ -457,25 +465,21 @@ func (c *conn) ackLoop() {
 					return
 				}
 			}
-			if code == packets.PubackSuccess && p.receipt != nil {
-				// Receipt verification can block even with the PubAck already in hand.
-				if !c.flush() {
-					c.settlePublish(p)
-					return
-				}
-				if !c.verifyStored(p.receipt, ack.Sequence) {
-					code = packets.PubackUnspecifiedError
-				}
-			}
 			c.settlePublish(p)
 		}
-		if (p.fut != nil || p.stream != "") && code != packets.PubackSuccess {
+		if p.fut != nil && code != packets.PubackSuccess {
 			s.Stats.AckFailed.Add(1)
-			if p.stream != "" {
+			if p.stream != "" && code != packets.PubackQuotaExceeded {
+				// 🔴 AMBIGUOUS: no answer, or an answer that is not the queue's own (another stream,
+				// a duplicate, no sequence). The record may or may not be stored, so neither success
+				// nor a refusal is true. Flush the committed prefix and close: this packet and its
+				// suffix stay unacknowledged for the device to resend.
 				c.flush()
 				c.close()
-				return // Leave this packet and the suffix unacknowledged for reconnect retry.
+				return
 			}
+			// DEFINITE: the queue itself refused the record as full. Nothing was stored, so the
+			// device is told so in-band and the session goes on.
 		}
 		out := packets.NewControlPacket(packets.PUBACK)
 		pa := out.Content.(*packets.Puback)
@@ -489,9 +493,7 @@ func (c *conn) ackLoop() {
 }
 
 func (c *conn) settlePublish(p pendingAck) {
-	if p.receipt != nil {
-		c.s.finishStoreReceipt(p.receipt)
-	}
+	c.s.finishQueueAppend(p.lane, p.reserved)
 	c.releasePublish(p.bytes)
 }
 
@@ -506,19 +508,32 @@ func (c *conn) abandonPublish(p pendingAck) {
 	c.settlePublish(p)
 }
 
+// ackReason accepts a PubAck as durable acceptance only when it is the expected queue's own record
+// of THIS append: the queue's name, a sequence, and not a duplicate of an earlier one.
 func (p pendingAck) ackReason(ack *nats.PubAck) byte {
-	if p.stream != "" && (ack == nil || ack.Stream != p.stream || ack.Sequence == 0) {
+	if p.stream != "" && (ack == nil || ack.Stream != p.stream || ack.Sequence == 0 || ack.Duplicate) {
 		return packets.PubackUnspecifiedError
 	}
 	return packets.PubackSuccess
 }
 
-// jsReason maps a JetStream publish failure to a PUBACK reason. A full stream (discard new) is
-// 0x97 Quota exceeded, which tells the device to hold the message and retry; anything else is 0x80.
+// The broker's error codes for a record it refused to store: JSStreamStoreFailedF (here, a
+// discard-new stream at a cap) and JSStorageResourcesExceededErr. nats.go names neither.
+const (
+	jsErrCodeStreamStoreFailed        nats.ErrorCode = 10077
+	jsErrCodeStorageResourcesExceeded nats.ErrorCode = 10047
+)
+
+// jsReason maps a JetStream publish failure to a PUBACK reason. Only the queue's own refusal to
+// store — full under discard-new, or out of storage — is 0x97 Quota exceeded: a definite "not
+// stored" the device can act on. Every other failure is 0x80 and, for a queued append, ambiguous.
 func jsReason(err error) byte {
 	var apiErr *nats.APIError
-	if errors.As(err, &apiErr) && strings.Contains(strings.ToLower(apiErr.Description), "maximum") {
-		return packets.PubackQuotaExceeded
+	if errors.As(err, &apiErr) {
+		full := apiErr.ErrorCode == jsErrCodeStreamStoreFailed && strings.HasPrefix(strings.ToLower(apiErr.Description), "maximum")
+		if full || apiErr.ErrorCode == jsErrCodeStorageResourcesExceeded {
+			return packets.PubackQuotaExceeded
+		}
 	}
 	return packets.PubackUnspecifiedError
 }

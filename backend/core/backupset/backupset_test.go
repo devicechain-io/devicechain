@@ -179,8 +179,13 @@ var creators = map[string]creator{
 	"core/messaging/kv.go":                  {1, "creates buckets declared in core/kv"},
 	"core/messaging/mqtt_failclosed.go":     {1, "creates the gateway message store, listed in this package's gateway inventory"},
 	"core/test/jscluster.go":                {1, "test cluster helper; not an instance"},
-	"edge/dc-edge-agent/agent/agent.go":     {1, "the edge agent's local spool; an edge unit, never in the cluster"},
-	"edge/dc-edge-agent/agent/commands.go":  {2, "the edge agent's command inbox, responses and ledger; an edge unit, never in the cluster"},
+	"core/messaging/mqtt5_queues.go": {1, "the MQTT 5 Preview's QoS 1 handoff work queues: transient, drained by their readers, " +
+		"refusing (never evicting) when full; a restore cannot replay a PUBACK the device already holds, so they are not backed up"},
+	"core/messaging/mqtt5_frontend.go":        {1, "the MQTT 5 Preview's replay-claim stream: bounded, seconds-lived nonce claims, nothing to restore"},
+	"tools/mqtt5bench/rig/rig.go":             {2, "maintainer bench and e2e rig: a throwaway in-process broker, not an instance"},
+	"tools/mqtt5bench/cmd/mqtt5bench/main.go": {2, "maintainer bench harness on the rig's throwaway broker, not an instance"},
+	"edge/dc-edge-agent/agent/agent.go":       {1, "the edge agent's local spool; an edge unit, never in the cluster"},
+	"edge/dc-edge-agent/agent/commands.go":    {2, "the edge agent's command inbox, responses and ledger; an edge unit, never in the cluster"},
 }
 
 // createMethods are the client methods that create JetStream state. A reference counts whether it is
