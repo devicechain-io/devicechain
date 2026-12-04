@@ -51,6 +51,13 @@ func NewDeviceTokenQuarantineEnforcementSchema() *gormigrate.Migration {
 						AFTER INSERT OR DELETE OR UPDATE OF tenant_id, token, deleted_at
 						ON "device-management".devices FOR EACH ROW
 						EXECUTE FUNCTION "device-management".enforce_device_token_quarantine()`,
+					openDeviceTokenIncarnationFunction,
+					`DROP TRIGGER IF EXISTS open_device_token_incarnation ON "device-management".device_token_incarnations`,
+					`CREATE CONSTRAINT TRIGGER open_device_token_incarnation
+						AFTER UPDATE ON "device-management".device_token_incarnations
+						DEFERRABLE INITIALLY DEFERRED FOR EACH ROW
+						WHEN (NEW.generation > 0 AND NEW.device_id IS NOT NULL AND NEW.opened_at IS NULL)
+						EXECUTE FUNCTION "device-management".open_device_token_incarnation()`,
 				} {
 					if err := tx.Exec(sql).Error; err != nil {
 						return err
@@ -62,6 +69,8 @@ func NewDeviceTokenQuarantineEnforcementSchema() *gormigrate.Migration {
 		Rollback: func(tx *gorm.DB) error {
 			if tx.Dialector.Name() == "postgres" {
 				for _, sql := range []string{
+					`DROP TRIGGER IF EXISTS open_device_token_incarnation ON "device-management".device_token_incarnations`,
+					`DROP FUNCTION IF EXISTS "device-management".open_device_token_incarnation()`,
 					`DROP TRIGGER IF EXISTS device_token_quarantine ON "device-management".devices`,
 					`DROP FUNCTION IF EXISTS "device-management".enforce_device_token_quarantine()`,
 					`ALTER TABLE "device-management".device_token_tombstones
@@ -127,10 +136,6 @@ BEGIN
             VALUES (OLD.tenant_id, OLD.token, deleted_generation)
             ON CONFLICT (tenant_id, token) DO UPDATE SET
                 generation = EXCLUDED.generation, device_id = NULL, opened_at = NULL;
-            -- The tombstone is the two-sweep debt. Old replicas cannot read a
-            -- token-only debt from the delete transaction after it commits.
-            DELETE FROM "device-management".pending_session_kicks
-            WHERE tenant_id = OLD.tenant_id AND device_token = OLD.token AND origin = 4611686018427387905;
         END IF;
     END IF;
     IF acquiring THEN
@@ -152,6 +157,21 @@ BEGIN
         VALUES (NEW.tenant_id, NEW.token, 0, NEW.id)
         ON CONFLICT (tenant_id, token) DO UPDATE SET device_id = EXCLUDED.device_id, opened_at = NULL;
     END IF;
+    RETURN NULL;
+END;
+$function$
+`
+
+// Stamp at the end of the recovery transaction. The insert may precede commit
+// by arbitrarily long, during which a report may still belong to the old device.
+const openDeviceTokenIncarnationFunction = `
+CREATE OR REPLACE FUNCTION "device-management".open_device_token_incarnation()
+RETURNS trigger LANGUAGE plpgsql AS $function$
+BEGIN
+    UPDATE "device-management".device_token_incarnations
+    SET opened_at = clock_timestamp()
+    WHERE tenant_id = NEW.tenant_id AND token = NEW.token AND generation = NEW.generation
+      AND device_id = NEW.device_id AND opened_at IS NULL;
     RETURN NULL;
 END;
 $function$

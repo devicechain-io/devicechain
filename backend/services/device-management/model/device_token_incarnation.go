@@ -11,9 +11,8 @@ import (
 	"gorm.io/gorm"
 )
 
-// DeviceTokenIncarnation survives quarantine expiry. A gateway can reconnect
-// and keep publishing for a child while the child is absent, so the cutoff
-// belongs to the child's new incarnation and does not disturb its siblings.
+// DeviceTokenIncarnation survives quarantine expiry. Its cutoff belongs to the
+// device whose token was reused, including when a gateway publishes for that device.
 type DeviceTokenIncarnation struct {
 	TenantId   string `gorm:"primaryKey;size:128;not null"`
 	Token      string `gorm:"primaryKey;size:128;not null"`
@@ -24,14 +23,13 @@ type DeviceTokenIncarnation struct {
 
 func (DeviceTokenIncarnation) AuditExempt() bool { return true }
 
-func (api *Api) GatewayEventInDeviceGeneration(ctx context.Context, child *Device, captured time.Time) (bool, error) {
-	return api.eventInDeviceGeneration(ctx, child.TenantId, child.Token, child.ID, captured)
+func (api *Api) EventInDeviceGeneration(ctx context.Context, device *Device, admitted time.Time) (bool, error) {
+	return api.eventInDeviceGeneration(ctx, device.TenantId, device.Token, device.ID, admitted)
 }
 
-func (api *Api) eventInDeviceGeneration(ctx context.Context, tenant, token string, deviceID uint, captured time.Time) (bool, error) {
-	db := api.RDB.DB(ctx)
+func (api *Api) eventInDeviceGeneration(ctx context.Context, tenant, token string, deviceID uint, admitted time.Time) (bool, error) {
 	var row DeviceTokenIncarnation
-	err := tokenTombstone(db, tenant, token).Take(&row).Error
+	err := tokenTombstone(api.RDB.DB(ctx), tenant, token).Take(&row).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return true, nil
 	}
@@ -41,16 +39,6 @@ func (api *Api) eventInDeviceGeneration(ctx context.Context, tenant, token strin
 	if row.Generation == 0 {
 		return true, nil
 	}
-	if row.DeviceId == nil || *row.DeviceId != deviceID {
-		return false, nil
-	}
-	if row.OpenedAt == nil {
-		// Observe the insert after commit. Using the time in the insert
-		// trigger would admit predecessor traffic published during an open transaction.
-		err := tokenTombstone(db.Model(&DeviceTokenIncarnation{}), tenant, token).
-			Where("generation = ? AND device_id = ? AND opened_at IS NULL", row.Generation, deviceID).
-			UpdateColumn("opened_at", gorm.Expr("clock_timestamp()")).Error
-		return false, err
-	}
-	return captured.After(row.OpenedAt.Add(quarantineClockAllowance)), nil
+	return row.DeviceId != nil && *row.DeviceId == deviceID &&
+		row.OpenedAt != nil && admitted.After(*row.OpenedAt), nil
 }

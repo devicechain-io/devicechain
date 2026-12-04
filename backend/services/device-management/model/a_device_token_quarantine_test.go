@@ -318,21 +318,22 @@ func TestDeviceTokenDrainRecapturesAfterTheDelayedSweep(t *testing.T) {
 	broker.acknowledged = 20
 	f.device("retired", "serial", "dt-a", "")
 	quarantineTestDelete(t, f, "retired")
-	require.Len(t, kicker.generations, 1, "delete confirms the first sweep inline")
+	require.Equal(t, []kickCall{{partialUpdateTenant, "device-deleted", []string{"retired"}}}, kicker.calls,
+		"the first sweep must work with a v1.11 event-sources responder")
+	require.Empty(t, kicker.generations)
 	require.NoError(t, f.api.PruneDeviceTokenTombstones(f.ctx))
-	require.Len(t, kicker.generations, 1)
+	require.Empty(t, kicker.generations)
 
 	// An admission already in flight can publish after the first cut
 	// has drained. Its message must be covered by the second cut.
 	broker.cut.Sequence = 21
 	require.NoError(t, f.api.PruneDeviceTokenTombstones(f.ctx))
-	require.Len(t, kicker.generations, 1)
+	require.Empty(t, kicker.generations)
 	*now = now.Add(f.api.revocationResweepAfter())
 	require.NoError(t, f.api.PruneDeviceTokenTombstones(f.ctx))
-	require.Len(t, kicker.generations, 2)
+	require.Len(t, kicker.generations, 1)
 	require.NotZero(t, kicker.generations[0])
-	require.Equal(t, kicker.generations[0], kicker.generations[1])
-	*now = kicker.deadlines[1].Add(time.Minute)
+	*now = kicker.deadlines[0].Add(time.Minute)
 	require.NoError(t, f.api.PruneDeviceTokenTombstones(f.ctx))
 	row, blocked, err := f.api.DeviceTokenQuarantine(f.ctx, "retired")
 	require.NoError(t, err)
@@ -358,7 +359,7 @@ func TestConfigurationReportsFollowTheReusedTokenGeneration(t *testing.T) {
 		DeviceId: &device.ID, OpenedAt: openedAt,
 	}).Error)
 
-	fresh := WithDeviceReportAppendTime(f.ctx, openedAt.Add(quarantineClockAllowance+time.Second))
+	fresh := WithDeviceReportAppendTime(f.ctx, openedAt.Add(time.Microsecond))
 	id, err := f.api.reportingDeviceId(fresh, device.Token)
 	require.NoError(t, err)
 	require.Equal(t, device.ID, id)

@@ -18,6 +18,7 @@ import (
 	"github.com/devicechain-io/dc-device-management/schema"
 	"github.com/devicechain-io/dc-microservice/auth"
 	"github.com/devicechain-io/dc-microservice/conflict"
+	"github.com/devicechain-io/dc-microservice/messaging"
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
@@ -86,6 +87,16 @@ func TestTokenQuarantinePostgresRecoveryGenerationAndAuditAreAtomic(t *testing.T
 	replacement, err := f.api.CreateDeviceWithTokenOverride(ctx, request, old.Generation)
 	require.NoError(t, err)
 	require.NotEqual(t, first.ID, replacement.ID)
+	// The first post-commit sync must be current, even before any other event
+	// has observed the replacement. A pre-recovery report remains stale.
+	fresh := WithDeviceReportAppendTime(ctx, time.Now())
+	id, err := f.api.reportingDeviceId(fresh, request.Token)
+	require.NoError(t, err)
+	require.Equal(t, replacement.ID, id)
+	_, err = f.api.reportingDeviceId(WithDeviceReportAppendTime(ctx, old.DeletedAt), request.Token)
+	var reportRefusal *ConfigurationReportRefusal
+	require.ErrorAs(t, err, &reportRefusal)
+	require.Equal(t, ReportRejectedStale, reportRefusal.Reason)
 	row := retire()
 	require.NotEqual(t, old.Generation, row.Generation)
 
@@ -170,6 +181,32 @@ func TestTokenQuarantinePostgresRecoverySerializesWithPrune(t *testing.T) {
 	require.NoError(t, <-pruned)
 	require.NoError(t, <-recovered)
 	require.EqualValues(t, 1, f.count(&Device{}))
+}
+
+func TestTokenQuarantineKeepsTheV111DeleteConfirmation(t *testing.T) {
+	f := newPgFixture(t)
+	device, err := f.api.CreateDevice(f.ctx, &DeviceCreateRequest{Token: "old-device", DeviceTypeToken: "dt-a"})
+	require.NoError(t, err)
+	kicker := &recordingKicker{err: errors.New("broker unavailable")}
+	f.api.SessionKicker = kicker
+	// The old binary queues a kick before deleting the row and confirms by
+	// draining that origin after the transaction commits.
+	require.NoError(t, f.api.RDB.DB(f.ctx).Transaction(func(tx *gorm.DB) error {
+		if err := f.api.queueSessionKicksOnTx(tx, f.tenant, kickOriginDeviceDeleted, []string{device.Token}); err != nil {
+			return err
+		}
+		return tx.Unscoped().Delete(device).Error
+	}))
+	confirm := func() error {
+		return f.api.drainSessionKicks(f.ctx, f.tenant, 0, func(db *gorm.DB) *gorm.DB {
+			return db.Where("origin = ? AND device_token = ?", kickOriginDeviceDeleted, device.Token)
+		})
+	}
+	require.ErrorIs(t, confirm(), ErrSessionsNotEnded)
+	require.Equal(t, []kickCall{{f.tenant, messaging.SessionKickDeviceDeleted, []string{device.Token}}}, kicker.calls)
+	kicker.err = nil
+	require.NoError(t, confirm())
+	require.Zero(t, f.count(&PendingSessionKick{}))
 }
 
 func TestTokenQuarantineRejectsOldPostgresWriters(t *testing.T) {

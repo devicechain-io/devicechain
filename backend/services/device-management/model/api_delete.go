@@ -167,6 +167,8 @@ func (api *Api) deleteEdgeEntity(ctx context.Context, etype entity.Type, model i
 				return err
 			}
 		}
+		// The deletion fact names the entity's own tenant (entityTenantOnTx), read before the
+		// row is gone.
 		tenant, err := entityTenantOnTx(tx, model, id)
 		if err != nil {
 			return err

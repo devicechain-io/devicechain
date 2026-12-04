@@ -55,6 +55,48 @@ func viaGateway(gateway, child string) *esmodel.UnresolvedEvent {
 	return e
 }
 
+func TestQueuedDirectMeasurementCannotResolveToTheReplacement(t *testing.T) {
+	rig := newCountingResolveRig(t, false, nil)
+	db := rig.db.WithContext(rig.ctx)
+	require.NoError(t, db.AutoMigrate(&model.DeviceTokenIncarnation{}))
+	var previous model.Device
+	require.NoError(t, db.Where("token = ?", "dev").Take(&previous).Error)
+	queued := tempEvent("21.5")
+	queued.BrokerAsserted = true
+	queued.ProcessedTime = time.Now().Add(-time.Minute)
+	queued.OccurredTime = queued.ProcessedTime
+
+	require.NoError(t, db.Unscoped().Delete(&previous).Error)
+	replacement := &model.Device{DeviceTypeId: previous.DeviceTypeId}
+	replacement.Token = previous.Token
+	mustCreate(t, db, replacement, "replacement")
+	require.NotEqual(t, previous.ID, replacement.ID)
+	opened := queued.ProcessedTime.Add(30 * time.Second)
+	require.NoError(t, db.Create(&model.DeviceTokenIncarnation{
+		TenantId: replacement.TenantId, Token: replacement.Token, Generation: 1,
+		DeviceId: &replacement.ID, OpenedAt: &opened,
+	}).Error)
+	rig.rez.deviceGeneration = rig.api.EventInDeviceGeneration
+
+	for _, broker := range []bool{true, false} {
+		queued.BrokerAsserted = broker
+		rig.rez.AuthMode = config.AuthModeDisabled
+		if broker {
+			rig.rez.AuthMode = config.AuthModeRequired
+		}
+		resolved, failed, acked := processOne(rig, queued, 1)
+		require.Zero(t, resolved, "no measurement may reach the store with the replacement ID")
+		require.Len(t, failed, 1, "stale telemetry is dead-lettered on the first delivery")
+		require.ErrorIs(t, failed[0].err, errStaleDeviceIncarnation)
+		require.Equal(t, 1, acked)
+
+		current := *queued
+		current.ProcessedTime = opened.Add(10 * time.Second)
+		// A replacement may upload its own historical measurements.
+		require.Equal(t, uint64(replacement.ID), rig.resolve(&current).DeviceIncarnation)
+	}
+}
+
 var allAuthModes = []string{config.AuthModeDisabled, config.AuthModeOptional, config.AuthModeRequired}
 
 // 1. The positive: a gateway publishes for its assigned child, in every auth mode. The event
@@ -81,7 +123,7 @@ func TestAGatewayPublishQueuedPastTheFirstCutCannotResolveToTheSuccessor(t *test
 	rig := gatewayRig(t, config.AuthModeRequired)
 	firstCut := time.Now().Add(-time.Minute)
 	successorOpened := firstCut.Add(30 * time.Second)
-	rig.rez.gatewayGeneration = func(_ context.Context, child *model.Device, captured time.Time) (bool, error) {
+	rig.rez.deviceGeneration = func(_ context.Context, child *model.Device, captured time.Time) (bool, error) {
 		require.Equal(t, "c", child.Token)
 		return captured.After(successorOpened), nil
 	}

@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -543,22 +544,35 @@ func (api *Api) decideKnownDevice(ctx context.Context, tx *gorm.DB, tenant strin
 	if err := query.Find(&held).Error; err != nil {
 		return nil, err
 	}
-	if renewal {
-		return api.decideX509Renewal(tx, profile, device, request, held)
-	}
-	now := time.Now()
-	var live []DeviceCredential
-	foreign := false
 	var reset int64
 	if request.Certificate != nil {
+		// Retirement remains in force after operators disable renewal or reset the pins.
+		var retired int64
+		if err := tx.Model(&DeviceCertificateRenewal{}).
+			Where("tenant_id = ? AND device_id = ? AND predecessor_fingerprint = ? AND retired_at IS NOT NULL",
+				device.TenantId, device.ID, x509trust.Fingerprint(request.Certificate.Leaf)).
+			Limit(1).Count(&retired).Error; err != nil {
+			return nil, err
+		}
+		if retired != 0 {
+			return nil, ErrProvisioningRevoked
+		}
 		if err := deviceCertificateResetOnTx(tx.Model(&DeviceCertificateReset{}), device).Count(&reset).Error; err != nil {
 			return nil, err
 		}
 	}
+	if reset != 0 {
+		held = slices.DeleteFunc(held, func(c DeviceCredential) bool {
+			return CredentialType(c.CredentialType) != CredentialX509Certificate
+		})
+	}
+	if renewal {
+		return api.decideX509Renewal(tx, profile, device, request, held, reset != 0)
+	}
+	now := time.Now()
+	var live []DeviceCredential
+	foreign := false
 	for _, c := range held {
-		if reset != 0 && CredentialType(c.CredentialType) != CredentialX509Certificate {
-			continue
-		}
 		if c.ProvisioningProfileId == nil || *c.ProvisioningProfileId != profile.ID {
 			foreign = true
 			continue

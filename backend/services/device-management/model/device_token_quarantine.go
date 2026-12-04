@@ -14,6 +14,7 @@ import (
 
 	"github.com/devicechain-io/dc-microservice/auth"
 	"github.com/devicechain-io/dc-microservice/core"
+	"github.com/devicechain-io/dc-microservice/messaging"
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
@@ -150,18 +151,31 @@ func (api *Api) advanceTokenDrain(tx *gorm.DB, row *DeviceTokenTombstone, sweep 
 			case !sweep || (row.FirstSweepAt != nil && now.Before(row.FirstSweepAt.Add(api.revocationResweepAfter()))):
 				return nil
 			default:
-				kicker, ok := api.SessionKicker.(quarantineSessionKicker)
-				if !ok {
-					return nil
-				}
-				expiry := now.Add(quarantineKickLifetime)
-				if err := kicker.KickQuarantinedDevice(ctx, row.TenantId, row.Token, row.Generation, expiry); err != nil {
-					return nil
-				}
 				if row.FirstSweepAt == nil {
+					// v1.11 event-sources can confirm this inline sweep. The
+					// later sweep has a deadline and fences token reuse.
+					if err := api.endDeviceSessions(ctx, row.TenantId, messaging.SessionKickDeviceDeleted, row.Token); err != nil {
+						return nil
+					}
 					at := api.deletionNow()
 					row.FirstSweepAt, updates["first_sweep_at"] = &at, at
 				} else {
+					// A v1.11 delete owes its own kick. Let it confirm before
+					// starting the final sweep and the reuse safety interval.
+					var pending int64
+					if err := tx.Model(&PendingSessionKick{}).
+						Where("tenant_id = ? AND device_token = ? AND origin = ?", row.TenantId, row.Token, kickOriginDeviceDeleted).
+						Count(&pending).Error; err != nil || pending != 0 {
+						return err
+					}
+					kicker, ok := api.SessionKicker.(quarantineSessionKicker)
+					if !ok {
+						return nil
+					}
+					expiry := now.Add(quarantineKickLifetime)
+					if err := kicker.KickQuarantinedDevice(ctx, row.TenantId, row.Token, row.Generation, expiry); err != nil {
+						return nil
+					}
 					updates["sweep_safe_after"] = expiry.Add(quarantineClockAllowance)
 				}
 				return tokenTombstone(tx.Model(&DeviceTokenTombstone{}), row.TenantId, row.Token).

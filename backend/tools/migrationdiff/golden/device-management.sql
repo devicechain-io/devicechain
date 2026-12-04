@@ -1,6 +1,7 @@
 $$;
 $$;
 $$;
+$$;
 ALTER SEQUENCE "device-management".agent_proposals_id_seq OWNED BY "device-management".agent_proposals.id;
 ALTER SEQUENCE "device-management".alarm_cycle_suppressions_id_seq OWNED BY "device-management".alarm_cycle_suppressions.id;
 ALTER SEQUENCE "device-management".alarm_dispositions_id_seq OWNED BY "device-management".alarm_dispositions.id;
@@ -395,6 +396,7 @@ BEGIN
  RAISE EXCEPTION USING ERRCODE = 'DCR02', MESSAGE = 'PROFILE_PROTECTED: changing device profiles, their versions or bindings requires READ COMMITTED isolation';
 BEGIN
  started_with := current_setting('devicechain.attr_protocol', true);
+CREATE CONSTRAINT TRIGGER open_device_token_incarnation AFTER UPDATE ON "device-management".device_token_incarnations DEFERRABLE INITIALLY DEFERRED FOR EACH ROW WHEN (((new.generation > 0) AND (new.device_id IS NOT NULL) AND (new.opened_at IS NULL))) EXECUTE FUNCTION "device-management".open_device_token_incarnation();
 CREATE FUNCTION "device-management".alarm_position_stale() RETURNS trigger
  LANGUAGE plpgsql
  AS $$
@@ -442,6 +444,13 @@ CREATE FUNCTION "device-management".enforce_device_token_quarantine() RETURNS tr
  AS $$
 DECLARE
  withdrew boolean := false;
+CREATE FUNCTION "device-management".open_device_token_incarnation() RETURNS trigger
+ LANGUAGE plpgsql
+ AS $$
+BEGIN
+ UPDATE "device-management".device_token_incarnations
+ WHERE tenant_id = NEW.tenant_id AND token = NEW.token AND generation = NEW.generation
+ AND device_id = NEW.device_id AND opened_at IS NULL;
 CREATE INDEX "idx_device-management_agent_effect_outboxes_created_at" ON "device-management".agent_effect_outboxes USING btree (created_at);
 CREATE INDEX "idx_device-management_agent_proposals_deleted_at" ON "device-management".agent_proposals USING btree (deleted_at);
 CREATE INDEX "idx_device-management_agent_proposals_expires_at" ON "device-management".agent_proposals USING btree (expires_at);
@@ -2472,8 +2481,6 @@ CREATE UNIQUE INDEX uix_semantic_contexts_tenant ON "device-management".semantic
 CREATE UNIQUE INDEX uix_static_membership_generation ON "device-management".static_membership_generations USING btree (tenant_id, group_id, member_type, member_id);
 DELETE FROM "device-management".device_token_tombstones
  WHERE tenant_id = NEW.tenant_id AND token = NEW.token;
-DELETE FROM "device-management".pending_session_kicks
- WHERE tenant_id = OLD.tenant_id AND device_token = OLD.token AND origin = 4611686018427387905;
 END
 $$;
 END
@@ -2525,6 +2532,7 @@ END IF;
 END IF;
 END IF;
 END LOOP;
+END;
 END;
 END;
 END;
@@ -2660,6 +2668,7 @@ RETURN NEW;
 RETURN NEW;
 RETURN NEW;
 RETURN NEW;
+RETURN NULL;
 RETURN NULL;
 RETURN OLD;
 SELECT t.profile_id INTO p FROM "device-management".device_types t WHERE t.id = OLD.device_type_id;
