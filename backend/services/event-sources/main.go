@@ -977,29 +977,7 @@ func contentionLevel() int { return Configuration.Contention.ManualFloor }
 // The base ceiling's Source is carried through untouched: shedding changes how much a
 // tenant may send, never whether its ceiling was known.
 func shedAdjusted(base core.TenantCeilingResolver, shedPriority func(string) (int, bool)) core.TenantCeilingResolver {
-	return func(tenant string) core.TenantCeiling {
-		c := base(tenant)
-		level := contentionLevel()
-		if level <= 0 {
-			return c
-		}
-		prio, resolved := shedPriority(tenant)
-		if !resolved {
-			// Do NOT shed a tenant whose priority has not resolved yet — the cold-cache
-			// window right after a floor-activation restart, or user-management
-			// transiently unreachable. Its default is a bronze band, and shedding an
-			// unclassified tenant on it could shed a GOLD tenant (ADR-063 "gold is never
-			// shed" would hold only once fetched, and the restart that activates a floor
-			// is exactly what empties the cache). An unresolved tenant is admitted at its
-			// base ADR-023 ceiling — still metered, never unlimited — until its priority
-			// is known (within the 60s TTL). This is the one place the fail-safe direction
-			// is "don't shed the unknown" rather than "shed the unknown as bronze".
-			return c
-		}
-		class := governance.ShedClassOf(prio)
-		l := governance.Limits{RatePerSecond: c.RatePerSecond, Burst: c.Burst}.Shed(governance.ShedFactor(class, level))
-		return core.TenantCeiling{RatePerSecond: l.RatePerSecond, Burst: l.Burst, Source: c.Source}
-	}
+	return governance.ShedCeiling(base, contentionLevel, shedPriority)
 }
 
 // buildRateLimiter constructs the per-tenant ingest limiters. When the service
@@ -1128,9 +1106,16 @@ func buildEventSources(peers *svcclient.Peers) error {
 	// In lagCredit mode the gateway sources meter themselves in the lag-credited gate, and so do the
 	// sources with no stream (external MQTT, presence); HTTP, integrations and untrusted names keep the
 	// existing limiters either way.
+	var sharedReadings func(string, int) bool
+	if Microservice.InstanceConfiguration.Infrastructure.Messaging.FailedEventReplay {
+		sharedReadings = func(tenant string, n int) bool {
+			return NatsManager.AdmitIngestReadings(tenant, n)
+		}
+		readingGate = processor.WithSharedReadingAdmission(readingGate, sharedReadings, onReadingShed)
+	}
 	LagCredit = nil
 	if IngestMeteringMode == IngestMeteringLagCredit {
-		LagCredit = buildLagCreditIngest()
+		LagCredit = buildLagCreditIngest(sharedReadings)
 		legacyGate = processor.NewLagCreditRateGate(LagCredit, legacyGate)
 		readingGate = processor.NewLagCreditReadingGate(LagCredit, readingGate)
 	}

@@ -44,9 +44,15 @@ import (
 // open to the platform default (never zero/unlimited) — a missing or unusable per-tenant
 // override meters at the default, never removes the gate.
 type IngestLimiter struct {
-	message *core.TenantRateLimiter // stage 1: messages/sec per tenant; nil for a sample-only limiter
-	sample  *core.TenantRateLimiter // stage 2: readings/sec per tenant, at the same ceiling
-	metrics IngestLimiterMetrics
+	message        *core.TenantRateLimiter // stage 1: messages/sec per tenant; nil for a sample-only limiter
+	sample         *core.TenantRateLimiter // stage 2: readings/sec per tenant, at the same ceiling
+	metrics        IngestLimiterMetrics
+	sharedReadings func(string, int) bool
+}
+
+// SetSharedReadingAdmission attaches the shared ingest budget before serving any samples.
+func (l *IngestLimiter) SetSharedReadingAdmission(admit func(tenant string, readings int) bool) {
+	l.sharedReadings = admit
 }
 
 // IngestLimiterMetrics are the optional shed counters the limiter updates; a nil field is
@@ -141,7 +147,7 @@ func (l *IngestLimiter) AllowSamples(tenant string, n int) bool {
 	if n <= 0 {
 		return true
 	}
-	if l.sample.AllowN(tenant, n) {
+	if l.sample.AllowN(tenant, n) && (l.sharedReadings == nil || l.sharedReadings(tenant, n)) {
 		return true
 	}
 	incr(l.metrics.SamplesShed, n)

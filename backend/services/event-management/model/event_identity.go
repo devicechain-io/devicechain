@@ -65,8 +65,21 @@ const EventIdSize = sha256.Size
 // keys, so a map that survives to this point is stable. It is a map EXPANDED INTO A SLICE
 // upstream, which looks like a plain slice by the time it arrives here.
 func DeriveEventId(tenantId string, event *Event, canonicalPayload []byte) []byte {
-	// One function, shared with event-processing's duplicate guard (core/eventidentity/eventid).
-	return eventid.Hash(tenantId, eventidEvent(event), canonicalPayload)
+	// The base hash remains shared with live detection. The event store
+	// extends it only when the resolved source proves a concrete incarnation.
+	return eventIDWithIncarnation(eventid.Hash(tenantId, eventidEvent(event), canonicalPayload), event)
+}
+
+func eventIDWithIncarnation(legacy []byte, event *Event) []byte {
+	// Alternate IDs already have a tenant/device key shared by all authentication paths.
+	if event.DeviceIncarnation == 0 || event.AltId.Valid {
+		return legacy
+	}
+	var key [EventIdSize + 8]byte
+	copy(key[:], legacy)
+	binary.BigEndian.PutUint64(key[EventIdSize:], event.DeviceIncarnation)
+	digest := sha256.Sum256(key[:])
+	return digest[:]
 }
 
 // DerivePayloadId computes one payload row's identity from its parent event and its own

@@ -50,7 +50,10 @@ func TestEveryAreaThatUsesTheBrokerHasALoginAndTheExemptOnesUseNone(t *testing.T
 	areas := NatsLoginAreas()
 	assert.True(t, slices.IsSorted(areas))
 	assert.Len(t, slices.Compact(slices.Clone(areas)), len(areas))
-	assert.Equal(t, append(slices.Clone(areas), NatsAdminPrincipal), NatsLoginPrincipals())
+	assert.Equal(t, append(slices.Clone(areas), NatsAdminPrincipal, NatsReplayRequester, NatsReplayResolver), NatsLoginPrincipals())
+	for _, principal := range []string{NatsReplayRequester, NatsReplayResolver} {
+		assert.False(t, NeedsNatsLogin(principal), "a replay role is distinct from an ordinary area login")
+	}
 }
 
 func TestApplyAreaLoginOverridesOnlyWhenTheBrokerHasTheLogins(t *testing.T) {

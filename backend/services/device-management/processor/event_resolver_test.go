@@ -68,7 +68,7 @@ func (suite *EventResolverTestSuite) TestOptionalNoCredentialUsesToken() {
 	suite.API.Mock.On("DevicesByToken").Return([]*dmodel.Device{deviceWithToken("TEST-123")}, nil)
 
 	event := &esmodel.UnresolvedEvent{Device: "TEST-123", EventType: eventtype.Location}
-	device, reason, err := suite.resolver(config.AuthModeOptional).resolveDevice(context.Background(), event)
+	device, _, reason, err := suite.resolver(config.AuthModeOptional).resolveDevice(context.Background(), event)
 
 	assert.NoError(suite.T(), err)
 	assert.Equal(suite.T(), uint(0), reason)
@@ -81,7 +81,7 @@ func (suite *EventResolverTestSuite) TestOptionalNoCredentialUsesToken() {
 func (suite *EventResolverTestSuite) TestCredentialAuthenticates() {
 	suite.API.Mock.On("AuthenticateDevice").Return(deviceWithToken("TEST-123"), nil)
 
-	device, reason, err := suite.resolver(config.AuthModeOptional).resolveDevice(credCtx(), eventWithCredential(suite.T(), "TEST-123"))
+	device, _, reason, err := suite.resolver(config.AuthModeOptional).resolveDevice(credCtx(), eventWithCredential(suite.T(), "TEST-123"))
 
 	assert.NoError(suite.T(), err)
 	assert.Equal(suite.T(), uint(0), reason)
@@ -103,7 +103,7 @@ func (suite *EventResolverTestSuite) TestPasswordCredentialUsesAuthenticateDevic
 	rez := suite.resolver(config.AuthModeRequired)
 	rez.SecretTransit = testSecretTransit(suite.T())
 
-	device, _, err := rez.resolveDevice(ctx, event)
+	device, _, _, err := rez.resolveDevice(ctx, event)
 
 	assert.NoError(suite.T(), err)
 	assert.Equal(suite.T(), "TEST-123", device.Token)
@@ -115,7 +115,7 @@ func (suite *EventResolverTestSuite) TestPasswordCredentialUsesAuthenticateDevic
 func (suite *EventResolverTestSuite) TestCredentialWithoutAssertedToken() {
 	suite.API.Mock.On("AuthenticateDevice").Return(deviceWithToken("TEST-123"), nil)
 
-	device, _, err := suite.resolver(config.AuthModeOptional).resolveDevice(credCtx(), eventWithCredential(suite.T(), ""))
+	device, _, _, err := suite.resolver(config.AuthModeOptional).resolveDevice(credCtx(), eventWithCredential(suite.T(), ""))
 
 	assert.NoError(suite.T(), err)
 	assert.Equal(suite.T(), "TEST-123", device.Token)
@@ -126,7 +126,7 @@ func (suite *EventResolverTestSuite) TestCredentialWithoutAssertedToken() {
 func (suite *EventResolverTestSuite) TestCredentialTokenMismatchRejected() {
 	suite.API.Mock.On("AuthenticateDevice").Return(deviceWithToken("TEST-123"), nil)
 
-	_, reason, err := suite.resolver(config.AuthModeOptional).resolveDevice(credCtx(), eventWithCredential(suite.T(), "OTHER-DEVICE"))
+	_, _, reason, err := suite.resolver(config.AuthModeOptional).resolveDevice(credCtx(), eventWithCredential(suite.T(), "OTHER-DEVICE"))
 
 	assert.Error(suite.T(), err)
 	assert.Equal(suite.T(), uint(resolvedevent.FailureReason_Unauthenticated), reason)
@@ -136,7 +136,7 @@ func (suite *EventResolverTestSuite) TestCredentialTokenMismatchRejected() {
 func (suite *EventResolverTestSuite) TestCredentialAuthFails() {
 	suite.API.Mock.On("AuthenticateDevice").Return((*dmodel.Device)(nil), dmodel.ErrCredentialExpired)
 
-	_, reason, err := suite.resolver(config.AuthModeOptional).resolveDevice(credCtx(), eventWithCredential(suite.T(), "TEST-123"))
+	_, _, reason, err := suite.resolver(config.AuthModeOptional).resolveDevice(credCtx(), eventWithCredential(suite.T(), "TEST-123"))
 
 	assert.Error(suite.T(), err)
 	assert.Equal(suite.T(), uint(resolvedevent.FailureReason_Unauthenticated), reason)
@@ -145,7 +145,7 @@ func (suite *EventResolverTestSuite) TestCredentialAuthFails() {
 // required mode rejects an event that presents no credential.
 func (suite *EventResolverTestSuite) TestRequiredNoCredentialRejected() {
 	event := &esmodel.UnresolvedEvent{Device: "TEST-123", EventType: eventtype.Location}
-	_, reason, err := suite.resolver(config.AuthModeRequired).resolveDevice(context.Background(), event)
+	_, _, reason, err := suite.resolver(config.AuthModeRequired).resolveDevice(context.Background(), event)
 
 	assert.Error(suite.T(), err)
 	assert.Equal(suite.T(), uint(resolvedevent.FailureReason_Unauthenticated), reason)
@@ -157,7 +157,7 @@ func (suite *EventResolverTestSuite) TestRequiredNoCredentialRejected() {
 func (suite *EventResolverTestSuite) TestDisabledIgnoresCredential() {
 	suite.API.Mock.On("DevicesByToken").Return([]*dmodel.Device{deviceWithToken("TEST-123")}, nil)
 
-	device, _, err := suite.resolver(config.AuthModeDisabled).resolveDevice(credCtx(), eventWithCredential(suite.T(), "TEST-123"))
+	device, _, _, err := suite.resolver(config.AuthModeDisabled).resolveDevice(credCtx(), eventWithCredential(suite.T(), "TEST-123"))
 
 	assert.NoError(suite.T(), err)
 	assert.Equal(suite.T(), "TEST-123", device.Token)
@@ -173,7 +173,7 @@ func (suite *EventResolverTestSuite) TestUnknownDeviceToken() {
 	suite.API.Mock.On("DevicesByToken").Return([]*dmodel.Device{}, nil)
 
 	event := &esmodel.UnresolvedEvent{Device: "MISSING", EventType: eventtype.Location}
-	_, reason, err := suite.resolver(config.AuthModeOptional).resolveDevice(context.Background(), event)
+	_, _, reason, err := suite.resolver(config.AuthModeOptional).resolveDevice(context.Background(), event)
 
 	assert.Error(suite.T(), err)
 	assert.Equal(suite.T(), uint(resolvedevent.FailureReason_DeviceNotFound), reason)
@@ -186,7 +186,7 @@ func (suite *EventResolverTestSuite) TestDeviceLookupErrorIsApiCallFailed() {
 	suite.API.Mock.On("DevicesByToken").Return(([]*dmodel.Device)(nil), errors.New("db unreachable"))
 
 	event := &esmodel.UnresolvedEvent{Device: "TEST-123", EventType: eventtype.Location}
-	_, reason, err := suite.resolver(config.AuthModeOptional).resolveDevice(context.Background(), event)
+	_, _, reason, err := suite.resolver(config.AuthModeOptional).resolveDevice(context.Background(), event)
 
 	assert.Error(suite.T(), err)
 	assert.Equal(suite.T(), uint(resolvedevent.FailureReason_ApiCallFailed), reason)

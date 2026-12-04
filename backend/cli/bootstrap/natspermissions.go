@@ -32,7 +32,7 @@ func BrokerPermissionsJSON(instance string, withSharedLogin bool) (string, error
 	return brokerPermissionsJSON(instance, withSharedLogin, nil)
 }
 
-func brokerPermissionsJSON(instance string, withSharedLogin bool, shards *config.NatsShardGroupsConfiguration) (string, error) {
+func brokerPermissionsJSON(instance string, withSharedLogin bool, shards *config.NatsShardGroupsConfiguration, replay ...bool) (string, error) {
 	var (
 		users map[string]map[string]natsauth.Permissions
 		err   error
@@ -45,6 +45,7 @@ func brokerPermissionsJSON(instance string, withSharedLogin bool, shards *config
 	if err != nil {
 		return "", fmt.Errorf("generating the broker permissions for instance %q: %w", instance, err)
 	}
+	natsauth.AddReplayPermissions(instance, users, len(replay) > 0 && replay[0])
 	if err := natsauth.AddShardGroupPermissions(instance, users, shards); err != nil {
 		return "", err
 	}
@@ -84,7 +85,13 @@ func writeBrokerPermissionsVarFile(rootdir string, st *State) error {
 	if err != nil {
 		return err
 	}
-	doc, err := brokerPermissionsJSON(st.Instance, sharedLoginRetainedFor(st), shards)
+	value, _ := lookupPath(authoringValues(st), splitPath("instance.config.infrastructure.messaging.failedEventReplay"))
+	replay, _ := value.(bool)
+	sharedLogin := sharedLoginRetainedFor(st)
+	if replay && sharedLogin {
+		return fmt.Errorf("failed-event replay requires the transitional shared broker login to be retired")
+	}
+	doc, err := brokerPermissionsJSON(st.Instance, sharedLogin, shards, replay)
 	if err != nil {
 		return err
 	}

@@ -95,7 +95,7 @@ type maxDeliveryRecorder struct {
 
 // record letters one max-delivery. See MaxDeliveryRecorder.
 func (r *maxDeliveryRecorder) record(ctx context.Context, d messaging.MaxDelivery) (messaging.MaxDeliveryOutcome, error) {
-	if d.Original == nil {
+	if d.Original == nil && d.Suffix != streams.FailedEvents {
 		log.Warn().Str("stream", d.Stream).Uint64("seq", d.StreamSeq).Str("durable", d.Consumer).
 			Msg("A message ran out of deliveries with no outcome, but its stream no longer holds it; " +
 				"nothing to letter")

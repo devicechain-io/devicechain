@@ -2084,6 +2084,11 @@ the filtered document by accident.
   {{- $_ := set $cfg "infrastructure" dict -}}
 {{- end -}}
 {{- $infra := index $cfg "infrastructure" -}}
+{{- $messaging := get $infra "messaging" | default dict -}}
+{{- if not (get $messaging "failedEventReplay") -}}
+  {{- /* During a rolling upgrade v1.11 can restart against this document. */ -}}
+  {{- $_ := unset $messaging "failedEventReplay" -}}
+{{- end -}}
 {{- $nats := get $infra "nats" | default dict -}}
 {{- if hasKey $nats "shardGroups" -}}
   {{- $shards := get $nats "shardGroups" -}}

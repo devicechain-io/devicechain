@@ -91,3 +91,5 @@ replace github.com/devicechain-io/dc-notification-management => ../../services/n
 replace github.com/devicechain-io/dc-device-management => ../../services/device-management
 
 replace github.com/devicechain-io/dc-event-management => ../../services/event-management
+
+replace github.com/devicechain-io/dc-event-sources => ../../services/event-sources

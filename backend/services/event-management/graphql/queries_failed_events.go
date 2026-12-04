@@ -6,6 +6,7 @@ package graphql
 import (
 	"context"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 
@@ -285,6 +286,55 @@ type FailedEventResolver struct {
 
 func (r *FailedEventResolver) PayloadStatus() string {
 	return payloadStatusOf(r.W, r.M.RecordSeq, r.M.PayloadRetained)
+}
+
+func (r *FailedEventResolver) Provenance() *FailedEventProvenanceResolver {
+	if r.M.PrincipalKind == nil || r.M.FailureStage == nil {
+		return nil
+	}
+	return &FailedEventProvenanceResolver{record: &r.M}
+}
+
+type FailedEventProvenanceResolver struct {
+	record *model.FailedEventRecord
+}
+
+func (r *FailedEventProvenanceResolver) PrincipalKind() string {
+	if name, ok := resolvedevent.PrincipalKind_name[*r.record.PrincipalKind]; ok {
+		return name
+	}
+	return reasonUnknown
+}
+
+func (r *FailedEventProvenanceResolver) Stage() string {
+	switch stage := resolvedevent.FailureStage(*r.record.FailureStage); stage {
+	case resolvedevent.FailureStage_PRE_AUTH, resolvedevent.FailureStage_POST_AUTH_DECODE,
+		resolvedevent.FailureStage_POST_AUTH_RESOLVE, resolvedevent.FailureStage_RESOLVE_WITHOUT_AUTH,
+		resolvedevent.FailureStage_PERSISTENCE:
+		return stage.String()
+	default:
+		return reasonUnknown
+	}
+}
+
+func (r *FailedEventProvenanceResolver) PrincipalID() *string { return r.record.PrincipalId }
+func (r *FailedEventProvenanceResolver) TargetDeviceToken() *string {
+	return r.record.TargetDeviceToken
+}
+
+func (r *FailedEventProvenanceResolver) TargetDeviceIncarnation() *string {
+	if r.record.TargetDeviceIncarnation == nil {
+		return nil
+	}
+	id := strconv.FormatInt(*r.record.TargetDeviceIncarnation, 10)
+	return &id
+}
+
+func (r *FailedEventProvenanceResolver) TenantID() *string {
+	if r.record.TargetDeviceToken == nil {
+		return nil
+	}
+	return &r.record.TenantId
 }
 
 // ID is the row's opaque identity. The record's stream position is not served: it is a position

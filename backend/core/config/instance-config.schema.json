@@ -759,6 +759,12 @@
         "^[eE][nN][vV][eE][lL][oO][pP][eE][sſS]$": {
           "$ref": "#/$defs/EnvelopesConfiguration"
         },
+        "^[fF][aA][iI][lL][eE][dD][eE][vV][eE][nN][tT][rR][eE][pP][lL][aA][yY]$": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
         "^[wW][iI][rR][eE][fF][oO][rR][mM][aA][tT]$": {
           "enum": [
             null,
@@ -775,6 +781,12 @@
       "properties": {
         "envelopes": {
           "$ref": "#/$defs/EnvelopesConfiguration"
+        },
+        "failedEventReplay": {
+          "type": [
+            "boolean",
+            "null"
+          ]
         },
         "wireFormat": {
           "enum": [

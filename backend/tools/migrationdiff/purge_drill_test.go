@@ -212,6 +212,15 @@ func seedTenant(t *testing.T, db *gorm.DB, tenant string, base int) {
 		             VALUES (?, ?, now() - make_interval(mins => ?), ?, 'device-management', 3, ?, 'no such device', true)`,
 			tenant, fmt.Sprintf("%s-row-%d", tenant, i), 10+i, base+i, tenant+"-ghost")
 	}
+	mustExec(t, db, `INSERT INTO "event-management".replay_budgets (tenant_id) VALUES (?)`, tenant)
+	mustExec(t, db, `INSERT INTO "event-management".replay_jobs
+		(tenant_id, id, request_id, selectors, actor, truncated, created_at)
+		VALUES (?, ?, 'request', '{}', 'actor@example.test', false, now())`, tenant, tenant+"-job")
+	mustExec(t, db, `INSERT INTO "event-management".replay_items
+		(tenant_id, job_id, "position", failure_id, status, detail_code, generation, claim_until)
+		VALUES (?, ?, 0, 'failure', 'REPLAYED', 'COMMITTED', 1, now())`, tenant, tenant+"-job")
+	mustExec(t, db, `INSERT INTO "event-management".replay_receipts
+		(tenant_id, incarnation, source, created_at) VALUES (?, 12, 'inbound-events:1:2:0', now())`, tenant)
 }
 
 // materializationOf returns the hypertable holding a continuous aggregate's rows.
@@ -278,6 +287,10 @@ func TestPurgeDrillErasesOneTenantAndLeavesTheOther(t *testing.T) {
 	seedShared(t, db)
 	seedTenant(t, db, victim, 1000)
 	seedTenant(t, db, bystander, 2000)
+	mustExec(t, db, `INSERT INTO "event-management".replay_cutoffs (route, generation, last_sequence)
+		VALUES ('inbound-events', 1, 10) ON CONFLICT DO NOTHING`)
+	require.Error(t, db.Exec(`INSERT INTO "event-management".replay_cutoffs (route, generation, last_sequence, tenant_id)
+		VALUES ('inbound-events', 2, 10, ?)`, victim).Error)
 
 	// Materialize the telemetry the seed just wrote, so the continuous aggregate holds a
 	// physical copy of both tenants' buckets BEFORE the sweep runs. Without this the
@@ -334,6 +347,8 @@ func TestPurgeDrillErasesOneTenantAndLeavesTheOther(t *testing.T) {
 
 	res, err := tenantpurge.Sweep(ctx, db, plan, victim, drillEpoch, nil)
 	require.NoError(t, err, "the sweep must survive the real foreign-key graph")
+	require.EqualValues(t, 1, count(t, db, `"event-management".replay_cutoffs`,
+		"route = 'inbound-events' AND generation = 1 AND tenant_id IS NULL"))
 	t.Logf("swept %d rows across %d tables", res.Rows, len(res.Tables))
 	assert.True(t, res.Complete(),
 		"no table in this schema is registered deferred any more, so the sweep has nothing left "+
