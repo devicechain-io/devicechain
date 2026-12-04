@@ -60,7 +60,7 @@ func TestDiscoveryOffersGrantableScopes(t *testing.T) {
 			if err := json.NewDecoder(resp.Body).Decode(&md); err != nil {
 				t.Fatal(err)
 			}
-			want := []string{coreauth.ScopeReadOnly, coreauth.ScopeLocation}
+			want := []string{coreauth.ScopeReadOnly, coreauth.ScopeLocation, coreauth.ScopeIntents}
 			if enabled {
 				want = append(want, coreauth.ActScopes...)
 			}
@@ -89,6 +89,11 @@ func TestDiscoveryOffersGrantableScopes(t *testing.T) {
 			}
 			if !slices.Contains(toolNames(list.Tools), "list_suppression_windows") {
 				t.Error("read-only discovery omitted suppression windows")
+			}
+			for _, tool := range []string{"list_intents", "get_intent", "get_intent_versions", "get_intent_shadow_report"} {
+				if !slices.Contains(toolNames(list.Tools), tool) {
+					t.Errorf("discovery omitted %s", tool)
+				}
 			}
 			for _, tool := range []string{"propose_alarm_action", "get_proposal", "list_my_proposals"} {
 				if got := slices.Contains(toolNames(list.Tools), tool); got != enabled {
