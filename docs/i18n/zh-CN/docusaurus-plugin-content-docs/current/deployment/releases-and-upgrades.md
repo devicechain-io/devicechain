@@ -162,13 +162,13 @@ release 中不会发生任何变化；拒绝就是全部效果。
   其他名称会被拒绝，因为 `dcctl` 按这个固定名称读回配置，判断实例是否存在；
   缺少 Secret 会被视为新安装，重跑会在运行中的实例上生成新的根密钥、数据库和代理凭据。
   如果 Secret 使用其他名称，升级前以此名称重新创建，例如 External Secrets 的 `target.name` 或 sealed secret 的 `metadata.name`。
-- **必须提供 `instance.existingSecretChecksum`**：Secret `instance` 键下文档的 SHA256，64 个小写十六进制字符。
+- **必须提供 `instance.existingSecretChecksum`**：Secret `instance-runtime` 键下文档的 SHA256，64 个小写十六进制字符。
   chart 无法读取你的 Secret，因此它用来在配置变化时滚动 Pod；没有它，凭据轮换会应用成功却不重启任何组件。
   文档每次改变都应重新计算：
 
   ```bash
   kubectl get secret dci-<instance.id>-config -n dci-<instance.id> \
-    -o jsonpath='{.data.instance}' | base64 -d | sha256sum | cut -d' ' -f1
+    -o jsonpath='{.data.instance-runtime}' | base64 -d | sha256sum | cut -d' ' -f1
   ```
 
 - **`networkPolicy.enabled` 开启时必须提供 `networkPolicy.externalConfigPorts`**，
@@ -520,13 +520,58 @@ dcctl bootstrap local devicechain
 
 最近三条发布线的完整说明按从新到旧排列。同一发布线内，补丁版本的说明位于其所修补版本的说明之前。
 
-### v1.12.0 — 开发中 {#v1120-upgrade}
-
-这些说明针对开发中的版本，会持续补充直到发布。
+### v1.12.0 — 已发布的意图在影子模式下评估，设备状态写入在持续负载下更稳定 {#v1120-upgrade}
 
 #### 升级到 v1.12.0 前 {#v1120-before-upgrade}
 
+- **实例根密钥现在使用专用 Kubernetes Secret。** `dcctl upgrade` 会在滚动更新工作负载前将现有密钥复制到 `dci-<id>-root-key`。在 v1.12 中，需要该密钥的功能域会同时挂载专用 Secret 和完整的 `instance` 文档，使 v1.11 Pod 能在滚动升级期间重启。v1.12 程序优先使用专用 Secret。使用共享配置且无需根密钥的功能域会挂载 `instance-runtime`。等到所有受支持的升级来源版本均可读取专用 Secret 后，后续版本会将需要根密钥的功能域切换到不含该密钥的配置文档。若自行管理 Secret，请将原有的 base64 编码密钥写入 `dci-<id>` 命名空间中 `dci-<id>-root-key` 的 `rootKey` 条目，并设置 `instance.existingRootKeySecret=dci-<id>-root-key`。请在 `instance` 中保留同一密钥。若也自行管理 `dci-<id>-config`，请在 `instance-runtime` 中提供去掉 `infrastructure.secrets.rootKey` 的实例 JSON 副本，并将 `instance.existingSecretChecksum` 设为该副本的 SHA-256 摘要。
+- **保留实例已部署的根密钥。** Chart 需要连接到集群才能比较已部署的密钥副本。Argo CD、`helm template | kubectl apply` 和客户端 `--dry-run` 都会跳过这项检查。Chart 和 dcctl 创建的专用 Secret 不可变，因此即使应用的是离线渲染的清单，Kubernetes 也会拒绝修改其中的密钥。请使用 dcctl 或连接到集群的 Helm 从内联密钥切换到外部根密钥 Secret。离线切换可能会删除 v1.11 Pod 所需的旧版副本。如果实例配置仍由 Helm 管理，请保留原来的内联值。请从自行管理的 `instance-runtime` 文档中移除 `infrastructure.secrets.rootKey`，并从无需根密钥的功能区的 `extraEnv` 中移除对专用密钥或旧版 `instance` 条目的引用。如果已部署的两份密钥不一致，托管验证将拒绝确认可恢复性。
+
 #### v1.12.0 新增内容 {#v1120-whats-new}
+
+- **自动化区域的首次引导。** 使用 `dcctl bootstrap` 首次部署并启用自动化区域时，即使通过 `--values` 提供覆盖配置，或使用基于文件系统的对象存储，也能通过早期的 Helm Chart 渲染检查。
+- **降低从未持有控制声明的租户的命令入队延迟。** 命令交付服务限制后台刷新，并可从发送请求时起最多复用证据两秒。证据过期后，如果命令入队还有可用时间，服务会向设备管理服务查询当前证据。如果在限时内无法获得回答，证据字段保持为空。运维人员可以监控刷新尝试次数、刷新结果、进行中的请求和缓存过期情况。
+- **平台看板新增 Database pools 行。** 它展示每个服务的连接池：使用中的连接与上限的对比、饱和度、调用方等待连接的频率和时长，以及因达到最大生存期而关闭的连接。参见[Grafana 看板](./grafana-boards.md)。
+- **设备证书原地续期。** 调用预览版 GraphQL 变更操作 `setProvisioningProfileRenewal` 为证书注册配置启用续期。设备通过 MQTT 重新连接，出示到期时间更晚且使用相同通用名称、公钥和信任锚的证书。可为续期设置宽限期，也可在新证书首次获准连接时停用旧凭据。通过 GraphQL 或 `dcctl device credentials` 查看凭据和续期历史。密钥泄露后，撤销原始凭据也会撤销用该密钥续期的凭据。到期时间更晚的证书可以替代从未获准连接的替换凭据。已删除的凭据只能由操作员显式重新注册。滚动升级期间，待启用的凭据会被拒绝，直到新版本认证服务通过代理确认接入。提前停用旧凭据时，只会断开标记为该旧凭据版本的会话。旧版本认证服务建立的会话仍按原定时间过期。
+- **实时设备状态支持可选的跨批次合并。** 将 `device-state` 的 `projection.coalesceWindowMillis` 设为正值，即可在单个副本上跨批次合并同一设备的事件，减少数据库写入。默认值为 `0`（禁用）。
+- **`device-state` 每个副本的默认投影写入器数量从 10 个降为 4 个。** 在持续高事件速率下，更多写入器会争用相同的数据行，导致吞吐量骤降。显式设置 `projection.writers` 的实例会保留其配置值。大型实例在将该设置提高到 4 以上之前，应先测量持续负载下的吞吐量和延迟。
+- **失败事件现在会记录主体类型、目标设备和处理阶段。** 使用 `dcctl events failed --provenance` 查看来源信息。滚动升级前或升级期间记录的失败事件可能缺少来源信息。这些记录显示为 `unknown`（未知），始终不符合重放条件。
+- **使用 `dcctl events failed replay` 重放符合条件的失败事件。** 修复故障后，可通过 `--dry-run` 预览，或提交受限且可审计的恢复任务。只有直接通过认证且设备实例仍与记录一致的设备事件才符合条件。实例运维人员可在 v1.12 滚动升级完成后启用此功能。启用预览功能时，解析与事件存储 Pod 会在旧 Pod 退出后重新启动，解析与持久化会短暂停顿。重放与实时摄取共享租户的读取配额，并在争用导致新事件暂停接收时等待。
+
+仅包含设备令牌的消息代理断言会收到 `BROKER_ASSERTED`。启用重放前，须停用消息代理的过渡共享账号。已配置的 event-management 副本共享每个租户的预览额度。消息代理的锁有效期少于 30 秒时，重放会停用，设备 API 和实时摄入会继续运行。使用外部消息代理时，请在升级 device-management 前应用最新服务权限，即使预览仍处于关闭状态。
+
+- **设备群状态汇总（Preview）。** `fleetStateSummary` 和 `dcctl bulk-change state` 按设备类型或按配置同步状态
+  （`IN_SYNC`、`PENDING`、`REJECTED`、`NEVER_REPORTED` 或 `NOT_CONFIGURED`）统计设备群目标快照或设备组中的设备。
+  配置同步状态把每台设备的上报与当前对它期望的修订进行比较，因此已应用较旧修订的设备计为 `PENDING`。
+  超出分组上限的值会合计到 `otherCount` 而不是被丢弃，对具有受限范围的成员只统计它可以读取的设备。
+  参见[设备群状态汇总](../reference/graphql-api.md#fleet-state-summaries)。
+- **实例滚动更新状态。** 使用 `kubectl get dci` 查看工作负载的更新进度。缺少已启用功能域的 Deployment 会阻止实例就绪和升级完成。升级结果跟踪发生变化的修订版本，包括新目标取代正在进行的升级。固定版本的功能域可保留其版本，新的修订版本可以重试失败的目标版本。滚动更新完成后可用性下降会显示为降级。请求字面镜像标签 `mixed` 时，只有所有工作负载都运行该标签才算匹配。对于发布目录之外的标签，条件消息使用通用措辞，结构化状态仍会显示实际观测到的标签。
+- **自动化区域会评估已发布的意图（预览）。** 每个自动化 Pod 每 15 秒认领到期的已发布意图并逐个评估，每个 Pod 同时最多评估两个。评估只读取 device-management（目标组的成员及其持有的值、意图的所有者是否仍符合条件，以及租户内是否可以启动批量变更），并把该意图将要执行的操作记录在自动化区域自己的数据库中。在此版本中，任何意图都不会对设备执行操作。
+  - **未保持代理边界的 Pod 不会评估任何意图。** 在它无法证明代理会拒绝匿名客户端期间，每一轮都会被跳过：不认领任何意图，也不向 device-management 发出任何请求。评估会自行恢复。
+  - **从 v1.11 升级期间**，v1.11 的自动化 Pod 不会评估任何意图：评估在此版本的 Pod 开始运行后才开始。在 v1.11 下发布的意图从那时起会被评估，无需重新发布。
+  - **新增指标。** `devicechain_automation_intent_evaluations_total{outcome,code}` 按结束方式统计每次评估，`devicechain_automation_intent_reconciler_passes_total{outcome}` 统计各轮执行（`skipped` 表示所在 Pod 未保持边界的一轮）。`devicechain_automation_intent_seam_calls_total` 现在也统计评估发起的调用，对应操作 `page`、`preview`、`standing` 和 `readiness`。这些指标都列在指标参考的“自动化”一节中。
+  - **四条告警，仅当自动化区域属于该实例时才会随附：** `AutomationBrokerAcceptedAnonymousClient`（严重：代理在最近十五分钟内放行了一个未出示任何凭据的连接）、`IntentReconcilerBoundaryNotHeld`（某个 Pod 连续十分钟跳过了每一轮）、`IntentEvaluationClaimsLost`（评估在完成之前不断丢失认领）和 `IntentEvaluationsStalled`（最近一小时内评估失败的次数多于完成的次数）。告警手册中每条告警都有对应条目。
+  - **自动化 Pod 启动时如果发现代理接受匿名客户端，会拒绝启动**（与之前相同），但会先以未就绪状态提供 90 秒的指标端口，使这次放行被抓取并触发 `AutomationBrokerAcceptedAnonymousClient`。随后它退出，原因记录在其日志中，并会不断重启，直到代理拒绝匿名客户端。
+  - 升级时，自动化区域的数据库会新增一列（`intent_runtime.status_epoch`）；该迁移只会添加这一列。保存评估的两张表 `intent_runtime` 和 `intent_plans` 在 v1.11 中以空表形式添加，从此版本起开始写入。
+- **现在提供意图已记录的计划及其影子报告（预览）。** 自动化 GraphQL API 上的两个查询读取意图的评估所记录的内容。两者都需要 `intent:read`，不写入任何内容，也不向 device-management 发出任何请求。
+  - `intentPlans(token, criteria)` 按从新到旧的顺序列出意图在其所有已发布版本中记录的计划：目标中按结果统计的设备、该意图将会创建的批量变更的规模，以及加入或离开目标的设备。只有当评估观察到的内容与上一次不同时才会记录计划。
+  - `intentShadowReport(token, from, to)` 汇总以 RFC 3339 时间戳指定的时间窗口，包含 `from`、不包含 `to`（默认为当前时间）：记录的计划数、该意图将会创建的批量变更及其将包含的设备数、其状态按代码每次变为 `BLOCKED` 的次数、其保持每个状态的时长（各时长之和等于该窗口）、其所有者资格的每次变化，以及它已处于 `SHADOW` 的时长。无法解析或结束时间不晚于开始时间的窗口会以 `INVALID_WINDOW` 拒绝，包含该意图超过 20,000 条已记录的状态和生命周期变化的窗口会以 `WINDOW_TOO_LARGE` 拒绝。
+  - 所有计数都来自期望记录：即 DeviceChain 为每台设备保存的配置，而非设备上报的内容。报告中的任何内容都没有在设备上执行。
+  - **在 dcctl 中（预览）**，`intent status TOKEN` 显示当前评估状态和纪元，`intent plans TOKEN --page-number N --page-size N` 读取一页已记录的计划，`intent shadow-report TOKEN --from TIME [--to TIME]` 显示报告。三个命令都支持表格和 JSON 输出。
+  - **从 v1.11 升级期间**，v1.11 的自动化 Pod 不提供 `Intent.status`、`intentPlans` 或 `intentShadowReport`，对引用它们的查询会返回字段未定义的错误。请在升级完成后重新查询。
+- **现在提供意图的状态（预览）。** 自动化 GraphQL API 上的 `Intent.status` 报告已发布的意图如果执行操作将处于什么状态：一个状态（`SATISFIED`、`CONVERGING`、`PARTIAL` 或 `BLOCKED`）、在有原因时说明原因的代码、最近一次评估是否读到了所需的内容、意图的所有者是否仍符合条件，以及该状态所依据的评估（`plan`，在记录第一次评估之前为 null）：目标中的设备数量、其中有多少持有预期值、有多少没有、有多少无法接受该值、一次批量变更会包含多少台，以及有多少台加入或离开了目标。读取它需要 `intent:read`。在此版本中不会更改任何设备上的内容。
+  - **所有计数都来自期望记录：** 即 DeviceChain 为每台设备保存的配置，而非设备上报的内容。偏离计数为 0 表示记录与意图一致，并不表示设备已经应用了它。
+  - **没有可报告的内容时，`status` 为 null，** 而 null 绝不表示已满足。意图在草稿、已暂停或已退役期间没有状态；从发布、回滚或恢复的那一刻起，直到此后的第一次评估完成之前，也没有状态。
+  - **无法读取目标的首次评估会被报告，而不是被隐藏。** 如果意图在发布、回滚或恢复后首次评估时无法访问 device-management，状态为 `BLOCKED`，代码为 `DEPENDENCY_UNAVAILABLE`，并且 `plan` 为 null，因为尚未记录任何评估。对于在记录任何内容之前就已知的其他状态，`plan` 同样为 null：`OBSERVATION_UNSTABLE`、`NOT_ACTIVATED`、`OWNER_NOT_QUALIFIED` 和 `OWNER_STANDING_UNKNOWN`。
+  - **已记录的评估会被清理。** 每个自动化 Pod 每小时删除一次意图的已记录评估中超出最新 5,000 条的部分以及超过 90 天的部分。意图状态所依据的那次评估永远不会被删除，因此长时间没有变化的意图仍保留其状态。`devicechain_automation_intent_plans_pruned_total` 统计删除的数量。
+  - **未测量的计数为 null。** 当目标被拒绝，或其设备数量超过意图的上限时，不会读取任何设备：按结果统计的计数为 null，而不是 0。
+  - 被拒绝的目标仅以其代码报告。当较慢的意图被评估的频率低于其要求时，会设置 `effectiveIntervalSeconds`。
+- **较大规模意图的兼容性（预览）。** v1.12 为自动化和设备管理服务读取较大规模的意图做好准备。v1.12 的准入上限仍为每个意图 10,000 台设备，从 v1.11 滚动升级完成后也适用。`automationInfo.limits.maxDevicesPerIntent` 报告准入上限。两个区域的所有 Pod 都能读取较大规模的意图后，后续版本才可提高上限。实例存入较大规模的意图后，请运行能读取该意图的版本。`dcctl` 会阻止切换到较早版本。
+- **通过 MCP 读取自动化意图（预览版）。** 助手可以按生命周期状态列出意图，查看单个意图及其当前已发布版本号，读取版本历史，以及通过 `get_intent_shadow_report` 查询指定时间窗口内的影子报告。报告根据期望配置记录汇总意图原本会执行的操作。请启用自动化功能区，并为 MCP 客户端授权 `read-only intents`。调用方需要 `intent:read` 权限。
+- **MQTT 捕获缺口估算。** 在故障开放模式下，Ingest 仪表板会显示捕获流主节点切换前后的序列缺口估算值。`MqttCaptureGapSuspected` 会在估算值增加时发出警告。
+- **可选择对内部服务令牌签发强制执行权限上限。** `functionalAreas.user-management.serviceTokenCeilingMode` 默认为 `observe`，继续签发令牌并统计判定结果。切换到 `enforce` 前，在 GKE 流量观测和 v1.11 到 v1.12 升级演练期间，监测每个 user-management 副本的 `devicechain_usermanagement_service_token_checks_total{caller,verdict}`。确认每个调用方的 `within_ceiling` 计数都有增加，并排查 `over_ceiling`、`wildcard` 或 `unknown_caller` 的任何增量。证据表明合法调用方均未超限，且所有提供签发服务的副本均已运行 v1.12 后，再启用强制模式。该模式会拒绝未通过权限上限检查的请求，返回 HTTP 403 和 `SERVICE_TOKEN_CEILING_VIOLATION`。
+- **影子模式意图评估（预览）。** 读取意图状态需要 `intent:read`，包括从变更操作的响应中读取。影子报告只统计评估确认符合执行条件的批量变更，并显示所保留日志的起始时间。评估持续积压时会触发 `IntentReconcilerBacklogged` 告警。滚动升级期间，如果 `dcctl` 访问的 Pod 支持意图 API 但缺少状态、计划或影子报告的预览字段，它会提示重试。
+- **影子模式意图调度（预览）。** 在 PostgreSQL 上，已暂停和已退役的意图不再占用影子模式意图所需的评估名额。
 
 ### v1.11.0 — 可以声明并预览意图，控制保持会记录其将拒绝的操作 {#v1110-upgrade}
 
