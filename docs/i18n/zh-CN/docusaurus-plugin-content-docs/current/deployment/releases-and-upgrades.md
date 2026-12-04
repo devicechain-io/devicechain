@@ -526,6 +526,9 @@ dcctl bootstrap local devicechain
 
 - **实例根密钥现在使用专用 Kubernetes Secret。** `dcctl upgrade` 会在滚动更新工作负载前将现有密钥复制到 `dci-<id>-root-key`。在 v1.12 中，需要该密钥的功能域会同时挂载专用 Secret 和完整的 `instance` 文档，使 v1.11 Pod 能在滚动升级期间重启。v1.12 程序优先使用专用 Secret。使用共享配置且无需根密钥的功能域会挂载 `instance-runtime`。等到所有受支持的升级来源版本均可读取专用 Secret 后，后续版本会将需要根密钥的功能域切换到不含该密钥的配置文档。若自行管理 Secret，请将原有的 base64 编码密钥写入 `dci-<id>` 命名空间中 `dci-<id>-root-key` 的 `rootKey` 条目，并设置 `instance.existingRootKeySecret=dci-<id>-root-key`。请在 `instance` 中保留同一密钥。若也自行管理 `dci-<id>-config`，请在 `instance-runtime` 中提供去掉 `infrastructure.secrets.rootKey` 的实例 JSON 副本，并将 `instance.existingSecretChecksum` 设为该副本的 SHA-256 摘要。
 - **保留实例已部署的根密钥。** Chart 需要连接到集群才能比较已部署的密钥副本。Argo CD、`helm template | kubectl apply` 和客户端 `--dry-run` 都会跳过这项检查。Chart 和 dcctl 创建的专用 Secret 不可变，因此即使应用的是离线渲染的清单，Kubernetes 也会拒绝修改其中的密钥。请使用 dcctl 或连接到集群的 Helm 从内联密钥切换到外部根密钥 Secret。离线切换可能会删除 v1.11 Pod 所需的旧版副本。如果实例配置仍由 Helm 管理，请保留原来的内联值。请从自行管理的 `instance-runtime` 文档中移除 `infrastructure.secrets.rootKey`，并从无需根密钥的功能区的 `extraEnv` 中移除对专用密钥或旧版 `instance` 条目的引用。如果已部署的两份密钥不一致，托管验证将拒绝确认可恢复性。
+- **重用已删除的设备令牌。** 使用最近删除的令牌创建或自动注册设备时，可能返回 `TOKEN_QUARANTINED`。请在提示的时间重试。启用严格 MQTT 交付时，请等到排队消息处理完毕且保留期结束后重试。常规证书重新注册应在现有设备上重置证书。拥有设备写入权限的操作员可以申请提前恢复已删除的令牌，申请会记入审计日志。
+  - 提前恢复令牌时，请提供 `deviceTokenQuarantine` 返回的删除代次。在 dcctl 中使用 `--deletion-generation`。
+  - 提前恢复令牌后，系统会拒绝已删除设备的排队遥测数据，替换设备可在首次连接时同步配置。重置证书会保留令牌和密码凭据，关闭续订后仍会拒绝已退役的证书。
 
 #### v1.12.0 新增内容 {#v1120-whats-new}
 
@@ -535,11 +538,8 @@ dcctl bootstrap local devicechain
 - **设备证书原地续期。** 调用预览版 GraphQL 变更操作 `setProvisioningProfileRenewal` 为证书注册配置启用续期。设备通过 MQTT 重新连接，出示到期时间更晚且使用相同通用名称、公钥和信任锚的证书。可为续期设置宽限期，也可在新证书首次获准连接时停用旧凭据。通过 GraphQL 或 `dcctl device credentials` 查看凭据和续期历史。密钥泄露后，撤销原始凭据也会撤销用该密钥续期的凭据。到期时间更晚的证书可以替代从未获准连接的替换凭据。已删除的凭据只能由操作员显式重新注册。滚动升级期间，待启用的凭据会被拒绝，直到新版本认证服务通过代理确认接入。提前停用旧凭据时，只会断开标记为该旧凭据版本的会话。旧版本认证服务建立的会话仍按原定时间过期。
 - **实时设备状态支持可选的跨批次合并。** 将 `device-state` 的 `projection.coalesceWindowMillis` 设为正值，即可在单个副本上跨批次合并同一设备的事件，减少数据库写入。默认值为 `0`（禁用）。
 - **`device-state` 每个副本的默认投影写入器数量从 10 个降为 4 个。** 在持续高事件速率下，更多写入器会争用相同的数据行，导致吞吐量骤降。显式设置 `projection.writers` 的实例会保留其配置值。大型实例在将该设置提高到 4 以上之前，应先测量持续负载下的吞吐量和延迟。
-- **失败事件现在会记录主体类型、目标设备和处理阶段。** 使用 `dcctl events failed --provenance` 查看来源信息。滚动升级前或升级期间记录的失败事件可能缺少来源信息。这些记录显示为 `unknown`（未知），始终不符合重放条件。
-- **使用 `dcctl events failed replay` 重放符合条件的失败事件。** 修复故障后，可通过 `--dry-run` 预览，或提交受限且可审计的恢复任务。只有直接通过认证且设备实例仍与记录一致的设备事件才符合条件。实例运维人员可在 v1.12 滚动升级完成后启用此功能。启用预览功能时，解析与事件存储 Pod 会在旧 Pod 退出后重新启动，解析与持久化会短暂停顿。重放与实时摄取共享租户的读取配额，并在争用导致新事件暂停接收时等待。
-
-仅包含设备令牌的消息代理断言会收到 `BROKER_ASSERTED`。启用重放前，须停用消息代理的过渡共享账号。已配置的 event-management 副本共享每个租户的预览额度。消息代理的锁有效期少于 30 秒时，重放会停用，设备 API 和实时摄入会继续运行。使用外部消息代理时，请在升级 device-management 前应用最新服务权限，即使预览仍处于关闭状态。
-
+- **失败事件现在会记录主体类型、目标设备和处理阶段。** 使用 `dcctl events failed --provenance` 查看来源信息。滚动升级前或升级期间记录的失败事件可能缺少来源信息。这些记录显示为 `unknown`（未知）。
+- **失败事件重放预览计划在后续版本中推出。** 本版本仅包含准备工作，重放功能尚不可用。仍可通过控制台或 `dcctl events failed` 列出并检查失败事件。
 - **设备群状态汇总（Preview）。** `fleetStateSummary` 和 `dcctl bulk-change state` 按设备类型或按配置同步状态
   （`IN_SYNC`、`PENDING`、`REJECTED`、`NEVER_REPORTED` 或 `NOT_CONFIGURED`）统计设备群目标快照或设备组中的设备。
   配置同步状态把每台设备的上报与当前对它期望的修订进行比较，因此已应用较旧修订的设备计为 `PENDING`。
@@ -572,6 +572,7 @@ dcctl bootstrap local devicechain
 - **可选择对内部服务令牌签发强制执行权限上限。** `functionalAreas.user-management.serviceTokenCeilingMode` 默认为 `observe`，继续签发令牌并统计判定结果。切换到 `enforce` 前，在 GKE 流量观测和 v1.11 到 v1.12 升级演练期间，监测每个 user-management 副本的 `devicechain_usermanagement_service_token_checks_total{caller,verdict}`。确认每个调用方的 `within_ceiling` 计数都有增加，并排查 `over_ceiling`、`wildcard` 或 `unknown_caller` 的任何增量。证据表明合法调用方均未超限，且所有提供签发服务的副本均已运行 v1.12 后，再启用强制模式。该模式会拒绝未通过权限上限检查的请求，返回 HTTP 403 和 `SERVICE_TOKEN_CEILING_VIOLATION`。
 - **影子模式意图评估（预览）。** 读取意图状态需要 `intent:read`，包括从变更操作的响应中读取。影子报告只统计评估确认符合执行条件的批量变更，并显示所保留日志的起始时间。评估持续积压时会触发 `IntentReconcilerBacklogged` 告警。滚动升级期间，如果 `dcctl` 访问的 Pod 支持意图 API 但缺少状态、计划或影子报告的预览字段，它会提示重试。
 - **影子模式意图调度（预览）。** 在 PostgreSQL 上，已暂停和已退役的意图不再占用影子模式意图所需的评估名额。
+- **批量变更检查在数据增长时保持有界，包括在 PostgreSQL 17 上。** 批量变更使用范围更小的 PostgreSQL 查询来检查就绪状态、准入和重试，减少其他租户的数据和已结算历史增长时这些检查所需的工作。
 
 ### v1.11.0 — 可以声明并预览意图，控制保持会记录其将拒绝的操作 {#v1110-upgrade}
 
