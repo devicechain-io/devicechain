@@ -653,10 +653,12 @@ func TestCostAcceptance(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			s := explain(t, f.api.RDB.Database, f.ctx[ti], q, args)
-			run.m.rowsExamined = append(run.m.rowsExamined, s.RowsExamined)
-			rep.record(t, fmt.Sprintf("acceptance/plan/%c/%s", 'a'+ti, in.selName), map[string]any{"members": in.size,
-				"executionMs": s.ExecutionMs, "rowsExamined": s.RowsExamined, "buffers": s.Buffers, "tempWritten": s.TempWritten}, s.Plan)
+			for _, pageCost := range explainPageCosts {
+				s := explain(t, f.api.RDB.Database, f.ctx[ti], q, args, pageCost)
+				run.m.rowsExamined = append(run.m.rowsExamined, s.RowsExamined)
+				rep.record(t, fmt.Sprintf("acceptance/plan/%c/%s/random-page-cost-%s", 'a'+ti, in.selName, pageCost), map[string]any{"members": in.size, "randomPageCost": pageCost,
+					"executionMs": s.ExecutionMs, "rowsExamined": s.RowsExamined, "buffers": s.Buffers, "tempWritten": s.TempWritten}, s.Plan)
+			}
 		}
 	}
 
