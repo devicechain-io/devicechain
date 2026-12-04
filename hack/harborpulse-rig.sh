@@ -70,6 +70,7 @@
 #   maintenance-control-pages  identical North Quay flicker pages promptly, with the hold check red
 #   asset-hierarchy             meters under their buildings, pumps under their stations, each under its quay
 #   feeder-blast-radius         each feeder feeds its own quay; every device the failed one feeds went silent
+#   east-quay-hold              held campaign, REACT, queued pull and bulk effects succeed with SHADOW decisions
 #
 # THE SINK. The webhook, the MQTT bulletins and the mail go to ONE pod inside the cluster
 # (cmd/scenario-sink in namespace harborpulse-sinks, service hp-sink), so the rig needs no route out
@@ -340,6 +341,7 @@ runs=(
   "isolation-cross-read|--scenario-defect isolation-cross-read|tenant-isolation"
   "mcp-wrong-answer|--scenario-defect mcp-wrong-answer|mcp-fleet-qa"
   "intent-plan-posted|--scenario-defect intent-plan-posted|intent-no-effect"
+  "claim-stage-missing|--scenario-defect claim-stage-missing|east-quay-hold"
   "intent-shadow-report-wrong|--scenario-defect intent-shadow-report-wrong|intent-shadow-observes"
   "intent-group-off-by-one-zone|--scenario-defect intent-group-off-by-one-zone|intent-shadow-observes"
   "intent-manual-edit-skipped|--scenario-defect intent-manual-edit-skipped|intent-shadow-observes"
@@ -370,7 +372,7 @@ judge() {
   case "$passed" in
     false)
       case "$want" in
-        charger-mqtt-stored|charger-x509-admitted|connectivity-alarm|config-applied|pull-commands-complete|tenant-isolation|mcp-fleet-qa|intent-shadow-observes|intent-no-effect)
+        charger-mqtt-stored|charger-x509-admitted|connectivity-alarm|config-applied|pull-commands-complete|tenant-isolation|mcp-fleet-qa|intent-shadow-observes|intent-no-effect|east-quay-hold)
           local other
           other="$(jq -r --arg n "$want" '[.invariants[] | select(.passed == false and .name != $n) | .name] | join(",")' "$report")"
           [[ -z "$other" ]] || { echo "control also turned $other red"; return 1; }
@@ -419,7 +421,7 @@ offline_controls() {
     fail "the verifier's or the sink's own controls failed (go test ./scenarioverify/ ./scenariosink/ in backend/sims/dc-simulator)"
   (cd "$repo_root/backend/sims/dc-simulator" && go test -count=1 -run 'TestEachS6ControlTurnsExactlyItsInvariantRed|TestS6|TestHarborpulseS6' ./scenarioverify/ ./sim/ >/dev/null) || fail "S6 controls failed"
   (cd "$repo_root/backend/sims/dc-simulator" && go test -count=1 -run 'TestEachS7Control|TestS7|TestHarborpulseS7' ./scenarioverify/ ./sim/ >/dev/null) || fail "S7 controls failed"
-  (cd "$repo_root/backend/sims/dc-simulator" && go test -count=1 -run 'Test.*HarborpulseShadow' ./scenarioverify/ ./sim/ >/dev/null) || fail "SHADOW controls failed"
+  (cd "$repo_root/backend/sims/dc-simulator" && go test -count=1 -run 'Test.*Harborpulse(Shadow|Hold)' ./scenarioverify/ ./sim/ >/dev/null) || fail "SHADOW controls failed"
   pass "the verifier: a clean day passes, each planted defect turns exactly its invariant red"
   pass "the sink: what real MQTT, SMTP and HTTP clients deliver is recorded exactly"
   shell_selftest
@@ -443,7 +445,7 @@ shell_selftest() {
     red "${c##*:} -> $out"
   done
   local invariant
-  for invariant in charger-mqtt-stored charger-x509-admitted connectivity-alarm config-applied pull-commands-complete tenant-isolation mcp-fleet-qa intent-shadow-observes intent-no-effect; do
+  for invariant in charger-mqtt-stored charger-x509-admitted connectivity-alarm config-applied pull-commands-complete tenant-isolation mcp-fleet-qa intent-shadow-observes intent-no-effect east-quay-hold; do
     jq -n --arg n "$invariant" '{invariants:[{name:$n,passed:false},{name:"flood-escalates",passed:true}]}' >"$d/s6-red.json"
     judge "$invariant" 1 "$d/s6-red.json" >/dev/null || fail "S6 judge refused $invariant alone red"
     jq '.invariants[1].passed=false' "$d/s6-red.json" >"$d/s6-collateral.json"
@@ -925,11 +927,42 @@ shadow_setup() {
   mapfile -t shadow_dbs <<<"$db_rows"
   shadow_auto_db="$(shadow_find_db 'automation.intent_plans')" || fail "SHADOW: no unique Automation database"
   shadow_dm_db="$(shadow_find_db '"device-management".device_configuration_revisions')" || fail "SHADOW: no unique device-management database"
+  shadow_cd_db="$(shadow_find_db '"command-delivery".control_admission_journal')" || fail "SHADOW: no unique command-delivery journal database"
+}
+
+collect_hold_evidence() {
+  local tenant="$1" cd dm
+  cd="$(shadow_psql "$shadow_cd_db" "
+    SELECT jsonb_build_object(
+      'commands', (SELECT coalesce(jsonb_agg(jsonb_build_object(
+        'token', c.token, 'batch', coalesce(b.token, ''), 'device', c.device_token,
+        'name', c.name, 'status', c.status, 'class', c.origin_class, 'cause', c.cause_kind)), '[]')
+        FROM \"command-delivery\".commands c LEFT JOIN \"command-delivery\".command_batches b
+          ON b.id = c.batch_id AND b.tenant_id = c.tenant_id
+        WHERE c.tenant_id = '$tenant' AND c.device_token IN ('hp-light-east-1', 'hp-pump-east', 'hp-light-pull-1')),
+      'rows', (SELECT coalesce(jsonb_agg(to_jsonb(j)), '[]')
+        FROM \"command-delivery\".control_admission_journal j
+        WHERE j.tenant_id = '$tenant' AND j.device IN ('hp-light-east-1', 'hp-pump-east', 'hp-light-pull-1')))")" || return 1
+  dm="$(shadow_psql "$shadow_dm_db" "
+    WITH lines AS (
+      SELECT l.*, 'fleet/' || l.id AS effect_id
+      FROM \"device-management\".fleet_operation_lines l JOIN \"device-management\".fleet_operations o
+        ON o.id = l.operation_id AND o.tenant_id = l.tenant_id
+      WHERE l.tenant_id = '$tenant' AND o.token = 'hp-claim-bulk')
+    SELECT jsonb_build_object(
+      'lines', (SELECT coalesce(jsonb_agg(jsonb_build_object(
+        'effectID', effect_id, 'target', target_key, 'posting', posting,
+        'value', posted_value::jsonb->>'value', 'revision', posted_revision)), '[]') FROM lines),
+      'rows', (SELECT coalesce(jsonb_agg(to_jsonb(j) || jsonb_build_object('device', d.token)), '[]')
+        FROM lines l JOIN \"device-management\".control_admission_journal j
+          ON j.tenant_id = l.tenant_id AND j.effect_id = l.effect_id
+        JOIN \"device-management\".devices d ON d.tenant_id = j.tenant_id AND d.id::text = j.device))")" || return 1
+  jq -nce --argjson cd "$cd" --argjson dm "$dm" '$cd + $dm + {rows:($cd.rows + $dm.rows)}'
 }
 
 # Capture stored plan samples, desired heads and the corresponding revision numbers.
 collect_shadow_evidence() {
-  local port="$1" hs="$2" file="$3" tenant plans heads
+  local port="$1" hs="$2" file="$3" holds="$4" tenant plans heads hold=null
   tenant="$(jq -er '.tenant | select(test("^[a-zA-Z0-9_-]+$"))' "$hs")" || return 1
   # 23.5 is scenario-verify's WatchTo. The verifier reads after the usual settle interval.
   until curl -fsS --max-time 3 "http://127.0.0.1:$port/status" 2>/dev/null | jq -e '
@@ -945,8 +978,11 @@ collect_shadow_evidence() {
   heads="$(shadow_psql "$shadow_dm_db" "
     SET TIME ZONE 'UTC';
     SELECT jsonb_build_object('tenant', '$tenant', 'at', now(),
-      'posts', (SELECT count(*) FROM \"device-management\".fleet_operations WHERE tenant_id = '$tenant'),
-      'lines', (SELECT count(*) FROM \"device-management\".fleet_operation_lines WHERE tenant_id = '$tenant'),
+      'posts', (SELECT count(*) FROM \"device-management\".fleet_operations
+        WHERE tenant_id = '$tenant' AND NOT ($holds = 1 AND token = 'hp-claim-bulk')),
+      'lines', (SELECT count(*) FROM \"device-management\".fleet_operation_lines l
+        LEFT JOIN \"device-management\".fleet_operations o ON o.id = l.operation_id AND o.tenant_id = l.tenant_id
+        WHERE l.tenant_id = '$tenant' AND NOT ($holds = 1 AND coalesce(o.token, '') = 'hp-claim-bulk')),
       'heads', coalesce(jsonb_object_agg(d.token, jsonb_build_object('value', a.value,
         'lastUpdated', a.last_updated, 'revision', coalesce(r.revision, 0))), '{}'::jsonb))
     FROM \"device-management\".devices d
@@ -957,7 +993,31 @@ collect_shadow_evidence() {
       WHERE tenant_id = d.tenant_id AND device_id = d.id
     ) r ON true
     WHERE d.tenant_id = '$tenant' AND d.deleted_at IS NULL")" || return 1
-  jq -e --argjson plans "$plans" '. + {plans:$plans}' <<<"$heads" >"$file.tmp" && mv -f -- "$file.tmp" "$file"
+  if ((holds)); then hold="$(collect_hold_evidence "$tenant")" || return 1; fi
+  jq -e --argjson plans "$plans" --argjson hold "$hold" '. + {plans:$plans,hold:$hold}' <<<"$heads" >"$file.tmp" && mv -f -- "$file.tmp" "$file"
+}
+
+hold_run() {
+  case "$1" in ""|east-quay-hold|intent-no-effect) printf '1' ;; *) printf '0' ;; esac
+}
+
+wait_hold_floor() {
+  local tenant attempt
+  tenant="$(jq -er '.tenant | select(test("^[a-zA-Z0-9_-]+$"))' "$1")" || return 1
+  for attempt in $(seq 1 45); do
+    if [[ "$(shadow_psql "$shadow_cd_db" "
+      SELECT EXISTS (
+        SELECT 1 FROM \"command-delivery\".command_control_verdicts v
+        JOIN \"command-delivery\".commands c ON c.tenant_id = v.tenant_id AND c.id = v.command_id
+        JOIN \"command-delivery\".command_batches b ON b.tenant_id = c.tenant_id AND b.id = c.batch_id
+        WHERE b.tenant_id = '$tenant' AND b.token = 'hp-claim-prequeued' AND c.status = 'QUEUED'
+          AND v.status = c.status AND v.decision::jsonb->>'Result' = 'WOULD_REFUSE'
+          AND v.decision::jsonb->>'Reason' = 'CONTROL_HOLD')")" == t ]]; then
+      return 0
+    fi
+    ((attempt == 45)) || sleep 1
+  done
+  return 1
 }
 
 # run_batch <n> <of> <run-name...>: create, run, judge and destroy one batch (see plan_batches).
@@ -968,7 +1028,7 @@ run_batch() {
   local batch_no="$1" nbatches="$2"
   shift 2
   local members=" $* "
-  local stamp r name flags want port i=0 sims=() hs tier tier_config
+  local stamp r name flags want port i=0 sims=() hs tier tier_config holds
   stamp="$(date -u +%H%M%S)"
   say "batch $batch_no of $nbatches: $*"
   for r in "${runs[@]}"; do
@@ -991,7 +1051,9 @@ run_batch() {
     hs="$(winpath "$HOME/.devicechain/sims/$sname.json")"
     if [[ "$name" == witness ]]; then s7_peer_handshake="$hs"; s7_peer_port="$port"; fi
     # shellcheck disable=SC2086 # the flags are words on purpose
-    start_bg "$state_dir/$sname.sim.log" env "DC_SIM_HARBORPULSE_SINK_URL=http://127.0.0.1:$sink_port" DC_SIM_HARBORPULSE_SHADOW=1 "$simulator" --handshake "$hs" --port "$port" $flags
+    holds=0
+    if [[ "$name" != witness ]]; then holds="$(hold_run "$want")"; fi
+    start_bg "$state_dir/$sname.sim.log" env "DC_SIM_HARBORPULSE_SINK_URL=http://127.0.0.1:$sink_port" DC_SIM_HARBORPULSE_SHADOW=1 "DC_SIM_HARBORPULSE_HOLDS=$holds" "$simulator" --handshake "$hs" --port "$port" $flags
     bg_pids+=("$last_bg")
     sims+=("$sname|$port|$want|$hs")
   done
@@ -1012,12 +1074,15 @@ run_batch() {
     local why_not
     why_not="$(observer_grant "$(curl -s --max-time 5 "http://127.0.0.1:$port/config.json" | jq -r '.token // empty')")" ||
       fail "$sname: the token its runner serves cannot read a command's cause: $why_not"
+    if [[ "$hsp" != "$s7_peer_handshake" && "$(hold_run "$want_inv")" == 1 ]]; then
+      wait_hold_floor "$hsp" || fail "$sname: queued command never acquired the post-hold dispatch verdict"
+    fi
   done
   # Bootstrap and observer checks are a barrier: no fleet starts its compressed
   # clock while another fleet is still provisioning.
   for s in "${sims[@]}"; do
     IFS='|' read -r sname port want_inv hsp <<<"$s"
-    curl -s -X POST --max-time 10 "http://127.0.0.1:$port/start" >/dev/null || fail "could not start $sname"
+    curl -fsS -X POST --max-time 10 "http://127.0.0.1:$port/start" >/dev/null || fail "could not start $sname"
     note "$sname running on :$port"
   done
 
@@ -1032,7 +1097,8 @@ run_batch() {
     [[ "$hsp" != "$s7_peer_handshake" ]] || continue
     local shadow_file="$state_dir/$sname.shadow.json"
     rm -f -- "$shadow_file"
-    start_bg "$state_dir/$sname.shadow.log" collect_shadow_evidence "$port" "$hsp" "$shadow_file"
+    holds="$(hold_run "$want_inv")"
+    start_bg "$state_dir/$sname.shadow.log" collect_shadow_evidence "$port" "$hsp" "$shadow_file" "$holds"
     bg_pids+=("$last_bg")
     # Only the clean run and S7 controls need the shared B session. This keeps
     # legacy control batches below MCP's per-caller session/rate ceilings.
@@ -1042,7 +1108,7 @@ run_batch() {
         s7_flags=(--peer-handshake "$s7_peer_handshake" --peer-sim "http://127.0.0.1:$s7_peer_port"
           --mcp "http://localhost:$http_port/api/mcp" --oauth-client "$s7_oauth_client") ;;
     esac
-    start_bg "$state_dir/$sname.verify.log" "$verifier" --handshake "$hsp" --sim "http://127.0.0.1:$port" --day 0 \
+    start_bg "$state_dir/$sname.verify.log" env "DC_SIM_HARBORPULSE_HOLDS=$holds" "$verifier" --handshake "$hsp" --sim "http://127.0.0.1:$port" --day 0 \
       --shadow-evidence "$(winpath "$shadow_file")" \
       "${s7_flags[@]}" \
       --sink "http://127.0.0.1:$sink_port" --auth-callout-log "$(winpath "$auth_log")" --report "$(winpath "$state_dir/$sname.report.json")"

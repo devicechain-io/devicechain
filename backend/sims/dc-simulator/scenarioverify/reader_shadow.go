@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"slices"
 	"time"
 
 	"github.com/devicechain-io/dc-simulator/sim"
@@ -70,6 +71,7 @@ type shadowStorage struct {
 	Heads        map[string]sim.ScenarioShadowHead
 	Plans        []shadowPlanSample
 	Posts, Lines *int
+	Hold         *holdStorage
 }
 
 type shadowPlanSample struct {
@@ -79,15 +81,17 @@ type shadowPlanSample struct {
 }
 
 type shadowNight struct {
-	Ledger   *sim.ScenarioShadowNight
-	From, To time.Time
-	Members  []string
-	Served   shadowRead
-	Storage  *shadowStorage
+	Ledger      *sim.ScenarioShadowNight
+	From, To    time.Time
+	Members     []string
+	Served      shadowRead
+	Storage     *shadowStorage
+	RequireHold bool
 }
 
 func readShadowNight(ctx context.Context, r *Reader, o *Observations, ledger *sim.ScenarioShadowNight, file string, defects []string) error {
-	o.Shadow = &shadowNight{Ledger: ledger, To: o.at(WatchTo)}
+	requireHold := os.Getenv("DC_SIM_HARBORPULSE_HOLDS") == "1" || (ledger != nil && ledger.Hold != nil)
+	o.Shadow = &shadowNight{Ledger: ledger, To: o.at(WatchTo), RequireHold: requireHold}
 	s := o.Shadow
 	if ledger == nil || ledger.DriftFrom.IsZero() || ledger.PublishedAt.IsZero() {
 		return nil // The judges report missing setup and an absent window as failures.
@@ -131,6 +135,11 @@ func readShadowNight(ctx context.Context, r *Reader, o *Observations, ledger *si
 	}
 	if s.Storage == nil || s.Storage.Tenant != r.tenant {
 		return fmt.Errorf("rig SHADOW storage evidence does not name tenant %s", r.tenant)
+	}
+	if s.Storage.Hold != nil && sliceHas(defects, sim.HarborpulseDefectHoldStageMissing) {
+		s.Storage.Hold.Rows = slices.DeleteFunc(s.Storage.Hold.Rows, func(row holdJournalRow) bool {
+			return row.Stage == "command_dispatch" && row.Device == sim.HarborpulseHoldPullLamp
+		})
 	}
 	return nil
 }

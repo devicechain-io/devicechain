@@ -256,6 +256,7 @@ func TestASingleCommandAsksAboutItsOwnEffect(t *testing.T) {
 			api := newTestApi(t)
 			f := watchEvidence(t, api, control.CodeControlHold)
 			ctx := as(core.WithTenant(context.Background(), "A"), tc.claims)
+			startCommandCoverageJournal(t, api, ctx)
 			req := &CommandCreateRequest{Token: "cmd-1", DeviceToken: "dev-1", Name: "reboot"}
 			if tc.cause {
 				req.Cause = ruleCause()
@@ -278,6 +279,7 @@ func TestASingleCommandAsksAboutItsOwnEffect(t *testing.T) {
 			require.NoError(t, err)
 			require.Len(t, f.asked(), 1, "a replay asked for evidence")
 			requireEvidence(t, again, control.CodeControlHold, 7)
+			requireCommandEnqueueStage(t, api, ctx, created)
 		})
 	}
 }
@@ -414,6 +416,7 @@ func TestARetryAsksAsTheRetryingCaller(t *testing.T) {
 	metrics := observableEvidenceMetrics()
 	f.api.ControlEvidenceMetrics = metrics
 	f.ctx = as(core.WithTenant(context.Background(), "A"), personClaims())
+	startCommandCoverageJournal(t, f.api, f.ctx)
 	retried, err := f.retry("retry-person", false, true, "pump-0001", "pump-0002")
 	require.NoError(t, err)
 	calls := ev.asked()
@@ -429,6 +432,7 @@ func TestARetryAsksAsTheRetryingCaller(t *testing.T) {
 		requireEvidence(t, c, control.CodeControlHold, 7)
 		require.Equal(t, calls[0].effect, dispatchControlEffect(*c))
 	}
+	requireCommandEnqueueStage(t, f.api, f.ctx, rows...)
 	baseline := newRetryFixture(t)
 	baseline.ctx = as(core.WithTenant(context.Background(), "A"), personClaims())
 	withoutEvidence, err := baseline.retry("retry-person", false, true, "pump-0001", "pump-0002")
@@ -466,6 +470,7 @@ func TestOwnBulkHoldRecordsRefusalAndLetsBatchEnqueue(t *testing.T) {
 	baseline, err := api.CreateCommandBatch(ctx, batchRequest("baseline", deviceTokens(2)))
 	require.NoError(t, err)
 	reader := watchEvidence(t, api, "")
+	startCommandCoverageJournal(t, api, ctx)
 	reader.answer = judgeEnqueueAgainstOwnHold
 	held, err := api.CreateCommandBatch(ctx, batchRequest("with-hold", deviceTokens(2)))
 	require.NoError(t, err)
@@ -475,6 +480,44 @@ func TestOwnBulkHoldRecordsRefusalAndLetsBatchEnqueue(t *testing.T) {
 	for _, cmd := range commands {
 		require.Equal(t, CommandQueued.String(), cmd.Status)
 		requireEvidence(t, cmd, control.CodeControlHold, 7)
+	}
+	requireCommandEnqueueStage(t, api, ctx, commands...)
+}
+
+func startCommandCoverageJournal(t *testing.T, api *Api, ctx context.Context) {
+	t.Helper()
+	pool, err := api.RDB.Database.DB()
+	require.NoError(t, err)
+	pool.SetMaxOpenConns(1)
+	require.NoError(t, api.RDB.DB(core.WithSystemContext(ctx)).AutoMigrate(&controljournal.Policy{}, &controljournal.Row{}))
+	api.ControlJournal = controljournal.New(nil, api.RDB, controljournal.StageCommandEnqueue, nil)
+	t.Cleanup(func() { _ = api.ControlJournal.Close(context.Background()) })
+}
+
+func requireCommandEnqueueStage(t *testing.T, api *Api, ctx context.Context, commands ...*Command) {
+	t.Helper()
+	closeCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	require.NoError(t, api.ControlJournal.Close(closeCtx))
+	var rows []controljournal.Row
+	require.NoError(t, api.RDB.DB(ctx).Where("stage = ?", controljournal.StageCommandEnqueue).Find(&rows).Error)
+	require.Len(t, rows, len(commands), "each committed enqueue must have a stage decision")
+	for _, cmd := range commands {
+		var row controljournal.Row
+		for _, candidate := range rows {
+			if candidate.EffectID == cmd.Token {
+				row = candidate
+				break
+			}
+		}
+		require.Equal(t, cmd.Token, row.EffectID)
+		require.Equal(t, cmd.DeviceToken, row.Device)
+		require.Equal(t, cmd.Name, row.Point)
+		require.Equal(t, control.OutcomeWouldRefuse, row.Decision.Result)
+		require.Equal(t, control.ReasonControlHold, row.Decision.Reason)
+		require.Equal(t, control.ModeShadow, row.Mode)
+		require.Equal(t, control.ActionContinue, row.Action)
+		require.Equal(t, controljournal.BaselineCommitted, row.Baseline)
 	}
 }
 
@@ -1189,6 +1232,8 @@ func TestSyncReportsLegacyEvidenceGapWithoutDispatch(t *testing.T) {
 // MANUAL). Asked before the transaction that locks the proposal.
 func TestAnApprovedProposalAsksAsTheAgentNeverTheApprover(t *testing.T) {
 	r := newCommandRig(t)
+	ctx := core.WithTenant(context.Background(), "acme")
+	startCommandCoverageJournal(t, r.api, ctx)
 	metrics := observableEvidenceMetrics()
 	r.api.ControlEvidenceMetrics = metrics
 	f := watchEvidence(t, r.api, control.CodeControlHold)
@@ -1211,6 +1256,7 @@ func TestAnApprovedProposalAsksAsTheAgentNeverTheApprover(t *testing.T) {
 	requireClass(t, calls[0].effect.Class, rows[0].OriginClass, "the class asked about is the class stamped")
 	require.Equal(t, calls[0].effect, dispatchControlEffect(rows[0]))
 	requireEvidence(t, &rows[0], control.CodeControlHold, 7)
+	requireCommandEnqueueStage(t, r.api, ctx, &rows[0])
 	require.Equal(t, float64(1), counterValue(t, metrics.devices, evidencePathProposal, evidenceRecorded))
 }
 
@@ -1940,6 +1986,41 @@ func TestEveryCommandWriteSiteStampsControlEvidence(t *testing.T) {
 	sort.Strings(readers)
 	require.Equal(t, []string{"CreateCommand", "decideCommandBatch", "executeCommandProposalAttempt"}, readers,
 		"the functions that read control-admission evidence; update control_evidence.go when this changes")
+}
+
+// Compare the effect-side entry points with the callers of the journal sinks.
+// The legacy Command-literal inventory above also catches a new enqueue writer
+// that skips both the existing batch and single-command paths.
+func TestCommandEntryPointCoverage(t *testing.T) {
+	inventory := map[string][]string{
+		"journalCommandEnqueue": {"CreateCommand", "executeCommandProposalAttempt"},
+		"journalBatchEnqueue":   {"decideCommandBatch"},
+		"insertBatchCommands":   {"decideCommandBatch"},
+		"decideCommandBatch":    {"CreateCommandBatch", "decideRetry", "dispatchCampaignBatch"},
+		"decideRetry":           {"RetryCommandBatch"},
+		"journalCampaignFiring": {"settleElements"},
+		"journalDispatch":       {"MarkSent", "MarkSentByToken", "ConfirmDispatch", "claimForPull"},
+		"rotateDispatch":        {"ConfirmDispatch"},
+		"newDispatchNonce":      {"MarkSent", "MarkSentByToken", "rotateDispatch", "claimForPull"},
+		"claimForPull":          {"PullCommands"},
+	}
+	names := make([]string, 0, len(inventory))
+	for name := range inventory {
+		names = append(names, name)
+	}
+	for name, actual := range scanCalls(t, ".", names...) {
+		t.Run(name, func(t *testing.T) {
+			callers := make([]string, 0, len(actual))
+			for caller := range actual {
+				callers = append(callers, caller)
+			}
+			require.ElementsMatch(t, inventory[name], callers, "live callers of %s need an evidence fixture", name)
+		})
+	}
+	processorCalls := scanCalls(t, "../processor", "sweepLocked", "deliverTenantBatch", "MarkSent")
+	require.Equal(t, map[string]bool{"ExecuteStart": true, "runSweepTicker": true}, processorCalls["sweepLocked"])
+	require.Equal(t, map[string]bool{"deliverPendingCommands": true, "DrainDevice": true, "ResumeDevice": true}, processorCalls["deliverTenantBatch"])
+	require.Equal(t, map[string]bool{"deliverCommand": true}, processorCalls["MarkSent"])
 }
 
 // scanCalls reports, for each named function, the top-level functions of this package's non-test

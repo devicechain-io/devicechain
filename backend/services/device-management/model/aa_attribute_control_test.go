@@ -131,9 +131,13 @@ func TestAttributeJournalCapturesForwardAndReversal(t *testing.T) {
 	require.NotEqual(t, rows[0].EffectID, rows[1].EffectID)
 	for _, row := range rows {
 		require.Equal(t, control.KindBulk, row.Kind)
+		require.Equal(t, controljournal.StageAttributeObservation, row.Stage)
 		require.Equal(t, "k", row.Point)
 		require.True(t, strings.HasPrefix(row.EffectID, "fleet/"))
+		require.NotEmpty(t, row.Decision.Result)
+		require.Equal(t, control.ModeShadow, row.Mode)
 		require.Equal(t, control.ActionContinue, row.Action)
+		require.Equal(t, controljournal.BaselineCommitted, row.Baseline)
 	}
 	require.ElementsMatch(t, []string{"fleetop:" + f.orig.Token, "fleetop:" + undo.Token}, []string{rows[0].Writer, rows[1].Writer})
 }
@@ -150,19 +154,32 @@ func TestAttributeJournalCapturesConfigurationPathsAndScopes(t *testing.T) {
 	initial := desiredOf(t, api, ctx, "dev").Revision
 	controlObservationTables(t, api, ctx)
 	startAttributeJournal(t, api, ctx)
+	id, err := api.ResolveEntityToken(ctx, "device", "dev")
+	require.NoError(t, err)
+	expected := map[string]string{}
+	recordGeneration := func(path string) {
+		gen, exists, err := attributeGeneration(api.RDB.DB(ctx), id, "SHARED", "k")
+		require.NoError(t, err)
+		require.True(t, exists)
+		expected[path] = attributeControlID(id, "SHARED", gen)
+	}
 
 	setShared(t, api, ctx, "dev", "k", AttributeValueString, "new")
+	recordGeneration("set")
 	_, err = api.SetEntityAttribute(ctx, &EntityAttributeSetRequest{EntityType: "device", Entity: "dev", Scope: "SERVER", AttrKey: "k", ValueType: "STRING", Value: sptr("server")})
 	require.NoError(t, err)
 	removed, err := api.DeleteEntityAttribute(ctx, "device", "dev", "SHARED", "k")
 	require.NoError(t, err)
 	require.True(t, removed)
+	recordGeneration("unset")
 	restored, err := api.RestoreDeviceConfiguration(ctx, "dev", initial)
 	require.NoError(t, err)
 	require.JSONEq(t, `{"k":"initial"}`, restored.Desired.Document)
+	recordGeneration("restore")
 	copied, err := api.CopyDeviceConfiguration(ctx, "src", "dev", nil)
 	require.NoError(t, err)
 	require.Equal(t, desiredOf(t, api, ctx, "src").Document, copied.Desired.Document)
+	recordGeneration("copy")
 	same, err := api.CopyDeviceConfiguration(ctx, "src", "dev", nil)
 	require.NoError(t, err)
 	require.Equal(t, copied.Desired.Revision, same.Desired.Revision)
@@ -174,14 +191,27 @@ func TestAttributeJournalCapturesConfigurationPathsAndScopes(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, []string{"SET"}, facetOutcomes(results))
 	require.JSONEq(t, `{"k":"imported"}`, desiredOf(t, api, ctx, "dev").Document)
+	recordGeneration("import")
 	rows := finishAttributeJournal(t, api, ctx)
-	require.Len(t, rows, 5, "SET, UNSET, restore, copy and import each commit one SHARED generation")
+	actual := map[string]controljournal.Row{}
 	for _, row := range rows {
-		require.Equal(t, "k", row.Point)
-		require.Contains(t, row.EffectID, "/SHARED/")
-		require.Equal(t, control.KindDirect, row.Kind)
-		require.Equal(t, control.ActionContinue, row.Action)
+		actual[row.EffectID] = row
 	}
+	for path, effectID := range expected {
+		t.Run(path, func(t *testing.T) {
+			row, ok := actual[effectID]
+			require.True(t, ok, "missing decision for %s", effectID)
+			require.Equal(t, controljournal.StageAttributeObservation, row.Stage)
+			require.Equal(t, "k", row.Point)
+			require.Equal(t, control.KindDirect, row.Kind)
+			require.NotEmpty(t, row.Decision.Result)
+			require.Equal(t, control.ModeShadow, row.Mode)
+			require.Equal(t, control.ActionContinue, row.Action)
+			require.Equal(t, controljournal.BaselineCommitted, row.Baseline)
+			delete(actual, effectID)
+		})
+	}
+	require.Empty(t, actual, "unexpected configuration evidence")
 }
 
 func TestAttributeControlReaderContainsPanic(t *testing.T) {
