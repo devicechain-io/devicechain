@@ -46,18 +46,19 @@ func writtenDigest(t *testing.T, w *fakeWriter) string {
 	return hex.EncodeToString(h.Sum(nil))
 }
 
-// publishedForm is the Go-syntax form of a message these goldens were computed from: every field
-// a producer sets. Message has since gained `member` and `split`, which only a READER sets (on a
-// member of an event envelope, and on a member republished alone); they are nil on everything a
-// producer writes (so does NumPending, the broker's queue depth at a delivery, always 0 on a produced message) and are left out so the literals - computed before the lwm2m split, which is
-// the proof - are not re-pinned each time Message gains a field that only a consumer sets. A
-// message that DID carry one would print it, and fail.
-// readerOnlyFields matches the nil pointers Message prints for what only a reader sets (onAck is
-// set only on a consumed message a consumer re-runs, see Message.WithAckCallback).
-var readerOnlyFields = regexp.MustCompile(`, onAck:\(func\(\)\)\(nil\)|, (member|split):\(\*messaging\.\w+\)\(nil\)|, NumPending:0x0|, traceContext:context\.Context\(nil\)|, traceMembers:\[\]messaging\.TraceMember\(nil\)`)
+// readerOnlyFields drops the zero values of fields added to Message for consumers.
+// This preserves the original producer snapshot while still detecting a producer
+// that sets broker delivery metadata, including the stream's creation time.
+var readerOnlyFields = regexp.MustCompile(`, onAck:\(func\(\)\)\(nil\)|, (member|split):\(\*messaging\.\w+\)\(nil\)|, NumPending:0x0|, traceContext:context\.Context\(nil\)|, traceMembers:\[\]messaging\.TraceMember\(nil\)|` +
+	regexp.QuoteMeta(fmt.Sprintf(", StreamGeneration:%#v", time.Time{})))
 
 func publishedForm(m messaging.Message) string {
 	return readerOnlyFields.ReplaceAllString(fmt.Sprintf("%#v", m), "")
+}
+
+func TestPublishedFormRetainsSetStreamGeneration(t *testing.T) {
+	msg := messaging.Message{StreamGeneration: time.Unix(1_700_000_000, 0).UTC()}
+	assert.Contains(t, publishedForm(msg), fmt.Sprintf("StreamGeneration:%#v", msg.StreamGeneration))
 }
 
 func TestGoldenLwm2mEmitWritesUnchanged(t *testing.T) {

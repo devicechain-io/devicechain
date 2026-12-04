@@ -70,6 +70,10 @@ type ReplayCutoff struct {
 	Route        string `gorm:"primaryKey"`
 	Generation   int64  `gorm:"primaryKey;autoIncrement:false"`
 	LastSequence uint64
+
+	// The catalog sees the tenant marker, but the database requires it to be NULL.
+	// TenantID keeps GORM's tenant scope from stamping an owner on this row.
+	TenantID *string `gorm:"->;check:replay_cutoffs_instance_scope,tenant_id IS NULL"`
 }
 
 func (ReplayCutoff) AuditExempt() bool { return true }

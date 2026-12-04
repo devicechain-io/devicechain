@@ -41,6 +41,9 @@ func TestReplayCoverageStartsStrictlyAfterBrokerCutoff(t *testing.T) {
 	ctx := context.Background()
 	cutoff := ReplayCutoff{Route: "inbound-events", Generation: 7, LastSequence: 100}
 	require.NoError(t, api.RecordReplayCutoff(ctx, cutoff))
+	require.ErrorContains(t, api.RDB.Database.Exec(`INSERT INTO replay_cutoffs
+		(route, generation, last_sequence, tenant_id) VALUES ('inbound-events', 8, 100, 'acme')`).Error,
+		"replay_cutoffs_instance_scope")
 	require.NoError(t, api.RecordReplayCutoff(ctx, ReplayCutoff{Route: cutoff.Route, Generation: 7, LastSequence: 90}))
 	for _, tc := range []struct {
 		generation int64
