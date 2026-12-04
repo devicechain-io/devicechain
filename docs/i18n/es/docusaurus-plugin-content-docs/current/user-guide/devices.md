@@ -216,17 +216,20 @@ si es anterior al dispositivo que ahora tiene su token.
 
 ### Cuándo se puede reutilizar el token {#reusing-a-deleted-device-token}
 
-Al eliminar un dispositivo, el token queda en cuarentena dentro de su tenant. Si aún puede
-haber mensajes del dispositivo anterior en cola, la creación, la importación y el registro
-automático devuelven `TOKEN_QUARANTINED`. El plazo depende de la retención de los flujos de
-ingesta. Con la entrega MQTT estricta, la respuesta indica primero que hay mensajes pendientes.
-El plazo empieza cuando el broker confirma que se vació la cola.
+Al eliminar un dispositivo, el token queda en cuarentena dentro de su tenant. Una creación, una
+importación, una creación masiva o un registro automático con ese token devuelven
+`TOKEN_QUARANTINED` mientras aún puede haber mensajes del dispositivo anterior en cola. El plazo de
+disponibilidad sigue la configuración de retención vigente de los flujos de ingesta. Con la entrega
+MQTT estricta, la respuesta indica primero «esperando a que se vacíen los mensajes en cola». El
+plazo de retención empieza cuando el broker confirma que se vació la cola.
 
-Un operador con `device:write` puede consultar `deletionGeneration` en `deviceTokenQuarantine`
-y pasarlo a `createDevice` con `overrideQuarantine: true`, o ejecutar
-`dcctl device recover-token <token> --device-type <type-token> --deletion-generation <id>`. La solicitud se registra en la
-auditoría y requiere que termine el vaciado de la cola MQTT. Para dispositivos con certificado,
-consulte [la recuperación de certificados](../concepts/device-certificates.md#certificate-reset-and-recovery).
+Usa un token distinto para crear de inmediato. Si quieres reutilizar ese mismo token antes de
+tiempo, un operador con `device:write` puede consultar `deletionGeneration` en
+`deviceTokenQuarantine` y pasarlo a `createDevice` con `overrideQuarantine: true`. Con dcctl,
+ejecuta `dcctl device recover-token <token> --device-type <type-token> --deletion-generation <id>`
+con las opciones de sesión de la instancia y del tenant. La anulación se registra en la auditoría y
+sigue requiriendo que termine el vaciado de la cola MQTT. Para un dispositivo con certificado
+eliminado, consulta [la recuperación de certificados](../concepts/device-certificates.md#certificate-reset-and-recovery).
 
 ### Límites {#deleting-a-device-limits}
 
