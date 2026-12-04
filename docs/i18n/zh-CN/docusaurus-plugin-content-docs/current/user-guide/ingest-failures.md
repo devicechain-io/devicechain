@@ -76,7 +76,7 @@ dcctl events failed replay -t acme --email ops@example.com --password "$DC_PASSW
   --reason decode-failed --device sensor-17 --since 6h --dry-run
 ```
 
-移除 `--dry-run` 即可提交恢复任务。所有选择条件取交集。可以使用 `dcctl events failed -o json` 输出的不透明失败记录 ID，重复指定 `--id`，也可以用 `--source-area` 指定写入记录的服务。每个 GraphQL 请求合计最多检查 100 个候选项。每个租户在整个服务中每秒可提交一次恢复请求，突发上限为 10 次。只读预览使用独立额度。每个租户在所有已配置副本中每秒最多发起一次预览，突发上限为 10 次。Chart 在 event-management 副本之间分配额度。请通过 Chart 设置副本数，以便更新每个 Pod 的额度。自定义部署时，请在每个 event-management Pod 上将 `DC_REPLAY_PREVIEW_REPLICAS` 设为副本总数，并在副本数变化后重新部署这些 Pod。预览最多支持 10 个副本。只有筛选结果包含待处理项时，服务才会创建任务。后台进程每秒最多为每个租户尝试 10 次，突发上限也为 10 次。恢复读数使用独立配额，由摄入配置及租户覆盖值决定。重放和实时摄入的合计速率可能超过该限制，实时摄入也可能因资源争用单独降速。
+移除 `--dry-run` 即可提交恢复任务。所有选择条件取交集。可以使用 `dcctl events failed -o json` 输出的不透明失败记录 ID，重复指定 `--id`，也可以用 `--source-area` 指定写入记录的服务。每个 GraphQL 请求合计最多检查 100 个候选项。每个租户在整个服务中每秒可提交一次恢复请求，突发上限为 10 次。只读预览使用独立额度。每个租户在所有已配置副本中每秒最多发起一次预览，突发上限为 10 次。Chart 在 event-management 副本之间分配额度。请通过 Chart 设置副本数，以便更新每个 Pod 的额度。自定义部署时，请在每个 event-management Pod 上将 `DC_REPLAY_PREVIEW_REPLICAS` 设为副本总数，并在副本数变化后重新部署这些 Pod。预览最多支持 10 个副本。只有筛选结果包含待处理项时，服务才会创建任务。后台进程每秒最多为每个租户尝试 10 次，突发上限也为 10 次。恢复读数只使用实时摄入在租户读数上限中剩余的部分，因此重放与实时摄入合计不会超过该上限。
 
 重放要求设备通过自身凭据直接认证，并且提交时同一设备实例仍处于启用状态。如果消息代理或传输层的断言只包含设备令牌，系统会返回 `BROKER_ASSERTED`。已进入队列的消息可能在原设备删除后仍然存在，而该令牌可能已被重用。收到此代码或遇到认证、委托失败时，请让发送方重新发送。重放只恢复事件历史，不触发实时状态更新或自动化。
 
@@ -87,7 +87,24 @@ dcctl events failed replay -t acme --email ops@example.com --password "$DC_PASSW
 
 服务会记录提交者、选择条件以及各项结果。CLI 会显示任务 ID 和请求 ID。中断后，使用相同条件和 `--request-id` 重新运行命令即可找回原任务。需要复用请求 ID 时，请使用绝对时间。
 
-所有解析和持久化 Pod 都运行支持源事件跟踪的版本，且消息代理的过渡共享账号已停用后，实例运维人员可通过 `instance.config.infrastructure.messaging.failedEventReplay` 启用重放。系统会为源流的每一代记录消息代理的当前位置作为分界点。只有晚于该分界点、且在最近 31 天内记录的失败才符合条件。重新创建源流后，系统会记录新的分界点。首次启用时已注册的设备会保留各自的事件键。新注册的直连设备使用包含设备实例的键，因此替换设备可以复用旧设备的令牌和备用标识符。启用预览功能后，Chart 对 event-management 和 device-management 使用 Recreate 更新策略。关闭预览后，device-management 仍会对设备的启用、停用和删除操作加锁。使用外部消息代理时，请在升级 device-management 前应用 `dcctl broker permissions --instance-id acme` 生成的最新服务权限，即使预览仍处于关闭状态。回滚到尚未包含此保护的版本之前，请先让运行重放的 event-management 副本退出。重放要求消息代理的锁有效期至少为 30 秒。有效期过短时，重放 API 会说明原因，设备 API、解析和常规持久化会继续运行。修正有效期后，请重启重放服务以启用预览。更新基础设施时应用此更改，以便消息代理向专用重放账号授予权限。如果使用外部消息代理，请用 `dcctl broker permissions --instance-id acme --failed-event-replay` 生成权限配置。
+所有解析和持久化 Pod 都运行支持源事件跟踪的版本，且消息代理的过渡共享账号已停用后，实例运维人员可通过 `instance.config.infrastructure.messaging.failedEventReplay` 启用重放。系统会为源流的每一代记录消息代理的当前位置作为分界点。只有晚于该分界点、且在最近 31 天内记录的失败才符合条件。重新创建源流后，系统会记录新的分界点。首次启用时已注册的设备会保留各自的事件键。新注册的直连设备使用包含设备实例的键，因此替换设备可以复用旧设备的令牌和备用标识符。关闭预览后，device-management 仍会对设备的启用、停用和删除操作加锁。使用外部消息代理时，请在升级 device-management 前应用 `dcctl broker permissions --instance-id acme` 生成的最新服务权限，即使预览仍处于关闭状态。回滚到尚未包含此保护的版本之前，请先让运行重放的 event-management 副本退出。重放要求消息代理的锁有效期至少为 30 秒。有效期过短时，重放 API 会说明原因，设备 API、解析和常规持久化会继续运行。修正有效期后，请重启重放服务以启用预览。更新基础设施时应用此更改，以便消息代理向专用重放账号授予权限。如果使用外部消息代理，请用 `dcctl broker permissions --instance-id acme --failed-event-replay` 生成权限配置。
+
+### 启用重放 {#enable-replay}
+
+重放绝不会拖慢或拒绝实时遥测数据。摄入服务自行接收新的读数，与关闭重放时完全相同，并每秒报告已接收的数量。重放只使用实时流量在租户读数上限中剩余的部分。当实时流量占满上限、资源争用正在限制该租户、租户上限尚未确定，或者没有任何摄入服务报告时，重放会等待。实时摄入从不等待 event-management，因此 event-management 变慢、重启或缺失时，损失的是重放的时间，而不是读数。
+
+请在所有 Pod 都运行 v1.12 之后，通过一次单独的升级启用重放。只要仍有更早版本的 Pod 在运行，`dcctl upgrade` 就会拒绝启用；在将 event-management 从更早版本升级的那次升级中，Chart 也会拒绝启用。请先在关闭重放的情况下升级，等滚动更新完成后再启用。
+
+首次启用重放的升级会以 Recreate 方式替换 event-management 的 Pod，因此事件持久化会短暂停顿。启用重放之前就在写入事件的进程，不能在重放开始后继续运行。之后的升级、重启和版本发布都是普通的滚动更新，关闭后再次启用重放也同样如此。device-management 始终以滚动方式更新，因此设备登录、凭据续期和首次连接注册在整个过程中都保持可用。不读取集群就渲染 Chart 的部署方式无法区分首次与后续的更新，因此只要重放处于启用状态，每次更新都会重建 event-management。
+
+重放出现问题时，只会关闭重放，绝不会停止服务。出现以下情况时，Pod 上的重放会保持关闭，原因会写入其错误日志，并通过 `FailedEventReplayUnavailable` 告警报告：
+
+- 挂载的配置与 Chart 的 `failedEventReplayEnabled` 设置不一致。使用 `instance.existingSecret` 时，请在 `instance` 和 `instance-runtime` 两个条目中保持 `infrastructure.messaging.failedEventReplay` 一致，并让 `failedEventReplayEnabled` 与之匹配。Chart 能发现不一致时会拒绝升级。
+- 缺少重放的消息代理账号或能力密钥，或者消息代理拒绝了它们。请检查重放账号的 Secret；使用外部消息代理时，还要检查其重放权限。
+- device-management 的重放解析器没有响应。
+- 首次启用重放时没有以 Recreate 方式更新 event-management（原因为 `writer_drain_unproven`）。请将 `functionalAreas.event-management.strategy` 设为 `Recreate` 后再升级一次，或者分两次升级先关闭再重新启用重放。
+
+在上述所有情况下，事件持久化、查询、设备 API 和实时摄入都会继续运行。
 
 ## 相关内容 {#related}
 

@@ -10,10 +10,12 @@ import (
 	"time"
 
 	"github.com/devicechain-io/dc-device-management/model"
+	mscfg "github.com/devicechain-io/dc-microservice/config"
 	"github.com/devicechain-io/dc-microservice/core"
 	dcgraphql "github.com/devicechain-io/dc-microservice/graphql"
 	"github.com/devicechain-io/dc-microservice/messaging"
 	"github.com/devicechain-io/dc-microservice/natsauth/permtest"
+	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/stretchr/testify/require"
 )
 
@@ -124,4 +126,30 @@ func assertPreviewOffDeviceDisableHonorsInFlightReplay(t *testing.T) {
 	changed, err := api.UpdateDevice(ctx, "sensor", disable)
 	require.NoError(t, err)
 	require.True(t, changed.IsDisabled())
+}
+
+// Replay switched on without its capability key or replay login: device-management starts and
+// serves every device API and the authorization callout, and only replay's resolver stays off,
+// named on the gauge. It used to fail startup.
+func TestReplayWithoutCredentialsKeepsDeviceManagementServing(t *testing.T) {
+	catalogBootReplay = true
+	t.Cleanup(func() { catalogBootReplay = false })
+	t.Setenv(mscfg.EnvReplayCapabilityKey, "")
+	catalogBoot(t, "", false, func(t *testing.T, _ *permtest.Broker) {
+		require.Nil(t, replayBroker)
+		require.Equal(t, 1.0, testutil.ToFloat64(replayUnavailable.WithLabelValues("capability_key_missing")))
+		require.Equal(t, 0.0, testutil.ToFloat64(replayUnavailable.WithLabelValues("config_mismatch")))
+	})
+}
+
+// The chart's statement and the mounted document disagree: replay stays off, the service serves.
+func TestReplaySwitchDisagreementKeepsDeviceManagementServing(t *testing.T) {
+	catalogBootReplay = true
+	t.Cleanup(func() { catalogBootReplay = false })
+	t.Setenv(mscfg.EnvFailedEventReplay, "false")
+	catalogBoot(t, "", false, func(t *testing.T, _ *permtest.Broker) {
+		require.Nil(t, replayBroker)
+		require.Equal(t, 1.0, testutil.ToFloat64(replayUnavailable.WithLabelValues("config_mismatch")))
+		require.Equal(t, 0.0, testutil.ToFloat64(replayUnavailable.WithLabelValues("capability_key_missing")))
+	})
 }

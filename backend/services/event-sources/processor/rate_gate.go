@@ -380,23 +380,18 @@ func NewReadingGate(live, backlog, untrusted, integration *core.TenantRateLimite
 	}
 }
 
-// WithSharedReadingAdmission also charges fresh readings to the budget used by replay.
-func WithSharedReadingAdmission(next ReadingGate, admit func(string, int) bool,
-	onShed func(string, string, int)) ReadingGate {
+// WithLiveReadingUsage records the fresh readings next admitted, for failed-event replay to size
+// its share of the tenant's ceiling from. It never refuses and never waits: the decision is next's
+// alone, exactly as with replay switched off, and record is an in-memory count reported later.
+func WithLiveReadingUsage(next ReadingGate, record func(tenant string, readings int)) ReadingGate {
 	return func(source, tenant string, sentAt time.Time, redelivery bool, origin Origin, readings int) bool {
 		if !next(source, tenant, sentAt, redelivery, origin, readings) {
 			return false
 		}
-		if redelivery || readings <= 0 || (origin == OriginAuthenticated && !sentAt.IsZero()) {
-			return true
+		if record != nil && !redelivery && readings > 0 && (origin != OriginAuthenticated || sentAt.IsZero()) {
+			record(tenant, readings)
 		}
-		if admit(tenant, readings) {
-			return true
-		}
-		if onShed != nil {
-			onShed(source, tenant, readings)
-		}
-		return false
+		return true
 	}
 }
 

@@ -52,6 +52,10 @@ var (
 	Svc *service.Service
 
 	NatsManager *messaging.NatsManager
+	// IngestUsage counts the fresh readings admitted, for failed-event replay's share of the
+	// ceiling; stopIngestUsage ends its reporter.
+	IngestUsage     = messaging.NewIngestUsageRecorder()
+	stopIngestUsage context.CancelFunc
 
 	// SecretTransit seals a device's presented credential secret before the event is
 	// published, so the inbound stream never stores a password as sent. Derived from the
@@ -1106,16 +1110,14 @@ func buildEventSources(peers *svcclient.Peers) error {
 	// In lagCredit mode the gateway sources meter themselves in the lag-credited gate, and so do the
 	// sources with no stream (external MQTT, presence); HTTP, integrations and untrusted names keep the
 	// existing limiters either way.
-	var sharedReadings func(string, int) bool
-	if Microservice.InstanceConfiguration.Infrastructure.Messaging.FailedEventReplay {
-		sharedReadings = func(tenant string, n int) bool {
-			return NatsManager.AdmitIngestReadings(tenant, n)
-		}
-		readingGate = processor.WithSharedReadingAdmission(readingGate, sharedReadings, onReadingShed)
-	}
+	//
+	// Every fresh reading admitted is also COUNTED for failed-event replay, which shares the
+	// tenant's ceiling. Counting is all it is: the decision above is the only one, made here with
+	// nothing on the network, and the count reaches event-management later in a periodic report.
+	readingGate = processor.WithLiveReadingUsage(readingGate, IngestUsage.Add)
 	LagCredit = nil
 	if IngestMeteringMode == IngestMeteringLagCredit {
-		LagCredit = buildLagCreditIngest(sharedReadings)
+		LagCredit = buildLagCreditIngest(IngestUsage.Add)
 		legacyGate = processor.NewLagCreditRateGate(LagCredit, legacyGate)
 		readingGate = processor.NewLagCreditReadingGate(LagCredit, readingGate)
 	}
@@ -2096,6 +2098,8 @@ func afterMicroserviceInitialized(ctx context.Context) error {
 
 // Called after microservice has been started.
 func afterMicroserviceStarted(ctx context.Context) error {
+	stopIngestUsage = messaging.StartIngestUsageReporter(Microservice.FunctionalArea, IngestUsage,
+		func() *messaging.NatsManager { return NatsManager })
 	// Start the broker manager, then the GraphQL manager.
 	err := Svc.Start(ctx)
 	if err != nil {
@@ -2202,6 +2206,9 @@ func afterMicroserviceStarted(ctx context.Context) error {
 
 // Called before microservice has been stopped.
 func beforeMicroserviceStopped(ctx context.Context) error {
+	if stopIngestUsage != nil {
+		stopIngestUsage()
+	}
 	stopGatewayFeedback()
 	// Stop the presence tap before the sources: it holds its own broker connection and
 	// its own goroutines, and a reconciliation pass mid-shutdown would emit into a

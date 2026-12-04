@@ -140,7 +140,8 @@ func HasReplayReceipt(ctx context.Context, db *gorm.DB, incarnation uint64, sour
 	return res.RowsAffected == 1, res.Error
 }
 
-// ReplayBudget is locked by every admission and item claim for the same tenant.
+// ReplayBudget is locked by every replay admission and item claim for the same tenant, and by
+// nothing on the live ingest path.
 type ReplayBudget struct {
 	TenantId  string       `gorm:"primaryKey;size:128"`
 	Admission ReplayBucket `gorm:"embedded;embeddedPrefix:admission_"`
@@ -362,8 +363,11 @@ func ReplayWorkerContext(ctx context.Context, jobID string) context.Context {
 	return rdb.WithAuditActor(ctx, "failed-event-replay:"+jobID)
 }
 
-// DebitIngestReadings accounts for new live and replay readings in the same tenant row.
-func DebitIngestReadings(ctx context.Context, tx *gorm.DB, rate float64, burst, readings int) (bool, error) {
+// DebitReplayReadings charges replayed readings to the tenant's replay allowance, shared by every
+// event-management replica through the tenant's row. Live ingest never touches this row: it is
+// admitted by the ingest areas with nothing on the network, and replay learns what live used from
+// their periodic reports, so rate and burst here are what that live usage leaves of the ceiling.
+func DebitReplayReadings(ctx context.Context, tx *gorm.DB, rate float64, burst, readings int) (bool, error) {
 	if rate <= 0 || burst <= 0 || readings > burst {
 		return false, nil
 	}

@@ -2084,10 +2084,17 @@ the filtered document by accident.
   {{- $_ := set $cfg "infrastructure" dict -}}
 {{- end -}}
 {{- $infra := index $cfg "infrastructure" -}}
-{{- $messaging := get $infra "messaging" | default dict -}}
-{{- if not (get $messaging "failedEventReplay") -}}
-  {{- /* During a rolling upgrade v1.11 can restart against this document. */ -}}
-  {{- $_ := unset $messaging "failedEventReplay" -}}
+{{- /* During a rolling upgrade a v1.11 pod can restart against this document, and v1.11 refuses
+a key it does not know. So a switch that is not on is left out entirely -- under EVERY spelling
+the services' case-insensitive decoder accepts, not only the canonical one. */ -}}
+{{- range $infraKey, $messaging := $infra -}}
+  {{- if and (eq (lower $infraKey) "messaging") (kindIs "map" $messaging) -}}
+    {{- range $key := keys $messaging -}}
+      {{- if and (eq (lower $key) "failedeventreplay") (ne (toString (get $messaging $key)) "true") -}}
+        {{- $_ := unset $messaging $key -}}
+      {{- end -}}
+    {{- end -}}
+  {{- end -}}
 {{- end -}}
 {{- $nats := get $infra "nats" | default dict -}}
 {{- if hasKey $nats "shardGroups" -}}
@@ -2305,4 +2312,71 @@ depends on who composes the instance config:
 {{- end -}}
 {{- end -}}
 {{- 8083 -}}
+{{- end -}}
+
+
+{{/*
+devicechain.replaySwitchOf -- "true" when an instance document (a map) switches failed-event
+replay on, else "". It reads the keys the way the services' decoder does, case-insensitively, so
+the chart and the pods cannot see two different switches; and it refuses a document that spells
+the switch more than once, which the two could resolve differently.
+*/}}
+{{- define "devicechain.replaySwitchOf" -}}
+{{- $doc := .doc | default dict -}}
+{{- $found := list -}}
+{{- if kindIs "map" $doc -}}
+{{- range $k, $infra := $doc -}}
+  {{- if and (eq (lower $k) "infrastructure") (kindIs "map" $infra) -}}
+    {{- range $k2, $messaging := $infra -}}
+      {{- if and (eq (lower $k2) "messaging") (kindIs "map" $messaging) -}}
+        {{- range $k3, $v := $messaging -}}
+          {{- if eq (lower $k3) "failedeventreplay" -}}
+            {{- $found = append $found (toString $v) -}}
+          {{- end -}}
+        {{- end -}}
+      {{- end -}}
+    {{- end -}}
+  {{- end -}}
+{{- end -}}
+{{- end -}}
+{{- if gt (len $found) 1 -}}
+  {{- fail (printf "%s spells the failed-event replay switch (infrastructure.messaging.failedEventReplay) more than once. Keep exactly one key, spelled failedEventReplay." .location) -}}
+{{- end -}}
+{{- if and $found (eq (first $found) "true") -}}true{{- end -}}
+{{- end -}}
+
+{{/*
+devicechain.failedEventReplayOn -- "true" when this release switches failed-event replay on, as
+the chart sees it: from the inline instance.config, or under instance.existingSecret from
+failedEventReplayEnabled, which the chart then cannot check against the document by reading the
+values (validate-failed-event-replay.yaml checks it against the live Secret where it can). The
+result is rendered into event-management and device-management as DC_FAILED_EVENT_REPLAY, and a
+pod whose mounted document disagrees keeps replay off rather than acting on either.
+*/}}
+{{- define "devicechain.failedEventReplayOn" -}}
+{{- if .Values.instance.existingSecret -}}
+{{- if .Values.failedEventReplayEnabled -}}true{{- end -}}
+{{- else -}}
+{{- include "devicechain.replaySwitchOf" (dict "doc" .Values.instance.config "location" "instance.config") -}}
+{{- end -}}
+{{- end -}}
+
+{{/*
+devicechain.failedEventReplayFirstRollout -- "true" when this rollout is the one that switches
+replay on for event-management: replay is on, and the event-management Deployment in the cluster
+does not yet carry the marker this chart puts on it while replay is on (or there is none, or the
+cluster cannot be read, as in an offline render). Only that rollout needs Recreate: event writers
+that started before replay was on must be gone before the first one that keys events by device
+incarnation starts. Every later rollout is a normal rolling update, and device-management never
+needs Recreate at all.
+*/}}
+{{- define "devicechain.failedEventReplayFirstRollout" -}}
+{{- if include "devicechain.failedEventReplayOn" . -}}
+{{- $existing := lookup "apps/v1" "Deployment" (include "devicechain.instanceNamespace" .) "event-management" -}}
+{{- $marker := "" -}}
+{{- if $existing -}}
+{{- $marker = get (($existing.metadata | default dict).annotations | default dict) "devicechain.io/failed-event-replay" -}}
+{{- end -}}
+{{- if ne $marker "on" -}}true{{- end -}}
+{{- end -}}
 {{- end -}}

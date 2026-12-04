@@ -351,7 +351,7 @@ func TestReplayOutcomeKeepsCommittedEventIdentity(t *testing.T) {
 	archivedAt := time.Now().UTC()
 	failure := model.FailedEventRecord{TenantScoped: rdb.TenantScoped{TenantId: "acme"}, RecordSeq: 42, OccurredTime: archivedAt}
 	engine := FailedReplay{
-		API: api, Instance: "inst", Ceiling: core.StaticCeiling(10, 10),
+		API: api, Instance: "inst", Ceiling: core.StaticCeiling(10, 10), LiveUsage: idleLiveIngest,
 		DeviceLock: func(ctx context.Context, key string, run func(context.Context) error) error {
 			require.Equal(t, messaging.ReplayDeviceLock("acme", event.SourceDeviceToken), key)
 			return run(ctx)
@@ -443,3 +443,6 @@ func TestReplayAdmissionLimitsEmptyJobsAndPreviews(t *testing.T) {
 		})
 	}
 }
+
+// idleLiveIngest reports a known, idle live ingest, so replay has the whole ceiling.
+func idleLiveIngest(string) (float64, bool) { return 0, true }

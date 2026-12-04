@@ -64,6 +64,9 @@ func TestCatalogBootCleanupAfterStartupFailure(t *testing.T) {
 	}
 }
 
+// catalogBootReplay switches failed-event replay on for a boot without the legacy lock bucket.
+var catalogBootReplay bool
+
 func catalogBoot(t *testing.T, failStage string, legacyLock bool, afterStart func(*testing.T, *permtest.Broker)) {
 	t.Helper()
 	injected := errors.New("injected catalog startup failure: " + failStage)
@@ -146,7 +149,7 @@ func catalogBoot(t *testing.T, failStage string, legacyLock bool, afterStart fun
 	}
 	reg := prometheus.NewRegistry()
 	Microservice.UseMetricsRegistry(reg)
-	Microservice.InstanceConfiguration.Infrastructure.Messaging.FailedEventReplay = legacyLock
+	Microservice.InstanceConfiguration.Infrastructure.Messaging.FailedEventReplay = legacyLock || catalogBootReplay
 	nats := &Microservice.InstanceConfiguration.Infrastructure.Nats
 	*nats = broker.NatsConfiguration("device-management")
 	nats.MqttFailClosed = true

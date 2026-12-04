@@ -106,6 +106,10 @@ var (
 	Microservice       *core.Microservice
 	Configuration      *config.Lwm2mConfiguration
 	NatsManager        *messaging.NatsManager
+	// IngestUsage counts the readings the limiter admits, for failed-event replay's share of the
+	// tenant's ceiling; it is reported on an interval and never consulted before admitting.
+	IngestUsage     = messaging.NewIngestUsageRecorder()
+	stopIngestUsage context.CancelFunc
 
 	// Credentials is the resolved PSK identity->key map, built once at Init (a missing/mis-
 	// projected Secret must crash startup, not degrade a term build).
@@ -599,9 +603,7 @@ func buildPresenceLayer(leaderCtx context.Context, bindings map[string]config.Ps
 	// label-free. Wired into both the /rd handlers and the Notify manager so one limiter meters the
 	// whole device-facing surface.
 	limiter := buildIngestLimiter(client, infra, Configuration.IngestRateLimit, limiterUnresolved)
-	if infra.Messaging.FailedEventReplay {
-		limiter.SetSharedReadingAdmission(NatsManager.AdmitIngestReadings)
-	}
+	limiter.SetAdmittedReadings(IngestUsage.Add)
 	obsManager := observe.NewManager(ingester, limiter, obsMetrics, observe.Options{})
 
 	// The downlink command conn table (ADR-075 L4a): the /rd handler records each device's live
@@ -919,6 +921,8 @@ func commandDeliveryEndpoint(infra mscfg.InfrastructureConfiguration) (string, e
 // unconditionally. Readiness is opened regardless — a standby is "ready" to take over and a
 // device-less deployment is healthy — and is not gated on any device connecting.
 func afterMicroserviceStarted(ctx context.Context) error {
+	stopIngestUsage = messaging.StartIngestUsageReporter(Microservice.FunctionalArea, IngestUsage,
+		func() *messaging.NatsManager { return NatsManager })
 	if err := Svc.Start(ctx); err != nil {
 		return err
 	}
@@ -1406,6 +1410,9 @@ func sleepCtx(ctx context.Context, d time.Duration) bool {
 // though draining were each service's job, when twelve of the fourteen never did it and were
 // drained correctly regardless.
 func beforeMicroserviceStopped(ctx context.Context) error {
+	if stopIngestUsage != nil {
+		stopIngestUsage()
+	}
 	// When leadership is running, cancelling it makes the loop self-evict (stop the transport +
 	// registry timers, release the lease) and exit; wait for that to unwind. With no credentials
 	// there is no leadership loop, so stop the inert transport directly.

@@ -733,3 +733,18 @@ func TestStoppingTheSourceStopsItsStreamsView(t *testing.T) {
 	lc.view(StreamStore).start()
 	require.Equal(t, unknownLag, lc.view(StreamStore).view(clk.t).Lag, "restarted, it is unknown until it reads")
 }
+
+// Failed-event replay is TOLD what the fresh route admitted and never consulted: the hook sees
+// admitted live readings only, and a refusal is the reading ceiling's alone.
+func TestTheReadingStageCountsAdmittedLiveReadingsForReplay(t *testing.T) {
+	admitted := 0
+	lc := NewLagCreditIngest(LagCreditIngestConfig{
+		Ceiling: core.StaticCeiling(1000, 1000), Reading: core.StaticCeiling(100, 100),
+		Factor: func(string) float64 { return 1 }, Clock: func() time.Time { return viewEpoch },
+		Hooks: LagCreditHooks{AdmittedReadings: func(_ string, n int) { admitted += n }},
+	})
+	require.True(t, lc.readingsLive("ext", "acme", 60))
+	require.True(t, lc.readingsLive("ext", "acme", 40))
+	require.False(t, lc.readingsLive("ext", "acme", 10), "the reading ceiling still decides")
+	require.Equal(t, 100, admitted, "only the readings admitted are counted")
+}

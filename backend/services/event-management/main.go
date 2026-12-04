@@ -5,7 +5,6 @@ package main
 
 import (
 	"context"
-	"errors"
 	"math"
 	"os"
 	"path/filepath"
@@ -37,6 +36,8 @@ var (
 	stopFailedReplay context.CancelFunc
 	replayBroker     *messaging.NatsManager
 	failedReplayDone chan struct{}
+	// failedReplayUsage is live ingest as the ingest areas report it, which replay leaves room for.
+	failedReplayUsage = messaging.NewIngestUsageTracker(messaging.IngestUsageWindow)
 
 	stopStreamSharding context.CancelFunc
 	Microservice       *core.Microservice
@@ -147,6 +148,9 @@ func buildMetrics() {
 	PersistMetrics = processor.NewPersistMetrics(Microservice)
 	BackfillMetrics = backfill.NewMetrics(Microservice)
 	FailedEventMetrics = processor.NewFailedEventMetrics(Microservice)
+	replayUnavailable = Microservice.NewGaugeVec("failed_event_replay_unavailable",
+		"1 while failed-event replay is switched on but cannot run on this pod, by reason. The service keeps serving.",
+		[]string{"reason"})
 }
 
 // newEventPersistenceProcessor assembles the persistence processor from this service's
@@ -172,16 +176,6 @@ func newFailedEventsIndexer(reader messaging.MessageReader) *processor.FailedEve
 	return ix
 }
 
-// Kubernetes starts a Recreate Deployment's new replicas only after the
-// previous pods have terminated. The chart supplies this attestation as part
-// of that rollout strategy. A flag change alone cannot establish coverage.
-func requireReplayWriterDrain(ctx context.Context) error {
-	if os.Getenv("DC_REPLAY_WRITER_ROLLOUT") != "Recreate" {
-		return errors.New("failed-event replay requires a Recreate rollout to drain previous event writers")
-	}
-	return ctx.Err()
-}
-
 // Create messaging components used by this microservice.
 func createNatsComponents(nmgr *messaging.NatsManager) error {
 	stop, err := shardgroups.Enable(nmgr)
@@ -189,26 +183,6 @@ func createNatsComponents(nmgr *messaging.NatsManager) error {
 		return err
 	}
 	stopStreamSharding = stop
-	var lifecycleLock *messaging.DistributedLock
-	if failedReplay != nil {
-		if err := nmgr.ServeIngestReadingAdmission(context.Background(), failedReplay.AdmitLiveReadings); err != nil {
-			return err
-		}
-		lifecycleLock, err = nmgr.NewReplayDeviceFence()
-		if err != nil && !errors.Is(err, messaging.ErrReplayDeviceFenceTTL) {
-			return err
-		}
-		failedReplay.Unavailable = err
-		if err != nil {
-			log.Warn().Err(err).Msg("Failed-event replay unavailable")
-		}
-	}
-	if lifecycleLock != nil {
-		failedReplay.WritersDrained = requireReplayWriterDrain
-		if err := failedReplay.WritersDrained(context.Background()); err != nil {
-			return err
-		}
-	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
@@ -216,41 +190,40 @@ func createNatsComponents(nmgr *messaging.NatsManager) error {
 	if err != nil {
 		return err
 	}
-	if lifecycleLock != nil {
-		key := os.Getenv(mscfg.EnvReplayCapabilityKey)
-		if key == "" {
-			return errors.New("failed-event replay is missing its capability key")
+	if failedReplay != nil && failedReplay.Unavailable == nil {
+		// A reconnect starts replay over afresh; the connection the old one used is gone.
+		if replayBroker != nil {
+			replayBroker.Close()
+			replayBroker = nil
 		}
-		broker, err := nmgr.OpenReplayConnection(mscfg.NatsReplayRequester)
+		resetReplayUnavailable()
+		started := false
+		_, err := nmgr.SubscribeIngestUsage(func(report messaging.IngestUsageReport) {
+			failedReplayUsage.Observe(report, time.Now())
+		})
 		if err != nil {
-			return err
-		}
-		failedReplay.Read = broker.ReadFailedArchive
-		failedReplay.Resolve = processor.ReplayResolver(broker, Microservice.InstanceId, key)
-		failedReplay.SourceHeads = broker.ReplaySourceHeads
-		failedReplay.DeviceLock = lifecycleLock.WithLock
-		if !hasFloor {
-			floor, err = processor.ReplayDeviceIDWatermark(ctx, broker, Microservice.InstanceId)
-			if err == nil {
-				err = Api.RecordReplayIdentityWatermark(ctx, floor)
-			}
-			if err == nil {
-				floor, hasFloor, err = Api.ReplayIdentityWatermark(ctx)
-			}
-			if err != nil || !hasFloor {
-				broker.Close()
-				if err != nil {
-					return err
-				}
-				return errors.New("failed-event replay identity watermark is unavailable")
+			disableReplay(failedReplay, replayStartFailed(replayReasonLiveUsage, err))
+		} else {
+			// Its own deadline: however long a failing start takes, the reread below keeps its own.
+			replayCtx, cancelReplay := context.WithTimeout(context.Background(), 30*time.Second)
+			f, recorded, err := startFailedReplay(replayCtx, nmgr, failedReplay, hasFloor)
+			cancelReplay()
+			if err != nil {
+				disableReplay(failedReplay, err)
+			} else {
+				floor, hasFloor, started = f, recorded, true
 			}
 		}
-		failedReplay.IncarnationFloor = floor
-		if err := failedReplay.RecordSourceCoverage(ctx); err != nil {
-			broker.Close()
-			return err
+		if !started && !hasFloor {
+			// Another pod may have recorded the watermark while this one was failing to start;
+			// every writer must key events the same way, replay or not.
+			reread, cancelReread := context.WithTimeout(context.Background(), 10*time.Second)
+			floor, hasFloor, err = Api.ReplayIdentityWatermark(reread)
+			cancelReread()
+			if err != nil {
+				return err
+			}
 		}
-		replayBroker = broker
 	}
 	if !hasFloor {
 		floor = math.MaxUint64
@@ -605,37 +578,14 @@ func afterMicroserviceInitialized(ctx context.Context) error {
 			if err := wireRollupTail(ctx); err != nil {
 				return err
 			}
-			if infra.Messaging.FailedEventReplay {
-				seam, err := peers.UserManagement(auth.TenantRead)
-				if err != nil {
-					return err
-				}
-				directory := governance.NewTenantLifecycleResolver(seam.Client, seam.URL)
-				raw, err := os.ReadFile(filepath.Join(core.MicroserviceConfigDir, "event-sources"))
-				if err != nil {
-					return err
-				}
-				var sources esconfig.EventSourcesConfiguration
-				if err := core.LoadConfiguration(raw, &sources); err != nil {
-					return err
-				}
-				limits := governance.NewServiceLimitResolver(seam.Client, seam.URL, governance.Limits{
-					RatePerSecond: sources.IngestRateLimit.ReadingsPerSecond, Burst: sources.IngestRateLimit.Burst,
-				}, governance.Ingest)
-				priority := governance.NewShedPriorityResolver(seam.Client, seam.URL)
-				floor := func() int { return sources.Contention.ManualFloor }
-				shed := governance.ShedCeiling(limits.Ceiling, floor, priority.Resolve)
-				ceiling := governance.ReadingCeiling(func(tenant string) core.TenantCeiling {
-					if floor() > 0 {
-						if _, known := priority.Resolve(tenant); !known {
-							return core.TenantCeiling{Source: core.CeilingPending}
-						}
-					}
-					return shed(tenant)
-				})
-				failedReplay = &processor.FailedReplay{
-					API: Api, Instance: Microservice.InstanceId, Inactive: directory.GoneOrUnverified,
-					Ceiling: ceiling,
+			replayOn, switchErr := mscfg.FailedEventReplaySwitch(infra.Messaging.FailedEventReplay)
+			if switchErr != nil {
+				disableReplay(nil, replayStartFailed(replayReasonConfigMismatch, switchErr))
+			}
+			if replayOn {
+				failedReplay = &processor.FailedReplay{API: Api, Instance: Microservice.InstanceId}
+				if err := wireFailedReplay(peers, failedReplay); err != nil {
+					disableReplay(failedReplay, replayStartFailed(replayReasonSetupFailed, err))
 				}
 			}
 			return wireUsage(ctx)
@@ -669,6 +619,47 @@ func afterMicroserviceInitialized(ctx context.Context) error {
 	}
 	// Published for the rest of the service, which names these managers directly.
 	NatsManager, GraphQLManager = Svc.Nats, Svc.GraphQL
+	return nil
+}
+
+// wireFailedReplay resolves what replay judges a tenant by: whether it is still active, and the
+// reading ceiling it shares with live ingest, the same ceiling event-sources meters against. Live
+// ingest is not consulted here or anywhere on its path; replay reads what live used from the
+// ingest areas' reports and spends only what is left.
+func wireFailedReplay(peers *svcclient.Peers, replay *processor.FailedReplay) error {
+	seam, err := peers.UserManagement(auth.TenantRead)
+	if err != nil {
+		return err
+	}
+	directory := governance.NewTenantLifecycleResolver(seam.Client, seam.URL)
+	raw, err := os.ReadFile(filepath.Join(core.MicroserviceConfigDir, "event-sources"))
+	if err != nil {
+		return err
+	}
+	var sources esconfig.EventSourcesConfiguration
+	if err := core.LoadConfiguration(raw, &sources); err != nil {
+		return err
+	}
+	limits := governance.NewServiceLimitResolver(seam.Client, seam.URL, governance.Limits{
+		RatePerSecond: sources.IngestRateLimit.ReadingsPerSecond, Burst: sources.IngestRateLimit.Burst,
+	}, governance.Ingest)
+	priority := governance.NewShedPriorityResolver(seam.Client, seam.URL)
+	floor := func() int { return sources.Contention.ManualFloor }
+	shed := governance.ShedCeiling(limits.Ceiling, floor, priority.Resolve)
+	replay.Inactive = directory.GoneOrUnverified
+	// A ceiling that has not resolved makes REPLAY wait. It never touches live admission, which
+	// the ingest areas decide alone and fail open to the platform default.
+	replay.Ceiling = governance.ReadingCeiling(func(tenant string) core.TenantCeiling {
+		if floor() > 0 {
+			if _, known := priority.Resolve(tenant); !known {
+				return core.TenantCeiling{Source: core.CeilingPending}
+			}
+		}
+		return shed(tenant)
+	})
+	replay.LiveUsage = func(tenant string) (float64, bool) {
+		return failedReplayUsage.Rate(tenant, time.Now())
+	}
 	return nil
 }
 

@@ -65,7 +65,11 @@ var (
 	Configuration      *config.SparkplugConfiguration
 	Manager            *host.Manager
 	NatsManager        *messaging.NatsManager
-	Lease              *messaging.DistributedLease
+	// IngestUsage counts the readings the limiter admits, for failed-event replay's share of the
+	// tenant's ceiling; it is reported on an interval and never consulted before admitting.
+	IngestUsage     = messaging.NewIngestUsageRecorder()
+	stopIngestUsage context.CancelFunc
+	Lease           *messaging.DistributedLease
 
 	// PublishWriters are the AsyncWriters the sources publish through, one per source and each
 	// built ONCE for the life of the process (not per leadership term: a writer holds a reply
@@ -211,9 +215,7 @@ func afterMicroserviceInitialized(ctx context.Context) error {
 			adapter.IngestLimiterMetrics{SamplesShed: Microservice.NewCounter("ingest_samples_shed_total",
 				"Sparkplug readings dropped at the tenant's ingest ceiling (counted in readings).")},
 			governance.NewUnresolvedAdmissions(Microservice, governance.Ingest))
-		if Microservice.InstanceConfiguration.Infrastructure.Messaging.FailedEventReplay {
-			limiter.SetSharedReadingAdmission(NatsManager.AdmitIngestReadings)
-		}
+		limiter.SetAdmittedReadings(IngestUsage.Add)
 	}
 
 	clients, err := resolveSources(Configuration, Microservice.InstanceId, ingester, limiter, reconciler, metrics,
@@ -734,6 +736,8 @@ func resolveBroker(src config.SparkplugSource, instanceId string, index int) (ho
 // gated on any broker being reachable — a customer broker being down degrades that one
 // source, never the pod.
 func afterMicroserviceStarted(ctx context.Context) error {
+	stopIngestUsage = messaging.StartIngestUsageReporter(Microservice.FunctionalArea, IngestUsage,
+		func() *messaging.NatsManager { return NatsManager })
 	// The probe server, then the durable writer — both BEFORE the sources connect, so the
 	// JetStream publish path is live before the first broker message can arrive.
 	if err := Svc.Start(ctx); err != nil {
@@ -933,6 +937,9 @@ func sleepCtx(ctx context.Context, d time.Duration) bool {
 // Readiness is NOT drained here: core drains the gate and waits out the window before teardown
 // reaches this hook, so a call here could only be the second one.
 func beforeMicroserviceStopped(ctx context.Context) error {
+	if stopIngestUsage != nil {
+		stopIngestUsage()
+	}
 	// Stop the sources first (announce OFFLINE, disconnect) so no further message can
 	// be emitted, THEN stop the writer. When leadership is running, cancelling it makes
 	// the loop self-evict (Manager.Stop + lease Release) and exit; we wait for that to

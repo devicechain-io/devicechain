@@ -1,0 +1,51 @@
+{{/*
+Copyright The DeviceChain Authors
+SPDX-License-Identifier: Apache-2.0
+*/}}
+
+{{- /*
+Checks the failed-event replay switch against what the cluster holds, before any rollout. This
+template emits no resources, and against an offline render (no cluster to read) it checks nothing:
+the pods then compare the chart's DC_FAILED_EVENT_REPLAY with their mounted document themselves,
+and keep replay off, not the service, when the two disagree.
+
+1. Under instance.existingSecret the chart cannot read the switch from its values, so it is
+   restated as failedEventReplayEnabled. A Secret whose instance or instance-runtime entry says
+   otherwise is refused here: event-management and device-management mount different entries,
+   and a switch that differs between them, or from the chart, is a split nothing should start on.
+2. Replay cannot be switched on in the same upgrade that brings the instance to the first release
+   that has it: pods of the older release still run during that roll and cannot honour it.
+*/ -}}
+{{- $ns := include "devicechain.instanceNamespace" . -}}
+{{- $on := eq (include "devicechain.failedEventReplayOn" .) "true" -}}
+{{- if .Values.instance.existingSecret -}}
+  {{- $name := include "devicechain.instanceConfigSecret" . -}}
+  {{- $secret := lookup "v1" "Secret" $ns $name -}}
+  {{- range $entry := list "instance" "instance-runtime" -}}
+    {{- if hasKey ($secret.data | default dict) $entry -}}
+      {{- $doc := get $secret.data $entry | b64dec | fromJson -}}
+      {{- if and (kindIs "map" $doc) (not (hasKey $doc "Error")) -}}
+        {{- $location := printf "Secret %s/%s entry %s" $ns $name $entry -}}
+        {{- $docOn := eq (include "devicechain.replaySwitchOf" (dict "doc" $doc "location" $location)) "true" -}}
+        {{- if ne $docOn $on -}}
+          {{- fail (printf "%s switches failed-event replay %s, but failedEventReplayEnabled says %s. Set infrastructure.messaging.failedEventReplay to the same value in both the instance and instance-runtime entries, and set failedEventReplayEnabled to match it." $location (ternary "on" "off" $docOn) (ternary "on" "off" $on)) -}}
+        {{- end -}}
+      {{- end -}}
+    {{- end -}}
+  {{- end -}}
+{{- end -}}
+{{- if $on -}}
+  {{- $current := lookup "apps/v1" "Deployment" $ns "event-management" -}}
+  {{- $image := "" -}}
+  {{- range $c := (((($current | default dict).spec | default dict).template | default dict).spec | default dict).containers | default list -}}
+    {{- if eq $c.name "event-management" -}}
+      {{- $image = $c.image -}}
+    {{- end -}}
+  {{- end -}}
+  {{- $tag := trimPrefix ":" (regexFind ":[^/:]+$" (regexReplaceAll "@.*$" $image "")) -}}
+  {{- if regexMatch "^v?[0-9]+\\.[0-9]+\\.[0-9]+(-[0-9A-Za-z.-]+)?$" $tag -}}
+    {{- if semverCompare "<1.12.0-0" $tag -}}
+      {{- fail (printf "failed-event replay cannot be switched on in the upgrade that moves this instance from %s: pods of that release keep running until the rollout finishes, and they cannot honour replay. Upgrade with failedEventReplay off, let every pod roll, then switch it on in a separate upgrade." $tag) -}}
+    {{- end -}}
+  {{- end -}}
+{{- end -}}

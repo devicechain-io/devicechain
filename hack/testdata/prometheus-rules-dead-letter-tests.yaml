@@ -275,3 +275,55 @@ tests:
       - eval_time: 30m
         alertname: DeadLetterWriteLost
         exp_alerts: []
+      - eval_time: 30m
+        alertname: FailedEventReplayUnavailable
+        exp_alerts: []
+
+  # ------------------------------------------------------------------
+  # Failed-event replay switched on but unable to run on one pod. The gauge is
+  # registered at startup and every reason is set to 0 first, so a healthy pod
+  # exports zeros: those must stay quiet, a reason held at 1 for the `for` window
+  # fires (on the pod and reason that hold it), and a reason that clears inside the
+  # window never pages. Another instance's namespace never reaches this one.
+  # ------------------------------------------------------------------
+  - name: replay unable to run fires FailedEventReplayUnavailable after its for window
+    interval: 1m
+    input_series:
+      - series: 'devicechain_eventmanagement_failed_event_replay_unavailable{namespace="dci-devicechain", pod="dc-event-management-5c6f-abcde", reason="capability_key_missing", job="devicechain/event-management"}'
+        values: '1x30'
+      - series: 'devicechain_eventmanagement_failed_event_replay_unavailable{namespace="dci-devicechain", pod="dc-event-management-5c6f-abcde", reason="config_mismatch", job="devicechain/event-management"}'
+        values: '0x30'
+      - series: 'devicechain_devicemanagement_failed_event_replay_unavailable{namespace="dci-devicechain", pod="dc-device-management-7d8e-fghij", reason="config_mismatch", job="devicechain/device-management"}'
+        values: '1x30'
+      - series: 'devicechain_devicemanagement_failed_event_replay_unavailable{namespace="dci-devicechain", pod="dc-device-management-7d8e-fghij", reason="resolver_unavailable", job="devicechain/device-management"}'
+        values: '1 1 1 1 1 0x26'
+      - series: 'devicechain_devicemanagement_failed_event_replay_unavailable{namespace="dci-other", pod="dc-device-management-1a2b-zzzzz", reason="broker_login_unavailable", job="other/device-management"}'
+        values: '1x30'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: FailedEventReplayUnavailable
+        exp_alerts: []
+      - eval_time: 20m
+        alertname: FailedEventReplayUnavailable
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              devicechain_instance: devicechain
+              pod: dc-event-management-5c6f-abcde
+              reason: capability_key_missing
+            exp_annotations:
+              runbook_url: "https://docs.devicechain.io/deployment/alert-runbook#failedeventreplayunavailable"
+              summary: "failed-event replay is switched on but cannot run"
+              description: "On dc-event-management-5c6f-abcde, failed-event replay is switched on but stays off (capability_key_missing). Events are still stored and every other API keeps serving; only replaying failed events is unavailable, and the pod's error log names the cause. config_mismatch: the mounted instance document and the chart's failedEventReplayEnabled disagree, so set them to the same value. capability_key_missing or broker_login_unavailable: the replay broker logins or the capability key are missing or refused, so check the replay login Secrets and, on an external broker, its replay grants. writer_drain_unproven: replay was switched on for the first time without a Recreate rollout of event-management, so upgrade once with functionalAreas.event-management.strategy set to Recreate. identity_watermark_unavailable or resolver_unavailable: device-management's replay resolver is not answering; look at device-management. The remaining reasons point at the broker."
+          - exp_labels:
+              severity: warning
+              devicechain_instance: devicechain
+              pod: dc-device-management-7d8e-fghij
+              reason: config_mismatch
+            exp_annotations:
+              runbook_url: "https://docs.devicechain.io/deployment/alert-runbook#failedeventreplayunavailable"
+              summary: "failed-event replay is switched on but cannot run"
+              description: "On dc-device-management-7d8e-fghij, failed-event replay is switched on but stays off (config_mismatch). Events are still stored and every other API keeps serving; only replaying failed events is unavailable, and the pod's error log names the cause. config_mismatch: the mounted instance document and the chart's failedEventReplayEnabled disagree, so set them to the same value. capability_key_missing or broker_login_unavailable: the replay broker logins or the capability key are missing or refused, so check the replay login Secrets and, on an external broker, its replay grants. writer_drain_unproven: replay was switched on for the first time without a Recreate rollout of event-management, so upgrade once with functionalAreas.event-management.strategy set to Recreate. identity_watermark_unavailable or resolver_unavailable: device-management's replay resolver is not answering; look at device-management. The remaining reasons point at the broker."
+      - eval_time: 20m
+        alertname: DeadLetterWriteLost
+        exp_alerts: []

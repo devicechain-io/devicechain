@@ -26,6 +26,10 @@ ADR-022 review hardening:
 {{- $rootKeyAreas := splitList "," (include "devicechain.areasUsingRootKey" .) }}
 {{- $dbLoginAreas := splitList "," (include "devicechain.areaDatabaseLoginAreas" .) }}
 {{- $singleServingAreas := include "devicechain.singleServingAreas" . | fromJson }}
+{{- /* Failed-event replay, as the chart sees it, and whether this is the rollout that first
+switches it on for event-management (devicechain.failedEventReplayFirstRollout). Read once. */}}
+{{- $replayEnabled := eq (include "devicechain.failedEventReplayOn" .) "true" }}
+{{- $replayFirstRollout := eq (include "devicechain.failedEventReplayFirstRollout" .) "true" }}
 {{- range $area := $enabledAreas }}
 {{- $mountRootKey := has $area $rootKeyAreas }}
 {{- /* The area-bound mint credentials this Deployment mounts: user-management mounts every
@@ -54,6 +58,12 @@ metadata:
   namespace: {{ include "devicechain.instanceNamespace" $root }}
   labels:
     {{- include "devicechain.areaLabels" (dict "root" $root "area" $area) | nindent 4 }}
+  {{- if and $replayEnabled (eq $area "event-management") }}
+  {{- /* Read back by the NEXT release (devicechain.failedEventReplayFirstRollout): with it
+  present, replay is already on and event-management rolls normally. */}}
+  annotations:
+    devicechain.io/failed-event-replay: "on"
+  {{- end }}
 spec:
   replicas: {{ get $areaCfg "replicas" | default $root.Values.replicas }}
   {{/*
@@ -143,14 +153,19 @@ spec:
   external-broker MQTT source, is fenced by a per-source lease (one pod reads each such
   source, the others stand by) and needs no rollout strategy.
   */}}
-  {{- $replayEnabled := ($root.Values.instance.config.infrastructure.messaging | default dict).failedEventReplay }}
-  {{- if $root.Values.instance.existingSecret }}
-  {{- $replayEnabled = $root.Values.failedEventReplayEnabled }}
-  {{- end }}
   {{- $replayArea := and $replayEnabled (has $area (list "event-management" "device-management")) }}
   {{- $strategy := get $areaCfg "strategy" | default "RollingUpdate" }}
-  {{- if $replayArea }}
-  {{- /* Drain the previous writer and lifecycle replicas before the first coverage cutoff. */}}
+  {{- /*
+  Failed-event replay forces Recreate on ONE rollout of ONE area: event-management, on the rollout
+  that first switches replay on. Event writers that started before that keep deriving event keys
+  without the device incarnation, so they must be gone before the first writer that includes it
+  starts -- and only Recreate shows that. Once the identity watermark is recorded every writer
+  reads it at startup, so later rollouts (restarts, releases, replay off and on) roll normally.
+  device-management never needs it: every v1.12 pod fences device lifecycle changes whatever the
+  switch says, and dcctl refuses to switch replay on while pods older than v1.12 still run.
+  */}}
+  {{- $replayRecreate := and $replayEnabled (eq $area "event-management") }}
+  {{- if and $replayRecreate $replayFirstRollout }}
   {{- $strategy = "Recreate" }}
   {{- end }}
   {{- $replicas := int (get $areaCfg "replicas" | default $root.Values.replicas) }}
@@ -186,7 +201,7 @@ spec:
   {{- if and (hasKey $singleServingAreas $area) (eq $strategy "RollingUpdate") (not (has (toString $maxSurge) (list "0" "0%"))) }}
   {{- fail (printf "functionalAreas.%s: strategy RollingUpdate with rollingUpdate.maxSurge %v starts the new pod before the old one stops, so every rollout briefly runs two serving pods of an area that can only run ONE. Use strategy Recreate (what this area ships with), or set rollingUpdate.maxSurge to 0 and rollingUpdate.maxUnavailable to 1 (chart-wide settings) so the old pod stops first. %s" $area $maxSurge (get $singleServingAreas $area)) }}
   {{- end }}
-  {{- if and (eq $strategy "Recreate") (gt $replicas 1) (not $replayArea) }}
+  {{- if and (eq $strategy "Recreate") (gt $replicas 1) (not $replayRecreate) }}
   {{- fail (printf "functionalAreas.%s: strategy Recreate stops every pod before starting any, so replicas above 1 buys nothing during a rollout and leaves the area down for the whole gap — and outside a rollout it is simply N permanent pods. Use replicas:1 with Recreate, or RollingUpdate if this area supports warm standbys (got replicas:%v)." $area $replicas) }}
   {{- end }}
   {{- if and (eq $strategy "Recreate") (eq $area "event-sources") }}
@@ -419,6 +434,13 @@ spec:
                   optional: true
             {{- end }}
             {{- end }}
+            {{- /* The chart's own statement of the replay switch, from ONE value, identical in both areas
+            that act on it. A pod whose mounted document says otherwise keeps replay off and keeps
+            serving (core/config FailedEventReplaySwitch). */}}
+            {{- if has $area (list "event-management" "device-management") }}
+            - name: DC_FAILED_EVENT_REPLAY
+              value: {{ ternary "true" "false" $replayEnabled | quote }}
+            {{- end }}
             {{- if $replayArea }}
             {{- if eq $area "event-management" }}
             - name: DC_REPLAY_WRITER_ROLLOUT
@@ -426,6 +448,8 @@ spec:
             - name: DC_REPLAY_PREVIEW_REPLICAS
               value: {{ $replicas | quote }}
             {{- end }}
+            {{- /* OPTIONAL: a missing replay credential turns replay off with a reason, and must never
+            hold the pod at container creation, which would take the whole area down. */}}
             {{- $replayRole := ternary "event-replay" "event-replay-resolver" (eq $area "event-management") }}
             {{- range $env, $key := dict "DC_NATS_REPLAY_USER" "user" "DC_NATS_REPLAY_PASSWORD" "password" }}
             - name: {{ $env }}
@@ -433,12 +457,14 @@ spec:
                 secretKeyRef:
                   name: {{ include "devicechain.natsLoginSecret" (dict "root" $root "area" $replayRole) | quote }}
                   key: {{ $key }}
+                  optional: true
             {{- end }}
             - name: DC_REPLAY_CAPABILITY_KEY
               valueFrom:
                 secretKeyRef:
                   name: {{ include "devicechain.natsLoginSecret" (dict "root" $root "area" "event-replay") | quote }}
                   key: capability-key
+                  optional: true
             {{- end }}
             {{- /* This area's OWN relational-store login, from the Secret named for this area alone
             (devicechain.areaDatabaseSecret), for the areas whose serving pods sign in as a login of

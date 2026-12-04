@@ -7,6 +7,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"errors"
+	"math"
 	"os"
 	"strconv"
 	"sync/atomic"
@@ -32,12 +33,15 @@ type ReplaySelection struct {
 }
 
 type FailedReplay struct {
-	API              *model.Api
-	Instance         string
-	Read             func(context.Context, uint64) (messaging.StoredMessage, error)
-	Resolve          func(context.Context, resolvedevent.ReplayResolveRequest) (resolvedevent.ReplayResolveResponse, error)
-	Inactive         func(string) bool
-	Ceiling          core.TenantCeilingResolver
+	API      *model.Api
+	Instance string
+	Read     func(context.Context, uint64) (messaging.StoredMessage, error)
+	Resolve  func(context.Context, resolvedevent.ReplayResolveRequest) (resolvedevent.ReplayResolveResponse, error)
+	Inactive func(string) bool
+	Ceiling  core.TenantCeilingResolver
+	// LiveUsage is the tenant's observed live ingest rate in readings per second, from the ingest
+	// areas' periodic reports; known is false when no report has arrived within the window.
+	LiveUsage        func(tenant string) (rate float64, known bool)
 	SourceHeads      func(context.Context) ([]messaging.ReplaySourceHead, error)
 	WritersDrained   func(context.Context) error
 	IncarnationFloor uint64
@@ -535,26 +539,23 @@ func (r *FailedReplay) commitItem(ctx context.Context, tenant string, item model
 	})
 }
 
-// AdmitLiveReadings charges the same durable per-tenant budget the replay transaction uses.
-func (r *FailedReplay) AdmitLiveReadings(ctx context.Context, tenant string, readings int) (bool, error) {
-	if r.Inactive != nil && r.Inactive(tenant) {
-		return false, nil
+// replayReadingAllowance is what the tenant's reading ceiling leaves replay once observed live
+// ingest is subtracted: the sustained rate and a burst scaled by the same share. wait is true when
+// replay must not spend now — live usage is unknown, it leaves no headroom, or the share's burst
+// cannot hold this event. Replay waits; live ingest is never asked to.
+func replayReadingAllowance(ceiling core.TenantCeiling, live float64, known bool, charge int) (rate float64, burst int, wait bool) {
+	if !known || ceiling.RatePerSecond <= 0 || ceiling.Burst <= 0 {
+		return 0, 0, true
 	}
-	ceiling := r.Ceiling(tenant)
-	if ceiling.Source != core.CeilingResolved && ceiling.Source != core.CeilingStatic {
-		return false, nil
+	headroom := ceiling.RatePerSecond - live
+	if headroom <= 0 {
+		return 0, 0, true
 	}
-	ctx = core.WithTenant(ctx, tenant)
-	var allowed bool
-	err := r.API.PersistInTx(ctx, func(tx *gorm.DB) error {
-		if err := rdb.ReadFenceIfEnforced(ctx, tx, tenant); err != nil {
-			return err
-		}
-		var err error
-		allowed, err = model.DebitIngestReadings(ctx, tx, ceiling.RatePerSecond, ceiling.Burst, readings)
-		return err
-	})
-	return allowed && err == nil, err
+	burst = int(math.Floor(float64(ceiling.Burst) * headroom / ceiling.RatePerSecond))
+	if burst < charge {
+		return 0, 0, true
+	}
+	return headroom, burst, false
 }
 
 func (r *FailedReplay) commitFencedItem(ctx context.Context, tenant string, item model.ReplayItem, event *resolvedevent.ResolvedEvent, record *model.FailedEventRecord) error {
@@ -581,7 +582,15 @@ func (r *FailedReplay) commitFencedItem(ctx context.Context, tenant string, item
 			if ceiling.RatePerSecond > 0 && charge > ceiling.Burst {
 				return errReplayOversize
 			}
-			allowed, err := model.DebitIngestReadings(ctx, tx, ceiling.RatePerSecond, ceiling.Burst, charge)
+			if r.LiveUsage == nil {
+				return errReplayWait
+			}
+			live, known := r.LiveUsage(tenant)
+			rate, burst, wait := replayReadingAllowance(ceiling, live, known, charge)
+			if wait {
+				return errReplayWait
+			}
+			allowed, err := model.DebitReplayReadings(ctx, tx, rate, burst, charge)
 			if err != nil {
 				return err
 			}

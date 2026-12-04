@@ -299,6 +299,12 @@ func Upgrade(ctx context.Context, provider Provider, opts UpgradeOptions) (err e
 		return err
 	}
 
+	// 🔴 FAILED-EVENT REPLAY IS NOT SWITCHED ON WHILE AN OLDER RELEASE'S PODS RUN, judged on the
+	// pods, before the declaration is written. See failedreplayenable.go.
+	if err := precheckFailedReplayEnable(ctx, typed, st); err != nil {
+		return err
+	}
+
 	// Asked before the first write: a cluster whose Alertmanager reads no Secret of ours has
 	// nothing for the alert flags to change, and finding that out after the services moved
 	// would leave an upgrade that did half of what was asked.
