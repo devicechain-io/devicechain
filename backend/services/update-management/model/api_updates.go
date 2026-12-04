@@ -972,18 +972,6 @@ func (api *Api) ApplyReport(ctx context.Context, deviceToken string, rep ota.Rep
 // is UNKNOWN. An inventory is attempt-independent truth: with nothing to reconcile it changes
 // nothing and says so.
 func (api *Api) applyInventory(ctx context.Context, deviceToken string, rep ota.Report, facts DeviceFacts) (ota.Verdict, error) {
-	// A report the broker appended before this device claimed its token was sent for the deleted
-	// device the token belonged to before: it may neither record what this device runs nor
-	// reconcile this device's assignment. Only a stream-stamped report is judged.
-	if appended, stamped := ctx.Value(observedAtKey{}).(time.Time); stamped {
-		stale, err := api.inventoryPredatesIncarnation(ctx, deviceToken, facts, appended)
-		if err != nil {
-			return "", err
-		}
-		if stale {
-			return VerdictStaleIncarnation, nil
-		}
-	}
 	// Whatever the device says it runs is recorded first, whether or not there is an attempt to reconcile:
 	// the installed version is an observation in its own right.
 	if rep.Running != nil && rep.Running.Version != "" {

@@ -149,6 +149,7 @@ func (api *Api) deleteEdgeEntity(ctx context.Context, etype entity.Type, model i
 		return false, err
 	}
 	var trackingSources ownershipQueued
+	var deletedTenant string
 	err = api.runAttributeEntityTx(ctx, string(etype), "delete", func(tx *gorm.DB) error {
 		trackingSources = ownershipQueued{}
 		// LOCK ORDER: creation holds the gateway before family/membership work.
@@ -173,6 +174,7 @@ func (api *Api) deleteEdgeEntity(ctx context.Context, etype entity.Type, model i
 		if err != nil {
 			return err
 		}
+		deletedTenant = tenant
 		// Before the delete removes the relationship edges, capture the devices that
 		// track this entity as a target — their cached tracked-relationship set turns
 		// stale once the edge is gone (ADR-044 F2), and each may have lost an owner, so
@@ -279,6 +281,9 @@ func (api *Api) deleteEdgeEntity(ctx context.Context, etype entity.Type, model i
 	if err != nil {
 		return false, err
 	}
+	if etype == entity.TypeDevice {
+		api.invalidateDeviceGeneration(deletedTenant, token)
+	}
 	// Drop the hot-path caches this delete invalidated so ingest stops resolving the
 	// removed entity and re-creating its anchors within the cache TTL (ADR-044 F2).
 	api.evictEntityDelete(ctx, etype, id, token, trackingSources)
@@ -290,8 +295,7 @@ func (api *Api) deleteEdgeEntity(ctx context.Context, etype entity.Type, model i
 		// The token is quarantined now. Read the retention window here, outside every lock, so a
 		// create refused on this replica can name when the token is available without asking the
 		// broker under its own locks.
-		tenant, _ := core.TenantFromContext(ctx)
-		api.tokenWindow.get(ctx, api.TokenQuarantine, tenant, true)
+		api.tokenWindow.get(ctx, api.TokenQuarantine, deletedTenant, true)
 	}
 	return true, nil
 }

@@ -197,34 +197,6 @@ func (r *DeviceResolver) DisabledAt() *string {
 	return nil
 }
 
-// TokenIncarnationOpenedAt is when this device's claim on its token opened, for a device that
-// reused the token of a deleted one; nil when every message for the token is this device's.
-// update-management gates a device's inventory reports by it, the rule configuration reports
-// follow inside this service. Like aliases it is not shown to a caller limited to part of the
-// tenant (null), which update-management's tenant-wide service token never is. A device that
-// holds the token without an opened claim is an error, never a null: a null would admit the
-// earlier device's queued messages.
-func (r *DeviceResolver) TokenIncarnationOpenedAt(ctx context.Context) (*string, error) {
-	scope, err := auth.AuthorizeScoped(ctx, auth.DeviceRead)
-	if err != nil {
-		return nil, err
-	}
-	if scope.IsScoped() {
-		return nil, nil
-	}
-	generation, err := r.S.GetApi(ctx).DeviceTokenGeneration(ctx, &r.M)
-	if err != nil {
-		return nil, err
-	}
-	if generation.Refused {
-		return nil, fmt.Errorf("device %q does not hold an open claim on its token", r.M.Token)
-	}
-	if generation.OpenedAt == nil {
-		return nil, nil
-	}
-	return util.FormatTime(*generation.OpenedAt), nil
-}
-
 // Gateway resolves the gateway the device is behind, or nil when it is behind none (or the
 // caller cannot see the gateway: the store applies the caller's scope to the read).
 func (r *DeviceResolver) Gateway(ctx context.Context) (*DeviceResolver, error) {

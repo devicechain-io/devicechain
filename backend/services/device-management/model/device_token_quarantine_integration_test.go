@@ -47,12 +47,10 @@ func recreateDeviceAfterTokenQuarantine(t *testing.T, api *Api, ctx context.Cont
 		return api.advanceTokenDrain(tx, &row, true)
 	}))
 	require.NotNil(t, row.DrainedAt)
-	// The prune pass's other half: this replica's copy of the retention window, which a create
-	// reads but never fetches.
-	_, ok := api.tokenWindow.get(ctx, api.TokenQuarantine, tenant, true)
-	require.True(t, ok)
 	expires := row.DrainedAt.Add(window + time.Second)
 	api.ownershipNow = func() time.Time { return expires }
+	api.tokenPruneTenant, api.tokenPruneToken = tenant, ""
+	require.NoError(t, api.PruneDeviceTokenTombstones(ctx))
 	device, err := api.CreateDevice(ctx, request)
 	require.NoError(t, err)
 	return device
@@ -178,7 +176,7 @@ func (b *pgQuarantineRetentionHold) DownstreamWindow(ctx context.Context, tenant
 	}
 }
 
-func TestTokenQuarantinePostgresRecoverySerializesWithPrune(t *testing.T) {
+func TestTokenQuarantinePostgresRecoveryCanCommitDuringPruneRetentionRead(t *testing.T) {
 	f := newPgFixture(t)
 	broker := &quarantineTestBroker{window: time.Hour}
 	f.api.TokenQuarantine, f.api.SessionKicker = broker, nil
@@ -200,25 +198,26 @@ func TestTokenQuarantinePostgresRecoverySerializesWithPrune(t *testing.T) {
 	}
 	f.api.TokenQuarantine = hold
 	f.api.tokenPruneTenant = f.tenant
-	// The delete warmed this replica's copy of the window; drop it so the prune pass reads the
-	// window from the broker, and holds there, under the token lock.
-	f.api.tokenWindow.mu.Lock()
-	f.api.tokenWindow.readAt = time.Time{}
-	f.api.tokenWindow.mu.Unlock()
+	// Even at the cached deadline the prune pass must read live retention before deleting.
+	f.api.ownershipNow = func() time.Time { return row.DeletedAt.Add(broker.window) }
 	var released sync.Once
 	unblock := func() { released.Do(func() { close(hold.release) }) }
 	defer unblock()
 	pruned, recovered := make(chan error, 1), make(chan error, 1)
 	go func() { pruned <- f.api.PruneDeviceTokenTombstones(ctx) }()
-	awaitSignal(t, hold.reached, "pruner to hold the token lock")
+	awaitSignal(t, hold.reached, "pruner to read live retention")
 	go func() {
 		_, err := other.CreateDeviceWithTokenOverride(ctx, request, row.Generation)
 		recovered <- err
 	}()
-	waitForBlockedBackend(t, f.mgr.Database)
+	select {
+	case err := <-recovered:
+		require.NoError(t, err)
+	case <-time.After(2 * time.Second):
+		t.Fatal("recovery waited for the broker")
+	}
 	unblock()
 	require.NoError(t, <-pruned)
-	require.NoError(t, <-recovered)
 	require.EqualValues(t, 1, f.count(&Device{}))
 }
 

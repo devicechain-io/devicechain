@@ -28,17 +28,6 @@ type fakeDevices struct {
 	err      error
 	// lookups counts the questions asked, so a test can pin when the platform does not ask.
 	lookups int
-	// openings is each tenant/device's token opening, for an inventory report's incarnation gate.
-	openings           map[string]*time.Time
-	incarnationLookups int
-}
-
-// TokenIncarnationOpened answers from openings (tenant/device -> opening), nil by default.
-func (f *fakeDevices) TokenIncarnationOpened(ctx context.Context, tenant, device string) (uint64, *time.Time, bool, error) {
-	f.incarnationLookups++
-	facts, found, err := f.DeviceOf(ctx, tenant, device)
-	f.lookups--
-	return facts.Incarnation, f.openings[tenant+"/"+device], found, err
 }
 
 func (f *fakeDevices) DeviceOf(_ context.Context, tenant, device string) (DeviceFacts, bool, error) {

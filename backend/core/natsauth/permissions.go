@@ -395,19 +395,6 @@ func exceptionGrant(g *grant, instance, area string) {
 		for _, d := range messaging.MqttFailClosedConsumerNames(instance) {
 			g.api("CONSUMER.INFO." + messaging.MqttMessageStore + "." + d)
 		}
-		// ...and proof that the streams downstream of the store have nothing left at or below a
-		// cut: each declared reader's durable state (its ack floor), never a message of it.
-		for _, stage := range messaging.TokenReuseDrainStages {
-			for _, suffix := range stage {
-				name := messaging.StreamName(instance, suffix)
-				g.api("STREAM.INFO." + name)
-				for _, r := range streams.ReadersOf(suffix) {
-					for _, d := range messaging.DeclaredDurables(instance, suffix, r) {
-						g.api("CONSUMER.INFO." + name + "." + d)
-					}
-				}
-			}
-		}
 		// EVICTING ONE DEVICE'S LEAST RECENTLY USED SESSION (messaging.MqttSessionEvictor), which is
 		// how the auth callout bounds the persistent sessions one device holds: read one session
 		// record by its subject, delete the consumers it names and then the record, as the gateway's

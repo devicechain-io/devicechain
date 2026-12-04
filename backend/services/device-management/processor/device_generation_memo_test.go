@@ -34,7 +34,7 @@ func TestTheIncarnationRowIsReadOncePerDeviceNotPerEvent(t *testing.T) {
 		require.NoError(t, rig.db.WithContext(rig.ctx).AutoMigrate(&model.DeviceTokenIncarnation{}))
 		if memoized {
 			var iproc InboundEventsProcessor
-			WithDeviceGenerationCheck(rig.api.DeviceTokenGeneration, 16, time.Minute)(&iproc)
+			WithDeviceGenerationCheck(rig.api, 16, time.Minute)(&iproc)
 			rig.rez.deviceGeneration = iproc.deviceGeneration
 		} else {
 			rig.rez.deviceGeneration = rig.api.EventInDeviceGeneration
@@ -47,6 +47,54 @@ func TestTheIncarnationRowIsReadOncePerDeviceNotPerEvent(t *testing.T) {
 		} else {
 			require.Equal(t, 1, incarnationReads(rig), "control: the unmemoized check reads it per event")
 		}
+	}
+}
+
+func TestResolveRefusesAWithdrawnDeviceWithAWarmGeneration(t *testing.T) {
+	for _, scenario := range []string{"eviction lost", "resolver already holds the device"} {
+		t.Run(scenario, func(t *testing.T) {
+			rig := newCountingResolveRig(t, false, nil)
+			db := rig.db.WithContext(rig.ctx)
+			require.NoError(t, db.AutoMigrate(&model.DeviceTokenIncarnation{}))
+			var iproc InboundEventsProcessor
+			WithDeviceGenerationCheck(rig.api, 16, time.Minute)(&iproc)
+			rig.rez.deviceGeneration = iproc.deviceGeneration
+			rig.resolve(tempEvent("21"))
+
+			old, err := rig.capi.DevicesByToken(rig.ctx, []string{"dev"})
+			require.NoError(t, err)
+			require.Len(t, old, 1)
+			withdraw := func() {
+				require.NoError(t, db.Unscoped().Delete(&model.Device{}, old[0].ID).Error)
+				successor := &model.Device{DeviceTypeId: old[0].DeviceTypeId}
+				successor.Token = old[0].Token
+				mustCreate(t, db, successor, "successor")
+				require.NotEqual(t, old[0].ID, successor.ID)
+				opened := time.Now().Add(time.Hour)
+				require.NoError(t, db.Create(&model.DeviceTokenIncarnation{
+					TenantId: old[0].TenantId, Token: old[0].Token, Generation: 1,
+					DeviceId: &successor.ID, OpenedAt: &opened,
+				}).Error)
+			}
+
+			if scenario == "eviction lost" {
+				withdraw()
+			}
+			rig.rez.deviceGeneration = func(ctx context.Context, device *model.Device, admitted time.Time) (bool, error) {
+				require.Equal(t, old[0].ID, device.ID, "the resolver holds the predecessor")
+				if scenario != "eviction lost" {
+					withdraw()
+					rig.capi.EvictDeviceByToken(ctx, device.Token)
+					current, err := rig.capi.DevicesByToken(ctx, []string{device.Token})
+					require.NoError(t, err)
+					require.Len(t, current, 1)
+					require.NotEqual(t, device.ID, current[0].ID, "the lookup eviction succeeded")
+				}
+				return iproc.deviceGeneration(ctx, device, admitted)
+			}
+			_, _, err = rig.rez.ResolveEvent(rig.ctx, tempEvent("22"))
+			require.ErrorIs(t, err, errStaleDeviceIncarnation)
+		})
 	}
 }
 
@@ -67,6 +115,10 @@ func memoDevice(id uint, token string) *model.Device {
 	return d
 }
 
+func alwaysCurrent(context.Context, *model.Device) (bool, error) {
+	return true, nil
+}
+
 // A settled answer still answers by the event's admission time: a generation opened at T
 // admits after T and refuses before it, from the cache as from the row.
 func TestTheMemoKeepsTheOpeningNotTheVerdict(t *testing.T) {
@@ -74,7 +126,7 @@ func TestTheMemoKeepsTheOpeningNotTheVerdict(t *testing.T) {
 	reads := &scriptedGenerations{answers: map[string]model.DeviceGeneration{
 		"tok": {Settled: true, OpenedAt: &opened},
 	}}
-	memo := newDeviceGenerationMemo(reads.read, 16, time.Minute)
+	memo := newDeviceGenerationMemo(reads.read, alwaysCurrent, 16, time.Minute)
 	device := memoDevice(7, "tok")
 	for i := 0; i < 2; i++ {
 		ok, err := memo.check(context.Background(), device, opened.Add(time.Second))
@@ -94,7 +146,7 @@ func TestTheMemoKeepsOnlySettledAnswersPerTokenAndDevice(t *testing.T) {
 		"refused": {Refused: true},
 		"open":    {Settled: true},
 	}}
-	memo := newDeviceGenerationMemo(reads.read, 16, time.Minute)
+	memo := newDeviceGenerationMemo(reads.read, alwaysCurrent, 16, time.Minute)
 	ctx, now := context.Background(), time.Now()
 
 	for i := 0; i < 2; i++ {
@@ -118,10 +170,45 @@ func TestTheMemoKeepsOnlySettledAnswersPerTokenAndDevice(t *testing.T) {
 	require.Equal(t, 2, reads.reads, "a failed read is not kept")
 }
 
+func TestTheMemoSeparatesTenantsAndTokensAndEvictsLocally(t *testing.T) {
+	admitted := time.Now()
+	older, newer := admitted.Add(-time.Second), admitted.Add(time.Second)
+	reads := 0
+	read := func(_ context.Context, device *model.Device) (model.DeviceGeneration, error) {
+		reads++
+		opened := &newer
+		if device.TenantId == "acme" && device.Token == "a" {
+			opened = &older
+		}
+		return model.DeviceGeneration{Settled: true, OpenedAt: opened}, nil
+	}
+	memo := newDeviceGenerationMemo(read, alwaysCurrent, 16, time.Minute)
+	first, otherToken, otherTenant := memoDevice(1, "a"), memoDevice(1, "b"), memoDevice(1, "a")
+	otherTenant.TenantId = "other"
+	check := func(device *model.Device, want bool) {
+		t.Helper()
+		got, err := memo.check(context.Background(), device, admitted)
+		require.NoError(t, err)
+		require.Equal(t, want, got)
+	}
+	for range 2 {
+		check(first, true)
+		check(otherToken, false)
+		check(otherTenant, false)
+	}
+	require.Equal(t, 3, reads)
+
+	memo.evict(first.TenantId, first.Token)
+	check(first, true)
+	check(otherToken, false)
+	check(otherTenant, false)
+	require.Equal(t, 4, reads, "only the evicted token is reread")
+}
+
 // The time to live bounds a kept answer.
 func TestTheMemoReadsAgainAfterItsTimeToLive(t *testing.T) {
 	reads := &scriptedGenerations{answers: map[string]model.DeviceGeneration{"tok": {Settled: true}}}
-	memo := newDeviceGenerationMemo(reads.read, 16, time.Minute)
+	memo := newDeviceGenerationMemo(reads.read, alwaysCurrent, 16, time.Minute)
 	clock := time.Now()
 	memo.now = func() time.Time { return clock }
 	_, _ = memo.check(context.Background(), memoDevice(1, "tok"), clock)
@@ -133,10 +220,8 @@ func TestTheMemoReadsAgainAfterItsTimeToLive(t *testing.T) {
 	require.Equal(t, 2, reads.reads)
 }
 
-// BenchmarkGenerationCheckWarmResolve is a warm resolve with the incarnation check unmemoized
-// (one statement per event, as #3542 shipped it) and memoized. sqlstmts/op counts the
-// database statements per event; the database is an in-memory SQLite, so the saving here is
-// a floor on what a PostgreSQL round trip costs.
+// BenchmarkGenerationCheckWarmResolve compares the full incarnation read with the memo's
+// primary-key check of the current device. The database is in-memory SQLite.
 func BenchmarkGenerationCheckWarmResolve(b *testing.B) {
 	for _, memoized := range []bool{false, true} {
 		name := "memo=off"
@@ -149,7 +234,8 @@ func BenchmarkGenerationCheckWarmResolve(b *testing.B) {
 				b.Fatal(err)
 			}
 			if memoized {
-				rig.rez.deviceGeneration = newDeviceGenerationMemo(rig.api.DeviceTokenGeneration, 0, 0).check
+				rig.rez.deviceGeneration = newDeviceGenerationMemo(rig.api.DeviceTokenGeneration,
+					rig.api.DeviceTokenIsCurrent, 0, 0).check
 			} else {
 				rig.rez.deviceGeneration = rig.api.EventInDeviceGeneration
 			}

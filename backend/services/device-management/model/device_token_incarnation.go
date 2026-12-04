@@ -28,11 +28,8 @@ func (DeviceTokenIncarnation) AuditExempt() bool { return true }
 //
 // Settled marks an answer that cannot change while that device still holds that token. Only
 // the device's own withdrawal (a delete or a token change) rewrites the row: a reuse of the
-// token always opens a NEW device row, so it can only ever name a different device ID. That is
-// what lets a caller keep a settled answer keyed by (tenant, token, device ID) for as long as
-// it trusts that the device is live, which is exactly as long as it trusts the device lookup
-// that handed it the device. An unsettled answer (the device no longer holds the generation,
-// or its generation has not been opened yet) is never kept.
+// token always opens a new device row. A caller can keep a settled answer while it
+// verifies that the device still holds the token. An unsettled answer is never kept.
 type DeviceGeneration struct {
 	Settled bool
 	// Refused: no admission belongs to this device.
@@ -52,6 +49,31 @@ func (g DeviceGeneration) Admits(admitted time.Time) bool {
 // DeviceTokenGeneration reads the device's incarnation row, uncached.
 func (api *Api) DeviceTokenGeneration(ctx context.Context, device *Device) (DeviceGeneration, error) {
 	return api.deviceTokenGeneration(ctx, device.TenantId, device.Token, device.ID)
+}
+
+// DeviceTokenIsCurrent verifies the memo's device with a primary-key lookup of its ID.
+func (api *Api) DeviceTokenIsCurrent(ctx context.Context, device *Device) (bool, error) {
+	var row Device
+	err := api.RDB.DB(ctx).Select("id").Where("tenant_id = ? AND token = ?", device.TenantId, device.Token).
+		Take(&row, device.ID).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return false, nil
+	}
+	return err == nil, err
+}
+
+type deviceGenerationInvalidator func(tenant, token string)
+
+// SetDeviceGenerationInvalidator installs the active resolver's local eviction hook.
+func (api *Api) SetDeviceGenerationInvalidator(evict func(tenant, token string)) {
+	invalidate := deviceGenerationInvalidator(evict)
+	api.deviceGenerationInvalidator.Store(&invalidate)
+}
+
+func (api *Api) invalidateDeviceGeneration(tenant, token string) {
+	if invalidate := api.deviceGenerationInvalidator.Load(); invalidate != nil {
+		(*invalidate)(tenant, token)
+	}
 }
 
 func (api *Api) EventInDeviceGeneration(ctx context.Context, device *Device, admitted time.Time) (bool, error) {

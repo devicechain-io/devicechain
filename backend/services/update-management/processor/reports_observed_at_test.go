@@ -27,11 +27,6 @@ func (oneDevice) DeviceOf(_ context.Context, tenant, device string) (model.Devic
 	return model.DeviceFacts{Incarnation: 1, Profile: "gateway"}, true, nil
 }
 
-func (d oneDevice) TokenIncarnationOpened(ctx context.Context, tenant, device string) (uint64, *time.Time, bool, error) {
-	facts, found, err := d.DeviceOf(ctx, tenant, device)
-	return facts.Incarnation, nil, found, err
-}
-
 // 🔴 A REPORT IS ORDERED BY ITS BROKER APPEND TIME, NOT BY THE CLOCK OF THE REPLICA THAT HANDLES IT.
 // The consumer is the only place the append time is known, so it has to hand it to the model: a
 // consumer that drops it makes every redelivered older report look like the newest one. This drives

@@ -439,7 +439,7 @@ func newInboundEventsProcessor() *processor.InboundEventsProcessor {
 		processor.WithStoreHold(newStoreHold("inbound-event-resolution")),
 		processor.WithPlacementCheck(resolvedPlacementCheck),
 		processor.WithSecretTransit(SecretTransit),
-		processor.WithDeviceGenerationCheck(Api.DeviceTokenGeneration,
+		processor.WithDeviceGenerationCheck(Api,
 			Configuration.InMemoryCache.PerDeviceCacheEntries,
 			time.Duration(Configuration.InMemoryCache.TtlSeconds)*time.Second),
 		processor.WithGatewayNotices(messaging.NewGatewayNoticePublisher(

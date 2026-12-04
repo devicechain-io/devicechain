@@ -82,12 +82,6 @@ func (f fixtureDevices) DeviceOf(_ context.Context, tenant, device string) (mode
 	return model.DeviceFacts{Incarnation: 1, Profile: p}, ok, nil
 }
 
-// TokenIncarnationOpened: no fixture device reused a deleted device's token.
-func (f fixtureDevices) TokenIncarnationOpened(_ context.Context, tenant, device string) (uint64, *time.Time, bool, error) {
-	_, ok := f[tenant+"/"+device]
-	return 1, nil, ok, nil
-}
-
 type fixtureProfiles struct{}
 
 func (fixtureProfiles) Missing(context.Context, string, []string) ([]string, error) { return nil, nil }
