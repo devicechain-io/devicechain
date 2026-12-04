@@ -36,13 +36,17 @@ type purgeStoreNoteRow struct {
 
 func (purgeStoreNoteRow) TableName() string { return "iam_tenant_purge_stores" }
 
-func newMigratedDB(t *testing.T) *gorm.DB {
+func newMigratedDB(t *testing.T, before ...string) *gorm.DB {
 	t.Helper()
 	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
 	require.NoError(t, err)
 	for _, m := range Migrations {
+		if len(before) > 0 && m.ID == before[0] {
+			return db
+		}
 		require.NoErrorf(t, m.Migrate(db), "migration %s", m.ID)
 	}
+	require.Empty(t, before, "migration boundary was not found")
 	return db
 }
 

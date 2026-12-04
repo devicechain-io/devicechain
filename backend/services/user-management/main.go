@@ -772,6 +772,16 @@ func readServiceTokenCeilingMode() (identity.ServiceTokenCeilingMode, error) {
 // It registers on the INTERNAL mux only (see InternalAuthMux): the public port does not
 // serve the mint, whatever sits in front of it.
 func registerServiceTokenHandler(mode identity.ServiceTokenCeilingMode) {
+	internalAuthMux().Handle(auth.MemberVerifyPath, identity.MemberVerifyHandler(
+		func(token string) (*auth.Claims, error) {
+			validator := IdentityManager.Validator()
+			if validator == nil {
+				return nil, auth.ErrUnauthenticated
+			}
+			return validator.ValidateService(token)
+		},
+		newIAMStore(),
+	))
 	log.Info().Str("mode", string(mode)).Msg("shared-secret service-token ceiling mode")
 	Microservice.NewGaugeVec("service_token_ceiling_mode",
 		"Effective startup mode for the shared-secret service-token authority ceiling.", []string{"mode"}).

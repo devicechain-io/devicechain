@@ -246,7 +246,28 @@ type DashboardPublication {
     dashboard: DashboardSummary!
 }
 
+"""An issued public dashboard link. Its credential is returned only at creation."""
+type DashboardShareLink {
+    id: ID!
+    customerToken: String!
+    version: Int!
+    createdAt: String!
+    expiresAt: String!
+    revokedAt: String
+}
+
+type CreatedDashboardShareLink {
+    link: DashboardShareLink!
+    """Relative viewer URL with the credential in the fragment. Returned once."""
+    url: String!
+}
+
 type Query {
+    """
+    Lists up to 100 links for the current dashboard, newest first. Requires an unscoped
+    tenant administrator with dashboard:share-link and an enabled tenant policy.
+    """
+    dashboardShareLinks(dashboardToken: String!, offset: Int): [DashboardShareLink!]!
     """Returns the dashboard with the given token, or null if there is none. Requires dashboard:read."""
     dashboard(
         """Token of the dashboard."""
@@ -301,6 +322,19 @@ type Query {
 }
 
 type Mutation {
+    """
+    Creates a link pinned to the current published version and an existing customer share.
+    The expiry defaults to 24 hours and may be set to at most seven days.
+    Requires an unscoped tenant administrator with dashboard:share-link and an enabled tenant policy.
+    """
+    createDashboardShareLink(
+        dashboardToken: String!, customerToken: String!, version: Int!, ttlSeconds: Int
+    ): CreatedDashboardShareLink!
+    """
+    Revokes a link by ID. Revoking an already revoked link returns its existing metadata.
+    Requires an unscoped tenant administrator with dashboard:share-link and an enabled tenant policy.
+    """
+    revokeDashboardShareLink(id: ID!): DashboardShareLink!
     """Creates a dashboard and returns it. Requires dashboard:write."""
     createDashboard(
         """The new dashboard's fields."""

@@ -11,9 +11,9 @@ import (
 )
 
 func TestInvitationPasswordScopeMigrationBackfill(t *testing.T) {
-	db := newMigratedDB(t)
 	migration := NewInvitationPasswordScopeMigration()
-	require.NoError(t, migration.Rollback(db))
+	// Start with the schema an upgrading instance had before this migration.
+	db := newMigratedDB(t, migration.ID)
 
 	created := time.Date(2026, 10, 1, 12, 0, 0, 0, time.UTC)
 	identity := func(email, hash string, at time.Time) uint {

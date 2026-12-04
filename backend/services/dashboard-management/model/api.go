@@ -115,6 +115,8 @@ type Api struct {
 	// ShareTargets confirms the customers and groups a dashboard is shared with. Nil refuses
 	// every share that names one (ErrSharesUnverifiable); it changes nothing else.
 	ShareTargets ShareChecker
+	// ShareLinkPolicy is absent on the default deployment.
+	ShareLinkPolicy *ShareLinkPolicy
 }
 
 // refuseDeletedTenant is the lifecycle gate every dashboard write passes through.

@@ -144,7 +144,7 @@ func TestEveryAuthorityDeclaresATier(t *testing.T) {
 		UserRead, UserWrite, RoleRead, RoleWrite, TenantRead, TenantWrite, UsageRead,
 		DeviceRead, DeviceWrite, FleetOperate, ControlHold, EventRead, StateRead, StateDemote, LocationRead, LocationInstalledRead, AlarmRead, AlarmWrite,
 		CommandRead, CommandWrite, CommandClaim, CommandWake, CommandPark,
-		DashboardRead, DashboardWrite,
+		DashboardRead, DashboardWrite, DashboardShareLink,
 		NotificationRead, NotificationWrite, AuditRead, SettingsRead, SettingsWrite,
 		ClientRead, ClientWrite, ConnectorRead, ConnectorWrite, ArtifactRead, ArtifactWrite, ArtifactTrust, BrandingWrite,
 		BasemapWrite, LocaleWrite, AIAdmin, AIInfer, MemberRead, MemberWrite, AgentAdmin, IntentRead, IntentWrite,

@@ -30,7 +30,7 @@ func TestServiceCeilingTableIsSound(t *testing.T) {
 			if a == AuthorityAll {
 				t.Errorf("%s: the ceiling contains the wildcard", name)
 			}
-			if !ValidAuthority(string(a)) {
+			if !ValidServiceAuthority(string(a)) {
 				t.Errorf("%s: %q is not a known authority", name, a)
 			}
 			if seen[a] {
@@ -102,7 +102,7 @@ func TestServiceCeilingTableIsPinned(t *testing.T) {
 		"ai-inference":            {"tenant:read"},
 		"automation":              {"device:read", "tenant:read"},
 		"command-delivery":        {"device:read", "location:installed:read", "state:read", "tenant:read"},
-		"dashboard-management":    {"device:read", "tenant:read"},
+		"dashboard-management":    {"device:read", "member:verify", "tenant:read"},
 		"device-management":       {"device:read", "tenant:read"},
 		"device-state":            {"device:read", "tenant:read"},
 		"event-management":        {"device:read", "tenant:read"},
