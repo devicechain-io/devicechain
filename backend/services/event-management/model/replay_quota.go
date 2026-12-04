@@ -143,7 +143,7 @@ func (a *ReplayQuotaAccount) effective() (rate, burst float64) {
 }
 
 // Draining reports whether a lower ceiling is waiting for older reservations to close.
-func (a *ReplayQuotaAccount) Draining() bool { return a.PendingRate != nil }
+func (a ReplayQuotaAccount) Draining() bool { return a.PendingRate != nil }
 
 func (a *ReplayQuotaAccount) refill(now time.Time) {
 	if !now.After(a.RefillAt) {
@@ -238,6 +238,7 @@ type ReplayQuotaIssue struct {
 // fewer, and refuses with ErrReplayQuotaExhausted when F holds less than one.
 func (api *Api) IssueReplayQuota(ctx context.Context, ceiling ReplayQuotaCeiling, req ReplayQuotaIssue) (ReplayQuotaReservation, error) {
 	var granted ReplayQuotaReservation
+	exhausted := false
 	if req.RequestID == "" || req.Holder == "" || req.Scope == "" || req.Tokens < 1 {
 		return granted, errors.New("a reservation needs a request ID, a holder, a scope and a positive size")
 	}
@@ -269,8 +270,10 @@ func (api *Api) IssueReplayQuota(ctx context.Context, ceiling ReplayQuotaCeiling
 		}
 		tokens := min(req.Tokens, int64(math.Floor(account.Free)))
 		if tokens < 1 {
-			// Rolling back loses nothing: the refill clock did not move either.
-			return ErrReplayQuotaExhausted
+			// Commit the refill and any ceiling change: refusals must not hold a raised
+			// ceiling back.
+			exhausted = true
+			return saveReplayQuota(ctx, tx, account)
 		}
 		granted = ReplayQuotaReservation{
 			ID: rand.Text(), RequestID: req.RequestID, Holder: req.Holder, Scope: req.Scope,
@@ -285,6 +288,9 @@ func (api *Api) IssueReplayQuota(ctx context.Context, ceiling ReplayQuotaCeiling
 	})
 	if err != nil {
 		return ReplayQuotaReservation{}, err
+	}
+	if exhausted {
+		return ReplayQuotaReservation{}, ErrReplayQuotaExhausted
 	}
 	return granted, nil
 }

@@ -1,0 +1,544 @@
+// Copyright The DeviceChain Authors
+// SPDX-License-Identifier: Apache-2.0
+
+//go:build integration
+
+package model
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"slices"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/devicechain-io/dc-microservice/core"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
+)
+
+// The 100 readings/s first-sample case: one tenant, R = 100/s and B = 100.
+var quotaRigCeiling = ReplayQuotaCeiling{RatePerSecond: 100, Burst: 100}
+
+const (
+	quotaRigBusy   = 1500 * time.Millisecond // live holders and replay workers saturate the quota
+	quotaRigQuiet  = 1500 * time.Millisecond // nobody spends, so the free tokens refill to their cap
+	quotaRigBurst  = 1000 * time.Millisecond // everyone spends at once, and the idle peer wakes
+	quotaRigTimer  = 400 * time.Millisecond  // the age at which a timer-only reclaim would act
+	quotaRigIdle   = 50                      // the idle peer's grant
+	quotaRigChunk  = 10                      // an active holder's grant
+	quotaRigReplay = 4                       // replay workers
+)
+
+// quotaReclaim is how the rig's reaper tries to recover a reservation it has not heard from.
+type quotaReclaim func(ctx context.Context, api *Api, r ReplayQuotaReservation) error
+
+// fencedReclaim is the production rule: only a fenced holder's reservation closes.
+func fencedReclaim(ctx context.Context, api *Api, r ReplayQuotaReservation) error {
+	return api.CloseFencedReplayQuota(ctx, quotaRigCeiling, r.ID)
+}
+
+// timerReclaim is the NEGATIVE CONTROL: it closes a reservation because it is old, which is
+// exactly what the design forbids. The rig must catch it.
+func timerReclaim(ctx context.Context, api *Api, r ReplayQuotaReservation) error {
+	return api.PersistInTx(ctx, func(tx *gorm.DB) error {
+		account, now, err := lockReplayQuota(ctx, tx, quotaRigCeiling)
+		if err != nil {
+			return err
+		}
+		var current ReplayQuotaReservation
+		if err := tx.WithContext(ctx).Where("tenant_id = ? AND id = ?", r.TenantId, r.ID).Take(&current).Error; err != nil {
+			return err
+		}
+		if current.State != ReplayQuotaOpen {
+			return nil
+		}
+		return closeReservationLocked(ctx, tx, account, current, "TIMER", nil, now)
+	})
+}
+
+type admissionLog struct {
+	mu    sync.Mutex
+	times []time.Time
+}
+
+func (l *admissionLog) add(at time.Time, n int) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	for range n {
+		l.times = append(l.times, at)
+	}
+}
+
+// worstExcess checks every interval between two admissions: admissions inside it must not
+// exceed B + R × its length (plus slack for recording latency). It returns the largest
+// excess found and where.
+func (l *admissionLog) worstExcess(c ReplayQuotaCeiling, slack float64) (float64, string) {
+	l.mu.Lock()
+	times := slices.Clone(l.times)
+	l.mu.Unlock()
+	slices.SortFunc(times, func(a, b time.Time) int { return a.Compare(b) })
+	worst, where := -1e18, ""
+	for i := range times {
+		for j := i; j < len(times); j++ {
+			span := times[j].Sub(times[i]).Seconds()
+			excess := float64(j-i+1) - (float64(c.Burst) + c.RatePerSecond*span + slack)
+			if excess > worst {
+				worst = excess
+				where = fmt.Sprintf("%d admissions in %.3fs from %s", j-i+1, span, times[i].Format("15:04:05.000"))
+			}
+		}
+	}
+	return worst, where
+}
+
+type quotaRig struct {
+	t        *testing.T
+	ctx      context.Context
+	replicas []*Api
+	log      admissionLog
+	start    time.Time
+	requests atomic.Int64
+	items    atomic.Int64
+	lost     atomic.Int64
+	jobID    string
+	tenant   string
+}
+
+// holder names a process incarnation; fences are instance-wide, so each run uses its own.
+func (r *quotaRig) holder(name string) string { return r.tenant + ":" + name }
+
+func (r *quotaRig) phase() string {
+	switch elapsed := time.Since(r.start); {
+	case elapsed < quotaRigBusy:
+		return "busy"
+	case elapsed < quotaRigBusy+quotaRigQuiet:
+		return "quiet"
+	case elapsed < quotaRigBusy+quotaRigQuiet+quotaRigBurst:
+		return "burst"
+	default:
+		return "done"
+	}
+}
+
+func (r *quotaRig) api(i int) *Api { return r.replicas[i%len(r.replicas)] }
+
+// issue asks for a grant and, every third time, sends the same request again as a client
+// retrying an ambiguous reply would. Both answers must name the same reservation.
+func (r *quotaRig) issue(replica int, holder string, tokens int64) (*LocalCredits, error) {
+	req := ReplayQuotaIssue{RequestID: fmt.Sprintf("req-%d", r.requests.Add(1)), Holder: holder, Scope: "mqtt", Tokens: tokens}
+	first, err := r.api(replica).IssueReplayQuota(r.ctx, quotaRigCeiling, req)
+	if err != nil {
+		return nil, err
+	}
+	if req.RequestID[len(req.RequestID)-1]%3 == 0 {
+		again, err := r.api(replica+1).IssueReplayQuota(r.ctx, quotaRigCeiling, req)
+		if err != nil {
+			return nil, err
+		}
+		if again.ID != first.ID || again.Tokens != first.Tokens {
+			return nil, fmt.Errorf("duplicate grant: %s/%d then %s/%d", first.ID, first.Tokens, again.ID, again.Tokens)
+		}
+	}
+	return NewLocalCredits(first), nil
+}
+
+// release stops spending and closes; every other close is sent twice, as after a lost reply.
+func (r *quotaRig) release(replica int, holder string, c *LocalCredits) error {
+	spent := c.Stop()
+	if err := r.api(replica).CloseReplayQuota(r.ctx, quotaRigCeiling, holder, c.Reservation.ID, spent); err != nil {
+		return err
+	}
+	if spent%2 == 0 {
+		return r.api(replica+1).CloseReplayQuota(r.ctx, quotaRigCeiling, holder, c.Reservation.ID, spent)
+	}
+	return nil
+}
+
+// liveHolder is one ingest process. It restarts twice: once gracefully, closing what it holds,
+// and once by crashing, abandoning its grant. A crashed incarnation is fenced when the rig
+// knows it can no longer publish.
+func (r *quotaRig) liveHolder(id int, fences chan<- string) error {
+	incarnation := 1
+	holder := r.holder(fmt.Sprintf("live-%d/%d", id, incarnation))
+	var credits *LocalCredits
+	restarted := false
+	for {
+		phase := r.phase()
+		if phase == "done" {
+			if credits != nil {
+				return r.release(id, holder, credits)
+			}
+			return nil
+		}
+		if phase == "quiet" {
+			// An idle process keeps what it holds.
+			if !restarted && id%2 == 0 && credits != nil {
+				// Graceful rollout restart.
+				if err := r.release(id, holder, credits); err != nil {
+					return err
+				}
+				credits, restarted = nil, true
+				incarnation++
+				holder = r.holder(fmt.Sprintf("live-%d/%d", id, incarnation))
+			} else if !restarted && credits != nil {
+				// Crash: the grant is abandoned unspent and the identity is fenced later.
+				fences <- holder
+				credits, restarted = nil, true
+				incarnation++
+				holder = r.holder(fmt.Sprintf("live-%d/%d", id, incarnation))
+			}
+			time.Sleep(5 * time.Millisecond)
+			continue
+		}
+		if credits == nil || credits.Remaining() == 0 {
+			if credits != nil {
+				if err := r.release(id, holder, credits); err != nil {
+					return err
+				}
+				credits = nil
+			}
+			next, err := r.issue(id, holder, quotaRigChunk)
+			if errors.Is(err, ErrReplayQuotaExhausted) {
+				time.Sleep(3 * time.Millisecond)
+				continue
+			}
+			if err != nil {
+				return err
+			}
+			credits = next
+		}
+		if credits.Spend(1) {
+			r.log.add(time.Now(), 1)
+		}
+		if phase == "busy" {
+			// Three holders at about 100/s leave room for replay; the burst is greedy.
+			time.Sleep(30 * time.Millisecond)
+		}
+	}
+}
+
+// replayWorker debits in the transaction that settles a replay claim. One attempt in five
+// loses its settlement to another worker; its debit must roll back with it.
+func (r *quotaRig) replayWorker(id int) error {
+	for n := 0; ; n++ {
+		switch r.phase() {
+		case "done":
+			return nil
+		case "quiet":
+			time.Sleep(5 * time.Millisecond)
+			continue
+		}
+		position := int(r.items.Add(1))
+		charge := 1 + n%2
+		lose := n%5 == 4
+		var admitted bool
+		errLost := errors.New("claim settlement lost")
+		err := r.api(id).PersistInTx(r.ctx, func(tx *gorm.DB) error {
+			ok, err := DebitReplayQuota(r.ctx, tx, quotaRigCeiling, charge)
+			if err != nil || !ok {
+				return err
+			}
+			item := ReplayItem{JobID: r.jobID, Position: position, Generation: 1, Status: ReplayReplayed, DetailCode: "COMMITTED"}
+			if lose {
+				item.Generation = 2
+			}
+			won, err := SettleReplayItem(r.ctx, tx, item)
+			if err != nil {
+				return err
+			}
+			if !won {
+				return errLost
+			}
+			admitted = true
+			return nil
+		})
+		if errors.Is(err, errLost) {
+			r.lost.Add(1)
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		if admitted {
+			r.log.add(time.Now(), charge)
+		} else {
+			time.Sleep(3 * time.Millisecond)
+		}
+	}
+}
+
+func runQuotaRig(t *testing.T, reclaim quotaReclaim) (*quotaRig, float64, string) {
+	t.Helper()
+	instance := "itquotarig"
+	replicas := []*Api{NewApi(newPostgresManager(t, instance)), NewApi(newPostgresManager(t, instance))}
+	tenant := fmt.Sprintf("quota-%d", time.Now().UnixNano())
+	rig := &quotaRig{t: t, ctx: core.WithTenant(context.Background(), tenant), replicas: replicas, jobID: fmt.Sprintf("rig%d", time.Now().UnixNano()%1e12), tenant: tenant}
+	setup := time.Now()
+
+	// Enough pending items for every replay attempt the rig can make.
+	require.NoError(t, replicas[0].PersistInTx(rig.ctx, func(tx *gorm.DB) error {
+		if err := tx.Create(&ReplayJob{ID: rig.jobID, RequestID: "rig", Selectors: "rig", Actor: "rig", CreatedAt: time.Now()}).Error; err != nil {
+			return err
+		}
+		items := make([]ReplayItem, 3000)
+		for i := range items {
+			items[i] = ReplayItem{JobID: rig.jobID, Position: i + 1, FailureID: "f", Status: ReplayPending, Generation: 1, ClaimUntil: time.Now()}
+		}
+		return tx.CreateInBatches(items, 1000).Error
+	}))
+	t.Logf("setup took %s", time.Since(setup))
+
+	// The idle peer takes its grant first, then says nothing until the burst; the missing peer
+	// takes one and is never heard from again.
+	idle, err := rig.issue(0, rig.holder("idle-peer/1"), quotaRigIdle)
+	require.NoError(t, err)
+	require.EqualValues(t, quotaRigIdle, idle.Reservation.Tokens)
+	missing, err := rig.issue(1, rig.holder("missing-peer/1"), quotaRigChunk)
+	require.NoError(t, err)
+	_ = missing
+
+	rig.start = time.Now()
+	var group sync.WaitGroup
+	errs := make(chan error, 32)
+	fences := make(chan string, 16)
+	for i := range 3 {
+		group.Go(func() { errs <- rig.liveHolder(i, fences) })
+	}
+	for i := range quotaRigReplay {
+		group.Go(func() { errs <- rig.replayWorker(i) })
+	}
+	group.Go(func() {
+		// Delayed traffic: the idle peer wakes in the burst and spends everything it holds.
+		for rig.phase() != "burst" {
+			time.Sleep(time.Millisecond)
+		}
+		for idle.Spend(1) {
+			rig.log.add(time.Now(), 1)
+		}
+		errs <- rig.release(0, rig.holder("idle-peer/1"), idle)
+	})
+	group.Go(func() {
+		// The reaper: every reservation older than the timer is a candidate. The platform
+		// fences the missing peer and crashed incarnations once it knows they are gone.
+		fenced := map[string]bool{}
+		for rig.phase() != "done" {
+			if time.Since(rig.start) > quotaRigBusy/2 && !fenced[rig.holder("missing-peer/1")] {
+				fenced[rig.holder("missing-peer/1")] = true
+				if err := replicas[1].FenceReplayQuotaHolder(rig.ctx, rig.holder("missing-peer/1")); err != nil {
+					errs <- err
+					return
+				}
+			}
+			for drained := true; drained; {
+				select {
+				case holder := <-fences:
+					if err := replicas[0].FenceReplayQuotaHolder(rig.ctx, holder); err != nil {
+						errs <- err
+						return
+					}
+				default:
+					drained = false
+				}
+			}
+			var open []ReplayQuotaReservation
+			if err := replicas[0].RDB.DB(rig.ctx).Where("state = ? AND created_at < clock_timestamp() - ?::interval",
+				ReplayQuotaOpen, fmt.Sprintf("%d milliseconds", quotaRigTimer.Milliseconds())).Find(&open).Error; err != nil {
+				errs <- err
+				return
+			}
+			for _, r := range open {
+				if err := reclaim(rig.ctx, replicas[1], r); err != nil && !errors.Is(err, ErrReplayQuotaNotFenced) {
+					errs <- err
+					return
+				}
+			}
+			time.Sleep(50 * time.Millisecond)
+		}
+		errs <- nil
+	})
+	group.Wait()
+	t.Logf("run took %s", time.Since(rig.start))
+	close(errs)
+	for err := range errs {
+		require.NoError(t, err)
+	}
+
+	// The ledger agrees with itself: E is exactly what open reservations hold, and F + E ≤ B.
+	account, err := replicas[0].ReplayQuota(rig.ctx)
+	require.NoError(t, err)
+	var open int64
+	require.NoError(t, replicas[0].RDB.DB(rig.ctx).Model(&ReplayQuotaReservation{}).Where("state = ?", ReplayQuotaOpen).
+		Select("COALESCE(sum(tokens), 0)").Scan(&open).Error)
+	require.Equal(t, open, account.Reserved)
+	require.LessOrEqual(t, account.Free+float64(account.Reserved), float64(quotaRigCeiling.Burst)+1e-9)
+
+	// A lost settlement leaves its item pending: its write and its debit rolled back together.
+	var settled int64
+	require.NoError(t, replicas[0].RDB.DB(rig.ctx).Model(&ReplayItem{}).Where("job_id = ? AND status = ?", rig.jobID, ReplayReplayed).
+		Count(&settled).Error)
+	require.Positive(t, rig.lost.Load())
+	require.Positive(t, settled)
+
+	slack := quotaRigCeiling.RatePerSecond*0.02 + quotaRigReplay*2 + 1
+	worst, where := rig.log.worstExcess(quotaRigCeiling, slack)
+	t.Logf("%d admissions (%d replay settlements, %d lost); worst interval: %s, excess %.1f over B + R×elapsed + %.0f",
+		len(rig.log.times), settled, rig.lost.Load(), where, worst, slack)
+	// The rig did real work: it ran near the bound, not far under it.
+	require.Greater(t, len(rig.log.times), int(quotaRigCeiling.RatePerSecond*(quotaRigBusy+quotaRigBurst).Seconds()/2))
+	return rig, worst, where
+}
+
+// Concurrent live grants and replay workers across two replicas, with rollout restarts, a
+// crash, an idle peer, a missing peer and delayed traffic, never admit more than
+// B + R × elapsed over any interval.
+//
+// DC_IT_REPLAY_QUOTA_TIMER_RECLAIM=1 swaps in the timer-only reclaim, and this test must then
+// fail: that is the negative control, run by hand. TestIntegrationReplayQuotaTimerReclaimIsCaught
+// keeps it running in CI.
+func TestIntegrationReplayQuotaBoundsLiveAndReplayAdmissions(t *testing.T) {
+	reclaim := quotaReclaim(fencedReclaim)
+	if os.Getenv("DC_IT_REPLAY_QUOTA_TIMER_RECLAIM") == "1" {
+		t.Log("NEGATIVE CONTROL: timer-only reclaim")
+		reclaim = timerReclaim
+	}
+	_, worst, where := runQuotaRig(t, reclaim)
+	require.LessOrEqual(t, worst, 0.0, "admissions exceeded B + R×elapsed: %s", where)
+}
+
+// The negative control, kept in CI: closing a reservation because it is old lets its holder
+// keep spending tokens the bucket has already refilled, and the rig must see the excess.
+func TestIntegrationReplayQuotaTimerReclaimIsCaught(t *testing.T) {
+	_, worst, where := runQuotaRig(t, timerReclaim)
+	require.Greater(t, worst, 0.0, "a timer-only reclaim must break the bound, or the rig proves nothing: %s", where)
+}
+
+// Duplicate grant replies, uncertain closes, a lost claim settlement and a lower ceiling with
+// credits outstanding, each on a real store.
+func TestIntegrationReplayQuotaEdgeCases(t *testing.T) {
+	mgr := newPostgresManager(t, "itquotaedge")
+	a, b := NewApi(mgr), NewApi(newPostgresManager(t, "itquotaedge"))
+	ctx := core.WithTenant(context.Background(), fmt.Sprintf("quota-edge-%d", time.Now().UnixNano()))
+	ceiling := ReplayQuotaCeiling{RatePerSecond: 0.001, Burst: 100}
+
+	// Duplicate grant replies: the same request on two replicas at once moves tokens once.
+	req := ReplayQuotaIssue{RequestID: "dup", Holder: "pod/1", Scope: "http", Tokens: 30}
+	grants := make(chan ReplayQuotaReservation, 8)
+	var group sync.WaitGroup
+	for i := range cap(grants) {
+		group.Go(func() {
+			api := a
+			if i%2 == 1 {
+				api = b
+			}
+			g, err := api.IssueReplayQuota(ctx, ceiling, req)
+			assert.NoError(t, err)
+			grants <- g
+		})
+	}
+	group.Wait()
+	close(grants)
+	var id string
+	for g := range grants {
+		if id == "" {
+			id = g.ID
+		}
+		require.Equal(t, id, g.ID)
+	}
+	account, err := a.ReplayQuota(ctx)
+	require.NoError(t, err)
+	require.EqualValues(t, 30, account.Reserved)
+
+	// Uncertain closes: concurrent retries of one close reduce E once.
+	for range 4 {
+		group.Go(func() { assert.NoError(t, b.CloseReplayQuota(ctx, ceiling, "pod/1", id, 12)) })
+	}
+	group.Wait()
+	account, err = a.ReplayQuota(ctx)
+	require.NoError(t, err)
+	require.Zero(t, account.Reserved)
+	require.InDelta(t, 70, account.Free, 0.01, "18 unspent tokens were burned")
+
+	// A lost claim settlement rolls the debit back with it.
+	job := fmt.Sprintf("edge%d", time.Now().UnixNano()%1e12)
+	require.NoError(t, a.PersistInTx(ctx, func(tx *gorm.DB) error {
+		if err := tx.Create(&ReplayJob{ID: job, RequestID: job, Selectors: "s", Actor: "a", CreatedAt: time.Now()}).Error; err != nil {
+			return err
+		}
+		return tx.Create(&ReplayItem{JobID: job, Position: 0, FailureID: "f", Status: ReplayPending, Generation: 2, ClaimUntil: time.Now()}).Error
+	}))
+	err = a.PersistInTx(ctx, func(tx *gorm.DB) error {
+		ok, err := DebitReplayQuota(ctx, tx, ceiling, 40)
+		require.NoError(t, err)
+		require.True(t, ok)
+		won, err := SettleReplayItem(ctx, tx, ReplayItem{JobID: job, Position: 0, Generation: 1, Status: ReplayReplayed})
+		require.NoError(t, err)
+		require.False(t, won, "another worker's claim generation")
+		return errors.New("settlement lost")
+	})
+	require.Error(t, err)
+	account, err = a.ReplayQuota(ctx)
+	require.NoError(t, err)
+	require.InDelta(t, 70, account.Free, 0.01, "the debit rolled back with the lost settlement")
+
+	// A lower ceiling with credits outstanding opens a generation, burns free tokens down to the
+	// lower burst less what is outstanding, and applies only after the old grant closes.
+	held, err := a.IssueReplayQuota(ctx, ceiling, ReplayQuotaIssue{RequestID: "held", Holder: "pod/2", Scope: "mqtt", Tokens: 40})
+	require.NoError(t, err)
+	lower := ReplayQuotaCeiling{RatePerSecond: 0.001, Burst: 25}
+	_, err = b.IssueReplayQuota(ctx, lower, ReplayQuotaIssue{RequestID: "after", Holder: "pod/3", Scope: "mqtt", Tokens: 1})
+	require.ErrorIs(t, err, ErrReplayQuotaExhausted, "outstanding credits exceed the lower burst, so nothing is free")
+	var ok bool
+	require.NoError(t, b.PersistInTx(ctx, func(tx *gorm.DB) error {
+		ok, err = DebitReplayQuota(ctx, tx, lower, 1)
+		return err
+	}))
+	require.False(t, ok)
+	account, err = a.ReplayQuota(ctx)
+	require.NoError(t, err)
+	require.True(t, account.Draining())
+	require.Equal(t, held.Generation+1, account.Generation)
+	require.Zero(t, account.Free)
+	require.EqualValues(t, 40, account.Reserved)
+
+	require.NoError(t, a.CloseReplayQuota(ctx, lower, "pod/2", held.ID, 40))
+	account, err = a.ReplayQuota(ctx)
+	require.NoError(t, err)
+	require.False(t, account.Draining())
+	require.Equal(t, 25.0, account.Burst)
+	require.LessOrEqual(t, account.Free+float64(account.Reserved), 25.0)
+
+	// Closed reservations leave once their idempotency window has passed, and open ones never do.
+	// A refused issue still commits the raised ceiling, so the retry refills at the new rate.
+	faster := ReplayQuotaCeiling{RatePerSecond: 1000, Burst: 25}
+	open, err := a.IssueReplayQuota(ctx, faster, ReplayQuotaIssue{RequestID: "open", Holder: "pod/4", Scope: "mqtt", Tokens: 1})
+	if errors.Is(err, ErrReplayQuotaExhausted) {
+		time.Sleep(50 * time.Millisecond)
+		open, err = a.IssueReplayQuota(ctx, faster, ReplayQuotaIssue{RequestID: "open", Holder: "pod/4", Scope: "mqtt", Tokens: 1})
+	}
+	require.NoError(t, err)
+	_, err = a.PruneReplayQuotaReservations(ctx, time.Now().Add(ReplayQuotaReservationRetention+time.Hour))
+	require.NoError(t, err)
+	var left []ReplayQuotaReservation
+	require.NoError(t, a.RDB.DB(ctx).Find(&left).Error)
+	require.Len(t, left, 1)
+	require.Equal(t, open.ID, left[0].ID)
+}
+
+// The appended migration is individually re-runnable, including after a partial run.
+func TestIntegrationReplayQuotaMigrationIsRerunnable(t *testing.T) {
+	mgr := newPostgresManager(t, "itquotamig")
+	sys := mgr.Database.WithContext(core.WithSystemContext(context.Background()))
+	m := NewReplayQuotaSchema()
+	require.NoError(t, m.Migrate(sys), "a second pass over the finished schema")
+	require.NoError(t, sys.Exec(`DROP INDEX "event-management".idx_replay_quota_reservations_closed`).Error)
+	require.NoError(t, sys.Exec(`ALTER TABLE "event-management".replay_budgets DROP COLUMN dry_run_tokens`).Error)
+	require.NoError(t, m.Migrate(sys), "replayed from the top over a half-built schema")
+	require.Error(t, sys.Exec(`INSERT INTO "event-management".replay_quota_holder_fences (holder, fenced_at, tenant_id)
+		VALUES ('h', now(), 'acme')`).Error, "a fence belongs to no tenant")
+}

@@ -375,13 +375,22 @@ func (r *FailedReplay) Run(ctx context.Context) {
 		if !now.Before(nextPrune) {
 			prune, cancel := context.WithTimeout(ctx, 5*time.Second)
 			deleted, err := r.API.PruneReplayReceipts(prune, now)
-			cancel()
 			nextPrune = now.Add(time.Minute)
 			if err != nil {
 				log.Warn().Err(err).Msg("Pruning failed-event replay receipts")
 			} else if deleted == model.ReplayReceiptPruneBatch {
 				nextPrune = now
 			}
+			// Only an enabled replay keeps a reading quota, so only it has reservations to prune.
+			if r.Ceiling != nil {
+				closed, err := r.API.PruneReplayQuotaReservations(prune, now)
+				if err != nil {
+					log.Warn().Err(err).Msg("Pruning closed reading-quota reservations")
+				} else if closed == model.ReplayQuotaPruneBatch {
+					nextPrune = now
+				}
+			}
+			cancel()
 		}
 		if r.Unavailable != nil || r.Resolve == nil {
 			continue
