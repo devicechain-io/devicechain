@@ -30,6 +30,9 @@ func TestRootKeySecretMigration(t *testing.T) {
 	if err != nil || string(sec.Data["rootKey"]) != testRootKey {
 		t.Fatalf("dedicated Secret does not hold the original key: %v", err)
 	}
+	if sec.Immutable == nil || !*sec.Immutable {
+		t.Fatal("dedicated Secret must be immutable")
+	}
 	if got, err := readRootKeySecret(ctx, client, InstanceNamespace(instance), instance, ""); err != nil || got != testRootKey {
 		t.Fatalf("could not read the dedicated key without the legacy field: %v", err)
 	}

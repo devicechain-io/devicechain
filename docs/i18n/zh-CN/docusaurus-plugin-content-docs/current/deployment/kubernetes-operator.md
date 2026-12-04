@@ -48,7 +48,9 @@ prod   local      kind-devicechain  default   v1.0.3      Ready       True    v1
 
 生成一个值（`openssl rand -base64 32`），妥善保存，并在每次安装和升级时传入**同一个**值。新密钥会使旧密钥保护的已有机密不可读，并阻止所有人登录。`dcctl bootstrap` 会代你生成并托管保管此密钥；只有直接操作 Chart 时才需自行提供。
 
-Chart 将根密钥存入 `dci-<id>-root-key`。只有已启用且会打开机密存储或派生凭据密钥的功能域才会挂载该 Secret。提供内联配置时，Chart 会使用下方示例中的值创建该 Secret。若自行管理根密钥 Secret，请在 `dci-<id>` 命名空间中创建它，在 `rootKey` 条目中填入同一个经 base64 编码的 32 字节密钥，并设置 `instance.existingRootKeySecret=dci-<id>-root-key`。
+Chart 将根密钥存入 `dci-<id>-root-key`。只有已启用且会打开机密存储或派生凭据密钥的功能域才会挂载该 Secret。提供内联配置时，Chart 会使用下方示例中的值创建该 Secret。若自行管理根密钥 Secret，请在 `dci-<id>` 命名空间中创建它，设置 `immutable: true`，在 `rootKey` 条目中填入同一个经 base64 编码的 32 字节密钥，并设置 `instance.existingRootKeySecret=dci-<id>-root-key`。
+
+Chart 需要连接到集群才能将提供的密钥与已部署的副本进行比较。Argo CD、`helm template | kubectl apply` 和客户端 `--dry-run` 都会跳过这项检查。Chart 和 dcctl 创建的专用 Secret 不可变，因此即使应用的是离线渲染的清单，Kubernetes API 也会拒绝修改其中的密钥。旧版配置存放在另一个 Secret 中，仍可能被修改。请使用 dcctl 或连接到集群的 Helm 从内联密钥切换到外部根密钥 Secret。离线切换可能会删除 v1.11 Pod 重启所需的旧版副本。如果配置仍由 Helm 管理，请保留原来的内联值。
 
 若同时设置了 `instance.existingSecret`，请向 `dci-<id>-config` 添加 `instance-runtime` 条目，在其中存放去掉 `infrastructure.secrets.rootKey` 的实例 JSON，并将 `instance.existingSecretChecksum` 设为该文档的 SHA-256 摘要。滚动升级期间，请保留含有原密钥的旧 `instance` 文档，供旧 Pod 使用。
 

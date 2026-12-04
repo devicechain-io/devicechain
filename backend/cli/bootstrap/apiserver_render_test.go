@@ -677,6 +677,53 @@ func TestAnUpgradeLeavesTheChartsPlacementInPlace(t *testing.T) {
 	}
 }
 
+// Exercise Helm's patch against Kubernetes validation for an immutable Secret.
+func TestInlineRootKeyHelmUpgradeAcceptsMetadataChanges(t *testing.T) {
+	t.Parallel()
+	c, kubeconfig := renderAPIServer(t)
+	cfg := helmInto(t, kubeconfig)
+	const instance = "inline"
+	vals := map[string]interface{}{
+		"instance": map[string]interface{}{
+			"id": instance,
+			"config": map[string]interface{}{
+				"infrastructure": map[string]interface{}{
+					"secrets": map[string]interface{}{"rootKey": testRootKey},
+				},
+			},
+		},
+	}
+	inst := action.NewInstall(cfg)
+	inst.ReleaseName = helmReleaseNameFor(instance)
+	inst.Namespace = helmReleaseNamespace
+	inst.DisableHooks = true
+	if _, err := inst.RunWithContext(t.Context(), chartOfItsOwn(t), vals); err != nil {
+		t.Fatalf("installing with an inline key: %v", err)
+	}
+
+	ch := chartOfItsOwn(t)
+	for _, template := range ch.Templates {
+		if template.Name == "templates/root-key.yaml" {
+			updated := strings.Replace(string(template.Data), "  labels:\n", "  labels:\n    example.com/revision: next\n", 1)
+			updated = strings.Replace(updated, "  annotations:\n", "  annotations:\n    example.com/note: updated\n", 1)
+			template.Data = []byte(updated)
+		}
+	}
+	if _, err := upgradeRelease(t, nil, cfg, inst.ReleaseName, ch, vals); err != nil {
+		t.Fatalf("upgrading with the same inline key: %v", err)
+	}
+	var secret corev1.Secret
+	if err := c.Get(t.Context(), client.ObjectKey{Namespace: InstanceNamespace(instance), Name: rootKeySecretName(instance)}, &secret); err != nil {
+		t.Fatal(err)
+	}
+	if secret.Labels["example.com/revision"] != "next" || secret.Annotations["example.com/note"] != "updated" {
+		t.Fatal("the upgrade did not apply the metadata changes")
+	}
+	if secret.Immutable == nil || !*secret.Immutable || string(secret.Data[rootKeySecretKey]) != testRootKey {
+		t.Fatal("the dedicated Secret must still be immutable and hold the original key")
+	}
+}
+
 // The full profile at the longest instance name dcctl accepts, installed into a real API server with
 // its hooks created as objects: the migration Job's shortened name, its document copies and its pod
 // template are accepted like everything else the chart renders. A render cannot see the server's

@@ -151,6 +151,10 @@ func TestEscrowVerifyOpenAuthenticatesAndComparesTheKey(t *testing.T) {
 func setEscrowVerifyKubeConfig(t *testing.T, key, legacy []byte) {
 	t.Helper()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/v1/namespaces/prod" {
+			http.NotFound(w, r)
+			return
+		}
 		secret := &corev1.Secret{
 			ObjectMeta: metav1.ObjectMeta{Namespace: "dci-prod", Name: filepath.Base(r.URL.Path)},
 			Data:       map[string][]byte{},

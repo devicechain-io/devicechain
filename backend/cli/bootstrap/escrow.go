@@ -1362,24 +1362,32 @@ func DeployedRootKey(ctx context.Context, kubeContext, instanceId string) ([]byt
 }
 
 func deployedRootKeyVia(ctx context.Context, typed kubernetes.Interface, instanceId string) ([]byte, error) {
-	namespace, name := InstanceNamespace(instanceId), instanceConfigSecretName(instanceId)
-	var legacy string
-	secret, err := typed.CoreV1().Secrets(namespace).Get(ctx, name, metav1.GetOptions{})
-	switch {
-	case err == nil:
-		if doc, ok := secret.Data["instance"]; ok {
-			cfg, err := parseDeployedConfig(doc, instanceId, name)
-			if err != nil {
-				return nil, err
+	name := instanceConfigSecretName(instanceId)
+	var rootKey string
+	for _, namespace := range instanceNamespaceCandidates(ctx, typed, instanceId) {
+		var legacy string
+		secret, err := typed.CoreV1().Secrets(namespace).Get(ctx, name, metav1.GetOptions{})
+		configFound := err == nil
+		switch {
+		case configFound:
+			if doc, ok := secret.Data["instance"]; ok {
+				cfg, err := parseDeployedConfig(doc, instanceId, name)
+				if err != nil {
+					return nil, err
+				}
+				legacy = cfg.Infrastructure.Secrets.RootKey
 			}
-			legacy = cfg.Infrastructure.Secrets.RootKey
+		case !apierrors.IsNotFound(err):
+			return nil, fmt.Errorf("reading Secret %s/%s entry instance: %w", namespace, name, err)
 		}
-	case !apierrors.IsNotFound(err):
-		return nil, fmt.Errorf("reading Secret %s/%s entry instance: %w", namespace, name, err)
-	}
-	rootKey, err := readRootKeySecret(ctx, typed, namespace, instanceId, legacy)
-	if err != nil {
-		return nil, err
+		rootKey, err = readRootKeySecret(ctx, typed, namespace, instanceId, legacy)
+		if err != nil {
+			return nil, err
+		}
+		// A config Secret makes its namespace authoritative even if its key is absent.
+		if configFound || rootKey != "" {
+			break
+		}
 	}
 	key, err := (config.SecretsConfiguration{RootKey: rootKey}).DecodedRootKey()
 	if err != nil {

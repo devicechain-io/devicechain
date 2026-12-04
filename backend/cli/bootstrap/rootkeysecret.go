@@ -138,13 +138,15 @@ func ensureRootKeySecret(ctx context.Context, typed kubernetes.Interface, instan
 	if !apierrors.IsNotFound(err) {
 		return fmt.Errorf("reading Secret %s/%s: %w", ns, name, err)
 	}
+	immutable := true
 	_, err = api.Create(ctx, &corev1.Secret{
 		ObjectMeta: metav1.ObjectMeta{
 			Name: name, Namespace: ns,
 			Labels: map[string]string{"devicechain.io/instance": instance},
 		},
-		Type: corev1.SecretTypeOpaque,
-		Data: map[string][]byte{rootKeySecretKey: []byte(key)},
+		Type:      corev1.SecretTypeOpaque,
+		Immutable: &immutable,
+		Data:      map[string][]byte{rootKeySecretKey: []byte(key)},
 	}, metav1.CreateOptions{})
 	if apierrors.IsAlreadyExists(err) {
 		existing, err = api.Get(ctx, name, metav1.GetOptions{})

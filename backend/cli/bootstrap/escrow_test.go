@@ -23,6 +23,7 @@ import (
 	"github.com/devicechain-io/dc-microservice/secrets/escrow"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/kubernetes/fake"
 
 	"github.com/devicechain-io/dcctl/dcdir"
@@ -73,6 +74,77 @@ func TestDeployedRootKeyRequiresAgreement(t *testing.T) {
 			}
 			if err != nil || !bytes.Equal(key, want) {
 				t.Fatalf("expected the existing key, got error %v", err)
+			}
+		})
+	}
+}
+
+func TestDeployedRootKeyResolvesInstanceNamespace(t *testing.T) {
+	const instance = "escrow"
+	want := bytes.Repeat([]byte{1}, 32)
+	encoded := base64.StdEncoding.EncodeToString(want)
+	for _, tc := range []struct {
+		name, namespace string
+		labelled, found bool
+	}{
+		{"prefixed", InstanceNamespace(instance), false, true},
+		{"legacy", instance, true, true},
+		{"unclaimed", instance, false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: tc.namespace}}
+			if tc.labelled {
+				ns.Labels = map[string]string{instanceNamespaceLabel: instance}
+			}
+			legacy := &corev1.Secret{
+				ObjectMeta: metav1.ObjectMeta{Name: instanceConfigSecretName(instance), Namespace: tc.namespace},
+				Data:       map[string][]byte{"instance": fmt.Appendf(nil, `{"infrastructure":{"secrets":{"rootKey":%q}}}`, encoded)},
+			}
+			client := fake.NewSimpleClientset(ns, legacy)
+			key, err := deployedRootKeyVia(t.Context(), client, instance)
+			if !tc.found {
+				if key != nil || err == nil || !strings.Contains(err.Error(), "rootKey is not configured") {
+					t.Fatalf("unclaimed namespace must be ignored, got %v", err)
+				}
+				return
+			}
+			if err != nil || !bytes.Equal(key, want) {
+				t.Fatalf("expected the existing key in %s, got error %v", tc.namespace, err)
+			}
+		})
+	}
+}
+
+func TestDeployedRootKeyRefusesBrokenCopies(t *testing.T) {
+	const instance = "escrow"
+	ns := InstanceNamespace(instance)
+	encoded := base64.StdEncoding.EncodeToString(make([]byte, 32))
+	legacy := &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Name: instanceConfigSecretName(instance), Namespace: ns},
+		Data:       map[string][]byte{"instance": fmt.Appendf(nil, `{"infrastructure":{"secrets":{"rootKey":%q}}}`, encoded)},
+	}
+	dedicated := &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Name: rootKeySecretName(instance), Namespace: ns},
+		Data:       map[string][]byte{rootKeySecretKey: []byte(encoded)},
+	}
+	badLegacy := legacy.DeepCopy()
+	badLegacy.Data["instance"] = []byte("{")
+	badDedicated := dedicated.DeepCopy()
+	delete(badDedicated.Data, rootKeySecretKey)
+
+	for _, tc := range []struct {
+		name, message string
+		secrets       []runtime.Object
+	}{
+		{"malformed legacy JSON", "decoding the configuration of the existing instance", []runtime.Object{badLegacy, dedicated}},
+		{"missing dedicated entry", "invalid instance root key in Secret " + ns + "/" + dedicated.Name, []runtime.Object{legacy, badDedicated}},
+		{"both copies absent", "rootKey is not configured", nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			client := fake.NewSimpleClientset(tc.secrets...)
+			key, err := deployedRootKeyVia(t.Context(), client, instance)
+			if key != nil || err == nil || !strings.Contains(err.Error(), tc.message) {
+				t.Fatalf("expected refusal mentioning %q, got %v", tc.message, err)
 			}
 		})
 	}

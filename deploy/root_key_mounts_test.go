@@ -4,6 +4,7 @@
 package assets
 
 import (
+	"encoding/base64"
 	"fmt"
 	"io"
 	"maps"
@@ -60,6 +61,7 @@ instance:
 				Name   string
 				Labels map[string]string
 			}
+			Data       map[string]string
 			StringData map[string]string
 			Spec       struct{ Template corev1.PodTemplateSpec }
 		}
@@ -69,14 +71,15 @@ instance:
 			t.Fatal(err)
 		}
 		if obj.Kind == "Secret" {
+			if obj.Metadata.Name == rootKeySecret {
+				key = obj.Data["rootKey"]
+			}
 			for entry, data := range obj.StringData {
 				switch {
 				case obj.Metadata.Name == configSecret && entry == "instance":
 					legacy = data
 				case obj.Metadata.Name == configSecret && entry == "instance-runtime":
 					runtime = data
-				case obj.Metadata.Name == rootKeySecret && entry == "rootKey":
-					key = data
 				default:
 					if strings.Contains(data, rootKeyFixture) {
 						t.Errorf("Secret %s entry %s contains the root key", obj.Metadata.Name, entry)
@@ -119,7 +122,7 @@ instance:
 			t.Fatalf("full profile did not render Job %s", job)
 		}
 	}
-	if key != rootKeyFixture || !strings.Contains(legacy, rootKeyFixture) || runtime == "" || strings.Contains(runtime, rootKeyFixture) {
+	if key != base64.StdEncoding.EncodeToString([]byte(rootKeyFixture)) || !strings.Contains(legacy, rootKeyFixture) || runtime == "" || strings.Contains(runtime, rootKeyFixture) {
 		t.Error("expected the same key in the dedicated Secret and the legacy document only")
 	}
 

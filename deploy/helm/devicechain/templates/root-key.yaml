@@ -13,6 +13,8 @@ metadata:
   annotations:
     helm.sh/resource-policy: keep
 type: Opaque
-stringData:
-  rootKey: {{ .Values.instance.config.infrastructure.secrets.rootKey | quote }}
+immutable: true
+{{- /* Render the stored bytes directly so an unchanged key adds no data field to a Helm upgrade patch. */}}
+data:
+  rootKey: {{ .Values.instance.config.infrastructure.secrets.rootKey | b64enc | quote }}
 {{- end }}

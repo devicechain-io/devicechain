@@ -5,6 +5,7 @@ package charttest
 
 import (
 	"encoding/base64"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
@@ -14,6 +15,9 @@ import (
 	"helm.sh/helm/v3/pkg/chart/loader"
 	"helm.sh/helm/v3/pkg/chartutil"
 	"helm.sh/helm/v3/pkg/engine"
+	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/util/strategicpatch"
+	"k8s.io/apimachinery/pkg/util/yaml"
 	"k8s.io/client-go/rest"
 )
 
@@ -23,6 +27,62 @@ const (
 	rootKeySecret    = "dci-devicechain-root-key"
 	configSecret     = "dci-devicechain-config"
 )
+
+func TestRootKeySecretRender(t *testing.T) {
+	input := "instance:\n  config:\n    infrastructure:\n      secrets:\n        rootKey: " + rootKeyFixture + "\n"
+	var original corev1.Secret
+	for _, tc := range []struct {
+		name string
+		live map[string]string
+	}{
+		{"offline", nil},
+		{"connected", map[string]string{rootKeySecret: fmt.Sprintf(`{"rootKey":%q}`, base64.StdEncoding.EncodeToString([]byte(rootKeyFixture)))}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			files, err := renderWithRootKeyLookup(t, input, tc.live)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var secret corev1.Secret
+			if err := yaml.Unmarshal([]byte(files["devicechain/templates/root-key.yaml"]), &secret); err != nil {
+				t.Fatal(err)
+			}
+			if secret.Immutable == nil || !*secret.Immutable {
+				t.Fatal("the dedicated root-key Secret must render immutable: true")
+			}
+			if string(secret.Data["rootKey"]) != rootKeyFixture || len(secret.Data) != 1 || len(secret.StringData) != 0 {
+				t.Fatal("the dedicated Secret must render the original root key in data")
+			}
+			if tc.live == nil {
+				original = secret
+				return
+			}
+
+			// A chart revision can change metadata without changing the stored key.
+			secret.Labels["example.com/revision"] = "next"
+			secret.Annotations["example.com/note"] = "updated"
+			patchSchema, err := strategicpatch.NewPatchMetaFromStruct(corev1.Secret{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			before, err := json.Marshal(original)
+			if err != nil {
+				t.Fatal(err)
+			}
+			after, err := json.Marshal(secret)
+			if err != nil {
+				t.Fatal(err)
+			}
+			patch, err := strategicpatch.CreateThreeWayMergePatch(before, after, before, patchSchema, true)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if string(patch) != `{"metadata":{"annotations":{"example.com/note":"updated"},"labels":{"example.com/revision":"next"}}}` {
+				t.Fatal("a same-key upgrade must patch only the changed metadata")
+			}
+		})
+	}
+}
 
 func TestRootKeyUpgradeLookup(t *testing.T) {
 	for _, tc := range []struct {
