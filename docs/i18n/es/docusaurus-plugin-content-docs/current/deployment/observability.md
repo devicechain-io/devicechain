@@ -1418,8 +1418,23 @@ confirma, incluido el tiempo, hasta `projection.lingerMillis`, que espera a que 
 | Ajuste (configuración de `device-state`) | Valor por defecto | Qué hace |
 | --- | --- | --- |
 | `projection.writers` | `4` | Escritores en paralelo, cada uno con una conexión a la base de datos mientras fusiona. Debe ser menor que `rdbConfiguration.maxOpenConnections` (20 si no se indica). |
-| `projection.maxBatch` | `64` | Máximo de eventos fusionados en una transacción, de `1` a `64`. `1` desactiva los lotes. |
+| `projection.coalesceWindowMillis` | `0` | Ventana máxima para fusionar entre lotes eventos repetidos del mismo inquilino y dispositivo en una réplica. Admite de `0` a `500` ms. Usa `150` para una ventana breve o `0` para el procesamiento por lotes habitual. |
+| `projection.maxBatch` | `64` | Máximo de entregas recogidas por lote de entrada, de `1` a `64`. `1` recoge una entrega cada vez. La fusión entre lotes puede combinar miembros de varios lotes de entrada. |
 | `projection.lingerMillis` | `10` | Cuánto espera un escritor a más eventos antes de fusionar un lote incompleto, hasta `1000`. Los escritores se turnan para recibir un lote, así que la espera llena un solo lote al ritmo total de la réplica. Un escritor que encuentra eventos esperando no espera. `0` fusiona lo que ya está esperando. |
+
+Con la fusión entre lotes activada, la ventana se cierra cuando se agota el tiempo o un lector
+de eventos resueltos alcanza 64 pares distintos de inquilino y dispositivo, 1 MiB de carga
+contabilizada o 256 miembros admitidos. Añade el ajuste cuando todas las réplicas de
+`device-state` se hayan actualizado a la versión 1.12. Las réplicas anteriores rechazan la
+nueva clave al arrancar. La ventana puede añadir latencia al estado en vivo.
+Para medir el efecto sobre la base de datos, divide la tasa de
+`devicechain_devicestate_state_parent_writes_total` por la de
+`devicechain_devicestate_state_admitted_events_total`. El numerador cuenta las filas insertadas
+o actualizadas en transacciones confirmadas y el denominador incluye las reentregas.
+`devicechain_devicestate_state_coalesce_events_per_write` mide los miembros fusionados por dispositivo.
+`devicechain_devicestate_state_coalesce_flushes_total` indica los motivos de cierre de la ventana, y
+`devicechain_devicestate_state_coalesce_buffer_devices` y
+`devicechain_devicestate_state_coalesce_buffer_bytes` indican la ocupación del búfer.
 
 Los lotes ayudan a sostener el rendimiento en una base de datos replicada. Las fusiones del mismo
 dispositivo compiten por el bloqueo de la misma fila. En pruebas de carga sostenida en un clúster

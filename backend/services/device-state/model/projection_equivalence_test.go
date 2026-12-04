@@ -234,6 +234,12 @@ type equivalenceCase struct {
 // assertEquivalent runs c on two fresh databases from newApi and compares them.
 func assertEquivalent(t *testing.T, newApi func(t *testing.T, name string) *Api, c equivalenceCase) {
 	t.Helper()
+	assertEquivalentWith(t, newApi, c, (*Api).MergeProjectionBatch)
+}
+
+func assertEquivalentWith(t *testing.T, newApi func(t *testing.T, name string) *Api, c equivalenceCase,
+	merge func(*Api, context.Context, []ProjectionUpdate) error) {
+	t.Helper()
 	a, b := newApi(t, "a"), newApi(t, "b")
 	for _, api := range []*Api{a, b} {
 		for _, u := range c.seed {
@@ -252,7 +258,7 @@ func assertEquivalent(t *testing.T, newApi func(t *testing.T, name string) *Api,
 			t.Fatalf("one at a time: %v", err)
 		}
 	}
-	if err := b.MergeProjectionBatch(context.Background(), c.updates); err != nil {
+	if err := merge(b, context.Background(), c.updates); err != nil {
 		t.Fatalf("batch: %v", err)
 	}
 	ra, rb := projectionRows(t, a), projectionRows(t, b)
@@ -393,6 +399,9 @@ func equivalenceCases() []equivalenceCase {
 			want: []string{"reading tenant-a/d1/temp value=3 ", "reading tenant-a/d2/temp value=5 "}},
 		{name: "fixes at t1 then t0: t1 stays",
 			updates: []ProjectionUpdate{fix(A, "d1", at(time.Minute), 28.75), fix(A, "d1", at(0), 28.5)},
+			want:    []string{"fix tenant-a/d1 lat=28.75 "}},
+		{name: "fixes in the same stored microsecond keep the first",
+			updates: []ProjectionUpdate{fix(A, "d1", at(1100*time.Nanosecond), 28.75), fix(A, "d1", at(1300*time.Nanosecond), 28.5)},
 			want:    []string{"fix tenant-a/d1 lat=28.75 "}},
 		{name: "two tenants reusing one device token stay apart",
 			updates: []ProjectionUpdate{

@@ -29,6 +29,8 @@ type Api struct {
 	// its bound enforcement deleted (dropped_measurement_evicted_total). Wired
 	// after construction because the instrument is built after the Api; nil counts nothing.
 	OnDroppedEvicted func(n int64)
+	// OnProjectionParentWrites receives the affected parent rows of each committed projection transaction.
+	OnProjectionParentWrites func(rows int64)
 }
 
 // Create a new API instance.
