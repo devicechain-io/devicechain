@@ -28,7 +28,7 @@ type deviceTokenTombstone struct {
 
 func NewDeviceTokenTombstonesSchema() *gormigrate.Migration {
 	return &gormigrate.Migration{
-		ID: "20270112160016",
+		ID: "20270115000016",
 		Migrate: func(tx *gorm.DB) error {
 			return tx.AutoMigrate(&deviceTokenTombstone{})
 		},

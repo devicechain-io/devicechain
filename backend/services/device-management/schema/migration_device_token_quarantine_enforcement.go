@@ -30,7 +30,7 @@ type deviceTokenIncarnation struct {
 
 func NewDeviceTokenQuarantineEnforcementSchema() *gormigrate.Migration {
 	return &gormigrate.Migration{
-		ID: "20270112160017",
+		ID: "20270115000017",
 		Migrate: func(tx *gorm.DB) error {
 			if err := tx.AutoMigrate(&deviceCertificateReset{}, &deviceTokenIncarnation{}); err != nil || tx.Dialector.Name() != "postgres" {
 				return err
