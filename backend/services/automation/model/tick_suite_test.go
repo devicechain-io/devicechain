@@ -12,16 +12,37 @@ package model
 import (
 	"database/sql"
 	"fmt"
+	"sort"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/intent"
 	"github.com/devicechain-io/dc-microservice/rdb"
+	"github.com/devicechain-io/dc-microservice/rdb/partialupdatetest"
 	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
 )
 
 func runTickSuite(t *testing.T, open storageOpener) {
+	t.Run("tick: a lifecycle write makes an old runtime immediately due", func(t *testing.T) {
+		st := open(t)
+		api := st.api(newStoreSeam())
+		ctx := tenantCtx(tenantA)
+		in := mustPublish(t, api, tenantA, create(t, api, tenantA, "new-epoch-due", spec{}))
+		id := int64(in.ID)
+		claim := mustAcquire(t, api, tenantA, id)
+		_, err := api.CompleteEvaluation(ctx, claim, recorded(1))
+		require.NoError(t, err)
+		require.NoError(t, st.raw(`UPDATE intent_runtime SET next_due_at = ? WHERE intent_id = ?`, time.Now().UTC().Add(time.Hour), id))
+		require.Empty(t, candidateIDs(t, api, 20))
+		// The v1.11 writer changes the intent row without touching runtime.
+		require.NoError(t, st.raw(`UPDATE intents SET epoch = epoch + 1 WHERE id = ?`, id))
+		require.Equal(t, []TickCandidate{{TenantID: tenantA, IntentID: id}}, candidateIDs(t, api, 20))
+		newClaim := mustAcquire(t, api, tenantA, id)
+		require.Equal(t, claim.Epoch+1, newClaim.Epoch)
+		require.Empty(t, candidateIDs(t, api, 20), "the new epoch's live claim suppresses discovery")
+	})
 	t.Run("tick: candidates are the reconciled lifecycles that are due and unclaimed", func(t *testing.T) { tickCandidates(t, open(t)) })
 	t.Run("tick: candidates are ranked per tenant", func(t *testing.T) { tickFairness(t, open(t)) })
 	t.Run("tick: acquire takes a due claim once and never a live one", func(t *testing.T) { tickAcquire(t, open(t)) })
@@ -35,6 +56,20 @@ func runTickSuite(t *testing.T, open storageOpener) {
 	t.Run("tick: a rollback before commit leaves nothing", func(t *testing.T) { tickCrashBeforeCommit(t, open(t)) })
 	t.Run("tick: a fenced tenant is refused", func(t *testing.T) { tickFenced(t, open(t)) })
 	t.Run("tick: another tenant's intent is not found", func(t *testing.T) { tickIsolation(t, open(t)) })
+}
+
+func TestFullReconcilerSkipsCandidateDiscovery(t *testing.T) {
+	r, err := NewReconciler(nil, nil, func() bool { return true })
+	require.NoError(t, err)
+	for range ReconcileWorkers {
+		r.slots <- struct{}{}
+	}
+	require.NoError(t, r.Pass(t.Context()))
+}
+
+func TestOnlyBoundedPrefixesEnterDueCandidateRanking(t *testing.T) {
+	require.Equal(t, 2, strings.Count(dueSampleSQL, "LIMIT ?"),
+		"both due indexes are capped before their results are merged and ranked")
 }
 
 const insertPlanned = `INSERT INTO intents (created_at, updated_at, tenant_id, token, name, owner, lifecycle, epoch)
@@ -74,7 +109,13 @@ func plansOf(t *testing.T, api *Api, tenant string, id int64) []IntentPlan {
 func eventsByID(t *testing.T, api *Api, tenant string, id int64) []IntentEvent {
 	t.Helper()
 	var rows []IntentEvent
-	require.NoError(t, api.RDB.DB(tenantCtx(tenant)).Where("intent_id = ?", id).Order("id").Find(&rows).Error)
+	db := api.RDB.DB(tenantCtx(tenant))
+	require.NoError(t, db.Where("intent_id = ?", id).Order("id").Find(&rows).Error)
+	var evaluations []IntentEvent
+	require.NoError(t, db.Raw(`SELECT * FROM intent_evaluation_events WHERE tenant_id = ? AND intent_id = ? ORDER BY id`,
+		tenant, id).Scan(&evaluations).Error)
+	rows = append(rows, evaluations...)
+	sort.SliceStable(rows, func(i, j int) bool { return rows[i].At.Before(rows[j].At) })
 	return rows
 }
 
@@ -112,6 +153,37 @@ func candidateIDs(t *testing.T, api *Api, limit int) []TickCandidate {
 	cs, err := api.intentTickCandidates(tenantCtx(tenantA), limit)
 	require.NoError(t, err)
 	return cs
+}
+
+func TestIndexedTickCandidatesFilterLifecycles(t *testing.T) {
+	db := partialupdatetest.NewSQLiteDB(t)
+	// Run the indexed path's actual SQL, adapting only the due-time expression for SQLite.
+	require.NoError(t, db.Callback().Row().Before("gorm:row").Register("test:sqlite_due_time", func(tx *gorm.DB) {
+		query := strings.NewReplacer("GREATEST(", "max(", "TIMESTAMPTZ '", "'").Replace(tx.Statement.SQL.String())
+		tx.Statement.SQL.Reset()
+		tx.Statement.SQL.WriteString(query)
+	}))
+	require.NoError(t, db.Exec(`CREATE TABLE intents (
+		id INTEGER PRIMARY KEY, tenant_id TEXT, lifecycle TEXT, deleted_at TEXT, epoch_due_at TEXT)`).Error)
+	require.NoError(t, db.Exec(`CREATE TABLE intent_runtime (
+		intent_id INTEGER PRIMARY KEY, tenant_id TEXT, claim_epoch INTEGER, next_due_at TEXT, claim_until TEXT)`).Error)
+	require.NoError(t, db.Exec(`INSERT INTO intents VALUES
+		(1, 'acme', 'SHADOW', NULL, NULL),
+		(2, 'acme', 'SHADOW', NULL, '2002-01-01'),
+		(3, 'acme', 'SHADOW', '2001-01-01', '2001-01-01')`).Error)
+	// Stale work fills each queue's sampled prefix if eligibility is checked after sampling.
+	const sampleSize = 4 * MaxCandidatesPerPass
+	require.NoError(t, db.Exec(`WITH RECURSIVE stale(id) AS (
+		SELECT 4 UNION ALL SELECT id + 1 FROM stale WHERE id < ?
+	) INSERT INTO intents SELECT id, 'acme', 'SUSPENDED', NULL, '2001-01-01' FROM stale`, sampleSize+3).Error)
+	require.NoError(t, db.Exec(`INSERT INTO intent_runtime
+		SELECT id, tenant_id, NULL, '2001-01-01', NULL FROM intents WHERE id >= 3
+		UNION ALL SELECT 1, 'acme', NULL, '2002-01-01', NULL`).Error)
+
+	api := &Api{}
+	got, err := api.indexedTickCandidates(db, 2, nil)
+	require.NoError(t, err)
+	require.Equal(t, []TickCandidate{{TenantID: tenantA, IntentID: 1}, {TenantID: tenantA, IntentID: 2}}, got)
 }
 
 func tickCandidates(t *testing.T, st storage) {

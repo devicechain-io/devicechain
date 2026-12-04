@@ -22,6 +22,7 @@ const (
 	Supported Support = iota
 	RouteAbsent
 	FieldAbsent
+	PreviewAbsent
 )
 
 type Client interface {
@@ -79,6 +80,12 @@ func (c *sessionClient) Probe(ctx context.Context, endpoint, document string, va
 		return Supported, err
 	}
 	if len(schema.ValidateWithVariables(document, vars)) > 0 {
+		switch document {
+		case statusQuery, plansQuery, shadowReportQuery:
+			if len(schema.Validate(`{ intent(token: "probe") { token } }`)) == 0 {
+				return PreviewAbsent, nil
+			}
+		}
 		return FieldAbsent, nil
 	}
 	return Supported, nil
@@ -92,9 +99,10 @@ type API struct {
 }
 
 func (a *API) query(ctx context.Context, document string, vars map[string]any, out any) error {
-	last := Supported
+	first := Supported
+	mixed := false
 	absent := 0
-	for range 3 {
+	for i := range 3 {
 		support, err := a.Client.Probe(ctx, a.Endpoint, document, vars)
 		if err != nil {
 			var status *userclient.StatusError
@@ -107,7 +115,11 @@ func (a *API) query(ctx context.Context, document string, vars map[string]any, o
 			}
 			return fmt.Errorf("still upgrading; retry (intent support unknown: %w)", err)
 		}
-		last = support
+		if i == 0 {
+			first = support
+		} else if support != first {
+			mixed = true
+		}
 		if support == Supported {
 			a.seen = true
 		} else {
@@ -115,10 +127,10 @@ func (a *API) query(ctx context.Context, document string, vars map[string]any, o
 		}
 	}
 	if absent > 0 {
-		if a.seen {
+		if a.seen || mixed || first == PreviewAbsent {
 			return errors.New("still upgrading; retry")
 		}
-		if last == RouteAbsent {
+		if first == RouteAbsent {
 			return errors.New("this instance does not serve intents (automation route absent)")
 		}
 		return errors.New("this instance does not serve intents (intent field absent)")

@@ -156,6 +156,8 @@ In **v1.11** the automation area's `previewIntent` query joins the preview tier,
 `intent:write` and `device:read` together; agent and service identities and scoped members are
 refused. Promotion: **two minors after it joined (default)**.
 
+In **v1.12** the automation area's `Intent.status` field and its `intentPlans` and `intentShadowReport` queries join the preview tier, with their dedicated types (`IntentStatus`, `IntentPlan`, `IntentState`, `IntentHealth`, `IntentPlanSearchCriteria`, `IntentPlanSearchResults`, `IntentShadowReport`, `IntentShadowStatusTime`, `IntentShadowCodeCount`), the status codes they serve and the refusal codes `INVALID_WINDOW` and `WINDOW_TOO_LARGE`. They require `intent:read`; service tokens and scoped members are refused. Promotion: **two minors after they joined (default)**.
+
 In **v1.11** `dcctl doctor` joins the preview tier: the command, its flags (`--instance`,
 `--kube-context`, `--json`, `--expect-fail`, `--timeout`), the check ids it prints (`db-secret`,
 `migration`, `privileges`, `serving-pods`, `config-wiring`, `config-document`, `runtime-load`,
