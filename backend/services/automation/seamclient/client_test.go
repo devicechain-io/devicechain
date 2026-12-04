@@ -409,6 +409,9 @@ func TestTheMetricLabelsAreFixed(t *testing.T) {
 	_, _ = newClient(t, dm).Digest(tenantCtx(t), self, "dim")
 	require.Equal(t, len(seamclient.Ops)*len(seamclient.Results), testutil.CollectAndCount(seamclientCalls()),
 		"every series is pre-registered and no other exists")
+	// The exported name is fixed: alerts, the metrics reference and the release notes name it.
+	require.Equal(t, len(seamclient.Ops)*len(seamclient.Results),
+		testutil.CollectAndCount(seamclientCalls(), "devicechain_automation_intent_seam_calls_total"))
 }
 
 func ptr[T any](v T) *T { return &v }

@@ -511,6 +511,9 @@ var sweepTokenArgs = map[string]string{
 	// intent's version history, which is empty because the probe never publishes it.
 	"automation.intent.token":         "intent",
 	"automation.intentVersions.token": "intent",
+	// The intent's recorded plans: the ambiguous token is the intent's, and the list is empty for a
+	// draft the probe never publishes.
+	"automation.intentPlans.token": "intent",
 	// Both protection reads are keyed by the protected profile, including the empty
 	// break-glass ledger. The policy receipt's own key is not a separate resource.
 	"device-management.automationReviewPolicy.profileToken":     "device-profile",
@@ -721,6 +724,7 @@ var sweepExemptions = map[string]string{
 	"user-management.principalStanding": "answers only device-management's own SERVICE token, which asks it under a " +
 		"profile lock when a protected profile publishes; every other caller, the tenant administrator this probe runs " +
 		"as included, is refused by design. It holds no row of its own: it reads the memberships members already sweeps",
+	"automation.intentShadowReport":                 "takes a REQUIRED time window (`from`) that no value this tool can defend: a window the probe invents reads a draft intent that never ran and answers an all-zero report, which is a clean sweep that read nothing. It holds no row of its own: it aggregates the intent_events, intent_evaluation_events and intent_plans rows the sweep reads through intent, intentPlans and intentVersions",
 	"automation.previewIntent":                      "takes an intent DOCUMENT rather than a stored token, and answers what device-management says about that document's target at the moment it is asked; it holds no row of its own and writes none. The rows it reads are swept through intent, intents and intentVersions",
 	"device-management.configurationKeyStateDigest": "answers only a SERVICE token whose subject is the automation service (the intent observation seam); the tenant administrator this probe runs as is refused by design. It holds no row of its own: it reads devices, attributes, profile versions and group versions, which the sweep reads through their own doors",
 	"device-management.configurationKeyState":       "answers only a SERVICE token whose subject is the automation service (the intent observation seam); the tenant administrator this probe runs as is refused by design. It holds no row of its own: it pages the rows configurationKeyStateDigest summarizes",

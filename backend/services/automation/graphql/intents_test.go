@@ -29,9 +29,11 @@ var mutationDocs = map[string]string{
 }
 
 var queryDocs = map[string]string{
-	"intent":         `{ intent(token: "t") { token } }`,
-	"intents":        `{ intents(criteria: {pageNumber: 1, pageSize: 10}) { results { token } } }`,
-	"intentVersions": `{ intentVersions(token: "t", criteria: {pageNumber: 1, pageSize: 10}) { results { version } } }`,
+	"intent":             `{ intent(token: "t") { token } }`,
+	"intents":            `{ intents(criteria: {pageNumber: 1, pageSize: 10}) { results { token } } }`,
+	"intentVersions":     `{ intentVersions(token: "t", criteria: {pageNumber: 1, pageSize: 10}) { results { version } } }`,
+	"intentPlans":        `{ intentPlans(token: "t", criteria: {pageNumber: 1, pageSize: 10}) { results { version } } }`,
+	"intentShadowReport": `{ intentShadowReport(token: "t", from: "2026-01-01T00:00:00Z") { plansRecorded } }`,
 }
 
 // served returns the names of the root fields of one operation type ("query" or "mutation"),

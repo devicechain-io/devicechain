@@ -122,6 +122,7 @@ backend/k8s/executor/foundation_test.go
 backend/k8s/functionalarea/release_contract_test.go
 backend/k8s/functionalarea/release_images_contract_test.go
 backend/services/ai-inference/inference/documents_test.go
+backend/services/automation/boundary_test.go
 backend/services/automation/graphql/limits_test.go
 backend/services/automation/model/evaluate_test.go
 backend/services/automation/seamclient/documents_test.go
