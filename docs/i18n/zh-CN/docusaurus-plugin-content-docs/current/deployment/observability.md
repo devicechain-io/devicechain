@@ -245,12 +245,20 @@ DETECT/REACT 引擎（参见[事件处理](../concepts/event-processing.md)）�
 | `JetStreamDurableUnreadNearFull` | warning | 消费者未读内容超过流容量 80%，持续五分钟，尚未丢失。已读消息不算，保存已处理历史的满流不触发。未读积压到达上限后，最旧消息丢弃，尚未读取的内容无法处理。对事件处理检测消费者，测量的是消费者而非重放检查点；检查点不落后于已确认位置，因此该值至少覆盖检测可能丢失内容。 | 查服务日志、数据库和 `JetStreamDurableFallingBehind`。流不足时，提高流上限并同步扩大 JetStream 卷。两条背压消费者改由 `JetStreamUnreadBacklogNearFull` 覆盖，见[背压](#ingest-backpressure)。 |
 | `JetStreamCaptureBacklogWillOverflow` | critical | 捕获流保存来自 MQTT 设备的事件，直到 `event-sources` 转发它们。按其未转发积压在过去三分钟的增长速度，该流将在十分钟内写满，且积压已至少达到上限的 10%。代理已经向设备确认了其中每一个事件，因此无法拒绝它们：流一旦写满，就会丢弃最旧的未转发事件（`JetStreamDurableLostUnread`），而设备永远不会得知。它比 `JetStreamDurableUnreadNearFull` 早几分钟触发，因为快速增长的积压可能在不到其 5 分钟的时间内从空到开始丢弃。 | 设备发布的速度超过了 `event-sources` 转发的速度。如果 `event-sources` 的 CPU 并不繁忙，限制在于其发布窗口：`devicechain_eventsources_jetstream_publish_window_full_seconds_total{writer="capture"}` 每秒增长接近一秒。增加 `event-sources` 副本，每个副本都有自己的窗口：`capture.publishWindow` 默认已是其最大值 1024，只有在被调低过时才需调高。如果 `JetStreamIngestBackpressureEngaged` 正在触发，慢的消费者在更下游。若需争取时间，请同时调高 `streamMaxBytes` 和 JetStream 卷；如果流先按消息数写满（负载较小时），也要调高 `streamMaxMsgs`。捕获流会完整使用这些上限，`event-sources` 在重启时应用它们。 |
 | `JetStreamCaptureBacklogGrowing` | warning | `JetStreamCaptureBacklogWillOverflow` 的早期预警。捕获流保存来自 MQTT 设备的事件，直到 `event-sources` 转发它们。按其未转发积压在过去五分钟的增长速度，该流将在二十分钟内写满，且积压已至少达到上限的 10%。代理已经向设备确认了其中每一个事件，因此无法拒绝它们：流一旦写满，就会丢弃最旧的未转发事件（`JetStreamDurableLostUnread`），而设备永远不会得知。在一次负载测试中，严重级别的告警在丢失开始前两分钟触发；此告警则为先行扩容留出时间。 | 设备发布的速度超过了 `event-sources` 转发的速度。请立即增加 `event-sources` 副本，每个副本都有自己的发布窗口，并检查其 CPU 以及 `devicechain_eventsources_jetstream_publish_window_full_seconds_total{writer="capture"}`。如果 `JetStreamIngestBackpressureEngaged` 正在触发，慢的消费者在更下游。若需争取时间，请同时调高 `streamMaxBytes` 和 JetStream 卷。 |
-| `JetStreamCaptureLeaderChanged` | warning | 过去 15 分钟内，捕获流在有事件到达时更换了主节点（`devicechain_*_jetstream_stream_leader_changes_total`，由每 30 秒读取的代理流信息计数，并要求同一时段内 `devicechain_eventsources_total_inbound_messages` 有增长）。流没有主节点的那几秒里，代理的 MQTT 网关仍会向设备确认写入该流的 QoS 1 发布，却没有把它们存到任何地方，也没有任何计数器记录：**切换期间发布的 MQTT 事件可能已被确认却丢失**，且 `JetStreamDurableLostUnread` 不会因这种丢失触发。在每秒 12,000 个事件的测试中，一次这样的主节点退位丢失了约五秒的事件。默认设置还有第二种丢失已确认事件的方式，本告警不涵盖，且不需要更换主节点：如果 `event-sources` 在持续负载下落后，直到捕获流达到上限，该流会丢弃最早的未读消息，由 `JetStreamDurableLostUnread` 报告（来自 `devicechain_<area>_jetstream_consumer_unread_skipped_total`）。短于一个采样周期且回到同一服务器的切换不会被发现。代理的滚动重启（包括升级时的滚动）同样会移动主节点，并且无论流量大小都可能以同样的方式丢失事件；由于它会在例行重启时触发，因此这是警告级别。开启 `infrastructure.nats.mqttFailClosed` 后，QoS 1 事件由代理的消息存储保存，不会以这种方式丢失；只有 QoS 0 事件会。该限制见 [MQTT：平台代理](../reference/transport-matrix.md#mqtt--the-platform-broker)。 | 在代理日志中查找 `Leader falling behind, stepping down`：这表示主节点所在节点过载。检查代理节点的 CPU，以及捕获流的主节点是否与 inbound-events 的主节点在同一节点上（`nats stream cluster step-down --preferred` 可移动它）。丢失的事件无法恢复；切换发生的时间界定了需要在设备自身记录中核对的范围。请在低流量时段安排计划内的代理重启。 |
+| `JetStreamCaptureLeaderChanged` | warning | 过去 15 分钟内，捕获流在接入活跃时更换了主节点。每 30 秒采样一次代理的流信息。如果两次采样之间的选举回到同一个代理，可能无法观测到。 | 查看 `MqttCaptureGapSuspected` 和 Ingest 仪表板。检查代理 CPU、日志中的 `Leader falling behind, stepping down`，以及捕获流和 inbound-events 流的主节点是否在同一个代理上。请在低流量时段安排计划内的重启。 |
+| `MqttCaptureGapSuspected` | warning | 在故障开放模式下，过去 15 分钟内捕获流主节点切换前后的 MQTT 捕获序列缺口估算值大于零。 | 在 Ingest 中查看估算值和计量覆盖情况。检查捕获流的主节点与仲裁状态，以及代理的日志、CPU 和存储。启用 `infrastructure.nats.mqttFailClosed` 后，QoS 1 接入从 MQTT 消息存储读取，可避免这种捕获缺口。 |
 | `JetStreamReaderForeignDropped` | warning | 过去 15 分钟内，设备捕获读取器丢弃了存放在它不读取的 subject 下的消息（`devicechain_*_jetstream_reader_foreign_dropped_total`）。代理把整个捕获流交给该读取器，读取器只保留设备发布遥测所用的 subject。设备的发布不会以其他 subject 落入其中，因此被丢弃的消息是经由别的途径写入该流的，最可能是另一个流上的推送消费者，其投递 subject 是某个设备遥测 subject。没有任何消息被转发，也没有缺失任何设备事件。请找出该推送消费者（在每个流上执行 `nats consumer ls`）以及创建它的登录凭据。event-sources 会记录它丢弃的第一条消息的 subject 和序号。 |
 | `FailedEventsSustained` | warning | 同一原因的事件被拒绝或无法存储的速率持续 15 分钟超过每秒一条。这可能是单个设备以该速率发送，也可能是许多设备同时失败。 | `reason` 标签给出原因。在控制台打开**摄取失败（Ingest failures）**（或查询 `failedEvents`）查看受影响的设备和平台的说明：`unauthenticated` 表示许多设备的凭据错误或缺失，`device_not_found` 表示设备从未注册或发送了错误的令牌，`not_gateway_child` 表示网关为不属于它的设备发布，`api_call_failed` 表示某个平台服务故障。不会重新发送任何内容：修复原因后，设备的下一批事件即被接受。参见[为什么我的设备数据没有出现](../guides/why-isnt-my-data-showing-up.md)。 |
 | `JetStreamStreamNearFull` | info | 保存运营方记录而非供服务处理消息的流，字节或消息占用超过 80% 持续十分钟，包括 `failed-decode`、`failed-events`、`connector-dispatch.dead`、`max-deliveries`，以及用户管理未报告读取时的 `dead-letters`。无人处理这些记录，满后会丢弃尚未查看的内容。服务读取的流不在此范围，因为通常保留一周历史、常接近上限，改监控消费者。 | 找到填满原因：拒绝载荷的解码器、解析/存储失败事件、目标拒绝所有发送的连接器。`dead-letters` 检查用户管理是否运行。仅在需要更长保留时提高上限。kube-prometheus-stack 默认 Alertmanager 抑制 `info`，要接收需明确路由。 `failed-events` 由失败事件索引（event-management）读取，因此只要该读取方在上报，此告警就不再覆盖它，改由 `JetStreamDurableUnreadNearFull` 监视该读取方的积压。 |
 | `JetStreamDurableLostUnread` | critical | 消费者越过读取前已被移除的消息，这些消息从未处理。 | 租户正在删除时属预期，因为删除移除了未读内容。否则是消费者落后时流已满：容量不足，或消费慢于生产。 在开启了 [MQTT 故障关闭确认](#mqtt-fail-closed)的实例上，捕获流的 durable 不会触发此告警，因为该流丢弃的副本是可跳过的；其他 durable 仍会触发。 |
 | `JetStreamDurableStalledBehindStream` | critical | 消费者至少两分钟未获得消息，流却已丢弃它前面的消息。仍在读取的慢消费者不触发，其损失由 `JetStreamDurableLostUnread` 报告。 | 服务仍运行才能报告，但消费者不读取。检查处理是否卡在数据库等依赖，或 Pod 等待就绪。无法快速修复时，提高流上限以停止丢弃。 |
+
+`devicechain_eventsources_mqtt_capture_gap_estimated_total` 比较代理账户的 MQTT 消息存储与捕获流的序列推进量。
+每次捕获采样前后各读取一次 MQTT 消息存储。两次捕获采样各自的前后读取区间内，MQTT 存储序列推进量之和
+是估算值因采样时间差而减少的上限。其他 MQTT 主题、QoS 级别和仍在进行的写入可能使估算值偏高或偏低。
+零值也可能表示未观测到选举，或没有可用的采样区间。Pod 有可比较的区间时，
+`devicechain_eventsources_mqtt_capture_accounting_enabled` 为 1。停用计量、缺少样本或样本不可比较时，该值为 0。
+Ingest 使用各 Pod 中最大的增量，以避免对重叠观测重复计数。
 
 上限位于 `instance.config.infrastructure.nats`：高吞吐流使用 `streamMaxBytes`，其他使用 `streamMaxBytesCold`，以及 `streamMaxMsgs`。JetStream 卷按总和配置，因此提高上限时同步扩卷，参见[初始化实例](./bootstrap.md)。为每个事件各保存一条消息的三个流还按时间确定大小，参见[事件流能撑过多长时间的故障](#outage-runway)。
 
@@ -756,8 +764,13 @@ UPDATE "event-management".calculated_backfills
 | 设置（`device-state`） | 默认值 | 作用 |
 | --- | --- | --- |
 | `projection.writers` | `4` | 并行写入器，每个合并时一个连接，低于 `rdbConfiguration.maxOpenConnections`（默认 20）。 |
-| `projection.maxBatch` | `64` | 单事务最大合并事件数，范围 `1`–`64`，`1` 禁用批量。 |
+| `projection.coalesceWindowMillis` | `0` | 在单个副本上跨批次合并同一租户、同一设备的多条事件的最长窗口，范围为 `0`–`500` 毫秒。设为 `150` 可启用短窗口，设为 `0` 则使用常规批处理。 |
+| `projection.maxBatch` | `64` | 每个输入批次收集的最大投递数，范围为 `1`–`64`。设为 `1` 时每次收集一个投递。跨批次合并可处理来自多个输入批次的事件成员。 |
 | `projection.lingerMillis` | `10` | 不满批最大等待，上限 `1000`。各写入器轮流接收一批，因此等待以副本的全部速率填满同一批；已有等待事件时不等。`0` 直接合并已有内容。 |
+
+启用跨批次合并后，窗口到期时即提交缓冲区供写入。解析后事件的读取器达到 64 个不同的租户与设备组合、1 MiB 的计量载荷或 256 个已接纳的事件成员时，也会提交缓冲区。请在所有 `device-state` 副本升级到 v1.12 后添加此设置。旧版本副本会在启动时拒绝新配置项。窗口可能增加实时状态的延迟。
+要衡量对数据库工作量的影响，可将 `devicechain_devicestate_state_parent_writes_total` 的速率除以 `devicechain_devicestate_state_admitted_events_total` 的速率。分子统计已提交的投影事务实际插入或更新的行数，分母包含重新投递的事件。
+`devicechain_devicestate_state_coalesce_events_per_write` 记录每次设备合并包含的事件成员数。`devicechain_devicestate_state_coalesce_flushes_total` 记录窗口关闭的原因，`devicechain_devicestate_state_coalesce_buffer_devices` 和 `devicechain_devicestate_state_coalesce_buffer_bytes` 记录缓冲区的占用量。
 
 批量处理有助于维持复制数据库的吞吐量。对同一设备的合并操作会争用同一行锁。在云集群的持续负载测试中，每个副本使用 4 个写入器，在每秒 16,000 和 20,000 个事件时都能跟上。在这两种速率下，使用 10 个写入器时，行锁等待不断累积，吞吐量骤降。将 `projection.writers` 提高到 4 以上之前，请先测量持续负载下的投影吞吐量和延迟。
 

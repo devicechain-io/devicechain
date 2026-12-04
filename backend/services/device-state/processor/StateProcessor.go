@@ -181,6 +181,9 @@ type StateMetrics struct {
 	// conflictRetries is state_write_conflict_retries_total: single-event writes run again in
 	// place after PostgreSQL aborted them as a deadlock victim or serialization failure.
 	conflictRetries prometheus.Counter
+	admitted        prometheus.Counter
+	parentWrites    prometheus.Counter
+	coalescing      coalescingMetrics
 }
 
 // start marks one message in flight and returns the function that records its result.
@@ -259,6 +262,11 @@ func NewStateMetrics(ms *core.Microservice) *StateMetrics {
 			"Batches that lost a transaction conflict (deadlock victim or serialization failure) and were run again once as the same batch."),
 		conflictRetries: ms.NewCounter("state_write_conflict_retries_total",
 			"Single-event writes run again in place after PostgreSQL aborted them as a deadlock victim or serialization failure."),
+		admitted: ms.NewCounter("state_admitted_events_total",
+			"Resolved event members admitted to the projection, including redeliveries."),
+		parentWrites: ms.NewCounter("state_parent_writes_total",
+			"Device state rows inserted or updated by committed projection transactions."),
+		coalescing: newCoalescingMetrics(ms),
 	}
 }
 
@@ -357,7 +365,14 @@ func (sp *StateProcessor) initializeWorkers() {
 	sp.messages = make(chan messaging.Message, messageBacklog(sp.projection.Writers, sp.projection.MaxBatch))
 	sp.collector = &messaging.Collector{}
 	log.Info().Int("writers", sp.projection.Writers).Int("maxBatch", sp.projection.MaxBatch).
-		Dur("linger", sp.projection.Linger()).Msg("Device state projection writers started")
+		Dur("linger", sp.projection.Linger()).Int("coalesceWindowMillis", sp.projection.CoalesceWindowMillis).
+		Msg("Device state projection writers started")
+	if sp.projection.CoalesceWindowMillis > 0 {
+		// The reader's cancellation also releases the collecting window and cancels
+		// outstanding SQL on this path. Those deliveries remain unacknowledged.
+		sp.workerWG.Go(func() { sp.processMessages(sp.procCtx) })
+		return
+	}
 	for w := 1; w <= sp.projection.Writers; w++ {
 		sp.workerWG.Add(1)
 		// Workers run on a background context (not the cancelable read context)
@@ -427,6 +442,10 @@ func (sp *StateProcessor) handOff(ctx context.Context, msg messaging.Message) bo
 // ctx is the WORKER's context and carries no tenant; each message's own tenant comes from
 // its subject (admit).
 func (sp *StateProcessor) processMessages(ctx context.Context) {
+	if sp.projection.CoalesceWindowMillis > 0 {
+		sp.processCoalesced(ctx)
+		return
+	}
 	w := sp.newWriterBuffers()
 	for {
 		batch, open := w.collect(ctx)
@@ -610,6 +629,9 @@ func (sp *StateProcessor) admitStarted(ctx context.Context, msg messaging.Messag
 	case eventtype.Location:
 		update.Locations = locationInputs(event)
 	}
+	if sp.metrics != nil && sp.metrics.admitted != nil {
+		sp.metrics.admitted.Inc()
+	}
 	return pendingMerge{msg: msg, ctx: msgctx, update: update, done: done}, true
 }
 
@@ -637,11 +659,18 @@ func (sp *StateProcessor) mergeBatch(ctx context.Context, batch []pendingMerge) 
 		err := sp.Api.MergeProjectionBatch(ctx, updates)
 		if err == nil {
 			sp.metrics.committed(len(batch))
+			if sp.projection.CoalesceWindowMillis > 0 {
+				sp.metrics.folded(batch)
+			}
 			// After COMMIT, never inside the transaction.
 			for _, p := range batch {
 				p.msg.Ack()
 				p.done(core.ResultOK)
 			}
+			return
+		}
+		if sp.projection.CoalesceWindowMillis > 0 && ctx.Err() != nil {
+			leaveUnacked(batch)
 			return
 		}
 		// A batch that lost a transaction conflict (PostgreSQL rolled it back whole) is run
@@ -655,8 +684,15 @@ func (sp *StateProcessor) mergeBatch(ctx context.Context, batch []pendingMerge) 
 			sp.metrics.batchConflictRetry()
 			log.Warn().Err(err).Int("events", len(batch)).
 				Msg("A device state batch lost a transaction conflict; running it again")
-			// The workers run on context.Background(), so this is a plain sleep.
-			time.Sleep(time.Duration(5+rand.Intn(21)) * time.Millisecond)
+			delay := time.Duration(5+rand.Intn(21)) * time.Millisecond
+			if sp.projection.CoalesceWindowMillis > 0 {
+				if !waitForMergeRetry(ctx, delay) {
+					leaveUnacked(batch)
+					return
+				}
+			} else {
+				time.Sleep(delay)
+			}
 			continue
 		}
 		sp.metrics.fallback()
@@ -711,13 +747,24 @@ func (sp *StateProcessor) mergeOne(ctx context.Context, msg messaging.Message) {
 // mergeAdmitted retries an individual event with the same atomic parent and child
 // merge used for a batch. The incarnation guard covers every write on a retry.
 func (sp *StateProcessor) mergeAdmitted(p pendingMerge) {
+	if sp.projection.CoalesceWindowMillis > 0 && p.ctx.Err() != nil {
+		p.done(core.ResultRetry)
+		return
+	}
 	if err := sp.retryOnConflict(p.ctx, func() error {
 		return sp.Api.MergeProjectionEvent(p.ctx, p.update)
 	}); err != nil {
+		if p.ctx.Err() != nil && sp.projection.CoalesceWindowMillis > 0 {
+			p.done(core.ResultRetry)
+			return
+		}
 		sp.dispose(p, err, fmt.Sprintf("device projection update for device %s", p.update.DeviceToken))
 		return
 	}
 	sp.metrics.committed(1)
+	if sp.projection.CoalesceWindowMillis > 0 {
+		sp.metrics.folded([]pendingMerge{p})
+	}
 	p.msg.Ack()
 	p.done(core.ResultOK)
 }

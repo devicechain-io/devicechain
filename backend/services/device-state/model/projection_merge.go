@@ -414,6 +414,10 @@ func (api *Api) MergeProjectionBatch(ctx context.Context, updates []ProjectionUp
 	sort.Strings(tenants)
 
 	ctx, ev := withEvictions(ctx)
+	var parentRows int64
+	if api.OnProjectionParentWrites != nil {
+		ctx = context.WithValue(ctx, projectionParentWritesKey{}, &parentRows)
+	}
 	if err := api.RDB.DB(ctx).Transaction(func(tx *gorm.DB) error {
 		for _, t := range tenants {
 			tdb := tx.WithContext(core.WithTenant(ctx, t))
@@ -426,7 +430,18 @@ func (api *Api) MergeProjectionBatch(ctx context.Context, updates []ProjectionUp
 		return err
 	}
 	api.reportEvictions(ev)
+	if api.OnProjectionParentWrites != nil {
+		api.OnProjectionParentWrites(parentRows)
+	}
 	return nil
+}
+
+type projectionParentWritesKey struct{}
+
+func noteProjectionParentWrites(ctx context.Context, rows int64) {
+	if count, ok := ctx.Value(projectionParentWritesKey{}).(*int64); ok {
+		*count += rows
+	}
 }
 
 // mergeTenantBatch is MergeProjectionBatch for one tenant, on a handle bound to it. devices
@@ -577,10 +592,12 @@ func foldIncarnations(tdb *gorm.DB, row *DeviceState, devices map[string][]int, 
 			*row = *blank
 			// Conflict arms never change a stamp. This is the sole event
 			// reset path, protected by the parent's existing row lock.
-			if err := tdb.Model(&DeviceState{}).Where("device_token = ?", row.DeviceToken).
-				UpdateColumn("incarnation", row.Incarnation).Error; err != nil {
-				return false, err
+			result := tdb.Model(&DeviceState{}).Where("device_token = ?", row.DeviceToken).
+				UpdateColumn("incarnation", row.Incarnation)
+			if result.Error != nil {
+				return false, result.Error
 			}
+			noteProjectionParentWrites(tdb.Statement.Context, result.RowsAffected)
 			accepted = nil // earlier updates in this batch belonged to the old row
 		}
 		applyEvent(row, storedTime(u.OccurredAt), storedTransition(u.Presence), u.Identity)
