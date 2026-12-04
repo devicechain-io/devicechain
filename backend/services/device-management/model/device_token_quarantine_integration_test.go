@@ -47,6 +47,10 @@ func recreateDeviceAfterTokenQuarantine(t *testing.T, api *Api, ctx context.Cont
 		return api.advanceTokenDrain(tx, &row, true)
 	}))
 	require.NotNil(t, row.DrainedAt)
+	// The prune pass's other half: this replica's copy of the retention window, which a create
+	// reads but never fetches.
+	_, ok := api.tokenWindow.get(ctx, api.TokenQuarantine, tenant, true)
+	require.True(t, ok)
 	expires := row.DrainedAt.Add(window + time.Second)
 	api.ownershipNow = func() time.Time { return expires }
 	device, err := api.CreateDevice(ctx, request)
@@ -196,6 +200,11 @@ func TestTokenQuarantinePostgresRecoverySerializesWithPrune(t *testing.T) {
 	}
 	f.api.TokenQuarantine = hold
 	f.api.tokenPruneTenant = f.tenant
+	// The delete warmed this replica's copy of the window; drop it so the prune pass reads the
+	// window from the broker, and holds there, under the token lock.
+	f.api.tokenWindow.mu.Lock()
+	f.api.tokenWindow.readAt = time.Time{}
+	f.api.tokenWindow.mu.Unlock()
 	var released sync.Once
 	unblock := func() { released.Do(func() { close(hold.release) }) }
 	defer unblock()

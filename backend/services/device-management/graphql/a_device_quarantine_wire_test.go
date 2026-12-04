@@ -49,6 +49,10 @@ func TestQuarantineOverGraphQLAndSourceAutoRegistration(t *testing.T) {
 	const bulk = `mutation { createDevices(request: {deviceTypeToken: "sensor", tokenTemplate: "meter-{n}", count: 1}) { token } }`
 	at := time.Now().UTC()
 	require.NoError(t, api.RDB.DB(ctx).Create(&model.DeviceTokenTombstone{Token: "meter-1", DeletedAt: at}).Error)
+	// A create decides from the row and the replica's copy of the retention window, which a
+	// delete, the prune pass or this read fills; the rows here are written directly.
+	_, _, err := api.DeviceTokenQuarantine(ctx, "meter-1")
+	require.NoError(t, err)
 	for _, query := range []string{create, bulk} {
 		var vars map[string]any
 		if query == create {
