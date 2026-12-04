@@ -126,10 +126,11 @@ type Backfill struct {
 
 // Observations is everything the verifier read about one sim day.
 type Observations struct {
-	S7    *S7   `json:"-"`
-	S6    S6    `json:"-"`
-	Clock Clock `json:"-"`
-	Day   int   `json:"day"`
+	Shadow *shadowNight `json:"-"`
+	S7     *S7          `json:"-"`
+	S6     S6           `json:"-"`
+	Clock  Clock        `json:"-"`
+	Day    int          `json:"day"`
 	// Alarms is every poll of the alarm list from the start of the watch to its end.
 	Alarms []AlarmSample `json:"-"`
 	// Polls is the wall time of every poll that answered, in order.

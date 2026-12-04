@@ -101,4 +101,6 @@ For an instance that is already running, certificate authentication is switched 
 - **A certificate credential from before certificates were supported does not authenticate.** The type was refused in earlier releases, and a row that exists has no trust anchor. Create it again as a pinned credential naming an anchor.
 - **The schema gains** a trust-anchor table and columns for the anchor on credentials and provisioning profiles. The upgrade applies them; no data is rewritten.
 
-Not available yet, and not part of the upgrade: renewal of a registered device's certificate, adopting a device after its provisioning is reset, and certificate authentication over HTTP or LwM2M. The [concept page](../concepts/device-certificates.md#not-supported) has the full list, including that name-constrained CAs are refused that there is no CRL fetching (revocation lists are uploaded), and that the optional OCSP check does not yet end live sessions.
+Not available yet, and not part of the upgrade: adopting a device after its provisioning is reset, or certificate authentication over HTTP or LwM2M. The [concept page](../concepts/device-certificates.md#not-supported) has the full list, including that name-constrained CAs are refused, that there is no CRL fetching (revocation lists are uploaded), and that the optional OCSP check does not yet end live sessions.
+
+After the v1.12 rollout, an operator can enable [in-place renewal](../guides/device-x509.md#renewal) on a certificate provisioning profile.

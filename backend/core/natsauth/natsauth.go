@@ -542,7 +542,16 @@ func DevicePermissions(instanceId, tenant, deviceToken string, opts ...GrantOpti
 // build minted, so a caller that passes none is unchanged.
 type GrantOption func(*grantOptions)
 
-type grantOptions struct{ deviceUplink bool }
+type grantOptions struct {
+	deviceUplink   bool
+	x509Credential uint
+}
+
+// X509CredentialTag identifies the database generation that authorized a broker session.
+func X509CredentialTag(id uint) string { return fmt.Sprintf("dc-x509-credential-%d", id) }
+
+// WithX509Credential labels a grant for credential-scoped retirement.
+func WithX509Credential(id uint) GrantOption { return func(g *grantOptions) { g.x509Credential = id } }
 
 // WithDeviceUplink adds the device's own raw-payload subject
 // ("{instance}.{tenant}.devices.{device}.uplink") to what it may publish. The operator's opt-in
@@ -562,6 +571,13 @@ func SignDeviceUserJWT(issuerSeed, userNkey, instanceId, tenant, deviceToken str
 	uc := jwt.NewUserClaims(userNkey)
 	uc.Name = tenant
 	uc.Audience = AppAccount
+	var grant grantOptions
+	for _, option := range opts {
+		option(&grant)
+	}
+	if grant.x509Credential != 0 {
+		uc.Tags.Add(X509CredentialTag(grant.x509Credential))
+	}
 	perms, err := DevicePermissions(instanceId, tenant, deviceToken, opts...)
 	if err != nil {
 		return "", err

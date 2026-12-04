@@ -44,6 +44,9 @@ func verifierDocuments() []struct {
 		name, area, doc string
 		vars            map[string]any
 	}{
+		{"queryShadowNight", "automation", queryShadowNight, map[string]any{
+			"token": "hp-east-quay-dim-pin", "from": "2026-11-16T12:00:00Z", "to": "2026-11-16T12:05:00Z",
+		}},
 		{"queryS5Artifact", "update-management", queryS5Artifact, map[string]any{"token": "a"}},
 		{"queryS5Signer", "update-management", queryS5Signer, map[string]any{"token": "s"}},
 		{"queryS5Rollout", "update-management", queryS5Rollout, map[string]any{"token": "r"}},
@@ -105,8 +108,8 @@ func verifierDocuments() []struct {
 
 func TestEveryVerifierDocumentValidatesAgainstItsServedSchema(t *testing.T) {
 	docs := verifierDocuments()
-	if len(docs) != 30 {
-		t.Fatalf("%d documents listed; the verifier sends 30 — a new one must be listed here", len(docs))
+	if len(docs) != 31 {
+		t.Fatalf("%d documents listed; the verifier sends 31 — a new one must be listed here", len(docs))
 	}
 	for _, d := range docs {
 		if errs := servedSchema(t, d.area).ValidateWithVariables(d.doc, d.vars); len(errs) > 0 {

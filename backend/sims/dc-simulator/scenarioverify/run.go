@@ -116,6 +116,8 @@ type Config struct {
 	SinkHTTP *http.Client
 	// AuthCalloutLog is a JSON-lines log collected directly from device-management.
 	AuthCalloutLog string
+	// ShadowEvidence enables the SHADOW judges and identifies the rig's end-of-watch storage snapshot.
+	ShadowEvidence string
 }
 
 func (c Config) withDefaults() Config {
@@ -292,6 +294,19 @@ func run(ctx context.Context, cfg Config, rep *Report) error {
 	}
 	if err := Coverage(obs); err != nil {
 		return noVerdict{err}
+	}
+	if cfg.ShadowEvidence != "" || status.Scenario.ShadowNight != nil {
+		shadow, err := ReadStatus(ctx, cfg.StatusHTTP, cfg.SimURL)
+		if err != nil {
+			return noVerdict{err}
+		}
+		c, err := ClockFrom(shadow.Scenario)
+		if err != nil || !c.StartedAt.Equal(clock.StartedAt) {
+			return noVerdictf("could not identify the watched sim run for SHADOW evidence")
+		}
+		if err := readShadowNight(ctx, reader, &obs, shadow.Scenario.ShadowNight, cfg.ShadowEvidence, rep.Defects); err != nil {
+			return noVerdict{err}
+		}
 	}
 
 	// Watch the rollout before the potentially lengthy telemetry read-back.
