@@ -159,7 +159,9 @@ func TestBootstrapPlanRefuses(t *testing.T) {
 // gate here has no database (its manager initialized nothing), which the gate refuses.
 func TestTheOnSpecIsGated(t *testing.T) {
 	savedMS, savedCfg, savedGate, savedRdb, savedApi := Microservice, Configuration, AffinityGate, RdbManager, Api
-	t.Cleanup(func() { Microservice, Configuration, AffinityGate, RdbManager, Api = savedMS, savedCfg, savedGate, savedRdb, savedApi })
+	t.Cleanup(func() {
+		Microservice, Configuration, AffinityGate, RdbManager, Api = savedMS, savedCfg, savedGate, savedRdb, savedApi
+	})
 	Microservice = &core.Microservice{InstanceId: "acme", FunctionalArea: "device-state"}
 	Microservice.InstanceConfiguration.Persistence.Rdb = instanceDoc()
 	Configuration = config.NewDeviceStateConfiguration()
