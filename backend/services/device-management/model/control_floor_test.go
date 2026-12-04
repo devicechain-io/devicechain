@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/control"
+	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/stretchr/testify/require"
 )
 
@@ -33,17 +34,30 @@ func checkControlFloorOutbox(t *testing.T, api *Api, ctx context.Context, reques
 	require.Equal(t, control.FloorPresent, first.Presence)
 	require.Positive(t, first.CoverageEpoch)
 
+	publishOwnFloor := func(publish func(control.ClaimFloor) error) func(context.Context, control.ClaimFloor) error {
+		return func(_ context.Context, fact control.ClaimFloor) error {
+			if fact.Tenant != first.Tenant {
+				return nil
+			}
+			return publish(fact)
+		}
+	}
 	brokerDown := errors.New("broker is unavailable")
-	require.ErrorIs(t, api.RelayControlFloors(ctx, func(context.Context, control.ClaimFloor) error {
+	require.ErrorIs(t, api.RelayControlFloors(ctx, publishOwnFloor(func(control.ClaimFloor) error {
 		return brokerDown
-	}), brokerDown)
+	})), brokerDown)
+	// The relay also sees another tenant when it retries the fixture's floor.
+	other := core.WithTenant(ctx, "other-"+first.Tenant)
+	require.NoError(t, api.RDB.DB(other).Create(&ControlClaimHead{
+		Generation: 1, RequiredProtocol: 1, CoverageEpoch: 1,
+	}).Error)
 	var published []control.ClaimFloor
-	require.NoError(t, api.RelayControlFloors(ctx, func(_ context.Context, fact control.ClaimFloor) error {
+	require.NoError(t, api.RelayControlFloors(ctx, publishOwnFloor(func(fact control.ClaimFloor) error {
 		published = append(published, fact)
 		// A publication racing the next commit can clear only the version it sent.
 		_, err := api.RenewControlHold(ctx, claim.Token, request.ExpiresAt.Add(time.Minute))
 		return err
-	}))
+	})))
 	require.Len(t, published, 1)
 	require.Equal(t, first.Generation, published[0].Generation)
 
@@ -60,10 +74,10 @@ func checkControlFloorOutbox(t *testing.T, api *Api, ctx context.Context, reques
 	_, enrolled = groupMaterialized(t, api, ctx, "arid", 1)
 	require.True(t, enrolled)
 
-	record := func(_ context.Context, fact control.ClaimFloor) error {
+	record := publishOwnFloor(func(fact control.ClaimFloor) error {
 		published = append(published, fact)
 		return nil
-	}
+	})
 	require.NoError(t, api.RelayControlFloors(ctx, record))
 	require.NoError(t, api.RelayControlFloors(ctx, record))
 	require.Len(t, published, 2)

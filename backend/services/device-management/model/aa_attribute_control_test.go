@@ -6,7 +6,10 @@ package model
 import (
 	"context"
 	"errors"
+	"reflect"
+	"runtime"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -18,6 +21,50 @@ import (
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 )
+
+func countAttributeClaimReads(t *testing.T, live *gorm.DB) *atomic.Int64 {
+	t.Helper()
+	reads := new(atomic.Int64)
+	callback := live.Callback().Query()
+	const name = "test:attribute_claim_read"
+	require.NoError(t, callback.Before("gorm:query").Register(name, func(tx *gorm.DB) {
+		if tx.Statement.Schema == nil {
+			return
+		}
+		switch tx.Statement.Schema.ModelType {
+		case reflect.TypeFor[ControlClaimHead](), reflect.TypeFor[ControlClaim]():
+			reads.Add(1)
+		case reflect.TypeFor[EntityGroupMembership](), reflect.TypeFor[EntityGroupFacetRef]():
+			// Membership recomputation also queries these tables on the writer.
+			// Count the reads issued by the coverage and version readers.
+			var pcs [32]uintptr
+			frames := runtime.CallersFrames(pcs[:runtime.Callers(2, pcs[:])])
+			for {
+				frame, more := frames.Next()
+				if strings.HasSuffix(frame.File, "api_control_coverage.go") ||
+					strings.HasSuffix(frame.File, "api_attribute_control_version.go") {
+					reads.Add(1)
+					return
+				}
+				if !more {
+					break
+				}
+			}
+		}
+	}))
+	t.Cleanup(func() { require.NoError(t, callback.Remove(name)) })
+	return reads
+}
+
+func TestAttributeJournalWriteDoesNotReadClaimCoverage(t *testing.T) {
+	api, ctx, _ := observationFixture(t)
+	_, err := api.PlaceControlHold(ctx, groupHold("arid", 1))
+	require.NoError(t, err)
+	startAttributeJournal(t, api, ctx)
+	reads := countAttributeClaimReads(t, api.RDB.Database)
+	setSharedClimate(t, api, ctx, "d-humid", "arid")
+	require.Zero(t, reads.Load(), "the attribute write must leave claim coverage to the isolated reader")
+}
 
 func startAttributeJournal(t *testing.T, api *Api, ctx context.Context) {
 	t.Helper()

@@ -100,7 +100,9 @@ func TestDispatchFloorReplayAndPurgeOnPostgres(t *testing.T) {
 }
 
 func TestDispatchReverdictOnTwoReplicasPreservesWinningReceiptsOnPostgres(t *testing.T) {
-	first := newPostgresApi(t)
+	// The floor worker scans the whole database. Give the two replicas their own
+	// database so the fixture reader only has to answer for the tenant it serves.
+	first := newPostgresApiOn(t, "dccmdreverdict")
 	second := &Api{RDB: first.RDB}
 	ctx := as(core.WithTenant(context.Background(), "s4-dispatch-floor"), personClaims())
 	for _, api := range []*Api{first, second} {
@@ -115,6 +117,9 @@ func TestDispatchReverdictOnTwoReplicasPreservesWinningReceiptsOnPostgres(t *tes
 		sweep := req("sweep", "sweep-device")
 		nudge := req("nudge", "nudge-device")
 		drain := req("drain", "drain-device")
+		heldDrain, err := first.HoldCommand(ctx, drain.ID)
+		require.NoError(t, err)
+		require.True(t, heldDrain)
 		pull := req("pull", "pull-device")
 		if label == "shadow" {
 			for _, api := range []*Api{first, second} {

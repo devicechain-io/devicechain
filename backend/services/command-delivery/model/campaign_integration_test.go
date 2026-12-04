@@ -191,7 +191,13 @@ func TestPostgresCampaignReplicasKeepShadowEvidenceWithWinningElements(t *testin
 		require.Equal(t, control.ActionContinue, receipt.Action)
 		switch element.DeviceToken {
 		case members[0]:
-			require.Equal(t, held, receipt.Decision)
+			got := receipt.Decision
+			require.NotNil(t, got.ObservedAt)
+			require.NotNil(t, got.ValidUntil)
+			require.True(t, observed.Equal(*got.ObservedAt))
+			require.True(t, validUntil.Equal(*got.ValidUntil))
+			got.ObservedAt, got.ValidUntil = &observed, &validUntil
+			require.Equal(t, held, got)
 		case members[1]:
 			require.Equal(t, unknown, receipt.Decision)
 		default:

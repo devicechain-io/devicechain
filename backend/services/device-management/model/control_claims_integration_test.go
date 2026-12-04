@@ -39,6 +39,8 @@ func TestControlJournalMigrationReplaysAndPurgesOnPostgres(t *testing.T) {
 	require.NoError(t, migration.Migrate(db))
 	require.NoError(t, schema.NewControlJournalRetentionSchema().Migrate(db))
 	require.NoError(t, schema.NewControlJournalRetentionSchema().Migrate(db))
+	require.NoError(t, schema.NewControlFloorSchema().Migrate(db))
+	require.NoError(t, schema.NewControlFloorSchema().Migrate(db))
 	for _, tenant := range []string{"purge-journal", "keep-journal"} {
 		tenantDB := mgr.DB(core.WithTenant(context.Background(), tenant))
 		require.NoError(t, tenantDB.Clauses(clause.OnConflict{DoNothing: true}).Create(&controljournal.Policy{
@@ -90,15 +92,7 @@ func pgDeviceHold(token string) *ControlHoldPlaceRequest {
 
 func TestAttributeJournalLockedCoverageLeavesPostgresWriteIntact(t *testing.T) {
 	api, ctx, _ := controlPG(t)
-	var liveClaimReads int
-	callback := api.RDB.Database.Callback().Query()
-	require.NoError(t, callback.Before("gorm:query").Register("test:attribute_claim_read", func(tx *gorm.DB) {
-		switch tx.Statement.Model.(type) {
-		case *[]ControlClaimHead, *[]ControlClaim, *[]EntityGroupMembership, *[]EntityGroupFacetRef:
-			liveClaimReads++
-		}
-	}))
-	t.Cleanup(func() { _ = callback.Remove("test:attribute_claim_read") })
+	liveClaimReads := countAttributeClaimReads(t, api.RDB.Database)
 	lock := api.RDB.DB(core.WithSystemContext(context.Background())).Begin()
 	defer lock.Rollback()
 	require.NoError(t, lock.Exec(`LOCK TABLE "device-management".control_claim_heads IN ACCESS EXCLUSIVE MODE`).Error)
@@ -111,11 +105,11 @@ func TestAttributeJournalLockedCoverageLeavesPostgresWriteIntact(t *testing.T) {
 		Entity: "d-humid", Scope: "SHARED", AttrKey: "climate", ValueType: "STRING", Value: &value})
 	require.NoError(t, err)
 	require.Equal(t, value, got.Value.String)
-	require.Zero(t, liveClaimReads, "the attribute write must not query claim coverage on its live connection")
 	require.NoError(t, api.FlushControlObservations(ctx))
 	closeCtx, end := context.WithTimeout(ctx, 5*time.Second)
 	defer end()
 	require.NoError(t, api.ControlJournal.Close(closeCtx))
+	require.Zero(t, liveClaimReads.Load(), "the attribute write must not query claim coverage on its live connection")
 	var row controljournal.Row
 	require.NoError(t, api.RDB.DB(ctx).Where("point = ?", "climate").Take(&row).Error)
 	require.Equal(t, control.OutcomeUnknown, row.Decision.Result)
@@ -203,6 +197,10 @@ func TestControlClaimTablesOnPostgres(t *testing.T) {
 		"control_claim_events.path":        "varchar(32) not null", "control_claim_events.class": "varchar(16) not null",
 		"control_claim_events.outcome": "varchar(24) not null", "control_claim_events.bucket_hour": "timestamptz not null",
 		"control_claim_events.effects": "int8 not null", "control_claim_events.updated_at": "timestamptz",
+
+		"control_claim_heads.coverage_epoch":           "int8 not null default 0",
+		"control_claim_heads.published_generation":     "int8 not null default 0",
+		"control_claim_heads.published_coverage_epoch": "int8 not null default 0",
 	}
 	require.Equal(t, want, shape())
 
@@ -250,6 +248,7 @@ func TestControlClaimTablesOnPostgres(t *testing.T) {
 		"uix_control_claims_tenant_token": " USING btree (tenant_id, token)",
 		"idx_control_claims_live_scope":   " USING btree (tenant_id, scope_kind, scope_ref) WHERE (released_at IS NULL)",
 		"control_claim_heads_pkey":        " USING btree (tenant_id)",
+		"idx_control_claim_heads_pending": " USING btree (tenant_id) WHERE ((published_generation < generation) OR (published_coverage_epoch < coverage_epoch))",
 		"control_claim_events_pkey":       " USING btree (id)",
 		"uix_control_claim_events_bucket": " USING btree (tenant_id, claim_token, path, class, outcome, bucket_hour)",
 	}
