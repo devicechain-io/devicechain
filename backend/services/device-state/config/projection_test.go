@@ -13,16 +13,16 @@ import (
 )
 
 // The projection settings load as written, and an empty document takes the defaults: 4
-// writers, batches of up to 64, a 10 ms linger.
+// writers, batches of up to 64, a 10 ms linger and device affinity off.
 func TestProjectionWritersLoad(t *testing.T) {
 	cfg := &DeviceStateConfiguration{}
 	require.NoError(t, core.LoadConfiguration([]byte(`{"projection":{"writers":8,"maxBatch":16,"lingerMillis":5}}`), cfg))
-	assert.Equal(t, ProjectionConfiguration{Writers: 8, MaxBatch: 16, LingerMillis: intp(5)}, cfg.Projection)
+	assert.Equal(t, ProjectionConfiguration{DeviceAffinity: DeviceAffinityOff, Writers: 8, MaxBatch: 16, LingerMillis: intp(5)}, cfg.Projection)
 	assert.Equal(t, 5*time.Millisecond, cfg.Projection.Linger())
 
 	cfg = &DeviceStateConfiguration{}
 	require.NoError(t, core.LoadConfiguration([]byte(``), cfg))
-	assert.Equal(t, ProjectionConfiguration{Writers: 4, MaxBatch: 64, LingerMillis: intp(10)}, cfg.Projection)
+	assert.Equal(t, ProjectionConfiguration{DeviceAffinity: DeviceAffinityOff, Writers: 4, MaxBatch: 64, LingerMillis: intp(10)}, cfg.Projection)
 	assert.Equal(t, 4, DefaultProjectionWriters)
 	assert.Equal(t, 64, DefaultProjectionMaxBatch)
 }
@@ -53,6 +53,10 @@ func TestProjectionWritersAreBounded(t *testing.T) {
 		{"negative lingerMillis", `{"projection":{"lingerMillis":-1}}`, "projection.lingerMillis must be between 0 and 1000, got -1"},
 		{"lingerMillis above the cap", `{"projection":{"lingerMillis":1001}}`, "projection.lingerMillis must be between 0 and 1000, got 1001"},
 		{"lingerMillis at the cap", `{"projection":{"lingerMillis":1000}}`, ""},
+		{"negative coalesce window", `{"projection":{"coalesceWindowMillis":-1}}`, "projection.coalesceWindowMillis must be between 0 and 500"},
+		{"coalesce window above the cap", `{"projection":{"coalesceWindowMillis":501}}`, "projection.coalesceWindowMillis must be between 0 and 500"},
+		{"coalesce window at the cap", `{"projection":{"coalesceWindowMillis":500}}`, ""},
+		{"coalesce window off", `{"projection":{"coalesceWindowMillis":0}}`, ""},
 		{"a misspelled key", `{"projection":{"workers":8}}`, `unknown field "workers"`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

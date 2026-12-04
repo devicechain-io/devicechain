@@ -235,8 +235,8 @@ func TestTheFenceRefusesADeviceStateWriteOnPostgres(t *testing.T) {
 	sp.mergeOne(context.Background(), benchMeasurement(t, tenant, "fr-device", t1, ack))
 	counter.Arm(false)
 	all, fence := counter.Counts()
-	if all != 2 || fence != 1 {
-		t.Errorf("a refused merge made %d statements with %d fence reads; want 2 with 1", all, fence)
+	if all != 1 || fence != 1 {
+		t.Errorf("a refused merge made %d statements with %d fence reads; want 1 with 1", all, fence)
 	}
 	if got := lastActivity(); !got.Equal(t0) {
 		t.Errorf("LastActivityTime moved to %v under a standing fence; want %v", got, t0)

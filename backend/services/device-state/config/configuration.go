@@ -4,6 +4,8 @@
 package config
 
 import (
+	"encoding/json"
+	"fmt"
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/config"
@@ -36,6 +38,8 @@ const (
 	// at the pod's whole rate; at the rates a pod sees, that is the difference between a
 	// transaction carrying two events and one carrying thirty.
 	DefaultProjectionLingerMillis = 10
+	// MaxProjectionCoalesceWindowMillis bounds the extra wait before dispatching a projection write.
+	MaxProjectionCoalesceWindowMillis = 500
 )
 
 type DeviceStateConfiguration struct {
@@ -45,12 +49,43 @@ type DeviceStateConfiguration struct {
 	Projection ProjectionConfiguration
 }
 
+type DeviceAffinity string
+
+const (
+	DeviceAffinityOff DeviceAffinity = "off"
+	DeviceAffinityOn  DeviceAffinity = "on"
+)
+
+// UnmarshalJSON distinguishes an omitted option from an explicit null or empty
+// string, both of which would otherwise look like the zero value at defaulting.
+func (m *DeviceAffinity) UnmarshalJSON(raw []byte) error {
+	var mode string
+	if err := json.Unmarshal(raw, &mode); err != nil {
+		return fmt.Errorf("projection.deviceAffinity must be off or on: %w", err)
+	}
+	value := DeviceAffinity(mode)
+	if err := value.validate(); err != nil {
+		return err
+	}
+	*m = value
+	return nil
+}
+
+func (m DeviceAffinity) validate() error {
+	if m != DeviceAffinityOff && m != DeviceAffinityOn {
+		return fmt.Errorf("projection.deviceAffinity must be off or on, got %q", m)
+	}
+	return nil
+}
+
 // ProjectionConfiguration sizes the writers that merge resolved events into the live state.
 // Each writer takes the events already waiting for it, up to MaxBatch, and merges them in
-// ONE transaction; an event is acknowledged only after that transaction commits. Every
-// value has a default, and 0 means "use it" — the same settings and bounds as
-// event-management's persistence writers, with defaults of its own.
+// ONE transaction; an event is acknowledged only after that transaction commits.
+// An optional coalescing window can fold a device's members across these batches.
 type ProjectionConfiguration struct {
+	// DeviceAffinity selects the projection path at startup. It defaults to off.
+	DeviceAffinity DeviceAffinity
+
 	// Writers is the number of writers merging events in parallel, each holding one pooled
 	// connection while it merges. Unset (0) defaults to DefaultProjectionWriters. It must
 	// be below the relational connection pool, which the GraphQL reads and the inactivity
@@ -68,9 +103,8 @@ type ProjectionConfiguration struct {
 	// and recovered. Ten collapsed at both rates as writers queued on the same rows.
 	Writers int
 
-	// MaxBatch is the most events one transaction merges, 1 to writerbatch.MaxSize. Unset (0)
-	// defaults to DefaultProjectionMaxBatch; 1 turns batching off, so every event is merged
-	// in transactions of its own.
+	// MaxBatch caps each input batch before optional coalescing, 1 to writerbatch.MaxSize.
+	// Unset (0) defaults to DefaultProjectionMaxBatch; 1 collects one delivery at a time.
 	//
 	// Measured in-process (BenchmarkProjectionWriters) against TimescaleDB with a synchronous
 	// standby, events merged per second, on a fleet of 200 devices sending in turn (the
@@ -105,12 +139,19 @@ type ProjectionConfiguration struct {
 	// latency, never throughput. Under a backlog the receive returns a full batch at once
 	// and the linger is never paid. It adds at most this much to a live state's freshness.
 	LingerMillis *int
+
+	// CoalesceWindowMillis is the maximum additional collection window for folding
+	// repeats across batches. Zero (the default) keeps the standard writer path.
+	CoalesceWindowMillis int
 }
 
-// ApplyDefaults fills the writer count, the batch size and the linger when they are unset.
+// ApplyDefaults fills the projection settings when they are unset.
 // It is the ONE definition of those defaults: the configuration load calls it, and so does
 // the processor for a value built in code.
 func (p *ProjectionConfiguration) ApplyDefaults() {
+	if p.DeviceAffinity == "" {
+		p.DeviceAffinity = DeviceAffinityOff
+	}
 	if p.Writers == 0 {
 		p.Writers = DefaultProjectionWriters
 	}
@@ -136,8 +177,15 @@ func (p ProjectionConfiguration) lingerMillis() int {
 // linger: rdb.CheckWriterCount and rdb.CheckWriterBatch, the bounds every service whose
 // writers batch shares.
 func (p ProjectionConfiguration) Validate(pool config.MicroserviceDatastoreConfiguration) error {
+	if err := p.DeviceAffinity.validate(); err != nil {
+		return err
+	}
 	if err := rdb.CheckWriterCount("projection.writers", p.Writers, pool); err != nil {
 		return err
+	}
+	if p.CoalesceWindowMillis < 0 || p.CoalesceWindowMillis > MaxProjectionCoalesceWindowMillis {
+		return fmt.Errorf("projection.coalesceWindowMillis must be between 0 and %d, got %d",
+			MaxProjectionCoalesceWindowMillis, p.CoalesceWindowMillis)
 	}
 	return rdb.CheckWriterBatch("projection", p.MaxBatch, p.lingerMillis())
 }

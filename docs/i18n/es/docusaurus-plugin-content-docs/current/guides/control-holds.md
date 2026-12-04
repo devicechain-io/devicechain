@@ -28,14 +28,16 @@ Concede `control:hold` a roles personalizados solo cuando la actualización a v1
 
 Una retención nombra un ámbito, los puntos que cubre, un motivo y un vencimiento.
 
+Define la variable `expiresAt` con una marca de tiempo RFC 3339 dentro de los próximos siete días. Para una retención de prueba corta, usa una hora a partir del momento en que envías la solicitud.
+
 ```graphql
 # schema: device-management
-mutation {
+mutation PlaceHold($expiresAt: String!) {
   placeControlHold(request: {
     scope: { kind: DEVICE, token: "pump-17" }
     points: [{ kind: ALL }]
     reason: "Impeller replacement, work order 4411"
-    expiresAt: "2027-03-01T16:00:00Z"
+    expiresAt: $expiresAt
   }) {
     token
     enforced

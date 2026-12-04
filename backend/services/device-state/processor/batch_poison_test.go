@@ -38,12 +38,11 @@ func (p *poisonApi) MergeProjectionBatch(ctx context.Context, updates []model.Pr
 	return p.Api.MergeProjectionBatch(ctx, updates)
 }
 
-func (p *poisonApi) MergeDeviceState(ctx context.Context, token string, at time.Time, pt *model.PresenceTransition,
-	id model.DeviceIdentity) (*model.DeviceState, error) {
-	if token == "poison" {
-		return nil, errPoison
+func (p *poisonApi) MergeProjectionEvent(ctx context.Context, u model.ProjectionUpdate) error {
+	if u.DeviceToken == "poison" {
+		return errPoison
 	}
-	return p.Api.MergeDeviceState(ctx, token, at, pt, id)
+	return p.Api.MergeProjectionEvent(ctx, u)
 }
 
 func TestAPoisonWriteDoesNotFailItsBatchMates(t *testing.T) {

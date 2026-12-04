@@ -38,6 +38,30 @@ ninguna ruta a ese listener; el puerto público devuelve 404 para esas rutas. Ma
 interno. Los perfiles Go están deshabilitados por defecto y usan otro listener de loopback al
 habilitarlos; consulte [Perfilar un servicio](./observability.md#profiling).
 
+## Techo de autoridades de los tokens de servicio {#service-token-ceiling}
+
+En v1.12, `functionalAreas.user-management.serviceTokenCeilingMode` tiene el valor
+predeterminado `observe`. User-management compara cada solicitud de emisión válida y
+autenticada con el secreto compartido con las autoridades permitidas al llamante, registra el
+veredicto y emite el token como antes. El chart configura `DC_SERVICE_TOKEN_CEILING_MODE` solo en
+user-management. El servicio lo lee al arrancar, registra el modo efectivo y publica
+`devicechain_usermanagement_service_token_ceiling_mode{mode="observe"}` (o `mode="enforce"`) con valor 1.
+
+Mantén `observe` durante la actualización progresiva. Antes de activar la aplicación del techo,
+captura `devicechain_usermanagement_service_token_checks_total{caller,verdict}` en cada réplica de
+user-management durante una ventana de tráfico en GKE y un simulacro de actualización de v1.11 a v1.12.
+Ejercita las rutas de emisión de cada llamante y ten en cuenta los reinicios de las réplicas.
+Exige un aumento de `within_ceiling` para cada llamante e investiga cualquier aumento de
+`over_ceiling`, `wildcard` o `unknown_caller`.
+
+Cuando las pruebas confirmen que todos los llamantes legítimos respetan sus techos y todas las
+réplicas de user-management que sirven tráfico ejecuten v1.12, cambia el valor de Helm a
+`enforce` y despliega de nuevo user-management. Comprueba el indicador del modo en cada réplica.
+Una solicitud que supera el techo del llamante, que pide la autoridad comodín o que procede de un
+llamante desconocido devuelve HTTP 403 con el código `SERVICE_TOKEN_CEILING_VIOLATION`.
+Los tokens ya emitidos siguen siendo válidos hasta su vencimiento habitual. Para volver a observar,
+cambia el valor a `observe` y despliega de nuevo user-management.
+
 ## Su propia entrada o perímetro {#edge-rule}
 
 Si aporta su propio controlador de entrada, Gateway o proxy inverso, dirija la API solo al puerto

@@ -29,10 +29,7 @@ import (
 // green over the defect. The refusal and fail-closed tests beside them are what turn
 // that change red: they are the guard on the side the defect is on.
 //
-// The numbers are STATEMENTS, not round trips: gorm does not trace BEGIN/COMMIT, and a
-// merge on its own opens two transactions (MergeDeviceState, then the latest-value merge) —
-// which is also why a merge that writes both pays two fence reads, never fewer. What a
-// BATCH of merges costs is batch_cost_test.go's.
+// The parent and child upserts share one transaction and its erasure fence check.
 
 // fenceTenant is the tenant the shared message subject carries (locationTestSubject).
 const fenceTenant = "tenant1"
@@ -190,41 +187,34 @@ func TestFenceCostOfAMeasurementEvent(t *testing.T) {
 		check func(t *testing.T, sp *StateProcessor)
 	}{
 		{
-			// Rows created: device state (lock read, fence, insert), then the three latest
-			// values in ONE upsert (fence, upsert). One fence read per transaction.
+			// One fence read and two upserts, for the parent and the readings.
 			name:    "first sight",
 			msg:     func(t *testing.T) messaging.Message { return threeMetrics(t, "fc-01", t0) },
-			wantAll: 5, wantFence: 2,
+			wantAll: 3, wantFence: 1,
 			check: func(t *testing.T, sp *StateProcessor) { assertProjectedAt(t, sp, "fc-01", t0) },
 		},
 		{
-			// The steady state: every reading newer than the stored one, so every row is
-			// updated — the same shape as first sight, an update where that inserted: device
-			// state (lock read, fence, save), then one upsert (fence, upsert).
+			// The same two upserts take their update arms.
 			name:    "every reading newer",
 			seed:    func(t *testing.T, sp *StateProcessor) { seed(t, sp, threeMetrics(t, "fc-01", t0)) },
 			msg:     func(t *testing.T) messaging.Message { return threeMetrics(t, "fc-01", t1) },
-			wantAll: 5, wantFence: 2,
+			wantAll: 3, wantFence: 1,
 			check: func(t *testing.T, sp *StateProcessor) { assertProjectedAt(t, sp, "fc-01", t1) },
 		},
 		{
-			// A redelivery of the message already applied. MergeDeviceState still saves
-			// its row (and pays the fence read). The latest-value upsert is still ISSUED —
-			// its guard, not a read in Go, is what leaves every row alone — so it pays the
-			// fence read too, which the old read-then-write loop, writing nothing, did not.
+			// Both statements run for a redelivery. Their update rules preserve the rows.
 			name:    "stale redelivery",
 			seed:    func(t *testing.T, sp *StateProcessor) { seed(t, sp, threeMetrics(t, "fc-01", t1)) },
 			msg:     func(t *testing.T) messaging.Message { return threeMetrics(t, "fc-01", t1) },
-			wantAll: 5, wantFence: 2,
+			wantAll: 3, wantFence: 1,
 			check: func(t *testing.T, sp *StateProcessor) { assertProjectedAt(t, sp, "fc-01", t1) },
 		},
 		{
-			// A newer fix: device state (lock read, fence, save) and the last-known position
-			// (fence, upsert), one fence read in each of the two transactions.
+			// The parent and last-known position upserts share the fence read.
 			name:    "location event",
 			seed:    func(t *testing.T, sp *StateProcessor) { seed(t, sp, aFix(t, "fc-01", t0, "28.5")) },
 			msg:     func(t *testing.T) messaging.Message { return aFix(t, "fc-01", t1, "28.75") },
-			wantAll: 5, wantFence: 2,
+			wantAll: 3, wantFence: 1,
 			check: func(t *testing.T, sp *StateProcessor) {
 				ctx := core.WithTenant(context.Background(), fenceTenant)
 				if got := loadProjectedLocation(t, sp, ctx, "fc-01"); !got.OccurredTime.Equal(t1) ||
@@ -273,9 +263,9 @@ func TestAMeasurementEventForAFencedTenantIsRefusedAndSettledAtOnce(t *testing.T
 	plantFence(t, db, fenceTenant)
 	next := threeMetrics(t, "fc-02", t1)
 	all, fence, acked := mergeCounted(sp, counter, next)
-	// The lock read, then the fence read that refuses. The latest-value merge never runs.
-	if all != 2 || fence != 1 {
-		t.Errorf("a refused merge made %d statements with %d fence reads; want 2 with 1", all, fence)
+	// The fence refuses the transaction before its first upsert.
+	if all != 1 || fence != 1 {
+		t.Errorf("a refused merge made %d statements with %d fence reads; want 1 with 1", all, fence)
 	}
 	assertProjectedAt(t, sp, "fc-02", t0)
 	if acked != 1 {

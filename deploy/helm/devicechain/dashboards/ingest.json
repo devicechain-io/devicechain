@@ -202,7 +202,7 @@
       "description": "Messages the MQTT capture stream threw away before the platform read them, counted over the time range you picked. Any number above zero is real data loss: devices were told their message was received, and it was not kept. Zero is the only healthy value. If it is above zero, the forwarder fell behind the arriving traffic: check the backlog and arrival panels beside this one, add event-sources replicas, and treat the affected time window as incomplete.",
       "gridPos": {
         "h": 4,
-        "w": 4,
+        "w": 3,
         "x": 0,
         "y": 8
       },
@@ -265,8 +265,8 @@
       "description": "The same loss count for every consumer of every platform stream, over the time range. Above zero means some stream discarded messages a consumer had not yet read. Open the Messaging board to see which stream and consumer.",
       "gridPos": {
         "h": 4,
-        "w": 4,
-        "x": 4,
+        "w": 3,
+        "x": 3,
         "y": 8
       },
       "datasource": {
@@ -328,8 +328,8 @@
       "description": "How full the capture backlog is, as a share of what the capture stream can hold: messages waiting to be forwarded or not yet confirmed. At 100% the stream starts discarding the oldest unread messages, and those are lost. Above 10% and rising, add event-sources replicas now; above 80% loss is close. Shows no data until MQTT traffic has been seen. While the reading service is down this shows the message broker's own count.",
       "gridPos": {
         "h": 4,
-        "w": 4,
-        "x": 8,
+        "w": 3,
+        "x": 6,
         "y": 8
       },
       "datasource": {
@@ -394,8 +394,8 @@
       "description": "How full the capture stream is, by size. The stream holds both messages already forwarded and those still waiting, so a high value alone is normal. Read it together with the backlog tile, and act when the backlog is high too.",
       "gridPos": {
         "h": 4,
-        "w": 4,
-        "x": 12,
+        "w": 3,
+        "x": 9,
         "y": 8
       },
       "datasource": {
@@ -457,11 +457,11 @@
       "id": 6,
       "type": "stat",
       "title": "Capture stream leader changes, over the range",
-      "description": "How many times the capture stream moved to a different broker server over the time range. While a move is in progress, MQTT messages that arrive are stored nowhere and no other counter sees them, so a change during active traffic can mean silent loss. Expect changes when the broker is restarted on purpose; otherwise check broker health on the Messaging board.",
+      "description": "Observed capture stream leader changes over the selected range. Check the estimated gap and accounting coverage beside this panel.",
       "gridPos": {
         "h": 4,
-        "w": 4,
-        "x": 16,
+        "w": 3,
+        "x": 12,
         "y": 8
       },
       "datasource": {
@@ -475,7 +475,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "round(sum(increase({__name__=~\"devicechain_[a-z0-9]+_jetstream_stream_leader_changes_total\", stream=~\".*device-events-capture\", namespace=\"$namespace\"}[$__range]))) or vector(0)",
+          "expr": "round(max(increase({__name__=~\"devicechain_[a-z0-9]+_jetstream_stream_leader_changes_total\", stream=~\".*device-events-capture\", namespace=\"$namespace\"}[$__range]))) or vector(0)",
           "legendFormat": "__auto",
           "instant": true
         }
@@ -517,14 +517,142 @@
       }
     },
     {
+      "id": 139,
+      "type": "stat",
+      "title": "Estimated MQTT capture gap, over the range",
+      "description": "Estimated sequence shortfall around capture leader changes in fail-open mode. The largest per-pod increase avoids multiplying overlapping observations. Traffic mix and timing affect the estimate. Unavailable means the selected range has no comparable samples or not enough scrapes to calculate an increase.",
+      "gridPos": {
+        "h": 4,
+        "w": 3,
+        "x": 15,
+        "y": 8
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "round(max(increase(devicechain_eventsources_mqtt_capture_gap_estimated_total{namespace=\"$namespace\"}[$__range]))) and on() (max(max_over_time(devicechain_eventsources_mqtt_capture_accounting_enabled{namespace=\"$namespace\"}[$__range])) == 1)",
+          "legendFormat": "__auto",
+          "instant": true
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "color": {
+            "mode": "thresholds"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "yellow",
+                "value": 1
+              }
+            ]
+          },
+          "noValue": "Unavailable"
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "none",
+        "textMode": "auto",
+        "justifyMode": "auto"
+      }
+    },
+    {
+      "id": 140,
+      "type": "stat",
+      "title": "MQTT capture accounting coverage",
+      "description": "Share of discovered event-sources scrape targets reporting a comparable fail-open interval now. Older replicas, failed scrapes and incomparable samples do not contribute. No targets shows Unavailable.",
+      "gridPos": {
+        "h": 4,
+        "w": 3,
+        "x": 18,
+        "y": 8
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "(sum(devicechain_eventsources_mqtt_capture_accounting_enabled{namespace=\"$namespace\"}) or (0 * count(up{namespace=\"$namespace\", job=\"event-sources\"}))) / count(up{namespace=\"$namespace\", job=\"event-sources\"})",
+          "legendFormat": "__auto",
+          "instant": true
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit",
+          "color": {
+            "mode": "thresholds"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "yellow",
+                "value": null
+              },
+              {
+                "color": "green",
+                "value": 1
+              }
+            ]
+          },
+          "noValue": "Unavailable"
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "none",
+        "textMode": "auto",
+        "justifyMode": "auto"
+      }
+    },
+    {
       "id": 7,
       "type": "stat",
       "title": "Events arriving per second",
       "description": "Events received from all inbound sources (MQTT, HTTP, external brokers) per second, before decoding. Compare with the backlog growth on the panel below: if arrival is steady but the backlog grows, the forwarder is the bottleneck.",
       "gridPos": {
         "h": 4,
-        "w": 4,
-        "x": 20,
+        "w": 3,
+        "x": 21,
         "y": 8
       },
       "datasource": {
