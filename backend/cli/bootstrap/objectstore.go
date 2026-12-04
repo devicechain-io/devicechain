@@ -644,9 +644,22 @@ func renderOnlyAuthoring(st *State) map[string]interface{} {
 		cfg = map[string]interface{}{}
 		inst["config"] = cfg
 	}
-	cfg["infrastructure"] = mergedStringKeyMap(cfg["infrastructure"], map[string]interface{}{
+	infrastructure := mergedStringKeyMap(cfg["infrastructure"], map[string]interface{}{
 		"secrets": map[string]interface{}{"rootKey": base64.StdEncoding.EncodeToString(make([]byte, 32))},
 	})
+	cfg["infrastructure"] = infrastructure
+	if st.InstanceUID == "" && !st.OverLiveInstance && st.Values["natsCalloutIssuerSeed"] == "" {
+		areas, _ := instanceAreas(st)
+		if slices.Contains(areas, functionalarea.Automation) {
+			// Fresh bootstrap provisions per-area logins in stepRenderConfig.
+			// Advertise them for this preflight render before those credentials exist.
+			mergeOverlay(infrastructure, map[string]interface{}{
+				"nats": map[string]interface{}{
+					"auth": map[string]interface{}{"areaLogins": true},
+				},
+			})
+		}
+	}
 	// Values the render step has not settled yet, filled so the chart's schema accepts the
 	// render. Nothing rendered here is applied.
 	if ing, ok := authoring["ingress"].(map[string]interface{}); ok && ing["host"] == "" {
