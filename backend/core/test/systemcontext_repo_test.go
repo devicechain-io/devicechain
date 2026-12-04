@@ -75,6 +75,8 @@ var sanctionedSystemContexts = map[string][]string{
 	"backend/services/device-management/model/ownership_outbox.go":      {"Api.DrainOwnershipFacts"},
 	// The entity-deletion drain lists the tenants that have queued deletion facts (no row is read), then publishes and deletes each tenant's rows under core.WithTenant.
 	"backend/services/device-management/model/deletion_outbox.go": {"Api.DrainEntityDeletions"},
+	// The instance-wide prune confirms broker drain and removes expired token tombstones.
+	"backend/services/device-management/model/device_token_quarantine.go": {"Api.PruneDeviceTokenTombstones"},
 	// The alarm relay discovers only tenant IDs, and its observer reads only backlog counts and the oldest row's age; every payload read and effect runs under a fresh non-system tenant context.
 	"backend/services/device-management/model/alarm_event_outbox.go": {"Api.drainAlarmEvents", "Api.observeAlarmEvents"},
 	// The create-enrollment marker healer reads only (tenant, group, version) keys of registered group versions across tenants (no row content), then judges and rebuilds each one under that row's own core.WithTenant.

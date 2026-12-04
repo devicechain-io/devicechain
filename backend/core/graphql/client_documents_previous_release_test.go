@@ -53,16 +53,14 @@ type previousReleaseExemption struct {
 }
 
 // previousReleaseExemptions are keyed "<document file>#<operation>", the document file
-// as the failure prints it. It is empty against v1.10.1: no frontend operation uses what
-// was added since. Against v1.9.0 it needed exactly the four operations v1.10 added
-// fallbacks for, and an entry reads like this one did:
-//
-//	"frontend/apps/console/src/gql/device-state/graphql.ts#LatestMeasurements": {
-//		Probe:  "frontend/apps/console/src/lib/api/device-state.ts",
-//		Symbol: "TEXT_VALUE_REFUSAL",
-//		Why:    "getLatestMeasurements retries without textValue when an older device-state refuses it",
-//	},
-var previousReleaseExemptions = map[string]previousReleaseExemption{}
+// as the failure prints it.
+var previousReleaseExemptions = map[string]previousReleaseExemption{
+	"frontend/apps/console/src/gql/device-management/graphql.ts#DeviceTokenQuarantine": {
+		Probe:  "frontend/apps/console/src/lib/api/device-management.ts",
+		Symbol: "DEVICE_TOKEN_QUARANTINE_REFUSAL",
+		Why:    "isDeviceTokenAvailable uses the existing-device result when an older pod refuses the quarantine query. The create still enforces quarantine",
+	},
+}
 
 // skewSchemas are the served schemas of one release, keyed "<area>/<file>" (the file's
 // base name under backend/services/<area>/graphql).

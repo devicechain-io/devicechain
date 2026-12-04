@@ -3,7 +3,7 @@
 
 // Typed GraphQL operations against the device-management service.
 import { listAll } from './list-all';
-import { refusedAsUnserved, unservedInputField } from './rolling-upgrade';
+import { refusedAsUnserved, unservedField, unservedInputField } from './rolling-upgrade';
 import { gql } from '@devicechain/client';
 import { graphql } from '@/gql/device-management';
 import type {
@@ -216,11 +216,18 @@ const DEVICE_TOKEN_QUARANTINE = graphql(`
     }
   }
 `);
+const DEVICE_TOKEN_QUARANTINE_REFUSAL = [unservedField('Query', 'deviceTokenQuarantine')];
 
 export async function isDeviceTokenAvailable(token: string): Promise<boolean> {
   if (await getDevice(token)) return false;
-  const data = await gql('device-management', DEVICE_TOKEN_QUARANTINE, { token });
-  return data.deviceTokenQuarantine?.quarantined !== true;
+  try {
+    const data = await gql('device-management', DEVICE_TOKEN_QUARANTINE, { token });
+    return data.deviceTokenQuarantine?.quarantined !== true;
+  } catch (err) {
+    // Older pods only support the existing-device lookup above. The create still enforces quarantine.
+    if (refusedAsUnserved(err, DEVICE_TOKEN_QUARANTINE_REFUSAL)) return true;
+    throw err;
+  }
 }
 
 const CREATE_DEVICE = graphql(`

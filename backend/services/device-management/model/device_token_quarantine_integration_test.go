@@ -24,6 +24,36 @@ import (
 	"gorm.io/gorm"
 )
 
+// Other PostgreSQL fixtures reuse a token to distinguish two incarnations. Settle
+// its broker drain and advance the fixture's clock through the retention window.
+func recreateDeviceAfterTokenQuarantine(t *testing.T, api *Api, ctx context.Context, request *DeviceCreateRequest) *Device {
+	t.Helper()
+	broker, clock := api.TokenQuarantine, api.ownershipNow
+	defer func() { api.TokenQuarantine, api.ownershipNow = broker, clock }()
+	// These fixtures have no session kicker or strict MQTT store.
+	require.Nil(t, api.SessionKicker)
+	const window = time.Hour
+	api.TokenQuarantine = &quarantineTestBroker{window: window}
+	tenant, err := ctxTenant(ctx)
+	require.NoError(t, err)
+	var row DeviceTokenTombstone
+	require.NoError(t, api.RDB.DB(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := lockDeviceToken(tx, tenant, request.Token); err != nil {
+			return err
+		}
+		if err := tokenTombstone(tx, tenant, request.Token).Take(&row).Error; err != nil {
+			return err
+		}
+		return api.advanceTokenDrain(tx, &row, true)
+	}))
+	require.NotNil(t, row.DrainedAt)
+	expires := row.DrainedAt.Add(window + time.Second)
+	api.ownershipNow = func() time.Time { return expires }
+	device, err := api.CreateDevice(ctx, request)
+	require.NoError(t, err)
+	return device
+}
+
 func TestTokenQuarantinePreservesAWarmPostgresSelectStar(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()

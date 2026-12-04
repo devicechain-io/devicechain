@@ -408,6 +408,8 @@ func (api *Api) PruneDeviceTokenTombstones(ctx context.Context) error {
 	}
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
+	// This instance-wide prune walks expired tombstones across tenants. Each locked
+	// update or delete below still names the tenant and token of the tombstone.
 	db := api.RDB.DB(core.WithSystemContext(ctx))
 	var rows []DeviceTokenTombstone
 	if err := db.Where("tenant_id > ? OR (tenant_id = ? AND token > ?)",
