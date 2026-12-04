@@ -4,6 +4,7 @@
 package config
 
 import (
+	"fmt"
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/config"
@@ -36,6 +37,8 @@ const (
 	// at the pod's whole rate; at the rates a pod sees, that is the difference between a
 	// transaction carrying two events and one carrying thirty.
 	DefaultProjectionLingerMillis = 10
+	// MaxProjectionCoalesceWindowMillis bounds the extra wait before dispatching a projection write.
+	MaxProjectionCoalesceWindowMillis = 500
 )
 
 type DeviceStateConfiguration struct {
@@ -47,9 +50,8 @@ type DeviceStateConfiguration struct {
 
 // ProjectionConfiguration sizes the writers that merge resolved events into the live state.
 // Each writer takes the events already waiting for it, up to MaxBatch, and merges them in
-// ONE transaction; an event is acknowledged only after that transaction commits. Every
-// value has a default, and 0 means "use it" — the same settings and bounds as
-// event-management's persistence writers, with defaults of its own.
+// ONE transaction; an event is acknowledged only after that transaction commits.
+// An optional coalescing window can fold a device's members across these batches.
 type ProjectionConfiguration struct {
 	// Writers is the number of writers merging events in parallel, each holding one pooled
 	// connection while it merges. Unset (0) defaults to DefaultProjectionWriters. It must
@@ -68,9 +70,8 @@ type ProjectionConfiguration struct {
 	// and recovered. Ten collapsed at both rates as writers queued on the same rows.
 	Writers int
 
-	// MaxBatch is the most events one transaction merges, 1 to writerbatch.MaxSize. Unset (0)
-	// defaults to DefaultProjectionMaxBatch; 1 turns batching off, so every event is merged
-	// in transactions of its own.
+	// MaxBatch caps each input batch before optional coalescing, 1 to writerbatch.MaxSize.
+	// Unset (0) defaults to DefaultProjectionMaxBatch; 1 collects one delivery at a time.
 	//
 	// Measured in-process (BenchmarkProjectionWriters) against TimescaleDB with a synchronous
 	// standby, events merged per second, on a fleet of 200 devices sending in turn (the
@@ -105,6 +106,10 @@ type ProjectionConfiguration struct {
 	// latency, never throughput. Under a backlog the receive returns a full batch at once
 	// and the linger is never paid. It adds at most this much to a live state's freshness.
 	LingerMillis *int
+
+	// CoalesceWindowMillis is the maximum additional collection window for folding
+	// repeats across batches. Zero (the default) keeps the standard writer path.
+	CoalesceWindowMillis int
 }
 
 // ApplyDefaults fills the writer count, the batch size and the linger when they are unset.
@@ -138,6 +143,10 @@ func (p ProjectionConfiguration) lingerMillis() int {
 func (p ProjectionConfiguration) Validate(pool config.MicroserviceDatastoreConfiguration) error {
 	if err := rdb.CheckWriterCount("projection.writers", p.Writers, pool); err != nil {
 		return err
+	}
+	if p.CoalesceWindowMillis < 0 || p.CoalesceWindowMillis > MaxProjectionCoalesceWindowMillis {
+		return fmt.Errorf("projection.coalesceWindowMillis must be between 0 and %d, got %d",
+			MaxProjectionCoalesceWindowMillis, p.CoalesceWindowMillis)
 	}
 	return rdb.CheckWriterBatch("projection", p.MaxBatch, p.lingerMillis())
 }

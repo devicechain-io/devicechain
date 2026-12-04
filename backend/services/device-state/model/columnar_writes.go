@@ -248,7 +248,11 @@ func upsertDeviceStates(tdb *gorm.DB, table *rdb.ColumnTable[DeviceState], rows 
 			rows[i].CreatedAt = now
 		}
 	}
-	return table.Upsert(tdb, pointers(rows))
+	n, err := table.Upsert(tdb, pointers(rows))
+	if err == nil {
+		noteProjectionParentWrites(tdb.Statement.Context, n)
+	}
+	return n, err
 }
 
 // stampLatest gives a latest-value row its times the way a gorm Create does: each is set to now
