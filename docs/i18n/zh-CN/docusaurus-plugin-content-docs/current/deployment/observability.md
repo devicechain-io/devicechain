@@ -755,11 +755,18 @@ UPDATE "event-management".calculated_backfills
 
 | 设置（`device-state`） | 默认值 | 作用 |
 | --- | --- | --- |
-| `projection.writers` | `10` | 并行写入器，每个合并时一个连接，低于 `rdbConfiguration.maxOpenConnections`（默认 20）。 |
-| `projection.maxBatch` | `64` | 单事务最大合并事件数，范围 `1`–`64`，`1` 禁用批量。 |
+| `projection.writers` | `4` | 并行写入器，每个合并时一个连接，低于 `rdbConfiguration.maxOpenConnections`（默认 20）。 |
+| `projection.coalesceWindowMillis` | `0` | 在单个副本上跨批次合并同一租户、同一设备的多条事件的最长窗口，范围为 `0`–`500` 毫秒。设为 `150` 可启用短窗口，设为 `0` 则使用常规批处理。 |
+| `projection.maxBatch` | `64` | 每个输入批次收集的最大投递数，范围为 `1`–`64`。设为 `1` 时每次收集一个投递。跨批次合并可处理来自多个输入批次的事件成员。 |
 | `projection.lingerMillis` | `10` | 不满批最大等待，上限 `1000`。各写入器轮流接收一批，因此等待以副本的全部速率填满同一批；已有等待事件时不等。`0` 直接合并已有内容。 |
 
-批量支撑复制数据库吞吐。同设备合并互相等待，因此小设备群轮流发送时，更多写入器可能意味着更多批次等待同设备。三节点云集群约 1,700–1,900 台设备，5 写入器在约每秒 6,800 事件开始落后。选择 10 写入器的运行同时提高 CPU 请求和 `projection.maxBatch` 至 64，未隔离各自贡献。默认数量 10，是池一半，默认批为 64，即允许的最大值。每个批在写入前按租户拆分，租户多时 32 的批每个租户只写少量行；更高的上限让积压或更长的 `projection.lingerMillis` 能填满更多行。没有积压时，一个批只容纳约“副本事件速率乘以 `projection.lingerMillis`”个事件，因此在每秒几千事件和默认等待下，上限并不是结束批的原因。启动日志列出实际值。实时状态仍落后时，消费者触发 `JetStreamDurableFallingBehind`，参见[持续落后](#consumer-backlog)。
+启用跨批次合并后，窗口到期时即提交缓冲区供写入。解析后事件的读取器达到 64 个不同的租户与设备组合、1 MiB 的计量载荷或 256 个已接纳的事件成员时，也会提交缓冲区。请在所有 `device-state` 副本升级到 v1.12 后添加此设置。旧版本副本会在启动时拒绝新配置项。窗口可能增加实时状态的延迟。
+要衡量对数据库工作量的影响，可将 `devicechain_devicestate_state_parent_writes_total` 的速率除以 `devicechain_devicestate_state_admitted_events_total` 的速率。分子统计已提交的投影事务实际插入或更新的行数，分母包含重新投递的事件。
+`devicechain_devicestate_state_coalesce_events_per_write` 记录每次设备合并包含的事件成员数。`devicechain_devicestate_state_coalesce_flushes_total` 记录窗口关闭的原因，`devicechain_devicestate_state_coalesce_buffer_devices` 和 `devicechain_devicestate_state_coalesce_buffer_bytes` 记录缓冲区的占用量。
+
+批量处理有助于维持复制数据库的吞吐量。对同一设备的合并操作会争用同一行锁。在云集群的持续负载测试中，每个副本使用 4 个写入器，在每秒 16,000 和 20,000 个事件时都能跟上。在这两种速率下，使用 10 个写入器时，行锁等待不断累积，吞吐量骤降。将 `projection.writers` 提高到 4 以上之前，请先测量持续负载下的投影吞吐量和延迟。
+
+`projection.maxBatch` 默认为 64，即允许的最大值。每个批在写入前按租户拆分，租户多时 32 的批每个租户只写少量行；更高的上限让积压或更长的 `projection.lingerMillis` 能填满更多行。没有积压时，一个批只容纳约“副本事件速率乘以 `projection.lingerMillis`”个事件，因此在每秒几千事件和默认等待下，上限并不是结束批的原因。启动日志列出实际值。实时状态仍落后时，消费者触发 `JetStreamDurableFallingBehind`，参见[持续落后](#consumer-backlog)。
 
 `device-state` 在最后一次投递仍无法应用的事件会被确认并丢弃，不在任何地方记录，因为实时状态可由事件历史重建。它在[消息结果](#message-results)中计为 `dropped`。计入一条即触发 `DeviceStateDroppingEvents`（warning），最后一条之后 15 分钟解除。每个被丢弃的事件都会让对应设备的连接状态、某项读数或最后位置保持过时，直到该设备有更新的事件到达；已存储的事件历史不受影响。常见原因是服务数据库拒绝或写入失败的时间超过重投窗口。检查数据库，并在 `device-state` 日志中查找 `Giving up on`，其中列出写入和设备。
 
@@ -882,6 +889,7 @@ UPDATE "event-management".calculated_backfills
 | event-processing | `detect_tick`, `rule_health_flush`, `rule_stat_sweep`, `shed_summary` |
 | lwm2m-ingest | `tenant_sweep` |
 | sparkplug-ingest | `presence_probe` |
+| automation | `intent_reconciler`, `intent_plan_prune` |
 
 其中三项只在有驱动对象时运行：`detect_tick` 和 lwm2m-ingest 的 `tenant_sweep` 只在持有领导权的副本上运行，`presence_probe` 针对每个已连接的 Sparkplug 会话运行，所有会话共用一个序列。在备用副本上，或 sparkplug-ingest 没有会话时，最近成功时间保持 NaN 或停留在上一任期的值。与 `time()` 比较前，请先跨副本取 `max by (job)`。
 
@@ -969,7 +977,7 @@ chart 覆盖链条各环节：
 
 | 告警 | 严重级别 | 含义 | 处理方式 |
 | --- | --- | --- | --- |
-| `UpdateDownloadsNotConfigured` | warning | 持续 15 分钟，设备请求下载，但每个请求都因 `updates.downloadBaseUrl` 未配置而被拒绝。已分配的升级无法获取，而且没有其他东西会显示这一点：分配被创建后一直没有进展，直到截止时间。 | 将 `functionalAreas.update-management.config.updates.downloadBaseUrl` 设为设备访问该服务的公开 URL。不设置时它由 ingress 主机推导，因此只有被设为空字符串或实例没有 ingress 时才为空。分配会在每台设备下一次重试时继续。如果下载是有意关闭的，请改为取消这些分配：只要有一个分配仍然有效，设备就会一直请求。 |
+| `UpdateDownloadsNotConfigured` | warning | 持续 15 分钟，设备请求下载，但每个请求都因 `updates.downloadBaseUrl` 未配置而被拒绝。已分配的升级无法获取，而且没有其他东西会显示这一点：分配被创建后一直没有进展，直到截止时间。 | 对于仅使用 chart 的实例，请将 `functionalAreas.update-management.config.updates.downloadBaseUrl` 设为设备访问 update-management 的公开 URL，或不设置，让 Helm 根据公开 ingress 推导；只有被设为空字符串或实例没有 ingress 时它才为空。对于由 `dcctl` 管理的实例，请检查实例已声明的公开主机和 ingress：`dcctl --values` 会拒绝直接覆盖下载 URL。待处理的分配会在每台设备下一次重试时继续。如果下载是有意关闭的，请取消这些待处理的分配。 |
 | `UpdateReportsMostlyRefused` | warning | 持续 15 分钟，且窗口内至少有 20 条报告，设备发送的进度报告中超过四分之一因重复、过期或迟到之外的原因被拒绝：摘要与目标不符、组件错误、序号回退、报告冲突。清单报告不计入，因为没有任何分配的设备重新连接时，按设计会得到 `UNKNOWN_ASSIGNMENT` 或 `UNCONFIRMED`。这是设备端的缺陷，通常是某个构建在整批设备上误报。 | 按 `verdict` 查看 `update_reports_total`，找出占主导的拒绝原因，再查看 update-management 日志，其中会指出设备和尝试。排查期间暂停向该批设备推送的发布。 |
 | `UpdateRolloutStepsFailing` | warning | 持续 15 分钟，发布驱动不断失败并把步骤留给下一轮。分组发布显示为运行中，却没有向新设备分发，而失败阈值暂停无济于事，因为它统计的是设备失败。 | 原因包括：步骤期间的数据库错误、制品上无法读取的兼容配置文档，或 device-management 不可达、未为 update-management 配置。`update_rollout_step_failures_total` 的 `stage` 标签区分步骤失败（`step`）与查询运行中发布失败（`list`）；update-management 日志会指出失败的步骤。 |
 | `UpdateAttemptsGoingUnknown` | warning | 最近 30 分钟内，有五次或更多尝试因设备在安装或重启期间停止上报而转为 `UNKNOWN`。升级可能已应用，也可能没有。少量属正常；成批出现说明设备同时出问题，常见原因是镜像有缺陷。阈值 5 是绝对计数，而非设备总量的占比；请按设备规模调整规则。 | 暂停发布。检查受影响的设备是否重新上报，因为它们的清单会解决该尝试；对始终不上报的设备，用 `abandonUnknownUpdate` 决定。 |

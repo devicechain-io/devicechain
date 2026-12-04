@@ -8,6 +8,8 @@ import (
 	"gorm.io/gorm"
 )
 
+var _ = MigrationChain.Register(NewControlJournalRetentionSchema())
+
 func NewControlJournalRetentionSchema() *gormigrate.Migration {
 	return &gormigrate.Migration{
 		ID: "20270112161202",

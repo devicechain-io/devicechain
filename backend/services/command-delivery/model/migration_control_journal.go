@@ -8,6 +8,8 @@ import (
 	"gorm.io/gorm"
 )
 
+var _ = MigrationChain.Register(NewControlJournalSchema())
+
 const commandControlPolicyDDL = `CREATE TABLE IF NOT EXISTS control_admission_policies (
 	tenant_id varchar(128) PRIMARY KEY,
 	requested varchar(16) NOT NULL CHECK (requested IN ('INHERIT', 'SHADOW')),

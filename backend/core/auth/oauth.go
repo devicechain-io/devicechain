@@ -56,6 +56,11 @@ const (
 	// for it grants nothing on its own: a subject no role gave location:read still
 	// receives a token without it.
 	ScopeLocation = "location"
+
+	// ScopeIntents lets a resource owner separately consent to reading the tenant's
+	// automation intent configurations and published versions. The caller must also
+	// hold intent:read.
+	ScopeIntents = "intents"
 )
 
 // SupportedScopes is the set of scopes this Authorization Server will grant,
@@ -64,7 +69,7 @@ const (
 // It is the list for an instance with agent actuation OFF, which is the default, and it is
 // unchanged by the act:* scopes below: those are advertised and accepted only through the
 // *For(actuation) variants, by an AS whose instance flag is on.
-var SupportedScopes = []string{ScopeReadOnly, ScopeLocation}
+var SupportedScopes = []string{ScopeReadOnly, ScopeLocation, ScopeIntents}
 
 // The ACT scopes (agentic actions). Each is a ceiling of PROPOSAL authorities only: a token
 // minted through one can ask for an effect, never cause it (see proposal.go). They are granted
@@ -190,6 +195,9 @@ var scopeAllowances = map[string][]string{
 	ScopeLocation: {
 		string(LocationRead),
 	},
+	ScopeIntents: {
+		string(IntentRead),
+	},
 }
 
 // ScopeAllowance returns the authority ceiling for a single scope, and whether the
@@ -225,6 +233,7 @@ func ScopeAllowance(scope string) ([]string, bool) {
 var scopeDescriptions = map[string]string{
 	ScopeReadOnly: "Read your devices, their current state, their telemetry, their alarms, the commands sent to them, and your dashboards.",
 	ScopeLocation: "Read where your devices have been — their reported position history, not just where they are now.",
+	ScopeIntents:  "Read your automation intents, including their draft configurations, lifecycle and published versions.",
 
 	ScopeActAlarms:   "Acknowledge or clear your alarms, as your organization's agent policy allows. Some actions wait for a person to approve them.",
 	ScopeActCommands: "Ask your devices to run commands, as your organization's agent policy allows. Commands that are not pre-approved wait for a person to approve them.",

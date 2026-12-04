@@ -1406,18 +1406,32 @@ confirma, incluido el tiempo, hasta `projection.lingerMillis`, que espera a que 
 
 | Ajuste (configuración de `device-state`) | Valor por defecto | Qué hace |
 | --- | --- | --- |
-| `projection.writers` | `10` | Escritores en paralelo; cada uno ocupa una conexión a la base de datos mientras fusiona. Debe ser menor que `rdbConfiguration.maxOpenConnections` (20 si no se indica). |
-| `projection.maxBatch` | `64` | Máximo de eventos fusionados en una transacción, de `1` a `64`. `1` desactiva los lotes. |
+| `projection.writers` | `4` | Escritores en paralelo, cada uno con una conexión a la base de datos mientras fusiona. Debe ser menor que `rdbConfiguration.maxOpenConnections` (20 si no se indica). |
+| `projection.coalesceWindowMillis` | `0` | Ventana máxima para fusionar entre lotes eventos repetidos del mismo inquilino y dispositivo en una réplica. Admite de `0` a `500` ms. Usa `150` para una ventana breve o `0` para el procesamiento por lotes habitual. |
+| `projection.maxBatch` | `64` | Máximo de entregas recogidas por lote de entrada, de `1` a `64`. `1` recoge una entrega cada vez. La fusión entre lotes puede combinar miembros de varios lotes de entrada. |
 | `projection.lingerMillis` | `10` | Cuánto espera un escritor a más eventos antes de fusionar un lote incompleto, hasta `1000`. Los escritores se turnan para recibir un lote, así que la espera llena un solo lote al ritmo total de la réplica. Un escritor que encuentra eventos esperando no espera. `0` fusiona lo que ya está esperando. |
 
-En una base de datos replicada, lo que sostiene el rendimiento son los lotes. Las fusiones de un
-mismo dispositivo se esperan entre sí, así que en una flota pequeña cuyos dispositivos envían por
-turnos, más escritores pueden significar más lotes esperando a los mismos dispositivos. En un
-clúster en la nube de tres nodos con unos 1700 a 1900 dispositivos, 5 escritores se quedaron atrás a
-partir de unos 6800 eventos por segundo. Los 10 escritores se eligieron en una ejecución que también
-aumentó la solicitud de CPU del servicio y `projection.maxBatch` a 64, así que no se separó la parte
-de cada cambio.
-El número de escritores por defecto es 10, la mitad del pool de conexiones por defecto, y
+Con la fusión entre lotes activada, la ventana se cierra cuando se agota el tiempo o un lector
+de eventos resueltos alcanza 64 pares distintos de inquilino y dispositivo, 1 MiB de carga
+contabilizada o 256 miembros admitidos. Añade el ajuste cuando todas las réplicas de
+`device-state` se hayan actualizado a la versión 1.12. Las réplicas anteriores rechazan la
+nueva clave al arrancar. La ventana puede añadir latencia al estado en vivo.
+Para medir el efecto sobre la base de datos, divide la tasa de
+`devicechain_devicestate_state_parent_writes_total` por la de
+`devicechain_devicestate_state_admitted_events_total`. El numerador cuenta las filas insertadas
+o actualizadas en transacciones confirmadas y el denominador incluye las reentregas.
+`devicechain_devicestate_state_coalesce_events_per_write` mide los miembros fusionados por dispositivo.
+`devicechain_devicestate_state_coalesce_flushes_total` indica los motivos de cierre de la ventana, y
+`devicechain_devicestate_state_coalesce_buffer_devices` y
+`devicechain_devicestate_state_coalesce_buffer_bytes` indican la ocupación del búfer.
+
+Los lotes ayudan a sostener el rendimiento en una base de datos replicada. Las fusiones del mismo
+dispositivo compiten por el bloqueo de la misma fila. En pruebas de carga sostenida en un clúster
+en la nube, cuatro escritores por réplica mantuvieron el ritmo a 16 000 y 20 000 eventos por
+segundo. A ambos ritmos, con diez escritores se acumularon las esperas por bloqueos de fila y se
+desplomó el rendimiento. Mide el rendimiento y la latencia de la proyección con carga sostenida
+antes de subir `projection.writers` por encima de cuatro.
+
 `projection.maxBatch` es 64 por defecto, el mayor valor admitido. Cada lote se divide por inquilino
 antes de escribirse, así que con muchos inquilinos un lote de 32 escribe pocas filas por inquilino;
 un límite mayor permite que una cola acumulada o un `projection.lingerMillis` más largo llenen más
@@ -1758,6 +1772,7 @@ reconciliador o un planificador. Cada una exporta tres series con el nombre de s
 | event-processing | `detect_tick`, `rule_health_flush`, `rule_stat_sweep`, `shed_summary` |
 | lwm2m-ingest | `tenant_sweep` |
 | sparkplug-ingest | `presence_probe` |
+| automation | `intent_reconciler`, `intent_plan_prune` |
 
 Tres de ellas solo se ejecutan mientras algo las impulsa: `detect_tick` y `tenant_sweep` de
 lwm2m-ingest en la réplica que tiene el liderazgo, y `presence_probe` una vez por cada sesión
@@ -1895,7 +1910,7 @@ uno se comprueba en ambas direcciones con pruebas unitarias.
 
 | Alerta | Severidad | Qué significa | Qué hacer |
 | --- | --- | --- | --- |
-| `UpdateDownloadsNotConfigured` | warning | Durante 15 minutos, los dispositivos han pedido una descarga y todas las solicitudes se rechazaron porque `updates.downloadBaseUrl` no está configurada. Ninguna actualización asignada puede descargarse, y nada más lo muestra: las asignaciones se crean y luego no avanzan hasta su plazo. | Define `functionalAreas.update-management.config.updates.downloadBaseUrl` con la URL pública por la que los dispositivos llegan al servicio. Si no se define se deriva del host del ingress, así que solo queda vacía si se fijó una cadena vacía o la instancia no tiene ingress. Las asignaciones continúan en el siguiente reintento de cada dispositivo. Si las descargas están desactivadas a propósito, cancela las asignaciones: un dispositivo sigue preguntando mientras haya una vigente. |
+| `UpdateDownloadsNotConfigured` | warning | Durante 15 minutos, los dispositivos han pedido una descarga y todas las solicitudes se rechazaron porque `updates.downloadBaseUrl` no está configurada. Ninguna actualización asignada puede descargarse, y nada más lo muestra: las asignaciones se crean y luego no avanzan hasta su plazo. | En una instancia que solo usa el chart, define `functionalAreas.update-management.config.updates.downloadBaseUrl` con la URL pública por la que los dispositivos llegan a update-management, o déjala sin definir para que Helm la derive del ingress público; solo queda vacía si se fijó una cadena vacía o la instancia no tiene ingress. En una instancia gestionada con `dcctl`, revisa el host público y el ingress declarados de la instancia: `dcctl --values` rechaza una sustitución directa de la URL de descarga. Las asignaciones pendientes continúan en el siguiente reintento de cada dispositivo. Si las descargas están desactivadas a propósito, cancela las asignaciones pendientes. |
 | `UpdateReportsMostlyRefused` | warning | Durante 15 minutos, con al menos 20 informes en la ventana, más de una cuarta parte de los informes de progreso de los dispositivos se rechazaron por un motivo distinto de ser duplicados, obsoletos o tardíos: un digest que no es el del objetivo, el componente equivocado, una secuencia que retrocede, un informe en conflicto. Los informes de inventario no cuentan, porque a un dispositivo que se reconecta sin nada asignado se le responde `UNKNOWN_ASSIGNMENT` o `UNCONFIRMED` por diseño. Es un error del lado del dispositivo, normalmente una compilación que informa mal en toda una flota. | Lee `update_reports_total` por `verdict` para ver qué rechazo domina y luego el registro de update-management, que nombra el dispositivo y el intento. Pausa el despliegue que alimenta esa flota mientras investigas. |
 | `UpdateRolloutStepsFailing` | warning | Durante 15 minutos, el controlador de despliegues ha estado fallando pasos y dejándolos para la siguiente pasada. Los despliegues de grupo figuran como en curso pero no despachan a dispositivos nuevos, y la pausa por umbral de fallos no ayuda porque cuenta fallos de dispositivos. | Las causas son un error de base de datos durante un paso, un documento de perfiles compatibles ilegible en el artefacto, o que device-management sea inalcanzable o no esté configurado para update-management. La etiqueta `stage` de `update_rollout_step_failures_total` distingue un paso fallido (`step`) de una consulta fallida de los despliegues en curso (`list`); el registro de update-management nombra el paso que falla. |
 | `UpdateAttemptsGoingUnknown` | warning | En los últimos 30 minutos, cinco o más intentos pasaron a `UNKNOWN` porque el dispositivo dejó de informar durante la instalación o el reinicio. La actualización puede haberse aplicado o no. Unos pocos son normales; una ráfaga indica que los dispositivos fallan a la vez, a menudo por una imagen defectuosa. El umbral de cinco es un recuento absoluto, no una proporción de la flota; edita la regla según el tamaño de tu flota. | Pausa el despliegue. Comprueba si los dispositivos afectados vuelven a informar, ya que su inventario resuelve el intento; para los que nunca lo hagan, decide con `abandonUnknownUpdate`. |

@@ -12,6 +12,8 @@ import (
 	"gorm.io/gorm"
 )
 
+var _ = MigrationChain.Register(newCommandDispatchFloorSchema())
+
 type commandControlFloorSnapshot struct {
 	TenantId       string    `gorm:"primaryKey;size:128"`
 	PlacementEpoch uint64    `gorm:"primaryKey;autoIncrement:false"`

@@ -8,6 +8,8 @@ import (
 	"gorm.io/gorm"
 )
 
+var _ = MigrationChain.Register(NewControlJournalSchema())
+
 const deviceControlPolicyDDL = `CREATE TABLE IF NOT EXISTS control_admission_policies (
 	tenant_id varchar(128) PRIMARY KEY,
 	requested varchar(16) NOT NULL CHECK (requested IN ('INHERIT', 'SHADOW')),
@@ -20,7 +22,7 @@ const deviceControlPolicyDDL = `CREATE TABLE IF NOT EXISTS control_admission_pol
 // statement is a frozen snapshot and survives replay after an interrupted upgrade.
 func NewControlJournalSchema() *gormigrate.Migration {
 	return &gormigrate.Migration{
-		ID: "20261203161202",
+		ID: "20270112161200",
 		Migrate: func(tx *gorm.DB) error {
 			for _, ddl := range []string{
 				deviceControlPolicyDDL,

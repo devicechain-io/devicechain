@@ -23,8 +23,10 @@ func (digestPostgresDialect) Name() string { return "postgres" }
 func TestAttributeValueDigestMigrationExpandAndReplay(t *testing.T) {
 	migration := NewAttributeValueDigestIndexSchema()
 	index := slices.IndexFunc(Migrations, func(m *gormigrate.Migration) bool { return m.ID == migration.ID })
-	require.Positive(t, index, "the digest migration must follow the existing chain")
-	require.Equal(t, NewFleetTargetSnapshotsSchema().ID, Migrations[index-1].ID, "the digest migration follows fleet target snapshots")
+	snapshotID := NewFleetTargetSnapshotsSchema().ID
+	snapshots := slices.IndexFunc(Migrations, func(m *gormigrate.Migration) bool { return m.ID == snapshotID })
+	require.GreaterOrEqual(t, snapshots, 0, "fleet target snapshots must be registered")
+	require.Greater(t, index, snapshots, "the digest migration follows fleet target snapshots")
 	require.Greater(t, migration.ID, "20270104120000")
 	want := []string{
 		`CREATE INDEX IF NOT EXISTS ix_entity_attributes_facet_digest ON "device-management".entity_attributes (tenant_id, entity_type, scope, attr_key, (md5(value)::uuid), entity_id) WHERE deleted_at IS NULL;`,

@@ -8,9 +8,12 @@ title: Running the automation area
 
 Every count the area serves is a count of the **desired record**: the configuration DeviceChain holds for each device, not what the device has reported. A count of zero means no record differs from the intent. It does not show that any device applied anything.
 
+`automationInfo.limits.maxDevicesPerIntent` reports the admission ceiling. v1.12 keeps it at 10,000 devices per intent throughout the rollout and after it completes. A later release can raise the ceiling after all automation and device-management pods can read larger intents.
+
 ## What the area does in this release {#what-it-does}
 
 - It stores intents, their draft specs and their published versions, and checks an intent against device-management when it is published.
+- It evaluates every published intent in `SHADOW`: every 15 seconds each pod reads the targets of the intents that are due from device-management, at most two at a time, and records what each intent would change in the area's own database. The [intents guide](../guides/intents.md#shadow-evaluation) describes the status, plans and shadow report it serves. A pod that cannot show the broker refuses an anonymous client evaluates nothing until it can. The alerts `AutomationBrokerAcceptedAnonymousClient`, `IntentReconcilerBoundaryNotHeld`, `IntentEvaluationClaimsLost` and `IntentEvaluationsStalled` watch the evaluations; each has an entry in the [alert runbook](./alert-runbook.md).
 - It does not write to devices. An intent that is published sits in `SHADOW`, and no intent reaches `ACTIVE`. `automationInfo` reports `activationServed: false`.
 - It does not create bulk changes. The [alert below](#canary) exists to tell you at once if one ever carries an intent's name.
 - It is managed through GraphQL and `dcctl intent`, and not through the console.
@@ -24,7 +27,7 @@ dcctl enable-area local my-instance automation --dry-run
 dcctl enable-area local my-instance automation
 ```
 
-A `full` instance gains the area when it is upgraded, and with it one more connection pool on the shared relational store. The upgrade checks the store's connection budget before it changes anything, and is refused, naming the area, if there is no room. Raise the budget, or set `enabledFunctionalAreas` without `automation`, and run the upgrade again. See [Adding a functional area later](./bootstrap.md#enable-area).
+A `full` instance gains the area when it is upgraded, and with it one more connection pool on the shared relational store. The upgrade checks the store's connection budget before it changes anything, and is refused, naming the area, if there is no room. For a `dcctl`-managed instance, raise the cluster's database connection budget by rerunning its original `dcctl install` command with a larger `--max-connections`, then retry `dcctl upgrade`. For a chart-only instance, you can instead clear `profile`, supply an explicit `enabledFunctionalAreas` list that omits `automation`, and run `helm upgrade`. See [Adding a functional area later](./bootstrap.md#enable-area).
 
 Enabling the area deploys it; it does not give anyone access. Reading intents needs `intent:read` and changing them needs `intent:write`, and no role grants either by default. Grant them to a role in the tenant before expecting `dcctl intent` to work.
 
@@ -65,7 +68,7 @@ The area holds no broker login, so its safety rests on the broker authenticating
 - A connection the network refuses before the broker answers, as an egress policy does, counts as refused.
 - Both clear once a later check is refused again.
 
-Each check is counted in `devicechain_automation_broker_probe_total`, labelled by `result` (`open`, `refused`, `unreachable` or `inconclusive`). A healthy instance shows `refused` and nothing else. **Any increase of `result="open"` means the broker admitted a client that presented nothing.** Turn broker authentication on, then confirm the counter stops rising and the pod is back in its Service endpoints.
+Each check is counted in `devicechain_automation_broker_probe_total`, labelled by `result` (`open`, `refused`, `unreachable` or `inconclusive`). A recent `refused` or `unreachable` result satisfies the boundary check. `refused` means the broker rejected the connection. `unreachable` means the network denied it before the broker answered, as can happen with an egress policy. **Any increase of `result="open"` means the broker admitted a client that presented nothing.** Turn broker authentication on, then confirm the counter stops rising and the pod is back in its Service endpoints.
 
 ## The bulk-change alert {#canary}
 
@@ -102,4 +105,4 @@ See [Taking an area out again](./bootstrap.md#disable-area) for the full behavio
 
 ## Not in this release {#not-in-this-release}
 
-Nothing in this release acts on a device: an intent is stored, checked when published, and held in `SHADOW`. It does not write to devices, it does not report drift counts, and it does not reach `ACTIVE`.
+Nothing in this release acts on a device: an intent is stored, checked when published, and evaluated in `SHADOW`. It reports drift counts from the desired record, but it does not write to devices and it does not reach `ACTIVE`.

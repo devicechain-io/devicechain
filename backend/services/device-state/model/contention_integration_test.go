@@ -21,8 +21,7 @@
 // with a session in a Lock wait) and p99ms (batch latency) as the why. The deadlocks and refused
 // columns are reported, not asserted, so a passing run is no evidence that either was 0.
 //
-// The two modes drive the SAME writers (DefaultProjectionWriters, each merging up to
-// DefaultProjectionMaxBatch events) through the real MergeProjectionBatch:
+// The two modes use the same writer count and batch size through the real MergeProjectionBatch:
 //
 //   - shared: one stream, each writer takes the next events waiting for it, which is what the
 //     processor does today (two writers can hold events for one device at once);

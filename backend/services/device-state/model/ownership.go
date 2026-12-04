@@ -135,14 +135,12 @@ func (api *Api) ApplyDeviceOwnership(ctx context.Context, deviceToken string, an
 		if err != nil {
 			return err
 		}
-		if incarnation != 0 && row.Incarnation.Valid {
-			if incarnation < uint64(row.Incarnation.Int64) {
-				return nil
-			}
-			if incarnation > uint64(row.Incarnation.Int64) {
-				applied, err = deleteLiveProjection(tx, deviceToken, true, time.Time{})
-				return err
-			}
+		if staleIncarnation(row.Incarnation, incarnation) {
+			return nil
+		}
+		if row.Incarnation.Valid && incarnation > uint64(row.Incarnation.Int64) {
+			applied, err = deleteLiveProjection(tx, deviceToken, true, time.Time{})
+			return err
 		}
 		at := storedTime(changedAt).Add(ownershipSettle)
 		res := tx.Model(&DeviceState{}).Where("device_token = ?", deviceToken).

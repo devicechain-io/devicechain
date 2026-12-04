@@ -102,7 +102,7 @@ imponen en la ruta de escritura, y cambiar una no afecta a las entidades que ya 
 
 `locale.default` decide el idioma en el que se abre la consola para las personas que no han elegido
 uno por sí mismas. Su valor es una etiqueta de idioma [BCP-47](https://www.rfc-editor.org/info/bcp47)
-dentro de una cadena JSON (`"en"`, `"es"`, `"pt-BR"`), o bien `null`, que es como se entrega.
+dentro de una cadena JSON (`"en"`, `"es"`, `"de"`, `"zh-CN"`), o bien `null`, que es como se entrega.
 
 `null` no significa «sin definir». Significa *ningún valor predeterminado para toda la instancia:
 que decida el navegador de cada persona*. Por eso la consola, tal como se entrega, sigue a un

@@ -99,7 +99,7 @@ one does not affect entities that already exist.
 
 `locale.default` decides the language the console opens in, for people who have not picked one for
 themselves. Its value is a [BCP-47](https://www.rfc-editor.org/info/bcp47) language tag in a JSON
-string (`"en"`, `"es"`, `"pt-BR"`), or `null`, which is what it ships as.
+string (`"en"`, `"es"`, `"de"`, `"zh-CN"`), or `null`, which is what it ships as.
 
 `null` is not "unset". It means *no instance-wide default: let each viewer's browser decide*. That
 is why the shipped console still follows a Spanish browser out of the box. Setting a tag here

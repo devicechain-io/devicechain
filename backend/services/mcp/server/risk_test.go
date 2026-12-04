@@ -231,7 +231,7 @@ func TestRegisteringTheSameToolTwiceIsRefused(t *testing.T) {
 // It replaces a hard-coded `if name == "query_locations"` with a declared property, which
 // is the difference between pinning today's catalog and pinning the rule: the next
 // position tool is covered the moment it declares what it is.
-func TestAPositionToolIsNotReachableOnTheGeneralReadScope(t *testing.T) {
+func TestReadToolExposureMatchesItsScope(t *testing.T) {
 	names, catalog, _ := servedCatalog(t)
 	readOnly, ok := coreauth.ScopeAllowance(coreauth.ScopeReadOnly)
 	if !ok {
@@ -242,36 +242,33 @@ func TestAPositionToolIsNotReachableOnTheGeneralReadScope(t *testing.T) {
 		inReadOnly[a] = true
 	}
 
-	sawPosition := false
+	seen := map[Exposure]bool{}
 	for _, name := range names {
 		risk, declared := catalog.Risk(name)
 		if !declared {
 			continue // reported by the completeness ratchet above
 		}
-		position := risk.Exposure == ExposurePosition
-		sawPosition = sawPosition || position
+		seen[risk.Exposure] = true
+		separateConsent := risk.Exposure == ExposurePosition || risk.Exposure == ExposureIntents
 		for _, needed := range toolAuthorities[name] {
 			admitted := inReadOnly[string(needed)]
-			if position && admitted {
-				t.Errorf("tool %q declares position exposure yet its authority %q is admitted "+
+			if separateConsent && admitted {
+				t.Errorf("tool %q requires separate consent yet its authority %q is admitted "+
 					"by the read-only ceiling %v, so an agent authorized for read-only alone "+
 					"reaches it and the resource owner is never shown the choice",
 					name, needed, readOnly)
 			}
-			if !position && !admitted {
+			if !separateConsent && !admitted {
 				t.Errorf("tool %q needs %q, which read-only does not admit. Either it discloses "+
 					"something that deserves its own scope — in which case say so in its "+
 					"exposure — or the read-only ceiling is wrong", name, needed)
 			}
 		}
 	}
-	// Without this the loop is vacuously satisfied by a catalog that declares no position
-	// tool at all, which is the state the assertion is meant to protect against reaching
-	// by accident.
-	if !sawPosition {
-		t.Fatal("no tool declares position exposure, so this check proved nothing; if the " +
-			"position tool was removed, remove this test deliberately rather than leaving " +
-			"it passing over an empty set")
+	for _, exposure := range []Exposure{ExposurePosition, ExposureIntents} {
+		if !seen[exposure] {
+			t.Errorf("no tool declares %q exposure", exposure)
+		}
 	}
 }
 

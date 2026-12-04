@@ -143,6 +143,22 @@ func TestSeamSQLNamesItsTenantOnEveryTable(t *testing.T) {
 	}
 }
 
+func TestIntersectSQLComparesFullMemberSets(t *testing.T) {
+	q, _, err := intentseam.IntersectSQL("tenant-a", `attr["zone"] == "a"`, `attr["zone"] == "b"`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The two member sets are compared whole. The only LIMIT is the cap on how many shared members
+	// the overlap CTE collects for the overlap size, after the INTERSECT of the full sets.
+	sets, _, found := strings.Cut(q, "overlap AS")
+	if !found {
+		t.Fatalf("the statement no longer separates the member sets from the overlap sample: %s", q)
+	}
+	if strings.Contains(strings.ToUpper(sets), "LIMIT") {
+		t.Fatalf("the sole shared member may be beyond either target's first 10,000 members: %s", q)
+	}
+}
+
 // The checker's own negative controls: each planted defect must be found.
 func TestTheSeamSQLCheckCanFail(t *testing.T) {
 	const tenant = "tenant-a"

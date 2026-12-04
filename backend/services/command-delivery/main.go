@@ -685,6 +685,7 @@ func afterMicroserviceInitialized(ctx context.Context) error {
 var stopDispatchEvidence func()
 
 func afterMicroserviceStarted(ctx context.Context) error {
+	Api.StartControlEvidenceRefreshes(ctx)
 	// Rdb, then NATS, then the GraphQL server. That order, and the reason the broker has to
 	// be up before the HTTP server accepts traffic, now live in core/service. For this
 	// service the reason is not hypothetical: createNatsComponents binds Api.Nudger, and a
@@ -733,6 +734,9 @@ func afterMicroserviceStarted(ctx context.Context) error {
 
 // Called before microservice has been stopped.
 func beforeMicroserviceStopped(ctx context.Context) error {
+	if err := Api.StopControlEvidenceRefreshes(ctx); err != nil {
+		return err
+	}
 	if AgentProposalReaper != nil {
 		if err := AgentProposalReaper.Stop(ctx); err != nil {
 			return err

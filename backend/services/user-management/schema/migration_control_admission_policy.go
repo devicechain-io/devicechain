@@ -8,6 +8,8 @@ import (
 	"gorm.io/gorm"
 )
 
+var _ = MigrationChain.Register(NewControlAdmissionPolicySchema())
+
 func NewControlAdmissionPolicySchema() *gormigrate.Migration {
 	return &gormigrate.Migration{
 		ID: "20261203161203",

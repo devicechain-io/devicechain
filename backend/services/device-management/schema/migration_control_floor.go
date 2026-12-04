@@ -11,6 +11,8 @@ import (
 	"gorm.io/gorm"
 )
 
+var _ = MigrationChain.Register(NewControlFloorSchema())
+
 type controlFloorHeadSnapshot struct {
 	TenantId               string `gorm:"primaryKey;size:128"`
 	CoverageEpoch          int64  `gorm:"not null;default:0"`

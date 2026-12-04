@@ -20,14 +20,19 @@ import (
 
 func TestFleetEvidenceCloseIndexIsRegisteredAndReplays(t *testing.T) {
 	var migration *gormigrate.Migration
+	openID, closeID := NewFleetLineEvidenceOpenIndexSchema().ID, NewFleetLineEvidenceCloseIndexSchema().ID
+	openIndex, closeIndex := -1, -1
 	for i, candidate := range Migrations {
-		if candidate.ID == "20270102120200" {
-			require.Greater(t, i, 0)
-			require.GreaterOrEqual(t, Migrations[i-1].ID, "20270102120100")
+		switch candidate.ID {
+		case openID:
+			openIndex = i
+		case closeID:
+			closeIndex = i
 			migration = candidate
 		}
 	}
-	require.NotNil(t, migration, "close-check index migration must be appended after ledger scaling")
+	require.GreaterOrEqual(t, openIndex, 0, "the open-check index migration is registered")
+	require.Greater(t, closeIndex, openIndex, "the close-check index migration runs after the open-check index")
 	db := sqlitetest.OpenMemory(t, nil)
 	require.NoError(t, db.Exec(`CREATE TABLE fleet_operation_lines
  (tenant_id TEXT, operation_id BIGINT, posting TEXT, settlement TEXT, code TEXT)`).Error)

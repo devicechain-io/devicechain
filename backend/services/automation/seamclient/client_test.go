@@ -112,11 +112,18 @@ func TestTheClientSendsTheRegisteredDocumentsAndReadsTheAnswers(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, model.IntersectAnswer{Intersects: ptr(true)}, i)
 
+	bounded, err := c.DigestBounded(tenantCtx(t), self, "dim", 25_000)
+	require.NoError(t, err)
+	require.Equal(t, a, bounded)
+
 	reqs := dm.Requests()
-	require.Len(t, reqs, 2)
+	require.Len(t, reqs, 3)
 	docs := seamclient.Documents()
 	require.Equal(t, docs[0].Text, reqs[0].Query)
 	require.Equal(t, docs[1].Text, reqs[1].Query)
+	require.Equal(t, docs[6].Text, reqs[2].Query)
+	require.Contains(t, reqs[2].Query, "observationBound: $observationBound")
+	require.Equal(t, float64(25_000), reqs[2].Variables["observationBound"])
 	for _, r := range reqs {
 		require.Equal(t, tenant, r.Tenant)
 		require.Equal(t, "Bearer seamtest-seamclient-test", r.Header.Get("Authorization"))
@@ -402,6 +409,9 @@ func TestTheMetricLabelsAreFixed(t *testing.T) {
 	_, _ = newClient(t, dm).Digest(tenantCtx(t), self, "dim")
 	require.Equal(t, len(seamclient.Ops)*len(seamclient.Results), testutil.CollectAndCount(seamclientCalls()),
 		"every series is pre-registered and no other exists")
+	// The exported name is fixed: alerts, the metrics reference and the release notes name it.
+	require.Equal(t, len(seamclient.Ops)*len(seamclient.Results),
+		testutil.CollectAndCount(seamclientCalls(), "devicechain_automation_intent_seam_calls_total"))
 }
 
 func ptr[T any](v T) *T { return &v }

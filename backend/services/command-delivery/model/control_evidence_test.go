@@ -219,19 +219,19 @@ func TestNoEvidenceIsRecordedAsNullAndNeverAsAValue(t *testing.T) {
 func TestStampControlEvidenceWritesBothColumnsOrNeither(t *testing.T) {
 	for _, want := range recordableEvidence {
 		cmd := &Command{DeviceToken: "d"}
-		stampControlEvidence(cmd, map[string]ControlEvidence{"d": {WouldRefuse: want, Generation: 9}})
+		stampControlEvidence(cmd, enqueueControlEvidence{devices: map[string]ControlEvidence{"d": {WouldRefuse: want, Generation: 9}}})
 		requireEvidence(t, cmd, want, 9)
 	}
 	for _, bad := range []ControlEvidence{{}, {WouldRefuse: "", Generation: 9}, {WouldRefuse: "WOULD_REFUSE"},
 		{WouldRefuse: "CONTROL_FUTURE"}, {WouldRefuse: "ADMITTED", Generation: -5}} {
 		cmd := &Command{DeviceToken: "d"}
-		stampControlEvidence(cmd, map[string]ControlEvidence{"d": bad})
+		stampControlEvidence(cmd, enqueueControlEvidence{devices: map[string]ControlEvidence{"d": bad}})
 		requireNoEvidence(t, cmd)
 	}
 	cmd := &Command{DeviceToken: "d"}
-	stampControlEvidence(cmd, nil)
+	stampControlEvidence(cmd, enqueueControlEvidence{})
 	requireNoEvidence(t, cmd)
-	stampControlEvidence(cmd, map[string]ControlEvidence{"other": {WouldRefuse: "ADMITTED"}})
+	stampControlEvidence(cmd, enqueueControlEvidence{devices: map[string]ControlEvidence{"other": {WouldRefuse: "ADMITTED"}}})
 	requireNoEvidence(t, cmd)
 }
 
@@ -359,7 +359,7 @@ func TestRepeatedDevicesAreAskedAboutOnce(t *testing.T) {
 	calls := f.asked()
 	require.Len(t, calls, 1)
 	require.Equal(t, []string{"a", "b", "c"}, calls[0].devices)
-	require.Len(t, got, 3)
+	require.Len(t, got.devices, 3)
 	for _, d := range []string{"a", "b", "c"} {
 		cmd := &Command{DeviceToken: d}
 		stampControlEvidence(cmd, got)
@@ -1432,7 +1432,7 @@ func TestTheEvidenceReadEndsWithTheRequest(t *testing.T) {
 	defer cancel()
 	done := make(chan map[string]ControlEvidence, 1)
 	go func() {
-		done <- api.controlEvidenceFor(ctx, evidencePathSingle, []string{"dev-1"}, "reboot", ControlEffect{}, false)
+		done <- api.controlEvidenceFor(ctx, evidencePathSingle, []string{"dev-1"}, "reboot", ControlEffect{}, false).devices
 	}()
 	select {
 	case <-entered:
@@ -1806,14 +1806,14 @@ func TestACampaignPassSharesOneEvidenceAllowance(t *testing.T) {
 	require.Zero(t, budget.spent())
 
 	start := time.Now()
-	require.Empty(t, api.controlEvidenceFor(ctx, evidencePathCampaign, []string{"a"}, "dim", ControlEffect{}, false))
+	require.Empty(t, api.controlEvidenceFor(ctx, evidencePathCampaign, []string{"a"}, "dim", ControlEffect{}, false).devices)
 	require.Equal(t, 1, reader.asked())
 	require.Less(t, time.Since(start), 900*time.Millisecond, "the read ran to its own deadline, not the pass's allowance")
 	_, _, ask = api.evidenceAllowance(ctx)
 	require.False(t, ask, "the allowance was not drawn down")
 	require.GreaterOrEqual(t, budget.spent(), 100*time.Millisecond, "the firing deadline excludes the full wait")
 
-	require.Empty(t, api.controlEvidenceFor(ctx, evidencePathCampaign, []string{"b", "c"}, "dim", ControlEffect{}, false))
+	require.Empty(t, api.controlEvidenceFor(ctx, evidencePathCampaign, []string{"b", "c"}, "dim", ControlEffect{}, false).devices)
 	require.Equal(t, 1, reader.asked(), "a question was asked after the pass's allowance was spent")
 	require.Equal(t, float64(3), counterValue(t, metrics.devices, evidencePathCampaign, evidenceUnavailable))
 
@@ -1848,8 +1848,7 @@ func TestCampaignEvidenceDoesNotSpendPassTimeout(t *testing.T) {
 // observableEvidenceMetrics builds the counter against a vector this test owns, for the reason
 // observableBatchMetrics does.
 func observableEvidenceMetrics() *ControlEvidenceMetrics {
-	return &ControlEvidenceMetrics{devices: prometheus.NewCounterVec(
-		prometheus.CounterOpts{Name: "control_evidence_devices_total"}, []string{"path", "outcome"})}
+	return NewControlEvidenceMetrics(&core.Microservice{FunctionalArea: "command-delivery"})
 }
 
 // TestEvidenceCountsEveryDeviceAskedAboutOnce: recorded, unavailable and not-found add up to the
@@ -1868,7 +1867,7 @@ func TestEvidenceCountsEveryDeviceAskedAboutOnce(t *testing.T) {
 		}, Unavailable: 2}, nil // d and e; f is not found
 	}
 	got := api.controlEvidenceFor(core.WithTenant(context.Background(), "A"), evidencePathBatch,
-		[]string{"a", "b", "c", "d", "e", "f"}, "reboot", ControlEffect{}, false)
+		[]string{"a", "b", "c", "d", "e", "f"}, "reboot", ControlEffect{}, false).devices
 	require.Len(t, got, 2)
 	require.NotContains(t, got, "unasked")
 	require.Equal(t, float64(2), counterValue(t, metrics.devices, evidencePathBatch, evidenceRecorded))
@@ -1885,18 +1884,29 @@ func TestEvidenceCountsEveryDeviceAskedAboutOnce(t *testing.T) {
 	require.Equal(t, float64(0), counterValue(t, over.devices, evidencePathSingle, evidenceNotFound))
 }
 
-// TestEveryEvidenceSeriesExistsBeforeTheFirstEnqueue: five paths by four outcomes, at zero.
+// TestEveryEvidenceSeriesExistsBeforeTheFirstEnqueue checks that all fixed labels start at zero.
 func TestEveryEvidenceSeriesExistsBeforeTheFirstEnqueue(t *testing.T) {
 	m := observableEvidenceMetrics()
-	require.Zero(t, testutil.CollectAndCount(m.devices))
-	m.seedZero()
 	require.Equal(t, 20, testutil.CollectAndCount(m.devices))
 	for _, path := range []string{"single", "batch", "retry", "campaign", "proposal"} {
 		for _, outcome := range []string{"recorded", "unavailable", "not_found", "shortcircuit"} {
 			require.Zero(t, counterValue(t, m.devices, path, outcome))
 		}
 	}
-	require.Equal(t, 20, testutil.CollectAndCount(m.devices), "a label read above created a series seedZero had not")
+	require.Equal(t, 20, testutil.CollectAndCount(m.devices), "reading outcomes created an unseeded series")
+	require.Equal(t, 4, testutil.CollectAndCount(m.refreshOutcomes))
+	require.Equal(t, 2, testutil.CollectAndCount(m.refreshLimited))
+	for _, outcome := range []string{"renewed", "invalidated", "failed", "superseded"} {
+		require.Zero(t, counterValue(t, m.refreshOutcomes, outcome))
+	}
+	for _, limit := range []string{"concurrency", "rate"} {
+		require.Zero(t, counterValue(t, m.refreshLimited, limit))
+	}
+	require.Equal(t, 4, testutil.CollectAndCount(m.refreshOutcomes), "reading outcomes created an unseeded series")
+	require.Equal(t, 2, testutil.CollectAndCount(m.refreshLimited), "reading limits created an unseeded series")
+	require.Zero(t, testutil.ToFloat64(m.refreshAttempts))
+	require.Zero(t, testutil.ToFloat64(m.refreshInflight))
+	require.Zero(t, testutil.ToFloat64(m.expiries))
 	var none *ControlEvidenceMetrics
 	none.seedZero()
 	none.record("single", "recorded", 1)

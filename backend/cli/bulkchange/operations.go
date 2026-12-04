@@ -134,24 +134,37 @@ type API struct {
 }
 
 func (a API) query(ctx context.Context, document string, vars map[string]any, out any) error {
+	return a.queryServed(ctx, bulkChangeType, "bulk changes", document, vars, out)
+}
+
+// bulkChangeType is the served type whose presence says the instance serves bulk changes.
+const bulkChangeType = "BulkChange"
+
+// typeProbe asks the endpoint, fresh, whether its served schema declares a type.
+type typeProbe interface {
+	ServesType(ctx context.Context, endpoint, typeName string) (bool, error)
+}
+
+// queryServed sends a document that needs a feature the instance may not serve, named by one of
+// the feature's served types. A schema mismatch is never passed on as it is: the instance either
+// does not serve the feature, or is partway through an upgrade and the call should be retried.
+func (a API) queryServed(ctx context.Context, typeName, feature, document string, vars map[string]any, out any) error {
 	err := a.Client.Query(ctx, a.Endpoint, document, vars, out)
 	if err == nil || !schemaMismatch(err) {
 		return err
 	}
-	probe, ok := a.Client.(interface {
-		ServesBulkChanges(context.Context, string) (bool, error)
-	})
+	probe, ok := a.Client.(typeProbe)
 	if !ok {
 		return errors.New("still upgrading; retry (bulk-change version probe unavailable)")
 	}
-	served, probeErr := probe.ServesBulkChanges(ctx, a.Endpoint)
+	served, probeErr := probe.ServesType(ctx, a.Endpoint, typeName)
 	if probeErr != nil {
 		return fmt.Errorf("still upgrading; retry (bulk-change version probe failed: %w)", probeErr)
 	}
 	if !served {
 		var unsupported *userclient.UnsupportedFeatureError
 		if errors.As(err, &unsupported) {
-			return errors.New("this instance does not serve bulk changes")
+			return errors.New("this instance does not serve " + feature)
 		}
 		// The operation passed discovery before reaching an older pod. An
 		// older answer to the fresh probe cannot erase that support evidence.
