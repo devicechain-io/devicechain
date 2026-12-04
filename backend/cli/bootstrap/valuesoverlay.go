@@ -163,6 +163,10 @@ var tunableValues = []string{
 	"functionalAreas.*.avoidEventStorePrimary",
 	"functionalAreas.*.eventPathSpread",
 	"functionalAreas.*.config",
+	// Whether user-management only counts a shared-secret mint that asks for more than its
+	// caller's ceiling (observe) or refuses it (enforce). It is user-management's alone, so
+	// the key is not tunable on any other area.
+	"functionalAreas.user-management.serviceTokenCeilingMode",
 	// The profiler's switches: an off-by-default diagnostic that opens a loopback listener,
 	// reached only by port-forward. Its ADDRESS stays out: any non-loopback value exposes
 	// unauthenticated profiles to whatever can reach the pod, and nothing about a profiling
