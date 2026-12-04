@@ -35,7 +35,9 @@ def sample($text):
   | ($text | family("devicechain_svcclient_service_token_mints_total")) as $totals
   | ($text | family("devicechain_svcclient_service_token_grant_mints_total")) as $grants
   | del(.port)
-  | if ($totals | length) == 0 and ($grants | length) == 0 and
+  # mcp builds no service client, so it carries the process-wide totals (all zero) and no
+  # per-grant series. Any mint on such a pod still fails the scrape below.
+  | if ($grants | length) == 0 and all($totals[]; .value == 0) and
       (["user-management", "automation", "mcp"] | index($area)) != null then .
     elif ($totals | length) == 0 or ($grants | length) == 0 then
       error("incomplete svcclient counters on " + .pod)

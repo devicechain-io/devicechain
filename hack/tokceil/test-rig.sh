@@ -8,11 +8,11 @@ here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 rig="$here/../tokceil-rig.sh"
 tmp="$(mktemp -d)"
 cleanup() {
-  rm -f -- "$tmp/before/"* "$tmp/after/"* "$tmp/"*.json "$tmp/"*.samples "$tmp/pass" "$tmp/gap"
-  rmdir -- "$tmp/before" "$tmp/after" "$tmp"
+  rm -f -- "$tmp/before/"* "$tmp/after/"* "$tmp/mcp/"* "$tmp/"*.json "$tmp/"*.samples "$tmp/pass" "$tmp/gap"
+  rmdir -- "$tmp/before" "$tmp/after" "$tmp/mcp" "$tmp"
 }
 trap cleanup EXIT
-mkdir -p "$tmp/before" "$tmp/after"
+mkdir -p "$tmp/before" "$tmp/after" "$tmp/mcp"
 cat >"$tmp/before/pods.json" <<'EOF'
 {"items":[
   {"metadata":{"name":"es-1","uid":"es","labels":{"devicechain.io/functional-area":"event-sources"}},
@@ -77,6 +77,27 @@ fi
 rm "$tmp/after/es-1.prom"
 if bash "$rig" record "$tmp/missing.json" fresh 2 "$tmp/before" "$tmp/after" 2>/dev/null; then
   echo 'missing metrics were accepted' >&2
+  exit 1
+fi
+# mcp holds no service credential: zero process totals and no per-grant series are accepted,
+# but a mint on it with no per-grant series is not.
+cat >"$tmp/mcp/pods.json" <<'EOF2'
+{"items":[
+  {"metadata":{"name":"mcp-1","uid":"mcp","labels":{"devicechain.io/functional-area":"mcp"}},
+   "spec":{"containers":[{"name":"mcp","image":"mcp:test","ports":[{"name":"ops","containerPort":9090}]}]},
+   "status":{"phase":"Running","startTime":"1970-01-01T00:00:01Z","containerStatuses":[{"name":"mcp","restartCount":0,"state":{"running":{}}}]}}
+]}
+EOF2
+printf '%s
+' 10 >"$tmp/mcp/at"
+printf '%s
+' 'devicechain_svcclient_service_token_mints_total{result="ok"} 0'   'devicechain_svcclient_service_token_mints_total{result="error"} 0' >"$tmp/mcp/mcp-1.prom"
+bash "$rig" record "$tmp/mcp.json" fresh 2 "$tmp/mcp"
+jq -e '.legs[0].samples == [{area: "mcp", pod: "mcp-1", uid: "mcp", started: 1, restarts: 0, image: "mcp:test", at: 10}]'   "$tmp/mcp.json" >/dev/null
+printf '%s
+' 'devicechain_svcclient_service_token_mints_total{result="ok"} 1' >"$tmp/mcp/mcp-1.prom"
+if bash "$rig" record "$tmp/mcp-minted.json" fresh 2 "$tmp/mcp" 2>/dev/null; then
+  echo 'a mint with no per-grant series was accepted' >&2
   exit 1
 fi
 echo 'TOKCEIL OFFLINE CONTROLS PASS'
