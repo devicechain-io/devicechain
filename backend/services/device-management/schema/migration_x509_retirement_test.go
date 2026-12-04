@@ -26,7 +26,9 @@ func TestX509RetirementMigrationPreservesRenewalsOnDelete(t *testing.T) {
 	for _, migration := range Migrations {
 		if migration.ID == "20270116000000" {
 			found = true
-			require.NoError(t, migration.Migrate(db))
+			// The concurrent index step reads pg_index first, which a dry run cannot answer;
+			// every statement before it has been captured by then.
+			require.ErrorContains(t, migration.Migrate(db), "dry run mode unsupported")
 			break
 		}
 	}
@@ -34,4 +36,6 @@ func TestX509RetirementMigrationPreservesRenewalsOnDelete(t *testing.T) {
 	ddl := strings.Join(statements, "\n")
 	require.Contains(t, ddl, "ALTER COLUMN device_id DROP NOT NULL")
 	require.Contains(t, ddl, "ON DELETE SET NULL")
+	require.Less(t, strings.Index(ddl, `LOCK TABLE "device-management".devices`), strings.Index(ddl, "LOCK TABLE \"device-management\".device_certificate_renewals"),
+		"devices is locked before renewals, the order a cascading delete takes")
 }
