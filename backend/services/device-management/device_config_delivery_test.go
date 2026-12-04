@@ -327,7 +327,17 @@ func TestAForwardedReportHeldThroughReuseCannotUpdateTheReplacement(t *testing.T
 	ctx := seedConfiguredDevice(t, "acme", "dev")
 	db := Api.RDB.DB(ctx)
 	require.NoError(t, db.AutoMigrate(&model.DeviceTokenTombstone{}, &model.DeviceTokenIncarnation{},
-		&model.FleetOperation{}, &model.FleetOperationLine{}, &model.IntegrationUnregisteredDevice{}))
+		&model.DeviceAlias{}, &model.FleetOperation{}, &model.FleetOperationLine{}, &model.IntegrationUnregisteredDevice{}))
+	js, err := f.nc.JetStream()
+	require.NoError(t, err)
+	// Event-sources normally provisions the capture stream that the reuse window reads.
+	_, err = js.AddStream(&nats.StreamConfig{
+		Name:      messaging.StreamName(f.instance, streams.DeviceEventsCapture),
+		Subjects:  messaging.DeviceEventsSubjects(f.instance),
+		MaxAge:    time.Hour,
+		Retention: nats.WorkQueuePolicy,
+	})
+	require.NoError(t, err)
 	Api.TokenQuarantine = tokenQuarantineBroker{nats: NatsManager}
 	window, err := Api.TokenQuarantine.DownstreamWindow(ctx, "acme")
 	require.NoError(t, err)
@@ -341,8 +351,6 @@ func TestAForwardedReportHeldThroughReuseCannotUpdateTheReplacement(t *testing.T
 			tx.AddError(holdtest.DiskFull)
 		}
 	}))
-	js, err := f.nc.JetStream()
-	require.NoError(t, err)
 	// This is the DeviceReports stream copy that the MQTT store forwarder publishes.
 	subject := messaging.DeviceScopedSubject(f.instance, "acme", streams.DeviceReports, "dev")
 	msg := nats.NewMsg(subject)

@@ -347,6 +347,29 @@ func TestDeviceTokenDrainRecapturesAfterTheDelayedSweep(t *testing.T) {
 	require.NotNil(t, row.DrainedAt)
 }
 
+func TestConfigurationReportsFollowTheReusedTokenGeneration(t *testing.T) {
+	f := newProvFixture(t)
+	_, openedAt := quarantineTestSetup(t, f, false)
+	device := f.device("meter", "serial", "dt-a", "")
+	db := f.api.RDB.DB(f.ctx)
+	require.NoError(t, db.AutoMigrate(&DeviceTokenIncarnation{}))
+	require.NoError(t, db.Create(&DeviceTokenIncarnation{
+		TenantId: device.TenantId, Token: device.Token, Generation: 1,
+		DeviceId: &device.ID, OpenedAt: openedAt,
+	}).Error)
+
+	fresh := WithDeviceReportAppendTime(f.ctx, openedAt.Add(quarantineClockAllowance+time.Second))
+	id, err := f.api.reportingDeviceId(fresh, device.Token)
+	require.NoError(t, err)
+	require.Equal(t, device.ID, id)
+
+	stale := WithDeviceReportAppendTime(f.ctx, openedAt.Add(-time.Second))
+	_, err = f.api.reportingDeviceId(stale, device.Token)
+	var refusal *ConfigurationReportRefusal
+	require.ErrorAs(t, err, &refusal)
+	require.Equal(t, ReportRejectedStale, refusal.Reason)
+}
+
 func TestCertificateResetKeepsIdentityAndRecoveryBindsLeaf(t *testing.T) {
 	f := newJitFixture(t, ProvisionAllowNew)
 	quarantineTestSetup(t, f.provFixture, false)

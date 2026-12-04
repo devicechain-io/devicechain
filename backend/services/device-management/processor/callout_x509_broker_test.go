@@ -295,7 +295,7 @@ func newX509FixtureWith(t *testing.T, o fixtureOpts) *x509Fixture {
 			&model.DeviceProfileActivation{}, &model.MetricDefinition{}, &model.CommandDefinition{}, &model.DetectionRule{},
 			&model.DetectionRuleScopeRef{}, &model.ProvisioningProfile{}, &model.DeviceCredential{},
 			&model.PendingSessionKick{}, &model.PendingRevocationKick{}, &model.PendingRevocationExpansion{}, &model.PendingRevocationExpansionSerial{}, &model.DeviceTrustAnchor{}, &model.DeviceRevocationIssuer{},
-			&model.DeviceRevocationList{}, &model.DeviceRevokedCertificate{}, &model.DeviceCredentialChainLink{}}
+			&model.DeviceRevocationList{}, &model.DeviceRevokedCertificate{}, &model.DeviceCredentialChainLink{}, &model.DeviceCertificateReset{}}
 		api = model.NewApi(&rdb.RdbManager{Database: putest.NewSQLiteDB(t, tables...)})
 	}
 	api.DeviceSecretKey = dmtest.DeviceSecretKey()

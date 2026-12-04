@@ -25,9 +25,13 @@ type DeviceTokenIncarnation struct {
 func (DeviceTokenIncarnation) AuditExempt() bool { return true }
 
 func (api *Api) GatewayEventInDeviceGeneration(ctx context.Context, child *Device, captured time.Time) (bool, error) {
+	return api.eventInDeviceGeneration(ctx, child.TenantId, child.Token, child.ID, captured)
+}
+
+func (api *Api) eventInDeviceGeneration(ctx context.Context, tenant, token string, deviceID uint, captured time.Time) (bool, error) {
 	db := api.RDB.DB(ctx)
 	var row DeviceTokenIncarnation
-	err := tokenTombstone(db, child.TenantId, child.Token).Take(&row).Error
+	err := tokenTombstone(db, tenant, token).Take(&row).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return true, nil
 	}
@@ -37,14 +41,14 @@ func (api *Api) GatewayEventInDeviceGeneration(ctx context.Context, child *Devic
 	if row.Generation == 0 {
 		return true, nil
 	}
-	if row.DeviceId == nil || *row.DeviceId != child.ID {
+	if row.DeviceId == nil || *row.DeviceId != deviceID {
 		return false, nil
 	}
 	if row.OpenedAt == nil {
 		// Observe the insert after commit. Using the time in the insert
-		// trigger would miss gateway publishes during an open transaction.
-		err := tokenTombstone(db.Model(&DeviceTokenIncarnation{}), child.TenantId, child.Token).
-			Where("generation = ? AND device_id = ? AND opened_at IS NULL", row.Generation, child.ID).
+		// trigger would admit predecessor traffic published during an open transaction.
+		err := tokenTombstone(db.Model(&DeviceTokenIncarnation{}), tenant, token).
+			Where("generation = ? AND device_id = ? AND opened_at IS NULL", row.Generation, deviceID).
 			UpdateColumn("opened_at", gorm.Expr("clock_timestamp()")).Error
 		return false, err
 	}
