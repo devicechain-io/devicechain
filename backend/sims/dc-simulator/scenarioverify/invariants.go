@@ -39,22 +39,25 @@ const (
 // simulator's --no-command-far-end (nothing answers start-pump); the correlation's is run by the
 // verifier itself in the same day (InvCorrelationControl).
 var Controls = map[string]string{
-	InvFloodEscalates:     sim.HarborpulseDefectFloodSplitKey + "," + sim.HarborpulseDefectFloodClearBetweenTiers,
-	InvPumpCommanded:      "no-command-far-end",
-	InvDerateObeyed:       sim.HarborpulseDefectRefuseDerate,
-	InvAirLockOnlyEast:    sim.HarborpulseDefectAirLockBasin,
-	InvCorrelationFires:   "count above the gauges a quay has (" + InvCorrelationControl + ")",
-	InvCorrelationControl: "none: it IS the control of " + InvCorrelationFires,
-	InvOutageBlastRadius:  sim.HarborpulseDefectSilenceNorthLamp,
-	InvBackfillStored:     sim.HarborpulseDefectDropBackfill,
+	InvIntentShadowObserves: sim.HarborpulseDefectIntentWrongReport + "," + sim.HarborpulseDefectIntentWrongGroup + "," + sim.HarborpulseDefectIntentSkippedEdit,
+	InvIntentNoEffect:       sim.HarborpulseDefectIntentPostedPlan,
+	InvFloodEscalates:       sim.HarborpulseDefectFloodSplitKey + "," + sim.HarborpulseDefectFloodClearBetweenTiers,
+	InvPumpCommanded:        "no-command-far-end",
+	InvDerateObeyed:         sim.HarborpulseDefectRefuseDerate,
+	InvAirLockOnlyEast:      sim.HarborpulseDefectAirLockBasin,
+	InvCorrelationFires:     "count above the gauges a quay has (" + InvCorrelationControl + ")",
+	InvCorrelationControl:   "none: it IS the control of " + InvCorrelationFires,
+	InvOutageBlastRadius:    sim.HarborpulseDefectSilenceNorthLamp,
+	InvBackfillStored:       sim.HarborpulseDefectDropBackfill,
 }
 
 // Evaluate judges the day. Every invariant is evaluated; none short-circuits another.
 func Evaluate(o Observations) []Invariant {
-	checks := []struct {
+	type check = struct {
 		name string
 		fn   func(Observations) error
-	}{
+	}
+	checks := []check{
 		{InvFloodEscalates, floodEscalates},
 		{InvPumpCommanded, pumpCommanded},
 		{InvDerateObeyed, derateObeyed},
@@ -63,6 +66,9 @@ func Evaluate(o Observations) []Invariant {
 		{InvCorrelationControl, func(o Observations) error { return correlationControlIsRed(o.CorrelationControl) }},
 		{InvOutageBlastRadius, outageBlastRadius},
 		{InvBackfillStored, backfillStored},
+	}
+	if o.Shadow != nil {
+		checks = append(checks, check{InvIntentShadowObserves, intentShadowObserves}, check{InvIntentNoEffect, intentNoEffect})
 	}
 	for _, c := range s3Checks() {
 		if o.S3.Sink == nil && sliceHas(SinkInvariants, c.name) {
