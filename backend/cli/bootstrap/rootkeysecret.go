@@ -53,8 +53,39 @@ func instanceRuntimeDocument(doc []byte) ([]byte, error) {
 	return json.Marshal(cfg)
 }
 
-// readRootKeySecret prefers the dedicated key. Falling back only on NotFound
-// prevents a malformed Secret or a failed API read from masquerading as a legacy instance.
+// RootKeyMismatchError identifies the two copies without exposing either key.
+type RootKeyMismatchError struct {
+	Namespace       string
+	DedicatedSecret string
+	LegacySecret    string
+}
+
+func (e *RootKeyMismatchError) Error() string {
+	return fmt.Sprintf("Secret %s/%s entry rootKey and Secret %s/%s entry instance (infrastructure.secrets.rootKey) have different root keys. Recover the original key and make both locations agree before retrying",
+		e.Namespace, e.DedicatedSecret, e.Namespace, e.LegacySecret)
+}
+
+// validateInstanceRuntimeDocument checks an operator-supplied document as it sits
+// in the cluster. JSON field matching here is the same as in the service loader.
+func validateInstanceRuntimeDocument(raw []byte) error {
+	var cfg struct {
+		Infrastructure struct {
+			Secrets struct {
+				RootKey json.RawMessage
+			}
+		}
+	}
+	if err := json.Unmarshal(raw, &cfg); err != nil {
+		return fmt.Errorf("decoding the runtime instance configuration: %w", err)
+	}
+	if cfg.Infrastructure.Secrets.RootKey != nil {
+		return fmt.Errorf("the runtime document must be key-free. Remove infrastructure.secrets.rootKey and retain the original key in its dedicated Secret and the legacy instance document")
+	}
+	return nil
+}
+
+// readRootKeySecret uses the legacy copy only when the dedicated Secret is
+// absent. A dedicated copy must agree with any legacy copy.
 func readRootKeySecret(ctx context.Context, typed kubernetes.Interface, namespace, instance, legacy string) (string, error) {
 	name := rootKeySecretName(instance)
 	secret, err := typed.CoreV1().Secrets(namespace).Get(ctx, name, metav1.GetOptions{})
@@ -64,19 +95,28 @@ func readRootKeySecret(ctx context.Context, typed kubernetes.Interface, namespac
 	if err != nil {
 		return "", fmt.Errorf("reading Secret %s/%s: %w", namespace, name, err)
 	}
-	return matchingRootKey(secret, legacy)
+	return matchingRootKey(secret, instance, legacy)
 }
 
-func matchingRootKey(secret *corev1.Secret, legacy string) (string, error) {
+func matchingRootKey(secret *corev1.Secret, instance, legacy string) (string, error) {
 	encoded := strings.TrimSpace(string(secret.Data[rootKeySecretKey]))
 	raw, err := (config.SecretsConfiguration{RootKey: encoded}).DecodedRootKey()
 	if err != nil {
 		return "", fmt.Errorf("invalid instance root key in Secret %s/%s: %w", secret.Namespace, secret.Name, err)
 	}
+	defer clear(raw)
 	if legacy != "" {
 		old, err := (config.SecretsConfiguration{RootKey: legacy}).DecodedRootKey()
-		if err != nil || !bytes.Equal(raw, old) {
-			return "", fmt.Errorf("Secret %s/%s and the legacy instance configuration have different root keys. A rolling upgrade requires the same key in both locations", secret.Namespace, secret.Name)
+		if err != nil {
+			return "", fmt.Errorf("invalid legacy instance root key in Secret %s/%s entry instance: %w", secret.Namespace, instanceConfigSecretName(instance), err)
+		}
+		defer clear(old)
+		if !bytes.Equal(raw, old) {
+			return "", &RootKeyMismatchError{
+				Namespace:       secret.Namespace,
+				DedicatedSecret: secret.Name,
+				LegacySecret:    instanceConfigSecretName(instance),
+			}
 		}
 	}
 	return encoded, nil
@@ -92,7 +132,7 @@ func ensureRootKeySecret(ctx context.Context, typed kubernetes.Interface, instan
 	api := typed.CoreV1().Secrets(ns)
 	existing, err := api.Get(ctx, name, metav1.GetOptions{})
 	if err == nil {
-		_, err = matchingRootKey(existing, key)
+		_, err = matchingRootKey(existing, instance, key)
 		return err
 	}
 	if !apierrors.IsNotFound(err) {
@@ -109,7 +149,7 @@ func ensureRootKeySecret(ctx context.Context, typed kubernetes.Interface, instan
 	if apierrors.IsAlreadyExists(err) {
 		existing, err = api.Get(ctx, name, metav1.GetOptions{})
 		if err == nil {
-			_, err = matchingRootKey(existing, key)
+			_, err = matchingRootKey(existing, instance, key)
 			return err
 		}
 	}

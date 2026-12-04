@@ -1,0 +1,200 @@
+// Copyright The DeviceChain Authors
+// SPDX-License-Identifier: Apache-2.0
+
+package charttest
+
+import (
+	"encoding/base64"
+	"fmt"
+	"io"
+	"net/http"
+	"strings"
+	"testing"
+
+	"helm.sh/helm/v3/pkg/chart/loader"
+	"helm.sh/helm/v3/pkg/chartutil"
+	"helm.sh/helm/v3/pkg/engine"
+	"k8s.io/client-go/rest"
+)
+
+const (
+	rootKeyFixture   = "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8="
+	differentRootKey = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
+	rootKeySecret    = "dci-devicechain-root-key"
+	configSecret     = "dci-devicechain-config"
+)
+
+func TestRootKeyUpgradeLookup(t *testing.T) {
+	for _, tc := range []struct {
+		name, inline, dedicated, legacy, runtime, refusal string
+
+		external       bool
+		externalConfig bool
+	}{
+		{name: "changed inline against legacy", inline: differentRootKey, legacy: rootKeyFixture, refusal: "dci-devicechain-config"},
+		{name: "changed inline against dedicated", inline: differentRootKey, dedicated: rootKeyFixture, refusal: "dci-devicechain-root-key"},
+		{name: "changed external", external: true, externalConfig: true, dedicated: differentRootKey, legacy: rootKeyFixture, refusal: "dci-devicechain-config"},
+		{name: "switch drops inline legacy key", external: true, dedicated: rootKeyFixture, legacy: rootKeyFixture, refusal: "dci-devicechain-config"},
+		{name: "missing external entry", external: true, dedicated: "missing-entry", legacy: rootKeyFixture, refusal: "dci-devicechain-root-key"},
+		{name: "missing external Secret", external: true, refusal: "dci-devicechain-root-key"},
+		{name: "same inline", inline: rootKeyFixture, dedicated: rootKeyFixture, legacy: rootKeyFixture},
+		{name: "same external with legacy retained", external: true, inline: rootKeyFixture, dedicated: rootKeyFixture, legacy: rootKeyFixture},
+		{name: "same external with external config", external: true, externalConfig: true, dedicated: rootKeyFixture, legacy: rootKeyFixture},
+		{name: "root key in external runtime", external: true, externalConfig: true, dedicated: rootKeyFixture, legacy: rootKeyFixture, runtime: `{"Infrastructure":{"Secrets":{"RootKey":"planted"}}}`, refusal: "instance-runtime"},
+		{name: "fresh inline", inline: rootKeyFixture},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			input := "instance:\n  config:\n    infrastructure:\n      secrets:\n        rootKey: " + fmt.Sprintf("%q", tc.inline) + "\n"
+			if tc.external {
+				input = strings.Replace(input, "instance:\n", "instance:\n  existingRootKeySecret: dci-devicechain-root-key\n", 1)
+			}
+			if tc.externalConfig {
+				input = strings.Replace(input, "instance:\n", "instance:\n  existingSecret: dci-devicechain-config\n  existingSecretChecksum: "+strings.Repeat("a", 64)+"\n", 1)
+				input += "metrics:\n  natsBrokerHost: dc-nats\n"
+			}
+			legacy := fmt.Sprintf(`{"infrastructure":{"secrets":{"rootKey":%q}}}`, tc.legacy)
+			secrets := map[string]string{}
+			if tc.legacy != "" {
+				runtime := tc.runtime
+				if runtime == "" {
+					runtime = "{}"
+				}
+				secrets["dci-devicechain-config"] = fmt.Sprintf(`{"instance":%q,"instance-runtime":%q}`,
+					base64.StdEncoding.EncodeToString([]byte(legacy)), base64.StdEncoding.EncodeToString([]byte(runtime)))
+			}
+			if tc.dedicated != "" {
+				secrets["dci-devicechain-root-key"] = "{}"
+				if tc.dedicated != "missing-entry" {
+					secrets["dci-devicechain-root-key"] = fmt.Sprintf(`{"rootKey":%q}`, base64.StdEncoding.EncodeToString([]byte(tc.dedicated)))
+				}
+			}
+			files, err := renderWithRootKeyLookup(t, input, secrets)
+			if tc.refusal != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.refusal) ||
+					!strings.Contains(err.Error(), "keep the deployed key") || strings.Contains(err.Error(), "ADR-") {
+					t.Fatalf("expected a refusal naming %s and telling the operator to keep the deployed key, got %v", tc.refusal, err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			rendered := files["devicechain/templates/instance-config.yaml"]
+			if tc.externalConfig && strings.TrimSpace(rendered) != "" {
+				t.Fatal("the chart rendered over the externally managed configuration")
+			}
+			if !tc.externalConfig && !strings.Contains(rendered, rootKeyFixture) {
+				t.Fatal("legacy entry did not preserve the root key")
+			}
+		})
+	}
+}
+
+func TestRootKeySecretsAreReserved(t *testing.T) {
+	for _, secret := range []string{rootKeySecret, configSecret} {
+		t.Run(secret, func(t *testing.T) {
+			_, err := renderWithRootKeyLookup(t, `
+instance:
+  config:
+    infrastructure:
+      secrets: {rootKey: `+rootKeyFixture+`}
+extraSecrets:
+  - name: `+secret+`
+    stringData: {planted: replacement}
+`, nil)
+			if err == nil || !strings.Contains(err.Error(), "extraSecrets cannot write the reserved Secret "+secret) {
+				t.Fatalf("expected refusal of a second writer for %s, got %v", secret, err)
+			}
+		})
+	}
+}
+
+func TestRootKeyExtraEnv(t *testing.T) {
+	for _, tc := range []struct {
+		name, secret, key string
+		refuse            bool
+	}{
+		{"dedicated", "dci-devicechain-root-key", "rootKey", true},
+		{"legacy", "dci-devicechain-config", "instance", true},
+		{"ordinary credential", "operator-credential", "password", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			input := `
+instance:
+  config:
+    infrastructure:
+      secrets: {rootKey: ` + rootKeyFixture + `}
+functionalAreas:
+  device-state:
+    extraEnv:
+      - name: PLANTED
+        valueFrom:
+          secretKeyRef: {name: ` + tc.secret + `, key: ` + tc.key + `}
+`
+			files, err := renderWithRootKeyLookup(t, input, nil)
+			if tc.refuse {
+				if err == nil || !strings.Contains(err.Error(), "functionalAreas.device-state.extraEnv") {
+					t.Fatalf("expected the extraEnv root-key refusal, got %v", err)
+				}
+			} else if err != nil || !strings.Contains(files["devicechain/templates/deployment.yaml"], "name: PLANTED") {
+				t.Fatalf("expected an unrelated credential to render, got error %v", err)
+			}
+		})
+	}
+}
+
+func renderWithRootKeyLookup(t *testing.T, input string, secrets map[string]string) (map[string]string, error) {
+	t.Helper()
+	ch, err := loader.LoadDir("../helm/devicechain")
+	if err != nil {
+		t.Fatal(err)
+	}
+	vals, err := chartutil.ReadValues([]byte(input))
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := chartutil.ToRenderValues(ch, vals, chartutil.ReleaseOptions{Name: "test", IsUpgrade: true}, nil)
+	if err != nil {
+		return nil, err
+	}
+	if secrets == nil {
+		return engine.Render(ch, data)
+	}
+	client := &rest.Config{
+		Host:      "https://kubernetes.invalid",
+		Transport: secretLookupTransport{t: t, secrets: secrets},
+	}
+	return engine.RenderWithClient(ch, data, client)
+}
+
+type secretLookupTransport struct {
+	t       *testing.T
+	secrets map[string]string
+}
+
+func (s secretLookupTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	const prefix = "/api/v1/namespaces/dci-devicechain/secrets"
+	status, body := http.StatusOK, ""
+	switch req.URL.Path {
+	case "/api/v1":
+		body = `{"kind":"APIResourceList","groupVersion":"v1","resources":[{"name":"secrets","kind":"Secret","namespaced":true}]}`
+	case prefix:
+		body = `{"apiVersion":"v1","kind":"SecretList","items":[]}`
+	case prefix + "/dci-devicechain-root-key", prefix + "/dci-devicechain-config":
+		name := strings.TrimPrefix(req.URL.Path, prefix+"/")
+		if data, ok := s.secrets[name]; ok {
+			body = fmt.Sprintf(`{"apiVersion":"v1","kind":"Secret","metadata":{"name":%q,"namespace":"dci-devicechain"},"data":%s}`, name, data)
+		} else {
+			status = http.StatusNotFound
+			body = `{"apiVersion":"v1","kind":"Status","status":"Failure","reason":"NotFound","code":404}`
+		}
+	default:
+		s.t.Errorf("unexpected Kubernetes lookup %s", req.URL.Path)
+		return nil, fmt.Errorf("unexpected Kubernetes lookup")
+	}
+	return &http.Response{
+		StatusCode: status,
+		Header:     http.Header{"Content-Type": {"application/json"}},
+		Body:       io.NopCloser(strings.NewReader(body)),
+	}, nil
+}

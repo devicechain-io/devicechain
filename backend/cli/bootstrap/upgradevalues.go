@@ -3,6 +3,8 @@
 
 package bootstrap
 
+import "fmt"
+
 // The values an upgrade takes from the release it is replacing.
 //
 // 🔴 THESE ARE WHAT AN INFRASTRUCTURE APPLY REPORTED, AND EVERY ONE OF THEM FAILS
@@ -136,6 +138,27 @@ func carryReleaseValues(vals, previous map[string]interface{}) {
 		}
 		dst[leaf] = value
 	}
+}
+
+// Only the two ingest areas carry extraEnv between releases. Refuse a key-bearing
+// reference even when that area is currently disabled.
+func validateCarriedRootKeyEnv(instance string, vals map[string]interface{}) error {
+	areas, _ := vals["functionalAreas"].(map[string]interface{})
+	for _, area := range []string{"lwm2m-ingest", "sparkplug-ingest"} {
+		values, _ := areas[area].(map[string]interface{})
+		env, _ := values["extraEnv"].([]interface{})
+		for _, entry := range env {
+			item, _ := entry.(map[string]interface{})
+			from, _ := item["valueFrom"].(map[string]interface{})
+			ref, _ := from["secretKeyRef"].(map[string]interface{})
+			name, _ := ref["name"].(string)
+			key, _ := ref["key"].(string)
+			if name == rootKeySecretName(instance) || name == instanceConfigSecretName(instance) && key == "instance" {
+				return fmt.Errorf("functionalAreas.%s.extraEnv references Secret %s entry %s, which can expose the instance root key. Remove the reference before upgrading", area, name, key)
+			}
+		}
+	}
+	return nil
 }
 
 // withoutProfiler drops an area's profiler block from what is carried.

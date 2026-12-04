@@ -1200,16 +1200,49 @@ every credential below it is wrong too."
 db_user() { cfg_get '.persistence.rdb.configuration.username'; }
 db_password() { cfg_get '.persistence.rdb.configuration.password'; }
 root_key() {
-  local secret encoded
+  local secret config dedicated="" legacy=""
   secret="$(kubectl --context "$kube_context" -n "$(instance_namespace)" get secret "dci-$instance-root-key" \
     --ignore-not-found -o json)" || fail "could not read Secret dci-$instance-root-key"
-  if [[ -z "$secret" ]]; then
-    cfg_get '.infrastructure.secrets.rootKey'
-    return
+  if [[ -n "$secret" ]]; then
+    dedicated="$(jq -er '.data.rootKey | strings | select(length > 0) | @base64d' <<<"$secret" 2>/dev/null)" ||
+      fail "could not read Secret dci-$instance-root-key entry rootKey"
+    dedicated="$(canonical_root_key "$dedicated")" ||
+      fail "invalid root key in Secret dci-$instance-root-key entry rootKey"
   fi
-  encoded="$(jq -er '.data.rootKey | strings | select(length > 0)' <<<"$secret")" ||
-    fail "Secret dci-$instance-root-key has no rootKey entry"
-  printf '%s' "$encoded" | base64 -d
+  config="$(kubectl --context "$kube_context" -n "$(instance_namespace)" get secret "dci-$instance-config" \
+    --ignore-not-found -o json)" || fail "could not read Secret dci-$instance-config"
+  if [[ -n "$config" ]]; then
+    legacy="$(jq -er '
+      if (.data // {} | has("instance")) then
+        [.data.instance | @base64d | fromjson | to_entries[]
+          | select(.key | ascii_downcase == "infrastructure") | .value // {} | to_entries[]
+          | select(.key | ascii_downcase == "secrets") | .value // {} | to_entries[]
+          | select(.key | ascii_downcase == "rootkey") | .value | select(. != null and . != "")]
+        | unique
+        | if length == 0 then ""
+          elif length == 1 and (.[0] | type == "string") then .[0]
+          else error("ambiguous or malformed root key")
+          end
+      else "" end' <<<"$config" 2>/dev/null)" ||
+      fail "could not read the root key from Secret dci-$instance-config entry instance"
+    if [[ -n "$legacy" ]]; then
+      legacy="$(canonical_root_key "$legacy")" ||
+        fail "invalid root key in Secret dci-$instance-config entry instance"
+    fi
+  fi
+  if [[ -n "$dedicated" && -n "$legacy" && "$dedicated" != "$legacy" ]]; then
+    fail "Secret dci-$instance-root-key entry rootKey and Secret dci-$instance-config entry instance have different root keys. Recover the original key and make both locations agree."
+  fi
+  [[ -n "$dedicated" || -n "$legacy" ]] || fail "neither deployed Secret contains the instance root key"
+  printf '%s' "${dedicated:-$legacy}"
+}
+
+canonical_root_key() {
+  local key="$1"
+  key="${key//$'\r'/}"
+  key="${key//$'\n'/}"
+  [[ "$key" =~ ^[A-Za-z0-9+/]{43}=$ ]] || return 1
+  printf '%s' "$key" | base64 -d | base64 | tr -d '\n'
 }
 
 # The EVENT store's own credentials. Read from the same Secret and by the same

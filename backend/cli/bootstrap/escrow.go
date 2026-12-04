@@ -1175,6 +1175,11 @@ func deployedInstanceConfigVia(ctx context.Context, typed kubernetes.Interface, 
 		sec, err := typed.CoreV1().Secrets(candidate).Get(ctx, name, metav1.GetOptions{})
 		switch {
 		case err == nil:
+			if runtime, ok := sec.Data[instanceRuntimeConfigKey]; ok {
+				if err := validateInstanceRuntimeDocument(runtime); err != nil {
+					return nil, fmt.Errorf("Secret %s/%s entry %s: %w", candidate, name, instanceRuntimeConfigKey, err)
+				}
+			}
 			cfg, err := parseDeployedConfig(sec.Data["instance"], instanceId, name)
 			if err != nil {
 				return nil, err
@@ -1342,8 +1347,8 @@ func openMatchesKey(art *escrow.Artifact, passphrase string, key []byte) error {
 	return nil
 }
 
-// DeployedRootKey reads the dedicated instance root key, with the configuration
-// document as a fallback for instances that predate the dedicated Secret.
+// DeployedRootKey reads both deployed copies and requires them to agree when
+// both are present. A single copy supports older and dedicated-only instances.
 func DeployedRootKey(ctx context.Context, kubeContext, instanceId string) ([]byte, error) {
 	restCfg, err := RestConfig(kubeContext)
 	if err != nil {
@@ -1353,16 +1358,28 @@ func DeployedRootKey(ctx context.Context, kubeContext, instanceId string) ([]byt
 	if err != nil {
 		return nil, err
 	}
-	rootKey, err := readRootKeySecret(ctx, typed, InstanceNamespace(instanceId), instanceId, "")
+	return deployedRootKeyVia(ctx, typed, instanceId)
+}
+
+func deployedRootKeyVia(ctx context.Context, typed kubernetes.Interface, instanceId string) ([]byte, error) {
+	namespace, name := InstanceNamespace(instanceId), instanceConfigSecretName(instanceId)
+	var legacy string
+	secret, err := typed.CoreV1().Secrets(namespace).Get(ctx, name, metav1.GetOptions{})
+	switch {
+	case err == nil:
+		if doc, ok := secret.Data["instance"]; ok {
+			cfg, err := parseDeployedConfig(doc, instanceId, name)
+			if err != nil {
+				return nil, err
+			}
+			legacy = cfg.Infrastructure.Secrets.RootKey
+		}
+	case !apierrors.IsNotFound(err):
+		return nil, fmt.Errorf("reading Secret %s/%s entry instance: %w", namespace, name, err)
+	}
+	rootKey, err := readRootKeySecret(ctx, typed, namespace, instanceId, legacy)
 	if err != nil {
 		return nil, err
-	}
-	if rootKey == "" {
-		cfg, err := deployedInstanceConfig(ctx, typed, instanceId)
-		if err != nil {
-			return nil, err
-		}
-		rootKey = cfg.Infrastructure.Secrets.RootKey
 	}
 	key, err := (config.SecretsConfiguration{RootKey: rootKey}).DecodedRootKey()
 	if err != nil {

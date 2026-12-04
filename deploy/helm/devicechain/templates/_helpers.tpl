@@ -1235,6 +1235,53 @@ external config, the operator must name the pre-created Secret for the instance.
 {{- end -}}
 {{- end -}}
 
+{{/* Compare decoded bytes using canonical base64, without echoing key material. */}}
+{{- define "devicechain.canonicalRootKey" -}}
+{{- $encoded := "" -}}
+{{- if kindIs "string" .key -}}
+  {{- $encoded = .key | replace "\r" "" | replace "\n" "" -}}
+{{- end -}}
+{{- if not (regexMatch "^[A-Za-z0-9+/]{43}=$" $encoded) -}}
+  {{- fail (printf "%s must contain a base64-encoded 256-bit root key. Use the original key and keep the deployed key unchanged." .location) -}}
+{{- end -}}
+{{- $encoded | b64dec | b64enc -}}
+{{- end -}}
+
+{{/* The runtime decoder matches JSON field names case-insensitively. Check each spelling. */}}
+{{- define "devicechain.configRootKeys" -}}
+{{- $keys := list -}}
+{{- range $infrastructure, $infra := . -}}
+  {{- if eq (lower $infrastructure) "infrastructure" -}}
+    {{- range $secrets, $entries := $infra -}}
+      {{- if eq (lower $secrets) "secrets" -}}
+        {{- range $key, $value := $entries -}}
+          {{- if eq (lower $key) "rootkey" -}}
+            {{- $keys = append $keys $value -}}
+          {{- end -}}
+        {{- end -}}
+      {{- end -}}
+    {{- end -}}
+  {{- end -}}
+{{- end -}}
+{{- $keys | toJson -}}
+{{- end -}}
+
+{{- define "devicechain.validateRootKeyExtraEnv" -}}
+{{- $keyAreas := splitList "," (include "devicechain.areasUsingRootKey" .) -}}
+{{- $rootSecret := include "devicechain.rootKeySecret" . -}}
+{{- $configSecret := include "devicechain.instanceConfigSecret" . -}}
+{{- range $area, $values := .Values.functionalAreas -}}
+  {{- if not (has $area $keyAreas) -}}
+    {{- range $entry := $values.extraEnv | default list -}}
+      {{- $ref := (($entry.valueFrom | default dict).secretKeyRef | default dict) -}}
+      {{- if or (eq $ref.name $rootSecret) (and (eq $ref.name $configSecret) (eq $ref.key "instance")) -}}
+        {{- fail (printf "functionalAreas.%s.extraEnv entry %q references Secret %s entry %s, which can expose the instance root key. Remove the reference." $area $entry.name $ref.name $ref.key) -}}
+      {{- end -}}
+    {{- end -}}
+  {{- end -}}
+{{- end -}}
+{{- end -}}
+
 {{/*
 The hand-set shutdown refusal, split out of devicechain.instanceConfig so it runs
 on BOTH config sources.

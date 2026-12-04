@@ -127,6 +127,17 @@ when you supply inline config. To manage the key yourself, create that Secret in
 `instance.existingRootKeySecret=dci-<id>-root-key`. Each enabled area that opens
 the secret store or derives credential keys mounts this Secret.
 
+Cluster-connected Helm installs and upgrades compare the supplied key with the dedicated
+Secret and the legacy `instance` entry. Keep the same key in both places. If you switch to
+`instance.existingRootKeySecret` while Helm still writes the instance config, retain the
+original inline key so older pods can restart during the rollout. The Helm identity needs
+permission to read the two Secrets. If the named external key Secret is missing, Helm may
+also need to list Secrets in the instance namespace to detect that it is rendering online.
+
+Offline `helm template` cannot read the cluster and skips the live comparison. Use a
+cluster-connected Helm install or upgrade to apply changes. `dcctl` checks the deployed
+key against the cluster before submitting its release.
+
 ### Supplying the instance config from a Secret the chart does not write
 
 `instance.existingSecret` mounts a Secret you manage (External Secrets, a sealed
@@ -141,6 +152,11 @@ route updates the file the pods have mounted and restarts nothing: every process
 on serving the config it started with while `kubectl get secret` shows the new one.
 
 Supply the following values and Secrets with external config.
+
+The self-managed `instance-runtime` document must be key-free. Omit
+`infrastructure.secrets.rootKey` before creating it and computing its digest.
+Cluster-connected Helm and `dcctl` refuse a deployed runtime document that contains this field. Keep the root key
+in the dedicated Secret and retain the original legacy `instance` entry during the rollout.
 
 | Value | Why |
 | --- | --- |

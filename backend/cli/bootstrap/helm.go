@@ -350,6 +350,9 @@ func releaseValues(ctx context.Context, ch *chart.Chart, st *State, previous map
 			previous = withoutLwm2mIdentities(previous)
 		}
 		carryReleaseValues(vals, previous)
+		if err := validateCarriedRootKeyEnv(st.Instance, vals); err != nil {
+			return nil, nil, err
+		}
 		pointLwm2mEnvAtTheIdentitiesSecret(st.Instance, vals)
 		if msg := removedBodyCredentialStripNotice(previous); msg != "" {
 			out(ctx).println(color.YellowString(msg))

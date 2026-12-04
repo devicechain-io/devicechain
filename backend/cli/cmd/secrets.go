@@ -114,7 +114,7 @@ key, usually because the instance was re-bootstrapped or the file belongs to ano
 		}
 		key, err := bootstrap.DeployedRootKey(cmd.Context(), escrowKubeContext, escrowInstance)
 		if err != nil {
-			return err
+			return fmt.Errorf("checking the deployed root key for instance %q: %w", escrowInstance, err)
 		}
 		defer clear(key)
 		if escrowVerifyOpen {
