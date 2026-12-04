@@ -205,6 +205,8 @@ func TestDeviceTokenBarrierAndPruning(t *testing.T) {
 	var refusal *TokenQuarantinedError
 	require.ErrorAs(t, err, &refusal)
 	require.True(t, refusal.Draining)
+	require.Equal(t, row.Generation, refusal.DeletionGeneration)
+	require.IsType(t, "", refusal.Extensions()["deletionGeneration"])
 	require.NotContains(t, refusal.Extensions(), "availableAt")
 	require.ErrorContains(t, err, "waiting for queued messages to drain")
 	require.NoError(t, f.api.PruneDeviceTokenTombstones(f.ctx))
@@ -214,6 +216,7 @@ func TestDeviceTokenBarrierAndPruning(t *testing.T) {
 	require.ErrorAs(t, err, &refusal)
 	require.False(t, refusal.Draining)
 	require.True(t, refusal.AvailableAt.Equal(now.Add(broker.window)))
+	require.Equal(t, now.Add(broker.window).Format(time.RFC3339Nano), refusal.Extensions()["availableAt"])
 	*now = now.Add(broker.window)
 	require.NoError(t, f.api.PruneDeviceTokenTombstones(f.ctx))
 	var tombstones int64
