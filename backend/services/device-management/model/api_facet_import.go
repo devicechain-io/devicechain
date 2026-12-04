@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/devicechain-io/dc-microservice/control"
 	"github.com/devicechain-io/dc-microservice/entity"
 	"github.com/devicechain-io/dc-microservice/limit"
 	"github.com/devicechain-io/dc-microservice/rdb"
@@ -105,11 +106,15 @@ func (api *Api) importFacetValue(ctx context.Context, row *FacetValueImportRow, 
 			return err
 		}
 		var err error
-		created, err = api.importFacetValueOnTx(tx, row, res, dryRun)
+		var read *attributeControlRead
+		created, err = api.importFacetValueOnTx(tx, row, res, dryRun, func(id uint) {
+			read = api.prefetchAttributeControl(ctx, row.MemberType, string(AttributeScopeShared), id)
+		})
 		if err != nil || created == nil || dryRun {
 			return err
 		}
-		receipt, err := api.applyAttributePatchTx(ctx, tx, created.EntityType, created.EntityId, AttributePatch{{Scope: created.Scope, Key: created.AttrKey, ValueType: created.ValueType, Value: &created.Value.String, LastUpdated: created.LastUpdated}}, stamp)
+		receipt, err := api.applyAttributePatchTx(ctx, tx, created.EntityType, created.EntityId, AttributePatch{{Scope: created.Scope, Key: created.AttrKey, ValueType: created.ValueType, Value: &created.Value.String, LastUpdated: created.LastUpdated}}, stamp,
+			attributeControlAttempt{kind: control.KindDirect, read: read})
 		if err != nil {
 			return err
 		}
@@ -124,7 +129,6 @@ func (api *Api) importFacetValue(ctx context.Context, row *FacetValueImportRow, 
 	}
 	if created != nil && !dryRun {
 		// A dry run writes nothing and is never observed; each imported row is one direct effect.
-		api.publishAttributeControl(audit, "")
 		api.observeControlAttributeEffect(ctx, ControlPathImport, created.EntityType, created.Scope, created.EntityId, []string{created.AttrKey}, stamp, audit)
 		api.publishMintedConfiguration(ctx, created.EntityId, minted)
 		api.afterMembershipRecompute(ctx, created.EntityType, created.EntityId, change)
@@ -154,7 +158,8 @@ func (r *FacetValueImportRowResult) refuse(err error) {
 // importFacetValueOnTx reads the declaration and current value under the same
 // transaction-scoped lock as SetFacetKey and DeleteFacetKey. The caller keeps the
 // lock until the attribute and its derived state commit together.
-func (api *Api) importFacetValueOnTx(tx *gorm.DB, row *FacetValueImportRow, res *FacetValueImportRowResult, dryRun bool) (*EntityAttribute, error) {
+func (api *Api) importFacetValueOnTx(tx *gorm.DB, row *FacetValueImportRow, res *FacetValueImportRowResult, dryRun bool,
+	resolved func(uint)) (*EntityAttribute, error) {
 	var facet FacetKey
 	err := tx.Where("member_type = ? AND attr_key = ?", row.MemberType, row.Key).First(&facet).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
@@ -197,6 +202,7 @@ func (api *Api) importFacetValueOnTx(tx *gorm.DB, row *FacetValueImportRow, res 
 	// before reading the stored value, so the EXISTS comparison sees the value the write
 	// replaces. A dry run writes nothing and takes no device lock.
 	if !dryRun {
+		resolved(ownerID)
 		if err := lockAttributeOwnerTx(tx.Statement.Context, tx, row.MemberType, ownerID); err != nil {
 			return nil, err
 		}

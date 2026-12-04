@@ -5,6 +5,7 @@ package model
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -15,7 +16,151 @@ import (
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
 )
+
+func startAttributeJournal(t *testing.T, api *Api, ctx context.Context) {
+	t.Helper()
+	require.NoError(t, api.RDB.DB(core.WithSystemContext(ctx)).AutoMigrate(&controljournal.Policy{}, &controljournal.Row{}, &ControlClaimEvent{}))
+	api.ControlJournal = controljournal.New(nil, api.RDB, controljournal.StageAttributeObservation, nil)
+	t.Cleanup(func() { _ = api.ControlJournal.Close(context.Background()) })
+}
+
+func finishAttributeJournal(t *testing.T, api *Api, ctx context.Context) []controljournal.Row {
+	t.Helper()
+	require.NoError(t, api.FlushControlObservations(ctx))
+	closeCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	require.NoError(t, api.ControlJournal.Close(closeCtx))
+	var rows []controljournal.Row
+	require.NoError(t, api.RDB.DB(ctx).Order("inserted_at, effect_id").Find(&rows).Error)
+	return rows
+}
+
+func TestAttributeJournalCapturesAbsentUnset(t *testing.T) {
+	api, ctx, _ := observationFixture(t)
+	startAttributeJournal(t, api, ctx)
+	id, err := api.ResolveEntityToken(ctx, "device", "d-humid")
+	require.NoError(t, err)
+	removed, err := api.DeleteEntityAttribute(ctx, "device", "d-humid", "SHARED", "never-written")
+	require.NoError(t, err)
+	require.False(t, removed)
+	generation, exists, err := attributeGeneration(api.RDB.DB(ctx), id, "SHARED", "never-written")
+	require.NoError(t, err)
+	require.True(t, exists)
+	require.Positive(t, generation)
+	rows := finishAttributeJournal(t, api, ctx)
+	require.Len(t, rows, 1)
+	require.Equal(t, "never-written", rows[0].Point)
+	require.Equal(t, controljournal.BaselineCommitted, rows[0].Baseline)
+	require.Equal(t, control.ActionContinue, rows[0].Action)
+}
+
+func TestAttributeJournalDiscardsRolledBackWrite(t *testing.T) {
+	api, ctx, _ := observationFixture(t)
+	startAttributeJournal(t, api, ctx)
+	fail := errors.New("reject commit")
+	attributeBeforeCommitHook = func(*gorm.DB) error { return fail }
+	t.Cleanup(func() { attributeBeforeCommitHook = nil })
+	_, err := api.SetEntityAttribute(ctx, &EntityAttributeSetRequest{EntityType: "device", Entity: "d-humid",
+		Scope: "SHARED", AttrKey: "climate", ValueType: "STRING", Value: sptr("arid")})
+	require.ErrorIs(t, err, fail)
+	require.Empty(t, finishAttributeJournal(t, api, ctx))
+	var rollups int64
+	require.NoError(t, api.RDB.DB(ctx).Model(&ControlClaimEvent{}).Count(&rollups).Error)
+	require.Zero(t, rollups)
+}
+
+func TestAttributeJournalCapturesForwardAndReversal(t *testing.T) {
+	f := newReversalEnv(t, nil, 1)
+	controlObservationTables(t, f.api, f.ctx)
+	startAttributeJournal(t, f.api, f.ctx)
+	f.orig = f.runOriginal(t, "orig", false, true)
+	undo, results := f.reverseAndPost(t, f.ctx, revReq("orig", "undo"))
+	require.Equal(t, FleetPosted, results[1].Outcome)
+	require.Nil(t, f.k(t, f.devs[0]))
+	rows := finishAttributeJournal(t, f.api, f.ctx)
+	require.Len(t, rows, 2)
+	require.NotEqual(t, rows[0].EffectID, rows[1].EffectID)
+	for _, row := range rows {
+		require.Equal(t, control.KindBulk, row.Kind)
+		require.Equal(t, "k", row.Point)
+		require.True(t, strings.HasPrefix(row.EffectID, "fleet/"))
+		require.Equal(t, control.ActionContinue, row.Action)
+	}
+	require.ElementsMatch(t, []string{"fleetop:" + f.orig.Token, "fleetop:" + undo.Token}, []string{rows[0].Writer, rows[1].Writer})
+}
+
+func TestAttributeJournalCapturesConfigurationPathsAndScopes(t *testing.T) {
+	api, ctx := configTestApi(t)
+	seedConfiguredDevice(t, api, ctx, []ConfigurationKey{{Key: "k", ValueType: "STRING"}})
+	_, err := api.CreateDevice(ctx, &DeviceCreateRequest{Token: "src", DeviceTypeToken: "sensor"})
+	require.NoError(t, err)
+	require.NoError(t, api.RDB.DB(core.WithSystemContext(ctx)).AutoMigrate(&FacetKey{}))
+	declareFacet(t, api, ctx, "k", "STRING")
+	setShared(t, api, ctx, "src", "k", AttributeValueString, "source")
+	setShared(t, api, ctx, "dev", "k", AttributeValueString, "initial")
+	initial := desiredOf(t, api, ctx, "dev").Revision
+	controlObservationTables(t, api, ctx)
+	startAttributeJournal(t, api, ctx)
+
+	setShared(t, api, ctx, "dev", "k", AttributeValueString, "new")
+	_, err = api.SetEntityAttribute(ctx, &EntityAttributeSetRequest{EntityType: "device", Entity: "dev", Scope: "SERVER", AttrKey: "k", ValueType: "STRING", Value: sptr("server")})
+	require.NoError(t, err)
+	removed, err := api.DeleteEntityAttribute(ctx, "device", "dev", "SHARED", "k")
+	require.NoError(t, err)
+	require.True(t, removed)
+	restored, err := api.RestoreDeviceConfiguration(ctx, "dev", initial)
+	require.NoError(t, err)
+	require.JSONEq(t, `{"k":"initial"}`, restored.Desired.Document)
+	copied, err := api.CopyDeviceConfiguration(ctx, "src", "dev", nil)
+	require.NoError(t, err)
+	require.Equal(t, desiredOf(t, api, ctx, "src").Document, copied.Desired.Document)
+	same, err := api.CopyDeviceConfiguration(ctx, "src", "dev", nil)
+	require.NoError(t, err)
+	require.Equal(t, copied.Desired.Revision, same.Desired.Revision)
+	input := []*FacetValueImportRow{{MemberType: "device", Token: "dev", Key: "k", Value: "imported"}}
+	preview, err := api.ImportFacetValues(ctx, input, true)
+	require.NoError(t, err)
+	require.Equal(t, []string{"SET"}, facetOutcomes(preview))
+	results, err := api.ImportFacetValues(ctx, input, false)
+	require.NoError(t, err)
+	require.Equal(t, []string{"SET"}, facetOutcomes(results))
+	require.JSONEq(t, `{"k":"imported"}`, desiredOf(t, api, ctx, "dev").Document)
+	rows := finishAttributeJournal(t, api, ctx)
+	require.Len(t, rows, 5, "SET, UNSET, restore, copy and import each commit one SHARED generation")
+	for _, row := range rows {
+		require.Equal(t, "k", row.Point)
+		require.Contains(t, row.EffectID, "/SHARED/")
+		require.Equal(t, control.KindDirect, row.Kind)
+		require.Equal(t, control.ActionContinue, row.Action)
+	}
+}
+
+func TestAttributeControlReaderContainsPanic(t *testing.T) {
+	require.Equal(t, control.ReasonReaderPanic, attributeReadFailure(func() error { panic("reader panic") }))
+}
+
+func TestAttributeControlVersionRequiresAnUnchangedBracket(t *testing.T) {
+	before := attributeControlVersion{at: time.Now(), incarnation: rdb.TenantIncarnation{Known: true}, present: true,
+		generation: 7, epoch: 3, protocol: 1, inputs: 6, markers: []attributeScopeMarker{{ID: 2}}, memberships: []uint{11}}
+	require.True(t, before.matches(before))
+	for name, advance := range map[string]func(*attributeControlVersion){
+		"head":        func(v *attributeControlVersion) { v.present = false },
+		"generation":  func(v *attributeControlVersion) { v.generation++ },
+		"coverage":    func(v *attributeControlVersion) { v.epoch++ },
+		"selector":    func(v *attributeControlVersion) { v.inputs++ },
+		"rebuild":     func(v *attributeControlVersion) { v.markers = []attributeScopeMarker{{ID: 3}} },
+		"membership":  func(v *attributeControlVersion) { v.memberships = nil },
+		"incarnation": func(v *attributeControlVersion) { v.incarnation.Epoch = v.at },
+	} {
+		t.Run(name, func(t *testing.T) {
+			after := before
+			advance(&after)
+			require.False(t, before.matches(after))
+		})
+	}
+}
 
 func TestAttributeControlRollupKeepsSuccessorInSameHour(t *testing.T) {
 	api, ctx, _ := observationFixture(t)
@@ -44,7 +189,7 @@ func TestAttributeControlRollupKeepsSuccessorInSameHour(t *testing.T) {
 	require.Equal(t, now.Truncate(time.Hour), row.BucketHour.UTC())
 }
 
-func TestAttributeJournalCapturesCoverageBeforeLaterHold(t *testing.T) {
+func TestAttributeJournalKeepsBoundaryEvidenceWhenHoldArrivesLater(t *testing.T) {
 	api, ctx, _ := observationFixture(t)
 	db := api.RDB.DB(core.WithSystemContext(context.Background()))
 	require.NoError(t, db.AutoMigrate(&controljournal.Policy{}, &controljournal.Row{}))
@@ -65,9 +210,9 @@ func TestAttributeJournalCapturesCoverageBeforeLaterHold(t *testing.T) {
 	var rows []controljournal.Row
 	require.NoError(t, api.RDB.DB(ctx).Find(&rows).Error)
 	require.Len(t, rows, 1)
-	require.Equal(t, control.OutcomeAdmitted, rows[0].Decision.Result)
-	require.NotNil(t, rows[0].Decision.Generation)
-	require.Zero(t, *rows[0].Decision.Generation)
+	require.Equal(t, control.OutcomeUnknown, rows[0].Decision.Result)
+	require.Equal(t, control.ReasonWriteBoundaryUnverified, rows[0].Decision.Reason)
+	require.Nil(t, rows[0].Decision.Generation)
 	require.Empty(t, rows[0].Decision.ClaimToken)
 	require.Contains(t, rows[0].EffectID, "attribute/")
 }

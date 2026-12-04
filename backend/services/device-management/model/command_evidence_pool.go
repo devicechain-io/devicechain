@@ -32,13 +32,22 @@ type commandEvidencePools struct {
 }
 
 func (p *commandEvidencePools) withSlot(run func() error) error {
-	active := p.active.Add(1)
-	defer p.active.Add(-1)
-	if active > commandEvidenceSlots {
+	if !p.trySlot() {
 		return errCommandEvidenceBusy
 	}
+	defer p.releaseSlot()
 	return run()
 }
+
+func (p *commandEvidencePools) trySlot() bool {
+	if p.active.Add(1) <= commandEvidenceSlots {
+		return true
+	}
+	p.releaseSlot()
+	return false
+}
+
+func (p *commandEvidencePools) releaseSlot() { p.active.Add(-1) }
 
 func (p *commandEvidencePools) store(group int, base *gorm.DB) (*gorm.DB, error) {
 	p.mu.Lock()
@@ -65,7 +74,10 @@ func (api *Api) commandControlReadTx(ctx context.Context, read func(*gorm.DB) er
 }
 
 func (api *Api) commandControlReadOnStore(ctx context.Context, read func(*gorm.DB) error) error {
-	placement := api.RDB.EvidencePlacementOf(ctx)
+	return api.controlReadOnPlacement(ctx, api.RDB.EvidencePlacementOf(ctx), read)
+}
+
+func (api *Api) controlReadOnPlacement(ctx context.Context, placement rdb.EvidencePlacement, read func(*gorm.DB) error) error {
 	base := api.RDB.EvidenceStores()[placement.Group]
 	if base == nil {
 		return errors.New("command evidence tenant placement is unavailable")

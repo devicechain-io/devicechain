@@ -96,7 +96,7 @@ var (
 	// fleetEffectHook is the effect-invocation log: tests count how often the write itself runs. Nil in production.
 	fleetEffectHook func()
 	// fleetPostHook lets a test interleave a competing session at a named point of the posting transaction
-	// ("read": after the unlocked line read; "claim": just before the claim; "claimed": just after it). Nil in production.
+	// Transaction stages carry the transaction handle. "done" reports completion after commit or rollback.
 	fleetPostHook func(stage string, tx *gorm.DB)
 	// fleetRetryHook lets a test stall a replica between its line's retry record and the operation's
 	// last-error update. Nil in production.
@@ -159,7 +159,7 @@ func (api *Api) PostFleetLine(ctx context.Context, opID, lineID uint, lease Flee
 	err := api.runDeviceAttributeTx(postCtx, "fleet", func(tx *gorm.DB) error {
 		result, decided, minted, change, devID = FleetPostResult{}, nil, nil, membershipChange{}, 0
 		factRequest, factRemoved, factAt = nil, false, time.Time{}
-		effectStamp, effectKey = control.Stamp{}, ""
+		effectStamp, effectKey, audit = control.Stamp{}, "", nil
 		if err := fleetTxTimeouts(tx); err != nil {
 			return err
 		}
@@ -210,12 +210,16 @@ func (api *Api) PostFleetLine(ctx context.Context, opID, lineID uint, lease Flee
 			return errors.New("a PLANNED line has no target")
 		}
 		devID = uint(line.TargetId.Int64)
+		read := api.prefetchAttributeControl(postCtx, "device", string(AttributeScopeShared), devID)
 		got, err := fleetTryDeviceLock(postCtx, tx, devID)
 		if err != nil {
 			return err
 		}
 		if !got {
 			return abandon(FleetPostBusy)
+		}
+		if fleetPostHook != nil {
+			fleetPostHook("locked", tx)
 		}
 		// 5. Re-read the line under the device lock.
 		if err := tx.First(&line, lineID).Error; err != nil {
@@ -301,7 +305,8 @@ func (api *Api) PostFleetLine(ctx context.Context, opID, lineID uint, lease Flee
 		if err != nil {
 			return err
 		}
-		receipt, err := api.applyAttributePatchTx(postCtx, tx, "device", devID, patch, stamp)
+		receipt, err := api.applyAttributePatchTx(postCtx, tx, "device", devID, patch, stamp,
+			attributeControlAttempt{kind: control.KindBulk, read: read})
 		if err != nil {
 			if errors.Is(err, gorm.ErrRecordNotFound) {
 				decided = &fleetDecision{string(ledger.PostingSkipped), FleetLineTargetGone, "the target device no longer exists"}
@@ -400,13 +405,18 @@ func (api *Api) PostFleetLine(ctx context.Context, opID, lineID uint, lease Flee
 		result = FleetPostResult{Outcome: FleetPosted}
 		return nil
 	})
+	if fleetPostHook != nil {
+		fleetPostHook("done", nil)
+	}
 	switch {
 	case err == nil:
 		if result.Outcome == FleetPosted && effectKey != "" {
 			// 🔴 ONCE PER POSTED LINE, HERE AND NOWHERE BENEATH: the line wrote through the
 			// attribute primitive, which observes nothing, so this is the line's only count.
 			// A refused, skipped, abandoned or retried line never reaches this branch.
-			api.publishAttributeControl(audit, fmt.Sprintf("fleet/%d", lineID))
+			for i := range audit.controlRows {
+				audit.controlRows[i].EffectID = fmt.Sprintf("fleet/%d", lineID)
+			}
 			api.observeControlEffect(ctx, ControlPathFleet, devID, []string{effectKey}, effectStamp, audit)
 		}
 		api.publishMintedConfiguration(ctx, devID, minted)

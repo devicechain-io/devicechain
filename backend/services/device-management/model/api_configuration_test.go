@@ -56,7 +56,7 @@ func configTestApiAt(t *testing.T, dsn string) (*Api, context.Context) {
 
 // seedConfiguredDevice creates profile "prof" publishing the given declaration, a type
 // adopting it, and device "dev" of that type.
-func seedConfiguredDevice(t *testing.T, api *Api, ctx context.Context, declared []ConfigurationKey) *Device {
+func seedConfiguredDevice(t testing.TB, api *Api, ctx context.Context, declared []ConfigurationKey) *Device {
 	t.Helper()
 	seedProfileWithRule(t, api, ctx, "prof", "r1", false)
 	if _, err := api.SetDeviceProfileConfigurationDeclaration(ctx, "prof", declared); err != nil {

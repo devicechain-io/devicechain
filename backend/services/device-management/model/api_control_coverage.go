@@ -67,6 +67,8 @@ type ControlCoverage struct {
 	// Devices has one entry for every device id asked about.
 	Devices       map[uint]*ControlDeviceCoverage
 	dynamicGroups bool
+	groupScopes   []string
+	groupClaims   []ControlClaim
 }
 
 // ControlDeviceCoverage is what covers one device.
@@ -305,8 +307,14 @@ func controlCoverageForHead(tx *gorm.DB, deviceIDs []uint, now time.Time, head *
 			continue
 		}
 		out.dynamicGroups = true
-		if token, _, ok := parseControlGroupScopeRef(c.ScopeRef); ok && !slices.Contains(tokens, token) {
-			tokens = append(tokens, token)
+		out.groupClaims = append(out.groupClaims, c)
+		if token, _, ok := parseControlGroupScopeRef(c.ScopeRef); ok {
+			if !slices.Contains(out.groupScopes, c.ScopeRef) {
+				out.groupScopes = append(out.groupScopes, c.ScopeRef)
+			}
+			if !slices.Contains(tokens, token) {
+				tokens = append(tokens, token)
+			}
 		}
 	}
 	member := map[uint]map[string]bool{}

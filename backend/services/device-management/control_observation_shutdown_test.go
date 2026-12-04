@@ -62,7 +62,8 @@ func TestTheControlObserverStopsAfterEverythingThatCommits(t *testing.T) {
 	device, err := api.CreateDevice(ctx, &model.DeviceCreateRequest{Token: "pump", DeviceTypeToken: "sensor"})
 	require.NoError(t, err)
 
-	// A live hold on the device, held by somebody else, so the write's count names it.
+	// A live hold on the device. The SQLite fixture has no isolated claim reader,
+	// so its committed observation carries the boundary evidence gap through shutdown.
 	now := time.Now().UTC()
 	facts := db.WithContext(core.WithTenant(context.Background(), "acme"))
 	require.NoError(t, facts.Create(&model.ControlClaimHead{Generation: 1, RequiredProtocol: 1, UpdatedAt: now}).Error)
@@ -89,10 +90,10 @@ func TestTheControlObserverStopsAfterEverythingThatCommits(t *testing.T) {
 	require.True(t, committed, "the fixture: a write committed while the GraphQL server drained")
 
 	var events []model.ControlClaimEvent
-	require.NoError(t, facts.Where("claim_token = ?", hold.Token).Find(&events).Error)
+	require.NoError(t, facts.Where("path = ?", model.ControlPathSet).Find(&events).Error)
 	var effects int64
 	for _, e := range events {
-		require.Equal(t, model.ControlPathSet, e.Path)
+		require.Equal(t, model.ControlOutcomeUnavailable, e.Outcome)
 		effects += e.Effects
 	}
 	require.Equal(t, int64(1), effects,
@@ -101,8 +102,8 @@ func TestTheControlObserverStopsAfterEverythingThatCommits(t *testing.T) {
 	var decisions []controljournal.Row
 	require.NoError(t, facts.Find(&decisions).Error)
 	require.Len(t, decisions, 1)
-	require.Equal(t, hold.Token, decisions[0].Decision.ClaimToken)
-	require.Equal(t, control.OutcomeManualOverHold, decisions[0].Decision.Result)
+	require.Equal(t, control.OutcomeUnknown, decisions[0].Decision.Result)
+	require.Equal(t, control.ReasonWriteBoundaryUnverified, decisions[0].Decision.Reason)
 	require.Equal(t, control.ActionContinue, decisions[0].Action)
 	require.Equal(t, controljournal.BaselineCommitted, decisions[0].Baseline)
 }

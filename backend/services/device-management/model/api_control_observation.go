@@ -252,6 +252,7 @@ func (api *Api) judgeControlBatch(ctx context.Context, batch []controlObservedEf
 	var tenants []string
 	for _, e := range batch {
 		if e.audit != nil && api.ControlJournal != nil {
+			api.finalizeAttributeControl(ctx, e)
 			api.bufferCapturedControl(e)
 			continue
 		}
