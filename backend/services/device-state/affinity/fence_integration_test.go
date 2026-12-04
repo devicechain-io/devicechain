@@ -134,9 +134,11 @@ func (d *overlapDetector) exit(bucket int) {
 type mutateFunc func(ctx context.Context, fence *affinity.Fence, db *gorm.DB, l affinity.Lease, fn func(*gorm.DB) error) error
 
 type raceResult struct {
-	claimWaited     bool // B's takeover was still waiting, on the advisory lock, while A's stalled transaction was open
-	staleRejected   bool // A's next transaction after the takeover was refused
-	staleBodyCalled bool // and its mutation body never ran
+	claimWaited     bool  // B's takeover was still waiting, on the advisory lock, while A's stalled transaction was open
+	staleRejected   bool  // A's next transaction after the takeover was refused
+	staleBodyCalled bool  // its mutation body ran its write to completion
+	staleErr        error // what A's stale transaction returned
+	staleCommitted  int64 // the rows A's stale transaction left behind, read back after it returned
 	overlaps        int
 	bGeneration     int64
 }
@@ -159,6 +161,19 @@ func leaseRace(t *testing.T, mutate mutateFunc) raceResult {
 	require.EqualValues(t, 1, leaseA.Generation)
 
 	started, resume, aDone := make(chan struct{}), make(chan struct{}), make(chan error, 1)
+	// Every wait is bounded: a schedule that goes wrong fails here, naming the step, instead of
+	// leaving the package to time out.
+	const stepTimeout = 30 * time.Second
+	waitA := func(what string) error {
+		t.Helper()
+		select {
+		case err := <-aDone:
+			return err
+		case <-time.After(stepTimeout):
+			t.Fatalf("A's transaction did not end: %s", what)
+			return nil
+		}
+	}
 	// A failed assertion must not leave A parked in its transaction: the pool's Close in
 	// cleanup would wait for it forever, and a hang reads as neither a pass nor a failure.
 	var resumeOnce sync.Once
@@ -173,7 +188,13 @@ func leaseRace(t *testing.T, mutate mutateFunc) raceResult {
 			return tx.Exec(`INSERT INTO "device-state".affinity_probe (bucket, writer) VALUES (?, 'a')`, bucket).Error
 		})
 	}()
-	<-started
+	select {
+	case <-started:
+	case err := <-aDone:
+		t.Fatalf("A's mutation returned before its body ran: %v", err)
+	case <-time.After(stepTimeout):
+		t.Fatal("A's mutation body never started")
+	}
 	time.Sleep(1300 * time.Millisecond) // A stalls past its 1s lease
 
 	type claimed struct {
@@ -189,16 +210,18 @@ func leaseRace(t *testing.T, mutate mutateFunc) raceResult {
 	}()
 
 	var b claimed
+	bReturned := false
 	select {
 	case b = <-bClaim:
-		// The takeover did not wait for A's open transaction.
+		// The takeover did not wait for A's open transaction (or failed).
+		bReturned = true
 	case <-time.After(1500 * time.Millisecond):
 		var waiting int64
 		require.NoError(t, podA.Raw(`SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() `+
 			`AND wait_event_type = 'Lock' AND wait_event = 'advisory'`).Scan(&waiting).Error)
 		res.claimWaited = waiting == 1
 	}
-	if !res.claimWaited && b.err == nil && b.lease.Owner != "" {
+	if bReturned && b.err == nil && b.lease.Owner != "" {
 		// B already owns the bucket while A is mid-transaction: let it write now.
 		res.bGeneration = b.lease.Generation
 		require.NoError(t, mutate(ctx, fence, podB, b.lease, func(tx *gorm.DB) error {
@@ -207,11 +230,17 @@ func leaseRace(t *testing.T, mutate mutateFunc) raceResult {
 			return tx.Exec(`INSERT INTO "device-state".affinity_probe (bucket, writer) VALUES (?, 'b')`, bucket).Error
 		}))
 		release()
-		require.NoError(t, <-aDone)
+		require.NoError(t, waitA("after B wrote"))
 	} else {
 		release()
-		require.NoError(t, <-aDone, "A passed the fence while live, so its transaction commits")
-		b = <-bClaim
+		require.NoError(t, waitA("after its release"), "A passed the fence while live, so its transaction commits")
+		if !bReturned {
+			select {
+			case b = <-bClaim:
+			case <-time.After(stepTimeout):
+				t.Fatal("B's takeover never returned")
+			}
+		}
 		require.NoError(t, b.err)
 		res.bGeneration = b.lease.Generation
 		require.NoError(t, mutate(ctx, fence, podB, b.lease, func(tx *gorm.DB) error {
@@ -223,13 +252,19 @@ func leaseRace(t *testing.T, mutate mutateFunc) raceResult {
 
 	var bodyCalled atomic.Bool
 	err = mutate(ctx, fence, podA, leaseA, func(tx *gorm.DB) error {
-		bodyCalled.Store(true)
 		det.enter(bucket)
 		defer det.exit(bucket)
-		return tx.Exec(`INSERT INTO "device-state".affinity_probe (bucket, writer) VALUES (?, 'a-stale')`, bucket).Error
+		if err := tx.Exec(`INSERT INTO "device-state".affinity_probe (bucket, writer) VALUES (?, 'a-stale')`, bucket).Error; err != nil {
+			return err
+		}
+		bodyCalled.Store(true)
+		return nil
 	})
+	res.staleErr = err
 	res.staleRejected = errors.Is(err, affinity.ErrStaleLease)
 	res.staleBodyCalled = bodyCalled.Load()
+	require.NoError(t, podB.Raw(`SELECT count(*) FROM "device-state".affinity_probe WHERE writer = 'a-stale'`).
+		Scan(&res.staleCommitted).Error)
 	res.overlaps = det.overlaps
 	return res
 }
@@ -242,6 +277,7 @@ func TestATakeoverWaitsForTheStalledOwnerAndFencesItOut(t *testing.T) {
 	require.EqualValues(t, 2, res.bGeneration, "the takeover bumps the generation")
 	require.True(t, res.staleRejected, "A's next transaction is refused as stale")
 	require.False(t, res.staleBodyCalled, "and refused before its first device-row operation")
+	require.Zero(t, res.staleCommitted, "nothing of A's stale transaction committed")
 	require.Zero(t, res.overlaps)
 }
 
@@ -256,7 +292,9 @@ func TestTheLeaseRaceWithoutTheFenceOverlaps(t *testing.T) {
 	require.False(t, res.claimWaited, "nothing holds the fence lock, so the takeover does not wait")
 	require.Positive(t, res.overlaps, "the overlap detector must see A and B mutate the bucket together")
 	require.False(t, res.staleRejected)
+	require.NoError(t, res.staleErr, "the stale owner's transaction commits")
 	require.True(t, res.staleBodyCalled, "the stale owner writes")
+	require.EqualValues(t, 1, res.staleCommitted, "and its row is there to read back")
 }
 
 // Every way a lease goes stale is refused by the fence, by renewal and by release, and a stale

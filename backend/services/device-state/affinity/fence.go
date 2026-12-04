@@ -24,6 +24,13 @@ var (
 	// ErrStaleLease: the lease no longer matches the database (released, expired, or taken over
 	// at a newer generation). Nothing was written under it.
 	ErrStaleLease = errors.New("affinity: lease is stale")
+	// ErrFenceHandle: the fence was handed the wrong kind of database handle. Check needs the
+	// mutation's own open transaction; Claim, Renew, Release and Mutate need a handle that is NOT in
+	// a transaction, because each must commit on its own.
+	ErrFenceHandle = errors.New("affinity: wrong database handle for the fence")
+	// ErrFenceIsolation: the transaction is not READ COMMITTED, so a lease read after the fence
+	// lock could come from a snapshot older than the lock.
+	ErrFenceIsolation = errors.New("affinity: the fence needs a READ COMMITTED transaction")
 )
 
 // Lease is one owner's claim on one bucket at one generation. It is a value the caller carries;
@@ -97,6 +104,23 @@ func requirePostgres(db *gorm.DB) error {
 	return nil
 }
 
+// inTransaction reports whether db is bound to an open transaction.
+func inTransaction(db *gorm.DB) bool {
+	_, ok := db.Statement.ConnPool.(gorm.TxCommitter)
+	return ok
+}
+
+// ownTransaction refuses a handle already inside a transaction. Claim, Renew, Release and Mutate
+// each commit their own transaction: given an outer one, GORM would run them as a savepoint and
+// report success before anything committed — and an outer rollback would let a claimed
+// generation be issued again, so two lease values with the same generation would both pass.
+func ownTransaction(db *gorm.DB, op string) error {
+	if inTransaction(db) {
+		return fmt.Errorf("%w: %s must commit its own transaction; it was given one already open", ErrFenceHandle, op)
+	}
+	return nil
+}
+
 func validBucket(routingVersion, bucket int) error {
 	if routingVersion != RoutingVersion || bucket < 0 || bucket >= BucketCount {
 		return fmt.Errorf("affinity: bucket %d of routing v%d does not exist", bucket, routingVersion)
@@ -113,7 +137,20 @@ type leaseRow struct {
 
 // current reads the bucket's lease row under the caller's fence lock. Found is false for a
 // bucket that has never been claimed.
+//
+// 🔴 THE READ MUST BE NEWER THAN THE LOCK. Under REPEATABLE READ or SERIALIZABLE a transaction
+// reads from the snapshot its first statement took, which can predate the fence lock: a release
+// and a successor's claim committed in between would be invisible, and the superseded lease would
+// pass. So the transaction must be READ COMMITTED, where this statement takes a fresh snapshot
+// after the lock is held; any other isolation is refused rather than trusted.
 func current(tx *gorm.DB, routingVersion, bucket int) (leaseRow, bool, error) {
+	var isolation string
+	if err := tx.Raw(`SELECT current_setting('transaction_isolation')`).Scan(&isolation).Error; err != nil {
+		return leaseRow{}, false, err
+	}
+	if isolation != "read committed" {
+		return leaseRow{}, false, fmt.Errorf("%w (it is %s)", ErrFenceIsolation, isolation)
+	}
 	var rows []leaseRow
 	err := tx.Raw(`SELECT owner_id AS owner, generation, COALESCE(expires_at > clock_timestamp(), false) AS live, `+
 		`expires_at FROM `+leasesTable+` WHERE routing_version = ? AND bucket = ?`, routingVersion, bucket).Scan(&rows).Error
@@ -156,6 +193,9 @@ func (f *Fence) Claim(ctx context.Context, db *gorm.DB, owner string, routingVer
 	}
 	if owner == "" {
 		return Lease{}, errors.New("affinity: a claim needs an owner id")
+	}
+	if err := ownTransaction(db, "Claim"); err != nil {
+		return Lease{}, err
 	}
 	micros, err := ttlMicros(ttl)
 	if err != nil {
@@ -216,6 +256,9 @@ func (f *Fence) Renew(ctx context.Context, db *gorm.DB, l Lease, ttl time.Durati
 	if err != nil {
 		return Lease{}, err
 	}
+	if err := ownTransaction(db, "Renew"); err != nil {
+		return Lease{}, err
+	}
 	out := l
 	err = db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		if err := f.lock(tx, l.RoutingVersion, l.Bucket); err != nil {
@@ -256,6 +299,9 @@ func (f *Fence) Release(ctx context.Context, db *gorm.DB, l Lease) error {
 	if err := validBucket(l.RoutingVersion, l.Bucket); err != nil {
 		return err
 	}
+	if err := ownTransaction(db, "Release"); err != nil {
+		return err
+	}
 	return db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		if err := f.lock(tx, l.RoutingVersion, l.Bucket); err != nil {
 			return err
@@ -275,7 +321,7 @@ func (f *Fence) Release(ctx context.Context, db *gorm.DB, l Lease) error {
 }
 
 // Check is the fence: call it first in a mutation transaction, before any device-row read for
-// update or DML. It TRIES the bucket's lock (ErrFenceBusy if another transaction holds it), then
+// update or DML. tx must be that transaction, READ COMMITTED (ErrFenceHandle, ErrFenceIsolation). It TRIES the bucket's lock (ErrFenceBusy if another transaction holds it), then
 // requires the lease row to be exactly l and live by the database clock (ErrStaleLease
 // otherwise). On success the lock is held until tx ends, so the lease cannot change under the
 // transaction. Retries and single-member fallbacks must call it again in their own transaction.
@@ -285,6 +331,11 @@ func (f *Fence) Check(tx *gorm.DB, l Lease) error {
 	}
 	if err := validBucket(l.RoutingVersion, l.Bucket); err != nil {
 		return err
+	}
+	// A transaction-scoped lock taken outside a transaction is released when its own statement
+	// ends: a pass here would hold nothing.
+	if !inTransaction(tx) {
+		return fmt.Errorf("%w: Check needs the mutation's own open transaction", ErrFenceHandle)
 	}
 	var got []bool
 	if err := tx.Raw("SELECT pg_try_advisory_xact_lock(?)", f.LockKey(l.RoutingVersion, l.Bucket)).Scan(&got).Error; err != nil {
@@ -307,6 +358,9 @@ func (f *Fence) Check(tx *gorm.DB, l Lease) error {
 // not called when the fence refuses. The fence lock spans fn and the commit, so everything fn
 // writes — parent, children, checkpoint, dedup — commits under the lease or not at all.
 func (f *Fence) Mutate(ctx context.Context, db *gorm.DB, l Lease, fn func(tx *gorm.DB) error) error {
+	if err := ownTransaction(db, "Mutate"); err != nil {
+		return err
+	}
 	return db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		if err := f.Check(tx, l); err != nil {
 			return err
