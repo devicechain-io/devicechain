@@ -14,6 +14,15 @@ func (m *Manager) ControlAdmissionPolicy(ctx context.Context, tenant string) (ia
 	return m.iam.ControlAdmissionPolicy(ctx, tenant)
 }
 
+func (m *Manager) InstanceControlAdmissionPolicy(ctx context.Context) (iam.ControlAdmissionPolicyRevision, error) {
+	return m.iam.InstanceControlAdmissionPolicy(ctx)
+}
+
+func (m *Manager) SetInstanceControlAdmissionPolicy(ctx context.Context, requested control.Mode, expected int64,
+	actor, reason string) (iam.ControlAdmissionPolicyRevision, error) {
+	return m.iam.SetInstanceControlAdmissionPolicy(ctx, requested, expected, actor, reason)
+}
+
 func (m *Manager) SetControlAdmissionPolicy(ctx context.Context, tenant string, requested control.Mode, expected int64,
 	actor, reason string) (iam.ControlAdmissionPolicyRevision, error) {
 	return m.iam.SetControlAdmissionPolicy(ctx, tenant, requested, expected, actor, reason)

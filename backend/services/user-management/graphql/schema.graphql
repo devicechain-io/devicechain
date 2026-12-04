@@ -1985,4 +1985,6 @@ type ControlAdmissionPolicy {
     effectiveMode: String!
     """The decimal revision used to detect concurrent policy changes."""
     activationRevision: String!
+    """The decimal revision of the effective tenant policy in the owning services."""
+    effectiveRevision: String!
 }

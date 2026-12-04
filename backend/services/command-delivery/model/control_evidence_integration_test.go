@@ -41,6 +41,7 @@ func TestControlJournalReplayAndPurgeOnPostgres(t *testing.T) {
 	require.NoError(t, newControlJournalRetention().Migrate(db))
 	require.NoError(t, newCommandDispatchFloorSchema().Migrate(db))
 	require.NoError(t, newCommandDispatchFloorSchema().Migrate(db))
+	require.NoError(t, NewDispatchGuardSchema().Migrate(db))
 
 	for _, tenant := range []string{"purged-claim-journal", "remaining-claim-journal"} {
 		require.NoError(t, api.RDB.DB(core.WithTenant(context.Background(), tenant)).Create(&controljournal.Policy{

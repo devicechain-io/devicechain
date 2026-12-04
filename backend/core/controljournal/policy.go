@@ -39,9 +39,10 @@ func PolicySourceFromPeers(peers *svcclient.Peers) PolicySource {
 				RequestedMode      control.Mode
 				EffectiveMode      control.Mode
 				ActivationRevision string
+				EffectiveRevision  string
 			}
 		}
-		const query = `query { tenantControlAdmissionPolicy { tenant requestedMode effectiveMode activationRevision } }`
+		const query = `query { tenantControlAdmissionPolicy { tenant requestedMode effectiveMode activationRevision effectiveRevision } }`
 		if queryErr := seam.Client.Query(ctx, seam.URL, tenant, query, nil, &out); queryErr != nil {
 			return Policy{}, queryErr
 		}
@@ -49,7 +50,11 @@ func PolicySourceFromPeers(peers *svcclient.Peers) PolicySource {
 		if answer == nil || answer.Tenant != tenant {
 			return Policy{}, control.ErrInvalidPolicyMode
 		}
-		revision, parseErr := strconv.ParseInt(answer.ActivationRevision, 10, 64)
+		revisionText := answer.EffectiveRevision
+		if revisionText == "" {
+			revisionText = answer.ActivationRevision
+		}
+		revision, parseErr := strconv.ParseInt(revisionText, 10, 64)
 		if parseErr != nil || revision < 0 {
 			return Policy{}, control.ErrInvalidPolicyMode
 		}

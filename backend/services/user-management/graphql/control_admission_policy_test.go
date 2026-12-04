@@ -37,8 +37,30 @@ func TestControlAdmissionPolicyWire(t *testing.T) {
 	require.Empty(t, changed.Errors)
 	require.JSONEq(t, `{"setTenantControlAdmissionPolicy":{"requestedMode":"SHADOW","effectiveMode":"SHADOW","activationRevision":"1"}}`, string(changed.Data))
 
+	const instanceQuery = `{ instanceControlAdmissionPolicy { requestedMode effectiveMode activationRevision } }`
+	const instanceMutation = `mutation($mode: String!) {
+		setInstanceControlAdmissionPolicy(requestedMode: $mode, expectedRevision: "0", reason: "instance review") {
+			requestedMode effectiveMode activationRevision
+		}
+	}`
+	platform := &auth.Claims{TokenType: auth.TokenTypeIdentity, Username: "operator", Authorities: []string{string(auth.SettingsRead), string(auth.SettingsWrite)}}
+	platformCtx := context.WithValue(auth.WithClaims(context.Background(), platform), ContextAdminSsoKey, mgr)
+	before := adminSchema.Exec(platformCtx, instanceQuery, "", nil)
+	require.Empty(t, before.Errors)
+	require.JSONEq(t, `{"instanceControlAdmissionPolicy":{"requestedMode":"SHADOW","effectiveMode":"SHADOW","activationRevision":"0"}}`, string(before.Data))
+	require.NotEmpty(t, adminSchema.Exec(platformCtx, instanceMutation, "", map[string]any{"mode": "ENFORCE"}).Errors)
+	require.NotEmpty(t, adminSchema.Exec(operator, instanceMutation, "", map[string]any{"mode": "SHADOW"}).Errors)
+	saved := adminSchema.Exec(platformCtx, instanceMutation, "", map[string]any{"mode": "SHADOW"})
+	require.Empty(t, saved.Errors)
+	require.NotEmpty(t, adminSchema.Exec(platformCtx, instanceMutation, "", map[string]any{"mode": "SHADOW"}).Errors)
+	audit, err := store.InstanceControlAdmissionPolicy(context.Background())
+	require.NoError(t, err)
+	require.EqualValues(t, 1, audit.Revision)
+	require.Equal(t, "operator", audit.Actor)
+	require.Equal(t, "instance review", audit.Reason)
+
 	serviceSchema := gqlcore.MustParseSchema(SchemaContent, &SchemaResolver{})
-	const query = `{ tenantControlAdmissionPolicy { tenant requestedMode effectiveMode activationRevision } }`
+	const query = `{ tenantControlAdmissionPolicy { tenant requestedMode effectiveMode activationRevision effectiveRevision } }`
 	for _, subject := range []string{"event-processing", "device-management", "command-delivery"} {
 		claims := principalStandingServiceClaims()
 		claims.Subject = subject
@@ -49,6 +71,6 @@ func TestControlAdmissionPolicyWire(t *testing.T) {
 			continue
 		}
 		require.Empty(t, got.Errors)
-		require.JSONEq(t, `{"tenantControlAdmissionPolicy":{"tenant":"acme","requestedMode":"SHADOW","effectiveMode":"SHADOW","activationRevision":"1"}}`, string(got.Data))
+		require.JSONEq(t, `{"tenantControlAdmissionPolicy":{"tenant":"acme","requestedMode":"SHADOW","effectiveMode":"SHADOW","activationRevision":"1","effectiveRevision":"2"}}`, string(got.Data))
 	}
 }

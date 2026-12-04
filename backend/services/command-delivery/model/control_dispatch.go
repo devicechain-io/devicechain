@@ -51,6 +51,9 @@ type dispatchFloor struct {
 }
 
 func (f *dispatchFloor) publishHead(key dispatchTenantEpoch, row commandControlFloor) {
+	if f == nil {
+		return
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	old, exists := f.heads[key]
@@ -76,6 +79,9 @@ func sameDispatchTime(a, b *time.Time) bool {
 }
 
 func (f *dispatchFloor) publishVerdict(key dispatchFloorKey, verdict commandControlVerdict) {
+	if f == nil {
+		return
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	floor, ok := f.heads[key.tenant]
@@ -115,6 +121,9 @@ func (v commandControlVerdict) matchesEffect(cmd *Command) bool {
 func (f *dispatchFloor) observe(key dispatchFloorKey, cmd *Command, status string, nonce sql.NullString,
 	capture dispatchCapture, now time.Time) (control.Decision, commandControlFloor) {
 	deferDecision := control.Decision{Result: control.OutcomeWouldDefer, Reason: control.ReasonFloorUninitialized}
+	if f == nil {
+		return deferDecision, commandControlFloor{}
+	}
 	if !f.mu.TryLock() {
 		deferDecision.Reason = control.ReasonFloorStale
 		return deferDecision, commandControlFloor{}
@@ -153,6 +162,13 @@ func (f *dispatchFloor) observe(key dispatchFloorKey, cmd *Command, status strin
 	return decision, floor
 }
 
+func (f *dispatchFloor) version() uint64 {
+	if f == nil {
+		return 0
+	}
+	return f.revision.Load()
+}
+
 func dispatchClaimableStatus(status string) bool {
 	return status == CommandQueued.String() || status == CommandHeld.String() || status == CommandParked.String()
 }
@@ -185,7 +201,7 @@ func (api *Api) beginDispatchCapture(ctx context.Context, at time.Time) (context
 	}
 	ctx, incarnation := rdb.ObserveTenantIncarnation(ctx)
 	return ctx, dispatchCapture{placement: api.RDB.EvidencePlacementOf(ctx), incarnation: incarnation,
-		revision: api.dispatchFloor.revision.Load(), at: at}
+		revision: api.dispatchFloor.version(), at: at}
 }
 
 // Include only the receipt inputs in the existing winning UPDATE's result.

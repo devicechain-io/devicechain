@@ -313,7 +313,7 @@ type Api struct {
 	// fully supported state, as for BatchMetrics.
 	ControlEvidenceMetrics *ControlEvidenceMetrics
 	ControlJournal         *controljournal.Journal
-	dispatchFloor          dispatchFloor
+	dispatchFloor          *dispatchFloor
 	controlBoundaryAdapter func(control.Mode, control.Decision) control.Action
 	// ServiceWriter is this service's own writer reference ("service:<subject>"), named as the
 	// writer of the effects it initiates itself: a campaign's scheduled commands. Empty names
@@ -338,7 +338,7 @@ type Api struct {
 
 // NewApi creates a new API instance.
 func NewApi(rdb *rdb.RdbManager) *Api {
-	api := &Api{neverHeld: &neverHeldTenants{}}
+	api := &Api{neverHeld: &neverHeldTenants{}, dispatchFloor: &dispatchFloor{}}
 	api.RDB = rdb
 	return api
 }
