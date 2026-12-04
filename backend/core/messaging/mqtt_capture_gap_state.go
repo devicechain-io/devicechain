@@ -13,9 +13,10 @@ import (
 )
 
 type captureGapRecord struct {
-	LeaseGeneration time.Time
-	Fence           uint64
-	Tracker         capturegap.Tracker
+	LeaseGeneration    time.Time
+	Fence              uint64
+	Tracker            capturegap.Tracker
+	LastPublishedTotal float64
 }
 
 // captureGapState owns one KV revision. A failed write stops the term. The
@@ -45,7 +46,7 @@ func claimCaptureGapState(kv nats.KeyValue, key string, generation time.Time, fe
 	}
 	if s.record.Fence != 0 {
 		// Core NATS cannot replay advisories missed between sampler terms.
-		s.record.Tracker.Interrupted(time.Now())
+		s.record.Tracker.Handover()
 	}
 	s.record.LeaseGeneration, s.record.Fence = generation, fence
 	if err := s.save(); err != nil {

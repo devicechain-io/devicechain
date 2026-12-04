@@ -986,18 +986,13 @@ tests:
         alertname: JetStreamCaptureLeaderChanged
         exp_alerts: []
 
-  # ------------------------------------------------------------------
-  # THE CAPTURE GAP ESTIMATE. Two event-sources pods sample the same account and capture
-  # stream, so both count the same gap; the alert takes the maximum of the per-pod
-  # increases and fires once. It warns while the estimate rose in the last 15 minutes
-  # and clears when the step ages out of the window.
-  # ------------------------------------------------------------------
-  - name: a suspected MQTT capture gap warns once, then ages out
+  # The v1.12 and expand rules share one alert identity through the roll.
+  - name: a v1.12-only gap remains firing at the rule switch and ages out
     interval: 1m
     input_series:
-      - series: 'devicechain_eventsources_mqtt_capture_gap_estimated_total{namespace="dci-devicechain", pod="dc-event-sources-7c9f-aaaaa", job="devicechain/event-sources"}'
+      - series: 'devicechain_eventsources_mqtt_capture_gap_estimated_total{namespace="dci-devicechain", pod="old-1", job="devicechain/event-sources"}'
         values: '0x9 500x40'
-      - series: 'devicechain_eventsources_mqtt_capture_gap_estimated_total{namespace="dci-devicechain", pod="dc-event-sources-7c9f-bbbbb", job="devicechain/event-sources"}'
+      - series: 'devicechain_eventsources_mqtt_capture_gap_estimated_total{namespace="dci-devicechain", pod="old-2", job="devicechain/event-sources"}'
         values: '0x9 500x40'
     alert_rule_test:
       - eval_time: 8m
@@ -1006,15 +1001,109 @@ tests:
       - eval_time: 12m
         alertname: MqttCaptureGapSuspected
         exp_alerts:
-          - exp_labels:
+          - &mqttCaptureGap
+            exp_labels:
               severity: warning
               devicechain_instance: devicechain
             exp_annotations:
               runbook_url: "https://docs.devicechain.io/deployment/alert-runbook#mqttcapturegapsuspected"
               summary: "MQTT capture sequence gap suspected"
-              description: "The MQTT message store advanced more than the capture stream around a capture leader change. The figure is an estimate based on account-wide sequence counts and can vary with the traffic mix and timing. Open Ingest for the estimate and accounting coverage. Check capture leadership and quorum, then check broker logs, CPU, and storage for repeated elections or slow writes. With infrastructure.nats.mqttFailClosed enabled, QoS 1 ingest reads from the broker's message store and avoids this capture gap."
+              description: "Fail-open MQTT capture accounting detected a conservative sequence shortfall in the last 15 minutes. During the rolling upgrade, the alert accepts counts from v1.12 pods and committed incident lower bounds from v1.13 pods. Open Ingest for the latest timing range and accounting coverage. Check capture leadership and quorum, then check broker logs, CPU, and storage for repeated elections or slow writes."
       - eval_time: 40m
         alertname: MqttCaptureGapSuspected
+        exp_alerts: []
+
+  - name: a v1.13-only committed lower bound warns once and ages out
+    interval: 1m
+    input_series:
+      - series: 'devicechain_eventsources_mqtt_capture_gap_last_positive_lower{namespace="dci-devicechain", pod="new", job="devicechain/event-sources"}'
+        values: '0x9 374x20'
+      - series: 'devicechain_eventsources_mqtt_capture_gap_last_positive_timestamp_seconds{namespace="dci-devicechain", pod="new", job="devicechain/event-sources"}'
+        values: '0x9 600x20'
+    alert_rule_test:
+      - eval_time: 12m
+        alertname: MqttCaptureGapSuspected
+        exp_alerts: [*mqttCaptureGap]
+      - eval_time: 25m
+        alertname: MqttCaptureGapSuspected
+        exp_alerts: []
+
+  - name: mixed versions keep one firing alert through the counter and incident overlap
+    interval: 1m
+    input_series:
+      - series: 'devicechain_eventsources_mqtt_capture_gap_estimated_total{namespace="dci-devicechain", pod="old", job="devicechain/event-sources"}'
+        values: '0x9 500x4 stale'
+      - series: 'devicechain_eventsources_mqtt_capture_gap_last_positive_lower{namespace="dci-devicechain", pod="new", job="devicechain/event-sources"}'
+        values: '_ _ _ _ _ _ _ _ _ _ 0 0 0 486x22'
+      - series: 'devicechain_eventsources_mqtt_capture_gap_last_positive_timestamp_seconds{namespace="dci-devicechain", pod="new", job="devicechain/event-sources"}'
+        values: '_ _ _ _ _ _ _ _ _ _ 0 0 0 780x22'
+    alert_rule_test:
+      - eval_time: 12m
+        alertname: MqttCaptureGapSuspected
+        exp_alerts: [*mqttCaptureGap]
+      - eval_time: 13m
+        alertname: MqttCaptureGapSuspected
+        exp_alerts: [*mqttCaptureGap]
+      - eval_time: 26m
+        alertname: MqttCaptureGapSuspected
+        exp_alerts: [*mqttCaptureGap]
+      - eval_time: 28m
+        alertname: MqttCaptureGapSuspected
+        exp_alerts: []
+
+  - name: stale MQTT accounting while serving warns after five minutes and recovers
+    interval: 1m
+    input_series:
+      - series: 'kube_deployment_status_replicas_available{namespace="dci-devicechain", deployment="event-sources"}'
+        values: '2x14'
+      - series: 'devicechain_eventsources_mqtt_capture_gap_coverage_required{namespace="dci-devicechain", pod="standby", job="devicechain/event-sources"}'
+        values: '1x14'
+      - series: 'devicechain_eventsources_mqtt_capture_gap_coverage_timestamp_seconds{namespace="dci-devicechain", pod="owner", job="devicechain/event-sources"}'
+        values: '1 61 121 121 121 121 121 121 121 121 601 661 721 781 841'
+    alert_rule_test:
+      - eval_time: 7m
+        alertname: MqttCaptureAccountingUncovered
+        exp_alerts: []
+      - eval_time: 9m
+        alertname: MqttCaptureAccountingUncovered
+        exp_alerts:
+          - &mqttCaptureAccountingUncovered
+            exp_labels:
+              severity: warning
+              devicechain_instance: devicechain
+            exp_annotations:
+              runbook_url: "https://docs.devicechain.io/deployment/alert-runbook#mqttcaptureaccountinguncovered"
+              summary: "Fail-open MQTT capture accounting is uncovered"
+              description: "Event-sources is serving on a clustered broker, but no sampler has reported a covered checkpoint in the last minute, and that condition has persisted for five minutes. Check the Ingest dashboard for the sampler status and event-sources logs for 'MQTT capture accounting sampler unavailable' or 'MQTT capture leader advisories unavailable'. Check leadership and quorum for the capture stream and MQTT message store, and verify that the sampler can acquire its lease and read and conditionally update its checkpoint bucket. The alert clears when a sampler reports a fresh covered checkpoint."
+      - eval_time: 10m
+        alertname: MqttCaptureAccountingUncovered
+        exp_alerts: []
+
+  - name: a missing MQTT accounting heartbeat while serving warns
+    interval: 1m
+    input_series:
+      - series: 'kube_deployment_status_replicas_available{namespace="dci-devicechain", deployment="event-sources"}'
+        values: '1x10'
+      - series: 'devicechain_eventsources_mqtt_capture_gap_coverage_required{namespace="dci-devicechain", pod="standby", job="devicechain/event-sources"}'
+        values: '1x10'
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: MqttCaptureAccountingUncovered
+        exp_alerts: [*mqttCaptureAccountingUncovered]
+
+  - name: MQTT accounting is quiet when disabled or when event-sources is down
+    interval: 1m
+    input_series:
+      - series: 'kube_deployment_status_replicas_available{namespace="dci-devicechain", deployment="event-sources"}'
+        values: '1x9 0x10'
+      - series: 'devicechain_eventsources_mqtt_capture_gap_coverage_required{namespace="dci-devicechain", pod="standby", job="devicechain/event-sources"}'
+        values: '0x9 1x10'
+    alert_rule_test:
+      - eval_time: 8m
+        alertname: MqttCaptureAccountingUncovered
+        exp_alerts: []
+      - eval_time: 18m
+        alertname: MqttCaptureAccountingUncovered
         exp_alerts: []
 
   # Quiet: a flat estimate, a pod restart that re-creates the series at a nonzero value

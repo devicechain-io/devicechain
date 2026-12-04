@@ -292,6 +292,14 @@ func bucketGrant(g *grant, instance, area string, b kv.Bucket) {
 		// The client library's bucket lookup reads the account's JetStream limits first.
 		g.api("INFO")
 		g.api("STREAM.INFO." + stream)
+		if b.Name == kv.BucketMqttCaptureGap {
+			// KV Get uses direct last-by-subject. The sampler writes this key by
+			// revision with KV Create/Update. NATS permissions match subjects.
+			subject := "$KV." + bucket + "." + messaging.MqttCaptureGapCheckpointKey(instance)
+			g.api("DIRECT.GET." + stream + "." + subject)
+			g.publish(subject)
+			continue
+		}
 		if kv.Writes(b.Name, area) {
 			g.publish("$KV." + bucket + ".>")
 		}

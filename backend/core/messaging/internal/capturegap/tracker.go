@@ -44,6 +44,10 @@ type Incident struct {
 	ExpectedLeader string
 	RecoveryAfter  time.Time
 	Recovery       []Snapshot
+	LastEvidenceAt time.Time
+	Resuming       bool
+	Paused         time.Duration
+	RecoveryPaused time.Duration
 }
 
 // Tracker is stored with the sampler fence in one account-scoped record.
@@ -67,7 +71,7 @@ func (t *Tracker) Reject(at time.Time) {
 	}
 	if t.Incident != nil {
 		t.Incident.Recovery = nil
-		if at.Sub(t.Incident.At) > maxWindow {
+		if t.Incident.advance(at) > maxWindow {
 			t.Invalidate(at, RecoveryTimeout)
 		}
 	}
@@ -76,6 +80,31 @@ func (t *Tracker) Reject(at time.Time) {
 func (t *Tracker) Interrupted(at time.Time) {
 	t.Reject(at)
 	t.AdvisoryGap = true
+}
+
+// Handover preserves any open incident and its recovery evidence. The next
+// observation resumes its timing window from the last checkpointed evidence.
+func (t *Tracker) Handover() {
+	t.AdvisoryGap = true
+	if i := t.Incident; i != nil {
+		for _, at := range [...]time.Time{i.At, i.RecoveryAfter, t.LastRead.At, t.RejectedAt} {
+			if at.After(i.LastEvidenceAt) {
+				i.LastEvidenceAt = at
+			}
+		}
+		i.Resuming = true
+	}
+}
+
+func (i *Incident) advance(at time.Time) time.Duration {
+	if at.After(i.LastEvidenceAt) {
+		if i.Resuming {
+			i.Paused += at.Sub(i.LastEvidenceAt)
+			i.Resuming = false
+		}
+		i.LastEvidenceAt = at
+	}
+	return at.Sub(i.At) - i.Paused
 }
 
 // Invalidate discards checkpoints whose stream identity or eligibility changed.
@@ -113,6 +142,7 @@ func (t *Tracker) transition(at time.Time, leader string) {
 		}
 		t.Incident = &Incident{At: earliest, Pre: t.preCheckpoint(earliest)}
 	}
+	t.Incident.advance(at)
 	t.Incident.ExpectedLeader = leader
 	if at.After(t.Incident.RecoveryAfter) {
 		t.Incident.RecoveryAfter = at
@@ -182,7 +212,7 @@ func (t *Tracker) Observe(next Snapshot) bool {
 	t.RejectedAt = time.Time{}
 	if incident := t.Incident; incident != nil {
 		switch {
-		case next.At.Sub(incident.At) > maxWindow:
+		case incident.advance(next.At) > maxWindow:
 			t.Invalidate(next.At, RecoveryTimeout)
 		case !next.Started.Before(incident.RecoveryAfter) &&
 			(incident.ExpectedLeader == "" || next.CaptureLeader == incident.ExpectedLeader):
@@ -202,32 +232,34 @@ func (t *Tracker) settle(next Snapshot) bool {
 			incident.Recovery = nil
 		}
 	}
+	if len(incident.Recovery) == 0 {
+		incident.RecoveryPaused = incident.Paused
+	}
 	incident.Recovery = append(incident.Recovery, next)
-	if len(incident.Recovery) < 3 || next.At.Sub(incident.Recovery[0].At) < settleFor {
+	recoveryElapsed := next.At.Sub(incident.Recovery[0].At) - (incident.Paused - incident.RecoveryPaused)
+	if len(incident.Recovery) < 3 || recoveryElapsed < settleFor {
 		return false
 	}
-	post := incident.Recovery[0]
-	for _, candidate := range incident.Recovery[1:] {
-		if width(candidate) < width(post) {
-			post = candidate
-		}
-	}
-	if incident.Pre.At.IsZero() || post.At.Sub(incident.Pre.At) > maxWindow {
+	if incident.Pre.At.IsZero() || next.At.Sub(incident.Pre.At)-incident.Paused > maxWindow {
 		t.Last = Result{At: incident.At, Reason: NoCheckpoint}
 	} else {
-		low, high := signedBounds(incident.Pre, post)
+		low, high := signedBounds(incident.Pre, incident.Recovery[0])
+		for _, candidate := range incident.Recovery[1:] {
+			candidateLow, candidateHigh := signedBounds(incident.Pre, candidate)
+			low, high = min(low, candidateLow), max(high, candidateHigh)
+		}
 		t.Last = Result{
 			At: incident.At, Lower: max(0, low), Upper: max(0, high),
-			Estimate: max(0, (low+high)/2), Width: float64(width(incident.Pre)) + float64(width(post)),
+			Estimate: max(0, (low+high)/2), Width: high - low,
 		}
 		t.LastCovered = t.Last
-		t.Total += t.Last.Estimate
+		t.Total += t.Last.Lower
 		if t.Last.Lower > 0 {
 			t.LastPositive = t.Last
 		}
 	}
 	// The caller persists the result and covered-through checkpoint in one write.
-	t.CoveredThrough = post.At
+	t.CoveredThrough = next.At
 	t.Incident = nil
 	t.AdvisoryGap = false
 	return t.Last.Reason == ""

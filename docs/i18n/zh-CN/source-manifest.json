@@ -103,8 +103,8 @@
       "translationSha256": "90164a2c79fc1394e931eaf0b12dcd1c2ba4cbbe6936db5e07f2c5c5e5b12b9d"
     },
     "deployment/alert-runbook.md": {
-      "sourceSha256": "8ef3b8edf23ccd9067cca3abb3d77ed43448937fe8e91685e06abf652c9b20b8",
-      "translationSha256": "91719adc63283695446f7cff354500f4de4db432bc7632643f6ce8f7f876dc5e"
+      "sourceSha256": "d2dee4c328eb7c0eaca7d0be923decb3c6c28477df0bcf84d5f0412d66d856bb",
+      "translationSha256": "08f094ef6f87245b18b090204b047909e5fc7b87ec39cb032cc88c86c8293af0"
     },
     "deployment/automation-area.md": {
       "sourceSha256": "327269716b89cec9b76a9956ca325aaa3e32b2d3d7b5669f6a862b84c2d685ac",

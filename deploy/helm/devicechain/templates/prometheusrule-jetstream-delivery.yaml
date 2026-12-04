@@ -411,7 +411,9 @@ spec:
             runbook_url: "https://docs.devicechain.io/deployment/alert-runbook#jetstreamcaptureleaderchanged"
             summary: "The MQTT capture stream changed leader while devices were publishing"
             description: "Stream {{ "{{ $labels.stream }}" }} changed leader within the last 15 minutes while events were arriving. Check MqttCaptureGapSuspected and the Ingest dashboard for the sequence gap estimate when fail-open capture accounting has coverage. Look in the broker logs for 'Leader falling behind, stepping down'. Check broker CPU and whether the capture leader shares a node with the inbound-events leader. Planned broker restarts also move leaders, so schedule them at low traffic."
-        # Pick the latest committed incident by event time, then collapse scrape copies.
+        # Expand period: keep the v1.12 expression and alert labels through the rolling upgrade.
+        # Both operands collapse to one series per instance. Use the latest committed incident
+        # when it is available and fall back to the maximum of the per-pod increases.
         - alert: MqttCaptureGapSuspected
           expr: |
             max(
@@ -422,13 +424,38 @@ spec:
                 == scalar(max(devicechain_eventsources_mqtt_capture_gap_last_positive_timestamp_seconds{namespace="{{ $ns }}"}))
               )
             ) > 0
+            or
+            max(increase(devicechain_eventsources_mqtt_capture_gap_estimated_total{namespace="{{ $ns }}"}[15m])) > 0
           labels:
             severity: warning
             devicechain_instance: {{ $id }}
           annotations:
             runbook_url: "https://docs.devicechain.io/deployment/alert-runbook#mqttcapturegapsuspected"
             summary: "MQTT capture sequence gap suspected"
-            description: "The latest covered capture leader change with a positive lower bound showed a conservative MQTT sequence shortfall of {{ "{{ $value }}" }} within the last 15 minutes. Account-wide sequence counts can vary with the traffic mix. Open Ingest for the timing range and accounting coverage. Check capture leadership and quorum, then check broker logs, CPU, and storage for repeated elections or slow writes. With infrastructure.nats.mqttFailClosed enabled, QoS 1 ingest reads from the broker's message store and avoids this capture gap."
+            description: "Fail-open MQTT capture accounting detected a conservative sequence shortfall in the last 15 minutes. During the rolling upgrade, the alert accepts counts from v1.12 pods and committed incident lower bounds from v1.13 pods. Open Ingest for the latest timing range and accounting coverage. Check capture leadership and quorum, then check broker logs, CPU, and storage for repeated elections or slow writes."
+            # runbook_summary_es: Posible brecha en las secuencias de captura MQTT
+            # runbook_description_es: La contabilidad de captura MQTT en modo fail-open detectó un déficit conservador de secuencias en los últimos 15 minutos. Durante la actualización gradual, la alerta acepta los recuentos de los pods v1.12 y los límites inferiores de los incidentes registrados por los pods v1.13. Abre Ingest para ver el último rango y la cobertura. Revisa el líder y el cuórum de captura, y busca elecciones repetidas o escrituras lentas en los registros, la CPU y el almacenamiento del broker.
+            # runbook_summary_zh-CN: ?? MQTT ??????
+            # runbook_description_zh-CN: 故障开放模式下的 MQTT 捕获计量在过去 15 分钟内检测到序列缺口。滚动升级期间，告警同时使用 v1.12 Pod 的保守计数和 v1.13 Pod 已提交事件的下界。打开 Ingest 查看最新的估算范围和计量覆盖情况。检查捕获流的主节点和仲裁状态，并检查代理日志、CPU 和存储，排查反复选举或写入缓慢。
+        - alert: MqttCaptureAccountingUncovered
+          expr: |
+            (max(kube_deployment_status_replicas_available{namespace="{{ $ns }}", deployment="event-sources"}) > 0)
+            and on ()
+            (max(devicechain_eventsources_mqtt_capture_gap_coverage_required{namespace="{{ $ns }}"}) == 1)
+            unless on ()
+            (max(devicechain_eventsources_mqtt_capture_gap_coverage_timestamp_seconds{namespace="{{ $ns }}"}) > time() - 60)
+          for: 5m
+          labels:
+            severity: warning
+            devicechain_instance: {{ $id }}
+          annotations:
+            runbook_url: "https://docs.devicechain.io/deployment/alert-runbook#mqttcaptureaccountinguncovered"
+            summary: "Fail-open MQTT capture accounting is uncovered"
+            description: "Event-sources is serving on a clustered broker, but no sampler has reported a covered checkpoint in the last minute, and that condition has persisted for five minutes. Check the Ingest dashboard for the sampler status and event-sources logs for 'MQTT capture accounting sampler unavailable' or 'MQTT capture leader advisories unavailable'. Check leadership and quorum for the capture stream and MQTT message store, and verify that the sampler can acquire its lease and read and conditionally update its checkpoint bucket. The alert clears when a sampler reports a fresh covered checkpoint."
+            # runbook_summary_es: La contabilidad de captura MQTT en modo fail-open ha perdido la cobertura
+            # runbook_description_es: Event-sources presta servicio con un broker en clúster, pero ningún muestreador ha informado de un punto de control con cobertura en el último minuto y la situación lleva cinco minutos. Consulta el estado del muestreador en Ingest y busca 'MQTT capture accounting sampler unavailable' o 'MQTT capture leader advisories unavailable' en los registros de event-sources. Revisa el líder y el cuórum del stream de captura y del almacén de mensajes MQTT. Comprueba que el muestreador puede adquirir su arrendamiento y leer y actualizar de forma condicional su bucket de puntos de control. La alerta se resuelve cuando un muestreador informa de un punto de control reciente con cobertura.
+            # runbook_summary_zh-CN: 故障开放模式下的 MQTT 捕获计量失去覆盖
+            # runbook_description_zh-CN: Event-sources 正通过集群化代理提供服务，但过去一分钟内没有采样器报告有覆盖的检查点，且这一状态已持续五分钟。在 Ingest 中检查采样器状态，并在 event-sources 日志中查找 'MQTT capture accounting sampler unavailable' 或 'MQTT capture leader advisories unavailable'。检查捕获流和 MQTT 消息存储的主节点和仲裁状态，并确认采样器能够获取租约、读取检查点桶并执行有条件的更新。采样器报告新的有覆盖检查点后，告警解除。
         # A reader the broker does not filter for (the device-events capture's: its durable is
         # unfiltered on the broker, see core/messaging NewReader) dropped messages stored under a
         # subject it does not hand out. Device publishes cannot produce one; another stream's push

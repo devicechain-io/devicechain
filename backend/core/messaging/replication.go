@@ -72,6 +72,12 @@ func LeaseBucketName(instanceId string) string {
 	return sanitizeName(fmt.Sprintf("%s_%s", instanceId, leaseBucket))
 }
 
+// MqttCaptureGapCheckpointKey identifies the fixed checkpoint key for the
+// account's capture stream. The sampler and its broker grants share this key.
+func MqttCaptureGapCheckpointKey(instanceId string) string {
+	return kvKey(StreamName(instanceId, streams.DeviceEventsCapture))
+}
+
 // MqttCaptureGapBucketName names the account sampler's checkpoint bucket.
 func MqttCaptureGapBucketName(instanceId string) string {
 	return sanitizeName(fmt.Sprintf("%s_%s", instanceId, kv.BucketMqttCaptureGap))

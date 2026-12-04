@@ -1211,13 +1211,21 @@ Messages that ran out of delivery attempts are waiting to be recorded
 
 **Qué significa y qué hacer.** ‹value› notice(s) of messages whose every delivery attempt ran out have been waiting on ‹stream› for 15 minutes without being turned into dead letters. Each service records its own; one that is down or crash-looping records late, so first check that every service is running and look in its logs for errors from the max-delivery recorder. A notice that stays after every service is healthy names a consumer no running service reads any more (a reader removed by an upgrade); it will not be recorded, and can be deleted from the stream.
 
+### MqttCaptureAccountingUncovered {#mqttcaptureaccountinguncovered}
+
+**Gravedad:** `warning` · **Grupo de reglas:** `devicechain.jetstream-delivery`
+
+La contabilidad de captura MQTT en modo fail-open ha perdido la cobertura
+
+**Qué significa y qué hacer.** Event-sources presta servicio con un broker en clúster, pero ningún muestreador ha informado de un punto de control con cobertura en el último minuto y la situación lleva cinco minutos. Consulta el estado del muestreador en Ingest y busca 'MQTT capture accounting sampler unavailable' o 'MQTT capture leader advisories unavailable' en los registros de event-sources. Revisa el líder y el cuórum del stream de captura y del almacén de mensajes MQTT. Comprueba que el muestreador puede adquirir su arrendamiento y leer y actualizar de forma condicional su bucket de puntos de control. La alerta se resuelve cuando un muestreador informa de un punto de control reciente con cobertura.
+
 ### MqttCaptureGapSuspected {#mqttcapturegapsuspected}
 
 **Gravedad:** `warning` · **Grupo de reglas:** `devicechain.jetstream-delivery`
 
-MQTT capture sequence gap suspected
+Posible brecha en las secuencias de captura MQTT
 
-**Qué significa y qué hacer.** The latest covered capture leader change with a positive lower bound showed a conservative MQTT sequence shortfall of ‹value› within the last 15 minutes. Account-wide sequence counts can vary with the traffic mix. Open Ingest for the timing range and accounting coverage. Check capture leadership and quorum, then check broker logs, CPU, and storage for repeated elections or slow writes. With infrastructure.nats.mqttFailClosed enabled, QoS 1 ingest reads from the broker's message store and avoids this capture gap.
+**Qué significa y qué hacer.** La contabilidad de captura MQTT en modo fail-open detectó un déficit conservador de secuencias en los últimos 15 minutos. Durante la actualización gradual, la alerta acepta los recuentos de los pods v1.12 y los límites inferiores de los incidentes registrados por los pods v1.13. Abre Ingest para ver el último rango y la cobertura. Revisa el líder y el cuórum de captura, y busca elecciones repetidas o escrituras lentas en los registros, la CPU y el almacenamiento del broker.
 
 ### ReaderHeldMessagePastAckWait {#readerheldmessagepastackwait}
 
