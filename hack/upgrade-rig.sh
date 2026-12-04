@@ -1377,6 +1377,54 @@ unreachable one."
 # up — the baseline release, and the rows it can hold
 # ---------------------------------------------------------------------------
 
+install_baseline() {
+  local host="$1"
+  shift
+  # 🔴 THE BASELINE'S OWN COMMAND SHAPE, DETECTED FROM ITS TREE. A release cut after
+  # the install/bootstrap split provisions the cluster with `dcctl install` and
+  # REFUSES a bootstrap without one — and no longer accepts --compact on bootstrap
+  # at all. A release cut before it has no install command and takes --compact on
+  # the bootstrap. Neither dcctl can be driven with the other's arguments, so the
+  # rig asks the extracted tree which one it is holding, the way it already does for
+  # the baseline's chart pins, rather than keying on a version number.
+  if [[ -f "$baseline_src/backend/cli/cmd/install.go" ]]; then
+    note "$baseline_tag has 'dcctl install': installing the cluster, then bootstrapping onto it"
+    # 🔴 --version, THE SAME ONE THE BOOTSTRAP BELOW GETS, AND FOR A REASON THAT IS NOT
+    # SYMMETRY. Every release that has this command also owns the OPERATOR from it, so
+    # this install is what puts the baseline's controller on the cluster — and this
+    # dcctl was built from the baseline's source by `build_baseline_dcctl`, which pins
+    # no image version (see the Makefile, where that absence is deliberate). Without a
+    # version it has no image to install and refuses, so the cluster the whole drill
+    # runs on would never be prepared. The baseline's operator is the one under test:
+    # the upgrade phase re-installs at the TARGET tag and `cmd_operator` measures that
+    # the controller moved, which it cannot do if both ends were the same build.
+    "$baseline_dcctl" install local --yes "${baseline_cluster_flags[@]}" \
+      "${install_target[@]}" --version "$baseline_tag"
+    "$baseline_dcctl" bootstrap local "$instance" --yes \
+      "${install_target[@]}" --host "$host" --no-escrow \
+      --version "$baseline_tag" "$@"
+  else
+    note "$baseline_tag predates 'dcctl install': a single bootstrap provisions everything"
+    "$baseline_dcctl" bootstrap local "$instance" --yes "${baseline_cluster_flags[@]}" \
+      "${install_target[@]}" --host "$host" --no-escrow \
+      --version "$baseline_tag" "$@"
+  fi
+}
+
+# tokceil-rig supplies its private kind cluster, caller profile and fixture values.
+cmd_tokceil_baseline() {
+  local cluster="$1" host="$2"
+  shift 2
+  local baseline_cluster_flags=(--no-monitoring) install_target=(--cluster "$cluster")
+  resolve_baseline_tag
+  mkdir -p "$work"
+  extract_baseline
+  build_baseline_dcctl
+  pin_baseline_charts
+  ensure_registry
+  install_baseline "$host" "$@"
+}
+
 cmd_up() {
   need_all
   mkdir -p "$work"
@@ -1414,35 +1462,8 @@ cmd_up() {
   # documentation names exactly this case. It also keeps the run non-interactive,
   # which a passphrase prompt would not.
   #
-  # 🔴 THE BASELINE'S OWN COMMAND SHAPE, DETECTED FROM ITS TREE. A release cut after
-  # the install/bootstrap split provisions the cluster with `dcctl install` and
-  # REFUSES a bootstrap without one — and no longer accepts --compact on bootstrap
-  # at all. A release cut before it has no install command and takes --compact on
-  # the bootstrap. Neither dcctl can be driven with the other's arguments, so the
-  # rig asks the extracted tree which one it is holding, the way it already does for
-  # the baseline's chart pins, rather than keying on a version number.
-  if [[ -f "$baseline_src/backend/cli/cmd/install.go" ]]; then
-    note "$baseline_tag has 'dcctl install': installing the cluster, then bootstrapping onto it"
-    # 🔴 --version, THE SAME ONE THE BOOTSTRAP BELOW GETS, AND FOR A REASON THAT IS NOT
-    # SYMMETRY. Every release that has this command also owns the OPERATOR from it, so
-    # this install is what puts the baseline's controller on the cluster — and this
-    # dcctl was built from the baseline's source by `build_baseline_dcctl`, which pins
-    # no image version (see the Makefile, where that absence is deliberate). Without a
-    # version it has no image to install and refuses, so the cluster the whole drill
-    # runs on would never be prepared. The baseline's operator is the one under test:
-    # the upgrade phase re-installs at the TARGET tag and `cmd_operator` measures that
-    # the controller moved, which it cannot do if both ends were the same build.
-    "$baseline_dcctl" install local --yes --compact \
-      "${install_target[@]}" --version "$baseline_tag"
-    "$baseline_dcctl" bootstrap local "$instance" --yes \
-      "${install_target[@]}" --host localhost --no-escrow \
-      --version "$baseline_tag" "${area_args[@]}"
-  else
-    note "$baseline_tag predates 'dcctl install': a single bootstrap provisions everything"
-    "$baseline_dcctl" bootstrap local "$instance" --yes --compact \
-      "${install_target[@]}" --host localhost --no-escrow \
-      --version "$baseline_tag" "${area_args[@]}"
-  fi
+  local baseline_cluster_flags=(--compact)
+  install_baseline localhost "${area_args[@]}"
 
   wait_for_every_api
   # The seed signs the artifact it assigns wherever the baseline can, so only a baseline
@@ -8194,7 +8215,14 @@ mode)
   upgrade_mode
   printf '\n'
   ;;
-up) cmd_up ;;
+up)
+  if [[ "${2:-}" == --tokceil ]]; then
+    shift 2
+    cmd_tokceil_baseline "$@"
+  else
+    cmd_up
+  fi
+  ;;
 upgrade) cmd_upgrade ;;
 logins) cmd_logins ;;
 recreate) cmd_recreate ;;

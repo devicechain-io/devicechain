@@ -13,6 +13,8 @@ umask 077
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 support="$root/hack/tokceil"
 exempt="$support/exempt.json"
+legacy_grant_images='{}'
+legacy_mode_image=''
 
 say() { printf '\n==> %s\n' "$*"; }
 fail() { printf 'FAIL: %s\n' "$*" >&2; exit 1; }
@@ -40,7 +42,11 @@ write_record() {
         [[ -n "$pod" ]] || continue
         name="$(jq -er '.pod' <<<"$pod")" || return
         jq -L "$(winpath "$support")" -c --argjson at "$at" --rawfile metrics "$(winpath "$dir/$name.prom")" \
-          'include "metrics"; . + {at: $at} | sample($metrics)' <<<"$pod" || return
+          --argjson legacy "$legacy_grant_images" --arg legacy_um "$legacy_mode_image" '
+            include "metrics";
+            . + {at: $at} | sample($metrics;
+              .image == $legacy[.area]; .area == "user-management" and .image == $legacy_um)
+          ' <<<"$pod" || return
       done <<<"$pods"
     done
   } >"$out.samples"
@@ -82,6 +88,8 @@ Usage: $0 up | run | controls [--offline] | enforce | skew | down | all
        $0 judge --run FRESH_RECORD OUT MINT_SITES [EXEMPTIONS]
 Live state uses DC_TOKCEIL_RIG_STATE, DC_TOKCEIL_RIG_CLUSTER and
 DC_TOKCEIL_RIG_INSTANCE. The interval defaults to 10 s (DC_TOKCEIL_RIG_INTERVAL).
+skew starts with a fresh rig instance and uses DC_BASELINE_TAG (latest stable tag
+by default). It reuses the baseline installer from upgrade-rig and builds HEAD.
 EOF
 }
 
@@ -97,8 +105,7 @@ case "${1:-}" in
       python3 -I "$(winpath "$support/test_judge.py")"
       exit
     fi ;;
-  enforce|skew) printf 'TODO %s leg\nTOKCEIL RIG GAP\n' "$1"; exit 2 ;;
-  up|run|down|all|drive) ;;
+  up|run|down|all|drive|enforce|skew) ;;
   -h|--help) usage; exit ;;
   *) usage >&2; exit 2 ;;
 esac
@@ -223,20 +230,13 @@ EOF
   k -n tokceil-sink rollout status deployment/echo --timeout=180s
 }
 
-cmd_up() {
-  local tool clusters uid commit tag ip rc=0 attempt
-  for tool in kind kubectl docker jq ko go make git openssl; do need "$tool"; done
-  commit="$(build_inputs)"
-  [[ -z "$(git -C "$root" status --porcelain --untracked-files=all -- backend deploy go.work go.work.sum)" ]] ||
-    fail 'commit the instance build inputs before bringing up this rig'
+init_cluster() {
+  local clusters uid
   clusters="$(kind get clusters)"
   if cluster_exists "$clusters"; then
     own_cluster
     if k get ns "$namespace" >/dev/null 2>&1; then
       own_instance
-      [[ -s "$state/image-tag" && -s "$state/commit" && "$(cat "$state/commit")" == "$commit" ]] ||
-        fail 'existing instance is incomplete or belongs to another commit; use down then up'
-      green "$instance already built from $commit"
       return
     fi
   else
@@ -260,18 +260,10 @@ EOF
     [[ -n "$uid" ]] || fail 'cannot identify the new cluster'
     printf '%s\n' "$uid" >"$state/cluster-uid"
   fi
-  [[ ! -e "$rec" ]] || fail "dcctl already has a record for $instance"
-  make -C "$(winpath "$root/backend/cli")" build >/dev/null
-  tag="tc-$(head_commit | cut -c1-8)-$(date -u +%Y%m%dT%H%M%SZ)"
-  # A bootstrap that failed after the prerequisites went in is retried without reinstalling them.
-  if [[ "$(cat "$state/installed" 2>/dev/null)" != "$(cat "$state/cluster-uid")" ]]; then
-    "$dcctl" install local --yes --cluster "$cluster" --no-monitoring --build --version "$tag" 2>&1 | scrub
-    cp "$state/cluster-uid" "$state/installed"
-  fi
+}
+
+stage_fixtures() {
   deploy_sink
-  ensure_clients
-  ip="$(k -n tokceil-sink get svc echo -o jsonpath='{.spec.clusterIP}')"
-  [[ "$ip" =~ ^[0-9]+(\.[0-9]+){3}$ ]] || fail 'sink Service has no IPv4 ClusterIP'
 
   sed "s|@IMAGE@|$mosquitto_image|" "$root/hack/conformance/mosquitto.yaml" | k apply -f -
   k -n conformance-broker rollout status deployment/mosquitto --timeout=180s
@@ -300,6 +292,39 @@ functionalAreas:
       lpwanDownlink:
         enabled: true
 EOF
+}
+
+sink_ip() {
+  local ip
+  ip="$(k -n tokceil-sink get svc echo -o jsonpath='{.spec.clusterIP}')"
+  [[ "$ip" =~ ^[0-9]+(\.[0-9]+){3}$ ]] || fail 'sink Service has no IPv4 ClusterIP'
+  printf '%s\n' "$ip"
+}
+
+cmd_up() {
+  local tool commit tag ip rc=0 attempt
+  for tool in kind kubectl docker jq ko go make git openssl; do need "$tool"; done
+  commit="$(build_inputs)"
+  [[ -z "$(git -C "$root" status --porcelain --untracked-files=all -- backend deploy go.work go.work.sum)" ]] ||
+    fail 'commit the instance build inputs before bringing up this rig'
+  init_cluster
+  if k get ns "$namespace" >/dev/null 2>&1; then
+    [[ -s "$state/image-tag" && -s "$state/commit" && "$(cat "$state/commit")" == "$commit" ]] ||
+      fail 'existing instance is incomplete or belongs to another commit; use down then up'
+    green "$instance already built from $commit"
+    return
+  fi
+  [[ ! -e "$rec" ]] || fail "dcctl already has a record for $instance"
+  make -C "$(winpath "$root/backend/cli")" build >/dev/null
+  tag="tc-$(head_commit | cut -c1-8)-$(date -u +%Y%m%dT%H%M%SZ)"
+  # A bootstrap that failed after the prerequisites went in is retried without reinstalling them.
+  if [[ "$(cat "$state/installed" 2>/dev/null)" != "$(cat "$state/cluster-uid")" ]]; then
+    "$dcctl" install local --yes --cluster "$cluster" --no-monitoring --build --version "$tag" 2>&1 | scrub
+    cp "$state/cluster-uid" "$state/installed"
+  fi
+  stage_fixtures
+  ensure_clients
+  ip="$(sink_ip)"
   for attempt in 1 2; do
     rc=0
     "$dcctl" bootstrap local "$instance" --yes --no-escrow --cluster "$cluster" --host "$instance.devicechain.test" \
@@ -356,14 +381,9 @@ cleanup() {
   exit "$rc"
 }
 
-prepare() {
-  local tool commit tag
+prepare_evidence() {
+  local tool
   for tool in kubectl jq python3 git go; do need "$tool"; done
-  own_cluster
-  own_instance
-  commit="$(build_inputs)"
-  [[ -s "$state/image-tag" && -s "$state/commit" && "$(cat "$state/commit")" == "$commit" ]] ||
-    fail 'instance build inputs differ from HEAD; use down then up'
   [[ -z "$(git -C "$root" status --porcelain --untracked-files=all -- backend deploy go.work go.work.sum)" ]] ||
     fail 'instance build inputs differ from HEAD'
   out="$(mktemp -d "$state/run.XXXXXX")"
@@ -372,6 +392,16 @@ prepare() {
   trap 'exit 1' INT TERM
   (cd "$root/backend/core" && DC_MINT_SITES_OUT="$(winpath "$sites")" go test ./test -run '^TestServiceMintSitesDump$' -count=1)
   area_json="$(jq -ce 'map(.caller) | unique | select(length > 0) | . + ["automation", "mcp"]' "$sites")"
+}
+
+prepare() {
+  local commit tag
+  own_cluster
+  own_instance
+  commit="$(build_inputs)"
+  [[ -s "$state/image-tag" && -s "$state/commit" && "$(cat "$state/commit")" == "$commit" ]] ||
+    fail 'instance build inputs differ from HEAD; use down then up'
+  prepare_evidence
   tag="$(cat "$state/image-tag")"
   ns get deploy -o json | jq -e --argjson areas "$area_json" --arg tag "$tag" '
     .items as $deployments |
@@ -382,8 +412,34 @@ prepare() {
 
 timestamp() { jq -n 'now'; }
 
+scrape_pod() {
+  local pod="$1" dir="$2" name port current uid restarts area
+  name="$(jq -er '.pod' <<<"$pod")"
+  port="$(jq -er '.port' <<<"$pod")"
+  if k --request-timeout=10s get --raw "/api/v1/namespaces/$namespace/pods/$name:$port/proxy/metrics" >"$dir/$name.prom"; then
+    return 0
+  fi
+  # A rollout can retire or restart the workload between listing and proxying.
+  # Its successor can also be Running before its startup probe opens the ops port.
+  current="$(ns --request-timeout=10s get pod "$name" --ignore-not-found -o json)"
+  uid="$(jq -er '.uid' <<<"$pod")"
+  restarts="$(jq -er '.restarts' <<<"$pod")"
+  area="$(jq -er '.area' <<<"$pod")"
+  if [[ -n "$current" ]] && jq -e --arg uid "$uid" --arg area "$area" \
+      --argjson restarts "$restarts" --arg rollout "${rollout_scrape:-}" '
+    .metadata.uid == $uid and .metadata.deletionTimestamp == null and
+    any(.status.containerStatuses[]; .name == $area and .state.running != null and .restartCount == $restarts
+      and ($rollout != "1" or .started == true))
+  ' <<<"$current" >/dev/null; then
+    fail "metrics scrape failed for running pod $name"
+  fi
+  printf '%s\n' "$name" >"$dir/$name.skip"
+  printf 'Pod changed or was starting during scrape: %s\n' "$name" >&2
+}
+
 scrape() {
-  local dir pods pod name port current uid restarts area
+  local dir pods pod pid skipped
+  local -a scrapers=()
   dir="$(mktemp -d "$batch_root/batch.XXXXXX")"
   ns --request-timeout=10s get pods -l "devicechain.io/instance=$instance" -o json |
     jq --argjson areas "$area_json" '
@@ -393,26 +449,22 @@ scrape() {
   pods="$(pod_list "$dir/pods.json")"
   while IFS= read -r pod; do
     [[ -n "$pod" ]] || continue
-    name="$(jq -er '.pod' <<<"$pod")"
-    port="$(jq -er '.port' <<<"$pod")"
-    if ! k --request-timeout=10s get --raw "/api/v1/namespaces/$namespace/pods/$name:$port/proxy/metrics" >"$dir/$name.prom"; then
-      # A rollout can retire or restart the workload between listing and proxying.
-      # Retain every successful scrape. The judge checks for missing deltas.
-      current="$(ns --request-timeout=10s get pod "$name" --ignore-not-found -o json)"
-      uid="$(jq -er '.uid' <<<"$pod")"
-      restarts="$(jq -er '.restarts' <<<"$pod")"
-      area="$(jq -er '.area' <<<"$pod")"
-      if [[ -n "$current" ]] && jq -e --arg uid "$uid" --arg area "$area" --argjson restarts "$restarts" '
-        .metadata.uid == $uid and .metadata.deletionTimestamp == null and
-        any(.status.containerStatuses[]; .name == $area and .state.running != null and .restartCount == $restarts)
-      ' <<<"$current" >/dev/null; then
-        fail "metrics scrape failed for running pod $name"
-      fi
-      jq --arg name "$name" 'del(.items[] | select(.metadata.name == $name))' "$dir/pods.json" >"$dir/current.json"
-      mv "$dir/current.json" "$dir/pods.json"
-      printf 'Pod changed during scrape: %s\n' "$name" >&2
+    if [[ "${rollout_scrape:-}" == 1 ]]; then
+      scrape_pod "$pod" "$dir" &
+      scrapers+=("$!")
+    else
+      scrape_pod "$pod" "$dir"
     fi
   done <<<"$pods"
+  local rc=0
+  for pid in "${scrapers[@]}"; do wait "$pid" || rc=1; done
+  (( rc == 0 )) || fail 'rollout metrics scrape failed'
+  for skipped in "$dir"/*.skip; do
+    [[ -e "$skipped" ]] || continue
+    jq --arg name "$(cat "$skipped")" 'del(.items[] | select(.metadata.name == $name))' \
+      "$dir/pods.json" >"$dir/current.json"
+    mv "$dir/current.json" "$dir/pods.json"
+  done
   timestamp >"$dir/at"
   printf '%s\n' "$dir"
 }
@@ -426,9 +478,12 @@ begin_record() {
 start_sampler() {
   rm -f "$batch_root/stop"
   (
+    local next delay
     while [[ ! -e "$batch_root/stop" ]]; do
+      next=$((SECONDS + interval))
       scrape >/dev/null
-      if [[ ! -e "$batch_root/stop" ]]; then sleep "$interval"; fi
+      delay=$((next - SECONDS))
+      if [[ ! -e "$batch_root/stop" ]] && (( delay > 0 )); then sleep "$delay"; fi
     done
   ) &
   sampler_pid=$!
@@ -459,7 +514,7 @@ expect_red() {
 }
 
 mint_probe() {
-  local subject="$1" authority="$2" secret_name port
+  local subject="$1" authority="$2" evidence="${4:-}" secret_name port report
   secret_name="$(ns get deploy user-management -o json |
     jq -er '.spec.template.spec.volumes[] | select(.name == "instance-config") | .secret.secretName')"
   port="$(ns get svc user-management -o json |
@@ -505,22 +560,36 @@ spec:
               except (KeyError, OSError, TypeError, ValueError, AttributeError):
                   raise SystemExit("cannot prepare service-auth header")
           volumeMounts: [{name: header, mountPath: /probe}]
-      containers:
-        - name: probe
+        - name: request
           image: $AREA_RIG_CURL_IMAGE
           command: [sh, -ec]
           args:
             - |
-              status=\$(curl --silent --show-error --max-time 15 --output /dev/null --write-out '%{http_code}' \
+              umask 077
+              curl --silent --show-error --max-time 15 --max-filesize 65536 \
+                --output /probe/body --write-out '%{http_code}' \
                 --header @/probe/header --header 'Content-Type: application/json' \
                 --data '{"subject":"$subject","authorities":["$authority"]}' \
-                'http://user-management:$port/auth/service-token')
-              printf 'HTTP %s\n' "\$status"
-              test "\$status" = 200
+                'http://user-management:$port/auth/service-token' >/probe/status
+          volumeMounts: [{name: header, mountPath: /probe}]
+      containers:
+        - name: probe
+          image: $python_image
+          command: [python3, -I, -c]
+          args:
+            - |
+$(sed 's/^/              /' "$support/probe.py")
           volumeMounts: [{name: header, mountPath: /probe, readOnly: true}]
 EOF
-  ns wait --for=condition=complete "job/$probe_job" --timeout=130s >/dev/null
-  [[ "$(ns logs "job/$probe_job" -c probe)" == 'HTTP 200' ]] || fail 'mint probe did not measure HTTP 200'
+  wait_job "$probe_job" 130 || fail "mint probe $3 failed"
+  report="$(ns logs "job/$probe_job" -c probe)"
+  if [[ -n "$evidence" ]]; then
+    jq -e '.status | numbers' <<<"$report" >/dev/null || fail 'missing mint probe status'
+    printf '%s\n' "$report" >"$evidence"
+  else
+    jq -e '.status == 200 and .token_present == true' <<<"$report" >/dev/null ||
+      fail 'mint probe did not measure HTTP 200 with a token'
+  fi
   ns delete job "$probe_job" --wait=false >/dev/null
   probe_job=""
 }
@@ -965,8 +1034,12 @@ cmd_run() {
   return "$rc"
 }
 
+# shellcheck source=tokceil/exercise.sh
+source "$support/exercise.sh"
 case "$1" in
   up) cmd_up ;;
+  enforce) cmd_enforce ;;
+  skew) cmd_skew ;;
   down) cmd_down ;;
   controls) prepare; live_controls; printf 'TOKCEIL RIG CONTROLS PASS\nEvidence %s\n' "$out" ;;
   run) cmd_run ;;

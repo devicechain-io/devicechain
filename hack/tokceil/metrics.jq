@@ -30,14 +30,16 @@ def family($name):
       }
   ];
 
-def sample($text):
+def sample($text; $legacy_grants; $legacy_mode):
   .area as $area
   | ($text | family("devicechain_svcclient_service_token_mints_total")) as $totals
   | ($text | family("devicechain_svcclient_service_token_grant_mints_total")) as $grants
   | del(.port)
   # mcp builds no service client, so it carries the process-wide totals (all zero) and no
   # per-grant series. Any mint on such a pod still fails the scrape below.
-  | if ($grants | length) == 0 and all($totals[]; .value == 0) and
+  | if $legacy_grants and ($totals | length) > 0 and ($grants | length) == 0 then
+      . + {mint_totals: ($totals | map({key: .labels.result, value}) | from_entries)}
+    elif ($grants | length) == 0 and all($totals[]; .value == 0) and
       (["user-management", "automation", "mcp"] | index($area)) != null then .
     elif ($totals | length) == 0 or ($grants | length) == 0 then
       error("incomplete svcclient counters on " + .pod)
@@ -49,8 +51,9 @@ def sample($text):
       ($text | family("devicechain_usermanagement_service_token_checks_total")) as $checks
       | ($text | family("devicechain_usermanagement_service_token_ceiling_mode")
         | map(select(.value == 1) | .labels.mode)) as $modes
-      | if ($checks | length) == 0 or ($modes | length) != 1 then
+      | if ($checks | length) == 0 or ($modes | length) != (if $legacy_mode then 0 else 1 end) then
           error("missing checks or ambiguous mode on " + .pod)
-        else . + {mode: $modes[0], checks: ($checks | map([.labels.caller, .labels.verdict, .value]))}
+        else . + {checks: ($checks | map([.labels.caller, .labels.verdict, .value]))}
+          | if $legacy_mode then . else . + {mode: $modes[0]} end
         end
     else . end;

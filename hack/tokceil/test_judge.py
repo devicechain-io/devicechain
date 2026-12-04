@@ -12,6 +12,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 JUDGE = runpy.run_path(str(HERE / "judge.py"))["judge"]
+PROBE_EVIDENCE = runpy.run_path(str(HERE / "probe.py"))["evidence"]
 FIXTURE = json.loads((HERE / "testdata/records.json").read_text(encoding="utf-8"))
 EXEMPTIONS = json.loads((HERE / "exempt.json").read_text(encoding="utf-8"))
 
@@ -123,6 +124,168 @@ class JudgeRecords(unittest.TestCase):
         self.fresh["samples"][3]["forbidden"] = 1
         result = self.expect("FAIL", "mint error", "unknown_caller")
         self.assertNotIn("conservation", "\n".join(result["reasons"]))
+
+
+class ExerciseRecords(unittest.TestCase):
+    def setUp(self):
+        self.sites = [{"caller": "event-sources", "grant": "tenant:read", "kind": "direct"}]
+        self.leg = {
+            "name": "K1-enforce", "mode": "enforce", "start": 10,
+            "workflows": {"stored event": True},
+            "strategy": "pinned", "caller_images": {"event-sources": "caller:old"},
+            "identity_image": "identity:new",
+            "samples": [
+                {"at": 12, "started": 11, "uid": "caller", "area": "event-sources",
+                 "image": "caller:old", "restarts": 0, "mint_totals": {"ok": 1, "error": 0}},
+                {"at": 12, "started": 11, "uid": "um", "area": "user-management",
+                 "image": "identity:new", "restarts": 0, "mode": "enforce",
+                 "checks": [["event-sources", "within_ceiling", 1]]},
+            ],
+        }
+        self.record = {
+            "required_legs": ["K1-enforce"], "legs": [self.leg],
+            "skew": {"baseline": "v1.11.0", "baseline_has_grants": False,
+                     "s9": {"baseline": "v1.11.0", "verdict": "PASS"}},
+        }
+
+    def expect(self, verdict, reason=None):
+        result = JUDGE(self.record, self.sites, [])
+        self.assertEqual(result["verdict"], verdict, result)
+        if reason is not None:
+            self.assertIn(reason, json.dumps(result))
+        return result
+
+    def test_pre_counter_k1_passes_and_names_s9(self):
+        self.expect("PASS", "delegated to S9")
+
+    def test_k1_requires_s9_pass_for_same_tag(self):
+        for outcome in (None, {"baseline": "v1.10.0", "verdict": "PASS"},
+                        {"baseline": "v1.11.0", "verdict": "FAIL"}):
+            with self.subTest(outcome=outcome):
+                self.record["skew"]["s9"] = outcome
+                self.expect("GAP", "S9 PASS for v1.11.0")
+
+    def test_counter_capable_baseline_requires_pair_coverage(self):
+        self.record["skew"]["baseline_has_grants"] = True
+        self.expect("GAP", "event-sources {tenant:read}")
+
+    def test_k1_conservation_is_by_caller(self):
+        self.leg["samples"][1]["checks"][0][0] = "other"
+        self.expect("GAP", "conservation")
+
+    def test_k1_checks_all_non_within_verdicts(self):
+        for verdict in ("over_ceiling", "wildcard", "unknown_caller"):
+            with self.subTest(verdict=verdict):
+                self.leg["samples"][1]["checks"] = [["event-sources", verdict, 1]]
+                self.expect("FAIL", verdict)
+
+    def test_k1_rejects_aggregate_mint_error_and_failed_workflow(self):
+        self.leg["samples"][0]["mint_totals"]["error"] = 1
+        self.leg["workflows"]["stored event"] = False
+        self.expect("FAIL", "mint error")
+        self.expect("FAIL", "stored event")
+
+    def test_pinned_direction_requires_correct_image(self):
+        self.leg["samples"][1]["image"] = "identity:old"
+        self.expect("FAIL", "identity:new")
+
+    def test_enforce_skew_leg_requires_enforce_mode(self):
+        self.leg["mode"] = "observe"
+        self.leg["samples"][1]["mode"] = "observe"
+        self.expect("FAIL", "wrong strategy or mode")
+
+    def test_pinned_direction_requires_single_identity(self):
+        extra_identity = deepcopy(self.leg["samples"][1])
+        extra_identity.update(uid="second-identity", checks=[])
+        self.leg["samples"].append(extra_identity)
+        self.expect("GAP", "one serving user-management pod")
+
+    def test_missing_workflows_are_a_gap(self):
+        self.leg["workflows"].clear()
+        self.expect("GAP", "no workflow")
+
+    def test_enforce_probe_counts_the_refused_request(self):
+        self.record = {"required_legs": ["N1"], "legs": [{
+            "name": "N1", "strategy": "probes", "mode": "enforce", "start": 10, "workflows": {},
+            "response": {"status": 403, "code": "SERVICE_TOKEN_CEILING_VIOLATION", "token_present": False},
+            "plants": [{"start": 11, "end": 12, "caller": "event-sources", "verdict": "over_ceiling", "count": 1}],
+            "samples": [
+                {"at": at, "started": 5, "uid": "um", "area": "user-management",
+                 "image": "identity:new", "restarts": 0, "mode": "enforce",
+                 "checks": [["event-sources", "over_ceiling", count]]}
+                for at, count in ((11, 5), (12, 6))
+            ],
+        }]}
+        leg = self.record["legs"][0]
+        self.expect("PASS")
+        for field, bad in (("status", 200), ("code", "OTHER"), ("token_present", True)):
+            with self.subTest(field=field):
+                original = leg["response"][field]
+                leg["response"][field] = bad
+                self.expect("FAIL", "expected HTTP 403")
+                leg["response"][field] = original
+        leg["samples"][1]["checks"][0][-1] = 5
+        self.expect("GAP", "missing expected over_ceiling check")
+        leg["samples"][1]["checks"][0][-1] = 6
+        self.record["required_legs"] = ["N7"]
+        leg.update(name="N7", mode="observe", response={"status": 200, "code": None, "token_present": True})
+        for sample in leg["samples"]:
+            sample["mode"] = "observe"
+        self.assertEqual(self.expect("FAIL")["reasons"],
+                         ["N7: expected HTTP 403 SERVICE_TOKEN_CEILING_VIOLATION without a token"])
+
+    def test_probe_evidence_does_not_export_tokens_or_arbitrary_code(self):
+        result = PROBE_EVIDENCE(403, b'{"code":"SERVICE_TOKEN_CEILING_VIOLATION"}')
+        self.assertEqual(result, {"status": 403, "code": "SERVICE_TOKEN_CEILING_VIOLATION", "token_present": False})
+        result = PROBE_EVIDENCE(200, b'{"code":"secret-example","token":"secret-example"}')
+        self.assertEqual(result, {"status": 200, "code": None, "token_present": True})
+
+    def test_k2_requires_baseline_identity_to_load_head_config(self):
+        self.leg.update(name="K2", mode="observe")
+        self.record["skew"]["baseline_has_mode"] = False
+        self.record["required_legs"] = ["K2"]
+        del self.leg["samples"][1]["mode"]
+        self.leg["samples"][0]["mints"] = [["event-sources", "tenant:read", "ok", 1]]
+        self.expect("FAIL", "no Ready baseline identity")
+        self.leg["identity_config"] = {"head": "head-digest", "baseline": "different-digest"}
+        self.expect("FAIL", "no Ready baseline identity")
+        self.leg["identity_config"]["baseline"] = "head-digest"
+        self.expect("PASS")
+
+    def test_overlap_requires_positive_activity_and_preserves_image_attribution(self):
+        self.leg.update(name="K3", mode="observe", strategy="overlap",
+                        baseline_images={"event-sources": "caller:old", "user-management": "identity:old"},
+                        head_images={"event-sources": "caller:new", "user-management": "identity:new"})
+        self.record["required_legs"] = ["K3"]
+        self.record["skew"]["baseline_has_mode"] = False
+        self.leg["samples"][1]["mode"] = "observe"
+        result = self.expect("PASS")
+        self.assertEqual(result["attribution"]["K3"]["checks"],
+                         [["identity:new", "event-sources", "within_ceiling", 1]])
+        self.leg["samples"][0]["mint_totals"]["ok"] = 2
+        self.expect("GAP", "conservation mismatch")
+        self.leg["samples"][0]["mint_totals"]["ok"] = 1
+        self.leg["samples"][0]["image"] = "caller:new"
+        self.expect("GAP", "no mint check sampled during mixed-version rollout")
+        self.leg["samples"][0]["image"] = "caller:unexpected"
+        self.expect("FAIL", "unexpected rollout image")
+
+    def test_refresh_requires_the_same_processes(self):
+        self.record = {"required_legs": ["K4-refresh"], "legs": [self.leg]}
+        self.leg.update(name="K4-refresh", mode="observe")
+        caller, identity = self.leg["samples"]
+        caller.update(started=5, mints=[["event-sources", "tenant:read", "ok", 1]])
+        identity.update(started=5, mode="observe")
+        end_caller, end_identity = deepcopy(caller), deepcopy(identity)
+        end_caller.update(at=20, mint_totals={"ok": 2, "error": 0})
+        end_caller["mints"][0][-1] = 2
+        end_identity["at"] = 20
+        end_identity["checks"][0][-1] = 2
+        self.leg["samples"].extend([end_caller, end_identity])
+        self.expect("PASS")
+        end_caller.update(uid="replacement", started=16, mint_totals={"ok": 1, "error": 0})
+        end_caller["mints"][0][-1] = 1
+        self.expect("FAIL", "pod replaced or restarted")
 
 
 if __name__ == "__main__":

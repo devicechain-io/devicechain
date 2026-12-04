@@ -15,6 +15,10 @@ Direct mint probes are declared at leg level in plants with start, end, caller,
 verdict, and count. Take boundary scrapes so a check delta can be attributed to
 the slot. required_legs defaults to fresh and refresh. A fresh-only enforce run
 or a soak can name its own required legs.
+
+The exercise adds pinned, overlap and probe records. Image references are taken
+from the pod specs. Skew metadata states the baseline's metric capabilities and
+the S9 outcome for that same release tag.
 """
 
 import argparse
@@ -24,6 +28,16 @@ from pathlib import Path
 
 
 WITHIN = "within_ceiling"
+REFUSAL_CODE = "SERVICE_TOKEN_CEILING_VIOLATION"
+PROBES = {
+    "N1": ("event-sources", "over_ceiling"),
+    "N2": ("device-state", "wildcard"),
+    "N3": ("other", "unknown_caller"),
+}
+SKEW_MODES = {
+    "K0": "observe", "K1-observe": "observe", "K1-enforce": "enforce", "K2": "observe",
+    "K3": "observe", "K4-fresh": "observe", "K4-refresh": "observe", "K4-enforce": "enforce",
+}
 
 
 def describe(pair):
@@ -54,7 +68,7 @@ def requirements(sites, exemptions):
 
 
 def pod_deltas(leg):
-    """Yield (interval start, interval end, changed counters) per pod sample."""
+    """Yield the sample, interval start, family and counter changes per lifetime."""
     pods = {}
     for sample in sorted(leg["samples"], key=lambda item: (item["at"], item["uid"])):
         at, uid = sample["at"], sample["uid"]
@@ -68,6 +82,9 @@ def pod_deltas(leg):
             counters["mints"] = {(caller, grant, result): count
                                  for caller, grant, result, count in sample["mints"]
                                  if caller != "automation"}
+        if "mint_totals" in sample:
+            counters["totals"] = {(sample["area"], result): count
+                                  for result, count in sample["mint_totals"].items()}
         if sample["area"] == "user-management" and "checks" in sample:
             counters["checks"] = {(caller, verdict): count for caller, verdict, count in sample["checks"]}
         if "forbidden" in sample:
@@ -80,7 +97,7 @@ def pod_deltas(leg):
             changed = counters if started >= leg["start"] and restarts == 0 else {}
             pods[uid] = at, restarts, {name: (at, values) for name, values in counters.items()}
             for name, values in changed.items():
-                yield started, at, name, values
+                yield sample, started, name, values
             continue
 
         before, old_restarts, families = previous
@@ -96,24 +113,88 @@ def pod_deltas(leg):
         for name, values in counters.items():
             if name in families or reset:
                 since, baseline = families.get(name, (before, {}))
-                yield since, at, name, {key: count - baseline.get(key, 0) for key, count in values.items()}
+                yield sample, since, name, {key: count - baseline.get(key, 0) for key, count in values.items()}
             families[name] = at, values
         pods[uid] = at, restarts, families
 
 
-def judge_leg(leg, required):
+def judge_exercise(leg, required, skew):
+    """Validate leg-specific evidence and select which caller metrics to judge."""
+    name, strategy = leg["name"], leg["strategy"]
+    fails, gaps = [], []
+    legacy_callers = name in {"K0", "K1-observe", "K1-enforce"} and not skew["baseline_has_grants"]
+    legacy_identity = name in {"K0", "K2"} and not skew["baseline_has_mode"]
+    if strategy == "probes":
+        probe = "N1" if name == "N7" else name
+        if probe not in PROBES or leg["mode"] != ("observe" if name == "N7" else "enforce"):
+            raise ValueError(f"{name}: invalid enforce probe leg")
+        plants = leg["plants"]
+        if len(plants) != 1 or (plants[0]["caller"], plants[0]["verdict"]) != PROBES[probe] or plants[0]["count"] != 1:
+            raise ValueError(f"{name}: incorrect probe slot")
+        if leg.get("response") != {"status": 403, "code": REFUSAL_CODE, "token_present": False}:
+            fails.append(f"{name}: expected HTTP 403 {REFUSAL_CODE} without a token")
+        return fails, gaps, [], False
+
+    callers = {caller for caller, _ in required}
+    samples = leg["samples"]
+    if strategy == "pinned":
+        if not leg["workflows"]:
+            gaps.append(f"{name}: no workflow evidence")
+        images = leg["caller_images"] | {"user-management": leg["identity_image"]}
+        for area in callers | {"user-management"}:
+            if not any(sample["area"] == area for sample in samples):
+                gaps.append(f"{name}: no pod samples for {area}")
+        for sample in samples:
+            area = sample["area"]
+            if area in images and sample.get("image") != images[area]:
+                fails.append(f"{name}: {area} image {sample.get('image')!r}, expected {images[area]}")
+        if name == "K4-refresh":
+            restarts = {}
+            for sample in samples:
+                uid = sample["uid"]
+                if sample["area"] in images and (
+                    sample["started"] >= leg["start"] or restarts.setdefault(uid, sample["restarts"]) != sample["restarts"]
+                ):
+                    fails.append(f"{name}: pod replaced or restarted: {uid}")
+        if name == "K2":
+            config = leg.get("identity_config", {})
+            if not config.get("head") or config["head"] != config.get("baseline"):
+                fails.append(f"{name}: no Ready baseline identity on the HEAD configuration")
+        if name in {"K1-observe", "K1-enforce", "K2"} and len({
+                sample["uid"] for sample in samples if sample["area"] == "user-management"}) != 1:
+            gaps.append(f"{name}: expected one serving user-management pod")
+    elif strategy == "overlap":
+        if name != "K3" or leg["mode"] != "observe":
+            raise ValueError(f"{name}: invalid overlap leg")
+    else:
+        raise ValueError(f"{name}: unknown exercise strategy {strategy!r}")
+
+    for sample in samples:
+        if sample["area"] in callers and set(sample.get("mint_totals", {})) != {"ok", "error"}:
+            gaps.append(f"{name}: missing aggregate mint counters on {sample['uid']}")
+    return fails, gaps, [] if legacy_callers or strategy == "overlap" else required, legacy_identity
+
+
+def judge_leg(leg, required, skew, attribution):
     name, mode = leg["name"], leg["mode"]
     if mode not in {"observe", "enforce"}:
         raise ValueError(f"{name}: invalid expected mode {mode!r}")
     fails, gaps = [], []
+    strategy = leg.get("strategy")
+    pair_requirements, legacy_identity = required, False
+    if strategy:
+        fails, gaps, pair_requirements, legacy_identity = judge_exercise(leg, required, skew)
     for workflow, passed in sorted(leg["workflows"].items()):
         if passed is not True:
             fails.append(f"{name}: workflow failed: {workflow}")
     um_samples = [sample for sample in leg["samples"] if sample["area"] == "user-management"]
     for sample in um_samples:
         actual = sample.get("mode")
-        if actual != mode:
-            fails.append(f"{name}: mode on pod {sample['uid']} at {sample['at']} is {actual!r}, expected {mode!r}")
+        old_overlap = (strategy == "overlap" and sample.get("image") == leg["baseline_images"]["user-management"]
+                       and not skew["baseline_has_mode"])
+        expected_mode = None if legacy_identity or old_overlap else mode
+        if actual != expected_mode:
+            fails.append(f"{name}: mode on pod {sample['uid']} at {sample['at']} is {actual!r}, expected {expected_mode!r}")
     if not um_samples:
         gaps.append(f"{name}: no user-management samples")
 
@@ -126,11 +207,16 @@ def judge_leg(leg, required):
         end = plant["end"]
     remaining = [plant["count"] for plant in plants]
 
-    mints, checks, unexpected = Counter(), Counter(), Counter()
+    mints, totals, checks, unexpected = Counter(), Counter(), Counter(), Counter()
     forbidden = 0
-    for before, at, family, delta in pod_deltas(leg):
+    by_image = {"mints": Counter(), "checks": Counter()}
+    overlap_activity = set()
+    for sample, before, family, delta in pod_deltas(leg):
+        at = sample["at"]
         if family == "mints":
             mints.update(delta)
+        elif family == "totals":
+            totals.update(delta)
         elif family == "forbidden":
             forbidden += delta[()]
         else:
@@ -144,6 +230,33 @@ def judge_leg(leg, required):
                             count -= tagged
                             remaining[index] -= tagged
                     unexpected[caller, verdict] += count
+        if strategy and family in {"checks", "totals"}:
+            for (caller, result), count in delta.items():
+                if count:
+                    bucket = "mints" if family == "totals" else "checks"
+                    by_image[bucket][sample.get("image", ""), caller, result] += count
+                    if family == "checks":
+                        overlap_activity.add(at)
+
+    if strategy:
+        attribution[name] = {bucket: [[*key, count] for key, count in sorted(counts.items())]
+                             for bucket, counts in by_image.items()}
+    if strategy == "overlap":
+        old, new = leg["baseline_images"], leg["head_images"]
+        versions_by_time = {}
+        for sample in leg["samples"]:
+            area, image = sample["area"], sample.get("image")
+            if area not in old:
+                continue
+            if image not in {old[area], new[area]} or old[area] == new[area]:
+                fails.append(f"{name}: unexpected rollout image {image!r} for {area}")
+            else:
+                versions_by_time.setdefault(sample["at"], set()).add("old" if image == old[area] else "new")
+        if not any(versions_by_time.get(at) == {"old", "new"} for at in overlap_activity):
+            gaps.append(f"{name}: no mint check sampled during mixed-version rollout")
+
+    if strategy == "probes" and any(remaining):
+        gaps.append(f"{name}: missing expected {plants[0]['verdict']} check in probe slot")
 
     for (caller, verdict), count in sorted(unexpected.items()):
         if count > 0:
@@ -151,46 +264,71 @@ def judge_leg(leg, required):
     for (caller, grant, result), count in sorted(mints.items()):
         if result != "ok" and count > 0:
             fails.append(f"{name}: {describe((caller, grant))} mint error: {count} ({result})")
-    for caller, grant in required:
+    if strategy:
+        for (caller, result), count in sorted(totals.items()):
+            if result != "ok" and count > 0:
+                fails.append(f"{name}: {caller} aggregate mint error: {count} ({result})")
+    for caller, grant in pair_requirements:
         if mints[caller, grant, "ok"] == 0:
             gaps.append(f"{name}: {describe((caller, grant))} has no successful mint")
-    for caller in sorted({caller for caller, _ in required}):
+    caller_requirements = [] if strategy in {"probes", "overlap"} else required
+    for caller in sorted({caller for caller, _ in caller_requirements}):
         if checks[caller, WITHIN] == 0:
             gaps.append(f"{name}: {caller} has no within_ceiling check")
 
-    mint_count = sum(count for (_, _, result), count in mints.items() if result == "ok")
+    mint_count = (sum(count for (_, result), count in totals.items() if result == "ok") if strategy
+                  else sum(count for (_, _, result), count in mints.items() if result == "ok"))
     mint_count += sum(plant["count"] for plant in plants)
     if mode == "enforce":
         mint_count += forbidden
     check_count = sum(checks.values())
     if mint_count != check_count:
         gaps.append(f"{name}: conservation mismatch: mints={mint_count}, checks={check_count}")
+    if strategy and strategy != "probes":
+        for caller in sorted({caller for caller, _ in totals} | {caller for caller, _ in checks}):
+            checked = sum(count for (area, _), count in checks.items() if area == caller)
+            issued = totals[caller, "ok"]
+            if issued != checked:
+                gaps.append(f"{name}: {caller} conservation mismatch: mints={issued}, checks={checked}")
     return fails, gaps
 
 
 def judge(samples, mint_sites, exemptions):
     """Return a verdict, reasons, and the accepted exemptions without mutating inputs."""
     accepted = []
+    notes, attribution = [], {}
     try:
         required, accepted = requirements(mint_sites, exemptions)
         expected = samples.get("required_legs", ["fresh", "refresh"])
         if not expected:
             raise ValueError("required_legs is empty")
         fails, gaps = [], []
+        skew = samples.get("skew", {})
         seen = set()
         for leg in samples["legs"]:
             name = leg["name"]
             if name in seen:
                 raise ValueError(f"duplicate leg {name}")
             seen.add(name)
-            leg_fails, leg_gaps = judge_leg(leg, required)
+            if name in SKEW_MODES:
+                strategy = "overlap" if name == "K3" else "pinned"
+                if leg.get("strategy") != strategy or leg["mode"] != SKEW_MODES[name]:
+                    raise ValueError(f"{name}: wrong strategy or mode for skew leg")
+            if name in {"K1-observe", "K1-enforce"}:
+                baseline = skew["baseline"]
+                if skew.get("s9") != {"baseline": baseline, "verdict": "PASS"}:
+                    gaps.append(f"{name}: requires S9 PASS for {baseline}")
+                if not skew["baseline_has_grants"] and not notes:
+                    notes.append(f"K1 per-grant coverage for {baseline} callers is delegated to S9. "
+                                 "Live checks use caller totals and user-management verdicts.")
+            leg_fails, leg_gaps = judge_leg(leg, required, skew, attribution)
             fails.extend(leg_fails)
             gaps.extend(leg_gaps)
         gaps.extend(f"missing required leg {name}" for name in sorted(set(expected) - seen))
     except (KeyError, TypeError, ValueError) as exc:
         return {"verdict": "FAIL", "reasons": [f"invalid record: {exc}"], "exemptions": accepted}
     return {"verdict": "FAIL" if fails else "GAP" if gaps else "PASS",
-            "reasons": fails + gaps, "exemptions": accepted}
+            "reasons": fails + gaps, "exemptions": accepted, "notes": notes, "attribution": attribution}
 
 
 def main():

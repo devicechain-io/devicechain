@@ -6,6 +6,9 @@
 set -euo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 rig="$here/../tokceil-rig.sh"
+# shellcheck source=exercise.sh
+source "$here/exercise.sh"
+case "$(uname -s)" in MINGW*|MSYS*|CYGWIN*) jq() { command jq -b "$@"; } ;; esac
 tmp="$(mktemp -d)"
 cleanup() {
   rm -f -- "$tmp/before/"* "$tmp/after/"* "$tmp/mcp/"* "$tmp/"*.json "$tmp/"*.samples "$tmp/pass" "$tmp/gap"
@@ -100,4 +103,40 @@ if bash "$rig" record "$tmp/mcp-minted.json" fresh 2 "$tmp/mcp" 2>/dev/null; the
   echo 'a mint with no per-grant series was accepted' >&2
   exit 1
 fi
+
+# The pre-counter allowance is explicit, retaining the release's aggregate data.
+jq -n -e -L "$here" '
+  include "metrics";
+  {area: "event-sources", pod: "es"} |
+  sample("devicechain_svcclient_service_token_mints_total{result=\"ok\"} 4"; true; false) |
+  .mint_totals.ok == 4 and (has("mints") | not)
+' >/dev/null
+jq -n -e -L "$here" '
+  include "metrics";
+  {area: "user-management", pod: "um"} |
+  sample("devicechain_usermanagement_service_token_checks_total{caller=\"event-sources\",verdict=\"within_ceiling\"} 4";
+    false; true) |
+  .checks == [["event-sources", "within_ceiling", 4]] and (has("mode") | not)
+' >/dev/null
+
+# Readiness is checked for every replica and against the pinned image, including
+# the identity deployment that serves the callers.
+printf '%s\n' '{"items":[{"metadata":{"name":"event-sources"},"spec":{"replicas":1}},
+  {"metadata":{"name":"user-management"},"spec":{"replicas":1}}]}' >"$tmp/deployments.json"
+images='{"event-sources":"caller:test","user-management":"identity:test"}'
+jq '.items |= map(.status.conditions = [{type: "Ready", status: "True"}] | .status.containerStatuses[0].ready = true)' \
+  "$tmp/before/pods.json" >"$tmp/ready.json"
+check_ready "$images" "$tmp/deployments.json" "$tmp/ready.json"
+for defect in \
+  '.items[0].status.conditions[0].status = "False"' \
+  '.items[0].status.containerStatuses[0].ready = false' \
+  '.items[1].spec.containers[0].image = "identity:wrong"' \
+  '.items[0].metadata.deletionTimestamp = "2026-12-04T00:00:00Z"' \
+  'del(.items[1])'; do
+  jq "$defect" "$tmp/ready.json" >"$tmp/planted.json"
+  if check_ready "$images" "$tmp/deployments.json" "$tmp/planted.json"; then
+    echo "readiness accepted planted defect: $defect" >&2
+    exit 1
+  fi
+done
 echo 'TOKCEIL OFFLINE CONTROLS PASS'
