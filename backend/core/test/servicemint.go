@@ -19,6 +19,9 @@ import (
 
 const mintModule = "github.com/devicechain-io/dc-microservice/"
 
+// The scanner attributes the shared dead-letter constructor to each area that wires it.
+const deadletterMintKind = "area"
+
 type serviceMintSite struct {
 	File, Func, Caller string
 	Authorities        []string
@@ -79,7 +82,7 @@ func serviceMintSitesUnder(root string, forwarders map[string]mintForwarder) ([]
 		return nil, err
 	}
 	var sites []serviceMintSite
-	areas := map[string]string{}
+	areas := map[string]serviceMintSite{}
 	deadletterAliases, deadletterCalls := 0, 0
 	deadletterValid := true
 	err = filepath.WalkDir(filepath.Join(root, "backend"), func(path string, d fs.DirEntry, err error) error {
@@ -279,7 +282,8 @@ func serviceMintSitesUnder(root string, forwarders map[string]mintForwarder) ([]
 					if q == "service.NatsSpec" || q == "deadletter.NewProducer" {
 						parts := strings.Split(rel, "/")
 						if len(parts) > 3 && parts[1] == "services" {
-							areas[parts[2]] = rel
+							area := parts[2]
+							areas[area] = serviceMintSite{File: rel, Func: fn, Caller: area, Authorities: []string{"tenant:read"}, Kind: deadletterMintKind}
 						}
 					}
 				}
@@ -404,7 +408,7 @@ func serviceMintSitesUnder(root string, forwarders map[string]mintForwarder) ([]
 	sort.Strings(areaNames)
 	for _, area := range areaNames {
 		if deadletterValid {
-			sites = append(sites, serviceMintSite{File: areas[area], Caller: area, Authorities: []string{"tenant:read"}, Kind: "area"})
+			sites = append(sites, areas[area])
 		}
 	}
 	dirs, err := os.ReadDir(filepath.Join(root, "backend/services"))
