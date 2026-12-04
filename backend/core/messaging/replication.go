@@ -72,6 +72,11 @@ func LeaseBucketName(instanceId string) string {
 	return sanitizeName(fmt.Sprintf("%s_%s", instanceId, leaseBucket))
 }
 
+// MqttCaptureGapBucketName names the account sampler's checkpoint bucket.
+func MqttCaptureGapBucketName(instanceId string) string {
+	return sanitizeName(fmt.Sprintf("%s_%s", instanceId, kv.BucketMqttCaptureGap))
+}
+
 // LockBucketName is the concrete KV bucket holding an instance's distributed
 // locks (ADR-007).
 func LockBucketName(instanceId string) string {

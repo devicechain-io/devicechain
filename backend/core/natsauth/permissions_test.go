@@ -21,6 +21,17 @@ import (
 
 const permInstance = "inst1"
 
+func TestMqttCaptureGapSamplerGrants(t *testing.T) {
+	capture := messaging.StreamName(permInstance, streams.DeviceEventsCapture)
+	otherCapture := messaging.StreamName("inst2", streams.DeviceEventsCapture)
+	bucket := messaging.MqttCaptureGapBucketName(permInstance)
+	for area, p := range allAreaPermissions(t) {
+		require.Equal(t, area == "event-sources", p.subscribes(messaging.StreamLeaderElectedSubject(capture)), area)
+		require.Equal(t, area == "event-sources", p.publishes("$KV."+bucket+".checkpoint"), area)
+		require.False(t, p.subscribes(messaging.StreamLeaderElectedSubject(otherCapture)), area)
+	}
+}
+
 func TestInboundAdaptersHaveReadOnlyPlacementGrants(t *testing.T) {
 	for _, area := range []string{"device-state", "sparkplug-ingest", "lwm2m-ingest"} {
 		t.Run(area, func(t *testing.T) {

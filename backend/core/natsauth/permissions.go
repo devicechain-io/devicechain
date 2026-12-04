@@ -214,10 +214,12 @@ func streamGrant(g *grant, instance, area string, st streams.Stream) {
 	// configuration; the broker administrator creates and changes it.
 	g.api("STREAM.INFO." + name)
 
+	if writes || (st.Suffix == streams.DeviceEventsCapture && area == mqttGatewayArea) {
+		// Writers follow stream leaders; event-sources also samples capture elections.
+		g.subscribe(messaging.StreamLeaderElectedSubject(name))
+	}
 	if writes {
 		g.publish(messaging.StreamSubjects(instance, st.Suffix)...)
-		// A writer follows its stream's leader by listening for the election advisory.
-		g.subscribe("$JS.EVENT.ADVISORY.STREAM.LEADER_ELECTED." + name)
 		// A stream that refuses its writers when a reader falls behind is gated by that reader's
 		// backlog, which the writer reads off the reader's durable: state only, the writer cannot
 		// fetch from or change it.

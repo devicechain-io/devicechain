@@ -411,18 +411,24 @@ spec:
             runbook_url: "https://docs.devicechain.io/deployment/alert-runbook#jetstreamcaptureleaderchanged"
             summary: "The MQTT capture stream changed leader while devices were publishing"
             description: "Stream {{ "{{ $labels.stream }}" }} changed leader within the last 15 minutes while events were arriving. Check MqttCaptureGapSuspected and the Ingest dashboard for the sequence gap estimate when fail-open capture accounting has coverage. Look in the broker logs for 'Leader falling behind, stepping down'. Check broker CPU and whether the capture leader shares a node with the inbound-events leader. Planned broker restarts also move leaders, so schedule them at low traffic."
-        # Every event-sources replica samples the same account and capture stream.
-        # Take the maximum of the per-pod increases so overlaps do not multiply the estimate.
+        # Pick the latest committed incident by event time, then collapse scrape copies.
         - alert: MqttCaptureGapSuspected
           expr: |
-            max(increase(devicechain_eventsources_mqtt_capture_gap_estimated_total{namespace="{{ $ns }}"}[15m])) > 0
+            max(
+              devicechain_eventsources_mqtt_capture_gap_last_positive_lower{namespace="{{ $ns }}"}
+              and (devicechain_eventsources_mqtt_capture_gap_last_positive_timestamp_seconds{namespace="{{ $ns }}"} > time() - 900)
+              and (
+                devicechain_eventsources_mqtt_capture_gap_last_positive_timestamp_seconds{namespace="{{ $ns }}"}
+                == scalar(max(devicechain_eventsources_mqtt_capture_gap_last_positive_timestamp_seconds{namespace="{{ $ns }}"}))
+              )
+            ) > 0
           labels:
             severity: warning
             devicechain_instance: {{ $id }}
           annotations:
             runbook_url: "https://docs.devicechain.io/deployment/alert-runbook#mqttcapturegapsuspected"
             summary: "MQTT capture sequence gap suspected"
-            description: "The MQTT message store advanced more than the capture stream around a capture leader change. The figure is an estimate based on account-wide sequence counts and can vary with the traffic mix and timing. Open Ingest for the estimate and accounting coverage. Check capture leadership and quorum, then check broker logs, CPU, and storage for repeated elections or slow writes. With infrastructure.nats.mqttFailClosed enabled, QoS 1 ingest reads from the broker's message store and avoids this capture gap."
+            description: "The latest covered capture leader change with a positive lower bound showed a conservative MQTT sequence shortfall of {{ "{{ $value }}" }} within the last 15 minutes. Account-wide sequence counts can vary with the traffic mix. Open Ingest for the timing range and accounting coverage. Check capture leadership and quorum, then check broker logs, CPU, and storage for repeated elections or slow writes. With infrastructure.nats.mqttFailClosed enabled, QoS 1 ingest reads from the broker's message store and avoids this capture gap."
         # A reader the broker does not filter for (the device-events capture's: its durable is
         # unfiltered on the broker, see core/messaging NewReader) dropped messages stored under a
         # subject it does not hand out. Device publishes cannot produce one; another stream's push

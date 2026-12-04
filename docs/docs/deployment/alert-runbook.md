@@ -1217,7 +1217,7 @@ Messages that ran out of delivery attempts are waiting to be recorded
 
 MQTT capture sequence gap suspected
 
-**What it means and what to do.** The MQTT message store advanced more than the capture stream around a capture leader change. The figure is an estimate based on account-wide sequence counts and can vary with the traffic mix and timing. Open Ingest for the estimate and accounting coverage. Check capture leadership and quorum, then check broker logs, CPU, and storage for repeated elections or slow writes. With infrastructure.nats.mqttFailClosed enabled, QoS 1 ingest reads from the broker's message store and avoids this capture gap.
+**What it means and what to do.** The latest covered capture leader change with a positive lower bound showed a conservative MQTT sequence shortfall of ‹value› within the last 15 minutes. Account-wide sequence counts can vary with the traffic mix. Open Ingest for the timing range and accounting coverage. Check capture leadership and quorum, then check broker logs, CPU, and storage for repeated elections or slow writes. With infrastructure.nats.mqttFailClosed enabled, QoS 1 ingest reads from the broker's message store and avoids this capture gap.
 
 ### ReaderHeldMessagePastAckWait {#readerheldmessagepastackwait}
 
