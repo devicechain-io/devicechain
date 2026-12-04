@@ -408,13 +408,13 @@ namespace DeviceChain.Harborpulse.Tests
             var types = new Dictionary<string, Dictionary<string, string>>();
             while (schema.Peek != "") {
                 var token = schema.Take(); if (token != "type" && token != "interface") continue;
-                var name = schema.Take(); while (schema.Peek != "{") schema.Take(); schema.Take(); var fields = new Dictionary<string, string>();
+                var name = schema.Take(); while (schema.Peek != "{") schema.Take(); schema.Take(); if (!types.TryGetValue(name, out var fields)) types[name] = fields = new Dictionary<string, string>();
                 while (schema.Peek != "}") {
                     var field = schema.Take(); if (schema.Peek == "(") schema.Skip("(", ")"); Assert.That(schema.Take(), Is.EqualTo(":"), name + "." + field);
                     if (schema.Peek == "[") schema.Take(); var type = schema.Take(); while (schema.Peek == "!" || schema.Peek == "]") schema.Take(); fields[field] = type;
                     while (schema.Peek == "@") { schema.Take(); schema.Take(); if (schema.Peek == "(") schema.Skip("(", ")"); }
                 }
-                schema.Take(); types[name] = fields;
+                schema.Take();
             }
             var query = new Tokens(document); var rootType = query.Take() == "subscription" ? "Subscription" : "Query";
             while (query.Peek != "{") { if (query.Peek == "(") query.Skip("(", ")"); else query.Take(); }

@@ -5,6 +5,7 @@ package bootstrap
 
 import (
 	"context"
+	"crypto/hmac"
 	"crypto/sha256"
 	"fmt"
 	"sort"
@@ -109,8 +110,12 @@ func natsLoginSecrets(st *State) []ownedSecret {
 			natsLoginPasswordKey: pw,
 		}
 		if p == config.NatsReplayRequester {
-			digest := sha256.Sum256([]byte("devicechain replay capability v1\x00" + pw))
-			data["capability-key"] = fmt.Sprintf("%x", digest)
+			// The login password is a random high-entropy secret, so the capability key is a keyed
+			// PRF of a purpose label under it (HMAC-SHA256), not a password hash. It is never equal
+			// to the login, and the login cannot be recovered from it.
+			prf := hmac.New(sha256.New, []byte(pw))
+			prf.Write([]byte("devicechain replay capability v1"))
+			data["capability-key"] = fmt.Sprintf("%x", prf.Sum(nil))
 		}
 		out = append(out, ownedSecret{
 			Name:      natsLoginSecretName(st.Instance, p),
