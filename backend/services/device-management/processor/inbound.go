@@ -418,8 +418,14 @@ func WithGatewayNotices(n GatewayNoticer) InboundOption {
 	return func(iproc *InboundEventsProcessor) { iproc.gatewayNoticer = n }
 }
 
-func WithDeviceGenerationCheck(check func(context.Context, *dmodel.Device, time.Time) (bool, error)) InboundOption {
-	return func(iproc *InboundEventsProcessor) { iproc.deviceGeneration = check }
+// WithDeviceGenerationCheck refuses an event admitted before its device's incarnation opened.
+// The read is memoized per (tenant, token, device ID) for its settled answers, bounded by
+// entries and kept for ttl, the bounds of the device lookup it stands behind (see
+// deviceGenerationMemo). The memo is shared by the whole resolver pool.
+func WithDeviceGenerationCheck(read func(context.Context, *dmodel.Device) (dmodel.DeviceGeneration, error), entries int, ttl time.Duration) InboundOption {
+	return func(iproc *InboundEventsProcessor) {
+		iproc.deviceGeneration = newDeviceGenerationMemo(read, entries, ttl).check
+	}
 }
 
 // WithSplitWriter hands the processor the writer it republishes an event-envelope member on
