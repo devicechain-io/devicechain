@@ -20,6 +20,8 @@ import (
 // else that dcctl grants. What it may do inside the database is granted by the area's
 // migration Job, which signs in as the instance's login (the schema's owner) and runs before
 // the area's pods; dcctl has no session in the instance's database and grants nothing there.
+// With device-state affinity enabled, the bootstrap Job uses a separate schema owner,
+// provisioned with CONNECT and CREATE on the instance's database.
 //
 // 🔑 THE NAME CANNOT BE ANOTHER INSTANCE'S. Instance names are [a-z0-9-] (ValidateInstanceName),
 // so a name with an underscore in it is never an instance's login, and "a-b_x" is never an area
@@ -43,11 +45,12 @@ const maxRoleNameLen = 63
 // areaRoleName is the login an area-bound area's pods sign in as.
 func areaRoleName(instance, area string) string { return instance + "_" + area }
 
-// areaLoginAreas is every area that can have a database login: every relational area, whether
-// or not it is area-bound in this release, so a login made while it was is still found. A
-// variable only so a test can stand areas the catalog does not have.
+// areaLoginAreas lists every relational area and the separate affinity bootstrap owner.
+// Admission and destroy use this list even when an area is disabled. A variable so tests
+// can stand in areas the catalog does not have.
 var areaLoginAreas = func() []string {
-	out := make([]string, 0, len(relationalAreas))
+	out := make([]string, 0, len(relationalAreas)+1)
+	out = append(out, deviceStateOwnerArea)
 	for a := range relationalAreas {
 		out = append(out, string(a))
 	}
@@ -181,9 +184,9 @@ func peakAreaLimits(have []areaLoginHave, want []areaLimit) []areaLimit {
 }
 
 // ensureAreaLogin makes the area's login exist with exactly the attributes above, the
-// password's verifier and limit, and CONNECT on the instance's database, then reads every one
-// of those back. The instance's database must exist. Safe to run again: a re-run changes only
-// the verifier and the limit, and restores LOGIN if something outside dcctl removed it.
+// password's verifier and limit, and CONNECT on the instance's database. The affinity schema
+// owner also gets CREATE, which it needs to create the schema. The instance's database must
+// exist. A re-run restores the requested privileges, verifier, limit and LOGIN.
 //
 // 🔴 IT ALSO TAKES BACK WHAT A KILLED disable-area LEFT. That run switches the login to NOLOGIN
 // and gives dcctl's provisioner CONNECT on the instance's database for the length of the drop
@@ -201,6 +204,7 @@ func ensureAreaLogin(ctx context.Context, q instanceDBQuerier, instance string, 
 			"%q; an unlimited login could starve every other instance on the store", l.Area, instance)
 	}
 	role := areaRoleName(instance, l.Area)
+	allowCreate := l.Area == deviceStateOwnerArea
 	ident := pgx.Identifier{role}.Sanitize()
 	db := pgx.Identifier{instance}.Sanitize()
 	verifier, err := scramSHA256Verifier(l.Password)
@@ -227,7 +231,7 @@ func ensureAreaLogin(ctx context.Context, q instanceDBQuerier, instance string, 
 		// Secret's password, so a refusal that came after it would leave a role it refused
 		// usable — one that, through a membership, could act as the schema's owner. What an
 		// existing login holds is read, and refused, first.
-		if err := refuseAreaLoginGrants(ctx, q, role, instance); err != nil {
+		if err := refuseAreaLoginGrants(ctx, q, role, instance, allowCreate); err != nil {
 			return err
 		}
 		// Before the login is enabled: nothing inherits a login that is about to be handed out.
@@ -253,7 +257,11 @@ func ensureAreaLogin(ctx context.Context, q instanceDBQuerier, instance string, 
 	if _, err := q.Exec(ctx, "SET ROLE "+db); err != nil {
 		return fmt.Errorf("acting as the login for instance %q: %w", instance, err)
 	}
-	_, grantErr := q.Exec(ctx, fmt.Sprintf("GRANT CONNECT ON DATABASE %s TO %s", db, ident))
+	grants := "CONNECT"
+	if allowCreate {
+		grants += ", CREATE"
+	}
+	_, grantErr := q.Exec(ctx, fmt.Sprintf("GRANT %s ON DATABASE %s TO %s", grants, db, ident))
 	_, revokeErr := q.Exec(ctx, fmt.Sprintf("REVOKE CONNECT ON DATABASE %s FROM %s", db,
 		pgx.Identifier{rdbProvisionerUsername}.Sanitize()))
 	if _, err := q.Exec(ctx, "RESET ROLE"); err != nil {
@@ -267,7 +275,8 @@ func ensureAreaLogin(ctx context.Context, q instanceDBQuerier, instance string, 
 			l.Area, instance, grantErr)
 	}
 
-	// 🔴 READ BACK, NOT ASSUMED: CONNECT, and (refuseAreaLoginGrants) nothing else.
+	// Read back the required privileges because PostgreSQL may warn instead of
+	// failing a GRANT. Also check that the login holds no unexpected privileges.
 	var canConnect bool
 	if err := q.QueryRow(ctx, `select has_database_privilege($1, $2, 'CONNECT')`, role, instance).Scan(&canConnect); err != nil {
 		return fmt.Errorf("checking whether the database login %q can connect to database %q: %w", role, instance, err)
@@ -276,12 +285,21 @@ func ensureAreaLogin(ctx context.Context, q instanceDBQuerier, instance string, 
 		return fmt.Errorf("the database login %q still cannot connect to database %q after it was granted "+
 			"CONNECT, so area %s's services could not start", role, instance, l.Area)
 	}
-	return refuseAreaLoginGrants(ctx, q, role, instance)
+	if allowCreate {
+		var canCreate bool
+		if err := q.QueryRow(ctx, `select has_database_privilege($1, $2, 'CREATE')`, role, instance).Scan(&canCreate); err != nil {
+			return fmt.Errorf("checking whether the affinity bootstrap login %q can create a schema in database %q: %w", role, instance, err)
+		}
+		if !canCreate {
+			return fmt.Errorf("the affinity bootstrap login %q still lacks CREATE on database %q", role, instance)
+		}
+	}
+	return refuseAreaLoginGrants(ctx, q, role, instance, allowCreate)
 }
 
-// refuseAreaLoginGrants refuses an area login that holds what dcctl never grants one: a
-// membership, or TEMPORARY or CREATE on the instance's database.
-func refuseAreaLoginGrants(ctx context.Context, q instanceDBQuerier, role, instance string) error {
+// refuseAreaLoginGrants refuses memberships and TEMPORARY for all area logins.
+// Only the affinity schema owner may hold CREATE on the instance's database.
+func refuseAreaLoginGrants(ctx context.Context, q instanceDBQuerier, role, instance string, allowCreate bool) error {
 	// 🔴 A MEMBER OF NOTHING. A membership is a privilege the GRANT in ensureAreaLogin cannot
 	// see: a login that is a member of the instance's login would act as the schema's owner.
 	// dcctl grants it none, so any membership is somebody else's, and refused.
@@ -303,9 +321,9 @@ func refuseAreaLoginGrants(ctx context.Context, q instanceDBQuerier, role, insta
 		role, instance).Scan(&canTemp, &canCreate); err != nil {
 		return fmt.Errorf("checking what the database login %q holds on database %q: %w", role, instance, err)
 	}
-	if canTemp || canCreate {
-		return fmt.Errorf("%w: the database login %q holds TEMPORARY=%t CREATE=%t on database %q, and an "+
-			"area's login holds neither. Refusing to hand it to services",
+	if canTemp || (canCreate && !allowCreate) {
+		return fmt.Errorf("%w: the database login %q holds TEMPORARY=%t CREATE=%t on database %q, which "+
+			"exceeds the privileges dcctl grants this login. Refusing to hand it to services",
 			errInstanceDatabaseNotOurs, role, canTemp, canCreate, instance)
 	}
 	return nil

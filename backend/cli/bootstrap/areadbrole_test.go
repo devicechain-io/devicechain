@@ -34,7 +34,7 @@ func standInAreaBound(t *testing.T, area string) {
 	prev, prevLogin := isAreaBound, hasAreaLogin
 	t.Cleanup(func() { isAreaBound, hasAreaLogin = prev, prevLogin })
 	isAreaBound = func(a string) bool { return a == area }
-	hasAreaLogin = func(a string) bool { return a == area }
+	hasAreaLogin = func(_ *State, a string) bool { return a == area }
 }
 
 var everyProfile = []functionalarea.Profile{
@@ -73,7 +73,7 @@ func TestAnInstanceWithNoAreaBoundRelationalAreaKeepsItsNumbers(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if slices.ContainsFunc(areas, func(a functionalarea.FunctionalArea) bool { return hasAreaLogin(string(a)) }) {
+		if slices.ContainsFunc(areas, func(a functionalarea.FunctionalArea) bool { return hasAreaLogin(&State{}, string(a)) }) {
 			continue // runs an area with a login of its own: TestAutomationIsSizedOnItsOwnLogin
 		}
 		checked++
@@ -124,7 +124,7 @@ func TestAnInstanceWithNoAreaBoundRelationalAreaKeepsItsNumbers(t *testing.T) {
 // schema the Job migrates. The Job is one of the release's hook Jobs, so a failure of it is reported
 // with its log.
 func TestAutomationIsSizedOnItsOwnLogin(t *testing.T) {
-	if !isAreaBound("automation") || !hasAreaLogin("automation") {
+	if !isAreaBound("automation") || !hasAreaLogin(&State{}, "automation") {
 		t.Fatal("automation is not sized as an area login")
 	}
 	st := mintState(t)
@@ -188,7 +188,7 @@ func TestAnAreaLoginIsSizedOnlyWhenTheChartWiresIt(t *testing.T) {
 		}
 		checked++
 		wired, why := chartWiresAreaLogin(t, ch, vals, st.Instance, string(a))
-		if got := hasAreaLogin(string(a)); got != wired {
+		if got := hasAreaLogin(st, string(a)); got != wired {
 			t.Errorf("area %s is sized as an area login: %v, but the chart wires its login and migration Job: %v (%s)",
 				a, got, wired, why)
 		}
@@ -327,9 +327,9 @@ func TestAreaRoleNameIsRefusedRatherThanTruncatedAndIsNoInstanceName(t *testing.
 	if slices.Contains(areaLoginNames("a"), areaRoleName("a-b", "device-management")) {
 		t.Error("instance a's area-login names include an area login of instance a-b")
 	}
-	// Every relational area can have a login, enabled or not, and nothing else is one.
-	if got, want := len(areaLoginNames("acme")), len(relationalAreas); got != want {
-		t.Errorf("instance acme has %d area-login names, want one per relational area (%d)", got, want)
+	// Every relational area can have a login, as can the affinity bootstrap owner.
+	if got, want := len(areaLoginNames("acme")), len(relationalAreas)+1; got != want {
+		t.Errorf("instance acme has %d area-login names, want %d including the affinity bootstrap owner", got, want)
 	}
 	if slices.Contains(areaLoginNames("pg"), "pg_monitor") || slices.Contains(areaLoginNames("dc"), rdbProvisionerUsername) {
 		t.Error("a role that only shares an instance's prefix is named as one of its area logins")
