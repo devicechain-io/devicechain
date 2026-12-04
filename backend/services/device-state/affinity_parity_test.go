@@ -31,15 +31,18 @@ import (
 
 var parityClock = time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC)
 
-// The digest freezes the transcript recorded through the aeef56b36 factory (four
+// The digest freezes the legacy transcript of the aeef56b36 factory (four
 // writers, batches of 64, 10 ms linger). Comparing two live runs alone would let
-// a change shared by both paths silently rewrite the baseline.
+// a change shared by both paths silently rewrite the baseline. It was re-recorded
+// once, for the replay-idempotence fix, which changed only the heartbeat upsert's
+// last_activity_time and updated_at guards; bindings, acks, outcomes and rows are
+// unchanged.
 func TestDeviceAffinityOffParity(t *testing.T) {
 	var baseline []byte
 	t.Run("legacy", func(t *testing.T) {
 		baseline = replayProjection(t, `{}`, newParitySQLite, legacyProjectionComponents)
 	})
-	const legacyDigest = "d27c7d58bfd98115a92c772502728490d3a5c2e524baaf3c8b63a7bd79646699"
+	const legacyDigest = "68b17b1a310de65f29b62f75e3e5d4a65b4d7f50e590e520c8466a4291808100"
 	require.Equal(t, legacyDigest, fmt.Sprintf("%x", sha256.Sum256(baseline)), "legacy transcript changed")
 	assertProjectionOffParity(t, baseline, newParitySQLite)
 }
