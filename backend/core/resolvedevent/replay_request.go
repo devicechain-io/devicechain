@@ -3,7 +3,7 @@
 
 package resolvedevent
 
-import "github.com/devicechain-io/dc-microservice/messaging"
+import "github.com/devicechain-io/dc-microservice/streams"
 
 // ReplayResolveRequest describes a verified record inside the resolver. Only the
 // archive reference is passed to the broker client.
@@ -13,7 +13,7 @@ type ReplayResolveRequest struct {
 	Source       string
 	Payload      []byte `json:"-"`
 	ValidateOnly bool
-	Archive      messaging.ReplayArchiveRef
+	Archive      streams.ReplayArchiveRef
 }
 
 type ReplayResolveResponse struct {

@@ -28,7 +28,7 @@ const (
 	// streamMaxAge bounds how long undelivered/retained messages live in a
 	// JetStream stream. Mirrors a Kafka retention window; durable consumers
 	// track their own position independently.
-	streamMaxAge = 7 * 24 * time.Hour
+	streamMaxAge = streams.StreamMaxAge
 
 	// fetchTimeout bounds a single pull-consumer Fetch so an idle reader can
 	// periodically check for shutdown instead of blocking forever.

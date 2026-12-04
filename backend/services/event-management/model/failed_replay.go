@@ -11,8 +11,8 @@ import (
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/core"
-	"github.com/devicechain-io/dc-microservice/messaging"
 	"github.com/devicechain-io/dc-microservice/rdb"
+	"github.com/devicechain-io/dc-microservice/streams"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
@@ -116,7 +116,7 @@ func ClaimReplayReceipt(ctx context.Context, tx *gorm.DB, incarnation uint64, so
 
 // ReplayReceiptRetention keeps source receipts through the latest broker retry
 // plus the full archive replay window and an in-flight transaction margin.
-const ReplayReceiptRetention = messaging.ReplaySourceMaxResidence + MaxFailedEventSummarySpan + time.Hour
+const ReplayReceiptRetention = streams.ReplaySourceMaxResidence + MaxFailedEventSummarySpan + time.Hour
 
 const ReplayReceiptPruneBatch = 10_000
 

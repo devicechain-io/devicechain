@@ -23,7 +23,7 @@ import (
 
 // ReplaySourceMaxResidence covers the original delivery and every possible split
 // retry before the resolved stream and its persistence retries have drained.
-const ReplaySourceMaxResidence = (MaxDeliver + 2) * streamMaxAge
+const ReplaySourceMaxResidence = streams.ReplaySourceMaxResidence
 
 const (
 	HeaderReplaySource    = "Dc-Recovery-Source"
@@ -75,13 +75,7 @@ func ReplayReply(subject string) bool {
 		!strings.Contains(suffix, "..") && !strings.HasPrefix(suffix, ".") && !strings.HasSuffix(suffix, ".")
 }
 
-type ReplayArchiveRef struct {
-	Sequence     uint64
-	TimeNanos    int64
-	Digest       [32]byte
-	Mode         string
-	ExpiresNanos int64
-}
+type ReplayArchiveRef = streams.ReplayArchiveRef
 
 type ReplayCapability struct {
 	Ref ReplayArchiveRef

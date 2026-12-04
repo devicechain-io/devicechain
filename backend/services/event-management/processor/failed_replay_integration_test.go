@@ -73,7 +73,8 @@ func TestIntegrationReplayRacesNormalIngestAndOtherWorkers(t *testing.T) {
 			var measurements, anchors int64
 			require.NoError(t, mgr.DB(ctx).Model(&model.MeasurementEvent{}).Count(&measurements).Error)
 			require.NoError(t, mgr.DB(ctx).Model(&model.EventAnchor{}).Count(&anchors).Error)
-			require.EqualValues(t, 1, measurements)
+			// The fixture event carries three readings (temperature, humidity, pressure) once.
+			require.EqualValues(t, 3, measurements)
 			require.EqualValues(t, 1, anchors)
 		})
 	}
