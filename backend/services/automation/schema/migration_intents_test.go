@@ -95,6 +95,7 @@ func TestTheTokenIsUniquePerTenant(t *testing.T) {
 
 func TestTheChainAppendsTheIntentsSchemaOnce(t *testing.T) {
 	require.NoError(t, rdb.CheckMigrationIDs(Migrations))
+	require.GreaterOrEqual(t, len(Migrations), 3)
 	require.Equal(t, []string{BaselineID, IntentsSchemaID, IntentReconcileSchemaID}, []string{Migrations[0].ID, Migrations[1].ID, Migrations[2].ID})
 	require.Len(t, Migrations, 5)
 }
