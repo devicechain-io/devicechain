@@ -1,0 +1,284 @@
+// Copyright The DeviceChain Authors
+// SPDX-License-Identifier: Apache-2.0
+
+package backup
+
+import (
+	"archive/zip"
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/json"
+	"fmt"
+	"io"
+	"maps"
+	"strings"
+	"time"
+	"unicode"
+
+	"github.com/nats-io/nats.go"
+)
+
+const (
+	restoreResponseType = "io.nats.jetstream.api.v1.stream_restore_response"
+	restoreCompleteType = "io.nats.jetstream.api.v1.stream_create_response"
+)
+
+// streamRecoveryCut is optional checkpoint evidence supplied to this internal
+// engine. It is separate from the legacy backup envelope. The cutoff check
+// only rules out newer stream checkpoints. A live restore also needs the
+// verified database archive identities, actual recovered points and held target.
+type streamRecoveryCut struct {
+	StreamAt time.Time `json:"stream_checkpoint_at"`
+	RDBAt    time.Time `json:"rdb_recovery_at"`
+	TSDBAt   time.Time `json:"tsdb_recovery_at"`
+}
+
+// restoreStreamBundle is the native v2 transport for one stream on a held
+// broker. Its caller supplies the verified backup entry. It does not clean up
+// an ambiguous attempt: JetStream can create a partial stream before EOF.
+func restoreStreamBundle(ctx context.Context, nc *nats.Conn, name string, src io.ReaderAt, size int64, cut *streamRecoveryCut) error {
+	if cut != nil {
+		if cut.StreamAt.IsZero() || cut.RDBAt.IsZero() || cut.TSDBAt.IsZero() {
+			return fmt.Errorf("stream checkpoint and both database recovery points are required")
+		}
+		if cut.StreamAt.After(cut.RDBAt) {
+			return fmt.Errorf("stream checkpoint is newer than the relational recovery point")
+		}
+		if cut.StreamAt.After(cut.TSDBAt) {
+			return fmt.Errorf("stream checkpoint is newer than the timescale recovery point")
+		}
+	}
+	if !restoreSubjectToken(name) {
+		return fmt.Errorf("invalid restore stream name %q", name)
+	}
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Minute)
+	defer cancel()
+
+	bundle, err := zip.NewReader(src, size)
+	if err != nil {
+		return err
+	}
+	if len(bundle.File) != 2 {
+		return fmt.Errorf("stream bundle must contain metadata and one native archive")
+	}
+	metadata, err := bundle.Open("metadata.json")
+	if err != nil {
+		return err
+	}
+	request, err := readRestoreMetadata(metadata, name)
+	metadata.Close()
+	if err != nil {
+		return err
+	}
+
+	native, err := bundle.Open("snapshot.s2")
+	if err != nil {
+		return err
+	}
+	digest := sha256.New()
+	want, err := readStreamArchive(ctx, io.TeeReader(native, digest), request.MaxAge)
+	native.Close()
+	if err != nil {
+		return fmt.Errorf("stream %q archive: %w", name, err)
+	}
+	if want.bounds != request.bounds {
+		return fmt.Errorf("stream %q archive and metadata disagree on sequence bounds or message count", name)
+	}
+	if want.expired != 0 {
+		return fmt.Errorf("stream %q: %d archived message(s) expired under its retention settings", name, want.expired)
+	}
+
+	native, err = bundle.Open("snapshot.s2")
+	if err != nil {
+		return err
+	}
+	defer native.Close()
+	if err := uploadStreamArchive(ctx, nc, name, request, native, digest.Sum(nil)); err != nil {
+		return fmt.Errorf("restore stream %q: %w", name, err)
+	}
+	return verifyRestoredStream(ctx, nc, name, request, want)
+}
+
+type streamRestoreRequest struct {
+	Config json.RawMessage `json:"config"`
+	State  json.RawMessage `json:"state"`
+	MaxAge time.Duration   `json:"-"`
+	bounds streamBounds
+}
+
+func readRestoreMetadata(r io.Reader, name string) (streamRestoreRequest, error) {
+	var request streamRestoreRequest
+	var metadata struct {
+		streamRestoreRequest
+		Error *nats.APIError `json:"error"`
+	}
+	if err := decodeRestoreJSON(r, &metadata); err != nil {
+		return request, fmt.Errorf("stream %q metadata: %w", name, err)
+	}
+	if metadata.Error != nil {
+		return request, metadata.Error
+	}
+	request = metadata.streamRestoreRequest
+	var config nats.StreamConfig
+	var state *nats.StreamState
+	if err := json.Unmarshal(request.Config, &config); err != nil {
+		return request, err
+	}
+	if err := json.Unmarshal(request.State, &state); err != nil {
+		return request, err
+	}
+	if config.Name != name || state == nil {
+		return request, fmt.Errorf("invalid stream metadata for %q", name)
+	}
+	var configFields any
+	decoder := json.NewDecoder(bytes.NewReader(request.Config))
+	decoder.UseNumber()
+	if err := decoder.Decode(&configFields); err != nil {
+		return request, err
+	}
+	configJSON, err := json.Marshal(configFields)
+	if err != nil {
+		return request, err
+	}
+	request.Config = configJSON
+	request.MaxAge = config.MaxAge
+	request.bounds = streamBounds{state.FirstSeq, state.LastSeq, state.Msgs}
+	return request, nil
+}
+
+func uploadStreamArchive(ctx context.Context, nc *nats.Conn, name string, request streamRestoreRequest, src io.Reader, wantDigest []byte) error {
+	body, err := json.Marshal(request)
+	if err != nil {
+		return err
+	}
+	reply, err := requestRestore(ctx, nc, "$JS.API.STREAM.RESTORE."+name, body)
+	if err != nil {
+		return err
+	}
+	var start struct {
+		Type    string         `json:"type"`
+		Deliver string         `json:"deliver_subject"`
+		Error   *nats.APIError `json:"error"`
+	}
+	if err := json.Unmarshal(reply.Data, &start); err != nil {
+		return err
+	}
+	if start.Error != nil {
+		return start.Error
+	}
+	suffix, ok := strings.CutPrefix(start.Deliver, "$JS.SNAPSHOT.RESTORE."+name+".")
+	if start.Type != restoreResponseType || !ok || !restoreSubjectToken(suffix) {
+		return fmt.Errorf("invalid restore delivery subject %q", start.Deliver)
+	}
+
+	digest := sha256.New()
+	src = io.TeeReader(src, digest)
+	chunkSize := min(nc.MaxPayload(), 128<<10)
+	if chunkSize <= 0 {
+		return fmt.Errorf("broker has no usable payload limit")
+	}
+	buf := make([]byte, int(chunkSize))
+	for {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		n, err := io.ReadFull(src, buf)
+		if err != nil && err != io.EOF && err != io.ErrUnexpectedEOF {
+			return fmt.Errorf("read restore chunk: %w", err)
+		}
+		if n != 0 {
+			ack, err := requestRestore(ctx, nc, start.Deliver, buf[:n])
+			if err != nil {
+				return fmt.Errorf("restore chunk: %w", err)
+			}
+			if len(ack.Data) != 0 {
+				var failure struct {
+					Error *nats.APIError `json:"error"`
+				}
+				if json.Unmarshal(ack.Data, &failure) == nil && failure.Error != nil {
+					return failure.Error
+				}
+				return fmt.Errorf("invalid restore chunk acknowledgement")
+			}
+		}
+		if err != nil {
+			break
+		}
+	}
+	if !bytes.Equal(digest.Sum(nil), wantDigest) {
+		return fmt.Errorf("stream archive changed during restore")
+	}
+	// Only a verified input EOF may send the zero-byte completion request.
+	reply, err = requestRestore(ctx, nc, start.Deliver, nil)
+	if err != nil {
+		return fmt.Errorf("restore completion: %w", err)
+	}
+	var result struct {
+		Type   string             `json:"type"`
+		Error  *nats.APIError     `json:"error"`
+		Config *nats.StreamConfig `json:"config"`
+		State  *nats.StreamState  `json:"state"`
+	}
+	if err := json.Unmarshal(reply.Data, &result); err != nil {
+		return fmt.Errorf("invalid restore completion: %w", err)
+	}
+	if result.Error != nil {
+		return result.Error
+	}
+	if result.Type != restoreCompleteType || result.Config == nil || result.Config.Name != name || result.State == nil {
+		return fmt.Errorf("invalid restore completion for %q", name)
+	}
+	return nil
+}
+
+func restoreSubjectToken(value string) bool {
+	return value != "" && !strings.ContainsAny(value, ".*>/\\") &&
+		strings.IndexFunc(value, func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) }) < 0
+}
+
+func requestRestore(ctx context.Context, nc *nats.Conn, subject string, data []byte) (*nats.Msg, error) {
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	reply, err := nc.RequestWithContext(ctx, subject, data)
+	if err == nil && reply.Header.Get("Status") != "" {
+		return nil, fmt.Errorf("unexpected restore status %s", reply.Header.Get("Status"))
+	}
+	return reply, err
+}
+
+func verifyRestoredStream(ctx context.Context, nc *nats.Conn, name string, request streamRestoreRequest, want streamArchiveEvidence) error {
+	// A fresh broker snapshot verifies sequence gaps and original message
+	// bytes in one streaming read.
+	reader, writer := io.Pipe()
+	done := make(chan error, 1)
+	var metadata []byte
+	go func() {
+		err := snapshot(ctx, nc, name, writer, &metadata)
+		writer.CloseWithError(err)
+		done <- err
+	}()
+	got, err := readStreamArchive(ctx, reader, request.MaxAge)
+	reader.CloseWithError(err)
+	snapshotErr := <-done
+	if err != nil {
+		return fmt.Errorf("read back stream %q: %w", name, err)
+	}
+	if snapshotErr != nil {
+		return fmt.Errorf("read back stream %q: %w", name, snapshotErr)
+	}
+	live, err := readRestoreMetadata(bytes.NewReader(metadata), name)
+	if err != nil {
+		return fmt.Errorf("read back stream %q: %w", name, err)
+	}
+	if !bytes.Equal(request.Config, live.Config) {
+		return fmt.Errorf("read back stream %q: restored configuration differs", name)
+	}
+	if got.bounds != want.bounds || live.bounds != got.bounds || got.messageDigest != want.messageDigest || got.expired != 0 {
+		return fmt.Errorf("read back stream %q: archived messages or sequences differ (saved %d, restored %d; check retention and expiry)", name, want.bounds.messages, got.bounds.messages)
+	}
+	if !maps.Equal(got.consumers, want.consumers) {
+		return fmt.Errorf("read back stream %q: restored consumer configuration or progress differs", name)
+	}
+	return nil
+}
