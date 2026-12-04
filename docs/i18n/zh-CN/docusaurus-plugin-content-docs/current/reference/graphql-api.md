@@ -111,7 +111,9 @@ Ingress 将 `/api/<area>/graphql` 路由到各功能区服务，并移除前缀�
   .NET SDK 会让 `SubscribeAsync` 抛出包含关闭代码的异常；需要重新订阅才能继续。
 - **打开的订阅按连接和按租户设有上限。**一个连接同时最多承载 1,000 个订阅。
   一个租户同时最多打开 20,000 个订阅，统计范围包括该租户的所有连接、所有提供订阅的服务以及每个服务的所有副本。
-  运维人员通过实例配置中的 `infrastructure.graphql.maxSubscriptionsPerTenant` 为实例调整租户上限；
+  所有 pod 都升级到 v1.11 或更高版本后，仅使用 chart 的安装可以在 Helm values 中设置
+  `instance.config.infrastructure.graphql.maxSubscriptionsPerTenant`，或在其外部管理的实例配置文档中设置
+  `infrastructure.graphql.maxSubscriptionsPerTenant`。`dcctl --values` 会拒绝该键。
   缺失、为零或为负的值表示默认值，没有任何值可以关闭该上限。
   超出任一上限的 `subscribe` 会收到针对该操作的 `error` 消息，其 `extensions.code` 为 `LIMIT_EXCEEDED`，
   消息中指明是哪个上限（`subscriptions per connection` 或 `subscriptions per tenant`）。
@@ -1065,8 +1067,9 @@ dcctl bulk-change readiness --tenant acme --email ops@example.com --password <pa
 
 ## 设备群目标快照（Preview） {#fleet-target-snapshots}
 
-自 v1.11 起为 Preview。设备群目标快照是某个设备组中设备的冻结列表。此后对该列表执行操作或进行统计的
-一切功能读取的都是同一批设备，无论组在此期间如何变化。device-management 租户数据平面为它提供三个操作，
+自 v1.11 起为 Preview。设备群目标快照是某个设备组中设备的冻结列表。即使源设备组之后发生变化，快照也会保留它所捕获的设备身份。
+可读取整个租户的读取方看到的是已存储的列表；带范围的读取方只会看到该列表中仍然存在、
+且当前在其范围内可读的设备。device-management 租户数据平面为它提供三个操作，
 每个操作都需要 `device:read`：
 
 - `createFleetTargetSnapshot` 读取组，并在所有设备都已保存后返回，因此它返回的快照始终是完整的。

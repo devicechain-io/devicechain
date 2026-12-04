@@ -24,7 +24,7 @@ If the area is not deployed on your installation, the page says so and does not 
 
 Type the query or mutation in **Document**. Press **Ctrl+Space** to see what can go at the cursor: the fields of the selection you are in, the arguments of a field, the values of an enumeration, or a type name. Use the arrow keys and **Enter** or **Tab** to insert a suggestion.
 
-The suggestions and checks come from the published GraphQL schema of the area, the same one listed in the [GraphQL API reference](../reference/graphql-api.md), so they work even though introspection is turned off on your instance. The page never asks the server to describe its schema, and a document that does (`__schema` or `__type`) is not sent.
+Suggestions and checks use the area's published schema from the [GraphQL API reference](../reference/graphql-api.md). They work with server introspection disabled, the default. API Explorer uses that schema locally and refuses to send documents containing `__schema` or `__type`, even when server developer tooling is enabled.
 
 Under the editor, the page says whether the document matches the published schema, and lists each problem with its line and column. **Run** stays unavailable until the document is a single valid query or mutation. Subscriptions cannot be run here.
 

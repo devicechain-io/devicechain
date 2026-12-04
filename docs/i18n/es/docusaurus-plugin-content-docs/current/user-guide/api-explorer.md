@@ -24,7 +24,7 @@ Si el área no está desplegada en tu instalación, la página lo dice y no env�
 
 Escribe la consulta o mutación en **Documento**. Pulsa **Ctrl+Espacio** para ver lo que puede ir en el cursor: los campos de la selección en la que estás, los argumentos de un campo, los valores de una enumeración o un nombre de tipo. Usa las flechas y **Intro** o **Tab** para insertar una sugerencia.
 
-Las sugerencias y comprobaciones provienen del esquema GraphQL publicado del área, el mismo que aparece en la [referencia de la API GraphQL](../reference/graphql-api.md), así que funcionan aunque la introspección esté desactivada en tu instancia. La página nunca pide al servidor que describa su esquema, y un documento que lo pide (`__schema` o `__type`) no se envía.
+Las sugerencias y comprobaciones usan el esquema publicado del área, el de la [referencia de la API GraphQL](../reference/graphql-api.md). Funcionan con la introspección del servidor desactivada, que es el valor por defecto. El explorador de API usa ese esquema de forma local y se niega a enviar documentos que contengan `__schema` o `__type`, incluso cuando las herramientas de desarrollo del servidor están activadas.
 
 Bajo el editor, la página indica si el documento coincide con el esquema publicado y lista cada problema con su línea y columna. **Ejecutar** no está disponible hasta que el documento sea una única consulta o mutación válida. Las suscripciones no se pueden ejecutar aquí.
 

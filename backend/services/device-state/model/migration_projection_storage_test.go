@@ -4,9 +4,11 @@
 package model
 
 import (
+	"slices"
 	"strings"
 	"testing"
 
+	gormigrate "github.com/go-gormigrate/gormigrate/v2"
 	"github.com/stretchr/testify/require"
 )
 
@@ -24,16 +26,19 @@ func TestProjectionStorageCoversEveryHotTable(t *testing.T) {
 	}
 }
 
-// The migration is appended after the existing chain and never edits it: the inactivity alarm
-// time restore (20261106120000) and its final pass (20261107120000) follow it, then the
-// incarnation and text columns, then the digest, sibling and text storage tuning.
+// The migration never edits the chain before it: the inactivity alarm time restore
+// (20261106120000) and its final pass (20261107120000) follow it, then the incarnation and text
+// columns, then the digest, sibling and text storage tuning. The run is located by its first ID
+// rather than counted back from the end, so a migration registered later does not move it.
 func TestProjectionStorageMigrationOrderIsPreserved(t *testing.T) {
 	want := []string{
 		"20261104120000", "20261106120000", "20261107120000", "20261115120000",
 		"20261123120000", "20261128120000", "20261128120100", "20261128120200",
 	}
-	require.GreaterOrEqual(t, len(Migrations), len(want))
+	at := slices.IndexFunc(Migrations, func(m *gormigrate.Migration) bool { return m.ID == want[0] })
+	require.GreaterOrEqual(t, at, 0, "the projection storage migration is in the chain")
+	require.GreaterOrEqual(t, len(Migrations)-at, len(want))
 	for i, id := range want {
-		require.Equal(t, id, Migrations[len(Migrations)-len(want)+i].ID)
+		require.Equal(t, id, Migrations[at+i].ID)
 	}
 }

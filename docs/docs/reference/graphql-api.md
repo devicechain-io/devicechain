@@ -161,9 +161,10 @@ token is checked once, when the connection opens.
   again to continue.
 - **Open subscriptions are bounded per connection and per tenant.** One connection carries at most
   1,000 subscriptions at a time. A tenant may have at most 20,000 open at once, counted across all of
-  its connections, every service that offers subscriptions and every replica of each. An operator
-  changes the tenant number for the instance with `infrastructure.graphql.maxSubscriptionsPerTenant`
-  in the instance configuration; a missing, zero or negative value means the default, and no value
+  its connections, every service that offers subscriptions and every replica of each. After every pod is on v1.11 or
+  later, a chart-only installation can set `instance.config.infrastructure.graphql.maxSubscriptionsPerTenant`
+  in Helm values, or set `infrastructure.graphql.maxSubscriptionsPerTenant` in its externally managed
+  instance configuration document. `dcctl --values` rejects this key. A missing, zero or negative value means the default, and no value
   turns the bound off. A `subscribe` past either bound gets an `error` message for that operation
   with `extensions.code` `LIMIT_EXCEEDED` and a message that names the bound (`subscriptions per
   connection` or `subscriptions per tenant`). No stream starts, and the connection and its other
@@ -1301,8 +1302,9 @@ dcctl bulk-change readiness --tenant acme --email ops@example.com --password <pa
 ## Fleet target snapshots (Preview) {#fleet-target-snapshots}
 
 Preview from v1.11. A fleet target snapshot is a frozen list of the devices in one device group.
-Everything that later acts on or counts that list reads the same devices, however the group changes
-in the meantime. The device-management tenant data plane serves three operations for it, each
+The snapshot preserves the device identities it captured even if the source group later changes. A
+whole-tenant reader sees the stored list. A scoped reader sees only devices in that list that still
+exist and are currently readable within their scope. The device-management tenant data plane serves three operations for it, each
 requiring `device:read`:
 
 - `createFleetTargetSnapshot` reads the group and returns once every device has been stored, so the

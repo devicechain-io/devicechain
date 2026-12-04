@@ -232,6 +232,7 @@ backend/tools/docsgql/docsgql_test.go
 backend/tools/docsgql/sdlcompat/sdlcompat_test.go
 backend/tools/docsgql/sdldesc/fleet_operation_test.go
 backend/tools/docsgql/sdldesc/sdldesc_test.go
+backend/tools/migrationdiff/chaincheck/main.go
 backend/tools/playground/playground_test.go
 backend/tools/promqlguard/dashboard_leases_test.go
 backend/tools/rdbguard/rawsql_test.go
