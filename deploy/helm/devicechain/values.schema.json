@@ -1021,6 +1021,15 @@
       "additionalProperties": {
         "type": "object",
         "properties": {
+          "serviceTokenCeilingMode": {
+            "type": "string",
+            "enum": [
+              "observe",
+              "enforce"
+            ],
+            "default": "observe",
+            "description": "user-management only. Startup mode for shared-secret service-token mints: observe counts all verdicts and preserves issuance; enforce refuses requests outside the caller's authority ceiling before signing."
+          },
           "image": {
             "type": "string",
             "description": "Full image reference for this area, overriding <image.registry>/<area>:<image.tag>."

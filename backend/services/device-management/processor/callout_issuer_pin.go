@@ -406,6 +406,16 @@ type statszServer struct {
 // returned one server of three. Disagreeing claims mean somebody has not seen the cluster yet, so
 // the wait runs to the end of the window.
 func NewSystemGather(nc *nats.Conn, window time.Duration) IssuerPinGather {
+	return newSystemGather(nc, window, false)
+}
+
+// NewCompleteSystemGather requires every broker server to answer before a
+// session sweep can report success.
+func NewCompleteSystemGather(nc *nats.Conn, window time.Duration) IssuerPinGather {
+	return newSystemGather(nc, window, true)
+}
+
+func newSystemGather(nc *nats.Conn, window time.Duration, complete bool) IssuerPinGather {
 	if window <= 0 {
 		window = DefaultIssuerPinGatherWindow
 	}
@@ -464,6 +474,9 @@ func NewSystemGather(nc *nats.Conn, window time.Duration) IssuerPinGather {
 		}
 		if len(ids) == 0 {
 			return nil, fmt.Errorf("no server answered %s within %s", issuerPinSysPing, window)
+		}
+		if complete && (!agreed || claim < 1 || len(ids) != claim) {
+			return nil, fmt.Errorf("broker membership is incomplete: %d replies, %d expected", len(ids), claim)
 		}
 		return ids, nil
 	}

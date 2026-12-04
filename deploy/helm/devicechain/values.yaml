@@ -1486,6 +1486,9 @@ mqttExposure:
 functionalAreas:
   user-management:
     config: {}
+    # Startup-only mode for the shared-secret service-token authority ceiling.
+    # Enable enforce after validating legitimate callers' mints in observe mode.
+    serviceTokenCeilingMode: observe
     # Tenant-purge coordinator. Deleting a tenant cuts its access immediately and
     # marks its row; this loop then erases its data across every store and removes
     # the row, which is what releases its token for reuse.
