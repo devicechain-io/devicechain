@@ -108,6 +108,34 @@ go build -o dc-loadtest-mqtt ./cmd/loadtest-mqtt
     --identity full --quiesce-timeout 10m --report mqtt.json
 ```
 
+To measure device-state coalescing, run the same load once with coalescing off and once with
+it enabled. This example schedules half the devices in groups of four events, with the group
+members immediately due so they can arrive close together even under high load.
+
+```sh
+./dc-loadtest-mqtt --handshake ... --devices 4000 --rate 4000 --duration 8m \
+    --burst-size 4 --burst-interval 0s --burst-fraction 0.5 \
+    --identity count --aggregate-ledger burst-ledger.json \
+    --report burst.json --quiesce-timeout 15m \
+    --steady-marker burst-steady.json --steady-warmup 3m \
+    --projection-prometheus http://prometheus:9090 --projection-namespace dc-system
+```
+
+- `--burst-interval` places the first through last scheduled event within that duration.
+  The fraction is rounded to the nearest device and each group repeats every
+  `burst-size × devices / rate` seconds. Group starts are staggered across the bursty
+  devices. The remaining devices send steadily at `rate / devices`.
+- Bursts require QoS 1 and an identity check. With `--identity full` the command reads
+  the identities itself. With `--aggregate-ledger`, run
+  [`dc-loadtest-aggoracle verify`](#the-aggregate-identity-oracle-dc-loadtest-aggoracle) on the resulting ledger
+  before calling the run exact. Each publish has its own event-store identity, and a
+  publish without a PUBACK fails the burst run.
+- The optional `committedParentWritesPerEvent` report field divides the increase in
+  committed device-state parent writes by the increase in admitted projection events across
+  the selected namespace. It uses the publishing window after the steady warmup if set.
+  The counters include all traffic in the namespace, so isolate the measurement traffic
+  there. If Prometheus cannot provide a ratio, the report fails the projection measurement.
+
 **The verdict.** Exit `0`: every invariant held. Exit `1`: an invariant failed. Exit `2`: the run
 could not be carried out and has no verdict (bad flags, unreachable platform or broker, aborted).
 Exit `3`: **LOSS**, PUBACKed events are missing from the store; the report's `storage.lost` is the

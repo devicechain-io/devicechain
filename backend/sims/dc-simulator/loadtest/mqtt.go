@@ -35,6 +35,8 @@ const (
 	InvPubackDurability = "puback-durability"
 	InvQoS0Delivery     = "qos0-delivery"
 	InvAckLatency       = "ack-latency"
+	InvBurstConfirmed   = "burst-publishes-confirmed"
+	InvProjectionMetric = "projection-metric"
 )
 
 // Identity read-back modes.
@@ -82,6 +84,7 @@ type MQTTProfile struct {
 	// and IdentityAuto stops reading events back above DefaultIdentityMaxEvents).
 	Rate     float64
 	Duration time.Duration
+	Burst    mqttload.Burst
 	// MetricKey and PadBytes shape the payload (see mqttload.DriveSpec).
 	MetricKey string
 	PadBytes  int
@@ -123,6 +126,7 @@ type MQTTProfile struct {
 	// that instant, once the fleet is connected, so N harnesses start together.
 	AggregateLedger string
 	StartAt         time.Time
+	Projection      ProjectionMetrics
 }
 
 func (p MQTTProfile) withDefaults() MQTTProfile {
@@ -184,6 +188,16 @@ func (p MQTTProfile) Validate() error {
 	default:
 		return fmt.Errorf("identity mode %q is not one of %s, %s, %s", p.Identity, IdentityAuto, IdentityFull, IdentityCount)
 	}
+	if p.Burst != (mqttload.Burst{}) && (p.MQTT.Target || p.MQTT.QoS != 1 ||
+		(p.AggregateLedger == "" && p.Identity != IdentityFull)) {
+		return fmt.Errorf("bursty DeviceChain load requires QoS 1 and --identity full or --aggregate-ledger")
+	}
+	if p.Projection != (ProjectionMetrics{}) && p.MQTT.Target {
+		return fmt.Errorf("projection metrics require a DeviceChain handshake")
+	}
+	if err := p.Projection.validate(); err != nil {
+		return err
+	}
 	if p.MinOfferedRatio < 0 || p.MinOfferedRatio > 1 {
 		return fmt.Errorf("min offered ratio %v must be within [0, 1]", p.MinOfferedRatio)
 	}
@@ -229,9 +243,18 @@ type MQTTDrive struct {
 	DrainSeconds  float64 `json:"drainSeconds"`
 	PadBytes      int     `json:"padBytes"`
 
+	Burst *MQTTBurst `json:"burst,omitempty"`
+
 	mqttload.Snapshot
 	AckLatency mqttload.Percentiles `json:"ackLatency"`
 	Intervals  []mqttload.Interval  `json:"intervals,omitempty"`
+}
+
+// MQTTBurst describes the offered burst shape and how many devices it applied to.
+type MQTTBurst struct {
+	Size            int     `json:"size"`
+	IntervalSeconds float64 `json:"intervalSeconds"`
+	Devices         int     `json:"devices"`
 }
 
 // MQTTStorage is the persisted side of the reconciliation.
@@ -274,6 +297,9 @@ type MQTTReport struct {
 	Transport MQTTTransport `json:"transport"`
 	Drive     MQTTDrive     `json:"drive"`
 	Storage   MQTTStorage   `json:"storage"`
+	// CommittedParentWritesPerEvent is the device-state parent-write increase divided by
+	// the admitted-event increase in the same namespace and measurement window.
+	CommittedParentWritesPerEvent *float64 `json:"committedParentWritesPerEvent,omitempty"`
 
 	// Identity is the identity reconciliation's evidence (full mode only).
 	Identity *IdentityReport `json:"identity,omitempty"`
@@ -336,6 +362,12 @@ func (r *MQTTReport) Human() string {
 	fmt.Fprintf(&b, "  drive: %d devices on %d connections, target %.1f ev/s, offered %.1f, pubacked %.1f over %.0fs (+%.0fs drain) — sent %d, pubacked %d, unconfirmed %d, re-sent %d, not sent %d disconnected + %d in-flight cap, overruns %d\n",
 		d.Devices, d.Connections, d.TargetRatePS, d.OfferedRatePS, d.AckedRatePS, d.HoldSeconds, d.DrainSeconds,
 		d.Sent, d.Acked, d.Unconfirmed, d.Resent, d.NotSentDisconnected, d.SkippedInflight, d.Overruns)
+	if d.Burst != nil {
+		fmt.Fprintf(&b, "  bursts: %d devices, %d events over %.6fs each\n", d.Burst.Devices, d.Burst.Size, d.Burst.IntervalSeconds)
+	}
+	if r.CommittedParentWritesPerEvent != nil {
+		fmt.Fprintf(&b, "  committed parent writes per admitted event: %.6f\n", *r.CommittedParentWritesPerEvent)
+	}
 	fmt.Fprintf(&b, "  connections: %d connects, %d losses, %d connect failures; ack latency p50 %.1fms p99 %.1fms p99.9 %.1fms max %.1fms\n",
 		d.Connects, d.ConnectionLosses, d.ConnectFailures, d.AckLatency.P50, d.AckLatency.P99, d.AckLatency.P999, d.AckLatency.Max)
 	s := r.Storage
@@ -440,6 +472,10 @@ func mqttVerdict(m mqttMeasured) ([]Invariant, MQTTStorage, bool) {
 	add(InvLoadOffered, asked > 0 && offered >= asked*p.MinOfferedRatio && acked >= asked*p.MinOfferedRatio,
 		"offered %.0f and acknowledged %.0f of the %.0f requested (%.1f%% / %.1f%%; floor %.0f%%): a run that offered or had acknowledged less is a weaker test than asked for",
 		offered, acked, asked, pct(offered, asked), pct(acked, asked), p.MinOfferedRatio*100)
+	if p.Burst != (mqttload.Burst{}) {
+		add(InvBurstConfirmed, m.Drive.Sent == m.Drive.Acked,
+			"%d of %d burst-scenario publishes confirmed by PUBACK", m.Drive.Acked, m.Drive.Sent)
+	}
 
 	switch {
 	case qos1:
@@ -572,7 +608,7 @@ func (r mqttRun) driveAndReconcile(ctx context.Context) (*MQTTReport, error) {
 	p := r.Profile
 	started := time.Now()
 	spec := mqttload.DriveSpec{
-		Rate: p.Rate, Duration: p.Duration, MetricKey: p.MetricKey, PadBytes: p.PadBytes,
+		Rate: p.Rate, Duration: p.Duration, MetricKey: p.MetricKey, PadBytes: p.PadBytes, Burst: p.Burst,
 	}
 	if p.ReportInterval > 0 {
 		spec.ReportInterval = p.ReportInterval
@@ -657,6 +693,24 @@ func (r mqttRun) driveAndReconcile(ctx context.Context) (*MQTTReport, error) {
 	}
 	inv, st, lost := mqttVerdict(m)
 
+	var burst *MQTTBurst
+	if res.BurstDevices > 0 {
+		burst = &MQTTBurst{Size: p.Burst.Size, IntervalSeconds: p.Burst.Interval.Seconds(), Devices: res.BurstDevices}
+	}
+	var parentWritesPerEvent *float64
+	if p.Projection.Prometheus != "" {
+		since := res.Start
+		if p.Steady != nil {
+			since = since.Add(p.Steady.Warmup)
+		}
+		ratio, err := p.Projection.parentWritesPerEvent(ctx, since, res.End)
+		if err != nil {
+			inv = append(inv, Invariant{Name: InvProjectionMetric, Passed: false, Detail: err.Error()})
+		} else {
+			parentWritesPerEvent = &ratio
+		}
+	}
+
 	cfg := r.Fleet.Config()
 	return &MQTTReport{
 		Manifest: p.Manifest, Seed: r.Seed, Tenant: r.Tenant,
@@ -670,12 +724,13 @@ func (r mqttRun) driveAndReconcile(ctx context.Context) (*MQTTReport, error) {
 			Devices: len(r.Devices), Connections: r.Fleet.Devices(),
 			TargetRatePS: p.Rate, OfferedRatePS: perSec(snap.Sent, held), AckedRatePS: perSec(promised, held),
 			HoldSeconds: held.Seconds(), DrainSeconds: res.Drained.Sub(res.End).Seconds(), PadBytes: p.PadBytes,
-			Snapshot: snap, AckLatency: lat, Intervals: res.Intervals,
+			Snapshot: snap, AckLatency: lat, Intervals: res.Intervals, Burst: burst,
 		},
-		Storage:    st,
-		Identity:   m.Identity,
-		Loss:       lost,
-		Invariants: inv,
+		Storage:                       st,
+		CommittedParentWritesPerEvent: parentWritesPerEvent,
+		Identity:                      m.Identity,
+		Loss:                          lost,
+		Invariants:                    inv,
 	}, nil
 }
 
