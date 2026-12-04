@@ -73,6 +73,7 @@ judge_run() {
 usage() {
   cat <<EOF
 Usage: $0 up | run | controls [--offline] | enforce | skew | down | all
+       $0 drive   (seed, then one unjudged driver pass: for debugging a driver)
        $0 record OUT LEG START BATCH_DIR...
        $0 judge RECORD MINT_SITES [EXEMPTIONS]
        $0 judge --run FRESH_RECORD OUT MINT_SITES [EXEMPTIONS]
@@ -94,7 +95,7 @@ case "${1:-}" in
       exit
     fi ;;
   enforce|skew) printf 'TODO %s leg\nTOKCEIL RIG GAP\n' "$1"; exit 2 ;;
-  up|run|down|all) ;;
+  up|run|down|all|drive) ;;
   -h|--help) usage; exit ;;
   *) usage >&2; exit 2 ;;
 esac
@@ -216,7 +217,7 @@ EOF
 
 cmd_up() {
   local tool clusters uid commit tag ip rc=0 attempt
-  for tool in kind kubectl docker jq ko go make git; do need "$tool"; done
+  for tool in kind kubectl docker jq ko go make git openssl; do need "$tool"; done
   commit="$(head_commit)"
   [[ -z "$(git -C "$root" status --porcelain --untracked-files=all -- backend deploy go.work go.work.sum)" ]] ||
     fail 'commit the instance build inputs before bringing up this rig'
@@ -254,8 +255,13 @@ EOF
   [[ ! -e "$rec" ]] || fail "dcctl already has a record for $instance"
   make -C "$(winpath "$root/backend/cli")" build >/dev/null
   tag="tc-${commit:0:8}-$(date -u +%Y%m%dT%H%M%SZ)"
-  "$dcctl" install local --yes --cluster "$cluster" --no-monitoring --build --version "$tag" 2>&1 | scrub
+  # A bootstrap that failed after the prerequisites went in is retried without reinstalling them.
+  if [[ "$(cat "$state/installed" 2>/dev/null)" != "$(cat "$state/cluster-uid")" ]]; then
+    "$dcctl" install local --yes --cluster "$cluster" --no-monitoring --build --version "$tag" 2>&1 | scrub
+    cp "$state/cluster-uid" "$state/installed"
+  fi
   deploy_sink
+  ensure_clients
   ip="$(k -n tokceil-sink get svc echo -o jsonpath='{.spec.clusterIP}')"
   [[ "$ip" =~ ^[0-9]+(\.[0-9]+){3}$ ]] || fail 'sink Service has no IPv4 ClusterIP'
 
@@ -266,10 +272,16 @@ EOF
   "groups":["tokceil"],"deviceTypeToken":"tokceil-type","autoRegister":true,
   "commands":{"enabled":true,"hostRole":"primary","writableMetrics":["Outputs/*"]}}]
 EOF
+  # One LwM2M identity bound to the rig tenant: without one lwm2m-ingest stays inert and never
+  # opens a leadership term, so neither of its grant sets could mint.
+  [[ -s "$state/lwm2m-identities.json" ]] ||
+    jq -n --arg psk "$(openssl rand -base64 24)" '[{identity: "tokceil-lwm2m", psk: $psk, tenant: "tokceil",
+      externalId: "tokceil-lwm2m", deviceTypeToken: "tokceil-type", autoRegister: true}]' >"$state/lwm2m-identities.json"
+  # serviceTokenCeilingMode is not an overlay-tunable value; the chart default is observe and the
+  # judge checks the mode gauge on every user-management sample.
   cat >"$state/values.yaml" <<'EOF'
 functionalAreas:
   user-management:
-    serviceTokenCeilingMode: observe
     replicas: 1
   event-management:
     config:
@@ -285,7 +297,7 @@ EOF
     rc=0
     "$dcctl" bootstrap local "$instance" --yes --no-escrow --cluster "$cluster" --host "$instance.devicechain.test" \
       --build --version "$tag" --profile full --enable-area lwm2m-ingest,sparkplug-ingest,ai-inference,outbound-connectors \
-      --values "$(winpath "$state/values.yaml")" --sparkplug-source "$(winpath "$state/sparkplug.json")" \
+      --values "$(winpath "$state/values.yaml")" --sparkplug-source "$(winpath "$state/sparkplug.json")"       --lwm2m-identities "$(winpath "$state/lwm2m-identities.json")" \
       --dev-allow-egress "$ip" 2>&1 | scrub | tee "$state/bootstrap.log" || rc=$?
     (( rc != 0 )) || break
     if [[ "$attempt" == 1 ]] && grep -Fq 'changed while the values overlay was being recorded' "$state/bootstrap.log"; then
@@ -311,7 +323,7 @@ cmd_down() {
     fi
     kind delete cluster --name "$cluster" --kubeconfig "$kubeconfig"
   fi
-  rm -f "$state/cluster-uid" "$state/kubeconfig" "$state/commit" "$state/image-tag"
+  rm -f "$state/cluster-uid" "$state/kubeconfig" "$state/commit" "$state/image-tag" "$state/installed" "$state/lwm2m-identities.json"
   green 'cluster removed'
 }
 
@@ -422,7 +434,7 @@ stop_sampler() {
 }
 
 finish_record() {
-  write_record "$1" fresh "$leg_start" "$batch_root"/batch.*
+  write_record "$1" "${2:-fresh}" "$leg_start" "$batch_root"/batch.*
 }
 
 expect_red() {
@@ -630,29 +642,256 @@ live_controls() {
   green 'NEGATIVE CONTROLS N1-N6'
 }
 
-driver_s5() { echo 'TODO S5 default-profile drivers and fixtures (skipped)'; }
-driver_s6() { echo 'TODO S6 opt-in drivers and fixtures (skipped)'; }
+# ---------------------------------------------------------------- drivers (S5, S6)
+#
+# A driver is the cheapest real workflow that makes one (caller, grant set) pair query its
+# peer. The pairs and their drivers (hack/tokceil/drivers.py unless noted):
+#   ai-inference {tenant:read}                 inferRuleCandidate after a provider grant
+#   command-delivery {device:read}             createCommand (the enqueue gate)
+#   command-delivery {tenant:read}             the held-command ceiling of that accepted command
+#   command-delivery {state:read}              the presence read when it is dispatched
+#   command-delivery {device:read,tenant:read} the disabled-device sync (startup, then every 5 min)
+#   command-delivery {device:read,location:installed:read}
+#                                              a SOLAR campaign on a group of positioned devices
+#   dashboard-management {tenant:read}/{device:read}   createDashboard / shareDashboard to a customer
+#   device-management {device:read}/{tenant:read}      publishing a changed detection rule
+#   device-state {device:read,tenant:read}     the orphan sweep (startup, then every 10 min)
+#   event-management {device:read}             a deleted device repaired by the 60 s anchor sweep
+#   event-processing {command:write}/{tenant:read}     the rule's sendCommand / httpCall firing
+#   event-processing {device:read}             previewRule with a formula reading device.factor
+#   event-processing {device:read,tenant:read} the DETECT fact reconcile (term start, every 5 min)
+#   event-processing {ai:infer}                draftDetectionRuleFromText
+#   event-sources {device:read}/{tenant:read}  an HTTP /events post with a device credential
+#   event-sources {command:claim,device:read}  the HTTP command pull
+#   event-sources {state:read,tenant:read}     the broker-presence reconcile (startup, every 5 min)
+#   event-sources {command:wake}               a broker-asserted MQTT CONNECT
+#   lwm2m-ingest (both)                        the term's presence layer; a Leshan registration (rig)
+#   notification-management {tenant:read}/{alarm:read} the rule's alarm; the escalation sweep
+#   outbound-connectors {tenant:read}          the rule's httpCall dispatch
+#   outbound-connectors {device:read}/{command:claim}  a LoRaWAN downlink command
+#   sparkplug-ingest (all three)               a Tahu node birth and data (rig), on a new node per leg
+#   update-management {tenant:read}/{device:read}      createArtifact naming the rig profile
+# The asynchronous ones (escalation, anchor sweep, campaign tick) land within the settle time.
+settle="${DC_TOKCEIL_RIG_SETTLE:-180}"
+refresh_wait="${DC_TOKCEIL_RIG_REFRESH_WAIT:-900}"
+client_registry="localhost:5000"
+tahu_image="$client_registry/dc-tokceil-tahu:local"
+leshan_image="$client_registry/dc-tokceil-leshan:local"
+workflows_file=""
+
+wf() { # <name> <ok|fail> [detail]
+  printf '    WF %s %s %s\n' "$1" "$2" "${3:-}"
+  printf '%s %s\n' "$1" "$2" >>"$workflows_file"
+}
+
+# wait_job <job> <timeout-seconds>: 0 when it completed, 1 when it failed or timed out.
+wait_job() {
+  local job="$1" deadline=$((SECONDS + $2)) status
+  until (( SECONDS >= deadline )); do
+    status="$(ns get job "$job" -o json | jq -r '
+      [.status.conditions[]? | select(.status == "True") | .type] |
+      if index("Complete") then "complete" elif index("Failed") then "failed" else "" end')"
+    case "$status" in complete) return 0 ;; failed) return 1 ;; esac
+    sleep 3
+  done
+  return 1
+}
+
+driver_job() { # <name> <args...>: run drivers.py in the cluster; its WF lines are the workflows
+  local name="$1" job rc=0
+  shift
+  job="tokceil-$name-$(date -u +%H%M%S)"
+  ns create configmap tokceil-drivers --from-file=drivers.py="$(winpath "$support/drivers.py")" \
+    --dry-run=client -o yaml | ns apply -f - >/dev/null
+  ns create -f - >/dev/null <<EOF
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: $job
+spec:
+  backoffLimit: 0
+  activeDeadlineSeconds: 600
+  ttlSecondsAfterFinished: 3600
+  template:
+    spec:
+      automountServiceAccountToken: false
+      restartPolicy: Never
+      securityContext: {runAsUser: 1000, runAsGroup: 1000}
+      volumes:
+        - {name: drivers, configMap: {name: tokceil-drivers}}
+        - {name: nats-ca, secret: {secretName: dc-nats-tls, items: [{key: ca.crt, path: ca.crt}]}}
+      containers:
+        - name: drivers
+          image: $python_image
+          command: [python3, -I, -u, /drivers/drivers.py]
+          args: $(jq -cn '$ARGS.positional' --args "$@")
+          env:
+            - {name: DC_INSTANCE, value: "$instance"}
+            - {name: NATS_CA, value: /nats/ca.crt}
+            - name: SU_PASSWORD
+              valueFrom: {secretKeyRef: {name: dci-$instance-superuser, key: password}}
+          volumeMounts:
+            - {name: drivers, mountPath: /drivers, readOnly: true}
+            - {name: nats-ca, mountPath: /nats, readOnly: true}
+EOF
+  wait_job "$job" 620 || rc=1
+  ns logs "job/$job" -c drivers 2>&1 | scrub >"$out/$job.log" || true
+  grep -E '^(WF|DRIVERS) ' "$out/$job.log" | sed 's/^/    /' || true
+  while read -r _ wname wstatus _; do
+    printf '%s %s\n' "$wname" "$wstatus" >>"$workflows_file"
+  done < <(grep '^WF ' "$out/$job.log" || true)
+  grep -q '^DRIVERS .* OK$' "$out/$job.log" || rc=1
+  (( rc == 0 )) || wf "driver-job-$name" fail "see $out/$job.log"
+  return 0
+}
+
+# A Tahu node on a NEW node id per leg: the commands dispatcher drains a target only when the
+# birth names a node it has not indexed, and NDATA charges the sample limiter.
+tahu_node() {
+  local suffix="$1" job="tokceil-tahu-$1"
+  ns create -f - >/dev/null <<EOF
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: $job
+spec:
+  backoffLimit: 0
+  activeDeadlineSeconds: 300
+  ttlSecondsAfterFinished: 3600
+  template:
+    spec:
+      automountServiceAccountToken: false
+      restartPolicy: Never
+      containers:
+        - name: tahu
+          image: $tahu_image
+          args: [--scenario, sparkplug-node, --url, "tcp://mosquitto.conformance-broker.svc.cluster.local:1883",
+                 --client-id, "tc-$suffix", --group, tokceil, --node, "n-$suffix", --host-id, tokceil-host,
+                 --data-count, "3", --wait-state, "120"]
+EOF
+  if wait_job "$job" 320; then wf sp-tahu-node ok "n-$suffix"; else wf sp-tahu-node fail "see job $job"; fi
+  ns logs "job/$job" 2>&1 | scrub >"$out/$job.log" || true
+}
+
+# A Leshan client registering, updating and deregistering under the rig identity: the
+# registrar's tenant lifecycle gate. OnFailure retries until the term's server is serving.
+leshan_client() {
+  local suffix="$1" job="tokceil-leshan-$1"
+  ns create -f - >/dev/null <<EOF
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: $job
+spec:
+  backoffLimit: 6
+  activeDeadlineSeconds: 300
+  ttlSecondsAfterFinished: 3600
+  template:
+    spec:
+      automountServiceAccountToken: false
+      restartPolicy: OnFailure
+      containers:
+        - name: leshan
+          image: $leshan_image
+          env:
+            - name: PSK
+              valueFrom: {secretKeyRef: {name: tokceil-lwm2m-psk, key: psk}}
+          args: [--server, "lwm2m-ingest.$namespace.svc:5684", --identity, tokceil-lwm2m,
+                 --psk-b64, "\$(PSK)", --scenario, lifecycle]
+EOF
+  if wait_job "$job" 320 && ns logs "job/$job" | grep -q '"registered"'; then
+    wf lwm2m-register ok
+  else
+    wf lwm2m-register fail "see job $job"
+  fi
+  ns logs "job/$job" 2>&1 | scrub >"$out/$job.log" || true
+}
+
+lwm2m_psk_secret() {
+  local f="$state/lwm2m-psk"
+  jq -er '.[0].psk' "$state/lwm2m-identities.json" | tr -d '\n' >"$f"
+  ns create secret generic tokceil-lwm2m-psk --from-file=psk="$(winpath "$f")" --dry-run=client -o yaml |
+    ns apply -f - >/dev/null
+  rm -f "$f"
+}
+
+run_drivers() { # <leg>
+  local leg="$1" suffix
+  suffix="$(basename "$out" | tr '[:upper:]' '[:lower:]' | tr -cd 'a-z0-9' | tail -c 7)-$leg"
+  stage_begin "drivers for $leg"
+  driver_job "drive-$leg" drive "$suffix"
+  tahu_node "$suffix"
+  leshan_client "$suffix"
+  say "settling ${settle}s for the escalation sweep, the anchor sweep and the campaign tick"
+  sleep "$settle"
+}
+
+seed_fixtures() {
+  stage_begin 'seed the rig tenant and fixtures'
+  lwm2m_psk_secret
+  driver_job seed seed
+  if grep -q ' fail$' "$workflows_file"; then fail "seeding failed; see $out"; fi
+  : >"$workflows_file"
+}
+
+# workflows_json <file>: the last outcome of each workflow, as the judge's leg workflows map.
+workflows_json() {
+  jq -Rn '[inputs | split(" ") | {key: .[0], value: (.[1] == "ok")}] |
+    group_by(.key) | map({key: .[0].key, value: all(.[]; .value)}) | from_entries' "$1"
+}
+
+ensure_clients() {
+  local name dir
+  for name in tahu leshan; do
+    if curl -fsS "http://$client_registry/v2/dc-tokceil-$name/tags/list" 2>/dev/null | jq -e '.tags | index("local")' >/dev/null; then
+      continue
+    fi
+    case "$name" in
+      tahu) dir="$root/hack/conformance/client" ;;
+      leshan) dir="$root/backend/services/lwm2m-ingest/interop/leshan-client" ;;
+    esac
+    docker build -q -t "$client_registry/dc-tokceil-$name:local" "$(winpath "$dir")" >/dev/null
+    docker push -q "$client_registry/dc-tokceil-$name:local" >/dev/null
+  done
+}
 
 cmd_run() {
-  local rc=0
+  local rc=0 fresh_wf refresh_wf
   prepare
+  workflows_file="$out/workflows.txt"
+  : >"$workflows_file"
   live_controls
+  seed_fixtures
+
   stage_begin 'fresh observe'
   begin_record fresh
   scrape >/dev/null
   start_sampler
   restart_callers
+  run_drivers fresh
   stop_sampler
+  scrape >/dev/null
+  finish_record "$out/fresh.json" fresh
+  fresh_wf="$(workflows_json "$workflows_file")"
+  : >"$workflows_file"
+
+  stage_begin "refresh observe (same pods, ${refresh_wait}s past the fresh mints)"
+  begin_record refresh
   scrape >/dev/null
   start_sampler
-  driver_s5
-  driver_s6
+  sleep "$refresh_wait"
+  run_drivers refresh
   stop_sampler
   scrape >/dev/null
-  finish_record "$out/fresh.json"
-  echo 'TODO refresh leg waits for S5/S6 drivers (skipped)'
+  finish_record "$out/refresh.json" refresh
+  refresh_wf="$(workflows_json "$workflows_file")"
+
+  jq -s --argjson fw "$fresh_wf" --argjson rw "$refresh_wf" '
+    {required_legs: ["fresh", "refresh"],
+     legs: [(.[0].legs[0] | .workflows = $fw), (.[1].legs[0] | .workflows = $rw)]}
+  ' "$out/fresh.json" "$out/refresh.json" >"$out/record.json"
   printf 'Evidence %s\n' "$out"
-  judge_run "$out/fresh.json" "$out/record.json" "$sites" "$exempt" || rc=$?
+  show_judgement "$out/record.json" "$sites" "$exempt" || rc=$?
   judged_status="$rc"
   return "$rc"
 }
@@ -662,5 +901,14 @@ case "$1" in
   down) cmd_down ;;
   controls) prepare; live_controls; printf 'TOKCEIL RIG CONTROLS PASS\nEvidence %s\n' "$out" ;;
   run) cmd_run ;;
+  drive)
+    prepare
+    workflows_file="$out/workflows.txt"
+    : >"$workflows_file"
+    seed_fixtures
+    run_drivers "d$(date -u +%H%M%S)"
+    workflows_json "$workflows_file"
+    printf 'Evidence %s
+' "$out" ;;
   all) cmd_up; cmd_run ;;
 esac
