@@ -756,6 +756,7 @@ UPDATE "event-management".calculated_backfills
 | 设置（`device-state`） | 默认值 | 作用 |
 | --- | --- | --- |
 | `projection.writers` | `4` | 并行写入器，每个合并时一个连接，低于 `rdbConfiguration.maxOpenConnections`（默认 20）。 |
+| `projection.deviceAffinity` | `off` | 启动时读取。v1.12 尚不支持设备亲和性，因此会拒绝 `on`。从 v1.11 滚动升级期间请省略此键。 |
 | `projection.maxBatch` | `64` | 单事务最大合并事件数，范围 `1`–`64`，`1` 禁用批量。 |
 | `projection.lingerMillis` | `10` | 不满批最大等待，上限 `1000`。各写入器轮流接收一批，因此等待以副本的全部速率填满同一批；已有等待事件时不等。`0` 直接合并已有内容。 |
 

@@ -234,6 +234,41 @@ var exemptions = []Exemption{
 			"SQL/BI analytics surface. It names no tenant and holds no tenant's data.",
 	},
 
+	// ---- device-state: projection affinity control state --------------------
+	// Register these a release before their DDL so v1.12 purge workers can
+	// classify the live catalog during a v1.13 rolling upgrade. Tenant-bearing
+	// ledgers are handled by affinityTenantTables and the normal column rule.
+	{
+		Schema: "device-state", Name: "projection_affinity_bootstrap", Class: ClassExempt,
+		Reason: "Instance-wide provisioning marker for database identity, protocol, topology and initial source " +
+			"positions. Holds no tenant bindings. Preserve it during a tenant purge.",
+	},
+	{
+		Schema: "device-state", Name: "projection_affinity_worker_leases", Class: ClassExempt,
+		Reason: "Instance-wide worker identities, capacity and lease expiry. Workers serve many tenants. Preserve " +
+			"their registrations during a tenant purge.",
+	},
+	{
+		Schema: "device-state", Name: "projection_affinity_bucket_leases", Class: ClassExempt,
+		Reason: "Instance-wide bucket ownership, fencing generations and expiry. Each bucket serves many tenants. " +
+			"Preserve the leases and their generations during a tenant purge.",
+	},
+	{
+		Schema: "device-state", Name: "projection_affinity_relay_leases", Class: ClassExempt,
+		Reason: "Instance-wide relay ownership and expiry per physical source stream. Preserve the leases so " +
+			"relays can continue to serve the other tenants on each source.",
+	},
+	{
+		Schema: "device-state", Name: "projection_affinity_relay_progress", Class: ClassExempt,
+		Reason: "Instance-wide source coordinates and window bounds per physical source, with no tenant tokens, " +
+			"per-member state or payloads. Preserve the shared relay position during a tenant purge.",
+	},
+	{
+		Schema: "device-state", Name: "projection_affinity_bucket_checkpoints", Class: ClassExempt,
+		Reason: "Instance-wide committed stream position per bucket, with no tenant tokens or payloads. Preserve " +
+			"the shared position so the other tenants can resume in order.",
+	},
+
 	// ---- event-processing: the DETECT engine's own state --------------------
 	// detect_stream_topology was listed one release AHEAD of the migration that creates it,
 	// so a user-management pod from the previous release, still running beside a newer
@@ -256,6 +291,16 @@ var exemptions = []Exemption{
 			"partition to evict the tenant in-process and re-checkpoint, and the row is rewritten " +
 			"without it rather than deleted.",
 	},
+}
+
+// affinityTenantTables records the purge contract for the future per-member
+// ledgers. The catalog must still discover the tenant column. The migration and
+// activation must give the relational eraser DELETE and SELECT on these tables.
+var affinityTenantTables = map[Table]string{
+	{Schema: "device-state", Name: "projection_affinity_source_dedup"}: "Tenant-scoped source-coordinate " +
+		"deduplication records for applied members. Delete and verify by tenant_id after fencing and draining affinity work.",
+	{Schema: "device-state", Name: "projection_affinity_source_dispositions"}: "Tenant-scoped source-member " +
+		"disposition records. Delete and verify by tenant_id after fencing and draining affinity work.",
 }
 
 // DetectPartitionsQuery lists the DETECT partitions that hold a durable checkpoint.

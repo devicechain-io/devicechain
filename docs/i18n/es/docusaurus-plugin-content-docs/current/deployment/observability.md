@@ -1407,6 +1407,7 @@ confirma, incluido el tiempo, hasta `projection.lingerMillis`, que espera a que 
 | Ajuste (configuración de `device-state`) | Valor por defecto | Qué hace |
 | --- | --- | --- |
 | `projection.writers` | `4` | Escritores en paralelo, cada uno con una conexión a la base de datos mientras fusiona. Debe ser menor que `rdbConfiguration.maxOpenConnections` (20 si no se indica). |
+| `projection.deviceAffinity` | `off` | Ajuste de arranque. La versión 1.12 rechaza `on` porque aún no admite la afinidad. Omite la clave durante una actualización gradual desde la versión 1.11. |
 | `projection.maxBatch` | `64` | Máximo de eventos fusionados en una transacción, de `1` a `64`. `1` desactiva los lotes. |
 | `projection.lingerMillis` | `10` | Cuánto espera un escritor a más eventos antes de fusionar un lote incompleto, hasta `1000`. Los escritores se turnan para recibir un lote, así que la espera llena un solo lote al ritmo total de la réplica. Un escritor que encuentra eventos esperando no espera. `0` fusiona lo que ya está esperando. |
 
