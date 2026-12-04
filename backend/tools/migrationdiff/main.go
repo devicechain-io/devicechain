@@ -58,8 +58,11 @@ func main() {
 	case "coverage":
 		// coverage reads the catalog over a normal connection and never shells out to
 		// pg_dump, so it needs no container.
+	case "ids":
+		// ids prints the chains themselves (hack/check-migration-chains.py reads it): no
+		// database and no container.
 	default:
-		fatalf("-mode must be snapshot, verify, coverage or replay, got %q", *mode)
+		fatalf("-mode must be snapshot, verify, coverage, replay or ids, got %q", *mode)
 	}
 
 	selected, err := selectAreas(*only, *mode)
@@ -68,6 +71,13 @@ func main() {
 	}
 	if err := assertEveryAreaSelected(*mode, *only != "", selected); err != nil {
 		fatalf("%v", err)
+	}
+
+	if *mode == "ids" {
+		if err := writeChainIDs(os.Stdout, selected); err != nil {
+			fatalf("%v", err)
+		}
+		return
 	}
 
 	if *mode == "coverage" {

@@ -167,6 +167,8 @@ Install 是集群级请求，禁止提供 `spec.instance` 和 `spec.instanceUID`
 
 ### 实例状态 {#instance-status}
 
+下文基于 Pod 和 ReplicaSet 的滚动更新状态属于 v1.12，目前仍在开发中。在 v1.11 中，Operator 根据 Deployment 推导工作负载状态。
+
 Operator 根据实例的 Deployment、ReplicaSet 和 Pod 写入 `Instance` 的 `status`。
 它会监视这些工作负载的变化，因此状态会随滚动更新而变化。
 同一个 Operator 会在命名空间创建后发现新实例。它拥有集群范围内对 Pod 和 ReplicaSet

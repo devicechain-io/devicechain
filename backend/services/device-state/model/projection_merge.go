@@ -327,10 +327,15 @@ type BatchRefusal struct {
 func (e *BatchRefusal) Error() string { return fmt.Sprintf("tenant %s: %v", e.Tenant, e.Err) }
 func (e *BatchRefusal) Unwrap() error { return e.Err }
 
+// MergeProjectionEvent uses the batch transaction for a delivery retried on its
+// own, so the incarnation check also governs every child write.
+func (api *Api) MergeProjectionEvent(ctx context.Context, update ProjectionUpdate) error {
+	return api.MergeProjectionBatch(core.WithTenant(ctx, ""), []ProjectionUpdate{update})
+}
+
 // MergeProjectionBatch merges updates in ONE transaction, each device's in arrival order:
-// what it leaves is what merging them one at a time — MergeDeviceState, then
-// MergeLatestMeasurements or MergeLatestLocations, per update — would leave, and either all
-// of it commits or none does.
+// the same projection as running MergeProjectionEvent for each update. Either all of it
+// commits or none does.
 //
 // ctx must carry NO tenant. Each tenant's statements bind core.WithTenant(ctx, tenant), so a
 // statement that forgot to would fail closed with core.ErrNoTenant rather than write under a
@@ -451,20 +456,12 @@ func mergeTenantBatch(tdb *gorm.DB, devices map[string][]int, updates []Projecti
 func writeLatest(tdb *gorm.DB, tokens []string, devices map[string][]int, updates []ProjectionUpdate) error {
 	var measurements []LatestMeasurement
 	var locations []LatestLocation
-	var dropped []DroppedMeasurement
-	var droppedTokens []string
 	for _, tok := range tokens {
 		var readings []LatestMeasurementInput
 		var fixes []LatestLocationInput
-		var drops []DroppedMeasurementInput
 		for _, i := range devices[tok] {
 			readings = append(readings, updates[i].Measurements...)
 			fixes = append(fixes, updates[i].Locations...)
-			drops = append(drops, updates[i].Dropped...)
-		}
-		if rows := coalesceDropped(tok, drops); len(rows) > 0 {
-			dropped = append(dropped, rows...)
-			droppedTokens = append(droppedTokens, tok)
 		}
 		measurements = append(measurements, coalesceMeasurements(tok, readings)...)
 		if fix := coalesceLocations(tok, fixes); fix != nil {
@@ -478,7 +475,7 @@ func writeLatest(tdb *gorm.DB, tokens []string, devices map[string][]int, update
 		return err
 	}
 	// Last, so the table order stays (tenant, table, key): the drop record is the newest table.
-	return upsertDropped(tdb, droppedTokens, dropped)
+	return writeDroppedEvents(tdb, tokens, devices, updates)
 }
 
 // mergeWithLocks is mergeTenantBatch's locked path (steps 1-4 above), for a tenant batch that
@@ -502,18 +499,7 @@ func mergeWithLocks(tdb *gorm.DB, tokens []string, devices map[string][]int, upd
 		return fmt.Errorf("the batch's lock read found %d device rows of the %d it had just locked or created",
 			len(rows), len(tokens))
 	}
-	for i := range rows {
-		if err := foldIncarnations(tdb, &rows[i], devices, updates); err != nil {
-			return err
-		}
-	}
-	kept := rows[:0]
-	for _, row := range rows {
-		if len(devices[row.DeviceToken]) > 0 {
-			kept = append(kept, row)
-		}
-	}
-	if err := writeFoldedStates(tdb, kept); err != nil {
+	if err := writeLockedStates(tdb, rows, devices, updates); err != nil {
 		return err
 	}
 	return writeLatest(tdb, tokens, devices, updates)
@@ -560,42 +546,62 @@ func eventIncarnation(e uint64) sql.NullInt64 {
 	return sql.NullInt64{Int64: int64(e), Valid: e != 0}
 }
 
+// An unstamped event cannot identify a known incarnation. A legacy NULL row
+// remains eligible for either kind of event until the orphan sweep verifies it.
+func staleIncarnation(stored sql.NullInt64, incoming uint64) bool {
+	return stored.Valid && (incoming == 0 || incoming < uint64(stored.Int64))
+}
+
 // foldIncarnations runs only after ALL parent locks have been acquired. Filter the
 // child inputs too: a stale event must leave no reading, fix or drop record behind.
-func foldIncarnations(tdb *gorm.DB, row *DeviceState, devices map[string][]int, updates []ProjectionUpdate) error {
+// Report parent changes separately, since an event may only contribute children.
+func foldIncarnations(tdb *gorm.DB, row *DeviceState, devices map[string][]int, updates []ProjectionUpdate) (bool, error) {
+	before := *row
 	var accepted []int
 	for _, i := range devices[row.DeviceToken] {
 		u := updates[i]
-		if u.Incarnation != 0 && row.Incarnation.Valid {
-			if u.Incarnation < uint64(row.Incarnation.Int64) {
-				continue
+		if staleIncarnation(row.Incarnation, u.Incarnation) {
+			continue
+		}
+		if row.Incarnation.Valid && u.Incarnation > uint64(row.Incarnation.Int64) {
+			// A late event after deletion can create a row stamped 17. An
+			// event stamped 23 resets it even if its clock is older. IDs are
+			// not commit-ordered; the sweep repairs any mismatch, including
+			// when the live device has a smaller ID whose events are dropped.
+			if _, err := deleteProjectionChildren(tdb, row.DeviceToken, true, time.Time{}); err != nil {
+				return false, err
 			}
-			if u.Incarnation > uint64(row.Incarnation.Int64) {
-				// A late event after deletion can create a row stamped 17. An
-				// event stamped 23 resets it even if its clock is older. IDs are
-				// not commit-ordered; the sweep repairs any mismatch, including
-				// when the live device has a smaller ID whose events are dropped.
-				if _, err := deleteProjectionChildren(tdb, row.DeviceToken, true, time.Time{}); err != nil {
-					return err
-				}
-				blank := blankDeviceState(row.DeviceToken)
-				blank.Model, blank.TenantId = row.Model, row.TenantId
-				blank.Incarnation = eventIncarnation(u.Incarnation)
-				*row = *blank
-				// Conflict arms never change a stamp. This is the sole event
-				// reset path, protected by the parent's existing row lock.
-				if err := tdb.Model(&DeviceState{}).Where("device_token = ?", row.DeviceToken).
-					UpdateColumn("incarnation", row.Incarnation).Error; err != nil {
-					return err
-				}
-				accepted = nil // earlier updates in this batch belonged to the old row
+			blank := blankDeviceState(row.DeviceToken)
+			blank.Model, blank.TenantId = row.Model, row.TenantId
+			blank.Incarnation = eventIncarnation(u.Incarnation)
+			*row = *blank
+			// Conflict arms never change a stamp. This is the sole event
+			// reset path, protected by the parent's existing row lock.
+			if err := tdb.Model(&DeviceState{}).Where("device_token = ?", row.DeviceToken).
+				UpdateColumn("incarnation", row.Incarnation).Error; err != nil {
+				return false, err
 			}
+			accepted = nil // earlier updates in this batch belonged to the old row
 		}
 		applyEvent(row, storedTime(u.OccurredAt), storedTransition(u.Presence), u.Identity)
 		accepted = append(accepted, i)
 	}
 	devices[row.DeviceToken] = accepted
-	return nil
+	return !reflect.DeepEqual(before, *row), nil
+}
+
+func writeLockedStates(tdb *gorm.DB, rows []DeviceState, devices map[string][]int, updates []ProjectionUpdate) error {
+	changed := rows[:0]
+	for i := range rows {
+		dirty, err := foldIncarnations(tdb, &rows[i], devices, updates)
+		if err != nil {
+			return err
+		}
+		if dirty {
+			changed = append(changed, rows[i])
+		}
+	}
+	return writeFoldedStates(tdb, changed)
 }
 
 // foldNew is the row a device with no row ends up with: its first update creates it
@@ -667,16 +673,5 @@ func foldSkipped(tdb *gorm.DB, tokens []string, devices map[string][]int, update
 		Order("device_token").Find(&skipped).Error; err != nil {
 		return err
 	}
-	for i := range skipped {
-		if err := foldIncarnations(tdb, &skipped[i], devices, updates); err != nil {
-			return err
-		}
-	}
-	kept := skipped[:0]
-	for _, row := range skipped {
-		if len(devices[row.DeviceToken]) > 0 {
-			kept = append(kept, row)
-		}
-	}
-	return writeFoldedStates(tdb, kept)
+	return writeLockedStates(tdb, skipped, devices, updates)
 }

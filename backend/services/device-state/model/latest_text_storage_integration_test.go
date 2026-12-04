@@ -17,6 +17,7 @@ import (
 	"github.com/devicechain-io/dc-microservice/auth"
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/tenantpurge"
+	gormigrate "github.com/go-gormigrate/gormigrate/v2"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 )
@@ -26,7 +27,7 @@ func TestLatestTextSiblingOnPostgres(t *testing.T) {
 	latestTextBoundaries(t, api)
 	latestTextRewrites(t, api)
 	latestTextParentlessDeletion(t, api)
-	for _, migration := range Migrations[len(Migrations)-3:] {
+	for _, migration := range []*gormigrate.Migration{NewLatestMeasurementTextDigestSchema(), NewLatestMeasurementTextsSchema(), NewProjectionTextStorageSchema()} {
 		require.NoError(t, migration.Migrate(api.RDB.Database))
 		require.NoError(t, migration.Migrate(api.RDB.Database))
 	}

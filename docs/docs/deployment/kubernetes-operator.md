@@ -221,6 +221,8 @@ are let through with a note naming the same command rather than refused.
 
 ### Instance status {#instance-status}
 
+The Pod- and ReplicaSet-based rollout status below is part of v1.12, currently in development. In v1.11 the operator derives workload status from Deployments.
+
 The operator writes an `Instance`'s `status` from its Deployments, ReplicaSets and Pods. Watches
 on these workloads let the status follow a rollout as it happens. One operator discovers
 instances as their namespaces are created. Its Pod and ReplicaSet permissions are cluster-wide

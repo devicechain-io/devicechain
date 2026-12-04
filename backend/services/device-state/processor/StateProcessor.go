@@ -537,7 +537,6 @@ func (w *writerBuffers) clear() {
 type pendingMerge struct {
 	msg    messaging.Message
 	ctx    context.Context // the message's own tenant-scoped context, for the per-message path
-	event  *resolvedevent.ResolvedEvent
 	update model.ProjectionUpdate
 	done   func(result string)
 }
@@ -611,7 +610,7 @@ func (sp *StateProcessor) admitStarted(ctx context.Context, msg messaging.Messag
 	case eventtype.Location:
 		update.Locations = locationInputs(event)
 	}
-	return pendingMerge{msg: msg, ctx: msgctx, event: event, update: update, done: done}, true
+	return pendingMerge{msg: msg, ctx: msgctx, update: update, done: done}, true
 }
 
 // mergeBatch merges batch in one transaction and acknowledges it, or — when that transaction
@@ -628,9 +627,7 @@ func (sp *StateProcessor) admitStarted(ctx context.Context, msg messaging.Messag
 //
 // ctx is the WORKER's context and carries no tenant (see model.MergeProjectionBatch).
 func (sp *StateProcessor) mergeBatch(ctx context.Context, batch []pendingMerge) {
-	// A batch of ONE goes through the same single transaction as any other: the per-message
-	// path costs two (device state, then latest values), and under paced load a lone event is
-	// a few percent of all of them. It reaches the per-message path only by failing here.
+	// A batch of one takes the same path as a larger batch.
 	retried := false
 	for len(batch) > 0 {
 		updates := make([]model.ProjectionUpdate, len(batch))
@@ -650,7 +647,7 @@ func (sp *StateProcessor) mergeBatch(ctx context.Context, batch []pendingMerge) 
 		// A batch that lost a transaction conflict (PostgreSQL rolled it back whole) is run
 		// again ONCE, unchanged and in the same order, after a short jittered pause: the
 		// transaction it collided with has usually finished, and a second conflict is rare. It
-		// costs one transaction where the per-message path below costs two to four per event.
+		// costs one transaction for the whole batch.
 		// Only a conflict is retried: a refused statement, a fence refusal and a lost
 		// connection take the branches below exactly as before, and so does a second conflict.
 		if !retried && rdb.IsTransactionConflict(err) {
@@ -711,79 +708,17 @@ func (sp *StateProcessor) mergeOne(ctx context.Context, msg messaging.Message) {
 	}
 }
 
-// mergeAdmitted is the per-message path: stamped events use the atomic projection merge
-// so their children cannot race an incarnation reset. Older producers keep the state and
-// latest-value transactions below, with the A3 disposition of the
-// outcome. A message takes it when the batch it was in (a batch of one included) gave up on it,
-// or when it is merged alone (mergeOne).
-//
-// Its latest-value write is the guarded upsert, issued whether or not any reading is newer
-// than what is stored: the guard, not a read in Go, leaves an older reading alone. So a
-// redelivery of a message already applied pays a fence read in both transactions, where the
-// read-then-write loop this replaced skipped the second (fence_cost_test.go pins both
-// counts). That is one extra read on a path that carries redeliveries and batches of one,
-// accepted rather than paid for with a read to decide whether to write.
+// mergeAdmitted retries an individual event with the same atomic parent and child
+// merge used for a batch. The incarnation guard covers every write on a retry.
 func (sp *StateProcessor) mergeAdmitted(p pendingMerge) {
-	msg, event, u := p.msg, p.event, p.update
-
-	if u.Incarnation != 0 {
-		if err := sp.retryOnConflict(p.ctx, func() error {
-			return sp.Api.MergeProjectionBatch(p.ctx, []model.ProjectionUpdate{u})
-		}); err != nil {
-			sp.dispose(p, err, fmt.Sprintf("device projection update for device %s", u.DeviceToken))
-			return
-		}
-		sp.metrics.committed(1)
-		msg.Ack()
-		p.done(core.ResultOK)
-		return
-	}
-
-	// Update the originating device's live connectivity projection for every event.
 	if err := sp.retryOnConflict(p.ctx, func() error {
-		_, err := sp.Api.MergeDeviceState(p.ctx, u.DeviceToken, u.OccurredAt, u.Presence, u.Identity)
-		return err
+		return sp.Api.MergeProjectionEvent(p.ctx, p.update)
 	}); err != nil {
-		sp.dispose(p, err, fmt.Sprintf("device state projection update for device %s", u.DeviceToken))
+		sp.dispose(p, err, fmt.Sprintf("device projection update for device %s", p.update.DeviceToken))
 		return
 	}
-
-	// For a measurement event, also advance the per-key latest-value projection.
-	if event.EventType == eventtype.Measurement {
-		if err := sp.retryOnConflict(p.ctx, func() error {
-			return sp.Api.MergeLatestMeasurements(p.ctx, u.DeviceToken, u.Measurements)
-		}); err != nil {
-			sp.dispose(p, err, fmt.Sprintf("latest-measurement projection update for device %s", u.DeviceToken))
-			return
-		}
-	}
-
-	// What the resolver discarded from the same event goes to the drop record, in its own
-	// transaction like every other table of the per-message path. Its absence from the event
-	// (nearly every event) costs nothing.
-	if event.EventType == eventtype.Measurement && len(u.Dropped) > 0 {
-		if err := sp.retryOnConflict(p.ctx, func() error {
-			return sp.Api.MergeDroppedMeasurements(p.ctx, u.DeviceToken, u.Dropped)
-		}); err != nil {
-			sp.dispose(p, err, fmt.Sprintf("dropped-measurement projection update for device %s", u.DeviceToken))
-			return
-		}
-	}
-
-	// For a location event, also advance the last-known-position projection (in addition
-	// to the device state above: a location is a liveness heartbeat too).
-	if event.EventType == eventtype.Location {
-		if err := sp.retryOnConflict(p.ctx, func() error {
-			return sp.Api.MergeLatestLocations(p.ctx, u.DeviceToken, u.Locations)
-		}); err != nil {
-			sp.dispose(p, err, fmt.Sprintf("latest-location projection update for device %s", u.DeviceToken))
-			return
-		}
-	}
-
-	// Projection updated successfully: ack so the message is not redelivered.
 	sp.metrics.committed(1)
-	msg.Ack()
+	p.msg.Ack()
 	p.done(core.ResultOK)
 }
 

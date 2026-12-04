@@ -342,7 +342,7 @@ node under it.** It is the one board that is about the processes, not the messag
 | Tenant deletion | The same deletion view as on Persistence, from the platform side. |
 | Limits and safety gates | Safety gates switched off, tenants metered at the platform default, shared allowance in use, outbound actions shed, and the ceilings hit by device traffic and by outbound calls. |
 | AI inference | Inference calls by outcome and model tokens used. |
-| Database pools | Connections in use against each pool's limit, pool saturation, how often and how long callers wait for a connection, and connections closed at their maximum lifetime, per service and pool. |
+| Database pools (unreleased v1.12) | Connections in use against each pool's limit, pool saturation, how often and how long callers wait for a connection, and connections closed at their maximum lifetime, per service and pool. |
 
 Alerts behind it: [`InstanceContainerRestarted`](./observability.md#container-restarts),
 the `Sso*` and credential-store alerts, `TenantPurge*`,

@@ -1475,7 +1475,7 @@ A burst of devices went quiet in the middle of an update
 
 Devices are asking for update downloads and none can be granted
 
-**含义与处理方式.** Devices have been asking for a download for at least 15 minutes and update-management refused every request because updates.downloadBaseUrl is not configured, so no assigned update can be fetched. The key is derived from the ingress host when it is left unset; it is empty when it was set to an empty string or the instance has no ingress. Set functionalAreas.update-management.config.updates.downloadBaseUrl to the public URL devices reach the service at, and the pending assignments proceed at the next retry of each device. If downloads are deliberately off, cancel the assignments instead: a device keeps asking for as long as one is current.
+**含义与处理方式.** Devices have been asking for a download for at least 15 minutes and update-management refused every request because updates.downloadBaseUrl is not configured, so no assigned update can be fetched. The key is derived from the ingress host when it is left unset; it is empty when it was set to an empty string or the instance has no ingress. For a chart-only instance, set functionalAreas.update-management.config.updates.downloadBaseUrl to the public URL devices use to reach update-management, or leave it unset so Helm derives it from the public ingress. For a dcctl-managed instance, check the instance's declared public host and ingress, because dcctl --values rejects a direct download URL override. Pending assignments proceed at the next retry of each device. If downloads are deliberately off, cancel the pending assignments.
 
 ### UpdateReportsMostlyRefused {#updatereportsmostlyrefused}
 

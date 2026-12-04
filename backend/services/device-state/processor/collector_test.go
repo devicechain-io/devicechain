@@ -157,7 +157,7 @@ func TestAWriterDropsItsBatchReferencesOnceMerged(t *testing.T) {
 		if dones[i] != nil {
 			t.Errorf("dones[%d] still holds a clock-stop", i)
 		}
-		if batch[i].event != nil || batch[i].done != nil || batch[i].msg.Value != nil {
+		if batch[i].ctx != nil || batch[i].done != nil || batch[i].msg.Value != nil || batch[i].update.Measurements != nil {
 			t.Errorf("batch[%d] still holds an admitted event", i)
 		}
 	}

@@ -239,6 +239,7 @@ func TestScopeAllowancesAreExactlyThese(t *testing.T) {
 	want := map[string][]string{
 		"read-only": {"device:read", "event:read", "state:read", "command:read", "alarm:read", "dashboard:read"},
 		"location":  {"location:read"},
+		"intents":   {"intent:read"},
 	}
 
 	// The scope VOCABULARY is pinned too, in both directions: a new supported scope
