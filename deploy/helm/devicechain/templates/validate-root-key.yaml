@@ -42,19 +42,24 @@ SPDX-License-Identifier: Apache-2.0
     {{- fail (printf "Secret %s/%s entry instance-runtime must omit infrastructure.secrets.rootKey. Remove that field from instance-runtime and keep the deployed key in its dedicated Secret and the legacy instance entry." $ns $configName) -}}
   {{- end -}}
 {{- end -}}
+{{- $legacyKeys := list -}}
 {{- if hasKey ($config.data | default dict) "instance" -}}
   {{- $doc := get $config.data "instance" | b64dec | fromJson -}}
   {{- if or (not (kindIs "map" $doc)) (hasKey $doc "Error") -}}
     {{- fail (printf "Cannot read the legacy configuration at %s. Restore the document and keep the deployed key unchanged." $legacyLocation) -}}
   {{- end -}}
-  {{- range $legacy := include "devicechain.configRootKeys" $doc | fromJsonArray -}}
-    {{- if not (or (kindIs "invalid" $legacy) (and (kindIs "string" $legacy) (eq $legacy ""))) -}}
-      {{- if ne $supplied (include "devicechain.canonicalRootKey" (dict "key" $legacy "location" $legacyLocation)) -}}
-        {{- fail (printf "The supplied root key differs from %s. Use the original key and keep the deployed key unchanged." $legacyLocation) -}}
-      {{- end -}}
-      {{- if and (not $.Values.instance.existingSecret) (not $inline) -}}
-        {{- fail (printf "This change would remove the root key from %s. Retain the original inline value to keep the deployed key unchanged." $legacyLocation) -}}
-      {{- end -}}
+  {{- $legacyKeys = include "devicechain.configRootKeys" $doc | fromJsonArray -}}
+{{- end -}}
+{{- if and .Values.instance.existingSecret $config (or (ne (len $legacyKeys) 1) (not (first $legacyKeys))) -}}
+  {{- fail (printf "%s must contain the original root key so v1.11 pods can start. Restore that entry and keep the deployed key unchanged." $legacyLocation) -}}
+{{- end -}}
+{{- range $legacy := $legacyKeys -}}
+  {{- if not (or (kindIs "invalid" $legacy) (and (kindIs "string" $legacy) (eq $legacy ""))) -}}
+    {{- if ne $supplied (include "devicechain.canonicalRootKey" (dict "key" $legacy "location" $legacyLocation)) -}}
+      {{- fail (printf "The supplied root key differs from %s. Use the original key and keep the deployed key unchanged." $legacyLocation) -}}
+    {{- end -}}
+    {{- if and (not $.Values.instance.existingSecret) (not $inline) -}}
+      {{- fail (printf "This change would remove the root key from %s. Retain the original inline value to keep the deployed key unchanged." $legacyLocation) -}}
     {{- end -}}
   {{- end -}}
 {{- end -}}

@@ -533,6 +533,10 @@ spec:
         (the service-auth secret, the database owner's password, the broker logins).
         It never mounts the migrate document either, which keeps the owner's credential; only the
         area's migration Job does. */}}
+        {{- /* v1.12 adds the dedicated Secret and keeps the full instance document mounted in
+        key-using areas so a restarted v1.11 binary can still read its key from the document.
+        A later release switches those areas to instance-runtime once every supported
+        rolling-upgrade baseline can read the dedicated Secret. */}}
         - name: instance-config
           secret:
             {{- if has $area $areaBound }}
@@ -540,7 +544,7 @@ spec:
             {{- else }}
             secretName: {{ include "devicechain.instanceConfigSecret" $root }}
             items:
-              - key: instance-runtime
+              - key: {{ if $mountRootKey }}instance{{ else }}instance-runtime{{ end }}
                 path: instance
             {{- end }}
         {{- if $mountRootKey }}

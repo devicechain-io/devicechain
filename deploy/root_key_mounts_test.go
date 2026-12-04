@@ -5,9 +5,12 @@ package assets
 
 import (
 	"encoding/base64"
+	"encoding/json"
 	"fmt"
 	"io"
 	"maps"
+	"path"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -25,8 +28,7 @@ const (
 	configSecret   = "dci-devicechain-config"
 )
 
-func TestRootKeyMounts(t *testing.T) {
-	raw, err := renderRootKeyChart(t, `
+const rootKeyMountValues = `
 profile: full
 brokerAdmin: {enabled: true}
 ingress:
@@ -39,37 +41,141 @@ instance:
     infrastructure:
       nats:
         auth: {areaLogins: true}
-      secrets: {rootKey: `+rootKeyFixture+`}
-`)
+      secrets: {rootKey: ` + rootKeyFixture + `}
+`
+
+// Like oldpods, use the new pod's volume and mount with a reader that only
+// knows /etc/dci-config/instance. The rig runs the actual baseline binaries.
+func TestOldPodsReadProjectedInstanceConfig(t *testing.T) {
+	objects := rootKeyChartObjects(t)
+	secrets := map[string]map[string]string{}
+	pods := map[string]corev1.PodSpec{}
+	for _, obj := range objects {
+		switch obj.Kind {
+		case "Secret":
+			secrets[obj.Metadata.Name] = obj.StringData
+		case "Deployment":
+			pods[obj.Metadata.Labels["devicechain.io/functional-area"]] = obj.Spec.Template.Spec
+		}
+	}
+	var legacyWithoutKey map[string]any
+	if err := json.Unmarshal([]byte(secrets[configSecret]["instance"]), &legacyWithoutKey); err != nil {
+		t.Fatal("cannot decode the chart's full instance document")
+	}
+	infra, _ := legacyWithoutKey["infrastructure"].(map[string]any)
+	secretConfig, _ := infra["secrets"].(map[string]any)
+	delete(secretConfig, "rootKey")
+
+	for area, wantsKey := range rootKeyAreaExpectations {
+		if area == "frontend" {
+			continue
+		}
+		t.Run(area, func(t *testing.T) {
+			doc := oldPodInstanceFile(t, pods[area], secrets)
+			var cfg struct {
+				Infrastructure struct {
+					Secrets struct {
+						RootKey json.RawMessage
+					}
+				}
+			}
+			if err := json.Unmarshal([]byte(doc), &cfg); err != nil {
+				t.Fatal("cannot decode the document projected to /etc/dci-config/instance")
+			}
+			key := cfg.Infrastructure.Secrets.RootKey
+			if wantsKey {
+				var encoded string
+				if err := json.Unmarshal(key, &encoded); err != nil || encoded != rootKeyFixture {
+					t.Fatal("the v1.11 reader cannot get the original root key from /etc/dci-config/instance")
+				}
+				return
+			}
+			if key != nil {
+				t.Fatal("a key-free reader received infrastructure.secrets.rootKey")
+			}
+			// Automation already uses its area-bound document in v1.11.
+			if area == "automation" {
+				return
+			}
+			var runtime map[string]any
+			if err := json.Unmarshal([]byte(doc), &runtime); err != nil || !reflect.DeepEqual(runtime, legacyWithoutKey) {
+				t.Fatal("the shared runtime document changed fields other than infrastructure.secrets.rootKey")
+			}
+		})
+	}
+}
+
+func oldPodInstanceFile(t *testing.T, pod corev1.PodSpec, secrets map[string]map[string]string) string {
+	t.Helper()
+	if len(pod.Containers) == 0 {
+		t.Fatal("the chart did not render an application container")
+	}
+	for _, mount := range pod.Containers[0].VolumeMounts {
+		if mount.MountPath != "/etc/dci-config" || mount.SubPath != "" || mount.SubPathExpr != "" {
+			continue
+		}
+		for _, volume := range pod.Volumes {
+			if volume.Name != mount.Name || volume.Secret == nil {
+				continue
+			}
+			src := volume.Secret
+			if len(src.Items) == 0 {
+				return secrets[src.SecretName]["instance"]
+			}
+			for _, item := range src.Items {
+				if path.Join(mount.MountPath, item.Path) == "/etc/dci-config/instance" {
+					return secrets[src.SecretName][item.Key]
+				}
+			}
+		}
+	}
+	t.Fatal("the pod does not mount a Secret entry at /etc/dci-config/instance")
+	return ""
+}
+
+type rootKeyChartObject struct {
+	Kind     string
+	Metadata struct {
+		Name   string
+		Labels map[string]string
+	}
+	Data       map[string]string
+	StringData map[string]string
+	Spec       struct{ Template corev1.PodTemplateSpec }
+}
+
+func rootKeyChartObjects(t *testing.T) []rootKeyChartObject {
+	t.Helper()
+	raw, err := renderRootKeyChart(t, rootKeyMountValues)
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := map[string]bool{
-		"user-management": true, "notification-management": true, "outbound-connectors": true,
-		"ai-inference": true, "update-management": true, "device-management": true, "event-sources": true,
-		"event-management": false, "device-state": false, "dashboard-management": false,
-		"command-delivery": false, "event-processing": false, "mcp": false, "sparkplug-ingest": false,
-		"lwm2m-ingest": false, "automation": false, "frontend": false,
-	}
-	pods := map[string]corev1.PodSpec{}
-	var legacy, runtime, key string
 	decoder := yaml.NewYAMLOrJSONDecoder(strings.NewReader(raw), 4096)
+	var objects []rootKeyChartObject
 	for {
-		var obj struct {
-			Kind     string
-			Metadata struct {
-				Name   string
-				Labels map[string]string
-			}
-			Data       map[string]string
-			StringData map[string]string
-			Spec       struct{ Template corev1.PodTemplateSpec }
-		}
+		var obj rootKeyChartObject
 		if err := decoder.Decode(&obj); err == io.EOF {
-			break
+			return objects
 		} else if err != nil {
 			t.Fatal(err)
 		}
+		objects = append(objects, obj)
+	}
+}
+
+var rootKeyAreaExpectations = map[string]bool{
+	"user-management": true, "notification-management": true, "outbound-connectors": true,
+	"ai-inference": true, "update-management": true, "device-management": true, "event-sources": true,
+	"event-management": false, "device-state": false, "dashboard-management": false,
+	"command-delivery": false, "event-processing": false, "mcp": false, "sparkplug-ingest": false,
+	"lwm2m-ingest": false, "automation": false, "frontend": false,
+}
+
+func TestRootKeyMounts(t *testing.T) {
+	want := rootKeyAreaExpectations
+	pods := map[string]corev1.PodSpec{}
+	var legacy, runtime, key string
+	for _, obj := range rootKeyChartObjects(t) {
 		if obj.Kind == "Secret" {
 			if obj.Metadata.Name == rootKeySecret {
 				key = obj.Data["rootKey"]
@@ -100,8 +206,8 @@ instance:
 			if !known {
 				t.Errorf("unexpected area %s in full profile", area)
 			}
-			if area != "frontend" && !hasRuntimeConfig(pod, area) {
-				t.Errorf("%s does not project its key-free runtime configuration", area)
+			if area != "frontend" && !hasInstanceConfig(pod, area, wantsKey) {
+				t.Errorf("%s does not project its expected instance configuration", area)
 			}
 		}
 		if obj.Kind == "Job" {
@@ -123,7 +229,7 @@ instance:
 		}
 	}
 	if key != base64.StdEncoding.EncodeToString([]byte(rootKeyFixture)) || !strings.Contains(legacy, rootKeyFixture) || runtime == "" || strings.Contains(runtime, rootKeyFixture) {
-		t.Error("expected the same key in the dedicated Secret and the legacy document only")
+		t.Error("expected the same key in the dedicated Secret and the full instance document, with a key-free runtime document")
 	}
 
 	for _, control := range []struct {
@@ -143,6 +249,13 @@ instance:
 			p.Containers[0].EnvFrom = append(p.Containers[0].EnvFrom, corev1.EnvFromSource{
 				SecretRef: &corev1.SecretEnvSource{LocalObjectReference: corev1.LocalObjectReference{Name: configSecret}},
 			})
+		}},
+		{"full config in a key-free area", "device-state", "instance-config exposes a root-key entry", func(p *corev1.PodSpec) {
+			for _, volume := range p.Volumes {
+				if volume.Name == "instance-config" {
+					volume.Secret.Items[0].Key = "instance"
+				}
+			}
 		}},
 		{"init mount", "user-management", "init container", func(p *corev1.PodSpec) {
 			p.InitContainers = append(p.InitContainers, corev1.Container{
@@ -173,7 +286,7 @@ instance:
 	}
 }
 
-func hasRuntimeConfig(pod corev1.PodSpec, area string) bool {
+func hasInstanceConfig(pod corev1.PodSpec, area string, wantsKey bool) bool {
 	for _, volume := range pod.Volumes {
 		if volume.Name != "instance-config" || volume.Secret == nil {
 			continue
@@ -181,11 +294,18 @@ func hasRuntimeConfig(pod corev1.PodSpec, area string) bool {
 		if area == "automation" {
 			return volume.Secret.SecretName == configSecret+"-automation"
 		}
-		items := volume.Secret.Items
-		return volume.Secret.SecretName == configSecret && len(items) == 1 &&
-			items[0].Key == "instance-runtime" && items[0].Path == "instance"
+		entry := "instance-runtime"
+		if wantsKey {
+			entry = "instance"
+		}
+		return projectsInstanceConfig(volume.Secret, entry)
 	}
 	return false
+}
+
+func projectsInstanceConfig(src *corev1.SecretVolumeSource, entry string) bool {
+	return src.SecretName == configSecret && len(src.Items) == 1 &&
+		src.Items[0].Key == entry && src.Items[0].Path == "instance"
 }
 
 func rootKeyReference(secret, entry string) bool {
@@ -205,14 +325,18 @@ func rootKeyProjection(secret string, items []corev1.KeyToPath) bool {
 }
 
 func checkRootKeyPod(pod corev1.PodSpec, wantsKey bool) error {
-	var rootVolume string
+	keyMounts := map[string]string{}
 	for _, volume := range pod.Volumes {
 		if src := volume.Secret; src != nil && rootKeyProjection(src.SecretName, src.Items) {
-			if !wantsKey || rootVolume != "" || src.SecretName != rootKeySecret ||
-				len(src.Items) != 1 || src.Items[0].Key != "rootKey" || src.Items[0].Path != "rootKey" {
-				return fmt.Errorf("volume %s exposes a root-key entry outside its dedicated mount", volume.Name)
+			switch {
+			case wantsKey && volume.Name == "instance-config" && projectsInstanceConfig(src, "instance"):
+				keyMounts[volume.Name] = "/etc/dci-config"
+			case wantsKey && volume.Name == "root-key" && src.SecretName == rootKeySecret &&
+				len(src.Items) == 1 && src.Items[0].Key == "rootKey" && src.Items[0].Path == "rootKey":
+				keyMounts[volume.Name] = "/etc/dci-root-key"
+			default:
+				return fmt.Errorf("volume %s exposes a root-key entry outside the expected mounts", volume.Name)
 			}
-			rootVolume = volume.Name
 		}
 		if src := volume.Projected; src != nil {
 			for _, source := range src.Sources {
@@ -222,17 +346,17 @@ func checkRootKeyPod(pod corev1.PodSpec, wantsKey bool) error {
 			}
 		}
 	}
-	mounted := false
+	mounted := map[string]bool{}
 	for _, container := range pod.Containers {
 		if err := checkRootKeyEnv(container); err != nil {
 			return err
 		}
 		for _, mount := range container.VolumeMounts {
-			if mount.Name == rootVolume {
-				if mounted || mount.MountPath != "/etc/dci-root-key" || !mount.ReadOnly {
-					return fmt.Errorf("container %s has an unexpected root-key mount", container.Name)
+			if mountPath, ok := keyMounts[mount.Name]; ok {
+				if mounted[mount.Name] || mount.MountPath != mountPath || !mount.ReadOnly || mount.SubPath != "" || mount.SubPathExpr != "" {
+					return fmt.Errorf("container %s has an unexpected mount for %s", container.Name, mount.Name)
 				}
-				mounted = true
+				mounted[mount.Name] = true
 			}
 		}
 	}
@@ -241,13 +365,13 @@ func checkRootKeyPod(pod corev1.PodSpec, wantsKey bool) error {
 			return err
 		}
 		for _, mount := range container.VolumeMounts {
-			if mount.Name == rootVolume {
+			if _, ok := keyMounts[mount.Name]; ok {
 				return fmt.Errorf("init container %s mounts the root key", container.Name)
 			}
 		}
 	}
-	if (rootVolume != "") != wantsKey || mounted != wantsKey {
-		return fmt.Errorf("root-key volume=%t mount=%t, want both %t", rootVolume != "", mounted, wantsKey)
+	if wantsKey && (!mounted["instance-config"] || !mounted["root-key"]) {
+		return fmt.Errorf("expected the full instance document and dedicated root-key Secret to both be mounted")
 	}
 	return nil
 }
@@ -286,6 +410,16 @@ metrics:
 	external := strings.Replace(values, "instance:\n", "instance:\n  existingRootKeySecret: dci-devicechain-root-key\n", 1)
 	if _, err := renderRootKeyChart(t, external); err != nil {
 		t.Fatalf("named external root-key Secret was refused: %v", err)
+	}
+}
+
+func TestExternalRootKeyWithChartConfigRequiresInlineCopy(t *testing.T) {
+	_, err := renderRootKeyChart(t, `
+instance:
+  existingRootKeySecret: dci-devicechain-root-key
+`)
+	if err == nil || !strings.Contains(err.Error(), "instance.config.infrastructure.secrets.rootKey") {
+		t.Fatalf("expected a refusal for a chart-managed instance document without the inline key, got %v", err)
 	}
 }
 

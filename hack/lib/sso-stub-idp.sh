@@ -188,10 +188,9 @@ sso_stub_dex_cidr() {
 sso_stub_set_egress() {
   local cidr="${1:-}" doc new want entry patch='{}' edited=0
   if [[ -n "$cidr" ]]; then want="$(jq -cn --arg c "$cidr" '[$c]')"; else want='[]'; fi
-  # 🔴 EDIT EVERY CONFIG ENTRY A POD CAN READ. A release that keeps the root key out of most
-  # areas mounts the key-free `instance-runtime` entry there and keeps `instance` only for pods
-  # of the previous release; a release before that has only `instance`. Editing just one would
-  # leave the restarted user-management reading the other, unchanged, document.
+  # Edit every shared entry a pod can read. v1.12 projects `instance` for key users
+  # and `instance-runtime` for the other shared-config areas. Earlier releases have
+  # only `instance`. Editing both also covers a later switch to `instance-runtime`.
   for entry in instance instance-runtime; do
     doc="$(k -n "$namespace" get secret "dci-$instance-config" -o "jsonpath={.data.$entry}")"
     [[ -n "$doc" ]] || continue

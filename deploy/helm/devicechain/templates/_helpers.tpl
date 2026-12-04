@@ -1214,8 +1214,8 @@ render rather than being read as the default.
 
 {{/*
 Every profile needs a root key because user-management seals the JWT signing key
-under it. With inline config, the chart can create the dedicated Secret. With
-external config, the operator must name the pre-created Secret for the instance.
+under it. The chart can create the dedicated Secret from the inline key. The
+full config document needs the same key even when the dedicated Secret is external.
 */}}
 {{- define "devicechain.validateSecretsRootKey" -}}
 {{- $name := include "devicechain.rootKeySecret" . -}}
@@ -1224,13 +1224,14 @@ external config, the operator must name the pre-created Secret for the instance.
   {{- if ne $existing $name -}}
     {{- fail (printf "Create Secret %s in namespace %s with a rootKey entry containing the instance's base64-encoded 256-bit key, and set instance.existingRootKeySecret=%s. On upgrade copy the existing key." $name (include "devicechain.instanceNamespace" .) $name) -}}
   {{- end -}}
-{{- else -}}
+{{- end -}}
+{{- if not .Values.instance.existingSecret -}}
 {{- $rootKey := "" -}}
 {{- with .Values.instance -}}{{- with .config -}}{{- with .infrastructure -}}{{- with .secrets -}}
 {{- $rootKey = .rootKey | default "" -}}
 {{- end -}}{{- end -}}{{- end -}}{{- end -}}
 {{- if not $rootKey -}}
-  {{- fail (printf "instance.config.infrastructure.secrets.rootKey is required for a chart-managed root key. Set it to a base64 256-bit key, or create Secret %s with a rootKey entry and set instance.existingRootKeySecret=%s. dcctl creates the Secret automatically." $name $name) -}}
+  {{- fail (printf "instance.config.infrastructure.secrets.rootKey is required when Helm writes Secret %s entry instance. Supply a base64-encoded 256-bit key there so v1.11 pods can start, and keep the deployed key unchanged on upgrade." (include "devicechain.instanceConfigSecret" .)) -}}
 {{- end -}}
 {{- end -}}
 {{- end -}}
@@ -1415,10 +1416,9 @@ a gate ends up trusted for something it never checked.
 The value of the checksum/instance-secret pod annotation: what must change when
 the mounted instance config changes.
 
-With inline config that is the digest of the document the chart is about to
-write. Under instance.existingSecret the chart cannot see the document, so it is
-the digest its supplier declared — required by
-devicechain.validateInstanceConfigSource, for this reason.
+Both shared documents differ only by the immutable root key, so the runtime
+digest tracks changes for both. Under instance.existingSecret the chart uses
+the runtime digest its supplier declared.
 */}}
 {{- define "devicechain.instanceConfigChecksum" -}}
 {{- if .Values.instance.existingSecret | default "" -}}
@@ -2066,7 +2066,7 @@ the filtered document by accident.
 {{- include "devicechain.instanceConfigDocument" (dict "root" . "runtime" false) -}}
 {{- end -}}
 
-{{/* The legacy `instance` entry stays available to old pods during the rolling upgrade. */}}
+{{/* The shared config entry for areas that do not use the key. */}}
 {{- define "devicechain.runtimeInstanceConfig" -}}
 {{- include "devicechain.instanceConfigDocument" (dict "root" . "runtime" true) -}}
 {{- end -}}

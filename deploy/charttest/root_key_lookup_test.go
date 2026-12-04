@@ -100,6 +100,8 @@ func TestRootKeyUpgradeLookup(t *testing.T) {
 		{name: "same inline", inline: rootKeyFixture, dedicated: rootKeyFixture, legacy: rootKeyFixture},
 		{name: "same external with legacy retained", external: true, inline: rootKeyFixture, dedicated: rootKeyFixture, legacy: rootKeyFixture},
 		{name: "same external with external config", external: true, externalConfig: true, dedicated: rootKeyFixture, legacy: rootKeyFixture},
+		{name: "external config missing the legacy entry", external: true, externalConfig: true, dedicated: rootKeyFixture, refusal: "entry instance (infrastructure.secrets.rootKey)"},
+		{name: "external config missing the legacy key", external: true, externalConfig: true, dedicated: rootKeyFixture, legacy: "missing-key", refusal: "entry instance (infrastructure.secrets.rootKey)"},
 		{name: "root key in external runtime", external: true, externalConfig: true, dedicated: rootKeyFixture, legacy: rootKeyFixture, runtime: `{"Infrastructure":{"Secrets":{"RootKey":"planted"}}}`, refusal: "instance-runtime"},
 		{name: "fresh inline", inline: rootKeyFixture},
 	} {
@@ -112,15 +114,25 @@ func TestRootKeyUpgradeLookup(t *testing.T) {
 				input = strings.Replace(input, "instance:\n", "instance:\n  existingSecret: dci-devicechain-config\n  existingSecretChecksum: "+strings.Repeat("a", 64)+"\n", 1)
 				input += "metrics:\n  natsBrokerHost: dc-nats\n"
 			}
-			legacy := fmt.Sprintf(`{"infrastructure":{"secrets":{"rootKey":%q}}}`, tc.legacy)
 			secrets := map[string]string{}
-			if tc.legacy != "" {
+			if tc.externalConfig || tc.legacy != "" {
 				runtime := tc.runtime
 				if runtime == "" {
 					runtime = "{}"
 				}
-				secrets["dci-devicechain-config"] = fmt.Sprintf(`{"instance":%q,"instance-runtime":%q}`,
-					base64.StdEncoding.EncodeToString([]byte(legacy)), base64.StdEncoding.EncodeToString([]byte(runtime)))
+				entries := map[string][]byte{"instance-runtime": []byte(runtime)}
+				if tc.legacy != "" {
+					legacy := fmt.Sprintf(`{"infrastructure":{"secrets":{"rootKey":%q}}}`, tc.legacy)
+					if tc.legacy == "missing-key" {
+						legacy = `{"infrastructure":{"secrets":{}}}`
+					}
+					entries["instance"] = []byte(legacy)
+				}
+				data, err := json.Marshal(entries)
+				if err != nil {
+					t.Fatal(err)
+				}
+				secrets[configSecret] = string(data)
 			}
 			if tc.dedicated != "" {
 				secrets["dci-devicechain-root-key"] = "{}"
