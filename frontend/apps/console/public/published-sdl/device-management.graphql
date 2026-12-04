@@ -4165,11 +4165,11 @@ type ProvisioningProfile implements Model & TokenReference & NamedEntity & Metad
     profile that authenticates by secret. A certificate profile has no provision secret.
     """
     trustAnchor: DeviceTrustAnchor
-    """Whether this certificate profile allows in-place renewal."""
+    """Preview. Whether this certificate profile allows in-place renewal."""
     x509RenewalEnabled: Boolean!
-    """Seconds after expiry during which a predecessor may authorize renewal."""
+    """Preview. Seconds after expiry during which a predecessor may authorize renewal."""
     x509RenewalGraceSeconds: Int!
-    """Whether the first successful grant retires the predecessor before its expiry."""
+    """Preview. Whether the first successful grant retires the predecessor before its expiry."""
     x509RetireOnFirstUse: Boolean!
 }
 
@@ -4237,12 +4237,6 @@ input ProvisioningProfileCreateRequest {
     token is left empty.
     """
     trustAnchorToken: String
-    """Certificate renewal opt-in. Defaults to false."""
-    x509RenewalEnabled: Boolean
-    """Certificate renewal grace in seconds. Defaults to zero and accepts up to 604800."""
-    x509RenewalGraceSeconds: Int
-    """Retire the predecessor at first use of its replacement. Defaults to false, keeping it until expiry."""
-    x509RetireOnFirstUse: Boolean
 }
 
 """
@@ -4295,12 +4289,19 @@ input ProvisioningProfileUpdateRequest {
     an anchor on a profile that authenticates by secret.
     """
     trustAnchorToken: String
-    """Enable or disable certificate renewal. Omit to keep the value."""
-    x509RenewalEnabled: Boolean
-    """Certificate renewal grace in seconds, from 0 to 604800. Omit to keep the value."""
-    x509RenewalGraceSeconds: Int
-    """Use first-grant retirement for future renewals. Omit to keep the value."""
-    x509RetireOnFirstUse: Boolean
+}
+
+"""
+Preview. Settings for in-place certificate renewal on a provisioning profile. Omitted fields keep
+their stored values. Explicit nulls are refused.
+"""
+input X509RenewalPolicyInput {
+    """Enable or disable in-place certificate renewal. New profiles default to disabled."""
+    enabled: Boolean
+    """Seconds after expiry during which renewal is allowed, from 0 to 604800. Defaults to zero."""
+    graceSeconds: Int
+    """Retire the predecessor on the replacement's first successful grant. Defaults to false."""
+    retireOnFirstUse: Boolean
 }
 
 """Criteria for listing provisioning profiles. Every facet is optional and they AND together."""
@@ -9398,6 +9399,16 @@ type Mutation {
         token: String!
         """The fields to change."""
         request: ProvisioningProfileUpdateRequest!
+    ): ProvisioningProfile!
+    """
+    Preview. Updates the in-place renewal policy for a certificate provisioning profile.
+    Requires device:write.
+    """
+    setProvisioningProfileRenewal(
+        """Token of the certificate provisioning profile."""
+        token: String!
+        """The renewal settings to change."""
+        input: X509RenewalPolicyInput!
     ): ProvisioningProfile!
     """
     Deletes a provisioning profile outright. Refused while any credential it issued still exists,

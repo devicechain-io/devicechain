@@ -2151,12 +2151,6 @@ export type ProvisioningProfileCreateRequest = {
    * token is left empty.
    */
   trustAnchorToken?: string | null | undefined;
-  /** Certificate renewal opt-in. Defaults to false. */
-  x509RenewalEnabled?: boolean | null | undefined;
-  /** Certificate renewal grace in seconds. Defaults to zero and accepts up to 604800. */
-  x509RenewalGraceSeconds?: number | null | undefined;
-  /** Retire the predecessor at first use of its replacement. Defaults to false, keeping it until expiry. */
-  x509RetireOnFirstUse?: boolean | null | undefined;
 };
 
 /** Criteria for listing provisioning profiles. Every facet is optional and they AND together. */
@@ -2219,12 +2213,6 @@ export type ProvisioningProfileUpdateRequest = {
    * an anchor on a profile that authenticates by secret.
    */
   trustAnchorToken?: string | null | undefined;
-  /** Enable or disable certificate renewal. Omit to keep the value. */
-  x509RenewalEnabled?: boolean | null | undefined;
-  /** Certificate renewal grace in seconds, from 0 to 604800. Omit to keep the value. */
-  x509RenewalGraceSeconds?: number | null | undefined;
-  /** Use first-grant retirement for future renewals. Omit to keep the value. */
-  x509RetireOnFirstUse?: boolean | null | undefined;
 };
 
 /** One query parameter of a pasted webhook request. */
