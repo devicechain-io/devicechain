@@ -231,6 +231,8 @@ lugar de rechazarse.
 
 ### Estado de la instancia {#instance-status}
 
+El estado del despliegue basado en Pods y ReplicaSets que se describe a continuación forma parte de v1.12, actualmente en desarrollo. En v1.11 el operador deriva el estado de las cargas a partir de los Deployments.
+
 El operador escribe el `status` de una `Instance` a partir de sus Deployments, ReplicaSets y
 Pods. Al observar cambios en estas cargas, el estado sigue el despliegue mientras avanza.
 Un único operador descubre las instancias a medida que se crean sus espacios de nombres.

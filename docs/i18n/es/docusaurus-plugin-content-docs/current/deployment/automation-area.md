@@ -27,7 +27,7 @@ dcctl enable-area local my-instance automation --dry-run
 dcctl enable-area local my-instance automation
 ```
 
-Una instancia `full` recibe el área al actualizarse, y con ella un grupo de conexiones más en el almacén relacional compartido. La actualización comprueba el presupuesto de conexiones del almacén antes de cambiar nada, y se rechaza, nombrando el área, si no hay espacio. Aumenta el presupuesto, o define `enabledFunctionalAreas` sin `automation`, y vuelve a ejecutar la actualización. Consulta [Añadir un área funcional más adelante](./bootstrap.md#enable-area).
+Una instancia `full` recibe el área al actualizarse, y con ella un grupo de conexiones más en el almacén relacional compartido. La actualización comprueba el presupuesto de conexiones del almacén antes de cambiar nada, y se rechaza, nombrando el área, si no hay espacio. En una instancia gestionada con `dcctl`, aumenta el presupuesto de conexiones de la base de datos del clúster volviendo a ejecutar su comando `dcctl install` original con un `--max-connections` mayor, y reintenta `dcctl upgrade`. En una instancia que solo usa el chart, puedes en su lugar vaciar `profile`, indicar una lista `enabledFunctionalAreas` explícita sin `automation` y ejecutar `helm upgrade`. Consulta [Añadir un área funcional más adelante](./bootstrap.md#enable-area).
 
 Activar el área la despliega; no da acceso a nadie. Consultar intenciones requiere `intent:read` y cambiarlas requiere `intent:write`, y ningún rol concede ninguno por defecto. Concédelos a un rol del tenant antes de esperar que `dcctl intent` funcione.
 
@@ -68,7 +68,7 @@ El área no tiene credencial de broker, así que su seguridad depende de que el 
 - Una conexión que la red rechaza antes de que el broker responda, como hace una política de salida, cuenta como rechazada.
 - Ambas situaciones se despejan cuando una comprobación posterior vuelve a ser rechazada.
 
-Cada comprobación se cuenta en `devicechain_automation_broker_probe_total`, etiquetada por `result` (`open`, `refused`, `unreachable` o `inconclusive`). Una instancia sana muestra `refused` y nada más. **Cualquier aumento de `result="open"` significa que el broker admitió a un cliente que no presentó nada.** Activa la autenticación del broker y confirma que el contador deja de subir y que el pod vuelve a los endpoints de su Service.
+Cada comprobación se cuenta en `devicechain_automation_broker_probe_total`, etiquetada por `result` (`open`, `refused`, `unreachable` o `inconclusive`). Un resultado reciente `refused` o `unreachable` cumple la comprobación del límite. `refused` significa que el broker rechazó la conexión. `unreachable` significa que la red la denegó antes de que el broker respondiera, como puede ocurrir con una política de salida. **Cualquier aumento de `result="open"` significa que el broker admitió a un cliente que no presentó nada.** Activa la autenticación del broker y confirma que el contador deja de subir y que el pod vuelve a los endpoints de su Service.
 
 ## La alerta de cambios masivos {#canary}
 

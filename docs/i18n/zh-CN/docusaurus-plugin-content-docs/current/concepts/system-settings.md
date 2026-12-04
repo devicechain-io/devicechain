@@ -72,7 +72,7 @@ description: 运维人员可编辑的实例级设置、各项设置接受的值�
 
 ## 默认语言 {#locale-default}
 
-`locale.default` 决定尚未自行选择语言的人打开控制台时使用的语言。值是 JSON 字符串中的 [BCP-47](https://www.rfc-editor.org/info/bcp47) 语言标签（`"en"`、`"es"`、`"pt-BR"`），或默认值 `null`。
+`locale.default` 决定尚未自行选择语言的人打开控制台时使用的语言。值是 JSON 字符串中的 [BCP-47](https://www.rfc-editor.org/info/bcp47) 语言标签（`"en"`、`"es"`、`"de"`、`"zh-CN"`），或默认值 `null`。
 
 `null` 不表示“未设置”，而表示*没有实例级默认值，由各查看者的浏览器决定*。因此，默认控制台会跟随西班牙语浏览器使用西班牙语。在此设置标签会覆盖所有未自行选择语言的用户的浏览器语言，除非其租户设有自身默认值。在控制台中清空字段，会重新存储 `null`。
 

@@ -28,14 +28,16 @@ title: 控制保持
 
 一个保持指明范围、覆盖的点位、原因和到期时间。
 
+请把变量 `expiresAt` 设为未来七天内的 RFC 3339 时间戳。若只是短时间测试保持，请使用发送请求时刻起一小时之后的时间。
+
 ```graphql
 # schema: device-management
-mutation {
+mutation PlaceHold($expiresAt: String!) {
   placeControlHold(request: {
     scope: { kind: DEVICE, token: "pump-17" }
     points: [{ kind: ALL }]
     reason: "Impeller replacement, work order 4411"
-    expiresAt: "2027-03-01T16:00:00Z"
+    expiresAt: $expiresAt
   }) {
     token
     enforced
