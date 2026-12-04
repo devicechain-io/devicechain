@@ -130,11 +130,17 @@ members immediately due so they can arrive close together even under high load.
   [`dc-loadtest-aggoracle verify`](#the-aggregate-identity-oracle-dc-loadtest-aggoracle) on the resulting ledger
   before calling the run exact. Each publish has its own event-store identity, and a
   publish without a PUBACK fails the burst run.
+- The report counts complete and broken bursts whose full schedule fits in the publishing
+  window. A burst is complete when every member was sent. The verdict requires at least
+  one complete burst and applies `--min-offered-ratio` to the complete share.
 - The optional `committedParentWritesPerEvent` report field divides the increase in
   committed device-state parent writes by the increase in admitted projection events across
   the selected namespace. It uses the publishing window after the steady warmup if set.
   The counters include all traffic in the namespace, so isolate the measurement traffic
-  there. If Prometheus cannot provide a ratio, the report fails the projection measurement.
+  there. The report requires at least two samples of both counters for every device-state
+  scrape target observed in that window, including targets from before a rollout. If the
+  coverage check or ratio query fails, the report omits the ratio and fails the projection
+  measurement.
 
 **The verdict.** Exit `0`: every invariant held. Exit `1`: an invariant failed. Exit `2`: the run
 could not be carried out and has no verdict (bad flags, unreachable platform or broker, aborted).

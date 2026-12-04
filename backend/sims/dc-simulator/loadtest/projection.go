@@ -44,16 +44,42 @@ func (p ProjectionMetrics) parentWritesPerEvent(ctx context.Context, start, end 
 		return 0, err
 	}
 	endpoint = endpoint.JoinPath("api/v1/query")
-	sumIncrease := func(metric string) string {
-		return fmt.Sprintf("sum(increase(devicechain_devicestate_%s{namespace=%s}[%dms]))",
-			metric, strconv.Quote(p.Namespace), windowMS)
-	}
-	params := endpoint.Query()
-	params.Set("query", sumIncrease("state_parent_writes_total")+" / ("+sumIncrease("state_admitted_events_total")+" > 0)")
-	params.Set("time", strconv.FormatFloat(float64(end.UnixMilli())/1000, 'f', -1, 64))
-	endpoint.RawQuery = params.Encode()
+	window := fmt.Sprintf("[%dms]", windowMS)
+	namespace := "namespace=" + strconv.Quote(p.Namespace)
+	writes := "devicechain_devicestate_state_parent_writes_total{" + namespace + "}" + window
+	admitted := "devicechain_devicestate_state_admitted_events_total{" + namespace + "}" + window
+
+	// Use the chart's scrape targets over the whole window so pods that rolled
+	// out and pods that predate the counters are both included in the check.
+	scrapes := "count_over_time(up{" + namespace + `,service="device-state"}` + window + ")"
+	covered := fmt.Sprintf("(%s >= 2) and on (job, instance, pod) (count_over_time(%s) >= 2) and on (job, instance, pod) (count_over_time(%s) >= 2)",
+		scrapes, writes, admitted)
+	coverageQuery := "count(" + scrapes + ") - (count(" + covered + ") or vector(0))"
+
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
+	missing, err := queryProjectionValue(ctx, *endpoint, end, coverageQuery)
+	if err != nil {
+		return 0, fmt.Errorf("projection ratio unknown for namespace %q and window %s: replica coverage: %w", p.Namespace, end.Sub(start), err)
+	}
+	if missing > 0 {
+		return 0, fmt.Errorf("projection ratio partial for namespace %q and window %s: %.0f device-state target(s) lack two samples of up or either counter",
+			p.Namespace, end.Sub(start), missing)
+	}
+
+	ratioQuery := "sum(increase(" + writes + ")) / (sum(increase(" + admitted + ")) > 0)"
+	ratio, err := queryProjectionValue(ctx, *endpoint, end, ratioQuery)
+	if err != nil {
+		return 0, fmt.Errorf("projection ratio unknown for namespace %q and window %s: %w", p.Namespace, end.Sub(start), err)
+	}
+	return ratio, nil
+}
+
+func queryProjectionValue(ctx context.Context, endpoint url.URL, end time.Time, query string) (float64, error) {
+	params := endpoint.Query()
+	params.Set("query", query)
+	params.Set("time", strconv.FormatFloat(float64(end.UnixMilli())/1000, 'f', -1, 64))
+	endpoint.RawQuery = params.Encode()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint.String(), nil)
 	if err != nil {
 		return 0, err
@@ -80,15 +106,15 @@ func (p ProjectionMetrics) parentWritesPerEvent(ctx context.Context, start, end 
 	}
 	if result.Status != "success" || result.Data.ResultType != "vector" ||
 		len(result.Data.Result) != 1 || len(result.Data.Result[0].Value) != 2 {
-		return 0, fmt.Errorf("Prometheus returned no projection ratio for namespace %q and window %s", p.Namespace, end.Sub(start))
+		return 0, fmt.Errorf("Prometheus returned no single result")
 	}
 	var value string
 	if err := json.Unmarshal(result.Data.Result[0].Value[1], &value); err != nil {
 		return 0, err
 	}
-	ratio, err := strconv.ParseFloat(value, 64)
-	if err != nil || math.IsNaN(ratio) || math.IsInf(ratio, 0) || ratio < 0 {
-		return 0, fmt.Errorf("invalid projection ratio %q", value)
+	number, err := strconv.ParseFloat(value, 64)
+	if err != nil || math.IsNaN(number) || math.IsInf(number, 0) || number < 0 {
+		return 0, fmt.Errorf("invalid Prometheus result %q", value)
 	}
-	return ratio, nil
+	return number, nil
 }

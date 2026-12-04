@@ -35,6 +35,7 @@ const (
 	InvPubackDurability = "puback-durability"
 	InvQoS0Delivery     = "qos0-delivery"
 	InvAckLatency       = "ack-latency"
+	InvBurstOffered     = "bursts-offered"
 	InvBurstConfirmed   = "burst-publishes-confirmed"
 	InvProjectionMetric = "projection-metric"
 )
@@ -250,11 +251,13 @@ type MQTTDrive struct {
 	Intervals  []mqttload.Interval  `json:"intervals,omitempty"`
 }
 
-// MQTTBurst describes the offered burst shape and how many devices it applied to.
+// MQTTBurst describes the burst shape and the outcome of bursts scheduled in full.
 type MQTTBurst struct {
 	Size            int     `json:"size"`
 	IntervalSeconds float64 `json:"intervalSeconds"`
 	Devices         int     `json:"devices"`
+	CompleteBursts  int64   `json:"completeBursts"`
+	BrokenBursts    int64   `json:"brokenBursts"`
 }
 
 // MQTTStorage is the persisted side of the reconciliation.
@@ -363,7 +366,8 @@ func (r *MQTTReport) Human() string {
 		d.Devices, d.Connections, d.TargetRatePS, d.OfferedRatePS, d.AckedRatePS, d.HoldSeconds, d.DrainSeconds,
 		d.Sent, d.Acked, d.Unconfirmed, d.Resent, d.NotSentDisconnected, d.SkippedInflight, d.Overruns)
 	if d.Burst != nil {
-		fmt.Fprintf(&b, "  bursts: %d devices, %d events over %.6fs each\n", d.Burst.Devices, d.Burst.Size, d.Burst.IntervalSeconds)
+		fmt.Fprintf(&b, "  bursts: %d devices, %d events over %.6fs each, %d complete and %d broken\n",
+			d.Burst.Devices, d.Burst.Size, d.Burst.IntervalSeconds, d.Burst.CompleteBursts, d.Burst.BrokenBursts)
 	}
 	if r.CommittedParentWritesPerEvent != nil {
 		fmt.Fprintf(&b, "  committed parent writes per admitted event: %.6f\n", *r.CommittedParentWritesPerEvent)
@@ -403,6 +407,7 @@ type mqttMeasured struct {
 	Profile MQTTProfile
 	Drive   mqttload.Snapshot
 	Latency mqttload.Percentiles
+	Burst   MQTTBurst
 	// Held is how long the drive published.
 	Held time.Duration
 	// Persisted/Reached/QuiesceSecs are the oracle's windowed count. Rising says the count
@@ -473,6 +478,11 @@ func mqttVerdict(m mqttMeasured) ([]Invariant, MQTTStorage, bool) {
 		"offered %.0f and acknowledged %.0f of the %.0f requested (%.1f%% / %.1f%%; floor %.0f%%): a run that offered or had acknowledged less is a weaker test than asked for",
 		offered, acked, asked, pct(offered, asked), pct(acked, asked), p.MinOfferedRatio*100)
 	if p.Burst != (mqttload.Burst{}) {
+		complete, broken := m.Burst.CompleteBursts, m.Burst.BrokenBursts
+		planned := complete + broken
+		add(InvBurstOffered, complete > 0 && float64(complete) >= float64(planned)*p.MinOfferedRatio,
+			"%d complete and %d broken of %d scheduled bursts (%.1f%% complete, floor %.1f%%)",
+			complete, broken, planned, pct(float64(complete), float64(planned)), p.MinOfferedRatio*100)
 		add(InvBurstConfirmed, m.Drive.Sent == m.Drive.Acked,
 			"%d of %d burst-scenario publishes confirmed by PUBACK", m.Drive.Acked, m.Drive.Sent)
 	}
@@ -607,9 +617,7 @@ type mqttRun struct {
 func (r mqttRun) driveAndReconcile(ctx context.Context) (*MQTTReport, error) {
 	p := r.Profile
 	started := time.Now()
-	spec := mqttload.DriveSpec{
-		Rate: p.Rate, Duration: p.Duration, MetricKey: p.MetricKey, PadBytes: p.PadBytes, Burst: p.Burst,
-	}
+	spec := p.driveSpec()
 	if p.ReportInterval > 0 {
 		spec.ReportInterval = p.ReportInterval
 		spec.OnInterval = func(iv mqttload.Interval) {
@@ -683,6 +691,10 @@ func (r mqttRun) driveAndReconcile(ctx context.Context) (*MQTTReport, error) {
 		Profile: p, Drive: snap, Latency: lat, Held: held,
 		Persisted: qr.Persisted, Reached: qr.Reached, Rising: rising, QuiesceSecs: qr.Elapsed.Seconds(),
 		NeverConnected: r.Fleet.NeverConnected(), Mode: mode,
+		Burst: MQTTBurst{
+			Size: p.Burst.Size, IntervalSeconds: p.Burst.Interval.Seconds(), Devices: res.BurstDevices,
+			CompleteBursts: res.CompleteBursts, BrokenBursts: res.BrokenBursts,
+		},
 	}
 	if mode == IdentityFull {
 		// The ledger holds Accepted for PUBACKs and Ambiguous for everything else, so it is
@@ -695,7 +707,7 @@ func (r mqttRun) driveAndReconcile(ctx context.Context) (*MQTTReport, error) {
 
 	var burst *MQTTBurst
 	if res.BurstDevices > 0 {
-		burst = &MQTTBurst{Size: p.Burst.Size, IntervalSeconds: p.Burst.Interval.Seconds(), Devices: res.BurstDevices}
+		burst = &m.Burst
 	}
 	var parentWritesPerEvent *float64
 	if p.Projection.Prometheus != "" {
@@ -741,6 +753,12 @@ func perSec(n int64, d time.Duration) float64 {
 	return float64(n) / d.Seconds()
 }
 
+func (p MQTTProfile) driveSpec() mqttload.DriveSpec {
+	return mqttload.DriveSpec{
+		Rate: p.Rate, Duration: p.Duration, MetricKey: p.MetricKey, PadBytes: p.PadBytes, Burst: p.Burst,
+	}
+}
+
 // RunMQTT executes one MQTT load run end to end against the platform the handshake points at:
 // provision the scenario's devices and their credentials exactly as the HTTP mode does, connect
 // one MQTT session per device, publish at the profile's rate, wait for the platform to persist
@@ -763,16 +781,22 @@ func RunMQTT(ctx context.Context, hs *sim.Handshake, p MQTTProfile) (*MQTTReport
 		return nil, err
 	}
 
-	eventEndpoint, err := httpGraphQLFromWS(hs.Endpoints.EventMgmtWS)
-	if err != nil {
-		return nil, err
-	}
 	load := sim.Load{DeviceCount: p.Devices}
 	driver, err := sim.NewSim(p.Manifest, hs.Seed, load)
 	if err != nil {
 		return nil, err
 	}
-	rt, err := sim.NewRuntime(hs, load, sim.DeviceCount(driver.Manifest()))
+	deviceCount := sim.DeviceCount(driver.Manifest())
+	if p.Burst != (mqttload.Burst{}) {
+		if err := p.driveSpec().Validate(deviceCount); err != nil {
+			return nil, err
+		}
+	}
+	eventEndpoint, err := httpGraphQLFromWS(hs.Endpoints.EventMgmtWS)
+	if err != nil {
+		return nil, err
+	}
+	rt, err := sim.NewRuntime(hs, load, deviceCount)
 	if err != nil {
 		return nil, err
 	}

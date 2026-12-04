@@ -128,6 +128,9 @@ func TestBurstAggregateAccountsForEveryPublishedIdentity(t *testing.T) {
 	if !report.Passed() || report.Drive.Acked != 3 || len(records) != 3 {
 		t.Fatalf("got %d PUBACKs, %d wire records, want three of each and a passing run\n%s", report.Drive.Acked, len(records), report.Human())
 	}
+	if burst := report.Drive.Burst; burst == nil || burst.CompleteBursts != 1 || burst.BrokenBursts != 0 {
+		t.Fatalf("expected one complete burst\n%s", report.Human())
+	}
 	var instants []int64
 	for _, record := range records {
 		if record.OccurredTime.IsZero() || record.OccurredTime.Nanosecond()%1000 != 0 {

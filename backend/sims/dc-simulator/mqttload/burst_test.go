@@ -47,6 +47,28 @@ func TestBurstScheduleSkipsExpiredCycles(t *testing.T) {
 	}
 }
 
+func TestPlannedBurstsIncludeSkippedCyclesAndExcludeTruncatedOnes(t *testing.T) {
+	start := time.Unix(100, 0)
+	spec := DriveSpec{Rate: 1, Burst: Burst{Size: 3, Interval: 40 * time.Millisecond, Fraction: 0.5}}
+	schedule := spec.schedule(start, 0, 2)
+	for _, tt := range []struct {
+		duration time.Duration
+		want     int64
+	}{
+		{40 * time.Millisecond, 0},
+		{40*time.Millisecond + time.Nanosecond, 1},
+		{6*time.Second + 40*time.Millisecond, 1},
+		{12*time.Second + 40*time.Millisecond + time.Nanosecond, 3},
+	} {
+		if got := schedule.plannedBursts(start.Add(tt.duration)); got != tt.want {
+			t.Errorf("%s window: %d planned bursts, want %d", tt.duration, got, tt.want)
+		}
+	}
+	if got := spec.schedule(start, 1, 2).plannedBursts(start.Add(time.Minute)); got != 0 {
+		t.Fatalf("steady device planned %d bursts", got)
+	}
+}
+
 func TestBurstValidation(t *testing.T) {
 	spec := DriveSpec{Rate: 4, Duration: 12 * time.Second, MetricKey: "speed"}
 	for _, burst := range []Burst{

@@ -62,6 +62,20 @@ func (s deviceSchedule) next() time.Time {
 	return s.cycleStart.Add(time.Duration(s.member) * s.spacing)
 }
 
+// plannedBursts counts cycles whose last member is due before the publishing deadline.
+// This includes cycles the sender skips entirely.
+func (s deviceSchedule) plannedBursts(stopAt time.Time) int64 {
+	if s.size < 2 {
+		return 0
+	}
+	last := s.cycleStart.Add(time.Duration(s.size-1) * s.spacing)
+	remaining := stopAt.Sub(last)
+	if remaining <= 0 {
+		return 0
+	}
+	return int64(1 + (remaining-1)/s.period)
+}
+
 func (s *deviceSchedule) advance() {
 	s.member++
 	if s.member == s.size {
