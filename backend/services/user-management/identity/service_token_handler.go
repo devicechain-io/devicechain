@@ -17,13 +17,39 @@ import (
 // maxMintBodyBytes caps the mint request body read.
 const maxMintBodyBytes = 1 << 16
 
+// ServiceTokenCeilingMode controls the shared-secret mint's authority ceiling.
+type ServiceTokenCeilingMode string
+
+const (
+	ServiceTokenCeilingObserve ServiceTokenCeilingMode = "observe"
+	ServiceTokenCeilingEnforce ServiceTokenCeilingMode = "enforce"
+)
+
+const serviceTokenCeilingViolationCode = "SERVICE_TOKEN_CEILING_VIOLATION"
+
+// ServiceTokenCeilingError is the refusal of an authenticated, validated mint request.
+type ServiceTokenCeilingError struct {
+	Verdict auth.ServiceCeilingVerdict
+}
+
+func (e *ServiceTokenCeilingError) Error() string {
+	return "request exceeds the caller's service-token authority ceiling"
+}
+
+func (m ServiceTokenCeilingMode) check(result auth.ServiceCeilingResult) *ServiceTokenCeilingError {
+	if m == ServiceTokenCeilingEnforce && result.Verdict != auth.CeilingWithin {
+		return &ServiceTokenCeilingError{Verdict: result.Verdict}
+	}
+	return nil
+}
+
 // ServiceTokenHandler builds the HTTP handler for the service-token mint endpoint
 // (ADR-044 amendment) — the trust root of the synchronous cross-service call
 // primitive. secret returns the configured shared service secret (empty disables
 // minting, fail-closed); issue signs a service token for the requested subject +
 // authorities. It is a standalone function (not an inline closure over main's
 // globals) so every branch is unit-testable.
-func ServiceTokenHandler(secret func() string, issue func(subject string, authorities []string) (auth.IssuedToken, error), ceiling *ServiceCeilingObserver) http.Handler {
+func ServiceTokenHandler(secret func() string, issue func(subject string, authorities []string) (auth.IssuedToken, error), ceiling *ServiceCeilingObserver, mode ServiceTokenCeilingMode) http.Handler {
 	return BoundRequests(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost {
 			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
@@ -64,18 +90,25 @@ func ServiceTokenHandler(secret func() string, issue func(subject string, author
 			return
 		}
 		// Reject unknown authorities up front so a typo (e.g. "device:raed") fails
-		// fast here rather than opaquely at the callee's gate. AuthorityAll ("*") is
-		// a valid request — the shared-secret holder is trusted (the acknowledged
-		// blast radius), so this is a shape check, not an authorization ceiling.
+		// fast here rather than opaquely at the callee's gate. AuthorityAll ("*")
+		// passes this shape check and is judged by the ceiling below.
 		for _, a := range req.Authorities {
 			if !auth.ValidAuthority(a) {
 				http.Error(w, "unknown authority: "+a, http.StatusBadRequest)
 				return
 			}
 		}
-		// The authority ceiling is OBSERVED, never enforced, in this release: the verdict is
-		// counted and logged and the token is minted below whatever it says. ceiling may be nil.
-		ceiling.Observe(req.Subject, req.Authorities)
+		// Observe computes the verdict even when no observer is installed.
+		result := ceiling.Observe(req.Subject, req.Authorities)
+		if err := mode.check(result); err != nil {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusForbidden)
+			_ = json.NewEncoder(w).Encode(struct {
+				Code    string `json:"code"`
+				Message string `json:"message"`
+			}{Code: serviceTokenCeilingViolationCode, Message: err.Error()})
+			return
+		}
 		tok, err := issue(req.Subject, req.Authorities)
 		if err != nil {
 			http.Error(w, "failed to mint service token", http.StatusInternalServerError)
