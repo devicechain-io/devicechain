@@ -36,7 +36,7 @@ func testSharedIngestReadingBudget(t *testing.T, floor int, exhaust bool, want s
 	t.Helper()
 	worker, db, _ := newFencedPersistenceWorker(t)
 	api := worker.Api.(*model.Api)
-	require.NoError(t, db.AutoMigrate(&model.ReplayJob{}, &model.ReplayItem{}, &model.ReplayBudget{}, &model.ReplayReceipt{}))
+	require.NoError(t, db.AutoMigrate(&model.ReplayJob{}, &model.ReplayItem{}, &model.ReplayBudget{}, &model.ReplayQuotaAccount{}, &model.ReplayReceipt{}))
 	ctx := core.WithTenant(t.Context(), "acme")
 	id, err := api.SubmitReplay(ctx, model.ReplayJob{RequestID: "request", Actor: "operator"}, []model.ReplayItem{{
 		FailureID: "failure", Status: model.ReplayPending,
@@ -133,7 +133,7 @@ func TestReplayDeduplicatesBrokerAuthenticatedDelivery(t *testing.T) {
 
 func TestReplayEmptySelectionKeepsItsRequestID(t *testing.T) {
 	api := newFailedStore(t).Api
-	require.NoError(t, api.RDB.Database.AutoMigrate(&model.ReplayJob{}, &model.ReplayItem{}, &model.ReplayBudget{}))
+	require.NoError(t, api.RDB.Database.AutoMigrate(&model.ReplayJob{}, &model.ReplayItem{}, &model.ReplayBudget{}, &model.ReplayQuotaAccount{}))
 	ctx := core.WithTenant(t.Context(), "acme")
 	replay := FailedReplay{API: api}
 	selection := ReplaySelection{Limit: 1}

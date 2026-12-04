@@ -7,9 +7,6 @@ import (
 	"context"
 	"crypto/sha256"
 	"errors"
-	"os"
-	"strconv"
-	"sync/atomic"
 	"time"
 
 	"github.com/devicechain-io/dc-event-management/model"
@@ -43,8 +40,19 @@ type FailedReplay struct {
 	IncarnationFloor uint64
 	DeviceLock       func(context.Context, string, func(context.Context) error) error
 	Unavailable      error
+}
 
-	previewAdmission atomic.Pointer[core.TenantRateLimiter]
+// quotaCeiling reads the tenant's governed reading ceiling. Anything short of a resolved or
+// static ceiling admits nothing.
+func (r *FailedReplay) quotaCeiling(tenant string) (model.ReplayQuotaCeiling, bool) {
+	if r.Ceiling == nil {
+		return model.ReplayQuotaCeiling{}, false
+	}
+	ceiling := r.Ceiling(tenant)
+	if ceiling.Source != core.CeilingResolved && ceiling.Source != core.CeilingStatic {
+		return model.ReplayQuotaCeiling{}, false
+	}
+	return model.ReplayQuotaCeiling{RatePerSecond: ceiling.RatePerSecond, Burst: ceiling.Burst}, true
 }
 
 func replayDeviceVerdict(p *resolvedevent.PFailureProvenance, current resolvedevent.ReplayDevice) resolvedevent.ReplayReason {
@@ -89,37 +97,6 @@ func (r *FailedReplay) sourceCovered(ctx context.Context, source string) (bool, 
 	return r.API.ReplaySourceCovered(ctx, route, generation, sequence)
 }
 
-// The chart carries the event-management replica count into every Preview
-// pod. Split both the sustained rate and the burst before any archive reads.
-func (r *FailedReplay) admitPreview(ctx context.Context) error {
-	tenant, ok := core.TenantFromContext(ctx)
-	if !ok {
-		return core.ErrNoTenant
-	}
-	limiter := r.previewAdmission.Load()
-	if limiter == nil {
-		replicas := 1
-		if configured := os.Getenv("DC_REPLAY_PREVIEW_REPLICAS"); configured != "" {
-			n, err := strconv.Atoi(configured)
-			if err != nil || n < 1 {
-				return errors.New("failed-event replay preview requires a positive replica count")
-			}
-			replicas = n
-		}
-		const tenantBurst = 10
-		if replicas > tenantBurst {
-			return errors.New("failed-event replay preview requires at most ten event-management replicas")
-		}
-		share := core.StaticCeiling(1/float64(replicas), tenantBurst/replicas)
-		r.previewAdmission.CompareAndSwap(nil, core.NewTenantRateLimiter(share))
-		limiter = r.previewAdmission.Load()
-	}
-	if !limiter.Allow(tenant) {
-		return model.ErrReplayAdmissionLimited
-	}
-	return nil
-}
-
 func (r *FailedReplay) Submit(ctx context.Context, selection ReplaySelection, job model.ReplayJob, dryRun bool) (*model.ReplayJob, []model.ReplayItem, error) {
 	if r.Unavailable != nil {
 		return nil, nil, r.Unavailable
@@ -131,7 +108,7 @@ func (r *FailedReplay) Submit(ctx context.Context, selection ReplaySelection, jo
 		}
 	}
 	if dryRun {
-		if err := r.admitPreview(ctx); err != nil {
+		if err := r.API.DebitReplayDryRun(ctx); err != nil {
 			return nil, nil, err
 		}
 	} else if err := r.API.DebitReplayAdmission(ctx); err != nil {
@@ -535,13 +512,14 @@ func (r *FailedReplay) commitItem(ctx context.Context, tenant string, item model
 	})
 }
 
-// AdmitLiveReadings charges the same durable per-tenant budget the replay transaction uses.
+// AdmitLiveReadings spends free tokens from the reading quota the replay transaction debits.
+// It is the per-event live path until ingest processes hold reservations of their own.
 func (r *FailedReplay) AdmitLiveReadings(ctx context.Context, tenant string, readings int) (bool, error) {
 	if r.Inactive != nil && r.Inactive(tenant) {
 		return false, nil
 	}
-	ceiling := r.Ceiling(tenant)
-	if ceiling.Source != core.CeilingResolved && ceiling.Source != core.CeilingStatic {
+	ceiling, ok := r.quotaCeiling(tenant)
+	if !ok {
 		return false, nil
 	}
 	ctx = core.WithTenant(ctx, tenant)
@@ -551,7 +529,7 @@ func (r *FailedReplay) AdmitLiveReadings(ctx context.Context, tenant string, rea
 			return err
 		}
 		var err error
-		allowed, err = model.DebitIngestReadings(ctx, tx, ceiling.RatePerSecond, ceiling.Burst, readings)
+		allowed, err = model.DebitLiveQuota(ctx, tx, ceiling, readings)
 		return err
 	})
 	return allowed && err == nil, err
@@ -573,15 +551,19 @@ func (r *FailedReplay) commitFencedItem(ctx context.Context, tenant string, item
 				}
 				return completeReplayClaim(ctx, tx, item)
 			}
-			ceiling := r.Ceiling(tenant)
-			if ceiling.Source != core.CeilingResolved && ceiling.Source != core.CeilingStatic {
+			ceiling, ok := r.quotaCeiling(tenant)
+			if !ok {
 				return errReplayWait
 			}
+			// Replay never takes the live reserve, so a larger event could never be admitted.
 			charge := replayReadingCount(event)
-			if ceiling.RatePerSecond > 0 && charge > ceiling.Burst {
+			if ceiling.RatePerSecond > 0 && charge > ceiling.Burst-model.ReplayLiveReserve(ceiling.Burst) {
 				return errReplayOversize
 			}
-			allowed, err := model.DebitIngestReadings(ctx, tx, ceiling.RatePerSecond, ceiling.Burst, charge)
+			// The debit, the event write and the claim settlement commit together: the
+			// account's generation and ceiling are read here under its row lock, and a lost
+			// settlement rolls the debit back with the write.
+			allowed, err := model.DebitReplayQuota(ctx, tx, ceiling, charge)
 			if err != nil {
 				return err
 			}

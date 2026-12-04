@@ -20,7 +20,7 @@ import (
 
 func TestFailedReplayBoundsAndClaims(t *testing.T) {
 	api := failedEventsApi(t)
-	require.NoError(t, api.RDB.Database.AutoMigrate(&model.ReplayBudget{}))
+	require.NoError(t, api.RDB.Database.AutoMigrate(&model.ReplayBudget{}, &model.ReplayQuotaAccount{}))
 	ctx := scopedCtx(api, "acme", nil, string(auth.DeviceWrite))
 	claims, _ := auth.ClaimsFromContext(ctx)
 	claims.Subject = "actor"
@@ -55,7 +55,7 @@ func TestFailedReplayBoundsAndClaims(t *testing.T) {
 
 func TestFailedReplayAliasesShareCandidateBudget(t *testing.T) {
 	api := failedEventsApi(t)
-	require.NoError(t, api.RDB.Database.AutoMigrate(&model.ReplayBudget{}))
+	require.NoError(t, api.RDB.Database.AutoMigrate(&model.ReplayBudget{}, &model.ReplayQuotaAccount{}))
 	ctx := scopedCtx(api, "acme", nil, string(auth.DeviceWrite))
 	claims, _ := auth.ClaimsFromContext(ctx)
 	claims.Subject = "actor"
@@ -73,7 +73,7 @@ func TestFailedReplayAliasesShareCandidateBudget(t *testing.T) {
 
 func TestFailedReplayRequestIDAndStatusUseTenantScope(t *testing.T) {
 	api := failedEventsApi(t)
-	require.NoError(t, api.RDB.Database.AutoMigrate(&model.ReplayJob{}, &model.ReplayItem{}, &model.ReplayBudget{}))
+	require.NoError(t, api.RDB.Database.AutoMigrate(&model.ReplayJob{}, &model.ReplayItem{}, &model.ReplayBudget{}, &model.ReplayQuotaAccount{}))
 	acme := core.WithTenant(context.Background(), "acme")
 	foreign := scopedCtx(api, "foreign", nil, string(auth.DeviceWrite))
 	claims, _ := auth.ClaimsFromContext(foreign)
