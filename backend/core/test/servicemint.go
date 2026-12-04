@@ -12,6 +12,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -28,6 +29,7 @@ type serviceMintSite struct {
 	Unresolved         string
 	Kind               string // direct, forwarder, area, or directory
 	Ledgered           bool   // implementation mint, attributed at its callers
+	AreaBound          bool   // uses the area-bound endpoint in the scanned tree
 }
 
 type mintForwarder struct {
@@ -45,10 +47,7 @@ var noServiceToken = map[string]string{
 	"mcp": "Forwards the user's token; must never hold a service credential.",
 }
 
-// serviceMintSitesUnder parses production backend source. Import paths, rather than
-// local package aliases, identify mints. The judgement is separate from discovery.
-func serviceMintSitesUnder(root string, forwarders map[string]mintForwarder) ([]serviceMintSite, error) {
-	fset := token.NewFileSet()
+func mintAuthorityVocabulary(fset *token.FileSet, root string) (map[string]string, error) {
 	vocabulary, err := parser.ParseFile(fset, filepath.Join(root, "backend/core/auth/authority.go"), nil, parser.SkipObjectResolution)
 	if err != nil {
 		return nil, err
@@ -76,6 +75,17 @@ func serviceMintSitesUnder(root string, forwarders map[string]mintForwarder) ([]
 	}
 	if len(authorities) == 0 {
 		return nil, fmt.Errorf("no Authority constants found")
+	}
+	return authorities, nil
+}
+
+// serviceMintSitesUnder parses production backend source. Import paths, rather than
+// local package aliases, identify mints. The judgement is separate from discovery.
+func serviceMintSitesUnder(root string, forwarders map[string]mintForwarder) ([]serviceMintSite, error) {
+	fset := token.NewFileSet()
+	authorities, err := mintAuthorityVocabulary(fset, root)
+	if err != nil {
+		return nil, err
 	}
 	areaBound, err := areaBoundCallersUnder(fset, root)
 	if err != nil {
@@ -420,7 +430,40 @@ func serviceMintSitesUnder(root string, forwarders map[string]mintForwarder) ([]
 			sites = append(sites, serviceMintSite{File: "backend/services/" + dir.Name(), Caller: dir.Name(), Kind: "directory"})
 		}
 	}
+	for i := range sites {
+		sites[i].AreaBound = areaBound[sites[i].Caller]
+	}
 	return sites, nil
+}
+
+type mintPair struct {
+	Caller string `json:"caller"`
+	Grant  string `json:"grant"`
+}
+
+type mintSiteRecord struct {
+	mintPair
+	File string `json:"file"`
+	Func string `json:"func"`
+	Kind string `json:"kind"`
+}
+
+// Keep each site's provenance, including whether a pair is also used outside dead-letter handling.
+func mintSiteRecords(sites []serviceMintSite) []mintSiteRecord {
+	records := make([]mintSiteRecord, 0, len(sites))
+	for _, site := range sites {
+		if site.Ledgered || site.Unresolved != "" || site.Kind == "directory" || site.AreaBound {
+			continue
+		}
+		grant := strings.Join(slices.Sorted(slices.Values(site.Authorities)), ",")
+		records = append(records, mintSiteRecord{
+			mintPair: mintPair{Caller: site.Caller, Grant: grant},
+			File:     site.File,
+			Func:     site.Func,
+			Kind:     site.Kind,
+		})
+	}
+	return records
 }
 
 // areaBoundCallersUnder reads auth's closed area-bound list from source, as the Authority vocabulary

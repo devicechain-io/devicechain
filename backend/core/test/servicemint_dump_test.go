@@ -9,47 +9,14 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
-	"slices"
 	"strings"
 	"testing"
-
-	"github.com/devicechain-io/dc-microservice/auth"
 )
-
-type mintPair struct {
-	Caller string `json:"caller"`
-	Grant  string `json:"grant"`
-}
-
-type mintSiteRecord struct {
-	mintPair
-	File string `json:"file"`
-	Func string `json:"func"`
-	Kind string `json:"kind"`
-}
 
 type mintExemption struct {
 	mintPair
 	Class  string `json:"class"`
 	Reason string `json:"reason"`
-}
-
-// Keep the provenance of each site since a pair can have both dead-letter and ordinary sites.
-func mintSiteRecords(sites []serviceMintSite) []mintSiteRecord {
-	records := make([]mintSiteRecord, 0, len(sites))
-	for _, site := range sites {
-		if site.Ledgered || site.Unresolved != "" || site.Kind == "directory" || auth.IsAreaBoundCaller(site.Caller) {
-			continue
-		}
-		grant := strings.Join(slices.Sorted(slices.Values(site.Authorities)), ",")
-		records = append(records, mintSiteRecord{
-			mintPair: mintPair{Caller: site.Caller, Grant: grant},
-			File:     site.File,
-			Func:     site.Func,
-			Kind:     site.Kind,
-		})
-	}
-	return records
 }
 
 func writeMintSitesDump(path string, records []mintSiteRecord) error {
@@ -140,7 +107,7 @@ func TestServiceMintDumpWritesSharedSecretSites(t *testing.T) {
 		{Caller: "event-sources", Authorities: []string{"tenant:read"}, File: "backend/services/event-sources/source.go", Func: "gate", Kind: "forwarder"},
 		{Caller: "event-sources", Authorities: []string{"tenant:read"}, File: "backend/services/event-sources/main.go", Func: "run", Kind: "area"},
 		{Caller: "event-sources", File: "backend/services/event-sources", Kind: "directory"},
-		{Caller: "automation", Authorities: []string{"tenant:read"}, Kind: "direct"},
+		{Caller: "automation", Authorities: []string{"tenant:read"}, Kind: "direct", AreaBound: true},
 		{Caller: "event-sources", Kind: "direct", Unresolved: "unreadable authorities"},
 		{Ledgered: true, Kind: "direct"},
 	}
