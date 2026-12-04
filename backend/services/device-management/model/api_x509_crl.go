@@ -242,6 +242,10 @@ func (api *Api) PutDeviceRevocationList(ctx context.Context, req *RevocationList
 		if locked.ID != anchor.ID || locked.FingerprintSha256 != anchor.FingerprintSha256 {
 			return identity.InvalidAnchor("trust anchor %q changed while the list was being checked; upload it again", token)
 		}
+		issuer := x509trust.IssuerID{Key: rl.Issuer.Key, Name: rl.Issuer.Name}
+		if err := api.recordX509CRLWithdrawals(tx, locked, issuer); err != nil {
+			return err
+		}
 		if newList {
 			if err := identity.BumpRevocationRows(tx, locked.ID, 1); err != nil {
 				return err
@@ -251,7 +255,7 @@ func (api *Api) PutDeviceRevocationList(ctx context.Context, req *RevocationList
 		// a credential registered meanwhile has committed its links (and is matched) or waits for this
 		// commit and finds the entries.
 		if keepNew && res.NewlyRevoked > 0 {
-			return api.queueCrlRevocationKicksOnTx(tx, tenant, locked.ID, x509trust.IssuerID{Key: rl.Issuer.Key, Name: rl.Issuer.Name}, kickGen, linksWhole)
+			return api.queueCrlRevocationKicksOnTx(tx, tenant, locked.ID, issuer, kickGen, linksWhole)
 		}
 		return nil
 	})
@@ -316,6 +320,9 @@ func (api *Api) DeleteDeviceRevocationList(ctx context.Context, anchorToken, iss
 			return err
 		}
 		for i := range lists {
+			if err := identity.ArchiveCrlSerials(tx, tenant, anchor.ID, &lists[i], false); err != nil {
+				return err
+			}
 			if err := tx.Where("tenant_id = ? AND trust_anchor_id = ? AND revocation_list_id = ?",
 				tenant, anchor.ID, lists[i].ID).Delete(&identity.CrlEntryRow{}).Error; err != nil {
 				return err

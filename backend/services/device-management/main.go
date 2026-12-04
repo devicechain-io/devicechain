@@ -557,7 +557,11 @@ func buildApis(nmgr *messaging.NatsManager, rdbm *rdb.RdbManager, key *credentia
 	// END its sessions (model.SessionKicker). Without the callout there are no sessions of
 	// ours to end, and the kicker stays nil.
 	if nmgr.Microservice.InstanceConfiguration.Infrastructure.Nats.Auth.CalloutEnabled() {
-		api.SessionKicker = natsSessionKicker{nmgr: nmgr, instanceId: nmgr.Microservice.InstanceId}
+		requests := nmgr.Microservice.NewCounterVec("session_kick_requests_total",
+			"Device session kick requests by reason.", []string{"reason"})
+		requests.WithLabelValues(messaging.SessionKickCertificateRetired)
+		requests.WithLabelValues(messaging.SessionKickCertificateRevoked)
+		api.SessionKicker = natsSessionKicker{nmgr: nmgr, instanceId: nmgr.Microservice.InstanceId, requests: requests}
 		// A certificate revocation sweeps a device's sessions twice; the second must outlast an
 		// admission that was in flight at the first (the callout lookup timeout plus the broker's
 		// own authorization timeout). Refused at startup rather than run with no real re-sweep.
@@ -575,9 +579,11 @@ func buildApis(nmgr *messaging.NatsManager, rdbm *rdb.RdbManager, key *credentia
 type natsSessionKicker struct {
 	nmgr       *messaging.NatsManager
 	instanceId string
+	requests   *prometheus.CounterVec
 }
 
 func (k natsSessionKicker) KickDeviceSessions(ctx context.Context, tenant, reason string, deviceTokens []string) error {
+	k.requests.WithLabelValues(reason).Inc()
 	return messaging.NewSessionKickRequester(k.nmgr.Conn(), k.instanceId).KickDeviceSessions(ctx, tenant, reason, deviceTokens)
 }
 
@@ -1466,11 +1472,6 @@ func afterMicroserviceStarted(ctx context.Context) error {
 		return err
 	}
 
-	// Start retrying unconfirmed provisioning session kicks. After Svc.Start, which wired the
-	// NATS connection the kicker requests through.
-	if err = SessionKickDrain.Start(ctx); err != nil {
-		return err
-	}
 	if err = AgentProposalReaper.Start(ctx); err != nil {
 		return err
 	}
@@ -1579,6 +1580,11 @@ func afterMicroserviceStarted(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
+		if IssuerPin != nil {
+			CalloutResponder.WithRenewalBroker(IssuerPin.conn)
+			Api.CertificateSessionKicker = processor.NewCertificateSessionKicker(IssuerPin.conn, Microservice.InstanceId,
+				processor.NewCompleteSystemGather(IssuerPin.conn, Configuration.Callout.IssuerPinGatherWindowDuration()))
+		}
 		// A certificate that pins no credential yet registers its device, under the tenant's
 		// certificate profile, on its first connect.
 		if err = wireCalloutCertificateRegistration(CalloutResponder, Api, Configuration, infra); err != nil {
@@ -1611,7 +1617,8 @@ func afterMicroserviceStarted(ctx context.Context) error {
 		}
 	}
 
-	return nil
+	// Both kick transports must be installed before the first pass can run.
+	return SessionKickDrain.Start(ctx)
 }
 
 // Called before microservice has been stopped.

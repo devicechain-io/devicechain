@@ -78,6 +78,7 @@ func main() {
 	sinkURL := flag.String("sink", "", "the scenario sink's HTTP address (scenario-sink, usually through a port-forward); "+
 		"without it the deliveries out of the tenant are not judged")
 	authCalloutLog := flag.String("auth-callout-log", "", "device-management JSON-lines log; required to prove S6 certificate rejection after disable")
+	shadowEvidence := flag.String("shadow-evidence", "", "rig SHADOW storage snapshot for the end of the watched night")
 	peerPath := flag.String("peer-handshake", "", "second harborpulse tenant's handshake; enables S7")
 	peerSimURL := flag.String("peer-sim", "", "second harborpulse sim control API")
 	mcpURL := flag.String("mcp", "", "real MCP Streamable HTTP endpoint")
@@ -127,6 +128,7 @@ func main() {
 	report, err := scenarioverify.Run(ctx, scenarioverify.Config{
 		Handshake: hs, SimURL: *simURL, HTTP: httpc, StatusHTTP: simHTTP, S7: s7,
 		Poll: *poll, Settle: *settle, StartTimeout: *startTimeout, Day: *day, SinkURL: *sinkURL, AuthCalloutLog: *authCalloutLog,
+		ShadowEvidence: *shadowEvidence,
 	})
 	if err != nil {
 		if code, ok := stop.ExitCode(); ok {

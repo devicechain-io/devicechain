@@ -13,7 +13,71 @@ import (
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/auth"
+	"github.com/prometheus/client_golang/prometheus"
 )
+
+func TestServiceTokenHandlerEnforcesCeilingBeforeSigning(t *testing.T) {
+	const secret = "shared-service-secret"
+	cases := []struct {
+		subject     string
+		authority   auth.Authority
+		caller      string
+		verdict     auth.ServiceCeilingVerdict
+		wantStatus  int
+		wantSigning int
+	}{
+		{"event-management", auth.CommandWrite, "event-management", auth.CeilingOver, http.StatusForbidden, 0},
+		{"event-management", auth.AuthorityAll, "event-management", auth.CeilingWildcard, http.StatusForbidden, 0},
+		{"unknown-service", auth.DeviceRead, auth.UnknownCallerLabel, auth.CeilingUnknownCaller, http.StatusForbidden, 0},
+		{"event-processing", auth.CommandWrite, "event-processing", auth.CeilingWithin, http.StatusOK, 1},
+	}
+
+	observers := map[string]*ServiceCeilingObserver{
+		"with recorder":    NewServiceCeilingObserver(prometheus.NewRegistry(), "usermanagement"),
+		"without recorder": nil,
+	}
+	for name, observer := range observers {
+		t.Run(name, func(t *testing.T) {
+			for _, tc := range cases {
+				t.Run(string(tc.verdict), func(t *testing.T) {
+					signed := 0
+					issue := func(string, []string) (auth.IssuedToken, error) {
+						signed++
+						return auth.IssuedToken{Token: "signed", ExpiresAt: time.Now().Add(time.Minute)}, nil
+					}
+					h := ServiceTokenHandler(func() string { return secret }, issue, observer, ServiceTokenCeilingEnforce)
+					var body bytes.Buffer
+					if err := json.NewEncoder(&body).Encode(auth.ServiceTokenRequest{
+						Subject: tc.subject, Authorities: []string{string(tc.authority)},
+					}); err != nil {
+						t.Fatal(err)
+					}
+					req := httptest.NewRequest(http.MethodPost, auth.ServiceTokenPath, &body)
+					req.Header.Set(auth.ServiceSecretHeader, secret)
+					rec := httptest.NewRecorder()
+					h.ServeHTTP(rec, req)
+					if rec.Code != tc.wantStatus || signed != tc.wantSigning {
+						t.Fatalf("status %d, signer calls %d, body %s, want status %d and signer calls %d",
+							rec.Code, signed, rec.Body.String(), tc.wantStatus, tc.wantSigning)
+					}
+					if tc.wantStatus == http.StatusForbidden {
+						var refusal struct {
+							Code string `json:"code"`
+						}
+						if err := json.Unmarshal(rec.Body.Bytes(), &refusal); err != nil || refusal.Code != "SERVICE_TOKEN_CEILING_VIOLATION" {
+							t.Fatalf("unexpected refusal body %s: %v", rec.Body.String(), err)
+						}
+					}
+					if observer != nil {
+						if got := counterValue(t, observer.Counter(tc.caller, tc.verdict)); got != 1 {
+							t.Fatalf("%s{%s} count = %v, want 1", tc.verdict, tc.caller, got)
+						}
+					}
+				})
+			}
+		})
+	}
+}
 
 // The mint endpoint is the trust root of the sync-call primitive, so every branch
 // is covered: happy path (and the minted token actually validates), method guard,
@@ -43,7 +107,7 @@ func TestServiceTokenHandler(t *testing.T) {
 			req.Header.Set(auth.ServiceSecretHeader, presented)
 		}
 		rec := httptest.NewRecorder()
-		ServiceTokenHandler(secretFn, issue, nil).ServeHTTP(rec, req)
+		ServiceTokenHandler(secretFn, issue, nil, ServiceTokenCeilingEnforce).ServeHTTP(rec, req)
 		return rec
 	}
 
@@ -74,13 +138,15 @@ func TestServiceTokenHandler(t *testing.T) {
 		secretFn  func() string
 		want      int
 	}{
-		"non-POST rejected":          {http.MethodGet, secret, nil, withSecret, http.StatusMethodNotAllowed},
-		"unconfigured secret 503":    {http.MethodPost, secret, okReq, noSecret, http.StatusServiceUnavailable},
-		"wrong secret 401":           {http.MethodPost, "nope", okReq, withSecret, http.StatusUnauthorized},
+		"non-POST rejected":          {http.MethodGet, "", nil, noSecret, http.StatusMethodNotAllowed},
+		"unconfigured secret 503":    {http.MethodPost, "", nil, noSecret, http.StatusServiceUnavailable},
+		"wrong secret 401":           {http.MethodPost, "nope", nil, withSecret, http.StatusUnauthorized},
 		"empty presented secret 401": {http.MethodPost, "", okReq, withSecret, http.StatusUnauthorized},
+		"invalid body 400":           {http.MethodPost, secret, nil, withSecret, http.StatusBadRequest},
 		"missing subject 400":        {http.MethodPost, secret, auth.ServiceTokenRequest{Authorities: []string{string(auth.DeviceRead)}}, withSecret, http.StatusBadRequest},
 		"missing authorities 400":    {http.MethodPost, secret, auth.ServiceTokenRequest{Subject: "x"}, withSecret, http.StatusBadRequest},
 		"unknown authority 400":      {http.MethodPost, secret, auth.ServiceTokenRequest{Subject: "x", Authorities: []string{"device:raed"}}, withSecret, http.StatusBadRequest},
+		"area-bound subject 403":     {http.MethodPost, secret, auth.ServiceTokenRequest{Subject: "automation", Authorities: []string{"device:raed"}}, withSecret, http.StatusForbidden},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -100,7 +166,7 @@ func TestServiceTokenHandlerRefusesAreaBoundSubjects(t *testing.T) {
 		issued++
 		return auth.IssuedToken{Token: "t", ExpiresAt: time.Now().Add(time.Minute)}, nil
 	}
-	h := ServiceTokenHandler(func() string { return secret }, issue, nil)
+	h := ServiceTokenHandler(func() string { return secret }, issue, nil, ServiceTokenCeilingObserve)
 	do := func(subject string, authorities ...string) int {
 		var buf bytes.Buffer
 		_ = json.NewEncoder(&buf).Encode(auth.ServiceTokenRequest{Subject: subject, Authorities: authorities})

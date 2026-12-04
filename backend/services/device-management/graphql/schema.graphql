@@ -3823,6 +3823,30 @@ type DeviceCredentialSearchResults {
     pagination: SearchResultsPagination!
 }
 
+"""A certificate replacement pinned on an existing device."""
+type DeviceCertificateRenewal {
+    """Cursor for reading older renewals."""
+    id: ID!
+    """Token of the credential being replaced."""
+    predecessorToken: String!
+    """Token of the replacement credential pinned beside it."""
+    replacementToken: String!
+    """Certificate fingerprint of the predecessor."""
+    predecessorFingerprint: String!
+    """Certificate fingerprint of the replacement."""
+    replacementFingerprint: String!
+    """When the predecessor's certificate expires, as an RFC 3339 timestamp."""
+    predecessorExpiresAt: String!
+    """When the replacement was pinned, as an RFC 3339 timestamp."""
+    createdAt: String!
+    """When the device first connected with the replacement, as an RFC 3339 timestamp; null until it has."""
+    firstUsedAt: String
+    """When the predecessor's credential was retired."""
+    retiredAt: String
+    """When this unused replacement was removed."""
+    supersededAt: String
+}
+
 """
 One append-only record of a physical unit swap: the failed hardware was retired and a new unit bound
 to the same logical device identity, so the device's events, alarms, relationships, group membership
@@ -4129,6 +4153,12 @@ type ProvisioningProfile implements Model & TokenReference & NamedEntity & Metad
     profile that authenticates by secret. A certificate profile has no provision secret.
     """
     trustAnchor: DeviceTrustAnchor
+    """Preview. Whether this certificate profile allows in-place renewal."""
+    x509RenewalEnabled: Boolean!
+    """Preview. Seconds after expiry during which a predecessor may authorize renewal."""
+    x509RenewalGraceSeconds: Int!
+    """Preview. Whether the first successful grant retires the predecessor before its expiry."""
+    x509RetireOnFirstUse: Boolean!
 }
 
 """
@@ -4247,6 +4277,19 @@ input ProvisioningProfileUpdateRequest {
     an anchor on a profile that authenticates by secret.
     """
     trustAnchorToken: String
+}
+
+"""
+Preview. Settings for in-place certificate renewal on a provisioning profile. Omitted fields keep
+their stored values. Explicit nulls are refused.
+"""
+input X509RenewalPolicyInput {
+    """Enable or disable in-place certificate renewal. New profiles default to disabled."""
+    enabled: Boolean
+    """Seconds after expiry during which renewal is allowed, from 0 to 604800. Defaults to zero."""
+    graceSeconds: Int
+    """Retire the predecessor on the replacement's first successful grant. Defaults to false."""
+    retireOnFirstUse: Boolean
 }
 
 """Criteria for listing provisioning profiles. Every facet is optional and they AND together."""
@@ -7947,6 +7990,15 @@ type Query {
         """The facets the listed device credentials must match, and the page to return."""
         criteria: DeviceCredentialSearchCriteria!
     ): DeviceCredentialSearchResults!
+    """A device's certificate renewals, newest first. Requires device:write."""
+    deviceCertificateRenewals(
+        """Token of the device whose renewals are listed."""
+        deviceToken: String!
+        """Exclusive cursor returned by a previous page."""
+        beforeId: ID
+        """Defaults to 100 and is capped at 1000."""
+        pageSize: Int
+    ): [DeviceCertificateRenewal!]!
     """
     Lists device replacement records, newest first, optionally narrowed to one device. There is no
     by-id or by-token query: a replacement is never addressed on its own, only read as part of a
@@ -9335,6 +9387,16 @@ type Mutation {
         token: String!
         """The fields to change."""
         request: ProvisioningProfileUpdateRequest!
+    ): ProvisioningProfile!
+    """
+    Preview. Updates the in-place renewal policy for a certificate provisioning profile.
+    Requires device:write.
+    """
+    setProvisioningProfileRenewal(
+        """Token of the certificate provisioning profile."""
+        token: String!
+        """The renewal settings to change."""
+        input: X509RenewalPolicyInput!
     ): ProvisioningProfile!
     """
     Deletes a provisioning profile outright. Refused while any credential it issued still exists,

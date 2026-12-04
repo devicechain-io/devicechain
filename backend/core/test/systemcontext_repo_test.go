@@ -115,7 +115,7 @@ var sanctionedSystemContexts = map[string][]string{
 	"backend/services/device-management/model/session_kick_pending.go": {
 		"Api.tenantsOwingKicks", "Api.observeSessionKicks",
 	},
-	"backend/services/device-management/model/session_kick_revocation.go":     {"Api.tenantsOwingRevocationKicks"},
+	"backend/services/device-management/model/session_kick_revocation.go":     {"Api.tenantsOwingCertificateKicks"},
 	"backend/services/device-management/model/api_x509_revocation_markers.go": {"Api.tenantsOwingMarkers"},
 	// The agent-proposal reaper: one conditional update that can only move overdue PROPOSED rows to EXPIRED.
 	"backend/services/device-management/model/api_agent_proposals.go": {"Api.ExpireAgentProposals"},
@@ -123,6 +123,9 @@ var sanctionedSystemContexts = map[string][]string{
 	// 30-day retention purge: one bounded DELETE of proposals decided more than 30 days ago,
 	// never a PROPOSED one; neither reads a row back nor writes anything but that.
 	"backend/services/command-delivery/model/agent_approval.go": {"Api.ExpireAgentProposals", "Api.PurgeAgentProposals"},
+	// The renewal-admission migration adds nullable queue columns (instance-wide DDL) and runs one
+	// update that disables every pin a pre-release callout left staged, in all tenants.
+	"backend/services/device-management/schema/migration_x509_renewal_admission.go": {"NewX509RenewalAdmissionSchema"},
 	"backend/services/device-management/schema/migration_credential_secret_digest.go": {
 		"CountForeignCredentialDigests", "DigestPlaintextCredentialSecrets",
 	},

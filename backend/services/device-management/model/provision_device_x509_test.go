@@ -97,10 +97,10 @@ func TestProvisioningCodesCoverTheRefusals(t *testing.T) {
 	for _, r := range []*ProvisioningRefusal{ErrProvisioningFailed, ErrProvisioningNotRegistered, ErrProvisioningNotEarmarked,
 		ErrProvisioningDeviceDisabled, ErrProvisioningTypeMismatch, ErrProvisioningTokenCollision,
 		ErrProvisioningAlreadyProvisioned, ErrProvisioningRevoked, ErrProvisioningLimitExceeded, ErrProvisioningUnavailable,
-		ErrProvisioningMisconfigured, ErrProvisioningCredentialTypeUnsupported, invalidProvisioning("x")} {
+		ErrProvisioningMisconfigured, ErrProvisioningCredentialTypeUnsupported, ErrProvisioningRenewalOCSP, invalidProvisioning("x")} {
 		assert.True(t, codes[r.Code], "refusal code %s is not in ProvisioningCodes", r.Code)
 	}
-	assert.Len(t, codes, 12)
+	assert.Len(t, codes, 13)
 }
 
 // ALLOW_NEW creates the device and its pinned credential in one transaction, and the credential

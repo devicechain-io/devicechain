@@ -7,7 +7,7 @@ title: Connecting with a Certificate
 
 A device can authenticate to the platform broker with an X.509 client certificate instead of a token or a password. This guide takes you from a certificate authority (CA) to a device publishing its first event, and shows both ways a certificate can become a device: a **pinned credential** you create for a device that exists, and a **certificate profile** that registers devices the first time they connect.
 
-How the platform decides to trust a certificate, and where that trust stops, is in [Certificate identity](../concepts/device-certificates.md). Read its [limits](../concepts/device-certificates.md#not-supported) before you plan a fleet around this: there is no CRL fetching (lists are uploaded), OCSP is an optional per-anchor check that is off by default, name-constrained CAs are refused, and renewal is not available yet.
+How the platform decides to trust a certificate, and where that trust stops, is in [Certificate identity](../concepts/device-certificates.md). Read its [limits](../concepts/device-certificates.md#not-supported) before you plan a fleet around this: there is no CRL fetching (lists are uploaded), OCSP is an optional per-anchor check that is off by default, name-constrained CAs are refused.
 
 :::note Status
 Available over MQTT on the platform broker. HTTP ingest and LwM2M do not accept client certificates.
@@ -120,7 +120,7 @@ Use this for a fleet that comes off a production line with certificates already 
 2. Set `maxDevices`. Under `ALLOW_NEW`, any certificate the anchor's CA issues with a common name that no device has used registers a new device, so the cap and a narrow anchor are what bound the damage of a mistake.
 3. Start the fleet. The first time a device connects, the platform creates it with the certificate's common name as its external id, pins the certificate to it and lets it in. Later connects use the pin.
 
-The device's token is derived from its common name, which matters for the client id below. Registration on first connect creates new devices only. A device you created and earmarked for the profile cannot register by certificate yet, and neither can a device whose provisioning was reset; give those devices a pinned credential (option A). A device that holds one certificate and then presents a different one is refused until renewal is available, so add the new certificate as a pinned credential first.
+The device's token is derived from its common name, which matters for the client id below. Registration on first connect creates new devices only. A device you created and earmarked for the profile cannot register by certificate yet, and neither can a device whose provisioning was reset; give those devices a pinned credential (option A). For existing devices, see [in-place renewal](#renewal).
 
 ## Connect {#connect}
 
@@ -189,8 +189,32 @@ Like every device refusal, the device sees only CONNACK return code 5. The reaso
 ## Retries and lifetimes {#lifetimes}
 
 - **Retry with backoff.** A device refused for `jit_rate_limited` or `jit_busy` is not wrong; MQTT has no way to say "try later". Retry with exponential backoff and full jitter, so a factory run does not hammer the broker.
-- **The session ends at the earliest expiry.** The platform closes the session when the earliest certificate in the chain expires, with no grace. Renew before then and reconnect with the new certificate. Until renewal is available, a device needs the new certificate pinned as a second credential (option A) before the old one expires.
+- **The session ends at the earliest expiry.** The platform closes the session when the earliest certificate in the chain expires. Renewal grace only affects whether the old credential can authorize a replacement.
 - **A 5-minute allowance** covers a certificate that was issued moments ago for a device whose clock is slightly behind.
+
+## Renew a certificate in place {#renewal}
+
+After creating a certificate provisioning profile, enable renewal with the Preview GraphQL mutation `setProvisioningProfileRenewal`. The mutation requires `device:write`.
+
+```graphql
+mutation EnableCertificateRenewal($token: String!) {
+  setProvisioningProfileRenewal(token: $token, input: { enabled: true }) {
+    x509RenewalEnabled
+    x509RenewalGraceSeconds
+    x509RetireOnFirstUse
+  }
+}
+```
+
+Issue a new client certificate with the same common name and public key, under the same trust anchor, with a later chain expiry. Reconnect over MQTT using the same client ID and the new certificate. A successful renewal adds a pin to the original device and is counted as `jit_renewed` when the renewal connect is granted.
+
+The old pin expires on schedule by default. Pass `retireOnFirstUse: true` in the mutation's `input` to retire it when the callout first grants a session to the new pin. Early retirement queues a sweep of the device's broker sessions, so the new connection may need to reconnect. The `graceSeconds` input defaults to zero and can allow up to seven days after expiry to renew. Omitted settings keep their stored values. A disabled or revoked predecessor cannot authorize a renewal. During grace, a predecessor serial previously listed on a stored CRL still blocks renewal after the CA drops the entry. A newer certificate can supersede an unused replacement. Renewal history records when that replacement was removed.
+
+If a private key is compromised, revoke its earliest certificate in the renewal history. This revokes every pin in that renewal chain that shares the key, including replacements that have already been used. Issue a certificate with a fresh key and pin it manually.
+
+Use [a manual pin](#pinned) to change keys, change anchors, or manage certificates under an OCSP-enabled anchor. Each device can hold up to three certificate pins. During a rolling upgrade, a v1.11 pod can use an existing pin and will refuse a replacement that is still unpinned.
+
+Use `deviceCredentials` and `deviceCertificateRenewals` in GraphQL, or `dcctl device credentials DEVICE_TOKEN`, to inspect current credentials and renewal history. These reads require `device:write`.
 
 ## Connect from the C# SDK {#csharp-sdk}
 
@@ -232,7 +256,7 @@ The simulator plays certificate devices: `dc-simulator --x509` mints a throwaway
 
 - **No CRL fetching; OCSP is optional and limited.** Upload a CA's revocation list to the trust anchor, or revoke a certificate by fingerprint; both refuse it from its next connect and also end the open sessions it affects (check `sessionsEnded` in the result). A CA-level revocation reconnects every device under the anchor. To stop one device without revoking a certificate, disable its credential (or the device, or the anchor). An anchor can also ask the certificate's OCSP responder at connect (`ocspMode` of `ENFORCE_KNOWN` or `REQUIRE_CURRENT`; the default is `OFF`, and the instance switch `deviceManagement.callout.ocsp.enabled` is off until an operator turns it on). A revoked answer refuses that connect, but it does not yet end live sessions or update the revocation store, and there is no background refresh. See [Revocation](../concepts/device-certificates.md#revocation).
 - **A name-constrained CA is refused.** The trust anchor is the identity boundary.
-- **No renewal of a registered device by presenting a new certificate, and no adoption of a reset device.** Not available yet.
+- **Adoption after reset.** Use a pinned certificate to restore certificate access.
 - **No certificates over HTTP or LwM2M.**
 
 The [concept page](../concepts/device-certificates.md#not-supported) says why. For the broker side, including what changes when you upgrade an existing instance, see [Certificate authentication](../deployment/device-certificates.md).

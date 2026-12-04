@@ -148,6 +148,8 @@ type DeviceCredential struct {
 	// display and audit. It is public; nothing authenticates from it (the pin in CredentialId
 	// and the presented chain do).
 	CertificatePem sql.NullString
+	// CertificateRenewalPending marks a replacement whose first grant is still unrecorded.
+	CertificateRenewalPending bool `gorm:"not null;default:false"`
 	// CredentialId is what the credential is looked up by. For MQTT_BASIC it is the
 	// username as sent. For ACCESS_TOKEN it is the keyed digest of the token, never the
 	// token: the token is a bearer secret, and a copy of the database must not hold one.
