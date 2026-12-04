@@ -246,7 +246,9 @@ export function DeviceImportForm({ onDone }: { onDone: (message: string) => void
               <DataTableCell>
                 <Badge variant={outcomeVariant(o.outcome)}>{t(`importOutcome_${o.outcome}`)}</Badge>
               </DataTableCell>
-              <DataTableCell className="text-muted-foreground">{o.message ?? '—'}</DataTableCell>
+              <DataTableCell className="text-muted-foreground">
+                {o.code === 'TOKEN_QUARANTINED' ? `TOKEN_QUARANTINED · ${o.message}` : (o.message ?? '—')}
+              </DataTableCell>
             </DataTableRow>
           ))}
         </DataTableBody>

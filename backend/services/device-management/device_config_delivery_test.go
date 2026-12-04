@@ -11,6 +11,7 @@ import (
 	"go/token"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -27,11 +28,14 @@ import (
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/devicechain-io/dc-microservice/rdb/sqlitetest"
 	"github.com/devicechain-io/dc-microservice/service"
+	"github.com/devicechain-io/dc-microservice/storehold/holdtest"
 	"github.com/devicechain-io/dc-microservice/streams"
 	"github.com/devicechain-io/dc-microservice/test/msgtest"
 	nats "github.com/nats-io/nats.go"
 	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
 )
 
 // These tests run the configuration delivery loop over a real embedded broker, through the
@@ -316,6 +320,76 @@ func TestConfigurationDeliveryLoop(t *testing.T) {
 	require.Eventually(t, func() bool { return !configState(t, ctx, "dev").Pending }, 10*time.Second, 20*time.Millisecond)
 	require.NotNil(t, configState(t, ctx, "dev").Reported.LastSyncAt)
 	require.Empty(t, f.letters(t), "a healthy loop wrote a dead letter")
+}
+
+func TestAForwardedReportHeldThroughReuseCannotUpdateTheReplacement(t *testing.T) {
+	f := startDeliveryFixture(t)
+	ctx := seedConfiguredDevice(t, "acme", "dev")
+	db := Api.RDB.DB(ctx)
+	require.NoError(t, db.AutoMigrate(&model.DeviceTokenTombstone{}, &model.DeviceTokenIncarnation{},
+		&model.DeviceAlias{}, &model.FleetOperation{}, &model.FleetOperationLine{}, &model.IntegrationUnregisteredDevice{}))
+	js, err := f.nc.JetStream()
+	require.NoError(t, err)
+	// Event-sources normally provisions the capture stream that the reuse window reads.
+	_, err = js.AddStream(&nats.StreamConfig{
+		Name:      messaging.StreamName(f.instance, streams.DeviceEventsCapture),
+		Subjects:  messaging.DeviceEventsSubjects(f.instance),
+		MaxAge:    time.Hour,
+		Retention: nats.WorkQueuePolicy,
+	})
+	require.NoError(t, err)
+	Api.TokenQuarantine = tokenQuarantineBroker{nats: NatsManager}
+	window, err := Api.TokenQuarantine.DownstreamWindow(ctx, "acme")
+	require.NoError(t, err)
+	setMode(t, ctx, "dev", "eco")
+	original := configState(t, ctx, "dev").Desired
+
+	var blocked atomic.Bool
+	blocked.Store(true)
+	require.NoError(t, db.Callback().Create().Before("gorm:create").Register("test:hold_report", func(tx *gorm.DB) {
+		if state, ok := tx.Statement.Dest.(*model.DeviceConfigurationState); ok && state.ReportedRevision.Valid && blocked.Load() {
+			tx.AddError(holdtest.DiskFull)
+		}
+	}))
+	// This is the DeviceReports stream copy that the MQTT store forwarder publishes.
+	subject := messaging.DeviceScopedSubject(f.instance, "acme", streams.DeviceReports, "dev")
+	msg := nats.NewMsg(subject)
+	msg.Data = []byte(fmt.Sprintf(`{"v":1,"kind":"config.status","revision":%d,"digest":%q,"status":"APPLIED"}`,
+		original.Revision, original.Digest))
+	msg.Header.Set(nats.MsgIdHdr, messaging.MqttMessageStoreDedupID("acme", time.Now(), 1))
+	ack, err := js.PublishMsg(msg)
+	require.NoError(t, err)
+	require.Eventually(t, func() bool {
+		return testutil.ToFloat64(DeviceReportsConsumer.Hold.Held.(prometheus.Gauge)) == 1
+	}, 10*time.Second, 20*time.Millisecond)
+
+	deleted, err := Api.DeleteDevice(ctx, "dev")
+	require.NoError(t, err)
+	require.True(t, deleted)
+	tombstone, quarantined, err := Api.DeviceTokenQuarantine(ctx, "dev")
+	require.NoError(t, err)
+	require.True(t, quarantined)
+	// Advance the age of the tombstone and let JetStream discard its stored copy.
+	// The in-process hold still owns the delivery and will retry it.
+	require.NoError(t, db.Model(&model.DeviceTokenTombstone{}).Where("token = ?", "dev").
+		UpdateColumn("deleted_at", time.Now().Add(-window-time.Second)).Error)
+	require.NoError(t, js.DeleteMsg(ack.Stream, ack.Sequence))
+	replacement, err := Api.CreateDevice(ctx, &model.DeviceCreateRequest{Token: "dev", DeviceTypeToken: "sensor"})
+	require.NoError(t, err)
+	openedAt := time.Now().UTC()
+	incarnation := &model.DeviceTokenIncarnation{
+		Token: "dev", Generation: tombstone.Generation, DeviceId: &replacement.ID, OpenedAt: &openedAt,
+	}
+	require.NoError(t, db.Create(incarnation).Error) // SQLite has no incarnation trigger.
+	setMode(t, ctx, "dev", "eco")
+	current := configState(t, ctx, "dev").Desired
+	require.Equal(t, original.Revision, current.Revision)
+	require.Equal(t, original.Digest, current.Digest)
+	blocked.Store(false)
+	require.Eventually(t, func() bool {
+		return testutil.ToFloat64(DeviceReportsConsumer.Hold.Held.(prometheus.Gauge)) == 0
+	}, 10*time.Second, 20*time.Millisecond)
+	require.True(t, configState(t, ctx, "dev").Pending, "the held predecessor report updated the replacement")
 }
 
 // Malformed and oversized reports are dead-lettered and counted, never applied; the state row is

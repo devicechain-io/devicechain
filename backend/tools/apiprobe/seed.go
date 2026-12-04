@@ -114,6 +114,10 @@ func runSeed(ctx context.Context, argv []string) error {
 		out.Entities = append(out.Entities, rows...)
 	}
 
+	if err := seedDeviceLifecycle(ctx, session, c.areaURL("device-management"), base, deployed, st, os.Stdout); err != nil {
+		return err
+	}
+
 	// The admin-plane row. Skipped by name, like an entity, when the caller named no
 	// provider or the baseline cannot express it; never silently.
 	entitySkips := len(skipped)

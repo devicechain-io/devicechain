@@ -388,6 +388,13 @@ func exceptionGrant(g *grant, instance, area string) {
 	case mqttBackoffArea:
 		// Reading the depth of the MQTT message store (the connect back-off). State only.
 		g.api("STREAM.INFO." + messaging.MqttMessageStore)
+		// Token reuse needs live capture retention and proof that the store leader
+		// has nothing left for the deleted token through its sequence barrier.
+		g.api("STREAM.INFO."+messaging.StreamName(instance, streams.DeviceEventsCapture),
+			"STREAM.MSG.GET."+messaging.MqttMessageStore)
+		for _, d := range messaging.MqttFailClosedConsumerNames(instance) {
+			g.api("CONSUMER.INFO." + messaging.MqttMessageStore + "." + d)
+		}
 		// EVICTING ONE DEVICE'S LEAST RECENTLY USED SESSION (messaging.MqttSessionEvictor), which is
 		// how the auth callout bounds the persistent sessions one device holds: read one session
 		// record by its subject, delete the consumers it names and then the record, as the gateway's

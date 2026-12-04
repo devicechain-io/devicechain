@@ -285,6 +285,7 @@ func TestReadSweepSuppliesSeededTokens(t *testing.T) {
 	}{
 		{"device-management.deviceProfileVersions", "probe-device-profile"},
 		{"device-management.deviceCommandVocabulary", "probe-device"},
+		{"device-management.deviceTokenQuarantine", "probe-device"},
 		{"dashboard-management.dashboardVersions", "probe-dashboard"},
 		{"outbound-connectors.connectorVersions", "probe-connector"},
 		{"device-management.geoFencesByToken", "probe-geo-fence"},

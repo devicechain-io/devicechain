@@ -80,6 +80,8 @@ IMAGE="${MDIFF_IMAGE:-timescale/timescaledb:latest-pg16@sha256:61f891691050da603
 # the tool connects to whatever port we discover below, and the port is bound to
 # 127.0.0.1 rather than 0.0.0.0 so it is never exposed off-box.
 PORT="${MDIFF_PORT:-}"
+# Match Docker's IPv4 loopback binding even when localhost resolves to ::1 first.
+HOST="${MDIFF_HOST:-127.0.0.1}"
 PASSWORD="postgres"
 DB="dcmigrationdiff"
 
@@ -165,7 +167,7 @@ cd "$TOOL_DIR"
 go run . \
   -mode "$MODE" \
   -container "$CONTAINER" \
-  -host localhost -port "$HOST_PORT" \
+  -host "$HOST" -port "$HOST_PORT" \
   -user postgres -password "$PASSWORD" \
   -db "$DB" \
   -golden-dir "$GOLDEN_DIR"
@@ -177,7 +179,7 @@ if [ "$MODE" = "verify" ]; then
   echo "==> Running migrationdiff (mode=coverage)"
   go run . \
     -mode coverage \
-    -host localhost -port "$HOST_PORT" \
+    -host "$HOST" -port "$HOST_PORT" \
     -user postgres -password "$PASSWORD" \
     -db "$DB"
 
@@ -196,7 +198,7 @@ if [ "$MODE" = "verify" ]; then
   go run . \
     -mode replay \
     -container "$CONTAINER" \
-    -host localhost -port "$HOST_PORT" \
+    -host "$HOST" -port "$HOST_PORT" \
     -user postgres -password "$PASSWORD" \
     -db "$DB"
 

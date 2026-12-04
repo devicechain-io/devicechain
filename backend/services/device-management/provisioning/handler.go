@@ -478,6 +478,8 @@ func resultForCode(r *model.ProvisioningRefusal) string {
 		return ResultTypeMismatch
 	case model.ProvisioningCodeTokenCollision:
 		return ResultTokenCollision
+	case model.TokenQuarantinedCode:
+		return ResultTokenQuarantined
 	case model.ProvisioningCodeAlreadyProvisioned:
 		return ResultAlreadyProvisioned
 	case model.ProvisioningCodeLimitExceeded:

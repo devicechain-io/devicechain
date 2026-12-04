@@ -2815,6 +2815,13 @@ export type DeviceByTokenQueryVariables = Exact<{
 
 export type DeviceByTokenQuery = { devicesByToken: Array<{ id: string, token: string, name: string | null, description: string | null, externalId: string | null, metadata: string | null, createdAt: string | null, enabled: boolean, disabledAt: string | null, aliases: Array<{ scheme: string, value: string }> | null, gateway: { token: string, name: string | null } | null, deviceType: { id: string, token: string, name: string | null, icon: string | null, backgroundColor: string | null, foregroundColor: string | null, borderColor: string | null } }> };
 
+export type DeviceTokenQuarantineQueryVariables = Exact<{
+  token: string;
+}>;
+
+
+export type DeviceTokenQuarantineQuery = { deviceTokenQuarantine: { quarantined: boolean } | null };
+
 export type CreateDeviceMutationVariables = Exact<{
   request?: DeviceCreateRequest | null | undefined;
 }>;
@@ -5149,6 +5156,13 @@ export const DeviceByTokenDocument = new TypedDocumentString(`
   }
 }
     `) as unknown as TypedDocumentString<DeviceByTokenQuery, DeviceByTokenQueryVariables>;
+export const DeviceTokenQuarantineDocument = new TypedDocumentString(`
+    query DeviceTokenQuarantine($token: String!) {
+  deviceTokenQuarantine(token: $token) {
+    quarantined
+  }
+}
+    `) as unknown as TypedDocumentString<DeviceTokenQuarantineQuery, DeviceTokenQuarantineQueryVariables>;
 export const CreateDeviceDocument = new TypedDocumentString(`
     mutation CreateDevice($request: DeviceCreateRequest) {
   createDevice(request: $request) {

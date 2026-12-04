@@ -278,6 +278,8 @@ func seedCostTenant(api *model.Api, ctx context.Context, tenant string, n int, s
 }
 
 // planStats is what one EXPLAIN (ANALYZE, BUFFERS) says.
+var explainPageCosts = [...]string{"1.1", "4"}
+
 type planStats struct {
 	ExecutionMs  float64 `json:"executionMs"`
 	RowsExamined float64 `json:"rowsExamined"`
@@ -287,7 +289,7 @@ type planStats struct {
 	Plan         json.RawMessage
 }
 
-func explain(t *testing.T, db *gorm.DB, ctx context.Context, q string, args []any) planStats {
+func explain(t *testing.T, db *gorm.DB, ctx context.Context, q string, args []any, pageCost string) planStats {
 	t.Helper()
 	var out planStats
 	err := db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
@@ -297,8 +299,11 @@ func explain(t *testing.T, db *gorm.DB, ctx context.Context, q string, args []an
 		if err := tx.Exec(`SET LOCAL plan_cache_mode = force_custom_plan`).Error; err != nil {
 			return err
 		}
+		if err := tx.Exec("SELECT set_config('random_page_cost', ?, true)", pageCost).Error; err != nil {
+			return err
+		}
 		var raw string
-		if err := tx.Raw(`EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) `+q, args...).Row().Scan(&raw); err != nil {
+		if err := tx.Raw(`EXPLAIN (ANALYZE, BUFFERS, SETTINGS, FORMAT JSON) `+q, args...).Row().Scan(&raw); err != nil {
 			return err
 		}
 		var doc []struct {
@@ -444,18 +449,23 @@ func TestCostGateDigest(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			s := explain(t, db, f.a, q, args)
-			rep.record(t, "digest/"+name+"/"+fill, map[string]any{"members": d.MemberCount, "seamMs": took.Milliseconds(),
-				"executionMs": s.ExecutionMs, "rowsExamined": s.RowsExamined, "foreignRowsBound": s.ForeignBound, "buffers": s.Buffers, "tempWritten": s.TempWritten,
-				"tenantA": f.sc.a, "tenantB": f.sc.b}, s.Plan)
-			if s.RowsExamined > 4*float64(f.sc.a) {
-				t.Errorf("%s %s: %.0f rows examined, over 4 x tenant A's %d devices", name, fill, s.RowsExamined, f.sc.a)
+			for _, pageCost := range explainPageCosts {
+				s := explain(t, db, f.a, q, args, pageCost)
+				rep.record(t, "digest/"+name+"/"+fill+"/random-page-cost-"+pageCost, map[string]any{"randomPageCost": pageCost, "members": d.MemberCount, "seamMs": took.Milliseconds(),
+					"executionMs": s.ExecutionMs, "rowsExamined": s.RowsExamined, "foreignRowsBound": s.ForeignBound, "buffers": s.Buffers, "tempWritten": s.TempWritten,
+					"tenantA": f.sc.a, "tenantB": f.sc.b}, s.Plan)
+				if strings.Contains(string(s.Plan), "ix_entity_attributes_device_orphan_") {
+					t.Errorf("%s %s at random_page_cost=%s used an orphan probe index\n%s", name, fill, pageCost, s.Plan)
+				}
+				if s.RowsExamined >= 4*float64(f.sc.a) {
+					t.Errorf("%s %s at random_page_cost=%s examined %.0f rows, want fewer than 4 x tenant A's %d devices\n%s", name, fill, pageCost, s.RowsExamined, f.sc.a, s.Plan)
+				}
+				if name == "sparse" && s.TempWritten != 0 {
+					t.Errorf("sparse %s at random_page_cost=%s wrote %d temp blocks; want none", fill, pageCost, s.TempWritten)
+				}
 			}
 			if took > 5*time.Second {
 				f.overBudget(t, "%s %s: the digest took %s warm; the budget is 5s", name, fill, took)
-			}
-			if name == "sparse" && s.TempWritten != 0 {
-				t.Errorf("sparse %s: %d temp blocks written; want none", fill, s.TempWritten)
 			}
 		}
 		small, maxed, none := medianRun(t, db, f.a, f.tenantA, fillSmall, f.selectors[name]),
@@ -595,8 +605,10 @@ func TestCostGatePagesAndWalk(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	s := explain(t, f.api.RDB.Database, f.a, q, args)
-	rep.record(t, "page/dense/middle", map[string]any{"executionMs": s.ExecutionMs, "rowsExamined": s.RowsExamined, "buffers": s.Buffers}, s.Plan)
+	for _, pageCost := range explainPageCosts {
+		s := explain(t, f.api.RDB.Database, f.a, q, args, pageCost)
+		rep.record(t, "page/dense/middle/random-page-cost-"+pageCost, map[string]any{"randomPageCost": pageCost, "executionMs": s.ExecutionMs, "rowsExamined": s.RowsExamined, "buffers": s.Buffers}, s.Plan)
+	}
 }
 
 func TestCostGateIntersect(t *testing.T) {
@@ -618,18 +630,23 @@ func TestCostGateIntersect(t *testing.T) {
 			if x.Rejected || x.Intersects != want {
 				t.Errorf("%s ∩ %s = %+v; want intersects %v", a, b, x, want)
 			}
+			if took > 5*time.Second {
+				f.overBudget(t, "%s ? %s took %s; the budget is 5s", a, b, took)
+			}
 			q, args, err := intentseam.IntersectSQL(f.tenantA, f.selectors[a], f.selectors[b])
 			if err != nil {
 				t.Fatal(err)
 			}
-			s := explain(t, f.api.RDB.Database, f.a, q, args)
-			rep.record(t, "intersect/"+a+"/"+b, map[string]any{"seamMs": took.Milliseconds(), "executionMs": s.ExecutionMs,
-				"rowsExamined": s.RowsExamined, "foreignRowsBound": s.ForeignBound, "buffers": s.Buffers}, s.Plan)
-			if took > 5*time.Second {
-				f.overBudget(t, "%s ∩ %s took %s; the budget is 5s", a, b, took)
-			}
-			if s.RowsExamined > 4*float64(f.sc.a) {
-				t.Errorf("%s ∩ %s examined %.0f rows, over 4 x tenant A's %d devices", a, b, s.RowsExamined, f.sc.a)
+			for _, pageCost := range explainPageCosts {
+				s := explain(t, f.api.RDB.Database, f.a, q, args, pageCost)
+				rep.record(t, "intersect/"+a+"/"+b+"/random-page-cost-"+pageCost, map[string]any{"randomPageCost": pageCost, "seamMs": took.Milliseconds(), "executionMs": s.ExecutionMs,
+					"rowsExamined": s.RowsExamined, "foreignRowsBound": s.ForeignBound, "buffers": s.Buffers}, s.Plan)
+				if took > 5*time.Second {
+					f.overBudget(t, "%s ∩ %s took %s; the budget is 5s", a, b, took)
+				}
+				if s.RowsExamined > 4*float64(f.sc.a) {
+					t.Errorf("%s ∩ %s examined %.0f rows, over 4 x tenant A's %d devices", a, b, s.RowsExamined, f.sc.a)
+				}
 			}
 		}
 	}

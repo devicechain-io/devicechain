@@ -38,6 +38,9 @@ func TestCredentialLookupJoinOnPostgres(t *testing.T) {
 
 	// Every fixture starts from empty tables: the instance id is fixed, so a server that
 	// has run this before still holds its rows, and a token would collide on the rerun.
+	// Each fixture also gets a fresh device token because the soft-delete case leaves a tombstone.
+	stamp := time.Now().UnixNano()
+	fixture := 0
 	fresh := func(t *testing.T) credFixture {
 		t.Helper()
 		sys := mgr.Database.WithContext(core.WithSystemContext(context.Background()))
@@ -46,14 +49,15 @@ func TestCredentialLookupJoinOnPostgres(t *testing.T) {
 				t.Fatalf("truncate %s: %v", table, err)
 			}
 		}
-		return seedCredentialFixture(t, api, stmts)
+		fixture++
+		return seedCredentialFixtureWithDeviceToken(t, api, stmts, fmt.Sprintf("dev-%d-%d", stamp, fixture))
 	}
 
 	t.Run("a presented credential is one statement", func(t *testing.T) {
 		f := fresh(t)
 		d, err := f.capi.AuthenticateDevice(f.ctx, basic("cred-1", "s3cret-0123456789"), time.Now())
-		if err != nil || d == nil || d.Token != "dev" {
-			t.Fatalf("got (%v, %v), want device dev", d, err)
+		if err != nil || d == nil || d.Token != f.devToken {
+			t.Fatalf("got (%v, %v), want device %s", d, err, f.devToken)
 		}
 		requireOneJoinedStatement(t, f, "basic authentication on postgres")
 		sql := f.stmts.taken()[0]
@@ -75,8 +79,8 @@ func TestCredentialLookupJoinOnPostgres(t *testing.T) {
 		f := fresh(t)
 		storeVariableWidthColumns(t, f)
 		d, stored, err := f.capi.ResolveDeviceCredential(f.ctx, basic("cred-1", "wrong"), time.Now())
-		if err != nil || d == nil || d.Token != "dev" || !verifies(stored, "s3cret-0123456789") {
-			t.Fatalf("got (%v, %q, %v), want device dev with its stored digest", d, stored, err)
+		if err != nil || d == nil || d.Token != f.devToken || !verifies(stored, "s3cret-0123456789") {
+			t.Fatalf("got (%v, %q, %v), want device %s with its stored digest", d, stored, err, f.devToken)
 		}
 		if d.Metadata != nil || d.Name.Valid || d.Description.Valid || d.ExternalId.Valid {
 			t.Errorf("the resolved device carries columns the connect does not read: %+v", d)

@@ -240,6 +240,11 @@ func (api *Api) deleteEdgeEntity(ctx context.Context, etype entity.Type, model i
 			return errEntityGoneBeforeDelete
 		}
 		deletedTime := api.deletionNow()
+		if etype == entity.TypeDevice {
+			if err := api.recordDeviceTokenDeletion(tx, tenant, token, deletedTime); err != nil {
+				return err
+			}
+		}
 		var alarmEvents []*AlarmStateChangeEvent
 		for _, alarm := range alarms {
 			if alarm.State == "CLEARED" {
@@ -253,7 +258,11 @@ func (api *Api) deleteEdgeEntity(ctx context.Context, etype entity.Type, model i
 			}
 			alarmEvents = append(alarmEvents, event)
 		}
-		if err := tx.Unscoped().Where("token = ?", token).Delete(model).Error; err != nil {
+		deleteRow := tx.Unscoped().Where("token = ?", token)
+		if etype == entity.TypeDevice {
+			deleteRow = deleteRow.Where("id = ? AND tenant_id = ?", id, tenant)
+		}
+		if err := deleteRow.Delete(model).Error; err != nil {
 			return err
 		}
 		// Commit the deletion fact with the delete; ownership queueing must stay last.
@@ -530,8 +539,10 @@ func (api *Api) deleteDevice(ctx context.Context, token string) (bool, error) {
 				}
 				if len(tenants) == 1 && tenants[0] != "" {
 					kickTenant = tenants[0]
-					if err := api.queueSessionKicksOnTx(tx, kickTenant, kickOriginDeviceDeleted, []string{token}); err != nil {
-						return nil, err
+					if api.TokenQuarantine == nil {
+						if err := api.queueSessionKicksOnTx(tx, kickTenant, kickOriginDeviceDeleted, []string{token}); err != nil {
+							return nil, err
+						}
 					}
 				}
 			}
@@ -592,6 +603,11 @@ func (api *Api) deleteDevice(ctx context.Context, token string) (bool, error) {
 		for _, t := range tenants {
 			if t == "" {
 				continue
+			}
+			if api.TokenQuarantine != nil && api.SessionKicker != nil {
+				if err := api.confirmFirstTokenSweep(ctx, t, token); err != nil {
+					return deleted, err
+				}
 			}
 			if kerr := api.drainSessionKicks(ctx, t, 0, func(db *gorm.DB) *gorm.DB {
 				return db.Where("origin = ? AND device_token = ?", kickOriginDeviceDeleted, token)

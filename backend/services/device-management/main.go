@@ -5,6 +5,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"github.com/devicechain-io/dc-microservice/actiongate"
 	"os"
@@ -438,6 +439,7 @@ func newInboundEventsProcessor() *processor.InboundEventsProcessor {
 		processor.WithStoreHold(newStoreHold("inbound-event-resolution")),
 		processor.WithPlacementCheck(resolvedPlacementCheck),
 		processor.WithSecretTransit(SecretTransit),
+		processor.WithDeviceGenerationCheck(Api.EventInDeviceGeneration),
 		processor.WithGatewayNotices(messaging.NewGatewayNoticePublisher(
 			func() *nats.Conn { return NatsManager.Conn() }, Microservice.InstanceId)),
 	}
@@ -510,6 +512,7 @@ func buildApis(nmgr *messaging.NatsManager, rdbm *rdb.RdbManager, key *credentia
 	// inbound-event resolution path.
 	api := model.NewApi(rdbm)
 	api.FleetNatsConfig = &nmgr.Microservice.InstanceConfiguration.Infrastructure.Nats
+	api.TokenQuarantine = tokenQuarantineBroker{nats: nmgr, strict: api.FleetNatsConfig.MqttFailClosed}
 	api.AgentMetrics = AgentMetrics
 	api.AgentEffectsExhausted = AgentEffectsExhausted
 	api.EnableCeilingMetrics(nmgr.Microservice)
@@ -585,6 +588,11 @@ type natsSessionKicker struct {
 func (k natsSessionKicker) KickDeviceSessions(ctx context.Context, tenant, reason string, deviceTokens []string) error {
 	k.requests.WithLabelValues(reason).Inc()
 	return messaging.NewSessionKickRequester(k.nmgr.Conn(), k.instanceId).KickDeviceSessions(ctx, tenant, reason, deviceTokens)
+}
+
+func (k natsSessionKicker) KickQuarantinedDevice(ctx context.Context, tenant, token string, generation int64, expiresAt time.Time) error {
+	return messaging.NewSessionKickRequester(k.nmgr.Conn(), k.instanceId).
+		KickQuarantinedDevice(ctx, tenant, token, generation, expiresAt)
 }
 
 // createPublishWriters builds the resolved and failed events writers, each with the
@@ -944,7 +952,10 @@ func initSessionKickDrain() error {
 		SessionKickOldestAge.Set(oldest.Seconds())
 	}
 	SessionKickDrain = core.NewPeriodicTask(Microservice.FunctionalArea, "session-kick-drain", sessionKickDrainInterval,
-		func(ctx context.Context) error { return Api.DrainSessionKicksLocked(ctx) },
+		func(ctx context.Context) error {
+			kickErr := Api.DrainSessionKicksLocked(ctx)
+			return errors.Join(kickErr, Api.PruneDeviceTokenTombstones(ctx))
+		},
 		core.NewNoOpLifecycleCallbacks(), SessionKickDrainMetrics, core.WithImmediateFirstPass())
 	return SessionKickDrain.Initialize(context.Background())
 }

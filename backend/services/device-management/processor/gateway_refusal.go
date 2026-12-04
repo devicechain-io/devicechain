@@ -49,6 +49,10 @@ type GatewayNoticer interface {
 	Notice(tenant, gateway string, n messaging.GatewayNotice) error
 }
 
+type deviceGenerationCheck func(context.Context, *model.Device, time.Time) (bool, error)
+
+var errStaleDeviceIncarnation = errors.New("event was admitted before this device incarnation opened")
+
 // resolveGatewayChild resolves an event a gateway published for a child to the child, or
 // refuses it with ErrNotGatewayChild. It reads the child and the gateway through the cached
 // by-token lookup, one hit each, so a gateway event costs two cache reads where any other event

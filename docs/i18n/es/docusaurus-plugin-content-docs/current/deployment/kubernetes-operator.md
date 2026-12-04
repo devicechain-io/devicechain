@@ -88,8 +88,10 @@ en línea original.
 
 Si también configuras `instance.existingSecret`, añade `instance-runtime` a `dci-<id>-config`.
 Guarda allí el JSON de la instancia sin `infrastructure.secrets.rootKey` y establece
-`instance.existingSecretChecksum` al SHA-256 de ese documento. Durante una actualización gradual,
-conserva el documento anterior `instance` con su clave para los pods antiguos.
+`instance.existingSecretChecksum` al SHA-256 de ese documento. En v1.12, mantén ambas entradas
+actualizadas: las áreas que usan la clave raíz siguen montando `instance` de forma permanente, así que
+quitarla impide que arranque su próximo pod y dejarla desactualizada las mantiene con configuración
+antigua. Una versión posterior indicará cuándo se puede retirar `instance`.
 
 Cuando dcctl o Helm administra `dci-<id>-config`, mantiene sincronizadas las dos entradas. Si
 editas el Secret compartido a mano, aplica los mismos cambios de configuración a ambas entradas.

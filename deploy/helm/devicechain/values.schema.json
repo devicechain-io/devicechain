@@ -89,7 +89,7 @@
         },
         "existingSecret": {
           "type": "string",
-          "description": "Name of a pre-created Secret holding the instance configuration. The Secret must be named dci-<id>-config. Supply key-free instance-config JSON under `instance-runtime` and retain the `instance` document for older pods during a rolling upgrade. Requires existingSecretChecksum and existingRootKeySecret."
+          "description": "Name of a pre-created Secret holding the instance configuration. The Secret must be named dci-<id>-config. Supply key-free instance-config JSON under `instance-runtime` and keep the `instance` document too, and keep both current: in v1.12 the areas that use the root key mount `instance` permanently. Requires existingSecretChecksum and existingRootKeySecret."
         },
         "existingSecretChecksum": {
           "type": "string",

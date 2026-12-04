@@ -34,6 +34,7 @@ import (
 	"github.com/devicechain-io/dc-microservice/governance"
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/devicechain-io/dc-microservice/rdb/rdbtest"
+	gormigrate "github.com/go-gormigrate/gormigrate/v2"
 	"gorm.io/gorm"
 )
 
@@ -74,6 +75,21 @@ func newPostgresGeoFenceApi(t *testing.T) *Api {
 // cannot be used for.
 func newPostgresRdbManager(t testing.TB) *rdb.RdbManager {
 	t.Helper()
+	mgr := postgresRdbManagerWithMigrations(t, "dctoctou", schema.Migrations)
+	// Only the first manager checks for leaked bulk changes, after later
+	// managers and any fixtures' cleanup have run.
+	_, guarded := fleetLeakGuarded.LoadOrStore(t, true)
+	t.Cleanup(func() {
+		if !guarded {
+			fleetLeakGuarded.Delete(t)
+			checkFleetTestDispatching(t, mgr.Database)
+		}
+	})
+	return mgr
+}
+
+func postgresRdbManagerWithMigrations(t testing.TB, instance string, migrations []*gormigrate.Migration) *rdb.RdbManager {
+	t.Helper()
 	port, err := strconv.Atoi(itEnv("DC_IT_PGPORT", "5432"))
 	if err != nil {
 		t.Fatalf("DC_IT_PGPORT must be numeric: %v", err)
@@ -81,15 +97,15 @@ func newPostgresRdbManager(t testing.TB) *rdb.RdbManager {
 	// The instance database exists before a service starts — dcctl creates it — so the
 	// harness creates it the same way.
 	if err := rdbtest.EnsureDatabase(context.Background(), itEnv("DC_IT_PGHOST", "localhost"), port,
-		itEnv("DC_IT_PGUSER", "postgres"), itEnv("DC_IT_PGPASSWORD", "postgres"), "dctoctou", ""); err != nil {
+		itEnv("DC_IT_PGUSER", "postgres"), itEnv("DC_IT_PGPASSWORD", "postgres"), instance, ""); err != nil {
 		t.Fatalf("creating the instance database: %v", err)
 	}
 	mgr := &rdb.RdbManager{
 		Microservice: &core.Microservice{
-			InstanceId:     "dctoctou",
+			InstanceId:     instance,
 			FunctionalArea: "device-management",
 		},
-		Migrations: schema.Migrations,
+		Migrations: migrations,
 		InstanceConfig: config.DatastoreConfiguration{
 			Type: "postgres95",
 			Configuration: map[string]interface{}{
@@ -104,17 +120,7 @@ func newPostgresRdbManager(t testing.TB) *rdb.RdbManager {
 	if err := mgr.ExecuteInitialize(context.Background()); err != nil {
 		t.Fatalf("run the device-management migrations on the real server: %v", err)
 	}
-	// Only a test's FIRST manager checks for leaked bulk changes. Cleanups run last-in first-out,
-	// so a manager a test opens later (a second replica, say) closes before the fixtures that
-	// abort what the test started, and checking there reports a leak that cleanup then repairs.
-	// The first manager's cleanup runs after every fixture's. These shared-database tests must
-	// remain serial.
-	_, guarded := fleetLeakGuarded.LoadOrStore(t, true)
 	t.Cleanup(func() {
-		if !guarded {
-			fleetLeakGuarded.Delete(t)
-			checkFleetTestDispatching(t, mgr.Database)
-		}
 		if sqldb, err := mgr.Database.DB(); err == nil {
 			_ = sqldb.Close()
 		}
