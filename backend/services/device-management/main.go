@@ -1418,7 +1418,9 @@ func afterMicroserviceStarted(ctx context.Context) error {
 	if err = OwnershipDrain.Start(ctx); err != nil {
 		return err
 	}
-	stopControlFloorRelay = startControlFloorRelay(context.WithoutCancel(ctx), controlFloorWriter)
+	if stopControlFloorRelay, err = startControlFloorRelay(context.WithoutCancel(ctx), Api, controlFloorWriter); err != nil {
+		return err
+	}
 
 	// Start retrying unconfirmed provisioning session kicks. After Svc.Start, which wired the
 	// NATS connection the kicker requests through.

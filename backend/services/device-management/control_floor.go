@@ -6,8 +6,10 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"time"
 
+	"github.com/devicechain-io/dc-device-management/model"
 	"github.com/devicechain-io/dc-microservice/control"
 	"github.com/devicechain-io/dc-microservice/messaging"
 	"github.com/rs/zerolog/log"
@@ -16,9 +18,12 @@ import (
 var controlFloorWriter messaging.MessageWriter
 var stopControlFloorRelay func()
 
-func startControlFloorRelay(ctx context.Context, writer messaging.MessageWriter) func() {
+func startControlFloorRelay(ctx context.Context, api *model.Api, writer messaging.MessageWriter) (func(), error) {
+	if api == nil {
+		return nil, errors.New("control-floor relay requires a device-management API")
+	}
 	if writer == nil {
-		return func() {}
+		return func() {}, nil
 	}
 	ctx, cancel := context.WithCancel(ctx)
 	done := make(chan struct{})
@@ -27,7 +32,7 @@ func startControlFloorRelay(ctx context.Context, writer messaging.MessageWriter)
 		tick := time.NewTicker(time.Second)
 		defer tick.Stop()
 		for ctx.Err() == nil {
-			err := Api.RelayControlFloors(ctx, func(ctx context.Context, floor control.ClaimFloor) error {
+			err := api.RelayControlFloors(ctx, func(ctx context.Context, floor control.ClaimFloor) error {
 				data, err := json.Marshal(floor)
 				if err != nil {
 					return err
@@ -46,5 +51,5 @@ func startControlFloorRelay(ctx context.Context, writer messaging.MessageWriter)
 	return func() {
 		cancel()
 		<-done
-	}
+	}, nil
 }
