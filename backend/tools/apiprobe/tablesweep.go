@@ -203,6 +203,19 @@ var tableSweepExemptions = map[string]string{
 		"devices may do, so seeding one belongs with the slice that gives the drill a certificate device to " +
 		"revoke and to prove the refusal on. Correctly empty until then; the purge coverage gate proves the " +
 		"table's tenant column.",
+	"device-management.device_certificate_renewals": "a certificate replacement pinned beside a device's current " +
+		"credential, written when a device that presents a certificate the trust anchor verifies asks to renew. " +
+		"The drill's trust anchor is a fixed certificate whose private key is not, and must not be, in this tool, " +
+		"so the drill cannot mint a device certificate for it to present. Correctly empty until the rig's simulator " +
+		"(the x509 rig) gives the drill a certificate device; renewal is proved end to end by device-management's " +
+		"own wire, REST and Postgres tests and by that rig. The purge coverage gate proves the table's tenant column.",
+	"device-management.device_past_revoked_serials": "the serials of certificates a renewal retired under a trust " +
+		"anchor, written only by a renewal that retires a predecessor. Empty for the same reason as " +
+		"device_certificate_renewals: the drill has no device that holds a certificate the drill's keyless anchor could renew.",
+	"device-management.pending_certificate_retirement_kicks": "the queue of broker sessions owed an end after a " +
+		"certificate renewal retires a credential or an admission is left uncertain. It is written only inside a " +
+		"renewal or a certificate admission, so it is empty for the same reason as device_certificate_renewals, " +
+		"and drained rows are deleted, so a populated queue would not be a stable thing to watch across an upgrade.",
 	"device-management.device_revocation_lists": "the current CA revocation list per issuer under a trust " +
 		"anchor, written by putDeviceRevocationList. The door exists, but a list is accepted only if it is " +
 		"SIGNED by the anchor's CA (or a CA below it), and the drill's trust anchor is a fixed certificate " +

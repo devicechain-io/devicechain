@@ -19,15 +19,10 @@ type pendingCertificateRetirementKick struct {
 	ConnectionId *uint64
 }
 
-type renewalAdmissionCredential struct {
-	Enabled                   bool
-	CertificateRenewalPending bool
-}
-
 // NewX509RenewalAdmissionSchema appends scoped retirement and admission cleanup.
 func NewX509RenewalAdmissionSchema() *gormigrate.Migration {
 	return &gormigrate.Migration{
-		ID: "20270108090247",
+		ID: "20270111090247",
 		Migrate: func(tx *gorm.DB) error {
 			tx = tx.WithContext(core.WithSystemContext(tx.Statement.Context))
 			if tx.Dialector.Name() == "postgres" {
@@ -45,7 +40,11 @@ func NewX509RenewalAdmissionSchema() *gormigrate.Migration {
 			}
 			// A database that already ran the original migration may have pending pins
 			// staged by a pre-release callout. Keep those pins disabled for v1.11.
-			return tx.Model(&renewalAdmissionCredential{}).Table(tx.NamingStrategy.TableName("DeviceCredential")).
+			type deviceCredential struct {
+				Enabled                   bool
+				CertificateRenewalPending bool
+			}
+			return tx.Model(&deviceCredential{}).
 				Where("certificate_renewal_pending AND enabled").UpdateColumn("enabled", false).Error
 		},
 		Rollback: func(*gorm.DB) error {

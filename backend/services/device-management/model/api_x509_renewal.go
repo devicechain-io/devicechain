@@ -280,7 +280,7 @@ func (api *Api) supersedeX509Replacement(tx *gorm.DB, anchorID uint, device *Dev
 	if res.RowsAffected != 1 {
 		return ErrProvisioningAlreadyProvisioned
 	}
-	return tx.Model(&DeviceCertificateRenewal{}).Where("id = ?", id).Update("superseded_at", now).Error
+	return tx.Model(&DeviceCertificateRenewal{ID: id}).Where("id = ?", id).Update("superseded_at", now).Error
 }
 
 // Prune expired pending replacements and expired predecessors with a used

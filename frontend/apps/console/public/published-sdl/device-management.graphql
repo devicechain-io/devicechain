@@ -3839,12 +3839,19 @@ type DeviceCredentialSearchResults {
 type DeviceCertificateRenewal {
     """Cursor for reading older renewals."""
     id: ID!
+    """Token of the credential being replaced."""
     predecessorToken: String!
+    """Token of the replacement credential pinned beside it."""
     replacementToken: String!
+    """Certificate fingerprint of the predecessor."""
     predecessorFingerprint: String!
+    """Certificate fingerprint of the replacement."""
     replacementFingerprint: String!
+    """When the predecessor's certificate expires, as an RFC 3339 timestamp."""
     predecessorExpiresAt: String!
+    """When the replacement was pinned, as an RFC 3339 timestamp."""
     createdAt: String!
+    """When the device first connected with the replacement, as an RFC 3339 timestamp; null until it has."""
     firstUsedAt: String
     """When the predecessor's credential was retired."""
     retiredAt: String
@@ -7996,6 +8003,7 @@ type Query {
     ): DeviceCredentialSearchResults!
     """A device's certificate renewals, newest first. Requires device:write."""
     deviceCertificateRenewals(
+        """Token of the device whose renewals are listed."""
         deviceToken: String!
         """Exclusive cursor returned by a previous page."""
         beforeId: ID

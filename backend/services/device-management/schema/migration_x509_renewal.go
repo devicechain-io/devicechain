@@ -15,7 +15,7 @@ import (
 // The device FK also removes history when an older pod deletes the device.
 func NewX509RenewalSchema() *gormigrate.Migration {
 	return &gormigrate.Migration{
-		ID: "20270108090000",
+		ID: "20270111090000",
 		Migrate: func(tx *gorm.DB) error {
 			for _, ddl := range []string{
 				`ALTER TABLE "device-management".provisioning_profiles
