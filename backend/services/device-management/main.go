@@ -439,7 +439,9 @@ func newInboundEventsProcessor() *processor.InboundEventsProcessor {
 		processor.WithStoreHold(newStoreHold("inbound-event-resolution")),
 		processor.WithPlacementCheck(resolvedPlacementCheck),
 		processor.WithSecretTransit(SecretTransit),
-		processor.WithDeviceGenerationCheck(Api.EventInDeviceGeneration),
+		processor.WithDeviceGenerationCheck(Api,
+			Configuration.InMemoryCache.PerDeviceCacheEntries,
+			time.Duration(Configuration.InMemoryCache.TtlSeconds)*time.Second),
 		processor.WithGatewayNotices(messaging.NewGatewayNoticePublisher(
 			func() *nats.Conn { return NatsManager.Conn() }, Microservice.InstanceId)),
 	}

@@ -216,12 +216,13 @@ si es anterior al dispositivo que ahora tiene su token.
 
 ### Cuándo se puede reutilizar el token {#reusing-a-deleted-device-token}
 
-Al eliminar un dispositivo, el token queda en cuarentena dentro de su tenant. Una creación, una
-importación, una creación masiva o un registro automático con ese token devuelven
-`TOKEN_QUARANTINED` mientras aún puede haber mensajes del dispositivo anterior en cola. El plazo de
-disponibilidad sigue la configuración de retención vigente de los flujos de ingesta. Con la entrega
-MQTT estricta, la respuesta indica primero «esperando a que se vacíen los mensajes en cola». El
-plazo de retención empieza cuando el broker confirma que se vació la cola.
+Después de eliminar un dispositivo, su token no puede reutilizarse en el mismo tenant hasta
+que la plataforma compruebe que se ha procesado el tráfico pendiente. Durante ese tiempo, la
+creación, la importación, la creación masiva y el registro automático devuelven
+`TOKEN_QUARANTINED`. La espera depende de la configuración de retención vigente de los flujos
+de ingesta y puede durar hasta unos 21 días con los valores predeterminados. Con la entrega
+MQTT estricta, el plazo de retención empieza cuando el broker confirma que se ha vaciado la
+cola MQTT. El rechazo puede llegar sin una hora de reintento mientras se verifica la retención.
 
 Usa un token distinto para crear de inmediato. Si quieres reutilizar ese mismo token antes de
 tiempo, un operador con `device:write` puede consultar `deletionGeneration` en
@@ -233,6 +234,10 @@ eliminado, consulta [la recuperación de certificados](../concepts/device-certif
 
 ### Límites {#deleting-a-device-limits}
 
+- **Limitación conocida.** Tras una recuperación explícita del token, un informe de inventario
+  que el dispositivo eliminado envió antes de su eliminación aún puede actualizar el inventario
+  OTA del dispositivo nuevo. Recupera el token solo cuando el dispositivo anterior haya dejado
+  de enviar informes.
 - Una lectura que la plataforma aceptó antes de la eliminación pero procesó después puede
   recuperar brevemente el estado en vivo del dispositivo anterior. Si ningún dispositivo tiene el
   token, la comprobación periódica lo elimina. Si se creó un dispositivo nuevo con ese token, su
