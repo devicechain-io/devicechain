@@ -211,8 +211,9 @@ ORDER BY devices.id`
 // observationSQL builds the row set r over the members: the row-preserving chain to the key's
 // declaration, mirroring activeConfigurationDeclaration link for link (device type, its profile,
 // the profile's active version), the key's declared type parsed once per distinct profile
-// version, and the member's SHARED attribute for the key. Every link is a LEFT JOIN with its
-// predicates in ON, so no link can remove a member. A stored value longer than
+// version, and the member's SHARED attribute for the key. Resolve the profile chain once per
+// selected device type so a scan of a small profile table cannot be repeated for every member.
+// Every link is a LEFT JOIN with its predicates in ON, so no link can remove a member. A stored value longer than
 // intent.MaxIntentValueBytes is reported by its length (octet_length reads the stored size and
 // does not fetch an out-of-line value) and is never hashed.
 //
@@ -222,11 +223,16 @@ ORDER BY devices.id`
 func observationSQL(tenant, key string, t *frozenTarget, afterID int64, limit int, ordered bool) (string, []any) {
 	members, margs := membersSQL(tenant, t, afterID, limit, ordered)
 	q := `WITH m AS MATERIALIZED (` + members + `),
-c AS MATERIALIZED (
-SELECT m.id, m.token, dp.active_version, pv.id AS pv_id FROM m
-LEFT JOIN device_types dt ON dt.tenant_id = ? AND dt.deleted_at IS NULL AND dt.id = m.device_type_id
+type_profiles AS MATERIALIZED (
+SELECT mt.device_type_id, dp.active_version, pv.id AS pv_id
+FROM (SELECT DISTINCT device_type_id FROM m WHERE device_type_id IS NOT NULL) mt
+LEFT JOIN device_types dt ON dt.tenant_id = ? AND dt.deleted_at IS NULL AND dt.id = mt.device_type_id
 LEFT JOIN device_profiles dp ON dp.tenant_id = ? AND dp.deleted_at IS NULL AND dp.id = dt.profile_id
 LEFT JOIN device_profile_versions pv ON pv.tenant_id = ? AND pv.deleted_at IS NULL AND pv.device_profile_id = dp.id AND pv.version = dp.active_version
+),
+c AS MATERIALIZED (
+SELECT m.id, m.token, tp.active_version, tp.pv_id FROM m
+LEFT JOIN type_profiles tp ON tp.device_type_id = m.device_type_id
 ),
 decl AS MATERIALIZED (
 SELECT pvs.id AS pv_id, (SELECT e.value ->> 'valueType' FROM jsonb_array_elements(CASE WHEN jsonb_typeof(pvs.snapshot -> 'configuration') = 'array' THEN pvs.snapshot -> 'configuration' ELSE '[]'::jsonb END) e WHERE e.value ->> 'key' = ? LIMIT 1) AS declared_value_type

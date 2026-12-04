@@ -253,7 +253,8 @@ READERS = [
     ("backend/services/device-management", "model", [
         "backend/testdata/authored-rules/**",
         "backend/sims/dc-simulator/sim/fleetpulse_speed_limit_schema.json",
-    ], [], "model/authored_sim_*_test.go"),
+        "deploy/images/timescaledb/**",
+    ], [], "model/authored_sim_*_test.go and the PG17 integration operand"),
     ("backend/services/device-management", "processor", ["frontend/testdata/connect-snippets/**"], [], "processor/connect_snippet_golden_test.go:32"),
     # graphql: the console picker documents (console_picker_documents_test.go:27); its other
     # escaping file only names "../x" as a refused-key fixture.

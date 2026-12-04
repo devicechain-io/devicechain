@@ -32,7 +32,7 @@ func TestFleetOrphanGateTimeoutIsUnverifiedOnPostgres(t *testing.T) {
 	// then the generation heads. Each asks for one orphan and none counts.
 	var live, deleted, heads []string
 	for _, s := range capture.statements {
-		if !strings.Contains(s, "NOT EXISTS (SELECT 1 FROM devices") {
+		if !strings.Contains(s, orphanAttributeOwnerMissing) && !strings.Contains(s, orphanGenerationOwnerMissing) {
 			continue
 		}
 		require.Contains(t, s, "LIMIT 1", "the probe asks for one orphan")
