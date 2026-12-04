@@ -120,6 +120,8 @@ type Api struct {
 	TokenQuarantine  TokenQuarantineBroker
 	tokenPruneTenant string
 	tokenPruneToken  string
+	// tokenDownstream is this replica's progress proving deleted tokens' streams drained early.
+	tokenDownstream tokenDownstreamProgress
 
 	// FleetNatsConfig supplies informational broker evidence at START and RESUME.
 	// Nil means fail-closed MQTT is off; it never gates execution or settlement.

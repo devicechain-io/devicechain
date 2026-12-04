@@ -38,3 +38,15 @@ func (b tokenQuarantineBroker) BarrierDrained(ctx context.Context, tenant, token
 func (b tokenQuarantineBroker) DownstreamWindow(ctx context.Context, tenant string) (time.Duration, error) {
 	return b.nats.TokenReuseWindow(ctx, tenant)
 }
+
+var _ model.TokenDownstreamDrain = tokenQuarantineBroker{}
+
+func (b tokenQuarantineBroker) DownstreamStages() int { return len(messaging.TokenReuseDrainStages) }
+
+func (b tokenQuarantineBroker) DownstreamCut(ctx context.Context, stage int) (messaging.TokenReuseCut, error) {
+	return b.nats.TokenReuseStageCut(ctx, stage)
+}
+
+func (b tokenQuarantineBroker) DownstreamDrained(ctx context.Context, cut messaging.TokenReuseCut) (bool, error) {
+	return b.nats.TokenReuseStageDrained(ctx, cut)
+}

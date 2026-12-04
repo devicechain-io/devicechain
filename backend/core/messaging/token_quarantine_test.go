@@ -83,3 +83,86 @@ func TestTokenReuseReadsLiveMaxAgeAndCountsTheSplitRetry(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, 11*time.Hour, bound)
 }
+
+// A stage drains when every declared reader has acknowledged through the cut; a message
+// appended after the cut does not hold it, a stream with no reader proves nothing, and a cut on a
+// stream that was since replaced must be taken again.
+func TestTokenReuseStageDrainsAtTheReadersAckFloor(t *testing.T) {
+	b := startGuardBroker(t)
+	manager := failClosedManager(t, b.nc, b.js, guardInstance, false)
+	capture := StreamName(guardInstance, streams.DeviceEventsCapture)
+	_, err := b.js.AddStream(&nats.StreamConfig{Name: capture, Subjects: []string{"capture.>"}, MaxAge: time.Hour})
+	require.NoError(t, err)
+	_, err = b.js.Publish("capture.a", []byte("queued before deletion"))
+	require.NoError(t, err)
+	_, err = b.js.Publish("capture.b", []byte("also queued"))
+	require.NoError(t, err)
+
+	cut, err := manager.TokenReuseStageCut(context.Background(), 0)
+	require.NoError(t, err)
+	require.Equal(t, uint64(2), cut[capture].LastSeq)
+	drained, err := manager.TokenReuseStageDrained(context.Background(), cut)
+	require.NoError(t, err)
+	require.False(t, drained, "no reader has read the stream: nothing is proved")
+
+	durable := DurableName(guardInstance, "event-sources", streams.DeviceEventsCapture)
+	require.Contains(t, DeclaredDurables(guardInstance, streams.DeviceEventsCapture, streams.ReadersOf(streams.DeviceEventsCapture)[0]), durable)
+	_, err = b.js.AddConsumer(capture, &nats.ConsumerConfig{Durable: durable, AckPolicy: nats.AckExplicitPolicy})
+	require.NoError(t, err)
+	pull, err := b.js.PullSubscribe("", durable, nats.Bind(capture, durable))
+	require.NoError(t, err)
+	_, err = b.js.Publish("capture.c", []byte("after the cut"))
+	require.NoError(t, err)
+	messages, err := pull.Fetch(3, nats.MaxWait(time.Second))
+	require.NoError(t, err)
+	require.Len(t, messages, 3)
+	require.NoError(t, messages[0].AckSync())
+	drained, err = manager.TokenReuseStageDrained(context.Background(), cut)
+	require.NoError(t, err)
+	require.False(t, drained, "the second queued message is not acknowledged")
+	require.NoError(t, messages[1].AckSync())
+	require.Eventually(t, func() bool {
+		drained, err := manager.TokenReuseStageDrained(context.Background(), cut)
+		return err == nil && drained
+	}, 2*time.Second, 20*time.Millisecond, "a message appended after the cut must not hold the stage")
+
+	require.NoError(t, b.js.DeleteStream(capture))
+	_, err = b.js.AddStream(&nats.StreamConfig{Name: capture, Subjects: []string{"capture.>"}, MaxAge: time.Hour})
+	require.NoError(t, err)
+	for i := 0; i < 3; i++ {
+		_, err = b.js.Publish("capture.a", []byte("new stream"))
+		require.NoError(t, err)
+	}
+	_, err = manager.TokenReuseStageDrained(context.Background(), cut)
+	require.ErrorIs(t, err, ErrTokenReuseCutReplaced)
+}
+
+// A reader whose durable does not exist is passed over beside one that does: device reports are
+// read by device-management and by the opt-in update-management.
+func TestTokenReuseStagePassesOverAnUndeployedReader(t *testing.T) {
+	b := startGuardBroker(t)
+	manager := failClosedManager(t, b.nc, b.js, guardInstance, false)
+	for _, suffix := range TokenReuseDrainStages[1] {
+		_, err := b.js.AddStream(&nats.StreamConfig{Name: StreamName(guardInstance, suffix), Subjects: []string{suffix + ".>"}, MaxAge: time.Hour})
+		require.NoError(t, err)
+		_, err = b.js.Publish(suffix+".x", []byte("queued"))
+		require.NoError(t, err)
+	}
+	cut, err := manager.TokenReuseStageCut(context.Background(), 1)
+	require.NoError(t, err)
+	require.Len(t, cut, 2)
+	for _, suffix := range TokenReuseDrainStages[1] {
+		name, durable := StreamName(guardInstance, suffix), DurableName(guardInstance, "device-management", suffix)
+		_, err = b.js.AddConsumer(name, &nats.ConsumerConfig{Durable: durable, AckPolicy: nats.AckExplicitPolicy})
+		require.NoError(t, err)
+		pull, err := b.js.PullSubscribe("", durable, nats.Bind(name, durable))
+		require.NoError(t, err)
+		messages, err := pull.Fetch(1, nats.MaxWait(time.Second))
+		require.NoError(t, err)
+		require.NoError(t, messages[0].AckSync())
+	}
+	require.Eventually(t, func() bool {
+		drained, err := manager.TokenReuseStageDrained(context.Background(), cut)
+		return err == nil && drained
+	}, 2*time.Second, 20*time.Millisecond)
+}

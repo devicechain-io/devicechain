@@ -436,7 +436,7 @@ func (api *Api) PruneDeviceTokenTombstones(ctx context.Context) error {
 			if err := api.advanceTokenDrain(tx, &row, true); err != nil {
 				return err
 			}
-			if api.tokenReuseRefusal(ctx, &row) != nil {
+			if refusal := api.tokenReuseRefusal(ctx, &row); refusal != nil && !api.downstreamDrainedEarly(ctx, &row, refusal) {
 				return nil
 			}
 			return tokenTombstone(tx, key.TenantId, key.Token).Where("generation = ?", row.Generation).
@@ -447,6 +447,7 @@ func (api *Api) PruneDeviceTokenTombstones(ctx context.Context) error {
 	}
 	if len(rows) < 100 {
 		api.tokenPruneTenant, api.tokenPruneToken = "", ""
+		api.tokenDownstream.forgetUnseen(api.deletionNow().Add(-tokenDownstreamForgetAfter))
 	}
 	return failures
 }
