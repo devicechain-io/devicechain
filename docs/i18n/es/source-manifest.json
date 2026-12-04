@@ -151,8 +151,8 @@
       "translationSha256": "e6dbe185288614e2980b72f67e84a90e603892a1cf15fdcfd74b7da2f8631ad6"
     },
     "deployment/kubernetes-operator.md": {
-      "sourceSha256": "14dc3c2cef4613c8fe016d163aacddc073c2963c07a09f1926fba1b4259ab06b",
-      "translationSha256": "1116a59ce072d223318e857f7a65d874f28a31063a3972df62bf2a5f975b7e18"
+      "sourceSha256": "ecc2242d1e71baad82913f9be8fa4f6c0cfee0e7bc161bc5c8c9683dde900abf",
+      "translationSha256": "eb3effff732ccb9e46cbe57ea6eefffc887067a9c99f8b11d76ea6b6745b643f"
     },
     "deployment/metrics-reference.md": {
       "sourceSha256": "c21394bd213509bacd9f494bdab830df41789bc76b69af9dcdb75a7bfebf6a62",
