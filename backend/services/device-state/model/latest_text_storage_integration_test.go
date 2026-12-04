@@ -54,7 +54,8 @@ func TestLatestTextSiblingOnPostgres(t *testing.T) {
 	require.EqualValues(t, 2, tuned)
 	var target int64
 	require.NoError(t, api.RDB.Database.Raw(`SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
-		WHERE n.nspname='device-state' AND c.relname='latest_measurement_texts' AND c.reloptions @> ARRAY['toast_tuple_target=8160']`).Scan(&target).Error)
+		WHERE n.nspname='device-state' AND c.relname='latest_measurement_texts'
+		AND c.reloptions @> ARRAY['toast_tuple_target=' || (current_setting('block_size')::integer - 32)]`).Scan(&target).Error)
 	require.EqualValues(t, 1, target)
 }
 

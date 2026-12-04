@@ -227,7 +227,7 @@ func v112ReplaceWithText(t *testing.T, api *Api, ctx context.Context, token, nam
 type oldWriterReplacement struct {
 	token   string
 	replace func(t *testing.T, api *Api, ctx context.Context, at time.Time)
-	served  *string // nil: no text is served
+	served  *string // nil for a broken reference
 }
 
 func oldWriterReplacements() []oldWriterReplacement {
@@ -240,8 +240,8 @@ func oldWriterReplacements() []oldWriterReplacement {
 		{token: "v112", served: &long, replace: func(t *testing.T, api *Api, ctx context.Context, at time.Time) {
 			v112ReplaceWithText(t, api, ctx, "v112", "mode", long, at)
 		}},
-		// No inline text, but a digest the sibling does not hold: every reader requires the
-		// two to be equal, so it serves no text and nothing serves the sibling either.
+		// A mismatched digest leaves a broken reference. The live reader reports an
+		// error and the v1.12 reader returns null.
 		{token: "mismatch", replace: func(t *testing.T, api *Api, ctx context.Context, at time.Time) {
 			require.NoError(t, api.RDB.DB(ctx).Model(&LatestMeasurement{}).Where("device_token = ? AND name = ?", "mismatch", "mode").
 				Updates(map[string]any{"text_digest": latestTextDigest("acme", "another text"), "occurred_time": at, "updated_at": at}).Error)
@@ -257,21 +257,18 @@ func requireReading(t *testing.T, api *Api, ctx context.Context, token string) {
 	require.EqualValues(t, 1, n, "the reading of %s", token)
 }
 
-// requireServedAfterReplacement asserts both the live reader and a v1.12 pod serve exactly
-// what the old writer left.
+// requireServedAfterReplacement checks inline replacements and how each reader
+// handles a broken reference.
 func requireServedAfterReplacement(t *testing.T, api *Api, ctx context.Context, r oldWriterReplacement) {
 	t.Helper()
-	got := mustServedReading(t, api, ctx, r.token, "mode").TextValue
-	v112 := v112ServedText(t, api, ctx, r.token, "mode")
+	require.Equal(t, r.served, v112ServedText(t, api, ctx, r.token, "mode"), r.token)
 	if r.served == nil {
-		require.Nil(t, got, r.token)
-		require.Nil(t, v112, r.token)
+		rows, err := api.LatestMeasurementsByDeviceToken(ctx, r.token)
+		require.ErrorContains(t, err, "sibling", r.token)
+		require.Nil(t, rows, r.token)
 		return
 	}
-	require.NotNil(t, got, r.token)
-	require.Equal(t, *r.served, *got, r.token)
-	require.NotNil(t, v112, r.token)
-	require.Equal(t, *r.served, *v112, r.token)
+	require.Equal(t, r.served, mustServedReading(t, api, ctx, r.token, "mode").TextValue, r.token)
 }
 
 func TestReconciliationReleasesTheSiblingAnOldWritersReplacementLeft(t *testing.T) {

@@ -267,9 +267,11 @@ func TestLatestTextTenantDigestAndDeviceDeletion(t *testing.T) {
 			require.Equal(t, shared, *row.TextValue)
 		}
 	}
-	// A mismatching sibling must never supply an obsolete value.
+	// A mismatching sibling must fail the read.
 	require.NoError(t, api.RDB.DB(ctx).Model(&LatestMeasurementText{}).Where("device_token = ? AND name = ?", "same", "mode").UpdateColumn("text_digest", []byte("wrong")).Error)
-	require.Nil(t, mustServedReading(t, api, ctx, "same", "mode").TextValue)
+	rows, err := api.LatestMeasurementsByDeviceToken(ctx, "same")
+	require.ErrorContains(t, err, "sibling digest mismatch")
+	require.Nil(t, rows)
 	// Parentless deletion keeps children newer than the deletion fact.
 	_, err = api.ApplyDeviceDeleted(ctx, "same", 0, at.Add(-time.Hour))
 	require.NoError(t, err)
@@ -288,6 +290,20 @@ func TestLatestTextTenantDigestAndDeviceDeletion(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, api.RDB.DB(other).Model(&LatestMeasurementText{}).Count(&n).Error)
 	require.Zero(t, n)
+}
+
+func TestLatestTextMissingSiblingFailsTheRead(t *testing.T) {
+	api := newSQLiteProjectionApi(t, "missing-text")
+	ctx := core.WithTenant(context.Background(), "acme")
+	text := strings.Repeat("x", latestTextInlineBytes+1)
+	require.NoError(t, api.MergeLatestMeasurements(ctx, "d", []LatestMeasurementInput{
+		{Name: "mode", TextValue: &text, OccurredTime: time.Now()},
+	}))
+	requireStoredOffRow(t, api, ctx, "d", "mode", text)
+	require.NoError(t, api.RDB.DB(ctx).Where("device_token = ? AND name = ?", "d", "mode").Delete(&LatestMeasurementText{}).Error)
+	rows, err := api.LatestMeasurementsByDeviceToken(ctx, "d")
+	require.ErrorContains(t, err, "missing sibling")
+	require.Nil(t, rows)
 }
 
 // latestTextBoundaries writes a reading at each length around the off-row line and the wire

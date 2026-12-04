@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"crypto/hmac"
 	"crypto/sha256"
+	"fmt"
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/rdb"
@@ -85,8 +86,8 @@ var latestTextUpsert = rdb.NewColumnUpsert(func(r *LatestMeasurementText) *strin
 // READ COMMITTED queries could observe the main digest before, and the sibling
 // after, a concurrent update. The common inline/numeric case makes no sibling query.
 //
-// 🔴 This is also the reader the previous release (v1.12) runs, unchanged, during a rolling
-// upgrade onto this writer. Changing what it accepts is a change to that contract.
+// The v1.12 reader must also be able to hydrate the writer's rows during a rolling
+// upgrade. Its behavior and storage mappings are frozen in latest_text_v112_reader_test.go.
 func hydrateLatestText(tx *gorm.DB, rows []*LatestMeasurement, deviceToken string) error {
 	names := make([]string, 0)
 	for _, row := range rows {
@@ -116,9 +117,14 @@ func hydrateLatestText(tx *gorm.DB, rows []*LatestMeasurement, deviceToken strin
 		if row.TextValue != nil || row.Value.Valid || len(row.TextDigest) == 0 {
 			continue
 		}
-		if text := byKey[key{row.TenantId, row.Name}]; text != nil && bytes.Equal(text.TextDigest, row.TextDigest) {
-			row.TextValue = &text.TextValue
+		text := byKey[key{row.TenantId, row.Name}]
+		if text == nil {
+			return fmt.Errorf("missing sibling for latest measurement %q on device %q", row.Name, deviceToken)
 		}
+		if !bytes.Equal(text.TextDigest, row.TextDigest) {
+			return fmt.Errorf("sibling digest mismatch for latest measurement %q on device %q", row.Name, deviceToken)
+		}
+		row.TextValue = &text.TextValue
 	}
 	return nil
 }
