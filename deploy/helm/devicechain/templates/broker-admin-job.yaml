@@ -46,7 +46,7 @@ metadata:
     "helm.sh/hook-delete-policy": before-hook-creation,hook-succeeded,hook-failed
 type: Opaque
 stringData:
-  instance: {{ include "devicechain.instanceConfig" $root | quote }}
+  instance: {{ include "devicechain.runtimeInstanceConfig" $root | quote }}
 {{- end }}
 ---
 apiVersion: batch/v1
@@ -117,4 +117,7 @@ spec:
         - name: instance-config
           secret:
             secretName: {{ $configSecret | quote }}
+            items:
+              - key: {{ if $root.Values.instance.existingSecret }}instance-runtime{{ else }}instance{{ end }}
+                path: instance
 {{- end }}

@@ -2981,6 +2981,9 @@ jobs:
           # EXT so that each case below fails for the reason it names, rather than
           # for the first unrelated gate the external path happens to trip.
           EXT=("${NAME[@]}" --set metrics.natsBrokerHost=dc-nats.dc-system)
+          refuses "external, no root-key Secret" "Create Secret dci-devicechain-root-key" \
+            "${EXT[@]}" --set instance.existingSecretChecksum="$SUM"
+          EXT+=(--set instance.existingRootKeySecret=dci-devicechain-root-key)
 
           refuses "no root key" "rootKey is required"
           # The smallest profile too. It runs no area with integration credentials,

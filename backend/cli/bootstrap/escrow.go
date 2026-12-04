@@ -1175,7 +1175,16 @@ func deployedInstanceConfigVia(ctx context.Context, typed kubernetes.Interface, 
 		sec, err := typed.CoreV1().Secrets(candidate).Get(ctx, name, metav1.GetOptions{})
 		switch {
 		case err == nil:
+			if runtime, ok := sec.Data[instanceRuntimeConfigKey]; ok {
+				if err := validateInstanceRuntimeDocument(runtime); err != nil {
+					return nil, fmt.Errorf("Secret %s/%s entry %s: %w", candidate, name, instanceRuntimeConfigKey, err)
+				}
+			}
 			cfg, err := parseDeployedConfig(sec.Data["instance"], instanceId, name)
+			if err != nil {
+				return nil, err
+			}
+			cfg.Infrastructure.Secrets.RootKey, err = readRootKeySecret(ctx, typed, candidate, instanceId, cfg.Infrastructure.Secrets.RootKey)
 			if err != nil {
 				return nil, err
 			}
@@ -1338,10 +1347,8 @@ func openMatchesKey(art *escrow.Artifact, passphrase string, key []byte) error {
 	return nil
 }
 
-// DeployedRootKey reads the instance root key out of the config Secret the pods
-// actually mount — the same document deployedInstanceConfig reads for the HA check,
-// and for the same reason: what matters is the key the instance is RUNNING, not the
-// one dcctl believes it installed.
+// DeployedRootKey reads both deployed copies and requires them to agree when
+// both are present. A single copy supports older and dedicated-only instances.
 func DeployedRootKey(ctx context.Context, kubeContext, instanceId string) ([]byte, error) {
 	restCfg, err := RestConfig(kubeContext)
 	if err != nil {
@@ -1351,11 +1358,38 @@ func DeployedRootKey(ctx context.Context, kubeContext, instanceId string) ([]byt
 	if err != nil {
 		return nil, err
 	}
-	cfg, err := deployedInstanceConfig(ctx, typed, instanceId)
-	if err != nil {
-		return nil, err
+	return deployedRootKeyVia(ctx, typed, instanceId)
+}
+
+func deployedRootKeyVia(ctx context.Context, typed kubernetes.Interface, instanceId string) ([]byte, error) {
+	name := instanceConfigSecretName(instanceId)
+	var rootKey string
+	for _, namespace := range instanceNamespaceCandidates(ctx, typed, instanceId) {
+		var legacy string
+		secret, err := typed.CoreV1().Secrets(namespace).Get(ctx, name, metav1.GetOptions{})
+		configFound := err == nil
+		switch {
+		case configFound:
+			if doc, ok := secret.Data["instance"]; ok {
+				cfg, err := parseDeployedConfig(doc, instanceId, name)
+				if err != nil {
+					return nil, err
+				}
+				legacy = cfg.Infrastructure.Secrets.RootKey
+			}
+		case !apierrors.IsNotFound(err):
+			return nil, fmt.Errorf("reading Secret %s/%s entry instance: %w", namespace, name, err)
+		}
+		rootKey, err = readRootKeySecret(ctx, typed, namespace, instanceId, legacy)
+		if err != nil {
+			return nil, err
+		}
+		// A config Secret makes its namespace authoritative even if its key is absent.
+		if configFound || rootKey != "" {
+			break
+		}
 	}
-	key, err := cfg.Infrastructure.Secrets.DecodedRootKey()
+	key, err := (config.SecretsConfiguration{RootKey: rootKey}).DecodedRootKey()
 	if err != nil {
 		return nil, fmt.Errorf("instance %q: %w", instanceId, err)
 	}

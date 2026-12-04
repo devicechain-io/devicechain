@@ -39,7 +39,7 @@ title: 灾难恢复
 
 DeviceChain 保存的每项机密都使用独立的数据密钥进行静态加密，包括为登录令牌签名的密钥、出站连接器凭据、SMTP 密码和 AI 提供商密钥。每个数据密钥又由实例级的**根密钥**封装，也称密钥加密密钥（KEK；参见[架构](../concepts/architecture.md)）。无论使用哪种配置，每个实例都会保存令牌签名密钥，因此每个实例都依赖根密钥：没有它，任何人都无法登录。
 
-根密钥保存在实例的 Kubernetes Secret 中，也就是保存在 **etcd** 中。数据库备份不包含 etcd。PostgreSQL 备份只归档 PostgreSQL，TimescaleDB 备份只包含 TimescaleDB，两者都没有保存根密钥的任何字节。
+根密钥保存在专用 Kubernetes Secret `dci-<id>-root-key` 中，v1.12 过渡期间也保留在旧版实例配置中。两者均保存在 **etcd** 中。数据库备份不包含 etcd。PostgreSQL 备份只归档 PostgreSQL，TimescaleDB 备份只包含 TimescaleDB，两者都没有保存根密钥的任何字节。
 
 这会导致一种常见恢复演练发现不了的故障：
 

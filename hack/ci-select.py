@@ -369,6 +369,7 @@ IN_MODULE = {
     ("backend/services/device-management", "schema"): "parses ../model/api_fleet_settlement.go, a file in its own module",
     ("backend/services/update-management", "download"): "\"../\" strings are filename-sanitiser fixtures (attachmentName), not file reads",
     ("backend/cli", "backup"): "path-traversal fixtures (\"../outside\") and in-module testdata",
+    ("deploy", "charttest"): "loads ../helm/devicechain, the chart inside the deploy module",
     ("backend/cli", "dcdir"): "walks its own module; \"../escape\" is a refused-input fixture",
     ("backend/cli", "internal/kubeisolation"): "walks its own module",
     ("backend/cli", "internal/installtui/_buildcheck"): "resolves its own module root for the six-target cross-build",
