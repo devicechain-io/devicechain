@@ -1,0 +1,82 @@
+#!/usr/bin/env bash
+# Copyright The DeviceChain Authors
+# SPDX-License-Identifier: Apache-2.0
+
+# Offline sampler-to-judge contract. No kubeconfig, Go, or cluster commands.
+set -euo pipefail
+here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+rig="$here/../tokceil-rig.sh"
+tmp="$(mktemp -d)"
+cleanup() {
+  rm -f -- "$tmp/before/"* "$tmp/after/"* "$tmp/"*.json "$tmp/"*.samples "$tmp/pass" "$tmp/gap"
+  rmdir -- "$tmp/before" "$tmp/after" "$tmp"
+}
+trap cleanup EXIT
+mkdir -p "$tmp/before" "$tmp/after"
+cat >"$tmp/before/pods.json" <<'EOF'
+{"items":[
+  {"metadata":{"name":"es-1","uid":"es","labels":{"devicechain.io/functional-area":"event-sources"}},
+   "spec":{"containers":[{"name":"event-sources","image":"caller:test","ports":[{"name":"ops","containerPort":9090}]}]},
+   "status":{"phase":"Running","startTime":"1970-01-01T00:00:01Z","containerStatuses":[{"name":"event-sources","restartCount":0,"state":{"running":{}}}]}},
+  {"metadata":{"name":"um-1","uid":"um","labels":{"devicechain.io/functional-area":"user-management"}},
+   "spec":{"containers":[{"name":"user-management","image":"identity:test","ports":[{"name":"ops","containerPort":9090}]}]},
+   "status":{"phase":"Running","startTime":"1970-01-01T00:00:01Z","containerStatuses":[{"name":"user-management","restartCount":0,"state":{"running":{}}}]}}
+]}
+EOF
+cp "$tmp/before/pods.json" "$tmp/after/pods.json"
+for phase in before after; do
+  case "$phase" in before) at=10; count=4 ;; after) at=20; count=5 ;; esac
+  printf '%s\n' "$at" >"$tmp/$phase/at"
+  cat >"$tmp/$phase/es-1.prom" <<EOF
+# HELP devicechain_svcclient_service_token_grant_mints_total Service token mint attempts by grant.
+devicechain_svcclient_service_token_grant_mints_total{grant="command:claim,device:read",result="ok"} $count
+devicechain_svcclient_service_token_grant_mints_total{result="error",grant="command:claim,device:read"} 0
+devicechain_svcclient_service_token_mints_total{result="ok"} $count
+devicechain_svcclient_service_token_mints_total{result="error"} 0
+EOF
+  cat >"$tmp/$phase/um-1.prom" <<EOF
+devicechain_usermanagement_service_token_ceiling_mode{mode="observe"} 1
+devicechain_usermanagement_service_token_ceiling_mode{mode="enforce"} 0
+devicechain_usermanagement_service_token_checks_total{verdict="within_ceiling",caller="event-sources"} $count
+EOF
+done
+printf '%s\n' '[{"caller":"event-sources","grant":"command:claim,device:read","kind":"direct"}]' >"$tmp/sites.json"
+printf '%s\n' '[]' >"$tmp/exempt.json"
+
+bash "$rig" record "$tmp/record.json" fresh 2 "$tmp/before" "$tmp/after"
+jq -e '
+  .legs[0].samples | length == 4 and
+  any(.[]; .uid == "es" and .image == "caller:test" and .started == 1 and .restarts == 0 and
+    .at == 20 and .mints[0] == ["event-sources","command:claim,device:read","ok",5] and .mint_totals.ok == 5) and
+  any(.[]; .uid == "um" and .mode == "observe" and .checks == [["event-sources","within_ceiling",5]])
+' "$tmp/record.json" >/dev/null
+bash "$rig" judge "$tmp/record.json" "$tmp/sites.json" "$tmp/exempt.json" >"$tmp/pass"
+grep -Fxq 'TOKCEIL RIG PASS' "$tmp/pass"
+
+# Even a complete fresh record cannot make the driverless rig pass.
+rc=0
+bash "$rig" judge --run "$tmp/record.json" "$tmp/run.json" "$tmp/sites.json" "$tmp/exempt.json" >"$tmp/gap" || rc=$?
+[[ "$rc" == 2 ]]
+grep -Fxq 'TOKCEIL RIG GAP' "$tmp/gap"
+grep -Fq 'missing required leg refresh' "$tmp/gap"
+
+# The existing judge must see the missing final UM sample as a conservation GAP.
+jq 'del(.legs[0].samples[] | select(.uid == "um" and .at == 20))' "$tmp/record.json" >"$tmp/dropped.json"
+rc=0
+bash "$rig" judge "$tmp/dropped.json" "$tmp/sites.json" "$tmp/exempt.json" >"$tmp/gap" || rc=$?
+[[ "$rc" == 2 ]]
+grep -Fxq 'TOKCEIL RIG GAP' "$tmp/gap"
+grep -Fq 'conservation mismatch: mints=1, checks=0' "$tmp/gap"
+
+# Missing caller metrics on a scrapeable pod must fail record construction.
+: >"$tmp/after/es-1.prom"
+if bash "$rig" record "$tmp/missing.json" fresh 2 "$tmp/before" "$tmp/after" 2>/dev/null; then
+  echo 'metrics with no counters were accepted' >&2
+  exit 1
+fi
+rm "$tmp/after/es-1.prom"
+if bash "$rig" record "$tmp/missing.json" fresh 2 "$tmp/before" "$tmp/after" 2>/dev/null; then
+  echo 'missing metrics were accepted' >&2
+  exit 1
+fi
+echo 'TOKCEIL OFFLINE CONTROLS PASS'
