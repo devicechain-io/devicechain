@@ -77,8 +77,9 @@ func TestFleetTargetSnapshotsMigrationConstraints(t *testing.T) {
  VALUES ('globex', 's1', 7, 'fleet', '2027-01-07 12:00:00')`).Error, "and free in another")
 
 	require.NoError(t, insertFleetTargetMember(db, 1, 1, 100))
-	require.Error(t, insertFleetTargetMember(db, 1, 1, 101), "an ordinal is used once in a snapshot")
-	require.Error(t, insertFleetTargetMember(db, 1, 2, 100), "a device is in a snapshot once")
+	require.NoError(t, insertFleetTargetMember(db, 1, 2, 101), "distinct devices at distinct ordinals share a snapshot")
+	require.Error(t, insertFleetTargetMember(db, 1, 1, 102), "an ordinal is used once in a snapshot")
+	require.Error(t, insertFleetTargetMember(db, 1, 3, 100), "a device is in a snapshot once")
 	require.NoError(t, insertFleetTargetMember(db, 2, 1, 100), "and may be in another")
 
 	// Rolling back and forward again is clean.

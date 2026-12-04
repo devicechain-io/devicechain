@@ -49,13 +49,18 @@ import (
 // caller's own did". Only the caller's token proves the server cannot exceed the user.
 func servedToolSession(t *testing.T, upstreamURL string) (*mcp.ClientSession, string) {
 	t.Helper()
+	return servedToolSessionWithScopes(t, testClient(upstreamURL), coreauth.ScopeReadOnly, []string{"device:read"})
+}
+
+func servedToolSessionWithScopes(t *testing.T, gql *GraphQLClient, scopes string, authorities []string) (*mcp.ClientSession, string) {
+	t.Helper()
 	iss, validator := mustIssuerValidator(t)
-	mcpHandler, _ := New(testResource, "https://as.example.com", validator, testClient(upstreamURL), DefaultLimits())
+	mcpHandler, _ := New(testResource, "https://as.example.com", validator, gql, DefaultLimits())
 	ts := httptest.NewServer(mcpHandler)
 	t.Cleanup(ts.Close)
 
-	tok, err := iss.IssueOAuthAccess("acme", "a@b.c", []string{"viewer"}, []string{"device:read"},
-		coreauth.ScopeReadOnly, []string{testResource}, false, "mcp", "j-call")
+	tok, err := iss.IssueOAuthAccess("acme", "a@b.c", []string{"viewer"}, authorities,
+		scopes, []string{testResource}, false, "mcp", "j-call")
 	if err != nil {
 		t.Fatalf("issuing a read-only token: %v", err)
 	}

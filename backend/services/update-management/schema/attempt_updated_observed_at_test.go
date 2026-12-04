@@ -9,10 +9,10 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestAttemptUpdatedObservedAtMigrationIsNullableRerunnableAndLast(t *testing.T) {
+func TestAttemptUpdatedObservedAtMigrationIsNullableRerunnableAndOrdered(t *testing.T) {
 	require.Equal(t, "20261128000100", AttemptUpdatedObservedAtID)
-	require.Equal(t, AttemptUpdatedObservedAtID, Migrations[len(Migrations)-1].ID)
-	for _, m := range Migrations[:len(Migrations)-1] {
+	at := chainIndex(t, AttemptUpdatedObservedAtID)
+	for _, m := range Migrations[:at] {
 		require.Greater(t, AttemptUpdatedObservedAtID, m.ID)
 	}
 	db := openDB(t)
