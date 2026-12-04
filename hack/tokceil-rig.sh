@@ -142,6 +142,11 @@ own_instance() {
     fail "dcctl instance record for $instance does not name $context"
 }
 head_commit() { git -C "$root" rev-parse HEAD; }
+# What the images are built from. A commit that touches only hack/ (a driver) keeps it, so a
+# driver can be fixed without rebuilding the instance; anything under backend or deploy does not.
+build_inputs() {
+  git -C "$root" rev-parse HEAD:backend HEAD:deploy HEAD:go.work HEAD:go.work.sum | git hash-object --stdin
+}
 
 deploy_sink() {
   k apply -f - <<EOF
@@ -218,7 +223,7 @@ EOF
 cmd_up() {
   local tool clusters uid commit tag ip rc=0 attempt
   for tool in kind kubectl docker jq ko go make git openssl; do need "$tool"; done
-  commit="$(head_commit)"
+  commit="$(build_inputs)"
   [[ -z "$(git -C "$root" status --porcelain --untracked-files=all -- backend deploy go.work go.work.sum)" ]] ||
     fail 'commit the instance build inputs before bringing up this rig'
   clusters="$(kind get clusters)"
@@ -254,7 +259,7 @@ EOF
   fi
   [[ ! -e "$rec" ]] || fail "dcctl already has a record for $instance"
   make -C "$(winpath "$root/backend/cli")" build >/dev/null
-  tag="tc-${commit:0:8}-$(date -u +%Y%m%dT%H%M%SZ)"
+  tag="tc-$(head_commit | cut -c1-8)-$(date -u +%Y%m%dT%H%M%SZ)"
   # A bootstrap that failed after the prerequisites went in is retried without reinstalling them.
   if [[ "$(cat "$state/installed" 2>/dev/null)" != "$(cat "$state/cluster-uid")" ]]; then
     "$dcctl" install local --yes --cluster "$cluster" --no-monitoring --build --version "$tag" 2>&1 | scrub
@@ -354,9 +359,9 @@ prepare() {
   for tool in kubectl jq python3 git go; do need "$tool"; done
   own_cluster
   own_instance
-  commit="$(head_commit)"
+  commit="$(build_inputs)"
   [[ -s "$state/image-tag" && -s "$state/commit" && "$(cat "$state/commit")" == "$commit" ]] ||
-    fail 'instance build does not match HEAD; use down then up'
+    fail 'instance build inputs differ from HEAD; use down then up'
   [[ -z "$(git -C "$root" status --porcelain --untracked-files=all -- backend deploy go.work go.work.sum)" ]] ||
     fail 'instance build inputs differ from HEAD'
   out="$(mktemp -d "$state/run.XXXXXX")"
