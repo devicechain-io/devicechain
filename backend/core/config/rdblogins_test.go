@@ -79,3 +79,34 @@ func TestDatabaseLoginAreasAreAreaBound(t *testing.T) {
 		t.Error("the area match is not exact")
 	}
 }
+
+// ApplyOwnDatabaseLogin applies an area's own login whatever the list says — device-state is not
+// on it, and decides for itself — and refuses on the same terms: a missing half, or a login that
+// is not `<instance>_<area>`. The control is the list-gated call on the same inputs, which leaves
+// device-state's credential alone.
+func TestOwnDatabaseLoginAppliesOffTheListOnTheSameTerms(t *testing.T) {
+	env := envOf(map[string]string{EnvRdbUser: "acme_device-state", EnvRdbPassword: "its-own"})
+	gated := DatastoreConfiguration{Configuration: map[string]interface{}{"username": "acme", "password": "p"}}
+	if err := gated.ApplyAreaDatabaseLogin("acme", "device-state", env); err != nil || gated.Configuration["username"] != "acme" {
+		t.Fatalf("control: the list-gated call changed device-state's login: %v %v", err, gated.Configuration)
+	}
+	own := DatastoreConfiguration{Configuration: map[string]interface{}{"username": "acme", "password": "p"}}
+	if err := own.ApplyOwnDatabaseLogin("acme", "device-state", env); err != nil {
+		t.Fatal(err)
+	}
+	if own.Configuration["username"] != "acme_device-state" || own.Configuration["password"] != "its-own" {
+		t.Fatalf("own login not applied: %v", own.Configuration)
+	}
+	for name, e := range map[string]map[string]string{
+		"missing password": {EnvRdbUser: "acme_device-state"},
+		"another area's":   {EnvRdbUser: "acme_automation", EnvRdbPassword: "x"},
+	} {
+		d := DatastoreConfiguration{Configuration: map[string]interface{}{"username": "acme", "password": "p"}}
+		if err := d.ApplyOwnDatabaseLogin("acme", "device-state", envOf(e)); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
+		if d.Configuration["username"] != "acme" {
+			t.Errorf("%s: a refused login still changed the configuration: %v", name, d.Configuration)
+		}
+	}
+}

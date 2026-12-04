@@ -5,7 +5,7 @@ package main
 
 import (
 	"context"
-	"errors"
+	"os"
 	"time"
 
 	"github.com/devicechain-io/dc-device-state/config"
@@ -106,9 +106,19 @@ func selectProjectionComponents(mode config.DeviceAffinity, affinity func() (pro
 	return createNatsComponents, nil
 }
 
+// AffinityGate is the `on` pod's database boundary (affinity_gate.go); nil while affinity is off.
+var AffinityGate *affinityGate
+
+// newAffinityProjection resolves the `on` pod's logins, before any manager is built, and returns
+// the gate's oncreate callback: it re-verifies on every broker (re)start, then refuses, since the
+// relay and bucket writers are not in this build.
 func newAffinityProjection() (projectionFactory, error) {
-	return nil, errors.New("projection.deviceAffinity=on refused in v1.12: affinity requires its bootstrap marker and tables, " +
-		"database role isolation with a dedicated verify-only runtime login, and affinity broker streams and durables")
+	gate, err := newAffinityGate(Microservice.InstanceId, Microservice.InstanceConfiguration.Persistence.Rdb, os.Getenv)
+	if err != nil {
+		return nil, err
+	}
+	AffinityGate = gate
+	return gate.components, nil
 }
 
 // buildMetrics creates this service's Prometheus instruments exactly once.
@@ -240,6 +250,7 @@ func afterMicroserviceInitialized(ctx context.Context) error {
 		return err
 	}
 	// Select the startup path once, before auth, migrations or broker setup.
+	AffinityGate = nil
 	createComponents, err := selectProjectionComponents(Configuration.Projection.DeviceAffinity, newAffinityProjection)
 	if err != nil {
 		return err
@@ -259,18 +270,29 @@ func afterMicroserviceInitialized(ctx context.Context) error {
 	// phases now live in core/service. What stays here is what is genuinely this
 	// service's: which migrations, which oncreate callback, which schema, and the wiring
 	// in AfterRdb that has to happen between two of the constructions.
+	rdbSpec := &service.RdbSpec{
+		AppendOnly: nil, // Audit journal only.
+		Migrations: model.Migrations,
+		Instance:   Microservice.InstanceConfiguration.Persistence.Rdb,
+		Config:     Configuration.RdbConfiguration,
+	}
+	if AffinityGate != nil {
+		// `on`: the runtime login, verify-only. Off is the spec above, untouched.
+		rdbSpec = AffinityGate.rdbSpec(rdbSpec)
+	}
 	Svc = service.New(Microservice, service.Spec{
-		Rdb: &service.RdbSpec{
-			AppendOnly: nil, // Audit journal only.
-			Migrations: model.Migrations,
-			Instance:   Microservice.InstanceConfiguration.Persistence.Rdb,
-			Config:     Configuration.RdbConfiguration,
-		},
+		Rdb: rdbSpec,
 		// Runs once the rdb manager is initialized and before the other two are built.
 		// The Api wraps that manager and the GraphQL providers below carry the Api, so
 		// this is the one point in the sequence where this service has to run.
-		AfterRdb: func(_ context.Context, m *service.Managers) error {
+		AfterRdb: func(ctx context.Context, m *service.Managers) error {
 			RdbManager = m.Rdb
+			if AffinityGate != nil {
+				// The marker and the legacy role's exclusion, before anything else is built.
+				if err := AffinityGate.afterRdb(ctx, RdbManager); err != nil {
+					return err
+				}
+			}
 			model.InitializeCaches(RdbManager)
 			Api = model.NewApi(RdbManager)
 			// Build every Prometheus instrument this service exports, before the NATS
@@ -293,6 +315,9 @@ func afterMicroserviceInitialized(ctx context.Context) error {
 		},
 	})
 	if err := Svc.Initialize(ctx); err != nil {
+		if AffinityGate == nil {
+			return explainOffRefusal(err)
+		}
 		return err
 	}
 	// Published for the rest of the service, which names these managers directly.

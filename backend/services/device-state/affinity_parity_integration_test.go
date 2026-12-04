@@ -59,10 +59,22 @@ func newParityPostgres(t *testing.T) *gorm.DB {
 	sqlDB, err := mgr.Database.DB()
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, sqlDB.Close()) })
+	// The affinity migration creates its eight tables on every install, `off` included; what `off`
+	// must never do is put a row in them. Checked once the replay is over (cleanups run last-in,
+	// first-out, so this runs before the pool closes).
+	sys := mgr.Database.WithContext(core.WithSystemContext(ctx))
 	var tables []string
-	require.NoError(t, mgr.Database.WithContext(core.WithSystemContext(ctx)).Raw(`
-		SELECT relname FROM pg_class WHERE relkind IN ('r', 'p')
-		AND left(relname, length('projection_affinity_')) = 'projection_affinity_'`).Scan(&tables).Error)
-	require.Empty(t, tables, "default migrations created affinity tables")
+	require.NoError(t, sys.Raw(`
+		SELECT c.relname FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+		WHERE n.nspname = 'device-state' AND c.relkind IN ('r', 'p')
+		AND left(c.relname, length('projection_affinity_')) = 'projection_affinity_' ORDER BY 1`).Scan(&tables).Error)
+	require.Len(t, tables, 8, "the affinity migration's tables")
+	t.Cleanup(func() {
+		for _, table := range tables {
+			var n int64
+			require.NoError(t, sys.Raw(`SELECT count(*) FROM "device-state".`+table).Scan(&n).Error)
+			require.Zero(t, n, "an off replay wrote to %s", table)
+		}
+	})
 	return mgr.Database.Session(&gorm.Session{NowFunc: func() time.Time { return parityClock }})
 }

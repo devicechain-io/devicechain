@@ -57,6 +57,21 @@ type Lease struct {
 // consumer pulling; neither is what makes the writes exclusive. This is.
 type Fence struct {
 	instance string
+	// legacy, when set, is the role every Claim proves has no write path into the schema.
+	legacy string
+}
+
+// RequireExclusion makes every Claim verify, inside its own transaction and after taking the
+// bucket's lock, that legacy — the instance login v1.12 and `off` pods use — has no write path
+// into device-state (VerifyExclusion), and refuse the claim when it has. Startup checks the same
+// thing once; this repeats it at every moment a pod would take ownership, so a grant that
+// reappears after startup stops ownership being acquired rather than going unnoticed.
+func (f *Fence) RequireExclusion(legacy string) error {
+	if legacy == "" {
+		return errors.New("affinity: the exclusion needs the legacy role's name")
+	}
+	f.legacy = legacy
+	return nil
 }
 
 // NewFence returns the fence for one instance's buckets. The instance is part of the lock key.
@@ -150,6 +165,11 @@ func (f *Fence) Claim(ctx context.Context, db *gorm.DB, owner string, routingVer
 	err = db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		if err := f.lock(tx, routingVersion, bucket); err != nil {
 			return err
+		}
+		if f.legacy != "" {
+			if err := VerifyExclusion(ctx, tx, f.legacy); err != nil {
+				return err
+			}
 		}
 		row, found, err := current(tx, routingVersion, bucket)
 		if err != nil {
