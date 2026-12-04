@@ -10,6 +10,8 @@ import (
 	"gorm.io/gorm"
 )
 
+var _ = MigrationChain.Register(NewX509RenewalSchema())
+
 // NewX509RenewalSchema is an additive snapshot. Credential IDs are recorded as values so
 // deleting an old pin or resetting a device's provisioning keeps the history readable.
 // The device FK also removes history when an older pod deletes the device.

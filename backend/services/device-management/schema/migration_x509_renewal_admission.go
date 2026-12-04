@@ -11,6 +11,8 @@ import (
 	"gorm.io/gorm"
 )
 
+var _ = MigrationChain.Register(NewX509RenewalAdmissionSchema())
+
 // Snapshot of the selector columns added to the existing retirement queue.
 // All are nullable so older writers can still insert their original row shape.
 type pendingCertificateRetirementKick struct {

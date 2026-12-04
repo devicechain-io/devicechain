@@ -109,8 +109,6 @@ var (
 		NewControlClaimsSchema(),
 		NewFleetTargetSnapshotsSchema(),
 		NewAttributeValueDigestIndexSchema(),
-		NewX509RenewalSchema(),
-		NewX509RenewalAdmissionSchema(),
 	}
 )
 
