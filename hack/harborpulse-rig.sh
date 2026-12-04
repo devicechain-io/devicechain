@@ -1082,7 +1082,13 @@ run_batch() {
   # clock while another fleet is still provisioning.
   for s in "${sims[@]}"; do
     IFS='|' read -r sname port want_inv hsp <<<"$s"
-    curl -fsS -X POST --max-time 10 "http://127.0.0.1:$port/start" >/dev/null || fail "could not start $sname"
+    # The simulator process starts its own tick loop once it has bootstrapped, so this POST is
+    # refused with 409 for a sim that is already RUNNING. That is the state we want, not a failure:
+    # only a sim that is neither started by this call nor already running is an error.
+    state="$(curl -s --max-time 5 "http://127.0.0.1:$port/status" | jq -r '.state' 2>/dev/null || true)"
+    if [[ "$state" != RUNNING ]]; then
+      curl -fsS -X POST --max-time 10 "http://127.0.0.1:$port/start" >/dev/null || fail "could not start $sname"
+    fi
     note "$sname running on :$port"
   done
 
