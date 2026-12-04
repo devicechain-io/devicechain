@@ -94,7 +94,7 @@ Algunos valores nunca se almacenan en configuración en texto plano ni en una co
 - las credenciales de integraciones y proveedores, como una contraseña SMTP, un token bearer de webhook o la credencial de broker o de nube de un conector saliente
 - la mitad privada de la clave que firma todos los tokens de inicio de sesión
 
-Estos valores viven en un **almacén de secretos cifrado**. Cada valor se sella en reposo con su propia clave de datos AES-256-GCM, y esa clave de datos está envuelta por una clave de cifrado de claves (KEK). La KEK predeterminada es una clave raíz guardada en el Secret de Kubernetes existente de la instancia, así que obtienes cifrado en reposo sin infraestructura adicional.
+Estos valores viven en un **almacén de secretos cifrado**. Cada valor se sella en reposo con su propia clave de datos AES-256-GCM, y esa clave de datos está envuelta por una clave de cifrado de claves (KEK). La KEK predeterminada es la clave raíz del Secret dedicado de Kubernetes de la instancia, `dci-<id>-root-key`, así que obtienes cifrado en reposo sin infraestructura adicional.
 
 El almacén está construido en torno a un proveedor de claves intercambiable, de modo que un gestor de claves externo puede encargarse del envoltorio sin cambiar cómo un consumidor almacena o resuelve un handle. La clave raíz de la instancia es el único proveedor que se incluye hoy.
 

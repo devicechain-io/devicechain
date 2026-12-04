@@ -853,8 +853,8 @@ dcctl bootstrap local scratch --dev
 ```
 
 :::danger Este archivo no es opcional para nada que te importe
-La clave raíz cifra todos los secretos que guarda la instancia. Vive solo en el etcd del
-clúster, y **ningún respaldo de DeviceChain contiene etcd**. Sin este archivo, un respaldo de
+La clave raíz protege todos los secretos que guarda la instancia. Bootstrap la escribe en el Secret
+dedicado de Kubernetes `dci-<id>-root-key`, guardado en el etcd del clúster, y **ningún respaldo de DeviceChain contiene etcd**. Sin este archivo, un respaldo de
 base de datos restaurado en un clúster nuevo rehidrata secretos que nada puede descifrar. Lee
 [Recuperación ante desastres](./disaster-recovery.md) antes de necesitarlo.
 :::

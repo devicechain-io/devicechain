@@ -70,6 +70,27 @@ instalación y actualización. Una clave nueva vuelve ilegibles los secretos ya 
 la anterior, e impide que nadie inicie sesión. `dcctl bootstrap` acuña esta clave y la deposita
 en escrow por ti; solo tienes que suministrarla tú cuando manejas el chart directamente.
 
+El chart guarda la clave en `dci-<id>-root-key`. Solo montan ese Secret las áreas habilitadas
+que abren el almacén de secretos o derivan claves para credenciales. Si proporcionas la configuración
+en línea, el chart crea el Secret con el valor de los ejemplos de abajo. Para gestionar el Secret
+tú mismo, créalo en `dci-<id>` con `immutable: true` y una entrada `rootKey` que contenga la misma clave de 32 bytes
+codificada en base64 y establece `instance.existingRootKeySecret=dci-<id>-root-key`.
+
+El chart necesita conectarse al clúster para comparar la clave proporcionada con las copias
+desplegadas. Argo CD, `helm template | kubectl apply` y `--dry-run` del lado del cliente
+omiten esa comparación. El chart y dcctl crean el Secret dedicado como inmutable, por lo que
+la API de Kubernetes rechaza los cambios de su clave incluso al aplicar manifiestos generados
+sin conexión. La configuración anterior está en otro Secret y aún puede cambiar.
+Para pasar de una clave en línea a un Secret de clave raíz externo, usa dcctl o Helm con
+conexión al clúster. Un cambio sin conexión puede eliminar la copia anterior que los pods de
+v1.11 necesitan para reiniciarse. Si Helm aún administra la configuración, conserva el valor
+en línea original.
+
+Si también configuras `instance.existingSecret`, añade `instance-runtime` a `dci-<id>-config`.
+Guarda allí el JSON de la instancia sin `infrastructure.secrets.rootKey` y establece
+`instance.existingSecretChecksum` al SHA-256 de ese documento. Durante una actualización gradual,
+conserva el documento anterior `instance` con su clave para los pods antiguos.
+
 ```bash
 DC_ROOT_KEY="$(openssl rand -base64 32)"   # genérala UNA vez, y consérvala
 

@@ -350,6 +350,9 @@ func releaseValues(ctx context.Context, ch *chart.Chart, st *State, previous map
 			previous = withoutLwm2mIdentities(previous)
 		}
 		carryReleaseValues(vals, previous)
+		if err := validateCarriedRootKeyEnv(st.Instance, vals); err != nil {
+			return nil, nil, err
+		}
 		pointLwm2mEnvAtTheIdentitiesSecret(st.Instance, vals)
 		if msg := removedBodyCredentialStripNotice(previous); msg != "" {
 			out(ctx).println(color.YellowString(msg))
@@ -1225,6 +1228,9 @@ type releaseSubmitter func(ctx context.Context, vals map[string]interface{}) err
 // then what follows it. Split out so it can be driven with a fake cluster and a recorded release.
 func applyRelease(ctx context.Context, typed kubernetes.Interface, st *State, previous map[string]interface{},
 	legacyPSKs map[string]string, configSecrets instanceConfigSecretSet, vals map[string]interface{}, submit releaseSubmitter) error {
+	if _, err := readRootKeySecret(ctx, typed, InstanceNamespace(st.Instance), st.Instance, st.Values["secretsRootKey"]); err != nil {
+		return err
+	}
 	// The object store's S3 credentials, copied in beside the document. Before the release
 	// for the same reason: the pods project the Secret at container start, and a Secret
 	// that arrives after them is a rollout that waits on it.

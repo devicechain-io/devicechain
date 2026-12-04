@@ -4,8 +4,33 @@
 package bootstrap
 
 import (
+	"strings"
 	"testing"
 )
+
+func TestUpgradeRejectsRootKeyEnvCarry(t *testing.T) {
+	for _, tc := range []struct {
+		area, secret, key string
+	}{
+		{"sparkplug-ingest", rootKeySecretName("upgrade"), rootKeySecretKey},
+		{"lwm2m-ingest", instanceConfigSecretName("upgrade"), "instance"},
+	} {
+		t.Run(tc.area, func(t *testing.T) {
+			st := profileState(false, false, "default")("upgrade")
+			st.Evolving = true
+			previous := map[string]interface{}{}
+			setValue(previous, "functionalAreas."+tc.area+".extraEnv", []interface{}{
+				map[string]interface{}{"name": "PLANTED", "valueFrom": map[string]interface{}{
+					"secretKeyRef": map[string]interface{}{"name": tc.secret, "key": tc.key},
+				}},
+			})
+			_, _, err := releaseValues(t.Context(), chartForTest(t), st, previous)
+			if err == nil || !strings.Contains(err.Error(), "functionalAreas."+tc.area+".extraEnv") {
+				t.Fatalf("expected refusal of carried root-key reference, got %v", err)
+			}
+		})
+	}
+}
 
 // A release as the previous install would have recorded it: monitoring wired to the
 // namespaces an infrastructure apply reported, and a provisioned device credential.
