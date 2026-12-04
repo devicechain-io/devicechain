@@ -36,7 +36,7 @@ func applyUpgradeValuesOverlay(st *State, inst *dcv1beta1.Instance, opts Upgrade
 		recorded, st.ValuesOverlayUnreadable = nil, true
 	}
 	if !st.ValuesOverlayIntent {
-		if err := refuseCarriedObserveValues(recorded, "the stored overlay annotation "+AnnotationValuesOverlay, "upgrade"); err != nil {
+		if err := refuseCarriedOverlayValues(recorded, "the stored overlay annotation "+AnnotationValuesOverlay, "upgrade"); err != nil {
 			return err
 		}
 	}
@@ -176,7 +176,7 @@ func adoptRecordedValuesOverlay(st *State, existing *dcv1beta1.Instance) error {
 		recorded, st.ValuesOverlayUnreadable = nil, true
 	}
 	if st.ValuesOverlay == nil {
-		if err := refuseCarriedObserveValues(recorded, "the stored overlay annotation "+AnnotationValuesOverlay, "bootstrap"); err != nil {
+		if err := refuseCarriedOverlayValues(recorded, "the stored overlay annotation "+AnnotationValuesOverlay, "bootstrap"); err != nil {
 			return err
 		}
 	}

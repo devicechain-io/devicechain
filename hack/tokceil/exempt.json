@@ -6,12 +6,6 @@
     "reason": "Its only reader consumes dead-letters. The NotLettered stream returns before consulting the producer's tenant lifecycle gate."
   },
   {
-    "caller": "event-management",
-    "grant": "tenant:read",
-    "class": "failure-only",
-    "reason": "The event store has no sink-letter writer. Only the dead-letter producer used by the max-delivery recorder asks for this grant."
-  },
-  {
     "caller": "device-state",
     "grant": "tenant:read",
     "class": "failure-only",

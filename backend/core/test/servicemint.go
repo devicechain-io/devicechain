@@ -47,6 +47,141 @@ var noServiceToken = map[string]string{
 	"mcp": "Forwards the user's token; must never hold a service credential.",
 }
 
+type mintSourceFile struct {
+	path, pkg string
+	syntax    *ast.File
+}
+
+type mintSourceTypes struct {
+	fset     *token.FileSet
+	files    map[string][]*ast.File
+	imported map[string]*types.Package
+	checked  map[string]*types.Info
+}
+
+func readMintSources(root string, fset *token.FileSet) ([]mintSourceFile, *mintSourceTypes, error) {
+	backend := filepath.Join(root, "backend")
+	source := &mintSourceTypes{
+		fset: fset, files: map[string][]*ast.File{}, imported: map[string]*types.Package{},
+		checked: map[string]*types.Info{},
+	}
+	var files []mintSourceFile
+	paths := map[string]string{backend: "devicechain.local/backend"}
+	err := filepath.WalkDir(backend, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() {
+			if d.Name() == "testdata" || d.Name() == "vendor" || strings.HasPrefix(d.Name(), ".") {
+				return fs.SkipDir
+			}
+			module, err := os.ReadFile(filepath.Join(path, "go.mod"))
+			if err != nil && !os.IsNotExist(err) {
+				return err
+			}
+			for line := range strings.SplitSeq(string(module), "\n") {
+				if name, ok := strings.CutPrefix(strings.TrimSpace(line), "module "); ok {
+					paths[path] = strings.Trim(name, `"`)
+					return nil
+				}
+			}
+			if path == filepath.Join(backend, "core") {
+				paths[path] = strings.TrimSuffix(mintModule, "/") // minimal scanner fixtures
+			} else if path != backend {
+				paths[path] = paths[filepath.Dir(path)] + "/" + d.Name()
+			}
+			return nil
+		}
+		if !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") {
+			return nil
+		}
+		syntax, err := parser.ParseFile(fset, path, nil, parser.SkipObjectResolution)
+		if err != nil {
+			return err
+		}
+		pkg := paths[filepath.Dir(path)]
+		files = append(files, mintSourceFile{path, pkg, syntax})
+		source.files[pkg] = append(source.files[pkg], syntax)
+		return nil
+	})
+	return files, source, err
+}
+
+// The skew check scans source archives without a module cache. Resolve local
+// package declarations from each tree and let go/types recover from unavailable
+// third-party declarations. Peers and all of its mint methods are local.
+func (source *mintSourceTypes) Import(path string) (*types.Package, error) {
+	if pkg := source.imported[path]; pkg != nil {
+		return pkg, nil
+	}
+	files := source.files[path]
+	name := filepath.Base(path)
+	if len(files) > 0 {
+		name = files[0].Name.Name
+	}
+	pkg := types.NewPackage(path, name)
+	source.imported[path] = pkg
+	if len(files) == 0 {
+		pkg.MarkComplete()
+	} else {
+		config := types.Config{Importer: source, IgnoreFuncBodies: true, Error: func(error) {}}
+		_ = types.NewChecker(&config, source.fset, pkg, nil).Files(files)
+	}
+	return pkg, nil
+}
+
+func (source *mintSourceTypes) info(path string) *types.Info {
+	if info := source.checked[path]; info != nil {
+		return info
+	}
+	files := source.files[path]
+	info := &types.Info{Types: map[ast.Expr]types.TypeAndValue{}, Selections: map[*ast.SelectorExpr]*types.Selection{}}
+	config := types.Config{Importer: source, Error: func(error) {}}
+	pkg := types.NewPackage(path, files[0].Name.Name)
+	_ = types.NewChecker(&config, source.fset, pkg, info).Files(files)
+	source.checked[path] = info
+	return info
+}
+
+func mintPeers(t types.Type) bool {
+	if t == nil {
+		return false
+	}
+	t = types.Unalias(t)
+	if pointer, ok := t.(*types.Pointer); ok {
+		t = types.Unalias(pointer.Elem())
+	}
+	named, ok := t.(*types.Named)
+	return ok && named.Obj().Pkg() != nil && named.Obj().Pkg().Path() == mintModule+"svcclient" && named.Obj().Name() == "Peers"
+}
+
+func (source *mintSourceTypes) peerMethod(path string, expr ast.Expr) (string, int) {
+	sel, ok := ast.Unparen(expr).(*ast.SelectorExpr)
+	if !ok || path == mintModule+"svcclient" {
+		return "", 0
+	}
+	switch sel.Sel.Name {
+	case "Client", "Seam", "UserManagement":
+	default:
+		return "", 0
+	}
+	selection := source.info(path).Selections[sel]
+	if selection == nil {
+		return "", 0
+	}
+	method, ok := selection.Obj().(*types.Func)
+	if !ok {
+		return "", 0
+	}
+	if recv := method.Signature().Recv(); recv == nil || !mintPeers(recv.Type()) {
+		return "", 0
+	}
+	if selection.Kind() == types.MethodExpr {
+		return sel.Sel.Name, 1
+	}
+	return sel.Sel.Name, 0
+}
+
 func mintAuthorityVocabulary(fset *token.FileSet, root string) (map[string]string, error) {
 	vocabulary, err := parser.ParseFile(fset, filepath.Join(root, "backend/core/auth/authority.go"), nil, parser.SkipObjectResolution)
 	if err != nil {
@@ -95,26 +230,15 @@ func serviceMintSitesUnder(root string, forwarders map[string]mintForwarder) ([]
 	areas := map[string]serviceMintSite{}
 	deadletterAliases, deadletterCalls := 0, 0
 	deadletterValid := true
-	err = filepath.WalkDir(filepath.Join(root, "backend"), func(path string, d fs.DirEntry, err error) error {
-		if err != nil {
-			return err
-		}
-		if d.IsDir() {
-			if d.Name() == "testdata" || d.Name() == "vendor" || strings.HasPrefix(d.Name(), ".") {
-				return fs.SkipDir
-			}
-			return nil
-		}
-		if !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") {
-			return nil
-		}
-		f, err := parser.ParseFile(fset, path, nil, parser.SkipObjectResolution)
-		if err != nil {
-			return err
-		}
+	files, source, err := readMintSources(root, fset)
+	if err != nil {
+		return nil, err
+	}
+	for _, file := range files {
+		path, f := file.path, file.syntax
 		rel, err := filepath.Rel(root, path)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		rel = filepath.ToSlash(rel)
 		deadletter := strings.HasPrefix(rel, "backend/core/deadletter/")
@@ -182,54 +306,6 @@ func serviceMintSitesUnder(root string, forwarders map[string]mintForwarder) ([]
 			if fun, ok := decl.(*ast.FuncDecl); ok {
 				fn = funcSiteName(fun)
 			}
-			peerVars := map[string]bool{}
-			if fun, ok := decl.(*ast.FuncDecl); ok {
-				for _, field := range fun.Type.Params.List {
-					if star, ok := field.Type.(*ast.StarExpr); ok && qualified(star.X) == "svcclient.Peers" {
-						for _, name := range field.Names {
-							peerVars[name.Name] = true
-						}
-					}
-				}
-			}
-			// Follow local aliases and With chains without treating unrelated Client methods as mints.
-			var peerExpr func(ast.Expr) bool
-			peerExpr = func(expr ast.Expr) bool {
-				switch expr := expr.(type) {
-				case *ast.Ident:
-					return peerVars[expr.Name]
-				case *ast.ParenExpr:
-					return peerExpr(expr.X)
-				case *ast.CallExpr:
-					if sel, ok := expr.Fun.(*ast.SelectorExpr); ok && sel.Sel.Name == "With" {
-						return peerExpr(sel.X)
-					}
-				}
-				return false
-			}
-			ast.Inspect(decl, func(n ast.Node) bool {
-				assign, ok := n.(*ast.AssignStmt)
-				if !ok || len(assign.Rhs) != 1 || len(assign.Lhs) == 0 {
-					return true
-				}
-				valid := peerExpr(assign.Rhs[0])
-				if call, ok := assign.Rhs[0].(*ast.CallExpr); ok && qualified(call.Fun) == "svcclient.NewPeers" && len(call.Args) == 2 {
-					_, valid = peersSubject(call)
-				}
-				if id, ok := assign.Lhs[0].(*ast.Ident); ok && valid {
-					peerVars[id.Name] = true
-				}
-				return true
-			})
-			peerMethod := func(expr ast.Expr) string {
-				if sel, ok := expr.(*ast.SelectorExpr); ok && peerExpr(sel.X) {
-					switch sel.Sel.Name {
-					case "Client", "Seam", "UserManagement":
-						return sel.Sel.Name
-					}
-				}
-				return ""
-			}
 			// Match AST identity: a constructor used as an argument or assigned to
 			// a variable must not disappear merely because another call contains it.
 			callFunctions := map[ast.Node]bool{}
@@ -237,7 +313,7 @@ func serviceMintSitesUnder(root string, forwarders map[string]mintForwarder) ([]
 			ast.Inspect(decl, func(n ast.Node) bool {
 				switch node := n.(type) {
 				case *ast.CallExpr:
-					callFunctions[node.Fun] = true
+					callFunctions[ast.Unparen(node.Fun)] = true
 				case *ast.FuncDecl:
 					nonReferences[node.Name] = true
 				case *ast.SelectorExpr:
@@ -280,10 +356,14 @@ func serviceMintSitesUnder(root string, forwarders map[string]mintForwarder) ([]
 				_, ledgered = forwarders["governance."+fn]
 			}
 			ast.Inspect(decl, func(n ast.Node) bool {
-				if expr, ok := n.(ast.Expr); ok {
+				if expr, ok := n.(ast.Expr); ok && ast.Unparen(expr) == expr && !nonReferences[n] && !callFunctions[n] && expr != sanctionedAlias {
 					q := qualified(expr)
 					_, forwarded := forwarders[q]
-					if (q == "svcclient.New" || q == "svcclient.NewPeers" || forwarded || peerMethod(expr) != "") && !nonReferences[n] && !callFunctions[n] && expr != sanctionedAlias {
+					method, _ := source.peerMethod(file.pkg, expr)
+					if q == "svcclient.New" || q == "svcclient.NewPeers" || forwarded || method != "" {
+						if method != "" {
+							q = "svcclient.Peers." + method
+						}
 						sites = append(sites, serviceMintSite{File: rel, Func: fn, Unresolved: "constructor reference is not a direct call: " + q})
 					}
 				}
@@ -304,7 +384,7 @@ func serviceMintSitesUnder(root string, forwarders map[string]mintForwarder) ([]
 				if id, ok := call.Fun.(*ast.Ident); ok && deadletter && id.Name == "tenantLifecycleGate" {
 					deadletterCalls++
 					if len(call.Args) == 2 {
-						if !peerExpr(call.Args[0]) {
+						if !mintPeers(source.info(file.pkg).TypeOf(call.Args[0])) {
 							deadletterValid = false
 							sites = append(sites, serviceMintSite{File: rel, Func: fn, Unresolved: "tenantLifecycleGate missing FunctionalArea subject"})
 						}
@@ -316,14 +396,14 @@ func serviceMintSitesUnder(root string, forwarders map[string]mintForwarder) ([]
 						sites = append(sites, serviceMintSite{File: rel, Func: fn, Unresolved: "tenantLifecycleGate subject must end in .FunctionalArea"})
 					}
 				}
-				q := qualified(call.Fun)
+				q := qualified(ast.Unparen(call.Fun))
 				if q == "svcclient.NewPeers" {
 					if problem, valid := peersSubject(call); !valid {
 						sites = append(sites, serviceMintSite{File: rel, Func: fn, Unresolved: problem})
 					}
 				}
 				forward, forwarded := forwarders[q]
-				method := peerMethod(call.Fun)
+				method, receiverArgs := source.peerMethod(file.pkg, call.Fun)
 				if q != "svcclient.New" && !forwarded && method == "" {
 					return true
 				}
@@ -338,7 +418,7 @@ func serviceMintSitesUnder(root string, forwarders map[string]mintForwarder) ([]
 					parts := strings.Split(rel, "/")
 					valid := method != ""
 					if forwarded && len(call.Args) > 0 {
-						valid = peerExpr(call.Args[0])
+						valid = mintPeers(source.info(file.pkg).TypeOf(call.Args[0]))
 					}
 					if len(parts) > 3 && parts[1] == "services" && valid {
 						site.Caller = parts[2]
@@ -363,9 +443,13 @@ func serviceMintSitesUnder(root string, forwarders map[string]mintForwarder) ([]
 					site.Unresolved = "non-literal subject"
 				}
 				if method != "" {
-					start := 0
+					start := receiverArgs
 					if method == "Seam" {
-						start = 1
+						start++
+					}
+					if start > len(call.Args) {
+						site.Unresolved += " missing mint arguments"
+						start = len(call.Args)
 					}
 					for _, arg := range call.Args[start:] {
 						value, ok := authorities[strings.TrimPrefix(qualified(arg), "auth.")]
@@ -402,10 +486,6 @@ func serviceMintSitesUnder(root string, forwarders map[string]mintForwarder) ([]
 				return true
 			})
 		}
-		return nil
-	})
-	if err != nil {
-		return nil, err
 	}
 	if deadletterAliases != 1 || deadletterCalls == 0 {
 		deadletterValid = false
@@ -560,9 +640,9 @@ func mintAuthorities(expr ast.Expr, qualified func(ast.Expr) string, vocabulary 
 	return values, true
 }
 
-// checkMintSites requires equality, so both new requests and stale grants fail.
+// checkMintSites requires each request to fit the caller's ceiling. Unused
+// grants can be staged before a release starts requesting them.
 func checkMintSites(sites []serviceMintSite, ceiling map[string][]string) (problems []string) {
-	found := map[string]map[string]bool{}
 	for _, site := range sites {
 		if site.Ledgered {
 			continue
@@ -579,30 +659,10 @@ func checkMintSites(sites []serviceMintSite, ceiling map[string][]string) (probl
 		if site.Kind == "directory" {
 			continue
 		}
-		if found[site.Caller] == nil {
-			found[site.Caller] = map[string]bool{}
-		}
 		for _, a := range site.Authorities {
-			found[site.Caller][a] = true
-			present := false
-			for _, grant := range allowed {
-				if grant == a {
-					present = true
-				}
-			}
-			if !present {
+			if !slices.Contains(allowed, a) {
 				problems = append(problems, fmt.Sprintf("%s: caller %s requests %s outside ceiling", where, site.Caller, a))
 			}
-		}
-	}
-	for caller, grants := range ceiling {
-		for _, grant := range grants {
-			if !found[caller][grant] {
-				problems = append(problems, fmt.Sprintf("caller %s: ceiling grant %s has no mint site", caller, grant))
-			}
-		}
-		if found[caller] == nil {
-			problems = append(problems, fmt.Sprintf("caller %s: no mint site", caller))
 		}
 	}
 	sort.Strings(problems)

@@ -23,7 +23,7 @@ import (
 
 const serviceCeilingSourcePath = "backend/core/auth/service_ceiling.go"
 
-var mintMinorTag = regexp.MustCompile(`^v[0-9]+\.[0-9]+\.0$`)
+var mintStableTag = regexp.MustCompile(`^v[0-9]+\.[0-9]+\.[0-9]+$`)
 
 type mintRelease struct {
 	sites   []mintSiteRecord
@@ -161,7 +161,7 @@ func mintGit(root string, args ...string) ([]byte, error) {
 func previousMintReleaseTag(tags, headTags string) string {
 	atHead := strings.Fields(headTags)
 	for _, tag := range strings.Fields(tags) {
-		if mintMinorTag.MatchString(tag) && !slices.Contains(atHead, tag) {
+		if mintStableTag.MatchString(tag) && !slices.Contains(atHead, tag) {
 			return tag
 		}
 	}
@@ -181,7 +181,7 @@ func mintBaseline(root string) (string, string, error) {
 		}
 		tag = previousMintReleaseTag(string(tags), string(headTags))
 		if tag == "" {
-			return "", "", fmt.Errorf("no previous reachable vX.Y.0 tag; fetch release history or set DC_BASELINE_TAG")
+			return "", "", fmt.Errorf("no previous reachable stable release tag; fetch release history or set DC_BASELINE_TAG")
 		}
 	}
 	ref := "refs/tags/" + tag
@@ -217,7 +217,8 @@ func extractMintSource(archive, root string) error {
 		if err != nil {
 			return err
 		}
-		if header.Typeflag == tar.TypeDir || !strings.HasSuffix(header.Name, ".go") || strings.HasSuffix(header.Name, "_test.go") {
+		goSource := strings.HasSuffix(header.Name, ".go") && !strings.HasSuffix(header.Name, "_test.go")
+		if header.Typeflag == tar.TypeDir || (!goSource && filepath.Base(header.Name) != "go.mod") {
 			continue
 		}
 		rel, err := filepath.Localize(header.Name)
@@ -359,10 +360,10 @@ func TestServiceMintSkewKeepsAttributedSites(t *testing.T) {
 	}
 }
 
-func TestServiceMintSkewSelectsPreviousMinor(t *testing.T) {
+func TestServiceMintSkewSelectsPreviousStableRelease(t *testing.T) {
 	tags := "v1.12.0-rc.1\nv1.11.0\nv1.10.2\nv1.10.0\nv1.9.0\n"
-	if got := previousMintReleaseTag(tags, "v1.11.0\n"); got != "v1.10.0" {
-		t.Fatalf("previous mint release = %q, want v1.10.0", got)
+	if got := previousMintReleaseTag(tags, "v1.11.0\n"); got != "v1.10.2" {
+		t.Fatalf("previous mint release = %q, want v1.10.2", got)
 	}
 	if got := previousMintReleaseTag("v1.12.0-rc.1\nv1.11.0\n", "v1.11.0\n"); got != "" {
 		t.Fatalf("previous mint release = %q, want no baseline", got)

@@ -78,7 +78,12 @@ def url(area, path="/graphql", port=8080):
 
 
 class GqlError(Exception):
-    pass
+    def __init__(self, safe_message, error_text=""):
+        super().__init__(safe_message)
+        text = error_text.lower()
+        self.already_exists = any(word in text for word in ("already", "exist", "duplicate", "conflict", "unique"))
+        self.profile_unchanged = "change" in text or "nothing" in text
+        self.connector_unchanged = "change" in text or "already" in text
 
 
 def post(target, body, headers=None, timeout=30):
@@ -110,7 +115,7 @@ def gql(area, token, query, variables=None, path="/graphql"):
     if doc.get("errors"):
         first = doc["errors"][0]
         code = (first.get("extensions") or {}).get("code", "")
-        raise GqlError(f"{area}: {code} {first.get('message', '')}"[:300])
+        raise GqlError(f"{area}: GraphQL request refused (HTTP {status})", f"{code} {first.get('message', '')}")
     return doc["data"]
 
 
@@ -119,8 +124,7 @@ def idem(area, token, query, variables=None, path="/graphql"):
     try:
         return gql(area, token, query, variables, path)
     except GqlError as exc:
-        text = str(exc).lower()
-        if any(word in text for word in ("already", "exist", "duplicate", "conflict", "unique")):
+        if exc.already_exists:
             return None
         raise
 
@@ -264,7 +268,7 @@ def seed():
     try:
         dm("mutation($t:String!){publishDeviceProfile(token:$t,label:\"seed\"){version}}", {"t": PROFILE})
     except GqlError as exc:
-        if "change" not in str(exc).lower() and "nothing" not in str(exc).lower():
+        if not exc.profile_unchanged:
             raise
     for token, extra in ((SENSOR_TYPE, {"profileToken": PROFILE}), (PLAIN_TYPE, {}),
                          (PULL_TYPE, {"commandChannel": "HTTP_PULL"}), (LORA_TYPE, {})):
@@ -304,6 +308,12 @@ def seed():
                "enabled": True, "secret": "tokceil-not-a-key"}}, area="ai-inference")
     gql("ai-inference", admin(), "mutation($t:String!,$p:String!){grantAiProviderToTenant(tenant:$t,provider:$p)}",
         {"t": TENANT, "p": PROVIDER}, "/admin/graphql")
+    gql("ai-inference", admin(),
+        "mutation($t:String!,$p:String!){setAiFunctionModel(tenant:$t,function:\"rule-drafting\",provider:$p)}",
+        {"t": TENANT, "p": PROVIDER}, "/admin/graphql")
+    gql("user-management", admin(),
+        "mutation($t:String!,$r:AdminTenantUpdateRequest!){updateTenant(token:$t,request:$r){token}}",
+        {"t": TENANT, "r": {"aiExternalEnabled": True}}, "/admin/graphql")
     workflow("seed-ai-provider", True)
 
     # LoRaWAN: an integration (its bearer is shown once), a device behind it, one uplink so
@@ -326,7 +336,7 @@ def seed():
         gql("outbound-connectors", tenant(), "mutation($t:String!){publishConnector(token:$t){__typename}}",
             {"t": CONNECTOR})
     except GqlError as exc:
-        if "change" not in str(exc).lower() and "already" not in str(exc).lower():
+        if not exc.connector_unchanged:
             raise
     workflow("seed-lora", True)
 
@@ -340,6 +350,13 @@ def step(name, fn):
     except (GqlError, OSError, KeyError, TypeError, ValueError) as exc:
         workflow(name, False, f"{type(exc).__name__}: {exc}")
     time.sleep(5)
+
+
+def command_pull(host=None):
+    path = f"/{INSTANCE}/{TENANT}/devices/tc-pull/commands?wait=0"
+    target = f"http://{host}:8081{path}" if host else url("event-sources", path, 8081)
+    status, _ = get(target, {"Authorization": f"Bearer {credential('tc-pull')}"})
+    workflow("es-command-pull", status in (200, 204), f"HTTP {status}")
 
 
 def drive(suffix, threshold):
@@ -374,11 +391,7 @@ def drive(suffix, threshold):
     step("es-events-post", measurement)
 
     # event-sources {command:claim,device:read}: the HTTP command pull, as a device.
-    def pull():
-        status, _ = get(url("event-sources", f"/{INSTANCE}/{TENANT}/devices/tc-pull/commands?wait=0", 8081),
-                        {"Authorization": f"Bearer {credential('tc-pull')}"})
-        workflow("es-command-pull", status in (200, 204), f"HTTP {status}")
-    step("es-command-pull", pull)
+    step("es-command-pull", command_pull)
 
     # event-sources {command:wake}: a broker-asserted CONNECT.
     step("es-mqtt-connect", lambda: workflow("es-mqtt-connect", mqtt_connect_hold("tc-wake") == "accepted"))
@@ -453,8 +466,8 @@ def drive(suffix, threshold):
         workflow("ep-preview-constants", bool(result["previewRule"]))
     step("ep-preview-constants", preview)
 
-    # ai-inference {tenant:read} and event-processing {ai:infer}. The provider (the sink) answers
-    # 500, so success here is the provider refusal, not a candidate.
+    # ai-inference {tenant:read} and event-processing {ai:infer}. Correlate each refusal
+    # with a POST received by the sink, including when the API hides the provider error.
     def infer():
         refused = 0
         for area, query, variables in (
@@ -463,11 +476,19 @@ def drive(suffix, threshold):
                 ("event-processing",
                  "mutation($i:DraftRuleFromTextInput!){draftDetectionRuleFromText(input:$i){ok}}",
                  {"i": {"text": "alarm when temperature exceeds 80", "profileToken": PROFILE}})):
+            receipt = uuid.uuid4().hex
+            marker = f" [tokceil-receipt:{receipt}]"
+            if area == "ai-inference":
+                variables["p"] += marker
+            else:
+                variables["i"]["text"] += marker
             try:
                 data = gql(area, tenant(), query, variables)
-                refused += data.get("draftDetectionRuleFromText", {}).get("ok") is False
+                rejected = data.get("draftDetectionRuleFromText", {}).get("ok") is False
             except GqlError:
-                refused += 1
+                rejected = True
+            status, _ = get(f"{SINK}/ai-receipt/{receipt}")
+            refused += rejected and status == 200
         workflow("ai-infer-refused", refused == 2, f"{refused}/2 provider refusals")
     step("ai-infer-refused", infer)
 
@@ -487,8 +508,10 @@ def main():
     elif phase == "drive":
         # A per-leg threshold from the clock: legs at least a minute apart publish different drafts.
         drive(sys.argv[2], 60 + int(time.time() // 60) % 30)
+    elif phase == "overlap":
+        step("es-command-pull", lambda: command_pull(sys.argv[2]))
     else:
-        raise SystemExit("usage: drivers.py seed | drive SUFFIX")
+        raise SystemExit("usage: drivers.py seed | drive SUFFIX | overlap POD_IP")
     say(f"DRIVERS {phase} {'FAIL ' + ','.join(failures) if failures else 'OK'}")
     return 1 if failures else 0
 

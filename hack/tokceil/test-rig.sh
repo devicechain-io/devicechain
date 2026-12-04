@@ -9,6 +9,25 @@ rig="$here/../tokceil-rig.sh"
 # shellcheck source=exercise.sh
 source "$here/exercise.sh"
 case "$(uname -s)" in MINGW*|MSYS*|CYGWIN*) jq() { command jq -b "$@"; } ;; esac
+
+(
+  root="$(cd "$here/../.." && pwd)"
+  DC_BASELINE_TAG=v1.12.1
+  need() { :; }
+  git() {
+    case "$3" in
+      rev-parse) return 0 ;;
+      grep) [[ "${*: -1}" == backend/services/user-management/main.go ]] ;;
+      *) return 2 ;;
+    esac
+  }
+  prepare_evidence() {
+    [[ "$baseline_has_mode" == true ]] || { echo 'skew missed the mode metric registration' >&2; exit 1; }
+    exit 0
+  }
+  cmd_skew
+)
+
 tmp="$(mktemp -d)"
 cleanup() {
   rm -f -- "$tmp/before/"* "$tmp/after/"* "$tmp/mcp/"* "$tmp/"*.json "$tmp/"*.samples "$tmp/pass" "$tmp/gap"
@@ -20,10 +39,10 @@ cat >"$tmp/before/pods.json" <<'EOF'
 {"items":[
   {"metadata":{"name":"es-1","uid":"es","labels":{"devicechain.io/functional-area":"event-sources"}},
    "spec":{"containers":[{"name":"event-sources","image":"caller:test","ports":[{"name":"ops","containerPort":9090}]}]},
-   "status":{"phase":"Running","startTime":"1970-01-01T00:00:01Z","containerStatuses":[{"name":"event-sources","restartCount":0,"state":{"running":{}}}]}},
+   "status":{"phase":"Running","containerStatuses":[{"name":"event-sources","restartCount":0,"state":{"running":{"startedAt":"1970-01-01T00:00:01Z"}}}]}},
   {"metadata":{"name":"um-1","uid":"um","labels":{"devicechain.io/functional-area":"user-management"}},
    "spec":{"containers":[{"name":"user-management","image":"identity:test","ports":[{"name":"ops","containerPort":9090}]}]},
-   "status":{"phase":"Running","startTime":"1970-01-01T00:00:01Z","containerStatuses":[{"name":"user-management","restartCount":0,"state":{"running":{}}}]}}
+   "status":{"phase":"Running","containerStatuses":[{"name":"user-management","restartCount":0,"state":{"running":{"startedAt":"1970-01-01T00:00:01Z"}}}]}}
 ]}
 EOF
 cp "$tmp/before/pods.json" "$tmp/after/pods.json"
@@ -32,8 +51,8 @@ for phase in before after; do
   printf '%s\n' "$at" >"$tmp/$phase/at"
   cat >"$tmp/$phase/es-1.prom" <<EOF
 # HELP devicechain_svcclient_service_token_grant_mints_total Service token mint attempts by grant.
-devicechain_svcclient_service_token_grant_mints_total{grant="command:claim,device:read",result="ok"} $count
-devicechain_svcclient_service_token_grant_mints_total{result="error",grant="command:claim,device:read"} 0
+devicechain_svcclient_service_token_grant_mints_total{caller="event-sources",grant="command:claim,device:read",result="ok"} $count
+devicechain_svcclient_service_token_grant_mints_total{result="error",grant="command:claim,device:read",caller="event-sources"} 0
 devicechain_svcclient_service_token_mints_total{result="ok"} $count
 devicechain_svcclient_service_token_mints_total{result="error"} 0
 EOF
@@ -45,6 +64,10 @@ EOF
 done
 printf '%s\n' '[{"caller":"event-sources","grant":"command:claim,device:read","kind":"direct"}]' >"$tmp/sites.json"
 printf '%s\n' '[]' >"$tmp/exempt.json"
+printf '%s\n' '{"complete":true,"pods":[
+  {"uid":"es","area":"event-sources","started":1,"restarts":0,"retired":false},
+  {"uid":"um","area":"user-management","started":1,"restarts":0,"retired":false}
+]}' >"$tmp/pod-inventory.json"
 
 bash "$rig" record "$tmp/record.json" fresh 2 "$tmp/before" "$tmp/after"
 jq -e '
@@ -71,24 +94,21 @@ bash "$rig" judge "$tmp/dropped.json" "$tmp/sites.json" "$tmp/exempt.json" >"$tm
 grep -Fxq 'TOKCEIL RIG GAP' "$tmp/gap"
 grep -Fq 'conservation mismatch: mints=1, checks=0' "$tmp/gap"
 
-# Missing caller metrics on a scrapeable pod must fail record construction.
-: >"$tmp/after/es-1.prom"
-if bash "$rig" record "$tmp/missing.json" fresh 2 "$tmp/before" "$tmp/after" 2>/dev/null; then
-  echo 'metrics with no counters were accepted' >&2
-  exit 1
-fi
+# A caller that vanishes during the scrape remains in the inventory.
 rm "$tmp/after/es-1.prom"
-if bash "$rig" record "$tmp/missing.json" fresh 2 "$tmp/before" "$tmp/after" 2>/dev/null; then
-  echo 'missing metrics were accepted' >&2
-  exit 1
-fi
+bash "$rig" record "$tmp/missing.json" fresh 2 "$tmp/before" "$tmp/after"
+jq -e '.legs[0].pod_inventory.pods | any(.uid == "es" and .at == 20)' "$tmp/missing.json" >/dev/null
+rc=0
+bash "$rig" judge "$tmp/missing.json" "$tmp/sites.json" "$tmp/exempt.json" >"$tmp/gap" || rc=$?
+[[ "$rc" == 2 ]]
+grep -Fq 'missing terminal sample for pod es' "$tmp/gap"
 # mcp holds no service credential: zero process totals and no per-grant series are accepted,
 # but a mint on it with no per-grant series is not.
 cat >"$tmp/mcp/pods.json" <<'EOF2'
 {"items":[
   {"metadata":{"name":"mcp-1","uid":"mcp","labels":{"devicechain.io/functional-area":"mcp"}},
    "spec":{"containers":[{"name":"mcp","image":"mcp:test","ports":[{"name":"ops","containerPort":9090}]}]},
-   "status":{"phase":"Running","startTime":"1970-01-01T00:00:01Z","containerStatuses":[{"name":"mcp","restartCount":0,"state":{"running":{}}}]}}
+   "status":{"phase":"Running","containerStatuses":[{"name":"mcp","restartCount":0,"state":{"running":{"startedAt":"1970-01-01T00:00:01Z"}}}]}}
 ]}
 EOF2
 printf '%s
@@ -96,7 +116,8 @@ printf '%s
 printf '%s
 ' 'devicechain_svcclient_service_token_mints_total{result="ok"} 0'   'devicechain_svcclient_service_token_mints_total{result="error"} 0' >"$tmp/mcp/mcp-1.prom"
 bash "$rig" record "$tmp/mcp.json" fresh 2 "$tmp/mcp"
-jq -e '.legs[0].samples == [{area: "mcp", pod: "mcp-1", uid: "mcp", started: 1, restarts: 0, image: "mcp:test", at: 10}]'   "$tmp/mcp.json" >/dev/null
+jq -e '.legs[0].samples == [{area: "mcp", pod: "mcp-1", uid: "mcp", started: 1, container_id: null,
+  restarts: 0, image: "mcp:test", at: 10, mint_totals: {ok: 0, error: 0}}]' "$tmp/mcp.json" >/dev/null
 printf '%s
 ' 'devicechain_svcclient_service_token_mints_total{result="ok"} 1' >"$tmp/mcp/mcp-1.prom"
 if bash "$rig" record "$tmp/mcp-minted.json" fresh 2 "$tmp/mcp" 2>/dev/null; then

@@ -767,6 +767,7 @@ func TestTheServiceTokenCeilingModeIsTunable(t *testing.T) {
 	}
 	for name, body := range map[string]string{
 		"an unnamed mode":    "functionalAreas:\n  user-management:\n    serviceTokenCeilingMode: permissive\n",
+		"an explicit null":   "functionalAreas:\n  user-management:\n    serviceTokenCeilingMode: null\n",
 		"another area":       "functionalAreas:\n  device-management:\n    serviceTokenCeilingMode: enforce\n",
 		"an unknown sibling": "functionalAreas:\n  user-management:\n    serviceTokenCeilingModes: enforce\n",
 	} {

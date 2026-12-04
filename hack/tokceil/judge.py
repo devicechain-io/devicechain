@@ -19,6 +19,9 @@ or a soak can name its own required legs.
 The exercise adds pinned, overlap and probe records. Image references are taken
 from the pod specs. Skew metadata states the baseline's metric capabilities and
 the S9 outcome for that same release tag.
+
+Each leg also carries pod_inventory: the independent lifecycle watch and the
+expected terminal scrape time for each surviving workload process.
 """
 
 import argparse
@@ -67,9 +70,14 @@ def requirements(sites, exemptions):
     return sorted(kinds.keys() - accepted.keys()), [accepted[pair] for pair in sorted(accepted)]
 
 
-def pod_deltas(leg):
+def process(sample):
+    return sample["uid"], sample["started"], sample["restarts"], sample.get("container_id")
+
+
+def pod_deltas(leg, gaps):
     """Yield the sample, interval start, family and counter changes per lifetime."""
     pods = {}
+    born = {process(pod) for pod in leg.get("pod_inventory", {}).get("pods", []) if pod.get("born")}
     for sample in sorted(leg["samples"], key=lambda item: (item["at"], item["uid"])):
         at, uid = sample["at"], sample["uid"]
         started, restarts = sample["started"], sample["restarts"]
@@ -80,8 +88,7 @@ def pod_deltas(leg):
         counters = {}
         if "mints" in sample:
             counters["mints"] = {(caller, grant, result): count
-                                 for caller, grant, result, count in sample["mints"]
-                                 if caller != "automation"}
+                                 for caller, grant, result, count in sample["mints"]}
         if "mint_totals" in sample:
             counters["totals"] = {(sample["area"], result): count
                                   for result, count in sample["mint_totals"].items()}
@@ -94,28 +101,63 @@ def pod_deltas(leg):
 
         previous = pods.get(uid)
         if previous is None:
-            changed = counters if started >= leg["start"] and restarts == 0 else {}
-            pods[uid] = at, restarts, {name: (at, values) for name, values in counters.items()}
+            changed = counters if (process(sample) in born or started >= leg["start"]) and restarts == 0 else {}
+            pods[uid] = sample, {name: (at, values) for name, values in counters.items()}
             for name, values in changed.items():
                 yield sample, started, name, values
             continue
 
-        before, old_restarts, families = previous
+        previous_sample, families = previous
+        before, old_restarts = previous_sample["at"], previous_sample["restarts"]
         if at <= before or restarts < old_restarts:
             raise ValueError(f"duplicate sample or decreasing restart count on pod {uid}")
-        reset = restarts != old_restarts or any(
-            count < families[name][1].get(key, 0)
+        reset = process(sample) != process(previous_sample) or any(
+            values.get(key, 0) < count
             for name, values in counters.items() if name in families
-            for key, count in values.items()
+            for key, count in families[name][1].items()
         )
         if reset:
+            gaps.append(f"{leg['name']}: missing terminal sample before restart or counter reset on {uid}")
             families = {}
         for name, values in counters.items():
             if name in families or reset:
                 since, baseline = families.get(name, (before, {}))
                 yield sample, since, name, {key: count - baseline.get(key, 0) for key, count in values.items()}
             families[name] = at, values
-        pods[uid] = at, restarts, families
+        pods[uid] = sample, families
+
+
+def inventory_gaps(leg, required):
+    name = leg["name"]
+    inventory = leg.get("pod_inventory", {})
+    gaps = []
+    if inventory.get("complete") is not True:
+        gaps.append(f"{name}: incomplete pod lifecycle watch")
+    samples = {(process(sample), sample["at"]): sample for sample in leg["samples"] if sample["area"] != "automation"}
+    observed = {key for key, _ in samples}
+    expected = set()
+    for pod in inventory.get("pods", []):
+        if pod["area"] == "automation":
+            continue
+        uid = pod["uid"]
+        key = process(pod)
+        expected.add(key)
+        if key not in observed:
+            gaps.append(f"{name}: unobserved pod lifetime {uid}")
+        elif pod["retired"] or (key, pod.get("at")) not in samples:
+            gaps.append(f"{name}: missing terminal sample for pod {uid}")
+    for key in sorted(observed - expected, key=str):
+        gaps.append(f"{name}: pod {key[0]} missing from lifecycle inventory")
+    terminal = {}
+    for (key, at), sample in sorted(samples.items(), key=lambda item: item[0][1]):
+        terminal[key] = sample
+    for sample in terminal.values():
+        area, uid = sample["area"], sample["uid"]
+        if area == "user-management" and "checks" not in sample:
+            gaps.append(f"{name}: missing checks on terminal sample for pod {uid}")
+        if area in required and area != "user-management" and set(sample.get("mint_totals", {})) != {"ok", "error"}:
+            gaps.append(f"{name}: missing aggregate mint counters on terminal sample for pod {uid}")
+    return gaps
 
 
 def judge_exercise(leg, required, skew):
@@ -148,14 +190,6 @@ def judge_exercise(leg, required, skew):
             area = sample["area"]
             if area in images and sample.get("image") != images[area]:
                 fails.append(f"{name}: {area} image {sample.get('image')!r}, expected {images[area]}")
-        if name == "K4-refresh":
-            restarts = {}
-            for sample in samples:
-                uid = sample["uid"]
-                if sample["area"] in images and (
-                    sample["started"] >= leg["start"] or restarts.setdefault(uid, sample["restarts"]) != sample["restarts"]
-                ):
-                    fails.append(f"{name}: pod replaced or restarted: {uid}")
         if name == "K2":
             config = leg.get("identity_config", {})
             if not config.get("head") or config["head"] != config.get("baseline"):
@@ -172,10 +206,15 @@ def judge_exercise(leg, required, skew):
     for sample in samples:
         if sample["area"] in callers and set(sample.get("mint_totals", {})) != {"ok", "error"}:
             gaps.append(f"{name}: missing aggregate mint counters on {sample['uid']}")
-    return fails, gaps, [] if legacy_callers or strategy == "overlap" else required, legacy_identity
+    pairs = [] if legacy_callers or strategy == "overlap" else required
+    if name in {"K0", "K1-observe", "K1-enforce", "K2"}:
+        # Replay's live admission is enabled after the whole instance moves to
+        # HEAD. K4 still requires the mint in fresh, refresh, and enforce.
+        pairs = [pair for pair in pairs if pair != ("event-management", "tenant:read")]
+    return fails, gaps, pairs, legacy_identity
 
 
-def judge_leg(leg, required, skew, attribution):
+def judge_leg(leg, required, skew, attribution, fresh, activity):
     name, mode = leg["name"], leg["mode"]
     if mode not in {"observe", "enforce"}:
         raise ValueError(f"{name}: invalid expected mode {mode!r}")
@@ -184,6 +223,14 @@ def judge_leg(leg, required, skew, attribution):
     pair_requirements, legacy_identity = required, False
     if strategy:
         fails, gaps, pair_requirements, legacy_identity = judge_exercise(leg, required, skew)
+    gaps.extend(inventory_gaps(leg, {caller for caller, _ in required} if strategy != "probes" else set()))
+    refreshing = name in {"refresh", "K4-refresh"}
+    refresh_coverage = set()
+    if refreshing:
+        areas = {caller for caller, _ in required} | {"user-management"}
+        for sample in leg["samples"]:
+            if sample["area"] in areas and process(sample) not in fresh["processes"]:
+                gaps.append(f"{name}: process {sample['uid']} was not present at the end of the fresh leg")
     for workflow, passed in sorted(leg["workflows"].items()):
         if passed is not True:
             fails.append(f"{name}: workflow failed: {workflow}")
@@ -197,6 +244,10 @@ def judge_leg(leg, required, skew, attribution):
             fails.append(f"{name}: mode on pod {sample['uid']} at {sample['at']} is {actual!r}, expected {expected_mode!r}")
     if not um_samples:
         gaps.append(f"{name}: no user-management samples")
+    for sample in leg["samples"]:
+        if sample["area"] != "automation":
+            for caller in sorted({row[0] for row in sample.get("mints", [])} - {sample["area"]}):
+                fails.append(f"{name}: mint subject {caller} on {sample['area']} pod {sample['uid']}")
 
     plants = sorted(leg.get("plants", []), key=lambda plant: plant["start"])
     end = leg["start"]
@@ -208,17 +259,26 @@ def judge_leg(leg, required, skew, attribution):
     remaining = [plant["count"] for plant in plants]
 
     mints, totals, checks, unexpected = Counter(), Counter(), Counter(), Counter()
-    forbidden = 0
+    forbidden = Counter()
     by_image = {"mints": Counter(), "checks": Counter()}
-    overlap_activity = set()
-    for sample, before, family, delta in pod_deltas(leg):
+    grant_by_process, total_by_process = Counter(), Counter()
+    for sample, before, family, delta in pod_deltas(leg, gaps):
         at = sample["at"]
         if family == "mints":
             mints.update(delta)
+            for (caller, grant, result), count in delta.items():
+                key = process(sample)
+                grant_by_process[key, result] += count
+                if result == "ok" and count > 0:
+                    activity.add((key, caller, grant))
+                    if (key, caller, grant) in fresh["mints"] and key in fresh["processes"]:
+                        refresh_coverage.add((caller, grant))
         elif family == "totals":
             totals.update(delta)
+            for (_, result), count in delta.items():
+                total_by_process[process(sample), result] += count
         elif family == "forbidden":
-            forbidden += delta[()]
+            forbidden[sample["area"]] += delta[()]
         else:
             checks.update(delta)
             for (caller, verdict), count in delta.items():
@@ -235,25 +295,34 @@ def judge_leg(leg, required, skew, attribution):
                 if count:
                     bucket = "mints" if family == "totals" else "checks"
                     by_image[bucket][sample.get("image", ""), caller, result] += count
-                    if family == "checks":
-                        overlap_activity.add(at)
 
     if strategy:
         attribution[name] = {bucket: [[*key, count] for key, count in sorted(counts.items())]
                              for bucket, counts in by_image.items()}
     if strategy == "overlap":
         old, new = leg["baseline_images"], leg["head_images"]
-        versions_by_time = {}
         for sample in leg["samples"]:
             area, image = sample["area"], sample.get("image")
             if area not in old:
                 continue
             if image not in {old[area], new[area]} or old[area] == new[area]:
                 fails.append(f"{name}: unexpected rollout image {image!r} for {area}")
-            else:
-                versions_by_time.setdefault(sample["at"], set()).add("old" if image == old[area] else "new")
-        if not any(versions_by_time.get(at) == {"old", "new"} for at in overlap_activity):
-            gaps.append(f"{name}: no mint check sampled during mixed-version rollout")
+        cross_version = []
+        for caller in sorted(old.keys() - {"user-management"}):
+            issued_total = sum(by_image["mints"][version[caller], caller, "ok"] for version in (old, new))
+            checked_total = sum(by_image["checks"][version["user-management"], caller, WITHIN] for version in (old, new))
+            if issued_total != checked_total:
+                continue
+            for source, other in ((old, new), (new, old)):
+                issued = by_image["mints"][source[caller], caller, "ok"]
+                checked_here = by_image["checks"][source["user-management"], caller, WITHIN]
+                # Even if every same-version check served this caller image, the excess
+                # must have reached the other issuer. Per-caller conservation is checked below.
+                if issued > checked_here:
+                    cross_version.append([caller, source[caller], other["user-management"], issued - checked_here])
+        attribution[name]["cross_version"] = cross_version
+        if not cross_version:
+            gaps.append(f"{name}: no cross-version mint proven by caller and issuer image counts")
 
     if strategy == "probes" and any(remaining):
         gaps.append(f"{name}: missing expected {plants[0]['verdict']} check in probe slot")
@@ -264,32 +333,38 @@ def judge_leg(leg, required, skew, attribution):
     for (caller, grant, result), count in sorted(mints.items()):
         if result != "ok" and count > 0:
             fails.append(f"{name}: {describe((caller, grant))} mint error: {count} ({result})")
-    if strategy:
-        for (caller, result), count in sorted(totals.items()):
-            if result != "ok" and count > 0:
-                fails.append(f"{name}: {caller} aggregate mint error: {count} ({result})")
+    for (caller, result), count in sorted(totals.items()):
+        if result != "ok" and count > 0:
+            fails.append(f"{name}: {caller} aggregate mint error: {count} ({result})")
+    grant_processes = {process(s) for s in leg["samples"] if "mints" in s and s["area"] != "automation"}
+    results = sorted({result for _, result in grant_by_process.keys() | total_by_process.keys()})
+    for key in sorted(grant_processes, key=str):
+        for result in results:
+            if grant_by_process[key, result] != total_by_process[key, result]:
+                gaps.append(f"{name}: aggregate and per-grant {result} mints differ on {key[0]}")
     for caller, grant in pair_requirements:
         if mints[caller, grant, "ok"] == 0:
             gaps.append(f"{name}: {describe((caller, grant))} has no successful mint")
+        elif refreshing and (caller, grant) not in refresh_coverage:
+            gaps.append(f"{name}: {describe((caller, grant))} has no fresh mint from the same process")
     caller_requirements = [] if strategy in {"probes", "overlap"} else required
     for caller in sorted({caller for caller, _ in caller_requirements}):
         if checks[caller, WITHIN] == 0:
             gaps.append(f"{name}: {caller} has no within_ceiling check")
 
-    mint_count = (sum(count for (_, result), count in totals.items() if result == "ok") if strategy
-                  else sum(count for (_, _, result), count in mints.items() if result == "ok"))
-    mint_count += sum(plant["count"] for plant in plants)
+    issued = Counter({caller: count for (caller, result), count in totals.items() if result == "ok"})
+    issued.update({caller: sum(plant["count"] for plant in plants if plant["caller"] == caller)
+                   for caller in {plant["caller"] for plant in plants}})
     if mode == "enforce":
-        mint_count += forbidden
+        issued.update(forbidden)
+    mint_count = issued.total()
     check_count = sum(checks.values())
     if mint_count != check_count:
         gaps.append(f"{name}: conservation mismatch: mints={mint_count}, checks={check_count}")
-    if strategy and strategy != "probes":
-        for caller in sorted({caller for caller, _ in totals} | {caller for caller, _ in checks}):
-            checked = sum(count for (area, _), count in checks.items() if area == caller)
-            issued = totals[caller, "ok"]
-            if issued != checked:
-                gaps.append(f"{name}: {caller} conservation mismatch: mints={issued}, checks={checked}")
+    for caller in sorted(issued.keys() | {caller for caller, _ in checks}):
+        checked = sum(count for (area, _), count in checks.items() if area == caller)
+        if issued[caller] != checked:
+            gaps.append(f"{name}: {caller} conservation mismatch: mints={issued[caller]}, checks={checked}")
     return fails, gaps
 
 
@@ -305,6 +380,8 @@ def judge(samples, mint_sites, exemptions):
         fails, gaps = [], []
         skew = samples.get("skew", {})
         seen = set()
+        activity = {}
+        empty_fresh = {"mints": set(), "processes": set()}
         for leg in samples["legs"]:
             name = leg["name"]
             if name in seen:
@@ -321,7 +398,13 @@ def judge(samples, mint_sites, exemptions):
                 if not skew["baseline_has_grants"] and not notes:
                     notes.append(f"K1 per-grant coverage for {baseline} callers is delegated to S9. "
                                  "Live checks use caller totals and user-management verdicts.")
-            leg_fails, leg_gaps = judge_leg(leg, required, skew, attribution)
+            fresh_name = {"refresh": "fresh", "K4-refresh": "K4-fresh"}.get(name)
+            fresh = activity.get(fresh_name, empty_fresh)
+            mints = set()
+            leg_fails, leg_gaps = judge_leg(leg, required, skew, attribution, fresh, mints)
+            activity[name] = {"mints": mints, "processes": {
+                process(pod) for pod in leg.get("pod_inventory", {}).get("pods", []) if not pod["retired"]
+            }}
             fails.extend(leg_fails)
             gaps.extend(leg_gaps)
         gaps.extend(f"missing required leg {name}" for name in sorted(set(expected) - seen))

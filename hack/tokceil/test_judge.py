@@ -8,13 +8,30 @@ import runpy
 import unittest
 from copy import deepcopy
 from pathlib import Path
+from unittest.mock import patch
 
 
 HERE = Path(__file__).resolve().parent
 JUDGE = runpy.run_path(str(HERE / "judge.py"))["judge"]
 PROBE_EVIDENCE = runpy.run_path(str(HERE / "probe.py"))["evidence"]
+POD_INVENTORY = runpy.run_path(str(HERE / "podwatch.py"))["inventory"]
 FIXTURE = json.loads((HERE / "testdata/records.json").read_text(encoding="utf-8"))
 EXEMPTIONS = json.loads((HERE / "exempt.json").read_text(encoding="utf-8"))
+
+
+def judge_fixture(record, sites, exemptions):
+    record = deepcopy(record)
+    for leg in record["legs"]:
+        pods = {}
+        for sample in leg["samples"]:
+            key = (sample["uid"], sample["started"], sample["restarts"])
+            pods[key] = {field: sample[field] for field in ("uid", "area", "started", "restarts", "at")}
+            pods[key].update(retired=False)
+            if "mints" in sample and "mint_totals" not in sample:
+                sample["mint_totals"] = {result: sum(row[-1] for row in sample["mints"] if row[2] == result)
+                                         for result in ("ok", "error")}
+        leg.setdefault("pod_inventory", {"complete": True, "pods": list(pods.values())})
+    return JUDGE(record, sites, exemptions)
 
 
 class JudgeRecords(unittest.TestCase):
@@ -23,7 +40,7 @@ class JudgeRecords(unittest.TestCase):
         self.fresh, self.refresh = self.record["legs"]
 
     def expect(self, verdict, *reasons, exemptions=EXEMPTIONS):
-        result = JUDGE(self.record, FIXTURE["sites"], exemptions)
+        result = judge_fixture(self.record, FIXTURE["sites"], exemptions)
         self.assertEqual(result["verdict"], verdict, result)
         for reason in reasons:
             self.assertIn(reason, "\n".join(result["reasons"]))
@@ -80,6 +97,49 @@ class JudgeRecords(unittest.TestCase):
         self.fresh["samples"][0]["mode"] = "enforce"
         self.expect("FAIL", "mode", "old", "enforce", "observe")
 
+    def test_two_sided_restart_can_hide_an_over_ceiling_mint(self):
+        # Both processes die after a successful but unsafe mint. Their replacements have
+        # zero counters, so the surviving deltas balance and earlier mints cover the grants.
+        after_um, after_caller = self.refresh["samples"][-2:]
+        self.refresh["samples"].extend([
+            dict(after_um, at=20, started=19, restarts=1, checks=[]),
+            dict(after_caller, at=20, started=19, restarts=1, mints=[]),
+        ])
+        self.expect("GAP", "missing terminal sample")
+
+    def test_two_sided_replacement_can_hide_an_over_ceiling_mint(self):
+        after_um, after_caller = self.refresh["samples"][-2:]
+        replacement = [
+            dict(after_um, at=20, uid="replacement-um", started=19, checks=[]),
+            dict(after_caller, at=20, uid="replacement-caller", started=19, mints=[]),
+        ]
+        self.refresh["samples"].extend(replacement)
+        self.refresh["pod_inventory"] = {"complete": True, "pods": [
+            dict(sample, retired=sample["at"] == 15) for sample in (after_um, after_caller, *replacement)
+        ]}
+        self.expect("GAP", "missing terminal sample for pod new", "missing terminal sample for pod source")
+
+    def test_watch_detects_a_pod_entirely_between_scrapes(self):
+        self.fresh["pod_inventory"] = {"complete": True, "pods": [
+            {"uid": "unseen", "area": "event-sources", "started": 3, "restarts": 0, "retired": True},
+        ]}
+        self.expect("GAP", "unobserved pod lifetime", "unseen")
+
+    def test_terminal_user_management_requires_checks(self):
+        sample = dict(self.refresh["samples"][-2], at=20)
+        del sample["checks"]
+        self.refresh["samples"].append(sample)
+        self.expect("GAP", "missing checks")
+
+    def test_ordinary_observe_conserves_aggregate_mints(self):
+        self.fresh["samples"][3]["mint_totals"] = {"ok": 3, "error": 0}
+        self.expect("GAP", "aggregate")
+
+    def test_mint_subject_must_match_its_pod(self):
+        self.fresh["samples"][3]["mints"].append(["device-state", "tenant:read", "ok", 1])
+        self.fresh["samples"][2]["checks"].append(["device-state", "within_ceiling", 1])
+        self.expect("FAIL", "mint subject device-state")
+
     def test_missing_required_leg(self):
         self.record["legs"].pop()
         self.expect("GAP", "refresh")
@@ -107,7 +167,7 @@ class JudgeRecords(unittest.TestCase):
             entry[-1] = 8
         for entry in after_caller["mints"]:
             entry[-1] = 1
-        self.expect("PASS")
+        self.expect("GAP", "missing terminal sample")
 
     def test_already_restarted_pod_has_no_known_birth_baseline(self):
         self.fresh["samples"][3]["restarts"] = 1
@@ -123,7 +183,7 @@ class JudgeRecords(unittest.TestCase):
         self.fresh["samples"][3]["mints"].append(["event-sources", "device:read", "error", 2])
         self.fresh["samples"][3]["forbidden"] = 1
         result = self.expect("FAIL", "mint error", "unknown_caller")
-        self.assertNotIn("conservation", "\n".join(result["reasons"]))
+        self.assertNotIn("fresh: conservation", "\n".join(result["reasons"]))
 
 
 class ExerciseRecords(unittest.TestCase):
@@ -149,7 +209,7 @@ class ExerciseRecords(unittest.TestCase):
         }
 
     def expect(self, verdict, reason=None):
-        result = JUDGE(self.record, self.sites, [])
+        result = judge_fixture(self.record, self.sites, [])
         self.assertEqual(result["verdict"], verdict, result)
         if reason is not None:
             self.assertIn(reason, json.dumps(result))
@@ -262,20 +322,64 @@ class ExerciseRecords(unittest.TestCase):
         result = self.expect("PASS")
         self.assertEqual(result["attribution"]["K3"]["checks"],
                          [["identity:new", "event-sources", "within_ceiling", 1]])
+        self.assertEqual(result["attribution"]["K3"]["cross_version"],
+                         [["event-sources", "caller:old", "identity:new", 1]])
         self.leg["samples"][0]["mint_totals"]["ok"] = 2
         self.expect("GAP", "conservation mismatch")
         self.leg["samples"][0]["mint_totals"]["ok"] = 1
         self.leg["samples"][0]["image"] = "caller:new"
-        self.expect("GAP", "no mint check sampled during mixed-version rollout")
+        self.expect("GAP", "no cross-version mint")
         self.leg["samples"][0]["image"] = "caller:unexpected"
         self.expect("FAIL", "unexpected rollout image")
 
+    def test_overlap_does_not_credit_unrelated_head_pod(self):
+        self.leg.update(name="K3", mode="observe", strategy="overlap",
+                        baseline_images={"event-sources": "caller:old", "user-management": "identity:old",
+                                         "other": "other:old"},
+                        head_images={"event-sources": "caller:new", "user-management": "identity:new",
+                                     "other": "other:new"})
+        self.record["required_legs"] = ["K3"]
+        self.record["skew"]["baseline_has_mode"] = False
+        caller, identity = self.leg["samples"]
+        identity["image"] = "identity:old"
+        del identity["mode"]
+        self.leg["samples"].append(dict(caller, uid="unrelated", area="other", image="other:new",
+                                        mint_totals={"ok": 0, "error": 0}))
+        self.expect("GAP", "cross-version")
+
+    def test_refresh_cannot_credit_a_process_started_between_legs(self):
+        for skew in (False, True):
+            with self.subTest(skew=skew):
+                fresh, refresh = deepcopy(FIXTURE["clean"]["legs"])
+                refresh["name"] = "K4-refresh" if skew else "refresh"
+                fresh["name"] = "K4-fresh" if skew else "fresh"
+                for item in refresh["samples"]:
+                    if item["area"] == "event-sources":
+                        item.update(uid="replacement", started=9)
+                if skew:
+                    for leg in (fresh, refresh):
+                        leg.update(strategy="pinned", identity_image="identity:new",
+                                   caller_images={"event-sources": "caller:new"})
+                        for item in leg["samples"]:
+                            if item["area"] == "event-sources":
+                                item.update(image="caller:new", mint_totals={"ok": sum(row[-1] for row in item["mints"]), "error": 0})
+                            elif item["area"] == "user-management":
+                                item["image"] = "identity:new"
+                result = judge_fixture({"required_legs": [fresh["name"], refresh["name"]], "legs": [fresh, refresh]},
+                                       FIXTURE["sites"], EXEMPTIONS)
+                self.assertEqual(result["verdict"], "GAP", result)
+                self.assertIn("fresh mint from the same process", "\n".join(result["reasons"]))
+
     def test_refresh_requires_the_same_processes(self):
-        self.record = {"required_legs": ["K4-refresh"], "legs": [self.leg]}
         self.leg.update(name="K4-refresh", mode="observe")
         caller, identity = self.leg["samples"]
         caller.update(started=5, mints=[["event-sources", "tenant:read", "ok", 1]])
         identity.update(started=5, mode="observe")
+        fresh = deepcopy(self.leg)
+        fresh.update(name="K4-fresh", start=0)
+        for sample in fresh["samples"]:
+            sample["at"] = 8
+        self.record = {"required_legs": ["K4-fresh", "K4-refresh"], "legs": [fresh, self.leg]}
         end_caller, end_identity = deepcopy(caller), deepcopy(identity)
         end_caller.update(at=20, mint_totals={"ok": 2, "error": 0})
         end_caller["mints"][0][-1] = 2
@@ -285,7 +389,79 @@ class ExerciseRecords(unittest.TestCase):
         self.expect("PASS")
         end_caller.update(uid="replacement", started=16, mint_totals={"ok": 1, "error": 0})
         end_caller["mints"][0][-1] = 1
-        self.expect("FAIL", "pod replaced or restarted")
+        self.expect("GAP", "fresh mint from the same process")
+
+
+class DriverControls(unittest.TestCase):
+    def setUp(self):
+        with patch.dict("os.environ", {"DC_INSTANCE": "test", "SU_PASSWORD": "private-password"}):
+            self.driver = runpy.run_path(str(HERE / "drivers.py"))["drive"].__globals__
+
+    def test_graphql_errors_are_safe_before_logging(self):
+        driver = self.driver
+        payload = b'{"errors":[{"message":"echo private-password and abc-device-credential", "extensions":{"code":"abc-device-credential"}}]}'
+        with patch("time.sleep"), patch.dict(driver, {"post": lambda *args: (200, payload), "say": lambda line: lines.append(line)}):
+            lines = []
+            driver["step"]("login", lambda: driver["gql"]("user-management", None, "test"))
+        self.assertEqual(len(lines), 1)
+        self.assertNotIn("private-password", lines[0])
+        self.assertNotIn("abc-device-credential", lines[0])
+
+    def test_provider_refusal_requires_sink_receipt(self):
+        both = {"ai-inference", "event-processing"}
+        for delivered in (set(), {"event-processing"}, both):
+            with self.subTest(delivered=delivered):
+                driver, lines, requests, receipts = self.driver, [], [], set()
+
+                def gql(area, token, query, variables):
+                    prompt = variables["p"] if area == "ai-inference" else variables["i"]["text"]
+                    marker = prompt.rsplit("[tokceil-receipt:", 1)[-1].removesuffix("]")
+                    requests.append(marker)
+                    if area in delivered:
+                        receipts.add(marker)
+                    if area == "ai-inference":
+                        raise driver["GqlError"]("expected inference refusal")
+                    return {"draftDetectionRuleFromText": {"ok": False}}
+
+                with patch.dict(driver, {
+                    "step": lambda name, fn: fn() if name == "ai-infer-refused" else None,
+                    "tenant": lambda: "tenant-token", "gql": gql,
+                    "get": lambda url: (200 if url.rsplit("/", 1)[-1] in receipts else 404, b""),
+                    "say": lines.append,
+                }):
+                    driver["drive"]("control", 70)
+                self.assertEqual(len(requests), 2)
+                self.assertEqual(len(set(requests)), 2)
+                self.assertTrue(all(len(marker) == 32 for marker in requests))
+                self.assertEqual(" ok " in lines[0], delivered == both, lines)
+
+
+class WatchControls(unittest.TestCase):
+    @staticmethod
+    def pod(uid, area, restart=0, started="1970-01-01T00:00:01Z"):
+        return {"metadata": {"uid": uid, "labels": {"devicechain.io/functional-area": area}},
+                "status": {"containerStatuses": [{"name": area, "restartCount": restart,
+                                                  "containerID": f"containerd://{uid}-{restart}",
+                                                  "state": {"running": {"startedAt": started}}}]}}
+
+    def test_watch_preserves_lifetimes_that_never_reach_a_listing(self):
+        caller = self.pod("caller", "event-sources")
+        issuer = self.pod("issuer", "user-management")
+        replacement = self.pod("caller", "event-sources", 1)
+        transient = self.pod("transient", "event-sources")
+        marker = deepcopy(issuer)
+        marker["metadata"]["annotations"] = {"devicechain.io/tokceil-watch-end": "finished"}
+        events = [{"type": kind, "object": pod} for kind, pod in (
+            ("ADDED", transient), ("DELETED", transient), ("MODIFIED", replacement), ("MODIFIED", marker),
+        )]
+        initial = {"items": [caller, issuer]}
+        areas = ["event-sources", "user-management"]
+        result = POD_INVENTORY(initial, events, areas, "finished")
+        self.assertTrue(result["complete"])
+        self.assertCountEqual([(pod["uid"], pod["restarts"], pod["retired"]) for pod in result["pods"]],
+                              [("caller", 0, True), ("caller", 1, False), ("transient", 0, True), ("issuer", 0, False)])
+        self.assertFalse(POD_INVENTORY(initial, events[:-1], areas, "finished")["complete"])
+        self.assertFalse(POD_INVENTORY(initial, [{"type": "ERROR", "object": {}}, *events], areas, "finished")["complete"])
 
 
 if __name__ == "__main__":

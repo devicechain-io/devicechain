@@ -4,7 +4,6 @@
     {"caller":"event-sources","grant":"tenant:read","file":"backend/services/event-sources/main.go","func":"run","kind":"forwarder"},
     {"caller":"event-sources","grant":"tenant:read","file":"backend/services/event-sources/main.go","func":"run","kind":"area"},
     {"caller":"user-management","grant":"tenant:read","file":"backend/services/user-management/main.go","func":"run","kind":"area"},
-    {"caller":"event-management","grant":"tenant:read","file":"backend/services/event-management/main.go","func":"run","kind":"area"},
     {"caller":"device-state","grant":"tenant:read","file":"backend/services/device-state/main.go","func":"run","kind":"area"}
   ],
   "clean": {

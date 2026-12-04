@@ -163,7 +163,7 @@ func helmInstall(ctx context.Context, st *State) error {
 			return err
 		}
 		if !st.ValuesOverlayIntent {
-			if err := refuseCarriedObserveValues(previous, "the previously installed release's user-supplied values", "upgrade"); err != nil {
+			if err := refuseCarriedOverlayValues(previous, "the previously installed release's user-supplied values", "upgrade"); err != nil {
 				return err
 			}
 		}
@@ -299,7 +299,7 @@ func precheckTokenAudienceRelease(st *State) error {
 	if err != nil {
 		return err
 	}
-	return refuseCarriedObserveValues(previous, "the previously installed release's user-supplied values", "upgrade")
+	return refuseCarriedOverlayValues(previous, "the previously installed release's user-supplied values", "upgrade")
 }
 
 // releaseValues is the value map helmInstall hands Helm, and the instance configuration

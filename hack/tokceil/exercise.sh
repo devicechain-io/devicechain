@@ -77,6 +77,7 @@ record_driver_leg() {
   local leg="$1" mode="$2" images="$3" pace="$4" initial workflows
   stage_begin "$leg $mode"
   : >"$workflows_file"
+  if [[ "$pace" == fresh ]]; then stop_callers; fi
   begin_record "$leg"
   initial="$(scrape)"
   if [[ "$mode" == enforce ]]; then
@@ -85,9 +86,7 @@ record_driver_leg() {
       length > 0 and all(.[]; .mode == "enforce")' "$out/$leg.start.json" >/dev/null ||
       fail "$leg: user-management must already report enforce before callers restart"
   fi
-  if [[ "$pace" == fresh ]]; then
-    restart_callers
-  fi
+  if [[ "$pace" == fresh ]]; then start_callers; fi
   wait_ready_images "$images" "$leg-before-drivers"
   start_sampler
   if [[ "$pace" == refresh ]]; then sleep "$refresh_wait"; fi
@@ -188,24 +187,52 @@ record_s9() {
   say "S9 for $baseline: $verdict (see $out/s9.log)"
 }
 
+restore_overlap_rollout() {
+  ns patch deploy/event-sources --type=merge --patch "$overlap_restore" >/dev/null && overlap_restore=""
+}
+
 record_overlap() {
-  local tag="$1" old_images="$2" head_images
+  local tag="$1" old_images="$2" head_images image ip="" deadline workflows
   local interval=2 rollout_scrape=1
-  stage_begin 'K3 unpinned rolling upgrade, 2-second sampling'
+  stage_begin 'K3 event-sources rolling upgrade against the baseline issuer'
+  : >"$workflows_file"
+  image="$(jq -er --arg tag "$tag" '."event-sources" | sub("@.*$"; "") | sub(":[^/:]+$"; ":" + $tag)' <<<"$old_images")"
+  overlap_restore="$(ns get deploy/event-sources -o json | jq -c '{spec: {minReadySeconds: (.spec.minReadySeconds // 0),
+    progressDeadlineSeconds: (.spec.progressDeadlineSeconds // 600)}}')"
+  # The new pod can serve as soon as it is Ready. Keep the old pod available
+  # through the evidence boundary so both replicas can provide terminal samples.
+  ns patch deploy/event-sources --type=merge \
+    --patch '{"spec":{"minReadySeconds":900,"progressDeadlineSeconds":1200}}' >/dev/null
   begin_record K3
   scrape >/dev/null
   start_sampler
+  ns set image deploy/event-sources "event-sources=$image" >/dev/null
+  deadline=$((SECONDS + 300))
+  until (( SECONDS >= deadline )); do
+    ip="$(ns get pods -l devicechain.io/functional-area=event-sources -o json | jq -r --arg image "$image" '
+      [.items[] | select(.metadata.deletionTimestamp == null and
+        any(.status.containerStatuses[]?; .name == "event-sources" and .ready) and
+        any(.spec.containers[]; .name == "event-sources" and .image == $image)) | .status.podIP] | first // empty')"
+    if [[ -n "$ip" ]]; then break; fi
+    sleep 2
+  done
+  [[ -n "$ip" ]] || fail 'K3 HEAD event-sources did not become Ready'
+  driver_job k3 overlap "$ip"
+  stop_sampler
+  scrape >/dev/null
+  finish_record "$out/K3.raw.json" K3
+  restore_overlap_rollout
+
+  stage_begin 'complete the unpinned upgrade'
   "$dcctl" upgrade local "$instance" --yes --registry localhost:5000 --version "$tag" \
     --values "$(winpath "$state/values.yaml")" 2>&1 | scrub
   head_images="$(deployment_images "$(exercise_areas)")"
   jq -e --arg tag "$tag" 'all(.[]; endswith(":" + $tag))' <<<"$head_images" >/dev/null ||
     fail 'unpinned upgrade did not select HEAD images'
   wait_ready_images "$head_images" K3-upgraded
-  stop_sampler
-  scrape >/dev/null
-  finish_record "$out/K3.raw.json" K3
-  jq --argjson old "$old_images" --argjson head "$head_images" '
-    .legs[0] | .strategy = "overlap" | .baseline_images = $old | .head_images = $head
+  workflows="$(workflows_json "$workflows_file")"
+  jq --argjson old "$old_images" --argjson head "$head_images" --argjson workflows "$workflows" '
+    .legs[0] | .strategy = "overlap" | .baseline_images = $old | .head_images = $head | .workflows = $workflows
   ' "$out/K3.raw.json" >"$out/K3.leg.json"
 }
 
@@ -221,7 +248,7 @@ cmd_skew() {
     fail 'set DC_BASELINE_TAG to a release tag'
   git -C "$root" rev-parse --verify "refs/tags/$baseline^{commit}" >/dev/null
   baseline_has_grants="$(baseline_feature "$baseline" '"service_token_grant_mints_total"' backend/core/svcclient/mint_metrics.go)"
-  baseline_has_mode="$(baseline_feature "$baseline" '"service_token_ceiling_mode"' backend/services/user-management/identity/service_ceiling.go)"
+  baseline_has_mode="$(baseline_feature "$baseline" '"service_token_ceiling_mode"' backend/services/user-management/main.go)"
   baseline_has_overlay="$(baseline_feature "$baseline" '"functionalAreas.user-management.serviceTokenCeilingMode"' \
     backend/cli/bootstrap/valuesoverlay.go)"
   prepare_evidence
@@ -293,6 +320,12 @@ cmd_skew() {
     '.identity_config = {$head, $baseline}' "$out/K2.leg.json" >"$out/K2-checked.leg.json"
 
   pin_images "$head_images" K4-pinned
+  # Replay changes live ingest admission and is enabled only once every area is
+  # on HEAD. The ordinary measurement driver then exercises event-management's grant.
+  enable_replay_values
+  "$dcctl" upgrade local "$instance" --yes --registry localhost:5000 --version "$tag" \
+    --values "$(winpath "$state/values.yaml")" 2>&1 | scrub
+  wait_ready_images "$head_images" K4-replay-enabled
   restart_identity
   record_driver_leg K4-fresh observe "$head_images" fresh
   record_driver_leg K4-refresh observe "$head_images" refresh

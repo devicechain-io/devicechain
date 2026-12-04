@@ -31,9 +31,13 @@ pod_list() { jq -L "$(winpath "$support")" -c 'include "metrics"; pods' "$1"; }
 # one Prometheus response per running workload container. Keep the raw
 # scrapes alongside the judge input so a missing pod can be investigated.
 write_record() {
-  local out="$1" leg="$2" start="$3" dir pods pod name at
+  local out="$1" leg="$2" start="$3" dir pods pod name at end inventory
+  local -a times=()
   shift 3
   (( $# > 0 )) || fail 'record needs at least one scrape batch'
+  inventory="$(dirname "$1")/pod-inventory.json"
+  for dir in "$@"; do times+=("$dir/at"); done
+  end="$(jq -s 'max' "${times[@]}")" || return
   {
     for dir in "$@"; do
       at="$(cat "$dir/at")" || return
@@ -41,6 +45,7 @@ write_record() {
       while IFS= read -r pod; do
         [[ -n "$pod" ]] || continue
         name="$(jq -er '.pod' <<<"$pod")" || return
+        [[ -s "$dir/$name.prom" ]] || continue
         jq -L "$(winpath "$support")" -c --argjson at "$at" --rawfile metrics "$(winpath "$dir/$name.prom")" \
           --argjson legacy "$legacy_grant_images" --arg legacy_um "$legacy_mode_image" '
             include "metrics";
@@ -50,8 +55,10 @@ write_record() {
       done <<<"$pods"
     done
   } >"$out.samples"
-  jq -s --arg name "$leg" --argjson start "$start" '
-    {required_legs: [$name], legs: [{name: $name, start: $start, mode: "observe", workflows: {}, samples: .}]}
+  jq -s --arg name "$leg" --argjson start "$start" --argjson end "$end" \
+    --argjson inventory "$(if [[ -s "$inventory" ]]; then cat "$inventory"; else echo '{}'; fi)" '
+    {required_legs: [$name], legs: [{name: $name, start: $start, mode: "observe", workflows: {}, samples: .,
+      pod_inventory: ($inventory | .pods = [(.pods // [])[] | .at = $end])}]}
   ' "$out.samples" >"$out"
 }
 
@@ -189,7 +196,10 @@ spec:
           args:
             - |
               import json
+              import re
               from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+              receipts = set()
 
               class Sink(BaseHTTPRequestHandler):
                   def log_message(self, *_):
@@ -198,6 +208,10 @@ spec:
                   def do_GET(self):
                       if self.path == "/readyz":
                           self.send_response(200)
+                          self.end_headers()
+                      elif self.path.startswith("/ai-receipt/"):
+                          receipt = self.path.removeprefix("/ai-receipt/")
+                          self.send_response(200 if receipt in receipts else 404)
                           self.end_headers()
                       else:
                           self.receive()
@@ -208,9 +222,15 @@ spec:
                           self.send_error(413)
                           return
                       body = self.rfile.read(size)
+                      if self.path.startswith("/ai/"):
+                          if self.command == "POST" and len(body) == size:
+                              receipts.update(re.findall(r"\[tokceil-receipt:([0-9a-f]{32})\]", body.decode(errors="replace")))
+                          self.send_response(500)
+                          self.end_headers()
+                          return
                       print(json.dumps({"method": self.command, "path": self.path,
                                         "body": body.decode(errors="replace")}))
-                      self.send_response(500 if self.path.startswith("/ai/") else 200)
+                      self.send_response(200)
                       self.end_headers()
                       self.wfile.write(body)
 
@@ -294,6 +314,16 @@ functionalAreas:
 EOF
 }
 
+enable_replay_values() {
+  cat >>"$state/values.yaml" <<'EOF'
+instance:
+  config:
+    infrastructure:
+      messaging:
+        failedEventReplay: true
+EOF
+}
+
 sink_ip() {
   local ip
   ip="$(k -n tokceil-sink get svc echo -o jsonpath='{.spec.clusterIP}')"
@@ -323,6 +353,7 @@ cmd_up() {
     cp "$state/cluster-uid" "$state/installed"
   fi
   stage_fixtures
+  enable_replay_values
   ensure_clients
   ip="$(sink_ip)"
   for attempt in 1 2; do
@@ -360,6 +391,8 @@ cmd_down() {
 }
 
 out="" sites="" area_json="" batch_root="" leg_start="" sampler_pid="" probe_job="" scaled_from=""
+watch_pid="" watch_marker="" overlap_restore=""
+declare -a stopped_callers=() caller_replicas=()
 judged_status=""
 
 cleanup() {
@@ -368,6 +401,9 @@ cleanup() {
     touch "$batch_root/stop"
     wait "$sampler_pid" || rc=1
   fi
+  if [[ -n "$watch_pid" ]]; then kill "$watch_pid" 2>/dev/null || true; fi
+  if [[ -n "$overlap_restore" ]]; then restore_overlap_rollout || rc=1; fi
+  restore_callers || rc=1
   if [[ -n "$probe_job" ]]; then
     ns delete job "$probe_job" --ignore-not-found --wait=false >/dev/null || rc=1
   fi
@@ -413,32 +449,25 @@ prepare() {
 timestamp() { jq -n 'now'; }
 
 scrape_pod() {
-  local pod="$1" dir="$2" name port current uid restarts area
+  local pod="$1" dir="$2" name port current
   name="$(jq -er '.pod' <<<"$pod")"
   port="$(jq -er '.port' <<<"$pod")"
   if k --request-timeout=10s get --raw "/api/v1/namespaces/$namespace/pods/$name:$port/proxy/metrics" >"$dir/$name.prom"; then
-    return 0
+    current="$(ns --request-timeout=10s get pod "$name" --ignore-not-found -o json)"
+    if [[ -n "$current" ]] && jq -e -L "$(winpath "$support")" --argjson listed "$pod" '
+      include "metrics";
+      select(.metadata.deletionTimestamp == null) | {items: [.]}
+      | any(pods; . == $listed)
+    ' <<<"$current" >/dev/null; then
+      return 0
+    fi
   fi
-  # A rollout can retire or restart the workload between listing and proxying.
-  # Its successor can also be Running before its startup probe opens the ops port.
-  current="$(ns --request-timeout=10s get pod "$name" --ignore-not-found -o json)"
-  uid="$(jq -er '.uid' <<<"$pod")"
-  restarts="$(jq -er '.restarts' <<<"$pod")"
-  area="$(jq -er '.area' <<<"$pod")"
-  if [[ -n "$current" ]] && jq -e --arg uid "$uid" --arg area "$area" \
-      --argjson restarts "$restarts" --arg rollout "${rollout_scrape:-}" '
-    .metadata.uid == $uid and .metadata.deletionTimestamp == null and
-    any(.status.containerStatuses[]; .name == $area and .state.running != null and .restartCount == $restarts
-      and ($rollout != "1" or .started == true))
-  ' <<<"$current" >/dev/null; then
-    fail "metrics scrape failed for running pod $name"
-  fi
-  printf '%s\n' "$name" >"$dir/$name.skip"
-  printf 'Pod changed or was starting during scrape: %s\n' "$name" >&2
+  rm -f "$dir/$name.prom"
+  printf 'No verified metrics sample for pod %s\n' "$name" >&2
 }
 
 scrape() {
-  local dir pods pod pid skipped
+  local dir pods pod pid
   local -a scrapers=()
   dir="$(mktemp -d "$batch_root/batch.XXXXXX")"
   ns --request-timeout=10s get pods -l "devicechain.io/instance=$instance" -o json |
@@ -459,20 +488,21 @@ scrape() {
   local rc=0
   for pid in "${scrapers[@]}"; do wait "$pid" || rc=1; done
   (( rc == 0 )) || fail 'rollout metrics scrape failed'
-  for skipped in "$dir"/*.skip; do
-    [[ -e "$skipped" ]] || continue
-    jq --arg name "$(cat "$skipped")" 'del(.items[] | select(.metadata.name == $name))' \
-      "$dir/pods.json" >"$dir/current.json"
-    mv "$dir/current.json" "$dir/pods.json"
-  done
   timestamp >"$dir/at"
   printf '%s\n' "$dir"
 }
 
 begin_record() {
+  local request="/api/v1/namespaces/$namespace/pods?labelSelector=devicechain.io%2Finstance%3D$instance"
   batch_root="$out/$1"
   mkdir "$batch_root"
+  k --request-timeout=10s get --raw "$request" >"$batch_root/initial-pods.json"
   leg_start="$(timestamp)"
+  watch_marker="$1-$(date +%s)-$RANDOM"
+  MSYS_NO_PATHCONV=1 python3 -I "$(winpath "$support/podwatch.py")" \
+    "$(winpath "$batch_root/initial-pods.json")" "$area_json" "$watch_marker" "$request" \
+    kubectl --kubeconfig "$kubeconfig" --context "$context" >"$batch_root/pod-inventory.json" &
+  watch_pid=$!
 }
 
 start_sampler() {
@@ -496,6 +526,17 @@ stop_sampler() {
 }
 
 finish_record() {
+  local marker_pod deadline
+  marker_pod="$(ns --request-timeout=10s get pods -l devicechain.io/functional-area=user-management -o json | jq -r '
+    [.items[] | select(.metadata.deletionTimestamp == null) | .metadata.name] | first // empty')"
+  if [[ -n "$marker_pod" ]]; then
+    ns --request-timeout=10s annotate "pod/$marker_pod" "devicechain.io/tokceil-watch-end=$watch_marker" --overwrite >/dev/null || true
+  fi
+  deadline=$((SECONDS + 15))
+  while kill -0 "$watch_pid" 2>/dev/null && (( SECONDS < deadline )); do sleep 1; done
+  if kill -0 "$watch_pid" 2>/dev/null; then kill "$watch_pid" 2>/dev/null || true; fi
+  wait "$watch_pid" || true
+  watch_pid=""
   write_record "$1" "${2:-fresh}" "$leg_start" "$batch_root"/batch.*
 }
 
@@ -641,10 +682,11 @@ scale_control() {
   scaled_from="$(ns get deploy update-management -o json | jq -er '.spec.replicas | select(. > 0)')"
   ns scale deploy/update-management --replicas=0 >/dev/null
   wait_update_zero
+  stop_callers update-management
   begin_record N4
   scrape >/dev/null
   start_sampler
-  restart_callers update-management
+  start_callers
   stop_sampler
   wait_update_zero
   scrape >/dev/null
@@ -664,7 +706,7 @@ scale_control() {
 
 drop_control() {
   local before after retired at tagged="$out/N5-intact.json" dropped="$out/N5.json"
-  stage_begin 'N5 drop final scrape from a retired user-management pod'
+  stage_begin 'N5 drop the terminal user-management scrape'
   begin_record N5
   before="$(scrape)"
   mint_probe event-sources device:write n5
@@ -672,14 +714,6 @@ drop_control() {
   at="$(cat "$after/at")"
   retired="$(pod_list "$after/pods.json" | jq -ers '[.[] | select(.area == "user-management")] |
     if length == 1 then .[0].uid else error("N5 requires one user-management pod") end')"
-  ns rollout restart deploy/user-management
-  ns rollout status deploy/user-management --timeout=300s
-  local old_pod
-  old_pod="$(pod_list "$after/pods.json" | jq -er --arg uid "$retired" 'select(.uid == $uid) | .pod')"
-  if [[ -n "$(ns get pod "$old_pod" --ignore-not-found -o name)" ]]; then
-    ns wait --for=delete "pod/$old_pod" --timeout=120s
-  fi
-  scrape >/dev/null
   finish_record "$out/N5-raw.json"
   tag_probe "$out/N5-raw.json" "$tagged" event-sources over_ceiling "$(cat "$before/at")" "$at"
   conserved N5-intact "$tagged"
@@ -691,62 +725,43 @@ drop_control() {
   [[ "$rc" == 2 ]] || fail 'N5 did not yield GAP'
   mismatch="$(jq -er '.reasons[] | select(test("^fresh: conservation mismatch: mints=[0-9]+, checks=[0-9]+$")) |
     select(capture("mints=(?<m>[0-9]+), checks=(?<c>[0-9]+)") | (.m | tonumber) > (.c | tonumber))' "$out/N5-observed.json")"
-  expect_red N5 GAP "$dropped" "$exempt" "$mismatch"
+  expect_red N5 GAP "$dropped" "$exempt" "$mismatch" "fresh: missing terminal sample for pod $retired"
 }
 
-# drain_scrape <pod JSON lines>: sample each retiring pod alone, again and again, until none is
-# left running. Counters are cumulative, so what matters is only the LAST sample a pod gets: a
-# mint after it is counted by user-management and by nobody else, which is a conservation gap
-# the rig made, not one the platform did. Sampling through the drain keeps that window small.
-drain_scrape() {
-  local old="$1" pod name dir live left
-  while :; do
-    left=0
-    while IFS= read -r pod; do
-      [[ -n "$pod" ]] || continue
-      name="$(jq -er '.pod' <<<"$pod")"
-      live="$(ns --request-timeout=10s get pod "$name" --ignore-not-found -o json)"
-      [[ -n "$live" ]] || continue
-      jq -e --arg uid "$(jq -er '.uid' <<<"$pod")" '.metadata.uid == $uid' <<<"$live" >/dev/null || continue
-      left=1
-      dir="$(mktemp -d "$batch_root/batch.XXXXXX")"
-      jq '{items: [.]}' <<<"$live" >"$dir/pods.json"
-      if [[ -z "$(pod_list "$dir/pods.json")" ]] ||
-        ! k --request-timeout=10s get --raw "/api/v1/namespaces/$namespace/pods/$name:$(jq -er '.port' <<<"$pod")/proxy/metrics" >"$dir/$name.prom" 2>/dev/null; then
-        rm -rf "$dir"
-        continue
-      fi
-      timestamp >"$dir/at"
-    done <<<"$old"
-    (( left )) || return 0
-    sleep 1
-  done
-}
-
-# Fresh processes for every caller except the named one. user-management is NOT among them: it is
-# replaced before a leg (restart_identity), so every check in a leg lands on one pod that is
-# sampled from the leg's start. The callers are scaled to zero and back rather than rolled: a
-# rolling restart keeps each old pod working for as long as its successor takes to become Ready,
-# and whatever it mints after its last sample is lost to the caller side of the count.
-restart_callers() {
-  local excluded="${1:-}" names name i old
-  local -a targets=() replicas=()
+# Drain the old processes before opening the evidence window. Start their successors
+# after the initial issuer scrape and the start of the watch.
+stop_callers() {
+  local excluded="${1:-}" names name targets deadline=$((SECONDS + 180))
   names="$(jq -er --arg excluded "$excluded" \
     'map(.caller) | unique | .[] | select(. != $excluded and . != "user-management")' "$sites")"
-  while IFS= read -r name; do targets+=("$name"); done <<<"$names"
-  for name in "${targets[@]}"; do
-    replicas+=("$(ns get deploy "$name" -o jsonpath='{.spec.replicas}')")
+  while IFS= read -r name; do
+    caller_replicas+=("$(ns get deploy "$name" -o jsonpath='{.spec.replicas}')")
+    stopped_callers+=("$name")
+  done <<<"$names"
+  ns scale "${stopped_callers[@]/#/deploy/}" --replicas=0 >/dev/null
+  targets="$(printf '%s\n' "${stopped_callers[@]}" | jq -Rn '[inputs]')"
+  until (( SECONDS >= deadline )); do
+    if ns get pods -l "devicechain.io/instance=$instance" -o json | jq -e --argjson targets "$targets" '
+      all(.items[]; .metadata.labels["devicechain.io/functional-area"] as $a | ($targets | index($a)) == null)
+    ' >/dev/null; then return 0; fi
+    sleep 2
   done
-  old="$(ns get pods -l "devicechain.io/instance=$instance" -o json |
-    jq --argjson areas "$(printf '%s\n' "${targets[@]}" | jq -Rn '[inputs]')" '
-      .items |= map(select(.metadata.labels["devicechain.io/functional-area"] as $a | $areas | index($a)))' |
-    jq -L "$(winpath "$support")" -c 'include "metrics"; pods')"
-  ns scale "${targets[@]/#/deploy/}" --replicas=0 >/dev/null
-  drain_scrape "$old"
-  for i in "${!targets[@]}"; do
-    ns scale "deploy/${targets[$i]}" --replicas="${replicas[$i]}" >/dev/null
+  fail 'old caller pods did not retire before the leg'
+}
+
+restore_callers() {
+  local i rc=0
+  for i in "${!stopped_callers[@]}"; do
+    ns scale "deploy/${stopped_callers[$i]}" --replicas="${caller_replicas[$i]}" >/dev/null || rc=1
   done
-  for name in "${targets[@]}"; do ns rollout status "deploy/$name" --timeout=300s; done
+  return "$rc"
+}
+
+start_callers() {
+  local name
+  restore_callers
+  for name in "${stopped_callers[@]}"; do ns rollout status "deploy/$name" --timeout=300s; done
+  stopped_callers=() caller_replicas=()
 }
 
 # A fresh user-management, and its predecessor gone, before a leg begins.
@@ -791,6 +806,7 @@ live_controls() {
 #   device-management {device:read}/{tenant:read}      publishing a changed detection rule
 #   device-state {device:read,tenant:read}     the orphan sweep (startup, then every 10 min)
 #   event-management {device:read}             a deleted device repaired by the 60 s anchor sweep
+#   event-management {tenant:read}             the ordinary ingest reading admission with replay enabled
 #   event-processing {command:write}/{tenant:read}     the rule's sendCommand / httpCall firing
 #   event-processing {device:read}             previewRule with a formula reading device.factor
 #   event-processing {device:read,tenant:read} the DETECT fact reconcile (term start, every 5 min)
@@ -1002,9 +1018,10 @@ cmd_run() {
 
   stage_begin 'fresh observe'
   restart_identity
+  stop_callers
   begin_record fresh
   scrape >/dev/null
-  restart_callers
+  start_callers
   start_sampler
   run_drivers fresh
   stop_sampler
