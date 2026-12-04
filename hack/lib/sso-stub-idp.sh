@@ -186,22 +186,32 @@ sso_stub_dex_cidr() {
 # [cidr], or to [] (the default, deny) with no argument. It edits the config Secret only;
 # a pod reads it at startup, so the caller rolls user-management (sso_stub_roll_um) after.
 sso_stub_set_egress() {
-  local cidr="${1:-}" doc new want
-  doc="$(k -n "$namespace" get secret "dci-$instance-config" -o jsonpath='{.data.instance}' | base64 -d)"
-  jq -e . >/dev/null <<<"$doc" ||
-    fail "the instance configuration document is not JSON, so this rig cannot edit it safely"
+  local cidr="${1:-}" doc new want entry patch='{}' edited=0
   if [[ -n "$cidr" ]]; then want="$(jq -cn --arg c "$cidr" '[$c]')"; else want='[]'; fi
-  new="$(jq --argjson w "$want" '
-    walk(if type == "object"
-         then with_entries(if (.key | ascii_downcase) == "alloweddestinations" then .value = $w else . end)
-         else . end)' <<<"$doc")"
-  # Every allowedDestinations key must now hold exactly $want, and there must be one: a
-  # document with no such key would make "allowed" and "denied" the same edit.
-  jq -e --argjson w "$want" '[.. | objects | to_entries[] | select((.key | ascii_downcase) == "alloweddestinations") | .value]
-      | length > 0 and all(. == $w)' >/dev/null <<<"$new" ||
-    fail "the instance configuration has no egress allowedDestinations key to set; the document shape changed"
-  k -n "$namespace" patch secret "dci-$instance-config" --type merge \
-    -p "$(jq -n --arg v "$(printf '%s\n' "$new" | openssl base64 -A)" '{data: {instance: $v}}')" >/dev/null
+  # 🔴 EDIT EVERY CONFIG ENTRY A POD CAN READ. A release that keeps the root key out of most
+  # areas mounts the key-free `instance-runtime` entry there and keeps `instance` only for pods
+  # of the previous release; a release before that has only `instance`. Editing just one would
+  # leave the restarted user-management reading the other, unchanged, document.
+  for entry in instance instance-runtime; do
+    doc="$(k -n "$namespace" get secret "dci-$instance-config" -o "jsonpath={.data.$entry}")"
+    [[ -n "$doc" ]] || continue
+    doc="$(base64 -d <<<"$doc")"
+    jq -e . >/dev/null <<<"$doc" ||
+      fail "the instance configuration entry $entry is not JSON, so this rig cannot edit it safely"
+    new="$(jq --argjson w "$want" '
+      walk(if type == "object"
+           then with_entries(if (.key | ascii_downcase) == "alloweddestinations" then .value = $w else . end)
+           else . end)' <<<"$doc")"
+    # Every allowedDestinations key must now hold exactly $want, and there must be one: a
+    # document with no such key would make "allowed" and "denied" the same edit.
+    jq -e --argjson w "$want" '[.. | objects | to_entries[] | select((.key | ascii_downcase) == "alloweddestinations") | .value]
+        | length > 0 and all(. == $w)' >/dev/null <<<"$new" ||
+      fail "the instance configuration entry $entry has no egress allowedDestinations key to set; the document shape changed"
+    patch="$(jq --arg k "$entry" --arg v "$(printf '%s\n' "$new" | openssl base64 -A)" '.data[$k] = $v' <<<"$patch")"
+    edited=$((edited + 1))
+  done
+  ((edited > 0)) || fail "dci-$instance-config has neither an instance nor an instance-runtime entry"
+  k -n "$namespace" patch secret "dci-$instance-config" --type merge -p "$patch" >/dev/null
 }
 
 # sso_stub_roll_um rolls THIS instance's user-management so it re-reads its configuration,
