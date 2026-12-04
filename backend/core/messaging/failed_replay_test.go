@@ -66,6 +66,7 @@ func TestRecoverySourceSurvivesAnEnvelopeSplitAndNamesItsGeneration(t *testing.T
 func TestRecoveryMetadataOutageKeepsFirstDelivery(t *testing.T) {
 	manager, cleanup := newTestManager(t)
 	t.Cleanup(cleanup)
+	manager.Microservice.InstanceConfiguration.Infrastructure.Messaging.FailedEventReplay = true
 	const ackWait = 600 * time.Millisecond
 	manager.SetAckWaitForTesting(t, ackWait)
 	reader, stream, durable := readerFor(t, manager, streams.InboundEvents)
@@ -143,5 +144,14 @@ func TestRecoveryBatchSurvivesTemporaryMetadataFailure(t *testing.T) {
 		require.Equal(t, observed == generation, ok)
 		require.Equal(t, 2, calls)
 		require.Equal(t, 1, progress, "the fetched batch keeps its delivery while metadata recovers")
+	}
+}
+
+func TestReplayOffDoesNotTrackInboundStreamGeneration(t *testing.T) {
+	manager, cleanup := newTestManager(t)
+	t.Cleanup(cleanup)
+	for _, stream := range []string{streams.InboundEvents, streams.IntegrationUplinks} {
+		reader, _, _ := readerFor(t, manager, stream)
+		require.False(t, reader.tracksRecoverySource())
 	}
 }

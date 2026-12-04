@@ -4,11 +4,17 @@
 package core
 
 import (
+	"bytes"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/devicechain-io/dc-microservice/config"
+	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/client_golang/prometheus/testutil"
+	"github.com/rs/zerolog"
+	"github.com/rs/zerolog/log"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -368,4 +374,34 @@ func TestLoadInstanceConfigurationAcceptsMqttDeviceUplinks(t *testing.T) {
 	assert.True(t, load(`,"mqttDeviceUplinks":true`))
 	assert.False(t, load(`,"mqttDeviceUplinks":false`))
 	assert.False(t, load(``), "it must default to off")
+}
+
+func TestMountedFailedReplayIsLockedOff(t *testing.T) {
+	for _, area := range []string{"device-management", "event-management", "event-sources", "lwm2m-ingest", "sparkplug-ingest"} {
+		t.Run(area, func(t *testing.T) {
+			keepGlobalLevel(t)
+			zerolog.SetGlobalLevel(zerolog.InfoLevel)
+			var logs bytes.Buffer
+			oldLogger := log.Logger
+			log.Logger = zerolog.New(&logs)
+			t.Cleanup(func() { log.Logger = oldLogger })
+			reg := prometheus.NewRegistry()
+			ms := &Microservice{FunctionalArea: area}
+			ms.UseMetricsRegistry(reg)
+			raw := strings.Replace(minimalInstanceDoc, `"nats":`, `"MESSAGING":{"FailedEventReplay":true},"nats":`, 1)
+			path := instanceDoc(t, raw)
+			for range 2 {
+				require.NoError(t, ms.LoadInstanceConfigurationFrom(path))
+				require.False(t, ms.InstanceConfiguration.Infrastructure.Messaging.FailedEventReplay)
+			}
+			require.Equal(t, 1, strings.Count(logs.String(), `"level":"warn","message":"Failed-event replay is not available in this release; it is planned for a later release."`))
+			if area == "device-management" || area == "event-management" {
+				name := METRICS_NAMESPACE + "_" + ms.MetricsSubsystem() + "_failed_event_replay_unavailable"
+				want := "# HELP " + name + " Whether configured failed-event replay is unavailable.\n" +
+					"# TYPE " + name + " gauge\n" +
+					name + "{reason=\"not_available_in_this_release\"} 1\n"
+				require.NoError(t, testutil.GatherAndCompare(reg, strings.NewReader(want), name))
+			}
+		})
+	}
 }

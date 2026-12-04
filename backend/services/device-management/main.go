@@ -721,26 +721,30 @@ func installReplayLifecycleFence(api *model.Api, open func() (*messaging.Distrib
 
 func createNatsComponents(nmgr *messaging.NatsManager) error {
 	replayEnabled := Microservice.InstanceConfiguration.Infrastructure.Messaging.FailedEventReplay
-	replayFenceUnavailable.WithLabelValues("lock_ttl_too_short").Set(0)
-	replayFenceUnavailable.WithLabelValues("lock_unavailable").Set(0)
-	ttl, fenceErr := installReplayLifecycleFence(Api, func() (*messaging.DistributedLock, time.Duration, error) {
-		lock, ttl, err := nmgr.OpenReplayDeviceLifecycleLock()
-		if err == nil {
-			replayFenceUnavailable.WithLabelValues("lock_unavailable").Set(0)
-			if ttl < messaging.ReplayDeviceFenceMinTTL {
-				replayFenceUnavailable.WithLabelValues("lock_ttl_too_short").Set(1)
+	var ttl time.Duration
+	var fenceErr error
+	if replayEnabled {
+		replayFenceUnavailable.WithLabelValues("lock_ttl_too_short").Set(0)
+		replayFenceUnavailable.WithLabelValues("lock_unavailable").Set(0)
+		ttl, fenceErr = installReplayLifecycleFence(Api, func() (*messaging.DistributedLock, time.Duration, error) {
+			lock, ttl, err := nmgr.OpenReplayDeviceLifecycleLock()
+			if err == nil {
+				replayFenceUnavailable.WithLabelValues("lock_unavailable").Set(0)
+				if ttl < messaging.ReplayDeviceFenceMinTTL {
+					replayFenceUnavailable.WithLabelValues("lock_ttl_too_short").Set(1)
+				}
 			}
+			return lock, ttl, err
+		})
+		switch {
+		case fenceErr != nil:
+			replayFenceUnavailable.WithLabelValues("lock_unavailable").Set(1)
+			log.Warn().Err(fenceErr).Msg("Failed-event replay lifecycle fence unavailable")
+		case ttl < messaging.ReplayDeviceFenceMinTTL:
+			replayFenceUnavailable.WithLabelValues("lock_ttl_too_short").Set(1)
+			log.Warn().Dur("ttl", ttl).Dur("minimum", messaging.ReplayDeviceFenceMinTTL).
+				Msg("Failed-event replay unavailable due to short broker lock TTL")
 		}
-		return lock, ttl, err
-	})
-	switch {
-	case fenceErr != nil:
-		replayFenceUnavailable.WithLabelValues("lock_unavailable").Set(1)
-		log.Warn().Err(fenceErr).Msg("Failed-event replay lifecycle fence unavailable")
-	case ttl < messaging.ReplayDeviceFenceMinTTL:
-		replayFenceUnavailable.WithLabelValues("lock_ttl_too_short").Set(1)
-		log.Warn().Dur("ttl", ttl).Dur("minimum", messaging.ReplayDeviceFenceMinTTL).
-			Msg("Failed-event replay unavailable due to short broker lock TTL")
 	}
 	// Create the readers for inbound events (wildcard across tenants).
 	if err := createInboundReaders(nmgr); err != nil {

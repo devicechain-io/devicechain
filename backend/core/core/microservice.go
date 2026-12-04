@@ -149,6 +149,8 @@ type Microservice struct {
 	// document may be loaded more than once (tests do).
 	audienceRec *auth.PromAudienceRecorder
 
+	failedReplayUnavailableOnce sync.Once
+
 	// metricsHandedOut records that something has asked where to register, i.e. that a
 	// collector may already be sitting on whatever metricsReg was at the time. It is
 	// what lets UseMetricsRegistry REFUSE a late call instead of merely documenting
@@ -917,6 +919,21 @@ func (ms *Microservice) loadInstanceConfiguration(path string, purpose config.Pu
 	if purpose == config.PurposeRuntime {
 		if err := ms.applyAreaDatabaseLogin(cfg, os.Getenv); err != nil {
 			return fmt.Errorf("instance configuration invalid: %w", err)
+		}
+	}
+	if cfg.Infrastructure.Messaging.FailedEventReplay {
+		// Lock the effective switch off before any service can use it, including
+		// ingest areas that would otherwise request shared reading admission.
+		cfg.Infrastructure.Messaging.FailedEventReplay = false
+		if purpose == config.PurposeRuntime {
+			ms.failedReplayUnavailableOnce.Do(func() {
+				log.Warn().Msg(config.FailedEventReplayUnavailableMessage)
+				switch ms.FunctionalArea {
+				case "device-management", "event-management":
+					ms.NewGaugeVec("failed_event_replay_unavailable", "Whether configured failed-event replay is unavailable.",
+						[]string{"reason"}).WithLabelValues("not_available_in_this_release").Set(1)
+				}
+			})
 		}
 	}
 	ms.InstanceConfiguration = *cfg

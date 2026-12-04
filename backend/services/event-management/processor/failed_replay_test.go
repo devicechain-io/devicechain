@@ -93,6 +93,7 @@ func testLiveReplayKeysPreserveUncoveredDeliveries(t *testing.T, useAltID bool) 
 
 	direct := resolvedevent.PrincipalKind_DEVICE_DIRECT
 	event.DeviceIncarnation, event.SenderPrincipalKind, event.RecoverySource = 7, &direct, "inbound-events:1:2:0"
+	worker.replayEnabled = true
 	worker.incarnationFloor = 7
 	_, err = worker.PersistEvent(ctx, event)
 	require.NoError(t, err)
@@ -123,6 +124,7 @@ func testLiveReplayKeysPreserveUncoveredDeliveries(t *testing.T, useAltID bool) 
 
 func TestReplayEventIdentityIncludesDeviceIncarnation(t *testing.T) {
 	worker, db, _ := newFencedPersistenceWorker(t)
+	worker.replayEnabled = true
 	require.NoError(t, db.AutoMigrate(&model.ReplayReceipt{}))
 	ctx := core.WithTenant(context.Background(), "acme")
 	event := batchEvent(1, false, batchT0)
@@ -248,6 +250,7 @@ func TestReplayRejectsIneligibleBeforeReadingOrDispatching(t *testing.T) {
 
 func TestReplayWriterUsesOriginalSourceAndCanonicalEventKeys(t *testing.T) {
 	worker, db, _ := newFencedPersistenceWorker(t)
+	worker.replayEnabled = true
 	api := worker.Api.(*model.Api)
 	require.NoError(t, db.AutoMigrate(&model.ReplayReceipt{}))
 	ctx := core.WithTenant(context.Background(), "acme")
@@ -335,6 +338,7 @@ func TestReplayClaimIsAuditedAsWorkerForTheJob(t *testing.T) {
 
 func TestReplayOutcomeKeepsCommittedEventIdentity(t *testing.T) {
 	worker, db, _ := newFencedPersistenceWorker(t)
+	worker.replayEnabled = true
 	api := worker.Api.(*model.Api)
 	require.NoError(t, db.AutoMigrate(&model.ReplayJob{}, &model.ReplayItem{}, &model.ReplayBudget{}, &model.ReplayReceipt{}))
 	ctx := core.WithTenant(context.Background(), "acme")
@@ -440,6 +444,65 @@ func TestReplayAdmissionLimitsEmptyJobsAndPreviews(t *testing.T) {
 			} else {
 				require.EqualValues(t, 1, budgets)
 			}
+		})
+	}
+}
+
+func TestLiveWritesSkipReplayReceiptsWhenOff(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		write func(*EventPersistenceWorker, context.Context, resolvedevent.ResolvedEvent) error
+	}{
+		{"single", func(worker *EventPersistenceWorker, ctx context.Context, event resolvedevent.ResolvedEvent) error {
+			_, err := worker.PersistEvent(ctx, event)
+			return err
+		}},
+		{"grouped", func(worker *EventPersistenceWorker, ctx context.Context, event resolvedevent.ResolvedEvent) error {
+			return worker.Api.PersistInTx(ctx, func(tx *gorm.DB) error {
+				_, err := worker.writeGrouped(tx, []pendingEvent{{ctx: ctx, event: &event}})
+				return err
+			})
+		}},
+		{"each", func(worker *EventPersistenceWorker, ctx context.Context, event resolvedevent.ResolvedEvent) error {
+			return worker.Api.PersistInTx(ctx, func(tx *gorm.DB) error {
+				_, err := worker.writeEach(tx, []pendingEvent{{ctx: ctx, event: &event}})
+				return err
+			})
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			counts := make(map[string]int64)
+			for _, input := range []struct{ name, recoverySource string }{
+				{"unstamped", ""},
+				{"stamped", "inbound-events:1:2:0"},
+			} {
+				t.Run(input.name, func(t *testing.T) {
+					// Use a fresh worker and database for both writes so first-use SQL
+					// and duplicate detection cannot skew the comparison.
+					worker, db, statements := newFencedPersistenceWorker(t)
+					require.NoError(t, db.AutoMigrate(&model.ReplayReceipt{}))
+					ctx := core.WithTenant(t.Context(), "acme")
+					event := batchEvent(1, false, batchT0)
+					direct := resolvedevent.PrincipalKind_DEVICE_DIRECT
+					event.DeviceIncarnation = 7
+					event.SenderPrincipalKind = &direct
+					event.RecoverySource = input.recoverySource
+
+					statements.Arm(true)
+					require.NoError(t, tc.write(worker, ctx, event))
+					counts[input.name], _ = statements.Counts()
+					statements.Arm(false)
+
+					var incarnations []uint64
+					require.NoError(t, db.WithContext(ctx).Model(&model.Event{}).Where("device_token = ?", event.SourceDeviceToken).
+						Pluck("device_incarnation", &incarnations).Error)
+					require.Equal(t, []uint64{0}, incarnations, "the live event must persist with its legacy identity")
+					var receipts int64
+					require.NoError(t, sysDB(db).Model(&model.ReplayReceipt{}).Count(&receipts).Error)
+					require.Zero(t, receipts, "live writes must not insert replay receipts while replay is off")
+				})
+			}
+			require.Equal(t, counts["unstamped"], counts["stamped"], "the stamp must not add a statement to the write transaction")
 		})
 	}
 }

@@ -94,3 +94,19 @@ func TestFailedReplayRequestIDAndStatusUseTenantScope(t *testing.T) {
 	require.Empty(t, result.Errors)
 	require.JSONEq(t, `{"failedEventReplay":null}`, string(result.Data))
 }
+
+func TestFailedReplayMutationReportsReleaseLock(t *testing.T) {
+	api := failedEventsApi(t)
+	ctx := scopedCtx(api, "acme", nil, string(auth.DeviceWrite))
+	claims, _ := auth.ClaimsFromContext(ctx)
+	claims.Subject = "actor"
+	schema := gqlcore.MustParseSchema(SchemaContent, &SchemaResolver{})
+	query := `mutation($dryRun: Boolean!) {
+		replayFailedEvents(input: {dryRun: $dryRun, deviceToken: "target"}) { id }
+	}`
+	for _, dryRun := range []bool{true, false} {
+		result := schema.Exec(ctx, query, "", map[string]any{"dryRun": dryRun})
+		require.Len(t, result.Errors, 1)
+		require.Equal(t, "Failed-event replay is not available in this release; it is planned for a later release.", result.Errors[0].Message)
+	}
+}
