@@ -25,12 +25,15 @@ const provisionSecretEnv = "DCCTL_PROVISION_SECRET"
 // deviceCmd is the parent for commands that act AS a device.
 var deviceCmd = &cobra.Command{
 	Use:   "device",
-	Short: "Register a device or inspect its credentials",
-	Long:  "Register a device from a workstation, or inspect its credentials as a tenant operator.",
+	Short: "Act as a device",
+	Long: `Enroll a device, inspect its credentials, or authorize recovery of a deleted token.
+
+Registration uses the device's provisioning profile. Credential inspection and token recovery
+use an operator's tenant credentials; recovery is recorded in the audit log.`,
 }
 
 func init() {
-	deviceCmd.AddCommand(newDeviceRegisterCmd(), newDeviceCredentialsCmd())
+	deviceCmd.AddCommand(newDeviceRegisterCmd(), newDeviceCredentialsCmd(), newDeviceRecoverTokenCmd())
 	rootCmd.AddCommand(deviceCmd)
 }
 

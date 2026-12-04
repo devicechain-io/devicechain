@@ -10,17 +10,18 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestX509RenewalAdmissionFollowsRenewalInChain(t *testing.T) {
-	admission := NewX509RenewalAdmissionSchema().ID
+func TestX509RenewalMigrationsAreRegisteredInOrder(t *testing.T) {
+	position := map[string]int{}
 	for i, migration := range Migrations {
-		if migration.ID == admission {
-			require.Positive(t, i)
-			require.Equal(t, NewX509RenewalSchema().ID, Migrations[i-1].ID)
-			require.Less(t, Migrations[i-1].ID, admission)
-			return
-		}
+		_, dup := position[migration.ID]
+		require.False(t, dup, "migration %s registered twice", migration.ID)
+		position[migration.ID] = i
 	}
-	t.Fatal("the x509 renewal admission migration is missing from the chain")
+	renewal, admission := NewX509RenewalSchema().ID, NewX509RenewalAdmissionSchema().ID
+	require.Contains(t, position, renewal)
+	require.Contains(t, position, admission)
+	require.Less(t, renewal, admission)
+	require.Less(t, position[renewal], position[admission])
 }
 
 func TestX509RenewalAdmissionMigrationAppliesAndReplays(t *testing.T) {

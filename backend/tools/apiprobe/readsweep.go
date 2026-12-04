@@ -531,6 +531,8 @@ var sweepTokenArgs = map[string]string{
 	"device-management.resolveDeviceGroupTargets.groupToken": "entity-group",
 	"device-management.maintenanceWindowOpening.token":       "maintenance-window",
 	"device-management.integration.token":                    "integration",
+	// Query the seeded device to exercise the lookup for a live token.
+	"device-management.deviceTokenQuarantine.token": "device",
 	// The revoked certificates of a trust anchor: a stored revocation store the drill's seed
 	// leaves empty, read through the anchor it did seed.
 	"device-management.deviceRevokedCertificates.anchorToken": "device-trust-anchor",

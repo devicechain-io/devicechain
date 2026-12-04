@@ -72,8 +72,8 @@ instance:
   # ConfigMap, and mounts that Secret at /etc/dci-config. For production, prefer
   # External Secrets / a pre-created Secret over committing passwords here: set
   # `existingSecret` to the name of a Secret that holds the key-free instance
-  # config JSON under `instance-runtime`. Keep the legacy `instance` document for
-  # older pods during the rolling upgrade.
+  # config JSON under `instance-runtime`. Keep the `instance` document too and keep
+  # both current: v1.12 mounts it permanently in the areas that use the root key.
   #
   # 🔴 The `config` block below is NOT then unused, which this comment used to say.
   # values.schema.json makes it REQUIRED, so under an external Secret it is not

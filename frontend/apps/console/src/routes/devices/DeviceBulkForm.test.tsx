@@ -65,6 +65,21 @@ async function chooseType() {
 }
 
 describe('DeviceBulkForm', () => {
+  it.each([
+    'device token "device-0001" is quarantined until 2027-01-12T16:00:00Z',
+    'device token "device-0001" is quarantined, waiting for queued messages to drain',
+  ])('shows the quarantine code and broker status for %s', async (message) => {
+    createError = new GraphQLRequestError(message, 200, [{ message, extensions: { code: 'TOKEN_QUARANTINED' } }]);
+    const onDone = vi.fn();
+    render(<DeviceBulkForm onDone={onDone} />);
+    await chooseType();
+    await waitFor(() => expect(button().disabled).toBe(false));
+    fireEvent.click(button());
+
+    expect(await screen.findByText(`TOKEN_QUARANTINED · ${message}`)).toBeTruthy();
+    expect(onDone).not.toHaveBeenCalled();
+  });
+
   it('starts on the defaults with nothing to submit until a device type is chosen', () => {
     render(<DeviceBulkForm onDone={vi.fn()} />);
     expect(field('Count').value).toBe('10');

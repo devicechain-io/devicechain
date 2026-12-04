@@ -11,7 +11,7 @@ import { aliasInputs, aliasesChanged, aliasesValid, rowsOf, type AliasRow } from
 import {
   createDevice,
   updateDevice,
-  getDevice,
+  isDeviceTokenAvailable,
   type Device,
 } from '@/lib/api/device-management';
 
@@ -63,7 +63,7 @@ export function DeviceForm({
       entity={device}
       i18nKey="device"
       entityType="device"
-      checkAvailability={(token) => getDevice(token).then((d) => d === null)}
+      checkAvailability={isDeviceTokenAvailable}
       defaultTypeToken={device?.deviceType.token ?? initialTypeToken}
       searchTypes={searchDeviceTypes}
       resolveType={resolveDeviceType}

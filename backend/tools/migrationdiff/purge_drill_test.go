@@ -117,6 +117,15 @@ func seedTenant(t *testing.T, db *gorm.DB, tenant string, base int) {
 
 	mustExec(t, db, `INSERT INTO "device-management".devices (id, tenant_id, token)
 	             VALUES (?, ?, ?)`, base+3, tenant, tenant+"-dev")
+	mustExec(t, db, `INSERT INTO "device-management".device_token_tombstones
+	               (tenant_id, token, deleted_at, strict_mqtt, awaiting_session_end, recovery_fingerprint)
+	             VALUES (?, 'shared-token', now(), false, false, '')`, tenant)
+	mustExec(t, db, `INSERT INTO "device-management".device_token_incarnations
+	               (tenant_id, token, generation)
+	             VALUES (?, 'shared-token', 1)`, tenant)
+	mustExec(t, db, `INSERT INTO "device-management".device_certificate_resets
+	               (tenant_id, device_id, requested_at)
+	             VALUES (?, ?, now())`, tenant, base+3)
 	mustExec(t, db, `INSERT INTO "device-management".device_credentials
 	               (id, tenant_id, token, device_id, credential_type, credential_id)
 	             VALUES (?, ?, ?, ?, 'token', ?)`,
@@ -267,8 +276,14 @@ func TestPurgeDrillErasesOneTenantAndLeavesTheOther(t *testing.T) {
 	for _, tenant := range []string{victim, bystander} {
 		plan, err := tenantpurge.Classify(ctx, db)
 		require.NoError(t, err)
+		// A purge plants the erasure fence before it sweeps (Relational.Erase does), and the fence
+		// is what stops the device-token quarantine trigger from filing a fresh tombstone for each
+		// device the sweep then deletes. Sweeping without it re-creates the very rows being erased.
+		_, err = tenantpurge.PlantFence(ctx, db, plan, tenant, drillEpoch, time.Now().UTC(), nil)
+		require.NoError(t, err)
 		_, err = tenantpurge.Sweep(ctx, db, plan, tenant, drillEpoch, nil)
 		require.NoError(t, err)
+		require.NoError(t, tenantpurge.LiftFence(ctx, db, plan, tenant, time.Now().UTC(), nil))
 	}
 	mustExec(t, db, `DELETE FROM "user-management".iam_identities WHERE id = ?`, sharedIdentityID)
 	mustExec(t, db, `DELETE FROM "user-management".iam_roles WHERE id = ?`, sharedRoleID)
@@ -345,6 +360,9 @@ func TestPurgeDrillErasesOneTenantAndLeavesTheOther(t *testing.T) {
 	assert.Contains(t, matEntry.Describe(), "measurement_rollups",
 		"the generated relation name means nothing on its own; the plan must carry the aggregate")
 
+	_, err = tenantpurge.PlantFence(ctx, db, plan, victim, drillEpoch, time.Now().UTC(), nil)
+	require.NoError(t, err, "a purge plants its erasure fence before it sweeps")
+	t.Cleanup(func() { _ = tenantpurge.LiftFence(context.Background(), db, plan, victim, time.Now().UTC(), nil) })
 	res, err := tenantpurge.Sweep(ctx, db, plan, victim, drillEpoch, nil)
 	require.NoError(t, err, "the sweep must survive the real foreign-key graph")
 	require.EqualValues(t, 1, count(t, db, `"event-management".replay_cutoffs`,

@@ -69,39 +69,45 @@ func (c *stmtCounter) taken() []string {
 // storing "s3cret-0123456789" and an ACCESS_TOKEN credential "tok-1-0123456789abcdefghij", behind the cached decorator the
 // resolver actually holds.
 type credFixture struct {
-	api   *Api
-	capi  *CachedApi
-	ctx   context.Context
-	stmts *stmtCounter
-	devId uint
+	api      *Api
+	capi     *CachedApi
+	ctx      context.Context
+	stmts    *stmtCounter
+	devId    uint
+	devToken string
 }
 
 // seedCredentialFixture seeds the rows of a credFixture into an Api whose tables are empty.
 func seedCredentialFixture(t *testing.T, api *Api, stmts *stmtCounter) credFixture {
 	t.Helper()
+	return seedCredentialFixtureWithDeviceToken(t, api, stmts, "dev")
+}
+
+func seedCredentialFixtureWithDeviceToken(t *testing.T, api *Api, stmts *stmtCounter, token string) credFixture {
+	t.Helper()
 	ctx := core.WithTenant(context.Background(), "acme")
 	if _, err := api.CreateDeviceType(ctx, &DeviceTypeCreateRequest{Token: "dt"}); err != nil {
 		t.Fatalf("seed device type: %v", err)
 	}
-	dev, err := api.CreateDevice(ctx, &DeviceCreateRequest{Token: "dev", DeviceTypeToken: "dt"})
+	dev, err := api.CreateDevice(ctx, &DeviceCreateRequest{Token: token, DeviceTypeToken: "dt"})
 	if err != nil {
 		t.Fatalf("seed device: %v", err)
 	}
 	secret := "s3cret-0123456789"
 	if _, err := api.CreateDeviceCredential(ctx, &DeviceCredentialCreateRequest{
-		Token: "c-1", DeviceToken: "dev", CredentialType: string(CredentialMqttBasic),
+		Token: "c-1", DeviceToken: token, CredentialType: string(CredentialMqttBasic),
 		CredentialId: "cred-1", CredentialValue: &secret, Enabled: true,
 	}); err != nil {
 		t.Fatalf("seed basic credential: %v", err)
 	}
 	if _, err := api.CreateDeviceCredential(ctx, &DeviceCredentialCreateRequest{
-		Token: "c-2", DeviceToken: "dev", CredentialType: string(CredentialAccessToken),
+		Token: "c-2", DeviceToken: token, CredentialType: string(CredentialAccessToken),
 		CredentialId: "tok-1-0123456789abcdefghij", Enabled: true,
 	}); err != nil {
 		t.Fatalf("seed access-token credential: %v", err)
 	}
 	stmts.reset()
-	return credFixture{api: api, capi: NewCachedApi(api, &Caches{}), ctx: ctx, stmts: stmts, devId: dev.ID}
+	return credFixture{api: api, capi: NewCachedApi(api, &Caches{}), ctx: ctx, stmts: stmts, devId: dev.ID, devToken: token}
 }
 
 func newSQLiteCredentialFixture(t *testing.T) credFixture {

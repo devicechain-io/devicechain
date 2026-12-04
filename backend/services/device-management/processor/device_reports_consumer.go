@@ -221,6 +221,7 @@ func (rc *DeviceReportsConsumer) handle(ctx context.Context, msg messaging.Messa
 		return
 	}
 
+	msgctx = model.WithDeviceReportAppendTime(msgctx, msg.AppendTime)
 	switch {
 	case rep.Sync != nil:
 		if err := rc.held(msgctx, msg, func(c context.Context) error {
