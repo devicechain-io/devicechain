@@ -9,6 +9,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"maps"
@@ -97,6 +98,9 @@ func restoreStreamBundle(ctx context.Context, nc *nats.Conn, name string, src io
 	if err := uploadStreamArchive(ctx, nc, name, request, native, digest.Sum(nil)); err != nil {
 		return fmt.Errorf("restore stream %q: %w", name, err)
 	}
+	if err := waitForRestoredConsumers(ctx, nc, name, request.replicas, want); err != nil {
+		return fmt.Errorf("read back stream %q: %w", name, err)
+	}
 	return verifyRestoredStream(ctx, nc, name, request, want)
 }
 
@@ -104,7 +108,9 @@ type streamRestoreRequest struct {
 	Config json.RawMessage `json:"config"`
 	State  json.RawMessage `json:"state"`
 	MaxAge time.Duration   `json:"-"`
-	bounds streamBounds
+
+	bounds   streamBounds
+	replicas int
 }
 
 func readRestoreMetadata(r io.Reader, name string) (streamRestoreRequest, error) {
@@ -144,6 +150,7 @@ func readRestoreMetadata(r io.Reader, name string) (streamRestoreRequest, error)
 	request.Config = configJSON
 	request.MaxAge = config.MaxAge
 	request.bounds = streamBounds{state.FirstSeq, state.LastSeq, state.Msgs}
+	request.replicas = config.Replicas
 	return request, nil
 }
 
@@ -245,6 +252,46 @@ func requestRestore(ctx context.Context, nc *nats.Conn, subject string, data []b
 		return nil, fmt.Errorf("unexpected restore status %s", reply.Header.Get("Status"))
 	}
 	return reply, err
+}
+
+func waitForRestoredConsumers(ctx context.Context, nc *nats.Conn, stream string, streamReplicas int, want streamArchiveEvidence) error {
+	if len(want.consumers) == 0 {
+		return nil
+	}
+	js, err := nc.JetStream()
+	if err != nil {
+		return err
+	}
+	// JetStream can acknowledge a clustered restore before assigning its
+	// consumers. The snapshot requests state from each consumer leader, so
+	// an assignment alone does not make a replicated consumer ready.
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	for name := range want.consumers {
+		for {
+			info, err := js.ConsumerInfo(stream, name, nats.Context(ctx))
+			if err == nil {
+				replicas := info.Config.Replicas
+				if replicas == 0 {
+					replicas = streamReplicas
+				}
+				if replicas <= 1 || (info.Cluster != nil && info.Cluster.Leader != "") {
+					break
+				}
+			} else {
+				var apiErr *nats.APIError
+				if !errors.Is(err, nats.ErrConsumerNotFound) && !(errors.As(err, &apiErr) && apiErr.Code == 503) {
+					return fmt.Errorf("consumer %q: %w", name, err)
+				}
+			}
+			select {
+			case <-ctx.Done():
+				return fmt.Errorf("wait for consumer %q: %w", name, ctx.Err())
+			case <-time.After(50 * time.Millisecond):
+			}
+		}
+	}
+	return nil
 }
 
 func verifyRestoredStream(ctx context.Context, nc *nats.Conn, name string, request streamRestoreRequest, want streamArchiveEvidence) error {
