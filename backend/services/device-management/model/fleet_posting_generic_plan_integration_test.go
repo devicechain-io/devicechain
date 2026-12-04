@@ -6,11 +6,14 @@
 package model
 
 import (
+	"context"
 	"fmt"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/devicechain-io/dc-device-management/schema"
+	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 )
@@ -70,7 +73,7 @@ func boundPosting(t *testing.T, call plannedProbeCall, literal string) plannedPr
 	require.Contains(t, call.query, predicate, "the statement spells the posting literal")
 	args := append(append([]any{}, call.args...), literal)
 	return plannedProbeCall{
-		query: strings.Replace(call.query, predicate, fmt.Sprintf("posting = $%d", len(args)), 1),
+		query: strings.ReplaceAll(call.query, predicate, fmt.Sprintf("posting = $%d", len(args))),
 		args:  args,
 	}
 }
@@ -78,6 +81,24 @@ func boundPosting(t *testing.T, call plannedProbeCall, literal string) plannedPr
 // genericPlanOf prepares the statement, forces the generic plan, and returns its EXPLAIN text and
 // what executing it read.
 func genericPlanOf(t *testing.T, db *gorm.DB, call plannedProbeCall) (string, planCost) {
+	t.Helper()
+	var cost planCost
+	plan := withGenericPlan(t, db, call, func(tx *gorm.DB, execute string) {
+		cost = measure(t, tx, execute)
+	})
+	return plan, cost
+}
+
+func genericLineWork(t *testing.T, db *gorm.DB, call plannedProbeCall) planWork {
+	t.Helper()
+	var work planWork
+	withGenericPlan(t, db, call, func(tx *gorm.DB, execute string) {
+		work = measureWork(t, tx, execute, "fleet_operation_lines")
+	})
+	return work
+}
+
+func withGenericPlan(t *testing.T, db *gorm.DB, call plannedProbeCall, measure func(*gorm.DB, string)) string {
 	t.Helper()
 	literals := make([]string, len(call.args))
 	for i, arg := range call.args {
@@ -95,19 +116,18 @@ func genericPlanOf(t *testing.T, db *gorm.DB, call plannedProbeCall) (string, pl
 		execute += "(" + strings.Join(literals, ", ") + ")"
 	}
 	var plan string
-	var cost planCost
 	require.NoError(t, db.Transaction(func(tx *gorm.DB) error {
 		require.NoError(t, tx.Exec("SET LOCAL plan_cache_mode = force_generic_plan").Error)
 		require.NoError(t, tx.Exec("PREPARE fleet_posting_probe AS "+call.query).Error)
 		defer func() { require.NoError(t, tx.Exec("DEALLOCATE fleet_posting_probe").Error) }()
 		require.NoError(t, tx.Raw("EXPLAIN (FORMAT JSON) "+execute).Row().Scan(&plan))
-		cost = measure(t, tx, execute)
+		measure(tx, execute)
 		return nil
 	}))
 	if len(call.args) > 0 { // a statement with no parameters has only one plan
 		require.Contains(t, plan, "$", "the plan is the generic one: %s", plan)
 	}
-	return plan, cost
+	return plan
 }
 
 // requireGenericIndex requires the statement's generic plan to use index and to read at most
@@ -147,34 +167,72 @@ func addBackoffOperation(t *testing.T, f *costFixture, db *gorm.DB, lines int) u
 	return op.ID
 }
 
-// The driver's due-line select runs every pass, on every replica, for every operation it drives.
-// With 9,999 lines posted and the last one PLANNED and backing off, a plan that cannot use the
-// partial index reads all 10,000 to find nothing due.
 func TestFleetDueLinesGenericPlanUsesThePartialIndexOnPostgres(t *testing.T) {
 	_, f, db, ids := plannedProbeFixtureOf(t, 10000)
-	ids["backoff"] = addBackoffOperation(t, f, db, 10000)
+	ids["backoff"] = addBackoffOperation(t, f, db, 128)
+	const lines = `"device-management".fleet_operation_lines`
+	// Mix null, elapsed and future retry times in ordinal order.
+	require.NoError(t, f.db.Exec(`UPDATE `+lines+` SET next_attempt_at = CASE
+ WHEN ordinal = 2 THEN now() + interval '1 day' ELSE now() - interval '1 day' END
+ WHERE operation_id = ? AND ordinal IN (1, 2, 4)`, ids["fresh"]).Error)
 
-	for _, token := range []string{"backoff", "posted", "others", "empty", "fresh"} {
-		var due []FleetOperationLine
-		calls := recordLineStatements(db, func(s *gorm.DB) {
-			var err error
-			due, err = fleetDueLines(s, ids[token], 10)
-			require.NoError(t, err)
-		})
-		call := onlyStatement(t, token, calls)
-		if token == "fresh" {
-			require.Len(t, due, 10, token)
-			require.EqualValues(t, 1, due[0].Ordinal, token)
-		} else {
-			require.Empty(t, due, token)
+	small := map[string]planWork{}
+	var controlSmall [2]planWork
+	for _, large := range []bool{false, true} {
+		if large {
+			// Grow both the posted history and the future range of the same operation.
+			require.NoError(t, f.db.Exec(`INSERT INTO `+lines+`
+ (tenant_id, operation_id, ordinal, target_id, posting, next_attempt_at)
+ SELECT ?, ?, g, ? + g, CASE WHEN g % 2 = 0 THEN 'POSTED' ELSE 'PLANNED' END,
+ CASE WHEN g % 2 <> 0 THEN now() + interval '1 day' END
+ FROM generate_series(129, 10000) g`, f.active, ids["backoff"],
+				f.devices+int64(ids["backoff"])*100000).Error)
 		}
-		// Nothing due reads at most the one backing-off entry; a fresh operation reads its PLANNED
-		// range and no more (the index's key order is not ordinal order, so the LIMIT does not bound it).
-		bound := int64(1)
-		if token == "fresh" {
-			bound = 5000
+		vacuumLedger(t, f)
+		for _, token := range []string{"backoff", "posted", "others", "empty", "fresh"} {
+			var due []FleetOperationLine
+			calls := recordLineStatements(db, func(s *gorm.DB) {
+				var err error
+				due, err = fleetDueLines(s, ids[token], 10)
+				require.NoError(t, err)
+			})
+			call := onlyStatement(t, token, calls)
+			if token == "fresh" {
+				var ordinals []int
+				for _, line := range due {
+					ordinals = append(ordinals, int(line.Ordinal))
+				}
+				require.Equal(t, []int{1, 3, 4, 5, 6, 7, 8, 9, 10, 11}, ordinals)
+			} else {
+				require.Empty(t, due, token)
+			}
+			work := genericLineWork(t, db, call)
+			rowCap := int64(32)
+			if token == "fresh" {
+				rowCap = 5032
+			}
+			require.LessOrEqual(t, max(work.scanRows, work.bitmapEntries), rowCap, "%s: %s", token, work.explain)
+			if !large {
+				small[token] = work
+			} else {
+				require.Empty(t, work.growth(small[token], 32, 48), token)
+			}
+			if token == "backoff" {
+				// Binding posting loses the partial predicate. The volatile cutoff
+				// loses the index range even with the partial predicate intact.
+				volatile := call
+				volatile.query = strings.Replace(volatile.query, "(SELECT clock_timestamp())", "clock_timestamp()", 1)
+				require.NotEqual(t, call.query, volatile.query)
+				for i, control := range []plannedProbeCall{boundPosting(t, call, FleetPostingPlanned), volatile} {
+					bad := genericLineWork(t, db, control)
+					if !large {
+						controlSmall[i] = bad
+					} else {
+						require.NotEmpty(t, bad.growth(controlSmall[i], 32, 48), "control %d must exceed the same work budget", i)
+					}
+				}
+			}
 		}
-		requireGenericIndex(t, db, token, call, FleetPostingPlanned, fleetPlannedIndex, bound)
 	}
 }
 
@@ -197,20 +255,64 @@ func TestFleetDependencyLinesGenericPlanUsesThePartialIndexOnPostgres(t *testing
 // Admission counts every PLANNED line under the tenant and then the whole instance, under the
 // admission locks, on every create. The retained history is the bulk of the table.
 func TestFleetUnpostedLinesGenericPlanUsesThePartialIndexOnPostgres(t *testing.T) {
-	_, f, db, _ := plannedProbeFixtureOf(t, 10000)
-
-	// The fixture's PLANNED lines are the "fresh" operation's 5,000, in this tenant; an instance-wide
-	// count also sees other tests' rows, so it is bounded by what it counts, not by a constant.
-	for label, session := range map[string]*gorm.DB{"tenant": db, "system": f.db} {
+	api := NewApi(driverPGManager(t))
+	f := newCostFixture(t, api)
+	f.addOperations(t, f.active, "running", 1, 1)
+	f.addOperations(t, f.active, "noise", 4, 1)
+	foreign := f.prefix + "other"
+	f.addOperations(t, foreign, "running", 1, 1)
+	db := api.RDB.DB(core.WithTenant(context.Background(), f.active))
+	count := func(session *gorm.DB, want int64) plannedProbeCall {
 		var n int64
 		calls := recordLineStatements(session, func(s *gorm.DB) {
 			var err error
 			n, err = fleetUnpostedLines(s)
 			require.NoError(t, err)
 		})
-		require.GreaterOrEqual(t, n, int64(5000), label)
-		requireGenericIndex(t, session, label, onlyStatement(t, label, calls), FleetPostingPlanned, fleetPlannedIndex, n)
+		require.Equal(t, want, n)
+		return onlyStatement(t, "unposted count", calls)
 	}
+	type probe struct {
+		db   *gorm.DB
+		want int64
+	}
+	const planned = int64(costLinesPerOp - costPostedPerOp/2)
+	// Vacuum makes both counts eligible to skip heap visibility checks.
+	vacuumLedger(t, f)
+	scopes := []probe{{db, planned}, {f.db, 2 * planned}}
+	var small, boundSmall [2]planWork
+	for i, scope := range scopes {
+		call := count(scope.db, scope.want)
+		small[i] = genericLineWork(t, scope.db, call)
+		boundSmall[i] = genericLineWork(t, scope.db, boundPosting(t, call, FleetPostingPlanned))
+	}
+	for _, tenant := range []string{f.active, foreign} {
+		f.addOperations(t, tenant, "noise", 24, 1)
+	}
+	vacuumLedger(t, f)
+	for i, scope := range scopes {
+		call := count(scope.db, scope.want)
+		require.Empty(t, genericLineWork(t, scope.db, call).growth(small[i], 32, 32))
+		bound := genericLineWork(t, scope.db, boundPosting(t, call, FleetPostingPlanned))
+		require.NotEmpty(t, bound.growth(boundSmall[i], 32, 32), "binding posting must lose the bounded path")
+	}
+
+	// Other tenants' planned lines are unrelated only to the tenant-scoped count.
+	f.addOperations(t, foreign, "running", 24, 1)
+	vacuumLedger(t, f)
+	call := count(db, planned)
+	require.Empty(t, genericLineWork(t, db, call).growth(small[0], 32, 32))
+	require.NoError(t, f.db.Exec(`DROP INDEX "device-management".ix_fleet_operation_lines_tenant_planned`).Error)
+	require.NotEmpty(t, genericLineWork(t, db, call).growth(small[0], 32, 32), "losing the tenant seek must exceed the same budget")
+
+	// Simulate a failed concurrent build. Duplicate planned tenants leave
+	// the index invalid. Replay must replace it, and then safely run again.
+	require.ErrorContains(t, f.db.Exec(`CREATE UNIQUE INDEX CONCURRENTLY ix_fleet_operation_lines_tenant_planned
+ ON "device-management".fleet_operation_lines (tenant_id) WHERE posting = 'PLANNED'`).Error, "23505")
+	for range 2 {
+		require.NoError(t, schema.NewBoundedProbeIndexesSchema().Migrate(f.db))
+	}
+	require.Empty(t, genericLineWork(t, db, call).growth(small[0], 32, 32), "replay restores the bounded tenant seek")
 }
 
 // Starting or resuming an operation counts the candidate's PLANNED lines (and, separately, the

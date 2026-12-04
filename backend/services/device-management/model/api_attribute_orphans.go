@@ -64,16 +64,14 @@ func (api *Api) CountOrphanedDeviceAttributes(ctx context.Context) (int64, error
 
 // orphanAttributeHalves is the tenant's device attribute rows whose device no longer exists, as two
 // disjoint halves that together are every such physical row: the live rows, then the soft-deleted
-// ones, which remain physical rows until the sweep deletes them. Each half has an index that leads
-// with the tenant and holds only that half: the live rows uix_entity_attributes_key (partial on
-// deleted_at IS NULL), the soft-deleted rows ix_entity_attributes_deleted_entity (partial on
-// deleted_at IS NOT NULL). Asked as one statement over both, no index covers the predicate, and
-// the probe walked every tenant's attribute rows, fetching each heap row to read its tenant.
+// ones, which remain physical rows until the sweep deletes them. The literal
+// entity type lets prepared plans use the device-only covering index. It can
+// constrain both the tenant and each deleted_at range from the index.
 func orphanAttributeHalves(tx *gorm.DB) [2]*gorm.DB {
 	return [2]*gorm.DB{
-		tx.Model(&EntityAttribute{}).Where("entity_type = ?", "device").
+		tx.Model(&EntityAttribute{}).Where("entity_type = 'device'").
 			Where("NOT EXISTS (SELECT 1 FROM devices WHERE devices.id = entity_attributes.entity_id)"),
-		tx.Unscoped().Model(&EntityAttribute{}).Where("entity_type = ?", "device").Where("deleted_at IS NOT NULL").
+		tx.Unscoped().Model(&EntityAttribute{}).Where("entity_type = 'device'").Where("deleted_at IS NOT NULL").
 			Where("NOT EXISTS (SELECT 1 FROM devices WHERE devices.id = entity_attributes.entity_id)"),
 	}
 }
@@ -110,8 +108,8 @@ func hasOrphanedDeviceAttributesOn(tx *gorm.DB) (bool, error) {
 	var hits []uint
 	for _, rows := range orphanAttributeHalves(tx) {
 		hits = hits[:0]
-		// entity_id, not id: the question is only whether a row exists, and entity_id is in both
-		// halves' indexes while id is in neither, so each half reads index entries and no heap.
+		// entity_id is covered by the probe indexes. Selecting the attribute
+		// primary key would require visiting the heap.
 		if err := rows.Limit(1).Pluck("entity_id", &hits).Error; err != nil {
 			return false, err
 		}

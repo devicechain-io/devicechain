@@ -67,9 +67,56 @@ type planNode struct {
 	Loops    float64    `json:"Actual Loops"`
 	Filtered float64    `json:"Rows Removed by Filter"`
 	Recheck  float64    `json:"Rows Removed by Index Recheck"`
+	Heap     *int64     `json:"Heap Fetches"`
 	Hit      int64      `json:"Shared Hit Blocks"`
 	Read     int64      `json:"Shared Read Blocks"`
 	Plans    []planNode `json:"Plans"`
+}
+
+// planWork keeps the two steps of a bitmap scan separate. PostgreSQL reports
+// rows per loop, rounded on PG16 and PG17. Buffer totals at the root already
+// include the children.
+type planWork struct {
+	scanRows, bitmapEntries, heapRows, buffers int64
+	explain                                    string
+}
+
+func (n planNode) tally(relation string, w *planWork) {
+	rows := int64((n.Rows + n.Filtered + n.Recheck) * n.Loops)
+	switch {
+	case n.Relation == relation:
+		w.scanRows += rows
+		if n.Heap != nil {
+			w.heapRows += *n.Heap
+		} else {
+			w.heapRows += rows
+		}
+	case n.NodeType == "Bitmap Index Scan" && strings.Contains(n.Index, relation):
+		w.bitmapEntries += rows
+	}
+	for _, child := range n.Plans {
+		child.tally(relation, w)
+	}
+}
+
+func measureWork(t *testing.T, db *gorm.DB, statement, relation string) planWork {
+	t.Helper()
+	root, _, out := explainWork(t, db, statement)
+	w := planWork{buffers: root.Hit + root.Read, explain: out}
+	root.tally(relation, &w)
+	t.Logf("%s: %d scan rows, %d bitmap entries, %d heap rows, %d buffers",
+		statement, w.scanRows, w.bitmapEntries, w.heapRows, w.buffers)
+	return w
+}
+
+func (large planWork) growth(small planWork, rows, buffers int64) string {
+	if large.scanRows > small.scanRows+rows ||
+		large.bitmapEntries > max(small.bitmapEntries, small.scanRows)+rows ||
+		large.buffers > small.buffers+buffers {
+		return fmt.Sprintf("scan rows %d → %d, bitmap entries %d → %d, buffers %d → %d (allow +%d rows/entries, +%d buffers)\nsmall: %s\nlarge: %s",
+			small.scanRows, large.scanRows, small.bitmapEntries, large.bitmapEntries, small.buffers, large.buffers, rows, buffers, small.explain, large.explain)
+	}
+	return ""
 }
 
 func (n planNode) lineRows() int64 {
@@ -88,8 +135,14 @@ func (n planNode) lineRows() int64 {
 // measure runs statement under EXPLAIN (ANALYZE, BUFFERS) and reports what it did.
 func measure(t *testing.T, db *gorm.DB, statement string) planCost {
 	t.Helper()
+	root, ms, _ := explainWork(t, db, statement)
+	return planCost{LineRows: root.lineRows(), Buffers: root.Hit + root.Read, Ms: ms}
+}
+
+func explainWork(t *testing.T, db *gorm.DB, statement string) (planNode, float64, string) {
+	t.Helper()
 	var out string
-	require.NoError(t, db.Raw("EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) "+statement).Row().Scan(&out))
+	require.NoError(t, db.Raw("EXPLAIN (ANALYZE, BUFFERS, VERBOSE, SETTINGS, FORMAT JSON) "+statement).Row().Scan(&out), statement)
 	var plans []struct {
 		Plan planNode `json:"Plan"`
 		Ms   float64  `json:"Execution Time"`
@@ -101,7 +154,7 @@ func measure(t *testing.T, db *gorm.DB, statement string) planCost {
 		require.NoError(t, db.Raw("EXPLAIN (ANALYZE, BUFFERS, COSTS OFF) "+statement).Pluck("QUERY PLAN", &text).Error)
 		t.Logf("%s\n%s", statement, strings.Join(text, "\n"))
 	}
-	return planCost{LineRows: plans[0].Plan.lineRows(), Buffers: plans[0].Plan.Hit + plans[0].Plan.Read, Ms: plans[0].Ms}
+	return plans[0].Plan, plans[0].Ms, out
 }
 
 // costFixture is one tenant shaped like the P-1 caps tenant (a history of aborted 10,000-target
@@ -230,13 +283,9 @@ func onlyPrefixed(tenants []string, prefix string) []string {
 	return out
 }
 
-// The deadline pass's tenant discovery costs the same however many operations the instance
-// retains. The discovery it replaced probed every retained operation's lines, every 30 s on
-// every replica, whether or not anything was due; the drill measured it at 47 ms per call growing
-// to 270 ms as one tenant's history grew. Measured here before and after on the same rows, at two
-// history sizes, with the answers compared tenant for tenant.
+// The deadline pass's tenant discovery reads the outstanding deadlines as retained history grows.
 func TestSettlementDeadlineDiscoveryCostIsFlatInRetainedHistoryOnPostgres(t *testing.T) {
-	api := NewApi(newPostgresRdbManager(t))
+	api := NewApi(driverPGManager(t))
 	f := newCostFixture(t, api)
 	for i := range 10 {
 		f.addOperations(t, fmt.Sprintf("%snoise%03d", f.prefix, i), "noise", 2, 1)
@@ -248,39 +297,36 @@ func TestSettlementDeadlineDiscoveryCostIsFlatInRetainedHistoryOnPostgres(t *tes
 	f.addOperations(t, f.prefix+"newer", "due", 1, int(ledger.SupportedDriverProtocol)+1)
 	f.addOperations(t, f.prefix+"notdue", "running", 1, 1)
 
-	var before, after [2]planCost
-	for i, history := range []int{4, 24} {
-		var have int64
-		require.NoError(t, f.db.Model(&FleetOperation{}).Where("tenant_id = ? AND token LIKE 'history%'", f.active).Count(&have).Error)
-		f.addOperations(t, f.active, "history", history-int(have), 1)
-		f.analyze(t)
+	var after, control [2]planWork
+	for i, history := range []int{4, 20} {
+		f.addOperations(t, f.active, "history", history, 1)
+		// The last tenant has only settled history. Once the deadline index
+		// is removed, the end of the walk must look past that history.
+		f.addOperations(t, f.prefix+"zzz-closed", "noise", history, 1)
+		// Set the visibility map for the index-only tenant walk after the seed commits.
+		vacuumLedger(t, f)
 		var got, want []string
-		// The relational database is stock PostgreSQL. The test image carries TimescaleDB, whose
-		// SkipScan would let the replaced DISTINCT stop at each tenant's first due operation, so
-		// both sides are measured with it off: the plans production runs.
 		withoutSkipScan(t, f.db, func(tx *gorm.DB) {
-			// Bounded to this fixture's tenants, so rows other tests left in the shared database
-			// do not enter the measurement. The unbounded answers are compared below.
-			after[i] = measureCall(t, tx, func(db *gorm.DB) (err error) {
-				got, err = fleetDueTenants(db, f.prefix, f.prefix+"~", 1000)
-				return
-			})
-			before[i] = measureCall(t, tx, func(db *gorm.DB) (err error) {
-				want, err = fleetDueTenantsBeforeForTest(db, f.prefix, false, 1000)
-				return
-			})
+			session, capture := capturing(tx)
+			var err error
+			got, err = fleetDueTenants(session, f.prefix, f.prefix+"~", 1000)
+			require.NoError(t, err)
+			want, err = fleetDueTenantsBeforeForTest(tx, f.prefix, false, 1000)
+			require.NoError(t, err)
+			require.Len(t, capture.statements, 1)
+			query := capture.statements[0]
+			after[i] = measureWork(t, tx, query, "fleet_operation_lines")
+			require.NoError(t, tx.SavePoint("deadline_index").Error)
+			require.NoError(t, tx.Exec(`DROP INDEX "device-management".idx_fleet_operation_lines_deadline`).Error)
+			control[i] = measureWork(t, tx, query, "fleet_operation_lines")
+			require.NoError(t, tx.RollbackTo("deadline_index").Error)
 		})
-		require.Equal(t, onlyPrefixed(want, f.prefix), got, "the new discovery answers exactly what the old one did")
+		require.Equal(t, want, got, "the new discovery answers exactly what the old one did")
 		require.Equal(t, []string{f.active}, got)
-		t.Logf("history %2d changes: discovery before %+v, after %+v", history, before[i], after[i])
 	}
-	// The before figures are logged, not asserted: the replaced plan moves with the sampled
-	// statistics. The guarantees are on the discovery as it is now: flat in retained history,
-	// and bounded by the walk (a probe per tenant with an unsettled line) plus one due range per
-	// tenant walked. The largest such range here is the newer release's 300 due lines, each
-	// checked and refused; every other probe stops at its first row.
-	require.Equal(t, after[0].LineRows, after[1].LineRows, "discovery must not grow with retained operations")
-	require.LessOrEqual(t, after[1].LineRows, int64(2*costDuePerOp), "discovery reads the walk and the due ranges, nothing else")
+	require.Empty(t, after[1].growth(after[0], 32, 64), "discovery work must stay flat in retained history")
+	require.LessOrEqual(t, max(after[1].scanRows, after[1].bitmapEntries), int64(2*costDuePerOp), after[1].explain)
+	require.NotEmpty(t, control[1].growth(control[0], 32, 64), "losing the deadline index must exceed the same budget")
 
 	// Cursor wrap: (after, inf) then (-inf, after], exactly as before.
 	for _, from := range []string{f.active, f.prefix + "a", f.prefix + "zzz"} {

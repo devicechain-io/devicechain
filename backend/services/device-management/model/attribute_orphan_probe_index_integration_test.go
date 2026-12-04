@@ -7,135 +7,103 @@ package model
 
 import (
 	"context"
-	"encoding/json"
 	"strings"
 	"testing"
 
-	"github.com/devicechain-io/dc-device-management/schema"
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 )
 
-// orphanProbeNode is the part of an EXPLAIN (ANALYZE, FORMAT JSON) node the probe is judged by.
-type orphanProbeNode struct {
-	Relation    string            `json:"Relation Name"`
-	Index       string            `json:"Index Name"`
-	IndexCond   string            `json:"Index Cond"`
-	NodeType    string            `json:"Node Type"`
-	Rows        float64           `json:"Actual Rows"`
-	Loops       float64           `json:"Actual Loops"`
-	Filtered    float64           `json:"Rows Removed by Filter"`
-	HeapFetches float64           `json:"Heap Fetches"`
-	Plans       []orphanProbeNode `json:"Plans"`
-}
-
-// attributeScans returns every node that reads entity_attributes (a bitmap index scan names only
-// its index, every other scan its relation).
-func (n orphanProbeNode) attributeScans() []orphanProbeNode {
-	var out []orphanProbeNode
-	if n.Relation == "entity_attributes" || (n.NodeType == "Bitmap Index Scan" && strings.Contains(n.Index, "entity_attr")) {
-		out = append(out, n)
-	}
-	for _, child := range n.Plans {
-		out = append(out, child.attributeScans()...)
-	}
-	return out
-}
-
-// The orphaned-attribute probe reads soft-deleted rows too, and every attribute index that leads
-// with the tenant is partial on live rows, so asked as one statement it read every tenant's device
-// attributes and fetched each heap row to learn its tenant: its cost grew with the instance. It
-// now asks the live and the soft-deleted rows separately, each through an index that leads with
-// the tenant and holds only that half. This proves, on the statements the probe itself issues,
-// that each half reads only the asking tenant's rows, index-only, and that the answer is the one
-// a single statement over both halves gives.
+// A no-hit readiness probe has to exhaust the asking tenant's live and deleted
+// rows. Grow only other tenants' attributes and check both halves of the count
+// and the existence probe independently.
 func TestOrphanProbeReadsOnlyTheAskingTenantIndexOnlyOnPostgres(t *testing.T) {
 	api := NewApi(driverPGManager(t))
 	db := api.RDB.DB(core.WithSystemContext(context.Background()))
-
-	// The migration has already run; it must replay as a no-op, as the chain does after a failure.
-	for range 2 {
-		require.NoError(t, schema.NewAttributeDeletedEntityIndexSchema().Migrate(api.RDB.Database), "replay")
-	}
-
-	// The instance database is this test's own, so its tenants see nothing else.
-	asking, noise := "orphanix-asking", "orphanix-noise"
-	const askingDevices, askingKeys, noiseDevices, noiseKeys = 200, 10, 2000, 10
-	seed := func(tenant string, devices, keys int, key string, deleted bool) {
+	const asking, noise = "orphanix-asking", "orphanix-noise"
+	const askingDevices, askingKeys = 200, 10
+	ctx := core.WithTenant(context.Background(), asking)
+	require.NoError(t, db.Exec(`INSERT INTO "device-management".devices (id, tenant_id, token, created_at, updated_at)
+ SELECT 900000000 + d, ?, 'orphanix-' || d, now(), now()
+ FROM generate_series(1, ?) d`, asking, askingDevices).Error)
+	seed := func(tenant, entityType, key string, first, last, keys int, deleted bool) {
+		t.Helper()
 		require.NoError(t, protocolTx(t, db, true, func(tx *gorm.DB) error {
 			return tx.Exec(`INSERT INTO "device-management".entity_attributes
  (created_at, updated_at, deleted_at, tenant_id, entity_type, entity_id, scope, attr_key, value_type, value, last_updated)
- SELECT now(), now(), CASE WHEN ? THEN now() END, ?, 'device', 900000000 + d, 'SHARED', ? || k, 'STRING', 'v', now()
- FROM generate_series(1, ?) d CROSS JOIN generate_series(1, ?) k`, deleted, tenant, key, devices, keys).Error
+ SELECT now(), now(), CASE WHEN ? THEN now() END, ?, ?, 900000000 + d, 'SHARED', ? || k, 'STRING', 'v', now()
+ FROM generate_series(?::integer, ?::integer) d CROSS JOIN generate_series(1, ?) k`, deleted, tenant, entityType, key, first, last, keys).Error
 		}))
 	}
-	seed(asking, askingDevices, askingKeys, "k", false)
-	seed(noise, noiseDevices, noiseKeys, "k", false)
-	// Soft-deleted rows are still physical rows the sweep must remove, so the probe counts them.
-	// The noise tenant has many, so the soft-deleted half must find the tenant in its index too.
-	seed(asking, 1, 1, "gone", true)
-	seed(noise, noiseDevices, 1, "gone", true)
-	require.NoError(t, protocolTx(t, db, true, func(tx *gorm.DB) error {
-		return tx.Exec(`INSERT INTO "device-management".entity_attributes
- (created_at, updated_at, deleted_at, tenant_id, entity_type, entity_id, scope, attr_key, value_type, value, last_updated)
- VALUES (now(), now(), NULL, ?, 'asset', 900000001, 'SHARED', 'k1', 'STRING', 'v', now())`, asking).Error
-	}))
-	require.NoError(t, db.Exec(`VACUUM ANALYZE "device-management".entity_attributes`).Error)
-	askingLive, askingDeleted := int64(askingDevices*askingKeys), int64(1)
+	seed(asking, "device", "live", 1, askingDevices, askingKeys, false)
+	seed(asking, "device", "gone", 1, askingDevices, 1, true)
+	seed(asking, "asset", "live", askingDevices+1, askingDevices+1, 1, false)
+	require.NoError(t, db.Exec(`ANALYZE "device-management".devices`).Error)
 
-	// The reference: one statement over both halves, as the probe was asked before.
-	var reference int64
-	require.NoError(t, db.Raw(`SELECT count(*) FROM "device-management".entity_attributes WHERE tenant_id = ? AND entity_type = 'device'
- AND NOT EXISTS (SELECT 1 FROM "device-management".devices WHERE devices.id = entity_attributes.entity_id)`, asking).Scan(&reference).Error)
-	require.Equal(t, askingLive+askingDeleted, reference)
+	var small, controlSmall [4]planWork
+	const heapSlack = int64(8)
+	for i, span := range [][2]int{{1, 2000}, {2001, 16000}} {
+		seed(noise, "device", "live", span[0], span[1], 10, false)
+		seed(noise, "device", "gone", span[0], span[1], 2, true)
+		// Set the visibility map after each committed seed so the heap
+		// budget measures index coverage independently of tuple age.
+		require.NoError(t, db.Exec(`VACUUM (ANALYZE) "device-management".entity_attributes`).Error)
+		session, capture := capturing(api.RDB.Database)
+		probe := NewApi(&rdb.RdbManager{Database: session})
+		count, err := probe.CountOrphanedDeviceAttributes(ctx)
+		require.NoError(t, err)
+		require.Zero(t, count)
+		found, err := probe.HasOrphanedDeviceAttributes(ctx)
+		require.NoError(t, err)
+		require.False(t, found)
 
-	session, capture := capturing(api.RDB.Database)
-	probe := NewApi(&rdb.RdbManager{Database: session})
-	ctx := core.WithTenant(context.Background(), asking)
-	count, err := probe.CountOrphanedDeviceAttributes(ctx)
+		var queries []string
+		for _, query := range capture.statements {
+			if strings.HasPrefix(query, "SELECT") && strings.Contains(query, "entity_attributes") {
+				queries = append(queries, query)
+			}
+		}
+		require.Len(t, queries, 4, "count and existence must each ask both halves")
+		for j, query := range queries {
+			work := measureWork(t, db, query, "entity_attributes")
+			rowCap := int64(askingDevices * askingKeys)
+			if strings.Contains(query, "deleted_at IS NOT NULL") {
+				rowCap = askingDevices
+			}
+			require.LessOrEqual(t, max(work.scanRows, work.bitmapEntries), rowCap+24, work.explain)
+			require.LessOrEqual(t, work.heapRows, heapSlack, "%s\n%s", query, work.explain)
+			// Hide the tenant condition from the index and add a heap-only
+			// column to the predicate. Both changes preserve the answer.
+			control := strings.Replace(query, `"tenant_id" = `, `"tenant_id" || '' = `, 1)
+			require.NotEqual(t, query, control)
+			control = strings.Replace(control, "NOT EXISTS", "entity_attributes.id > 0 AND NOT EXISTS", 1)
+			bad := measureWork(t, db, control, "entity_attributes")
+			if i == 0 {
+				small[j], controlSmall[j] = work, bad
+			} else {
+				require.Empty(t, work.growth(small[j], 24, 32), query)
+				require.NotEmpty(t, bad.growth(controlSmall[j], 24, 32), "losing the tenant seek must exceed the same budget")
+				require.Greater(t, bad.heapRows, heapSlack, "the heap access must exceed the same budget")
+			}
+		}
+	}
+
+	// Orphan rows from both halves count. The asset and the foreign rows do not.
+	seed(asking, "device", "live", askingDevices+1, askingDevices+1, 1, false)
+	seed(asking, "device", "gone", askingDevices+1, askingDevices+1, 1, true)
+	count, err := api.CountOrphanedDeviceAttributes(ctx)
 	require.NoError(t, err)
-	require.Equal(t, reference, count, "every device row of the asking tenant, live or soft-deleted; no asset row and no other tenant's row")
-	found, err := probe.HasOrphanedDeviceAttributes(ctx)
+	require.EqualValues(t, 2, count)
+	found, err := api.HasOrphanedDeviceAttributes(ctx)
 	require.NoError(t, err)
 	require.True(t, found)
-
-	halves := map[string]int{}
-	for _, statement := range capture.statements {
-		if !strings.Contains(statement, "entity_attributes") || !strings.HasPrefix(statement, "SELECT") {
-			continue
-		}
-		index, bound := "uix_entity_attributes_key", askingLive
-		if strings.Contains(statement, "deleted_at IS NOT NULL") {
-			index, bound = "ix_entity_attributes_deleted_entity", askingDeleted
-		}
-		halves[index]++
-		var out string
-		require.NoError(t, db.Raw("EXPLAIN (ANALYZE, FORMAT JSON) "+statement).Row().Scan(&out))
-		var plans []struct {
-			Plan orphanProbeNode `json:"Plan"`
-		}
-		require.NoError(t, json.Unmarshal([]byte(out), &plans))
-		require.Len(t, plans, 1)
-		scans := plans[0].Plan.attributeScans()
-		require.Len(t, scans, 1, "one read of entity_attributes: %s", statement)
-		scan := scans[0]
-		t.Logf("%s on %s: %.0f rows, %.0f filtered, %.0f heap fetches: %s", scan.NodeType, scan.Index, scan.Rows, scan.Filtered, scan.HeapFetches, statement)
-		require.Equal(t, "Index Only Scan", scan.NodeType, statement)
-		require.Equal(t, index, scan.Index, statement)
-		// A vacuumed table answers from the index alone; a page the visibility map has not yet
-		// marked may still cost a fetch, so allow a sliver, never one fetch per row.
-		require.LessOrEqual(t, scan.HeapFetches, 1+(scan.Rows+scan.Filtered)/100, "the probe reads the index, not the heap")
-		require.LessOrEqual(t, int64((scan.Rows+scan.Filtered)*scan.Loops), bound, "the asking tenant's rows of this half, never the noise tenant's")
-	}
-	// The count asks both halves; the existence probe stops at the live half, which has an orphan.
-	require.Equal(t, map[string]int{"uix_entity_attributes_key": 2, "ix_entity_attributes_deleted_entity": 1}, halves)
 }
 
 // A tenant whose only orphan is a soft-deleted device's attribute row, with no generation head,
 // is answered by the soft-deleted half alone: the probe finds it, the tenant is not ready, the
-// activation gate refuses, and the statement that found it reads the partial index built for it.
+// activation gate refuses.
 func TestOrphanProbeFindsATombstoneOnlyOrphanOnPostgres(t *testing.T) {
 	api := NewApi(driverPGManager(t))
 	db := api.RDB.DB(core.WithSystemContext(context.Background()))
@@ -172,18 +140,6 @@ func TestOrphanProbeFindsATombstoneOnlyOrphanOnPostgres(t *testing.T) {
 		}
 	}
 	require.Len(t, deleted, 1, "the soft-deleted half's existence query was captured")
-	var out string
-	require.NoError(t, db.Raw("EXPLAIN (ANALYZE, FORMAT JSON) "+deleted[0]).Row().Scan(&out))
-	var plans []struct {
-		Plan orphanProbeNode `json:"Plan"`
-	}
-	require.NoError(t, json.Unmarshal([]byte(out), &plans))
-	require.Len(t, plans, 1)
-	scans := plans[0].Plan.attributeScans()
-	require.Len(t, scans, 1, "one read of entity_attributes: %s", deleted[0])
-	require.Equal(t, "ix_entity_attributes_deleted_entity", scans[0].Index, deleted[0])
-	require.NotEqual(t, "Seq Scan", scans[0].NodeType, deleted[0])
-
 	ready, err := api.IntentBulkChangeReadiness(ctx)
 	require.NoError(t, err)
 	require.NotNil(t, ready)

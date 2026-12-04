@@ -20,3 +20,15 @@ func TestMigrationChainStartsWithItsFrozenPrefix(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, MigrationChain.CheckFrozen(frozen, Migrations))
 }
+
+func TestBoundedProbeIndexesAreInTheMigrationChain(t *testing.T) {
+	id := NewBoundedProbeIndexesSchema().ID
+	require.Condition(t, func() bool {
+		for _, migration := range Migrations {
+			if migration.ID == id {
+				return true
+			}
+		}
+		return false
+	}, "the device-management chain must build the probe indexes on upgrade")
+}

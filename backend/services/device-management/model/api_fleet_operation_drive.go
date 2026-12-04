@@ -320,6 +320,24 @@ posting:
 // The posting value is the literal predicate for the reason fleetPlannedRemains gives.
 func fleetDueLines(db *gorm.DB, opID uint, limit int) ([]FleetOperationLine, error) {
 	var due []FleetOperationLine
+	if db.Dialector.Name() == "postgres" {
+		// Separate the two ranges so the planned index can seek on
+		// (operation_id, next_attempt_at). Materialize before sorting so
+		// LIMIT cannot favor walking the full ordinal index past future
+		// retries and posted lines.
+		planned := db.Session(&gorm.Session{}).Model(&FleetOperationLine{}).
+			Select("id", "ordinal").Where("operation_id = ? AND "+fleetPlannedPredicate, opID)
+		first := planned.Session(&gorm.Session{}).Where("next_attempt_at IS NULL")
+		retries := planned.Session(&gorm.Session{}).Where("next_attempt_at <= ?", fleetSettlementCutoff(db, 0))
+		query := "WITH due AS MATERIALIZED (? UNION ALL ?) SELECT id, ordinal FROM due ORDER BY ordinal"
+		args := []any{first, retries}
+		if limit >= 0 {
+			query += " LIMIT ?"
+			args = append(args, limit)
+		}
+		err := db.Raw(query, args...).Find(&due).Error
+		return due, err
+	}
 	err := db.Select("id", "ordinal").Where("operation_id = ? AND "+fleetPlannedPredicate+" AND (next_attempt_at IS NULL OR next_attempt_at <= ?)",
 		opID, fleetTimestamp(db)).Order("ordinal").Limit(limit).Find(&due).Error
 	return due, err

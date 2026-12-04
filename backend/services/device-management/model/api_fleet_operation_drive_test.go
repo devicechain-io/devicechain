@@ -8,14 +8,54 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/ledger"
+	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/stretchr/testify/require"
+	"gorm.io/driver/postgres"
 	"gorm.io/gorm"
 )
+
+func postgresProbeSQL(t *testing.T) (*gorm.DB, *[]string) {
+	t.Helper()
+	db, err := gorm.Open(postgres.New(postgres.Config{DSN: "host=localhost"}), &gorm.Config{
+		DryRun: true, DisableAutomaticPing: true,
+	})
+	require.NoError(t, err)
+	require.NoError(t, rdb.RegisterTenantScoping(db))
+	var queries []string
+	require.NoError(t, db.Callback().Query().After("gorm:query").Register("test:probe_sql", func(tx *gorm.DB) {
+		queries = append(queries, tx.Statement.SQL.String())
+	}))
+	return db.WithContext(core.WithTenant(context.Background(), "acme")), &queries
+}
+
+func TestFleetDueLinesPostgresUsesSeparateRetryRanges(t *testing.T) {
+	db, queries := postgresProbeSQL(t)
+	_, err := fleetDueLines(db, 123, 10)
+	require.NoError(t, err)
+	require.NotEmpty(t, *queries)
+	query := (*queries)[len(*queries)-1]
+	require.Contains(t, query, "next_attempt_at IS NULL")
+	require.Contains(t, query, "(SELECT clock_timestamp())")
+	require.Contains(t, query, "UNION ALL")
+	require.Equal(t, 2, strings.Count(query, `"tenant_id" =`), "both retry ranges are tenant scoped")
+}
+
+func TestOrphanProbePostgresCanUseDeviceCoveringIndex(t *testing.T) {
+	db, queries := postgresProbeSQL(t)
+	_, err := hasOrphanedDeviceAttributesOn(db)
+	require.NoError(t, err)
+	require.Len(t, *queries, 3)
+	for _, query := range (*queries)[:2] {
+		require.Contains(t, query, "entity_type = 'device'")
+		require.Contains(t, query, `SELECT "entity_id"`)
+	}
+}
 
 type fakeStanding struct {
 	answer map[string]bool
