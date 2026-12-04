@@ -20,7 +20,11 @@ func (digestPostgresDialect) Name() string { return "postgres" }
 
 func TestAttributeValueDigestMigrationExpandAndReplay(t *testing.T) {
 	migration := NewAttributeValueDigestIndexSchema()
-	require.Equal(t, migration.ID, Migrations[len(Migrations)-1].ID, "append after main's newest migration")
+	var registeredIDs []string
+	for _, registered := range Migrations {
+		registeredIDs = append(registeredIDs, registered.ID)
+	}
+	require.Contains(t, registeredIDs, migration.ID)
 	require.Greater(t, migration.ID, "20270104120000")
 	want := []string{
 		`CREATE INDEX IF NOT EXISTS ix_entity_attributes_facet_digest ON "device-management".entity_attributes (tenant_id, entity_type, scope, attr_key, (md5(value)::uuid), entity_id) WHERE deleted_at IS NULL;`,

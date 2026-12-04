@@ -147,6 +147,7 @@ var purgeSeedExemptions = map[string]string{
 	"device-management.entity_relationship_types":                representedTenantPredicate,
 	"device-management.entity_relationships":                     representedTenantPredicate,
 	"device-management.facet_keys":                               representedTenantPredicate,
+	"device-management.facet_value_witnesses":                    representedTenantPredicate,
 	"device-management.fleet_operation_contracts":                representedTenantPredicate,
 	"device-management.fleet_operation_events":                   representedTenantPredicate,
 	"device-management.fleet_operation_lines":                    representedTenantPredicate,

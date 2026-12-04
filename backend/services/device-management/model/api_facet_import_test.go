@@ -280,6 +280,7 @@ func TestFacetDeclarationAndImportShareTransactionLock(t *testing.T) {
 			t.Run(fmt.Sprintf("%s/refuse=%t", operation, refuse), func(t *testing.T) {
 				api, ctx := facetImportFixture(t)
 				db := api.RDB.Database
+				createFacetValueWitnessTestTable(t, db)
 				db.Dialector = membershipPostgresDialect{db.Dialector}
 				stubAttributeProtocolPostgresSQL(t, db)
 				locked, reads, writes := false, 0, 0
@@ -329,6 +330,15 @@ func TestFacetDeclarationAndImportShareTransactionLock(t *testing.T) {
 						require.Equal(t, pool, tx.Statement.ConnPool)
 					}
 				}))
+				witnessReads := 0
+				require.NoError(t, db.Callback().Row().Before("gorm:row").Register("test:facet-witness-read", func(tx *gorm.DB) {
+					if strings.Contains(tx.Statement.SQL.String(), "facet_value_witnesses") {
+						witnessReads++
+						require.True(t, locked, "value probe before declaration lock")
+						require.False(t, refuse, "value probe after lock refusal")
+						require.Equal(t, pool, tx.Statement.ConnPool)
+					}
+				}))
 				switch operation {
 				case "import", "preview":
 					got, err := api.ImportFacetValues(ctx, []*FacetValueImportRow{{MemberType: "device", Token: "d1", Key: "floors", Value: "3"}}, operation == "preview")
@@ -340,7 +350,10 @@ func TestFacetDeclarationAndImportShareTransactionLock(t *testing.T) {
 					}
 				case "set":
 					_, err := api.SetFacetKey(ctx, &FacetKeySetRequest{MemberType: "device", Key: "floors", ValueType: "STRING"})
-					require.Equal(t, refuse, err != nil)
+					require.Equal(t, refuse, err != nil, "set facet key: %v", err)
+					if !refuse {
+						require.Equal(t, 1, witnessReads)
+					}
 				case "delete":
 					_, err := api.DeleteFacetKey(ctx, "device", "floors")
 					require.Equal(t, refuse, err != nil)

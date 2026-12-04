@@ -99,15 +99,12 @@ func setFacetKeyOnTx(tx *gorm.DB, request *FacetKeySetRequest, values *datatypes
 		if existing.ValueType != request.ValueType {
 			// Values belong to shared attributes, not the registry. Never silently
 			// strand them by changing the type used to interpret this facet.
-			var attribute EntityAttribute
-			err := tx.Select("id").Where(
-				"entity_type = ? AND attr_key = ? AND scope = ? AND value_type = ? AND value IS NOT NULL",
-				request.MemberType, request.Key, string(AttributeScopeShared), existing.ValueType).Take(&attribute).Error
-			if err == nil {
-				return nil, fmt.Errorf("facet %q for %s cannot change value type from %s to %s while SHARED attributes hold values of the old type; clear or migrate those values first", request.Key, request.MemberType, existing.ValueType, request.ValueType)
-			}
-			if !errors.Is(err, gorm.ErrRecordNotFound) {
+			hasValues, err := hasFacetValuesOfType(tx, request.MemberType, request.Key, existing.ValueType)
+			if err != nil {
 				return nil, fmt.Errorf("check existing facet values: %w", err)
+			}
+			if hasValues {
+				return nil, fmt.Errorf("facet %q for %s cannot change value type from %s to %s while SHARED attributes hold values of the old type; clear or migrate those values first", request.Key, request.MemberType, existing.ValueType, request.ValueType)
 			}
 		}
 		existing.ValueType = request.ValueType
@@ -135,6 +132,33 @@ func setFacetKeyOnTx(tx *gorm.DB, request *FacetKeySetRequest, values *datatypes
 		return nil, err
 	}
 	return created, nil
+}
+
+const facetValueWitnessProbeSQL = `SELECT EXISTS (
+ SELECT 1 FROM facet_value_witnesses
+ WHERE tenant_id = ? AND entity_type = ? AND attr_key = ? AND value_type = ?
+)`
+
+func hasFacetValuesOfType(tx *gorm.DB, memberType, key, valueType string) (bool, error) {
+	if tx.Dialector.Name() == "postgres" {
+		tenant, ok := core.TenantFromContext(tx.Statement.Context)
+		if !ok {
+			return false, core.ErrNoTenant
+		}
+		// The migration maintains one witness per live, non-NULL SHARED value.
+		// Even a sequential scan here cannot encounter the NULL-heavy source rows.
+		var found bool
+		err := tx.Raw(facetValueWitnessProbeSQL, tenant, memberType, key, valueType).Row().Scan(&found)
+		return found, err
+	}
+	var attribute EntityAttribute
+	err := tx.Select("id").Where(
+		"entity_type = ? AND attr_key = ? AND scope = ? AND value_type = ? AND value IS NOT NULL",
+		memberType, key, string(AttributeScopeShared), valueType).Take(&attribute).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return false, nil
+	}
+	return err == nil, err
 }
 
 // FacetKeys searches the facet registry, optionally filtered to one member family.
