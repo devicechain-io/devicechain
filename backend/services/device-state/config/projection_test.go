@@ -13,16 +13,16 @@ import (
 )
 
 // The projection settings load as written, and an empty document takes the defaults: 4
-// writers, batches of up to 64, a 10 ms linger.
+// writers, batches of up to 64, a 10 ms linger and device affinity off.
 func TestProjectionWritersLoad(t *testing.T) {
 	cfg := &DeviceStateConfiguration{}
 	require.NoError(t, core.LoadConfiguration([]byte(`{"projection":{"writers":8,"maxBatch":16,"lingerMillis":5}}`), cfg))
-	assert.Equal(t, ProjectionConfiguration{Writers: 8, MaxBatch: 16, LingerMillis: intp(5)}, cfg.Projection)
+	assert.Equal(t, ProjectionConfiguration{DeviceAffinity: DeviceAffinityOff, Writers: 8, MaxBatch: 16, LingerMillis: intp(5)}, cfg.Projection)
 	assert.Equal(t, 5*time.Millisecond, cfg.Projection.Linger())
 
 	cfg = &DeviceStateConfiguration{}
 	require.NoError(t, core.LoadConfiguration([]byte(``), cfg))
-	assert.Equal(t, ProjectionConfiguration{Writers: 4, MaxBatch: 64, LingerMillis: intp(10)}, cfg.Projection)
+	assert.Equal(t, ProjectionConfiguration{DeviceAffinity: DeviceAffinityOff, Writers: 4, MaxBatch: 64, LingerMillis: intp(10)}, cfg.Projection)
 	assert.Equal(t, 4, DefaultProjectionWriters)
 	assert.Equal(t, 64, DefaultProjectionMaxBatch)
 }
