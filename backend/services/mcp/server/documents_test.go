@@ -93,6 +93,11 @@ func TestEveryMCPDocumentValidatesAgainstTheSchemaItIsSentTo(t *testing.T) {
 			t.Fatalf("registry has no %s for command-delivery", want)
 		}
 	}
+	for _, want := range []string{"ListIntents", "GetIntent", "GetIntentVersions", "GetIntentShadowReport"} {
+		if names[want] != "automation" {
+			t.Fatalf("registry has no %s for automation", want)
+		}
+	}
 	schemas := map[string]*graphql.Schema{}
 	for _, d := range documents {
 		s, ok := schemas[d.area]

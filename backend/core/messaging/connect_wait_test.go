@@ -201,6 +201,57 @@ func TestInitializeFailsWhenTheBrokerNeverAnswers(t *testing.T) {
 	}
 }
 
+func TestBrokerStartupErrorsOmitURLCredentials(t *testing.T) {
+	const host = "127.0.0.1:1"
+	const username = "startup-test-user"
+	const password = "startup-test-password"
+	const token = "startup-test-token"
+	for _, tc := range []struct {
+		name, userinfo string
+		credentials    []string
+		unreachable    bool
+	}{
+		{"username and password", username + ":" + password, []string{username, password}, true},
+		{"token", token, []string{token}, true},
+		{"malformed userinfo", username + ":" + password + "%zz", []string{username, password}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ms := &core.Microservice{InstanceId: "test", FunctionalArea: uniqueArea("broker-startup")}
+			ms.InstanceConfiguration.ApplyDefaults()
+			natscfg := &ms.InstanceConfiguration.Infrastructure.Nats
+			natscfg.Hostname = tc.userinfo + "@127.0.0.1"
+			natscfg.Port = 1
+			natscfg.Auth.IdentityAccount = true
+			nmgr := NewNatsManager(ms, core.NewNoOpLifecycleCallbacks(), func(*NatsManager) error { return nil })
+			nmgr.connectWait = 150 * time.Millisecond
+			nmgr.UseIdentityLogin("test-identity-login")
+
+			for _, dial := range []struct {
+				name string
+				run  func() error
+			}{
+				{"main", func() error { return nmgr.Initialize(t.Context()) }},
+				{"identity", func() error { return nmgr.initializeIdentity(t.Context(), nil) }},
+			} {
+				t.Run(dial.name, func(t *testing.T) {
+					err := dial.run()
+					if err == nil || errors.Is(err, ErrBrokerUnreachable) != tc.unreachable {
+						t.Fatalf("unexpected startup error: %v", err)
+					}
+					if !strings.Contains(err.Error(), host) {
+						t.Errorf("startup error must name %s: %v", host, err)
+					}
+					for _, credential := range tc.credentials {
+						if strings.Contains(err.Error(), credential) {
+							t.Error("startup error contains a credential from the broker URL")
+						}
+					}
+				})
+			}
+		})
+	}
+}
+
 // The counterweight: a broker that is merely LATE — it starts while initialization is
 // waiting — is still tolerated. That is what the wait exists for (a cold start of the
 // whole instance races the services against NATS), and failing the unreachable case

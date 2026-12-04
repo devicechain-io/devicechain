@@ -15,11 +15,12 @@ import (
 	"gorm.io/gorm"
 )
 
-// Source commit: f4dd7015c0b657c06d1adc6afd2b1fbdea05432b (v1.10.0).
-// SNAPSHOT v1.10.0:backend/services/command-delivery/model/model.go Command. The embedded
+// Source commit: 5f1d27802f13e2543fcfada38c2f170f0b369a09 (v1.11.0).
+// SNAPSHOT v1.11.0:backend/services/command-delivery/model/model.go Command. The embedded
 // gorm.Model (gorm v1.31.2), rdb.TenantScoped, rdb.TokenReference and rdb.MetadataEntity are
 // expanded by hand. Never replace this with a live service model or a live embedded base: the
-// point is the insert a v1.10 pod sends, which names no origin_class.
+// point is the insert a v1.11 pod sends, which records an origin_class and, when device
+// management answered, the control-admission evidence pair.
 type commandPrev struct {
 	ID                   uint `gorm:"primarykey"`
 	CreatedAt            time.Time
@@ -61,11 +62,14 @@ type commandPrev struct {
 	CauseValue           sql.NullFloat64
 	CauseAlarmKey        sql.NullString `gorm:"type:text"`
 	CausePositionDerived sql.NullBool
+	OriginClass          sql.NullString `gorm:"size:16"`
+	ControlWouldRefuse   sql.NullString `gorm:"size:32"`
+	ControlGeneration    sql.NullInt64
 }
 
 func (commandPrev) TableName() string { return "command-delivery.commands" }
 
-// SNAPSHOT v1.10.0:backend/services/command-delivery/model/model_batch.go CommandBatch, expanded
+// SNAPSHOT v1.11.0:backend/services/command-delivery/model/model_batch.go CommandBatch, expanded
 // the same way.
 type commandBatchPrev struct {
 	ID             uint `gorm:"primarykey"`
@@ -89,34 +93,80 @@ type commandBatchPrev struct {
 	CancelledAt    sql.NullTime
 	CancelledCount sql.NullInt32
 	RetryOf        sql.NullString
+	OriginClass    sql.NullString `gorm:"size:16"`
 }
 
 func (commandBatchPrev) TableName() string { return "command-delivery.command_batches" }
 
-// TestPrevReleaseCommandWritersLeaveTheOriginClassUnrecorded: during a rolling upgrade a v1.10
+// insertPrevReleaseCommand sends the two inserts a v1.11 command-delivery pod sends for one
+// command of a batch, against the schema as migrated today, and returns the row ids. A nil evidence
+// is an enqueue whose control-admission evidence could not be read (both columns NULL).
+func insertPrevReleaseCommand(t *testing.T, tx *gorm.DB, tenant string, wouldRefuse *string, generation int64) (cmdID, batchID uint) {
+	t.Helper()
+	now := time.Date(2026, 11, 1, 12, 0, 0, 0, time.UTC)
+	class := sql.NullString{String: "MANUAL", Valid: true}
+	batch := &commandBatchPrev{TenantId: tenant, Token: "prev-batch", Name: "reboot", TargetKind: "DEVICES",
+		Resolved: 1, Accepted: 1, OriginClass: class}
+	require.NoError(t, tx.Create(batch).Error)
+	cmd := &commandPrev{TenantId: tenant, Token: "prev-cmd", DeviceToken: "dev-1", Name: "reboot",
+		Status: "QUEUED", QueuedTime: now, BatchId: sql.NullInt64{Int64: int64(batch.ID), Valid: true},
+		BatchToken: sql.NullString{String: batch.Token, Valid: true}, OriginClass: class}
+	if wouldRefuse != nil {
+		cmd.ControlWouldRefuse = sql.NullString{String: *wouldRefuse, Valid: true}
+		cmd.ControlGeneration = sql.NullInt64{Int64: generation, Valid: true}
+	}
+	require.NoError(t, tx.Create(cmd).Error)
+	return cmd.ID, batch.ID
+}
+
+// TestPrevReleaseCommandWritersRecordTheOriginClass: during a rolling upgrade a v1.11
 // command-delivery pod keeps inserting commands and batches against the migrated schema. Its
-// insert names no origin_class, so the row must land with NULL there, which the served field
-// reports as "not recorded", never as a class nobody derived.
-func TestPrevReleaseCommandWritersLeaveTheOriginClassUnrecorded(t *testing.T) {
+// insert names origin_class (the class derived from the verified token), and the row must land
+// with exactly that value on the command and on its batch.
+func TestPrevReleaseCommandWritersRecordTheOriginClass(t *testing.T) {
 	db := prevReleaseConn(t)
 	tx := db.Begin()
 	require.NoError(t, tx.Error)
 	defer tx.Rollback()
-	const tenant = "prev-release-command-writer"
-	now := time.Date(2026, 11, 1, 12, 0, 0, 0, time.UTC)
+	cmdID, batchID := insertPrevReleaseCommand(t, tx, "prev-release-command-writer", nil, 0)
 
-	batch := &commandBatchPrev{TenantId: tenant, Token: "prev-batch", Name: "reboot", TargetKind: "DEVICES",
-		Resolved: 1, Accepted: 1}
-	require.NoError(t, tx.Create(batch).Error)
-	cmd := &commandPrev{TenantId: tenant, Token: "prev-cmd", DeviceToken: "dev-1", Name: "reboot",
-		Status: "QUEUED", QueuedTime: now, BatchId: sql.NullInt64{Int64: int64(batch.ID), Valid: true},
-		BatchToken: sql.NullString{String: batch.Token, Valid: true}}
-	require.NoError(t, tx.Create(cmd).Error)
-
-	for table, id := range map[string]uint{"commands": cmd.ID, "command_batches": batch.ID} {
+	for table, id := range map[string]uint{"commands": cmdID, "command_batches": batchID} {
 		var class sql.NullString
 		require.NoError(t, tx.Raw(`SELECT origin_class FROM "command-delivery".`+table+` WHERE id = ?`, id).
 			Row().Scan(&class))
-		require.Falsef(t, class.Valid, "%s: a v1.10 insert recorded origin_class %q", table, class.String)
+		require.Truef(t, class.Valid && class.String == "MANUAL", "%s: a v1.11 insert recorded origin_class %v", table, class)
 	}
+}
+
+// TestPrevReleaseCommandWritersWriteTheControlEvidencePair: the v1.11 insert writes
+// control_would_refuse and control_generation together, once, or leaves both NULL when the evidence
+// could not be read. Both shapes must still succeed against today's schema and land unchanged: NULL
+// is "no evidence", the empty string is never a stored value, and the columns exist on commands only.
+func TestPrevReleaseCommandWritersWriteTheControlEvidencePair(t *testing.T) {
+	db := prevReleaseConn(t)
+	tx := db.Begin()
+	require.NoError(t, tx.Error)
+	defer tx.Rollback()
+	read := func(id uint) (wouldRefuse sql.NullString, generation sql.NullInt64) {
+		require.NoError(t, tx.Raw(`SELECT control_would_refuse, control_generation FROM "command-delivery".commands WHERE id = ?`, id).
+			Row().Scan(&wouldRefuse, &generation))
+		return wouldRefuse, generation
+	}
+
+	cmdID, _ := insertPrevReleaseCommand(t, tx, "prev-release-control-evidence", nil, 0)
+	wouldRefuse, generation := read(cmdID)
+	require.Falsef(t, wouldRefuse.Valid, "an insert with no evidence recorded control_would_refuse %q", wouldRefuse.String)
+	require.Falsef(t, generation.Valid, "an insert with no evidence recorded control_generation %d", generation.Int64)
+
+	admitted := "ADMITTED"
+	cmdID, _ = insertPrevReleaseCommand(t, tx, "prev-release-control-evidence-set", &admitted, 17)
+	wouldRefuse, generation = read(cmdID)
+	require.True(t, wouldRefuse.Valid && wouldRefuse.String == "ADMITTED")
+	require.True(t, generation.Valid && generation.Int64 == 17)
+
+	var elsewhere int64
+	require.NoError(t, tx.Raw(`SELECT count(*) FROM information_schema.columns
+		WHERE table_schema = 'command-delivery' AND column_name IN ('control_would_refuse', 'control_generation')
+		  AND table_name <> 'commands'`).Row().Scan(&elsewhere))
+	require.Zero(t, elsewhere)
 }

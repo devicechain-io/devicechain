@@ -122,3 +122,6 @@ func PrepareReplayAltIDKey(ctx context.Context, manager *rdb.RdbManager) error {
 	}
 	return nil
 }
+
+var _ = MigrationChain.Register(NewFailedReplaySchema())
+var _ = MigrationChain.Register(NewReplayGuardsSchema())

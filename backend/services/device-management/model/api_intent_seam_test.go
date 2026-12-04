@@ -222,7 +222,7 @@ func boolPtr(b bool) *bool { return &b }
 func TestEveryPreviewBranchIsInsideThePlannersBounds(t *testing.T) {
 	api, ctx := fleetFixture(t, 1)
 	spec, err := intent.Parse([]byte(`{"target":{"groupToken":"g","groupVersion":1},"point":{"configKey":"site"},` +
-		`"value":{"valueType":"STRING","value":"north"},"class":"SCHEDULE","ceiling":{"maxDevices":100000},` +
+		`"value":{"valueType":"STRING","value":"north"},"class":"SCHEDULE","ceiling":{"maxDevices":` + fmt.Sprint(intent.MaxDevicesPerIntent) + `},` +
 		`"reconcile":{"minIntervalSeconds":60,"maxLinesPerReconcile":10000,"maxActuationsPerDevicePerDay":4}}`))
 	require.NoError(t, err)
 	set := &FleetConfigSetIntent{Key: "site", ValueType: "STRING", Value: sptr("north")}

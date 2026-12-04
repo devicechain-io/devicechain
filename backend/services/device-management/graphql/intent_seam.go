@@ -120,6 +120,21 @@ func (r *GroupTargetsIntersectionResolver) Intersects() *bool {
 	return &v
 }
 
+func (r *GroupTargetsIntersectionResolver) OverlapCount() *int32 {
+	if r.M.Rejected {
+		return nil
+	}
+	v := int32(r.M.OverlapCount)
+	return &v
+}
+
+func (r *GroupTargetsIntersectionResolver) OverlapCountCapped() *bool {
+	if r.M.Rejected {
+		return nil
+	}
+	return &r.M.OverlapCountCapped
+}
+
 type BulkChangeGranteeStandingResolver struct{ Qualifies_ *bool }
 
 func (r *BulkChangeGranteeStandingResolver) Qualifies() *bool { return r.Qualifies_ }
@@ -138,13 +153,21 @@ func optional(s string) *string {
 // ---- queries ----
 
 func (r *SchemaResolver) ConfigurationKeyStateDigest(ctx context.Context, args struct {
-	Target IntentSeamTargetInput
-	Key    string
+	Target           IntentSeamTargetInput
+	Key              string
+	ObservationBound *int32
 }) (*ConfigurationKeyStateDigestResolver, error) {
 	if err := intentSeamCaller(ctx); err != nil {
 		return nil, err
 	}
-	out, err := r.GetApi(ctx).ConfigurationKeyStateDigest(ctx, args.Target.toModel(), args.Key)
+	api, target := r.GetApi(ctx), args.Target.toModel()
+	var out *intentseam.DigestAnswer
+	var err error
+	if args.ObservationBound == nil {
+		out, err = api.ConfigurationKeyStateDigest(ctx, target, args.Key)
+	} else {
+		out, err = api.IntentSeam.DigestBounded(ctx, api.RDB.DB(ctx), target, args.Key, int(*args.ObservationBound))
+	}
 	if err != nil {
 		return nil, err
 	}

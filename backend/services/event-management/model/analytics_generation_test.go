@@ -9,12 +9,14 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/DATA-DOG/go-sqlmock"
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/glebarez/sqlite"
+	gormigrate "github.com/go-gormigrate/gormigrate/v2"
 	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
@@ -162,11 +164,12 @@ func TestAnalyticsGenerationStoreIsMonotonicAndMigrationReplays(t *testing.T) {
 	t.Cleanup(func() { _ = pool.Close() })
 	require.NoError(t, db.Exec(`ATTACH DATABASE ':memory:' AS "event-management"`).Error)
 	migration := NewAnalyticsGenerationSchema()
-	var ids []string
-	for _, registered := range Migrations {
-		ids = append(ids, registered.ID)
-	}
-	require.Contains(t, ids, migration.ID)
+	// It records the generation of the analytics surface, so it runs after the migration that
+	// builds that surface. It used to be pinned as the LAST entry instead.
+	at := slices.IndexFunc(Migrations, func(m *gormigrate.Migration) bool { return m.ID == migration.ID })
+	surface := slices.IndexFunc(Migrations, func(m *gormigrate.Migration) bool { return m.ID == NewAnalyticsSurfaceSchema().ID })
+	require.GreaterOrEqual(t, surface, 0)
+	require.Greater(t, at, surface, "the generation migration is in the chain, after the analytics surface")
 	require.False(t, rdb.MigrationOptions("event-management").UseTransaction)
 	require.NoError(t, migration.Migrate(db))
 	var count int64

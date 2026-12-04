@@ -28,9 +28,9 @@ var limitFields = map[string]int64{
 	"maxChunkBytes":                intent.MaxChunkBytes,
 }
 
-// notServedLimits are the core/intent limit constants deliberately not served, each with why. Every
-// limit an author can meet is served; what is listed here is derived from one that is.
+// notServedLimits lists internal compatibility bounds. The served maxDevicesPerIntent
+// reports the ceiling at which this build admits specs.
 var notServedLimits = map[string]string{
-	"MaxMemberSetSize": "defined as MaxDevicesPerIntent, which is served: the bound on an encoded " +
-		"member set, which a completed walk can never exceed, not a limit an author meets",
+	"MaxCompatibleDevicesPerIntent": "bounds compatibility for stored specs and seam observations",
+	"MaxMemberSetSize":              "bounds the encoded member sets a completed walk can store",
 }

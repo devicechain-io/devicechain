@@ -197,6 +197,32 @@ func TestRenderExecutorValidationAndCredentials(t *testing.T) {
 		t.Fatal(seen)
 	}
 }
+func TestObserverChildWorkloadPermissions(t *testing.T) {
+	b, err := os.ReadFile("rbac/role.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var role rbacv1.ClusterRole
+	if err := yaml.Unmarshal(b, &role); err != nil {
+		t.Fatal(err)
+	}
+	for _, workload := range []string{"pods", "replicasets"} {
+		verbs := map[string]bool{}
+		for _, rule := range role.Rules {
+			for _, resource := range rule.Resources {
+				if resource == workload || resource == "*" {
+					for _, verb := range rule.Verbs {
+						verbs[verb] = true
+					}
+				}
+			}
+		}
+		if len(verbs) != 2 || !verbs["list"] || !verbs["watch"] {
+			t.Errorf("observer verbs for %s = %v, want list and watch", workload, verbs)
+		}
+	}
+}
+
 func TestObserverPermissionsAndExecutorMarkers(t *testing.T) {
 	b, err := os.ReadFile("rbac/role.yaml")
 	if err != nil {

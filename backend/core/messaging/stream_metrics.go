@@ -148,11 +148,13 @@ type streamMetrics struct {
 	// two samples, by stream: the leader's name differs from the last sample's, or the stream
 	// was seen leaderless in between. It exists for the capture stream (JetStreamCaptureLeaderChanged):
 	// the broker's MQTT gateway publishes into it with no reply, so a publish that arrives while
-	// it has no leader is acknowledged to the device and stored nowhere, and no counter sees it.
+	// it has no leader can be acknowledged without a capture sequence. captureGap estimates
+	// the sequence shortfall separately for fail-open MQTT on event-sources.
 	// The series is created at zero when the stream is first read, so increase() sees the
 	// first change. leaders is the sampler's memory, touched only by the single sampler goroutine.
 	streamLeaderChanges *prometheus.CounterVec
 	leaders             map[string]leaderMemory
+	captureGap          *captureGapMetrics
 
 	// Unread loss, per durable. A full stream discards its OLDEST message (DiscardOld),
 	// and the fill gauges above say only that the stream is full — not whether any
@@ -362,6 +364,7 @@ type durableSample struct {
 
 func newStreamMetrics(ms *core.Microservice) *streamMetrics {
 	m := &streamMetrics{
+		captureGap: newCaptureGapMetrics(ms),
 		usedBytes:  ms.NewGaugeVec("jetstream_stream_used_bytes", "Current on-disk bytes stored in a JetStream stream.", []string{"stream"}),
 		limitBytes: ms.NewGaugeVec("jetstream_stream_limit_bytes", "Configured MaxBytes ceiling for a JetStream stream.", []string{"stream"}),
 		usedMsgs:   ms.NewGaugeVec("jetstream_stream_used_messages", "Current message count in a JetStream stream.", []string{"stream"}),
@@ -1058,7 +1061,7 @@ func (m *streamMetrics) sample(ctx context.Context, js nats.JetStreamContext, na
 		if ctx.Err() != nil {
 			return
 		}
-		info, err := js.StreamInfo(name, nats.Context(ctx))
+		info, err := m.captureGap.sample(ctx, js, name, clustered)
 		if err != nil {
 			sampleFailureLog(ctx).Err(err).Str("stream", name).Msg("Stream utilization sample failed")
 			m.forgetReplication(name)

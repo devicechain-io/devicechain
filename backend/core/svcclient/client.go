@@ -409,6 +409,14 @@ func (e *GraphQLError) Error() string {
 	return fmt.Sprintf("svcclient: %s: %s", e.URL, strings.Join(e.Messages, "; "))
 }
 
+type cachedTokenOnlyKey struct{}
+
+// WithCachedTokenOnly restricts service calls to tokens already usable from cache.
+// Background workers can use it to avoid starting a mint that would outlive their context.
+func WithCachedTokenOnly(ctx context.Context) context.Context {
+	return context.WithValue(ctx, cachedTokenOnlyKey{}, true)
+}
+
 // serviceToken returns a valid cached token, or mints a fresh one. A still-valid
 // cached token is served under a read lock without ever blocking on a refresh; only
 // when the cache is empty or within refreshSkew of expiry does it mint. The mint is
@@ -416,6 +424,7 @@ func (e *GraphQLError) Error() string {
 // context-aware, so a caller whose deadline elapses returns promptly instead of
 // blocking on a lock. The mint itself runs on a detached context so one caller
 // cancelling does not abort a refresh shared by others (its own timeout bounds it).
+// WithCachedTokenOnly makes a cache miss return immediately.
 func (c *Client) serviceToken(ctx context.Context) (string, error) {
 	c.mu.RLock()
 	tok, exp := c.token, c.expiresAt
@@ -428,6 +437,9 @@ func (c *Client) serviceToken(ctx context.Context) (string, error) {
 	}
 	if c.credentialFile == "" && c.secret == "" {
 		return "", fmt.Errorf("svcclient: service-to-service auth is not configured (empty service secret)")
+	}
+	if cachedOnly, _ := ctx.Value(cachedTokenOnlyKey{}).(bool); cachedOnly {
+		return "", errors.New("svcclient: no current cached service token")
 	}
 
 	ch := c.group.DoChan("mint", func() (any, error) {

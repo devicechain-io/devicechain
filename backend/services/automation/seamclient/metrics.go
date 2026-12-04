@@ -55,8 +55,12 @@ var (
 
 // calls counts ATTEMPTS: every query sent, each retry of a busy one included. It is not a count of
 // publishes or evaluations, decided or committed. Failed service-token mints send no query and are not counted.
+//
+// The exported name is devicechain_automation_intent_seam_calls_total. It is spelled in its three
+// parts, as core.Microservice spells every other series of the area, because
+// hack/check-dashboards.sh resolves a series an alert names to the Go literal of its last part.
 var calls = promauto.NewCounterVec(prometheus.CounterOpts{
-	Name: "devicechain_automation_intent_seam_calls_total",
+	Namespace: "devicechain", Subsystem: "automation", Name: "intent_seam_calls_total",
 	Help: "Calls the automation area made to device-management's intent observation seam, by operation and outcome. Each retry is a call.",
 }, []string{"op", "result"})
 

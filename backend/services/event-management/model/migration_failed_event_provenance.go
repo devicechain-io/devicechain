@@ -31,3 +31,5 @@ func NewFailedEventProvenanceSchema() *gormigrate.Migration {
 		},
 	}
 }
+
+var _ = MigrationChain.Register(NewFailedEventProvenanceSchema())

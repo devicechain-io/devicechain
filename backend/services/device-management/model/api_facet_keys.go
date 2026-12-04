@@ -99,10 +99,7 @@ func setFacetKeyOnTx(tx *gorm.DB, request *FacetKeySetRequest, values *datatypes
 		if existing.ValueType != request.ValueType {
 			// Values belong to shared attributes, not the registry. Never silently
 			// strand them by changing the type used to interpret this facet.
-			var attribute EntityAttribute
-			err := tx.Select("id").Where(
-				"entity_type = ? AND attr_key = ? AND scope = ? AND value_type = ? AND value IS NOT NULL",
-				request.MemberType, request.Key, string(AttributeScopeShared), existing.ValueType).Take(&attribute).Error
+			err := probeFacetValueOnTx(tx, request, existing.ValueType)
 			if err == nil {
 				return nil, fmt.Errorf("facet %q for %s cannot change value type from %s to %s while SHARED attributes hold values of the old type; clear or migrate those values first", request.Key, request.MemberType, existing.ValueType, request.ValueType)
 			}
@@ -135,6 +132,37 @@ func setFacetKeyOnTx(tx *gorm.DB, request *FacetKeySetRequest, values *datatypes
 		return nil, err
 	}
 	return created, nil
+}
+
+func probeFacetValueOnTx(tx *gorm.DB, request *FacetKeySetRequest, oldType string) error {
+	probe := func() error {
+		var attribute EntityAttribute
+		return tx.Select("id").Where(
+			"entity_type = ? AND attr_key = ? AND scope = ? AND value_type = ? AND value IS NOT NULL",
+			request.MemberType, request.Key, string(AttributeScopeShared), oldType).Take(&attribute).Error
+	}
+	if tx.Dialector.Name() != "postgres" {
+		return probe()
+	}
+
+	// A NULL-heavy facet can fool LIMIT 1 into a sequential scan under the
+	// lock. Favor the raw facet value index for this read. Rolling back to the
+	// savepoint restores the previous setting even if the probe fails. The
+	// facet lock predates the savepoint and stays held by the transaction.
+	if err := tx.Exec("SAVEPOINT facet_value_probe").Error; err != nil {
+		return err
+	}
+	probeErr := tx.Exec("SET LOCAL enable_seqscan = off").Error
+	if probeErr == nil {
+		probeErr = probe()
+	}
+	if err := tx.Exec("ROLLBACK TO SAVEPOINT facet_value_probe").Error; err != nil {
+		return err
+	}
+	if err := tx.Exec("RELEASE SAVEPOINT facet_value_probe").Error; err != nil {
+		return err
+	}
+	return probeErr
 }
 
 // FacetKeys searches the facet registry, optionally filtered to one member family.

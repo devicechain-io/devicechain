@@ -161,9 +161,10 @@ token is checked once, when the connection opens.
   again to continue.
 - **Open subscriptions are bounded per connection and per tenant.** One connection carries at most
   1,000 subscriptions at a time. A tenant may have at most 20,000 open at once, counted across all of
-  its connections, every service that offers subscriptions and every replica of each. An operator
-  changes the tenant number for the instance with `infrastructure.graphql.maxSubscriptionsPerTenant`
-  in the instance configuration; a missing, zero or negative value means the default, and no value
+  its connections, every service that offers subscriptions and every replica of each. After every pod is on v1.11 or
+  later, a chart-only installation can set `instance.config.infrastructure.graphql.maxSubscriptionsPerTenant`
+  in Helm values, or set `infrastructure.graphql.maxSubscriptionsPerTenant` in its externally managed
+  instance configuration document. `dcctl --values` rejects this key. A missing, zero or negative value means the default, and no value
   turns the bound off. A `subscribe` past either bound gets an `error` message for that operation
   with `extensions.code` `LIMIT_EXCEEDED` and a message that names the bound (`subscriptions per
   connection` or `subscriptions per tenant`). No stream starts, and the connection and its other
@@ -1297,3 +1298,108 @@ and instance flags as `dcctl attr`:
 ```bash
 dcctl bulk-change readiness --tenant acme --email ops@example.com --password <password> -o json
 ```
+
+## Fleet target snapshots (Preview) {#fleet-target-snapshots}
+
+Preview from v1.11. A fleet target snapshot is a frozen list of the devices in one device group.
+The snapshot preserves the device identities it captured even if the source group later changes. A
+whole-tenant reader sees the stored list. A scoped reader sees only devices in that list that still
+exist and are currently readable within their scope. The device-management tenant data plane serves three operations for it, each
+requiring `device:read`:
+
+- `createFleetTargetSnapshot` reads the group and returns once every device has been stored, so the
+  snapshot it returns is always complete. A dynamic group is read from a published version (the
+  active one, or the one named in `groupVersion`), never from its editable draft; a static group is
+  read from its current members.
+- `fleetTargetSnapshot` returns one snapshot by token, or null when the tenant has no live snapshot
+  with that token.
+- `fleetTargetSnapshotMembers` returns the devices a page at a time, in a fixed order. Pass each
+  page's `nextCursor` as `after`; every device is on exactly one page. A page holds up to 5000
+  devices.
+
+What a snapshot holds and how long:
+
+- **Each device is stored with its id, incarnation and token.** The token alone does not identify a
+  device: one registered later under the token of a deleted device has another id and incarnation,
+  and is not the device in the snapshot.
+- **The devices are those in the group while it was read.** A device that stays in the group
+  throughout is stored exactly once. One that joins or leaves while the group is being read may or
+  may not be included, and nothing changes the snapshot afterwards.
+- **A snapshot is never cut short.** A group with more than 100,000 devices is refused with
+  `TARGET_TOO_LARGE` and nothing is kept.
+- **It expires 24 hours after it is created**, and is deleted soon after. A tenant holds at most 16
+  live snapshots; one more is refused with `QUOTA_EXCEEDED`.
+
+`complete` is false only for a snapshot whose creation stopped partway, for example because the
+request was interrupted. Its devices are refused with `SNAPSHOT_INCOMPLETE` rather than returned as
+though they were the whole group. Call `createFleetTargetSnapshot` again with the same `token` and
+the same group and version to finish it; the same call on a complete snapshot returns it unchanged,
+and another group or version under that token is a `CONFLICT`.
+
+A scoped member can create and read a snapshot only of a group its access names. It gets only the
+devices it can read now, whatever it could read when the snapshot was made, and `deviceCount` counts
+those. A snapshot is created by a person under their own access token: an agent or a service
+identity can read one and cannot create one (`AGENT_NOT_PERMITTED`).
+
+A snapshot cannot yet be named as the target of a bulk change, a command batch or an update rollout.
+
+## Fleet state summaries (Preview) {#fleet-state-summaries}
+
+Preview from v1.12. `fleetStateSummary` counts the devices of one target by one dimension, so you
+can see what a set of devices looks like before you change it and after. It is served by the
+device-management tenant data plane, requires `device:read` and writes nothing.
+
+The target is exactly one of:
+
+- `snapshotToken`: the devices frozen in a complete
+  [fleet target snapshot](#fleet-target-snapshots).
+- `groupToken`: the devices a device group contains now. A dynamic group is read from its active
+  published version, or from the one named in `groupVersion`; a static group is read from its
+  current members. A group with more than 100,000 devices is refused with `TARGET_TOO_LARGE`.
+
+`groupBy` chooses the dimension:
+
+- `DEVICE_TYPE` counts by the token of each device's type.
+- `CONFIG_SYNC` counts by how the configuration each device last reported compares with the
+  configuration **currently desired** of it, which is its newest configuration revision:
+
+  | Value | The device |
+  | --- | --- |
+  | `IN_SYNC` | reported `APPLIED` for the current revision and its digest |
+  | `PENDING` | has reported, but not a verdict on the current revision: the report is about an older revision, says `RECEIVED`, or carries another digest |
+  | `REJECTED` | reported `REJECTED` for the current revision and its digest |
+  | `NEVER_REPORTED` | has a desired revision and has reported on none |
+  | `NOT_CONFIGURED` | has no configuration revision, so nothing is desired of it |
+
+  A device that applied revision 1 is `PENDING`, not `IN_SYNC`, once revision 2 is desired, even
+  though its last report still says `APPLIED`. A device that rejected an older revision is
+  `PENDING` too: it has said nothing about the current one.
+
+Reading the result:
+
+- **`buckets` holds at most `first` values** (default 50, at most 200), largest first. A value no
+  device has is not listed.
+- **Nothing is dropped by the limit.** The devices of every value beyond `first` are added up in
+  `otherCount`, and `truncatedBuckets` is true. The bucket counts plus `otherCount` always equal
+  `deviceCount`.
+- **An empty target is not an error.** It returns `deviceCount` 0 and no buckets.
+- **Only devices you can read are counted.** A scoped member can name only a group its access
+  names, or a snapshot made from one, and is counted only the devices it can read now. A snapshot
+  device that has since been deleted is not counted, and neither is a device registered later
+  under its token.
+- **The count is not taken at one instant.** Devices are read in chunks; each is counted once, in
+  the state it had when its chunk was read. `asOf` is when the count began.
+
+A large target reads every device in it. Call it when you need the answer, and do not poll it.
+
+`dcctl bulk-change state` reads the same summary with `--snapshot` or `--group`, and
+`--by config-sync` (the default) or `--by device-type`:
+
+```bash
+dcctl bulk-change state --snapshot nightly-fleet --tenant acme --email ops@example.com --password <password>
+dcctl bulk-change state --group field-sensors --by device-type --first 10 -o json --tenant acme --email ops@example.com --password <password>
+```
+
+The table lists each value with its device count and, when values were left out by `--first`, one
+`(other values)` row holding the rest. A refusal exits non-zero with the server's code first, for
+example `SNAPSHOT_NOT_FOUND`, `SNAPSHOT_INCOMPLETE`, `GROUP_NOT_FOUND` or `TARGET_TOO_LARGE`.

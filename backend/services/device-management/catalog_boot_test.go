@@ -100,6 +100,7 @@ func catalogBoot(t *testing.T, failStage string, legacyLock bool, afterStart fun
 	prevReportMaintenance := ConfigurationReportMaintenance
 	prevOrphanSweep := AttributeOrphanSweep
 	prevFleetExpirySweep := FleetExpirySweep
+	prevControlClaimSweep := ControlClaimSweep
 	prevPeers := servicePeers
 	prevPin := IssuerPin
 	prevKill, prevAccounting, prevAccountant, prevSharding := AgentKillConsumer, DecodeAccounting, DecodeAccountant, stopStreamSharding
@@ -126,6 +127,7 @@ func catalogBoot(t *testing.T, failStage string, legacyLock bool, afterStart fun
 		AttributeOrphanSweep = prevOrphanSweep
 		AgentKillConsumer, DecodeAccounting, DecodeAccountant, stopStreamSharding = prevKill, prevAccounting, prevAccountant, prevSharding
 		FleetExpirySweep = prevFleetExpirySweep
+		ControlClaimSweep = prevControlClaimSweep
 	})
 
 	issuer, err := nkeys.CreateAccount()
@@ -224,6 +226,9 @@ func catalogBoot(t *testing.T, failStage string, legacyLock bool, afterStart fun
 				return err
 			}
 			if err = initFleetExpirySweep(); err != nil {
+				return err
+			}
+			if err = initControlClaimSweep(); err != nil {
 				return err
 			}
 			if err = initDecodeAccounting(); err != nil {
@@ -355,6 +360,24 @@ func catalogBoot(t *testing.T, failStage string, legacyLock bool, afterStart fun
 		}
 		return false
 	}, sessionKickDrainInterval, 50*time.Millisecond, "the session-kick drain never made a pass: main did not start it")
+
+	// The control-claims sweep is started by the real start hook too: its first pass is
+	// immediate, so a sweep main never Start()ed leaves the counter at zero. Without it a held
+	// group version an older pod tore down is never restored.
+	require.Eventually(t, func() bool {
+		families, err := reg.Gather()
+		require.NoError(t, err)
+		for _, f := range families {
+			if f.GetName() == "devicechain_devicemanagement_control_claim_sweep_passes_total" {
+				for _, m := range f.GetMetric() {
+					if m.GetCounter().GetValue() > 0 {
+						return true
+					}
+				}
+			}
+		}
+		return false
+	}, 10*time.Second, 50*time.Millisecond, "the control-claims sweep never made a pass: main did not start it")
 
 	// The callout runs with its in-flight cap, its lookup bound and its load metrics attached,
 	// and the three series exist on the service's registry. Without the Configure call in the
@@ -495,6 +518,7 @@ func captureCatalogBootCleanup(ctx context.Context, svc *service.Service) func()
 	add("enrollment heal", CreateEnrollMarkerHeal != nil, CreateEnrollMarkerHeal.Stop)
 	add("report maintenance", ConfigurationReportMaintenance != nil, ConfigurationReportMaintenance.Stop)
 	add("attribute orphans", AttributeOrphanSweep != nil, AttributeOrphanSweep.Stop)
+	add("control claim sweep", ControlClaimSweep != nil, ControlClaimSweep.Stop)
 	add("inbound events", InboundEventsProcessor != nil, InboundEventsProcessor.Stop)
 	add("decode accounting", DecodeAccounting != nil, DecodeAccounting.Stop)
 	add("decode flush", DecodeAccounting != nil && DecodeAccountant != nil, DecodeAccountant.Flush)

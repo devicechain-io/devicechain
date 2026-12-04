@@ -13,8 +13,8 @@ import (
 const memberSetVersion = 1
 
 // MaxMemberSetSize is the most members an encoded member set may hold: the largest target a
-// completed walk can cover, since a spec's ceiling is at most MaxDevicesPerIntent.
-const MaxMemberSetSize = MaxDevicesPerIntent
+// completed walk can cover within the spec compatibility envelope.
+const MaxMemberSetSize = MaxCompatibleDevicesPerIntent
 
 // ErrMalformedMemberSet is returned for bytes that are not exactly the encoding of a member set.
 var ErrMalformedMemberSet = errors.New("member set: malformed encoding")

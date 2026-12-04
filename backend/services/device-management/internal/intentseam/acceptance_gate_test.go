@@ -20,8 +20,10 @@ import (
 // while an ordinary device read runs beside them. This file is its arithmetic and its verdict,
 // with their negative controls; they need no database, so they run everywhere.
 
-// acceptanceIntents is how many intents the acceptance evaluates, across its two tenants.
-const acceptanceIntents = 50
+// acceptanceMinIntentsPerTenant is the fewest intents the acceptance gives each of its two
+// tenants: the design's 50 intents over two tenants. A tenant gets more when the per-intent
+// ceiling needs more targets to reach the observed-device ceiling.
+const acceptanceMinIntentsPerTenant = 25
 
 // accProfile is one tenant's shape: n devices, every one of them in exactly one intent's target,
 // the targets' sizes in sizes. At the full scale n is intent.MaxObservedDevicesPerTenant and the
@@ -34,27 +36,40 @@ type accProfile struct {
 
 // acceptanceProfile derives a tenant of n devices from the shipped limits: as many targets at the
 // per-intent ceiling (scaled to n) as leave room for the others, and the rest of the tenant spread
-// as evenly as it divides over the remaining intents. At n = MaxObservedDevicesPerTenant that is 4
-// targets of 100,000 and 21 of 4,761 or 4,762: 25 intents observing exactly 500,000 devices.
+// as evenly as it divides over the remaining intents. A tenant holds acceptanceMinIntentsPerTenant
+// intents, or as many as reaching the observed-device ceiling at the per-intent ceiling takes.
+//
+// At the launch ceiling of 10,000 (n = MaxObservedDevicesPerTenant = 500,000) that is 50 targets
+// of 10,000 per tenant: every intent the tenant may hold, at the ceiling, 100 over both tenants.
+// At the design's 100,000 it was 4 targets of 100,000 and 21 of 4,761 or 4,762 per tenant.
 func acceptanceProfile(n int) (accProfile, error) {
-	perTenant := acceptanceIntents / 2
+	ceilingTargets := (intent.MaxObservedDevicesPerTenant + intent.MaxDevicesPerIntent - 1) / intent.MaxDevicesPerIntent
+	perTenant := max(acceptanceMinIntentsPerTenant, ceilingTargets)
 	if perTenant > intent.MaxIntentsPerTenant {
 		return accProfile{}, fmt.Errorf("%d intents per tenant exceeds the platform's %d", perTenant, intent.MaxIntentsPerTenant)
 	}
-	big := intent.MaxObservedDevicesPerTenant/intent.MaxDevicesPerIntent - 1
+	if n > intent.MaxObservedDevicesPerTenant {
+		return accProfile{}, fmt.Errorf("a tenant of %d devices is over the %d observed-device ceiling", n, intent.MaxObservedDevicesPerTenant)
+	}
+	// The ceiling-sized targets scale with n, rounded up so the remainder stays within one of them.
+	perBig := int((int64(n)*intent.MaxDevicesPerIntent + intent.MaxObservedDevicesPerTenant - 1) / intent.MaxObservedDevicesPerTenant)
+	p, err := spreadProfile(n, perTenant, ceilingTargets-1, perBig)
+	p.full = err == nil && n == intent.MaxObservedDevicesPerTenant
+	return p, err
+}
+
+// spreadProfile lays a tenant of n devices over perTenant targets: big of perBig devices, and the
+// rest spread as evenly as it divides over the others, none larger than perBig.
+func spreadProfile(n, perTenant, big, perBig int) (accProfile, error) {
 	if big < 1 || big >= perTenant {
 		return accProfile{}, fmt.Errorf("the limits leave room for %d ceiling-sized targets among %d", big, perTenant)
 	}
 	if n < perTenant*10 {
 		return accProfile{}, fmt.Errorf("a tenant of %d devices cannot hold %d targets of at least 10", n, perTenant)
 	}
-	if n > intent.MaxObservedDevicesPerTenant {
-		return accProfile{}, fmt.Errorf("a tenant of %d devices is over the %d observed-device ceiling", n, intent.MaxObservedDevicesPerTenant)
-	}
-	perBig := int(int64(n) * intent.MaxDevicesPerIntent / intent.MaxObservedDevicesPerTenant)
 	rest := n - big*perBig
 	small := perTenant - big
-	p := accProfile{n: n, full: n == intent.MaxObservedDevicesPerTenant}
+	p := accProfile{n: n}
 	for range big {
 		p.sizes = append(p.sizes, perBig)
 	}
@@ -83,7 +98,7 @@ func TestAcceptanceProfileIsTheShippedCeiling(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !p.full || len(p.sizes)*2 != acceptanceIntents {
+	if !p.full || len(p.sizes) < acceptanceMinIntentsPerTenant || len(p.sizes) > intent.MaxIntentsPerTenant {
 		t.Fatalf("full profile: %+v", p)
 	}
 	sum, largest := 0, 0
@@ -95,15 +110,24 @@ func TestAcceptanceProfileIsTheShippedCeiling(t *testing.T) {
 		t.Errorf("the full profile observes %d devices with a largest target of %d; want %d and %d",
 			sum, largest, intent.MaxObservedDevicesPerTenant, intent.MaxDevicesPerIntent)
 	}
-	if p.sizes[0] != 100_000 || p.sizes[3] != 100_000 || p.sizes[4] != 4_762 || p.sizes[24] != 4_761 {
+	// The launch ceiling: every one of a tenant's 50 intents targets 10,000 devices.
+	if len(p.sizes) != 50 || p.sizes[0] != 10_000 || p.sizes[49] != 10_000 {
 		t.Errorf("full profile sizes %v", p.sizes)
 	}
 	small, err := acceptanceProfile(20_000)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if small.full || small.sizes[0] != 4_000 {
+	if small.full || small.sizes[0] != 400 || len(small.sizes) != 50 {
 		t.Errorf("a 20,000-device tenant: %+v", small)
+	}
+	// The design's shape at 100,000 per intent, which the skew test still seeds at 10,000 devices.
+	design, err := spreadProfile(intent.MaxObservedDevicesPerTenant, 25, 4, 100_000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if design.sizes[0] != 100_000 || design.sizes[3] != 100_000 || design.sizes[4] != 4_762 || design.sizes[24] != 4_761 {
+		t.Errorf("design profile sizes %v", design.sizes)
 	}
 	for _, n := range []int{100, intent.MaxObservedDevicesPerTenant + 1} {
 		if _, err := acceptanceProfile(n); err == nil {

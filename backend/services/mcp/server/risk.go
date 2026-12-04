@@ -38,6 +38,9 @@ const (
 	// separate OAuth scope and why the check below refuses to let it hide inside the
 	// general read scope.
 	ExposurePosition Exposure = "position"
+	// ExposureIntents includes a tenant's declared intent configurations and their history.
+	// It requires consent to the separate intents OAuth scope.
+	ExposureIntents Exposure = "intents"
 )
 
 // Scale names HOW MUCH one call can return. It is the second axis because the same class
@@ -83,7 +86,7 @@ type ToolRisk struct {
 // validate rejects a declaration that does not describe anything.
 func (r ToolRisk) validate(tool string) error {
 	switch r.Exposure {
-	case ExposureConfiguration, ExposureOperational, ExposureTelemetry, ExposurePosition:
+	case ExposureConfiguration, ExposureOperational, ExposureTelemetry, ExposurePosition, ExposureIntents:
 	default:
 		return fmt.Errorf("tool %q declares exposure %q, which is not one of the read-exposure "+
 			"classes", tool, r.Exposure)

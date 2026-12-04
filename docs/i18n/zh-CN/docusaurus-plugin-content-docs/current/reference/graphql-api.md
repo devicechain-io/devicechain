@@ -111,7 +111,9 @@ Ingress 将 `/api/<area>/graphql` 路由到各功能区服务，并移除前缀�
   .NET SDK 会让 `SubscribeAsync` 抛出包含关闭代码的异常；需要重新订阅才能继续。
 - **打开的订阅按连接和按租户设有上限。**一个连接同时最多承载 1,000 个订阅。
   一个租户同时最多打开 20,000 个订阅，统计范围包括该租户的所有连接、所有提供订阅的服务以及每个服务的所有副本。
-  运维人员通过实例配置中的 `infrastructure.graphql.maxSubscriptionsPerTenant` 为实例调整租户上限；
+  所有 pod 都升级到 v1.11 或更高版本后，仅使用 chart 的安装可以在 Helm values 中设置
+  `instance.config.infrastructure.graphql.maxSubscriptionsPerTenant`，或在其外部管理的实例配置文档中设置
+  `infrastructure.graphql.maxSubscriptionsPerTenant`。`dcctl --values` 会拒绝该键。
   缺失、为零或为负的值表示默认值，没有任何值可以关闭该上限。
   超出任一上限的 `subscribe` 会收到针对该操作的 `error` 消息，其 `extensions.code` 为 `LIMIT_EXCEEDED`，
   消息中指明是哪个上限（`subscriptions per connection` 或 `subscriptions per tenant`）。
@@ -1062,3 +1064,90 @@ v1.9 中非零退出码是预期行为。登录及实例选项与 `dcctl attr` �
 ```bash
 dcctl bulk-change readiness --tenant acme --email ops@example.com --password <password> -o json
 ```
+
+## 设备群目标快照（Preview） {#fleet-target-snapshots}
+
+自 v1.11 起为 Preview。设备群目标快照是某个设备组中设备的冻结列表。即使源设备组之后发生变化，快照也会保留它所捕获的设备身份。
+可读取整个租户的读取方看到的是已存储的列表；带范围的读取方只会看到该列表中仍然存在、
+且当前在其范围内可读的设备。device-management 租户数据平面为它提供三个操作，
+每个操作都需要 `device:read`：
+
+- `createFleetTargetSnapshot` 读取组，并在所有设备都已保存后返回，因此它返回的快照始终是完整的。
+  动态组从已发布的版本读取（当前生效的版本，或 `groupVersion` 指定的版本），绝不从可编辑的草稿读取；
+  静态组从其当前成员读取。
+- `fleetTargetSnapshot` 按令牌返回一个快照；租户没有使用该令牌的有效快照时返回 null。
+- `fleetTargetSnapshotMembers` 按固定顺序分页返回设备。将每一页的 `nextCursor` 作为 `after` 传入；
+  每台设备恰好出现在一页中。一页最多包含 5000 台设备。
+
+快照包含什么以及保留多久：
+
+- **每台设备都与其 id、版本标记（incarnation）和令牌一起保存。** 仅凭令牌无法标识一台设备：之后以已删除设备的令牌
+  注册的设备具有不同的 id 和版本标记（incarnation），它不是快照中的那台设备。
+- **设备是读取组期间位于组中的设备。** 在整个读取过程中一直位于组中的设备恰好保存一次。
+  在读取组期间加入或离开的设备可能被包含，也可能不被包含，此后没有任何操作会改变快照。
+- **快照绝不会被截短。** 设备超过 100,000 台的组会以 `TARGET_TOO_LARGE` 被拒绝，并且不保留任何内容。
+- **快照在创建 24 小时后过期**，并在不久后被删除。一个租户最多持有 16 个有效快照；再多一个会以
+  `QUOTA_EXCEEDED` 被拒绝。
+
+只有创建过程中途停止的快照（例如请求被中断），其 `complete` 才为 false。它的设备会以
+`SNAPSHOT_INCOMPLETE` 被拒绝，而不会被当作整个组返回。使用相同的 `token` 以及相同的组和版本再次调用
+`createFleetTargetSnapshot` 即可完成它；对已完整的快照执行相同调用会原样返回该快照，而在该令牌下使用
+其他组或版本则是 `CONFLICT`。
+
+具有受限范围的成员只能创建和读取其访问权限所指定组的快照。无论创建快照时它能读取什么，它得到的都只是
+当前可以读取的设备，`deviceCount` 统计的也是这些设备。快照由个人使用自己的访问令牌创建：
+代理或服务身份可以读取快照，但不能创建快照（`AGENT_NOT_PERMITTED`）。
+
+快照目前还不能被指定为批量变更、命令批次或更新发布的目标。
+
+## 设备群状态汇总（Preview） {#fleet-state-summaries}
+
+自 v1.12 起为 Preview。`fleetStateSummary` 按一个维度统计某个目标中的设备，让你在变更一批设备之前和之后
+都能看到它们的状况。它由 device-management 租户数据平面提供，需要 `device:read`，并且不写入任何内容。
+
+目标必须恰好是以下之一：
+
+- `snapshotToken`：一个完整的[设备群目标快照](#fleet-target-snapshots)中冻结的设备。
+- `groupToken`：某个设备组当前包含的设备。动态组从其当前生效的已发布版本读取，或从 `groupVersion`
+  指定的版本读取；静态组从其当前成员读取。设备超过 100,000 台的组会以 `TARGET_TOO_LARGE` 被拒绝。
+
+`groupBy` 选择维度：
+
+- `DEVICE_TYPE` 按每台设备的类型令牌统计。
+- `CONFIG_SYNC` 按每台设备最近一次上报的配置与**当前期望**的配置（即它最新的配置修订）的比较结果统计：
+
+  | 值 | 设备 |
+  | --- | --- |
+  | `IN_SYNC` | 已针对当前修订及其摘要上报 `APPLIED` |
+  | `PENDING` | 已上报过，但不是对当前修订的结论：上报针对的是较旧的修订、内容为 `RECEIVED`，或携带的是其他摘要 |
+  | `REJECTED` | 已针对当前修订及其摘要上报 `REJECTED` |
+  | `NEVER_REPORTED` | 有期望的修订，但从未对任何修订上报 |
+  | `NOT_CONFIGURED` | 没有任何配置修订，因此对它没有任何期望 |
+
+  一旦期望的是修订 2，已应用修订 1 的设备就是 `PENDING` 而不是 `IN_SYNC`，即使它最近一次上报仍然是
+  `APPLIED`。拒绝了较旧修订的设备同样是 `PENDING`：它对当前修订还没有任何表态。
+
+如何解读结果：
+
+- **`buckets` 最多包含 `first` 个值**（默认 50，最多 200），按数量从大到小排列。没有任何设备具有的值不会列出。
+- **数量上限不会丢弃任何设备。** 超出 `first` 的所有值对应的设备会合计到 `otherCount`，并且
+  `truncatedBuckets` 为 true。各分组的数量加上 `otherCount` 始终等于 `deviceCount`。
+- **空目标不是错误。** 它返回 `deviceCount` 0，且没有分组。
+- **只统计你可以读取的设备。** 具有受限范围的成员只能指定其访问权限所指定的组，或由这样的组创建的快照，
+  并且只统计它当前可以读取的设备。快照中此后已被删除的设备不计入，之后以其令牌注册的设备也不计入。
+- **统计不是在同一时刻完成的。** 设备分批读取；每台设备只统计一次，取其所在批次被读取时的状态。
+  `asOf` 是统计开始的时间。
+
+目标很大时会读取其中的每一台设备。请在需要结果时调用它，不要轮询。
+
+`dcctl bulk-change state` 通过 `--snapshot` 或 `--group` 读取同一份汇总，并使用 `--by config-sync`（默认）
+或 `--by device-type`：
+
+```bash
+dcctl bulk-change state --snapshot nightly-fleet --tenant acme --email ops@example.com --password <password>
+dcctl bulk-change state --group field-sensors --by device-type --first 10 -o json --tenant acme --email ops@example.com --password <password>
+```
+
+表格列出每个值及其设备数量；当 `--first` 省略了部分值时，还会有一行 `(other values)` 包含其余设备。
+被拒绝时命令以非零状态退出，并把服务器的代码放在最前面，例如 `SNAPSHOT_NOT_FOUND`、
+`SNAPSHOT_INCOMPLETE`、`GROUP_NOT_FOUND` 或 `TARGET_TOO_LARGE`。

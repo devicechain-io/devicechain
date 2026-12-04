@@ -315,7 +315,10 @@ gql() {
   jq -c '.data' <<<"$resp"
 }
 
-adm() { gql "$um/admin/graphql" "$admin_token" "$@"; }
+adm() {
+  admin_login
+  gql "$um/admin/graphql" "$admin_token" "$@"
+}
 aq() { gql "$auto/graphql" "$tenant_token" "$@"; }
 login() {
   gql "$um/graphql" - 'mutation($e:String!,$p:String!){login(email:$e,password:$p){identityToken}}' \
@@ -324,12 +327,18 @@ login() {
 
 # admin_login signs in as the superuser whose password bootstrap kept in the instance's own Secret.
 admin_login() {
-  [[ -z "$admin_token" ]] || return 0
-  local pw
+  local now="$SECONDS" pw
+  # Identity tokens use the instance's default 900s access-token TTL. Renew after ten minutes,
+  # before sending a request, so admin mutations are never retried on a 401.
+  if [[ -n "$admin_token" && -n "${admin_token_issued_at:-}" ]] &&
+    ((now - admin_token_issued_at < 600)); then
+    return 0
+  fi
   pw="$(k -n "$namespace" get secret "dci-$instance-superuser" -o jsonpath='{.data.password}' | base64 -d)"
   [[ -n "$pw" ]] || fail "Secret $namespace/dci-$instance-superuser holds no superuser password"
   admin_token="$(login "superuser@devicechain.local" "$pw")"
   [[ -n "$admin_token" && "$admin_token" != null ]] || fail "could not sign in as the superuser"
+  admin_token_issued_at="$now"
 }
 
 # gql_idem <gql args...>: like gql, but an "already exists" answer is success, so a make_tenant that died
@@ -343,13 +352,18 @@ gql_idem() {
   echo >&2
   return 1
 }
-adm_idem() { gql_idem "$um/admin/graphql" "$admin_token" "$@"; }
+adm_idem() {
+  admin_login
+  gql_idem "$um/admin/graphql" "$admin_token" "$@"
+}
 
 # make_tenant <token>: a tenant, a role holding only intent:read, intent:write and device:read, and a member
 # who holds only that role. Credentials live in $state_dir at 0600. Every step is idempotent and the
 # member's password is saved BEFORE the identity is created, so a half-done run is simply run again.
 make_tenant() {
   local t="$1" tier email="intent-rig@$1.test" pw ident tok mf="$state_dir/member-$1"
+  # Keep the renewed token in this shell for the writes after the tier-reading subshell.
+  admin_login
   tier="$(adm '{tenantTiers{token}}' | jq -r '.tenantTiers[0].token')"
   [[ -n "$tier" && "$tier" != null ]] || fail "the instance has no tenant tier"
   adm_idem 'mutation($r:AdminTenantCreateRequest!){createTenant(request:$r){token}}' \

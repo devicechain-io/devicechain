@@ -49,7 +49,11 @@ var sanctionedSystemContexts = map[string][]string{
 	// The reconciler's candidate read lists (tenant, intent) hints across tenants, one statement,
 	// and returns nothing a caller may act on: every acquire, renew and completion after it runs
 	// under that tenant's own core.WithTenant.
-	"backend/services/automation/model/api_tick.go": {"Api.intentTickCandidates"},
+	//
+	// The prune pass reserves a bounded batch of (tenant, intent) hints on the maintenance queue.
+	// It deletes nothing; each evidence deletion runs under that tenant's own core.WithTenant
+	// and names the tenant in its predicate.
+	"backend/services/automation/model/api_tick.go": {"Api.intentTickCandidates", "Api.intentPruneCandidates"},
 	"backend/services/command-delivery/processor/CommandDeliveryProcessor.go": {
 		"CommandDeliveryProcessor.deliverPendingCommands", "CommandDeliveryProcessor.sweepLocked",
 		"CommandDeliveryProcessor.failUnacknowledgedPulls",
@@ -83,6 +87,10 @@ var sanctionedSystemContexts = map[string][]string{
 	"backend/services/device-management/model/api_configuration_report_maintenance.go": {"Api.configurationReportTenants"},
 	// Expiry discovers at most ten tenant IDs (no row is read); every operation read and transition then uses that tenant's own context.
 	"backend/services/device-management/model/api_fleet_expiry_sweep.go": {"Api.fleetExpiryTenants"},
+	// The lapsed-claim sweep discovers at most ten tenant IDs (no claim is read); each tenant's claims are then marked under that tenant's own core.WithTenant.
+	"backend/services/device-management/model/api_control_claims_sweep.go": {"Api.controlClaimSweepTenants"},
+	// The target snapshot sweep discovers at most twenty expired snapshots' ids and tenants (no member row is read); every delete then runs under that tenant's own core.WithTenant.
+	"backend/services/device-management/model/api_fleet_target_snapshots.go": {"Api.fleetSnapshotsDue"},
 	// Bulk-change settlement discovers only tenant IDs (no line, report or document is read); every candidate read, decision and evidence close then runs under that tenant's own core.WithTenant.
 	"backend/services/device-management/model/api_fleet_settlement.go": {"Api.settlementTenants", "Api.SweepFleetSettlement"},
 	// The bulk-change reconciler lag gauge is an instance-wide aggregate with no tenant label: one statement takes the oldest waiting report's age across every tenant's awaiting lines, each join bound to the line's own tenant, and returns one number, never row content.

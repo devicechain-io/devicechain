@@ -50,7 +50,7 @@ esperes un momento antes de volver a intentarlo.
 ### Elegir el idioma
 
 El selector de idioma bajo la tarjeta de inicio de sesión fija el idioma de la consola:
-**English** o **Español**. Tu elección se recuerda en este navegador y se aplica al momento.
+**English**, **Español**, **Deutsch** o **简体中文**. El alemán está en Preview. Tu elección se recuerda en este navegador y se aplica al momento.
 Puedes volver a cambiarla desde el [menú de usuario](#the-user-menu).
 
 ## Inicio de sesión único

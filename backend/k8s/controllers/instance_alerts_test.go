@@ -31,7 +31,7 @@ func TestAlertRoutingVerdict(t *testing.T) {
 	}{
 		{"monitoring off is not a warning", instanceWithRouting(false, "none", true), metav1.ConditionUnknown, corev1beta1.ReasonMonitoringDisabled, ""},
 		{"nothing published is Unknown, never routed", instanceWithRouting(true, "", false), metav1.ConditionUnknown, corev1beta1.ReasonAlertRoutingNotPublished, ""},
-		{"an unreadable value is Unknown, never routed", instanceWithRouting(true, "pagerduty", true), metav1.ConditionUnknown, corev1beta1.ReasonAlertRoutingUnreadable, "pagerduty"},
+		{"an unreadable value is Unknown, never routed", instanceWithRouting(true, "pagerduty", true), metav1.ConditionUnknown, corev1beta1.ReasonAlertRoutingUnreadable, "unreadable"},
 		{"none is the warning", instanceWithRouting(true, "none", true), metav1.ConditionFalse, corev1beta1.ReasonAlertsNotRouted, "ALERTS NOT ROUTED"},
 		{"a watchdog alone is still the warning", instanceWithRouting(true, "none,watchdog", true), metav1.ConditionFalse, corev1beta1.ReasonAlertsNotRouted, "ALERTS NOT ROUTED"},
 		{"a webhook routes", instanceWithRouting(true, "webhook,watchdog", true), metav1.ConditionTrue, corev1beta1.ReasonAlertsRouted, "webhook"},
@@ -53,7 +53,7 @@ func TestAlertRoutingVerdict(t *testing.T) {
 // anyone would be told if it stopped.
 func TestAlertsNotRoutedDoesNotGateReady(t *testing.T) {
 	inst := instanceWithRouting(true, "none", true)
-	status := computeStatus(inst, nil, certNow)
+	status := computeStatus(inst, nil, nil, certNow)
 	var routed, ready *metav1.Condition
 	for i := range status.Conditions {
 		switch status.Conditions[i].Type {

@@ -55,7 +55,12 @@ type Version struct {
 	CreatedAt     string `json:"createdAt"`
 }
 
-type pagination struct{ PageStart, PageEnd, TotalRecords *int }
+type pagination struct {
+	PageStart    *int `json:"pageStart"`
+	PageEnd      *int `json:"pageEnd"`
+	TotalRecords *int `json:"totalRecords"`
+}
+
 type page[T any] struct {
 	Results    []T        `json:"results"`
 	Pagination pagination `json:"pagination"`

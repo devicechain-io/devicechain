@@ -169,6 +169,43 @@ func pgStorage(t *testing.T) storage {
 
 func TestStorageSuiteOnPostgresAsTheRuntimeRole(t *testing.T) { runStorageSuite(t, pgStorage) }
 
+func TestRetiredIntentHistoryCannotExhaustPostgresBindParameters(t *testing.T) {
+	st := pgStorage(t)
+	api := st.api(newStoreSeam())
+	ctx := tenantCtx(tenantA)
+	template := mustPublish(t, api, tenantA, create(t, api, tenantA, "retired-template", spec{}))
+	_, err := api.Retire(ctx, template.Token, person)
+	require.NoError(t, err)
+
+	// The old candidate loader bound (id, version) for each retired intent, plus
+	// the tenant. At this size PG's extended query protocol refuses the statement.
+	require.NoError(t, st.raw(`WITH history AS (
+		INSERT INTO intents (tenant_id, token, name, owner, lifecycle, published_version)
+		SELECT ?, 'retired-' || n, 'Retired history', ?, 'RETIRED', 1
+		FROM generate_series(1, 32768) AS n
+		RETURNING id, tenant_id
+	)
+	INSERT INTO intent_versions
+		(tenant_id, intent_id, version, spec, spec_digest, spec_schema, compiler_build,
+		 group_token, group_version, point_key, class, published_by)
+	SELECT h.tenant_id, h.id, 1, v.spec, v.spec_digest, v.spec_schema, v.compiler_build,
+		v.group_token, v.group_version, v.point_key, v.class, v.published_by
+	FROM history h CROSS JOIN intent_versions v
+	WHERE v.intent_id = ? AND v.version = 1`, tenantA, person, template.ID))
+
+	in := create(t, api, tenantA, "live", spec{})
+	preview, err := api.Preview(ctx, in.DraftSpec.String, &in.Token)
+	require.NoError(t, err)
+	require.Equal(t, Eligible, preview.Eligibility)
+	in = mustPublish(t, api, tenantA, in)
+	in, err = api.ReplaceDraft(ctx, in.Token, string(doc(spec{value: "41"})), in.DraftDigest.String, person)
+	require.NoError(t, err)
+	mustPublish(t, api, tenantA, in)
+	rolledBack, err := api.Rollback(ctx, in.Token, 1, person)
+	require.NoError(t, err)
+	require.EqualValues(t, 3, rolledBack.PublishedVersion.Int32)
+}
+
 func sqlState(err error) string {
 	var pg *pgconn.PgError
 	if errors.As(err, &pg) {

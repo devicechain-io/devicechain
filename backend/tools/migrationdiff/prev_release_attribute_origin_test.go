@@ -14,63 +14,90 @@ import (
 	"gorm.io/gorm/clause"
 )
 
-// Source commit: f4dd7015c0b657c06d1adc6afd2b1fbdea05432b (v1.10.0).
-// SNAPSHOT v1.10.0:backend/services/device-management/model/api_attribute_generation.go
-// AttributeGeneration, as the v1.10 bump writes it: no origin columns. Never replace this with the
-// live model.
+// Source commit: 5f1d27802f13e2543fcfada38c2f170f0b369a09 (v1.11.0).
+// SNAPSHOT v1.11.0:backend/services/device-management/model/api_attribute_generation.go
+// AttributeGeneration, as the v1.11 bump writes it: with the origin columns (class, writer and the
+// generation they were written for). Never replace this with the live model.
 type attributeGenerationPrev struct {
-	ID         uint   `gorm:"primaryKey"`
-	TenantId   string `gorm:"not null;size:128"`
-	DeviceId   uint   `gorm:"type:bigint;not null"`
-	Scope      string `gorm:"not null;size:32"`
-	AttrKey    string `gorm:"not null;size:256"`
-	Generation int64  `gorm:"not null"`
-	UpdatedAt  time.Time
+	ID               uint   `gorm:"primaryKey"`
+	TenantId         string `gorm:"not null;size:128"`
+	DeviceId         uint   `gorm:"type:bigint;not null"`
+	Scope            string `gorm:"not null;size:32"`
+	AttrKey          string `gorm:"not null;size:256"`
+	Generation       int64  `gorm:"not null"`
+	UpdatedAt        time.Time
+	OriginClass      sql.NullString `gorm:"size:16"`
+	OriginWriter     sql.NullString `gorm:"type:text"`
+	OriginGeneration sql.NullInt64
 }
 
 func (attributeGenerationPrev) TableName() string {
 	return "device-management.entity_attribute_generations"
 }
 
-// TestPrevReleaseAttributeBumpLeavesTheOriginUnrecorded: during a rolling upgrade a v1.10 pod bumps
-// a head a v1.11 pod stamped. Its conflict arm sets generation and updated_at only, so the class
-// stays behind; the guard every reader applies (origin_generation = generation) must then read it
-// as unrecorded. A v1.10 insert of a new head leaves all three columns NULL.
+// TestPrevReleaseAttributeBumpWritesItsOwnOrigin: during a rolling upgrade a v1.11 pod bumps a head
+// the current release (or an earlier v1.11 pod) stamped. Its upsert writes the origin on the insert
+// and on the conflict arm alike (v1.11.0 bumpAttributeGenerationTx): a stamped bump sets the class,
+// writer and origin_generation = the new generation, and an UNSTAMPED bump sets all three NULL
+// explicitly, so a head it moved never keeps the class of the value it replaced.
 //
-// Negative control: drop the origin_generation comparison from the guarded read and the first
-// assertion reads MANUAL.
-func TestPrevReleaseAttributeBumpLeavesTheOriginUnrecorded(t *testing.T) {
+// Negative control: leave the three origin entries out of the unstamped bump's assignments and the
+// unstamped assertion reads MANUAL.
+func TestPrevReleaseAttributeBumpWritesItsOwnOrigin(t *testing.T) {
 	db := prevReleaseConn(t)
 	tx := db.Begin()
 	require.NoError(t, tx.Error)
 	defer tx.Rollback()
 	const tenant = "prev-release-attribute-origin"
 
-	// A v1.11 pod's stamped head, generation 41.
-	require.NoError(t, tx.Exec(`INSERT INTO "device-management".entity_attribute_generations
-		(tenant_id, device_id, scope, attr_key, generation, updated_at, origin_class, origin_writer, origin_generation)
-		VALUES (?, 1, 'SHARED', 'k', 41, now(), 'MANUAL', 'principal:alice', 41)`, tenant).Error)
-
-	// The v1.10 bump, exactly as that release's gorm upsert sends it.
-	bump := func(key string, next int64) {
+	// The v1.11 bump, exactly as that release's gorm upsert sends it (nil class = unstamped).
+	bump := func(key string, next int64, class, writer string) {
 		head := attributeGenerationPrev{TenantId: tenant, DeviceId: 1, Scope: "SHARED", AttrKey: key, Generation: next}
+		if class != "" {
+			head.OriginClass = sql.NullString{String: class, Valid: true}
+			head.OriginWriter = sql.NullString{String: writer, Valid: true}
+			head.OriginGeneration = sql.NullInt64{Int64: next, Valid: true}
+		}
+		updates := map[string]any{"updated_at": time.Now(), "generation": next}
+		updates["origin_class"], updates["origin_writer"], updates["origin_generation"] =
+			head.OriginClass, head.OriginWriter, head.OriginGeneration
 		require.NoError(t, tx.Clauses(clause.OnConflict{
 			Columns:   []clause.Column{{Name: "tenant_id"}, {Name: "device_id"}, {Name: "scope"}, {Name: "attr_key"}},
-			DoUpdates: clause.Assignments(map[string]any{"generation": next, "updated_at": time.Now()}),
+			DoUpdates: clause.Assignments(updates),
 		}, clause.Returning{}).Create(&head).Error)
 	}
-	bump("k", 42)
-	bump("fresh", 43)
-
-	guarded := func(key string) (raw, read sql.NullString) {
-		require.NoError(t, tx.Raw(`SELECT origin_class, CASE WHEN origin_generation = generation THEN origin_class END
+	origin := func(key string) (class, writer sql.NullString, originGen, gen int64) {
+		var og sql.NullInt64
+		require.NoError(t, tx.Raw(`SELECT origin_class, origin_writer, origin_generation, generation
 			FROM "device-management".entity_attribute_generations WHERE tenant_id = ? AND attr_key = ?`, tenant, key).
-			Row().Scan(&raw, &read))
-		return raw, read
+			Row().Scan(&class, &writer, &og, &gen))
+		return class, writer, og.Int64, gen
 	}
-	raw, read := guarded("k")
-	require.Equal(t, "MANUAL", raw.String, "the old bump leaves the class in place, which is why the guard exists")
-	require.False(t, read.Valid, "a stale stamp read as %q", read.String)
-	raw, read = guarded("fresh")
-	require.False(t, raw.Valid || read.Valid, "a v1.10 insert recorded a class")
+
+	bump("k", 41, "MANUAL", "principal:alice") // stamped insert
+	class, writer, og, gen := origin("k")
+	require.Equal(t, "MANUAL", class.String)
+	require.Equal(t, "principal:alice", writer.String)
+	require.EqualValues(t, 41, gen)
+	require.EqualValues(t, 41, og)
+
+	bump("k", 42, "SCHEDULE", "service:rules") // stamped conflict arm
+	class, writer, og, gen = origin("k")
+	require.Equal(t, "SCHEDULE", class.String)
+	require.Equal(t, "service:rules", writer.String)
+	require.EqualValues(t, 42, gen)
+	require.EqualValues(t, 42, og)
+
+	bump("k", 43, "", "") // unstamped conflict arm clears all three
+	class, writer, _, gen = origin("k")
+	require.EqualValues(t, 43, gen)
+	require.False(t, class.Valid || writer.Valid, "an unstamped bump kept the class %q", class.String)
+	var nullGen bool
+	require.NoError(t, tx.Raw(`SELECT origin_generation IS NULL FROM "device-management".entity_attribute_generations
+		WHERE tenant_id = ? AND attr_key = 'k'`, tenant).Row().Scan(&nullGen))
+	require.True(t, nullGen)
+
+	bump("fresh", 44, "", "") // unstamped insert leaves all three NULL
+	class, writer, _, _ = origin("fresh")
+	require.False(t, class.Valid || writer.Valid)
 }

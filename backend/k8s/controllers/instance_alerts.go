@@ -38,8 +38,8 @@ func alertRoutingVerdict(instance *corev1beta1.Instance) verdict {
 	routing, err := corev1beta1.ParseAlertRouting(raw)
 	if err != nil {
 		return verdict{metav1.ConditionUnknown, corev1beta1.ReasonAlertRoutingUnreadable,
-			fmt.Sprintf("annotation %s is unreadable (%v); run dcctl upgrade to publish it again",
-				corev1beta1.AnnotationAlertRouting, err)}
+			fmt.Sprintf("annotation %s is unreadable. Run dcctl upgrade to publish it again",
+				corev1beta1.AnnotationAlertRouting)}
 	}
 	if !routing.Routed() {
 		return verdict{metav1.ConditionFalse, corev1beta1.ReasonAlertsNotRouted,

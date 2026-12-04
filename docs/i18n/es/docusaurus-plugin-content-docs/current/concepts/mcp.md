@@ -9,14 +9,14 @@ Puedes dejar que un asistente de IA — Claude Desktop y Claude Code, Cursor, VS
 El servidor se construye sobre un principio: **un agente de IA nunca puede hacer más que la persona que lo autorizó.** No es una puerta de enlace amplia y con permisos excesivos. Es una capa delgada y curada de lecturas y propuestas sobre la API GraphQL existente de la plataforma, y porta el propio token con alcance de inquilino del usuario que inició sesión.
 
 :::note Estado
-**Disponible hoy:** un servicio `mcp` opcional con doce herramientas de lectura curadas, respaldado por un servidor de autorización OAuth 2.1 completo en `user-management`, herramientas en vista previa para proponer acciones sobre alarmas y comandos para revisión humana, y [skills](#skills) en vista previa que guían a un asistente en tareas habituales de varios pasos. Un administrador registra los clientes; el autorregistro está planeado mediante Client ID Metadata Documents. Este repositorio es la fuente de verdad de lo que se compila actualmente.
+**Disponible hoy:** un servicio `mcp` opcional con herramientas de lectura, respaldado por un servidor de autorización OAuth 2.1 completo en `user-management`, herramientas en vista previa para consultar intenciones de automatización y proponer acciones sobre alarmas y comandos para revisión humana, y [skills](#skills) en vista previa que guían a un asistente en tareas habituales de varios pasos. Un administrador registra los clientes; el autorregistro está planeado mediante Client ID Metadata Documents. Este repositorio es la fuente de verdad de lo que se compila actualmente.
 :::
 
 El servidor de autorización admite el flujo de código de autorización con PKCE, metadatos RFC 8414, rotación de tokens de actualización y vinculación de audiencia RFC 8707. Un administrador registra los clientes; consulta [Cómo se conecta un cliente](#how-a-client-connects).
 
 ## Qué puede hacer un asistente
 
-El servidor expone doce herramientas de **lectura**. Cada una es una consulta contra la misma API GraphQL que usa la consola, ejecutada bajo el token del solicitante. Por eso una herramienta devuelve exactamente lo que ese usuario, en ese inquilino, tiene permitido ver, y nada más.
+Cada herramienta de **lectura** consulta la API GraphQL del área con el token del solicitante. El resultado refleja lo que ese usuario tiene permitido ver en su inquilino.
 
 **Dispositivos**
 
@@ -37,7 +37,7 @@ Una lectura de una métrica `STRING` es texto, así que `get_latest_measurements
 
 **Posición**
 
-- `query_locations` — las posiciones reportadas de un dispositivo en una ventana de tiempo opcional, paginadas y acotadas. Los resultados vienen de más reciente a más antiguo, así que el primero es la última posición conocida del dispositivo; pedir un único resultado sin ventana responde «¿dónde está ahora?». Cada posición lleva latitud y longitud. Cuando el receptor los reportó, también lleva elevación, precisión, velocidad y rumbo. Un campo ausente no se reportó, y significa desconocido, no cero. Leer posiciones requiere dos cosas que las demás herramientas no necesitan. El cliente también debe estar autorizado para el alcance aparte `location`; un cliente que quiera ambos pide `read-only location`. Además, el usuario debe tener el permiso **location**, que deliberadamente no forma parte de la base de solo lectura de un visor. Por eso esta herramienta en concreto puede rechazarse para un solicitante al que el resto de herramientas de lectura le funcionan.
+- `query_locations` — las posiciones reportadas de un dispositivo en una ventana de tiempo opcional, paginadas y acotadas. Los resultados vienen de más reciente a más antiguo, así que el primero es la última posición conocida del dispositivo; pedir un único resultado sin ventana responde «¿dónde está ahora?». Cada posición lleva latitud y longitud. Cuando el receptor los reportó, también lleva elevación, precisión, velocidad y rumbo. Un campo ausente no se reportó, y significa desconocido, no cero. Para leer posiciones, el cliente solicita `read-only location` y el solicitante necesita el permiso **location**.
 
 **Alarmas**
 
@@ -48,6 +48,19 @@ Una lectura de una métrica `STRING` es texto, así que `get_latest_measurements
 **Comandos**
 
 - `list_commands` — los comandos emitidos a un dispositivo y su estado.
+
+**Intenciones de automatización (vista previa)**
+
+- `list_intents` devuelve una página de intenciones, de la más reciente a la más antigua. Usa `lifecycle` para filtrar por `DRAFT`, `SHADOW`, `ACTIVE`, `SUSPENDED` o `RETIRED`.
+- `get_intent` busca una intención por `token` y devuelve su estado del ciclo de vida, los detalles del borrador y `publishedVersion`, el número de la versión publicada actual si existe.
+- `get_intent_versions` devuelve una página de versiones publicadas de la intención indicada por `token`, de la más reciente a la más antigua, con las especificaciones publicadas en `untrusted`.
+- `get_intent_shadow_report` devuelve el intervalo medido, los planes registrados, los cambios masivos y las líneas de dispositivo que se habrían generado, los recuentos de rechazos por código, el tiempo en cada estado hipotético, los cambios en la habilitación del propietario y, cuando corresponde, el tiempo ininterrumpido en `SHADOW`. Los recuentos se basan en el registro de configuración deseada. El informe describe los cambios que la intención habría realizado durante la evaluación en sombra.
+
+Para obtener un informe en sombra, indica el `token` de la intención y el inicio inclusivo `from` en formato RFC 3339. El fin exclusivo `to` es opcional, usa el mismo formato y debe ser posterior a `from`. Omite `to` para usar la hora de la respuesta como fin e indica un `from` anterior a esa hora. El intervalo medido queda acotado por la creación de la intención y la hora de la respuesta. Solicita un intervalo más corto si contiene más de 20 000 cambios de estado y de ciclo de vida registrados.
+
+Las páginas empiezan en 1 y tienen 25 registros por defecto, con un máximo de 100. Las herramientas indican si el área de automatización está deshabilitada. Un administrador debe registrar el cliente MCP para el ámbito OAuth `intents`. El cliente solicita `read-only intents` y el solicitante necesita el permiso `intent:read` para todo el inquilino.
+
+Si un cliente solicita automáticamente todos los ámbitos anunciados, añade `intents` a su registro OAuth antes de volver a autorizarlo.
 
 No existe una herramienta genérica de "ejecutar esta consulta GraphQL". Las lecturas sensibles — credenciales, el registro de auditoría, destinatarios de notificaciones, secretos de aprovisionamiento — quedan deliberadamente fuera del conjunto de herramientas.
 

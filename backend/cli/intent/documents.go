@@ -51,3 +51,27 @@ const retireMutation = `mutation DCCTLRetireIntent($token: String!) {
 const previewQuery = `query DCCTLPreviewIntent($spec: String!, $token: String) {
  previewIntent(spec: $spec, token: $token) { eligibility reason targetCode otherIntentToken memberCount declarations { declaredValueType count } presentCount oversizeCount }
 }`
+
+const statusQuery = `query DCCTLIntentStatus($token: String!) {
+ intent(token: $token) { epoch status { state code evaluatedAt } }
+}`
+
+const plansQuery = `query DCCTLIntentPlans($token: String!, $criteria: IntentPlanSearchCriteria!) {
+ intentPlans(token: $token, criteria: $criteria) {
+  results {
+   version epoch shadow evaluatedAt targetRejectedCode ceilingExceeded memberCount inSyncCount driftedCount
+   keyUndeclaredCount declaredTypeMismatchCount plannedLines joinedCount leftCount backlogReconciles bulkChangeReady
+  }
+  pagination { pageStart pageEnd totalRecords }
+ }
+}`
+
+const shadowReportQuery = `query DCCTLIntentShadowReport($token: String!, $from: String!, $to: String) {
+ intentShadowReport(token: $token, from: $from, to: $to) {
+  from to journalRetainedFrom plansRecorded wouldBeBulkChanges wouldBeLines
+  refusals { code count }
+  statusTimes { state code seconds }
+  ownerStandingChanges { code count }
+  shadowDwellSeconds
+ }
+}`
