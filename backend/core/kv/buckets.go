@@ -315,8 +315,8 @@ var All = []Bucket{
 		Name:    BucketLocks,
 		Tier:    State,
 		TTL:     30 * time.Second, // the longest of the lifetimes its openers asked for before this was declared
-		Writers: []string{"event-sources", "user-management"},
-		Readers: []string{"event-sources", "user-management"},
+		Writers: []string{"event-sources", "user-management", "device-management", "event-management"},
+		Readers: []string{"event-sources", "user-management", "device-management", "event-management"},
 
 		BackupClass:   durability.BackupEphemeral,
 		Durability:    durability.Transient,

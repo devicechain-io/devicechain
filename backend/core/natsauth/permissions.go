@@ -179,6 +179,12 @@ func AreaPermissions(instanceId, area string) (Permissions, error) {
 	}
 	controlGrant(g, instanceId, area)
 	exceptionGrant(g, instanceId, area)
+	if messaging.RequestsIngestReadingAdmission(area) {
+		g.publish(messaging.IngestReadingAdmissionSubject(instanceId))
+	}
+	if area == "event-management" {
+		g.subscribe(messaging.IngestReadingAdmissionSubject(instanceId))
+	}
 
 	// Every area may answer a request it received (a census, a purge, a kick, an authorization):
 	// the reply goes to the requester's own inbox through allow_responses, not through a grant on
@@ -244,6 +250,9 @@ func streamGrant(g *grant, instance, area string, st streams.Stream) {
 				// The max-delivery recorder fetches the original of a message whose deliveries
 				// ran out, from the stream the area reads, and removes it from a work-queue stream
 				// once its letter is written.
+				// Keep failed-events reads during the v1.12 rolling upgrade. Contract
+				// the grant in a later release once all supported predecessors count
+				// failed-events give-ups without fetching the original payload.
 				g.api("STREAM.MSG.GET."+name, "DIRECT.GET."+name, "DIRECT.GET."+name+".>")
 				if st.Retention == streams.RetentionWorkQueue {
 					g.api("STREAM.MSG.DELETE." + name)
@@ -621,6 +630,36 @@ func ServiceUsersWithSharedLogin(instanceId string, areas []string) (map[string]
 	if err != nil {
 		return nil, err
 	}
-	users[AppAccount][ServiceUser] = ServicePermissions()
+	shared := ServicePermissions()
+	shared.Publish.Deny = append(shared.Publish.Deny, messaging.ReplayResolveSubject(instanceId),
+		messaging.IngestReadingAdmissionSubject(instanceId),
+		messaging.InboxPrefix(config.NatsReplayRequester)+".>", messaging.InboxPrefix(config.NatsReplayResolver)+".>")
+	shared.Subscribe = &Rules{Deny: []string{messaging.InboxPrefix(config.NatsReplayRequester) + ".>", messaging.ReplayResolveSubject(instanceId), messaging.IngestReadingAdmissionSubject(instanceId)}}
+	users[AppAccount][ServiceUser] = shared
 	return users, nil
+}
+
+// AddReplayPermissions installs only the dedicated replay logins. A disabled
+// instance has neither archive-read nor resolver permissions on these logins.
+func AddReplayPermissions(instance string, users map[string]map[string]Permissions, enabled bool) {
+	app := users[AppAccount]
+	for _, principal := range []string{config.NatsReplayRequester, config.NatsReplayResolver} {
+		if !enabled {
+			app[LoginUser(principal)] = Permissions{Publish: &Rules{Deny: []string{">"}}, Subscribe: &Rules{Deny: []string{">"}}}
+			continue
+		}
+		g := newGrant()
+		g.subscribe(messaging.InboxPrefix(principal) + ".>")
+		g.api("STREAM.MSG.GET." + messaging.StreamName(instance, streams.FailedEvents))
+		if principal == config.NatsReplayRequester {
+			g.publish(messaging.ReplayResolveSubject(instance))
+			for _, route := range []string{streams.InboundEvents, streams.IntegrationUplinks} {
+				g.api("STREAM.INFO." + messaging.StreamName(instance, route))
+			}
+		} else {
+			g.subscribe(messaging.ReplayResolveSubject(instance))
+			g.publish(messaging.InboxPrefix(config.NatsReplayRequester) + ".>")
+		}
+		app[LoginUser(principal)] = g.permissions(false)
+	}
 }

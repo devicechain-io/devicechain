@@ -7,6 +7,7 @@ import (
 	"context"
 	"fmt"
 	"math"
+	"sync"
 
 	"github.com/devicechain-io/dc-microservice/credential"
 	graphql "github.com/graph-gophers/graphql-go"
@@ -73,7 +74,31 @@ type Schema struct {
 // misreads. If some construction path other than MustParseSchema leaves maxCredChecks
 // at zero, every check is refused rather than unlimited.
 func (s *Schema) execContext(ctx context.Context) context.Context {
-	return credential.WithRequestBudget(ctx, s.maxCredChecks)
+	ctx = credential.WithRequestBudget(ctx, s.maxCredChecks)
+	return context.WithValue(ctx, requestBudgetsKey{}, &requestBudgets{used: make(map[string]int)})
+}
+
+type requestBudgetsKey struct{}
+
+type requestBudgets struct {
+	mu   sync.Mutex
+	used map[string]int
+}
+
+// TakeRequestBudget reserves work in a budget shared by every resolver in the
+// same execution, including aliased fields and fields reached through fragments.
+func TakeRequestBudget(ctx context.Context, name string, limit, cost int) bool {
+	budgets, ok := ctx.Value(requestBudgetsKey{}).(*requestBudgets)
+	if !ok || cost < 0 {
+		return false
+	}
+	budgets.mu.Lock()
+	defer budgets.mu.Unlock()
+	if cost > limit-budgets.used[name] {
+		return false
+	}
+	budgets.used[name] += cost
+	return true
 }
 
 // Exec checks the document against the work limit and, when it passes, executes it

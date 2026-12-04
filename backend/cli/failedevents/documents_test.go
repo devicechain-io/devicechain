@@ -83,6 +83,25 @@ func TestEveryDocumentValidatesAgainstTheServedSchema(t *testing.T) {
 	}
 }
 
+func TestFailedEventsProvenanceSelection(t *testing.T) {
+	schema := servedSchema(t)
+	r := &recorder{}
+	if _, err := List(context.Background(), r, Options{Limit: 10, ShowProvenance: true}); err != nil {
+		t.Fatal(err)
+	}
+	if len(r.calls) != 1 {
+		t.Fatalf("recorded %d calls, want 1", len(r.calls))
+	}
+	list := r.calls[0]
+	const selection = "provenance { principalKind principalId stage tenantId targetDeviceToken targetDeviceIncarnation }"
+	if !strings.Contains(list.query, selection) {
+		t.Errorf("failed-event listing is missing the provenance selection")
+	}
+	if errs := schema.ValidateWithVariables(list.query, list.vars); len(errs) > 0 {
+		t.Errorf("provenance selection does not validate against the served schema: %v", errs)
+	}
+}
+
 // NEGATIVE CONTROL: a misnamed field and a misnamed input key must be rejected, by name.
 func TestValidatorRejectsMisnamedFieldsAndVariables(t *testing.T) {
 	schema := servedSchema(t)
@@ -102,5 +121,28 @@ func TestValidatorRejectsMisnamedFieldsAndVariables(t *testing.T) {
 	errs := schema.ValidateWithVariables(listQuery, map[string]any{"criteria": crit})
 	if len(errs) == 0 || !strings.Contains(errs[0].Message, "device") {
 		t.Errorf("a misnamed input key must be rejected by name, got %v", errs)
+	}
+}
+
+func TestReplayDocumentsValidateAgainstServedSchema(t *testing.T) {
+	schema := servedSchema(t)
+	r := &recorder{}
+	ctx := context.Background()
+	now := time.Now().UTC()
+	_, err := Replay(ctx, r, ReplayOptions{Options: Options{Limit: 20, Reason: "INVALID", Device: "d",
+		Since: &now, Until: &now}, IDs: []string{"a"}, SourceArea: "event-management", RequestID: "request"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ReplayStatus(ctx, r, "", "job"); err != nil {
+		t.Fatal(err)
+	}
+	if len(r.calls) != 2 {
+		t.Fatalf("recorded %d calls, want 2", len(r.calls))
+	}
+	for _, c := range r.calls {
+		if errs := schema.ValidateWithVariables(c.query, c.vars); len(errs) > 0 {
+			t.Errorf("%s does not validate against the served schema: %v", c.query, errs)
+		}
 	}
 }

@@ -519,6 +519,7 @@ dcctl broker permissions [flags]
 
 ```
       --enable-area stringArray   also include this area's login on top of --profile; repeat for more
+      --failed-event-replay       include the dedicated broker grants for failed-event replay
   -h, --help                      help for permissions
       --instance-id string        the instance id the services run under (their DC_INSTANCE_ID); it is part of every subject and stream name (required)
       --profile string            limit the output to the areas of this deployment profile (default: every area)
@@ -1877,6 +1878,9 @@ output says so rather than letting a truncated list read as a complete one. The 
 reads at most 31 days back; an older --since is treated as 31 days ago. Durations have no
 day unit, so 31 days is 744h.
 
+With --provenance, show the recorded principal kind and target device. Records without
+provenance show unknown.
+
 With --summary, print the count of failures per reason since --since (default 24h), with
 the devices that account for the most of each. Counts include records the platform folded
 into a count rather than itemizing.
@@ -1906,6 +1910,7 @@ dcctl events failed [flags]
   -h, --help            help for failed
       --limit int       most records to fetch (default 100)
   -o, --output string   output format: table or json (default "table")
+      --provenance      show the recorded principal kind and target device
       --reason string   only this reason: INVALID, API_CALL_FAILED, DEVICE_NOT_FOUND, UNAUTHENTICATED, DEVICE_DISABLED, NOT_GATEWAY_CHILD, INTEGRATION_ALIAS_MISMATCH, DECODE_FAILED, UNKNOWN (any case; '-' for '_')
       --since string    only records from this RFC3339 time onward, or this long ago (e.g. 2026-09-04T00:00:00Z or 6h); the server reads at most 31 days back
       --summary         count failures per reason instead of listing them (default window 24h)
@@ -1927,6 +1932,47 @@ dcctl events failed [flags]
 ### SEE ALSO
 
 * [dcctl events](#dcctl-events)	 - Inspect a tenant's events
+* [dcctl events failed replay](#dcctl-events-failed-replay)	 - Recover selected failed events after fixing the cause
+
+## dcctl events failed replay {#dcctl-events-failed-replay}
+
+Recover selected failed events after fixing the cause
+
+```
+dcctl events failed replay [flags]
+```
+
+### Options
+
+```
+      --device string        filter by the claimed device token
+      --dry-run              preview without creating a replay job or writing events
+  -h, --help                 help for replay
+      --id stringArray       opaque failure ID (repeatable)
+      --limit int            maximum candidates (1–100) (default 100)
+  -o, --output string        output format (table or json) (default "table")
+      --reason string        filter by failure reason
+      --request-id string    reuse this ID with the same selectors to recover an earlier submission
+      --since string         include failures since an RFC3339 time or relative duration
+      --source-area string   filter by the service that recorded the failure
+      --until string         include failures until an RFC3339 time or relative duration
+```
+
+### Options inherited from parent commands
+
+```
+      --email string      identity to authenticate as; it must be a member of the tenant (required)
+  -i, --instance string   instance id: when --server is not given, the host (and TLS setting, unless --tls is given) the instance was declared with is used, read from its declaration on the cluster
+      --otp string        one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
+      --password string   password for the identity (required)
+  -s, --server string     instance host for platform API calls (default "localhost")
+  -t, --tenant string     tenant whose events are read (required)
+      --tls               use https for platform endpoints
+```
+
+### SEE ALSO
+
+* [dcctl events failed](#dcctl-events-failed)	 - List the events the platform refused or could not store
 
 ## dcctl executor {#dcctl-executor}
 

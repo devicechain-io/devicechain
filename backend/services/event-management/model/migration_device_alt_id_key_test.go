@@ -4,9 +4,16 @@
 package model
 
 import (
+	"context"
+	"strings"
 	"testing"
+	"time"
 
+	"github.com/devicechain-io/dc-microservice/rdb/sqlitetest"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
+	"gorm.io/gorm/logger"
 )
 
 // TestDeviceAltIdKeySnapshot pins the migration's own snapshot by value and its place in the
@@ -50,4 +57,29 @@ func migrationPosition(t *testing.T, id string) int {
 	}
 	t.Fatalf("migration %s is not in the chain", id)
 	return -1
+}
+
+// The startup migration runs with Preview disabled too. Capture the statements
+// without executing PostgreSQL DDL so the default package gate exercises this contract.
+func TestReplayGuardsMigrationLeavesTheLiveIndexAlone(t *testing.T) {
+	db := sqlitetest.OpenMemory(t, nil)
+	recorder := &replayMigrationSQL{Interface: logger.Default}
+	db = db.Session(&gorm.Session{DryRun: true, Logger: recorder})
+	require.NoError(t, NewReplayGuardsSchema().Migrate(db))
+	require.NoError(t, NewReplayGuardsSchema().Migrate(db))
+	require.Contains(t, strings.Join(recorder.statements, "\n"), "device_incarnation")
+	for _, statement := range recorder.statements {
+		require.NotContains(t, statement, "idx_events_incarnation_alt_id")
+		require.NotContains(t, statement, "idx_events_tenant_device_alt_id")
+	}
+}
+
+type replayMigrationSQL struct {
+	logger.Interface
+	statements []string
+}
+
+func (r *replayMigrationSQL) Trace(_ context.Context, _ time.Time, sql func() (string, int64), _ error) {
+	statement, _ := sql()
+	r.statements = append(r.statements, statement)
 }

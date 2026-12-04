@@ -59,6 +59,8 @@ dcctl events failed --tenant acme --email ops@acme.example --password "$PASSWORD
 
 `--since` y `--until` aceptan una hora RFC 3339 o hace cuánto tiempo (`6h`). La plataforma lee como máximo 31 días atrás. Un listado se detiene en `--limit` registros (100 por defecto) e indica cuándo coincidieron más. `--summary` solo acepta `--since` (24 horas por defecto). Consulta la [referencia de comandos](../reference/dcctl.md#dcctl-events-failed). El comando no devuelve el evento original.
 
+Usa `dcctl events failed --provenance` para ver el tipo de identidad y el dispositivo de destino cuando se hayan registrado. Los fallos registrados antes o durante una actualización gradual pueden carecer de procedencia. Esos registros muestran `unknown` (desconocido) y nunca cumplen los requisitos para la reproducción.
+
 ## El límite de inundación {#flood-bound}
 
 Una flota con una sola credencial incorrecta puede ver rechazados miles de eventos por segundo. La lista sería inútil, y también el almacén que la respalda, si guardara cada uno. Por eso:

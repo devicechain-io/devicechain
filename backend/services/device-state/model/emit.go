@@ -143,12 +143,9 @@ func (e *DemotionEmitter) EmitDemotion(ctx context.Context, source, deviceToken 
 		EventType:     eventtype.StateChange,
 		OccurredTime:  occurred,
 		ProcessedTime: e.now().UTC(),
-		// The event is minted by a platform service, not received from a device, so it
-		// carries no per-event credential and resolves on its self-asserted token —
-		// the same standing the transport-authenticating ingest services have. The
-		// marker is not device-forgeable: nothing on the device->inbound-events gateway
-		// can set it, and the resolver confines the bypass to Measurement and
-		// StateChange, which is what stops this trust from widening later.
+		// The marker lets this platform-authored event pass required mode without a
+		// device credential. The resolver recognizes DEMOTED as platform authorship,
+		// including when Source names the transport whose custody is being released.
 		AuthenticatedTransport: true,
 		Payload: &esmodel.UnresolvedStateChangePayload{
 			State:  presence.StateDemoted,

@@ -151,8 +151,8 @@
       "translationSha256": "a5835fabf5d5ee4979c86b36872cffe409fc9fecf777558f00269b848d023cce"
     },
     "deployment/kubernetes-operator.md": {
-      "sourceSha256": "14dc3c2cef4613c8fe016d163aacddc073c2963c07a09f1926fba1b4259ab06b",
-      "translationSha256": "43c80c42eb3860f244d07d0a7c16da5cc839c2e78267fb03404cafb345d183b9"
+      "sourceSha256": "ecc2242d1e71baad82913f9be8fa4f6c0cfee0e7bc161bc5c8c9683dde900abf",
+      "translationSha256": "5706ba074916867c3789c72881a523bce46686923cb73a46930cf0adef85ed9f"
     },
     "deployment/metrics-reference.md": {
       "sourceSha256": "c21394bd213509bacd9f494bdab830df41789bc76b69af9dcdb75a7bfebf6a62",
@@ -331,8 +331,8 @@
       "translationSha256": "5f19b113a4e10900d647d67cac24bbc5a1cbf7cd4d2e7c15b1f8dc0e270e09fb"
     },
     "guides/why-isnt-my-data-showing-up.md": {
-      "sourceSha256": "8a1e0a29a6a491213c6deb322bf939e46dc8ccf2687db9f011b45a7cda3c7f6e",
-      "translationSha256": "9632216ea375bf7e3ca324849f59a27c9c23f7ced2f4bde4d180e471d46f8d33"
+      "sourceSha256": "5371636e837680f3f6a7a09dc3d78149584da2ceebe2c85f09ac3ecbee5a58ae",
+      "translationSha256": "a41073c97899ceeafb0b5fe0bc828465d07e21c7c2b92b93db88d5bf69a8835f"
     },
     "guides/widget-versions-and-compatibility.md": {
       "sourceSha256": "11cdfdffa5b333142fb41b13646e9aa523d0abb5c605fe55835569c2232a0098",
@@ -359,8 +359,8 @@
       "translationSha256": "862e0006e89c85263421e8e345546e9ea1b8711d400f9f26887b088b00acf8b6"
     },
     "reference/dcctl.md": {
-      "sourceSha256": "3cdd71551b52712add81cf587e9ad4e2d9b4051453e8e55f8b89cd3c9abfb299",
-      "translationSha256": "08d4b3d9fc2994dd99bcb02ceb9c5a2bbb80aa9fed5ec71c64449f9fa8c1ae87"
+      "sourceSha256": "2a0d329d6002cf27528adc2d61b902ff9c20e5d49c3ae8759515afffbafdf1c5",
+      "translationSha256": "1f6a686ab1d71bdaa6441769d516ce25c60871af5549976773a0a35085d1bccb"
     },
     "reference/decoder-functions.md": {
       "sourceSha256": "bb81d5aef7ef2113c92b075e6fdc877b61365e9a22e2acb9911625dd096c7314",
@@ -459,8 +459,8 @@
       "translationSha256": "380776b4415694bf4f6c02039d06ff2bec598e68b4551c2472681b5085d91419"
     },
     "user-guide/ingest-failures.md": {
-      "sourceSha256": "ba758d9f891fbc14610e1988d07f89e185ca1fe6df10aa45dbc706c19c82da93",
-      "translationSha256": "ab87682b3e2d482e90035a65944da1434724739360cd27db437cba0e14b06c2d"
+      "sourceSha256": "68da6c24e70b6f7ae56eac8bde34cb20447e29a4d39a3a3d6466ee8edf62b4ba",
+      "translationSha256": "55f6cd492918050a3f098dd91114b72a3d7dbc343a6424c5c71bf6a7d61d49b5"
     },
     "user-guide/members-roles-and-customer-users.md": {
       "sourceSha256": "965dc402a8d7c28270abcb56d0a6dec76c51c1a7e6f6212a25817454517bd9de",

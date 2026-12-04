@@ -85,6 +85,7 @@ backend/core/graphql/schemaplane/schemaplane_test.go
 backend/core/httptransport/nodefault_test.go
 backend/core/messaging/database_free_test.go
 backend/core/messaging/dedup_window_test.go
+backend/core/messaging/failed_replay.go
 backend/core/messaging/rebalanceable_streams_test.go
 backend/core/natsauth/identity_account_test.go
 backend/core/rdb/partialupdatetest/savescan_test.go

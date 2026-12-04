@@ -26,6 +26,7 @@ import (
 
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/messaging"
+	"github.com/devicechain-io/dc-microservice/presence"
 	"github.com/devicechain-io/dc-microservice/transport"
 	mqtt "github.com/eclipse/paho.mqtt.golang"
 	"github.com/prometheus/client_golang/prometheus"
@@ -1574,7 +1575,7 @@ func (c *Client) reconcileProbe(ctx context.Context, devices []AssertedDevice, s
 		stale = append(stale, PresenceEvent{
 			ExternalId: d.ExternalId,
 			Connected:  false,
-			Reason:     "reconcile-timeout",
+			Reason:     presence.SparkplugReconcileTimeoutReason,
 			SessionId:  staleEpoch,
 			OccurredAt: now,
 		})

@@ -76,6 +76,8 @@ type FailedEventRecord struct {
 	// RecordSeq is the record's position on the failed-events stream: where its payload is. It
 	// never leaves the service.
 	RecordSeq int64 `gorm:"not null"`
+	// ArchiveTimeNanos preserves full broker precision on rows indexed by this build.
+	ArchiveTimeNanos *int64
 	// SourceArea is the functional area that wrote the record.
 	SourceArea string `gorm:"type:varchar(64);not null"`
 	// Reason is the FailureReason number, stored as sent so a reason a newer writer adds is
@@ -94,6 +96,12 @@ type FailedEventRecord struct {
 	// stream retention will ever produce an original for those, which is a different statement
 	// from "the stream has rolled past it". No gorm default: a default would turn false into true.
 	PayloadRetained bool `gorm:"not null"`
+	// Provenance columns are nullable for records from older writers.
+	PrincipalKind           *int32
+	PrincipalId             *string `gorm:"type:varchar(128)"`
+	FailureStage            *int32
+	TargetDeviceToken       *string `gorm:"type:varchar(128)"`
+	TargetDeviceIncarnation *int64
 	// Suppressed counts records the flood bound folded into this row instead of adding one.
 	Suppressed int64 `gorm:"not null"`
 }

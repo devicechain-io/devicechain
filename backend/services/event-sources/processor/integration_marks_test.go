@@ -288,6 +288,8 @@ var integrationUplinkAllowed = map[string]bool{
 	// The consumer: the decode step, and the resolver's routing of the type to it.
 	filepath.Join("services", "device-management", "processor", "integration_decode.go"): true,
 	filepath.Join("services", "device-management", "processor", "event_resolver.go"):     true,
+	// Replay checks the archive route and sends existing uplinks back through the resolver.
+	filepath.Join("services", "device-management", "processor", "failed_replay.go"): true,
 }
 
 func TestNothingOutsideTheIntegrationPathNamesTheIntegrationUplinkType(t *testing.T) {
