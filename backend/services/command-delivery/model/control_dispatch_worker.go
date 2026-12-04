@@ -91,13 +91,22 @@ func (api *Api) syncControlFloors(ctx context.Context, group int, after *string)
 	if db == nil {
 		return false, false, false
 	}
-	var tenants []string
-	err := db.Raw(`SELECT tenant_id FROM (
+	var page []struct {
+		TenantId string
+		Total    int
+	}
+	err := db.Raw(`SELECT tenant_id, count(*) OVER () AS total FROM (
 		SELECT DISTINCT tenant_id FROM commands WHERE deleted_at IS NULL AND tenant_id > ?
 		UNION SELECT DISTINCT tenant_id FROM command_control_floors WHERE tenant_id > ?
-	) AS tenants ORDER BY tenant_id LIMIT ?`, *after, *after, dispatchFloorPage).Scan(&tenants).Error
+	) AS tenants ORDER BY tenant_id LIMIT ?`, *after, *after, dispatchFloorPage).Scan(&page).Error
 	if err != nil {
 		return false, false, false
+	}
+	var total int
+	tenants := make([]string, 0, len(page))
+	for _, row := range page {
+		tenants = append(tenants, row.TenantId)
+		total = row.Total
 	}
 	directoryOK := true
 	if api.ControlFloorTenants != nil {
@@ -106,11 +115,17 @@ func (api *Api) syncControlFloors(ctx context.Context, group int, after *string)
 		for _, tenant := range active {
 			if tenant > *after && api.RDB.EvidencePlacementOf(core.WithTenant(ctx, tenant)).Group == group {
 				tenants = append(tenants, tenant)
+				total++ // A tenant in both sources only makes the estimate more conservative.
 			}
 		}
 		slices.Sort(tenants)
 		tenants = slices.Compact(tenants)
 		tenants = tenants[:min(len(tenants), dispatchFloorPage)]
+	}
+	if *after == "" && directoryOK {
+		// A full final page needs one more tick to detect the end of the scan.
+		// Allow an additional tick for jitter and work within a page.
+		api.dispatchFloor.setScanFreshness(group, time.Duration(total/dispatchFloorPage+2)*dispatchFloorInterval)
 	}
 	populated, ok = len(tenants) != 0 || *after != "", directoryOK
 	for _, tenant := range tenants {
@@ -142,24 +157,47 @@ func (api *Api) syncDispatchEvidence(ctx context.Context, group int, cursor *uin
 	if db == nil {
 		return
 	}
-	var commands []Command
-	now := time.Now()
+	var candidates []Command
 	active := []string{CommandQueued.String(), CommandHeld.String(), CommandParked.String(), CommandSent.String()}
 	legacy := db.Session(&gorm.Session{NewDB: true}).Table("control_admission_journal AS j").Select("1").
-		Where("j.tenant_id = commands.tenant_id AND j.effect_id = commands.token AND j.stage = ?", controljournal.StageCommandEnqueue)
-	err := db.Select("id", "created_at", "tenant_id", "token", "device_token", "name", "status", "dispatch_nonce",
-		"origin_class", "control_kind", "control_writer", "batch_id").
+		Where("j.tenant_id = commands.tenant_id AND j.effect_id = commands.token AND j.attempt = commands.id AND j.stage = ?",
+			controljournal.StageCommandEnqueue)
+	err := db.Select("id", "tenant_id").
 		Where("id > ?", *cursor).
 		Where("status IN ? OR (control_kind IS NULL AND NOT EXISTS (?))", active, legacy).
-		Order("id").Limit(dispatchFloorPage).Find(&commands).Error
+		Order("id").Limit(dispatchFloorPage).Find(&candidates).Error
 	if err != nil {
 		return
 	}
-	if len(commands) != 0 {
-		*cursor = commands[len(commands)-1].ID
-	} else {
+	if len(candidates) == 0 {
 		*cursor = 0
-		api.expireDispatchVerdicts(db, now)
+		api.expireDispatchVerdicts(db, time.Now())
+		return
+	}
+	*cursor = candidates[len(candidates)-1].ID
+	// Select only row locators first. Sample each tenant's exact incarnation
+	// before reading its evidence, and let the append fence recheck it.
+	at := time.Now()
+	captures := make(map[string]dispatchScanCapture)
+	var ids []uint
+	for _, candidate := range candidates {
+		capture, seen := captures[candidate.TenantId]
+		if !seen {
+			capture = api.captureDispatchScan(ctx, db, group, candidate.TenantId, at)
+			captures[candidate.TenantId] = capture
+		}
+		if !capture.at.IsZero() {
+			ids = append(ids, candidate.ID)
+		}
+	}
+	if len(ids) == 0 {
+		return
+	}
+	var commands []Command
+	if err := db.Select("id", "created_at", "tenant_id", "token", "device_token", "name", "status", "dispatch_nonce",
+		"origin_class", "control_kind", "control_writer", "batch_id").
+		Where("id IN ?", ids).Find(&commands).Error; err != nil {
+		return
 	}
 	type question struct {
 		tenant, point string
@@ -171,8 +209,29 @@ func (api *Api) syncDispatchEvidence(ctx context.Context, group int, cursor *uin
 		groups[q] = append(groups[q], cmd)
 	}
 	for q, commands := range groups {
-		api.syncDispatchGroup(ctx, group, q.tenant, q.point, q.effect, commands)
+		capture := captures[q.tenant]
+		if !capture.at.IsZero() {
+			api.syncDispatchGroup(ctx, q.tenant, q.point, q.effect, commands, capture)
+		}
 	}
+}
+
+type dispatchScanCapture struct {
+	at          time.Time
+	placement   rdb.EvidencePlacement
+	incarnation rdb.TenantIncarnation
+}
+
+func (api *Api) captureDispatchScan(ctx context.Context, db *gorm.DB, group int, tenant string, at time.Time) dispatchScanCapture {
+	placement := api.RDB.EvidencePlacementOf(core.WithTenant(ctx, tenant))
+	if placement.Group != group {
+		return dispatchScanCapture{}
+	}
+	incarnation, err := controljournal.EvidenceIncarnation(db, tenant, at)
+	if err != nil {
+		return dispatchScanCapture{}
+	}
+	return dispatchScanCapture{at: at, placement: placement, incarnation: incarnation}
 }
 
 func (api *Api) expireDispatchVerdicts(db *gorm.DB, now time.Time) {
@@ -183,19 +242,11 @@ func (api *Api) expireDispatchVerdicts(db *gorm.DB, now time.Time) {
 		Delete(&commandControlVerdict{}).Error
 }
 
-func (api *Api) syncDispatchGroup(ctx context.Context, group int, tenant, point string, effect ControlEffect, commands []Command) {
+func (api *Api) syncDispatchGroup(ctx context.Context, tenant, point string, effect ControlEffect, commands []Command, capture dispatchScanCapture) {
 	ctx = core.WithTenant(ctx, tenant)
-	placement := api.RDB.EvidencePlacementOf(ctx)
-	if placement.Group != group {
-		return
-	}
+	placement, incarnation, captured := capture.placement, capture.incarnation, capture.at
 	db := api.ControlJournal.EvidenceDB(ctx, placement)
 	if db == nil {
-		return
-	}
-	captured := time.Now()
-	incarnation, err := controljournal.EvidenceIncarnation(db, tenant, captured)
-	if err != nil {
 		return
 	}
 	key := dispatchEpoch(tenant, placement, incarnation)
@@ -204,7 +255,7 @@ func (api *Api) syncDispatchGroup(ctx context.Context, group int, tenant, point 
 	for _, cmd := range commands {
 		if !cmd.ControlKind.Valid {
 			api.ControlJournal.Try(controljournal.Row{TenantId: tenant, Stage: controljournal.StageCommandEnqueue,
-				EffectID: cmd.Token, Point: cmd.Name, Device: cmd.DeviceToken, Baseline: controljournal.BaselineCommitted,
+				EffectID: cmd.Token, Attempt: int64(cmd.ID), Point: cmd.Name, Device: cmd.DeviceToken, Baseline: controljournal.BaselineCommitted,
 				Decision:   control.Decision{Result: control.OutcomeNoEvidence, Reason: control.ReasonNone},
 				CapturedAt: captured, Placement: placement, Incarnation: incarnation})
 		}
@@ -265,7 +316,7 @@ func (api *Api) syncDispatchGroup(ctx context.Context, group int, tenant, point 
 		default:
 			readAt = *decision.ObservedAt
 		}
-		refreshAfter := readAt.Add(dispatchFloorFreshness)
+		refreshAfter := readAt.Add(dispatchVerdictFreshness)
 		if decision.ValidUntil != nil && decision.ValidUntil.Before(refreshAfter) {
 			refreshAfter = *decision.ValidUntil
 		}

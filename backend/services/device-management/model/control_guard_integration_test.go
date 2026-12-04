@@ -13,6 +13,7 @@ import (
 	"github.com/devicechain-io/dc-device-management/schema"
 	"github.com/devicechain-io/dc-microservice/attrprotocol"
 	"github.com/devicechain-io/dc-microservice/control"
+	"github.com/devicechain-io/dc-microservice/controljournal"
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/tenantpurge"
 	"github.com/stretchr/testify/require"
@@ -44,9 +45,17 @@ func TestPostgresControlGuardShadowRollAndRollback(t *testing.T) {
 (tenant_id, requested, effective, revision) VALUES (?, 'INHERIT', 'SHADOW', 1)`, tenant).Error)
 	require.Error(t, db.Exec(`UPDATE "device-management".control_admission_policies SET activation_epoch = 17 WHERE tenant_id = ?`, tenant).Error)
 
+	api.ControlJournal = controljournal.New(nil, api.RDB, controljournal.StageAttributeObservation, nil)
+	t.Cleanup(func() { _ = api.ControlJournal.Close(context.Background()) })
+	lock := db.Begin()
+	require.NoError(t, lock.Error)
+	defer lock.Rollback()
+	require.NoError(t, lock.Exec(`LOCK TABLE "device-management".control_admission_policies IN ACCESS EXCLUSIVE MODE`).Error)
+	bounded, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
 	oldWorkerWrite := func(value string) {
 		t.Helper()
-		require.NoError(t, protocolTx(t, db, true, func(tx *gorm.DB) error {
+		require.NoError(t, protocolTx(t, db.WithContext(bounded), true, func(tx *gorm.DB) error {
 			out := tx.Exec(`UPDATE "device-management".entity_attributes SET value = ?
 WHERE tenant_id = ? AND entity_type = 'device' AND scope = 'SHARED' AND attr_key = 'climate'`, value, tenant)
 			require.Greater(t, out.RowsAffected, int64(0))
@@ -54,8 +63,11 @@ WHERE tenant_id = ? AND entity_type = 'device' AND scope = 'SHARED' AND attr_key
 		}))
 	}
 	oldWorkerWrite("legacy-mixed")
-	setSharedClimate(t, api, ctx, "d-arid", "v112-mixed")
+	setSharedClimate(t, api, bounded, "d-arid", "v112-mixed")
 	oldWorkerWrite("legacy-rollback")
+	require.NoError(t, lock.Rollback().Error)
+	require.NoError(t, api.FlushControlObservations(ctx))
+	require.NoError(t, api.ControlJournal.Close(ctx))
 	require.False(t, control.Enforced)
 	plan, err := tenantpurge.Classify(sys, db)
 	require.NoError(t, err)
@@ -78,6 +90,7 @@ func TestPostgresControlGuardEnforcingFixture(t *testing.T) {
 	// Only this rolled-back fixture may remove the v1.12 constraints and arm a tenant.
 	require.NoError(t, tx.Exec(`ALTER TABLE "device-management".control_admission_policies
 DROP CONSTRAINT control_guard_shadow_only, DROP CONSTRAINT control_admission_policies_effective_check`).Error)
+	require.NoError(t, tx.Exec(`ALTER TABLE "device-management".entity_attributes ENABLE ALWAYS TRIGGER dc_enforce_control_write`).Error)
 	require.NoError(t, tx.Exec(`INSERT INTO "device-management".control_admission_policies
 (tenant_id, requested, effective, revision, activation_epoch) VALUES (?, 'SHADOW', 'ENFORCE', 3, 17)`, tenant).Error)
 	const fixtureID = 322211100
@@ -133,7 +146,7 @@ func assertDeviceControlGuardCatalog(t *testing.T, db *gorm.DB) {
 	require.NoError(t, db.Raw(`SELECT count(*) FROM pg_catalog.pg_trigger t
 JOIN pg_catalog.pg_proc p ON p.oid = t.tgfoid
 WHERE t.tgrelid = '"device-management".entity_attributes'::regclass AND t.tgname = 'dc_enforce_control_write'
-  AND NOT t.tgisinternal AND t.tgtype = 31 AND t.tgenabled = 'A' AND t.tgqual IS NULL
+  AND NOT t.tgisinternal AND t.tgtype = 31 AND t.tgenabled = 'D' AND t.tgqual IS NULL
   AND p.oid = '"device-management".dc_require_control_write()'::regprocedure AND p.prosrc = ?`, schema.DeviceControlGuardFunctionSource).Scan(&matches).Error)
 	require.Equal(t, 1, matches)
 }

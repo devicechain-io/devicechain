@@ -40,7 +40,10 @@ func cleanHarborpulseHold(o Observations) *shadowNight {
 		Lines: []heldEffectLine{{"fleet/1", lamp, "POSTED", sim.HarborpulseHoldBulkDim, 2}},
 		Rows: []holdJournalRow{
 			row("campaign_firing", lamp, sim.HarborpulseSetDimKey, "123", "dim", "DISPATCHED", ""),
+			row("command_enqueue", lamp, sim.HarborpulseSetDimKey, "dim", "", "COMMITTED", ""),
+			row("command_dispatch", lamp, sim.HarborpulseSetDimKey, "dim/nonce", "dim", "COMMITTED", ""),
 			row("command_enqueue", pump, sim.HarborpulseStartPumpKey, "pump", "", "COMMITTED", ""),
+			row("command_dispatch", pump, sim.HarborpulseStartPumpKey, "pump/nonce", "pump", "COMMITTED", ""),
 			preHold,
 			row("command_dispatch", pull, sim.HarborpulseSetDimKey, "queued/nonce", "queued", "COMMITTED", "PULL_CLAIM"),
 			row("attribute_observation", lamp, sim.HarborpulseIntentDim, "fleet/1", "", "COMMITTED", ""),
@@ -65,6 +68,19 @@ func TestHarborpulseHoldMatchesEffectsAndStages(t *testing.T) {
 			}
 		})
 	}
+	t.Run("push wins before its verdict is ready", func(t *testing.T) {
+		rows := slices.Clone(s.Storage.Hold.Rows)
+		t.Cleanup(func() { s.Storage.Hold.Rows = rows })
+		for i := range s.Storage.Hold.Rows {
+			r := &s.Storage.Hold.Rows[i]
+			if r.Stage == "command_dispatch" && r.RelatedEffect == "dim" {
+				r.Result, r.Reason, r.ClaimToken = "WOULD_DEFER", "VERDICT_EXPIRED", ""
+			}
+		}
+		if err := matchHoldEvidence(s, holdCampaignBatch); err != nil {
+			t.Fatal(err)
+		}
+	})
 	t.Run("wrong claim", func(t *testing.T) {
 		r := &s.Storage.Hold.Rows[0]
 		r.ClaimToken = "some-other-hold"

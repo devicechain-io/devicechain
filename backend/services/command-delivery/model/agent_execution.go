@@ -275,7 +275,7 @@ func (api *Api) executeCommandProposalAttempt(ctx context.Context, a actiongate.
 	// Only the successful OUTER COMMIT permits a dispatch hint. Never nudge on
 	// rollback, token collision, refusal, or a lost/ambiguous COMMIT response.
 	api.nudgeDispatch(ctx, created)
-	api.journalCommandEnqueue(ctx, receipt, created.Token, created.DeviceToken, created.Name)
+	api.journalCommandEnqueue(ctx, receipt, created)
 	return api.AgentProposalByToken(ctx, p.Token, nil)
 }
 

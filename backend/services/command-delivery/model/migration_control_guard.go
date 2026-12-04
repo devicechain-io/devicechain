@@ -76,10 +76,10 @@ END;
 const dispatchGuardTrigger = `CREATE OR REPLACE TRIGGER dc_enforce_dispatch_control
   BEFORE INSERT OR UPDATE ON "command-delivery".commands
   FOR EACH ROW EXECUTE FUNCTION "command-delivery".dc_require_dispatch_control();
-ALTER TABLE "command-delivery".commands ENABLE ALWAYS TRIGGER dc_enforce_dispatch_control`
+ALTER TABLE "command-delivery".commands DISABLE TRIGGER dc_enforce_dispatch_control`
 
-// NewDispatchGuardSchema installs the dormant dispatch fence. A stale row is skipped so
-// the same statement can still advance other commands.
+// NewDispatchGuardSchema installs the dispatch fence disabled so no v1.12 dispatch
+// or nonce rotation can acquire a policy-table lock through it.
 func NewDispatchGuardSchema() *gormigrate.Migration {
 	return &gormigrate.Migration{
 		ID: "20270112161941",

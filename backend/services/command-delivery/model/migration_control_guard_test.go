@@ -43,6 +43,7 @@ func TestDispatchGuardMigrationIsDormant(t *testing.T) {
 	require.Contains(t, ddl, `CREATE OR REPLACE TRIGGER dc_enforce_dispatch_control
   BEFORE INSERT OR UPDATE ON "command-delivery".commands`)
 	require.Contains(t, ddl, "CHECK (activation_epoch IS NULL)")
+	require.Contains(t, ddl, `ALTER TABLE "command-delivery".commands DISABLE TRIGGER dc_enforce_dispatch_control`)
 	require.Contains(t, ddl, "IF NOT FOUND THEN\n    RETURN NEW;")
 	require.Contains(t, ddl, "IF OLD.status = 'SENT' AND NEW.dispatch_nonce IS NOT DISTINCT FROM OLD.dispatch_nonce THEN")
 	require.Contains(t, ddl, "v.dispatch_nonce IS NOT DISTINCT FROM OLD.dispatch_nonce")

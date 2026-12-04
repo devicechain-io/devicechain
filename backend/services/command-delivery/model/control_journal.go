@@ -103,7 +103,7 @@ func (r *enqueueControlReceipt) cacheHit(devices []string) {
 	}, 0)
 }
 
-func (api *Api) journalCommandEnqueue(ctx context.Context, r *enqueueControlReceipt, token, device, point string) {
+func (api *Api) journalCommandEnqueue(ctx context.Context, r *enqueueControlReceipt, cmd *Command) {
 	if r == nil {
 		return
 	}
@@ -111,9 +111,16 @@ func (api *Api) journalCommandEnqueue(ctx context.Context, r *enqueueControlRece
 	if !ok || tenant == "" {
 		return
 	}
-	row := r.row(tenant, token, device, point)
+	row := r.commandRow(tenant, cmd)
 	row.Action = api.controlBoundary(row.Stage, row.Decision)
 	api.ControlJournal.Try(row)
+}
+
+func (r *enqueueControlReceipt) commandRow(tenant string, cmd *Command) controljournal.Row {
+	row := r.row(tenant, cmd.Token, cmd.DeviceToken, cmd.Name)
+	// Keep the token for correlation and key the receipt to this committed row.
+	row.Attempt = int64(cmd.ID)
+	return row
 }
 
 func (r *enqueueControlReceipt) row(tenant, token, device, point string) controljournal.Row {
@@ -132,9 +139,9 @@ func (r *enqueueControlReceipt) row(tenant, token, device, point string) control
 	}
 }
 
-// journalBatchEnqueue hands off the batch's existing immutable device list and
-// evidence. Receipt expansion and token formatting run on the audit worker.
-func (api *Api) journalBatchEnqueue(ctx context.Context, r *enqueueControlReceipt, id uint, point string, devices []string) {
+// journalBatchEnqueue hands the committed rows and their evidence to the audit
+// worker so each receipt uses the identity returned by the insert.
+func (api *Api) journalBatchEnqueue(ctx context.Context, r *enqueueControlReceipt, commands []*Command) {
 	if r == nil {
 		return
 	}
@@ -144,13 +151,13 @@ func (api *Api) journalBatchEnqueue(ctx context.Context, r *enqueueControlReceip
 		return
 	}
 	work := func(_ context.Context, emit func(controljournal.Row)) {
-		for i, device := range devices {
-			row := r.row(tenant, batchCommandToken(id, i), device, point)
+		for _, cmd := range commands {
+			row := r.commandRow(tenant, cmd)
 			row.Action = api.controlBoundary(row.Stage, row.Decision)
 			emit(row)
 		}
 	}
-	api.ControlJournal.TryWork(controljournal.StageCommandEnqueue, len(devices), work)
+	api.ControlJournal.TryWork(controljournal.StageCommandEnqueue, len(commands), work)
 }
 
 type campaignCaptureKey struct{}

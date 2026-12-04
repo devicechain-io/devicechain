@@ -44,6 +44,7 @@ func TestControlGuardMigrationIsDormant(t *testing.T) {
   BEFORE INSERT OR UPDATE OR DELETE ON "device-management".entity_attributes`)
 	require.Contains(t, ddl, `p.effective = 'ENFORCE' AND p.activation_epoch > 0`)
 	require.Contains(t, ddl, `CHECK (activation_epoch IS NULL)`)
+	require.Contains(t, ddl, `ALTER TABLE "device-management".entity_attributes DISABLE TRIGGER dc_enforce_control_write`)
 	require.Contains(t, ddl, `current_setting('devicechain.control_write', true)`)
 	require.NotContains(t, ddl, "dc_require_attr_protocol")
 }

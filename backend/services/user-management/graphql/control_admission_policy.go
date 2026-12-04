@@ -23,14 +23,17 @@ func (r *ControlAdmissionPolicyResolver) Tenant() string { return r.policy.Tenan
 func (r *ControlAdmissionPolicyResolver) RequestedMode() string {
 	return string(r.policy.Requested)
 }
-func (r *ControlAdmissionPolicyResolver) EffectiveMode() string {
+func (r *ControlAdmissionPolicyResolver) EffectiveMode() (string, error) {
 	requested := r.policy.Requested
 	effective := requested
 	if requested == control.ModeInherit {
 		effective = r.policy.InstanceRequested
 	}
-	mode, _ := control.ResolveV112Mode(requested, effective)
-	return string(mode)
+	mode, err := control.ResolveV112Mode(requested, effective)
+	if err != nil {
+		return "", err
+	}
+	return string(mode), nil
 }
 func (r *ControlAdmissionPolicyResolver) ActivationRevision() string {
 	return strconv.FormatInt(r.policy.Revision, 10)

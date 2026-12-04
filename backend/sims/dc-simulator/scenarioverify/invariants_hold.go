@@ -67,46 +67,55 @@ func matchHoldEvidence(s *shadowNight, campaignBatch string) error {
 		attribute = "attribute_observation"
 	)
 	for _, tc := range []struct {
-		name, device, point, batch, class, stage, baseline, route string
+		name, device, point, batch, class, route string
+		campaign, preHold, rule                  bool
 	}{
-		{"night dim", sim.HarborpulseIntentLamp, sim.HarborpulseSetDimKey, campaignBatch, "SCHEDULE", firing, "DISPATCHED", ""},
-		{"start pump", sim.HarborpulseAirLockPump, sim.HarborpulseStartPumpKey, "", "SCHEDULE", enqueue, "COMMITTED", ""},
-		{"pre-hold batch", sim.HarborpulseHoldPullLamp, sim.HarborpulseSetDimKey, sim.HarborpulseHoldBatch, "MANUAL", dispatch, "COMMITTED", "PULL_CLAIM"},
+		{name: "night dim", device: sim.HarborpulseIntentLamp, point: sim.HarborpulseSetDimKey, batch: campaignBatch, class: "SCHEDULE", campaign: true},
+		{name: "start pump", device: sim.HarborpulseAirLockPump, point: sim.HarborpulseStartPumpKey, class: "SCHEDULE", rule: true},
+		{name: "pre-hold batch", device: sim.HarborpulseHoldPullLamp, point: sim.HarborpulseSetDimKey,
+			batch: sim.HarborpulseHoldBatch, class: "MANUAL", route: "PULL_CLAIM", preHold: true},
 	} {
 		found := false
+		claim := claims[tc.device]
 		for _, c := range evidence.Commands {
 			if c.Device != tc.device || c.Name != tc.point || c.Batch != tc.batch || c.Class != tc.class || c.Status != "SUCCESSFUL" || c.Token == "" {
 				continue
 			}
-			if tc.stage == enqueue && c.Cause != "RULE" && c.Cause != "ALARM" {
+			if claim == "" || (tc.rule && c.Cause != "RULE" && c.Cause != "ALARM") {
 				continue
 			}
-			if tc.stage == dispatch && !slices.ContainsFunc(evidence.Rows, func(row holdJournalRow) bool {
-				return row.Stage == enqueue && row.EffectID == c.Token && row.Device == tc.device &&
-					row.Point == tc.point && row.matches("ADMITTED", "", "", "COMMITTED")
-			}) {
-				continue
-			}
-			found = slices.ContainsFunc(evidence.Rows, func(row holdJournalRow) bool {
-				if row.Stage != tc.stage || row.Device != tc.device || row.Point != tc.point ||
-					claims[tc.device] == "" || !row.matches("WOULD_REFUSE", "CONTROL_HOLD", claims[tc.device], tc.baseline) {
-					return false
+			var enqueued, dispatched, fired bool
+			for _, row := range evidence.Rows {
+				if row.Device != tc.device || row.Point != tc.point {
+					continue
 				}
-				switch tc.stage {
+				switch row.Stage {
+				case enqueue:
+					if row.EffectID == c.Token {
+						if tc.preHold {
+							enqueued = enqueued || row.matches("ADMITTED", "", "", "COMMITTED")
+						} else {
+							enqueued = enqueued || row.matches("WOULD_REFUSE", "CONTROL_HOLD", claim, "COMMITTED")
+						}
+					}
 				case dispatch:
-					return row.Route == tc.route && row.RelatedEffect == c.Token && strings.HasPrefix(row.EffectID, c.Token+"/")
+					if (tc.route == "" || row.Route == tc.route) && row.RelatedEffect == c.Token &&
+						strings.HasPrefix(row.EffectID, c.Token+"/") && len(row.EffectID) > len(c.Token)+1 {
+						dispatched = dispatched || row.matches("WOULD_REFUSE", "CONTROL_HOLD", claim, "COMMITTED") ||
+							(!tc.preHold && row.matchesDispatchDefer())
+					}
 				case firing:
-					return row.EffectID != "" && row.RelatedEffect == c.Token
-				default:
-					return row.EffectID == c.Token
+					fired = fired || (row.EffectID != "" && row.RelatedEffect == c.Token &&
+						row.matches("WOULD_REFUSE", "CONTROL_HOLD", claim, "DISPATCHED"))
 				}
-			})
+			}
+			found = enqueued && dispatched && (!tc.campaign || fired)
 			if found {
 				break
 			}
 		}
 		if !found {
-			return fmt.Errorf("%s has no successful effect with its matching SHADOW %s decision", tc.name, tc.stage)
+			return fmt.Errorf("%s has no successful effect with all its SHADOW stage decisions", tc.name)
 		}
 	}
 	lamp := sim.HarborpulseIntentLamp
@@ -122,6 +131,16 @@ func matchHoldEvidence(s *shadowNight, campaignBatch string) error {
 		return fmt.Errorf("held bulk line has no matching SHADOW %s decision", attribute)
 	}
 	return nil
+}
+
+func (r holdJournalRow) matchesDispatchDefer() bool {
+	// A new push can win before the background worker observes its command.
+	switch r.Reason {
+	case "FLOOR_UNINITIALIZED", "FLOOR_STALE", "VERDICT_EXPIRED":
+		return r.matches("WOULD_DEFER", r.Reason, "", "COMMITTED")
+	default:
+		return false
+	}
 }
 
 func (r holdJournalRow) matches(result, reason, claim, baseline string) bool {

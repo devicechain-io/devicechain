@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/control"
+	"github.com/devicechain-io/dc-microservice/controljournal"
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/tenantpurge"
 	"github.com/stretchr/testify/require"
@@ -44,19 +45,34 @@ VALUES ('held', 1, 1, 'PRESENT', 2, 1, 1, now(), now()) ON CONFLICT DO NOTHING`)
 	}))
 	assertDispatchGuardCatalog(t, db)
 	require.NoError(t, db.Exec(`INSERT INTO "command-delivery".control_admission_policies
-(tenant_id, requested, effective, revision) VALUES ('held', 'INHERIT', 'SHADOW', 1)`).Error)
+(tenant_id, requested, effective, revision) VALUES ('held', 'INHERIT', 'SHADOW', 1)
+ON CONFLICT (tenant_id) DO NOTHING`).Error)
+	modern := pgCommand(t, api, tenant, "v112", "pump", CommandQueued, time.Time{}, time.Time{}, "")
+	api.ControlJournal = controljournal.New(nil, api.RDB, controljournal.StageCommandEnqueue, nil)
+	t.Cleanup(func() { _ = api.ControlJournal.Close(context.Background()) })
+	lock := db.Begin()
+	require.NoError(t, lock.Error)
+	defer lock.Rollback()
+	require.NoError(t, lock.Exec(`LOCK TABLE "command-delivery".control_admission_policies IN ACCESS EXCLUSIVE MODE`).Error)
+	bounded, cancel := context.WithTimeout(tenant, 2*time.Second)
+	defer cancel()
 	oldWorker := func(status, nonce string) {
 		t.Helper()
-		out := db.Exec(`UPDATE "command-delivery".commands SET status = ?, dispatch_nonce = ? WHERE tenant_id = 'held' AND id = ?`, status, nonce, old.ID)
+		out := db.WithContext(bounded).Exec(`UPDATE "command-delivery".commands SET status = ?, dispatch_nonce = ? WHERE tenant_id = 'held' AND id = ?`, status, nonce, old.ID)
 		require.NoError(t, out.Error)
 		require.EqualValues(t, 1, out.RowsAffected)
 	}
 	oldWorker("SENT", "legacy-mixed")
-	modern := pgCommand(t, api, tenant, "v112", "pump", CommandQueued, time.Time{}, time.Time{}, "")
-	_, won, err := api.MarkSent(tenant, modern.ID)
+	nonce, won, err := api.MarkSent(bounded, modern.ID)
 	require.NoError(t, err)
 	require.True(t, won)
+	rotated, won, err := api.ConfirmDispatch(bounded, modern.Token, nonce)
+	require.NoError(t, err)
+	require.True(t, won)
+	require.NotEqual(t, nonce, rotated)
 	oldWorker("SENT", "legacy-rollback")
+	require.NoError(t, lock.Rollback().Error)
+	require.NoError(t, api.ControlJournal.Close(ctx))
 	require.False(t, control.Enforced)
 	plan, err := tenantpurge.Classify(sys, db)
 	require.NoError(t, err)
@@ -82,6 +98,7 @@ func TestPostgresDispatchGuardEnforcingFixture(t *testing.T) {
 	t.Cleanup(func() { _ = tx.Rollback().Error })
 	require.NoError(t, tx.Exec(`ALTER TABLE "command-delivery".control_admission_policies
 DROP CONSTRAINT control_guard_shadow_only, DROP CONSTRAINT control_admission_policies_effective_check`).Error)
+	require.NoError(t, tx.Exec(`ALTER TABLE "command-delivery".commands ENABLE ALWAYS TRIGGER dc_enforce_dispatch_control`).Error)
 	require.NoError(t, tx.Exec(`INSERT INTO "command-delivery".control_admission_policies
 (tenant_id, requested, effective, revision, activation_epoch) VALUES ('active', 'SHADOW', 'ENFORCE', 3, 17)`).Error)
 	require.NoError(t, tx.Exec(`INSERT INTO "command-delivery".command_control_floors
@@ -131,7 +148,7 @@ func assertDispatchGuardCatalog(t *testing.T, db *gorm.DB) {
 	require.NoError(t, db.Raw(`SELECT count(*) FROM pg_catalog.pg_trigger t
 JOIN pg_catalog.pg_proc p ON p.oid = t.tgfoid
 WHERE t.tgrelid = '"command-delivery".commands'::regclass AND t.tgname = 'dc_enforce_dispatch_control'
-  AND NOT t.tgisinternal AND t.tgtype = 23 AND t.tgenabled = 'A' AND t.tgqual IS NULL
+  AND NOT t.tgisinternal AND t.tgtype = 23 AND t.tgenabled = 'D' AND t.tgqual IS NULL
   AND p.oid = '"command-delivery".dc_require_dispatch_control()'::regprocedure AND p.prosrc = ?`, dispatchGuardFunctionSource).Scan(&matches).Error)
 	require.Equal(t, 1, matches)
 }

@@ -6,6 +6,7 @@ package iam
 import (
 	"context"
 	"errors"
+	"fmt"
 	"math"
 	"strings"
 	"time"
@@ -51,7 +52,15 @@ func newestControlAdmissionPolicy(tx *gorm.DB, tenant string) (ControlAdmissionP
 // InstanceControlAdmissionPolicy reads the instance default. The empty tenant key
 // is reserved for instance-level audit entries and survives any tenant purge.
 func (s *Store) InstanceControlAdmissionPolicy(ctx context.Context) (ControlAdmissionPolicyRevision, error) {
-	return newestControlAdmissionPolicy(s.sys(ctx), "")
+	return readInstanceControlAdmissionPolicy(s.sys(ctx))
+}
+
+func readInstanceControlAdmissionPolicy(db *gorm.DB) (ControlAdmissionPolicyRevision, error) {
+	policy, err := newestControlAdmissionPolicy(db, "")
+	if err == nil && policy.Requested != control.ModeShadow {
+		return ControlAdmissionPolicyRevision{}, fmt.Errorf("%w: instance requested mode %q", control.ErrInvalidPolicyMode, policy.Requested)
+	}
+	return policy, err
 }
 
 func (s *Store) ControlAdmissionPolicy(ctx context.Context, tenant string) (ControlAdmissionPolicyRevision, error) {
@@ -90,7 +99,7 @@ func (s *Store) SetControlAdmissionPolicy(ctx context.Context, tenant string, re
 		if err != nil {
 			return err
 		}
-		instance, err := newestControlAdmissionPolicy(tx, "")
+		instance, err := readInstanceControlAdmissionPolicy(tx)
 		if err != nil {
 			return err
 		}

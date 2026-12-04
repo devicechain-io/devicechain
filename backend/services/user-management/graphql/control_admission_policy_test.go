@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/devicechain-io/dc-microservice/auth"
+	"github.com/devicechain-io/dc-microservice/control"
 	"github.com/devicechain-io/dc-microservice/core"
 	gqlcore "github.com/devicechain-io/dc-microservice/graphql"
 	"github.com/devicechain-io/dc-microservice/rdb"
@@ -73,4 +74,39 @@ func TestControlAdmissionPolicyWire(t *testing.T) {
 		require.Empty(t, got.Errors)
 		require.JSONEq(t, `{"tenantControlAdmissionPolicy":{"tenant":"acme","requestedMode":"SHADOW","effectiveMode":"SHADOW","activationRevision":"1","effectiveRevision":"2"}}`, string(got.Data))
 	}
+}
+
+func TestNewerInstanceControlAdmissionPolicyFailsClosed(t *testing.T) {
+	ctx := context.Background()
+	db := putest.NewSQLiteDB(t, &iam.Tenant{}, &iam.ControlAdmissionPolicyRevision{})
+	mgrDB := &rdb.RdbManager{Database: db}
+	store := iam.NewStore(mgrDB)
+	mgr := identity.NewManager(nil, mgrDB, nil, nil, 0, 0, "", identity.BootstrapConfig{}, nil)
+	require.NoError(t, store.CreateTenant(ctx, &iam.Tenant{Token: "acme", Enabled: true}))
+	require.NoError(t, db.WithContext(core.WithSystemContext(ctx)).
+		Create(&iam.ControlAdmissionPolicyRevision{Revision: 1, Requested: "FUTURE_MODE"}).Error)
+
+	admin := gqlcore.MustParseSchema(AdminSchemaContent, &AdminResolver{})
+	operator := &auth.Claims{TokenType: auth.TokenTypeIdentity, Username: "operator",
+		Authorities: []string{string(auth.SettingsRead), string(auth.TenantRead)}}
+	adminCtx := context.WithValue(auth.WithClaims(ctx, operator), ContextAdminSsoKey, mgr)
+	for _, query := range []string{
+		`{ instanceControlAdmissionPolicy { effectiveMode } }`,
+		`{ tenantControlAdmissionPolicy(tenant: "acme") { effectiveMode } }`,
+	} {
+		got := admin.Exec(adminCtx, query, "", nil)
+		require.Len(t, got.Errors, 1)
+		require.Contains(t, got.Errors[0].Message, control.ErrInvalidPolicyMode.Error())
+		require.Contains(t, got.Errors[0].Message, "FUTURE_MODE")
+		require.NotContains(t, string(got.Data), "SHADOW")
+	}
+
+	service := gqlcore.MustParseSchema(SchemaContent, &SchemaResolver{})
+	claims := principalStandingServiceClaims()
+	claims.Subject = "command-delivery"
+	serviceCtx := context.WithValue(core.WithTenant(auth.WithClaims(ctx, claims), "acme"), ContextIdentityKey, mgr)
+	got := service.Exec(serviceCtx, `{ tenantControlAdmissionPolicy { requestedMode effectiveMode } }`, "", nil)
+	require.Len(t, got.Errors, 1)
+	require.Contains(t, got.Errors[0].Message, control.ErrInvalidPolicyMode.Error())
+	require.NotContains(t, string(got.Data), "SHADOW")
 }

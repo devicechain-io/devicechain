@@ -355,6 +355,7 @@ func (api *Api) decideCommandBatch(ctx context.Context, request *CommandBatchCre
 	// instead of a helper.
 	var verdict error
 	var conflicted bool
+	var written []*Command
 	err = api.RDB.DB(ctx).Transaction(func(tx *gorm.DB) error {
 		// 🔴 THE LOCK IS WHY A BATCH CANNOT OVERSHOOT THE CEILING BY ITS OWN SIZE. The
 		// single-enqueue path deliberately runs lock-free and tolerates being one row over
@@ -466,7 +467,9 @@ func (api *Api) decideCommandBatch(ctx context.Context, request *CommandBatchCre
 			conflicted = true
 			return nil
 		}
-		return insertBatchCommands(tx, created, admitted, payload, expiresAt, holds, stamps, incarnations, evidence, effect)
+		var insertErr error
+		written, insertErr = insertBatchCommands(tx, created, admitted, payload, expiresAt, holds, stamps, incarnations, evidence, effect)
+		return insertErr
 	})
 	if verdict != nil {
 		return nil, verdict
@@ -494,7 +497,7 @@ func (api *Api) decideCommandBatch(ctx context.Context, request *CommandBatchCre
 	if opts != nil && opts.refusals != nil {
 		*opts.refusals = refusals
 	}
-	api.journalBatchEnqueue(ctx, receipt, created.ID, created.Name, admissible[:created.Accepted])
+	api.journalBatchEnqueue(ctx, receipt, written)
 	return created, nil
 }
 
@@ -781,9 +784,9 @@ func lockTenantForBatch(ctx context.Context, tx *gorm.DB) error {
 // 128-character bound.
 func insertBatchCommands(tx *gorm.DB, batch *CommandBatch, deviceTokens []string,
 	payload []byte, expiresAt sql.NullTime, holds map[string]DispatchHold, stamps map[string][]string, incarnations map[string]uint64,
-	evidence enqueueControlEvidence, effect ControlEffect) error {
+	evidence enqueueControlEvidence, effect ControlEffect) ([]*Command, error) {
 	if len(deviceTokens) == 0 {
-		return nil
+		return nil, nil
 	}
 	queuedTime := time.Now()
 	rows := make([]*Command, 0, len(deviceTokens))
@@ -839,7 +842,7 @@ func insertBatchCommands(tx *gorm.DB, batch *CommandBatch, deviceTokens []string
 		stampControlEvidence(cmd, evidence)
 		rows = append(rows, cmd)
 	}
-	return tx.CreateInBatches(rows, batchInsertChunk).Error
+	return rows, tx.CreateInBatches(rows, batchInsertChunk).Error
 }
 
 // batchCommandToken mints a command's token from the batch's ROW ID and the device's

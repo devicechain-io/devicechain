@@ -14,6 +14,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -568,6 +569,32 @@ func TestV112CommandJournalKeepsBaselineWithEnforceAndTimeout(t *testing.T) {
 	}
 }
 
+func TestEnqueueJournalDistinguishesReusedCommandToken(t *testing.T) {
+	api := newBatchTestApi(t)
+	pool, err := api.RDB.Database.DB()
+	require.NoError(t, err)
+	pool.SetMaxOpenConns(1)
+	ctx := as(core.WithTenant(context.Background(), "A"), personClaims())
+	startCommandCoverageJournal(t, api, ctx)
+	create := func(device string) *Command {
+		t.Helper()
+		cmd, err := api.CreateCommand(ctx, &CommandCreateRequest{Token: "reused", DeviceToken: device, Name: "reboot"})
+		require.NoError(t, err)
+		return cmd
+	}
+	first := create("pump-0001")
+	require.NoError(t, api.RDB.DB(ctx).Delete(first).Error)
+	second := create("pump-0002")
+	require.NotEqual(t, first.ID, second.ID)
+	require.NoError(t, api.ControlJournal.Close(context.Background()))
+	var rows []controljournal.Row
+	require.NoError(t, api.RDB.DB(ctx).Where("stage = ? AND effect_id = ? AND point = ?",
+		controljournal.StageCommandEnqueue, first.Token, first.Name).Order("device").Find(&rows).Error)
+	require.Len(t, rows, 2)
+	require.Equal(t, first.DeviceToken, rows[0].Device)
+	require.Equal(t, second.DeviceToken, rows[1].Device)
+}
+
 func TestV112DispatchObservesHoldPlacedAfterEnqueue(t *testing.T) {
 	api := newBatchTestApi(t)
 	pool, err := api.RDB.Database.DB()
@@ -724,6 +751,63 @@ func TestDispatchFloorRequiresFreshCorrectionForThisPlacementAndLease(t *testing
 	reused := key
 	reused.tenant.epoch = now.UnixMicro()
 	require.Equal(t, control.ReasonFloorUninitialized, check(reused, now).Reason)
+}
+
+type instantDispatchFloorReader struct{ ControlEvidenceReader }
+
+func (instantDispatchFloorReader) ReadControlFloor(ctx context.Context) (control.ClaimFloor, error) {
+	tenant, _ := core.TenantFromContext(ctx)
+	return control.ClaimFloor{Tenant: tenant, Presence: control.FloorPresent, Generation: 1, ObservedAt: time.Now()}, nil
+}
+
+func TestDispatchFloorStaysFreshAcrossHealthy129TenantScan(t *testing.T) {
+	api := newBatchTestApi(t)
+	pool, err := api.RDB.Database.DB()
+	require.NoError(t, err)
+	pool.SetMaxOpenConns(1)
+	ctx := context.Background()
+	require.NoError(t, api.RDB.DB(core.WithSystemContext(ctx)).AutoMigrate(&commandControlFloor{}))
+	api.ControlJournal = controljournal.New(nil, api.RDB, controljournal.StageCommandEnqueue, nil)
+	t.Cleanup(func() { _ = api.ControlJournal.Close(context.Background()) })
+	api.ControlEvidence = instantDispatchFloorReader{}
+	tenants := make([]string, 129)
+	for i := range tenants {
+		tenants[i] = fmt.Sprintf("floor-%03d", i)
+	}
+	api.ControlFloorTenants = func(context.Context) ([]string, error) { return tenants, nil }
+	var cursor string
+	for page := range 3 {
+		populated, complete, ok := api.syncControlFloors(ctx, 0, &cursor)
+		require.True(t, populated && ok)
+		require.Equal(t, page == 2, complete)
+	}
+	tctx := core.WithTenant(ctx, tenants[0])
+	placement := api.RDB.EvidencePlacementOf(tctx)
+	db := api.ControlJournal.EvidenceDB(tctx, placement)
+	var floor commandControlFloor
+	require.NoError(t, db.Where("tenant_id = ?", tenants[0]).Take(&floor).Error)
+	require.NotNil(t, floor.SyncedAt)
+	incarnation, err := controljournal.EvidenceIncarnation(db, tenants[0], time.Now())
+	require.NoError(t, err)
+	key := dispatchFloorKey{tenant: dispatchEpoch(tenants[0], placement, incarnation), id: 1}
+	cmd := Command{DeviceToken: "pump", Name: "reboot"}
+	cmd.ID, cmd.Token, cmd.CreatedAt = 1, "queued", *floor.SyncedAt
+	validUntil := cmd.CreatedAt.Add(time.Minute)
+	api.dispatchFloor.publishVerdict(key, commandControlVerdict{
+		Token: cmd.Token, CreatedAt: cmd.CreatedAt, Device: cmd.DeviceToken, Point: cmd.Name,
+		Class: dispatchControlEffect(cmd).Class, Kind: control.KindDirect, Status: CommandQueued.String(), Generation: floor.Generation,
+		CoverageEpoch: floor.CoverageEpoch, SourceEpoch: floor.SourceEpoch, ReadAt: cmd.CreatedAt, RefreshAfter: validUntil,
+		Decision: control.Decision{Result: control.OutcomeWouldRefuse, Reason: control.ReasonControlHold, ValidUntil: &validUntil},
+	})
+	// Use the tick schedule as the clock. The first tenant is next at tick three.
+	at := floor.SyncedAt.Add(3*dispatchFloorInterval - time.Millisecond)
+	decision, _ := api.dispatchFloor.observe(key, &cmd, CommandQueued.String(), sql.NullString{},
+		dispatchCapture{at: at, revision: api.dispatchFloor.version()}, at)
+	require.Equal(t, control.ReasonControlHold, decision.Reason)
+	at = at.Add(2 * dispatchFloorInterval)
+	decision, _ = api.dispatchFloor.observe(key, &cmd, CommandQueued.String(), sql.NullString{},
+		dispatchCapture{at: at, revision: api.dispatchFloor.version()}, at)
+	require.Equal(t, control.ReasonFloorStale, decision.Reason)
 }
 
 func TestPullWithNoFloorDeliversAndJournalsBothWinningAttempts(t *testing.T) {
@@ -1225,6 +1309,65 @@ func TestSyncReportsLegacyEvidenceGapWithoutDispatch(t *testing.T) {
 	require.NoError(t, api.RDB.DB(ctx).Where("stage = ? AND effect_id = ?", controljournal.StageCommandEnqueue, cmd.Token).Take(&row).Error)
 	require.Equal(t, control.OutcomeNoEvidence, row.Decision.Result)
 	require.Equal(t, CommandCancelled.String(), loadOrFail(t, api, ctx, cmd.ID).Status)
+}
+
+func TestLegacyEnqueueScanKeepsItsReadBeforeErasure(t *testing.T) {
+	api := newBatchTestApi(t)
+	pool, err := api.RDB.Database.DB()
+	require.NoError(t, err)
+	pool.SetMaxOpenConns(1)
+	db := api.RDB.DB(core.WithSystemContext(context.Background()))
+	require.NoError(t, db.AutoMigrate(&controljournal.Policy{}, &controljournal.Row{}, &rdb.PurgedTenant{}))
+	checkLegacyEnqueueScanErasure(t, api, "A", func(tenant string) {
+		require.NoError(t, db.Unscoped().Where("tenant_id = ?", tenant).Delete(&Command{}).Error)
+		now := time.Now()
+		require.NoError(t, db.Create(&rdb.PurgedTenant{Token: tenant, Epoch: now, PlantedAt: now, CompletedAt: &now}).Error)
+	})
+}
+
+func checkLegacyEnqueueScanErasure(t *testing.T, api *Api, tenant string, erase func(string)) {
+	t.Helper()
+	ctx := as(core.WithTenant(context.Background(), tenant), personClaims())
+	create := func(token, device, point string) {
+		t.Helper()
+		cmd, err := api.CreateCommand(ctx, &CommandCreateRequest{Token: token, DeviceToken: device, Name: point})
+		require.NoError(t, err)
+		require.NoError(t, api.RDB.DB(ctx).Model(&Command{}).Where("id = ?", cmd.ID).
+			UpdateColumns(map[string]any{"control_kind": nil, "status": CommandCancelled.String()}).Error)
+	}
+	create("erased-token", "erased-device", "erased-point")
+	api.ControlJournal = controljournal.New(nil, api.RDB, controljournal.StageCommandEnqueue, nil)
+	t.Cleanup(func() { _ = api.ControlJournal.Close(context.Background()) })
+	scan := api.ControlJournal.EvidenceShardDB(ctx, 0)
+	callbacks := scan.Callback().Query()
+	erased := false
+	const hook = "test:erase_after_legacy_read"
+	require.NoError(t, callbacks.After("gorm:query").Register(hook, func(tx *gorm.DB) {
+		if !erased && tx.Statement.Table == "commands" && slices.Contains(tx.Statement.Selects, "dispatch_nonce") &&
+			tx.Error == nil && tx.RowsAffected == 1 {
+			erased = true
+			erase(tenant)
+		}
+	}))
+	var cursor uint
+	api.syncDispatchEvidence(context.Background(), 0, &cursor)
+	require.NoError(t, callbacks.Remove(hook))
+	require.True(t, erased, "erase the tenant after the scan reads the old command")
+
+	// A second scan must still observe a legitimate command in the new incarnation.
+	journal := api.ControlJournal
+	api.ControlJournal = nil
+	create("fresh-token", "fresh-device", "fresh-point")
+	api.ControlJournal = journal
+	cursor = 0
+	api.syncDispatchEvidence(context.Background(), 0, &cursor)
+	require.NoError(t, journal.Close(context.Background()))
+	var rows []controljournal.Row
+	require.NoError(t, api.RDB.DB(ctx).Where("stage = ?", controljournal.StageCommandEnqueue).Find(&rows).Error)
+	require.Len(t, rows, 1)
+	require.Equal(t, "fresh-token", rows[0].EffectID)
+	require.Equal(t, "fresh-device", rows[0].Device)
+	require.Equal(t, "fresh-point", rows[0].Point)
 }
 
 // TestAnApprovedProposalAsksAsTheAgentNeverTheApprover: DIRECT, OPTIMIZATION and the proposer,

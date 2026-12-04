@@ -19,10 +19,11 @@ import (
 )
 
 const (
-	dispatchFloorCapacity  = 4096
-	dispatchFloorInterval  = time.Second
-	dispatchFloorFreshness = 2 * dispatchFloorInterval
-	dispatchFloorPage      = 64
+	dispatchFloorCapacity    = 4096
+	dispatchFloorInterval    = time.Second
+	dispatchFloorFreshness   = 2 * dispatchFloorInterval
+	dispatchVerdictFreshness = 2 * time.Second
+	dispatchFloorPage        = 64
 )
 
 type dispatchTenantEpoch struct {
@@ -43,11 +44,24 @@ type dispatchDeviceKey struct {
 }
 
 type dispatchFloor struct {
-	mu       sync.Mutex
-	revision atomic.Uint64
-	heads    map[dispatchTenantEpoch]commandControlFloor
-	entries  map[dispatchFloorKey]commandControlVerdict
-	devices  map[dispatchDeviceKey]commandControlVerdict
+	mu            sync.Mutex
+	revision      atomic.Uint64
+	heads         map[dispatchTenantEpoch]commandControlFloor
+	entries       map[dispatchFloorKey]commandControlVerdict
+	devices       map[dispatchDeviceKey]commandControlVerdict
+	scanFreshness map[int]time.Duration
+}
+
+func (f *dispatchFloor) setScanFreshness(group int, ttl time.Duration) {
+	if f == nil {
+		return
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.scanFreshness == nil {
+		f.scanFreshness = make(map[int]time.Duration)
+	}
+	f.scanFreshness[group] = ttl
 }
 
 func (f *dispatchFloor) publishHead(key dispatchTenantEpoch, row commandControlFloor) {
@@ -134,7 +148,8 @@ func (f *dispatchFloor) observe(key dispatchFloorKey, cmd *Command, status strin
 		return deferDecision, floor
 	}
 	deferDecision.Generation, deferDecision.GenerationFrom = &floor.Generation, control.GenerationDispatchFloor
-	if capture.revision != f.revision.Load() || now.Sub(*floor.SyncedAt) >= dispatchFloorFreshness {
+	freshness := max(dispatchFloorFreshness, f.scanFreshness[key.tenant.placement.Group])
+	if capture.revision != f.revision.Load() || now.Sub(*floor.SyncedAt) >= freshness {
 		deferDecision.Reason = control.ReasonFloorStale
 		return deferDecision, floor
 	}

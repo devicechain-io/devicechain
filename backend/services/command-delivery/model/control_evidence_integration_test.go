@@ -276,6 +276,23 @@ func TestQueuedControlReceiptCannotSurviveTenantReuseOnPostgres(t *testing.T) {
 	require.Equal(t, "new", rows[0].EffectID)
 }
 
+func TestLegacyEnqueueScanCannotRecreateErasedEvidenceOnPostgres(t *testing.T) {
+	api := newPostgresApiOn(t, "dccmdlegacyscanerase")
+	ctx := core.WithSystemContext(context.Background())
+	db := api.RDB.DB(ctx)
+	plan, err := tenantpurge.Classify(ctx, db)
+	require.NoError(t, err)
+	tenant := fmt.Sprintf("legacy-race-%d", time.Now().UnixNano())
+	checkLegacyEnqueueScanErasure(t, api, tenant, func(tenant string) {
+		epoch := time.Now().UTC().Truncate(time.Microsecond)
+		_, err := tenantpurge.PlantFence(ctx, db, plan, tenant, epoch, epoch, nil)
+		require.NoError(t, err)
+		_, err = tenantpurge.Sweep(ctx, db, plan, tenant, epoch, nil)
+		require.NoError(t, err)
+		require.NoError(t, tenantpurge.LiftFence(ctx, db, plan, tenant, time.Now().UTC(), nil))
+	})
+}
+
 type controlEvidenceShard string
 
 func (tenant controlEvidenceShard) ShardGroup(token string) (int, error) {

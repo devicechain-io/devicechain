@@ -712,7 +712,7 @@ func (api *Api) CreateCommand(ctx context.Context, request *CommandCreateRequest
 	// so a move inside the transaction stays green. If this call is ever relocated, the
 	// check has to be a live Postgres one.
 	api.nudgeDispatch(ctx, created)
-	api.journalCommandEnqueue(ctx, receipt, created.Token, created.DeviceToken, created.Name)
+	api.journalCommandEnqueue(ctx, receipt, created)
 	return created, nil
 }
 

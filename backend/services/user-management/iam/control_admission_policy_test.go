@@ -36,3 +36,22 @@ func TestControlAdmissionPolicyRevisionAndTenantIsolation(t *testing.T) {
 	require.Equal(t, control.ModeInherit, other.Requested)
 	require.Zero(t, other.Revision)
 }
+
+func TestUnknownInstanceModeCannotProduceInheritedPolicy(t *testing.T) {
+	s := newTestStore(t)
+	ctx := context.Background()
+	db := s.sys(ctx)
+	require.NoError(t, db.AutoMigrate(&ControlAdmissionPolicyRevision{}))
+	require.NoError(t, db.Create(&Tenant{Token: "acme", Enabled: true}).Error)
+	require.NoError(t, db.Create(&ControlAdmissionPolicyRevision{Revision: 1, Requested: "FUTURE_MODE"}).Error)
+
+	_, err := s.InstanceControlAdmissionPolicy(ctx)
+	require.ErrorIs(t, err, control.ErrInvalidPolicyMode)
+	_, err = s.ControlAdmissionPolicy(ctx, "acme")
+	require.ErrorIs(t, err, control.ErrInvalidPolicyMode)
+	_, err = s.SetControlAdmissionPolicy(ctx, "acme", control.ModeInherit, 0, "operator", "test")
+	require.ErrorIs(t, err, control.ErrInvalidPolicyMode)
+	var count int64
+	require.NoError(t, db.Model(&ControlAdmissionPolicyRevision{}).Where("tenant_id = ?", "acme").Count(&count).Error)
+	require.Zero(t, count)
+}
