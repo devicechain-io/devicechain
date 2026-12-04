@@ -22,9 +22,41 @@ const maxX509RenewalGraceSeconds = 7 * 24 * 60 * 60
 // ErrX509RenewalBusy is a retryable refusal when a concurrent write holds a row.
 var ErrX509RenewalBusy = errors.New("certificate renewal is busy; retry the connection")
 
+// SetProvisioningProfileRenewal serializes policy edits with profile updates and registrations.
+func (api *Api) SetProvisioningProfileRenewal(ctx context.Context, token string, input X509RenewalPolicyInput) (*ProvisioningProfile, error) {
+	var updated *ProvisioningProfile
+	err := api.RDB.DB(ctx).Transaction(func(tx *gorm.DB) error {
+		locked, err := lockProfileByToken(tx, token)
+		if err != nil {
+			return err
+		}
+		locked.X509RenewalEnabled, err = input.Enabled.ApplyToRequired("enabled", locked.X509RenewalEnabled)
+		if err != nil {
+			return err
+		}
+		locked.X509RenewalGraceSeconds, err = input.GraceSeconds.ApplyToRequired("graceSeconds", locked.X509RenewalGraceSeconds)
+		if err != nil {
+			return err
+		}
+		locked.X509RetireOnFirstUse, err = input.RetireOnFirstUse.ApplyToRequired("retireOnFirstUse", locked.X509RetireOnFirstUse)
+		if err != nil {
+			return err
+		}
+		if err := validateX509RenewalSettings(locked); err != nil {
+			return err
+		}
+		updated = locked
+		return tx.Select("X509RenewalEnabled", "X509RenewalGraceSeconds", "X509RetireOnFirstUse").Updates(locked).Error
+	})
+	if err != nil {
+		return nil, err
+	}
+	return updated, nil
+}
+
 func validateX509RenewalSettings(p *ProvisioningProfile) error {
 	if p.X509RenewalGraceSeconds < 0 || p.X509RenewalGraceSeconds > maxX509RenewalGraceSeconds {
-		return invalidProvisioning("x509RenewalGraceSeconds must be between 0 and %d", maxX509RenewalGraceSeconds)
+		return invalidProvisioning("graceSeconds must be between 0 and %d", maxX509RenewalGraceSeconds)
 	}
 	if p.TrustAnchorId == nil && (p.X509RenewalEnabled || p.X509RetireOnFirstUse || p.X509RenewalGraceSeconds != 0) {
 		return invalidProvisioning("certificate renewal settings require a certificate provisioning profile")

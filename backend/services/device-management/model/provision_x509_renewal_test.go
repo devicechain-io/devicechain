@@ -39,13 +39,16 @@ func reissueLeaf(t *testing.T, ca, old *pkiNode, cn string) *pkiNode {
 
 func renewalProfileFixture(t *testing.T, retire bool, grace int32) *jitFixture {
 	t.Helper()
-	enabled := true
-	return newJitFixture(t, ProvisionAllowNew, func(r *ProvisioningProfileCreateRequest) {
-		r.X509RenewalEnabled = &enabled
-		r.X509RenewalGraceSeconds = &grace
-		r.X509RetireOnFirstUse = &retire
+	f := newJitFixture(t, ProvisionAllowNew, func(r *ProvisioningProfileCreateRequest) {
 		r.MaxDevices = i32p(1)
 	})
+	_, err := f.api.SetProvisioningProfileRenewal(f.ctx, "pp-x", X509RenewalPolicyInput{
+		Enabled:          dcgraphql.OptionalBoolOf(true),
+		GraceSeconds:     dcgraphql.OptionalInt32Of(grace),
+		RetireOnFirstUse: dcgraphql.OptionalBoolOf(retire),
+	})
+	require.NoError(t, err)
+	return f
 }
 
 func newRenewalFixture(t *testing.T, retire bool, grace int32) (*jitFixture, *pkiNode) {
@@ -707,13 +710,26 @@ func TestX509RenewalRefusesIncompletePredecessorRevocation(t *testing.T) {
 	}
 }
 
-func TestX509RenewalGraceRangeIsASettingsError(t *testing.T) {
+func TestX509RenewalPolicyRejectsInvalidSettings(t *testing.T) {
+	f := newJitFixture(t, ProvisionAllowNew)
 	for _, grace := range []int32{-1, maxX509RenewalGraceSeconds + 1} {
 		var settings *ProvisioningRefusal
-		err := validateX509RenewalSettings(&ProvisioningProfile{X509RenewalGraceSeconds: grace})
+		_, err := f.api.SetProvisioningProfileRenewal(f.ctx, "pp-x", X509RenewalPolicyInput{
+			GraceSeconds: dcgraphql.OptionalInt32Of(grace),
+		})
 		require.ErrorAs(t, err, &settings)
 		require.Equal(t, ProvisioningCodeInvalid, settings.Code)
-		require.ErrorContains(t, err, "x509RenewalGraceSeconds")
+		require.ErrorContains(t, err, "graceSeconds")
+	}
+
+	f.profile("secret-profile", ProvisionAllowNew)
+	for _, policy := range []X509RenewalPolicyInput{
+		{Enabled: dcgraphql.OptionalBoolOf(true)},
+		{GraceSeconds: dcgraphql.OptionalInt32Of(60)},
+		{RetireOnFirstUse: dcgraphql.OptionalBoolOf(true)},
+	} {
+		_, err := f.api.SetProvisioningProfileRenewal(f.ctx, "secret-profile", policy)
+		require.ErrorContains(t, err, "require a certificate provisioning profile")
 	}
 }
 

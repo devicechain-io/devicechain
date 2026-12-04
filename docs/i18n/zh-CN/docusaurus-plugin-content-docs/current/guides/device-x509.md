@@ -194,9 +194,21 @@ echo "devicechain:acme:pv-$slug-$hash"     # devicechain:acme:pv-SN-000123-06e08
 
 ## 原地续期设备证书 {#renewal}
 
-通过 GraphQL 将证书注册配置中的 `x509RenewalEnabled` 设为 `true`。签发使用相同通用名称、公钥和信任锚的客户端证书，并确保新证书链的到期时间更晚。使用相同的 MQTT 客户端 ID 和新证书重新连接。续期会在原设备上新增固定凭据。续期连接成功时，计数器记录 `jit_renewed`。
+创建证书注册配置后，调用预览版 GraphQL 变更操作 `setProvisioningProfileRenewal` 启用续期。此操作需要 `device:write` 权限。
 
-旧凭据默认在原定时间到期。设置 `x509RetireOnFirstUse` 后，认证服务首次为新凭据授予会话时会停用旧凭据。提前停用会安排清理该设备的代理会话，因此新连接可能需要重连。`x509RenewalGraceSeconds` 默认为零，可设置最长七天的到期后续期宽限期。已禁用或撤销的旧凭据不能授权续期。在宽限期内，只要旧证书的序列号曾出现在已存储的 CRL 中，即使 CA 移除了该条目，也无法续期。更新的证书可以替代尚未使用的替换凭据，续期历史会记录该凭据的移除时间。
+```graphql
+mutation EnableCertificateRenewal($token: String!) {
+  setProvisioningProfileRenewal(token: $token, input: { enabled: true }) {
+    x509RenewalEnabled
+    x509RenewalGraceSeconds
+    x509RetireOnFirstUse
+  }
+}
+```
+
+签发使用相同通用名称、公钥和信任锚的客户端证书，并确保新证书链的到期时间更晚。使用相同的 MQTT 客户端 ID 和新证书重新连接。续期会在原设备上新增固定凭据。续期连接成功时，计数器记录 `jit_renewed`。
+
+旧凭据默认在原定时间到期。在变更操作的 `input` 参数中传入 `retireOnFirstUse: true` 后，认证服务首次为新凭据授予会话时会停用旧凭据。提前停用会安排清理该设备的代理会话，因此新连接可能需要重连。`graceSeconds` 默认为零，可设置最长七天的到期后续期宽限期。省略的设置保留已保存的值。已禁用或撤销的旧凭据不能授权续期。在宽限期内，只要旧证书的序列号曾出现在已存储的 CRL 中，即使 CA 移除了该条目，也无法续期。更新的证书可以替代尚未使用的替换凭据，续期历史会记录该凭据的移除时间。
 
 如果私钥泄露，请撤销续期历史中使用该密钥的最早证书。同一续期链中共享该密钥的所有固定凭据都会被撤销，包括已使用的替换凭据。请使用新密钥签发证书并手动固定。
 

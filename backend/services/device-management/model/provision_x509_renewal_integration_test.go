@@ -15,18 +15,18 @@ import (
 
 	"github.com/devicechain-io/dc-device-management/schema"
 	"github.com/devicechain-io/dc-microservice/core"
+	dcgraphql "github.com/devicechain-io/dc-microservice/graphql"
 	"github.com/devicechain-io/dc-microservice/x509trust"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 )
 
 func TestX509RenewalPostgresSerializesTwoCandidates(t *testing.T) {
-	f := newPgCertFixture(t, func(r *ProvisioningProfileCreateRequest) {
-		enabled := true
-		r.X509RenewalEnabled = &enabled
-	})
+	f := newPgCertFixture(t)
+	_, err := f.api.SetProvisioningProfileRenewal(f.ctx, "pp-x", X509RenewalPolicyInput{Enabled: dcgraphql.OptionalBoolOf(true)})
+	require.NoError(t, err)
 	first := newPki(t, f.ca, pkiOpts{cn: "renew-postgres", notAfter: time.Now().Add(time.Hour)})
-	_, err := f.registerLeaf(first)
+	_, err = f.registerLeaf(first)
 	require.NoError(t, err)
 	older := reissueLeaf(t, f.ca, first, first.cert.Subject.CommonName)
 	newer := reissueLeaf(t, f.ca, older, first.cert.Subject.CommonName)
@@ -122,10 +122,12 @@ func TestX509RenewalPostgresMigrationReplayAndLegacyWrites(t *testing.T) {
 }
 
 func TestX509RenewalPostgresWithdrawalIsTenantLocal(t *testing.T) {
-	enabled := true
-	f := newPgCertFixture(t, func(r *ProvisioningProfileCreateRequest) { r.X509RenewalEnabled = &enabled })
+	f := newPgCertFixture(t)
+	policy := X509RenewalPolicyInput{Enabled: dcgraphql.OptionalBoolOf(true)}
+	_, err := f.api.SetProvisioningProfileRenewal(f.ctx, "pp-x", policy)
+	require.NoError(t, err)
 	first := newPki(t, f.ca, pkiOpts{cn: "shared-common-name", notAfter: time.Now().Add(time.Hour)})
-	_, err := f.registerLeaf(first)
+	_, err = f.registerLeaf(first)
 	require.NoError(t, err)
 	next := reissueLeaf(t, f.ca, first, first.cert.Subject.CommonName)
 	issued, err := f.registerLeaf(next)
@@ -147,8 +149,10 @@ func TestX509RenewalPostgresWithdrawalIsTenantLocal(t *testing.T) {
 	anchorToken := anchor.Token
 	_, err = f.api.CreateProvisioningProfile(otherCtx, &ProvisioningProfileCreateRequest{
 		Token: "pp-x", ProvisionKey: "key-" + otherTenant, Strategy: string(ProvisionAllowNew),
-		DeviceTypeToken: "dt-a", Enabled: true, TrustAnchorToken: &anchorToken, X509RenewalEnabled: &enabled,
+		DeviceTypeToken: "dt-a", Enabled: true, TrustAnchorToken: &anchorToken,
 	})
+	require.NoError(t, err)
+	_, err = f.api.SetProvisioningProfileRenewal(otherCtx, "pp-x", policy)
 	require.NoError(t, err)
 	other := &pgCertFixture{pgFixture: &pgFixture{ctx: otherCtx, api: f.api}, ca: f.ca, anchor: anchor}
 	_, err = other.registerLeaf(first)
@@ -159,14 +163,16 @@ func TestX509RenewalPostgresWithdrawalIsTenantLocal(t *testing.T) {
 }
 
 func TestX509RenewalPostgresChecksArchivedIntermediate(t *testing.T) {
-	f := newPgCertFixture(t, func(r *ProvisioningProfileCreateRequest) {
-		enabled, grace := true, int32(600)
-		r.X509RenewalEnabled, r.X509RenewalGraceSeconds = &enabled, &grace
+	f := newPgCertFixture(t)
+	_, err := f.api.SetProvisioningProfileRenewal(f.ctx, "pp-x", X509RenewalPolicyInput{
+		Enabled:      dcgraphql.OptionalBoolOf(true),
+		GraceSeconds: dcgraphql.OptionalInt32Of(600),
 	})
+	require.NoError(t, err)
 	issuer := newPki(t, f.ca, pkiOpts{cn: "old issuer", ca: true})
 	other := newPki(t, f.ca, pkiOpts{cn: "new issuer", ca: true})
 	first := newPki(t, issuer, pkiOpts{cn: "archive-postgres", notAfter: time.Now().Add(time.Hour)})
-	_, err := f.registerLeaf(first, issuer)
+	_, err = f.registerLeaf(first, issuer)
 	require.NoError(t, err)
 	for _, spec := range []crlSpec{
 		{number: big.NewInt(1), revoked: revokedSerials(issuer.cert.SerialNumber)},

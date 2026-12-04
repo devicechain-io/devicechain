@@ -194,9 +194,21 @@ Como en todos los rechazos de dispositivos, el dispositivo solo ve el código de
 
 ## Renovar un certificado en el mismo dispositivo {#renewal}
 
-Establece `x509RenewalEnabled` en `true` en el perfil de aprovisionamiento por certificado mediante GraphQL. Emite un certificado de cliente con el mismo nombre común y la misma clave pública, bajo la misma ancla de confianza y con una fecha de caducidad de la cadena posterior. Vuelve a conectarte por MQTT con el mismo ID de cliente y el nuevo certificado. La renovación añade una credencial fijada al dispositivo original y se cuenta como `jit_renewed` si se autoriza la conexión de renovación.
+Después de crear un perfil de aprovisionamiento por certificado, habilita la renovación con la mutación GraphQL en vista previa `setProvisioningProfileRenewal`. La mutación requiere `device:write`.
 
-La credencial anterior caduca en la fecha prevista de forma predeterminada. Usa `x509RetireOnFirstUse` para retirarla cuando el servicio de autenticación conceda la primera sesión con la nueva credencial. La retirada anticipada programa el cierre de las sesiones del dispositivo en el broker, por lo que puede ser necesario volver a conectar con el nuevo certificado. `x509RenewalGraceSeconds` vale cero de forma predeterminada y permite un margen de hasta siete días tras la caducidad. Una credencial deshabilitada o revocada no puede autorizar la renovación. Durante el periodo de gracia, un número de serie del certificado anterior que haya figurado en una CRL almacenada impide la renovación aunque la CA retire la entrada. Un certificado más reciente puede sustituir a un reemplazo sin usar. El historial registra cuándo se eliminó ese reemplazo.
+```graphql
+mutation EnableCertificateRenewal($token: String!) {
+  setProvisioningProfileRenewal(token: $token, input: { enabled: true }) {
+    x509RenewalEnabled
+    x509RenewalGraceSeconds
+    x509RetireOnFirstUse
+  }
+}
+```
+
+Emite un certificado de cliente con el mismo nombre común y la misma clave pública, bajo la misma ancla de confianza y con una fecha de caducidad de la cadena posterior. Vuelve a conectarte por MQTT con el mismo ID de cliente y el nuevo certificado. La renovación añade una credencial fijada al dispositivo original y se cuenta como `jit_renewed` si se autoriza la conexión de renovación.
+
+La credencial anterior caduca en la fecha prevista de forma predeterminada. Pasa `retireOnFirstUse: true` en el argumento `input` de la mutación para retirarla cuando el servicio de autenticación conceda la primera sesión con la nueva credencial. La retirada anticipada programa el cierre de las sesiones del dispositivo en el broker, por lo que puede ser necesario volver a conectar con el nuevo certificado. El campo `graceSeconds` vale cero de forma predeterminada y permite un margen de hasta siete días tras la caducidad. Los campos omitidos conservan sus valores guardados. Una credencial deshabilitada o revocada no puede autorizar la renovación. Durante el periodo de gracia, un número de serie del certificado anterior que haya figurado en una CRL almacenada impide la renovación aunque la CA retire la entrada. Un certificado más reciente puede sustituir a un reemplazo sin usar. El historial registra cuándo se eliminó ese reemplazo.
 
 Si se compromete una clave privada, revoca su certificado más antiguo en el historial de renovaciones. Esto revoca todas las credenciales fijadas de esa cadena de renovaciones que comparten la clave, incluidas las que ya se usaron. Emite un certificado con una clave nueva y fíjalo manualmente.
 

@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/devicechain-io/dc-device-management/model"
+	dmtest "github.com/devicechain-io/dc-device-management/test"
 	"github.com/devicechain-io/dc-microservice/auth"
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/glebarez/sqlite"
@@ -125,30 +126,72 @@ func TestCertificateRenewalSettingsAndHistoryOverTheWire(t *testing.T) {
 	}`
 	created := serve(t, ctx, create, map[string]any{"r": map[string]any{
 		"token": "renewal-profile", "provisionKey": "renewal-key", "strategy": "ALLOW_NEW", "enabled": true,
-		"deviceTypeToken": "pump", "trustAnchorToken": "renewal-root", "x509RenewalEnabled": true,
+		"deviceTypeToken": "pump", "trustAnchorToken": "renewal-root",
 	}})
 	if len(created.errs) != 0 {
 		t.Fatal(created.errs)
 	}
 	fields := created.data["createProvisioningProfile"].(map[string]any)["profile"].(map[string]any)
-	if fields["x509RenewalEnabled"] != true || fields["x509RenewalGraceSeconds"] != float64(0) || fields["x509RetireOnFirstUse"] != false {
+	if fields["x509RenewalEnabled"] != false || fields["x509RenewalGraceSeconds"] != float64(0) || fields["x509RetireOnFirstUse"] != false {
 		t.Fatalf("create settings = %v", fields)
 	}
-	const update = `mutation ($r: ProvisioningProfileUpdateRequest!) {
-	  updateProvisioningProfile(token: "renewal-profile", request: $r) { x509RenewalEnabled x509RenewalGraceSeconds x509RetireOnFirstUse }
+	const update = `mutation ($token: String!, $input: X509RenewalPolicyInput!) {
+	  setProvisioningProfileRenewal(token: $token, input: $input) { x509RenewalEnabled x509RenewalGraceSeconds x509RetireOnFirstUse }
 	}`
-	updated := serve(t, ctx, update, map[string]any{"r": map[string]any{
-		"x509RenewalGraceSeconds": 120, "x509RetireOnFirstUse": true,
-	}})
+	setPolicy := func(c context.Context, token string, input map[string]any) served {
+		return serve(t, c, update, map[string]any{"token": token, "input": input})
+	}
+	viewer := f.withClaims(&auth.Claims{TokenType: auth.TokenTypeAccess, Tenant: scopeTenant, Authorities: []string{string(auth.DeviceRead)}})
+	writer := f.withClaims(&auth.Claims{TokenType: auth.TokenTypeAccess, Tenant: scopeTenant, Authorities: []string{string(auth.DeviceWrite)}})
+	updated := setPolicy(writer, "renewal-profile", map[string]any{"enabled": true, "graceSeconds": 120, "retireOnFirstUse": true})
 	if len(updated.errs) != 0 {
 		t.Fatal(updated.errs)
 	}
-	fields = updated.data["updateProvisioningProfile"].(map[string]any)
+	fields = updated.data["setProvisioningProfileRenewal"].(map[string]any)
 	if fields["x509RenewalEnabled"] != true || fields["x509RenewalGraceSeconds"] != float64(120) || fields["x509RetireOnFirstUse"] != true {
 		t.Fatalf("update settings = %v", fields)
 	}
-	if bad := serve(t, ctx, update, map[string]any{"r": map[string]any{"x509RenewalGraceSeconds": -1}}); len(bad.errs) == 0 {
-		t.Fatal("negative renewal grace was accepted")
+	refused := setPolicy(viewer, "renewal-profile", map[string]any{"enabled": false})
+	if code := errCode(t, refused); code != "FORBIDDEN" {
+		t.Fatalf("device:read changed renewal settings, errors = %v", refused.errs)
+	}
+	for _, input := range []map[string]any{
+		{"graceSeconds": -1}, {"graceSeconds": 604801}, {"graceSeconds": nil},
+		{"enabled": nil}, {"retireOnFirstUse": nil},
+	} {
+		if bad := setPolicy(ctx, "renewal-profile", input); len(bad.errs) != 1 {
+			t.Fatalf("invalid renewal settings %v, errors = %v", input, bad.errs)
+		}
+	}
+	f.api.EnrollmentKeys = dmtest.EnrollmentKeys()
+	secretProfile := serve(t, ctx, create, map[string]any{"r": map[string]any{
+		"token": "secret-profile", "provisionKey": "secret-key", "strategy": "ALLOW_NEW", "enabled": true,
+		"deviceTypeToken": "pump",
+	}})
+	if len(secretProfile.errs) != 0 {
+		t.Fatal(secretProfile.errs)
+	}
+	if bad := setPolicy(ctx, "secret-profile", map[string]any{"enabled": true}); len(bad.errs) != 1 {
+		t.Fatalf("renewal was accepted on a secret profile, errors = %v", bad.errs)
+	}
+	const rename = `mutation {
+	  updateProvisioningProfile(token: "renewal-profile", request: {name: "Renamed"}) { name x509RenewalEnabled x509RenewalGraceSeconds x509RetireOnFirstUse }
+	}`
+	renamed := serve(t, ctx, rename, nil)
+	if len(renamed.errs) != 0 {
+		t.Fatal(renamed.errs)
+	}
+	fields = renamed.data["updateProvisioningProfile"].(map[string]any)
+	if fields["name"] != "Renamed" || fields["x509RenewalEnabled"] != true || fields["x509RenewalGraceSeconds"] != float64(120) || fields["x509RetireOnFirstUse"] != true {
+		t.Fatalf("settings after rename = %v", fields)
+	}
+	updated = setPolicy(ctx, "renewal-profile", map[string]any{"graceSeconds": 0, "retireOnFirstUse": false})
+	if len(updated.errs) != 0 {
+		t.Fatal(updated.errs)
+	}
+	fields = updated.data["setProvisioningProfileRenewal"].(map[string]any)
+	if fields["x509RenewalEnabled"] != true || fields["x509RenewalGraceSeconds"] != float64(0) || fields["x509RetireOnFirstUse"] != false {
+		t.Fatalf("partial renewal update = %v", fields)
 	}
 
 	devices, err := f.api.DevicesByToken(ctx, []string{"acme-pump"})
@@ -168,7 +211,6 @@ func TestCertificateRenewalSettingsAndHistoryOverTheWire(t *testing.T) {
 	if len(rows) != 1 || rows[0].(map[string]any)["replacementToken"] != "new" {
 		t.Fatalf("history = %v", rows)
 	}
-	viewer := f.withClaims(&auth.Claims{TokenType: auth.TokenTypeAccess, Tenant: scopeTenant, Authorities: []string{string(auth.DeviceRead)}})
 	if refused := serve(t, viewer, query, nil); len(refused.errs) == 0 {
 		t.Fatal("a viewer read credential renewal history")
 	}

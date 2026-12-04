@@ -194,9 +194,21 @@ Like every device refusal, the device sees only CONNACK return code 5. The reaso
 
 ## Renew a certificate in place {#renewal}
 
-Set `x509RenewalEnabled` to `true` on the certificate provisioning profile using GraphQL. Issue a new client certificate with the same common name and public key, under the same trust anchor, with a later chain expiry. Reconnect over MQTT using the same client ID and the new certificate. A successful renewal adds a pin to the original device and is counted as `jit_renewed` when the renewal connect is granted.
+After creating a certificate provisioning profile, enable renewal with the Preview GraphQL mutation `setProvisioningProfileRenewal`. The mutation requires `device:write`.
 
-The old pin expires on schedule by default. Set `x509RetireOnFirstUse` to retire it when the callout first grants a session to the new pin. Early retirement queues a sweep of the device's broker sessions, so the new connection may need to reconnect. `x509RenewalGraceSeconds` defaults to zero and can allow up to seven days after expiry to renew. A disabled or revoked predecessor cannot authorize a renewal. During grace, a predecessor serial previously listed on a stored CRL still blocks renewal after the CA drops the entry. A newer certificate can supersede an unused replacement. Renewal history records when that replacement was removed.
+```graphql
+mutation EnableCertificateRenewal($token: String!) {
+  setProvisioningProfileRenewal(token: $token, input: { enabled: true }) {
+    x509RenewalEnabled
+    x509RenewalGraceSeconds
+    x509RetireOnFirstUse
+  }
+}
+```
+
+Issue a new client certificate with the same common name and public key, under the same trust anchor, with a later chain expiry. Reconnect over MQTT using the same client ID and the new certificate. A successful renewal adds a pin to the original device and is counted as `jit_renewed` when the renewal connect is granted.
+
+The old pin expires on schedule by default. Pass `retireOnFirstUse: true` in the mutation's `input` to retire it when the callout first grants a session to the new pin. Early retirement queues a sweep of the device's broker sessions, so the new connection may need to reconnect. The `graceSeconds` input defaults to zero and can allow up to seven days after expiry to renew. Omitted settings keep their stored values. A disabled or revoked predecessor cannot authorize a renewal. During grace, a predecessor serial previously listed on a stored CRL still blocks renewal after the CA drops the entry. A newer certificate can supersede an unused replacement. Renewal history records when that replacement was removed.
 
 If a private key is compromised, revoke its earliest certificate in the renewal history. This revokes every pin in that renewal chain that shares the key, including replacements that have already been used. Issue a certificate with a fresh key and pin it manually.
 

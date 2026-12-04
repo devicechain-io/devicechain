@@ -45,8 +45,8 @@ func TestX509RenewalPostgresBrokerRefusesGrantAcrossWithdrawal(t *testing.T) {
 				pause.DeviceManagementApi = api
 				return pause
 			}}})
-			_, err := r.api.UpdateProvisioningProfile(r.ctx, r.profile, &model.ProvisioningProfileUpdateRequest{
-				X509RenewalEnabled: dcgraphql.OptionalBoolOf(true),
+			_, err := r.api.SetProvisioningProfileRenewal(r.ctx, r.profile, model.X509RenewalPolicyInput{
+				Enabled: dcgraphql.OptionalBoolOf(true),
 			})
 			require.NoError(t, err)
 			const cn = "withdrawal-race"

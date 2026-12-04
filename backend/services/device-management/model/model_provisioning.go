@@ -73,10 +73,6 @@ type ProvisioningProfileCreateRequest struct {
 	// provision secret, so none is generated or returned, and its credential type is
 	// X509_CERTIFICATE (a credentialType sent with it must say so).
 	TrustAnchorToken *string
-
-	X509RenewalEnabled      *bool
-	X509RenewalGraceSeconds *int32
-	X509RetireOnFirstUse    *bool
 }
 
 // A PARTIAL update to a provisioning profile: omit a field to leave the stored value
@@ -129,10 +125,13 @@ type ProvisioningProfileUpdateRequest struct {
 	// profile or a secret profile for its whole life: naming an anchor on a secret profile, or
 	// sending null for an X.509 one, is refused (create a new profile).
 	TrustAnchorToken dcgraphql.OptionalString
+}
 
-	X509RenewalEnabled      dcgraphql.OptionalBool
-	X509RenewalGraceSeconds dcgraphql.OptionalInt32
-	X509RetireOnFirstUse    dcgraphql.OptionalBool
+// X509RenewalPolicyInput applies a partial update to certificate renewal settings.
+type X509RenewalPolicyInput struct {
+	Enabled          dcgraphql.OptionalBool
+	GraceSeconds     dcgraphql.OptionalInt32
+	RetireOnFirstUse dcgraphql.OptionalBool
 }
 
 // ProvisioningProfile carries the shared key+secret a fleet presents to

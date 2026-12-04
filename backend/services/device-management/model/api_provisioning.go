@@ -211,20 +211,8 @@ func (api *Api) CreateProvisioningProfile(ctx context.Context, request *Provisio
 		ExpiresAt:             expiresAt,
 		MaxDevices:            intPtrOf(request.MaxDevices),
 	}
-	if request.X509RenewalEnabled != nil {
-		created.X509RenewalEnabled = *request.X509RenewalEnabled
-	}
-	if request.X509RenewalGraceSeconds != nil {
-		created.X509RenewalGraceSeconds = *request.X509RenewalGraceSeconds
-	}
-	if request.X509RetireOnFirstUse != nil {
-		created.X509RetireOnFirstUse = *request.X509RetireOnFirstUse
-	}
 	if anchor != nil {
 		created.TrustAnchorId = &anchor.ID
-	}
-	if err := validateX509RenewalSettings(created); err != nil {
-		return nil, err
 	}
 	err = api.RDB.DB(ctx).Transaction(func(tx *gorm.DB) error {
 		if x509Profile {
@@ -449,19 +437,7 @@ func (api *Api) UpdateProvisioningProfile(ctx context.Context, token string,
 			}
 			base.TrustAnchorId = &newAnchor.ID
 		}
-		base.X509RenewalEnabled, err = request.X509RenewalEnabled.ApplyToRequired("x509RenewalEnabled", base.X509RenewalEnabled)
-		if err != nil {
-			return err
-		}
-		base.X509RenewalGraceSeconds, err = request.X509RenewalGraceSeconds.ApplyToRequired("x509RenewalGraceSeconds", base.X509RenewalGraceSeconds)
-		if err != nil {
-			return err
-		}
-		base.X509RetireOnFirstUse, err = request.X509RetireOnFirstUse.ApplyToRequired("x509RetireOnFirstUse", base.X509RetireOnFirstUse)
-		if err != nil {
-			return err
-		}
-		return validateX509RenewalSettings(base)
+		return nil
 	}
 	preview := *updated
 	if err := apply(&preview); err != nil {

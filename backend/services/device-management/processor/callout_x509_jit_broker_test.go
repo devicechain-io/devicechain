@@ -318,10 +318,9 @@ func TestX509RenewalFollowsConnectGrant(t *testing.T) {
 		}
 		t.Run(name, func(t *testing.T) {
 			r := newJitRig(t, jitRigOpts{})
-			enabled := true
-			optIn := dcgraphql.OptionalBool{Set: true, Value: &enabled}
-			_, err := r.api.UpdateProvisioningProfile(r.ctx, r.profile, &model.ProvisioningProfileUpdateRequest{
-				X509RenewalEnabled: optIn, X509RetireOnFirstUse: optIn,
+			_, err := r.api.SetProvisioningProfileRenewal(r.ctx, r.profile, model.X509RenewalPolicyInput{
+				Enabled:          dcgraphql.OptionalBoolOf(true),
+				RetireOnFirstUse: dcgraphql.OptionalBoolOf(true),
 			})
 			require.NoError(t, err)
 			const cn = "renew-on-connect"
@@ -363,8 +362,9 @@ func reissueBrokerLeaf(t *testing.T, ca, first *testCert) *testCert {
 
 func TestX509RetirementKickTargetsOnlyTheOldCredentialGeneration(t *testing.T) {
 	r := newJitRig(t, jitRigOpts{})
-	_, err := r.api.UpdateProvisioningProfile(r.ctx, r.profile, &model.ProvisioningProfileUpdateRequest{
-		X509RenewalEnabled: dcgraphql.OptionalBoolOf(true), X509RetireOnFirstUse: dcgraphql.OptionalBoolOf(true),
+	_, err := r.api.SetProvisioningProfileRenewal(r.ctx, r.profile, model.X509RenewalPolicyInput{
+		Enabled:          dcgraphql.OptionalBoolOf(true),
+		RetireOnFirstUse: dcgraphql.OptionalBoolOf(true),
 	})
 	require.NoError(t, err)
 	const cn = "renew-kick"
