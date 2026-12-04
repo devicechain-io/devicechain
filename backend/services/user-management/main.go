@@ -145,6 +145,11 @@ const envIdentityPassword = "DC_NATS_IDENTITY_PASSWORD"
 
 // Called after microservice has been initialized.
 func afterMicroserviceInitialized(ctx context.Context) error {
+	ceilingMode, err := readServiceTokenCeilingMode()
+	if err != nil {
+		return err
+	}
+
 	// Parse configuration.
 	if err := parseConfiguration(); err != nil {
 		return err
@@ -351,7 +356,7 @@ func afterMicroserviceInitialized(ctx context.Context) error {
 
 	// Serve the service-token mint endpoint (ADR-044 amendment) so a caller can
 	// exchange the shared service secret for a short-lived machine token.
-	registerServiceTokenHandler()
+	registerServiceTokenHandler(ceilingMode)
 
 	// Serve the OAuth 2.1 Authorization-Server Metadata (RFC 8414) when an issuer
 	// URL is configured (ADR-047). Absent an issuer the OAuth surface stays off,
@@ -738,6 +743,24 @@ func registerOAuthHandlers() {
 	}), identity.MaxSmallBodyBytes))
 }
 
+// This setting lives in the user-management deployment environment so older pods
+// can continue to decode the shared instance configuration during upgrades.
+const envServiceTokenCeilingMode = "DC_SERVICE_TOKEN_CEILING_MODE"
+
+func readServiceTokenCeilingMode() (identity.ServiceTokenCeilingMode, error) {
+	value, present := os.LookupEnv(envServiceTokenCeilingMode)
+	if !present {
+		return identity.ServiceTokenCeilingObserve, nil
+	}
+	mode := identity.ServiceTokenCeilingMode(value)
+	switch mode {
+	case identity.ServiceTokenCeilingObserve, identity.ServiceTokenCeilingEnforce:
+		return mode, nil
+	default:
+		return "", fmt.Errorf("%s=%q must be observe or enforce", envServiceTokenCeilingMode, value)
+	}
+}
+
 // registerServiceTokenHandler serves the service-token mint endpoint (ADR-044
 // amendment). A caller presents the shared service secret (compared constant-time
 // against this instance's configured copy) and receives a short-lived service
@@ -748,18 +771,23 @@ func registerOAuthHandlers() {
 //
 // It registers on the INTERNAL mux only (see InternalAuthMux): the public port does not
 // serve the mint, whatever sits in front of it.
-func registerServiceTokenHandler() {
+func registerServiceTokenHandler(mode identity.ServiceTokenCeilingMode) {
+	log.Info().Str("mode", string(mode)).Msg("shared-secret service-token ceiling mode")
+	Microservice.NewGaugeVec("service_token_ceiling_mode",
+		"Effective startup mode for the shared-secret service-token authority ceiling.", []string{"mode"}).
+		WithLabelValues(string(mode)).Set(1)
+
 	internalAuthMux().Handle(auth.ServiceTokenPath, identity.ServiceTokenHandler(
 		func() string { return Microservice.InstanceConfiguration.Infrastructure.ServiceAuth.Secret },
 		IdentityManager.IssueServiceToken,
 		identity.NewServiceCeilingObserver(Microservice.MetricsRegisterer(), Microservice.MetricsSubsystem()),
+		mode,
 	))
 	// The AREA-BOUND mint, beside it on the same internal listener: an area in
 	// auth.AreaBoundCallers presents its own credential (mounted here per area, never in the
 	// instance document), the subject is the area that matched, and the ceiling is ENFORCED for
 	// tokens minted here. (The area's pod still holds the shared secret until it is given a
 	// restricted instance document; see auth.AreaServiceTokenPath.)
-	// Nothing about the shared-secret endpoint above changes.
 	internalAuthMux().Handle(auth.AreaServiceTokenPath, identity.AreaServiceTokenHandler(
 		auth.AreaBoundCallerNames(),
 		readAreaMintCredential,

@@ -79,7 +79,7 @@ func TestInternalAuthRoutesAreOnTheInternalMuxAndNotThePublicOne(t *testing.T) {
 	ms := newUserManagementForRoutes(t, "")
 
 	registerKeyHandlers()
-	registerServiceTokenHandler()
+	registerServiceTokenHandler(identity.ServiceTokenCeilingObserve)
 
 	for _, tc := range []struct {
 		path string
@@ -109,7 +109,7 @@ func TestPublicHandlerAnswers404ForInternalEndpointsWithNoIngressInFront(t *test
 	ms.InstanceConfiguration.Infrastructure.ServiceAuth.Secret = "right-secret"
 
 	registerKeyHandlers()
-	registerServiceTokenHandler()
+	registerServiceTokenHandler(identity.ServiceTokenCeilingObserve)
 	registerOAuthHandlersIfEnabled()
 	registerSsoHandlersIfEnabled()
 	registerAdminHandler()
@@ -152,7 +152,7 @@ func TestInternalAuthListenerBindsTheConfiguredPort(t *testing.T) {
 	prevSrv := InternalAuthServer
 	t.Cleanup(func() { InternalAuthServer = prevSrv })
 
-	registerServiceTokenHandler()
+	registerServiceTokenHandler(identity.ServiceTokenCeilingObserve)
 
 	ms.InstanceConfiguration.Infrastructure.UserManagement.InternalPort = 0
 	require.Error(t, startInternalAuthListener(), "an unset port must be refused, not bound at random")
@@ -312,7 +312,7 @@ func TestSsoCallbackRouteIsRegisteredIffAnIssuerIsConfigured(t *testing.T) {
 // handler tests green and the metric absent.
 func TestServiceTokenHandlerIsWiredToTheCeilingObserver(t *testing.T) {
 	ms := newUserManagementForRoutes(t, "")
-	registerServiceTokenHandler()
+	registerServiceTokenHandler(identity.ServiceTokenCeilingObserve)
 
 	rec := httptest.NewRecorder()
 	ms.MetricsHandler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/metrics", nil))

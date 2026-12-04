@@ -90,6 +90,29 @@ func TestQuery_MintsThenCachesAndPassesAuth(t *testing.T) {
 	}
 }
 
+func TestQueryReturnsTypedStatusForServiceTokenCeilingRefusal(t *testing.T) {
+	const refusal = `{"code":"SERVICE_TOKEN_CEILING_VIOLATION","message":"request exceeds the caller's service-token authority ceiling"}`
+	mint := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != auth.ServiceTokenPath {
+			t.Errorf("unexpected request to %s after mint refusal", r.URL.Path)
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = w.Write([]byte(refusal))
+	}))
+	defer mint.Close()
+
+	// v1.11's client surfaces a non-200 mint response without decoding the body.
+	err := clientFor(mint, "shh").Query(context.Background(), mint.URL+"/graphql", "tenant-a", "query{x}", nil, nil)
+	var status *StatusError
+	if !errors.Is(err, ErrServiceToken) || !errors.As(err, &status) ||
+		status.Status != http.StatusForbidden || status.Body != refusal {
+		t.Fatalf("Query returned %v, want a mint StatusError with HTTP 403 and body %s", err, refusal)
+	}
+}
+
 func TestCachedTokenOnlyUsesTheCacheWithoutMinting(t *testing.T) {
 	var mints int32
 	mint := mintServer(t, "shh", &mints)
