@@ -179,11 +179,13 @@ func AreaPermissions(instanceId, area string) (Permissions, error) {
 	}
 	controlGrant(g, instanceId, area)
 	exceptionGrant(g, instanceId, area)
-	if messaging.RequestsIngestReadingAdmission(area) {
-		g.publish(messaging.IngestReadingAdmissionSubject(instanceId))
+	// The ingest areas report what they admitted; event-management reads it to size replay. A
+	// report is advisory and travels one way: nothing on the live path waits for an answer.
+	if messaging.ReportsIngestReadingUsage(area) {
+		g.publish(messaging.IngestReadingUsageSubject(instanceId))
 	}
 	if area == "event-management" {
-		g.subscribe(messaging.IngestReadingAdmissionSubject(instanceId))
+		g.subscribe(messaging.IngestReadingUsageSubject(instanceId))
 	}
 
 	// Every area may answer a request it received (a census, a purge, a kick, an authorization):
@@ -632,9 +634,9 @@ func ServiceUsersWithSharedLogin(instanceId string, areas []string) (map[string]
 	}
 	shared := ServicePermissions()
 	shared.Publish.Deny = append(shared.Publish.Deny, messaging.ReplayResolveSubject(instanceId),
-		messaging.IngestReadingAdmissionSubject(instanceId),
+		messaging.IngestReadingUsageSubject(instanceId),
 		messaging.InboxPrefix(config.NatsReplayRequester)+".>", messaging.InboxPrefix(config.NatsReplayResolver)+".>")
-	shared.Subscribe = &Rules{Deny: []string{messaging.InboxPrefix(config.NatsReplayRequester) + ".>", messaging.ReplayResolveSubject(instanceId), messaging.IngestReadingAdmissionSubject(instanceId)}}
+	shared.Subscribe = &Rules{Deny: []string{messaging.InboxPrefix(config.NatsReplayRequester) + ".>", messaging.ReplayResolveSubject(instanceId), messaging.IngestReadingUsageSubject(instanceId)}}
 	users[AppAccount][ServiceUser] = shared
 	return users, nil
 }

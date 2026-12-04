@@ -65,8 +65,9 @@ type LagCreditHooks struct {
 	// Shed is called for a first delivery the message stage refused, with the route that metered it and
 	// the cause.
 	Shed func(source, tenant string, stream string, route core.IngestRoute, cause core.IngestCause)
-	// SharedReadings charges fresh traffic to the tenant budget that replay also uses, when enabled.
-	SharedReadings func(tenant string, readings int) bool
+	// AdmittedReadings is told the readings a fresh-route admission let through, so failed-event
+	// replay can leave them room. It is a record, never a second gate.
+	AdmittedReadings func(tenant string, readings int)
 	// ReadingShed is called for a decoded message the reading stage refused (readings is its charge).
 	ReadingShed func(source, tenant string, readings int)
 	// Credit is called with the lag credit each fresh-route admission was judged against.
@@ -290,8 +291,8 @@ func (m ingestMeter) readings(source, tenant string, readings int) bool {
 			ok = lc.readCeiling.Admit(req).Admitted
 		}
 	}
-	if ok && m.route != core.RouteBacklog && lc.hooks.SharedReadings != nil {
-		ok = lc.hooks.SharedReadings(tenant, readings)
+	if ok && m.route != core.RouteBacklog && lc.hooks.AdmittedReadings != nil {
+		lc.hooks.AdmittedReadings(tenant, readings)
 	}
 	if !ok && lc.hooks.ReadingShed != nil {
 		lc.hooks.ReadingShed(source, tenant, readings)

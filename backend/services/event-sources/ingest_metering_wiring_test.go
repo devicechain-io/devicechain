@@ -4,7 +4,7 @@
 package main
 
 import (
-	"context"
+	"fmt"
 	"testing"
 	"time"
 
@@ -16,7 +16,6 @@ import (
 	"github.com/devicechain-io/dc-event-sources/processor"
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/messaging"
-	"github.com/devicechain-io/dc-microservice/natsauth/permtest"
 )
 
 // THE MODE SWITCH, through the code that wires it. resolveIngestMetering is tested on its own; this
@@ -91,40 +90,35 @@ func TestTheLagCreditModeWiresOneGateIntoBothGatewaySources(t *testing.T) {
 		"the composed gate passes a message its source metered itself")
 }
 
-func TestReplayEnabledFreshReadingRoutesShareAdmission(t *testing.T) {
+// LIVE ADMISSION NEVER ASKS EVENT-MANAGEMENT, whether failed-event replay is on or off. With no
+// broker connection at all -- event-management absent, slow, restarting -- every fresh-reading
+// route admits at the tenant's own ceiling, exactly as with replay off, and the readings are only
+// COUNTED for the report replay sizes itself from.
+func TestFreshReadingsAreAdmittedLocallyAndOnlyCounted(t *testing.T) {
 	savedLimited, savedReadings := ReadingLimitedCounter, ReadingsRateLimitedCounter
+	savedManager, savedUsage := NatsManager, IngestUsage
 	t.Cleanup(func() {
 		ReadingLimitedCounter, ReadingsRateLimitedCounter = savedLimited, savedReadings
+		NatsManager, IngestUsage = savedManager, savedUsage
 	})
 	ReadingLimitedCounter = prometheus.NewCounterVec(prometheus.CounterOpts{Name: "test_events_limited_total"}, []string{"source", "shed_class"})
 	ReadingsRateLimitedCounter = prometheus.NewCounterVec(prometheus.CounterOpts{Name: "test_readings_limited_total"}, []string{"source", "shed_class"})
 	for _, mode := range []IngestMetering{IngestMeteringLegacy, IngestMeteringLagCredit} {
-		t.Run(string(mode), func(t *testing.T) {
-			buildInMeteringModeWithReplay(t, mode, true)
-			saved := NatsManager
-			t.Cleanup(func() { NatsManager = saved })
-			broker := permtest.Start(t, Microservice.InstanceId)
-			start := func(area string) *messaging.NatsManager {
-				ms := &core.Microservice{
-					InstanceId: Microservice.InstanceId, FunctionalArea: area, Readiness: core.NewReadinessGate(),
-				}
-				ms.InstanceConfiguration.Infrastructure.Nats = broker.NatsConfiguration(area)
-				manager := messaging.NewNatsManager(ms, core.NewNoOpLifecycleCallbacks(), nil)
-				require.NoError(t, manager.Initialize(t.Context()))
-				t.Cleanup(manager.Close)
-				return manager
-			}
-			NatsManager = start("event-sources")
-			store := start("event-management")
-			shared := core.NewTenantRateLimiter(core.StaticCeiling(0.001, 1))
-			require.NoError(t, store.ServeIngestReadingAdmission(t.Context(), func(_ context.Context, tenant string, n int) (bool, error) {
-				return shared.AllowN(tenant, n), nil
-			}))
-			require.True(t, readingGate("http", "acme", time.Time{}, false, processor.OriginUntrusted, 1))
-			require.False(t, readingGate("integration", "acme", time.Time{}, false, processor.OriginIntegration, 1))
-			require.False(t, readingGate("mqtt", "acme", time.Time{}, false, processor.OriginAuthenticated, 1))
-			require.True(t, readingGate("mqtt", "other", time.Time{}, false, processor.OriginAuthenticated, 1))
-			require.True(t, readingGate("mqtt", "acme", time.Now().Add(-time.Hour), false, processor.OriginAuthenticated, 1))
-		})
+		for _, replay := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/replay=%v", mode, replay), func(t *testing.T) {
+				NatsManager = nil
+				IngestUsage = messaging.NewIngestUsageRecorder()
+				buildInMeteringModeWithReplay(t, mode, replay)
+				require.True(t, readingGate("http", "acme", time.Time{}, false, processor.OriginUntrusted, 1))
+				require.True(t, readingGate("integration", "acme", time.Time{}, false, processor.OriginIntegration, 1))
+				require.True(t, readingGate("mqtt", "acme", time.Time{}, false, processor.OriginAuthenticated, 1))
+				require.True(t, readingGate("mqtt", "acme", time.Now().Add(-time.Hour), false, processor.OriginAuthenticated, 1))
+				require.True(t, readingGate("mqtt", "acme", time.Time{}, true, processor.OriginAuthenticated, 1))
+				reports := IngestUsage.Reports("event-sources/test")
+				require.Len(t, reports, 1)
+				require.EqualValues(t, 3, reports[0].Tenants["acme"],
+					"fresh readings are counted; a redelivery and a timestamped backlog reading are not")
+			})
+		}
 	}
 }

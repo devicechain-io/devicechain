@@ -141,3 +141,16 @@ func TestIngestLimiter_AdmitSamplesChargesPerEvent(t *testing.T) {
 	assert.Equal(t, 600, roomy.AdmitSamples("acme", 600), "a budget with room admits the whole message")
 	assert.Equal(t, 0, roomy.AdmitSamples("acme", 0), "nothing to charge admits nothing")
 }
+
+// The recorder attached for failed-event replay is told what the limiter ADMITTED and nothing
+// else, and it can never refuse: admission stays the limiter's own local decision.
+func TestIngestLimiter_AdmittedReadingsAreCountedNotGated(t *testing.T) {
+	l := NewSampleLimiter(flatResolve(300), IngestLimiterMetrics{SamplesShed: counter()}, nil)
+	recorded := map[string]int{}
+	l.SetAdmittedReadings(func(tenant string, n int) { recorded[tenant] += n })
+	assert.True(t, l.AllowSamples("acme", 200))
+	assert.True(t, l.AllowSamples("acme", 100))
+	assert.False(t, l.AllowSamples("acme", 50), "the limiter's own ceiling still sheds")
+	assert.True(t, l.AllowSamples("acme", 0))
+	assert.Equal(t, map[string]int{"acme": 300}, recorded, "only admitted readings are counted")
+}

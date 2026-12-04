@@ -85,8 +85,8 @@ func writeBrokerPermissionsVarFile(rootdir string, st *State) error {
 	if err != nil {
 		return err
 	}
-	value, _ := lookupPath(authoringValues(st), splitPath("instance.config.infrastructure.messaging.failedEventReplay"))
-	replay, _ := value.(bool)
+	// Read as the services read it, so the grants follow the switch whatever its spelling.
+	replay := failedReplaySwitchOn(authoringValues(st))
 	sharedLogin := sharedLoginRetainedFor(st)
 	if replay && sharedLogin {
 		return fmt.Errorf("failed-event replay requires the transitional shared broker login to be retired")

@@ -43,6 +43,7 @@ var (
 	stopStreamSharding       context.CancelFunc
 	replayBroker             *messaging.NatsManager
 	replayFenceUnavailable   *prometheus.GaugeVec
+	replayUnavailable        *prometheus.GaugeVec
 	Microservice             *core.Microservice
 	// servicePeers is built once on initialization; each wiring site creates its own client.
 	servicePeers  *svcclient.Peers
@@ -266,6 +267,9 @@ func parseConfiguration() error {
 // registry panics. Initialize is where the process's own singletons are made, which is
 // what makes this the safe half; messaging.NewNatsManager carries the reasoning.
 func buildMetrics() {
+	replayUnavailable = Microservice.NewGaugeVec("failed_event_replay_unavailable",
+		"1 while failed-event replay is switched on but its resolver cannot run on this pod, by reason. The service keeps serving.",
+		[]string{"reason"})
 	replayFenceUnavailable = Microservice.NewGaugeVec("failed_event_replay_lifecycle_fence_unavailable",
 		"Whether the device lifecycle fence prevents failed-event replay from starting.", []string{"reason"})
 	graphql.InitLiveSubscriptionMetrics(Microservice)
@@ -719,8 +723,56 @@ func installReplayLifecycleFence(api *model.Api, open func() (*messaging.Distrib
 	return startupTTL, startupErr
 }
 
+// replayResolverReasons are the failed_event_replay_unavailable gauge's labels here.
+var replayResolverReasons = []string{"config_mismatch", "capability_key_missing", "broker_login_unavailable", "resolver_unavailable"}
+
+// disableReplayResolver leaves failed-event replay's resolver off on this pod, loudly. Replay is a
+// feature: a switch that disagrees with the chart, a missing capability key, a broker login or
+// grants that do not cover it -- none of these is a reason for device-management to stop serving
+// devices, the MQTT authorization callout, renewals or registration. Replay then waits in
+// event-management, item by item, as it does for any resolver that does not answer.
+func disableReplayResolver(reason string, err error) {
+	replayUnavailable.WithLabelValues(reason).Set(1)
+	log.Error().Err(err).Str("reason", reason).
+		Msg("Failed-event replay is switched on but its resolver cannot run; it stays OFF on this pod. Every device API keeps serving")
+}
+
+// startReplayResolver serves replay's resolver over the dedicated replay login, or reports why
+// it cannot. It never fails the service.
+func startReplayResolver(nmgr *messaging.NatsManager) {
+	if replayBroker != nil {
+		// A reconnect starts the resolver afresh.
+		replayBroker.Close()
+		replayBroker = nil
+	}
+	eventTime := processor.EventTimePolicy{MaxFutureSkew: InboundEventsProcessor.MaxFutureSkew}
+	resolver := processor.NewEventResolver(0, Api, "", eventTime, nil, nil, nil, nil, nil, nil)
+	key := os.Getenv(mscfg.EnvReplayCapabilityKey)
+	if key == "" {
+		disableReplayResolver("capability_key_missing", errors.New("failed-event replay is missing its capability key"))
+		return
+	}
+	broker, err := nmgr.OpenReplayConnection(mscfg.NatsReplayResolver)
+	if err != nil {
+		disableReplayResolver("broker_login_unavailable", err)
+		return
+	}
+	if err := processor.ServeFailedReplay(broker.Conn(), Microservice.InstanceId, resolver, broker.ReadFailedArchive, key, Api.ReplayDeviceIDWatermark); err != nil {
+		broker.Close()
+		disableReplayResolver("resolver_unavailable", err)
+		return
+	}
+	replayBroker = broker
+}
+
 func createNatsComponents(nmgr *messaging.NatsManager) error {
-	replayEnabled := Microservice.InstanceConfiguration.Infrastructure.Messaging.FailedEventReplay
+	for _, reason := range replayResolverReasons {
+		replayUnavailable.WithLabelValues(reason).Set(0)
+	}
+	replayEnabled, switchErr := mscfg.FailedEventReplaySwitch(Microservice.InstanceConfiguration.Infrastructure.Messaging.FailedEventReplay)
+	if switchErr != nil {
+		disableReplayResolver("config_mismatch", switchErr)
+	}
 	replayFenceUnavailable.WithLabelValues("lock_ttl_too_short").Set(0)
 	replayFenceUnavailable.WithLabelValues("lock_unavailable").Set(0)
 	ttl, fenceErr := installReplayLifecycleFence(Api, func() (*messaging.DistributedLock, time.Duration, error) {
@@ -873,21 +925,7 @@ func createNatsComponents(nmgr *messaging.NatsManager) error {
 	// Add and initialize inbound events processor.
 	InboundEventsProcessor = newInboundEventsProcessor()
 	if replayEnabled && fenceErr == nil && ttl >= messaging.ReplayDeviceFenceMinTTL {
-		eventTime := processor.EventTimePolicy{MaxFutureSkew: InboundEventsProcessor.MaxFutureSkew}
-		resolver := processor.NewEventResolver(0, Api, "", eventTime, nil, nil, nil, nil, nil, nil)
-		key := os.Getenv(mscfg.EnvReplayCapabilityKey)
-		if key == "" {
-			return fmt.Errorf("failed-event replay is missing its capability key")
-		}
-		broker, err := nmgr.OpenReplayConnection(mscfg.NatsReplayResolver)
-		if err != nil {
-			return err
-		}
-		if err := processor.ServeFailedReplay(broker.Conn(), Microservice.InstanceId, resolver, broker.ReadFailedArchive, key, Api.ReplayDeviceIDWatermark); err != nil {
-			broker.Close()
-			return err
-		}
-		replayBroker = broker
+		startReplayResolver(nmgr)
 	}
 	err = InboundEventsProcessor.Initialize(context.Background())
 	if err != nil {
