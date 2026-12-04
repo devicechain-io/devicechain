@@ -21,8 +21,9 @@ func TestControlAdmissionPolicyCASAndPurgeOnPostgres(t *testing.T) {
 	s := newPlacementPostgres(t)
 	ctx := context.Background()
 	db := s.sys(ctx)
+	tier := seedTier(t, s, "it-tier")
 	for _, tenant := range []string{"a", "b"} {
-		require.NoError(t, s.CreateTenant(ctx, &Tenant{Token: tenant, Enabled: true}))
+		require.NoError(t, s.CreateTenant(ctx, &Tenant{Token: tenant, Enabled: true, TierID: tier.ID}))
 	}
 	require.NoError(t, schema.NewControlAdmissionPolicySchema().Migrate(db))
 	require.NoError(t, schema.NewControlAdmissionPolicySchema().Migrate(db))
