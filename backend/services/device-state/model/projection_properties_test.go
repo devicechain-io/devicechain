@@ -138,6 +138,8 @@ func assertDroppedBatchComposition(t *testing.T, newAPI func(t *testing.T, name 
 		var result []DroppedMeasurement
 		for _, row := range rows {
 			row.ID, row.CreatedAt, row.UpdatedAt = 0, time.Time{}, time.Time{}
+			// PostgreSQL hands back time.Local; require.Equal compares the Location pointer, not the instant.
+			row.FirstTime, row.LastTime = row.FirstTime.UTC(), row.LastTime.UTC()
 			result = append(result, *row)
 		}
 		return result
