@@ -22,8 +22,15 @@ const ProtocolVersion = 1
 // OwnerRoleName is the login the affinity bootstrap job migrates as: the device-state schema's
 // owner on an affinity instance. It is neither the instance login (which v1.12 and `off` pods
 // use, and which must hold no write path into the schema) nor the runtime login, and its
-// credential is mounted only into the bootstrap job, never into a serving pod.
-func OwnerRoleName(instance string) string { return rdb.AreaRoleName(instance, Schema) + "_owner" }
+// credential is mounted only into the bootstrap job, never into a serving pod. It is
+// <instance>_device-state-owner: an area-login name (rdb.AreaRoleName) whose suffix holds no
+// underscore, so dcctl provisions, sizes, admits and drops it with the instance's other area logins,
+// and its Secret, dci-<instance>-rdb-device-state-owner, is a valid object name.
+func OwnerRoleName(instance string) string { return rdb.AreaRoleName(instance, OwnerLoginKey) }
+
+// OwnerLoginKey is the owner login's key among the instance's area logins: in its role name, its
+// Secret's name, and instance.areaDatabaseSecrets.
+const OwnerLoginKey = Schema + "-owner"
 
 // RuntimeRoleName is the login an `on` pod serves as: rdb.AreaRoleName, verify-only, owning
 // nothing and holding exactly RuntimeGrants.

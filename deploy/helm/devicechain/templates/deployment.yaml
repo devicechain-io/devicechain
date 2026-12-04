@@ -25,6 +25,11 @@ ADR-022 review hardening:
 {{- $areaBound := splitList "," (include "devicechain.areaBoundAreas" .) }}
 {{- $rootKeyAreas := splitList "," (include "devicechain.areasUsingRootKey" .) }}
 {{- $dbLoginAreas := splitList "," (include "devicechain.areaDatabaseLoginAreas" .) }}
+{{- /* device-state signs in as a login of its own only with projection.deviceAffinity on: its `on`
+pods are verify-only as <id>_device-state (devicechain.deviceAffinityOn). Off, the list is unchanged. */}}
+{{- if include "devicechain.deviceAffinityOn" . }}
+{{- $dbLoginAreas = append $dbLoginAreas "device-state" }}
+{{- end }}
 {{- $singleServingAreas := include "devicechain.singleServingAreas" . | fromJson }}
 {{- range $area := $enabledAreas }}
 {{- $mountRootKey := has $area $rootKeyAreas }}

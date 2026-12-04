@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"maps"
-	"strings"
 
 	"github.com/devicechain-io/dc-device-state/affinity"
 	mscfg "github.com/devicechain-io/dc-microservice/config"
@@ -47,14 +46,7 @@ type affinityGate struct {
 // `<instance>_device-state`. The document's map is copied, never rewritten: the instance login
 // stays what the rest of the process reads.
 func newAffinityGate(instance string, doc mscfg.DatastoreConfiguration, getenv func(string) string) (*affinityGate, error) {
-	legacy := ""
-	for k, v := range doc.Configuration {
-		if strings.EqualFold(k, "username") {
-			if s, ok := v.(string); ok {
-				legacy = s
-			}
-		}
-	}
+	legacy := docLogin(doc)
 	if legacy == "" {
 		return nil, errors.New("projection.deviceAffinity=on refused: the instance document names no relational " +
 			"store login, so the legacy role whose exclusion affinity proves is unknown")

@@ -64,6 +64,11 @@ var (
 )
 
 func main() {
+	// The affinity bootstrap Job runs `device-state bootstrap`: decided here, before Run, so the Job
+	// never starts a server.
+	if handled, code := runSubcommand(os.Args, runBootstrapJob); handled {
+		os.Exit(code)
+	}
 	callbacks := core.LifecycleCallbacks{
 		Initializer: core.LifecycleCallback{
 			Preprocess:  func(context.Context) error { return nil },
@@ -132,7 +137,7 @@ func newAffinityProjection() (projectionFactory, error) {
 func buildMetrics() {
 	StateMetrics = processor.NewStateMetrics(Microservice)
 	// Rows the per-device bound on the drop record deleted; the Api reports to it once a
-	// transaction has committed (see AfterRdb, which wires the two).
+	// transaction has committed (see afterRdb, which wires the two).
 	DroppedEvicted = Microservice.NewCounter("dropped_measurement_evicted_total",
 		"Dropped-measurement records evicted because a device exceeded its bound of distinct (key, reason) pairs; the oldest last-seen goes first.")
 	InactivitySweepMetrics = Microservice.NewPeriodicTaskMetrics("inactivity_sweep")
@@ -266,54 +271,7 @@ func afterMicroserviceInitialized(ctx context.Context) error {
 	// surface at all. Three answers is not a default.
 	Microservice.StartInstanceAuthGate(ctx)
 
-	// The three managers, their construction and the order of all four of their lifecycle
-	// phases now live in core/service. What stays here is what is genuinely this
-	// service's: which migrations, which oncreate callback, which schema, and the wiring
-	// in AfterRdb that has to happen between two of the constructions.
-	rdbSpec := &service.RdbSpec{
-		AppendOnly: nil, // Audit journal only.
-		Migrations: model.Migrations,
-		Instance:   Microservice.InstanceConfiguration.Persistence.Rdb,
-		Config:     Configuration.RdbConfiguration,
-	}
-	if AffinityGate != nil {
-		// `on`: the runtime login, verify-only. Off is the spec above, untouched.
-		rdbSpec = AffinityGate.rdbSpec(rdbSpec)
-	}
-	Svc = service.New(Microservice, service.Spec{
-		Rdb: rdbSpec,
-		// Runs once the rdb manager is initialized and before the other two are built.
-		// The Api wraps that manager and the GraphQL providers below carry the Api, so
-		// this is the one point in the sequence where this service has to run.
-		AfterRdb: func(ctx context.Context, m *service.Managers) error {
-			RdbManager = m.Rdb
-			if AffinityGate != nil {
-				// The marker and the legacy role's exclusion, before anything else is built.
-				if err := AffinityGate.afterRdb(ctx, RdbManager); err != nil {
-					return err
-				}
-			}
-			model.InitializeCaches(RdbManager)
-			Api = model.NewApi(RdbManager)
-			// Build every Prometheus instrument this service exports, before the NATS
-			// manager that consumes them.
-			buildMetrics()
-			wireDroppedEvictions(Api)
-			Api.OnProjectionParentWrites = StateMetrics.RecordParentWrites
-			return nil
-		},
-		Nats: &service.NatsSpec{OnCreate: createComponents},
-		GraphQL: &service.GraphQLSpec{
-			Schema:   graphql.SchemaContent,
-			Resolver: func() interface{} { return &graphql.SchemaResolver{} },
-			Providers: func() map[gqlcore.ContextKey]interface{} {
-				return map[gqlcore.ContextKey]interface{}{
-					gqlcore.ContextRdbKey: RdbManager,
-					gqlcore.ContextApiKey: Api,
-				}
-			},
-		},
-	})
+	Svc = service.New(Microservice, serviceSpec(createComponents))
 	if err := Svc.Initialize(ctx); err != nil {
 		if AffinityGate == nil {
 			return explainOffRefusal(err)
@@ -325,6 +283,65 @@ func afterMicroserviceInitialized(ctx context.Context) error {
 	if err := initializeOrphanSweep(ctx); err != nil {
 		return err
 	}
+	return nil
+}
+
+// serviceSpec is this service's managers as core/service builds them. The three managers, their
+// construction and the order of all four of their lifecycle phases live in core/service; what stays
+// here is what is genuinely this service's: which migrations, which login, which oncreate callback,
+// which schema, and the wiring in afterRdb that has to happen between two of the constructions. A
+// function of its own so a test can hold the spec an `on` pod is started with: its relational
+// manager verify-only as the runtime login, and its AfterRdb the gated one.
+func serviceSpec(onCreate projectionFactory) service.Spec {
+	rdbSpec := &service.RdbSpec{
+		AppendOnly: nil, // Audit journal only.
+		Migrations: model.Migrations,
+		Instance:   Microservice.InstanceConfiguration.Persistence.Rdb,
+		Config:     Configuration.RdbConfiguration,
+	}
+	if AffinityGate != nil {
+		// `on`: the runtime login, verify-only. Off is the spec above, untouched.
+		rdbSpec = AffinityGate.rdbSpec(rdbSpec)
+	}
+	return service.Spec{
+		Rdb: rdbSpec,
+		// Runs once the rdb manager is initialized and before the other two are built.
+		AfterRdb: afterRdb,
+		Nats:     &service.NatsSpec{OnCreate: onCreate},
+		GraphQL: &service.GraphQLSpec{
+			Schema:   graphql.SchemaContent,
+			Resolver: func() interface{} { return &graphql.SchemaResolver{} },
+			Providers: func() map[gqlcore.ContextKey]interface{} {
+				return map[gqlcore.ContextKey]interface{}{
+					gqlcore.ContextRdbKey: RdbManager,
+					gqlcore.ContextApiKey: Api,
+				}
+			},
+		},
+	}
+}
+
+// afterRdb runs once the rdb manager is initialized and before the other two are built. The Api
+// wraps that manager and the GraphQL providers carry the Api, so this is the one point in the
+// sequence where this service has to run. On an `on` pod it checks the marker and the legacy role's
+// exclusion first, and builds nothing when they fail. A function of its own so a test can see the
+// gate is called from here: core/service calls whatever the spec names, and a spec that named a
+// closure without the gate would start every `on` pod past it.
+func afterRdb(ctx context.Context, m *service.Managers) error {
+	RdbManager = m.Rdb
+	if AffinityGate != nil {
+		// The marker and the legacy role's exclusion, before anything else is built.
+		if err := AffinityGate.afterRdb(ctx, RdbManager); err != nil {
+			return err
+		}
+	}
+	model.InitializeCaches(RdbManager)
+	Api = model.NewApi(RdbManager)
+	// Build every Prometheus instrument this service exports, before the NATS
+	// manager that consumes them.
+	buildMetrics()
+	wireDroppedEvictions(Api)
+	Api.OnProjectionParentWrites = StateMetrics.RecordParentWrites
 	return nil
 }
 
