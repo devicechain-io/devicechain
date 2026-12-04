@@ -49,12 +49,16 @@ func newPgCertFixture(t *testing.T, mutate ...func(*ProvisioningProfileCreateReq
 	return &pgCertFixture{pgFixture: f, ca: ca, anchor: anchor}
 }
 
-func (f *pgCertFixture) registerLeaf(leaf *pkiNode) (*ProvisionResult, error) {
+func (f *pgCertFixture) registerLeaf(leaf *pkiNode, intermediates ...*pkiNode) (*ProvisionResult, error) {
 	profiles, err := f.api.X509ProfileAnchors(f.ctx)
 	if err != nil {
 		return nil, err
 	}
-	verified, err := x509trust.VerifyClientChain(f.ca.cert, []*x509.Certificate{leaf.cert}, time.Now())
+	chain := []*x509.Certificate{leaf.cert}
+	for _, issuer := range intermediates {
+		chain = append(chain, issuer.cert)
+	}
+	verified, err := x509trust.VerifyClientChain(f.ca.cert, chain, time.Now())
 	if err != nil {
 		return nil, err
 	}

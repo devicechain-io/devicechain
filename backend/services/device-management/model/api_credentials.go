@@ -550,6 +550,17 @@ func (api *Api) UpdateDeviceCredential(ctx context.Context, token string,
 				return gorm.ErrRecordNotFound
 			}
 		}
+		if x509 && request.Enabled.Set && !enabled && cur.TrustAnchorId != nil {
+			if !certMove {
+				if err := identity.LockTrustAnchorShareByID(tx, *cur.TrustAnchorId); err != nil {
+					return err
+				}
+			}
+			if err := api.disableX509Successors(tx, cur.TenantId, *cur.TrustAnchorId,
+				renewalPredecessors(tx, cur.TenantId, *cur.TrustAnchorId).Where("predecessor_credential_id = ?", cur.ID)); err != nil {
+				return err
+			}
+		}
 		if certMove && movedFrom != "" {
 			// The device it left is no longer found by the marker's expansion; see
 			// queueOwedRevocationKicksOnTx.

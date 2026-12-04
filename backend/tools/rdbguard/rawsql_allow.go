@@ -404,6 +404,27 @@ var rawSQLAllowList = []siteEntry{
 			"health counters. Raw because the anti-join and the re-checked bounded subquery have no gorm form.",
 	},
 
+	{
+		Path: "backend/services/device-management/model/api_x509_renewal_revocation.go", Func: "invalidateDeletedX509Successors", Count: 1,
+		Why: "a recursive CTE over device_certificate_renewals (the successor chain has no gorm form), used only as " +
+			"a subquery of a gorm-built, tenant-scoped credential statement. Both the anchor term and the " +
+			"recursive term bind tenant_id and device_id to the deleted credential's own tenant and device, " +
+			"and it returns ids only.",
+	},
+	{
+		Path: "backend/services/device-management/model/api_x509_renewal_revocation.go", Func: "Api.disableX509Successors", Count: 1,
+		Why: "a recursive CTE over device_certificate_renewals (the forward renewal chain has no gorm form), used " +
+			"only as a subquery of a gorm-built, tenant-scoped credential statement. Both terms bind tenant_id " +
+			"and trust_anchor_id to the revoked anchor's own tenant, and it returns ids only.",
+	},
+	{
+		Path: "backend/services/device-management/model/identity/x509_crl_stage.go", Func: "ArchiveCrlSerials", Count: 1,
+		Why: "INSERT ... SELECT copying serials from device_revoked_certificates into device_past_revoked_serials. " +
+			"The SQL is dynamic only by an optional constant anti-join on the stage table's name; the " +
+			"source is filtered by e.tenant_id = ? bound to the caller's tenant and the copied rows carry that " +
+			"same tenant_id, so one tenant's list can never archive another's serials. The caller holds the " +
+			"CRL-writer lock.",
+	},
 	// --- erasure ---
 	{
 		Path: "backend/core/tenantpurge/fence.go", Func: "PlantFence", Count: 1,

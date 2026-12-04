@@ -294,8 +294,8 @@ func newX509FixtureWith(t *testing.T, o fixtureOpts) *x509Fixture {
 		tables := []any{&model.EntityGroupFacetRef{}, &model.Device{}, &model.DeviceType{}, &model.DeviceProfile{}, &model.DeviceProfileVersion{}, &model.AutomationReviewPolicy{}, &model.AutomationReviewPolicyChange{}, &model.AutomationReviewBreakGlass{},
 			&model.DeviceProfileActivation{}, &model.MetricDefinition{}, &model.CommandDefinition{}, &model.DetectionRule{},
 			&model.DetectionRuleScopeRef{}, &model.ProvisioningProfile{}, &model.DeviceCredential{},
-			&model.PendingSessionKick{}, &model.PendingRevocationKick{}, &model.PendingRevocationExpansion{}, &model.PendingRevocationExpansionSerial{}, &model.DeviceTrustAnchor{}, &model.DeviceRevocationIssuer{},
-			&model.DeviceRevocationList{}, &model.DeviceRevokedCertificate{}, &model.DeviceCredentialChainLink{}}
+			&model.PendingSessionKick{}, &model.PendingRevocationKick{}, &model.PendingCertificateRetirementKick{}, &model.DeviceCertificateRenewal{}, &model.PendingRevocationExpansion{}, &model.PendingRevocationExpansionSerial{}, &model.DeviceTrustAnchor{}, &model.DeviceRevocationIssuer{},
+			&model.DeviceRevocationList{}, &model.DeviceRevokedCertificate{}, &model.DevicePastRevokedSerial{}, &model.DeviceCredentialChainLink{}}
 		api = model.NewApi(&rdb.RdbManager{Database: putest.NewSQLiteDB(t, tables...)})
 	}
 	api.DeviceSecretKey = dmtest.DeviceSecretKey()
@@ -312,6 +312,13 @@ func newX509FixtureWith(t *testing.T, o fixtureOpts) *x509Fixture {
 		respApi = o.wrap(api)
 	}
 	resp := mustResponder(t, nc, respApi, testChecker(t, credentialtest.NewStore()), creds.IssuerSeed, nil)
+	system, err := nats.Connect(srv.ClientURL(), nats.UserInfo(natsauth.SysUser, "sys"))
+	require.NoError(t, err)
+	t.Cleanup(system.Close)
+	resp.WithRenewalBroker(system)
+	api.CertificateSessionKicker = NewCertificateSessionKicker(system, "inst-1", func(context.Context) ([]string, error) {
+		return []string{srv.ID()}, nil
+	})
 	resp.Configure(0, 0, 0, metrics)
 	if o.configure != nil {
 		o.configure(t, resp, api)
