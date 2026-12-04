@@ -333,13 +333,15 @@ func checkFleetUnpostedLinesWork(t *testing.T, pageCost string) {
 	vacuumLedger(t, f)
 	call := count(db, planned)
 	require.Empty(t, genericLineWork(t, db, pageCost, call).growth(small[0], 32, 32))
-	require.NoError(t, f.db.Exec(`DROP INDEX "device-management".ix_fleet_operation_lines_tenant_planned`).Error)
+	for _, index := range []string{"ix_fleet_operation_lines_due_first", "ix_fleet_operation_lines_due_retry"} {
+		require.NoError(t, f.db.Exec(`DROP INDEX "device-management".`+index).Error)
+	}
 	require.NotEmpty(t, genericLineWork(t, db, pageCost, call).growth(small[0], 32, 32), "losing the tenant seek must exceed the same budget")
 
 	// Simulate a failed concurrent build. Duplicate planned tenants leave
 	// the index invalid. Replay must replace it, and then safely run again.
-	require.ErrorContains(t, f.db.Exec(`CREATE UNIQUE INDEX CONCURRENTLY ix_fleet_operation_lines_tenant_planned
- ON "device-management".fleet_operation_lines (tenant_id) WHERE posting = 'PLANNED'`).Error, "23505")
+	require.ErrorContains(t, f.db.Exec(`CREATE UNIQUE INDEX CONCURRENTLY ix_fleet_operation_lines_due_first
+ ON "device-management".fleet_operation_lines (tenant_id) WHERE posting = 'PLANNED' AND next_attempt_at IS NULL`).Error, "23505")
 	for range 2 {
 		require.NoError(t, schema.NewBoundedProbeIndexesSchema().Migrate(f.db))
 	}

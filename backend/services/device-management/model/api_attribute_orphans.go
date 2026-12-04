@@ -18,13 +18,6 @@ import (
 
 const attributeOrphanBatchSize = 1000
 
-// The scalar lookups use the unique, non-null devices primary key. Keeping
-// them correlated makes the probe cost depend on the asking tenant's rows.
-const (
-	orphanAttributeOwnerMissing  = "(SELECT 1 FROM devices WHERE devices.id = entity_attributes.entity_id) IS NULL"
-	orphanGenerationOwnerMissing = "(SELECT 1 FROM devices WHERE devices.id = entity_attribute_generations.device_id) IS NULL"
-)
-
 var deviceAttributeOrphansRemoved = promauto.NewCounterVec(prometheus.CounterOpts{
 	Name: "device_attribute_orphans_removed_total",
 	Help: "Orphaned device attribute and generation rows removed after previous-release device deletes.",
@@ -59,7 +52,7 @@ func (api *Api) CountOrphanedDeviceAttributes(ctx context.Context) (int64, error
 		}
 		var heads int64
 		if err := tx.Model(&AttributeGeneration{}).
-			Where(orphanGenerationOwnerMissing).
+			Where("(SELECT 1 FROM devices WHERE devices.id = entity_attribute_generations.device_id) IS NULL").
 			Count(&heads).Error; err != nil {
 			return err
 		}
@@ -75,14 +68,22 @@ func (api *Api) CountOrphanedDeviceAttributes(ctx context.Context) (int64, error
 // uses the bytewise device discriminator of the two covering probe indexes.
 // The digest's attribute join uses its ordinary, scope-and-key index paths.
 func orphanAttributeHalves(tx *gorm.DB) [2]*gorm.DB {
-	device := "entity_type = 'device'"
-	if tx.Dialector.Name() == "postgres" {
-		device = `entity_type COLLATE "C" = 'device'`
-	}
 	return [2]*gorm.DB{
-		tx.Model(&EntityAttribute{}).Where(device).Where(orphanAttributeOwnerMissing),
-		tx.Unscoped().Model(&EntityAttribute{}).Where(device).Where("deleted_at IS NOT NULL").Where(orphanAttributeOwnerMissing),
+		deviceAttributes(tx.Model(&EntityAttribute{})).Where("(SELECT 1 FROM devices WHERE devices.id = entity_attributes.entity_id) IS NULL"),
+		deviceAttributes(tx.Unscoped().Model(&EntityAttribute{})).Where("deleted_at IS NOT NULL").Where("(SELECT 1 FROM devices WHERE devices.id = entity_attributes.entity_id) IS NULL"),
 	}
+}
+
+// The owner checks are correlated scalar lookups on the unique, non-null devices
+// primary key, so the probe cost depends on the asking tenant's rows.
+//
+// deviceAttributes narrows to device attributes. On PostgreSQL the predicate is
+// spelled exactly as the probe indexes' own, so it implies them.
+func deviceAttributes(tx *gorm.DB) *gorm.DB {
+	if tx.Dialector.Name() == "postgres" {
+		return tx.Where(`entity_type COLLATE "C" = 'device'`)
+	}
+	return tx.Where("entity_type = 'device'")
 }
 
 // fleetOrphanProbeTimeout bounds the activation gate's probe. A variable only for a test.
@@ -127,7 +128,7 @@ func hasOrphanedDeviceAttributesOn(tx *gorm.DB) (bool, error) {
 		}
 	}
 	if err := tx.Model(&AttributeGeneration{}).
-		Where(orphanGenerationOwnerMissing).
+		Where("(SELECT 1 FROM devices WHERE devices.id = entity_attribute_generations.device_id) IS NULL").
 		Limit(1).Pluck("id", &hits).Error; err != nil {
 		return false, err
 	}

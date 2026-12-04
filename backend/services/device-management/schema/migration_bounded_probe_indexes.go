@@ -52,7 +52,6 @@ func boundedProbeIndexes() []probeIndex {
 	return []probeIndex{
 		{"ix_entity_attributes_device_orphan_probe", attributes, device + `deleted_at IS NULL`},
 		{"ix_entity_attributes_device_orphan_tombstone_probe", attributes, device + `deleted_at IS NOT NULL`},
-		{"ix_fleet_operation_lines_tenant_planned", lines, `(tenant_id) WHERE posting = 'PLANNED'`},
 		{"ix_fleet_operation_lines_due_first", lines, `(tenant_id, operation_id, ordinal) INCLUDE (id) WHERE posting = 'PLANNED' AND next_attempt_at IS NULL`},
 		{"ix_fleet_operation_lines_due_retry", lines, `(tenant_id, operation_id, next_attempt_at) INCLUDE (id, ordinal) WHERE posting = 'PLANNED' AND next_attempt_at IS NOT NULL`},
 	}

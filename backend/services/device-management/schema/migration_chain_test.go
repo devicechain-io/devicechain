@@ -5,6 +5,7 @@ package schema
 
 import (
 	"os"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -39,7 +40,13 @@ func TestBoundedProbeIndexKeysAndPredicates(t *testing.T) {
 	definitions := map[string]string{}
 	for _, index := range boundedProbeIndexes() {
 		definitions[index.name] = index.definition
+		// A line index keyed by the tenant alone is a trap: under the default random_page_cost
+		// an operation's line reads walk it and filter every one of the tenant's planned lines.
+		if index.table == (fleetProbeIndexSnapshot{}).TableName() {
+			require.True(t, strings.HasPrefix(index.definition, "(tenant_id, operation_id, "), index.name)
+		}
 	}
+	require.Len(t, definitions, 4)
 	for index, predicate := range map[string]string{
 		"ix_entity_attributes_device_orphan_probe":           "deleted_at IS NULL",
 		"ix_entity_attributes_device_orphan_tombstone_probe": "deleted_at IS NOT NULL",
