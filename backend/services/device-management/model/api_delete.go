@@ -286,6 +286,13 @@ func (api *Api) deleteEdgeEntity(ctx context.Context, etype entity.Type, model i
 	// the cascade above, so a stale positive stamp must not survive. A no-op for an entity
 	// that was never a member.
 	api.evictMemberships(ctx, string(etype), []uint{id})
+	if etype == entity.TypeDevice && api.TokenQuarantine != nil {
+		// The token is quarantined now. Read the retention window here, outside every lock, so a
+		// create refused on this replica can name when the token is available without asking the
+		// broker under its own locks.
+		tenant, _ := core.TenantFromContext(ctx)
+		api.tokenWindow.get(ctx, api.TokenQuarantine, tenant, true)
+	}
 	return true, nil
 }
 

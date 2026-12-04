@@ -113,3 +113,42 @@ func (api *Api) downstreamDrainedEarly(ctx context.Context, row *DeviceTokenTomb
 	delete(p.entries, key)
 	return true
 }
+
+// tokenWindowTTL is how long a replica trusts its copy of the retention window. The prune pass
+// reads it every pass while any tombstone exists, so a change to stream retention reaches every
+// replica's refusals within this long.
+const tokenWindowTTL = 2 * time.Minute
+
+// tokenWindowCache holds the broker's retention window for token reuse. The window is the
+// instance's: it is read from the streams' live retention, the same for every tenant. Its age is
+// measured on the wall clock, never on the deletion clock tests move.
+type tokenWindowCache struct {
+	mu     sync.Mutex
+	window time.Duration
+	readAt time.Time
+	now    func() time.Time
+}
+
+// get answers the window, reading it from the broker only when fill is set and the copy is
+// missing or stale. A failed or non-positive read is not kept and answers false: no retention
+// evidence, no expiry.
+func (c *tokenWindowCache) get(ctx context.Context, broker TokenQuarantineBroker, tenant string, fill bool) (time.Duration, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	clock := c.now
+	if clock == nil {
+		clock = time.Now
+	}
+	if !c.readAt.IsZero() && clock().Sub(c.readAt) < tokenWindowTTL {
+		return c.window, true
+	}
+	if !fill || broker == nil {
+		return 0, false
+	}
+	window, err := broker.DownstreamWindow(ctx, tenant)
+	if err != nil || window <= 0 {
+		return 0, false
+	}
+	c.window, c.readAt = window, clock()
+	return window, true
+}

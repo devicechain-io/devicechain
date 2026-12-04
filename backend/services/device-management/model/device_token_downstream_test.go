@@ -97,3 +97,92 @@ func TestADrainedBacklogEndsTheQuarantineBeforeTheRetentionBound(t *testing.T) {
 	_, err = f.api.CreateDevice(f.ctx, request)
 	require.NoError(t, err)
 }
+
+// countingQuarantineBroker counts every broker call, for the create paths that must make none.
+type countingQuarantineBroker struct {
+	*quarantineTestBroker
+	calls int
+}
+
+func (b *countingQuarantineBroker) CaptureBarrier(ctx context.Context) (TokenDrainBarrier, error) {
+	b.calls++
+	return b.quarantineTestBroker.CaptureBarrier(ctx)
+}
+
+func (b *countingQuarantineBroker) BarrierDrained(ctx context.Context, tenant, token string, barrier TokenDrainBarrier) (bool, error) {
+	b.calls++
+	return b.quarantineTestBroker.BarrierDrained(ctx, tenant, token, barrier)
+}
+
+func (b *countingQuarantineBroker) DownstreamWindow(ctx context.Context, tenant string) (time.Duration, error) {
+	b.calls++
+	return b.quarantineTestBroker.DownstreamWindow(ctx, tenant)
+}
+
+// A registration holds its provisioning profile FOR UPDATE while it checks the token, so the
+// check must not wait on the broker: the refusal is decided from the tombstone row and the
+// replica's cached retention window, both while the MQTT store drains and after. The prune pass
+// is the control: it is where the broker is asked, and the count sees it.
+func TestARefusedRegistrationAsksTheBrokerNothing(t *testing.T) {
+	f := newProvFixture(t)
+	base, now := quarantineTestSetup(t, f, true)
+	broker := &countingQuarantineBroker{quarantineTestBroker: base}
+	f.api.TokenQuarantine = broker
+	f.profile("pp-1", ProvisionAllowNew)
+	const external = "serial-9"
+	_, err := f.register("pp-1", external, material(806))
+	require.NoError(t, err)
+	quarantineTestDelete(t, f, ProvisionedDeviceToken(external))
+
+	register := func() {
+		t.Helper()
+		before := broker.calls
+		_, err := f.register("pp-1", external, material(806))
+		var refusal *ProvisioningRefusal
+		require.ErrorAs(t, err, &refusal)
+		require.Equal(t, TokenQuarantinedCode, refusal.Code)
+		require.Equal(t, before, broker.calls, "a refused registration called the broker under the profile lock")
+	}
+	register() // still draining the MQTT store
+
+	before := broker.calls
+	base.drained = true
+	require.NoError(t, f.api.PruneDeviceTokenTombstones(f.ctx))
+	require.Greater(t, broker.calls, before, "control: the prune pass asks the broker")
+	register() // drained, waiting on the retention window
+
+	// Another replica, whose copy of the window is missing or stale: it still refuses, and still
+	// without asking.
+	f.api.tokenWindow.mu.Lock()
+	f.api.tokenWindow.readAt = time.Time{}
+	f.api.tokenWindow.mu.Unlock()
+	register()
+	require.NoError(t, f.api.PruneDeviceTokenTombstones(f.ctx))
+
+	*now = now.Add(base.window)
+	before = broker.calls
+	_, err = f.register("pp-1", external, material(806))
+	require.NoError(t, err, "the window has passed: the cached window decides without the broker")
+	require.Equal(t, before, broker.calls)
+}
+
+// With no copy of the retention window the create path refuses rather than ask the broker.
+func TestTheCreatePathRefusesWithoutAWindowRatherThanAskTheBroker(t *testing.T) {
+	var cache tokenWindowCache
+	broker := &countingQuarantineBroker{quarantineTestBroker: &quarantineTestBroker{window: time.Hour}}
+	_, ok := cache.get(context.Background(), broker, "acme", false)
+	require.False(t, ok)
+	require.Zero(t, broker.calls)
+	window, ok := cache.get(context.Background(), broker, "acme", true)
+	require.True(t, ok)
+	require.Equal(t, time.Hour, window)
+	clock := time.Now()
+	cache.now = func() time.Time { return clock }
+	cache.readAt = clock
+	_, ok = cache.get(context.Background(), broker, "acme", false)
+	require.True(t, ok)
+	clock = clock.Add(tokenWindowTTL)
+	_, ok = cache.get(context.Background(), broker, "acme", false)
+	require.False(t, ok, "a stale copy is not used")
+	require.Equal(t, 1, broker.calls)
+}

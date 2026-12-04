@@ -122,6 +122,8 @@ type Api struct {
 	tokenPruneToken  string
 	// tokenDownstream is this replica's progress proving deleted tokens' streams drained early.
 	tokenDownstream tokenDownstreamProgress
+	// tokenWindow is this replica's copy of the broker's retention window for token reuse.
+	tokenWindow tokenWindowCache
 
 	// FleetNatsConfig supplies informational broker evidence at START and RESUME.
 	// Nil means fail-closed MQTT is off; it never gates execution or settlement.
