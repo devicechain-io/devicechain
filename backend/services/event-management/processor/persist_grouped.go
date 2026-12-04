@@ -92,7 +92,11 @@ func (ep *EventPersistenceWorker) writeEach(tx *gorm.DB, batch []pendingEvent) (
 		p := &batch[i]
 		pevent, err := ep.baseEvent(p.ctx, *p.event)
 		if err == nil {
-			_, err = ep.writeEvent(p.ctx, tx, pevent, *p.event)
+			var won bool
+			won, err = claimTrackedSource(p.ctx, tx, *p.event)
+			if err == nil && won {
+				_, err = ep.writeEvent(p.ctx, tx, pevent, *p.event)
+			}
 		}
 		if err != nil {
 			// Stop here: on Postgres the transaction is aborted, or rolled back to the
@@ -113,7 +117,22 @@ func (ep *EventPersistenceWorker) writeGrouped(tx *gorm.DB, batch []pendingEvent
 			return ep.writeEach(tx, batch)
 		}
 	}
-	groups, seq, failedAt, err := ep.groupBatch(batch)
+	// Claim tracked sources before the optimistic savepoint. On a failed group,
+	// the entire transaction (receipts included) rolls back before writeEach.
+	var skipped map[int]bool
+	for i, p := range batch {
+		won, err := claimTrackedSource(p.ctx, tx, *p.event)
+		if err != nil {
+			return i, err
+		}
+		if !won {
+			if skipped == nil {
+				skipped = make(map[int]bool)
+			}
+			skipped[i] = true
+		}
+	}
+	groups, seq, failedAt, err := ep.groupBatch(batch, skipped)
 	if err != nil {
 		return failedAt, err
 	}
@@ -191,11 +210,14 @@ func (ep *EventPersistenceWorker) writeGroups(tx *gorm.DB, batch []pendingEvent,
 // groupBatch builds every grouped message's rows, without any SQL, and files them by
 // tenant in order of each tenant's first message. A message whose rows cannot be built is
 // returned as the one to blame, before anything is written.
-func (ep *EventPersistenceWorker) groupBatch(batch []pendingEvent) ([]*tenantGroup, []sequentialMessage, int, error) {
+func (ep *EventPersistenceWorker) groupBatch(batch []pendingEvent, skipped map[int]bool) ([]*tenantGroup, []sequentialMessage, int, error) {
 	var groups []*tenantGroup
 	byTenant := map[string]*tenantGroup{}
 	var seq []sequentialMessage
 	for i := range batch {
+		if skipped[i] {
+			continue
+		}
 		p := &batch[i]
 		pevent, err := ep.baseEvent(p.ctx, *p.event)
 		if err != nil {
@@ -228,7 +250,11 @@ func (ep *EventPersistenceWorker) groupBatch(batch []pendingEvent) ([]*tenantGro
 			r.TenantId = p.tenant
 		}
 		if p.event.AltId != nil {
-			m.alt = &model.AltIdKey{DeviceToken: p.event.SourceDeviceToken, AltId: *p.event.AltId, OccurredTime: p.event.OccurredTime}
+			m.alt = &model.AltIdKey{
+				DeviceToken:  pevent.DeviceToken,
+				AltId:        *p.event.AltId,
+				OccurredTime: pevent.OccurredTime,
+			}
 		}
 		g, ok := byTenant[p.tenant]
 		if !ok {

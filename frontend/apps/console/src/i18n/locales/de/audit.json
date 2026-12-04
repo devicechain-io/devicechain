@@ -1,0 +1,17 @@
+{
+  "actorPlaceholder": "Nach Akteur filtern…",
+  "allOperationsPlaceholder": "Alle Vorgänge",
+  "colActor": "Akteur",
+  "colOperation": "Vorgang",
+  "colRows": "Zeilen",
+  "colTable": "Tabelle",
+  "colTarget": "Ziel",
+  "colTime": "Zeit",
+  "description": "Jede Änderung am Register dieses Mandanten, konstruktionsbedingt aufgezeichnet.",
+  "empty": "Keine passenden Audit-Einträge.",
+  "loading": "Audit-Protokoll wird geladen…",
+  "opCreate": "Erstellen",
+  "opDelete": "Löschen",
+  "opUpdate": "Ändern",
+  "title": "Audit"
+}

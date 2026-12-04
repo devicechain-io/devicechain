@@ -17,6 +17,7 @@ import (
 	"github.com/devicechain-io/dc-microservice/entity"
 	dcgraphql "github.com/devicechain-io/dc-microservice/graphql"
 	"github.com/devicechain-io/dc-microservice/limit"
+	"github.com/devicechain-io/dc-microservice/messaging"
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/rs/zerolog/log"
 	"gorm.io/datatypes"
@@ -874,6 +875,24 @@ func (api *Api) UpdateDevice(ctx context.Context, token string, request *DeviceU
 // UpdateDeviceWithBreakGlass is UpdateDevice with the reason a device is moved out of a type
 // bound to a protected device profile outside review.
 func (api *Api) UpdateDeviceWithBreakGlass(ctx context.Context, token string, request *DeviceUpdateRequest, breakGlassReason *string) (*Device, error) {
+	lock := api.replayDeviceLock.Load()
+	if lock == nil || !request.Enabled.Set {
+		return api.updateDevice(ctx, token, request, breakGlassReason)
+	}
+	tenant, ok := core.TenantFromContext(ctx)
+	if !ok {
+		return nil, core.ErrNoTenant
+	}
+	var device *Device
+	err := (*lock)(ctx, messaging.ReplayDeviceLock(tenant, token), func(locked context.Context) error {
+		var err error
+		device, err = api.updateDevice(locked, token, request, breakGlassReason)
+		return err
+	})
+	return device, err
+}
+
+func (api *Api) updateDevice(ctx context.Context, token string, request *DeviceUpdateRequest, breakGlassReason *string) (*Device, error) {
 	matches, err := api.DevicesByToken(ctx, []string{token})
 	if err != nil {
 		return nil, err

@@ -5,6 +5,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	"github.com/devicechain-io/dc-device-state/config"
@@ -94,6 +95,20 @@ func parseConfiguration() error {
 	}
 	Configuration = config
 	return nil
+}
+
+type projectionFactory func(*messaging.NatsManager) error
+
+func selectProjectionComponents(mode config.DeviceAffinity, affinity func() (projectionFactory, error)) (projectionFactory, error) {
+	if mode == config.DeviceAffinityOn {
+		return affinity()
+	}
+	return createNatsComponents, nil
+}
+
+func newAffinityProjection() (projectionFactory, error) {
+	return nil, errors.New("projection.deviceAffinity=on refused in v1.12: affinity requires its bootstrap marker and tables, " +
+		"database role isolation with a dedicated verify-only runtime login, and affinity broker streams and durables")
 }
 
 // buildMetrics creates this service's Prometheus instruments exactly once.
@@ -224,6 +239,11 @@ func afterMicroserviceInitialized(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	// Select the startup path once, before auth, migrations or broker setup.
+	createComponents, err := selectProjectionComponents(Configuration.Projection.DeviceAffinity, newAffinityProjection)
+	if err != nil {
+		return err
+	}
 
 	// Auth degrades instead of failing startup (ADR-022 decision 3): fetch the
 	// validator in the background and gate the data plane on readiness rather
@@ -257,9 +277,10 @@ func afterMicroserviceInitialized(ctx context.Context) error {
 			// manager that consumes them.
 			buildMetrics()
 			wireDroppedEvictions(Api)
+			Api.OnProjectionParentWrites = StateMetrics.RecordParentWrites
 			return nil
 		},
-		Nats: &service.NatsSpec{OnCreate: createNatsComponents},
+		Nats: &service.NatsSpec{OnCreate: createComponents},
 		GraphQL: &service.GraphQLSpec{
 			Schema:   graphql.SchemaContent,
 			Resolver: func() interface{} { return &graphql.SchemaResolver{} },

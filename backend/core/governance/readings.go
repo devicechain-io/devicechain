@@ -44,3 +44,23 @@ func ReadingCeiling(resolve core.TenantCeilingResolver) core.TenantCeilingResolv
 		return c
 	}
 }
+
+// ShedCeiling applies the ingest contention policy while preserving the source of the ceiling.
+func ShedCeiling(base core.TenantCeilingResolver, level func() int,
+	priority func(string) (int, bool)) core.TenantCeilingResolver {
+	return func(tenant string) core.TenantCeiling {
+		ceiling := base(tenant)
+		floor := level()
+		if floor <= 0 {
+			return ceiling
+		}
+		prio, resolved := priority(tenant)
+		if !resolved {
+			// A pending priority may belong to a gold tenant.
+			return ceiling
+		}
+		limits := Limits{RatePerSecond: ceiling.RatePerSecond, Burst: ceiling.Burst}.Shed(ShedFactor(ShedClassOf(prio), floor))
+		ceiling.RatePerSecond, ceiling.Burst = limits.RatePerSecond, limits.Burst
+		return ceiling
+	}
+}

@@ -307,7 +307,9 @@ CREATE TABLE "command-delivery".commands (
  cause_alarm_key text,
  cause_position_derived boolean,
  proposal_token character varying(64),
- origin_class character varying(16)
+ origin_class character varying(16),
+ control_would_refuse character varying(32),
+ control_generation bigint
 );
 CREATE TABLE "command-delivery".device_gate_syncs (
  id bigint NOT NULL,

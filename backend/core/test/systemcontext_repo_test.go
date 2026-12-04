@@ -46,10 +46,17 @@ var sanctionedSystemContexts = map[string][]string{
 	"backend/core/secrets/selftest.go":           {"SelfTest"},
 	"backend/core/secrets/store.go":              {"gormStore.ctxDB"},
 	"backend/services/ai-inference/model/api.go": {"Api.AIProviders", "Api.sys"},
+	// Reads one scalar, the device ID sequence's last value, which is instance-wide and holds no
+	// tenant row; the replay fence compares it to bound which device IDs a replay may see.
+	"backend/services/device-management/model/api.go": {"Api.ReplayDeviceIDWatermark"},
 	// The reconciler's candidate read lists (tenant, intent) hints across tenants, one statement,
 	// and returns nothing a caller may act on: every acquire, renew and completion after it runs
 	// under that tenant's own core.WithTenant.
-	"backend/services/automation/model/api_tick.go": {"Api.intentTickCandidates"},
+	//
+	// The prune pass reserves a bounded batch of (tenant, intent) hints on the maintenance queue.
+	// It deletes nothing; each evidence deletion runs under that tenant's own core.WithTenant
+	// and names the tenant in its predicate.
+	"backend/services/automation/model/api_tick.go": {"Api.intentTickCandidates", "Api.intentPruneCandidates"},
 	"backend/services/command-delivery/processor/CommandDeliveryProcessor.go": {
 		"CommandDeliveryProcessor.deliverPendingCommands", "CommandDeliveryProcessor.sweepLocked",
 		"CommandDeliveryProcessor.failUnacknowledgedPulls",
@@ -83,6 +90,10 @@ var sanctionedSystemContexts = map[string][]string{
 	"backend/services/device-management/model/api_configuration_report_maintenance.go": {"Api.configurationReportTenants"},
 	// Expiry discovers at most ten tenant IDs (no row is read); every operation read and transition then uses that tenant's own context.
 	"backend/services/device-management/model/api_fleet_expiry_sweep.go": {"Api.fleetExpiryTenants"},
+	// The lapsed-claim sweep discovers at most ten tenant IDs (no claim is read); each tenant's claims are then marked under that tenant's own core.WithTenant.
+	"backend/services/device-management/model/api_control_claims_sweep.go": {"Api.controlClaimSweepTenants"},
+	// The target snapshot sweep discovers at most twenty expired snapshots' ids and tenants (no member row is read); every delete then runs under that tenant's own core.WithTenant.
+	"backend/services/device-management/model/api_fleet_target_snapshots.go": {"Api.fleetSnapshotsDue"},
 	// Bulk-change settlement discovers only tenant IDs (no line, report or document is read); every candidate read, decision and evidence close then runs under that tenant's own core.WithTenant.
 	"backend/services/device-management/model/api_fleet_settlement.go": {"Api.settlementTenants", "Api.SweepFleetSettlement"},
 	// The bulk-change reconciler lag gauge is an instance-wide aggregate with no tenant label: one statement takes the oldest waiting report's age across every tenant's awaiting lines, each join bound to the line's own tenant, and returns one number, never row content.
@@ -104,7 +115,7 @@ var sanctionedSystemContexts = map[string][]string{
 	"backend/services/device-management/model/session_kick_pending.go": {
 		"Api.tenantsOwingKicks", "Api.observeSessionKicks",
 	},
-	"backend/services/device-management/model/session_kick_revocation.go":     {"Api.tenantsOwingRevocationKicks"},
+	"backend/services/device-management/model/session_kick_revocation.go":     {"Api.tenantsOwingCertificateKicks"},
 	"backend/services/device-management/model/api_x509_revocation_markers.go": {"Api.tenantsOwingMarkers"},
 	// The agent-proposal reaper: one conditional update that can only move overdue PROPOSED rows to EXPIRED.
 	"backend/services/device-management/model/api_agent_proposals.go": {"Api.ExpireAgentProposals"},
@@ -112,6 +123,9 @@ var sanctionedSystemContexts = map[string][]string{
 	// 30-day retention purge: one bounded DELETE of proposals decided more than 30 days ago,
 	// never a PROPOSED one; neither reads a row back nor writes anything but that.
 	"backend/services/command-delivery/model/agent_approval.go": {"Api.ExpireAgentProposals", "Api.PurgeAgentProposals"},
+	// The renewal-admission migration adds nullable queue columns (instance-wide DDL) and runs one
+	// update that disables every pin a pre-release callout left staged, in all tenants.
+	"backend/services/device-management/schema/migration_x509_renewal_admission.go": {"NewX509RenewalAdmissionSchema"},
 	"backend/services/device-management/schema/migration_credential_secret_digest.go": {
 		"CountForeignCredentialDigests", "DigestPlaintextCredentialSecrets",
 	},
@@ -125,6 +139,9 @@ var sanctionedSystemContexts = map[string][]string{
 	"backend/services/device-state/processor/StateProcessor.go": {"StateProcessor.runInactivityMonitor"},
 	// The deletion resweep reads due watermark keys of every tenant in one bounded read (no event or anchor data); every cleanup and schedule write runs under that row's own core.WithTenant.
 	"backend/services/event-management/model/entity_deletion_watermarks.go": {"Api.DueEntityDeletionWatermarks"},
+	// Replay schedules across tenant IDs and removes expired receipt keys in bounded batches.
+	// Claims, archive reads and event writes stay tenant scoped.
+	"backend/services/event-management/model/failed_replay.go": {"Api.PendingReplayTenants", "Api.PruneReplayReceipts"},
 	// The analytics surface (functions, views, grants and its generation row) is instance-wide DDL with no tenant rows; the reconcile runs under one advisory lock for the whole instance.
 	"backend/services/event-management/model/analytics_generation.go": {"withAnalyticsGeneration"},
 	"backend/services/event-management/model/lifecycle.go":            {"ApplyDataLifecyclePolicies"},

@@ -278,6 +278,9 @@ var sizedByTheirOwnTag = map[string]bool{
 	"io.devicechain.devicemanagement.PResolvedEvent.processed":              true,
 	"io.devicechain.devicemanagement.PResolvedEvent.gateway_token":          true,
 	"io.devicechain.devicemanagement.PResolvedEvent.device_incarnation":     true,
+	"io.devicechain.devicemanagement.PResolvedEvent.sender_principal_kind":  true,
+	"io.devicechain.devicemanagement.PResolvedEvent.sender_principal_id":    true,
+	"io.devicechain.devicemanagement.PResolvedEvent.recovery_source":        true,
 }
 
 // fieldsBeyondOneByteTags names every field of the writer's messages whose number does
@@ -311,14 +314,13 @@ func TestResolvedWireFieldNumbersFitTheTagSize(t *testing.T) {
 			"do not fit; size their tags with protowire.SizeTag:\n  %s", tagSize, strings.Join(beyond, "\n  "))
 	}
 
-	// The negative control: field 21 added to each message must be named. (21, because
-	// PResolvedEvent already holds fields 16 to 20, each sized by its own tag.)
+	// The negative control: a new two-byte tag in each message must be named.
 	for _, message := range resolvedWireMessages {
 		fdp := protodesc.ToFileDescriptorProto(File_resolvedevent_dc_resolved_events_proto)
 		for _, m := range fdp.MessageType {
 			if m.GetName() == message {
 				m.Field = append(m.Field, &descriptorpb.FieldDescriptorProto{
-					Name: proto.String("twenty_first"), JsonName: proto.String("twenty_first"), Number: proto.Int32(21),
+					Name: proto.String("added_later"), JsonName: proto.String("addedLater"), Number: proto.Int32(25),
 					Label: descriptorpb.FieldDescriptorProto_LABEL_OPTIONAL.Enum(),
 					Type:  descriptorpb.FieldDescriptorProto_TYPE_STRING.Enum(),
 				})
@@ -329,8 +331,8 @@ func TestResolvedWireFieldNumbersFitTheTagSize(t *testing.T) {
 			t.Fatalf("the extended descriptor does not build: %v", err)
 		}
 		beyond := fieldsBeyondOneByteTags(t, file)
-		if len(beyond) != 1 || !strings.Contains(beyond[0], message+".twenty_first") {
-			t.Errorf("field 21 added to %s: named %v, want exactly it", message, beyond)
+		if len(beyond) != 1 || !strings.Contains(beyond[0], message+".added_later") {
+			t.Errorf("field 25 added to %s: named %v, want exactly it", message, beyond)
 		}
 	}
 }

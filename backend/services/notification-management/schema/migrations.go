@@ -6,9 +6,21 @@ package schema
 import (
 	"github.com/devicechain-io/dc-microservice/secrets"
 	gormigrate "github.com/go-gormigrate/gormigrate/v2"
+
+	"github.com/devicechain-io/dc-microservice/rdb/migrationreg"
 )
 
-// Migrations is the ordered notification-management schema history (ADR-017). The
+// MigrationChain is this area's migration chain. Its legacy prefix, listed below, is the chain
+// exactly as it stood when migrations began to register themselves, and it is FROZEN: never
+// reorder, remove or append to it (testdata/frozen-migration-ids.txt pins it byte-for-byte, and
+// an existing database's pending work depends on that order). A NEW migration lives in its own
+// file and registers itself there, with an ID that sorts after every ID below:
+//
+//	var _ = MigrationChain.Register(NewFooSchema())
+//
+// The registered migrations run after the prefix, in ID order (core/rdb/migrationreg).
+//
+// The chain is the ordered notification-management schema history (ADR-017). The
 // service had no persistence before N.B; these are its initial tables. The shared
 // secrets table (ADR-059) holds each channel's envelope-encrypted delivery secret
 // (this is the first consumer of the secret store, S3); its migration is owned by
@@ -20,21 +32,27 @@ import (
 // The secret-store entry stays SEPARATE on purpose: that table is core's schema, shared by every
 // service that seals with the instance KEK, so it is not this area's to fold in.
 //
-// CHANGING THE SCHEMA: append a migration here. Never edit the baseline — it builds from its own
+// CHANGING THE SCHEMA: register a migration (above). Never edit the baseline — it builds from its own
 // frozen snapshot types precisely so it does not track the live models.
-var (
-	Migrations = []*gormigrate.Migration{
-		secrets.NewSecretStoreSchema(),
-		NewBaselineSchema(),
-		NewQuietHoursSchema(),
-		NewNotificationStateCycleSchema(),
-		NewNotificationAttemptsSchema(),
-		NewNotifyOnClearSchema(),
-		NewClearAnnouncementSchema(),
-		NewNotifyOnClearSinceSchema(),
-		NewStateSourceSchema(),
-		NewEscalationBaseSchema(),
-		NewPositionDerivedSchema(),
-		NewSuppressionHoldSchema(),
-	}
+var MigrationChain = migrationreg.NewChain("notification-management",
+	secrets.NewSecretStoreSchema(),
+	NewBaselineSchema(),
+	NewQuietHoursSchema(),
+	NewNotificationStateCycleSchema(),
+	NewNotificationAttemptsSchema(),
+	NewNotifyOnClearSchema(),
+	NewClearAnnouncementSchema(),
+	NewNotifyOnClearSinceSchema(),
+	NewStateSourceSchema(),
+	NewEscalationBaseSchema(),
+	NewPositionDerivedSchema(),
+	NewSuppressionHoldSchema(),
 )
+
+// Migrations is the chain gormigrate runs: MigrationChain's frozen prefix, then every registered
+// migration in ID order. It is assembled in init, which Go runs after every package-level
+// variable — every registration included — is initialized; an assembly fault panics there, so a
+// process with a bad chain never starts.
+var Migrations []*gormigrate.Migration
+
+func init() { Migrations = MigrationChain.MustAssemble() }

@@ -139,7 +139,11 @@ func TestTheDeclaredChecksumIsTheOneTheInlinePathWouldHaveStamped(t *testing.T) 
 	stamped := strings.TrimSpace(rest[:strings.Index(rest, "\n")])
 
 	doc, install := composedForTest(t, st)
-	declared := strconv.Quote(instanceConfigChecksum(doc))
+	runtime, err := instanceRuntimeDocument(doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	declared := strconv.Quote(instanceConfigChecksum(runtime))
 	if declared != stamped {
 		t.Errorf("the declared checksum is %s and the chart would have stamped %s: moving an "+
 			"instance onto a dcctl-owned Secret would roll every pod for no change", declared, stamped)

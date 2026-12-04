@@ -23,9 +23,11 @@ ADR-022 review hardening:
 {{- $blobMountAreas := include "devicechain.blobMountAreas" . | fromJsonArray }}
 {{- $enabledAreas := splitList "," (include "devicechain.enabledAreas" .) }}
 {{- $areaBound := splitList "," (include "devicechain.areaBoundAreas" .) }}
+{{- $rootKeyAreas := splitList "," (include "devicechain.areasUsingRootKey" .) }}
 {{- $dbLoginAreas := splitList "," (include "devicechain.areaDatabaseLoginAreas" .) }}
 {{- $singleServingAreas := include "devicechain.singleServingAreas" . | fromJson }}
 {{- range $area := $enabledAreas }}
+{{- $mountRootKey := has $area $rootKeyAreas }}
 {{- /* The area-bound mint credentials this Deployment mounts: user-management mounts every
 enabled area-bound area's (it checks them), an area-bound area mounts its own, and no other
 Deployment mounts any. */}}
@@ -141,7 +143,16 @@ spec:
   external-broker MQTT source, is fenced by a per-source lease (one pod reads each such
   source, the others stand by) and needs no rollout strategy.
   */}}
+  {{- $replayEnabled := ($root.Values.instance.config.infrastructure.messaging | default dict).failedEventReplay }}
+  {{- if $root.Values.instance.existingSecret }}
+  {{- $replayEnabled = $root.Values.failedEventReplayEnabled }}
+  {{- end }}
+  {{- $replayArea := and $replayEnabled (has $area (list "event-management" "device-management")) }}
   {{- $strategy := get $areaCfg "strategy" | default "RollingUpdate" }}
+  {{- if $replayArea }}
+  {{- /* Drain the previous writer and lifecycle replicas before the first coverage cutoff. */}}
+  {{- $strategy = "Recreate" }}
+  {{- end }}
   {{- $replicas := int (get $areaCfg "replicas" | default $root.Values.replicas) }}
   {{/*
   Areas that can only ever have ONE SERVING pod, whatever the rollout strategy. This is a
@@ -175,7 +186,7 @@ spec:
   {{- if and (hasKey $singleServingAreas $area) (eq $strategy "RollingUpdate") (not (has (toString $maxSurge) (list "0" "0%"))) }}
   {{- fail (printf "functionalAreas.%s: strategy RollingUpdate with rollingUpdate.maxSurge %v starts the new pod before the old one stops, so every rollout briefly runs two serving pods of an area that can only run ONE. Use strategy Recreate (what this area ships with), or set rollingUpdate.maxSurge to 0 and rollingUpdate.maxUnavailable to 1 (chart-wide settings) so the old pod stops first. %s" $area $maxSurge (get $singleServingAreas $area)) }}
   {{- end }}
-  {{- if and (eq $strategy "Recreate") (gt $replicas 1) }}
+  {{- if and (eq $strategy "Recreate") (gt $replicas 1) (not $replayArea) }}
   {{- fail (printf "functionalAreas.%s: strategy Recreate stops every pod before starting any, so replicas above 1 buys nothing during a rollout and leaves the area down for the whole gap — and outside a rollout it is simply N permanent pods. Use replicas:1 with Recreate, or RollingUpdate if this area supports warm standbys (got replicas:%v)." $area $replicas) }}
   {{- end }}
   {{- if and (eq $strategy "Recreate") (eq $area "event-sources") }}
@@ -358,6 +369,8 @@ spec:
                   name: {{ include "devicechain.superuserSecret" $root | quote }}
                   key: password
                   optional: true
+            - name: DC_SERVICE_TOKEN_CEILING_MODE
+              value: {{ get $areaCfg "serviceTokenCeilingMode" | default "observe" | quote }}
             {{- end }}
             {{- /* The device auth callout's SEEDS, from the instance's own callout Secret
             (devicechain.calloutSecret) into device-management and NO OTHER AREA — that
@@ -417,6 +430,27 @@ spec:
                   optional: true
             {{- end }}
             {{- end }}
+            {{- if $replayArea }}
+            {{- if eq $area "event-management" }}
+            - name: DC_REPLAY_WRITER_ROLLOUT
+              value: {{ $strategy | quote }}
+            - name: DC_REPLAY_PREVIEW_REPLICAS
+              value: {{ $replicas | quote }}
+            {{- end }}
+            {{- $replayRole := ternary "event-replay" "event-replay-resolver" (eq $area "event-management") }}
+            {{- range $env, $key := dict "DC_NATS_REPLAY_USER" "user" "DC_NATS_REPLAY_PASSWORD" "password" }}
+            - name: {{ $env }}
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "devicechain.natsLoginSecret" (dict "root" $root "area" $replayRole) | quote }}
+                  key: {{ $key }}
+            {{- end }}
+            - name: DC_REPLAY_CAPABILITY_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "devicechain.natsLoginSecret" (dict "root" $root "area" "event-replay") | quote }}
+                  key: capability-key
+            {{- end }}
             {{- /* This area's OWN relational-store login, from the Secret named for this area alone
             (devicechain.areaDatabaseSecret), for the areas whose serving pods sign in as a login of
             their own (devicechain.areaDatabaseLoginAreas). REQUIRED at the pod, unlike the broker
@@ -444,6 +478,9 @@ spec:
             {{- range $e := get $areaCfg "extraEnv" | default list }}
             {{- if hasPrefix "DC_RDB_" (toString (get $e "name")) }}
             {{- fail (printf "functionalAreas.%s.extraEnv sets %s. Variables named DC_RDB_* carry an area's own database login, which the chart projects from that area's own Secret; an extraEnv entry of the same name would replace it. Remove the entry: to change an area's database login, change the Secret named by instance.areaDatabaseSecrets.%s." $area (toString (get $e "name")) $area) }}
+            {{- end }}
+            {{- if and (eq $area "user-management") (eq (get $e "name") "DC_SERVICE_TOKEN_CEILING_MODE") }}
+            {{- fail "Set functionalAreas.user-management.serviceTokenCeilingMode to configure DC_SERVICE_TOKEN_CEILING_MODE, and remove the duplicate entry from extraEnv." }}
             {{- end }}
             {{- end }}
             {{- with get $areaCfg "extraEnv" }}
@@ -514,6 +551,11 @@ spec:
             - name: instance-config
               mountPath: /etc/dci-config
               readOnly: true
+            {{- if $mountRootKey }}
+            - name: root-key
+              mountPath: /etc/dci-root-key
+              readOnly: true
+            {{- end }}
             - name: microservice-config
               mountPath: /etc/dct-config
               readOnly: true
@@ -529,16 +571,31 @@ spec:
       volumes:
         {{- /* 🔴 An area-bound area mounts its REDUCED runtime document (devicechain.areaConfigSecret),
         at the same path, and never the instance document: that one carries every shared credential
-        (the service-auth secret, the root key, the database owner's password, the broker logins).
+        (the service-auth secret, the database owner's password, the broker logins).
         It never mounts the migrate document either, which keeps the owner's credential; only the
         area's migration Job does. */}}
+        {{- /* v1.12 adds the dedicated Secret and keeps the full instance document mounted in
+        key-using areas so a restarted v1.11 binary can still read its key from the document.
+        A later release switches those areas to instance-runtime once every supported
+        rolling-upgrade baseline can read the dedicated Secret. */}}
         - name: instance-config
           secret:
             {{- if has $area $areaBound }}
             secretName: {{ include "devicechain.areaConfigSecret" (dict "root" $root "area" $area "purpose" "runtime") }}
             {{- else }}
             secretName: {{ include "devicechain.instanceConfigSecret" $root }}
+            items:
+              - key: {{ if $mountRootKey }}instance{{ else }}instance-runtime{{ end }}
+                path: instance
             {{- end }}
+        {{- if $mountRootKey }}
+        - name: root-key
+          secret:
+            secretName: {{ include "devicechain.rootKeySecret" $root }}
+            items:
+              - key: rootKey
+                path: rootKey
+        {{- end }}
         - name: microservice-config
           configMap:
             name: {{ include "devicechain.microserviceConfigMap" $root }}

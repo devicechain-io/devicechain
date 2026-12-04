@@ -8,14 +8,10 @@ import "sort"
 // The service-token authority ceiling: for each calling service, the authorities it may ask
 // user-management to put in a service token.
 //
-// Today the mint endpoint checks that the secret is right and that each requested authority
-// exists, and nothing more, so any holder of the shared secret can ask for "*" under any
-// subject. The ceiling is the missing authorization step. It is a TABLE, not a policy engine:
-// the callers are a small set fixed by the deployment, and a new caller is a code change
-// (a new svcclient.New call) that already needs review, so the table changes in the same
-// review. In this release it is only OBSERVED (the verdict is counted and logged, and the
-// token is minted as before); refusing is a later release's decision, taken from what the
-// observation shows.
+// The callers are a small set fixed by the deployment. A new caller is a code change
+// (a new svcclient.New call), so the table changes in the same review. The shared-secret
+// mint endpoint counts these verdicts in both modes and refuses non-within verdicts in
+// enforce mode.
 
 // ServiceCeilingVerdict is the outcome of judging one mint request against the ceiling. The set
 // is closed because the verdict is a metric label.
@@ -95,8 +91,8 @@ type ServiceCeilingResult struct {
 	Offending []string
 }
 
-// CheckServiceCeiling judges a mint request. It decides nothing: the caller records the result and
-// (in a later release) acts on it.
+// CheckServiceCeiling judges a mint request. The mint handler uses the result to record
+// the check and decide whether to sign.
 //
 // Order matters and is fixed: the wildcard outranks everything, then an unknown caller, then an
 // over-ceiling request. A request that is both unknown and a wildcard is a wildcard.

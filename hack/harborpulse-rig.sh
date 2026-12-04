@@ -143,6 +143,7 @@
 #   hack/harborpulse-rig.sh run       the offline controls, then the clean day and every control, in batches
 #   hack/harborpulse-rig.sh all       up + run
 #   hack/harborpulse-rig.sh controls  the offline controls only (no cluster)
+#   hack/harborpulse-rig.sh selftest  the shell judges only (no Go or cluster)
 #   hack/harborpulse-rig.sh down      delete the cluster and dcctl's local state for it
 #
 # USING AN INSTANCE YOU ALREADY HAVE. Set DC_HPRIG_KUBECONFIG and DC_HPRIG_KUBE_CONTEXT (and
@@ -152,7 +153,7 @@
 # current context.
 # `run` deploys the sink there too (it needs ko and the cluster's localhost:5000 registry), but it
 # cannot admit the sink's address to that instance's egress: the instance must run
-# outbound-connectors with lpwanDownlink.enabled, event-management with calculatedBackfill.enabled
+# automation, outbound-connectors with lpwanDownlink.enabled, event-management with calculatedBackfill.enabled
 # and a TSDB pool holding persistence.writers + 1 + 4 connections, and allow the sink's ClusterIP (`dcctl upgrade --dev-allow-egress <ip>` on a
 # local cluster), or every delivery is refused and the sink invariants are red.
 #
@@ -197,7 +198,8 @@ version="${DC_HPRIG_VERSION:-}"
 controls="${DC_HPRIG_CONTROLS:-all}"
 batch_size="${DC_HPRIG_BATCH:-12}"
 min_free_gb="${DC_HPRIG_MIN_FREE_GB:-60}"
-exe="$(go env GOEXE 2>/dev/null || true)"
+exe=""
+case "${1:-}" in up|run|all|down) exe="$(go env GOEXE 2>/dev/null || true)" ;; esac
 dcctl="$repo_root/backend/cli/build/dcctl$exe"
 simulator="$state_dir/bin/dc-simulator$exe"
 verifier="$state_dir/bin/scenario-verify$exe"
@@ -337,6 +339,10 @@ runs=(
   "witness||"
   "isolation-cross-read|--scenario-defect isolation-cross-read|tenant-isolation"
   "mcp-wrong-answer|--scenario-defect mcp-wrong-answer|mcp-fleet-qa"
+  "intent-plan-posted|--scenario-defect intent-plan-posted|intent-no-effect"
+  "intent-shadow-report-wrong|--scenario-defect intent-shadow-report-wrong|intent-shadow-observes"
+  "intent-group-off-by-one-zone|--scenario-defect intent-group-off-by-one-zone|intent-shadow-observes"
+  "intent-manual-edit-skipped|--scenario-defect intent-manual-edit-skipped|intent-shadow-observes"
 )
 
 # ---------------------------------------------------------------------------
@@ -364,7 +370,7 @@ judge() {
   case "$passed" in
     false)
       case "$want" in
-        charger-mqtt-stored|charger-x509-admitted|connectivity-alarm|config-applied|pull-commands-complete|tenant-isolation|mcp-fleet-qa)
+        charger-mqtt-stored|charger-x509-admitted|connectivity-alarm|config-applied|pull-commands-complete|tenant-isolation|mcp-fleet-qa|intent-shadow-observes|intent-no-effect)
           local other
           other="$(jq -r --arg n "$want" '[.invariants[] | select(.passed == false and .name != $n) | .name] | join(",")' "$report")"
           [[ -z "$other" ]] || { echo "control also turned $other red"; return 1; }
@@ -413,9 +419,13 @@ offline_controls() {
     fail "the verifier's or the sink's own controls failed (go test ./scenarioverify/ ./scenariosink/ in backend/sims/dc-simulator)"
   (cd "$repo_root/backend/sims/dc-simulator" && go test -count=1 -run 'TestEachS6ControlTurnsExactlyItsInvariantRed|TestS6|TestHarborpulseS6' ./scenarioverify/ ./sim/ >/dev/null) || fail "S6 controls failed"
   (cd "$repo_root/backend/sims/dc-simulator" && go test -count=1 -run 'TestEachS7Control|TestS7|TestHarborpulseS7' ./scenarioverify/ ./sim/ >/dev/null) || fail "S7 controls failed"
+  (cd "$repo_root/backend/sims/dc-simulator" && go test -count=1 -run 'Test.*HarborpulseShadow' ./scenarioverify/ ./sim/ >/dev/null) || fail "SHADOW controls failed"
   pass "the verifier: a clean day passes, each planted defect turns exactly its invariant red"
   pass "the sink: what real MQTT, SMTP and HTTP clients deliver is recorded exactly"
+  shell_selftest
+}
 
+shell_selftest() {
   local d="$state_dir/judge" out
   mkdir -p "$d"
   printf '%s\n' '{"invariants":[{"name":"flood-escalates","passed":true},{"name":"backfill-stored","passed":true}]}' >"$d/green.json"
@@ -433,7 +443,7 @@ offline_controls() {
     red "${c##*:} -> $out"
   done
   local invariant
-  for invariant in charger-mqtt-stored charger-x509-admitted connectivity-alarm config-applied pull-commands-complete tenant-isolation mcp-fleet-qa; do
+  for invariant in charger-mqtt-stored charger-x509-admitted connectivity-alarm config-applied pull-commands-complete tenant-isolation mcp-fleet-qa intent-shadow-observes intent-no-effect; do
     jq -n --arg n "$invariant" '{invariants:[{name:$n,passed:false},{name:"flood-escalates",passed:true}]}' >"$d/s6-red.json"
     judge "$invariant" 1 "$d/s6-red.json" >/dev/null || fail "S6 judge refused $invariant alone red"
     jq '.invariants[1].passed=false' "$d/s6-red.json" >"$d/s6-collateral.json"
@@ -645,9 +655,14 @@ functionalAreas:
       calculatedBackfill:
         enabled: true
 VALUES
-  say "bootstrapping $instance with LPWAN downlink and calculated backfill"
+  say "bootstrapping $instance with LPWAN downlink, calculated backfill and Automation"
   "$dcctl" bootstrap local "$instance" --yes --no-escrow --cluster "$cluster" --host localhost --no-tls \
     --enable-area outbound-connectors --enable-area mcp --dev-allow-egress "$ip" --values "$(winpath "$state_dir/harborpulse-values.yaml")" "${images[@]}"
+  # Automation is an area-bound area: the chart refuses it until the broker authenticates, which
+  # bootstrap configures only after its pre-install render, so it is enabled on the bootstrapped
+  # instance (the way hack/intent-rig.sh does), not named on the bootstrap itself.
+  say "enabling Automation on $instance"
+  "$dcctl" enable-area local "$instance" automation --kube-context "$kube_context"
   require_s6_broker
   forward forward-up-mcp.log traefik svc/traefik "$http_port:80"
   require_s7_mcp
@@ -884,6 +899,67 @@ check_plan() {
   done
 }
 
+shadow_psql() {
+  k -n "$shadow_pg_ns" exec "$shadow_pg_pod" -c postgres -- psql -U postgres -d "$1" -v ON_ERROR_STOP=1 -Atqc "$2" | tr -d '\r'
+}
+
+shadow_find_db() {
+  local db found=""
+  for db in "${shadow_dbs[@]}"; do
+    if [[ "$(shadow_psql "$db" "SELECT to_regclass('$1') IS NOT NULL")" == t ]]; then
+      [[ -z "$found" ]] || return 1
+      found="$db"
+    fi
+  done
+  [[ -n "$found" ]] && printf '%s\n' "$found"
+}
+
+shadow_setup() {
+  local pg db_rows
+  pg="$(k get clusters.postgresql.cnpg.io -A -o json | jq -er '
+    [.items[] | select(.metadata.name == "dc-rdb" and (.status.currentPrimary // "") != "")]
+    | select(length == 1) | .[0] | "\(.metadata.namespace) \(.status.currentPrimary)"')" ||
+    fail "SHADOW: could not locate the isolated cluster's Postgres primary"
+  read -r shadow_pg_ns shadow_pg_pod <<<"$pg"
+  db_rows="$(shadow_psql postgres "SELECT datname FROM pg_database WHERE NOT datistemplate AND datname <> 'postgres'")"
+  mapfile -t shadow_dbs <<<"$db_rows"
+  shadow_auto_db="$(shadow_find_db 'automation.intent_plans')" || fail "SHADOW: no unique Automation database"
+  shadow_dm_db="$(shadow_find_db '"device-management".device_configuration_revisions')" || fail "SHADOW: no unique device-management database"
+}
+
+# Capture stored plan samples, desired heads and the corresponding revision numbers.
+collect_shadow_evidence() {
+  local port="$1" hs="$2" file="$3" tenant plans heads
+  tenant="$(jq -er '.tenant | select(test("^[a-zA-Z0-9_-]+$"))' "$hs")" || return 1
+  # 23.5 is scenario-verify's WatchTo. The verifier reads after the usual settle interval.
+  until curl -fsS --max-time 3 "http://127.0.0.1:$port/status" 2>/dev/null | jq -e '
+    .scenario.started and (.scenario.day > 0 or .scenario.simHour >= 23.5)' >/dev/null; do
+    sleep 2
+  done
+  plans="$(shadow_psql "$shadow_auto_db" "
+    SET TIME ZONE 'UTC';
+    SELECT coalesce(jsonb_agg(jsonb_build_object('evaluatedAt', p.evaluated_at, 'version', p.version,
+      'epoch', p.epoch, 'devices', p.sample::jsonb)), '[]'::jsonb)
+    FROM automation.intent_plans p JOIN automation.intents i ON i.id = p.intent_id AND i.tenant_id = p.tenant_id
+    WHERE p.tenant_id = '$tenant' AND i.token = 'hp-east-quay-dim-pin'")" || return 1
+  heads="$(shadow_psql "$shadow_dm_db" "
+    SET TIME ZONE 'UTC';
+    SELECT jsonb_build_object('tenant', '$tenant', 'at', now(),
+      'posts', (SELECT count(*) FROM \"device-management\".fleet_operations WHERE tenant_id = '$tenant'),
+      'lines', (SELECT count(*) FROM \"device-management\".fleet_operation_lines WHERE tenant_id = '$tenant'),
+      'heads', coalesce(jsonb_object_agg(d.token, jsonb_build_object('value', a.value,
+        'lastUpdated', a.last_updated, 'revision', coalesce(r.revision, 0))), '{}'::jsonb))
+    FROM \"device-management\".devices d
+    JOIN \"device-management\".entity_attributes a ON a.tenant_id = d.tenant_id AND a.entity_id = d.id
+      AND a.entity_type = 'device' AND a.scope = 'SHARED' AND a.attr_key = 'dim' AND a.deleted_at IS NULL
+    LEFT JOIN LATERAL (
+      SELECT max(revision) AS revision FROM \"device-management\".device_configuration_revisions
+      WHERE tenant_id = d.tenant_id AND device_id = d.id
+    ) r ON true
+    WHERE d.tenant_id = '$tenant' AND d.deleted_at IS NULL")" || return 1
+  jq -e --argjson plans "$plans" '. + {plans:$plans}' <<<"$heads" >"$file.tmp" && mv -f -- "$file.tmp" "$file"
+}
+
 # run_batch <n> <of> <run-name...>: create, run, judge and destroy one batch (see plan_batches).
 # A run that fails its judgement sets rig_bad; a broken environment still fails at once. It is
 # never called in a condition, which would switch errexit off for everything it runs.
@@ -915,7 +991,7 @@ run_batch() {
     hs="$(winpath "$HOME/.devicechain/sims/$sname.json")"
     if [[ "$name" == witness ]]; then s7_peer_handshake="$hs"; s7_peer_port="$port"; fi
     # shellcheck disable=SC2086 # the flags are words on purpose
-    start_bg "$state_dir/$sname.sim.log" env "DC_SIM_HARBORPULSE_SINK_URL=http://127.0.0.1:$sink_port" "$simulator" --handshake "$hs" --port "$port" $flags
+    start_bg "$state_dir/$sname.sim.log" env "DC_SIM_HARBORPULSE_SINK_URL=http://127.0.0.1:$sink_port" DC_SIM_HARBORPULSE_SHADOW=1 "$simulator" --handshake "$hs" --port "$port" $flags
     bg_pids+=("$last_bg")
     sims+=("$sname|$port|$want|$hs")
   done
@@ -954,6 +1030,10 @@ run_batch() {
   for s in "${sims[@]}"; do
     IFS='|' read -r sname port want_inv hsp <<<"$s"
     [[ "$hsp" != "$s7_peer_handshake" ]] || continue
+    local shadow_file="$state_dir/$sname.shadow.json"
+    rm -f -- "$shadow_file"
+    start_bg "$state_dir/$sname.shadow.log" collect_shadow_evidence "$port" "$hsp" "$shadow_file"
+    bg_pids+=("$last_bg")
     # Only the clean run and S7 controls need the shared B session. This keeps
     # legacy control batches below MCP's per-caller session/rate ceilings.
     local s7_flags=()
@@ -962,7 +1042,8 @@ run_batch() {
         s7_flags=(--peer-handshake "$s7_peer_handshake" --peer-sim "http://127.0.0.1:$s7_peer_port"
           --mcp "http://localhost:$http_port/api/mcp" --oauth-client "$s7_oauth_client") ;;
     esac
-    start_bg "$state_dir/$sname.verify.log" "$verifier" --handshake "$hsp" --sim "http://127.0.0.1:$port" \
+    start_bg "$state_dir/$sname.verify.log" "$verifier" --handshake "$hsp" --sim "http://127.0.0.1:$port" --day 0 \
+      --shadow-evidence "$(winpath "$shadow_file")" \
       "${s7_flags[@]}" \
       --sink "http://127.0.0.1:$sink_port" --auth-callout-log "$(winpath "$auth_log")" --report "$(winpath "$state_dir/$sname.report.json")"
     bg_pids+=("$last_bg")
@@ -1004,6 +1085,7 @@ cmd_run() {
   k get ns "$namespace" >/dev/null 2>&1 || fail "no instance $instance on $kube_context: run 'hack/harborpulse-rig.sh up' first"
   require_s6_broker
   build_tools
+  shadow_setup
   if ! k -n "$sink_ns" get deploy hp-sink >/dev/null 2>&1; then
     say "deploying the scenario sink"
     deploy_sinks
@@ -1050,6 +1132,7 @@ case "$rig_cmd" in
   run) cmd_run ;;
   all) cmd_up; cmd_run ;;
   controls) offline_controls ;;
+  selftest) shell_selftest ;;
   down) cmd_down ;;
-  *) fail "usage: hack/harborpulse-rig.sh up | run | all | controls | down" ;;
+  *) fail "usage: hack/harborpulse-rig.sh up | run | all | controls | selftest | down" ;;
 esac

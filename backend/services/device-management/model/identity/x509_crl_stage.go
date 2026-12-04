@@ -149,6 +149,11 @@ func ApplyStagedEntries(tx *gorm.DB, tenant string, anchorId uint, list *DeviceR
 		return 0, 0, err
 	}
 	removed = int(n)
+	if removed > 0 {
+		if err = ArchiveCrlSerials(tx, tenant, anchorId, list, true); err != nil {
+			return 0, 0, err
+		}
+	}
 	if err = tx.Exec("DELETE FROM device_revoked_certificates WHERE "+scope+
 		" AND NOT EXISTS (SELECT 1 FROM "+crlStageTable+" s WHERE s.serial = device_revoked_certificates.serial AND s.reason = device_revoked_certificates.reason)",
 		args...).Error; err != nil {
@@ -162,4 +167,18 @@ func ApplyStagedEntries(tx *gorm.DB, tenant string, anchorId uint, list *DeviceR
 		return 0, 0, err
 	}
 	return newly, removed, nil
+}
+
+// ArchiveCrlSerials preserves serials that the current list is about to lose.
+// A changed reason leaves the serial in the current list. A list deletion
+// removes every serial. The caller holds the CRL-writer lock.
+func ArchiveCrlSerials(tx *gorm.DB, tenant string, anchorId uint, list *DeviceRevocationList, onlyDropped bool) error {
+	query := "INSERT INTO device_past_revoked_serials (tenant_id, trust_anchor_id, issuer_key, issuer_name, serial) " +
+		"SELECT e.tenant_id, e.trust_anchor_id, e.issuer_key, e.issuer_name, e.serial FROM device_revoked_certificates e " +
+		"WHERE e.tenant_id = ? AND e.trust_anchor_id = ? AND e.revocation_list_id = ? AND e.kind = 'CRL' " +
+		"AND e.issuer_key = ? AND e.issuer_name = ?"
+	if onlyDropped {
+		query += " AND NOT EXISTS (SELECT 1 FROM " + crlStageTable + " s WHERE s.serial = e.serial)"
+	}
+	return tx.Exec(query+" ON CONFLICT DO NOTHING", tenant, anchorId, list.ID, list.IssuerKey, list.IssuerName).Error
 }

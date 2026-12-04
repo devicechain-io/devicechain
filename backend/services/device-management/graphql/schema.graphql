@@ -3823,6 +3823,30 @@ type DeviceCredentialSearchResults {
     pagination: SearchResultsPagination!
 }
 
+"""A certificate replacement pinned on an existing device."""
+type DeviceCertificateRenewal {
+    """Cursor for reading older renewals."""
+    id: ID!
+    """Token of the credential being replaced."""
+    predecessorToken: String!
+    """Token of the replacement credential pinned beside it."""
+    replacementToken: String!
+    """Certificate fingerprint of the predecessor."""
+    predecessorFingerprint: String!
+    """Certificate fingerprint of the replacement."""
+    replacementFingerprint: String!
+    """When the predecessor's certificate expires, as an RFC 3339 timestamp."""
+    predecessorExpiresAt: String!
+    """When the replacement was pinned, as an RFC 3339 timestamp."""
+    createdAt: String!
+    """When the device first connected with the replacement, as an RFC 3339 timestamp; null until it has."""
+    firstUsedAt: String
+    """When the predecessor's credential was retired."""
+    retiredAt: String
+    """When this unused replacement was removed."""
+    supersededAt: String
+}
+
 """
 One append-only record of a physical unit swap: the failed hardware was retired and a new unit bound
 to the same logical device identity, so the device's events, alarms, relationships, group membership
@@ -4129,6 +4153,12 @@ type ProvisioningProfile implements Model & TokenReference & NamedEntity & Metad
     profile that authenticates by secret. A certificate profile has no provision secret.
     """
     trustAnchor: DeviceTrustAnchor
+    """Preview. Whether this certificate profile allows in-place renewal."""
+    x509RenewalEnabled: Boolean!
+    """Preview. Seconds after expiry during which a predecessor may authorize renewal."""
+    x509RenewalGraceSeconds: Int!
+    """Preview. Whether the first successful grant retires the predecessor before its expiry."""
+    x509RetireOnFirstUse: Boolean!
 }
 
 """
@@ -4247,6 +4277,19 @@ input ProvisioningProfileUpdateRequest {
     an anchor on a profile that authenticates by secret.
     """
     trustAnchorToken: String
+}
+
+"""
+Preview. Settings for in-place certificate renewal on a provisioning profile. Omitted fields keep
+their stored values. Explicit nulls are refused.
+"""
+input X509RenewalPolicyInput {
+    """Enable or disable in-place certificate renewal. New profiles default to disabled."""
+    enabled: Boolean
+    """Seconds after expiry during which renewal is allowed, from 0 to 604800. Defaults to zero."""
+    graceSeconds: Int
+    """Retire the predecessor on the replacement's first successful grant. Defaults to false."""
+    retireOnFirstUse: Boolean
 }
 
 """Criteria for listing provisioning profiles. Every facet is optional and they AND together."""
@@ -6780,11 +6823,244 @@ type AutomationReviewBreakGlass {
 }
 
 """
+Preview. What a control hold can be placed on in this release. Any other kind is refused at
+placement.
+"""
+enum ControlScopeKind {
+    """Preview. One device, named by its token."""
+    DEVICE
+    """Preview. One published version of a dynamic group of devices, named by the group token and the version number."""
+    GROUP_VERSION
+}
+
+"""Preview. How a control hold names the points it covers."""
+enum ControlPointKind {
+    """Preview. Every point of the scope. Named alone."""
+    ALL
+    """Preview. One point, named by its key."""
+    KEY
+}
+
+"""Preview. What a control hold is placed on, or what a claim search is narrowed to."""
+input ControlScopeInput {
+    """Preview. DEVICE or GROUP_VERSION."""
+    kind: ControlScopeKind!
+    """Preview. The device token (DEVICE) or the group token (GROUP_VERSION)."""
+    token: String!
+    """Preview. The published group version (GROUP_VERSION only; leave it out for DEVICE)."""
+    version: Int
+}
+
+"""Preview. One point pattern of a control hold: ALL alone, or a KEY with its key."""
+input ControlPointInput {
+    """Preview. ALL or KEY."""
+    kind: ControlPointKind!
+    """Preview. The key of the point (KEY only; leave it out for ALL)."""
+    key: String
+}
+
+"""
+Preview. A control hold to place. The holder is the caller. The hold records and refuses nothing
+in this release: no write, command or bulk change is stopped, delayed or cancelled because of it.
+"""
+input ControlHoldPlaceRequest {
+    """Preview. The device or published group version to hold."""
+    scope: ControlScopeInput!
+    """Preview. The points the hold covers: ALL alone, or between one and sixty-four distinct keys."""
+    points: [ControlPointInput!]!
+    """Preview. Why the hold is placed. Required; at most 1024 bytes."""
+    reason: String!
+    """Preview. When the hold lapses unless renewed, as an RFC 3339 timestamp in the future and at most seven days from now."""
+    expiresAt: String!
+}
+
+"""Preview. Criteria for listing control claims. Results are newest acquisition first."""
+input ControlClaimSearchCriteria {
+    """Preview. Page to return, starting at 1. Values below 1 are read as 1."""
+    pageNumber: Int!
+    """Preview. Results per page. Below 1 means the default of 100; above 1000 is capped at 1000."""
+    pageSize: Int!
+    """Preview. Only the claims placed on exactly this scope. A scope that names nothing finds nothing."""
+    scope: ControlScopeInput
+    """Preview. Leave out released claims and claims whose expiry has passed. Defaults to false."""
+    liveOnly: Boolean
+}
+
+"""Preview. What a control claim is placed on."""
+type ControlClaimScope {
+    """Preview. DEVICE or GROUP_VERSION in this release. A later release may add kinds."""
+    kind: String!
+    """Preview. The token of the held device. Null for a claim on anything else, and when the device no longer exists or the caller cannot see it."""
+    deviceToken: String
+    """Preview. The token of the held group. Null unless the claim is on a group version."""
+    groupToken: String
+    """Preview. The held group version. Null unless the claim is on a group version."""
+    groupVersion: Int
+}
+
+"""Preview. One point pattern a control claim covers."""
+type ControlPoint {
+    """Preview. ALL or KEY in this release. A later release may add kinds."""
+    kind: String!
+    """Preview. The key of the point. Null for ALL."""
+    key: String
+}
+
+"""
+Preview. A control claim: this holder owns these points on this scope until this time. The only
+claim this release places is a control hold, held by a person.
+
+It records and refuses nothing in this release. No write, command or bulk change is stopped,
+delayed, cancelled or re-routed because a claim exists, and `enforced: false` says so on every
+claim. Do not rely on a hold to protect a device: it is a supervisory record, not an interlock.
+"""
+type ControlClaim {
+    """Preview. The server-generated token of the claim."""
+    token: String!
+    """Preview. Always false in this release: the claim is recorded and nothing is refused because of it. No setting turns enforcement on."""
+    enforced: Boolean!
+    """Preview. What the claim is for. HOLD in this release."""
+    purpose: String!
+    """Preview. The class the claim is held at. MANUAL in this release."""
+    class: String!
+    """Preview. What kind of holder holds the claim. PRINCIPAL (a person) in this release."""
+    holderKind: String!
+    """Preview. The writer reference of the holder, for example principal:<sign-in name>."""
+    holder: String!
+    """Preview. What the claim is placed on."""
+    scope: ControlClaimScope!
+    """Preview. The points the claim covers."""
+    points: [ControlPoint!]!
+    """Preview. Why the claim was placed."""
+    reason: String!
+    """Preview. When the claim was placed, on the database clock."""
+    acquiredAt: String!
+    """Preview. When the claim lapses unless renewed. A claim past this time is no longer live, whether or not it has been marked expired yet."""
+    expiresAt: String!
+    """Preview. The latest a renewal may move the expiry to: seven days from placement."""
+    latestExpiry: String!
+    """Preview. The claim generation of the tenant at placement, as a decimal string (a 64-bit counter). It orders claims: a lower value was placed earlier."""
+    acquiredGeneration: String!
+    """Preview. When the claim was released or marked expired. Null while neither has happened."""
+    releasedAt: String
+    """Preview. The sign-in name of the person who released the claim. Null for a claim that is unreleased or was marked expired."""
+    releasedBy: String
+    """Preview. RELEASED when a person released the claim, EXPIRED when it was marked after its expiry passed. Null while neither has happened."""
+    releaseReason: String
+    """Preview. The claim generation of the tenant at release, as a decimal string. Null while the claim is unreleased."""
+    releasedGeneration: String
+    """Preview. The sign-in name of the person who placed the claim."""
+    createdBy: String!
+    """Preview. Whether the claim's scope can be resolved to devices right now: RESOLVED or UNRESOLVED. A claim on a device is RESOLVED while that device exists; a claim on a group version is RESOLVED while that version's membership is materialized. For a member with limited access, a device or group that is no longer inside its access answers UNRESOLVED, exactly as one that no longer exists. UNRESOLVED means it is not known which devices the claim covers, never that it covers none; the platform restores a live hold's membership within about a minute, and reading this field repairs nothing. It describes the scope as it is when read, also for a claim that is no longer live. A later release may add values."""
+    scopeState: String!
+}
+
+"""Preview. One page of control claims matching a search."""
+type ControlClaimSearchResults {
+    """Preview. The claims on this page."""
+    results: [ControlClaim!]!
+    """Preview. Where this page sits in the full result set."""
+    pagination: SearchResultsPagination!
+}
+
+"""Preview. Whether an effect acts on one device directly or is one of a bulk change."""
+enum ControlEffectKind {
+    """Preview. One effect on one device: an attribute write, a single command."""
+    DIRECT
+    """Preview. One effect of a fan-out: a bulk change, a command batch, a campaign."""
+    BULK
+}
+
+"""
+Preview. The effect to judge: where it comes from, not who is asking.
+
+A platform service describes the effect it is about to make and may name any origin class and
+writer. Every other caller (a person, an agent, a service account) is confined to its own origin:
+a `writer` other than its own, or an `originClass` above its own, is refused with INVALID_VALUE.
+"""
+input ControlEffectInput {
+    """Preview. The origin class the effect is stamped with: EMERGENCY, SAFETY, MANUAL, SCHEDULE or OPTIMIZATION. A value this release does not know is judged as OPTIMIZATION, the lowest, and is not an error."""
+    originClass: String!
+    """Preview. Whether the effect is direct or one of a bulk change."""
+    kind: ControlEffectKind!
+    """Preview. The writer reference of whoever or whatever makes the effect: principal:<sign-in name>, service:<subject> or fleetop:<token>. A caller that is not a platform service is always judged as its own writer, and may leave this out. For a platform service, leaving it out means the effect has no known writer, so it is never treated as the holder's own."""
+    writer: String
+}
+
+"""Preview. What to ask control admission about: one effect on one point of each named device."""
+input ControlAdmissionInput {
+    """Preview. The tokens of the devices: 1 to 500, each named once."""
+    deviceTokens: [String!]!
+    """Preview. The key of the point the effect acts on: an attribute key or a command key."""
+    pointKey: String!
+    """Preview. The effect to judge."""
+    effect: ControlEffectInput!
+}
+
+"""
+Preview. What control admission WOULD say about one effect on each of a list of devices, as
+evidence.
+
+Nothing is refused in this release. No answer here stops, delays, cancels or re-routes a write, a
+command or a bulk change, and `enforced: false` says so on every answer. Never treat an entry as a
+refusal: `WOULD_REFUSE` describes what a later release may do, not what this one did.
+
+Every entry was judged against the same observation of the tenant's claims, the one
+`claimGeneration` and `observedAt` describe.
+
+A platform service and a caller holding control:hold are answered from every claim of the tenant.
+A member with limited access that does not hold control:hold is answered only from the claims
+inside its access: a claim outside it takes no part in the answer, exactly as if it did not exist.
+"""
+type ControlAdmission {
+    """Preview. The claim generation of the tenant at the observation, as a decimal string (a 64-bit counter). "0" for a tenant that has never held a claim. Always set for a platform service and for a caller holding control:hold. Null for a member with limited access that does not hold control:hold: the counter moves with every claim change in the tenant, including those outside what the member can see."""
+    claimGeneration: String
+    """Preview. The database clock at the observation, as an RFC 3339 timestamp. Claim expiries were judged against it."""
+    observedAt: String!
+    """Preview. Always false in this release: the answers are evidence and nothing is refused because of them. No setting turns enforcement on."""
+    enforced: Boolean!
+    """Preview. One entry per requested device token, in request order."""
+    entries: [ControlAdmissionEntry!]!
+}
+
+"""
+Preview. What control admission would say about the effect on one device. Evidence only: nothing
+is refused in this release.
+"""
+type ControlAdmissionEntry {
+    """Preview. The device token as requested."""
+    deviceToken: String!
+    """Preview. What kind of answer this is. EVALUATED: the effect was judged and `outcome` says how. DEVICE_NOT_FOUND: no device the caller can see has that token. UNRESOLVED_SCOPE: a live claim naming the point could not be resolved to devices, so whether it covers this device is not known. UNAVAILABLE: a stored claim covering this device could not be read. Only EVALUATED carries an outcome; the other three are no evidence either way, never an admission. A later release may add values: treat one you do not know as no evidence."""
+    state: String!
+    """Preview. The raw answer, set only when state is EVALUATED. ADMITTED: no live claim would refuse the effect (also the answer for a device nothing covers). MANUAL_OVER_HOLD: a person acting directly over another person's hold; not a refusal. WOULD_REFUSE: a live claim would refuse the effect once claims are enforced; in this release the effect still goes ahead. A later release may add values."""
+    outcome: String
+    """Preview. Which refusal it would be: CONTROL_HOLD or CONTROL_CLAIM. Set only when outcome is WOULD_REFUSE."""
+    wouldRefuseCode: String
+    """Preview. The token of the claim that decided a WOULD_REFUSE or MANUAL_OVER_HOLD outcome. Null for every other answer, and null when the caller could not read that claim through controlClaim (no control:hold, or a member with limited access and a claim outside it): the outcome is still told, the claim is not."""
+    claimToken: String
+}
+
+"""
 The reads of the tenant data plane: devices, device types and profiles, the relationship graph,
 alarms, entity groups, geofences and the rest of device management. A field's description names the
 authority it needs.
 """
 type Query {
+    """Preview. One control claim by token, live or not. Null when no claim the caller can see has that token. A claim records and refuses nothing in this release (enforced: false). Requires control:hold; a member with limited access reads the claims in its scope."""
+    controlClaim(
+        """Preview. The token of the claim."""
+        token: String!
+    ): ControlClaim
+    """Preview. Control claims, newest acquisition first. A claim records and refuses nothing in this release (enforced: false). Requires control:hold; a member with limited access reads the claims in its scope."""
+    controlClaims(
+        """Preview. Paging and filters."""
+        criteria: ControlClaimSearchCriteria!
+    ): ControlClaimSearchResults!
+    """Preview. What control admission WOULD say about one effect on each named device, as evidence. Nothing is refused in this release: no answer stops, delays or re-routes anything (enforced: false), and a caller must never treat one as a refusal. Read-only: it takes no lock, changes nothing and repairs nothing. Requires device:read; a member with limited access is answered DEVICE_NOT_FOUND for a device outside it, exactly as for a missing one. When the evidence cannot be read at all, the whole request fails with the error code CONTROL_ADMISSION_UNAVAILABLE and no data: treat that, and any other error, as no evidence."""
+    controlAdmission(
+        """Preview. The devices, the point and the effect to ask about."""
+        input: ControlAdmissionInput!
+    ): ControlAdmission!
     """Preview. Report this build's bulk change capabilities and fresh database enforcement and tenant orphan facts. Requires fleet:operate; scoped members are refused. An expensive diagnostic (it counts rows): query it when you need the answer, do not poll it."""
     bulkChangeReadiness: BulkChangeReadiness!
     """Preview. Report this build's bulk change capabilities and fresh database enforcement and tenant orphan facts. Requires fleet:operate; scoped members are refused. An expensive diagnostic (it counts rows): query it when you need the answer, do not poll it."""
@@ -6823,6 +7099,54 @@ type Query {
         """Preview. The reversal to preview. Nothing is written."""
         request: BulkChangeReversalRequest!
     ): BulkChangeReversalPreview!
+    """
+    Preview. One fleet target snapshot by token. Null when the tenant has no live snapshot with that
+    token: it was never created, or it has expired. Requires device:read. A scoped member reads only
+    a snapshot made from a group its access names, and deviceCount then counts the devices it can
+    read now.
+    """
+    fleetTargetSnapshot(
+        """Preview. The snapshot's token."""
+        token: String!
+    ): FleetTargetSnapshot
+    """
+    Preview. One page of a fleet target snapshot's devices, in ordinal order. Pass each page's
+    nextCursor as after to get the next one; every device of the snapshot is on exactly one page.
+    Refused with SNAPSHOT_INCOMPLETE while the snapshot is still being made, because part of a set
+    is not the set, and with SNAPSHOT_NOT_FOUND when there is no live snapshot with that token,
+    including one that expires between two pages. Requires device:read. A scoped member gets only
+    the devices it can read now, whatever it could read when the snapshot was made.
+    """
+    fleetTargetSnapshotMembers(
+        """Preview. The snapshot's token."""
+        token: String!
+        """Preview. The nextCursor of the previous page. Omit it to start from the beginning. A malformed cursor fails the request."""
+        after: String
+        """Preview. Maximum number of devices on the page, from 1 to 5000."""
+        first: Int!
+    ): FleetTargetMemberPage!
+    """
+    Preview. Counts the devices of a target by one dimension. The target is a fleet target snapshot
+    or a device group; the devices counted are the ones in it that the caller can read now, so a
+    scoped member is counted only the devices its access reaches. A snapshot device that has since
+    been deleted is not counted. At most first buckets are returned, largest first; the devices of
+    every further value are added up in otherCount, so the counts always sum to deviceCount. A
+    target with no devices returns no buckets, not an error. The devices are read in chunks, not
+    at one instant. Refused with INVALID_REQUEST when the target does not name exactly one source,
+    with SNAPSHOT_NOT_FOUND or SNAPSHOT_INCOMPLETE for a snapshot that is not a readable set, with
+    the group codes (GROUP_NOT_FOUND, GROUP_NOT_PUBLISHED and the others) for a group that cannot
+    be read as a device set, and with TARGET_TOO_LARGE for a group of more than 100000 devices.
+    Requires device:read. A large target reads every device; call it when you need the answer and
+    do not poll it.
+    """
+    fleetStateSummary(
+        """Preview. The devices to count."""
+        target: FleetStateTargetInput!
+        """Preview. What to count the devices by."""
+        groupBy: FleetStateDimension!
+        """Preview. Maximum number of buckets, from 1 to 200. Omitted or null is 50."""
+        first: Int
+    ): FleetStateSummary!
     """(Preview: may change in a minor release.) Read automation protection settings. Requires device:read and an unscoped caller; an unknown profile returns NOT_FOUND."""
     automationReviewPolicy(
         """(Preview: may change in a minor release.) The profile token."""
@@ -7118,6 +7442,8 @@ type Query {
         target: IntentSeamTargetInput!
         """Preview. The configuration key."""
         key: String!
+        """Preview. Maximum devices to observe, from 1 to 100,000. If omitted, the bound is 10,000."""
+        observationBound: Int
     ): ConfigurationKeyStateDigest!
     """
     Preview. For platform services only, as configurationKeyStateDigest. One page of the rows
@@ -7664,6 +7990,15 @@ type Query {
         """The facets the listed device credentials must match, and the page to return."""
         criteria: DeviceCredentialSearchCriteria!
     ): DeviceCredentialSearchResults!
+    """A device's certificate renewals, newest first. Requires device:write."""
+    deviceCertificateRenewals(
+        """Token of the device whose renewals are listed."""
+        deviceToken: String!
+        """Exclusive cursor returned by a previous page."""
+        beforeId: ID
+        """Defaults to 100 and is capped at 1000."""
+        pageSize: Int
+    ): [DeviceCertificateRenewal!]!
     """
     Lists device replacement records, newest first, optionally narrowed to one device. There is no
     by-id or by-token query: a replacement is never addressed on its own, only read as part of a
@@ -8236,6 +8571,41 @@ The writes of the tenant data plane. A field's description names the authority i
 applies to the caller's tenant only.
 """
 type Mutation {
+    """
+    Preview. Place a control hold on a device or a published group version, held by the caller
+    until it expires, is renewed or is released. The hold records and refuses nothing in this
+    release (enforced: false): no write, command or bulk change is stopped, delayed or cancelled
+    because of it, so it must not be relied on to protect a device. Requires control:hold and a
+    person signed in directly; an agent, a service account or a service is refused INVALID_VALUE. A
+    member with limited access may hold only what is inside its scope. A scope that names nothing
+    is refused REFERENCE_VIOLATION; a tenant may have at most one thousand live claims.
+    """
+    placeControlHold(
+        """Preview. The hold to place."""
+        request: ControlHoldPlaceRequest!
+    ): ControlClaim!
+    """
+    Preview. Move the expiry of a live control hold, earlier or later, never past seven days from
+    its placement. A hold that was released or has lapsed is refused INVALID_VALUE: place a new one. The
+    hold records and refuses nothing in this release (enforced: false). Requires control:hold and
+    a person signed in directly; anyone who can see the hold may renew it, whoever placed it.
+    """
+    renewControlHold(
+        """Preview. The token of the hold."""
+        token: String!
+        """Preview. The new expiry, as an RFC 3339 timestamp in the future."""
+        expiresAt: String!
+    ): ControlClaim!
+    """
+    Preview. End a control hold now. Releasing a hold that is already released changes nothing
+    and returns it. The hold recorded and refused nothing while it was live (enforced: false).
+    Requires control:hold and a person signed in directly; anyone who can see the hold may release
+    it, whoever placed it.
+    """
+    releaseControlHold(
+        """Preview. The token of the hold."""
+        token: String!
+    ): ControlClaim!
     """Import 1-1000 facet values with one result per row in input order. Requires
     device:write, like setEntityAttribute. Each changed row commits independently
     with membership and configuration reconciliation; failures report REFUSED.
@@ -9019,6 +9389,16 @@ type Mutation {
         request: ProvisioningProfileUpdateRequest!
     ): ProvisioningProfile!
     """
+    Preview. Updates the in-place renewal policy for a certificate provisioning profile.
+    Requires device:write.
+    """
+    setProvisioningProfileRenewal(
+        """Token of the certificate provisioning profile."""
+        token: String!
+        """The renewal settings to change."""
+        input: X509RenewalPolicyInput!
+    ): ProvisioningProfile!
+    """
     Deletes a provisioning profile outright. Refused while any credential it issued still exists,
     revoked and expired ones included; remove them by resetting the devices' provisioning or
     deleting the devices. Devices earmarked for the profile fall back to no earmark. Returns true
@@ -9614,6 +9994,24 @@ type Mutation {
         """Preview. The reversal to create."""
         request: BulkChangeReversalRequest!
     ): BulkChange!
+    """
+    Preview. Freezes the devices a device group contains now into a fleet target snapshot and returns
+    it once every device has been stored, so the snapshot returned is always complete. Each device
+    is stored with its id, incarnation and token. A dynamic group is read from a published version,
+    never from its editable draft. Creating again with the same token and the same group and version
+    returns the same snapshot, and finishes it if an earlier call stopped partway; another group or
+    version under the token is a CONFLICT. Refused with TARGET_TOO_LARGE when the group contains more
+    than 100000 devices (nothing is kept: a snapshot is never cut short), QUOTA_EXCEEDED when the
+    tenant already holds 16 live snapshots, GROUP_NOT_FOUND, GROUP_NOT_A_DEVICE_GROUP,
+    GROUP_NOT_PUBLISHED, GROUP_VERSION_NOT_FOUND, GROUP_NOT_VERSIONED, and SNAPSHOT_SOURCE_GONE when
+    the group is deleted while it is being read. A snapshot expires 24 hours after it is created.
+    Requires device:read and a person's own access token: an agent or a platform service is refused
+    with AGENT_NOT_PERMITTED. A scoped member may name only a group its access names.
+    """
+    createFleetTargetSnapshot(
+        """Preview. What to freeze."""
+        request: FleetTargetSnapshotRequest!
+    ): FleetTargetSnapshot!
 }
 
 """Why an alarm ended, when it was cleared for a lifecycle reason."""
@@ -9905,6 +10303,112 @@ schema {
     query: Query
     mutation: Mutation
     subscription: Subscription
+}
+
+# Fleet target snapshots (Preview)
+"""Preview. A frozen set of devices: the members of one device group as they were when the snapshot was made."""
+type FleetTargetSnapshot {
+  """Preview. Identifier of the snapshot, unique within the tenant."""
+  token: String!
+  """Preview. Token of the group the devices were read from."""
+  groupToken: String
+  """Preview. The published version of a dynamic group the devices were read from. Null for a static group."""
+  groupVersion: Int
+  """Preview. Number of devices in the snapshot that the caller can read. While complete is false it is the number stored so far."""
+  deviceCount: Int!
+  """Preview. True once every device of the group has been stored. It is never true for part of a group."""
+  complete: Boolean!
+  """Preview. When the snapshot was created, RFC 3339."""
+  createdAt: String!
+  """Preview. When the snapshot stops being readable, RFC 3339. It is deleted soon after."""
+  expiresAt: String!
+}
+
+"""
+Preview. One device of a fleet target snapshot, as it was when the snapshot was made. The id and
+incarnation identify the device; the token alone does not, because a device registered later under
+the token of a deleted one is a different device with another id and incarnation.
+"""
+type FleetTargetMember {
+  """Preview. Position of the device in the snapshot, from 1, with no gaps."""
+  ordinal: Int!
+  """Preview. Id of the device."""
+  deviceId: ID!
+  """Preview. Numeric device incarnation, as a decimal string."""
+  deviceIncarnation: String!
+  """Preview. Token the device had when the snapshot was made."""
+  deviceToken: String!
+}
+
+"""Preview. One page of a fleet target snapshot's devices."""
+type FleetTargetMemberPage {
+  """Preview. The devices on this page, in ordinal order."""
+  members: [FleetTargetMember!]!
+  """Preview. Pass as after to read the next page. Null when there are no more devices."""
+  nextCursor: String
+}
+
+"""Preview. What a fleet target snapshot is made from. Exactly one source is given; a device group is the only source in this release."""
+input FleetTargetSnapshotRequest {
+  """Preview. Identifier for the snapshot, unique within the tenant. Omit it and one is generated."""
+  token: String
+  """Preview. Token of the device group whose devices to freeze. A request without it is refused with INVALID_REQUEST."""
+  groupToken: String
+  """Preview. Published version of a dynamic group to read. Omit it for the active version. Must be omitted for a static group."""
+  groupVersion: Int
+}
+
+# Fleet state summaries (Preview)
+"""Preview. What a fleet state summary counts devices by. More dimensions may be added."""
+enum FleetStateDimension {
+  """
+  Preview. How the configuration a device last reported compares with the configuration currently
+  desired of it, which is its newest configuration revision. The values are IN_SYNC (it reported
+  APPLIED for the current revision and digest), PENDING (it has reported, but not a verdict on the
+  current revision: its report is about an older revision, says RECEIVED, or carries another
+  digest), REJECTED (it reported REJECTED for the current revision and digest), NEVER_REPORTED (a
+  revision is desired and the device has reported on none) and NOT_CONFIGURED (no configuration
+  revision exists for the device). A device that applied an older revision is PENDING, not IN_SYNC.
+  """
+  CONFIG_SYNC
+  """Preview. The token of the device's type."""
+  DEVICE_TYPE
+}
+
+"""Preview. The devices a fleet state summary counts. Exactly one of snapshotToken and groupToken is given."""
+input FleetStateTargetInput {
+  """Preview. Token of a complete fleet target snapshot: the devices frozen in it."""
+  snapshotToken: String
+  """Preview. Token of a device group: the devices it contains now."""
+  groupToken: String
+  """Preview. Published version of a dynamic group to read. Omit it for the active version. Must be omitted for a static group and with snapshotToken."""
+  groupVersion: Int
+}
+
+"""Preview. One value of the dimension and the number of devices that have it."""
+type FleetStateBucket {
+  """Preview. The value: a CONFIG_SYNC value, or a device type token."""
+  value: String!
+  """Preview. Number of counted devices with this value. Never zero."""
+  count: Int!
+}
+
+"""Preview. The devices of a target counted by one dimension."""
+type FleetStateSummary {
+  """Preview. The dimension the devices were counted by."""
+  groupBy: FleetStateDimension!
+  """Preview. When the count began, RFC 3339."""
+  asOf: String!
+  """Preview. The published group version the devices were read from: the snapshot's, or the one a group target was read at. Null for a static group."""
+  groupVersion: Int
+  """Preview. Number of devices counted: the sum of every bucket's count and otherCount."""
+  deviceCount: Int!
+  """Preview. The values with the most devices, by count descending and then by value. Empty when no device was counted."""
+  buckets: [FleetStateBucket!]!
+  """Preview. Number of counted devices whose value is not in buckets because of the bucket limit. Zero when truncatedBuckets is false."""
+  otherCount: Int!
+  """Preview. True when more values exist than buckets holds; their devices are counted in otherCount."""
+  truncatedBuckets: Boolean!
 }
 
 # Fleet operation readiness (Preview)
@@ -10523,6 +11027,10 @@ type GroupTargetsIntersection {
   reason: String
   """Preview. Whether any live device belongs to both; null when rejected."""
   intersects: Boolean
+  """Preview. Devices in both frozen targets, counted from the desired record, capped at 1,000; null when rejected. This is not device-reported state."""
+  overlapCount: Int
+  """Preview. True at the 1,000-device cap: overlapCount means at least that many, including when the actual size equals the cap. Null when rejected."""
+  overlapCountCapped: Boolean
 }
 
 """Preview. Whether a principal could run a bulk change now."""

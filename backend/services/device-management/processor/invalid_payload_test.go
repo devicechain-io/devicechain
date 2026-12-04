@@ -98,6 +98,7 @@ func (suite *InboundEventsProcessorTestSuite) TestUndecodableMessageDeadLetterLo
 	// replaced.
 	assert.Equal(suite.T(), uint(resolvedevent.FailureReason_Invalid), item.event.Reason,
 		"the record must still say the message could not be parsed")
+	requirePreAuthFailure(suite.T(), item.event.Provenance)
 	assert.NotEmpty(suite.T(), item.event.Error, "the record must still carry the decode error")
 	assert.Equal(suite.T(), "tenant1", item.tenant)
 

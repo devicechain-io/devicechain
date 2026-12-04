@@ -39,6 +39,48 @@ An area-bound area asked for a service token it may never have
 
 **含义与处理方式.** user-management refused a service-token request presented with the mint credential of ‹area›: it asked for an authority outside that area's ceiling, for the super-authority, or to name the token's subject itself. The area is built never to ask for any of these, so either its pod is running code it should not be, or its credential is being used by something else. Nothing was granted. user-management's rate-limited 'area-bound service-token request refused' warning names the area, the result and the authorities asked for. Treat the area's pod as suspect: inspect it, then rotate its credential by deleting the Secret dci-&lt;instance&gt;-mint-&lt;area&gt; and running dcctl upgrade, which mints a new one. Both the area and user-management read the credential from its mounted file on every mint, so the new one is in force once the mounts refresh, without a restart.
 
+## `devicechain.automation`
+
+### AutomationBrokerAcceptedAnonymousClient {#automationbrokeracceptedanonymousclient}
+
+**严重程度:** `critical` · **规则组:** `devicechain.automation`
+
+The message broker accepted a connection that presented no credential
+
+**含义与处理方式.** The automation pod ‹pod› opened a connection to the message broker presenting no credential of any kind, and the broker let it in, within the last fifteen minutes. The automation area holds no broker login and relies on the broker authenticating every client. A pod that finds the broker open when it starts refuses to start: it serves its metrics, not ready, for 90 seconds so this can be seen, then exits and keeps restarting until the broker refuses anonymous clients. A pod that finds it open later stops being ready, refuses intent changes and evaluates nothing. Turn broker authentication on (an auth callout or per-area logins) and check what else connected while it was off. The alert clears fifteen minutes after the last admission was seen; a running pod that saw one keeps it until it is restarted, so restart the automation pods once the broker refuses anonymous clients.
+
+### IntentEvaluationClaimsLost {#intentevaluationclaimslost}
+
+**严重程度:** `warning` · **规则组:** `devicechain.automation`
+
+Intent evaluations keep losing their claim before they complete
+
+**含义与处理方式.** For at least 15 minutes, intent evaluations have kept ending with their claim lost: another worker took the intent over, or the claim could not be renewed for a whole lease, before the evaluation completed. An evaluation that loses its claim writes nothing, so no record is wrong, but the intents concerned are not being observed and each lost evaluation's calls to device-management were wasted. A single burst during a database failover is expected and does not raise this. Check the automation area's database for slow or failing statements (the renewal is one small update every 20 seconds) and the automation pods' logs, and check that the pods are not being starved of CPU.
+
+### IntentEvaluationsStalled {#intentevaluationsstalled}
+
+**严重程度:** `warning` · **规则组:** `devicechain.automation`
+
+Intent evaluations are failing more often than they complete
+
+**含义与处理方式.** For at least 30 minutes, more intent evaluations have failed than completed over the preceding hour, so the status and plans of published intents are going stale. No intent acts on a device in this release. Read devicechain_automation_intent_evaluations_total by outcome and code to see why: SEAM_NO_ANSWER, SEAM_BUSY and SEAM_TIMEOUT mean device-management is unreachable, overloaded or slow (devicechain_automation_intent_seam_calls_total says which call); SEAM_UNSERVED means a device-management of an earlier release is answering, which ends when its upgrade does; NO_SEAM means the automation pod started without a usable credential for device-management and must be restarted once it is fixed; EVALUATION_DEADLINE means evaluations are running out their four minutes; READINESS_UNKNOWN means device-management could not say whether a bulk change could start in the tenant. The outcome error means the automation area's own database refused a read or a write: the automation log names the tenant and the intent.
+
+### IntentReconcilerBacklogged {#intentreconcilerbacklogged}
+
+**严重程度:** `warning` · **规则组:** `devicechain.automation`
+
+Due intent evaluations are falling behind
+
+**含义与处理方式.** An intent has been due for more than five minutes and the backlog has persisted for ten minutes. Check automation worker saturation and the latency of device-management observation calls.
+
+### IntentReconcilerBoundaryNotHeld {#intentreconcilerboundarynotheld}
+
+**严重程度:** `warning` · **规则组:** `devicechain.automation`
+
+An automation pod has stopped evaluating intents because it cannot show the broker refuses anonymous clients
+
+**含义与处理方式.** For at least ten minutes every pass of the intent reconciler on ‹pod› has been skipped: the pod does not hold the broker boundary, so it claims no intent and asks device-management nothing. The pod is also not ready and refuses intent changes. Read devicechain_automation_broker_probe_total by result on that pod: open means the broker admitted a client that presented nothing (AutomationBrokerAcceptedAnonymousClient is raised for it: turn broker authentication on), inconclusive means the probe could not tell (usually a TLS mismatch between the pod and the broker), and no movement at all means the probe is not completing. No intent acts on a device in this release, so the effect is that intent status and plans stop being refreshed; evaluation resumes by itself once a probe is refused.
+
 ## `devicechain.broker`
 
 ### BrokerCertificateExpiringSoon {#brokercertificateexpiringsoon}
@@ -1079,7 +1121,7 @@ MQTT events the broker has already acknowledged are about to be lost
 
 The MQTT capture stream changed leader while devices were publishing
 
-**含义与处理方式.** Stream ‹stream› changed leader within the last 15 minutes while events were arriving. While a stream has no leader, which lasts several seconds, the broker's MQTT gateway still acknowledges device QoS 1 publishes into it and stores them nowhere, and nothing counts them: JetStreamDurableLostUnread does not fire for this loss, so MQTT events published during the change may have been acknowledged to their devices and lost. In a 12,000 events per second test one such step-down lost about five seconds of events. Look in the broker logs for 'Leader falling behind, stepping down': that is a leader whose node is overloaded, so check the broker's node CPU and whether the capture leader shares a node with the inbound-events leader. A planned broker restart moves leaders too and may lose events the same way, so schedule one at low traffic. This is a known limitation of MQTT ingest, described with the MQTT transport in the documentation.
+**含义与处理方式.** Stream ‹stream› changed leader within the last 15 minutes while events were arriving. Check MqttCaptureGapSuspected and the Ingest dashboard for the sequence gap estimate when fail-open capture accounting has coverage. Look in the broker logs for 'Leader falling behind, stepping down'. Check broker CPU and whether the capture leader shares a node with the inbound-events leader. Planned broker restarts also move leaders, so schedule them at low traffic.
 
 ### JetStreamDurableFallingBehind {#jetstreamdurablefallingbehind}
 
@@ -1168,6 +1210,14 @@ A consumer's unread backlog is near its stream's ceiling
 Messages that ran out of delivery attempts are waiting to be recorded
 
 **含义与处理方式.** ‹value› notice(s) of messages whose every delivery attempt ran out have been waiting on ‹stream› for 15 minutes without being turned into dead letters. Each service records its own; one that is down or crash-looping records late, so first check that every service is running and look in its logs for errors from the max-delivery recorder. A notice that stays after every service is healthy names a consumer no running service reads any more (a reader removed by an upgrade); it will not be recorded, and can be deleted from the stream.
+
+### MqttCaptureGapSuspected {#mqttcapturegapsuspected}
+
+**严重程度:** `warning` · **规则组:** `devicechain.jetstream-delivery`
+
+MQTT capture sequence gap suspected
+
+**含义与处理方式.** The MQTT message store advanced more than the capture stream around a capture leader change. The figure is an estimate based on account-wide sequence counts and can vary with the traffic mix and timing. Open Ingest for the estimate and accounting coverage. Check capture leadership and quorum, then check broker logs, CPU, and storage for repeated elections or slow writes. With infrastructure.nats.mqttFailClosed enabled, QoS 1 ingest reads from the broker's message store and avoids this capture gap.
 
 ### ReaderHeldMessagePastAckWait {#readerheldmessagepastackwait}
 
@@ -1425,7 +1475,7 @@ A burst of devices went quiet in the middle of an update
 
 Devices are asking for update downloads and none can be granted
 
-**含义与处理方式.** Devices have been asking for a download for at least 15 minutes and update-management refused every request because updates.downloadBaseUrl is not configured, so no assigned update can be fetched. The key is derived from the ingress host when it is left unset; it is empty when it was set to an empty string or the instance has no ingress. Set functionalAreas.update-management.config.updates.downloadBaseUrl to the public URL devices reach the service at, and the pending assignments proceed at the next retry of each device. If downloads are deliberately off, cancel the assignments instead: a device keeps asking for as long as one is current.
+**含义与处理方式.** Devices have been asking for a download for at least 15 minutes and update-management refused every request because updates.downloadBaseUrl is not configured, so no assigned update can be fetched. The key is derived from the ingress host when it is left unset; it is empty when it was set to an empty string or the instance has no ingress. For a chart-only instance, set functionalAreas.update-management.config.updates.downloadBaseUrl to the public URL devices use to reach update-management, or leave it unset so Helm derives it from the public ingress. For a dcctl-managed instance, check the instance's declared public host and ingress, because dcctl --values rejects a direct download URL override. Pending assignments proceed at the next retry of each device. If downloads are deliberately off, cancel the pending assignments.
 
 ### UpdateReportsMostlyRefused {#updatereportsmostlyrefused}
 

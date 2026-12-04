@@ -10,6 +10,7 @@ import (
 	"io"
 	"maps"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -27,7 +28,7 @@ const (
 	// streamMaxAge bounds how long undelivered/retained messages live in a
 	// JetStream stream. Mirrors a Kafka retention window; durable consumers
 	// track their own position independently.
-	streamMaxAge = 7 * 24 * time.Hour
+	streamMaxAge = streams.StreamMaxAge
 
 	// fetchTimeout bounds a single pull-consumer Fetch so an idle reader can
 	// periodically check for shutdown instead of blocking forever.
@@ -1721,7 +1722,9 @@ type natsReader struct {
 	// pending buffers the remainder of the last batch Fetch so ReadMessage can
 	// hand messages out one at a time while fetching in batches (B1). Messages
 	// are not acked here; the ack handle rides the returned Message (A3).
-	pending []*nats.Msg
+	pending           []*nats.Msg
+	pendingGeneration time.Time
+	recoveryBinding   atomic.Pointer[recoveryReaderBinding]
 	// consecutiveTimeouts counts empty fetches since the last delivery, driving the
 	// periodic consumer-liveness probe. Only the single read-loop goroutine touches
 	// it, so it needs no synchronization.
@@ -2198,6 +2201,14 @@ func (r *natsReader) bindLocked() error {
 	if r.ackFloor() {
 		return r.bindAckFloorLocked()
 	}
+	var generation time.Time
+	if r.tracksRecoverySource() {
+		var err error
+		generation, err = r.readStreamGeneration(r.nmgr.opContext())
+		if err != nil {
+			return err
+		}
+	}
 	// A reader over the MQTT message store binds to its durable and never creates it: the
 	// fail-closed pass owns the durables (see mqtt_failclosed_reader.go).
 	if !r.store {
@@ -2227,6 +2238,17 @@ func (r *natsReader) bindLocked() error {
 	sub, err := r.nmgr.js.PullSubscribe(r.subject, r.durable, nats.Bind(r.stream, r.durable))
 	if err != nil {
 		return err
+	}
+	if !generation.IsZero() {
+		current, err := r.readStreamGeneration(r.nmgr.opContext())
+		if err != nil || !current.Equal(generation) {
+			_ = sub.Unsubscribe()
+			if err != nil {
+				return err
+			}
+			return fmt.Errorf("messaging: stream %s was recreated during reader bind", r.stream)
+		}
+		r.recoveryBinding.Store(&recoveryReaderBinding{sub: sub, generation: generation})
 	}
 	r.sub.Store(sub)
 	// AddConsumer and the bind both reached the broker and were answered: every path that
@@ -2755,6 +2777,7 @@ func (r *natsReader) ReadMessage(ctx context.Context) (_ Message, err error) {
 					r.leftoverSince = fetchedAt
 				}
 			}
+			binding := r.recoveryBinding.Load()
 			msgs, err, ok := r.takeAhead(sub)
 			if !ok {
 				msgs, err = sub.Fetch(batch, nats.MaxWait(fetchTimeout))
@@ -2829,6 +2852,33 @@ func (r *natsReader) ReadMessage(ctx context.Context) (_ Message, err error) {
 			}
 			r.answered.Store(true)
 			r.consecutiveTimeouts = 0
+			r.pendingGeneration = time.Time{}
+			if r.tracksRecoverySource() {
+				if binding == nil || binding.sub != sub {
+					r.pending = msgs
+					r.dropPending()
+					continue
+				}
+				confirmed := confirmRecoveryGeneration(ctx, binding.generation, r.readStreamGeneration, func() {
+					for _, msg := range msgs {
+						_ = msg.InProgress()
+					}
+				})
+				if !confirmed {
+					// The stream or reader term may have ended. An old acknowledgement
+					// must never address a recreated consumer with the same name.
+					r.pending = msgs
+					r.dropPending()
+					if ctx.Err() != nil {
+						return Message{}, io.EOF
+					}
+					if rebindErr := r.rebindWithBackoff(ctx); rebindErr != nil {
+						return Message{}, io.EOF
+					}
+					continue
+				}
+				r.pendingGeneration = binding.generation
+			}
 			r.pending = msgs
 			r.batchFresh = true
 			// A Fetch can wait out its whole long-poll, so the term may have ended while it
@@ -2880,6 +2930,7 @@ func (r *natsReader) ReadMessage(ctx context.Context) (_ Message, err error) {
 			continue
 		}
 		msg.StreamSeq = seq
+		msg.StreamGeneration = r.pendingGeneration
 		msg.AppendTime = appended
 		msg.NumPending = pending
 		msg.slot = sl
@@ -3292,7 +3343,7 @@ func (nmgr *NatsManager) connectionEventHandlers(requested *atomic.Bool) []nats.
 		// wins the race to give up a connection a stalled write had already closed is
 		// still that write's doing.
 		nats.DisconnectErrHandler(func(nc *nats.Conn, err error) {
-			rec := log.Warn().Str("area", area).Err(err).Str("server", nmgr.lastConnectedServer())
+			rec := log.Warn().Str("area", area).Err(err).Str("server", redactedNatsURL(nmgr.lastConnectedServer()))
 			switch {
 			case nmgr.writeStalled.Swap(false):
 				nmgr.metrics.countDeadConnection(deadByWrite)
@@ -3326,7 +3377,7 @@ func (nmgr *NatsManager) connectionEventHandlers(requested *atomic.Bool) []nats.
 		nats.ConnectHandler(func(nc *nats.Conn) {
 			nmgr.writeStalled.Store(false) // see writeStalled
 			nmgr.connectedServer.Store(nc.ConnectedUrl())
-			log.Info().Str("area", area).Str("server", nc.ConnectedUrl()).
+			log.Info().Str("area", area).Str("server", redactedNatsURL(nc.ConnectedUrl())).
 				Str("cluster", nc.ConnectedClusterName()).
 				Msg("Connected to NATS")
 		}),
@@ -3335,7 +3386,7 @@ func (nmgr *NatsManager) connectionEventHandlers(requested *atomic.Bool) []nats.
 			nmgr.connectedServer.Store(nc.ConnectedUrl())
 			nmgr.aff().noteReconnect()
 			nmgr.runReconnectHooks()
-			log.Info().Str("area", area).Str("server", nc.ConnectedUrl()).
+			log.Info().Str("area", area).Str("server", redactedNatsURL(nc.ConnectedUrl())).
 				Str("cluster", nc.ConnectedClusterName()).
 				Msg("Reconnected to NATS. Durable consumers resume from their last ack; " +
 					"anything the client had buffered while disconnected has been flushed")
@@ -3366,7 +3417,7 @@ func (nmgr *NatsManager) connectionEventHandlers(requested *atomic.Bool) []nats.
 				log.Info().Str("area", area).Msg("NATS connection closed during shutdown")
 				return
 			}
-			cause := nc.LastError()
+			cause := redactNatsParseError(nc.LastError())
 			if cause == nil {
 				cause = errors.New("the client reported no error")
 			}
@@ -3382,12 +3433,13 @@ func (nmgr *NatsManager) connectionEventHandlers(requested *atomic.Bool) []nats.
 }
 
 // lastConnectedServer returns the broker URL last known to be connected, or the
-// configured URL if none has been observed yet.
+// first configured URL if none has been observed yet.
 func (nmgr *NatsManager) lastConnectedServer() string {
 	if v, ok := nmgr.connectedServer.Load().(string); ok && v != "" {
 		return v
 	}
-	return nmgr.NatsUrl()
+	first, _, _ := strings.Cut(nmgr.NatsUrl(), ",")
+	return first
 }
 
 // ExecuteInitialize connects to NATS and obtains a JetStream context.
@@ -3396,7 +3448,7 @@ func (nmgr *NatsManager) ExecuteInitialize(ctx context.Context) error {
 	// path, after the dial and before Start, so provisioning there runs under this
 	// context; ExecuteStart replaces it (see opContext).
 	nmgr.setRunContext(ctx)
-	url := nmgr.NatsUrl()
+	brokerURLs := nmgr.NatsUrl()
 	natscfg := nmgr.Microservice.InstanceConfiguration.Infrastructure.Nats
 	// Fail closed on a fetch setting the readers could not honour, before anything dials:
 	// the hold budget is judged against the acknowledgement window, which only this
@@ -3431,7 +3483,12 @@ func (nmgr *NatsManager) ExecuteInitialize(ctx context.Context) error {
 	// When the broker terminates TLS (ADR-025) every client must dial over TLS or
 	// the handshake on the TLS-required port fails; verify the server against the
 	// CA threaded into the instance config.
-	tlsConfig, err := natscfg.TLSConfig(natscfg.Hostname)
+	serverName := natscfg.Hostname
+	if strings.ContainsAny(serverName, "@,") {
+		// Let NATS verify each parsed hostname without including URL userinfo in TLS errors.
+		serverName = ""
+	}
+	tlsConfig, err := natscfg.TLSConfig(serverName)
 	if err != nil {
 		return err
 	}
@@ -3444,9 +3501,9 @@ func (nmgr *NatsManager) ExecuteInitialize(ctx context.Context) error {
 	if natscfg.Auth.User != "" {
 		opts = append(opts, nats.UserInfo(natscfg.Auth.User, natscfg.Auth.Password))
 	}
-	nc, err := nats.Connect(url, opts...)
+	nc, err := nats.Connect(brokerURLs, opts...)
 	if err != nil {
-		return err
+		return redactNatsParseError(err)
 	}
 	// 🔴 nats.Connect HAS NOT NECESSARILY CONNECTED YET.
 	//
@@ -3503,9 +3560,9 @@ func (nmgr *NatsManager) ExecuteInitialize(ctx context.Context) error {
 			last = *p
 		}
 		if last != nil {
-			err = fmt.Errorf("%w (last connection error: %w)", err, last)
+			err = fmt.Errorf("%w (last connection error: %w)", err, redactNatsParseError(last))
 		}
-		return fmt.Errorf("%w: %s: %w", ErrBrokerUnreachable, url, err)
+		return fmt.Errorf("%w: %s: %w", ErrBrokerUnreachable, natsBrokerAddresses(brokerURLs), err)
 	}
 	js, err := nc.JetStream()
 	if err != nil {
@@ -3522,13 +3579,14 @@ func (nmgr *NatsManager) ExecuteInitialize(ctx context.Context) error {
 	// a connection of their own, and the administrator's KV pass has no retry) would leave the
 	// clamp with nothing observed, and it would ask a single-server broker for the configured
 	// count and be refused.
+	url := nmgr.lastConnectedServer()
 	nmgr.replicaClampClustering()
-	log.Info().Msg(fmt.Sprintf("Verified connectivity to NATS at '%s'", url))
+	log.Info().Str("url", redactedNatsURL(url)).Msg("Verified connectivity to NATS")
 	// The identity account, for the one service that holds its login. Dialled after the main
 	// connection so a broker that is merely slow fails here with the same named error, and closed
 	// with it if this fails: a service that cannot reach the account it is configured to use
 	// does not start.
-	if err := nmgr.initializeIdentity(ctx, natscfg, tlsConfig); err != nil {
+	if err := nmgr.initializeIdentity(ctx, tlsConfig); err != nil {
 		closeConn(nc, requested)
 		nmgr.nc, nmgr.js = nil, nil
 		return err

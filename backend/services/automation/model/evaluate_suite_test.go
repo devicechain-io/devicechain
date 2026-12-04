@@ -35,6 +35,7 @@ func runEvaluateSuite(t *testing.T, open storageOpener) {
 	t.Run("evaluate: empty, satisfied, partial, rejected and over-ceiling targets", func(t *testing.T) { evalBranches(t, open(t)) })
 	t.Run("evaluate: a new epoch records a plan whatever the digest says", func(t *testing.T) { evalEpochForced(t, open(t)) })
 	t.Run("evaluate: standing is asked every time and moves the status alone", func(t *testing.T) { evalStanding(t, open(t)) })
+	t.Run("evaluate: an epoch's first status is journalled even when it repeats the last", func(t *testing.T) { evalFirstStatusOfEpoch(t, open(t)) })
 	t.Run("evaluate: readiness is three-valued", func(t *testing.T) { evalReadiness(t, open(t)) })
 	t.Run("evaluate: only codes are stored", func(t *testing.T) { evalCodesOnly(t, open(t)) })
 	t.Run("evaluate: the preview carries a chunk inside the planner's bounds", func(t *testing.T) { evalPreviewBounds(t, open(t)) })
@@ -184,8 +185,8 @@ func evalOutcomes(t *testing.T, st storage) {
 	require.Len(t, r.plans(), 2)
 	require.Equal(t, []string{
 		"STATUS CONVERGING", "OWNER_STANDING OWNER_QUALIFIES",
-		"STATUS OBSERVATION_UNSTABLE", "STATUS CONVERGING",
-		"STATUS DEPENDENCY_UNAVAILABLE", "STATUS CONVERGING",
+		"STATUS BLOCKED:OBSERVATION_UNSTABLE", "STATUS CONVERGING",
+		"STATUS BLOCKED:DEPENDENCY_UNAVAILABLE", "STATUS CONVERGING",
 	}, r.journal())
 }
 
@@ -471,9 +472,9 @@ func evalStanding(t *testing.T, st storage) {
 	require.Equal(t, intent.OutcomeUnchanged, r.run().Outcome)
 	require.Equal(t, []string{
 		"STATUS SATISFIED", "OWNER_STANDING OWNER_QUALIFIES",
-		"STATUS OWNER_NOT_QUALIFIED", "OWNER_STANDING OWNER_NOT_QUALIFIED",
+		"STATUS BLOCKED:OWNER_NOT_QUALIFIED", "OWNER_STANDING OWNER_NOT_QUALIFIED",
 		"STATUS SATISFIED", "OWNER_STANDING OWNER_QUALIFIES",
-		"STATUS OWNER_STANDING_UNKNOWN", "OWNER_STANDING OWNER_STANDING_UNKNOWN",
+		"STATUS BLOCKED:OWNER_STANDING_UNKNOWN", "OWNER_STANDING OWNER_STANDING_UNKNOWN",
 		"STATUS SATISFIED", "OWNER_STANDING OWNER_QUALIFIES",
 	}, r.journal())
 
@@ -631,9 +632,9 @@ func evalCodesOnly(t *testing.T, st storage) {
 
 func bigSpec(group string, maxLines int) string {
 	return fmt.Sprintf(`{"target":{"groupToken":%q,"groupVersion":3},"point":{"configKey":"dim"},`+
-		`"value":{"valueType":"LONG","value":"40"},"class":"SCHEDULE","ceiling":{"maxDevices":20000},`+
+		`"value":{"valueType":"LONG","value":"40"},"class":"SCHEDULE","ceiling":{"maxDevices":%d},`+
 		`"reconcile":{"minIntervalSeconds":60,"maxLinesPerReconcile":%d,"maxActuationsPerDevicePerDay":4,"manualDwellSeconds":3600}}`,
-		group, maxLines)
+		group, intent.MaxDevicesPerIntent, maxLines)
 }
 
 func evalPreviewBounds(t *testing.T, st storage) {
@@ -1017,7 +1018,7 @@ func evalWritesNameTheirTenant(t *testing.T, st storage) {
 			if !strings.HasPrefix(upper, verb) {
 				continue
 			}
-			for _, table := range []string{"intent_runtime", "intent_plans", "intent_events"} {
+			for _, table := range []string{"intent_runtime", "intent_plans", "intent_evaluation_events"} {
 				if strings.Contains(w.sql, table) {
 					seen[verb+" "+table]++
 				}
@@ -1031,7 +1032,7 @@ func evalWritesNameTheirTenant(t *testing.T, st storage) {
 	}
 	require.NotZero(t, seen["UPDATE intent_runtime"], "the capture saw the fencing write")
 	require.NotZero(t, seen["INSERT intent_plans"])
-	require.NotZero(t, seen["INSERT intent_events"])
+	require.NotZero(t, seen["INSERT intent_evaluation_events"])
 }
 
 var tenantPredicate = regexp.MustCompile(`[\x60"]?tenant_id[\x60"]? = (\?|\$[0-9]+)`)
@@ -1218,4 +1219,34 @@ func passStop(t *testing.T, st storage) {
 	require.Equal(t, "", row.Status)
 	require.Empty(t, r.plans())
 	require.ErrorIs(t, rec.Pass(ctx), context.Canceled, "a stopped pass does not start")
+}
+
+// The journal is the shadow report's status timeline, so every epoch journals its first status.
+func evalFirstStatusOfEpoch(t *testing.T, st storage) {
+	fl := newFleet(lampsFrom(1, 3, "40")...)
+	r := newRig(t, st, fl, "repeat", spec{group: "g-repeat"})
+	ctx := tenantCtx(tenantA)
+	require.Equal(t, intent.OutcomeRecorded, r.run().Outcome)
+	require.Equal(t, []string{"STATUS SATISFIED", "OWNER_STANDING OWNER_QUALIFIES"}, r.journal())
+
+	// Unchanged in the same epoch: nothing new to journal.
+	require.Equal(t, intent.OutcomeUnchanged, r.run().Outcome)
+	require.Len(t, r.journal(), 2)
+
+	// A new epoch concluding exactly what the last one did still journals its first status: the
+	// runtime row's old SATISFIED is another epoch's.
+	_, err := r.api.Suspend(ctx, "repeat", nil, person)
+	require.NoError(t, err)
+	_, err = r.api.Resume(ctx, "repeat", person)
+	require.NoError(t, err)
+	require.Equal(t, string(intent.StateSatisfied), r.runtime().Status, "premise: the row still holds the old epoch's status")
+	r.run()
+	require.Equal(t, []string{"STATUS SATISFIED", "OWNER_STANDING OWNER_QUALIFIES", "STATUS SATISFIED"}, r.journal())
+	evs := eventsByID(t, r.api, tenantA, r.id)
+	last := evs[len(evs)-1]
+	require.Equal(t, epochOf(t, r.api, "repeat"), last.Epoch.Int64, "the entry is the new epoch's")
+
+	// And once journalled, the epoch's unchanged status is not journalled again.
+	r.run()
+	require.Len(t, r.journal(), 3)
 }

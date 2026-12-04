@@ -175,6 +175,54 @@ var rawSQLAllowList = []siteEntry{
 			"(tenant_id, intent_id) and every table reference carries tenant_id in the join; it writes " +
 			"nothing, and each acquire, renew and completion after it re-checks under that tenant's own context",
 	},
+	{
+		Path: "backend/services/automation/model/api_tick.go", Func: "Api.intentPruneCandidates", Count: 1,
+		Why: "the prune pass's cross-tenant candidate read, under a system context declared in " +
+			"core/test/systemcontext_repo_test.go: a row_number() OVER (PARTITION BY tenant_id, intent_id) " +
+			"ranking over intent_plans LEFT JOIN intent_runtime that gorm cannot express. It selects only " +
+			"(tenant_id, intent_id), the join carries tenant_id, and it deletes nothing: every delete after " +
+			"it is typed gorm under that tenant's own context with tenant_id in its predicate",
+	},
+
+	{
+		Path: "backend/services/automation/model/api_tick.go", Func: "Api.indexedTickCandidates", Count: 2,
+		Why: "the Postgres arm of the reconciler's cross-tenant candidate read (see intentTickCandidates), " +
+			"under the same system context declared in core/test/systemcontext_repo_test.go: a due-index " +
+			"sample over intent_runtime and intents (the runtime row's intent is looked up by id AND " +
+			"tenant_id) that gorm cannot express, once to count the backlog and once to rank for tenant " +
+			"fairness. Both select only counts and (tenant_id, intent_id) hints and write nothing; every " +
+			"acquire after it re-checks under that tenant's own context",
+	},
+	{
+		Path: "backend/services/automation/model/api_tick.go", Func: "Api.AcquireIntent", Count: 1,
+		Why: "clears intents.epoch_due_at for the one intent being claimed, inside the claim transaction " +
+			"under the tenant's own context: the statement binds tenant_id and the intent id explicitly, " +
+			"and is Postgres-only because the column's due index exists only there",
+	},
+	{
+		Path: "backend/services/automation/model/prune.go", Func: "schedulePrune", Count: 1,
+		Why: "queues one intent for pruning inside a transaction under the tenant's own context: the " +
+			"INSERT binds tenant_id, and its conflict update is guarded by the stored tenant_id equalling " +
+			"the inserted one, so one tenant can never move another's queue row",
+	},
+	{
+		Path: "backend/services/automation/model/prune.go", Func: "Api.PruneIntentPlans", Count: 1,
+		Why: "reschedules the one intent's prune queue row after a batch, inside the tenant's own " +
+			"transaction: the UPDATE binds both tenant_id and intent_id",
+	},
+	{
+		Path: "backend/services/automation/model/prune.go", Func: "pruneEvaluationJournal", Count: 1,
+		Why: "records the journal's new coverage floor on the one intent's prune queue row, inside the " +
+			"tenant's own transaction: the UPDATE binds both tenant_id and intent_id",
+	},
+	{
+		Path: "backend/services/automation/model/api_shadow_report.go", Func: "Api.readShadowReport", Count: 2,
+		Why: "the shadow report's two bounded reads of the intent's lifecycle and evaluation journals, under " +
+			"the tenant's own context. The SQL is assembled by reportEventsSQL from constant fragments only " +
+			"(the two table names are literals, the predicate and order are literals at the two call " +
+			"sites) and every table's branch carries tenant_id = ? AND intent_id = ? bound to the " +
+			"caller's tenant and the intent just read under it, which is why the guard cannot read it statically",
+	},
 
 	// --- tenant-write ---
 	{
@@ -248,16 +296,16 @@ var rawSQLAllowList = []siteEntry{
 		Why: "the two group lookups (entity_groups by token, entity_group_versions by group and version), package constants whose WHERE names tenant_id = ? and deleted_at IS NULL, bound to the caller's tenant; read-only, inside the seam's READ ONLY transaction",
 	},
 	{
-		Path: "backend/services/device-management/internal/intentseam/target.go", Func: "Seam.Digest", Count: 1,
-		Why: "the intent observation seam's hand-written statement (internal/intentseam). Every reference to a device-management table in it names its own tenant_id = ? bound to the caller's tenant (core.TenantFromContext, refused with ErrNoTenant before any SQL) and its own deleted_at IS NULL; the outer devices row is scoped in the text and the lowered selector fragment is AND-ed inside it; every other table is a LEFT JOIN with its predicates in ON. TestSeamSQLNamesItsTenantOnEveryTable checks those rules on the built text, binding included, and TestTheSeamSQLCheckCanFail plants each violation. Read-only (a READ ONLY transaction): the configuration-key digest over one frozen group version",
+		Path: "backend/services/device-management/internal/intentseam/target.go", Func: "Seam.digest", Count: 1,
+		Why: "the intent observation seam's hand-written statement (internal/intentseam). Every reference to a device-management table in it names its own tenant_id = ? bound to the caller's tenant (core.TenantFromContext, refused with ErrNoTenant before any SQL) and its own deleted_at IS NULL; the outer devices row is scoped in the text and the lowered selector fragment is AND-ed inside it; every other table is a LEFT JOIN with its predicates in ON. TestSeamSQLNamesItsTenantOnEveryTable checks those rules on the built text, binding included, and TestTheSeamSQLCheckCanFail plants each violation. Read-only (a READ ONLY transaction): the configuration-key digest over one frozen group version, reached by both Digest and DigestBounded (the bound is a bound parameter, never SQL text)",
 	},
 	{
 		Path: "backend/services/device-management/internal/intentseam/target.go", Func: "Seam.Page", Count: 1,
 		Why: "the intent observation seam's hand-written statement (internal/intentseam). Every reference to a device-management table in it names its own tenant_id = ? bound to the caller's tenant (core.TenantFromContext, refused with ErrNoTenant before any SQL) and its own deleted_at IS NULL; the outer devices row is scoped in the text and the lowered selector fragment is AND-ed inside it; every other table is a LEFT JOIN with its predicates in ON. TestSeamSQLNamesItsTenantOnEveryTable checks those rules on the built text, binding included, and TestTheSeamSQLCheckCanFail plants each violation. Read-only (a READ ONLY transaction): one keyset page of the rows the digest covers, from the same builder",
 	},
 	{
-		Path: "backend/services/device-management/internal/intentseam/target.go", Func: "Seam.Intersect", Count: 1,
-		Why: "the intent observation seam's hand-written statement (internal/intentseam). Every reference to a device-management table in it names its own tenant_id = ? bound to the caller's tenant (core.TenantFromContext, refused with ErrNoTenant before any SQL) and its own deleted_at IS NULL; the outer devices row is scoped in the text and the lowered selector fragment is AND-ed inside it; every other table is a LEFT JOIN with its predicates in ON. TestSeamSQLNamesItsTenantOnEveryTable checks those rules on the built text, binding included, and TestTheSeamSQLCheckCanFail plants each violation. Read-only (a READ ONLY transaction): whether one live device satisfies two frozen selectors",
+		Path: "backend/services/device-management/internal/intentseam/target.go", Func: "intersectTargets", Count: 1,
+		Why: "the intent observation seam's hand-written statement (internal/intentseam). Every reference to a device-management table in it names its own tenant_id = ? bound to the caller's tenant (core.TenantFromContext, refused with ErrNoTenant before any SQL) and its own deleted_at IS NULL; the outer devices row is scoped in the text and the lowered selector fragment is AND-ed inside it; every other table is a LEFT JOIN with its predicates in ON. TestSeamSQLNamesItsTenantOnEveryTable checks those rules on the built text, binding included, and TestTheSeamSQLCheckCanFail plants each violation. Read-only (a READ ONLY transaction): whether one live device satisfies two frozen selectors, and how many do up to MaxOverlapCount",
 	},
 	{
 		Path: "backend/services/device-management/model/api_attribute_owner.go", Func: "lockDeviceAttributes", Count: 1,
@@ -356,6 +404,27 @@ var rawSQLAllowList = []siteEntry{
 			"health counters. Raw because the anti-join and the re-checked bounded subquery have no gorm form.",
 	},
 
+	{
+		Path: "backend/services/device-management/model/api_x509_renewal_revocation.go", Func: "invalidateDeletedX509Successors", Count: 1,
+		Why: "a recursive CTE over device_certificate_renewals (the successor chain has no gorm form), used only as " +
+			"a subquery of a gorm-built, tenant-scoped credential statement. Both the anchor term and the " +
+			"recursive term bind tenant_id and device_id to the deleted credential's own tenant and device, " +
+			"and it returns ids only.",
+	},
+	{
+		Path: "backend/services/device-management/model/api_x509_renewal_revocation.go", Func: "Api.disableX509Successors", Count: 1,
+		Why: "a recursive CTE over device_certificate_renewals (the forward renewal chain has no gorm form), used " +
+			"only as a subquery of a gorm-built, tenant-scoped credential statement. Both terms bind tenant_id " +
+			"and trust_anchor_id to the revoked anchor's own tenant, and it returns ids only.",
+	},
+	{
+		Path: "backend/services/device-management/model/identity/x509_crl_stage.go", Func: "ArchiveCrlSerials", Count: 1,
+		Why: "INSERT ... SELECT copying serials from device_revoked_certificates into device_past_revoked_serials. " +
+			"The SQL is dynamic only by an optional constant anti-join on the stage table's name; the " +
+			"source is filtered by e.tenant_id = ? bound to the caller's tenant and the copied rows carry that " +
+			"same tenant_id, so one tenant's list can never archive another's serials. The caller holds the " +
+			"CRL-writer lock.",
+	},
 	// --- erasure ---
 	{
 		Path: "backend/core/tenantpurge/fence.go", Func: "PlantFence", Count: 1,
@@ -423,11 +492,6 @@ var rawJoinAllowList = []siteEntry{
 	},
 	{
 		Path: "backend/services/device-management/model/api_group_members.go", Func: "Api.IsGroupMember", Count: 1,
-		Why: "joins entity_relationship_types by the relationship's type id, a key written under a " +
-			"tenant-scoped write that resolves the type by token in the same tenant",
-	},
-	{
-		Path: "backend/services/device-management/model/api_group_targets.go", Func: "Api.staticDeviceTargets", Count: 1,
 		Why: "joins entity_relationship_types by the relationship's type id, a key written under a " +
 			"tenant-scoped write that resolves the type by token in the same tenant",
 	},

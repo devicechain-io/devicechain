@@ -766,6 +766,8 @@ alarm ten seconds after it reaches MAJOR, as the escalation's control.
 | `groups-resolve` | each group resolves, as a command target, to exactly the devices its selector should hold | `--scenario-defect east-lamp-mislabelled` (one East Quay lamp tagged North Quay) |
 | `group-scoped-rule` | `wet-well-watch` for exactly the critical pumps, while the North Quay pump's well crossed the same level | `--scenario-defect unscoped-watch` (the rule published without its scope) |
 | `night-dim-campaign` | the day's 21:30 campaign fired once, for exactly East Quay's lights, every command succeeded, those lamps reported 40 % and no other lamp did | `--scenario-defect night-dim-all-lights` |
+| `intent-shadow-observes` (rig) | the published East Quay `dim = 40` intent evaluates in SHADOW, names the lamp with a manual desired-state edit in its stored plan, and reports one would-be change for that lamp | `intent-group-off-by-one-zone`, `intent-manual-edit-skipped`, `intent-shadow-report-wrong` |
+| `intent-no-effect` (rig) | lamp desired values and revisions match the sim's write ledger, and no bulk change or bulk-change line exists | `intent-plan-posted` submits the planned change through the API in the control tenant |
 | `solar-wave` | for the dusk and dawn campaigns, every lamp's planned instant is the sunset (sunrise) at the position the platform holds for it, and the lamps run east to west | `--scenario-defect lamp-unsited` (one lamp has no position: NO_SITE) |
 | `holiday-skipped` | the dusk campaign declares the day after it was created a holiday, has planned past it, and planned no cycle for it, while the dawn campaign planned it | `--scenario-defect holiday-dropped` |
 | `window-holds-flush` | the day's `flush-well` was queued at 14:00, carries the pump window, was sent only once the window opened and before it closed, and succeeded | `--scenario-defect flush-ungated` (the pump type has no window) |
@@ -780,6 +782,10 @@ a failed read). Without `--sink` the six sink invariants are not judged and the 
 as omitted. `hack/harborpulse-rig.sh` runs the clean day and every planted defect side by side
 on a cluster of its own and fails if the clean day is not green or a control does not turn its own
 invariant red. The defects exist only for that: never run a demonstration with one.
+
+The rig enables Automation and judges the first SHADOW night. It reads status, plan counts and
+report totals through the tenant API, and captures the persisted device-token sample and desired
+record revisions from the isolated cluster for `scenario-verify --shadow-evidence`.
 
 ### Harborpulse signed rollout, governed restore and replacement (S5)
 

@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -18,8 +19,10 @@ import (
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/secrets/escrow"
+	"github.com/devicechain-io/dcctl/bootstrap"
 	"github.com/devicechain-io/dcctl/internal/secretenv"
 	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
 func TestEscrowVerifyOffersOptInOpen(t *testing.T) {
@@ -36,23 +39,6 @@ func TestEscrowVerifyOffersOptInOpen(t *testing.T) {
 // switch and the captured environment, without a cluster or a root-key lookup seam.
 func TestEscrowVerifyOpenAuthenticatesAndComparesTheKey(t *testing.T) {
 	key := bytes.Repeat([]byte{42}, escrow.RootKeySize)
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if !strings.HasSuffix(r.URL.Path, "/secrets/dci-prod-config") {
-			t.Errorf("unexpected API request: %s", r.URL.Path)
-		}
-		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(&corev1.Secret{Data: map[string][]byte{
-			"instance": []byte(fmt.Sprintf(`{"infrastructure":{"secrets":{"rootKey":%q}}}`, base64.StdEncoding.EncodeToString(key))),
-		}})
-	}))
-	defer server.Close()
-	kc := filepath.Join(t.TempDir(), "kubeconfig")
-	config := fmt.Sprintf("apiVersion: v1\nkind: Config\nclusters:\n- name: test\n  cluster:\n    server: %s\ncontexts:\n- name: test\n  context:\n    cluster: test\n    user: test\ncurrent-context: test\nusers:\n- name: test\n  user: {}\n", server.URL)
-	if err := os.WriteFile(kc, []byte(config), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("KUBECONFIG", kc)
-
 	for _, tc := range []struct {
 		name    string
 		open    bool
@@ -60,10 +46,13 @@ func TestEscrowVerifyOpenAuthenticatesAndComparesTheKey(t *testing.T) {
 		file    bool
 		damage  bool
 		other   bool
+		legacy  []byte
 		wantErr bool
 	}{
 		{name: "default still checks only the header", damage: true},
 		{name: "captured passphrase opens", open: true, pass: "original"},
+		{name: "deployed copies agree", open: true, pass: "original", legacy: key},
+		{name: "deployed copies disagree", open: true, pass: "original", legacy: bytes.Repeat([]byte{7}, escrow.RootKeySize), wantErr: true},
 		{name: "file takes precedence and trims newlines", open: true, pass: "original", file: true},
 		{name: "wrong passphrase", open: true, pass: "wrong", wantErr: true},
 		{name: "no passphrase", open: true, wantErr: true},
@@ -71,6 +60,7 @@ func TestEscrowVerifyOpenAuthenticatesAndComparesTheKey(t *testing.T) {
 		{name: "different running key", open: true, pass: "original", other: true, wantErr: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			setEscrowVerifyKubeConfig(t, key, tc.legacy)
 			secretenv.Forget()
 			t.Cleanup(secretenv.Forget)
 			t.Setenv(secretenv.EscrowPassphrase, tc.pass)
@@ -143,11 +133,56 @@ func TestEscrowVerifyOpenAuthenticatesAndComparesTheKey(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			if err := cmd.RunE(cmd, []string{path}); (err != nil) != tc.wantErr {
+			err = cmd.RunE(cmd, []string{path})
+			if (err != nil) != tc.wantErr {
 				t.Fatalf("verify --open=%t: %v, want error=%t", tc.open, err, tc.wantErr)
+			}
+			if tc.legacy != nil && !bytes.Equal(key, tc.legacy) {
+				var mismatch *bootstrap.RootKeyMismatchError
+				if !errors.As(err, &mismatch) || !strings.Contains(err.Error(), "dci-prod-root-key") ||
+					!strings.Contains(err.Error(), "dci-prod-config") {
+					t.Fatalf("expected a refusal naming both deployed copies, got %v", err)
+				}
 			}
 		})
 	}
+}
+
+func setEscrowVerifyKubeConfig(t *testing.T, key, legacy []byte) {
+	t.Helper()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/v1/namespaces/prod" {
+			http.NotFound(w, r)
+			return
+		}
+		secret := &corev1.Secret{
+			ObjectMeta: metav1.ObjectMeta{Namespace: "dci-prod", Name: filepath.Base(r.URL.Path)},
+			Data:       map[string][]byte{},
+		}
+		switch secret.Name {
+		case "dci-prod-root-key":
+			secret.Data["rootKey"] = []byte(base64.StdEncoding.EncodeToString(key))
+		case "dci-prod-config":
+			if legacy == nil {
+				http.NotFound(w, r)
+				return
+			}
+			secret.Data["instance"] = fmt.Appendf(nil, `{"infrastructure":{"secrets":{"rootKey":%q}}}`, base64.StdEncoding.EncodeToString(legacy))
+		default:
+			t.Errorf("unexpected API request: %s", r.URL.Path)
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(secret)
+	}))
+	t.Cleanup(server.Close)
+	kc := filepath.Join(t.TempDir(), "kubeconfig")
+	config := fmt.Sprintf("apiVersion: v1\nkind: Config\nclusters:\n- name: test\n  cluster:\n    server: %s\ncontexts:\n- name: test\n  context:\n    cluster: test\n    user: test\ncurrent-context: test\nusers:\n- name: test\n  user: {}\n", server.URL)
+	if err := os.WriteFile(kc, []byte(config), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("KUBECONFIG", kc)
 }
 
 func TestEscrowVerifyOpenRefusesBrokenPassphraseFiles(t *testing.T) {

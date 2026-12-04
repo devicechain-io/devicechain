@@ -48,6 +48,14 @@ prod   local      kind-devicechain  default   v1.0.3      Ready       True    v1
 
 生成一个值（`openssl rand -base64 32`），妥善保存，并在每次安装和升级时传入**同一个**值。新密钥会使旧密钥保护的已有机密不可读，并阻止所有人登录。`dcctl bootstrap` 会代你生成并托管保管此密钥；只有直接操作 Chart 时才需自行提供。
 
+Chart 将根密钥存入 `dci-<id>-root-key`。只有已启用且会打开机密存储或派生凭据密钥的功能域才会挂载该 Secret。提供内联配置时，Chart 会使用下方示例中的值创建该 Secret。若自行管理根密钥 Secret，请在 `dci-<id>` 命名空间中创建它，设置 `immutable: true`，在 `rootKey` 条目中填入同一个经 base64 编码的 32 字节密钥，并设置 `instance.existingRootKeySecret=dci-<id>-root-key`。
+
+Chart 需要连接到集群才能将提供的密钥与已部署的副本进行比较。Argo CD、`helm template | kubectl apply` 和客户端 `--dry-run` 都会跳过这项检查。Chart 和 dcctl 创建的专用 Secret 不可变，因此即使应用的是离线渲染的清单，Kubernetes API 也会拒绝修改其中的密钥。旧版配置存放在另一个 Secret 中，仍可能被修改。请使用 dcctl 或连接到集群的 Helm 从内联密钥切换到外部根密钥 Secret。离线切换可能会删除 v1.11 Pod 重启所需的旧版副本。如果配置仍由 Helm 管理，请保留原来的内联值。
+
+若同时设置了 `instance.existingSecret`，请向 `dci-<id>-config` 添加 `instance-runtime` 条目，在其中存放去掉 `infrastructure.secrets.rootKey` 的实例 JSON，并将 `instance.existingSecretChecksum` 设为该文档的 SHA-256 摘要。滚动升级期间，请保留含有原密钥的旧 `instance` 文档，供旧 Pod 使用。
+
+由 dcctl 或 Helm 管理 `dci-<id>-config` 时，两项配置会保持同步。若手动编辑共享 Secret，请对两个条目应用相同的配置更改。使用根密钥的区域读取 `instance`，挂载此共享 Secret 的其他区域读取 `instance-runtime`，其中包含省去根密钥的同一份配置。`automation` 等拥有独立精简配置 Secret 的区域需要单独配置。手动编辑不会自动重启 Pod，因此请重启受影响的 Deployment。对于由 dcctl 或 Helm 管理的配置，建议使用 `dcctl upgrade` 或 `helm upgrade` 重新生成这两个条目并滚动更新 Pod。
+
 ```bash
 DC_ROOT_KEY="$(openssl rand -base64 32)"   # generate ONCE, then keep it
 
@@ -167,7 +175,12 @@ Install 是集群级请求，禁止提供 `spec.instance` 和 `spec.instanceUID`
 
 ### 实例状态 {#instance-status}
 
-Operator 是 `Instance` 的 `status` 的唯一写入者，记录它**观察到**的内容：`Instance` 或其任一 Deployment 发生变化时，它都会读取该实例的 Deployment，因此状态会随滚动更新实时变化。资源上的另外两样东西性质不同：
+下文基于 Pod 和 ReplicaSet 的滚动更新状态属于 v1.12，目前仍在开发中。在 v1.11 中，Operator 根据 Deployment 推导工作负载状态。
+
+Operator 根据实例的 Deployment、ReplicaSet 和 Pod 写入 `Instance` 的 `status`。
+它会监视这些工作负载的变化，因此状态会随滚动更新而变化。
+同一个 Operator 会在命名空间创建后发现新实例。它拥有集群范围内对 Pod 和 ReplicaSet
+的 `list` 和 `watch` 权限。监视器只选择带实例标签的对象，状态查询只访问对应实例的命名空间。
 
 | 位置 | 含义 | 写入者 |
 |---|---|---|
@@ -175,26 +188,49 @@ Operator 是 `Instance` 的 `status` 的唯一写入者，记录它**观察到**
 | 注解（`core.devicechain.io/phase`、`last-applied-by`、`last-applied-at`） | 上次 `dcctl` 运行**意图**或所做的事；即 `OPERATION` 列 | `dcctl` |
 | Operator 命名空间中的 `dcctl` Lease | **此刻**谁在操作该集群 | `dcctl` |
 
-`dcctl` 从不写入 `Instance` 的 `status`，Operator 也从不读取这些注解：`OPERATION` 可以显示 `Upgrading`，而 `READY` 显示 `True`，两者同时成立。
+`OPERATION` 可以显示 `Upgrading`，同时 `READY` 显示 `True`。工作负载条件来自集群
+观测结果。Operator 也会读取已发布的证书日期和告警路由摘要。
 
 | 字段 | 含义 |
 |---|---|
 | `status.observedGeneration` | 计算此状态所依据的 spec 代数 |
-| `status.conditions` | `Ready`、`WorkloadsAvailable`、`RolloutComplete`、`BrokerCertificateValid`（见下） |
+| `status.conditions` | `Ready`、`WorkloadsAvailable`、`RolloutComplete`、`BrokerCertificateValid`、`AlertsRouted`、`Progressing`、`Degraded` 和 `UpgradeInProgress` |
 | `status.version.requested` | `spec.imageVersion` |
-| `status.version.running` | 所有需要 Pod 的功能域运行的镜像标签；各域不一致时为 `mixed`（保留值：绝不会是发布标签）；无法得出时为空 |
-| `status.areas[]` | 每个功能域一项：`name`、`desiredReplicas`、`readyReplicas`、`availableReplicas`、`updatedReplicas`、`image`（完整镜像引用，而非仅标签）。各条件依据 `availableReplicas` 计算 |
+| `status.version.running` | 从运行中的主容器观测到的镜像标签。有多个标签时为 `mixed`，无法确定版本时为空。 |
+| `status.version.runningVersions` | 运行中的主容器所用的去重、排序后的标签，滚动升级期间会同时列出两个版本 |
+| `status.areas[]` | 每个已知功能域一项。`enabled` 由配置档和额外功能域决定。`present` 表示 Deployment 是否存在。`ready` 表示所需副本数大于零且所有所需副本均已就绪。Deployment 存在时还会显示副本数、镜像和修订版本，以及能够确定的运行版本。 |
+| `status.lastUpgrade` | 最近观测到的版本变更，包含 `from`、`to`、`result` 和参与升级的功能域修订版本。`startedAt` 和 `completedAt` 是观测时间，`completedAt` 在升级进入终态时提供。 |
 
-状态小而有界：每个功能域一项，没有按租户或按设备的内容。
+已启用但缺少 Deployment 的功能域会显示 `enabled: true`、`present: false` 和 `ready: false`。
+缺少 Deployment 会阻止实例就绪和升级完成。缩容到零的 Deployment 仍算存在，无需提供可用副本。
+条件消息只显示目录中的功能域名称和发行版本号。自定义标签仍可在结构化版本字段中查看。
+使用 `kubectl get dci` 查看
+`Running` 和 `Progressing` 列，用 `kubectl get dci <名称> -o yaml` 查看完整状态。
+
+工作负载正在收敛时，`Progressing=True` 的原因是 `RolloutInProgress`。为 False 时，
+原因为 `RolloutIdle` 或 `ProgressDeadlineExceeded`。`Degraded=True` 表示缺少已启用的
+功能域（`AreaMissing`）、工作负载不可用、滚动更新停滞或代理证书过期。`Degraded=False`
+的原因为 `NoDegradationObserved`。若某一修订版本完成滚动更新后 Pod 变得不可用，
+`Degraded` 会反映可用性下降，`Progressing` 仍为 False。
+
+Operator 观测到版本滚动更新时，`UpgradeInProgress=True` 的原因是 `UpgradeObserved`。
+在观测到首次升级之前，仅修改 `spec.imageVersion` 时，此条件仍为 False，原因为
+`NoUpgradeObserved`。参与升级的 Deployment 全部收敛且对应 Pod 运行目标版本后，升级成功。
+若某个功能域固定在其他版本，升级成功后实例的整体运行版本仍可为 `mixed`。
+升级停滞或回滚会将本次尝试标记为 `Failed`。新的修订版本可以发起到同一目标版本的重试。
+终态条件的原因为 `UpgradeSucceeded` 或 `UpgradeFailed`。两个服务版本均提供这些字段。
 
 | 条件 | 原因（`reason`） | 状态 | 含义 |
 |---|---|---|---|
 | `WorkloadsAvailable` | `AllAreasAvailable` | True | 每个需要 Pod 的功能域都有全部 Pod 可用 |
 | | `NoWorkloads` | False | 不存在功能域 Deployment（尚未渲染或已被移除），或所有功能域都缩容到零 |
+| | `AreaMissing` | False | 某个已启用的功能域缺少 Deployment |
 | | `AreaUnavailable` | False | 至少一个功能域需要 Pod 却没有任何可用 Pod |
 | | `AreaDegraded` | False | 每个功能域都至少有一个可用 Pod，但至少一个少于所需数量 |
 | `RolloutComplete` | `RolloutComplete` | True | 每个 Deployment 都已收敛到当前模板，且运行版本即请求版本 |
 | | `NoWorkloads` | False | 不存在功能域 Deployment |
+| | `AreaMissing` | False | 已启用的功能域所需的 Deployment 不完整 |
+| | `AreaUnavailable` | False | 某个修订版本完成滚动更新后可用性下降 |
 | | `RolloutInProgress` | False | 某功能域尚未收敛：仍有旧 Pod，或 Deployment 控制器尚未观察到最新模板 |
 | | `ProgressDeadlineExceeded` | False | 某 Deployment 报告其滚动更新已停止推进 |
 | | `VersionMismatch` | False | 已收敛，但版本与 `spec.imageVersion` 不同 |

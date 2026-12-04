@@ -21,7 +21,7 @@ func (suite *EventResolverTestSuite) TestRequiredTransportAuthenticatedBypass() 
 	// Honored for exactly the event types the marked ingest path emits.
 	for _, et := range []eventtype.EventType{eventtype.StateChange, eventtype.Measurement} {
 		event := &esmodel.UnresolvedEvent{Device: "lw-dev-1", EventType: et, AuthenticatedTransport: true}
-		device, _, err := suite.resolver(config.AuthModeRequired).resolveDevice(credCtx(), event)
+		device, _, _, err := suite.resolver(config.AuthModeRequired).resolveDevice(credCtx(), event)
 		assert.NoError(suite.T(), err, et.String())
 		assert.Equal(suite.T(), "lw-dev-1", device.Token, et.String())
 	}
@@ -36,7 +36,7 @@ func (suite *EventResolverTestSuite) TestRequiredTransportAuthenticatedBypass() 
 func (suite *EventResolverTestSuite) TestTransportAuthenticatedConfinedToEmittedTypes() {
 	for _, et := range []eventtype.EventType{eventtype.NewRelationship, eventtype.Location, eventtype.Alert} {
 		event := &esmodel.UnresolvedEvent{Device: "lw-dev-1", EventType: et, AuthenticatedTransport: true}
-		_, reason, err := suite.resolver(config.AuthModeRequired).resolveDevice(credCtx(), event)
+		_, _, reason, err := suite.resolver(config.AuthModeRequired).resolveDevice(credCtx(), event)
 		assert.Error(suite.T(), err, et.String())
 		assert.Equal(suite.T(), uint(resolvedevent.FailureReason_Unauthenticated), reason, et.String())
 	}
@@ -48,7 +48,7 @@ func (suite *EventResolverTestSuite) TestTransportAuthenticatedConfinedToEmitted
 // trusted source, never assumed.
 func (suite *EventResolverTestSuite) TestRequiredUnmarkedStillRejected() {
 	event := &esmodel.UnresolvedEvent{Device: "lw-dev-1", EventType: eventtype.StateChange, AuthenticatedTransport: false}
-	_, reason, err := suite.resolver(config.AuthModeRequired).resolveDevice(credCtx(), event)
+	_, _, reason, err := suite.resolver(config.AuthModeRequired).resolveDevice(credCtx(), event)
 	assert.Error(suite.T(), err)
 	assert.Equal(suite.T(), uint(resolvedevent.FailureReason_Unauthenticated), reason)
 	suite.API.AssertNotCalled(suite.T(), "DevicesByToken")
@@ -62,7 +62,7 @@ func (suite *EventResolverTestSuite) TestTransportAuthenticatedStillVerifiesPres
 	event := eventWithCredential(suite.T(), "TEST-123")
 	event.EventType = eventtype.Measurement
 	event.AuthenticatedTransport = true
-	device, _, err := suite.resolver(config.AuthModeRequired).resolveDevice(credCtx(), event)
+	device, _, _, err := suite.resolver(config.AuthModeRequired).resolveDevice(credCtx(), event)
 	assert.NoError(suite.T(), err)
 	assert.Equal(suite.T(), "TEST-123", device.Token)
 	suite.API.AssertCalled(suite.T(), "AuthenticateDevice")
@@ -76,7 +76,7 @@ func (suite *EventResolverTestSuite) TestRequiredBrokerAssertedIsAcceptedForEver
 	for _, et := range []eventtype.EventType{eventtype.Measurement, eventtype.Location, eventtype.Alert,
 		eventtype.StateChange, eventtype.NewRelationship} {
 		event := &esmodel.UnresolvedEvent{Device: "sensor-001", EventType: et, BrokerAsserted: true}
-		device, _, err := suite.resolver(config.AuthModeRequired).resolveDevice(credCtx(), event)
+		device, _, _, err := suite.resolver(config.AuthModeRequired).resolveDevice(credCtx(), event)
 		assert.NoError(suite.T(), err, et.String())
 		assert.Equal(suite.T(), "sensor-001", device.Token, et.String())
 	}
@@ -90,7 +90,7 @@ func (suite *EventResolverTestSuite) TestRequiredUnassertedEventWithoutACredenti
 	for _, et := range []eventtype.EventType{eventtype.Measurement, eventtype.Location, eventtype.Alert,
 		eventtype.StateChange, eventtype.NewRelationship} {
 		event := &esmodel.UnresolvedEvent{Device: "sensor-001", EventType: et, BrokerAsserted: false}
-		_, reason, err := suite.resolver(config.AuthModeRequired).resolveDevice(credCtx(), event)
+		_, _, reason, err := suite.resolver(config.AuthModeRequired).resolveDevice(credCtx(), event)
 		assert.Error(suite.T(), err, et.String())
 		assert.Equal(suite.T(), uint(resolvedevent.FailureReason_Unauthenticated), reason, et.String())
 	}
@@ -104,7 +104,7 @@ func (suite *EventResolverTestSuite) TestBrokerAssertedStillVerifiesAPresentedCr
 	event := eventWithCredential(suite.T(), "TEST-123")
 	event.EventType = eventtype.Measurement
 	event.BrokerAsserted = true
-	device, _, err := suite.resolver(config.AuthModeRequired).resolveDevice(credCtx(), event)
+	device, _, _, err := suite.resolver(config.AuthModeRequired).resolveDevice(credCtx(), event)
 	assert.NoError(suite.T(), err)
 	assert.Equal(suite.T(), "TEST-123", device.Token)
 	suite.API.AssertCalled(suite.T(), "AuthenticateDevice")

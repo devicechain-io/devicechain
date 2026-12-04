@@ -36,6 +36,28 @@ that listener; the public port returns 404 for those paths. Keep its Service int
 Go profiles are off by default and use a separate loopback listener when enabled;
 see [Profiling a service](./observability.md#profiling).
 
+## Service-token authority ceiling {#service-token-ceiling}
+
+In v1.12, `functionalAreas.user-management.serviceTokenCeilingMode` defaults to `observe`.
+User-management compares each authenticated, valid shared-secret mint request with the
+authorities allowed for its caller, records the verdict, and issues the token as before.
+The chart sets `DC_SERVICE_TOKEN_CEILING_MODE` only on user-management. The service reads it at
+startup, logs the effective mode, and publishes
+`devicechain_usermanagement_service_token_ceiling_mode{mode="observe"}` (or `mode="enforce"`) with value 1.
+
+Keep `observe` during the rolling upgrade. Before enabling enforcement, capture
+`devicechain_usermanagement_service_token_checks_total{caller,verdict}` on every user-management
+replica during a GKE traffic window and a v1.11-to-v1.12 upgrade drill. Exercise each caller's
+mint paths and account for replica restarts. Require an increase for `within_ceiling` for
+each caller and investigate any increases for `over_ceiling`, `wildcard`, or `unknown_caller`.
+
+Once that evidence confirms all legitimate callers are within their ceilings and every serving
+user-management replica runs v1.12, set the Helm value to `enforce` and roll user-management.
+Verify the mode gauge on each replica. A mint outside the caller's ceiling, with wildcard
+authority, or from an unknown caller returns HTTP 403 with code `SERVICE_TOKEN_CEILING_VIOLATION`.
+Existing tokens remain valid until their normal expiration. To return to observation, set the
+value to `observe` and roll user-management again.
+
 ## Your own ingress or edge {#edge-rule}
 
 When you supply your own ingress controller, Gateway or reverse proxy, route the API only to

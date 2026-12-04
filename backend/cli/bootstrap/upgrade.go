@@ -689,6 +689,7 @@ func sayUpgradeDryRun(st *State) {
 	}
 	wouldDo("recompose the instance configuration document from this release's chart, " +
 		"keeping every credential the instance is running on")
+	wouldDo("copy the existing instance root key to Secret " + rootKeySecretName(st.Instance) + " if it is absent")
 	if len(st.ValuesOverlay) > 0 {
 		wouldDo("apply the values overlay over the computed values")
 	}

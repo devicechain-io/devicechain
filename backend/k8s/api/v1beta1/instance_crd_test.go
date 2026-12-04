@@ -362,11 +362,12 @@ func TestTheReadyAndRunningColumnsResolveAgainstTheObservedStatus(t *testing.T) 
 			"conditions": []interface{}{
 				map[string]interface{}{"type": dcv1beta1.ConditionWorkloadsAvailable, "status": "False"},
 				map[string]interface{}{"type": dcv1beta1.ConditionReady, "status": "True"},
+				map[string]interface{}{"type": dcv1beta1.ConditionProgressing, "status": "False"},
 			},
 			"version": map[string]interface{}{"running": "1.0.3"},
 		},
 	}
-	for col, want := range map[string]string{"Ready": "True", "Running": "1.0.3"} {
+	for col, want := range map[string]string{"Ready": "True", "Running": "1.0.3", "Progressing": "False"} {
 		path := paths[col]
 		if path == "" {
 			t.Fatalf("the generated CRD serves no %s column; run `make manifests`", col)

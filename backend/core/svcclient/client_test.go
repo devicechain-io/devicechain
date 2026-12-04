@@ -6,6 +6,7 @@ package svcclient
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -86,6 +87,58 @@ func TestQuery_MintsThenCachesAndPassesAuth(t *testing.T) {
 	}
 	if n := atomic.LoadInt32(&mints); n != 1 {
 		t.Fatalf("expected exactly one mint (cached thereafter), got %d", n)
+	}
+}
+
+func TestQueryReturnsTypedStatusForServiceTokenCeilingRefusal(t *testing.T) {
+	const refusal = `{"code":"SERVICE_TOKEN_CEILING_VIOLATION","message":"request exceeds the caller's service-token authority ceiling"}`
+	mint := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != auth.ServiceTokenPath {
+			t.Errorf("unexpected request to %s after mint refusal", r.URL.Path)
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = w.Write([]byte(refusal))
+	}))
+	defer mint.Close()
+
+	// v1.11's client surfaces a non-200 mint response without decoding the body.
+	err := clientFor(mint, "shh").Query(context.Background(), mint.URL+"/graphql", "tenant-a", "query{x}", nil, nil)
+	var status *StatusError
+	if !errors.Is(err, ErrServiceToken) || !errors.As(err, &status) ||
+		status.Status != http.StatusForbidden || status.Body != refusal {
+		t.Fatalf("Query returned %v, want a mint StatusError with HTTP 403 and body %s", err, refusal)
+	}
+}
+
+func TestCachedTokenOnlyUsesTheCacheWithoutMinting(t *testing.T) {
+	var mints int32
+	mint := mintServer(t, "shh", &mints)
+	defer mint.Close()
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"data":{}}`))
+	}))
+	defer target.Close()
+
+	c := clientFor(mint, "shh")
+	ctx := context.Background()
+	query := func(ctx context.Context) error {
+		return c.QueryOnBehalfOfScopedCaller(ctx, target.URL, "tenant-a", "query{x}", nil, nil)
+	}
+	cachedOnly := WithCachedTokenOnly(ctx)
+	if err := query(cachedOnly); !errors.Is(err, ErrServiceToken) || atomic.LoadInt32(&mints) != 0 {
+		t.Fatalf("cold cache-only query: error = %v, mints = %d", err, atomic.LoadInt32(&mints))
+	}
+	if err := query(ctx); err != nil {
+		t.Fatalf("query warming the cache: %v", err)
+	}
+	if err := query(cachedOnly); err != nil {
+		t.Fatalf("warm cache-only query: %v", err)
+	}
+	if n := atomic.LoadInt32(&mints); n != 1 {
+		t.Fatalf("got %d mints, want one from the ordinary query", n)
 	}
 }
 

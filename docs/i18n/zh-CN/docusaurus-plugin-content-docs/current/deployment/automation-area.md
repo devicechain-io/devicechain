@@ -8,9 +8,12 @@ title: 运行自动化区域
 
 该区域提供的每一个计数，都是**期望记录**的计数：即 DeviceChain 为每台设备保存的配置，而不是设备上报的状态。计数为零表示没有任何记录与意图不同，并不证明有设备应用了任何内容。
 
+`automationInfo.limits.maxDevicesPerIntent` 报告准入上限。v1.12 在滚动升级期间及升级完成后均保持每个意图 10,000 台设备的上限。所有自动化和设备管理 Pod 都能读取较大规模的意图后，后续版本才可提高上限。
+
 ## 该区域在此版本中做什么 {#what-it-does}
 
 - 它存储意图、意图的草稿规格和已发布版本，并在发布时向 device-management 检查意图。
+- 它在 `SHADOW` 状态下评估每个已发布的意图：每个 Pod 每 15 秒从 device-management 读取到期意图的目标，同时最多两个，并把每个意图将会进行的更改记录在该区域自己的数据库中。[意图指南](../guides/intents.md#shadow-evaluation)介绍了它提供的状态、计划和影子报告。无法证明代理会拒绝匿名客户端的 Pod 在能够证明之前不会评估任何意图。告警 `AutomationBrokerAcceptedAnonymousClient`、`IntentReconcilerBoundaryNotHeld`、`IntentEvaluationClaimsLost` 和 `IntentEvaluationsStalled` 监视这些评估；每条告警在[告警手册](./alert-runbook.md)中都有条目。
 - 它不会写入设备。已发布的意图处于 `SHADOW`，没有任何意图会到达 `ACTIVE`。`automationInfo` 报告 `activationServed: false`。
 - 它不会创建批量变更。[下文的告警](#canary)的作用，是在有批量变更带有意图名称时立即通知你。
 - 它通过 GraphQL 和 `dcctl intent` 管理，而不是通过控制台。
@@ -24,7 +27,7 @@ dcctl enable-area local my-instance automation --dry-run
 dcctl enable-area local my-instance automation
 ```
 
-`full` 实例在升级时会获得该区域，并因此在共享关系存储上多占用一个连接池。升级会在更改任何内容之前检查存储的连接预算；如果没有空间，升级会被拒绝，并在信息中指明该区域。请提高预算，或将 `enabledFunctionalAreas` 设置为不含 `automation`，然后重新运行升级。参见[稍后添加功能领域](./bootstrap.md#enable-area)。
+`full` 实例在升级时会获得该区域，并因此在共享关系存储上多占用一个连接池。升级会在更改任何内容之前检查存储的连接预算；如果没有空间，升级会被拒绝，并在信息中指明该区域。对于由 `dcctl` 管理的实例，请用更大的 `--max-connections` 重新运行其最初的 `dcctl install` 命令，以提高集群的数据库连接预算，然后重试 `dcctl upgrade`。对于仅使用 chart 的实例，也可以清除 `profile`，提供一份不含 `automation` 的显式 `enabledFunctionalAreas` 列表，然后运行 `helm upgrade`。参见[稍后添加功能领域](./bootstrap.md#enable-area)。
 
 启用该区域只是部署它，并不会授予任何人访问权限。读取意图需要 `intent:read`，更改意图需要 `intent:write`，默认没有任何角色授予这两项权限。请先把它们授予租户中的某个角色，再期望 `dcctl intent` 可用。
 
@@ -65,7 +68,7 @@ kubectl -n dci-my-instance logs job/my-instance-automation-migrate
 - 在消息代理应答之前就被网络拒绝的连接（例如出站策略所致）视为被拒绝。
 - 一旦之后的某次检查再次被拒绝，上述两种情况都会解除。
 
-每次检查都计入 `devicechain_automation_broker_probe_total`，按 `result`（`open`、`refused`、`unreachable` 或 `inconclusive`）打标签。健康的实例只显示 `refused`。**`result="open"` 的任何增长，都表示消息代理放行了一个什么凭据都没出示的客户端。** 请开启消息代理身份验证，并确认该计数不再增长、Pod 回到其 Service 端点。
+每次检查都计入 `devicechain_automation_broker_probe_total`，按 `result`（`open`、`refused`、`unreachable` 或 `inconclusive`）打标签。近期出现 `refused` 或 `unreachable` 结果都满足边界检查。`refused` 表示消息代理拒绝了该连接；`unreachable` 表示网络在消息代理应答之前就拒绝了它，例如出口策略可能造成这种情况。**`result="open"` 的任何增长，都表示消息代理放行了一个什么凭据都没出示的客户端。** 请开启消息代理身份验证，并确认该计数不再增长、Pod 回到其 Service 端点。
 
 ## 批量变更告警 {#canary}
 
@@ -102,4 +105,4 @@ dcctl disable-area local my-instance automation
 
 ## 此版本中没有的内容 {#not-in-this-release}
 
-此版本中没有任何内容会对设备执行操作：意图被存储，在发布时接受检查，并保持在 `SHADOW`。它不会写入设备，不会报告漂移计数，也不会到达 `ACTIVE`。
+此版本中没有任何内容会对设备执行操作：意图被存储，在发布时接受检查，并在 `SHADOW` 状态下接受评估。它会按期望记录报告漂移计数，但不会写入设备，也不会到达 `ACTIVE`。

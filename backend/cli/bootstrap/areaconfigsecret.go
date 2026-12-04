@@ -21,8 +21,8 @@ import (
 // The reduced instance documents of the AREA-BOUND areas (auth.IsAreaBoundCaller), each in a Secret
 // of its own.
 //
-// Every other area mounts the instance document, which carries every shared credential: the
-// service-auth secret, the secret-store root key, the database owner's password, the broker
+// Every other area mounts the runtime instance document, which carries shared credentials: the
+// service-auth secret, the database owner's password, the broker
 // logins. An area-bound area must hold none of them, so its pods mount a document REDUCED from
 // that one by config.AreaDocument's leaf allow-list, at the same path, from
 // dci-<id>-config-<area>. Its migration Job mounts a second reduction, which keeps the database
@@ -77,8 +77,14 @@ func (s instanceConfigSecretSet) areaNames() []string {
 // instance document, and refuses (writing nothing; it touches no cluster) when a derived document
 // cannot be produced or would not be accepted.
 func prepareInstanceConfigSecrets(st *State, doc []byte) (instanceConfigSecretSet, error) {
+	runtimeDoc, err := instanceRuntimeDocument(doc)
+	if err != nil {
+		return instanceConfigSecretSet{}, err
+	}
+	instance := instanceConfigSecret(st.Instance, doc)
+	instance.Data[instanceRuntimeConfigKey] = string(runtimeDoc)
 	set := instanceConfigSecretSet{
-		Secrets:          []ownedSecret{instanceConfigSecret(st.Instance, doc)},
+		Secrets:          []ownedSecret{instance},
 		RuntimeChecksums: map[string]string{},
 		MigrateChecksums: map[string]string{},
 	}
@@ -247,5 +253,7 @@ func writeInstanceConfigSecrets(ctx context.Context, typed kubernetes.Interface,
 			return err
 		}
 	}
-	return nil
+	// Persist the legacy copy first, so a rerun after an interrupted install
+	// rediscovers the same key before attempting to create the dedicated Secret.
+	return ensureRootKeySecret(ctx, typed, st.Instance, st.Values["secretsRootKey"])
 }

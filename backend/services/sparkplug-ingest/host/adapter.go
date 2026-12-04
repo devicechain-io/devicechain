@@ -73,7 +73,8 @@ func NewTokenResolver(r *adapter.Registrar) TokenResolver { return registrarReso
 // BROKER-level, not per-device: the device token is derived from the publisher's
 // MQTT topic (group/node/device), which Sparkplug does not authenticate per-device
 // — so `required` does NOT close intra-tenant device-token spoofing for Sparkplug
-// (it still does for HTTP/MQTT credential paths). Cross-tenant is still closed
+// (it still does for HTTP/MQTT credential paths). Resolution classifies publisher
+// traffic as BROKER_TOPIC_ASSERTED. Cross-tenant is still closed
 // (connection-scoped tenancy). Real per-device Sparkplug auth is a tracked gap.
 func NewEmitter(writer adapter.EventWriter, now func() time.Time) *adapter.Emitter {
 	return adapter.NewEmitter(writer, now, dedupPrefix, true)

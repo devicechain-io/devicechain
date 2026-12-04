@@ -121,6 +121,7 @@ var tunableValues = []string{
 	"instance.config.infrastructure.messaging.envelopes.resolved",
 	"instance.config.infrastructure.messaging.envelopes.inbound",
 	"instance.config.infrastructure.messaging.envelopes.inboundLingerMillis",
+	"instance.config.infrastructure.messaging.failedEventReplay",
 	// The one upgrade that deliberately shortens the runway sets this and then unsets it; left
 	// on, every later upgrade could discard unread events.
 	"brokerAdmin.allowCeilingShrink",

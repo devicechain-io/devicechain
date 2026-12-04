@@ -15,8 +15,14 @@ import (
 // Environment variables the chart projects an area's own broker login into, from a Secret that
 // only that area's Deployment mounts (deploy/helm/devicechain/templates/deployment.yaml).
 const (
-	EnvNatsUser     = "DC_NATS_USER"
-	EnvNatsPassword = "DC_NATS_PASSWORD"
+	EnvNatsUser            = "DC_NATS_USER"
+	EnvNatsPassword        = "DC_NATS_PASSWORD"
+	EnvNatsReplayUser      = "DC_NATS_REPLAY_USER"
+	EnvNatsReplayPassword  = "DC_NATS_REPLAY_PASSWORD"
+	EnvReplayCapabilityKey = "DC_REPLAY_CAPABILITY_KEY"
+
+	NatsReplayRequester = "event-replay"
+	NatsReplayResolver  = "event-replay-resolver"
 )
 
 // NatsAdminPrincipal names the broker-administration login. It belongs to no area: no Deployment
@@ -53,9 +59,9 @@ func NeedsNatsLogin(area string) bool {
 	return streams.IsPlatformArea(area) && !slices.Contains(natsLoginExemptAreas, area)
 }
 
-// NatsLoginPrincipals are the holders of a broker login: every login area, then the administrator.
+// NatsLoginPrincipals are the area logins and the dedicated administration and replay logins.
 func NatsLoginPrincipals() []string {
-	return append(NatsLoginAreas(), NatsAdminPrincipal)
+	return append(NatsLoginAreas(), NatsAdminPrincipal, NatsReplayRequester, NatsReplayResolver)
 }
 
 // NatsLoginGeneration is the generation the logins minted today carry. A rotation adds the next

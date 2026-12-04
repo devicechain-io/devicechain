@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"net"
 	"net/netip"
+	"os"
 	"sort"
 	"strconv"
 	"strings"
@@ -705,12 +706,9 @@ const (
 
 // SecretsConfiguration selects the secret-storage backend and, for the Postgres
 // backend, the KEK provider, plus (for the default instance KEK provider) the root
-// key that wraps every per-secret DEK (ADR-059). RootKey is the one new piece of
-// instance secret material: a base64-encoded 256-bit key delivered via the instance
-// K8s Secret, the same channel as the NATS and service-auth credentials. It is not
-// required for a service that does not use the secret store; a service that DOES use
-// it forms its KEK via DecodedRootKey, which fails closed on an absent or malformed
-// key so it cannot silently run without encryption.
+// key that wraps every per-secret DEK (ADR-059). RootKey is supplied by a dedicated
+// Kubernetes Secret or the legacy config field. Services using it for encryption
+// or credential-key derivation decode it through DecodedRootKey.
 type SecretsConfiguration struct {
 	// Backend selects where a value lives. Default "postgres" (envelope-encrypted
 	// in the service DB). External secret-manager backends are additive (ADR-059).
@@ -722,6 +720,24 @@ type SecretsConfiguration struct {
 	// provider. Empty when the deployment does not use the secret store (or uses an
 	// external backend/KMS that owns its own keys).
 	RootKey string
+}
+
+// LoadRootKeyFile loads the dedicated Secret's base64-encoded key. A missing
+// projection leaves the legacy config value available to pre-v1.12 deployments.
+func (c *SecretsConfiguration) LoadRootKeyFile(path string) error {
+	raw, err := os.ReadFile(path)
+	if os.IsNotExist(err) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("reading the instance root-key file: %w", err)
+	}
+	projected := SecretsConfiguration{RootKey: strings.TrimSpace(string(raw))}
+	if _, err := projected.DecodedRootKey(); err != nil {
+		return fmt.Errorf("invalid instance root-key file %q: %w", path, err)
+	}
+	c.RootKey = projected.RootKey
+	return nil
 }
 
 // DecodedRootKey decodes and validates the instance root key. It fails closed on an
@@ -919,6 +935,10 @@ type MessagingConfiguration struct {
 	// second time MORE than ten minutes after its first copy; event-management and device-state
 	// absorb it, DETECT applies it.
 	Envelopes EnvelopesConfiguration
+
+	// FailedEventReplay enables recovery after all resolver and persistence pods
+	// are running durable source tracking and the old pods have drained.
+	FailedEventReplay bool
 }
 
 // EnvelopesConfiguration is MessagingConfiguration.Envelopes.

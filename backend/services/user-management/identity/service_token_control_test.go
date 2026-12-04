@@ -16,21 +16,9 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 )
 
-// TestASharedSecretTokenOutsideTheCeilingStillDerivesSchedule follows one token from the
-// shared-secret mint endpoint through verification to the origin class core/control derives
-// from it, for a caller the ceiling does NOT grant command:write.
-//
-// core/control's TestServiceTokenCeilingGrantsCommandWriteOnlyToEventProcessing reads the ceiling
-// TABLE, and the table is not a boundary in this release: the mint endpoint observes it and mints
-// whatever it says. So a holder of the shared secret obtains an event-management token carrying
-// command:write, it verifies as an ordinary service token, and FromClaims stamps a command it
-// causes SCHEDULE, exactly as it would one from event-processing. This test records that as the
-// current behaviour, so the gap is visible in the suite rather than hidden behind the table pin.
-//
-// OPEN: SCHEDULE is not yet exclusive to event-processing. When the mint enforces the ceiling (or
-// FromClaims stops trusting the subject alone), the over-ceiling mint below is refused and this
-// test fails on purpose: rewrite it to assert the refusal.
-func TestASharedSecretTokenOutsideTheCeilingStillDerivesSchedule(t *testing.T) {
+// Observe mode preserves the minted claims even if the ceiling would refuse the request
+// in enforce mode. Follow the issued token through verification to its command origin class.
+func TestObserveModeTokenOutsideTheCeilingStillDerivesSchedule(t *testing.T) {
 	key, err := auth.GenerateKeyPair()
 	if err != nil {
 		t.Fatal(err)
@@ -41,7 +29,7 @@ func TestASharedSecretTokenOutsideTheCeilingStillDerivesSchedule(t *testing.T) {
 		return iss.IssueService(subject, a, "jti-control")
 	}
 	obs := NewServiceCeilingObserver(prometheus.NewRegistry(), "usermanagement")
-	h := ServiceTokenHandler(func() string { return "s3cret" }, issue, obs)
+	h := ServiceTokenHandler(func() string { return "s3cret" }, issue, obs, ServiceTokenCeilingObserve)
 
 	mint := func(subject string, authorities ...string) *auth.Claims {
 		t.Helper()
@@ -54,7 +42,7 @@ func TestASharedSecretTokenOutsideTheCeilingStillDerivesSchedule(t *testing.T) {
 		rec := httptest.NewRecorder()
 		h.ServeHTTP(rec, req)
 		if rec.Code != http.StatusOK {
-			t.Fatalf("mint %s %v: code %d, body %s (if the ceiling is now enforced, see this test's doc comment)",
+			t.Fatalf("observe mint %s %v: code %d, body %s",
 				subject, authorities, rec.Code, rec.Body.String())
 		}
 		var resp auth.ServiceTokenResponse
@@ -89,15 +77,14 @@ func TestASharedSecretTokenOutsideTheCeilingStillDerivesSchedule(t *testing.T) {
 		t.Fatalf("unexpected claims: %+v", claims)
 	}
 	if got := control.FromClaims(claims, true); got != control.ClassSchedule {
-		t.Fatalf("FromClaims(over-ceiling event-management token, cause) = %s, want %s (the current, unenforced behaviour)",
+		t.Fatalf("FromClaims(over-ceiling event-management token, cause) = %s, want %s",
 			got, control.ClassSchedule)
 	}
 	if got := control.FromClaims(claims, false); got != control.ClassOptimization {
 		t.Fatalf("FromClaims(over-ceiling event-management token, no cause) = %s, want %s", got, control.ClassOptimization)
 	}
 
-	// The within-ceiling caller derives the same class: nothing in the verified token tells the two
-	// apart, which is the gap this test exists to keep in view.
+	// The within-ceiling caller derives the same class.
 	ep := mint("event-processing", string(auth.CommandWrite))
 	if got := control.FromClaims(ep, true); got != control.ClassSchedule {
 		t.Fatalf("FromClaims(event-processing token, cause) = %s, want %s", got, control.ClassSchedule)

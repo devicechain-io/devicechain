@@ -205,7 +205,7 @@ func TestAFailingDecodeIsRecordedOnTheFirstDeliveryNotRetried(t *testing.T) {
 		rez := NewEventResolver(1, d.capi, config.AuthModeDisabled, EventTimePolicy{}, msgs,
 			func(error, messaging.Message) { t.Error("an unparseable message") },
 			func(src messaging.Message, _ string, _ []EventResolutionResults) { _ = src.Ack(); close(done) },
-			func(src messaging.Message, _ string, reason uint, _ esmodel.UnresolvedEvent, _ error) {
+			func(src messaging.Message, _ string, reason uint, _ esmodel.UnresolvedEvent, _ error, _ *resolvedevent.PFailureProvenance) {
 				mu.Lock()
 				failed = append(failed, reason)
 				mu.Unlock()

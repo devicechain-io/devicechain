@@ -5,6 +5,8 @@ package bootstrap
 
 import (
 	"context"
+	"crypto/hmac"
+	"crypto/sha256"
 	"fmt"
 	"sort"
 	"strings"
@@ -103,15 +105,24 @@ func natsLoginSecrets(st *State) []ownedSecret {
 		if pw == "" {
 			continue
 		}
+		data := map[string]string{
+			natsLoginUserKey:     natsauth.LoginUser(p),
+			natsLoginPasswordKey: pw,
+		}
+		if p == config.NatsReplayRequester {
+			// The login password is a random high-entropy secret, so the capability key is a keyed
+			// PRF of a purpose label under it (HMAC-SHA256), not a password hash. It is never equal
+			// to the login, and the login cannot be recovered from it.
+			prf := hmac.New(sha256.New, []byte(pw))
+			prf.Write([]byte("devicechain replay capability v1"))
+			data["capability-key"] = fmt.Sprintf("%x", prf.Sum(nil))
+		}
 		out = append(out, ownedSecret{
 			Name:      natsLoginSecretName(st.Instance, p),
 			Namespace: InstanceNamespace(st.Instance),
 			Type:      corev1.SecretTypeOpaque,
 			Labels:    map[string]string{"app.kubernetes.io/component": p},
-			Data: map[string]string{
-				natsLoginUserKey:     natsauth.LoginUser(p),
-				natsLoginPasswordKey: pw,
-			},
+			Data:      data,
 		})
 	}
 	return out

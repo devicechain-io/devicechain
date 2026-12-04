@@ -14,8 +14,10 @@ import (
 	"testing"
 	"time"
 
+	natspkg "github.com/nats-io/nats.go"
 	"github.com/nats-io/nkeys"
 	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/stretchr/testify/require"
 
 	"github.com/devicechain-io/dc-device-management/model"
@@ -49,23 +51,43 @@ import (
 // standing in for Postgres. The one lazy path left, the alarm subscription, is opened
 // directly below.
 func TestStartsUnderItsDeclaredCatalog(t *testing.T) {
-	catalogBoot(t, "")
+	catalogBoot(t, "", false, nil)
+}
+
+func TestCatalogBootWithLegacyReplayLockTTL(t *testing.T) {
+	catalogBoot(t, "", true, nil)
 }
 
 func TestCatalogBootCleanupAfterStartupFailure(t *testing.T) {
 	for _, stage := range []string{"readers", "consumers", "callout", "initialize"} {
-		t.Run(stage, func(t *testing.T) { catalogBoot(t, stage) })
+		t.Run(stage, func(t *testing.T) { catalogBoot(t, stage, false, nil) })
 	}
 }
 
-func catalogBoot(t *testing.T, failStage string) {
+func catalogBoot(t *testing.T, failStage string, legacyLock bool, afterStart func(*testing.T, *permtest.Broker)) {
 	t.Helper()
 	injected := errors.New("injected catalog startup failure: " + failStage)
 	instance := fmt.Sprintf("catalogboot%d", time.Now().UnixNano())
 	// The broker holds the area's login to exactly the permissions natsauth generates for it, so
 	// this is also the area's permission test: the real wiring runs against it and the broker's
 	// log of refusals is asserted empty at the end.
-	broker := permtest.Start(t, instance)
+	broker := permtest.Start(t, instance, permtest.WithOpenUser())
+	if legacyLock {
+		js, err := broker.ConnectOpen(t).JetStream()
+		require.NoError(t, err)
+		name := messaging.KvStreamName(messaging.LockBucketName(instance))
+		info, err := js.StreamInfo(name)
+		require.NoError(t, err)
+		info.Config.MaxAge = 5 * time.Second
+		info.Config.Duplicates = time.Second
+		_, err = js.UpdateStream(&info.Config)
+		require.NoError(t, err)
+		kv, err := js.KeyValue(messaging.LockBucketName(instance))
+		require.NoError(t, err)
+		status, err := kv.Status()
+		require.NoError(t, err)
+		require.Equal(t, 5*time.Second, status.TTL())
+	}
 
 	prevMs, prevCfg, prevNats, prevRdb, prevSvc := Microservice, Configuration, NatsManager, RdbManager, Svc
 	prevApi, prevCached, prevKey, prevTransit, prevGates := Api, CachedApi, DeviceSecretKey, SecretTransit, safetyGates
@@ -78,6 +100,7 @@ func catalogBoot(t *testing.T, failStage string) {
 	prevReportMaintenance := ConfigurationReportMaintenance
 	prevOrphanSweep := AttributeOrphanSweep
 	prevFleetExpirySweep := FleetExpirySweep
+	prevControlClaimSweep := ControlClaimSweep
 	prevPeers := servicePeers
 	prevPin := IssuerPin
 	prevKill, prevAccounting, prevAccountant, prevSharding := AgentKillConsumer, DecodeAccounting, DecodeAccountant, stopStreamSharding
@@ -104,6 +127,7 @@ func catalogBoot(t *testing.T, failStage string) {
 		AttributeOrphanSweep = prevOrphanSweep
 		AgentKillConsumer, DecodeAccounting, DecodeAccountant, stopStreamSharding = prevKill, prevAccounting, prevAccountant, prevSharding
 		FleetExpirySweep = prevFleetExpirySweep
+		ControlClaimSweep = prevControlClaimSweep
 	})
 
 	issuer, err := nkeys.CreateAccount()
@@ -122,6 +146,7 @@ func catalogBoot(t *testing.T, failStage string) {
 	}
 	reg := prometheus.NewRegistry()
 	Microservice.UseMetricsRegistry(reg)
+	Microservice.InstanceConfiguration.Infrastructure.Messaging.FailedEventReplay = legacyLock
 	nats := &Microservice.InstanceConfiguration.Infrastructure.Nats
 	*nats = broker.NatsConfiguration("device-management")
 	nats.MqttFailClosed = true
@@ -136,7 +161,7 @@ func catalogBoot(t *testing.T, failStage string) {
 	servicePeers = svcclient.NewPeers(Microservice.InstanceConfiguration.Infrastructure, Microservice.FunctionalArea)
 	safetyGates = service.FromManagers(Microservice, service.Managers{}).SafetyGates()
 
-	db := putest.NewSQLiteDB(t, append(credentialTables(), &model.EntityAttribute{}, &model.AttributeGeneration{}, &model.PendingOwnershipFact{}, &model.PendingEntityDeletion{}, &model.PendingAlarmEvent{}, &model.PendingSessionKick{}, &model.PendingRevocationKick{}, &model.PendingRevocationExpansion{}, &model.PendingRevocationExpansionSerial{}, &model.AgentProposal{}, &model.DeviceConfigurationReport{}, &model.FleetOperation{}, &model.FleetOperationLine{}, &model.FleetOperationEvent{})...)
+	db := putest.NewSQLiteDB(t, append(credentialTables(), &model.EntityAttribute{}, &model.AttributeGeneration{}, &model.PendingOwnershipFact{}, &model.PendingEntityDeletion{}, &model.PendingAlarmEvent{}, &model.PendingSessionKick{}, &model.PendingRevocationKick{}, &model.PendingCertificateRetirementKick{}, &model.PendingRevocationExpansion{}, &model.PendingRevocationExpansionSerial{}, &model.AgentProposal{}, &model.DeviceConfigurationReport{}, &model.FleetOperation{}, &model.FleetOperationLine{}, &model.FleetOperationEvent{})...)
 	RdbManager = &rdb.RdbManager{Database: db}
 	DeviceSecretKey = dmtest.DeviceSecretKey()
 	SecretTransit = testTransit(t)
@@ -201,6 +226,9 @@ func catalogBoot(t *testing.T, failStage string) {
 				return err
 			}
 			if err = initFleetExpirySweep(); err != nil {
+				return err
+			}
+			if err = initControlClaimSweep(); err != nil {
 				return err
 			}
 			if err = initDecodeAccounting(); err != nil {
@@ -273,6 +301,38 @@ func catalogBoot(t *testing.T, failStage string) {
 	require.NoError(t, err,
 		"start under the catalog: readers, writers, callout responder, credential-attempt bucket, store back-off")
 
+	if legacyLock {
+		require.Nil(t, replayBroker, "a short lock lifetime must prevent the replay responder from starting")
+		require.Equal(t, 1.0, testutil.ToFloat64(replayFenceUnavailable.WithLabelValues("lock_ttl_too_short")))
+		tenant := core.WithTenant(ctx, "acme")
+		_, err := Api.CreateDeviceType(tenant, &model.DeviceTypeCreateRequest{Token: "sensor"})
+		require.NoError(t, err)
+		device, err := Api.CreateDevice(tenant, &model.DeviceCreateRequest{Token: "legacy-replay-device", DeviceTypeToken: "sensor"})
+		require.NoError(t, err)
+		rows, err := Api.DevicesByToken(tenant, []string{device.Token})
+		require.NoError(t, err)
+		require.Len(t, rows, 1)
+
+		NatsManager.MeasureBackpressureForTesting(t, streams.ResolvedEvents)
+		js, err := broker.ConnectOpen(t).JetStream()
+		require.NoError(t, err)
+		stream := messaging.StreamName(instance, streams.InboundEvents)
+		durable := messaging.DurableName(instance, "device-management", streams.InboundEvents)
+		require.Eventually(t, func() bool {
+			info, err := js.ConsumerInfo(stream, durable)
+			return err == nil && info.NumWaiting > 0
+		}, 5*time.Second, 20*time.Millisecond, "inbound resolution must keep pulling")
+	}
+	if afterStart != nil {
+		conn := broker.Connect(t, "event-sources")
+		sub, err := messaging.SubscribeSynced(conn, messaging.SessionKickSubject(instance), func(msg *natspkg.Msg) {
+			_ = msg.Respond([]byte("{\"ok\":true}"))
+		})
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = sub.Unsubscribe() })
+		afterStart(t, broker)
+	}
+
 	require.NotNil(t, CalloutResponder, "the callout responder (and its credential-attempt bucket) was not started")
 	require.NotNil(t, MqttStoreBackoff, "the MQTT store back-off was not started")
 
@@ -300,6 +360,24 @@ func catalogBoot(t *testing.T, failStage string) {
 		}
 		return false
 	}, sessionKickDrainInterval, 50*time.Millisecond, "the session-kick drain never made a pass: main did not start it")
+
+	// The control-claims sweep is started by the real start hook too: its first pass is
+	// immediate, so a sweep main never Start()ed leaves the counter at zero. Without it a held
+	// group version an older pod tore down is never restored.
+	require.Eventually(t, func() bool {
+		families, err := reg.Gather()
+		require.NoError(t, err)
+		for _, f := range families {
+			if f.GetName() == "devicechain_devicemanagement_control_claim_sweep_passes_total" {
+				for _, m := range f.GetMetric() {
+					if m.GetCounter().GetValue() > 0 {
+						return true
+					}
+				}
+			}
+		}
+		return false
+	}, 10*time.Second, 50*time.Millisecond, "the control-claims sweep never made a pass: main did not start it")
 
 	// The callout runs with its in-flight cap, its lookup bound and its load metrics attached,
 	// and the three series exist on the service's registry. Without the Configure call in the
@@ -440,6 +518,7 @@ func captureCatalogBootCleanup(ctx context.Context, svc *service.Service) func()
 	add("enrollment heal", CreateEnrollMarkerHeal != nil, CreateEnrollMarkerHeal.Stop)
 	add("report maintenance", ConfigurationReportMaintenance != nil, ConfigurationReportMaintenance.Stop)
 	add("attribute orphans", AttributeOrphanSweep != nil, AttributeOrphanSweep.Stop)
+	add("control claim sweep", ControlClaimSweep != nil, ControlClaimSweep.Stop)
 	add("inbound events", InboundEventsProcessor != nil, InboundEventsProcessor.Stop)
 	add("decode accounting", DecodeAccounting != nil, DecodeAccounting.Stop)
 	add("decode flush", DecodeAccounting != nil && DecodeAccountant != nil, DecodeAccountant.Flush)

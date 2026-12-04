@@ -59,6 +59,8 @@ dcctl events failed --tenant acme --email ops@acme.example --password "$PASSWORD
 
 `--since` 和 `--until` 接受 RFC 3339 时间，或距今多长时间（`6h`）。平台最多向前读取 31 天。列表在 `--limit` 条记录（默认 100）处停止，并在仍有更多匹配记录时说明。`--summary` 只接受 `--since`（默认 24 小时）。参见[命令参考](../reference/dcctl.md#dcctl-events-failed)。该命令不会返回原始事件。
 
+使用 `dcctl events failed --provenance` 查看已记录的主体类型和目标设备。滚动升级前或升级期间记录的失败事件可能缺少来源信息。这些记录显示为 `unknown`（未知），始终不符合重放条件。
+
 ## 洪泛上限 {#flood-bound}
 
 只要整个设备群中有一个凭据错误，每秒就可能有成千上万个事件被拒绝。如果全部保存，列表和它背后的存储都会失去用处。因此：

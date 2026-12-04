@@ -27,11 +27,11 @@ than shipping a pod that cannot form its key. The **same** value has to be passe
 every later install and upgrade of this instance: a new key orphans every secret
 already stored, and stops everyone signing in. Generating it on the command line as above is fine for a first look;
 for anything you intend to keep, let `dcctl bootstrap` mint and store it for you. It
-owns the instance config Secret from then on, which is what keeps the key, the database
-and broker credentials and every later run consistent with each other.
+creates the instance config and dedicated root-key Secrets and reuses the key on upgrade.
 
 If you are driving Helm yourself rather than using `dcctl`, supply the document from a
-Secret you manage with `instance.existingSecret` (see below) and keep the key in it.
+Secret you manage with `instance.existingSecret` (see below) and supply the key in
+`dci-<id>-root-key` with `instance.existingRootKeySecret`.
 
 **Create the superuser's password Secret too.** There is no default superuser password.
 user-management creates the instance's superuser (`superuser@devicechain.local`) the first
@@ -120,21 +120,23 @@ which requires `event-processing`; the rest can be enabled or left out independe
 (`values.schema.json` carries the authoritative area names; the dependency catalog
 mirrors `backend/k8s/functionalarea`, the Go source of truth.)
 
-> **Required value.** `instance.config.infrastructure.secrets.rootKey` — a base64
-> 256-bit key (`openssl rand -base64 32`) — is required in **every** profile.
-> `user-management`, which every profile runs, seals the private half of the
-> instance's token-signing key under it; `notification-management`,
-> `outbound-connectors` and `ai-inference` seal their integration credentials under
-> it too. A service that cannot form its key refuses to start, so the chart
-> **fails the render** rather than shipping a crash-loop. `dcctl bootstrap` mints one
-> automatically. The chart deliberately does NOT generate one: Helm's random functions
-> re-run on every upgrade, which would rotate the KEK and orphan every stored secret.
->
-> The render check applies to config supplied **inline**. With
-> `instance.existingSecret` the chart cannot read the document at all, so it cannot
-> check the key — the responsibility moves to whoever writes that Secret, and the
-> chart asks them to say so by requiring `instance.existingSecretChecksum`. See
-> below.
+Every profile requires a base64-encoded 256-bit root key (`openssl rand -base64 32`).
+The chart creates `dci-<id>-root-key` from `instance.config.infrastructure.secrets.rootKey`
+when you supply inline config. To manage the key yourself, create that Secret in
+`dci-<id>` with the encoded key under `rootKey` and set
+`instance.existingRootKeySecret=dci-<id>-root-key`. Each enabled area that opens
+the secret store or derives credential keys mounts this Secret.
+
+Cluster-connected Helm installs and upgrades compare the supplied key with the dedicated
+Secret and the legacy `instance` entry. Keep the same key in both places. If you switch to
+`instance.existingRootKeySecret` while Helm still writes the instance config, retain the
+original inline key so older pods can restart during the rollout. The Helm identity needs
+permission to read the two Secrets. If the named external key Secret is missing, Helm may
+also need to list Secrets in the instance namespace to detect that it is rendering online.
+
+Offline `helm template` cannot read the cluster and skips the live comparison. Use a
+cluster-connected Helm install or upgrade to apply changes. `dcctl` checks the deployed
+key against the cluster before submitting its release.
 
 ### Supplying the instance config from a Secret the chart does not write
 
@@ -149,13 +151,18 @@ document Helm was given, not the one in the cluster, so a Secret edited by any o
 route updates the file the pods have mounted and restarts nothing: every process goes
 on serving the config it started with while `kubectl get secret` shows the new one.
 
-Five constraints come with this path, and each exists because the chart stops being the
-document's author:
+Supply the following values and Secrets with external config.
+
+The self-managed `instance-runtime` document must be key-free. Omit
+`infrastructure.secrets.rootKey` before creating it and computing its digest.
+Cluster-connected Helm and `dcctl` refuse a deployed runtime document that contains this field. Keep the root key
+in the dedicated Secret and retain the original legacy `instance` entry during the rollout.
 
 | Value | Why |
 | --- | --- |
 | `instance.existingSecret` must be `dci-<instance.id>-config` | `dcctl` reads the config back by that name to decide whether the instance already exists, and reads a missing Secret as a **fresh install**. Any other name makes the next bootstrap re-run mint a new root key and new database and broker credentials over a live instance. |
-| `instance.existingSecretChecksum` is **required** — the sha256 of the `instance` document | The pod annotation that rolls workloads on a config change normally hashes the document the chart writes. With an external Secret there is none, so the annotation would be a constant and a rotated credential would apply cleanly, restart nothing, and report success. |
+| `instance-runtime` in `dci-<id>-config` and `instance.existingSecretChecksum` | Supply the instance JSON with `infrastructure.secrets.rootKey` omitted and set the checksum to that document's SHA-256. Retain the old `instance` document and its key during the v1.12 rolling upgrade. |
+| `instance.existingRootKeySecret` must be `dci-<id>-root-key` | Supply the original base64-encoded key under `rootKey` in this Secret. |
 | `instance.areaConfigChecksums.<area>` is **required** for each enabled area-bound area (`automation`), and the Secrets `dci-<instance.id>-config-<area>` and `dci-<instance.id>-config-<area>-migrate` must exist, with `instance.areaMigrateConfigChecksums.<area>` stating the second one's sha256 | An area-bound area mounts the first Secret's reduced copy of the instance document, which carries no shared credential, in place of the instance document; its migration Job mounts the second, the instance document reduced to the database configuration. The chart cannot render or hash them from an external Secret, so whoever writes the instance Secret writes these too (`dcctl` does) and states the first one's sha256. |
 | `metrics.natsBrokerHost` is required when `metrics.natsPodMonitor` is on | The PodMonitor's target namespace is derived from the broker hostname in the config. The chart would otherwise use its own default and monitor a namespace this instance may not use — collecting nothing, silently. |
 | `networkPolicy.externalConfigPorts` is required when `networkPolicy.enabled` is on | The egress rule's ports come from the config for the same reason. A port that does not match silently blocks the services' own egress, which presents as a broker or database outage. |
@@ -181,9 +188,9 @@ Get them with `--set profile=full`, or name them in an explicit
 
 | Area | Purpose | Notes |
 |---|---|---|
-| `outbound-connectors` | outbound rule-action sink (webhooks, MQTT, Kafka, SNS/SQS) | hard-depends on `event-processing`; needs `infrastructure.secrets.rootKey` for its credential store |
+| `outbound-connectors` | outbound rule-action sink (webhooks, MQTT, Kafka, SNS/SQS) | hard-depends on `event-processing` and mounts the instance root-key Secret for its credential store |
 | `mcp` | read-only MCP resource server | needs `resourceUrl` + `issuerUrl`, **derived from the ingress** when one is configured (override under `functionalAreas.mcp.config`). The OAuth AS it depends on is on whenever `user-management` has an issuer URL, which the chart **also derives from the ingress** (https or a loopback host; set `auth.issuerUrl` yourself to use another address, or to `""` to keep it off) |
-| `ai-inference` | natural-language→rule authoring proxy | no hard dep (fails paths closed); needs `infrastructure.secrets.rootKey` for provider keys; external routing needs `serviceAuth.secret` + `userManagement` and is per-tenant opt-in / fail-closed |
+| `ai-inference` | natural-language→rule authoring proxy | mounts the instance root-key Secret for provider keys. External routing needs `serviceAuth.secret` and `userManagement` and is per-tenant opt-in. |
 | `sparkplug-ingest` | Sparkplug B host application ingesting from customer MQTT brokers | hard-depends on `device-management`; each source binds one broker connection to one tenant; single-owner — `replicas: 1` + `Recreate`, the render fails above one; a source may opt into the command downlink with `commands.enabled` (see `values.yaml`), which needs `command-delivery` and makes the chart set that area's `sparkplugCommands` flag itself — setting it by hand fails the render |
 | `lwm2m-ingest` | OMA LwM2M over CoAP/UDP + DTLS for constrained devices | hard-depends on `device-management`; serves CoAPS on UDP 5684; single-owner — `replicas: 1` + `Recreate`, the render fails above one |
 | `update-management` | over-the-air update artifacts and assignments | hard-depends on `device-management`; in the `default` profile. The artifact catalogue, signers, assignment to devices and groups, and the capability-gated download endpoint. Artifact content needs a configured object store; `functionalAreas.update-management.config.updates.objectStore: none` runs the area without one (artifact declaration and upload are refused) |
@@ -633,8 +640,9 @@ generated from the schema; do not edit it by hand.
 | `instance` | object | - | Identity and configuration of this DeviceChain instance. |
 | `instance.id` | string | `"devicechain"` | Instance id, 1 to 50 characters, a lowercase DNS-1123 label. It names the Helm release (dc-&lt;id&gt;), the instance's database and login on the shared relational store, the config objects (dci-&lt;id&gt;-config, dct-&lt;id&gt;-config), the blob claim (dci-&lt;id&gt;-blob) and the ServiceAccount (dc-&lt;id&gt;), and it is the first segment of every messaging subject, the device-plane MQTT topic and the HTTP ingest route. The instance's namespace is not the id: it is dci-&lt;id&gt;, so instance foo is deployed into namespace dci-foo, which keeps instance namespaces disjoint from the cluster's own (monitoring, cert-manager and so on). The 50-character cap comes from Helm's 53-character release-name limit applied to dc-&lt;id&gt;. |
 | `instance.createNamespace` | boolean | `true` | Whether the chart renders the instance's Namespace object, i.e. dci-&lt;instance.id&gt;. Disable when that namespace is created and managed elsewhere; either way every object this chart renders is written into it. |
-| `instance.existingSecret` | string | `""` | Name of a pre-created Secret (for example one managed by External Secrets) holding the instance-config JSON under an `instance` key. The Secret must be named dci-&lt;id&gt;-config; any other name fails the render, because dcctl reads the instance config back by that exact name and would take a differently named Secret for a fresh install. When set, the chart mounts it and renders no Secret of its own, and existingSecretChecksum becomes required. |
-| `instance.existingSecretChecksum` | string | `""` | Required whenever existingSecret is set: the sha256 of the `instance` document inside that Secret, as 64 lowercase hex characters. The chart cannot read the Secret, so this is what the pod annotation carries; without it a config change would apply cleanly, roll no pods and report success. The shape is constrained because the value lands in an annotation: a blank or YAML-null string would render as a constant, and one carrying a colon or newline would corrupt the pod template. |
+| `instance.existingSecret` | string | `""` | Name of a pre-created Secret holding the instance configuration. The Secret must be named dci-&lt;id&gt;-config. Supply key-free instance-config JSON under `instance-runtime` and retain the `instance` document for older pods during a rolling upgrade. Requires existingSecretChecksum and existingRootKeySecret. |
+| `instance.existingSecretChecksum` | string | `""` | Required with existingSecret: the sha256 of the `instance-runtime` document in that Secret, as 64 lowercase hex characters. A change to the digest rolls pods onto the new configuration. |
+| `instance.existingRootKeySecret` | string | `""` | Name of a pre-created Secret holding the base64-encoded 256-bit instance root key under `rootKey`. Required with existingSecret. Use dci-&lt;id&gt;-root-key in the instance namespace. With inline config and an empty value, the chart creates this Secret from the legacy rootKey value. |
 | `instance.superuserSecret` | string | `""` | Name of the Secret holding the superuser's seed password under key `password`, projected into user-management as DC_SUPERUSER_PASSWORD and read only to seed an empty identity table. Empty means dci-&lt;id&gt;-superuser, the Secret dcctl bootstrap generates per instance. There is no default password: an install made without dcctl must create this Secret before user-management first starts, or it refuses to seed the superuser. |
 | `instance.calloutSecret` | string | `""` | Name of the Secret holding the device auth callout's seeds (keys issuerSeed and xkeySeed), projected into device-management ALONE as DC_CALLOUT_ISSUER_SEED and DC_CALLOUT_XKEY_SEED. Empty means dci-&lt;id&gt;-callout, the Secret dcctl writes. The pod reference is optional, so an instance with no callout starts; when the instance configuration says the broker runs one, device-management refuses to start without the seeds. |
 | `instance.identitySecret` | string | `""` | Name of the Secret holding the password for the broker's identity account (key `password`), projected into user-management ALONE as DC_NATS_IDENTITY_PASSWORD. That account holds the sign-in buckets (refresh tokens, OAuth and single sign-on codes) where no other service login can read or copy them. Empty means dci-&lt;id&gt;-identity, the Secret dcctl writes. The pod reference is optional, so an instance whose broker has no identity account starts; when the instance configuration says the account exists, user-management refuses to start without the password. |
@@ -655,7 +663,8 @@ generated from the schema; do not edit it by hand.
 | `instance.config.infrastructure.tracing.samplingRatio` | number | - | Root trace sample ratio; absent uses 0.1 when enabled. Zero samples no roots; upstream sampling is respected. |
 | `instance.config.infrastructure.http` | object | - | How the services' HTTP endpoints read the caller's address. |
 | `instance.config.infrastructure.http.trustedProxies` | array | - | CIDR prefixes (IPv4 or IPv6) of the proxies whose X-Forwarded-For header an endpoint that keys on the caller's address may believe, in practice the ingress controller's pod or Service range. Empty or absent trusts no proxy, so such an endpoint keys on the connection's own peer, which behind an ingress is the ingress itself. Each entry must be in canonical masked form (10.42.0.0/16, never 10.42.0.7/16); the services re-check every entry at startup and refuse to start on a malformed one. |
-| `instance.config.infrastructure.messaging` | object | - | How the services write events to the retained streams. The chart validates only the key named below; the services validate the rest at startup. |
+| `instance.config.infrastructure.messaging` | object | - | How services write to and recover events from retained streams. |
+| `instance.config.infrastructure.messaging.failedEventReplay` | boolean | - | Enable failed-event replay after the v1.12 rolling upgrade has finished. |
 | `instance.config.infrastructure.messaging.envelopes` | object | - | Event envelopes: several events of one tenant in one message on the resolved-events stream. |
 | `instance.config.infrastructure.messaging.envelopes.resolved` | boolean | - | Whether device-management writes resolved events as envelopes. False by default. Turn it on only once every pod runs a release that reads envelopes and carries the detection engine's duplicate guard (v1.1.0 or later). dcctl records when it is turned on and what the streams held when it is turned off, and refuses to move the instance to an earlier release while envelopes may remain. |
 | `instance.config.infrastructure.messaging.envelopes.inbound` | boolean | - | Whether event-sources writes inbound events as envelopes (the capture hop and HTTP /events). False by default, with the same rule as resolved: turn it on only once every pod runs a release that reads envelopes (v1.1.0 or later). dcctl treats it like resolved when it records the switch and when it judges a move to an earlier release. |
@@ -690,6 +699,7 @@ generated from the schema; do not edit it by hand.
 | `eventSources` | object | - | Settings that belong to the event-sources area alone. |
 | `eventSources.ingestMetering` | string | `"legacy"` | How event-sources meters a message against its tenant's ingest ceiling. legacy is the gate as it has always run. lagCredit meters fresh traffic at pod time with a measured reader-lag credit, so a short platform stall cannot shed a tenant that stayed within its ceiling, measured per replica from the broker's own delivery metadata. Rendered as the EVENT_SOURCES_INGEST_METERING environment variable, not as an instance configuration key. |
 | `eventEnvelopesEnabled` | boolean | `false` | Restates whether either event-envelope switch is on, for the event-processing memory floor. Under instance.existingSecret the chart cannot read instance.config.infrastructure.messaging.envelopes, so dcctl sets this from the document it wrote. |
+| `failedEventReplayEnabled` | boolean | `false` | Restates the mounted configuration's failedEventReplay switch when instance.existingSecret is set. dcctl derives it from the document it wrote. |
 | `metrics` | object | - | Prometheus integration. Metrics are served on the same HTTP port as GraphQL, at /metrics. `enabled` renders a ServiceMonitor per area and requires the Prometheus Operator CRDs; the other keys here are ignored while it is false. See the individual keys for the dashboards, alert rules and PodMonitors it gates. |
 | `metrics.enabled` | boolean | `true` | Render one ServiceMonitor per enabled functional area, scraping /metrics on the named ops port. Requires the Prometheus Operator CRDs; set false on a cluster without them. |
 | `metrics.grafanaDashboards` | boolean | `true` | Render one ConfigMap per bundled operations dashboard (event-processing and command-delivery today), labelled for the Grafana sidecar to import. Each board is this instance's own copy with its own uid and title. Set false on clusters that have the Prometheus Operator but no Grafana sidecar. Ignored when metrics.enabled is false. |
@@ -804,6 +814,7 @@ generated from the schema; do not edit it by hand.
 | `blobStorage.persistence.annotations` | object | `{}` | Extra annotations merged onto the PVC (for example a backup policy). |
 | `blobStorage.mountAreas` | array | `["user-management","update-management"]` | Functional areas that mount the blob volume at the store directory (default: user-management and update-management). |
 | `functionalAreas` | object | see values.yaml | Per-functional-area settings, keyed by area name (user-management, device-management, event-sources and so on). Only enabled areas are rendered. Every key an area may set is listed under functionalAreas.&lt;area&gt;. |
+| `functionalAreas.<area>.serviceTokenCeilingMode` | string | - | user-management only. Startup mode for shared-secret service-token mints: observe counts all verdicts and preserves issuance; enforce refuses requests outside the caller's authority ceiling before signing. |
 | `functionalAreas.<area>.image` | string | - | Full image reference for this area, overriding &lt;image.registry&gt;/&lt;area&gt;:&lt;image.tag&gt;. |
 | `functionalAreas.<area>.replicas` | integer | - | Replica count for this area, overriding the top-level replicas. |
 | `functionalAreas.<area>.strategy` | string | - | Deployment rollout strategy for this area: RollingUpdate (the default) or Recreate, which stops every old pod before starting a new one. The template refuses Recreate above one replica. event-processing ships with Recreate and is the one stateful single-owner area that may run more than one replica: the extras are warm standbys arbitrated by a partition lease, and running them means setting RollingUpdate as well. sparkplug-ingest, lwm2m-ingest and mcp are held at one serving pod regardless of strategy, because they own a broker session, a UDP socket or in-memory client sessions respectively. For those three the template also refuses RollingUpdate unless rollingUpdate.maxSurge is 0, since a surging rollout briefly runs two serving pods. |

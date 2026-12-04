@@ -148,6 +148,8 @@ var tableSweepExemptions = map[string]string{
 	"automation.intent_plans": "written only by the reconciler's completion transaction, which the probe " +
 		"does not run (it records a plan only after an evaluation observes the intent's target through " +
 		"device-management); the table's tenant column is proved by the purge coverage gate.",
+	"automation.intent_evaluation_events": "written only by the reconciler's completion transaction (CompleteEvaluation, backend/services/automation/model/api_tick.go:627-633), one row per evaluation event of a PUBLISHED intent the tick claimed. The seed creates a draft and never publishes (publishesNotCovered), and a draft is never a tick candidate, so no evaluation happens; the probe does not run the reconciler. The table's tenant column is proved by the purge coverage gate, and the journal by the automation model's evaluate and history suites.",
+	"automation.intent_prune_queue":       "written only by schedulePrune (backend/services/automation/model/prune.go:88-93), whose single caller is the reconciler's completion transaction after it records a plan or evaluation event (api_tick.go:636-639), and by the prune pass that reschedules a row it already holds. With no published intent there is no evaluation, hence no plan or event and no queue row. The table's tenant column is proved by the purge coverage gate, and the queue by the automation prune suites.",
 	"automation.intent_versions": "written only by publishIntent, which the seed does not exercise: " +
 		"a publish asks device-management to observe the intent's target, which a baseline may not serve, " +
 		"and the reason is written in publishesNotCovered. The upgrade drill's automation stage publishes " +
@@ -165,24 +167,6 @@ var tableSweepExemptions = map[string]string{
 		"a token exists only through an act:* OAuth grant behind three switches that are off on the drill " +
 		"instance. The table's tenant column is proved by the purge coverage gate, and its reads are swept " +
 		"through agentProposals.",
-	// ---- control claims, stored but not yet served --------------------------
-	//
-	// These three are written only by the model's hold placement, renewal, release and
-	// expiry sweep (PlaceControlHold, RenewControlHold, ReleaseControlHold,
-	// SweepExpiredControlClaims). In this release no GraphQL operation and no background
-	// pass calls them, so no tenant, this probe included, can create a claim. The slice that
-	// serves holds must delete these entries and extend the seed in the same change; the
-	// Stale bucket fails the drill if it forgets, because a served hold gives each table a row.
-	"device-management.control_claims": "a control hold on a device or group, written only by " +
-		"PlaceControlHold and changed by RenewControlHold, ReleaseControlHold and the expiry sweep. No " +
-		"served operation or background pass calls them in this release, so a tenant cannot hold a claim " +
-		"and the table is correctly empty; the table's tenant column is proved by the purge coverage gate.",
-	"device-management.control_claim_events": "the append-only history of control_claims, written in the " +
-		"same transaction as each placement, renewal, release or expiry. Empty for the same reason as " +
-		"control_claims: nothing a tenant can call places a hold in this release.",
-	"device-management.control_claim_heads": "the tenant's claim generation, one row per tenant, created " +
-		"by the tenant's first claim change and moved only inside the claim transaction. Empty for the same reason as control_claims: nothing a " +
-		"tenant can call places a hold in this release.",
 	// ---- the device plane, which the load harness owns ------------------------
 	//
 	// These hold what DEVICES produce, not what a tenant creates. The load-test harness
@@ -219,6 +203,19 @@ var tableSweepExemptions = map[string]string{
 		"devices may do, so seeding one belongs with the slice that gives the drill a certificate device to " +
 		"revoke and to prove the refusal on. Correctly empty until then; the purge coverage gate proves the " +
 		"table's tenant column.",
+	"device-management.device_certificate_renewals": "a certificate replacement pinned beside a device's current " +
+		"credential, written when a device that presents a certificate the trust anchor verifies asks to renew. " +
+		"The drill's trust anchor is a fixed certificate whose private key is not, and must not be, in this tool, " +
+		"so the drill cannot mint a device certificate for it to present. Correctly empty until the rig's simulator " +
+		"(the x509 rig) gives the drill a certificate device; renewal is proved end to end by device-management's " +
+		"own wire, REST and Postgres tests and by that rig. The purge coverage gate proves the table's tenant column.",
+	"device-management.device_past_revoked_serials": "the serials of certificates a renewal retired under a trust " +
+		"anchor, written only by a renewal that retires a predecessor. Empty for the same reason as " +
+		"device_certificate_renewals: the drill has no device that holds a certificate the drill's keyless anchor could renew.",
+	"device-management.pending_certificate_retirement_kicks": "the queue of broker sessions owed an end after a " +
+		"certificate renewal retires a credential or an admission is left uncertain. It is written only inside a " +
+		"renewal or a certificate admission, so it is empty for the same reason as device_certificate_renewals, " +
+		"and drained rows are deleted, so a populated queue would not be a stable thing to watch across an upgrade.",
 	"device-management.device_revocation_lists": "the current CA revocation list per issuer under a trust " +
 		"anchor, written by putDeviceRevocationList. The door exists, but a list is accepted only if it is " +
 		"SIGNED by the anchor's CA (or a CA below it), and the drill's trust anchor is a fixed certificate " +

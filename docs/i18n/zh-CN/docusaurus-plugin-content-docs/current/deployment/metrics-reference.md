@@ -50,6 +50,7 @@ title: 指标参考
 | `command_response_lost_not_answerable_total` | 死信响应所对应的指令所处状态已无法被响应结算：它已经通过其他方式到达终态，或在应答丢失后已重新变为活跃（重新分发或被扣留）。两种情况都不会写入任何内容，因为迟到的死信不得覆盖真实发生的结果，也不得使平台仍打算投递的指令失败。 |
 | `command_response_lost_settled_total` | 因设备对其的应答被死信化而被驱动到终态的指令，使平台丢失了响应的指令不再看起来仍在进行中。 |
 | `command_response_lost_unsettled_total` | 耗尽所有投递尝试，但其指令的处置未被写入的死信响应。这些指令在 TTL 之前一直显示为进行中，随后过期为 TIMEOUT，错误地归咎于确实应答了的设备。 |
+| `control_evidence_devices_total{path, outcome}` | 命令入队时向控制准入询问过的设备数，按入队路径（`single`、`batch`、`retry`、`campaign`、`proposal`）和得到的结果统计：`recorded`（回答已随命令保存）、`unavailable`（无法读取任何回答，命令在没有回答的情况下入队）、`not_found`，或 `shortcircuit`（未询问：最近两秒内的回答表明租户没有任何声明，因此命令保存 `ADMITTED` 和代数 `0`）。仅为证据：任何回答都不会拒绝或延迟命令。在滚动升级期间设备管理仍是旧版本时，出现 `unavailable` 属于正常情况；此后如果占比持续存在，说明命令投递无法读取其回答。参见[控制保持](../guides/control-holds.md#command-evidence)。 |
 
 ## 设备管理 {#device-management}
 
@@ -63,6 +64,7 @@ title: 指标参考
 | `suppression_evaluation_failures_total{phase}` | 计数器。告警抑制评估失败次数，按 `phase` 区分：`cycle_start`（周期开始时的记录评估）或 `live`（当前抑制评估）。当前评估失败时允许发送通知。 `status`：单个告警状态评估失败时允许通知，批次中的其他告警继续返回。 |
 | `suppression_refresh_total{outcome}` | 计数器。目标设备归属变更后，告警抑制窗口可见性的刷新结果：`refreshed`（已重写存储的范围）、`unchanged`（已是最新）或 `failed`。失败绝不会延迟归属变更本身；在设备归属再次变更或窗口目标被编辑之前，新归属方的受限成员可能看不到该窗口。三种结果均从零开始。 |
 | `device_configuration_reports_pruned_total{reason}` | 计数器。由每个副本每十分钟运行一次的维护轮次删除的设备配置判定历史行数，按 `reason` 区分：`orphan`（该报告所属设备已不存在，由删除了设备却没有删除其历史的 Pod 遗留）或 `retention`（超过 200 天；与设备当前修订版本和状态匹配的那一行无论多旧都会保留）。两者均以零预先存在。这是完整的指标名称，没有 `devicechain_devicemanagement_` 前缀。设备群已运行超过 200 天时，`retention` 速率平稳属正常。所有 Pod 都运行同一版本后 `orphan` 速率仍持续，说明仍有东西在删除设备却不删除其历史。失败的轮次不在此计数：它出现在[维护轮次](./observability.md#maintenance-passes)所述的 `configuration_report_maintenance` 系列中。 |
+| `device_control_claims_swept_total{result}` | 计数器。预览（控制保持）。每个副本每分钟运行一次的控制声明处理轮次所提交的工作，按 `result` 区分：`expired`（到期时间已过、被标记为 `EXPIRED` 的保持）或 `membership_restored`（在滚动升级期间被旧版本 Pod 移除了已解析成员关系、随后被恢复的受保持组版本）。两者都从零开始。这是完整的指标名称，不带 `devicechain_devicemanagement_` 前缀。如果在所有 Pod 都运行同一版本之后 `membership_restored` 仍持续增长，说明仍有某个组件在移除受保持组版本的成员关系。处理轮次本身由[维护轮次](./observability.md#maintenance-passes)中描述的 `control_claim_sweep` 系列计数。 |
 | `agent_proposals_total{kind, outcome}` | Preview（代理操作）。非试运行的提案调用数，按类型（`ALARM_ACK`、`ALARM_CLEAR`、`unknown`）和结果（`created`、`existing`、`refused`）区分；错误计为 `refused`。 |
 | `agent_approvals_total{outcome}` | Preview（代理操作）。审批调用数，按最终结果（`recorded`、`executed`、`refused`、`concurrent`、`step_up_required`、`forbidden`、`fence_closed`）区分，内部重试仅计一次。没有更具体结果的错误计为 `refused`。 |
 | `agent_executions_total{kind, result}` | Preview（代理操作）。最终审批执行数，按类型（`ALARM_ACK`、`ALARM_CLEAR`、`unknown`）和结果（`executed`、`dependency_changed`、`policy_refused`、`fence_closed`、`refused`、`failed`）区分，每次执行仅计一次，包括重新启用围栏后的重试。`failed` 表示事务未能完成（数据库或语句超时、策略服务或停用事件流不可用）；锁冲突作为并发审批计为 `refused`。 |
@@ -402,6 +404,21 @@ title: 指标参考
 | `update_rollout_step_failures_total{stage}` | 留待下一轮处理的发布驱动失败：`step`（某个发布的步骤失败：数据库错误、制品上无法读取的兼容配置文档，或因 device-management 不可达、未为 update-management 配置而导致所有设备查询失败）或 `list`（查询运行中发布失败，因此没有任何发布被推进）。持续上升说明发布没有推进。 |
 | `update_rollout_transitions_total{to}` | 服务自行改变状态的发布：`completed`、`paused_failure_threshold` 或 `paused_artifact_not_assignable`（制品被停用或失去要求的签名）。 |
 | `update_reports_total{verdict,kind}` | 更新进度和清单报告，按 `kind`（`progress`、`inventory`）和更新状态机给出的结论分类：`APPLIED`，或未应用的原因（`DUPLICATE`、`STALE_ATTEMPT`、`DIGEST_MISMATCH`、`WRONG_COMPONENT`、`REGRESSION`、`UNCONFIRMED`、`NOT_CANCELLABLE`、`LATE`、`CONFLICT`、`INVALID_ATTEMPT`、`WRONG_KIND`、`UNKNOWN_ASSIGNMENT`）。某一批设备的未应用速率上升说明设备端存在缺陷；请按 `kind="progress"` 判断，因为没有任何分配的设备发送的清单报告，按设计会得到 `UNKNOWN_ASSIGNMENT` 或 `UNCONFIRMED`。 |
+
+## 自动化 {#automation}
+
+前缀：`devicechain_automation_`。该服务为可选：运行于 `full` 配置档，或通过 `--enable-area automation` 启用。它提供声明式意图（预览），并运行观察这些意图的协调器。在此版本中，任何意图都不会对设备执行操作，因此这里的指标都不衡量对设备所做的更改。
+
+每个自动化 Pod 每 15 秒执行一轮：认领到期的已发布意图并逐个评估，每个 Pod 同时最多评估两个。`intent_evaluations_total` 按结束方式统计每次评估；它的所有序列从 Pod 启动起就以零值存在。`AutomationBrokerAcceptedAnonymousClient`、`IntentReconcilerBoundaryNotHeld`、`IntentEvaluationClaimsLost` 和 `IntentEvaluationsStalled` 监视这些指标；每条告警都在[告警手册](./alert-runbook.md)中说明。自动化 Pod 启动时如果发现代理接受匿名客户端，就会拒绝启动，但会先以未就绪状态提供 90 秒的指标，使这次放行被抓取并触发告警；随后它退出并不断重启，原因记录在其日志中。协调器的各轮执行即[维护任务](./observability.md#maintenance-passes) `intent_reconciler`。第二个任务 `intent_plan_prune` 每小时删除一次超过保留期限的已记录评估。
+
+| 指标 | 含义 |
+| --- | --- |
+| `broker_probe_total{result}` | Pod 在不出示任何凭据的情况下向消息代理发起的连接，按代理的处理方式统计：`refused` 或 `unreachable`（边界成立）、`open`（代理放行了该连接）或 `inconclusive`（探测无法判断）。启动时探测一次，此后每 60 秒一次。`open` 的值大于零，表示代理曾放行过匿名客户端。如果发生在启动时，Pod 会在提供该数值 90 秒之后拒绝启动；如果发生在之后，Pod 处于未就绪状态并跳过每一轮，直到探测再次被拒绝。请在一个时间窗口内读取数值，而不是速率：一个不断拒绝启动的 Pod，每次启动时首次被看到的值就已经是 1。 |
+| `intent_evaluations_total{outcome,code}` | 协调器发起的评估，按每次评估的结束方式统计。`recorded`（写入了一个计划）和 `unchanged`（自上一个计划以来没有变化）表示评估完成。`dependency_failure` 表示 device-management 未答复的评估，`code` 说明原因：`NO_SEAM`, `SEAM_UNSERVED`, `SEAM_PAGE_TOO_LARGE`, `SEAM_NO_ANSWER`, `SEAM_ANSWER_INCONSISTENT`, `SEAM_TARGET_CODE_UNKNOWN`, `READINESS_UNKNOWN`, `EVALUATION_DEADLINE`, `SEAM_BUSY`, `SEAM_TIMEOUT`。`discarded` 表示读取期间观测结果未保持稳定、稍后重试的评估，`code` 为 `OBSERVATION_MOVED`, `MEMBER_COUNT_MOVED`, `TARGET_REJECTED_MID_WALK`, `TARGET_VERSION_MOVED`。`parked`（意图已不再处于发布状态）、`epoch_moved`（意图在评估期间发生了变化）、`claim_lost`（另一个工作单元接管了该意图，或认领无法续期）、`cancelled`（Pod 正在停止）和 `error`（该区域自身的数据库拒绝了读取或写入）带有 `code="none"`。`code="other"` 表示此构建未命名的标记值，预期保持为零。 |
+| `intent_plan_prune_passes_total{outcome}` | 计划清理任务的各轮执行，每个 Pod 每小时一轮。没有发现可删除内容的一轮计为 `complete`。 |
+| `intent_plans_pruned_total` | 清理任务删除的已记录评估（计划）数量。每个意图保留最新的 5,000 条以及最近 90 天内的记录；其状态所依据的那次评估无论多旧都不会被删除。 |
+| `intent_reconciler_passes_total{outcome}` | 协调器的各轮执行。`skipped` 表示该轮所在的 Pod 未保持代理边界：它没有认领任何意图，也没有向 device-management 发出任何请求。没有发现到期意图的一轮计为 `complete`。 |
+| `intent_seam_calls_total{op,result}` | 对 device-management 意图观测接口的调用，按操作（`digest`、`intersect`、`page`、`preview`、`standing`、`readiness`）和结果（`ok`、`rejected`、`busy`、`timeout`、`unserved`、`refused`、`unavailable`、`oversize`、`malformed`、`deadline`、`error`）统计。每次重试都计为一次调用。发布意图和评估意图都会发起这些调用。 |
 
 ## MCP {#mcp}
 

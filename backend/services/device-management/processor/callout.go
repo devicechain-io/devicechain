@@ -157,7 +157,8 @@ type CalloutResponder struct {
 
 	// pin, when set, refuses a certificate connect whose request was not signed by a live broker
 	// server. See WithIssuerPin.
-	pin *IssuerPin
+	pin           *IssuerPin
+	renewalBroker *nats.Conn
 
 	// sessions caps the distinct client-id discriminators one device may connect with, and
 	// connects how often one device may connect; both nil when off. See WithSessionBounds and
@@ -640,9 +641,16 @@ func (c *CalloutResponder) handle(msg *nats.Msg) {
 	// A request is TRUSTED, for the grants that need no secret, only if it came the way the
 	// broker sends one: sealed to this responder's key when a key is configured. See
 	// WithRequestEncryption for what that does and does not establish.
-	obs := &calloutObs{}
+	obs := &calloutObs{
+		brokerDeadline: time.Unix(reqClaims.Expires+1, 0),
+		reply: func(userJWT string) error {
+			return c.publishAuthResponse(msg, sealTo, req.Server.ID, req.UserNkey, userJWT, "")
+		},
+	}
 	userJWT, errMsg := c.authorizeObserved(req, c.xkey == nil || sealTo != "", reqClaims.Issuer, obs)
-	c.respond(msg, sealTo, req.Server.ID, req.UserNkey, userJWT, errMsg)
+	if !obs.replied {
+		c.respond(msg, sealTo, req.Server.ID, req.UserNkey, userJWT, errMsg)
+	}
 	c.observeLatency(obs, errMsg, time.Since(start))
 }
 
@@ -780,7 +788,8 @@ const (
 // client id must be its own, the tenant's erasure fence must not stand, and the session is
 // clamped to the credential's expiry before it is signed. The order matters and is part of the
 // contract (see the notes on each check).
-func (c *CalloutResponder) grantSession(ctx context.Context, req jwt.AuthorizationRequest, tenant string, device *model.Device) (string, grantRefusal) {
+func (c *CalloutResponder) grantSession(ctx context.Context, req jwt.AuthorizationRequest, tenant string, device *model.Device,
+	options ...natsauth.GrantOption) (string, grantRefusal) {
 	// The per-device connect rate, first: it is the cheapest check and the one that keeps a
 	// device reconnecting in a tight loop from costing everything below on every attempt. It is
 	// charged here, after the credential has named the device, because the device is its key.
@@ -885,8 +894,8 @@ func (c *CalloutResponder) grantSession(ctx context.Context, req jwt.Authorizati
 			return "", grantRefusedSessionBound
 		}
 	}
-	signed, err := natsauth.SignDeviceUserJWT(c.issuerSeed, req.UserNkey, c.instanceId, tenant, device.Token, c.now(), ttl,
-		natsauth.WithDeviceUplink(c.deviceUplinks))
+	options = append(options, natsauth.WithDeviceUplink(c.deviceUplinks))
+	signed, err := natsauth.SignDeviceUserJWT(c.issuerSeed, req.UserNkey, c.instanceId, tenant, device.Token, c.now(), ttl, options...)
 	if err != nil {
 		log.Error().Err(err).Msg("Auth-callout failed to sign a device user JWT.")
 		return "", grantRefusedFailure
@@ -1005,23 +1014,25 @@ func (c *CalloutResponder) logAuthFailure(tenant string, err error) {
 // respond signs and publishes the authorization response. Exactly one of userJWT
 // / errMsg is non-empty.
 func (c *CalloutResponder) respond(msg *nats.Msg, sealTo, serverID, userNkey, userJWT, errMsg string) {
+	if err := c.publishAuthResponse(msg, sealTo, serverID, userNkey, userJWT, errMsg); err != nil {
+		log.Error().Err(err).Msg("Auth-callout failed to publish a response.")
+	}
+}
+
+func (c *CalloutResponder) publishAuthResponse(msg *nats.Msg, sealTo, serverID, userNkey, userJWT, errMsg string) error {
 	resp, err := natsauth.EncodeAuthResponse(c.issuerSeed, serverID, userNkey, userJWT, errMsg)
 	if err != nil {
-		log.Error().Err(err).Msg("Auth-callout failed to encode a response.")
-		return
+		return err
 	}
 	out := []byte(resp)
 	// An encrypted request is answered encrypted. The broker would also accept a plaintext reply,
 	// but the reply names the grant a device was given, which is no one else's business.
 	if sealTo != "" {
 		if out, err = c.xkey.Seal(out, sealTo); err != nil {
-			log.Error().Err(err).Msg("Auth-callout failed to encrypt a response.")
-			return
+			return err
 		}
 	}
-	if err := c.conn.Publish(msg.Reply, out); err != nil {
-		log.Error().Err(err).Msg("Auth-callout failed to publish a response.")
-	}
+	return c.conn.Publish(msg.Reply, out)
 }
 
 // parseDeviceCredential maps a connect username/password to a tenant and a
@@ -1124,8 +1135,11 @@ var (
 // calloutObs is what one request tells the latency histogram: the path it took and whether a
 // refusal was this side's fault. It is per request and never shared.
 type calloutObs struct {
-	path    string
-	errored bool
+	path           string
+	errored        bool
+	brokerDeadline time.Time
+	reply          func(string) error
+	replied        bool
 }
 
 // isCalloutFault reports whether a failed credential check failed on this side, rather than the

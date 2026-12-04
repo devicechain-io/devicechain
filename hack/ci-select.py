@@ -246,7 +246,8 @@ READERS = [
         "frontend/apps/console/src/routes/devices/DeviceCommandsPanel.tsx",
         "deploy/helm/devicechain/dashboards/command-delivery.json",
     ], [], "console_submission_contract_test.go:17, dashboard_series_test.go:43"),
-    ("backend/services/command-delivery", "model", ["backend/testdata/authored-rules/**"], [], "model/authored_sim_command_wire_test.go:30"),
+    # ao4_coverage_test.go parses device-management's Go source to inventory its effect entry points.
+    ("backend/services/command-delivery", "model", ["backend/testdata/authored-rules/**", "backend/services/device-management/**/*.go"], [], "model/authored_sim_command_wire_test.go:30, model/ao4_coverage_test.go:59"),
     ("backend/services/command-delivery", "verify", ["backend/services/device-management/graphql/schema.graphql"], [], "verify/proposal_target_test.go:143"),
     ("backend/services/device-management", "config", ["deploy/helm/devicechain/values.yaml"], [], "config/chart_floor_test.go:25"),
     ("backend/services/device-management", "model", [
@@ -275,6 +276,8 @@ READERS = [
     # Each peer client's recorded documents, validated against the SDL its target serves
     # (documents_test.go validateDocuments: ../../<target>/graphql).
     ("backend/services/ai-inference", "inference", ["backend/services/user-management/graphql/**"], [], "inference/documents_test.go"),
+    # The open-broker refusal outlasts a scrape but not the startup probe the chart sets.
+    ("backend/services/automation", ".", ["deploy/helm/devicechain/values.yaml"], [], "boundary_test.go:447"),
     # The served limits table is held to core/intent's declared constants, read as source.
     ("backend/services/automation", "graphql", ["backend/core/intent/**"], [], "graphql/limits_test.go:28"),
     # The intent observation seam documents, validated against the SDL device-management serves.
@@ -365,6 +368,7 @@ IN_MODULE = {
     ("backend/services/device-management", "schema"): "parses ../model/api_fleet_settlement.go, a file in its own module",
     ("backend/services/update-management", "download"): "\"../\" strings are filename-sanitiser fixtures (attachmentName), not file reads",
     ("backend/cli", "backup"): "path-traversal fixtures (\"../outside\") and in-module testdata",
+    ("deploy", "charttest"): "loads ../helm/devicechain, the chart inside the deploy module",
     ("backend/cli", "dcdir"): "walks its own module; \"../escape\" is a refused-input fixture",
     ("backend/cli", "internal/kubeisolation"): "walks its own module",
     ("backend/cli", "internal/installtui/_buildcheck"): "resolves its own module root for the six-target cross-build",
@@ -384,6 +388,7 @@ IN_MODULE = {
     ("backend/services/user-management", "identity"): "\"../\" is a refused-redirect fixture",
     ("backend/sims/dc-simulator", "cmd/nightshift-capture"): "a generator run by hand, never by a test",
     ("backend/sims/dc-simulator", "scenariosink"): "\"..\" is SMTP dot-stuffing in a DATA line; it reads no files",
+    ("backend/tools/migrationdiff", "chaincheck"): "\"..\" is the git revision-range operator (base..head); it reads no files outside the module",
     ("backend/tools/docsgql", "cmd/*"): "command defaults (--head ../../..), run by hand or by api-compat, not by tests",
     ("backend/tools/vocabgen", "."): "hack/vocab/sources.lock (hack/** runs everything)",
     ("backend/core", "secrets"): "hack/dr-rig.sh (hack/** runs everything)",
@@ -709,6 +714,12 @@ class Selection:
 FRONTEND_INPUTS = [
     "frontend/**",
     "backend/services/*/graphql/**",
+    # The published-SDL generator, which the console mirrors into src/gql/published-sdl for its
+    # API explorer (apps/console/scripts/published-sdl.mjs); a sanitizer change moves that copy.
+    "docs/scripts/generate-schema.mjs",
+    "docs/scripts/sanitize.mjs",
+    "docs/scripts/gate.mjs",
+    "docs/scripts/schemas.manifest.mjs",
     "backend/services/event-processing/**",
     "backend/services/user-management/settingsdefs/**",  # admin/settings/sections.test.ts:27
     "backend/services/user-management/basemap/**",       # basemap/placeholders.test.ts:50

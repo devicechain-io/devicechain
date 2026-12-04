@@ -133,15 +133,13 @@ func referenceMergeLatestLocations(api *Api, ctx context.Context, token string, 
 // mergeOneAtATime is path A for one update.
 func mergeOneAtATime(api *Api, u ProjectionUpdate) error {
 	ctx := core.WithTenant(context.Background(), u.Tenant)
-	if u.Incarnation != 0 {
-		var row DeviceState
-		err := api.RDB.DB(ctx).Where("device_token = ?", u.DeviceToken).First(&row).Error
-		if err == nil && row.Incarnation.Valid && u.Incarnation < uint64(row.Incarnation.Int64) {
-			return nil
-		}
-		if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
-			return err
-		}
+	var row DeviceState
+	err := api.RDB.DB(ctx).Where("device_token = ?", u.DeviceToken).First(&row).Error
+	if err == nil && row.Incarnation.Valid && (u.Incarnation == 0 || u.Incarnation < uint64(row.Incarnation.Int64)) {
+		return nil
+	}
+	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+		return err
 	}
 	u.Identity.Incarnation = u.Incarnation
 	if _, err := api.MergeDeviceState(ctx, u.DeviceToken, u.OccurredAt, u.Presence, u.Identity); err != nil {
@@ -236,6 +234,12 @@ type equivalenceCase struct {
 // assertEquivalent runs c on two fresh databases from newApi and compares them.
 func assertEquivalent(t *testing.T, newApi func(t *testing.T, name string) *Api, c equivalenceCase) {
 	t.Helper()
+	assertEquivalentWith(t, newApi, c, (*Api).MergeProjectionBatch)
+}
+
+func assertEquivalentWith(t *testing.T, newApi func(t *testing.T, name string) *Api, c equivalenceCase,
+	merge func(*Api, context.Context, []ProjectionUpdate) error) {
+	t.Helper()
 	a, b := newApi(t, "a"), newApi(t, "b")
 	for _, api := range []*Api{a, b} {
 		for _, u := range c.seed {
@@ -254,7 +258,7 @@ func assertEquivalent(t *testing.T, newApi func(t *testing.T, name string) *Api,
 			t.Fatalf("one at a time: %v", err)
 		}
 	}
-	if err := b.MergeProjectionBatch(context.Background(), c.updates); err != nil {
+	if err := merge(b, context.Background(), c.updates); err != nil {
 		t.Fatalf("batch: %v", err)
 	}
 	ra, rb := projectionRows(t, a), projectionRows(t, b)
@@ -327,7 +331,7 @@ func equivalenceCases() []equivalenceCase {
 		{name: "stale incarnation dropped", seed: []ProjectionUpdate{withIncarnation(reading(A, "d1", at(0), "temp", 17), 23)}, updates: []ProjectionUpdate{withIncarnation(reading(A, "d1", at(time.Minute), "temp", 99), 17)}, want: []string{"value=17", "{23 true}"}},
 		{name: "newer incarnation resets older clock", seed: []ProjectionUpdate{withIncarnation(reading(A, "d1", at(time.Minute), "temp", 17), 17)}, updates: []ProjectionUpdate{withIncarnation(reading(A, "d1", at(0), "temp", 23), 23)}, want: []string{"value=23", "{23 true}"}},
 		{name: "unstamped stays unstamped", seed: []ProjectionUpdate{reading(A, "d1", at(0), "temp", 17)}, updates: []ProjectionUpdate{withIncarnation(reading(A, "d1", at(time.Minute), "temp", 23), 23)}, want: []string{"value=23", "{0 false}"}},
-		{name: "old producer still folds", seed: []ProjectionUpdate{withIncarnation(reading(A, "d1", at(0), "temp", 17), 23)}, updates: []ProjectionUpdate{reading(A, "d1", at(time.Minute), "temp", 99)}, want: []string{"value=99", "{23 true}"}},
+		{name: "unstamped event cannot change a stamped row", seed: []ProjectionUpdate{withIncarnation(reading(A, "d1", at(0), "temp", 17), 23)}, updates: []ProjectionUpdate{reading(A, "d1", at(time.Minute), "temp", 99)}, want: []string{"value=17", "{23 true}"}},
 		{name: "data events out of order on an inferred device",
 			updates: []ProjectionUpdate{data(A, "d1", at(2*time.Minute)), data(A, "d1", at(0)), data(A, "d1", at(time.Minute))},
 			want:    []string{"act=2026-09-20T12:02:00Z"}},
@@ -395,6 +399,9 @@ func equivalenceCases() []equivalenceCase {
 			want: []string{"reading tenant-a/d1/temp value=3 ", "reading tenant-a/d2/temp value=5 "}},
 		{name: "fixes at t1 then t0: t1 stays",
 			updates: []ProjectionUpdate{fix(A, "d1", at(time.Minute), 28.75), fix(A, "d1", at(0), 28.5)},
+			want:    []string{"fix tenant-a/d1 lat=28.75 "}},
+		{name: "fixes in the same stored microsecond keep the first",
+			updates: []ProjectionUpdate{fix(A, "d1", at(1100*time.Nanosecond), 28.75), fix(A, "d1", at(1300*time.Nanosecond), 28.5)},
 			want:    []string{"fix tenant-a/d1 lat=28.75 "}},
 		{name: "two tenants reusing one device token stay apart",
 			updates: []ProjectionUpdate{

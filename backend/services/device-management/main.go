@@ -41,6 +41,8 @@ import (
 var (
 	membershipEnrollmentOnce sync.Once
 	stopStreamSharding       context.CancelFunc
+	replayBroker             *messaging.NatsManager
+	replayFenceUnavailable   *prometheus.GaugeVec
 	Microservice             *core.Microservice
 	// servicePeers is built once on initialization; each wiring site creates its own client.
 	servicePeers  *svcclient.Peers
@@ -264,6 +266,8 @@ func parseConfiguration() error {
 // registry panics. Initialize is where the process's own singletons are made, which is
 // what makes this the safe half; messaging.NewNatsManager carries the reasoning.
 func buildMetrics() {
+	replayFenceUnavailable = Microservice.NewGaugeVec("failed_event_replay_lifecycle_fence_unavailable",
+		"Whether the device lifecycle fence prevents failed-event replay from starting.", []string{"reason"})
 	graphql.InitLiveSubscriptionMetrics(Microservice)
 	AgentMetrics = model.NewAgentMetrics(
 		Microservice.NewCounterVec("agent_proposals_total", "Non-dry-run proposal calls by kind and outcome; errors count as refused.", []string{"kind", "outcome"}),
@@ -554,7 +558,11 @@ func buildApis(nmgr *messaging.NatsManager, rdbm *rdb.RdbManager, key *credentia
 	// END its sessions (model.SessionKicker). Without the callout there are no sessions of
 	// ours to end, and the kicker stays nil.
 	if nmgr.Microservice.InstanceConfiguration.Infrastructure.Nats.Auth.CalloutEnabled() {
-		api.SessionKicker = natsSessionKicker{nmgr: nmgr, instanceId: nmgr.Microservice.InstanceId}
+		requests := nmgr.Microservice.NewCounterVec("session_kick_requests_total",
+			"Device session kick requests by reason.", []string{"reason"})
+		requests.WithLabelValues(messaging.SessionKickCertificateRetired)
+		requests.WithLabelValues(messaging.SessionKickCertificateRevoked)
+		api.SessionKicker = natsSessionKicker{nmgr: nmgr, instanceId: nmgr.Microservice.InstanceId, requests: requests}
 		// A certificate revocation sweeps a device's sessions twice; the second must outlast an
 		// admission that was in flight at the first (the callout lookup timeout plus the broker's
 		// own authorization timeout). Refused at startup rather than run with no real re-sweep.
@@ -572,9 +580,11 @@ func buildApis(nmgr *messaging.NatsManager, rdbm *rdb.RdbManager, key *credentia
 type natsSessionKicker struct {
 	nmgr       *messaging.NatsManager
 	instanceId string
+	requests   *prometheus.CounterVec
 }
 
 func (k natsSessionKicker) KickDeviceSessions(ctx context.Context, tenant, reason string, deviceTokens []string) error {
+	k.requests.WithLabelValues(reason).Inc()
 	create := messaging.NewSessionKickRequester
 	if os.Getenv("DC_MQTT5_PREVIEW_ENABLED") == "true" {
 		create = messaging.NewPreviewSessionKickRequester
@@ -668,7 +678,67 @@ func createInboundReaders(nmgr *messaging.NatsManager) error {
 	return nil
 }
 
+func installReplayLifecycleFence(api *model.Api, open func() (*messaging.DistributedLock, time.Duration, error)) (time.Duration, error) {
+	lifecycleLock, ttl, startupErr := open()
+	startupTTL := ttl
+	var mu sync.Mutex
+	fence := func() (*messaging.DistributedLock, time.Duration, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		if lifecycleLock == nil {
+			lock, lease, err := open()
+			if err != nil {
+				return nil, 0, err
+			}
+			lifecycleLock, ttl = lock, lease
+		}
+		return lifecycleLock, ttl, nil
+	}
+	// Keep lifecycle changes fenced even on a Preview-off replacement or
+	// when we cannot establish whether a previously started worker is active.
+	api.SetReplayDeviceLock(func(ctx context.Context, key string, run func(context.Context) error) error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		lock, ttl, err := fence()
+		if err != nil {
+			return fmt.Errorf("failed-event replay lifecycle fence unavailable: %w", err)
+		}
+		budget := 20 * time.Second
+		if ttl > 0 && ttl < messaging.ReplayDeviceFenceMinTTL {
+			// Keep writes inside the legacy lease while broker-admin repairs it.
+			budget = ttl / 2
+		}
+		work, cancel := context.WithTimeout(ctx, budget)
+		defer cancel()
+		return lock.WithLock(work, key, run)
+	})
+	return startupTTL, startupErr
+}
+
 func createNatsComponents(nmgr *messaging.NatsManager) error {
+	replayEnabled := Microservice.InstanceConfiguration.Infrastructure.Messaging.FailedEventReplay
+	replayFenceUnavailable.WithLabelValues("lock_ttl_too_short").Set(0)
+	replayFenceUnavailable.WithLabelValues("lock_unavailable").Set(0)
+	ttl, fenceErr := installReplayLifecycleFence(Api, func() (*messaging.DistributedLock, time.Duration, error) {
+		lock, ttl, err := nmgr.OpenReplayDeviceLifecycleLock()
+		if err == nil {
+			replayFenceUnavailable.WithLabelValues("lock_unavailable").Set(0)
+			if ttl < messaging.ReplayDeviceFenceMinTTL {
+				replayFenceUnavailable.WithLabelValues("lock_ttl_too_short").Set(1)
+			}
+		}
+		return lock, ttl, err
+	})
+	switch {
+	case fenceErr != nil:
+		replayFenceUnavailable.WithLabelValues("lock_unavailable").Set(1)
+		log.Warn().Err(fenceErr).Msg("Failed-event replay lifecycle fence unavailable")
+	case ttl < messaging.ReplayDeviceFenceMinTTL:
+		replayFenceUnavailable.WithLabelValues("lock_ttl_too_short").Set(1)
+		log.Warn().Dur("ttl", ttl).Dur("minimum", messaging.ReplayDeviceFenceMinTTL).
+			Msg("Failed-event replay unavailable due to short broker lock TTL")
+	}
 	// Create the readers for inbound events (wildcard across tenants).
 	if err := createInboundReaders(nmgr); err != nil {
 		return err
@@ -799,6 +869,23 @@ func createNatsComponents(nmgr *messaging.NatsManager) error {
 
 	// Add and initialize inbound events processor.
 	InboundEventsProcessor = newInboundEventsProcessor()
+	if replayEnabled && fenceErr == nil && ttl >= messaging.ReplayDeviceFenceMinTTL {
+		eventTime := processor.EventTimePolicy{MaxFutureSkew: InboundEventsProcessor.MaxFutureSkew}
+		resolver := processor.NewEventResolver(0, Api, "", eventTime, nil, nil, nil, nil, nil, nil)
+		key := os.Getenv(mscfg.EnvReplayCapabilityKey)
+		if key == "" {
+			return fmt.Errorf("failed-event replay is missing its capability key")
+		}
+		broker, err := nmgr.OpenReplayConnection(mscfg.NatsReplayResolver)
+		if err != nil {
+			return err
+		}
+		if err := processor.ServeFailedReplay(broker.Conn(), Microservice.InstanceId, resolver, broker.ReadFailedArchive, key, Api.ReplayDeviceIDWatermark); err != nil {
+			broker.Close()
+			return err
+		}
+		replayBroker = broker
+	}
 	err = InboundEventsProcessor.Initialize(context.Background())
 	if err != nil {
 		return err
@@ -1279,6 +1366,12 @@ func afterMicroserviceInitialized(ctx context.Context) error {
 			if err = initFleetExpirySweep(); err != nil {
 				return err
 			}
+			if err = initControlClaimSweep(); err != nil {
+				return err
+			}
+			if err = initFleetTargetSnapshotSweep(); err != nil {
+				return err
+			}
 			if err = initFleetDriver(); err != nil {
 				return err
 			}
@@ -1411,11 +1504,6 @@ func afterMicroserviceStarted(ctx context.Context) error {
 		return err
 	}
 
-	// Start retrying unconfirmed provisioning session kicks. After Svc.Start, which wired the
-	// NATS connection the kicker requests through.
-	if err = SessionKickDrain.Start(ctx); err != nil {
-		return err
-	}
 	if err = AgentProposalReaper.Start(ctx); err != nil {
 		return err
 	}
@@ -1433,6 +1521,19 @@ func afterMicroserviceStarted(ctx context.Context) error {
 	}
 	if err = FleetExpirySweep.Start(ctx); err != nil {
 		return err
+	}
+	if err = ControlClaimSweep.Start(ctx); err != nil {
+		return err
+	}
+	if FleetTargetSnapshotSweep != nil {
+		if err = FleetTargetSnapshotSweep.Start(ctx); err != nil {
+			return err
+		}
+	}
+	// Counts what control admission would have said about committed effects. It needs no
+	// configuration, refuses nothing, and a pod of the previous release simply does not run it.
+	if Api != nil {
+		Api.StartControlObservation()
 	}
 	if FleetDriver != nil {
 		if err = FleetDriver.Start(ctx); err != nil {
@@ -1511,6 +1612,11 @@ func afterMicroserviceStarted(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
+		if IssuerPin != nil {
+			CalloutResponder.WithRenewalBroker(IssuerPin.conn)
+			Api.CertificateSessionKicker = processor.NewCertificateSessionKicker(IssuerPin.conn, Microservice.InstanceId,
+				processor.NewCompleteSystemGather(IssuerPin.conn, Configuration.Callout.IssuerPinGatherWindowDuration()))
+		}
 		// A certificate that pins no credential yet registers its device, under the tenant's
 		// certificate profile, on its first connect.
 		if err = wireCalloutCertificateRegistration(CalloutResponder, Api, Configuration, infra); err != nil {
@@ -1552,7 +1658,8 @@ func afterMicroserviceStarted(ctx context.Context) error {
 		log.Error().Err(err).Msg("MQTT 5 Preview authorization is unavailable.")
 	}
 
-	return nil
+	// Both kick transports must be installed before the first pass can run.
+	return SessionKickDrain.Start(ctx)
 }
 
 // Called before microservice has been stopped.
@@ -1609,6 +1716,14 @@ func beforeMicroserviceStopped(ctx context.Context) error {
 	}
 	if err := FleetExpirySweep.Stop(ctx); err != nil {
 		return err
+	}
+	if err := ControlClaimSweep.Stop(ctx); err != nil {
+		return err
+	}
+	if FleetTargetSnapshotSweep != nil {
+		if err := FleetTargetSnapshotSweep.Stop(ctx); err != nil {
+			return err
+		}
 	}
 	if FleetMaintenance != nil {
 		if err := FleetMaintenance.Stop(ctx); err != nil {
@@ -1673,7 +1788,20 @@ func beforeMicroserviceStopped(ctx context.Context) error {
 	// ack/clear mutation tries to publish an alarm event to a NATS connection that is
 	// already shutting down (mirrors the start order). core/service walks them in exactly
 	// that order, for every service.
+	if replayBroker != nil {
+		replayBroker.Close()
+	}
 	err = Svc.Stop(ctx)
+	// 🔴 THE CONTROL OBSERVER STOPS LAST OF ALL THAT COMMITS, AND BEFORE THE DATABASE CLOSES.
+	// Everything that commits a device effect has stopped by this line: the bulk-change driver,
+	// the inbound consumers, and, inside Svc.Stop, the GraphQL server with its in-flight
+	// mutations. The observer's stop judges what they queued and writes the counts once. Stopped
+	// any earlier, an effect committed afterwards would be queued for nobody and its count
+	// lost on an orderly shutdown. The database is still open: the relational manager's stop
+	// closes nothing, its terminate does. It runs whether or not Svc.Stop failed.
+	if Api != nil {
+		Api.StopControlObservation(ctx)
+	}
 	// Keep placement available to publishes until the service's managers finish stopping.
 	if stopStreamSharding != nil {
 		stopStreamSharding()
@@ -1715,6 +1843,14 @@ func beforeMicroserviceTerminated(ctx context.Context) error {
 	}
 	if err := FleetExpirySweep.Terminate(ctx); err != nil {
 		return err
+	}
+	if err := ControlClaimSweep.Terminate(ctx); err != nil {
+		return err
+	}
+	if FleetTargetSnapshotSweep != nil {
+		if err := FleetTargetSnapshotSweep.Terminate(ctx); err != nil {
+			return err
+		}
 	}
 	if FleetMaintenance != nil {
 		if err := FleetMaintenance.Terminate(ctx); err != nil {

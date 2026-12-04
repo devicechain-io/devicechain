@@ -57,7 +57,7 @@ func instanceConfigSecretName(instance string) string {
 //
 // 🔑 IT MUST AGREE WITH THE CHART'S OWN, BYTE FOR BYTE, and that is a property worth
 // naming rather than a coincidence. With inline config the chart computes
-// `include "devicechain.instanceConfig" . | sha256sum` over the document it is about
+// `include "devicechain.runtimeInstanceConfig" . | sha256sum` over the document it is about
 // to write; this computes the same hash over the same bytes, because the bytes came
 // from that same render. So moving an instance from inline config to a Secret dcctl
 // owns changes no annotation and rolls no pods — the switch is invisible to the
@@ -123,6 +123,8 @@ type externalConfigCoordinates struct {
 	// reads the switches from instance.config for the event-processing memory floor, and
 	// under an external Secret that is its defaults, so it is restated as eventEnvelopesEnabled.
 	EnvelopesOn bool
+	// FailedReplayOn drives replay credentials and rollout strategy under an external Secret.
+	FailedReplayOn bool
 }
 
 // readConfigCoordinates takes them from the document itself, through the services'
@@ -164,6 +166,7 @@ func readConfigCoordinates(doc []byte) (externalConfigCoordinates, error) {
 	out.RdbPort = port
 	out.BlobDirectory = loaded.Infrastructure.Blob.Directory
 	out.EnvelopesOn = envelopesOn(loaded.Infrastructure.Messaging.Envelopes)
+	out.FailedReplayOn = loaded.Infrastructure.Messaging.FailedEventReplay
 	return out, nil
 }
 
@@ -216,6 +219,10 @@ func installValuesFor(authoring map[string]interface{}, instance string, doc []b
 	if err != nil {
 		return nil, err
 	}
+	runtimeDoc, err := instanceRuntimeDocument(doc)
+	if err != nil {
+		return nil, err
+	}
 
 	vals := map[string]interface{}{}
 	for k, v := range authoring {
@@ -234,7 +241,8 @@ func installValuesFor(authoring map[string]interface{}, instance string, doc []b
 		}
 	}
 	inst["existingSecret"] = instanceConfigSecretName(instance)
-	inst["existingSecretChecksum"] = instanceConfigChecksum(doc)
+	inst["existingSecretChecksum"] = instanceConfigChecksum(runtimeDoc)
+	inst["existingRootKeySecret"] = rootKeySecretName(instance)
 	vals["instance"] = inst
 	if mqtt5PreviewEnabled(authoring) {
 		failClosed, _ := lookupPath(authoring, splitPath("instance.config.infrastructure.nats.mqttFailClosed"))
@@ -271,6 +279,7 @@ func installValuesFor(authoring map[string]interface{}, instance string, doc []b
 	// Restated for the same reason, and unconditionally: false is a statement too (envelopes
 	// turned off again must lower the event-processing floor back).
 	vals["eventEnvelopesEnabled"] = coords.EnvelopesOn
+	vals["failedEventReplayEnabled"] = coords.FailedReplayOn
 	vals["metrics"] = mergedStringKeyMap(authoring["metrics"], map[string]interface{}{
 		"natsBrokerHost": coords.NatsHost,
 	})

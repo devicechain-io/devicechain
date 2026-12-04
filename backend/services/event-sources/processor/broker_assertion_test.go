@@ -212,8 +212,8 @@ func TestOnlyTheCaptureSourceAssertsTheBroker(t *testing.T) {
 // THE SAME GUARD, ACROSS THE WORKSPACE. brokerAssertion keeps the mark private to this
 // package, but the field it sets, model.UnresolvedEvent.BrokerAsserted, is exported, and every
 // ingest service (HTTP, Sparkplug, LwM2M, the edge agent) builds UnresolvedEvents. Any of them
-// setting it would hand the resolver a credential-free event it trusts for every type. So the
-// only writes allowed anywhere in backend/ are the mark itself and the proto round trip.
+// setting it would hand the resolver a credential-free event it trusts for every type. Only
+// the mark itself and the proto round trip may confer the assertion.
 func TestNothingOutsideTheMarkWritesBrokerAsserted(t *testing.T) {
 	root := filepath.Join("..", "..", "..")
 	allowed := map[string]bool{
@@ -221,6 +221,9 @@ func TestNothingOutsideTheMarkWritesBrokerAsserted(t *testing.T) {
 		filepath.Join("services", "event-sources", "proto", "marshal.go"):              true,
 	}
 	write := regexp.MustCompile(`BrokerAsserted\s*(:[^=]|=[^=])`)
+	replayResolver := filepath.Join("services", "device-management", "processor", "failed_replay.go")
+	// The replay resolver clears both transport trust markers from the archived event.
+	clearReplayTrust := regexp.MustCompile(`(?m)^[\t ]*clean\.AuthenticatedTransport, clean\.BrokerAsserted = false, false[\t ]*\r?$`)
 	scanned, sawMark := 0, false
 	require.NoError(t, filepath.WalkDir(root, func(path string, d os.DirEntry, err error) error {
 		if err != nil {
@@ -241,6 +244,9 @@ func TestNothingOutsideTheMarkWritesBrokerAsserted(t *testing.T) {
 		src, err := os.ReadFile(path)
 		require.NoError(t, err)
 		scanned++
+		if rel == replayResolver {
+			src = clearReplayTrust.ReplaceAll(src, nil)
+		}
 		if !write.Match(src) {
 			return nil
 		}
