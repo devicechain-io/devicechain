@@ -10,6 +10,8 @@ import (
 	"gorm.io/gorm"
 )
 
+var _ = MigrationChain.Register(NewDeviceTokenTombstonesSchema())
+
 // Migration snapshot. The composite key also lets tenant purge discover the
 // owning tenant and erase its tombstones with the other tenant-owned rows.
 type deviceTokenTombstone struct {

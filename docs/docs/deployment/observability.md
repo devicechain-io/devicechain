@@ -1347,18 +1347,33 @@ it is merged again on its own.
 
 | Setting (`device-state` config) | Default | What it does |
 | --- | --- | --- |
-| `projection.writers` | `10` | Writers running in parallel, each holding one database connection while it merges. Must be below `rdbConfiguration.maxOpenConnections` (20 unless set). |
-| `projection.maxBatch` | `64` | Most events merged in one transaction, from `1` to `64`. `1` turns batching off. |
+| `projection.writers` | `4` | Writers running in parallel, each holding one database connection while it merges. Must be below `rdbConfiguration.maxOpenConnections` (20 unless set). |
+| `projection.coalesceWindowMillis` | `0` | Maximum collection window to fold repeated events for the same tenant and device across batches on one replica. Accepts `0`â€“`500` ms. Set `150` for a short window or `0` for standard batching. |
+| `projection.maxBatch` | `64` | Most deliveries collected in each input batch, from `1` to `64`. `1` collects one delivery at a time. Coalescing can fold members from several input batches. |
 | `projection.lingerMillis` | `10` | How long a writer waits for more events before merging a batch that is not full, up to `1000`. The writers take turns receiving a batch, so the wait fills one batch at the replica's whole rate. A writer that finds events waiting does not wait. `0` merges what is already waiting. |
 
-Batching is what carries throughput on a replicated database. Merges for one device wait for each
-other, so on a small fleet whose devices send in turn, more writers can mean more batches waiting on
-the same devices. On a three-node cloud cluster with about 1,700 to 1,900 devices, 5 writers fell
-behind from about 6,800 events per second. 10 writers were chosen in a run that also raised the
-service's CPU request and `projection.maxBatch` to 64, so the share of each was not separated. The default
-writer count is 10, half the default connection pool, and the default `projection.maxBatch` is 64,
-the largest value accepted. Each batch is split by tenant before it is written, so with many
-tenants a batch of 32 writes only a few rows per tenant; a higher limit lets a backlog or a longer
+With coalescing enabled, a window flushes when its time expires or a resolved-events reader
+reaches 64 distinct tenant-device pairs, 1 MiB of charged payloads, or 256 admitted members.
+Add the setting after all `device-state` replicas have upgraded to v1.12. Older replicas reject
+the new key at startup.
+The window can add latency to the live projection. To measure its effect on database work,
+divide the rate of `devicechain_devicestate_state_parent_writes_total` by the rate of
+`devicechain_devicestate_state_admitted_events_total`. The numerator counts rows actually
+inserted or updated in committed projection transactions. The denominator includes redeliveries.
+`devicechain_devicestate_state_coalesce_events_per_write` tracks members per device fold.
+`devicechain_devicestate_state_coalesce_flushes_total` reports flush reasons, and
+`devicechain_devicestate_state_coalesce_buffer_devices` and
+`devicechain_devicestate_state_coalesce_buffer_bytes` report buffer occupancy.
+
+Batching helps sustain throughput on a replicated database. Merges for the same device contend
+for the same row lock. In sustained load tests on a cloud cluster, four writers per replica
+kept up at 16,000 and 20,000 events per second. At both rates, ten writers backed up waiting for
+row locks and throughput collapsed. Measure projection throughput and latency under sustained
+load before raising `projection.writers` above four.
+
+The default `projection.maxBatch` is 64, the largest value accepted. Each batch is split by tenant
+before it is written, so with many tenants a batch of 32 writes only a few rows per tenant. A higher
+limit lets a backlog or a longer
 `projection.lingerMillis` fill more of them. A batch still holds only about the replica's event
 rate times `projection.lingerMillis` when no backlog has built, so at a few thousand events per
 second and the default wait the limit is not what ends the batch. The
@@ -1674,6 +1689,7 @@ exports three series under its own service's name, `devicechain_<area>_<task>_â€
 | event-processing | `detect_tick`, `rule_health_flush`, `rule_stat_sweep`, `shed_summary` |
 | lwm2m-ingest | `tenant_sweep` |
 | sparkplug-ingest | `presence_probe` |
+| automation | `intent_reconciler`, `intent_plan_prune` |
 
 Three of these run only while something drives them: `detect_tick` and lwm2m-ingest's
 `tenant_sweep` on the replica that holds leadership, and `presence_probe` once per connected
@@ -1803,7 +1819,7 @@ both directions by unit tests.
 
 | Alert | Severity | What it means | What to do |
 | --- | --- | --- | --- |
-| `UpdateDownloadsNotConfigured` | warning | For 15 minutes, devices have asked for a download and every request was refused because `updates.downloadBaseUrl` is not configured. No assigned update can be fetched, and nothing else shows it: assignments are created and then make no progress until their deadline. | Set `functionalAreas.update-management.config.updates.downloadBaseUrl` to the public URL devices reach the service at. Left unset it is derived from the ingress host, so it is empty only when it was set to an empty string or the instance has no ingress. Assignments proceed at each device's next retry. If downloads are deliberately off, cancel the assignments instead: a device keeps asking for as long as one is current. |
+| `UpdateDownloadsNotConfigured` | warning | For 15 minutes, devices have asked for a download and every request was refused because `updates.downloadBaseUrl` is not configured. No assigned update can be fetched, and nothing else shows it: assignments are created and then make no progress until their deadline. | For a chart-only instance, set `functionalAreas.update-management.config.updates.downloadBaseUrl` to the public URL devices use to reach update-management, or leave it unset so Helm derives it from the public ingress; it is empty only when it was set to an empty string or the instance has no ingress. For a `dcctl`-managed instance, check the instance's declared public host and ingress: `dcctl --values` rejects a direct download URL override. Pending assignments proceed at each device's next retry. If downloads are intentionally disabled, cancel the pending assignments. |
 | `UpdateReportsMostlyRefused` | warning | For 15 minutes, with at least 20 reports in the window, over a quarter of the update progress reports devices send were refused for a reason other than being duplicate, stale or late: a digest that is not the target's, the wrong component, a sequence going backwards, a conflicting report. Inventory reports are not counted, because a device that reconnects with nothing assigned is answered `UNKNOWN_ASSIGNMENT` or `UNCONFIRMED` by design. That is a device-side bug, usually one build misreporting across a fleet. | Read `update_reports_total` by `verdict` to see which refusal dominates, then the update-management log, which names the device and attempt. Pause the rollout feeding that fleet while you look. |
 | `UpdateRolloutStepsFailing` | warning | For 15 minutes, the rollout driver has been failing steps and leaving them for the next pass. Group rollouts read as running but are not dispatching to new devices, and the failure-threshold pause does not help because it counts device failures. | The causes are a database error during a step, an unreadable compatible-profiles document on the artifact, or device-management being unreachable or not configured for update-management. The `stage` label of `update_rollout_step_failures_total` tells a failed step (`step`) from a failed query for the running rollouts (`list`); the update-management log names the failing step. |
 | `UpdateAttemptsGoingUnknown` | warning | In the last 30 minutes, five or more attempts moved to `UNKNOWN` because the device stopped reporting during installation or reboot. The update may or may not have been applied. A few are routine; a burst means devices are failing together, often on a faulty image. The threshold of five is an absolute count, not a share of the fleet; edit the rule to suit your fleet's size. | Pause the rollout. Check whether the affected devices report again, since their inventory resolves the attempt; for any that never do, decide with `abandonUnknownUpdate`. |

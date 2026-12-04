@@ -47,8 +47,8 @@ before trying again.
 
 ### Choosing a language
 
-The language switcher under the sign-in card sets the console's language: **English** or
-**Español**. Your choice is remembered in this browser and applies straight away. You can change
+The language switcher under the sign-in card sets the console's language: **English**,
+**Español**, **Deutsch** or **简体中文**. German is in Preview. Your choice is remembered in this browser and applies straight away. You can change
 it again later from the [user menu](#the-user-menu).
 
 ## Single sign-on

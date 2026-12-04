@@ -765,7 +765,7 @@ func lockTenantForBatch(ctx context.Context, tx *gorm.DB) error {
 // 128-character bound.
 func insertBatchCommands(tx *gorm.DB, batch *CommandBatch, deviceTokens []string,
 	payload []byte, expiresAt sql.NullTime, holds map[string]DispatchHold, stamps map[string][]string, incarnations map[string]uint64,
-	evidence map[string]ControlEvidence) error {
+	evidence enqueueControlEvidence) error {
 	if len(deviceTokens) == 0 {
 		return nil
 	}

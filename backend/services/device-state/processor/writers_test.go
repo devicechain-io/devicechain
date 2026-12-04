@@ -27,9 +27,8 @@ type gatedMergeApi struct {
 	inflight, peak atomic.Int32
 }
 
-func (g *gatedMergeApi) MergeDeviceState(context.Context, string, time.Time, *model.PresenceTransition,
-	model.DeviceIdentity) (*model.DeviceState, error) {
-	return nil, g.hold()
+func (g *gatedMergeApi) MergeProjectionEvent(context.Context, model.ProjectionUpdate) error {
+	return g.hold()
 }
 
 // MergeProjectionBatch is one writer's merge too, so it is held and counted the same way.
@@ -66,7 +65,7 @@ func TestTheProjectionRunsTheConfiguredNumberOfWriters(t *testing.T) {
 	}{
 		{"two writers", []StateProcessorOption{WithProjection(config.ProjectionConfiguration{Writers: 2, MaxBatch: 1})}, 2},
 		{"three writers", []StateProcessorOption{WithProjection(config.ProjectionConfiguration{Writers: 3, MaxBatch: 1})}, 3},
-		{"the default", []StateProcessorOption{WithProjection(config.ProjectionConfiguration{MaxBatch: 1})}, 10},
+		{"the default", []StateProcessorOption{WithProjection(config.ProjectionConfiguration{MaxBatch: 1})}, 4},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ms := &core.Microservice{InstanceId: "test", FunctionalArea: "device-state"}

@@ -1506,3 +1506,66 @@ for want in "default:4:" "full:4:--set profile=full --set instance.areaDatabaseS
     fail "the $label render holds $got update-management alert(s), want $n"
 done
 note "update-management alerts render in default and full, and in no other gate state"
+
+# ---------------------------------------------------------------------------
+# THE AUTOMATION AREA. It is opt-in: only the full profile (or --enable-area
+# automation) runs it, so its rules are not in the DEFAULT render and everything
+# above -- promtool, the always-firing guard, the unit tests, the group
+# accounting -- has read none of them. They are checked from a render of the full
+# profile, the way the snapshot rules are checked from a render of their own, or
+# they ship having been parsed, tested and guarded by nothing.
+# ---------------------------------------------------------------------------
+say "rendering the chart with the automation area"
+automation_alert_count=5
+full_profile=(--set profile=full --set instance.areaDatabaseSecrets.automation=dci-devicechain-rdb-automation
+  --set instance.config.infrastructure.nats.auth.areaLogins=true --set ingress.enabled=true --set ingress.host=dc.example.test)
+autowork="$work/automation"
+mkdir -p "$autowork"
+chmod 755 "$autowork"
+helm template dc "$chart" --set "instance.config.infrastructure.secrets.rootKey=$root_key" \
+  "${full_profile[@]}" >"$autowork/rendered.yaml" 2>"$autowork/render.err" ||
+  fail "rendering the chart with the full profile failed:$(printf '\n%s' "$(cat "$autowork/render.err")")"
+extract_rules "$autowork/rendered.yaml" "$autowork" automation >/dev/null ||
+  fail "the full-profile render did not render the automation PrometheusRule"
+# Opt-in, both ways: the default render must not carry it.
+[ ! -e "$work/rule-automation.yaml" ] ||
+  fail "the DEFAULT render carries the automation rules; the area is not part of the default profile, so they would watch series nobody exports"
+auto_rules="$autowork/rule-automation.yaml"
+chmod 644 "$autowork"/rule-*.yaml
+run_promtool "$auto_rules" || fail "promtool rejected the automation rule group"
+# The floor is this group's own alert count: a file read only in part does not clear it.
+check_always_firing "$automation_alert_count" "$auto_rules" || fail "an automation alert can never return nothing or cannot be evaluated, or the check could not run"
+status=0
+run_rule_tests automation "$autowork/t" "$auto_rules" \
+  "$repo_root/hack/testdata/prometheus-rules-automation-tests.yaml" || status=$?
+[ "$status" -eq 3 ] &&
+  fail "the automation rule unit tests do not cover every alert both ways, or do not load the rendered rules"
+[ "$status" -eq 0 ] || fail "an automation alerting rule does not behave as specified"
+note "the automation rules fire on the states they claim to"
+
+# The gate, in every direction: present with the area, absent without it and with
+# metrics or alerts off. The count is of the group's own alerts.
+say "rendering the automation rules under each gate"
+automation_alerts() { # <helm --set args...> -> number of alerts in the automation PrometheusRule
+  local out
+  out="$(mktemp -d)"
+  helm template dc "$chart" --set "instance.config.infrastructure.secrets.rootKey=$root_key" "$@" >"$out/rendered.yaml" ||
+    { rm -rf "$out"; echo "render-failed"; return; }
+  extract_rules "$out/rendered.yaml" "$out" >/dev/null || { rm -rf "$out"; echo "extract-failed"; return; }
+  if [ -e "$out/rule-automation.yaml" ]; then
+    grep -c '^ *- alert: ' "$out/rule-automation.yaml" || true
+  else
+    echo 0
+  fi
+  rm -rf "$out"
+}
+for want in "full:${automation_alert_count}:${full_profile[*]}" "default:0:" "telemetry:0:--set profile=telemetry" \
+  "enabled-area:${automation_alert_count}:--set enabledFunctionalAreas={user-management,device-management,automation} --set instance.areaDatabaseSecrets.automation=dci-devicechain-rdb-automation --set instance.config.infrastructure.nats.auth.areaLogins=true" \
+  "alerts-off:0:${full_profile[*]} --set metrics.alerts=false" "metrics-off:0:${full_profile[*]} --set metrics.enabled=false"; do
+  label="${want%%:*}"; rest="${want#*:}"; n="${rest%%:*}"; args="${rest#*:}"
+  # shellcheck disable=SC2086 # the --set arguments are deliberately word-split
+  got="$(automation_alerts $args)"
+  [ "$got" = "$n" ] ||
+    fail "the $label render holds $got automation alert(s), want $n"
+done
+note "automation alerts render when the area is part of the instance, and in no other gate state"

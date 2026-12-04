@@ -67,9 +67,9 @@ go run . -mode verify -container dc-mdiff -host localhost -port 55432 \
   -user postgres -password postgres -db dcmigrationdiff -golden-dir golden
 ```
 
-Flags: `-mode snapshot|verify|coverage|replay`, `-only area1,area2` (subset), `-golden-dir`.
+Flags: `-mode snapshot|verify|coverage|replay|ids`, `-only area1,area2` (subset), `-golden-dir`.
 
-The four modes answer four different questions about one migration chain:
+The first four modes answer four different questions about one migration chain:
 
 | mode | question |
 | --- | --- |
@@ -80,6 +80,17 @@ The four modes answer four different questions about one migration chain:
 
 `coverage` and `replay` refuse `-only`: a run that skipped areas reports them clean, which
 reads exactly like a run that checked them.
+
+`ids` needs no database: it prints every area's chain (`chain<TAB>area<TAB>id`, in run order) and
+its frozen legacy prefix (`legacy<TAB>area<TAB>id`). An area with no legacy migrations emits one
+legacy row with an empty ID.
+
+`python3 hack/check-migration-chains.py --base REF --head REF` checks every first-parent landing.
+It builds a separate probe against each checked-out workspace and reads each area's production
+chain, including the pre-registry chains at cutover. CI runs the check on the event's landing
+range. Allocate registered IDs as UTC timestamps (`YYYYMMDDhhmmss`) above both the highest legacy
+ID and the highest landed ID in the area. CI allows up to one calendar year past the introducing
+landing commit's UTC committer timestamp.
 
 ## The completed squash workflow
 

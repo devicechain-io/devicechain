@@ -26,16 +26,12 @@ const SpecSchema = 1
 const (
 	// MaxIntentsPerTenant bounds the intents a tenant holds that are not RETIRED.
 	MaxIntentsPerTenant = 50
-	// MaxDevicesPerIntent bounds ceiling.maxDevices, and so the members one intent may target.
-	//
-	// 10,000 is the LAUNCH value, under the D5 fallback of the v1.11 scope (accepted 2026-11-27,
-	// applied 2026-12-02): the observation seam's cost acceptance (TestCostAcceptance in
-	// device-management's intentseam) was not green at the design's 100,000, so the ceiling
-	// launches at ledger.MaxLinesPerOperation and is raised once that acceptance is re-run
-	// green at the higher value. Raising it is a served change (AutomationLimits) and lets a
-	// spec through that pods of this release refuse to parse, so the raise must also say how a
-	// rolling upgrade treats such a spec on a pod still running this release.
+	// MaxDevicesPerIntent is the v1.12 admission ceiling and the default observation bound
+	// when the automation client sends the legacy digest query.
 	MaxDevicesPerIntent = 10_000
+	// MaxCompatibleDevicesPerIntent bounds the specs, member sets and explicit observations
+	// supported by v1.12.
+	MaxCompatibleDevicesPerIntent = 100_000
 	// MinIntervalSeconds is the supervisory floor: an intent is never reconciled faster than this.
 	MinIntervalSeconds = 60
 	// MaxIntervalSeconds bounds reconcile.minIntervalSeconds from above (one day).
@@ -59,12 +55,8 @@ const (
 	// an OVERSIZE marker without reading it (OversizeMarker), and such a row is DRIFTED by
 	// construction, since no value an intent may hold is that long.
 	MaxIntentValueBytes = 1_024
-	// MaxObservedDevicesPerTenant bounds the sum of ceiling.maxDevices over a tenant's SHADOW
-	// and SUSPENDED intents. At the design's per-intent ceiling of 100,000, MaxIntentsPerTenant
-	// intents at that ceiling would be a legal five-million-row observation per interval. At the
-	// launch ceiling of 10,000 the two products are equal (50 x 10,000 = 500,000), so this bound
-	// cannot be exceeded until MaxDevicesPerIntent is raised; it is kept so the raise needs no
-	// new limit.
+	// MaxObservedDevicesPerTenant bounds the sum of ceiling.maxDevices over a tenant's
+	// observing intents, including suspended intents.
 	MaxObservedDevicesPerTenant = 500_000
 	// EvaluationDutyCyclePercent is the most of the time one intent's evaluations may occupy the
 	// observation seam, whatever its size: its interval stretches to at least 100/percent times
@@ -196,7 +188,7 @@ func (s Spec) Validate() error {
 	if !s.Class.Valid() {
 		return invalid("class must be %s or %s, got %q", ClassSchedule, ClassOptimization, s.Class)
 	}
-	if err := inRange("ceiling.maxDevices", s.Ceiling.MaxDevices, 1, MaxDevicesPerIntent); err != nil {
+	if err := inRange("ceiling.maxDevices", s.Ceiling.MaxDevices, 1, MaxCompatibleDevicesPerIntent); err != nil {
 		return err
 	}
 	r := s.Reconcile

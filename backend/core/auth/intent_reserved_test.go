@@ -43,14 +43,14 @@ func TestIntentAuthoritiesVocabularyAndTier(t *testing.T) {
 	}
 }
 
-// Consent to read tenant data must not reach intents through a scope nobody chose for
-// them. intent:read ends in ":read", so the read-only ceiling is the one most likely to
-// acquire it by habit; check every ceiling all the same.
-func TestIntentAuthoritiesAbsentFromOAuthCeilings(t *testing.T) {
+// OAuth can delegate intent reads only through explicit consent to the intents scope.
+// The intent write authority stays outside every OAuth ceiling.
+func TestIntentAuthoritiesRequireDedicatedOAuthConsent(t *testing.T) {
 	for authority := range reservedIntentAuthorities {
 		for scope, ceiling := range scopeAllowances {
-			if slices.Contains(ceiling, string(authority)) {
-				t.Errorf("scope %s contains %s", scope, authority)
+			want := scope == ScopeIntents && authority == IntentRead
+			if got := slices.Contains(ceiling, string(authority)); got != want {
+				t.Errorf("scope %s contains %s = %t, want %t", scope, authority, got, want)
 			}
 		}
 		for scope, ceiling := range actScopeCeilings {

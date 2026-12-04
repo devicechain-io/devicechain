@@ -9,10 +9,11 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestRolloutTargetIncarnationMigrationIsNullableRerunnableAndLast(t *testing.T) {
+func TestRolloutTargetIncarnationMigrationIsNullableRerunnableAndOrdered(t *testing.T) {
 	require.Equal(t, "20261118000100", RolloutTargetIncarnationID)
-	require.Equal(t, RolloutTargetIncarnationID, Migrations[len(Migrations)-4].ID)
-	for _, m := range Migrations[:len(Migrations)-4] {
+	at := chainIndex(t, RolloutTargetIncarnationID)
+	require.Greater(t, at, chainIndex(t, RolloutsID), "it alters the rollout targets table, so it follows the migration that creates it")
+	for _, m := range Migrations[:at] {
 		require.Greater(t, RolloutTargetIncarnationID, m.ID)
 	}
 	db := openDB(t)

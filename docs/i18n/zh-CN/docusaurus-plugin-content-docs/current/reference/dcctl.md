@@ -678,6 +678,7 @@ The commands probe this instance for support. The deprecated dcctl fleet-op read
 * [dcctl bulk-change resume](#dcctl-bulk-change-resume)	 - Preview. Resume a paused bulk change within its approved contract
 * [dcctl bulk-change reverse](#dcctl-bulk-change-reverse)	 - Preview. Preview or create the reversal of a DISPATCHED or ABORTED bulk change
 * [dcctl bulk-change start](#dcctl-bulk-change-start)	 - Preview. Start a reviewed READY bulk change
+* [dcctl bulk-change state](#dcctl-bulk-change-state)	 - Preview. Count the devices of a snapshot or a group by their state
 * [dcctl bulk-change status](#dcctl-bulk-change-status)	 - Preview. Inspect dispatch and evidence for a bulk change
 
 ## dcctl bulk-change abort {#dcctl-bulk-change-abort}
@@ -1100,6 +1101,63 @@ dcctl bulk-change start TOKEN [flags]
 ```
       --contract-digest string   Preview. Exact server contract digest you reviewed (required)
   -o, --output string            Preview. Output format: table or json (default "table")
+```
+
+### Options inherited from parent commands
+
+```
+      --email string      Preview. identity to authenticate as; it must be a member of the tenant (required)
+  -h, --help              Preview. help for bulk changes
+  -i, --instance string   Preview. instance id: when --server is not given, the host (and TLS setting, unless --tls is given) the instance was declared with is used, read from its declaration on the cluster
+      --otp string        Preview. one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
+      --password string   Preview. password for the identity (required)
+  -s, --server string     Preview. instance host for platform API calls (default "localhost")
+  -t, --tenant string     Preview. tenant to inspect (required)
+      --tls               Preview. use https for platform endpoints
+```
+
+### SEE ALSO
+
+* [dcctl bulk-change](#dcctl-bulk-change)	 - Preview. Plan, run and inspect device bulk changes
+
+## dcctl bulk-change state {#dcctl-bulk-change-state}
+
+Preview. Count the devices of a snapshot or a group by their state
+
+### Synopsis
+
+Preview. Count the devices of a snapshot or a group by their state.
+
+Name the devices with --snapshot (a fleet target snapshot's token) or --group (a device group's
+token, read as it is now; --group-version pins a published version of a dynamic group).
+--by chooses what to count by:
+```
+  config-sync  how each device's reported configuration compares with the configuration
+               currently desired of it: IN_SYNC, PENDING, REJECTED, NEVER_REPORTED or
+               NOT_CONFIGURED. A device that applied an older revision is PENDING.
+  device-type  the token of each device's type.
+```
+At most --first values are listed, largest first; the devices of every further value are added
+up in one "(other values)" row (otherCount in JSON), so the rows always sum to the device count.
+A set with no devices prints a device count of 0 and exits 0.
+Only devices you can read are counted. Requires device:read.
+A refusal is reported with the server's code first, for example SNAPSHOT_NOT_FOUND,
+SNAPSHOT_INCOMPLETE, GROUP_NOT_FOUND or TARGET_TOO_LARGE.
+A large set reads every device; run it when you need the answer, do not poll it.
+
+```
+dcctl bulk-change state [flags]
+```
+
+### Options
+
+```
+      --by string           Preview. What to count by: config-sync or device-type (default "config-sync")
+      --first int           Preview. Maximum number of values listed, from 1 to 200 (default 50)
+      --group string        Preview. Token of the device group to count
+      --group-version int   Preview. Published version of a dynamic --group; default: the active version
+  -o, --output string       Preview. Output format: table or json (default "table")
+      --snapshot string     Preview. Token of the fleet target snapshot to count
 ```
 
 ### Options inherited from parent commands
@@ -2547,11 +2605,14 @@ Preview. Read and change tenant intents using your own tenant identity. Reading 
 * [dcctl intent edit](#dcctl-intent-edit)	 - Preview. Replace an intent's draft spec from a file
 * [dcctl intent get](#dcctl-intent-get)	 - Preview. Read an intent and its draft spec and digest
 * [dcctl intent list](#dcctl-intent-list)	 - Preview. List every page of tenant intents
+* [dcctl intent plans](#dcctl-intent-plans)	 - Preview. Read one page of an intent's recorded plans
 * [dcctl intent preview](#dcctl-intent-preview)	 - Preview. Show what an intent file's target holds and whether it is eligible to publish
 * [dcctl intent publish](#dcctl-intent-publish)	 - Preview. Publish an intent's draft as a new version
 * [dcctl intent resume](#dcctl-intent-resume)	 - Preview. Return a SUSPENDED intent to SHADOW
 * [dcctl intent retire](#dcctl-intent-retire)	 - Preview. Retire an intent for good
 * [dcctl intent rollback](#dcctl-intent-rollback)	 - Preview. Publish an earlier version of an intent again
+* [dcctl intent shadow-report](#dcctl-intent-shadow-report)	 - Preview. Summarize an intent's shadow evaluations over a window
+* [dcctl intent status](#dcctl-intent-status)	 - Preview. Read an intent's current evaluation status
 * [dcctl intent suspend](#dcctl-intent-suspend)	 - Preview. Suspend a SHADOW intent
 * [dcctl intent versions](#dcctl-intent-versions)	 - Preview. Read every page of an intent's published versions
 
@@ -2687,6 +2748,45 @@ dcctl intent list [flags]
 ```
       --lifecycle string   Preview. Filter by DRAFT, SHADOW, ACTIVE, SUSPENDED or RETIRED
   -o, --output string      Preview. Output format: table or json (default "table")
+```
+
+### Options inherited from parent commands
+
+```
+      --email string      Preview. tenant member sign-in identity (required)
+  -h, --help              Preview. help for intents
+  -i, --instance string   Preview. instance id: when --server is not given, the host (and TLS setting, unless --tls is given) the instance was declared with is used, read from its declaration on the cluster
+      --otp string        Preview. one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
+      --password string   Preview. password for the identity (required)
+  -s, --server string     Preview. instance host for platform API calls (default "localhost")
+  -t, --tenant string     Preview. tenant whose intents to read or change (required)
+      --tls               Preview. use https for platform endpoints
+```
+
+### SEE ALSO
+
+* [dcctl intent](#dcctl-intent)	 - Preview. Read and change tenant intents
+
+## dcctl intent plans {#dcctl-intent-plans}
+
+Preview. Read one page of an intent's recorded plans
+
+### Synopsis
+
+Preview. Read one page of an intent's recorded plans. Plans are ordered newest first across published versions. The output includes the page bounds and total.
+
+Requires intent:read. Scoped members and service tokens are refused. Use -o table or -o json. When a cluster is still upgrading, retry after the upgrade.
+
+```
+dcctl intent plans TOKEN [flags]
+```
+
+### Options
+
+```
+  -o, --output string     Preview. Output format: table or json (default "table")
+      --page-number int   Preview. Page to read (starting at 1) (default 1)
+      --page-size int     Preview. Plans per page (default 100)
 ```
 
 ### Options inherited from parent commands
@@ -2876,6 +2976,82 @@ dcctl intent rollback TOKEN [flags]
 ```
   -o, --output string   Preview. Output format: table or json (default "table")
       --version int     Preview. Number of the published version to publish again (required)
+```
+
+### Options inherited from parent commands
+
+```
+      --email string      Preview. tenant member sign-in identity (required)
+  -h, --help              Preview. help for intents
+  -i, --instance string   Preview. instance id: when --server is not given, the host (and TLS setting, unless --tls is given) the instance was declared with is used, read from its declaration on the cluster
+      --otp string        Preview. one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
+      --password string   Preview. password for the identity (required)
+  -s, --server string     Preview. instance host for platform API calls (default "localhost")
+  -t, --tenant string     Preview. tenant whose intents to read or change (required)
+      --tls               Preview. use https for platform endpoints
+```
+
+### SEE ALSO
+
+* [dcctl intent](#dcctl-intent)	 - Preview. Read and change tenant intents
+
+## dcctl intent shadow-report {#dcctl-intent-shadow-report}
+
+Preview. Summarize an intent's shadow evaluations over a window
+
+### Synopsis
+
+Preview. Summarize an intent's shadow evaluations over a window. Use RFC 3339 timestamps. The start is inclusive and the end is exclusive. Omitting --to uses the server's current time. Counts come from the desired record DeviceChain holds for each device.
+
+Requires intent:read. Scoped members and service tokens are refused. Use -o table or -o json. When a cluster is still upgrading, retry after the upgrade.
+
+```
+dcctl intent shadow-report TOKEN [flags]
+```
+
+### Options
+
+```
+      --from string     Preview. Window start (inclusive, RFC 3339, required)
+  -o, --output string   Preview. Output format: table or json (default "table")
+      --to string       Preview. Window end (exclusive, RFC 3339, defaults to now)
+```
+
+### Options inherited from parent commands
+
+```
+      --email string      Preview. tenant member sign-in identity (required)
+  -h, --help              Preview. help for intents
+  -i, --instance string   Preview. instance id: when --server is not given, the host (and TLS setting, unless --tls is given) the instance was declared with is used, read from its declaration on the cluster
+      --otp string        Preview. one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
+      --password string   Preview. password for the identity (required)
+  -s, --server string     Preview. instance host for platform API calls (default "localhost")
+  -t, --tenant string     Preview. tenant whose intents to read or change (required)
+      --tls               Preview. use https for platform endpoints
+```
+
+### SEE ALSO
+
+* [dcctl intent](#dcctl-intent)	 - Preview. Read and change tenant intents
+
+## dcctl intent status {#dcctl-intent-status}
+
+Preview. Read an intent's current evaluation status
+
+### Synopsis
+
+Preview. Read an intent's current evaluation status. Shows the evaluation state, code and timestamp, and the intent's epoch. The table prints no status when the evaluation status is absent.
+
+Requires intent:read. Scoped members and service tokens are refused. Use -o table or -o json. When a cluster is still upgrading, retry after the upgrade.
+
+```
+dcctl intent status TOKEN [flags]
+```
+
+### Options
+
+```
+  -o, --output string   Preview. Output format: table or json (default "table")
 ```
 
 ### Options inherited from parent commands

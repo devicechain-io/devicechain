@@ -29,6 +29,8 @@ type Api struct {
 	// its bound enforcement deleted (dropped_measurement_evicted_total). Wired
 	// after construction because the instrument is built after the Api; nil counts nothing.
 	OnDroppedEvicted func(n int64)
+	// OnProjectionParentWrites receives the affected parent rows of each committed projection transaction.
+	OnProjectionParentWrites func(rows int64)
 }
 
 // Create a new API instance.
@@ -42,6 +44,7 @@ func NewApi(rdb *rdb.RdbManager) *Api {
 type DeviceStateApi interface {
 	MergeDeviceState(ctx context.Context, deviceToken string, occurredAt time.Time, pt *PresenceTransition, id DeviceIdentity) (*DeviceState, error)
 	MergeProjectionBatch(ctx context.Context, updates []ProjectionUpdate) error
+	MergeProjectionEvent(ctx context.Context, update ProjectionUpdate) error
 	DeviceStatesByDeviceToken(ctx context.Context, deviceTokens []string) ([]*DeviceState, error)
 	DeviceStatesByExternalId(ctx context.Context, externalIds []string) ([]*DeviceState, error)
 	AssertedDeviceStates(ctx context.Context, source string, activeOnly bool, afterId uint64, pageSize int) ([]*DeviceState, error)
@@ -233,10 +236,11 @@ func (api *Api) MergeDeviceState(ctx context.Context, deviceToken string, occurr
 		}
 		devices := map[string][]int{deviceToken: {0}}
 		updates := []ProjectionUpdate{{Incarnation: id.Incarnation, OccurredAt: occurredAt, Presence: pt, Identity: id}}
-		if err := foldIncarnations(tx, found, devices, updates); err != nil {
+		changed, err := foldIncarnations(tx, found, devices, updates)
+		if err != nil {
 			return err
 		}
-		if len(devices[deviceToken]) == 0 {
+		if !changed {
 			return nil
 		}
 		return tx.Save(found).Error
@@ -391,7 +395,7 @@ func applyEvent(found *DeviceState, occurredAt time.Time, pt *PresenceTransition
 		found.LastConnectTime = sql.NullTime{Time: occurredAt, Valid: true}
 		found.InactivityAlarmTime = sql.NullTime{}
 	}
-	if fresh {
+	if !found.LastActivityTime.Valid || occurredAt.After(found.LastActivityTime.Time) {
 		found.LastActivityTime = sql.NullTime{Time: occurredAt, Valid: true}
 	}
 }

@@ -10,6 +10,8 @@ import (
 	"gorm.io/gorm"
 )
 
+var _ = MigrationChain.Register(NewDeviceTokenQuarantineEnforcementSchema())
+
 // Keep enrollment authorization off devices. Old pods can keep reusing
 // prepared SELECT * statements across this migration.
 type deviceCertificateReset struct {

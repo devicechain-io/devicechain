@@ -1,0 +1,162 @@
+{{/*
+Alerting rules for the automation area: the SHADOW intent reconciler and the broker boundary it
+runs behind.
+
+A Prometheus-Operator PrometheusRule CRD, gated on metrics.enabled + metrics.alerts AND on the
+area being part of the instance, as the update-management rules are: automation is opt-in (the
+full profile, or --enable-area automation), and a rule over series nobody exports evaluates empty
+and never fires while looking present and healthy. Every expression is scoped to THIS instance's
+namespace.
+
+WHAT THE RECONCILER IS. Every 15 seconds each automation pod makes a pass: it claims the published
+intents that are due and evaluates each one, which only reads device-management and records what
+the intent would do. No intent acts on a device in this release, so nothing here is a device left
+in the wrong state. Each alert is the record going stale, or wrong, with nobody looking.
+
+THE SERIES, every one at zero from the pod's start:
+
+  - devicechain_automation_intent_reconciler_passes_total{outcome} -- the task's passes. A pass on
+    a pod that does not hold the broker boundary is "skipped", and nothing else is;
+  - devicechain_automation_intent_evaluations_total{outcome, code} -- every evaluation a pass
+    started, by how it ended;
+  - devicechain_automation_broker_probe_total{result} -- the anonymous broker probe.
+
+None carries a tenant or an intent, so every alert is instance-wide (the first two are per pod).
+The generic PeriodicTaskStalled alert (uniform-signals) also covers this task, under
+task="intent_reconciler": it says no pod has completed a pass, and the alerts here say why.
+
+THRESHOLDS ARE ARGUED, NOT MEASURED. Each is exercised in both directions by
+hack/testdata/prometheus-rules-automation-tests.yaml.
+*/}}
+{{- if and .Values.metrics.enabled .Values.metrics.alerts (has "automation" (splitList "," (include "devicechain.enabledAreas" .))) }}
+{{- $ns := include "devicechain.instanceNamespace" . }}
+{{- $id := .Values.instance.id }}
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: automation
+  namespace: {{ $ns }}
+  labels:
+    {{- include "devicechain.instanceLabels" . | nindent 4 }}
+spec:
+  groups:
+    - name: devicechain.automation
+      rules:
+        # THE BROKER LET AN ANONYMOUS CLIENT IN.
+        #
+        # 🔴 THE ADMISSION THAT MATTERS MOST IS ONE THIS CAN SEE ONLY BECAUSE THE POD WAITS FOR IT.
+        # A pod whose FIRST probe is admitted refuses to start, and it refuses AFTER serving its
+        # operations port, unready, for 90 seconds (longer than a scrape interval, shorter than the
+        # startup probe's budget), so the admission is scraped before the container exits. It then
+        # crash-loops: up for those 90 seconds, down for the kubelet's back-off, which is capped at
+        # five minutes. Between its starts the series is gone, not zero.
+        #
+        # 🔴 SO THE VALUE IS READ OVER A WINDOW, NOT AT AN INSTANT, AND NEVER THROUGH increase().
+        # An instant `> 0` would raise and clear the alert on every restart. increase() reads
+        # nothing at all: each start's series is first seen already at 1, with no rise. The counter
+        # is per process and only ever rises, so its maximum over fifteen minutes (three back-off
+        # caps) holds steady for as long as the pod keeps finding the broker open, and on a pod
+        # that started fine and saw the broker open later it holds for that process's life. It
+        # clears fifteen minutes after the last admission was scraped: the broker has been closed
+        # and the pod has restarted, or has started against it.
+        #
+        # No `for`: one admission is the event. Per pod, so the notification names it.
+        - alert: AutomationBrokerAcceptedAnonymousClient
+          expr: max by (pod) (max_over_time(devicechain_automation_broker_probe_total{namespace="{{ $ns }}", result="open"}[15m])) > 0
+          labels:
+            severity: critical
+            devicechain_instance: {{ $id }}
+          annotations:
+            runbook_url: "https://docs.devicechain.io/deployment/alert-runbook#automationbrokeracceptedanonymousclient"
+            summary: "The message broker accepted a connection that presented no credential"
+            description: "The automation pod {{ "{{ $labels.pod }}" }} opened a connection to the message broker presenting no credential of any kind, and the broker let it in, within the last fifteen minutes. The automation area holds no broker login and relies on the broker authenticating every client. A pod that finds the broker open when it starts refuses to start: it serves its metrics, not ready, for 90 seconds so this can be seen, then exits and keeps restarting until the broker refuses anonymous clients. A pod that finds it open later stops being ready, refuses intent changes and evaluates nothing. Turn broker authentication on (an auth callout or per-area logins) and check what else connected while it was off. The alert clears fifteen minutes after the last admission was seen; a running pod that saw one keeps it until it is restarted, so restart the automation pods once the broker refuses anonymous clients."
+        # THE RECONCILER IS NOT RUNNING ON A POD, BECAUSE THE POD DOES NOT HOLD THE BROKER BOUNDARY.
+        #
+        # A pass begins by asking whether the broker is known, now, to refuse an anonymous client.
+        # When it is not -- the broker admitted the probe, the probe could not tell (a TLS
+        # mismatch), or no probe has completed for three minutes -- the pass is skipped: nothing is
+        # claimed and nothing is asked of device-management. The same condition makes the pod
+        # unready and refuses intent changes. Skipping is the only thing that counts as "skipped"
+        # on this task, so the outcome names the cause.
+        #
+        # `unless` a pass that ran: a pod that skipped one pass in five minutes and ran the rest is
+        # a probe that could not tell once, and is not this alert. Five-minute windows against a
+        # ten-minute `for`: the pod has run no pass for about fifteen minutes, which is past any
+        # broker restart.
+        - alert: IntentReconcilerBoundaryNotHeld
+          expr: |
+            (sum by (pod) (increase(devicechain_automation_intent_reconciler_passes_total{namespace="{{ $ns }}", outcome="skipped"}[5m])) > 0)
+            unless
+            (sum by (pod) (increase(devicechain_automation_intent_reconciler_passes_total{namespace="{{ $ns }}", outcome!="skipped"}[5m])) > 0)
+          for: 10m
+          labels:
+            severity: warning
+            devicechain_instance: {{ $id }}
+          annotations:
+            runbook_url: "https://docs.devicechain.io/deployment/alert-runbook#intentreconcilerboundarynotheld"
+            summary: "An automation pod has stopped evaluating intents because it cannot show the broker refuses anonymous clients"
+            description: "For at least ten minutes every pass of the intent reconciler on {{ "{{ $labels.pod }}" }} has been skipped: the pod does not hold the broker boundary, so it claims no intent and asks device-management nothing. The pod is also not ready and refuses intent changes. Read devicechain_automation_broker_probe_total by result on that pod: open means the broker admitted a client that presented nothing (AutomationBrokerAcceptedAnonymousClient is raised for it: turn broker authentication on), inconclusive means the probe could not tell (usually a TLS mismatch between the pod and the broker), and no movement at all means the probe is not completing. No intent acts on a device in this release, so the effect is that intent status and plans stop being refreshed; evaluation resumes by itself once a probe is refused."
+        # EVALUATIONS KEEP LOSING THEIR CLAIM.
+        #
+        # An evaluation holds a 60-second claim on its intent and renews it every 20 seconds while
+        # it runs. It loses the claim when a renewal finds another worker took it over, when
+        # renewals have failed for a whole lease, or when its completion finds the claim gone. It
+        # then writes nothing, which is the safe answer, and the work it did is thrown away.
+        #
+        # One loss is routine: a database failover fails the renewals of every evaluation in flight
+        # at once. So a ten-minute window against a fifteen-minute `for`: a burst and then none
+        # clears before it fires, and a pod stopping does not count at all (that is "cancelled").
+        # A stream that lasts is evaluations that cannot keep their lease: a database too slow or
+        # too unavailable to renew against, or a pod too starved to renew in time.
+        - alert: IntentEvaluationClaimsLost
+          expr: sum(increase(devicechain_automation_intent_evaluations_total{namespace="{{ $ns }}", outcome="claim_lost"}[10m])) > 0
+          for: 15m
+          labels:
+            severity: warning
+            devicechain_instance: {{ $id }}
+          annotations:
+            runbook_url: "https://docs.devicechain.io/deployment/alert-runbook#intentevaluationclaimslost"
+            summary: "Intent evaluations keep losing their claim before they complete"
+            description: "For at least 15 minutes, intent evaluations have kept ending with their claim lost: another worker took the intent over, or the claim could not be renewed for a whole lease, before the evaluation completed. An evaluation that loses its claim writes nothing, so no record is wrong, but the intents concerned are not being observed and each lost evaluation's calls to device-management were wasted. A single burst during a database failover is expected and does not raise this. Check the automation area's database for slow or failing statements (the renewal is one small update every 20 seconds) and the automation pods' logs, and check that the pods are not being starved of CPU."
+        # EVALUATIONS ARE FAILING MORE OFTEN THAN THEY COMPLETE.
+        #
+        # An evaluation completes as recorded (a plan was written) or unchanged (nothing moved since
+        # the last plan). It fails as dependency_failure -- device-management did not answer, was
+        # busy, timed out, is of an earlier release, or the evaluation ran out its four-minute
+        # deadline -- or as error, when the area's own database refused the read or the completion.
+        # A discard (the fleet changed during the walk) is neither: it is the fleet moving, it is
+        # retried, and an intent that keeps being discarded reports OBSERVATION_UNSTABLE itself.
+        #
+        # Failures outnumbering completions over an hour, for half an hour. The hour is the window
+        # because a failed evaluation backs off for up to ten minutes, and one that ran out its
+        # deadline is not tried again for forty: a shorter window would see nothing between two
+        # failures of the only intent and never hold for the `for`. One failure whose retry
+        # succeeds is one against one, which is not "more". An install with no published intent
+        # evaluates nothing and both sides are zero.
+        - alert: IntentEvaluationsStalled
+          expr: |
+            sum(increase(devicechain_automation_intent_evaluations_total{namespace="{{ $ns }}", outcome=~"dependency_failure|error"}[1h]))
+            >
+            sum(increase(devicechain_automation_intent_evaluations_total{namespace="{{ $ns }}", outcome=~"recorded|unchanged"}[1h]))
+          for: 30m
+          labels:
+            severity: warning
+            devicechain_instance: {{ $id }}
+          annotations:
+            runbook_url: "https://docs.devicechain.io/deployment/alert-runbook#intentevaluationsstalled"
+            summary: "Intent evaluations are failing more often than they complete"
+            description: "For at least 30 minutes, more intent evaluations have failed than completed over the preceding hour, so the status and plans of published intents are going stale. No intent acts on a device in this release. Read devicechain_automation_intent_evaluations_total by outcome and code to see why: SEAM_NO_ANSWER, SEAM_BUSY and SEAM_TIMEOUT mean device-management is unreachable, overloaded or slow (devicechain_automation_intent_seam_calls_total says which call); SEAM_UNSERVED means a device-management of an earlier release is answering, which ends when its upgrade does; NO_SEAM means the automation pod started without a usable credential for device-management and must be restarted once it is fixed; EVALUATION_DEADLINE means evaluations are running out their four minutes; READINESS_UNKNOWN means device-management could not say whether a bulk change could start in the tenant. The outcome error means the automation area's own database refused a read or a write: the automation log names the tenant and the intent."
+        - alert: IntentReconcilerBacklogged
+          expr: |
+            max(devicechain_automation_intent_oldest_due_seconds{namespace="{{ $ns }}"}) > 300
+            and
+            max(devicechain_automation_intent_due_backlog{namespace="{{ $ns }}"}) > 0
+          for: 10m
+          labels:
+            severity: warning
+            devicechain_instance: {{ $id }}
+          annotations:
+            runbook_url: "https://docs.devicechain.io/deployment/alert-runbook#intentreconcilerbacklogged"
+            summary: "Due intent evaluations are falling behind"
+            description: "An intent has been due for more than five minutes and the backlog has persisted for ten minutes. Check automation worker saturation and the latency of device-management observation calls."
+{{- end }}

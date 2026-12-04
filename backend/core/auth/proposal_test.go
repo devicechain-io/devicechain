@@ -135,9 +135,9 @@ func TestIntersectNeverEmitsProposal(t *testing.T) {
 // The act scopes are advertised and accepted only when the instance flag is on; the default list is
 // exactly the v1.1 one.
 func TestActScopesAdvertisedOnlyWhenFlagOn(t *testing.T) {
-	require.Equal(t, []string{ScopeReadOnly, ScopeLocation}, SupportedScopes)
+	require.Equal(t, []string{ScopeReadOnly, ScopeLocation, ScopeIntents}, SupportedScopes)
 	require.Equal(t, SupportedScopes, SupportedScopesFor(false))
-	require.Equal(t, append([]string{ScopeReadOnly, ScopeLocation}, ActScopes...), SupportedScopesFor(true))
+	require.Equal(t, append([]string{ScopeReadOnly, ScopeLocation, ScopeIntents}, ActScopes...), SupportedScopesFor(true))
 	for _, s := range ActScopes {
 		require.False(t, IsSupportedScope(s), s)
 		require.False(t, IsSupportedScopeFor(s, false), s)

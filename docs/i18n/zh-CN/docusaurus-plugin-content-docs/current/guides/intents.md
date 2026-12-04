@@ -4,7 +4,7 @@ title: 读取和更改意图
 
 # 读取和更改意图
 
-**Preview.** 使用 `dcctl intent list`、`get TOKEN` 和 `versions TOKEN` 读取意图，使用 `create`、`edit`、`publish`、`rollback`、`suspend`、`resume` 和 `retire` 更改意图。意图通过 GraphQL 和 `dcctl` 管理，仅限命令行（command line only）。这些命令需要启用自动化区域。此版本中的意图只观察并报告将会进行的更改，不会写入设备。要运行它们所在的区域，参见[运行自动化区域](../deployment/automation-area.md)。
+**Preview.** 使用 `dcctl intent list`、`get TOKEN` 和 `versions TOKEN` 读取意图，使用 `create`、`edit`、`publish`、`rollback`、`suspend`、`resume` 和 `retire` 更改意图。意图通过 GraphQL 和 `dcctl` 管理，仅限命令行（command line only）。这些命令需要启用自动化区域。此版本中的意图只观察并报告将会进行的更改，不会写入设备。已发布的意图会被评估，其将会进行的更改以[状态、计划和影子报告](#shadow-evaluation)的形式提供。要运行它们所在的区域，参见[运行自动化区域](../deployment/automation-area.md)。
 
 ## 意图是什么，不是什么 {#what-an-intent-is}
 
@@ -13,7 +13,7 @@ title: 读取和更改意图
 在此版本中，意图：
 
 - 在发布时接受检查，对象是目标设备组，以及同一键和类别上的所有其他有效意图；
-- 发布后以 `SHADOW` 存储，在该状态下会被观察并据此报告；
+- 发布后在 `SHADOW` 状态下接受评估：自动化区域读取其目标，并记录该意图将会进行的更改，但不会执行这些更改；
 - 不会写入设备，不会创建批量变更，也不会到达 `ACTIVE`；`automationInfo` 报告 `activationServed: false`；
 - 由人读取和更改，绝不由代理或服务令牌读取或更改。
 
@@ -50,6 +50,20 @@ dcctl intent versions harbor-mode --server localhost --tenant harbor --email rea
 JSON 列表包含 `results`、`totalRecords` 和 `countBasis`；`get` 返回单个意图对象。只有全部分页成功后才打印列表。`this instance does not serve intents` 表示连续的发现样本均未找到自动化路由或所需字段；消息会区分这两种情况。`still upgrading; retry` 表示支持情况混合或未知：请等待后重试。即使旧 Pod 随后响应，也会保留之前的支持证据。这些情况不会被显示为令牌缺失或零结果。实际的 `NOT_FOUND` 拒绝会原样保留。
 
 
+### 读取影子评估（预览） {#read-shadow-evaluations}
+
+使用与其他读取命令相同的租户凭据。这三个命令都支持 `-o table`（默认）和 `-o json`。
+
+```bash
+dcctl intent status harbor-mode --server localhost --tenant harbor --email reader@example.invalid --password "$PASSWORD"
+dcctl intent plans harbor-mode --page-number 2 --page-size 25 --server localhost --tenant harbor --email reader@example.invalid --password "$PASSWORD" -o json
+dcctl intent shadow-report harbor-mode --from 2026-11-01T00:00:00Z --to 2026-11-02T00:00:00Z --server localhost --tenant harbor --email reader@example.invalid --password "$PASSWORD"
+```
+
+- `status TOKEN` 显示最近一次评估的状态、代码和时间戳，以及意图当前的纪元（epoch）。如果没有状态，表格会显示 `no status`，JSON 会返回 `"status": null` 和当前纪元。
+- `plans TOKEN` 按从新到旧的顺序读取一页已记录的计划，涵盖所有已发布的版本。默认读取第 1 页，每页 100 条计划。使用 `--page-number` 和 `--page-size` 翻页或调整每页条数。输出包含本页记录的起止位置和总数。
+- `shadow-report TOKEN --from TIME [--to TIME]` 汇总实际统计的时间窗口。请使用 RFC 3339 时间戳。窗口包含开始时间，不包含结束时间。省略 `--to` 时使用服务器当前时间。报告显示已记录的计划数、意图原本会创建的批量变更及其涉及的设备数、按代码统计的进入 `BLOCKED` 次数、各状态的持续时间、所有者资格变化，以及到目前为止连续处于 `SHADOW` 的时间。计数来自 DeviceChain 为每台设备保存的期望记录。遇到 `INVALID_WINDOW` 时，请检查时间戳格式和先后顺序。遇到 `WINDOW_TOO_LARGE` 时，请缩短时间窗口。
+
 ## 更改命令 {#change-commands}
 
 更改意图需要 `intent:write`。仅限租户部分范围的成员、代理和服务令牌会被拒绝。`publish` 和 `rollback` 还需要 `device:read`；`suspend` 也可以使用 `alarm:write` 代替 `intent:write`。每个命令只发送一次更改，并按服务器返回的内容打印意图，可使用 `-o table`（默认）或 `-o json`。
@@ -81,6 +95,8 @@ spec:
     maxActuationsPerDevicePerDay: 4
 ```
 
+该文件借用了 Kubernetes 清单的结构，但它是 dcctl 的文件格式，而不是 Kubernetes 资源。dcctl 将意图发送到平台，由平台存储，因此该文件不通过 `kubectl` 应用。`apiVersion` 和 `kind` 两行标识文件格式，以便与以后的格式区分。
+
 文件按严格模式读取。未知键、缺失键、重复键、第二个文档、其他 `apiVersion` 或 `kind`，以及平台拒绝的规格，都会在发送任何内容之前被拒绝。`create` 创建一个归你所有的 `DRAFT` 意图。`edit` 只替换草稿规格：它先读取意图，并提交所读到的草稿摘要，因此如果草稿在此期间发生变化，服务器会返回 `CONFLICT`。命令会打印该结果且不会重试；请重新读取意图后再决定。令牌、名称或描述与意图不一致的文件会被拒绝。
 
 `publish TOKEN` 将草稿发布为新版本，并使意图进入 `SHADOW`。添加 `--draft-digest` 并传入 `get`、`create` 或 `edit` 打印的摘要，即可只发布你读到的那份草稿；不加该标志时，命令会读取意图并发布当时保存的草稿。`rollback TOKEN --version N` 将较早的版本作为下一个版本重新发布。`suspend TOKEN` 停止 `SHADOW` 意图，并可用 `--note` 记录备注；`resume TOKEN` 使其回到 `SHADOW`；`retire TOKEN` 将其永久终止：没有删除操作，已退役的令牌在该租户中不会再被使用。
@@ -110,9 +126,32 @@ dcctl intent preview -f harbor-mode.yaml --token harbor-mode -o json --server lo
 
 `dcctl intent preview -f FILE` 像 `create` 一样严格读取意图文件，并在登录之前完成读取，只发送其中的 spec。当文件是某个已存在意图的草稿时，添加 `--token`，这样该意图自己已发布的版本就不会被算作重叠。表格形式按声明的值类型列出成员，配置文件未声明该键的成员显示在 `not declared` 行。目标无法被观察时，每个计数和声明都显示为 `unknown`，绝不会显示为 0，`-o json` 则输出 `null`。结论以“符合发布条件”的形式输出，而不是发布一定会成功的承诺。不符合条件的文档是一种答复，会连同其代码一起输出，命令正常退出。
 
+## 状态、计划和影子报告 {#shadow-evaluation}
+
+每个自动化 Pod 每 15 秒评估一次到期的已发布意图，同时最多评估两个。评估只读取 device-management：目标的成员及其对该键持有的值、意图的所有者能否执行其将创建的批量变更，以及租户内是否可以启动批量变更。当读取的内容与上一次评估不同时，评估会记录一个**计划**：按结果统计的设备，以及该意图将创建的批量变更的规模。不会向任何设备发送内容，也不会创建任何批量变更。意图的评估频率不会高于其 `reconcile.minIntervalSeconds`，评估较慢时频率会更低。
+
+三个 GraphQL 读取操作提供评估记录的内容。每个都需要 `intent:read`；仅限租户部分范围的成员和服务令牌会被拒绝。
+
+- `Intent.status` 是该意图如果执行操作将处于的状态：一个状态（`SATISFIED`、`CONVERGING`、`PARTIAL` 或 `BLOCKED`）、在有原因时说明原因的代码，以及该状态所依据的计划。意图处于草稿、已暂停或已退役状态时，以及从每次发布、回滚或恢复起直到此后的第一次评估完成之前，它为 null。null 绝不表示已满足。
+- `intentPlans(token, criteria)` 按从新到旧的顺序列出意图在其所有已发布版本中记录的计划。超过 90 天或超出最新 5,000 条的计划会被删除，但状态所依据的那一条除外。
+- `intentShadowReport(token, from, to)` 汇总以 RFC 3339 时间戳指定的时间窗口，包含 `from`、不包含 `to`（默认为当前时间）：记录的计划数、该意图将会创建的批量变更及其将包含的设备数、其状态按代码每次变为 `BLOCKED` 的次数、其保持每个状态的时长（各时长之和等于该窗口，没有状态的时间其状态为 null）、其所有者资格的每次变化，以及它已处于 `SHADOW` 的时长。它只读取已记录的内容，不向 device-management 发出任何请求。 `journalRetainedFrom` ????????????????????????????????????????? 90 ???????????????????????????????????????????????????????????????
+
+```graphql
+query Report($token: String!, $from: String!) {
+  intent(token: $token) { lifecycle status { state code plan { memberCount driftedCount plannedLines } } }
+  intentShadowReport(token: $token, from: $from) {
+    journalRetainedFrom wouldBeBulkChanges wouldBeLines
+    refusals { code count }
+    statusTimes { state code seconds }
+  }
+}
+```
+
+此版本中 `dcctl intent` 命令不会输出状态、计划或报告；请通过 GraphQL 读取。
+
 ## 数字的含义 {#what-the-numbers-mean}
 
-**期望记录**是 DeviceChain 为每台设备保存的配置，而非设备报告的状态。将来的 `drifted: 0` 表示该记录符合意图，并不证明设备已应用配置。这些读取命令不提供设备偏差计数。列表总数统计意图或版本记录，版本号和 epoch 用于标识修订。带有总数的表格末尾显示 `Counts are from the desired record, not from device reports.` JSON 列表在顶层包含 `"countBasis": "desired-record"`。
+**期望记录**是 DeviceChain 为每台设备保存的配置，而非设备报告的状态。`driftedCount` 为 0 表示该记录符合意图，并不证明设备已应用配置。`dcctl intent` 命令不输出设备计数；`Intent.status`、`intentPlans` 和 `intentShadowReport` 通过 GraphQL 提供这些计数，每个计数的描述都说明它按期望记录统计。列表总数统计意图或版本记录，版本号和 epoch 用于标识修订。带有总数的表格末尾显示 `Counts are from the desired record, not from device reports.` JSON 列表在顶层包含 `"countBasis": "desired-record"`。
 
 ## 通过 GraphQL 编写和发布 {#author-and-publish}
 
@@ -145,7 +184,9 @@ mutation Publish($token: String!, $digest: String!) {
 
 把规格文档作为字符串 `request.spec` 传入，并附上 `token`、`name` 以及可选的 `description`。`createIntent` 返回一个 `DRAFT`；它的 `draftDigest` 就是 `publishIntent` 必须指明的摘要，因此在你读取之后被改动过的草稿会以 `CONFLICT` 被拒绝，而不会在你不知情的情况下发布。用 `replaceIntentDraft` 修改草稿，并在 `expectedDraftDigest` 中给出你最后读到的摘要。值文本必须精确：请按 device-management 存储该值的写法书写，因为比较时按原样进行。`target.groupVersion` 指向该组的某个已发布版本，组成员在该版本处冻结。
 
-`ceiling.maxDevices` 是目标最多可包含的设备数；发布成员更多的组会以 `CEILING_EXCEEDED` 被拒绝。在本版本中，每个意图的上限最多为 **10,000** 台设备（即 `automationInfo` 报告的限制中的 `maxDevicesPerIntent`）；成员超过 10,000 的组会以 `TARGET_REJECTED` 被拒绝，`targetCode` 扩展为 `TARGET_TOO_LARGE`，因此更大的设备群需要多个意图，每个意图针对最多 10,000 台设备的组。后续版本会提高这一限制。
+`ceiling.maxDevices` 限定目标最多可包含多少台设备。如果观测到的组成员数超出规格上限，发布会以 `CEILING_EXCEEDED` 被拒绝。此版本接受的上限为 **10,000** 台设备。成员数超过 10,000 的组会以 `TARGET_REJECTED` 被拒绝，`targetCode` 为 `TARGET_TOO_LARGE`。要覆盖更大的设备群，请发布多个意图，每个意图针对最多 10,000 台设备的组。
+
+`automationInfo.limits.maxDevicesPerIntent` 报告准入上限。v1.12 在滚动升级期间及升级完成后均保持每个意图 10,000 台设备的上限。所有自动化和设备管理 Pod 都能读取较大规模的意图后，后续版本才可提高上限。
 
 发布会生成新版本并使意图进入 `SHADOW`。再次发布相同的规格不会有任何变化。`rollbackIntent` 把较早的版本作为下一个版本再次发布，且只能从 `SHADOW` 执行。`suspendIntent`（也可用 `alarm:write` 执行）、`resumeIntent` 和 `retireIntent` 用于推进生命周期；已退役意图的令牌永远不会被重用。如上所述，可以用 `dcctl intent get` 读回结果。
 
@@ -165,6 +206,8 @@ mutation Publish($token: String!, $digest: String!) {
 | `DEPENDENCY_UNAVAILABLE` | device-management 没有给出可用的答复，或发布截止时间已到。没有写入任何内容。升级期间，请在升级完成后重新发布。 |
 | `BOUNDARY_NOT_HELD` | 该区域无法证明消息代理会拒绝匿名客户端。在能够证明之前，除 `suspendIntent` 和 `retireIntent` 外的所有变更都会被拒绝。 |
 | `AGENT_NOT_PERMITTED` | 代理或服务令牌试图更改意图。请以人员身份登录。 |
+| `INVALID_WINDOW` | 影子报告的 `from` 或 `to` 不是 RFC 3339 时间戳，或者窗口的结束时间不晚于开始时间。 |
+| `WINDOW_TOO_LARGE` | 报告窗口包含该意图超过 20,000 条已记录的状态和生命周期变化。请缩短窗口。 |
 
 到达 `SHADOW` 的意图在此版本中不会对设备执行操作，`lifecycle` 也不会变为 `ACTIVE`。
 

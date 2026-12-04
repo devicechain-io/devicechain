@@ -311,6 +311,34 @@ func registerTools(s *mcp.Server, t *Tools) *Catalog {
 		Exposure: ExposureOperational, Scale: ScalePage,
 		Discloses: "what a tenant has been telling its fleet to do and whether each instruction landed — the command names and lifecycle, though never the payloads",
 	}, t.ListCommands)
+	register(s, c, &mcp.Tool{
+		Name:        "list_intents",
+		Description: "Preview. List automation intents in the caller's tenant, newest first, with an optional lifecycle filter. Requires the intents OAuth scope and tenant-wide intent:read.",
+	}, ToolRisk{
+		Exposure: ExposureIntents, Scale: ScalePage,
+		Discloses: "the tenant's intent inventory, lifecycle states, owners and current published version numbers, a page at a time",
+	}, t.ListIntents)
+	register(s, c, &mcp.Tool{
+		Name:        "get_intent",
+		Description: "Preview. Read an automation intent by token, including its lifecycle, draft and current published version number. Requires the intents OAuth scope and tenant-wide intent:read.",
+	}, ToolRisk{
+		Exposure: ExposureIntents, Scale: ScaleAddressed,
+		Discloses: "the named intent's draft configuration and lifecycle details",
+	}, t.GetIntent)
+	register(s, c, &mcp.Tool{
+		Name:        "get_intent_versions",
+		Description: "Preview. List one automation intent's published versions by token, newest first and paged, including published specs under untrusted. Requires the intents OAuth scope and tenant-wide intent:read.",
+	}, ToolRisk{
+		Exposure: ExposureIntents, Scale: ScalePage,
+		Discloses: "a page of the named intent's published configurations, version numbers and publishers",
+	}, t.GetIntentVersions)
+	register(s, c, &mcp.Tool{
+		Name:        "get_intent_shadow_report",
+		Description: "Preview. Read a shadow evaluation report for one automation intent. Pass RFC 3339 timestamps for from (inclusive) and optional to (exclusive). Omit to to end at the time of the answer. Returns would-be changes based on the desired configuration record. Requires the intents OAuth scope and tenant-wide intent:read.",
+	}, ToolRisk{
+		Exposure: ExposureIntents, Scale: ScaleWindow,
+		Discloses: "the named intent's retained shadow evaluation counts, would-be status durations and owner-standing changes over a window of up to 20,000 recorded status and lifecycle changes",
+	}, t.GetIntentShadowReport)
 	return c
 }
 

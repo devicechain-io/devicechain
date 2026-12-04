@@ -5,9 +5,19 @@ package schema
 
 import (
 	gormigrate "github.com/go-gormigrate/gormigrate/v2"
+
+	"github.com/devicechain-io/dc-microservice/rdb/migrationreg"
 )
 
-// Migrations run in slice order (not by ID), so a new migration must be appended last.
+// The legacy prefix below is the chain
+// exactly as it stood when migrations began to register themselves, and it is FROZEN: never
+// reorder, remove or append to it (testdata/frozen-migration-ids.txt pins it byte-for-byte, and
+// an existing database's pending work depends on that order). A NEW migration lives in its own
+// file and registers itself there, with an ID that sorts after every ID below:
+//
+//	var _ = MigrationChain.Register(NewFooSchema())
+//
+// The registered migrations run after the prefix, in ID order (core/rdb/migrationreg).
 //
 // This area was collapsed to a single baseline pre-GA (see NewBaselineSchema): the TWENTY-SIX
 // migration chain that preceded it — the largest of the nine areas — existed only to walk
@@ -20,12 +30,12 @@ import (
 // tolerates because the RdbManager runs with ValidateUnknownMigrations off (backend/core/rdb).
 // Don't enable that validation without first reconciling those orphaned rows.
 //
-// CHANGING THE SCHEMA: append a migration here. Do NOT rely on the baseline's AutoMigrate to
+// CHANGING THE SCHEMA: register a migration (above). Do NOT rely on the baseline's AutoMigrate to
 // converge a model change, and never edit the baseline — it builds from its own frozen snapshot
 // types precisely so it does not track the live models (see baseline_snapshot.go and
 // .agent-os/product/data-modeling.md).
 var (
-	Migrations = []*gormigrate.Migration{
+	legacyMigrations = []*gormigrate.Migration{
 		NewBaselineSchema(),
 		NewProfileLocationDeclarationSchema(),
 		NewGeoFencesSchema(),
@@ -99,7 +109,16 @@ var (
 		NewControlClaimsSchema(),
 		NewFleetTargetSnapshotsSchema(),
 		NewAttributeValueDigestIndexSchema(),
-		NewDeviceTokenTombstonesSchema(),
-		NewDeviceTokenQuarantineEnforcementSchema(),
 	}
 )
+
+// MigrationChain registers migrations after the frozen device-management prefix.
+var MigrationChain = migrationreg.NewChain("device-management", legacyMigrations...)
+
+// Migrations is the chain gormigrate runs: MigrationChain's frozen prefix, then every registered
+// migration in ID order. It is assembled in init, which Go runs after every package-level
+// variable — every registration included — is initialized; an assembly fault panics there, so a
+// process with a bad chain never starts.
+var Migrations []*gormigrate.Migration
+
+func init() { Migrations = MigrationChain.MustAssemble() }
