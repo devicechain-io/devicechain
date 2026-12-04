@@ -285,11 +285,10 @@ EOF
   [[ -s "$state/lwm2m-identities.json" ]] ||
     jq -n --arg psk "$(openssl rand -base64 24)" '[{identity: "tokceil-lwm2m", psk: $psk, tenant: "tokceil",
       externalId: "tokceil-lwm2m", deviceTypeToken: "tokceil-type", autoRegister: true}]' >"$state/lwm2m-identities.json"
-  # serviceTokenCeilingMode is not an overlay-tunable value; the chart default is observe and the
-  # judge checks the mode gauge on every user-management sample.
   cat >"$state/values.yaml" <<'EOF'
 functionalAreas:
   user-management:
+    serviceTokenCeilingMode: observe
     replicas: 1
   event-management:
     config:
@@ -626,22 +625,71 @@ drop_control() {
   expect_red N5 GAP "$dropped" "$exempt" "$mismatch"
 }
 
+# drain_scrape <pod JSON lines>: sample each retiring pod alone, again and again, until none is
+# left running. Counters are cumulative, so what matters is only the LAST sample a pod gets: a
+# mint after it is counted by user-management and by nobody else, which is a conservation gap
+# the rig made, not one the platform did. Sampling through the drain keeps that window small.
+drain_scrape() {
+  local old="$1" pod name dir live left
+  while :; do
+    left=0
+    while IFS= read -r pod; do
+      [[ -n "$pod" ]] || continue
+      name="$(jq -er '.pod' <<<"$pod")"
+      live="$(ns --request-timeout=10s get pod "$name" --ignore-not-found -o json)"
+      [[ -n "$live" ]] || continue
+      jq -e --arg uid "$(jq -er '.uid' <<<"$pod")" '.metadata.uid == $uid' <<<"$live" >/dev/null || continue
+      left=1
+      dir="$(mktemp -d "$batch_root/batch.XXXXXX")"
+      jq '{items: [.]}' <<<"$live" >"$dir/pods.json"
+      if [[ -z "$(pod_list "$dir/pods.json")" ]] ||
+        ! k --request-timeout=10s get --raw "/api/v1/namespaces/$namespace/pods/$name:$(jq -er '.port' <<<"$pod")/proxy/metrics" >"$dir/$name.prom" 2>/dev/null; then
+        rm -rf "$dir"
+        continue
+      fi
+      timestamp >"$dir/at"
+    done <<<"$old"
+    (( left )) || return 0
+    sleep 1
+  done
+}
+
+# Fresh processes for every caller except the named one. user-management is NOT among them: it is
+# replaced before a leg (restart_identity), so every check in a leg lands on one pod that is
+# sampled from the leg's start. The callers are scaled to zero and back rather than rolled: a
+# rolling restart keeps each old pod working for as long as its successor takes to become Ready,
+# and whatever it mints after its last sample is lost to the caller side of the count.
 restart_callers() {
-  local excluded="${1:-}" names name
-  local -a targets=()
-  names="$(jq -er --arg excluded "$excluded" 'map(.caller) | unique | .[] | select(. != $excluded)' "$sites")"
-  while IFS= read -r name; do
-    [[ "$name" == user-management ]] || targets+=("deploy/$name")
-  done <<<"$names"
-  # user-management first, and Ready, before any caller restarts: a caller that mints at
-  # startup while the only user-management pod is being replaced records a mint error, which
-  # the judge rightly calls a FAIL. The rig is judging ceilings, not that race.
-  if grep -Fxq user-management <<<"$names"; then
-    ns rollout restart deploy/user-management
-    ns rollout status deploy/user-management --timeout=300s
+  local excluded="${1:-}" names name i old
+  local -a targets=() replicas=()
+  names="$(jq -er --arg excluded "$excluded" \
+    'map(.caller) | unique | .[] | select(. != $excluded and . != "user-management")' "$sites")"
+  while IFS= read -r name; do targets+=("$name"); done <<<"$names"
+  for name in "${targets[@]}"; do
+    replicas+=("$(ns get deploy "$name" -o jsonpath='{.spec.replicas}')")
+  done
+  old="$(ns get pods -l "devicechain.io/instance=$instance" -o json |
+    jq --argjson areas "$(printf '%s\n' "${targets[@]}" | jq -Rn '[inputs]')" '
+      .items |= map(select(.metadata.labels["devicechain.io/functional-area"] as $a | $areas | index($a)))' |
+    jq -L "$(winpath "$support")" -c 'include "metrics"; pods')"
+  ns scale "${targets[@]/#/deploy/}" --replicas=0 >/dev/null
+  drain_scrape "$old"
+  for i in "${!targets[@]}"; do
+    ns scale "deploy/${targets[$i]}" --replicas="${replicas[$i]}" >/dev/null
+  done
+  for name in "${targets[@]}"; do ns rollout status "deploy/$name" --timeout=300s; done
+}
+
+# A fresh user-management, and its predecessor gone, before a leg begins.
+restart_identity() {
+  local old
+  old="$(ns get pods -l devicechain.io/functional-area=user-management -o name)"
+  ns rollout restart deploy/user-management
+  ns rollout status deploy/user-management --timeout=300s
+  if [[ -n "$old" ]]; then
+    # shellcheck disable=SC2086 # one name per word
+    ns wait --for=delete $old --timeout=180s
   fi
-  ns rollout restart "${targets[@]}"
-  for name in "${targets[@]}"; do ns rollout status "$name" --timeout=300s; done
 }
 
 live_controls() {
@@ -884,10 +932,11 @@ cmd_run() {
   seed_fixtures
 
   stage_begin 'fresh observe'
+  restart_identity
   begin_record fresh
   scrape >/dev/null
-  start_sampler
   restart_callers
+  start_sampler
   run_drivers fresh
   stop_sampler
   scrape >/dev/null
