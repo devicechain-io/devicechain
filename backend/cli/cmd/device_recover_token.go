@@ -22,6 +22,8 @@ func newDeviceRecoverTokenCmd() *cobra.Command {
 		Short: "Authorize early reuse of a deleted device token",
 		Long: `Authorize early reuse of a quarantined token as an operator with device:write.
 
+Run dcctl device token-quarantine <token> to read the current deletion generation.
+
 With --certificate-fingerprint and --deletion-generation, authorize one verified
 registration for this deletion and SHA-256 leaf fingerprint. Connect the device
 to claim it.
