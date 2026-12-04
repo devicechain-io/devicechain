@@ -28,6 +28,14 @@ ALTER TABLE ONLY "event-management".replay_jobs
  ADD CONSTRAINT replay_jobs_pkey PRIMARY KEY (id);
 ALTER TABLE ONLY "event-management".replay_jobs
  ADD CONSTRAINT replay_jobs_tenant_id_request_id_key UNIQUE (tenant_id, request_id);
+ALTER TABLE ONLY "event-management".replay_quota_accounts
+ ADD CONSTRAINT replay_quota_accounts_pkey PRIMARY KEY (tenant_id);
+ALTER TABLE ONLY "event-management".replay_quota_holder_fences
+ ADD CONSTRAINT replay_quota_holder_fences_pkey PRIMARY KEY (holder);
+ALTER TABLE ONLY "event-management".replay_quota_reservations
+ ADD CONSTRAINT replay_quota_reservations_pkey PRIMARY KEY (tenant_id, id);
+ALTER TABLE ONLY "event-management".replay_quota_reservations
+ ADD CONSTRAINT replay_quota_reservations_tenant_id_request_id_key UNIQUE (tenant_id, request_id);
 ALTER TABLE ONLY "event-management".replay_receipts
  ADD CONSTRAINT replay_receipts_pkey PRIMARY KEY (tenant_id, incarnation, source);
 ALTER TABLE ONLY "event-management".rollup_levels
@@ -63,6 +71,8 @@ CREATE INDEX idx_failed_event_records_tenant_time ON "event-management".failed_e
 CREATE INDEX idx_measurement_tenant_device_name_time ON "event-management".measurement_events USING btree (tenant_id, device_token, name, occurred_time DESC);
 CREATE INDEX idx_replay_items_pending ON "event-management".replay_items USING btree (tenant_id, claim_until) WHERE (status = 'PENDING'::text);
 CREATE INDEX idx_replay_items_recovered ON "event-management".replay_items USING btree (tenant_id, failure_id) WHERE (status = ANY (ARRAY['REPLAYED'::text, 'DUPLICATE'::text]));
+CREATE INDEX idx_replay_quota_reservations_closed ON "event-management".replay_quota_reservations USING btree (closed_at) WHERE (state = 'CLOSED'::text);
+CREATE INDEX idx_replay_quota_reservations_open ON "event-management".replay_quota_reservations USING btree (tenant_id, holder) WHERE (state = 'OPEN'::text);
 CREATE INDEX idx_replay_receipts_created ON "event-management".replay_receipts USING btree (created_at);
 CREATE INDEX measurement_events_occurred_time_idx ON "event-management".measurement_events USING btree (occurred_time DESC);
 CREATE SCHEMA "event-management";
@@ -252,7 +262,9 @@ CREATE TABLE "event-management".replay_budgets (
  reading_at timestamp with time zone,
  reading_tokens double precision,
  admission_at timestamp with time zone,
- admission_tokens double precision
+ admission_tokens double precision,
+ dry_run_at timestamp with time zone,
+ dry_run_tokens double precision
 );
 CREATE TABLE "event-management".replay_cutoffs (
  route text NOT NULL,
@@ -284,6 +296,38 @@ CREATE TABLE "event-management".replay_jobs (
  actor text NOT NULL,
  truncated boolean NOT NULL,
  created_at timestamp with time zone NOT NULL
+);
+CREATE TABLE "event-management".replay_quota_accounts (
+ tenant_id character varying(128) NOT NULL,
+ generation bigint NOT NULL,
+ rate_per_second double precision NOT NULL,
+ burst double precision NOT NULL,
+ free double precision NOT NULL,
+ reserved bigint NOT NULL,
+ refill_at timestamp with time zone NOT NULL,
+ pending_rate double precision,
+ pending_burst double precision
+);
+CREATE TABLE "event-management".replay_quota_holder_fences (
+ holder character varying(200) NOT NULL,
+ fenced_at timestamp with time zone NOT NULL,
+ tenant_id text,
+ CONSTRAINT replay_quota_holder_fences_instance_scope CHECK ((tenant_id IS NULL))
+);
+CREATE TABLE "event-management".replay_quota_reservations (
+ tenant_id character varying(128) NOT NULL,
+ id character varying(32) NOT NULL,
+ request_id character varying(128) NOT NULL,
+ holder character varying(200) NOT NULL,
+ scope character varying(64) NOT NULL,
+ generation bigint NOT NULL,
+ tokens bigint NOT NULL,
+ state text NOT NULL,
+ spent bigint,
+ close_reason text,
+ created_at timestamp with time zone NOT NULL,
+ closed_at timestamp with time zone,
+ CONSTRAINT replay_quota_reservations_positive CHECK ((tokens > 0))
 );
 CREATE TABLE "event-management".replay_receipts (
  tenant_id character varying(128) NOT NULL,
