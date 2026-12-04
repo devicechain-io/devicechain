@@ -1121,7 +1121,7 @@ MQTT events the broker has already acknowledged are about to be lost
 
 The MQTT capture stream changed leader while devices were publishing
 
-**Qué significa y qué hacer.** Stream ‹stream› changed leader within the last 15 minutes while events were arriving. While a stream has no leader, which lasts several seconds, the broker's MQTT gateway still acknowledges device QoS 1 publishes into it and stores them nowhere, and nothing counts them: JetStreamDurableLostUnread does not fire for this loss, so MQTT events published during the change may have been acknowledged to their devices and lost. In a 12,000 events per second test one such step-down lost about five seconds of events. Look in the broker logs for 'Leader falling behind, stepping down': that is a leader whose node is overloaded, so check the broker's node CPU and whether the capture leader shares a node with the inbound-events leader. A planned broker restart moves leaders too and may lose events the same way, so schedule one at low traffic. This is a known limitation of MQTT ingest, described with the MQTT transport in the documentation.
+**Qué significa y qué hacer.** Stream ‹stream› changed leader within the last 15 minutes while events were arriving. Check MqttCaptureGapSuspected and the Ingest dashboard for the sequence gap estimate when fail-open capture accounting has coverage. Look in the broker logs for 'Leader falling behind, stepping down'. Check broker CPU and whether the capture leader shares a node with the inbound-events leader. Planned broker restarts also move leaders, so schedule them at low traffic.
 
 ### JetStreamDurableFallingBehind {#jetstreamdurablefallingbehind}
 
@@ -1210,6 +1210,14 @@ A consumer's unread backlog is near its stream's ceiling
 Messages that ran out of delivery attempts are waiting to be recorded
 
 **Qué significa y qué hacer.** ‹value› notice(s) of messages whose every delivery attempt ran out have been waiting on ‹stream› for 15 minutes without being turned into dead letters. Each service records its own; one that is down or crash-looping records late, so first check that every service is running and look in its logs for errors from the max-delivery recorder. A notice that stays after every service is healthy names a consumer no running service reads any more (a reader removed by an upgrade); it will not be recorded, and can be deleted from the stream.
+
+### MqttCaptureGapSuspected {#mqttcapturegapsuspected}
+
+**Gravedad:** `warning` · **Grupo de reglas:** `devicechain.jetstream-delivery`
+
+MQTT capture sequence gap suspected
+
+**Qué significa y qué hacer.** The MQTT message store advanced more than the capture stream around a capture leader change. The figure is an estimate based on account-wide sequence counts and can vary with the traffic mix and timing. Open Ingest for the estimate and accounting coverage. Check capture leadership and quorum, then check broker logs, CPU, and storage for repeated elections or slow writes. With infrastructure.nats.mqttFailClosed enabled, QoS 1 ingest reads from the broker's message store and avoids this capture gap.
 
 ### ReaderHeldMessagePastAckWait {#readerheldmessagepastackwait}
 

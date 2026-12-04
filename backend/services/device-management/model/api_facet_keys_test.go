@@ -13,6 +13,7 @@ import (
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/glebarez/sqlite"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 )
 
@@ -260,4 +261,44 @@ func TestSetFacetKey_TypeChangeLookupFailure(t *testing.T) {
 		t.Fatal(err)
 	}
 	assert.Equal(t, "STRING", stored.ValueType)
+}
+
+func TestSetFacetKey_TypeChangeScopesPostgresProbePin(t *testing.T) {
+	api := newFacetKeyTestApi(t)
+	ctx := core.WithTenant(context.Background(), "acme")
+	request := &FacetKeySetRequest{MemberType: "area", Key: "climate", ValueType: "STRING"}
+	_, err := api.SetFacetKey(ctx, request)
+	require.NoError(t, err)
+	request.ValueType = "LONG"
+
+	// Emulate the PostgreSQL setting with a row so SQLite's real savepoint
+	// handles scoping. The integration test checks the planner itself.
+	db := api.RDB.Database
+	require.NoError(t, db.Exec("CREATE TABLE facet_probe_planner (seqscan integer)").Error)
+	require.NoError(t, db.Exec("INSERT INTO facet_probe_planner VALUES (1)").Error)
+	db.Dialector = membershipPostgresDialect{db.Dialector}
+	require.NoError(t, db.Callback().Raw().Before("gorm:raw").Register("test:facet-probe-pin", func(tx *gorm.DB) {
+		if tx.Statement.SQL.String() == "SET LOCAL enable_seqscan = off" {
+			tx.Statement.SQL.Reset()
+			tx.Statement.SQL.WriteString("UPDATE facet_probe_planner SET seqscan = 0")
+		}
+	}))
+	probes := 0
+	require.NoError(t, db.Callback().Query().Before("gorm:query").Register("test:facet-probe-setting", func(tx *gorm.DB) {
+		if tx.Statement.Table == "entity_attributes" {
+			probes++
+			var seqscan int
+			require.NoError(t, tx.Statement.ConnPool.QueryRowContext(ctx, "SELECT seqscan FROM facet_probe_planner").Scan(&seqscan))
+			assert.Zero(t, seqscan, "sequential scans must be disabled during the probe")
+		}
+	}))
+	require.NoError(t, api.RDB.DB(ctx).Transaction(func(tx *gorm.DB) error {
+		_, err := setFacetKeyOnTx(tx, request, nil)
+		require.NoError(t, err)
+		var seqscan int
+		require.NoError(t, tx.Raw("SELECT seqscan FROM facet_probe_planner").Row().Scan(&seqscan))
+		assert.Equal(t, 1, seqscan, "later statements must see the original setting")
+		return nil
+	}))
+	require.Equal(t, 1, probes)
 }

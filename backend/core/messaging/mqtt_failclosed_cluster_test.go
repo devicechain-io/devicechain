@@ -23,6 +23,84 @@ import (
 	dctest "github.com/devicechain-io/dc-microservice/test"
 )
 
+func TestMqttCaptureGapThreeNode(t *testing.T) {
+	servers, _ := dctest.StartJetStreamClusterConfigured(t, 3, func(_ int, o *natsserver.Options) {
+		o.MQTT = natsserver.MQTTOpts{Host: "127.0.0.1", Port: -1, StreamReplicas: 3}
+	})
+	ports := clusterMQTTPorts(t, servers)
+	nc, err := nats.Connect(servers[0].ClientURL())
+	require.NoError(t, err)
+	t.Cleanup(nc.Close)
+	js, err := nc.JetStream()
+	require.NoError(t, err)
+	nmgr := failClosedManager(t, nc, js, guardInstance, false)
+	nmgr.Microservice.InstanceConfiguration.Infrastructure.Nats.StreamReplicas = 3
+	nmgr.metrics = newStreamMetrics(nmgr.Microservice)
+	_, err = nmgr.NewReader(streams.DeviceEventsCapture)
+	require.NoError(t, err)
+	capture := StreamName(guardInstance, streams.DeviceEventsCapture)
+	info, err := js.StreamInfo(capture)
+	require.NoError(t, err)
+	config := info.Config
+	require.Equal(t, 3, config.Replicas)
+
+	publish := func(prefix string, count int) {
+		t.Helper()
+		const device = "gap-device"
+		acked, err := publishThrough(t, fmt.Sprintf("tcp://127.0.0.1:%d", ports[0]), device,
+			guardTopic(guardInstance, guardTenant, device), prefix, count)
+		require.NoError(t, err)
+		require.Len(t, acked, count)
+	}
+	move := func(oldLeader string) string {
+		t.Helper()
+		require.NotEmpty(t, oldLeader)
+		msg, err := nc.Request("$JS.API.STREAM.LEADER.STEPDOWN."+capture, nil, 3*time.Second)
+		require.NoError(t, err)
+		require.False(t, bytes.Contains(msg.Data, []byte(`"error"`)), "step-down response: %s", msg.Data)
+		var newLeader string
+		require.Eventually(t, func() bool {
+			info, err := js.StreamInfo(capture, nats.MaxWait(time.Second))
+			newLeader = leaderOfStream(info)
+			return err == nil && newLeader != "" && newLeader != oldLeader
+		}, 10*time.Second, 100*time.Millisecond)
+		return newLeader
+	}
+	waitForCapture := func(seq uint64) {
+		t.Helper()
+		require.Eventually(t, func() bool {
+			info, err := js.StreamInfo(capture, nats.MaxWait(time.Second))
+			return err == nil && info.State.LastSeq == seq
+		}, 5*time.Second, 50*time.Millisecond)
+	}
+	const batch = 10
+	publish("warm", 1)
+	waitForCapture(info.State.LastSeq + 1)
+	nmgr.sampleNow(context.Background())
+	g := nmgr.metrics.captureGap
+	leader := move(leaderOfStream(info))
+	publish("intact", batch)
+	waitForCapture(info.State.LastSeq + 1 + batch)
+	nmgr.sampleNow(context.Background())
+	require.EqualValues(t, 1, testutil.ToFloat64(g.enabled))
+	require.Zero(t, testutil.ToFloat64(g.gaps), "an election with every publish captured has no gap")
+
+	// Hold the capture subscription off the device subjects through the move
+	// so the known fixture gap does not depend on election timing.
+	paused := config
+	paused.Subjects = []string{"test.capture.paused"}
+	_, err = js.UpdateStream(&paused)
+	require.NoError(t, err)
+	publish("gap", batch)
+	move(leader)
+	_, err = js.UpdateStream(&config)
+	require.NoError(t, err)
+	waitForCapture(info.State.LastSeq + 1 + batch)
+	nmgr.sampleNow(context.Background())
+	require.EqualValues(t, 1, testutil.ToFloat64(g.enabled))
+	require.EqualValues(t, batch, testutil.ToFloat64(g.gaps), "PUBACK ledger and sequence gap agree at drained boundaries")
+}
+
 // On a cluster the store and its durables take the configured replica count: a fresh store
 // is created with it, and a store the gateway made at one replica is raised to it in place.
 // (On a single server the count is 1 whether or not it is set, so the single-server tests
