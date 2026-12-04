@@ -224,7 +224,7 @@ service token.
 
 Credentials a tenant stores, such as connector settings and identity-provider client secrets, are kept in an
 encrypted secret store. Each value is sealed with its own AES-256-GCM data key, and that key is wrapped by the
-instance **root key**, which lives in the instance's Kubernetes Secret. A value is write-only over the API: it is
+instance **root key**, which lives in the dedicated Kubernetes Secret `dci-<id>-root-key`. Only workloads that open the store or derive credential keys mount it. A value is write-only over the API: it is
 resolved inside the server when it is used and never returned. Changes are audited by who, when and which handle, never by value.
 
 The root key is the one thing the store cannot recover from. Keep an escrow copy: without it, a restored instance
@@ -285,8 +285,8 @@ These are known and accepted for the current release. Plan around them.
    The setting is off by default; `--mqtt-fail-closed` on `dcctl bootstrap` or `dcctl upgrade` turns it on, and
    [Observability](../deployment/observability.md#mqtt-fail-closed)
    describes the trade-off.
-4. **The root key is readable by anyone who can read the instance's Kubernetes Secret.** Restrict access to that
-   Secret and to the cluster's etcd accordingly.
+4. **Access to either copy of the root key grants access to the key material.** Restrict access to
+   `dci-<id>-root-key`, the legacy `dci-<id>-config` Secret during the transition, and the cluster's etcd.
 5. **Two-factor authentication guards the password, and only the password.** It does not bind the operators' admin plane to a tenant's requirement, an attacker who holds a password and keeps guessing at the lockout cap has about a 10% chance a year, and a password holder can keep an account's authenticator locked by renewing the lock. See [Two-factor authentication](#two-factor).
 6. **No external penetration test has been published.**
 

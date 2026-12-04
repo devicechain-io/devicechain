@@ -71,9 +71,9 @@ instance:
   # (persistence.*.password), so the chart renders it into a *Secret*, not a
   # ConfigMap, and mounts that Secret at /etc/dci-config. For production, prefer
   # External Secrets / a pre-created Secret over committing passwords here: set
-  # `existingSecret` to the name of a Secret that already holds the full instance
-  # config JSON under an `instance` key, and the chart will mount it and skip
-  # rendering its own Secret.
+  # `existingSecret` to the name of a Secret that holds the key-free instance
+  # config JSON under `instance-runtime`. Keep the legacy `instance` document for
+  # older pods during the rolling upgrade.
   #
   # 🔴 The `config` block below is NOT then unused, which this comment used to say.
   # values.schema.json makes it REQUIRED, so under an external Secret it is not
@@ -83,13 +83,17 @@ instance:
   # coordinates restated instead; see README.md. What IS unused is the block's role
   # as the config document itself.
   existingSecret: ""
-  # Required whenever existingSecret is set: the sha256 of the `instance` document
+  # Required whenever existingSecret is set: the sha256 of the `instance-runtime` document
   # inside that Secret. The chart cannot read the Secret, so it cannot hash what
   # the pods will actually mount — and the pod annotation that rolls workloads on a
   # config change would otherwise be a constant. Without it, rotating a credential
   # applies cleanly, restarts nothing and reports success. Ignored (and unnecessary)
   # when the config is supplied inline below.
   existingSecretChecksum: ""
+  # Name a pre-created dci-<id>-root-key Secret containing a base64-encoded
+  # 32-byte key under rootKey. Required when existingSecret is set. With inline
+  # config and this value empty, the chart uses the legacy rootKey value to create it.
+  existingRootKeySecret: ""
   # The Secret holding the superuser's SEED password under key `password`, which
   # user-management reads (as DC_SUPERUSER_PASSWORD) only to seed an empty identity
   # table. Empty means `dci-<id>-superuser`, the Secret `dcctl bootstrap` generates.
@@ -640,14 +644,10 @@ instance:
         # a single instance root key (zero new infrastructure).
         backend: postgres
         kekProvider: instance
-        # rootKey is the base64-encoded 256-bit instance KEK. The bring-up (dcctl)
-        # mints a random value; for production, supply it via a pre-created Secret
-        # (instance.existingSecret) rather than committing it to values. REQUIRED in
-        # every profile: user-management seals the JWT signing key under it, so the
-        # chart refuses to render inline config without one, and a service that uses
-        # the secret store fails closed at startup when it cannot form its KEK. DR:
-        # losing this key loses every stored secret and stops sign-in until the
-        # signing keys are regenerated — back up the rendered instance Secret.
+        # With chart-managed Secrets, this base64-encoded 256-bit key populates
+        # dci-<id>-root-key and the legacy instance document during the rollout.
+        # dcctl mints and escrows the key. Use existingRootKeySecret to supply a
+        # pre-created Secret. Every profile needs the key to open the JWT signing key.
         rootKey: ""
       egress:
         # Destinations a TENANT-configured webhook, httpCall action, SMTP relay or

@@ -818,9 +818,10 @@ func (ms *Microservice) waitForShutdown() error {
 }
 
 // InstanceConfigPath is where the chart mounts the instance-wide configuration
-// document. The chart renders it into a Secret (it carries persistence credentials and
-// the secret-store root key) and mounts that Secret at /etc/dci-config on every pod.
+// document from the instance or area config Secret.
 const InstanceConfigPath = "/etc/dci-config/instance"
+
+const instanceRootKeyPath = "/etc/dci-root-key/rootKey"
 
 // LoadInstanceConfiguration reads the instance configuration from the mounted
 // config volume. It runs once at startup — a config change is rolled out by the
@@ -863,6 +864,11 @@ func (ms *Microservice) loadInstanceConfiguration(path string, purpose config.Pu
 	cfg, err := ms.decodeInstanceDocument(raw, purpose)
 	if err != nil {
 		return fmt.Errorf("instance configuration invalid: %w", err)
+	}
+	if path == InstanceConfigPath && purpose == config.PurposeRuntime {
+		if err := cfg.Infrastructure.Secrets.LoadRootKeyFile(instanceRootKeyPath); err != nil {
+			return fmt.Errorf("instance configuration invalid: %w", err)
+		}
 	}
 
 	// Everything below runs for BOTH loaders: an area-bound area's reduced document gets the

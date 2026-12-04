@@ -67,6 +67,33 @@ install and upgrade. A new key makes secrets already stored under the old one un
 stops anyone signing in. `dcctl bootstrap` mints and escrows this key for you; supply it
 yourself only when driving the chart directly.
 
+The chart stores the key in `dci-<id>-root-key`. Only enabled areas that open the secret store
+or derive credential keys mount that Secret. When you supply inline config, the chart uses the
+value in the examples below to create it. To manage the root-key Secret yourself, create it in
+`dci-<id>` with `immutable: true` and a `rootKey` entry containing the same base64-encoded 32-byte key, and set
+`instance.existingRootKeySecret=dci-<id>-root-key`.
+
+The chart needs a cluster connection to compare the supplied key with the deployed copies.
+Argo CD, `helm template | kubectl apply`, and client-side `--dry-run` skip that comparison.
+The chart and dcctl create the dedicated Secret as immutable, so the Kubernetes API rejects
+changes to its key even when applying an offline render. The legacy configuration is a separate
+Secret and can still change. Switch from an inline key to an external root-key Secret using
+dcctl or cluster-connected Helm. An offline switch can drop the legacy copy that v1.11 pods need
+to restart. If Helm still manages the configuration, retain the original inline value.
+
+If you also set `instance.existingSecret`, add `instance-runtime` to `dci-<id>-config`.
+Store the instance JSON there with `infrastructure.secrets.rootKey` omitted, and set
+`instance.existingSecretChecksum` to the SHA-256 of that document. During a rolling upgrade,
+retain the old `instance` document and its key for older pods.
+
+When dcctl or Helm manages `dci-<id>-config`, it keeps the two entries in sync. If you edit
+the shared Secret by hand, apply the same configuration changes to both entries. Areas that
+use the root key read `instance`, and the other areas that mount the shared Secret read
+`instance-runtime`, which contains the same configuration with the root key omitted. An area
+with its own reduced config Secret, such as `automation`, is configured separately. A manual
+edit does not restart pods, so restart the affected Deployments. For managed configuration,
+prefer `dcctl upgrade` or `helm upgrade` to re-render both entries and roll the pods.
+
 ```bash
 DC_ROOT_KEY="$(openssl rand -base64 32)"   # generate ONCE, then keep it
 

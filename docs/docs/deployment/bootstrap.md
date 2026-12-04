@@ -805,7 +805,8 @@ dcctl bootstrap local scratch --dev
 ```
 
 :::danger This file is not optional for anything you care about
-The root key encrypts every secret the instance stores. It lives only in the cluster's etcd,
+The root key protects every secret the instance stores. Bootstrap writes it to the dedicated Kubernetes
+Secret `dci-<id>-root-key`, stored in the cluster's etcd,
 and **no DeviceChain backup contains etcd**. Without this file, a database backup restored to
 a new cluster rehydrates secrets that nothing can decrypt. Read
 [Disaster Recovery](./disaster-recovery.md) before you need it.

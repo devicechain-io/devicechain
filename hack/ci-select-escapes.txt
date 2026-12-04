@@ -248,3 +248,4 @@ examples/ota-device/internal/device/device_test.go
 examples/ota-device/internal/testutil/testutil.go
 examples/ota-device/internal/verify/verify_test.go
 examples/ota-device/internal/wire/conformance_test.go
+deploy/charttest/root_key_lookup_test.go

@@ -367,6 +367,7 @@ func renderUnderExistingSecret(t *testing.T, mode string, confirmed *bool) error
 			"id":                     "dctest",
 			"existingSecret":         "dci-dctest-config",
 			"existingSecretChecksum": strings.Repeat("a", 64),
+			"existingRootKeySecret":  "dci-dctest-root-key",
 		},
 		"ingress":      map[string]interface{}{"enabled": true, "controller": "gateway", "host": "dc.example.com"},
 		"mqttExposure": mqtt,

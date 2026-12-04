@@ -57,7 +57,7 @@ func instanceConfigSecretName(instance string) string {
 //
 // 🔑 IT MUST AGREE WITH THE CHART'S OWN, BYTE FOR BYTE, and that is a property worth
 // naming rather than a coincidence. With inline config the chart computes
-// `include "devicechain.instanceConfig" . | sha256sum` over the document it is about
+// `include "devicechain.runtimeInstanceConfig" . | sha256sum` over the document it is about
 // to write; this computes the same hash over the same bytes, because the bytes came
 // from that same render. So moving an instance from inline config to a Secret dcctl
 // owns changes no annotation and rolls no pods — the switch is invisible to the
@@ -219,6 +219,10 @@ func installValuesFor(authoring map[string]interface{}, instance string, doc []b
 	if err != nil {
 		return nil, err
 	}
+	runtimeDoc, err := instanceRuntimeDocument(doc)
+	if err != nil {
+		return nil, err
+	}
 
 	vals := map[string]interface{}{}
 	for k, v := range authoring {
@@ -237,7 +241,8 @@ func installValuesFor(authoring map[string]interface{}, instance string, doc []b
 		}
 	}
 	inst["existingSecret"] = instanceConfigSecretName(instance)
-	inst["existingSecretChecksum"] = instanceConfigChecksum(doc)
+	inst["existingSecretChecksum"] = instanceConfigChecksum(runtimeDoc)
+	inst["existingRootKeySecret"] = rootKeySecretName(instance)
 	vals["instance"] = inst
 
 	// 🔑 RESTATED WHETHER OR NOT THIS RUN'S TOP-LEVEL TOGGLES CONSUME THEM. The chart

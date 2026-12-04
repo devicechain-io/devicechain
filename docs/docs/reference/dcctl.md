@@ -3854,8 +3854,8 @@ Work with root-key escrow artifacts
 
 ### Synopsis
 
-The instance secret-store root key wraps every stored secret. Its only copy inside the
-cluster lives in etcd, which no DeviceChain backup contains — so `dcctl bootstrap` writes an
+The instance secret-store root key wraps every stored secret. Kubernetes stores the key in
+etcd, which no DeviceChain backup contains — so `dcctl bootstrap` writes an
 encrypted escrow artifact, and these commands are how you check that artifact is the right
 one BEFORE the day you need it.
 

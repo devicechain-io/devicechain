@@ -70,7 +70,8 @@ keys. Each data key is in turn wrapped by one instance-wide **root key** (the ke
 or KEK; see [Architecture](../concepts/architecture.md)). Every instance stores the token-signing key, whatever
 its profile, so every instance depends on its root key: without it, no one can sign in.
 
-The root key lives in the instance's Kubernetes Secret, which means it lives in **etcd**, and no
+The root key lives in the dedicated Kubernetes Secret `dci-<id>-root-key` and in the legacy instance
+configuration during the v1.12 transition. Both are in **etcd**, and no
 database backup contains etcd. A PostgreSQL backup archives PostgreSQL; a TimescaleDB backup covers
 TimescaleDB. Neither contains a single byte of the key.
 
