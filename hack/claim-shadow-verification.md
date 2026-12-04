@@ -28,7 +28,51 @@ The planted missing dispatch record must fail only `east-quay-hold`. The
 intent fixture's real bulk create must fail only `intent-no-effect`. The three
 other intent controls must each fail only `intent-shadow-observes`.
 
-## v1.11 to v1.12 rolling drill for the Claude verification lane
+## Command-delivery hot path
+
+The draft PR's VM run measured evidence overhead of +0.653 ms at single
+serial p99, +1.481 ms at batch-1000 p50, +0.310 ms at nonce rotation p99, and
++0.257 ms at two-caller p99. MarkSent and batch-100 met the +0.2 ms budget.
+The Go gate can run unit tests. The latency harness also needs two Go test
+binaries and PostgreSQL, so the changes below are compared by application
+SQL statement count. These counts exclude transaction control, tenant fence
+callbacks and the asynchronous journal worker.
+
+| Successful path | Draft PR | Candidate |
+| --- | ---: | ---: |
+| Single enqueue (serial or per concurrent caller) | 3 | 3 |
+| Batch enqueue, 100 commands | 5 | 5 |
+| Batch enqueue, 1,000 commands | 6 | 6 |
+| MarkSent | 1 | 1 |
+| ConfirmDispatch (nonce rotation) | 2 | 1 |
+
+Single enqueue does a replay read, a ceiling count and an insert. Batch
+enqueue adds an advisory lock and a batch insert, then writes commands in
+chunks of 500. The rotation UPDATE already checks for a cancelled batch, so
+the separate cancellation write now runs only after a lost rotation. Warm
+never-held enqueues carry one shared proof and journal decision per request,
+eliminating three per-device maps on the ordinary cache-hit path. Every
+cached command still validates the proof before stamping its evidence.
+
+## v1.11 to v1.13 rolling drill
+
+The old command-delivery write in step 4 is `createCommandBatch`. Its v1.11
+replay probe (`liveBatchByToken`) issues `SELECT *` against
+`"command-delivery".command_batches` before the INSERT. Migration
+`20270112161203` appends the nullable `control_firing_evidence` column to that
+table. This changes the row descriptor of the prepared replay probe. A v1.11
+connection that prepared the probe before the migration can return SQLSTATE
+`0A000` on its first execution after the DDL. Retrying the batch with the same
+token succeeded in the drill. Fresh connections prepare against the expanded
+schema.
+
+The append-only migration chain retains this migration. A later migration or
+compatibility view cannot prevent an older connection from seeing the expanded
+row descriptor as soon as this migration runs, and the v1.11 binary already
+has the wildcard query and its prepared statements. During the overlap, retry
+an affected batch with its original token or send it to a candidate replica.
+To judge the failure specifically, warm the old pod's batch replay probe
+before step 3 and exercise the same mutation on that pod in step 4.
 
 1. Provision a separate old-version instance and use a separate rig state
    directory and context. Record the exact old DM and CD pod images and
@@ -76,10 +120,10 @@ other intent controls must each fail only `intent-shadow-observes`.
    Read the guard catalog entries in each owning database and verify the
    additive schema still exposes the old command and attribute rows.
 4. During that overlap, place a device hold covering the queued command's
-   point on the v1.12 DM replica. Also hold the SHARED configuration point.
-   Confirm the claims are live and the v1.12 effective mode is SHADOW. Send a
+   point on the candidate DM replica. Also hold the SHARED configuration point.
+   Confirm the claims are live and the candidate's effective mode is SHADOW. Send a
    fresh command and a SHARED set to each old and new replica. Dispatch the
-   pre-hold command through an actual pull on a v1.12 replica after the floor
+   pre-hold command through an actual pull on a candidate replica after the floor
    has caught up. Start and post an operator bulk change under the hold.
 5. Verify device responses, the actual desired revisions, and successful
    legacy writes. Check that the old effects have a visible evidence gap
@@ -87,7 +131,7 @@ other intent controls must each fail only `intent-shadow-observes`.
    `SHADOW / CONTINUE` even when the raw verdict would refuse. Verify the
    legacy before-hold enqueue stamp and the new after-hold dispatch decision
    for the same queued effect. The legacy enqueue has no stage row. Read
-   both tenant policies and guards again to confirm the v1.12 deployment
+   both tenant policies and guards again to confirm the candidate deployment
    left them dormant.
 6. Complete the rollout by taking the temporary v1.11 replicas out of
    service. With schema and guards retained, purge the disposable tenant

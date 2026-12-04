@@ -22,6 +22,7 @@ type enqueueControlReceipt struct {
 	captured    time.Time
 	effect      ControlEffect
 	devices     map[string]enqueueDecision
+	allCached   bool
 }
 
 // controlBoundary observes the raw adapter output before handing the row to the journal.
@@ -62,7 +63,7 @@ func (api *Api) controlEnqueueReceipt(ctx context.Context, effect ControlEffect)
 		return nil
 	}
 	return &enqueueControlReceipt{captured: time.Now(), placement: api.RDB.EvidencePlacementOf(ctx),
-		effect: effect, devices: make(map[string]enqueueDecision)}
+		effect: effect}
 }
 
 func (r *enqueueControlReceipt) record(device string, decision control.Decision, legacy ControlEvidence, duration time.Duration) {
@@ -84,6 +85,9 @@ func (r *enqueueControlReceipt) record(device string, decision control.Decision,
 			decision.Generation, decision.GenerationFrom = &legacy.Generation, control.GenerationSnapshot
 		}
 	}
+	if r.devices == nil {
+		r.devices = make(map[string]enqueueDecision)
+	}
 	r.devices[device] = enqueueDecision{Decision: decision, Duration: duration}
 }
 
@@ -96,11 +100,13 @@ func (r *enqueueControlReceipt) unknown(devices []string, decision control.Decis
 	}
 }
 
+var neverHeldEnqueueDecision = control.Decision{
+	Result: control.OutcomeAdmitted, Reason: control.ReasonNone,
+	Generation: &neverHeldEvidence.Generation, GenerationFrom: control.GenerationEnqueueCache,
+}
+
 func (r *enqueueControlReceipt) cacheHit(devices []string) {
-	zero := int64(0)
-	r.unknown(devices, control.Decision{
-		Result: control.OutcomeAdmitted, Reason: control.ReasonNone, Generation: &zero, GenerationFrom: control.GenerationEnqueueCache,
-	}, 0)
+	r.unknown(devices, neverHeldEnqueueDecision, 0)
 }
 
 func (api *Api) journalCommandEnqueue(ctx context.Context, r *enqueueControlReceipt, cmd *Command) {
@@ -125,7 +131,9 @@ func (r *enqueueControlReceipt) commandRow(tenant string, cmd *Command) controlj
 
 func (r *enqueueControlReceipt) row(tenant, token, device, point string) controljournal.Row {
 	got, ok := r.devices[device]
-	if !ok {
+	if r.allCached {
+		got.Decision = neverHeldEnqueueDecision
+	} else if !ok {
 		got.Decision = control.UnknownDecision(control.ReasonClaimStoreUnavailable)
 	}
 	var incarnation rdb.TenantIncarnation

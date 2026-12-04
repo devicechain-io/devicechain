@@ -50,7 +50,7 @@
 //  1. the two evidence-off arms must agree (the difference between them is the noise floor every
 //     other number is read against);
 //  2. a 5 ms delay planted in device-management must show up as about 5 ms;
-//  3. a caller with a deadline skips remote evidence and retains its deadline for business work;
+//  3. a caller with time beyond the write reserve reads evidence, and a tighter caller skips it;
 //  4. a device-management that does not answer costs one call timeout, and one that refuses the
 //     connection costs next to nothing; in both the command is still created;
 //  5. every command of a healthy evidence-on block carries evidence and none of an evidence-off
@@ -791,9 +791,14 @@ func BenchmarkCommandEnqueueControlEvidenceBudget(b *testing.B) {
 	h.rows("device-management +5 ms", planted)
 
 	h.plantDelay(300 * time.Millisecond)
+	withSlack := ebArm{name: "on, caller deadline 2 s", reader: h.reader, deadline: 2 * time.Second, wantEvidence: true, wantAsked: 1, alwaysAsk: true}
+	var bounded ebStats
+	lat, elapsed := h.block(never, withSlack, 10, 1, 1, h.single(key))
+	bounded.add(lat, elapsed)
+	h.row("device-management +300 ms", withSlack.name, &bounded)
 	reserved := ebArm{name: "on, caller deadline 400 ms", reader: h.reader, deadline: 400 * time.Millisecond, wantAsked: 0, alwaysAsk: true}
 	var capped ebStats
-	lat, elapsed := h.block(never, reserved, 30, 1, 1, h.single(key))
+	lat, elapsed = h.block(never, reserved, 30, 1, 1, h.single(key))
 	capped.add(lat, elapsed)
 	h.row("device-management +300 ms", reserved.name, &capped)
 	floor := ebArm{name: "on, caller deadline 150 ms", reader: h.reader, deadline: 150 * time.Millisecond, wantAsked: 0, alwaysAsk: true}
@@ -866,6 +871,8 @@ func BenchmarkCommandEnqueueControlEvidenceBudget(b *testing.B) {
 	control(capped.q(0.5) <= 2*neverSerial.offA.q(0.5),
 		"a caller with 400 ms left reserves its deadline and creates the command without evidence: p50 %s ms, max %s ms",
 		ebMs(capped.q(0.5)), ebMs(capped.q(1)))
+	control(bounded.q(0.5) >= 300*time.Millisecond,
+		"a caller with 2 s left reads evidence and creates the command: p50 %s ms", ebMs(bounded.q(0.5)))
 	control(unasked.q(0.5) <= 2*neverSerial.offA.q(0.5),
 		"a caller with 150 ms left reserves its deadline: p50 %s ms against %s ms with evidence off, and device-management answered nothing",
 		ebMs(unasked.q(0.5)), ebMs(neverSerial.offA.q(0.5)))

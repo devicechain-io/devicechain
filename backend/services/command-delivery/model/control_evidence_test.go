@@ -1698,6 +1698,7 @@ func TestEvidenceLeavesTheCallersDeadlineForTheInsert(t *testing.T) {
 		require.NoError(t, err, "the evidence read cost the batch its deadline")
 		require.NoError(t, ctx.Err())
 		require.Equal(t, 3, batch.Accepted)
+		require.Equal(t, 1, reader.asked(), "a bounded evidence read should use the remaining slack")
 		for _, c := range commandsOf(t, api, core.WithTenant(context.Background(), "A"), "push") {
 			requireNoEvidence(t, c)
 		}
@@ -1724,13 +1725,28 @@ func TestEvidenceLeavesTheCallersDeadlineForTheInsert(t *testing.T) {
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 		defer cancel()
 		bounded, _, ask := api.evidenceAllowance(ctx)
+		require.True(t, ask)
+		require.InDelta(t, 1500*time.Millisecond, bounded, float64(100*time.Millisecond))
+		aged, cancelAged := context.WithDeadline(ctx, time.Now().Add(250*time.Millisecond))
+		defer cancelAged()
+		remaining, _, ask := api.evidenceAllowance(aged)
 		require.False(t, ask)
-		require.Zero(t, bounded)
+		require.Zero(t, remaining)
 		long, cancelLong := context.WithTimeout(context.Background(), time.Hour)
 		defer cancelLong()
-		_, _, ask = api.evidenceAllowance(long)
-		require.False(t, ask, "lock and commit still have no independent bound")
+		bounded, _, ask = api.evidenceAllowance(long)
+		require.True(t, ask)
+		require.Equal(t, free, bounded, "ample caller time still uses the package budget")
 	})
+}
+
+func TestCancelledEvidenceReadIsNotABudgetExhaustion(t *testing.T) {
+	api := &Api{ControlEvidence: &hangingReader{}}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	receipt := new(enqueueControlReceipt)
+	api.controlEvidenceFor(ctx, evidencePathSingle, []string{"device"}, "reboot", ControlEffect{}, false, receipt)
+	require.Equal(t, controljournal.ClaimReadFailure(context.Canceled), receipt.devices["device"].Decision)
 }
 
 func TestBatchReservesDeadlineForBusinessWork(t *testing.T) {

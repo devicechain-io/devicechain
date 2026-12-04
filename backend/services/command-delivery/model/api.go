@@ -2018,13 +2018,9 @@ func (api *Api) MarkSentByToken(ctx context.Context, token string) (string, bool
 // sibling write stamps from the pod clock and the stranded horizon is computed from it, so one
 // comparison must not span two clocks.
 //
-// 🔴 THE BATCH BRAKE IS CHECKED TWICE, AND ONLY THE SECOND IS AIRTIGHT. The first write,
-// stopCancelledBatchCommand, lands a called-off batch's command on CANCELLED so the record says
-// what happened. It is a separate statement, so a cancel can commit between it and the
-// rotation; the rotation therefore carries the same cancelled-batch predicate in its own WHERE
-// clause, and a cancel that lands in that gap makes the rotation match nothing. The row then
-// stays SENT until the stranded pass retires it (to CANCELLED, through the same brake), and the
-// device is not actuated either way.
+// The rotation's WHERE clause excludes cancelled batches. If the rotation matches nothing,
+// stopCancelledBatchCommand settles a called-off batch's command as CANCELLED using the same
+// nonce. A successful confirmation needs just the rotation UPDATE.
 //
 // 🔴 A CONFIRM REFUSED BECAUSE THE WINDOW CLOSED PARKS THE ROW, AND IT USED TO LEAVE IT SENT.
 // The sweep can claim a command moments before its maintenance window closes, and a busy
@@ -2050,13 +2046,6 @@ func (api *Api) ConfirmDispatch(ctx context.Context, token, nonce string) (strin
 		return "", false, nil
 	}
 	where, args := "token = ? AND dispatch_nonce = ?", []any{token, nonce}
-	stopped, err := api.stopCancelledBatchCommand(ctx, where, args)
-	if err != nil {
-		return "", false, err
-	}
-	if stopped {
-		return "", false, nil
-	}
 	captured := time.Now()
 	ctx, capture := api.beginDispatchCapture(ctx, captured)
 	var cmd Command
@@ -2066,6 +2055,12 @@ func (api *Api) ConfirmDispatch(ctx context.Context, token, nonce string) (strin
 	}
 	if err != nil || won {
 		return next, won, err
+	}
+	// Rotation already checks cancellation. Settle a cancelled batch only when
+	// the rotation loses, using the original nonce to identify the dispatch.
+	stopped, err := api.stopCancelledBatchCommand(ctx, where, args)
+	if err != nil || stopped {
+		return "", false, err
 	}
 	if err := api.parkOutsideWindow(ctx, where, args); err != nil {
 		return "", false, err
@@ -2098,14 +2093,13 @@ func (api *Api) parkOutsideWindow(ctx context.Context, where string, args []any)
 		}).Error
 }
 
-// rotateDispatch is ConfirmDispatch's conditional UPDATE, split out only so the folded
-// cancelled-batch predicate can be tested on its own: the interleaving it closes (a cancel
-// committing between the brake write and this one) cannot be staged through ConfirmDispatch.
 type rotationReceipt struct {
 	capture dispatchCapture
 	command *Command
 }
 
+// rotateDispatch is ConfirmDispatch's conditional UPDATE. Its cancellation predicate
+// decides whether the transport may use the returned nonce.
 func (api *Api) rotateDispatch(ctx context.Context, where string, args []any, receipts ...*rotationReceipt) (string, bool, error) {
 	next := newDispatchNonce()
 	heldSQL, heldArgs := dispatchableNowWhere(time.Now())

@@ -140,7 +140,20 @@ func TestAFirstHoldShowsAfterTheWindowAndNoLater(t *testing.T) {
 
 func readNeverHeldForTest(api *Api, tenant, device string, confirmed bool) map[string]ControlEvidence {
 	ctx := core.WithTenant(context.Background(), tenant)
-	return api.controlEvidenceFor(ctx, evidencePathSingle, []string{device}, "reboot", ControlEffect{}, confirmed).devices
+	evidence := api.controlEvidenceFor(ctx, evidencePathSingle, []string{device}, "reboot", ControlEffect{}, confirmed)
+	return observedEnqueueEvidence(evidence, device)
+}
+
+func observedEnqueueEvidence(evidence enqueueControlEvidence, devices ...string) map[string]ControlEvidence {
+	observed := make(map[string]ControlEvidence, len(devices))
+	for _, device := range devices {
+		if evidence.allCached.entry != nil || evidence.cached[device] != nil {
+			observed[device] = neverHeldEvidence
+		} else if value, ok := evidence.devices[device]; ok {
+			observed[device] = value
+		}
+	}
+	return observed
 }
 
 func TestNeverHeldColdDiscoveryCoalesces(t *testing.T) {
@@ -179,8 +192,8 @@ func TestNeverHeldDiscoveryWaiterRetriesAfterLeaderDeadline(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		api := NewApi(nil)
 		tenant := core.WithTenant(context.Background(), "A")
-		// Give each enqueue its own evidence allowance. Caller deadlines would reserve
-		// all remaining time for business work and skip the foreground read.
+		// Use the shared allowance to give each enqueue a short read window while
+		// keeping its write reserve out of this discovery test.
 		leader, _ := withCampaignEvidenceBudget(tenant, 600*time.Millisecond, time.Now)
 		waiter, _ := withCampaignEvidenceBudget(tenant, 5*time.Second, time.Now)
 		// The waiter's retry calls the reader from its own goroutine after the test
@@ -205,7 +218,8 @@ func TestNeverHeldDiscoveryWaiterRetriesAfterLeaderDeadline(t *testing.T) {
 			}
 		})
 		read := func(ctx context.Context, device string) map[string]ControlEvidence {
-			return api.controlEvidenceFor(ctx, evidencePathSingle, []string{device}, "reboot", ControlEffect{}, true).devices
+			evidence := api.controlEvidenceFor(ctx, evidencePathSingle, []string{device}, "reboot", ControlEffect{}, true)
+			return observedEnqueueEvidence(evidence, device)
 		}
 		leaderResult := make(chan map[string]ControlEvidence, 1)
 		go func() { leaderResult <- read(leader, "leader") }()
@@ -570,7 +584,8 @@ func TestNeverHeldRefreshCoalescesAndStopsServingAtTheCeiling(t *testing.T) {
 			return answerAll("ADMITTED", 0)(evidenceCall{devices: devices})
 		})
 		read := func(ctx context.Context, devices []string) map[string]ControlEvidence {
-			return api.controlEvidenceFor(ctx, evidencePathBatch, devices, "reboot", ControlEffect{}, true).devices
+			evidence := api.controlEvidenceFor(ctx, evidencePathBatch, devices, "reboot", ControlEffect{}, true)
+			return observedEnqueueEvidence(evidence, devices...)
 		}
 		require.Equal(t, neverHeldEvidence, read(ctx, []string{"first"})["first"])
 		require.Equal(t, "A", <-fetches)
@@ -646,18 +661,18 @@ func TestNeverHeldExpiredRefreshKeepsNewerForegroundProof(t *testing.T) {
 			return api.controlEvidenceFor(ctx, evidencePathSingle, []string{device}, "reboot", ControlEffect{}, true)
 		}
 
-		require.Equal(t, neverHeldEvidence, read("warm").devices["warm"])
+		require.Equal(t, neverHeldEvidence, observedEnqueueEvidence(read("warm"), "warm")["warm"])
 		time.Sleep(DefaultControlEvidenceNeverHeldTTL - time.Millisecond)
-		require.Equal(t, neverHeldEvidence, read("refresh").devices["refresh"])
+		require.Equal(t, neverHeldEvidence, observedEnqueueEvidence(read("refresh"), "refresh")["refresh"])
 		synctest.Wait()
 		time.Sleep(time.Millisecond)
 		synctest.Wait()
 		require.Len(t, timedOut, 1)
 		require.ErrorIs(t, <-timedOut, context.DeadlineExceeded)
 
-		require.Equal(t, neverHeldEvidence, read("fresh").devices["fresh"])
+		require.Equal(t, neverHeldEvidence, observedEnqueueEvidence(read("fresh"), "fresh")["fresh"])
 		pending := read("pending")
-		require.Contains(t, pending.cached, "pending")
+		require.NotNil(t, pending.allCached.entry)
 		require.Equal(t, []string{"warm", "refresh", "fresh"}, askedSoFar())
 
 		finish()
@@ -665,7 +680,7 @@ func TestNeverHeldExpiredRefreshKeepsNewerForegroundProof(t *testing.T) {
 		cmd := &Command{DeviceToken: "pending"}
 		stampControlEvidence(cmd, pending)
 		requireEvidence(t, cmd, "ADMITTED", 0)
-		require.Contains(t, read("later").cached, "later")
+		require.NotNil(t, read("later").allCached.entry)
 		require.Equal(t, []string{"warm", "refresh", "fresh"}, askedSoFar())
 	})
 }
@@ -701,7 +716,8 @@ func TestNeverHeldRefreshReplacesTheProofOrFallsBackToUnavailable(t *testing.T) 
 				})
 				ctx := core.WithTenant(context.Background(), "A")
 				read := func(ctx context.Context) map[string]ControlEvidence {
-					return api.controlEvidenceFor(ctx, evidencePathSingle, []string{"dev"}, "reboot", ControlEffect{}, true).devices
+					evidence := api.controlEvidenceFor(ctx, evidencePathSingle, []string{"dev"}, "reboot", ControlEffect{}, true)
+					return observedEnqueueEvidence(evidence, "dev")
 				}
 				require.Equal(t, neverHeldEvidence, read(ctx)["dev"])
 				now = now.Add(DefaultControlEvidenceNeverHeldTTL - time.Millisecond)
@@ -937,7 +953,8 @@ func TestARememberedTenantIsStampedEvenWithNoTimeToAsk(t *testing.T) {
 	enqueueOne(t, api, "A")
 	ctx, cancel := context.WithTimeout(core.WithTenant(context.Background(), "A"), 100*time.Millisecond)
 	defer cancel()
-	got := api.controlEvidenceFor(ctx, evidencePathSingle, []string{"dev-x"}, "reboot", ControlEffect{}, true).devices
+	evidence := api.controlEvidenceFor(ctx, evidencePathSingle, []string{"dev-x"}, "reboot", ControlEffect{}, true)
+	got := observedEnqueueEvidence(evidence, "dev-x")
 	require.Equal(t, map[string]ControlEvidence{"dev-x": neverHeldEvidence}, got)
 	require.Len(t, f.asked(), 1)
 }
