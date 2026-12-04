@@ -29,8 +29,9 @@ import (
 //     expired timer, a crashed holder or an ambiguous acknowledgement alone never closes one.
 //   - Replay debits F in the same transaction as its event write and its claim settlement.
 //
-// F plus everything a holder can still spend is therefore at most B at every instant, so live
-// and replay admissions total at most B + R × elapsed over any interval.
+// Within a generation, F plus everything a holder can still spend is at most B. With a stable
+// clock this bounds admissions by B + R × elapsed. A forward clock jump can add at most
+// R × replayQuotaMaxRefillStep, once per observed jump.
 
 const (
 	ReplayQuotaOpen   = "OPEN"
@@ -48,11 +49,16 @@ const (
 	// issue with the same request ID to see the original answer.
 	ReplayQuotaReservationRetention = 24 * time.Hour
 	ReplayQuotaPruneBatch           = 10_000
+
+	// Discard longer gaps, including idle time, so promotion to a primary whose clock
+	// is ahead cannot refill a second burst from the clock jump.
+	replayQuotaMaxRefillStep = 250 * time.Millisecond
 )
 
 var (
 	ErrReplayQuotaExhausted       = errors.New("tenant has no free reading quota")
 	ErrReplayQuotaNoCeiling       = errors.New("tenant has no resolved reading ceiling")
+	ErrReplayQuotaOversize        = errors.New("replay event exceeds the reading burst")
 	ErrReplayQuotaRequestConflict = errors.New("reservation request ID was already used by another holder or scope")
 	ErrReplayQuotaNotOwner        = errors.New("reservation belongs to another holder")
 	ErrReplayQuotaNotFound        = errors.New("reservation does not exist")
@@ -63,27 +69,31 @@ var (
 
 // ReplayQuotaCeiling is the governed rate R and burst B for one tenant.
 type ReplayQuotaCeiling struct {
+	// Version comes from the ceiling authority and increases with its policy changes.
+	// A replica's fetch time or cache age cannot serve as a version.
+	Version       int64
 	RatePerSecond float64
 	Burst         int
 }
 
 func (c ReplayQuotaCeiling) valid() bool {
-	return c.RatePerSecond > 0 && c.Burst > 0 && !math.IsInf(c.RatePerSecond, 0) && !math.IsNaN(c.RatePerSecond)
+	return c.Version > 0 && c.RatePerSecond >= 0 && c.Burst >= 0 && !math.IsInf(c.RatePerSecond, 0)
 }
 
 // ReplayQuotaAccount is the tenant's bucket. While a lower ceiling is pending the account keeps
 // counting against the lower of the two ceilings, and the pending one becomes active only when
 // every reservation issued before it has closed.
 type ReplayQuotaAccount struct {
-	TenantId      string    `gorm:"primaryKey;size:128"`
-	Generation    int64     `gorm:"not null"`
-	RatePerSecond float64   `gorm:"not null"`
-	Burst         float64   `gorm:"not null"`
-	Free          float64   `gorm:"not null"`
-	Reserved      int64     `gorm:"not null"`
-	RefillAt      time.Time `gorm:"not null"`
-	PendingRate   *float64
-	PendingBurst  *float64
+	TenantId       string    `gorm:"primaryKey;size:128"`
+	Generation     int64     `gorm:"not null"`
+	CeilingVersion int64     `gorm:"not null;default:0"`
+	RatePerSecond  float64   `gorm:"not null"`
+	Burst          float64   `gorm:"not null"`
+	Free           float64   `gorm:"not null"`
+	Reserved       int64     `gorm:"not null"`
+	RefillAt       time.Time `gorm:"not null"`
+	PendingRate    *float64
+	PendingBurst   *float64
 }
 
 func (ReplayQuotaAccount) AuditExempt() bool { return true }
@@ -151,8 +161,10 @@ func (a *ReplayQuotaAccount) refill(now time.Time) {
 	}
 	rate, burst := a.effective()
 	if room := burst - float64(a.Reserved); a.Free < room {
-		a.Free = math.Min(room, a.Free+now.Sub(a.RefillAt).Seconds()*rate)
+		elapsed := min(now.Sub(a.RefillAt), replayQuotaMaxRefillStep)
+		a.Free = math.Min(room, a.Free+elapsed.Seconds()*rate)
 	}
+	// Advance to the observation, so another transaction cannot credit the skipped gap.
 	a.RefillAt = now
 }
 
@@ -161,45 +173,68 @@ func (a *ReplayQuotaAccount) refill(now time.Time) {
 // generation, burns free tokens down to the lower burst and becomes active only after every
 // older reservation has closed.
 func (a *ReplayQuotaAccount) apply(c ReplayQuotaCeiling) {
-	rate, burst := c.RatePerSecond, float64(c.Burst)
-	if a.PendingRate != nil && *a.PendingRate == rate && *a.PendingBurst == burst {
+	if c.Version <= a.CeilingVersion {
 		return
 	}
+	a.CeilingVersion = c.Version
+	rate, burst := c.RatePerSecond, float64(c.Burst)
 	if rate >= a.RatePerSecond && burst >= a.Burst {
 		a.RatePerSecond, a.Burst, a.PendingRate, a.PendingBurst = rate, burst, nil, nil
 		return
 	}
-	a.Generation++
+	previousRate, previousBurst := a.effective()
+	if rate < previousRate || burst < previousBurst {
+		a.Generation++
+	}
 	a.PendingRate, a.PendingBurst = &rate, &burst
 	_, cap := a.effective()
 	a.Free = math.Max(0, math.Min(a.Free, cap-float64(a.Reserved)))
 }
 
-func (a *ReplayQuotaAccount) activate() {
-	if a.PendingRate == nil || a.Reserved != 0 {
-		return
+func (a *ReplayQuotaAccount) activate(db *gorm.DB) error {
+	if !a.Draining() {
+		return nil
+	}
+	if a.Reserved != 0 {
+		var older ReplayQuotaReservation
+		found := db.Select("id").Where("tenant_id = ? AND state = ? AND generation < ?", a.TenantId, ReplayQuotaOpen, a.Generation).
+			Limit(1).Find(&older)
+		if found.Error != nil || found.RowsAffected != 0 {
+			return found.Error
+		}
 	}
 	a.RatePerSecond, a.Burst = *a.PendingRate, *a.PendingBurst
 	a.PendingRate, a.PendingBurst = nil, nil
 	a.Free = math.Min(a.Free, a.Burst)
+	return nil
 }
 
 // lockReplayQuota locks the tenant's account and brings it up to date: it refills at the
 // ceiling in force, then applies the governed ceiling. The caller saves it.
 func lockReplayQuota(ctx context.Context, tx *gorm.DB, ceiling ReplayQuotaCeiling) (*ReplayQuotaAccount, time.Time, error) {
+	if !ceiling.valid() {
+		return nil, time.Time{}, ErrReplayQuotaNoCeiling
+	}
+	return updateReplayQuotaLocked(ctx, tx, ceiling, true)
+}
+
+// Close can lock and update an existing account even without a current ceiling.
+func updateReplayQuotaLocked(ctx context.Context, tx *gorm.DB, ceiling ReplayQuotaCeiling, create bool) (*ReplayQuotaAccount, time.Time, error) {
 	tenant, ok := core.TenantFromContext(ctx)
 	if !ok {
 		return nil, time.Time{}, core.ErrNoTenant
 	}
-	if !ceiling.valid() {
-		return nil, time.Time{}, ErrReplayQuotaNoCeiling
-	}
 	db := tx.WithContext(ctx)
-	if err := db.Clauses(clause.OnConflict{DoNothing: true}).Create(&ReplayQuotaAccount{}).Error; err != nil {
-		return nil, time.Time{}, err
+	if create {
+		if err := db.Clauses(clause.OnConflict{DoNothing: true}).Create(&ReplayQuotaAccount{}).Error; err != nil {
+			return nil, time.Time{}, err
+		}
 	}
 	var account ReplayQuotaAccount
 	if err := db.Clauses(clause.Locking{Strength: "UPDATE"}).Where("tenant_id = ?", tenant).Take(&account).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, time.Time{}, ErrReplayQuotaNotFound
+		}
 		return nil, time.Time{}, err
 	}
 	// Read the clock after the lock so the order of refills follows the order of the lock.
@@ -209,17 +244,21 @@ func lockReplayQuota(ctx context.Context, tx *gorm.DB, ceiling ReplayQuotaCeilin
 	}
 	if account.Generation == 0 {
 		account.Generation, account.RatePerSecond, account.Burst = 1, ceiling.RatePerSecond, float64(ceiling.Burst)
-		account.Free, account.RefillAt = float64(ceiling.Burst), now
+		account.Free, account.RefillAt = account.Burst, now
 	}
 	account.refill(now)
-	account.apply(ceiling)
-	account.activate()
+	if ceiling.valid() {
+		account.apply(ceiling)
+	}
+	if err := account.activate(db); err != nil {
+		return nil, time.Time{}, err
+	}
 	return &account, now, nil
 }
 
 func saveReplayQuota(ctx context.Context, tx *gorm.DB, a *ReplayQuotaAccount) error {
 	return tx.WithContext(ctx).Model(&ReplayQuotaAccount{}).Where("tenant_id = ?", a.TenantId).Updates(map[string]any{
-		"generation": a.Generation, "rate_per_second": a.RatePerSecond, "burst": a.Burst,
+		"generation": a.Generation, "ceiling_version": a.CeilingVersion, "rate_per_second": a.RatePerSecond, "burst": a.Burst,
 		"free": a.Free, "reserved": a.Reserved, "refill_at": a.RefillAt,
 		"pending_rate": a.PendingRate, "pending_burst": a.PendingBurst,
 	}).Error
@@ -243,11 +282,22 @@ func (api *Api) IssueReplayQuota(ctx context.Context, ceiling ReplayQuotaCeiling
 		return granted, errors.New("a reservation needs a request ID, a holder, a scope and a positive size")
 	}
 	err := api.PersistInTx(ctx, func(tx *gorm.DB) error {
+		db := tx.WithContext(ctx)
+		if err := lockReplayQuotaHolder(db, req.Holder); err != nil {
+			return err
+		}
+		var fence ReplayQuotaHolderFence
+		fenced := db.Where("holder = ?", req.Holder).Limit(1).Find(&fence)
+		if fenced.Error != nil {
+			return fenced.Error
+		}
+		if fenced.RowsAffected != 0 {
+			return ErrReplayQuotaHolderFenced
+		}
 		account, now, err := lockReplayQuota(ctx, tx, ceiling)
 		if err != nil {
 			return err
 		}
-		db := tx.WithContext(ctx)
 		var prior ReplayQuotaReservation
 		found := db.Where("tenant_id = ? AND request_id = ?", account.TenantId, req.RequestID).Limit(1).Find(&prior)
 		if found.Error != nil {
@@ -258,17 +308,12 @@ func (api *Api) IssueReplayQuota(ctx context.Context, ceiling ReplayQuotaCeiling
 				return ErrReplayQuotaRequestConflict
 			}
 			granted = prior
-			return nil
-		}
-		var fence ReplayQuotaHolderFence
-		fenced := db.Where("holder = ?", req.Holder).Limit(1).Find(&fence)
-		if fenced.Error != nil {
-			return fenced.Error
-		}
-		if fenced.RowsAffected != 0 {
-			return ErrReplayQuotaHolderFenced
+			return saveReplayQuota(ctx, tx, account)
 		}
 		tokens := min(req.Tokens, int64(math.Floor(account.Free)))
+		if rate, _ := account.effective(); rate == 0 {
+			tokens = 0
+		}
 		if tokens < 1 {
 			// Commit the refill and any ceiling change: refusals must not hold a raised
 			// ceiling back.
@@ -327,7 +372,7 @@ type replayQuotaCloser func(*gorm.DB, ReplayQuotaReservation) (string, *int64, e
 
 func (api *Api) closeReplayQuota(ctx context.Context, ceiling ReplayQuotaCeiling, id string, check replayQuotaCloser) error {
 	return api.PersistInTx(ctx, func(tx *gorm.DB) error {
-		account, now, err := lockReplayQuota(ctx, tx, ceiling)
+		account, now, err := updateReplayQuotaLocked(ctx, tx, ceiling, false)
 		if err != nil {
 			return err
 		}
@@ -340,12 +385,12 @@ func (api *Api) closeReplayQuota(ctx context.Context, ceiling ReplayQuotaCeiling
 		if res.RowsAffected == 0 {
 			return ErrReplayQuotaNotFound
 		}
-		if r.State == ReplayQuotaClosed {
-			return nil
-		}
 		reason, spent, err := check(db, r)
 		if err != nil {
 			return err
+		}
+		if r.State == ReplayQuotaClosed {
+			return saveReplayQuota(ctx, tx, account)
 		}
 		return closeReservationLocked(ctx, tx, account, r, reason, spent, now)
 	})
@@ -359,16 +404,32 @@ func closeReservationLocked(ctx context.Context, tx *gorm.DB, account *ReplayQuo
 		return err
 	}
 	account.Reserved -= r.Tokens
-	account.activate()
+	if err := account.activate(tx.WithContext(ctx)); err != nil {
+		return err
+	}
 	return saveReplayQuota(ctx, tx, account)
+}
+
+// Both issue and fence hold this lock through commit. Holding it by process
+// incarnation covers all its tenants and also serializes the first fence insert.
+func lockReplayQuotaHolder(tx *gorm.DB, holder string) error {
+	if tx.Dialector.Name() != "postgres" {
+		return nil
+	}
+	return tx.Exec("SELECT pg_advisory_xact_lock(hashtextextended(?, 0))", "replay-quota-holder:"+holder).Error
 }
 
 // FenceReplayQuotaHolder records that the holder's publishing identity can no longer publish
 // and that its in-flight sends have drained. The caller owns that proof; the record only
 // makes the holder's reservations closable and refuses it new ones.
 func (api *Api) FenceReplayQuotaHolder(ctx context.Context, holder string) error {
-	return api.RDB.DB(ctx).Clauses(clause.OnConflict{DoNothing: true}).
-		Create(&ReplayQuotaHolderFence{Holder: holder, FencedAt: time.Now().UTC()}).Error
+	return api.RDB.DB(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := lockReplayQuotaHolder(tx, holder); err != nil {
+			return err
+		}
+		return tx.Clauses(clause.OnConflict{DoNothing: true}).
+			Create(&ReplayQuotaHolderFence{Holder: holder, FencedAt: time.Now().UTC()}).Error
+	})
 }
 
 // OpenReplayQuotaReservations lists a holder's open reservations for the current tenant.
@@ -417,12 +478,19 @@ func debitReplayQuota(ctx context.Context, tx *gorm.DB, ceiling ReplayQuotaCeili
 	if err != nil {
 		return false, err
 	}
+	rate, burst := account.effective()
+	if rate == 0 || burst == 0 || (replay && account.Draining()) {
+		return false, saveReplayQuota(ctx, tx, account)
+	}
 	floor := 0.0
 	if replay {
-		if account.Draining() {
-			return false, saveReplayQuota(ctx, tx, account)
+		floor = float64(ReplayLiveReserve(int(burst)))
+		if float64(n) > burst-floor {
+			if err := saveReplayQuota(ctx, tx, account); err != nil {
+				return false, err
+			}
+			return false, ErrReplayQuotaOversize
 		}
-		floor = float64(ReplayLiveReserve(int(account.Burst)))
 	}
 	if account.Free-float64(n) < floor {
 		return false, saveReplayQuota(ctx, tx, account)
@@ -433,6 +501,8 @@ func debitReplayQuota(ctx context.Context, tx *gorm.DB, ceiling ReplayQuotaCeili
 
 // PruneReplayQuotaReservations removes closed reservations past their idempotency window.
 func (api *Api) PruneReplayQuotaReservations(ctx context.Context, now time.Time) (int64, error) {
+	// The bounded prune covers all tenants and only deletes closed reservations whose
+	// idempotency window has expired.
 	db := api.RDB.DB(core.WithSystemContext(ctx))
 	expired := db.Model(&ReplayQuotaReservation{}).Select("tenant_id", "id").
 		Where("state = ? AND closed_at < ?", ReplayQuotaClosed, now.Add(-ReplayQuotaReservationRetention)).

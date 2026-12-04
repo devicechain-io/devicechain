@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"reflect"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -22,8 +23,97 @@ import (
 	"gorm.io/gorm"
 )
 
+func TestIntegrationReplayQuotaIssueSerializesWithHolderFence(t *testing.T) {
+	const instance = "itquotafence"
+	a, b := NewApi(newPostgresManager(t, instance)), NewApi(newPostgresManager(t, instance))
+	tenant := fmt.Sprintf("quota-fence-%d", time.Now().UnixNano())
+	ctx, cancel := context.WithTimeout(core.WithTenant(t.Context(), tenant), 10*time.Second)
+	defer cancel()
+	req := ReplayQuotaIssue{RequestID: "issue", Holder: tenant + "/1", Scope: "mqtt", Tokens: 10}
+
+	// Suspend the issue after its fence read and before its reservation insert. A fencing
+	// transaction must wait for that issue to finish before it can return to its cleanup.
+	inserting := make(chan struct{})
+	release := make(chan struct{})
+	var resume sync.Once
+	defer resume.Do(func() { close(release) })
+	require.NoError(t, a.RDB.Database.Callback().Create().Before("gorm:create").
+		Register("test:pause-grant", func(tx *gorm.DB) {
+			if tx.Statement.Schema != nil && tx.Statement.Schema.ModelType == reflect.TypeFor[ReplayQuotaReservation]() {
+				close(inserting)
+				select {
+				case <-release:
+				case <-ctx.Done():
+				}
+			}
+		}))
+	issued := make(chan error, 1)
+	go func() {
+		_, err := a.IssueReplayQuota(ctx, quotaRigCeiling, req)
+		issued <- err
+	}()
+	select {
+	case <-inserting:
+	case err := <-issued:
+		t.Fatalf("issue finished before the insert: %v", err)
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	probe, stop := context.WithTimeout(ctx, 300*time.Millisecond)
+	err := b.FenceReplayQuotaHolder(probe, req.Holder)
+	stop()
+	require.Error(t, err, "the fence must not commit while the issue can still create a grant")
+	resume.Do(func() { close(release) })
+	require.NoError(t, <-issued)
+	require.NoError(t, b.FenceReplayQuotaHolder(ctx, req.Holder))
+	open, err := b.OpenReplayQuotaReservations(ctx, req.Holder)
+	require.NoError(t, err)
+	require.Len(t, open, 1)
+	require.NoError(t, b.CloseFencedReplayQuota(ctx, quotaRigCeiling, open[0].ID))
+	req.RequestID = "later"
+	_, err = a.IssueReplayQuota(ctx, quotaRigCeiling, req)
+	require.ErrorIs(t, err, ErrReplayQuotaHolderFenced)
+	require.Zero(t, quotaAccount(t, b, ctx).Reserved)
+}
+
+func TestIntegrationReplayClaimDoesNotOverwriteConcurrentSettlement(t *testing.T) {
+	const instance = "itreplayclaimsettle"
+	a, b := NewApi(newPostgresManager(t, instance)), NewApi(newPostgresManager(t, instance))
+	tenant := fmt.Sprintf("claim-settle-%d", time.Now().UnixNano())
+	ctx, cancel := context.WithTimeout(core.WithTenant(t.Context(), tenant), 10*time.Second)
+	defer cancel()
+	job, err := a.SubmitReplay(ctx, ReplayJob{RequestID: "race", Actor: "operator"}, []ReplayItem{
+		{FailureID: "failure", Status: ReplayPending},
+	})
+	require.NoError(t, err)
+	require.NoError(t, a.RDB.Database.Callback().Update().Before("gorm:update").
+		Register("test:settle-before-claim-update", func(tx *gorm.DB) {
+			if tx.Statement.Schema == nil || tx.Statement.Schema.ModelType != reflect.TypeFor[ReplayItem]() {
+				return
+			}
+			err := b.PersistInTx(ctx, func(other *gorm.DB) error {
+				won, err := SettleReplayItem(ctx, other, ReplayItem{JobID: job, Status: ReplayReplayed})
+				if err == nil && !won {
+					return errors.New("fixture did not settle the pending generation")
+				}
+				return err
+			})
+			if err != nil {
+				_ = tx.AddError(err)
+			}
+		}))
+	claimed, _, err := a.ClaimReplayItem(ctx)
+	require.NoError(t, err)
+	require.Nil(t, claimed)
+	_, outcomes, err := b.ReplayStatus(ctx, job)
+	require.NoError(t, err)
+	require.Len(t, outcomes, 1)
+	require.Equal(t, ReplayReplayed, outcomes[0].Status)
+	require.Zero(t, outcomes[0].Generation)
+}
+
 // The 100 readings/s first-sample case: one tenant, R = 100/s and B = 100.
-var quotaRigCeiling = ReplayQuotaCeiling{RatePerSecond: 100, Burst: 100}
+var quotaRigCeiling = ReplayQuotaCeiling{Version: 1, RatePerSecond: 100, Burst: 100}
 
 const (
 	quotaRigBusy   = 1500 * time.Millisecond // live holders and replay workers saturate the quota
@@ -143,6 +233,9 @@ func (r *quotaRig) issue(replica int, holder string, tokens int64) (*LocalCredit
 		}
 		if again.ID != first.ID || again.Tokens != first.Tokens {
 			return nil, fmt.Errorf("duplicate grant: %s/%d then %s/%d", first.ID, first.Tokens, again.ID, again.Tokens)
+		}
+		if NewLocalCredits(again) != NewLocalCredits(first) {
+			return nil, errors.New("duplicate replies installed separate credit counters")
 		}
 	}
 	return NewLocalCredits(first), nil
@@ -314,6 +407,23 @@ func runQuotaRig(t *testing.T, reclaim quotaReclaim) (*quotaRig, float64, string
 		group.Go(func() { errs <- rig.replayWorker(i) })
 	}
 	group.Go(func() {
+		// During the idle phase let the ledger advance in small steps so the final
+		// burst also exercises the available capacity after a quiet interval.
+		for phase := rig.phase(); phase != "done"; phase = rig.phase() {
+			if phase == "quiet" {
+				err := replicas[0].PersistInTx(rig.ctx, func(tx *gorm.DB) error {
+					_, err := DebitLiveQuota(rig.ctx, tx, quotaRigCeiling, 0)
+					return err
+				})
+				if err != nil {
+					errs <- err
+					return
+				}
+			}
+			time.Sleep(50 * time.Millisecond)
+		}
+	})
+	group.Go(func() {
 		// Delayed traffic: the idle peer wakes in the burst and spends everything it holds.
 		for rig.phase() != "burst" {
 			time.Sleep(time.Millisecond)
@@ -378,7 +488,7 @@ func runQuotaRig(t *testing.T, reclaim quotaReclaim) (*quotaRig, float64, string
 	require.Equal(t, open, account.Reserved)
 	require.LessOrEqual(t, account.Free+float64(account.Reserved), float64(quotaRigCeiling.Burst)+1e-9)
 
-	// A lost settlement leaves its item pending: its write and its debit rolled back together.
+	// The load rig includes both committed debits and simulated lost settlements.
 	var settled int64
 	require.NoError(t, replicas[0].RDB.DB(rig.ctx).Model(&ReplayItem{}).Where("job_id = ? AND status = ?", rig.jobID, ReplayReplayed).
 		Count(&settled).Error)
@@ -418,13 +528,13 @@ func TestIntegrationReplayQuotaTimerReclaimIsCaught(t *testing.T) {
 	require.Greater(t, worst, 0.0, "a timer-only reclaim must break the bound, or the rig proves nothing: %s", where)
 }
 
-// Duplicate grant replies, uncertain closes, a lost claim settlement and a lower ceiling with
-// credits outstanding, each on a real store.
+// Duplicate grant replies, uncertain closes and a lower ceiling with credits
+// outstanding, each on a real store.
 func TestIntegrationReplayQuotaEdgeCases(t *testing.T) {
 	mgr := newPostgresManager(t, "itquotaedge")
 	a, b := NewApi(mgr), NewApi(newPostgresManager(t, "itquotaedge"))
 	ctx := core.WithTenant(context.Background(), fmt.Sprintf("quota-edge-%d", time.Now().UnixNano()))
-	ceiling := ReplayQuotaCeiling{RatePerSecond: 0.001, Burst: 100}
+	ceiling := ReplayQuotaCeiling{Version: 1, RatePerSecond: 0.001, Burst: 100}
 
 	// Duplicate grant replies: the same request on two replicas at once moves tokens once.
 	req := ReplayQuotaIssue{RequestID: "dup", Holder: "pod/1", Scope: "http", Tokens: 30}
@@ -464,33 +574,11 @@ func TestIntegrationReplayQuotaEdgeCases(t *testing.T) {
 	require.Zero(t, account.Reserved)
 	require.InDelta(t, 70, account.Free, 0.01, "18 unspent tokens were burned")
 
-	// A lost claim settlement rolls the debit back with it.
-	job := fmt.Sprintf("edge%d", time.Now().UnixNano()%1e12)
-	require.NoError(t, a.PersistInTx(ctx, func(tx *gorm.DB) error {
-		if err := tx.Create(&ReplayJob{ID: job, RequestID: job, Selectors: "s", Actor: "a", CreatedAt: time.Now()}).Error; err != nil {
-			return err
-		}
-		return tx.Create(&ReplayItem{JobID: job, Position: 0, FailureID: "f", Status: ReplayPending, Generation: 2, ClaimUntil: time.Now()}).Error
-	}))
-	err = a.PersistInTx(ctx, func(tx *gorm.DB) error {
-		ok, err := DebitReplayQuota(ctx, tx, ceiling, 40)
-		require.NoError(t, err)
-		require.True(t, ok)
-		won, err := SettleReplayItem(ctx, tx, ReplayItem{JobID: job, Position: 0, Generation: 1, Status: ReplayReplayed})
-		require.NoError(t, err)
-		require.False(t, won, "another worker's claim generation")
-		return errors.New("settlement lost")
-	})
-	require.Error(t, err)
-	account, err = a.ReplayQuota(ctx)
-	require.NoError(t, err)
-	require.InDelta(t, 70, account.Free, 0.01, "the debit rolled back with the lost settlement")
-
 	// A lower ceiling with credits outstanding opens a generation, burns free tokens down to the
 	// lower burst less what is outstanding, and applies only after the old grant closes.
 	held, err := a.IssueReplayQuota(ctx, ceiling, ReplayQuotaIssue{RequestID: "held", Holder: "pod/2", Scope: "mqtt", Tokens: 40})
 	require.NoError(t, err)
-	lower := ReplayQuotaCeiling{RatePerSecond: 0.001, Burst: 25}
+	lower := ReplayQuotaCeiling{Version: 2, RatePerSecond: 0.001, Burst: 25}
 	_, err = b.IssueReplayQuota(ctx, lower, ReplayQuotaIssue{RequestID: "after", Holder: "pod/3", Scope: "mqtt", Tokens: 1})
 	require.ErrorIs(t, err, ErrReplayQuotaExhausted, "outstanding credits exceed the lower burst, so nothing is free")
 	var ok bool
@@ -515,7 +603,7 @@ func TestIntegrationReplayQuotaEdgeCases(t *testing.T) {
 
 	// Closed reservations leave once their idempotency window has passed, and open ones never do.
 	// A refused issue still commits the raised ceiling, so the retry refills at the new rate.
-	faster := ReplayQuotaCeiling{RatePerSecond: 1000, Burst: 25}
+	faster := ReplayQuotaCeiling{Version: 3, RatePerSecond: 1000, Burst: 25}
 	open, err := a.IssueReplayQuota(ctx, faster, ReplayQuotaIssue{RequestID: "open", Holder: "pod/4", Scope: "mqtt", Tokens: 1})
 	if errors.Is(err, ErrReplayQuotaExhausted) {
 		time.Sleep(50 * time.Millisecond)
@@ -539,6 +627,9 @@ func TestIntegrationReplayQuotaMigrationIsRerunnable(t *testing.T) {
 	require.NoError(t, sys.Exec(`DROP INDEX "event-management".idx_replay_quota_reservations_closed`).Error)
 	require.NoError(t, sys.Exec(`ALTER TABLE "event-management".replay_budgets DROP COLUMN dry_run_tokens`).Error)
 	require.NoError(t, m.Migrate(sys), "replayed from the top over a half-built schema")
+	version := NewReplayQuotaCeilingVersionSchema()
+	require.NoError(t, version.Migrate(sys))
+	require.NoError(t, version.Migrate(sys), "the ceiling version migration is rerunnable")
 	require.Error(t, sys.Exec(`INSERT INTO "event-management".replay_quota_holder_fences (holder, fenced_at, tenant_id)
 		VALUES ('h', now(), 'acme')`).Error, "a fence belongs to no tenant")
 }

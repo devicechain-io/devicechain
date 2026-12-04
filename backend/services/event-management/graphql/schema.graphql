@@ -1106,7 +1106,7 @@ input ReplayFailedEventsInput {
     until: String
     """Preview. The most events to select, from 1 to 100."""
     limit: Int = 100
-    """Preview. When true, reports what would be replayed and changes nothing."""
+    """Preview. When true, reports what would be replayed without writing events or queueing a job. Each dry run consumes a durable per-tenant allowance."""
     dryRun: Boolean = false
     """Required for live submissions. Reusing it with the same selectors returns the original job."""
     requestId: ID

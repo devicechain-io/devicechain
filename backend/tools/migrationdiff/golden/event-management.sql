@@ -306,7 +306,8 @@ CREATE TABLE "event-management".replay_quota_accounts (
  reserved bigint NOT NULL,
  refill_at timestamp with time zone NOT NULL,
  pending_rate double precision,
- pending_burst double precision
+ pending_burst double precision,
+ ceiling_version bigint DEFAULT 0 NOT NULL
 );
 CREATE TABLE "event-management".replay_quota_holder_fences (
  holder character varying(200) NOT NULL,

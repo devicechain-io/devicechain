@@ -18,6 +18,18 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestReplayDryRunDescribesDurableAllowance(t *testing.T) {
+	schema := gql.MustParseSchema(SchemaContent, &SchemaResolver{}, gql.UseStringDescriptions())
+	result := schema.Exec(t.Context(), `{ __type(name: "ReplayFailedEventsInput") {
+		inputFields { name description }
+	} }`, "", nil)
+	require.Empty(t, result.Errors)
+	fields := strings.Split(string(result.Data), `"name":"dryRun","description":"`)
+	require.Len(t, fields, 2)
+	description, _, _ := strings.Cut(fields[1], `"`)
+	require.Contains(t, description, "consumes a durable")
+}
+
 func TestFailedReplayBoundsAndClaims(t *testing.T) {
 	api := failedEventsApi(t)
 	require.NoError(t, api.RDB.Database.AutoMigrate(&model.ReplayBudget{}, &model.ReplayQuotaAccount{}))

@@ -20,10 +20,25 @@ type LocalCredits struct {
 
 const stoppedCredits = -1
 
+// Keep stopped counters for the life of the process. A delayed reply can arrive after
+// Stop or after a closed reply, and must never install a fresh counter.
+var replayLocalCredits sync.Map
+
 func NewLocalCredits(r ReplayQuotaReservation) *LocalCredits {
 	c := &LocalCredits{Reservation: r}
 	c.remaining.Store(r.Tokens)
-	return c
+	if r.State != ReplayQuotaOpen || r.ID == "" || r.Tokens <= 0 {
+		c.Stop()
+	}
+	if r.ID == "" {
+		return c
+	}
+	stored, _ := replayLocalCredits.LoadOrStore(r.ID, c)
+	counter := stored.(*LocalCredits)
+	if r.State != ReplayQuotaOpen {
+		counter.Stop()
+	}
+	return counter
 }
 
 // Spend takes n tokens, or none when fewer remain or spending has stopped.

@@ -8,7 +8,6 @@ import (
 	"errors"
 	"math"
 	"os"
-	"path/filepath"
 	"time"
 
 	"github.com/devicechain-io/dc-event-management/config"
@@ -16,7 +15,6 @@ import (
 	"github.com/devicechain-io/dc-event-management/model"
 	"github.com/devicechain-io/dc-event-management/processor"
 	"github.com/devicechain-io/dc-event-management/processor/backfill"
-	esconfig "github.com/devicechain-io/dc-event-sources/config"
 	"github.com/devicechain-io/dc-microservice/auth"
 	mscfg "github.com/devicechain-io/dc-microservice/config"
 	"github.com/devicechain-io/dc-microservice/core"
@@ -179,7 +177,15 @@ func requireReplayWriterDrain(ctx context.Context) error {
 	if os.Getenv("DC_REPLAY_WRITER_ROLLOUT") != "Recreate" {
 		return errors.New("failed-event replay requires a Recreate rollout to drain previous event writers")
 	}
-	return ctx.Err()
+	_, err := replayCeilingAfterPublisherRolloutFence(ctx)
+	return err
+}
+
+// The shared rollout fence will supply activation evidence for every enabled live
+// publisher and both writer areas. Replay also needs an authority-versioned ceiling
+// source. The cached governance resolver has no such version.
+func replayCeilingAfterPublisherRolloutFence(context.Context) (processor.ReplayCeilingSource, error) {
+	return nil, errors.New("failed-event replay requires the shared live publisher rollout fence")
 }
 
 // Create messaging components used by this microservice.
@@ -191,6 +197,10 @@ func createNatsComponents(nmgr *messaging.NatsManager) error {
 	stopStreamSharding = stop
 	var lifecycleLock *messaging.DistributedLock
 	if failedReplay != nil {
+		failedReplay.WritersDrained = requireReplayWriterDrain
+		if err := failedReplay.WritersDrained(context.Background()); err != nil {
+			return err
+		}
 		if err := nmgr.ServeIngestReadingAdmission(context.Background(), failedReplay.AdmitLiveReadings); err != nil {
 			return err
 		}
@@ -201,12 +211,6 @@ func createNatsComponents(nmgr *messaging.NatsManager) error {
 		failedReplay.Unavailable = err
 		if err != nil {
 			log.Warn().Err(err).Msg("Failed-event replay unavailable")
-		}
-	}
-	if lifecycleLock != nil {
-		failedReplay.WritersDrained = requireReplayWriterDrain
-		if err := failedReplay.WritersDrained(context.Background()); err != nil {
-			return err
 		}
 	}
 
@@ -606,36 +610,19 @@ func afterMicroserviceInitialized(ctx context.Context) error {
 				return err
 			}
 			if infra.Messaging.FailedEventReplay {
-				seam, err := peers.UserManagement(auth.TenantRead)
+				ceiling, err := replayCeilingAfterPublisherRolloutFence(ctx)
 				if err != nil {
-					return err
-				}
-				directory := governance.NewTenantLifecycleResolver(seam.Client, seam.URL)
-				raw, err := os.ReadFile(filepath.Join(core.MicroserviceConfigDir, "event-sources"))
-				if err != nil {
-					return err
-				}
-				var sources esconfig.EventSourcesConfiguration
-				if err := core.LoadConfiguration(raw, &sources); err != nil {
-					return err
-				}
-				limits := governance.NewServiceLimitResolver(seam.Client, seam.URL, governance.Limits{
-					RatePerSecond: sources.IngestRateLimit.ReadingsPerSecond, Burst: sources.IngestRateLimit.Burst,
-				}, governance.Ingest)
-				priority := governance.NewShedPriorityResolver(seam.Client, seam.URL)
-				floor := func() int { return sources.Contention.ManualFloor }
-				shed := governance.ShedCeiling(limits.Ceiling, floor, priority.Resolve)
-				ceiling := governance.ReadingCeiling(func(tenant string) core.TenantCeiling {
-					if floor() > 0 {
-						if _, known := priority.Resolve(tenant); !known {
-							return core.TenantCeiling{Source: core.CeilingPending}
-						}
+					log.Warn().Err(err).Msg("Failed-event replay unavailable")
+				} else {
+					seam, err := peers.UserManagement(auth.TenantRead)
+					if err != nil {
+						return err
 					}
-					return shed(tenant)
-				})
-				failedReplay = &processor.FailedReplay{
-					API: Api, Instance: Microservice.InstanceId, Inactive: directory.GoneOrUnverified,
-					Ceiling: ceiling,
+					directory := governance.NewTenantLifecycleResolver(seam.Client, seam.URL)
+					failedReplay = &processor.FailedReplay{
+						API: Api, Instance: Microservice.InstanceId, Inactive: directory.GoneOrUnverified,
+						Ceiling: ceiling,
+					}
 				}
 			}
 			return wireUsage(ctx)

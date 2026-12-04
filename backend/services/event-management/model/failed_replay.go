@@ -329,9 +329,13 @@ func (api *Api) ClaimReplayItem(ctx context.Context) (*ReplayItem, string, error
 		item.Generation++
 		item.ClaimUntil = now.Add(30 * time.Second)
 		claimCtx := ReplayWorkerContext(ctx, item.JobID)
-		if err := tx.WithContext(claimCtx).Model(&ReplayItem{}).Where("job_id = ? AND position = ?", item.JobID, item.Position).
-			Updates(map[string]any{"generation": item.Generation, "claim_until": item.ClaimUntil}).Error; err != nil {
-			return err
+		// Settlement can win after the read above. Recheck the pending generation in
+		// the update so an expired claim cannot take an item that has just settled.
+		updated := tx.WithContext(claimCtx).Model(&ReplayItem{}).
+			Where("job_id = ? AND position = ? AND generation = ? AND status = ?", item.JobID, item.Position, item.Generation-1, ReplayPending).
+			Updates(map[string]any{"generation": item.Generation, "claim_until": item.ClaimUntil})
+		if updated.Error != nil || updated.RowsAffected == 0 {
+			return updated.Error
 		}
 		if err := tx.Model(&ReplayBudget{}).Where("tenant_id = ?", budget.TenantId).Updates(map[string]any{
 			"attempt_at": budget.Attempt.At, "attempt_tokens": budget.Attempt.Tokens,
