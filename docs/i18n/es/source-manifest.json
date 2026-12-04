@@ -331,8 +331,8 @@
       "translationSha256": "970357c81121f1d58ee4bcc38977ecea20b6e92d8747424f276e0585a98a2785"
     },
     "guides/why-isnt-my-data-showing-up.md": {
-      "sourceSha256": "8a1e0a29a6a491213c6deb322bf939e46dc8ccf2687db9f011b45a7cda3c7f6e",
-      "translationSha256": "3848856db485d317fc5dba90944439fee03cc8abecbd5bb41e0c300eeab41217"
+      "sourceSha256": "5371636e837680f3f6a7a09dc3d78149584da2ceebe2c85f09ac3ecbee5a58ae",
+      "translationSha256": "18b649632858e15d11f48fe9923f5247e9bedfe6003d7e9eeb16fb9f8a1eb4b1"
     },
     "guides/widget-versions-and-compatibility.md": {
       "sourceSha256": "11cdfdffa5b333142fb41b13646e9aa523d0abb5c605fe55835569c2232a0098",
@@ -359,8 +359,8 @@
       "translationSha256": "80ece6ceebb95ded7fc681e7a9e80693873cc631103c19dc691c8773e847ffee"
     },
     "reference/dcctl.md": {
-      "sourceSha256": "ec2a3429ed566b0ea04405aa66f3da5aee4c2921e4d8de044215151058333133",
-      "translationSha256": "13be886a9d0a7f1990cc9c08f5752a8fc87dbd044d209ced76fc294847d26af4"
+      "sourceSha256": "5f2c5c7466d023c515c9b32a4f35f3d334bbf7749237efb9091d4f493fb4a4fe",
+      "translationSha256": "7dad4139ce29be49915c46d20934ec44fc4fc16cc50652c322b887fa59588668"
     },
     "reference/decoder-functions.md": {
       "sourceSha256": "bb81d5aef7ef2113c92b075e6fdc877b61365e9a22e2acb9911625dd096c7314",
@@ -459,8 +459,8 @@
       "translationSha256": "c79edee0992e8d31421f3eedb5d268e4e1351fcb061b7c876e7de3d65b3f1dfe"
     },
     "user-guide/ingest-failures.md": {
-      "sourceSha256": "ba758d9f891fbc14610e1988d07f89e185ca1fe6df10aa45dbc706c19c82da93",
-      "translationSha256": "674fdf54f86db1959d4ba632b412738f31f37426a1d45e937456f706a4331ec4"
+      "sourceSha256": "f692c8632b134c2548401cb2991cb200c0c0fd19fcf8c67fe8458828c1613bfc",
+      "translationSha256": "6773db8fe84c466e250e2c28b70cc09811ff415bc7c57659c919a15cb79280d5"
     },
     "user-guide/members-roles-and-customer-users.md": {
       "sourceSha256": "965dc402a8d7c28270abcb56d0a6dec76c51c1a7e6f6212a25817454517bd9de",
