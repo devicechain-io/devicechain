@@ -657,7 +657,12 @@ functionalAreas:
 VALUES
   say "bootstrapping $instance with LPWAN downlink, calculated backfill and Automation"
   "$dcctl" bootstrap local "$instance" --yes --no-escrow --cluster "$cluster" --host localhost --no-tls \
-    --enable-area outbound-connectors --enable-area mcp --enable-area automation --dev-allow-egress "$ip" --values "$(winpath "$state_dir/harborpulse-values.yaml")" "${images[@]}"
+    --enable-area outbound-connectors --enable-area mcp --dev-allow-egress "$ip" --values "$(winpath "$state_dir/harborpulse-values.yaml")" "${images[@]}"
+  # Automation is an area-bound area: the chart refuses it until the broker authenticates, which
+  # bootstrap configures only after its pre-install render, so it is enabled on the bootstrapped
+  # instance (the way hack/intent-rig.sh does), not named on the bootstrap itself.
+  say "enabling Automation on $instance"
+  "$dcctl" enable-area local "$instance" automation --kube-context "$kube_context"
   require_s6_broker
   forward forward-up-mcp.log traefik svc/traefik "$http_port:80"
   require_s7_mcp
