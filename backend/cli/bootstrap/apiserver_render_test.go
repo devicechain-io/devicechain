@@ -26,6 +26,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/cli-runtime/pkg/genericclioptions"
+	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/kubernetes/scheme"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
@@ -177,6 +178,23 @@ func installProfile(t *testing.T, cfg *action.Configuration, c client.Client, ch
 	if err != nil {
 		t.Fatalf("rendering for %s: %v", instance, err)
 	}
+	restCfg, err := cfg.RESTClientGetter.ToRESTConfig()
+	if err != nil {
+		return nil, err
+	}
+	typed, err := kubernetes.NewForConfig(restCfg)
+	if err != nil {
+		return nil, err
+	}
+	if err := ensureNamespaceForRelease(t.Context(), typed, instance, helmReleaseNameFor(instance), helmReleaseNamespace); err != nil {
+		return nil, err
+	}
+	// The real install stages the externally managed key before invoking Helm.
+	// The rendered test profiles share this synthetic key in their State.
+	rootKey := persistenceState(false, false, "default").Values["secretsRootKey"]
+	if err := ensureRootKeySecret(t.Context(), typed, instance, rootKey); err != nil {
+		return nil, err
+	}
 	for _, ns := range namespacesNamedBy(t, manifest) {
 		ensureTestNamespace(t, c, ns)
 	}
@@ -196,12 +214,9 @@ func installProfile(t *testing.T, cfg *action.Configuration, c client.Client, ch
 // of the instance document) through the API server, so it accepts or refuses them like
 // everything else the chart renders.
 //
-// Helm itself cannot be let run them here. A hook Job is WAITED ON until it completes, envtest
-// runs no Job controller, so nothing would ever complete it; and Helm runs a pre-install hook
-// before the release creates the namespace it lives in, which dcctl creates first
-// (ensureNamespaceForRelease) and this harness does not. So Helm is told to skip the hooks and
-// this applies them, after the release, the way before-hook-creation would: what is there is
-// replaced.
+// Helm waits for hook Jobs to complete, and envtest has no Job controller. The
+// harness skips the hooks in Helm and submits their objects after the release.
+// Existing objects are replaced as they would be under before-hook-creation.
 func hooksAsObjects(t *testing.T, c client.Client, rel *release.Release) error {
 	t.Helper()
 	for _, h := range rel.Hooks {
@@ -659,6 +674,53 @@ func TestAnUpgradeLeavesTheChartsPlacementInPlace(t *testing.T) {
 				t.Errorf("after delete and upgrade the server holds\n%+v\nwant the chart's\n%+v", got, want)
 			}
 		})
+	}
+}
+
+// Exercise Helm's patch against Kubernetes validation for an immutable Secret.
+func TestInlineRootKeyHelmUpgradeAcceptsMetadataChanges(t *testing.T) {
+	t.Parallel()
+	c, kubeconfig := renderAPIServer(t)
+	cfg := helmInto(t, kubeconfig)
+	const instance = "inline"
+	vals := map[string]interface{}{
+		"instance": map[string]interface{}{
+			"id": instance,
+			"config": map[string]interface{}{
+				"infrastructure": map[string]interface{}{
+					"secrets": map[string]interface{}{"rootKey": testRootKey},
+				},
+			},
+		},
+	}
+	inst := action.NewInstall(cfg)
+	inst.ReleaseName = helmReleaseNameFor(instance)
+	inst.Namespace = helmReleaseNamespace
+	inst.DisableHooks = true
+	if _, err := inst.RunWithContext(t.Context(), chartOfItsOwn(t), vals); err != nil {
+		t.Fatalf("installing with an inline key: %v", err)
+	}
+
+	ch := chartOfItsOwn(t)
+	for _, template := range ch.Templates {
+		if template.Name == "templates/root-key.yaml" {
+			updated := strings.Replace(string(template.Data), "  labels:\n", "  labels:\n    example.com/revision: next\n", 1)
+			updated = strings.Replace(updated, "  annotations:\n", "  annotations:\n    example.com/note: updated\n", 1)
+			template.Data = []byte(updated)
+		}
+	}
+	if _, err := upgradeRelease(t, nil, cfg, inst.ReleaseName, ch, vals); err != nil {
+		t.Fatalf("upgrading with the same inline key: %v", err)
+	}
+	var secret corev1.Secret
+	if err := c.Get(t.Context(), client.ObjectKey{Namespace: InstanceNamespace(instance), Name: rootKeySecretName(instance)}, &secret); err != nil {
+		t.Fatal(err)
+	}
+	if secret.Labels["example.com/revision"] != "next" || secret.Annotations["example.com/note"] != "updated" {
+		t.Fatal("the upgrade did not apply the metadata changes")
+	}
+	if secret.Immutable == nil || !*secret.Immutable || string(secret.Data[rootKeySecretKey]) != testRootKey {
+		t.Fatal("the dedicated Secret must still be immutable and hold the original key")
 	}
 }
 

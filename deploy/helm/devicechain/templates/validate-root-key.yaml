@@ -1,0 +1,78 @@
+{{/*
+Copyright The DeviceChain Authors
+SPDX-License-Identifier: Apache-2.0
+*/}}
+
+{{- /* Check both copies before any hook or rollout. This template emits no resources. */ -}}
+{{- $ns := include "devicechain.instanceNamespace" . -}}
+{{- $rootName := include "devicechain.rootKeySecret" . -}}
+{{- $configName := include "devicechain.instanceConfigSecret" . -}}
+{{- $dedicated := lookup "v1" "Secret" $ns $rootName -}}
+{{- $config := lookup "v1" "Secret" $ns $configName -}}
+{{- $dedicatedLocation := printf "Secret %s/%s entry rootKey" $ns $rootName -}}
+{{- $legacyLocation := printf "Secret %s/%s entry instance (infrastructure.secrets.rootKey)" $ns $configName -}}
+{{- $inline := (((.Values.instance.config | default dict).infrastructure | default dict).secrets | default dict).rootKey | default "" -}}
+{{- $external := .Values.instance.existingRootKeySecret | default "" -}}
+{{- $supplied := $inline -}}
+{{- $dedicatedKey := "" -}}
+{{- if $dedicated -}}
+  {{- $encoded := get ($dedicated.data | default dict) "rootKey" | b64dec | trim -}}
+  {{- $dedicatedKey = include "devicechain.canonicalRootKey" (dict "key" $encoded "location" $dedicatedLocation) -}}
+  {{- if $external -}}
+    {{- $supplied = $dedicatedKey -}}
+  {{- end -}}
+{{- else if $external -}}
+{{- /* A successful empty list distinguishes a live missing Secret from an offline render. */ -}}
+{{- if or $config (lookup "v1" "Secret" $ns "") -}}
+  {{- fail (printf "%s is missing. Create it with the original instance root key and keep the deployed key unchanged." $dedicatedLocation) -}}
+{{- end -}}
+{{- end -}}
+{{- if and $supplied (or $dedicated $config) -}}
+  {{- $supplied = include "devicechain.canonicalRootKey" (dict "key" $supplied "location" "The supplied root key") -}}
+{{- end -}}
+{{- if and $dedicatedKey (ne $supplied $dedicatedKey) -}}
+  {{- fail (printf "The supplied root key differs from %s. Use the original key and keep the deployed key unchanged." $dedicatedLocation) -}}
+{{- end -}}
+{{- if and .Values.instance.existingSecret $config -}}
+  {{- $runtime := get ($config.data | default dict) "instance-runtime" | b64dec | fromJson -}}
+  {{- if or (not (kindIs "map" $runtime)) (hasKey $runtime "Error") -}}
+    {{- fail (printf "Secret %s/%s must supply a key-free instance-runtime JSON document. Retain the original legacy instance entry to keep the deployed key unchanged." $ns $configName) -}}
+  {{- end -}}
+  {{- if (include "devicechain.configRootKeys" $runtime | fromJsonArray) -}}
+    {{- fail (printf "Secret %s/%s entry instance-runtime must omit infrastructure.secrets.rootKey. Remove that field from instance-runtime and keep the deployed key in its dedicated Secret and the legacy instance entry." $ns $configName) -}}
+  {{- end -}}
+{{- end -}}
+{{- $legacyKeys := list -}}
+{{- if hasKey ($config.data | default dict) "instance" -}}
+  {{- $doc := get $config.data "instance" | b64dec | fromJson -}}
+  {{- if or (not (kindIs "map" $doc)) (hasKey $doc "Error") -}}
+    {{- fail (printf "Cannot read the legacy configuration at %s. Restore the document and keep the deployed key unchanged." $legacyLocation) -}}
+  {{- end -}}
+  {{- $legacyKeys = include "devicechain.configRootKeys" $doc | fromJsonArray -}}
+{{- end -}}
+{{- if and .Values.instance.existingSecret $config (or (ne (len $legacyKeys) 1) (not (first $legacyKeys))) -}}
+  {{- fail (printf "%s must contain the original root key so v1.11 pods can start. Restore that entry and keep the deployed key unchanged." $legacyLocation) -}}
+{{- end -}}
+{{- range $legacy := $legacyKeys -}}
+  {{- if not (or (kindIs "invalid" $legacy) (and (kindIs "string" $legacy) (eq $legacy ""))) -}}
+    {{- if ne $supplied (include "devicechain.canonicalRootKey" (dict "key" $legacy "location" $legacyLocation)) -}}
+      {{- fail (printf "The supplied root key differs from %s. Use the original key and keep the deployed key unchanged." $legacyLocation) -}}
+    {{- end -}}
+    {{- if and (not $.Values.instance.existingSecret) (not $inline) -}}
+      {{- fail (printf "This change would remove the root key from %s. Retain the original inline value to keep the deployed key unchanged." $legacyLocation) -}}
+    {{- end -}}
+  {{- end -}}
+{{- end -}}
+{{- if and $supplied (or $dedicated $config) (not .Values.instance.existingSecret) -}}
+  {{- $keys := include "devicechain.configRootKeys" (.Values.instance.config | default dict) | fromJsonArray -}}
+  {{- if gt (len $keys) 1 -}}
+    {{- fail (printf "Multiple inline root-key fields would be written to %s. Use the single infrastructure.secrets.rootKey field to keep the deployed key unchanged." $legacyLocation) -}}
+  {{- end -}}
+  {{- range $key := $keys -}}
+    {{- if not (or (kindIs "invalid" $key) (and (kindIs "string" $key) (eq $key ""))) -}}
+      {{- if ne $supplied (include "devicechain.canonicalRootKey" (dict "key" $key "location" "The inline root key")) -}}
+        {{- fail (printf "The inline root key for %s differs from the supplied root key. Use the original key and keep the deployed key unchanged." $legacyLocation) -}}
+      {{- end -}}
+    {{- end -}}
+  {{- end -}}
+{{- end -}}

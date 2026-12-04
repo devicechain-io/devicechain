@@ -21,9 +21,165 @@ import (
 	"github.com/devicechain-io/dc-microservice/config"
 	"github.com/devicechain-io/dc-microservice/natsauth"
 	"github.com/devicechain-io/dc-microservice/secrets/escrow"
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/client-go/kubernetes/fake"
 
 	"github.com/devicechain-io/dcctl/dcdir"
 )
+
+func TestDeployedRootKeyRequiresAgreement(t *testing.T) {
+	const instance = "escrow"
+	ns := InstanceNamespace(instance)
+	want := bytes.Repeat([]byte{1}, 32)
+	matching := base64.StdEncoding.EncodeToString(want)
+	different := base64.StdEncoding.EncodeToString(make([]byte, 32))
+	for _, tc := range []struct {
+		name, dedicated, legacy string
+	}{
+		{"mismatch", matching, different},
+		{"agreement", matching, matching},
+		{"legacy only", "", matching},
+		{"dedicated only", matching, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			client := fake.NewSimpleClientset()
+			secrets := client.CoreV1().Secrets(ns)
+			for _, entry := range []struct {
+				name, key, value string
+			}{
+				{rootKeySecretName(instance), rootKeySecretKey, tc.dedicated},
+				{instanceConfigSecretName(instance), "instance", fmt.Sprintf(`{"infrastructure":{"secrets":{"rootKey":%q}}}`, tc.legacy)},
+			} {
+				if entry.value == "" || entry.key == "instance" && tc.legacy == "" {
+					continue
+				}
+				_, err := secrets.Create(t.Context(), &corev1.Secret{
+					ObjectMeta: metav1.ObjectMeta{Name: entry.name, Namespace: ns},
+					Data:       map[string][]byte{entry.key: []byte(entry.value)},
+				}, metav1.CreateOptions{})
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			key, err := deployedRootKeyVia(t.Context(), client, instance)
+			if tc.name == "mismatch" {
+				var mismatch *RootKeyMismatchError
+				if key != nil || !errors.As(err, &mismatch) || !strings.Contains(err.Error(), rootKeySecretName(instance)) ||
+					!strings.Contains(err.Error(), instanceConfigSecretName(instance)) {
+					t.Fatalf("mismatch must refuse and name both Secrets, got %v", err)
+				}
+				return
+			}
+			if err != nil || !bytes.Equal(key, want) {
+				t.Fatalf("expected the existing key, got error %v", err)
+			}
+		})
+	}
+}
+
+func TestDeployedRootKeyResolvesInstanceNamespace(t *testing.T) {
+	const instance = "escrow"
+	want := bytes.Repeat([]byte{1}, 32)
+	encoded := base64.StdEncoding.EncodeToString(want)
+	for _, tc := range []struct {
+		name, namespace string
+		labelled, found bool
+	}{
+		{"prefixed", InstanceNamespace(instance), false, true},
+		{"legacy", instance, true, true},
+		{"unclaimed", instance, false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: tc.namespace}}
+			if tc.labelled {
+				ns.Labels = map[string]string{instanceNamespaceLabel: instance}
+			}
+			legacy := &corev1.Secret{
+				ObjectMeta: metav1.ObjectMeta{Name: instanceConfigSecretName(instance), Namespace: tc.namespace},
+				Data:       map[string][]byte{"instance": fmt.Appendf(nil, `{"infrastructure":{"secrets":{"rootKey":%q}}}`, encoded)},
+			}
+			client := fake.NewSimpleClientset(ns, legacy)
+			key, err := deployedRootKeyVia(t.Context(), client, instance)
+			if !tc.found {
+				if key != nil || err == nil || !strings.Contains(err.Error(), "rootKey is not configured") {
+					t.Fatalf("unclaimed namespace must be ignored, got %v", err)
+				}
+				return
+			}
+			if err != nil || !bytes.Equal(key, want) {
+				t.Fatalf("expected the existing key in %s, got error %v", tc.namespace, err)
+			}
+		})
+	}
+}
+
+func TestDeployedRootKeyRefusesBrokenCopies(t *testing.T) {
+	const instance = "escrow"
+	ns := InstanceNamespace(instance)
+	encoded := base64.StdEncoding.EncodeToString(make([]byte, 32))
+	legacy := &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Name: instanceConfigSecretName(instance), Namespace: ns},
+		Data:       map[string][]byte{"instance": fmt.Appendf(nil, `{"infrastructure":{"secrets":{"rootKey":%q}}}`, encoded)},
+	}
+	dedicated := &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Name: rootKeySecretName(instance), Namespace: ns},
+		Data:       map[string][]byte{rootKeySecretKey: []byte(encoded)},
+	}
+	badLegacy := legacy.DeepCopy()
+	badLegacy.Data["instance"] = []byte("{")
+	badDedicated := dedicated.DeepCopy()
+	delete(badDedicated.Data, rootKeySecretKey)
+
+	for _, tc := range []struct {
+		name, message string
+		secrets       []runtime.Object
+	}{
+		{"malformed legacy JSON", "decoding the configuration of the existing instance", []runtime.Object{badLegacy, dedicated}},
+		{"missing dedicated entry", "invalid instance root key in Secret " + ns + "/" + dedicated.Name, []runtime.Object{legacy, badDedicated}},
+		{"both copies absent", "rootKey is not configured", nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			client := fake.NewSimpleClientset(tc.secrets...)
+			key, err := deployedRootKeyVia(t.Context(), client, instance)
+			if key != nil || err == nil || !strings.Contains(err.Error(), tc.message) {
+				t.Fatalf("expected refusal mentioning %q, got %v", tc.message, err)
+			}
+		})
+	}
+}
+
+func TestDeployedInstanceConfigRefusesRootKeyInRuntime(t *testing.T) {
+	const instance = "runtime"
+	for _, tc := range []struct {
+		name, runtime string
+		refuse        bool
+	}{
+		{"key-free", `{"infrastructure":{"secrets":{}}}`, false},
+		{"legacy only", "", false},
+		{"copied legacy", `{"infrastructure":{"secrets":{"rootKey":"present"}}}`, true},
+		{"alternate case", `{"Infrastructure":{"Secrets":{"ROOTKEY":""}}}`, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			secret := &corev1.Secret{
+				ObjectMeta: metav1.ObjectMeta{Name: instanceConfigSecretName(instance), Namespace: InstanceNamespace(instance)},
+				Data:       map[string][]byte{"instance": []byte(`{}`)},
+			}
+			if tc.runtime != "" {
+				secret.Data[instanceRuntimeConfigKey] = []byte(tc.runtime)
+			}
+			_, err := deployedInstanceConfigVia(t.Context(), fake.NewSimpleClientset(secret), instance)
+			if tc.refuse {
+				if err == nil || !strings.Contains(err.Error(), "instance-runtime") || !strings.Contains(err.Error(), "rootKey") {
+					t.Fatalf("expected the runtime root-key refusal, got %v", err)
+				}
+			} else if err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}
 
 // fakeHome points os.UserHomeDir (and therefore instanceRoot and
 // DefaultEscrowPath) at a temp directory, so path decisions are exercised against
