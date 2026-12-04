@@ -54,6 +54,8 @@ Chart 需要连接到集群才能将提供的密钥与已部署的副本进行�
 
 若同时设置了 `instance.existingSecret`，请向 `dci-<id>-config` 添加 `instance-runtime` 条目，在其中存放去掉 `infrastructure.secrets.rootKey` 的实例 JSON，并将 `instance.existingSecretChecksum` 设为该文档的 SHA-256 摘要。滚动升级期间，请保留含有原密钥的旧 `instance` 文档，供旧 Pod 使用。
 
+由 dcctl 或 Helm 管理 `dci-<id>-config` 时，两项配置会保持同步。若手动编辑共享 Secret，请对两个条目应用相同的配置更改。使用根密钥的区域读取 `instance`，挂载此共享 Secret 的其他区域读取 `instance-runtime`，其中包含省去根密钥的同一份配置。`automation` 等拥有独立精简配置 Secret 的区域需要单独配置。手动编辑不会自动重启 Pod，因此请重启受影响的 Deployment。对于由 dcctl 或 Helm 管理的配置，建议使用 `dcctl upgrade` 或 `helm upgrade` 重新生成这两个条目并滚动更新 Pod。
+
 ```bash
 DC_ROOT_KEY="$(openssl rand -base64 32)"   # generate ONCE, then keep it
 
