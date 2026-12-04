@@ -383,6 +383,20 @@ spec:
             - name: DC_MQTT5_PREVIEW_ENABLED
               value: "true"
             {{- end }}
+            {{- /* The Preview's queue caps and drain switch ride as environment variables, never as
+            instance-configuration keys: a pod of the previous release starts on this chart during a
+            roll, and its strict configuration would refuse a key it does not know. */}}
+            {{- if eq $area "event-sources" }}
+            {{- if $root.Values.mqtt5Preview.enabled }}
+            - name: DC_MQTT5_QUEUE_MAX_BYTES
+              value: {{ $root.Values.mqtt5Preview.queues.maxBytes | int64 | toString | quote }}
+            - name: DC_MQTT5_QUEUE_MAX_MESSAGES
+              value: {{ $root.Values.mqtt5Preview.queues.maxMessages | int64 | toString | quote }}
+            {{- else if $root.Values.mqtt5Preview.drain }}
+            - name: DC_MQTT5_PREVIEW_DRAIN
+              value: "true"
+            {{- end }}
+            {{- end }}
             {{- if eq $area "device-management" }}
             {{- if $root.Values.mqtt5Preview.enabled }}
             - name: DC_MQTT5_FRONTEND_XKEY_PUBLIC

@@ -62,6 +62,17 @@ func MQTT5FrontendPermissions(instanceId string, rawUplinks bool) (Permissions, 
 // instance that has not turned the Preview on must not carry a dormant login able to assert device
 // identity.
 func AddMQTT5FrontendLogin(instanceId string, users map[string]map[string]Permissions, rawUplinks bool) error {
+	return addMQTT5Preview(instanceId, users, rawUplinks, true)
+}
+
+// AddMQTT5PreviewDrainGrants renders a broker for an instance DRAINING the Preview: the listener is
+// gone and so is its login, but event-sources keeps its readers on the queues to hand off what they
+// still hold, and every other login stays fenced off them exactly as while the Preview ran.
+func AddMQTT5PreviewDrainGrants(instanceId string, users map[string]map[string]Permissions, rawUplinks bool) error {
+	return addMQTT5Preview(instanceId, users, rawUplinks, false)
+}
+
+func addMQTT5Preview(instanceId string, users map[string]map[string]Permissions, rawUplinks, listener bool) error {
 	p, err := MQTT5FrontendPermissions(instanceId, rawUplinks)
 	if err != nil {
 		return err
@@ -129,7 +140,8 @@ func AddMQTT5FrontendLogin(instanceId string, users map[string]map[string]Permis
 			for _, lane := range messaging.MQTT5Lanes() {
 				q := messaging.MQTT5QueueStream(instanceId, lane)
 				d := messaging.MQTT5QueueDurable(instanceId, lane)
-				g.api("STREAM.INFO."+q, "STREAM.CREATE."+q,
+				// STREAM.UPDATE only ever raises a queue's caps (messaging.EnsureMQTT5Queue).
+				g.api("STREAM.INFO."+q, "STREAM.CREATE."+q, "STREAM.UPDATE."+q,
 					"CONSUMER.INFO."+q+"."+d, "CONSUMER.DELETE."+q+"."+d,
 					"CONSUMER.CREATE."+q+"."+d, "CONSUMER.DURABLE.CREATE."+q+"."+d,
 					"CONSUMER.MSG.NEXT."+q+"."+d)
@@ -179,6 +191,9 @@ func AddMQTT5FrontendLogin(instanceId string, users map[string]map[string]Permis
 		slices.Sort(sub.Deny)
 		perms.Publish, perms.Subscribe = &pub, &sub
 		users[AppAccount][user] = perms
+	}
+	if !listener {
+		return nil
 	}
 	p.Publish.Deny = []string{inbox, handoffReply}
 	p.Subscribe.Deny = []string{door, health, handoff}

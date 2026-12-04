@@ -93,6 +93,11 @@ var tunableValues = []string{
 	"mqtt5Preview.enabled",
 	"mqtt5Preview.exposure",
 	"mqtt5Preview.tlsSecretName",
+	// Turning the listener off with drain on keeps event-sources handing off what the Preview's
+	// queues hold; the queue caps are capacity, and their reservation is checked against the
+	// broker's volume with the platform streams' (precheckJetStreamReservation).
+	"mqtt5Preview.drain",
+	"mqtt5Preview.queues",
 	// The JetStream capacity dials: the outage runway the event streams are sized for, and the
 	// byte and message ceilings under it. They are capacity, not wiring, and the reservation
 	// they imply is checked against the broker's volume before anything is written

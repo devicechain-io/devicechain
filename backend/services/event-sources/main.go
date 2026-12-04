@@ -320,6 +320,7 @@ var (
 	// ExternalMqttOwnerGauge is 1 on the pod that reads an external MQTT source and 0 on
 	// every other, per source; see processor.OwnedMqttSource.
 	ExternalMqttOwnerGauge *prometheus.GaugeVec
+	PreviewBacklogGauge    *prometheus.GaugeVec
 	// NotOwnerCounter counts messages an external broker delivered to a pod that had
 	// already lost the source, which are dropped rather than stored a second time.
 	NotOwnerCounter *prometheus.CounterVec
@@ -477,6 +478,11 @@ func initializeMetrics() {
 		"Captured final deliveries not held (reason full) or no longer held (reason expired) during a placement outage; "+
 			"each is left unacknowledged for the max-delivery recorder",
 		[]string{"source", "reason"})
+	PreviewBacklogGauge = Microservice.NewGaugeVec(
+		"mqtt5_preview_queue_backlog",
+		"Accepted MQTT 5 Preview QoS 1 uplinks still held in each lane's queue awaiting handoff (-1 while unknown); "+
+			"0 on every lane after a drain means the Preview can be removed",
+		[]string{"lane"})
 	ExternalMqttOwnerGauge = Microservice.NewGaugeVec(
 		"external_mqtt_owner",
 		"1 on the pod that reads an external MQTT broker source, 0 on the others; per source, the sum across pods should be 1",

@@ -750,6 +750,9 @@ generated from the schema; do not edit it by hand.
 | `securityContext` | object | see values.yaml | Container-level securityContext. The hardened defaults drop all Linux capabilities, forbid privilege escalation and use a read-only root filesystem; the service images are static binaries that write nothing to the root filesystem. |
 | `mqtt5Preview` | object | - | Opt-in MQTT 5 Preview listener with an independent Service. |
 | `mqtt5Preview.enabled` | boolean | `false` | Deploy the MQTT 5 Preview listener. Requires the gateway fail-closed store, device-management, and event-sources. |
+| `mqtt5Preview.drain` | boolean | `false` | With `enabled` false: keep event-sources handing off the records the Preview's QoS 1 queues still hold, without a listener. Exclusive with `enabled`. |
+| `mqtt5Preview.queues.maxBytes` | integer | `67108864` | Bytes one of the three QoS 1 queues may hold. dcctl reserves three of it on every broker server. Only ever raised on an existing queue. |
+| `mqtt5Preview.queues.maxMessages` | integer | `100000` | Records one of the three QoS 1 queues may hold. |
 | `mqtt5Preview.exposure` | string | `"none"` | `none` uses an internal ClusterIP Service. `loadbalancer` serves port 8884 through a separate public Service and requires a listener TLS Secret and verified broker TLS. |
 | `mqtt5Preview.tlsSecretName` | string | `""` | Existing listener TLS Secret. Required for LoadBalancer exposure. |
 | `mqtt5Preview.failClosed` | boolean | `false` | With `instance.existingSecret`, restates whether the instance enables the gateway fail-closed store. dcctl supplies it. |

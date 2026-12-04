@@ -7,46 +7,93 @@ title: MQTT 5 预览版监听器
 
 # MQTT 5 预览版监听器
 
-DeviceChain v1.12 提供可选启用的 MQTT 5 预览版，使用独立的 Service 和端口。MQTT 3.1.1 设备可以继续通过原有端点连接 NATS 网关。
+DeviceChain v1.13 提供可选启用的 MQTT 5 预览版，使用独立的 Service 和端口。预览版默认关闭。MQTT 3.1.1 设备可以继续通过原有端点连接 NATS 网关；启用预览版不会改变该网关。
 
 ## 启用监听器
 
-在安装或升级时使用 `--mqtt-fail-closed` 启用网关的 MQTT 故障关闭存储。预览版使用该存储及其 event-sources 读取端。将以下内容添加到实例的 values 文件，并保留已有设置。
+本版本的 chart 仍要求启用网关的 MQTT 故障关闭存储，因此请在安装或升级时使用 `--mqtt-fail-closed`。预览版不会把上行消息存入该存储。将以下内容添加到实例的 values 文件，并保留已有设置。
 
 ```yaml
 mqtt5Preview:
   enabled: true
 ```
 
-新建实例时，向 `dcctl bootstrap <provider> <instance>` 传入 `--values preview-values.yaml`。对于正在运行的实例，将相同参数传给 `dcctl upgrade <provider> <instance>`。升级时需要应用消息代理配置。dcctl 会为监听器配置专用凭据，并在 device-management 中添加授权订阅。
+新建实例时，向 `dcctl bootstrap <provider> <instance>` 传入 `--values preview-values.yaml`。对于正在运行的实例，将相同参数传给 `dcctl upgrade <provider> <instance>`。升级时需要应用消息代理配置。dcctl 会为监听器配置专用凭据，为下文所述的队列配置消息代理权限，并在 device-management 中添加授权订阅。
 
 Service 名为 `dc-mqtt5-frontend`，位于实例命名空间内。未启用 TLS 时，内部端口为 **1884**。启用 TLS 后，端口为 **8884**。如需向集群外开放监听器，请在实例命名空间内创建 Kubernetes TLS Secret，其中应包含与设备所连接主机名匹配的证书链和私钥。将 `mqtt5Preview.exposure` 设为 `loadbalancer`，并将 Secret 名称填入 `mqtt5Preview.tlsSecretName`。公共 Service 名为 `dc-mqtt5-frontend-public`。即使在更改开放方式期间，其 **8884** 端口也只将流量发往启用 TLS 的 Pod。公开监听器与消息代理之间也必须使用 TLS 并验证代理证书。请配置客户端验证证书和主机名。内部 Service 也可以通过指定 Secret 启用 TLS。
 
-若要关闭预览版，请将实例 values 文件中的 `mqtt5Preview.enabled` 设为 `false`，然后运行完整的 `dcctl upgrade`。
+## QoS 1 上行消息如何确认
+
+只有当消息代理把 QoS 1 上行消息存入三个预览版队列之一后，监听器才会发送成功的 PUBACK。这三个队列分别是：设备事件（包括网关子设备事件和原始上行）、命令响应和设备报告。已存储的上行消息会一直保留在队列中，直到 event-sources 工作进程将其写入对应的平台消息流，或为其记录最终处理决定，例如没有解码器能读取的负载。删除或重建工作进程的读取端不会删除已存储的上行消息。交接在该平台消息流处结束，之后由平台的常规处理接管。
+
+交接采用**至少一次**语义。设备重发一条从未收到 PUBACK 的上行消息时，同一消息可能被存储两次；工作进程如果在写入与确认之间停止，也可能再次写入同一记录。平台消息流会在其去重时间窗口内丢弃重复写入。超出该窗口时，记录可能被处理两次。
+
+“已存储”能提供何种保护，取决于消息代理的副本数。预览版队列与平台消息流使用相同的副本数：
+
+- **三台消息代理服务器（副本数 3）。** 只有多数服务器都保存了上行消息后，队列才会确认。任意一台服务器丢失都不会丢失已确认的上行消息。
+- **一台消息代理服务器（副本数 1）。** 上行消息保存在该服务器的卷上。保留卷的 Pod 重启不会丢失任何数据。消息代理按时间间隔写入磁盘，因此节点本身崩溃（例如断电）可能丢失崩溃前刚确认的上行消息。这与单服务器消息代理上其他所有平台消息流的标准相同。
+
+当监听器无法确定上行消息是否已存储时，不会发送 PUBACK。例如，消息代理的应答丢失，或应答并非来自预期的队列。监听器会按顺序发送已有的 PUBACK，然后关闭连接。请保留所有尚未收到 PUBACK 的 QoS 1 上行消息，并在重新连接后重发。
+
+## 队列大小与消息代理存储
+
+三个队列各自最多保存 `mqtt5Preview.queues.maxBytes` 字节（默认 64 MiB）和 `mqtt5Preview.queues.maxMessages` 条记录（默认 100,000 条）。
+
+```yaml
+mqtt5Preview:
+  enabled: true
+  queues:
+    maxBytes: 134217728
+    maxMessages: 200000
+```
+
+dcctl 会在每台消息代理服务器上，与平台消息流一起预留三倍于 `maxBytes` 的 JetStream 存储。如果消息代理的卷无法同时容纳两者，dcctl 会在做出任何更改之前拒绝安装或升级，并指出需要修改的设置。更大的上限会应用到已有队列，更小的上限则不会，因为队列中保存的是已告知设备“已存储”的上行消息。如需缩小队列，请先按下文所述清空队列。
+
+当队列已满时（例如其后的平台消息流长时间中断），该队列的新 QoS 1 上行消息会被拒绝，并返回 PUBACK `0x97`（超出配额）。监听器的就绪端点返回 HTTP 503，并以 CONNACK `0x88`（服务器不可用）拒绝新连接，直到每个队列都重新有空间容纳至少一条上行消息。已建立的连接保持打开。
+
+## 关闭预览版
+
+如果队列中可能仍有上行消息，请在关闭监听器时同时设置 `drain`，然后运行完整的 `dcctl upgrade`：
+
+```yaml
+mqtt5Preview:
+  enabled: false
+  drain: true
+```
+
+监听器及其消息代理凭据会被删除。event-sources 工作进程会继续交接队列中的消息。它们从不创建队列，也从不让监听器进入就绪状态。`devicechain_event_sources_mqtt5_preview_queue_backlog` 指标显示每个队列中仍保存的上行消息数。当每个队列都为 `0` 时，event-sources 会在日志中报告队列已清空。之后移除 `drain` 并再次升级。
+
+如果关闭预览版时没有设置 `drain`，队列中的上行消息会保留在原处。重新启用预览版或设置 `drain` 后，这些消息会被交接。
+
+## 升级
+
+只有当理解预览版队列、且原始上行设置与监听器相同的 event-sources 工作进程为每个队列作出应答时，监听器才接受连接。因此，在滚动升级期间，监听器会保持未就绪状态，直到升级后的 event-sources Pod 开始运行。上一版本的 Pod 可以在新配置下正常启动。队列上限和 `drain` 设置以环境变量传给 event-sources，而不是作为实例配置中的键。
 
 ## 协议支持
 
-使用已有的访问令牌或 MQTT 用户名和密码连接，并使用分配给设备的客户端 ID。监听器会依据设备的授权检查每次发布和订阅。它支持 QoS 0 和 1、实时下行、授权范围内的通配符过滤器、No Local 和订阅标识符。监听器遵守客户端对 QoS 1 下行设置的 Receive Maximum，以及客户端设置的 Maximum Packet Size。路由消息时会转发 Response Topic、Correlation Data、User Properties、Content Type 和 Payload Format Indicator。上行 QoS 1 消息由消息流确认后，监听器才会发送成功的 PUBACK。
+使用已有的访问令牌或 MQTT 用户名和密码连接，并使用分配给设备的客户端 ID。监听器会依据设备的授权检查每次发布和订阅。它支持 QoS 0 和 1、实时下行、授权范围内的通配符过滤器、No Local 和订阅标识符。监听器遵守客户端对 QoS 1 下行设置的 Receive Maximum，以及客户端设置的 Maximum Packet Size。路由消息时会转发 Response Topic、Correlation Data、User Properties、Content Type 和 Payload Format Indicator。
 
 | 请求或状态 | 结果 |
 | --- | --- |
 | 凭据无效、客户端 ID 不匹配或使用 X.509 设备认证 | CONNACK `0x87`（未授权） |
 | 客户端 ID 为空 | CONNACK `0x85`（客户端标识符无效） |
-| 授权服务不可用 | CONNACK `0x88`（服务器不可用） |
+| 授权服务不可用、某个预览版队列没有空间，或没有就绪的 event-sources 工作进程 | CONNACK `0x88`（服务器不可用） |
+| 已达到设备的会话后缀数量上限或其租户的连接数上限 | CONNACK `0x97`（超出配额） |
 | 遗嘱消息（Will） | CONNACK `0x83`（实现特定错误） |
 | 增强认证 | CONNACK 或 DISCONNECT `0x8C`（认证方法无效） |
 | 请求持久会话 | CONNACK 将 Session Expiry Interval 设为零。Session Present 始终为 false。 |
 | QoS 2 PUBLISH、保留 PUBLISH 或主题别名 | 分别返回 DISCONNECT `0x9B`、`0x9A` 或 `0x94` |
 | 发布超出授权范围或主题名称无效 | QoS 1 返回 PUBACK，QoS 0 返回 DISCONNECT。原因码分别为 `0x87` 或 `0x90`。 |
 | 共享订阅、过滤器超出授权范围或过滤器无效 | 对相应过滤器分别返回 SUBACK `0x9E`、`0x87` 或 `0x8F` |
-| 上行 QoS 1 消息因存储已满、存储不可用或超出该租户的限额而被拒绝 | 监听器关闭连接，受影响的报文保持未确认。请保留这些报文并在重新连接后重发。 |
+| 上行 QoS 1 消息因队列已满、消息代理存储耗尽或超出该租户的限额而被拒绝 | PUBACK `0x97`（超出配额）。该消息未被存储。连接保持打开。请稍后重发。 |
+| 监听器无法确认是否已存储的上行 QoS 1 消息 | 该消息及其后发送的消息都不会收到 PUBACK。监听器发送已有的 PUBACK 后关闭连接。请在重新连接后重发未确认的消息。 |
 | 报文超出监听器的 Maximum Packet Size，或超出监听器的 Receive Maximum | 分别返回 DISCONNECT `0x95`（报文过大）或 `0x93`（超出接收上限） |
 | 向此监听器发送 MQTT 3.1.1 CONNECT | MQTT 3.1.1 CONNACK 返回码 `0x01`（不支持的协议版本） |
 | 连接授权到期或服务器关闭 | 分别返回 DISCONNECT `0xA0` 或 `0x8B` |
 
 监听器公布的最大 QoS 为 1，并为符合条件的订阅授予最高 QoS 1。下行消息实时传送，每次连接都从空订阅集开始。设备仍可通过 MQTT 3.1.1 网关使用 X.509 认证。
 
-每个实例运行一个活动的预览版监听器。替换 Pod 时，后续 Pod 可能需要等待消息代理中的租约到期才能接受连接。就绪状态要求授权响应方、故障关闭消息流及其平台持久消费者均可用。监听器限制未认证套接字数和等待 CONNECT 的时长，按源 IP 限制新连接速率，并按租户限制套接字数、订阅数、发布速率和在途字节数。
+每个实例运行一个活动的预览版监听器。替换 Pod 时，后续 Pod 可能需要等待消息代理中的租约到期才能接受连接。就绪状态要求授权响应方可用、三个预览版队列都有空间容纳至少一条上行消息，并且每个队列都有健康的 event-sources 工作进程。监听器限制未认证套接字数和等待 CONNECT 的时长，按源 IP 限制新连接速率，并按租户限制套接字数、订阅数、发布速率和在途字节数。
 
 QoS 0 上行消息按尽力而为的方式转发，没有持久化确认。消息代理不可用或租户超过限额时，监听器会丢弃这些消息。上行支持设备事件、已分配给网关的子设备事件、命令响应和设备报告。原始上行需要启用 `--mqtt-device-uplinks`。实时下行支持设备命令、期望状态，以及网关通知和接收确认。
 

@@ -329,18 +329,20 @@ func (s *Server) Close() {
 }
 
 // register makes c the owner of its client id, taking the session over from an older connection on
-// this replica (0x8E).
-func (s *Server) register(c *conn, clientID string) bool {
+// this replica (0x8E). It returns the CONNACK reason: success, 0x88 when the replica cannot admit
+// (closing, not serving, or no queue room for the smallest valid publish), or 0x97 when a suffix,
+// tenant or tracking quota is spent.
+func (s *Server) register(c *conn, clientID string) byte {
 	s.mu.Lock()
 	if _, present := s.sockets[c]; s.closed || !present || c.ctx.Err() != nil || (s.nc != nil && !s.routeReadyLocked()) {
 		s.mu.Unlock()
-		return false
+		return packets.ConnackServerUnavailable
 	}
 	old := s.sessions[clientID]
 	if s.cfg.Instance != "" {
 		if old == nil && !s.admitSuffix(clientID, c.grant.SuffixLimit) {
 			s.mu.Unlock()
-			return false
+			return packets.ConnackQuotaExceeded
 		}
 		budget := s.tenantBudgets[c.grant.Tenant]
 		if budget == nil {
@@ -351,7 +353,7 @@ func (s *Server) register(c *conn, clientID string) bool {
 				}
 				if len(s.tenantBudgets) >= maxTrackedTenants {
 					s.mu.Unlock()
-					return false
+					return packets.ConnackQuotaExceeded
 				}
 			}
 			budget = &tenantBudget{}
@@ -359,7 +361,7 @@ func (s *Server) register(c *conn, clientID string) bool {
 		}
 		if budget.sockets >= maxTenantSockets && old == nil {
 			s.mu.Unlock()
-			return false
+			return packets.ConnackQuotaExceeded
 		}
 		budget.sockets++
 		c.budget = budget
@@ -371,7 +373,7 @@ func (s *Server) register(c *conn, clientID string) bool {
 	if old != nil {
 		old.disconnect(packets.DisconnectSessionTakenOver)
 	}
-	return true
+	return packets.ConnackSuccess
 }
 
 func (s *Server) unregister(c *conn) {

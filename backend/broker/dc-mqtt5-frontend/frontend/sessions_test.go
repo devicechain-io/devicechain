@@ -139,8 +139,8 @@ func TestPreviewLiveSuffixLimitRejectsRacedAdmission(t *testing.T) {
 		srv.sockets = map[*conn]struct{}{c: {}}
 		return c
 	}
-	require.False(t, srv.register(newSocket(), plain+":b"))
-	require.True(t, srv.register(newSocket(), plain))
+	require.Equal(t, byte(packets.ConnackQuotaExceeded), srv.register(newSocket(), plain+":b"))
+	require.Equal(t, byte(packets.ConnackSuccess), srv.register(newSocket(), plain))
 }
 
 func TestPreviewTenantCannotFillTheSharedPublishWindowWithSmallPackets(t *testing.T) {

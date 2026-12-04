@@ -720,6 +720,30 @@
           "default": false,
           "description": "Deploy the MQTT 5 Preview listener. Requires the gateway fail-closed store, device-management, and event-sources."
         },
+        "drain": {
+          "type": "boolean",
+          "default": false,
+          "description": "With `enabled` false: keep event-sources handing off the records the Preview's QoS 1 queues still hold, without a listener. Exclusive with `enabled`."
+        },
+        "queues": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "Per-lane caps of the Preview's three QoS 1 queues. Caps are only ever raised on an existing queue.",
+          "properties": {
+            "maxBytes": {
+              "type": "integer",
+              "minimum": 1048576,
+              "default": 67108864,
+              "description": "Bytes one lane's queue may hold. dcctl reserves three lanes of it on every broker server."
+            },
+            "maxMessages": {
+              "type": "integer",
+              "minimum": 1,
+              "default": 100000,
+              "description": "Records one lane's queue may hold."
+            }
+          }
+        },
         "exposure": {
           "type": "string",
           "enum": [

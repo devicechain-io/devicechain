@@ -332,12 +332,61 @@ func EnsureMQTT5Queue(ctx context.Context, js nats.JetStreamContext, instance st
 	if err := checkMQTT5QueueConfig(instance, lane, info.Config); err != nil {
 		return nil, err
 	}
+	if grown, ok := growMQTT5QueueCaps(info.Config, limits); ok {
+		if info, err = js.UpdateStream(&grown, opt); err != nil {
+			return nil, fmt.Errorf("raising MQTT 5 Preview %s queue caps: %w", lane, err)
+		}
+		if err := checkMQTT5QueueConfig(instance, lane, info.Config); err != nil {
+			return nil, err
+		}
+	}
 	return info, ensureMQTT5QueueReader(ctx, js, instance, lane, info.Config.Replicas)
 }
 
+// growMQTT5QueueCaps raises an existing queue's caps to the configured ones, and only raises them.
+//
+// 🔴 A CAP IS NEVER LOWERED IN PLACE. Every record in this queue is an uplink a device holds a
+// success PUBACK for, so nothing the provisioner does may depend on how the broker enforces a cap
+// below what the stream already holds: the pinned broker keeps the excess and refuses every new
+// record until a reader catches up (a full queue the listener did not size for), and a limits
+// stream would evict its oldest records. A lower configured cap leaves the queue as it is; an
+// operator who needs the space back drains the queue (drain mode, AdoptMQTT5Queue), deletes it,
+// and lets the provisioner create it again.
+func growMQTT5QueueCaps(have nats.StreamConfig, limits MQTT5QueueLimits) (nats.StreamConfig, bool) {
+	grown := have
+	grown.MaxBytes = max(have.MaxBytes, limits.MaxBytes)
+	grown.MaxMsgs = max(have.MaxMsgs, limits.MaxMsgs)
+	return grown, grown.MaxBytes != have.MaxBytes || grown.MaxMsgs != have.MaxMsgs
+}
+
+// AdoptMQTT5Queue is the drain-mode counterpart of EnsureMQTT5Queue: it never creates a queue. An
+// absent queue has nothing to hand off (found is false); an existing one must still hold the
+// contract, and gets its reader back if it lost it, so its retained records can be drained after
+// the Preview listener is turned off.
+func AdoptMQTT5Queue(ctx context.Context, js nats.JetStreamContext, instance string, lane MQTT5Lane) (found bool, err error) {
+	info, err := js.StreamInfo(MQTT5QueueStream(instance, lane), nats.Context(ctx))
+	if errors.Is(err, nats.ErrStreamNotFound) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("checking MQTT 5 Preview %s queue: %w", lane, err)
+	}
+	if err := checkMQTT5QueueConfig(instance, lane, info.Config); err != nil {
+		return true, err
+	}
+	return true, ensureMQTT5QueueReader(ctx, js, instance, lane, info.Config.Replicas)
+}
+
+// The default per-lane caps. The chart's mqtt5Preview.queues values override them, and dcctl
+// reserves three lanes of maxBytes on each broker server beside the platform streams.
+const (
+	MQTT5DefaultQueueMaxBytes int64 = 64 << 20
+	MQTT5DefaultQueueMaxMsgs  int64 = 100_000
+)
+
 // MQTT5HandoffLimits uses the same effective replication as the platform streams.
 func (nmgr *NatsManager) MQTT5HandoffLimits() MQTT5QueueLimits {
-	return MQTT5QueueLimits{MaxBytes: 64 << 20, MaxMsgs: 100_000, Replicas: nmgr.effectiveStreamReplicas()}
+	return MQTT5QueueLimits{MaxBytes: MQTT5DefaultQueueMaxBytes, MaxMsgs: MQTT5DefaultQueueMaxMsgs, Replicas: nmgr.effectiveStreamReplicas()}
 }
 
 func mqtt5ReaderConforms(instance string, lane MQTT5Lane, got nats.ConsumerConfig) bool {

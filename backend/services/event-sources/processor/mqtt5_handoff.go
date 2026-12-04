@@ -31,7 +31,11 @@ var (
 	errHandoffTenant    = errors.New("MQTT 5 handoff tenant is fenced or unavailable")
 	errHandoffMetadata  = errors.New("missing MQTT 5 queue record identity")
 	errHandoffRecreated = errors.New("MQTT 5 queue or reader was recreated")
+	errHandoffAbsent    = errors.New("MQTT 5 queue is absent: nothing to drain")
 )
+
+// handoffAbsentRecheck is how often a draining worker looks again for a lane's absent queue.
+const handoffAbsentRecheck = 5 * time.Second
 
 // MQTT5DispositionReason identifies a terminal decision without copying a decoder error,
 // which can contain untrusted input, into a broker header.
@@ -71,8 +75,10 @@ type MQTT5Handoff struct {
 	js       nats.JetStreamContext
 	limits   messaging.MQTT5QueueLimits
 	routes   MQTT5HandoffRoutes
+	drain    bool
 	ensure   sync.Mutex
 	fresh    [messaging.MQTT5LaneCount]atomic.Pointer[time.Time]
+	backlog  [messaging.MQTT5LaneCount]atomic.Int64
 	cancel   context.CancelFunc
 	done     chan struct{}
 }
@@ -81,6 +87,19 @@ type MQTT5Handoff struct {
 // retries alongside the legacy transports if the broker is temporarily unavailable.
 func StartMQTT5Handoff(parent context.Context, nc *nats.Conn, instance string, raw bool,
 	limits messaging.MQTT5QueueLimits, routes MQTT5HandoffRoutes) (*MQTT5Handoff, error) {
+	return startMQTT5Handoff(parent, nc, instance, raw, limits, routes, false)
+}
+
+// StartMQTT5HandoffDrain starts the workers with the Preview turned off: they hand off whatever
+// the queues still hold, never create a queue, and never answer the admission probe, so no
+// listener can be made ready by them. Backlog reports what is left.
+func StartMQTT5HandoffDrain(parent context.Context, nc *nats.Conn, instance string, raw bool,
+	routes MQTT5HandoffRoutes) (*MQTT5Handoff, error) {
+	return startMQTT5Handoff(parent, nc, instance, raw, messaging.MQTT5QueueLimits{}, routes, true)
+}
+
+func startMQTT5Handoff(parent context.Context, nc *nats.Conn, instance string, raw bool,
+	limits messaging.MQTT5QueueLimits, routes MQTT5HandoffRoutes, drain bool) (*MQTT5Handoff, error) {
 	if routes.Event == nil || routes.Responses == nil || routes.Reports == nil ||
 		routes.Terminal == nil || routes.TenantGone == nil {
 		return nil, errors.New("MQTT 5 handoff requires all downstream writers and the tenant fence")
@@ -90,8 +109,22 @@ func StartMQTT5Handoff(parent context.Context, nc *nats.Conn, instance string, r
 		return nil, err
 	}
 	ctx, cancel := context.WithCancel(parent)
-	w := &MQTT5Handoff{instance: instance, raw: raw, js: js, limits: limits, routes: routes,
+	w := &MQTT5Handoff{instance: instance, raw: raw, js: js, limits: limits, routes: routes, drain: drain,
 		cancel: cancel, done: make(chan struct{})}
+	for lane := range w.backlog {
+		w.backlog[lane].Store(-1)
+	}
+	if drain {
+		go func() {
+			defer close(w.done)
+			var workers sync.WaitGroup
+			for _, lane := range messaging.MQTT5Lanes() {
+				workers.Go(func() { w.runLane(ctx, lane) })
+			}
+			workers.Wait()
+		}()
+		return w, nil
+	}
 	subject := messaging.MQTT5HandoffHealthSubject(instance)
 	replyPrefix := messaging.MQTT5HandoffHealthReply(instance, "")
 	mode := messaging.MQTT5HandoffMode(raw)
@@ -130,6 +163,16 @@ func (w *MQTT5Handoff) Stop(ctx context.Context) {
 	}
 }
 
+// Backlog is each lane's records still held, as last observed while the lane's reader was idle: 0
+// for an absent queue, -1 while not yet known. All zero means the queues are drained.
+func (w *MQTT5Handoff) Backlog() [messaging.MQTT5LaneCount]int64 {
+	var out [messaging.MQTT5LaneCount]int64
+	for lane := range out {
+		out[lane] = w.backlog[lane].Load()
+	}
+	return out
+}
+
 func (w *MQTT5Handoff) healthy(now time.Time) bool {
 	for _, lane := range messaging.MQTT5Lanes() {
 		until := w.fresh[lane].Load()
@@ -147,8 +190,14 @@ func (w *MQTT5Handoff) runLane(ctx context.Context, lane messaging.MQTT5Lane) {
 		if ctx.Err() != nil {
 			return
 		}
-		log.Warn().Err(err).Str("lane", lane.String()).Msg("MQTT 5 handoff reader will rebind")
-		timer := time.NewTimer(handoffRetryDelay)
+		wait := handoffRetryDelay
+		if errors.Is(err, errHandoffAbsent) {
+			w.backlog[lane].Store(0)
+			wait = handoffAbsentRecheck
+		} else {
+			log.Warn().Err(err).Str("lane", lane.String()).Msg("MQTT 5 handoff reader will rebind")
+		}
+		timer := time.NewTimer(wait)
 		select {
 		case <-timer.C:
 		case <-ctx.Done():
@@ -157,16 +206,25 @@ func (w *MQTT5Handoff) runLane(ctx context.Context, lane messaging.MQTT5Lane) {
 	}
 }
 
-func (w *MQTT5Handoff) provision(ctx context.Context) error {
+func (w *MQTT5Handoff) provision(ctx context.Context, lane messaging.MQTT5Lane) error {
 	w.ensure.Lock()
 	defer w.ensure.Unlock()
 	ctx, cancel := context.WithTimeout(ctx, handoffOperation)
 	defer cancel()
+	if w.drain {
+		// 🔴 Draining never provisions: a queue that is gone has nothing left to hand off, and
+		// creating one would invite appends nobody will admit.
+		found, err := messaging.AdoptMQTT5Queue(ctx, w.js, w.instance, lane)
+		if err == nil && !found {
+			return errHandoffAbsent
+		}
+		return err
+	}
 	return messaging.EnsureMQTT5Queues(ctx, w.js, w.instance, w.limits)
 }
 
 func (w *MQTT5Handoff) readLane(ctx context.Context, lane messaging.MQTT5Lane) error {
-	if err := w.provision(ctx); err != nil {
+	if err := w.provision(ctx, lane); err != nil {
 		return err
 	}
 	stream, durable := messaging.MQTT5QueueStream(w.instance, lane), messaging.MQTT5QueueDurable(w.instance, lane)
@@ -184,8 +242,9 @@ func (w *MQTT5Handoff) readLane(ctx context.Context, lane messaging.MQTT5Lane) e
 	}
 	defer func() { _ = sub.Unsubscribe() }()
 
-	var failed bool
-	var unsettled uint64
+	// 🔴 EVERY unsettled sequence is tracked, not just the first: with several records failing,
+	// settling the first must not report the lane healthy while a later one is still held.
+	unsettled := map[uint64]struct{}{}
 	for ctx.Err() == nil {
 		pull, cancel := context.WithTimeout(ctx, handoffPullWait)
 		// A pull with no reply or heartbeat cannot establish worker health.
@@ -208,25 +267,29 @@ func (w *MQTT5Handoff) readLane(ctx context.Context, lane messaging.MQTT5Lane) e
 				if md, mdErr := msg.Metadata(); mdErr == nil {
 					sequence = md.Sequence.Stream
 				}
-				if !failed {
-					failed, unsettled = true, sequence
+				if _, known := unsettled[sequence]; !known {
+					unsettled[sequence] = struct{}{}
 					log.Warn().Err(err).Str("lane", lane.String()).Uint64("sequence", sequence).
 						Msg("MQTT 5 handoff will retry an unsettled record")
 				}
 				_ = msg.NakWithDelay(handoffRetryDelay)
-			} else if md, mdErr := msg.Metadata(); mdErr == nil && md.Sequence.Stream == unsettled {
-				failed, unsettled = false, 0
+			} else if md, mdErr := msg.Metadata(); mdErr == nil {
+				delete(unsettled, md.Sequence.Stream)
 			}
-		} else if failed {
+		} else if info, err := w.js.StreamInfo(stream, nats.Context(attempt)); err == nil {
+			// Idle: what the queue still holds is this lane's backlog.
+			w.backlog[lane].Store(int64(info.State.Msgs))
+		}
+		if len(msgs) == 0 && len(unsettled) != 0 {
 			// Another replica may have completed the retry, or tenant purge may have
 			// removed it. A pending delivery keeps this worker's health withdrawn.
 			ci, err := w.js.ConsumerInfo(stream, durable, nats.Context(attempt))
 			if err == nil && ci.NumAckPending == 0 && ci.NumPending == 0 {
-				failed, unsettled = false, 0
+				clear(unsettled)
 			}
 		}
 		cancel()
-		if !failed {
+		if len(unsettled) == 0 {
 			until := time.Now().Add(handoffFreshness)
 			w.fresh[lane].Store(&until)
 		}

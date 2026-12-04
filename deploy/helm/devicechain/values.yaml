@@ -767,6 +767,16 @@ service:
 # requires an existing kubernetes.io/tls Secret in the instance namespace.
 mqtt5Preview:
   enabled: false
+  # Turn the listener off but keep event-sources handing off what the Preview's QoS 1 queues still
+  # hold. Set it with enabled=false, watch devicechain_event_sources_mqtt5_preview_queue_backlog
+  # reach 0 on every lane, then unset it. Exclusive with enabled.
+  drain: false
+  # Per-lane caps of the three QoS 1 queues (events, command responses, device reports). A full
+  # lane refuses new QoS 1 uplinks with PUBACK 0x97. dcctl reserves three lanes of maxBytes on
+  # every broker server beside the platform streams. Caps are only ever raised in place.
+  queues:
+    maxBytes: 67108864
+    maxMessages: 100000
   exposure: none
   tlsSecretName: ""
   # Used only with instance.existingSecret. dcctl sets this from the broker configuration.

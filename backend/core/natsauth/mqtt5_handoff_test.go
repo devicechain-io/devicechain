@@ -36,3 +36,24 @@ func TestMQTT5HandoffProvisioningBelongsToEventSources(t *testing.T) {
 		require.NotContains(t, listener, purge)
 	}
 }
+
+// Draining keeps event-sources' readers and the fence around the queues, and drops the listener's
+// login: nothing may append to a queue that only exists to be emptied.
+func TestMQTT5DrainKeepsTheReadersAndDropsTheListener(t *testing.T) {
+	const instance = "inst-1"
+	users, err := ServiceUsers(instance)
+	require.NoError(t, err)
+	require.NoError(t, AddMQTT5PreviewDrainGrants(instance, users, false))
+	_, listener := users[AppAccount][MQTT5FrontendUser]
+	require.False(t, listener, "a draining broker carries no listener login")
+	worker := users[AppAccount][LoginUser(mqttGatewayArea)]
+	other := users[AppAccount][LoginUser("event-management")]
+	for _, lane := range messaging.MQTT5Lanes() {
+		stream := messaging.MQTT5QueueStream(instance, lane)
+		durable := messaging.MQTT5QueueDurable(instance, lane)
+		require.Contains(t, worker.Publish.Allow, "$JS.API.CONSUMER.MSG.NEXT."+stream+"."+durable)
+		require.Contains(t, worker.Publish.Allow, "$JS.ACK."+stream+"."+durable+".>")
+	}
+	require.Contains(t, other.Publish.Deny, messaging.MQTT5QueueAllSubjects(instance))
+	require.Contains(t, other.Subscribe.Deny, messaging.MQTT5QueueAllSubjects(instance))
+}

@@ -172,7 +172,7 @@ func (c *conn) connect() (time.Duration, bool) {
 		s.Stats.AuthUnavailable.Add(1)
 		return refuse(0x88, "") // Server unavailable
 	}
-	if ctx.Err() != nil || !s.RouteReady() {
+	if ctx.Err() != nil {
 		s.Stats.AuthUnavailable.Add(1)
 		return refuse(0x88, "")
 	}
@@ -201,7 +201,20 @@ func (c *conn) connect() (time.Duration, bool) {
 		keep = 300
 		p.ServerKeepAlive = &keep
 	}
-	if !c.controlFits(ack) || !s.register(c, in.ClientID) || !c.accept(ack) {
+	if !c.controlFits(ack) {
+		return 0, false
+	}
+	// 🔴 Readiness is decided ONCE, atomically with registration: capacity can vanish between any
+	// earlier check and this one (another session's publish takes the last queue slot). Whatever
+	// register refuses is still ANSWERED with a CONNACK, so the device can tell a refusal from a
+	// network fault.
+	if code := s.register(c, in.ClientID); code != packets.ConnackSuccess {
+		if code == packets.ConnackServerUnavailable {
+			s.Stats.AuthUnavailable.Add(1)
+		}
+		return refuse(code, "")
+	}
+	if !c.accept(ack) {
 		return 0, false
 	}
 	s.mu.Lock()

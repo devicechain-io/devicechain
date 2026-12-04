@@ -6,20 +6,63 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
+	"strconv"
+	"time"
 
 	"github.com/devicechain-io/dc-event-sources/model"
 	"github.com/devicechain-io/dc-event-sources/processor"
 	"github.com/devicechain-io/dc-microservice/messaging"
 	"github.com/devicechain-io/dc-microservice/payloadredact"
 	"github.com/devicechain-io/dc-microservice/streams"
+	"github.com/rs/zerolog/log"
 )
 
 var stopPreviewHandoff func(context.Context)
 
+// The Preview's switches and queue caps come from the chart as environment variables, never from
+// the strict instance configuration document.
+//
+// 🔴 THE OLD-POD RULE. During a roll, pods of the previous release start on the new chart's
+// configuration. A new KEY in the instance configuration would stop every one of them at startup
+// (it rejects unknown keys), while an environment variable it does not read is simply ignored.
+const (
+	envPreviewEnabled = "DC_MQTT5_PREVIEW_ENABLED"
+	envPreviewDrain   = "DC_MQTT5_PREVIEW_DRAIN"
+	envQueueMaxBytes  = "DC_MQTT5_QUEUE_MAX_BYTES"
+	envQueueMaxMsgs   = "DC_MQTT5_QUEUE_MAX_MESSAGES"
+)
+
+// previewQueueLimits reads the per-lane caps, defaulting each one that is not set. A value that is
+// set but is not a positive integer stops the service: an unbounded or mistyped cap is a
+// configuration fault, not something to guess around.
+func previewQueueLimits(getenv func(string) string, replicas int) (messaging.MQTT5QueueLimits, error) {
+	limits := messaging.MQTT5QueueLimits{MaxBytes: messaging.MQTT5DefaultQueueMaxBytes,
+		MaxMsgs: messaging.MQTT5DefaultQueueMaxMsgs, Replicas: replicas}
+	for _, f := range []struct {
+		env string
+		to  *int64
+	}{{envQueueMaxBytes, &limits.MaxBytes}, {envQueueMaxMsgs, &limits.MaxMsgs}} {
+		raw := getenv(f.env)
+		if raw == "" {
+			continue
+		}
+		v, err := strconv.ParseInt(raw, 10, 64)
+		if err != nil || v <= 0 {
+			return messaging.MQTT5QueueLimits{}, fmt.Errorf("%s must be a positive integer, got %q", f.env, raw)
+		}
+		*f.to = v
+	}
+	return limits, nil
+}
+
 func startPreviewHandoff(ctx context.Context) error {
-	// The switch already belongs to the chart and rides outside strict instance configuration.
-	if os.Getenv("DC_MQTT5_PREVIEW_ENABLED") != "true" {
+	enabled, drain := os.Getenv(envPreviewEnabled) == "true", os.Getenv(envPreviewDrain) == "true"
+	if enabled && drain {
+		return fmt.Errorf("%s and %s are exclusive: drain the queues with the Preview turned off", envPreviewEnabled, envPreviewDrain)
+	}
+	if !enabled && !drain {
 		return nil
 	}
 	if GatewaySource == nil {
@@ -42,15 +85,64 @@ func startPreviewHandoff(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	workers, err := processor.StartMQTT5Handoff(context.WithoutCancel(ctx), NatsManager.Conn(), Microservice.InstanceId,
-		cfg.MqttDeviceUplinks, NatsManager.MQTT5HandoffLimits(), processor.MQTT5HandoffRoutes{
-			Event: events, Responses: responses, Reports: reports, Terminal: writePreviewDisposition, TenantGone: TenantGone,
-		})
+	routes := processor.MQTT5HandoffRoutes{
+		Event: events, Responses: responses, Reports: reports, Terminal: writePreviewDisposition, TenantGone: TenantGone,
+	}
+	var workers *processor.MQTT5Handoff
+	if drain {
+		workers, err = processor.StartMQTT5HandoffDrain(context.WithoutCancel(ctx), NatsManager.Conn(), Microservice.InstanceId,
+			cfg.MqttDeviceUplinks, routes)
+	} else {
+		limits, lerr := previewQueueLimits(os.Getenv, NatsManager.MQTT5HandoffLimits().Replicas)
+		if lerr != nil {
+			return lerr
+		}
+		workers, err = processor.StartMQTT5Handoff(context.WithoutCancel(ctx), NatsManager.Conn(), Microservice.InstanceId,
+			cfg.MqttDeviceUplinks, limits, routes)
+	}
 	if err != nil {
 		return err
 	}
-	stopPreviewHandoff = workers.Stop
+	stopReport := reportPreviewBacklog(workers, drain)
+	stopPreviewHandoff = func(ctx context.Context) {
+		stopReport()
+		workers.Stop(ctx)
+	}
 	return nil
+}
+
+// reportPreviewBacklog publishes each lane's held records as the
+// devicechain_..._mqtt5_preview_queue_backlog gauge (-1 while unknown), and, when draining, says
+// once in the log that every queue is empty, which is the operator's cue that the Preview can be
+// removed entirely.
+func reportPreviewBacklog(workers *processor.MQTT5Handoff, drain bool) func() {
+	done := make(chan struct{})
+	go func() {
+		announced := false
+		ticker := time.NewTicker(5 * time.Second)
+		defer ticker.Stop()
+		for {
+			backlog := workers.Backlog()
+			empty := true
+			for _, lane := range messaging.MQTT5Lanes() {
+				if PreviewBacklogGauge != nil {
+					PreviewBacklogGauge.WithLabelValues(lane.String()).Set(float64(backlog[lane]))
+				}
+				empty = empty && backlog[lane] == 0
+			}
+			if drain && empty && !announced {
+				log.Info().Msg("MQTT 5 Preview queues are drained: every accepted uplink has been handed off. " +
+					"The drain setting can now be turned off.")
+				announced = true
+			}
+			select {
+			case <-done:
+				return
+			case <-ticker.C:
+			}
+		}
+	}()
+	return func() { close(done) }
 }
 
 func buildPreviewEvent(source, tenant string, event *model.UnresolvedEvent, payload interface{},

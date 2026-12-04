@@ -3,6 +3,9 @@ Copyright The DeviceChain Authors
 SPDX-License-Identifier: Apache-2.0
 */}}
 {{- $preview := .Values.mqtt5Preview -}}
+{{- if and $preview.enabled $preview.drain -}}
+{{- fail "mqtt5Preview.drain empties the Preview queues after the listener is turned off. Set mqtt5Preview.enabled=false to drain." -}}
+{{- end -}}
 {{- if $preview.enabled -}}
 {{- $areas := splitList "," (include "devicechain.enabledAreas" .) -}}
 {{- if not (and (has "device-management" $areas) (has "event-sources" $areas)) -}}

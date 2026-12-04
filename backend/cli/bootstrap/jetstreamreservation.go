@@ -167,10 +167,18 @@ func requiredVolumeGi(reserved int64) int64 {
 // derived is true when the ceiling is 90% of a volume (so the volume that would hold the
 // reservation can be named), false when an operator set max_file_store by hand.
 func checkJetStreamReservation(n *config.NatsConfiguration, ceiling int64, source string, derived bool) error {
+	return checkJetStreamReservationWithPreview(n, 0, ceiling, source, derived)
+}
+
+// checkJetStreamReservationWithPreview is checkJetStreamReservation with the MQTT 5 Preview's
+// queues counted beside the platform streams (mqtt5PreviewReservation). They are reserved on the
+// same servers from the same max_file_store, so a broker that fits the platform but not the queues
+// would refuse their creation, and the Preview would never become ready.
+func checkJetStreamReservationWithPreview(n *config.NatsConfiguration, preview, ceiling int64, source string, derived bool) error {
 	if err := n.ShardGroups.Validate(); err != nil {
 		return err
 	}
-	reserved := jetStreamReservation(n)
+	reserved := jetStreamReservation(n) + preview
 	if reserved <= ceiling {
 		return nil
 	}
@@ -193,6 +201,10 @@ func checkJetStreamReservation(n *config.NatsConfiguration, ceiling int64, sourc
 	if n.MqttFailClosed {
 		remedy += " `--mqtt-fail-closed=false` is the way back: it is the setting that raises the " +
 			"reservation by giving the MQTT message store the hot stream ceiling."
+	}
+	if preview > 0 {
+		remedy += fmt.Sprintf(" The MQTT 5 Preview's three QoS 1 queues reserve %d MiB of it "+
+			"(mqtt5Preview.queues.maxBytes per lane); lower that cap to fit.", preview>>20)
 	}
 	if n.ShardGroups != nil {
 		remedy = "With shard groups this is one server's share: every unsharded stream, and each sharded " +
@@ -265,7 +277,8 @@ func precheckJetStreamReservation(ctx context.Context, st *State) error {
 	if err != nil {
 		return err
 	}
-	return checkJetStreamReservation(&doc.Infrastructure.Nats, ceiling, source, maxStore == "")
+	return checkJetStreamReservationWithPreview(&doc.Infrastructure.Nats, mqtt5PreviewReservation(st.ValuesOverlay),
+		ceiling, source, maxStore == "")
 }
 
 // operatorStatedValue reads the value an operator states for an instance-root variable, from

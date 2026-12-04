@@ -5,6 +5,7 @@ package bootstrap
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"time"
@@ -27,13 +28,67 @@ func mqtt5PreviewEnabled(values map[string]interface{}) bool {
 	return on == true
 }
 
+// mqtt5PreviewDraining is the listener turned off with event-sources still handing off what the
+// Preview's queues hold (mqtt5Preview.drain). The chart refuses it together with enabled.
+func mqtt5PreviewDraining(values map[string]interface{}) bool {
+	on, _ := lookupPath(values, splitPath("mqtt5Preview.drain"))
+	return on == true && !mqtt5PreviewEnabled(values)
+}
+
+// mqtt5PreviewBroker is what the broker's permissions carry for the Preview.
+type mqtt5PreviewBroker int
+
+const (
+	mqtt5BrokerOff   mqtt5PreviewBroker = iota // nothing: no listener, no queue readers, no fence
+	mqtt5BrokerOn                              // the listener's login, the readers, the fence
+	mqtt5BrokerDrain                           // the readers and the fence, no listener login
+)
+
+func mqtt5PreviewBrokerFor(values map[string]interface{}) mqtt5PreviewBroker {
+	switch {
+	case mqtt5PreviewEnabled(values):
+		return mqtt5BrokerOn
+	case mqtt5PreviewDraining(values):
+		return mqtt5BrokerDrain
+	}
+	return mqtt5BrokerOff
+}
+
+// mqtt5PreviewReservation is the JetStream storage the Preview's three QoS 1 queues reserve on ONE
+// broker server: each lane's maxBytes once, as every lane is a stream whose replicas sit on
+// different servers. It counts while the Preview runs and while it drains, since the queues exist
+// in both. Unset caps take the chart's (and event-sources') defaults.
+func mqtt5PreviewReservation(values map[string]interface{}) int64 {
+	if mqtt5PreviewBrokerFor(values) == mqtt5BrokerOff {
+		return 0
+	}
+	perLane := messaging.MQTT5DefaultQueueMaxBytes
+	if v, ok := lookupPath(values, splitPath("mqtt5Preview.queues.maxBytes")); ok {
+		switch n := v.(type) {
+		case int:
+			perLane = int64(n)
+		case int64:
+			perLane = n
+		case float64:
+			perLane = int64(n)
+		case json.Number:
+			if i, err := n.Int64(); err == nil {
+				perLane = i
+			}
+		}
+	}
+	return int64(messaging.MQTT5LaneCount) * perLane
+}
+
 // prepareMQTT5Preview reads the owned Secret before planning and reuses the deployed
 // bcrypt hash. A new credential is persisted under the instance claim before applying
 // the broker plan, so retrying a partial apply uses the same password and curve key.
 func prepareMQTT5Preview(ctx context.Context, typed kubernetes.Interface, st *State) error {
 	st.mqtt5Preview = nil
 	enabled := mqtt5PreviewEnabled(st.ValuesOverlay)
-	if st.SkipInfrastructure && (enabled || mqtt5PreviewEnabled(st.ValuesOverlayRecorded)) {
+	// Turning drain on or off changes the broker's permissions too.
+	if st.SkipInfrastructure && (enabled || mqtt5PreviewEnabled(st.ValuesOverlayRecorded) ||
+		mqtt5PreviewBrokerFor(st.ValuesOverlay) != mqtt5PreviewBrokerFor(st.ValuesOverlayRecorded)) {
 		return errors.New("MQTT 5 Preview requires a broker apply. Run the upgrade without --skip-infrastructure")
 	}
 	if !enabled {

@@ -21,7 +21,7 @@ func TestPreviewProtectsItsBrokerSubjectsOnInstallAndUpgrade(t *testing.T) {
 	door := messaging.MQTT5AuthorizeSubject("acme")
 	inbox := messaging.InboxPrefix(messaging.MQTT5FrontendPrincipal) + ".>"
 	for _, retained := range []bool{false, true} {
-		doc, err := brokerPermissionsJSON("acme", retained, nil, true, false)
+		doc, err := brokerPermissionsJSON("acme", retained, nil, mqtt5BrokerOn, false)
 		require.NoError(t, err)
 		var users map[string]map[string]natsauth.Permissions
 		require.NoError(t, json.Unmarshal([]byte(doc), &users))
