@@ -37,7 +37,7 @@ func TestCoalescedProjectionMatchesSerialOracleOnPostgres(t *testing.T) {
 			assertProjectionReplayWith(t, newPostgresProjectionApi(t, "coalescedreplay"), c, coalescedProjection)
 		})
 	}
-	assertDroppedBatchCompositionWith(t, newPostgresProjectionApi, coalescedProjection, true)
+	assertDroppedBatchCompositionWith(t, func(t *testing.T, name string) *Api { return newPostgresProjectionApi(t, name) }, coalescedProjection, true)
 }
 
 // A coalesced replica and a legacy batching replica still contend for the same
