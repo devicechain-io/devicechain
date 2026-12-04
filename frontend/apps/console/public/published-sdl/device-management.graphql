@@ -2891,6 +2891,14 @@ type Device implements Model & TokenReference & NamedEntity & MetadataEntity & E
     """When the device was disabled, as an RFC 3339 timestamp; null while it is enabled."""
     disabledAt: String
     """
+    When this device's claim on its token began, as an RFC 3339 timestamp, for a device whose
+    token earlier belonged to a device that was deleted. A message the platform received for the
+    token before this instant was sent for that earlier device, never for this one. Null when every
+    message received for the token belongs to this device. Requires device:read. Null, too, for
+    a caller limited to part of the tenant: it is not shown to one.
+    """
+    tokenIncarnationOpenedAt: String
+    """
     The gateway this device is behind, or null when it is behind none. Only that gateway's
     credential may publish this device's telemetry on the gateway's own topics; the device's
     own credential still works as before.

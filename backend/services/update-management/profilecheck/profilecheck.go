@@ -247,3 +247,41 @@ func (c *Checker) DeviceIncarnations(ctx context.Context, tenant string, tokens 
 	}
 	return found, nil
 }
+
+const tokenIncarnation = `query($tokens: [String!]!) { devicesByToken(tokens: $tokens) { id token tokenIncarnationOpenedAt } }`
+
+var _ model.TokenIncarnationLookup = (*Checker)(nil)
+
+// TokenIncarnationOpened implements model.TokenIncarnationLookup. It is a request of its own,
+// asked only for an inventory report, so a device-management that predates the field fails
+// inventory reports (which are retried) and nothing else during a rolling upgrade.
+func (c *Checker) TokenIncarnationOpened(ctx context.Context, tenant, deviceToken string) (uint64, *time.Time, bool, error) {
+	var out struct {
+		DevicesByToken []struct {
+			ID                       string  `json:"id"`
+			Token                    string  `json:"token"`
+			TokenIncarnationOpenedAt *string `json:"tokenIncarnationOpenedAt"`
+		} `json:"devicesByToken"`
+	}
+	if err := c.client.Query(ctx, c.url, tenant, tokenIncarnation, map[string]any{"tokens": []string{deviceToken}}, &out); err != nil {
+		return 0, nil, false, fmt.Errorf("device-management token incarnation lookup: %w", err)
+	}
+	for _, d := range out.DevicesByToken {
+		if d.Token != deviceToken {
+			continue
+		}
+		id, err := deviceIncarnation(d.ID)
+		if err != nil {
+			return 0, nil, false, err
+		}
+		if d.TokenIncarnationOpenedAt == nil {
+			return id, nil, true, nil
+		}
+		opened, err := time.Parse(time.RFC3339Nano, *d.TokenIncarnationOpenedAt)
+		if err != nil || opened.IsZero() {
+			return 0, nil, false, fmt.Errorf("device-management token incarnation lookup: invalid opening %q", *d.TokenIncarnationOpenedAt)
+		}
+		return id, &opened, true, nil
+	}
+	return 0, nil, false, nil
+}

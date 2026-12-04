@@ -311,3 +311,32 @@ func TestDeviceIncarnationsRefusesInvalidAnswersAndPartialFailure(t *testing.T) 
 	require.ErrorContains(t, err, "bound")
 	require.Equal(t, 2, calls, "over-bound requests do no network I/O")
 }
+
+func TestTokenIncarnationOpenedReadsTheDevicesOpening(t *testing.T) {
+	answers := map[string]string{
+		"reused": `{"devicesByToken":[{"id":"7","token":"dev","tokenIncarnationOpenedAt":"2026-12-04T10:00:00.123456789Z"}]}`,
+		"own":    `{"devicesByToken":[{"id":"7","token":"dev","tokenIncarnationOpenedAt":null}]}`,
+		"gone":   `{"devicesByToken":[]}`,
+		"bad":    `{"devicesByToken":[{"id":"7","token":"dev","tokenIncarnationOpenedAt":"yesterday"}]}`,
+	}
+	for name, body := range answers {
+		c := New(&fakeQuerier{respond: func(map[string]any) (string, error) { return body, nil }}, "dm")
+		id, opened, found, err := c.TokenIncarnationOpened(context.Background(), "acme", "dev")
+		switch name {
+		case "reused":
+			require.NoError(t, err)
+			require.True(t, found)
+			require.EqualValues(t, 7, id)
+			require.Equal(t, time.Date(2026, 12, 4, 10, 0, 0, 123456789, time.UTC), opened.UTC())
+		case "own":
+			require.NoError(t, err)
+			require.True(t, found)
+			require.Nil(t, opened)
+		case "gone":
+			require.NoError(t, err)
+			require.False(t, found)
+		case "bad":
+			require.Error(t, err, "an unreadable opening is an error, never no opening")
+		}
+	}
+}
