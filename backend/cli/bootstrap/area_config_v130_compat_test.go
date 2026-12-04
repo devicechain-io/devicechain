@@ -226,11 +226,11 @@ func latestFinalReleaseTag(t *testing.T) string {
 	cmd.Dir = "."
 	raw, err := cmd.CombinedOutput()
 	if err != nil {
-		if _, lookupErr := exec.LookPath("git"); lookupErr != nil {
+		if _, lookupErr := exec.LookPath("git"); lookupErr != nil || strings.Contains(string(raw), "not a git repository") {
 			if os.Getenv("DC_REQUIRE_TAGS") != "" {
-				t.Fatal("DC_REQUIRE_TAGS: git is missing; CI fetches tags; a skip here only happens in a tagless checkout")
+				t.Fatalf("DC_REQUIRE_TAGS: Git repository or executable unavailable: %v\n%s", err, raw)
 			}
-			t.Skip("git is missing; CI fetches tags; a skip here only happens in a tagless checkout")
+			t.Skip("Git release tags are unavailable in this source checkout")
 		}
 		t.Fatalf("listing release tags: %v\n%s", err, raw)
 	}

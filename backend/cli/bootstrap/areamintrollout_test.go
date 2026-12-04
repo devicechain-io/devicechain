@@ -162,6 +162,10 @@ func TestTheReleaseIsHandedTheStampOfAReMintedCredential(t *testing.T) {
 		}
 		before := len(c.Actions())
 		err = applyRelease(ctx, c, st, previous, nil, set, vals, func(_ context.Context, v map[string]interface{}) error {
+			sec, err := c.CoreV1().Secrets(ns).Get(ctx, rootKeySecretName(st.Instance), metav1.GetOptions{})
+			if err != nil || string(sec.Data[rootKeySecretKey]) != st.Values["secretsRootKey"] {
+				t.Fatalf("the rollout started without the instance root-key Secret: %v", err)
+			}
 			submitted = v
 			return nil
 		})

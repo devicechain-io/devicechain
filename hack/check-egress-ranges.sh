@@ -260,11 +260,10 @@ assert_no_render_context_branches() {
   # the policy `include`s devicechain.areaLabels, so a render-context branch THERE rewrites
   # the podSelector and the policy selects no pods on every upgrade.
   #
-  # Bare words over the whole directory have zero false positives today — no template in
-  # this chart uses .Release, .Capabilities or lookup at all — which is what makes the
-  # blunt pattern affordable.
-  hits="$(grep -rnE '\.Release\b|\.Capabilities\b|\blookup\b' \
-    "$chart_dir/templates/" || true)"
+  # The root-key template emits no resources. These API reads feed refusals
+  # covered by deploy's Helm client render tests.
+  hits="$(grep -rnE '\.Release\b|\.Capabilities\b|\blookup\b' "$chart_dir/templates/" |
+    grep -vE '/validate-root-key\.yaml:[0-9]+:\{\{- (\$dedicated := lookup "v1" "Secret" \$ns \$rootName|\$config := lookup "v1" "Secret" \$ns \$configName|if or \$config \(lookup "v1" "Secret" \$ns ""\)) -\}\}$' || true)"
   if [ -n "$hits" ]; then
     echo "The egress policy template branches on render CONTEXT, which the golden cannot see:" >&2
     echo "$hits" | sed 's/^/  /' >&2

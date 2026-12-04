@@ -227,7 +227,7 @@ de servicio.
 
 Las credenciales que guarda un inquilino, como los ajustes de conectores y los secretos de cliente del proveedor de identidad, se almacenan en un
 almacén de secretos cifrado. Cada valor se sella con su propia clave de datos AES-256-GCM, y esa clave se envuelve con la
-**clave raíz** de la instancia, que reside en el Secret de Kubernetes de la instancia. Un valor es de solo escritura a través de la API: se
+**clave raíz** de la instancia, que reside en el Secret dedicado de Kubernetes `dci-<id>-root-key`. Solo lo montan las cargas que abren el almacén o derivan claves para credenciales. Un valor es de solo escritura a través de la API: se
 resuelve dentro del servidor cuando se usa y nunca se devuelve. Los cambios se auditan por quién, cuándo y qué identificador, nunca por valor.
 
 La clave raíz es lo único de lo que el almacén no puede recuperarse. Conserva una copia en custodia: sin ella, una instancia restaurada
@@ -288,8 +288,8 @@ Estas carencias son conocidas y se aceptan en la versión actual. Planifica en t
    mientras no hay líder o su almacén de mensajes está lleno, y la instancia sostiene menos tráfico, así que es para instalaciones dimensionadas para
    mantenerse por debajo de ese techo. El ajuste está desactivado por defecto; `--mqtt-fail-closed` en `dcctl bootstrap` o `dcctl upgrade` lo activa, y
    [Observabilidad](../deployment/observability.md#mqtt-fail-closed) describe el equilibrio.
-4. **La clave raíz es legible para cualquiera que pueda leer el Secret de Kubernetes de la instancia.** Restringe el acceso a ese
-   Secret y al etcd del clúster en consecuencia.
+4. **Quien pueda leer cualquiera de las dos copias tendrá acceso a la clave raíz.** Restringe el acceso a
+   `dci-<id>-root-key`, al Secret anterior `dci-<id>-config` durante la transición y al etcd del clúster.
 5. **La autenticación en dos pasos protege la contraseña, y solo la contraseña.** No obliga al plano de administración de los operadores a cumplir la exigencia de un inquilino, un atacante que conoce una contraseña y sigue adivinando al límite de bloqueo tiene alrededor de un 10 % de probabilidad al año, y quien conoce una contraseña puede mantener bloqueado el autenticador de una cuenta renovando el bloqueo. Consulta [Autenticación en dos pasos](#two-factor).
 6. **No se ha publicado ninguna prueba de penetración externa.**
 
