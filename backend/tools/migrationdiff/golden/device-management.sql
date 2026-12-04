@@ -1,5 +1,6 @@
 $$;
 $$;
+$$;
 ALTER SEQUENCE "device-management".agent_proposals_id_seq OWNED BY "device-management".agent_proposals.id;
 ALTER SEQUENCE "device-management".alarm_cycle_suppressions_id_seq OWNED BY "device-management".alarm_cycle_suppressions.id;
 ALTER SEQUENCE "device-management".alarm_dispositions_id_seq OWNED BY "device-management".alarm_dispositions.id;
@@ -70,6 +71,7 @@ ALTER SEQUENCE "device-management".semantic_contexts_id_seq OWNED BY "device-man
 ALTER SEQUENCE "device-management".static_membership_generations_id_seq OWNED BY "device-management".static_membership_generations.id;
 ALTER TABLE "device-management".entity_attributes ENABLE ALWAYS TRIGGER dc_enforce_attr_protocol;
 ALTER TABLE "device-management".entity_attributes ENABLE ALWAYS TRIGGER dc_enforce_attr_protocol_origin;
+ALTER TABLE "device-management".entity_attributes ENABLE ALWAYS TRIGGER dc_enforce_control_write;
 ALTER TABLE ONLY "device-management".agent_actuation_fences
  ADD CONSTRAINT agent_actuation_fences_pkey PRIMARY KEY (tenant_id);
 ALTER TABLE ONLY "device-management".agent_effect_outboxes
@@ -383,6 +385,10 @@ BEGIN
  IF NEW.entity_type = 'device' AND NEW.scope = 'SHARED' THEN
  shared := true;
 BEGIN
+ IF TG_OP IN ('UPDATE', 'DELETE') THEN
+ IF OLD.entity_type = 'device' AND OLD.scope = 'SHARED' THEN
+ old_tenant := OLD.tenant_id;
+BEGIN
  IF TG_TABLE_NAME = 'device_profile_versions' THEN
  IF TG_OP = 'INSERT' THEN
  IF current_setting('transaction_isolation') <> 'read committed' THEN
@@ -431,6 +437,11 @@ CREATE FUNCTION "device-management".dc_require_attr_protocol_origin() RETURNS tr
  AS $$
 DECLARE
  shared boolean := false;
+CREATE FUNCTION "device-management".dc_require_control_write() RETURNS trigger
+ LANGUAGE plpgsql
+ AS $$
+DECLARE
+ old_tenant text;
 CREATE INDEX "idx_device-management_agent_effect_outboxes_created_at" ON "device-management".agent_effect_outboxes USING btree (created_at);
 CREATE INDEX "idx_device-management_agent_proposals_deleted_at" ON "device-management".agent_proposals USING btree (deleted_at);
 CREATE INDEX "idx_device-management_agent_proposals_expires_at" ON "device-management".agent_proposals USING btree (expires_at);
@@ -1430,9 +1441,11 @@ CREATE TABLE "device-management".control_admission_policies (
  effective character varying(16) NOT NULL,
  revision bigint NOT NULL,
  synced_at timestamp with time zone,
+ activation_epoch bigint,
  CONSTRAINT control_admission_policies_effective_check CHECK (((effective)::text = 'SHADOW'::text)),
  CONSTRAINT control_admission_policies_requested_check CHECK (((requested)::text = ANY ((ARRAY['INHERIT'::character varying, 'SHADOW'::character varying])::text[]))),
- CONSTRAINT control_admission_policies_revision_check CHECK ((revision >= 0))
+ CONSTRAINT control_admission_policies_revision_check CHECK ((revision >= 0)),
+ CONSTRAINT control_guard_shadow_only CHECK ((activation_epoch IS NULL))
 );
 CREATE TABLE "device-management".control_claim_events (
  id bigint NOT NULL,
@@ -2395,6 +2408,7 @@ CREATE TRIGGER automation_review_guard_version_insert BEFORE INSERT ON "device-m
 CREATE TRIGGER automation_review_guard_version_update BEFORE UPDATE ON "device-management".device_profile_versions FOR EACH ROW EXECUTE FUNCTION "device-management".automation_review_guard();
 CREATE TRIGGER dc_enforce_attr_protocol BEFORE INSERT OR DELETE OR UPDATE ON "device-management".entity_attributes FOR EACH ROW EXECUTE FUNCTION "device-management".dc_require_attr_protocol();
 CREATE TRIGGER dc_enforce_attr_protocol_origin BEFORE INSERT OR DELETE OR UPDATE ON "device-management".entity_attributes FOR EACH ROW EXECUTE FUNCTION "device-management".dc_require_attr_protocol_origin();
+CREATE TRIGGER dc_enforce_control_write BEFORE INSERT OR DELETE OR UPDATE ON "device-management".entity_attributes FOR EACH ROW EXECUTE FUNCTION "device-management".dc_require_control_write();
 CREATE UNIQUE INDEX idx_command_definition_profile_key ON "device-management".command_definitions USING btree (device_profile_id, command_key);
 CREATE UNIQUE INDEX idx_device_claim_device ON "device-management".device_claims USING btree (device_id);
 CREATE UNIQUE INDEX idx_device_credential_lookup ON "device-management".device_credentials USING btree (tenant_id, credential_type, credential_id) WHERE (deleted_at IS NULL);
@@ -2513,7 +2527,15 @@ END IF;
 END IF;
 END IF;
 END IF;
+END IF;
+END IF;
+END IF;
+END IF;
+END IF;
+END IF;
+END IF;
 END LOOP;
+END;
 END;
 END;
 END;
@@ -2569,6 +2591,11 @@ IF TG_OP = 'DELETE' THEN
  RETURN OLD;
 IF TG_OP = 'DELETE' THEN
  RETURN OLD;
+IF TG_OP = 'DELETE' THEN
+ RETURN OLD;
+IF TG_OP IN ('INSERT', 'UPDATE') THEN
+ IF NEW.entity_type = 'device' AND NEW.scope = 'SHARED' THEN
+ new_tenant := NEW.tenant_id;
 IF TG_OP IN ('UPDATE', 'DELETE') THEN
  IF OLD.entity_type = 'device' AND OLD.scope = 'SHARED'
  AND current_setting('devicechain.attr_protocol', true) IS DISTINCT FROM '1' THEN
@@ -2589,6 +2616,15 @@ IF TG_TABLE_NAME = 'devices' THEN
  IF OLD.device_type_id IS DISTINCT FROM NEW.device_type_id AND OLD.device_type_id IS NOT NULL THEN
  IF current_setting('transaction_isolation') <> 'read committed' THEN
  RAISE EXCEPTION USING ERRCODE = 'DCR02', MESSAGE = 'PROFILE_PROTECTED: changing device profiles, their versions or bindings requires READ COMMITTED isolation';
+IF old_tenant IS NOT NULL OR new_tenant IS NOT NULL THEN
+ IF EXISTS (
+ SELECT 1 FROM "device-management".control_admission_policies p
+ WHERE p.tenant_id IN (old_tenant, new_tenant) AND p.effective = 'ENFORCE' AND p.activation_epoch > 0
+ AND current_setting('devicechain.control_write', true)
+ IS DISTINCT FROM format('%s:%s:%s', p.activation_epoch, p.revision, p.tenant_id)
+ AND (TG_OP <> 'DELETE' OR current_setting('devicechain.attr_purge_tenant', true) IS DISTINCT FROM p.tenant_id)
+ ) THEN
+ RAISE EXCEPTION 'device SHARED attribute write without a current control marker' USING ERRCODE = 'DCC01';
 IF p IS NOT NULL THEN
  PERFORM 1 FROM "device-management".device_profiles WHERE id = p FOR SHARE;
 IF shared THEN
@@ -2612,6 +2648,8 @@ RETURN NEW;
 RETURN NEW;
 RETURN NEW;
 RETURN NEW;
+RETURN NEW;
 RETURN OLD;
 SELECT t.profile_id INTO p FROM "device-management".device_types t WHERE t.id = OLD.device_type_id;
+new_tenant text;
 started_with text;

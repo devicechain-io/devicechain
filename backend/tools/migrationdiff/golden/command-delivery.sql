@@ -1,3 +1,4 @@
+$$;
 ALTER SEQUENCE "command-delivery".agent_proposals_id_seq OWNED BY "command-delivery".agent_proposals.id;
 ALTER SEQUENCE "command-delivery".audit_events_id_seq OWNED BY "command-delivery".audit_events.id;
 ALTER SEQUENCE "command-delivery".campaign_cycles_id_seq OWNED BY "command-delivery".campaign_cycles.id;
@@ -7,6 +8,7 @@ ALTER SEQUENCE "command-delivery".command_batches_id_seq OWNED BY "command-deliv
 ALTER SEQUENCE "command-delivery".commands_id_seq OWNED BY "command-delivery".commands.id;
 ALTER SEQUENCE "command-delivery".device_gate_syncs_id_seq OWNED BY "command-delivery".device_gate_syncs.id;
 ALTER SEQUENCE "command-delivery".device_gates_id_seq OWNED BY "command-delivery".device_gates.id;
+ALTER TABLE "command-delivery".commands ENABLE ALWAYS TRIGGER dc_enforce_dispatch_control;
 ALTER TABLE ONLY "command-delivery".agent_actuation_fences
  ADD CONSTRAINT agent_actuation_fences_pkey PRIMARY KEY (tenant_id);
 ALTER TABLE ONLY "command-delivery".agent_proposals
@@ -48,6 +50,14 @@ ALTER TABLE ONLY "command-delivery".device_gates
 ALTER TABLE ONLY "command-delivery".device_gates ALTER COLUMN id SET DEFAULT nextval('"command-delivery".device_gates_id_seq'::regclass);
 ALTER TABLE ONLY "command-delivery".purged_tenants
  ADD CONSTRAINT purged_tenants_pkey PRIMARY KEY (token, epoch);
+BEGIN
+ IF NEW.status IS DISTINCT FROM 'SENT' THEN
+ RETURN NEW;
+CREATE FUNCTION "command-delivery".dc_require_dispatch_control() RETURNS trigger
+ LANGUAGE plpgsql
+ AS $$
+DECLARE
+ active_epoch bigint;
 CREATE INDEX "idx_command-delivery_agent_proposals_deleted_at" ON "command-delivery".agent_proposals USING btree (deleted_at);
 CREATE INDEX "idx_command-delivery_agent_proposals_expires_at" ON "command-delivery".agent_proposals USING btree (expires_at);
 CREATE INDEX "idx_command-delivery_agent_proposals_proposer_client" ON "command-delivery".agent_proposals USING btree (proposer_client);
@@ -304,7 +314,9 @@ CREATE TABLE "command-delivery".command_control_verdicts (
  source_epoch bigint NOT NULL,
  read_at timestamp with time zone NOT NULL,
  refresh_after timestamp with time zone NOT NULL,
- decision text NOT NULL
+ decision text NOT NULL,
+ activation_epoch bigint,
+ policy_revision bigint
 );
 CREATE TABLE "command-delivery".command_delivery_migrations (
  id character varying(255) NOT NULL
@@ -391,9 +403,11 @@ CREATE TABLE "command-delivery".control_admission_policies (
  effective character varying(16) NOT NULL,
  revision bigint NOT NULL,
  synced_at timestamp with time zone,
+ activation_epoch bigint,
  CONSTRAINT control_admission_policies_effective_check CHECK (((effective)::text = 'SHADOW'::text)),
  CONSTRAINT control_admission_policies_requested_check CHECK (((requested)::text = ANY ((ARRAY['INHERIT'::character varying, 'SHADOW'::character varying])::text[]))),
- CONSTRAINT control_admission_policies_revision_check CHECK ((revision >= 0))
+ CONSTRAINT control_admission_policies_revision_check CHECK ((revision >= 0)),
+ CONSTRAINT control_guard_shadow_only CHECK ((activation_epoch IS NULL))
 );
 CREATE TABLE "command-delivery".device_gate_syncs (
  id bigint NOT NULL,
@@ -415,6 +429,7 @@ CREATE TABLE "command-delivery".purged_tenants (
  planted_at timestamp with time zone NOT NULL,
  completed_at timestamp with time zone
 );
+CREATE TRIGGER dc_enforce_dispatch_control BEFORE INSERT OR UPDATE ON "command-delivery".commands FOR EACH ROW EXECUTE FUNCTION "command-delivery".dc_require_dispatch_control();
 CREATE UNIQUE INDEX uix_agent_proposals_request ON "command-delivery".agent_proposals USING btree (tenant_id, proposer_client, proposer_sub, request_id) WHERE (deleted_at IS NULL);
 CREATE UNIQUE INDEX uix_agent_proposals_tenant_token ON "command-delivery".agent_proposals USING btree (tenant_id, token) WHERE (deleted_at IS NULL);
 CREATE UNIQUE INDEX uix_campaign_cycles_key ON "command-delivery".campaign_cycles USING btree (tenant_id, campaign_id, cycle_key);
@@ -426,3 +441,46 @@ CREATE UNIQUE INDEX uix_commands_tenant_proposal ON "command-delivery".commands 
 CREATE UNIQUE INDEX uix_commands_tenant_token ON "command-delivery".commands USING btree (tenant_id, token) WHERE (deleted_at IS NULL);
 CREATE UNIQUE INDEX uix_device_gate_syncs_tenant ON "command-delivery".device_gate_syncs USING btree (tenant_id);
 CREATE UNIQUE INDEX uix_device_gates_tenant_device ON "command-delivery".device_gates USING btree (tenant_id, device_token);
+END IF;
+END IF;
+END IF;
+END IF;
+END IF;
+END IF;
+END;
+IF NEW.dispatch_nonce IS NOT NULL AND NEW.dispatch_nonce <> ''
+ AND NEW.dispatch_nonce IS DISTINCT FROM OLD.dispatch_nonce
+ AND (NEW.tenant_id, NEW.id, NEW.token, NEW.created_at, NEW.device_token, NEW.name,
+ NEW.origin_class, NEW.control_kind, NEW.control_writer)
+ IS NOT DISTINCT FROM
+ (OLD.tenant_id, OLD.id, OLD.token, OLD.created_at, OLD.device_token, OLD.name,
+ OLD.origin_class, OLD.control_kind, OLD.control_writer)
+ AND EXISTS (
+ SELECT 1 FROM "command-delivery".command_control_verdicts v
+ JOIN "command-delivery".command_control_floors f
+ USING (tenant_id, placement_epoch, incarnation, generation, coverage_epoch, source_epoch)
+ WHERE v.tenant_id = OLD.tenant_id AND v.command_id = OLD.id
+ AND v.token = OLD.token AND v.created_at = OLD.created_at
+ AND v.device = OLD.device_token AND v.point = OLD.name
+ AND v.status = OLD.status AND v.dispatch_nonce IS NOT DISTINCT FROM OLD.dispatch_nonce
+ AND v.activation_epoch = active_epoch AND v.policy_revision = active_revision
+ AND f.synced_at > statement_timestamp() - interval '2 seconds'
+ AND v.refresh_after > statement_timestamp()
+ AND v.decision::jsonb ->> 'Result' IN ('ADMITTED', 'MANUAL_OVER_HOLD')
+ ) THEN
+ RETURN NEW;
+IF NOT FOUND THEN
+ RETURN NEW;
+IF TG_OP = 'INSERT' THEN
+ RETURN NULL;
+IF TG_OP = 'UPDATE' THEN
+ IF OLD.status = 'SENT' AND NEW.dispatch_nonce IS NOT DISTINCT FROM OLD.dispatch_nonce THEN
+ RETURN NEW;
+RETURN NULL;
+SELECT p.activation_epoch, p.revision INTO active_epoch, active_revision
+ FROM "command-delivery".control_admission_policies p
+ WHERE p.tenant_id IN (previous_tenant, NEW.tenant_id) AND p.effective = 'ENFORCE' AND p.activation_epoch > 0
+ LIMIT 1;
+active_revision bigint;
+previous_tenant := OLD.tenant_id;
+previous_tenant text;
