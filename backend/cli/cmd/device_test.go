@@ -20,6 +20,34 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestDeviceCredentialsShowsPinsAndRenewalHistory(t *testing.T) {
+	registered, remaining, err := rootCmd.Find([]string{"device", "credentials"})
+	require.NoError(t, err)
+	require.Empty(t, remaining)
+	require.Equal(t, "credentials", registered.Name())
+
+	f := newRelationshipFixture(t)
+	f.respond = func(query string, variables map[string]any) string {
+		assert.Contains(t, query, "deviceCredentials")
+		assert.Contains(t, query, "deviceCertificateRenewals")
+		assert.Contains(t, query, "supersededAt")
+		assert.Equal(t, map[string]any{"device": "pump-1", "page": float64(2), "size": float64(3), "before": "42"}, variables)
+		return `{"data":{"deviceCredentials":{"results":[{"token":"pin-1","enabled":true}]},"deviceCertificateRenewals":[{"id":"41","supersededAt":"2026-12-02T12:00:00Z"}]}}`
+	}
+	var out bytes.Buffer
+	cmd := newDeviceCredentialsCmd()
+	cmd.SetOut(&out)
+	cmd.SetArgs(append(f.credentials(), "pump-1", "--tls=false", "--page", "2", "--page-size", "3", "--before-renewal", "42"))
+	require.NoError(t, cmd.Execute())
+	assert.Equal(t, 1, f.calls)
+	assert.JSONEq(t, `{"credentials":[{"token":"pin-1","enabled":true}],"certificateRenewals":[{"id":"41","supersededAt":"2026-12-02T12:00:00Z"}]}`, out.String())
+
+	cmd = newDeviceCredentialsCmd()
+	cmd.SetArgs(append(f.credentials(), "pump-1", "--page-size", "1001"))
+	require.ErrorContains(t, cmd.Execute(), "--page-size")
+	assert.Equal(t, 1, f.calls)
+}
+
 // registerStub answers the endpoint the way the platform does, under the /api/device-management
 // prefix the dcctl --server convention puts in front of it.
 type registerStub struct {

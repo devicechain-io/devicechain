@@ -285,6 +285,9 @@ func (c *CalloutResponder) unknownX509Pin(ctx context.Context, req jwt.Authoriza
 		},
 	})
 	if err != nil {
+		if errors.Is(err, model.ErrX509RenewalBusy) {
+			return nil, x509ResultJitBusy
+		}
 		var refusal *model.ProvisioningRefusal
 		if errors.As(err, &refusal) {
 			log.Debug().Str("tenant", tenant).Str("host", host).Str("code", refusal.Code).Str("reason", refusal.Reason).
@@ -312,6 +315,8 @@ func (c *CalloutResponder) unknownX509Pin(ctx context.Context, req jwt.Authoriza
 		outcome = x509ResultJitAdopted
 	case model.ProvisionReplayed:
 		outcome = x509ResultJitReplayed
+	case model.ProvisionRenewed:
+		outcome = x509ResultJitRenewed
 	default:
 		log.Error().Str("tenant", tenant).Str("outcome", string(res.Outcome)).Msg("Auth-callout got an unknown registration outcome.")
 		return nil, x509ResultError

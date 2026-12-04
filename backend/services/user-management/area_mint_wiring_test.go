@@ -14,6 +14,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/devicechain-io/dc-microservice/auth"
+	"github.com/devicechain-io/dc-user-management/identity"
 )
 
 // The area-bound mint as main.go wires it: on the internal listener and not the public one, reading
@@ -35,7 +36,7 @@ func TestAreaMintIsWiredOnTheInternalListenerWithTheProductionCeiling(t *testing
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "automation", auth.AreaMintCredentialKey), []byte(credential+"\n"), 0o600))
 
 	registerKeyHandlers()
-	registerServiceTokenHandler()
+	registerServiceTokenHandler(identity.ServiceTokenCeilingObserve)
 	registerOAuthHandlersIfEnabled()
 	registerSsoHandlersIfEnabled()
 	registerAdminHandler()
@@ -96,7 +97,7 @@ func TestAreaMintWithNoMountedCredentialIsUnauthorized(t *testing.T) {
 	prevDir := areaMintCredentialDir
 	t.Cleanup(func() { areaMintCredentialDir = prevDir })
 	areaMintCredentialDir = t.TempDir()
-	registerServiceTokenHandler()
+	registerServiceTokenHandler(identity.ServiceTokenCeilingObserve)
 
 	internal := httptest.NewServer(internalAuthMux())
 	defer internal.Close()
@@ -129,7 +130,7 @@ func TestAreaMintMountedCredentialUnavailableStays503(t *testing.T) {
 			case "unreadable file":
 				require.NoError(t, os.Mkdir(file, 0o700))
 			}
-			registerServiceTokenHandler()
+			registerServiceTokenHandler(identity.ServiceTokenCeilingObserve)
 			rec := httptest.NewRecorder()
 			internalAuthMux().ServeHTTP(rec, httptest.NewRequest(http.MethodPost, auth.AreaServiceTokenPath, strings.NewReader(`{"authorities":["device:read"]}`)))
 			require.Equal(t, http.StatusServiceUnavailable, rec.Code)

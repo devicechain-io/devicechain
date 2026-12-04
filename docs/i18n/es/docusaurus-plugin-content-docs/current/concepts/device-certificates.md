@@ -9,7 +9,7 @@ Un dispositivo puede demostrar quién es con un **certificado de cliente** en lu
 Esta página explica cómo decide la plataforma confiar en un certificado y dónde se detiene esa confianza. Para configurarlo, sigue [Conectar con un certificado](../guides/device-x509.md); la parte de la consola está en [Aprovisionamiento y anclas de confianza](../user-guide/provisioning-and-trust-anchors.md). Para operar el broker y vigilarlo, consulta [Autenticación por certificado](../deployment/device-certificates.md).
 
 :::note Estado
-Disponible por **MQTT en el broker de la plataforma**. HTTP y LwM2M no aceptan certificados de cliente, el SDK de C# solo puede presentarlo con claves RSA y ECDSA, y la renovación de un certificado por sí sola aún no está disponible. [Lo que no se admite](#not-supported) enumera todo lo que queda fuera.
+Disponible por **MQTT en el broker de la plataforma**. HTTP y LwM2M no aceptan certificados de cliente. El SDK de C# presenta certificados de cliente con claves RSA y ECDSA. Consulta [lo que no se admite](#not-supported).
 :::
 
 ## El ancla de confianza es el límite de la identidad {#trust-anchor}
@@ -65,7 +65,11 @@ Un dispositivo que creas de antemano y reservas para un perfil de certificado de
 
 Un certificado puede encadenar con las anclas de más de un perfil. Gana el perfil cuyo ancla está **más cerca del certificado**, de modo que un perfil anclado en un intermedio tiene prioridad sobre uno anclado en su raíz. Si dos perfiles utilizables empatan a la misma distancia, la conexión se rechaza en lugar de adivinar, y salta la alerta `DeviceX509JitMisconfigured`. Da a cada perfil su propio ancla, o ancla uno en una CA más estrecha.
 
-El registro en la primera conexión **crea** dispositivos con la estrategia `ALLOW_NEW`. Con `ALLOW_NEW`, cualquier certificado que emita la CA del ancla, con un nombre común que ningún dispositivo haya usado, registra un dispositivo nuevo, hasta el `maxDevices` del perfil. Si eso es demasiado abierto, ancla en el intermedio más estrecho, fija un tope y deshabilita el ancla ante un compromiso. Adoptar un dispositivo que creaste y reservaste de antemano, y aceptar un certificado renovado para un dispositivo que ya tiene uno, todavía no están disponibles.
+El registro en la primera conexión **crea** dispositivos con la estrategia `ALLOW_NEW`. Con `ALLOW_NEW`, cualquier certificado que emita la CA del ancla, con un nombre común que ningún dispositivo haya usado, registra un dispositivo nuevo, hasta el `maxDevices` del perfil. Si eso es demasiado abierto, ancla en el intermedio más estrecho, fija un tope y deshabilita el ancla ante un compromiso. Todavía no se pueden adoptar dispositivos creados y reservados de antemano.
+
+Un operador puede habilitar la renovación en el mismo dispositivo en un perfil de aprovisionamiento por certificado. El nuevo certificado debe conservar el nombre común y la clave pública del dispositivo y encadenarse a la misma ancla. Consulta [cómo renovar](../guides/device-x509.md#renewal).
+
+Si se compromete una clave privada, revoca su certificado más antiguo en el historial de renovaciones. Esto revoca todas las credenciales fijadas de esa cadena de renovaciones que comparten la clave, incluidas las que ya se usaron. Emite un certificado con una clave nueva y fíjalo manualmente.
 
 ## Cuánto dura una sesión {#session-lifetime}
 
@@ -104,7 +108,7 @@ Un rechazo por lista o por revocación manual se cuenta como `cert_revoked`, y u
 
 - **Restricciones de nombre.** Una CA con restricciones de nombre se rechaza, como se explicó arriba.
 - **Descargar una CRL por cuenta propia, y OCSP que termine sesiones.** Las listas se suben al ancla de confianza; la plataforma nunca descarga una. Existe una comprobación OCSP en la conexión, por ancla y desactivada por defecto, pero una respuesta revocada todavía no termina las sesiones abiertas ni actualiza el almacén de revocaciones, y no hay actualización en segundo plano. Consulta [Revocación](#revocation).
-- **Renovación por sí sola, y adoptar un dispositivo después de restablecer su aprovisionamiento.** Un dispositivo que tiene un certificado y luego presenta otro distinto se rechaza (`ALREADY_PROVISIONED`) cuando se conecta para registrarse. Hasta que llegue la renovación, añade el certificado nuevo como credencial fijada (un dispositivo puede tener tres) antes de que caduque el anterior.
+- **Adoptar un dispositivo tras restablecer su aprovisionamiento.** Fija un certificado manualmente para restaurar el acceso por certificado de ese dispositivo.
 - **Claves Ed25519 en el SDK de C#.** El SDK presenta un certificado de cliente, pero .NET no tiene Ed25519, así que no puede presentar uno con ese tipo de clave.
 - **Ingesta HTTP y LwM2M.** Ninguna se autentica con un certificado de cliente. Los dispositivos HTTP usan un token o una credencial básica, y los de LwM2M usan claves precompartidas. Un certificado presentado por MQTT con un usuario distinto de `{tenant}:@x509` se ignora, y la conexión se juzga por su token o contraseña como antes.
 - **Otros brokers.** Solo el broker propio de la plataforma autentica por certificado. Un dispositivo que se conecta a través de un broker externo del operador no está cubierto.

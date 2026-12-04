@@ -16,9 +16,8 @@ import (
 )
 
 // ServiceCeilingObserver judges every service-token mint request against the authority ceiling
-// (auth.CheckServiceCeiling) and RECORDS the verdict. It never refuses: in this release the
-// ceiling is observed only, and the token is minted whatever the verdict. A nil observer
-// records nothing, so a test or build that does not wire one behaves exactly as before.
+// (auth.CheckServiceCeiling) and records the verdict for the mint handler. A nil observer
+// still computes the verdict.
 //
 //	devicechain_<subsystem>_service_token_checks_total{caller, verdict}
 //
@@ -57,8 +56,7 @@ func NewServiceCeilingObserver(reg prometheus.Registerer, subsystem string) *Ser
 		Namespace: "devicechain", Subsystem: subsystem, Name: "service_token_checks_total",
 		Help: "Service-token mint requests judged against the per-caller authority ceiling, by caller " +
 			"(a service from the ceiling table, or \"other\") and verdict (within_ceiling, over_ceiling, " +
-			"wildcard, unknown_caller). Recorded after the shared secret verified. OBSERVE ONLY: the token " +
-			"is minted whatever the verdict; a non-within verdict is one that a later release refuses.",
+			"wildcard, unknown_caller). Recorded after authentication and request validation, before signing.",
 	}, []string{"caller", "verdict"})
 	callers := append(auth.ServiceCallerNames(), auth.UnknownCallerLabel)
 	for _, c := range callers {
@@ -87,7 +85,7 @@ func (o *ServiceCeilingObserver) Observe(subject string, authorities []string) a
 		}
 		log.Warn().Str("subject", clip(subject)).Str("caller", res.Caller).
 			Str("verdict", string(res.Verdict)).Strs("offending", quoted).
-			Msg("service-token request outside the caller's authority ceiling (observe only: the mint is not refused)")
+			Msg("service-token request outside the caller's authority ceiling")
 	}
 	return res
 }

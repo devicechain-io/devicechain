@@ -269,11 +269,24 @@ func (api *Api) DrainSessionKicks(ctx context.Context, pageSize int) (SessionKic
 	if err != nil {
 		return res, fmt.Errorf("listing tenants with pending session kicks: %w", err)
 	}
-	revTenants, err := api.tenantsOwingRevocationKicks(ctx)
-	if err != nil {
-		return res, fmt.Errorf("listing tenants with pending certificate-revocation kicks: %w", err)
+	certificateQueues := []struct {
+		model  any
+		reason string
+	}{
+		{&PendingRevocationKick{}, messaging.SessionKickCertificateRevoked},
 	}
-	tenants = mergeSortedTenants(tenants, revTenants)
+	retirements, err := api.tenantsOwingCertificateKicks(ctx, &PendingCertificateRetirementKick{})
+	if err != nil {
+		return res, err
+	}
+	tenants = mergeSortedTenants(tenants, retirements)
+	for _, queue := range certificateQueues {
+		owing, err := api.tenantsOwingCertificateKicks(ctx, queue.model)
+		if err != nil {
+			return res, fmt.Errorf("listing tenants with pending %s kicks: %w", queue.reason, err)
+		}
+		tenants = mergeSortedTenants(tenants, owing)
+	}
 	// A tenant owing only an unexpanded revocation marker (a crash between the revocation's commit and
 	// its expansion) owes a kick as well: its per-device rows do not exist yet.
 	owingMarkers, err := api.tenantsOwingMarkers(ctx)
@@ -284,6 +297,10 @@ func (api *Api) DrainSessionKicks(ctx context.Context, pageSize int) (SessionKic
 	res.Tenants = len(tenants)
 	var lastErr error
 	for _, tenant := range tenants {
+		if err := api.drainRetirementKicks(ctx, tenant, pageSize); err != nil {
+			res.Failed++
+			lastErr = err
+		}
 		if _, err := api.expandRevocationMarkers(ctx, tenant, 0); err != nil {
 			res.Failed++
 			lastErr = err
@@ -303,17 +320,18 @@ func (api *Api) DrainSessionKicks(ctx context.Context, pageSize int) (SessionKic
 				break
 			}
 		}
-		// The certificate-revocation queue is its own table (see PendingRevocationKick).
-		passStarted = time.Now()
-		for page := 0; page < maxDrainPagesPerTenant && time.Since(passStarted) < sessionKickPassBudget; page++ {
-			if err := api.drainRevocationKicks(ctx, tenant, pageSize, 0); err != nil {
-				res.Failed++
-				lastErr = err
-				break
-			}
-			more, merr := api.hasDueRevocationKicks(ctx, tenant)
-			if merr != nil || !more {
-				break
+		for _, queue := range certificateQueues {
+			passStarted = time.Now()
+			for page := 0; page < maxDrainPagesPerTenant && time.Since(passStarted) < sessionKickPassBudget; page++ {
+				if err := api.drainCertificateKicks(ctx, tenant, pageSize, 0, queue.model, queue.reason); err != nil {
+					res.Failed++
+					lastErr = err
+					break
+				}
+				more, merr := api.hasDueCertificateKicks(ctx, tenant, queue.model)
+				if merr != nil || !more {
+					break
+				}
 			}
 		}
 	}

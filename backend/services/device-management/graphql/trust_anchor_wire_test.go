@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/devicechain-io/dc-device-management/model"
+	dmtest "github.com/devicechain-io/dc-device-management/test"
 	"github.com/devicechain-io/dc-microservice/auth"
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/glebarez/sqlite"
@@ -98,8 +99,8 @@ func newTrustAnchorWireFixture(t *testing.T) scopeFixture {
 		t.Fatal(err)
 	}
 	return seedScopeFixture(t, db, &model.ProvisioningProfile{}, &model.DeviceCredential{},
-		&model.DeviceTrustAnchor{}, &model.PendingSessionKick{}, &model.PendingRevocationKick{}, &model.PendingRevocationExpansion{}, &model.PendingRevocationExpansionSerial{}, &model.DeviceRevocationIssuer{},
-		&model.DeviceRevocationList{}, &model.DeviceRevokedCertificate{}, &model.DeviceCredentialChainLink{})
+		&model.DeviceTrustAnchor{}, &model.PendingSessionKick{}, &model.PendingRevocationKick{}, &model.PendingCertificateRetirementKick{}, &model.PendingRevocationExpansion{}, &model.PendingRevocationExpansionSerial{}, &model.DeviceRevocationIssuer{},
+		&model.DeviceRevocationList{}, &model.DeviceRevokedCertificate{}, &model.DevicePastRevokedSerial{}, &model.DeviceCredentialChainLink{}, &model.DeviceCertificateRenewal{})
 }
 
 func errCode(t *testing.T, s served) any {
@@ -108,6 +109,111 @@ func errCode(t *testing.T, s served) any {
 		t.Fatalf("want exactly one error, got %v", s.errs)
 	}
 	return s.errs[0].Extensions["code"]
+}
+
+func TestCertificateRenewalSettingsAndHistoryOverTheWire(t *testing.T) {
+	f := newTrustAnchorWireFixture(t)
+	ctx := f.operator()
+	ca := newWirePki(t, nil, "Renewal Root", true)
+	anchor := serve(t, ctx, wireCreateAnchor, map[string]any{"request": map[string]any{
+		"token": "renewal-root", "certificatePem": ca.pem(),
+	}})
+	if len(anchor.errs) != 0 {
+		t.Fatal(anchor.errs)
+	}
+	const create = `mutation ($r: ProvisioningProfileCreateRequest!) {
+	  createProvisioningProfile(request: $r) { profile { x509RenewalEnabled x509RenewalGraceSeconds x509RetireOnFirstUse } }
+	}`
+	created := serve(t, ctx, create, map[string]any{"r": map[string]any{
+		"token": "renewal-profile", "provisionKey": "renewal-key", "strategy": "ALLOW_NEW", "enabled": true,
+		"deviceTypeToken": "pump", "trustAnchorToken": "renewal-root",
+	}})
+	if len(created.errs) != 0 {
+		t.Fatal(created.errs)
+	}
+	fields := created.data["createProvisioningProfile"].(map[string]any)["profile"].(map[string]any)
+	if fields["x509RenewalEnabled"] != false || fields["x509RenewalGraceSeconds"] != float64(0) || fields["x509RetireOnFirstUse"] != false {
+		t.Fatalf("create settings = %v", fields)
+	}
+	const update = `mutation ($token: String!, $input: X509RenewalPolicyInput!) {
+	  setProvisioningProfileRenewal(token: $token, input: $input) { x509RenewalEnabled x509RenewalGraceSeconds x509RetireOnFirstUse }
+	}`
+	setPolicy := func(c context.Context, token string, input map[string]any) served {
+		return serve(t, c, update, map[string]any{"token": token, "input": input})
+	}
+	viewer := f.withClaims(&auth.Claims{TokenType: auth.TokenTypeAccess, Tenant: scopeTenant, Authorities: []string{string(auth.DeviceRead)}})
+	writer := f.withClaims(&auth.Claims{TokenType: auth.TokenTypeAccess, Tenant: scopeTenant, Authorities: []string{string(auth.DeviceWrite)}})
+	updated := setPolicy(writer, "renewal-profile", map[string]any{"enabled": true, "graceSeconds": 120, "retireOnFirstUse": true})
+	if len(updated.errs) != 0 {
+		t.Fatal(updated.errs)
+	}
+	fields = updated.data["setProvisioningProfileRenewal"].(map[string]any)
+	if fields["x509RenewalEnabled"] != true || fields["x509RenewalGraceSeconds"] != float64(120) || fields["x509RetireOnFirstUse"] != true {
+		t.Fatalf("update settings = %v", fields)
+	}
+	refused := setPolicy(viewer, "renewal-profile", map[string]any{"enabled": false})
+	if code := errCode(t, refused); code != "FORBIDDEN" {
+		t.Fatalf("device:read changed renewal settings, errors = %v", refused.errs)
+	}
+	for _, input := range []map[string]any{
+		{"graceSeconds": -1}, {"graceSeconds": 604801}, {"graceSeconds": nil},
+		{"enabled": nil}, {"retireOnFirstUse": nil},
+	} {
+		if bad := setPolicy(ctx, "renewal-profile", input); len(bad.errs) != 1 {
+			t.Fatalf("invalid renewal settings %v, errors = %v", input, bad.errs)
+		}
+	}
+	f.api.EnrollmentKeys = dmtest.EnrollmentKeys()
+	secretProfile := serve(t, ctx, create, map[string]any{"r": map[string]any{
+		"token": "secret-profile", "provisionKey": "secret-key", "strategy": "ALLOW_NEW", "enabled": true,
+		"deviceTypeToken": "pump",
+	}})
+	if len(secretProfile.errs) != 0 {
+		t.Fatal(secretProfile.errs)
+	}
+	if bad := setPolicy(ctx, "secret-profile", map[string]any{"enabled": true}); len(bad.errs) != 1 {
+		t.Fatalf("renewal was accepted on a secret profile, errors = %v", bad.errs)
+	}
+	const rename = `mutation {
+	  updateProvisioningProfile(token: "renewal-profile", request: {name: "Renamed"}) { name x509RenewalEnabled x509RenewalGraceSeconds x509RetireOnFirstUse }
+	}`
+	renamed := serve(t, ctx, rename, nil)
+	if len(renamed.errs) != 0 {
+		t.Fatal(renamed.errs)
+	}
+	fields = renamed.data["updateProvisioningProfile"].(map[string]any)
+	if fields["name"] != "Renamed" || fields["x509RenewalEnabled"] != true || fields["x509RenewalGraceSeconds"] != float64(120) || fields["x509RetireOnFirstUse"] != true {
+		t.Fatalf("settings after rename = %v", fields)
+	}
+	updated = setPolicy(ctx, "renewal-profile", map[string]any{"graceSeconds": 0, "retireOnFirstUse": false})
+	if len(updated.errs) != 0 {
+		t.Fatal(updated.errs)
+	}
+	fields = updated.data["setProvisioningProfileRenewal"].(map[string]any)
+	if fields["x509RenewalEnabled"] != true || fields["x509RenewalGraceSeconds"] != float64(0) || fields["x509RetireOnFirstUse"] != false {
+		t.Fatalf("partial renewal update = %v", fields)
+	}
+
+	devices, err := f.api.DevicesByToken(ctx, []string{"acme-pump"})
+	if err != nil || len(devices) != 1 {
+		t.Fatalf("test device = %v, %v", devices, err)
+	}
+	row := model.DeviceCertificateRenewal{ID: 10, DeviceId: devices[0].ID, PredecessorToken: "old", ReplacementToken: "new", PredecessorExpiresAt: time.Now()}
+	if err := f.api.RDB.DB(ctx).Create(&row).Error; err != nil {
+		t.Fatal(err)
+	}
+	const query = `{ deviceCertificateRenewals(deviceToken: "acme-pump") { id predecessorToken replacementToken firstUsedAt retiredAt supersededAt } }`
+	history := serve(t, ctx, query, nil)
+	if len(history.errs) != 0 {
+		t.Fatal(history.errs)
+	}
+	rows := history.data["deviceCertificateRenewals"].([]any)
+	if len(rows) != 1 || rows[0].(map[string]any)["replacementToken"] != "new" {
+		t.Fatalf("history = %v", rows)
+	}
+	if refused := serve(t, viewer, query, nil); len(refused.errs) == 0 {
+		t.Fatal("a viewer read credential renewal history")
+	}
 }
 
 func TestTrustAnchorAndCertificateCredentialOverTheWire(t *testing.T) {

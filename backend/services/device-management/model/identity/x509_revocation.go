@@ -127,6 +127,16 @@ type DeviceCredentialChainLink struct {
 	Serial     string  `gorm:"not null;size:64"`
 }
 
+// DevicePastRevokedSerial retains an issuer serial withdrawn from a stored CRL.
+// It is consulted by renewal only. Connect still uses the current list.
+type DevicePastRevokedSerial struct {
+	TenantId      string `gorm:"primaryKey;not null;size:128"`
+	TrustAnchorId uint   `gorm:"primaryKey;not null;autoIncrement:false"`
+	IssuerKey     string `gorm:"primaryKey;not null;size:64"`
+	IssuerName    string `gorm:"primaryKey;not null;size:64"`
+	Serial        string `gorm:"primaryKey;not null;size:64"`
+}
+
 // AuditExempt: links are derived from the credential they hang off.
 func (DeviceCredentialChainLink) AuditExempt() bool { return true }
 

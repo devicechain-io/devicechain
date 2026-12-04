@@ -42,14 +42,14 @@ func seriesCount(t *testing.T, reg *prometheus.Registry) int {
 	return 0
 }
 
-// The ceiling is OBSERVED, not enforced: every verdict is counted and the token is minted anyway.
+// Observe mode counts every verdict and issues the token.
 func TestServiceTokenHandlerObservesCeilingAndStillMints(t *testing.T) {
 	key, _ := auth.GenerateKeyPair()
 	iss := auth.NewIssuer(key, "test", time.Minute, time.Hour)
 	issue := func(subject string, a []string) (auth.IssuedToken, error) { return iss.IssueService(subject, a, "j") }
 	reg := prometheus.NewRegistry()
 	obs := NewServiceCeilingObserver(reg, "usermanagement")
-	h := ServiceTokenHandler(func() string { return "s3cret" }, issue, obs)
+	h := ServiceTokenHandler(func() string { return "s3cret" }, issue, obs, ServiceTokenCeilingObserve)
 
 	mint := func(secret, subject string, authorities ...string) int {
 		b, _ := json.Marshal(auth.ServiceTokenRequest{Subject: subject, Authorities: authorities})
@@ -196,6 +196,6 @@ func TestServiceCeilingObserveLimitsItsOwnLogging(t *testing.T) {
 		obs.Observe("mallory", []string{"*"})
 	}
 	if lines := strings.Count(logs.String(), "\n"); lines != ceilingLogBurst {
-		t.Fatalf("200 refused-in-future requests wrote %d log lines; want %d", lines, ceilingLogBurst)
+		t.Fatalf("200 non-within requests wrote %d log lines; want %d", lines, ceilingLogBurst)
 	}
 }
