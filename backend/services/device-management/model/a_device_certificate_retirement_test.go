@@ -72,3 +72,24 @@ func detachRenewalTestDevice(f *jitFixture, deviceID uint) {
 	f.sql("DELETE FROM device_credentials WHERE device_id = ?", deviceID)
 	f.sql("DELETE FROM devices WHERE id = ?", deviceID)
 }
+
+// A v1.12 pod mid-rollout can pin a retired certificate to another live device. Connection
+// admission must refuse it on the retained retirement record.
+func TestResolveX509ConnectRefusesRetiredCertificatePinnedByOldPod(t *testing.T) {
+	f, first := newRenewalFixture(t, true, 0)
+	next, found := stageRenewal(t, f, first)
+	require.NoError(t, f.api.CompleteX509Renewal(f.ctx, found, next.Verified, time.Now(), nil, confirmX509TestAdmission))
+	detachRenewalTestDevice(f, found.Device.ID)
+
+	// The pin written directly, as the old pod would: the live device's credential now
+	// carries the retired certificate's fingerprint.
+	result, err := f.register509("pp-x", next)
+	require.NoError(t, err)
+	live := f.deviceByExternal(first.cert.Subject.CommonName)
+	require.Equal(t, result.DeviceToken, live.Token)
+	pin := x509trust.Fingerprint(first.cert)
+	f.sql("UPDATE device_credentials SET credential_id = ? WHERE device_id = ?", pin, live.ID)
+
+	_, err = f.api.ResolveX509Connect(f.ctx, pin, time.Now())
+	require.ErrorIs(t, err, ErrCredentialRevoked)
+}
