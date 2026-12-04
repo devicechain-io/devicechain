@@ -105,3 +105,5 @@ For routine re-enrollment of existing certificate devices or early recovery of d
 see [certificate reset and recovery](../concepts/device-certificates.md#certificate-reset-and-recovery).
 Certificate authentication is available over MQTT. The [certificate limits](../concepts/device-certificates.md#not-supported)
 also cover name constraints, revocation list uploads, and OCSP checks.
+
+After the v1.12 rollout, an operator can enable [in-place renewal](../guides/device-x509.md#renewal) on a certificate provisioning profile.

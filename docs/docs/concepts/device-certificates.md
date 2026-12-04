@@ -9,7 +9,7 @@ A device can prove who it is with a **client certificate** instead of a token or
 This page explains how the platform decides to trust a certificate, and where that trust stops. To set it up, follow [Connecting with a certificate](../guides/device-x509.md); the console side is in [Provisioning and trust anchors](../user-guide/provisioning-and-trust-anchors.md). To run the broker and watch it, see [Certificate authentication](../deployment/device-certificates.md).
 
 :::note Status
-Available over **MQTT on the platform broker**. HTTP ingest and LwM2M do not accept client certificates, the C# SDK presents one only for RSA and ECDSA keys, and renewal of a certificate on its own is not available yet. [What is not supported](#not-supported) lists everything left out.
+Available over **MQTT on the platform broker**. HTTP ingest and LwM2M do not accept client certificates. The C# SDK presents client certificates with RSA and ECDSA keys. See [what is not supported](#not-supported).
 :::
 
 ## The trust anchor is the identity boundary {#trust-anchor}
@@ -65,7 +65,11 @@ A device that you create ahead of time and earmark for a certificate profile mus
 
 A certificate can chain to the anchors of more than one profile. The profile whose anchor is **closest to the certificate** wins, so a profile anchored at an intermediate takes precedence over one anchored at its root. If two usable profiles tie at the same distance, the connect is refused rather than guessed at, and the alert `DeviceX509JitMisconfigured` fires. Give each profile its own anchor, or anchor one at a narrower CA.
 
-Registration on first connect **creates** devices under the strategy `ALLOW_NEW`. Under `ALLOW_NEW`, any certificate the anchor's CA issues, with a common name no device has used, registers a new device, up to the profile's `maxDevices`. If that is too open, anchor at the narrowest intermediate, set a cap, and disable the anchor on a compromise. Adopting a device you created and earmarked in advance, and accepting a renewed certificate for a device that already holds one, are not available yet.
+Registration on first connect **creates** devices under the strategy `ALLOW_NEW`. Under `ALLOW_NEW`, any certificate the anchor's CA issues, with a common name no device has used, registers a new device, up to the profile's `maxDevices`. If that is too open, anchor at the narrowest intermediate, set a cap, and disable the anchor on a compromise. Adopting a device you created and earmarked in advance is still unavailable.
+
+An operator can enable in-place renewal for a certificate provisioning profile. The new certificate must preserve the device's common name and public key and chain to the same anchor. See [how to renew](../guides/device-x509.md#renewal).
+
+If a private key is compromised, revoke its earliest certificate in the renewal history. This revokes every pin in that renewal chain that shares the key, including replacements that have already been used. Issue a certificate with a fresh key and pin it manually.
 
 ## How long a session lasts {#session-lifetime}
 

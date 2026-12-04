@@ -114,6 +114,10 @@ func (api *Api) RevokeDeviceCertificate(ctx context.Context, req *DeviceCertific
 		if err := identity.RefuseIfEnforcedUnderOtherAnchors(tx, tenant, anchor, fp); err != nil {
 			return err
 		}
+		if err := api.disableX509Successors(tx, tenant, anchor.ID,
+			renewalPredecessors(tx, tenant, anchor.ID).Where("predecessor_fingerprint = ?", fp)); err != nil {
+			return err
+		}
 		var existing []DeviceRevokedCertificate
 		if err := tx.Where("tenant_id = ? AND trust_anchor_id = ? AND kind = ? AND fingerprint = ?",
 			tenant, anchor.ID, RevokedKindManual, fp).Limit(1).Find(&existing).Error; err != nil {

@@ -383,7 +383,7 @@ spec:
         # publish that arrives while the stream has no leader (an election takes seconds) is
         # stored nowhere, and no counter sees it: it never got a sequence, so
         # unread_skipped stays at zero and JetStreamDurableLostUnread cannot fire. A leader
-        # change is therefore the only trace of that loss, which is why this alert exists.
+        # change can be observed even when the MQTT accounting interval is unavailable.
         #
         # Exported by every service that reads the stream's info, from its 30 s sample: a
         # change of leader between two samples, or a sample that found the stream leaderless.
@@ -410,7 +410,19 @@ spec:
           annotations:
             runbook_url: "https://docs.devicechain.io/deployment/alert-runbook#jetstreamcaptureleaderchanged"
             summary: "The MQTT capture stream changed leader while devices were publishing"
-            description: "Stream {{ "{{ $labels.stream }}" }} changed leader within the last 15 minutes while events were arriving. While a stream has no leader, which lasts several seconds, the broker's MQTT gateway still acknowledges device QoS 1 publishes into it and stores them nowhere, and nothing counts them: JetStreamDurableLostUnread does not fire for this loss, so MQTT events published during the change may have been acknowledged to their devices and lost. In a 12,000 events per second test one such step-down lost about five seconds of events. Look in the broker logs for 'Leader falling behind, stepping down': that is a leader whose node is overloaded, so check the broker's node CPU and whether the capture leader shares a node with the inbound-events leader. A planned broker restart moves leaders too and may lose events the same way, so schedule one at low traffic. This is a known limitation of MQTT ingest, described with the MQTT transport in the documentation."
+            description: "Stream {{ "{{ $labels.stream }}" }} changed leader within the last 15 minutes while events were arriving. Check MqttCaptureGapSuspected and the Ingest dashboard for the sequence gap estimate when fail-open capture accounting has coverage. Look in the broker logs for 'Leader falling behind, stepping down'. Check broker CPU and whether the capture leader shares a node with the inbound-events leader. Planned broker restarts also move leaders, so schedule them at low traffic."
+        # Every event-sources replica samples the same account and capture stream.
+        # Take the maximum of the per-pod increases so overlaps do not multiply the estimate.
+        - alert: MqttCaptureGapSuspected
+          expr: |
+            max(increase(devicechain_eventsources_mqtt_capture_gap_estimated_total{namespace="{{ $ns }}"}[15m])) > 0
+          labels:
+            severity: warning
+            devicechain_instance: {{ $id }}
+          annotations:
+            runbook_url: "https://docs.devicechain.io/deployment/alert-runbook#mqttcapturegapsuspected"
+            summary: "MQTT capture sequence gap suspected"
+            description: "The MQTT message store advanced more than the capture stream around a capture leader change. The figure is an estimate based on account-wide sequence counts and can vary with the traffic mix and timing. Open Ingest for the estimate and accounting coverage. Check capture leadership and quorum, then check broker logs, CPU, and storage for repeated elections or slow writes. With infrastructure.nats.mqttFailClosed enabled, QoS 1 ingest reads from the broker's message store and avoids this capture gap."
         # A reader the broker does not filter for (the device-events capture's: its durable is
         # unfiltered on the broker, see core/messaging NewReader) dropped messages stored under a
         # subject it does not hand out. Device publishes cannot produce one; another stream's push

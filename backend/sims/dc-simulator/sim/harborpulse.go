@@ -74,6 +74,7 @@ type harborpulse struct {
 	s3b     harborS3bState
 	s5      harborS5State
 	s6      harborS6State
+	shadow  *ScenarioShadowNight
 	restore harborRestoreQueue
 }
 
@@ -136,6 +137,8 @@ func HarborpulseDefects() []string {
 	}
 	out = append(out, harborS6Defects...)
 	out = append(out, HarborpulseDefectIsolationCrossRead, HarborpulseDefectMCPWrongAnswer)
+	out = append(out, HarborpulseDefectIntentPostedPlan, HarborpulseDefectIntentWrongReport,
+		HarborpulseDefectIntentWrongGroup, HarborpulseDefectIntentSkippedEdit)
 	sort.Strings(out)
 	return out
 }
@@ -312,6 +315,7 @@ func (s *harborpulse) ScenarioClock(now time.Time) *ScenarioClock {
 	s.mu.Lock()
 	c.ThresholdChanges = append([]ThresholdChange(nil), s.s3b.Changes...)
 	c.CalculatedBackfills = append([]CalculatedBackfillBeat(nil), s.s3b.Jobs...)
+	c.ShadowNight = s.shadow
 	s.mu.Unlock()
 	c.Beat = harborBeatAt(c.SimHour)
 	if model != nil {
@@ -738,6 +742,7 @@ func harborpulsePumpProfile(watch DetectionRuleSpec) ProfileSpec {
 func harborpulseLightProfile() ProfileSpec {
 	return ProfileSpec{
 		Token: HarborpulseLightProfile, Name: "Harborpulse Street Light Profile", Category: "lighting",
+		ConfigurationKeys: []ConfigurationKeySpec{{Key: HarborpulseIntentDim, ValueType: "LONG"}},
 		Metrics: []MetricSpec{
 			{Key: HarborpulseLampOnKey, Name: "Lamp on (0 or 1)", DataType: "INT"},
 			{Key: HarborpulseLampPowerKey, Name: "Power", DataType: "DOUBLE", Unit: "W"},
@@ -889,6 +894,9 @@ func (s *harborpulse) Bootstrap(ctx context.Context, rt *Runtime) error {
 	if err := s.bootstrapS6(ctx, rt); err != nil {
 		return err
 	}
+	if err := s.bootstrapShadowNight(ctx, rt); err != nil {
+		return err
+	}
 	return s.bootstrapS7(ctx, rt)
 }
 
@@ -914,7 +922,8 @@ func (s *harborpulse) Tick(ctx context.Context, rt *Runtime) error {
 	elapsed := now.Sub(s.started)
 	s.mu.Unlock()
 
-	beatErr := errors.Join(s.s3bBeats(ctx, rt, elapsed, now), s.replacementBeat(ctx, rt, now), s.s5Beats(ctx, rt, now))
+	beatErr := errors.Join(s.s3bBeats(ctx, rt, elapsed, now), s.replacementBeat(ctx, rt, now),
+		s.s5Beats(ctx, rt, now), s.tickShadowNight(ctx, rt, elapsed))
 	if beatErr != nil {
 		log.Error().Err(beatErr).Msg("run harborpulse beats failed; retrying next tick")
 	}

@@ -28,6 +28,7 @@ type (
 
 	DeviceRevocationIssuer    = identity.DeviceRevocationIssuer
 	DeviceRevocationList      = identity.DeviceRevocationList
+	DevicePastRevokedSerial   = identity.DevicePastRevokedSerial
 	DeviceRevokedCertificate  = identity.DeviceRevokedCertificate
 	DeviceCredentialChainLink = identity.DeviceCredentialChainLink
 

@@ -4,6 +4,7 @@
 package config
 
 import (
+	"encoding/json"
 	"fmt"
 	"time"
 
@@ -48,11 +49,43 @@ type DeviceStateConfiguration struct {
 	Projection ProjectionConfiguration
 }
 
+type DeviceAffinity string
+
+const (
+	DeviceAffinityOff DeviceAffinity = "off"
+	DeviceAffinityOn  DeviceAffinity = "on"
+)
+
+// UnmarshalJSON distinguishes an omitted option from an explicit null or empty
+// string, both of which would otherwise look like the zero value at defaulting.
+func (m *DeviceAffinity) UnmarshalJSON(raw []byte) error {
+	var mode string
+	if err := json.Unmarshal(raw, &mode); err != nil {
+		return fmt.Errorf("projection.deviceAffinity must be off or on: %w", err)
+	}
+	value := DeviceAffinity(mode)
+	if err := value.validate(); err != nil {
+		return err
+	}
+	*m = value
+	return nil
+}
+
+func (m DeviceAffinity) validate() error {
+	if m != DeviceAffinityOff && m != DeviceAffinityOn {
+		return fmt.Errorf("projection.deviceAffinity must be off or on, got %q", m)
+	}
+	return nil
+}
+
 // ProjectionConfiguration sizes the writers that merge resolved events into the live state.
 // Each writer takes the events already waiting for it, up to MaxBatch, and merges them in
 // ONE transaction; an event is acknowledged only after that transaction commits.
 // An optional coalescing window can fold a device's members across these batches.
 type ProjectionConfiguration struct {
+	// DeviceAffinity selects the projection path at startup. It defaults to off.
+	DeviceAffinity DeviceAffinity
+
 	// Writers is the number of writers merging events in parallel, each holding one pooled
 	// connection while it merges. Unset (0) defaults to DefaultProjectionWriters. It must
 	// be below the relational connection pool, which the GraphQL reads and the inactivity
@@ -112,10 +145,13 @@ type ProjectionConfiguration struct {
 	CoalesceWindowMillis int
 }
 
-// ApplyDefaults fills the writer count, the batch size and the linger when they are unset.
+// ApplyDefaults fills the projection settings when they are unset.
 // It is the ONE definition of those defaults: the configuration load calls it, and so does
 // the processor for a value built in code.
 func (p *ProjectionConfiguration) ApplyDefaults() {
+	if p.DeviceAffinity == "" {
+		p.DeviceAffinity = DeviceAffinityOff
+	}
 	if p.Writers == 0 {
 		p.Writers = DefaultProjectionWriters
 	}
@@ -141,6 +177,9 @@ func (p ProjectionConfiguration) lingerMillis() int {
 // linger: rdb.CheckWriterCount and rdb.CheckWriterBatch, the bounds every service whose
 // writers batch shares.
 func (p ProjectionConfiguration) Validate(pool config.MicroserviceDatastoreConfiguration) error {
+	if err := p.DeviceAffinity.validate(); err != nil {
+		return err
+	}
 	if err := rdb.CheckWriterCount("projection.writers", p.Writers, pool); err != nil {
 		return err
 	}

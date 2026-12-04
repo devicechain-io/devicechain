@@ -98,15 +98,15 @@ operator has switched that on; see [Connecting devices from outside the cluster]
   `JetStreamCaptureBacklogWillOverflow` warn before the stream is full.
 
   A third hole is the capture stream's own leader election. The broker hands each QoS 1 publish
-  to the capture stream with no reply, after the device has its PUBACK. If the stream changes
+  to the capture stream with no reply, independently of the device's PUBACK. If the stream changes
   leader, at any load, the publishes that arrive while it has none, several seconds, are stored
-  nowhere, and no counter records them. A broker roll restarts every server, the leader among
+  nowhere. A broker roll restarts every server, the leader among
   them, so every roll, including the ones an upgrade makes, opens this window. In a 12,000 events per
   second test one such change lost about five seconds of events; in an upgrade rehearsal with four
   devices sending 20 messages a second between them, 11 of 11,262 acknowledged messages were lost
-  during the broker restarts. `JetStreamCaptureLeaderChanged` reports that a change happened
-  while events were arriving; the lost events cannot be recovered, and the time of the change
-  bounds the window to check in your devices' own records.
+  during the broker restarts. `JetStreamCaptureLeaderChanged` reports a change during active ingest.
+  `MqttCaptureGapSuspected` reports a positive estimate from the broker's MQTT message-store and
+  capture sequences. Use the time of the change to check your devices' own records.
 
   The instance setting `infrastructure.nats.mqttFailClosed` (off by default) closes the second
   and third holes for QoS 1. With it on, a QoS 1 PUBACK means the platform holds the message: the

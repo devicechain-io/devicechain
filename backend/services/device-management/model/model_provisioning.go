@@ -127,6 +127,13 @@ type ProvisioningProfileUpdateRequest struct {
 	TrustAnchorToken dcgraphql.OptionalString
 }
 
+// X509RenewalPolicyInput applies a partial update to certificate renewal settings.
+type X509RenewalPolicyInput struct {
+	Enabled          dcgraphql.OptionalBool
+	GraceSeconds     dcgraphql.OptionalInt32
+	RetireOnFirstUse dcgraphql.OptionalBool
+}
+
 // ProvisioningProfile carries the shared key+secret a fleet presents to
 // self-register, the strategy that governs whether unknown devices may be
 // created, and the device type stamped onto auto-created devices (ADR-012). A device
@@ -173,6 +180,10 @@ type ProvisioningProfile struct {
 	// secret. Such a profile carries no secret (ProvisionSecretDigest NULL, ProvisionSecretIssued
 	// false) and mints no credential of its own. ON DELETE RESTRICT.
 	TrustAnchorId *uint
+
+	X509RenewalEnabled      bool  `gorm:"not null;default:false"`
+	X509RenewalGraceSeconds int32 `gorm:"not null;default:0"`
+	X509RetireOnFirstUse    bool  `gorm:"not null;default:false"`
 
 	// IssuedSecret is the provision secret as generated, on the row a create or a rotate just
 	// wrote, and "" on every row read from the database. It is not a column. The response to

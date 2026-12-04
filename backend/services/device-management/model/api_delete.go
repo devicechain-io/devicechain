@@ -11,6 +11,7 @@ import (
 	"maps"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/devicechain-io/dc-device-management/model/identity"
 	"github.com/devicechain-io/dc-microservice/core"
@@ -631,6 +632,9 @@ func (api *Api) DeleteDeviceCredential(ctx context.Context, token string) (bool,
 		for _, c := range locked {
 			if c.TrustAnchorId != nil && CredentialType(c.CredentialType) == CredentialX509Certificate {
 				if err := api.widenOwedMarkersOnTx(tx, c.TenantId, *c.TrustAnchorId, c.ID); err != nil {
+					return err
+				}
+				if err := invalidateDeletedX509Successors(tx, c, time.Now().UTC()); err != nil {
 					return err
 				}
 			}

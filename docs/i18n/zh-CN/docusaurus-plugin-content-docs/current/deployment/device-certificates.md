@@ -105,3 +105,5 @@ functionalAreas:
 [证书重置和恢复](../concepts/device-certificates.md#certificate-reset-and-recovery)。
 证书认证可通过 MQTT 使用。[证书限制](../concepts/device-certificates.md#not-supported)也涵盖
 名称约束、吊销列表上传和 OCSP 检查。
+
+完成 v1.12 滚动升级后，运维人员可以在证书注册配置中启用[原地续期](../guides/device-x509.md#renewal)。参见[证书认证限制](../concepts/device-certificates.md#not-supported)。

@@ -180,8 +180,8 @@ func (api *Api) RevokeProvisionedDevices(ctx context.Context, profileToken strin
 		profileId, tenant = profile.ID, profile.TenantId
 		if err := tx.Clauses(clause.Returning{Columns: []clause.Column{{Name: "tenant_id"}, {Name: "device_id"}}}).
 			Model(&disabled).
-			Where("provisioning_profile_id = ? AND enabled = ?", profile.ID, true).
-			Update("enabled", false).Error; err != nil || len(disabled) == 0 {
+			Where("provisioning_profile_id = ? AND (enabled OR certificate_renewal_pending)", profile.ID).
+			Updates(map[string]any{"enabled": false, "certificate_renewal_pending": false}).Error; err != nil || len(disabled) == 0 {
 			return err
 		}
 		// Record the kick with the disable, in the same transaction: a repeat finds nothing

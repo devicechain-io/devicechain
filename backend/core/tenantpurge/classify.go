@@ -167,7 +167,7 @@ type Entry struct {
 	// of what its other columns point at.
 	Links []Link
 
-	// Reason is why a table is exempt, deferred, external or redacted; empty otherwise.
+	// Reason describes any explicit purge rule for this table.
 	Reason string
 
 	// Redact names the columns a ClassRedacted table has emptied for the purged
@@ -567,6 +567,7 @@ func classify(cols []column, fks []constraint, extra admitted) (*Plan, error) {
 			if col, ok := directColumn(cols); ok {
 				e.Class = ClassDirect
 				e.Column = col
+				e.Reason = affinityTenantTables[t]
 			}
 		}
 		entries[t] = e

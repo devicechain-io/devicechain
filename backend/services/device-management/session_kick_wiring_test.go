@@ -12,6 +12,7 @@ import (
 	"time"
 
 	nats "github.com/nats-io/nats.go"
+	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/stretchr/testify/require"
 
 	"github.com/devicechain-io/dc-device-management/config"
@@ -69,6 +70,12 @@ func TestTheServiceWiresSessionKicksOnlyWhereTheMqttCalloutRuns(t *testing.T) {
 		disable(t, ctx, api)
 		mu.Lock()
 		require.Equal(t, []messaging.SessionKickRequest{{Tenant: "acme", Reason: messaging.SessionKickCredentialChanged, Tokens: []string{"dev"}}}, got)
+		mu.Unlock()
+		kicker := api.SessionKicker.(natsSessionKicker)
+		require.NoError(t, kicker.KickDeviceSessions(ctx, "acme", messaging.SessionKickCertificateRetired, []string{"dev"}))
+		require.Equal(t, float64(1), testutil.ToFloat64(kicker.requests.WithLabelValues(messaging.SessionKickCertificateRetired)))
+		require.Zero(t, testutil.ToFloat64(kicker.requests.WithLabelValues(messaging.SessionKickCertificateRevoked)))
+		mu.Lock()
 		reply = messaging.SessionKickReply{OK: false, Error: "only 1 of 2 broker servers answered"}
 		mu.Unlock()
 

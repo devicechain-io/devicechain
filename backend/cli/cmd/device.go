@@ -26,14 +26,14 @@ const provisionSecretEnv = "DCCTL_PROVISION_SECRET"
 var deviceCmd = &cobra.Command{
 	Use:   "device",
 	Short: "Act as a device",
-	Long: `Enroll a device from a workstation or authorize recovery of a deleted token.
+	Long: `Enroll a device, inspect its credentials, or authorize recovery of a deleted token.
 
-Registration uses the device's provisioning profile. Token recovery uses an operator's
-tenant credentials and is recorded in the audit log.`,
+Registration uses the device's provisioning profile. Credential inspection and token recovery
+use an operator's tenant credentials; recovery is recorded in the audit log.`,
 }
 
 func init() {
-	deviceCmd.AddCommand(newDeviceRegisterCmd(), newDeviceRecoverTokenCmd())
+	deviceCmd.AddCommand(newDeviceRegisterCmd(), newDeviceCredentialsCmd(), newDeviceRecoverTokenCmd())
 	rootCmd.AddCommand(deviceCmd)
 }
 

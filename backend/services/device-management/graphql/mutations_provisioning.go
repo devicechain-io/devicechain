@@ -44,6 +44,22 @@ func (r *SchemaResolver) UpdateProvisioningProfile(ctx context.Context, args str
 	return &ProvisioningProfileResolver{M: *updated, S: r, C: ctx}, nil
 }
 
+// SetProvisioningProfileRenewal updates a profile's Preview certificate renewal policy.
+func (r *SchemaResolver) SetProvisioningProfileRenewal(ctx context.Context, args struct {
+	Token string
+	Input model.X509RenewalPolicyInput
+}) (*ProvisioningProfileResolver, error) {
+	if err := auth.Authorize(ctx, auth.DeviceWrite); err != nil {
+		return nil, err
+	}
+
+	updated, err := r.GetApi(ctx).SetProvisioningProfileRenewal(ctx, args.Token, args.Input)
+	if err != nil {
+		return nil, err
+	}
+	return &ProvisioningProfileResolver{M: *updated, S: r, C: ctx}, nil
+}
+
 // Replace a provisioning profile's secret with a new one, returned once.
 func (r *SchemaResolver) RotateProvisioningProfileSecret(ctx context.Context, args struct {
 	Token string

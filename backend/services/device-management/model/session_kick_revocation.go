@@ -50,6 +50,97 @@ type PendingRevocationKick struct {
 // AuditExempt: bookkeeping derived from a revocation the journal already records.
 func (PendingRevocationKick) AuditExempt() bool { return true }
 
+// PendingCertificateRetirementKick isolates scoped kicks from old workers.
+// An uncertain admission names one broker connection. A retirement names
+// all sessions signed for a credential ID, which a re-enrollment cannot reuse.
+type PendingCertificateRetirementKick struct {
+	PendingRevocationKick
+	CredentialId *uint
+	ServerId     *string
+	ConnectionId *uint64
+}
+
+func (PendingCertificateRetirementKick) AuditExempt() bool { return true }
+
+func (api *Api) queueCertificateRetirementKick(tx *gorm.DB, device *Device, credentialID uint) error {
+	now := time.Now().UTC()
+	// An older grant for the predecessor may already be in flight.
+	row := PendingCertificateRetirementKick{
+		PendingRevocationKick: PendingRevocationKick{TenantId: device.TenantId, DeviceToken: device.Token,
+			Origin: credentialID, Generation: rand.Int64(), RequestedAt: now},
+		CredentialId: &credentialID,
+	}
+	return tx.Clauses(clause.OnConflict{
+		Columns:   []clause.Column{{Name: "tenant_id"}, {Name: "device_token"}, {Name: "origin"}},
+		DoUpdates: clause.AssignmentColumns([]string{"generation", "requested_at", "not_before", "credential_id"}),
+	}).Create(&row).Error
+}
+
+func (api *Api) recordX509AdmissionSweep(ctx context.Context, device *Device, admission X509Admission) (*PendingCertificateRetirementKick, error) {
+	now := time.Now().UTC()
+	due := now.Add(api.revocationResweepAfter())
+	if admission.Deadline.After(due) {
+		due = admission.Deadline
+	}
+	row := &PendingCertificateRetirementKick{
+		PendingRevocationKick: PendingRevocationKick{TenantId: device.TenantId, DeviceToken: device.Token,
+			Origin: uint(rand.Int64()), Generation: rand.Int64(), RequestedAt: now, NotBefore: &due},
+		ServerId: &admission.Server, ConnectionId: &admission.Connection,
+	}
+	return row, api.RDB.DB(ctx).Create(row).Error
+}
+
+func deleteX509AdmissionSweep(db *gorm.DB, row *PendingCertificateRetirementKick) error {
+	if row == nil {
+		return nil
+	}
+	return scopedCertificateKick(db, row).Delete(&PendingCertificateRetirementKick{}).Error
+}
+
+func scopedCertificateKick(db *gorm.DB, row *PendingCertificateRetirementKick) *gorm.DB {
+	return db.Where("tenant_id = ? AND device_token = ? AND origin = ? AND generation = ?",
+		row.TenantId, row.DeviceToken, row.Origin, row.Generation)
+}
+
+func (api *Api) drainRetirementKicks(ctx context.Context, tenant string, limit int) error {
+	if api.CertificateSessionKicker == nil {
+		return nil
+	}
+	db := api.RDB.DB(core.WithTenant(ctx, tenant))
+	var rows []PendingCertificateRetirementKick
+	if err := db.Where("tenant_id = ? AND (not_before IS NULL OR not_before <= ?)", tenant, time.Now().UTC()).
+		Order("requested_at, device_token, origin").Limit(limit).Find(&rows).Error; err != nil {
+		return err
+	}
+	var failures []error
+	started := time.Now()
+	for _, row := range rows {
+		if time.Since(started) > sessionKickDrainBudget || len(failures) >= maxConsecutiveKickFailures {
+			break
+		}
+		if row.CredentialId != nil || row.ConnectionId != nil {
+			if err := api.CertificateSessionKicker(ctx, row); err != nil {
+				failures = append(failures, err)
+				continue
+			}
+		}
+		if row.CredentialId != nil && row.NotBefore == nil {
+			// A predecessor's earlier signed reply may still be in flight.
+			due := time.Now().UTC().Add(api.revocationResweepAfter())
+			if err := scopedCertificateKick(db, &row).Model(&PendingCertificateRetirementKick{}).
+				Update("not_before", due).Error; err != nil {
+				return err
+			}
+			continue
+		}
+		// Rows left by a pre-release build have no safe selector.
+		if err := deleteX509AdmissionSweep(db, &row); err != nil {
+			return err
+		}
+	}
+	return errors.Join(failures...)
+}
+
 // revocationKickOrigin is the Origin of the rows owed because certificates under trust anchor id
 // were revoked: the anchor's id.
 func revocationKickOrigin(anchorId uint) uint { return anchorId }
@@ -90,11 +181,15 @@ func (api *Api) queueRevocationKickRowsOnTx(tx *gorm.DB, tenant string, anchorId
 // queued again meanwhile keeps a due first sweep. An unconfirmed kick leaves its rows and is
 // ErrSessionsNotEnded. The same failure and time budgets as the profile queue apply.
 func (api *Api) drainRevocationKicks(ctx context.Context, tenant string, limit int, anchorId uint) error {
+	return api.drainCertificateKicks(ctx, tenant, limit, anchorId, &PendingRevocationKick{}, messaging.SessionKickCertificateRevoked)
+}
+
+func (api *Api) drainCertificateKicks(ctx context.Context, tenant string, limit int, anchorId uint, queue any, reason string) error {
 	if api.SessionKicker == nil {
 		return nil
 	}
 	db := api.RDB.DB(core.WithTenant(ctx, tenant))
-	q := db.Where("tenant_id = ? AND (not_before IS NULL OR not_before <= ?)", tenant, time.Now().UTC())
+	q := db.Model(queue).Where("tenant_id = ? AND (not_before IS NULL OR not_before <= ?)", tenant, time.Now().UTC())
 	if anchorId > 0 {
 		q = q.Where("origin = ?", revocationKickOrigin(anchorId))
 	}
@@ -127,7 +222,7 @@ func (api *Api) drainRevocationKicks(ctx context.Context, tenant string, limit i
 		if failures >= maxConsecutiveKickFailures {
 			break
 		}
-		if kerr := api.endDeviceSessions(ctx, tenant, messaging.SessionKickCertificateRevoked, chunk...); kerr != nil {
+		if kerr := api.endDeviceSessions(ctx, tenant, reason, chunk...); kerr != nil {
 			errs = append(errs, kerr)
 			failures++
 			continue
@@ -137,7 +232,7 @@ func (api *Api) drainRevocationKicks(ctx context.Context, tenant string, limit i
 		for _, t := range chunk {
 			done = append(done, rowsOf[t]...)
 		}
-		if derr := api.settleConfirmedRevocationKicks(db, tenant, done); derr != nil {
+		if derr := api.settleConfirmedCertificateKicks(db, tenant, queue, done); derr != nil {
 			errs = append(errs, fmt.Errorf("%w: confirmed, but could not clear the pending kick: %v", ErrSessionsNotEnded, derr))
 		}
 	}
@@ -152,7 +247,7 @@ func (api *Api) drainRevocationKicks(ctx context.Context, tenant string, limit i
 // is rescheduled for its RE-SWEEP, because an admission that read "not revoked" just before the
 // revocation committed can still be granted after the first sweep found the broker empty; a row
 // already on its re-sweep is deleted.
-func (api *Api) settleConfirmedRevocationKicks(db *gorm.DB, tenant string, done []PendingRevocationKick) error {
+func (api *Api) settleConfirmedCertificateKicks(db *gorm.DB, tenant string, queue any, done []PendingRevocationKick) error {
 	var first, final []PendingRevocationKick
 	for _, r := range done {
 		if r.NotBefore == nil {
@@ -171,7 +266,7 @@ func (api *Api) settleConfirmedRevocationKicks(db *gorm.DB, tenant string, done 
 	if len(first) > 0 {
 		due := time.Now().UTC().Add(api.revocationResweepAfter())
 		for chunk := range slices.Chunk(first, rdb.MaxLookupKeys) {
-			if err := db.Model(&PendingRevocationKick{}).
+			if err := db.Model(queue).
 				Where("tenant_id = ? AND (device_token, origin, generation) IN ?", tenant, keysOf(chunk)).
 				Update("not_before", due).Error; err != nil {
 				return err
@@ -180,7 +275,7 @@ func (api *Api) settleConfirmedRevocationKicks(db *gorm.DB, tenant string, done 
 	}
 	for chunk := range slices.Chunk(final, rdb.MaxLookupKeys) {
 		if err := db.Where("tenant_id = ? AND (device_token, origin, generation) IN ?", tenant, keysOf(chunk)).
-			Delete(&PendingRevocationKick{}).Error; err != nil {
+			Delete(queue).Error; err != nil {
 			return err
 		}
 	}
@@ -198,9 +293,9 @@ func (api *Api) dueRevocationKickRemains(ctx context.Context, tenant string, anc
 }
 
 // hasDueRevocationKicks reports whether the tenant still holds a revocation kick that is due.
-func (api *Api) hasDueRevocationKicks(ctx context.Context, tenant string) (bool, error) {
+func (api *Api) hasDueCertificateKicks(ctx context.Context, tenant string, queue any) (bool, error) {
 	var one []PendingRevocationKick
-	err := api.RDB.DB(core.WithTenant(ctx, tenant)).
+	err := api.RDB.DB(core.WithTenant(ctx, tenant)).Model(queue).
 		Where("tenant_id = ? AND (not_before IS NULL OR not_before <= ?)", tenant, time.Now().UTC()).
 		Limit(1).Find(&one).Error
 	return len(one) > 0, err
@@ -208,9 +303,9 @@ func (api *Api) hasDueRevocationKicks(ctx context.Context, tenant string) (bool,
 
 // tenantsOwingRevocationKicks lists the tenants that hold a pending revocation kick, ordered. Like
 // tenantsOwingKicks it is a cross-tenant read under a system context that selects only tenant ids.
-func (api *Api) tenantsOwingRevocationKicks(ctx context.Context) ([]string, error) {
+func (api *Api) tenantsOwingCertificateKicks(ctx context.Context, queue any) ([]string, error) {
 	tenants := make([]string, 0)
-	if err := api.RDB.DB(core.WithSystemContext(ctx)).Model(&PendingRevocationKick{}).
+	if err := api.RDB.DB(core.WithSystemContext(ctx)).Model(queue).
 		Distinct().Order("tenant_id").Pluck("tenant_id", &tenants).Error; err != nil {
 		return nil, err
 	}

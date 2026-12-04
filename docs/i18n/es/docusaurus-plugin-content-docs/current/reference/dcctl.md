@@ -1431,10 +1431,10 @@ Act as a device
 
 ### Synopsis
 
-Enroll a device from a workstation or authorize recovery of a deleted token.
+Enroll a device, inspect its credentials, or authorize recovery of a deleted token.
 
-Registration uses the device's provisioning profile. Token recovery uses an operator's
-tenant credentials and is recorded in the audit log.
+Registration uses the device's provisioning profile. Credential inspection and token recovery
+use an operator's tenant credentials; recovery is recorded in the audit log.
 
 ### Options
 
@@ -1445,8 +1445,37 @@ tenant credentials and is recorded in the audit log.
 ### SEE ALSO
 
 * [dcctl](#dcctl)	 - DeviceChain CLI
+* [dcctl device credentials](#dcctl-device-credentials)	 - Show a device's credentials and certificate renewal history as JSON
 * [dcctl device recover-token](#dcctl-device-recover-token)	 - Authorize early reuse of a deleted device token
 * [dcctl device register](#dcctl-device-register)	 - Register a device through a provisioning profile, as the device would
+
+## dcctl device credentials {#dcctl-device-credentials}
+
+Show a device's credentials and certificate renewal history as JSON
+
+```
+dcctl device credentials DEVICE_TOKEN [flags]
+```
+
+### Options
+
+```
+      --before-renewal string   show renewals older than this renewal ID
+      --email string            tenant identity with device:write
+  -h, --help                    help for credentials
+  -i, --instance string         instance id: when --server is not given, the host (and TLS setting, unless --tls is given) the instance was declared with is used, read from its declaration on the cluster
+      --otp string              one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
+      --page int32              credentials page number (default 1)
+      --page-size int32         maximum entries per list (default 100)
+      --password string         password for the tenant identity
+  -s, --server string           instance host for platform API calls (default "localhost")
+  -t, --tenant string           tenant that owns the device
+      --tls                     use HTTPS for platform endpoints (default true)
+```
+
+### SEE ALSO
+
+* [dcctl device](#dcctl-device)	 - Act as a device
 
 ## dcctl device recover-token {#dcctl-device-recover-token}
 

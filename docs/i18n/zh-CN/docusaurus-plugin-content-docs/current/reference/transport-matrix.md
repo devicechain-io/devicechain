@@ -78,13 +78,14 @@ HTTP 命令拉取和 LoRaWAN 集成下行在规范中以 `basis: "prose"` 声明
   即使没有任何拒绝，只要 `event-sources` 在持续负载下跟不上设备的发送速率，同样会发生这种情况。在一次对默认安装进行的 HTTP 与 MQTT 混合流量负载测试中，没有代理重启，捕获流写满，约 7% 到 13% 的 MQTT 流量（全部已被确认）丢失。
   `devicechain_<area>_jetstream_consumer_unread_skipped_total` 会统计这些丢失，`JetStreamDurableLostUnread` 会对此告警，`JetStreamCaptureBacklogGrowing` 和 `JetStreamCaptureBacklogWillOverflow` 会在流写满之前发出警告。
 
-  第三个漏洞是捕获流自身的主节点选举。代理在设备收到 PUBACK 之后，才把每条 QoS 1 发布无应答地交给捕获流。
-  若该流更换主节点（与负载高低无关），没有主节点的那几秒内到达的发布不会存到任何地方，也没有任何计数器记录。
+  第三个漏洞是捕获流自身的主节点选举。代理将每条 QoS 1 发布无应答地交给捕获流，这与设备收到的 PUBACK 相互独立。
+  若该流更换主节点（与负载高低无关），没有主节点的那几秒内到达的发布不会存到任何地方。
   代理的滚动重启会重启每台服务器，包括主节点，因此每次滚动（包括升级时的滚动）都会打开这个窗口。
   在每秒 12,000 个事件的测试中，一次这样的切换丢失了约五秒的事件；在一次升级演练中，四台设备合计每秒发送
   20 条消息，代理重启期间 11,262 条已确认消息中丢失了 11 条。
-  `JetStreamCaptureLeaderChanged` 会报告有事件到达时发生过切换；丢失的事件无法恢复，
-  切换发生的时间界定了需要在设备自身记录中核对的范围。
+  `JetStreamCaptureLeaderChanged` 会报告接入活跃期间的主节点切换。
+  `MqttCaptureGapSuspected` 会报告根据代理的 MQTT 消息存储与捕获流的序列号得出的正差值估算。
+  可以根据切换时间核查设备自身的记录。
 
   实例设置 `infrastructure.nats.mqttFailClosed`（默认关闭）可为 QoS 1 堵上第二和第三个漏洞。
   开启后，QoS 1 PUBACK 意味着平台已保存该消息：平台从代理自身的消息存储中读取 QoS 1 事件、命令响应和设备报告。

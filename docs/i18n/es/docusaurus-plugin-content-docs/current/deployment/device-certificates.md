@@ -106,3 +106,5 @@ Para volver a inscribir un dispositivo existente o recuperar antes un token elim
 La autenticación con certificados está disponible por MQTT. Los
 [límites de los certificados](../concepts/device-certificates.md#not-supported) cubren también
 las restricciones de nombre, las listas de revocación y las comprobaciones OCSP.
+
+Tras desplegar la versión v1.12, un operador puede habilitar la [renovación en el mismo dispositivo](../guides/device-x509.md#renewal) en un perfil de aprovisionamiento por certificado. Consulta los [límites de la autenticación por certificado](../concepts/device-certificates.md#not-supported).

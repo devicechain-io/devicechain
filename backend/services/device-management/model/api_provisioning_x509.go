@@ -190,6 +190,10 @@ func lockCertificateProfile(tx *gorm.DB, profile *ProvisioningProfile, request *
 //
 // A different certificate can take over the existing row after an operator resets
 // its certificate pins. Generic provisioning reset keeps its existing refusal.
+// Profiles that enable renewal take a separate path before this decision.
+// Step 8 fails loudly and writes nothing; it
+// is not a refusal of the device but of the operation, hence the code a build without the
+// feature answers.
 func decideKnownDeviceByCertificate(tx *gorm.DB, profile *ProvisioningProfile, device *Device,
 	request *ProvisionRequest, live []DeviceCredential, foreign, reset bool) (*provisionDone, error) {
 	pin := x509trust.Fingerprint(request.Certificate.Leaf)
@@ -207,7 +211,7 @@ func decideKnownDeviceByCertificate(tx *gorm.DB, profile *ProvisioningProfile, d
 	if !reset {
 		return nil, ErrProvisioningUnavailable
 	}
-	if err := insertCertificateCredential(tx, profile, device, request); err != nil {
+	if _, err := insertCertificateCredential(tx, profile, device, request, false); err != nil {
 		return nil, err
 	}
 	if err := deviceCertificateResetOnTx(tx, device).Delete(&DeviceCertificateReset{}).Error; err != nil {
@@ -220,13 +224,14 @@ func decideKnownDeviceByCertificate(tx *gorm.DB, profile *ProvisioningProfile, d
 // X509_CERTIFICATE pinning the leaf, bound to the profile's anchor, expiring with the chain,
 // stamped with the profile that issued it. As for insertProvisionedCredential, the device row
 // is already written and the credential is inserted by its id.
-func insertCertificateCredential(tx *gorm.DB, profile *ProvisioningProfile, device *Device, request *ProvisionRequest) error {
+func insertCertificateCredential(tx *gorm.DB, profile *ProvisioningProfile, device *Device,
+	request *ProvisionRequest, renewal bool) (*DeviceCredential, error) {
 	reg := request.Certificate
 	leafPEM := string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: reg.Leaf.Raw}))
 	anchorId, profileId := reg.AnchorId, profile.ID
 	metadata, err := rdb.JSONInputOf("metadata", nil)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	cred := &DeviceCredential{
 		DeviceCredential: identity.DeviceCredential{
@@ -242,10 +247,19 @@ func insertCertificateCredential(tx *gorm.DB, profile *ProvisioningProfile, devi
 		},
 	}
 	cred.Token = core.DeriveDeviceToken(request.ExternalId, provisionedCredentialTokenPrefix)
-	if err := tx.Omit("Device").Create(cred).Error; err != nil {
-		return err
+	if renewal {
+		cred.Token = "pc-renew-" + cred.CredentialId
+		cred.CertificateRenewalPending = true
+		// v1.11 callouts only check Enabled. Only a new callout can admit a pending pin.
+		cred.Enabled = false
 	}
-	return identity.WriteChainLinks(tx, cred.ID, anchorId, reg.Verified.Chain)
+	if err := tx.Omit("Device").Create(cred).Error; err != nil {
+		return nil, err
+	}
+	if err := identity.WriteChainLinks(tx, cred.ID, anchorId, reg.Verified.Chain); err != nil {
+		return nil, err
+	}
+	return cred, nil
 }
 
 // ProvisioningCodes is the closed vocabulary of refusal codes, in a fixed order. A caller that
@@ -257,6 +271,6 @@ func ProvisioningCodes() []string {
 		ProvisioningCodeDeviceDisabled, ProvisioningCodeTypeMismatch, ProvisioningCodeTokenCollision,
 		ProvisioningCodeAlreadyProvisioned, ProvisioningCodeLimitExceeded, ProvisioningCodeUnavailable,
 		ProvisioningCodeMisconfigured, ProvisioningCodeCredentialTypeUnsup,
-		TokenQuarantinedCode,
+		ProvisioningCodeRenewalOCSP, TokenQuarantinedCode,
 	}
 }
