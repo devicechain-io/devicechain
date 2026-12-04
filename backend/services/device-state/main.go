@@ -277,6 +277,7 @@ func afterMicroserviceInitialized(ctx context.Context) error {
 			// manager that consumes them.
 			buildMetrics()
 			wireDroppedEvictions(Api)
+			Api.OnProjectionParentWrites = StateMetrics.RecordParentWrites
 			return nil
 		},
 		Nats: &service.NatsSpec{OnCreate: createComponents},

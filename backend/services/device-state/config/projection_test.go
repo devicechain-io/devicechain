@@ -53,6 +53,10 @@ func TestProjectionWritersAreBounded(t *testing.T) {
 		{"negative lingerMillis", `{"projection":{"lingerMillis":-1}}`, "projection.lingerMillis must be between 0 and 1000, got -1"},
 		{"lingerMillis above the cap", `{"projection":{"lingerMillis":1001}}`, "projection.lingerMillis must be between 0 and 1000, got 1001"},
 		{"lingerMillis at the cap", `{"projection":{"lingerMillis":1000}}`, ""},
+		{"negative coalesce window", `{"projection":{"coalesceWindowMillis":-1}}`, "projection.coalesceWindowMillis must be between 0 and 500"},
+		{"coalesce window above the cap", `{"projection":{"coalesceWindowMillis":501}}`, "projection.coalesceWindowMillis must be between 0 and 500"},
+		{"coalesce window at the cap", `{"projection":{"coalesceWindowMillis":500}}`, ""},
+		{"coalesce window off", `{"projection":{"coalesceWindowMillis":0}}`, ""},
 		{"a misspelled key", `{"projection":{"workers":8}}`, `unknown field "workers"`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
