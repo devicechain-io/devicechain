@@ -91,7 +91,7 @@ func newDeviceAltIdKeySchema(timing timeLeadingKeysTiming) *gormigrate.Migration
 	return &gormigrate.Migration{
 		ID: "20261010000000",
 		Migrate: func(tx *gorm.DB) error {
-			return replaceAltIdKey(tx, timing, deviceAltIdKey, deviceAltIdKeyManualAdvice)
+			return scopeAltIdKeyToDevice(tx, timing)
 		},
 	}
 }
@@ -105,53 +105,43 @@ const (
 	deviceAltIdKeyRebuild                            // new present, right definition, INVALID: a leftover
 )
 
-func replaceAltIdKey(db *gorm.DB, timing timeLeadingKeysTiming, key deviceAltIdKeySnapshot, advice string) error {
+func scopeAltIdKeyToDevice(db *gorm.DB, timing timeLeadingKeysTiming) error {
 	ctx := db.Statement.Context
 	if ctx == nil {
 		ctx = context.Background()
 	}
 	deadline := time.Now().Add(timing.budget)
 
-	state, err := classifyDeviceAltIdKey(db, key)
+	state, err := classifyDeviceAltIdKey(db)
 	if err != nil {
 		return err
 	}
 	if state == deviceAltIdKeyBuild || state == deviceAltIdKeyRebuild {
-		if err := gateDeviceAltIdKey(db, timing, key, advice); err != nil {
+		if err := gateDeviceAltIdKey(db, timing); err != nil {
 			return err
 		}
 		if state == deviceAltIdKeyRebuild {
-			if err := dropIndexBounded(db, trimmedIndex{key.name, key.table},
+			if err := dropIndexBounded(db, trimmedIndex{deviceAltIdKey.name, deviceAltIdKey.table},
 				dropTiming(timing), deadline); err != nil {
 				return err
 			}
 		}
-		if err := buildDeviceAltIdKeyWithRetry(ctx, db, timing, deadline, key, advice); err != nil {
+		if err := buildDeviceAltIdKeyWithRetry(ctx, db, timing, deadline); err != nil {
 			return err
 		}
 	}
-	state, err = classifyDeviceAltIdKey(db, key)
-	if err != nil {
-		return err
-	}
-	if state == deviceAltIdKeyDone {
-		return nil
-	}
-	if state != deviceAltIdKeyDropOld {
-		return fmt.Errorf("the replacement index %s is not valid", key.name)
-	}
-	if err := dropIndexBounded(db, trimmedIndex{key.replaces, key.table},
+	if err := dropIndexBounded(db, trimmedIndex{deviceAltIdKey.replaces, deviceAltIdKey.table},
 		dropTiming(timing), deadline); err != nil {
 		return fmt.Errorf("scoping the alternate-id key to the device: %s is built; removing %s failed: %w",
-			key.name, key.replaces, err)
+			deviceAltIdKey.name, deviceAltIdKey.replaces, err)
 	}
 	return nil
 }
 
 // gateDeviceAltIdKey refuses, changing nothing and locking nothing, a table with more chunks
 // than maxChunks or more not-yet-compressed rows than maxRows.
-func gateDeviceAltIdKey(db *gorm.DB, timing timeLeadingKeysTiming, key deviceAltIdKeySnapshot, advice string) error {
-	tables := []string{key.table}
+func gateDeviceAltIdKey(db *gorm.DB, timing timeLeadingKeysTiming) error {
+	tables := []string{deviceAltIdKey.table}
 	counts, err := chunksPerTable(db, tables, timing.countTimeout)
 	if err != nil {
 		return fmt.Errorf("scoping the alternate-id key to the device: counting the chunks of events failed, "+
@@ -160,7 +150,7 @@ func gateDeviceAltIdKey(db *gorm.DB, timing timeLeadingKeysTiming, key deviceAlt
 	if over := overChunkCeiling(counts, tables, timing.maxChunks); over != "" {
 		return fmt.Errorf("scoping the alternate-id key to the device: %s more than %d chunks, the most this "+
 			"release builds an index over within one start, so this start changed nothing. %s. List the chunks with: %s",
-			over, timing.maxChunks, advice, chunkListQuery)
+			over, timing.maxChunks, deviceAltIdKeyManualAdvice, chunkListQuery)
 	}
 	rows, err := rowsToRekey(db, tables, timing.maxRows, timing.countTimeout)
 	if err != nil {
@@ -170,7 +160,7 @@ func gateDeviceAltIdKey(db *gorm.DB, timing timeLeadingKeysTiming, key deviceAlt
 	if rows > timing.maxRows {
 		return fmt.Errorf("scoping the alternate-id key to the device: more than %d rows of "+
 			"\"event-management\".events not yet compressed would have to be indexed, longer than event-management "+
-			"may spend starting, so this start changed nothing. %s", timing.maxRows, advice)
+			"may spend starting, so this start changed nothing. %s", timing.maxRows, deviceAltIdKeyManualAdvice)
 	}
 	return nil
 }
@@ -180,7 +170,7 @@ func gateDeviceAltIdKey(db *gorm.DB, timing timeLeadingKeysTiming, key deviceAlt
 // relation, so a re-run queued behind an ACCESS EXCLUSIVE lock on events (which it must not
 // be) and hung. The predicate is recognised from its stored node tree instead: a single
 // NULLTEST of the alt_id column, IS NOT NULL.
-func classifyDeviceAltIdKey(db *gorm.DB, key deviceAltIdKeySnapshot) (deviceAltIdKeyState, error) {
+func classifyDeviceAltIdKey(db *gorm.DB) (deviceAltIdKeyState, error) {
 	var found []struct {
 		Signature string
 		Method    string
@@ -196,7 +186,7 @@ func classifyDeviceAltIdKey(db *gorm.DB, key deviceAltIdKeySnapshot) (deviceAltI
 				|| (SELECT ca.attnum FROM pg_attribute ca WHERE ca.attrelid = x.indrelid AND ca.attname = 'alt_id') || ' ')
 			AND x.indpred::text ~ ':nulltesttype 1[ }]'
 			AND x.indpred::text !~ 'BOOLEXPR') AS partial,
-		bool_and(x.indisvalid AND x.indisready AND x.indislive) AS valid, bool_and(t.relname = ?) AS on_events
+		bool_and(x.indisvalid) AS valid, bool_and(t.relname = ?) AS on_events
 		FROM pg_class i
 		JOIN pg_index x ON x.indexrelid = i.oid
 		JOIN pg_class t ON t.oid = x.indrelid
@@ -205,25 +195,25 @@ func classifyDeviceAltIdKey(db *gorm.DB, key deviceAltIdKeySnapshot) (deviceAltI
 		CROSS JOIN LATERAL unnest(x.indkey::int2[]) WITH ORDINALITY AS k(attnum, ord)
 		LEFT JOIN pg_attribute a ON a.attrelid = x.indrelid AND a.attnum = k.attnum
 		WHERE n.nspname = 'event-management' AND i.relname = ?
-		GROUP BY i.oid`, key.table, key.name).Scan(&found).Error; err != nil {
-		return 0, fmt.Errorf("read the index %s of \"event-management\": %w", key.name, err)
+		GROUP BY i.oid`, deviceAltIdKey.table, deviceAltIdKey.name).Scan(&found).Error; err != nil {
+		return 0, fmt.Errorf("read the index %s of \"event-management\": %w", deviceAltIdKey.name, err)
 	}
 	var oldPresent bool
 	if err := db.Raw(`SELECT to_regclass(format('%I.%I', 'event-management', ?::text)) IS NOT NULL`,
-		key.replaces).Scan(&oldPresent).Error; err != nil {
-		return 0, fmt.Errorf("read the index %s of \"event-management\": %w", key.replaces, err)
+		deviceAltIdKey.replaces).Scan(&oldPresent).Error; err != nil {
+		return 0, fmt.Errorf("read the index %s of \"event-management\": %w", deviceAltIdKey.replaces, err)
 	}
 
 	valid := false
 	if len(found) > 0 {
 		f := found[0]
-		if f.Signature != key.columns || f.Method != "btree" || !f.Unique || !f.OnEvents || !f.Partial {
+		if f.Signature != deviceAltIdKey.columns || f.Method != "btree" || !f.Unique || !f.OnEvents || !f.Partial {
 			return 0, fmt.Errorf("an index named %s exists on \"event-management\" as (%s%s%s), which is "+
 				"not the unique index this migration builds (%s WHERE %s). Nothing was changed: this migration does "+
 				"not replace an index it did not write. Drop or rename it, then restart event-management.",
-				key.name, f.Signature, map[bool]string{true: ", unique", false: ""}[f.Unique],
+				deviceAltIdKey.name, f.Signature, map[bool]string{true: ", unique", false: ""}[f.Unique],
 				map[bool]string{true: ", partial on alt_id", false: ", not partial on alt_id"}[f.Partial],
-				key.columns, key.where)
+				deviceAltIdKey.columns, deviceAltIdKey.where)
 		}
 		valid = f.Valid
 	}
@@ -240,35 +230,35 @@ func classifyDeviceAltIdKey(db *gorm.DB, key deviceAltIdKeySnapshot) (deviceAltI
 
 // buildDeviceAltIdKeyWithRetry builds the index, retrying a busy table until the deadline.
 func buildDeviceAltIdKeyWithRetry(ctx context.Context, db *gorm.DB, timing timeLeadingKeysTiming,
-	deadline time.Time, key deviceAltIdKeySnapshot, advice string) error {
+	deadline time.Time) error {
 	for {
 		if time.Now().Add(timing.lockAttempt + timing.minBuild).After(deadline) {
 			return fmt.Errorf("scoping the alternate-id key to the device stopped because this start's budget of "+
 				"%s was spent. Nothing is half-applied, and this migration continues from here on the next start.",
 				timing.budget)
 		}
-		err := buildDeviceAltIdKey(db, timing, deadline, key)
+		err := buildDeviceAltIdKey(db, timing, deadline)
 		if err == nil {
 			return nil
 		}
 		if ctx.Err() != nil {
-			return fmt.Errorf("build %s on \"event-management\".events: %w", key.name, ctx.Err())
+			return fmt.Errorf("build %s on \"event-management\".events: %w", deviceAltIdKey.name, ctx.Err())
 		}
 		if isLockTableFull(err) {
 			return fmt.Errorf("building %s on \"event-management\".events: the server ran out of lock slots (the "+
 				"build locks the table and every chunk of it). Raise max_locks_per_transaction on the event store and "+
-				"restart; nothing was changed. Error: %w", key.name, err)
+				"restart; nothing was changed. Error: %w", deviceAltIdKey.name, err)
 		}
 		var pgErr *pgconn.PgError
 		busy := errors.As(err, &pgErr) && (pgErr.Code == "55P03" || pgErr.Code == "40P01" || pgErr.Code == "57014")
 		if !busy || time.Now().Add(timing.pause+timing.lockAttempt+timing.minBuild).After(deadline) {
 			return fmt.Errorf("building %s on \"event-management\".events failed and was rolled back; the next "+
 				"start tries again. If it fails the same way on every start: %s. Error: %w",
-				key.name, advice, err)
+				deviceAltIdKey.name, deviceAltIdKeyManualAdvice, err)
 		}
 		select {
 		case <-ctx.Done():
-			return fmt.Errorf("build %s on \"event-management\".events: %w", key.name, ctx.Err())
+			return fmt.Errorf("build %s on \"event-management\".events: %w", deviceAltIdKey.name, ctx.Err())
 		case <-time.After(timing.pause):
 		}
 	}
@@ -276,7 +266,7 @@ func buildDeviceAltIdKeyWithRetry(ctx context.Context, db *gorm.DB, timing timeL
 
 // buildDeviceAltIdKey builds the index inside ONE transaction: lock events and every
 // compressed relation IN SHARE MODE under a bounded wait, then create the index.
-func buildDeviceAltIdKey(db *gorm.DB, timing timeLeadingKeysTiming, deadline time.Time, key deviceAltIdKeySnapshot) error {
+func buildDeviceAltIdKey(db *gorm.DB, timing timeLeadingKeysTiming, deadline time.Time) error {
 	return db.Transaction(func(t *gorm.DB) error {
 		lockAttempt, err := timeoutSetting(timing.lockAttempt)
 		if err != nil {
@@ -295,11 +285,11 @@ func buildDeviceAltIdKey(db *gorm.DB, timing timeLeadingKeysTiming, deadline tim
 				return err
 			}
 		}
-		compressed, err := compressedRelations(t, key.table)
+		compressed, err := compressedRelations(t, deviceAltIdKey.table)
 		if err != nil {
 			return err
 		}
-		targets := append([]string{`"event-management".` + key.table}, compressed...)
+		targets := append([]string{`"event-management".` + deviceAltIdKey.table}, compressed...)
 		if err := t.Exec(`LOCK TABLE ` + strings.Join(targets, ", ") + ` IN SHARE MODE`).Error; err != nil {
 			return err
 		}
@@ -315,6 +305,6 @@ func buildDeviceAltIdKey(db *gorm.DB, timing timeLeadingKeysTiming, deadline tim
 			return err
 		}
 		return t.Exec(fmt.Sprintf(`CREATE UNIQUE INDEX IF NOT EXISTS %s ON "event-management".%s (%s) WHERE %s`,
-			key.name, key.table, key.columns, key.where)).Error
+			deviceAltIdKey.name, deviceAltIdKey.table, deviceAltIdKey.columns, deviceAltIdKey.where)).Error
 	})
 }

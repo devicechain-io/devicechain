@@ -212,27 +212,29 @@ func TestReplacementHardwareIsNotTheSnapshottedDevice(t *testing.T) {
 	r := newFleetSnapshotRig(t)
 	_, err := r.api.CreateEntityGroup(r.operator, &EntityGroupCreateRequest{Token: "fleet", MemberType: "device"})
 	require.NoError(t, err)
-	ids := map[string]uint{}
-	join := func(token string) {
-		d, err := r.api.CreateDevice(r.operator, &DeviceCreateRequest{Token: token, DeviceTypeToken: "sensor"})
-		require.NoError(t, err)
-		ids[token] = d.ID
-		_, err = r.api.CreateEntityRelationships(r.operator, []*EntityRelationshipCreateRequest{{
-			Token: fmt.Sprintf("e-%s-%d", token, d.ID), RelationshipType: MembershipRelationshipType,
-			SourceType: string(entity.TypeGroup), Source: "fleet", TargetType: entity.TypeDevice.String(), Target: token}})
+	join := func(d *Device) {
+		_, err := r.api.CreateEntityRelationships(r.operator, []*EntityRelationshipCreateRequest{{
+			Token: fmt.Sprintf("e-%s-%d", d.Token, d.ID), RelationshipType: MembershipRelationshipType,
+			SourceType: string(entity.TypeGroup), Source: "fleet", TargetType: entity.TypeDevice.String(), Target: d.Token}})
 		require.NoError(t, err)
 	}
-	join("pump-1")
-	join("pump-2")
+	first, err := r.api.CreateDevice(r.operator, &DeviceCreateRequest{Token: "pump-1", DeviceTypeToken: "sensor"})
+	require.NoError(t, err)
+	join(first)
+	request := &DeviceCreateRequest{Token: "pump-2", DeviceTypeToken: "sensor"}
+	second, err := r.api.CreateDevice(r.operator, request)
+	require.NoError(t, err)
+	join(second)
 	_, err = r.api.CreateFleetTargetSnapshot(r.operator, &FleetTargetSnapshotRequest{Token: "before", GroupToken: "fleet"}, "alice")
 	require.NoError(t, err)
-	original := ids["pump-2"]
+	original := second.ID
 
-	deleted, err := r.api.DeleteDevice(r.operator, "pump-2")
+	deleted, err := r.api.DeleteDevice(r.operator, request.Token)
 	require.NoError(t, err)
 	require.True(t, deleted)
-	join("pump-2")
-	replacement := ids["pump-2"]
+	newDevice := recreateDeviceAfterTokenQuarantine(t, r.api, r.operator, request)
+	join(newDevice)
+	replacement := newDevice.ID
 	require.NotEqual(t, original, replacement, "the replacement is a new device row")
 
 	before := allSnapshotMembers(t, r.api, r.operator, "before", 10)
@@ -369,8 +371,7 @@ func TestAScopedMemberAndFleetTargetSnapshots(t *testing.T) {
 	deleted, err := r.api.DeleteDevice(r.operator, "acme-pump")
 	require.NoError(t, err)
 	require.True(t, deleted)
-	_, err = r.api.CreateDevice(r.operator, &DeviceCreateRequest{Token: "acme-pump", DeviceTypeToken: "pump"})
-	require.NoError(t, err)
+	recreateDeviceAfterTokenQuarantine(t, r.api, r.operator, &DeviceCreateRequest{Token: "acme-pump", DeviceTypeToken: "pump"})
 	r.region(t, "acme-pump", "north")
 	require.Equal(t, []string{"acme-pump"}, r.deviceTokens(t, north), "the replacement is in the group and visible")
 	require.Empty(t, snapshotTokens(t, r.api, north, "s1"), "but it is not the device the snapshot walked")

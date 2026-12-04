@@ -95,7 +95,8 @@ type EventResolver struct {
 	// gateway is what a refused gateway publish does besides being dead-lettered: count it, log
 	// it and tell the gateway. SHARED across the pool (initializeEventResolvers replaces the
 	// private one NewEventResolver gives); see gateway_refusal.go.
-	gateway *gatewayRefusals
+	gateway          *gatewayRefusals
+	deviceGeneration deviceGenerationCheck
 	// calcObs reports calculated-metric outcomes (ADR-082). Its metrics are the pool's
 	// (initializeEventResolvers sets them; nil in tests, which counts nothing); the rest is
 	// pointed at each event as it is resolved, which is safe because a resolver resolves one
@@ -1469,6 +1470,22 @@ func (rez *EventResolver) resolveEvent(ctx context.Context, unrez *esmodel.Unres
 	if err != nil {
 		return nil, reason, err
 	}
+	if rez.deviceGeneration != nil {
+		// ProcessedTime is the trusted receipt stamp carried by both old and
+		// new sources: broker append for captured MQTT, server receipt for HTTP.
+		// A device's own OccurredTime cannot establish when it was admitted.
+		current, err := rez.deviceGeneration(ctx, device, unrez.ProcessedTime)
+		if err != nil {
+			return nil, uint(resolvedevent.FailureReason_ApiCallFailed), err
+		}
+		if !current {
+			if unrez.Gateway != "" {
+				return nil, uint(resolvedevent.FailureReason_NotGatewayChild),
+					fmt.Errorf("%w: %w", ErrNotGatewayChild, errStaleDeviceIncarnation)
+			}
+			return nil, uint(resolvedevent.FailureReason_Invalid), errStaleDeviceIncarnation
+		}
+	}
 	// A disabled device's events are refused here, on every path that resolved it — a
 	// credential, a trusted token, a transport-authenticated event — and after the device
 	// is known, so the refusal names a device that exists. The credential path refused
@@ -1703,7 +1720,8 @@ func (rez *EventResolver) Process(ctx context.Context) {
 					rez.Failed(unresolved, tenant, reason, *event, err, provenance)
 					done(core.ResultFailed)
 				} else if disposition == messaging.Exhausted || errors.Is(err, eventtime.ErrTooOld) ||
-					errors.Is(err, ErrIntegrationAliasMismatch) || errors.Is(err, ErrDecodeFailed) {
+					errors.Is(err, ErrIntegrationAliasMismatch) || errors.Is(err, ErrDecodeFailed) ||
+					errors.Is(err, errStaleDeviceIncarnation) {
 					// An alias mismatch is dead-lettered on its first delivery, like a refusal for age:
 					// a redelivery reads the same alias row and answers the same.
 					//

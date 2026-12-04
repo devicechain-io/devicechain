@@ -31,8 +31,8 @@
       "translationSha256": "770bd21b697428fab2e462973bae5a06c97dade87f21a54b7c67fe3df6304e0e"
     },
     "concepts/device-certificates.md": {
-      "sourceSha256": "3da5f49e01033c552f72eed12a5877bd2b7bb83660f4e8644fd98fe1c5312b62",
-      "translationSha256": "609277e2e36331b07c80d3e75ea496298c70375fb43ed03eb412b5399ca55ad7"
+      "sourceSha256": "66dacb714ad78051963c652b0b9ddb923324f4c3f3ee8a5b44dc6d14fba34b6e",
+      "translationSha256": "482c316cd985369d17da485d4e69df231219c97a33aa26fa3dd600f8e9370265"
     },
     "concepts/device-presence.md": {
       "sourceSha256": "729f5892764433eb7203fdfbf98cada83d6d0201c3b14df0f42ba0bf606be517",
@@ -127,8 +127,8 @@
       "translationSha256": "e44aff143cc33da08ebf8ec36213d8e9cd4be58caf5444d02eb48cc296a5bccb"
     },
     "deployment/device-certificates.md": {
-      "sourceSha256": "212e36ecd37d1dd16279fba65a77381bbb81771064f940fb25b8f77714a9a816",
-      "translationSha256": "99b5e8acdd751c902e235e0944dfde1bbb6924ade2ce1bcdf0279c6c02089265"
+      "sourceSha256": "776962e89209007f7970a0b1657611de932ffe1dd5ba90c4bfedb60d6aba5fdc",
+      "translationSha256": "a20e24f932c0c4fae98ed155322685b272446e2c3b27baca61c6b9a47c3c8faa"
     },
     "deployment/disaster-recovery.md": {
       "sourceSha256": "6470536acc6a27e27a972077754cf1fe6e98a68cd8d175712ecb1eb9ec9f300b",
@@ -151,8 +151,8 @@
       "translationSha256": "a5835fabf5d5ee4979c86b36872cffe409fc9fecf777558f00269b848d023cce"
     },
     "deployment/kubernetes-operator.md": {
-      "sourceSha256": "ecc2242d1e71baad82913f9be8fa4f6c0cfee0e7bc161bc5c8c9683dde900abf",
-      "translationSha256": "5706ba074916867c3789c72881a523bce46686923cb73a46930cf0adef85ed9f"
+      "sourceSha256": "0c547bd3c57689a878974fa8a95a58108a098cffe337636bb577c95598a20b72",
+      "translationSha256": "00a2896225165d40e9a7a941dfec877e0ae934065d4cef9b6faa26913686280e"
     },
     "deployment/metrics-reference.md": {
       "sourceSha256": "c21394bd213509bacd9f494bdab830df41789bc76b69af9dcdb75a7bfebf6a62",
@@ -359,8 +359,8 @@
       "translationSha256": "862e0006e89c85263421e8e345546e9ea1b8711d400f9f26887b088b00acf8b6"
     },
     "reference/dcctl.md": {
-      "sourceSha256": "6bbdda9763f73357d9d66314ba42373eb3dfb1d25b21920531a92808437b2d0c",
-      "translationSha256": "ad27d362537999ce1ca3537e60d36b83f2fb028f3732cb168fc73d0342d994c4"
+      "sourceSha256": "2a0d329d6002cf27528adc2d61b902ff9c20e5d49c3ae8759515afffbafdf1c5",
+      "translationSha256": "1f6a686ab1d71bdaa6441769d516ce25c60871af5549976773a0a35085d1bccb"
     },
     "reference/decoder-functions.md": {
       "sourceSha256": "bb81d5aef7ef2113c92b075e6fdc877b61365e9a22e2acb9911625dd096c7314",
@@ -439,8 +439,8 @@
       "translationSha256": "3642bc4c3cf91df4d292cc65b509615b898a5bc072697a5192ebbe6777865877"
     },
     "user-guide/devices.md": {
-      "sourceSha256": "300fd0d48d0b4ec1a5f272bcc900bb37c6559b6dab7aad656ca4320bd3e46829",
-      "translationSha256": "6770f598febdb87afa3357a063916837107df306890f4fffca29da5347c9de5d"
+      "sourceSha256": "d4325ba321caf86d5d6bafab21b8122b3f2462c9449b8726f1bd31000719a946",
+      "translationSha256": "580ce5a601c955821de80170d5d534344999ad085ab7de0be355f5959f1f98e8"
     },
     "user-guide/geofences.md": {
       "sourceSha256": "4be8af277e1423cbf7b8cdacaa22dfd7cb07f1776622db5c61b8d4fcab8fbcc3",

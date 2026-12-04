@@ -17,6 +17,7 @@ import (
 	"github.com/devicechain-io/dc-microservice/ledger"
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 // Dispatch, evidence and posting values the model writes.
@@ -609,10 +610,28 @@ func OpenFleetKindsForTest(executable func(kind string) bool) (restore func()) {
 }
 
 // fleetUnpostedLines counts the PLANNED lines in the session's scope: the tenant's, or every tenant's
-// under the system context. The posting value is the literal predicate of
-// idx_fleet_operation_lines_planned, for the reason fleetPlannedRemains gives.
+// under the system context. The posting value is the literal predicate, for the reason
+// fleetPlannedRemains gives.
+//
+// On PostgreSQL the count is the two disjoint halves of the PLANNED lines, first attempts and
+// retries, each spelled as the predicate of its partial index (ix_fleet_operation_lines_due_first,
+// ix_fleet_operation_lines_due_retry). Both lead with the tenant, so the tenant's count seeks its
+// own planned lines, and both lead with the operation after it, so no index keyed by the tenant
+// alone exists for an operation's line reads to mistake for a cheap path. The halves are one
+// statement, so they are counted in one snapshot.
 func fleetUnpostedLines(db *gorm.DB) (int64, error) {
 	var n int64
+	if db.Dialector.Name() == "postgres" {
+		planned := db.Session(&gorm.Session{}).Model(&FleetOperationLine{}).Select("tenant_id")
+		first := planned.Session(&gorm.Session{}).Where(fleetPlannedPredicate + " AND next_attempt_at IS NULL")
+		retries := planned.Session(&gorm.Session{}).Where(fleetPlannedPredicate + " AND next_attempt_at IS NOT NULL")
+		// The alias matches the model so the tenant callback can qualify the outer predicate.
+		source := fleetDueLineUnion{clause.Expr{
+			SQL: "((?) UNION ALL (?)) AS fleet_operation_lines", Vars: []any{first, retries},
+		}}
+		err := db.Model(&FleetOperationLine{}).Clauses(source).Count(&n).Error
+		return n, err
+	}
 	err := db.Model(&FleetOperationLine{}).Where("true AND " + fleetPlannedPredicate).Count(&n).Error
 	return n, err
 }

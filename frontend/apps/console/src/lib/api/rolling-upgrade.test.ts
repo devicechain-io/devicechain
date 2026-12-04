@@ -30,7 +30,7 @@ vi.mock('@devicechain/client', async (importOriginal) => ({
 }));
 
 import { getLatestMeasurements } from './device-state';
-import { createDetectionRule, updateDetectionRule, RuleDoorUnavailableError } from './device-management';
+import { createDetectionRule, isDeviceTokenAvailable, updateDetectionRule, RuleDoorUnavailableError } from './device-management';
 import { validateDetectionRule } from './event-processing';
 import { refusedAsUnserved, unservedField, unservedInputField } from './rolling-upgrade';
 
@@ -85,6 +85,8 @@ const current = Object.fromEntries(AREAS.map((a) => [a, buildASTSchema(parse(sdl
 const older = Object.fromEntries(AREAS.map((a) => [a, before(a)]));
 
 const ANSWERS: Record<string, unknown> = {
+  devicesByToken: [],
+  deviceTokenQuarantine: { quarantined: true },
   latestMeasurements: [
     { id: '1', name: 'temp', value: 21.5, occurredTime: 't' },
     { id: '2', name: 'mode', value: null, occurredTime: 't' },
@@ -157,6 +159,27 @@ describe.each([
     const got = await validateDetectionRule('r', '{}', false, [{ key: 'mode', dataType: 'STRING' }]);
     expect(got.ok).toBe(true);
     expect(gqlMock).toHaveBeenCalledTimes(requests);
+  });
+});
+
+describe('checking device token availability', () => {
+  it('uses the existing-device lookup when the previous release refuses the quarantine query', async () => {
+    const previous = readFileSync(resolve(process.cwd(),
+      '../../../backend/core/graphql/testdata/previous-release/device-management/schema.graphql'), 'utf8');
+    serve({ 'device-management': buildASTSchema(parse(previous)) });
+    await expect(isDeviceTokenAvailable('meter')).resolves.toBe(true);
+    expect(gqlMock).toHaveBeenCalledTimes(2);
+  });
+
+  it('marks a quarantined token unavailable on the current release', async () => {
+    serve(current);
+    await expect(isDeviceTokenAvailable('meter')).resolves.toBe(false);
+  });
+
+  it('propagates a permission refusal from the quarantine query', async () => {
+    const error = new GraphQLRequestError('Forbidden', 200, [{ message: 'Forbidden' }]);
+    gqlMock.mockResolvedValueOnce({ devicesByToken: [] }).mockRejectedValueOnce(error);
+    await expect(isDeviceTokenAvailable('meter')).rejects.toBe(error);
   });
 });
 

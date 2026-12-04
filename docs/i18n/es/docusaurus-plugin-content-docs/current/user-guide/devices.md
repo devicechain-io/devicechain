@@ -214,6 +214,20 @@ mensajes aún conserva cuando el servicio actualizado arranca por primera vez, l
 últimos días. Un comando en espera de una eliminación más antigua se cancela en lugar de enviarse
 si es anterior al dispositivo que ahora tiene su token.
 
+### Cuándo se puede reutilizar el token {#reusing-a-deleted-device-token}
+
+Al eliminar un dispositivo, el token queda en cuarentena dentro de su tenant. Si aún puede
+haber mensajes del dispositivo anterior en cola, la creación, la importación y el registro
+automático devuelven `TOKEN_QUARANTINED`. El plazo depende de la retención de los flujos de
+ingesta. Con la entrega MQTT estricta, la respuesta indica primero que hay mensajes pendientes.
+El plazo empieza cuando el broker confirma que se vació la cola.
+
+Un operador con `device:write` puede consultar `deletionGeneration` en `deviceTokenQuarantine`
+y pasarlo a `createDevice` con `overrideQuarantine: true`, o ejecutar
+`dcctl device recover-token <token> --device-type <type-token> --deletion-generation <id>`. La solicitud se registra en la
+auditoría y requiere que termine el vaciado de la cola MQTT. Para dispositivos con certificado,
+consulte [la recuperación de certificados](../concepts/device-certificates.md#certificate-reset-and-recovery).
+
 ### Límites {#deleting-a-device-limits}
 
 - Una lectura que la plataforma aceptó antes de la eliminación pero procesó después puede

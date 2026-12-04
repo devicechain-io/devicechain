@@ -194,10 +194,8 @@ var tableSweepExemptions = map[string]string{
 	// wrong: setEntityAttribute in device-management PROJECTS into it, so seeding a tenant
 	// attribute covers it. The Stale bucket caught the mistake on the next run, which is
 	// the entire argument for having that bucket — a wrong exemption failed exactly as
-	// loudly as a missing one.
-	"event-processing.device_attribute_deletions": "the tombstone side of the attribute projection. " +
-		"It records a REMOVAL, and the seed sets an attribute and never unsets it — an entry here " +
-		"would mean the drill had deleted data it just wrote.",
+	// loudly as a missing one. event-processing.device_attribute_deletions left the same way:
+	// the seed now deletes a throwaway device, and its attributes' removal lands there.
 	"device-management.device_revoked_certificates": "a revoked certificate, from a manual revocation or a stored " +
 		"CA revocation list. The drill's seed does not revoke anything yet: a revocation changes what the seeded " +
 		"devices may do, so seeding one belongs with the slice that gives the drill a certificate device to " +

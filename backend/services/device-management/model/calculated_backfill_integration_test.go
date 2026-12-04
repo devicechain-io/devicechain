@@ -74,8 +74,7 @@ func TestBackfillDoorsOnPostgres(t *testing.T) {
 	require.True(t, deleted)
 	_, err = api.DeleteDevice(acme, "d05")
 	require.NoError(t, err)
-	_, err = api.CreateDevice(acme, &DeviceCreateRequest{Token: "d03", DeviceTypeToken: "meter-type"})
-	require.NoError(t, err)
+	recreateDeviceAfterTokenQuarantine(t, api, acme, &DeviceCreateRequest{Token: "d03", DeviceTypeToken: "meter-type"})
 
 	var walked []BackfillRosterEntry
 	var after uint64

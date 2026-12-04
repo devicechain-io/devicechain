@@ -101,6 +101,9 @@ functionalAreas:
 - **在支持证书之前创建的证书凭据不会通过认证。** 早期版本拒绝该类型，已存在的行没有信任锚。请把它重新创建为指明信任锚的固定凭据。
 - **数据库结构新增**信任锚表，以及凭据和自动注册配置上指向信任锚的列。升级会应用这些变更；不会重写任何数据。
 
-目前尚未提供，也不属于升级的内容：重置注册后重新采用设备和 HTTP 或 LwM2M 上的证书认证。完整列表见[概念页](../concepts/device-certificates.md#not-supported)，其中包括带名称约束的 CA 会被拒绝，没有获取 CRL（吊销列表是上传的），以及可选的 OCSP 检查目前还不会结束已打开的会话。
+如需重新注册现有设备或提前恢复已删除的令牌，请参阅
+[证书重置和恢复](../concepts/device-certificates.md#certificate-reset-and-recovery)。
+证书认证可通过 MQTT 使用。[证书限制](../concepts/device-certificates.md#not-supported)也涵盖
+名称约束、吊销列表上传和 OCSP 检查。
 
 完成 v1.12 滚动升级后，运维人员可以在证书注册配置中启用[原地续期](../guides/device-x509.md#renewal)。参见[证书认证限制](../concepts/device-certificates.md#not-supported)。
