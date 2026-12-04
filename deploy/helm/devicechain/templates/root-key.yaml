@@ -1,0 +1,18 @@
+{{/*
+Copyright The DeviceChain Authors
+SPDX-License-Identifier: Apache-2.0
+*/}}
+{{- if and (not .Values.instance.existingSecret) (not .Values.instance.existingRootKeySecret) }}
+apiVersion: v1
+kind: Secret
+metadata:
+  name: {{ include "devicechain.rootKeySecret" . }}
+  namespace: {{ include "devicechain.instanceNamespace" . }}
+  labels:
+    {{- include "devicechain.instanceLabels" . | nindent 4 }}
+  annotations:
+    helm.sh/resource-policy: keep
+type: Opaque
+stringData:
+  rootKey: {{ .Values.instance.config.infrastructure.secrets.rootKey | quote }}
+{{- end }}

@@ -315,6 +315,10 @@ func TestPrepareInstanceConfigSecretsDerivesBothDocuments(t *testing.T) {
 		set.Secrets[2].Data["instance"] != string(migrate) {
 		t.Error("a Secret does not carry its document")
 	}
+	sharedRuntime := set.Secrets[0].Data["instance-runtime"]
+	if sharedRuntime == "" || strings.Contains(sharedRuntime, st.Values["secretsRootKey"]) || !strings.Contains(sharedRuntime, "rdb-instance-pw") {
+		t.Error("the shared runtime document must keep the DB credentials and omit the root key")
+	}
 	if set.RuntimeChecksums["automation"] != fmt.Sprintf("%x", sha256.Sum256(runtime)) {
 		t.Error("the checksum is not the runtime document's")
 	}
@@ -433,7 +437,7 @@ func TestTheAreaChecksumFollowsTheRuntimeBytesOnly(t *testing.T) {
 		}, true, true},
 		"database owner password": {func(st *State) { st.Credentials.RDBInstancePassword = "rotated" }, false, true},
 		"shared service secret":   {func(st *State) { st.Values["serviceAuthSecret"] = "rotated-service-secret" }, false, true},
-		"root key":                {func(st *State) { st.Values["secretsRootKey"] = "ZmVkY2JhOTg3NjU0MzIxMGZlZGNiYTk4NzY1NDMyMTA=" }, false, true},
+		"root key":                {func(st *State) { st.Values["secretsRootKey"] = "ZmVkY2JhOTg3NjU0MzIxMGZlZGNiYTk4NzY1NDMyMTA=" }, false, false},
 	} {
 		t.Run(name, func(t *testing.T) {
 			instance, area := sums(t, tc.mutate)
@@ -802,6 +806,10 @@ func TestNoAreaBoundAreaRendersAsBefore(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			runtime, err := instanceRuntimeDocument(doc)
+			if err != nil {
+				t.Fatal(err)
+			}
 			if _, set := vals["instance"].(map[string]interface{})["areaConfigChecksums"]; set {
 				t.Error("areaConfigChecksums is set")
 			}
@@ -821,7 +829,7 @@ func TestNoAreaBoundAreaRendersAsBefore(t *testing.T) {
 					t.Errorf("%s does not mount the instance document", name)
 				}
 				ann := d["spec"].(map[string]interface{})["template"].(map[string]interface{})["metadata"].(map[string]interface{})["annotations"].(map[string]interface{})
-				if ann["checksum/instance-secret"] != instanceConfigChecksum(doc) {
+				if ann["checksum/instance-secret"] != instanceConfigChecksum(runtime) {
 					t.Errorf("%s rolls on %v", name, ann["checksum/instance-secret"])
 				}
 			}

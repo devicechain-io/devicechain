@@ -67,6 +67,17 @@ install and upgrade. A new key makes secrets already stored under the old one un
 stops anyone signing in. `dcctl bootstrap` mints and escrows this key for you; supply it
 yourself only when driving the chart directly.
 
+The chart stores the key in `dci-<id>-root-key`. Only enabled areas that open the secret store
+or derive credential keys mount that Secret. When you supply inline config, the chart uses the
+value in the examples below to create it. To manage the root-key Secret yourself, create it in
+`dci-<id>` with a `rootKey` entry containing the same base64-encoded 32-byte key and set
+`instance.existingRootKeySecret=dci-<id>-root-key`.
+
+If you also set `instance.existingSecret`, add `instance-runtime` to `dci-<id>-config`.
+Store the instance JSON there with `infrastructure.secrets.rootKey` omitted, and set
+`instance.existingSecretChecksum` to the SHA-256 of that document. During a rolling upgrade,
+retain the old `instance` document and its key for older pods.
+
 ```bash
 DC_ROOT_KEY="$(openssl rand -base64 32)"   # generate ONCE, then keep it
 

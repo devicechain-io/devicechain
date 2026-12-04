@@ -1165,10 +1165,8 @@ archive_wal_segments() {
 # ---------------------------------------------------------------------------
 # reading the instance's own configuration
 #
-# Every credential the rig needs is in the instance config Secret, which is the
-# same place the services read it from. Deriving them rather than hardcoding
-# means the rig cannot drift from what was actually deployed — and the database
-# password is generated per bootstrap, so there is nothing to hardcode anyway.
+# Read database credentials from the instance config Secret and the root key
+# from its dedicated Secret, with a fallback for instances built before v1.12.
 # ---------------------------------------------------------------------------
 
 # 🔴 TWO `dci-` ON ONE LINE, AND THEY ARE DIFFERENT PREFIXES. The first is the instance's
@@ -1201,7 +1199,18 @@ every credential below it is wrong too."
 
 db_user() { cfg_get '.persistence.rdb.configuration.username'; }
 db_password() { cfg_get '.persistence.rdb.configuration.password'; }
-root_key() { cfg_get '.infrastructure.secrets.rootKey'; }
+root_key() {
+  local secret encoded
+  secret="$(kubectl --context "$kube_context" -n "$(instance_namespace)" get secret "dci-$instance-root-key" \
+    --ignore-not-found -o json)" || fail "could not read Secret dci-$instance-root-key"
+  if [[ -z "$secret" ]]; then
+    cfg_get '.infrastructure.secrets.rootKey'
+    return
+  fi
+  encoded="$(jq -er '.data.rootKey | strings | select(length > 0)' <<<"$secret")" ||
+    fail "Secret dci-$instance-root-key has no rootKey entry"
+  printf '%s' "$encoded" | base64 -d
+}
 
 # The EVENT store's own credentials. Read from the same Secret and by the same
 # rule, and they are genuinely different values — an instance runs two Postgres
@@ -2056,7 +2065,7 @@ run_verify() {
   password="$(db_password)" || true
   local name
   for name in key user password; do
-    [[ -n "${!name}" ]] || fail "run_verify could not read the instance's $name from its config Secret.
+    [[ -n "${!name}" ]] || fail "run_verify could not read the instance's $name from its Secrets.
 The banner above says which path was missing. Nothing below this point would be
 evidence: an empty credential fails the decrypt for a reason that has nothing to
 do with the escrow, which in the control phase is a control that 'held' while

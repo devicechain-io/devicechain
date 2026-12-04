@@ -94,7 +94,7 @@ Some values are never stored in plaintext config or a reversible column:
 - integration and provider credentials, such as an SMTP password, a webhook bearer token, or an outbound connector's broker or cloud credential
 - the private half of the key that signs every sign-in token
 
-These live in an **encrypted secret store**. Each value is sealed at rest with its own AES-256-GCM data key, and that data key is wrapped by a key-encryption key (KEK). The default KEK is a root key on the instance's existing Kubernetes Secret, so you get encryption at rest with no additional infrastructure.
+These live in an **encrypted secret store**. Each value is sealed at rest with its own AES-256-GCM data key, and that data key is wrapped by a key-encryption key (KEK). The default KEK is the root key in the instance's dedicated Kubernetes Secret, `dci-<id>-root-key`, so you get encryption at rest with no additional infrastructure.
 
 The store is built around a pluggable key provider, so an external key manager can take over wrapping without changing how a consumer stores or resolves a handle. The instance root key is the only provider that ships today.
 

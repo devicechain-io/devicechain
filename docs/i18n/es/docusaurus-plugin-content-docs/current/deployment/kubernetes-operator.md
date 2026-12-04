@@ -70,6 +70,17 @@ instalación y actualización. Una clave nueva vuelve ilegibles los secretos ya 
 la anterior, e impide que nadie inicie sesión. `dcctl bootstrap` acuña esta clave y la deposita
 en escrow por ti; solo tienes que suministrarla tú cuando manejas el chart directamente.
 
+El chart guarda la clave en `dci-<id>-root-key`. Solo montan ese Secret las áreas habilitadas
+que abren el almacén de secretos o derivan claves para credenciales. Si proporcionas la configuración
+en línea, el chart crea el Secret con el valor de los ejemplos de abajo. Para gestionar el Secret
+tú mismo, créalo en `dci-<id>` con una entrada `rootKey` que contenga la misma clave de 32 bytes
+codificada en base64 y establece `instance.existingRootKeySecret=dci-<id>-root-key`.
+
+Si también configuras `instance.existingSecret`, añade `instance-runtime` a `dci-<id>-config`.
+Guarda allí el JSON de la instancia sin `infrastructure.secrets.rootKey` y establece
+`instance.existingSecretChecksum` al SHA-256 de ese documento. Durante una actualización gradual,
+conserva el documento anterior `instance` con su clave para los pods antiguos.
+
 ```bash
 DC_ROOT_KEY="$(openssl rand -base64 32)"   # genérala UNA vez, y consérvala
 

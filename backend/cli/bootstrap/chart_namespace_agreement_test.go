@@ -641,6 +641,7 @@ func TestObjectNamesDerivedFromTheInstanceIdDidNotGainTheNamespacePrefix(t *test
 
 	for _, want := range []struct{ ref, why string }{
 		{"Secret/dci-acme-config", "the instance configuration every pod mounts at /etc/dci-config"},
+		{"Secret/dci-acme-root-key", "the dedicated Secret mounted by the areas that use the instance root key"},
 		{"ConfigMap/dct-acme-config", "the per-microservice configuration every pod mounts"},
 		{"PersistentVolumeClaim/dci-acme-blob", "the filesystem object store's durable volume"},
 		{"ServiceAccount/dc-acme", "the identity every pod runs as"},
@@ -725,6 +726,9 @@ func TestPodObjectReferencesDidNotGainTheNamespacePrefix(t *testing.T) {
 					if area := strings.TrimPrefix(name, "dci-acme-config-"); auth.IsAreaBoundCaller(area) {
 						want = areaConfigSecretName("acme", area, config.PurposeRuntime)
 					}
+				}
+				if m["name"] == "root-key" {
+					want = "dci-acme-root-key"
 				}
 				add("secret.secretName", s["secretName"], "Secret", want)
 			}

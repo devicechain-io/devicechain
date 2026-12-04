@@ -89,12 +89,16 @@
         },
         "existingSecret": {
           "type": "string",
-          "description": "Name of a pre-created Secret (for example one managed by External Secrets) holding the instance-config JSON under an `instance` key. The Secret must be named dci-<id>-config; any other name fails the render, because dcctl reads the instance config back by that exact name and would take a differently named Secret for a fresh install. When set, the chart mounts it and renders no Secret of its own, and existingSecretChecksum becomes required."
+          "description": "Name of a pre-created Secret holding the instance configuration. The Secret must be named dci-<id>-config. Supply key-free instance-config JSON under `instance-runtime` and retain the `instance` document for older pods during a rolling upgrade. Requires existingSecretChecksum and existingRootKeySecret."
         },
         "existingSecretChecksum": {
           "type": "string",
           "pattern": "^([0-9a-f]{64})?$",
-          "description": "Required whenever existingSecret is set: the sha256 of the `instance` document inside that Secret, as 64 lowercase hex characters. The chart cannot read the Secret, so this is what the pod annotation carries; without it a config change would apply cleanly, roll no pods and report success. The shape is constrained because the value lands in an annotation: a blank or YAML-null string would render as a constant, and one carrying a colon or newline would corrupt the pod template."
+          "description": "Required with existingSecret: the sha256 of the `instance-runtime` document in that Secret, as 64 lowercase hex characters. A change to the digest rolls pods onto the new configuration."
+        },
+        "existingRootKeySecret": {
+          "type": "string",
+          "description": "Name of a pre-created Secret holding the base64-encoded 256-bit instance root key under `rootKey`. Required with existingSecret. Use dci-<id>-root-key in the instance namespace. With inline config and an empty value, the chart creates this Secret from the legacy rootKey value."
         },
         "superuserSecret": {
           "type": "string",

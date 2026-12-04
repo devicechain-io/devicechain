@@ -37,12 +37,12 @@ func TestEscrowVerifyOffersOptInOpen(t *testing.T) {
 func TestEscrowVerifyOpenAuthenticatesAndComparesTheKey(t *testing.T) {
 	key := bytes.Repeat([]byte{42}, escrow.RootKeySize)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if !strings.HasSuffix(r.URL.Path, "/secrets/dci-prod-config") {
+		if !strings.HasSuffix(r.URL.Path, "/secrets/dci-prod-root-key") {
 			t.Errorf("unexpected API request: %s", r.URL.Path)
 		}
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(&corev1.Secret{Data: map[string][]byte{
-			"instance": []byte(fmt.Sprintf(`{"infrastructure":{"secrets":{"rootKey":%q}}}`, base64.StdEncoding.EncodeToString(key))),
+			"rootKey": []byte(base64.StdEncoding.EncodeToString(key)),
 		}})
 	}))
 	defer server.Close()

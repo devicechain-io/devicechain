@@ -28,6 +28,11 @@ that serves no schema, add it here in the same commit.
 sparkplug-ingest,lwm2m-ingest
 {{- end }}
 
+{{/* Areas that open the secret store or derive credential keys from the instance root key. */}}
+{{- define "devicechain.areasUsingRootKey" -}}
+user-management,notification-management,outbound-connectors,ai-inference,update-management,device-management,event-sources
+{{- end }}
+
 {{/*
 devicechain.integrationsIngestPort — the port the public /api/integrations route forwards to,
 or "" when there is none (event-sources is not enabled, or its http-ingest port is not listed
@@ -207,6 +212,10 @@ at an External-Secrets-managed / pre-created Secret holding the `instance` key.
 */}}
 {{- define "devicechain.instanceConfigSecret" -}}
 {{- .Values.instance.existingSecret | default (printf "dci-%s-config" .Values.instance.id) -}}
+{{- end -}}
+
+{{- define "devicechain.rootKeySecret" -}}
+{{- printf "dci-%s-root-key" .Values.instance.id -}}
 {{- end -}}
 
 {{/*
@@ -1204,25 +1213,25 @@ render rather than being read as the default.
 {{- end -}}
 
 {{/*
-devicechain.validateSecretsRootKey fails the render when no instance root key is
-configured. Every instance needs one, whatever its profile: user-management — a core
-area, enabled in every profile — seals the JWT signing key's private half in its
-ADR-059 envelope-encrypted secret store, and a service that cannot form its KEK MUST
-NOT start ("encryption-at-rest is not optional once wired"). Without this check the
-only symptom is a CrashLooping user-management and an instance nobody can sign in to.
-
-It used to consult a list of the areas that own a secret store and fail only when one
-of them was enabled, which let the telemetry and ingest-only profiles render without a
-key. That list is gone rather than extended: an area that is always enabled makes the
-question "does this install carry a secret-store area?" always answer yes.
+Every profile needs a root key because user-management seals the JWT signing key
+under it. With inline config, the chart can create the dedicated Secret. With
+external config, the operator must name the pre-created Secret for the instance.
 */}}
 {{- define "devicechain.validateSecretsRootKey" -}}
+{{- $name := include "devicechain.rootKeySecret" . -}}
+{{- $existing := .Values.instance.existingRootKeySecret | default "" -}}
+{{- if or $existing .Values.instance.existingSecret -}}
+  {{- if ne $existing $name -}}
+    {{- fail (printf "Create Secret %s in namespace %s with a rootKey entry containing the instance's base64-encoded 256-bit key, and set instance.existingRootKeySecret=%s. On upgrade copy the existing key." $name (include "devicechain.instanceNamespace" .) $name) -}}
+  {{- end -}}
+{{- else -}}
 {{- $rootKey := "" -}}
 {{- with .Values.instance -}}{{- with .config -}}{{- with .infrastructure -}}{{- with .secrets -}}
 {{- $rootKey = .rootKey | default "" -}}
 {{- end -}}{{- end -}}{{- end -}}{{- end -}}
 {{- if not $rootKey -}}
-  {{- fail "instance.config.infrastructure.secrets.rootKey is required: every instance seals its token-signing key under it, along with any integration credentials it stores, and user-management cannot start without it. Set it to a base64 256-bit key (openssl rand -base64 32); dcctl bootstrap mints one automatically." -}}
+  {{- fail (printf "instance.config.infrastructure.secrets.rootKey is required for a chart-managed root key. Set it to a base64 256-bit key, or create Secret %s with a rootKey entry and set instance.existingRootKeySecret=%s. dcctl creates the Secret automatically." $name $name) -}}
+{{- end -}}
 {{- end -}}
 {{- end -}}
 
@@ -1316,7 +1325,7 @@ a gate ends up trusted for something it never checked.
   {{- end -}}
   {{- $sum := .Values.instance.existingSecretChecksum | default "" -}}
   {{- if not $sum -}}
-    {{- fail (printf "instance.existingSecret is set to %q, so instance.existingSecretChecksum must be set too. The chart cannot read that Secret, so it cannot hash what the pods will actually mount: without a digest supplied by whoever wrote it, changing the instance config would apply cleanly, roll no pods, and report success. Set it to the sha256 of the `instance` document in that Secret. Supplying the config inline instead leaves the chart to compute it." $external) -}}
+    {{- fail (printf "instance.existingSecret is set to %q, so instance.existingSecretChecksum must be set too. The chart cannot read that Secret, so it cannot hash what the pods will actually mount: without a digest supplied by whoever wrote it, changing the instance config would apply cleanly, roll no pods, and report success. Set it to the sha256 of the `instance-runtime` document in that Secret. Supplying the config inline instead leaves the chart to compute it." $external) -}}
   {{- end -}}
   {{/* 🔴 SHAPE-CHECKED, NOT MERELY NON-EMPTY, and the difference is the whole
   guard. This value is interpolated into a pod annotation, so anything that is
@@ -1351,9 +1360,8 @@ a gate ends up trusted for something it never checked.
   {{- if and .Values.metrics.enabled .Values.metrics.natsPodMonitor (not .Values.metrics.natsBrokerHost) -}}
     {{- fail "metrics.natsPodMonitor with instance.existingSecret needs metrics.natsBrokerHost set (the broker's hostname: the short Service name for a broker in this instance's namespace, or <service>.<namespace> for one elsewhere). The PodMonitor's target namespace is normally derived from instance.config.infrastructure.nats.hostname, which under an external Secret is the chart's DEFAULT rather than the broker the pods use — and a wrong namespace monitors nothing, silently. Restate it, or set metrics.natsPodMonitor=false." -}}
   {{- end -}}
-{{- else -}}
-  {{- include "devicechain.validateSecretsRootKey" . -}}
 {{- end -}}
+{{- include "devicechain.validateSecretsRootKey" . -}}
 {{- end -}}
 
 {{/*
@@ -1369,7 +1377,7 @@ devicechain.validateInstanceConfigSource, for this reason.
 {{- if .Values.instance.existingSecret | default "" -}}
 {{- .Values.instance.existingSecretChecksum -}}
 {{- else -}}
-{{- include "devicechain.instanceConfig" . | sha256sum -}}
+{{- include "devicechain.runtimeInstanceConfig" . | sha256sum -}}
 {{- end -}}
 {{- end -}}
 
@@ -2008,6 +2016,17 @@ deepCopy keeps .Values untouched, so nothing else that reads instance.config see
 the filtered document by accident.
 */}}
 {{- define "devicechain.instanceConfig" -}}
+{{- include "devicechain.instanceConfigDocument" (dict "root" . "runtime" false) -}}
+{{- end -}}
+
+{{/* The legacy `instance` entry stays available to old pods during the rolling upgrade. */}}
+{{- define "devicechain.runtimeInstanceConfig" -}}
+{{- include "devicechain.instanceConfigDocument" (dict "root" . "runtime" true) -}}
+{{- end -}}
+
+{{- define "devicechain.instanceConfigDocument" -}}
+{{- $runtime := .runtime -}}
+{{- with .root -}}
 {{- $cfg := deepCopy .Values.instance.config -}}
 {{- if not (has "ai-inference" (splitList "," (include "devicechain.enabledAreas" .))) -}}
   {{- if hasKey $cfg "infrastructure" -}}
@@ -2091,8 +2110,24 @@ area audiences. */ -}}
 {{- $mcp := include "devicechain.tokenAudienceMcpResources" . | fromJsonArray -}}
 {{- if $mcp -}}{{- $_ := set $ta "mcpResources" $mcp -}}{{- end -}}
 {{- if $ta -}}{{- $_ := set $infra "tokenAudience" $ta -}}{{- end -}}
+{{- if $runtime -}}
+{{- range $infraKey, $infra := $cfg -}}
+  {{- if and (regexMatch "(?i)^infrastructure$" $infraKey) (kindIs "map" $infra) -}}
+    {{- range $secretsKey, $secrets := $infra -}}
+      {{- if and (regexMatch "(?i)^secrets$" $secretsKey) (kindIs "map" $secrets) -}}
+        {{- range $key := keys $secrets -}}
+          {{- if regexMatch "(?i)^rootKey$" $key -}}
+            {{- $_ := unset $secrets $key -}}
+          {{- end -}}
+        {{- end -}}
+      {{- end -}}
+    {{- end -}}
+  {{- end -}}
+{{- end -}}
+{{- end -}}
 {{- $cfg | toJson -}}
-{{- end }}
+{{- end -}}
+{{- end -}}
 
 {{/*
 The areas that mount the filesystem object-store volume, as a JSON array: blobStorage.mountAreas

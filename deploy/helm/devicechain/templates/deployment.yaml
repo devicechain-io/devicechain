@@ -23,9 +23,11 @@ ADR-022 review hardening:
 {{- $blobMountAreas := include "devicechain.blobMountAreas" . | fromJsonArray }}
 {{- $enabledAreas := splitList "," (include "devicechain.enabledAreas" .) }}
 {{- $areaBound := splitList "," (include "devicechain.areaBoundAreas" .) }}
+{{- $rootKeyAreas := splitList "," (include "devicechain.areasUsingRootKey" .) }}
 {{- $dbLoginAreas := splitList "," (include "devicechain.areaDatabaseLoginAreas" .) }}
 {{- $singleServingAreas := include "devicechain.singleServingAreas" . | fromJson }}
 {{- range $area := $enabledAreas }}
+{{- $mountRootKey := has $area $rootKeyAreas }}
 {{- /* The area-bound mint credentials this Deployment mounts: user-management mounts every
 enabled area-bound area's (it checks them), an area-bound area mounts its own, and no other
 Deployment mounts any. */}}
@@ -503,6 +505,11 @@ spec:
             - name: instance-config
               mountPath: /etc/dci-config
               readOnly: true
+            {{- if $mountRootKey }}
+            - name: root-key
+              mountPath: /etc/dci-root-key
+              readOnly: true
+            {{- end }}
             - name: microservice-config
               mountPath: /etc/dct-config
               readOnly: true
@@ -518,7 +525,7 @@ spec:
       volumes:
         {{- /* 🔴 An area-bound area mounts its REDUCED runtime document (devicechain.areaConfigSecret),
         at the same path, and never the instance document: that one carries every shared credential
-        (the service-auth secret, the root key, the database owner's password, the broker logins).
+        (the service-auth secret, the database owner's password, the broker logins).
         It never mounts the migrate document either, which keeps the owner's credential; only the
         area's migration Job does. */}}
         - name: instance-config
@@ -527,7 +534,18 @@ spec:
             secretName: {{ include "devicechain.areaConfigSecret" (dict "root" $root "area" $area "purpose" "runtime") }}
             {{- else }}
             secretName: {{ include "devicechain.instanceConfigSecret" $root }}
+            items:
+              - key: instance-runtime
+                path: instance
             {{- end }}
+        {{- if $mountRootKey }}
+        - name: root-key
+          secret:
+            secretName: {{ include "devicechain.rootKeySecret" $root }}
+            items:
+              - key: rootKey
+                path: rootKey
+        {{- end }}
         - name: microservice-config
           configMap:
             name: {{ include "devicechain.microserviceConfigMap" $root }}

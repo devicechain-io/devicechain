@@ -1179,6 +1179,10 @@ func deployedInstanceConfigVia(ctx context.Context, typed kubernetes.Interface, 
 			if err != nil {
 				return nil, err
 			}
+			cfg.Infrastructure.Secrets.RootKey, err = readRootKeySecret(ctx, typed, candidate, instanceId, cfg.Infrastructure.Secrets.RootKey)
+			if err != nil {
+				return nil, err
+			}
 			// The callout's seeds live in a Secret of their own now, so this view of the running
 			// instance overlays them: every caller that asks what the instance runs on (the
 			// reuse paths, the upgrade) gets the seeds from where they are, with the document's own
@@ -1338,10 +1342,8 @@ func openMatchesKey(art *escrow.Artifact, passphrase string, key []byte) error {
 	return nil
 }
 
-// DeployedRootKey reads the instance root key out of the config Secret the pods
-// actually mount — the same document deployedInstanceConfig reads for the HA check,
-// and for the same reason: what matters is the key the instance is RUNNING, not the
-// one dcctl believes it installed.
+// DeployedRootKey reads the dedicated instance root key, with the configuration
+// document as a fallback for instances that predate the dedicated Secret.
 func DeployedRootKey(ctx context.Context, kubeContext, instanceId string) ([]byte, error) {
 	restCfg, err := RestConfig(kubeContext)
 	if err != nil {
@@ -1351,11 +1353,18 @@ func DeployedRootKey(ctx context.Context, kubeContext, instanceId string) ([]byt
 	if err != nil {
 		return nil, err
 	}
-	cfg, err := deployedInstanceConfig(ctx, typed, instanceId)
+	rootKey, err := readRootKeySecret(ctx, typed, InstanceNamespace(instanceId), instanceId, "")
 	if err != nil {
 		return nil, err
 	}
-	key, err := cfg.Infrastructure.Secrets.DecodedRootKey()
+	if rootKey == "" {
+		cfg, err := deployedInstanceConfig(ctx, typed, instanceId)
+		if err != nil {
+			return nil, err
+		}
+		rootKey = cfg.Infrastructure.Secrets.RootKey
+	}
+	key, err := (config.SecretsConfiguration{RootKey: rootKey}).DecodedRootKey()
 	if err != nil {
 		return nil, fmt.Errorf("instance %q: %w", instanceId, err)
 	}
