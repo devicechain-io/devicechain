@@ -1,4 +1,5 @@
 ALTER SEQUENCE automation.audit_events_id_seq OWNED BY automation.audit_events.id;
+ALTER SEQUENCE automation.intent_evaluation_events_id_seq OWNED BY automation.intent_evaluation_events.id;
 ALTER SEQUENCE automation.intent_events_id_seq OWNED BY automation.intent_events.id;
 ALTER SEQUENCE automation.intent_plans_id_seq OWNED BY automation.intent_plans.id;
 ALTER SEQUENCE automation.intent_versions_id_seq OWNED BY automation.intent_versions.id;
@@ -8,12 +9,17 @@ ALTER TABLE ONLY automation.audit_events
 ALTER TABLE ONLY automation.audit_events ALTER COLUMN id SET DEFAULT nextval('automation.audit_events_id_seq'::regclass);
 ALTER TABLE ONLY automation.automation_migrations
  ADD CONSTRAINT automation_migrations_pkey PRIMARY KEY (id);
+ALTER TABLE ONLY automation.intent_evaluation_events
+ ADD CONSTRAINT intent_evaluation_events_pkey PRIMARY KEY (id);
+ALTER TABLE ONLY automation.intent_evaluation_events ALTER COLUMN id SET DEFAULT nextval('automation.intent_evaluation_events_id_seq'::regclass);
 ALTER TABLE ONLY automation.intent_events
  ADD CONSTRAINT intent_events_pkey PRIMARY KEY (id);
 ALTER TABLE ONLY automation.intent_events ALTER COLUMN id SET DEFAULT nextval('automation.intent_events_id_seq'::regclass);
 ALTER TABLE ONLY automation.intent_plans
  ADD CONSTRAINT intent_plans_pkey PRIMARY KEY (id);
 ALTER TABLE ONLY automation.intent_plans ALTER COLUMN id SET DEFAULT nextval('automation.intent_plans_id_seq'::regclass);
+ALTER TABLE ONLY automation.intent_prune_queue
+ ADD CONSTRAINT intent_prune_queue_pkey PRIMARY KEY (intent_id);
 ALTER TABLE ONLY automation.intent_runtime
  ADD CONSTRAINT intent_runtime_pkey PRIMARY KEY (intent_id);
 ALTER TABLE ONLY automation.intent_versions
@@ -24,14 +30,41 @@ ALTER TABLE ONLY automation.intents
 ALTER TABLE ONLY automation.intents ALTER COLUMN id SET DEFAULT nextval('automation.intents_id_seq'::regclass);
 ALTER TABLE ONLY automation.purged_tenants
  ADD CONSTRAINT purged_tenants_pkey PRIMARY KEY (token, epoch);
+CREATE FUNCTION automation.mark_intent_epoch_due() RETURNS trigger
+ LANGUAGE plpgsql
+ AS $$
+ BEGIN
+ NEW.epoch_due_at := CASE
+ WHEN NEW.deleted_at IS NOT NULL OR NEW.lifecycle <> 'SHADOW' THEN NULL
+ WHEN TG_OP = 'INSERT' THEN clock_timestamp()
+ WHEN OLD.epoch IS DISTINCT FROM NEW.epoch OR OLD.lifecycle IS DISTINCT FROM NEW.lifecycle
+ OR OLD.deleted_at IS DISTINCT FROM NEW.deleted_at THEN clock_timestamp()
+ ELSE NEW.epoch_due_at
+ END; RETURN NEW; END; $$;
 CREATE INDEX idx_audit_tenant_time ON automation.audit_events USING btree (tenant_id, occurred_time DESC);
+CREATE INDEX idx_eval_checkpoint ON automation.intent_evaluation_events USING btree (tenant_id, intent_id, at, id) WHERE ((kind)::text = 'STATUS'::text);
+CREATE INDEX idx_eval_event_time ON automation.intent_evaluation_events USING btree (tenant_id, intent_id, at, id);
+CREATE INDEX idx_eval_status_time ON automation.intent_evaluation_events USING btree (tenant_id, intent_id, epoch, at, id) WHERE ((kind)::text = 'STATUS'::text);
+CREATE INDEX idx_intent_epoch_due ON automation.intents USING btree (epoch_due_at, id) WHERE (epoch_due_at IS NOT NULL);
+CREATE INDEX idx_intent_event_opening ON automation.intent_events USING btree (tenant_id, intent_id, at, id) WHERE (epoch IS NOT NULL);
+CREATE INDEX idx_intent_event_time ON automation.intent_events USING btree (tenant_id, intent_id, at, id);
 CREATE INDEX idx_intent_events_intent ON automation.intent_events USING btree (intent_id, id);
 CREATE INDEX idx_intent_plans_intent ON automation.intent_plans USING btree (intent_id, id);
 CREATE INDEX idx_intent_runtime_due ON automation.intent_runtime USING btree (next_due_at) WHERE (next_due_at IS NOT NULL);
+CREATE INDEX idx_intent_runtime_queue ON automation.intent_runtime USING btree (GREATEST(COALESCE(next_due_at, '2000-01-01 00:00:00+00'::timestamp with time zone), COALESCE(claim_until, '2000-01-01 00:00:00+00'::timestamp with time zone)), intent_id) WHERE ((claim_epoch IS NOT NULL) OR (next_due_at IS NOT NULL) OR (claim_until IS NOT NULL));
 CREATE INDEX idx_intent_versions_subject ON automation.intent_versions USING btree (tenant_id, point_key, class);
 CREATE INDEX idx_intents_deleted_at ON automation.intents USING btree (deleted_at);
+CREATE INDEX idx_legacy_status_time ON automation.intent_events USING btree (tenant_id, intent_id, epoch, at, id) WHERE ((kind)::text = 'STATUS'::text);
+CREATE INDEX idx_plan_report_time ON automation.intent_plans USING btree (tenant_id, intent_id, evaluated_at, id);
+CREATE INDEX idx_prune_due ON automation.intent_prune_queue USING btree (due_at, intent_id) WHERE (due_at IS NOT NULL);
 CREATE SCHEMA automation;
 CREATE SEQUENCE automation.audit_events_id_seq
+ START WITH 1
+ INCREMENT BY 1
+ NO MINVALUE
+ NO MAXVALUE
+ CACHE 1;
+CREATE SEQUENCE automation.intent_evaluation_events_id_seq
  START WITH 1
  INCREMENT BY 1
  NO MINVALUE
@@ -80,6 +113,17 @@ CREATE TABLE automation.audit_events (
 CREATE TABLE automation.automation_migrations (
  id character varying(255) NOT NULL
 );
+CREATE TABLE automation.intent_evaluation_events (
+ id bigint NOT NULL,
+ tenant_id character varying(128) NOT NULL,
+ intent_id bigint NOT NULL,
+ at timestamp with time zone NOT NULL,
+ kind character varying(32) NOT NULL,
+ code character varying(96) NOT NULL,
+ epoch bigint NOT NULL,
+ claim_gen bigint NOT NULL,
+ version integer NOT NULL
+);
 CREATE TABLE automation.intent_events (
  id bigint NOT NULL,
  tenant_id character varying(128) NOT NULL,
@@ -122,7 +166,14 @@ CREATE TABLE automation.intent_plans (
  left_count integer,
  backlog_reconciles integer,
  bulk_change_ready boolean,
+ bulk_change_eligible boolean,
  CONSTRAINT chk_intent_plans_mode CHECK (((mode)::text = ANY ((ARRAY['SHADOW'::character varying, 'ACTIVE'::character varying])::text[])))
+);
+CREATE TABLE automation.intent_prune_queue (
+ intent_id bigint NOT NULL,
+ tenant_id character varying(128) NOT NULL,
+ due_at timestamp with time zone,
+ journal_from timestamp with time zone
 );
 CREATE TABLE automation.intent_runtime (
  intent_id bigint NOT NULL,
@@ -147,7 +198,9 @@ CREATE TABLE automation.intent_runtime (
  status_at timestamp with time zone,
  observed_at timestamp with time zone,
  bulk_change_ready boolean,
- bulk_change_ready_checked_at timestamp with time zone
+ bulk_change_ready_checked_at timestamp with time zone,
+ status_epoch bigint,
+ claim_epoch bigint
 );
 CREATE TABLE automation.intent_versions (
  id bigint NOT NULL,
@@ -185,6 +238,7 @@ CREATE TABLE automation.intents (
  created_by character varying(320),
  state_changed_by character varying(320),
  state_changed_at timestamp with time zone,
+ epoch_due_at timestamp with time zone,
  CONSTRAINT chk_intents_lifecycle CHECK (((lifecycle)::text = ANY ((ARRAY['DRAFT'::character varying, 'SHADOW'::character varying, 'ACTIVE'::character varying, 'SUSPENDED'::character varying, 'RETIRED'::character varying])::text[])))
 );
 CREATE TABLE automation.purged_tenants (
@@ -193,6 +247,7 @@ CREATE TABLE automation.purged_tenants (
  planted_at timestamp with time zone NOT NULL,
  completed_at timestamp with time zone
 );
+CREATE TRIGGER intent_epoch_due BEFORE INSERT OR UPDATE OF epoch, lifecycle, deleted_at ON automation.intents FOR EACH ROW EXECUTE FUNCTION automation.mark_intent_epoch_due();
 CREATE UNIQUE INDEX uix_intent_plans_claim ON automation.intent_plans USING btree (intent_id, claim_gen);
 CREATE UNIQUE INDEX uix_intent_versions_version ON automation.intent_versions USING btree (intent_id, version);
 CREATE UNIQUE INDEX uix_intents_tenant_token ON automation.intents USING btree (tenant_id, token) WHERE (deleted_at IS NULL);

@@ -18,6 +18,18 @@ ALTER TABLE ONLY "event-management".events
  ADD CONSTRAINT events_pkey PRIMARY KEY (tenant_id, occurred_time, event_id);
 ALTER TABLE ONLY "event-management".purged_tenants
  ADD CONSTRAINT purged_tenants_pkey PRIMARY KEY (token, epoch);
+ALTER TABLE ONLY "event-management".replay_budgets
+ ADD CONSTRAINT replay_budgets_pkey PRIMARY KEY (tenant_id);
+ALTER TABLE ONLY "event-management".replay_cutoffs
+ ADD CONSTRAINT replay_cutoffs_pkey PRIMARY KEY (route, generation);
+ALTER TABLE ONLY "event-management".replay_items
+ ADD CONSTRAINT replay_items_pkey PRIMARY KEY (job_id, "position");
+ALTER TABLE ONLY "event-management".replay_jobs
+ ADD CONSTRAINT replay_jobs_pkey PRIMARY KEY (id);
+ALTER TABLE ONLY "event-management".replay_jobs
+ ADD CONSTRAINT replay_jobs_tenant_id_request_id_key UNIQUE (tenant_id, request_id);
+ALTER TABLE ONLY "event-management".replay_receipts
+ ADD CONSTRAINT replay_receipts_pkey PRIMARY KEY (tenant_id, incarnation, source);
 ALTER TABLE ONLY "event-management".rollup_levels
  ADD CONSTRAINT rollup_levels_pkey PRIMARY KEY (level);
 ALTER TABLE ONLY "event-management".tenant_usage_daily
@@ -49,6 +61,9 @@ CREATE INDEX idx_events_tenant_device_time ON "event-management".events USING bt
 CREATE INDEX idx_failed_event_records_device ON "event-management".failed_event_records USING btree (tenant_id, device_token, reason, occurred_time DESC);
 CREATE INDEX idx_failed_event_records_tenant_time ON "event-management".failed_event_records USING btree (tenant_id, occurred_time DESC);
 CREATE INDEX idx_measurement_tenant_device_name_time ON "event-management".measurement_events USING btree (tenant_id, device_token, name, occurred_time DESC);
+CREATE INDEX idx_replay_items_pending ON "event-management".replay_items USING btree (tenant_id, claim_until) WHERE (status = 'PENDING'::text);
+CREATE INDEX idx_replay_items_recovered ON "event-management".replay_items USING btree (tenant_id, failure_id) WHERE (status = ANY (ARRAY['REPLAYED'::text, 'DUPLICATE'::text]));
+CREATE INDEX idx_replay_receipts_created ON "event-management".replay_receipts USING btree (created_at);
 CREATE INDEX measurement_events_occurred_time_idx ON "event-management".measurement_events USING btree (occurred_time DESC);
 CREATE SCHEMA "event-management";
 CREATE SCHEMA analytics;
@@ -173,7 +188,8 @@ CREATE TABLE "event-management".events (
  occurred_time timestamp with time zone NOT NULL,
  source text,
  alt_id text,
- processed_time timestamp with time zone
+ processed_time timestamp with time zone,
+ device_incarnation bigint DEFAULT 0 NOT NULL
 );
 CREATE TABLE "event-management".failed_event_records (
  tenant_id character varying(128) NOT NULL,
@@ -187,7 +203,13 @@ CREATE TABLE "event-management".failed_event_records (
  error character varying(512) DEFAULT ''::character varying NOT NULL,
  correlation character varying(128) DEFAULT ''::character varying NOT NULL,
  payload_retained boolean NOT NULL,
- suppressed bigint DEFAULT 0 NOT NULL
+ suppressed bigint DEFAULT 0 NOT NULL,
+ principal_kind integer,
+ principal_id character varying(128),
+ failure_stage integer,
+ target_device_token character varying(128),
+ target_device_incarnation bigint,
+ archive_time_nanos bigint
 );
 CREATE TABLE "event-management".location_events (
  tenant_id character varying(128) NOT NULL,
@@ -222,6 +244,52 @@ CREATE TABLE "event-management".purged_tenants (
  epoch timestamp with time zone NOT NULL,
  planted_at timestamp with time zone NOT NULL,
  completed_at timestamp with time zone
+);
+CREATE TABLE "event-management".replay_budgets (
+ tenant_id character varying(128) NOT NULL,
+ attempt_at timestamp with time zone,
+ attempt_tokens double precision,
+ reading_at timestamp with time zone,
+ reading_tokens double precision,
+ admission_at timestamp with time zone,
+ admission_tokens double precision
+);
+CREATE TABLE "event-management".replay_cutoffs (
+ route text NOT NULL,
+ generation bigint NOT NULL,
+ last_sequence bigint NOT NULL,
+ tenant_id text,
+ CONSTRAINT replay_cutoffs_instance_scope CHECK ((tenant_id IS NULL))
+);
+CREATE TABLE "event-management".replay_items (
+ tenant_id character varying(128) NOT NULL,
+ job_id character varying(32) NOT NULL,
+ "position" integer NOT NULL,
+ failure_id character varying(128) NOT NULL,
+ status text NOT NULL,
+ detail_code text NOT NULL,
+ original_reason integer,
+ new_reason integer,
+ generation bigint NOT NULL,
+ claim_until timestamp with time zone NOT NULL,
+ device_incarnation bigint,
+ event_id bytea,
+ event_occurred_time timestamp with time zone
+);
+CREATE TABLE "event-management".replay_jobs (
+ tenant_id character varying(128) NOT NULL,
+ id character varying(32) NOT NULL,
+ request_id character varying(128) NOT NULL,
+ selectors text NOT NULL,
+ actor text NOT NULL,
+ truncated boolean NOT NULL,
+ created_at timestamp with time zone NOT NULL
+);
+CREATE TABLE "event-management".replay_receipts (
+ tenant_id character varying(128) NOT NULL,
+ incarnation bigint NOT NULL,
+ source character varying(128) NOT NULL,
+ created_at timestamp with time zone NOT NULL
 );
 CREATE TABLE "event-management".rollup_levels (
  level character varying(32) NOT NULL,

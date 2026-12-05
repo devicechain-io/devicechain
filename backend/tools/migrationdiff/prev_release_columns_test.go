@@ -21,7 +21,7 @@ import (
 	"gorm.io/gorm"
 )
 
-const prevRelease = "v1.11.0"
+const prevRelease = "v1.12.0"
 
 // prevReleaseDatabase is the database the tenant areas are migrated into. A fleet area goes
 // into its own, a.database(prevReleaseDatabase), exactly as `verify` lays them out.
