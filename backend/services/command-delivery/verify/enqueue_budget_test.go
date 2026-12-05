@@ -4,16 +4,27 @@
 package verify
 
 import (
+	"context"
 	"fmt"
+	"os"
+	"os/exec"
+	"slices"
 	"sort"
+	"strings"
 	"testing"
 	"time"
+
+	"github.com/devicechain-io/dc-command-delivery/model"
+	"github.com/devicechain-io/dc-microservice/controljournal"
+	"github.com/devicechain-io/dc-microservice/rdb"
+	putest "github.com/devicechain-io/dc-microservice/rdb/partialupdatetest"
+	"github.com/stretchr/testify/require"
 )
 
-// Added latency limits for tenants that have never held a claim: single p99 and batch p50.
 const (
-	ebSingleBudget = time.Millisecond
-	ebBatchBudget  = 0.05
+	ebOperationBudget = 200 * time.Microsecond
+	ebBudgetRounds    = 3
+	ebBudgetSamples   = 1000
 )
 
 type ebStats struct {
@@ -106,21 +117,50 @@ func (c *compared) budgetVerdict(neverHeld, batch bool) (budget, verdict string)
 	if !neverHeld {
 		return "n/a", "REPORT ONLY"
 	}
-	var ok bool
-	if batch {
-		budget = fmt.Sprintf("p50 +%.0f%%", 100*ebBatchBudget)
-		ok = c.addedPercent(0.5) <= 100*ebBatchBudget
-	} else {
-		budget = "p99 +" + ebMs(ebSingleBudget) + " ms"
-		// Both the pooled figure and the middle round must be inside the budget: one bad
-		// evidence-off round can pull the pooled subtraction either way.
-		by := c.addedByRound(0.99)
-		ok = c.added(0.99) <= ebSingleBudget && by[len(by)/2] <= ebSingleBudget
+	q := ebBudgetQuantile(batch)
+	budget = fmt.Sprintf("p%.0f +%s ms", 100*q, ebMs(ebOperationBudget))
+	for _, arm := range []*ebStats{&c.offA, &c.on, &c.offB} {
+		if len(arm.rounds) != ebBudgetRounds {
+			return budget, "MISSED"
+		}
+		for _, round := range arm.rounds {
+			if len(round) < ebBudgetSamples {
+				return budget, "MISSED"
+			}
+		}
 	}
-	if ok {
+	if by := c.addedByRound(q); by[ebBudgetRounds/2] <= ebOperationBudget {
 		return budget, "MET"
 	}
 	return budget, "MISSED"
+}
+
+func ebBudgetQuantile(batch bool) float64 {
+	if batch {
+		return 0.5
+	}
+	return 0.99
+}
+
+func enforceEnqueueBudget(tb testing.TB, met bool) {
+	tb.Helper()
+	if !met {
+		tb.Error("the evidence read costs more than its budget in at least one never-held scenario")
+	}
+}
+
+func judgeEnqueueBudget(tb testing.TB, printf func(string, ...any), verdicts []string, failures int) {
+	tb.Helper()
+	printf("\n## Result\n\n")
+	switch {
+	case failures > 0:
+		printf("NOT JUDGED: %d control or harness checks failed.\n", failures)
+	case slices.Contains(verdicts, "MISSED"):
+		printf("BUDGET MISSED in at least one never-held scenario (see the verdict column).\n")
+		enforceEnqueueBudget(tb, false)
+	default:
+		printf("BUDGET MET in every never-held scenario.\n")
+	}
 }
 
 func TestEnqueueBudgetControls(t *testing.T) {
@@ -132,22 +172,24 @@ func TestEnqueueBudgetControls(t *testing.T) {
 		p99Added  time.Duration
 		want      string
 	}{
-		{name: "never-held single at +1 ms p99", neverHeld: true, p99Added: time.Millisecond, want: "MET"},
-		{name: "never-held single with +2 ms p99", neverHeld: true, p99Added: 2 * time.Millisecond, want: "MISSED"},
-		{name: "never-held batch at +5% p50 with +60% p99", neverHeld: true, batch: true, p50Added: 500 * time.Microsecond, p99Added: 6 * time.Millisecond, want: "MET"},
-		{name: "never-held batch with +10% p50", neverHeld: true, batch: true, p50Added: time.Millisecond, p99Added: time.Millisecond, want: "MISSED"},
+		{name: "never-held single at +0.2 ms p99", neverHeld: true, p99Added: 200 * time.Microsecond, want: "MET"},
+		{name: "never-held single at +0.5 ms p99", neverHeld: true, p99Added: 500 * time.Microsecond, want: "MISSED"},
+		{name: "never-held batch at +0.2 ms p50", neverHeld: true, batch: true, p50Added: 200 * time.Microsecond, p99Added: 6 * time.Millisecond, want: "MET"},
+		{name: "never-held batch at +0.5 ms p50", neverHeld: true, batch: true, p50Added: 500 * time.Microsecond, p99Added: 6 * time.Millisecond, want: "MISSED"},
 		{name: "held single", p50Added: 4 * time.Millisecond, p99Added: 4 * time.Millisecond, want: "REPORT ONLY"},
 		{name: "held batch", batch: true, p50Added: 5 * time.Millisecond, p99Added: 6 * time.Millisecond, want: "REPORT ONLY"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			const baseline = 10 * time.Millisecond
-			off, on := make([]time.Duration, 100), make([]time.Duration, 100)
+			off, on := make([]time.Duration, 1000), make([]time.Duration, 1000)
 			for i := range off {
 				off[i] = baseline
 				on[i] = baseline + tc.p50Added
 			}
-			// With 100 samples, the two slowest samples set p99 and leave p50 unchanged.
-			on[98], on[99] = baseline+tc.p99Added, baseline+tc.p99Added
+			// The slowest 11 samples set p99 and leave p50 unchanged.
+			for i := 989; i < len(on); i++ {
+				on[i] = baseline + tc.p99Added
+			}
 
 			var c compared
 			for range 3 {
@@ -158,6 +200,104 @@ func TestEnqueueBudgetControls(t *testing.T) {
 			_, got := c.budgetVerdict(tc.neverHeld, tc.batch)
 			if got != tc.want {
 				t.Errorf("budget verdict = %s, want %s", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestEvidenceBudgetUsesMedianOfThreeFullRounds(t *testing.T) {
+	const baseline = 10 * time.Millisecond
+	var c compared
+	for _, delay := range []time.Duration{100 * time.Microsecond, 200 * time.Microsecond, 2 * time.Millisecond} {
+		off, on := make([]time.Duration, 1000), make([]time.Duration, 1000)
+		for i := range off {
+			off[i], on[i] = baseline, baseline+delay
+		}
+		c.offA.add(off, 0)
+		c.on.add(on, 0)
+		c.offB.add(off, 0)
+	}
+	if _, got := c.budgetVerdict(true, false); got != "MET" {
+		t.Fatalf("median round is within budget, got %s", got)
+	}
+	c.on.rounds[0] = c.on.rounds[0][:999]
+	if _, got := c.budgetVerdict(true, false); got != "MISSED" {
+		t.Fatalf("an undersampled round cannot meet the budget, got %s", got)
+	}
+}
+
+func TestEvidenceBudgetDispatchOperations(t *testing.T) {
+	db := putest.NewSQLiteDB(t, &model.Command{}, &model.CommandBatch{}, &model.DeviceGate{}, &model.DeviceGateSync{},
+		&controljournal.Row{}, &controljournal.Policy{})
+	h := &ebHarness{tb: t, api: model.NewApi(&rdb.RdbManager{Database: db})}
+	ctx := h.caller("budget")
+	h.api.ControlJournal = controljournal.New(nil, h.api.RDB, controljournal.StageCommandDispatch, nil)
+	t.Cleanup(func() { _ = h.api.ControlJournal.Close(context.Background()) })
+	want := map[string]bool{"MarkSent": false, "ConfirmDispatch (nonce rotation)": true}
+	var effects []string
+	for _, op := range ebDispatchOperations {
+		t.Run(op.name, func(t *testing.T) {
+			sent, expected := want[op.name]
+			require.True(t, expected)
+			delete(want, op.name)
+			cmd := h.seedDispatchCommands(ctx, "reboot", op, 1)[0]
+			require.Equal(t, sent, cmd.DispatchNonce.Valid)
+			nonce, won, err := op.run(h.api, ctx, &cmd)
+			require.NoError(t, err)
+			require.True(t, won)
+			require.NotEmpty(t, nonce)
+			require.NotEqual(t, cmd.DispatchNonce.String, nonce)
+			var stored model.Command
+			require.NoError(t, h.api.RDB.DB(ctx).First(&stored, cmd.ID).Error)
+			require.Equal(t, model.CommandSent.String(), stored.Status)
+			require.Equal(t, nonce, stored.DispatchNonce.String)
+			effects = append(effects, cmd.Token+"/"+nonce)
+		})
+	}
+	require.Empty(t, want, "both dispatch writes must be benchmarked")
+	require.NoError(t, h.api.ControlJournal.Close(ctx))
+	var recorded []string
+	require.NoError(t, h.api.RDB.DB(ctx).Model(&controljournal.Row{}).
+		Where("stage = ?", controljournal.StageCommandDispatch).Pluck("effect_id", &recorded).Error)
+	require.ElementsMatch(t, effects, recorded)
+}
+
+func TestEnqueueBudgetProcessExit(t *testing.T) {
+	const child = "DC_EB_TEST_PROCESS"
+	if arm := os.Getenv(child); arm != "" {
+		const baseline = 10 * time.Millisecond
+		on := baseline
+		if arm == "planted" {
+			on += 5 * time.Millisecond
+		}
+		var c compared
+		offBlock, onBlock := make([]time.Duration, 1000), make([]time.Duration, 1000)
+		for i := range offBlock {
+			offBlock[i], onBlock[i] = baseline, on
+		}
+		for range 3 {
+			c.offA.add(offBlock, baseline)
+			c.on.add(onBlock, on)
+			c.offB.add(offBlock, baseline)
+		}
+		_, verdict := c.budgetVerdict(true, false)
+		judgeEnqueueBudget(t, func(format string, args ...any) { fmt.Printf(format, args...) }, []string{"REPORT ONLY", verdict}, 0)
+		return
+	}
+	for _, arm := range []string{"clean", "planted"} {
+		t.Run(arm, func(t *testing.T) {
+			cmd := exec.Command(os.Args[0], "-test.run=^TestEnqueueBudgetProcessExit$")
+			cmd.Env = append(os.Environ(), child+"="+arm)
+			out, err := cmd.CombinedOutput()
+			if arm == "clean" {
+				if err != nil || !strings.Contains(string(out), "BUDGET MET") {
+					t.Fatalf("clean budget process failed: %v\n%s", err, out)
+				}
+				return
+			}
+			if _, failed := err.(*exec.ExitError); !failed || !strings.Contains(string(out), "BUDGET MISSED") ||
+				!strings.Contains(string(out), "evidence read costs more than its budget") {
+				t.Fatalf("planted enqueue latency must make the budget process exit non-zero: %v\n%s", err, out)
 			}
 		})
 	}

@@ -6,6 +6,7 @@ package model
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"sync"
 	"time"
 
@@ -13,6 +14,7 @@ import (
 	"github.com/rs/zerolog/log"
 
 	"github.com/devicechain-io/dc-microservice/control"
+	"github.com/devicechain-io/dc-microservice/controljournal"
 	"github.com/devicechain-io/dc-microservice/core"
 )
 
@@ -28,7 +30,7 @@ import (
 //	                              campaign's cycle (SCHEDULE, written by this service)
 //	executeCommandProposalAttempt DIRECT, OPTIMIZATION, the proposer; never the approver
 //
-// 🔴 IT IS EVIDENCE, AND NOTHING ELSE. THREE RULES, EACH WITH A TEST THAT FAILS WITHOUT IT:
+// 🔴 IT IS EVIDENCE, AND NOTHING ELSE. EACH RULE HAS A TEST THAT FAILS WITHOUT IT:
 //
 //  1. No answer changes what happens. A command whose evidence says CONTROL_HOLD is created,
 //     queued, claimed and sent exactly like one whose evidence says ADMITTED and exactly like one
@@ -39,13 +41,9 @@ import (
 //  3. The ask is bounded and takes no lock. It runs before the creating transaction and before
 //     any advisory lock, under a deadline of its own, so a slow device-management costs an
 //     enqueue a bounded wait and never a held lock.
-//  4. The ask never spends the time the enqueue itself needs. It runs on a context DERIVED from
-//     the caller's and discarded afterwards; the insert runs on the caller's own. When the caller
-//     has a deadline the ask may use at most a quarter of what is left of it, and is not made at
-//     all with less than evidenceCallerFloor left (evidenceAllowance). A campaign's firing pass
-//     gives all of its batches ONE small allowance between them (withCampaignEvidenceBudget), and
-//     the time actually spent from it is added back to the pass's firing deadline, so no amount
-//     of evidence reading can push a later campaign of the pass past its turn.
+//  4. The ask leaves a write reserve when the caller has a deadline. The read uses a child
+//     context and the insert uses the caller's own context. A campaign has a separate evidence
+//     allowance outside its firing and settlement budgets.
 //  5. A recent proof of no claim head lets the enqueue stamp confirmed devices ADMITTED at
 //     generation 0 while the cache refreshes in the background. See control_evidence_never_held.go
 //     for the hard staleness ceiling.
@@ -61,30 +59,17 @@ const MaxControlEvidenceDevices = 500
 const (
 	controlEvidenceCallTimeout = time.Second
 	controlEvidenceBudget      = 5 * time.Second
+
+	// Leave this much of a caller's remaining time for the enqueue transaction.
+	controlEvidenceWriteReserve = 500 * time.Millisecond
 )
 
-// What the evidence read leaves of a caller's deadline.
-//
-// evidenceCallerShare: the read may use at most 1/evidenceCallerShare of the caller's remaining
-// time, so at least three quarters of it is left for the transaction that creates the command.
-// A caller with a deadline is typically REACT giving one action its share of a delivery deadline;
-// the insert it must still fit is one short transaction (a ceiling count and one row), or for a
-// batch a chunked insert that takes far longer than any evidence read should.
-//
-// evidenceCallerFloor: with less than this left, no question is asked at all. A quarter of it is
-// 50 ms, about the least a round trip to device-management can usefully be given; below that the
-// read would only spend time the insert needs and come back empty.
-const (
-	evidenceCallerShare = 4
-	evidenceCallerFloor = 200 * time.Millisecond
-)
+var errEvidenceReaderPanic = errors.New("control evidence reader panicked")
 
 // campaignEvidenceShare: a tenant's firing pass may spend at most 1/campaignEvidenceShare of its
 // firing budget (campaignTenantBudget) reading evidence, across every batch and token it fires.
 // The firing budget is an admission bound between campaigns; the evidence time a pass really
-// spent (at most this tenth) is excluded from it, so a device-management that never answers
-// defers nothing the pass would otherwise have reached, and the tenth bounds how much longer
-// such a pass may run.
+// spent is excluded from it. The tenth stops new reads once the allowance has been spent.
 const campaignEvidenceShare = 10
 
 // sharedEvidenceBudget is one allowance of time drawn on by several evidence reads, measured on
@@ -97,12 +82,12 @@ type sharedEvidenceBudget struct {
 	remaining time.Duration
 }
 
-// spent is the evidence time drawn so far, never more than the allowance: a read that overran
-// its share by a scheduling hiccup is not credited beyond the cap.
+// spent includes overruns. The allowance limits admission of reads, and the business clock
+// must still exclude all time that a read actually took.
 func (b *sharedEvidenceBudget) spent() time.Duration {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	return min(max(b.allowance-b.remaining, 0), b.allowance)
+	return b.allowance - b.remaining
 }
 
 func (b *sharedEvidenceBudget) left() time.Duration {
@@ -129,25 +114,37 @@ func withCampaignEvidenceBudget(ctx context.Context, firingBudget time.Duration,
 	return context.WithValue(ctx, sharedEvidenceBudgetKey{}, budget), budget
 }
 
-// evidenceAllowance is how long the evidence read for one enqueue may take, and whether it may be
-// made at all. It is the smallest of the package budget, a quarter of the caller's remaining
-// time, and what is left of a shared allowance the context carries.
+func creditCampaignEvidence(ctx context.Context) func() {
+	shared, _ := ctx.Value(sharedEvidenceBudgetKey{}).(*sharedEvidenceBudget)
+	if shared == nil {
+		return func() {}
+	}
+	started := shared.clock()
+	resume := func() {}
+	if timer, _ := ctx.Value(campaignPassTimerKey{}).(*campaignPassTimer); timer != nil {
+		resume = timer.pause()
+	}
+	return func() {
+		shared.spend(shared.clock().Sub(started))
+		resume()
+	}
+}
+
 func (api *Api) evidenceAllowance(ctx context.Context) (time.Duration, *sharedEvidenceBudget, bool) {
 	allowance := api.evidenceBudget()
-	if deadline, bounded := ctx.Deadline(); bounded {
-		remaining := time.Until(deadline)
-		if remaining < evidenceCallerFloor {
-			return 0, nil, false
-		}
-		allowance = min(allowance, remaining/evidenceCallerShare)
-	}
 	shared, _ := ctx.Value(sharedEvidenceBudgetKey{}).(*sharedEvidenceBudget)
+	deadlineCtx := ctx
+	if timer, _ := ctx.Value(campaignPassTimerKey{}).(*campaignPassTimer); timer != nil {
+		deadlineCtx = timer.parent
+	}
+	if deadline, bounded := deadlineCtx.Deadline(); bounded {
+		allowance = min(allowance, time.Until(deadline)-controlEvidenceWriteReserve)
+	}
 	if shared != nil {
-		left := shared.left()
-		if left <= 0 {
-			return 0, shared, false
-		}
-		allowance = min(allowance, left)
+		allowance = min(allowance, shared.left())
+	}
+	if allowance <= 0 {
+		return 0, shared, false
 	}
 	return allowance, shared, true
 }
@@ -159,6 +156,10 @@ type ControlEffect struct {
 	Class  control.Class
 	Kind   control.Kind
 	Writer string
+}
+
+func (e ControlEffect) writerValue() sql.NullString {
+	return sql.NullString{String: e.Writer, Valid: e.Writer != ""}
 }
 
 // ControlEvidence is what control admission said about the effect on one device.
@@ -191,6 +192,9 @@ type ControlEvidenceAnswer struct {
 	Evidence map[string]ControlEvidence
 	// Unavailable counts the devices that were asked about and could not be judged.
 	Unavailable int
+	// Decisions holds typed evidence from readers that can supply it, including
+	// failure reasons for individual devices.
+	Decisions map[string]control.Decision
 }
 
 // ControlEvidenceReader asks device-management what control admission would say about one effect
@@ -215,11 +219,13 @@ const (
 	evidenceShortCircuit = "shortcircuit"
 )
 
+// allCached covers the confirmed target set passed to controlEvidenceFor.
 type enqueueControlEvidence struct {
-	devices map[string]ControlEvidence
-	cached  map[string]*neverHeldStamp
-	api     *Api
-	path    string
+	devices   map[string]ControlEvidence
+	cached    map[string]*neverHeldStamp
+	allCached neverHeldStamp
+	api       *Api
+	path      string
 }
 
 // controlEvidenceFor reads the evidence for one enqueue, keyed by device token. A device absent
@@ -233,11 +239,19 @@ type enqueueControlEvidence struct {
 // asked about (control_evidence_never_held.go); a caller that cannot say so passes false and
 // every chunk is asked.
 func (api *Api) controlEvidenceFor(ctx context.Context, path string, deviceTokens []string, pointKey string,
-	effect ControlEffect, confirmed bool) enqueueControlEvidence {
+	effect ControlEffect, confirmed bool, receipt ...*enqueueControlReceipt) enqueueControlEvidence {
+	var audit *enqueueControlReceipt
+	if len(receipt) > 0 {
+		audit = receipt[0]
+	}
 	if api.ControlEvidence == nil || len(deviceTokens) == 0 {
 		return enqueueControlEvidence{}
 	}
-	distinct := dedupeBatchTokens(deviceTokens)
+	defer creditCampaignEvidence(ctx)()
+	distinct := deviceTokens
+	if len(distinct) > 1 {
+		distinct = dedupeBatchTokens(distinct)
+	}
 	// The short-circuit is per tenant. With no tenant there is nothing to remember under, and
 	// with no point key device-management refuses the question, so both are asked as before.
 	tenant, _ := core.TenantFromContext(ctx)
@@ -250,53 +264,68 @@ func (api *Api) controlEvidenceFor(ctx context.Context, path string, deviceToken
 		// with too little left to be asked for is still served.
 		chunk := distinct[:min(len(distinct), MaxControlEvidenceDevices)]
 		if proof := api.cachedNeverHeld(tenant, window, chunk, pointKey, effect); proof.entry != nil {
-			evidence.devices = make(map[string]ControlEvidence, len(distinct))
-			evidence.addCached(distinct, proof)
+			evidence.allCached = proof
+			if audit != nil {
+				if path == evidencePathCampaign {
+					// Campaign recovery persists decisions by device in its batch receipt.
+					audit.cacheHit(distinct)
+				} else {
+					audit.allCached = true
+				}
+			}
 			return evidence
 		}
 	}
-	allowance, shared, ask := api.evidenceAllowance(ctx)
+	started := time.Now()
+	allowance, _, ask := api.evidenceAllowance(ctx)
 	if !ask {
 		// No time the enqueue can spare: every device is recorded without evidence, unasked.
 		api.ControlEvidenceMetrics.record(path, evidenceUnavailable, len(distinct))
+		audit.unknown(distinct, control.UnknownDecision(control.ReasonBudgetExhausted), 0)
 		return enqueueControlEvidence{}
 	}
 	// A context of the read's own, derived from the caller's so that it ends with the request,
 	// and never handed back: the insert that follows runs on the caller's context.
-	// Timed from BEFORE the read's deadline is set, so a read cut off by it is charged no less
-	// than the allowance it was given.
-	if shared != nil {
-		started := shared.clock()
-		defer func() { shared.spend(shared.clock().Sub(started)) }()
-	}
-	budget, cancel := context.WithTimeout(ctx, allowance)
+	// Computing the allowance after started keeps setup time inside the read window.
+	budget, cancel := context.WithDeadline(ctx, started.Add(allowance))
 	defer cancel()
 
 	evidence.devices = make(map[string]ControlEvidence, len(distinct))
 	var recorded, unavailable, notFound int
 	for start := 0; start < len(distinct); start += MaxControlEvidenceDevices {
 		chunk := distinct[start:min(start+MaxControlEvidenceDevices, len(distinct))]
+		sent := api.evidenceNow()
+		exhausted := errors.Is(budget.Err(), context.DeadlineExceeded)
 		var answer ControlEvidenceAnswer
 		var err error
 		if remembering {
 			var proof neverHeldStamp
 			answer, proof, err = api.readWithNeverHeldDiscovery(budget, tenant, window, skippable, chunk, pointKey, effect)
 			if proof.entry != nil {
-				evidence.addCached(chunk, proof)
+				evidence.addCached(chunk, proof, audit)
 				continue
 			}
 		} else {
 			answer, err = api.readControlEvidenceChunk(budget, chunk, pointKey, effect)
 		}
+		duration := api.evidenceNow().Sub(sent)
 		if err != nil {
 			log.Debug().Err(err).Str("path", path).Int("devices", len(chunk)).
 				Msg("Control-admission evidence could not be read; the commands are recorded without it.")
 			unavailable += len(chunk)
+			decision := controljournal.ClaimReadFailure(err)
+			if errors.Is(err, errEvidenceReaderPanic) {
+				decision = control.UnknownDecision(control.ReasonReaderPanic)
+			} else if exhausted {
+				decision = control.UnknownDecision(control.ReasonBudgetExhausted)
+			}
+			audit.unknown(chunk, decision, duration)
 			continue
 		}
 		judged := 0
 		for _, device := range chunk {
 			found, ok := answer.Evidence[device]
+			audit.record(device, answer.Decisions[device], found, duration)
 			if !ok {
 				continue
 			}
@@ -359,12 +388,14 @@ func (api *Api) readWithNeverHeldDiscovery(budget context.Context, tenant string
 	}
 }
 
-func (e *enqueueControlEvidence) addCached(devices []string, proof neverHeldStamp) {
+func (e *enqueueControlEvidence) addCached(devices []string, proof neverHeldStamp, audit *enqueueControlReceipt) {
+	// Record the proof observed at the enqueue read. The command stamp separately checks
+	// that this proof still holds when the command is about to be inserted.
+	audit.cacheHit(devices)
 	if e.cached == nil {
 		e.cached = make(map[string]*neverHeldStamp, len(devices))
 	}
 	for _, device := range devices {
-		e.devices[device] = neverHeldEvidence
 		e.cached[device] = &proof
 	}
 }
@@ -372,13 +403,30 @@ func (e *enqueueControlEvidence) addCached(devices []string, proof neverHeldStam
 // readControlEvidenceChunk asks one question under its own deadline. A budget that has already
 // run out answers without asking.
 func (api *Api) readControlEvidenceChunk(budget context.Context, chunk []string, pointKey string,
-	effect ControlEffect) (ControlEvidenceAnswer, error) {
+	effect ControlEffect, dispatch ...bool) (ControlEvidenceAnswer, error) {
 	if err := budget.Err(); err != nil {
 		return ControlEvidenceAnswer{}, err
 	}
 	call, cancel := context.WithTimeout(budget, api.evidenceCallTimeout())
 	defer cancel()
-	return api.ControlEvidence.ReadControlEvidence(call, chunk, pointKey, effect)
+	return callControlEvidenceReader(call, api.ControlEvidence, chunk, pointKey, effect, len(dispatch) != 0 && dispatch[0])
+}
+
+func callControlEvidenceReader(ctx context.Context, reader ControlEvidenceReader, chunk []string, pointKey string,
+	effect ControlEffect, dispatch bool) (answer ControlEvidenceAnswer, err error) {
+	defer func() {
+		if recover() != nil {
+			answer, err = ControlEvidenceAnswer{}, errEvidenceReaderPanic
+		}
+	}()
+	if dispatch {
+		if dispatchReader, ok := reader.(interface {
+			ReadDispatchEvidence(context.Context, []string, string, ControlEffect) (ControlEvidenceAnswer, error)
+		}); ok {
+			return dispatchReader.ReadDispatchEvidence(ctx, chunk, pointKey, effect)
+		}
+	}
+	return reader.ReadControlEvidence(ctx, chunk, pointKey, effect)
 }
 
 func (api *Api) evidenceCallTimeout() time.Duration {
@@ -398,11 +446,11 @@ func (api *Api) evidenceBudget() time.Duration {
 // stampControlEvidence writes a device's evidence onto the command about to be inserted, or
 // leaves both columns NULL when there is none. It is the only writer of the two columns.
 func stampControlEvidence(cmd *Command, evidence enqueueControlEvidence) {
-	found, ok := evidence.devices[cmd.DeviceToken]
-	if !ok || !found.recordable() {
-		return
+	proof := evidence.cached[cmd.DeviceToken]
+	if evidence.allCached.entry != nil {
+		proof = &evidence.allCached
 	}
-	if proof := evidence.cached[cmd.DeviceToken]; proof != nil {
+	if proof != nil {
 		api := evidence.api
 		c := api.neverHeld
 		c.mu.Lock()
@@ -410,12 +458,16 @@ func stampControlEvidence(cmd *Command, evidence enqueueControlEvidence) {
 		api.proofLocked(proof.entry, now)
 		outcome := evidenceUnavailable
 		if proof.epoch == proof.entry.epoch && now.Before(proof.until) {
-			cmd.ControlWouldRefuse = sql.NullString{String: found.WouldRefuse, Valid: true}
-			cmd.ControlGeneration = sql.NullInt64{Int64: found.Generation, Valid: true}
+			cmd.ControlWouldRefuse = sql.NullString{String: neverHeldEvidence.WouldRefuse, Valid: true}
+			cmd.ControlGeneration = sql.NullInt64{Int64: neverHeldEvidence.Generation, Valid: true}
 			outcome = evidenceShortCircuit
 		}
 		c.mu.Unlock()
 		api.ControlEvidenceMetrics.record(evidence.path, outcome, 1)
+		return
+	}
+	found, ok := evidence.devices[cmd.DeviceToken]
+	if !ok || !found.recordable() {
 		return
 	}
 	cmd.ControlWouldRefuse = sql.NullString{String: found.WouldRefuse, Valid: true}

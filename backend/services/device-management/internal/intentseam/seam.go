@@ -32,7 +32,6 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/devicechain-io/dc-microservice/intent"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promauto"
@@ -72,6 +71,9 @@ const (
 	// budget ends a page early only if a row ever grows.
 	PageByteBudget = 512 << 10
 )
+
+// implicitDigestBound is the v1.12 default when observationBound is omitted.
+const implicitDigestBound = 10_000
 
 // Codes a seam answer or refusal carries. A rejection is a decided answer about the target; an
 // error with one of the Seam* codes means no answer was produced and none may be inferred.
@@ -142,8 +144,7 @@ type Seam struct {
 	busyWait   time.Duration
 	timeouts   map[string]time.Duration
 	pageBytes  int
-	// maxMembers is the most members a digest observes before it refuses TARGET_TOO_LARGE:
-	// intent.MaxDevicesPerIntent.
+	// maxMembers is the bound for a digest that omits observationBound.
 	maxMembers int
 	// heldHook, when set, runs while a statement holds its slot, before the statement; tests use
 	// it to hold slots open.
@@ -175,7 +176,7 @@ func New() *Seam {
 			OpReadiness: ReadinessTimeout, OpCounts: CountTimeout,
 		},
 		pageBytes:  PageByteBudget,
-		maxMembers: intent.MaxDevicesPerIntent,
+		maxMembers: implicitDigestBound,
 	}
 }
 

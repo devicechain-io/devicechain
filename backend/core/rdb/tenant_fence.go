@@ -74,6 +74,25 @@ type PurgedTenant struct {
 // than through a model — a query that must not itself fire the callbacks it is part of.
 const FenceTable = "purged_tenants"
 
+// TenantIncarnation is the most recent completed erasure epoch read by an
+// effect's existing fence check. A known zero epoch is a first incarnation.
+type TenantIncarnation struct {
+	Epoch time.Time
+	Known bool
+}
+
+type tenantIncarnationKey struct{}
+
+// ObserveTenantIncarnation attaches an optional result to the write's existing
+// fence read. The caller consumes it only after a successful write.
+func ObserveTenantIncarnation(ctx context.Context) (context.Context, *TenantIncarnation) {
+	if observation, ok := ctx.Value(tenantIncarnationKey{}).(*TenantIncarnation); ok {
+		return ctx, observation
+	}
+	observation := new(TenantIncarnation)
+	return context.WithValue(ctx, tenantIncarnationKey{}, observation), observation
+}
+
 // ErrTenantPurged is the refusal. It is returned to the caller as the write's error, so
 // it says what happened and what it means rather than naming a table.
 //
@@ -314,10 +333,17 @@ func readFence(db *gorm.DB, tokens []string) error {
 	// statement to: gorm's default logger printed one "record not found" block for every
 	// transaction that wrote tenant data. Find answers it with a nil error and no rows.
 	var standing PurgedTenant
-	res := session.Model(&PurgedTenant{}).
-		Where("completed_at IS NULL").
-		Where("token IN ?", ask).
-		Limit(1).Find(&standing)
+	incarnation, _ := ctx.Value(tenantIncarnationKey{}).(*TenantIncarnation)
+	capture := incarnation != nil && len(ask) == 1
+	query := session.Model(&PurgedTenant{})
+	if capture {
+		query = query.Where("token IN ?", ask).Order("(completed_at IS NULL) DESC").Order("epoch DESC")
+	} else {
+		// The ordinary read keeps its statement text exactly: device-state's parity transcript
+		// (TestDeviceAffinityOffParity) pins every write's SQL, this one included.
+		query = query.Where("completed_at IS NULL").Where("token IN ?", ask)
+	}
+	res := query.Limit(1).Find(&standing)
 	switch {
 	case res.Error != nil:
 		// 🔴 FAIL CLOSED. An unreadable fence is not an absent one, and the whole reason
@@ -328,9 +354,12 @@ func readFence(db *gorm.DB, tokens []string) error {
 		// refusing costs nothing that was going to work. This arm comes first so that
 		// "no rows" below can only ever mean a read that answered.
 		return fmt.Errorf("reading the erasure fence: %w", res.Error)
-	case res.RowsAffected > 0:
+	case res.RowsAffected > 0 && standing.CompletedAt == nil:
 		return fmt.Errorf("%w (tenant %q)", ErrTenantPurged, standing.Token)
 	default:
+		if capture {
+			*incarnation = TenantIncarnation{Epoch: standing.Epoch, Known: true}
+		}
 		// No fence stands for any tenant in this statement. This is the ordinary answer,
 		// the only one that lets the write proceed, and the only one remembered.
 		if memo != nil {

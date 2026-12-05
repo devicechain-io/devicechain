@@ -426,7 +426,7 @@ title: 指标参考
 
 | 指标 | 含义 |
 | --- | --- |
-| `skill_reads_total{skill,kind}` | 成功读取内嵌技能的次数。`skill` 为 `alarm-storm-triage`、`device-anomaly-investigation` 或 `propose-change-for-approval`；`kind` 为 `prompt`（`prompts/get`）或 `resource`（`resources/read`，包括辅助文件）。列表查询以及未知名称或 URI 不增加计数，也不创建时间序列。不包含租户、设备或用户标签。 |
+| `skill_reads_total{skill,kind}` | 成功读取内嵌技能的次数。`skill` 为 `alarm-storm-triage`、`device-anomaly-investigation`、`draft-intent-spec`、`intent-shadow-review` 或 `propose-change-for-approval`；`kind` 为 `prompt`（`prompts/get`）或 `resource`（`resources/read`，包括辅助文件）。列表查询以及未知名称或 URI 不增加计数，也不创建时间序列。不包含租户、设备或用户标签。 |
 
 ## 所有服务 {#every-service}
 

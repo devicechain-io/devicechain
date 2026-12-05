@@ -4,16 +4,23 @@
 package graphql
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 
 	"github.com/devicechain-io/dc-command-delivery/model"
+	"github.com/devicechain-io/dc-microservice/control"
+	gqlcore "github.com/devicechain-io/dc-microservice/graphql"
 	gql "github.com/graph-gophers/graphql-go"
+	"github.com/stretchr/testify/require"
 )
 
 // This file exercises createCommand's result payload THROUGH THE SCHEMA — real
@@ -45,6 +52,47 @@ const createCommandMutation = `mutation($request: CommandCreateRequest!) {
     rejection { code reason }
   }
 }`
+
+type wireControlEvidenceReader struct{}
+
+func (wireControlEvidenceReader) ReadControlEvidence(context.Context, []string, string, model.ControlEffect) (model.ControlEvidenceAnswer, error) {
+	return model.ControlEvidenceAnswer{Evidence: map[string]model.ControlEvidence{
+		"device-1": {WouldRefuse: control.CodeControlHold, Generation: 7},
+	}}, nil
+}
+
+func TestGraphQLExecutionDeadlineAllowsShadowEvidence(t *testing.T) {
+	ctx, api := newWireTestCtx(t)
+	api.ControlEvidence = wireControlEvidenceReader{}
+	handler := gqlcore.NewHttpHandler(gqlcore.MustParseSchema(SchemaContent, &SchemaResolver{}), nil, nil)
+	handler.ExecTimeout = 5 * time.Second
+	body, err := json.Marshal(map[string]any{
+		"query": createCommandMutation,
+		"variables": map[string]any{"request": map[string]any{
+			"token": "wire-shadow", "deviceToken": "device-1", "name": "reboot",
+		}},
+	})
+	require.NoError(t, err)
+	recorder := httptest.NewRecorder()
+	request := httptest.NewRequest(http.MethodPost, "/graphql", bytes.NewReader(body)).WithContext(ctx)
+	handler.ServeHTTP(recorder, request)
+	require.Equal(t, http.StatusOK, recorder.Code, recorder.Body.String())
+	var response struct {
+		Data   createCommandResult
+		Errors []json.RawMessage
+	}
+	require.NoError(t, json.Unmarshal(recorder.Body.Bytes(), &response))
+	require.Empty(t, response.Errors, recorder.Body.String())
+	require.NotNil(t, response.Data.CreateCommand.Command)
+	require.Equal(t, model.CommandQueued.String(), response.Data.CreateCommand.Command.Status)
+	commands, err := api.CommandsByToken(ctx, []string{"wire-shadow"})
+	require.NoError(t, err)
+	require.Len(t, commands, 1)
+	require.True(t, commands[0].ControlWouldRefuse.Valid)
+	require.Equal(t, control.CodeControlHold, commands[0].ControlWouldRefuse.String)
+	require.True(t, commands[0].ControlGeneration.Valid)
+	require.EqualValues(t, 7, commands[0].ControlGeneration.Int64)
+}
 
 // createCommandResult is the decoded payload. Both arms are POINTERS so that "absent"
 // is distinguishable from "present and empty" — a rejection decoded into a value type
