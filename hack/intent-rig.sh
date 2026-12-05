@@ -707,7 +707,9 @@ tokens_for() {
   printf '%s\n' "$out"
 }
 
-# Check both changed and untouched device rows against the pre-repair ledger.
+# Check both changed and untouched device rows against the pre-repair ledger. A repaired device's new head
+# must be GREATER than its previous one, not previous+1: every head is drawn from ONE global Postgres sequence
+# (entity_attribute_generation_seq), so one device's heads are strictly increasing but never consecutive.
 pin_repair_matches() {
   awk -F'|' -v first="$3" -v last="$4" -v value="$5" -v count="$6" '
     FNR == NR { old[$1] = $0; prior[$1] = $4; n++; next }
@@ -715,7 +717,7 @@ pin_repair_matches() {
       if (NF != 4 || !($1 in old) || $4 !~ /^[0-9]+$/) exit 1
       i = substr($1, length($1)-1) + 0
       if (i >= first && i <= last) {
-        if ($2 != value || $4 != prior[$1]+1 || $0 == old[$1]) exit 1
+        if ($2 != value || $4 + 0 <= prior[$1] + 0 || $0 == old[$1]) exit 1
       } else if ($0 != old[$1]) exit 1
       delete old[$1]; seen++
     }
@@ -774,8 +776,13 @@ selftest_helpers() {
   if pin_repair_matches "$before" $'rig-01|40|new|2\nrig-02|40|new|2' 2 2 40 2; then
     fail "selftest: an extra write to a device outside the repair was accepted"
   fi
-  if pin_repair_matches "$before" $'rig-01|40|old|1\nrig-02|40|new|3' 2 2 40 2; then
-    fail "selftest: an extra write to a device inside the repair was accepted"
+  pin_repair_matches "$before" $'rig-01|40|old|1\nrig-02|40|new|7' 2 2 40 2 ||
+    fail "selftest: a repair whose head jumped (the heads share one sequence) was refused"
+  if pin_repair_matches "$before" $'rig-01|40|old|1\nrig-02|40|new|1' 2 2 40 2; then
+    fail "selftest: a repair that did not move the head was accepted"
+  fi
+  if pin_repair_matches "$before" $'rig-01|40|old|1\nrig-02|10|new|2' 2 2 40 2; then
+    fail "selftest: a repair that left the wrong value was accepted"
   fi
 
   marks="$saved_marks"
@@ -1075,7 +1082,7 @@ cmd_down() {
   fi
   remove_cluster_state "$uid"
   rm -rf "${state_dir:?}/saved" "${marks:?}"
-  rm -f "${state_dir:?}/kubeconfig" "${state_dir:?}/image-tag" "${state_dir:?}"/member-* "${state_dir:?}"/tenant-*.done
+  rm -f "${state_dir:?}/kubeconfig" "${state_dir:?}/image-tag" "${state_dir:?}"/member-* "${state_dir:?}"/tenant-*.done "${state_dir:?}"/owner-*
 }
 
 # ---------------------------------------------------------------------------
@@ -1933,6 +1940,18 @@ rig_nats() {
     nats --server nats://dc-nats:4222 --inbox-prefix _INBOX_broker-admin "$@"
 }
 
+# rig_nats_as <area> <nats args...>: the nats CLI as that area's own broker login. The broker administrator
+# may shape streams and read them but may not PUBLISH to a device subject; the area that writes the desired
+# channel (device-management) is the one login the broker lets plant a publication there.
+rig_nats_as() {
+  local area="$1" user pw
+  shift
+  user="$(k -n "$namespace" get secret "dci-$instance-nats-$area" -o jsonpath='{.data.user}' | base64 -d)" || return 1
+  pw="$(k -n "$namespace" get secret "dci-$instance-nats-$area" -o jsonpath='{.data.password}' | base64 -d)" || return 1
+  [[ -n "$user" && -n "$pw" ]] || return 1
+  k -n "$namespace" exec deploy/dc-nats-box -- env NATS_USER="$user" NATS_PASSWORD="$pw"     nats --server nats://dc-nats:4222 --inbox-prefix "_INBOX_$area" "$@"
+}
+
 desired_publications() {
   rig_nats stream info "${instance}_device-desired" --json | jq -er '.state.last_seq | select(type == "number")'
 }
@@ -2218,7 +2237,7 @@ s6_shadow_and_retire() {
     expect_red N23 revision "the revision judge after a configuration write" j_count_eq "configuration revisions" "$nr" 0
 
     negative_base="$negative_now"
-    rig_nats pub "$instance.$tenant_a.device-desired.$(dev_tok 1)" '{"kind":"intent-rig-publication-control"}' >/dev/null ||
+    rig_nats_as device-management pub "$instance.$tenant_a.device-desired.$(dev_tok 1)" '{"kind":"intent-rig-publication-control"}' >/dev/null ||
       fail "control N24: could not plant a desired-stream publication"
     negative_now="$(channel_snapshot)" || fail "control N24: could not read actuation after the publication"
     negative_delta="$(channel_delta "$negative_base" "$negative_now")" || fail "control N24: invalid actuation delta"
