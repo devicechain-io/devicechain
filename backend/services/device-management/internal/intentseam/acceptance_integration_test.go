@@ -563,6 +563,9 @@ func TestCostAcceptance(t *testing.T) {
 
 	// Two processes, each its own seam; the reader is a third, whose seam is idle.
 	workers := accWorkers
+	if v := os.Getenv("DC_IT_INTENT_ACCEPTANCE_WORKERS"); v != "" { // DIAGNOSTIC ONLY, not for merge
+		workers, _ = strconv.Atoi(v)
+	}
 	var gauges []*accGauge
 	var pods []*model.Api
 	for range 2 {

@@ -60,6 +60,10 @@ on:
         type: choice
         options: [none, budget, unbound]
         default: none
+      diag_workers:
+        description: 'DIAGNOSTIC: evaluation workers per process'
+        type: string
+        default: ''
       runner:
         description: 'Acceptance only: the runner label to run on'
         type: string
@@ -169,6 +173,7 @@ jobs:
       DC_IT_INTENT_ACCEPTANCE_N: ${{ inputs.devices_per_tenant }}
       DC_IT_INTENT_ACCEPTANCE_PLANT: ${{ inputs.plant != 'none' && inputs.plant || '' }}
       DC_IT_INTENT_ACCEPTANCE_REPORT: ${{ github.workspace }}/intent-acceptance-report
+      DC_IT_INTENT_ACCEPTANCE_WORKERS: ${{ inputs.diag_workers }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
@@ -187,6 +192,8 @@ jobs:
         working-directory: backend/services/device-management
         run: |
           set -o pipefail
+          nproc; lscpu | head -20; free -g
+          (vmstat -t 2 > "$DC_IT_INTENT_ACCEPTANCE_REPORT/vmstat.log" 2>&1 &)
           go test -tags integration -count=1 -p 1 -timeout 140m -v \
             -run 'TestCostAcceptance$' ./internal/intentseam/ 2>&1 | tee "$DC_IT_INTENT_ACCEPTANCE_REPORT/go-test.log"
 
