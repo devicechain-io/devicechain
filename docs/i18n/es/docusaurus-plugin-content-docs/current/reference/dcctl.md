@@ -519,7 +519,7 @@ dcctl broker permissions [flags]
 
 ```
       --enable-area stringArray   also include this area's login on top of --profile; repeat for more
-      --failed-event-replay       include the dedicated broker grants for failed-event replay
+      --failed-event-replay       include the dedicated broker grants for failed-event replay (grants do not unlock replay in v1.12)
   -h, --help                      help for permissions
       --instance-id string        the instance id the services run under (their DC_INSTANCE_ID); it is part of every subject and stream name (required)
       --profile string            limit the output to the areas of this deployment profile (default: every area)
@@ -1970,11 +1970,15 @@ dcctl events failed [flags]
 ### SEE ALSO
 
 * [dcctl events](#dcctl-events)	 - Inspect a tenant's events
-* [dcctl events failed replay](#dcctl-events-failed-replay)	 - Recover selected failed events after fixing the cause
+* [dcctl events failed replay](#dcctl-events-failed-replay)	 - Failed-event replay is not available in v1.12
 
 ## dcctl events failed replay {#dcctl-events-failed-replay}
 
-Recover selected failed events after fixing the cause
+Failed-event replay is not available in v1.12
+
+### Synopsis
+
+Failed-event replay is not available in v1.12, including dry runs. It is planned for a later release.
 
 ```
 dcctl events failed replay [flags]
@@ -1984,7 +1988,7 @@ dcctl events failed replay [flags]
 
 ```
       --device string        filter by the claimed device token
-      --dry-run              preview without creating a replay job or writing events
+      --dry-run              preview a replay (unavailable in v1.12)
   -h, --help                 help for replay
       --id stringArray       opaque failure ID (repeatable)
       --limit int            maximum candidates (1–100) (default 100)

@@ -40,7 +40,7 @@ The chips above the table are the reasons. Each shows how many records of that r
 | **Unknown device** | No device has the token the sender named. Register the device, or correct the token it sends. |
 | **Credential rejected** | The credential the device presented was missing or wrong. Check the device's credential. |
 | **Not this gateway's device** | A gateway published for a device that is not assigned to it, or that does not exist. |
-| **Device disabled** | The device exists and has been disabled. |
+| **Device disabled** | An existing failure record can show this reason if the device was disabled when the event arrived. |
 | **Invalid message** | The message could not be read, or a value in it was refused. The error text says which. |
 | **Platform error** | A platform service the event needed could not be reached, or storing the event failed. Not something you can fix from the device; tell your operator. |
 | **Integration alias changed** | An integration's event named a device that no longer holds the alias it was matched by. |
@@ -55,7 +55,7 @@ For what to check for each reason, see [Why isn't my device's data showing up](.
 - **Reason**: the chips described above.
 - **Device**: type a device token in **Filter by device token…** to see only that device's refusals.
 
-The list shows 25 rows to a page. If nothing matches, the page says so, and adds that a device whose data is missing for another reason is not listed here: for example, a disabled device's events are discarded and counted, not listed.
+The list shows 25 rows to a page and tells you when no records match. In v1.12 the resolver discards traffic from disabled devices and counts it in `devicechain_devicemanagement_resolve_device_disabled_total`. To diagnose that traffic, check the device's status and ask your operator to check the counter.
 
 ## Why a row can stand for many events {#flood-bound}
 

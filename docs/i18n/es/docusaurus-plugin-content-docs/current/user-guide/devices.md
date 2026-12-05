@@ -216,20 +216,21 @@ si es anterior al dispositivo que ahora tiene su token.
 
 ### Cuándo se puede reutilizar el token {#reusing-a-deleted-device-token}
 
-Después de eliminar un dispositivo, su token no puede reutilizarse en el mismo tenant hasta
-que la plataforma compruebe que se ha procesado el tráfico pendiente. Durante ese tiempo, la
-creación, la importación, la creación masiva y el registro automático devuelven
-`TOKEN_QUARANTINED`. La espera depende de la configuración de retención vigente de los flujos
-de ingesta y puede durar hasta unos 21 días con los valores predeterminados. Con la entrega
-MQTT estricta, el plazo de retención empieza cuando el broker confirma que se ha vaciado la
-cola MQTT. El rechazo puede llegar sin una hora de reintento mientras se verifica la retención.
+Después de eliminar un dispositivo, su token puede volver a usarse de forma habitual en el mismo
+tenant cuando una pasada de limpieza elimina el registro de eliminación. La creación, la importación,
+la creación masiva y el registro automático devuelven `TOKEN_QUARANTINED` mientras exista ese registro.
+La limpieza espera a que terminen las sesiones y verifica el plazo con la configuración de retención
+vigente de los flujos de ingesta. El plazo puede durar hasta unos 21 días con los valores predeterminados.
+Con la entrega MQTT estricta, empieza cuando el broker confirma que se ha vaciado la cola MQTT.
+La hora de reintento que se muestre es una estimación a partir de la retención en caché. El rechazo
+puede omitir esa estimación.
 
 Usa un token distinto para crear de inmediato. Si quieres reutilizar ese mismo token antes de
 tiempo, un operador con `device:write` puede consultar `deletionGeneration` en
 `deviceTokenQuarantine` y pasarlo a `createDevice` con `overrideQuarantine: true`. Con dcctl,
 ejecuta `dcctl device recover-token <token> --device-type <type-token> --deletion-generation <id>`
 con las opciones de sesión de la instancia y del tenant. La anulación se registra en la auditoría y
-sigue requiriendo que termine el vaciado de la cola MQTT. Para un dispositivo con certificado
+espera a que terminen las sesiones y, si la entrega MQTT estricta lo exige, a que se vacíe la cola. Para un dispositivo con certificado
 eliminado, consulta [la recuperación de certificados](../concepts/device-certificates.md#certificate-reset-and-recovery).
 
 ### Límites {#deleting-a-device-limits}
