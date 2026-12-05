@@ -52,7 +52,7 @@ func (api *Api) CountOrphanedDeviceAttributes(ctx context.Context) (int64, error
 		}
 		var heads int64
 		if err := tx.Model(&AttributeGeneration{}).
-			Where("(SELECT 1 FROM devices WHERE devices.id = entity_attribute_generations.device_id) IS NULL").
+			Where(generationOwnerMissing).
 			Count(&heads).Error; err != nil {
 			return err
 		}
@@ -69,14 +69,26 @@ func (api *Api) CountOrphanedDeviceAttributes(ctx context.Context) (int64, error
 // The digest's attribute join uses its ordinary, scope-and-key index paths.
 func orphanAttributeHalves(tx *gorm.DB) [2]*gorm.DB {
 	return [2]*gorm.DB{
-		deviceAttributes(tx.Model(&EntityAttribute{})).Where("(SELECT 1 FROM devices WHERE devices.id = entity_attributes.entity_id) IS NULL"),
-		deviceAttributes(tx.Unscoped().Model(&EntityAttribute{})).Where("deleted_at IS NOT NULL").Where("(SELECT 1 FROM devices WHERE devices.id = entity_attributes.entity_id) IS NULL"),
+		deviceAttributes(tx.Model(&EntityAttribute{})).Where(attributeOwnerMissing),
+		deviceAttributes(tx.Unscoped().Model(&EntityAttribute{})).Where("deleted_at IS NOT NULL").Where(attributeOwnerMissing),
 	}
 }
 
-// The owner checks are correlated scalar lookups on the unique, non-null devices
-// primary key, so the probe cost depends on the asking tenant's rows.
-//
+// The owner checks: a row is an orphan when its tenant has no device (soft-deleted ones
+// included) with its device id. They are anti-joins, not per-row lookups: a no-hit probe has to
+// read every one of the asking tenant's rows, and a scalar subquery per row made that one index
+// descent per attribute row (3.5 million descents for a tenant of 500,000 devices, several
+// seconds), where an anti-join reads the tenant's attribute index and its device ids once each.
+// The device side is correlated on the tenant as well as the id, so whichever join the planner
+// picks reads only the asking tenant's devices, through ix_devices_tenant_owner_probe: a merge or
+// hash anti-join reads its device ids once, a nested loop seeks one per row. Uncorrelated, a
+// merge or hash anti-join reads every tenant's devices. Probe and delete share each predicate, so
+// a row the probe reports is a row the sweep removes.
+const (
+	attributeOwnerMissing  = "NOT EXISTS (SELECT 1 FROM devices WHERE devices.tenant_id = entity_attributes.tenant_id AND devices.id = entity_attributes.entity_id)"
+	generationOwnerMissing = "NOT EXISTS (SELECT 1 FROM devices WHERE devices.tenant_id = entity_attribute_generations.tenant_id AND devices.id = entity_attribute_generations.device_id)"
+)
+
 // deviceAttributes narrows to device attributes. On PostgreSQL the predicate is
 // spelled exactly as the probe indexes' own, so it implies them.
 func deviceAttributes(tx *gorm.DB) *gorm.DB {
@@ -128,7 +140,7 @@ func hasOrphanedDeviceAttributesOn(tx *gorm.DB) (bool, error) {
 		}
 	}
 	if err := tx.Model(&AttributeGeneration{}).
-		Where("(SELECT 1 FROM devices WHERE devices.id = entity_attribute_generations.device_id) IS NULL").
+		Where(generationOwnerMissing).
 		Limit(1).Pluck("id", &hits).Error; err != nil {
 		return false, err
 	}
@@ -272,10 +284,10 @@ func deleteAttributeOrphanBatch(tx *gorm.DB, table string) (int64, error) {
 		// Selection and deletion share the marked transaction. Recheck the owner at deletion
 		// too, so a device that now survives cannot lose its attributes from a stale candidate.
 		result = tx.Unscoped().Where("id IN ?", ids).
-			Where("NOT EXISTS (SELECT 1 FROM devices WHERE devices.id = entity_attributes.entity_id)").Delete(&EntityAttribute{})
+			Where(attributeOwnerMissing).Delete(&EntityAttribute{})
 	case "entity_attribute_generations":
 		ids := tx.Model(&AttributeGeneration{}).Select("id").
-			Where("NOT EXISTS (SELECT 1 FROM devices WHERE devices.id = entity_attribute_generations.device_id)").
+			Where(generationOwnerMissing).
 			Order("id").Limit(attributeOrphanBatchSize)
 		result = tx.Where("id IN (?)", ids).Delete(&AttributeGeneration{})
 	default:
