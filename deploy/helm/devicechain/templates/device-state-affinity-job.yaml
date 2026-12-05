@@ -1,0 +1,165 @@
+{{- if include "devicechain.deviceAffinityOn" . }}
+{{- $root := . -}}
+{{- $ns := include "devicechain.instanceNamespace" $root -}}
+{{- $migration := $root.Values.areaMigration -}}
+{{- $msConfig := include "devicechain.microserviceConfig" $root | fromYaml -}}
+{{/*
+THE DEVICE-STATE AFFINITY BOOTSTRAP JOB: a pre-install and pre-upgrade hook, rendered ONLY when
+device-state is enabled with projection.deviceAffinity "on" (devicechain.deviceAffinityOn). With it
+off, the default, this file renders nothing.
+
+WHAT IT DOES. `device-state bootstrap` signs in as the schema OWNER, <id>_device-state-owner, from
+the owner's Secret (devicechain.deviceAffinityOwnerSecret), which no serving pod mounts. It provisions
+the broker feeds and pins the source stream identities, then migrates
+the device-state chain as that owner, grants the runtime login (<id>_device-state, which the `on`
+pods sign in as) exactly its manifest, writes the affinity marker (never rewritten), and proves that
+the instance's own login, which v1.12 and `off` pods use, holds no write path into the schema. It
+refuses to run as the instance login or the runtime login. On upgrade the Job checks for a prior
+bootstrap marker before migrating, since the previous user-management pod can still be purging.
+
+WHY A HOOK, AND WHY BEFORE. An `on` pod issues no DDL and refuses to start without the marker, so the
+schema, the grants and the marker must exist before it starts. Helm runs this Job, waits for it, and
+starts nothing else until it has succeeded; a failed Job fails the release and keeps its pod for
+its log. On an instance whose device-state schema the instance login already owns (one that ran
+`off`), it fails: moving an existing instance onto affinity is the live cutover, not this Job.
+
+THE LOGINS ARE CREATED OUTSIDE THE RELEASE: by dcctl, which writes both Secrets and names them in
+instance.areaDatabaseSecrets (device-state and device-state-owner). The release cannot tell whether
+they exist, so it refuses unless it is told.
+
+WHAT IT MOUNTS. The same instance document device-state's own pods mount (its instance-runtime key),
+from the instance Secret under instance.existingSecret, or else from a hook-scoped copy (the release's
+own Secret does not exist yet at pre-install), and a hook-scoped copy of device-state's configuration.
+The Job reads the relational store and broker addresses from the document. It signs in as the schema
+owner and uses the broker administrator's Secret for feed provisioning.
+*/}}
+{{- $secrets := $root.Values.instance.areaDatabaseSecrets | default dict }}
+{{- range $key := list "device-state" "device-state-owner" }}
+{{- if not (get $secrets $key) }}
+{{- fail (printf "functionalAreas.device-state.config.projection.deviceAffinity is \"on\", and instance.areaDatabaseSecrets.%s names no Secret. An affinity instance's device-state pods sign in as a login of their own (%s_device-state), and its bootstrap Job as the device-state schema's owner (%s_device-state-owner); this release creates neither. Install with `dcctl install` (or upgrade with `dcctl upgrade`), which creates both logins and their Secrets and sets instance.areaDatabaseSecrets.device-state and instance.areaDatabaseSecrets.device-state-owner. To manage the instance with Helm alone, create both logins and a Secret for each (keys username and password) in the instance namespace first, then name them there; or turn deviceAffinity off." $key $root.Values.instance.id $root.Values.instance.id) }}
+{{- end }}
+{{- end }}
+{{- $docSecret := include "devicechain.instanceConfigSecret" $root }}
+{{- if not $root.Values.instance.existingSecret }}
+{{- $docSecret = printf "dci-%s-config-device-state-affinity" $root.Values.instance.id }}
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: {{ $docSecret }}
+  namespace: {{ $ns }}
+  labels:
+    {{- include "devicechain.instanceLabels" $root | nindent 4 }}
+    devicechain.io/component: device-state-affinity-bootstrap
+  annotations:
+    "helm.sh/hook": pre-install,pre-upgrade
+    "helm.sh/hook-weight": "-10"
+    "helm.sh/hook-delete-policy": before-hook-creation,hook-succeeded,hook-failed
+type: Opaque
+stringData:
+  instance-runtime: {{ include "devicechain.runtimeInstanceConfig" $root | quote }}
+{{- end }}
+{{- $msConfigMap := printf "%s-device-state-affinity" (include "devicechain.microserviceConfigMap" $root) }}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ $msConfigMap }}
+  namespace: {{ $ns }}
+  labels:
+    {{- include "devicechain.instanceLabels" $root | nindent 4 }}
+    devicechain.io/component: device-state-affinity-bootstrap
+  annotations:
+    "helm.sh/hook": pre-install,pre-upgrade
+    "helm.sh/hook-weight": "-10"
+    "helm.sh/hook-delete-policy": before-hook-creation,hook-succeeded,hook-failed
+data:
+  device-state: {{ get $msConfig "device-state" | quote }}
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ printf "%s-device-state-affinity" $root.Values.instance.id | trunc 63 | trimSuffix "-" }}
+  namespace: {{ $ns }}
+  labels:
+    {{- include "devicechain.instanceLabels" $root | nindent 4 }}
+    devicechain.io/component: device-state-affinity-bootstrap
+  annotations:
+    "helm.sh/hook": pre-install,pre-upgrade
+    {{- /* After the area migration Jobs (-3): neither needs the other, and a fixed order keeps which
+    Job a failed release names predictable. */}}
+    "helm.sh/hook-weight": "-2"
+    {{- /* Kept when it fails, so the pod and its log are there to read; removed when it succeeds. */}}
+    "helm.sh/hook-delete-policy": before-hook-creation,hook-succeeded
+spec:
+  backoffLimit: {{ $migration.backoffLimit }}
+  activeDeadlineSeconds: {{ $migration.activeDeadlineSeconds }}
+  template:
+    metadata:
+      labels:
+        {{- include "devicechain.instanceLabels" $root | nindent 8 }}
+        devicechain.io/component: device-state-affinity-bootstrap
+    spec:
+      restartPolicy: Never
+      automountServiceAccountToken: false
+      {{- with $root.Values.podSecurityContext }}
+      securityContext:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      containers:
+        - name: bootstrap
+          image: {{ include "devicechain.image" (dict "area" "device-state" "root" $root) }}
+          imagePullPolicy: {{ $root.Values.image.pullPolicy }}
+          {{- with $root.Values.securityContext }}
+          securityContext:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          args:
+            - bootstrap
+          env:
+            - name: DC_INSTANCE_ID
+              value: {{ $root.Values.instance.id | quote }}
+            - name: DC_DEVICE_AFFINITY_UPGRADE
+              value: {{ $root.Release.IsUpgrade | quote }}
+            - name: DC_MICROSERVICE_ID
+              value: "device-state"
+            - name: DC_MS_FUNCTIONAL_AREA
+              value: "device-state"
+            {{- range $env, $key := dict "DC_NATS_USER" "user" "DC_NATS_PASSWORD" "password" }}
+            - name: {{ $env }}
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "devicechain.natsLoginSecret" (dict "root" $root "area" "broker-admin") | quote }}
+                  key: {{ $key }}
+                  optional: true
+            {{- end }}
+            {{- /* The OWNER's login: this Job is the one process that holds it. */}}
+            {{- range $env, $key := dict "DC_RDB_USER" "username" "DC_RDB_PASSWORD" "password" }}
+            - name: {{ $env }}
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "devicechain.deviceAffinityOwnerSecret" $root | quote }}
+                  key: {{ $key }}
+            {{- end }}
+          {{- with $migration.resources }}
+          resources:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          volumeMounts:
+            - name: instance-config
+              mountPath: /etc/dci-config
+              readOnly: true
+            - name: microservice-config
+              mountPath: /etc/dct-config
+              readOnly: true
+      volumes:
+        - name: instance-config
+          secret:
+            secretName: {{ $docSecret | quote }}
+            items:
+              - key: instance-runtime
+                path: instance
+        - name: microservice-config
+          configMap:
+            name: {{ $msConfigMap | quote }}
+{{- end }}

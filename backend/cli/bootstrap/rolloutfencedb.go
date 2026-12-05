@@ -100,7 +100,7 @@ func ensureFenceOwner(ctx context.Context, q instanceDBQuerier, instance string)
 		if err := have.refuseIfNotDcctlsAreaLogin(role); err != nil {
 			return err
 		}
-		if err := refuseAreaLoginGrants(ctx, q, role, instance); err != nil {
+		if err := refuseAreaLoginGrants(ctx, q, role, instance, false); err != nil {
 			return err
 		}
 		if _, err := q.Exec(ctx, "ALTER ROLE "+ident+" NOLOGIN PASSWORD NULL"); err != nil {

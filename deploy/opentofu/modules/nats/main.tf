@@ -442,6 +442,12 @@ variable "login_password_bcrypts" {
   }
 }
 
+variable "max_payload" {
+  description = "Broker max_payload in bytes. Zero leaves the server default."
+  type        = number
+  default     = 0
+}
+
 variable "max_connections" {
   description = <<-EOT
     The broker's cap on simultaneous client connections (nats-server `max_connections`), counting
@@ -1390,7 +1396,7 @@ locals {
   }
   auth_part = { for k, v in local.auth_merge_content : k => v if var.enable_auth }
   # Absent unless set, so an instance that never asked renders the broker config it always did.
-  limits_merge = { for k, v in { max_connections = var.max_connections } : k => v if v > 0 }
+  limits_merge = { for k, v in { max_connections = var.max_connections, max_payload = var.max_payload } : k => v if v > 0 }
   shard_merge  = { for k, v in { server_tags = ["<< $SERVER_NAME >>"] } : k => v if var.shard_groups > 0 }
   config_merge = merge(local.auth_part, local.profiling_merge, local.limits_merge, local.shard_merge)
   chart_values_encoded = length(local.config_merge) > 0 ? yamlencode(merge(local.chart_values, {
