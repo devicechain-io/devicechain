@@ -343,6 +343,10 @@ func pathsOverlap(a, b []string) bool {
 
 // refuseOverlayKey returns why this leaf may not be set from an overlay, or "" when it may.
 func refuseOverlayKey(path []string) string {
+	if len(path) == 5 && strings.EqualFold(strings.Join(path, "."), "instance.config.infrastructure.messaging.failedEventReplay") {
+		// The release guard has already refused true. The chart omits false.
+		return ""
+	}
 	// What an upgrade copies from the previous release by itself. An overlay that touched
 	// one would either be overwritten by the carry or, worse, make the carry skip.
 	for _, carried := range carriedValuePaths {
@@ -396,6 +400,9 @@ func refuseMisplacedDeviceUplinks(overlay map[string]interface{}, path []string)
 // each by its dotted key, in one error -- an operator fixing a file should not have to
 // discover its problems one run at a time.
 func refuseOverlayKeys(overlay map[string]interface{}, source string) error {
+	if err := refuseFailedReplayValues(overlay); err != nil {
+		return err
+	}
 	var lines []string
 	for _, leaf := range overlayLeaves(overlay) {
 		why := refuseMisplacedDeviceUplinks(overlay, leaf)
@@ -451,8 +458,11 @@ func refuseObserveValues(values map[string]interface{}, source string) error {
 	return nil
 }
 
-// refuseCarriedOverlayValues names the command that can replace historical values.
-func refuseCarriedOverlayValues(values map[string]interface{}, source, command string) error {
+// refuseCarriedUnavailableValues names the command that can replace historical values.
+func refuseCarriedUnavailableValues(values map[string]interface{}, source, command string) error {
+	if err := refuseFailedReplayValues(values); err != nil {
+		return err
+	}
 	if err := refuseUnsafeOverlayValues(values, source); err != nil {
 		remedy := "re-run `dcctl " + command + "` with `--values <file without the key>`"
 		if command == "upgrade" {

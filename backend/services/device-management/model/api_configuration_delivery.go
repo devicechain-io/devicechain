@@ -139,6 +139,14 @@ func (api *Api) publishLatestConfiguration(ctx context.Context, device *Device) 
 	api.DeviceDesiredPublisher.PublishDesiredConfiguration(ctx, device.Token, latest)
 }
 
+type deviceReportAppendTimeKey struct{}
+
+// WithDeviceReportAppendTime carries the broker's append time through every attempt to apply
+// a report, including attempts held in process after the stream copy has expired.
+func WithDeviceReportAppendTime(ctx context.Context, at time.Time) context.Context {
+	return context.WithValue(ctx, deviceReportAppendTimeKey{}, at)
+}
+
 // reportingDeviceId resolves the device a sync or a report names, and refuses it when an operator
 // has disabled it (a *ConfigurationReportRefusal, ReportRejectedDeviceDisabled). It reads the
 // column on every call: a disabled device keeps whatever session it had open, so the check is
@@ -146,16 +154,26 @@ func (api *Api) publishLatestConfiguration(ctx context.Context, device *Device) 
 // refusal comes before the cooldown, the lock and any write, so a refused message leaves no trace.
 func (api *Api) reportingDeviceId(ctx context.Context, token string) (uint, error) {
 	var rows []Device
-	if err := api.RDB.DB(ctx).Select("id", "disabled_at").Where("token = ?", token).Limit(1).Find(&rows).Error; err != nil {
+	if err := api.RDB.DB(ctx).Select("id", "tenant_id", "disabled_at").Where("token = ?", token).Limit(1).Find(&rows).Error; err != nil {
 		return 0, err
 	}
 	if len(rows) == 0 {
 		return 0, gorm.ErrRecordNotFound
 	}
-	if rows[0].IsDisabled() {
+	device := &rows[0]
+	if device.IsDisabled() {
 		return 0, &ConfigurationReportRefusal{Reason: ReportRejectedDeviceDisabled}
 	}
-	return rows[0].ID, nil
+	if at, fromStream := ctx.Value(deviceReportAppendTimeKey{}).(time.Time); fromStream && api.TokenQuarantine != nil {
+		current, err := api.eventInDeviceGeneration(ctx, device.TenantId, token, device.ID, at)
+		if err != nil {
+			return 0, err
+		}
+		if !current {
+			return 0, &ConfigurationReportRefusal{Reason: ReportRejectedStale}
+		}
+	}
+	return device.ID, nil
 }
 
 // SyncDeviceConfiguration answers a device's sync. Under the device's configuration lock it

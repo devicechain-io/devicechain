@@ -4,6 +4,7 @@
 package model
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"errors"
@@ -13,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/devicechain-io/dc-microservice/auth"
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/entity"
 	dcgraphql "github.com/devicechain-io/dc-microservice/graphql"
@@ -380,6 +382,17 @@ func applyEnabled(field dcgraphql.OptionalBool, current sql.NullTime, now time.T
 
 // Create a new device.
 func (api *Api) CreateDevice(ctx context.Context, request *DeviceCreateRequest) (*Device, error) {
+	return api.createDevice(ctx, request, 0)
+}
+
+func (api *Api) CreateDeviceWithTokenOverride(ctx context.Context, request *DeviceCreateRequest, generation int64) (*Device, error) {
+	if err := auth.Authorize(ctx, auth.DeviceWrite); err != nil {
+		return nil, err
+	}
+	return api.createDevice(ctx, request, generation)
+}
+
+func (api *Api) createDevice(ctx context.Context, request *DeviceCreateRequest, generation int64) (*Device, error) {
 	matches, err := api.DeviceTypesByToken(ctx, []string{request.DeviceTypeToken})
 	if err != nil {
 		return nil, err
@@ -434,13 +447,16 @@ func (api *Api) CreateDevice(ctx context.Context, request *DeviceCreateRequest) 
 			id := profile.ID
 			created.ExpectedProvisioningProfileId = &id
 		}
+		if err := api.checkDeviceTokenOnTx(tx, "", created.Token, generation, ""); err != nil {
+			return err
+		}
 		gatewayId, err := gatewayForNewDevice(tx, created.Token, request.GatewayToken)
 		if err != nil {
 			return err
 		}
 		created.GatewayId = gatewayId
 		if err := tx.Create(created).Error; err != nil {
-			return err
+			return mapTokenQuarantineError(created.Token, err)
 		}
 		// The aliases land with the device or not at all: an alias another device holds fails
 		// the whole create (CONFLICT) rather than leaving a device a sender cannot find.
@@ -455,6 +471,9 @@ func (api *Api) CreateDevice(ctx context.Context, request *DeviceCreateRequest) 
 	})
 	if err != nil {
 		return nil, err
+	}
+	if generation != 0 {
+		api.invalidateDeviceGeneration(created.TenantId, created.Token)
 	}
 	// Roster the new device with event-processing (ADR-051 slice 4c-2), POST-COMMIT and
 	// best-effort, so the DETECT engine can arm absence for it even if it never reports.
@@ -543,6 +562,8 @@ func (api *Api) CreateDevices(ctx context.Context, requests []*DeviceCreateReque
 		if err != nil {
 			return err
 		}
+		planned := make([]*Device, 0, len(requests))
+		tokens := make([]string, 0, len(requests))
 		for i, request := range requests {
 			dt := typesByToken[request.DeviceTypeToken]
 			if dt == nil {
@@ -578,15 +599,47 @@ func (api *Api) CreateDevices(ctx context.Context, requests []*DeviceCreateReque
 
 				ExpectedProvisioningProfileId: earmarkId,
 			}
+			planned = append(planned, device)
+			tokens = append(tokens, device.Token)
+		}
+		slices.Sort(tokens)
+		for _, token := range slices.Compact(tokens) {
+			if err := api.checkDeviceTokenOnTx(tx, "", token, 0, ""); err != nil {
+				return err
+			}
+		}
+		// Claim each unique index in one order across the whole batch. A
+		// transaction blocked on an external ID has not claimed any aliases.
+		insertOrder := slices.Clone(planned)
+		slices.SortStableFunc(insertOrder, func(a, b *Device) int {
+			return strings.Compare(a.ExternalId.String, b.ExternalId.String)
+		})
+		for _, device := range insertOrder {
 			if err := tx.Create(device).Error; err != nil {
-				return err
+				return mapTokenQuarantineError(device.Token, err)
 			}
-			if err := insertAliasesOnTx(tx, device.ID, aliasesByIndex[i]); err != nil {
-				return err
+		}
+		var claims []DeviceAlias
+		for i, device := range planned {
+			for _, alias := range aliasesByIndex[i] {
+				claims = append(claims, DeviceAlias{DeviceId: device.ID, Scheme: alias.Scheme, Value: alias.Value})
 			}
-			device.DeviceType = dt
+			device.DeviceType = typesByToken[requests[i].DeviceTypeToken]
 			created = append(created, device)
 			ids = append(ids, device.ID)
+		}
+		slices.SortFunc(claims, func(a, b DeviceAlias) int {
+			return cmp.Or(strings.Compare(a.Scheme, b.Scheme), strings.Compare(a.Value, b.Value))
+		})
+		for _, claim := range claims {
+			if err := tx.Create(&claim).Error; err != nil {
+				return err
+			}
+		}
+		for _, claim := range claims {
+			if err := clearSightingsOnTx(tx, []DeviceAliasInput{{Scheme: claim.Scheme, Value: claim.Value}}); err != nil {
+				return err
+			}
 		}
 		change, err = api.enrollNewEntitiesOnTx(ctx, tx, "device", ids)
 		if err != nil {

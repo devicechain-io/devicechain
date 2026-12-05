@@ -11,6 +11,7 @@ import (
 
 	"github.com/devicechain-io/dc-microservice/auth"
 	"github.com/devicechain-io/dc-microservice/config"
+	"github.com/rs/zerolog/log"
 )
 
 // applyAreaDatabaseLogin replaces the instance's relational-store credential in cfg with this
@@ -85,7 +86,7 @@ func (ms *Microservice) PrepareMigrateFrom(instancePath, microserviceDir string)
 			"reduced to its database configuration. Run the upgrade with `dcctl upgrade`, which writes it, or "+
 			"create it before the install or upgrade", ms.FunctionalArea, instancePath, ms.InstanceId, ms.FunctionalArea)
 	}
-	if err := ms.loadInstanceConfiguration(instancePath, config.PurposeMigrate); err != nil {
+	if err := ms.loadInstanceConfiguration(instancePath, config.PurposeMigrate, &log.Logger); err != nil {
 		return err
 	}
 	return ms.LoadMicroserviceConfigurationFrom(microserviceDir)

@@ -91,7 +91,7 @@ type DeviceCertificateRenewal struct {
 // decideX509Renewal runs with the profile, anchor, device and held credential rows locked.
 // The newest pin that has completed issuance is the only eligible predecessor.
 func (api *Api) decideX509Renewal(tx *gorm.DB, profile *ProvisioningProfile, device *Device,
-	request *ProvisionRequest, held []DeviceCredential) (*provisionDone, error) {
+	request *ProvisionRequest, held []DeviceCredential, reset bool) (*provisionDone, error) {
 	now := time.Now().UTC()
 	reg := request.Certificate
 	pin := x509trust.Fingerprint(reg.Leaf)
@@ -129,7 +129,9 @@ func (api *Api) decideX509Renewal(tx *gorm.DB, profile *ProvisioningProfile, dev
 		if pending != nil {
 			return nil, ErrProvisioningRevoked
 		}
-		return decideKnownDeviceByCertificate(tx, profile, device, request, nil, len(held) != 0)
+		// An operator's certificate reset authorizes a different certificate on this row
+		// whether or not the profile renews in place.
+		return decideKnownDeviceByCertificate(tx, profile, device, request, nil, len(held) != 0, reset)
 	}
 	if !old.Enabled {
 		return nil, ErrProvisioningRevoked

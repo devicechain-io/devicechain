@@ -53,6 +53,9 @@ func entityTenantOnTx(tx *gorm.DB, model any, id uint) (string, error) {
 	if err := tx.Unscoped().Model(model).Where("id = ?", id).Pluck("tenant_id", &tenants).Error; err != nil {
 		return "", fmt.Errorf("reading the tenant of the entity being deleted: %w", err)
 	}
+	if len(tenants) == 0 {
+		return "", errEntityGoneBeforeDelete
+	}
 	if len(tenants) != 1 || tenants[0] == "" {
 		return "", fmt.Errorf("the entity being deleted (id %d) has no single tenant to announce its deletion under", id)
 	}

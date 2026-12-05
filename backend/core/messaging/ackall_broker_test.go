@@ -123,10 +123,10 @@ func rangeSeqs(lo, hi uint64) []uint64 {
 // come back. Control: the same single ack under explicit acknowledgement clears one entry
 // and the nine others redeliver.
 func TestAckAllFloorAckClearsPendingAndRedeliversOnlyAbove(t *testing.T) {
-	b, ctx := newAckBroker(t, 10)
 	const ackWait = 2 * time.Second
 
 	run := func(t *testing.T, policy jetstream.AckPolicy) (pending int, floor uint64, redelivered []uint64) {
+		b, ctx := newAckBroker(t, 10)
 		c := b.consumer(ctx, t, jetstream.ConsumerConfig{AckPolicy: policy, AckWait: ackWait})
 		msgs := fetchAll(t, c, 10, 5*time.Second)
 		if got := seqs(t, msgs); !slices.Equal(got, rangeSeqs(1, 10)) {
