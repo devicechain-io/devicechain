@@ -8,6 +8,7 @@ import (
 	"crypto/x509"
 	"encoding/json"
 	"encoding/pem"
+	"fmt"
 	"io"
 	"net/http"
 	"os"
@@ -271,4 +272,136 @@ func TestPublisherRejectsOversizeWithoutRequestingAGrant(t *testing.T) {
 		require.ErrorIs(t, p.Debit("acme", "capture", 6), ErrOversize)
 		require.Zero(t, issues.Load())
 	})
+}
+
+func TestPublisherRefreshesZeroBurstAfterCeilingIncrease(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var burst atomic.Int32
+		p := publisherWithControl(t, func(r *http.Request) (*http.Response, error) {
+			return fundPublisherRequest(r, int(burst.Load()))
+		})
+		defer startTestPublisher(t, p)()
+		require.ErrorIs(t, p.Debit("acme", "capture", 100), ErrOversize)
+		burst.Store(1000)
+		require.Eventually(t, func() bool {
+			return p.Debit("acme", "capture", 100) == nil
+		}, 2*time.Second, 100*time.Millisecond, "the raised ceiling must work without restarting the publisher")
+	})
+}
+
+func TestPublisherFundsLargeSpendWithTwoPartialGrants(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		p := publisherWithControl(t, func(r *http.Request) (*http.Response, error) {
+			return fundPublisherRequest(r, 1000)
+		})
+		defer startTestPublisher(t, p)()
+		require.NoError(t, p.Debit("acme", "capture", 48))
+		synctest.Wait()
+		require.Equal(t, 80, p.Available("acme", "capture"), "16 left in the first grant and 64 prefetched")
+		require.NoError(t, p.Debit("acme", "capture", 100), "an in-burst spend must not wait for a lease to expire")
+	})
+}
+
+func fundPublisherRequest(r *http.Request, burst int) (*http.Response, error) {
+	if r.URL.Path != "/issue" {
+		return fakeQuotaPolicy(r, burst), nil
+	}
+	var req Issue
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		return nil, err
+	}
+	body, err := json.Marshal(Grant{ID: req.RequestID, RequestID: req.RequestID, Generation: 2,
+		Tokens: req.Tokens, Burst: burst, Open: true})
+	if err != nil {
+		return nil, err
+	}
+	return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(string(body)))}, nil
+}
+
+func TestPublisherPicksUpCapabilityMountedAfterStartup(t *testing.T) {
+	initial, _ := quotaTestIdentity(t, "devicechain-reading-quota://dc/acme/capture")
+	added, roots := quotaTestIdentity(t, "devicechain-reading-quota://dc/new-tenant/capture")
+	server, _ := quotaTestServer(t, Handler("dc", new(testAuthority), 1), roots)
+	dir := publisherTestMount(t, server.URL, server.Certificate().Raw)
+	mountPublisherIdentity(t, dir, "initial", initial.Certificate[0], initial.PrivateKey)
+	p, err := LoadPublisher("dc")
+	require.NoError(t, err)
+	defer startTestPublisher(t, p)()
+	require.ErrorIs(t, p.Debit("new-tenant", "capture", 1), ErrPermission)
+	mountPublisherIdentity(t, dir, "added", added.Certificate[0], added.PrivateKey)
+	require.Eventually(t, func() bool {
+		return p.Debit("new-tenant", "capture", 1) == nil
+	}, 5*time.Second, 100*time.Millisecond)
+}
+
+func TestPublisherAcceptsMoreThan64MountedSources(t *testing.T) {
+	dir := publisherTestMount(t, "https://quota", nil)
+	for i := range 65 {
+		name := fmt.Sprintf("tenant-%d", i)
+		identity, _ := quotaTestIdentity(t, "devicechain-reading-quota://dc/"+name+"/capture")
+		if i == 0 {
+			writePublisherPEM(t, dir, "server-ca.crt", "CERTIFICATE", identity.Certificate[0])
+		}
+		mountPublisherIdentity(t, dir, name, identity.Certificate[0], identity.PrivateKey)
+	}
+	_, err := LoadPublisher("dc")
+	require.NoError(t, err)
+}
+
+func TestPublisherReplacesExpiredCertificate(t *testing.T) {
+	expired, _ := quotaTestIdentity(t, "devicechain-reading-quota://dc/acme/capture", func(cert *x509.Certificate) {
+		cert.NotAfter = time.Now().Add(-time.Second)
+	})
+	renewed, roots := quotaTestIdentity(t, "devicechain-reading-quota://dc/acme/capture")
+	server, _ := quotaTestServer(t, Handler("dc", new(testAuthority), 1), roots)
+	dir := publisherTestMount(t, server.URL, server.Certificate().Raw)
+	mountPublisherIdentity(t, dir, "acme", expired.Certificate[0], expired.PrivateKey)
+	p, err := LoadPublisher("dc")
+	require.NoError(t, err)
+	defer startTestPublisher(t, p)()
+	require.ErrorIs(t, p.Debit("acme", "capture", 1), ErrExhausted)
+	mountPublisherIdentity(t, dir, "acme", renewed.Certificate[0], renewed.PrivateKey)
+	require.Eventually(t, func() bool {
+		return p.Debit("acme", "capture", 1) == nil
+	}, 5*time.Second, 100*time.Millisecond)
+}
+
+func TestPublisherReloadsServerTrustWithUnchangedCapability(t *testing.T) {
+	identity, roots := quotaTestIdentity(t, "devicechain-reading-quota://dc/acme/capture")
+	oldServer, _ := quotaTestServer(t, Handler("dc", new(testAuthority), 1), roots)
+	server, _ := quotaTestServer(t, Handler("dc", new(testAuthority), 1), roots)
+	dir := publisherTestMount(t, server.URL, oldServer.Certificate().Raw)
+	mountPublisherIdentity(t, dir, "acme", identity.Certificate[0], identity.PrivateKey)
+	p, err := LoadPublisher("dc")
+	require.NoError(t, err)
+	defer startTestPublisher(t, p)()
+	require.ErrorIs(t, p.Debit("acme", "capture", 1), ErrExhausted)
+	writePublisherPEM(t, dir, "server-ca.crt", "CERTIFICATE", server.Certificate().Raw)
+	require.Eventually(t, func() bool {
+		return p.Debit("acme", "capture", 1) == nil
+	}, 5*time.Second, 100*time.Millisecond)
+}
+
+func publisherTestMount(t *testing.T, endpoint string, root []byte) string {
+	t.Helper()
+	dir := t.TempDir()
+	t.Setenv("DC_READING_QUOTA_ENDPOINT", endpoint)
+	t.Setenv("DC_READING_QUOTA_CAPABILITIES_DIR", dir)
+	if root != nil {
+		writePublisherPEM(t, dir, "server-ca.crt", "CERTIFICATE", root)
+	}
+	return dir
+}
+
+func mountPublisherIdentity(t *testing.T, dir, name string, cert []byte, privateKey any) {
+	t.Helper()
+	key, err := x509.MarshalPKCS8PrivateKey(privateKey)
+	require.NoError(t, err)
+	writePublisherPEM(t, dir, name+".key", "PRIVATE KEY", key)
+	writePublisherPEM(t, dir, name+".crt", "CERTIFICATE", cert)
+}
+
+func writePublisherPEM(t *testing.T, dir, name, kind string, der []byte) {
+	t.Helper()
+	require.NoError(t, os.WriteFile(filepath.Join(dir, name), pem.EncodeToMemory(&pem.Block{Type: kind, Bytes: der}), 0600))
 }

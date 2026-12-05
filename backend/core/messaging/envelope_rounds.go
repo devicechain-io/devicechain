@@ -408,7 +408,7 @@ func (e *RoundEngine) publishPieces(ctx context.Context, k RoundKey, ms []RoundM
 	chunk := ms
 	e.cfg.Writer.PublishAcked(core.WithTenant(ctx, k.Tenant), msg, func(ack PubAckInfo, err error) {
 		switch {
-		case errors.Is(err, ErrLiveReadingOversize):
+		case IsTerminalLiveReadingRefusal(err):
 			e.settle(chunk, err)
 		case err != nil:
 			// Rejected, or the outcome unknown: the round is retried under the SAME id until it is
@@ -851,7 +851,7 @@ func (e *RoundEngine) publishRound(ctx context.Context, k RoundKey, msg Message,
 		if err == nil {
 			return ack, nil
 		}
-		if giveUp == nil || errors.Is(err, ErrLiveReadingOversize) {
+		if giveUp == nil || IsTerminalLiveReadingRefusal(err) {
 			return ack, err
 		}
 		select {

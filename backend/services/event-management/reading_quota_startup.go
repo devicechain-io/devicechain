@@ -5,7 +5,6 @@ package main
 
 import (
 	"context"
-	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"io"
@@ -40,11 +39,7 @@ func configureReadingQuota(peers *svcclient.Peers) error {
 	if addr == "" || dir == "" {
 		return errors.New("reading quota requires a listener and mounted authority directory")
 	}
-	identity, err := tls.LoadX509KeyPair(filepath.Join(dir, "tls.crt"), filepath.Join(dir, "tls.key"))
-	if err != nil {
-		return err
-	}
-	roots, err := readingquota.LoadTrustPool(filepath.Join(dir, "source-ca.crt"))
+	tlsConfig, err := readingquota.LoadServerTLS(dir)
 	if err != nil {
 		return err
 	}
@@ -57,7 +52,7 @@ func configureReadingQuota(peers *svcclient.Peers) error {
 		return err
 	}
 	directory := governance.NewTenantLifecycleResolver(seam.Client, seam.URL)
-	readingQuotaServer, err = processor.NewReadingQuotaServer(addr, Microservice.InstanceId, identity, roots,
+	readingQuotaServer, err = processor.NewReadingQuotaServer(addr, Microservice.InstanceId, tlsConfig,
 		Api, mountedReplayCeiling(ceilings), directory.GoneOrUnverified)
 	return err
 }

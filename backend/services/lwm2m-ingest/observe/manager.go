@@ -429,18 +429,15 @@ func (m *Manager) onNotify(identity string, epoch uint64, conn mux.Conn, path st
 	ctx := context.Background()
 	if m.holdReadingCredit {
 		ctx = conn.Context()
-	} else {
-		timed, cancel := context.WithTimeout(ctx, m.ingestTimeout)
-		defer cancel()
-		ctx = timed
 	}
+	ctx, cancel := context.WithTimeout(ctx, m.ingestTimeout)
+	defer cancel()
 	if err := m.ingester.Ingest(ctx, target.Tenant, target.Policy, target.ExternalId, samples); err != nil {
 		// A Notify is best-effort telemetry: on any ingest error (device-management/NATS down,
 		// or inbound-events refusing under backpressure) we count and drop; the next Notify
 		// supersedes. A Notify split across several events may have stored its leading ones.
-		// NO retry budget here — a 3s×N retry would stall this conn's Updates behind one
-		// slow publish.
-		if errors.Is(err, messaging.ErrLiveReadingOversize) {
+		// The Notify deadline also bounds live credit waits on the connection.
+		if messaging.IsTerminalLiveReadingRefusal(err) {
 			log.Warn().Err(err).Str("tenant", target.Tenant).Str("identity", identity).Msg("LwM2M measurement refused")
 		}
 		incr(m.metrics.IngestDropped, 1)

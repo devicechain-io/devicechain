@@ -19,9 +19,17 @@ var ErrLiveReadingCredit = errors.New("messaging: no live reading credits for th
 // ErrLiveReadingOversize is a permanently oversized request.
 var ErrLiveReadingOversize = readingquota.ErrOversize
 
+// ErrLiveReadingPermission means this source lacks authority to spend credit.
+var ErrLiveReadingPermission = readingquota.ErrPermission
+
+// IsTerminalLiveReadingRefusal reports when retrying the same publish cannot fund it.
+func IsTerminalLiveReadingRefusal(err error) bool {
+	return errors.Is(err, ErrLiveReadingOversize) || errors.Is(err, ErrLiveReadingPermission)
+}
+
 // LiveReadingResult translates authority debit errors for the publish boundary.
 func LiveReadingResult(err error) error {
-	if err == nil || errors.Is(err, ErrLiveReadingOversize) || errors.Is(err, ErrLiveReadingCredit) {
+	if err == nil || IsTerminalLiveReadingRefusal(err) || errors.Is(err, ErrLiveReadingCredit) {
 		return err
 	}
 	return errors.Join(ErrLiveReadingCredit, err)
@@ -72,7 +80,7 @@ func (m Message) WithLiveReadingDebit(debit func() error) Message {
 	return m
 }
 
-// HoldForLiveReadingCredit lets an ordered adapter publisher wait for credit.
+// HoldForLiveReadingCredit lets an ordered adapter publisher briefly wait for credit.
 func (m Message) HoldForLiveReadingCredit() Message {
 	m.holdLiveReadingCredit = true
 	return m

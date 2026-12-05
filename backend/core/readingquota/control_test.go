@@ -14,6 +14,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -82,7 +84,7 @@ func quotaTestIdentity(t *testing.T, capability string, alter ...func(*x509.Cert
 	}
 	leafDER, err := x509.CreateCertificate(rand.Reader, leaf, root, clientPub, key)
 	require.NoError(t, err)
-	return tls.Certificate{Certificate: [][]byte{leafDER}, PrivateKey: clientKey}, roots
+	return tls.Certificate{Certificate: [][]byte{leafDER, rootDER}, PrivateKey: clientKey}, roots
 }
 
 func quotaTestServer(t *testing.T, handler http.Handler, sources *x509.CertPool) (*httptest.Server, *x509.CertPool) {
@@ -103,6 +105,42 @@ func quotaTestServer(t *testing.T, handler http.Handler, sources *x509.CertPool)
 	roots := x509.NewCertPool()
 	roots.AddCert(s.Certificate())
 	return s, roots
+}
+
+func TestMountedQuotaListenerRotatesIdentityAndClientCA(t *testing.T) {
+	handler := Handler("dc", new(testAuthority), 1)
+	initial, initialClientCA := quotaTestIdentity(t, "devicechain-reading-quota://dc/acme/capture")
+	renewed, renewedClientCA := quotaTestIdentity(t, "devicechain-reading-quota://dc/acme/capture")
+	initialTLS, initialServerCA := quotaTestServer(t, handler, initialClientCA)
+	renewedTLS, renewedServerCA := quotaTestServer(t, handler, renewedClientCA)
+	dir := t.TempDir()
+	mount := func(server, source tls.Certificate) {
+		t.Helper()
+		mountPublisherIdentity(t, dir, "tls", server.Certificate[0], server.PrivateKey)
+		writePublisherPEM(t, dir, "source-ca.crt", "CERTIFICATE", source.Certificate[1])
+	}
+	mount(initialTLS.TLS.Certificates[0], initial)
+	server := httptest.NewUnstartedServer(handler)
+	var err error
+	server.TLS, err = LoadServerTLS(dir)
+	require.NoError(t, err)
+	server.StartTLS()
+	t.Cleanup(server.Close)
+	before, err := NewClient(server.URL, "dc", initial, initialServerCA, 1, 0)
+	require.NoError(t, err)
+	require.NoError(t, before.Probe(t.Context()))
+	before.CloseIdleConnections()
+
+	mount(renewedTLS.TLS.Certificates[0], renewed)
+	after, err := NewClient(server.URL, "dc", renewed, renewedServerCA, 1, 0)
+	require.NoError(t, err)
+	require.NoError(t, after.Probe(t.Context()), "the listener must use the new identity and client CA without restart")
+	after.CloseIdleConnections()
+	untrusted, err := NewClient(server.URL, "dc", initial, renewedServerCA, 1, 0)
+	require.NoError(t, err)
+	require.Error(t, untrusted.Probe(t.Context()), "the listener must stop trusting the removed client CA")
+	require.NoError(t, os.Remove(filepath.Join(dir, "source-ca.crt")))
+	require.Error(t, after.Probe(t.Context()), "missing trust material must fail closed")
 }
 
 func TestControlBindsSourceAndValidatesBody(t *testing.T) {

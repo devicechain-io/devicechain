@@ -6,7 +6,6 @@ package processor
 import (
 	"context"
 	"crypto/tls"
-	"crypto/x509"
 	"errors"
 	"net/http"
 	"time"
@@ -18,22 +17,24 @@ import (
 
 // NewReadingQuotaServer builds a dedicated listener for the quota authority.
 // Its issuer pool and versioned ceiling source come from deployment wiring.
-func NewReadingQuotaServer(addr, instance string, identity tls.Certificate, sources *x509.CertPool,
+func NewReadingQuotaServer(addr, instance string, tlsConfig *tls.Config,
 	api *model.Api, ceiling ReplayCeilingSource, inactive func(string) bool,
 ) (*http.Server, error) {
-	if addr == "" || instance == "" || api == nil || ceiling == nil || inactive == nil {
+	if addr == "" || instance == "" || tlsConfig == nil || api == nil || ceiling == nil || inactive == nil {
 		return nil, errors.New("reading quota requires its own listener, ledger and tenant authorities")
 	}
-	tlsConfig, err := readingquota.ServerTLS(identity, sources)
-	if err != nil {
-		return nil, err
-	}
-	return &http.Server{
-		Addr: addr, TLSConfig: tlsConfig,
+	// Each control request authenticates against the trust mounted for its
+	// handshake, even when the publisher's process and transport stay alive.
+	protocols := new(http.Protocols)
+	protocols.SetHTTP1(true)
+	server := &http.Server{
+		Addr: addr, TLSConfig: tlsConfig, Protocols: protocols,
 		Handler:           readingquota.Handler(instance, quotaAuthority{api: api, ceiling: ceiling, inactive: inactive}, 16),
 		ReadHeaderTimeout: time.Second, ReadTimeout: 2 * time.Second, WriteTimeout: 3 * time.Second,
 		IdleTimeout: 30 * time.Second, MaxHeaderBytes: 4096,
-	}, nil
+	}
+	server.SetKeepAlivesEnabled(false)
+	return server, nil
 }
 
 type quotaAuthority struct {

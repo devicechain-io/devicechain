@@ -1095,11 +1095,12 @@ func (es *GatewayJetStreamSource) settler(msg messaging.Message, tenant string, 
 				// A full or unwired WAL hold cannot rely on a recorder. Use the
 				// same durable terminal route as the legacy per-message WAL path.
 			}
-			if errors.Is(handleErr, errStoreEnvelopeUnsettled) && !errors.Is(handleErr, messaging.ErrLiveReadingOversize) &&
+			terminalQuota := messaging.IsTerminalLiveReadingRefusal(handleErr)
+			if errors.Is(handleErr, errStoreEnvelopeUnsettled) && !terminalQuota &&
 				(!es.fromStore || !messaging.FinalDelivery(msg)) {
 				return
 			}
-			if messaging.FinalDelivery(msg) || errors.Is(handleErr, messaging.ErrLiveReadingOversize) {
+			if messaging.FinalDelivery(msg) || terminalQuota {
 				// The worker may have ALREADY tried the failed-decode route and failed —
 				// that is what ErrDeadLetterUnavailable marks. Re-attempting a route that
 				// has just failed would publish the same payload again to a stream that is

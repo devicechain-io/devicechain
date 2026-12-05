@@ -23,6 +23,7 @@ import (
 	"github.com/devicechain-io/dc-event-sources/model"
 	core "github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/messaging"
+	"github.com/devicechain-io/dc-microservice/readingquota"
 	"github.com/devicechain-io/dc-microservice/tracing"
 )
 
@@ -1048,6 +1049,24 @@ func TestFinalDeliveryRefusedForPlacementIsHeldAndRecovered(t *testing.T) {
 	time.Sleep(30 * time.Millisecond)
 	require.Equal(t, beats, ack.beats.Load(), "a recovered message is no longer beaten")
 	require.Equal(t, 1, ack.counts(), "acked exactly once")
+}
+
+func TestCaptureWithoutMountedCapabilitySettlesOnFirstDelivery(t *testing.T) {
+	h := newCaptureHarnessWith(t, func(src *GatewayJetStreamSource) {
+		src.UseLiveReadingCredits(func(string, string, int) error {
+			return readingquota.ErrPermission
+		}, nil)
+	})
+	h.mu.Lock()
+	h.spendOnPublish = true
+	h.mu.Unlock()
+	ack := &recordingAck{}
+	h.source.handle(capturedMsgAt(captureSubject, measurementWith(""), 42, time.Now(), ack))
+	h.quiesce(t, 1)
+	require.Eventually(t, func() bool { return ack.counts() == 1 }, time.Second, time.Millisecond,
+		"the first delivery must be acknowledged after its durable terminal route")
+	_, failed, _, _ := h.counts()
+	require.Equal(t, 1, failed)
 }
 
 func TestCaptureRedeliverySpendsOnlyWhenThePriorAttemptDidNot(t *testing.T) {

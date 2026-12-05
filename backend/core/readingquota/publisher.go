@@ -5,12 +5,9 @@ package readingquota
 
 import (
 	"context"
-	"crypto/tls"
 	"errors"
 	"math/rand/v2"
 	"os"
-	"path/filepath"
-	"strings"
 	"sync"
 	"time"
 
@@ -18,13 +15,13 @@ import (
 )
 
 const (
-	maxPublisherCapabilities = 64
-	publisherConcurrency     = 4
-	spendWait                = 250 * time.Millisecond
-	prefetchBefore           = time.Second
-	normalGrant              = 64
-	minControlBackoff        = 150 * time.Millisecond
-	maxControlBackoff        = 3 * time.Second
+	publisherConcurrency  = 4
+	spendWait             = 250 * time.Millisecond
+	prefetchBefore        = time.Second
+	policyRefreshInterval = time.Second
+	normalGrant           = 64
+	minControlBackoff     = 150 * time.Millisecond
+	maxControlBackoff     = 3 * time.Second
 )
 
 type sourceKey struct{ tenant, scope string }
@@ -32,20 +29,24 @@ type sourceKey struct{ tenant, scope string }
 // Publisher manages only the capabilities its workload authority mounted
 // for this process. Separate, bounded control workers perform its I/O.
 type Publisher struct {
+	mu      sync.RWMutex
 	sources map[sourceKey]*publisherCredit
 	active  chan struct{}
+	mount   *publisherMount
 }
 
 type publisherCredit struct {
 	client *Client
 	wake   chan struct{}
+	cancel context.CancelFunc
 
-	mu      sync.Mutex
-	changed chan struct{}
-	grants  []*Reservation
-	policy  Policy
-	pending map[int]int
-	stopped bool
+	mu       sync.Mutex
+	changed  chan struct{}
+	grants   []*Reservation
+	policy   Policy
+	policyAt time.Time
+	pending  map[int]int
+	stopped  bool
 }
 
 func newPublisherCredit(client *Client) *publisherCredit {
@@ -94,56 +95,34 @@ func LoadPublisher(instance string) (*Publisher, error) {
 	if endpoint == "" || dir == "" {
 		return nil, errors.New("reading quota requires an endpoint and mounted source capabilities")
 	}
-	roots, err := LoadTrustPool(filepath.Join(dir, "server-ca.crt"))
+	mount := &publisherMount{endpoint: endpoint, dir: dir, instance: instance, incarnation: newIncarnation()}
+	sources, err := mount.load()
 	if err != nil {
 		return nil, err
 	}
-	files, err := os.ReadDir(dir)
-	if err != nil {
-		return nil, err
-	}
-	p := &Publisher{sources: make(map[sourceKey]*publisherCredit), active: make(chan struct{}, publisherConcurrency)}
-	holders := make(map[string]bool)
-	incarnation := newIncarnation()
-	for _, file := range files {
-		name := file.Name()
-		if file.IsDir() || !strings.HasSuffix(name, ".crt") || name == "server-ca.crt" {
-			continue
-		}
-		if len(p.sources) >= maxPublisherCapabilities {
-			return nil, errors.New("too many reading quota capabilities for one process")
-		}
-		identity, err := tls.LoadX509KeyPair(filepath.Join(dir, name), filepath.Join(dir, strings.TrimSuffix(name, ".crt")+".key"))
-		if err != nil {
-			return nil, err
-		}
-		client, err := NewClient(endpoint, instance, identity, roots, 1, 0)
-		if err != nil {
-			return nil, err
-		}
-		client.incarnation = incarnation
-		source := client.Source()
-		key := sourceKey{source.Tenant, source.Scope}
-		if p.sources[key] != nil || holders[source.Holder] {
-			return nil, errors.New("duplicate reading quota source or workload key")
-		}
-		holders[source.Holder] = true
-		p.sources[key] = newPublisherCredit(client)
-	}
-	if len(p.sources) == 0 {
+	if len(sources) == 0 {
 		return nil, errors.New("no reading quota source capabilities mounted")
 	}
-	return p, nil
+	return &Publisher{sources: sources, active: make(chan struct{}, publisherConcurrency), mount: mount}, nil
+}
+
+func (p *Publisher) source(tenant, scope string) *publisherCredit {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	return p.sources[sourceKey{tenant, scope}]
 }
 
 // Available reports the usable local grant balance for packing a publish batch.
 func (p *Publisher) Available(tenant, scope string) int {
-	source := p.sources[sourceKey{tenant, scope}]
+	source := p.source(tenant, scope)
 	if source == nil {
 		return 0
 	}
 	source.mu.Lock()
 	defer source.mu.Unlock()
+	if source.stopped {
+		return 0
+	}
 	available := source.availableLocked(time.Now())
 	if source.policy.Generation != 0 {
 		available = min(available, source.policy.Burst)
@@ -158,7 +137,7 @@ func (p *Publisher) Spend(tenant, scope string, readings int) bool {
 // Debit uses local credit or gives the control worker a short window to fund
 // the request. A call that times out has spent no credit.
 func (p *Publisher) Debit(tenant, scope string, readings int) error {
-	source := p.sources[sourceKey{tenant, scope}]
+	source := p.source(tenant, scope)
 	if source == nil || readings < 1 {
 		return ErrPermission
 	}
@@ -185,15 +164,16 @@ func (p *Publisher) Debit(tenant, scope string, readings int) error {
 	for {
 		source.mu.Lock()
 		now := time.Now()
-		if source.policy.Generation != 0 && readings > source.policy.Burst {
-			source.mu.Unlock()
-			return ErrOversize
-		}
 		if source.stopped || !now.Before(deadline) {
 			source.mu.Unlock()
 			return ErrExhausted
 		}
-		if source.availableLocked(now) >= readings {
+		overBurst := source.policy.Generation != 0 && readings > source.policy.Burst
+		if overBurst && now.Sub(source.policyAt) < policyRefreshInterval {
+			source.mu.Unlock()
+			return ErrOversize
+		}
+		if !overBurst && source.availableLocked(now) >= readings {
 			left := readings
 			for _, grant := range source.grants {
 				n := min(left, grant.available(now))
@@ -227,8 +207,52 @@ func (p *Publisher) Debit(tenant, scope string, readings int) error {
 // Run owns the publisher's control activity until ctx is canceled.
 func (p *Publisher) Run(ctx context.Context) {
 	var workers sync.WaitGroup
+	start := func(source *publisherCredit) {
+		workerCtx, cancel := context.WithCancel(ctx)
+		source.cancel = cancel
+		workers.Go(func() {
+			defer cancel()
+			p.runSource(workerCtx, source)
+		})
+	}
 	for _, source := range p.sources {
-		workers.Go(func() { p.runSource(ctx, source) })
+		start(source)
+	}
+	if p.mount != nil {
+		ticker := time.NewTicker(publisherMountRefresh)
+		defer ticker.Stop()
+		for ctx.Err() == nil {
+			select {
+			case <-ctx.Done():
+				continue
+			case <-ticker.C:
+			}
+			next, err := p.mount.load()
+			if err != nil {
+				if len(p.sources) != 0 {
+					log.Warn().Err(err).Msg("Suspending reading quota capabilities until the mount can be verified")
+				}
+				p.mount.files = nil
+				p.mount.roots = nil
+			}
+			p.mu.Lock()
+			for key, source := range p.sources {
+				if source != next[key] {
+					source.mu.Lock()
+					source.stopped = true
+					source.notifyLocked()
+					source.mu.Unlock()
+					source.cancel()
+				}
+			}
+			for key, source := range next {
+				if source != p.sources[key] {
+					start(source)
+				}
+			}
+			p.sources = next
+			p.mu.Unlock()
+		}
 	}
 	workers.Wait()
 }
@@ -270,8 +294,28 @@ func (p *Publisher) runSource(ctx context.Context, source *publisherCredit) {
 		source.grants = grants
 		available := source.availableLocked(now)
 		needed := 0
+		policy := source.policy
+		refresh := !probed
 		for readings := range source.pending {
+			if policy.Generation != 0 && readings > policy.Burst {
+				refresh = refresh || now.Sub(source.policyAt) >= policyRefreshInterval
+				continue
+			}
 			needed = max(needed, readings)
+		}
+		canControl := !now.Before(retryAt)
+		if !refresh && canControl && needed > available && len(grants) == 2 {
+			// Return the smaller balance before replacing it. The other grant
+			// can still fund small publishes while the replacement is issued.
+			drop, keep := 0, 1
+			if grants[1].available(now) < grants[0].available(now) {
+				drop, keep = 1, 0
+			}
+			retired = append(retired, grants[drop])
+			grants[0] = grants[keep]
+			grants = grants[:1]
+			source.grants = grants
+			available = source.availableLocked(now)
 		}
 		prefetch := false
 		if len(grants) == 1 && grants[0].used(now) {
@@ -283,26 +327,23 @@ func (p *Publisher) runSource(ctx context.Context, source *publisherCredit) {
 			}
 		}
 		fill := len(grants) < 2 && (needed > available || prefetch)
-		policy := source.policy
 		source.mu.Unlock()
 		for _, grant := range retired {
 			p.closeGrant(context.WithoutCancel(ctx), grant)
 		}
-		if (fill || !probed) && !now.Before(retryAt) {
+		if (fill || refresh) && canControl {
 			err := p.withControlSlot(ctx, func() error {
-				if !probed {
-					var err error
-					policy, err = source.client.probe(ctx)
+				if refresh {
+					policy, err := source.client.probe(ctx)
 					if err != nil {
 						return err
 					}
 					probed = true
 					source.mu.Lock()
 					source.policy = policy
+					source.policyAt = time.Now()
 					source.notifyLocked()
 					source.mu.Unlock()
-				}
-				if !fill || needed > policy.Burst {
 					return nil
 				}
 				minimum := max(1, needed-available)
@@ -314,24 +355,25 @@ func (p *Publisher) runSource(ctx context.Context, source *publisherCredit) {
 				source.mu.Lock()
 				source.grants = append(source.grants, grant)
 				source.policy = Policy{Generation: grant.grant.Generation, Burst: grant.grant.Burst}
+				source.policyAt = time.Now()
 				source.notifyLocked()
 				source.mu.Unlock()
 				return nil
 			})
 			if err != nil {
 				probed = false
+				source.mu.Lock()
+				source.policyAt = time.Time{}
+				source.mu.Unlock()
 				retryAt = time.Now().Add(backoff + rand.N(backoff/2))
 				backoff = min(2*backoff, maxControlBackoff)
 			} else {
 				backoff = minControlBackoff
 				retryAt = time.Time{}
-				// Recompute the deadlines with the newly delivered policy or grant.
-				if !fill || needed <= policy.Burst {
-					continue
-				}
+				continue
 			}
 		}
-		if (fill || !probed) && retryAt.After(now) && retryAt.Before(next) {
+		if (fill || refresh || !probed) && retryAt.After(now) && retryAt.Before(next) {
 			next = retryAt
 		}
 		timer.Reset(time.Until(next))

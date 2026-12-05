@@ -318,11 +318,25 @@ func (es *HttpEventSource) handleTracedEvent(w http.ResponseWriter, r *http.Requ
 		writeBackpressured(w)
 		return
 	}
-	if es.liveReadings != nil && es.credentialBinding != nil && readings > 0 {
+	if es.liveReadings != nil && readings > 0 {
+		if es.credentialBinding == nil {
+			http.Error(w, "live reading credential verification unavailable", http.StatusServiceUnavailable)
+			return
+		}
 		presented := presentedCredential(event)
-		if presented.Type != "" && presented.Id != "" &&
-			es.credentialBinding.Verify(r.Context(), tenant, presented) == credcheck.Accepted {
+		if presented.Type == "" || presented.Id == "" {
+			writeUnauthorized(w)
+			return
+		}
+		switch es.credentialBinding.Verify(r.Context(), tenant, presented) {
+		case credcheck.Accepted:
 			es.liveReadings.bind(event, tenant, es.Id, readings)
+		case credcheck.Rejected:
+			writeUnauthorized(w)
+			return
+		default:
+			http.Error(w, "live reading credential verification unavailable", http.StatusServiceUnavailable)
+			return
 		}
 	}
 	// HTTP carries no capture sequence — there is no broker redelivery to dedup on

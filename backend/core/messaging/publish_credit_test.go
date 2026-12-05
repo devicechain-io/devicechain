@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/core"
+	"github.com/devicechain-io/dc-microservice/readingquota"
 	"github.com/stretchr/testify/require"
 )
 
@@ -80,6 +81,12 @@ func TestLiveReadingCreditIsADefiniteRefusal(t *testing.T) {
 	require.True(t, IsRefusal(ErrLiveReadingCredit))
 }
 
+func TestMissingLiveReadingCapabilityIsTerminal(t *testing.T) {
+	err := LiveReadingResult(readingquota.ErrPermission)
+	require.ErrorIs(t, err, readingquota.ErrPermission)
+	require.False(t, IsRefusal(err), "a missing mounted capability cannot fund a retry of this publish")
+}
+
 func TestAsyncWriterHoldsAReadingUntilCreditReturns(t *testing.T) {
 	manager, cleanup := newTestManager(t)
 	defer cleanup()
@@ -102,4 +109,32 @@ func TestAsyncWriterHoldsAReadingUntilCreditReturns(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Fatal("the held sample did not publish once the credit returned")
 	}
+}
+
+func TestAsyncWriterLetsAnotherTenantPublishAfterCreditHold(t *testing.T) {
+	manager, cleanup := newTestManager(t)
+	defer cleanup()
+	writer := newAsync(t, manager, 1, false)
+	defer writer.Close()
+	ctx, cancel := context.WithCancel(t.Context())
+
+	refused, accepted := make(chan error, 1), make(chan error, 1)
+	msg := Message{Value: []byte("unfunded")}.WithLiveReadingCredit(func() bool { return false }).HoldForLiveReadingCredit()
+	writer.Submit(core.WithTenant(ctx, "acme"), []Message{msg}, func(err error) { refused <- err })
+	submitted := make(chan struct{})
+	go func() {
+		defer close(submitted)
+		writer.Submit(core.WithTenant(ctx, "other"), []Message{{Value: []byte("funded")}}, func(err error) { accepted <- err })
+	}()
+	defer func() {
+		cancel()
+		<-submitted
+	}()
+	select {
+	case err := <-accepted:
+		require.NoError(t, err)
+	case <-time.After(2 * time.Second):
+		t.Fatal("an unfunded tenant held a shared writer open behind its publish")
+	}
+	require.ErrorIs(t, <-refused, ErrLiveReadingCredit)
 }

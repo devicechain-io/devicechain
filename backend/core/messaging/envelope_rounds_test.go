@@ -16,6 +16,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/devicechain-io/dc-microservice/eventenvelope"
+	"github.com/devicechain-io/dc-microservice/readingquota"
 )
 
 // fakeBroker is a stream that is a map: it stores a message under its dedup id and answers a
@@ -601,6 +602,31 @@ func TestOversizedEnvelopeMemberDoesNotStartARetryWalk(t *testing.T) {
 	engine.Wait()
 	require.Equal(t, 1, attempts)
 	require.ErrorIs(t, out.errs[1], ErrLiveReadingOversize)
+	require.Empty(t, broker.msgs)
+}
+
+func TestCaptureRoundWithMissingCapabilitySettlesWithoutRetry(t *testing.T) {
+	broker := newFakeBroker()
+	attempts := 0
+	engine, err := NewRoundEngine(RoundEngineConfig{
+		Kind: eventenvelope.KindUnresolved, DedupKind: "C",
+		Writer: creditCheckingRoundWriter{fakeWriter{broker}}, Rounds: fakeRoundPub{broker},
+		DebitReadings: func(string, int) error {
+			attempts++
+			return LiveReadingResult(readingquota.ErrPermission)
+		},
+	})
+	require.NoError(t, err)
+	out := newRoundOutcomes()
+	first, second := out.member(1, false), out.member(2, false)
+	first.LiveReadings, second.LiveReadings = 1, 1
+	key, _, _ := RoundKeyOf("acme", 515, time.Time{})
+	engine.Publish(t.Context(), key, []RoundMember{first, second})
+	engine.Wait()
+	require.Equal(t, 1, attempts)
+	require.Zero(t, engine.Retries.Load())
+	require.ErrorIs(t, out.errs[1], readingquota.ErrPermission)
+	require.ErrorIs(t, out.errs[2], readingquota.ErrPermission)
 	require.Empty(t, broker.msgs)
 }
 
