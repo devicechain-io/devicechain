@@ -96,7 +96,9 @@
 #                                 and writes exactly one version; every judge is shown red against a defect
 #                                 planted on the instance.
 #                                 Skips BY NAME unless DC_EXPECT_AUTOMATION=1, and then `ranwhat` refuses a
-#                                 run that did not do it. Its publish check (D5) skips by name only on a tree
+#                                 run that did not do it. The stage applies only to v1.10.x baselines: v1.11.0
+#                                 already ships automation enabled, so `DC_BASELINE_TAG=v1.11.0` runs WITHOUT
+#                                 DC_EXPECT_AUTOMATION. Its publish check (D5) skips by name only on a tree
 #                                 without the publish seam
 #   hack/upgrade-rig.sh all      up, then whichever drill `mode` names
 #   hack/upgrade-rig.sh down      dcctl destroy the instance (with the working tree's

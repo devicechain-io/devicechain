@@ -369,6 +369,16 @@ dr_ids_all_in() {
   for id in $1; do [[ " $2 " == *" $id "* ]] || return 1; done
 }
 
+# dr_refused_for_missing_area_repair <area> <instance> <bootstrap output>: the recovery bootstrap whose area
+# repair is planted out is refused AT THE CHART STEP, by the check that the mint Secret dcctl is supposed to
+# have written before the release is there. Any other failure (a timeout, a different Secret, a wrong
+# credential, a network error) is not this control's cause and must not be accepted as its evidence.
+dr_refused_for_missing_area_repair() {
+  local area="$1" instance="$2" out="$3" name="dci-$2-mint-$1"
+  grep -qF -- "Install instance (Helm)" <<<"$out" &&
+    grep -qE -- "reading the mint credential of ${area} from Secret [^ ]*/${name}, which dcctl writes before the release: .*secrets \"${name}\" not found" <<<"$out"
+}
+
 cmd_selftest() {
   say "selftest: the area-enabled variant's judges, controls and plant; no cluster, no Docker, no Go"
   local reds out site file fn tmp
@@ -416,6 +426,15 @@ cmd_selftest() {
   if dr_plant_go "$tmp/none.go" f >/dev/null 2>&1; then fail "selftest: a plant with no site was accepted"; fi
   if dr_plant_go "$tmp/two.go" f >/dev/null 2>&1; then fail "selftest: a plant with two sites was accepted"; fi
   if dr_plant_go "$tmp/pair.go" f >/dev/null 2>&1; then fail "selftest: a plant into a function returning more than error was accepted"; fi
+  # The area control's cause check: the real refusal is accepted, any other failure is not.
+  local refusal='failed.
+Error: step "Install instance (Helm)": instance chart: reading the mint credential of automation from Secret dci-drdrill/dci-drdrill-mint-automation, which dcctl writes before the release: secrets "dci-drdrill-mint-automation" not found'
+  dr_refused_for_missing_area_repair automation drdrill "$refusal" || fail "selftest: the chart step's refusal for the missing mint Secret was not accepted"
+  if dr_refused_for_missing_area_repair automation drdrill 'Error: step "Install instance (Helm)": context deadline exceeded'; then fail "selftest: a timeout was accepted as the missing-repair refusal"; fi
+  if dr_refused_for_missing_area_repair automation drdrill "${refusal//automation/mcp}"; then fail "selftest: another area's refusal was accepted"; fi
+  if dr_refused_for_missing_area_repair automation drdrill "${refusal//drdrill/other}"; then fail "selftest: another instance's refusal was accepted"; fi
+  if dr_refused_for_missing_area_repair automation drdrill 'Error: step "Create the instance namespace": reading the mint credential of automation from Secret dci-drdrill/dci-drdrill-mint-automation, which dcctl writes before the release: secrets "dci-drdrill-mint-automation" not found'; then fail "selftest: a refusal at another step was accepted"; fi
+  if dr_refused_for_missing_area_repair automation drdrill ''; then fail "selftest: no output was accepted as a refusal"; fi
   rm -rf "${tmp:?}"
   # The file itself: LF-only, so a shebang survives a Windows editor.
   [[ "$(tr -cd '\r' <"${BASH_SOURCE[0]}" | wc -c | tr -d ' ')" == 0 ]] || fail "selftest: ${BASH_SOURCE[0]} has CR characters"
@@ -904,22 +923,19 @@ area_plant_control() {
   build_planted_dcctl
   dcctl="$planted_dcctl"
   rebuild "$escrow_file" "the ESCROWED root key, by a dcctl whose area repair is planted out (the area control)" "" \
-    "the planted dcctl never writes $area's mint Secret, so $area cannot start and the release's readiness wait
-times out. That is the EXPECTED outcome of this control, and the area's evidence is judged immediately below."
+    "the planted dcctl never writes $area's mint Secret, so the chart step's own check that the Secret exists
+refuses the bootstrap before any release is applied. That is the EXPECTED outcome of this control." \
+    "$area"
   dcctl="$clean"
   area_forget_db
-  # The premises: the rest of the instance came up, the release did apply the area, the plant took effect
-  # (a clean recovery bootstrap always writes the mint Secret), and the bootstrap still did everything else.
-  wait_for_api user-management
-  [[ -n "$(k -n "$namespace" get deploy "$area" --ignore-not-found -o name)" ]] ||
-    fail "AREA CONTROL INCONCLUSIVE: there is no $area Deployment, so the release never applied it and a red below would say nothing about the repair"
-  area_repair_gather "$area_tenant" "$area_draft" "$(area_saved_draft)"
-  area_premise "the existence of the mint Secret under the plant" "$(ev_field "${AREA_EV[ev0]}" 1)" 0
-  for id in $DR_PLANT_GREEN; do area_green "premise: $(area_repair_label "$id")" area_repair_judgement "$id"; done
-  [[ "${AREA_EV[mint_status]}" =~ ^[1-9][0-9]{2}$ ]] || fail "AREA CONTROL INCONCLUSIVE: the mint probe did not answer ('${AREA_EV[mint_status]}')"
-  for id in $DR_PLANT_EXPECT; do area_red "AREA REPAIR PLANTED OUT: $(area_repair_label "$id")" area_repair_judgement "$id"; done
-  say "AREA CONTROL HELD — a recovery bootstrap without the area repair leaves the area unrepaired, and
-the judges say so; the restored login alone (present, LOGIN) was never taken as repair."
+  # The bootstrap failed, and rebuild has already asserted WHY (the missing mint Secret, at the chart step).
+  # The premises: nothing of the area was applied (a red here would otherwise be about something half
+  # installed), and the Secret really is absent.
+  [[ -z "$(k -n "$namespace" get secret "dci-$instance-mint-$area" --ignore-not-found -o name)" ]] ||
+    fail "AREA CONTROL INCONCLUSIVE: the mint Secret of $area exists after the planted bootstrap; it was refused for a missing Secret that is there"
+  [[ -z "$(k -n "$namespace" get deploy "$area" --ignore-not-found -o name)" ]] ||
+    fail "AREA CONTROL INCONCLUSIVE: a $area Deployment exists although the planted bootstrap was refused at the chart step"
+  note "the planted bootstrap was refused for the missing mint Secret, and nothing of $area was applied"
 }
 
 # ---------------------------------------------------------------------------
@@ -1926,7 +1942,7 @@ rebuild() {
   # the negative control passes it, and only because a service that refuses a wrong
   # root key can no longer become ready. Everywhere else a failed bootstrap is
   # still fatal.
-  local artifact="$1" what="$2" tsdb_from="${3:-}" expected_failure="${4:-}"
+  local artifact="$1" what="$2" tsdb_from="${3:-}" expected_failure="${4:-}" refused_area="${5:-}"
   create_cluster
   require_no_instance
   # The relational half. Always restored, in both phases: see the header — every
@@ -2005,10 +2021,14 @@ either it is no longer typed, or it is no longer in that function's list."
     note "event store: NOT restored — it comes up empty, and that is deliberate"
   fi
 
-  local boot_rc=0
+  # $5, the area name, says the failure must also be THIS one: the recovery bootstrap refused at the chart step
+  # for the area's missing mint Secret. The output is captured to be judged, then shown.
+  local boot_rc=0 boot_out=""
+  boot_out="$(mktemp "${TMPDIR:-/tmp}/dc-dr-bootstrap.XXXXXX")"
   "$dcctl" bootstrap local "$instance" --yes \
     --kube-context "$kube_context" --host localhost \
-    "${restore_args[@]}" "${image_args[@]}" ${area_args[@]+"${area_args[@]}"} || boot_rc=$?
+    "${restore_args[@]}" "${image_args[@]}" ${area_args[@]+"${area_args[@]}"} >"$boot_out" 2>&1 || boot_rc=$?
+  cat "$boot_out"
 
   # 🔴 A TOLERATED FAILURE IS ASSERTED IN BOTH DIRECTIONS, and the second direction
   # is the one that matters. A bare `|| true` would let the negative control accept
@@ -2030,6 +2050,15 @@ against nothing, or the startup check that should have refused did not run. Noth
 below this point would be evidence."
     fi
     note "bootstrap exited $boot_rc, which this phase expects (see below)"
+    if [[ -n "$refused_area" ]]; then
+      dr_refused_for_missing_area_repair "$refused_area" "$instance" "$(cat "$boot_out")" || {
+        rm -f "$boot_out"
+        fail "the bootstrap failed, but NOT for the reason this control exists to demonstrate: its output does
+not show the chart step refusing for the missing mint Secret of $refused_area. A bootstrap that failed for
+any other reason says nothing about the area repair; the output is above."
+      }
+      note "refused at the chart step for the missing mint Secret of $refused_area"
+    fi
   elif (( boot_rc != 0 )); then
     fail "dcctl bootstrap exited $boot_rc; the instance was not recovered."
   fi
@@ -2038,6 +2067,7 @@ below this point would be evidence."
   # wait_for_cluster_healthy. BOTH are waited on: a recovering cluster that cannot
   # reach its archive sits in `Setting up primary` indefinitely, and the event
   # store is now half the claim.
+  rm -f "$boot_out"
   wait_for_cluster_healthy rdb
   wait_for_cluster_healthy tsdb
 }
