@@ -82,6 +82,7 @@ const (
 	anchorToken          = protowire.Number(2)
 	anchorRelationshipId = protowire.Number(3)
 	anchorEntityId       = protowire.Number(4)
+	anchorShareOwnership = protowire.Number(5)
 
 	membershipGroupToken = protowire.Number(1)
 	membershipVersion    = protowire.Number(2)
@@ -248,6 +249,9 @@ func marshalResolvedEvent(event *ResolvedEvent, format eventtime.WireFormat) ([]
 		out = appendString(out, anchorToken, a.AnchorToken)
 		out = appendUint(out, anchorRelationshipId, uint64(a.RelationshipId))
 		out = appendUint(out, anchorEntityId, uint64(a.EntityId))
+		if a.ShareOwnershipVerified {
+			out = appendUint(out, anchorShareOwnership, 1)
+		}
 	}
 	out = occurred.appendString(out, resolvedOccurredTime, times)
 	out = processed.appendString(out, resolvedProcessedTime, times)
@@ -346,7 +350,11 @@ func sizeResolvedEnvelope(event *ResolvedEvent, occurred, processed wireInstant)
 
 // anchorSize is the encoded size of one PResolvedAnchor's body.
 func anchorSize(a *ResolvedAnchor) int {
-	return stringSize(a.AnchorType) + stringSize(a.AnchorToken) + uintSize(uint64(a.RelationshipId)) + uintSize(uint64(a.EntityId))
+	size := stringSize(a.AnchorType) + stringSize(a.AnchorToken) + uintSize(uint64(a.RelationshipId)) + uintSize(uint64(a.EntityId))
+	if a.ShareOwnershipVerified {
+		size += uintSize(1)
+	}
+	return size
 }
 
 // membershipSize is the encoded size of one PScopeMembership's body.

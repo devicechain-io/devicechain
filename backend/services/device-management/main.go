@@ -443,6 +443,7 @@ func newInboundEventsProcessor() *processor.InboundEventsProcessor {
 		processor.WithDeviceGenerationCheck(Api,
 			Configuration.InMemoryCache.PerDeviceCacheEntries,
 			time.Duration(Configuration.InMemoryCache.TtlSeconds)*time.Second),
+		processor.WithShareOwnership(shareReaderTenants, Api.TrackedRelationshipsForDevice),
 		processor.WithGatewayNotices(messaging.NewGatewayNoticePublisher(
 			func() *nats.Conn { return NatsManager.Conn() }, Microservice.InstanceId)),
 	}
@@ -1458,6 +1459,9 @@ func afterMicroserviceInitialized(ctx context.Context) error {
 	if err := Svc.Initialize(ctx); err != nil {
 		return err
 	}
+	if err := wireShareReader(); err != nil {
+		return err
+	}
 	// Published for the rest of the service, which names these managers directly.
 	NatsManager, GraphQLManager = Svc.Nats, Svc.GraphQL
 	return nil
@@ -1472,6 +1476,9 @@ func afterMicroserviceStarted(ctx context.Context) error {
 	// read Api.AlarmPublisher — so an early acknowledgeAlarm/clearAlarm mutation neither
 	// races the write nor leaves its queued event awaiting startup.
 	if err := Svc.Start(ctx); err != nil {
+		return err
+	}
+	if err := startShareReader(); err != nil {
 		return err
 	}
 
@@ -1677,6 +1684,11 @@ func afterMicroserviceStarted(ctx context.Context) error {
 
 // Called before microservice has been stopped.
 func beforeMicroserviceStopped(ctx context.Context) error {
+	if shareReaderServer != nil {
+		if err := shareReaderServer.Shutdown(ctx); err != nil {
+			return err
+		}
+	}
 	// Stop the auth-callout responder first (before the NATS connection closes) so
 	// no in-flight device connect is left unanswered.
 	if CalloutResponder != nil {

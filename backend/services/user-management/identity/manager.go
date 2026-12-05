@@ -650,7 +650,7 @@ func (m *Manager) SelectTenant(ctx context.Context, identityToken, tenant string
 		return nil, err
 	}
 	m.recordAuth(ctx, rdb.AuditOpLogin, id.Email, tenant)
-	return m.issueTenantTokens(tenant, id.Email, auth.SessionEpoch(id.SessionEpoch), claims.SessionID, roles, authorities, scope, su, amr)
+	return m.issueTenantTokens(tenant, id.Email, auth.SessionEpoch(id.SessionEpoch), claims.SessionID, roles, authorities, scope, su, amr, membershipGrantOption(mem))
 }
 
 // Memberships re-reads the live memberships for the identity a valid identity
@@ -979,7 +979,7 @@ func (m *Manager) Refresh(ctx context.Context, refreshToken string) (*TokenPair,
 		return nil, ErrRefreshUnavailable
 	}
 	m.recordAuth(ctx, rdb.AuditOpRefresh, id.Email, claims.Tenant)
-	return m.issueTenantTokens(claims.Tenant, id.Email, auth.SessionEpoch(id.SessionEpoch), claims.SessionID, roles, authorities, scope, su, amr)
+	return m.issueTenantTokens(claims.Tenant, id.Email, auth.SessionEpoch(id.SessionEpoch), claims.SessionID, roles, authorities, scope, su, amr, membershipGrantOption(mem))
 }
 
 // refuseRefresh turns a failed re-check of a refresh grant into the error Refresh returns.
@@ -1237,7 +1237,7 @@ func unionStrings(a, b []string) []string {
 // amr is the sign-in's, read from its session record by the caller (see admitTenant). It is
 // stamped on both tokens; an empty one (a single sign-on, or a record from before amr was
 // recorded) writes no claim.
-func (m *Manager) issueTenantTokens(tenant, email string, epoch auth.SessionEpoch, sid auth.SessionID, roles, authorities []string, scope auth.Scope, sudo bool, amr *signIn) (*TokenPair, error) {
+func (m *Manager) issueTenantTokens(tenant, email string, epoch auth.SessionEpoch, sid auth.SessionID, roles, authorities []string, scope auth.Scope, sudo bool, amr *signIn, grantOptions ...auth.MintOption) (*TokenPair, error) {
 	// Every enabled tenant member can view the domain objects by default (the
 	// `viewer` baseline); writes stay role-gated, as does reading a device
 	// credential (see viewerAuthorities). Superusers already hold `*`.
@@ -1254,7 +1254,11 @@ func (m *Manager) issueTenantTokens(tenant, email string, epoch auth.SessionEpoc
 	if scope.IsScoped() && !sudo {
 		access, err = issuer.IssueScopedTenantAccess(tenant, email, roles, authorities, scope, uuid.NewString(), append(amr.options(), auth.WithSessionID(sid))...)
 	} else {
-		access, err = issuer.IssueTenantAccess(tenant, email, roles, authorities, sudo, uuid.NewString(), append(amr.options(), auth.WithSessionID(sid))...)
+		options := append(amr.options(), auth.WithSessionID(sid))
+		if !sudo {
+			options = append(options, grantOptions...)
+		}
+		access, err = issuer.IssueTenantAccess(tenant, email, roles, authorities, sudo, uuid.NewString(), options...)
 	}
 	if err != nil {
 		return nil, err
@@ -1272,6 +1276,14 @@ func (m *Manager) issueTenantTokens(tenant, email string, epoch auth.SessionEpoc
 		return nil, err
 	}
 	return &TokenPair{AccessToken: access.Token, RefreshToken: refresh.Token, ExpiresAt: access.ExpiresAt}, nil
+}
+
+func membershipGrantOption(mem *iam.Membership) auth.MintOption {
+	var grant auth.MembershipGrant
+	if mem != nil && mem.Enabled && !mem.IsScoped() {
+		grant = auth.MembershipGrant{ID: mem.ID, Generation: mem.GrantGeneration}
+	}
+	return auth.WithMembershipGrant(grant)
 }
 
 // seed runs startup seeding under a single distributed lock so replicas seed

@@ -596,14 +596,20 @@ func (ep *EventPersistenceWorker) persistEventAnchors(ctx context.Context, db *g
 func anchorRows(eventId []byte, event resolvedevent.ResolvedEvent) []*model.EventAnchor {
 	anchors := make([]*model.EventAnchor, 0, len(event.Anchors))
 	for _, a := range event.Anchors {
-		anchors = append(anchors, &model.EventAnchor{
+		row := &model.EventAnchor{
 			EventId:      eventId,
 			DeviceToken:  event.SourceDeviceToken,
 			EventType:    event.EventType,
 			OccurredTime: event.OccurredTime,
 			AnchorType:   a.AnchorType,
 			AnchorToken:  a.AnchorToken,
-		})
+		}
+		if a.AnchorType == "customer" && a.ShareOwnershipVerified && a.EntityId > 0 && uint64(a.EntityId) <= math.MaxInt64 &&
+			event.DeviceIncarnation > 0 && event.DeviceIncarnation <= math.MaxInt64 {
+			deviceID, customerID := int64(event.DeviceIncarnation), int64(a.EntityId)
+			row.ShareDeviceID, row.ShareCustomerID = &deviceID, &customerID
+		}
+		anchors = append(anchors, row)
 	}
 	return anchors
 }

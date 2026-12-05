@@ -664,6 +664,9 @@ func afterMicroserviceInitialized(ctx context.Context) error {
 	if err := Svc.Initialize(ctx); err != nil {
 		return err
 	}
+	if err := wireShareReader(); err != nil {
+		return err
+	}
 	// Published for the rest of the service, which names these managers directly.
 	NatsManager, GraphQLManager = Svc.Nats, Svc.GraphQL
 	return nil
@@ -674,6 +677,9 @@ func afterMicroserviceStarted(ctx context.Context) error {
 	// Rdb, then NATS, then the GraphQL server. That order, and the reason the broker has to
 	// be up before the HTTP server accepts traffic, now live in core/service.
 	if err := Svc.Start(ctx); err != nil {
+		return err
+	}
+	if err := startShareReader(); err != nil {
 		return err
 	}
 
@@ -760,6 +766,11 @@ func afterMicroserviceStarted(ctx context.Context) error {
 
 // Called before microservice has been stopped.
 func beforeMicroserviceStopped(ctx context.Context) error {
+	if shareReaderServer != nil {
+		if err := shareReaderServer.Shutdown(ctx); err != nil {
+			return err
+		}
+	}
 	if replayBroker != nil {
 		defer replayBroker.Close()
 	}

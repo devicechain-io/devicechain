@@ -183,7 +183,7 @@ func (m *Manager) stepUp(ctx context.Context, ot credential.OneTime, access *aut
 	}
 	signIn.amr = rec.Amr
 	signIn.mfaAt = rec.MfaAt
-	pair, err := m.issueTenantTokens(claims.Tenant, id.Email, auth.SessionEpoch(id.SessionEpoch), claims.SessionID, roles, authorities, scope, su, signIn)
+	pair, err := m.issueTenantTokens(claims.Tenant, id.Email, auth.SessionEpoch(id.SessionEpoch), claims.SessionID, roles, authorities, scope, su, signIn, membershipGrantOption(mem))
 	if err != nil {
 		return nil, err
 	}

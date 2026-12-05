@@ -61,6 +61,12 @@ type Exemption struct {
 // stale entry naming a table that has since gained a tenant column is inert rather
 // than dangerous — the catalog wins.
 var exemptions = []Exemption{
+	// ---- dashboard-management ------------------------------------------------
+	{
+		Schema: "dashboard-management", Name: "dashboard_share_budgets", Class: ClassExempt,
+		Reason: "the public share endpoint's fixed-window request counters, keyed by a bucket name (a client-address digest, \"ingress\", \"tenant:<token>\" or \"link:<id>\") with no tenant column. " +
+			"A row holds only a spend/admitted/throttled counter, never tenant data; the share-budget sweep prunes any bucket idle for seven days, so a purged tenant's counters age out on their own.",
+	},
 	// ---- user-management: the instance's own control plane -------------------
 	//
 	// This area is where "no tenant column" most often means "genuinely shared"

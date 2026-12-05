@@ -71,6 +71,8 @@ var sanctionedSystemContexts = map[string][]string{
 	"backend/services/command-delivery/model/api_campaign.go": {"Api.TickCampaigns", "Api.PruneCampaignHistory"},
 	// The share sweep lists only tenant IDs, then repairs each tenant under WithTenant.
 	"backend/services/dashboard-management/processor/share_sweep.go": {"ShareSweep.sweep"},
+	// The public credential lookup derives only the tenant from the keyed digest.
+	"backend/services/dashboard-management/model/share_links.go": {"Api.ValidateDashboardShareLink"},
 	// The retirement pass lists gate tenants across the instance, then scopes each bounded cancel.
 	"backend/services/command-delivery/processor/HoldReconciler.go":     {"CommandDeliveryProcessor.readHeldPage", "CommandDeliveryProcessor.retireCoveredCommands"},
 	"backend/services/command-delivery/processor/StrandedReconciler.go": {"CommandDeliveryProcessor.reconcileStrandedPage"},

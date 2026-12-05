@@ -569,6 +569,10 @@ var sweepTokenArgs = map[string]string{
 // are different facts, and collapsing them into silence is how a hole becomes invisible.
 // A reader scanning the sweep's output sees each one printed, with its sentence.
 var sweepExemptions = map[string]string{
+	"dashboard-management.dashboardShareLinks": "it lists a dashboard's share links and is refused unless the deployment " +
+		"lists the tenant in DC_DASHBOARD_SHARE_LINK_TENANTS (an environment setting of the dashboard-management pods, " +
+		"off by default), so on a drill instance it answers with an error by design, not a row; the drill seeds no link " +
+		"for the same reason (see unprobedCreates), and the door is covered by the dashboard-management graphql tests",
 	"device-management.planBulkChange": "it computes what a bulk change WOULD do from a request the caller " +
 		"supplies and writes nothing, so it holds no stored row to read back; the devices and the published " +
 		"configuration declaration it reads are read back through their own entities, and the change the " +

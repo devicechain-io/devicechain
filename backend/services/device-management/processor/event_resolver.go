@@ -45,6 +45,10 @@ type EventResolver struct {
 	// nothing, so every event presenting a secret fails to authenticate.
 	SecretTransit *credential.SecretTransit
 	Unresolved    <-chan messaging.Message
+
+	shareTenants       map[string]bool
+	shareRelationships func(context.Context, uint) (*model.EntityRelationshipSearchResults, error)
+
 	// Invalid is handed a message that could not be decoded. It owns the message's ack
 	// from then on: the source is acked once its failed-event record is stored.
 	Invalid func(error, messaging.Message)
@@ -1021,6 +1025,7 @@ func (rez *EventResolver) finishStandardEvent(ctx context.Context, api model.Dev
 		log.Debug().Str("device", device.Token).
 			Msg("Resolving event with no anchors (device has no tracked relationship)")
 	}
+	rez.stampShareOwnership(ctx, device.ID, event, anchors)
 
 	// Surface a position reported by a device whose profile never declared one
 	// (ADR-078). Deliberately AFTER the payload has already resolved and with no
@@ -1034,6 +1039,59 @@ func (rez *EventResolver) finishStandardEvent(ctx context.Context, api model.Dev
 	// Denormalize the rule-scoping identity (ADR-051) onto the event.
 	result := rez.MergeToResolveEvent(device, anchors, memberships, event, resolved, &scope)
 	return []EventResolutionResults{*result}, 0, nil
+}
+
+// Ownership evidence covers the whole measurement payload because it is
+// stored on the parent anchor. An unknown sample time excludes the batch.
+func (rez *EventResolver) stampShareOwnership(ctx context.Context, deviceID uint, event *esmodel.UnresolvedEvent, anchors []resolvedevent.ResolvedAnchor) {
+	tenant, _ := core.TenantFromContext(ctx)
+	measurements, ok := event.Payload.(*esmodel.UnresolvedMeasurementsPayload)
+	if !rez.shareTenants[tenant] || rez.shareRelationships == nil || event.EventType != eventtype.Measurement || !ok ||
+		!slices.ContainsFunc(anchors, func(a resolvedevent.ResolvedAnchor) bool { return a.AnchorType == string(entity.TypeCustomer) }) {
+		return
+	}
+
+	observed := time.Now()
+	var earliest time.Time
+	for _, entry := range measurements.Entries {
+		at := event.OccurredTime
+		if entry.OccurredTime != nil {
+			at = *entry.OccurredTime
+		}
+		if at.IsZero() || at.After(observed) || !at.Equal(rez.eventTime.boundEntry(entry.OccurredTime, event.OccurredTime, event.ProcessedTime)) {
+			return
+		}
+		at = at.Truncate(time.Microsecond) // The instant persisted for a measurement row.
+		if earliest.IsZero() || at.Before(earliest) {
+			earliest = at
+		}
+	}
+	if earliest.IsZero() {
+		return
+	}
+	// Read the live edge after the last sample. The ordinary resolver cache
+	// may still contain an edge that ended before one of those samples.
+	ctx, cancel := context.WithTimeout(ctx, time.Second)
+	defer cancel()
+	snapshot, err := rez.shareRelationships(ctx, deviceID)
+	if err != nil || snapshot == nil {
+		return
+	}
+	eligible := make(map[uint]model.EntityRelationship)
+	for _, edge := range snapshot.Results {
+		if edge.TargetType == string(entity.TypeCustomer) && edge.RelationshipType.Tracked &&
+			!edge.CreatedAt.IsZero() && !edge.UpdatedAt.IsZero() && !edge.RelationshipType.UpdatedAt.IsZero() &&
+			!earliest.Before(edge.CreatedAt) && !earliest.Before(edge.UpdatedAt) &&
+			!earliest.Before(edge.RelationshipType.UpdatedAt) {
+			eligible[edge.ID] = edge
+		}
+	}
+	for i := range anchors {
+		anchor := &anchors[i]
+		edge, found := eligible[anchor.RelationshipId]
+		anchor.ShareOwnershipVerified = found && anchor.AnchorType == edge.TargetType &&
+			anchor.AnchorToken == edge.TargetToken && anchor.EntityId == edge.TargetId
+	}
 }
 
 // warnIfLocationUndeclared reports, at most once per (device, profile version), that a

@@ -1,0 +1,40 @@
+# Copyright The DeviceChain Authors
+# SPDX-License-Identifier: Apache-2.0
+
+scalar JSON
+
+enum SharePreset {
+  HOUR
+  SIX_HOURS
+  DAY
+}
+
+type Query {
+  sharedDashboard: SharedDashboard!
+  sharedLatest(seriesIds: [ID!]!): [SharedLatest!]!
+  sharedHistory(seriesIds: [ID!]!, preset: SharePreset!): [SharedHistory!]!
+}
+
+type SharedDashboard {
+  payload: JSON!
+  series: [SharedSeries!]!
+}
+
+type SharedSeries {
+  id: ID!
+}
+
+type SharedLatest {
+  seriesId: ID!
+  sample: SharedPoint
+}
+
+type SharedHistory {
+  seriesId: ID!
+  buckets: [SharedPoint!]!
+}
+
+type SharedPoint {
+  time: String!
+  value: Float!
+}

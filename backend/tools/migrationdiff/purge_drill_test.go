@@ -159,6 +159,16 @@ func seedTenant(t *testing.T, db *gorm.DB, tenant string, base int) {
 	mustExec(t, db, `INSERT INTO "device-management".geo_fence_set_versions (id, tenant_id, version, snapshot, minted_at) VALUES (?, ?, 1, '{}', now())`, base+24, tenant)
 	mustExec(t, db, `INSERT INTO "dashboard-management".dashboards (id, tenant_id, token, definition, published_version) VALUES (?, ?, ?, '{}', 1)`, base+20, tenant, tenant+"-dashboard")
 	mustExec(t, db, `INSERT INTO "dashboard-management".dashboard_versions (id, tenant_id, dashboard_id, version, definition) VALUES (?, ?, ?, 1, '{}')`, base+21, tenant, base+20)
+	linkID := fmt.Sprintf("00000000-0000-4000-8000-%012d", base)
+	mustExec(t, db, `INSERT INTO "dashboard-management".dashboard_share_links (
+		tenant_id, id, digest, key_version, dashboard_id, version_id, version, customer_id, customer_token,
+		issuer_id, issuer_generation, payload, manifest, created_at, expires_at)
+		VALUES (?, ?, sha256(convert_to(?, 'UTF8')), 1, ?, ?, 1, '11', 'works', ?, 1, '{}', '[]', now(), now() + interval '1 day')`,
+		tenant, linkID, linkID, base+20, base+21, base)
+	mustExec(t, db, `INSERT INTO "dashboard-management".dashboard_share_link_audits (
+		tenant_id, link_id, dashboard_id, customer_id, version_id, actor, action, reason, created_at)
+		VALUES (?, ?, ?, '11', ?, 'drill', 'created', '', now())`,
+		tenant, linkID, base+20, base+21)
 	mustExec(t, db, `INSERT INTO "outbound-connectors".connectors (id, tenant_id, token, type, config) VALUES (?, ?, ?, 'httpCall', '{}')`, base+20, tenant, tenant+"-connector")
 	mustExec(t, db, `INSERT INTO "outbound-connectors".connector_versions (id, tenant_id, connector_id, version, type, config) VALUES (?, ?, ?, 1, 'httpCall', '{}')`, base+21, tenant, base+20)
 	mustExec(t, db, `INSERT INTO "user-management".iam_agent_policies (id, tenant_id, published_version) VALUES (?, ?, 1)`, base+20, tenant)

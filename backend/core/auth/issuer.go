@@ -130,7 +130,8 @@ type tokenSpec struct {
 	sessionID SessionID
 	// scopeAnchors is a scoped membership's scope (the "scp" claim, ADR-081). Set only
 	// by the two scoped access mints, from a Scope that was validated when it was built.
-	scopeAnchors []string
+	scopeAnchors    []string
+	membershipGrant *MembershipGrant
 	// amr is the sign-in's authentication methods (the "amr" claim); set only through
 	// WithAmr, from the session record.
 	amr    []string
@@ -368,6 +369,7 @@ func (i *Issuer) sign(spec tokenSpec, opts ...MintOption) (IssuedToken, error) {
 		ActingAsSuperuser: spec.actingAsSuperuser,
 		Scope:             spec.scope,
 		ScopeAnchors:      spec.scopeAnchors,
+		MembershipGrant:   spec.membershipGrant,
 		Amr:               spec.amr,
 		MfaTime:           mfaTime,
 		ClientId:          spec.clientID,

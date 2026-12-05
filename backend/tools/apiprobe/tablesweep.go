@@ -142,6 +142,8 @@ func reconcileTableCoverage(
 // exemption, and TestEveryExemptionExplainsItself rejects it. The question each answers
 // is: why is it CORRECT for this table to be empty after a tenant has been fully seeded?
 var tableSweepExemptions = map[string]string{
+	"dashboard-management.dashboard_share_links":       "share links are off unless the dashboard-management pods list the tenant in DC_DASHBOARD_SHARE_LINK_TENANTS, a deployment setting rather than tenant data, so the probe's seeded tenant cannot create one through createDashboardShareLink; the table's tenant column is proved by the purge coverage gate.",
+	"dashboard-management.dashboard_share_link_audits": "written only by a share-link grant or its use, which a seeded tenant cannot reach while share links are off for it (DC_DASHBOARD_SHARE_LINK_TENANTS is a deployment setting); the table's tenant column is proved by the purge coverage gate.",
 	"automation.intent_runtime": "written only by the reconciler tick (acquire, renew, complete), a background " +
 		"pass of the automation pod that no GraphQL operation reaches and the probe does not run; the " +
 		"table's tenant column is proved by the purge coverage gate.",

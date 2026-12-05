@@ -175,7 +175,9 @@ CREATE TABLE "event-management".event_anchors (
  event_type bigint NOT NULL,
  occurred_time timestamp with time zone NOT NULL,
  anchor_type text NOT NULL,
- anchor_token character varying(128) NOT NULL COLLATE pg_catalog."C"
+ anchor_token character varying(128) NOT NULL COLLATE pg_catalog."C",
+ share_device_id bigint,
+ share_customer_id bigint
 );
 CREATE TABLE "event-management".event_management_migrations (
  id character varying(255) NOT NULL

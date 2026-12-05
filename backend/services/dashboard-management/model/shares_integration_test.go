@@ -11,10 +11,12 @@
 package model
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"os"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -26,6 +28,134 @@ import (
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 )
+
+func TestPGShareLinkRevocationSurvivesResharing(t *testing.T) {
+	api := pgApi(t)
+	ctx := shareLinkAdminContext("acme")
+	peers := &linkTestPeers{generation: 4, customerID: "11"}
+	api.ShareLinkPolicy = &ShareLinkPolicy{
+		AllowedTenants: map[string]bool{"acme": true},
+		Key:            bytes.Repeat([]byte{1}, 32),
+		Issuers:        peers,
+		Targets:        peers,
+	}
+	plantSharedBoard(t, api, ctx)
+	link, url, err := api.CreateDashboardShareLink(ctx, "board", "works", 1, nil)
+	require.NoError(t, err)
+	secret := strings.TrimPrefix(url, "/dash#share=")
+	_, err = api.ShareDashboard(ctx, "board", []string{"customer:works"})
+	require.NoError(t, err)
+	_, err = api.ValidateDashboardShareLink(context.Background(), secret)
+	require.NoError(t, err, "replacing the same customer share preserves the link")
+	_, err = api.ShareDashboard(ctx, "board", nil)
+	require.NoError(t, err)
+	_, err = api.ShareDashboard(ctx, "board", []string{"customer:works"})
+	require.NoError(t, err)
+	_, err = api.ValidateDashboardShareLink(context.Background(), secret)
+	require.ErrorIs(t, err, ErrShareLinkUnavailable)
+	var audit DashboardShareLinkAudit
+	require.NoError(t, api.RDB.DB(ctx).Where("link_id = ? AND action = ?", link.ID, "revoked").Take(&audit).Error)
+	require.Equal(t, "customer-unshared", audit.Reason)
+}
+
+func TestPGShareLinkRevocationOnDashboardDelete(t *testing.T) {
+	api := pgApi(t)
+	ctx := shareLinkAdminContext("acme")
+	peers := &linkTestPeers{generation: 4, customerID: "11"}
+	api.ShareLinkPolicy = &ShareLinkPolicy{
+		AllowedTenants: map[string]bool{"acme": true},
+		Key:            bytes.Repeat([]byte{1}, 32),
+		Issuers:        peers,
+		Targets:        peers,
+	}
+	plantSharedBoard(t, api, ctx)
+	link, url, err := api.CreateDashboardShareLink(ctx, "board", "works", 1, nil)
+	require.NoError(t, err)
+	secret := strings.TrimPrefix(url, "/dash#share=")
+	_, err = api.ValidateDashboardShareLink(ctx, secret)
+	require.NoError(t, err)
+
+	// Leave the share in place. Check inside the transaction so the deferred
+	// trigger for cascading share deletes cannot mask a missing dashboard trigger.
+	require.NoError(t, api.RDB.DB(ctx).Transaction(func(tx *gorm.DB) error {
+		var share DashboardShare
+		require.NoError(t, tx.Where("dashboard_id = ?", link.DashboardID).Take(&share).Error)
+		result := tx.Unscoped().Where("id = ?", link.DashboardID).Delete(&Dashboard{})
+		require.NoError(t, result.Error)
+		require.EqualValues(t, 1, result.RowsAffected)
+		var revoked DashboardShareLink
+		require.NoError(t, tx.Where("id = ?", link.ID).Take(&revoked).Error)
+		require.NotNil(t, revoked.RevokedAt)
+		var audit DashboardShareLinkAudit
+		require.NoError(t, tx.Where("link_id = ? AND action = ?", link.ID, "revoked").Take(&audit).Error)
+		require.Equal(t, "dashboard-deleted", audit.Reason)
+		return nil
+	}))
+	plantSharedBoard(t, api, ctx)
+	_, err = api.ValidateDashboardShareLink(ctx, secret)
+	require.ErrorIs(t, err, ErrShareLinkUnavailable)
+}
+
+type pausedShareLinkTargets struct {
+	*linkTestPeers
+	entered chan struct{}
+	release chan struct{}
+}
+
+func (p pausedShareLinkTargets) EligibleDevice(ctx context.Context, tenant, customer, customerID, device string, measurements []string) (string, error) {
+	close(p.entered)
+	select {
+	case <-p.release:
+		return p.linkTestPeers.EligibleDevice(ctx, tenant, customer, customerID, device, measurements)
+	case <-ctx.Done():
+		return "", ctx.Err()
+	}
+}
+
+func TestPGShareLinkConcurrentIssueAndUnshare(t *testing.T) {
+	api := pgApi(t)
+	ctx, cancel := context.WithTimeout(shareLinkAdminContext("acme"), 10*time.Second)
+	defer cancel()
+	peers := &linkTestPeers{generation: 4, customerID: "11"}
+	targets := pausedShareLinkTargets{linkTestPeers: peers, entered: make(chan struct{}), release: make(chan struct{})}
+	api.ShareLinkPolicy = &ShareLinkPolicy{
+		AllowedTenants: map[string]bool{"acme": true},
+		Key:            bytes.Repeat([]byte{1}, 32),
+		Issuers:        peers,
+		Targets:        targets,
+	}
+	plantSharedBoard(t, api, ctx)
+	type issueResult struct {
+		url string
+		err error
+	}
+	issued := make(chan issueResult, 1)
+	go func() {
+		_, url, err := api.CreateDashboardShareLink(ctx, "board", "works", 1, nil)
+		issued <- issueResult{url: url, err: err}
+	}()
+	select {
+	case <-targets.entered:
+	case <-ctx.Done():
+		t.Fatal("create never locked the share")
+	}
+	unshared := make(chan error, 1)
+	go func() {
+		_, err := api.ShareDashboard(ctx, "board", nil)
+		unshared <- err
+	}()
+	select {
+	case err := <-unshared:
+		t.Fatalf("unshare finished before concurrent issue released its lock: %v", err)
+	case <-time.After(100 * time.Millisecond):
+	}
+	close(targets.release)
+	result := <-issued
+	require.NoError(t, result.err)
+	require.NoError(t, <-unshared)
+	_, err := api.ValidateDashboardShareLink(context.Background(), strings.TrimPrefix(result.url, "/dash#share="))
+	require.ErrorIs(t, err, ErrShareLinkUnavailable)
+}
 
 // targetsExist is a device-management in which every customer exists and every group is an
 // access scope: what these tests ask is the server's scope predicate, not the lookup.

@@ -58,6 +58,9 @@ message PResolvedAnchor {
 	// target), so a consumer can tell a deleted anchor from one re-created at the same token.
 	// 0 means unknown.
 	uint64 anchor_entity_id = 4;
+	// The tracked customer edge covered all measurement instants in this event.
+	// Older producers omit this evidence.
+	bool share_ownership_verified = 5;
 }
 
 /**

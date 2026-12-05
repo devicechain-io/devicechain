@@ -149,6 +149,10 @@ func afterMicroserviceInitialized(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	shareLinkTenants, err := core.ParseShareLinkTenants(os.Getenv(core.ShareLinkTenantsEnv))
+	if err != nil {
+		return err
+	}
 
 	// Parse configuration.
 	if err := parseConfiguration(); err != nil {
@@ -357,6 +361,7 @@ func afterMicroserviceInitialized(ctx context.Context) error {
 	// Serve the service-token mint endpoint (ADR-044 amendment) so a caller can
 	// exchange the shared service secret for a short-lived machine token.
 	registerServiceTokenHandler(ceilingMode)
+	registerMemberVerifyHandler(shareLinkTenants)
 
 	// Serve the OAuth 2.1 Authorization-Server Metadata (RFC 8414) when an issuer
 	// URL is configured (ADR-047). Absent an issuer the OAuth surface stays off,
@@ -759,6 +764,21 @@ func readServiceTokenCeilingMode() (identity.ServiceTokenCeilingMode, error) {
 	default:
 		return "", fmt.Errorf("%s=%q must be observe or enforce", envServiceTokenCeilingMode, value)
 	}
+}
+
+// registerMemberVerifyHandler serves the share-link issuer check on the internal listener.
+func registerMemberVerifyHandler(shareLinkTenants map[string]bool) {
+	internalAuthMux().Handle(auth.MemberVerifyPath, identity.MemberVerifyHandler(
+		func(token string) (*auth.Claims, error) {
+			validator := IdentityManager.Validator()
+			if validator == nil {
+				return nil, auth.ErrUnauthenticated
+			}
+			return validator.ValidateService(token)
+		},
+		newIAMStore(),
+		shareLinkTenants,
+	))
 }
 
 // registerServiceTokenHandler serves the service-token mint endpoint (ADR-044

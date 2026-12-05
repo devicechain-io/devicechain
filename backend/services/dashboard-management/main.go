@@ -129,6 +129,9 @@ func afterRdb(ctx context.Context, m *service.Managers) error {
 	peers := svcclient.NewPeers(infra, Microservice.FunctionalArea)
 	Api.TenantDeleted = governance.NewTenantLifecycleGateFor(peers, Svc.SafetyGates())
 	wireShareChecker(infra.ServiceAuth.Secret, infra)
+	if err := wireShareLinks(infra); err != nil {
+		return err
+	}
 	if Api.ShareTargets != nil {
 		ShareSweep = processor.NewShareSweep(Microservice, Api)
 		if err := ShareSweep.Initialize(ctx); err != nil {

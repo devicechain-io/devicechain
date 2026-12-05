@@ -91,6 +91,9 @@ type EventAnchor struct {
 	OccurredTime time.Time           `gorm:"not null"`
 	AnchorType   string              `gorm:"not null"`
 	AnchorToken  string              `gorm:"type:varchar(128);not null"`
+	// The resolved identities are required for public measurement reads.
+	ShareDeviceID   *int64
+	ShareCustomerID *int64
 }
 
 // The three payload tables (location/measurement/alert) are hypertables in their

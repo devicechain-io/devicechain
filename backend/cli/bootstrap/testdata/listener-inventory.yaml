@@ -20,6 +20,12 @@ services:
   - listener: device-management/graphql
     authenticates: bearer JWT verified against the instance JWKS; an area-bound service token is held to its area's authority ceiling
     automation: allowed
+  - listener: device-management/internal-share
+    authenticates: service JWT verified against the instance JWKS, then the tenant must be one the share links are enabled for; serves only the share-link eligibility read; the Service port is always rendered but the pod listens only when share links are enabled for a tenant
+    automation: denied
+  - listener: event-management/internal-share
+    authenticates: service JWT verified against the instance JWKS, then the tenant must be one the share links are enabled for; serves only the share-link measurements read; the Service port is always rendered but the pod listens only when share links are enabled for a tenant
+    automation: denied
   - listener: "*/graphql"
     authenticates: bearer JWT verified against the instance JWKS; tenant from the token
     automation: denied

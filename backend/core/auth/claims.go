@@ -81,6 +81,9 @@ type Claims struct {
 	// directly: a non-nil list is scoped whatever it holds, and that reading lives in one
 	// place.
 	ScopeAnchors []string `json:"scp,omitempty"`
+	// MembershipGrant binds a human tenant access token to the membership that
+	// supplied its grant. Older access tokens omit it.
+	MembershipGrant *MembershipGrant `json:"membership_grant,omitempty"`
 	// ClientId is the OAuth 2.1 client the token was minted for (ADR-047 / RFC 9068);
 	// empty on non-OAuth tokens. It binds the refresh grant to its client so a token
 	// minted for a confidential client can only be refreshed by that same

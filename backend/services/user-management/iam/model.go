@@ -219,6 +219,9 @@ type Membership struct {
 	IdentityID uint   `gorm:"uniqueIndex:idx_iam_membership_identity_tenant;not null"`
 	TenantId   string `gorm:"uniqueIndex:idx_iam_membership_identity_tenant;not null;size:128"`
 	Enabled    bool   `gorm:"not null"`
+	// GrantGeneration is managed by the database, including when an older pod
+	// changes the membership.
+	GrantGeneration int64 `gorm:"->;not null;default:1" json:"-"`
 
 	// ManagedBy is the id of the IdP connection that manages this membership, or nil for a
 	// manual one. A managed membership's roles follow the connection; a manual one is never

@@ -345,6 +345,9 @@ var scopedRefusals = map[string]string{
 	"rollbackDashboard":        `mutation { rollbackDashboard(token: "d1", version: 1) { token } }`,
 	"activateDashboardVersion": `mutation { activateDashboardVersion(token: "d1", version: 1) { token } }`,
 	"shareDashboard":           `mutation { shareDashboard(token: "d1", anchors: []) { token } }`,
+	"dashboardShareLinks":      `{ dashboardShareLinks(dashboardToken: "d1") { id } }`,
+	"createDashboardShareLink": `mutation { createDashboardShareLink(dashboardToken: "d1", customerToken: "acme", version: 1) { url } }`,
+	"revokeDashboardShareLink": `mutation { revokeDashboardShareLink(id: "link") { id } }`,
 	"deleteDashboard":          `mutation { deleteDashboard(token: "d1") }`,
 }
 
