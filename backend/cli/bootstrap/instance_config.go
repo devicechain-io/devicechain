@@ -280,6 +280,9 @@ func loadInstanceConfigDocument(raw []byte) (*config.InstanceConfiguration, erro
 		return nil, fmt.Errorf("the instance configuration this deploy would render is one "+
 			"the services will refuse to start on: %w", err)
 	}
+	if _, err := checkedFailedReplayDocument(raw, false); err != nil {
+		return nil, err
+	}
 	return loaded, nil
 }
 

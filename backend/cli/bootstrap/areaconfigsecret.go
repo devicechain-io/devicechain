@@ -77,6 +77,10 @@ func (s instanceConfigSecretSet) areaNames() []string {
 // instance document, and refuses (writing nothing; it touches no cluster) when a derived document
 // cannot be produced or would not be accepted.
 func prepareInstanceConfigSecrets(st *State, doc []byte) (instanceConfigSecretSet, error) {
+	doc, err := checkedFailedReplayDocument(doc, true)
+	if err != nil {
+		return instanceConfigSecretSet{}, err
+	}
 	runtimeDoc, err := instanceRuntimeDocument(doc)
 	if err != nil {
 		return instanceConfigSecretSet{}, err

@@ -5,9 +5,12 @@ package graphql
 
 import (
 	"context"
-	"github.com/devicechain-io/dc-microservice/auth"
+	"errors"
+	"strconv"
 
 	"github.com/devicechain-io/dc-device-management/model"
+	"github.com/devicechain-io/dc-microservice/auth"
+	"github.com/graph-gophers/graphql-go"
 )
 
 // Create a new device type.
@@ -67,14 +70,29 @@ func (r *SchemaResolver) UpdateDeviceType(ctx context.Context, args struct {
 
 // Create a new device.
 func (r *SchemaResolver) CreateDevice(ctx context.Context, args struct {
-	Request *model.DeviceCreateRequest
+	Request            *model.DeviceCreateRequest
+	OverrideQuarantine *bool
+	DeletionGeneration *graphql.ID
 }) (*DeviceResolver, error) {
 	if err := auth.Authorize(ctx, auth.DeviceWrite); err != nil {
 		return nil, err
 	}
 
 	api := r.GetApi(ctx)
-	created, err := api.CreateDevice(ctx, args.Request)
+	var created *model.Device
+	var err error
+	if args.OverrideQuarantine != nil && *args.OverrideQuarantine {
+		if args.DeletionGeneration == nil {
+			return nil, &model.InvalidArgumentError{Msg: "a deletion generation is required to override quarantine"}
+		}
+		generation, parseErr := strconv.ParseInt(string(*args.DeletionGeneration), 10, 64)
+		if parseErr != nil || generation <= 0 {
+			return nil, &model.InvalidArgumentError{Msg: "invalid device token deletion generation"}
+		}
+		created, err = api.CreateDeviceWithTokenOverride(ctx, args.Request, generation)
+	} else {
+		created, err = api.CreateDevice(ctx, args.Request)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -102,6 +120,10 @@ func (r *SchemaResolver) CreateDevices(ctx context.Context, args struct {
 	api := r.GetApi(ctx)
 	created, err := api.CreateDevicesFromTemplate(ctx, &args.Request)
 	if err != nil {
+		var quarantined *model.TokenQuarantinedError
+		if errors.As(err, &quarantined) {
+			return nil, quarantined
+		}
 		return nil, err
 	}
 	resolvers := make([]*DeviceResolver, 0, len(created))
@@ -109,6 +131,53 @@ func (r *SchemaResolver) CreateDevices(ctx context.Context, args struct {
 		resolvers = append(resolvers, &DeviceResolver{M: *c, S: r, C: ctx})
 	}
 	return resolvers, nil
+}
+
+func (r *SchemaResolver) RecoverDeletedCertificateToken(ctx context.Context, args struct {
+	DeviceToken            string
+	CertificateFingerprint string
+	DeletionGeneration     graphql.ID
+}) (bool, error) {
+	if err := auth.Authorize(ctx, auth.DeviceWrite); err != nil {
+		return false, err
+	}
+	generation, err := strconv.ParseInt(string(args.DeletionGeneration), 10, 64)
+	if err != nil || generation <= 0 {
+		return false, &model.InvalidArgumentError{Msg: "invalid device token deletion generation"}
+	}
+	return r.GetApi(ctx).RecoverDeletedCertificateToken(ctx, args.DeviceToken, args.CertificateFingerprint, generation)
+}
+
+type deviceTokenQuarantineResolver struct {
+	generation  graphql.ID
+	quarantined bool
+}
+
+func (r *deviceTokenQuarantineResolver) DeletionGeneration() graphql.ID { return r.generation }
+func (r *deviceTokenQuarantineResolver) Quarantined() bool              { return r.quarantined }
+
+func (r *SchemaResolver) DeviceTokenQuarantine(ctx context.Context, args struct{ Token string }) (*deviceTokenQuarantineResolver, error) {
+	if err := auth.Authorize(ctx, auth.DeviceWrite); err != nil {
+		return nil, err
+	}
+	row, blocked, err := r.GetApi(ctx).DeviceTokenQuarantine(ctx, args.Token)
+	if err != nil || row == nil {
+		return nil, err
+	}
+	return &deviceTokenQuarantineResolver{
+		generation:  graphql.ID(strconv.FormatInt(row.Generation, 10)),
+		quarantined: blocked,
+	}, nil
+}
+
+func (r *SchemaResolver) ResetDeviceCertificates(ctx context.Context, args struct {
+	DeviceToken string
+}) (int32, error) {
+	if err := auth.Authorize(ctx, auth.DeviceWrite); err != nil {
+		return 0, err
+	}
+	removed, err := r.GetApi(ctx).ResetDeviceCertificates(ctx, args.DeviceToken)
+	return int32(removed), err
 }
 
 // Update an existing device.

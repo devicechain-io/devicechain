@@ -56,6 +56,8 @@ hack/migration-diff.sh verify
 
 `hack/migration-diff.sh` stands up a throwaway, digest-pinned community
 `timescale/timescaledb` container on PostgreSQL 16, runs the tool, and tears it down.
+The tool connects to `127.0.0.1` by default, matching the container's published
+IPv4 address. Set `MDIFF_HOST` to use a different connection host.
 The deployed event store uses the repository's PostgreSQL 17 operand image;
 `MDIFF_LAUNCH=operand` checks that image against the same goldens, as CI does.
 Requires Docker + Go.

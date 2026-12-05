@@ -149,6 +149,8 @@ type Microservice struct {
 	// document may be loaded more than once (tests do).
 	audienceRec *auth.PromAudienceRecorder
 
+	failedReplayUnavailableOnce sync.Once
+
 	// metricsHandedOut records that something has asked where to register, i.e. that a
 	// collector may already be sitting on whatever metricsReg was at the time. It is
 	// what lets UseMetricsRegistry REFUSE a late call instead of merely documenting
@@ -848,7 +850,7 @@ func (ms *Microservice) LoadInstanceConfiguration() error {
 // LoadConfiguration itself would pass just as happily with the plain json.Unmarshal this
 // replaced still sitting in the line below.
 func (ms *Microservice) LoadInstanceConfigurationFrom(path string) error {
-	return ms.loadInstanceConfiguration(path, config.PurposeRuntime)
+	return ms.loadInstanceConfiguration(path, config.PurposeRuntime, &log.Logger)
 }
 
 // loadInstanceConfiguration is the one instance-document load, for a serving pod
@@ -856,7 +858,7 @@ func (ms *Microservice) LoadInstanceConfigurationFrom(path string) error {
 // in ONE step, the area's own database login, and everything else — the strict decode, the log
 // level, the event wire format, the broker login, the audience policy — runs for both, so no
 // purpose may return early on success.
-func (ms *Microservice) loadInstanceConfiguration(path string, purpose config.Purpose) error {
+func (ms *Microservice) loadInstanceConfiguration(path string, purpose config.Purpose, logger *zerolog.Logger) error {
 	raw, err := os.ReadFile(path)
 	if err != nil {
 		return err
@@ -919,12 +921,27 @@ func (ms *Microservice) loadInstanceConfiguration(path string, purpose config.Pu
 			return fmt.Errorf("instance configuration invalid: %w", err)
 		}
 	}
+	if cfg.Infrastructure.Messaging.FailedEventReplay {
+		// Lock the effective switch off before any service can use it, including
+		// ingest areas that would otherwise request shared reading admission.
+		cfg.Infrastructure.Messaging.FailedEventReplay = false
+		if purpose == config.PurposeRuntime {
+			ms.failedReplayUnavailableOnce.Do(func() {
+				logger.Warn().Msg(config.FailedEventReplayUnavailableMessage)
+				switch ms.FunctionalArea {
+				case "device-management", "event-management":
+					ms.NewGaugeVec("failed_event_replay_unavailable", "Whether configured failed-event replay is unavailable.",
+						[]string{"reason"}).WithLabelValues("not_available_in_this_release").Set(1)
+				}
+			})
+		}
+	}
 	ms.InstanceConfiguration = *cfg
 	if err := ms.installAudiencePolicy(cfg.Infrastructure.TokenAudience); err != nil {
 		return fmt.Errorf("instance configuration invalid: %w", err)
 	}
-	log.Info().Str("eventWireFormat", wire.String()).Msg("Event wire format set from instance configuration")
-	log.Info().Str("level", logging.Level).Msg("Log level set from instance configuration")
+	logger.Info().Str("eventWireFormat", wire.String()).Msg("Event wire format set from instance configuration")
+	logger.Info().Str("level", logging.Level).Msg("Log level set from instance configuration")
 	zerolog.SetGlobalLevel(lvl)
 	return nil
 }

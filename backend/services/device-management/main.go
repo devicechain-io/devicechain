@@ -5,6 +5,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"github.com/devicechain-io/dc-microservice/actiongate"
 	"os"
@@ -438,6 +439,9 @@ func newInboundEventsProcessor() *processor.InboundEventsProcessor {
 		processor.WithStoreHold(newStoreHold("inbound-event-resolution")),
 		processor.WithPlacementCheck(resolvedPlacementCheck),
 		processor.WithSecretTransit(SecretTransit),
+		processor.WithDeviceGenerationCheck(Api,
+			Configuration.InMemoryCache.PerDeviceCacheEntries,
+			time.Duration(Configuration.InMemoryCache.TtlSeconds)*time.Second),
 		processor.WithGatewayNotices(messaging.NewGatewayNoticePublisher(
 			func() *nats.Conn { return NatsManager.Conn() }, Microservice.InstanceId)),
 	}
@@ -510,6 +514,7 @@ func buildApis(nmgr *messaging.NatsManager, rdbm *rdb.RdbManager, key *credentia
 	// inbound-event resolution path.
 	api := model.NewApi(rdbm)
 	api.FleetNatsConfig = &nmgr.Microservice.InstanceConfiguration.Infrastructure.Nats
+	api.TokenQuarantine = tokenQuarantineBroker{nats: nmgr, strict: api.FleetNatsConfig.MqttFailClosed}
 	api.AgentMetrics = AgentMetrics
 	api.AgentEffectsExhausted = AgentEffectsExhausted
 	api.EnableCeilingMetrics(nmgr.Microservice)
@@ -585,6 +590,11 @@ type natsSessionKicker struct {
 func (k natsSessionKicker) KickDeviceSessions(ctx context.Context, tenant, reason string, deviceTokens []string) error {
 	k.requests.WithLabelValues(reason).Inc()
 	return messaging.NewSessionKickRequester(k.nmgr.Conn(), k.instanceId).KickDeviceSessions(ctx, tenant, reason, deviceTokens)
+}
+
+func (k natsSessionKicker) KickQuarantinedDevice(ctx context.Context, tenant, token string, generation int64, expiresAt time.Time) error {
+	return messaging.NewSessionKickRequester(k.nmgr.Conn(), k.instanceId).
+		KickQuarantinedDevice(ctx, tenant, token, generation, expiresAt)
 }
 
 // createPublishWriters builds the resolved and failed events writers, each with the
@@ -713,26 +723,30 @@ func installReplayLifecycleFence(api *model.Api, open func() (*messaging.Distrib
 
 func createNatsComponents(nmgr *messaging.NatsManager) error {
 	replayEnabled := Microservice.InstanceConfiguration.Infrastructure.Messaging.FailedEventReplay
-	replayFenceUnavailable.WithLabelValues("lock_ttl_too_short").Set(0)
-	replayFenceUnavailable.WithLabelValues("lock_unavailable").Set(0)
-	ttl, fenceErr := installReplayLifecycleFence(Api, func() (*messaging.DistributedLock, time.Duration, error) {
-		lock, ttl, err := nmgr.OpenReplayDeviceLifecycleLock()
-		if err == nil {
-			replayFenceUnavailable.WithLabelValues("lock_unavailable").Set(0)
-			if ttl < messaging.ReplayDeviceFenceMinTTL {
-				replayFenceUnavailable.WithLabelValues("lock_ttl_too_short").Set(1)
+	var ttl time.Duration
+	var fenceErr error
+	if replayEnabled {
+		replayFenceUnavailable.WithLabelValues("lock_ttl_too_short").Set(0)
+		replayFenceUnavailable.WithLabelValues("lock_unavailable").Set(0)
+		ttl, fenceErr = installReplayLifecycleFence(Api, func() (*messaging.DistributedLock, time.Duration, error) {
+			lock, ttl, err := nmgr.OpenReplayDeviceLifecycleLock()
+			if err == nil {
+				replayFenceUnavailable.WithLabelValues("lock_unavailable").Set(0)
+				if ttl < messaging.ReplayDeviceFenceMinTTL {
+					replayFenceUnavailable.WithLabelValues("lock_ttl_too_short").Set(1)
+				}
 			}
+			return lock, ttl, err
+		})
+		switch {
+		case fenceErr != nil:
+			replayFenceUnavailable.WithLabelValues("lock_unavailable").Set(1)
+			log.Warn().Err(fenceErr).Msg("Failed-event replay lifecycle fence unavailable")
+		case ttl < messaging.ReplayDeviceFenceMinTTL:
+			replayFenceUnavailable.WithLabelValues("lock_ttl_too_short").Set(1)
+			log.Warn().Dur("ttl", ttl).Dur("minimum", messaging.ReplayDeviceFenceMinTTL).
+				Msg("Failed-event replay unavailable due to short broker lock TTL")
 		}
-		return lock, ttl, err
-	})
-	switch {
-	case fenceErr != nil:
-		replayFenceUnavailable.WithLabelValues("lock_unavailable").Set(1)
-		log.Warn().Err(fenceErr).Msg("Failed-event replay lifecycle fence unavailable")
-	case ttl < messaging.ReplayDeviceFenceMinTTL:
-		replayFenceUnavailable.WithLabelValues("lock_ttl_too_short").Set(1)
-		log.Warn().Dur("ttl", ttl).Dur("minimum", messaging.ReplayDeviceFenceMinTTL).
-			Msg("Failed-event replay unavailable due to short broker lock TTL")
 	}
 	// Create the readers for inbound events (wildcard across tenants).
 	if err := createInboundReaders(nmgr); err != nil {
@@ -944,7 +958,10 @@ func initSessionKickDrain() error {
 		SessionKickOldestAge.Set(oldest.Seconds())
 	}
 	SessionKickDrain = core.NewPeriodicTask(Microservice.FunctionalArea, "session-kick-drain", sessionKickDrainInterval,
-		func(ctx context.Context) error { return Api.DrainSessionKicksLocked(ctx) },
+		func(ctx context.Context) error {
+			kickErr := Api.DrainSessionKicksLocked(ctx)
+			return errors.Join(kickErr, Api.PruneDeviceTokenTombstones(ctx))
+		},
 		core.NewNoOpLifecycleCallbacks(), SessionKickDrainMetrics, core.WithImmediateFirstPass())
 	return SessionKickDrain.Initialize(context.Background())
 }

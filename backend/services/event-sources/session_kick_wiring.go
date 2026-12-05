@@ -125,6 +125,15 @@ func answerSessionKick(msg *nats.Msg, r presence.Requester, instance string, gat
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), sessionKickTimeout)
 	defer cancel()
+	if req.Reason == messaging.SessionKickQuarantinedToken {
+		if !time.Now().Before(*req.ExpiresAt) {
+			reply(messaging.SessionKickReply{Error: "quarantine kick has expired"})
+			return
+		}
+		var expire context.CancelFunc
+		ctx, expire = context.WithDeadline(ctx, *req.ExpiresAt)
+		defer expire()
+	}
 	kicked, err := presence.KickDevices(ctx, r, instance, req.Tenant, req.Tokens, gather)
 	if err != nil {
 		log.Warn().Err(err).Str("tenant", req.Tenant).Str("reason", req.Reason).Strs("devices", req.Tokens).

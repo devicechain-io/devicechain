@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"reflect"
 	"slices"
@@ -715,15 +716,34 @@ func (api *Api) decideImportRows(ctx context.Context, result *DeviceImportResult
 			}
 		}
 		if dryRun {
+			if api.TokenQuarantine != nil {
+				err := api.RDB.DB(ctx).Transaction(func(tx *gorm.DB) error {
+					if err := api.checkDeviceTokenOnTx(tx, "", row.Token, 0, ""); err != nil {
+						return err
+					}
+					return errImportQuarantinePreview
+				})
+				var quarantined *TokenQuarantinedError
+				switch {
+				case errors.As(err, &quarantined):
+					result.set(i, row, DeviceImportRefused, TokenQuarantinedCode, quarantined.Error())
+					continue
+				case !errors.Is(err, errImportQuarantinePreview):
+					return err
+				}
+			}
 			result.set(i, row, DeviceImportCreated, "", "")
 			continue
 		}
 
 		device, err := api.createImportedDevice(ctx, p, dt, mode)
+		var quarantined *TokenQuarantinedError
 		switch {
 		case err == nil:
 			created = append(created, device)
 			result.set(i, row, DeviceImportCreated, "", "")
+		case errors.As(err, &quarantined):
+			result.set(i, row, DeviceImportRefused, TokenQuarantinedCode, quarantined.Error())
 		case conflict.Is(err):
 			// A unique value collided at the write: a concurrent writer, or one the reads above
 			// do not cover (the derived credential token).
@@ -737,6 +757,8 @@ func (api *Api) decideImportRows(ctx context.Context, result *DeviceImportResult
 	api.emitDeviceRosterBatch(ctx, created)
 	return nil
 }
+
+var errImportQuarantinePreview = errors.New("roll back the import preview")
 
 // heldAlias returns the scheme of the first of the aliases another device already holds, or "".
 // It names the scheme and never the value.
@@ -779,8 +801,11 @@ func (api *Api) createImportedDevice(ctx context.Context, p *importRow, dt *Devi
 			id := profile.ID
 			device.ExpectedProvisioningProfileId = &id
 		}
-		if err := tx.Create(device).Error; err != nil {
+		if err := api.checkDeviceTokenOnTx(tx, "", device.Token, 0, ""); err != nil {
 			return err
+		}
+		if err := tx.Create(device).Error; err != nil {
+			return mapTokenQuarantineError(device.Token, err)
 		}
 		if err := insertAliasesOnTx(tx, device.ID, p.aliases); err != nil {
 			return err
