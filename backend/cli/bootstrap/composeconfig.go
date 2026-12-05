@@ -87,6 +87,9 @@ func instanceConfigChecksum(doc []byte) string {
 // instance.existingSecret absent). A nil document means they were not: the chart
 // rendered no Secret, and continuing would write an empty document over a live one.
 func composeInstanceConfig(ctx context.Context, ch *chart.Chart, authoring map[string]interface{}) ([]byte, error) {
+	if err := refuseFailedReplayValues(authoring); err != nil {
+		return nil, err
+	}
 	doc, err := renderInstanceConfigDocument(ctx, ch, authoring)
 	if err != nil {
 		return nil, fmt.Errorf("composing the instance configuration: %w", err)
@@ -123,8 +126,6 @@ type externalConfigCoordinates struct {
 	// reads the switches from instance.config for the event-processing memory floor, and
 	// under an external Secret that is its defaults, so it is restated as eventEnvelopesEnabled.
 	EnvelopesOn bool
-	// FailedReplayOn drives replay credentials and rollout strategy under an external Secret.
-	FailedReplayOn bool
 }
 
 // readConfigCoordinates takes them from the document itself, through the services'
@@ -166,7 +167,6 @@ func readConfigCoordinates(doc []byte) (externalConfigCoordinates, error) {
 	out.RdbPort = port
 	out.BlobDirectory = loaded.Infrastructure.Blob.Directory
 	out.EnvelopesOn = envelopesOn(loaded.Infrastructure.Messaging.Envelopes)
-	out.FailedReplayOn = loaded.Infrastructure.Messaging.FailedEventReplay
 	return out, nil
 }
 
@@ -271,7 +271,7 @@ func installValuesFor(authoring map[string]interface{}, instance string, doc []b
 	// Restated for the same reason, and unconditionally: false is a statement too (envelopes
 	// turned off again must lower the event-processing floor back).
 	vals["eventEnvelopesEnabled"] = coords.EnvelopesOn
-	vals["failedEventReplayEnabled"] = coords.FailedReplayOn
+	vals["failedEventReplayEnabled"] = false
 	vals["metrics"] = mergedStringKeyMap(authoring["metrics"], map[string]interface{}{
 		"natsBrokerHost": coords.NatsHost,
 	})
