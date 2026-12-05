@@ -537,6 +537,12 @@ type IntentPreview {
 }
 
 type Query {
+  """
+  Preview. Pull one intent's lifecycle and evaluation journal under tenant-wide intent:read.
+  Omit after for recent history, or request TAIL for the current snapshot and journal head.
+  Resume exclusively with an opaque cursor from the same intent and tenant.
+  """
+  intentEvents(token: String!, after: String, first: Int = 25, start: IntentEventStart): IntentEventPage
     """
     Preview. What the automation area serves in this release: whether intents may act, the compiler
     build and the platform limits. Requires intent:read. Refused to a member limited to part of the
@@ -622,6 +628,54 @@ type Query {
         """
         token: String
     ): IntentPreview!
+}
+
+enum IntentEventStart {
+  HISTORY
+  TAIL
+}
+
+type IntentEventPage {
+  edges: [IntentEventEdge!]!
+  nextCursor: String!
+  hasMore: Boolean!
+  coverageFrom: String!
+  expiresAt: String!
+  snapshot: IntentWatchSnapshot
+}
+
+type IntentEventEdge {
+  cursor: String!
+  event: IntentJournalEvent!
+}
+
+type IntentJournalEvent {
+  id: ID!
+  token: String!
+  kind: String!
+  at: String!
+  epoch: String!
+  version: Int
+  code: String
+  statusChange: IntentJournalStatusChange
+}
+
+type IntentJournalStatusChange {
+  state: IntentState
+  code: String
+  cleared: Boolean!
+}
+
+type IntentWatchSnapshot {
+  lifecycle: IntentLifecycle!
+  epoch: String!
+  status: IntentWatchStatus
+}
+
+type IntentWatchStatus {
+  state: IntentState!
+  code: String
+  evaluatedAt: String!
 }
 
 """

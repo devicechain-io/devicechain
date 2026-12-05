@@ -49,6 +49,16 @@ func TestIntentToolsReachAutomationAsTheCaller(t *testing.T) {
 			}},
 		},
 		{
+			name: "list_intent_events", field: "intentEvents",
+			args:      map[string]any{"token": "weather", "after": "saved"},
+			variables: map[string]any{"token": "weather", "after": "saved", "first": float64(25)},
+			body:      `{"data":{"intentEvents":{"edges":[],"nextCursor":"next","hasMore":false,"coverageFrom":"2026-11-28T00:00:00Z","expiresAt":"2026-12-06T00:00:00Z"}}}`,
+			want: map[string]any{
+				"edges": []any{}, "nextCursor": "next", "hasMore": false,
+				"coverageFrom": "2026-11-28T00:00:00Z", "expiresAt": "2026-12-06T00:00:00Z",
+			},
+		},
+		{
 			name: "get_intent_versions", field: "intentVersions",
 			args: map[string]any{"token": "weather"},
 			variables: map[string]any{"token": "weather", "criteria": map[string]any{
@@ -96,7 +106,7 @@ func TestIntentToolsExplainWhenAutomationIsNotEnabled(t *testing.T) {
 		return nil, &net.DNSError{Name: req.URL.Hostname(), IsNotFound: true}
 	})
 	cs, _ := servedToolSessionWithScopes(t, gql, "read-only intents", []string{"intent:read"})
-	for _, name := range []string{"list_intents", "get_intent", "get_intent_versions", "get_intent_shadow_report"} {
+	for _, name := range []string{"list_intents", "get_intent", "get_intent_versions", "get_intent_shadow_report", "list_intent_events"} {
 		t.Run(name, func(t *testing.T) {
 			args := map[string]any{}
 			if name != "list_intents" {
@@ -111,6 +121,17 @@ func TestIntentToolsExplainWhenAutomationIsNotEnabled(t *testing.T) {
 			require.Contains(t, contentText(res), "automation area is not enabled")
 		})
 	}
+}
+
+func TestIntentEventToolReportsAnOldPod(t *testing.T) {
+	_, url := newRecordingUpstream(t, `{"errors":[{"message":"Cannot query field intentEvents on type Query.","locations":[{"line":2,"column":3}]}]}`)
+	cs, _ := servedToolSessionWithScopes(t, testClient(url), "read-only intents", []string{"intent:read"})
+	res, err := cs.CallTool(t.Context(), &mcp.CallToolParams{
+		Name: "list_intent_events", Arguments: map[string]any{"token": "weather", "after": "saved"},
+	})
+	require.NoError(t, err)
+	require.True(t, res.IsError)
+	require.Contains(t, contentText(res), "intent event feed is unavailable")
 }
 
 func TestIntentToolPreservesAutomationErrors(t *testing.T) {

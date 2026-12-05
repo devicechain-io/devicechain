@@ -211,3 +211,13 @@ An intent that reaches `SHADOW` is not acting on devices in this release, and `l
 
 
 See [Running the automation area](../deployment/automation-area.md) for enabling the area, its database login and broker check, the bulk-change alert, and `dcctl disable-area`. See the [command reference](../reference/dcctl.md#dcctl-intent) and [Preview policy](../deployment/versioning-policy.md#compatibility-surfaces).
+
+## Watch intent events (Preview)
+
+Run `dcctl intent status TOKEN --watch` with your tenant sign-in flags to print the current lifecycle and evaluation status, then pull new events. Use `-o json` for JSON Lines with `snapshot`, `event`, and `checkpoint` records. Save the cursor after consuming its record and resume with `--watch --after CURSOR`. Deduplicate retried events by their event IDs. Diagnostics go to stderr.
+
+GraphQL clients can pull a page with `intentEvents(token: "TOKEN", first: 25)` to replay up to seven days of available history, or add `start: TAIL` for the current snapshot and a cursor at the journal head. Pass each page's `nextCursor` as `after` for the next pull, including after an empty page. Omit `start` when resuming. Drain pages while `hasMore` is true, then wait before polling again. Page sizes range from 1 to 100. The MCP tool `list_intent_events` pulls one page with an optional cursor under the caller's own token.
+
+The feed reports lifecycle, evaluation status, and owner-standing changes. It requires tenant-wide `intent:read`. A cursor has a 24-hour resume lease. If it expires or the journal no longer covers it, the server returns `CURSOR_EXPIRED`. Explicitly start a new watch for the current snapshot or request history again for the available replay window. Keep the cursor with the intent and tenant that issued it.
+
+`dcctl` provisions the cursor key in the automation runtime Secret and replaces it during relational recovery. If you manage the runtime Secret yourself, store a random 32-byte key encoded in hex under `intent-event-keys`. To rotate with overlap, publish both keys separated by a comma, with the current key first. After all replicas can read both keys, put the new key first. Keep the previous key for 24 hours after its last use. When restoring the relational store yourself, replace the entire keyring with a fresh key before serving traffic. Previously issued cursors then require a fresh start.

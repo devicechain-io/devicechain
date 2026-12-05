@@ -5,10 +5,13 @@ package graphql
 
 import (
 	"context"
+	"strings"
 	"testing"
 
+	"github.com/devicechain-io/dc-automation/model"
 	"github.com/devicechain-io/dc-microservice/auth"
 	"github.com/devicechain-io/dc-microservice/core"
+	gqlcore "github.com/devicechain-io/dc-microservice/graphql"
 	"github.com/stretchr/testify/require"
 )
 
@@ -56,4 +59,26 @@ func TestInternalJournalReadRequiresTenantWideIntentReadAndLifecycle(t *testing.
 		require.Equal(t, CodeTenantDeleted, refused.Code)
 		require.Nil(t, got)
 	}
+}
+
+func TestServedIntentFeed(t *testing.T) {
+	s := newStore(t)
+	s.published("acme", "journal")
+	cursors, err := model.NewFeedCursors(strings.Repeat("01", 32))
+	require.NoError(t, err)
+	s.r.FeedCursors = func() (*model.FeedCursors, error) { return cursors, nil }
+	ctx := person("acme", auth.IntentRead)
+	schema := gqlcore.MustParseSchema(SchemaContent, s.r)
+	tail := schema.Exec(ctx, `{ intentEvents(token:"journal", start:TAIL) {
+		edges { event { id } } nextCursor snapshot { lifecycle epoch status { state } }
+	} }`, "", nil)
+	require.Empty(t, tail.Errors)
+	require.Contains(t, string(tail.Data), `"snapshot":{"lifecycle":"SHADOW","epoch":"1","status":null}`)
+	require.Contains(t, string(tail.Data), `"edges":[]`)
+	invalid := `{ intentEvents(token:"journal", after:"malformed") { nextCursor } }`
+	require.Equal(t, "INVALID_CURSOR", code(t, exec(t, s.r, ctx, invalid)))
+	require.ErrorContains(t, exec(t, s.r, ctx, `{ intentEvents(token:"journal", first:101) { nextCursor } }`)[0], "page size")
+	require.ErrorContains(t, exec(t, s.r, ctx, `{ intentEvents(token:"journal", start:HISTORY, after:"saved") { nextCursor } }`)[0], "cannot be combined")
+	s.r.Lifecycle = &Lifecycle{Strict: func(string) bool { return true }, Deleted: func(string) bool { return true }}
+	require.Equal(t, CodeTenantDeleted, code(t, exec(t, s.r, ctx, invalid)))
 }

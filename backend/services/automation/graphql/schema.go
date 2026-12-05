@@ -112,6 +112,8 @@ type SchemaResolver struct {
 	Lifecycle *Lifecycle
 	// IntentStore is the intent resource. Nil refuses every intent operation DEPENDENCY_UNAVAILABLE.
 	IntentStore *model.Api
+	// FeedCursors reloads the area's projected keyring so staged rotations reach running pods.
+	FeedCursors func() (*model.FeedCursors, error)
 	// BoundaryHeld reports whether the broker is known to refuse an anonymous client right now
 	// (the area's broker watcher). While it is false, every mutation that could lead an intent to
 	// act is refused BOUNDARY_NOT_HELD; the reads and the two mutations that only stop an intent

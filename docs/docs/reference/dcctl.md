@@ -3164,7 +3164,9 @@ dcctl intent status TOKEN [flags]
 ### Options
 
 ```
+      --after string    Preview. Resume a watch after this saved cursor
   -o, --output string   Preview. Output format: table or json (default "table")
+      --watch           Preview. Pull new events after printing the current snapshot
 ```
 
 ### Options inherited from parent commands

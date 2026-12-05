@@ -167,6 +167,10 @@ func pgStorage(t *testing.T) storage {
 	}
 }
 
+func TestIntentFeedOnPostgresRuntimeRole(t *testing.T) {
+	intentFeedSuite(t, pgStorage)
+}
+
 func TestStorageSuiteOnPostgresAsTheRuntimeRole(t *testing.T) { runStorageSuite(t, pgStorage) }
 
 func TestJournalReaderOnPostgresAsTheRuntimeRole(t *testing.T) { journalReaderSuite(t, pgStorage) }

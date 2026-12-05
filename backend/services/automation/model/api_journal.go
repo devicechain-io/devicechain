@@ -73,8 +73,8 @@ FROM (
 	WHERE tenant_id = ? AND intent_id = ? AND kind IN ('STATUS', 'OWNER_STANDING')
 ) AS journal`
 
-const journalSeekSQL = `
-WHERE epoch < 0 OR row_id <= 0 OR (phase = 1 AND claim_gen <= 0)
+const journalSeekPredicate = `
+epoch < 0 OR row_id <= 0 OR (phase = 1 AND claim_gen <= 0)
 	OR (epoch, phase, claim_gen, source, row_id) > (?, ?, ?, ?, ?)`
 
 const journalOrderSQL = ` ORDER BY epoch, phase, claim_gen, source, row_id LIMIT ?`
@@ -99,7 +99,7 @@ func (api *Api) ReadJournal(ctx context.Context, token string, after *JournalPos
 	query := journalProjectionSQL
 	args := []any{tenant, in.ID, tenant, in.ID}
 	if after != nil {
-		query += journalSeekSQL
+		query += " WHERE " + journalSeekPredicate
 		args = append(args, after.Epoch, after.Phase, after.ClaimGen, after.Source, after.RowID)
 	}
 	var rows []journalRow

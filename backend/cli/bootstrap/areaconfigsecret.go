@@ -5,6 +5,7 @@ package bootstrap
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"fmt"
 	"slices"
@@ -15,6 +16,8 @@ import (
 	"github.com/devicechain-io/dc-microservice/config"
 	"helm.sh/helm/v3/pkg/kube"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes"
 )
 
@@ -252,6 +255,9 @@ func refuseForeignAreaConfigSecrets(ctx context.Context, typed kubernetes.Interf
 // writeInstanceConfigSecrets writes every Secret in set, in order.
 func writeInstanceConfigSecrets(ctx context.Context, typed kubernetes.Interface, st *State, set instanceConfigSecretSet) error {
 	owner := instanceOwner(st.Instance, st.InstanceUID)
+	if err := prepareIntentEventKeys(ctx, typed, st, set); err != nil {
+		return err
+	}
 	for _, s := range set.Secrets {
 		if err := writeOwnedSecret(ctx, typed, owner, s, time.Now); err != nil {
 			return err
@@ -260,4 +266,32 @@ func writeInstanceConfigSecrets(ctx context.Context, typed kubernetes.Interface,
 	// Persist the legacy copy first, so a rerun after an interrupted install
 	// rediscovers the same key before attempting to create the dedicated Secret.
 	return ensureRootKeySecret(ctx, typed, st.Instance, st.Values["secretsRootKey"])
+}
+
+const intentEventKeysEntry = "intent-event-keys"
+
+// Keep the keyring in the automation runtime Secret. A relational restore starts
+// a new cursor generation because the restored journal may have rewound.
+func prepareIntentEventKeys(ctx context.Context, typed kubernetes.Interface, st *State, set instanceConfigSecretSet) error {
+	name := areaConfigSecretName(st.Instance, "automation", config.PurposeRuntime)
+	for _, desired := range set.Secrets {
+		if desired.Name != name {
+			continue
+		}
+		current, err := typed.CoreV1().Secrets(desired.Namespace).Get(ctx, name, metav1.GetOptions{})
+		if err != nil && !apierrors.IsNotFound(err) {
+			return fmt.Errorf("reading automation's cursor keys from Secret %s: %w", name, err)
+		}
+		if err == nil && !st.Restore.RestoresRelationalStore() && len(current.Data[intentEventKeysEntry]) > 0 {
+			desired.Data[intentEventKeysEntry] = string(current.Data[intentEventKeysEntry])
+			return nil
+		}
+		var key [32]byte
+		if _, err := rand.Read(key[:]); err != nil {
+			return fmt.Errorf("generating automation's cursor key: %w", err)
+		}
+		desired.Data[intentEventKeysEntry] = fmt.Sprintf("%x", key)
+		return nil
+	}
+	return nil
 }

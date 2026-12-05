@@ -321,7 +321,15 @@ func seamOf(device *svcclient.Seam) model.Seam {
 // newResolver is the plane's root resolver: the wiring's lifecycle gate, the intent store, and the
 // boundary's Held as the gate on every mutation that could lead an intent to act.
 func newResolver(w *wiring, b *boundary, store *model.Api) *graphql.SchemaResolver {
-	return &graphql.SchemaResolver{Lifecycle: w.lifecycle, IntentStore: store, BoundaryHeld: b.Held}
+	return &graphql.SchemaResolver{Lifecycle: w.lifecycle, IntentStore: store, BoundaryHeld: b.Held, FeedCursors: areaFeedCursors}
+}
+
+func areaFeedCursors() (*model.FeedCursors, error) {
+	raw, err := os.ReadFile("/etc/dci-config/intent-event-keys")
+	if err != nil {
+		return nil, err
+	}
+	return model.NewFeedCursors(string(raw))
 }
 
 // afterMicroserviceInitialized builds the service: the relational manager verifies the area's
