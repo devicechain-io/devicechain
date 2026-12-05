@@ -135,7 +135,8 @@ type recoveryReaderBinding struct {
 }
 
 func (r *natsReader) tracksRecoverySource() bool {
-	return r.suffix == streams.InboundEvents || r.suffix == streams.IntegrationUplinks
+	return (r.suffix == streams.InboundEvents || r.suffix == streams.IntegrationUplinks) &&
+		r.nmgr.Microservice.InstanceConfiguration.Infrastructure.Messaging.FailedEventReplay
 }
 
 func (r *natsReader) readStreamGeneration(ctx context.Context) (time.Time, error) {

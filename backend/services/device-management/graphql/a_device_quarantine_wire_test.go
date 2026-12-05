@@ -49,6 +49,10 @@ func TestQuarantineOverGraphQLAndSourceAutoRegistration(t *testing.T) {
 	const bulk = `mutation { createDevices(request: {deviceTypeToken: "sensor", tokenTemplate: "meter-{n}", count: 1}) { token } }`
 	at := time.Now().UTC()
 	require.NoError(t, api.RDB.DB(ctx).Create(&model.DeviceTokenTombstone{Token: "meter-1", DeletedAt: at}).Error)
+	// A create decides from the row and the replica's copy of the retention window, which a
+	// delete, the prune pass or this read fills; the rows here are written directly.
+	_, _, err := api.DeviceTokenQuarantine(ctx, "meter-1")
+	require.NoError(t, err)
 	for _, query := range []string{create, bulk} {
 		var vars map[string]any
 		if query == create {
@@ -77,6 +81,10 @@ func TestQuarantineOverGraphQLAndSourceAutoRegistration(t *testing.T) {
 			externalId := prefix + "device-42"
 			token := core.DeriveDeviceToken(externalId, prefix)
 			require.NoError(t, api.RDB.DB(ctx).Create(&model.DeviceTokenTombstone{Token: token, DeletedAt: at}).Error)
+			// The row is written directly, so fill the replica's retention window the way a
+			// delete or the prune pass would; a cold window refuses without a retry time.
+			_, _, err := api.DeviceTokenQuarantine(ctx, token)
+			require.NoError(t, err)
 			policy := adapter.IngestPolicy{DeviceTypeToken: "sensor", AutoRegister: true, Source: source}
 			registrar := adapter.NewRegistrar(client, "", prefix, nil)
 			_, outcome, err := registrar.Resolve(ctx, "acme", externalId, policy)
@@ -84,6 +92,9 @@ func TestQuarantineOverGraphQLAndSourceAutoRegistration(t *testing.T) {
 			require.False(t, outcome.Ingestible())
 			require.NoError(t, api.RDB.DB(ctx).Model(&model.DeviceTokenTombstone{}).
 				Where("token = ?", token).UpdateColumn("deleted_at", at.Add(-2*time.Hour)).Error)
+			// Reuse opens only when the prune pass, reading live retention, removes the tombstone;
+			// registration never reopens a token from its cached window.
+			require.NoError(t, api.PruneDeviceTokenTombstones(core.WithSystemContext(context.Background())))
 			registrar = adapter.NewRegistrar(client, "", prefix, nil)
 			created, outcome, err := registrar.Resolve(ctx, "acme", externalId, policy)
 			require.NoError(t, err)

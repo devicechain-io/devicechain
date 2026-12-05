@@ -368,6 +368,9 @@ func (api *Api) ProvisionDevice(ctx context.Context, request *ProvisionRequest) 
 		}
 		return result, nil
 	}
+	if done.outcome == ProvisionCreated {
+		api.invalidateDeviceGeneration(tenant, done.device.Token)
+	}
 
 	// CREATED, ADOPTED and RENEWED are audited, once each. A REPLAYED is counter-only: a device that
 	// retries on a lost response or reboots in a loop must not fill the journal, and a replay

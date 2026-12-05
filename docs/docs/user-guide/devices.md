@@ -198,11 +198,12 @@ older than the device that now holds its token.
 
 ### When the device token can be used again {#reusing-a-deleted-device-token}
 
-Deletion puts the token in quarantine for its tenant. A create, import, bulk create, or
-automatic registration using that token returns `TOKEN_QUARANTINED` while messages for the
-old device can still be queued. The availability time follows the live retention settings of
-the ingest streams. With strict MQTT delivery, the response first says “waiting for queued
-messages to drain.” The retention window starts after the broker confirms the drain.
+After a device is deleted, its token cannot be reused in the same tenant until the platform
+has verified that in-flight traffic has drained. Creates, imports, bulk creates, and automatic
+registrations return `TOKEN_QUARANTINED` during that time. The wait follows the ingest streams'
+live retention settings and can last up to about 21 days by default. With strict MQTT delivery,
+the retention window starts after the broker confirms that the MQTT queue has drained.
+A refusal may omit the retry time while the platform verifies retention.
 
 Use a different token for an immediate create. If you intend to reuse this exact token early,
 an operator with `device:write` can read `deletionGeneration` from `deviceTokenQuarantine`
@@ -213,6 +214,9 @@ certificate device, see [certificate recovery](../concepts/device-certificates.m
 
 ### Limits {#deleting-a-device-limits}
 
+- **Known limitation.** After explicit token recovery, an inventory report the deleted device sent
+  before deletion can still update the new device's OTA inventory. Recover the token only after
+  the old device has stopped reporting.
 - A reading the platform accepted before the delete, but processed after it, can briefly bring
   back the old device's live state. If no device holds the token, the periodic check removes it.
   If a new device was created at the token, its first reading replaces it, and a reading of the
