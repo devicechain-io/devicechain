@@ -1211,13 +1211,21 @@ Messages that ran out of delivery attempts are waiting to be recorded
 
 **含义与处理方式.** ‹value› notice(s) of messages whose every delivery attempt ran out have been waiting on ‹stream› for 15 minutes without being turned into dead letters. Each service records its own; one that is down or crash-looping records late, so first check that every service is running and look in its logs for errors from the max-delivery recorder. A notice that stays after every service is healthy names a consumer no running service reads any more (a reader removed by an upgrade); it will not be recorded, and can be deleted from the stream.
 
+### MqttCaptureAccountingUncovered {#mqttcaptureaccountinguncovered}
+
+**严重程度:** `warning` · **规则组:** `devicechain.jetstream-delivery`
+
+故障开放模式下的 MQTT 捕获计量失去覆盖
+
+**含义与处理方式.** Event-sources 正通过集群化代理提供服务，但过去一分钟内没有采样器报告有覆盖的检查点，且这一状态已持续五分钟。在 Ingest 中检查采样器状态，并在 event-sources 日志中查找 'MQTT capture accounting sampler unavailable' 或 'MQTT capture leader advisories unavailable'。检查捕获流和 MQTT 消息存储的主节点和仲裁状态，并确认采样器能够获取租约、读取检查点桶并执行有条件的更新。采样器报告新的有覆盖检查点后，告警解除。
+
 ### MqttCaptureGapSuspected {#mqttcapturegapsuspected}
 
 **严重程度:** `warning` · **规则组:** `devicechain.jetstream-delivery`
 
-MQTT capture sequence gap suspected
+?? MQTT ??????
 
-**含义与处理方式.** The MQTT message store advanced more than the capture stream around a capture leader change. The figure is an estimate based on account-wide sequence counts and can vary with the traffic mix and timing. Open Ingest for the estimate and accounting coverage. Check capture leadership and quorum, then check broker logs, CPU, and storage for repeated elections or slow writes. With infrastructure.nats.mqttFailClosed enabled, QoS 1 ingest reads from the broker's message store and avoids this capture gap.
+**含义与处理方式.** 故障开放模式下的 MQTT 捕获计量在过去 15 分钟内检测到序列缺口。滚动升级期间，告警同时使用 v1.12 Pod 的保守计数和 v1.13 Pod 已提交事件的下界。打开 Ingest 查看最新的估算范围和计量覆盖情况。检查捕获流的主节点和仲裁状态，并检查代理日志、CPU 和存储，排查反复选举或写入缓慢。
 
 ### ReaderHeldMessagePastAckWait {#readerheldmessagepastackwait}
 

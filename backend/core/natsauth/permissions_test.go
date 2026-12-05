@@ -4,12 +4,15 @@
 package natsauth
 
 import (
+	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
 
 	"github.com/nats-io/jwt/v2"
+	"github.com/nats-io/nats.go"
 	"github.com/stretchr/testify/require"
 
 	"github.com/devicechain-io/dc-microservice/config"
@@ -20,6 +23,70 @@ import (
 )
 
 const permInstance = "inst1"
+
+func TestMqttCaptureGapSamplerGrants(t *testing.T) {
+	capture := messaging.StreamName(permInstance, streams.DeviceEventsCapture)
+	otherCapture := messaging.StreamName("inst2", streams.DeviceEventsCapture)
+	bucket := messaging.MqttCaptureGapBucketName(permInstance)
+	stream := messaging.KvStreamName(bucket)
+	key := base64.RawURLEncoding.EncodeToString([]byte(capture))
+	subject := "$KV." + bucket + "." + key
+	for area, p := range allAreaPermissions(t) {
+		require.Equal(t, area == "event-sources", p.subscribes(messaging.StreamLeaderElectedSubject(capture)), area)
+		require.Equal(t, area == "event-sources", p.publishes(subject), area)
+		require.Equal(t, area == "event-sources", p.publishes("$JS.API.DIRECT.GET."+stream+"."+subject), area)
+		require.False(t, p.subscribes(messaging.StreamLeaderElectedSubject(otherCapture)), area)
+		for _, forbidden := range []string{
+			"$KV." + bucket + ".other",
+			"$JS.API.DIRECT.GET." + stream,
+			"$JS.API.DIRECT.GET." + stream + ".$KV." + bucket + ".other",
+			"$JS.API.STREAM.MSG.GET." + stream,
+			"$JS.API.CONSUMER.CREATE." + stream + ".watch",
+			"$JS.API.CONSUMER.INFO." + stream + ".watch",
+			"$JS.API.CONSUMER.DELETE." + stream + ".watch",
+		} {
+			require.False(t, p.publishes(forbidden), "%s: %s", area, forbidden)
+		}
+	}
+}
+
+func TestMqttCaptureGapCheckpointRoundTripWithSamplerGrant(t *testing.T) {
+	permissions, err := AreaPermissions(permInstance, "event-sources")
+	require.NoError(t, err)
+	var encoded strings.Builder
+	encoder := json.NewEncoder(&encoded)
+	encoder.SetEscapeHTML(false)
+	require.NoError(t, encoder.Encode(permissions))
+	broker := accountsBroker(t, fmt.Sprintf(
+		"APP: { jetstream: enabled, users: [{user: admin, password: admin}, {user: sampler, password: sampler, permissions: %s}] }",
+		strings.TrimSpace(encoded.String()),
+	))
+	_, admin := connectAs(t, broker, "admin", "admin")
+	bucket := messaging.MqttCaptureGapBucketName(permInstance)
+	_, err = admin.CreateKeyValue(&nats.KeyValueConfig{Bucket: bucket})
+	require.NoError(t, err)
+	conn, err := nats.Connect(broker.ClientURL(), nats.UserInfo("sampler", "sampler"),
+		nats.CustomInboxPrefix(messaging.InboxPrefix("event-sources")))
+	require.NoError(t, err)
+	t.Cleanup(conn.Close)
+	client, err := conn.JetStream()
+	require.NoError(t, err)
+	store, err := client.KeyValue(bucket)
+	require.NoError(t, err)
+	key := messaging.MqttCaptureGapCheckpointKey(permInstance)
+	revision, err := store.Create(key, []byte("first"))
+	require.NoError(t, err)
+	entry, err := store.Get(key)
+	require.NoError(t, err)
+	require.Equal(t, revision, entry.Revision())
+	_, err = store.Update(key, []byte("second"), revision)
+	require.NoError(t, err)
+	_, err = store.Update(key, []byte("stale"), revision)
+	require.ErrorIs(t, err, nats.ErrKeyRevisionMismatch)
+	entry, err = store.Get(key)
+	require.NoError(t, err)
+	require.Equal(t, "second", string(entry.Value()))
+}
 
 func TestOrdinaryAreaLoginsCannotInvokeReplay(t *testing.T) {
 	for area, p := range allAreaPermissions(t) {
@@ -282,7 +349,11 @@ func TestOnlyDeclaredWritersCanWriteABucket(t *testing.T) {
 			mine := messaging.KvBucketNames(permInstance, b, area)
 			for _, bucket := range buckets {
 				writer := kv.Writes(b.Name, area) && slices.Contains(mine, bucket)
-				require.Equal(t, writer, p.publishes("$KV."+bucket+".key"), "%s on %s", area, bucket)
+				key := "key"
+				if b.Name == kv.BucketMqttCaptureGap {
+					key = messaging.MqttCaptureGapCheckpointKey(permInstance)
+				}
+				require.Equal(t, writer, p.publishes("$KV."+bucket+"."+key), "%s on %s", area, bucket)
 			}
 		}
 	}
