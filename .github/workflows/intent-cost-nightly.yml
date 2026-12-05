@@ -21,11 +21,33 @@
 # The full fixture takes far longer than any PR leg, and CI throughput is the bottleneck.
 # A nightly run is the cadence that matches how slowly this cost moves.
 #
+# WHERE IT RUNS, AND WHY THAT IS LOCKED DOWN
+#
+# On a 4-vCPU hosted runner the CPUs saturate (run queue 5-12) and the ordinary read's p99
+# moves from ~0.7 ms to 6-7 ms whatever the code does, so the gate could never pass there.
+# Both jobs run on ONE self-hosted runner, label `dc-drill-perf`, on a 16-vCPU GCE VM that is
+# stopped except for the nightly window. The tests themselves refuse a host below 12 CPUs
+# ("host too small to judge", recorded as the "host" line of results.jsonl): a FAIL, never a
+# skip. This repository is public, so the runner must never execute code from a pull request:
+#   * the runner sits in the org runner group `dc-drill-perf`, open to this repository only and
+#     RESTRICTED TO THIS WORKFLOW FILE ON refs/heads/main, so a pull request (whose workflow
+#     runs from refs/pull/N/merge) cannot be scheduled onto it even if it edits this file;
+#   * it registers with --no-default-labels, so nothing that asks for `self-hosted` lands on it;
+#   * every job below is guarded to schedule / workflow_dispatch in devicechain-io/devicechain;
+#   * it runs as an unprivileged user (no sudo, not in the docker group) with rootless Docker
+#     for the Postgres service, and a job hook removes every container, volume, network and
+#     the workspace before and after each job.
+# Nothing here starts or stops the VM, and no cloud credential is held by this repository: the
+# VM's own instance schedule starts it before 03:17 UTC and stops it after the window, and its
+# idle timer powers it off once the jobs are done. A workflow_dispatch outside the window waits
+# in the queue until the VM is started (the drill VM's start helper) and fails after 24 hours
+# if it never is -- red, not silently skipped.
+#
 # WHAT A RED RUN MEANS
 #
-# The time budgets are assertions at full scale, on a shared runner rather than the quiet
-# host the design assumes. A single red night with no code change is a noisy runner; the
-# report artifact has every measurement and plan for judging that. It gates nothing.
+# The time budgets are assertions at full scale on that quiet host. A red night with no code
+# change is first a question about the host (another workload on the VM): the report artifact
+# has every measurement, the host's CPU count and every plan for judging that. It gates nothing.
 #
 # THE ACCEPTANCE JOB
 #
@@ -37,7 +59,7 @@
 # per measurement, the "acceptance/summary" line holding every number and finding) and the
 # digest plans. Dispatch it alone with `job: acceptance`; `devices_per_tenant` runs the same
 # shape smaller, `plant: budget` or `plant: unbound` runs it with a planted defect (the run
-# must then go red), and `runner` names a larger runner label when the default is too small.
+# must then go red).
 name: intent-cost-nightly
 
 on:
@@ -60,10 +82,6 @@ on:
         type: choice
         options: [none, budget, unbound]
         default: none
-      runner:
-        description: 'Acceptance only: the runner label to run on'
-        type: string
-        default: ubuntu-latest
 
 permissions:
   contents: read
@@ -74,8 +92,13 @@ concurrency:
 
 jobs:
   cost-gate:
-    if: github.event_name == 'schedule' || inputs.job == 'all' || inputs.job == 'design'
-    runs-on: ubuntu-latest
+    # Never a pull request: see WHERE IT RUNS above. The repository check skips a fork's copy
+    # instead of leaving it queued for a runner it can never have.
+    if: >-
+      github.repository == 'devicechain-io/devicechain' &&
+      (github.event_name == 'schedule' ||
+       (github.event_name == 'workflow_dispatch' && (inputs.job == 'all' || inputs.job == 'design')))
+    runs-on: dc-drill-perf
     timeout-minutes: 120
     services:
       postgres:
@@ -94,7 +117,8 @@ jobs:
           --health-timeout 5s
           --health-retries 20
     env:
-      DC_IT_PGHOST: localhost
+      # 127.0.0.1, not localhost: rootless Docker publishes the port on IPv4.
+      DC_IT_PGHOST: 127.0.0.1
       DC_IT_PGPORT: '5432'
       DC_IT_PGUSER: postgres
       DC_IT_PGPASSWORD: postgres
@@ -104,6 +128,9 @@ jobs:
       DC_IT_INTENT_COST_REPORT: ${{ github.workspace }}/intent-cost-report
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          # A self-hosted runner: leave no token in the workspace's git config.
+          persist-credentials: false
 
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
         with:
@@ -112,6 +139,12 @@ jobs:
 
       - name: go mod download
         run: hack/go-mod-download.sh --workspace
+
+      # What the host was doing when the run began: the tests judge the CPU count themselves.
+      - name: Host
+        run: |
+          echo "nproc=$(nproc) load=$(cut -d' ' -f1-3 /proc/loadavg) runner=${RUNNER_NAME}"
+          docker ps --format '{{.Names}} {{.Image}}'
 
       - name: Create the report directory
         run: mkdir -p "$DC_IT_INTENT_COST_REPORT"
@@ -141,10 +174,13 @@ jobs:
           retention-days: 30
 
   acceptance:
-    if: github.event_name == 'schedule' || inputs.job == 'all' || inputs.job == 'acceptance'
-    runs-on: ${{ inputs.runner || 'ubuntu-latest' }}
+    if: >-
+      github.repository == 'devicechain-io/devicechain' &&
+      (github.event_name == 'schedule' ||
+       (github.event_name == 'workflow_dispatch' && (inputs.job == 'all' || inputs.job == 'acceptance')))
+    runs-on: dc-drill-perf
     # Measured on a 14-CPU workstation: the 1,000,000-device fixture seeds in ~8 minutes and the
-    # measured part takes ~2; the fixture is ~6.5 GB. A 4-vCPU runner is expected to take 30-45.
+    # measured part takes ~2; the fixture is ~6.5 GB.
     timeout-minutes: 150
     services:
       postgres:
@@ -160,7 +196,8 @@ jobs:
           --health-timeout 5s
           --health-retries 20
     env:
-      DC_IT_PGHOST: localhost
+      # 127.0.0.1, not localhost: rootless Docker publishes the port on IPv4.
+      DC_IT_PGHOST: 127.0.0.1
       DC_IT_PGPORT: '5432'
       DC_IT_PGUSER: postgres
       DC_IT_PGPASSWORD: postgres
@@ -171,6 +208,9 @@ jobs:
       DC_IT_INTENT_ACCEPTANCE_REPORT: ${{ github.workspace }}/intent-acceptance-report
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          # A self-hosted runner: leave no token in the workspace's git config.
+          persist-credentials: false
 
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
         with:
@@ -179,6 +219,12 @@ jobs:
 
       - name: go mod download
         run: hack/go-mod-download.sh --workspace
+
+      # What the host was doing when the run began: the tests judge the CPU count themselves.
+      - name: Host
+        run: |
+          echo "nproc=$(nproc) load=$(cut -d' ' -f1-3 /proc/loadavg) runner=${RUNNER_NAME}"
+          docker ps --format '{{.Names}} {{.Image}}'
 
       - name: Create the report directory
         run: mkdir -p "$DC_IT_INTENT_ACCEPTANCE_REPORT"

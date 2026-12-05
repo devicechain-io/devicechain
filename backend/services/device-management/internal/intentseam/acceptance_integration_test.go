@@ -556,8 +556,11 @@ func TestCostAcceptance(t *testing.T) {
 	if plant != "" && plant != "budget" && plant != "unbound" {
 		t.Fatalf("%s=%q; want budget or unbound", accPlantEnv, plant)
 	}
-	f := seedAcceptance(t, p)
 	rep := &costReport{dir: os.Getenv(accReportEnv)}
+	if err := judgeHost(t, rep, "acceptance"); err != nil && p.full {
+		t.Fatal(err)
+	}
+	f := seedAcceptance(t, p)
 	run := &accRun{evaluated: map[*accIntent]int{}}
 	run.m.n, run.m.plannedIntents = p.n, len(f.intents)
 
