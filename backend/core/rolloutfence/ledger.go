@@ -71,12 +71,13 @@ func NewLedger(db *gorm.DB, instance string, lifetime time.Duration) (*Ledger, e
 }
 
 func databaseMillis(db *gorm.DB) (int64, error) {
-	query := "SELECT CAST(FLOOR(EXTRACT(EPOCH FROM clock_timestamp()) * 1000) AS bigint)"
-	if db.Dialector.Name() == "sqlite" {
-		query = "SELECT CAST((julianday('now') - 2440587.5) * 86400000 AS integer)"
-	}
+	// Each dialect's statement is a literal so the raw-SQL guard can read that it touches no table.
 	var now int64
-	err := db.Raw(query).Row().Scan(&now)
+	if db.Dialector.Name() == "sqlite" {
+		err := db.Raw("SELECT CAST((julianday('now') - 2440587.5) * 86400000 AS integer)").Row().Scan(&now)
+		return now, err
+	}
+	err := db.Raw("SELECT CAST(FLOOR(EXTRACT(EPOCH FROM clock_timestamp()) * 1000) AS bigint)").Row().Scan(&now)
 	return now, err
 }
 
