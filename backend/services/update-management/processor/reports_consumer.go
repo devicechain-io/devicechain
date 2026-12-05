@@ -293,11 +293,6 @@ func (rc *ReportsConsumer) handle(ctx context.Context, msg messaging.Message) {
 			return e
 		})
 		if err != nil {
-			if errors.Is(err, model.ErrInventoryIncarnationUnavailable) {
-				log.Warn().Err(err).Str("device", token).Msg("Inventory report held for redelivery until its token incarnation can be verified.")
-				done(core.ResultRetry)
-				return
-			}
 			if rc.settleDisabled(err, msg, token, rep.Kind, done) {
 				return
 			}

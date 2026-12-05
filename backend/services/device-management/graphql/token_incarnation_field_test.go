@@ -77,3 +77,17 @@ func TestTokenIncarnationOpenedAtOverGraphQL(t *testing.T) {
 	require.Nil(t, got)
 	require.NotEmpty(t, errs, "a device without an open claim is an error, never a null")
 }
+
+func TestTokenIncarnationOpeningIsAnErrorForAScopedReader(t *testing.T) {
+	ctx := auth.WithClaims(context.Background(), &auth.Claims{
+		TokenType:    auth.TokenTypeAccess,
+		Tenant:       "acme",
+		Authorities:  []string{string(auth.DeviceRead)},
+		ScopeAnchors: []string{"customer:north"},
+	})
+	// Exercise the field on a device the scoped reader has already been allowed to see.
+	device := &DeviceResolver{}
+	got, err := device.TokenIncarnationOpenedAt(ctx)
+	require.ErrorIs(t, err, auth.ErrScopeUnsupported, "a hidden opening must not be reported as a successful null")
+	require.Nil(t, got)
+}

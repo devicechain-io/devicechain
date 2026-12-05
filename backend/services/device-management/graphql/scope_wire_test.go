@@ -247,7 +247,7 @@ func requireServed(t *testing.T, s served, what string) {
 	}
 }
 
-func TestScopedDeviceReadHidesTokenIncarnationOpening(t *testing.T) {
+func TestScopedDeviceReadReportsAnErrorForTokenIncarnationOpening(t *testing.T) {
 	f := newScopeFixture(t)
 	ctx := f.operator()
 	devices, err := f.api.DevicesByToken(ctx, []string{"acme-pump"})
@@ -261,16 +261,20 @@ func TestScopedDeviceReadHidesTokenIncarnationOpening(t *testing.T) {
 	}).Error; err != nil {
 		t.Fatal(err)
 	}
-	const query = `{ devicesByToken(tokens: ["acme-pump"]) { tokenIncarnationOpenedAt } }`
+	const query = `{ devicesByToken(tokens: ["acme-pump"]) { token tokenIncarnationOpenedAt } }`
 	unscoped := serve(t, ctx, query, nil)
 	requireServed(t, unscoped, "tenant-wide token incarnation read")
 	if got := unscoped.data["devicesByToken"].([]any)[0].(map[string]any)["tokenIncarnationOpenedAt"]; got != opened.Format(time.RFC3339) {
 		t.Fatalf("tenant-wide caller received %v", got)
 	}
 	scoped := serve(t, f.member("customer:acme"), query, nil)
-	requireServed(t, scoped, "scoped token incarnation read")
-	if got := scoped.data["devicesByToken"].([]any)[0].(map[string]any)["tokenIncarnationOpenedAt"]; got != nil {
-		t.Fatalf("scoped caller received %v", got)
+	if len(scoped.errs) != 1 || scoped.errs[0].Extensions["code"] != "FORBIDDEN" ||
+		scoped.errs[0].Extensions["reason"] != auth.ReasonScopeUnsupported {
+		t.Fatalf("expected a scope error for the hidden opening, got %v", scoped.errs)
+	}
+	got := scoped.data["devicesByToken"].([]any)[0].(map[string]any)
+	if got["token"] != "acme-pump" || got["tokenIncarnationOpenedAt"] != nil {
+		t.Fatalf("scoped caller did not receive only the readable fields: %v", got)
 	}
 }
 

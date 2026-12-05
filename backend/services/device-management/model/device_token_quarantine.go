@@ -10,12 +10,14 @@ import (
 	"fmt"
 	"math/rand/v2"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/auth"
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/messaging"
 	"github.com/devicechain-io/dc-microservice/rdb"
+	"github.com/rs/zerolog/log"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
@@ -83,7 +85,7 @@ type DeviceTokenTombstone struct {
 	SweepSafeAfter      *time.Time
 }
 
-// The delete and operator decisions carry their own audit entries.
+// The delete, early release and operator decisions carry their own audit entries.
 func (DeviceTokenTombstone) AuditExempt() bool { return true }
 
 func lockDeviceToken(tx *gorm.DB, tenant, token string) error {
@@ -416,6 +418,10 @@ func (api *Api) PruneDeviceTokenTombstones(ctx context.Context) error {
 	if api.TokenQuarantine == nil {
 		return nil
 	}
+	if !api.tokenPruneMu.TryLock() {
+		return nil
+	}
+	defer api.tokenPruneMu.Unlock()
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	// This instance-wide prune walks expired tombstones across tenants. Each locked
@@ -431,6 +437,7 @@ func (api *Api) PruneDeviceTokenTombstones(ctx context.Context) error {
 		api.tokenWindow.get(ctx, api.TokenQuarantine, rows[0].TenantId, true)
 	}
 	fenced := api.tokenQuarantineRolloutFenceRaised()
+	probeEarly := sync.OnceValue(func() *tokenDownstreamProof { return api.probeDownstreamDrain(ctx) })
 	var failures error
 	for _, key := range rows {
 		if err := ctx.Err(); err != nil {
@@ -438,15 +445,19 @@ func (api *Api) PruneDeviceTokenTombstones(ctx context.Context) error {
 		}
 		api.tokenPruneTenant, api.tokenPruneToken = key.TenantId, key.Token
 		var liveWindow time.Duration
-		var drainedEarly bool
+		var early *tokenDownstreamProof
 		if !key.draining() {
 			window, ok := api.tokenWindow.get(ctx, api.TokenQuarantine, key.TenantId, false)
 			if !ok {
 				continue
 			}
 			if api.deletionNow().Before(key.reuseDeadline(window)) {
-				drainedEarly = fenced && api.downstreamDrainedEarly(ctx, &key)
-				if !drainedEarly {
+				settledAt := key.reuseDeadline(tokenDownstreamSettle)
+				if !fenced || api.deletionNow().Before(settledAt) {
+					continue
+				}
+				early = probeEarly()
+				if early == nil || early.settledThrough.Before(settledAt) {
 					continue
 				}
 			} else {
@@ -458,6 +469,7 @@ func (api *Api) PruneDeviceTokenTombstones(ctx context.Context) error {
 				}
 			}
 		}
+		var releasedEarly bool
 		err := db.Transaction(func(tx *gorm.DB) error {
 			if err := lockDeviceToken(tx, key.TenantId, key.Token); err != nil {
 				return err
@@ -475,23 +487,32 @@ func (api *Api) PruneDeviceTokenTombstones(ctx context.Context) error {
 			if row.draining() {
 				return api.advanceTokenDrain(tx, &row, true)
 			}
-			if drainedEarly {
+			if early != nil {
 				if !row.reuseDeadline(0).Equal(key.reuseDeadline(0)) {
 					return nil
 				}
 			} else if liveWindow == 0 || api.deletionNow().Before(row.reuseDeadline(liveWindow)) {
 				return nil
 			}
-			return tokenTombstone(tx, key.TenantId, key.Token).Where("generation = ?", row.Generation).
-				Delete(&DeviceTokenTombstone{}).Error
+			deleted := tokenTombstone(tx, key.TenantId, key.Token).Where("generation = ?", row.Generation).
+				Delete(&DeviceTokenTombstone{})
+			if deleted.Error != nil || deleted.RowsAffected == 0 || early == nil {
+				return deleted.Error
+			}
+			releasedEarly = true
+			return recordTokenEarlyRelease(tx, row, early)
 		})
+		if err == nil && releasedEarly {
+			if api.TokenQuarantineEarlyReleases != nil {
+				api.TokenQuarantineEarlyReleases.Inc()
+			}
+			log.Info().Str("tenant", key.TenantId).Str("token", key.Token).Int64("generation", key.Generation).
+				Msg("Released device token quarantine early after downstream streams drained.")
+		}
 		failures = errors.Join(failures, err)
 	}
 	if len(rows) < 100 {
 		api.tokenPruneTenant, api.tokenPruneToken = "", ""
-		if fenced {
-			api.tokenDownstream.forgetUnseen(api.deletionNow().Add(-tokenDownstreamForgetAfter))
-		}
 	}
 	return failures
 }

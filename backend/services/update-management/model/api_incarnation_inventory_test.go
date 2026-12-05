@@ -49,7 +49,40 @@ func TestAPredecessorsQueuedInventoryCannotUpdateTheReplacement(t *testing.T) {
 	require.Equal(t, ota.VerdictApplied, got)
 	require.Equal(t, ota.StateUpdated, e.state(t, "acme", v))
 	require.Equal(t, "2.0.0", installed(t, e, "acme", "dev-2")["firmware"].Version)
-	require.Equal(t, 1, e.devices.incarnationLookups, "an incarnation's opening is asked once")
+}
+
+func TestInventoryRejectsAnInterveningClaimAfterTokenReturnsToTheSameRow(t *testing.T) {
+	e := newUpdateEnv(t)
+	e.api.tokenQuarantineFenceForTest = true
+	ctx := tenantCtx("acme")
+	const key = "acme/dev-1"
+	e.devices.incarnations = map[string]uint64{key: 17}
+	e.devices.openings = map[string]*time.Time{}
+
+	got, err := e.api.ApplyReport(WithObservedAt(ctx, e.clock), "dev-1", inventoryOf("firmware", "1.0.0", ""))
+	require.NoError(t, err)
+	require.Equal(t, VerdictUnknownAssignment, got)
+	require.Equal(t, "1.0.0", installed(t, e, "acme", "dev-1")["firmware"].Version)
+
+	// X changes its token, Y claims the old token and sends an inventory report, and Y
+	// is deleted. X takes its original token back with a new opening and the same row ID.
+	e.devices.incarnations[key] = 23
+	claimedByY := e.clock.Add(time.Minute)
+	e.devices.openings[key] = &claimedByY
+	queuedByY := claimedByY.Add(time.Second)
+	e.devices.incarnations[key] = 17
+	reclaimedByX := queuedByY.Add(time.Minute)
+	e.devices.openings[key] = &reclaimedByX
+
+	got, err = e.api.ApplyReport(WithObservedAt(ctx, queuedByY), "dev-1", inventoryOf("firmware", "2.0.0", ""))
+	require.NoError(t, err)
+	require.Equal(t, VerdictStaleIncarnation, got)
+	require.Equal(t, "1.0.0", installed(t, e, "acme", "dev-1")["firmware"].Version)
+
+	got, err = e.api.ApplyReport(WithObservedAt(ctx, reclaimedByX.Add(time.Second)), "dev-1", inventoryOf("firmware", "3.0.0", ""))
+	require.NoError(t, err)
+	require.Equal(t, VerdictUnknownAssignment, got)
+	require.Equal(t, "3.0.0", installed(t, e, "acme", "dev-1")["firmware"].Version)
 }
 
 // The gate fails closed: with no way to read the opening, an inventory report is refused (and so

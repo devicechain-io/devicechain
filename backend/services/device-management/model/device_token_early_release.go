@@ -5,97 +5,115 @@ package model
 
 import (
 	"context"
-	"sync"
+	"encoding/json"
 	"time"
+
+	"github.com/devicechain-io/dc-microservice/rdb"
+	"gorm.io/gorm"
 )
 
 // TokenDownstreamDrain captures each stage's cut and returns a check of that fixed cut.
 // A broker without this capability leaves quarantine governed by retention.
 type TokenDownstreamDrain interface {
 	DownstreamStages() int
-	DownstreamCut(ctx context.Context, stage int) (func(context.Context) (bool, error), error)
+	DownstreamCut(ctx context.Context, stage int) (TokenDownstreamCut, error)
+}
+
+type TokenDownstreamCut struct {
+	Streams []TokenStreamCut
+	Check   func(context.Context) (bool, error)
+}
+
+type TokenStreamCut struct {
+	Stream       string    `json:"stream"`
+	LastSequence uint64    `json:"lastSequence"`
+	CreatedAt    time.Time `json:"createdAt"`
 }
 
 const (
 	// Let in-flight admissions settle after the delete and MQTT drain before taking a cut.
 	tokenDownstreamSettle = 30 * time.Second
-	// Drop progress for tombstones removed by another replica.
-	tokenDownstreamForgetAfter = 10 * time.Minute
+	// Bound all optional downstream probes together.
+	tokenDownstreamProbeBudget = time.Second
 )
 
-type tokenDownstreamProgress struct {
-	mu      sync.Mutex
-	entries map[string]*tokenDownstreamEntry
-}
-
-type tokenDownstreamEntry struct {
-	generation int64
-	checks     []func(context.Context) (bool, error)
-	seen       time.Time
-}
-
-func (p *tokenDownstreamProgress) forgetUnseen(before time.Time) {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	for key, entry := range p.entries {
-		if entry.seen.Before(before) {
-			delete(p.entries, key)
-		}
-	}
+type tokenDownstreamProof struct {
+	settledThrough time.Time
+	cuts           []TokenDownstreamCut
 }
 
 func (api *Api) tokenQuarantineRolloutFenceRaised() bool {
 	if api.tokenQuarantineFenceForTest {
 		return true
 	}
-	// TODO: Read the shared rollout fence in D:/dc-lanes/plan-premise/v113-design-rollout-fence.md.
+	// TODO: Read the shared rollout fence.
 	return false
 }
 
-// downstreamDrainedEarly probes outside the per-token transaction. The caller must still lock
-// the token and verify that the tombstone describes the same settled deletion before releasing it.
-func (api *Api) downstreamDrainedEarly(ctx context.Context, row *DeviceTokenTombstone) bool {
+// probeDownstreamDrain advances one stream-wide proof for all tombstones settled before its
+// first cut. Only the prune pass calls it, outside the per-token transactions.
+func (api *Api) probeDownstreamDrain(ctx context.Context) *tokenDownstreamProof {
 	drain, ok := api.TokenQuarantine.(TokenDownstreamDrain)
-	now := api.deletionNow()
-	if !ok || now.Before(row.reuseDeadline(tokenDownstreamSettle)) {
-		return false
+	if !ok {
+		return nil
 	}
 	stages := drain.DownstreamStages()
 	if stages <= 0 {
-		return false
+		return nil
 	}
-	p := &api.tokenDownstream
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	if p.entries == nil {
-		p.entries = make(map[string]*tokenDownstreamEntry)
+	budget := tokenDownstreamProbeBudget
+	if deadline, ok := ctx.Deadline(); ok {
+		// Reserve most of the remaining pass even when its caller set a shorter deadline.
+		budget = min(budget, time.Until(deadline)/4)
 	}
-	key := row.TenantId + "\x00" + row.Token
-	entry := p.entries[key]
-	if entry == nil || entry.generation != row.Generation {
-		entry = &tokenDownstreamEntry{generation: row.Generation}
-		p.entries[key] = entry
+	probeCtx, cancel := context.WithTimeout(ctx, budget)
+	defer cancel()
+	proof := api.tokenDownstream
+	if proof == nil {
+		proof = &tokenDownstreamProof{settledThrough: api.deletionNow()}
 	}
-	entry.seen = now
 	// Recheck earlier cuts on every pass. An epoch change discards downstream cuts too, since
 	// their boundaries relied on the earlier stage having drained.
 	for stage := range stages {
-		if len(entry.checks) == stage {
-			check, err := drain.DownstreamCut(ctx, stage)
-			if err != nil || check == nil {
-				return false
-			}
-			entry.checks = append(entry.checks, check)
+		if probeCtx.Err() != nil {
+			return nil
 		}
-		drained, err := entry.checks[stage](ctx)
+		if len(proof.cuts) == stage {
+			cut, err := drain.DownstreamCut(probeCtx, stage)
+			if err != nil || cut.Check == nil || len(cut.Streams) == 0 {
+				return nil
+			}
+			proof.cuts = append(proof.cuts, cut)
+			api.tokenDownstream = proof
+		}
+		drained, err := proof.cuts[stage].Check(probeCtx)
 		if err != nil {
-			delete(p.entries, key)
-			return false
+			api.tokenDownstream = nil
+			return nil
 		}
 		if !drained {
-			return false
+			return nil
 		}
 	}
-	delete(p.entries, key)
-	return true
+	api.tokenDownstream = nil
+	return proof
+}
+
+func recordTokenEarlyRelease(tx *gorm.DB, row DeviceTokenTombstone, proof *tokenDownstreamProof) error {
+	evidence := struct {
+		Generation     int64              `json:"generation"`
+		SettledThrough time.Time          `json:"settledThrough"`
+		StageCuts      [][]TokenStreamCut `json:"stageCuts"`
+	}{Generation: row.Generation, SettledThrough: proof.settledThrough}
+	for _, cut := range proof.cuts {
+		evidence.StageCuts = append(evidence.StageCuts, cut.Streams)
+	}
+	detail, err := json.Marshal(evidence)
+	if err != nil {
+		return err
+	}
+	return tx.Create(&rdb.AuditEvent{
+		TenantId: row.TenantId, OccurredTime: time.Now().UTC(), Category: rdb.AuditCategoryAuth,
+		Actor: "system", Operation: "device.token-quarantine-early-release", EntityLabel: row.Token + " " + string(detail),
+	}).Error
 }

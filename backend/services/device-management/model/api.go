@@ -118,12 +118,14 @@ type Api struct {
 
 	RDB              *rdb.RdbManager
 	TokenQuarantine  TokenQuarantineBroker
+	tokenPruneMu     sync.Mutex
 	tokenPruneTenant string
 	tokenPruneToken  string
 	// tokenWindow is this replica's copy of the broker's retention window for token reuse.
 	tokenWindow tokenWindowCache
-	// tokenDownstream tracks each deleting generation's stream cuts on this replica.
-	tokenDownstream tokenDownstreamProgress
+	// tokenDownstream holds the in-progress stream-wide proof for this replica.
+	tokenDownstream              *tokenDownstreamProof
+	TokenQuarantineEarlyReleases prometheus.Counter
 	// Tests can exercise early release before the instance-wide fence is implemented.
 	tokenQuarantineFenceForTest bool
 

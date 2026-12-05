@@ -200,17 +200,11 @@ func (r *DeviceResolver) DisabledAt() *string {
 // TokenIncarnationOpenedAt is when this device's claim on its token opened, for a device that
 // reused the token of a deleted one; nil when every message for the token is this device's.
 // update-management gates a device's inventory reports by it, the rule configuration reports
-// follow inside this service. Like aliases it is not shown to a caller limited to part of the
-// tenant (null), which update-management's tenant-wide service token never is. A device that
-// holds the token without an opened claim is an error, never a null: a null would admit the
-// earlier device's queued messages.
+// follow inside this service. An out-of-scope opening or a claim that has not opened returns
+// an error because a successful null would admit the earlier device's queued messages.
 func (r *DeviceResolver) TokenIncarnationOpenedAt(ctx context.Context) (*string, error) {
-	scope, err := auth.AuthorizeScoped(ctx, auth.DeviceRead)
-	if err != nil {
+	if err := auth.Authorize(ctx, auth.DeviceRead); err != nil {
 		return nil, err
-	}
-	if scope.IsScoped() {
-		return nil, nil
 	}
 	generation, err := r.S.GetApi(ctx).DeviceTokenGeneration(ctx, &r.M)
 	if err != nil {

@@ -140,8 +140,6 @@ type Api struct {
 
 	// disabled caches the device-disabled answer behind the device-facing operations (see DisabledCacheTTL).
 	disabled disabledCache
-	// openings caches each device incarnation's token opening (see inventoryPredatesIncarnation).
-	openings incarnationOpenings
 	// Tests can exercise the inventory gate before the instance-wide fence is implemented.
 	tokenQuarantineFenceForTest bool
 
