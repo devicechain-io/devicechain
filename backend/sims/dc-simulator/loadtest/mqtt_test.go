@@ -346,6 +346,44 @@ func TestInconclusiveIdentityFallsBackToCounts(t *testing.T) {
 	}
 }
 
+func TestBurstRequiresExactIdentityEvidence(t *testing.T) {
+	p := mqttTestProfile(fakemqtt.New(t), IdentityCount)
+	p.Burst = mqttload.Burst{Size: 3, Fraction: 1}
+	if err := p.Validate(); err == nil {
+		t.Fatal("count-only burst run accepted without an aggregate ledger")
+	}
+	p.AggregateLedger = "burst.json"
+	if err := p.Validate(); err != nil {
+		t.Fatalf("burst run with an aggregate ledger: %v", err)
+	}
+	p.AggregateLedger, p.Identity = "", IdentityFull
+	if err := p.Validate(); err != nil {
+		t.Fatalf("burst run with full identities: %v", err)
+	}
+	p.MQTT.QoS = 0
+	if err := p.Validate(); err == nil {
+		t.Fatal("burst run accepted without QoS 1")
+	}
+}
+
+func TestBurstVerdictRejectsAnUnconfirmedPublish(t *testing.T) {
+	p := mqttTestProfile(fakemqtt.New(t), IdentityFull)
+	p.Burst = mqttload.Burst{Size: 3, Fraction: 1}
+	p.Rate, p.Devices, p.MinAccepted = 3, 1, 1
+	m := mqttMeasured{
+		Profile: p, Drive: mqttload.Snapshot{Sent: 3, Acked: 2, Unconfirmed: 1, PlainConns: 1},
+		Held: time.Second, Persisted: 2, Reached: true, Mode: IdentityFull, Identity: &IdentityReport{},
+	}
+	invariants, storage, lost := mqttVerdict(m)
+	if lost || storage.Promised != 2 || !inv(t, &MQTTReport{Invariants: invariants}, InvPubackDurability).Passed {
+		t.Fatalf("accepted events should still reconcile: %+v", invariants)
+	}
+	burst := invariantByName(invariants, InvBurstConfirmed)
+	if burst == nil || burst.Passed {
+		t.Fatalf("burst with an unconfirmed publish passed: %+v", invariants)
+	}
+}
+
 func TestMQTTProfileValidate(t *testing.T) {
 	good := MQTTProfile{Rate: 10, Duration: time.Second, MetricKey: "m", MQTT: mqttload.Config{Broker: "ssl://h:1883", TLS: true, InstanceId: "i", Tenant: "t", QoS: 1}}.withDefaults()
 	if err := good.Validate(); err != nil {

@@ -14,6 +14,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/devicechain-io/dc-simulator/internal/fakemqtt"
+	"github.com/devicechain-io/dc-simulator/mqttload"
 	"github.com/devicechain-io/dc-simulator/sim"
 )
 
@@ -109,6 +111,47 @@ func check(t *testing.T, exp *AggregateLedger, stored map[string]DeviceAggregate
 		t.Fatalf("invariant %+v disagrees with the report (reconciled=%v)", inv, rep.Reconciled)
 	}
 	return rep
+}
+
+func TestBurstAggregateAccountsForEveryPublishedIdentity(t *testing.T) {
+	broker := fakemqtt.New(t)
+	p := mqttTestProfile(broker, IdentityCount)
+	p.Rate, p.Duration, p.MinAccepted = 3, 300*time.Millisecond, 1
+	p.Burst = mqttload.Burst{Size: 3, Fraction: 1}
+	p.AggregateLedger = filepath.Join(t.TempDir(), "burst.json")
+	run := startRun(t, broker, p, 1)
+	report, err := run.driveAndReconcile(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	records := broker.Stored()
+	if !report.Passed() || report.Drive.Acked != 3 || len(records) != 3 {
+		t.Fatalf("got %d PUBACKs, %d wire records, want three of each and a passing run\n%s", report.Drive.Acked, len(records), report.Human())
+	}
+	if burst := report.Drive.Burst; burst == nil || burst.CompleteBursts != 1 || burst.BrokenBursts != 0 {
+		t.Fatalf("expected one complete burst\n%s", report.Human())
+	}
+	var instants []int64
+	for _, record := range records {
+		if record.OccurredTime.IsZero() || record.OccurredTime.Nanosecond()%1000 != 0 {
+			t.Fatalf("invalid storage instant %s", record.OccurredTime)
+		}
+		instants = append(instants, record.OccurredTime.UnixMicro())
+	}
+	dev := run.Devices[0]
+	exp, err := ReadAggregateLedger(p.AggregateLedger)
+	if err != nil {
+		t.Fatal(err)
+	}
+	clean := check(t, exp, storedOf(map[string][]int64{dev: instants}), AggregateOptions{})
+	if !clean.Reconciled || clean.Accepted != 3 || clean.StoredRows != 3 {
+		t.Fatalf("clean burst did not reconcile: %+v", clean)
+	}
+	rows := []int64{instants[0], instants[0], instants[2]}
+	bad := check(t, exp, storedOf(map[string][]int64{dev: rows}), AggregateOptions{})
+	if bad.Reconciled || bad.Substituted != 1 {
+		t.Fatalf("equal-count loss plus duplicate passed: %+v", bad)
+	}
 }
 
 func TestAggregateIntactIsClean(t *testing.T) {
