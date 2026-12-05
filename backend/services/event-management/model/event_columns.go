@@ -102,4 +102,6 @@ var anchorColumns = rdb.NewColumnTable(
 	rdb.TimeColumn("occurred_time", func(a *EventAnchor) time.Time { return a.OccurredTime }),
 	rdb.TextColumn("anchor_type", func(a *EventAnchor) string { return a.AnchorType }),
 	rdb.TextColumn("anchor_token", func(a *EventAnchor) string { return a.AnchorToken }),
+	rdb.NullInt64Column("share_device_id", func(a *EventAnchor) *int64 { return a.ShareDeviceID }),
+	rdb.NullInt64Column("share_customer_id", func(a *EventAnchor) *int64 { return a.ShareCustomerID }),
 )

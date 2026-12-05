@@ -12,13 +12,14 @@ import (
 
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/integrity"
+	"github.com/devicechain-io/dc-microservice/sharelink"
 	"github.com/google/uuid"
 	"gorm.io/datatypes"
 )
 
 const (
 	maxShareWidgets = 50
-	maxShareSeries  = 50
+	maxShareSeries  = sharelink.MaxSeries
 )
 
 type shareSeries struct {
@@ -270,6 +271,9 @@ func compileSharePayload(ctx context.Context, targets ShareLinkTargets, tenant, 
 	renderJSON, err := json.Marshal(payload)
 	if err != nil {
 		return nil, nil, err
+	}
+	if len(renderJSON) > sharelink.MaxResponseBytes-4096 {
+		return nil, nil, invalid()
 	}
 	manifestJSON, err := json.Marshal(manifest)
 	return renderJSON, manifestJSON, err

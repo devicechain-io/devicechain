@@ -5,6 +5,7 @@ package processor
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	"github.com/devicechain-io/dc-dashboard-management/model"
@@ -42,7 +43,9 @@ const shareSweepLockName = "dashboard-management-share-sweep"
 
 // Run permits one replica to sweep at a time.
 func (s *ShareSweep) Run(ctx context.Context) error {
-	return s.API.RDB.SingletonPass(ctx, shareSweepLockName, func() error { return s.sweep(ctx) })
+	return s.API.RDB.SingletonPass(ctx, shareSweepLockName, func() error {
+		return errors.Join(s.API.ShareBudgetSweep(ctx), s.sweep(ctx))
+	})
 }
 
 func (s *ShareSweep) sweep(ctx context.Context) error {

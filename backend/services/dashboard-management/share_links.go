@@ -7,6 +7,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"strings"
 
@@ -15,6 +16,7 @@ import (
 	"github.com/devicechain-io/dc-microservice/auth"
 	mscfg "github.com/devicechain-io/dc-microservice/config"
 	"github.com/devicechain-io/dc-microservice/core"
+	"github.com/devicechain-io/dc-microservice/sharelink"
 	"github.com/devicechain-io/dc-microservice/svcclient"
 )
 
@@ -32,10 +34,18 @@ func wireShareLinks(infra mscfg.InfrastructureConfiguration) error {
 	if err != nil {
 		return fmt.Errorf("dashboard share links require device-management: %w", err)
 	}
+	events, err := url.Parse(strings.TrimSpace(os.Getenv("DC_DASHBOARD_SHARE_LINK_EVENT_URL")))
+	if err != nil || events.Hostname() == "" || (events.Scheme != "http" && events.Scheme != "https") ||
+		events.User != nil || events.Path != sharelink.MeasurementsPath || events.RawQuery != "" || events.Fragment != "" {
+		return errors.New("DC_DASHBOARD_SHARE_LINK_EVENT_URL must identify the internal share-measurements endpoint")
+	}
 	issuers := sharecheck.NewIssuers(peers.Client(auth.MemberVerify),
 		"http://"+infra.UserManagement.InternalAddr()+auth.MemberVerifyPath)
 	Api.ShareLinkPolicy = &model.ShareLinkPolicy{
 		AllowedTenants: tenants, Key: key, Issuers: issuers, Targets: sharecheck.New(devices.Client, devices.URL),
 	}
+	reader := sharecheck.NewPublicReader(peers.Client(auth.ShareLinkRead),
+		strings.TrimSuffix(devices.URL, "/graphql")+sharelink.EligibilityPath, events.String())
+	Microservice.Mux().Handle(sharelink.PublicPath, Api.PublicShareHandler(reader))
 	return nil
 }

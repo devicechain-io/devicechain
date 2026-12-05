@@ -7,6 +7,8 @@ ALTER TABLE ONLY "dashboard-management".audit_events
 ALTER TABLE ONLY "dashboard-management".audit_events ALTER COLUMN id SET DEFAULT nextval('"dashboard-management".audit_events_id_seq'::regclass);
 ALTER TABLE ONLY "dashboard-management".dashboard_management_migrations
  ADD CONSTRAINT dashboard_management_migrations_pkey PRIMARY KEY (id);
+ALTER TABLE ONLY "dashboard-management".dashboard_share_budgets
+ ADD CONSTRAINT dashboard_share_budgets_pkey PRIMARY KEY (bucket);
 ALTER TABLE ONLY "dashboard-management".dashboard_share_link_audits
  ADD CONSTRAINT dashboard_share_link_audits_pkey PRIMARY KEY (id);
 ALTER TABLE ONLY "dashboard-management".dashboard_share_link_audits ALTER COLUMN id SET DEFAULT nextval('"dashboard-management".dashboard_share_link_audits_id_seq'::regclass);
@@ -86,6 +88,14 @@ CREATE TABLE "dashboard-management".audit_events (
 );
 CREATE TABLE "dashboard-management".dashboard_management_migrations (
  id character varying(255) NOT NULL
+);
+CREATE TABLE "dashboard-management".dashboard_share_budgets (
+ bucket character varying(160) NOT NULL,
+ window_minute bigint NOT NULL,
+ spent bigint NOT NULL,
+ admitted bigint NOT NULL,
+ throttled bigint NOT NULL,
+ allowed boolean NOT NULL
 );
 CREATE TABLE "dashboard-management".dashboard_share_link_audits (
  tenant_id character varying(128) NOT NULL,

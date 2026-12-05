@@ -46,7 +46,7 @@ var serviceCallers = map[string][]Authority{
 	"ai-inference":            {TenantRead},
 	"automation":              {DeviceRead, TenantRead},
 	"command-delivery":        {DeviceRead, TenantRead, StateRead, LocationInstalledRead},
-	"dashboard-management":    {DeviceRead, TenantRead, MemberVerify}, // Any shared-secret holder can claim this subject until the credential-bound mint rolls out.
+	"dashboard-management":    {DeviceRead, TenantRead, MemberVerify, ShareLinkRead}, // Any shared-secret holder can claim this subject until the credential-bound mint rolls out.
 	"device-management":       {DeviceRead, TenantRead},
 	"device-state":            {DeviceRead, TenantRead},
 	"event-management":        {DeviceRead, TenantRead},

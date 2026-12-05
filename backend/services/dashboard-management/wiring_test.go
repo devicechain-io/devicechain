@@ -9,9 +9,12 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 
 	"github.com/devicechain-io/dc-dashboard-management/graphql"
+	"github.com/devicechain-io/dc-dashboard-management/model"
 	mscfg "github.com/devicechain-io/dc-microservice/config"
 	"github.com/devicechain-io/dc-microservice/core"
 	gqlcore "github.com/devicechain-io/dc-microservice/graphql"
@@ -21,6 +24,31 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/stretchr/testify/require"
 )
+
+func TestPublicShareRouteRequiresOptInAndRejectsGet(t *testing.T) {
+	prevMs, prevAPI := Microservice, Api
+	t.Cleanup(func() { Microservice, Api = prevMs, prevAPI })
+	Microservice = &core.Microservice{FunctionalArea: "dashboard-management", Readiness: core.NewReadinessGate()}
+	Api = model.NewApi(nil)
+	infra := mscfg.InfrastructureConfiguration{}
+	infra.UserManagement.Hostname, infra.UserManagement.Port = "user-management", 8080
+	infra.DeviceManagement.Hostname, infra.DeviceManagement.Port = "device-management", 8080
+	infra.ServiceAuth.Secret = "test-secret"
+	t.Setenv("DC_DASHBOARD_SHARE_LINK_EVENT_URL", "http://event-management:8080/internal/share-measurements")
+	t.Setenv("DC_DASHBOARD_SHARE_LINK_KEY", base64.StdEncoding.EncodeToString(make([]byte, 32)))
+	t.Setenv(core.ShareLinkTenantsEnv, "")
+	require.NoError(t, wireShareLinks(infra))
+
+	status := func() int {
+		rec := httptest.NewRecorder()
+		Microservice.Mux().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/public/graphql", nil))
+		return rec.Code
+	}
+	require.Equal(t, http.StatusNotFound, status())
+	t.Setenv(core.ShareLinkTenantsEnv, "acme")
+	require.NoError(t, wireShareLinks(infra))
+	require.Equal(t, http.StatusMethodNotAllowed, status())
+}
 
 func TestShareLinksRequireDeviceManagement(t *testing.T) {
 	prev := Microservice

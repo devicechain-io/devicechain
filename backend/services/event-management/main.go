@@ -667,6 +667,9 @@ func afterMicroserviceInitialized(ctx context.Context) error {
 	if err := Svc.Initialize(ctx); err != nil {
 		return err
 	}
+	if err := wireShareReader(); err != nil {
+		return err
+	}
 	// Published for the rest of the service, which names these managers directly.
 	NatsManager, GraphQLManager = Svc.Nats, Svc.GraphQL
 	return nil

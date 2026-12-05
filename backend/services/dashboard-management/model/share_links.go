@@ -274,7 +274,11 @@ func (api *Api) ValidateDashboardShareLink(ctx context.Context, credential strin
 	if !policy.enabled(tenant) {
 		return nil, ErrShareLinkUnavailable
 	}
-	db := api.RDB.DB(core.WithTenant(ctx, tenant))
+	ctx = core.WithTenant(ctx, tenant)
+	if err := api.refuseDeletedTenant(ctx); err != nil {
+		return nil, ErrShareLinkUnavailable
+	}
+	db := api.RDB.DB(ctx)
 	var link DashboardShareLink
 	if err := db.Where(activeDigest, digest, shareLinkKeyVersion, now).Take(&link).Error; err != nil {
 		return nil, ErrShareLinkUnavailable
