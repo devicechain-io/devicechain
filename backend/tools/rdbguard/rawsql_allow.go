@@ -319,6 +319,14 @@ var rawSQLAllowList = []siteEntry{
 			"formatted-in value is the statement's timeout in milliseconds, a package constant. It reads and writes no table",
 	},
 	{
+		Path: "backend/services/device-management/internal/intentseam/counts.go", Func: "Seam.Counts", Count: 1,
+		Why: "the intent observation seam's hand-written statement (internal/intentseam), read-only (a READ ONLY transaction). Every device-management table it names carries its own tenant_id = ? bound to the caller's tenant (core.TenantFromContext, refused with ErrNoTenant before any SQL); the counts tests check the built text and its binding and the cost fixtures run it on PostgreSQL 16 and 17. The reported/desired state count statement: the observation SQL plus LEFT JOINs to device_configuration_states and device_configuration_revisions, each with its own tenant_id = ? in ON. The member bound is a bound parameter.",
+	},
+	{
+		Path: "backend/services/device-management/internal/intentseam/counts.go", Func: "readCountEvidence", Count: 2,
+		Why: "the intent observation seam's hand-written statement (internal/intentseam), read-only (a READ ONLY transaction). Every device-management table it names carries its own tenant_id = ? bound to the caller's tenant (core.TenantFromContext, refused with ErrNoTenant before any SQL); the counts tests check the built text and its binding and the cost fixtures run it on PostgreSQL 16 and 17. The size probe (octet_length, so a TOASTed body is never fetched) and the bounded body read over revision IDs this snapshot already selected, both WHERE tenant_id = ? AND id IN ?; the batch is capped so neither bind parameters nor resident bodies grow with the work budget.",
+	},
+	{
 		Path: "backend/services/device-management/internal/intentseam/target.go", Func: "resolveTarget", Count: 2,
 		Why: "the two group lookups (entity_groups by token, entity_group_versions by group and version), package constants whose WHERE names tenant_id = ? and deleted_at IS NULL, bound to the caller's tenant; read-only, inside the seam's READ ONLY transaction",
 	},
