@@ -5,7 +5,6 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
@@ -82,6 +81,7 @@ type bootstrapPlan struct {
 	store   mscfg.DatastoreConfiguration
 	rdbCfg  mscfg.MicroserviceDatastoreConfiguration
 	upgrade bool
+	shards  *mscfg.NatsShardGroupsConfiguration
 }
 
 // planBootstrap reads the Job's environment and documents and refuses, before any connection:
@@ -139,7 +139,7 @@ func planBootstrap(getenv func(string) string, instancePath, msDir string) (*boo
 		return nil, err
 	}
 	return &bootstrapPlan{instance: instance, legacy: legacy, owner: owner, store: store,
-		rdbCfg: cfg.RdbConfiguration, upgrade: upgrade == "true"}, nil
+		rdbCfg: cfg.RdbConfiguration, upgrade: upgrade == "true", shards: icfg.Infrastructure.Nats.ShardGroups}, nil
 }
 
 // docLogin accepts the case-insensitive spelling used by the legacy decoder.
@@ -191,13 +191,9 @@ func ownerLogin(instance string, doc mscfg.DatastoreConfiguration, getenv func(s
 	return out, user, nil
 }
 
-// bootstrapMarker is what a fresh affinity instance's marker binds: the resolved-events source,
-// from its start. The relay that reads these is not in this build; the marker records the
-// position a fresh instance starts from, which is the beginning, and is never rewritten.
-func bootstrapMarker(instance string) affinity.Marker {
-	return affinity.Marker{Instance: instance,
-		Topology:        json.RawMessage(`{"sources":["resolved-events"]}`),
-		SourcePositions: json.RawMessage(`{"resolved-events":0}`)}
+// bootstrapMarker binds each physical resolved-events stream at its start.
+func bootstrapMarker(instance string, shards *mscfg.NatsShardGroupsConfiguration) affinity.Marker {
+	return affinity.NewRelayTopology(instance, shards).FreshMarker(instance)
 }
 
 // manager is device-state's relational manager signed in as the schema owner, in owner mode, with
@@ -233,7 +229,7 @@ func (p *bootstrapPlan) run(ctx context.Context) error {
 			}
 		}, nil
 	}
-	return affinity.Bootstrap(ctx, migrate, open, bootstrapMarker(p.instance), p.owner, p.legacy)
+	return affinity.Bootstrap(ctx, migrate, open, bootstrapMarker(p.instance, p.shards), p.owner, p.legacy)
 }
 
 // The pre-upgrade hook runs while previous-release pods can still be purging.

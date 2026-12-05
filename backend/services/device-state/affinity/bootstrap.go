@@ -95,8 +95,10 @@ var (
 )
 
 func jsonObject(name string, raw json.RawMessage) (json.RawMessage, error) {
-	var obj map[string]json.RawMessage
-	if err := json.Unmarshal(raw, &obj); err != nil || obj == nil {
+	var obj map[string]any
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.UseNumber()
+	if !json.Valid(raw) || decoder.Decode(&obj) != nil || obj == nil {
 		return nil, fmt.Errorf("affinity: the marker's %s must be a JSON object", name)
 	}
 	return json.Marshal(obj)

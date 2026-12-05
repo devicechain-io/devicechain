@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"time"
 
 	"github.com/devicechain-io/dc-device-state/affinity"
 	mscfg "github.com/devicechain-io/dc-microservice/config"
@@ -19,10 +20,10 @@ import (
 )
 
 // errAffinityWriterNotBuilt is where an `on` pod stops once every startup check has passed: the
-// relay and the fenced bucket writers are not in this build, and a pod that reached this point
+// fenced bucket writers are not in this build, and a pod that reached this point
 // would otherwise serve with no projection at all.
 var errAffinityWriterNotBuilt = errors.New("projection.deviceAffinity=on refused: the database boundary verified, " +
-	"but the affinity relay and bucket writers are not in this build")
+	"but the fenced affinity bucket writers are not in this build")
 
 // affinityGate is what an `on` pod carries from its configuration into its managers: the legacy
 // role it must prove excluded, and the runtime login it serves as.
@@ -36,6 +37,7 @@ type affinityGate struct {
 	instance string
 	legacy   string
 	runtime  mscfg.DatastoreConfiguration
+	topology *affinity.RelayTopology
 	// db is the runtime login's database, set once the relational manager is initialized.
 	db *gorm.DB
 }
@@ -73,7 +75,13 @@ func (g *affinityGate) verify(ctx context.Context) error {
 	if g.db == nil {
 		return errors.New("projection.deviceAffinity=on refused: the relational store is not initialized")
 	}
-	return affinity.VerifyStartup(ctx, g.db, g.instance, g.legacy)
+	if err := affinity.VerifyStartup(ctx, g.db, g.instance, g.legacy); err != nil {
+		return err
+	}
+	if g.topology != nil {
+		return affinity.VerifyRelayMarker(ctx, g.db, g.topology.FreshMarker(g.instance))
+	}
+	return nil
 }
 
 // afterRdb records the runtime login's database and verifies it, before the broker manager exists.
@@ -84,9 +92,19 @@ func (g *affinityGate) afterRdb(ctx context.Context, m *rdb.RdbManager) error {
 
 // components is the `on` pod's broker oncreate callback: it verifies again — this runs on every
 // broker (re)start — and then refuses, since the writers are not built yet.
-func (g *affinityGate) components(_ *messaging.NatsManager) error {
-	if err := g.verify(context.Background()); err != nil {
+func (g *affinityGate) components(broker *messaging.NatsManager) error {
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	if err := g.verify(ctx); err != nil {
 		return err
+	}
+	if g.topology != nil {
+		if broker == nil {
+			return errors.New("projection.deviceAffinity=on refused: the broker is not initialized")
+		}
+		if err := broker.VerifyProjectionFeeds(ctx, g.topology.Sources, g.topology.Buckets); err != nil {
+			return fmt.Errorf("projection.deviceAffinity=on refused: %w", err)
+		}
 	}
 	return errAffinityWriterNotBuilt
 }

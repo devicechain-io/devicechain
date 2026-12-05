@@ -124,7 +124,7 @@ func TestBootstrapPlanSignsInAsTheOwner(t *testing.T) {
 	require.Equal(t, "acme", m.Microservice.InstanceId)
 	require.Len(t, m.Migrations, len(model.Migrations))
 
-	marker := bootstrapMarker("acme")
+	marker := bootstrapMarker("acme", nil)
 	require.Equal(t, "acme", marker.Instance)
 }
 

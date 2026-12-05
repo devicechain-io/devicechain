@@ -1,0 +1,282 @@
+// Copyright The DeviceChain Authors
+// SPDX-License-Identifier: Apache-2.0
+
+package affinity
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"math"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/devicechain-io/dc-microservice/core"
+	"github.com/devicechain-io/dc-microservice/eventtype"
+	"github.com/devicechain-io/dc-microservice/messaging"
+	"github.com/devicechain-io/dc-microservice/rdb"
+	"github.com/devicechain-io/dc-microservice/resolvedevent"
+	"github.com/nats-io/nats.go"
+	"gorm.io/gorm"
+)
+
+var (
+	ErrRelayGap  = errors.New("projection relay source gap")
+	ErrRelayBusy = errors.New("projection relay source is owned by another worker")
+)
+
+// RelayMember is the bucket feed's wire record. The source coordinates survive
+// replay past JetStream's dedup window and belong in the writer's SQL dedup key.
+type RelayMember struct {
+	Source string `json:"sourceStream"`
+	Seq    uint64 `json:"sourceSequence"`
+	Index  uint32 `json:"memberIndex"`
+	Event  []byte `json:"event"`
+}
+
+type relayProgress struct {
+	Source    string `gorm:"column:source_stream"`
+	First     uint64 `gorm:"column:window_first_seq"`
+	Last      uint64 `gorm:"column:window_last_seq"`
+	Committed uint64 `gorm:"column:committed_seq"`
+}
+
+type relayTx interface {
+	progress(physical, identity string) (relayProgress, error)
+	reserve(identity string, seq uint64) error
+	dispose(member RelayMember, tenant, reason string) error
+	commit(identity string, seq uint64) error
+}
+
+// Relay advances a bounded window of one resolved delivery per Step. Only the
+// relay's durable is settled. Device rows and legacy durables are untouched.
+type Relay struct {
+	topology  RelayTopology
+	js        nats.JetStreamContext
+	sources   []*nats.Subscription
+	placement func(string) (int, error)
+	transact  func(context.Context, string, func(relayTx) error) error
+}
+
+// OpenRelay verifies the owner-written topology and broker feeds before binding
+// any durable. For sharded sources placement must resolve the provisioned
+// placement and return an error if that placement is no longer current.
+func OpenRelay(ctx context.Context, db *gorm.DB, instance, legacy string, topology RelayTopology, js nats.JetStreamContext,
+	placement func(string) (int, error)) (*Relay, error) {
+	if db == nil {
+		return nil, errors.New("projection relay requires a verified runtime database")
+	}
+	if _, err := rdb.VerifyRuntimePrivileges(ctx, db, Schema, RuntimeGrants); err != nil {
+		return nil, err
+	}
+	if err := VerifyStartup(ctx, db, instance, legacy); err != nil {
+		return nil, err
+	}
+	if err := VerifyRelayMarker(ctx, db, topology.FreshMarker(instance)); err != nil {
+		return nil, err
+	}
+	store := relayStore{db: db, owner: rand.Text()}
+	return openRelay(ctx, topology, js, placement, store.transact)
+}
+
+func relayDeviceToken(payload []byte) (string, error) {
+	event, err := resolvedevent.UnmarshalResolvedEvent(payload)
+	if err != nil {
+		return "", err
+	}
+	if event.EventType == eventtype.StateChange {
+		presence, ok := event.Payload.(*resolvedevent.ResolvedStateChangePayload)
+		if !ok {
+			return "", errors.New("invalid state-change payload")
+		}
+		if _, ok := presence.Claim(); !ok {
+			return "", errors.New("invalid presence state")
+		}
+	}
+	return event.SourceDeviceToken, nil
+}
+
+func openRelay(ctx context.Context, topology RelayTopology, js nats.JetStreamContext, placement func(string) (int, error),
+	transact func(context.Context, string, func(relayTx) error) error) (*Relay, error) {
+	if len(topology.Sources) == 0 || len(topology.Buckets) != BucketCount || js == nil ||
+		(len(topology.Sources) > 1 && placement == nil) {
+		return nil, errors.New("projection relay requires verified feeds and source placement")
+	}
+	if err := messaging.VerifyProjectionFeeds(ctx, js, topology.Sources, topology.Buckets); err != nil {
+		return nil, err
+	}
+	r := &Relay{topology: topology, js: js, placement: placement, transact: transact}
+	for _, source := range topology.Sources {
+		sub, err := js.PullSubscribe(source.Filter, source.Durable, nats.Bind(source.Stream, source.Durable))
+		if err != nil {
+			r.Close()
+			return nil, fmt.Errorf("bind projection relay %s: %w", source.Stream, err)
+		}
+		r.sources = append(r.sources, sub)
+	}
+	return r, nil
+}
+
+// Close stops the local pulls while leaving the durable for a successor.
+func (r *Relay) Close() {
+	for _, sub := range r.sources {
+		_ = sub.Unsubscribe()
+	}
+}
+
+// Step returns an error before acknowledging any unsettled work. Retry on
+// transient errors. Stop the affected feed on a gap or placement mismatch.
+func (r *Relay) Step(ctx context.Context, group int) error {
+	if group < 0 || group >= len(r.sources) {
+		return fmt.Errorf("unknown projection relay source group %d", group)
+	}
+	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
+	source := r.topology.Sources[group]
+	var msg *nats.Msg
+	var identity string
+	var seq uint64
+	var committed bool
+	err := r.transact(ctx, source.Stream, func(tx relayTx) error {
+		info, err := r.js.StreamInfo(source.Stream, nats.Context(ctx))
+		if err != nil {
+			return err
+		}
+		identity = source.Stream + "@" + info.Created.UTC().Format(time.RFC3339Nano)
+		progress, err := tx.progress(source.Stream, identity)
+		if err != nil {
+			return err
+		}
+		expected := progress.Committed + 1
+		if info.State.FirstSeq > expected || info.State.LastSeq < progress.Committed {
+			return fmt.Errorf("%w: %s expected %d, stream range %d..%d", ErrRelayGap,
+				source.Stream, expected, info.State.FirstSeq, info.State.LastSeq)
+		}
+		pull, stop := context.WithTimeout(ctx, time.Second)
+		defer stop()
+		msgs, err := r.sources[group].Fetch(1, nats.Context(pull))
+		if err != nil {
+			if info.State.LastSeq >= expected && (errors.Is(err, nats.ErrTimeout) || errors.Is(err, context.DeadlineExceeded)) {
+				if _, getErr := r.js.GetMsg(source.Stream, expected, nats.Context(ctx)); errors.Is(getErr, nats.ErrMsgNotFound) {
+					return fmt.Errorf("%w: %s sequence %d unavailable", ErrRelayGap, source.Stream, expected)
+				}
+			}
+			return err
+		}
+		if len(msgs) != 1 {
+			return fmt.Errorf("projection relay %s: expected one delivery, received %d", source.Stream, len(msgs))
+		}
+		msg = msgs[0]
+		meta, err := msg.Metadata()
+		if err != nil {
+			return err
+		}
+		seq = meta.Sequence.Stream
+		if meta.Stream != source.Stream || meta.Consumer != source.Durable || seq == 0 ||
+			seq > uint64(math.MaxInt64) || seq > expected {
+			return fmt.Errorf("%w: %s expected %d, got %s/%d", ErrRelayGap, source.Stream, expected, meta.Stream, seq)
+		}
+		committed = seq <= progress.Committed
+		if committed {
+			return nil
+		}
+		return tx.reserve(identity, seq)
+	})
+	if err != nil {
+		return err
+	}
+	if !committed {
+		err = r.transact(ctx, source.Stream, func(tx relayTx) error {
+			info, err := r.js.StreamInfo(source.Stream, nats.Context(ctx))
+			if err != nil {
+				return err
+			}
+			if source.Stream+"@"+info.Created.UTC().Format(time.RFC3339Nano) != identity {
+				return fmt.Errorf("%w: source stream %s was replaced", ErrRelayGap, source.Stream)
+			}
+			progress, err := tx.progress(source.Stream, identity)
+			if err != nil {
+				return err
+			}
+			if progress.Committed >= seq {
+				return nil
+			}
+			if progress.First != seq || progress.Last != seq || progress.Committed+1 != seq {
+				return fmt.Errorf("%w: missing reserved window for %s/%d", ErrRelayGap, identity, seq)
+			}
+			if err := r.relayDelivery(ctx, tx, group, identity, seq, msg); err != nil {
+				return err
+			}
+			return tx.commit(identity, seq)
+		})
+		if err != nil {
+			return err
+		}
+	}
+	return msg.AckSync(nats.Context(ctx))
+}
+
+func (r *Relay) relayDelivery(ctx context.Context, tx relayTx, group int, identity string, seq uint64, msg *nats.Msg) error {
+	tenant, ok := messaging.ParseTenantFromSubject(msg.Subject)
+	source := r.topology.Sources[group]
+	if !ok || core.ValidateToken(tenant) != nil ||
+		strings.Replace(source.Filter, ".*.", "."+tenant+".", 1) != msg.Subject {
+		return fmt.Errorf("projection relay %s/%d has invalid subject %q", identity, seq, msg.Subject)
+	}
+	if r.placement != nil {
+		placed, err := r.placement(tenant)
+		if err != nil {
+			return err
+		}
+		if placed != group {
+			return fmt.Errorf("projection relay %s/%d: tenant %q is pinned to source group %d", identity, seq, tenant, placed)
+		}
+	}
+	member := RelayMember{Source: identity, Seq: seq}
+	headers := make(map[string]string, len(msg.Header))
+	for name := range msg.Header {
+		headers[name] = msg.Header.Get(name)
+	}
+	raw := messaging.NewConsumedMessage(msg.Subject, msg.Data, 1, headers, nil)
+	units, marked, err := messaging.SplitEnvelope(raw, tenant, func(string) {}, nil)
+	if err != nil {
+		return tx.dispose(member, tenant, "invalid-envelope")
+	}
+	if !marked {
+		return r.relayMember(ctx, tx, tenant, member, raw.Value)
+	}
+	if len(units) == 0 {
+		return tx.dispose(member, tenant, "empty-envelope")
+	}
+	for _, unit := range units {
+		member.Index, _ = unit.Msg.MemberIndex()
+		if err := r.relayMember(ctx, tx, tenant, member, unit.Msg.Value); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (r *Relay) relayMember(ctx context.Context, tx relayTx, tenant string, member RelayMember, payload []byte) error {
+	token, err := relayDeviceToken(payload)
+	if err != nil || core.ValidateToken(token) != nil {
+		return tx.dispose(member, tenant, "invalid-member")
+	}
+	bucket, err := Bucket(tenant, token)
+	if err != nil {
+		return err
+	}
+	feed := r.topology.Buckets[bucket]
+	member.Event = payload
+	body, err := json.Marshal(member)
+	if err != nil {
+		return err
+	}
+	subject := strings.Replace(feed.Filter, ".*.", "."+tenant+".", 1)
+	id := member.Source + "/" + strconv.FormatUint(member.Seq, 10) + "/" + strconv.FormatUint(uint64(member.Index), 10)
+	_, err = r.js.Publish(subject, body, nats.Context(ctx), nats.ExpectStream(feed.Stream), nats.MsgId(id))
+	return err
+}

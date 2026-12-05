@@ -6,8 +6,7 @@
 // devices at a time across every replica.
 //
 // Nothing here is reachable while projection.deviceAffinity is off, which is the default; the
-// switch still refuses on at startup until the remaining slices (startup exclusion, the bucket
-// feeds and relay, the wired writer) land.
+// switch still refuses on at startup until the fenced bucket writers are wired.
 package affinity
 
 import (

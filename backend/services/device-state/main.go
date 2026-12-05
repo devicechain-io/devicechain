@@ -8,6 +8,7 @@ import (
 	"os"
 	"time"
 
+	"github.com/devicechain-io/dc-device-state/affinity"
 	"github.com/devicechain-io/dc-device-state/config"
 	"github.com/devicechain-io/dc-device-state/graphql"
 	"github.com/devicechain-io/dc-device-state/model"
@@ -116,12 +117,14 @@ var AffinityGate *affinityGate
 
 // newAffinityProjection resolves the `on` pod's logins, before any manager is built, and returns
 // the gate's oncreate callback: it re-verifies on every broker (re)start, then refuses, since the
-// relay and bucket writers are not in this build.
+// fenced bucket writers are not in this build.
 func newAffinityProjection() (projectionFactory, error) {
 	gate, err := newAffinityGate(Microservice.InstanceId, Microservice.InstanceConfiguration.Persistence.Rdb, os.Getenv)
 	if err != nil {
 		return nil, err
 	}
+	topology := affinity.NewRelayTopology(gate.instance, Microservice.InstanceConfiguration.Infrastructure.Nats.ShardGroups)
+	gate.topology = &topology
 	AffinityGate = gate
 	return gate.components, nil
 }
