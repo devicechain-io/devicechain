@@ -311,6 +311,9 @@ type InstanceSpec struct {
 	// +optional
 	ImageVersion string `json:"imageVersion,omitempty"`
 
+	// Recovery selects optional backup and escrow policies.
+	Recovery *RecoverySpec `json:"recovery,omitempty"`
+
 	// Restored reports that this instance's databases were recovered from an
 	// archive rather than created empty. A fact about the instance, never a path:
 	// that a restore happened belongs to anyone reading this, while WHERE the

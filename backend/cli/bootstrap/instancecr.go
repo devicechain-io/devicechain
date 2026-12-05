@@ -499,6 +499,8 @@ func writeInstanceDecl(ctx context.Context, dyn dynamic.Interface, id string, sp
 	}
 	inst.Name = id
 	if existing != nil {
+		// Recovery policy belongs to the declaration and can be edited independently of dcctl.
+		spec.Recovery = existing.Spec.Recovery.DeepCopy()
 		// 🔴 THE RESTORE FACT IS CARRIED FORWARD, and this is the difference between
 		// a declaration and a transcript of the last command line. A restore only
 		// happens when the cluster is CREATED; every re-run after it is flagless, so

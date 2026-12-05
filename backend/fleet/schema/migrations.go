@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // Package schema owns the fleet manager's migration chain. Fleet is a different instance type
-// from the tenant areas: none of its tables is tenant-scoped, and nothing here is served yet.
+// from the tenant areas. Its Provider Preview inventory and grants are scoped to provider projects.
 package schema
 
 import (

@@ -339,6 +339,45 @@ spec:
                 - message: 'provider is immutable: it identifies the kind of cluster
                     this instance was bootstrapped into'
                   rule: self == oldSelf
+              recovery:
+                description: Recovery selects optional backup and escrow policies.
+                properties:
+                  backupPolicyRef:
+                    description: BackupPolicyRef identifies a versioned backup policy.
+                    properties:
+                      name:
+                        description: Name identifies the policy in its catalog.
+                        maxLength: 63
+                        pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
+                        type: string
+                      version:
+                        description: Version identifies the policy revision.
+                        maxLength: 63
+                        pattern: ^[a-zA-Z0-9][a-zA-Z0-9._-]*$
+                        type: string
+                    required:
+                    - name
+                    - version
+                    type: object
+                  escrowPolicyRef:
+                    description: EscrowPolicyRef identifies a versioned root-key escrow
+                      policy.
+                    properties:
+                      name:
+                        description: Name identifies the policy in its catalog.
+                        maxLength: 63
+                        pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
+                        type: string
+                      version:
+                        description: Version identifies the policy revision.
+                        maxLength: 63
+                        pattern: ^[a-zA-Z0-9][a-zA-Z0-9._-]*$
+                        type: string
+                    required:
+                    - name
+                    - version
+                    type: object
+                type: object
               restored:
                 description: |-
                   Restored reports that this instance's databases were recovered from an
@@ -1058,6 +1097,45 @@ spec:
                 - message: 'provider is immutable: it identifies the kind of cluster
                     this instance was bootstrapped into'
                   rule: self == oldSelf
+              recovery:
+                description: Recovery selects optional backup and escrow policies.
+                properties:
+                  backupPolicyRef:
+                    description: BackupPolicyRef identifies a versioned backup policy.
+                    properties:
+                      name:
+                        description: Name identifies the policy in its catalog.
+                        maxLength: 63
+                        pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
+                        type: string
+                      version:
+                        description: Version identifies the policy revision.
+                        maxLength: 63
+                        pattern: ^[a-zA-Z0-9][a-zA-Z0-9._-]*$
+                        type: string
+                    required:
+                    - name
+                    - version
+                    type: object
+                  escrowPolicyRef:
+                    description: EscrowPolicyRef identifies a versioned root-key escrow
+                      policy.
+                    properties:
+                      name:
+                        description: Name identifies the policy in its catalog.
+                        maxLength: 63
+                        pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
+                        type: string
+                      version:
+                        description: Version identifies the policy revision.
+                        maxLength: 63
+                        pattern: ^[a-zA-Z0-9][a-zA-Z0-9._-]*$
+                        type: string
+                    required:
+                    - name
+                    - version
+                    type: object
+                type: object
               restored:
                 description: |-
                   Restored reports that this instance's databases were recovered from an

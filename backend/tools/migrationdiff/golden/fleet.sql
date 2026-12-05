@@ -32,6 +32,24 @@ ALTER TABLE ONLY fleet.import_records
 ALTER TABLE ONLY fleet.import_records ALTER COLUMN id SET DEFAULT nextval('fleet.import_records_id_seq'::regclass);
 ALTER TABLE ONLY fleet.manager_lease
  ADD CONSTRAINT manager_lease_pkey PRIMARY KEY (id);
+ALTER TABLE ONLY fleet.provider_clusters
+ ADD CONSTRAINT provider_clusters_pkey PRIMARY KEY (id);
+ALTER TABLE ONLY fleet.provider_clusters
+ ADD CONSTRAINT provider_clusters_project_id_fkey FOREIGN KEY (project_id) REFERENCES fleet.provider_projects(id);
+ALTER TABLE ONLY fleet.provider_clusters
+ ADD CONSTRAINT provider_clusters_project_id_id_key UNIQUE (project_id, id);
+ALTER TABLE ONLY fleet.provider_instances
+ ADD CONSTRAINT provider_instances_cluster_id_enrollment_uid_instance_uid_key UNIQUE (cluster_id, enrollment_uid, instance_uid);
+ALTER TABLE ONLY fleet.provider_instances
+ ADD CONSTRAINT provider_instances_pkey PRIMARY KEY (id);
+ALTER TABLE ONLY fleet.provider_instances
+ ADD CONSTRAINT provider_instances_project_id_cluster_id_fkey FOREIGN KEY (project_id, cluster_id) REFERENCES fleet.provider_clusters(project_id, id);
+ALTER TABLE ONLY fleet.provider_project_grants
+ ADD CONSTRAINT provider_project_grants_pkey PRIMARY KEY (project_id, issuer, subject, permission);
+ALTER TABLE ONLY fleet.provider_project_grants
+ ADD CONSTRAINT provider_project_grants_project_id_fkey FOREIGN KEY (project_id) REFERENCES fleet.provider_projects(id);
+ALTER TABLE ONLY fleet.provider_projects
+ ADD CONSTRAINT provider_projects_pkey PRIMARY KEY (id);
 ALTER TABLE ONLY fleet.purged_tenants
  ADD CONSTRAINT purged_tenants_pkey PRIMARY KEY (token, epoch);
 ALTER TABLE ONLY fleet.runs
@@ -67,6 +85,7 @@ CREATE INDEX idx_audit_tenant_time ON fleet.audit_events USING btree (tenant_id,
 CREATE INDEX ix_cloud_identities_onboarding_id ON fleet.cloud_identities USING btree (onboarding_id);
 CREATE INDEX ix_cloud_operations_unsettled ON fleet.cloud_operations USING btree (cluster_uid) WHERE (NOT ((status = 'DONE'::text) AND ((error_code IS NULL) OR COALESCE((resolution = ANY (ARRAY['RECONCILED'::text, 'QUARANTINED'::text])), false))));
 CREATE INDEX ix_import_records_cluster_uid ON fleet.import_records USING btree (cluster_uid);
+CREATE INDEX ix_provider_instances_project_id ON fleet.provider_instances USING btree (project_id, id);
 CREATE INDEX ix_writer_slot_transitions_cluster_uid ON fleet.writer_slot_transitions USING btree (cluster_uid);
 CREATE SCHEMA fleet;
 CREATE SEQUENCE fleet.audit_events_id_seq
@@ -209,6 +228,38 @@ CREATE TABLE fleet.manager_lease (
  expires_at timestamp with time zone NOT NULL,
  updated_at timestamp with time zone NOT NULL,
  CONSTRAINT ck_manager_lease_singleton_v1 CHECK ((id = 1))
+);
+CREATE TABLE fleet.provider_clusters (
+ id text NOT NULL,
+ project_id text NOT NULL,
+ registered_enrollment_uid text NOT NULL,
+ current_enrollment_uid text DEFAULT ''::text NOT NULL,
+ enrollment_verified boolean DEFAULT false NOT NULL,
+ connected boolean DEFAULT false NOT NULL,
+ checked_at timestamp with time zone
+);
+CREATE TABLE fleet.provider_instances (
+ id text NOT NULL,
+ project_id text NOT NULL,
+ cluster_id text NOT NULL,
+ enrollment_uid text NOT NULL,
+ instance_name text NOT NULL,
+ instance_uid text,
+ adopted boolean DEFAULT false NOT NULL,
+ deleting boolean DEFAULT false NOT NULL,
+ generation bigint DEFAULT 0 NOT NULL,
+ observed_at timestamp with time zone,
+ spec jsonb,
+ status jsonb
+);
+CREATE TABLE fleet.provider_project_grants (
+ project_id text NOT NULL,
+ issuer text NOT NULL,
+ subject text NOT NULL,
+ permission text NOT NULL
+);
+CREATE TABLE fleet.provider_projects (
+ id text NOT NULL
 );
 CREATE TABLE fleet.purged_tenants (
  token character varying(128) NOT NULL,
