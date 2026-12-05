@@ -220,13 +220,15 @@ func (r *quotaRig) api(i int) *Api { return r.replicas[i%len(r.replicas)] }
 
 // issue asks for a grant and, every third time, sends the same request again as a client
 // retrying an ambiguous reply would. Both answers must name the same reservation.
-func (r *quotaRig) issue(replica int, holder string, tokens int64) (*LocalCredits, error) {
-	req := ReplayQuotaIssue{RequestID: fmt.Sprintf("req-%d", r.requests.Add(1)), Holder: holder, Scope: "mqtt", Tokens: tokens}
+func (r *quotaRig) issue(replica int, holder *LocalCreditHolder, tokens int64) (*LocalCredits, error) {
+	req := holder.Request("mqtt", tokens)
+	request := r.requests.Add(1)
 	first, err := r.api(replica).IssueReplayQuota(r.ctx, quotaRigCeiling, req)
 	if err != nil {
+		holder.CancelRequest(req)
 		return nil, err
 	}
-	if req.RequestID[len(req.RequestID)-1]%3 == 0 {
+	if request%3 == 0 {
 		again, err := r.api(replica+1).IssueReplayQuota(r.ctx, quotaRigCeiling, req)
 		if err != nil {
 			return nil, err
@@ -234,11 +236,11 @@ func (r *quotaRig) issue(replica int, holder string, tokens int64) (*LocalCredit
 		if again.ID != first.ID || again.Tokens != first.Tokens {
 			return nil, fmt.Errorf("duplicate grant: %s/%d then %s/%d", first.ID, first.Tokens, again.ID, again.Tokens)
 		}
-		if NewLocalCredits(again) != NewLocalCredits(first) {
+		if holder.Accept(again) != holder.Accept(first) {
 			return nil, errors.New("duplicate replies installed separate credit counters")
 		}
 	}
-	return NewLocalCredits(first), nil
+	return holder.Accept(first), nil
 }
 
 // release stops spending and closes; every other close is sent twice, as after a lost reply.
@@ -259,6 +261,7 @@ func (r *quotaRig) release(replica int, holder string, c *LocalCredits) error {
 func (r *quotaRig) liveHolder(id int, fences chan<- string) error {
 	incarnation := 1
 	holder := r.holder(fmt.Sprintf("live-%d/%d", id, incarnation))
+	local := NewLocalCreditHolder(r.api(id), holder)
 	var credits *LocalCredits
 	restarted := false
 	for {
@@ -279,12 +282,16 @@ func (r *quotaRig) liveHolder(id int, fences chan<- string) error {
 				credits, restarted = nil, true
 				incarnation++
 				holder = r.holder(fmt.Sprintf("live-%d/%d", id, incarnation))
+				local.Fence()
+				local = NewLocalCreditHolder(r.api(id), holder)
 			} else if !restarted && credits != nil {
 				// Crash: the grant is abandoned unspent and the identity is fenced later.
+				local.Fence()
 				fences <- holder
 				credits, restarted = nil, true
 				incarnation++
 				holder = r.holder(fmt.Sprintf("live-%d/%d", id, incarnation))
+				local = NewLocalCreditHolder(r.api(id), holder)
 			}
 			time.Sleep(5 * time.Millisecond)
 			continue
@@ -296,7 +303,7 @@ func (r *quotaRig) liveHolder(id int, fences chan<- string) error {
 				}
 				credits = nil
 			}
-			next, err := r.issue(id, holder, quotaRigChunk)
+			next, err := r.issue(id, local, quotaRigChunk)
 			if errors.Is(err, ErrReplayQuotaExhausted) {
 				time.Sleep(3 * time.Millisecond)
 				continue
@@ -306,7 +313,7 @@ func (r *quotaRig) liveHolder(id int, fences chan<- string) error {
 			}
 			credits = next
 		}
-		if credits.Spend(1) {
+		if credits.Spend(r.ctx, 1) {
 			r.log.add(time.Now(), 1)
 		}
 		if phase == "busy" {
@@ -389,12 +396,13 @@ func runQuotaRig(t *testing.T, reclaim quotaReclaim) (*quotaRig, float64, string
 
 	// The idle peer takes its grant first, then says nothing until the burst; the missing peer
 	// takes one and is never heard from again.
-	idle, err := rig.issue(0, rig.holder("idle-peer/1"), quotaRigIdle)
+	idleHolder := NewLocalCreditHolder(replicas[0], rig.holder("idle-peer/1"))
+	idle, err := rig.issue(0, idleHolder, quotaRigIdle)
 	require.NoError(t, err)
 	require.EqualValues(t, quotaRigIdle, idle.Reservation.Tokens)
-	missing, err := rig.issue(1, rig.holder("missing-peer/1"), quotaRigChunk)
+	missingHolder := NewLocalCreditHolder(replicas[1], rig.holder("missing-peer/1"))
+	_, err = rig.issue(1, missingHolder, quotaRigChunk)
 	require.NoError(t, err)
-	_ = missing
 
 	rig.start = time.Now()
 	var group sync.WaitGroup
@@ -428,7 +436,7 @@ func runQuotaRig(t *testing.T, reclaim quotaReclaim) (*quotaRig, float64, string
 		for rig.phase() != "burst" {
 			time.Sleep(time.Millisecond)
 		}
-		for idle.Spend(1) {
+		for idle.Spend(rig.ctx, 1) {
 			rig.log.add(time.Now(), 1)
 		}
 		errs <- rig.release(0, rig.holder("idle-peer/1"), idle)
@@ -440,6 +448,7 @@ func runQuotaRig(t *testing.T, reclaim quotaReclaim) (*quotaRig, float64, string
 		for rig.phase() != "done" {
 			if time.Since(rig.start) > quotaRigBusy/2 && !fenced[rig.holder("missing-peer/1")] {
 				fenced[rig.holder("missing-peer/1")] = true
+				missingHolder.Fence()
 				if err := replicas[1].FenceReplayQuotaHolder(rig.ctx, rig.holder("missing-peer/1")); err != nil {
 					errs <- err
 					return
@@ -601,7 +610,7 @@ func TestIntegrationReplayQuotaEdgeCases(t *testing.T) {
 	require.Equal(t, 25.0, account.Burst)
 	require.LessOrEqual(t, account.Free+float64(account.Reserved), 25.0)
 
-	// Closed reservations leave once their idempotency window has passed, and open ones never do.
+	// Closed reservations leave once their holders are fenced and retention has elapsed.
 	// A refused issue still commits the raised ceiling, so the retry refills at the new rate.
 	faster := ReplayQuotaCeiling{Version: 3, RatePerSecond: 1000, Burst: 25}
 	open, err := a.IssueReplayQuota(ctx, faster, ReplayQuotaIssue{RequestID: "open", Holder: "pod/4", Scope: "mqtt", Tokens: 1})
@@ -610,6 +619,8 @@ func TestIntegrationReplayQuotaEdgeCases(t *testing.T) {
 		open, err = a.IssueReplayQuota(ctx, faster, ReplayQuotaIssue{RequestID: "open", Holder: "pod/4", Scope: "mqtt", Tokens: 1})
 	}
 	require.NoError(t, err)
+	require.NoError(t, a.FenceReplayQuotaHolder(ctx, "pod/1"))
+	require.NoError(t, a.FenceReplayQuotaHolder(ctx, held.Holder))
 	_, err = a.PruneReplayQuotaReservations(ctx, time.Now().Add(ReplayQuotaReservationRetention+time.Hour))
 	require.NoError(t, err)
 	var left []ReplayQuotaReservation
@@ -630,6 +641,9 @@ func TestIntegrationReplayQuotaMigrationIsRerunnable(t *testing.T) {
 	version := NewReplayQuotaCeilingVersionSchema()
 	require.NoError(t, version.Migrate(sys))
 	require.NoError(t, version.Migrate(sys), "the ceiling version migration is rerunnable")
+	epoch := NewReplayQuotaEpochSchema()
+	require.NoError(t, epoch.Migrate(sys))
+	require.NoError(t, epoch.Migrate(sys), "the database epoch migration is rerunnable")
 	require.Error(t, sys.Exec(`INSERT INTO "event-management".replay_quota_holder_fences (holder, fenced_at, tenant_id)
 		VALUES ('h', now(), 'acme')`).Error, "a fence belongs to no tenant")
 }

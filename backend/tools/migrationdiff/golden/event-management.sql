@@ -307,7 +307,8 @@ CREATE TABLE "event-management".replay_quota_accounts (
  refill_at timestamp with time zone NOT NULL,
  pending_rate double precision,
  pending_burst double precision,
- ceiling_version bigint DEFAULT 0 NOT NULL
+ ceiling_version bigint DEFAULT 0 NOT NULL,
+ epoch text DEFAULT ''::text NOT NULL
 );
 CREATE TABLE "event-management".replay_quota_holder_fences (
  holder character varying(200) NOT NULL,
@@ -328,6 +329,7 @@ CREATE TABLE "event-management".replay_quota_reservations (
  close_reason text,
  created_at timestamp with time zone NOT NULL,
  closed_at timestamp with time zone,
+ epoch text DEFAULT ''::text NOT NULL,
  CONSTRAINT replay_quota_reservations_positive CHECK ((tokens > 0))
 );
 CREATE TABLE "event-management".replay_receipts (

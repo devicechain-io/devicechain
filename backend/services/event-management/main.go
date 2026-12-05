@@ -610,6 +610,9 @@ func afterMicroserviceInitialized(ctx context.Context) error {
 				return err
 			}
 			if infra.Messaging.FailedEventReplay {
+				// Coordinator ruling on Blocker 3. #3540 never shipped in a tag,
+				// and v1.12 strips the replay key and refuses enablement. This
+				// branch has no Preview-on installations to bridge.
 				ceiling, err := replayCeilingAfterPublisherRolloutFence(ctx)
 				if err != nil {
 					log.Warn().Err(err).Msg("Failed-event replay unavailable")
