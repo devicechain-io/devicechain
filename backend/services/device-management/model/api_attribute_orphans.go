@@ -15,6 +15,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus/promauto"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
+	"gorm.io/gorm/logger"
 )
 
 const attributeOrphanBatchSize = 1000
@@ -104,7 +105,7 @@ func deviceAttributes(tx *gorm.DB) *gorm.DB {
 var fleetOrphanProbeTimeout = "5s"
 
 // HasOrphanedDeviceAttributes is the activation gate's question, which is whether ANY orphan
-// remains, not how many: each table is asked for one orphan (LIMIT 1), so a tenant that
+// remains, not how many: each table is asked for one orphan (firstOrphan), so a tenant that
 // has one answers at the first it finds instead of counting the rest. It is bounded like the count,
 // and an error (that bound included) is returned as an error, never as an answer: the caller must
 // not read "could not tell" as "orphans remain" or as "none remain".
@@ -129,24 +130,52 @@ func (api *Api) HasOrphanedDeviceAttributes(ctx context.Context) (bool, error) {
 // callback scopes each to tx's tenant; the intent seam's readiness answer runs them in its own
 // bounded snapshot.
 func hasOrphanedDeviceAttributesOn(tx *gorm.DB) (bool, error) {
-	var hits []uint
 	for _, rows := range orphanAttributeHalves(tx) {
-		hits = hits[:0]
 		// entity_id is covered by the probe indexes. Selecting the attribute
 		// primary key would require visiting the heap.
-		if err := rows.Limit(1).Pluck("entity_id", &hits).Error; err != nil {
-			return false, err
-		}
-		if len(hits) != 0 {
-			return true, nil
+		found, err := firstOrphan(tx, rows, "entity_id")
+		if err != nil || found {
+			return found, err
 		}
 	}
-	if err := tx.Model(&AttributeGeneration{}).
-		Where(clause.Expr{SQL: generationOwnerMissing}).
-		Limit(1).Pluck("id", &hits).Error; err != nil {
-		return false, err
+	return firstOrphan(tx, tx.Model(&AttributeGeneration{}).Where(clause.Expr{SQL: generationOwnerMissing}), "id")
+}
+
+// firstOrphan answers whether rows (a typed, tenant-scoped orphan probe) holds any row, reading
+// at most the first.
+//
+// On PostgreSQL the probe is planned for ALL of its rows and only then cut to the first: it is
+// the body of a MATERIALIZED CTE, which the planner plans for every row (a CTE's plan never
+// takes its reader's LIMIT), and whose reader stops at the first row the CTE yields. A plain
+// LIMIT 1 is planned for the first row instead, and the planner expects an anti-join to keep a
+// large share of its rows (half of them on the acceptance fixture), so it costs the first orphan
+// as found almost at once. On that estimate a nested loop (one owner lookup per attribute row)
+// and the merge or hash anti-join (the tenant's devices read once) differ by a fraction of a
+// cost unit, and which one wins turns on the statistics sample and the host's planner settings.
+// A tenant without orphans, the ordinary case, reads every row either way: on 500,000 devices
+// the 3.5 million owner lookups took over 8 s against under 1 s for the merge, so the 5 s
+// readiness budget was met or missed by the sample. Planned for all its rows, the per-row
+// lookup costs what it costs and is not chosen.
+//
+// The typed statement is built first, dry, so the tenant callback scopes it exactly as it scopes
+// the count and the sweep, and a statement it refuses (no tenant) is refused here.
+func firstOrphan(tx *gorm.DB, rows *gorm.DB, column string) (bool, error) {
+	var hits []uint
+	if tx.Dialector.Name() != "postgres" {
+		err := rows.Limit(1).Pluck(column, &hits).Error
+		return len(hits) != 0, err
 	}
-	return len(hits) != 0, nil
+	// Discard: a dry build is not a statement, and must not be logged or traced as one.
+	probe := rows.Session(&gorm.Session{DryRun: true, Logger: logger.Discard}).Select(column).Find(&hits)
+	if probe.Error != nil {
+		return false, probe.Error
+	}
+	if probe.Statement.SQL.Len() == 0 {
+		return false, errors.New("the orphan probe built no statement")
+	}
+	err := tx.Raw("WITH orphan_probe AS MATERIALIZED (?) SELECT "+column+" FROM orphan_probe LIMIT 1", probe).
+		Find(&hits).Error
+	return len(hits) != 0, err
 }
 
 // attributeOrphanSweepLockKey is the fixed session advisory lock that admits ONE replica to a
