@@ -1,0 +1,192 @@
+// Copyright The DeviceChain Authors
+// SPDX-License-Identifier: Apache-2.0
+
+package bulkevidence
+
+import (
+	"fmt"
+	"reflect"
+	"strings"
+
+	"github.com/devicechain-io/dc-microservice/ledger"
+)
+
+type bodyState struct {
+	header            Header
+	counts            Counts
+	lastContract      int64
+	hasActiveContract bool
+	contracts         map[int64]struct{}
+	resolutions       map[int64]struct{}
+}
+
+func (s *bodyState) readHeader(line []byte) error {
+	if err := checkJSON(line); err != nil {
+		return err
+	}
+	if err := decodeCanonical(line, &s.header); err != nil {
+		return err
+	}
+	h := s.header
+	if h.Type != "header" || h.Kind != "config.set" || h.DriverProtocol != 1 || h.TargetKind != "DEVICE_LIST" {
+		return fmt.Errorf("%w: unsupported header, operation kind, driver protocol or target kind", ErrSchema)
+	}
+	if h.IssuerID == "" || h.TenantID == "" || h.ChangeToken == "" || h.Name == "" ||
+		h.Initiator == "" || h.ExecutionEpoch < 0 || h.ContractVersion < 1 ||
+		!validDigest(h.RequestDigest) || !validDigest(h.PlanDigest) || !validDigest(h.ContractDigest) ||
+		!validIntent(h.Intent.configIntent()) || !validLimits(h.ConfiguredLimits) || !validLimits(h.EffectiveLimits) {
+		return fmt.Errorf("%w: invalid header fields", ErrSchema)
+	}
+	if h.TargetCount < 1 || h.TargetCount > MaxTargets {
+		return fmt.Errorf("%w: target count in header", ErrLimit)
+	}
+	if !oneOf(h.DispatchState, "DISPATCHED", "ABORTED") ||
+		!oneOf(h.EvidenceState, "OPEN", "CLOSED") || h.Unsettled != (h.EvidenceState == "OPEN") {
+		return fmt.Errorf("%w: dispatch or evidence state", ErrSchema)
+	}
+	s.contracts = make(map[int64]struct{})
+	s.resolutions = make(map[int64]struct{})
+	return nil
+}
+
+func validIntent(i ConfigIntent) bool {
+	if i.Key == "" || strings.TrimSpace(i.Key) != i.Key || len(i.Key) > 256 || (i.OverrideAll && !i.Reverse) || (i.Unset && i.Reverse) {
+		return false
+	}
+	if i.Unset || i.Reverse {
+		return i.Value == nil && i.ValueType == ""
+	}
+	return i.Value != nil && oneOf(i.ValueType, "STRING", "LONG", "DOUBLE", "BOOLEAN", "JSON")
+}
+
+func validLimits(l Limits) bool {
+	return l.SettleDeadlineSeconds > 0 &&
+		(l.MaxPostsPerSecond == nil || *l.MaxPostsPerSecond > 0) &&
+		(l.FailureThreshold == nil || *l.FailureThreshold > 0) &&
+		(l.AmbiguityThreshold == nil || *l.AmbiguityThreshold > 0)
+}
+
+func oneOf(value string, options ...string) bool {
+	for _, option := range options {
+		if value == option {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *bodyState) readRecord(kind string, raw []byte) error {
+	switch kind {
+	case "contract":
+		var c Contract
+		if err := decodeCanonical(raw, &c); err != nil {
+			return err
+		}
+		return s.addContract(c)
+	case "target":
+		var t Target
+		if err := decodeCanonical(raw, &t); err != nil {
+			return err
+		}
+		return s.addTarget(t)
+	case "event":
+		var e Event
+		if err := decodeCanonical(raw, &e); err != nil {
+			return err
+		}
+		return s.addEvent(e)
+	default:
+		return fmt.Errorf("%w: unexpected record type", ErrSchema)
+	}
+}
+
+func (s *bodyState) addContract(c Contract) error {
+	if s.counts.Targets != 0 || s.counts.Events != 0 || c.Version <= s.lastContract {
+		return fmt.Errorf("%w: contract order", ErrSchema)
+	}
+	b := c.Body
+	if b.V != Version || b.Kind != s.header.Kind || !validIntent(b.Intent) || !validLimits(b.Safety) ||
+		b.Approval.Kind != "HUMAN_DIRECT" || b.Approval.PolicyVersion != 1 ||
+		c.ApprovalKind != b.Approval.Kind || c.PolicyVersion != b.Approval.PolicyVersion || c.ProposedBy == "" {
+		return fmt.Errorf("%w: invalid contract fields", ErrSchema)
+	}
+	if b.PlanDigest != s.header.PlanDigest {
+		return fmt.Errorf("%w: contract plan digest differs from header", ErrIntegrity)
+	}
+	// The persisted digest normalizes the override set before hashing. In
+	// particular, an ordinary operation's body can store null for the set.
+	digest, err := ledger.ContractDigest(ledger.ContractDigestInput{
+		V: b.V, Kind: b.Kind, Intent: b.Intent, PlanDigest: b.PlanDigest,
+		Safety: ledger.Safety(b.Safety), Overrides: ledger.Overrides(b.Overrides), Approval: ledger.Approval(b.Approval),
+	})
+	if err != nil || digest != c.Digest {
+		return fmt.Errorf("%w: contract digest", ErrIntegrity)
+	}
+	if c.Version == s.header.ContractVersion {
+		if c.Digest != s.header.ContractDigest || !reflect.DeepEqual(b.Intent, s.header.Intent.configIntent()) {
+			return fmt.Errorf("%w: active contract differs from header", ErrIntegrity)
+		}
+		s.hasActiveContract = true
+	}
+	s.counts.Contracts++
+	s.lastContract = c.Version
+	s.contracts[c.Version] = struct{}{}
+	return nil
+}
+
+func (s *bodyState) addTarget(t Target) error {
+	if s.counts.Targets == MaxTargets {
+		return fmt.Errorf("%w: target records", ErrLimit)
+	}
+	if s.counts.Events != 0 || t.Ordinal != s.counts.Targets+1 {
+		return fmt.Errorf("%w: target record order or ordinal", ErrSchema)
+	}
+	if t.Redacted && t.TargetToken != nil {
+		return fmt.Errorf("%w: redacted target has a token", ErrSchema)
+	}
+	if !oneOf(t.Posting, "PLANNED", "POSTED", "REFUSED", "SKIPPED", "CANCELLED", "DISPATCHING", "POSTING_UNKNOWN") ||
+		t.Attempts < 0 || (t.Settlement != nil && (t.Posting != "POSTED" ||
+		!oneOf(*t.Settlement, "CONFIRMED", "FAILED", "SUPERSEDED", "AMBIGUOUS", "RESOLVED_CONFIRMED", "RESOLVED_FAILED"))) ||
+		(t.EvidenceBasis != nil && !oneOf(*t.EvidenceBasis, "REPORT_LOG", "LATEST_STATE")) {
+		return fmt.Errorf("%w: target outcome", ErrSchema)
+	}
+	if s.header.EvidenceState == "CLOSED" && t.Posting == "POSTED" &&
+		(t.Settlement == nil || (*t.Settlement == "AMBIGUOUS" && !t.Redacted)) {
+		return fmt.Errorf("%w: closed evidence has an unsettled target", ErrSchema)
+	}
+	if t.ResolutionEvent != nil {
+		s.resolutions[*t.ResolutionEvent] = struct{}{}
+	}
+	s.counts.Targets++
+	return nil
+}
+
+func (s *bodyState) addEvent(e Event) error {
+	if s.counts.Events == MaxEvents {
+		return fmt.Errorf("%w: event records", ErrLimit)
+	}
+	if e.Ref != s.counts.Events+1 {
+		return fmt.Errorf("%w: event reference order", ErrSchema)
+	}
+	if !oneOf(e.Kind, "CREATE", "START", "PAUSE", "RESUME", "ABORT", "HANDOVER", "EXPIRE",
+		"AUTO_PAUSE", "DISPATCHED", "OVERRIDE_CHANGED", "REVERSED", "REDACTED",
+		"RESOLUTION", "VERDICT", "CONTRADICTING_EVIDENCE", "RETENTION_WARNING") {
+		return fmt.Errorf("%w: unknown journal event kind", ErrSchema)
+	}
+	if e.Ordinal != nil && (*e.Ordinal < 1 || *e.Ordinal > s.counts.Targets) {
+		return fmt.Errorf("%w: event refers to an absent target", ErrSchema)
+	}
+	if e.ContractVersion != nil {
+		if _, exists := s.contracts[*e.ContractVersion]; !exists {
+			return fmt.Errorf("%w: event refers to an absent contract", ErrSchema)
+		}
+	}
+	if e.RefEvent != nil && (*e.RefEvent < 1 || *e.RefEvent >= e.Ref) {
+		return fmt.Errorf("%w: event reference must name an earlier event", ErrSchema)
+	}
+	if e.Kind == "RESOLUTION" {
+		delete(s.resolutions, e.Ref)
+	}
+	s.counts.Events++
+	return nil
+}
