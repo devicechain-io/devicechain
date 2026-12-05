@@ -1177,6 +1177,9 @@ func buildEventSources(peers *svcclient.Peers) error {
 				// INITIALIZE phase and readers and writers are created in START, so there
 				// is nothing to wire here yet.
 				gateway.UseDeviceShares(shares)
+				if readingPublisher != nil {
+					gateway.UseLiveReadingCredits(readingPublisher.Spend)
+				}
 				GatewaySource = gateway
 				if LagCredit != nil {
 					gateway.UseLagCredit(LagCredit, processor.StreamCapture)
@@ -1192,6 +1195,9 @@ func buildEventSources(peers *svcclient.Peers) error {
 				StoreSource.UsePlacementUnavailableCounter(PlacementUnavailableCounter)
 				wirePlacementHold(StoreSource)
 				StoreSource.UseMessageStore()
+				if readingPublisher != nil {
+					StoreSource.UseLiveReadingCredits(readingPublisher.Spend)
+				}
 				// The SAME shares: a device's current traffic on either path spends one allowance, and
 				// each path's backlog is metered on that path's own timeline (see DeviceShare).
 				StoreSource.UseDeviceShares(shares)
@@ -1274,6 +1280,9 @@ func buildEventSources(peers *svcclient.Peers) error {
 				}
 			}
 			http.UseIngestChecks(buildIngestChecks(peers))
+			if readingPublisher != nil {
+				http.UseLiveReadingCredits(readingPublisher.Spend, quotaHTTPBinding(peers))
+			}
 			// ... and the command pull, which answers 503 the same way.
 			if route := buildCommandPullRoute(peers); route != nil {
 				if err := http.UseCommandPull(route); err != nil {
@@ -2017,6 +2026,9 @@ func afterMicroserviceInitialized(ctx context.Context) error {
 	}
 
 	servicePeers = svcclient.NewPeers(Microservice.InstanceConfiguration.Infrastructure, Microservice.FunctionalArea)
+	if err := loadReadingPublisher(); err != nil {
+		return err
+	}
 
 	// The metering mode is read from the environment (see IngestMeteringEnv), and a mode this build
 	// cannot run stops the service here rather than running a different gate than the one asked for.
@@ -2094,6 +2106,10 @@ func afterMicroserviceStarted(ctx context.Context) error {
 	err := Svc.Start(ctx)
 	if err != nil {
 		return err
+	}
+
+	if readingPublisher != nil {
+		go readingPublisher.Run(ctx)
 	}
 
 	// Start each event source.

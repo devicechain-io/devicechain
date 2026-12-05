@@ -41,4 +41,33 @@ func TestLiveCreditIsSpentWhenThePublishAckIsLost(t *testing.T) {
 	record, err := manager.js.GetMsg(stream, 1)
 	require.NoError(t, err)
 	require.Equal(t, msg.Value, record.Data)
+
+	// A caller can resubmit the already-built message after an unknown
+	// result. It must still carry the debit from the first attempt.
+	retry, cancelRetry := context.WithTimeout(core.WithTenant(t.Context(), "acme"), time.Second)
+	defer cancelRetry()
+	require.Error(t, writer.WriteMessages(retry, msg))
+	require.Equal(t, 1, spent)
+}
+
+func TestEnvelopeChargesUnsentMembersTogetherAndReusesDebitsOnRetry(t *testing.T) {
+	var requests []int
+	var funded bool
+	engine := RoundEngine{cfg: RoundEngineConfig{SpendReadings: func(tenant string, units int) bool {
+		require.Equal(t, "acme", tenant)
+		requests = append(requests, units)
+		return funded
+	}}}
+	members := []RoundMember{
+		{readingDebit: &roundReadingDebit{units: 2}},
+		{readingDebit: &roundReadingDebit{units: 3}},
+		{}, // backlog member is not a live reading
+	}
+	round := engine.withRoundReadingDebit(Message{}, "acme", members)
+	require.False(t, round.liveReadingCredit())
+	funded = true
+	require.True(t, round.liveReadingCredit())
+	retry := engine.withRoundReadingDebit(Message{}, "acme", members[1:])
+	require.True(t, retry.liveReadingCredit())
+	require.Equal(t, []int{5, 5}, requests)
 }

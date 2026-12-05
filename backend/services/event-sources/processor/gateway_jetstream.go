@@ -84,9 +84,10 @@ func NewInboundWriter(nmgr *messaging.NatsManager, window int) (messaging.Ordere
 
 // pendingPublish is one built message on its way from a decode worker to the submitter.
 type pendingPublish struct {
-	ctx  context.Context
-	msg  messaging.Message
-	done func(error)
+	ctx          context.Context
+	msg          messaging.Message
+	done         func(error)
+	liveReadings int
 	// pos is where the captured message came from, set only in envelope mode (see
 	// capture_envelope.go) and only for a message that can be named.
 	pos *capturePos
@@ -468,7 +469,7 @@ func (es *GatewayJetStreamSource) submitter(publishes chan<- pendingPublish) Dec
 			msg = msg.WithTraceContext(event.TraceContext)
 			ctx = msg.Context(ctx)
 		}
-		publishes <- pendingPublish{ctx: ctx, msg: msg, done: done, pos: pos}
+		publishes <- pendingPublish{ctx: ctx, msg: msg, done: done, pos: pos, liveReadings: event.LiveReadingUnits}
 	}
 }
 

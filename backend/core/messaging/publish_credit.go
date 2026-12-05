@@ -5,6 +5,7 @@ package messaging
 
 import (
 	"errors"
+	"sync"
 
 	nats "github.com/nats-io/nats.go"
 )
@@ -15,7 +16,20 @@ var ErrLiveReadingCredit = errors.New("messaging: no live reading credits for th
 // runs once, after local publish checks and before the first send. Retries of
 // that send use the same debit.
 func (m Message) WithLiveReadingCredit(spend func() bool) Message {
-	m.liveReadingCredit = spend
+	if spend == nil {
+		m.liveReadingCredit = nil
+		return m
+	}
+	var mu sync.Mutex
+	var charged bool
+	m.liveReadingCredit = func() bool {
+		mu.Lock()
+		defer mu.Unlock()
+		if !charged {
+			charged = spend()
+		}
+		return charged
+	}
 	return m
 }
 

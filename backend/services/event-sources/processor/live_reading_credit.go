@@ -12,5 +12,6 @@ type LiveReadingSpend func(tenant, source string, readings int) bool
 func (s LiveReadingSpend) bind(event *model.UnresolvedEvent, tenant, source string, readings int) {
 	if s != nil && readings > 0 {
 		event.LiveReadingCredit = func() bool { return s(tenant, source, readings) }
+		event.LiveReadingUnits = readings
 	}
 }

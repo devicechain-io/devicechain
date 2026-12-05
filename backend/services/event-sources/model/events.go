@@ -18,6 +18,7 @@ type UnresolvedEvent struct {
 	// LiveReadingCredit is assigned by ingress after it establishes source
 	// provenance. The durable writer invokes it at the publish boundary.
 	LiveReadingCredit func() bool `json:"-"`
+	LiveReadingUnits  int         `json:"-"`
 	// TraceContext is local pipeline metadata; it is never serialized.
 	TraceContext context.Context `json:"-"`
 	Source       string

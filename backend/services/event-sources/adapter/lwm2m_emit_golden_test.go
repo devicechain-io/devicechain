@@ -46,14 +46,15 @@ func writtenDigest(t *testing.T, w *fakeWriter) string {
 	return hex.EncodeToString(h.Sum(nil))
 }
 
-// readerOnlyFields drops the zero values of fields added to Message for consumers.
+// nonWireFields drops the zero values of fields added to Message for consumers
+// and the process-local reservation callback.
 // This preserves the original producer snapshot while still detecting a producer
 // that sets broker delivery metadata, including the stream's creation time.
-var readerOnlyFields = regexp.MustCompile(`, onAck:\(func\(\)\)\(nil\)|, (member|split):\(\*messaging\.\w+\)\(nil\)|, NumPending:0x0|, traceContext:context\.Context\(nil\)|, traceMembers:\[\]messaging\.TraceMember\(nil\)|` +
+var nonWireFields = regexp.MustCompile(`liveReadingCredit:\(func\(\) bool\)\(nil\), |, onAck:\(func\(\)\)\(nil\)|, (member|split):\(\*messaging\.\w+\)\(nil\)|, NumPending:0x0|, traceContext:context\.Context\(nil\)|, traceMembers:\[\]messaging\.TraceMember\(nil\)|` +
 	regexp.QuoteMeta(fmt.Sprintf(", StreamGeneration:%#v", time.Time{})))
 
 func publishedForm(m messaging.Message) string {
-	return readerOnlyFields.ReplaceAllString(fmt.Sprintf("%#v", m), "")
+	return nonWireFields.ReplaceAllString(fmt.Sprintf("%#v", m), "")
 }
 
 func TestPublishedFormRetainsSetStreamGeneration(t *testing.T) {

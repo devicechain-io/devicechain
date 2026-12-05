@@ -25,6 +25,7 @@ import (
 const (
 	capabilityScheme = "devicechain-reading-quota"
 	maxControlBytes  = 4096
+	controlDeadline  = 2 * time.Second
 	MaxGrant         = 4096
 )
 
@@ -130,7 +131,8 @@ func Handler(instance string, authority Authority, concurrent int) http.Handler 
 			w.WriteHeader(http.StatusMethodNotAllowed)
 			return
 		}
-		ctx := r.Context()
+		ctx, cancel := context.WithTimeout(r.Context(), controlDeadline)
+		defer cancel()
 		switch r.URL.Path {
 		case "/issue":
 			var req Issue

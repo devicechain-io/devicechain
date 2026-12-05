@@ -130,7 +130,14 @@ func TestHttpIngestAnswers503InsteadOfEvictingUnreadEvents(t *testing.T) {
 		}
 		return credcheck.Rejected
 	})
-	source.UseIngestChecks(&processor.IngestChecks{Credential: check})
+	source.UseIngestChecks(&processor.IngestChecks{Credential: quotaHTTPVerifier(func(ctx context.Context, tenant string, p credcheck.Presented) credcheck.Verdict {
+		if tenant == "unverified" {
+			// The ordinary policy can admit an event even when it has no
+			// credential evidence usable by the replay quota authority.
+			return credcheck.Accepted
+		}
+		return check.Verify(ctx, tenant, p)
+	})})
 	source.UseLiveReadingCredits(func(tenant, scope string, n int) bool {
 		if tenant != "acme" || scope != "http1" {
 			return false
@@ -198,6 +205,28 @@ func TestHttpIngestAnswers503InsteadOfEvictingUnreadEvents(t *testing.T) {
 	require.Equal(t, "10", retryAfter, "a backpressure 503 must say when to retry")
 	require.Equal(t, float64(posts-18), testutil.ToFloat64(BackpressureCounter.WithLabelValues("http1")),
 		"every refused POST is counted against its source")
+
+	// Free the backed-up stream, then suppress the next PubAck at the broker.
+	// The accepted payload is really stored even though HTTP has to answer 503.
+	require.NoError(t, js.PurgeStream(inbound))
+	info.Config.NoAck = true
+	_, err = js.UpdateStream(&info.Config)
+	require.NoError(t, err)
+	NatsManager.MeasureBackpressureForTesting(t, streams.InboundEvents)
+	require.NoError(t, NatsManager.Backpressure(streams.InboundEvents))
+	resp := post("acme", valid)
+	require.Equal(t, http.StatusServiceUnavailable, resp.StatusCode)
+	require.Empty(t, resp.Header.Get("Retry-After"))
+	require.EqualValues(t, accepted+1, spent.Load(), "an ambiguous publish spends a shared credit")
+	info, err = js.StreamInfo(inbound)
+	require.NoError(t, err)
+	require.EqualValues(t, 1, info.State.Msgs)
+
+	require.Equal(t, http.StatusServiceUnavailable, post("unverified", valid).StatusCode)
+	require.EqualValues(t, accepted+1, spent.Load(), "an unauthenticated policy acceptance cannot debit the budget")
+	info, err = js.StreamInfo(inbound)
+	require.NoError(t, err)
+	require.EqualValues(t, 2, info.State.Msgs, "an unbound HTTP route retains its ordinary ingest behavior")
 }
 
 type quotaHTTPVerifier func(context.Context, string, credcheck.Presented) credcheck.Verdict

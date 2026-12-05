@@ -51,7 +51,11 @@ func (a quotaAuthority) Issue(ctx context.Context, source readingquota.Source, r
 		return readingquota.Grant{}, readingquota.ErrUnavailable
 	}
 	resolve := func(ctx context.Context) model.ReplayQuotaCeiling { return a.ceiling(ctx, source.Tenant) }
-	reservation, err := a.api.IssueReplayQuota(ctx, resolve(ctx).WithAuthority(resolve), model.ReplayQuotaIssue{
+	current := resolve(ctx)
+	if current.Version <= 0 {
+		return readingquota.Grant{}, readingquota.ErrUnavailable
+	}
+	reservation, err := a.api.IssueReplayQuota(ctx, current.WithAuthority(resolve), model.ReplayQuotaIssue{
 		RequestID: req.RequestID, Tokens: req.Tokens, Holder: source.Holder, Scope: source.Scope,
 		Generation: int64(source.Generation),
 	})

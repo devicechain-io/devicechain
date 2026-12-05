@@ -606,6 +606,9 @@ func afterMicroserviceInitialized(ctx context.Context) error {
 			if err := wireRollupTail(ctx); err != nil {
 				return err
 			}
+			if err := configureReadingQuota(peers); err != nil {
+				return err
+			}
 			if infra.Messaging.FailedEventReplay {
 				// Coordinator ruling on Blocker 3. #3540 never shipped in a tag,
 				// and v1.12 strips the replay key and refuses enablement. This
@@ -719,6 +722,9 @@ func afterMicroserviceStarted(ctx context.Context) error {
 		defer close(failedReplayDone)
 		replay.Run(work)
 	}()
+	if Microservice.InstanceConfiguration.Infrastructure.Messaging.FailedEventReplay {
+		go runReplayResolverProbe(work)
+	}
 
 	// Start the backfill worker, if it is on.
 	if BackfillWorker != nil {
@@ -747,11 +753,16 @@ func afterMicroserviceStarted(ctx context.Context) error {
 		}
 	}
 
-	return nil
+	return startReadingQuota()
 }
 
 // Called before microservice has been stopped.
 func beforeMicroserviceStopped(ctx context.Context) error {
+	if readingQuotaServer != nil {
+		if err := readingQuotaServer.Shutdown(ctx); err != nil {
+			return err
+		}
+	}
 	if replayBroker != nil {
 		defer replayBroker.Close()
 	}

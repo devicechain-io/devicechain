@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/core"
@@ -15,6 +16,30 @@ import (
 	"github.com/devicechain-io/dc-microservice/resolvedevent"
 	nats "github.com/nats-io/nats.go"
 )
+
+var ErrReplayResolverPermission = errors.New("replay resolver permission denied")
+
+// ProbeReplayResolver checks the requester grant with a read-only round trip.
+// The caller owns this dedicated connection. NATS reports subject permission
+// violations asynchronously, independently of the request's timeout.
+func ProbeReplayResolver(ctx context.Context, conn *nats.Conn, instance string) error {
+	denied := make(chan struct{}, 1)
+	conn.SetErrorHandler(func(_ *nats.Conn, _ *nats.Subscription, err error) {
+		if strings.Contains(strings.ToLower(err.Error()), "permissions violation") {
+			select {
+			case denied <- struct{}{}:
+			default:
+			}
+		}
+	})
+	_, err := replayDeviceIDWatermark(ctx, conn, instance)
+	select {
+	case <-denied:
+		return ErrReplayResolverPermission
+	default:
+		return err
+	}
+}
 
 func ReplayResolver(manager *messaging.NatsManager, instance, key string) func(context.Context, resolvedevent.ReplayResolveRequest) (resolvedevent.ReplayResolveResponse, error) {
 	subject := messaging.ReplayResolveSubject(instance)
@@ -49,9 +74,13 @@ func ReplayResolver(manager *messaging.NatsManager, instance, key string) func(c
 // ReplayDeviceIDWatermark is read through the dedicated replay connection
 // before event-management starts consuming resolved events.
 func ReplayDeviceIDWatermark(ctx context.Context, manager *messaging.NatsManager, instance string) (uint64, error) {
+	return replayDeviceIDWatermark(ctx, manager.Conn(), instance)
+}
+
+func replayDeviceIDWatermark(ctx context.Context, conn *nats.Conn, instance string) (uint64, error) {
 	msg := nats.NewMsg(messaging.ReplayResolveSubject(instance))
 	msg.Header.Set(messaging.HeaderReplayWatermark, "request")
-	reply, err := manager.Conn().RequestMsgWithContext(ctx, msg)
+	reply, err := conn.RequestMsgWithContext(ctx, msg)
 	if err != nil {
 		return 0, err
 	}

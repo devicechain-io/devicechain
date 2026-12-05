@@ -15,6 +15,7 @@ import (
 
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/eventenvelope"
+	"github.com/devicechain-io/dc-microservice/readingquota"
 	"github.com/devicechain-io/dc-microservice/tracing"
 	"github.com/nats-io/nats.go"
 	"github.com/rs/zerolog/log"
@@ -161,6 +162,10 @@ type RoundMember struct {
 	Correlation string
 	// Redelivered says the source has been delivered before (NumDelivered > 1).
 	Redelivered bool
+	// LiveReadings comes from the authenticated capture source. Zero means
+	// this member is outside live accounting.
+	LiveReadings int
+	readingDebit *roundReadingDebit
 	// Settle reports the outcome: nil only once the broker holds the member (stored by this
 	// publish, or found stored by a read-back), non-nil to leave the source unacknowledged. It is
 	// called exactly once, from the writer's settle goroutine or a walk's.
@@ -202,6 +207,8 @@ type RoundEngineConfig struct {
 	// unsettled (ErrTenantGone) instead. Nil means there is no deletion authority to ask, and an
 	// evicted round is always stepped past.
 	TenantGone func(tenant string) bool
+	// SpendReadings debits local credits for a complete round in one operation.
+	SpendReadings func(tenant string, readings int) bool
 }
 
 // RoundEngine is documented above. Publish is called by ONE goroutine (the Writer's submitter);
@@ -211,9 +218,10 @@ type RoundEngine struct {
 	sem chan struct{}
 	wg  sync.WaitGroup
 
-	mu    sync.Mutex
-	hw    map[RoundKey]uint32
-	known map[roundKey]map[uint32]struct{}
+	mu        sync.Mutex
+	hw        map[RoundKey]uint32
+	known     map[roundKey]map[uint32]struct{}
+	readingMu sync.Mutex
 
 	// Counters, for tests and logs.
 	Envelopes  atomic.Int64 // messages published in the envelope shape
@@ -294,7 +302,13 @@ func (e *RoundEngine) Publish(ctx context.Context, k RoundKey, ms []RoundMember)
 		if n := len(merged); n > 0 && merged[n-1].Index == m.Index {
 			merged[n-1].Settle, merged[n-1].Beat = chainSettle(merged[n-1].Settle, m.Settle), chainBeat(merged[n-1].Beat, m.Beat)
 			merged[n-1].Redelivered = merged[n-1].Redelivered || m.Redelivered
+			if merged[n-1].readingDebit == nil && m.LiveReadings > 0 {
+				merged[n-1].readingDebit = &roundReadingDebit{units: m.LiveReadings}
+			}
 			continue
+		}
+		if m.LiveReadings > 0 {
+			m.readingDebit = &roundReadingDebit{units: m.LiveReadings}
 		}
 		merged = append(merged, m)
 	}
@@ -416,6 +430,16 @@ func (e *RoundEngine) roundID(k RoundKey, round uint32) string {
 
 // buildRound builds the message for round of the bucket's members.
 func (e *RoundEngine) buildRound(k RoundKey, round uint32, ms []RoundMember) (Message, error) {
+	if e.cfg.SpendReadings != nil {
+		units := 0
+		for _, member := range ms {
+			units += member.LiveReadings
+		}
+		if units > readingquota.MaxGrant {
+			// The normal pre-publish split can make smaller funded rounds.
+			return Message{}, ErrLiveReadingCredit
+		}
+	}
 	id := e.roundID(k, round)
 	if len(ms) == 1 {
 		m := Message{
@@ -428,7 +452,7 @@ func (e *RoundEngine) buildRound(k RoundKey, round uint32, ms []RoundMember) (Me
 		if ms[0].Correlation != "" {
 			m = m.WithCorrelationID(ms[0].Correlation)
 		}
-		return m, nil
+		return e.withRoundReadingDebit(m, k.Tenant, ms), nil
 	}
 	events := make([]eventenvelope.Event, len(ms))
 	for i, m := range ms {
@@ -456,7 +480,41 @@ func (e *RoundEngine) buildRound(k RoundKey, round uint32, ms []RoundMember) (Me
 	if ms[0].Correlation != "" {
 		m = m.WithCorrelationID(ms[0].Correlation)
 	}
-	return m, nil
+	return e.withRoundReadingDebit(m, k.Tenant, ms), nil
+}
+
+type roundReadingDebit struct {
+	units   int
+	charged bool
+}
+
+func (e *RoundEngine) withRoundReadingDebit(msg Message, tenant string, members []RoundMember) Message {
+	var debits []*roundReadingDebit
+	for _, member := range members {
+		if member.readingDebit != nil {
+			debits = append(debits, member.readingDebit)
+		}
+	}
+	if len(debits) == 0 {
+		return msg
+	}
+	return msg.WithLiveReadingCredit(func() bool {
+		e.readingMu.Lock()
+		defer e.readingMu.Unlock()
+		units := 0
+		for _, debit := range debits {
+			if !debit.charged {
+				units += debit.units
+			}
+		}
+		if units != 0 && (e.cfg.SpendReadings == nil || !e.cfg.SpendReadings(tenant, units)) {
+			return false
+		}
+		for _, debit := range debits {
+			debit.charged = true
+		}
+		return true
+	})
 }
 
 // settle reports the outcome of publishing ms to each member's source.

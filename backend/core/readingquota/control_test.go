@@ -89,6 +89,18 @@ func quotaTestServer(t *testing.T, handler http.Handler, sources *x509.CertPool)
 }
 
 func TestControlBindsSourceAndValidatesBody(t *testing.T) {
+	const user, password = "event-sources", "ordinary-area-password"
+	broker, err := server.NewServer(&server.Options{
+		Host: "127.0.0.1", Port: -1, NoLog: true, NoSigs: true, Username: user, Password: password,
+	})
+	require.NoError(t, err)
+	go broker.Start()
+	require.True(t, broker.ReadyForConnections(5*time.Second))
+	t.Cleanup(broker.Shutdown)
+	live, err := nats.Connect(broker.ClientURL(), nats.UserInfo(user, password))
+	require.NoError(t, err)
+	t.Cleanup(live.Close)
+
 	a := new(testAuthority)
 	identity, sources := quotaTestIdentity(t, "devicechain-reading-quota://dc/acme/capture/2")
 	s, roots := quotaTestServer(t, Handler("dc", a, 1), sources)
@@ -98,7 +110,7 @@ func TestControlBindsSourceAndValidatesBody(t *testing.T) {
 	send := func(client *http.Client, body string) int {
 		req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, s.URL+"/issue", strings.NewReader(body))
 		require.NoError(t, err)
-		req.SetBasicAuth("event-sources", "ordinary-area-password")
+		req.SetBasicAuth(user, password)
 		resp, err := client.Do(req)
 		require.NoError(t, err)
 		require.NoError(t, resp.Body.Close())
@@ -168,12 +180,22 @@ func TestControlRetriesAnAmbiguousIssueWithSameID(t *testing.T) {
 func TestSaturatedControlDoesNotUseLiveReconnectBuffer(t *testing.T) {
 	identity, sources := quotaTestIdentity(t, "devicechain-reading-quota://dc/acme/capture/1")
 	entered := make(chan struct{}, 2)
+	release := make(chan struct{})
 	a := &testAuthority{probe: func(ctx context.Context) error {
-		entered <- struct{}{}
-		<-ctx.Done()
-		return ctx.Err()
+		select {
+		case entered <- struct{}{}:
+		case <-release:
+			return ErrUnavailable
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-release:
+			return ErrUnavailable
+		}
 	}}
 	control, roots := quotaTestServer(t, Handler("dc", a, 2), sources)
+	t.Cleanup(func() { close(release) })
 	client, err := NewClient(control.URL, "dc", identity, roots, 1, 1)
 	require.NoError(t, err)
 	t.Cleanup(client.CloseIdleConnections)

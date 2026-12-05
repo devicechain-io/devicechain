@@ -202,6 +202,9 @@ func (es *GatewayJetStreamSource) newCaptureEngine() (*captureEngine, error) {
 	engine, err := messaging.NewRoundEngine(messaging.RoundEngineConfig{
 		Kind: eventenvelope.KindUnresolved, DedupKind: dedupKind,
 		Writer: aw, Rounds: es.envelopes.Rounds, Ctx: ctx, Metrics: es.envelopes.Metrics, TenantGone: es.envelopes.TenantGone,
+		SpendReadings: func(tenant string, n int) bool {
+			return es.liveReadings != nil && es.liveReadings(tenant, es.Id, n)
+		},
 	})
 	if err != nil {
 		cancel()
@@ -287,6 +290,7 @@ func (es *GatewayJetStreamSource) publishGroup(ce *captureEngine, b messaging.Fo
 			Key:          p.msg.Key,
 			Correlation:  p.msg.CorrelationID(),
 			Redelivered:  p.pos.redelivered,
+			LiveReadings: p.liveReadings,
 			Settle:       settle,
 			Beat:         p.pos.beat,
 		})

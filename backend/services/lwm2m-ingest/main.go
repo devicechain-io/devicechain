@@ -55,6 +55,7 @@ import (
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/governance"
 	"github.com/devicechain-io/dc-microservice/messaging"
+	"github.com/devicechain-io/dc-microservice/readingquota"
 	"github.com/devicechain-io/dc-microservice/service"
 	"github.com/devicechain-io/dc-microservice/shardgroups"
 	"github.com/devicechain-io/dc-microservice/streams"
@@ -210,7 +211,14 @@ func parseConfiguration() error {
 // (<area>_safety_gate_enabled). Built once in afterMicroserviceInitialized.
 var safetyGates *governance.SafetyGates
 
+var readingPublisher *readingquota.Publisher
+
 func afterMicroserviceInitialized(ctx context.Context) error {
+	if publisher, err := readingquota.LoadPublisher(Microservice.InstanceId); err != nil {
+		return err
+	} else {
+		readingPublisher = publisher
+	}
 	if err := parseConfiguration(); err != nil {
 		return err
 	}
@@ -585,6 +593,9 @@ func buildPresenceLayer(leaderCtx context.Context, bindings map[string]config.Ps
 	// (ADR-075 D1), so emitted events carry no per-event credential but the resolver
 	// can trust their device token under deviceAuthMode=required.
 	emitter := adapter.NewEmitter(Writer, time.Now, "lw", true)
+	if readingPublisher != nil {
+		emitter.WithLiveReadingCredits(readingPublisher.Spend)
+	}
 	epoch := adapter.NewEpochSource(time.Now)
 	reconciler := adapter.NewReconciler(client, deviceStateURL)
 
@@ -599,9 +610,6 @@ func buildPresenceLayer(leaderCtx context.Context, bindings map[string]config.Ps
 	// label-free. Wired into both the /rd handlers and the Notify manager so one limiter meters the
 	// whole device-facing surface.
 	limiter := buildIngestLimiter(client, infra, Configuration.IngestRateLimit, limiterUnresolved)
-	if infra.Messaging.FailedEventReplay {
-		limiter.SetSharedReadingAdmission(NatsManager.AdmitIngestReadings)
-	}
 	obsManager := observe.NewManager(ingester, limiter, obsMetrics, observe.Options{})
 
 	// The downlink command conn table (ADR-075 L4a): the /rd handler records each device's live
@@ -921,6 +929,9 @@ func commandDeliveryEndpoint(infra mscfg.InfrastructureConfiguration) (string, e
 func afterMicroserviceStarted(ctx context.Context) error {
 	if err := Svc.Start(ctx); err != nil {
 		return err
+	}
+	if readingPublisher != nil {
+		go readingPublisher.Run(ctx)
 	}
 	if NatsManager != nil {
 		lease, err := NatsManager.NewDistributedLease(messaging.DefaultLeaseTTL)
