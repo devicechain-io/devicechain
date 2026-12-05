@@ -18,6 +18,13 @@ import (
 	"gorm.io/gorm/clause"
 )
 
+func (ep *EventPersistenceWorker) claimLiveTrackedSource(ctx context.Context, tx *gorm.DB, event resolvedevent.ResolvedEvent) (bool, error) {
+	if !ep.replayEnabled {
+		return true, nil
+	}
+	return claimTrackedSource(ctx, tx, event)
+}
+
 func claimTrackedSource(ctx context.Context, tx *gorm.DB, event resolvedevent.ResolvedEvent) (bool, error) {
 	if event.RecoverySource == "" || event.DeviceIncarnation == 0 ||
 		event.SenderPrincipalKind == nil || *event.SenderPrincipalKind != resolvedevent.PrincipalKind_DEVICE_DIRECT {

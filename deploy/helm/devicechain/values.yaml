@@ -1158,8 +1158,7 @@ goMemLimit: ""
 # instance.config.
 eventEnvelopesEnabled: false
 
-# Restate the mounted configuration's failed-event replay switch under instance.existingSecret.
-# dcctl sets this from the instance document. With inline config, the chart reads that directly.
+# Reserved for failed-event replay. Leave false in this release.
 failedEventReplayEnabled: false
 
 # eventSources groups settings that belong to the event-sources area alone.
