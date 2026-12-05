@@ -209,6 +209,47 @@ func containsFragment(paths []string, fragment string) bool {
 	return false
 }
 
+func TestOnRefusesLegacyWritesThroughStackedViews(t *testing.T) {
+	ctx := context.Background()
+	f, db := bootstrapped(t)
+	admin := f.Super(f.Instance)
+	legacy := rdb.QuoteIdentifier(f.Legacy)
+	f.Exec(admin,
+		`CREATE VIEW public.inner_state AS SELECT * FROM "device-state".device_states`,
+		`CREATE VIEW public.outer_state AS SELECT * FROM public.inner_state`,
+		`GRANT INSERT ON public.outer_state TO `+legacy)
+	// PostgreSQL accepts the write even though the login has no write grant on the inner view.
+	require.NoError(t, f.AsLegacy().Exec(`INSERT INTO public.outer_state
+		(id, tenant_id, device_token, created_at, updated_at) VALUES (1, 't', 'd', now(), now())`).Error)
+	err := affinity.VerifyStartup(ctx, db, f.Instance, f.Legacy)
+	require.ErrorIs(t, err, affinity.ErrLegacyCanWrite)
+	require.ErrorContains(t, err, `can INSERT view public.outer_state, which reads "device-state".device_states`)
+	fence, err := affinity.NewFence(f.Instance)
+	require.NoError(t, err)
+	require.NoError(t, fence.RequireExclusion(f.Legacy))
+	_, err = fence.Claim(ctx, db, "pod-a", affinity.RoutingVersion, 3, time.Minute)
+	require.ErrorIs(t, err, affinity.ErrLegacyCanWrite)
+	f.Exec(admin, `REVOKE INSERT ON public.outer_state FROM `+legacy)
+	require.NoError(t, affinity.VerifyStartup(ctx, db, f.Instance, f.Legacy))
+}
+
+func TestPurgeRoutineExecuteIsLimitedToTheInstanceLogin(t *testing.T) {
+	ctx := context.Background()
+	f, db := bootstrapped(t)
+	admin := f.Super(f.Instance)
+	const routine = `"device-state".lift_tenant_fence(text)`
+	for _, role := range []string{rdb.QuoteIdentifier(f.Runtime), "pg_read_all_data"} {
+		t.Run(role, func(t *testing.T) {
+			f.Exec(admin, `GRANT EXECUTE ON FUNCTION `+routine+` TO `+role)
+			_, err := f.Serve(ctx)
+			require.ErrorContains(t, err, routine)
+			require.ErrorContains(t, affinity.VerifyStartup(ctx, db, f.Instance, f.Legacy), routine)
+			f.Exec(admin, `REVOKE EXECUTE ON FUNCTION `+routine+` FROM `+role)
+			require.NoError(t, affinity.VerifyStartup(ctx, db, f.Instance, f.Legacy))
+		})
+	}
+}
+
 // The legacy role must be named and must exist, and the schema must exist: what cannot be
 // verified refuses.
 func TestUnverifiableExclusionRefuses(t *testing.T) {
@@ -258,6 +299,10 @@ func TestMarker(t *testing.T) {
 	f.Exec(owner, `GRANT UPDATE ON projection_affinity_bootstrap TO `+rdb.QuoteIdentifier(f.Runtime))
 	require.ErrorContains(t, affinity.VerifyMarker(ctx, db, f.Instance), "this pod's own login can [UPDATE] the bootstrap marker")
 	f.Exec(owner, `REVOKE UPDATE ON projection_affinity_bootstrap FROM `+rdb.QuoteIdentifier(f.Runtime))
+	require.NoError(t, affinity.VerifyMarker(ctx, db, f.Instance))
+	f.Exec(owner, `GRANT UPDATE (source_positions) ON projection_affinity_bootstrap TO `+rdb.QuoteIdentifier(f.Runtime))
+	require.ErrorContains(t, affinity.VerifyMarker(ctx, db, f.Instance), "this pod's own login can [UPDATE] the bootstrap marker")
+	f.Exec(owner, `REVOKE UPDATE (source_positions) ON projection_affinity_bootstrap FROM `+rdb.QuoteIdentifier(f.Runtime))
 	require.NoError(t, affinity.VerifyMarker(ctx, db, f.Instance))
 
 	f.Exec(f.Super(f.Instance), `UPDATE "device-state".projection_affinity_bootstrap SET protocol_version = 2`)

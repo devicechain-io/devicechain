@@ -6,10 +6,34 @@ package affinity
 import (
 	"context"
 	"encoding/json"
+	"strings"
 	"testing"
 
+	"github.com/devicechain-io/dc-microservice/rdb/sqlitetest"
 	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
 )
+
+func TestMarkerVerificationAsksAboutColumnWrites(t *testing.T) {
+	db := sqlitetest.OpenMemory(t, &gorm.Config{})
+	require.NoError(t, db.Callback().Row().Before("gorm:row").Register("test:marker_privileges", func(tx *gorm.DB) {
+		var response string
+		switch query := tx.Statement.SQL.String(); {
+		case strings.HasPrefix(query, "SELECT instance_id,"):
+			response = `SELECT 'acme' AS instance_id, 'acme' AS "database", 1 AS protocol_version, 1 AS routing_version, 16 AS bucket_count`
+		case strings.Contains(query, "has_any_column_privilege"):
+			response = "SELECT 'UPDATE'" // The login holds only a column grant.
+		case strings.Contains(query, "has_table_privilege"):
+			response = "SELECT 'UPDATE' WHERE FALSE"
+		default:
+			t.Fatalf("unexpected marker query %q", query)
+		}
+		tx.Statement.SQL.Reset()
+		tx.Statement.SQL.WriteString(response)
+		tx.Statement.Vars = nil
+	}))
+	require.ErrorContains(t, VerifyMarker(t.Context(), db, "acme"), "can [UPDATE] the bootstrap marker")
+}
 
 // Each field a marker binds refuses on its own; the control is the matching row.
 func TestMarkerMismatchNamesEachField(t *testing.T) {

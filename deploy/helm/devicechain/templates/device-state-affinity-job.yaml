@@ -13,8 +13,8 @@ the owner's Secret (devicechain.deviceAffinityOwnerSecret), which no serving pod
 the device-state chain as that owner, grants the runtime login (<id>_device-state, which the `on`
 pods sign in as) exactly its manifest, writes the affinity marker (never rewritten), and proves that
 the instance's own login, which v1.12 and `off` pods use, holds no write path into the schema. It
-refuses to run as the instance login or the runtime login. Every run after the first changes
-nothing, so it runs on every upgrade.
+refuses to run as the instance login or the runtime login. On upgrade the Job checks for a prior
+bootstrap marker before migrating, since the previous user-management pod can still be purging.
 
 WHY A HOOK, AND WHY BEFORE. An `on` pod issues no DDL and refuses to start without the marker, so the
 schema, the grants and the marker must exist before it starts. Helm runs this Job, waits for it, and
@@ -118,6 +118,8 @@ spec:
           env:
             - name: DC_INSTANCE_ID
               value: {{ $root.Values.instance.id | quote }}
+            - name: DC_DEVICE_AFFINITY_UPGRADE
+              value: {{ $root.Release.IsUpgrade | quote }}
             - name: DC_MICROSERVICE_ID
               value: "device-state"
             - name: DC_MS_FUNCTIONAL_AREA

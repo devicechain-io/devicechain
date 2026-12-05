@@ -52,6 +52,15 @@ func unverifiable(format string, args ...any) error {
 	return fmt.Errorf("projection.deviceAffinity=on refused: %w: %s", ErrExclusionUnverifiable, fmt.Sprintf(format, args...))
 }
 
+// Walk rewrite dependencies outwards from the protected relations. UNION visits
+// each view/base pair once, even if several rule paths lead to the same view.
+const viewDependentsCTE = `
+view_dependents(view_oid, base_name) AS (
+	SELECT oid, name FROM rels
+	UNION
+	SELECT e.view_oid, w.base_name
+	FROM view_dependents w JOIN view_edges e ON e.referenced_oid = w.view_oid)`
+
 // exclusionQuery lists, as sentences, every way the legacy role can change the schema's rows.
 // It asks the catalog about another role, which needs no privilege, so the runtime login runs it.
 //
@@ -68,13 +77,13 @@ func unverifiable(format string, args ...any) error {
 //     grant is one GRANT USAGE away from live;
 //   - UPDATE (setval) on any sequence in it;
 //   - owning a routine any trigger on the schema's tables calls, wherever the routine lives;
-//   - writing a view outside the schema whose rules read one of the schema's relations: a write
-//     through a view is checked against the VIEW OWNER's privileges on the table.
+//   - writing a view outside the schema whose rules depend on one of the schema's relations,
+//     directly or through other views: writes through a view can use the view owner's privileges.
 //
 // The separate definer check looks across the database, including routines in other
 // schemas. Within device-state even EXECUTE on an extra invoker routine is refused.
 const exclusionQuery = `
-WITH legacy AS (SELECT oid FROM pg_roles WHERE rolname = @legacy),
+WITH RECURSIVE legacy AS (SELECT oid FROM pg_roles WHERE rolname = @legacy),
 reach AS (
 	SELECT r.oid, CASE WHEN r.oid = l.oid THEN '' ELSE ' through role ' || quote_ident(r.rolname) END AS via
 	FROM pg_roles r CROSS JOIN legacy l WHERE pg_has_role(l.oid, r.oid, 'MEMBER')),
@@ -82,6 +91,12 @@ nsp AS (SELECT oid, nspowner FROM pg_namespace WHERE nspname = @schema),
 rels AS (
 	SELECT c.oid, c.relkind, quote_ident(@schema) || '.' || quote_ident(c.relname) AS name, c.relowner
 	FROM pg_class c JOIN nsp ON c.relnamespace = nsp.oid WHERE c.relkind IN ('r', 'p', 'v', 'm', 'f', 'S')),
+view_edges AS (
+	SELECT rw.ev_class AS view_oid, d.refobjid AS referenced_oid
+	FROM pg_rewrite rw JOIN pg_class v ON v.oid = rw.ev_class
+	JOIN pg_depend d ON d.classid = 'pg_rewrite'::regclass AND d.objid = rw.oid AND d.refclassid = 'pg_class'::regclass
+	WHERE v.relkind = 'v' AND d.refobjid <> rw.ev_class),
+` + viewDependentsCTE + `,
 paths AS (
 	SELECT 'owns schema ' || quote_ident(@schema) || reach.via AS path
 	FROM nsp JOIN reach ON reach.oid = nsp.nspowner
@@ -120,10 +135,8 @@ paths AS (
 	FROM pg_trigger tg JOIN rels ON rels.oid = tg.tgrelid JOIN pg_proc p ON p.oid = tg.tgfoid
 	JOIN reach ON reach.oid = p.proowner
 	UNION
-	SELECT 'can ' || priv || ' view ' || v.oid::regclass::text || ', which reads ' || rels.name || reach.via
-	FROM pg_rewrite rw JOIN pg_class v ON v.oid = rw.ev_class
-	JOIN pg_depend d ON d.classid = 'pg_rewrite'::regclass AND d.objid = rw.oid AND d.refclassid = 'pg_class'::regclass
-	JOIN rels ON rels.oid = d.refobjid
+	SELECT 'can ' || priv || ' view ' || v.oid::regclass::text || ', which reads ' || w.base_name || reach.via
+	FROM view_dependents w JOIN pg_class v ON v.oid = w.view_oid
 	CROSS JOIN reach CROSS JOIN unnest(ARRAY['INSERT', 'UPDATE', 'DELETE']) AS priv
 	WHERE v.relkind = 'v' AND v.relnamespace <> (SELECT oid FROM nsp)
 		AND CASE WHEN has_table_privilege(reach.oid, v.oid, priv) THEN true

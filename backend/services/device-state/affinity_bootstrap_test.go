@@ -17,8 +17,10 @@ import (
 	mscfg "github.com/devicechain-io/dc-microservice/config"
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/rdb"
+	"github.com/devicechain-io/dc-microservice/rdb/sqlitetest"
 	"github.com/devicechain-io/dc-microservice/service"
 	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
 )
 
 // The Job's subcommand is the one argument a device-state process takes: none starts a server, the
@@ -83,6 +85,22 @@ func jobEnv(overrides map[string]string) func(string) string {
 }
 
 const onConfig = `{"projection":{"deviceAffinity":"on"},"rdbConfiguration":{"maxOpenConnections":9}}`
+
+func TestBootstrapPlanRefusesUnknownUpgradeContext(t *testing.T) {
+	instancePath, msDir := jobDocs(t, "Username", onConfig)
+	_, err := planBootstrap(jobEnv(map[string]string{"DC_DEVICE_AFFINITY_UPGRADE": "unknown"}), instancePath, msDir)
+	require.ErrorContains(t, err, "DC_DEVICE_AFFINITY_UPGRADE")
+}
+
+func TestUpgradeBootstrapNeedsAPriorAffinityMarker(t *testing.T) {
+	db := sqlitetest.OpenMemory(t, &gorm.Config{})
+	require.NoError(t, db.Exec(`ATTACH DATABASE ':memory:' AS "device-state"`).Error)
+	require.NoError(t, db.Exec(`CREATE TABLE "device-state".projection_affinity_bootstrap (instance_id text)`).Error)
+	require.ErrorIs(t, requirePriorAffinityMarker(db, "acme"), errAffinityUpgradeRequiresExistingDeviceState)
+	require.NoError(t, db.Exec(`INSERT INTO "device-state".projection_affinity_bootstrap VALUES ('acme')`).Error)
+	require.ErrorIs(t, requirePriorAffinityMarker(db, "other"), errAffinityUpgradeRequiresExistingDeviceState)
+	require.NoError(t, requirePriorAffinityMarker(db, "acme"))
+}
 
 // The Job signs in as the schema owner and nothing else: every spelling of the instance's credential
 // is replaced by the owner's, the instance login is kept as the legacy role it proves excluded, and

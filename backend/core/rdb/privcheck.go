@@ -589,6 +589,8 @@ var approvedDefinerRoutines = map[DefinerApproval]bool{}
 // execute anything the owner owns), and extension membership does not (it can be given to any
 // routine after the fact). A routine that runs as someone else is code a verify-only area did not
 // ship; the system schemas hold none.
+// The affinity purge exception also checks its ACL. The instance login is named
+// after the database that dcctl provisions. The function owner retains its owner ACL.
 func UnapprovedDefinerRoutines(db *gorm.DB) ([]string, error) {
 	var rows []affinityPurgeDefiner
 	if err := db.Raw(`SELECT coalesce((SELECT e.extname FROM pg_depend d JOIN pg_extension e ON e.oid = d.refobjid
@@ -603,7 +605,7 @@ func UnapprovedDefinerRoutines(db *gorm.DB) ([]string, error) {
 				AND NOT p.proretset, false) AS one_text_arg,
 			COALESCE(p.proconfig = ARRAY[?::text], false) AS pinned,
 			EXISTS (SELECT 1 FROM aclexplode(COALESCE(p.proacl, acldefault('f', p.proowner))) a
-				WHERE a.grantee = 0 AND a.privilege_type = 'EXECUTE') AS public_execute,
+				WHERE `+affinityPurgeForeignExecute+`) AS foreign_execute,
 			p.prosrc AS body, l.lanname AS language, format_type(p.prorettype, NULL) AS result
 		FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
 		JOIN pg_language l ON l.oid = p.prolang

@@ -14,10 +14,12 @@ import (
 
 	dcv1beta1 "github.com/devicechain-io/dc-k8s/api/v1beta1"
 	apply "github.com/devicechain-io/dc-k8s/apply"
+	"github.com/devicechain-io/dc-k8s/functionalarea"
 	"github.com/devicechain-io/dcctl/internal/installflow"
 	"github.com/fatih/color"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/kubernetes"
@@ -233,6 +235,9 @@ func Upgrade(ctx context.Context, provider Provider, opts UpgradeOptions) (err e
 		color.GreenString(upgradeImages(st)))
 	// The operator's tuning, rendered with the chart before anything is written.
 	if err := precheckValuesOverlay(ctx, st); err != nil {
+		return err
+	}
+	if err := precheckDeviceAffinityUpgrade(ctx, typed, st); err != nil {
 		return err
 	}
 	sayValuesOverlay(out(ctx), st)
@@ -612,6 +617,27 @@ func Upgrade(ctx context.Context, provider Provider, opts UpgradeOptions) (err e
 	sayAreaLoginsIntroduced(out(ctx), st)
 	sayAboutSharedLogin(out(ctx), st)
 	sayMqttFailClosedHint(out(ctx), st)
+	return nil
+}
+
+// Check the deployed area before provisioning logins or recording the upgrade.
+// The hook checks the database itself before running any migrations.
+func precheckDeviceAffinityUpgrade(ctx context.Context, typed kubernetes.Interface, st *State) error {
+	if !deviceAffinityOn(st) {
+		return nil
+	}
+	areas, err := instanceAreas(st)
+	if err != nil || !slices.Contains(areas, functionalarea.DeviceState) {
+		return err
+	}
+	_, err = typed.AppsV1().Deployments(InstanceNamespace(st.Instance)).Get(ctx, deviceStateArea, metav1.GetOptions{})
+	if apierrors.IsNotFound(err) {
+		return errors.New("DeviceAffinityUpgradeRequiresExistingDeviceState: adding device-state during an upgrade " +
+			"requires projection.deviceAffinity=off so the previous user-management pod can still purge tenants")
+	}
+	if err != nil {
+		return fmt.Errorf("checking for the deployed device-state area: %w", err)
+	}
 	return nil
 }
 

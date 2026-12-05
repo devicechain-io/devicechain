@@ -21,6 +21,7 @@ import (
 	mscfg "github.com/devicechain-io/dc-microservice/config"
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/rdb"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/rs/zerolog/log"
 	"gorm.io/gorm"
 )
@@ -28,6 +29,12 @@ import (
 // bootstrapSubcommand is the affinity bootstrap Job's command: `device-state bootstrap`. The chart
 // renders the Job only when projection.deviceAffinity is on; a serving pod is given no arguments.
 const bootstrapSubcommand = "bootstrap"
+
+const affinityUpgradeEnv = "DC_DEVICE_AFFINITY_UPGRADE"
+
+var errAffinityUpgradeRequiresExistingDeviceState = errors.New("DeviceAffinityUpgradeRequiresExistingDeviceState: " +
+	"the pre-upgrade hook requires an existing affinity bootstrap marker. Keep projection.deviceAffinity=off " +
+	"when adding device-state to an existing instance so its previous user-management pod can still purge tenants")
 
 // runSubcommand runs the subcommand named by args (the process arguments, program name first), if
 // there is one. handled is false for a plain start, which is every serving pod. Any other argument
@@ -71,9 +78,10 @@ type bootstrapPlan struct {
 	legacy string
 	// owner is the schema owner's login (affinity.OwnerRoleName), and store the relational store
 	// signed in as it.
-	owner  string
-	store  mscfg.DatastoreConfiguration
-	rdbCfg mscfg.MicroserviceDatastoreConfiguration
+	owner   string
+	store   mscfg.DatastoreConfiguration
+	rdbCfg  mscfg.MicroserviceDatastoreConfiguration
+	upgrade bool
 }
 
 // planBootstrap reads the Job's environment and documents and refuses, before any connection:
@@ -87,6 +95,10 @@ type bootstrapPlan struct {
 // The instance document is decoded by the same strict loader a serving pod uses, but nothing else
 // a serving start does is run: the Job builds no broker connection, so it needs no broker login.
 func planBootstrap(getenv func(string) string, instancePath, msDir string) (*bootstrapPlan, error) {
+	upgrade := getenv(affinityUpgradeEnv)
+	if upgrade != "" && upgrade != "true" && upgrade != "false" {
+		return nil, fmt.Errorf("device-state bootstrap: %s must be true or false, got %q", affinityUpgradeEnv, upgrade)
+	}
 	if area := getenv(core.ENV_MS_FUNCTIONAL_AREA); area != affinity.Schema {
 		return nil, fmt.Errorf("device-state bootstrap: deployed as functional area %q; this binary bootstraps "+
 			"only %q", area, affinity.Schema)
@@ -126,7 +138,8 @@ func planBootstrap(getenv func(string) string, instancePath, msDir string) (*boo
 	if err != nil {
 		return nil, err
 	}
-	return &bootstrapPlan{instance: instance, legacy: legacy, owner: owner, store: store, rdbCfg: cfg.RdbConfiguration}, nil
+	return &bootstrapPlan{instance: instance, legacy: legacy, owner: owner, store: store,
+		rdbCfg: cfg.RdbConfiguration, upgrade: upgrade == "true"}, nil
 }
 
 // docLogin accepts the case-insensitive spelling used by the legacy decoder.
@@ -203,6 +216,11 @@ func (p *bootstrapPlan) manager() *rdb.RdbManager {
 // run is affinity.Bootstrap over the plan: the chain and grants as the owner, then the marker and
 // the exclusion proof on a second owner connection.
 func (p *bootstrapPlan) run(ctx context.Context) error {
+	if p.upgrade {
+		if err := p.checkUpgrade(ctx); err != nil {
+			return err
+		}
+	}
 	migrate := func(ctx context.Context) error { return p.manager().RunMigrate(ctx) }
 	open := func(ctx context.Context) (*gorm.DB, func(), error) {
 		m := p.manager()
@@ -216,4 +234,36 @@ func (p *bootstrapPlan) run(ctx context.Context) error {
 		}, nil
 	}
 	return affinity.Bootstrap(ctx, migrate, open, bootstrapMarker(p.instance), p.owner, p.legacy)
+}
+
+// The pre-upgrade hook runs while previous-release pods can still be purging.
+// Use a connection that issues no DDL to prove the schema was already bootstrapped.
+func (p *bootstrapPlan) checkUpgrade(ctx context.Context) error {
+	m := p.manager()
+	guest := rdb.NewGuest(m.Microservice, "device-state-bootstrap", m.InstanceConfig, m.MicroserviceConfig)
+	if err := guest.Initialize(ctx); err != nil {
+		return err
+	}
+	if err := guest.Connect(ctx); err != nil {
+		return err
+	}
+	defer guest.Close()
+	return requirePriorAffinityMarker(guest.DB(ctx), p.instance)
+}
+
+func requirePriorAffinityMarker(db *gorm.DB, instance string) error {
+	var provisioned bool
+	err := db.Raw(`SELECT count(*) = 1 FROM "device-state".projection_affinity_bootstrap WHERE instance_id = ?`,
+		instance).Scan(&provisioned).Error
+	if err != nil {
+		var pgErr *pgconn.PgError
+		if errors.As(err, &pgErr) && pgErr.Code == "42P01" {
+			return errAffinityUpgradeRequiresExistingDeviceState
+		}
+		return fmt.Errorf("device-state bootstrap: checking for a prior affinity marker: %w", err)
+	}
+	if !provisioned {
+		return errAffinityUpgradeRequiresExistingDeviceState
+	}
+	return nil
 }

@@ -24,6 +24,31 @@ func deviceAffinityOverlay(config map[string]interface{}) map[string]interface{}
 	}}
 }
 
+func TestDeviceAffinityUpgradeRequiresPriorDeviceState(t *testing.T) {
+	st := &State{Instance: "acme", Profile: "default"}
+	st.ValuesOverlay = deviceAffinityOverlay(map[string]interface{}{
+		"projection": map[string]interface{}{"deviceAffinity": "on"},
+	})
+	client := fake.NewClientset() // A v1.12 ingest-only release has no device-state Deployment.
+	err := precheckDeviceAffinityUpgrade(t.Context(), client, st)
+	if err == nil || !strings.Contains(err.Error(), "DeviceAffinityUpgradeRequiresExistingDeviceState") {
+		t.Fatalf("adding affinity device-state during upgrade returned %v", err)
+	}
+	_, err = client.AppsV1().Deployments(InstanceNamespace(st.Instance)).Create(t.Context(), &appsv1.Deployment{
+		ObjectMeta: metav1.ObjectMeta{Name: "device-state", Namespace: InstanceNamespace(st.Instance)},
+	}, metav1.CreateOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := precheckDeviceAffinityUpgrade(t.Context(), client, st); err != nil {
+		t.Fatalf("device-state already deployed: %v", err)
+	}
+	st.ValuesOverlay = nil
+	if err := precheckDeviceAffinityUpgrade(t.Context(), nil, st); err != nil {
+		t.Fatalf("affinity off: %v", err)
+	}
+}
+
 func TestDeviceAffinityProvisioning(t *testing.T) {
 	st := mintState(t)
 	st.Instance, st.Profile = "acme", "default"

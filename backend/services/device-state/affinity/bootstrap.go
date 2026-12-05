@@ -195,8 +195,10 @@ func VerifyMarker(ctx context.Context, db *gorm.DB, instance string) error {
 		return fmt.Errorf("projection.deviceAffinity=on refused: %w: %s", ErrMarkerMismatch, why)
 	}
 	var writable []string
-	if err := db.Raw(`SELECT priv FROM unnest(ARRAY['INSERT', 'UPDATE', 'DELETE', 'TRUNCATE']) AS priv `+
-		`WHERE has_table_privilege(current_user, ?::regclass, priv) ORDER BY priv`, markerTable).Scan(&writable).Error; err != nil {
+	if err := db.Raw(`SELECT priv FROM (VALUES (?::regclass)) AS marker(relid) `+
+		`CROSS JOIN unnest(ARRAY['INSERT', 'UPDATE', 'DELETE', 'TRUNCATE']) AS priv `+
+		`WHERE CASE WHEN priv IN ('INSERT', 'UPDATE') THEN has_any_column_privilege(current_user, marker.relid, priv) `+
+		`ELSE has_table_privilege(current_user, marker.relid, priv) END ORDER BY priv`, markerTable).Scan(&writable).Error; err != nil {
 		return fmt.Errorf("projection.deviceAffinity=on refused: cannot read this login's access to the marker: %w", err)
 	}
 	if len(writable) > 0 {

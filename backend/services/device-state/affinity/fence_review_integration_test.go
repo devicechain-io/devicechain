@@ -9,6 +9,7 @@ package affinity_test
 import (
 	"context"
 	"database/sql"
+	"strings"
 	"testing"
 	"time"
 
@@ -54,6 +55,42 @@ func TestTheFenceNeverReadsALeaseOlderThanItsLock(t *testing.T) {
 		}
 		require.NoError(t, tx.Rollback().Error)
 	}
+}
+
+func TestFenceReadsTheLeaseAfterAcquiringTheLock(t *testing.T) {
+	instance, podA, podB := newPods(t, "readlock")
+	fence, err := affinity.NewFence(instance)
+	require.NoError(t, err)
+	ctx := context.Background()
+	const bucket = 13
+	leaseA, err := fence.Claim(ctx, podA, "pod-a", affinity.RoutingVersion, bucket, time.Minute)
+	require.NoError(t, err)
+
+	// Commit B's takeover immediately before A issues the lock query. A read issued
+	// before the lock would still see A's live lease and cache a stale authorization.
+	var takeovers int
+	rows := podA.Callback().Row()
+	const callback = "test:takeover-before-lock"
+	require.NoError(t, rows.Before("gorm:row").Register(callback, func(tx *gorm.DB) {
+		if !strings.Contains(tx.Statement.SQL.String(), "pg_try_advisory_") {
+			return
+		}
+		require.NoError(t, fence.Release(ctx, podB, leaseA))
+		leaseB, err := fence.Claim(ctx, podB, "pod-b", affinity.RoutingVersion, bucket, time.Minute)
+		require.NoError(t, err)
+		require.Greater(t, leaseB.Generation, leaseA.Generation)
+		takeovers++
+	}))
+	t.Cleanup(func() { require.NoError(t, rows.Remove(callback)) })
+
+	called := false
+	err = fence.Mutate(ctx, podA, leaseA, func(*gorm.DB) error {
+		called = true
+		return nil
+	})
+	require.Equal(t, 1, takeovers)
+	require.ErrorIs(t, err, affinity.ErrStaleLease)
+	require.False(t, called)
 }
 
 // Check outside a transaction would take a transaction-scoped lock that ends with its own

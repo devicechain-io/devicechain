@@ -376,11 +376,15 @@ func TestTheFenceRefusesEveryStaleLease(t *testing.T) {
 // A fenced mutation's writes commit or roll back with the fence: when the body fails, nothing it
 // wrote survives, and the fence lock is free again afterwards.
 func TestAFailedMutationLeavesNothingAndFreesTheFence(t *testing.T) {
-	instance, podA, _ := newPods(t, "fail")
+	instance, podA, podB := newPods(t, "fail")
+	poolA, err := podA.DB()
+	require.NoError(t, err)
+	poolA.SetMaxOpenConns(1)
+	poolA.SetMaxIdleConns(1) // Keep A's backend alive after rollback so a leaked lock stays held.
 	fence, err := affinity.NewFence(instance)
 	require.NoError(t, err)
 	ctx := context.Background()
-	l, err := fence.Claim(ctx, podA, "pod-a", affinity.RoutingVersion, 1, 10*time.Second)
+	l, err := fence.Claim(ctx, podA, "pod-a", affinity.RoutingVersion, 1, time.Minute)
 	require.NoError(t, err)
 	boom := errors.New("boom")
 	err = fence.Mutate(ctx, podA, l, func(tx *gorm.DB) error {
@@ -393,5 +397,6 @@ func TestAFailedMutationLeavesNothingAndFreesTheFence(t *testing.T) {
 	var n int64
 	require.NoError(t, podA.Raw(`SELECT count(*) FROM "device-state".affinity_probe`).Scan(&n).Error)
 	require.Zero(t, n)
-	require.NoError(t, fence.Mutate(ctx, podA, l, func(*gorm.DB) error { return nil }))
+	require.NoError(t, fence.Mutate(ctx, podB, l, func(*gorm.DB) error { return nil }),
+		"a different PostgreSQL session can acquire the fence after rollback")
 }

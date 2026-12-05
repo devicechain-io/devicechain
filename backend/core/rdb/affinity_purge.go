@@ -21,6 +21,9 @@ const (
 const affinitySchemaSQL = `"device-state".`
 const affinityPurgeSearchPath = `pg_catalog, "device-state"`
 
+const affinityPurgeForeignExecute = `a.privilege_type = 'EXECUTE' AND a.grantee <> p.proowner
+	AND NOT EXISTS (SELECT 1 FROM pg_roles r WHERE r.oid = a.grantee AND r.rolname = current_database())`
+
 // The routines take just the tenant token. The purge transaction supplies its
 // timestamps through local settings to preserve fence history and audit rekeying.
 // Neither setting controls which tenant or table the routines can affect.
@@ -127,23 +130,23 @@ func InstallAffinityPurge(tx *gorm.DB, legacy string) error {
 }
 
 type affinityPurgeDefiner struct {
-	Extension     string
-	Schema        string
-	Signature     string
-	Label         string
-	Name          string
-	OwnerMatches  bool
-	OneTextArg    bool
-	Pinned        bool
-	PublicExecute bool
-	Body          string
-	Language      string
-	Result        string
+	Extension      string
+	Schema         string
+	Signature      string
+	Label          string
+	Name           string
+	OwnerMatches   bool
+	OneTextArg     bool
+	Pinned         bool
+	ForeignExecute bool
+	Body           string
+	Language       string
+	Result         string
 }
 
 func (r affinityPurgeDefiner) approved() bool {
 	if r.Schema != AffinityPurgeSchema || r.Extension != "" || !r.OwnerMatches ||
-		!r.OneTextArg || !r.Pinned || r.PublicExecute {
+		!r.OneTextArg || !r.Pinned || r.ForeignExecute {
 		return false
 	}
 	for _, routine := range affinityPurgeRoutines {

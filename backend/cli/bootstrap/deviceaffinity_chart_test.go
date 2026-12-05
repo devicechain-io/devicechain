@@ -10,8 +10,43 @@ import (
 	"testing"
 
 	"helm.sh/helm/v3/pkg/chart"
+	"helm.sh/helm/v3/pkg/chartutil"
+	"helm.sh/helm/v3/pkg/engine"
 	corev1 "k8s.io/api/core/v1"
 )
+
+func TestDeviceAffinityChartPassesUpgradeContext(t *testing.T) {
+	st := automationChartState(t, "default")
+	st.ValuesOverlay = deviceAffinityOverlay(map[string]interface{}{
+		"projection": map[string]interface{}{"deviceAffinity": "on"},
+	})
+	ch := shippedChart(t)
+	for _, tc := range []struct {
+		name    string
+		upgrade bool
+		want    string
+	}{
+		{"install", false, "false"},
+		{"upgrade", true, "true"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			values, err := chartutil.ToRenderValues(ch, authoringValues(st), chartutil.ReleaseOptions{
+				Name: "dc-acme", Namespace: "default", IsInstall: !tc.upgrade, IsUpgrade: tc.upgrade,
+			}, chartutil.DefaultCapabilities)
+			if err != nil {
+				t.Fatal(err)
+			}
+			manifests, err := engine.Render(ch, values)
+			if err != nil {
+				t.Fatal(err)
+			}
+			job := manifests[ch.Name()+"/templates/device-state-affinity-job.yaml"]
+			if !strings.Contains(job, "- name: DC_DEVICE_AFFINITY_UPGRADE\n              value: \""+tc.want+"\"") {
+				t.Fatalf("bootstrap Job did not receive DC_DEVICE_AFFINITY_UPGRADE=%s", tc.want)
+			}
+		})
+	}
+}
 
 func TestDeviceAffinityChartUsesSeparateLogins(t *testing.T) {
 	st := automationChartState(t, "default")

@@ -4,10 +4,26 @@
 package rdb
 
 import (
+	"strings"
 	"testing"
 
+	"github.com/devicechain-io/dc-microservice/rdb/sqlitetest"
 	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
 )
+
+func TestAffinityPurgeACLRejectsAnyUnexpectedGrantee(t *testing.T) {
+	db := sqlitetest.OpenMemory(t, &gorm.Config{})
+	// PostgreSQL provides the exploded ACL and the name of the instance database.
+	// Supply those inputs and run the production predicate over every grantee.
+	predicate := strings.ReplaceAll(affinityPurgeForeignExecute, "current_database()", "'acme'")
+	var foreign []int
+	require.NoError(t, db.Raw(`WITH pg_roles(oid, rolname) AS (
+		VALUES (1, 'schema_owner'), (2, 'acme'), (3, 'acme_device-state'), (4, 'another_role')),
+		acl(grantee, privilege_type) AS (VALUES (0, 'EXECUTE'), (1, 'EXECUTE'), (2, 'EXECUTE'), (3, 'EXECUTE'), (4, 'EXECUTE'))
+		SELECT a.grantee FROM acl a CROSS JOIN (SELECT 1 AS proowner) p WHERE `+predicate+` ORDER BY a.grantee`).Scan(&foreign).Error)
+	require.Equal(t, []int{0, 3, 4}, foreign)
+}
 
 func TestAffinityPurgeRoutinesArePinnedAndNarrow(t *testing.T) {
 	require.Len(t, affinityPurgeRoutines, 3)
@@ -25,7 +41,7 @@ func TestAffinityPurgeRoutinesArePinnedAndNarrow(t *testing.T) {
 				func(row *affinityPurgeDefiner) { row.OwnerMatches = false },
 				func(row *affinityPurgeDefiner) { row.OneTextArg = false },
 				func(row *affinityPurgeDefiner) { row.Pinned = false },
-				func(row *affinityPurgeDefiner) { row.PublicExecute = true },
+				func(row *affinityPurgeDefiner) { row.ForeignExecute = true },
 				func(row *affinityPurgeDefiner) { row.Body += "SELECT 1;" },
 			} {
 				changed := catalog

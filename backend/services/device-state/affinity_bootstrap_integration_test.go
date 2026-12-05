@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -26,7 +27,7 @@ import (
 // bootstrapJob is the Job as the chart runs it, against the fixture's instance: the instance
 // document (the instance login's credential), the area's `on` configuration, and the environment
 // with the login given.
-func bootstrapJob(t *testing.T, f *affinitytest.Fixture, user, password string) (*bootstrapPlan, error) {
+func bootstrapJob(t *testing.T, f *affinitytest.Fixture, user, password string, upgrade bool) (*bootstrapPlan, error) {
 	t.Helper()
 	dir := t.TempDir()
 	instancePath := filepath.Join(dir, "instance")
@@ -47,7 +48,24 @@ func bootstrapJob(t *testing.T, f *affinitytest.Fixture, user, password string) 
 		core.ENV_INSTANCE_ID:        f.Instance,
 		mscfg.EnvRdbUser:            user,
 		mscfg.EnvRdbPassword:        password,
+		affinityUpgradeEnv:          strconv.FormatBool(upgrade),
 	}), instancePath, msDir)
+}
+
+func TestAffinityUpgradeHookRefusesBeforeCreatingDeviceState(t *testing.T) {
+	ctx := t.Context()
+	f := affinitytest.New(t)
+	upgrade, err := bootstrapJob(t, f, f.Owner, affinitytest.OwnerPassword, true)
+	require.NoError(t, err)
+	require.ErrorContains(t, upgrade.run(ctx), "DeviceAffinityUpgradeRequiresExistingDeviceState")
+	var exists bool
+	require.NoError(t, f.Super(f.Instance).Raw(`SELECT EXISTS (SELECT 1 FROM pg_namespace WHERE nspname = ?)`, affinity.Schema).Scan(&exists).Error)
+	require.False(t, exists, "the pre-upgrade hook issued no schema DDL")
+
+	install, err := bootstrapJob(t, f, f.Owner, affinitytest.OwnerPassword, false)
+	require.NoError(t, err)
+	require.NoError(t, install.run(ctx))
+	require.NoError(t, upgrade.run(ctx), "the hook can maintain an existing affinity schema")
 }
 
 // The Job, end to end, on a freshly provisioned instance: the schema is created and owned by the
@@ -56,7 +74,7 @@ func bootstrapJob(t *testing.T, f *affinitytest.Fixture, user, password string) 
 func TestTheBootstrapJobProvisionsAnAffinityInstance(t *testing.T) {
 	ctx := context.Background()
 	f := affinitytest.New(t)
-	plan, err := bootstrapJob(t, f, f.Owner, affinitytest.OwnerPassword)
+	plan, err := bootstrapJob(t, f, f.Owner, affinitytest.OwnerPassword, false)
 	require.NoError(t, err)
 	require.NoError(t, plan.run(ctx))
 
@@ -131,7 +149,7 @@ func TestTheBootstrapJobFailsWhileTheInstanceLoginCanActAsTheOwner(t *testing.T)
 	ctx := context.Background()
 	f := affinitytest.New(t)
 	f.Exec(f.Super("postgres"), fmt.Sprintf(`GRANT %s TO %s`, rdb.QuoteIdentifier(f.Owner), rdb.QuoteIdentifier(f.Legacy)))
-	plan, err := bootstrapJob(t, f, f.Owner, affinitytest.OwnerPassword)
+	plan, err := bootstrapJob(t, f, f.Owner, affinitytest.OwnerPassword, false)
 	require.NoError(t, err)
 	err = plan.run(ctx)
 	require.ErrorIs(t, err, affinity.ErrLegacyCanWrite)
@@ -143,7 +161,7 @@ func TestTheBootstrapJobFailsWhileTheInstanceLoginCanActAsTheOwner(t *testing.T)
 func TestTheBootstrapJobRefusesAnyLoginButTheOwners(t *testing.T) {
 	f := affinitytest.New(t)
 	for _, login := range [][2]string{{f.Runtime, affinitytest.RuntimePassword}, {f.Legacy, affinitytest.LegacyPassword}} {
-		_, err := bootstrapJob(t, f, login[0], login[1])
+		_, err := bootstrapJob(t, f, login[0], login[1], false)
 		require.ErrorContains(t, err, "not the owner's", login[0])
 	}
 	var n int64
