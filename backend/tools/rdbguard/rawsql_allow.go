@@ -184,9 +184,9 @@ var rawSQLAllowList = []siteEntry{
 			"it is typed gorm under that tenant's own context with tenant_id in its predicate",
 	},
 	{
-		Path: "backend/services/command-delivery/model/control_dispatch_worker.go", Func: "Api.syncControlFloors", Count: 1,
+		Path: "backend/core/controljournal/journal.go", Func: "Journal.ControlFloorTenants", Count: 1,
 		Why: "the claim floor sync's cross-tenant candidate read on one evidence shard, under the system " +
-			"context of Journal.EvidenceShardDB (declared in core/test/systemcontext_repo_test.go): a UNION of " +
+			"context declared in core/test/systemcontext_repo_test.go: a UNION of " +
 			"the DISTINCT tenant_id values of commands and command_control_floors after a bound cursor. It " +
 			"selects tenant IDs only and writes nothing; each tenant's floor is then read and recorded under " +
 			"that tenant's own context",

@@ -1241,9 +1241,8 @@ func currentRevisionPods(ctx context.Context, typed kubernetes.Interface, d *app
 		return nil, false
 	}
 	hash := ""
-	for _, rs := range rsets.Items {
-		owner := metav1.GetControllerOf(&rs)
-		if owner == nil || owner.UID != d.UID || rs.Annotations[revisionAnnotation] != rev {
+	for _, rs := range rolloutReplicaSetsByDeployment(rsets.Items)[d.UID] {
+		if rs.Annotations[revisionAnnotation] != rev {
 			continue
 		}
 		hash = rs.Labels[appsv1.DefaultDeploymentUniqueLabelKey]

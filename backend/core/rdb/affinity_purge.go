@@ -142,6 +142,10 @@ type affinityPurgeDefiner struct {
 	Body           string
 	Language       string
 	Result         string
+	Owner          string
+	Database       string
+	OwnerLogin     bool
+	OwnerPrivate   bool
 }
 
 func (r affinityPurgeDefiner) approved() bool {

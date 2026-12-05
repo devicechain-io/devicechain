@@ -327,9 +327,10 @@ func TestAreaRoleNameIsRefusedRatherThanTruncatedAndIsNoInstanceName(t *testing.
 	if slices.Contains(areaLoginNames("a"), areaRoleName("a-b", "device-management")) {
 		t.Error("instance a's area-login names include an area login of instance a-b")
 	}
-	// Every relational area can have a login, as can the affinity bootstrap owner.
-	if got, want := len(areaLoginNames("acme")), len(relationalAreas)+1; got != want {
-		t.Errorf("instance acme has %d area-login names, want %d including the affinity bootstrap owner", got, want)
+	// Admission and destroy include every relational area, the affinity bootstrap owner, the fence
+	// owner and both fence logins.
+	if got, want := len(areaLoginNames("acme")), len(relationalAreas)+4; got != want {
+		t.Errorf("instance acme has %d area-login names, want %d including the affinity owner and the fence logins", got, want)
 	}
 	if slices.Contains(areaLoginNames("pg"), "pg_monitor") || slices.Contains(areaLoginNames("dc"), rdbProvisionerUsername) {
 		t.Error("a role that only shares an instance's prefix is named as one of its area logins")

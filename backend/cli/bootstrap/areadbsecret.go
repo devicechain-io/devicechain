@@ -232,8 +232,8 @@ func restartAreasOnNewLogins(ctx context.Context, typed kubernetes.Interface, st
 	ns := InstanceNamespace(st.Instance)
 	areas := make([]string, 0, len(st.mintedAreaLogins))
 	for a := range st.mintedAreaLogins {
-		if a == deviceStateOwnerArea {
-			continue // Only the bootstrap Job uses this login.
+		if a == deviceStateOwnerArea || isFenceLogin(a) {
+			continue // Neither is a Deployment's login: the affinity bootstrap Job, or the fence control path.
 		}
 		areas = append(areas, a)
 	}
