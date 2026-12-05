@@ -1338,20 +1338,22 @@ func checkLegacyEnqueueScanErasure(t *testing.T, api *Api, tenant string, erase 
 	create("erased-token", "erased-device", "erased-point")
 	api.ControlJournal = controljournal.New(nil, api.RDB, controljournal.StageCommandEnqueue, nil)
 	t.Cleanup(func() { _ = api.ControlJournal.Close(context.Background()) })
-	scan := api.ControlJournal.EvidenceShardDB(ctx, 0)
-	callbacks := scan.Callback().Query()
+	// The hook goes on the shard store before any evidence is queued, so the journal's worker is
+	// idle, and comes off only after the journal has closed: gorm's callback chain is shared, and
+	// changing it while the worker runs a statement is a data race. The hook tests the statement's
+	// table before the flag, so the worker's statements, which never name commands, never read it.
+	callbacks := api.ControlJournal.EvidenceShardDB(ctx, 0).Callback().Query()
 	erased := false
 	const hook = "test:erase_after_legacy_read"
 	require.NoError(t, callbacks.After("gorm:query").Register(hook, func(tx *gorm.DB) {
-		if !erased && tx.Statement.Table == "commands" && slices.Contains(tx.Statement.Selects, "dispatch_nonce") &&
-			tx.Error == nil && tx.RowsAffected == 1 {
+		if tx.Statement.Table == "commands" && slices.Contains(tx.Statement.Selects, "dispatch_nonce") &&
+			!erased && tx.Error == nil && tx.RowsAffected == 1 {
 			erased = true
 			erase(tenant)
 		}
 	}))
 	var cursor uint
 	api.syncDispatchEvidence(context.Background(), 0, &cursor)
-	require.NoError(t, callbacks.Remove(hook))
 	require.True(t, erased, "erase the tenant after the scan reads the old command")
 
 	// A second scan must still observe a legitimate command in the new incarnation.
@@ -1362,6 +1364,7 @@ func checkLegacyEnqueueScanErasure(t *testing.T, api *Api, tenant string, erase 
 	cursor = 0
 	api.syncDispatchEvidence(context.Background(), 0, &cursor)
 	require.NoError(t, journal.Close(context.Background()))
+	require.NoError(t, callbacks.Remove(hook))
 	var rows []controljournal.Row
 	require.NoError(t, api.RDB.DB(ctx).Where("stage = ?", controljournal.StageCommandEnqueue).Find(&rows).Error)
 	require.Len(t, rows, 1)

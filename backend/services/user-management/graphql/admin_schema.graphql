@@ -2561,7 +2561,14 @@ type Mutation {
         reason: String!
     ): ControlAdmissionPolicy!
     """Set the SHADOW instance default using its current decimal revision. Requires settings:write."""
-    setInstanceControlAdmissionPolicy(requestedMode: String!, expectedRevision: String!, reason: String!): ControlAdmissionInstancePolicy!
+    setInstanceControlAdmissionPolicy(
+        """The requested instance default, SHADOW."""
+        requestedMode: String!
+        """The current decimal revision of the instance policy."""
+        expectedRevision: String!
+        """The operator's reason for the policy change."""
+        reason: String!
+    ): ControlAdmissionInstancePolicy!
 }
 
 """The requested and effective control admission modes for a tenant."""
@@ -2580,8 +2587,11 @@ type ControlAdmissionPolicy {
 
 """The instance default and the revision used to detect concurrent policy changes."""
 type ControlAdmissionInstancePolicy {
+    """The mode requested as the instance default."""
     requestedMode: String!
+    """The mode applied by the platform."""
     effectiveMode: String!
+    """The decimal revision used to detect concurrent policy changes."""
     activationRevision: String!
 }
 

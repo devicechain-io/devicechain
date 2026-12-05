@@ -333,15 +333,17 @@ func readFence(db *gorm.DB, tokens []string) error {
 	// statement to: gorm's default logger printed one "record not found" block for every
 	// transaction that wrote tenant data. Find answers it with a nil error and no rows.
 	var standing PurgedTenant
-	query := session.Model(&PurgedTenant{}).Where("token IN ?", ask).Limit(1)
 	incarnation, _ := ctx.Value(tenantIncarnationKey{}).(*TenantIncarnation)
 	capture := incarnation != nil && len(ask) == 1
+	query := session.Model(&PurgedTenant{})
 	if capture {
-		query = query.Order("(completed_at IS NULL) DESC").Order("epoch DESC")
+		query = query.Where("token IN ?", ask).Order("(completed_at IS NULL) DESC").Order("epoch DESC")
 	} else {
-		query = query.Where("completed_at IS NULL")
+		// The ordinary read keeps its statement text exactly: device-state's parity transcript
+		// (TestDeviceAffinityOffParity) pins every write's SQL, this one included.
+		query = query.Where("completed_at IS NULL").Where("token IN ?", ask)
 	}
-	res := query.Find(&standing)
+	res := query.Limit(1).Find(&standing)
 	switch {
 	case res.Error != nil:
 		// 🔴 FAIL CLOSED. An unreadable fence is not an absent one, and the whole reason

@@ -7042,6 +7042,7 @@ type ControlAdmissionEntry {
 
 """The command admission snapshot served to command delivery."""
 type CommandControlEvidence {
+    """The decimal coverage epoch of the tenant claim floor the snapshot was read against."""
     floorCoverageEpoch: String
     """The reason the snapshot could not be obtained, when the read failed."""
     reason: String
@@ -7055,12 +7056,19 @@ type CommandControlEvidence {
 
 """A service-only observation of the claim store for the tenant's current placement."""
 type CommandControlFloor {
+    """PRESENT when the tenant has a committed claim head, ABSENT when it has none."""
     presence: String!
+    """The decimal generation of the tenant claim head, or zero when it is absent."""
     generation: String!
+    """The decimal coverage epoch of the tenant claim head, or zero when it is absent."""
     coverageEpoch: String!
+    """The database time at which the floor was read."""
     observedAt: String!
+    """The evidence shard group that holds the tenant's claim store."""
     group: Int!
+    """The decimal generation of the tenant's placement on that shard."""
     placement: String!
+    """The decimal tenant incarnation the floor was read in."""
     incarnation: String!
 }
 
@@ -7122,6 +7130,7 @@ type Query {
         """Include current membership version provenance for dispatch evidence."""
         dispatch: Boolean
     ): CommandControlEvidence!
+    """The tenant's current claim floor, for command delivery's dispatch evidence. Served to command delivery's service token only."""
     commandControlFloor: CommandControlFloor!
     """Preview. What control admission WOULD say about one effect on each named device, as evidence. Nothing is refused in this release: no answer stops, delays or re-routes anything (enforced: false), and a caller must never treat one as a refusal. Read-only: it takes no lock, changes nothing and repairs nothing. Requires device:read; a member with limited access is answered DEVICE_NOT_FOUND for a device outside it, exactly as for a missing one. When the evidence cannot be read at all, the whole request fails with the error code CONTROL_ADMISSION_UNAVAILABLE and no data: treat that, and any other error, as no evidence."""
     controlAdmission(

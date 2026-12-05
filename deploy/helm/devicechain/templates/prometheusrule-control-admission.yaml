@@ -29,6 +29,11 @@ spec:
           annotations:
             runbook_url: "https://docs.devicechain.io/deployment/alert-runbook#controladmissionevidenceunavailable"
             summary: "Control admission repeatedly could not obtain evidence or tenant policy"
+            description: "Repeated claim or mode reads failed. Break down the `control_admission_decisions_total` series by `stage` and `reason` for `result=\"UNKNOWN\"`. If the mode-read error counter rises, check that both area databases have completed their migrations. For `TIMEOUT` or `CLAIM_STORE_UNAVAILABLE`, check device management’s availability and database query latency."
+            # runbook_summary_es: La admisión de control no pudo obtener repetidamente las evidencias o la política del inquilino
+            # runbook_description_es: Fallaron repetidamente las lecturas de reclamaciones o de modo. Para `result="UNKNOWN"`, desglosa `control_admission_decisions_total` por `stage` y `reason`. Si aumenta el contador de errores de lectura de modo, comprueba que ambas bases de datos hayan completado sus migraciones. Para `TIMEOUT` o `CLAIM_STORE_UNAVAILABLE`, revisa la disponibilidad de la gestión de dispositivos y la latencia de las consultas.
+            # runbook_summary_zh-CN: 控制准入多次无法获取证据或租户策略
+            # runbook_description_zh-CN: 读取控制声明或租户模式持续失败。按 `stage` 和 `reason` 查看 `control_admission_decisions_total` 中的 `result="UNKNOWN"`。如果模式读取错误持续增加，检查两个功能区的数据库迁移是否完成。如果原因是 `TIMEOUT` 或 `CLAIM_STORE_UNAVAILABLE`，检查设备管理服务的可用性和数据库查询延迟。
         - alert: ControlAdmissionAuditDropped
           expr: |
             ((sum(rate(devicechain_commanddelivery_control_admission_audit_dropped_total{namespace="{{ $ns }}"}[5m])) or vector(0))
@@ -41,6 +46,11 @@ spec:
           annotations:
             runbook_url: "https://docs.devicechain.io/deployment/alert-runbook#controladmissionauditdropped"
             summary: "Control admission journal records are being dropped"
+            description: "The evidence worker lost journal entries. Break down `control_admission_audit_dropped_total` by `stage` and `reason`. Check database errors for `write_failed`, sustained evidence volume for `queue_full`, and terminating replicas for `shutdown`."
+            # runbook_summary_es: Se están descartando registros del diario de admisión de control
+            # runbook_description_es: El proceso de evidencias perdió entradas del registro. Desglosa `control_admission_audit_dropped_total` por `stage` y `reason`. Para `write_failed`, revisa los errores de la base de datos. Para `queue_full`, revisa el volumen de observaciones. Para `shutdown`, revisa las réplicas que se están deteniendo.
+            # runbook_summary_zh-CN: 控制准入日志记录正在被丢弃
+            # runbook_description_zh-CN: 证据处理进程丢失了日志条目。按 `stage` 和 `reason` 查看 `control_admission_audit_dropped_total`。`write_failed` 对应数据库写入失败，`queue_full` 对应观察量过高，`shutdown` 对应副本停止期间的丢失。
         - alert: CommandControlFloorStale
           expr: |
             (max (devicechain_commanddelivery_control_floor_pending{namespace="{{ $ns }}"}) > 0)
@@ -53,6 +63,11 @@ spec:
           annotations:
             runbook_url: "https://docs.devicechain.io/deployment/alert-runbook#commandcontrolfloorstale"
             summary: "A command shard has missing or stale control admission evidence"
+            description: "A command shard is dispatching without current claim-floor evidence: either claim floors are waiting to be applied (`devicechain_commanddelivery_control_floor_pending` above zero), or the shard's floor sync has not completed for more than twice its interval (`devicechain_commanddelivery_control_floor_sync_age_seconds` by `shard`). Commands still dispatch; their dispatch stage records an `UNKNOWN` decision until the floor catches up. Check that device-management is publishing to the `control-claim-heads` stream and that command-delivery is consuming it, then check the command-delivery log and the named shard's database for errors or slow queries."
+            # runbook_summary_es: Un fragmento de comandos tiene evidencias de admisión de control ausentes o desactualizadas
+            # runbook_description_es: Un fragmento de comandos está despachando sin evidencias actuales del nivel de reclamaciones: hay niveles pendientes de aplicar (`devicechain_commanddelivery_control_floor_pending` mayor que cero) o la sincronización de niveles del fragmento lleva más del doble de su intervalo sin completarse (`devicechain_commanddelivery_control_floor_sync_age_seconds` por `shard`). Los comandos se siguen despachando; su etapa de despacho registra una decisión `UNKNOWN` hasta que el nivel se ponga al día. Comprueba que la gestión de dispositivos publique en el flujo `control-claim-heads` y que la distribución de comandos lo consuma; después revisa el registro de la distribución de comandos y la base de datos del fragmento indicado en busca de errores o consultas lentas.
+            # runbook_summary_zh-CN: 某个命令分片的控制准入证据缺失或过期
+            # runbook_description_zh-CN: 某个命令分片在没有最新控制声明基线证据的情况下下发命令：要么有声明基线等待应用（`devicechain_commanddelivery_control_floor_pending` 大于零），要么该分片的基线同步已超过两倍同步间隔仍未完成（按 `shard` 查看 `devicechain_commanddelivery_control_floor_sync_age_seconds`）。命令仍会下发；在基线追上之前，下发阶段记录 `UNKNOWN` 决策。检查设备管理服务是否在向 `control-claim-heads` 流发布，命令下发服务是否在消费该流，然后查看命令下发服务日志以及该分片数据库中的错误或慢查询。
         - alert: ControlAdmissionUnexpectedEnforcement
           expr: |
             ((sum(increase(devicechain_commanddelivery_control_admission_unexpected_enforcement_total{namespace="{{ $ns }}"}[30m])) or vector(0))
@@ -63,4 +78,9 @@ spec:
           annotations:
             runbook_url: "https://docs.devicechain.io/deployment/alert-runbook#controladmissionunexpectedenforcement"
             summary: "A control admission adapter returned an enforcement action in shadow mode"
+            description: "The shadow adapter returned an unexpected action. Check which area and build emitted the counter, and review the corresponding journal entries for the actual outcome and applied action."
+            # runbook_summary_es: Un adaptador de admisión de control devolvió una acción de aplicación en modo sombra
+            # runbook_description_es: El adaptador en modo sombra devolvió una acción inesperada. Identifica el área y la compilación que emitieron el contador y consulta el resultado real y la acción aplicada en el registro.
+            # runbook_summary_zh-CN: 控制准入适配器在影子模式下返回了强制执行动作
+            # runbook_description_zh-CN: 影子模式适配器返回了意外动作。确认哪个功能区及构建版本增加了计数器，并查看对应日志条目的实际结果和应用动作。
 {{- end }}

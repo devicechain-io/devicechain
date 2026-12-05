@@ -19,6 +19,7 @@ tests:
             exp_annotations:
               runbook_url: https://docs.devicechain.io/deployment/alert-runbook#controladmissionevidenceunavailable
               summary: "Control admission repeatedly could not obtain evidence or tenant policy"
+              description: "Repeated claim or mode reads failed. Break down the `control_admission_decisions_total` series by `stage` and `reason` for `result=\"UNKNOWN\"`. If the mode-read error counter rises, check that both area databases have completed their migrations. For `TIMEOUT` or `CLAIM_STORE_UNAVAILABLE`, check device management’s availability and database query latency."
       - eval_time: 5m
         alertname: ControlAdmissionEvidenceUnavailable
         exp_alerts: []
@@ -36,6 +37,7 @@ tests:
             exp_annotations:
               runbook_url: https://docs.devicechain.io/deployment/alert-runbook#controladmissionauditdropped
               summary: "Control admission journal records are being dropped"
+              description: "The evidence worker lost journal entries. Break down `control_admission_audit_dropped_total` by `stage` and `reason`. Check database errors for `write_failed`, sustained evidence volume for `queue_full`, and terminating replicas for `shutdown`."
       - eval_time: 5m
         alertname: ControlAdmissionAuditDropped
         exp_alerts: []
@@ -53,6 +55,7 @@ tests:
             exp_annotations:
               runbook_url: https://docs.devicechain.io/deployment/alert-runbook#controladmissionauditdropped
               summary: "Control admission journal records are being dropped"
+              description: "The evidence worker lost journal entries. Break down `control_admission_audit_dropped_total` by `stage` and `reason`. Check database errors for `write_failed`, sustained evidence volume for `queue_full`, and terminating replicas for `shutdown`."
       - eval_time: 5m
         alertname: ControlAdmissionAuditDropped
         exp_alerts: []
@@ -70,6 +73,7 @@ tests:
             exp_annotations:
               runbook_url: https://docs.devicechain.io/deployment/alert-runbook#controladmissionunexpectedenforcement
               summary: "A control admission adapter returned an enforcement action in shadow mode"
+              description: "The shadow adapter returned an unexpected action. Check which area and build emitted the counter, and review the corresponding journal entries for the actual outcome and applied action."
       - eval_time: 0m
         alertname: ControlAdmissionUnexpectedEnforcement
         exp_alerts: []
@@ -109,6 +113,7 @@ tests:
             exp_annotations:
               runbook_url: https://docs.devicechain.io/deployment/alert-runbook#commandcontrolfloorstale
               summary: "A command shard has missing or stale control admission evidence"
+              description: "A command shard is dispatching without current claim-floor evidence: either claim floors are waiting to be applied (`devicechain_commanddelivery_control_floor_pending` above zero), or the shard's floor sync has not completed for more than twice its interval (`devicechain_commanddelivery_control_floor_sync_age_seconds` by `shard`). Commands still dispatch; their dispatch stage records an `UNKNOWN` decision until the floor catches up. Check that device-management is publishing to the `control-claim-heads` stream and that command-delivery is consuming it, then check the command-delivery log and the named shard's database for errors or slow queries."
           - exp_labels:
               severity: warning
               devicechain_instance: devicechain
@@ -116,6 +121,7 @@ tests:
             exp_annotations:
               runbook_url: https://docs.devicechain.io/deployment/alert-runbook#commandcontrolfloorstale
               summary: "A command shard has missing or stale control admission evidence"
+              description: "A command shard is dispatching without current claim-floor evidence: either claim floors are waiting to be applied (`devicechain_commanddelivery_control_floor_pending` above zero), or the shard's floor sync has not completed for more than twice its interval (`devicechain_commanddelivery_control_floor_sync_age_seconds` by `shard`). Commands still dispatch; their dispatch stage records an `UNKNOWN` decision until the floor catches up. Check that device-management is publishing to the `control-claim-heads` stream and that command-delivery is consuming it, then check the command-delivery log and the named shard's database for errors or slow queries."
   # A healthy shard: nothing pending and every sync inside twice its interval.
   - interval: 1m
     input_series:

@@ -183,6 +183,33 @@ var rawSQLAllowList = []siteEntry{
 			"(tenant_id, intent_id), the join carries tenant_id, and it deletes nothing: every delete after " +
 			"it is typed gorm under that tenant's own context with tenant_id in its predicate",
 	},
+	{
+		Path: "backend/services/command-delivery/model/control_dispatch_worker.go", Func: "Api.syncControlFloors", Count: 1,
+		Why: "the claim floor sync's cross-tenant candidate read on one evidence shard, under the system " +
+			"context of Journal.EvidenceShardDB (declared in core/test/systemcontext_repo_test.go): a UNION of " +
+			"the DISTINCT tenant_id values of commands and command_control_floors after a bound cursor. It " +
+			"selects tenant IDs only and writes nothing; each tenant's floor is then read and recorded under " +
+			"that tenant's own context",
+	},
+
+	// --- tenant-write ---
+	{
+		Path: "backend/services/command-delivery/model/control_dispatch_worker.go", Func: "Api.saveDispatchVerdict", Count: 1,
+		Why: "the dispatch verdict upsert: one INSERT ... SELECT ... WHERE EXISTS ... ON CONFLICT that gorm " +
+			"cannot express, run in Journal.WithCapture's transaction for one tenant. Every table it names " +
+			"(command_control_verdicts, commands, command_control_floors) is constrained by a bound tenant_id " +
+			"equal to the capture's tenant, and the conflict key leads with tenant_id",
+	},
+
+	// --- tenant-read ---
+	{
+		Path: "backend/services/device-management/model/api_control_coverage.go", Func: "Api.commandControlCoverage", Count: 1,
+		Why: "the command coverage snapshot: one SELECT that LEFT JOINs a statement clock to two subqueries, " +
+			"the tenant's claim head and its devices by token, so both are read in one snapshot. The raw text " +
+			"names no table itself; both subqueries are gorm statements built through Model(&ControlClaimHead{}) " +
+			"and Model(&Device{}) on the caller's tenant context, so the tenant-scope callback injects each " +
+			"predicate",
+	},
 
 	{
 		Path: "backend/services/automation/model/api_tick.go", Func: "Api.indexedTickCandidates", Count: 2,
