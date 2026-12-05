@@ -825,8 +825,10 @@ live_controls() {
 settle="${DC_TOKCEIL_RIG_SETTLE:-180}"
 refresh_wait="${DC_TOKCEIL_RIG_REFRESH_WAIT:-900}"
 client_registry="localhost:5000"
-tahu_image="$client_registry/dc-tokceil-tahu:local"
-leshan_image="$client_registry/dc-tokceil-leshan:local"
+# The two client images are built by this rig (ensure_clients) and addressed by the digest the
+# local registry returned for that build, never by a tag, so a run uses exactly the bytes it built.
+tahu_image=""
+leshan_image=""
 workflows_file=""
 
 wf() { # <name> <ok|fail> [detail]
@@ -898,6 +900,7 @@ EOF
 # A Tahu node on a NEW node id per leg: the commands dispatcher drains a target only when the
 # birth names a node it has not indexed, and NDATA charges the sample limiter.
 tahu_node() {
+  [[ -n "$tahu_image" ]] || tahu_image="$(client_ref tahu)"
   local suffix="$1" job="tokceil-tahu-$1"
   ns create -f - >/dev/null <<EOF
 apiVersion: batch/v1
@@ -926,6 +929,7 @@ EOF
 # A Leshan client registering, updating and deregistering under the rig identity: the
 # registrar's tenant lifecycle gate. OnFailure retries until the term's server is serving.
 leshan_client() {
+  [[ -n "$leshan_image" ]] || leshan_image="$(client_ref leshan)"
   local suffix="$1" job="tokceil-leshan-$1"
   ns create -f - >/dev/null <<EOF
 apiVersion: batch/v1
@@ -993,6 +997,17 @@ workflows_json() {
     group_by(.key) | map({key: .[0].key, value: all(.[]; .value)}) | from_entries' "$1"
 }
 
+client_ref() { # <name>: the local registry's digest for the rig-built client image
+  local digest
+  digest="$(curl -fsSI \
+      -H 'Accept: application/vnd.docker.distribution.manifest.v2+json' \
+      -H 'Accept: application/vnd.oci.image.manifest.v1+json' \
+      "http://$client_registry/v2/dc-tokceil-$1/manifests/local" |
+    tr -d '\r' | awk -F': ' 'tolower($1) == "docker-content-digest" { print $2 }')"
+  [[ "$digest" == sha256:* ]] || fail "no digest for the rig-built $1 client image in $client_registry"
+  printf '%s/dc-tokceil-%s@%s' "$client_registry" "$1" "$digest"
+}
+
 ensure_clients() {
   local name dir
   for name in tahu leshan; do
@@ -1006,6 +1021,8 @@ ensure_clients() {
     docker build -q -t "$client_registry/dc-tokceil-$name:local" "$(winpath "$dir")" >/dev/null
     docker push -q "$client_registry/dc-tokceil-$name:local" >/dev/null
   done
+  tahu_image="$(client_ref tahu)"
+  leshan_image="$(client_ref leshan)"
 }
 
 cmd_run() {
