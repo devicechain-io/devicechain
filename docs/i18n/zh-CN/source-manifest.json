@@ -43,8 +43,8 @@
       "translationSha256": "fc24e86ee61a0932e1348896649045d0a0cfc5478062f0eb4816632eb46b1859"
     },
     "concepts/event-processing.md": {
-      "sourceSha256": "1f3f6731e63de9f34cda27943e44ea9059848dd89a61b41adc9fd90961725585",
-      "translationSha256": "a609794e89629d6e99e787f8eec8c3f9cc18900aed9578915c3de9e31de7aa4d"
+      "sourceSha256": "a7ac0b22318417b237566b1154038e823be38c7cd2353de3d7cdd0ad139f133e",
+      "translationSha256": "995fe12f515ace6cb91e18b031a994d04590a8557e5b7a8437baa6612c33a4f0"
     },
     "concepts/geofencing.md": {
       "sourceSha256": "a6977f892a2f4734e5b9df1753b1c3ddb041243ea92c40097635775c15c3e732",
@@ -167,8 +167,8 @@
       "translationSha256": "6539e94a6980888d11bd0dfbbef206a1c9bfeca31eef83aaf73e48d3bd6801c3"
     },
     "deployment/releases-and-upgrades.md": {
-      "sourceSha256": "185b8c7f4e5a6ce556e2616e08d8f3a7d4e7addf74ea176813c2bb2211524736",
-      "translationSha256": "3fcd9e731bdef2a736a1059411fb847a232f4c5f2d5fce4149f41be3cbbf3f81"
+      "sourceSha256": "b1a2db2b09f0de1d004ce1dd7f4f62a15fcb04da59f7f84d36c3a2784fe490d2",
+      "translationSha256": "f712ef1f78dd74289c776e606b6d9a2232f9f397d98b465a1d3f9a7e5b2a3c89"
     },
     "deployment/security-process.md": {
       "sourceSha256": "8a0f79d6d26c39d5f1483a7376ce17e965b5868d437e9534b8288312b5cce500",
@@ -187,8 +187,8 @@
       "translationSha256": "276f6de2351535765026ceed0bd6cd8d0e28623182872048a457fe90a72bfb3a"
     },
     "deployment/tuning-an-instance.md": {
-      "sourceSha256": "10d77d59943ed2b195ab785f9baf0b1c84a5a4fa8db65e9cf7c898d0e9afc41d",
-      "translationSha256": "33f1842dcf79cae47736e92442f517d2f108490810ea3cb29d7127d389aeec40"
+      "sourceSha256": "419f0ce40062e73ad103c382bcabfd7dd09f8d5e7d745df910f597d01d937896",
+      "translationSha256": "99218f254da2c42daf27c8ea840e0194d71ee0149a54545484f151524a34e27b"
     },
     "deployment/verifying-releases.md": {
       "sourceSha256": "1b70d412670e194507156c8c120341257d4dce4803f3321468547d7166b9e97a",
