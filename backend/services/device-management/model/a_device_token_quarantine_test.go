@@ -64,7 +64,7 @@ func quarantineTestSetup(t *testing.T, f *provFixture, strict bool) (*quarantine
 	t.Helper()
 	f.api.RDB.Database = f.api.RDB.Database.Session(&gorm.Session{Logger: logger.Discard})
 	require.NoError(t, f.api.RDB.DB(core.WithSystemContext(context.Background())).AutoMigrate(
-		&DeviceTokenTombstone{}, &deviceTokenDownstreamCheckpoint{}, &IntegrationUnregisteredDevice{},
+		&DeviceTokenTombstone{}, &IntegrationUnregisteredDevice{},
 		&EntityRelationship{}, &PendingOwnershipFact{}, &PendingEntityDeletion{}, &PendingAlarmEvent{},
 		&EntityAttribute{}, &AttributeGeneration{}, &Alarm{}, &EntityGroupMembership{},
 		&DeviceReplacement{}, &DeviceConfigurationRevision{}, &DeviceConfigurationReport{}, &DeviceConfigurationState{},

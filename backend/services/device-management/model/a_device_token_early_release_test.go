@@ -285,9 +285,11 @@ func TestUnraisedTokenQuarantineRolloutFenceKeepsRetention(t *testing.T) {
 	f.api.TokenQuarantine = broker
 	f.device("retired", "serial", "dt-a", "")
 	quarantineTestDelete(t, f, "retired")
+	migrator := f.api.RDB.DB(f.ctx).Migrator()
 
 	*now = now.Add(time.Minute)
 	require.NoError(t, f.api.PruneDeviceTokenTombstones(f.ctx))
+	require.False(t, migrator.HasTable(&deviceTokenDownstreamCheckpoint{}), "the unraised fence must leave the checkpoint table absent")
 	require.Empty(t, broker.cuts)
 	require.EqualValues(t, 1, earlyReleaseTombstoneCount(t, f))
 
@@ -295,4 +297,17 @@ func TestUnraisedTokenQuarantineRolloutFenceKeepsRetention(t *testing.T) {
 	require.NoError(t, f.api.PruneDeviceTokenTombstones(f.ctx))
 	require.Zero(t, earlyReleaseTombstoneCount(t, f))
 	require.Empty(t, broker.cuts)
+}
+
+func TestRaisedTokenQuarantineRolloutFenceCreatesCheckpointOnDemand(t *testing.T) {
+	f, broker, _ := downstreamPruneFixture(t, 1)
+	db := f.api.RDB.DB(f.ctx)
+	require.False(t, db.Migrator().HasTable(&deviceTokenDownstreamCheckpoint{}))
+	broker.drainedStages[1] = true
+
+	require.NoError(t, f.api.PruneDeviceTokenTombstones(f.ctx))
+	var checkpoint deviceTokenDownstreamCheckpoint
+	require.NoError(t, db.Take(&checkpoint, tokenDownstreamCheckpointID).Error)
+	require.EqualValues(t, 2, checkpoint.Revision)
+	require.Zero(t, earlyReleaseTombstoneCount(t, f))
 }

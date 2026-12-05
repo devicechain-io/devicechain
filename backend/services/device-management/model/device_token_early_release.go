@@ -57,6 +57,28 @@ func (deviceTokenDownstreamCheckpoint) AuditExempt() bool { return true }
 
 const tokenDownstreamCheckpointID = 1
 
+// Only the fenced early-release path provisions the checkpoint. Creating it at
+// startup would make v1.12 user-management refuse every tenant purge.
+func ensureTokenDownstreamCheckpoint(db *gorm.DB) error {
+	if db.Migrator().HasTable(&deviceTokenDownstreamCheckpoint{}) {
+		return nil
+	}
+	return db.Transaction(func(tx *gorm.DB) error {
+		// Serialize first use across replicas. Postgres can race in the catalog
+		// even with CREATE TABLE IF NOT EXISTS.
+		if tx.Dialector.Name() == "postgres" {
+			if err := tx.Exec(`SELECT pg_advisory_xact_lock(hashtextextended('device-management.device_token_downstream_checkpoints', 0))`).Error; err != nil {
+				return err
+			}
+		}
+		return tx.Exec(`CREATE TABLE IF NOT EXISTS device_token_downstream_checkpoints (
+			id bigint PRIMARY KEY NOT NULL,
+			revision bigint NOT NULL,
+			payload text NOT NULL
+		)`).Error
+	})
+}
+
 func (checkpoint *deviceTokenDownstreamCheckpoint) save(db *gorm.DB, proof *tokenDownstreamProof) bool {
 	payload, err := json.Marshal(proof)
 	if err != nil {
@@ -107,6 +129,9 @@ func (api *Api) probeDownstreamDrain(ctx context.Context, settledAt time.Time) *
 	probeCtx, cancel := context.WithTimeout(ctx, budget)
 	defer cancel()
 	db := api.RDB.DB(core.WithSystemContext(probeCtx))
+	if err := ensureTokenDownstreamCheckpoint(db); err != nil {
+		return nil
+	}
 	var checkpoint deviceTokenDownstreamCheckpoint
 	err := db.Take(&checkpoint, tokenDownstreamCheckpointID).Error
 	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {

@@ -37,6 +37,19 @@ func classOf(t *testing.T, plan *Plan, schema, name string) Entry {
 	return Entry{}
 }
 
+func TestDeviceTokenDownstreamCheckpointIsExempt(t *testing.T) {
+	const schema, table = "device-management", "device_token_downstream_checkpoints"
+	plan, err := classify([]column{
+		col(schema, table, "id", "bigint"),
+		col(schema, table, "revision", "bigint"),
+		col(schema, table, "payload", "text"),
+	}, nil, nil)
+	require.NoError(t, err)
+	entry := classOf(t, plan, schema, table)
+	require.Equal(t, ClassExempt, entry.Class)
+	require.NotEmpty(t, entry.Reason)
+}
+
 // TestTheTwoRealTenantColumnSpellingsAreBothDirect pins that the classifier recognises
 // both spellings that actually exist in the platform: the rdb.TenantScoped embed's
 // tenant_id, and event-processing's plain `tenant` composite-key column. Recognising
