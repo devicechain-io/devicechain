@@ -41,6 +41,21 @@ type advertisementRow struct {
 
 func (advertisementRow) TableName() string { return "rollout_protocol_advertisements" }
 
+// The existing ledger also retains inventory-only and drained incarnations.
+// Only release-manifest digests can advertise. The inventory-only placeholder
+// uses the smallest positive level and timestamp allowed by the schema.
+const (
+	inventoryOnlyDigest = ""
+	drainedDigest       = "drained"
+	noHeartbeatMillis   = 1
+)
+
+func (row advertisementRow) query(db *gorm.DB) *gorm.DB {
+	return db.Model(&advertisementRow{}).
+		Where("instance = ? AND area = ? AND pod_uid = ? AND incarnation = ?",
+			row.Instance, row.Area, row.PodUID, row.Incarnation)
+}
+
 // Ledger is bound to one instance in the control database. All registrars and
 // observers of that instance must use the same heartbeat lifetime.
 type Ledger struct {
@@ -66,8 +81,8 @@ func databaseMillis(db *gorm.DB) (int64, error) {
 	return now, err
 }
 
-// PostgreSQL serializes heartbeat evidence and advancement per instance. The
-// transaction releases the lock on both successful commit and rollback.
+// PostgreSQL serializes inventory records, heartbeats, and advancement per
+// instance. The transaction releases the lock on commit or rollback.
 func (l *Ledger) lock(tx *gorm.DB) error {
 	if tx.Dialector.Name() == "sqlite" {
 		return nil
@@ -104,14 +119,15 @@ func (l *Ledger) floors(db *gorm.DB, areas []string) (map[string]int64, error) {
 }
 
 // Raise commits all requested floors together. The caller must hold the
-// instance operation lease and supply an authoritative process inventory.
+// instance operation lease and supply a trusted process inventory.
 func (l *Ledger) Raise(ctx context.Context, required map[string]int64, observe Observe) error {
 	required = maps.Clone(required)
 	if !validRequirements(required) || observe == nil {
 		return errors.New("rollout fence: named areas, positive levels and inventory required")
 	}
 	areas := slices.Sorted(maps.Keys(required))
-	return l.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+	var blockers []Blocker
+	err := l.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		if err := l.lock(tx); err != nil {
 			return fmt.Errorf("rollout fence: lock instance: %w", err)
 		}
@@ -130,12 +146,13 @@ func (l *Ledger) Raise(ctx context.Context, required map[string]int64, observe O
 			return nil
 		}
 
-		blockers, err := l.blockers(ctx, tx, required, areas, observe)
+		blockers, err = l.blockers(ctx, tx, required, areas, observe)
 		if err != nil {
 			return err
 		}
 		if len(blockers) != 0 {
-			return fmt.Errorf("%w: %v", ErrBlocked, blockers)
+			// Commit the observation history before returning ErrBlocked.
+			return nil
 		}
 		for _, area := range areas {
 			if err := l.advance(tx, area, required[area]); err != nil {
@@ -144,6 +161,13 @@ func (l *Ledger) Raise(ctx context.Context, required map[string]int64, observe O
 		}
 		return nil
 	})
+	if err != nil {
+		return err
+	}
+	if len(blockers) != 0 {
+		return fmt.Errorf("%w: %v", ErrBlocked, blockers)
+	}
+	return nil
 }
 
 func (l *Ledger) advance(tx *gorm.DB, area string, level int64) error {

@@ -53,10 +53,9 @@ func (r *Reader) Allows(required map[string]int64) bool {
 	return true
 }
 
-// RunParticipant advertises immediately, refreshes the reader, and retries
-// both on every tick until shutdown. The heartbeat closure uses the build's
-// protocol level, the running incarnation and the current projected token.
-// Shutdown leaves its last advertisement to expire.
+// RunParticipant refreshes the reader and renews the startup registration
+// immediately and on every tick until shutdown. The heartbeat closure uses
+// the current projected token. The ledger retains the incarnation until drain.
 func (r *Reader) RunParticipant(ctx context.Context, period time.Duration, heartbeat func(context.Context) error, report func(error)) error {
 	if period <= 0 || period >= r.ledger.lifetime || heartbeat == nil || report == nil {
 		return errors.New("rollout fence: heartbeat, error reporter and period shorter than the heartbeat lifetime required")

@@ -21,10 +21,9 @@ type Identity struct {
 	Process  Process
 }
 
-// VerifyIdentity validates the audience and Pod binding of the projected
-// credential and resolves the bound Pod's current application container
-// through the trusted inventory. The returned digest is the running image's
-// digest, and the incarnation is the runtime container ID.
+// VerifyIdentity authenticates a credential and resolves the authenticated
+// Pod's current application container through trusted inventory. The digest
+// and incarnation come from the running image and runtime container ID.
 type VerifyIdentity func(context.Context, string) (Identity, error)
 
 // Manifest maps a functional area and a running image digest to the level
@@ -34,14 +33,19 @@ type Manifest map[string]map[string]int64
 var digestPattern = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
 
 type Registrar struct {
-	ledger   *Ledger
-	verify   VerifyIdentity
-	manifest Manifest
+	ledger        *Ledger
+	verifyPod     VerifyIdentity
+	verifyStartup VerifyIdentity
+	manifest      Manifest
 }
 
-func NewRegistrar(ledger *Ledger, verify VerifyIdentity, manifest Manifest) (*Registrar, error) {
-	if ledger == nil || verify == nil || len(manifest) == 0 {
-		return nil, errors.New("rollout fence: ledger, identity verifier and release manifest required")
+// NewRegistrar takes separate verifiers for projected Pod tokens and startup
+// evidence. verifyPod validates the token's audience and Pod UID binding.
+// verifyStartup authenticates the application container's startup for the
+// current incarnation. The Pod token's binding survives container restarts.
+func NewRegistrar(ledger *Ledger, verifyPod, verifyStartup VerifyIdentity, manifest Manifest) (*Registrar, error) {
+	if ledger == nil || verifyPod == nil || verifyStartup == nil || len(manifest) == 0 {
+		return nil, errors.New("rollout fence: ledger, Pod and startup verifiers, and release manifest required")
 	}
 	release := make(Manifest, len(manifest))
 	for area, images := range manifest {
@@ -52,25 +56,35 @@ func NewRegistrar(ledger *Ledger, verify VerifyIdentity, manifest Manifest) (*Re
 		}
 		release[area] = maps.Clone(images)
 	}
-	return &Registrar{ledger: ledger, verify: verify, manifest: release}, nil
+	return &Registrar{ledger: ledger, verifyPod: verifyPod, verifyStartup: verifyStartup, manifest: release}, nil
 }
 
-// Heartbeat authenticates every renewal, including the first registration.
-// Only the verified application incarnation can renew its own advertisement.
-func (r *Registrar) Heartbeat(ctx context.Context, token, incarnation string, level int64) error {
-	if token == "" || incarnation == "" || level <= 0 {
-		return errors.New("rollout fence: credential, incarnation and positive protocol required")
+// Register advertises the verified application after authenticating its startup.
+func (r *Registrar) Register(ctx context.Context, proof string) error {
+	return r.advertise(ctx, proof, r.verifyStartup, true)
+}
+
+// Heartbeat renews the existing registration for the verified Pod's current
+// application incarnation. The registrar derives the level from the manifest.
+func (r *Registrar) Heartbeat(ctx context.Context, token string) error {
+	return r.advertise(ctx, token, r.verifyPod, false)
+}
+
+func (r *Registrar) advertise(ctx context.Context, credential string, verify VerifyIdentity, register bool) error {
+	if credential == "" {
+		return errors.New("rollout fence: credential required")
 	}
-	id, err := r.verify(ctx, token)
+	id, err := verify(ctx, credential)
 	if err != nil {
-		return fmt.Errorf("rollout fence: verify Pod identity: %w", err)
+		return fmt.Errorf("rollout fence: verify application identity: %w", err)
 	}
 	p := id.Process
-	if id.Instance != r.ledger.instance || p.State != Running || p.PodUID == "" || p.Incarnation != incarnation {
-		return errors.New("rollout fence: heartbeat does not match the running application")
+	if id.Instance != r.ledger.instance || p.State != Running || p.PodUID == "" || p.Incarnation == "" {
+		return errors.New("rollout fence: identity does not match a running application in this instance")
 	}
-	if r.manifest[p.Area][p.ImageDigest] != level {
-		return errors.New("rollout fence: image and protocol do not match the release manifest")
+	level := r.manifest[p.Area][p.ImageDigest]
+	if level == 0 {
+		return errors.New("rollout fence: running image is absent from the release manifest")
 	}
 	return r.ledger.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		if err := r.ledger.lock(tx); err != nil {
@@ -84,16 +98,25 @@ func (r *Registrar) Heartbeat(ctx context.Context, token, incarnation string, le
 			Instance: id.Instance, Area: p.Area, PodUID: p.PodUID, Incarnation: p.Incarnation,
 			ImageDigest: p.ImageDigest, Level: level, LastSeen: now,
 		}
-		result := tx.Clauses(clause.OnConflict{
-			Columns:   []clause.Column{{Name: "instance"}, {Name: "area"}, {Name: "pod_uid"}, {Name: "incarnation"}},
-			DoUpdates: clause.AssignmentColumns([]string{"last_seen"}),
-			Where:     clause.Where{Exprs: []clause.Expression{gorm.Expr("rollout_protocol_advertisements.image_digest = excluded.image_digest AND rollout_protocol_advertisements.level = excluded.level")}},
-		}).Create(&row)
+		var result *gorm.DB
+		if register {
+			result = tx.Clauses(clause.OnConflict{
+				Columns:   []clause.Column{{Name: "instance"}, {Name: "area"}, {Name: "pod_uid"}, {Name: "incarnation"}},
+				DoUpdates: clause.AssignmentColumns([]string{"image_digest", "level", "last_seen"}),
+				Where: clause.Where{Exprs: []clause.Expression{gorm.Expr(
+					"rollout_protocol_advertisements.image_digest = ? OR (rollout_protocol_advertisements.image_digest = excluded.image_digest AND rollout_protocol_advertisements.level = excluded.level)",
+					inventoryOnlyDigest,
+				)}},
+			}).Create(&row)
+		} else {
+			result = row.query(tx).Where("image_digest = ? AND level = ?", row.ImageDigest, row.Level).
+				Update("last_seen", row.LastSeen)
+		}
 		if result.Error != nil {
-			return fmt.Errorf("rollout fence: write heartbeat: %w", result.Error)
+			return fmt.Errorf("rollout fence: write advertisement: %w", result.Error)
 		}
 		if result.RowsAffected != 1 {
-			return errors.New("rollout fence: an incarnation cannot change its image or protocol")
+			return errors.New("rollout fence: incarnation has no matching registration")
 		}
 		return nil
 	})
