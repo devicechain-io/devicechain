@@ -44,7 +44,7 @@ func TestIntegrationReplayRacesNormalIngestAndOtherWorkers(t *testing.T) {
 				original.DeviceIncarnation, retry.DeviceIncarnation = 7, 7
 				original.SenderPrincipalKind, retry.SenderPrincipalKind = &kind, &kind
 			}
-			worker := &EventPersistenceWorker{Api: api}
+			worker := &EventPersistenceWorker{Api: api, replayEnabled: true}
 			results := make(chan error, 3)
 			var group sync.WaitGroup
 			group.Go(func() {
@@ -88,7 +88,7 @@ func TestIntegrationReplayRollsBackReceiptAndSettlesAfterRestart(t *testing.T) {
 	original := batchEvent(1, false, time.Now().UTC().Truncate(time.Microsecond))
 	kind := resolvedevent.PrincipalKind_DEVICE_DIRECT
 	original.RecoverySource, original.DeviceIncarnation, original.SenderPrincipalKind = "inbound-events:1:2:0", 7, &kind
-	worker := &EventPersistenceWorker{Api: api}
+	worker := &EventPersistenceWorker{Api: api, replayEnabled: true}
 	ddl := mgr.DB(core.WithSystemContext(ctx))
 	require.NoError(t, ddl.Exec(fmt.Sprintf(
 		"ALTER TABLE measurement_events ADD CONSTRAINT replay_rollback_test CHECK (tenant_id <> '%s')", tenant)).Error)
@@ -114,7 +114,7 @@ func TestIntegrationReplayRollsBackReceiptAndSettlesAfterRestart(t *testing.T) {
 	// receipt even with its timestamp now outside the broker's dedup window.
 	require.NoError(t, mgr.DB(ctx).Model(&model.ReplayReceipt{}).Where("incarnation = ?", 7).
 		Update("created_at", time.Now().Add(-601*time.Second)).Error)
-	restarted := &EventPersistenceWorker{Api: model.NewApi(mgr)}
+	restarted := &EventPersistenceWorker{Api: model.NewApi(mgr), replayEnabled: true}
 	require.NoError(t, api.PersistInTx(ctx, func(tx *gorm.DB) error {
 		outcome, err := restarted.replayWrite(ctx, tx, original)
 		require.Equal(t, model.ReplayDuplicate, outcome)
@@ -253,7 +253,7 @@ func TestIntegrationReplayCannotRecoverAcrossUntrackedDelivery(t *testing.T) {
 	require.NoError(t, err)
 	original := batchEvent(1, false, at)
 	original.SourceDeviceToken, original.DeviceIncarnation = "d", 7
-	worker := &EventPersistenceWorker{Api: api}
+	worker := &EventPersistenceWorker{Api: api, replayEnabled: true}
 	_, err = worker.PersistEvent(ctx, original)
 	require.NoError(t, err)
 

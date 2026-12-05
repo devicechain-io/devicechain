@@ -351,6 +351,7 @@ READERS = [
         "backend/cli/cmd/*.go",
         "deploy/playground/**",
     ], [], "playground_test.go:507-597"),
+    ("backend/tools/migrationdiff", ".", ["hack/migration-diff.sh"], [], "harness_test.go (runs the script with a stub tool to check the host it passes)"),
     ("backend/tools/rdbguard", ".", [
         "backend/core/**/*.go",
         "backend/services/**/*.go",
