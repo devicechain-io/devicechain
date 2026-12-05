@@ -130,7 +130,7 @@ dcctl intent preview -f harbor-mode.yaml --token harbor-mode -o json --server lo
 
 Cada 15 segundos, cada pod de automatización evalúa las intenciones publicadas que toca evaluar, como máximo dos a la vez. Una evaluación solo lee de device-management: los miembros del destino y lo que tienen para la clave, si el propietario de la intención podría ejecutar el cambio masivo que crearía y si podría iniciarse un cambio masivo en el inquilino. Cuando lo que leyó difiere de la evaluación anterior, registra un **plan**: los dispositivos según el resultado y el tamaño del cambio masivo que crearía la intención. No se envía nada a ningún dispositivo ni se crea ningún cambio masivo. Una intención no se evalúa con más frecuencia que su `reconcile.minIntervalSeconds`, y se evalúa con menos cuando sus evaluaciones son lentas.
 
-Tres consultas GraphQL ofrecen lo que registraron las evaluaciones. Cada una requiere `intent:read`; se rechaza a los miembros limitados a una parte del inquilino y a los tokens de servicio.
+Consulta lo que registraron las evaluaciones mediante GraphQL o los [comandos de dcctl de arriba](#read-shadow-evaluations). Estas consultas requieren `intent:read`. Se rechaza a los miembros limitados a una parte del inquilino y a los tokens de servicio.
 
 - `Intent.status` es lo que sería la intención si actuara: un estado (`SATISFIED`, `CONVERGING`, `PARTIAL` o `BLOCKED`), un código que indica el motivo cuando lo hay y el plan en el que se basa. Es nulo mientras la intención es un borrador, está suspendida o retirada, y desde cada publicación, reversión o reanudación hasta que se ha completado la primera evaluación posterior. Nulo nunca significa satisfecha.
 - `intentPlans(token, criteria)` enumera los planes registrados de la intención, del más reciente al más antiguo, de todas sus versiones publicadas. Los planes con más de 90 días, o más allá de los 5000 más recientes, se eliminan, salvo aquel en el que se basa el estado.
@@ -147,11 +147,9 @@ query Report($token: String!, $from: String!) {
 }
 ```
 
-Los comandos `dcctl intent` no muestran el estado, los planes ni el informe en esta entrega; consúltalos mediante GraphQL.
-
 ## Qué significan los números {#what-the-numbers-mean}
 
-El **registro deseado** es la configuración que DeviceChain mantiene para cada dispositivo, no lo que ha comunicado el dispositivo. Un `driftedCount` igual a 0 significa que ese registro coincide con la intención; no demuestra que los dispositivos la hayan aplicado. Los comandos `dcctl intent` no muestran recuentos de dispositivos; `Intent.status`, `intentPlans` e `intentShadowReport` los ofrecen mediante GraphQL, y la descripción de cada recuento indica que se cuenta a partir del registro deseado. Los totales cuentan registros de intenciones o versiones, y los números de versión y epoch identifican revisiones. Las tablas con totales terminan con `Counts are from the desired record, not from device reports.` Los listados JSON incluyen `"countBasis": "desired-record"` en el nivel superior.
+El **registro deseado** es la configuración que DeviceChain mantiene para cada dispositivo. Un `driftedCount` igual a 0 significa que ese registro coincide con la intención. Los recuentos de dispositivos de `dcctl intent plans`, `dcctl intent shadow-report` y los campos de evaluación correspondientes de GraphQL se calculan a partir del registro deseado. Para comprobar si los dispositivos aplicaron la configuración, consulta el estado que han comunicado. Los totales de los listados cuentan registros, como intenciones, versiones o planes. Los números de versión y las épocas identifican revisiones. La salida JSON de `list` y `versions` indica `desired-record` en `countBasis`.
 
 ## Crear y publicar con GraphQL {#author-and-publish}
 

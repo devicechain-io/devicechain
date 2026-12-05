@@ -40,7 +40,7 @@ Las etiquetas sobre la tabla son los motivos. Cada una muestra cuántos registro
 | **Dispositivo desconocido** | Ningún dispositivo tiene el token que nombró el emisor. Registra el dispositivo o corrige el token que envía. |
 | **Credencial rechazada** | La credencial que presentó el dispositivo faltaba o era incorrecta. Revisa la credencial del dispositivo. |
 | **No es dispositivo de esta pasarela** | Una pasarela publicó para un dispositivo que no tiene asignado o que no existe. |
-| **Dispositivo deshabilitado** | El dispositivo existe y se ha deshabilitado. |
+| **Dispositivo deshabilitado** | Un registro de fallo existente puede mostrar este motivo si el dispositivo estaba deshabilitado cuando llegó el evento. |
 | **Mensaje inválido** | No se pudo leer el mensaje, o se rechazó un valor suyo. El texto del error indica cuál. |
 | **Error de la plataforma** | No se pudo alcanzar un servicio de la plataforma que el evento necesitaba, o falló el almacenamiento del evento. No puedes corregirlo desde el dispositivo; avisa a tu operador. |
 | **Alias de integración cambiado** | El evento de una integración nombró un dispositivo que ya no tiene el alias con el que se asoció. |
@@ -55,7 +55,7 @@ Para saber qué revisar en cada motivo, consulta [Por qué no aparecen los datos
 - **Motivo**: las etiquetas descritas arriba.
 - **Dispositivo**: escribe un token de dispositivo en **Filtrar por token de dispositivo…** para ver solo los rechazos de ese dispositivo.
 
-La lista muestra 25 filas por página. Si nada coincide, la página lo indica y añade que un dispositivo cuyos datos faltan por otra causa no aparece aquí: por ejemplo, los eventos de un dispositivo deshabilitado se descartan y se cuentan, no se listan.
+La lista muestra 25 filas por página y te indica si no hay registros que coincidan. En v1.12 el resolvedor descarta el tráfico de los dispositivos deshabilitados y lo cuenta en `devicechain_devicemanagement_resolve_device_disabled_total`. Para diagnosticar ese tráfico, comprueba el estado del dispositivo y pide al operador que revise el contador.
 
 ## Por qué una fila puede representar muchos eventos {#flood-bound}
 
