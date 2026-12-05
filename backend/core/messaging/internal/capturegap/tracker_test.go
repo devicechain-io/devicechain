@@ -10,112 +10,201 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-const (
-	sampleInterval = 30 * time.Second
-	maxInterval    = 62 * time.Second
-)
-
-func captureGapTestSnapshots() (Snapshot, Snapshot) {
-	epoch := time.Unix(1000, 0)
-	before := Snapshot{
-		At: epoch.Add(time.Minute), CaptureGeneration: epoch, MQTTGeneration: epoch,
-		CaptureLeader: "nats-2", CaptureSeq: 600, MQTTBefore: 1000, MQTTAfter: 1003,
+func checkpoint(second int64, leader string, before, after, capture uint64) Snapshot {
+	at := time.Unix(1000+second, 0)
+	return Snapshot{
+		Started: at.Add(-time.Millisecond), At: at,
+		CaptureGeneration: time.Unix(1000, 0), MQTTGeneration: time.Unix(1000, 0),
+		CaptureLeader: leader, MQTTLeader: "mqtt",
+		CaptureSeq: capture, MQTTBefore: before, MQTTAfter: after,
 	}
-	after := before
-	after.At = before.At.Add(sampleInterval)
-	after.CaptureLeader = "nats-0"
-	after.CaptureSeq = 660
-	after.MQTTBefore, after.MQTTAfter = 1100, 1104
-	return before, after
 }
 
-func TestMqttCaptureGapAcrossLeaderChange(t *testing.T) {
-	before, after := captureGapTestSnapshots()
-	var tracker Tracker
-	got, valid := tracker.Observe(before, maxInterval)
-	require.False(t, valid, "the first snapshot can only seed a baseline")
-	require.Zero(t, got)
+func settleAt(t *Tracker, first Snapshot) bool {
+	t.Observe(first)
+	for i := 0; i < 2; i++ {
+		first.Started = first.Started.Add(time.Second)
+		first.At = first.At.Add(time.Second)
+		first.CaptureSeq += 1000
+		first.MQTTBefore += 1000
+		first.MQTTAfter += 1000
+		if t.Observe(first) {
+			return true
+		}
+	}
+	return false
+}
 
-	got, valid = tracker.Observe(after, maxInterval)
-	require.True(t, valid)
-	// Of 100 admitted publishes, 60 acquired capture sequences. The brackets
-	// leave up to 3+4 publishes at the boundaries out of the estimate.
-	require.EqualValues(t, 37, got)
-	require.LessOrEqual(t, uint64(40)-got, uint64(7))
+func TestMqttCaptureGapR39Skew(t *testing.T) {
+	for _, phase := range []time.Duration{-600 * time.Millisecond, 0, 600 * time.Millisecond} {
+		pre := checkpoint(1, "old", 1000, 1100, 600)
+		post := checkpoint(5, "new", 3038, 3162, 2164)
+		pre.Started, pre.At = pre.Started.Add(phase), pre.At.Add(phase)
+		post.Started, post.At = post.Started.Add(phase), post.At.Add(phase)
+		var tracker Tracker
+		require.False(t, tracker.Observe(pre))
+		tracker.Reject(time.Unix(1004, 0))
+		require.True(t, settleAt(&tracker, post))
+		require.EqualValues(t, 374, tracker.Last.Lower, "the old inner-only estimate")
+		require.EqualValues(t, 598, tracker.Last.Upper)
+		require.EqualValues(t, 224, tracker.Last.Width)
+		require.EqualValues(t, 486, tracker.Last.Estimate)
+		require.LessOrEqual(t, tracker.Last.Lower, float64(486))
+		require.GreaterOrEqual(t, tracker.Last.Upper, float64(486))
+		require.True(t, tracker.Last.LowPrecision())
+
+		require.True(t, tracker.Observe(checkpoint(8, "new", 6038, 6162, 5164)))
+		require.EqualValues(t, 374, tracker.Total, "subsequent polls cannot count the incident again")
+	}
+}
+
+func TestMqttCaptureGapExactWithZeroWidth(t *testing.T) {
+	var tracker Tracker
+	tracker.Observe(checkpoint(1, "old", 1050, 1050, 600))
+	require.True(t, settleAt(&tracker, checkpoint(4, "new", 3100, 3100, 2164)))
+	require.EqualValues(t, 486, tracker.Last.Lower)
+	require.EqualValues(t, 486, tracker.Last.Estimate)
+	require.EqualValues(t, 486, tracker.Last.Upper)
+	require.Zero(t, tracker.Last.Width)
+	require.False(t, tracker.Last.LowPrecision())
 }
 
 func TestMqttCaptureGapNegativeControls(t *testing.T) {
-	for _, tt := range []struct {
+	t.Run("sequence gap without an election", func(t *testing.T) {
+		var tracker Tracker
+		tracker.Observe(checkpoint(1, "old", 1000, 1000, 600))
+		tracker.Reject(time.Unix(1004, 0))
+		require.True(t, settleAt(&tracker, checkpoint(5, "old", 3050, 3050, 2164)))
+		require.Zero(t, tracker.Total)
+		require.True(t, tracker.Last.At.IsZero())
+	})
+	t.Run("matched traffic with skew", func(t *testing.T) {
+		var tracker Tracker
+		tracker.Observe(checkpoint(1, "old", 1000, 1100, 600))
+		require.True(t, settleAt(&tracker, checkpoint(4, "new", 2000, 2100, 1600)))
+		require.Zero(t, tracker.Last.Lower)
+		require.Zero(t, tracker.Last.Estimate, "average the signed endpoints before clipping")
+		require.EqualValues(t, 100, tracker.Last.Upper)
+		require.True(t, tracker.Last.LowPrecision())
+		require.True(t, tracker.LastPositive.At.IsZero())
+	})
+}
+
+func TestMqttCaptureGapSameLeaderAdvisoryAndDuplicate(t *testing.T) {
+	var tracker Tracker
+	tracker.Observe(checkpoint(1, "old", 1000, 1000, 600))
+	election := time.Unix(1004, 0)
+	require.True(t, tracker.Election("advisory", "old", election, election))
+	require.False(t, tracker.Election("advisory", "old", election, election.Add(time.Second)))
+	require.True(t, settleAt(&tracker, checkpoint(5, "old", 3050, 3050, 2164)))
+	require.EqualValues(t, 486, tracker.Total)
+	require.False(t, tracker.Election("delayed", "old", election, election.Add(5*time.Second)))
+	require.EqualValues(t, 486, tracker.Total)
+}
+
+func TestMqttCaptureGapMergesElectionsAndWaitsForSettlement(t *testing.T) {
+	var tracker Tracker
+	tracker.Observe(checkpoint(1, "old", 1000, 1000, 600))
+	tracker.Observe(checkpoint(4, "", 1100, 1100, 5))
+	tracker.Observe(checkpoint(5, "interim", 2000, 2000, 1500))
+	// Continued loss after the second election prevents using its first read.
+	tracker.Observe(checkpoint(6, "new", 3000, 3000, 2300))
+	require.True(t, tracker.Last.At.IsZero())
+	require.True(t, settleAt(&tracker, checkpoint(7, "new", 4000, 4000, 3114)))
+	require.EqualValues(t, 486, tracker.Total)
+	require.Equal(t, time.Unix(1004, 0), tracker.Last.At)
+	require.Equal(t, time.Unix(1009, 0), tracker.CoveredThrough)
+}
+
+func TestMqttCaptureGapIncompleteCoverage(t *testing.T) {
+	for _, tc := range []struct {
 		name   string
+		reason string
 		change func(*Snapshot)
 	}{
-		{"leader change without a gap", func(s *Snapshot) { s.CaptureSeq = 700 }},
-		{"capture advances more than MQTT", func(s *Snapshot) { s.CaptureSeq = 730 }},
-		{"sequence gap without a leader change", func(s *Snapshot) { s.CaptureLeader = "nats-2" }},
+		{"MQTT counter reset", SequenceRegressed, func(s *Snapshot) { s.MQTTBefore, s.MQTTAfter = 10, 11 }},
+		{"capture counter reset", SequenceRegressed, func(s *Snapshot) { s.CaptureSeq = 10 }},
+		{"capture recreated", GenerationChanged, func(s *Snapshot) { s.CaptureGeneration = s.At }},
+		{"MQTT store recreated", GenerationChanged, func(s *Snapshot) { s.MQTTGeneration = s.At }},
+		{"missing guarded endpoint", NoCheckpoint, func(s *Snapshot) { s.At = s.At.Add(-2 * time.Second) }},
+		{"recovery timeout", RecoveryTimeout, func(s *Snapshot) { s.At = s.At.Add(maxWindow) }},
 	} {
-		t.Run(tt.name, func(t *testing.T) {
-			before, after := captureGapTestSnapshots()
-			tt.change(&after)
+		t.Run(tc.name, func(t *testing.T) {
 			var tracker Tracker
-			tracker.Observe(before, maxInterval)
-			got, valid := tracker.Observe(after, maxInterval)
-			require.True(t, valid)
-			require.Zero(t, got)
+			tracker.Observe(checkpoint(1, "old", 1000, 1000, 600))
+			advisory := time.Unix(1004, 0)
+			if tc.reason == RecoveryTimeout {
+				require.True(t, tracker.Election("election", "new", advisory, advisory))
+			}
+			post := checkpoint(4, "new", 3050, 3050, 2164)
+			tc.change(&post)
+			post.Started = post.At.Add(-time.Millisecond)
+			settleAt(&tracker, post)
+			require.Equal(t, tc.reason, tracker.Last.Reason)
+			require.Zero(t, tracker.Total)
 		})
 	}
 }
 
-func TestMqttCaptureGapInvalidatesUncomparableIntervals(t *testing.T) {
-	for _, tt := range []struct {
-		name   string
-		change func(*Snapshot)
-	}{
-		{"MQTT counter reset", func(s *Snapshot) { s.MQTTBefore, s.MQTTAfter = 10, 11 }},
-		{"capture counter reset", func(s *Snapshot) { s.CaptureSeq = 10 }},
-		{"capture recreated above old sequence", func(s *Snapshot) { s.CaptureGeneration = s.At }},
-		{"MQTT store recreated above old sequence", func(s *Snapshot) { s.MQTTGeneration = s.At }},
-		{"stale previous snapshot", func(s *Snapshot) { s.At = s.At.Add(time.Minute) }},
-		{"replayed snapshot", func(s *Snapshot) { s.At = s.At.Add(-sampleInterval) }},
-	} {
-		t.Run(tt.name, func(t *testing.T) {
-			before, after := captureGapTestSnapshots()
-			tt.change(&after)
-			var tracker Tracker
-			tracker.Observe(before, maxInterval)
-			got, valid := tracker.Observe(after, maxInterval)
-			require.False(t, valid)
-			require.Zero(t, got)
-		})
-	}
+func TestMqttCaptureGapDiscardsRecoveryBracketAlreadyInFlightAtAdvisory(t *testing.T) {
+	var tracker Tracker
+	tracker.Observe(checkpoint(1, "old", 1000, 1000, 600))
+	overlapping := checkpoint(4, "old", 2000, 2000, 1600)
+	require.True(t, tracker.Election("advisory", "old", overlapping.At, overlapping.At))
+	require.False(t, tracker.Observe(overlapping))
+	require.Empty(t, tracker.Incident.Recovery)
+	require.True(t, settleAt(&tracker, checkpoint(5, "old", 3050, 3050, 2164)))
+	require.EqualValues(t, 486, tracker.Total)
 }
 
-func TestMqttCaptureGapAfterLeaderlessRead(t *testing.T) {
-	before, after := captureGapTestSnapshots()
-	leaderless := before
-	leaderless.At = before.At.Add(15 * time.Second)
-	leaderless.CaptureLeader = ""
-	leaderless.MQTTBefore, leaderless.MQTTAfter = 1040, 1042
-	after.CaptureLeader = before.CaptureLeader
+func TestMqttCaptureGapRejectsRollbackAfterLeaderlessRead(t *testing.T) {
 	var tracker Tracker
-	tracker.Observe(before, maxInterval)
-	got, valid := tracker.Observe(leaderless, maxInterval)
-	require.False(t, valid)
-	require.Zero(t, got)
-	got, valid = tracker.Observe(after, maxInterval)
-	require.True(t, valid)
-	require.EqualValues(t, 37, got)
+	tracker.Observe(checkpoint(1, "old", 1000, 1000, 600))
+	tracker.Observe(checkpoint(4, "", 4000, 4001, 0))
+	require.False(t, tracker.Observe(checkpoint(5, "new", 3050, 3050, 2164)))
+	require.Equal(t, SequenceRegressed, tracker.Last.Reason)
+	require.Zero(t, tracker.Total)
 }
 
-func TestMqttCaptureGapRejectsRollbackDuringElection(t *testing.T) {
-	before, after := captureGapTestSnapshots()
-	leaderless := before
-	leaderless.At = before.At.Add(15 * time.Second)
-	leaderless.CaptureLeader = ""
-	leaderless.MQTTBefore, leaderless.MQTTAfter = 1200, 1201
+func TestMqttCaptureGapIncludesAllSettlementBrackets(t *testing.T) {
 	var tracker Tracker
-	tracker.Observe(before, maxInterval)
-	tracker.Observe(leaderless, maxInterval)
-	got, valid := tracker.Observe(after, maxInterval)
-	require.False(t, valid, "the MQTT source rolled back from its last observed sequence")
-	require.Zero(t, got)
+	tracker.Observe(checkpoint(1, "old", 1000, 1000, 600))
+	require.False(t, tracker.Observe(checkpoint(4, "new", 1100, 1100, 700)))
+	require.False(t, tracker.Observe(checkpoint(5, "new", 1200, 1210, 800)))
+	require.True(t, tracker.Observe(checkpoint(6, "new", 1310, 1320, 900)))
+	require.Zero(t, tracker.Last.Lower)
+	require.EqualValues(t, 20, tracker.Last.Upper, "each interval can contain ten further missing captures")
+	require.EqualValues(t, 10, tracker.Last.Estimate)
+	require.Zero(t, tracker.Total, "the legacy counter uses the conservative lower bound")
+}
+
+func TestMqttCaptureGapIgnoresReplayedSnapshot(t *testing.T) {
+	var tracker Tracker
+	pre := checkpoint(1, "old", 1000, 1000, 600)
+	tracker.Observe(pre)
+	replayed := checkpoint(1, "new", 1050, 1050, 600)
+	require.False(t, tracker.Observe(replayed))
+	require.Equal(t, pre, tracker.LastRead)
+	require.Equal(t, []Snapshot{pre}, tracker.History)
+	require.Nil(t, tracker.Incident)
+	require.Zero(t, tracker.Total)
+}
+
+func TestMqttCaptureGapCaptureAdvancesMoreThanMQTT(t *testing.T) {
+	var tracker Tracker
+	tracker.Observe(checkpoint(1, "old", 1000, 1003, 600))
+	require.True(t, settleAt(&tracker, checkpoint(4, "new", 1100, 1104, 730)))
+	require.Zero(t, tracker.Last.Lower)
+	require.Zero(t, tracker.Last.Estimate)
+	require.Zero(t, tracker.Last.Upper)
+	require.Zero(t, tracker.Total)
+}
+
+func TestMqttCaptureGapOriginalLeaderReturns(t *testing.T) {
+	var tracker Tracker
+	tracker.Observe(checkpoint(1, "old", 1000, 1003, 600))
+	require.False(t, tracker.Observe(checkpoint(4, "", 1040, 1042, 5)))
+	require.True(t, settleAt(&tracker, checkpoint(5, "old", 1100, 1104, 660)))
+	require.EqualValues(t, 37, tracker.Last.Lower)
+	require.EqualValues(t, 37, tracker.Total)
 }

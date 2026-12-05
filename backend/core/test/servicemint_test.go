@@ -119,6 +119,14 @@ func FixtureGates(cfg any, secret, subject string, gates any) { s.New(cfg, secre
 
 func writeDeadletterMintFixture(t *testing.T, root string) {
 	t.Helper()
+	writeMintFixture(t, root, "backend/core/svcclient/peers.go", `package svcclient
+import "github.com/devicechain-io/dc-microservice/auth"
+type Peers struct{}
+func NewPeers(any, string) *Peers { return nil }
+func (*Peers) With(...any) *Peers { return nil }
+func (*Peers) Client(...auth.Authority) {}
+func (*Peers) Seam(any, ...auth.Authority) {}
+func (*Peers) UserManagement(...auth.Authority) {}`)
 	writeMintFixture(t, root, "backend/core/deadletter/recorder.go", `package deadletter
 import g "github.com/devicechain-io/dc-microservice/governance"
 var tenantLifecycleGate = g.NewTenantLifecycleGateFor`)
@@ -227,24 +235,67 @@ func badGate() { tenantLifecycleGate(nil, "") }`, "other.go:badGate: tenantLifec
 	}
 }
 
+func TestServiceMintChainedPeers(t *testing.T) {
+	root := newAreaMintFixture(t)
+	writeMintFixture(t, root, "backend/services/fixture/chained.go", `package fixture
+import a "github.com/devicechain-io/dc-microservice/auth"
+import s "github.com/devicechain-io/dc-microservice/svcclient"
+var ms struct { FunctionalArea string }
+func chained() { s.NewPeers(nil, ms.FunctionalArea).Client(a.TenantRead) }
+type peerAlias = s.Peers
+type holder struct { peers *peerAlias }
+func field(h holder) { h.peers.Client(a.TenantRead) }
+func factory() (*s.Peers, error) { return s.NewPeers(nil, ms.FunctionalArea), nil }
+func tuple() { peers, _ := factory(); (peers.Client)(a.TenantRead) }
+func methodExpression(peers *peerAlias) { (*peerAlias).Client(peers, a.TenantRead) }
+type unrelated struct{}
+func (unrelated) Client(a.Authority) {}
+func shadowed() {
+ peers := s.NewPeers(nil, ms.FunctionalArea)
+ _ = peers
+ { peers := unrelated{}; peers.Client(a.TenantRead) }
+}
+`)
+	sites, err := serviceMintSitesUnder(root, fixtureMintForwarders())
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]bool{"chained": true, "field": true, "tuple": true, "methodExpression": true}
+	for _, site := range mintSiteRecords(sites) {
+		if strings.HasSuffix(site.File, "/chained.go") {
+			if !want[site.Func] || site.Caller != "fixture" || site.Grant != "tenant:read" {
+				t.Errorf("unexpected peer mint: %+v", site)
+			}
+			delete(want, site.Func)
+		}
+	}
+	if len(want) > 0 {
+		t.Fatalf("peer mints were not inventoried: %v", want)
+	}
+}
+
+func TestServiceMintAllowsStagedCeilingGrants(t *testing.T) {
+	sites := []serviceMintSite{{Caller: "fixture", Authorities: []string{"tenant:read"}}}
+	ceiling := map[string][]string{"fixture": {"tenant:read", "device:read"}, "future": {"tenant:read"}}
+	if problems := checkMintSites(sites, ceiling); len(problems) != 0 {
+		t.Fatalf("staged ceiling grants were refused: %v", problems)
+	}
+	sites[0].Authorities = append(sites[0].Authorities, "device:write")
+	if problems := checkMintSites(sites, ceiling); len(problems) != 1 || !strings.Contains(problems[0], "device:write outside ceiling") {
+		t.Fatalf("out-of-ceiling mint was not refused: %v", problems)
+	}
+}
+
 func TestServiceMintDamagedTableNegativeControls(t *testing.T) {
 	sites, err := serviceMintSitesUnder(workspaceRoot(t), fixtureMintForwarders())
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, damage := range []string{"removed", "added"} {
-		t.Run(damage, func(t *testing.T) {
-			ceiling := serviceMintCeiling()
-			if damage == "removed" {
-				ceiling["ai-inference"] = nil
-			} else {
-				ceiling["ai-inference"] = append(ceiling["ai-inference"], "device:write")
-			}
-			problems := strings.Join(checkMintSites(sites, ceiling), "\n")
-			if !strings.Contains(problems, "caller ai-inference") {
-				t.Fatalf("%s grant was not detected: %s", damage, problems)
-			}
-		})
+	ceiling := serviceMintCeiling()
+	ceiling["ai-inference"] = nil
+	problems := strings.Join(checkMintSites(sites, ceiling), "\n")
+	if !strings.Contains(problems, "caller ai-inference requests tenant:read outside ceiling") {
+		t.Fatalf("removed grant was not detected: %s", problems)
 	}
 }
 
