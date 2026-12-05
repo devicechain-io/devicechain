@@ -123,9 +123,6 @@ func TestBootstrapPlanSignsInAsTheOwner(t *testing.T) {
 	require.Equal(t, "device-state", m.Microservice.FunctionalArea)
 	require.Equal(t, "acme", m.Microservice.InstanceId)
 	require.Len(t, m.Migrations, len(model.Migrations))
-
-	marker := bootstrapMarker("acme", nil)
-	require.Equal(t, "acme", marker.Instance)
 }
 
 // Refused before any connection: the wrong area or instance, an area configuration that is not

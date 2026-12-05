@@ -15,6 +15,8 @@ import (
 	"errors"
 	"fmt"
 	"unicode/utf8"
+
+	"github.com/devicechain-io/dc-microservice/messaging"
 )
 
 const (
@@ -23,7 +25,7 @@ const (
 	// never an edit to this one.
 	RoutingVersion = 1
 	// BucketCount is the number of buckets in routing v1.
-	BucketCount = 16
+	BucketCount = messaging.ProjectionBucketCount
 )
 
 // ErrUnroutable is returned for a tenant or device token that routing v1 does not accept.

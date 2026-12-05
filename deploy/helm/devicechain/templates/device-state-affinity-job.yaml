@@ -9,7 +9,8 @@ device-state is enabled with projection.deviceAffinity "on" (devicechain.deviceA
 off, the default, this file renders nothing.
 
 WHAT IT DOES. `device-state bootstrap` signs in as the schema OWNER, <id>_device-state-owner, from
-the owner's Secret (devicechain.deviceAffinityOwnerSecret), which no serving pod mounts. It migrates
+the owner's Secret (devicechain.deviceAffinityOwnerSecret), which no serving pod mounts. It provisions
+the broker feeds and pins the source stream identities, then migrates
 the device-state chain as that owner, grants the runtime login (<id>_device-state, which the `on`
 pods sign in as) exactly its manifest, writes the affinity marker (never rewritten), and proves that
 the instance's own login, which v1.12 and `off` pods use, holds no write path into the schema. It
@@ -29,8 +30,8 @@ they exist, so it refuses unless it is told.
 WHAT IT MOUNTS. The same instance document device-state's own pods mount (its instance-runtime key),
 from the instance Secret under instance.existingSecret, or else from a hook-scoped copy (the release's
 own Secret does not exist yet at pre-install), and a hook-scoped copy of device-state's configuration.
-The Job reads the relational store's address and the instance login's NAME from the document; it signs
-in as the owner and opens no broker connection.
+The Job reads the relational store and broker addresses from the document. It signs in as the schema
+owner and uses the broker administrator's Secret for feed provisioning.
 */}}
 {{- $secrets := $root.Values.instance.areaDatabaseSecrets | default dict }}
 {{- range $key := list "device-state" "device-state-owner" }}
@@ -124,6 +125,14 @@ spec:
               value: "device-state"
             - name: DC_MS_FUNCTIONAL_AREA
               value: "device-state"
+            {{- range $env, $key := dict "DC_NATS_USER" "user" "DC_NATS_PASSWORD" "password" }}
+            - name: {{ $env }}
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "devicechain.natsLoginSecret" (dict "root" $root "area" "broker-admin") | quote }}
+                  key: {{ $key }}
+                  optional: true
+            {{- end }}
             {{- /* The OWNER's login: this Job is the one process that holds it. */}}
             {{- range $env, $key := dict "DC_RDB_USER" "username" "DC_RDB_PASSWORD" "password" }}
             - name: {{ $env }}

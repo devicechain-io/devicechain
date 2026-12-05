@@ -64,15 +64,15 @@ func (t sqlRelayTx) progress(physical, identity string) (relayProgress, error) {
 		return relayProgress{}, nil
 	}
 	if len(rows) != 1 || rows[0].Source != identity {
-		return relayProgress{}, fmt.Errorf("%w: source stream %s was replaced", ErrRelayGap, physical)
+		return relayProgress{}, fmt.Errorf("%w: %s", ErrRelaySourceRecreated, physical)
 	}
 	return rows[0], nil
 }
 
-func (t sqlRelayTx) reserve(identity string, seq uint64) error {
+func (t sqlRelayTx) reserve(identity string, first, last uint64) error {
 	return t.db.Exec(`INSERT INTO `+relayWindows+` (source_stream, window_first_seq, window_last_seq, committed_seq)
 		VALUES (?, ?, ?, 0) ON CONFLICT (source_stream) DO UPDATE SET window_first_seq = EXCLUDED.window_first_seq,
-		window_last_seq = EXCLUDED.window_last_seq, updated_at = clock_timestamp()`, identity, seq, seq).Error
+		window_last_seq = EXCLUDED.window_last_seq, updated_at = clock_timestamp()`, identity, first, last).Error
 }
 
 func (t sqlRelayTx) dispose(member RelayMember, tenant, reason string) error {
@@ -83,8 +83,8 @@ func (t sqlRelayTx) dispose(member RelayMember, tenant, reason string) error {
 
 func (t sqlRelayTx) commit(identity string, seq uint64) error {
 	result := t.db.Exec(`UPDATE `+relayWindows+` SET committed_seq = ?, updated_at = clock_timestamp()
-		WHERE source_stream = ? AND window_first_seq = ? AND window_last_seq = ? AND committed_seq = ?`,
-		seq, identity, seq, seq, seq-1)
+		WHERE source_stream = ? AND window_first_seq = committed_seq + 1 AND window_last_seq = ?`,
+		seq, identity, seq)
 	if result.Error != nil {
 		return result.Error
 	}

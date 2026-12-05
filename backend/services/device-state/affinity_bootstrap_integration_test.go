@@ -19,6 +19,7 @@ import (
 	"github.com/devicechain-io/dc-device-state/affinity/affinitytest"
 	mscfg "github.com/devicechain-io/dc-microservice/config"
 	"github.com/devicechain-io/dc-microservice/core"
+	"github.com/devicechain-io/dc-microservice/natsauth/permtest"
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/devicechain-io/dc-microservice/tenantpurge"
 	"github.com/stretchr/testify/require"
@@ -64,6 +65,9 @@ func TestAffinityUpgradeHookRefusesBeforeCreatingDeviceState(t *testing.T) {
 
 	install, err := bootstrapJob(t, f, f.Owner, affinitytest.OwnerPassword, false)
 	require.NoError(t, err)
+	broker := permtest.Start(t, f.Instance, permtest.WithProjectionFeeds(nil))
+	install.broker.Infrastructure.Nats = broker.AdminNatsConfiguration()
+	upgrade.broker.Infrastructure.Nats = broker.AdminNatsConfiguration()
 	require.NoError(t, install.run(ctx))
 	require.NoError(t, upgrade.run(ctx), "the hook can maintain an existing affinity schema")
 }
@@ -76,6 +80,8 @@ func TestTheBootstrapJobProvisionsAnAffinityInstance(t *testing.T) {
 	f := affinitytest.New(t)
 	plan, err := bootstrapJob(t, f, f.Owner, affinitytest.OwnerPassword, false)
 	require.NoError(t, err)
+	broker := permtest.Start(t, f.Instance, permtest.WithProjectionFeeds(nil))
+	plan.broker.Infrastructure.Nats = broker.AdminNatsConfiguration()
 	require.NoError(t, plan.run(ctx))
 
 	var owner string
@@ -98,7 +104,8 @@ func TestTheBootstrapJobProvisionsAnAffinityInstance(t *testing.T) {
 	gate, m := gateManager(t, f)
 	require.NoError(t, m.ExecuteInitialize(ctx), "the runtime login holds exactly its grants")
 	require.NoError(t, gate.afterRdb(ctx, m), "the marker and the exclusion")
-	require.ErrorIs(t, gate.components(nil), errAffinityWriterNotBuilt)
+	require.ErrorIs(t, gate.components(affinityTestBrokerManager(t, f.Instance, broker.NatsConfiguration("device-state"))),
+		errAffinityWriterNotBuilt)
 
 	require.NoError(t, plan.run(ctx), "the hook runs again on every upgrade")
 	var markers int64
@@ -151,6 +158,8 @@ func TestTheBootstrapJobFailsWhileTheInstanceLoginCanActAsTheOwner(t *testing.T)
 	f.Exec(f.Super("postgres"), fmt.Sprintf(`GRANT %s TO %s`, rdb.QuoteIdentifier(f.Owner), rdb.QuoteIdentifier(f.Legacy)))
 	plan, err := bootstrapJob(t, f, f.Owner, affinitytest.OwnerPassword, false)
 	require.NoError(t, err)
+	broker := permtest.Start(t, f.Instance, permtest.WithProjectionFeeds(nil))
+	plan.broker.Infrastructure.Nats = broker.AdminNatsConfiguration()
 	err = plan.run(ctx)
 	require.ErrorIs(t, err, affinity.ErrLegacyCanWrite)
 	require.ErrorContains(t, err, "affinity bootstrap:")

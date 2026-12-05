@@ -6,7 +6,6 @@ package affinity
 import (
 	"context"
 	"crypto/rand"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"math"
@@ -24,17 +23,22 @@ import (
 )
 
 var (
-	ErrRelayGap  = errors.New("projection relay source gap")
-	ErrRelayBusy = errors.New("projection relay source is owned by another worker")
+	ErrRelayGap             = errors.New("projection relay source gap")
+	ErrRelayBusy            = errors.New("projection relay source is owned by another worker")
+	ErrRelaySourceRecreated = errors.New("ProjectionRelaySourceRecreated")
 )
 
-// RelayMember is the bucket feed's wire record. The source coordinates survive
-// replay past JetStream's dedup window and belong in the writer's SQL dedup key.
+const (
+	relaySourceHeader   = "Dc-Relay-Source"
+	relaySequenceHeader = "Dc-Relay-Sequence"
+	relayIndexHeader    = "Dc-Relay-Index"
+)
+
+// RelayMember identifies a member of a source delivery.
 type RelayMember struct {
-	Source string `json:"sourceStream"`
-	Seq    uint64 `json:"sourceSequence"`
-	Index  uint32 `json:"memberIndex"`
-	Event  []byte `json:"event"`
+	Source string
+	Seq    uint64
+	Index  uint32
 }
 
 type relayProgress struct {
@@ -46,7 +50,7 @@ type relayProgress struct {
 
 type relayTx interface {
 	progress(physical, identity string) (relayProgress, error)
-	reserve(identity string, seq uint64) error
+	reserve(identity string, first, last uint64) error
 	dispose(member RelayMember, tenant, reason string) error
 	commit(identity string, seq uint64) error
 }
@@ -57,6 +61,7 @@ type Relay struct {
 	topology  RelayTopology
 	js        nats.JetStreamContext
 	sources   []*nats.Subscription
+	pinned    map[string]relaySourcePosition
 	placement func(string) (int, error)
 	transact  func(context.Context, string, func(relayTx) error) error
 }
@@ -75,11 +80,15 @@ func OpenRelay(ctx context.Context, db *gorm.DB, instance, legacy string, topolo
 	if err := VerifyStartup(ctx, db, instance, legacy); err != nil {
 		return nil, err
 	}
-	if err := VerifyRelayMarker(ctx, db, topology.FreshMarker(instance)); err != nil {
+	pinned, err := topology.captureSources(ctx, js)
+	if err != nil {
+		return nil, err
+	}
+	if err := VerifyRelayMarker(ctx, db, topology.marker(instance, pinned)); err != nil {
 		return nil, err
 	}
 	store := relayStore{db: db, owner: rand.Text()}
-	return openRelay(ctx, topology, js, placement, store.transact)
+	return openRelay(ctx, topology, js, pinned, placement, store.transact)
 }
 
 func relayDeviceToken(payload []byte) (string, error) {
@@ -99,7 +108,7 @@ func relayDeviceToken(payload []byte) (string, error) {
 	return event.SourceDeviceToken, nil
 }
 
-func openRelay(ctx context.Context, topology RelayTopology, js nats.JetStreamContext, placement func(string) (int, error),
+func openRelay(ctx context.Context, topology RelayTopology, js nats.JetStreamContext, pinned map[string]relaySourcePosition, placement func(string) (int, error),
 	transact func(context.Context, string, func(relayTx) error) error) (*Relay, error) {
 	if len(topology.Sources) == 0 || len(topology.Buckets) != BucketCount || js == nil ||
 		(len(topology.Sources) > 1 && placement == nil) {
@@ -108,7 +117,7 @@ func openRelay(ctx context.Context, topology RelayTopology, js nats.JetStreamCon
 	if err := messaging.VerifyProjectionFeeds(ctx, js, topology.Sources, topology.Buckets); err != nil {
 		return nil, err
 	}
-	r := &Relay{topology: topology, js: js, placement: placement, transact: transact}
+	r := &Relay{topology: topology, js: js, pinned: pinned, placement: placement, transact: transact}
 	for _, source := range topology.Sources {
 		sub, err := js.PullSubscribe(source.Filter, source.Durable, nats.Bind(source.Stream, source.Durable))
 		if err != nil {
@@ -139,9 +148,10 @@ func (r *Relay) Step(ctx context.Context, group int) error {
 	var msg *nats.Msg
 	var identity string
 	var seq uint64
+	var first uint64
 	var committed bool
 	err := r.transact(ctx, source.Stream, func(tx relayTx) error {
-		info, err := r.js.StreamInfo(source.Stream, nats.Context(ctx))
+		info, err := r.sourceInfo(ctx, source.Stream)
 		if err != nil {
 			return err
 		}
@@ -151,7 +161,7 @@ func (r *Relay) Step(ctx context.Context, group int) error {
 			return err
 		}
 		expected := progress.Committed + 1
-		if info.State.FirstSeq > expected || info.State.LastSeq < progress.Committed {
+		if info.State.LastSeq < progress.Committed {
 			return fmt.Errorf("%w: %s expected %d, stream range %d..%d", ErrRelayGap,
 				source.Stream, expected, info.State.FirstSeq, info.State.LastSeq)
 		}
@@ -159,11 +169,6 @@ func (r *Relay) Step(ctx context.Context, group int) error {
 		defer stop()
 		msgs, err := r.sources[group].Fetch(1, nats.Context(pull))
 		if err != nil {
-			if info.State.LastSeq >= expected && (errors.Is(err, nats.ErrTimeout) || errors.Is(err, context.DeadlineExceeded)) {
-				if _, getErr := r.js.GetMsg(source.Stream, expected, nats.Context(ctx)); errors.Is(getErr, nats.ErrMsgNotFound) {
-					return fmt.Errorf("%w: %s sequence %d unavailable", ErrRelayGap, source.Stream, expected)
-				}
-			}
 			return err
 		}
 		if len(msgs) != 1 {
@@ -176,26 +181,28 @@ func (r *Relay) Step(ctx context.Context, group int) error {
 		}
 		seq = meta.Sequence.Stream
 		if meta.Stream != source.Stream || meta.Consumer != source.Durable || seq == 0 ||
-			seq > uint64(math.MaxInt64) || seq > expected {
+			seq > uint64(math.MaxInt64) {
 			return fmt.Errorf("%w: %s expected %d, got %s/%d", ErrRelayGap, source.Stream, expected, meta.Stream, seq)
 		}
 		committed = seq <= progress.Committed
 		if committed {
 			return nil
 		}
-		return tx.reserve(identity, seq)
+		if seq > expected {
+			if err := r.verifyDeletedRange(ctx, source.Stream, expected, seq); err != nil {
+				return err
+			}
+		}
+		first = expected
+		return tx.reserve(identity, first, seq)
 	})
 	if err != nil {
 		return err
 	}
 	if !committed {
 		err = r.transact(ctx, source.Stream, func(tx relayTx) error {
-			info, err := r.js.StreamInfo(source.Stream, nats.Context(ctx))
-			if err != nil {
+			if _, err := r.sourceInfo(ctx, source.Stream); err != nil {
 				return err
-			}
-			if source.Stream+"@"+info.Created.UTC().Format(time.RFC3339Nano) != identity {
-				return fmt.Errorf("%w: source stream %s was replaced", ErrRelayGap, source.Stream)
 			}
 			progress, err := tx.progress(source.Stream, identity)
 			if err != nil {
@@ -204,7 +211,7 @@ func (r *Relay) Step(ctx context.Context, group int) error {
 			if progress.Committed >= seq {
 				return nil
 			}
-			if progress.First != seq || progress.Last != seq || progress.Committed+1 != seq {
+			if progress.First != first || progress.Last != seq || progress.Committed+1 != first {
 				return fmt.Errorf("%w: missing reserved window for %s/%d", ErrRelayGap, identity, seq)
 			}
 			if err := r.relayDelivery(ctx, tx, group, identity, seq, msg); err != nil {
@@ -217,6 +224,40 @@ func (r *Relay) Step(ctx context.Context, group int) error {
 		}
 	}
 	return msg.AckSync(nats.Context(ctx))
+}
+
+func (r *Relay) sourceInfo(ctx context.Context, stream string, opts ...nats.JSOpt) (*nats.StreamInfo, error) {
+	info, err := r.js.StreamInfo(stream, append(opts, nats.Context(ctx))...)
+	if err != nil {
+		return nil, err
+	}
+	if !info.Created.Equal(r.pinned[stream].Created) {
+		return nil, fmt.Errorf("%w: %s", ErrRelaySourceRecreated, stream)
+	}
+	return info, nil
+}
+
+// Verify the half-open range [first, next) against the stream leader. Below
+// FirstSeq the prefix has been removed, while interior holes must be listed.
+func (r *Relay) verifyDeletedRange(ctx context.Context, stream string, first, next uint64) error {
+	info, err := r.sourceInfo(ctx, stream, &nats.StreamInfoRequest{DeletedDetails: true})
+	if err != nil {
+		return err
+	}
+	first = max(first, info.State.FirstSeq)
+	if first >= next {
+		return nil
+	}
+	var deleted uint64
+	for _, seq := range info.State.Deleted {
+		if first <= seq && seq < next {
+			deleted++
+		}
+	}
+	if deleted != next-first {
+		return fmt.Errorf("%w: %s has unexplained sequences in %d..%d", ErrRelayGap, stream, first, next-1)
+	}
+	return nil
 }
 
 func (r *Relay) relayDelivery(ctx context.Context, tx relayTx, group int, identity string, seq uint64, msg *nats.Msg) error {
@@ -270,13 +311,37 @@ func (r *Relay) relayMember(ctx context.Context, tx relayTx, tenant string, memb
 		return err
 	}
 	feed := r.topology.Buckets[bucket]
-	member.Event = payload
-	body, err := json.Marshal(member)
-	if err != nil {
+	subject := strings.Replace(feed.Filter, ".*.", "."+tenant+".", 1)
+	stored, err := r.js.GetLastMsg(feed.Stream, subject, nats.Context(ctx))
+	if err == nil {
+		last, parseErr := relayPosition(stored.Header)
+		if parseErr != nil || last.Source != member.Source {
+			return fmt.Errorf("projection relay %s: invalid stored source position for %s", feed.Stream, subject)
+		}
+		// A tenant is pinned to one source. Other tenants may append to this
+		// bucket between attempts, so read the last record on this subject.
+		if last.Seq > member.Seq || (last.Seq == member.Seq && last.Index >= member.Index) {
+			return nil
+		}
+	} else if !errors.Is(err, nats.ErrMsgNotFound) {
 		return err
 	}
-	subject := strings.Replace(feed.Filter, ".*.", "."+tenant+".", 1)
-	id := member.Source + "/" + strconv.FormatUint(member.Seq, 10) + "/" + strconv.FormatUint(uint64(member.Index), 10)
-	_, err = r.js.Publish(subject, body, nats.Context(ctx), nats.ExpectStream(feed.Stream), nats.MsgId(id))
+	msg := nats.NewMsg(subject)
+	msg.Data = payload
+	msg.Header.Set(relaySourceHeader, member.Source)
+	msg.Header.Set(relaySequenceHeader, strconv.FormatUint(member.Seq, 10))
+	msg.Header.Set(relayIndexHeader, strconv.FormatUint(uint64(member.Index), 10))
+	id := member.Source + "/" + msg.Header.Get(relaySequenceHeader) + "/" + msg.Header.Get(relayIndexHeader)
+	_, err = r.js.PublishMsg(msg, nats.Context(ctx), nats.ExpectStream(feed.Stream), nats.MsgId(id))
 	return err
+}
+
+func relayPosition(headers nats.Header) (RelayMember, error) {
+	source := headers.Get(relaySourceHeader)
+	seq, seqErr := strconv.ParseUint(headers.Get(relaySequenceHeader), 10, 64)
+	index, indexErr := strconv.ParseUint(headers.Get(relayIndexHeader), 10, 32)
+	if source == "" || seqErr != nil || seq == 0 || indexErr != nil {
+		return RelayMember{}, errors.New("invalid projection relay position")
+	}
+	return RelayMember{Source: source, Seq: seq, Index: uint32(index)}, nil
 }

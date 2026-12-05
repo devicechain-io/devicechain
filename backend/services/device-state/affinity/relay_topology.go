@@ -6,12 +6,13 @@ package affinity
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
-	"slices"
+	"time"
 
 	"github.com/devicechain-io/dc-microservice/config"
 	"github.com/devicechain-io/dc-microservice/messaging"
-	"github.com/devicechain-io/dc-microservice/streams"
+	"github.com/nats-io/nats.go"
 	"gorm.io/gorm"
 )
 
@@ -23,38 +24,44 @@ type RelayTopology struct {
 }
 
 func NewRelayTopology(instance string, shards *config.NatsShardGroupsConfiguration) RelayTopology {
-	count := 1
-	if shards != nil && slices.Contains(shards.Suffixes, streams.ResolvedEvents) {
-		count = shards.Count
-	}
-	topology := RelayTopology{
-		Sources: make([]messaging.ProjectionFeed, count),
-		Buckets: make([]messaging.ProjectionFeed, BucketCount),
-	}
-	for group := range topology.Sources {
-		suffix := messaging.GroupSuffix(streams.ResolvedEvents, group)
-		topology.Sources[group] = projectionFeed(instance, suffix, "state-projection-relay-v1-"+suffix)
-	}
-	for bucket := range topology.Buckets {
-		suffix := fmt.Sprintf("state-projection-v1-b%02d", bucket)
-		topology.Buckets[bucket] = projectionFeed(instance, suffix, suffix)
-	}
-	return topology
+	sources, buckets := messaging.ProjectionFeeds(instance, shards)
+	return RelayTopology{Sources: sources, Buckets: buckets}
 }
 
-func projectionFeed(instance, suffix, durable string) messaging.ProjectionFeed {
-	return messaging.ProjectionFeed{
-		Stream: messaging.StreamName(instance, suffix), Filter: messaging.WildcardSubject(instance, suffix), Durable: durable,
-	}
+type relaySourcePosition struct {
+	Created   time.Time `json:"created"`
+	Committed uint64    `json:"committed"`
 }
 
-// FreshMarker binds the physical topology and an empty committed prefix on
-// every source. Recording a nonempty prefix belongs to the later cutover.
-func (t RelayTopology) FreshMarker(instance string) Marker {
-	positions := make(map[string]uint64, len(t.Sources))
+func (t RelayTopology) captureSources(ctx context.Context, js nats.JetStreamContext) (map[string]relaySourcePosition, error) {
+	if js == nil || len(t.Sources) == 0 {
+		return nil, errors.New("projection relay requires broker source identities")
+	}
+	positions := make(map[string]relaySourcePosition, len(t.Sources))
 	for _, source := range t.Sources {
-		positions[source.Stream] = 0
+		info, err := js.StreamInfo(source.Stream, nats.Context(ctx))
+		if err != nil {
+			return nil, fmt.Errorf("read projection source %s: %w", source.Stream, err)
+		}
+		if info.Created.IsZero() {
+			return nil, fmt.Errorf("projection source %s has no creation timestamp", source.Stream)
+		}
+		positions[source.Stream] = relaySourcePosition{Created: info.Created.UTC()}
 	}
+	return positions, nil
+}
+
+// FreshMarker pins the current physical source identities and an empty committed
+// prefix. Recording a nonempty prefix belongs to the later cutover.
+func (t RelayTopology) FreshMarker(ctx context.Context, instance string, js nats.JetStreamContext) (Marker, error) {
+	positions, err := t.captureSources(ctx, js)
+	if err != nil {
+		return Marker{}, err
+	}
+	return t.marker(instance, positions), nil
+}
+
+func (t RelayTopology) marker(instance string, positions map[string]relaySourcePosition) Marker {
 	topology, _ := json.Marshal(t)
 	start, _ := json.Marshal(positions)
 	return Marker{Instance: instance, Topology: topology, SourcePositions: start}
@@ -67,6 +74,13 @@ func VerifyRelayMarker(ctx context.Context, db *gorm.DB, want Marker) error {
 	if err != nil {
 		return fmt.Errorf("read projection relay topology: %w", err)
 	}
+	if len(rows) != 1 {
+		return ErrMarkerMismatch
+	}
+	return verifyRelayMarkerRow(rows[0], want)
+}
+
+func verifyRelayMarkerRow(row markerRow, want Marker) error {
 	topology, err := jsonObject("topology", want.Topology)
 	if err != nil {
 		return err
@@ -75,9 +89,25 @@ func VerifyRelayMarker(ctx context.Context, db *gorm.DB, want Marker) error {
 	if err != nil {
 		return err
 	}
-	if len(rows) != 1 || rows[0].mismatch(want.Instance) != "" ||
-		!jsonEqual(rows[0].Topology, topology) || !jsonEqual(rows[0].SourcePositions, positions) {
-		return fmt.Errorf("%w: physical relay topology or initial source positions differ", ErrMarkerMismatch)
+	if row.mismatch(want.Instance) != "" || !jsonEqual(row.Topology, topology) {
+		return fmt.Errorf("%w: physical relay topology differs", ErrMarkerMismatch)
+	}
+	return verifyRelaySourcePositions(row.SourcePositions, positions)
+}
+
+func verifyRelaySourcePositions(stored string, positions json.RawMessage) error {
+	var pinned, live map[string]relaySourcePosition
+	if json.Unmarshal([]byte(stored), &pinned) != nil || json.Unmarshal(positions, &live) != nil || len(pinned) != len(live) {
+		return fmt.Errorf("%w: source identities are missing or invalid", ErrMarkerMismatch)
+	}
+	for stream, pos := range live {
+		old, found := pinned[stream]
+		if !found || old.Created.IsZero() || old.Committed != pos.Committed {
+			return fmt.Errorf("%w: initial position for %s differs", ErrMarkerMismatch, stream)
+		}
+		if !old.Created.Equal(pos.Created) {
+			return fmt.Errorf("%w: %s (bootstrap %s, broker %s)", ErrRelaySourceRecreated, stream, old.Created, pos.Created)
+		}
 	}
 	return nil
 }

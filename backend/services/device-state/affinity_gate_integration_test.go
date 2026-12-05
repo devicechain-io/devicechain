@@ -15,8 +15,10 @@ import (
 	"github.com/devicechain-io/dc-device-state/model"
 	mscfg "github.com/devicechain-io/dc-microservice/config"
 	"github.com/devicechain-io/dc-microservice/core"
+	"github.com/devicechain-io/dc-microservice/natsauth/permtest"
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/devicechain-io/dc-microservice/service"
+	"github.com/nats-io/nats.go"
 	"github.com/stretchr/testify/require"
 )
 
@@ -28,6 +30,8 @@ func gateManager(t *testing.T, f *affinitytest.Fixture) (*affinityGate, *rdb.Rdb
 	gate, err := newAffinityGate(f.Instance, f.Datastore(f.Legacy, affinitytest.LegacyPassword), envMap(map[string]string{
 		mscfg.EnvRdbUser: f.Runtime, mscfg.EnvRdbPassword: affinitytest.RuntimePassword}))
 	require.NoError(t, err)
+	topology := affinity.NewRelayTopology(f.Instance, nil)
+	gate.topology = &topology
 	spec := gate.rdbSpec(&service.RdbSpec{Migrations: model.Migrations, Instance: f.Datastore(f.Legacy, affinitytest.LegacyPassword)})
 	ms := &core.Microservice{InstanceId: f.Instance, FunctionalArea: affinity.Schema}
 	m := rdb.NewRdbManager(ms, core.NewNoOpLifecycleCallbacks(), spec.Migrations, spec.Instance, spec.Config)
@@ -49,15 +53,38 @@ func gateManager(t *testing.T, f *affinitytest.Fixture) (*affinityGate, *rdb.Rdb
 func TestAffinityGateOnABootstrappedInstance(t *testing.T) {
 	ctx := context.Background()
 	f := affinitytest.New(t)
-	require.NoError(t, f.Bootstrap(ctx))
+	b := permtest.Start(t, f.Instance, permtest.WithProjectionFeeds(nil), permtest.WithOpenUser())
+	plan, err := bootstrapJob(t, f, f.Owner, affinitytest.OwnerPassword, false)
+	require.NoError(t, err)
+	plan.broker.Infrastructure.Nats = b.AdminNatsConfiguration()
+	require.NoError(t, plan.run(ctx))
 	gate, m := gateManager(t, f)
 	require.NoError(t, m.ExecuteInitialize(ctx))
 	require.NoError(t, gate.afterRdb(ctx, m))
-	require.ErrorIs(t, gate.components(nil), errAffinityWriterNotBuilt)
+	broker := affinityTestBrokerManager(t, f.Instance, b.NatsConfiguration("device-state"))
+	require.ErrorIs(t, gate.components(broker), errAffinityWriterNotBuilt)
+
+	js, err := b.ConnectOpen(t).JetStream()
+	require.NoError(t, err)
+	bucket := gate.topology.Buckets[0]
+	require.NoError(t, js.DeleteStream(bucket.Stream))
+	require.ErrorIs(t, gate.components(broker), nats.ErrStreamNotFound)
+	require.NoError(t, plan.run(ctx))
+
+	source := gate.topology.Sources[0]
+	info, err := js.StreamInfo(source.Stream)
+	require.NoError(t, err)
+	require.NoError(t, js.DeleteStream(source.Stream))
+	_, err = js.AddStream(&info.Config)
+	require.NoError(t, err)
+	_, err = plan.provisionFeeds(ctx)
+	require.NoError(t, err)
+	require.ErrorIs(t, gate.components(broker), affinity.ErrRelaySourceRecreated)
+	require.ErrorIs(t, plan.run(ctx), affinity.ErrRelaySourceRecreated)
 
 	admin := f.Super(f.Instance)
 	f.Exec(admin, `GRANT INSERT ON "device-state".device_states TO `+rdb.QuoteIdentifier(f.Legacy))
-	err := gate.components(nil)
+	err = gate.components(broker)
 	require.ErrorIs(t, err, affinity.ErrLegacyCanWrite, "the reconnection check")
 	require.ErrorContains(t, err, `can INSERT "device-state".device_states`)
 }

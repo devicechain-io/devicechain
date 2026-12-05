@@ -75,13 +75,7 @@ func (g *affinityGate) verify(ctx context.Context) error {
 	if g.db == nil {
 		return errors.New("projection.deviceAffinity=on refused: the relational store is not initialized")
 	}
-	if err := affinity.VerifyStartup(ctx, g.db, g.instance, g.legacy); err != nil {
-		return err
-	}
-	if g.topology != nil {
-		return affinity.VerifyRelayMarker(ctx, g.db, g.topology.FreshMarker(g.instance))
-	}
-	return nil
+	return affinity.VerifyStartup(ctx, g.db, g.instance, g.legacy)
 }
 
 // afterRdb records the runtime login's database and verifies it, before the broker manager exists.
@@ -98,15 +92,28 @@ func (g *affinityGate) components(broker *messaging.NatsManager) error {
 	if err := g.verify(ctx); err != nil {
 		return err
 	}
-	if g.topology != nil {
-		if broker == nil {
-			return errors.New("projection.deviceAffinity=on refused: the broker is not initialized")
-		}
-		if err := broker.VerifyProjectionFeeds(ctx, g.topology.Sources, g.topology.Buckets); err != nil {
-			return fmt.Errorf("projection.deviceAffinity=on refused: %w", err)
-		}
+	if err := g.verifyBrokerFeeds(ctx, broker); err != nil {
+		return fmt.Errorf("projection.deviceAffinity=on refused: %w", err)
+	}
+	js, err := broker.Conn().JetStream()
+	if err != nil {
+		return err
+	}
+	marker, err := g.topology.FreshMarker(ctx, g.instance, js)
+	if err != nil {
+		return err
+	}
+	if err := affinity.VerifyRelayMarker(ctx, g.db, marker); err != nil {
+		return err
 	}
 	return errAffinityWriterNotBuilt
+}
+
+func (g *affinityGate) verifyBrokerFeeds(ctx context.Context, broker *messaging.NatsManager) error {
+	if broker == nil || g.topology == nil {
+		return errors.New("the projection broker or topology is not initialized")
+	}
+	return broker.VerifyProjectionFeeds(ctx, g.topology.Sources, g.topology.Buckets)
 }
 
 // explainOffRefusal adds, to an `off` pod's failed start, what the two refusals an affinity

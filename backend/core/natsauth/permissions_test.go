@@ -21,6 +21,36 @@ import (
 
 const permInstance = "inst1"
 
+func TestProjectionFeedPermissionsAreOptIn(t *testing.T) {
+	shards := &config.NatsShardGroupsConfiguration{Count: 2, Suffixes: []string{streams.ResolvedEvents}}
+	users, err := ServiceUsers(permInstance)
+	require.NoError(t, err)
+	before, err := json.Marshal(users)
+	require.NoError(t, err)
+	AddProjectionFeedPermissions(permInstance, users, shards, false)
+	off, err := json.Marshal(users)
+	require.NoError(t, err)
+	require.Equal(t, before, off)
+
+	AddProjectionFeedPermissions(permInstance, users, shards, true)
+	app := users[AppAccount]
+	sources, buckets := messaging.ProjectionFeeds(permInstance, shards)
+	require.Len(t, sources, 2)
+	require.Len(t, buckets, 16)
+	for _, source := range sources {
+		consumer := source.Stream + "." + source.Durable
+		require.Contains(t, app[AdminUser].Publish.Allow, "$JS.API.CONSUMER.DURABLE.CREATE."+consumer)
+		require.Contains(t, app[LoginUser("device-state")].Publish.Allow, "$JS.API.CONSUMER.MSG.NEXT."+consumer)
+		require.Contains(t, app[LoginUser("device-state")].Publish.Allow, "$JS.ACK."+consumer+".>")
+	}
+	for _, bucket := range buckets {
+		require.Contains(t, app[AdminUser].Publish.Allow, "$JS.API.STREAM.CREATE."+bucket.Stream)
+		require.Contains(t, app[LoginUser("device-state")].Publish.Allow, bucket.Filter)
+		require.Contains(t, app[LoginUser(tenantPurgeArea)].Publish.Allow, "$JS.API.STREAM.PURGE."+bucket.Stream)
+		require.NotContains(t, app[LoginUser("device-state")].Publish.Allow, "$JS.API.STREAM.CREATE."+bucket.Stream)
+	}
+}
+
 func TestOrdinaryAreaLoginsCannotInvokeReplay(t *testing.T) {
 	for area, p := range allAreaPermissions(t) {
 		require.False(t, p.publishes(messaging.ReplayResolveSubject(permInstance)), area)

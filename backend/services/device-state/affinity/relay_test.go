@@ -4,6 +4,7 @@
 package affinity
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -36,8 +37,8 @@ func (t *relayTestEntry) progress(_, identity string) (relayProgress, error) {
 	return t.window, nil
 }
 
-func (t *relayTestEntry) reserve(identity string, seq uint64) error {
-	t.window.Source, t.window.First, t.window.Last = identity, seq, seq
+func (t *relayTestEntry) reserve(identity string, first, last uint64) error {
+	t.window.Source, t.window.First, t.window.Last = identity, first, last
 	return nil
 }
 
@@ -53,6 +54,14 @@ func (t *relayTestEntry) commit(_ string, seq uint64) error {
 
 type relayTestJournal map[string]relayTestEntry
 
+func openTestRelay(t *testing.T, topology RelayTopology, js nats.JetStreamContext, placement func(string) (int, error),
+	journal relayTestJournal) (*Relay, error) {
+	t.Helper()
+	pinned, err := topology.captureSources(t.Context(), js)
+	require.NoError(t, err)
+	return openRelay(t.Context(), topology, js, pinned, placement, journal.transact)
+}
+
 func (j relayTestJournal) transact(_ context.Context, source string, run func(relayTx) error) error {
 	entry := j[source]
 	entry.dispositions = append([]uint32(nil), entry.dispositions...)
@@ -65,7 +74,10 @@ func (j relayTestJournal) transact(_ context.Context, source string, run func(re
 
 func relayBroker(t *testing.T, topology RelayTopology) nats.JetStreamContext {
 	t.Helper()
-	s, err := server.NewServer(&server.Options{Host: "127.0.0.1", Port: -1, JetStream: true, StoreDir: t.TempDir()})
+	s, err := server.NewServer(&server.Options{
+		Host: "127.0.0.1", Port: -1, JetStream: true, StoreDir: t.TempDir(),
+		MaxPayload: config.DefaultStreamMaxMsgSize + messaging.ProjectionHeaderRoom,
+	})
 	require.NoError(t, err)
 	go s.Start()
 	t.Cleanup(func() { s.Shutdown(); s.WaitForShutdown() })
@@ -85,7 +97,7 @@ func provisionRelayTestFeeds(t *testing.T, js nats.JetStreamContext, topology Re
 		_, err := js.AddStream(&nats.StreamConfig{Name: source.Stream, Subjects: []string{source.Filter}, Replicas: replicas})
 		require.NoError(t, err)
 	}
-	require.NoError(t, messaging.ProvisionProjectionFeeds(t.Context(), js, topology.Sources, topology.Buckets, 1<<20, replicas))
+	require.NoError(t, messaging.ProvisionProjectionFeeds(t.Context(), js, topology.Sources, topology.Buckets, 2<<20, replicas))
 	for _, source := range topology.Sources {
 		info, err := js.ConsumerInfo(source.Stream, source.Durable)
 		require.NoError(t, err)
@@ -159,8 +171,8 @@ type relayLostAck struct {
 
 var errLostRelayAck = errors.New("lost bucket PubAck")
 
-func (j *relayLostAck) Publish(subject string, data []byte, opts ...nats.PubOpt) (*nats.PubAck, error) {
-	ack, err := j.JetStreamContext.Publish(subject, data, opts...)
+func (j *relayLostAck) PublishMsg(msg *nats.Msg, opts ...nats.PubOpt) (*nats.PubAck, error) {
+	ack, err := j.JetStreamContext.PublishMsg(msg, opts...)
 	j.left--
 	if err == nil && j.left == 0 {
 		return nil, errLostRelayAck
@@ -229,8 +241,7 @@ func TestRelayReplaysAnOrderedMixedEnvelopeAfterLostPubAck(t *testing.T) {
 			require.NoError(t, err)
 
 			journal := relayTestJournal{}
-			worker, err := openRelay(t.Context(), topology, &relayLostAck{JetStreamContext: js, left: 2},
-				placement, journal.transact)
+			worker, err := openTestRelay(t, topology, &relayLostAck{JetStreamContext: js, left: 2}, placement, journal)
 			require.NoError(t, err)
 			require.ErrorIs(t, worker.Step(t.Context(), group), errLostRelayAck)
 			worker.Close()
@@ -246,7 +257,7 @@ func TestRelayReplaysAnOrderedMixedEnvelopeAfterLostPubAck(t *testing.T) {
 				failover(hotFeed.Stream)
 			}
 			time.Sleep(250 * time.Millisecond)
-			successor, err := openRelay(t.Context(), topology, js, placement, journal.transact)
+			successor, err := openTestRelay(t, topology, js, placement, journal)
 			require.NoError(t, err)
 			t.Cleanup(successor.Close)
 			require.NoError(t, successor.Step(t.Context(), group))
@@ -257,52 +268,114 @@ func TestRelayReplaysAnOrderedMixedEnvelopeAfterLostPubAck(t *testing.T) {
 			require.EqualValues(t, 1, consumer.AckFloor.Stream)
 
 			var ids []string
-			for i, index := range []uint32{0, 7, 0, 7} {
+			for i, index := range []uint32{0, 7} {
 				raw, err := js.GetMsg(hotFeed.Stream, uint64(i+1))
 				require.NoError(t, err)
 				require.Equal(t, relaySubject(hotFeed, tenant), raw.Subject)
-				var record RelayMember
-				require.NoError(t, json.Unmarshal(raw.Data, &record))
+				record, err := relayPosition(raw.Header)
+				require.NoError(t, err)
 				require.Equal(t, journal[source.Stream].window.Source, record.Source)
 				require.Equal(t, index, record.Index)
 				require.EqualValues(t, 1, record.Seq)
-				event, err := resolvedevent.UnmarshalResolvedEvent(record.Event)
+				event, err := resolvedevent.UnmarshalResolvedEvent(raw.Data)
 				require.NoError(t, err)
 				require.Equal(t, hot, event.SourceDeviceToken)
 				ids = append(ids, raw.Header.Get(nats.MsgIdHdr))
 			}
 			require.NotEmpty(t, ids[0])
 			require.NotEqual(t, ids[0], ids[1])
-			require.Equal(t, ids[:2], ids[2:])
+			_, err = js.GetMsg(hotFeed.Stream, 3)
+			require.ErrorIs(t, err, nats.ErrMsgNotFound)
 			raw, err := js.GetMsg(coldFeed.Stream, 1)
 			require.NoError(t, err)
-			var record RelayMember
-			require.NoError(t, json.Unmarshal(raw.Data, &record))
+			record, err := relayPosition(raw.Header)
+			require.NoError(t, err)
 			require.EqualValues(t, 9, record.Index)
-			event, err := resolvedevent.UnmarshalResolvedEvent(record.Event)
+			event, err := resolvedevent.UnmarshalResolvedEvent(raw.Data)
 			require.NoError(t, err)
 			require.Equal(t, cold, event.SourceDeviceToken)
 		})
 	}
 }
 
-func TestRelayGapLeavesLaterDeliveryOutsideTheWindow(t *testing.T) {
+func TestRelaySkipsVerifiedDeletedSequences(t *testing.T) {
+	for _, removal := range []string{"message-delete", "tenant-purge", "prefix-purge"} {
+		t.Run(removal, func(t *testing.T) {
+			topology := NewRelayTopology("relay", nil)
+			source := topology.Sources[0]
+			js := relayBroker(t, topology)
+			for i, tenant := range []string{"first", "victim", "bystander"} {
+				_, err := js.Publish(relaySubject(source, tenant), relayTestEvent(t, fmt.Sprint("device", i)))
+				require.NoError(t, err)
+			}
+			journal := relayTestJournal{}
+			worker, err := openTestRelay(t, topology, js, nil, journal)
+			require.NoError(t, err)
+			t.Cleanup(worker.Close)
+			if removal != "prefix-purge" {
+				require.NoError(t, worker.Step(t.Context(), 0))
+			}
+			switch removal {
+			case "message-delete":
+				require.NoError(t, js.DeleteMsg(source.Stream, 2))
+			case "tenant-purge":
+				require.NoError(t, js.PurgeStream(source.Stream, &nats.StreamPurgeRequest{Subject: relaySubject(source, "victim")}))
+			case "prefix-purge":
+				require.NoError(t, js.PurgeStream(source.Stream, &nats.StreamPurgeRequest{Sequence: 3}))
+			}
+			require.NoError(t, worker.Step(t.Context(), 0))
+			require.EqualValues(t, 3, journal[source.Stream].window.Last)
+			require.EqualValues(t, 3, journal[source.Stream].window.Committed)
+		})
+	}
+}
+
+func TestRelayRefusesAnUnexplainedGap(t *testing.T) {
 	topology := NewRelayTopology("relay", nil)
 	source := topology.Sources[0]
 	js := relayBroker(t, topology)
-	for i := range 3 {
+	for i := range 2 {
 		_, err := js.Publish(relaySubject(source, "tenant"), relayTestEvent(t, fmt.Sprint("device", i)))
 		require.NoError(t, err)
 	}
+	sub, err := js.PullSubscribe(source.Filter, source.Durable, nats.Bind(source.Stream, source.Durable))
+	require.NoError(t, err)
+	msgs, err := sub.Fetch(1, nats.Context(t.Context()))
+	require.NoError(t, err)
+	require.NoError(t, msgs[0].AckSync())
+	require.NoError(t, sub.Unsubscribe())
+
 	journal := relayTestJournal{}
-	worker, err := openRelay(t.Context(), topology, js, nil, journal.transact)
+	worker, err := openTestRelay(t, topology, js, nil, journal)
+	require.NoError(t, err)
+	t.Cleanup(worker.Close)
+	require.ErrorIs(t, worker.Step(t.Context(), 0), ErrRelayGap)
+	require.Empty(t, journal)
+}
+
+func TestRelayPublishesLargeSourceEventVerbatim(t *testing.T) {
+	topology := NewRelayTopology("relay", nil)
+	source := topology.Sources[0]
+	js := relayBroker(t, topology)
+	info, err := js.StreamInfo(source.Stream)
+	require.NoError(t, err)
+	info.Config.MaxMsgSize = config.DefaultStreamMaxMsgSize
+	_, err = js.UpdateStream(&info.Config)
+	require.NoError(t, err)
+	event := relayTestEvent(t, "device")
+	event = append(event, bytes.Repeat([]byte(" "), int(info.Config.MaxMsgSize)-len(event))...)
+	_, err = js.Publish(relaySubject(source, "tenant"), event)
+	require.NoError(t, err)
+	journal := relayTestJournal{}
+	worker, err := openTestRelay(t, topology, js, nil, journal)
 	require.NoError(t, err)
 	t.Cleanup(worker.Close)
 	require.NoError(t, worker.Step(t.Context(), 0))
-	require.NoError(t, js.DeleteMsg(source.Stream, 2))
-	require.ErrorIs(t, worker.Step(t.Context(), 0), ErrRelayGap)
-	require.EqualValues(t, 1, journal[source.Stream].window.Last)
-	require.EqualValues(t, 1, journal[source.Stream].window.Committed)
+	bucket, err := Bucket("tenant", "device")
+	require.NoError(t, err)
+	raw, err := js.GetMsg(topology.Buckets[bucket].Stream, 1)
+	require.NoError(t, err)
+	require.True(t, bytes.Equal(event, raw.Data))
 }
 
 func TestRelayRefusesAPlacementMismatch(t *testing.T) {
@@ -314,7 +387,7 @@ func TestRelayRefusesAPlacementMismatch(t *testing.T) {
 	_, err := js.Publish(relaySubject(source, "tenant"), relayTestEvent(t, "device"))
 	require.NoError(t, err)
 	journal := relayTestJournal{}
-	worker, err := openRelay(t.Context(), topology, js, func(string) (int, error) { return 0, nil }, journal.transact)
+	worker, err := openTestRelay(t, topology, js, func(string) (int, error) { return 0, nil }, journal)
 	require.NoError(t, err)
 	t.Cleanup(worker.Close)
 	require.ErrorContains(t, worker.Step(t.Context(), 1), "pinned to source group 0")
@@ -325,16 +398,36 @@ func TestFreshRelayMarkerBindsEveryPhysicalSourcePosition(t *testing.T) {
 	topology := NewRelayTopology("relay", &config.NatsShardGroupsConfiguration{
 		Count: 3, Suffixes: []string{streams.ResolvedEvents},
 	})
-	marker := topology.FreshMarker("relay")
-	var positions map[string]uint64
+	js := relayBroker(t, topology)
+	marker, err := topology.FreshMarker(t.Context(), "relay", js)
+	require.NoError(t, err)
+	var positions map[string]struct {
+		Created   time.Time
+		Committed uint64
+	}
 	require.NoError(t, json.Unmarshal(marker.SourcePositions, &positions))
-	require.Equal(t, map[string]uint64{
-		"relay_resolved-events":    0,
-		"relay_resolved-events-g1": 0,
-		"relay_resolved-events-g2": 0,
-	}, positions)
+	require.Len(t, positions, 3)
+	for _, source := range topology.Sources {
+		info, err := js.StreamInfo(source.Stream)
+		require.NoError(t, err)
+		require.True(t, info.Created.Equal(positions[source.Stream].Created))
+		require.Zero(t, positions[source.Stream].Committed)
+	}
 	var declared RelayTopology
 	require.NoError(t, json.Unmarshal(marker.Topology, &declared))
 	require.Equal(t, topology, declared)
 	require.Len(t, declared.Buckets, BucketCount)
+}
+
+func TestRelayMarkerRefusesSourceRecreatedBeforeFirstReservation(t *testing.T) {
+	topology := NewRelayTopology("relay", nil)
+	source := topology.Sources[0]
+	js := relayBroker(t, topology)
+	pinned, err := topology.FreshMarker(t.Context(), "relay", js)
+	require.NoError(t, err)
+	require.NoError(t, js.DeleteStream(source.Stream))
+	provisionRelayTestFeeds(t, js, topology, 1)
+	live, err := topology.FreshMarker(t.Context(), "relay", js)
+	require.NoError(t, err)
+	require.ErrorIs(t, verifyRelaySourcePositions(string(pinned.SourcePositions), live.SourcePositions), ErrRelaySourceRecreated)
 }

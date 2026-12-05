@@ -301,6 +301,10 @@ spec:
             {{- toYaml . | nindent 12 }}
           {{- end }}
           env:
+            {{- if and (eq $area "user-management") (include "devicechain.deviceAffinityOn" $root) }}
+            - name: DC_NATS_PROJECTION_FEEDS
+              value: "true"
+            {{- end }}
             - name: DC_INSTANCE_ID
               value: {{ $root.Values.instance.id | quote }}
             - name: DC_MICROSERVICE_ID

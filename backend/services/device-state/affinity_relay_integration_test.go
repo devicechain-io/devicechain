@@ -7,7 +7,6 @@ package main
 
 import (
 	"errors"
-	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -15,7 +14,7 @@ import (
 	"github.com/devicechain-io/dc-device-state/affinity"
 	"github.com/devicechain-io/dc-device-state/affinity/affinitytest"
 	"github.com/devicechain-io/dc-microservice/eventtype"
-	"github.com/devicechain-io/dc-microservice/messaging"
+	"github.com/devicechain-io/dc-microservice/natsauth/permtest"
 	"github.com/devicechain-io/dc-microservice/resolvedevent"
 	"github.com/nats-io/nats.go"
 	"github.com/stretchr/testify/require"
@@ -26,8 +25,8 @@ type discardFirstRelayPubAck struct {
 	err error
 }
 
-func (j discardFirstRelayPubAck) Publish(subject string, body []byte, opts ...nats.PubOpt) (*nats.PubAck, error) {
-	_, err := j.JetStreamContext.Publish(subject, body, opts...)
+func (j discardFirstRelayPubAck) PublishMsg(msg *nats.Msg, opts ...nats.PubOpt) (*nats.PubAck, error) {
+	_, err := j.JetStreamContext.PublishMsg(msg, opts...)
 	if err != nil {
 		return nil, err
 	}
@@ -39,18 +38,13 @@ func TestRelaySuccessorRecoversThePostgresWindow(t *testing.T) {
 	f := affinitytest.New(t)
 	plan, err := bootstrapJob(t, f, f.Owner, affinitytest.OwnerPassword, false)
 	require.NoError(t, err)
+	b := permtest.Start(t, f.Instance, permtest.WithProjectionFeeds(nil), permtest.WithOpenUser())
+	plan.broker.Infrastructure.Nats = b.AdminNatsConfiguration()
 	require.NoError(t, plan.run(ctx))
 	topology := affinity.NewRelayTopology(f.Instance, nil)
 	source := topology.Sources[0]
-	host, port := startEmbeddedNats(t)
-	nc, err := nats.Connect(fmt.Sprintf("nats://%s:%d", host, port))
+	js, err := b.ConnectOpen(t).JetStream()
 	require.NoError(t, err)
-	t.Cleanup(nc.Close)
-	js, err := nc.JetStream()
-	require.NoError(t, err)
-	_, err = js.AddStream(&nats.StreamConfig{Name: source.Stream, Subjects: []string{source.Filter}})
-	require.NoError(t, err)
-	require.NoError(t, messaging.ProvisionProjectionFeeds(ctx, js, topology.Sources, topology.Buckets, 1<<20, 1))
 	info, err := js.ConsumerInfo(source.Stream, source.Durable)
 	require.NoError(t, err)
 	info.Config.AckWait = 100 * time.Millisecond

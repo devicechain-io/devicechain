@@ -169,6 +169,9 @@ func WriteMarker(ctx context.Context, owner *gorm.DB, m Marker) error {
 		return fmt.Errorf("%w: %s; the bootstrap job does not rewrite a marker", ErrMarkerMismatch, why)
 	}
 	if !jsonEqual(rows[0].Topology, topology) || !jsonEqual(rows[0].SourcePositions, positions) {
+		if err := verifyRelaySourcePositions(rows[0].SourcePositions, positions); errors.Is(err, ErrRelaySourceRecreated) {
+			return fmt.Errorf("%w: %w", ErrMarkerMismatch, err)
+		}
 		return fmt.Errorf("%w: it binds another topology or other source positions; the bootstrap job does "+
 			"not rewrite a marker", ErrMarkerMismatch)
 	}

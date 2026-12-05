@@ -19,6 +19,7 @@ import (
 	"github.com/devicechain-io/dc-device-state/model"
 	mscfg "github.com/devicechain-io/dc-microservice/config"
 	"github.com/devicechain-io/dc-microservice/core"
+	"github.com/devicechain-io/dc-microservice/messaging"
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/rs/zerolog/log"
@@ -81,7 +82,7 @@ type bootstrapPlan struct {
 	store   mscfg.DatastoreConfiguration
 	rdbCfg  mscfg.MicroserviceDatastoreConfiguration
 	upgrade bool
-	shards  *mscfg.NatsShardGroupsConfiguration
+	broker  mscfg.InstanceConfiguration
 }
 
 // planBootstrap reads the Job's environment and documents and refuses, before any connection:
@@ -92,8 +93,8 @@ type bootstrapPlan struct {
 //   - a login that is not the owner's (DC_RDB_USER must be <instance>_device-state-owner): the
 //     runtime login and the instance login are both refused by name, by affinity.Bootstrap too.
 //
-// The instance document is decoded by the same strict loader a serving pod uses, but nothing else
-// a serving start does is run: the Job builds no broker connection, so it needs no broker login.
+// The Job uses the broker administrator's login to provision the projection
+// feeds before writing the marker.
 func planBootstrap(getenv func(string) string, instancePath, msDir string) (*bootstrapPlan, error) {
 	upgrade := getenv(affinityUpgradeEnv)
 	if upgrade != "" && upgrade != "true" && upgrade != "false" {
@@ -138,8 +139,11 @@ func planBootstrap(getenv func(string) string, instancePath, msDir string) (*boo
 	if err != nil {
 		return nil, err
 	}
+	if err := icfg.Infrastructure.Nats.Auth.ApplyAdminLogin(getenv); err != nil {
+		return nil, fmt.Errorf("device-state bootstrap: %w", err)
+	}
 	return &bootstrapPlan{instance: instance, legacy: legacy, owner: owner, store: store,
-		rdbCfg: cfg.RdbConfiguration, upgrade: upgrade == "true", shards: icfg.Infrastructure.Nats.ShardGroups}, nil
+		rdbCfg: cfg.RdbConfiguration, upgrade: upgrade == "true", broker: *icfg}, nil
 }
 
 // docLogin accepts the case-insensitive spelling used by the legacy decoder.
@@ -191,9 +195,26 @@ func ownerLogin(instance string, doc mscfg.DatastoreConfiguration, getenv func(s
 	return out, user, nil
 }
 
-// bootstrapMarker binds each physical resolved-events stream at its start.
-func bootstrapMarker(instance string, shards *mscfg.NatsShardGroupsConfiguration) affinity.Marker {
-	return affinity.NewRelayTopology(instance, shards).FreshMarker(instance)
+func (p *bootstrapPlan) provisionFeeds(ctx context.Context) (affinity.Marker, error) {
+	ms := &core.Microservice{InstanceId: p.instance, InstanceConfiguration: p.broker}
+	admin := messaging.NewBrokerAdmin(ms)
+	if err := admin.ExecuteInitialize(ctx); err != nil {
+		return affinity.Marker{}, err
+	}
+	defer admin.Close()
+	js, err := admin.Conn().JetStream()
+	if err != nil {
+		return affinity.Marker{}, err
+	}
+	topology := affinity.NewRelayTopology(p.instance, p.broker.Infrastructure.Nats.ShardGroups)
+	marker, err := topology.FreshMarker(ctx, p.instance, js)
+	if err != nil {
+		return affinity.Marker{}, err
+	}
+	if err := admin.ProvisionProjectionFeeds(ctx, topology.Sources, topology.Buckets); err != nil {
+		return affinity.Marker{}, err
+	}
+	return marker, nil
 }
 
 // manager is device-state's relational manager signed in as the schema owner, in owner mode, with
@@ -217,6 +238,10 @@ func (p *bootstrapPlan) run(ctx context.Context) error {
 			return err
 		}
 	}
+	marker, err := p.provisionFeeds(ctx)
+	if err != nil {
+		return err
+	}
 	migrate := func(ctx context.Context) error { return p.manager().RunMigrate(ctx) }
 	open := func(ctx context.Context) (*gorm.DB, func(), error) {
 		m := p.manager()
@@ -229,7 +254,7 @@ func (p *bootstrapPlan) run(ctx context.Context) error {
 			}
 		}, nil
 	}
-	return affinity.Bootstrap(ctx, migrate, open, bootstrapMarker(p.instance, p.shards), p.owner, p.legacy)
+	return affinity.Bootstrap(ctx, migrate, open, marker, p.owner, p.legacy)
 }
 
 // The pre-upgrade hook runs while previous-release pods can still be purging.

@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"os"
 	"strings"
 	"time"
 
@@ -106,6 +107,13 @@ func PurgeTenant(ctx context.Context, nc *nats.Conn, instanceId, tenant string, 
 			}
 		}
 	}
+	// Sweep the projection copies after their sources. This opt-in follows
+	// the broker grants, so default instances send no bucket purge requests.
+	if os.Getenv(EnvProjectionFeeds) == "true" {
+		for bucket := range ProjectionBucketCount {
+			suffixes = append(suffixes, projectionBucketSuffix(bucket))
+		}
+	}
 	// 🔴 THE TOKEN IS VALIDATED HERE EVEN THOUGH IT CANNOT REACH STORAGE INVALID.
 	// ADR-042's grammar callback rejects a NATS metacharacter at create/update, so this
 	// should be unreachable — but "should be unreachable" is a claim about every write path
@@ -146,8 +154,7 @@ func PurgeTenant(ctx context.Context, nc *nats.Conn, instanceId, tenant string, 
 	ctx, cancel := context.WithTimeout(ctx, PurgeTimeout)
 	defer cancel()
 
-	// The declared suffixes already include dead-letter streams; supplement them only
-	// with the configured group streams.
+	// The declared suffixes already include dead-letter streams.
 	for _, suffix := range suffixes {
 		// The advisory capture holds the BROKER'S notices, whose subjects carry no tenant:
 		// there is no tenant filter to purge it by, and nothing on it belongs to a tenant.

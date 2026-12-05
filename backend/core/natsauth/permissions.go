@@ -663,3 +663,40 @@ func AddReplayPermissions(instance string, users map[string]map[string]Permissio
 		app[LoginUser(principal)] = g.permissions(false)
 	}
 }
+
+// AddProjectionFeedPermissions supplies only the broker operations needed by
+// an affinity installation's bootstrap, relay and tenant erasure.
+func AddProjectionFeedPermissions(instance string, users map[string]map[string]Permissions, shards *config.NatsShardGroupsConfiguration, enabled bool) {
+	if !enabled {
+		return
+	}
+	sources, buckets := messaging.ProjectionFeeds(instance, shards)
+	admin, relay, purge := newGrant(), newGrant(), newGrant()
+	for _, feed := range slices.Concat(sources, buckets) {
+		consumer := feed.Stream + "." + feed.Durable
+		admin.api("STREAM.INFO."+feed.Stream, "CONSUMER.INFO."+consumer,
+			"CONSUMER.CREATE."+consumer, "CONSUMER.CREATE."+consumer+".>", "CONSUMER.DURABLE.CREATE."+consumer)
+		relay.api("STREAM.INFO."+feed.Stream, "CONSUMER.INFO."+consumer)
+	}
+	for _, source := range sources {
+		consumer := source.Stream + "." + source.Durable
+		relay.api("CONSUMER.MSG.NEXT." + consumer)
+		relay.publish("$JS.ACK." + consumer + ".>")
+	}
+	for _, bucket := range buckets {
+		admin.api("STREAM.CREATE." + bucket.Stream)
+		relay.api("STREAM.MSG.GET." + bucket.Stream)
+		relay.publish(bucket.Filter)
+		purge.api("STREAM.PURGE." + bucket.Stream)
+	}
+	app := users[AppAccount]
+	for user, g := range map[string]*grant{AdminUser: admin, LoginUser("device-state"): relay, LoginUser(tenantPurgeArea): purge} {
+		p, present := app[user]
+		if !present {
+			continue
+		}
+		g.publish(p.Publish.Allow...)
+		p.Publish = &Rules{Allow: sortedKeys(g.pub), Deny: p.Publish.Deny}
+		app[user] = p
+	}
+}
