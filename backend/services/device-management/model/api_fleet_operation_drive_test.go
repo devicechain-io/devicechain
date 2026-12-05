@@ -59,9 +59,9 @@ func TestOrphanProbePostgresCanUseDeviceCoveringIndex(t *testing.T) {
 	for _, query := range (*queries)[:2] {
 		require.Contains(t, query, `entity_type COLLATE "C" = 'device'`)
 		require.Contains(t, query, `SELECT "entity_id"`)
-		require.Contains(t, query, "(SELECT 1 FROM devices WHERE devices.id = entity_attributes.entity_id) IS NULL")
+		require.Contains(t, query, orphanAttributeOwnerMissing)
 	}
-	require.Contains(t, (*queries)[2], "(SELECT 1 FROM devices WHERE devices.id = entity_attribute_generations.device_id) IS NULL")
+	require.Contains(t, (*queries)[2], orphanGenerationOwnerMissing)
 }
 
 type fakeStanding struct {
