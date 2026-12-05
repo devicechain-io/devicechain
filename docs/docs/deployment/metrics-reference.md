@@ -478,7 +478,7 @@ Prefix: `devicechain_mcp_`.
 
 | Metric | Means |
 | --- | --- |
-| `skill_reads_total{skill,kind}` | Successful embedded skill reads. `skill` is `alarm-storm-triage`, `device-anomaly-investigation` or `propose-change-for-approval`; `kind` is `prompt` for `prompts/get` or `resource` for `resources/read`, including supporting files. Listings and unknown names or URIs do not increment the counter or create series. No tenant, device or user labels. |
+| `skill_reads_total{skill,kind}` | Successful embedded skill reads. `skill` is `alarm-storm-triage`, `device-anomaly-investigation`, `draft-intent-spec`, `intent-shadow-review` or `propose-change-for-approval`; `kind` is `prompt` for `prompts/get` or `resource` for `resources/read`, including supporting files. Listings and unknown names or URIs do not increment the counter or create series. No tenant, device or user labels. |
 
 ## Every service {#every-service}
 

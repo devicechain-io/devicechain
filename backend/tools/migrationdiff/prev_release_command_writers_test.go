@@ -15,11 +15,11 @@ import (
 	"gorm.io/gorm"
 )
 
-// Source commit: 5f1d27802f13e2543fcfada38c2f170f0b369a09 (v1.11.0).
-// SNAPSHOT v1.11.0:backend/services/command-delivery/model/model.go Command. The embedded
+// Source commit: 5d456888e78693484358c72728a348f1f8299495 (v1.12.0).
+// SNAPSHOT v1.12.0:backend/services/command-delivery/model/model.go Command. The embedded
 // gorm.Model (gorm v1.31.2), rdb.TenantScoped, rdb.TokenReference and rdb.MetadataEntity are
 // expanded by hand. Never replace this with a live service model or a live embedded base: the
-// point is the insert a v1.11 pod sends, which records an origin_class and, when device
+// point is the insert a v1.12 pod sends, which records an origin_class and, when device
 // management answered, the control-admission evidence pair.
 type commandPrev struct {
 	ID                   uint `gorm:"primarykey"`
@@ -69,7 +69,7 @@ type commandPrev struct {
 
 func (commandPrev) TableName() string { return "command-delivery.commands" }
 
-// SNAPSHOT v1.11.0:backend/services/command-delivery/model/model_batch.go CommandBatch, expanded
+// SNAPSHOT v1.12.0:backend/services/command-delivery/model/model_batch.go CommandBatch, expanded
 // the same way.
 type commandBatchPrev struct {
 	ID             uint `gorm:"primarykey"`
@@ -98,9 +98,10 @@ type commandBatchPrev struct {
 
 func (commandBatchPrev) TableName() string { return "command-delivery.command_batches" }
 
-// insertPrevReleaseCommand sends the two inserts a v1.11 command-delivery pod sends for one
-// command of a batch, against the schema as migrated today, and returns the row ids. A nil evidence
-// is an enqueue whose control-admission evidence could not be read (both columns NULL).
+// insertPrevReleaseCommand sends the two inserts a v1.12 command-delivery pod sends for one
+// command of a batch, against the schema as migrated today, and returns the row ids.
+// These inserts follow model/api_batch.go insertBatchCommands and model/control_evidence.go
+// stampControlEvidence. Nil evidence means both control-admission columns are NULL.
 func insertPrevReleaseCommand(t *testing.T, tx *gorm.DB, tenant string, wouldRefuse *string, generation int64) (cmdID, batchID uint) {
 	t.Helper()
 	now := time.Date(2026, 11, 1, 12, 0, 0, 0, time.UTC)
@@ -119,7 +120,7 @@ func insertPrevReleaseCommand(t *testing.T, tx *gorm.DB, tenant string, wouldRef
 	return cmd.ID, batch.ID
 }
 
-// TestPrevReleaseCommandWritersRecordTheOriginClass: during a rolling upgrade a v1.11
+// TestPrevReleaseCommandWritersRecordTheOriginClass: during a rolling upgrade a v1.12
 // command-delivery pod keeps inserting commands and batches against the migrated schema. Its
 // insert names origin_class (the class derived from the verified token), and the row must land
 // with exactly that value on the command and on its batch.
@@ -134,11 +135,11 @@ func TestPrevReleaseCommandWritersRecordTheOriginClass(t *testing.T) {
 		var class sql.NullString
 		require.NoError(t, tx.Raw(`SELECT origin_class FROM "command-delivery".`+table+` WHERE id = ?`, id).
 			Row().Scan(&class))
-		require.Truef(t, class.Valid && class.String == "MANUAL", "%s: a v1.11 insert recorded origin_class %v", table, class)
+		require.Truef(t, class.Valid && class.String == "MANUAL", "%s: a v1.12 insert recorded origin_class %v", table, class)
 	}
 }
 
-// TestPrevReleaseCommandWritersWriteTheControlEvidencePair: the v1.11 insert writes
+// TestPrevReleaseCommandWritersWriteTheControlEvidencePair: the v1.12 insert writes
 // control_would_refuse and control_generation together, once, or leaves both NULL when the evidence
 // could not be read. Both shapes must still succeed against today's schema and land unchanged: NULL
 // is "no evidence", the empty string is never a stored value, and the columns exist on commands only.
