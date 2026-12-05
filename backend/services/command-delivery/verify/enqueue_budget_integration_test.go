@@ -620,7 +620,7 @@ func BenchmarkCommandEnqueueControlEvidenceBudget(b *testing.B) {
 		UserManagement: config.UserManagementConfiguration{Hostname: peer.Hostname(), Port: uint32(port), InternalPort: uint32(port)},
 		ServiceAuth:    config.ServiceAuthConfiguration{Secret: h.fixture.Secret},
 	}
-	source := controljournal.PolicySourceFromPeers(svcclient.NewPeers(infra, "command-delivery"))
+	source := controljournal.PolicySourceFromSeam(svcclient.NewPeers(infra, "command-delivery").UserManagement(auth.TenantRead))
 	h.journal = controljournal.New(nil, h.api.RDB, controljournal.StageCommandEnqueue, source)
 	b.Cleanup(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)

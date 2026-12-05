@@ -615,7 +615,7 @@ func afterMicroserviceInitialized(ctx context.Context) error {
 			// What the control-admission evidence reads came back with. Built here for the same
 			// reason, and seeded at zero.
 			Api.ControlEvidenceMetrics = model.NewControlEvidenceMetrics(Microservice)
-			Api.ControlJournal = controljournal.New(Microservice, RdbManager, controljournal.StageCommandEnqueue, controljournal.PolicySourceFromPeers(peers))
+			Api.ControlJournal = controljournal.New(Microservice, RdbManager, controljournal.StageCommandEnqueue, controljournal.PolicySourceFromSeam(peers.UserManagement(auth.TenantRead)))
 
 			// The delivery processor's and write-back's instruments, built here for the same
 			// reason and NOT where those two components are: they are constructed in

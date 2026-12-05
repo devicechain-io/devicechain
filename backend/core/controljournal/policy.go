@@ -9,7 +9,6 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/devicechain-io/dc-microservice/auth"
 	"github.com/devicechain-io/dc-microservice/control"
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/devicechain-io/dc-microservice/svcclient"
@@ -27,8 +26,11 @@ type policyCapture struct {
 	incarnation rdb.TenantIncarnation
 }
 
-func PolicySourceFromPeers(peers *svcclient.Peers) PolicySource {
-	seam, err := peers.UserManagement(auth.TenantRead)
+// PolicySourceFromSeam reads a tenant's control admission policy from user-management
+// through seam. The caller mints the seam (peers.UserManagement(auth.TenantRead)) in its
+// own service so the service-token ceiling guard attributes the mint to that service; a
+// mint error is returned by every read.
+func PolicySourceFromSeam(seam svcclient.Seam, err error) PolicySource {
 	return func(ctx context.Context, tenant string) (Policy, error) {
 		if err != nil {
 			return Policy{}, err

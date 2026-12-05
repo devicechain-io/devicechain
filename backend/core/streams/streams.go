@@ -733,6 +733,12 @@ const lpwanDownlinkEventsMaxBytesCap = 8 << 20
 // stream from reserving a full cold-stream ceiling up front (see MaxBytesCap).
 const agentActuationKillsMaxBytesCap = 1 << 20
 
+// controlClaimHeadsMaxBytesCap is the ceiling of the control-claim-heads stream. A floor fact is a
+// few hundred bytes, published once per committed claim or coverage change and rebuilt from
+// device-management's claim heads, so 1 MiB holds thousands; the cap keeps the stream from
+// reserving a full cold-stream ceiling up front and moving the published sizing table.
+const controlClaimHeadsMaxBytesCap = 1 << 20
+
 // DeadLetter returns the dead-letter suffix derived from a base suffix.
 //
 // A derived suffix names a REAL stream that reserves REAL disk, so anything this
@@ -1119,7 +1125,7 @@ var All = []Stream{
 	// Window: device-management publishes it with no Nats-Msg-Id (at-most-once).
 	// 0 ids are held, so the window is inert; it is the broker default, so declaring it moves nothing.
 	{Suffix: DeviceOwnership, BackupClass: durability.BackupCheckpoint, Durability: durability.Rebuildable, DurabilityWhy: "ownership changes are projected from the stored relationships", DuplicateWindowSeconds: BrokerDefaultDuplicateWindowSeconds, PlatformAuthored: true, Writers: []string{"device-management"}, Readers: []Reader{{"device-state", ReadDurable}}, Tier: Cold, DeadLetterKind: kindControlFact, Why: "a relationship edit — an operator assigning or claiming a device"},
-	{Suffix: ControlClaimHeads, BackupClass: durability.BackupCheckpoint, Durability: durability.Rebuildable, DurabilityWhy: "command-delivery reconciles current claim floors from device-management", DuplicateWindowSeconds: BrokerDefaultDuplicateWindowSeconds, PlatformAuthored: true, Writers: []string{"device-management"}, Readers: []Reader{{"command-delivery", ReadDurable}}, Tier: Cold, MaxBytesCap: 1 << 20, DeadLetterKind: kindControlFact, Why: "a committed tenant claim or coverage change"},
+	{Suffix: ControlClaimHeads, BackupClass: durability.BackupCheckpoint, Durability: durability.Rebuildable, DurabilityWhy: "command-delivery reconciles current claim floors from device-management", DuplicateWindowSeconds: BrokerDefaultDuplicateWindowSeconds, PlatformAuthored: true, Writers: []string{"device-management"}, Readers: []Reader{{"command-delivery", ReadDurable}}, Tier: Cold, MaxBytesCap: controlClaimHeadsMaxBytesCap, DeadLetterKind: kindControlFact, Why: "a committed tenant claim or coverage change"},
 
 	// Small control facts; the window deduplicates retries of the same EventID.
 	{Suffix: AgentActuationKills, BackupClass: durability.BackupCheckpoint, Durability: durability.Rebuildable, DurabilityWhy: "the policy head retains the kill state and operators can repeat a kill", DuplicateWindowSeconds: BrokerDefaultDuplicateWindowSeconds, PlatformAuthored: true, Writers: []string{"user-management"}, Readers: []Reader{{"device-management", ReadDurable}, {"command-delivery", ReadDurable}}, Tier: Cold, MaxBytesCap: agentActuationKillsMaxBytesCap, DeadLetterKind: kindControlFact, Why: "tenant agent actuation kills"},

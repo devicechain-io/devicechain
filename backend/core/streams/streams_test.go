@@ -166,6 +166,15 @@ func TestMaxBytesCapIsDeclaredOnlyWhereIntended(t *testing.T) {
 			}
 			continue
 		}
+		// The claim-floor stream carries a few hundred bytes per committed claim change and is rebuilt
+		// from device-management's claim heads; uncapped it would reserve a cold tier's ceiling and
+		// move the published sizing table, as the kill stream would.
+		if s.Suffix == ControlClaimHeads {
+			if got := MaxBytesCapFor(s.Suffix); got != controlClaimHeadsMaxBytesCap {
+				t.Errorf("MaxBytesCapFor(%q) = %d, want %d", s.Suffix, got, int64(controlClaimHeadsMaxBytesCap))
+			}
+			continue
+		}
 		if got := MaxBytesCapFor(s.Suffix); got != 0 {
 			t.Errorf("stream %q declares a ceiling cap of %d; only the max-delivery capture should, "+
 				"since every other stream is meant to track its tier's ceiling", s.Suffix, got)
