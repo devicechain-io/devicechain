@@ -32,7 +32,7 @@ const deviceOwnerProbeIndex = "ix_devices_tenant_owner_probe"
 func NewDeviceOwnerProbeIndexSchema() *gormigrate.Migration {
 	table := deviceOwnerProbeIndexSnapshot{}.TableName()
 	return &gormigrate.Migration{
-		ID: "20270116120000",
+		ID: "20270121000000",
 		Migrate: func(tx *gorm.DB) error {
 			if tx.Dialector.Name() != "postgres" {
 				return nil
