@@ -199,11 +199,19 @@ func (es *GatewayJetStreamSource) newCaptureEngine() (*captureEngine, error) {
 	if es.fromStore {
 		dedupKind = "W"
 	}
+	var available func(string) int
+	if es.availableReadings != nil {
+		available = func(tenant string) int { return es.availableReadings(tenant, es.Id) }
+	}
 	engine, err := messaging.NewRoundEngine(messaging.RoundEngineConfig{
 		Kind: eventenvelope.KindUnresolved, DedupKind: dedupKind,
 		Writer: aw, Rounds: es.envelopes.Rounds, Ctx: ctx, Metrics: es.envelopes.Metrics, TenantGone: es.envelopes.TenantGone,
-		SpendReadings: func(tenant string, n int) bool {
-			return es.liveReadings != nil && es.liveReadings(tenant, es.Id, n)
+		AvailableReadings: available,
+		DebitReadings: func(tenant string, n int) error {
+			if es.liveReadings == nil {
+				return messaging.ErrLiveReadingCredit
+			}
+			return messaging.LiveReadingResult(es.liveReadings(tenant, es.Id, n))
 		},
 	})
 	if err != nil {
@@ -284,15 +292,16 @@ func (es *GatewayJetStreamSource) publishGroup(ce *captureEngine, b messaging.Fo
 			}
 		}
 		groups[p.pos.key] = append(groups[p.pos.key], messaging.RoundMember{
-			TraceContext: p.ctx,
-			Index:        p.pos.index,
-			Bytes:        p.msg.Value,
-			Key:          p.msg.Key,
-			Correlation:  p.msg.CorrelationID(),
-			Redelivered:  p.pos.redelivered,
-			LiveReadings: p.liveReadings,
-			Settle:       settle,
-			Beat:         p.pos.beat,
+			TraceContext:     p.ctx,
+			Index:            p.pos.index,
+			Bytes:            p.msg.Value,
+			Key:              p.msg.Key,
+			Correlation:      p.msg.CorrelationID(),
+			Redelivered:      p.pos.redelivered,
+			LiveReadings:     p.liveReadings,
+			ReadingAdmission: p.readingAdmission,
+			Settle:           settle,
+			Beat:             p.pos.beat,
 		})
 	}
 	for _, k := range order {

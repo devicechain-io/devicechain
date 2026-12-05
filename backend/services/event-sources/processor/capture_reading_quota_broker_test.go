@@ -68,17 +68,17 @@ func TestMqttAndGatewayCaptureSpendOnlyAtThePublishBoundary(t *testing.T) {
 			src := NewGatewayJetStreamSource(ms, source, NewJsonDecoder(nil), func(string, []byte) {},
 				func(id, tenant string, e *model.UnresolvedEvent, payload interface{}, dedup string) (context.Context, messaging.Message, bool) {
 					ctx, msg, ok := benchInboundMessage(id, tenant, e, payload, dedup)
-					return ctx, msg.WithLiveReadingCredit(e.LiveReadingCredit), ok
+					return ctx, msg.WithLiveReadingDebit(e.LiveReadingCredit), ok
 				},
 				func(_, _ string, _ []byte, err error) error { decodeFailures <- err; return nil },
 				nil, admitAllReadings, nil)
-			src.UseLiveReadingCredits(func(t, s string, n int) bool {
+			src.UseLiveReadingCredits(func(t, s string, n int) error {
 				if t != tenant || s != source {
-					return false
+					return messaging.ErrLiveReadingCredit
 				}
 				spent.Add(int64(n))
-				return true
-			})
+				return nil
+			}, nil)
 			require.NoError(t, src.Initialize(t.Context()))
 			src.SetReader(captureReader(t, nc, "quota-consumer"))
 			src.SetWriter(quotaCaptureWriter{OrderedWriter: writer, settled: outcomes})

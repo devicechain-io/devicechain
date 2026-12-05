@@ -56,10 +56,17 @@ func TestLwm2mMappedMeasurementsSpendOnlyAtThePublishBoundary(t *testing.T) {
 	writer, err := manager.NewWriter(streams.InboundEvents)
 	require.NoError(t, err)
 
-	var spent int
+	var spent, refusals int
+	hold := false
 	emitter := NewEmitter(writer, fixedNow, "lw", true).WithLiveReadingCredits(func(tenant, scope string, n int) bool {
 		require.Equal(t, "acme", tenant)
 		require.Equal(t, "lwm2m", scope)
+		if hold {
+			refusals++
+			if refusals <= 3 {
+				return false
+			}
+		}
 		spent += n
 		return true
 	})
@@ -94,9 +101,11 @@ func TestLwm2mMappedMeasurementsSpendOnlyAtThePublishBoundary(t *testing.T) {
 	require.NoError(t, err)
 	manager.MeasureBackpressureForTesting(t, streams.InboundEvents)
 	require.NoError(t, manager.Backpressure(streams.InboundEvents))
+	hold = true
 	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
 	defer cancel()
 	require.Error(t, ingest.Ingest(ctx, "acme", policy, "ep-1", samples))
+	require.GreaterOrEqual(t, refusals, 4, "keep the same measurement through credit backpressure")
 	require.Equal(t, 1, spent, "the acknowledged boundary was crossed even though the PubAck was lost")
 	info, err = js.StreamInfo(stream)
 	require.NoError(t, err)

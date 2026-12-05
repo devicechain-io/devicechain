@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/eventtype"
+	"github.com/devicechain-io/dc-microservice/messaging"
 	"github.com/devicechain-io/dc-microservice/presence"
 )
 
@@ -17,8 +18,9 @@ var EventTypesByName map[string]eventtype.EventType
 type UnresolvedEvent struct {
 	// LiveReadingCredit is assigned by ingress after it establishes source
 	// provenance. The durable writer invokes it at the publish boundary.
-	LiveReadingCredit func() bool `json:"-"`
-	LiveReadingUnits  int         `json:"-"`
+	LiveReadingCredit func() error                `json:"-"`
+	LiveReadingUnits  int                         `json:"-"`
+	ReadingAdmission  *messaging.ReadingAdmission `json:"-"`
 	// TraceContext is local pipeline metadata; it is never serialized.
 	TraceContext context.Context `json:"-"`
 	Source       string

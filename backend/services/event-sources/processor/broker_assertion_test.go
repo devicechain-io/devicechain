@@ -105,7 +105,7 @@ func TestACaptureSourceEventWithoutACredentialIsAcceptedAndMarkedBrokerAsserted(
 	require.Zero(t, failed)
 }
 
-func TestOnlyFreshAuthenticatedCaptureAttachesLiveReadingCredit(t *testing.T) {
+func TestAuthenticatedCaptureAttachesLiveReadingCreditOnRedelivery(t *testing.T) {
 	live := rawMessage{tenant: "acme", device: "sensor-001", payload: []byte(measurementWith("")),
 		assertion: assertedByCaptureBroker(messaging.Message{Subject: captureSubject})}
 	for _, test := range []struct {
@@ -116,7 +116,7 @@ func TestOnlyFreshAuthenticatedCaptureAttachesLiveReadingCredit(t *testing.T) {
 		{"authenticated capture", func(*rawMessage) {}, 1},
 		{"other transport", func(r *rawMessage) { r.assertion = brokerAssertion{} }, 0},
 		{"backlog", func(r *rawMessage) { r.meterAt = time.Now().Add(-time.Hour) }, 0},
-		{"redelivery", func(r *rawMessage) { r.redelivery = true }, 0},
+		{"redelivery without a debit", func(r *rawMessage) { r.redelivery = true }, 1},
 		{"malformed body", func(r *rawMessage) { r.payload = []byte("{") }, 0},
 		{"mismatched device", func(r *rawMessage) { r.device = "another-device" }, 0},
 		{"body credential", func(r *rawMessage) { r.payload = []byte(measurementWith(credentialBodies["all three"])) }, 0},
@@ -128,15 +128,15 @@ func TestOnlyFreshAuthenticatedCaptureAttachesLiveReadingCredit(t *testing.T) {
 				func(_, _ string, event *model.UnresolvedEvent, _ interface{}, _ string, done func(error)) {
 					require.Zero(t, spent, "decode must not spend local credits")
 					if event.LiveReadingCredit != nil {
-						require.True(t, event.LiveReadingCredit())
+						require.NoError(t, event.LiveReadingCredit())
 					}
 					done(nil)
 				}, func(string, string, []byte, error) error { return nil })
-			w.liveReadings = func(tenant, scope string, n int) bool {
+			w.liveReadings = func(tenant, scope string, n int) error {
 				require.Equal(t, "acme", tenant)
 				require.Equal(t, "capture", scope)
 				spent += n
-				return true
+				return nil
 			}
 			raw := live
 			test.change(&raw)

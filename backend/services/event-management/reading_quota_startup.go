@@ -33,6 +33,10 @@ func configureReadingQuota(peers *svcclient.Peers) error {
 	if addr == "" && dir == "" {
 		return nil
 	}
+	if err := readingquota.RequireReplayActivation(); err != nil {
+		log.Info().Msg("Ignoring reading quota authority settings until failed-event replay is activated")
+		return nil
+	}
 	if addr == "" || dir == "" {
 		return errors.New("reading quota requires a listener and mounted authority directory")
 	}

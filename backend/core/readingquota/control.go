@@ -10,12 +10,12 @@ import (
 	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/base32"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
-	"strconv"
 	"strings"
 	"time"
 
@@ -30,14 +30,35 @@ const (
 )
 
 // Source comes from a client certificate issued by the quota source authority.
-// The authority certifies a fresh process key for exactly one instance, tenant,
-// source scope and quota generation using the URI
-// devicechain-reading-quota://<instance>/<tenant>/<scope>/<generation>.
+// The certificate binds the instance, tenant and scope using the URI
+// devicechain-reading-quota://<instance>/<tenant>/<scope>. The process
+// registers an independent random incarnation when it starts.
 type Source struct {
-	Tenant     string
-	Scope      string
-	Holder     string
-	Generation uint64
+	Tenant      string
+	Scope       string
+	Holder      string
+	Incarnation string
+}
+
+// ReservationHolder names the holder-incarnation pair in the ledger. The
+// registration secret itself stays out of the database.
+func (s Source) ReservationHolder() string {
+	incarnation := sha256.Sum256([]byte(s.Incarnation))
+	return s.Holder + ":" + hex.EncodeToString(incarnation[:])
+}
+
+// SparkplugScope encodes the complete host ID into a certifiable source scope.
+func SparkplugScope(hostID string) string {
+	digest := sha256.Sum256([]byte(hostID))
+	return "sparkplug-" + strings.ToLower(base32.StdEncoding.WithPadding(base32.NoPadding).EncodeToString(digest[:]))
+}
+
+const incarnationHeader = "DeviceChain-Quota-Incarnation"
+
+func validIncarnation(id string) bool {
+	return len(id) == 26 && strings.IndexFunc(id, func(r rune) bool {
+		return (r < 'A' || r > 'Z') && (r < '2' || r > '7')
+	}) == -1
 }
 
 func certificateSource(cert *x509.Certificate, instance string) (Source, bool) {
@@ -50,16 +71,12 @@ func certificateSource(cert *x509.Certificate, instance string) (Source, bool) {
 		return Source{}, false
 	}
 	parts := strings.Split(strings.TrimPrefix(uri.Path, "/"), "/")
-	if len(parts) != 3 || len(parts[0]) > 128 || len(parts[1]) > 64 ||
+	if len(parts) != 2 || len(parts[0]) > 128 || len(parts[1]) > 64 ||
 		core.ValidateToken(parts[0]) != nil || core.ValidateToken(parts[1]) != nil {
 		return Source{}, false
 	}
-	generation, err := strconv.ParseUint(parts[2], 10, 63)
-	if err != nil || generation == 0 {
-		return Source{}, false
-	}
 	holder := sha256.Sum256(cert.RawSubjectPublicKeyInfo)
-	return Source{Tenant: parts[0], Scope: parts[1], Holder: hex.EncodeToString(holder[:]), Generation: generation}, true
+	return Source{Tenant: parts[0], Scope: parts[1], Holder: hex.EncodeToString(holder[:])}, true
 }
 
 // ServerTLS uses a trust pool dedicated to quota source capabilities.
@@ -74,6 +91,12 @@ func ServerTLS(identity tls.Certificate, sources *x509.CertPool) (*tls.Config, e
 type Issue struct {
 	RequestID string
 	Tokens    int64
+	MinTokens int64
+}
+
+type Policy struct {
+	Generation uint64
+	Burst      int
 }
 
 type Grant struct {
@@ -81,26 +104,30 @@ type Grant struct {
 	RequestID  string
 	Generation uint64
 	Tokens     int64
+	Burst      int
 	Open       bool
 }
 
 type Close struct {
-	ID    string
-	Spent int64
+	ID         string
+	Spent      int64
+	Generation uint64
 }
 
 var (
 	ErrPermission  = errors.New("reading quota source lacks permission")
 	ErrStale       = errors.New("reading quota generation is stale")
 	ErrExhausted   = errors.New("reading quota exhausted")
+	ErrOversize    = errors.New("requested readings exceed the tenant reading quota burst")
 	ErrBusy        = errors.New("reading quota control is saturated")
 	ErrUnavailable = errors.New("reading quota control is unavailable")
 )
 
 type Authority interface {
+	Register(context.Context, Source) error
 	Issue(context.Context, Source, Issue) (Grant, error)
 	Close(context.Context, Source, Close) error
-	Probe(context.Context, Source) error
+	Probe(context.Context, Source) (Policy, error)
 }
 
 func Handler(instance string, authority Authority, concurrent int) http.Handler {
@@ -120,6 +147,11 @@ func Handler(instance string, authority Authority, concurrent int) http.Handler 
 			http.Error(w, ErrPermission.Error(), http.StatusForbidden)
 			return
 		}
+		source.Incarnation = r.Header.Get(incarnationHeader)
+		if !validIncarnation(source.Incarnation) {
+			writeControlError(w, ErrPermission)
+			return
+		}
 		select {
 		case slots <- struct{}{}:
 			defer func() { <-slots }()
@@ -134,9 +166,12 @@ func Handler(instance string, authority Authority, concurrent int) http.Handler 
 		ctx, cancel := context.WithTimeout(r.Context(), controlDeadline)
 		defer cancel()
 		switch r.URL.Path {
+		case "/register":
+			writeControlError(w, authority.Register(ctx, source))
 		case "/issue":
 			var req Issue
-			if !decodeControl(w, r, &req) || !validID(req.RequestID) || req.Tokens < 1 || req.Tokens > MaxGrant {
+			if !decodeControl(w, r, &req) || !validID(req.RequestID) || req.Tokens < 1 || req.Tokens > MaxGrant ||
+				req.MinTokens < 1 || req.MinTokens > req.Tokens {
 				w.WriteHeader(http.StatusBadRequest)
 				return
 			}
@@ -149,13 +184,19 @@ func Handler(instance string, authority Authority, concurrent int) http.Handler 
 			_ = json.NewEncoder(w).Encode(grant)
 		case "/close":
 			var req Close
-			if !decodeControl(w, r, &req) || !validID(req.ID) || req.Spent < 0 || req.Spent > MaxGrant {
+			if !decodeControl(w, r, &req) || !validID(req.ID) || req.Spent < 0 || req.Spent > MaxGrant || req.Generation == 0 || req.Generation > 1<<63-1 {
 				w.WriteHeader(http.StatusBadRequest)
 				return
 			}
 			writeControlError(w, authority.Close(ctx, source, req))
 		case "/probe":
-			writeControlError(w, authority.Probe(ctx, source))
+			policy, err := authority.Probe(ctx, source)
+			if err != nil {
+				writeControlError(w, err)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(policy)
 		default:
 			w.WriteHeader(http.StatusNotFound)
 		}
@@ -182,6 +223,8 @@ func writeControlError(w http.ResponseWriter, err error) {
 		w.WriteHeader(http.StatusConflict)
 	case errors.Is(err, ErrExhausted):
 		w.WriteHeader(http.StatusTooManyRequests)
+	case errors.Is(err, ErrOversize):
+		http.Error(w, ErrOversize.Error(), http.StatusRequestEntityTooLarge)
 	case errors.Is(err, ErrBusy):
 		w.WriteHeader(http.StatusServiceUnavailable)
 	default:

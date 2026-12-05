@@ -1391,6 +1391,10 @@ func (c *Client) published(it *publishItem, err error) {
 		c.drop(it, DropUnplaced, "tenant has no shard-group placement", err)
 		return
 	}
+	if errors.Is(err, messaging.ErrLiveReadingOversize) {
+		c.drop(it, DropBackpressure, "measurement exceeds tenant reading quota burst", err)
+		return
+	}
 	if messaging.IsRefusal(err) {
 		c.drop(it, DropBackpressure, "ingest backpressure", err)
 		return

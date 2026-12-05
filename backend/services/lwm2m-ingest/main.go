@@ -214,7 +214,7 @@ var safetyGates *governance.SafetyGates
 var readingPublisher *readingquota.Publisher
 
 func afterMicroserviceInitialized(ctx context.Context) error {
-	if publisher, err := readingquota.LoadPublisher(Microservice.InstanceId); err != nil {
+	if publisher, err := readingquota.LoadActivatedPublisher(Microservice.InstanceId); err != nil {
 		return err
 	} else {
 		readingPublisher = publisher
@@ -594,7 +594,7 @@ func buildPresenceLayer(leaderCtx context.Context, bindings map[string]config.Ps
 	// can trust their device token under deviceAuthMode=required.
 	emitter := adapter.NewEmitter(Writer, time.Now, "lw", true)
 	if readingPublisher != nil {
-		emitter.WithLiveReadingCredits(readingPublisher.Spend)
+		emitter.WithLiveReadingDebit(readingPublisher.Debit)
 	}
 	epoch := adapter.NewEpochSource(time.Now)
 	reconciler := adapter.NewReconciler(client, deviceStateURL)
@@ -610,7 +610,7 @@ func buildPresenceLayer(leaderCtx context.Context, bindings map[string]config.Ps
 	// label-free. Wired into both the /rd handlers and the Notify manager so one limiter meters the
 	// whole device-facing surface.
 	limiter := buildIngestLimiter(client, infra, Configuration.IngestRateLimit, limiterUnresolved)
-	obsManager := observe.NewManager(ingester, limiter, obsMetrics, observe.Options{})
+	obsManager := observe.NewManager(ingester, limiter, obsMetrics, observe.Options{HoldReadingCredit: readingPublisher != nil})
 
 	// The downlink command conn table (ADR-075 L4a): the /rd handler records each device's live
 	// conn here on Register/Update; the Dispatcher looks it up to dispatch a command. Rebuilt per

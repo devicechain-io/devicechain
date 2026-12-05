@@ -17,7 +17,7 @@ import (
 var readingPublisher *readingquota.Publisher
 
 func loadReadingPublisher() error {
-	publisher, err := readingquota.LoadPublisher(Microservice.InstanceId)
+	publisher, err := readingquota.LoadActivatedPublisher(Microservice.InstanceId)
 	readingPublisher = publisher
 	return err
 }

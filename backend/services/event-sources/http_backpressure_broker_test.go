@@ -124,6 +124,7 @@ func TestHttpIngestAnswers503InsteadOfEvictingUnreadEvents(t *testing.T) {
 
 	source := EventSources[0].(*processor.HttpEventSource)
 	var spent atomic.Int64
+	var refuseCredit atomic.Bool
 	check := quotaHTTPVerifier(func(_ context.Context, tenant string, presented credcheck.Presented) credcheck.Verdict {
 		if tenant == "acme" && presented.Id == "device-credential" {
 			return credcheck.Accepted
@@ -138,12 +139,12 @@ func TestHttpIngestAnswers503InsteadOfEvictingUnreadEvents(t *testing.T) {
 		}
 		return check.Verify(ctx, tenant, p)
 	})})
-	source.UseLiveReadingCredits(func(tenant, scope string, n int) bool {
-		if tenant != "acme" || scope != "http1" {
-			return false
+	source.UseLiveReadingCredits(func(tenant, scope string, n int) error {
+		if tenant != "acme" || scope != "http1" || refuseCredit.Load() {
+			return messaging.ErrLiveReadingCredit
 		}
 		spent.Add(int64(n))
-		return true
+		return nil
 	}, check)
 	source.Port = 0
 	require.NoError(t, source.Initialize(ctx))
@@ -162,6 +163,13 @@ func TestHttpIngestAnswers503InsteadOfEvictingUnreadEvents(t *testing.T) {
 	require.Equal(t, http.StatusUnauthorized, post("other", valid).StatusCode)
 	require.Equal(t, http.StatusUnauthorized, post("acme", strings.Replace(valid, "device-credential", "wrong", 1)).StatusCode)
 	require.Zero(t, spent.Load())
+
+	refuseCredit.Store(true)
+	refused := post("acme", valid)
+	require.Equal(t, http.StatusTooManyRequests, refused.StatusCode)
+	require.NotEmpty(t, refused.Header.Get("Retry-After"))
+	require.Zero(t, spent.Load())
+	refuseCredit.Store(false)
 
 	const posts = 30
 	statuses := make([]int, 0, posts)
@@ -203,7 +211,7 @@ func TestHttpIngestAnswers503InsteadOfEvictingUnreadEvents(t *testing.T) {
 	require.Equal(t, uint64(18), info.State.LastSeq, "the stream must hold exactly the events that were answered 202")
 	require.Equal(t, http.StatusServiceUnavailable, statuses[posts-1], "statuses %v", statuses)
 	require.Equal(t, "10", retryAfter, "a backpressure 503 must say when to retry")
-	require.Equal(t, float64(posts-18), testutil.ToFloat64(BackpressureCounter.WithLabelValues("http1")),
+	require.Equal(t, float64(posts-18+1), testutil.ToFloat64(BackpressureCounter.WithLabelValues("http1")),
 		"every refused POST is counted against its source")
 
 	// Free the backed-up stream, then suppress the next PubAck at the broker.

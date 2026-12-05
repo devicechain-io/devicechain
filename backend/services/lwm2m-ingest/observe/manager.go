@@ -54,6 +54,7 @@ import (
 	"github.com/devicechain-io/dc-event-sources/adapter"
 	"github.com/devicechain-io/dc-lwm2m-ingest/decode"
 	"github.com/devicechain-io/dc-lwm2m-ingest/session"
+	"github.com/devicechain-io/dc-microservice/messaging"
 )
 
 // Default lifecycle timeouts. Each downlink exchange is bounded so a queue-mode sleeper that
@@ -146,10 +147,11 @@ type Manager struct {
 	limiter  ingestLimiter // nil ⇒ ungated (inert/presence-only or test)
 	metrics  Metrics
 
-	now            func() time.Time
-	observeTimeout time.Duration
-	cancelTimeout  time.Duration
-	ingestTimeout  time.Duration
+	now               func() time.Time
+	observeTimeout    time.Duration
+	cancelTimeout     time.Duration
+	ingestTimeout     time.Duration
+	holdReadingCredit bool
 }
 
 // Options configures a Manager. Zero-valued fields take their package defaults.
@@ -158,6 +160,8 @@ type Options struct {
 	ObserveTimeout time.Duration
 	CancelTimeout  time.Duration
 	IngestTimeout  time.Duration
+	// HoldReadingCredit lets an authenticated Notify wait for credits for the life of its connection.
+	HoldReadingCredit bool
 }
 
 // NewManager builds a Manager over the shared ingester and the per-tenant ingest limiter
@@ -177,15 +181,16 @@ func NewManager(ing ingester, limiter ingestLimiter, metrics Metrics, opts Optio
 		opts.IngestTimeout = DefaultIngestTimeout
 	}
 	return &Manager{
-		slots:          map[string]*slot{},
-		ended:          map[string]uint64{},
-		ingester:       ing,
-		limiter:        limiter,
-		metrics:        metrics,
-		now:            opts.Now,
-		observeTimeout: opts.ObserveTimeout,
-		cancelTimeout:  opts.CancelTimeout,
-		ingestTimeout:  opts.IngestTimeout,
+		slots:             map[string]*slot{},
+		ended:             map[string]uint64{},
+		ingester:          ing,
+		limiter:           limiter,
+		metrics:           metrics,
+		now:               opts.Now,
+		observeTimeout:    opts.ObserveTimeout,
+		cancelTimeout:     opts.CancelTimeout,
+		ingestTimeout:     opts.IngestTimeout,
+		holdReadingCredit: opts.HoldReadingCredit,
 	}
 }
 
@@ -421,14 +426,23 @@ func (m *Manager) onNotify(identity string, epoch uint64, conn mux.Conn, path st
 		}
 		samples = samples[:admitted]
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), m.ingestTimeout)
-	defer cancel()
+	ctx := context.Background()
+	if m.holdReadingCredit {
+		ctx = conn.Context()
+	} else {
+		timed, cancel := context.WithTimeout(ctx, m.ingestTimeout)
+		defer cancel()
+		ctx = timed
+	}
 	if err := m.ingester.Ingest(ctx, target.Tenant, target.Policy, target.ExternalId, samples); err != nil {
 		// A Notify is best-effort telemetry: on any ingest error (device-management/NATS down,
 		// or inbound-events refusing under backpressure) we count and drop; the next Notify
 		// supersedes. A Notify split across several events may have stored its leading ones.
 		// NO retry budget here — a 3s×N retry would stall this conn's Updates behind one
 		// slow publish.
+		if errors.Is(err, messaging.ErrLiveReadingOversize) {
+			log.Warn().Err(err).Str("tenant", target.Tenant).Str("identity", identity).Msg("LwM2M measurement refused")
+		}
 		incr(m.metrics.IngestDropped, 1)
 	}
 }

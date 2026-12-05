@@ -99,7 +99,8 @@ type captureHarness struct {
 	events []*model.UnresolvedEvent
 	// settles counts the publishes whose done has RETURNED — so the settler has run,
 	// and a test may assert what it did (or did not do) to the message.
-	settles int
+	settles        int
+	spendOnPublish bool
 }
 
 // readingCall is one call a decode worker made to the reading stage.
@@ -132,6 +133,14 @@ type harnessWriter struct{ h *captureHarness }
 func (w harnessWriter) Publish(_ context.Context, _ messaging.Message, done func(error)) {
 	w.h.mu.Lock()
 	err := w.h.publishErr
+	if w.h.spendOnPublish && !errors.Is(err, messaging.ErrStreamBackpressure) {
+		event := w.h.events[len(w.h.events)-1]
+		if event.LiveReadingCredit != nil {
+			if debitErr := event.LiveReadingCredit(); debitErr != nil {
+				err = debitErr
+			}
+		}
+	}
 	w.h.mu.Unlock()
 	done(err)
 	w.h.mu.Lock()
@@ -1039,4 +1048,51 @@ func TestFinalDeliveryRefusedForPlacementIsHeldAndRecovered(t *testing.T) {
 	time.Sleep(30 * time.Millisecond)
 	require.Equal(t, beats, ack.beats.Load(), "a recovered message is no longer beaten")
 	require.Equal(t, 1, ack.counts(), "acked exactly once")
+}
+
+func TestCaptureRedeliverySpendsOnlyWhenThePriorAttemptDidNot(t *testing.T) {
+	for _, first := range []struct {
+		name   string
+		err    error
+		credit bool
+		spent  int
+	}{
+		{"credit refusal", nil, false, 0},
+		{"stream backpressure", messaging.ErrStreamBackpressure, true, 0},
+		{"ambiguous send", errors.New("ack lost"), true, 1},
+	} {
+		t.Run(first.name, func(t *testing.T) {
+			allowed, spent := first.credit, 0
+			h := newCaptureHarnessWith(t, func(src *GatewayJetStreamSource) {
+				src.UseLiveReadingCredits(func(string, string, int) error {
+					if !allowed {
+						return messaging.ErrLiveReadingCredit
+					}
+					spent++
+					return nil
+				}, nil)
+			})
+			h.mu.Lock()
+			h.spendOnPublish = true
+			h.publishErr = first.err
+			h.mu.Unlock()
+			at := time.Now()
+			ack := &recordingAck{}
+			msg := capturedMsgAt(captureSubject, measurementWith(""), 42, at, ack)
+			h.source.handle(msg)
+			h.quiesce(t, 1)
+			require.Zero(t, ack.counts())
+			require.Equal(t, first.spent, spent)
+
+			h.mu.Lock()
+			h.publishErr = nil
+			allowed = true
+			h.mu.Unlock()
+			msg.NumDelivered = 2
+			h.source.handle(msg)
+			h.quiesce(t, 2)
+			require.Equal(t, 1, ack.counts())
+			require.Equal(t, 1, spent)
+		})
+	}
 }

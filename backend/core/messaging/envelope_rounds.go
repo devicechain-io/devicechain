@@ -164,8 +164,9 @@ type RoundMember struct {
 	Redelivered bool
 	// LiveReadings comes from the authenticated capture source. Zero means
 	// this member is outside live accounting.
-	LiveReadings int
-	readingDebit *roundReadingDebit
+	LiveReadings     int
+	ReadingAdmission *ReadingAdmission
+	readingDebit     *roundReadingDebit
 	// Settle reports the outcome: nil only once the broker holds the member (stored by this
 	// publish, or found stored by a read-back), non-nil to leave the source unacknowledged. It is
 	// called exactly once, from the writer's settle goroutine or a walk's.
@@ -207,8 +208,10 @@ type RoundEngineConfig struct {
 	// unsettled (ErrTenantGone) instead. Nil means there is no deletion authority to ask, and an
 	// evicted round is always stepped past.
 	TenantGone func(tenant string) bool
-	// SpendReadings debits local credits for a complete round in one operation.
-	SpendReadings func(tenant string, readings int) bool
+	// DebitReadings debits local credits for a complete round in one operation.
+	DebitReadings func(tenant string, readings int) error
+	// AvailableReadings guides envelope packing against the local balance.
+	AvailableReadings func(tenant string) int
 }
 
 // RoundEngine is documented above. Publish is called by ONE goroutine (the Writer's submitter);
@@ -303,19 +306,28 @@ func (e *RoundEngine) Publish(ctx context.Context, k RoundKey, ms []RoundMember)
 			merged[n-1].Settle, merged[n-1].Beat = chainSettle(merged[n-1].Settle, m.Settle), chainBeat(merged[n-1].Beat, m.Beat)
 			merged[n-1].Redelivered = merged[n-1].Redelivered || m.Redelivered
 			if merged[n-1].readingDebit == nil && m.LiveReadings > 0 {
-				merged[n-1].readingDebit = &roundReadingDebit{units: m.LiveReadings}
+				merged[n-1].readingDebit = newRoundReadingDebit(m)
 			}
 			continue
 		}
 		if m.LiveReadings > 0 {
-			m.readingDebit = &roundReadingDebit{units: m.LiveReadings}
+			m.readingDebit = newRoundReadingDebit(m)
 		}
 		merged = append(merged, m)
 	}
 	ms = merged
 	for len(ms) > 0 {
-		n, size := 0, 0
+		n, size, units := 0, 0, 0
+		available := readingquota.MaxGrant
+		if e.cfg.AvailableReadings != nil {
+			available = min(available, e.cfg.AvailableReadings(k.Tenant))
+		}
 		for n < len(ms) && n < e.chunkMax() && size+len(ms[n].Bytes) <= eventenvelope.MaxRawBytes {
+			readings := ms[n].unpaidReadings()
+			if n > 0 && units+readings > available {
+				break
+			}
+			units += readings
 			size += len(ms[n].Bytes)
 			n++
 		}
@@ -396,6 +408,8 @@ func (e *RoundEngine) publishPieces(ctx context.Context, k RoundKey, ms []RoundM
 	chunk := ms
 	e.cfg.Writer.PublishAcked(core.WithTenant(ctx, k.Tenant), msg, func(ack PubAckInfo, err error) {
 		switch {
+		case errors.Is(err, ErrLiveReadingOversize):
+			e.settle(chunk, err)
 		case err != nil:
 			// Rejected, or the outcome unknown: the round is retried under the SAME id until it is
 			// known. Moving on would leave a hole below whatever is stored above it.
@@ -430,16 +444,6 @@ func (e *RoundEngine) roundID(k RoundKey, round uint32) string {
 
 // buildRound builds the message for round of the bucket's members.
 func (e *RoundEngine) buildRound(k RoundKey, round uint32, ms []RoundMember) (Message, error) {
-	if e.cfg.SpendReadings != nil {
-		units := 0
-		for _, member := range ms {
-			units += member.LiveReadings
-		}
-		if units > readingquota.MaxGrant {
-			// The normal pre-publish split can make smaller funded rounds.
-			return Message{}, ErrLiveReadingCredit
-		}
-	}
 	id := e.roundID(k, round)
 	if len(ms) == 1 {
 		m := Message{
@@ -484,8 +488,28 @@ func (e *RoundEngine) buildRound(k RoundKey, round uint32, ms []RoundMember) (Me
 }
 
 type roundReadingDebit struct {
-	units   int
-	charged bool
+	units     int
+	admission *ReadingAdmission
+}
+
+func (m RoundMember) unpaidReadings() int {
+	if m.readingDebit == nil {
+		return 0
+	}
+	a := m.readingDebit.admission
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.charged {
+		return 0
+	}
+	return m.readingDebit.units
+}
+
+func newRoundReadingDebit(m RoundMember) *roundReadingDebit {
+	if m.ReadingAdmission == nil {
+		m.ReadingAdmission = new(ReadingAdmission)
+	}
+	return &roundReadingDebit{units: m.LiveReadings, admission: m.ReadingAdmission}
 }
 
 func (e *RoundEngine) withRoundReadingDebit(msg Message, tenant string, members []RoundMember) Message {
@@ -498,27 +522,44 @@ func (e *RoundEngine) withRoundReadingDebit(msg Message, tenant string, members 
 	if len(debits) == 0 {
 		return msg
 	}
-	return msg.WithLiveReadingCredit(func() bool {
+	return msg.WithLiveReadingDebit(func() error {
 		e.readingMu.Lock()
 		defer e.readingMu.Unlock()
 		units := 0
+		seen := make(map[*ReadingAdmission]bool, len(debits))
 		for _, debit := range debits {
-			if !debit.charged {
+			if seen[debit.admission] {
+				continue
+			}
+			seen[debit.admission] = true
+			debit.admission.mu.Lock()
+			defer debit.admission.mu.Unlock()
+			if !debit.admission.charged {
 				units += debit.units
 			}
 		}
-		if units != 0 && (e.cfg.SpendReadings == nil || !e.cfg.SpendReadings(tenant, units)) {
-			return false
+		if units != 0 {
+			if e.cfg.DebitReadings == nil {
+				return ErrLiveReadingCredit
+			}
+			if err := e.cfg.DebitReadings(tenant, units); err != nil {
+				return err
+			}
 		}
 		for _, debit := range debits {
-			debit.charged = true
+			debit.admission.charged = true
 		}
-		return true
+		return nil
 	})
 }
 
 // settle reports the outcome of publishing ms to each member's source.
 func (e *RoundEngine) settle(ms []RoundMember, err error) {
+	if len(ms) > 1 && errors.Is(err, ErrLiveReadingOversize) {
+		// The burst can shrink after packing. The source can repack these
+		// members on redelivery using the new allowance.
+		err = ErrLiveReadingCredit
+	}
 	if err == nil {
 		e.Envelopes.Add(1)
 		e.Members.Add(int64(len(ms)))
@@ -810,7 +851,7 @@ func (e *RoundEngine) publishRound(ctx context.Context, k RoundKey, msg Message,
 		if err == nil {
 			return ack, nil
 		}
-		if giveUp == nil {
+		if giveUp == nil || errors.Is(err, ErrLiveReadingOversize) {
 			return ack, err
 		}
 		select {

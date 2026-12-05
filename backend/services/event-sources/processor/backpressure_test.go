@@ -60,6 +60,18 @@ func TestHttpPublishRefusalAnswers503WithRetryAfter(t *testing.T) {
 	assert.True(t, dec.called)
 }
 
+func TestHttpReadingCreditRefusalAnswers429WithRetryAfter(t *testing.T) {
+	es, dec, _ := newTestHttpSource(t, nil)
+	dec.publishErr = fmt.Errorf("inbound writer: %w", messaging.ErrLiveReadingCredit)
+
+	rec := httptest.NewRecorder()
+	es.handler().ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/inst-1/acme/events",
+		strings.NewReader(canonicalMeasurementBody)))
+
+	require.Equal(t, http.StatusTooManyRequests, rec.Code)
+	require.Equal(t, "1", rec.Header().Get("Retry-After"))
+}
+
 // A publish that FAILED is a bare 503: it may have been stored before its acknowledgement
 // was lost, so it must not read as the certain non-accept a Retry-After 503 is.
 func TestHttpPublishFailureIsABare503(t *testing.T) {

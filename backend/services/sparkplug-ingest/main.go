@@ -152,7 +152,7 @@ func parseConfiguration() error {
 var safetyGates *governance.SafetyGates
 
 func afterMicroserviceInitialized(ctx context.Context) error {
-	if publisher, err := readingquota.LoadPublisher(Microservice.InstanceId); err != nil {
+	if publisher, err := readingquota.LoadActivatedPublisher(Microservice.InstanceId); err != nil {
 		return err
 	} else {
 		readingPublisher = publisher
@@ -641,9 +641,12 @@ func buildIngester(writer messaging.MessageWriter, peers *svcclient.Peers) (*hos
 	tenantGate = gate
 	emitter := host.NewEmitter(writer, time.Now)
 	if publisher := readingPublisher; publisher != nil {
-		emitter.WithLiveReadingCredits(func(tenant, source string, readings int) bool {
+		emitter.WithLiveReadingDebit(func(tenant, source string, readings int) error {
 			hostID, ok := strings.CutPrefix(source, "sparkplug:")
-			return ok && publisher.Spend(tenant, "sparkplug-"+hostID, readings)
+			if !ok {
+				return readingquota.ErrPermission
+			}
+			return publisher.Debit(tenant, readingquota.SparkplugScope(hostID), readings)
 		})
 	}
 	reconciler := host.NewReconciler(client, deviceStateURL)

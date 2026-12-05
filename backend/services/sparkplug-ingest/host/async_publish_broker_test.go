@@ -812,3 +812,20 @@ func TestSparkplugHandlesOneConnectionsMessagesOneAtATimeInOrder(t *testing.T) {
 	}
 	assert.Equal(t, want, probe.values, "messages were handled in a different order than the broker delivered them")
 }
+
+func TestSparkplugHoldsSamplesDuringReadingCreditBackpressure(t *testing.T) {
+	rig := newSpRig(t, spWindow, 0)
+	m := newSpMetrics()
+	var attempts atomic.Int32
+	var available atomic.Bool
+	c := rig.clientWithCredit(rig.writer, m, func(string, string, int) bool {
+		attempts.Add(1)
+		return available.Load()
+	})
+	rig.online(c)
+	t.Cleanup(func() { stopWithin(t, c, 30*time.Second) })
+	rig.feeder().publish(spBirthTopic, nodeBirth(t))
+	require.Eventually(t, func() bool { return attempts.Load() > ingestMaxAttempts }, 5*time.Second, 10*time.Millisecond)
+	available.Store(true)
+	require.Eventually(t, func() bool { return len(rig.storedMeasurements("m1")) == 1 }, 5*time.Second, 10*time.Millisecond)
+}

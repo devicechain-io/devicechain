@@ -130,6 +130,7 @@ type ReplayQuotaReservation struct {
 	CloseReason *string
 	CreatedAt   time.Time `gorm:"not null"`
 	ClosedAt    *time.Time
+	Burst       int `gorm:"-"`
 }
 
 func (ReplayQuotaReservation) AuditExempt() bool { return true }
@@ -348,23 +349,30 @@ type ReplayQuotaIssue struct {
 	Holder    string
 	Scope     string
 	Tokens    int64
-	// Generation is required on the control path. Zero is for ledger callers
-	// operating directly under the current tenant row lock.
+	MinTokens int64
+	// Registered requires the live control path's registered holder incarnation.
+	Registered bool
+	// Internal ledger callers can pin a generation explicitly.
 	Generation int64
 }
 
-// IssueReplayQuota grants at most the requested tokens from F. It grants fewer when F holds
-// fewer, and refuses with ErrReplayQuotaExhausted when F holds less than one.
+// IssueReplayQuota grants up to Tokens from F, when at least MinTokens can be
+// granted. An omitted minimum allows a partial grant for internal ledger callers.
 func (api *Api) IssueReplayQuota(ctx context.Context, ceiling ReplayQuotaCeiling, req ReplayQuotaIssue) (ReplayQuotaReservation, error) {
 	var granted ReplayQuotaReservation
 	var refusal error
-	if req.RequestID == "" || req.Holder == "" || req.Scope == "" || req.Tokens < 1 {
+	if req.RequestID == "" || req.Holder == "" || req.Scope == "" || req.Tokens < 1 || req.MinTokens < 0 || req.MinTokens > req.Tokens {
 		return granted, errors.New("a reservation needs a request ID, a holder, a scope and a positive size")
 	}
 	err := api.PersistInTx(ctx, func(tx *gorm.DB) error {
 		db := tx.WithContext(ctx)
 		if err := lockReplayQuotaHolder(db, req.Holder); err != nil {
 			return err
+		}
+		if req.Registered {
+			if err := requireReplayQuotaRegistration(db, req.Holder, req.Scope); err != nil {
+				return err
+			}
 		}
 		var fence ReplayQuotaHolderFence
 		fenced := db.Where("holder = ?", req.Holder).Limit(1).Find(&fence)
@@ -382,6 +390,7 @@ func (api *Api) IssueReplayQuota(ctx context.Context, ceiling ReplayQuotaCeiling
 			refusal = ErrReplayQuotaGeneration
 			return saveReplayQuota(ctx, tx, account)
 		}
+		_, burst := account.effective()
 		var prior ReplayQuotaReservation
 		found := db.Where("tenant_id = ? AND request_id = ?", account.TenantId, req.RequestID).Limit(1).Find(&prior)
 		if found.Error != nil {
@@ -391,18 +400,24 @@ func (api *Api) IssueReplayQuota(ctx context.Context, ceiling ReplayQuotaCeiling
 			if prior.Holder != req.Holder || prior.Scope != req.Scope {
 				return ErrReplayQuotaRequestConflict
 			}
-			if req.Generation != 0 && prior.Generation != req.Generation {
+			if (req.Registered && prior.Generation != account.Generation) ||
+				(req.Generation != 0 && prior.Generation != req.Generation) {
 				refusal = ErrReplayQuotaGeneration
 				return saveReplayQuota(ctx, tx, account)
 			}
 			granted = prior
+			granted.Burst = int(burst)
+			return saveReplayQuota(ctx, tx, account)
+		}
+		if req.MinTokens > 0 && account.CeilingVersion > 0 && req.MinTokens > int64(burst) {
+			refusal = ErrReplayQuotaOversize
 			return saveReplayQuota(ctx, tx, account)
 		}
 		tokens := min(req.Tokens, int64(math.Floor(account.Free)))
 		if rate, _ := account.effective(); account.CeilingVersion == 0 || rate == 0 {
 			tokens = 0
 		}
-		if tokens < 1 {
+		if tokens < max(1, req.MinTokens) {
 			// Commit the refill and any ceiling change: refusals must not hold a raised
 			// ceiling back.
 			refusal = ErrReplayQuotaExhausted
@@ -410,7 +425,7 @@ func (api *Api) IssueReplayQuota(ctx context.Context, ceiling ReplayQuotaCeiling
 		}
 		granted = ReplayQuotaReservation{
 			ID: rand.Text(), RequestID: req.RequestID, Holder: req.Holder, Scope: req.Scope,
-			Generation: account.Generation, Epoch: account.Epoch, Tokens: tokens, State: ReplayQuotaOpen, CreatedAt: now,
+			Generation: account.Generation, Epoch: account.Epoch, Tokens: tokens, State: ReplayQuotaOpen, CreatedAt: now, Burst: int(burst),
 		}
 		if err := db.Create(&granted).Error; err != nil {
 			return err
@@ -437,21 +452,20 @@ func (api *Api) CloseReplayQuota(ctx context.Context, ceiling ReplayQuotaCeiling
 	})
 }
 
-// CloseSourceReplayQuota verifies the certificate's ownership and generation
-// against the grant under the account lock. Older grants may still be closed
-// with their own capability during a ceiling drain.
-func (api *Api) CloseSourceReplayQuota(ctx context.Context, source readingquota.Source, id string, spent int64) error {
-	return api.closeReplayQuota(ctx, ReplayQuotaCeiling{}, id, func(_ *gorm.DB, r ReplayQuotaReservation) (string, *int64, error) {
-		if r.Holder != source.Holder || r.Scope != source.Scope {
+// CloseSourceReplayQuota verifies the registered incarnation and the grant's
+// generation. A grant from an older generation can still settle during a drain.
+func (api *Api) CloseSourceReplayQuota(ctx context.Context, source readingquota.Source, req readingquota.Close) error {
+	return api.closeReplayQuota(ctx, ReplayQuotaCeiling{}, req.ID, func(_ *gorm.DB, r ReplayQuotaReservation) (string, *int64, error) {
+		if source.Incarnation == "" || r.Holder != source.ReservationHolder() || r.Scope != source.Scope {
 			return "", nil, ErrReplayQuotaNotOwner
 		}
-		if r.Generation != int64(source.Generation) {
+		if r.Generation != int64(req.Generation) {
 			return "", nil, ErrReplayQuotaGeneration
 		}
-		if spent < 0 || spent > r.Tokens || (r.Spent != nil && *r.Spent != spent) {
+		if req.Spent < 0 || req.Spent > r.Tokens || (r.Spent != nil && *r.Spent != req.Spent) {
 			return "", nil, ErrReplayQuotaRequestConflict
 		}
-		return ReplayQuotaReleased, &spent, nil
+		return ReplayQuotaReleased, &req.Spent, nil
 	})
 }
 

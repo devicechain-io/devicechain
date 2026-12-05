@@ -5,6 +5,7 @@ package messaging
 
 import (
 	"context"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -53,21 +54,52 @@ func TestLiveCreditIsSpentWhenThePublishAckIsLost(t *testing.T) {
 func TestEnvelopeChargesUnsentMembersTogetherAndReusesDebitsOnRetry(t *testing.T) {
 	var requests []int
 	var funded bool
-	engine := RoundEngine{cfg: RoundEngineConfig{SpendReadings: func(tenant string, units int) bool {
+	engine := RoundEngine{cfg: RoundEngineConfig{DebitReadings: func(tenant string, units int) error {
 		require.Equal(t, "acme", tenant)
 		requests = append(requests, units)
-		return funded
+		if !funded {
+			return ErrLiveReadingCredit
+		}
+		return nil
 	}}}
 	members := []RoundMember{
-		{readingDebit: &roundReadingDebit{units: 2}},
-		{readingDebit: &roundReadingDebit{units: 3}},
+		{readingDebit: newRoundReadingDebit(RoundMember{LiveReadings: 2})},
+		{readingDebit: newRoundReadingDebit(RoundMember{LiveReadings: 3})},
 		{}, // backlog member is not a live reading
 	}
 	round := engine.withRoundReadingDebit(Message{}, "acme", members)
-	require.False(t, round.liveReadingCredit())
+	require.ErrorIs(t, round.liveReadingCredit(), ErrLiveReadingCredit)
 	funded = true
-	require.True(t, round.liveReadingCredit())
+	require.NoError(t, round.liveReadingCredit())
 	retry := engine.withRoundReadingDebit(Message{}, "acme", members[1:])
-	require.True(t, retry.liveReadingCredit())
+	require.NoError(t, retry.liveReadingCredit())
 	require.Equal(t, []int{5, 5}, requests)
+}
+
+func TestLiveReadingCreditIsADefiniteRefusal(t *testing.T) {
+	require.True(t, IsRefusal(ErrLiveReadingCredit))
+}
+
+func TestAsyncWriterHoldsAReadingUntilCreditReturns(t *testing.T) {
+	manager, cleanup := newTestManager(t)
+	defer cleanup()
+	writer := newAsync(t, manager, 4, false)
+	defer writer.Close()
+	var calls atomic.Int32
+	var funded atomic.Bool
+	msg := Message{Value: []byte("measurement")}.WithLiveReadingCredit(func() bool {
+		calls.Add(1)
+		return funded.Load()
+	}).HoldForLiveReadingCredit()
+	ctx := core.WithTenant(t.Context(), "acme")
+	done := make(chan error, 1)
+	writer.Submit(ctx, []Message{msg}, func(err error) { done <- err })
+	require.Eventually(t, func() bool { return calls.Load() >= 3 }, time.Second, 10*time.Millisecond)
+	funded.Store(true)
+	select {
+	case err := <-done:
+		require.NoError(t, err)
+	case <-time.After(2 * time.Second):
+		t.Fatal("the held sample did not publish once the credit returned")
+	}
 }

@@ -340,6 +340,15 @@ func (es *HttpEventSource) handleTracedEvent(w http.ResponseWriter, r *http.Requ
 	if err := es.decoded(es.Id, tenant, event, payload, ""); err != nil {
 		// The gate can close between the admit check and the publish; that refusal is
 		// the same answer as the one above.
+		if errors.Is(err, messaging.ErrLiveReadingOversize) {
+			http.Error(w, messaging.ErrLiveReadingOversize.Error(), http.StatusRequestEntityTooLarge)
+			return
+		}
+		if errors.Is(err, messaging.ErrLiveReadingCredit) {
+			w.Header().Set("Retry-After", "1")
+			http.Error(w, "live reading quota exhausted for tenant", http.StatusTooManyRequests)
+			return
+		}
 		if messaging.IsRefusal(err) {
 			writeBackpressured(w)
 			return

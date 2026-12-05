@@ -1178,7 +1178,7 @@ func buildEventSources(peers *svcclient.Peers) error {
 				// is nothing to wire here yet.
 				gateway.UseDeviceShares(shares)
 				if readingPublisher != nil {
-					gateway.UseLiveReadingCredits(readingPublisher.Spend)
+					gateway.UseLiveReadingCredits(readingPublisher.Debit, readingPublisher.Available)
 				}
 				GatewaySource = gateway
 				if LagCredit != nil {
@@ -1196,7 +1196,7 @@ func buildEventSources(peers *svcclient.Peers) error {
 				wirePlacementHold(StoreSource)
 				StoreSource.UseMessageStore()
 				if readingPublisher != nil {
-					StoreSource.UseLiveReadingCredits(readingPublisher.Spend)
+					StoreSource.UseLiveReadingCredits(readingPublisher.Debit, readingPublisher.Available)
 				}
 				// The SAME shares: a device's current traffic on either path spends one allowance, and
 				// each path's backlog is metered on that path's own timeline (see DeviceShare).
@@ -1281,7 +1281,7 @@ func buildEventSources(peers *svcclient.Peers) error {
 			}
 			http.UseIngestChecks(buildIngestChecks(peers))
 			if readingPublisher != nil {
-				http.UseLiveReadingCredits(readingPublisher.Spend, quotaHTTPBinding(peers))
+				http.UseLiveReadingCredits(readingPublisher.Debit, quotaHTTPBinding(peers))
 			}
 			// ... and the command pull, which answers 503 the same way.
 			if route := buildCommandPullRoute(peers); route != nil {
@@ -1588,7 +1588,7 @@ func buildMessage(source string, tenant string, event *model.UnresolvedEvent, pa
 		Value:   bytes,
 		DedupID: dedupID,
 	}
-	return ctx, message.WithLiveReadingCredit(event.LiveReadingCredit), true
+	return ctx, message.WithLiveReadingDebit(event.LiveReadingCredit), true
 }
 
 // recordMarshalFailureEvidence routes an event that could not be marshalled to the failed-decode

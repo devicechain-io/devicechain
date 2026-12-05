@@ -8,6 +8,7 @@ import (
 	"errors"
 	"math"
 	"os"
+	"path/filepath"
 	"time"
 
 	"github.com/devicechain-io/dc-event-management/config"
@@ -22,6 +23,7 @@ import (
 	gqlcore "github.com/devicechain-io/dc-microservice/graphql"
 	"github.com/devicechain-io/dc-microservice/messaging"
 	"github.com/devicechain-io/dc-microservice/rdb"
+	"github.com/devicechain-io/dc-microservice/readingquota"
 	"github.com/devicechain-io/dc-microservice/service"
 	"github.com/devicechain-io/dc-microservice/shardgroups"
 	"github.com/devicechain-io/dc-microservice/storehold"
@@ -185,7 +187,14 @@ func requireReplayWriterDrain(ctx context.Context) error {
 // publisher and both writer areas. Replay also needs an authority-versioned ceiling
 // source. The cached governance resolver has no such version.
 func replayCeilingAfterPublisherRolloutFence(context.Context) (processor.ReplayCeilingSource, error) {
-	return nil, errors.New("failed-event replay requires the shared live publisher rollout fence")
+	if err := readingquota.RequireReplayActivation(); err != nil {
+		return nil, err
+	}
+	dir := os.Getenv("DC_READING_QUOTA_AUTHORITY_DIR")
+	if dir == "" {
+		return nil, errors.New("failed-event replay requires a mounted versioned ceiling source")
+	}
+	return mountedReplayCeiling(filepath.Join(dir, "ceilings")), nil
 }
 
 // Create messaging components used by this microservice.
@@ -760,7 +769,7 @@ func afterMicroserviceStarted(ctx context.Context) error {
 func beforeMicroserviceStopped(ctx context.Context) error {
 	if readingQuotaServer != nil {
 		if err := readingQuotaServer.Shutdown(ctx); err != nil {
-			return err
+			log.Error().Err(err).Msg("Reading quota control shutdown failed")
 		}
 	}
 	if replayBroker != nil {

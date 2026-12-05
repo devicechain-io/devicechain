@@ -50,7 +50,7 @@ func writtenDigest(t *testing.T, w *fakeWriter) string {
 // and the process-local reservation callback.
 // This preserves the original producer snapshot while still detecting a producer
 // that sets broker delivery metadata, including the stream's creation time.
-var nonWireFields = regexp.MustCompile(`liveReadingCredit:\(func\(\) bool\)\(nil\), |, onAck:\(func\(\)\)\(nil\)|, (member|split):\(\*messaging\.\w+\)\(nil\)|, NumPending:0x0|, traceContext:context\.Context\(nil\)|, traceMembers:\[\]messaging\.TraceMember\(nil\)|` +
+var nonWireFields = regexp.MustCompile(`liveReadingCredit:\(func\(\) error\)\(nil\), |holdLiveReadingCredit:false, |, onAck:\(func\(\)\)\(nil\)|, (member|split):\(\*messaging\.\w+\)\(nil\)|, NumPending:0x0|, traceContext:context\.Context\(nil\)|, traceMembers:\[\]messaging\.TraceMember\(nil\)|` +
 	regexp.QuoteMeta(fmt.Sprintf(", StreamGeneration:%#v", time.Time{})))
 
 func publishedForm(m messaging.Message) string {

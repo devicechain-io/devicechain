@@ -42,55 +42,58 @@ type quotaAuthority struct {
 	inactive func(string) bool
 }
 
-func (a quotaAuthority) Issue(ctx context.Context, source readingquota.Source, req readingquota.Issue) (readingquota.Grant, error) {
-	ctx = core.WithTenant(ctx, source.Tenant)
+func (a quotaAuthority) Register(ctx context.Context, source readingquota.Source) error {
 	if a.inactive == nil || a.inactive(source.Tenant) {
-		return readingquota.Grant{}, readingquota.ErrPermission
+		return readingquota.ErrPermission
+	}
+	return controlQuotaError(a.api.RegisterReplayQuotaSource(core.WithTenant(ctx, source.Tenant), source))
+}
+
+func (a quotaAuthority) currentCeiling(ctx context.Context, source readingquota.Source) (model.ReplayQuotaCeiling, error) {
+	if a.inactive == nil || a.inactive(source.Tenant) {
+		return model.ReplayQuotaCeiling{}, readingquota.ErrPermission
 	}
 	if a.ceiling == nil {
-		return readingquota.Grant{}, readingquota.ErrUnavailable
+		return model.ReplayQuotaCeiling{}, readingquota.ErrUnavailable
 	}
 	resolve := func(ctx context.Context) model.ReplayQuotaCeiling { return a.ceiling(ctx, source.Tenant) }
 	current := resolve(ctx)
 	if current.Version <= 0 {
-		return readingquota.Grant{}, readingquota.ErrUnavailable
+		return model.ReplayQuotaCeiling{}, readingquota.ErrUnavailable
 	}
-	reservation, err := a.api.IssueReplayQuota(ctx, current.WithAuthority(resolve), model.ReplayQuotaIssue{
-		RequestID: req.RequestID, Tokens: req.Tokens, Holder: source.Holder, Scope: source.Scope,
-		Generation: int64(source.Generation),
+	return current.WithAuthority(resolve), nil
+}
+
+func (a quotaAuthority) Issue(ctx context.Context, source readingquota.Source, req readingquota.Issue) (readingquota.Grant, error) {
+	ctx = core.WithTenant(ctx, source.Tenant)
+	ceiling, err := a.currentCeiling(ctx, source)
+	if err != nil {
+		return readingquota.Grant{}, err
+	}
+	reservation, err := a.api.IssueReplayQuota(ctx, ceiling, model.ReplayQuotaIssue{
+		RequestID: req.RequestID, Tokens: req.Tokens, MinTokens: req.MinTokens,
+		Holder: source.ReservationHolder(), Scope: source.Scope, Registered: true,
 	})
 	if err != nil {
 		return readingquota.Grant{}, controlQuotaError(err)
 	}
 	return readingquota.Grant{ID: reservation.ID, RequestID: reservation.RequestID, Generation: uint64(reservation.Generation),
-		Tokens: reservation.Tokens, Open: reservation.State == model.ReplayQuotaOpen}, nil
+		Tokens: reservation.Tokens, Burst: reservation.Burst, Open: reservation.State == model.ReplayQuotaOpen}, nil
 }
 
 func (a quotaAuthority) Close(ctx context.Context, source readingquota.Source, req readingquota.Close) error {
 	ctx = core.WithTenant(ctx, source.Tenant)
-	return controlQuotaError(a.api.CloseSourceReplayQuota(ctx, source, req.ID, req.Spent))
+	return controlQuotaError(a.api.CloseSourceReplayQuota(ctx, source, req))
 }
 
-func (a quotaAuthority) Probe(ctx context.Context, source readingquota.Source) error {
+func (a quotaAuthority) Probe(ctx context.Context, source readingquota.Source) (readingquota.Policy, error) {
 	ctx = core.WithTenant(ctx, source.Tenant)
-	if a.inactive == nil || a.inactive(source.Tenant) {
-		return readingquota.ErrPermission
-	}
-	if a.ceiling == nil || a.ceiling(ctx, source.Tenant).Version <= 0 {
-		return readingquota.ErrUnavailable
-	}
-	account, err := a.api.ReplayQuota(ctx)
+	ceiling, err := a.currentCeiling(ctx, source)
 	if err != nil {
-		return err
+		return readingquota.Policy{}, err
 	}
-	generation := int64(1)
-	if account != nil {
-		generation = account.Generation
-	}
-	if generation != int64(source.Generation) {
-		return readingquota.ErrStale
-	}
-	return nil
+	policy, err := a.api.ProbeReplayQuotaSource(ctx, source, ceiling)
+	return policy, controlQuotaError(err)
 }
 
 func controlQuotaError(err error) error {
@@ -99,6 +102,8 @@ func controlQuotaError(err error) error {
 		return readingquota.ErrStale
 	case errors.Is(err, model.ErrReplayQuotaExhausted):
 		return readingquota.ErrExhausted
+	case errors.Is(err, model.ErrReplayQuotaOversize):
+		return readingquota.ErrOversize
 	case errors.Is(err, model.ErrReplayQuotaNotOwner), errors.Is(err, model.ErrReplayQuotaNotFound),
 		errors.Is(err, model.ErrReplayQuotaHolderFenced), errors.Is(err, model.ErrReplayQuotaRequestConflict):
 		return readingquota.ErrPermission

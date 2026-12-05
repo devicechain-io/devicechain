@@ -303,7 +303,22 @@ func (o *orderedWriter) publishGuardedAck(ctx context.Context, msg Message, done
 	if conn == nil {
 		conn = o.nmgr.nc
 	}
-	if err := msg.spendLiveReadingCredit(conn, nm); err != nil {
+	err = msg.spendLiveReadingCredit(conn, nm)
+	for msg.holdLiveReadingCredit && errors.Is(err, ErrLiveReadingCredit) {
+		err = waitForLiveReadingCredit(ctx, o.draining)
+		if err == nil {
+			err = o.nmgr.publishBackpressure(ctx, o.suffix)
+		}
+		if err == nil {
+			sent = time.Now()
+			deadline, callerBound = sent.Add(publishWait), false
+			if d, ok := ctx.Deadline(); ok && d.Before(deadline) {
+				deadline, callerBound = d, true
+			}
+			err = msg.spendLiveReadingCredit(conn, nm)
+		}
+	}
+	if err != nil {
 		o.pending <- orderedPending{err: err, reported: true, done: done}
 		return
 	}
