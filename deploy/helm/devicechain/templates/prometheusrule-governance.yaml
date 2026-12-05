@@ -74,7 +74,11 @@ spec:
           annotations:
             runbook_url: "https://docs.devicechain.io/deployment/alert-runbook#graphqlsubscriptionadmissionunshared"
             summary: "GraphQL subscriptions were admitted without a shared count"
-            description: "{{ "{{ $labels.job }}" }} admitted GraphQL subscriptions using only its replica-local counts. Check JetStream and access to the subscription occupancy bucket."
+            description: "{{ "{{ $labels.job }}" }} admitted GraphQL subscriptions using only its replica-local counts. Check JetStream and access to the subscription occupancy bucket. Each replica still enforces the allowance locally, so together they can admit more than a tenant's allowance until shared counting recovers."
+            # runbook_summary_es: Se admitieron suscripciones GraphQL sin un recuento compartido
+            # runbook_description_es: ‹job› admitió suscripciones GraphQL usando solo los recuentos locales de sus réplicas. Comprueba el estado de JetStream y el acceso al bucket de ocupación de suscripciones. Cada réplica sigue aplicando el límite localmente, así que entre todas pueden superar el límite de un inquilino hasta que se restablezca el recuento compartido.
+            # runbook_summary_zh-CN: GraphQL 订阅在没有共享计数的情况下被接受
+            # runbook_description_zh-CN: ‹job› 仅使用副本本地计数接受了 GraphQL 订阅。请检查 JetStream 的状态以及对订阅占用存储桶的访问。每个副本仍在本地执行上限，因此在共享计数恢复之前，所有副本合计可能接受超过租户上限的订阅。
         - alert: RateLimiterOverflowInUse
           expr: sum by (job) (increase({__name__=~"devicechain_[a-z0-9]+_ratelimit_overflow_admissions_total", namespace="{{ $ns }}"}[10m])) > 0
           for: 10m

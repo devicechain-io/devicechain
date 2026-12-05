@@ -1033,6 +1033,14 @@ The connectors service is shedding outbound actions the detection engine admitte
 
 **Qué significa y qué hacer.** For at least 15 minutes, ‹job› has shed ‹action› dispatches for being over their tenant's outbound rate. The detection engine meters the same ceiling on the same timeline and sheds over-quota actions before dispatching them, so these were admitted at one end and refused at the other: the two ends disagree about the ceiling. The usual cause is the platform default configured differently for event-processing and outbound-connectors (outboundCallsPerSecond and outboundBurst must match), or one of them metering at the default because it cannot read tenant ceilings (see TenantsMeteredAtPlatformDefault), or sends that are failing and being retried, since every retry is metered again here and only once at the source. Each shed dispatch is dead-lettered with reason rate_limited; inspect them with `dcctl dead-letters`.
 
+### GraphQLSubscriptionAdmissionUnshared {#graphqlsubscriptionadmissionunshared}
+
+**Gravedad:** `warning` · **Grupo de reglas:** `devicechain.governance`
+
+Se admitieron suscripciones GraphQL sin un recuento compartido
+
+**Qué significa y qué hacer.** ‹job› admitió suscripciones GraphQL usando solo los recuentos locales de sus réplicas. Comprueba el estado de JetStream y el acceso al bucket de ocupación de suscripciones. Cada réplica sigue aplicando el límite localmente, así que entre todas pueden superar el límite de un inquilino hasta que se restablezca el recuento compartido.
+
 ### RateLimiterOverflowInUse {#ratelimiteroverflowinuse}
 
 **Gravedad:** `warning` · **Grupo de reglas:** `devicechain.governance`
@@ -1500,7 +1508,3 @@ More than a quarter of device update reports are being refused by the state mach
 Group rollouts are failing to advance
 
 **Qué significa y qué hacer.** The rollout driver has been failing steps for at least 15 minutes and leaving them for the next pass, so group rollouts are not dispatching to new devices even though they read as running. The causes are a database error during a step, an unreadable compatible-profiles document on the artifact, or device-management being unreachable or not configured for update-management. The stage label of the counter tells a failed step from a failed query for the running rollouts. The update-management log names the failing step.
-
-### GraphQLSubscriptionAdmissionUnshared {#graphqlsubscriptionadmissionunshared}
-
-Un servicio admitió suscripciones GraphQL usando solo los recuentos locales de sus réplicas. Comprueba el estado de JetStream y el acceso al bucket de ocupación de suscripciones. Cada réplica sigue aplicando el límite localmente, así que entre todas pueden superar el límite de un inquilino hasta que se restablezca el recuento compartido.

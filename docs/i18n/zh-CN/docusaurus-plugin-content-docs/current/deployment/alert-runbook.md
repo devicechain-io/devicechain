@@ -1033,6 +1033,14 @@ The connectors service is shedding outbound actions the detection engine admitte
 
 **含义与处理方式.** For at least 15 minutes, ‹job› has shed ‹action› dispatches for being over their tenant's outbound rate. The detection engine meters the same ceiling on the same timeline and sheds over-quota actions before dispatching them, so these were admitted at one end and refused at the other: the two ends disagree about the ceiling. The usual cause is the platform default configured differently for event-processing and outbound-connectors (outboundCallsPerSecond and outboundBurst must match), or one of them metering at the default because it cannot read tenant ceilings (see TenantsMeteredAtPlatformDefault), or sends that are failing and being retried, since every retry is metered again here and only once at the source. Each shed dispatch is dead-lettered with reason rate_limited; inspect them with `dcctl dead-letters`.
 
+### GraphQLSubscriptionAdmissionUnshared {#graphqlsubscriptionadmissionunshared}
+
+**严重程度:** `warning` · **规则组:** `devicechain.governance`
+
+GraphQL 订阅在没有共享计数的情况下被接受
+
+**含义与处理方式.** ‹job› 仅使用副本本地计数接受了 GraphQL 订阅。请检查 JetStream 的状态以及对订阅占用存储桶的访问。每个副本仍在本地执行上限，因此在共享计数恢复之前，所有副本合计可能接受超过租户上限的订阅。
+
 ### RateLimiterOverflowInUse {#ratelimiteroverflowinuse}
 
 **严重程度:** `warning` · **规则组:** `devicechain.governance`
@@ -1500,7 +1508,3 @@ More than a quarter of device update reports are being refused by the state mach
 Group rollouts are failing to advance
 
 **含义与处理方式.** The rollout driver has been failing steps for at least 15 minutes and leaving them for the next pass, so group rollouts are not dispatching to new devices even though they read as running. The causes are a database error during a step, an unreadable compatible-profiles document on the artifact, or device-management being unreachable or not configured for update-management. The stage label of the counter tells a failed step from a failed query for the running rollouts. The update-management log names the failing step.
-
-### GraphQLSubscriptionAdmissionUnshared {#graphqlsubscriptionadmissionunshared}
-
-某个服务仅根据各副本的本地计数接受了 GraphQL 订阅。请检查 JetStream 的运行状况，以及服务能否访问订阅占用存储桶。各副本仍在本地执行上限，但在共享计数恢复之前，所有副本合计接受的订阅数可能超过租户上限。

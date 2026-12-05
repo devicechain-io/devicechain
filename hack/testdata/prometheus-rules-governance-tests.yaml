@@ -456,7 +456,7 @@ tests:
             exp_annotations:
               runbook_url: "https://docs.devicechain.io/deployment/alert-runbook#graphqlsubscriptionadmissionunshared"
               summary: "GraphQL subscriptions were admitted without a shared count"
-              description: "devicechain/event-management admitted GraphQL subscriptions using only its replica-local counts. Check JetStream and access to the subscription occupancy bucket."
+              description: "devicechain/event-management admitted GraphQL subscriptions using only its replica-local counts. Check JetStream and access to the subscription occupancy bucket. Each replica still enforces the allowance locally, so together they can admit more than a tenant's allowance until shared counting recovers."
       - eval_time: 8m
         alertname: GraphQLSubscriptionAdmissionUnshared
         exp_alerts: []
