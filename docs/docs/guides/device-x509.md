@@ -120,7 +120,9 @@ Use this for a fleet that comes off a production line with certificates already 
 2. Set `maxDevices`. Under `ALLOW_NEW`, any certificate the anchor's CA issues with a common name that no device has used registers a new device, so the cap and a narrow anchor are what bound the damage of a mistake.
 3. Start the fleet. The first time a device connects, the platform creates it with the certificate's common name as its external id, pins the certificate to it and lets it in. Later connects use the pin.
 
-The device's token is derived from its common name, which matters for the client id below. Registration on first connect creates new devices only. A device you created and earmarked for the profile cannot register by certificate yet, and neither can a device whose provisioning was reset; give those devices a pinned credential (option A). For existing devices, see [in-place renewal](#renewal).
+The device's token is derived from its common name, which matters for the client id below. Ordinary registration on first connect creates a new device. For a pre-created device earmarked for the profile or a device whose provisioning was reset, use a pinned credential (option A).
+
+To re-enroll an eligible certificate device on its existing row, follow the [`resetDeviceCertificates` procedure](../concepts/device-certificates.md#certificate-reset-and-recovery). Reconnect with a valid certificate for the same identity to register the new pin. For routine renewal on an enabled profile, see [in-place renewal](#renewal).
 
 ## Connect {#connect}
 
