@@ -7,6 +7,7 @@ package model
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -56,6 +57,13 @@ func checkOrphanProbeWork(t *testing.T, pageCost string) {
  SELECT ?::bigint + d, ?, 'orphanix-' || d, now(), now()
  FROM generate_series(?::integer, ?::integer) d`, idBase[tenant], tenant, first, last).Error)
 	}
+	// Autovacuum would run on its own schedule against the rows seeded below, and an automatic
+	// ANALYZE that holds a snapshot while settleVisibility vacuums keeps the newest pages from
+	// being marked all-visible. The planner then prices the covering index as a heap scan and
+	// takes the plain tenant index instead, which this test would read as lost coverage.
+	for _, table := range []string{"devices", "entity_attributes"} {
+		require.NoError(t, db.Exec(`ALTER TABLE "device-management".`+table+` SET (autovacuum_enabled = false)`).Error)
+	}
 	seedDevices(asking, 1, askingDevices)
 	seed := func(tenant, entityType, key string, first, last, keys int, deleted bool) {
 		t.Helper()
@@ -76,10 +84,7 @@ func checkOrphanProbeWork(t *testing.T, pageCost string) {
 		seedDevices(noise, span[0], span[1])
 		seed(noise, "device", "live", span[0], span[1], 10, false)
 		seed(noise, "device", "gone", span[0], span[1], 2, true)
-		// Set the visibility map after each committed seed so the heap
-		// budget measures index coverage independently of tuple age.
-		require.NoError(t, db.Exec(`VACUUM (ANALYZE) "device-management".entity_attributes`).Error)
-		require.NoError(t, db.Exec(`VACUUM (ANALYZE) "device-management".devices`).Error)
+		settleVisibility(t, db)
 		session, capture := capturing(api.RDB.Database)
 		probe := NewApi(&rdb.RdbManager{Database: session})
 		count, err := probe.CountOrphanedDeviceAttributes(ctx)
@@ -108,11 +113,13 @@ func checkOrphanProbeWork(t *testing.T, pageCost string) {
 				if strings.Contains(query, "deleted_at IS NOT NULL") {
 					rowCap = askingDevices
 				}
-				require.LessOrEqual(t, max(work.scanRows, work.bitmapEntries), rowCap+24, explain)
-				require.LessOrEqual(t, work.heapRows, heapSlack, explain)
 				// The owner check reads each of the asking tenant's devices at most once, not one
 				// device per attribute row: the live half holds ten rows per device.
-				require.LessOrEqual(t, max(devices.scanRows, devices.bitmapEntries), int64(askingDevices+24), explain)
+				requireWithin(t, root, query, []workBound{
+					{"attribute rows", max(work.scanRows, work.bitmapEntries), rowCap + 24},
+					{"attribute heap rows", work.heapRows, heapSlack},
+					{"device rows", max(devices.scanRows, devices.bitmapEntries), int64(askingDevices + 24)},
+				})
 				if !strings.Contains(query, "deleted_at IS NOT NULL") {
 					// The planted per-row owner lookup (the v1.12 spelling) reads a device for
 					// every attribute row, ten times the tenant's devices, and must fail the bound.
@@ -140,7 +147,7 @@ func checkOrphanProbeWork(t *testing.T, pageCost string) {
 				if i == 0 {
 					small[j], attributeControlSmall[j], deviceControlSmall[j] = work, badAttributes, badDevices
 				} else {
-					require.Empty(t, work.growth(small[j], 24, 32), query)
+					requireNoGrowth(t, work.growth(small[j], 24, 32), query)
 					require.NotEmpty(t, badAttributes.growth(attributeControlSmall[j], 24, 32), "losing the tenant seek must exceed the same budget")
 					require.Greater(t, badAttributes.heapRows, heapSlack, "the heap access must exceed the same budget")
 					require.NotEmpty(t, badDevices.growth(deviceControlSmall[j], 24, 32), "scanning all devices must grow with foreign devices")
@@ -303,4 +310,78 @@ func checkOrphanProbePlannedForEveryRow(t *testing.T, pageCost string) {
 			"the first-row spelling must exceed the device budget\n%s", devices.explain)
 		return nil
 	}))
+}
+
+type workBound struct {
+	what       string
+	got, limit int64
+}
+
+// requireWithin fails on the first bound exceeded with ONE line that names it, the query and a
+// compact plan (node, relation or index, rows x loops). The line is printed before and after the
+// plan so a runner that keeps only the head or the tail of a failing test's output still shows it.
+func requireWithin(t *testing.T, root planNode, query string, bounds []workBound) {
+	t.Helper()
+	for _, b := range bounds {
+		if b.got <= b.limit {
+			continue
+		}
+		line := fmt.Sprintf("BOUND EXCEEDED: %s %d > %d in %s", b.what, b.got, b.limit, query)
+		t.Log(line)
+		t.Log("plan:\n" + planOutline(root, ""))
+		t.Fatal(line)
+	}
+}
+
+func planOutline(n planNode, indent string) string {
+	target := n.Relation
+	if n.Index != "" {
+		target += " using " + n.Index
+	}
+	out := fmt.Sprintf("%s%s %s rows=%.0f loops=%.0f removed=%.0f\n", indent, n.NodeType, target, n.Rows, n.Loops, n.Filtered)
+	for _, child := range n.Plans {
+		out += planOutline(child, indent+"  ")
+	}
+	return out
+}
+
+// settleVisibility vacuums and analyzes the probe's two tables until every heap page is marked
+// all-visible, so the heap budget measures index coverage independently of tuple age and the
+// planner prices the covering indexes as index-only. A page left unmarked after a few passes is a
+// harness failure, reported as one with the sessions that could be holding a snapshot, never a
+// bound the probe exceeded.
+func settleVisibility(t *testing.T, db *gorm.DB) {
+	t.Helper()
+	for attempt := 1; ; attempt++ {
+		for _, table := range []string{"entity_attributes", "devices"} {
+			require.NoError(t, db.Exec(`VACUUM (ANALYZE) "device-management".`+table).Error)
+		}
+		var unsettled []string
+		require.NoError(t, db.Raw(`SELECT relname || ' ' || relallvisible || '/' || relpages FROM pg_class
+ WHERE relnamespace = '"device-management"'::regnamespace AND relname IN ('entity_attributes', 'devices')
+   AND relallvisible < relpages`).Scan(&unsettled).Error)
+		if len(unsettled) == 0 {
+			return
+		}
+		if attempt == 5 {
+			var holders []string
+			require.NoError(t, db.Raw(`SELECT backend_type || ' xmin=' || coalesce(backend_xmin::text, '-') || ' ' || left(query, 80)
+ FROM pg_stat_activity WHERE datname = current_database() AND pid <> pg_backend_pid()`).Scan(&holders).Error)
+			t.Fatalf("HARNESS: pages still not all-visible after %d vacuums: %v; other sessions: %v", attempt, unsettled, holders)
+		}
+	}
+}
+
+// requireNoGrowth fails with the growth summary (its first line) and the query on ONE line,
+// printed before and after the two plans it carries, for the same reason as requireWithin.
+func requireNoGrowth(t *testing.T, growth, query string) {
+	t.Helper()
+	if growth == "" {
+		return
+	}
+	summary, plans, _ := strings.Cut(growth, "\n")
+	line := "GROWTH EXCEEDED: " + summary + " in " + query
+	t.Log(line)
+	t.Log(plans)
+	t.Fatal(line)
 }
