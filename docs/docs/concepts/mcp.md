@@ -54,6 +54,7 @@ A reading from a `STRING` metric is text, so `get_latest_measurements` and `quer
 - `list_intents` returns a page of intents, newest first. Use `lifecycle` to filter by `DRAFT`, `SHADOW`, `ACTIVE`, `SUSPENDED` or `RETIRED`.
 - `get_intent` looks up an intent by `token` and returns its lifecycle, draft details and `publishedVersion`, the current published version number when there is one.
 - `get_intent_versions` returns a page of an intent's published versions by `token`, newest first, with the published specs under `untrusted`.
+- `list_intent_plans` returns a page of an intent's recorded plans by `token`, newest first across its published versions. Each plan is one shadow evaluation: the version and epoch evaluated, any target refusal code, whether the ceiling was exceeded, the devices by outcome and the size of the bulk change the intent would have created. Nothing in a plan was changed on a device. A null count was not read and means unknown, not zero.
 - `get_intent_shadow_report` returns the measured window, recorded plans, would-be bulk changes and device lines, refusal counts by code, time in each would-be status, owner-standing changes, and the current uninterrupted time in `SHADOW` when applicable. Its counts come from the desired configuration record. The report describes changes the intent would have made during shadow evaluation.
 
 For a shadow report, pass the intent `token` and an inclusive `from` timestamp in RFC 3339. The optional exclusive `to` timestamp uses the same format and must be after `from`. Omit `to` to end at the time of the answer, with `from` before that time. The measured window is bounded by the intent's creation and the time of the answer. Request a shorter window if it contains more than 20,000 recorded status and lifecycle changes.
@@ -223,13 +224,15 @@ The server also offers **skills**: written procedures that tell an assistant how
 | --- | --- |
 | `alarm-storm-triage` | Many alarms are open at once. The assistant groups them into incidents using platform fields, checks maintenance suppression, samples evidence from a few devices per incident within a fixed budget, and reports each incident with its evidence and a stated confidence. It proposes an acknowledgement only when you ask and the proposal tools are available. |
 | `device-anomaly-investigation` | One device is behaving oddly. The assistant compares the device with its own history, correlates commands, alarms and maintenance windows, and returns ranked explanations tied to tool results, with the one check a person should make next. |
+| `intent-shadow-review` | You want to know what a published automation intent would change. The assistant reads the intent, its published spec, its recorded plans and a shadow report, and summarises what it would have changed and what blocked it, counted from the desired configuration record. It reads only, and ends by handing any decision to a person. Needs the automation intent tools. |
+| `draft-intent-spec` | You want help writing an automation intent. The assistant gathers what the intent needs from you, checks your existing intents for one on the same key, and writes an intent file for you to preview, create and publish yourself with `dcctl intent`. It cannot create or publish an intent. Needs the automation intent tools. |
 | `propose-change-for-approval` | You want an alarm acknowledged or cleared, or a command sent. The assistant checks the device's published commands, dry-runs the proposal, writes a rationale that does not repeat untrusted text, and hands the proposal to the people who approve it. It needs the Preview [proposal tools](#proposing-actions) and stops when they are not listed. |
 
 Each skill is a directory in the [Agent Skills](https://agentskills.io/specification) format: a `SKILL.md` with the procedure, and reference files the procedure reads when it reaches them. The server offers the same files in three ways:
 
 - **As prompts.** One prompt per skill, with the skill's name. In Claude Code, for a server added as `devicechain`, run one as `/mcp__devicechain__alarm-storm-triage`. A client shows prompts as prompts, not as skills.
 - **As resources**, at `skill://<skill>/SKILL.md` and `skill://<skill>/references/<file>.md`. In Claude Code, attach one with `@devicechain:skill://alarm-storm-triage/SKILL.md`. Each resource is listed with its size and its SHA-256 digest.
-- **From the server's instructions**, which name the three skills so that an assistant can find them on its own.
+- **From the server's instructions**, which name every skill so that an assistant can find them on its own.
 
 What to expect from them:
 
