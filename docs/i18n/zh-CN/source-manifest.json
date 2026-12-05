@@ -59,8 +59,8 @@
       "translationSha256": "bff72e3e196bb4e20a637be9f639cd514aa54c6f73c99749ca7f5bd55688edcb"
     },
     "concepts/mcp.md": {
-      "sourceSha256": "84de70677ece8d7e583a66318fd2c016962200681a530dbf45d4d7e547c64099",
-      "translationSha256": "39ce4c801eb4552eaf1be437aeaa03a046f4a423236cdc5bb8dd633e0874c12f"
+      "sourceSha256": "ddc8a3ff99414767be255ce4fae199885ba5b21e4575f8f4c8b1c06b0466b46e",
+      "translationSha256": "7397cea5a50eea953922050b83231211347248cf711777b68241064e9d5da44a"
     },
     "concepts/multi-tenancy.md": {
       "sourceSha256": "3210c3d842a42523f8122b1f639855ba714a3f48bf895331c533a7b59c6e1ec6",
@@ -155,8 +155,8 @@
       "translationSha256": "00a2896225165d40e9a7a941dfec877e0ae934065d4cef9b6faa26913686280e"
     },
     "deployment/metrics-reference.md": {
-      "sourceSha256": "0f68d5bb8c6bb68e08409369fbaa53c510163006dd36164d357022d867c4f8ab",
-      "translationSha256": "6c501bfe0132b4fcbe424d4926c437f4aad0355d7cd7480f6dd9b67ee6c140c6"
+      "sourceSha256": "cd5393f50866ff4f802b5c99a6d1584a4435563dbb64e14a8c8ef0db30dc98b1",
+      "translationSha256": "d79fddb0a0a87d1bb8ac1a4e481a775f5291972dbb0aeb152cb6b333cd5c142a"
     },
     "deployment/observability.md": {
       "sourceSha256": "e0356e4efaf510796d0bb5555603595bf7816adfa74308d962dc79aceab2d8ab",
