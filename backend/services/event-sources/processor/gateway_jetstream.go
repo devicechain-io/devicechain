@@ -926,8 +926,9 @@ func (es *GatewayJetStreamSource) dedupID(tenant string, msg messaging.Message) 
 // assertions, reading gates and raw-uplink carrier as the gateway capture path.
 // The Preview worker owns settlement and uses the per-message writers for every delivery.
 func (es *GatewayJetStreamSource) MQTT5EventForwarder(rawUplinks bool, build InboundMessageFunc, writer messaging.MessageWriter,
-	publishUplink func(context.Context, string, messaging.Message, *model.UnresolvedEvent, interface{}) error,
+	prepareUplink func(context.Context, string, messaging.Message, *model.UnresolvedEvent, interface{}) (func() error, error),
 	record func(context.Context, string, messaging.Message, error) error,
+	decisions *MQTT5Decisions,
 ) (func(context.Context, messaging.Message) error, error) {
 	if rawUplinks && es.uplinks == nil {
 		return nil, errors.New("MQTT 5 handoff requires the device uplink decoder route")
@@ -936,8 +937,25 @@ func (es *GatewayJetStreamSource) MQTT5EventForwarder(rawUplinks bool, build Inb
 	paid := newAdmittedSet(mqtt5AdmittedRemembered)
 	return func(ctx context.Context, msg messaging.Message) error {
 		tenant, _ := core.TenantFromContext(ctx)
+		chosen, err := decisions.choice(ctx, msg.DedupID)
+		if err != nil {
+			return err
+		}
+		if chosen != "" && chosen != mqtt5ForwardDecision {
+			return decisions.RecordTerminal(ctx, tenant, msg, mqtt5Disposition(chosen), record)
+		}
 		discard := func(reason string) error {
-			return record(ctx, tenant, msg, errors.New(reason))
+			return decisions.RecordTerminal(ctx, tenant, msg, errors.New(reason), record)
+		}
+		forward := func(write func() error) error {
+			choice, err := decisions.choose(ctx, msg, mqtt5ForwardDecision)
+			if err != nil {
+				return err
+			}
+			if choice != mqtt5ForwardDecision {
+				return record(ctx, tenant, msg, mqtt5Disposition(choice))
+			}
+			return write()
 		}
 		gateway, _, _ := messaging.ParseDeviceEventsSubject(msg.Subject)
 		device := deviceFromSubject(msg.Subject)
@@ -946,7 +964,7 @@ func (es *GatewayJetStreamSource) MQTT5EventForwarder(rawUplinks bool, build Inb
 		}
 		// A delivery can repeat because a rejected record's disposition failed to
 		// commit. Only retries of records this worker admitted skip charging again.
-		redelivery := msg.NumDelivered > 1 && paid.has(msg.DedupID)
+		redelivery := chosen == mqtt5ForwardDecision || (msg.NumDelivered > 1 && paid.has(msg.DedupID))
 		if !redelivery && !es.shares.allowMessage(tenant, gateway, device, deviceSharePreview, msg.AppendTime) {
 			return discard("device message ceiling exceeded")
 		}
@@ -957,7 +975,6 @@ func (es *GatewayJetStreamSource) MQTT5EventForwarder(rawUplinks bool, build Inb
 		if es.allow != nil && !es.allow(es.Id, tenant, meterAt, redelivery, OriginAuthenticated) {
 			return discard("tenant message ceiling exceeded")
 		}
-		paid.add(msg.DedupID)
 		es.received(es.Id, msg.Value)
 		_, isUplink := messaging.ParseDeviceUplinkSubject(msg.Subject)
 		var remote trace.SpanContext
@@ -973,12 +990,18 @@ func (es *GatewayJetStreamSource) MQTT5EventForwarder(rawUplinks bool, build Inb
 			uplink: isUplink, done: func(err error) { done <- err },
 			terminal: func(error) { done <- discard("MQTT 5 payload rejected") },
 			publishUplink: func(event *model.UnresolvedEvent, payload interface{}) error {
-				return publishUplink(ctx, tenant, msg, event, payload)
+				paid.add(msg.DedupID)
+				write, err := prepareUplink(ctx, tenant, msg, event, payload)
+				if err != nil {
+					return err
+				}
+				return forward(write)
 			},
 		}
 		close(messages)
 		worker := NewDecodeWorker(0, es.Id, es.Decoder, messages, es.readings,
 			Inline(func(source, tenant string, event *model.UnresolvedEvent, payload interface{}, id string) error {
+				paid.add(msg.DedupID)
 				_, out, ok := build(source, tenant, event, payload, id)
 				if !ok {
 					return discard("could not build MQTT 5 event")
@@ -987,7 +1010,7 @@ func (es *GatewayJetStreamSource) MQTT5EventForwarder(rawUplinks bool, build Inb
 				if event.TraceContext != nil {
 					out = out.WithTraceContext(event.TraceContext)
 				}
-				return writer.WriteMessages(core.WithTenant(ctx, tenant), out)
+				return forward(func() error { return writer.WriteMessages(core.WithTenant(ctx, tenant), out) })
 			}), es.failed)
 		worker.Uplinks = uplinks
 		worker.Process()

@@ -5,6 +5,8 @@ package governance
 
 import (
 	"context"
+	"errors"
+	"time"
 
 	"github.com/devicechain-io/dc-microservice/auth"
 	"github.com/devicechain-io/dc-microservice/svcclient"
@@ -16,6 +18,24 @@ import (
 // on the wire; the string is duplicated rather than imported because core cannot depend
 // on a service module, and it is the wire contract either way (both sides have tests).
 const LifecycleActive = "active"
+
+// ReadTenantIncarnation resolves a tenant's current active incarnation from the authoritative row.
+// Use this when an operation on an old incarnation would be unsafe against a reused token.
+func ReadTenantIncarnation(ctx context.Context, peer svcclient.Seam, tenant string) (time.Time, error) {
+	var out struct {
+		TenantGovernance struct {
+			PurgeState  string
+			Incarnation time.Time
+		}
+	}
+	if err := peer.Client.Query(ctx, peer.URL, tenant, `query { tenantGovernance { purgeState incarnation } }`, nil, &out); err != nil {
+		return time.Time{}, err
+	}
+	if out.TenantGovernance.PurgeState != LifecycleActive || out.TenantGovernance.Incarnation.IsZero() {
+		return time.Time{}, errors.New("tenant has no verified active incarnation")
+	}
+	return out.TenantGovernance.Incarnation, nil
+}
 
 // TenantLifecycleResolver answers "has this tenant been deleted?" for the data-plane
 // services that act on a tenant's behalf with no human in the request. None of them can

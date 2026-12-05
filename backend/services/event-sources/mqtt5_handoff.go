@@ -13,6 +13,8 @@ import (
 
 	"github.com/devicechain-io/dc-event-sources/model"
 	"github.com/devicechain-io/dc-event-sources/processor"
+	"github.com/devicechain-io/dc-microservice/auth"
+	"github.com/devicechain-io/dc-microservice/governance"
 	"github.com/devicechain-io/dc-microservice/messaging"
 	"github.com/devicechain-io/dc-microservice/payloadredact"
 	"github.com/devicechain-io/dc-microservice/streams"
@@ -68,6 +70,10 @@ func startPreviewHandoff(ctx context.Context) error {
 	if GatewaySource == nil {
 		return errors.New("MQTT 5 handoff needs an event source on the platform broker")
 	}
+	tenantPeer, err := servicePeers.UserManagement(auth.TenantRead)
+	if err != nil {
+		return err
+	}
 	cfg := Microservice.InstanceConfiguration.Infrastructure.Nats
 	if InboundEventsWriter == nil || FailedDecodeWriter == nil || (cfg.MqttDeviceUplinks && IntegrationUplinksWriter == nil) {
 		return errors.New("MQTT 5 handoff needs the event, disposition and enabled uplink writers")
@@ -80,14 +86,30 @@ func startPreviewHandoff(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	js, err := NatsManager.Conn().JetStream()
+	if err != nil {
+		return err
+	}
+	limits := NatsManager.MQTT5HandoffLimits()
+	decisions := processor.NewMQTT5Decisions(js, Microservice.InstanceId, limits.Replicas)
 	events, err := GatewaySource.MQTT5EventForwarder(cfg.MqttDeviceUplinks, buildPreviewEvent, InboundEventsWriter,
-		writePreviewUplink, writePreviewDisposition)
+		preparePreviewUplink, writePreviewDisposition, decisions)
 	if err != nil {
 		return err
 	}
 	routes := processor.MQTT5HandoffRoutes{
-		Event: events, Responses: responses, Reports: reports, Terminal: writePreviewDisposition,
+		Event: events, Responses: responses, Reports: reports, Decisions: decisions,
+		Terminal: func(ctx context.Context, tenant string, msg messaging.Message, reason error) error {
+			target, ok := messaging.MQTT5QueueFor(Microservice.InstanceId, msg.Subject, true)
+			if ok && target.Lane == messaging.MQTT5LaneEvents {
+				return decisions.RecordTerminal(ctx, tenant, msg, reason, writePreviewDisposition)
+			}
+			return writePreviewDisposition(ctx, tenant, msg, reason)
+		},
 		TenantGone: TenantGone, TenantErased: TenantErased,
+		TenantIncarnation: func(ctx context.Context, tenant string) (time.Time, error) {
+			return governance.ReadTenantIncarnation(ctx, tenantPeer, tenant)
+		},
 	}
 	var workers *processor.MQTT5Handoff
 	if drain {
@@ -151,16 +173,16 @@ func buildPreviewEvent(source, tenant string, event *model.UnresolvedEvent, payl
 	return buildDeviceEventMessage(source, tenant, event, payload, id, false)
 }
 
-func writePreviewUplink(ctx context.Context, tenant string, record messaging.Message, event *model.UnresolvedEvent,
-	payload interface{}) error {
+func preparePreviewUplink(ctx context.Context, tenant string, record messaging.Message, event *model.UnresolvedEvent,
+	payload interface{}) (func() error, error) {
 	event.Source = GatewaySource.Id
 	processor.ClearIntegrationMark(event)
 	_, msg, ok := buildMessage(event.Source, tenant, event, payload, record.DedupID, false)
 	if !ok {
-		return processor.ErrEventNotBuilt
+		return nil, processor.ErrEventNotBuilt
 	}
 	msg.Headers = record.Headers
-	return writeIntegrationUplink(ctx, event.Source, msg)
+	return func() error { return writeIntegrationUplink(ctx, event.Source, msg) }, nil
 }
 
 func writePreviewDisposition(ctx context.Context, tenant string, record messaging.Message, reason error) error {

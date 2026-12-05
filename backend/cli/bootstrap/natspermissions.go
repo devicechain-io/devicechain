@@ -58,6 +58,8 @@ func brokerPermissionsJSON(instance string, withSharedLogin bool, shards *config
 		if err := natsauth.AddMQTT5PreviewDrainGrants(instance, users, rawUplinks); err != nil {
 			return "", err
 		}
+	case mqtt5BrokerOff:
+		natsauth.AddMQTT5QueueFences(instance, users)
 	}
 	var buf bytes.Buffer
 	enc := json.NewEncoder(&buf)
@@ -102,7 +104,11 @@ func writeBrokerPermissionsVarFile(rootdir string, st *State) error {
 		return fmt.Errorf("failed-event replay requires the transitional shared broker login to be retired")
 	}
 	rawUplinks, _ := lookupPath(authoringValues(st), splitPath("instance.config.infrastructure.nats.mqttDeviceUplinks"))
-	doc, err := brokerPermissionsJSON(st.Instance, sharedLogin, shards, mqtt5PreviewBrokerFor(st.ValuesOverlay), rawUplinks == true, replay)
+	mode := mqtt5PreviewBrokerFor(st.ValuesOverlay)
+	if mode == mqtt5BrokerOff && st.mqtt5StreamsVerifiedAbsent {
+		mode = mqtt5BrokerOffVerified
+	}
+	doc, err := brokerPermissionsJSON(st.Instance, sharedLogin, shards, mode, rawUplinks == true, replay)
 	if err != nil {
 		return err
 	}

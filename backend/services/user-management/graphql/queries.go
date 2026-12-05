@@ -6,6 +6,7 @@ package graphql
 import (
 	"context"
 	"errors"
+	"time"
 
 	"github.com/devicechain-io/dc-microservice/auth"
 	"github.com/devicechain-io/dc-microservice/core"
@@ -74,6 +75,10 @@ func (r *SchemaResolver) Tenant(ctx context.Context) (*TenantResolver, error) {
 // not select tierToken and so never learn the provenance of their numbers.
 type TenantGovernanceResolver struct {
 	t *iam.Tenant
+}
+
+func (r *TenantGovernanceResolver) Incarnation() string {
+	return r.t.CreatedAt.UTC().Format(time.RFC3339Nano)
 }
 
 // rate folds one dimension's rate down the ADR-065 decision 5 cascade — the

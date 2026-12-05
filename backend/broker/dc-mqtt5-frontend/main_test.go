@@ -244,7 +244,9 @@ func fillQueue(t *testing.T, js nats.JetStreamContext, n int) {
 func drainQueue(t *testing.T, js nats.JetStreamContext, n int) []*nats.Msg {
 	t.Helper()
 	stream := messaging.MQTT5QueueStream("inst-1", messaging.MQTT5LaneEvents)
-	durable := messaging.MQTT5QueueDurable("inst-1", messaging.MQTT5LaneEvents)
+	info, err := js.StreamInfo(stream)
+	require.NoError(t, err)
+	durable := messaging.MQTT5QueueDurable("inst-1", messaging.MQTT5LaneEvents, info.Created)
 	sub, err := js.PullSubscribe("", durable, nats.Bind(stream, durable))
 	require.NoError(t, err)
 	defer func() { _ = sub.Unsubscribe() }()
@@ -322,8 +324,10 @@ func TestPreviewSuccessPubAckSurvivesDeletionOfTheOnlyReader(t *testing.T) {
 		require.Zero(t, code)
 	}
 	stream := messaging.MQTT5QueueStream("inst-1", messaging.MQTT5LaneEvents)
-	require.NoError(t, w.js.DeleteConsumer(stream, messaging.MQTT5QueueDurable("inst-1", messaging.MQTT5LaneEvents)))
 	info, err := w.js.StreamInfo(stream)
+	require.NoError(t, err)
+	require.NoError(t, w.js.DeleteConsumer(stream, messaging.MQTT5QueueDurable("inst-1", messaging.MQTT5LaneEvents, info.Created)))
+	info, err = w.js.StreamInfo(stream)
 	require.NoError(t, err)
 	require.EqualValues(t, n, info.State.Msgs, "an acknowledged record was discarded with its reader")
 

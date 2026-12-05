@@ -38,6 +38,24 @@ func TestPreviewLeaderLossMidBatchNeverAcknowledgesARecordTheQueueLacks(t *testi
 	require.NoError(t, err)
 	require.NotNil(t, before.Cluster)
 	require.Len(t, before.Cluster.Replicas, 2, "the queue is replicated across the cluster")
+	// Check the wire while the request is held out of JetStream across a leader loss.
+	// A final read of the stream alone cannot distinguish an early PUBACK from a commit.
+	barrier, release := holdPreviewAppend(t, w)
+	_, err = w.nc.Request("$JS.API.STREAM.LEADER.STEPDOWN."+stream, nil, 5*time.Second)
+	require.NoError(t, err)
+	assertNoEarlyPuback(t, barrier)
+	previousLeader := before.Cluster.Leader
+	require.Eventually(t, func() bool {
+		info, err := w.js.StreamInfo(stream)
+		return err == nil && info.Cluster != nil && info.Cluster.Leader != "" && info.Cluster.Leader != previousLeader
+	}, 20*time.Second, 100*time.Millisecond)
+	before, err = w.js.StreamInfo(stream)
+	require.NoError(t, err)
+	release()
+	require.NoError(t, barrier.SetReadDeadline(time.Now().Add(10*time.Second)))
+	barrierAcks, _ := readAcks(t, barrier, 1)
+	require.Equal(t, []wireAck{{1, packets.PubackSuccess}}, barrierAcks)
+	require.NoError(t, barrier.Close())
 
 	// The listener's own refresh loop, as main runs it: the serving lease and the queue sample.
 	refresh, stop := context.WithCancel(t.Context())

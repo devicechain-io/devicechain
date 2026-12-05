@@ -24,11 +24,13 @@ var ErrNotAuthorized = errors.New("not authorized")
 
 // Grant is what an authenticated connection may do: the subject patterns of its signed user JWT.
 type Grant struct {
-	Tenant      string
-	Pub         []string
-	Sub         []string
-	Expires     time.Time
-	SuffixLimit int
+	Tenant            string
+	TenantIncarnation time.Time
+	issuedAt          time.Time
+	Pub               []string
+	Sub               []string
+	Expires           time.Time
+	SuffixLimit       int
 }
 
 // Authorizer decides a CONNECT.
@@ -48,13 +50,14 @@ type authReply struct {
 // CalloutAuthorizer asks device-management's callout responder (the same decision the broker's auth
 // callout gets) and verifies the user JWT it returns before trusting a single permission in it.
 type CalloutAuthorizer struct {
-	NC              *nats.Conn
-	Instance        string // the instance whose door (messaging.MQTT5AuthorizeSubject) is asked
-	IssuerPublic    string // the callout issuer account public key (auth_callout.issuer)
-	Account         string // the audience the grant must name ("APP")
-	Seal            *natsauth.XKeyCodec
-	ResponderPublic string // the preview responder's curve public key
-	Now             func() time.Time
+	NC                *nats.Conn
+	Instance          string // the instance whose door (messaging.MQTT5AuthorizeSubject) is asked
+	IssuerPublic      string // the callout issuer account public key (auth_callout.issuer)
+	Account           string // the audience the grant must name ("APP")
+	Seal              *natsauth.XKeyCodec
+	ResponderPublic   string // the preview responder's curve public key
+	Now               func() time.Time
+	TenantIncarnation func(context.Context, string) (time.Time, error)
 }
 
 // Authorize implements Authorizer.
@@ -64,7 +67,21 @@ func (a *CalloutAuthorizer) Authorize(ctx context.Context, username string, pass
 		return nil, err
 	}
 	defer clear(data)
-	return a.parseReply(data, key)
+	grant, err := a.parseReply(data, key)
+	if err != nil || a.TenantIncarnation == nil {
+		return grant, err
+	}
+	created, err := a.TenantIncarnation(ctx, grant.Tenant)
+	if err != nil {
+		return nil, err
+	}
+	// JWT issuance has second granularity. If the two times overlap we cannot prove the
+	// credentials were checked after this incarnation was created.
+	if created.IsZero() || !created.Before(grant.issuedAt) {
+		return nil, ErrNotAuthorized
+	}
+	grant.TenantIncarnation = created
+	return grant, nil
 }
 
 // Probe confirms the responder can open, claim and answer a current door request.
@@ -202,7 +219,7 @@ func (a *CalloutAuthorizer) verify(token, userNkey string) (*Grant, error) {
 		return nil, errors.New("grant missing a current expiry")
 	}
 	return &Grant{Tenant: uc.Name, Pub: dropMqttInternal(uc.Permissions.Pub.Allow),
-		Sub: dropMqttInternal(uc.Permissions.Sub.Allow), Expires: time.Unix(uc.Expires, 0)}, nil
+		Sub: dropMqttInternal(uc.Permissions.Sub.Allow), Expires: time.Unix(uc.Expires, 0), issuedAt: time.Unix(uc.IssuedAt, 0)}, nil
 }
 
 // dropMqttInternal removes the NATS MQTT gateway's own delivery subjects ($MQTT.…), which mean

@@ -26,13 +26,15 @@ import (
 // stream names the Preview queue an append was sent to; only a PubAck from that stream can turn
 // into a success PUBACK. reserved is the queue capacity the append holds until its outcome is known.
 type pendingAck struct {
-	pid      uint16
-	fut      nats.PubAckFuture
-	code     byte
-	stream   string
-	bytes    int
-	lane     messaging.MQTT5Lane
-	reserved int64
+	pid          uint16
+	fut          nats.PubAckFuture
+	code         byte
+	closeAfter   bool
+	stream       string
+	bytes        int
+	lane         messaging.MQTT5Lane
+	reserved     int64
+	seenSequence uint64
 }
 
 type conn struct {
@@ -58,6 +60,7 @@ type conn struct {
 	origin            string
 	maxWire           uint32
 	grant             *Grant
+	queueEpoch        [messaging.MQTT5LaneCount]time.Time
 	acks              chan pendingAck
 	done              chan struct{}
 	once              sync.Once
@@ -178,6 +181,15 @@ func (c *conn) connect() (time.Duration, bool) {
 	}
 	if grant == nil || (!grant.Expires.IsZero() && !time.Now().Before(grant.Expires)) {
 		return refuse(packets.ConnackNotAuthorized, "")
+	}
+	if s.cfg.Instance != "" {
+		bound, err := messaging.ReadMQTT5Queues(ctx, s.js, s.cfg.Instance, s.cfg.RawUplinks)
+		if err != nil {
+			return refuse(packets.ConnackServerUnavailable, "")
+		}
+		for lane, queue := range bound.Lanes {
+			c.queueEpoch[lane] = queue.Created
+		}
 	}
 	// MQTT No Local compares ClientIDs, including when the same ID reconnects on another replica.
 	origin := sha256.Sum256([]byte(in.ClientID))
@@ -397,13 +409,21 @@ func (c *conn) onPublish(p *packets.Publish, properties []byte) bool {
 		// verification. Not serving, no verified sample, or no room: refused here, in-band (0x97),
 		// before anything is appended — the device keeps the message, the session stays open.
 		before := s.queues.Load()
+		if before != nil && !c.queueEpoch[queue.Lane].Equal(before.Lanes[queue.Lane].Created) {
+			c.releasePublish(charge)
+			return c.enqueue(pendingAck{pid: p.PacketID, code: packets.PubackUnspecifiedError, closeAfter: true})
+		}
 		if !s.serving() || before == nil || !s.reserveQueue(before, queue.Lane, int64(size)) {
 			c.releasePublish(charge)
 			s.Stats.QuotaRefused.Add(1)
 			return c.enqueue(pendingAck{pid: p.PacketID, code: packets.PubackQuotaExceeded})
 		}
 		msg.Subject = queue.Subject
+		if !c.grant.TenantIncarnation.IsZero() {
+			msg.Header.Set(messaging.MQTT5HeaderTenantIncarnation, c.grant.TenantIncarnation.UTC().Format(time.RFC3339Nano))
+		}
 		pending.stream, pending.lane, pending.reserved = queue.Stream, queue.Lane, int64(size)
+		pending.seenSequence = before.Lanes[queue.Lane].LastSequence
 		opts = append(opts, nats.ExpectStream(pending.stream))
 	}
 	s.Stats.Published1.Add(1)
@@ -414,7 +434,10 @@ func (c *conn) onPublish(p *packets.Publish, properties []byte) bool {
 		}
 		c.settlePublish(pending)
 		pending.reserved, pending.bytes = 0, 0
-		pending.code = packets.PubackUnspecifiedError
+		pending.code = jsReason(err)
+		if pending.code == packets.PubackQuotaExceeded {
+			s.Stats.QuotaRefused.Add(1)
+		}
 	}
 	pending.fut = fut
 	return c.enqueue(pending)
@@ -480,9 +503,12 @@ func (c *conn) ackLoop() {
 			}
 			c.settlePublish(p)
 		}
+		if ack != nil && p.stream != "" && s.cfg.Instance != "" {
+			code, p.closeAfter = c.verifyQueueAck(p, ack, code)
+		}
 		if p.fut != nil && code != packets.PubackSuccess {
 			s.Stats.AckFailed.Add(1)
-			if p.stream != "" && code != packets.PubackQuotaExceeded {
+			if p.stream != "" && code != packets.PubackQuotaExceeded && !p.closeAfter {
 				// 🔴 AMBIGUOUS: no answer, or an answer that is not the queue's own (another stream,
 				// a duplicate, no sequence). The record may or may not be stored, so neither success
 				// nor a refusal is true. Flush the committed prefix and close: this packet and its
@@ -502,7 +528,30 @@ func (c *conn) ackLoop() {
 		if !c.writeAck(out, p.pid, p.fut != nil && code == packets.PubackSuccess) {
 			return
 		}
+		if p.closeAfter {
+			c.flush()
+			c.close()
+			return
+		}
 	}
+}
+
+// A JetStream PubAck identifies a stream by name alone. Check after the append so a replacement
+// that reused both the name and the sequence cannot confirm a publish under the old binding.
+func (c *conn) verifyQueueAck(p pendingAck, ack *nats.PubAck, code byte) (byte, bool) {
+	ctx, cancel := context.WithTimeout(c.ctx, c.s.cfg.AckTimeout)
+	defer cancel()
+	state, err := messaging.ReadMQTT5Queue(ctx, c.s.js, c.s.cfg.Instance, p.lane, c.s.cfg.RawUplinks)
+	if err != nil {
+		return packets.PubackUnspecifiedError, code == packets.PubackSuccess
+	}
+	if !state.Created.Equal(c.queueEpoch[p.lane]) {
+		return packets.PubackUnspecifiedError, true
+	}
+	if state.LastSequence < ack.Sequence {
+		return packets.PubackUnspecifiedError, false
+	}
+	return code, false
 }
 
 func (c *conn) settlePublish(p pendingAck) {
@@ -524,7 +573,7 @@ func (c *conn) abandonPublish(p pendingAck) {
 // ackReason accepts a PubAck as durable acceptance only when it is the expected queue's own record
 // of THIS append: the queue's name, a sequence, and not a duplicate of an earlier one.
 func (p pendingAck) ackReason(ack *nats.PubAck) byte {
-	if p.stream != "" && (ack == nil || ack.Stream != p.stream || ack.Sequence == 0 || ack.Duplicate) {
+	if p.stream != "" && (ack == nil || ack.Stream != p.stream || ack.Sequence <= p.seenSequence || ack.Duplicate) {
 		return packets.PubackUnspecifiedError
 	}
 	return packets.PubackSuccess
@@ -541,6 +590,9 @@ const (
 // store — full under discard-new, or out of storage — is 0x97 Quota exceeded: a definite "not
 // stored" the device can act on. Every other failure is 0x80 and, for a queued append, ambiguous.
 func jsReason(err error) byte {
+	if errors.Is(err, nats.ErrTooManyStalledMsgs) {
+		return packets.PubackQuotaExceeded
+	}
 	var apiErr *nats.APIError
 	if errors.As(err, &apiErr) {
 		full := apiErr.ErrorCode == jsErrCodeStreamStoreFailed && strings.HasPrefix(strings.ToLower(apiErr.Description), "maximum")

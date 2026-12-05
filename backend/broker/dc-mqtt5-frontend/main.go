@@ -174,7 +174,10 @@ func run(ctx context.Context, getenv func(string) string) error {
 	defer nc.Close()
 
 	auth := &frontend.CalloutAuthorizer{NC: nc, Instance: s.instance, IssuerPublic: s.issuerPublic,
-		Account: natsauth.AppAccount, Seal: seal, ResponderPublic: s.responderPublic}
+		Account: natsauth.AppAccount, Seal: seal, ResponderPublic: s.responderPublic,
+		TenantIncarnation: func(ctx context.Context, tenant string) (time.Time, error) {
+			return messaging.RequestMQTT5TenantIncarnation(ctx, nc, s.instance, tenant)
+		}}
 	cfg := frontend.DefaultConfig()
 	cfg.Instance, cfg.RawUplinks = s.instance, s.rawUplinks
 	srv, err := frontend.New(cfg, nc, auth)

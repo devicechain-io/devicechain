@@ -121,8 +121,8 @@ func appendQueue(t *testing.T, js nats.JetStreamContext, target MQTT5QueueTarget
 
 func readerFetch(t *testing.T, js nats.JetStreamContext, lane MQTT5Lane, n int) []*nats.Msg {
 	t.Helper()
-	sub, err := js.PullSubscribe("", MQTT5QueueDurable(queueInstance, lane),
-		nats.Bind(MQTT5QueueStream(queueInstance, lane), MQTT5QueueDurable(queueInstance, lane)))
+	durable := queueReaderName(t, js, lane)
+	sub, err := js.PullSubscribe("", durable, nats.Bind(MQTT5QueueStream(queueInstance, lane), durable))
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = sub.Unsubscribe() })
 	var got []*nats.Msg
@@ -135,6 +135,13 @@ func readerFetch(t *testing.T, js nats.JetStreamContext, lane MQTT5Lane, n int) 
 		got = append(got, msgs...)
 	}
 	return got
+}
+
+func queueReaderName(t *testing.T, js nats.JetStreamContext, lane MQTT5Lane) string {
+	t.Helper()
+	info, err := js.StreamInfo(MQTT5QueueStream(queueInstance, lane))
+	require.NoError(t, err)
+	return MQTT5QueueDurable(queueInstance, lane, info.Created)
 }
 
 // 🔴 THE r4 SCENARIO. A record the listener would have PUBACKed (a matching PubAck from the
@@ -152,7 +159,7 @@ func TestMQTT5QueueRetainsAcceptedRecordsThroughDeletionOfItsOnlyReader(t *testi
 	inFlight := readerFetch(t, js, MQTT5LaneEvents, 2) // fetched, never ACKed
 	require.Len(t, inFlight, 2)
 
-	require.NoError(t, js.DeleteConsumer(target.Stream, MQTT5QueueDurable(queueInstance, MQTT5LaneEvents)))
+	require.NoError(t, js.DeleteConsumer(target.Stream, queueReaderName(t, js, MQTT5LaneEvents)))
 	info, err := js.StreamInfo(target.Stream)
 	require.NoError(t, err)
 	require.EqualValues(t, n, info.State.Msgs, "deleting the only reader removed accepted records")
@@ -232,7 +239,7 @@ func TestMQTT5QueueRefusesOverlappingAndDeliverNewReaders(t *testing.T) {
 	second.Durable = "overlapping"
 	_, err := js.AddConsumer(stream, second)
 	require.Error(t, err, "an overlapping reader on a work queue")
-	require.NoError(t, js.DeleteConsumer(stream, MQTT5QueueDurable(queueInstance, MQTT5LaneEvents)))
+	require.NoError(t, js.DeleteConsumer(stream, queueReaderName(t, js, MQTT5LaneEvents)))
 	late := MQTT5QueueReaderConfig(queueInstance, MQTT5LaneEvents, 1)
 	late.DeliverPolicy = nats.DeliverNewPolicy
 	_, err = js.AddConsumer(stream, late)
@@ -305,7 +312,7 @@ func TestEnsureMQTT5QueuesReplacesADriftedReaderWithoutLosingRecords(t *testing.
 	_, js := queueBroker(t)
 	require.NoError(t, EnsureMQTT5Queues(t.Context(), js, queueInstance, testQueueLimits))
 	stream := MQTT5QueueStream(queueInstance, MQTT5LaneEvents)
-	durable := MQTT5QueueDurable(queueInstance, MQTT5LaneEvents)
+	durable := queueReaderName(t, js, MQTT5LaneEvents)
 	target, _ := MQTT5QueueFor(queueInstance, DeviceEventsSubject(queueInstance, "acme", "sensor-1"), false)
 	appendQueue(t, js, target, "before drift")
 	require.NoError(t, js.DeleteConsumer(stream, durable))
@@ -327,4 +334,44 @@ func TestEnsureMQTT5QueuesRequiresBothCaps(t *testing.T) {
 	for _, limits := range []MQTT5QueueLimits{{MaxBytes: 1 << 20}, {MaxMsgs: 10}} {
 		require.ErrorIs(t, EnsureMQTT5Queues(t.Context(), js, queueInstance, limits), errMQTT5Queue)
 	}
+}
+
+func TestMQTT5QueueRefusesHeadersOnlyReaders(t *testing.T) {
+	_, js := queueBroker(t)
+	lane := MQTT5LaneReports
+	cfg := MQTT5QueueConfig(queueInstance, lane, testQueueLimits)
+	info, err := js.AddStream(cfg)
+	require.NoError(t, err)
+	reader := MQTT5QueueReaderConfig(queueInstance, lane, 1, info.Created)
+	reader.HeadersOnly = true
+	_, err = js.AddConsumer(cfg.Name, reader)
+	require.NoError(t, err)
+	_, _, err = CheckMQTT5QueueReader(t.Context(), js, queueInstance, lane)
+	require.ErrorIs(t, err, errMQTT5Queue)
+	_, err = EnsureMQTT5Queue(t.Context(), js, queueInstance, lane, testQueueLimits)
+	require.ErrorIs(t, err, errMQTT5Queue)
+}
+
+func TestReplacementMQTT5QueueHasADifferentACKAddress(t *testing.T) {
+	_, js := queueBroker(t)
+	lane := MQTT5LaneEvents
+	target, ok := MQTT5QueueFor(queueInstance, DeviceEventsSubject(queueInstance, "acme", "sensor"), false)
+	require.True(t, ok)
+	_, err := EnsureMQTT5Queue(t.Context(), js, queueInstance, lane, testQueueLimits)
+	require.NoError(t, err)
+	first := appendQueue(t, js, target, "old")
+	old := readerFetch(t, js, lane, 1)
+	require.Len(t, old, 1)
+	require.NoError(t, js.DeleteStream(target.Stream))
+	_, err = EnsureMQTT5Queue(t.Context(), js, queueInstance, lane, testQueueLimits)
+	require.NoError(t, err)
+	second := appendQueue(t, js, target, "replacement")
+	require.Equal(t, first.Sequence, second.Sequence)
+	replacement := readerFetch(t, js, lane, 1)
+	require.Len(t, replacement, 1)
+	a, err := old[0].Metadata()
+	require.NoError(t, err)
+	b, err := replacement[0].Metadata()
+	require.NoError(t, err)
+	require.NotEqual(t, a.Consumer, b.Consumer)
 }

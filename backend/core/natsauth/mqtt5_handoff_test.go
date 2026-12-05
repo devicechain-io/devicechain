@@ -19,9 +19,8 @@ func TestMQTT5HandoffProvisioningBelongsToEventSources(t *testing.T) {
 	require.NoError(t, AddMQTT5FrontendLogin(instance, users, false))
 	for _, lane := range messaging.MQTT5Lanes() {
 		stream := messaging.MQTT5QueueStream(instance, lane)
-		durable := messaging.MQTT5QueueDurable(instance, lane)
 		create := "$JS.API.STREAM.CREATE." + stream
-		pull := "$JS.API.CONSUMER.MSG.NEXT." + stream + "." + durable
+		pull := "$JS.API.CONSUMER.MSG.NEXT." + stream + ".*"
 		purge := "$JS.API.STREAM.PURGE." + stream
 		require.NotContains(t, off, create)
 		require.NotContains(t, off, pull)
@@ -50,10 +49,21 @@ func TestMQTT5DrainKeepsTheReadersAndDropsTheListener(t *testing.T) {
 	other := users[AppAccount][LoginUser("event-management")]
 	for _, lane := range messaging.MQTT5Lanes() {
 		stream := messaging.MQTT5QueueStream(instance, lane)
-		durable := messaging.MQTT5QueueDurable(instance, lane)
-		require.Contains(t, worker.Publish.Allow, "$JS.API.CONSUMER.MSG.NEXT."+stream+"."+durable)
-		require.Contains(t, worker.Publish.Allow, "$JS.ACK."+stream+"."+durable+".>")
+		require.Contains(t, worker.Publish.Allow, "$JS.API.CONSUMER.MSG.NEXT."+stream+".*")
+		require.Contains(t, worker.Publish.Allow, "$JS.ACK."+stream+".*.>")
 	}
 	require.Contains(t, other.Publish.Deny, messaging.MQTT5QueueAllSubjects(instance))
 	require.Contains(t, other.Subscribe.Deny, messaging.MQTT5QueueAllSubjects(instance))
+}
+
+func TestPreviewQueuesDenySnapshotAndRestoreToTheSharedLogin(t *testing.T) {
+	const instance = "inst-1"
+	users := map[string]map[string]Permissions{AppAccount: {ServiceUser: {}}}
+	require.NoError(t, AddMQTT5FrontendLogin(instance, users, false))
+	denied := users[AppAccount][ServiceUser].Publish.Deny
+	for _, lane := range messaging.MQTT5Lanes() {
+		stream := messaging.MQTT5QueueStream(instance, lane)
+		require.Contains(t, denied, "$JS.API.STREAM.SNAPSHOT."+stream)
+		require.Contains(t, denied, "$JS.API.STREAM.RESTORE."+stream)
+	}
 }

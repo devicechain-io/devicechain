@@ -57,10 +57,11 @@ func TestMQTT5WorkerRetriesPastLegacyBudgetAndWithdrawsHealth(t *testing.T) {
 				accepted <- msg.DedupID
 				return nil
 			},
-			Responses:  handoffDeviceWriter{js: js, subject: "destination.response"},
-			Reports:    handoffDeviceWriter{js: js, subject: "destination.report"},
-			Terminal:   func(context.Context, string, messaging.Message, error) error { return nil },
-			TenantGone: func(string) bool { return false },
+			Responses:         handoffDeviceWriter{js: js, subject: "destination.response"},
+			Reports:           handoffDeviceWriter{js: js, subject: "destination.report"},
+			Terminal:          func(context.Context, string, messaging.Message, error) error { return nil },
+			TenantGone:        func(string) bool { return false },
+			TenantIncarnation: handoffTenantIncarnation,
 		})
 	require.NoError(t, err)
 	t.Cleanup(func() {
@@ -80,6 +81,7 @@ func TestMQTT5WorkerRetriesPastLegacyBudgetAndWithdrawsHealth(t *testing.T) {
 	target, ok := messaging.MQTT5QueueFor(handoffInstance, event, false)
 	require.True(t, ok)
 	pub := nats.NewMsg(target.Subject)
+	handoffStamp(pub)
 	pub.Data = []byte("event")
 	pub.Header.Set(messaging.MQTT5HeaderProperties, "properties")
 	ack, err := js.PublishMsg(pub)

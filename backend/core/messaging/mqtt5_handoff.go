@@ -18,16 +18,34 @@ func MQTT5HandoffHealthReply(instance, token string) string {
 
 // ProbeMQTT5Handoff requires an upgraded, functioning reader for every lane.
 func ProbeMQTT5Handoff(ctx context.Context, nc *nats.Conn, instance string, rawUplinks bool) error {
+	return requestMQTT5Worker(ctx, nc, instance, MQTT5HandoffMode(rawUplinks), func(reply []byte) bool {
+		return string(reply) == MQTT5HandoffMode(rawUplinks)
+	})
+}
+
+// MQTT5TenantIncarnationRequest marks a handoff request for a verified tenant incarnation.
+const MQTT5TenantIncarnationRequest = "tenant-incarnation.v1:"
+
+func RequestMQTT5TenantIncarnation(ctx context.Context, nc *nats.Conn, instance, tenant string) (time.Time, error) {
+	var created time.Time
+	err := requestMQTT5Worker(ctx, nc, instance, MQTT5TenantIncarnationRequest+tenant, func(reply []byte) bool {
+		var err error
+		created, err = time.Parse(time.RFC3339Nano, string(reply))
+		return err == nil && !created.IsZero()
+	})
+	return created, err
+}
+
+func requestMQTT5Worker(ctx context.Context, nc *nats.Conn, instance, request string, valid func([]byte) bool) error {
 	ctx, cancel := context.WithTimeout(ctx, time.Second)
 	defer cancel()
-	mode := MQTT5HandoffMode(rawUplinks)
 	inbox := MQTT5HandoffHealthReply(instance, strings.TrimPrefix(nats.NewInbox(), "_INBOX."))
 	sub, err := nc.SubscribeSync(inbox)
 	if err != nil {
 		return err
 	}
 	defer sub.Unsubscribe()
-	if err := nc.PublishRequest(MQTT5HandoffHealthSubject(instance), inbox, []byte(mode)); err != nil {
+	if err := nc.PublishRequest(MQTT5HandoffHealthSubject(instance), inbox, []byte(request)); err != nil {
 		return err
 	}
 	for {
@@ -35,7 +53,7 @@ func ProbeMQTT5Handoff(ctx context.Context, nc *nats.Conn, instance string, rawU
 		if err != nil {
 			return err
 		}
-		if string(reply.Data) == mode {
+		if valid(reply.Data) {
 			return nil
 		}
 	}

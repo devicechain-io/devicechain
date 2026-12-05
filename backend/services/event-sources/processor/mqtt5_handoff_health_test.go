@@ -13,12 +13,36 @@ import (
 	core "github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/messaging"
 	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 	"github.com/stretchr/testify/require"
 )
 
 type handoffTestWriter struct {
 	messaging.MessageWriter
 	write func(context.Context, string, ...messaging.Message) error
+}
+
+func TestMQTT5PausedLaneWithdrawsReadiness(t *testing.T) {
+	nc, js := handoffBroker(t)
+	worker, err := StartMQTT5Handoff(t.Context(), nc, handoffInstance, false,
+		messaging.MQTT5QueueLimits{MaxBytes: 1 << 20, MaxMsgs: 100},
+		handoffTestRoutes(js, func(context.Context, messaging.Message) error { return nil }))
+	require.NoError(t, err)
+	stopHandoff(t, worker)
+	require.Eventually(t, func() bool { return probeHandoff(nc) == nil }, 10*time.Second, 50*time.Millisecond)
+	modern, err := jetstream.New(nc)
+	require.NoError(t, err)
+	lane := messaging.MQTT5LaneReports
+	stream := messaging.MQTT5QueueStream(handoffInstance, lane)
+	info, err := js.StreamInfo(stream)
+	require.NoError(t, err)
+	durable := messaging.MQTT5QueueDurable(handoffInstance, lane, info.Created)
+	_, err = modern.PauseConsumer(t.Context(), stream, durable, time.Now().Add(time.Minute))
+	require.NoError(t, err)
+	require.Eventually(t, func() bool { return probeHandoff(nc) != nil }, 5*time.Second, 50*time.Millisecond)
+	_, err = modern.ResumeConsumer(t.Context(), stream, durable)
+	require.NoError(t, err)
+	require.Eventually(t, func() bool { return probeHandoff(nc) == nil }, 10*time.Second, 50*time.Millisecond)
 }
 
 func (w handoffTestWriter) WriteToDevice(ctx context.Context, token string, msgs ...messaging.Message) error {
@@ -49,7 +73,8 @@ func TestMQTT5HandoffHealthTracksUnsettledLanes(t *testing.T) {
 			Terminal: func(context.Context, string, messaging.Message, error) error {
 				return errors.New("unexpected terminal disposition")
 			},
-			TenantGone: func(string) bool { return false },
+			TenantGone:        func(string) bool { return false },
+			TenantIncarnation: handoffTenantIncarnation,
 		})
 	require.NoError(t, err)
 	t.Cleanup(func() { w.Stop(context.Background()) })
@@ -58,7 +83,7 @@ func TestMQTT5HandoffHealthTracksUnsettledLanes(t *testing.T) {
 	refuse.Store(true)
 	target, ok := messaging.MQTT5QueueFor(handoffInstance, messaging.DeviceEventsSubject(handoffInstance, "acme", "sensor"), false)
 	require.True(t, ok)
-	_, err = js.Publish(target.Subject, []byte("accepted"))
+	_, err = publishHandoff(js, target.Subject, "accepted")
 	require.NoError(t, err)
 	require.Eventually(t, func() bool { return attempts.Load() > 0 }, 5*time.Second, 25*time.Millisecond)
 	require.Eventually(t, func() bool { return probe(false) != nil }, 5*time.Second, 25*time.Millisecond)
@@ -93,6 +118,7 @@ func TestMQTT5HandoffRoutesPreserveSourceMetadata(t *testing.T) {
 			target, ok := messaging.MQTT5QueueFor(i, tc.subject, true)
 			require.True(t, ok)
 			msg := nats.NewMsg(target.Subject)
+			handoffStamp(msg)
 			msg.Data = []byte("payload")
 			msg.Header.Set(messaging.MQTT5HeaderProperties, "preserved-properties")
 			msg.Header.Set(messaging.MQTT5HeaderOrigin, "accepted-session")
@@ -119,7 +145,8 @@ func TestMQTT5HandoffRoutesPreserveSourceMetadata(t *testing.T) {
 					return write(ctx, destination, msgs[0])
 				}}
 			}
-			w := &MQTT5Handoff{instance: i, raw: true, routes: MQTT5HandoffRoutes{
+			w := &MQTT5Handoff{instance: i, raw: true, js: js, routes: MQTT5HandoffRoutes{
+				TenantIncarnation: handoffTenantIncarnation,
 				Event: func(ctx context.Context, msg messaging.Message) error {
 					require.Equal(t, tc.subject, msg.Subject)
 					require.True(t, md.Timestamp.Equal(msg.AppendTime))
@@ -151,16 +178,17 @@ func TestMQTT5HandoffRetriesPastTheLegacyDeliveryLimit(t *testing.T) {
 	target, ok := messaging.MQTT5QueueFor(handoffInstance,
 		messaging.DeviceEventsSubject(handoffInstance, "acme", "sensor"), false)
 	require.True(t, ok)
-	_, err := js.Publish(target.Subject, []byte("accepted"))
+	_, err := publishHandoff(js, target.Subject, "accepted")
 	require.NoError(t, err)
-	durable := messaging.MQTT5QueueDurable(handoffInstance, target.Lane)
+	info, err := js.StreamInfo(target.Stream)
+	require.NoError(t, err)
+	durable := messaging.MQTT5QueueDurable(handoffInstance, target.Lane, info.Created)
 	sub, err := js.PullSubscribe("", durable, nats.Bind(target.Stream, durable))
 	require.NoError(t, err)
 	defer sub.Unsubscribe()
-	info, err := js.StreamInfo(target.Stream)
-	require.NoError(t, err)
-	w := &MQTT5Handoff{instance: handoffInstance, routes: MQTT5HandoffRoutes{
-		Event: func(context.Context, messaging.Message) error { return messaging.ErrUnplacedTenant },
+	w := &MQTT5Handoff{instance: handoffInstance, js: js, routes: MQTT5HandoffRoutes{
+		TenantIncarnation: handoffTenantIncarnation,
+		Event:             func(context.Context, messaging.Message) error { return messaging.ErrUnplacedTenant },
 	}}
 	for attempt := 1; attempt <= 12; attempt++ {
 		msgs, err := sub.Fetch(1, nats.MaxWait(2*time.Second))

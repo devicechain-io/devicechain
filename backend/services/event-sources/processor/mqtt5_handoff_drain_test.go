@@ -18,11 +18,12 @@ import (
 
 func handoffTestRoutes(js nats.JetStreamContext, event func(context.Context, messaging.Message) error) MQTT5HandoffRoutes {
 	return MQTT5HandoffRoutes{
-		Event:      event,
-		Responses:  handoffDeviceWriter{js: js, subject: "destination.response"},
-		Reports:    handoffDeviceWriter{js: js, subject: "destination.report"},
-		Terminal:   func(context.Context, string, messaging.Message, error) error { return nil },
-		TenantGone: func(string) bool { return false },
+		Event:             event,
+		Responses:         handoffDeviceWriter{js: js, subject: "destination.response"},
+		Reports:           handoffDeviceWriter{js: js, subject: "destination.report"},
+		Terminal:          func(context.Context, string, messaging.Message, error) error { return nil },
+		TenantGone:        func(string) bool { return false },
+		TenantIncarnation: handoffTenantIncarnation,
 	}
 }
 
@@ -52,7 +53,7 @@ func TestMQTT5DrainHandsOffTheBacklogWithoutAdmitting(t *testing.T) {
 	require.True(t, ok)
 	const backlog = 4
 	for range backlog {
-		_, err := js.Publish(target.Subject, []byte("held across the disable"))
+		_, err := publishHandoff(js, target.Subject, "held across the disable")
 		require.NoError(t, err)
 	}
 	var mu sync.Mutex
@@ -119,7 +120,7 @@ func TestMQTT5WorkerHealthWaitsForEveryUnsettledRecord(t *testing.T) {
 	target, ok := messaging.MQTT5QueueFor(handoffInstance, messaging.DeviceEventsSubject(handoffInstance, "acme", "sensor"), false)
 	require.True(t, ok)
 	for _, payload := range []string{"first", "second"} {
-		_, err := js.Publish(target.Subject, []byte(payload))
+		_, err := publishHandoff(js, target.Subject, payload)
 		require.NoError(t, err)
 	}
 	require.Eventually(t, func() bool {

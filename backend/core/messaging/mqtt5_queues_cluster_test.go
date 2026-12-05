@@ -36,7 +36,7 @@ func TestMQTT5QueueRetainsRecordsThroughReaderDeletionAndLeaderChangeOnACluster(
 		appendQueue(t, js, target, fmt.Sprintf("c%d", k))
 	}
 	require.Len(t, readerFetch(t, js, MQTT5LaneResponses, 2), 2)
-	require.NoError(t, js.DeleteConsumer(target.Stream, MQTT5QueueDurable(queueInstance, MQTT5LaneResponses)))
+	require.NoError(t, js.DeleteConsumer(target.Stream, queueReaderName(t, js, MQTT5LaneResponses)))
 	before, err := js.StreamInfo(target.Stream)
 	require.NoError(t, err)
 	require.NotNil(t, before.Cluster)

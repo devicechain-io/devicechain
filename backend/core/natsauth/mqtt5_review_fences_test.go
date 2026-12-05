@@ -99,3 +99,20 @@ func TestTheLegacySessionKickSubjectStaysOpenToItsRequester(t *testing.T) {
 	require.Eventually(t, func() bool { return len(b.Violations()) == 1 }, 2*time.Second, 20*time.Millisecond,
 		"no other login may request a kick")
 }
+
+func TestTheSharedLoginCanRepairTheLegacyMQTTStoreDuringPreview(t *testing.T) {
+	b := permtest.Start(t, respInstance, permtest.WithoutReconcile(), permtest.WithMQTT5Preview(true))
+	shared, err := nats.Connect(fmt.Sprintf("nats://%s:%d", b.Host, b.Port),
+		nats.UserInfo(natsauth.ServiceUser, permtest.Password(natsauth.ServiceUser)))
+	require.NoError(t, err)
+	t.Cleanup(shared.Close)
+	js, err := shared.JetStream(nats.MaxWait(time.Second))
+	require.NoError(t, err)
+	name := messaging.MqttMessageStore
+	stream, err := js.AddStream(&nats.StreamConfig{Name: name, Subjects: []string{messaging.MqttMsgsSubject(">")}})
+	require.NoError(t, err, "an old event-sources pod can recreate its missing MQTT store")
+	stream.Config.MaxBytes = 1 << 20
+	_, err = js.UpdateStream(&stream.Config)
+	require.NoError(t, err, "an old event-sources pod can rebind its MQTT store")
+	b.RequireNoViolations(t)
+}

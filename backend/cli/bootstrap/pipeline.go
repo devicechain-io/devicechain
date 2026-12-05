@@ -453,7 +453,8 @@ type State struct {
 	Claim  *Claim
 	Values map[string]string
 
-	mqtt5Preview *mqtt5PreviewCredentials
+	mqtt5Preview               *mqtt5PreviewCredentials
+	mqtt5StreamsVerifiedAbsent bool
 
 	// mintedAreaLogins are the areas whose database login this run minted a NEW password for
 	// (ensureAreaDatabaseSecrets): the login was re-passworded before the release, so a release

@@ -18,6 +18,23 @@ import (
 
 const handoffInstance = "inst-handoff"
 
+var handoffTenantCreated = time.Unix(1, 0).UTC()
+
+func handoffTenantIncarnation(context.Context, string) (time.Time, error) {
+	return handoffTenantCreated, nil
+}
+
+func handoffStamp(msg *nats.Msg) {
+	msg.Header.Set(messaging.MQTT5HeaderTenantIncarnation, handoffTenantCreated.Format(time.RFC3339Nano))
+}
+
+func publishHandoff(js nats.JetStreamContext, subject, payload string) (*nats.PubAck, error) {
+	msg := nats.NewMsg(subject)
+	msg.Data = []byte(payload)
+	handoffStamp(msg)
+	return js.PublishMsg(msg)
+}
+
 func handoffBroker(t *testing.T) (*nats.Conn, nats.JetStreamContext) {
 	t.Helper()
 	server, err := natsserver.NewServer(&natsserver.Options{
@@ -37,9 +54,10 @@ func handoffBroker(t *testing.T) (*nats.Conn, nats.JetStreamContext) {
 
 func handoffPull(t *testing.T, js nats.JetStreamContext, lane messaging.MQTT5Lane) (*nats.Msg, time.Time) {
 	t.Helper()
-	stream, durable := messaging.MQTT5QueueStream(handoffInstance, lane), messaging.MQTT5QueueDurable(handoffInstance, lane)
+	stream := messaging.MQTT5QueueStream(handoffInstance, lane)
 	info, err := js.StreamInfo(stream)
 	require.NoError(t, err)
+	durable := messaging.MQTT5QueueDurable(handoffInstance, lane, info.Created)
 	sub, err := js.PullSubscribe("", durable, nats.Bind(stream, durable))
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = sub.Unsubscribe() })
@@ -64,14 +82,15 @@ func TestMQTT5HandoffRedeliveryAfterCommit(t *testing.T) {
 			subject := messaging.DeviceEventsSubject(handoffInstance, "acme", "sensor")
 			target, ok := messaging.MQTT5QueueFor(handoffInstance, subject, false)
 			require.True(t, ok)
-			ack, err := js.Publish(target.Subject, []byte("event"))
+			ack, err := publishHandoff(js, target.Subject, "event")
 			require.NoError(t, err)
 			require.Equal(t, target.Stream, ack.Stream)
 			first, incarnation := handoffPull(t, js, target.Lane)
 			md, err := first.Metadata()
 			require.NoError(t, err)
 			var ids []string
-			w := &MQTT5Handoff{instance: handoffInstance, routes: MQTT5HandoffRoutes{
+			w := &MQTT5Handoff{instance: handoffInstance, js: js, routes: MQTT5HandoffRoutes{
+				TenantIncarnation: handoffTenantIncarnation,
 				Event: func(_ context.Context, msg messaging.Message) error {
 					require.Equal(t, subject, msg.Subject)
 					require.True(t, md.Timestamp.Equal(msg.AppendTime))
@@ -88,7 +107,7 @@ func TestMQTT5HandoffRedeliveryAfterCommit(t *testing.T) {
 
 			// Crash at the seam after the destination acknowledges and before the source ACK.
 			require.NoError(t, w.forward(ctx, target.Lane, incarnation, first))
-			require.NoError(t, js.DeleteConsumer(target.Stream, messaging.MQTT5QueueDurable(handoffInstance, target.Lane)))
+			require.NoError(t, js.DeleteConsumer(target.Stream, md.Consumer))
 			require.NoError(t, messaging.EnsureMQTT5Queues(ctx, js, handoffInstance, limits))
 			replay, epoch := handoffPull(t, js, target.Lane)
 			require.NoError(t, w.settle(ctx, target.Lane, epoch, replay))
@@ -117,12 +136,13 @@ func TestMQTT5HandoffKeepsSourceUntilTerminalRecordCommits(t *testing.T) {
 	raw, ok := messaging.MQTT5QueueFor(handoffInstance, messaging.DeviceUplinkSubject(handoffInstance, "acme", "sensor"), true)
 	require.True(t, ok)
 	for _, subject := range []string{raw.Subject, "$DC." + handoffInstance + ".mqtt5q.events.acme.invalid"} {
-		_, err := js.Publish(subject, []byte("invalid input"))
+		_, err := publishHandoff(js, subject, "invalid input")
 		require.NoError(t, err)
 	}
 	var restored bool
 	var decisions []string
-	w := &MQTT5Handoff{instance: handoffInstance, routes: MQTT5HandoffRoutes{
+	w := &MQTT5Handoff{instance: handoffInstance, js: js, routes: MQTT5HandoffRoutes{
+		TenantIncarnation: handoffTenantIncarnation,
 		Event: func(context.Context, messaging.Message) error {
 			t.Fatal("disabled raw or malformed route reached the event writer")
 			return nil

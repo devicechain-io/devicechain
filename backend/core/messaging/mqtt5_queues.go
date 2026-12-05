@@ -58,11 +58,12 @@ const (
 	// owner key does: a stream of the same name made by something else is not this contract.
 	mqtt5QueueOwnerKey = "io.devicechain.mqtt5-queue.owner"
 
-	MQTT5HeaderOrigin     = "Devicechain-Mqtt5-Origin"
-	MQTT5HeaderQoS        = "Devicechain-Mqtt5-Qos"
-	MQTT5HeaderProperties = "Devicechain-Mqtt5-Properties"
-	MQTT5HeaderSubject    = "Devicechain-Mqtt5-Subject"
-	MQTT5HeaderAppendTime = "Devicechain-Mqtt5-Append-Time"
+	MQTT5HeaderOrigin            = "Devicechain-Mqtt5-Origin"
+	MQTT5HeaderQoS               = "Devicechain-Mqtt5-Qos"
+	MQTT5HeaderProperties        = "Devicechain-Mqtt5-Properties"
+	MQTT5HeaderSubject           = "Devicechain-Mqtt5-Subject"
+	MQTT5HeaderAppendTime        = "Devicechain-Mqtt5-Append-Time"
+	MQTT5HeaderTenantIncarnation = "Devicechain-Mqtt5-Tenant-Incarnation"
 )
 
 // MQTT5HandoffHealthSubject is answered only by workers using this handoff protocol.
@@ -88,9 +89,14 @@ func MQTT5QueueStream(instance string, lane MQTT5Lane) string {
 	return StreamName(instance, "mqtt5q-"+lane.String())
 }
 
-// MQTT5QueueDurable is the lane's one reader durable.
-func MQTT5QueueDurable(instance string, lane MQTT5Lane) string {
-	return sanitizeName(instance + "_mqtt5q-" + lane.String() + "-handoff")
+// MQTT5QueueDurable is the lane's reader durable. An epoch binds its ACK subject to one stream
+// incarnation, including when a replacement stream reuses the original stream sequences.
+func MQTT5QueueDurable(instance string, lane MQTT5Lane, epoch ...time.Time) string {
+	name := sanitizeName(instance + "_mqtt5q-" + lane.String() + "-handoff")
+	if len(epoch) != 0 {
+		name = fmt.Sprintf("%s-%x", name, epoch[0].UnixNano())
+	}
+	return name
 }
 
 // MQTT5QueueRoot is every queue subject of one lane: "$DC.{instance}.mqtt5q.{lane}.>".
@@ -213,9 +219,9 @@ func MQTT5QueueConfig(instance string, lane MQTT5Lane, limits MQTT5QueueLimits) 
 
 // MQTT5QueueReaderConfig is the lane's one reader: unfiltered, explicit ACK, from the first
 // retained record, never giving up on one.
-func MQTT5QueueReaderConfig(instance string, lane MQTT5Lane, replicas int) *nats.ConsumerConfig {
+func MQTT5QueueReaderConfig(instance string, lane MQTT5Lane, replicas int, epoch ...time.Time) *nats.ConsumerConfig {
 	return &nats.ConsumerConfig{
-		Durable:       MQTT5QueueDurable(instance, lane),
+		Durable:       MQTT5QueueDurable(instance, lane, epoch...),
 		DeliverPolicy: nats.DeliverAllPolicy,
 		AckPolicy:     nats.AckExplicitPolicy,
 		MaxDeliver:    -1,
@@ -265,6 +271,8 @@ func checkMQTT5QueueConfig(instance string, lane MQTT5Lane, cfg nats.StreamConfi
 // capacity it had left.
 type MQTT5QueueState struct {
 	Stream        string
+	Created       time.Time
+	LastSequence  uint64
 	Bytes         int64 // free bytes
 	Messages      int64 // free message slots
 	MinPublishLen int   // smallest charge a valid publish on this lane can have
@@ -281,21 +289,35 @@ type MQTT5Queues struct {
 func ReadMQTT5Queues(ctx context.Context, js nats.JetStreamContext, instance string, rawUplinks bool) (MQTT5Queues, error) {
 	var out MQTT5Queues
 	for _, lane := range MQTT5Lanes() {
-		info, err := js.StreamInfo(MQTT5QueueStream(instance, lane), nats.Context(ctx))
+		state, err := ReadMQTT5Queue(ctx, js, instance, lane, rawUplinks)
 		if err != nil {
-			return MQTT5Queues{}, fmt.Errorf("checking MQTT 5 Preview %s queue: %w", lane, err)
-		}
-		if err := checkMQTT5QueueConfig(instance, lane, info.Config); err != nil {
 			return MQTT5Queues{}, err
 		}
-		out.Lanes[lane] = MQTT5QueueState{
-			Stream:        info.Config.Name,
-			Bytes:         max(0, info.Config.MaxBytes-int64(info.State.Bytes)),
-			Messages:      max(0, info.Config.MaxMsgs-int64(info.State.Msgs)),
-			MinPublishLen: MQTT5QueueMinPublishSubject(instance, lane, rawUplinks),
-		}
+		out.Lanes[lane] = state
 	}
 	return out, nil
+}
+
+// ReadMQTT5Queue verifies one lane, including the creation identity and last committed sequence.
+func ReadMQTT5Queue(ctx context.Context, js nats.JetStreamContext, instance string, lane MQTT5Lane, rawUplinks bool) (MQTT5QueueState, error) {
+	info, err := js.StreamInfo(MQTT5QueueStream(instance, lane), nats.Context(ctx))
+	if err != nil {
+		return MQTT5QueueState{}, fmt.Errorf("checking MQTT 5 Preview %s queue: %w", lane, err)
+	}
+	if err := checkMQTT5QueueConfig(instance, lane, info.Config); err != nil {
+		return MQTT5QueueState{}, err
+	}
+	if info.Created.IsZero() {
+		return MQTT5QueueState{}, fmt.Errorf("%w: stream %s has no creation identity", errMQTT5Queue, info.Config.Name)
+	}
+	return MQTT5QueueState{
+		Stream:        info.Config.Name,
+		Created:       info.Created,
+		LastSequence:  info.State.LastSeq,
+		Bytes:         max(0, info.Config.MaxBytes-int64(info.State.Bytes)),
+		Messages:      max(0, info.Config.MaxMsgs-int64(info.State.Msgs)),
+		MinPublishLen: MQTT5QueueMinPublishSubject(instance, lane, rawUplinks),
+	}, nil
 }
 
 // EnsureMQTT5Queues provisions every lane's queue and its reader. An existing queue is checked,
@@ -340,7 +362,7 @@ func EnsureMQTT5Queue(ctx context.Context, js nats.JetStreamContext, instance st
 			return nil, err
 		}
 	}
-	return info, ensureMQTT5QueueReader(ctx, js, instance, lane, info.Config.Replicas)
+	return info, ensureMQTT5QueueReader(ctx, js, instance, lane, info)
 }
 
 // growMQTT5QueueCaps raises an existing queue's caps to the configured ones, and only raises them.
@@ -374,7 +396,7 @@ func AdoptMQTT5Queue(ctx context.Context, js nats.JetStreamContext, instance str
 	if err := checkMQTT5QueueConfig(instance, lane, info.Config); err != nil {
 		return true, err
 	}
-	return true, ensureMQTT5QueueReader(ctx, js, instance, lane, info.Config.Replicas)
+	return true, ensureMQTT5QueueReader(ctx, js, instance, lane, info)
 }
 
 // The default per-lane caps. The chart's mqtt5Preview.queues values override them, and dcctl
@@ -389,16 +411,16 @@ func (nmgr *NatsManager) MQTT5HandoffLimits() MQTT5QueueLimits {
 	return MQTT5QueueLimits{MaxBytes: MQTT5DefaultQueueMaxBytes, MaxMsgs: MQTT5DefaultQueueMaxMsgs, Replicas: nmgr.effectiveStreamReplicas()}
 }
 
-func mqtt5ReaderConforms(instance string, lane MQTT5Lane, got nats.ConsumerConfig) bool {
-	return got.Durable == MQTT5QueueDurable(instance, lane) && got.DeliverSubject == "" &&
+func mqtt5ReaderConforms(name string, got nats.ConsumerConfig) bool {
+	return got.Durable == name && got.DeliverSubject == "" &&
 		got.FilterSubject == "" && len(got.FilterSubjects) == 0 &&
 		got.DeliverPolicy == nats.DeliverAllPolicy && got.AckPolicy == nats.AckExplicitPolicy &&
-		got.MaxDeliver == -1
+		got.MaxDeliver == -1 && !got.HeadersOnly
 }
 
 // CheckMQTT5QueueReader verifies a lane and returns its stream and reader incarnations.
 func CheckMQTT5QueueReader(ctx context.Context, js nats.JetStreamContext, instance string, lane MQTT5Lane) (time.Time, time.Time, error) {
-	stream, durable := MQTT5QueueStream(instance, lane), MQTT5QueueDurable(instance, lane)
+	stream := MQTT5QueueStream(instance, lane)
 	info, err := js.StreamInfo(stream, nats.Context(ctx))
 	if err != nil {
 		return time.Time{}, time.Time{}, err
@@ -406,22 +428,36 @@ func CheckMQTT5QueueReader(ctx context.Context, js nats.JetStreamContext, instan
 	if err := checkMQTT5QueueConfig(instance, lane, info.Config); err != nil {
 		return time.Time{}, time.Time{}, err
 	}
+	durable := MQTT5QueueDurable(instance, lane, info.Created)
 	reader, err := js.ConsumerInfo(stream, durable, nats.Context(ctx))
 	if err != nil {
 		return time.Time{}, time.Time{}, err
 	}
-	if !mqtt5ReaderConforms(instance, lane, reader.Config) || info.Created.IsZero() || reader.Created.IsZero() {
+	if !mqtt5ReaderConforms(durable, reader.Config) || info.Created.IsZero() || reader.Created.IsZero() {
 		return time.Time{}, time.Time{}, fmt.Errorf("%w: invalid reader for %s", errMQTT5Queue, stream)
 	}
 	return info.Created, reader.Created, nil
 }
 
-func ensureMQTT5QueueReader(ctx context.Context, js nats.JetStreamContext, instance string, lane MQTT5Lane, replicas int) error {
+func ensureMQTT5QueueReader(ctx context.Context, js nats.JetStreamContext, instance string, lane MQTT5Lane, info *nats.StreamInfo) error {
 	opt := nats.Context(ctx)
-	stream, name := MQTT5QueueStream(instance, lane), MQTT5QueueDurable(instance, lane)
+	stream := info.Config.Name
+	if info.Created.IsZero() {
+		return fmt.Errorf("%w: stream %s has no creation identity", errMQTT5Queue, stream)
+	}
+	want := MQTT5QueueReaderConfig(instance, lane, info.Config.Replicas, info.Created)
+	name := want.Durable
 	ci, err := js.ConsumerInfo(stream, name, opt)
+	if errors.Is(err, nats.ErrConsumerNotFound) {
+		// Migrate the fixed-name reader of an earlier Preview build. WorkQueue retention
+		// keeps its in-flight and unread records when the reader is replaced.
+		name = MQTT5QueueDurable(instance, lane)
+		ci, err = js.ConsumerInfo(stream, name, opt)
+	}
 	switch {
-	case err == nil && mqtt5ReaderConforms(instance, lane, ci.Config):
+	case err == nil && ci.Config.HeadersOnly:
+		return fmt.Errorf("%w: reader for %s delivers headers only", errMQTT5Queue, stream)
+	case err == nil && mqtt5ReaderConforms(want.Durable, ci.Config):
 		return nil
 	case err == nil:
 		if err := js.DeleteConsumer(stream, name, opt); err != nil && !errors.Is(err, nats.ErrConsumerNotFound) {
@@ -430,7 +466,7 @@ func ensureMQTT5QueueReader(ctx context.Context, js nats.JetStreamContext, insta
 	case !errors.Is(err, nats.ErrConsumerNotFound):
 		return fmt.Errorf("checking MQTT 5 Preview %s reader: %w", lane, err)
 	}
-	if _, err := js.AddConsumer(stream, MQTT5QueueReaderConfig(instance, lane, replicas), opt); err != nil {
+	if _, err := js.AddConsumer(stream, want, opt); err != nil {
 		return fmt.Errorf("creating MQTT 5 Preview %s reader: %w", lane, err)
 	}
 	return nil

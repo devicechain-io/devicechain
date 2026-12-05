@@ -78,7 +78,7 @@ func TestAdoptMQTT5QueueDrainsWithoutProvisioning(t *testing.T) {
 	require.NoError(t, EnsureMQTT5Queues(t.Context(), js, queueInstance, testQueueLimits))
 	target, _ := MQTT5QueueFor(queueInstance, DeviceEventsSubject(queueInstance, "acme", "sensor-1"), false)
 	appendQueue(t, js, target, "held")
-	require.NoError(t, js.DeleteConsumer(target.Stream, MQTT5QueueDurable(queueInstance, MQTT5LaneEvents)))
+	require.NoError(t, js.DeleteConsumer(target.Stream, queueReaderName(t, js, MQTT5LaneEvents)))
 	found, err = AdoptMQTT5Queue(t.Context(), js, queueInstance, MQTT5LaneEvents)
 	require.NoError(t, err)
 	require.True(t, found)

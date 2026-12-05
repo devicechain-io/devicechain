@@ -131,7 +131,10 @@ func streamCount(t *testing.T, js nats.JetStreamContext, stream string) uint64 {
 // queueRecords reads every record of one lane's queue through its reader and ACKs it.
 func queueRecords(t *testing.T, js nats.JetStreamContext, lane messaging.MQTT5Lane, n int) []*nats.Msg {
 	t.Helper()
-	stream, durable := messaging.MQTT5QueueStream(rig.Instance, lane), messaging.MQTT5QueueDurable(rig.Instance, lane)
+	stream := messaging.MQTT5QueueStream(rig.Instance, lane)
+	info, err := js.StreamInfo(stream)
+	require.NoError(t, err)
+	durable := messaging.MQTT5QueueDurable(rig.Instance, lane, info.Created)
 	sub, err := js.PullSubscribe("", durable, nats.Bind(stream, durable))
 	require.NoError(t, err)
 	defer func() { _ = sub.Unsubscribe() }()
@@ -253,7 +256,9 @@ func TestPreviewAcceptsQoS1IntoItsWorkQueues(t *testing.T) {
 	// any handoff. Nothing is lost; recreated readers recover each record with its device subject.
 	for _, lane := range messaging.MQTT5Lanes() {
 		stream := messaging.MQTT5QueueStream(rig.Instance, lane)
-		require.NoError(t, js.DeleteConsumer(stream, messaging.MQTT5QueueDurable(rig.Instance, lane)))
+		info, err := js.StreamInfo(stream)
+		require.NoError(t, err)
+		require.NoError(t, js.DeleteConsumer(stream, messaging.MQTT5QueueDurable(rig.Instance, lane, info.Created)))
 		require.EqualValues(t, 1, streamCount(t, js, stream), "the %s record went with its reader", lane)
 	}
 	require.NoError(t, messaging.EnsureMQTT5Queues(ctx, js, rig.Instance, limits))

@@ -148,6 +148,134 @@ type wireAck struct {
 	code byte
 }
 
+func TestPreviewDoesNotAcknowledgeAnAppendToAReplacementQueue(t *testing.T) {
+	limits := messaging.MQTT5QueueLimits{MaxBytes: 1 << 20, MaxMsgs: 100}
+	w := startFaultWire(t, startSingleBroker(t), limits, grantFor(sensorGrant), nil)
+	conn := w.connect(t)
+	lane := messaging.MQTT5LaneEvents
+	stream := messaging.MQTT5QueueStream(faultInstance, lane)
+	require.NoError(t, w.js.DeleteStream(stream))
+	_, err := w.js.AddStream(messaging.MQTT5QueueConfig(faultInstance, lane, limits))
+	require.NoError(t, err)
+	// Do not refresh readiness. The established session still holds the old lane binding.
+	sendPublish(t, conn, 1, "session from before replacement")
+	acks, closed := readAcks(t, conn, 1)
+	require.False(t, closed, "the listener sends the refusal before closing")
+	require.Equal(t, []wireAck{{1, packets.PubackUnspecifiedError}}, acks)
+	_, err = packets.ReadPacket(conn)
+	require.ErrorIs(t, err, io.EOF)
+	require.Equal(t, []string{"session from before replacement"}, queued(t, w.js), "the replacement really accepted the append")
+	_, code, err := w.dial(t, "inst-1:acme:sensor")
+	require.NoError(t, err)
+	require.Equal(t, byte(packets.ConnackServerUnavailable), code, "a reconnect cannot use an old readiness sample")
+	require.NoError(t, w.check(t.Context()))
+	_ = w.connect(t)
+}
+
+func TestPreviewAsyncPublishWindowRefusalIsQuotaExceeded(t *testing.T) {
+	w := startFaultWire(t, startSingleBroker(t), messaging.MQTT5QueueLimits{MaxBytes: 1 << 20, MaxMsgs: 100},
+		grantFor(sensorGrant), nil)
+	w.srv.js = saturatedPublishWindow{JetStreamContext: w.srv.js}
+	conn := w.connect(t)
+	sendPublish(t, conn, 1, "refused at the local window")
+	acks, closed := readAcks(t, conn, 1)
+	require.False(t, closed)
+	require.Equal(t, []wireAck{{1, packets.PubackQuotaExceeded}}, acks)
+	require.Empty(t, queued(t, w.js))
+	stillOpen(t, conn)
+}
+
+func TestPreviewStoresTheAuthenticatedTenantIncarnation(t *testing.T) {
+	created := time.Unix(1700000000, 123456000).UTC()
+	auth := grantFor(func(ctx context.Context, client string) (*Grant, error) {
+		grant, err := sensorGrant(ctx, client)
+		grant.TenantIncarnation = created
+		return grant, err
+	})
+	w := startFaultWire(t, startSingleBroker(t), messaging.MQTT5QueueLimits{MaxBytes: 1 << 20, MaxMsgs: 100}, auth, nil)
+	conn := w.connect(t)
+	sendPublish(t, conn, 1, "registered tenant's payload")
+	acks, _ := readAcks(t, conn, 1)
+	require.Equal(t, []wireAck{{1, packets.PubackSuccess}}, acks)
+	stream := messaging.MQTT5QueueStream(faultInstance, messaging.MQTT5LaneEvents)
+	stored, err := w.js.GetMsg(stream, 1)
+	require.NoError(t, err)
+	require.Equal(t, created.Format(time.RFC3339Nano), stored.Header.Get(messaging.MQTT5HeaderTenantIncarnation))
+}
+
+type saturatedPublishWindow struct{ nats.JetStreamContext }
+
+func (saturatedPublishWindow) PublishMsgAsync(*nats.Msg, ...nats.PubOpt) (nats.PubAckFuture, error) {
+	return nil, nats.ErrTooManyStalledMsgs
+}
+
+// Hold the request itself before it reaches JetStream. Checking for a missing payload after an
+// early PUBACK is conclusive because the append still cannot proceed until the test releases it.
+type heldAppend struct {
+	nats.JetStreamContext
+	requested chan struct{}
+	release   chan struct{}
+	once      sync.Once
+}
+
+func (h *heldAppend) PublishMsgAsync(msg *nats.Msg, opts ...nats.PubOpt) (nats.PubAckFuture, error) {
+	var hold bool
+	h.once.Do(func() { hold = true })
+	if !hold {
+		return h.JetStreamContext.PublishMsgAsync(msg, opts...)
+	}
+	out := &resolvedPublish{ok: make(chan *nats.PubAck, 1), err: make(chan error, 1)}
+	close(h.requested)
+	go func() {
+		<-h.release
+		ack, err := h.JetStreamContext.PublishMsg(msg, opts...)
+		if err != nil {
+			out.err <- err
+			return
+		}
+		out.ok <- ack
+	}()
+	return out, nil
+}
+
+func TestPreviewWaitsForJetStreamCommitBeforeSuccess(t *testing.T) {
+	w := startFaultWire(t, startSingleBroker(t), messaging.MQTT5QueueLimits{MaxBytes: 1 << 20, MaxMsgs: 100},
+		grantFor(sensorGrant), nil)
+	conn, release := holdPreviewAppend(t, w)
+	require.Empty(t, queued(t, w.js))
+	assertNoEarlyPuback(t, conn)
+	release()
+	acks, _ := readAcks(t, conn, 1)
+	require.Equal(t, []wireAck{{1, packets.PubackSuccess}}, acks)
+}
+
+func holdPreviewAppend(t *testing.T, w *faultWire) (net.Conn, func()) {
+	t.Helper()
+	hold := &heldAppend{JetStreamContext: w.srv.js, requested: make(chan struct{}), release: make(chan struct{})}
+	w.srv.js = hold
+	release := sync.OnceFunc(func() { close(hold.release) })
+	t.Cleanup(release)
+	conn := w.connect(t)
+	sendPublish(t, conn, 1, "commit barrier")
+	select {
+	case <-hold.requested:
+	case <-time.After(5 * time.Second):
+		t.Fatal("listener did not request the append")
+	}
+	return conn, release
+}
+
+func assertNoEarlyPuback(t *testing.T, conn net.Conn) {
+	t.Helper()
+	require.NoError(t, conn.SetReadDeadline(time.Now().Add(250*time.Millisecond)))
+	packet, err := packets.ReadPacket(conn)
+	require.Nil(t, packet, "the listener answered before the broker could append")
+	var timeout net.Error
+	require.ErrorAs(t, err, &timeout)
+	require.True(t, timeout.Timeout())
+	require.NoError(t, conn.SetReadDeadline(time.Now().Add(10*time.Second)))
+}
+
 // readAcks reads PUBACKs until want have arrived or the listener closes the socket.
 func readAcks(t *testing.T, conn net.Conn, want int) (acks []wireAck, closed bool) {
 	t.Helper()

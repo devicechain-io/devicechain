@@ -72,6 +72,47 @@ func AddMQTT5PreviewDrainGrants(instanceId string, users map[string]map[string]P
 	return addMQTT5Preview(instanceId, users, rawUplinks, false)
 }
 
+// AddMQTT5QueueFences protects the reserved Preview queue namespace independently of the listener
+// and workers. Disabling either cannot establish that the broker deleted the queues.
+func AddMQTT5QueueFences(instance string, users map[string]map[string]Permissions) {
+	for user, perms := range users[AppAccount] {
+		pub, sub := Rules{}, Rules{}
+		if perms.Publish != nil {
+			pub = *perms.Publish
+		}
+		if perms.Subscribe != nil {
+			sub = *perms.Subscribe
+		}
+		queues := messaging.MQTT5QueueAllSubjects(instance)
+		pub.Deny = append(slices.Clone(pub.Deny), queues)
+		sub.Deny = append(slices.Clone(sub.Deny), queues)
+		if user != LoginUser(mqttGatewayArea) {
+			pub.Deny = append(pub.Deny, messaging.MQTT5DecisionRoot(instance)+">")
+		}
+		sub.Deny = append(sub.Deny, messaging.MQTT5DecisionRoot(instance)+">")
+		if user == ServiceUser {
+			decision := messaging.MQTT5DecisionStream(instance)
+			for _, verb := range []string{"CREATE", "UPDATE", "DELETE", "PURGE", "SNAPSHOT", "RESTORE", "MSG.DELETE", "MSG.GET"} {
+				pub.Deny = append(pub.Deny, "$JS.API.STREAM."+verb+"."+decision)
+			}
+			for _, lane := range messaging.MQTT5Lanes() {
+				q := messaging.MQTT5QueueStream(instance, lane)
+				pub.Deny = append(pub.Deny, "$JS.API.STREAM.CREATE."+q, "$JS.API.STREAM.UPDATE."+q,
+					"$JS.API.STREAM.PURGE."+q, "$JS.API.STREAM.DELETE."+q,
+					"$JS.API.STREAM.SNAPSHOT."+q, "$JS.API.STREAM.RESTORE."+q,
+					"$JS.API.STREAM.MSG.GET."+q, "$JS.API.DIRECT.GET."+q, "$JS.API.DIRECT.GET."+q+".>",
+					"$JS.API.STREAM.MSG.DELETE."+q, "$JS.API.CONSUMER.DELETE."+q+".>",
+					"$JS.API.CONSUMER.CREATE."+q, "$JS.API.CONSUMER.CREATE."+q+".>",
+					"$JS.API.CONSUMER.DURABLE.CREATE."+q+".>", "$JS.API.CONSUMER.MSG.NEXT."+q+".>", "$JS.ACK."+q+".>")
+			}
+		}
+		slices.Sort(pub.Deny)
+		slices.Sort(sub.Deny)
+		perms.Publish, perms.Subscribe = &pub, &sub
+		users[AppAccount][user] = perms
+	}
+}
+
 func addMQTT5Preview(instanceId string, users map[string]map[string]Permissions, rawUplinks, listener bool) error {
 	p, err := MQTT5FrontendPermissions(instanceId, rawUplinks)
 	if err != nil {
@@ -80,6 +121,7 @@ func addMQTT5Preview(instanceId string, users map[string]map[string]Permissions,
 	if users[AppAccount] == nil {
 		users[AppAccount] = map[string]Permissions{}
 	}
+	AddMQTT5QueueFences(instanceId, users)
 	door := messaging.MQTT5AuthorizeSubject(instanceId)
 	health := messaging.MQTT5HealthSubject(instanceId)
 	handoff := messaging.MQTT5HandoffHealthSubject(instanceId)
@@ -129,24 +171,26 @@ func addMQTT5Preview(instanceId string, users map[string]map[string]Permissions,
 		// 🔴 Only the listener appends to the Preview's QoS 1 queues: a record there is a device
 		// uplink the platform will hand off as the device's own. No other login may forge one or
 		// read the cross-tenant stream of them.
-		queues := messaging.MQTT5QueueAllSubjects(instanceId)
-		pub.Deny = append(pub.Deny, queues)
-		sub.Deny = append(sub.Deny, queues)
 		pub.Deny = append(pub.Deny, handoff)
 		sub.Deny = append(sub.Deny, handoffReply)
 		if user == LoginUser(mqttGatewayArea) {
 			g := newGrant()
 			g.publish(handoffReply)
 			g.subscribe(handoff)
+			decision := messaging.MQTT5DecisionStream(instanceId)
+			g.publish(messaging.MQTT5DecisionRoot(instanceId) + "*")
+			g.api("STREAM.INFO."+decision, "STREAM.CREATE."+decision, "STREAM.MSG.GET."+decision, "STREAM.MSG.DELETE."+decision,
+				"STREAM.PURGE."+decision)
 			for _, lane := range messaging.MQTT5Lanes() {
 				q := messaging.MQTT5QueueStream(instanceId, lane)
 				d := messaging.MQTT5QueueDurable(instanceId, lane)
 				// STREAM.UPDATE only ever raises a queue's caps (messaging.EnsureMQTT5Queue).
-				g.api("STREAM.INFO."+q, "STREAM.CREATE."+q, "STREAM.UPDATE."+q,
-					"CONSUMER.INFO."+q+"."+d, "CONSUMER.DELETE."+q+"."+d,
-					"CONSUMER.CREATE."+q+"."+d, "CONSUMER.DURABLE.CREATE."+q+"."+d,
-					"CONSUMER.MSG.NEXT."+q+"."+d)
-				g.publish("$JS.ACK." + q + "." + d + ".>")
+				g.api("STREAM.INFO."+q, "STREAM.CREATE."+q, "STREAM.UPDATE."+q, "STREAM.MSG.GET."+q,
+					"CONSUMER.INFO."+q+".*", "CONSUMER.DELETE."+q+".*",
+					"CONSUMER.CREATE."+q+".*", "CONSUMER.DURABLE.CREATE."+q+".*",
+					"CONSUMER.MSG.NEXT."+q+".*")
+				g.publish("$JS.ACK." + q + ".*.>")
+				pub.Deny = append(pub.Deny, "$JS.API.CONSUMER.CREATE."+q+"."+d, "$JS.API.CONSUMER.DURABLE.CREATE."+q+"."+d)
 			}
 			pub.Allow = append(slices.Clone(pub.Allow), sortedKeys(g.pub)...)
 			sub.Allow = append(slices.Clone(sub.Allow), sortedKeys(g.sub)...)
@@ -157,19 +201,13 @@ func addMQTT5Preview(instanceId string, users map[string]map[string]Permissions,
 			sub.Deny = append(sub.Deny, handoff)
 		}
 		if user == ServiceUser {
-			// This broad transitional login could otherwise read or discard what the listener acknowledged,
-			// drop the session leases, or create a stream that captures a protected subject.
+			// Protect the session lease and nonce stores. Old event-sources pods still repair the
+			// separate MQTT 3.1.1 gateway stores through the shared login during an upgrade.
 			locks := messaging.KvStreamName(messaging.LockBucketName(instanceId))
-			pub.Deny = append(pub.Deny, "$JS.API.STREAM.CREATE.>", "$JS.API.STREAM.UPDATE.>",
+			replay := messaging.MQTT5ReplayStream(instanceId)
+			pub.Deny = append(pub.Deny, "$JS.API.STREAM.CREATE."+locks, "$JS.API.STREAM.UPDATE."+locks,
+				"$JS.API.STREAM.CREATE."+replay, "$JS.API.STREAM.UPDATE."+replay,
 				"$JS.API.STREAM.PURGE."+locks, "$JS.API.STREAM.DELETE."+locks, "$JS.API.STREAM.MSG.DELETE."+locks)
-			for _, lane := range messaging.MQTT5Lanes() {
-				q := messaging.MQTT5QueueStream(instanceId, lane)
-				pub.Deny = append(pub.Deny, "$JS.API.STREAM.PURGE."+q, "$JS.API.STREAM.DELETE."+q,
-					"$JS.API.STREAM.MSG.GET."+q, "$JS.API.DIRECT.GET."+q, "$JS.API.DIRECT.GET."+q+".>",
-					"$JS.API.STREAM.MSG.DELETE."+q, "$JS.API.CONSUMER.DELETE."+q+".>",
-					"$JS.API.CONSUMER.CREATE."+q+".>", "$JS.API.CONSUMER.DURABLE.CREATE."+q+".>",
-					"$JS.API.CONSUMER.MSG.NEXT."+q+".>", "$JS.ACK."+q+".>")
-			}
 		}
 		nonce := messaging.MQTT5NonceSubject(instanceId, "*")
 		replay := messaging.MQTT5ReplayStream(instanceId)

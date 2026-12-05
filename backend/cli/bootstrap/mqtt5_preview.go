@@ -12,6 +12,7 @@ import (
 
 	"github.com/devicechain-io/dc-microservice/messaging"
 	"github.com/devicechain-io/dc-microservice/natsauth"
+	"github.com/nats-io/nats.go"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -39,9 +40,10 @@ func mqtt5PreviewDraining(values map[string]interface{}) bool {
 type mqtt5PreviewBroker int
 
 const (
-	mqtt5BrokerOff   mqtt5PreviewBroker = iota // nothing: no listener, no queue readers, no fence
-	mqtt5BrokerOn                              // the listener's login, the readers, the fence
-	mqtt5BrokerDrain                           // the readers and the fence, no listener login
+	mqtt5BrokerOff         mqtt5PreviewBroker = iota // only the reserved queue namespace fence
+	mqtt5BrokerOn                                    // the listener's login, the readers, the fence
+	mqtt5BrokerDrain                                 // the readers and the fence, no listener login
+	mqtt5BrokerOffVerified                           // streams were observed absent after disabling the workers
 )
 
 func mqtt5PreviewBrokerFor(values map[string]interface{}) mqtt5PreviewBroker {
@@ -77,7 +79,7 @@ func mqtt5PreviewReservation(values map[string]interface{}) int64 {
 			}
 		}
 	}
-	return int64(messaging.MQTT5LaneCount) * perLane
+	return int64(messaging.MQTT5LaneCount)*perLane + messaging.MQTT5DecisionMaxBytes
 }
 
 // prepareMQTT5Preview reads the owned Secret before planning and reuses the deployed
@@ -85,6 +87,7 @@ func mqtt5PreviewReservation(values map[string]interface{}) int64 {
 // the broker plan, so retrying a partial apply uses the same password and curve key.
 func prepareMQTT5Preview(ctx context.Context, typed kubernetes.Interface, st *State) error {
 	st.mqtt5Preview = nil
+	st.mqtt5StreamsVerifiedAbsent = false
 	enabled := mqtt5PreviewEnabled(st.ValuesOverlay)
 	// Turning drain on or off changes the broker's permissions too.
 	if st.SkipInfrastructure && (enabled || mqtt5PreviewEnabled(st.ValuesOverlayRecorded) ||
@@ -92,6 +95,13 @@ func prepareMQTT5Preview(ctx context.Context, typed kubernetes.Interface, st *St
 		return errors.New("MQTT 5 Preview requires a broker apply. Run the upgrade without --skip-infrastructure")
 	}
 	if !enabled {
+		// A rollout that is turning workers off can still have old pods provisioning lanes.
+		// Observe absence only on a later run against an already-disabled deployment.
+		if !st.SkipInfrastructure && st.Install != nil && !st.ValuesOverlayUnreadable &&
+			mqtt5PreviewBrokerFor(st.ValuesOverlay) == mqtt5BrokerOff &&
+			mqtt5PreviewBrokerFor(st.ValuesOverlayRecorded) == mqtt5BrokerOff {
+			st.mqtt5StreamsVerifiedAbsent = verifyMQTT5StreamsAbsent(ctx, typed, st)
+		}
 		return nil
 	}
 	if st.Values["natsCalloutIssuerPublic"] == "" || st.Values["natsCalloutXKeyPublic"] == "" {
@@ -122,6 +132,46 @@ func prepareMQTT5Preview(ctx context.Context, typed kubernetes.Interface, st *St
 	}
 	st.mqtt5Preview = &mqtt5PreviewCredentials{login: login, seed: seed, public: public}
 	return nil
+}
+
+func verifyMQTT5StreamsAbsent(ctx context.Context, typed kubernetes.Interface, st *State) bool {
+	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	cfg, err := deployedInstanceConfigWithLogins(ctx, typed, st.Instance)
+	if err != nil {
+		return false
+	}
+	ns := InstanceNamespace(st.Instance)
+	pods, err := natsPods(ctx, typed, ns)
+	if err != nil || len(pods) == 0 {
+		return false
+	}
+	rest, err := RestConfig(st.KubeContext)
+	if err != nil {
+		return false
+	}
+	port, stop, err := forwardPortCtx(ctx, rest, ns, pods[0].Name, int(cfg.Infrastructure.Nats.Port))
+	if err != nil {
+		return false
+	}
+	defer stop()
+	nc, err := dialBrokerCtx(ctx, fmt.Sprintf("nats://127.0.0.1:%d", port), cfg.Infrastructure.Nats)
+	if err != nil {
+		return false
+	}
+	defer nc.Close()
+	js, err := nc.JetStream()
+	return err == nil && mqtt5StreamsAbsent(ctx, st.Instance, js.StreamInfo)
+}
+
+func mqtt5StreamsAbsent(ctx context.Context, instance string, streamInfo func(string, ...nats.JSOpt) (*nats.StreamInfo, error)) bool {
+	for _, lane := range messaging.MQTT5Lanes() {
+		if _, err := streamInfo(messaging.MQTT5QueueStream(instance, lane), nats.Context(ctx)); !errors.Is(err, nats.ErrStreamNotFound) {
+			return false
+		}
+	}
+	_, err := streamInfo(messaging.MQTT5DecisionStream(instance), nats.Context(ctx))
+	return errors.Is(err, nats.ErrStreamNotFound)
 }
 
 func readMQTT5PreviewSecret(ctx context.Context, typed kubernetes.Interface, st *State) (string, string, error) {

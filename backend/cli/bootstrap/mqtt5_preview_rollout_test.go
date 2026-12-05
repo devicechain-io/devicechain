@@ -125,8 +125,7 @@ func TestPreviewDrainBrokerPermissions(t *testing.T) {
 		require.NoError(t, json.Unmarshal([]byte(doc), &users))
 		return users[natsauth.AppAccount]
 	}
-	pull := "$JS.API.CONSUMER.MSG.NEXT." + messaging.MQTT5QueueStream("acme", messaging.MQTT5LaneEvents) + "." +
-		messaging.MQTT5QueueDurable("acme", messaging.MQTT5LaneEvents)
+	pull := "$JS.API.CONSUMER.MSG.NEXT." + messaging.MQTT5QueueStream("acme", messaging.MQTT5LaneEvents) + ".*"
 	worker := natsauth.LoginUser("event-sources")
 	drain := read(mqtt5BrokerDrain)
 	require.NotContains(t, drain, natsauth.MQTT5FrontendUser)
@@ -144,12 +143,12 @@ func TestPreviewDrainBrokerPermissions(t *testing.T) {
 // the queues is refused by name before anything is applied.
 func TestPreviewQueuesAreReservedBesideThePlatformStreams(t *testing.T) {
 	on := map[string]interface{}{"mqtt5Preview": map[string]interface{}{"enabled": true}}
-	require.Equal(t, 3*messaging.MQTT5DefaultQueueMaxBytes, mqtt5PreviewReservation(on))
+	require.Equal(t, 3*messaging.MQTT5DefaultQueueMaxBytes+messaging.MQTT5DecisionMaxBytes, mqtt5PreviewReservation(on))
 	sized := map[string]interface{}{"mqtt5Preview": map[string]interface{}{"enabled": true,
 		"queues": map[string]interface{}{"maxBytes": float64(256 << 20)}}}
-	require.EqualValues(t, 3*(256<<20), mqtt5PreviewReservation(sized))
+	require.EqualValues(t, 3*(256<<20)+messaging.MQTT5DecisionMaxBytes, mqtt5PreviewReservation(sized))
 	draining := map[string]interface{}{"mqtt5Preview": map[string]interface{}{"drain": true}}
-	require.Equal(t, 3*messaging.MQTT5DefaultQueueMaxBytes, mqtt5PreviewReservation(draining))
+	require.Equal(t, 3*messaging.MQTT5DefaultQueueMaxBytes+messaging.MQTT5DecisionMaxBytes, mqtt5PreviewReservation(draining))
 	require.Zero(t, mqtt5PreviewReservation(map[string]interface{}{}))
 
 	var n config.NatsConfiguration

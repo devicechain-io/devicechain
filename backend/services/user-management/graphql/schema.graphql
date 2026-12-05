@@ -394,6 +394,8 @@ reported.
 # service cannot fold for it — see the field. Field selection keeps the rest honest:
 # a service that does not ask does not learn.
 type TenantGovernance {
+    """The creation time of this tenant incarnation, including subsecond precision."""
+    incarnation: String!
     """
     The tenant's effective sustained ingest ceiling, in readings per second: its own
     override, else its tier's. A reading is one stored value: one measurement value, one

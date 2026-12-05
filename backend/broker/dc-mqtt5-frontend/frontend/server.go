@@ -340,6 +340,14 @@ func (s *Server) register(c *conn, clientID string) byte {
 	}
 	old := s.sessions[clientID]
 	if s.cfg.Instance != "" {
+		if queues := s.queues.Load(); queues != nil {
+			for lane, queue := range queues.Lanes {
+				if !c.queueEpoch[lane].Equal(queue.Created) {
+					s.mu.Unlock()
+					return packets.ConnackServerUnavailable
+				}
+			}
+		}
 		if old == nil && !s.admitSuffix(clientID, c.grant.SuffixLimit) {
 			s.mu.Unlock()
 			return packets.ConnackQuotaExceeded

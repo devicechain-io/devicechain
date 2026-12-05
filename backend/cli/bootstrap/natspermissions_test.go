@@ -15,6 +15,7 @@ import (
 	assets "github.com/devicechain-io/dc-deploy"
 	"github.com/devicechain-io/dc-microservice/messaging"
 	"github.com/devicechain-io/dc-microservice/natsauth"
+	"github.com/nats-io/nats.go"
 )
 
 func TestPreviewProtectsItsBrokerSubjectsOnInstallAndUpgrade(t *testing.T) {
@@ -136,4 +137,50 @@ func TestTheInstanceRootDeclaresTheVariableTheFileSets(t *testing.T) {
 func TestAnInvalidInstanceStopsTheFileFromBeingWritten(t *testing.T) {
 	err := writeBrokerPermissionsVarFile(t.TempDir(), &State{Instance: "a.b", Values: map[string]string{"natsCalloutIssuerPublic": "AISSUER"}})
 	require.Error(t, err)
+}
+
+func TestPreviewQueueFencesSurviveDisablingThePreview(t *testing.T) {
+	for _, mode := range []mqtt5PreviewBroker{mqtt5BrokerOn, mqtt5BrokerDrain, mqtt5BrokerOff} {
+		doc, err := brokerPermissionsJSON("acme", true, nil, mode, false)
+		require.NoError(t, err)
+		var users map[string]map[string]natsauth.Permissions
+		require.NoError(t, json.Unmarshal([]byte(doc), &users))
+		shared := users[natsauth.AppAccount][natsauth.ServiceUser]
+		for _, lane := range messaging.MQTT5Lanes() {
+			stream := messaging.MQTT5QueueStream("acme", lane)
+			for _, verb := range []string{"STREAM.SNAPSHOT.", "STREAM.RESTORE.", "STREAM.PURGE.", "STREAM.MSG.GET.", "DIRECT.GET."} {
+				require.Contains(t, shared.Publish.Deny, "$JS.API."+verb+stream, "broker mode %d", mode)
+			}
+		}
+	}
+}
+
+func TestPreviewQueueFenceRemovalRequiresEveryStreamToBeAbsent(t *testing.T) {
+	for _, state := range []struct {
+		name string
+		err  error
+		want bool
+	}{
+		{"last queue survives", nil, false},
+		{"last queue cannot be read", nats.ErrTimeout, false},
+		{"every queue was deleted", nats.ErrStreamNotFound, true},
+	} {
+		t.Run(state.name, func(t *testing.T) {
+			last := messaging.MQTT5QueueStream("acme", messaging.MQTT5LaneReports)
+			absent := mqtt5StreamsAbsent(t.Context(), "acme", func(stream string, _ ...nats.JSOpt) (*nats.StreamInfo, error) {
+				if stream == last {
+					return nil, state.err
+				}
+				return nil, nats.ErrStreamNotFound
+			})
+			require.Equal(t, state.want, absent)
+		})
+	}
+	st := &State{Instance: "acme", Values: map[string]string{"natsCalloutIssuerPublic": "AISSUER", "natsServicePassword": "shared"},
+		mqtt5StreamsVerifiedAbsent: true}
+	root := t.TempDir()
+	require.NoError(t, writeBrokerPermissionsVarFile(root, st))
+	raw, err := os.ReadFile(filepath.Join(root, brokerPermissionsVarFile))
+	require.NoError(t, err)
+	require.NotContains(t, string(raw), "$JS.API.STREAM.SNAPSHOT."+messaging.MQTT5QueueStream("acme", messaging.MQTT5LaneEvents))
 }

@@ -329,7 +329,7 @@ func deployedAreas(ctx context.Context, typed *kubernetes.Clientset, instanceId 
 func brokerNamespace(opts HaVerifyOptions) string { return InstanceNamespace(opts.InstanceId) }
 
 // natsPods lists the broker pods, for the placement half of the check.
-func natsPods(ctx context.Context, typed *kubernetes.Clientset, namespace string) ([]corev1.Pod, error) {
+func natsPods(ctx context.Context, typed kubernetes.Interface, namespace string) ([]corev1.Pod, error) {
 	list, err := typed.CoreV1().Pods(namespace).List(ctx, metav1.ListOptions{
 		LabelSelector: natsPodSelector,
 	})
