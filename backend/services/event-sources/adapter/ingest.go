@@ -451,7 +451,16 @@ type Emitter struct {
 	// consciously — it is NEVER derived from device-controlled input.
 	authenticatedTransport bool
 	// async is the writer EmitPresenceAsync submits to; nil unless WithAsyncWriter set it.
-	async AsyncEventWriter
+	async        AsyncEventWriter
+	liveReadings func(tenant, source string, readings int) bool
+}
+
+// WithLiveReadingCredits gives authenticated adapters a locally funded spend
+// hook. BuildMeasurements runs before admission and attaches the charge only to
+// messages it built successfully.
+func (e *Emitter) WithLiveReadingCredits(spend func(tenant, source string, readings int) bool) *Emitter {
+	e.liveReadings = spend
+	return e
 }
 
 // WithAsyncWriter gives the emitter the writer EmitPresenceAsync submits to, and returns the
@@ -562,6 +571,10 @@ func (e *Emitter) BuildMeasurements(tenant, source, deviceToken string, samples 
 		msg, err := e.measurementMessage(tenant, source, deviceToken, piece, now, batchLatest)
 		if err != nil {
 			return nil, tooOld, err
+		}
+		if e.authenticatedTransport && e.liveReadings != nil {
+			n := len(piece)
+			msg = msg.WithLiveReadingCredit(func() bool { return e.liveReadings(tenant, source, n) })
 		}
 		msgs = append(msgs, msg)
 	}

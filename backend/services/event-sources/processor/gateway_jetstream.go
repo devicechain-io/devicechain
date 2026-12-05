@@ -190,7 +190,8 @@ type GatewayJetStreamSource struct {
 	meter MeterAt
 	// shares is the per-device allowance metered in front of the tenant's ceiling on both stages
 	// (UseDeviceShares). nil meters no device apart from its tenant.
-	shares *DeviceShares
+	shares       *DeviceShares
+	liveReadings LiveReadingSpend
 
 	// lc, when set (UseLagCredit), meters this source with the lag-credited gate instead of the age
 	// cutoff: the message stage here and the reading stage in the decode worker, which follows the
@@ -420,6 +421,7 @@ func (es *GatewayJetStreamSource) startPipeline(workers int) {
 	for w := 1; w <= workers; w++ {
 		worker := NewDecodeWorker(w, es.Id, es.Decoder, messages, es.readings, submit, es.failed)
 		worker.Uplinks = es.uplinkRun
+		worker.liveReadings = es.liveReadings
 		es.workers = append(es.workers, worker)
 		running.Add(1)
 		go func() {
@@ -934,6 +936,12 @@ func (es *GatewayJetStreamSource) shareStream() int {
 // default, meters each message against its tenant's ceiling alone.
 func (es *GatewayJetStreamSource) UseDeviceShares(shares *DeviceShares) {
 	es.shares = shares
+}
+
+// UseLiveReadingCredits installs a local spend hook for authenticated capture
+// traffic before the source starts.
+func (es *GatewayJetStreamSource) UseLiveReadingCredits(spend LiveReadingSpend) {
+	es.liveReadings = spend
 }
 
 // UsePlacementCheck installs per-tenant placement-only readiness before Start.

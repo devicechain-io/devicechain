@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/devicechain-io/dc-event-sources/model"
+	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/rs/zerolog/log"
 )
 
@@ -157,7 +158,8 @@ type DecodeWorker struct {
 	// Uplinks carries a device's raw payload (rawMessage.uplink) to its type's decoder. nil on a
 	// worker of a source that has no such route: such a payload is then recorded on failed-decode
 	// with its cause, never decoded as an envelope and never dropped without a word.
-	Uplinks *uplinkRunner
+	Uplinks      *uplinkRunner
+	liveReadings LiveReadingSpend
 }
 
 // Create a new decode worker. A nil readings panics: a worker built without the reading
@@ -260,6 +262,10 @@ func (wrk *DecodeWorker) Process() {
 				}
 				raw.settle(nil)
 			} else {
+				if raw.assertion.asserted && !raw.redelivery && raw.meterAt.IsZero() &&
+					(raw.metering.lc == nil || raw.metering.route != core.RouteBacklog) {
+					wrk.liveReadings.bind(event, raw.tenant, wrk.SourceId, readingsOf(payload))
+				}
 				wrk.Callback(wrk.SourceId, raw.tenant, event, payload, raw.dedupID, raw.settle)
 			}
 		} else {

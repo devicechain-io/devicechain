@@ -10,10 +10,12 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/devicechain-io/dc-event-sources/config"
+	"github.com/devicechain-io/dc-event-sources/credcheck"
 	"github.com/devicechain-io/dc-event-sources/model"
 	"github.com/devicechain-io/dc-event-sources/processor"
 	mscfg "github.com/devicechain-io/dc-microservice/config"
@@ -121,19 +123,44 @@ func TestHttpIngestAnswers503InsteadOfEvictingUnreadEvents(t *testing.T) {
 	t.Cleanup(func() { _ = NatsManager.Stop(context.Background()) })
 
 	source := EventSources[0].(*processor.HttpEventSource)
+	var spent atomic.Int64
+	check := quotaHTTPVerifier(func(_ context.Context, tenant string, presented credcheck.Presented) credcheck.Verdict {
+		if tenant == "acme" && presented.Id == "device-credential" {
+			return credcheck.Accepted
+		}
+		return credcheck.Rejected
+	})
+	source.UseIngestChecks(&processor.IngestChecks{Credential: check})
+	source.UseLiveReadingCredits(func(tenant, scope string, n int) bool {
+		if tenant != "acme" || scope != "http1" {
+			return false
+		}
+		spent.Add(int64(n))
+		return true
+	}, check)
 	source.Port = 0
 	require.NoError(t, source.Initialize(ctx))
 	require.NoError(t, source.Start(ctx))
 	t.Cleanup(func() { _ = source.Stop(context.Background()) })
 
+	post := func(tenant, body string) *http.Response {
+		t.Helper()
+		resp, err := http.Post("http://"+source.Addr()+"/inst-1/"+tenant+"/events", "application/json", strings.NewReader(body))
+		require.NoError(t, err)
+		_ = resp.Body.Close()
+		return resp
+	}
+	const valid = `{"device":"sensor-001","credentialType":"MQTT_BASIC","credentialId":"device-credential","eventType":"Measurement","payload":{"entries":[{"measurements":{"t":"1"}}]}}`
+	require.Equal(t, http.StatusBadRequest, post("acme", "{").StatusCode)
+	require.Equal(t, http.StatusUnauthorized, post("other", valid).StatusCode)
+	require.Equal(t, http.StatusUnauthorized, post("acme", strings.Replace(valid, "device-credential", "wrong", 1)).StatusCode)
+	require.Zero(t, spent.Load())
+
 	const posts = 30
 	statuses := make([]int, 0, posts)
 	retryAfter := ""
 	for i := 0; i < posts; i++ {
-		resp, err := http.Post("http://"+source.Addr()+"/inst-1/acme/events", "application/json",
-			strings.NewReader(`{"device":"sensor-001","eventType":"Measurement","payload":{"entries":[{"measurements":{"t":"1"}}]}}`))
-		require.NoError(t, err)
-		_ = resp.Body.Close()
+		resp := post("acme", valid)
 		statuses = append(statuses, resp.StatusCode)
 		if resp.StatusCode == http.StatusServiceUnavailable && retryAfter == "" {
 			retryAfter = resp.Header.Get("Retry-After")
@@ -165,11 +192,18 @@ func TestHttpIngestAnswers503InsteadOfEvictingUnreadEvents(t *testing.T) {
 		}
 	}
 	require.Equal(t, 18, accepted, "statuses %v: every event past 90%% of the ceiling must be refused", statuses)
+	require.EqualValues(t, accepted, spent.Load(), "only admitted publishes spend a shared credit")
 	require.Equal(t, uint64(18), info.State.LastSeq, "the stream must hold exactly the events that were answered 202")
 	require.Equal(t, http.StatusServiceUnavailable, statuses[posts-1], "statuses %v", statuses)
 	require.Equal(t, "10", retryAfter, "a backpressure 503 must say when to retry")
 	require.Equal(t, float64(posts-18), testutil.ToFloat64(BackpressureCounter.WithLabelValues("http1")),
 		"every refused POST is counted against its source")
+}
+
+type quotaHTTPVerifier func(context.Context, string, credcheck.Presented) credcheck.Verdict
+
+func (f quotaHTTPVerifier) Verify(ctx context.Context, tenant string, presented credcheck.Presented) credcheck.Verdict {
+	return f(ctx, tenant, presented)
 }
 
 type httpAdmitRouter struct{}

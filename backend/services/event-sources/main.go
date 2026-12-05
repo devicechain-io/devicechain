@@ -1106,16 +1106,9 @@ func buildEventSources(peers *svcclient.Peers) error {
 	// In lagCredit mode the gateway sources meter themselves in the lag-credited gate, and so do the
 	// sources with no stream (external MQTT, presence); HTTP, integrations and untrusted names keep the
 	// existing limiters either way.
-	var sharedReadings func(string, int) bool
-	if Microservice.InstanceConfiguration.Infrastructure.Messaging.FailedEventReplay {
-		sharedReadings = func(tenant string, n int) bool {
-			return NatsManager.AdmitIngestReadings(tenant, n)
-		}
-		readingGate = processor.WithSharedReadingAdmission(readingGate, sharedReadings, onReadingShed)
-	}
 	LagCredit = nil
 	if IngestMeteringMode == IngestMeteringLagCredit {
-		LagCredit = buildLagCreditIngest(sharedReadings)
+		LagCredit = buildLagCreditIngest()
 		legacyGate = processor.NewLagCreditRateGate(LagCredit, legacyGate)
 		readingGate = processor.NewLagCreditReadingGate(LagCredit, readingGate)
 	}
@@ -1581,11 +1574,12 @@ func buildMessage(source string, tenant string, event *model.UnresolvedEvent, pa
 	// a capture message redelivered after a crash between publish and ack is stored
 	// once rather than twice. It is empty for a transport with no capture sequence
 	// (HTTP, external MQTT), which publishes no dedup header at all.
-	return ctx, messaging.Message{
+	message := messaging.Message{
 		Key:     []byte(event.Device),
 		Value:   bytes,
 		DedupID: dedupID,
-	}, true
+	}
+	return ctx, message.WithLiveReadingCredit(event.LiveReadingCredit), true
 }
 
 // recordMarshalFailureEvidence routes an event that could not be marshalled to the failed-decode

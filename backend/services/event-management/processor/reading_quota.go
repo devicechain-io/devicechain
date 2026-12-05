@@ -1,0 +1,104 @@
+// Copyright The DeviceChain Authors
+// SPDX-License-Identifier: Apache-2.0
+
+package processor
+
+import (
+	"context"
+	"crypto/tls"
+	"crypto/x509"
+	"errors"
+	"net/http"
+	"time"
+
+	"github.com/devicechain-io/dc-event-management/model"
+	"github.com/devicechain-io/dc-microservice/core"
+	"github.com/devicechain-io/dc-microservice/readingquota"
+)
+
+// NewReadingQuotaServer builds a dedicated listener for the quota authority.
+// Its issuer pool and versioned ceiling source come from deployment wiring.
+func NewReadingQuotaServer(addr, instance string, identity tls.Certificate, sources *x509.CertPool,
+	api *model.Api, ceiling ReplayCeilingSource, inactive func(string) bool,
+) (*http.Server, error) {
+	if addr == "" || instance == "" || api == nil || ceiling == nil || inactive == nil {
+		return nil, errors.New("reading quota requires its own listener, ledger and tenant authorities")
+	}
+	tlsConfig, err := readingquota.ServerTLS(identity, sources)
+	if err != nil {
+		return nil, err
+	}
+	return &http.Server{
+		Addr: addr, TLSConfig: tlsConfig,
+		Handler:           readingquota.Handler(instance, quotaAuthority{api: api, ceiling: ceiling, inactive: inactive}, 16),
+		ReadHeaderTimeout: time.Second, ReadTimeout: 2 * time.Second, WriteTimeout: 3 * time.Second,
+		IdleTimeout: 30 * time.Second, MaxHeaderBytes: 4096,
+	}, nil
+}
+
+type quotaAuthority struct {
+	api      *model.Api
+	ceiling  ReplayCeilingSource
+	inactive func(string) bool
+}
+
+func (a quotaAuthority) Issue(ctx context.Context, source readingquota.Source, req readingquota.Issue) (readingquota.Grant, error) {
+	ctx = core.WithTenant(ctx, source.Tenant)
+	if a.inactive == nil || a.inactive(source.Tenant) {
+		return readingquota.Grant{}, readingquota.ErrPermission
+	}
+	if a.ceiling == nil {
+		return readingquota.Grant{}, readingquota.ErrUnavailable
+	}
+	resolve := func(ctx context.Context) model.ReplayQuotaCeiling { return a.ceiling(ctx, source.Tenant) }
+	reservation, err := a.api.IssueReplayQuota(ctx, resolve(ctx).WithAuthority(resolve), model.ReplayQuotaIssue{
+		RequestID: req.RequestID, Tokens: req.Tokens, Holder: source.Holder, Scope: source.Scope,
+		Generation: int64(source.Generation),
+	})
+	if err != nil {
+		return readingquota.Grant{}, controlQuotaError(err)
+	}
+	return readingquota.Grant{ID: reservation.ID, RequestID: reservation.RequestID, Generation: uint64(reservation.Generation),
+		Tokens: reservation.Tokens, Open: reservation.State == model.ReplayQuotaOpen}, nil
+}
+
+func (a quotaAuthority) Close(ctx context.Context, source readingquota.Source, req readingquota.Close) error {
+	ctx = core.WithTenant(ctx, source.Tenant)
+	return controlQuotaError(a.api.CloseSourceReplayQuota(ctx, source, req.ID, req.Spent))
+}
+
+func (a quotaAuthority) Probe(ctx context.Context, source readingquota.Source) error {
+	ctx = core.WithTenant(ctx, source.Tenant)
+	if a.inactive == nil || a.inactive(source.Tenant) {
+		return readingquota.ErrPermission
+	}
+	if a.ceiling == nil || a.ceiling(ctx, source.Tenant).Version <= 0 {
+		return readingquota.ErrUnavailable
+	}
+	account, err := a.api.ReplayQuota(ctx)
+	if err != nil {
+		return err
+	}
+	generation := int64(1)
+	if account != nil {
+		generation = account.Generation
+	}
+	if generation != int64(source.Generation) {
+		return readingquota.ErrStale
+	}
+	return nil
+}
+
+func controlQuotaError(err error) error {
+	switch {
+	case errors.Is(err, model.ErrReplayQuotaGeneration):
+		return readingquota.ErrStale
+	case errors.Is(err, model.ErrReplayQuotaExhausted):
+		return readingquota.ErrExhausted
+	case errors.Is(err, model.ErrReplayQuotaNotOwner), errors.Is(err, model.ErrReplayQuotaNotFound),
+		errors.Is(err, model.ErrReplayQuotaHolderFenced), errors.Is(err, model.ErrReplayQuotaRequestConflict):
+		return readingquota.ErrPermission
+	default:
+		return err
+	}
+}

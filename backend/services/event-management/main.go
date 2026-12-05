@@ -201,9 +201,6 @@ func createNatsComponents(nmgr *messaging.NatsManager) error {
 		if err := failedReplay.WritersDrained(context.Background()); err != nil {
 			return err
 		}
-		if err := nmgr.ServeIngestReadingAdmission(context.Background(), failedReplay.AdmitLiveReadings); err != nil {
-			return err
-		}
 		lifecycleLock, err = nmgr.NewReplayDeviceFence()
 		if err != nil && !errors.Is(err, messaging.ErrReplayDeviceFenceTTL) {
 			return err

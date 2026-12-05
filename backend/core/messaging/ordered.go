@@ -293,6 +293,20 @@ func (o *orderedWriter) publishGuardedAck(ctx context.Context, msg Message, done
 		finished := done
 		done = func(err error) { finishPublish(spans, err); finished(err) }
 	}
+	if msg.liveReadingCredit != nil && !msg.BypassBackpressure {
+		if err := o.nmgr.publishBackpressure(ctx, o.suffix); err != nil {
+			o.pending <- orderedPending{err: err, reported: true, done: done}
+			return
+		}
+	}
+	conn := o.conn.Load()
+	if conn == nil {
+		conn = o.nmgr.nc
+	}
+	if err := msg.spendLiveReadingCredit(conn, nm); err != nil {
+		o.pending <- orderedPending{err: err, reported: true, done: done}
+		return
+	}
 	fut, err := o.js.PublishMsgAsync(nm)
 	if err != nil {
 		o.pending <- orderedPending{err: err, brokerFailed: true, sent: sent, done: done}
