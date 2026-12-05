@@ -177,8 +177,22 @@ func TestTheTableCoversEveryCreateMutation(t *testing.T) {
 		covered[e.Mutation] = true
 	}
 	for name := range declared {
+		if reason, ok := unprobedCreates[name]; ok {
+			if covered[name] {
+				t.Errorf("%s is listed in unprobedCreates (%s) but also has a row; drop one", name, reason)
+			}
+			continue
+		}
 		if !covered[name] {
 			t.Errorf("%s has no row in the table, so nothing this drill does would notice it break", name)
+		}
+	}
+	for name, reason := range unprobedCreates {
+		if !declared[name] {
+			t.Errorf("unprobedCreates names %s, which no served schema declares", name)
+		}
+		if strings.TrimSpace(reason) == "" {
+			t.Errorf("unprobedCreates names %s with no reason", name)
 		}
 	}
 

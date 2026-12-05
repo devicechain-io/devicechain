@@ -70,6 +70,16 @@ var clientVariables = map[string]map[string]any{
 	},
 }
 
+// peerOperationDocuments are GraphQL-shaped strings that are NOT sent to a GraphQL
+// schema: core/sharelink's two documents are the registered operation identifiers of the
+// share-link peer endpoints (sharelink.Peer matches the document text and decodes the
+// input itself; no schema declares ShareEligibilityInput or ShareReadInput), so they
+// have nothing to be valid against and no cost to measure. Keyed by operation name.
+var peerOperationDocuments = map[string]bool{
+	"ShareEligibility":  true,
+	"ShareMeasurements": true,
+}
+
 // servedSchemaUnderTest is one served schema file, parsed as a service parses it.
 type servedSchemaUnderTest struct {
 	path   string
@@ -96,6 +106,19 @@ func servedSchemas(t *testing.T) []servedSchemaUnderTest {
 			out = append(out, servedSchemaUnderTest{path: filepath.ToSlash(s.Path), schema: MustParseSchema(string(sdl), nil)})
 		}
 	}
+	// Two real GraphQL schemas that are not a service's graphql/ directory: the public
+	// share endpoint's own schema (embedded by dashboard-management) and user-management's
+	// one-query membership verifier (identity/member_verify.go memberVerifySchema, mirrored
+	// here because it is an unexported constant; the sharecheck package's own test pins the
+	// client's query against the real thing).
+	shareSDL, err := os.ReadFile(filepath.Join(repoRoot, "backend", "services", "dashboard-management", "model", "public_share.graphql"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	out = append(out,
+		servedSchemaUnderTest{path: "dashboard-management/model/public_share.graphql", schema: MustParseSchema(string(shareSDL), nil)},
+		servedSchemaUnderTest{path: "user-management/identity/member_verify", schema: MustParseSchema(`type Query { verifyMembership(tenant: String!, membership: ID!, generation: String!): Boolean! }`, nil)},
+	)
 	if len(out) < 10 {
 		t.Fatalf("found only %d served schemas; the sweep would check against almost nothing", len(out))
 	}
@@ -390,6 +413,9 @@ func measureClientDocuments(t *testing.T) (all []measured, unmatched []string, p
 				m.aliases = max(m.aliases, maxFieldAliases(op, fragments, s.schema.model, vars))
 			}
 			all = append(all, m)
+		}
+		if !found && peerOperationDocuments[opName(d.text)] {
+			continue
 		}
 		if !found {
 			unmatched = append(unmatched, fmt.Sprintf("%s: valid against no served schema: %v\n%s", d.where, fewest, d.text))

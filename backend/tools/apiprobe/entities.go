@@ -1910,7 +1910,20 @@ func otherWrites() int {
 	return len(seen)
 }
 
-const tenantCreateMutations = 38
+const tenantCreateMutations = 39
+
+// unprobedCreates names the create mutations the table deliberately has NO row for, and why.
+// The count above still includes them, so the coverage message keeps saying "N of 39" and
+// the gap stays visible; this map only lets TestTheTableCoversEveryCreateMutation tell a
+// reasoned gap from a forgotten row. An entry here is a claim that a row CANNOT be seeded,
+// not that it is inconvenient.
+var unprobedCreates = map[string]string{
+	"createDashboardShareLink": "share links are off unless the deployment lists the tenant in " +
+		"DC_DASHBOARD_SHARE_LINK_TENANTS (an environment setting of the dashboard-management pods, " +
+		"not tenant data), so on an instance the drill seeds the mutation is refused by design; it " +
+		"also needs a published dashboard version and a customer share. Covered instead by the " +
+		"dashboard-management model and graphql tests and the share-link CI checks.",
+}
 
 // tenantPublishMutations is the same claim for publishes, measured the same way by
 // TestThePublishDenominatorMatchesTheSchemas. Separate from the count above because

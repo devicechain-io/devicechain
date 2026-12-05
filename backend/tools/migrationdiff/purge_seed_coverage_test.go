@@ -120,6 +120,7 @@ var purgeSeedExemptions = map[string]string{
 	"command-delivery.purged_tenants":                            purgeTombstone,
 	"dashboard-management.audit_events":                          sharedJournal,
 	"dashboard-management.dashboard_management_migrations":       migrationTable,
+	"dashboard-management.dashboard_share_budgets":               "Not tenant data: global per-bucket request counters of the public share endpoint, keyed by a server-derived bucket name with no tenant column; the purge catalog carries the reasoned exemption.",
 	"dashboard-management.dashboard_shares":                      representedTenantPredicate,
 	"dashboard-management.purged_tenants":                        purgeTombstone,
 	"device-management.agent_actuation_fences":                   representedTenantPredicate,

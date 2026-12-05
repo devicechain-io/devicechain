@@ -22,7 +22,8 @@ func TestPostgresRoleNarrowingAdvancesConcurrentHolderGrant(t *testing.T) {
 	require.NoError(t, store.CreateRole(ctx, &role))
 	person := Identity{Email: "author@example.com", Enabled: true}
 	require.NoError(t, store.sys(ctx).Create(&person).Error)
-	tenant := Tenant{Token: "acme", Enabled: true, PurgeState: PurgeActive}
+	tier := seedTier(t, store, "share-tier")
+	tenant := Tenant{Token: "acme", Enabled: true, PurgeState: PurgeActive, TierID: tier.ID}
 	require.NoError(t, store.CreateTenant(ctx, &tenant))
 	holder := Membership{TenantId: tenant.Token, IdentityID: person.ID, Enabled: true}
 	require.NoError(t, store.sys(ctx).Create(&holder).Error)
