@@ -1067,6 +1067,14 @@ The connectors service is shedding outbound actions the detection engine admitte
 
 **What it means and what to do.** For at least 15 minutes, ‹job› has shed ‹action› dispatches for being over their tenant's outbound rate. The detection engine meters the same ceiling on the same timeline and sheds over-quota actions before dispatching them, so these were admitted at one end and refused at the other: the two ends disagree about the ceiling. The usual cause is the platform default configured differently for event-processing and outbound-connectors (outboundCallsPerSecond and outboundBurst must match), or one of them metering at the default because it cannot read tenant ceilings (see TenantsMeteredAtPlatformDefault), or sends that are failing and being retried, since every retry is metered again here and only once at the source. Each shed dispatch is dead-lettered with reason rate_limited; inspect them with `dcctl dead-letters`.
 
+### GraphQLSubscriptionAdmissionUnshared {#graphqlsubscriptionadmissionunshared}
+
+**Severity:** `warning` · **Rule group:** `devicechain.governance`
+
+GraphQL subscriptions were admitted without a shared count
+
+**What it means and what to do.** ‹job› admitted GraphQL subscriptions using only its replica-local counts. Check JetStream and access to the subscription occupancy bucket. Each replica still enforces the allowance locally, so together they can admit more than a tenant's allowance until shared counting recovers.
+
 ### RateLimiterOverflowInUse {#ratelimiteroverflowinuse}
 
 **Severity:** `warning` · **Rule group:** `devicechain.governance`

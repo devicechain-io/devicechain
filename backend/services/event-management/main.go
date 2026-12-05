@@ -491,6 +491,7 @@ func afterMicroserviceInitialized(ctx context.Context) error {
 
 	infra := Microservice.InstanceConfiguration.Infrastructure
 	peers := svcclient.NewPeers(infra, Microservice.FunctionalArea)
+	subscriptionPeer, subscriptionPeerErr := peers.UserManagement(auth.TenantRead)
 
 	// Auth degrades instead of failing startup (ADR-022 decision 3): fetch the
 	// validator in the background and gate the data plane on readiness rather
@@ -507,6 +508,7 @@ func afterMicroserviceInitialized(ctx context.Context) error {
 	// which store, which migrations, which oncreate callback, which schema, and the wiring
 	// in AfterRdb that has to happen between two of the constructions.
 	Svc = service.New(Microservice, service.Spec{
+		GovernanceRefreshes: true,
 		Rdb: &service.RdbSpec{
 			AppendOnly: appendOnlyModels,
 			// 🔴 THE EVENT STORE, NOT THE RELATIONAL ONE. This service's tables are
@@ -639,7 +641,8 @@ func afterMicroserviceInitialized(ctx context.Context) error {
 		},
 		Nats: &service.NatsSpec{OnCreate: createNatsComponents},
 		GraphQL: &service.GraphQLSpec{
-			Schema: graphql.SchemaContent,
+			Schema:                graphql.SchemaContent,
+			SubscriptionAllowance: governance.SubscriptionAllowanceFromSeam(subscriptionPeer, subscriptionPeerErr),
 			Resolver: func() interface{} {
 				return graphql.NewSchemaResolver(failedReplay, infra.Messaging.FailedEventReplay)
 			},

@@ -87,6 +87,10 @@ type GraphQLManager struct {
 	// Nil counts each tenant's subscriptions inside this process only. It is read only
 	// by a schema with a Subscription root; no other schema builds a ledger.
 	SubscriptionOccupancy occupancy.Store
+
+	// SubscriptionAllowance reads a tenant's tier ceiling. A nil reader or a
+	// non-positive result inherits the instance allowance.
+	SubscriptionAllowance func(tenant string) int
 	// subscriptionLease overrides the shared count's entry lifetime for tests, which
 	// must see lines outlive several leases in seconds rather than minutes. Zero is the
 	// bucket's lifetime, which is the only value production has.
@@ -171,7 +175,7 @@ func (gql *GraphQLManager) ExecuteInitialize(context.Context) error {
 		// Microservice the frame ceiling above is floored for.
 		gql.subscriptions.Occupancy = newSubscriptionLedger(gql.SubscriptionOccupancy,
 			gql.Microservice.InstanceConfiguration.Infrastructure.GraphQL.MaxSubscriptionsPerTenant,
-			gql.subscriptionLease)
+			gql.subscriptionLease, gql.SubscriptionAllowance)
 		ws = gql.subscriptions
 	}
 

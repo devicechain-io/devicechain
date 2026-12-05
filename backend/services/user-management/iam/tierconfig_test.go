@@ -27,11 +27,11 @@ func TestTierConfigKeysCoverEveryDimension(t *testing.T) {
 	}
 	// Two keys per dimension (rate + burst), plus the standalone non-dimension keys: the
 	// shed priority, the HELD-command ceiling, the three geofence caps and the calculated-
-	// metrics ceiling, the integrations and rule ceilings and the MFA floor flag. This +9 is the
+	// metrics ceiling, the integrations, rule and subscription ceilings and the MFA floor flag. This +10 is the
 	// guard that a standalone key is neither dropped nor accidentally duplicated per
 	// dimension, and bumping it is meant to be a conscious act: a key that lands without it
 	// fails here.
-	require.Len(t, TierConfigKeys(), len(dims)*2+9)
+	require.Len(t, TierConfigKeys(), len(dims)*2+10)
 }
 
 // TestTierConfigKeysMatchTheKnownDimensions is the half the test above cannot do.
@@ -74,6 +74,7 @@ func TestTierConfigKeysMatchTheKnownDimensions(t *testing.T) {
 		// The inbound-integrations ceiling — standalone, zero legal, default 5.
 		"integrationsPerTenant",
 		"rulesPerTenant",
+		"subscriptionsPerTenant",
 		// The MFA floor — the one boolean key: a flag, not a ceiling, with no override column.
 		"mfaRequired",
 	}, TierConfigKeys())
@@ -157,4 +158,20 @@ func TestTierRateAndBurstReads(t *testing.T) {
 	}}
 	require.Nil(t, junk.RateFor(governance.Ingest))
 	require.Nil(t, junk.BurstFor(governance.Ingest))
+}
+
+func TestSubscriptionAllowanceTierConfig(t *testing.T) {
+	const key = "subscriptionsPerTenant"
+	for _, value := range []any{0, -1, 1.5, 2147483648.0, "10", nil} {
+		cfg := map[string]any{key: value}
+		require.ErrorContains(t, ValidateTierConfig(cfg), "tier setting "+`"subscriptionsPerTenant"`)
+		require.Nil(t, (&TenantTier{Config: cfg}).SubscriptionsPerTenant())
+	}
+	cfg := map[string]any{key: float64(42)}
+	require.NoError(t, ValidateTierConfig(cfg))
+	got := (&TenantTier{Config: cfg}).SubscriptionsPerTenant()
+	require.NotNil(t, got)
+	require.Equal(t, 42, *got)
+	require.NoError(t, ValidateTierConfig(nil))
+	require.Nil(t, (&TenantTier{}).SubscriptionsPerTenant())
 }
