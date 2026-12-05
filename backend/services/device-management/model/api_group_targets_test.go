@@ -331,3 +331,58 @@ func TestABatchCannotTargetAnotherTenantsGroup(t *testing.T) {
 	}
 	assert.Equal(t, RejectGroupNotFound, page.Code)
 }
+
+// TestAStaticPageSkipsDeletedMembersWithoutEndingEarly. A static page is read in two steps
+// (the group's edge ids, then the live devices they name), so a page of edge ids can name
+// fewer devices than ids: an edge whose device was deleted, or two edges naming one device.
+// The page must still fill to its limit from the edges after, and only an edge page that runs
+// out may end the walk: a page cut short by a deleted member would read as the END of the
+// group, and every member after it would never be targeted.
+func TestAStaticPageSkipsDeletedMembersWithoutEndingEarly(t *testing.T) {
+	api, ctx := newGroupMemberTestApi(t)
+	ids := map[string]uint{}
+	for i := 1; i <= 5; i++ {
+		token := fmt.Sprintf("d%d", i)
+		ids[token] = seedDeviceWithClimate(t, api, ctx, token, "")
+	}
+	if _, err := api.CreateEntityGroup(ctx, &EntityGroupCreateRequest{Token: "fleet", MemberType: "device"}); err != nil {
+		t.Fatalf("create static group: %v", err)
+	}
+	edge := func(token, device string) *EntityRelationshipCreateRequest {
+		return &EntityRelationshipCreateRequest{
+			Token: token, RelationshipType: MembershipRelationshipType,
+			SourceType: string(entity.TypeGroup), Source: "fleet",
+			TargetType: entity.TypeDevice.String(), Target: device,
+		}
+	}
+	// d3 is named twice; d2 (inside the first page) and d5 (the group's last member) are
+	// deleted after their edges exist, which leaves the edges in place.
+	if _, err := api.CreateEntityRelationships(ctx, []*EntityRelationshipCreateRequest{
+		edge("e1", "d1"), edge("e2", "d2"), edge("e3", "d3"), edge("e3b", "d3"), edge("e4", "d4"), edge("e5", "d5"),
+	}); err != nil {
+		t.Fatalf("add member edges: %v", err)
+	}
+	for _, gone := range []string{"d2", "d5"} {
+		if err := api.RDB.DB(ctx).Where("token = ?", gone).Delete(&Device{}).Error; err != nil {
+			t.Fatalf("delete %s: %v", gone, err)
+		}
+	}
+
+	first, err := api.ResolveDeviceGroupTargets(ctx, "fleet", nil, 0, 2)
+	if err != nil {
+		t.Fatalf("first page: %v", err)
+	}
+	assert.Equal(t, []string{"d1", "d3"}, first.DeviceTokens,
+		"the deleted d2 takes no slot: the page fills from the edges after it, and d3 is on it once")
+	assert.Equal(t, uint64(ids["d3"]), first.NextCursor, "a full page carries its last device as the cursor")
+
+	second, err := api.ResolveDeviceGroupTargets(ctx, "fleet", nil, first.NextCursor, 2)
+	if err != nil {
+		t.Fatalf("second page: %v", err)
+	}
+	assert.Equal(t, []string{"d4"}, second.DeviceTokens, "the deleted d5 is nobody's target")
+	assert.Zero(t, second.NextCursor, "the edges ran out, so the short page is the last one")
+
+	assert.Equal(t, []string{"d1", "d3", "d4"}, walkAll(t, api, ctx, "fleet", 1),
+		"a one-device page walks past every deleted member to the end")
+}

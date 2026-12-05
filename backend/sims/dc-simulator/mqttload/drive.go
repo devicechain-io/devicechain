@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"math"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/devicechain-io/dc-simulator/sim"
@@ -15,9 +16,10 @@ import (
 
 // DriveSpec is the load a Drive applies.
 type DriveSpec struct {
-	// Rate is the total events per second across the fleet; each device publishes at
-	// Rate/devices, staggered so the fleet's load is smooth rather than a burst per interval.
+	// Rate is the total events per second across the fleet; each device averages Rate/devices.
 	Rate float64
+	// Burst changes the timing within each bursty device's cycle at the same average rate.
+	Burst Burst
 	// Duration is how long to publish. The drive then waits for the publishes still in flight
 	// (up to AckTimeout) so the accounting is complete.
 	Duration time.Duration
@@ -47,10 +49,11 @@ func (s DriveSpec) Validate(devices int) error {
 	if s.ReportInterval < 0 {
 		return fmt.Errorf("report interval %s is negative", s.ReportInterval)
 	}
-	if per := s.perDeviceInterval(devices); per < time.Millisecond {
+	per := s.perDeviceInterval(devices)
+	if per < time.Millisecond {
 		return fmt.Errorf("rate %.0f/s over %d devices is one event every %s per device: below the 1ms the sender can keep time at; add devices", s.Rate, devices, per)
 	}
-	return nil
+	return s.Burst.validate(devices, per)
 }
 
 func (s DriveSpec) perDeviceInterval(devices int) time.Duration {
@@ -63,6 +66,9 @@ type DriveResult struct {
 	Start, End, Drained time.Time
 	Intervals           []Interval
 	TargetRate          float64
+	BurstDevices        int
+	CompleteBursts      int64
+	BrokenBursts        int64
 }
 
 // Drive publishes spec.Rate events per second across the fleet for spec.Duration, open loop:
@@ -76,25 +82,27 @@ func (f *Fleet) Drive(ctx context.Context, spec DriveSpec, led *sim.IdentityLedg
 	if err := spec.Validate(len(f.sessions)); err != nil {
 		return DriveResult{}, err
 	}
-	interval := spec.perDeviceInterval(len(f.sessions))
-
 	var wg sync.WaitGroup
 	start := time.Now()
 	stopAt := start.Add(spec.Duration)
 	sendCtx, stopSending := context.WithDeadline(ctx, stopAt)
 	defer stopSending()
 
+	var plannedBursts int64
+	var completeBursts atomic.Int64
 	for _, s := range f.sessions {
+		schedule := spec.schedule(start, s.idx, len(f.sessions))
+		plannedBursts += schedule.plannedBursts(stopAt)
 		wg.Add(1)
-		go func(s *session) {
+		go func(s *session, schedule deviceSchedule) {
 			defer wg.Done()
-			// Stagger the first tick across one interval so the fleet is spread evenly.
-			offset := time.Duration(float64(interval) * float64(s.idx) / float64(len(f.sessions)))
-			s.drive(sendCtx, ctx, spec, interval, start.Add(offset), led)
-		}(s)
+			if complete := s.drive(sendCtx, ctx, spec, schedule, led); complete > 0 {
+				completeBursts.Add(complete)
+			}
+		}(s, schedule)
 	}
 
-	res := DriveResult{Start: start, TargetRate: spec.Rate}
+	res := DriveResult{Start: start, TargetRate: spec.Rate, BurstDevices: spec.Burst.deviceCount(len(f.sessions))}
 	repDone := make(chan struct{})
 	var repMu sync.Mutex
 	if spec.ReportInterval > 0 {
@@ -130,6 +138,8 @@ func (f *Fleet) Drive(ctx context.Context, spec DriveSpec, led *sim.IdentityLedg
 	}
 	wg.Wait() // every device has drained its in-flight publishes
 	<-repDone
+	res.CompleteBursts = completeBursts.Load()
+	res.BrokenBursts = plannedBursts - res.CompleteBursts
 	res.Drained = time.Now()
 	if err := ctx.Err(); err != nil {
 		return res, fmt.Errorf("drive aborted: %w", err)
@@ -157,9 +167,11 @@ func (f *Fleet) interval(prev Snapshot, at time.Duration) (Interval, Snapshot) {
 // drive is one device's open-loop sender and reaper, a single goroutine so its in-flight list
 // needs no lock. sendCtx ends the sending; abort (the caller's context) ends everything, and
 // whatever is still in flight then is settled as unknown.
-func (s *session) drive(sendCtx, abort context.Context, spec DriveSpec, interval time.Duration, first time.Time, led *sim.IdentityLedger) {
+func (s *session) drive(sendCtx, abort context.Context, spec DriveSpec, schedule deviceSchedule, led *sim.IdentityLedger) int64 {
 	var q []*pending
-	next := first
+	var lastStamp time.Time
+	var completeBursts int64
+	sentInBurst := 0
 	k := 0
 	timer := time.NewTimer(time.Hour)
 	defer timer.Stop()
@@ -189,7 +201,7 @@ func (s *session) drive(sendCtx, abort context.Context, spec DriveSpec, interval
 		// poll when the head's token closed without a PUBACK.
 		var wake time.Time
 		if sending {
-			wake = next
+			wake = schedule.next()
 		}
 		var headDone <-chan struct{}
 		if len(q) > 0 {
@@ -221,7 +233,7 @@ func (s *session) drive(sendCtx, abort context.Context, spec DriveSpec, interval
 			for _, p := range q {
 				settle(p, result{err: abort.Err(), latency: time.Since(p.sentAt)})
 			}
-			return
+			return completeBursts
 		case <-sendDone:
 			sending = false
 			continue
@@ -233,24 +245,28 @@ func (s *session) drive(sendCtx, abort context.Context, spec DriveSpec, interval
 			continue
 		}
 		now = time.Now()
-		if now.Before(next) {
+		if deadline, _ := sendCtx.Deadline(); !now.Before(deadline) {
+			sending = false
 			continue
 		}
-		// A tick: late by more than a whole interval means the sender fell behind; the missed
-		// ticks are dropped so they cannot arrive as a burst.
-		if late := now.Sub(next); late >= interval {
-			missed := int64(late / interval)
+		if now.Before(schedule.next()) {
+			continue
+		}
+		if missed := schedule.skipExpired(now); missed > 0 {
 			s.f.Counters.Overruns.Add(missed)
-			next = next.Add(time.Duration(missed) * interval)
 			k += int(missed)
 		}
+		if schedule.member == 0 {
+			sentInBurst = 0
+		}
 		k++
-		next = next.Add(interval)
+		schedule.advance()
 		if len(q) >= s.f.cfg.MaxInflight {
 			s.f.Counters.SkippedInflight.Add(1)
 			continue
 		}
-		stamp := sim.EventTimestamp()
+		lastStamp = nextEventTime(now, lastStamp)
+		stamp := lastStamp.Format(time.RFC3339Nano)
 		payload, err := sim.MeasurementPayload(map[string]float64{spec.MetricKey: value(s.idx, k)}, stamp, spec.PadBytes)
 		var body []byte
 		if err == nil {
@@ -266,7 +282,14 @@ func (s *session) drive(sendCtx, abort context.Context, spec DriveSpec, interval
 			continue
 		}
 		q = append(q, p)
+		if schedule.size > 1 {
+			sentInBurst++
+			if sentInBurst == schedule.size {
+				completeBursts++
+			}
+		}
 	}
+	return completeBursts
 }
 
 // value is the reading device idx reports on its k-th tick: a smooth bounded wave, the same

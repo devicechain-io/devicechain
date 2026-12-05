@@ -472,6 +472,9 @@ func (api *Api) createDevice(ctx context.Context, request *DeviceCreateRequest, 
 	if err != nil {
 		return nil, err
 	}
+	if generation != 0 {
+		api.invalidateDeviceGeneration(created.TenantId, created.Token)
+	}
 	// Roster the new device with event-processing (ADR-051 slice 4c-2), POST-COMMIT and
 	// best-effort, so the DETECT engine can arm absence for it even if it never reports.
 	// The entry is read back (rosterEntries): the profile its just-bound type adopts, and

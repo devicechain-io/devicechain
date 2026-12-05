@@ -101,12 +101,14 @@ func catalogBoot(t *testing.T, failStage string, legacyLock bool, afterStart fun
 	prevOrphanSweep := AttributeOrphanSweep
 	prevFleetExpirySweep := FleetExpirySweep
 	prevControlClaimSweep := ControlClaimSweep
+	prevFloorWriter, prevFloorStop := controlFloorWriter, stopControlFloorRelay
 	prevPeers := servicePeers
 	prevPin := IssuerPin
 	prevKill, prevAccounting, prevAccountant, prevSharding := AgentKillConsumer, DecodeAccounting, DecodeAccountant, stopStreamSharding
 	ProvisioningTenants = nil
 	// A failed start must not inherit another test's consumers or background tasks.
 	NatsManager, Api, CachedApi = nil, nil, nil
+	controlFloorWriter, stopControlFloorRelay = nil, nil
 	InboundEventsProcessor, RaiseAlarmConsumer, DeviceReportsConsumer, AgentKillConsumer = nil, nil, nil, nil
 	AgentEffectsDrain, EntityDeletionDrain, AlarmEventDrain, OwnershipDrain = nil, nil, nil, nil
 	SessionKickDrain, AgentProposalReaper, AlarmPositionClassifier, CreateEnrollMarkerHeal = nil, nil, nil, nil
@@ -128,6 +130,7 @@ func catalogBoot(t *testing.T, failStage string, legacyLock bool, afterStart fun
 		AgentKillConsumer, DecodeAccounting, DecodeAccountant, stopStreamSharding = prevKill, prevAccounting, prevAccountant, prevSharding
 		FleetExpirySweep = prevFleetExpirySweep
 		ControlClaimSweep = prevControlClaimSweep
+		controlFloorWriter, stopControlFloorRelay = prevFloorWriter, prevFloorStop
 	})
 
 	issuer, err := nkeys.CreateAccount()
@@ -161,7 +164,7 @@ func catalogBoot(t *testing.T, failStage string, legacyLock bool, afterStart fun
 	servicePeers = svcclient.NewPeers(Microservice.InstanceConfiguration.Infrastructure, Microservice.FunctionalArea)
 	safetyGates = service.FromManagers(Microservice, service.Managers{}).SafetyGates()
 
-	db := putest.NewSQLiteDB(t, append(credentialTables(), &model.EntityAttribute{}, &model.AttributeGeneration{}, &model.PendingOwnershipFact{}, &model.PendingEntityDeletion{}, &model.PendingAlarmEvent{}, &model.PendingSessionKick{}, &model.PendingRevocationKick{}, &model.PendingCertificateRetirementKick{}, &model.PendingRevocationExpansion{}, &model.PendingRevocationExpansionSerial{}, &model.AgentProposal{}, &model.DeviceConfigurationReport{}, &model.FleetOperation{}, &model.FleetOperationLine{}, &model.FleetOperationEvent{})...)
+	db := putest.NewSQLiteDB(t, append(credentialTables(), &model.EntityAttribute{}, &model.AttributeGeneration{}, &model.PendingOwnershipFact{}, &model.PendingEntityDeletion{}, &model.PendingAlarmEvent{}, &model.PendingSessionKick{}, &model.PendingRevocationKick{}, &model.PendingCertificateRetirementKick{}, &model.PendingRevocationExpansion{}, &model.PendingRevocationExpansionSerial{}, &model.AgentProposal{}, &model.DeviceConfigurationReport{}, &model.FleetOperation{}, &model.FleetOperationLine{}, &model.FleetOperationEvent{}, &model.ControlClaimHead{})...)
 	RdbManager = &rdb.RdbManager{Database: db}
 	DeviceSecretKey = dmtest.DeviceSecretKey()
 	SecretTransit = testTransit(t)
@@ -243,6 +246,14 @@ func catalogBoot(t *testing.T, failStage string, legacyLock bool, afterStart fun
 
 	ctx := context.Background()
 	cleanup := func() error { return nil }
+	var stopRelay func()
+	relayStopped := false
+	t.Cleanup(func() {
+		if stopRelay != nil && !relayStopped {
+			stopRelay()
+			t.Error("catalog cleanup did not stop the control-floor relay")
+		}
+	})
 	t.Cleanup(func() { require.NoError(t, cleanup(), "catalog cleanup after stage %q", failStage) })
 	checkCleanup := func() {
 		t.Helper()
@@ -287,6 +298,13 @@ func catalogBoot(t *testing.T, failStage string, legacyLock bool, afterStart fun
 	}
 	t.Log("catalog boot: starting managers, consumers and callout")
 	err = afterMicroserviceStarted(ctx)
+	stopRelay = stopControlFloorRelay
+	if stopRelay != nil {
+		stopControlFloorRelay = func() {
+			stopRelay()
+			relayStopped = true
+		}
+	}
 	cleanup = captureCatalogBootCleanup(ctx, Svc)
 	if failStage != "" {
 		if failStage == "callout" {
@@ -525,6 +543,11 @@ func captureCatalogBootCleanup(ctx context.Context, svc *service.Service) func()
 	add("raise alarm", RaiseAlarmConsumer != nil, RaiseAlarmConsumer.Stop)
 	add("agent kills", AgentKillConsumer != nil, AgentKillConsumer.Stop)
 	add("device reports", DeviceReportsConsumer != nil, DeviceReportsConsumer.Stop)
+	floorRelay := stopControlFloorRelay
+	add("control floor relay", floorRelay != nil, func(context.Context) error {
+		floorRelay()
+		return nil
+	})
 	// Managers stop after their users; placement remains available through that stop.
 	add("service managers", true, svc.Stop)
 	add("stream placement", sharding != nil, func(context.Context) error {

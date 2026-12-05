@@ -374,6 +374,7 @@ func TestAForwardedReportHeldThroughReuseCannotUpdateTheReplacement(t *testing.T
 	require.NoError(t, db.Model(&model.DeviceTokenTombstone{}).Where("token = ?", "dev").
 		UpdateColumn("deleted_at", time.Now().Add(-window-time.Second)).Error)
 	require.NoError(t, js.DeleteMsg(ack.Stream, ack.Sequence))
+	require.NoError(t, Api.PruneDeviceTokenTombstones(ctx))
 	replacement, err := Api.CreateDevice(ctx, &model.DeviceCreateRequest{Token: "dev", DeviceTypeToken: "sensor"})
 	require.NoError(t, err)
 	openedAt := time.Now().UTC()

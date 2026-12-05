@@ -465,3 +465,66 @@ func TestAGroupDeletedInsideAChunkDoesNotCompleteAPrefix(t *testing.T) {
 	_, err = r.api.FleetTargetSnapshotMembers(r.operator, "raced", 0, 100)
 	require.Equal(t, FleetCodeSnapshotIncomplete, fleetSnapshotCode(t, err))
 }
+
+// forgetPlannerStatistics puts the tables a static group walk reads back into the state a
+// bulk import leaves them in before autoanalyze reaches them: no column statistics and no
+// row estimate. Autovacuum is switched off on them for the rest of the test, so it cannot
+// restore the statistics halfway through and turn a test of the cold plan into a race.
+func forgetPlannerStatistics(t *testing.T, db *gorm.DB) {
+	t.Helper()
+	tables := []string{"devices", "entity_relationships", "entity_relationship_types"}
+	for _, table := range tables {
+		qualified := fmt.Sprintf(`"device-management".%q`, table)
+		require.NoError(t, db.Exec(`ALTER TABLE `+qualified+` SET (autovacuum_enabled = false)`).Error)
+		t.Cleanup(func() {
+			_ = db.Exec(`ALTER TABLE ` + qualified + ` RESET (autovacuum_enabled)`).Error
+			_ = db.Exec(`ANALYZE ` + qualified).Error
+		})
+		require.NoError(t, db.Exec(`DELETE FROM pg_catalog.pg_statistic WHERE starelid = ?::regclass`, qualified).Error)
+		require.NoError(t, db.Exec(`UPDATE pg_catalog.pg_class SET reltuples = -1, relpages = 0 WHERE oid = ?::regclass`, qualified).Error)
+	}
+}
+
+// 🔴 TestAStaticGroupWalkIsLinearOnColdStatistics: a group bulk-imported and walked before
+// autoanalyze has seen it. The walk's member read used to be ONE statement (the devices whose
+// id is IN the group's edge targets, ordered, limited), and against tables with no statistics
+// the planner estimated one row on each side and chose a nested-loop semi join that rescans
+// the group's edges for every device of the tenant: a hundred thousand members became ~10^10
+// row visits, a walk that never finished (it hung a CI run for half an hour). Both readers of
+// a static group's members, the target snapshot walk and the fleet-operation target pages, are
+// walked here on cold statistics under a deadline that a linear walk meets many times over.
+func TestAStaticGroupWalkIsLinearOnColdStatistics(t *testing.T) {
+	r := newFleetSnapshotRig(t)
+	const n = MaxFleetTargetSnapshotMembers
+	want := r.bulkStaticGroup(t, "fleet", n)
+	r.bulkStaticGroup(t, "others", 25)
+	forgetPlannerStatistics(t, r.api.RDB.DB(core.WithSystemContext(context.Background())))
+
+	ctx, cancel := context.WithTimeout(r.operator, 90*time.Second)
+	defer cancel()
+	start := time.Now()
+	view, err := r.api.CreateFleetTargetSnapshot(ctx, &FleetTargetSnapshotRequest{Token: "cold", GroupToken: "fleet"}, "alice")
+	require.NoError(t, err, "the snapshot walk on cold statistics did not finish in %s", time.Since(start))
+	t.Logf("walked %d members on cold statistics in %s", n, time.Since(start))
+	require.True(t, view.Snapshot.Complete())
+	require.Equal(t, int32(n), view.DeviceCount)
+	requireWholeSet(t, r.api, r.operator, "cold", MaxFleetTargetMemberPage, want)
+
+	start = time.Now()
+	var targeted []string
+	cursor := uint64(0)
+	for {
+		page, err := r.api.ResolveDeviceGroupTargets(ctx, "fleet", nil, cursor, 1000)
+		require.NoError(t, err, "the target pages on cold statistics did not finish in %s", time.Since(start))
+		require.False(t, page.Rejected, page.Reason)
+		targeted = append(targeted, page.DeviceTokens...)
+		if page.NextCursor == 0 {
+			break
+		}
+		cursor = page.NextCursor
+	}
+	t.Logf("paged %d targets on cold statistics in %s", len(targeted), time.Since(start))
+	require.Len(t, targeted, n)
+	require.Equal(t, "fleet-1", targeted[0])
+	require.Equal(t, fmt.Sprintf("fleet-%d", n), targeted[n-1])
+}

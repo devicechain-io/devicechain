@@ -30,6 +30,7 @@ type EventPersistenceWorker struct {
 	Unpersisted <-chan messaging.Message
 	Invalid     func(error, messaging.Message)
 
+	replayEnabled    bool
 	incarnationFloor uint64
 	// Failed records a terminal failure; dedupID is the failed-events record's broker dedup id
 	// ("" for none: a legacy message), which names an envelope member so a whole-envelope
@@ -406,7 +407,7 @@ func (ep *EventPersistenceWorker) PersistEvent(ctx context.Context, event resolv
 	// fires on every batched insert.
 	var results *EventPersistenceResults
 	err = ep.Api.PersistInTx(ctx, func(tx *gorm.DB) error {
-		won, err := claimTrackedSource(ctx, tx, event)
+		won, err := ep.claimLiveTrackedSource(ctx, tx, event)
 		if err != nil {
 			return err
 		}
@@ -436,7 +437,7 @@ func (ep *EventPersistenceWorker) baseEvent(ctx context.Context, event resolvede
 	}
 	// Identity follows the authenticated sender's allocation at activation.
 	// Source coverage can advance independently as broker streams are recreated.
-	if event.DeviceIncarnation > ep.incarnationFloor && event.SenderPrincipalKind != nil &&
+	if ep.replayEnabled && event.DeviceIncarnation > ep.incarnationFloor && event.SenderPrincipalKind != nil &&
 		*event.SenderPrincipalKind == resolvedevent.PrincipalKind_DEVICE_DIRECT {
 		if event.DeviceIncarnation > math.MaxInt64 {
 			return model.Event{}, fmt.Errorf("%w: device incarnation exceeds bigint", ErrDeterministic)

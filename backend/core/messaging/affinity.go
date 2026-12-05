@@ -222,7 +222,7 @@ func (a *affinity) registerWriter(w *orderedWriter) *atomic.Pointer[pubTarget] {
 		a.targets[w.stream] = ptr
 		if a.publishOn() && a.nmgr.nc != nil {
 			stream := w.stream
-			subject := "$JS.EVENT.ADVISORY.STREAM.LEADER_ELECTED." + stream
+			subject := StreamLeaderElectedSubject(stream)
 			sub, err := SubscribeSynced(a.nmgr.nc, subject, func(m *nats.Msg) { a.follow(stream, electedLeader(m.Data)) })
 			if err != nil {
 				log.Warn().Err(err).Str("stream", stream).

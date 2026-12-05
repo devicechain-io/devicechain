@@ -193,7 +193,7 @@ func failing(invs []Invariant) []string {
 
 func TestCleanDayPassesEveryInvariant(t *testing.T) {
 	o := cleanDay().observe()
-	o.Shadow = cleanHarborpulseShadow(o)
+	o.Shadow = cleanHarborpulseHold(o)
 	if err := Coverage(o); err != nil {
 		t.Fatalf("coverage: %v", err)
 	}

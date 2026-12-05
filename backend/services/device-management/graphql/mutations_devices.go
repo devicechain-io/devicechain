@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"strconv"
+	"time"
 
 	"github.com/devicechain-io/dc-device-management/model"
 	"github.com/devicechain-io/dc-microservice/auth"
@@ -151,22 +152,30 @@ func (r *SchemaResolver) RecoverDeletedCertificateToken(ctx context.Context, arg
 type deviceTokenQuarantineResolver struct {
 	generation  graphql.ID
 	quarantined bool
+	availableAt *string
 }
 
 func (r *deviceTokenQuarantineResolver) DeletionGeneration() graphql.ID { return r.generation }
 func (r *deviceTokenQuarantineResolver) Quarantined() bool              { return r.quarantined }
+func (r *deviceTokenQuarantineResolver) AvailableAt() *string           { return r.availableAt }
 
 func (r *SchemaResolver) DeviceTokenQuarantine(ctx context.Context, args struct{ Token string }) (*deviceTokenQuarantineResolver, error) {
 	if err := auth.Authorize(ctx, auth.DeviceWrite); err != nil {
 		return nil, err
 	}
-	row, blocked, err := r.GetApi(ctx).DeviceTokenQuarantine(ctx, args.Token)
+	row, refusal, err := r.GetApi(ctx).DeviceTokenQuarantineStatus(ctx, args.Token)
 	if err != nil || row == nil {
 		return nil, err
 	}
+	var availableAt *string
+	if refusal != nil && !refusal.AvailableAt.IsZero() {
+		value := refusal.AvailableAt.UTC().Format(time.RFC3339Nano)
+		availableAt = &value
+	}
 	return &deviceTokenQuarantineResolver{
 		generation:  graphql.ID(strconv.FormatInt(row.Generation, 10)),
-		quarantined: blocked,
+		quarantined: refusal != nil,
+		availableAt: availableAt,
 	}, nil
 }
 

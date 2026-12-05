@@ -6,7 +6,6 @@ package main
 import (
 	"context"
 	"errors"
-	"math"
 	"os"
 	"path/filepath"
 	"time"
@@ -210,13 +209,14 @@ func createNatsComponents(nmgr *messaging.NatsManager) error {
 		}
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	floor, hasFloor, err := Api.ReplayIdentityWatermark(ctx)
-	if err != nil {
-		return err
-	}
+	var replayTracking []processor.ProcessorOption
 	if lifecycleLock != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		floor, hasFloor, err := Api.ReplayIdentityWatermark(ctx)
+		if err != nil {
+			return err
+		}
 		key := os.Getenv(mscfg.EnvReplayCapabilityKey)
 		if key == "" {
 			return errors.New("failed-event replay is missing its capability key")
@@ -251,11 +251,8 @@ func createNatsComponents(nmgr *messaging.NatsManager) error {
 			return err
 		}
 		replayBroker = broker
+		replayTracking = append(replayTracking, processor.WithReplayTracking(floor))
 	}
-	if !hasFloor {
-		floor = math.MaxUint64
-	}
-	keyCoverage := processor.WithReplayIncarnationFloor(floor)
 
 	// Create reader for resolved events (wildcard across tenants).
 	readers, err := shardgroups.NewReaders(nmgr, streams.ResolvedEvents)
@@ -272,7 +269,7 @@ func createNatsComponents(nmgr *messaging.NatsManager) error {
 	FailedEventsWriter = fevents
 
 	// Add and initialize inbound events processor.
-	EventPersistenceProcessor = newEventPersistenceProcessor(ResolvedEventsReader, FailedEventsWriter, keyCoverage)
+	EventPersistenceProcessor = newEventPersistenceProcessor(ResolvedEventsReader, FailedEventsWriter, replayTracking...)
 	err = EventPersistenceProcessor.Initialize(context.Background())
 	if err != nil {
 		return err
@@ -280,7 +277,7 @@ func createNatsComponents(nmgr *messaging.NatsManager) error {
 
 	AdditionalPersistenceProcessors = nil
 	for _, reader := range readers[1:] {
-		p := newEventPersistenceProcessor(reader, FailedEventsWriter, keyCoverage)
+		p := newEventPersistenceProcessor(reader, FailedEventsWriter, replayTracking...)
 		if err := p.Initialize(context.Background()); err != nil {
 			return err
 		}
@@ -644,7 +641,7 @@ func afterMicroserviceInitialized(ctx context.Context) error {
 		GraphQL: &service.GraphQLSpec{
 			Schema: graphql.SchemaContent,
 			Resolver: func() interface{} {
-				return &graphql.SchemaResolver{Replay: failedReplay}
+				return graphql.NewSchemaResolver(failedReplay, infra.Messaging.FailedEventReplay)
 			},
 			// Evaluated when the GraphQL manager is built, which is after the broker
 			// manager — so the live subscription resolvers (SubscribeLive) get a NATS
@@ -729,17 +726,15 @@ func afterMicroserviceStarted(ctx context.Context) error {
 		}
 	}
 
-	replay := failedReplay
-	if replay == nil {
-		replay = &processor.FailedReplay{API: Api}
+	if replay := failedReplay; replay != nil {
+		work, cancel := context.WithCancel(context.Background())
+		stopFailedReplay = cancel
+		failedReplayDone = make(chan struct{})
+		go func() {
+			defer close(failedReplayDone)
+			replay.Run(work)
+		}()
 	}
-	work, cancel := context.WithCancel(context.Background())
-	stopFailedReplay = cancel
-	failedReplayDone = make(chan struct{})
-	go func() {
-		defer close(failedReplayDone)
-		replay.Run(work)
-	}()
 
 	// Start the backfill worker, if it is on.
 	if BackfillWorker != nil {

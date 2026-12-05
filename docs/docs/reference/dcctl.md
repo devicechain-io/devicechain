@@ -515,7 +515,7 @@ dcctl broker permissions [flags]
 
 ```
       --enable-area stringArray   also include this area's login on top of --profile; repeat for more
-      --failed-event-replay       include the dedicated broker grants for failed-event replay
+      --failed-event-replay       include the dedicated broker grants for failed-event replay (grants do not unlock replay in v1.12)
   -h, --help                      help for permissions
       --instance-id string        the instance id the services run under (their DC_INSTANCE_ID); it is part of every subject and stream name (required)
       --profile string            limit the output to the areas of this deployment profile (default: every area)
@@ -1445,6 +1445,7 @@ use an operator's tenant credentials; recovery is recorded in the audit log.
 * [dcctl device credentials](#dcctl-device-credentials)	 - Show a device's credentials and certificate renewal history as JSON
 * [dcctl device recover-token](#dcctl-device-recover-token)	 - Authorize early reuse of a deleted device token
 * [dcctl device register](#dcctl-device-register)	 - Register a device through a provisioning profile, as the device would
+* [dcctl device token-quarantine](#dcctl-device-token-quarantine)	 - Show a deleted device token's quarantine status as JSON
 
 ## dcctl device credentials {#dcctl-device-credentials}
 
@@ -1481,6 +1482,8 @@ Authorize early reuse of a deleted device token
 ### Synopsis
 
 Authorize early reuse of a quarantined token as an operator with device:write.
+
+Run dcctl device token-quarantine \<token> to read the current deletion generation.
 
 With --certificate-fingerprint and --deletion-generation, authorize one verified
 registration for this deletion and SHA-256 leaf fingerprint. Connect the device
@@ -1579,6 +1582,41 @@ dcctl device register [flags]
   -s, --server string          instance host for platform API calls (default "localhost")
   -t, --tenant string          tenant the device registers into (required)
       --timeout duration       give up after this long overall (0 for no limit) (default 10m0s)
+```
+
+### SEE ALSO
+
+* [dcctl device](#dcctl-device)	 - Act as a device
+
+## dcctl device token-quarantine {#dcctl-device-token-quarantine}
+
+Show a deleted device token's quarantine status as JSON
+
+### Synopsis
+
+Read a deleted device token's quarantine status as an operator with device:write.
+
+The JSON result includes the deletionGeneration to pass to recover-token,
+whether the token is quarantined, and availableAt in UTC when the server
+can report when ordinary reuse is allowed. An availableAt of null means
+there is no pending reuse time to report. The result is null when there
+is no deletion record for the token.
+
+```
+dcctl device token-quarantine <token> [flags]
+```
+
+### Options
+
+```
+      --email string      tenant identity with device:write
+  -h, --help              help for token-quarantine
+  -i, --instance string   instance id: when --server is not given, the host (and TLS setting, unless --tls is given) the instance was declared with is used, read from its declaration on the cluster
+      --otp string        one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
+      --password string   password for the tenant identity
+  -s, --server string     instance host for platform API calls (default "localhost")
+  -t, --tenant string     tenant that owns the token
+      --tls               use HTTPS for platform endpoints (default true)
 ```
 
 ### SEE ALSO
@@ -1928,11 +1966,15 @@ dcctl events failed [flags]
 ### SEE ALSO
 
 * [dcctl events](#dcctl-events)	 - Inspect a tenant's events
-* [dcctl events failed replay](#dcctl-events-failed-replay)	 - Recover selected failed events after fixing the cause
+* [dcctl events failed replay](#dcctl-events-failed-replay)	 - Failed-event replay is not available in v1.12
 
 ## dcctl events failed replay {#dcctl-events-failed-replay}
 
-Recover selected failed events after fixing the cause
+Failed-event replay is not available in v1.12
+
+### Synopsis
+
+Failed-event replay is not available in v1.12, including dry runs. It is planned for a later release.
 
 ```
 dcctl events failed replay [flags]
@@ -1942,7 +1984,7 @@ dcctl events failed replay [flags]
 
 ```
       --device string        filter by the claimed device token
-      --dry-run              preview without creating a replay job or writing events
+      --dry-run              preview a replay (unavailable in v1.12)
   -h, --help                 help for replay
       --id stringArray       opaque failure ID (repeatable)
       --limit int            maximum candidates (1–100) (default 100)

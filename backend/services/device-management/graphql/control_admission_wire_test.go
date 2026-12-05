@@ -19,6 +19,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"gorm.io/datatypes"
 	"gorm.io/gorm"
+	"gorm.io/gorm/logger"
 )
 
 // The served admission evidence, driven through the real schema, resolver, store and reader.
@@ -219,6 +220,131 @@ func TestControlAdmissionAnswersEveryKind(t *testing.T) {
 	admissionAnswerKinds(t, newAdmissionRig(t))
 }
 
+type admissionSQLTrace struct {
+	logger.Interface
+	statements []string
+}
+
+func (l *admissionSQLTrace) Trace(_ context.Context, _ time.Time, sql func() (string, int64), _ error) {
+	statement, _ := sql()
+	if strings.HasPrefix(statement, "SET LOCAL ") {
+		return
+	}
+	l.statements = append(l.statements, statement)
+}
+
+func TestCommandControlEvidenceReadsNeverHeldBatchInOneStatement(t *testing.T) {
+	commandControlEvidenceReadsNeverHeldBatchInOneStatement(t, newAdmissionRig(t))
+}
+
+func commandControlEvidenceReadsNeverHeldBatchInOneStatement(t *testing.T, r admissionRig) {
+	t.Helper()
+	trace := &admissionSQLTrace{Interface: logger.Default}
+	r.api.RDB.Database = r.api.RDB.Database.Session(&gorm.Session{Logger: trace})
+	const doc = `query($i: ControlAdmissionInput!) { commandControlEvidence(input: $i) {
+		claimGeneration observedAt entries { deviceToken outcome state }
+	} }`
+	vars := admissionVars([]string{"acme-pump", "missing", "globex-pump"}, "setpoint", bySchedule)
+	got := serve(t, r.service(), doc, vars)
+	requireServed(t, got, "commandControlEvidence")
+	top := got.data["commandControlEvidence"].(map[string]any)
+	require.Equal(t, "0", top["claimGeneration"])
+	require.NotEmpty(t, top["observedAt"])
+	require.Equal(t, []any{
+		map[string]any{"deviceToken": "acme-pump", "outcome": "ADMITTED", "state": "EVALUATED"},
+		map[string]any{"deviceToken": "missing", "outcome": nil, "state": "DEVICE_NOT_FOUND"},
+		map[string]any{"deviceToken": "globex-pump", "outcome": "ADMITTED", "state": "EVALUATED"},
+	}, top["entries"])
+	require.Len(t, trace.statements, 1, "the no-head read should resolve devices and the head together: %v", trace.statements)
+	trace.statements = nil
+	vars = admissionVars([]string{"missing"}, "setpoint", bySchedule)
+	got = serve(t, r.service(), doc, vars)
+	requireServed(t, got, "commandControlEvidence")
+	top = got.data["commandControlEvidence"].(map[string]any)
+	require.Equal(t, "0", top["claimGeneration"])
+	require.Equal(t, []any{map[string]any{"deviceToken": "missing", "outcome": nil, "state": "DEVICE_NOT_FOUND"}}, top["entries"])
+	require.Len(t, trace.statements, 1)
+}
+
+func TestServedCommandControlEvidenceRequiresCommandDeliveryAndReturnsFreshness(t *testing.T) {
+	servedCommandControlEvidenceRequiresCommandDeliveryAndReturnsFreshness(t, newAdmissionRig(t))
+}
+
+func servedCommandControlEvidenceRequiresCommandDeliveryAndReturnsFreshness(t *testing.T, r admissionRig) {
+	t.Helper()
+	const doc = `query($i: ControlAdmissionInput!) { commandControlEvidence(input: $i) {
+		reason claimGeneration observedAt entries { deviceToken state outcome claimToken validUntil coverageEpoch }
+	} }`
+	vars := admissionVars([]string{"acme-pump"}, "setpoint", bySchedule)
+	other := &auth.Claims{TokenType: auth.TokenTypeService, Authorities: []string{string(auth.DeviceRead)}}
+	other.Subject = "event-processing"
+	for _, ctx := range []context.Context{r.operator(), r.as(other)} {
+		require.NotEmpty(t, serve(t, ctx, doc, vars).errs)
+	}
+	initial := serve(t, r.service(), doc, vars)
+	requireServed(t, initial, "commandControlEvidence")
+	empty := initial.data["commandControlEvidence"].(map[string]any)
+	require.Equal(t, "0", empty["claimGeneration"])
+	emptyEntry := empty["entries"].([]any)[0].(map[string]any)
+	require.Equal(t, "ADMITTED", emptyEntry["outcome"])
+
+	hold := placeHold(t, r.operator(), deviceHoldRequest("acme-pump"))
+	got := serve(t, r.service(), doc, vars)
+	requireServed(t, got, "commandControlEvidence")
+	top := got.data["commandControlEvidence"].(map[string]any)
+	entry := top["entries"].([]any)[0].(map[string]any)
+	require.Equal(t, hold["acquiredGeneration"], top["claimGeneration"])
+	require.Equal(t, "WOULD_REFUSE", entry["outcome"])
+	require.Equal(t, hold["token"], entry["claimToken"])
+	require.NotEqual(t, emptyEntry["coverageEpoch"], entry["coverageEpoch"])
+	observed, err := time.Parse(time.RFC3339Nano, top["observedAt"].(string))
+	require.NoError(t, err)
+	expires, err := time.Parse(time.RFC3339Nano, entry["validUntil"].(string))
+	require.NoError(t, err)
+	require.True(t, expires.After(observed))
+}
+
+func TestCommandControlEvidenceRejectsSystemTenantContext(t *testing.T) {
+	r := newAdmissionRig(t)
+	const doc = `query($i: ControlAdmissionInput!) { commandControlEvidence(input: $i) { reason claimGeneration } }`
+	got := serve(t, core.WithSystemContext(r.service()), doc, admissionVars([]string{"acme-pump"}, "setpoint", bySchedule))
+	requireServed(t, got, "commandControlEvidence")
+	top := got.data["commandControlEvidence"].(map[string]any)
+	require.Equal(t, string(control.ReasonClaimStoreUnavailable), top["reason"])
+	require.Nil(t, top["claimGeneration"])
+}
+
+func TestCommandControlEvidenceKeepsDeviceAndHeadTenantScoped(t *testing.T) {
+	commandControlEvidenceKeepsDeviceAndHeadTenantScoped(t, newAdmissionRig(t))
+}
+
+func commandControlEvidenceKeepsDeviceAndHeadTenantScoped(t *testing.T, a admissionRig) {
+	t.Helper()
+	b := admissionRig{api: a.api, tenant: a.tenant + "-other"}
+	_, err := b.api.CreateDeviceType(b.operator(), &model.DeviceTypeCreateRequest{Token: "pump"})
+	require.NoError(t, err)
+	for _, token := range []string{"acme-pump", "other-pump"} {
+		_, err := b.api.CreateDevice(b.operator(), &model.DeviceCreateRequest{Token: token, DeviceTypeToken: "pump"})
+		require.NoError(t, err)
+	}
+	hold := placeHold(t, b.operator(), deviceHoldRequest("other-pump"))
+	const doc = `query($i: ControlAdmissionInput!) { commandControlEvidence(input: $i) {
+		claimGeneration entries { deviceToken state outcome }
+	} }`
+	vars := admissionVars([]string{"other-pump", "acme-pump"}, "setpoint", bySchedule)
+	other := serve(t, b.service(), doc, vars)
+	requireServed(t, other, "other tenant's evidence")
+	require.Equal(t, hold["acquiredGeneration"], other.data["commandControlEvidence"].(map[string]any)["claimGeneration"])
+	got := serve(t, a.service(), doc, vars)
+	requireServed(t, got, "requesting tenant's evidence")
+	top := got.data["commandControlEvidence"].(map[string]any)
+	require.Equal(t, "0", top["claimGeneration"])
+	require.Equal(t, []any{
+		map[string]any{"deviceToken": "other-pump", "state": "DEVICE_NOT_FOUND", "outcome": nil},
+		map[string]any{"deviceToken": "acme-pump", "state": "EVALUATED", "outcome": "ADMITTED"},
+	}, top["entries"])
+}
+
 // admissionOriginRules: a platform service describes the effect it is about to make; everyone
 // else is confined to its own origin, and a request that names another is refused rather than
 // silently judged as the caller.
@@ -252,6 +378,8 @@ func admissionOriginRules(t *testing.T, r admissionRig) {
 	require.Equal(t, answer("EVALUATED", "MANUAL_OVER_HOLD", nil, token), one(colleague, askedEffect{class: "MANUAL", kind: "DIRECT"}))
 	require.Equal(t, answer("EVALUATED", "ADMITTED", nil, nil), one(operator, askedEffect{class: "MANUAL", kind: "DIRECT"}),
 		"the holder asking about its own effect")
+	require.Equal(t, answer("EVALUATED", "WOULD_REFUSE", "CONTROL_HOLD", token),
+		one(operator, askedEffect{class: "MANUAL", kind: "BULK"}))
 	// It may ask as a lower class of its own, never as a higher one, and never as someone else:
 	// naming the holder as the writer would otherwise read as the holder's own, admitted effect.
 	require.Equal(t, answer("EVALUATED", "WOULD_REFUSE", "CONTROL_HOLD", token), one(colleague, askedEffect{class: "SCHEDULE", kind: "DIRECT"}))
@@ -474,4 +602,11 @@ func TestControlAdmissionTellsTheClaimOnlyToACallerThatCanReadIt(t *testing.T) {
 	require.Equal(t, answer("EVALUATED", "WOULD_REFUSE", "CONTROL_HOLD", token),
 		mustAdmission(r.service(), t, []string{"acme-pump"}, "setpoint", byHandBulk).of(t, "acme-pump"),
 		"a platform service is told the claim: it holds no control:hold and reads no claim otherwise")
+}
+
+func TestControlAdmissionGenerationIsWithheldForPartialCoverage(t *testing.T) {
+	for _, generation := range []int64{0, 17, 18} {
+		resolver := &ControlAdmissionResolver{M: &model.ControlAdmissionEvidence{Generation: generation}}
+		require.Nil(t, resolver.ClaimGeneration(), "a scoped subscriber must not infer changes to hidden claims")
+	}
 }

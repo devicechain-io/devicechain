@@ -306,7 +306,7 @@ func replayOne(ctx context.Context, admin *gorm.DB, a area, k int, container, ho
 	return before.diff(after)
 }
 
-// dropAttempts bounds how often a schema drop is retried when it loses a race for a catalog row.
+// dropAttempts bounds the total number of attempts to reset a schema.
 const dropAttempts = 5
 
 // isCatalogRace reports whether err is the server losing a race for a system catalog row:
@@ -328,11 +328,17 @@ func isCatalogRace(err error) bool {
 		(strings.Contains(msg, "concurrently deleted") || strings.Contains(msg, "concurrently updated"))
 }
 
+// A deadlock aborts the DROP statement. Match the driver's SQLSTATE even if the error is wrapped.
+func isRetryableDropError(err error) bool {
+	var state interface{ SQLState() string }
+	return (errors.As(err, &state) && state.SQLState() == "40P01") || isCatalogRace(err)
+}
+
 func logRetry(format string, args ...any) { fmt.Printf(format+"\n", args...) }
 
 // dropSchemaWithRetry drops schema (and everything in it), repeating the drop a bounded number
-// of times when it loses a catalog race (see isCatalogRace), and logging each retry. Any other
-// error, and the last race error once the attempts are spent, is returned.
+// of times after a deadlock or a catalog race and logging each retry. It returns any other error
+// immediately, or the last error if it runs out of attempts.
 //
 // This is setup, not the thing under test: it runs before the chain prefix is migrated, and
 // DROP SCHEMA IF EXISTS is idempotent, so repeating it cannot hide a migration that is not
@@ -342,11 +348,11 @@ func dropSchemaWithRetry(exec func(sql string) error, schema string, sleep func(
 	q := fmt.Sprintf("DROP SCHEMA IF EXISTS %q CASCADE", schema)
 	var err error
 	for attempt := 1; attempt <= dropAttempts; attempt++ {
-		if err = exec(q); err == nil || !isCatalogRace(err) {
+		if err = exec(q); err == nil || !isRetryableDropError(err) {
 			return err
 		}
 		if attempt < dropAttempts {
-			logf("retry    dropping schema %s lost a catalog race (attempt %d of %d), trying again: %v",
+			logf("retry    dropping schema %s failed (attempt %d of %d), trying again: %v",
 				schema, attempt, dropAttempts, err)
 			sleep(time.Duration(attempt) * 500 * time.Millisecond)
 		}

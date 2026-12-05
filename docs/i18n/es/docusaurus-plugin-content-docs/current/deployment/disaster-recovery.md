@@ -627,6 +627,7 @@ objetos. Todo lo demás se recupera por sí solo.
 | `geofence-set-manifest` | stream | rebuildable | a fence edit is re-derived from the stored fence set |
 | `entity-deleted` | stream | transient | a deletion fan-out in flight; device-management re-publishes a deletion until the broker acknowledges it, but one acknowledged just before the restore point may not have reached every consumer |
 | `device-ownership` | stream | rebuildable | ownership changes are projected from the stored relationships |
+| `control-claim-heads` | stream | rebuildable | command-delivery reconciles current claim floors from device-management |
 | `agent-actuation-kills` | stream | rebuildable | the policy head retains the kill state and operators can repeat a kill |
 | `alarm-events` | stream | transient | an alarm transition in flight; device-management re-publishes it until the broker acknowledges it, but one acknowledged just before the restore point may not have reached notification |
 | `raise-alarm` | stream | transient | an in-flight request from detection, which evaluates again on the next event |
@@ -647,6 +648,7 @@ objetos. Todo lo demás se recupera por sí solo.
 | `dc_sparkplug_commands_awaiting` | bucket | transient | commands in flight inside a confirm window of at most two hours |
 | `dc_partition_placement` | bucket | rebuildable | a mirror of the placement table in the user-management database, rewritten every few minutes |
 | `dc_leases` | bucket | transient | partition leases that expire after thirty seconds; a restore must also be treated as a fence invalidation, because the epoch is the bucket revision and a rebuilt bucket restarts it |
+| `mqtt_capture_gap` | bucket | transient | short-lived capture accounting checkpoints and estimates tied to the live broker's stream generations |
 | `dc_subscription_occupancy` | bucket | transient | counts of the subscriptions open right now, rewritten every ten seconds by the replicas that hold them; a restored one would describe sockets that no longer exist |
 | `device-by-token` | bucket | rebuildable | a cache of the device store |
 | `relationships-by-source` | bucket | rebuildable | a cache of the relationship store |

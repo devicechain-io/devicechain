@@ -34,6 +34,8 @@ ALTER TABLE ONLY "user-management".iam_agent_policies ALTER COLUMN id SET DEFAUL
 ALTER TABLE ONLY "user-management".iam_agent_policy_versions
  ADD CONSTRAINT iam_agent_policy_versions_pkey PRIMARY KEY (id);
 ALTER TABLE ONLY "user-management".iam_agent_policy_versions ALTER COLUMN id SET DEFAULT nextval('"user-management".iam_agent_policy_versions_id_seq'::regclass);
+ALTER TABLE ONLY "user-management".iam_control_admission_policy_revisions
+ ADD CONSTRAINT iam_control_admission_policy_revisions_pkey PRIMARY KEY (tenant_id, revision);
 ALTER TABLE ONLY "user-management".iam_identities
  ADD CONSTRAINT iam_identities_pkey PRIMARY KEY (id);
 ALTER TABLE ONLY "user-management".iam_identities ALTER COLUMN id SET DEFAULT nextval('"user-management".iam_identities_id_seq'::regclass);
@@ -425,6 +427,16 @@ CREATE TABLE "user-management".iam_agent_policy_versions (
  document jsonb NOT NULL,
  origin character varying(32) NOT NULL,
  published_by character varying(256) NOT NULL
+);
+CREATE TABLE "user-management".iam_control_admission_policy_revisions (
+ tenant_id character varying(128) NOT NULL,
+ revision bigint NOT NULL,
+ requested character varying(16) NOT NULL,
+ actor character varying(256) NOT NULL,
+ reason character varying(1024) NOT NULL,
+ created_at timestamp with time zone NOT NULL,
+ CONSTRAINT iam_control_admission_policy_revisions_requested_check CHECK (((requested)::text = ANY ((ARRAY['INHERIT'::character varying, 'SHADOW'::character varying])::text[]))),
+ CONSTRAINT iam_control_admission_policy_revisions_revision_check CHECK ((revision > 0))
 );
 CREATE TABLE "user-management".iam_identities (
  id bigint NOT NULL,
