@@ -11,9 +11,15 @@ source "$here/exercise.sh"
 case "$(uname -s)" in MINGW*|MSYS*|CYGWIN*) jq() { command jq -b "$@"; } ;; esac
 
 (
+  # cmd_skew in exercise.sh reads the repo root and baseline tag.
+  # shellcheck disable=SC2034
   root="$(cd "$here/../.." && pwd)"
+  # shellcheck disable=SC2034
   DC_BASELINE_TAG=v1.12.1
+  # cmd_skew and baseline_feature in exercise.sh invoke these offline stubs.
+  # shellcheck disable=SC2329
   need() { :; }
+  # shellcheck disable=SC2329
   git() {
     case "$3" in
       rev-parse) return 0 ;;
@@ -21,8 +27,11 @@ case "$(uname -s)" in MINGW*|MSYS*|CYGWIN*) jq() { command jq -b "$@"; } ;; esac
       *) return 2 ;;
     esac
   }
+  # shellcheck disable=SC2329
   prepare_evidence() {
-    [[ "$baseline_has_mode" == true ]] || { echo 'skew missed the mode metric registration' >&2; exit 1; }
+    # cmd_skew sets this local before invoking the stub.
+    [[ "${baseline_has_mode:?cmd_skew must detect the mode metric}" == true ]] ||
+      { echo 'skew missed the mode metric registration' >&2; exit 1; }
     exit 0
   }
   cmd_skew

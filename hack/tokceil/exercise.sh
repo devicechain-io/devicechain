@@ -193,7 +193,10 @@ restore_overlap_rollout() {
 
 record_overlap() {
   local tag="$1" old_images="$2" head_images image ip="" deadline workflows
-  local interval=2 rollout_scrape=1
+  local interval=2
+  # scrape in tokceil-rig.sh reads this dynamically scoped switch for terminating pods.
+  # shellcheck disable=SC2034
+  local rollout_scrape=1
   stage_begin 'K3 event-sources rolling upgrade against the baseline issuer'
   : >"$workflows_file"
   image="$(jq -er --arg tag "$tag" '."event-sources" | sub("@.*$"; "") | sub(":[^/:]+$"; ":" + $tag)' <<<"$old_images")"
@@ -237,7 +240,7 @@ record_overlap() {
 }
 
 cmd_skew() {
-  local baseline="${DC_BASELINE_TAG:-}" tag areas old_images head_images old_callers k1 k2
+  local baseline="${DC_BASELINE_TAG:-}" tag areas old_images head_images old_callers k1 k2 cluster_name
   local baseline_has_grants baseline_has_mode baseline_has_overlay baseline_values head_config old_config tool ip
   for tool in kind kubectl docker jq ko go make git openssl helm curl python3; do need "$tool"; done
   if [[ -z "$baseline" ]]; then
@@ -255,7 +258,9 @@ cmd_skew() {
   record_s9 "$baseline"
   make -C "$(winpath "$root/backend/cli")" build >/dev/null
   init_cluster
-  [[ ! -e "$rec" ]] || fail 'skew requires a fresh rig instance; use down or a different rig instance'
+  [[ ! -e "${rec:?tokceil-rig must set the instance record path}" ]] ||
+    fail 'skew requires a fresh rig instance; use down or a different rig instance'
+  cluster_name="${cluster:?tokceil-rig must set the cluster name}"
   stage_fixtures
   ip="$(sink_ip)"
   baseline_values="$state/values.yaml"
@@ -265,7 +270,7 @@ cmd_skew() {
   fi
   stage_begin "baseline install $baseline"
   DC_BASELINE_TAG="$baseline" DC_INSTANCE="$instance" DC_UPGRADE_WORK="$out/upgrade" \
-    bash "$root/hack/upgrade-rig.sh" up --tokceil "$cluster" "$instance.devicechain.test" \
+    bash "$root/hack/upgrade-rig.sh" up --tokceil "$cluster_name" "$instance.devicechain.test" \
     --profile full --enable-area lwm2m-ingest,sparkplug-ingest,ai-inference,outbound-connectors \
     --values "$(winpath "$baseline_values")" --sparkplug-source "$(winpath "$state/sparkplug.json")" \
     --lwm2m-identities "$(winpath "$state/lwm2m-identities.json")" --dev-allow-egress "$ip" 2>&1 | scrub
@@ -278,8 +283,15 @@ cmd_skew() {
   jq -e --arg baseline "$baseline" 'all(.[]; endswith(":" + $baseline))' <<<"$old_images" >/dev/null ||
     fail "baseline deployments do not run $baseline"
   old_callers="$(jq -c 'del(.["user-management"])' <<<"$old_images")"
-  if [[ "$baseline_has_grants" == false ]]; then legacy_grant_images="$old_callers"; fi
-  if [[ "$baseline_has_mode" == false ]]; then legacy_mode_image="$(jq -er '.["user-management"]' <<<"$old_images")"; fi
+  # write_record in tokceil-rig.sh reads these allowances for the old images.
+  if [[ "$baseline_has_grants" == false ]]; then
+    # shellcheck disable=SC2034
+    legacy_grant_images="$old_callers"
+  fi
+  if [[ "$baseline_has_mode" == false ]]; then
+    # shellcheck disable=SC2034
+    legacy_mode_image="$(jq -er '.["user-management"]' <<<"$old_images")"
+  fi
   wait_ready_images "$old_images" baseline
   exercise_seed
   restart_identity
@@ -287,8 +299,8 @@ cmd_skew() {
 
   tag="tc-$(head_commit | cut -c1-8)-$(date -u +%Y%m%dT%H%M%SZ)"
   REGISTRY=localhost:5000 TAG="$tag" bash "$root/deploy/local/build-images.sh"
-  bash "$root/hack/ensure-operand-image.sh" "$cluster"
-  "$dcctl" install local --yes --cluster "$cluster" --no-monitoring --registry localhost:5000 --version "$tag" 2>&1 | scrub
+  bash "$root/hack/ensure-operand-image.sh" "$cluster_name"
+  "$dcctl" install local --yes --cluster "$cluster_name" --no-monitoring --registry localhost:5000 --version "$tag" 2>&1 | scrub
   # K3 starts at K0 on the original install. The remaining directions use image
   # pins on its upgraded configuration and database.
   record_overlap "$tag" "$old_images"

@@ -1377,9 +1377,60 @@ unreachable one."
 # up — the baseline release, and the rows it can hold
 # ---------------------------------------------------------------------------
 
-install_baseline() {
-  local host="$1"
-  shift
+cmd_up() {
+  local mode="${1:-}" host=localhost
+  local area area_args=() baseline_cluster_flags=(--compact)
+
+  if [[ "$mode" == --tokceil ]]; then
+    # tokceil-rig supplies its private kind cluster, caller profile and fixture values.
+    local cluster="$2"
+    host="$3"
+    shift 3
+    local install_target=(--cluster "$cluster")
+    baseline_cluster_flags=(--no-monitoring)
+    area_args=("$@")
+    resolve_baseline_tag
+    mkdir -p "$work"
+    extract_baseline
+    build_baseline_dcctl
+    pin_baseline_charts
+    ensure_registry
+  else
+    need_all
+    mkdir -p "$work"
+    chmod 700 "$work"
+    # The marker from a previous session must not certify this one. See ran_file. The
+    # infrastructure readings taken before the upgrade, likewise: see infra_before_file.
+    rm -f "$ran_file" "$infra_before_file" "$infra_inventory_before" "$cluster_target_file" "${work:?}/automation-ran"
+    build_apiprobe
+    extract_baseline
+    build_baseline_dcctl
+    create_cluster
+    ensure_registry
+
+    # Every area the coverage table writes to, ASKED FOR rather than assumed.
+    #
+    # 🔴 outbound-connectors is held out of the `default` profile, so a stock
+    # install serves no route for it — and the connector row would be refused by an
+    # ingress that has nothing behind it, reported as though the API had declined
+    # the request. Reading the list from apiprobe means the day the table gains
+    # another opt-in area, this keeps working.
+    while read -r area; do
+      [[ -n "$area" ]] || continue
+      area_args+=(--enable-area "$area")
+    done < <(rig_areas)
+    [[ ${#area_args[@]} -gt 0 ]] || fail "apiprobe named no functional areas; the seed would have nothing to write to"
+
+    pin_baseline_charts
+    choose_cluster_target
+    load_cluster_target
+
+    say "installing $baseline_tag with its own dcctl"
+    note "areas beyond the default profile are requested explicitly: ${area_args[*]}"
+  fi
+
+  # --no-escrow is for a throwaway instance and keeps bootstrap non-interactive.
+  #
   # 🔴 THE BASELINE'S OWN COMMAND SHAPE, DETECTED FROM ITS TREE. A release cut after
   # the install/bootstrap split provisions the cluster with `dcctl install` and
   # REFUSES a bootstrap without one — and no longer accepts --compact on bootstrap
@@ -1402,68 +1453,14 @@ install_baseline() {
       "${install_target[@]}" --version "$baseline_tag"
     "$baseline_dcctl" bootstrap local "$instance" --yes \
       "${install_target[@]}" --host "$host" --no-escrow \
-      --version "$baseline_tag" "$@"
+      --version "$baseline_tag" "${area_args[@]}"
   else
     note "$baseline_tag predates 'dcctl install': a single bootstrap provisions everything"
     "$baseline_dcctl" bootstrap local "$instance" --yes "${baseline_cluster_flags[@]}" \
       "${install_target[@]}" --host "$host" --no-escrow \
-      --version "$baseline_tag" "$@"
+      --version "$baseline_tag" "${area_args[@]}"
   fi
-}
-
-# tokceil-rig supplies its private kind cluster, caller profile and fixture values.
-cmd_tokceil_baseline() {
-  local cluster="$1" host="$2"
-  shift 2
-  local baseline_cluster_flags=(--no-monitoring) install_target=(--cluster "$cluster")
-  resolve_baseline_tag
-  mkdir -p "$work"
-  extract_baseline
-  build_baseline_dcctl
-  pin_baseline_charts
-  ensure_registry
-  install_baseline "$host" "$@"
-}
-
-cmd_up() {
-  need_all
-  mkdir -p "$work"
-  chmod 700 "$work"
-  # The marker from a previous session must not certify this one. See ran_file. The
-  # infrastructure readings taken before the upgrade, likewise: see infra_before_file.
-  rm -f "$ran_file" "$infra_before_file" "$infra_inventory_before" "$cluster_target_file" "${work:?}/automation-ran"
-  build_apiprobe
-  extract_baseline
-  build_baseline_dcctl
-  create_cluster
-  ensure_registry
-
-  # Every area the coverage table writes to, ASKED FOR rather than assumed.
-  #
-  # 🔴 outbound-connectors is held out of the `default` profile, so a stock
-  # install serves no route for it — and the connector row would be refused by an
-  # ingress that has nothing behind it, reported as though the API had declined
-  # the request. Reading the list from apiprobe means the day the table gains
-  # another opt-in area, this keeps working.
-  local area area_args=()
-  while read -r area; do
-    [[ -n "$area" ]] || continue
-    area_args+=(--enable-area "$area")
-  done < <(rig_areas)
-  [[ ${#area_args[@]} -gt 0 ]] || fail "apiprobe named no functional areas; the seed would have nothing to write to"
-
-  pin_baseline_charts
-  choose_cluster_target
-  load_cluster_target
-
-  say "installing $baseline_tag with its own dcctl"
-  note "areas beyond the default profile are requested explicitly: ${area_args[*]}"
-  # --no-escrow: a throwaway instance destroyed by `down`, and the flag's own
-  # documentation names exactly this case. It also keeps the run non-interactive,
-  # which a passphrase prompt would not.
-  #
-  local baseline_cluster_flags=(--compact)
-  install_baseline localhost "${area_args[@]}"
+  [[ "$mode" != --tokceil ]] || return 0
 
   wait_for_every_api
   # The seed signs the artifact it assigns wherever the baseline can, so only a baseline
@@ -8217,8 +8214,8 @@ mode)
   ;;
 up)
   if [[ "${2:-}" == --tokceil ]]; then
-    shift 2
-    cmd_tokceil_baseline "$@"
+    shift
+    cmd_up "$@"
   else
     cmd_up
   fi
