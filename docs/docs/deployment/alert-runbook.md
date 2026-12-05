@@ -1500,3 +1500,7 @@ More than a quarter of device update reports are being refused by the state mach
 Group rollouts are failing to advance
 
 **What it means and what to do.** The rollout driver has been failing steps for at least 15 minutes and leaving them for the next pass, so group rollouts are not dispatching to new devices even though they read as running. The causes are a database error during a step, an unreadable compatible-profiles document on the artifact, or device-management being unreachable or not configured for update-management. The stage label of the counter tells a failed step from a failed query for the running rollouts. The update-management log names the failing step.
+
+### GraphQLSubscriptionAdmissionUnshared {#graphqlsubscriptionadmissionunshared}
+
+A service admitted GraphQL subscriptions using only the counts held by its own replicas. Check JetStream health and access to the subscription occupancy bucket. Each replica still enforces the allowance locally, so together they can admit more than a tenant’s allowance until shared counting recovers.

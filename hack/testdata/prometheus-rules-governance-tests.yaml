@@ -429,3 +429,34 @@ tests:
       - eval_time: 60m
         alertname: ConnectorDispatchRateLimited
         exp_alerts: []
+
+  - interval: 1m
+    input_series:
+      - series: 'devicechain_graphql_subscription_admissions_total{namespace="dci-devicechain", job="devicechain/event-management", pod="first", result="admitted_unshared"}'
+        values: '0 0 1 1 1 1 1 1 1 1'
+      - series: 'devicechain_graphql_subscription_admissions_total{namespace="dci-devicechain", job="devicechain/event-management", pod="second", result="admitted_unshared"}'
+        values: '0 0 2 2 2 2 2 2 2 2'
+      - series: 'devicechain_graphql_subscription_admissions_total{namespace="dci-devicechain", job="devicechain/device-management", result="admitted"}'
+        values: '0+5x10'
+      - series: 'devicechain_graphql_subscription_admissions_total{namespace="dci-devicechain", job="devicechain/device-management", result="refused"}'
+        values: '0+1x10'
+      - series: 'devicechain_graphql_subscription_admissions_total{namespace="other-instance", job="devicechain/event-processing", result="admitted_unshared"}'
+        values: '0+3x10'
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: GraphQLSubscriptionAdmissionUnshared
+        exp_alerts: []
+      - eval_time: 3m
+        alertname: GraphQLSubscriptionAdmissionUnshared
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              devicechain_instance: devicechain
+              job: devicechain/event-management
+            exp_annotations:
+              runbook_url: "https://docs.devicechain.io/deployment/alert-runbook#graphqlsubscriptionadmissionunshared"
+              summary: "GraphQL subscriptions were admitted without a shared count"
+              description: "devicechain/event-management admitted GraphQL subscriptions using only its replica-local counts. Check JetStream and access to the subscription occupancy bucket."
+      - eval_time: 8m
+        alertname: GraphQLSubscriptionAdmissionUnshared
+        exp_alerts: []

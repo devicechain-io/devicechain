@@ -96,6 +96,7 @@ import (
 
 	gormigrate "github.com/go-gormigrate/gormigrate/v2"
 
+	"github.com/devicechain-io/dc-microservice/auth"
 	mscfg "github.com/devicechain-io/dc-microservice/config"
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/deadletter"
@@ -103,6 +104,7 @@ import (
 	gqlcore "github.com/devicechain-io/dc-microservice/graphql"
 	"github.com/devicechain-io/dc-microservice/messaging"
 	"github.com/devicechain-io/dc-microservice/rdb"
+	"github.com/devicechain-io/dc-microservice/svcclient"
 )
 
 // RdbSpec is what a service supplies to get a relational database manager.
@@ -386,8 +388,14 @@ func (s *Service) initialize(ctx context.Context, initializeRdb func(context.Con
 		// service, so that no service with a Subscription root can leave it out and
 		// quietly count per replica; a service with no broker counts in its own
 		// process, which for it is the whole tenant.
-		if s.Nats != nil && parsed.ServesSubscriptions() {
-			s.GraphQL.SubscriptionOccupancy = s.Nats.SubscriptionOccupancyStore()
+		if parsed.ServesSubscriptions() {
+			if s.Nats != nil {
+				s.GraphQL.SubscriptionOccupancy = s.Nats.SubscriptionOccupancyStore()
+			}
+			peers := svcclient.NewPeers(s.Microservice.InstanceConfiguration.Infrastructure, s.Microservice.FunctionalArea)
+			if seam, err := peers.UserManagement(auth.TenantRead); err == nil {
+				s.GraphQL.SubscriptionAllowance = governance.NewSubscriptionAllowanceResolver(seam.Client, seam.URL)
+			}
 		}
 		if err := s.GraphQL.Initialize(ctx); err != nil {
 			return fmt.Errorf("initializing the GraphQL manager: %w", err)

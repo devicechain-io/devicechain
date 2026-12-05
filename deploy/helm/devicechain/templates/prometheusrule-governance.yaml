@@ -66,6 +66,15 @@ spec:
             runbook_url: "https://docs.devicechain.io/deployment/alert-runbook#tenantsmeteredatplatformdefault"
             summary: "A service cannot read tenant ceilings from user-management and is metering tenants at the platform default"
             description: "For at least 15 minutes, {{ "{{ $labels.job }}" }} has admitted {{ "{{ $labels.dimension }}" }} traffic for tenants whose ceilings it could not read because user-management was unreachable or failing, so it metered them at its platform default. For a tenant whose tier sets a lower ceiling, that admits more than the tier allows. Check user-management's health and this service's logs for 'Failed to refresh per-tenant setting'. Tenants whose ceilings were read before the problem started keep their last-known values. Traffic for tenant names user-management does not know is counted separately (cause=unknown-tenant) and does not fire this alert."
+        - alert: GraphQLSubscriptionAdmissionUnshared
+          expr: sum by (job) (increase(devicechain_graphql_subscription_admissions_total{namespace="{{ $ns }}", result="admitted_unshared"}[5m])) > 0
+          labels:
+            severity: warning
+            devicechain_instance: {{ $id }}
+          annotations:
+            runbook_url: "https://docs.devicechain.io/deployment/alert-runbook#graphqlsubscriptionadmissionunshared"
+            summary: "GraphQL subscriptions were admitted without a shared count"
+            description: "{{ "{{ $labels.job }}" }} admitted GraphQL subscriptions using only its replica-local counts. Check JetStream and access to the subscription occupancy bucket."
         - alert: RateLimiterOverflowInUse
           expr: sum by (job) (increase({__name__=~"devicechain_[a-z0-9]+_ratelimit_overflow_admissions_total", namespace="{{ $ns }}"}[10m])) > 0
           for: 10m

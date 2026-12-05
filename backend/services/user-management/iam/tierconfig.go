@@ -168,6 +168,7 @@ func buildTierConfigKeys() map[string]tierConfigKey {
 	keys[CalculatedMetricsPerProfileConfigKey] = tierConfigKey{validate: validateCalculatedMetricsPerProfile}
 	keys[IntegrationsPerTenantConfigKey] = tierConfigKey{validate: validateIntegrationsPerTenant}
 	keys[RulesPerTenantConfigKey] = tierConfigKey{validate: validateRulesPerTenant}
+	keys[governance.SubscriptionsPerTenantField] = tierConfigKey{validate: validatePositiveBurst}
 	keys[MfaRequiredConfigKey] = tierConfigKey{validate: validateMfaRequired}
 	return keys
 }
@@ -582,4 +583,10 @@ func validateRulesPerTenant(v any) error {
 }
 func (t *TenantTier) RulesPerTenant() *int {
 	return t.positiveInt(RulesPerTenantConfigKey, validateRulesPerTenant)
+}
+
+// SubscriptionsPerTenant is the tier's concurrent GraphQL subscription allowance.
+// An absent or invalid stored value leaves the instance fallback in effect.
+func (t *TenantTier) SubscriptionsPerTenant() *int {
+	return t.positiveInt(governance.SubscriptionsPerTenantField, validatePositiveBurst)
 }

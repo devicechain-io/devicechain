@@ -138,7 +138,9 @@ type AdminTenantTier {
     The tier's settings as a JSON object serialized to a string, or null when it has none.
     The keys are the governance setting names listed by governanceDimensions (the rate and
     burst fields) together with `shedPriority`, `heldCommandCeiling`,
-    `geoFencePositionCeiling`, `geoFenceCeiling` and `geoFencePositionBudget`. A tenant that
+    `geoFencePositionCeiling`, `geoFenceCeiling`, `geoFencePositionBudget` and
+    `subscriptionsPerTenant` (a positive integer, omitted to inherit the instance allowance).
+    A tenant that
     has no setting of its own for a key takes the tier's value.
     """
     # The tier's settings as a JSON object string (null when unset).
