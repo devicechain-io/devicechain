@@ -138,7 +138,7 @@ func (r *SchemaResolver) boundaryHeld() bool {
 //  5. the tenant's lifecycle must be confirmed active (Lifecycle, fail-closed).
 //
 // It returns the tenant.
-func (r *SchemaResolver) intentCaller(ctx context.Context, required auth.Authority) (string, error) {
+func (r *SchemaResolver) intentCaller(ctx context.Context, required auth.Authority, additional ...auth.Authority) (string, error) {
 	claims, ok := auth.ClaimsFromContext(ctx)
 	if !ok || claims == nil {
 		return "", auth.ErrUnauthenticated
@@ -151,6 +151,11 @@ func (r *SchemaResolver) intentCaller(ctx context.Context, required auth.Authori
 	}
 	if err := auth.Authorize(ctx, required); err != nil {
 		return "", err
+	}
+	for _, authority := range additional {
+		if err := auth.Authorize(ctx, authority); err != nil {
+			return "", err
+		}
 	}
 	tenant, ok := core.TenantFromContext(ctx)
 	if !ok || tenant == "" {

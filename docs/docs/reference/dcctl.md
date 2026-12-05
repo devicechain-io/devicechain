@@ -2714,6 +2714,7 @@ Preview. Read and change tenant intents using your own tenant identity. Reading 
 ### SEE ALSO
 
 * [dcctl](#dcctl)	 - DeviceChain CLI
+* [dcctl intent counts](#dcctl-intent-counts)	 - Preview. Read desired and reported configuration counts for an intent
 * [dcctl intent create](#dcctl-intent-create)	 - Preview. Create a DRAFT intent from a file
 * [dcctl intent edit](#dcctl-intent-edit)	 - Preview. Replace an intent's draft spec from a file
 * [dcctl intent get](#dcctl-intent-get)	 - Preview. Read an intent and its draft spec and digest
@@ -2728,6 +2729,42 @@ Preview. Read and change tenant intents using your own tenant identity. Reading 
 * [dcctl intent status](#dcctl-intent-status)	 - Preview. Read an intent's current evaluation status
 * [dcctl intent suspend](#dcctl-intent-suspend)	 - Preview. Suspend a SHADOW intent
 * [dcctl intent versions](#dcctl-intent-versions)	 - Preview. Read every page of an intent's published versions
+
+## dcctl intent counts {#dcctl-intent-counts}
+
+Preview. Read desired and reported configuration counts for an intent
+
+### Synopsis
+
+Preview. Read configuration counts for a published intent's frozen group or one current profile within it. Requires tenant-wide intent:read and device:read. Use -o table or -o json.
+
+```
+dcctl intent counts TOKEN [flags]
+```
+
+### Options
+
+```
+  -o, --output string    Preview. Output format: table or json (default "table")
+      --profile string   Preview. Limit the count to a current device profile in the group
+```
+
+### Options inherited from parent commands
+
+```
+      --email string      Preview. tenant member sign-in identity (required)
+  -h, --help              Preview. help for intents
+  -i, --instance string   Preview. instance id: when --server is not given, the host (and TLS setting, unless --tls is given) the instance was declared with is used, read from its declaration on the cluster
+      --otp string        Preview. one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
+      --password string   Preview. password for the identity (required)
+  -s, --server string     Preview. instance host for platform API calls (default "localhost")
+  -t, --tenant string     Preview. tenant whose intents to read or change (required)
+      --tls               Preview. use https for platform endpoints
+```
+
+### SEE ALSO
+
+* [dcctl intent](#dcctl-intent)	 - Preview. Read and change tenant intents
 
 ## dcctl intent create {#dcctl-intent-create}
 

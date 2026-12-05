@@ -63,6 +63,8 @@ var (
 	// Publish and rollback ask it about a target and its overlap candidates (seamclient); nil when
 	// the area-bound credential was unusable at startup, and then both are refused.
 	DeviceManagement *svcclient.Seam
+
+	configurationCountsRefresh *core.PeriodicTask
 )
 
 func main() {
@@ -102,7 +104,13 @@ func lifecycleCallbacks() core.LifecycleCallbacks {
 				if err := Reconciler.Start(ctx); err != nil {
 					return err
 				}
-				return Pruner.Start(ctx)
+				if err := Pruner.Start(ctx); err != nil {
+					return err
+				}
+				if configurationCountsRefresh == nil {
+					return errors.New("automation: the configuration count refresh was not initialized")
+				}
+				return configurationCountsRefresh.Start(ctx)
 			},
 		},
 		Stopper: core.LifecycleCallback{
@@ -112,6 +120,9 @@ func lifecycleCallbacks() core.LifecycleCallbacks {
 			// either stop answered.
 			Preprocess: func(ctx context.Context) error {
 				err := errors.Join(Reconciler.Stop(ctx), Pruner.Stop(ctx))
+				if configurationCountsRefresh != nil {
+					err = errors.Join(err, configurationCountsRefresh.Stop(ctx))
+				}
 				return errors.Join(err, Svc.Stop(ctx))
 			},
 			// The watcher stops after the plane has, so a request still in flight during the
@@ -124,7 +135,11 @@ func lifecycleCallbacks() core.LifecycleCallbacks {
 		},
 		Terminator: core.LifecycleCallback{
 			Preprocess: func(ctx context.Context) error {
-				return errors.Join(Reconciler.terminate(ctx), Pruner.terminate(ctx), Svc.Terminate(ctx))
+				err := errors.Join(Reconciler.terminate(ctx), Pruner.terminate(ctx))
+				if configurationCountsRefresh != nil {
+					err = errors.Join(err, configurationCountsRefresh.Terminate(ctx))
+				}
+				return errors.Join(err, Svc.Terminate(ctx))
 			},
 			Postprocess: func(context.Context) error { return nil },
 		},
@@ -376,6 +391,9 @@ func afterMicroserviceInitialized(ctx context.Context) error {
 				return err
 			}
 			Pruner = pr
+			if err := wireConfigurationCountRefresh(Microservice, store, w); err != nil {
+				return err
+			}
 			Microservice.StartInstanceAuthGate(ctx)
 			return nil
 		},

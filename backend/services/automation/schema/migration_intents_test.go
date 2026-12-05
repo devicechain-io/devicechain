@@ -97,14 +97,14 @@ func TestTheChainAppendsTheIntentsSchemaOnce(t *testing.T) {
 	require.NoError(t, rdb.CheckMigrationIDs(Migrations))
 	require.GreaterOrEqual(t, len(Migrations), 3)
 	require.Equal(t, []string{BaselineID, IntentsSchemaID, IntentReconcileSchemaID}, []string{Migrations[0].ID, Migrations[1].ID, Migrations[2].ID})
-	require.Len(t, Migrations, 5)
+	require.Equal(t, ConfigurationCountsSchemaID, Migrations[len(Migrations)-1].ID)
 }
 
 func TestTheManifestValidatesForTheArea(t *testing.T) {
 	// The same shape check the migration job and a verify-only pod apply.
 	require.NoError(t, rdb.ValidateManifest(Area, RuntimeGrants))
 	tables := []string{rdb.MigrationTableName(Area), "audit_events", rdb.FenceTable, "intents", "intent_versions",
-		"intent_events", "intent_runtime", "intent_plans", "intent_evaluation_events", "intent_prune_queue"}
+		"intent_events", "intent_runtime", "intent_plans", "intent_evaluation_events", "intent_prune_queue", "intent_configuration_counts"}
 	ungranted, unknown := ManifestCoverage(tables, RuntimeGrants)
 	require.Empty(t, ungranted)
 	require.Empty(t, unknown)

@@ -346,6 +346,13 @@ func registerTools(s *mcp.Server, t *Tools) *Catalog {
 		Exposure: ExposureIntents, Scale: ScaleWindow,
 		Discloses: "the named intent's retained shadow evaluation counts, would-be status durations and owner-standing changes over a window of up to 20,000 recorded status and lifecycle changes",
 	}, t.GetIntentShadowReport)
+	register(s, c, &mcp.Tool{
+		Name:        "get_intent_configuration_counts",
+		Description: "Preview. Read desired and reported configuration counts for a published intent's frozen group, optionally limited to one current profile. An unavailable result may include a labelled last-good snapshot. Requires the intents OAuth scope and tenant-wide intent:read and device:read.",
+	}, ToolRisk{
+		Exposure: ExposureIntents, Scale: ScaleAddressed,
+		Discloses: "cohort size, desired-state counts and the distribution of last accepted configuration reports for one named intent",
+	}, t.GetIntentConfigurationCounts)
 	return c
 }
 

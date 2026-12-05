@@ -1,6 +1,49 @@
 # Copyright The DeviceChain Authors
 # SPDX-License-Identifier: Apache-2.0
 
+type ConfigurationKeyStateCountAnswer {
+  rejected: Boolean!
+  code: String
+  groupToken: String!
+  groupVersion: Int!
+  intentVersion: Int!
+  snapshot: ConfigurationKeyStateCountSnapshot
+}
+
+type ConfigurationKeyStateCountSnapshot {
+  observedAt: String!
+  group: ConfigurationKeyStateCohort!
+  profileUnavailable: Boolean!
+  profiles: [ConfigurationKeyStateProfile!]!
+}
+
+type ConfigurationKeyStateProfile {
+  token: String!
+  counts: ConfigurationKeyStateCohort!
+}
+
+type ConfigurationKeyStateCohort {
+  memberCount: Int!
+  desiredRecord: ConfigurationKeyStateDesiredCounts!
+  reported: ConfigurationKeyStateReportedCounts!
+  quiet: Int!
+}
+
+type ConfigurationKeyStateDesiredCounts {
+  inSync: Int!
+  drifted: Int!
+  keyUndeclared: Int!
+  declaredTypeMismatch: Int!
+}
+
+type ConfigurationKeyStateReportedCounts {
+  neverReported: Int!
+  confirmed: Int!
+  rejected: Int!
+  pending: Int!
+  unverified: Int!
+}
+
 #
 # Device Management GraphQL Schema
 #
@@ -7521,6 +7564,11 @@ type Query {
         """Preview. Maximum devices to observe, from 1 to 100,000. If omitted, the bound is 10,000."""
         observationBound: Int
     ): ConfigurationKeyStateDigest!
+    """
+    Preview. For the automation area only. Observe desired records and reported configuration
+    for a frozen intent target.
+    """
+    configurationKeyStateCounts(spec: String!, intentVersion: Int!, observationBound: Int!): ConfigurationKeyStateCountAnswer!
     """
     Preview. For platform services only, as configurationKeyStateDigest. One page of the rows
     configurationKeyStateDigest covers, ascending by device id. Pass each page's nextCursor as

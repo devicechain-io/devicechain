@@ -151,6 +151,31 @@ query Report($token: String!, $from: String!) {
 
 **期望记录**是 DeviceChain 为每台设备保存的配置。`driftedCount` 为 0 表示该记录符合意图。`dcctl intent plans`、`dcctl intent shadow-report` 和对应的 GraphQL 评估字段中的设备计数均来自期望记录。要确认设备是否已应用配置，请查看设备报告的状态。列表总数统计的是意图、版本或计划等记录。版本号和纪元用于标识修订。`list` 和 `versions` 的 JSON 输出将 `countBasis` 标记为 `desired-record`。
 
+## 配置计数（预览） {#configuration-counts}
+
+使用 `dcctl intent counts lamps` 查询意图发布时固定的设备组。添加
+`--profile dock-sensor` 可仅统计观测时使用该活动配置文件的成员。使用 `-o json`
+获取结构化输出。GraphQL 查询为 `intentConfigurationCounts(token: String!, profileToken: String)`。
+MCP 工具 `get_intent_configuration_counts` 接受 `token` 和可选的 `profileToken`，
+并使用 `intents` OAuth 作用域。三个接口都需要租户范围的 `intent:read` 和 `device:read` 权限。
+
+期望记录计数反映当前声明和存储的期望值。上报配置计数依据设备最后一次被接受的配置报告
+及其修订文档。已确认表示设备报告已应用包含预期键状态的文档。已拒绝表示设备拒绝了
+包含预期值的文档，或者在 `UNSET` 时拒绝了省略该键的文档。待定包括仅收到文档的报告，
+以及文档中的键状态不同的情况。从未上报包括仅进行过同步的设备。未验证表示无法核验
+上报证据。两套分类各自的总和等于成员总数。静默可与任一上报类别重叠，表示观测时
+最近一次记录的配置同步或报告已超过 72 小时。
+
+显式查询计数会请求异步刷新。在过去 24 小时内有查询的意图，每五分钟最多启动一次刷新。
+`observedAt` 是读取数据的时间。快照在十分钟后过期。观测不可用时返回 `UNKNOWN` 和原因。
+同一范围内最近一次成功的快照可单独标注并显示。草稿、已暂停和已停用的意图返回
+`NOT_OBSERVING`。计数是只读预览数据，无新鲜度 SLO。
+
+标准意图的观测上限为 10,000 个成员。兼容的较大已发布意图最多可观测 100,000 个成员。
+观测的处理预算为 20 秒，单份文档最多读取 4 KiB，文档总读取量最多为 128 MiB，
+最多返回 128 个配置文件分组。超出文档预算的证据计入 `unverified`。
+当配置文件分组超出上限时，设备组总数仍可用。
+
 ## 通过 GraphQL 编写和发布 {#author-and-publish}
 
 意图通过自动化区域的 GraphQL 端点 `/api/automation/graphql` 编写，须以已登录的人员身份进行：所有变更都会拒绝代理或服务令牌（`AGENT_NOT_PERMITTED`），也会拒绝仅限于租户部分范围的成员。`createIntent` 需要 `intent:write`；`publishIntent` 和 `rollbackIntent` 还需要 `device:read`。规格是一个以字符串形式传入的 JSON 文档。下面这个示例要求已发布动态组 `quay-lamps` 第 3 版中的设备持有配置值 `dim` = `40`：

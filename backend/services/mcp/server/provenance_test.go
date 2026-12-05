@@ -109,7 +109,9 @@ func provenanceViolations(t reflect.Type) []string {
 			case ft.Kind() == reflect.String:
 				switch tag {
 				case provTagPlatform, provTagID:
-					if freeTextNames[jsonName] {
+					// The count reason decoder accepts only the platform's fixed codes.
+					countReason := jsonName == "reason" && ft == reflect.TypeFor[configurationCountReason]() && tag == provTagPlatform
+					if freeTextNames[jsonName] && !countReason {
 						out = append(out, here+": looks like free text but is tagged "+tag+"; it must be a Marked member under untrusted")
 					}
 				case "":

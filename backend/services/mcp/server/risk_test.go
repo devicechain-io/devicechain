@@ -250,19 +250,22 @@ func TestReadToolExposureMatchesItsScope(t *testing.T) {
 		}
 		seen[risk.Exposure] = true
 		separateConsent := risk.Exposure == ExposurePosition || risk.Exposure == ExposureIntents
+		reachableWithReadOnly := true
 		for _, needed := range toolAuthorities[name] {
-			admitted := inReadOnly[string(needed)]
-			if separateConsent && admitted {
-				t.Errorf("tool %q requires separate consent yet its authority %q is admitted "+
-					"by the read-only ceiling %v, so an agent authorized for read-only alone "+
-					"reaches it and the resource owner is never shown the choice",
-					name, needed, readOnly)
+			if inReadOnly[string(needed)] {
+				continue
 			}
-			if !separateConsent && !admitted {
+			reachableWithReadOnly = false
+			if !separateConsent {
 				t.Errorf("tool %q needs %q, which read-only does not admit. Either it discloses "+
 					"something that deserves its own scope — in which case say so in its "+
 					"exposure — or the read-only ceiling is wrong", name, needed)
 			}
+		}
+		// Read tools require all of their authorities. One requirement outside the
+		// baseline is enough to make the tool unreachable on read-only alone.
+		if separateConsent && reachableWithReadOnly {
+			t.Errorf("tool %q requires separate consent, but read-only admits all its authorities %v", name, toolAuthorities[name])
 		}
 	}
 	for _, exposure := range []Exposure{ExposurePosition, ExposureIntents} {

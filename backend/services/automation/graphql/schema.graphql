@@ -537,6 +537,8 @@ type IntentPreview {
 }
 
 type Query {
+  """Preview. Observe desired records and last accepted configuration reports for a published intent's frozen group, optionally filtered by current profile. Requires tenant-wide intent:read and device:read."""
+  intentConfigurationCounts(token: String!, profileToken: String): IntentConfigurationCounts!
     """
     Preview. What the automation area serves in this release: whether intents may act, the compiler
     build and the platform limits. Requires intent:read. Refused to a member limited to part of the
@@ -622,6 +624,59 @@ type Query {
         """
         token: String
     ): IntentPreview!
+}
+
+type IntentConfigurationCounts {
+  intentToken: String!
+  intentVersion: Int
+  groupToken: String
+  groupVersion: Int
+  profileToken: String
+  """AVAILABLE, UNKNOWN, or NOT_OBSERVING."""
+  availability: String!
+  reason: String
+  """Current snapshot. A successful empty cohort has zero counts."""
+  snapshot: IntentConfigurationCountSnapshot
+  """Last successful snapshot for this scope, when the current snapshot is unavailable."""
+  lastGoodSnapshot: IntentConfigurationCountSnapshot
+}
+
+type IntentConfigurationCountSnapshot {
+  """When device-management read the committed configuration evidence."""
+  observedAt: String!
+  """Members of the observed cohort."""
+  memberCount: Int!
+  desiredRecord: IntentDesiredConfigurationCounts!
+  reported: IntentReportedConfigurationCounts!
+  """Members with a recorded configuration signal whose newest signal is over 72 hours old."""
+  quiet: Int!
+}
+
+type IntentDesiredConfigurationCounts {
+  """Classified from current declarations and desired records."""
+  inSync: Int!
+  """Classified from current declarations and desired records."""
+  drifted: Int!
+  """Classified from current declarations and desired records."""
+  keyUndeclared: Int!
+  """Classified from current declarations and desired records."""
+  declaredTypeMismatch: Int!
+}
+
+type IntentReportedConfigurationCounts {
+  """Classified from last accepted configuration reports and revision evidence."""
+  neverReported: Int!
+  """Classified from last accepted configuration reports and revision evidence."""
+  confirmed: Int!
+  """
+  Classified from last accepted configuration reports and revision evidence.
+  Members that rejected a configuration carrying the intended value, or omitting the key for UNSET.
+  """
+  rejected: Int!
+  """Classified from last accepted configuration reports and revision evidence."""
+  pending: Int!
+  """Classified from last accepted configuration reports and revision evidence."""
+  unverified: Int!
 }
 
 """
