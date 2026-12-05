@@ -237,6 +237,8 @@ ALTER TABLE ONLY "device-management".device_revoked_certificates
 ALTER TABLE ONLY "device-management".device_revoked_certificates
  ADD CONSTRAINT fk_device_revoked_certificates_trust_anchor FOREIGN KEY (trust_anchor_id) REFERENCES "device-management".device_trust_anchors(id) ON DELETE RESTRICT;
 ALTER TABLE ONLY "device-management".device_revoked_certificates ALTER COLUMN id SET DEFAULT nextval('"device-management".device_revoked_certificates_id_seq'::regclass);
+ALTER TABLE ONLY "device-management".device_token_downstream_checkpoints
+ ADD CONSTRAINT device_token_downstream_checkpoints_pkey PRIMARY KEY (id);
 ALTER TABLE ONLY "device-management".device_token_incarnations
  ADD CONSTRAINT device_token_incarnations_pkey PRIMARY KEY (tenant_id, token);
 ALTER TABLE ONLY "device-management".device_token_tombstones
@@ -1750,6 +1752,11 @@ CREATE TABLE "device-management".device_revoked_certificates (
  created_by character varying(255),
  kick_queued_at timestamp with time zone,
  CONSTRAINT ck_device_revoked_certificates_kind CHECK (((((kind)::text = 'MANUAL'::text) AND (fingerprint IS NOT NULL) AND (serial IS NULL) AND (revocation_list_id IS NULL)) OR (((kind)::text = 'CRL'::text) AND (fingerprint IS NULL) AND (issuer_key IS NOT NULL) AND (issuer_name IS NOT NULL) AND (serial IS NOT NULL) AND (revocation_list_id IS NOT NULL))))
+);
+CREATE TABLE "device-management".device_token_downstream_checkpoints (
+ id bigint NOT NULL,
+ revision bigint NOT NULL,
+ payload text NOT NULL
 );
 CREATE TABLE "device-management".device_token_incarnations (
  tenant_id character varying(128) NOT NULL,

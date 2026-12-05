@@ -13,6 +13,7 @@ import (
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/testutil"
+	"github.com/rs/zerolog"
 	"github.com/stretchr/testify/require"
 )
 
@@ -25,29 +26,32 @@ type stagedQuarantineBroker struct {
 	cuts          []int
 	checks        int
 	blockCut      bool
+	checkErr      error
 }
 
 func (b *stagedQuarantineBroker) DownstreamStages() int { return 2 }
 
-func (b *stagedQuarantineBroker) DownstreamCut(ctx context.Context, stage int) (TokenDownstreamCut, error) {
+func (b *stagedQuarantineBroker) DownstreamCut(ctx context.Context, stage int) ([]TokenStreamCut, error) {
 	b.cuts = append(b.cuts, stage)
 	if b.blockCut {
 		<-ctx.Done()
-		return TokenDownstreamCut{}, ctx.Err()
+		return nil, ctx.Err()
 	}
-	return TokenDownstreamCut{
-		Streams: []TokenStreamCut{{
-			Stream: fmt.Sprintf("stage-%d", stage), LastSequence: 27, CreatedAt: time.Unix(12, 0).UTC(),
-		}},
-		Check: func(context.Context) (bool, error) {
-			b.checks++
-			if b.replaced && stage == 1 {
-				b.replaced = false
-				return false, errors.New("stream replaced")
-			}
-			return b.drainedStages[stage], nil
-		},
-	}, nil
+	return []TokenStreamCut{{
+		Stream: fmt.Sprintf("stage-%d", stage), LastSequence: 27, CreatedAt: time.Unix(12, 0).UTC(),
+	}}, nil
+}
+
+func (b *stagedQuarantineBroker) DownstreamDrained(_ context.Context, stage int, _ []TokenStreamCut) (bool, error) {
+	b.checks++
+	if stage == 1 && b.checkErr != nil {
+		return false, b.checkErr
+	}
+	if b.replaced && stage == 1 {
+		b.replaced = false
+		return false, ErrTokenDownstreamCutInvalidated
+	}
+	return b.drainedStages[stage], nil
 }
 
 func earlyReleaseTombstoneCount(t *testing.T, f *provFixture) int64 {
@@ -147,6 +151,81 @@ func TestPruneSharesDownstreamProbesAcrossSettledTombstones(t *testing.T) {
 	require.Equal(t, []int{0, 1}, broker.cuts)
 	require.Equal(t, 2, broker.checks)
 	require.Zero(t, earlyReleaseTombstoneCount(t, f))
+}
+
+func TestTransientDownstreamFailuresPreserveFixedCuts(t *testing.T) {
+	for _, probeErr := range []error{errors.New("stream has an unsettled replica"), context.DeadlineExceeded} {
+		t.Run(probeErr.Error(), func(t *testing.T) {
+			f, broker, now := downstreamPruneFixture(t, 1)
+			require.NoError(t, f.api.PruneDeviceTokenTombstones(f.ctx))
+			require.Equal(t, []int{0, 1}, broker.cuts)
+
+			*now = now.Add(6 * 24 * time.Hour)
+			broker.drainedStages[1] = true
+			broker.checkErr = probeErr
+			require.NoError(t, f.api.PruneDeviceTokenTombstones(f.ctx))
+			require.EqualValues(t, 1, earlyReleaseTombstoneCount(t, f), "an unverified cut cannot release a token")
+
+			*now = now.Add(24 * time.Hour)
+			broker.checkErr = nil
+			require.NoError(t, f.api.PruneDeviceTokenTombstones(f.ctx))
+			require.Equal(t, []int{0, 1}, broker.cuts, "resume the original multi-day drain")
+			require.Zero(t, earlyReleaseTombstoneCount(t, f))
+		})
+	}
+}
+
+func TestDownstreamDrainResumesAfterReplicaRestart(t *testing.T) {
+	f, broker, now := downstreamPruneFixture(t, 1)
+	require.NoError(t, f.api.PruneDeviceTokenTombstones(f.ctx))
+	require.Equal(t, []int{0, 1}, broker.cuts)
+
+	*now = now.Add(7 * 24 * time.Hour)
+	broker.drainedStages[1] = true
+	f.api = &Api{RDB: f.api.RDB, TokenQuarantine: broker, ownershipNow: f.api.ownershipNow, tokenQuarantineFenceForTest: true}
+	require.NoError(t, f.api.PruneDeviceTokenTombstones(f.ctx))
+	require.Equal(t, []int{0, 1}, broker.cuts, "the next replica must verify the original cuts")
+	require.Zero(t, earlyReleaseTombstoneCount(t, f))
+}
+
+func TestCompletedDownstreamProofCoversAllFivePrunePages(t *testing.T) {
+	// Keep the per-token audit logs from truncating the test result on failure.
+	level := zerolog.GlobalLevel()
+	zerolog.SetGlobalLevel(zerolog.Disabled)
+	t.Cleanup(func() { zerolog.SetGlobalLevel(level) })
+
+	f, broker, now := downstreamPruneFixture(t, 500)
+	for range 2 {
+		require.NoError(t, f.api.PruneDeviceTokenTombstones(f.ctx))
+		*now = now.Add(30 * time.Second)
+	}
+	require.EqualValues(t, 500, earlyReleaseTombstoneCount(t, f))
+	broker.drainedStages[1] = true
+	require.NoError(t, f.api.PruneDeviceTokenTombstones(f.ctx))
+	require.EqualValues(t, 400, earlyReleaseTombstoneCount(t, f), "the proof completes on page three")
+
+	for range 5 {
+		*now = now.Add(30 * time.Second)
+		require.NoError(t, f.api.PruneDeviceTokenTombstones(f.ctx))
+	}
+	require.Equal(t, []int{0, 1}, broker.cuts, "every covered page uses the completed proof")
+	require.Zero(t, earlyReleaseTombstoneCount(t, f))
+}
+
+func downstreamPruneFixture(t *testing.T, count int) (*provFixture, *stagedQuarantineBroker, *time.Time) {
+	t.Helper()
+	f := newProvFixture(t)
+	f.api.tokenQuarantineFenceForTest = true
+	base, now := quarantineTestSetup(t, f, false)
+	base.window = 21 * 24 * time.Hour
+	broker := &stagedQuarantineBroker{quarantineTestBroker: base, drainedStages: map[int]bool{0: true}}
+	f.api.TokenQuarantine = broker
+	for i := range count {
+		require.NoError(t, f.api.RDB.DB(f.ctx).Create(&DeviceTokenTombstone{
+			Token: fmt.Sprintf("retired-%03d", i), DeletedAt: now.Add(-time.Minute), Generation: int64(i + 1),
+		}).Error)
+	}
+	return f, broker, now
 }
 
 func TestSlowDownstreamProbeLeavesTimeForRetentionExpiry(t *testing.T) {

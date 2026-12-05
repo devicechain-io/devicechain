@@ -437,7 +437,8 @@ func (api *Api) PruneDeviceTokenTombstones(ctx context.Context) error {
 		api.tokenWindow.get(ctx, api.TokenQuarantine, rows[0].TenantId, true)
 	}
 	fenced := api.tokenQuarantineRolloutFenceRaised()
-	probeEarly := sync.OnceValue(func() *tokenDownstreamProof { return api.probeDownstreamDrain(ctx) })
+	var probeEarly sync.Once
+	var downstreamProof *tokenDownstreamProof
 	var failures error
 	for _, key := range rows {
 		if err := ctx.Err(); err != nil {
@@ -456,8 +457,9 @@ func (api *Api) PruneDeviceTokenTombstones(ctx context.Context) error {
 				if !fenced || api.deletionNow().Before(settledAt) {
 					continue
 				}
-				early = probeEarly()
-				if early == nil || early.settledThrough.Before(settledAt) {
+				probeEarly.Do(func() { downstreamProof = api.probeDownstreamDrain(ctx, settledAt) })
+				early = downstreamProof
+				if early == nil || early.SettledThrough.Before(settledAt) {
 					continue
 				}
 			} else {

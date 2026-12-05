@@ -6,23 +6,26 @@ package model
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"time"
 
+	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
-// TokenDownstreamDrain captures each stage's cut and returns a check of that fixed cut.
+// TokenDownstreamDrain captures each stage's cut and checks it on any replica.
 // A broker without this capability leaves quarantine governed by retention.
 type TokenDownstreamDrain interface {
 	DownstreamStages() int
-	DownstreamCut(ctx context.Context, stage int) (TokenDownstreamCut, error)
+	DownstreamCut(ctx context.Context, stage int) ([]TokenStreamCut, error)
+	DownstreamDrained(ctx context.Context, stage int, cut []TokenStreamCut) (bool, error)
 }
 
-type TokenDownstreamCut struct {
-	Streams []TokenStreamCut
-	Check   func(context.Context) (bool, error)
-}
+// ErrTokenDownstreamCutInvalidated means stream identity or topology changed.
+// Unavailable or unsettled streams leave the fixed cut intact for the next pass.
+var ErrTokenDownstreamCutInvalidated = errors.New("token reuse drain cut invalidated")
 
 type TokenStreamCut struct {
 	Stream       string    `json:"stream"`
@@ -38,8 +41,43 @@ const (
 )
 
 type tokenDownstreamProof struct {
-	settledThrough time.Time
-	cuts           []TokenDownstreamCut
+	SettledThrough time.Time          `json:"settledThrough"`
+	Cuts           [][]TokenStreamCut `json:"cuts"`
+}
+
+// The instance-wide cut contains only stream metadata. The revision prevents replicas
+// from overwriting each other's progress while broker calls run outside DB transactions.
+type deviceTokenDownstreamCheckpoint struct {
+	ID       int64  `gorm:"primaryKey;autoIncrement:false"`
+	Revision int64  `gorm:"not null"`
+	Payload  string `gorm:"type:text;not null"`
+}
+
+func (deviceTokenDownstreamCheckpoint) AuditExempt() bool { return true }
+
+const tokenDownstreamCheckpointID = 1
+
+func (checkpoint *deviceTokenDownstreamCheckpoint) save(db *gorm.DB, proof *tokenDownstreamProof) bool {
+	payload, err := json.Marshal(proof)
+	if err != nil {
+		return false
+	}
+	revision := checkpoint.Revision + 1
+	var result *gorm.DB
+	if checkpoint.Revision == 0 {
+		result = db.Clauses(clause.OnConflict{DoNothing: true}).Create(&deviceTokenDownstreamCheckpoint{
+			ID: tokenDownstreamCheckpointID, Revision: revision, Payload: string(payload),
+		})
+	} else {
+		result = db.Model(&deviceTokenDownstreamCheckpoint{}).
+			Where("id = ? AND revision = ?", tokenDownstreamCheckpointID, checkpoint.Revision).
+			Updates(map[string]any{"revision": revision, "payload": string(payload)})
+	}
+	if result.Error != nil || result.RowsAffected != 1 {
+		return false
+	}
+	checkpoint.Revision = revision
+	return true
 }
 
 func (api *Api) tokenQuarantineRolloutFenceRaised() bool {
@@ -52,7 +90,7 @@ func (api *Api) tokenQuarantineRolloutFenceRaised() bool {
 
 // probeDownstreamDrain advances one stream-wide proof for all tombstones settled before its
 // first cut. Only the prune pass calls it, outside the per-token transactions.
-func (api *Api) probeDownstreamDrain(ctx context.Context) *tokenDownstreamProof {
+func (api *Api) probeDownstreamDrain(ctx context.Context, settledAt time.Time) *tokenDownstreamProof {
 	drain, ok := api.TokenQuarantine.(TokenDownstreamDrain)
 	if !ok {
 		return nil
@@ -68,9 +106,39 @@ func (api *Api) probeDownstreamDrain(ctx context.Context) *tokenDownstreamProof 
 	}
 	probeCtx, cancel := context.WithTimeout(ctx, budget)
 	defer cancel()
-	proof := api.tokenDownstream
+	db := api.RDB.DB(core.WithSystemContext(probeCtx))
+	var checkpoint deviceTokenDownstreamCheckpoint
+	err := db.Take(&checkpoint, tokenDownstreamCheckpointID).Error
+	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil
+	}
+	var proof *tokenDownstreamProof
+	if checkpoint.Revision != 0 {
+		if err := json.Unmarshal([]byte(checkpoint.Payload), &proof); err != nil {
+			return nil
+		}
+	}
+	if proof != nil && (proof.SettledThrough.IsZero() || len(proof.Cuts) == 0 || len(proof.Cuts) > stages) {
+		checkpoint.save(db, nil)
+		return nil
+	}
+	if proof != nil && proof.SettledThrough.Before(settledAt) {
+		// Rebase only when no tombstone on any page can still use the old cut.
+		// Match draining() and the max(deleted_at, drained_at) reuse deadline.
+		cutoff := proof.SettledThrough.Add(-tokenDownstreamSettle)
+		var covered DeviceTokenTombstone
+		err := db.Select("token").Where("deleted_at <= ? AND NOT awaiting_session_end", cutoff).
+			Where("(drained_at <= ? OR (drained_at IS NULL AND NOT strict_mqtt))", cutoff).
+			Take(&covered).Error
+		switch {
+		case errors.Is(err, gorm.ErrRecordNotFound):
+			proof = nil
+		case err != nil:
+			return nil
+		}
+	}
 	if proof == nil {
-		proof = &tokenDownstreamProof{settledThrough: api.deletionNow()}
+		proof = &tokenDownstreamProof{SettledThrough: api.deletionNow()}
 	}
 	// Recheck earlier cuts on every pass. An epoch change discards downstream cuts too, since
 	// their boundaries relied on the earlier stage having drained.
@@ -78,24 +146,30 @@ func (api *Api) probeDownstreamDrain(ctx context.Context) *tokenDownstreamProof 
 		if probeCtx.Err() != nil {
 			return nil
 		}
-		if len(proof.cuts) == stage {
+		if len(proof.Cuts) == stage {
 			cut, err := drain.DownstreamCut(probeCtx, stage)
-			if err != nil || cut.Check == nil || len(cut.Streams) == 0 {
+			if err != nil || len(cut) == 0 {
 				return nil
 			}
-			proof.cuts = append(proof.cuts, cut)
-			api.tokenDownstream = proof
+			proof.Cuts = append(proof.Cuts, cut)
+			if !checkpoint.save(db, proof) {
+				return nil
+			}
 		}
-		drained, err := proof.cuts[stage].Check(probeCtx)
+		drained, err := drain.DownstreamDrained(probeCtx, stage, proof.Cuts[stage])
 		if err != nil {
-			api.tokenDownstream = nil
+			if errors.Is(err, ErrTokenDownstreamCutInvalidated) {
+				checkpoint.save(db, nil)
+			}
 			return nil
 		}
 		if !drained {
 			return nil
 		}
 	}
-	api.tokenDownstream = nil
+	if probeCtx.Err() != nil {
+		return nil
+	}
 	return proof
 }
 
@@ -104,10 +178,7 @@ func recordTokenEarlyRelease(tx *gorm.DB, row DeviceTokenTombstone, proof *token
 		Generation     int64              `json:"generation"`
 		SettledThrough time.Time          `json:"settledThrough"`
 		StageCuts      [][]TokenStreamCut `json:"stageCuts"`
-	}{Generation: row.Generation, SettledThrough: proof.settledThrough}
-	for _, cut := range proof.cuts {
-		evidence.StageCuts = append(evidence.StageCuts, cut.Streams)
-	}
+	}{Generation: row.Generation, SettledThrough: proof.SettledThrough, StageCuts: proof.Cuts}
 	detail, err := json.Marshal(evidence)
 	if err != nil {
 		return err

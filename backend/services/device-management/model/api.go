@@ -123,8 +123,7 @@ type Api struct {
 	tokenPruneToken  string
 	// tokenWindow is this replica's copy of the broker's retention window for token reuse.
 	tokenWindow tokenWindowCache
-	// tokenDownstream holds the in-progress stream-wide proof for this replica.
-	tokenDownstream              *tokenDownstreamProof
+
 	TokenQuarantineEarlyReleases prometheus.Counter
 	// Tests can exercise early release before the instance-wide fence is implemented.
 	tokenQuarantineFenceForTest bool

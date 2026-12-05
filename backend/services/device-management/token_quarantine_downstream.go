@@ -31,21 +31,42 @@ var _ model.TokenDownstreamDrain = tokenQuarantineBroker{}
 
 func (b tokenQuarantineBroker) DownstreamStages() int { return len(tokenReuseDrainStages) }
 
-func (b tokenQuarantineBroker) DownstreamCut(ctx context.Context, stage int) (model.TokenDownstreamCut, error) {
+func (b tokenQuarantineBroker) DownstreamCut(ctx context.Context, stage int) ([]model.TokenStreamCut, error) {
+	js, names, err := b.downstreamStage(stage)
+	if err != nil {
+		return nil, err
+	}
+	return captureTokenReuseStage(ctx, js, names)
+}
+
+func (b tokenQuarantineBroker) DownstreamDrained(ctx context.Context, stage int, cut []model.TokenStreamCut) (bool, error) {
+	js, names, err := b.downstreamStage(stage)
+	if err != nil {
+		return false, err
+	}
+	if len(cut) == 0 || !slices.EqualFunc(cut, names, func(at model.TokenStreamCut, name string) bool {
+		return at.Stream == name
+	}) {
+		return false, fmt.Errorf("%w: stage %d stream membership changed", model.ErrTokenDownstreamCutInvalidated, stage)
+	}
+	return tokenReuseStageDrained(ctx, js, cut)
+}
+
+func (b tokenQuarantineBroker) downstreamStage(stage int) (nats.JetStreamContext, []string, error) {
 	if stage < 0 || stage >= len(tokenReuseDrainStages) {
-		return model.TokenDownstreamCut{}, fmt.Errorf("invalid token reuse drain stage %d", stage)
+		return nil, nil, fmt.Errorf("invalid token reuse drain stage %d", stage)
 	}
 	conn := b.nats.Conn()
 	if conn == nil {
-		return model.TokenDownstreamCut{}, errors.New("JetStream is unavailable")
+		return nil, nil, errors.New("JetStream is unavailable")
 	}
 	js, err := conn.JetStream()
 	if err != nil {
-		return model.TokenDownstreamCut{}, err
+		return nil, nil, err
 	}
 	ms := b.nats.Microservice
 	names := tokenReuseStageStreams(ms.InstanceId, ms.InstanceConfiguration.Infrastructure.Nats.ShardGroups, stage)
-	return captureTokenReuseStage(ctx, js, names)
+	return js, names, nil
 }
 
 // Include every configured group so a move cannot leave queued input on a prior group.
@@ -63,9 +84,9 @@ func tokenReuseStageStreams(instance string, shards *config.NatsShardGroupsConfi
 	return names
 }
 
-func captureTokenReuseStage(ctx context.Context, js nats.JetStreamContext, names []string) (model.TokenDownstreamCut, error) {
+func captureTokenReuseStage(ctx context.Context, js nats.JetStreamContext, names []string) ([]model.TokenStreamCut, error) {
 	if len(names) == 0 {
-		return model.TokenDownstreamCut{}, errors.New("an empty token reuse stage proves nothing")
+		return nil, errors.New("an empty token reuse stage proves nothing")
 	}
 	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
@@ -73,14 +94,11 @@ func captureTokenReuseStage(ctx context.Context, js nats.JetStreamContext, names
 	for _, name := range names {
 		info, err := tokenReuseStreamInfo(ctx, js, name)
 		if err != nil {
-			return model.TokenDownstreamCut{}, err
+			return nil, err
 		}
 		cut = append(cut, model.TokenStreamCut{Stream: name, LastSequence: info.State.LastSeq, CreatedAt: info.Created})
 	}
-	return model.TokenDownstreamCut{
-		Streams: cut,
-		Check:   func(ctx context.Context) (bool, error) { return tokenReuseStageDrained(ctx, js, cut) },
-	}, nil
+	return cut, nil
 }
 
 // A durable's ACK floor does not exclude replay when that durable is recreated.
@@ -93,7 +111,7 @@ func tokenReuseStageDrained(ctx context.Context, js nats.JetStreamContext, cut [
 			return false, err
 		}
 		if !info.Created.Equal(at.CreatedAt) || info.State.LastSeq < at.LastSequence {
-			return false, fmt.Errorf("stream %s changed since its token reuse cut", at.Stream)
+			return false, fmt.Errorf("%w: stream %s changed", model.ErrTokenDownstreamCutInvalidated, at.Stream)
 		}
 		if info.State.Msgs != 0 && info.State.FirstSeq <= at.LastSequence {
 			return false, nil

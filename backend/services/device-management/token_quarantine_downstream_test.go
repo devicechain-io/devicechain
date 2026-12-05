@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/devicechain-io/dc-device-management/model"
 	"github.com/devicechain-io/dc-microservice/config"
 	"github.com/devicechain-io/dc-microservice/messaging"
 	"github.com/devicechain-io/dc-microservice/streams"
@@ -53,10 +54,10 @@ func TestTokenReuseStageRequiresRetainedMessagesGone(t *testing.T) {
 	counted := &countingTokenReuseJetStream{JetStreamContext: js}
 	cut, err := captureTokenReuseStage(ctx, counted, tokenReuseStageStreams(instance, nil, 0))
 	require.NoError(t, err)
-	require.Len(t, cut.Streams, 1)
-	require.Equal(t, name, cut.Streams[0].Stream)
-	require.Equal(t, first.Sequence, cut.Streams[0].LastSequence)
-	require.False(t, cut.Streams[0].CreatedAt.IsZero())
+	require.Len(t, cut, 1)
+	require.Equal(t, name, cut[0].Stream)
+	require.Equal(t, first.Sequence, cut[0].LastSequence)
+	require.False(t, cut[0].CreatedAt.IsZero())
 	durable := messaging.DurableName(instance, "event-sources", streams.DeviceEventsCapture)
 	consumer := &nats.ConsumerConfig{Durable: durable, AckPolicy: nats.AckExplicitPolicy}
 	_, err = js.AddConsumer(name, consumer)
@@ -67,19 +68,19 @@ func TestTokenReuseStageRequiresRetainedMessagesGone(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, msgs, 1)
 	require.NoError(t, msgs[0].AckSync())
-	drained, err := cut.Check(ctx)
+	drained, err := tokenReuseStageDrained(ctx, counted, cut)
 	require.NoError(t, err)
 	require.False(t, drained, "an ACK on a retained message allows a recreated durable to replay it")
 
 	require.NoError(t, js.DeleteConsumer(name, durable))
-	drained, err = cut.Check(ctx)
+	drained, err = tokenReuseStageDrained(ctx, counted, cut)
 	require.NoError(t, err)
 	require.False(t, drained, "a missing durable leaves retained messages replayable")
 
 	_, err = js.Publish("capture.test", []byte("after the cut"))
 	require.NoError(t, err)
 	require.NoError(t, js.DeleteMsg(name, first.Sequence))
-	drained, err = cut.Check(ctx)
+	drained, err = tokenReuseStageDrained(ctx, counted, cut)
 	require.NoError(t, err)
 	require.True(t, drained, "only messages through the cut need to be gone")
 
@@ -88,8 +89,8 @@ func TestTokenReuseStageRequiresRetainedMessagesGone(t *testing.T) {
 	require.NoError(t, err)
 	_, err = js.Publish("capture.test", []byte("sequence reused in new stream"))
 	require.NoError(t, err)
-	drained, err = cut.Check(ctx)
-	require.Error(t, err)
+	drained, err = tokenReuseStageDrained(ctx, counted, cut)
+	require.ErrorIs(t, err, model.ErrTokenDownstreamCutInvalidated)
 	require.False(t, drained)
 	require.Equal(t, 5, counted.streamInfoCalls, "one StreamInfo per stream on capture and each check")
 }
