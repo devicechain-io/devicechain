@@ -150,6 +150,10 @@ ALTER TABLE ONLY "user-management".iam_vpartition_assignments
  ADD CONSTRAINT iam_vpartition_assignments_pkey PRIMARY KEY (vpartition);
 ALTER TABLE ONLY "user-management".purged_tenants
  ADD CONSTRAINT purged_tenants_pkey PRIMARY KEY (token, epoch);
+ALTER TABLE ONLY "user-management".rollout_protocol_advertisements
+ ADD CONSTRAINT rollout_protocol_advertisements_pkey PRIMARY KEY (instance, area, pod_uid, incarnation);
+ALTER TABLE ONLY "user-management".rollout_protocol_floors
+ ADD CONSTRAINT rollout_protocol_floors_pkey PRIMARY KEY (instance, area);
 ALTER TABLE ONLY "user-management".secrets
  ADD CONSTRAINT secrets_pkey PRIMARY KEY (id);
 ALTER TABLE ONLY "user-management".secrets ALTER COLUMN id SET DEFAULT nextval('"user-management".secrets_id_seq'::regclass);
@@ -687,6 +691,23 @@ CREATE TABLE "user-management".purged_tenants (
  epoch timestamp with time zone NOT NULL,
  planted_at timestamp with time zone NOT NULL,
  completed_at timestamp with time zone
+);
+CREATE TABLE "user-management".rollout_protocol_advertisements (
+ instance text NOT NULL,
+ area text NOT NULL,
+ pod_uid text NOT NULL,
+ incarnation text NOT NULL,
+ image_digest text NOT NULL,
+ level bigint NOT NULL,
+ last_seen bigint NOT NULL,
+ CONSTRAINT chk_rollout_protocol_advertisements_last_seen CHECK ((last_seen > 0)),
+ CONSTRAINT chk_rollout_protocol_advertisements_level CHECK ((level > 0))
+);
+CREATE TABLE "user-management".rollout_protocol_floors (
+ instance text NOT NULL,
+ area text NOT NULL,
+ level bigint NOT NULL,
+ CONSTRAINT chk_rollout_protocol_floors_level CHECK ((level > 0))
 );
 CREATE TABLE "user-management".secrets (
  id bigint NOT NULL,
