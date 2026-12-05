@@ -82,6 +82,8 @@ var (
 	bootstrapRestoreRootKey   string
 	bootstrapRestoreTsdbFrom  string
 	bootstrapRestoreTsdbAt    string
+	bootstrapRecoveryHold     bool
+	bootstrapResumeRecovery   bool
 
 	bootstrapObjectStore bootstrap.ObjectStoreFlags
 )
@@ -290,6 +292,9 @@ var bootstrapCmd = &cobra.Command{
   dcctl bootstrap local scratch --dev`,
 	Args: cobra.ExactArgs(2),
 	RunE: func(cmd *cobra.Command, args []string) error {
+		if bootstrapResumeRecovery {
+			return resumeStreamRecovery(cmd, args)
+		}
 		// --ui is settled first: a value that is not one of the three is refused before
 		// anything is printed or touched.
 		ui, err := parseInstallUI(bootstrapUI)
@@ -321,6 +326,14 @@ var bootstrapCmd = &cobra.Command{
 // report it. 🔴 THE STATE HOLDS THE RUN'S SECRETS (the escrow passphrase, the root key):
 // an observer copies out only the fields it states, never the state itself.
 func bootstrapRun(cmd *cobra.Command, args []string, observe func(*bootstrap.State, error)) (*bootstrap.BootstrapEngine, installflow.PreflightRunner, error) {
+	if bootstrapRecoveryHold {
+		if !experimentalStreamRestore() {
+			return nil, nil, fmt.Errorf("stream recovery is disabled")
+		}
+		if bootstrapRestoreRootKey == "" || bootstrapRestoreTsdbFrom == "" {
+			return nil, nil, fmt.Errorf("--recovery-hold requires --restore-root-key and --restore-tsdb-from")
+		}
+	}
 	provider, err := bootstrap.Get(args[0])
 	if err != nil {
 		return nil, nil, err
@@ -634,6 +647,7 @@ func bootstrapRun(cmd *cobra.Command, args []string, observe func(*bootstrap.Sta
 
 			st := bootstrapStateFor(opts, binding, clusterUID, provider.Name(), enabledAreas, lwm2mIdentities,
 				valuesOverlay, objectStore, objectStoreFlagGiven(cmd.Flags().Changed), escrowPlan)
+			st.RecoveryHold = bootstrapRecoveryHold
 			if installRec != nil {
 				bootstrap.FollowInstall(st, installRec)
 			}
@@ -704,6 +718,35 @@ func bootstrapRun(cmd *cobra.Command, args []string, observe func(*bootstrap.Sta
 // variable so a test can run the command's stages with stand-ins for the cluster work.
 // Production never reassigns it.
 var bootstrapPipeline = bootstrap.NewDefaultPipeline
+
+func resumeStreamRecovery(cmd *cobra.Command, args []string) error {
+	if !experimentalStreamRestore() {
+		return fmt.Errorf("stream recovery is disabled")
+	}
+	allowed := 1
+	if cmd.Flags().Changed("kube-context") {
+		allowed++
+	}
+	if cmd.Flags().NFlag() != allowed {
+		return fmt.Errorf("--resume-recovery accepts only --kube-context")
+	}
+	if _, err := bootstrap.Get(args[0]); err != nil {
+		return err
+	}
+	if err := bootstrap.ValidateInstanceName(args[1]); err != nil {
+		return err
+	}
+	kubeContext := bootstrapKubeContext
+	if kubeContext == "" {
+		record, err := bootstrap.ReadInstanceRecord(args[1])
+		if err == nil {
+			kubeContext = record.KubeContext
+		} else if !errors.Is(err, bootstrap.ErrNoInstanceRecord) {
+			return err
+		}
+	}
+	return bootstrap.ResumeStreamRecovery(cmd.Context(), kubeContext, args[1])
+}
 
 // objectStoreFlags are every flag that chooses the object store. A run that gave none of them
 // and finds the instance already declared keeps the declared store.
@@ -844,6 +887,10 @@ func unwindLocalRecordWhenNothingWasWritten(con bootstrap.Console, opts bootstra
 }
 
 func init() {
+	bootstrapCmd.Flags().BoolVar(&bootstrapRecoveryHold, "recovery-hold", false, "Prepare a held stream recovery target")
+	bootstrapCmd.Flags().BoolVar(&bootstrapResumeRecovery, "resume-recovery", false, "Check the held recovery receipt")
+	_ = bootstrapCmd.Flags().MarkHidden("recovery-hold")
+	_ = bootstrapCmd.Flags().MarkHidden("resume-recovery")
 	bootstrapCmd.Flags().StringVar(&bootstrapKubeContext, "kube-context", "", "build the instance on the cluster this context reaches, prepared with 'dcctl install --kube-context'")
 	bootstrapCmd.Flags().StringVar(&bootstrapCluster, "cluster", bootstrap.DefaultClusterName, "local provider: the kind cluster 'dcctl install local' prepared")
 	bootstrapCmd.Flags().StringVar(&bootstrapProfile, "profile", "", "configuration profile to apply")

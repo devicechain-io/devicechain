@@ -16,17 +16,21 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func restoreTestBroker(t *testing.T, nodes int) *nats.Conn {
+func restoreTestBroker(t *testing.T, nodes int, configure ...func(*server.Options)) *nats.Conn {
 	t.Helper()
 	var s *server.Server
 	if nodes > 1 {
 		s = dctest.StartJetStreamCluster(t, nodes)[0]
 	} else {
 		var err error
-		s, err = server.NewServer(&server.Options{
+		opts := &server.Options{
 			Host: "127.0.0.1", Port: -1, NoLog: true, NoSigs: true,
 			JetStream: true, StoreDir: t.TempDir(),
-		})
+		}
+		for _, set := range configure {
+			set(opts)
+		}
+		s, err = server.NewServer(opts)
 		require.NoError(t, err)
 		go s.Start()
 		t.Cleanup(func() { s.Shutdown(); s.WaitForShutdown() })
@@ -113,6 +117,51 @@ func TestNativeStreamRestoreRoundTrip(t *testing.T) {
 			ack, err := restored.Publish("empty", []byte("next message"))
 			require.NoError(t, err)
 			require.Equal(t, uint64(2), ack.Sequence)
+		})
+	}
+}
+
+func TestNativeStreamRestoreNeverWritten(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		nodes int
+	}{{"standalone", 1}, {"clustered", 3}} {
+		t.Run(tc.name, func(t *testing.T) {
+			source, target := restoreTestBroker(t, tc.nodes), restoreTestBroker(t, tc.nodes)
+			js, err := source.JetStream(nats.MaxWait(10 * time.Second))
+			require.NoError(t, err)
+			restored, err := target.JetStream(nats.MaxWait(10 * time.Second))
+			require.NoError(t, err)
+			info, err := js.AddStream(&nats.StreamConfig{Name: "unused", Subjects: []string{"unused"}, Replicas: tc.nodes})
+			require.NoError(t, err)
+			require.Zero(t, info.State.FirstSeq)
+			require.Zero(t, info.State.LastSeq)
+			require.Zero(t, info.State.Msgs)
+
+			ctx, cancel := context.WithTimeout(t.Context(), 45*time.Second)
+			defer cancel()
+			var bundle bytes.Buffer
+			require.NoError(t, streamBundle(ctx, source, "unused", &bundle))
+			restoreErr := restoreStreamBundle(ctx, target, "unused", bytes.NewReader(bundle.Bytes()), int64(bundle.Len()), nil)
+			info, err = restored.StreamInfo("unused")
+			require.NoError(t, err)
+			require.Equal(t, uint64(1), info.State.FirstSeq)
+			require.Zero(t, info.State.LastSeq)
+			require.Zero(t, info.State.Msgs)
+			require.NoError(t, restoreErr)
+
+			// Compare the populated source archive to the same empty target.
+			_, err = js.Publish("unused", []byte("must survive"))
+			require.NoError(t, err)
+			var native bytes.Buffer
+			var metadata []byte
+			require.NoError(t, snapshot(ctx, source, "unused", &native, &metadata))
+			request, err := readRestoreMetadata(bytes.NewReader(metadata), "unused")
+			require.NoError(t, err)
+			want, err := readStreamArchive(ctx, &native, request.MaxAge)
+			require.NoError(t, err)
+			require.Equal(t, uint64(1), want.bounds.messages)
+			require.ErrorContains(t, verifyRestoredStream(ctx, target, "unused", request, want), "archived messages or sequences differ")
 		})
 	}
 }

@@ -56,52 +56,84 @@ func restoreStreamBundle(ctx context.Context, nc *nats.Conn, name string, src io
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Minute)
 	defer cancel()
 
-	bundle, err := zip.NewReader(src, size)
+	archive, err := prepareStreamBundle(ctx, name, src, size)
 	if err != nil {
 		return err
 	}
+	return archive.restore(ctx, nc, name)
+}
+
+type preparedStreamBundle struct {
+	native  *zip.File
+	request streamRestoreRequest
+	want    streamArchiveEvidence
+	digest  []byte
+}
+
+func prepareStreamBundle(ctx context.Context, name string, src io.ReaderAt, size int64) (preparedStreamBundle, error) {
+	var prepared preparedStreamBundle
+	bundle, err := zip.NewReader(src, size)
+	if err != nil {
+		return prepared, err
+	}
 	if len(bundle.File) != 2 {
-		return fmt.Errorf("stream bundle must contain metadata and one native archive")
+		return prepared, fmt.Errorf("stream bundle must contain metadata and one native archive")
 	}
 	metadata, err := bundle.Open("metadata.json")
 	if err != nil {
-		return err
+		return prepared, err
 	}
 	request, err := readRestoreMetadata(metadata, name)
 	metadata.Close()
 	if err != nil {
-		return err
+		return prepared, err
 	}
 
-	native, err := bundle.Open("snapshot.s2")
+	nativeFile := bundle.File[0]
+	if nativeFile.Name != "snapshot.s2" {
+		nativeFile = bundle.File[1]
+	}
+	if nativeFile.Name != "snapshot.s2" {
+		return prepared, fmt.Errorf("stream bundle is missing its native archive")
+	}
+	native, err := nativeFile.Open()
 	if err != nil {
-		return err
+		return prepared, err
 	}
 	digest := sha256.New()
 	want, err := readStreamArchive(ctx, io.TeeReader(native, digest), request.MaxAge)
 	native.Close()
 	if err != nil {
-		return fmt.Errorf("stream %q archive: %w", name, err)
+		return prepared, fmt.Errorf("stream %q archive: %w", name, err)
 	}
 	if want.bounds != request.bounds {
-		return fmt.Errorf("stream %q archive and metadata disagree on sequence bounds or message count", name)
+		return prepared, fmt.Errorf("stream %q archive and metadata disagree on sequence bounds or message count", name)
 	}
 	if want.expired != 0 {
-		return fmt.Errorf("stream %q: %d archived message(s) expired under its retention settings", name, want.expired)
+		return prepared, fmt.Errorf("stream %q: %d archived message(s) expired under its retention settings", name, want.expired)
 	}
+	return preparedStreamBundle{native: nativeFile, request: request, want: want, digest: digest.Sum(nil)}, nil
+}
 
-	native, err = bundle.Open("snapshot.s2")
+func (b preparedStreamBundle) restore(ctx context.Context, nc *nats.Conn, name string) error {
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Minute)
+	defer cancel()
+	native, err := b.native.Open()
 	if err != nil {
 		return err
 	}
 	defer native.Close()
-	if err := uploadStreamArchive(ctx, nc, name, request, native, digest.Sum(nil)); err != nil {
+	if err := uploadStreamArchive(ctx, nc, name, b.request, native, b.digest); err != nil {
 		return fmt.Errorf("restore stream %q: %w", name, err)
 	}
-	if err := waitForRestoredConsumers(ctx, nc, name, request.replicas, want); err != nil {
+	return b.verify(ctx, nc, name)
+}
+
+func (b preparedStreamBundle) verify(ctx context.Context, nc *nats.Conn, name string) error {
+	if err := waitForRestoredConsumers(ctx, nc, name, b.request.replicas, b.want); err != nil {
 		return fmt.Errorf("read back stream %q: %w", name, err)
 	}
-	return verifyRestoredStream(ctx, nc, name, request, want)
+	return verifyRestoredStream(ctx, nc, name, b.request, b.want)
 }
 
 type streamRestoreRequest struct {
@@ -321,11 +353,20 @@ func verifyRestoredStream(ctx context.Context, nc *nats.Conn, name string, reque
 	if !bytes.Equal(request.Config, live.Config) {
 		return fmt.Errorf("read back stream %q: restored configuration differs", name)
 	}
-	if got.bounds != want.bounds || live.bounds != got.bounds || got.messageDigest != want.messageDigest || got.expired != 0 {
+	if !sameRestoredBounds(got.bounds, want.bounds) || !sameRestoredBounds(live.bounds, got.bounds) || got.messageDigest != want.messageDigest || got.expired != 0 {
 		return fmt.Errorf("read back stream %q: archived messages or sequences differ (saved %d, restored %d; check retention and expiry)", name, want.bounds.messages, got.bounds.messages)
 	}
 	if !maps.Equal(got.consumers, want.consumers) {
 		return fmt.Errorf("read back stream %q: restored consumer configuration or progress differs", name)
 	}
 	return nil
+}
+
+func sameRestoredBounds(a, b streamBounds) bool {
+	// A never-written stream may report FirstSeq=0 before native restore
+	// and FirstSeq=1 afterwards. Advanced streams retain their exact bounds.
+	if a.messages == 0 && b.messages == 0 && a.last == 0 && b.last == 0 {
+		return true
+	}
+	return a == b
 }

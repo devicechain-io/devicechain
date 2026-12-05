@@ -87,7 +87,8 @@ var dispositions = map[string]disposition{
 	// free-form tuning bounded by an allowlist the CLI owns, not a part of the instance's
 	// shape that the operator and CRD schema need to understand. `dcctl upgrade` reads it back
 	// from there, which is what makes it survive a version bump from any machine.
-	"values": declared,
+	"values":        declared,
+	"recovery-hold": declared, // recorded as the stream recovery hold annotation
 
 	// --size is the instance's size preset, recorded as spec.size (a name, never a number) and
 	// applied again by every upgrade.
@@ -103,6 +104,7 @@ var dispositions = map[string]disposition{
 	"escrow-passphrase-file":  runScoped,
 	"no-escrow":               runScoped, // whether THIS run wrote a second copy of the key
 	"restore-root-key":        runScoped, // a filesystem path
+	"resume-recovery":         runScoped, // checks the held instance's receipt
 	"ui":                      runScoped, // how THIS run is presented; it changes nothing deployed
 
 	// --- deliberately excluded, reason written in instance_types.go ---
