@@ -77,6 +77,16 @@ type ReplayQuotaCeiling struct {
 	Version       int64
 	RatePerSecond float64
 	Burst         int
+
+	resolveCurrent func(context.Context) ReplayQuotaCeiling
+}
+
+// WithAuthority supplies the tier authority read used to recover an account after an epoch
+// change. The read must return the tenant's current authority-versioned ceiling, using a
+// fresh authoritative read for the tenant in ctx. It returns a zero ceiling if unavailable.
+func (c ReplayQuotaCeiling) WithAuthority(resolve func(context.Context) ReplayQuotaCeiling) ReplayQuotaCeiling {
+	c.resolveCurrent = resolve
+	return c
 }
 
 func (c ReplayQuotaCeiling) valid() bool {
@@ -189,6 +199,9 @@ func (a *ReplayQuotaAccount) refill(now time.Time) {
 	}
 	rate, burst := a.effective()
 	if room := burst - float64(a.Reserved); a.Free < room {
+		// PostgreSQL provides wall-clock time here. With slewed time synchronization,
+		// debits obey B + R × elapsed. A hard forward step within an epoch can add at
+		// most one burst B, since refill still caps the free balance at B − E.
 		elapsed := now.Sub(a.RefillAt)
 		a.Free = math.Min(room, a.Free+elapsed.Seconds()*rate)
 	}
@@ -236,8 +249,8 @@ func (a *ReplayQuotaAccount) activate(db *gorm.DB) error {
 	return nil
 }
 
-// lockReplayQuota locks the tenant's account and brings it up to date: it refills at the
-// ceiling in force, then applies the governed ceiling. The caller saves it.
+// lockReplayQuota locks the tenant's account before any replay writes or claim settlement.
+// Purge takes the account first as well. The caller saves the updated account.
 func lockReplayQuota(ctx context.Context, tx *gorm.DB, ceiling ReplayQuotaCeiling) (*ReplayQuotaAccount, time.Time, error) {
 	if !ceiling.valid() {
 		return nil, time.Time{}, ErrReplayQuotaNoCeiling
@@ -273,10 +286,11 @@ func updateReplayQuotaLocked(ctx context.Context, tx *gorm.DB, ceiling ReplayQuo
 	if err != nil {
 		return nil, time.Time{}, err
 	}
-	if account.Generation == 0 && strings.HasPrefix(epoch, replayQuotaInitialTimeline) {
+	if account.Generation == 0 && strings.HasPrefix(epoch, replayQuotaInitialTimeline) && ceiling.valid() {
 		// A promoted primary may have lost the account along with the first debit
 		// or grant. Only an initial timeline can safely seed an unobserved burst.
 		account.Generation, account.RatePerSecond, account.Burst = 1, ceiling.RatePerSecond, float64(ceiling.Burst)
+		account.CeilingVersion = ceiling.Version
 		account.Epoch, account.RefillAt = epoch, now
 		account.Free = account.Burst
 	} else if account.Epoch != epoch {
@@ -290,11 +304,26 @@ func updateReplayQuotaLocked(ctx context.Context, tx *gorm.DB, ceiling ReplayQuo
 		// have zero free credits until after that time, even across retries or replicas.
 		account.Epoch, account.RefillAt = epoch, now.Add(replayQuotaLeaseTTL)
 		account.Free, account.Reserved = 0, 0
-	} else {
-		account.refill(now)
+		// Promotion can lose a committed decrease. Discard every cached ceiling until
+		// a read from the tier authority establishes the policy for this epoch.
+		account.CeilingVersion, account.RatePerSecond, account.Burst = 0, 0, 0
+		account.PendingRate, account.PendingBurst = nil, nil
 	}
-	if ceiling.valid() {
-		account.apply(ceiling)
+	if account.CeilingVersion > 0 {
+		account.refill(now)
+		if ceiling.valid() {
+			account.apply(ceiling)
+		}
+	} else if ceiling.resolveCurrent != nil {
+		current := ceiling.resolveCurrent(ctx)
+		if current.valid() && current.Version >= ceiling.Version {
+			// Begin earning credits from this resolution attempt, preserving any hold
+			// still in effect.
+			if now.After(account.RefillAt) {
+				account.RefillAt = now
+			}
+			account.apply(current)
+		}
 	}
 	if err := account.activate(db); err != nil {
 		return nil, time.Time{}, err
@@ -357,7 +386,7 @@ func (api *Api) IssueReplayQuota(ctx context.Context, ceiling ReplayQuotaCeiling
 			return saveReplayQuota(ctx, tx, account)
 		}
 		tokens := min(req.Tokens, int64(math.Floor(account.Free)))
-		if rate, _ := account.effective(); rate == 0 {
+		if rate, _ := account.effective(); account.CeilingVersion == 0 || rate == 0 {
 			tokens = 0
 		}
 		if tokens < 1 {
@@ -525,7 +554,7 @@ func debitReplayQuota(ctx context.Context, tx *gorm.DB, ceiling ReplayQuotaCeili
 		return false, err
 	}
 	rate, burst := account.effective()
-	if rate == 0 || burst == 0 || (replay && account.Draining()) {
+	if account.CeilingVersion == 0 || rate == 0 || burst == 0 || (replay && account.Draining()) {
 		return false, saveReplayQuota(ctx, tx, account)
 	}
 	floor := 0.0

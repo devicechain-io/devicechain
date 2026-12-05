@@ -22,7 +22,7 @@ import (
 )
 
 func fixedReplayCeiling(version int64, rate float64, burst int) ReplayCeilingSource {
-	return func(string) model.ReplayQuotaCeiling {
+	return func(context.Context, string) model.ReplayQuotaCeiling {
 		return model.ReplayQuotaCeiling{Version: version, RatePerSecond: rate, Burst: burst}
 	}
 }
@@ -145,7 +145,7 @@ func testSharedIngestReadingBudget(t *testing.T, floor int, exhaust bool, want s
 		func() int { return floor },
 		func(string) (int, bool) { return governance.DefaultShedPriority, true },
 	))
-	ceiling := func(tenant string) model.ReplayQuotaCeiling {
+	ceiling := func(_ context.Context, tenant string) model.ReplayQuotaCeiling {
 		c := governed(tenant)
 		return model.ReplayQuotaCeiling{Version: 1, RatePerSecond: c.RatePerSecond, Burst: c.Burst}
 	}

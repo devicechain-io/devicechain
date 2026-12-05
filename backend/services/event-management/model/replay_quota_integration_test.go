@@ -12,12 +12,14 @@ import (
 	"os"
 	"reflect"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/core"
+	"github.com/devicechain-io/dc-microservice/tenantpurge"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
@@ -112,6 +114,66 @@ func TestIntegrationReplayClaimDoesNotOverwriteConcurrentSettlement(t *testing.T
 	require.Zero(t, outcomes[0].Generation)
 }
 
+func TestIntegrationReplayQuotaSettlementAndPurgeUseSameLockOrder(t *testing.T) {
+	const instance = "itquotapurge"
+	replay, purger := NewApi(newPostgresManager(t, instance)), NewApi(newPostgresManager(t, instance))
+	tenant := fmt.Sprintf("quota-purge-%d", time.Now().UnixNano())
+	deadline, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+	ctx := core.WithTenant(deadline, tenant)
+	sys := core.WithSystemContext(deadline)
+	plan, err := tenantpurge.Classify(sys, purger.RDB.Database)
+	require.NoError(t, err, "classify tenant purge tables")
+	job, err := replay.SubmitReplay(ctx, ReplayJob{RequestID: "purge", Actor: "operator"}, []ReplayItem{
+		{FailureID: "failure", Status: ReplayPending},
+	})
+	require.NoError(t, err, "seed pending replay")
+	require.NoError(t, replay.PersistInTx(ctx, func(tx *gorm.DB) error {
+		_, err := DebitLiveQuota(ctx, tx, quotaRigCeiling, 0)
+		return err
+	}), "commit quota account before testing its row lock")
+
+	atAccount := make(chan struct{})
+	require.NoError(t, purger.RDB.Database.Callback().Raw().Before("gorm:raw").Register("test:purge-at-account", func(tx *gorm.DB) {
+		if strings.HasPrefix(tx.Statement.SQL.String(), `DELETE FROM "event-management"."replay_quota_accounts"`) {
+			close(atAccount)
+		}
+	}))
+	swept := make(chan error, 1)
+	err = replay.PersistInTx(ctx, func(tx *gorm.DB) error {
+		allowed, err := DebitReplayQuota(ctx, tx, quotaRigCeiling, 1)
+		if err != nil || !allowed {
+			return fmt.Errorf("debit replay and hold quota account: allowed=%t, error=%v", allowed, err)
+		}
+		go func() {
+			_, err := tenantpurge.Sweep(sys, purger.RDB.Database, plan, tenant, time.Now().UTC(), nil)
+			swept <- err
+		}()
+		select {
+		case <-atAccount:
+		case err := <-swept:
+			return fmt.Errorf("purge finished before reaching locked quota account: %v", err)
+		case <-deadline.Done():
+			return fmt.Errorf("wait for purge at quota account: %w", deadline.Err())
+		}
+		if err := tx.Exec("SET LOCAL lock_timeout = '1s'").Error; err != nil {
+			return err
+		}
+		won, err := SettleReplayItem(ctx, tx, ReplayItem{JobID: job, Status: ReplayReplayed})
+		if err != nil || !won {
+			return fmt.Errorf("settle replay while purge waits on account: settled=%t, error=%v", won, err)
+		}
+		return nil
+	})
+	require.NoError(t, err, "commit replay while sweep waits")
+	select {
+	case err := <-swept:
+		require.NoError(t, err, "finish purge after replay releases quota account")
+	case <-deadline.Done():
+		t.Fatalf("wait for purge after replay commit: %v", deadline.Err())
+	}
+}
+
 // The 100 readings/s first-sample case: one tenant, R = 100/s and B = 100.
 var quotaRigCeiling = ReplayQuotaCeiling{Version: 1, RatePerSecond: 100, Burst: 100}
 
@@ -188,7 +250,6 @@ func (l *admissionLog) worstExcess(c ReplayQuotaCeiling, slack float64) (float64
 }
 
 type quotaRig struct {
-	t        *testing.T
 	ctx      context.Context
 	replicas []*Api
 	log      admissionLog
@@ -221,7 +282,7 @@ func (r *quotaRig) api(i int) *Api { return r.replicas[i%len(r.replicas)] }
 // issue asks for a grant and, every third time, sends the same request again as a client
 // retrying an ambiguous reply would. Both answers must name the same reservation.
 func (r *quotaRig) issue(replica int, holder *LocalCreditHolder, tokens int64) (*LocalCredits, error) {
-	req := holder.Request("mqtt", tokens)
+	req := holder.Request(r.ctx, "mqtt", tokens)
 	request := r.requests.Add(1)
 	first, err := r.api(replica).IssueReplayQuota(r.ctx, quotaRigCeiling, req)
 	if err != nil {
@@ -287,7 +348,11 @@ func (r *quotaRig) liveHolder(id int, fences chan<- string) error {
 			} else if !restarted && credits != nil {
 				// Crash: the grant is abandoned unspent and the identity is fenced later.
 				local.Fence()
-				fences <- holder
+				select {
+				case fences <- holder:
+				case <-r.ctx.Done():
+					return fmt.Errorf("queue crashed holder fence: %w", r.ctx.Err())
+				}
 				credits, restarted = nil, true
 				incarnation++
 				holder = r.holder(fmt.Sprintf("live-%d/%d", id, incarnation))
@@ -313,7 +378,7 @@ func (r *quotaRig) liveHolder(id int, fences chan<- string) error {
 			}
 			credits = next
 		}
-		if credits.Spend(r.ctx, 1) {
+		if credits.Spend(r.ctx, "mqtt", 1) {
 			r.log.add(time.Now(), 1)
 		}
 		if phase == "busy" {
@@ -337,12 +402,16 @@ func (r *quotaRig) replayWorker(id int) error {
 		position := int(r.items.Add(1))
 		charge := 1 + n%2
 		lose := n%5 == 4
-		var admitted bool
+		var admittedAt time.Time
 		errLost := errors.New("claim settlement lost")
 		err := r.api(id).PersistInTx(r.ctx, func(tx *gorm.DB) error {
 			ok, err := DebitReplayQuota(r.ctx, tx, quotaRigCeiling, charge)
 			if err != nil || !ok {
 				return err
+			}
+			admittedAt, err = readReplayDebitTime(r.ctx, tx)
+			if err != nil {
+				return fmt.Errorf("record replay debit time: %w", err)
 			}
 			item := ReplayItem{JobID: r.jobID, Position: position, Generation: 1, Status: ReplayReplayed, DetailCode: "COMMITTED"}
 			if lose {
@@ -355,7 +424,6 @@ func (r *quotaRig) replayWorker(id int) error {
 			if !won {
 				return errLost
 			}
-			admitted = true
 			return nil
 		})
 		if errors.Is(err, errLost) {
@@ -365,8 +433,8 @@ func (r *quotaRig) replayWorker(id int) error {
 		if err != nil {
 			return err
 		}
-		if admitted {
-			r.log.add(time.Now(), charge)
+		if !admittedAt.IsZero() {
+			r.log.add(admittedAt, charge)
 		} else {
 			time.Sleep(3 * time.Millisecond)
 		}
@@ -378,7 +446,9 @@ func runQuotaRig(t *testing.T, reclaim quotaReclaim) (*quotaRig, float64, string
 	instance := "itquotarig"
 	replicas := []*Api{NewApi(newPostgresManager(t, instance)), NewApi(newPostgresManager(t, instance))}
 	tenant := fmt.Sprintf("quota-%d", time.Now().UnixNano())
-	rig := &quotaRig{t: t, ctx: core.WithTenant(context.Background(), tenant), replicas: replicas, jobID: fmt.Sprintf("rig%d", time.Now().UnixNano()%1e12), tenant: tenant}
+	ctx, cancel := context.WithTimeout(core.WithTenant(t.Context(), tenant), 15*time.Second)
+	defer cancel()
+	rig := &quotaRig{ctx: ctx, replicas: replicas, jobID: fmt.Sprintf("rig%d", time.Now().UnixNano()%1e12), tenant: tenant}
 	setup := time.Now()
 
 	// Enough pending items for every replay attempt the rig can make.
@@ -391,30 +461,37 @@ func runQuotaRig(t *testing.T, reclaim quotaReclaim) (*quotaRig, float64, string
 			items[i] = ReplayItem{JobID: rig.jobID, Position: i + 1, FailureID: "f", Status: ReplayPending, Generation: 1, ClaimUntil: time.Now()}
 		}
 		return tx.CreateInBatches(items, 1000).Error
-	}))
+	}), "seed pending replay items")
 	t.Logf("setup took %s", time.Since(setup))
 
 	// The idle peer takes its grant first, then says nothing until the burst; the missing peer
 	// takes one and is never heard from again.
 	idleHolder := NewLocalCreditHolder(replicas[0], rig.holder("idle-peer/1"))
 	idle, err := rig.issue(0, idleHolder, quotaRigIdle)
-	require.NoError(t, err)
+	require.NoError(t, err, "issue idle peer's grant")
 	require.EqualValues(t, quotaRigIdle, idle.Reservation.Tokens)
 	missingHolder := NewLocalCreditHolder(replicas[1], rig.holder("missing-peer/1"))
 	_, err = rig.issue(1, missingHolder, quotaRigChunk)
-	require.NoError(t, err)
+	require.NoError(t, err, "issue missing peer's grant")
 
 	rig.start = time.Now()
 	var group sync.WaitGroup
 	errs := make(chan error, 32)
 	fences := make(chan string, 16)
+	run := func(step string, fn func() error) {
+		group.Go(func() {
+			if err := fn(); err != nil {
+				errs <- fmt.Errorf("%s: %w", step, err)
+			}
+		})
+	}
 	for i := range 3 {
-		group.Go(func() { errs <- rig.liveHolder(i, fences) })
+		run(fmt.Sprintf("live holder %d", i), func() error { return rig.liveHolder(i, fences) })
 	}
 	for i := range quotaRigReplay {
-		group.Go(func() { errs <- rig.replayWorker(i) })
+		run(fmt.Sprintf("replay worker %d", i), func() error { return rig.replayWorker(i) })
 	}
-	group.Go(func() {
+	run("refill quota during quiet phase", func() error {
 		// During the idle phase let the ledger advance in small steps so the final
 		// burst also exercises the available capacity after a quiet interval.
 		for phase := rig.phase(); phase != "done"; phase = rig.phase() {
@@ -424,24 +501,24 @@ func runQuotaRig(t *testing.T, reclaim quotaReclaim) (*quotaRig, float64, string
 					return err
 				})
 				if err != nil {
-					errs <- err
-					return
+					return err
 				}
 			}
 			time.Sleep(50 * time.Millisecond)
 		}
+		return nil
 	})
-	group.Go(func() {
+	run("spend idle peer's grant", func() error {
 		// Delayed traffic: the idle peer wakes in the burst and spends everything it holds.
-		for rig.phase() != "burst" {
-			time.Sleep(time.Millisecond)
+		if err := waitQuotaRigBurst(ctx, rig.phase); err != nil {
+			return err
 		}
-		for idle.Spend(rig.ctx, 1) {
+		for idle.Spend(rig.ctx, "mqtt", 1) {
 			rig.log.add(time.Now(), 1)
 		}
-		errs <- rig.release(0, rig.holder("idle-peer/1"), idle)
+		return rig.release(0, rig.holder("idle-peer/1"), idle)
 	})
-	group.Go(func() {
+	run("reap fenced reservations", func() error {
 		// The reaper: every reservation older than the timer is a candidate. The platform
 		// fences the missing peer and crashed incarnations once it knows they are gone.
 		fenced := map[string]bool{}
@@ -450,16 +527,14 @@ func runQuotaRig(t *testing.T, reclaim quotaReclaim) (*quotaRig, float64, string
 				fenced[rig.holder("missing-peer/1")] = true
 				missingHolder.Fence()
 				if err := replicas[1].FenceReplayQuotaHolder(rig.ctx, rig.holder("missing-peer/1")); err != nil {
-					errs <- err
-					return
+					return err
 				}
 			}
 			for drained := true; drained; {
 				select {
 				case holder := <-fences:
 					if err := replicas[0].FenceReplayQuotaHolder(rig.ctx, holder); err != nil {
-						errs <- err
-						return
+						return err
 					}
 				default:
 					drained = false
@@ -468,20 +543,27 @@ func runQuotaRig(t *testing.T, reclaim quotaReclaim) (*quotaRig, float64, string
 			var open []ReplayQuotaReservation
 			if err := replicas[0].RDB.DB(rig.ctx).Where("state = ? AND created_at < clock_timestamp() - ?::interval",
 				ReplayQuotaOpen, fmt.Sprintf("%d milliseconds", quotaRigTimer.Milliseconds())).Find(&open).Error; err != nil {
-				errs <- err
-				return
+				return err
 			}
 			for _, r := range open {
 				if err := reclaim(rig.ctx, replicas[1], r); err != nil && !errors.Is(err, ErrReplayQuotaNotFenced) {
-					errs <- err
-					return
+					return err
 				}
 			}
 			time.Sleep(50 * time.Millisecond)
 		}
-		errs <- nil
+		return nil
 	})
-	group.Wait()
+	workersDone := make(chan struct{})
+	go func() {
+		group.Wait()
+		close(workersDone)
+	}()
+	select {
+	case <-workersDone:
+	case <-ctx.Done():
+		t.Fatalf("wait for quota rig workers: %v", ctx.Err())
+	}
 	t.Logf("run took %s", time.Since(rig.start))
 	close(errs)
 	for err := range errs {

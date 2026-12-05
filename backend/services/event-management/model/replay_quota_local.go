@@ -9,6 +9,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/devicechain-io/dc-microservice/core"
 )
 
 // LocalCreditHolder owns the requests and counters for one publishing incarnation.
@@ -22,6 +24,8 @@ type LocalCreditHolder struct {
 }
 
 type localCreditRequest struct {
+	tenant   string
+	scope    string
 	deadline time.Time
 	credits  *LocalCredits
 }
@@ -34,14 +38,18 @@ func NewLocalCreditHolder(_ *Api, holder string) *LocalCreditHolder {
 
 // Request registers a fresh issue ID and starts its monotonic lease timer before the
 // authority can issue it. Retries reuse the request and its original deadline.
-func (h *LocalCreditHolder) Request(scope string, tokens int64) ReplayQuotaIssue {
+func (h *LocalCreditHolder) Request(ctx context.Context, scope string, tokens int64) ReplayQuotaIssue {
+	tenant, ok := core.TenantFromContext(ctx)
+	if !ok || tenant == "" || scope == "" || tokens < 1 {
+		return ReplayQuotaIssue{}
+	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if h.fenced {
 		return ReplayQuotaIssue{}
 	}
 	id := rand.Text()
-	h.open[id] = localCreditRequest{deadline: time.Now().Add(replayQuotaLeaseTTL)}
+	h.open[id] = localCreditRequest{tenant: tenant, scope: scope, deadline: time.Now().Add(replayQuotaLeaseTTL)}
 	return ReplayQuotaIssue{RequestID: id, Holder: h.name, Scope: scope, Tokens: tokens}
 }
 
@@ -75,6 +83,9 @@ func (h *LocalCreditHolder) Accept(r ReplayQuotaReservation) *LocalCredits {
 	if h.fenced || !requested || closed || r.Holder != h.name || r.ID == "" {
 		return c
 	}
+	if r.TenantId != request.tenant || r.Scope != request.scope {
+		return c
+	}
 	active := request.credits
 	if active != nil && r.ID != active.Reservation.ID {
 		return c
@@ -92,6 +103,7 @@ func (h *LocalCreditHolder) Accept(r ReplayQuotaReservation) *LocalCredits {
 		return active
 	}
 	c.deadline = request.deadline
+	c.tenant, c.scope = request.tenant, request.scope
 	c.remaining.Store(r.Tokens)
 	request.credits = c
 	h.open[r.RequestID] = request
@@ -117,6 +129,8 @@ func (h *LocalCreditHolder) Fence() {
 type LocalCredits struct {
 	Reservation ReplayQuotaReservation
 	holder      *LocalCreditHolder
+	tenant      string
+	scope       string
 	deadline    time.Time
 	remaining   atomic.Int64
 	spent       int64 // guarded by holder.mu
@@ -124,9 +138,10 @@ type LocalCredits struct {
 
 const stoppedCredits = -1
 
-// Spend admits n tokens using the local counter and lease deadline.
-func (c *LocalCredits) Spend(_ context.Context, n int64) bool {
-	if n < 0 {
+// Spend admits n tokens for the tenant and source scope using the local counter and lease deadline.
+func (c *LocalCredits) Spend(ctx context.Context, scope string, n int64) bool {
+	tenant, ok := core.TenantFromContext(ctx)
+	if !ok || tenant != c.tenant || scope != c.scope || n < 0 {
 		return false
 	}
 	for {

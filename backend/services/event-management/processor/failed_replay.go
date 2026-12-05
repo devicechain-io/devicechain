@@ -28,9 +28,9 @@ type ReplaySelection struct {
 	Limit      int
 }
 
-// ReplayCeilingSource supplies authority-versioned reading ceilings. A zero value
-// leaves admission closed until the source has a versioned snapshot.
-type ReplayCeilingSource func(tenant string) model.ReplayQuotaCeiling
+// ReplayCeilingSource reads the tenant's current reading ceiling directly from the
+// tier authority. A zero ceiling leaves admission closed while the authority is unavailable.
+type ReplayCeilingSource func(ctx context.Context, tenant string) model.ReplayQuotaCeiling
 
 type FailedReplay struct {
 	API              *model.Api
@@ -46,11 +46,12 @@ type FailedReplay struct {
 	Unavailable      error
 }
 
-func (r *FailedReplay) quotaCeiling(tenant string) model.ReplayQuotaCeiling {
+func (r *FailedReplay) quotaCeiling(ctx context.Context, tenant string) model.ReplayQuotaCeiling {
 	if r.Ceiling == nil {
 		return model.ReplayQuotaCeiling{}
 	}
-	return r.Ceiling(tenant)
+	resolve := func(ctx context.Context) model.ReplayQuotaCeiling { return r.Ceiling(ctx, tenant) }
+	return resolve(ctx).WithAuthority(resolve)
 }
 
 func replayDeviceVerdict(p *resolvedevent.PFailureProvenance, current resolvedevent.ReplayDevice) resolvedevent.ReplayReason {
@@ -526,8 +527,8 @@ func (r *FailedReplay) AdmitLiveReadings(ctx context.Context, tenant string, rea
 	if r.Inactive != nil && r.Inactive(tenant) {
 		return false, nil
 	}
-	ceiling := r.quotaCeiling(tenant)
 	ctx = core.WithTenant(ctx, tenant)
+	ceiling := r.quotaCeiling(ctx, tenant)
 	var allowed bool
 	err := r.API.PersistInTx(ctx, func(tx *gorm.DB) error {
 		if err := rdb.ReadFenceIfEnforced(ctx, tx, tenant); err != nil {
@@ -558,8 +559,9 @@ func (r *FailedReplay) commitFencedItem(ctx context.Context, tenant string, item
 			}
 			// The debit, the event write and the claim settlement commit together: the
 			// account's generation and ceiling are read here under its row lock, and a lost
-			// settlement rolls the debit back with the write.
-			allowed, err := model.DebitReplayQuota(ctx, tx, r.quotaCeiling(tenant), replayReadingCount(event))
+			// settlement rolls the debit back with the write. The debit is the admission,
+			// at the timestamp used for refill. Commit makes the event visible.
+			allowed, err := model.DebitReplayQuota(ctx, tx, r.quotaCeiling(ctx, tenant), replayReadingCount(event))
 			if errors.Is(err, model.ErrReplayQuotaOversize) {
 				code := int32(resolvedevent.FailureReason_Invalid)
 				item.Status, item.NewReason, item.DetailCode = model.ReplayStillFailing, &code, "READING_BURST_EXCEEDED"

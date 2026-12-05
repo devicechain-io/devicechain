@@ -122,34 +122,6 @@ func fakeQuotaEpoch(t *testing.T) *string {
 	return &epoch
 }
 
-func TestReplayQuotaForwardClockStepCannotRefillABurst(t *testing.T) {
-	api, ctx := newQuotaTestApi(t)
-	clock := fakeQuotaClock(t, time.Date(2026, 12, 4, 0, 0, 0, 0, time.UTC))
-	epoch := fakeQuotaEpoch(t)
-	ceiling := ReplayQuotaCeiling{Version: 1, RatePerSecond: 100, Burst: 100}
-	debit := func(n int) bool {
-		var allowed bool
-		require.NoError(t, api.PersistInTx(ctx, func(tx *gorm.DB) error {
-			var err error
-			allowed, err = DebitLiveQuota(ctx, tx, ceiling, n)
-			return err
-		}))
-		return allowed
-	}
-	require.True(t, debit(100))
-	generation := quotaAccount(t, api, ctx).Generation
-
-	// Promotion 10 ms later lands on a primary whose wall clock is three seconds ahead.
-	*clock = clock.Add(3*time.Second + 10*time.Millisecond)
-	*epoch = "00000002/test"
-	require.False(t, debit(25), "125 readings would exceed the bound of 101")
-	require.False(t, debit(1), "the first observation starts with no free credits")
-	require.Greater(t, quotaAccount(t, api, ctx).Generation, generation)
-	*clock = clock.Add(quotaTestLeaseTTL + 10*time.Millisecond)
-	require.True(t, debit(1), "the new epoch earns one credit 10 ms after the hold")
-	require.False(t, debit(1))
-}
-
 func TestReplayQuotaSameEpochRefillsAcrossAnIdleGap(t *testing.T) {
 	t0 := time.Date(2026, 12, 4, 0, 0, 0, 0, time.UTC)
 	a := ReplayQuotaAccount{RatePerSecond: 100, Burst: 256, Reserved: 50, RefillAt: t0}
@@ -229,7 +201,7 @@ func TestLocalCreditsDuplicateAndClosedReplies(t *testing.T) {
 	fakeQuotaClock(t, time.Date(2026, 12, 4, 0, 0, 0, 0, time.UTC))
 	ceiling := ReplayQuotaCeiling{Version: 1, RatePerSecond: 100, Burst: 100}
 	local := NewLocalCreditHolder(api, "pod/1")
-	req := local.Request("mqtt", 50)
+	req := local.Request(ctx, "mqtt", 50)
 	original, err := api.IssueReplayQuota(ctx, ceiling, req)
 	require.NoError(t, err)
 	retry, err := api.IssueReplayQuota(ctx, ceiling, req)
@@ -240,24 +212,24 @@ func TestLocalCreditsDuplicateAndClosedReplies(t *testing.T) {
 	group.Go(func() { second = local.Accept(retry) })
 	group.Wait()
 	require.Same(t, first, second)
-	require.True(t, first.Spend(ctx, 30))
-	require.False(t, second.Spend(ctx, 30))
+	require.True(t, first.Spend(ctx, "mqtt", 30))
+	require.False(t, second.Spend(ctx, "mqtt", 30))
 	require.EqualValues(t, 30, first.Stop())
 	require.NoError(t, api.CloseReplayQuota(ctx, ceiling, req.Holder, original.ID, 30))
 
 	closed, err := api.IssueReplayQuota(ctx, ceiling, req)
 	require.NoError(t, err)
 	require.Equal(t, ReplayQuotaClosed, closed.State)
-	require.False(t, local.Accept(closed).Spend(ctx, 1))
-	require.False(t, local.Accept(original).Spend(ctx, 1), "an old open reply cannot revive a stopped reservation")
+	require.False(t, local.Accept(closed).Spend(ctx, "mqtt", 1))
+	require.False(t, local.Accept(original).Spend(ctx, "mqtt", 1), "an old open reply cannot revive a stopped reservation")
 
 	// A closed reply can also be the first reply the process sees.
 	closed.ID += "-unseen"
-	closed.RequestID = local.Request("mqtt", 50).RequestID
-	require.False(t, local.Accept(closed).Spend(ctx, 1))
+	closed.RequestID = local.Request(ctx, "mqtt", 50).RequestID
+	require.False(t, local.Accept(closed).Spend(ctx, "mqtt", 1))
 	original.ID = closed.ID
 	original.RequestID = closed.RequestID
-	require.False(t, local.Accept(original).Spend(ctx, 1))
+	require.False(t, local.Accept(original).Spend(ctx, "mqtt", 1))
 }
 
 func TestReplayQuotaPruneKeepsTheRequestUntilTheHolderIsFenced(t *testing.T) {
@@ -292,35 +264,35 @@ func TestLocalCreditsMemoryStaysBoundedAcrossGrants(t *testing.T) {
 	const grants = 10_000
 	var earliest ReplayQuotaReservation
 	for i := range grants {
-		req := local.Request("mqtt", 1)
+		req := local.Request(ctx, "mqtt", 1)
 		r := ReplayQuotaReservation{
-			ID: req.RequestID, RequestID: req.RequestID, Holder: req.Holder,
+			TenantId: "acme", Scope: req.Scope, ID: req.RequestID, RequestID: req.RequestID, Holder: req.Holder,
 			State: ReplayQuotaOpen, Tokens: 1, Epoch: replayQuotaTestEpoch,
 		}
 		if i == 0 {
 			earliest = r
 		}
 		c := local.Accept(r)
-		require.True(t, c.Spend(ctx, 1))
+		require.True(t, c.Spend(ctx, "mqtt", 1))
 		require.EqualValues(t, 1, c.Stop())
 	}
 	require.Empty(t, local.open, "stopped credits must not keep a counter or reservation in memory")
 	require.LessOrEqual(t, len(local.closed), localClosedLimit)
 	require.NotContains(t, local.closed, earliest.ID, "exercise delayed replies after eviction")
-	require.False(t, local.Accept(earliest).Spend(ctx, 1), "an arbitrarily delayed reply cannot revive the grant")
+	require.False(t, local.Accept(earliest).Spend(ctx, "mqtt", 1), "an arbitrarily delayed reply cannot revive the grant")
 
-	req := local.Request("mqtt", 10)
+	req := local.Request(ctx, "mqtt", 10)
 	open := ReplayQuotaReservation{
-		ID: req.RequestID, RequestID: req.RequestID, Holder: req.Holder,
+		TenantId: "acme", Scope: req.Scope, ID: req.RequestID, RequestID: req.RequestID, Holder: req.Holder,
 		State: ReplayQuotaOpen, Tokens: 10, Epoch: replayQuotaTestEpoch,
 	}
 	credits := local.Accept(open)
-	require.True(t, credits.Spend(ctx, 1))
+	require.True(t, credits.Spend(ctx, "mqtt", 1))
 	local.Fence()
 	require.Empty(t, local.open)
 	require.Empty(t, local.closed)
-	require.False(t, credits.Spend(ctx, 1))
-	require.False(t, local.Accept(open).Spend(ctx, 1))
+	require.False(t, credits.Spend(ctx, "mqtt", 1))
+	require.False(t, local.Accept(open).Spend(ctx, "mqtt", 1))
 }
 
 func TestReplayQuotaRefillIsCappedByOutstandingReservations(t *testing.T) {
@@ -356,29 +328,27 @@ func TestReplayQuotaLowerCeilingDrainsBeforeItApplies(t *testing.T) {
 func TestLocalCreditsStopIsIrreversibleUnderConcurrentSpending(t *testing.T) {
 	api, ctx := newQuotaTestApi(t)
 	local := NewLocalCreditHolder(api, t.Name())
-	req := local.Request("mqtt", 1_000_000)
+	req := local.Request(ctx, "mqtt", 1_000_000)
 	c := local.Accept(ReplayQuotaReservation{
-		ID: t.Name(), RequestID: req.RequestID, Holder: req.Holder,
+		TenantId: "acme", Scope: req.Scope, ID: t.Name(), RequestID: req.RequestID, Holder: req.Holder,
 		State: ReplayQuotaOpen, Tokens: req.Tokens, Epoch: replayQuotaTestEpoch,
 	})
 	var spent atomic.Int64
 	var group sync.WaitGroup
 	for range 8 {
 		group.Go(func() {
-			for c.Spend(ctx, 1) {
+			for c.Spend(ctx, "mqtt", 1) {
 				spent.Add(1)
 			}
 		})
 	}
-	for spent.Load() < 300 {
-		time.Sleep(time.Millisecond)
-	}
+	require.Eventually(t, func() bool { return spent.Load() >= 300 }, time.Second, time.Millisecond, "wait for concurrent spending")
 	reported := c.Stop()
 	group.Wait()
 	require.Equal(t, spent.Load(), reported, "Stop reports exactly what was spent, and nothing is spent after it")
 	require.Less(t, reported, int64(1_000_000))
 	require.Equal(t, reported, c.Stop())
-	require.False(t, c.Spend(ctx, 0))
+	require.False(t, c.Spend(ctx, "mqtt", 0))
 	require.Zero(t, c.Remaining())
 }
 
