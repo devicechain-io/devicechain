@@ -1,0 +1,524 @@
+#!/usr/bin/env python3
+# Copyright The DeviceChain Authors
+# SPDX-License-Identifier: Apache-2.0
+"""Token-ceiling rig drivers. Runs INSIDE the rig cluster as a Job (stdlib only).
+
+Two phases:
+  seed   the rig tenant and the fixtures every driver needs, idempotently;
+  drive  one pass of every per-caller driver for one leg.
+
+Every service-token mint is lazy and per client, so a driver is the cheapest real
+workflow that makes one (caller, grant set) pair query its peer. The drivers do not
+read the mint counters: the rig's sampler and judge do. What a driver reports is its
+own workflow outcome, one line each:
+
+    WF <name> ok|fail <detail>
+
+The superuser password, the member password and every device credential stay in this
+pod. Derived values are HMACs of the superuser password, so nothing has to be stored
+between Jobs, and nothing secret is ever printed.
+"""
+
+import hashlib
+import hmac
+import json
+import os
+import socket
+import ssl
+import struct
+import sys
+import time
+import urllib.error
+import urllib.request
+import uuid
+
+INSTANCE = os.environ["DC_INSTANCE"]
+NS = f"dci-{INSTANCE}"
+TENANT = os.environ.get("DC_TENANT", "tokceil")
+SINK = os.environ.get("DC_SINK", "http://echo.tokceil-sink.svc.cluster.local:8080")
+SU_PASSWORD = os.environ["SU_PASSWORD"]
+NATS_CA = os.environ.get("NATS_CA", "/nats/ca.crt")
+
+PROFILE = "tokceil-profile"
+SENSOR_TYPE = "tokceil-sensor"     # profile with the detection rule and the cool-down command
+PLAIN_TYPE = "tokceil-type"        # no profile; also the Sparkplug and LwM2M auto-register type
+PULL_TYPE = "tokceil-pull"
+LORA_TYPE = "tokceil-lora"
+GROUP = "tokceil-solar"
+CUSTOMER_TYPE = "tokceil-customer-type"
+CUSTOMER = "tokceil-customer"
+CHANNEL = "tokceil-webhook"
+POLICY = "tokceil-policy"
+PROVIDER = "tokceil-ai"
+INTEGRATION = "tokceil-lora"
+CONNECTOR = "tokceil-lora-dl"
+DEVEUI = "70b3d57ed0000001"
+RULE = "tokceil-rule"
+
+failures = []
+
+
+def say(*parts):
+    print(*parts, flush=True)
+
+
+def workflow(name, ok, detail=""):
+    detail = " ".join(str(detail).split())[:200]
+    say(f"WF {name} {'ok' if ok else 'fail'} {detail}".rstrip())
+    if not ok:
+        failures.append(name)
+
+
+def derive(label, n=32):
+    return hmac.new(SU_PASSWORD.encode(), label.encode(), hashlib.sha256).hexdigest()[:n]
+
+
+def url(area, path="/graphql", port=8080):
+    return f"http://{area}.{NS}.svc:{port}{path}"
+
+
+class GqlError(Exception):
+    def __init__(self, safe_message, error_text=""):
+        super().__init__(safe_message)
+        text = error_text.lower()
+        self.already_exists = any(word in text for word in ("already", "exist", "duplicate", "conflict", "unique"))
+        self.profile_unchanged = "change" in text or "nothing" in text
+        self.connector_unchanged = "change" in text or "already" in text
+
+
+def post(target, body, headers=None, timeout=30):
+    req = urllib.request.Request(target, data=body, method="POST",
+                                 headers={"Content-Type": "application/json", **(headers or {})})
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            return resp.status, resp.read()
+    except urllib.error.HTTPError as exc:
+        return exc.code, exc.read()
+
+
+def get(target, headers=None, timeout=30):
+    req = urllib.request.Request(target, method="GET", headers=headers or {})
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            return resp.status, resp.read()
+    except urllib.error.HTTPError as exc:
+        return exc.code, exc.read()
+
+
+def gql(area, token, query, variables=None, path="/graphql"):
+    headers = {"Authorization": f"Bearer {token}"} if token else {}
+    status, raw = post(url(area, path), json.dumps({"query": query, "variables": variables or {}}).encode(), headers)
+    try:
+        doc = json.loads(raw)
+    except ValueError:
+        raise GqlError(f"{area}: HTTP {status}, no GraphQL body") from None
+    if doc.get("errors"):
+        first = doc["errors"][0]
+        code = (first.get("extensions") or {}).get("code", "")
+        raise GqlError(f"{area}: GraphQL request refused (HTTP {status})", f"{code} {first.get('message', '')}")
+    return doc["data"]
+
+
+def idem(area, token, query, variables=None, path="/graphql"):
+    """Create-if-absent: an 'already exists' answer means a previous seed got here."""
+    try:
+        return gql(area, token, query, variables, path)
+    except GqlError as exc:
+        if exc.already_exists:
+            return None
+        raise
+
+
+# ---------------------------------------------------------------- sessions
+
+def login(email, password):
+    data = gql("user-management", None, "mutation($e:String!,$p:String!){login(email:$e,password:$p){identityToken}}",
+               {"e": email, "p": password})
+    return data["login"]["identityToken"]
+
+
+MEMBER = f"tokceil-rig@{TENANT}.test"
+
+
+def member_password():
+    return derive("member") + "Aa1!"
+
+
+_session = {}
+
+
+def admin():
+    if "admin" not in _session or time.time() - _session["admin_at"] > 600:
+        _session["admin"] = login("superuser@devicechain.local", SU_PASSWORD)
+        _session["admin_at"] = time.time()
+    return _session["admin"]
+
+
+def tenant():
+    if "tenant" not in _session or time.time() - _session["tenant_at"] > 600:
+        ident = login(MEMBER, member_password())
+        data = gql("user-management", None,
+                   "mutation($i:String!,$t:String!){selectTenant(identityToken:$i,tenant:$t){accessToken}}",
+                   {"i": ident, "t": TENANT})
+        _session["tenant"] = data["selectTenant"]["accessToken"]
+        _session["tenant_at"] = time.time()
+    return _session["tenant"]
+
+
+def adm(query, variables=None, area="user-management"):
+    return idem(area, admin(), query, variables, "/admin/graphql")
+
+
+def dm(query, variables=None, create=False):
+    return (idem if create else gql)("device-management", tenant(), query, variables)
+
+
+# ---------------------------------------------------------------- devices
+
+def credential(device):
+    return "tc" + derive("credential/" + device, 40)
+
+
+def make_device(device, device_type, aliases=None):
+    request = {"token": device, "deviceTypeToken": device_type}
+    if aliases:
+        request["aliases"] = aliases
+    dm("mutation($r:DeviceCreateRequest!){createDevice(request:$r){token}}", {"r": request}, create=True)
+    dm("mutation($r:DeviceCredentialCreateRequest!){createDeviceCredential(request:$r){token}}",
+       {"r": {"token": f"{device}-cred", "deviceToken": device, "credentialType": "ACCESS_TOKEN",
+              "credentialId": credential(device), "enabled": True}}, create=True)
+
+
+def post_measurement(device, value):
+    body = {"device": device, "eventType": "Measurement",
+            "payload": {"entries": [{"measurements": {"temperature": str(value)}}]},
+            "credentialType": "ACCESS_TOKEN", "credentialId": credential(device)}
+    return post(url("event-sources", f"/{INSTANCE}/{TENANT}/events", 8081), json.dumps(body).encode())[0]
+
+
+def rule_definition(threshold):
+    return json.dumps({
+        "name": "tokceil hot", "type": "threshold", "severity": "critical",
+        "when": {"metric": "temperature", "op": "gt", "threshold": threshold},
+        "actions": [
+            {"type": "raiseAlarm", "raiseAlarm": {"alarmKey": "tokceil-hot"}},
+            {"type": "sendCommand", "sendCommand": {"command": "cool-down", "payload": "{\"targetC\":55}",
+                                                    "expiresAfter": "15m"}},
+            {"type": "httpCall", "httpCall": {"url": f"{SINK}/rule", "bodyTemplate": "'fired'"}},
+        ]})
+
+
+# ---------------------------------------------------------------- MQTT (3.1.1, TLS, connect only)
+
+def _utf8(text):
+    raw = text.encode()
+    return struct.pack("!H", len(raw)) + raw
+
+
+def _remaining(n):
+    out = bytearray()
+    while True:
+        byte, n = n % 128, n // 128
+        out.append(byte | (0x80 if n else 0))
+        if not n:
+            return bytes(out)
+
+
+def mqtt_connect_hold(device, hold=4.0):
+    """Connect with the plain broker client id (presence ignores discriminated ids), hold, disconnect."""
+    variable = _utf8("MQTT") + bytes([4, 0x80 | 0x02]) + struct.pack("!H", 30)
+    payload = _utf8(f"{INSTANCE}:{TENANT}:{device}") + _utf8(f"{TENANT}:{credential(device)}")
+    packet = bytes([0x10]) + _remaining(len(variable) + len(payload)) + variable + payload
+    ctx = ssl.create_default_context(cafile=NATS_CA)
+    host = f"dc-nats.{NS}.svc"
+    with socket.create_connection((host, 1883), timeout=15) as raw:
+        with ctx.wrap_socket(raw, server_hostname=host) as sock:
+            sock.sendall(packet)
+            ack = sock.recv(4)
+            if len(ack) < 4 or ack[0] != 0x20 or ack[3] != 0:
+                return f"CONNACK {ack.hex()}"
+            time.sleep(hold)
+            sock.sendall(bytes([0xE0, 0]))
+    return "accepted"
+
+
+# ---------------------------------------------------------------- seed
+
+def seed():
+    tiers = gql("user-management", admin(), "{tenantTiers{token}}", path="/admin/graphql")["tenantTiers"]
+    adm("mutation($r:AdminTenantCreateRequest!){createTenant(request:$r){token}}",
+        {"r": {"token": TENANT, "name": "Token-ceiling rig", "tierToken": tiers[0]["token"]}})
+    adm("mutation($e:String!,$p:String!){createIdentity(request:{email:$e,password:$p,enabled:true,systemRoles:[]}){email}}",
+        {"e": MEMBER, "p": member_password()})
+    adm("mutation($e:String!,$t:String!){addMembership(email:$e,tenant:$t,roleTokens:[\"tenant-admin\"]){email}}",
+        {"e": MEMBER, "t": TENANT})
+    workflow("seed-tenant", bool(tenant()))
+
+    dm("mutation($r:DeviceProfileCreateRequest!){createDeviceProfile(request:$r){token}}",
+       {"r": {"token": PROFILE, "name": "Token-ceiling rig"}}, create=True)
+    dm("mutation($r:MetricDefinitionCreateRequest!){createMetricDefinition(request:$r){token}}",
+       {"r": {"token": "tokceil-temperature", "deviceProfileToken": PROFILE, "metricKey": "temperature",
+              "dataType": "DOUBLE"}}, create=True)
+    dm("mutation($r:CommandDefinitionCreateRequest!){createCommandDefinition(request:$r){token}}",
+       {"r": {"token": "tokceil-cool-down", "deviceProfileToken": PROFILE, "commandKey": "cool-down",
+              "impact": "NORMAL"}}, create=True)
+    dm("mutation($r:DetectionRuleCreateRequest!){createDetectionRule(request:$r){token}}",
+       {"r": {"token": RULE, "deviceProfileToken": PROFILE, "definition": rule_definition(95),
+              "enabled": True}}, create=True)
+    try:
+        dm("mutation($t:String!){publishDeviceProfile(token:$t,label:\"seed\"){version}}", {"t": PROFILE})
+    except GqlError as exc:
+        if not exc.profile_unchanged:
+            raise
+    for token, extra in ((SENSOR_TYPE, {"profileToken": PROFILE}), (PLAIN_TYPE, {}),
+                         (PULL_TYPE, {"commandChannel": "HTTP_PULL"}), (LORA_TYPE, {})):
+        dm("mutation($r:DeviceTypeCreateRequest!){createDeviceType(request:$r){token}}",
+           {"r": {"token": token, **extra}}, create=True)
+
+    for device in ("tc-pull",):
+        make_device(device, PULL_TYPE)
+    for device in ("tc-wake", "tc-cmd", "tc-sol-1", "tc-sol-2"):
+        make_device(device, PLAIN_TYPE)
+    dm("mutation($r:EntityGroupCreateRequest!){createEntityGroup(request:$r){token}}",
+       {"r": {"token": GROUP, "memberType": "device"}}, create=True)
+    for n, device in enumerate(("tc-sol-1", "tc-sol-2")):
+        dm("mutation($t:String!,$p:InstalledPositionInput!){setInstalledPosition(family:DEVICE,token:$t,position:$p){latitude}}",
+           {"t": device, "p": {"latitude": 52.5 + n / 100, "longitude": 13.4}})
+        dm("mutation($r:[EntityRelationshipCreateRequest!]!){createEntityRelationships(requests:$r){token}}",
+           {"r": [{"token": f"{GROUP}-{device}", "sourceType": "group", "source": GROUP, "targetType": "device",
+                   "target": device, "relationshipType": "member"}]}, create=True)
+    dm("mutation($r:CustomerTypeCreateRequest!){createCustomerType(request:$r){token}}",
+       {"r": {"token": CUSTOMER_TYPE}}, create=True)
+    dm("mutation($r:CustomerCreateRequest!){createCustomer(request:$r){token}}",
+       {"r": {"token": CUSTOMER, "customerTypeToken": CUSTOMER_TYPE}}, create=True)
+    workflow("seed-device-model", True)
+
+    idem("notification-management", tenant(),
+         "mutation($r:NotificationChannelCreateRequest!){createNotificationChannel(request:$r){token}}",
+         {"r": {"token": CHANNEL, "channelType": "webhook", "enabled": True,
+                "config": json.dumps({"url": f"{SINK}/hook", "auth": "none"})}})
+    idem("notification-management", tenant(),
+         "mutation($r:NotificationPolicyCreateRequest!){createNotificationPolicy(request:$r){token}}",
+         {"r": {"token": POLICY, "enabled": True, "escalateAfterSeconds": 30, "maxEscalations": 1,
+                "rules": [{"severity": "*", "channelToken": CHANNEL}]}})
+    workflow("seed-notification", True)
+
+    adm("mutation($r:AiProviderCreateRequest!){createAiProvider(request:$r){token}}",
+        {"r": {"token": PROVIDER, "kind": "openai-compatible", "endpoint": f"{SINK}/ai", "model": "tokceil",
+               "enabled": True, "secret": "tokceil-not-a-key"}}, area="ai-inference")
+    gql("ai-inference", admin(), "mutation($t:String!,$p:String!){grantAiProviderToTenant(tenant:$t,provider:$p)}",
+        {"t": TENANT, "p": PROVIDER}, "/admin/graphql")
+    gql("ai-inference", admin(),
+        "mutation($t:String!,$p:String!){setAiFunctionModel(tenant:$t,function:\"rule-drafting\",provider:$p)}",
+        {"t": TENANT, "p": PROVIDER}, "/admin/graphql")
+    gql("user-management", admin(),
+        "mutation($t:String!,$r:AdminTenantUpdateRequest!){updateTenant(token:$t,request:$r){token}}",
+        {"t": TENANT, "r": {"aiExternalEnabled": True}}, "/admin/graphql")
+    workflow("seed-ai-provider", True)
+
+    # LoRaWAN: an integration (its bearer is shown once), a device behind it, one uplink so
+    # device-state records the integration as the device's source, and the published downlink link.
+    created = dm("mutation($r:IntegrationCreateRequest!){createIntegration(request:$r){issuedToken}}",
+                 {"r": {"token": INTEGRATION, "type": "CHIRPSTACK_V4", "enabled": True,
+                        "deviceTypeTokens": [LORA_TYPE]}}, create=True)
+    make_device("tc-lora", LORA_TYPE, [{"scheme": "lorawan.deveui", "value": DEVEUI}])
+    if created:
+        body = {"deduplicationId": str(uuid.uuid4()), "deviceInfo": {"devEui": DEVEUI}, "object": {"temperature": 1}}
+        status, _ = post(url("event-sources", f"/integrations/{TENANT}/{INTEGRATION}?event=up", 8081),
+                         json.dumps(body).encode(),
+                         {"Authorization": f"Bearer {created['createIntegration']['issuedToken']}"})
+        workflow("seed-lora-uplink", 200 <= status < 300, f"HTTP {status}")
+    idem("outbound-connectors", tenant(), "mutation($r:ConnectorCreateRequest!){createConnector(request:$r){token}}",
+         {"r": {"token": CONNECTOR, "type": "lorawan_downlink", "secret": "tokceil-not-a-key",
+                "config": json.dumps({"networkServer": "chirpstack_v4", "baseUrl": f"{SINK}/ns",
+                                      "integration": INTEGRATION})}})
+    try:
+        gql("outbound-connectors", tenant(), "mutation($t:String!){publishConnector(token:$t){__typename}}",
+            {"t": CONNECTOR})
+    except GqlError as exc:
+        if not exc.connector_unchanged:
+            raise
+    workflow("seed-lora", True)
+
+
+# ---------------------------------------------------------------- drive
+
+def step(name, fn):
+    """Each driver is isolated in time so a sampler boundary falls between them."""
+    try:
+        fn()
+    except (GqlError, OSError, KeyError, TypeError, ValueError) as exc:
+        workflow(name, False, f"{type(exc).__name__}: {exc}")
+    time.sleep(5)
+
+
+def command_pull(host=None):
+    path = f"/{INSTANCE}/{TENANT}/devices/tc-pull/commands?wait=0"
+    target = f"http://{host}:8081{path}" if host else url("event-sources", path, 8081)
+    status, _ = get(target, {"Authorization": f"Bearer {credential('tc-pull')}"})
+    workflow("es-command-pull", status in (200, 204), f"HTTP {status}")
+
+
+def drive(suffix, threshold):
+    # device-management {device:read} + {tenant:read}: publish a changed rule (the validator and
+    # the rules / calculated-metric ceilings). A new threshold per leg makes the draft differ.
+    def publish():
+        # The draft must differ from the published version. A leg's threshold comes from the
+        # clock, so an unlucky repeat of the last one is moved by half a degree and tried again.
+        for value in (threshold, threshold + 0.5):
+            dm("mutation($t:String!,$r:DetectionRuleUpdateRequest!){updateDetectionRule(token:$t,request:$r){token}}",
+               {"t": RULE, "r": {"definition": rule_definition(value)}})
+            try:
+                version = dm("mutation($t:String!,$l:String){publishDeviceProfile(token:$t,label:$l){version}}",
+                             {"t": PROFILE, "l": suffix})
+            except GqlError as exc:
+                last = exc
+                continue
+            workflow("dm-publish-rule", True, f"version {version['publishDeviceProfile']['version']} at {value}")
+            return
+        raise last
+    step("dm-publish-rule", publish)
+
+    # event-sources {device:read}, {tenant:read}; event-processing {command:write}, {tenant:read};
+    # outbound-connectors {tenant:read}; notification-management {tenant:read} then {alarm:read}.
+    sensor = f"tc-s-{suffix}"
+
+    def measurement():
+        make_device(sensor, SENSOR_TYPE)
+        time.sleep(3)
+        status = post_measurement(sensor, threshold + 20)
+        workflow("es-events-post", 200 <= status < 300, f"HTTP {status}")
+    step("es-events-post", measurement)
+
+    # event-sources {command:claim,device:read}: the HTTP command pull, as a device.
+    step("es-command-pull", command_pull)
+
+    # event-sources {command:wake}: a broker-asserted CONNECT.
+    step("es-mqtt-connect", lambda: workflow("es-mqtt-connect", mqtt_connect_hold("tc-wake") == "accepted"))
+
+    # command-delivery {device:read} (enqueue gate), {tenant:read} (held ceiling, lifecycle gate),
+    # {state:read} (presence read on dispatch).
+    def command():
+        result = gql("command-delivery", tenant(),
+                     "mutation($r:CommandCreateRequest!){createCommand(request:$r){command{token status} rejection{code reason}}}",
+                     {"r": {"token": f"tc-cmd-{suffix}", "deviceToken": "tc-cmd", "name": "ping", "payload": "{}"}})
+        made = result["createCommand"]
+        workflow("cd-create-command", made["command"] is not None, made["rejection"] or made["command"]["status"])
+    step("cd-create-command", command)
+
+    # command-delivery {device:read,location:installed:read}: per-device SOLAR planning.
+    def campaign():
+        result = gql("command-delivery", tenant(),
+                     "mutation($r:CampaignCreateRequest!){createCampaign(request:$r){campaign{token} rejection{code reason}}}",
+                     {"r": {"token": f"tc-camp-{suffix}", "groupToken": GROUP,
+                            "trigger": json.dumps({"kind": "SOLAR", "zone": "Europe/Berlin", "event": "SUNSET",
+                                                   "offsetMinutes": 0}),
+                            "steps": [{"type": "COMMAND", "name": "ping"}]}})
+        made = result["createCampaign"]
+        workflow("cd-solar-campaign", made["campaign"] is not None, made["rejection"] or "")
+    step("cd-solar-campaign", campaign)
+
+    # outbound-connectors {device:read}, {command:claim}: a LoRaWAN downlink.
+    def downlink():
+        result = gql("command-delivery", tenant(),
+                     "mutation($r:CommandCreateRequest!){createCommand(request:$r){command{token status} rejection{code reason}}}",
+                     {"r": {"token": f"tc-dl-{suffix}", "deviceToken": "tc-lora", "name": "dl",
+                            "payload": json.dumps({"fPort": 10, "hex": "01"})}})
+        made = result["createCommand"]
+        workflow("oc-lora-downlink", made["command"] is not None, made["rejection"] or made["command"]["status"])
+    step("oc-lora-downlink", downlink)
+
+    # dashboard-management {tenant:read} (write gate) and {device:read} (share checker).
+    def dashboard():
+        board = f"tc-dash-{suffix}"
+        gql("dashboard-management", tenant(),
+            "mutation($r:DashboardCreateRequest!){createDashboard(request:$r){token}}",
+            {"r": {"token": board, "definition": "{}"}})
+        shared = gql("dashboard-management", tenant(),
+                     "mutation($t:String!,$c:String!){shareDashboard(token:$t,anchors:[{kind:CUSTOMER,token:$c}]){token}}",
+                     {"t": board, "c": CUSTOMER})
+        workflow("dash-create-share", shared["shareDashboard"]["token"] == board)
+    step("dash-create-share", dashboard)
+
+    # update-management {tenant:read} (write gate) and {device:read} (profile checker).
+    def artifact():
+        made = gql("update-management", tenant(),
+                   "mutation($r:ArtifactCreateRequest!){createArtifact(request:$r){token state}}",
+                   {"r": {"token": f"tc-art-{suffix}", "kind": "FIRMWARE", "name": "tokceil", "version": suffix,
+                          "component": "firmware", "sizeBytes": "1",
+                          "digest": "sha256:" + hashlib.sha256(suffix.encode()).hexdigest(),
+                          "compatibleProfiles": [PROFILE]}})
+        workflow("um-create-artifact", made["createArtifact"]["token"] == f"tc-art-{suffix}",
+                 made["createArtifact"]["state"])
+    step("um-create-artifact", artifact)
+
+    # event-processing {device:read}: previewRule with a formula that reads a device constant.
+    def preview():
+        end = time.time() - 60
+        result = gql("event-processing", tenant(),
+                     "query($i:PreviewRuleInput!){previewRule(input:$i){__typename}}",
+                     {"i": {"profileToken": PROFILE, "ruleDefinition": rule_definition(threshold),
+                            "start": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(end - 3600)),
+                            "end": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(end)),
+                            "draftMetrics": [{"metricKey": "temperature", "dataType": "DOUBLE"},
+                                             {"metricKey": "adjusted", "dataType": "DOUBLE",
+                                              "expression": "temperature * device.factor"}]}})
+        workflow("ep-preview-constants", bool(result["previewRule"]))
+    step("ep-preview-constants", preview)
+
+    # ai-inference {tenant:read} and event-processing {ai:infer}. Correlate each refusal
+    # with a POST received by the sink, including when the API hides the provider error.
+    def infer():
+        refused = 0
+        for area, query, variables in (
+                ("ai-inference", "mutation($p:String!){inferRuleCandidate(request:{prompt:$p}){candidate}}",
+                 {"p": "alarm when temperature exceeds 80"}),
+                ("event-processing",
+                 "mutation($i:DraftRuleFromTextInput!){draftDetectionRuleFromText(input:$i){ok}}",
+                 {"i": {"text": "alarm when temperature exceeds 80", "profileToken": PROFILE}})):
+            receipt = uuid.uuid4().hex
+            marker = f" [tokceil-receipt:{receipt}]"
+            if area == "ai-inference":
+                variables["p"] += marker
+            else:
+                variables["i"]["text"] += marker
+            try:
+                data = gql(area, tenant(), query, variables)
+                rejected = data.get("draftDetectionRuleFromText", {}).get("ok") is False
+            except GqlError:
+                rejected = True
+            status, _ = get(f"{SINK}/ai-receipt/{receipt}")
+            refused += rejected and status == 200
+        workflow("ai-infer-refused", refused == 2, f"{refused}/2 provider refusals")
+    step("ai-infer-refused", infer)
+
+    # event-management {device:read}: a deleted device feeds the anchor sweep's holder repair.
+    def delete():
+        victim = f"tc-x-{suffix}"
+        make_device(victim, PLAIN_TYPE)
+        deleted = dm("mutation($t:String!){deleteDevice(token:$t)}", {"t": victim})
+        workflow("em-delete-device", deleted["deleteDevice"] is True)
+    step("em-delete-device", delete)
+
+
+def main():
+    phase = sys.argv[1]
+    if phase == "seed":
+        seed()
+    elif phase == "drive":
+        # A per-leg threshold from the clock: legs at least a minute apart publish different drafts.
+        drive(sys.argv[2], 60 + int(time.time() // 60) % 30)
+    elif phase == "overlap":
+        step("es-command-pull", lambda: command_pull(sys.argv[2]))
+    else:
+        raise SystemExit("usage: drivers.py seed | drive SUFFIX | overlap POD_IP")
+    say(f"DRIVERS {phase} {'FAIL ' + ','.join(failures) if failures else 'OK'}")
+    return 1 if failures else 0
+
+
+if __name__ == "__main__":
+    try:
+        raise SystemExit(main())
+    except GqlError as exc:
+        say(f"DRIVERS ERROR {exc}")
+        raise SystemExit(1)
