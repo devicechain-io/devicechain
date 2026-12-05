@@ -1940,6 +1940,18 @@ rig_nats() {
     nats --server nats://dc-nats:4222 --inbox-prefix _INBOX_broker-admin "$@"
 }
 
+# rig_nats_as <area> <nats args...>: the nats CLI as that area's own broker login. The broker administrator
+# may shape streams and read them but may not PUBLISH to a device subject; the area that writes the desired
+# channel (device-management) is the one login the broker lets plant a publication there.
+rig_nats_as() {
+  local area="$1" user pw
+  shift
+  user="$(k -n "$namespace" get secret "dci-$instance-nats-$area" -o jsonpath='{.data.user}' | base64 -d)" || return 1
+  pw="$(k -n "$namespace" get secret "dci-$instance-nats-$area" -o jsonpath='{.data.password}' | base64 -d)" || return 1
+  [[ -n "$user" && -n "$pw" ]] || return 1
+  k -n "$namespace" exec deploy/dc-nats-box -- env NATS_USER="$user" NATS_PASSWORD="$pw"     nats --server nats://dc-nats:4222 --inbox-prefix "_INBOX_$area" "$@"
+}
+
 desired_publications() {
   rig_nats stream info "${instance}_device-desired" --json | jq -er '.state.last_seq | select(type == "number")'
 }
@@ -2225,7 +2237,7 @@ s6_shadow_and_retire() {
     expect_red N23 revision "the revision judge after a configuration write" j_count_eq "configuration revisions" "$nr" 0
 
     negative_base="$negative_now"
-    rig_nats pub "$instance.$tenant_a.device-desired.$(dev_tok 1)" '{"kind":"intent-rig-publication-control"}' >/dev/null ||
+    rig_nats_as device-management pub "$instance.$tenant_a.device-desired.$(dev_tok 1)" '{"kind":"intent-rig-publication-control"}' >/dev/null ||
       fail "control N24: could not plant a desired-stream publication"
     negative_now="$(channel_snapshot)" || fail "control N24: could not read actuation after the publication"
     negative_delta="$(channel_delta "$negative_base" "$negative_now")" || fail "control N24: invalid actuation delta"
