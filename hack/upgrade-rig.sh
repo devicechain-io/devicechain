@@ -1686,29 +1686,26 @@ it there. Read the two together before reading either as an upgrade defect."
   say "UPGRADED — $target_registry/*:$target_tag is serving, from the instance's own credentials"
 }
 
-# assert_rollout_fence_dormant — the upgrade installs the rollout fence's ledger and NOT its
-# SECURITY DEFINER routines.
+# assert_rollout_fence_dormant — the upgrade creates NOTHING of the rollout fence in the
+# instance's database: no private schema, no table, no SECURITY DEFINER routine.
 #
-# 🔴 THE MIXED STATE IS THE POINT. dcctl provisions the fence before the services roll, so the
-# baseline's automation pods are still running beside it, and a baseline automation pod refuses
-# to start beside any definer routine its build has not approved — a restart in that window
-# would crash-loop it. Only the first `dcctl rollout-fence raise` installs the routines, once no
-# such pod is left; this drill never raises, so after the upgrade there must be none at all.
+# 🔴 THE MIXED STATE IS THE POINT. dcctl provisions before the services roll, so the baseline's
+# pods are still running then: a baseline automation pod refuses to start beside a definer
+# routine its build has not approved, and a baseline user-management pod refuses every tenant
+# purge over a table it cannot classify. Only the first `dcctl rollout-fence raise` creates the
+# fence, once no baseline pod is left; this drill never raises, so there must be none of it.
 assert_rollout_fence_dormant() {
-  local pod tables definers
+  local pod schemas definers
   pod="$(pg_pod)"
   rdb_db="$(rdb_database "$pod" devices)"
-  tables="$(psql_rdb "$pod" "" "SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
-    WHERE n.nspname = 'dc_rollout_fence' AND c.relkind = 'r'" | tr -d '\r')"
-  definers="$(psql_rdb "$pod" "" "SELECT count(*) FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
-    WHERE p.prosecdef" | tr -d '\r')"
-  [[ "$tables" == 6 ]] ||
-    fail "after the upgrade the rollout fence ledger has '$tables' tables in $rdb_db, want 6: dcctl upgrade did not provision it"
-  [[ "$definers" == 0 ]] ||
-    fail "after the upgrade $rdb_db holds $definers SECURITY DEFINER routine(s). dcctl upgrade must leave the
-rollout fence's routines to the first raise: the baseline's automation pods, still running while the
-fence is provisioned, refuse to start beside any definer routine their build has not approved."
-  say "rollout fence dormant: the ledger is provisioned ($tables tables) and $rdb_db holds no SECURITY DEFINER routine"
+  schemas="$(psql_rdb "$pod" "" "SELECT count(*) FROM pg_namespace WHERE nspname = 'dc_rollout_fence'" | tr -d '\r')"
+  definers="$(psql_rdb "$pod" "" "SELECT count(*) FROM pg_proc WHERE prosecdef" | tr -d '\r')"
+  [[ "$schemas" == 0 && "$definers" == 0 ]] ||
+    fail "after the upgrade $rdb_db holds the rollout fence schema ($schemas) and $definers SECURITY DEFINER
+routine(s). dcctl upgrade must leave the fence to the first raise: the baseline's pods, still running
+while dcctl provisions, refuse a definer routine they have not approved (automation) and a table
+they cannot classify (the tenant purge)."
+  say "rollout fence dormant: $rdb_db holds no fence schema and no SECURITY DEFINER routine"
 }
 
 # ---------------------------------------------------------------------------

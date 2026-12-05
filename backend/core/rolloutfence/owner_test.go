@@ -83,8 +83,8 @@ func TestFenceServingGrantsAreExecuteOnly(t *testing.T) {
 	}
 }
 
-// The ledger dcctl install and upgrade create holds no SECURITY DEFINER routine:
-// a verify-only area of an older release refuses every one it has not approved.
+// Every definer routine is installed with the routines, each approved by name
+// and owner in core/rdb; the tables and their trigger functions are not definers.
 func TestFenceLedgerSchemaHasNoDefinerRoutine(t *testing.T) {
 	for _, statement := range fenceLedgerSchema {
 		require.NotContains(t, strings.ToUpper(statement), "SECURITY DEFINER", statement)

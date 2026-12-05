@@ -281,7 +281,11 @@ func TestInstanceDatabaseBootstrapStepGivesAreaLoginsTheirSecretsPasswords(t *te
 	if err := provisionInstanceDatabase(ctx, st, st.Install.Outputs.Rdb); err != nil {
 		t.Fatal(err)
 	}
-	requireFenceLedgerWithoutRoutines(t, su, inst)
+	requireNoRolloutFenceInTheDatabase(t, su, inst)
+	// The first raise creates the fence, under its NOLOGIN owner.
+	if err := installRolloutFence(ctx, st, st.Install.Outputs.Rdb); err != nil {
+		t.Fatal(err)
+	}
 	var canLogin, passwordless bool
 	var limit int
 	if err := su.QueryRow(ctx, `SELECT rolcanlogin, rolpassword IS NULL, rolconnlimit
@@ -392,18 +396,19 @@ func TestInstanceDatabaseUpgradeBracketGivesAreaLoginsTheirSecretsPasswordsAndSh
 	if err != nil || !rolled {
 		t.Fatalf("the bracket: rolled %t, err %v", rolled, err)
 	}
-	requireFenceLedgerWithoutRoutines(t, su, inst)
+	requireNoRolloutFenceInTheDatabase(t, su, inst)
 	if got := loginLimit(t, q, role); got != need.Areas[0].Limit {
 		t.Fatalf("after the rollout the area login holds %d, want the need's %d", got, need.Areas[0].Limit)
 	}
 	mustConnect(t, base, role, secretPassword(t, c, st, standInArea), inst, "after the rollout")
 }
 
-// requireFenceLedgerWithoutRoutines: install and upgrade create the rollout fence's ledger and no
-// SECURITY DEFINER routine. A verify-only Pod of an earlier release may still be running then, and
-// its startup check refuses every definer routine it has not approved; the first raise installs
-// them, once no such Pod remains (activateRolloutFence).
-func requireFenceLedgerWithoutRoutines(t *testing.T, su *pgx.Conn, instance string) {
+// requireNoRolloutFenceInTheDatabase: install and upgrade create nothing of the rollout fence in
+// the instance's database. A Pod of an earlier release may still be running then: a verify-only
+// one refuses to start beside a definer routine it has not approved, and the tenant purge refuses
+// a table it cannot classify. The first raise creates the fence, once no such Pod remains
+// (activateRolloutFence).
+func requireNoRolloutFenceInTheDatabase(t *testing.T, su *pgx.Conn, instance string) {
 	t.Helper()
 	ctx := context.Background()
 	cfg := su.Config().Copy()
@@ -413,18 +418,14 @@ func requireFenceLedgerWithoutRoutines(t *testing.T, su *pgx.Conn, instance stri
 		t.Fatal(err)
 	}
 	defer c.Close(ctx)
-	var tables, definers int
+	var schemas, definers int
 	if err := c.QueryRow(ctx, `SELECT
-		(SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
-			WHERE n.nspname = 'dc_rollout_fence' AND c.relkind = 'r'),
-		(SELECT count(*) FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace WHERE p.prosecdef)`).
-		Scan(&tables, &definers); err != nil {
+		(SELECT count(*) FROM pg_namespace WHERE nspname = 'dc_rollout_fence'),
+		(SELECT count(*) FROM pg_proc WHERE prosecdef)`).Scan(&schemas, &definers); err != nil {
 		t.Fatal(err)
 	}
-	if tables != 6 {
-		t.Fatalf("the fence ledger has %d tables, want 6", tables)
-	}
-	if definers != 0 {
-		t.Fatalf("install or upgrade left %d SECURITY DEFINER routines; only the first raise installs them", definers)
+	if schemas != 0 || definers != 0 {
+		t.Fatalf("install or upgrade created the rollout fence (%d schema, %d SECURITY DEFINER routines); "+
+			"only the first raise creates it", schemas, definers)
 	}
 }

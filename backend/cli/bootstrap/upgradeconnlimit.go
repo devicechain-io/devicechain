@@ -386,9 +386,6 @@ var resizeUpgradeLogin = func(ctx context.Context, st *State, dir loginResize) e
 		have, err = growInstanceAndAreaLogins(ctx, q, st.Instance, admit, areas)
 		return err
 	})
-	if err == nil && dir == loginResizeGrow {
-		err = installRolloutFence(ctx, st, st.Install.Outputs.Rdb, false)
-	}
 	if errors.Is(err, errNoConnectionBudget) {
 		// 🔴 THE CHECK AT THE START PASSED, SO SOMETHING TOOK THE ROOM SINCE — and by now the
 		// declaration and the operator have moved. Said, because "re-run" is the remedy and

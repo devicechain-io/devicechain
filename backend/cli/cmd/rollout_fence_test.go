@@ -172,11 +172,11 @@ func TestRolloutFenceJSONReportsFailuresBeforeLedger(t *testing.T) {
 	}
 }
 
-// A raise beside a verify-only Pod that predates the fence's routines is blocked, not failed: the
-// remedy is to finish the upgrade, and nothing was installed.
-func TestRolloutFenceRaiseRefusesBesideAPodThatWouldRefuseTheRoutines(t *testing.T) {
+// A raise beside an area Pod of an earlier release is blocked, not failed: the remedy is to finish
+// the upgrade, and nothing was created.
+func TestRolloutFenceRaiseRefusesBesideAnEarlierReleasesPod(t *testing.T) {
 	cmd := newRolloutFenceCommand(nil, func(_ context.Context, instance, _, _ string, _ int64) (bootstrap.RolloutFenceRaiseResult, error) {
-		return bootstrap.RolloutFenceRaiseResult{}, &bootstrap.ErrFenceRoutinesUnapproved{Instance: instance, Pods: []string{"automation-old"}}
+		return bootstrap.RolloutFenceRaiseResult{}, &bootstrap.ErrRolloutFenceEarlierPods{Instance: instance, Pods: []string{"automation-old"}}
 	})
 	var out bytes.Buffer
 	cmd.SetOut(&out)
@@ -185,7 +185,7 @@ func TestRolloutFenceRaiseRefusesBesideAPodThatWouldRefuseTheRoutines(t *testing
 	require.Equal(t, 3, exitCode(err))
 	var got map[string]any
 	require.NoError(t, json.Unmarshal(out.Bytes(), &got))
-	require.Equal(t, "ROUTINES_UNAPPROVED", got["reason"])
+	require.Equal(t, "EARLIER_RELEASE_PODS", got["reason"])
 	require.Equal(t, "blocked", got["outcome"])
 	require.Contains(t, got["message"], "automation-old")
 }

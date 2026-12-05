@@ -100,25 +100,17 @@ func TestFencePostgresOwnershipAndWriterExclusion(t *testing.T) {
 			return Install(ctx, tx, instance)
 		})
 	}
-	// dcctl install and upgrade create the ledger alone; the first raise adds the routines.
-	require.NoError(t, pgx.BeginFunc(ctx, connection, func(tx pgx.Tx) error {
-		return InstallLedger(ctx, tx, instance)
-	}))
+	// dcctl install and upgrade create nothing here; the first raise installs the fence.
 	dormant, err := NewLedger(legacy, instance, time.Minute)
 	require.NoError(t, err)
 	activated, err := dormant.Activated(ctx)
 	require.NoError(t, err)
-	require.False(t, activated, "the ledger alone holds no SECURITY DEFINER routine")
+	require.False(t, activated)
 	require.NoError(t, install())
 	activated, err = dormant.Activated(ctx)
 	require.NoError(t, err)
 	require.True(t, activated)
-	require.NoError(t, pgx.BeginFunc(ctx, connection, func(tx pgx.Tx) error {
-		return InstallLedger(ctx, tx, instance)
-	}), "a later upgrade's ledger install keeps the routines and their grants")
-	activated, err = dormant.Activated(ctx)
-	require.NoError(t, err)
-	require.True(t, activated)
+	require.NoError(t, install(), "a later raise reinstalls the routines and keeps their grants")
 
 	ownerDB := open(owner)
 	var owned int

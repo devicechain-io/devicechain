@@ -24,7 +24,7 @@ import (
 
 // fenceFixture installs the fence as dcctl does: a NOLOGIN owner with CREATE on the database, the
 // operator and registrar logins, and the instance login as the serving role.
-func fenceFixture(t *testing.T) (*grantFixture, func(routines bool)) {
+func fenceFixture(t *testing.T) (*grantFixture, func()) {
 	t.Helper()
 	f := newGrantFixture(t)
 	require.NoError(t, f.migrate(1, fxManifest()))
@@ -46,16 +46,13 @@ func fenceFixture(t *testing.T) (*grantFixture, func(routines bool)) {
 			_ = cleanup.Exec(`DROP ROLE IF EXISTS ` + rdb.QuoteIdentifier(role)).Error
 		}
 	})
-	install := func(routines bool) {
+	install := func() {
 		ctx := context.Background()
 		conn, err := pgx.Connect(ctx, fmt.Sprintf("postgres://postgres:postgres@%s:%d/%s?sslmode=disable", f.host, f.port, f.instance))
 		require.NoError(t, err)
 		defer func() { _ = conn.Close(ctx) }()
 		require.NoError(t, pgx.BeginFunc(ctx, conn, func(tx pgx.Tx) error {
-			if routines {
-				return rolloutfence.Install(ctx, tx, f.instance)
-			}
-			return rolloutfence.InstallLedger(ctx, tx, f.instance)
+			return rolloutfence.Install(ctx, tx, f.instance)
 		}))
 	}
 	return f, install
@@ -69,23 +66,13 @@ func fenceDefiners(t *testing.T, f *grantFixture) []string {
 	return out
 }
 
-// TestTheFenceLedgerHoldsNoDefinerRoutine: what dcctl install and upgrade create is no refusal for a
-// verify-only area of ANY release, since it holds no SECURITY DEFINER routine at all.
-func TestTheFenceLedgerHoldsNoDefinerRoutine(t *testing.T) {
-	f, install := fenceFixture(t)
-	install(false)
-	assert.Empty(t, fenceDefiners(t, f))
-	_, err := f.serve(1, fxManifest())
-	require.NoError(t, err)
-}
-
 // TestTheFenceRoutinesAreApprovedByExactSignatureAndOwner: the routines the first raise installs
 // pass, owned by the fence's NOLOGIN owner; another definer routine beside them, one of them under
 // another owner, and all of them under an owner that can log in are each refused.
 func TestTheFenceRoutinesAreApprovedByExactSignatureAndOwner(t *testing.T) {
 	t.Run("as installed", func(t *testing.T) {
 		f, install := fenceFixture(t)
-		install(true)
+		install()
 		require.Len(t, fenceDefiners(t, f), 16)
 		_, err := f.serve(1, fxManifest())
 		require.NoError(t, err)
@@ -93,7 +80,7 @@ func TestTheFenceRoutinesAreApprovedByExactSignatureAndOwner(t *testing.T) {
 
 	t.Run("an unapproved definer routine in the fence's schema, by its owner", func(t *testing.T) {
 		f, install := fenceFixture(t)
-		install(true)
+		install()
 		owner := rdb.QuoteIdentifier(rdb.FenceOwnerRoleName(f.instance))
 		require.NoError(t, f.super.Transaction(func(tx *gorm.DB) error {
 			fxExec(t, tx,
@@ -109,7 +96,7 @@ func TestTheFenceRoutinesAreApprovedByExactSignatureAndOwner(t *testing.T) {
 
 	t.Run("an unapproved definer routine elsewhere", func(t *testing.T) {
 		f, install := fenceFixture(t)
-		install(true)
+		install()
 		fxExec(t, f.asInstance(),
 			`CREATE SCHEMA fx_tools`,
 			`CREATE FUNCTION fx_tools.fx_quiet() RETURNS int LANGUAGE sql SECURITY DEFINER AS 'SELECT 1'`)
@@ -121,7 +108,7 @@ func TestTheFenceRoutinesAreApprovedByExactSignatureAndOwner(t *testing.T) {
 
 	t.Run("a fence routine owned by another role", func(t *testing.T) {
 		f, install := fenceFixture(t)
-		install(true)
+		install()
 		fxExec(t, f.super, fmt.Sprintf(`ALTER FUNCTION dc_rollout_fence.abort_raise(bigint) OWNER TO %s`,
 			rdb.QuoteIdentifier(f.instance)))
 		_, err := f.serve(1, fxManifest())
@@ -133,7 +120,7 @@ func TestTheFenceRoutinesAreApprovedByExactSignatureAndOwner(t *testing.T) {
 
 	t.Run("a fence owner that can log in", func(t *testing.T) {
 		f, install := fenceFixture(t)
-		install(true)
+		install()
 		fxExec(t, f.super, `ALTER ROLE `+rdb.QuoteIdentifier(rdb.FenceOwnerRoleName(f.instance))+` LOGIN`)
 		_, err := f.serve(1, fxManifest())
 		require.Error(t, err)

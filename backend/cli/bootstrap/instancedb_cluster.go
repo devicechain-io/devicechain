@@ -107,12 +107,9 @@ var provisionInstanceDatabase = func(ctx context.Context, st *State, rdb Cluster
 		return err
 	}
 	admit := connectionAdmission{Limit: need.Instance, Budget: rdb.MaxConnections}
-	if err := provisionLoginSession(ctx, st.KubeContext, rdb, func(q instanceDBQuerier) error {
+	return provisionLoginSession(ctx, st.KubeContext, rdb, func(q instanceDBQuerier) error {
 		return ensureInstanceDatabaseAndAreaLogins(ctx, q, st.Instance, st.Credentials.RDBInstancePassword, admit, areas)
-	}); err != nil {
-		return err
-	}
-	return installRolloutFence(ctx, st, rdb, false)
+	})
 }
 
 // provisionLoginSession is withProvisionerSession for provisionInstanceDatabase. Indirected, as

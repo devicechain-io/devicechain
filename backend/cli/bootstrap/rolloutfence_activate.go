@@ -9,41 +9,41 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/devicechain-io/dc-microservice/config"
+	"github.com/devicechain-io/dc-k8s/functionalarea"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/kubernetes"
 )
 
-// fenceDefinerApprovalAnnotation marks a verify-only area's Pod whose build approves the rollout
-// fence's SECURITY DEFINER routines. The chart sets it on every such area's pod template
-// (deployment.yaml); a Pod of an earlier release has none, and its startup check would refuse the
-// routines, so dcctl installs them only when no live Pod of such an area lacks the mark.
+// fenceReadyAnnotation marks an area Pod whose build accounts for the rollout fence in the
+// instance database: a verify-only area (automation) approves the fence's SECURITY DEFINER
+// routines by signature and owner, and the tenant purge classifies the fence's tables. A Pod of an
+// earlier release does neither — the first would refuse to start beside the routines, the second
+// would refuse every tenant purge — so dcctl creates the fence only once no live area Pod lacks
+// the mark. The chart sets it on every area's pod template (deployment.yaml).
 const (
-	fenceDefinerApprovalAnnotation = "devicechain.io/approved-definer-routines"
-	fenceDefinerApprovalValue      = "rollout-fence"
+	fenceReadyAnnotation = "devicechain.io/rollout-fence"
+	fenceReadyValue      = "v1"
 )
 
-// ErrFenceRoutinesUnapproved refuses to install the fence's routines beside a Pod that would
-// refuse them.
-type ErrFenceRoutinesUnapproved struct {
+// ErrRolloutFenceEarlierPods refuses to create the fence beside a Pod that cannot account for it.
+type ErrRolloutFenceEarlierPods struct {
 	Instance string
 	Pods     []string
 }
 
-func (e *ErrFenceRoutinesUnapproved) Error() string {
-	return fmt.Sprintf("instance %q still runs Pods that predate the rollout fence's database routines "+
-		"and would refuse to start beside them: %s. Finish `dcctl upgrade` and wait for those Pods to be "+
+func (e *ErrRolloutFenceEarlierPods) Error() string {
+	return fmt.Sprintf("instance %q still runs Pods of an earlier release, which cannot run beside the "+
+		"rollout fence's database objects: %s. Finish `dcctl upgrade` and wait for those Pods to be "+
 		"replaced, then raise again", e.Instance, strings.Join(e.Pods, ", "))
 }
 
-// unapprovingFencePods lists the live Pods of the instance's verify-only areas that lack the
-// approval mark: Deployment Pods by their ReplicaSet's Deployment, and any other Pod by its area
-// label, except the area's migration Job (it signs in as the instance's login and runs no such
-// check). A terminal Pod runs nothing and is skipped.
-func unapprovingFencePods(ctx context.Context, kube kubernetes.Interface, instance string) ([]string, error) {
-	areas := config.AreaDatabaseLoginAreas()
+// earlierReleaseFencePods lists the live area Pods that lack the fence-ready mark: Deployment Pods
+// of a functional area by their ReplicaSet's Deployment, and any other Pod by its area label,
+// except an area's migration Job (it signs in as the instance's login, classifies nothing and
+// checks no definer routine). A terminal Pod runs nothing and is skipped.
+func earlierReleaseFencePods(ctx context.Context, kube kubernetes.Interface, instance string) ([]string, error) {
 	ns := InstanceNamespace(instance)
 	sets, err := kube.AppsV1().ReplicaSets(ns).List(ctx, metav1.ListOptions{})
 	if err != nil {
@@ -63,10 +63,10 @@ func unapprovingFencePods(ctx context.Context, kube kubernetes.Interface, instan
 	var out []string
 	for i := range pods.Items {
 		pod := &pods.Items[i]
-		if !verifyOnlyAreaPod(pod, deploymentOf, areas) || fenceTerminalPod(pod) {
+		if !fenceAreaPod(pod, deploymentOf) || fenceTerminalPod(pod) {
 			continue
 		}
-		if pod.Annotations[fenceDefinerApprovalAnnotation] != fenceDefinerApprovalValue {
+		if pod.Annotations[fenceReadyAnnotation] != fenceReadyValue {
 			out = append(out, pod.Name)
 		}
 	}
@@ -74,24 +74,26 @@ func unapprovingFencePods(ctx context.Context, kube kubernetes.Interface, instan
 	return out, nil
 }
 
-func verifyOnlyAreaPod(pod *corev1.Pod, deploymentOf map[types.UID]string, areas []string) bool {
-	if rs := fenceWorkloadController(pod, "ReplicaSet"); rs != nil && slices.Contains(areas, deploymentOf[rs.UID]) {
+func fenceAreaPod(pod *corev1.Pod, deploymentOf map[types.UID]string) bool {
+	if rs := fenceWorkloadController(pod, "ReplicaSet"); rs != nil &&
+		functionalarea.Known(functionalarea.FunctionalArea(deploymentOf[rs.UID])) {
 		return true
 	}
-	return slices.Contains(areas, pod.Labels["devicechain.io/area"]) &&
+	return functionalarea.Known(functionalarea.FunctionalArea(pod.Labels["devicechain.io/area"])) &&
 		pod.Labels["devicechain.io/component"] != "area-migrate"
 }
 
-// activateRolloutFence installs the fence's SECURITY DEFINER routines under the instance
-// operation lease the raise holds, once no Pod that would refuse them remains. It is idempotent:
-// a later raise re-runs it, refreshing the routines to this release's.
+// activateRolloutFence creates the fence in the instance database — its owner, schema, tables
+// and SECURITY DEFINER routines — under the instance operation lease the raise holds, once no
+// Pod that cannot account for it remains. It is idempotent: a later raise re-runs it, bringing the
+// routines to this release's.
 func activateRolloutFence(ctx context.Context, kube kubernetes.Interface, instance, kubeContext string, rdb ClusterRdb) error {
-	pods, err := unapprovingFencePods(ctx, kube, instance)
+	pods, err := earlierReleaseFencePods(ctx, kube, instance)
 	if err != nil {
 		return err
 	}
 	if len(pods) > 0 {
-		return &ErrFenceRoutinesUnapproved{Instance: instance, Pods: pods}
+		return &ErrRolloutFenceEarlierPods{Instance: instance, Pods: pods}
 	}
-	return installRolloutFence(ctx, &State{Instance: instance, KubeContext: kubeContext}, rdb, true)
+	return installRolloutFence(ctx, &State{Instance: instance, KubeContext: kubeContext}, rdb)
 }

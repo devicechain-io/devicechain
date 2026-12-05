@@ -27,8 +27,8 @@ import (
 
 type RolloutFenceReport struct {
 	Instance string `json:"instance"`
-	// Activated is false until the first raise installs the fence's database routines; until
-	// then every floor is 0 and nothing is read through them.
+	// Activated is false until the first raise creates the fence in the instance database;
+	// until then every floor is 0 and nothing is read from it.
 	Activated bool               `json:"activated"`
 	Areas     []RolloutFenceArea `json:"areas"`
 }
@@ -164,8 +164,8 @@ func raiseRolloutFence(ctx context.Context, instance, area string, level int64, 
 }
 
 // withRolloutFence runs a fence command against the instance's control database as the fence
-// operator. write takes the instance operation lease; activate (the raise) then installs the
-// fence's database routines first (activateRolloutFence), which install and upgrade never do.
+// operator. write takes the instance operation lease; activate (the raise) then creates the fence
+// in the instance database first (activateRolloutFence), which install and upgrade never do.
 func withRolloutFence(ctx context.Context, instance, kubeContext string, write, activate bool,
 	run func(*dcv1beta1.Instance, *rolloutfence.Ledger, *fenceInventory) error,
 ) error {

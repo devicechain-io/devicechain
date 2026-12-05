@@ -240,12 +240,12 @@ spec:
         digest of the instance document cannot see it: the password is not in that document. */}}
         devicechain.io/rdb-login-generation: {{ . | quote }}
         {{- end }}
-        {{- /* A verify-only area refuses every SECURITY DEFINER routine its build has not approved.
-        This build approves the rollout fence's, and dcctl installs them only once every live Pod of
-        such an area carries this mark (fenceDefinerApprovalAnnotation in backend/cli/bootstrap): a
-        Pod of an earlier release, which would refuse them, has none. */}}
-        devicechain.io/approved-definer-routines: "rollout-fence"
         {{- end }}
+        {{- /* This build accounts for the rollout fence in the instance database: a verify-only area
+        approves its SECURITY DEFINER routines, and the tenant purge classifies its tables. A Pod of
+        an earlier release would refuse both, so dcctl installs the fence only once every live area
+        Pod carries this mark (fenceReadyAnnotation in backend/cli/bootstrap). */}}
+        devicechain.io/rollout-fence: "v1"
         {{- range $b := $mintAreas }}
         {{- with get (($root.Values.instance.areaMintCredentialStamps) | default dict) $b }}
         {{/* An area-bound area's mint credential is a Secret volume, and a running pod sees a Secret

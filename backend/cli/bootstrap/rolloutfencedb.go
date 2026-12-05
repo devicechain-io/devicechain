@@ -33,13 +33,13 @@ func relationalProvisioningNeed(st *State) (connectionNeed, error) {
 // Indirected so provisioning tests can use their disposable PostgreSQL server.
 var fenceProvisionerSession = withProvisionerSessionOn
 
-// installRolloutFence runs after the operator login is provisioned and before
-// the release. The operation lease covers the temporary CONNECT grant and
-// creation of the ledger under its NOLOGIN owner. Install and upgrade create the
-// ledger alone (routines false): its SECURITY DEFINER routines are installed at
-// the first raise, once no Pod that would refuse them remains
-// (activateRolloutFence).
-func installRolloutFence(ctx context.Context, st *State, rdb ClusterRdb, routines bool) (err error) {
+// installRolloutFence creates the fence's NOLOGIN owner, its private schema,
+// tables and SECURITY DEFINER routines. Only a raise runs it
+// (activateRolloutFence), under the operation lease, which also covers the
+// temporary CONNECT grant: install and upgrade provision the fence's logins and
+// nothing in the instance database, since a Pod of an earlier release refuses
+// what it cannot account for.
+func installRolloutFence(ctx context.Context, st *State, rdb ClusterRdb) (err error) {
 	ident := pgx.Identifier{st.Instance}.Sanitize()
 	provisioner := pgx.Identifier{rdbProvisionerUsername}.Sanitize()
 
@@ -79,10 +79,7 @@ func installRolloutFence(ctx context.Context, st *State, rdb ClusterRdb, routine
 			return errors.New("installing the rollout fence requires a PostgreSQL session")
 		}
 		err := pgx.BeginFunc(ctx, session.conn, func(tx pgx.Tx) error {
-			if routines {
-				return rolloutfence.Install(ctx, tx, st.Instance)
-			}
-			return rolloutfence.InstallLedger(ctx, tx, st.Instance)
+			return rolloutfence.Install(ctx, tx, st.Instance)
 		})
 		if err != nil {
 			return fmt.Errorf("installing the rollout fence for %q: %w", st.Instance, err)

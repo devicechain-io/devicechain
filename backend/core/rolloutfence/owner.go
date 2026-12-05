@@ -27,25 +27,15 @@ func LoginRoleName(instance, key string) string {
 	return instance + "_" + key
 }
 
-// InstallLedger provisions the private fence schema, its tables and the
-// owner-only trigger functions that protect them, and nothing a verify-only
-// area would refuse: it creates no SECURITY DEFINER routine. dcctl install and
-// upgrade run it, so a pod of an older release that refuses every unapproved
-// definer routine starts beside it unchanged. It runs in a provisioner
-// transaction under dcctl's instance operation lease.
-func InstallLedger(ctx context.Context, tx pgx.Tx, instance string) error {
-	return install(ctx, tx, instance, false)
-}
-
-// Install provisions the ledger and the owner-held SECURITY DEFINER routines
-// the fence works through. dcctl runs it at the first raise, once no pod of a
-// verify-only area that predates the routines' approval remains. The
-// provisioner administers the instance login, owner role and both fence logins.
+// Install provisions the private fence schema, its tables and the owner-held
+// SECURITY DEFINER routines the fence works through. It runs in a provisioner
+// transaction under dcctl's instance operation lease, and only at a raise:
+// dcctl install and upgrade create nothing in the instance database, because a
+// pod of an earlier release refuses what it cannot account for (a verify-only
+// area refuses every unapproved definer routine, and the tenant purge every
+// table it cannot classify). The provisioner administers the instance login,
+// owner role and both fence logins.
 func Install(ctx context.Context, tx pgx.Tx, instance string) error {
-	return install(ctx, tx, instance, true)
-}
-
-func install(ctx context.Context, tx pgx.Tx, instance string, routines bool) error {
 	var database string
 	if err := tx.QueryRow(ctx, "SELECT current_database()").Scan(&database); err != nil {
 		return err
@@ -81,13 +71,11 @@ func install(ctx context.Context, tx pgx.Tx, instance string, routines bool) err
 	if err := execFenceSQL(ctx, tx, fenceSchemaGrants(instance, operator, registrar)); err != nil {
 		return err
 	}
-	if routines {
-		if err := execFenceSQL(ctx, tx, fenceRoutines); err != nil {
-			return err
-		}
-		if err := execFenceSQL(ctx, tx, fenceRoutineGrants(instance, operator, registrar)); err != nil {
-			return err
-		}
+	if err := execFenceSQL(ctx, tx, fenceRoutines); err != nil {
+		return err
+	}
+	if err := execFenceSQL(ctx, tx, fenceRoutineGrants(instance, operator, registrar)); err != nil {
+		return err
 	}
 	var grantsOK bool
 	if err := tx.QueryRow(ctx, verifyFenceGrantsSQL, owner, instance, operator, registrar).Scan(&grantsOK); err != nil {
@@ -203,9 +191,9 @@ var fenceRoutines = []string{
 	legacyEvaluateInventorySQL,
 }
 
-// fenceSchemaGrants leaves routine ACLs alone: a later upgrade's ledger
-// install must keep the grants an earlier raise gave. The verification after
-// it still refuses any routine ACL beyond the contract.
+// fenceSchemaGrants covers the schema and tables; fenceRoutineGrants resets the
+// routines' ACLs. The verification after both refuses anything beyond the
+// contract.
 func fenceSchemaGrants(servingRole, operatorRole, registrarRole string) []string {
 	serving := pgx.Identifier{servingRole}.Sanitize()
 	operator := pgx.Identifier{operatorRole}.Sanitize()

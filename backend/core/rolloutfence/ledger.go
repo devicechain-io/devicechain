@@ -187,9 +187,10 @@ func (l *Ledger) advance(tx *gorm.DB, area string, level int64) error {
 	}).Create(&floorRow{Instance: l.instance, Area: area, Level: level}).Error
 }
 
-// Activated reports whether the fence's SECURITY DEFINER routines are
-// installed. dcctl install and upgrade create only the ledger; the first raise
-// installs the routines, so status reads nothing through them before then.
+// Activated reports whether the fence is installed in the instance database.
+// dcctl install and upgrade create nothing there; the first raise installs the
+// schema and its SECURITY DEFINER routines, so status reads nothing through them
+// before then.
 func (l *Ledger) Activated(ctx context.Context) (bool, error) {
 	if l.db.Dialector.Name() != "postgres" {
 		return true, nil
