@@ -91,14 +91,16 @@ func AddMQTT5QueueFences(instance string, users map[string]map[string]Permission
 		}
 		sub.Deny = append(sub.Deny, messaging.MQTT5DecisionRoot(instance)+">")
 		if user == ServiceUser {
+			// Stream configuration can attach an internal consumer to a queue regardless
+			// of the login's consumer ACL. Deny mutation for every destination name.
+			pub.Deny = append(pub.Deny, "$JS.API.STREAM.CREATE.*", "$JS.API.STREAM.UPDATE.*")
 			decision := messaging.MQTT5DecisionStream(instance)
-			for _, verb := range []string{"CREATE", "UPDATE", "DELETE", "PURGE", "SNAPSHOT", "RESTORE", "MSG.DELETE", "MSG.GET"} {
+			for _, verb := range []string{"DELETE", "PURGE", "SNAPSHOT", "RESTORE", "MSG.DELETE", "MSG.GET"} {
 				pub.Deny = append(pub.Deny, "$JS.API.STREAM."+verb+"."+decision)
 			}
 			for _, lane := range messaging.MQTT5Lanes() {
 				q := messaging.MQTT5QueueStream(instance, lane)
-				pub.Deny = append(pub.Deny, "$JS.API.STREAM.CREATE."+q, "$JS.API.STREAM.UPDATE."+q,
-					"$JS.API.STREAM.PURGE."+q, "$JS.API.STREAM.DELETE."+q,
+				pub.Deny = append(pub.Deny, "$JS.API.STREAM.PURGE."+q, "$JS.API.STREAM.DELETE."+q,
 					"$JS.API.STREAM.SNAPSHOT."+q, "$JS.API.STREAM.RESTORE."+q,
 					"$JS.API.STREAM.MSG.GET."+q, "$JS.API.DIRECT.GET."+q, "$JS.API.DIRECT.GET."+q+".>",
 					"$JS.API.STREAM.MSG.DELETE."+q, "$JS.API.CONSUMER.DELETE."+q+".>",
@@ -164,7 +166,10 @@ func addMQTT5Preview(instanceId string, users map[string]map[string]Permissions,
 			sub.Allow = append(sub.Allow, kickInbox)
 			slices.Sort(sub.Allow)
 		} else {
-			pub.Deny = append(pub.Deny, messaging.MQTT5SessionKickSubject(instanceId), messaging.SessionKickSubject(instanceId))
+			pub.Deny = append(pub.Deny, messaging.MQTT5SessionKickSubject(instanceId))
+			if user != ServiceUser {
+				pub.Deny = append(pub.Deny, messaging.SessionKickSubject(instanceId))
+			}
 			sub.Deny = append(slices.Clone(sub.Deny), kickInbox)
 		}
 		sub.Deny = append(slices.Clone(sub.Deny), inbox, messaging.MqttMsgsSubject(">"), messaging.MQTT5ControlSubject(instanceId, "*"))
@@ -179,7 +184,7 @@ func addMQTT5Preview(instanceId string, users map[string]map[string]Permissions,
 			g.subscribe(handoff)
 			decision := messaging.MQTT5DecisionStream(instanceId)
 			g.publish(messaging.MQTT5DecisionRoot(instanceId) + "*")
-			g.api("STREAM.INFO."+decision, "STREAM.CREATE."+decision, "STREAM.MSG.GET."+decision, "STREAM.MSG.DELETE."+decision,
+			g.api("STREAM.INFO."+decision, "STREAM.CREATE."+decision, "STREAM.UPDATE."+decision, "STREAM.MSG.GET."+decision, "STREAM.MSG.DELETE."+decision,
 				"STREAM.PURGE."+decision)
 			for _, lane := range messaging.MQTT5Lanes() {
 				q := messaging.MQTT5QueueStream(instanceId, lane)
@@ -201,13 +206,10 @@ func addMQTT5Preview(instanceId string, users map[string]map[string]Permissions,
 			sub.Deny = append(sub.Deny, handoff)
 		}
 		if user == ServiceUser {
-			// Protect the session lease and nonce stores. Old event-sources pods still repair the
-			// separate MQTT 3.1.1 gateway stores through the shared login during an upgrade.
+			// The shared login may still serve legacy kick requests, while the Preview
+			// lease bucket is reserved for the serving listener and its control plane.
 			locks := messaging.KvStreamName(messaging.LockBucketName(instanceId))
-			replay := messaging.MQTT5ReplayStream(instanceId)
-			pub.Deny = append(pub.Deny, "$JS.API.STREAM.CREATE."+locks, "$JS.API.STREAM.UPDATE."+locks,
-				"$JS.API.STREAM.CREATE."+replay, "$JS.API.STREAM.UPDATE."+replay,
-				"$JS.API.STREAM.PURGE."+locks, "$JS.API.STREAM.DELETE."+locks, "$JS.API.STREAM.MSG.DELETE."+locks)
+			pub.Deny = append(pub.Deny, "$JS.API.STREAM.PURGE."+locks, "$JS.API.STREAM.DELETE."+locks, "$JS.API.STREAM.MSG.DELETE."+locks)
 		}
 		nonce := messaging.MQTT5NonceSubject(instanceId, "*")
 		replay := messaging.MQTT5ReplayStream(instanceId)

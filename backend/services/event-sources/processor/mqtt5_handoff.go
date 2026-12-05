@@ -83,6 +83,7 @@ type MQTT5HandoffRoutes struct {
 	// TenantErased reports a confirmed deletion from user-management.
 	TenantErased      func(string) bool
 	TenantIncarnation func(context.Context, string) (time.Time, error)
+	TenantLifecycle   func(context.Context, string) (time.Time, bool, error)
 	Decisions         *MQTT5Decisions
 }
 
@@ -95,10 +96,18 @@ type MQTT5Handoff struct {
 	limits   messaging.MQTT5QueueLimits
 	routes   MQTT5HandoffRoutes
 	drain    bool
-	fresh    [messaging.MQTT5LaneCount]atomic.Pointer[time.Time]
+	fresh    [messaging.MQTT5LaneCount]atomic.Pointer[handoffLaneHealth]
 	backlog  [messaging.MQTT5LaneCount]atomic.Int64
 	cancel   context.CancelFunc
 	done     chan struct{}
+}
+
+type handoffLaneHealth struct {
+	until    time.Time
+	epoch    time.Time
+	reader   time.Time
+	deferred uint64
+	delivery uint64
 }
 
 // StartMQTT5Handoff starts the workers and their versioned admission responder. Provisioning
@@ -112,8 +121,12 @@ func StartMQTT5Handoff(parent context.Context, nc *nats.Conn, instance string, r
 // the queues still hold, never create a queue, and never answer the admission probe, so no
 // listener can be made ready by them. Backlog reports what is left.
 func StartMQTT5HandoffDrain(parent context.Context, nc *nats.Conn, instance string, raw bool,
-	routes MQTT5HandoffRoutes) (*MQTT5Handoff, error) {
-	return startMQTT5Handoff(parent, nc, instance, raw, messaging.MQTT5QueueLimits{}, routes, true)
+	routes MQTT5HandoffRoutes, replicas ...int) (*MQTT5Handoff, error) {
+	var limits messaging.MQTT5QueueLimits
+	if len(replicas) > 0 {
+		limits.Replicas = replicas[0]
+	}
+	return startMQTT5Handoff(parent, nc, instance, raw, limits, routes, true)
 }
 
 func startMQTT5Handoff(parent context.Context, nc *nats.Conn, instance string, raw bool,
@@ -140,6 +153,9 @@ func startMQTT5Handoff(parent context.Context, nc *nats.Conn, instance string, r
 		go func() {
 			defer close(w.done)
 			var workers sync.WaitGroup
+			if routes.Decisions != nil {
+				workers.Go(func() { w.sweepDecisions(ctx, nc) })
+			}
 			for _, lane := range messaging.MQTT5Lanes() {
 				workers.Go(func() { w.runLane(ctx, lane) })
 			}
@@ -155,10 +171,10 @@ func startMQTT5Handoff(parent context.Context, nc *nats.Conn, instance string, r
 		if !ok || token == "" || strings.ContainsAny(token, ".*> \t\r\n") {
 			return
 		}
+		check, cancel := context.WithTimeout(ctx, 750*time.Millisecond)
+		defer cancel()
 		if tenant, ok := strings.CutPrefix(string(msg.Data), messaging.MQTT5TenantIncarnationRequest); ok {
-			if routes.TenantIncarnation != nil && w.healthy(time.Now()) && core.ValidateToken(tenant) == nil {
-				check, cancel := context.WithTimeout(ctx, 750*time.Millisecond)
-				defer cancel()
+			if routes.TenantIncarnation != nil && core.ValidateToken(tenant) == nil && w.healthy(check) {
 				created, err := routes.TenantIncarnation(check, tenant)
 				if err == nil && !created.IsZero() {
 					_ = msg.Respond([]byte(created.UTC().Format(time.RFC3339Nano)))
@@ -166,7 +182,7 @@ func startMQTT5Handoff(parent context.Context, nc *nats.Conn, instance string, r
 			}
 			return
 		}
-		if string(msg.Data) == mode && ctx.Err() == nil && w.healthy(time.Now()) {
+		if string(msg.Data) == mode && w.healthy(check) {
 			_ = msg.Respond([]byte(mode))
 			return
 		}
@@ -180,12 +196,34 @@ func startMQTT5Handoff(parent context.Context, nc *nats.Conn, instance string, r
 		defer close(w.done)
 		defer func() { _ = sub.Unsubscribe() }()
 		var workers sync.WaitGroup
+		if routes.Decisions != nil {
+			workers.Go(func() { w.sweepDecisions(ctx, nc) })
+		}
 		for _, lane := range messaging.MQTT5Lanes() {
 			workers.Go(func() { w.runLane(ctx, lane) })
 		}
 		workers.Wait()
 	}()
 	return w, nil
+}
+
+func (w *MQTT5Handoff) sweepDecisions(ctx context.Context, nc *nats.Conn) {
+	tick := time.NewTicker(handoffRetryDelay)
+	defer tick.Stop()
+	var cursor decisionSweep
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-tick.C:
+			sweep, cancel := context.WithTimeout(ctx, handoffOperation)
+			err := w.routes.Decisions.reclaim(sweep, nc, &cursor)
+			cancel()
+			if err != nil && ctx.Err() == nil {
+				log.Warn().Err(err).Msg("MQTT 5 handoff could not sweep decisions")
+			}
+		}
+	}
 }
 
 func (w *MQTT5Handoff) Stop(ctx context.Context) {
@@ -206,10 +244,34 @@ func (w *MQTT5Handoff) Backlog() [messaging.MQTT5LaneCount]int64 {
 	return out
 }
 
-func (w *MQTT5Handoff) healthy(now time.Time) bool {
+func (w *MQTT5Handoff) healthy(ctx context.Context) bool {
 	for _, lane := range messaging.MQTT5Lanes() {
-		until := w.fresh[lane].Load()
-		if until == nil || !now.Before(*until) {
+		state := w.fresh[lane].Load()
+		if state == nil || !time.Now().Before(state.until) {
+			return false
+		}
+		stream := messaging.MQTT5QueueStream(w.instance, lane)
+		info, err := w.js.ConsumerInfo(stream, messaging.MQTT5QueueDurable(w.instance, lane, state.epoch), nats.Context(ctx))
+		if err != nil || !info.Created.Equal(state.reader) || info.Config.HeadersOnly {
+			return false
+		}
+		if info.NumAckPending == 0 {
+			continue
+		}
+		// A pull timing out on this replica says nothing about work pending on
+		// its peers. The durable's ACK state is shared. Only a known deliberate
+		// raw deferral can explain away a pending delivery.
+		if info.NumAckPending != 1 || state.deferred == 0 || info.Delivered.Stream != state.deferred ||
+			info.Delivered.Consumer != state.delivery {
+			return false
+		}
+		if _, err := w.js.GetMsg(stream, state.deferred, nats.Context(ctx)); err != nil {
+			return false
+		}
+	}
+	if w.routes.Decisions != nil {
+		info, err := w.js.StreamInfo(messaging.MQTT5DecisionStream(w.instance), nats.Context(ctx))
+		if err != nil || info.Config.Replicas < w.limits.Replicas {
 			return false
 		}
 	}
@@ -247,7 +309,7 @@ func (w *MQTT5Handoff) provision(ctx context.Context, lane messaging.MQTT5Lane) 
 		// 🔴 Draining never provisions: a queue that is gone has nothing left to hand off, and
 		// creating one would invite appends nobody will admit.
 		var found bool
-		found, err = messaging.AdoptMQTT5Queue(ctx, w.js, w.instance, lane)
+		found, err = messaging.AdoptMQTT5Queue(ctx, w.js, w.instance, lane, w.limits.Replicas)
 		if err == nil && !found {
 			return errHandoffAbsent
 		}
@@ -266,7 +328,7 @@ func (w *MQTT5Handoff) readLane(ctx context.Context, lane messaging.MQTT5Lane) e
 	}
 	stream := messaging.MQTT5QueueStream(w.instance, lane)
 	check, cancel := context.WithTimeout(ctx, handoffOperation)
-	epoch, reader, err := messaging.CheckMQTT5QueueReader(check, w.js, w.instance, lane)
+	epoch, reader, err := messaging.CheckMQTT5QueueReader(check, w.js, w.instance, lane, w.limits.Replicas)
 	cancel()
 	if err != nil {
 		return err
@@ -280,9 +342,7 @@ func (w *MQTT5Handoff) readLane(ctx context.Context, lane messaging.MQTT5Lane) e
 	}
 	defer func() { _ = sub.Unsubscribe() }()
 
-	// 🔴 EVERY unsettled sequence is tracked, not just the first: with several records failing,
-	// settling the first must not report the lane healthy while a later one is still held.
-	unsettled := map[uint64]struct{}{}
+	var deferred, delivery uint64
 	for ctx.Err() == nil {
 		pull, cancel := context.WithTimeout(ctx, handoffPullWait)
 		// A pull with no reply or heartbeat cannot establish worker health.
@@ -292,7 +352,7 @@ func (w *MQTT5Handoff) readLane(ctx context.Context, lane messaging.MQTT5Lane) e
 			return err
 		}
 		attempt, cancel := context.WithTimeout(ctx, handoffOperation)
-		current, bound, err := messaging.CheckMQTT5QueueReader(attempt, w.js, w.instance, lane)
+		current, bound, err := messaging.CheckMQTT5QueueReader(attempt, w.js, w.instance, lane, w.limits.Replicas)
 		if err != nil || !epoch.Equal(current) || !reader.Equal(bound) {
 			cancel()
 			return errors.Join(errHandoffRecreated, err)
@@ -312,51 +372,32 @@ func (w *MQTT5Handoff) readLane(ctx context.Context, lane messaging.MQTT5Lane) e
 				cancel()
 				return err
 			} else if errors.Is(err, errHandoffRawDefer) {
-				// A raw-capable replica can settle the next delivery. This lane remains healthy.
-				_ = msg.NakWithDelay(handoffRawDeferDelay)
+				if md, mdErr := msg.Metadata(); mdErr == nil && msg.NakWithDelay(handoffRawDeferDelay) == nil {
+					deferred, delivery = md.Sequence.Stream, md.Sequence.Consumer
+				}
 			} else if err != nil {
-				w.fresh[lane].Store(nil)
-				var sequence uint64
-				if md, mdErr := msg.Metadata(); mdErr == nil {
-					sequence = md.Sequence.Stream
-				}
-				if _, known := unsettled[sequence]; !known {
-					unsettled[sequence] = struct{}{}
-					log.Warn().Err(err).Str("lane", lane.String()).Uint64("sequence", sequence).
-						Msg("MQTT 5 handoff will retry an unsettled record")
-				}
+				deferred, delivery = 0, 0
+				log.Warn().Err(err).Str("lane", lane.String()).Msg("MQTT 5 handoff will retry an unsettled record")
 				_ = msg.NakWithDelay(handoffRetryDelay)
-			} else if md, mdErr := msg.Metadata(); mdErr == nil {
-				delete(unsettled, md.Sequence.Stream)
+			} else {
+				deferred, delivery = 0, 0
 			}
 		} else if info, err := w.js.StreamInfo(stream, nats.Context(attempt)); err == nil {
 			// Idle: what the queue still holds is this lane's backlog.
 			w.backlog[lane].Store(int64(info.State.Msgs))
-			if lane == messaging.MQTT5LaneEvents && info.State.Msgs == 0 && w.routes.Decisions != nil {
-				if err := w.routes.Decisions.reclaimIdle(attempt); err != nil {
-					log.Warn().Err(err).Msg("MQTT 5 handoff could not reclaim idle decisions")
-				}
-			}
-		}
-		if len(msgs) == 0 && len(unsettled) != 0 {
-			// Another replica may have completed the retry, or tenant purge may have
-			// removed it. A pending delivery keeps this worker's health withdrawn.
-			ci, err := w.js.ConsumerInfo(stream, durable, nats.Context(attempt))
-			if err == nil && ci.NumAckPending == 0 && ci.NumPending == 0 {
-				clear(unsettled)
-			}
+
 		}
 		cancel()
-		if len(unsettled) == 0 {
-			until := time.Now().Add(handoffFreshness)
-			w.fresh[lane].Store(&until)
-		}
+		w.fresh[lane].Store(&handoffLaneHealth{
+			until: time.Now().Add(handoffFreshness), epoch: epoch, reader: reader,
+			deferred: deferred, delivery: delivery,
+		})
 	}
 	return ctx.Err()
 }
 
 func (w *MQTT5Handoff) settle(ctx context.Context, lane messaging.MQTT5Lane, epoch time.Time, msg *nats.Msg) error {
-	current, reader, err := messaging.CheckMQTT5QueueReader(ctx, w.js, w.instance, lane)
+	current, reader, err := messaging.CheckMQTT5QueueReader(ctx, w.js, w.instance, lane, w.limits.Replicas)
 	if err != nil || !epoch.Equal(current) {
 		return errors.Join(errHandoffRecreated, err)
 	}
@@ -369,7 +410,7 @@ func (w *MQTT5Handoff) settleBound(ctx context.Context, lane messaging.MQTT5Lane
 	}
 	// The write may have outlived the reader and its queue. Check both identities before
 	// releasing an ACK addressed to the consumer, including when dropping an erased record.
-	current, bound, err := messaging.CheckMQTT5QueueReader(ctx, w.js, w.instance, lane)
+	current, bound, err := messaging.CheckMQTT5QueueReader(ctx, w.js, w.instance, lane, w.limits.Replicas)
 	if err != nil || !epoch.Equal(current) || !reader.Equal(bound) {
 		return errors.Join(errHandoffRecreated, err)
 	}
@@ -403,25 +444,40 @@ func (w *MQTT5Handoff) forward(ctx context.Context, lane messaging.MQTT5Lane, ep
 		// There is no tenant destination for this record. Keep it for investigation.
 		return errHandoffRoute
 	}
-	if w.routes.TenantGone != nil && w.routes.TenantGone(tenant) {
-		// An older purge coordinator may have skipped these queues. ACK a confirmed
-		// deletion to remove the record without writing it to a downstream stream.
-		if w.routes.TenantErased != nil && w.routes.TenantErased(tenant) {
+	stamp, err := time.Parse(time.RFC3339Nano, msg.Header.Get(messaging.MQTT5HeaderTenantIncarnation))
+	ctx = core.WithTenant(ctx, tenant)
+	if err != nil || stamp.IsZero() {
+		// Older Preview records carry no incarnation and cannot be forwarded to
+		// an active tenant. A cached deletion can only settle these unbound records.
+		if w.routes.TenantGone != nil && w.routes.TenantGone(tenant) {
+			if w.routes.TenantErased != nil && w.routes.TenantErased(tenant) {
+				return errHandoffErased
+			}
+			return errHandoffTenant
+		}
+		return w.discardErased(ctx, tenant, epoch, lane, md.Sequence.Stream)
+	}
+	var current time.Time
+	var erased bool
+	switch {
+	case w.routes.TenantLifecycle != nil:
+		current, erased, err = w.routes.TenantLifecycle(ctx, tenant)
+	case w.routes.TenantIncarnation != nil:
+		current, err = w.routes.TenantIncarnation(ctx, tenant)
+	default:
+		return errHandoffTenant
+	}
+	if err != nil {
+		return errors.Join(errHandoffTenant, err)
+	}
+	if erased {
+		if current.IsZero() || current.Equal(stamp) {
 			return errHandoffErased
 		}
 		return errHandoffTenant
 	}
-	stamp, err := time.Parse(time.RFC3339Nano, msg.Header.Get(messaging.MQTT5HeaderTenantIncarnation))
-	ctx = core.WithTenant(ctx, tenant)
-	if err != nil || stamp.IsZero() {
-		return w.discardErased(ctx, tenant, epoch, lane, md.Sequence.Stream)
-	}
-	if w.routes.TenantIncarnation == nil {
+	if current.IsZero() {
 		return errHandoffTenant
-	}
-	current, err := w.routes.TenantIncarnation(ctx, tenant)
-	if err != nil || current.IsZero() {
-		return errors.Join(errHandoffTenant, err)
 	}
 	if !current.Equal(stamp) {
 		return w.discardErased(ctx, tenant, epoch, lane, md.Sequence.Stream)
@@ -443,9 +499,15 @@ func (w *MQTT5Handoff) forward(ctx context.Context, lane messaging.MQTT5Lane, ep
 		return w.routes.Terminal(ctx, tenant, in, errHandoffRoute)
 	}
 	if _, raw := messaging.ParseDeviceUplinkSubject(subject); raw && !w.raw {
-		// A recent append was accepted by a listener serving raw uplinks. Give a
-		// raw-capable replica time to take it before recording a disabled disposition.
-		if time.Since(md.Timestamp) < handoffRawFence {
+		chosen, err := w.routes.Decisions.choice(ctx, in.DedupID)
+		if err != nil {
+			return err
+		}
+		if chosen == mqtt5ForwardDecision {
+			return w.routes.Event(ctx, in)
+		}
+		// Give raw-capable replicas time to handle new decisions during a roll.
+		if chosen == "" && time.Since(md.Timestamp) < handoffRawFence {
 			return errHandoffRawDefer
 		}
 		return w.routes.Terminal(ctx, tenant, in, errHandoffRawOff)

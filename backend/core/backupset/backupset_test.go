@@ -181,6 +181,7 @@ var creators = map[string]creator{
 	"core/test/jscluster.go":                {1, "test cluster helper; not an instance"},
 	"core/messaging/mqtt5_queues.go": {1, "the MQTT 5 Preview's QoS 1 handoff work queues: transient, drained by their readers, " +
 		"refusing (never evicting) when full; a restore cannot replay a PUBACK the device already holds, so they are not backed up"},
+	"core/messaging/mqtt5_decisions.go":       {1, "transient MQTT 5 Preview handoff choices tied to accepted queue records, excluded with the queues"},
 	"core/messaging/mqtt5_frontend.go":        {1, "the MQTT 5 Preview's replay-claim stream: bounded, seconds-lived nonce claims, nothing to restore"},
 	"tools/mqtt5bench/rig/rig.go":             {2, "maintainer bench and e2e rig: a throwaway in-process broker, not an instance"},
 	"tools/mqtt5bench/cmd/mqtt5bench/main.go": {2, "maintainer bench harness on the rig's throwaway broker, not an instance"},

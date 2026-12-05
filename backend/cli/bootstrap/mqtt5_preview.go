@@ -12,16 +12,56 @@ import (
 
 	"github.com/devicechain-io/dc-microservice/messaging"
 	"github.com/devicechain-io/dc-microservice/natsauth"
-	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/util/wait"
 	"k8s.io/client-go/kubernetes"
 )
 
 type mqtt5PreviewCredentials struct {
 	login        natsauth.Login
 	seed, public string
+}
+
+// rolloutMQTT5Preview keeps MQTT 5 sessions offline until every old requester and
+// responder has stopped serving. An older requester only understands gateway kicks.
+func rolloutMQTT5Preview(st *State, applyAndWait func() error) error {
+	if !mqtt5PreviewEnabled(st.ValuesOverlay) {
+		return applyAndWait()
+	}
+	st.mqtt5HoldListener = true
+	err := applyAndWait()
+	st.mqtt5HoldListener = false
+	if err != nil {
+		return err
+	}
+	return applyAndWait()
+}
+
+// A Deployment can report the new replicas available while old pods are still
+// terminating. Let their in-flight requests finish before any new MQTT 5 session.
+func waitForPreviewKickPods(ctx context.Context, typed kubernetes.Interface, namespace string) error {
+	err := wait.PollUntilContextTimeout(ctx, rolloutPollInterval, areaReadyTimeout, true, func(ctx context.Context) (bool, error) {
+		pods, err := typed.CoreV1().Pods(namespace).List(ctx, metav1.ListOptions{})
+		if err != nil {
+			return false, err
+		}
+		for _, pod := range pods.Items {
+			area := pod.Labels["devicechain.io/functional-area"]
+			listener := pod.Labels["app.kubernetes.io/component"] == "mqtt5-frontend"
+			if (area == "device-management" || area == "event-sources" || listener) && pod.DeletionTimestamp != nil &&
+				pod.Status.Phase != corev1.PodSucceeded && pod.Status.Phase != corev1.PodFailed {
+				return false, nil
+			}
+		}
+		return true, nil
+	})
+	if err != nil {
+		return fmt.Errorf("waiting for old MQTT 5 session-control pods to exit: %w", err)
+	}
+	return nil
 }
 
 func mqtt5PreviewEnabled(values map[string]interface{}) bool {
@@ -160,18 +200,27 @@ func verifyMQTT5StreamsAbsent(ctx context.Context, typed kubernetes.Interface, s
 		return false
 	}
 	defer nc.Close()
-	js, err := nc.JetStream()
-	return err == nil && mqtt5StreamsAbsent(ctx, st.Instance, js.StreamInfo)
+	js, err := jetstream.New(nc)
+	// The broker administrator can list streams without needing payload or
+	// per-stream permissions on any Preview resource.
+	return err == nil && mqtt5StreamsAbsent(st.Instance, js.StreamNames(ctx))
 }
 
-func mqtt5StreamsAbsent(ctx context.Context, instance string, streamInfo func(string, ...nats.JSOpt) (*nats.StreamInfo, error)) bool {
+func mqtt5StreamsAbsent(instance string, names jetstream.StreamNameLister) bool {
+	protected := map[string]struct{}{
+		messaging.MQTT5DecisionStream(instance): {},
+		messaging.MQTT5ReplayStream(instance):   {},
+	}
 	for _, lane := range messaging.MQTT5Lanes() {
-		if _, err := streamInfo(messaging.MQTT5QueueStream(instance, lane), nats.Context(ctx)); !errors.Is(err, nats.ErrStreamNotFound) {
-			return false
+		protected[messaging.MQTT5QueueStream(instance, lane)] = struct{}{}
+	}
+	found := false
+	for name := range names.Name() {
+		if _, preview := protected[name]; preview {
+			found = true
 		}
 	}
-	_, err := streamInfo(messaging.MQTT5DecisionStream(instance), nats.Context(ctx))
-	return errors.Is(err, nats.ErrStreamNotFound)
+	return !found && names.Err() == nil
 }
 
 func readMQTT5PreviewSecret(ctx context.Context, typed kubernetes.Interface, st *State) (string, string, error) {

@@ -66,6 +66,25 @@ func TestKickDeviceSessionsSucceedsOnlyOnAConfirmedReply(t *testing.T) {
 	require.ErrorIs(t, quick(nc).KickDeviceSessions(context.Background(), "acme", SessionKickDeviceDisabled, []string{"d1"}), ErrSessionKickUnavailable)
 }
 
+func TestPreviewSessionKickRequiresPreviewConfirmation(t *testing.T) {
+	nc := kickTestConn(t)
+	var confirmed atomic.Bool
+	sub, err := SubscribeSynced(nc, MQTT5SessionKickSubject("inst-1"), func(msg *nats.Msg) {
+		body, _ := json.Marshal(SessionKickReply{OK: true, MQTT5Confirmed: confirmed.Load()})
+		_ = msg.Respond(body)
+	})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = sub.Unsubscribe() })
+	r := NewPreviewSessionKickRequester(nc, "inst-1")
+	r.Attempts, r.AttemptTimeout = 1, time.Second
+	kick := func() error {
+		return r.KickDeviceSessions(t.Context(), "acme", SessionKickDeviceDisabled, []string{"sensor"})
+	}
+	require.ErrorIs(t, kick(), ErrSessionKickUnavailable)
+	confirmed.Store(true)
+	require.NoError(t, kick())
+}
+
 func TestKickDeviceSessionsFailsWhenNobodyAnswers(t *testing.T) {
 	nc := kickTestConn(t)
 	err := quick(nc).KickDeviceSessions(context.Background(), "acme", SessionKickDeviceDisabled, []string{"d1"})

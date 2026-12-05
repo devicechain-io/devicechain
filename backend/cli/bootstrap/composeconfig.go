@@ -113,6 +113,8 @@ type externalConfigCoordinates struct {
 	// NatsHost is the broker's <service>.<namespace> hostname, whose second label is
 	// the namespace the PodMonitor selects.
 	NatsHost string
+	// NatsStreamReplicas is the minimum for the Preview listener's QoS 1 queues.
+	NatsStreamReplicas int
 	// NatsPort and RdbPort are the two egress ports the NetworkPolicy opens.
 	NatsPort int
 	RdbPort  int
@@ -145,8 +147,9 @@ func readConfigCoordinates(doc []byte) (externalConfigCoordinates, error) {
 	// hostname or a zero port is a configuration the services refuse to start on), so
 	// reaching here means both are real.
 	out := externalConfigCoordinates{
-		NatsHost: loaded.Infrastructure.Nats.Hostname,
-		NatsPort: int(loaded.Infrastructure.Nats.Port),
+		NatsHost:           loaded.Infrastructure.Nats.Hostname,
+		NatsPort:           int(loaded.Infrastructure.Nats.Port),
+		NatsStreamReplicas: max(1, int(loaded.Infrastructure.Nats.StreamReplicas)),
 	}
 
 	// The relational store's port is not: persistence datastores carry an untyped
@@ -248,8 +251,9 @@ func installValuesFor(authoring map[string]interface{}, instance string, doc []b
 		failClosed, _ := lookupPath(authoring, splitPath("instance.config.infrastructure.nats.mqttFailClosed"))
 		rawUplinks, _ := lookupPath(authoring, splitPath("instance.config.infrastructure.nats.mqttDeviceUplinks"))
 		vals["mqtt5Preview"] = mergedStringKeyMap(authoring["mqtt5Preview"], map[string]interface{}{
-			"failClosed": failClosed == true,
-			"rawUplinks": rawUplinks == true,
+			"failClosed":     failClosed == true,
+			"rawUplinks":     rawUplinks == true,
+			"streamReplicas": coords.NatsStreamReplicas,
 		})
 	}
 

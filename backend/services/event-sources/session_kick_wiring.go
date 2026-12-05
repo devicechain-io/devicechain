@@ -183,7 +183,7 @@ func answerSessionKick(msg *nats.Msg, r presence.Requester, instance string, gat
 	// the reason is a closed vocabulary (messaging.ValidateSessionKick), not text off the wire.
 	log.Info().Str("tenant", req.Tenant).Str("reason", req.Reason).Strs("devices", req.Tokens).
 		Int("kicked", kicked).Msg("Ended device broker sessions on request.")
-	reply(messaging.SessionKickReply{OK: true, Kicked: kicked})
+	reply(messaging.SessionKickReply{OK: true, Kicked: kicked, MQTT5Confirmed: previewReply != nil})
 }
 
 // stopSessionKick stops answering and closes the system-account connection.

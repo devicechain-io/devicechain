@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/devicechain-io/dc-event-sources/integration"
 	"github.com/devicechain-io/dc-event-sources/model"
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/messaging"
@@ -70,6 +71,49 @@ func TestMQTT5RawOffWorkerLeavesAFreshRawUplinkForARawWorker(t *testing.T) {
 		return forwarded.Load() == 1 && queueHasRecords(js, target.Stream, 0)
 	}, 15*time.Second, 50*time.Millisecond)
 	require.Zero(t, disposed.Load())
+}
+
+func TestMQTT5RawOffWorkerCompletesAPreviouslyChosenForward(t *testing.T) {
+	_, js := handoffBroker(t)
+	ctx := t.Context()
+	target := rawTarget(t)
+	_, err := messaging.EnsureMQTT5Queue(ctx, js, handoffInstance, target.Lane,
+		messaging.MQTT5QueueLimits{MaxBytes: 1 << 20, MaxMsgs: 100})
+	require.NoError(t, err)
+	decisions := NewMQTT5Decisions(js, handoffInstance, 1)
+	require.NoError(t, decisions.ensure(ctx))
+	_, err = publishHandoff(js, target.Subject, "raw frame")
+	require.NoError(t, err)
+	input, epoch := handoffPull(t, js, target.Lane)
+	md, err := input.Metadata()
+	require.NoError(t, err)
+	record := messaging.Message{DedupID: messaging.MQTT5QueueDedupID("acme", epoch, target.Lane, md.Sequence.Stream),
+		StreamSeq: md.Sequence.Stream, AppendTime: md.Timestamp}
+	choice, err := decisions.choose(ctx, record, mqtt5ForwardDecision)
+	require.NoError(t, err)
+	require.Equal(t, mqtt5ForwardDecision, choice)
+	forwarded := make(chan messaging.Message, 1)
+	source := previewTestSource(func(string, string, time.Time, bool, Origin, int) bool { return true })
+	plans := integration.NewDeviceDecoders(&brokerPlanFake{plan: uplinkFramePlan()}, integration.DeviceDecoderConfig{})
+	forward, err := source.MQTT5EventForwarder(false, nil, nil,
+		func(_ context.Context, _ string, msg messaging.Message, _ *model.UnresolvedEvent, _ interface{}) (func() error, error) {
+			return func() error {
+				forwarded <- msg
+				return nil
+			}, nil
+		}, func(context.Context, string, messaging.Message, error) error {
+			return errors.New("committed forward was replaced by a disposition")
+		}, decisions, &DeviceUplinkRoute{Plans: plans})
+	require.NoError(t, err)
+	routes := handoffTestRoutes(js, forward)
+	routes.Decisions = decisions
+	w := &MQTT5Handoff{instance: handoffInstance, js: js, routes: routes}
+	require.NoError(t, w.settle(ctx, target.Lane, epoch, input))
+	require.Len(t, forwarded, 1)
+	got := <-forwarded
+	require.Equal(t, record.DedupID, got.DedupID)
+	require.Equal(t, "raw frame", string(got.Value))
+	require.True(t, queueHasRecords(js, target.Stream, 0))
 }
 
 // Confirmed erasure drains the record without forwarding it or writing a disposition.
@@ -241,6 +285,52 @@ func TestMQTT5UnstampedQueueRecordCannotReachAnActiveReplacementTenant(t *testin
 	require.False(t, forwarded)
 	require.Equal(t, 2, erased)
 	require.True(t, queueHasRecords(js, target.Stream, 0), "the erased record should settle")
+}
+
+func TestMQTT5CachedErasureCannotSettleTheSuccessorsUplink(t *testing.T) {
+	_, js := handoffBroker(t)
+	ctx := t.Context()
+	target, ok := messaging.MQTT5QueueFor(handoffInstance,
+		messaging.DeviceEventsSubject(handoffInstance, "acme", "sensor"), false)
+	require.True(t, ok)
+	_, err := messaging.EnsureMQTT5Queue(ctx, js, handoffInstance, target.Lane,
+		messaging.MQTT5QueueLimits{MaxBytes: 1 << 20, MaxMsgs: 100})
+	require.NoError(t, err)
+	// The stamp identifies an incarnation even if the clocks that assigned
+	// the two stamps disagree about their creation order.
+	predecessor := handoffTenantCreated.Add(time.Second)
+	current := predecessor
+	cachedErased := true
+	var forwarded []string
+	routes := handoffTestRoutes(js, func(_ context.Context, msg messaging.Message) error {
+		forwarded = append(forwarded, string(msg.Value))
+		return nil
+	})
+	routes.TenantGone = func(string) bool { return cachedErased }
+	routes.TenantErased = routes.TenantGone
+	routes.TenantLifecycle = func(context.Context, string) (time.Time, bool, error) {
+		return current, cachedErased, nil
+	}
+	w := &MQTT5Handoff{instance: handoffInstance, js: js, routes: routes}
+	_, err = publishHandoff(js, target.Subject, "successor")
+	require.NoError(t, err)
+	input, epoch := handoffPull(t, js, target.Lane)
+	require.ErrorIs(t, w.settle(ctx, target.Lane, epoch, input), errHandoffTenant)
+	require.True(t, queueHasRecords(js, target.Stream, 1))
+	require.Empty(t, forwarded)
+
+	current = handoffTenantCreated
+	cachedErased = false
+	require.NoError(t, w.settle(ctx, target.Lane, epoch, input))
+	old := nats.NewMsg(target.Subject)
+	old.Data = []byte("predecessor")
+	old.Header.Set(messaging.MQTT5HeaderTenantIncarnation, predecessor.Format(time.RFC3339Nano))
+	_, err = js.PublishMsg(old)
+	require.NoError(t, err)
+	input, epoch = handoffPull(t, js, target.Lane)
+	require.NoError(t, w.settle(ctx, target.Lane, epoch, input))
+	require.Equal(t, []string{"successor"}, forwarded)
+	require.True(t, queueHasRecords(js, target.Stream, 0))
 }
 
 type previewEventDecoder struct{ Decoder }

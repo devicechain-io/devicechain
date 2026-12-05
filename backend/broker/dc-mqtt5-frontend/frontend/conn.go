@@ -183,7 +183,7 @@ func (c *conn) connect() (time.Duration, bool) {
 		return refuse(packets.ConnackNotAuthorized, "")
 	}
 	if s.cfg.Instance != "" {
-		bound, err := messaging.ReadMQTT5Queues(ctx, s.js, s.cfg.Instance, s.cfg.RawUplinks)
+		bound, err := messaging.ReadMQTT5Queues(ctx, s.js, s.cfg.Instance, s.cfg.RawUplinks, s.cfg.QueueReplicas)
 		if err != nil {
 			return refuse(packets.ConnackServerUnavailable, "")
 		}
@@ -411,7 +411,7 @@ func (c *conn) onPublish(p *packets.Publish, properties []byte) bool {
 		before := s.queues.Load()
 		if before != nil && !c.queueEpoch[queue.Lane].Equal(before.Lanes[queue.Lane].Created) {
 			c.releasePublish(charge)
-			return c.enqueue(pendingAck{pid: p.PacketID, code: packets.PubackUnspecifiedError, closeAfter: true})
+			return c.enqueue(pendingAck{pid: p.PacketID, closeAfter: true})
 		}
 		if !s.serving() || before == nil || !s.reserveQueue(before, queue.Lane, int64(size)) {
 			c.releasePublish(charge)
@@ -508,17 +508,16 @@ func (c *conn) ackLoop() {
 		}
 		if p.fut != nil && code != packets.PubackSuccess {
 			s.Stats.AckFailed.Add(1)
-			if p.stream != "" && code != packets.PubackQuotaExceeded && !p.closeAfter {
-				// 🔴 AMBIGUOUS: no answer, or an answer that is not the queue's own (another stream,
-				// a duplicate, no sequence). The record may or may not be stored, so neither success
-				// nor a refusal is true. Flush the committed prefix and close: this packet and its
-				// suffix stay unacknowledged for the device to resend.
-				c.flush()
-				c.close()
-				return
+			if p.stream != "" && code != packets.PubackQuotaExceeded {
+				p.closeAfter = true
 			}
-			// DEFINITE: the queue itself refused the record as full. Nothing was stored, so the
-			// device is told so in-band and the session goes on.
+		}
+		if p.closeAfter {
+			// Acceptance is ambiguous. Flush the committed prefix and leave this
+			// packet and its suffix unacknowledged so the client will resend them.
+			c.flush()
+			c.close()
+			return
 		}
 		out := packets.NewControlPacket(packets.PUBACK)
 		pa := out.Content.(*packets.Puback)
@@ -526,11 +525,6 @@ func (c *conn) ackLoop() {
 		// Buffered; flushed when the queue runs dry or the next ack is still outstanding, so a burst
 		// costs one syscall rather than one per message.
 		if !c.writeAck(out, p.pid, p.fut != nil && code == packets.PubackSuccess) {
-			return
-		}
-		if p.closeAfter {
-			c.flush()
-			c.close()
 			return
 		}
 	}
@@ -541,7 +535,7 @@ func (c *conn) ackLoop() {
 func (c *conn) verifyQueueAck(p pendingAck, ack *nats.PubAck, code byte) (byte, bool) {
 	ctx, cancel := context.WithTimeout(c.ctx, c.s.cfg.AckTimeout)
 	defer cancel()
-	state, err := messaging.ReadMQTT5Queue(ctx, c.s.js, c.s.cfg.Instance, p.lane, c.s.cfg.RawUplinks)
+	state, err := messaging.ReadMQTT5Queue(ctx, c.s.js, c.s.cfg.Instance, p.lane, c.s.cfg.RawUplinks, c.s.cfg.QueueReplicas)
 	if err != nil {
 		return packets.PubackUnspecifiedError, code == packets.PubackSuccess
 	}

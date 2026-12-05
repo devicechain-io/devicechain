@@ -80,17 +80,22 @@ func TestTheSharedLoginCannotReadAQueuedPreviewUplink(t *testing.T) {
 
 // An older device-management pod must be able to request a kick during the Preview rollout.
 func TestTheLegacySessionKickSubjectStaysOpenToItsRequester(t *testing.T) {
-	b := permtest.Start(t, respInstance, permtest.WithoutReconcile(), permtest.WithMQTT5Preview(false))
+	b := permtest.Start(t, respInstance, permtest.WithoutReconcile(), permtest.WithMQTT5Preview(true))
 	subject := messaging.SessionKickSubject(respInstance)
 	responder := b.Connect(t, "event-sources")
 	_, err := messaging.SubscribeSynced(responder, subject, func(msg *nats.Msg) {
 		_ = msg.Respond([]byte("ok"))
 	})
 	require.NoError(t, err)
-	requester := b.Connect(t, "device-management")
-	reply, err := requester.Request(subject, []byte("{}"), time.Second)
-	require.NoError(t, err, "a legacy kick request must reach its responder")
-	require.Equal(t, "ok", string(reply.Data))
+	shared, err := nats.Connect(fmt.Sprintf("nats://%s:%d", b.Host, b.Port),
+		nats.UserInfo(natsauth.ServiceUser, permtest.Password(natsauth.ServiceUser)))
+	require.NoError(t, err)
+	t.Cleanup(shared.Close)
+	for _, requester := range []*nats.Conn{b.Connect(t, "device-management"), shared} {
+		reply, err := requester.Request(subject, []byte("{}"), time.Second)
+		require.NoError(t, err, "a legacy kick request must reach its responder")
+		require.Equal(t, "ok", string(reply.Data))
+	}
 	b.RequireNoViolations(t)
 
 	other := b.Connect(t, "event-management")
@@ -100,19 +105,26 @@ func TestTheLegacySessionKickSubjectStaysOpenToItsRequester(t *testing.T) {
 		"no other login may request a kick")
 }
 
-func TestTheSharedLoginCanRepairTheLegacyMQTTStoreDuringPreview(t *testing.T) {
-	b := permtest.Start(t, respInstance, permtest.WithoutReconcile(), permtest.WithMQTT5Preview(true))
+func TestOnlyTheBrokerAdminCanManageStreamsOnTheSharedLoginRolloutPath(t *testing.T) {
+	b := permtest.Start(t, respInstance, permtest.WithoutReconcile(), permtest.WithOpenUser(), permtest.WithMQTT5Preview(true))
 	shared, err := nats.Connect(fmt.Sprintf("nats://%s:%d", b.Host, b.Port),
 		nats.UserInfo(natsauth.ServiceUser, permtest.Password(natsauth.ServiceUser)))
 	require.NoError(t, err)
 	t.Cleanup(shared.Close)
+	// Stream configuration can introduce mirrors or sources. The denial must apply to
+	// every destination name, before JetStream can inspect the configuration.
 	js, err := shared.JetStream(nats.MaxWait(time.Second))
 	require.NoError(t, err)
-	name := messaging.MqttMessageStore
-	stream, err := js.AddStream(&nats.StreamConfig{Name: name, Subjects: []string{messaging.MqttMsgsSubject(">")}})
-	require.NoError(t, err, "an old event-sources pod can recreate its missing MQTT store")
-	stream.Config.MaxBytes = 1 << 20
-	_, err = js.UpdateStream(&stream.Config)
-	require.NoError(t, err, "an old event-sources pod can rebind its MQTT store")
-	b.RequireNoViolations(t)
+	admin, err := b.ConnectOpen(t).JetStream()
+	require.NoError(t, err)
+	cfg := &nats.StreamConfig{Name: "control", Subjects: []string{"control.write"}}
+	_, err = js.AddStream(cfg)
+	require.Error(t, err, "the shared login cannot create any stream")
+	_, err = admin.AddStream(cfg)
+	require.NoError(t, err)
+	cfg.MaxBytes = 1 << 20
+	_, err = js.UpdateStream(cfg)
+	require.Error(t, err, "the shared login cannot update any stream")
+	_, err = admin.UpdateStream(cfg)
+	require.NoError(t, err)
 }

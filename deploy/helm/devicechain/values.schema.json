@@ -720,6 +720,15 @@
           "default": false,
           "description": "Deploy the MQTT 5 Preview listener. Requires the gateway fail-closed store, device-management, and event-sources."
         },
+        "holdListener": {
+          "type": "boolean",
+          "description": "Internal dcctl rollout setting that scales the listener to zero while its supporting services roll."
+        },
+        "streamReplicas": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Required queue replication for the listener when using an external instance configuration."
+        },
         "drain": {
           "type": "boolean",
           "default": false,

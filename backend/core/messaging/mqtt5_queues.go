@@ -286,10 +286,10 @@ type MQTT5Queues struct {
 // ReadMQTT5Queues checks every lane's queue against the contract and samples its capacity. Any
 // missing or drifted queue is an error: the listener does not admit a session whose QoS 1
 // publishes it could not accept durably.
-func ReadMQTT5Queues(ctx context.Context, js nats.JetStreamContext, instance string, rawUplinks bool) (MQTT5Queues, error) {
+func ReadMQTT5Queues(ctx context.Context, js nats.JetStreamContext, instance string, rawUplinks bool, replicas ...int) (MQTT5Queues, error) {
 	var out MQTT5Queues
 	for _, lane := range MQTT5Lanes() {
-		state, err := ReadMQTT5Queue(ctx, js, instance, lane, rawUplinks)
+		state, err := ReadMQTT5Queue(ctx, js, instance, lane, rawUplinks, replicas...)
 		if err != nil {
 			return MQTT5Queues{}, err
 		}
@@ -299,12 +299,15 @@ func ReadMQTT5Queues(ctx context.Context, js nats.JetStreamContext, instance str
 }
 
 // ReadMQTT5Queue verifies one lane, including the creation identity and last committed sequence.
-func ReadMQTT5Queue(ctx context.Context, js nats.JetStreamContext, instance string, lane MQTT5Lane, rawUplinks bool) (MQTT5QueueState, error) {
+func ReadMQTT5Queue(ctx context.Context, js nats.JetStreamContext, instance string, lane MQTT5Lane, rawUplinks bool, replicas ...int) (MQTT5QueueState, error) {
 	info, err := js.StreamInfo(MQTT5QueueStream(instance, lane), nats.Context(ctx))
 	if err != nil {
 		return MQTT5QueueState{}, fmt.Errorf("checking MQTT 5 Preview %s queue: %w", lane, err)
 	}
 	if err := checkMQTT5QueueConfig(instance, lane, info.Config); err != nil {
+		return MQTT5QueueState{}, err
+	}
+	if err := checkMQTT5Replicas(info.Config, replicas); err != nil {
 		return MQTT5QueueState{}, err
 	}
 	if info.Created.IsZero() {
@@ -351,12 +354,17 @@ func EnsureMQTT5Queue(ctx context.Context, js nats.JetStreamContext, instance st
 	if err != nil {
 		return nil, fmt.Errorf("provisioning MQTT 5 Preview %s queue: %w", lane, err)
 	}
+	return reconcileMQTT5Queue(ctx, js, instance, lane, info, limits)
+}
+
+func reconcileMQTT5Queue(ctx context.Context, js nats.JetStreamContext, instance string, lane MQTT5Lane, info *nats.StreamInfo, limits MQTT5QueueLimits) (*nats.StreamInfo, error) {
 	if err := checkMQTT5QueueConfig(instance, lane, info.Config); err != nil {
 		return nil, err
 	}
 	if grown, ok := growMQTT5QueueCaps(info.Config, limits); ok {
-		if info, err = js.UpdateStream(&grown, opt); err != nil {
-			return nil, fmt.Errorf("raising MQTT 5 Preview %s queue caps: %w", lane, err)
+		var err error
+		if info, err = js.UpdateStream(&grown, nats.Context(ctx)); err != nil {
+			return nil, fmt.Errorf("raising MQTT 5 Preview %s queue limits: %w", lane, err)
 		}
 		if err := checkMQTT5QueueConfig(instance, lane, info.Config); err != nil {
 			return nil, err
@@ -365,7 +373,7 @@ func EnsureMQTT5Queue(ctx context.Context, js nats.JetStreamContext, instance st
 	return info, ensureMQTT5QueueReader(ctx, js, instance, lane, info)
 }
 
-// growMQTT5QueueCaps raises an existing queue's caps to the configured ones, and only raises them.
+// growMQTT5QueueCaps raises existing queue caps and replicas to the configured minimums.
 //
 // 🔴 A CAP IS NEVER LOWERED IN PLACE. Every record in this queue is an uplink a device holds a
 // success PUBACK for, so nothing the provisioner does may depend on how the broker enforces a cap
@@ -378,14 +386,15 @@ func growMQTT5QueueCaps(have nats.StreamConfig, limits MQTT5QueueLimits) (nats.S
 	grown := have
 	grown.MaxBytes = max(have.MaxBytes, limits.MaxBytes)
 	grown.MaxMsgs = max(have.MaxMsgs, limits.MaxMsgs)
-	return grown, grown.MaxBytes != have.MaxBytes || grown.MaxMsgs != have.MaxMsgs
+	replicasRaised, _ := applyStreamReplicas(&grown, limits.Replicas)
+	return grown, replicasRaised || grown.MaxBytes != have.MaxBytes || grown.MaxMsgs != have.MaxMsgs
 }
 
 // AdoptMQTT5Queue is the drain-mode counterpart of EnsureMQTT5Queue: it never creates a queue. An
 // absent queue has nothing to hand off (found is false); an existing one must still hold the
 // contract, and gets its reader back if it lost it, so its retained records can be drained after
 // the Preview listener is turned off.
-func AdoptMQTT5Queue(ctx context.Context, js nats.JetStreamContext, instance string, lane MQTT5Lane) (found bool, err error) {
+func AdoptMQTT5Queue(ctx context.Context, js nats.JetStreamContext, instance string, lane MQTT5Lane, replicas ...int) (found bool, err error) {
 	info, err := js.StreamInfo(MQTT5QueueStream(instance, lane), nats.Context(ctx))
 	if errors.Is(err, nats.ErrStreamNotFound) {
 		return false, nil
@@ -393,10 +402,12 @@ func AdoptMQTT5Queue(ctx context.Context, js nats.JetStreamContext, instance str
 	if err != nil {
 		return false, fmt.Errorf("checking MQTT 5 Preview %s queue: %w", lane, err)
 	}
-	if err := checkMQTT5QueueConfig(instance, lane, info.Config); err != nil {
-		return true, err
+	var limits MQTT5QueueLimits
+	if len(replicas) > 0 {
+		limits.Replicas = replicas[0]
 	}
-	return true, ensureMQTT5QueueReader(ctx, js, instance, lane, info)
+	_, err = reconcileMQTT5Queue(ctx, js, instance, lane, info, limits)
+	return true, err
 }
 
 // The default per-lane caps. The chart's mqtt5Preview.queues values override them, and dcctl
@@ -406,9 +417,9 @@ const (
 	MQTT5DefaultQueueMaxMsgs  int64 = 100_000
 )
 
-// MQTT5HandoffLimits uses the same effective replication as the platform streams.
+// MQTT5HandoffLimits requires the configured replication even while an HA rollout is in progress.
 func (nmgr *NatsManager) MQTT5HandoffLimits() MQTT5QueueLimits {
-	return MQTT5QueueLimits{MaxBytes: MQTT5DefaultQueueMaxBytes, MaxMsgs: MQTT5DefaultQueueMaxMsgs, Replicas: nmgr.effectiveStreamReplicas()}
+	return MQTT5QueueLimits{MaxBytes: MQTT5DefaultQueueMaxBytes, MaxMsgs: MQTT5DefaultQueueMaxMsgs, Replicas: nmgr.desiredStreamReplicas()}
 }
 
 func mqtt5ReaderConforms(name string, got nats.ConsumerConfig) bool {
@@ -418,14 +429,24 @@ func mqtt5ReaderConforms(name string, got nats.ConsumerConfig) bool {
 		got.MaxDeliver == -1 && !got.HeadersOnly
 }
 
+func checkMQTT5Replicas(cfg nats.StreamConfig, replicas []int) error {
+	if actual := max(1, cfg.Replicas); len(replicas) > 0 && actual < replicas[0] {
+		return fmt.Errorf("%w: stream %s has %d replicas, requires %d", errMQTT5Queue, cfg.Name, actual, replicas[0])
+	}
+	return nil
+}
+
 // CheckMQTT5QueueReader verifies a lane and returns its stream and reader incarnations.
-func CheckMQTT5QueueReader(ctx context.Context, js nats.JetStreamContext, instance string, lane MQTT5Lane) (time.Time, time.Time, error) {
+func CheckMQTT5QueueReader(ctx context.Context, js nats.JetStreamContext, instance string, lane MQTT5Lane, replicas ...int) (time.Time, time.Time, error) {
 	stream := MQTT5QueueStream(instance, lane)
 	info, err := js.StreamInfo(stream, nats.Context(ctx))
 	if err != nil {
 		return time.Time{}, time.Time{}, err
 	}
 	if err := checkMQTT5QueueConfig(instance, lane, info.Config); err != nil {
+		return time.Time{}, time.Time{}, err
+	}
+	if err := checkMQTT5Replicas(info.Config, replicas); err != nil {
 		return time.Time{}, time.Time{}, err
 	}
 	durable := MQTT5QueueDurable(instance, lane, info.Created)
@@ -458,7 +479,13 @@ func ensureMQTT5QueueReader(ctx context.Context, js nats.JetStreamContext, insta
 	case err == nil && ci.Config.HeadersOnly:
 		return fmt.Errorf("%w: reader for %s delivers headers only", errMQTT5Queue, stream)
 	case err == nil && mqtt5ReaderConforms(want.Durable, ci.Config):
-		return nil
+		if consumerReplicas(ci, info.Config.Replicas) >= want.Replicas {
+			return nil
+		}
+		updated := ci.Config
+		updated.Replicas = want.Replicas
+		_, err := js.UpdateConsumer(stream, &updated, opt)
+		return err
 	case err == nil:
 		if err := js.DeleteConsumer(stream, name, opt); err != nil && !errors.Is(err, nats.ErrConsumerNotFound) {
 			return fmt.Errorf("replacing drifted MQTT 5 Preview %s reader: %w", lane, err)

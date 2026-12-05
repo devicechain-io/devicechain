@@ -455,6 +455,7 @@ type State struct {
 
 	mqtt5Preview               *mqtt5PreviewCredentials
 	mqtt5StreamsVerifiedAbsent bool
+	mqtt5HoldListener          bool
 
 	// mintedAreaLogins are the areas whose database login this run minted a NEW password for
 	// (ensureAreaDatabaseSecrets): the login was re-passworded before the release, so a release

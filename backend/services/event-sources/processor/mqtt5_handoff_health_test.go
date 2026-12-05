@@ -96,6 +96,55 @@ func TestMQTT5HandoffHealthTracksUnsettledLanes(t *testing.T) {
 	require.Error(t, probe(false))
 }
 
+func TestMQTT5IdleReplicaCannotVouchForAnotherWorkersFailedLane(t *testing.T) {
+	nc, js := handoffBroker(t)
+	ctx := t.Context()
+	limits := messaging.MQTT5QueueLimits{MaxBytes: 1 << 20, MaxMsgs: 100}
+	var calls atomic.Int32
+	retrying, recoverDownstream := make(chan struct{}), make(chan struct{})
+	routes := handoffTestRoutes(js, func(ctx context.Context, _ messaging.Message) error {
+		switch calls.Add(1) {
+		case 1:
+			return errors.New("destination unavailable")
+		case 2:
+			close(retrying)
+		}
+		select {
+		case <-recoverDownstream:
+			return nil
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	})
+	first, err := StartMQTT5Handoff(ctx, nc, handoffInstance, false, limits, routes)
+	require.NoError(t, err)
+	stopHandoff(t, first)
+	require.Eventually(t, func() bool { return probeHandoff(nc) == nil }, 10*time.Second, 50*time.Millisecond)
+	target, ok := messaging.MQTT5QueueFor(handoffInstance,
+		messaging.DeviceEventsSubject(handoffInstance, "acme", "sensor"), false)
+	require.True(t, ok)
+	_, err = publishHandoff(js, target.Subject, "accepted")
+	require.NoError(t, err)
+	select {
+	case <-retrying:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the failing replica did not get a second delivery")
+	}
+	require.Error(t, probeHandoff(nc))
+
+	// The first process still holds the unresolved delivery. The second
+	// process has no local record of the downstream failure.
+	second, err := StartMQTT5Handoff(ctx, nc, handoffInstance, false, limits, routes)
+	require.NoError(t, err)
+	stopHandoff(t, second)
+	require.Never(t, func() bool { return probeHandoff(nc) == nil }, 3*time.Second, 25*time.Millisecond)
+	require.True(t, queueHasRecords(js, target.Stream, 1))
+	close(recoverDownstream)
+	require.Eventually(t, func() bool {
+		return queueHasRecords(js, target.Stream, 0) && probeHandoff(nc) == nil
+	}, 10*time.Second, 50*time.Millisecond)
+}
+
 func TestMQTT5HandoffRoutesPreserveSourceMetadata(t *testing.T) {
 	const tenant, device = "acme", "sensor"
 	i := handoffInstance

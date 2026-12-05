@@ -718,7 +718,10 @@ func helmValues(st *State) map[string]interface{} {
 	}
 
 	if mqtt5PreviewEnabled(st.ValuesOverlay) {
-		vals["mqtt5Preview"] = map[string]interface{}{"brokerTLS": st.Values["natsTlsEnabled"] == "true"}
+		vals["mqtt5Preview"] = map[string]interface{}{
+			"brokerTLS":    st.Values["natsTlsEnabled"] == "true",
+			"holdListener": st.mqtt5HoldListener,
+		}
 	}
 
 	// The size preset sits BELOW everything above (size.go, precedence layer 2): it is merged

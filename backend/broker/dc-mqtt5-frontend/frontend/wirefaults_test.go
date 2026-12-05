@@ -160,16 +160,44 @@ func TestPreviewDoesNotAcknowledgeAnAppendToAReplacementQueue(t *testing.T) {
 	// Do not refresh readiness. The established session still holds the old lane binding.
 	sendPublish(t, conn, 1, "session from before replacement")
 	acks, closed := readAcks(t, conn, 1)
-	require.False(t, closed, "the listener sends the refusal before closing")
-	require.Equal(t, []wireAck{{1, packets.PubackUnspecifiedError}}, acks)
-	_, err = packets.ReadPacket(conn)
-	require.ErrorIs(t, err, io.EOF)
+	require.True(t, closed, "ambiguous acceptance must close the socket")
+	require.Empty(t, acks, "the device must retain its unacknowledged publish")
 	require.Equal(t, []string{"session from before replacement"}, queued(t, w.js), "the replacement really accepted the append")
 	_, code, err := w.dial(t, "inst-1:acme:sensor")
 	require.NoError(t, err)
 	require.Equal(t, byte(packets.ConnackServerUnavailable), code, "a reconnect cannot use an old readiness sample")
 	require.NoError(t, w.check(t.Context()))
 	_ = w.connect(t)
+}
+
+type replicaFault struct {
+	nats.JetStreamContext
+	underReplicated atomic.Bool
+}
+
+func (fault *replicaFault) StreamInfo(stream string, opts ...nats.JSOpt) (*nats.StreamInfo, error) {
+	info, err := fault.JetStreamContext.StreamInfo(stream, opts...)
+	if err == nil && !fault.underReplicated.Load() {
+		info.Config.Replicas = 3
+	}
+	return info, err
+}
+
+func TestPreviewNeverAcknowledgesAnUnderReplicatedAppend(t *testing.T) {
+	w := startFaultWire(t, startSingleBroker(t), messaging.MQTT5QueueLimits{MaxBytes: 1 << 20, MaxMsgs: 100},
+		grantFor(sensorGrant), nil)
+	fault := &replicaFault{JetStreamContext: w.srv.js}
+	w.srv.js = fault
+	w.srv.cfg.QueueReplicas = 3
+	require.NoError(t, w.check(t.Context()))
+	conn := w.connect(t)
+	fault.underReplicated.Store(true)
+	sendPublish(t, conn, 1, "held only on one replica")
+	acks, closed := readAcks(t, conn, 1)
+	require.True(t, closed)
+	require.Empty(t, acks)
+	require.Equal(t, []string{"held only on one replica"}, queued(t, w.js))
+	require.Error(t, w.check(t.Context()))
 }
 
 func TestPreviewAsyncPublishWindowRefusalIsQuotaExceeded(t *testing.T) {

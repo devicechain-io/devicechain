@@ -170,6 +170,21 @@ func TestTheServiceRefusesToStartWithoutTheLoginThatEndsSessions(t *testing.T) {
 	require.Nil(t, sessionKick)
 }
 
+func TestPreviewRevocationRejectsAGatewayOnlyAcknowledgement(t *testing.T) {
+	cfg, _ := kickBroker(t)
+	nc := dataConn(t, cfg)
+	// A broker-only acknowledgement has the legacy reply shape.
+	sub, err := messaging.SubscribeSynced(nc, messaging.MQTT5SessionKickSubject("inst-1"), func(msg *nats.Msg) {
+		_ = msg.Respond([]byte(`{"ok":true,"kicked":1}`))
+	})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = sub.Unsubscribe() })
+	req := messaging.NewPreviewSessionKickRequester(nc, "inst-1")
+	req.Attempts, req.AttemptTimeout = 1, time.Second
+	err = req.KickDeviceSessions(t.Context(), "acme", messaging.SessionKickDeviceDisabled, []string{"sensor"})
+	require.ErrorIs(t, err, messaging.ErrSessionKickUnavailable)
+}
+
 func TestPreviewRevocationRequiresEveryRegisteredListener(t *testing.T) {
 	t.Setenv("DC_MQTT5_PREVIEW_ENABLED", "true")
 	cfg, _ := kickBroker(t)

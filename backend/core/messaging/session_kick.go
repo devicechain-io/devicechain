@@ -105,10 +105,12 @@ var sessionKickReasons = []string{
 // SessionKickReply is the responder's answer. OK is true only when every server of the
 // broker cluster was consulted and every session found was ended: a reply that cannot say
 // that carries the reason in Error, and the requester treats it as a failure.
+// MQTT5Confirmed is set after the Preview listener replicas confirm the kick.
 type SessionKickReply struct {
-	OK     bool   `json:"ok"`
-	Kicked int    `json:"kicked,omitempty"`
-	Error  string `json:"error,omitempty"`
+	OK             bool   `json:"ok"`
+	Kicked         int    `json:"kicked,omitempty"`
+	Error          string `json:"error,omitempty"`
+	MQTT5Confirmed bool   `json:"mqtt5Confirmed,omitempty"`
 }
 
 // ErrSessionKickUnavailable marks a revocation whose sessions could not be confirmed ended:
@@ -276,6 +278,9 @@ func (r *SessionKickRequester) once(ctx context.Context, body []byte) error {
 			return errors.New("the responder declined without a reason")
 		}
 		return errors.New(reply.Error)
+	}
+	if r.previewInstance != "" && !reply.MQTT5Confirmed {
+		return errors.New("the responder did not confirm MQTT 5 session revocation")
 	}
 	return nil
 }

@@ -32,8 +32,9 @@ import (
 
 // Config bounds the front end.
 type Config struct {
-	Instance   string
-	RawUplinks bool
+	Instance      string
+	RawUplinks    bool
+	QueueReplicas int
 
 	// ReceiveMaximum is the server's Receive Maximum: QoS 1 PUBLISHes a connection may have awaiting
 	// PUBACK (JetStream acks in flight).
@@ -52,7 +53,7 @@ type Config struct {
 
 // DefaultConfig is what the tests and the bench run with.
 func DefaultConfig() Config {
-	return Config{ReceiveMaximum: 256, MaxPacketSize: maxInboundPacketBytes, AuthTimeout: 5 * time.Second,
+	return Config{QueueReplicas: 1, ReceiveMaximum: 256, MaxPacketSize: maxInboundPacketBytes, AuthTimeout: 5 * time.Second,
 		ConnectTimeout: 3 * time.Second, WriteTimeout: 5 * time.Second, AckTimeout: 5 * time.Second}
 }
 
@@ -205,7 +206,7 @@ func (s *Server) CheckRoute(ctx context.Context, probe func(context.Context) err
 	sample := s.beginStoreSample()
 	// A missing or drifted queue withdraws readiness AND every reservation: no QoS 1 publish is
 	// appended anywhere the listener has not just verified holds the durable-acceptance contract.
-	queues, err := messaging.ReadMQTT5Queues(ctx, s.js, s.cfg.Instance, s.cfg.RawUplinks)
+	queues, err := messaging.ReadMQTT5Queues(ctx, s.js, s.cfg.Instance, s.cfg.RawUplinks, s.cfg.QueueReplicas)
 	if err == nil {
 		s.setQueues(&queues, sample)
 		err = probe(ctx)

@@ -69,6 +69,7 @@ type settings struct {
 	xkeySeed, responderPublic, issuerPublic               string
 	certFile, keyFile, listen, opsListen                  string
 	rawUplinks                                            bool
+	queueReplicas                                         int
 }
 
 func readSettings(getenv func(string) string) (settings, error) {
@@ -139,6 +140,15 @@ func readSettings(getenv func(string) string) (settings, error) {
 		}
 	}
 	s.rawUplinks = parseBool("DC_MQTT5_RAW_UPLINKS")
+	s.queueReplicas = 1
+	if raw := getenv("DC_MQTT5_QUEUE_REPLICAS"); raw != "" {
+		value, err := strconv.Atoi(raw)
+		if err != nil || value < 1 {
+			errs = append(errs, errors.New("DC_MQTT5_QUEUE_REPLICAS must be a positive integer"))
+		} else {
+			s.queueReplicas = value
+		}
+	}
 	return s, errors.Join(errs...)
 }
 
@@ -179,7 +189,7 @@ func run(ctx context.Context, getenv func(string) string) error {
 			return messaging.RequestMQTT5TenantIncarnation(ctx, nc, s.instance, tenant)
 		}}
 	cfg := frontend.DefaultConfig()
-	cfg.Instance, cfg.RawUplinks = s.instance, s.rawUplinks
+	cfg.Instance, cfg.RawUplinks, cfg.QueueReplicas = s.instance, s.rawUplinks, s.queueReplicas
 	srv, err := frontend.New(cfg, nc, auth)
 	if err != nil {
 		return err

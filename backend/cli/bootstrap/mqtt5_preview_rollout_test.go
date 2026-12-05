@@ -138,6 +138,39 @@ func TestPreviewDrainBrokerPermissions(t *testing.T) {
 	require.Equal(t, mqtt5BrokerOn, mqtt5PreviewBrokerFor(map[string]interface{}{"mqtt5Preview": map[string]interface{}{"enabled": true, "drain": true}}))
 }
 
+func TestPreviewListenerStartsOnlyAfterTheSupportingServicesRoll(t *testing.T) {
+	st := &State{ValuesOverlay: map[string]interface{}{"mqtt5Preview": map[string]interface{}{"enabled": true}}}
+	var phases []bool
+	require.NoError(t, rolloutMQTT5Preview(st, func() error {
+		phases = append(phases, st.mqtt5HoldListener)
+		return nil
+	}))
+	require.Equal(t, []bool{true, false}, phases)
+
+	failed := fmt.Errorf("old device-management pods are still running")
+	require.ErrorIs(t, rolloutMQTT5Preview(st, func() error {
+		require.True(t, st.mqtt5HoldListener)
+		return failed
+	}), failed)
+}
+
+func TestPreviewStreamMutationFenceSurvivesDisableUntilBrokerConfirmsAbsence(t *testing.T) {
+	for _, mode := range []mqtt5PreviewBroker{mqtt5BrokerOn, mqtt5BrokerDrain, mqtt5BrokerOff, mqtt5BrokerOffVerified} {
+		doc, err := brokerPermissionsJSON("acme", true, nil, mode, false)
+		require.NoError(t, err)
+		var users map[string]map[string]natsauth.Permissions
+		require.NoError(t, json.Unmarshal([]byte(doc), &users))
+		rules := users[natsauth.AppAccount][natsauth.ServiceUser].Publish
+		for _, subject := range []string{"$JS.API.STREAM.CREATE.*", "$JS.API.STREAM.UPDATE.*"} {
+			if mode == mqtt5BrokerOffVerified {
+				require.NotContains(t, rules.Deny, subject)
+			} else {
+				require.Contains(t, rules.Deny, subject)
+			}
+		}
+	}
+}
+
 // The Preview's queues are reserved on the same broker servers as the platform streams: three lanes
 // of maxBytes, while the Preview runs and while it drains. A volume that holds the platform but not
 // the queues is refused by name before anything is applied.

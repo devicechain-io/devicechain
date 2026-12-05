@@ -13,8 +13,65 @@ import (
 
 	dctest "github.com/devicechain-io/dc-microservice/test"
 	"github.com/nats-io/nats.go"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
+
+func TestMQTT5ReconciliationRaisesExistingStreamReplicas(t *testing.T) {
+	servers := dctest.StartJetStreamCluster(t, 3)
+	nc, err := nats.Connect(servers[0].ClientURL())
+	require.NoError(t, err)
+	t.Cleanup(nc.Close)
+	js, err := nc.JetStream()
+	require.NoError(t, err)
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
+	defer cancel()
+	limits := MQTT5QueueLimits{MaxBytes: 1 << 20, MaxMsgs: 100, Replicas: 1}
+	require.Eventually(t, func() bool {
+		return EnsureMQTT5Queues(ctx, js, queueInstance, limits) == nil &&
+			EnsureMQTT5DecisionStream(ctx, js, queueInstance, 1) == nil
+	}, 20*time.Second, 100*time.Millisecond)
+	target, ok := MQTT5QueueFor(queueInstance, DeviceEventsSubject(queueInstance, "acme", "sensor"), false)
+	require.True(t, ok)
+	appendQueue(t, js, target, "accepted before HA")
+	before, err := js.StreamInfo(target.Stream)
+	require.NoError(t, err)
+
+	limits.Replicas = 3
+	require.EventuallyWithT(t, func(c *assert.CollectT) {
+		check, cancel := context.WithTimeout(ctx, 5*time.Second)
+		defer cancel()
+		found, err := AdoptMQTT5Queue(check, js, queueInstance, MQTT5LaneReports, limits.Replicas)
+		require.NoError(c, err)
+		require.True(c, found)
+		info, err := js.StreamInfo(MQTT5QueueStream(queueInstance, MQTT5LaneReports), nats.Context(check))
+		require.NoError(c, err)
+		require.Equal(c, 3, info.Config.Replicas)
+	}, 30*time.Second, 200*time.Millisecond)
+	for _, lane := range MQTT5Lanes() {
+		require.EventuallyWithT(t, func(c *assert.CollectT) {
+			check, cancel := context.WithTimeout(ctx, 5*time.Second)
+			defer cancel()
+			info, err := EnsureMQTT5Queue(check, js, queueInstance, lane, limits)
+			require.NoError(c, err, "lane %s", lane)
+			require.Equal(c, 3, info.Config.Replicas, "lane %s", lane)
+		}, 30*time.Second, 200*time.Millisecond)
+	}
+	require.EventuallyWithT(t, func(c *assert.CollectT) {
+		check, cancel := context.WithTimeout(ctx, 5*time.Second)
+		defer cancel()
+		require.NoError(c, EnsureMQTT5DecisionStream(check, js, queueInstance, limits.Replicas))
+		ledger, err := js.StreamInfo(MQTT5DecisionStream(queueInstance), nats.Context(check))
+		require.NoError(c, err)
+		require.Equal(c, 3, ledger.Config.Replicas)
+	}, 30*time.Second, 200*time.Millisecond)
+	after, err := js.StreamInfo(target.Stream)
+	require.NoError(t, err)
+	require.True(t, after.Created.Equal(before.Created))
+	got, err := js.GetMsg(target.Stream, 1)
+	require.NoError(t, err)
+	require.Equal(t, "accepted before HA", string(got.Data))
+}
 
 // On the replicated broker: unread and in-flight records survive the reader's deletion AND a
 // stream leader change before the reader is recreated.

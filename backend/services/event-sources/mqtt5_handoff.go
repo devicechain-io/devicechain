@@ -75,8 +75,8 @@ func startPreviewHandoff(ctx context.Context) error {
 		return err
 	}
 	cfg := Microservice.InstanceConfiguration.Infrastructure.Nats
-	if InboundEventsWriter == nil || FailedDecodeWriter == nil || (cfg.MqttDeviceUplinks && IntegrationUplinksWriter == nil) {
-		return errors.New("MQTT 5 handoff needs the event, disposition and enabled uplink writers")
+	if InboundEventsWriter == nil || FailedDecodeWriter == nil || IntegrationUplinksWriter == nil {
+		return errors.New("MQTT 5 handoff needs the event, disposition and uplink writers")
 	}
 	responses, err := NatsManager.NewWriter(streams.CommandResponses)
 	if err != nil {
@@ -92,8 +92,14 @@ func startPreviewHandoff(ctx context.Context) error {
 	}
 	limits := NatsManager.MQTT5HandoffLimits()
 	decisions := processor.NewMQTT5Decisions(js, Microservice.InstanceId, limits.Replicas)
+	var replayUplinks *processor.DeviceUplinkRoute
+	if !cfg.MqttDeviceUplinks {
+		// The listener closed this route to new publishes. A prior forward
+		// decision can still need the decoder and integration-uplink writer.
+		replayUplinks = newDeviceUplinkRoute(servicePeers)
+	}
 	events, err := GatewaySource.MQTT5EventForwarder(cfg.MqttDeviceUplinks, buildPreviewEvent, InboundEventsWriter,
-		preparePreviewUplink, writePreviewDisposition, decisions)
+		preparePreviewUplink, writePreviewDisposition, decisions, replayUplinks)
 	if err != nil {
 		return err
 	}
@@ -110,13 +116,16 @@ func startPreviewHandoff(ctx context.Context) error {
 		TenantIncarnation: func(ctx context.Context, tenant string) (time.Time, error) {
 			return governance.ReadTenantIncarnation(ctx, tenantPeer, tenant)
 		},
+		TenantLifecycle: func(ctx context.Context, tenant string) (time.Time, bool, error) {
+			return governance.ReadTenantLifecycleIncarnation(ctx, tenantPeer, tenant)
+		},
 	}
 	var workers *processor.MQTT5Handoff
 	if drain {
 		workers, err = processor.StartMQTT5HandoffDrain(context.WithoutCancel(ctx), NatsManager.Conn(), Microservice.InstanceId,
-			cfg.MqttDeviceUplinks, routes)
+			cfg.MqttDeviceUplinks, routes, limits.Replicas)
 	} else {
-		limits, lerr := previewQueueLimits(os.Getenv, NatsManager.MQTT5HandoffLimits().Replicas)
+		limits, lerr := previewQueueLimits(os.Getenv, limits.Replicas)
 		if lerr != nil {
 			return lerr
 		}

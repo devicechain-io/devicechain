@@ -5,6 +5,7 @@ package bootstrap
 
 import (
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -15,7 +16,6 @@ import (
 	assets "github.com/devicechain-io/dc-deploy"
 	"github.com/devicechain-io/dc-microservice/messaging"
 	"github.com/devicechain-io/dc-microservice/natsauth"
-	"github.com/nats-io/nats.go"
 )
 
 func TestPreviewProtectsItsBrokerSubjectsOnInstallAndUpgrade(t *testing.T) {
@@ -155,27 +155,35 @@ func TestPreviewQueueFencesSurviveDisablingThePreview(t *testing.T) {
 	}
 }
 
+type previewStreamNames struct {
+	names <-chan string
+	err   error
+}
+
+func (l previewStreamNames) Name() <-chan string { return l.names }
+func (l previewStreamNames) Err() error          { return l.err }
+
 func TestPreviewQueueFenceRemovalRequiresEveryStreamToBeAbsent(t *testing.T) {
 	for _, state := range []struct {
-		name string
-		err  error
-		want bool
+		name   string
+		stream string
+		err    error
+		want   bool
 	}{
-		{"last queue survives", nil, false},
-		{"last queue cannot be read", nats.ErrTimeout, false},
-		{"every queue was deleted", nats.ErrStreamNotFound, true},
+		{"last queue survives", messaging.MQTT5QueueStream("acme", messaging.MQTT5LaneReports), nil, false},
+		{"ledger survives", messaging.MQTT5DecisionStream("acme"), nil, false},
+		{"replay survives", messaging.MQTT5ReplayStream("acme"), nil, false},
+		{"listing failed", "ordinary-stream", errors.New("listing incomplete"), false},
+		{"every Preview stream was deleted", "ordinary-stream", nil, true},
 	} {
 		t.Run(state.name, func(t *testing.T) {
-			last := messaging.MQTT5QueueStream("acme", messaging.MQTT5LaneReports)
-			absent := mqtt5StreamsAbsent(t.Context(), "acme", func(stream string, _ ...nats.JSOpt) (*nats.StreamInfo, error) {
-				if stream == last {
-					return nil, state.err
-				}
-				return nil, nats.ErrStreamNotFound
-			})
-			require.Equal(t, state.want, absent)
+			names := make(chan string, 1)
+			names <- state.stream
+			close(names)
+			require.Equal(t, state.want, mqtt5StreamsAbsent("acme", previewStreamNames{names: names, err: state.err}))
 		})
 	}
+
 	st := &State{Instance: "acme", Values: map[string]string{"natsCalloutIssuerPublic": "AISSUER", "natsServicePassword": "shared"},
 		mqtt5StreamsVerifiedAbsent: true}
 	root := t.TempDir()

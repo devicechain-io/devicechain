@@ -524,27 +524,32 @@ func Upgrade(ctx context.Context, provider Provider, opts UpgradeOptions) (err e
 	// Grown before the release, shrunk once its services have rolled over, then the broker's
 	// callout encryption, and only then the Gateway's certificate gate: see upgradeRollout.
 	if err := upgradeRollout(ctx, st, func() error {
-		if err := runStreamed("Upgrading the instance's services", "helm upgrade", func() error {
-			return helmInstall(ctx, st)
-		}); err != nil {
-			return err
-		}
-		// waitForAreasStep prints the progress line AND its terminator — the counts
-		// ARE the terminator. Nothing goes around it: this call site used to open the
-		// line itself and then print a bare `done.` on top of `done (12/12 ready).`,
-		// and on the failure path a `failed.` on top of `timed out (3/12 ready).`.
-		//
-		// 🔴 AND WHAT IT IS HANDED IS A NAMESPACE, NOT AN INSTANCE. Unlike the bootstrap
-		// path this one never runs stepRenderConfig, so it has no resolved namespace to
-		// pass and reached for the instance id instead — the same string until an
-		// instance's namespace gained a prefix, and after that a five-minute wait on a
-		// namespace that does not exist, on every upgrade.
-		if err := waitForAreasStep(ctx, typed, InstanceNamespace(st.Instance),
-			"waiting for the services to roll over",
-			areaReadyTimeout, areaReadyPollInterval); err != nil {
-			return fmt.Errorf("waiting for the services: %w", err)
-		}
-		return nil
+		return rolloutMQTT5Preview(st, func() error {
+			if err := runStreamed("Upgrading the instance's services", "helm upgrade", func() error {
+				return helmInstall(ctx, st)
+			}); err != nil {
+				return err
+			}
+			// waitForAreasStep prints the progress line AND its terminator — the counts
+			// ARE the terminator. Nothing goes around it: this call site used to open the
+			// line itself and then print a bare `done.` on top of `done (12/12 ready).`,
+			// and on the failure path a `failed.` on top of `timed out (3/12 ready).`.
+			//
+			// 🔴 AND WHAT IT IS HANDED IS A NAMESPACE, NOT AN INSTANCE. Unlike the bootstrap
+			// path this one never runs stepRenderConfig, so it has no resolved namespace to
+			// pass and reached for the instance id instead — the same string until an
+			// instance's namespace gained a prefix, and after that a five-minute wait on a
+			// namespace that does not exist, on every upgrade.
+			if err := waitForAreasStep(ctx, typed, InstanceNamespace(st.Instance),
+				"waiting for the services to roll over",
+				areaReadyTimeout, areaReadyPollInterval); err != nil {
+				return fmt.Errorf("waiting for the services: %w", err)
+			}
+			if st.mqtt5HoldListener {
+				return waitForPreviewKickPods(ctx, typed, InstanceNamespace(st.Instance))
+			}
+			return nil
+		})
 	}, func() error {
 		// The services now run a responder that opens the broker's encrypted callout requests, so a
 		// broker that was held back from encrypting is applied again, this time with the key. The

@@ -46,5 +46,9 @@ func EnsureMQTT5DecisionStream(ctx context.Context, js nats.JetStreamContext, in
 		cfg.SubjectTransform != nil || cfg.Mirror != nil || len(cfg.Sources) != 0 {
 		return fmt.Errorf("MQTT 5 decision stream %s does not preserve unsettled choices", stream)
 	}
+	if raised, _ := applyStreamReplicas(&cfg, max(1, replicas)); raised {
+		_, err := js.UpdateStream(&cfg, nats.Context(ctx))
+		return err
+	}
 	return nil
 }

@@ -928,12 +928,16 @@ func (es *GatewayJetStreamSource) dedupID(tenant string, msg messaging.Message) 
 func (es *GatewayJetStreamSource) MQTT5EventForwarder(rawUplinks bool, build InboundMessageFunc, writer messaging.MessageWriter,
 	prepareUplink func(context.Context, string, messaging.Message, *model.UnresolvedEvent, interface{}) (func() error, error),
 	record func(context.Context, string, messaging.Message, error) error,
-	decisions *MQTT5Decisions,
+	decisions *MQTT5Decisions, previewUplinks ...*DeviceUplinkRoute,
 ) (func(context.Context, messaging.Message) error, error) {
-	if rawUplinks && es.uplinks == nil {
+	route := es.uplinks
+	if route == nil && len(previewUplinks) > 0 {
+		route = previewUplinks[0]
+	}
+	if rawUplinks && route == nil {
 		return nil, errors.New("MQTT 5 handoff requires the device uplink decoder route")
 	}
-	uplinks := newUplinkRunner(es.uplinks, es.readings, es.failed)
+	uplinks := newUplinkRunner(route, es.readings, es.failed)
 	paid := newAdmittedSet(mqtt5AdmittedRemembered)
 	return func(ctx context.Context, msg messaging.Message) error {
 		tenant, _ := core.TenantFromContext(ctx)

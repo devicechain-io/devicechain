@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/auth"
+	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/svcclient"
 	"github.com/rs/zerolog/log"
 )
@@ -22,6 +23,19 @@ const LifecycleActive = "active"
 // ReadTenantIncarnation resolves a tenant's current active incarnation from the authoritative row.
 // Use this when an operation on an old incarnation would be unsafe against a reused token.
 func ReadTenantIncarnation(ctx context.Context, peer svcclient.Seam, tenant string) (time.Time, error) {
+	incarnation, erased, err := ReadTenantLifecycleIncarnation(ctx, peer, tenant)
+	if err != nil {
+		return time.Time{}, err
+	}
+	if erased {
+		return time.Time{}, errors.New("tenant has no verified active incarnation")
+	}
+	return incarnation, nil
+}
+
+// ReadTenantLifecycleIncarnation binds an authoritative erasure to the row it describes.
+// A confirmed missing tenant is reported as erased with a zero incarnation.
+func ReadTenantLifecycleIncarnation(ctx context.Context, peer svcclient.Seam, tenant string) (time.Time, bool, error) {
 	var out struct {
 		TenantGovernance struct {
 			PurgeState  string
@@ -29,12 +43,16 @@ func ReadTenantIncarnation(ctx context.Context, peer svcclient.Seam, tenant stri
 		}
 	}
 	if err := peer.Client.Query(ctx, peer.URL, tenant, `query { tenantGovernance { purgeState incarnation } }`, nil, &out); err != nil {
-		return time.Time{}, err
+		if failureCause(err) == core.CeilingUnknownTenant {
+			return time.Time{}, true, nil
+		}
+		return time.Time{}, false, err
 	}
-	if out.TenantGovernance.PurgeState != LifecycleActive || out.TenantGovernance.Incarnation.IsZero() {
-		return time.Time{}, errors.New("tenant has no verified active incarnation")
+	row := out.TenantGovernance
+	if row.PurgeState == "" || row.Incarnation.IsZero() {
+		return time.Time{}, false, errors.New("tenant has no verified incarnation")
 	}
-	return out.TenantGovernance.Incarnation, nil
+	return row.Incarnation, lifecycleDeleted(row.PurgeState), nil
 }
 
 // TenantLifecycleResolver answers "has this tenant been deleted?" for the data-plane

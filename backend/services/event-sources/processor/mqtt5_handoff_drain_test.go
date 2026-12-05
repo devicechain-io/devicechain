@@ -78,6 +78,63 @@ func TestMQTT5DrainHandsOffTheBacklogWithoutAdmitting(t *testing.T) {
 	require.Error(t, probeHandoff(nc), "a draining worker never admits a listener")
 }
 
+func TestMQTT5DecisionSweepReclaimsOrphansWhileTheQueueHasBacklog(t *testing.T) {
+	nc, js := handoffBroker(t)
+	ctx := t.Context()
+	limits := messaging.MQTT5QueueLimits{MaxBytes: 1 << 20, MaxMsgs: 100}
+	require.NoError(t, messaging.EnsureMQTT5Queues(ctx, js, handoffInstance, limits))
+	target, ok := messaging.MQTT5QueueFor(handoffInstance,
+		messaging.DeviceEventsSubject(handoffInstance, "acme", "sensor"), false)
+	require.True(t, ok)
+	decisions := NewMQTT5Decisions(js, handoffInstance, 1)
+	require.NoError(t, decisions.ensure(ctx))
+	var ids []string
+	var pending []*nats.Msg
+	for index, payload := range []string{"orphan", "legacy orphan", "pending", "legacy pending"} {
+		_, err := publishHandoff(js, target.Subject, payload)
+		require.NoError(t, err)
+		input, epoch := handoffPull(t, js, target.Lane)
+		md, err := input.Metadata()
+		require.NoError(t, err)
+		id := messaging.MQTT5QueueDedupID("acme", epoch, target.Lane, md.Sequence.Stream)
+		if index%2 == 0 {
+			_, err = decisions.choose(ctx, messaging.Message{DedupID: id, StreamSeq: md.Sequence.Stream, AppendTime: md.Timestamp}, mqtt5ForwardDecision)
+		} else {
+			_, err = js.Publish(decisions.subject(id), []byte(mqtt5ForwardDecision))
+		}
+		require.NoError(t, err)
+		ids = append(ids, id)
+		if index < 2 {
+			require.NoError(t, input.AckSync())
+		} else {
+			pending = append(pending, input)
+		}
+	}
+	for _, input := range pending {
+		require.NoError(t, input.Nak())
+	}
+	routes := handoffTestRoutes(js, func(context.Context, messaging.Message) error { return errors.New("destination unavailable") })
+	routes.Decisions = decisions
+	w, err := StartMQTT5HandoffDrain(ctx, nc, handoffInstance, false, routes)
+	require.NoError(t, err)
+	stopHandoff(t, w)
+	require.Eventually(t, func() bool {
+		for _, id := range ids[:2] {
+			choice, err := decisions.choice(ctx, id)
+			if err != nil || choice != "" {
+				return false
+			}
+		}
+		return true
+	}, 10*time.Second, 50*time.Millisecond)
+	for _, id := range ids[2:] {
+		choice, err := decisions.choice(ctx, id)
+		require.NoError(t, err)
+		require.Equal(t, mqtt5ForwardDecision, choice)
+	}
+	require.True(t, queueHasRecords(js, target.Stream, 2))
+}
+
 // Draining never creates a queue: a broker with none reports nothing to drain and still has none.
 func TestMQTT5DrainNeverProvisions(t *testing.T) {
 	nc, js := handoffBroker(t)
